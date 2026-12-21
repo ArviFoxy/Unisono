@@ -4327,9 +4327,20 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let sameHost := { cfg with host := fun _ => cfg.sender }
   let gated := { p with syncErrGate := 1, knobs :=
     { kn with maxLat := 3, lqrClampDur := 2, lqrGateFrac := 1 } }
+  let pi := Float.acos (-1)
+  let retained := clockReserve 1 cfg.rate { p.weights with sync := 4*cfg.rate, missed := 1 }
+  let mean := propagationMeanLower pi (1-retained) 1
+  let rms := fixedClockRms pi 1 retained 1
+  check (clockReserve 1 cfg.rate { p.weights with sync := 0 } == 1 &&
+    clockReserve 1 cfg.rate { p.weights with sync := 1, missed := 1 } == 1 &&
+    close retained (Float.sqrt (Float.exp maxClockLogRateK) / 2) &&
+    fixedClockRms pi 1 1 1 == 1 && fixedClockRms pi 0 0 1 == 0 &&
+    mean > 0 && retained < rms && rms < 1 && close (1-rms*rms) ((1+retained)*mean) &&
+    !close (1-rms*rms) (2*mean))
+    "retain the skip price, and deduct only a lower bound on the squared error saved"
   check (close (guardLatency gated) 4 && close (guardLatency { gated with syncErrGate := 3 }) 5 &&
-    close (lateRms sameHost p 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
-    lateRms sameHost p 0 < lateRms cfg p 0 &&
+    close (lateRms sameHost p p.weights pi 1 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
+    lateRms sameHost p p.weights pi 1 0 < lateRms cfg p p.weights pi 1 0 &&
     close (speakerMean fun r : Fin 2 => if r == 0 then 1 else 3) 2)
     "timing must use both latency guards, both devices and the selected speaker's clock"
   let pair := { gated with weights := { gated.weights with
@@ -5648,7 +5659,7 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
   return c.missed * avg
 
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
-    (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) : IO Unit := do
+    (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   let rate := cfg.rate
   let u := p.knobs.speedBound
   let drain := frameDrain cfg p
@@ -5674,8 +5685,9 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s from zero, " ++
     s!"long-run {longRun}")
   let g := guardSeconds p
-  let (sync, latency, tracking) := timingCharges cfg p c
-  let timed := timingRate cfg p c
+  let pi := Float.acos (-1)
+  let (sync, latency, tracking) := timingCharges cfg p c pi pairs
+  let timed := timingRate cfg p c pi pairs
   let slots := outputRate rate u c
   let skips := speakerMean (skipRemainder cfg p c)
   let full := playbackRateCap c.missed rate
@@ -5692,6 +5704,17 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
     IO.println (s!"{label} Bellman source skips /s full {fmtF full 6} " ++
       s!"supplement {fmtF skips 6} saved {fmtF (full-skips) 6}, slots {fmtF slots 6}")
+    for r in List.finRange R do
+      let t := clockTerms cfg p r
+      let before := t.network + t.slope
+      let reserve := clockReserve before cfg.rate c
+      let mean := propagationMeanLower pi (before - reserve) pairs
+      let rms := fixedClockRms pi before reserve pairs
+      unless 0 ≤ mean && reserve ≤ rms && rms ≤ before && rms.isFinite do
+        throw (IO.userError s!"Invalid propagation deduction on speaker {r.val}")
+      IO.println (s!"{label} Bellman clock {r.val} in ms, admission plus slope {fmtF (1000*before) 7} " ++
+        s!"reserved {fmtF (1000*reserve) 7} minimum mean deduction {fmtF (1000*mean) 7} " ++
+        s!"remaining RMS cap {fmtF (1000*rms) 7}")
     IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
       s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
       s!"target tail {fmtTail targetTail 12} timing U {fmtF timed 6} replay U {fmtF replay 6}")
@@ -5932,7 +5955,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   if o.warm == 0 || o.limitsOnly then
-    reportComparison label cfg params o.seconds.toFloat (max rx capture) weights
+    reportComparison label cfg params o.seconds.toFloat (max rx capture) weights o.cdfPairs
   if o.warm == 0 then
     let drain := max age w.drain
     let endTime := w.stop + drain
@@ -7332,7 +7355,7 @@ def main (args : List String) : IO Unit := do
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
       let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights
-      reportComparison label cfg p o.seconds.toFloat (max rx capture) weights
+      reportComparison label cfg p o.seconds.toFloat (max rx capture) weights o.cdfPairs
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn weights
       printClockBounds cfg p label

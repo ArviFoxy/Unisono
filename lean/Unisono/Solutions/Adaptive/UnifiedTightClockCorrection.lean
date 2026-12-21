@@ -91,8 +91,8 @@ private theorem conversion_error {s cap e d a b : ℝ}
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- The clock correction uses a clamped slope. Its sensitivity to the
-actual device error is at most s/(1-s) for slope cap s. No assumption
-about the accuracy of a successful exchange or device read is needed. -/
+actual device error is at most s/(1-s) for slope cap s. The smaller
+one-way propagation time constrains every accepted exchange. -/
 theorem fencedClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     {b n k : ℕ} (hm : k ∈ ((unifiedWorld dep p).speaker r).block b)
     (hn : ((unifiedTightSolution dep la c kn).states (unifiedWorld dep p) la n).askedNext r = b)
@@ -113,7 +113,7 @@ theorem fencedClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     (h ≠ dep.sender → ∃ t1 t3 t4 info, st.pongFence = some (t1,t3,t4) ∧ st.sync = some info ∧
       t4 ≤ now ∧ now - t4 ≤ tp.fenceAge ∧ |t3 - info.refTime| ≤ tp.fenceAge) →
     |(corrected - raw) - ((w.clock dep.sender).read t - (w.clock h).read t)| ≤
-      q.network + q.slope + q.driftArm * hostPairClockRate dep p h +
+      q.network + q.slope - propagationCredit dep p h + q.driftArm * hostPairClockRate dep p h +
         q.readFactor * |raw - (w.clock h).read t| := by
   intro w cfg tp h st now orig sp raw corrected t q hfresh hf
   by_cases hr : dep.host r = dep.sender
@@ -122,6 +122,10 @@ theorem fencedClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
       rw [ite_eq_left (show h = cfg.sender from hr)]
       exact congrArg (orig + ·) (one_mul _)
     obtain ⟨hnn, hd, he⟩ := clockTerms_nonneg dep la c r hk
+    have hc : propagationCredit dep p h = 0 := by
+      simp only [propagationCredit, h, hr, PathSample.baseRtt_self, zero_div, mul_zero,
+        abs_zero, sub_zero]
+    rw [hc, sub_zero]
     refine le_trans (b := 0) ?_ (add_nonneg
       (add_nonneg hnn (mul_nonneg hd (hostPairClockRate_nonneg dep p h))) (mul_nonneg he (abs_nonneg _)))
     rw [hz, show h = dep.sender from hr, sub_self, sub_self, sub_self, abs_zero]
@@ -140,8 +144,11 @@ theorem fencedClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
   dsimp only [q]
   rw [terms_remote dep la c r kn hr]
   dsimp only
+  rw [sub_add_eq_add_sub, sub_add_eq_add_sub, le_sub_iff_add_le]
   simp only [div_mul_eq_mul_div, ← add_div]
-  exact div_le_div_of_nonneg_right
-    (by linarith only [hsl, hoff, hrad, propagationCredit_nonneg dep p h]) hden.le
+  rw [le_div_iff₀ hden, add_mul, div_mul_cancel₀ _ hden.ne']
+  have hc := mul_nonneg (propagationCredit_nonneg dep p h)
+    (tightParams_syncSlopeCap_nonneg dep la c hk)
+  linarith only [hsl, hoff, hrad, hc]
 
 end Unisono.Solutions.Tight

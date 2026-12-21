@@ -113,7 +113,8 @@ private theorem startupClock [pop : WorldPrior ℝ] [TimingSupport pop] (dep : D
     show (sQ 2 1 : ℝ) = 2 by norm_num [startupFrac]]
   change (w.clock dep.sender).read out - e ≤
     q.network + q.slope + q.driftArm * tightSkewSlope + (q.readFactor + 1) * tightOutDevErrCap dep r kn
-  linarith only [(abs_le.mp hclock).1, (abs_le.mp hdev).1, hrate', hread']
+  linarith only [(abs_le.mp hclock).1, (abs_le.mp hdev).1, hrate', hread',
+    propagationCredit_nonneg dep p h]
 
 private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (ℕ × ℝ)} {k : ℕ}
     {cache delivered guard : ℝ → Bool}

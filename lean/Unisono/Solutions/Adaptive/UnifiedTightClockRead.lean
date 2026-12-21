@@ -33,7 +33,8 @@ theorem endpointClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
     (n : ℕ) (a : PlayedEndpoint (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la r n) :
     let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
     endpointClockError dep la c kn r p n a ∈ Set.Icc 0
-      (t.network + t.slope + t.driftArm * hostPairClockRate dep p (dep.host r) +
+      (t.network + t.slope - propagationCredit dep p (dep.host r) +
+        t.driftArm * hostPairClockRate dep p (dep.host r) +
         t.readFactor * speakerOutDevErrFrame dep la c kn r p n) := by
   intro t
   let σ := unifiedTightSolution dep la c kn
@@ -156,38 +157,40 @@ def playedTimingSq (kn : TightKnobs ℝ) (r : Fin R) (device : ℝ)
   ⨆ a, ENNReal.ofReal ((endpointClockError dep la c kn r p n a +
     device * endpointTimestampError dep la c kn r p n a) ^ 2)
 
-/-- A common upper bound on both endpoint errors. The output device
-term uses the first covering pair selected by this very run. -/
+/-- A common upper bound on both endpoint errors. The fixed charge
+may depend on the path, before the choice of covering pair. -/
 def timingEnvelope (kn : TightKnobs ℝ) (r : Fin R) (device : ℝ)
-    (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
+    (fixed : UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
   let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
-  t.network + t.slope + t.driftArm * hostPairClockRate dep p (dep.host r) +
+  fixed p + t.driftArm * hostPairClockRate dep p (dep.host r) +
     (device * capDevErrSup dep kn p n +
       (t.readFactor + device) * speakerOutDevErrFrame dep la c kn r p n)
 
 theorem endpoint_le_timingEnvelope (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device)
-    (p : UnifiedSpace H R) (n : ℕ)
-    (a : PlayedEndpoint (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la r n) :
+    (fixed : UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) (n : ℕ)
+    (a : PlayedEndpoint (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la r n)
+    (hfix : let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
+            t.network + t.slope - propagationCredit dep p (dep.host r) ≤ fixed p) :
     endpointClockError dep la c kn r p n a + device * endpointTimestampError dep la c kn r p n a ∈
-      Set.Icc 0 (timingEnvelope dep la c kn r device p n) := by
+      Set.Icc 0 (timingEnvelope dep la c kn r device fixed p n) := by
   have h₁ := endpointClockError_le dep la c r hk p n a
   have h₂ := endpointTimestampError_le dep la c r hk p n a
   refine ⟨add_nonneg h₁.1 (mul_nonneg hd h₂.1), ?_⟩
-  exact (add_le_add h₁.2 (mul_le_mul_of_nonneg_left h₂.2 hd)).trans_eq (by unfold timingEnvelope; ring)
+  have ht := h₁.2.trans (add_le_add (add_le_add hfix le_rfl) le_rfl)
+  exact (add_le_add ht (mul_le_mul_of_nonneg_left h₂.2 hd)).trans_eq (by unfold timingEnvelope; ring)
 
 /-- Keep the selected device error available for a joint charge
 across speakers, even if their endpoint choices are dependent. -/
-theorem timingEnvelope_longRun_sq_le (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device) :
-    longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
-      (fun n => ENNReal.ofReal (timingEnvelope dep la c kn r device p n ^ 2)) T ∂unifiedMeasure) ≤
-    ENNReal.ofReal (timingFrameSq (AlgConfig.ofDeployment dep)
-      (tightParamsOfDeployment dep la c kn) r device) := by
+theorem timingEnvelope_frameBound (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device)
+    {fixed : UnifiedSpace H R → ℝ} {rms : ℝ} (hm : Measurable fixed)
+    (hf : FrameBound dep (fun p _ => fixed p) rms) :
+    FrameBound dep (timingEnvelope dep la c kn r device fixed)
+      (timingFrameRms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+        r device rms) := by
   let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
-  obtain ⟨hfix, harm, hread⟩ := clockTerms_nonneg dep la c r hk
-  have fixed : FrameBound dep (fun _ _ => t.network + t.slope) (t.network + t.slope) :=
-    FrameBound.static hfix (by rw [lintegral_const, measure_univ, mul_one])
+  obtain ⟨_, harm, hread⟩ := clockTerms_nonneg dep la c r hk
   have drift := (pairRate_frames (dep := dep) (dep.host r)).scale harm
-  have clock := fixed.add drift (fun _ => measurable_const)
+  have clock := hf.add drift (fun _ => hm)
   have cap : FrameBound dep (capDevErrSup dep kn) (Real.sqrt (fpCapDevL2Sq dep kn)) := by
     refine ⟨Real.sqrt_nonneg _, ?_⟩
     rw [Real.sq_sqrt (fpCapDevL2Sq_nonneg dep kn)]
@@ -199,16 +202,28 @@ theorem timingEnvelope_longRun_sq_le (hk : TightKnobsValid kn) {device : ℝ} (h
     exact unifiedTightSolution_outDev_longRun_sq_le dep la c hk r
   have reads := (cap.scale hd).add (play.scale (add_nonneg hread hd))
     (fun n => measurable_const.mul (measurable_capDevErrSup dep kn n))
-  have total := clock.add reads (fun _ => measurable_const.add
+  have total := clock.add reads (fun _ => hm.add
     (measurable_const.mul (measurable_pairRate (dep := dep) (dep.host r))))
-  have heq : timingFrameSq (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r device =
-      (t.network + t.slope + t.driftArm * pairRateRms + (device * Real.sqrt (fpCapDevL2Sq dep kn)
-        + (t.readFactor + device) * Real.sqrt (fpOutDevL2Sq dep kn r))) ^ 2 := by
-    unfold timingFrameSq
-    rw [captureFrameSq_real, playbackFrameSq_real, pow_two]
-    rfl
-  rw [heq]
-  exact total.2
+  unfold timingFrameRms
+  rw [captureFrameSq_real, playbackFrameSq_real]
+  exact total
+
+/-- The unconditional estimate using the full admission limit. -/
+theorem timingEnvelope_longRun_sq_le (hk : TightKnobsValid kn) {device : ℝ} (hd : 0 ≤ device) :
+    let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
+    longRun (fun T => ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedFrames
+      (fun n => ENNReal.ofReal (timingEnvelope dep la c kn r device
+        (fun _ => t.network + t.slope) p n ^ 2)) T ∂unifiedMeasure) ≤
+    ENNReal.ofReal (timingFrameSq (AlgConfig.ofDeployment dep)
+      (tightParamsOfDeployment dep la c kn) r device) := by
+  intro t
+  have h : FrameBound dep (fun _ _ => t.network + t.slope) (t.network + t.slope) :=
+    FrameBound.static (clockTerms_nonneg dep la c r hk).1 (by rw [lintegral_const, measure_univ, mul_one])
+  have hb := timingEnvelope_frameBound dep la c r hk hd (fixed := fun _ => t.network + t.slope)
+    measurable_const h
+  have hs := hb.2
+  rw [pow_two (timingFrameRms _ _ _ _ _)] at hs
+  exact hs
 
 /-- Full-prior long-run allowance on the actual trace for any nonnegative
 weight on the device errors. Capture, playback, clock rates and all
@@ -223,7 +238,9 @@ theorem unifiedTightSolution_timing_longRun_sq_le (hk : TightKnobsValid kn)
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   refine lintegral_mono fun p => (unifiedWorld dep p).accruedFrames_mono (fun n => ?_) T
   refine iSup_le fun a => ENNReal.ofReal_le_ofReal ?_
-  have h := endpoint_le_timingEnvelope dep la c r hk hd p n a
+  let t := clockTerms (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) r
+  have h := endpoint_le_timingEnvelope dep la c r hk hd (fun _ => t.network + t.slope) p n a
+    (sub_le_self _ (propagationCredit_nonneg dep p _))
   exact pow_le_pow_left₀ h.1 h.2 _
 
 /-- Deviation from the controller's chosen playout time, after allowing

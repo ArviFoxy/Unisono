@@ -331,6 +331,53 @@ private theorem spread_discount (t y k : ℝ) (ht : 0 ≤ t) :
   rw [← div_eq_mul_inv, ← sub_le_iff_le_add, le_div_iff₀ hd]
   linarith only [sq_nonneg (t - k * d)]
 
+/-- A common lower envelope for the smaller directional fraction,
+independent of the path scores and the round-trip floor. -/
+private def smallerShare (a x : ℝ) : ℝ :=
+  max 0 (1 / 2 - Real.sqrt (splitEnvelope a x))
+
+private theorem measurable_smallerShare (a : ℝ) : Measurable (smallerShare a) := by
+  unfold smallerShare splitEnvelope splitSecond splitKernel
+  fun_prop
+
+private theorem smallerShare_bounds (a x : ℝ) : smallerShare a x ∈ Set.Icc (0 : ℝ) (1/2) :=
+  ⟨le_max_left _ _, max_le (by norm_num) (sub_le_self _ (Real.sqrt_nonneg _))⟩
+
+/-- Bound the mean absolute displacement by its RMS. This is applied
+to a single standard normal before integrating over the path scores. -/
+private theorem smallerShare_mean (a : ℝ) :
+    ENNReal.ofReal (max 0 (1/2 - Real.sqrt (splitMomentCap a))) ≤
+      ∫⁻ x, ENNReal.ofReal (smallerShare a x) ∂gaussianReal 0 1 := by
+  let μ := gaussianReal 0 1
+  have hi : Integrable (smallerShare a) μ := by
+    refine (integrable_const (1/2 : ℝ)).mono' (measurable_smallerShare a).aestronglyMeasurable
+      (ae_of_all _ fun x => ?_)
+    rw [Real.norm_eq_abs, abs_of_nonneg (smallerShare_bounds a x).1]
+    exact (smallerShare_bounds a x).2
+  rw [← ofReal_integral_eq_lintegral_ofReal hi (ae_of_all _ fun x => (smallerShare_bounds a x).1)]
+  refine ENNReal.ofReal_le_ofReal (max_le (integral_nonneg fun x => (smallerShare_bounds a x).1) ?_)
+  let d := 1/2 - ∫ x, smallerShare a x ∂μ
+  rw [sub_le_comm]
+  by_cases hd : d ≤ 0
+  · exact hd.trans (Real.sqrt_nonneg _)
+  have hp := le_of_not_ge hd
+  refine (Real.le_sqrt hp (splitMomentCap_nonneg _)).mpr ?_
+  have h : (∫ x, 2*d * (1/2 - smallerShare a x) ∂μ) ≤
+      ∫ x, d^2 + splitEnvelope a x ∂μ := by
+    refine integral_mono (((integrable_const (1/2 : ℝ)).sub hi).const_mul (2*d))
+      ((integrable_const (d^2)).add (integrable_splitEnvelope a)) ?_
+    intro x
+    have h₁ : 1/2 - smallerShare a x ≤ Real.sqrt (splitEnvelope a x) :=
+      sub_le_comm.mp (le_max_right _ _)
+    apply (mul_le_mul_of_nonneg_left h₁ (show 0 ≤ 2*d by positivity)).trans
+    nlinarith only [sq_nonneg (d - Real.sqrt (splitEnvelope a x)),
+      Real.sq_sqrt (splitEnvelope_nonneg a x)]
+  rw [integral_const_mul, integral_sub (integrable_const _) hi, integral_add (integrable_const _)
+    (integrable_splitEnvelope a)] at h
+  simp only [μ, integral_const, probReal_univ, one_smul, integral_splitEnvelope] at h
+  change 2*d*d ≤ d^2 + splitMomentCap a at h
+  linarith only [h]
+
 set_option linter.concreteInstances false
 variable [DecidableEq H] [pop : WorldPrior ℝ]
 
@@ -590,6 +637,74 @@ private theorem dyn_split_integral {s i : H} (hi : s ≠ i) {g : ℝ → ℝ}
   rw [← hlaw]
   exact (lintegral_map hg.ennreal_ofReal
     (measurable_pi_apply (DynCoord.pairSplitG z : DynCoord H R))).symm
+
+omit support in
+private theorem smallerShare_le {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) :
+    let x := p.2 (.pairSplitG (pairOf s i hi))
+    let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) s i
+    smallerShare pop.splitCap x ≤ 1/2 - |sp - 1/2| := by
+  intro x sp
+  have hlo : 0 < sp := PathSample.baseSplit_pos _ _ _ _
+  have hhi : sp < 1 := PathSample.baseSplit_lt_one _ _ _ _
+  refine max_le (sub_nonneg.mpr (abs_le.mpr ⟨by linarith only [hlo], by linarith only [hhi]⟩))
+    (sub_le_sub_left ?_ _)
+  rw [Real.le_sqrt (abs_nonneg _) (splitEnvelope_nonneg _ _), sq_abs]
+  refine le_trans (le_add_of_nonneg_right ?_) (baseSplit_sq_gain hi p)
+  exact mul_nonneg (sub_nonneg.mpr (pow_le_one₀ (sigmoid_pos _).le (sigmoid_lt_one _).le))
+    (splitGain_nonneg _ _)
+
+private theorem admittedShare_le (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
+    {room : ℝ} (hr : 0 ≤ room) (p : UnifiedSpace H R) :
+    let t := admittedRtt dep.sender i (room+room) p.1
+    let x := p.2 (.pairSplitG (pairOf dep.sender i hi))
+    Real.exp (-maxClockLogRate) * (t * smallerShare pop.splitCap x) ≤
+      min room (propagationCredit dep p i) := by
+  intro t x
+  have ht : 0 ≤ t := admittedRtt_nonneg _ _ _ _
+  have hb : t ≤ room + room := by
+    unfold t admittedRtt
+    dsimp only
+    split
+    · assumption
+    · exact add_nonneg hr hr
+  refine le_min ?_ ?_
+  · have he : Real.exp (-maxClockLogRate) ≤ 1 :=
+      Real.exp_le_one_iff.mpr (by unfold maxClockLogRate; norm_num)
+    refine (mul_le_of_le_one_left (mul_nonneg ht (smallerShare_bounds _ _).1) he).trans ?_
+    exact (mul_le_mul_of_nonneg_left (smallerShare_bounds _ _).2 ht).trans (by linarith only [hb])
+  by_cases h : PathSample.baseRtt (extractHyper p.1) dep.sender i ≤ room+room
+  · unfold propagationCredit
+    dsimp only
+    rw [abs_mul, abs_of_nonneg (PathSample.baseRtt_nonneg _ _ _)]
+    refine mul_le_mul_of_nonneg_left
+      ((mul_le_mul_of_nonneg_left (smallerShare_le hi p) ht).trans_eq ?_) (Real.exp_pos _).le
+    unfold t admittedRtt
+    rw [ite_eq_left h]
+    ring
+  · have ht0 : t = 0 := ite_eq_right h
+    rw [ht0, zero_mul, mul_zero]
+    exact propagationCredit_nonneg dep p i
+
+/-- A lower bound for the clipped physical propagation deduction.
+Only the auxiliary share envelope is independent of RTT. The actual
+directional spread can depend on all the shared path scores. -/
+theorem clippedPropagation_lower (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
+    {room : ℝ} (hr : 0 ≤ room) :
+    ENNReal.ofReal (Real.exp (-maxClockLogRate)) *
+      ((∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt dep.sender i (room+room) θ) ∂hyperMeasure) *
+        ENNReal.ofReal (max 0 (1/2 - Real.sqrt (splitMomentCap pop.splitCap)))) ≤
+      ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (min room (propagationCredit dep p i)) ∂unifiedMeasure := by
+  let t := admittedRtt (R := R) dep.sender i (room+room)
+  let f := fun ω : DynSpace H R => smallerShare pop.splitCap (ω (.pairSplitG (pairOf dep.sender i hi)))
+  have hm : Measurable f := (measurable_smallerShare _).comp (measurable_pi_apply _)
+  have hf := (smallerShare_mean pop.splitCap).trans_eq
+    (dyn_split_integral (R := R) hi (measurable_smallerShare pop.splitCap)).symm
+  refine (mul_le_mul_right (mul_le_mul_right hf _) _).trans ?_
+  rw [← lintegral_prod_mul (measurable_admittedRtt _ _ _).ennreal_ofReal.aemeasurable
+    hm.ennreal_ofReal.aemeasurable, ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun p => ?_
+  rw [← ENNReal.ofReal_mul (admittedRtt_nonneg _ _ _ _), ← ENNReal.ofReal_mul (Real.exp_pos _).le]
+  exact ENNReal.ofReal_le_ofReal (admittedShare_le dep hi hr p)
 
 private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ} (hk : 0 ≤ k) :
     let t := admittedRtt (R := R) s i b

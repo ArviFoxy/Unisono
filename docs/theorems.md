@@ -985,7 +985,7 @@ checks the controller makes when it emits each sample. In seconds,
 ```text
 G = exp(κ) (maxLat + min(lqrClampDur, lqrGateFrac × syncErrGate))
 P = exp(κ) / rate
-Eⱼ = exp(κ) √timingFrameSq(cfg, params, j, 1).
+Eⱼ = exp(κ) timingFrameRms(cfg, params, j, 1, Qⱼ).
 ```
 
 The later endpoint of the first covering pair bounds the interpolated
@@ -1046,12 +1046,42 @@ last position played before the scoring horizon.
 
 Write V = rate × exp(κ) for the maximum sample rate. A source frame
 lasts at least 1/V seconds, so a rate of V × c.missed on an uncovered
-frame pays for one skip. The timing allowance already includes a
-deterministic amount Mⱼ on every frame. With the network and slope
-terms from `clockTerms`, the remaining charge is
+frame pays for one skip. Let Sⱼ be the sum of the network and slope
+terms in `clockTerms`. Reserve enough of Sⱼ for the sync charge alone
+to cover a skip when possible. If c.sync is zero retain all of Sⱼ.
 
 ```text
-dⱼ = exp(κ) (networkⱼ + slopeⱼ)
+Zⱼ = min(Sⱼ, √(V × c.missed / c.sync))   when c.sync > 0
+Lⱼ = Sⱼ − Zⱼ.
+```
+
+For a path with round-trip floor T and directional fraction f, both
+one-way delays are at least T × (1/2 − |f − 1/2|). Every accepted
+exchange therefore permits the following deduction in clock units.
+
+```text
+d = min(Lⱼ, exp(−κ) T (1/2 − |f − 1/2|))
+(Sⱼ − d)² ≤ Sⱼ² − (Sⱼ + Zⱼ) d.
+```
+
+[The propagation proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
+lower-bounds the mean deduction using only paths with T ≤ 2Lⱼ.
+It bounds the smaller fraction from below by a function of the
+independent Gaussian split innovation. This leaves the dependence
+between RTT and the directional spread unrestricted by the proof.
+With n the CDF resolution chosen for the analysis, the kernel uses
+
+```text
+mⱼ = exp(−κ) admittedRttMeanLower(π, 2Lⱼ, n) max(0, 1/2 − √splitMomentCap(splitCap))
+Qⱼ = √max(Zⱼ², Sⱼ² − (Sⱼ + Zⱼ) mⱼ).
+```
+
+The full population enters this expectation, including paths where
+playback never starts. The receiver needs no physical delay inputs.
+The deterministic part Mⱼ of the timing allowance on each frame is now
+
+```text
+dⱼ = exp(κ) Zⱼ
 Mⱼ = c.sync (B + dⱼ)² + c.latency (G + dⱼ) + c.tracking (G + P + dⱼ)²
 output and skip rate = V × outputPrice + meanⱼ max(0, V × c.missed − Mⱼ).
 ```

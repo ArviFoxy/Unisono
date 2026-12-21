@@ -84,10 +84,37 @@ def guardLatency (p : DerivedParams K) : K :=
 def guardSeconds (p : DerivedParams K) : K :=
   sMul (sExp maxClockLogRateK) (guardLatency p)
 
+/-- Keep enough of the fixed clock allowance to cover an unplayed
+frame through the sync price alone. If even the full allowance falls
+short, leave it intact for the joint timing and skip calculation. -/
+def clockReserve (fixed rate : K) (c : EvalWeights K) : K :=
+  if AlgScalar.lt s0 c.sync then
+    sMin fixed (AlgScalar.sqrt (sDiv (playbackRateCap c.missed rate) c.sync))
+  else fixed
+
+/-- Lower bound on the mean of the smaller one-way propagation time
+clipped at room. Only count paths whose entire half RTT fits. -/
+def propagationMeanLower (pi room : K) (pairs : Nat) : K :=
+  let half := sDiv s1 (sAdd s1 s1)
+  let share := sMax s0 (sSub half (AlgScalar.sqrt (splitMomentCap prior.splitCap)))
+  let rtt := admittedRttMeanLower pi (sAdd room room) pairs
+  sMul (sExp (sSub s0 maxClockLogRateK)) (sMul rtt share)
+
+/-- For a deduction d between zero and fixed − reserve, the squared
+allowance falls by at least (fixed + reserve) d. -/
+def fixedClockRms (pi fixed reserve : K) (pairs : Nat) : K :=
+  let mean := propagationMeanLower pi (sSub fixed reserve) pairs
+  let saved := sMul (sAdd fixed reserve) mean
+  AlgScalar.sqrt (sMax (square reserve) (sSub (square fixed) saved))
+
 /-- RMS excess over the guard, after converting the sender clock
 to physical time. Include both device timestamps in the estimate. -/
-def lateRms (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
-  sMul (sExp maxClockLogRateK) (AlgScalar.sqrt (timingFrameSq cfg p r s1))
+def lateRms (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) (r : Fin R) : K :=
+  let t := clockTerms cfg p r
+  let fixed := sAdd t.network t.slope
+  let rms := fixedClockRms pi fixed (clockReserve fixed cfg.rate c) pairs
+  sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 rms)
 
 def speakerMean (f : Fin R → K) : K :=
   sDiv ((List.finRange R).foldl (fun acc r => sAdd acc (f r)) s0) (AlgScalar.ofNat R)
@@ -136,7 +163,7 @@ adding drift, device errors and any startup correction. -/
 def timingBase (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
   let stretch := sExp maxClockLogRateK
   let t := clockTerms cfg p r
-  let b := sMul stretch (sAdd t.network t.slope)
+  let b := sMul stretch (clockReserve (sAdd t.network t.slope) cfg.rate c)
   let g := guardSeconds p
   let span := sAdd g (sDiv stretch cfg.rate)
   sAdd (sAdd (sMul c.sync (square (sAdd (syncRadius cfg p) b))) (sMul c.latency (sAdd g b)))
@@ -150,18 +177,19 @@ def skipRemainder (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights
 /-- Use one common center for synchronization and charge each speaker
 its own RMS excess. The early endpoint for tracking includes one sample
 period. Price the remaining target tail separately at the guard. -/
-def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) :
-    K × K × K :=
+def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) : K × K × K :=
   let g := guardSeconds p
   let span := sAdd g (sDiv (sExp maxClockLogRateK) cfg.rate)
   let radius := syncRadius cfg p
-  let e := lateRms cfg p
+  let e := lateRms cfg p c pi pairs
   (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
    sMul c.latency (speakerMean fun r => sAdd g (e r)),
    sMul c.tracking (speakerMean fun r => square (sAdd span (e r))))
 
-def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
-  let (sync, latency, tracking) := timingCharges cfg p c
+def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) : K :=
+  let (sync, latency, tracking) := timingCharges cfg p c pi pairs
   let fixed := outputRate cfg.rate p.knobs.speedBound c
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   let skips := speakerMean (skipRemainder cfg p c)

@@ -843,17 +843,22 @@ def pairRateRms : K :=
     (AlgScalar.sqrt (sMul (sMul (sQ 4 1) (sExp (sMul (sQ 4 1) maxClockLogRateK)))
       oscillatorEnvelopeSq))
 
-/-- Squared RMS allowance for clock error plus a nonnegative multiple
-of the two device errors. Zero isolates the clock, one prices all three
-terms in the play-time inequality. -/
-def timingFrameSq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (device : K) : K :=
+/-- Add drift and both timestamp errors to the RMS allowance for the
+fixed part of the clock correction. -/
+def timingFrameRms [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (device fixed : K) : K :=
   let t := clockTerms cfg p r
-  let fixed := sAdd t.network t.slope
   let drift := sMul t.driftArm pairRateRms
   let capture := sMul device (AlgScalar.sqrt (captureFrameSq cfg p.knobs))
   let playback := sMul (sAdd t.readFactor device) (AlgScalar.sqrt (playbackFrameSq cfg p.knobs r))
-  squared (sAdd (sAdd fixed drift) (sAdd capture playback))
+  sAdd (sAdd fixed drift) (sAdd capture playback)
+
+/-- Squared RMS allowance using the full admission limit. Zero isolates
+the clock, one prices all three terms in the play-time inequality. -/
+def timingFrameSq [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (device : K) : K :=
+  let t := clockTerms cfg p r
+  squared (timingFrameRms cfg p r device (sAdd t.network t.slope))
 
 /-- Playback-side hardware timestamp outlier clamp
 (`[now + physRateBoundK² * lead - 2 * outClampSpan - tol, now + physRateBoundK² * lead + tol]`). -/

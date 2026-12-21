@@ -178,6 +178,10 @@ The coordination line shows how far the sender's chosen delays can
 spread, then adds the playback gate and clock stretch. Synchronization
 uses the smaller of this radius and the absolute playback radius before
 charging each speaker's clock correction and timestamp errors.
+The Bellman clock line shows how much of the fixed allowance is
+reserved for skipped frames and how much can be deducted using the
+population distribution of one-way propagation delays. The receiver
+has no access to either realized delay.
 The long-run comparison uses the smaller of the replay and timing
 upper rates. It covers silence for
 every weight profile, so the ratio only quantifies how loose the current

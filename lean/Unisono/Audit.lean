@@ -282,6 +282,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.unifiedTightSolution_timestamp_longRun_sq_le,
     ``Unisono.Solutions.Adaptive.Unified.pktJitter_eq_scale_mul,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.pairRateRms,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.timingFrameRms,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.timingFrameSq,
     ``Unisono.Solutions.Tight.unified_pktJitter_min_tail_le,
     ``Unisono.Solutions.Tight.nicAsymScale,
@@ -307,6 +308,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.fencedClockError_le,
     ``Unisono.Solutions.Tight.endpointClockError_le,
     ``Unisono.Solutions.Tight.timingEnvelope,
+    ``Unisono.Solutions.Tight.timingEnvelope_frameBound,
     ``Unisono.Solutions.Tight.timingEnvelope_longRun_sq_le,
     ``Unisono.Solutions.Tight.playedTimingSq,
     ``Unisono.Solutions.Tight.unifiedTightSolution_timing_longRun_sq_le,
@@ -460,6 +462,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.unified_baseRtt_sq_trunc_lintegral_le,
     ``Unisono.Solutions.Tight.truncatedRttSqUpper_real,
     ``Unisono.Solutions.Tight.admittedRttMeanLower_real,
+    ``Unisono.Solutions.Tight.clippedPropagation_lower,
     ``Unisono.Solutions.Tight.splitOdds_first_moment,
     ``Unisono.Solutions.Tight.splitOddsBudget_real,
     ``Unisono.Solutions.Tight.splitCredit_pos_iff,
@@ -612,6 +615,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.controller_excess_le_coarseRate,
     ``Unisono.Solutions.Tight.Bellman.comparisonLower,
     ``Unisono.Solutions.Tight.Bellman.comparisonLower_le,
+    ``Unisono.Solutions.Tight.Bellman.propagationMeanLower,
+    ``Unisono.Solutions.Tight.Bellman.propagationMeanLower_le,
+    ``Unisono.Solutions.Tight.Bellman.fixedClockRms,
     ``Unisono.Solutions.Tight.Bellman.lateRms,
     ``Unisono.Solutions.Tight.Bellman.holdBudget,
     ``Unisono.Solutions.Tight.Bellman.commandRadius,
@@ -686,6 +692,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.clockReserve,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_sq_mul_le,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_iff,
     ``Unisono.Spec.UnifiedWorld.split1D_affinity_ge,
