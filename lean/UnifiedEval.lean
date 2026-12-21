@@ -3581,7 +3581,7 @@ private def testLossClearance : IO Unit := do
     "beacon release keeps only a delay protected against regime redraws"
   let calm := fun _ _ t : Float => t
   let stable := fun _ : Float => (0 : Int)
-  let nominal := fun _ : Float => Float.exp (1/5) * 0.75
+  let nominal := fun _ : Float => Float.exp population.couplingMod.abs * 0.75
   let paid := stormTransmit (queueWait 12) (queueWait 11) 3 stable stable nominal nominal
   -- Work remains until 12 and 8 in departure coordinates. Starting
   -- at 5, the earliest combined cost is attained by waiting until 8.
@@ -4046,9 +4046,19 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
   check (close targetFourth (median ^ 4 * Float.exp (8 * spread * spread)))
     "fourth moment of the target law"
   let c : EvalWeights Float := ⟨2,3,5,7,11,13⟩
-  check (close (overflowTail 1 c 1) (2 * overflowTail 1 c 2) &&
-    overflowTail 1 c 1 > 0 && overflowTail 1 { c with tracking := 0 } 1 == 0)
-    "doubling the tracking budget halves the tail, zero tracking removes it"
+  let period := Float.exp maxClockLogRateK
+  check (close (trackingBudget period 1 4) ((period+2)^2) &&
+    close (trackingBudget period 5 4) 25 &&
+    close (fourthPrice 1 c 4) (period * c.tracking * (1+period/2) / 16) &&
+    overflowTail 1 c 1 > 2 * overflowTail 1 c 2 &&
+    overflowTail 1 { c with tracking := 0 } 1 == 0)
+    "both playback endpoints, the tracking remainder and zero tracking"
+  for z in [(0.01 : Float), 1, 4, 100] do
+    for x in [(0 : Float), 0.1, 1, 3, 10, 100] do
+      let cost := max ((x + period)^2) ((x - 2)^2)
+      check (period * c.tracking * cost ≤
+        period * c.tracking * trackingBudget period 2 z + fourthPrice 1 c z * x^4 + 1e-10)
+        "target tracking split must cover both endpoint losses"
 
 private def testFillPrice (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float)
     (costs : EvalWeights Float) (small gradual : DerivedParams Float) (high : List (Fin 2 × Float))
@@ -5177,7 +5187,8 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   let prices := [weights.sync, weights.latency, weights.tracking, weights.roughness,
     weights.missed, weights.discontinuities]
   IO.println (s!"  joint prefix estimates, blind/floor {ratio sim floor} " ++
-    s!"charge/blind {ratio u sim}, blind/oracle unavailable")
+    s!"charge/blind {ratio u sim} charge/floor {ratio u floor} " ++
+    s!"twice charge/silence {ratio (2*u) silence}, blind/oracle unavailable")
   IO.println "  weighted contributions to joint ratios, charge/floor, blind/floor, 2*charge/silence"
   for name in names, w in prices, a in components charged, b in components observed do
     IO.println s!"    {name} {ratio (w*a) floor} {ratio (w*b) floor} {ratio (2*w*a) silence}"
@@ -5300,6 +5311,13 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       s!"drift envelope exceeds RTT per million {showMillionths risk}")
   return integrated
 
+/-- For known positive quantities, distinguish a small value from underflow. -/
+private def fmtTail (x : Float) (digits : Nat) : String :=
+  if x == 0 then "underflow"
+  else if x * (10 ^ digits : Nat).toFloat < 1 then
+    s!"10^({fmtF (Float.log x / Float.log 10) digits})"
+  else fmtF x digits
+
 private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
     IO Unit := do
   let z := drain * drain
@@ -5315,12 +5333,14 @@ private def reportComparison (label : String) (rate u drain T : Float) (c : Eval
   unless z > 0 && cut.isFinite && tail.isFinite && boundary.isFinite &&
       0 ≤ tail && 0 ≤ boundary && 0 ≤ cut do
     throw (IO.userError "Invalid Bellman comparison threshold or tail")
-  IO.println (s!"{label} Bellman clipping z {fmtF z 6} s² fourth moment {fmtF targetFourth 12} s⁴ " ++
+  IO.println (s!"{label} Bellman clipping z {fmtF z 6} s² fourth moment {fmtTail targetFourth 12} s⁴ " ++
     s!"step {fmtF step 8} slot {fmtF slot 8} bias {fmtF bias 8} skips {fmtF c.missed 8} " ++
     s!"frame {fmtF frame 8} startup {fmtF startup 8}")
+  let longRun := if c.tracking == 0 then "≤ 0 /s"
+    else if tail == 0 then "underflow" else s!"≤ {fmtTail tail 14} /s"
   IO.println (s!"{label} Bellman comparison threshold {fmtF cut 6} /s (coarse finiteness bound), " ++
-    s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s, " ++
-    s!"long-run ≤ {fmtF tail 14} /s")
+    s!"overflow at this threshold ≤ {fmtF (boundary / T + tail) 12} /s over {T} s from zero, " ++
+    s!"long-run {longRun}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) : IO (List Trial) := do
@@ -5405,14 +5425,6 @@ private def printTimestampBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKn
     frames s!"playback {r.val}" (playbackFrameSq cfg kn r)
     frames s!"capture + playback {r.val}" (timestampFrameSq cfg kn r)
     emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
-
-/-- A finite positive threshold has a positive Gaussian tail. Distinguish
-a small probability from floating-point underflow even in the printed report. -/
-private def fmtTail (x : Float) (digits : Nat) : String :=
-  if x == 0 then "underflow"
-  else if x * (10 ^ digits : Nat).toFloat < 1 then
-    s!"10^({fmtF (Float.log x / Float.log 10) digits})"
-  else fmtF x digits
 
 private def reportForcedMiss (rate ceiling price : Float) (pairs : Nat) (label : String) :
     IO Float := do
@@ -5542,20 +5554,9 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
-  -- Static propagation and playback use the supplied law. The other
-  -- analytical comparisons below still require the historical inputs.
-  if !proofReports then
-    if 0 < o.staticRuns then
-      let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
-      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
-    let trials ← collectTrials cfg params w o label
-    let mean := summarizeShifted trials 0
-    IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
-    reportCosts trials
-    IO.println s!"  pending roughness /run {mean (fun t => t.result.pending.toFloat)}"
-    return
+  if o.warm == 0 || o.limitsOnly then
+    reportComparison label cfg.rate tkn.speedBound age o.seconds.toFloat weights
   if o.warm == 0 then
-    reportComparison label cfg.rate tkn.speedBound age w.stop weights
     let drain := max age w.drain
     let endTime := w.stop + drain
     let count := handoversThrough cfg endTime
@@ -5567,6 +5568,76 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       throw (IO.userError "Invalid Bellman handover cutoff or terminal charge")
     IO.println (s!"{label} Bellman prefix {handoversThrough cfg w.stop} handovers through score, " ++
       s!"{count} through {fmtF drain 6} s drain, terminal loss at most {fmtF allowance 14} /s")
+  let tailCap := roughnessDrainCap cfg.rate tkn.speedBound w.drain
+  let pending (t : Trial) := tailCap * t.result.pending.toFloat /
+    ((max 1 R).toFloat * o.seconds.toFloat)
+  let chargedCosts (t : Trial) := {t.result.costs with
+    roughness := t.result.costs.roughness + pending t}
+  let averageCosts (trials : List Trial) (v : Trial → CostVec Float) :=
+    ((trials.map fun t => (v t).scale t.weight).foldl CostVec.add CostVec.zero).scale
+      (1/o.runs.toFloat)
+  let runPlayback : IO (List Trial) := do
+    let trials ← collectTrials cfg params w o label
+    let mean := summarizeShifted trials 0
+    IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
+    if o.windows && o.warm == 0 then
+      -- Full prefix, including outputs before capture zero. Keep the
+      -- drain allowance separate from the observed playback.
+      let cap := playbackRateCap weights.missed cfg.rate
+      let paid (t : Trial) := (chargedCosts t).weightedSum weights
+      let gap (t : Trial) := clippedDifference cap (paid t) t.arrival.floor
+      let excess (t : Trial) := max 0 (paid t - cap)
+      for t in trials do
+        let tol := 1e-8 * (1 + paid t)
+        unless (paid t).isFinite && -tol ≤ gap t && t.arrival.floor ≤ cap &&
+            (paid t - t.arrival.floor - gap t - excess t).abs ≤ tol do
+          throw (IO.userError "Capped prefix and excess do not recover the full playback charge")
+      IO.println (s!"  full prefix estimate/s cap {fmtF cap 5} playback with drain {mean paid} " ++
+        s!"clipped {mean (fun t => min cap (paid t))} excess {mean excess} " ++
+        s!"physical floor {mean (·.arrival.floor)} clipped minus floor {mean gap}")
+      -- Remove pre-capture misses before clipping the physical floor.
+      -- Keep the playback drain charge separate from the observation.
+      let avg (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum / o.runs.toFloat
+      let before := avg (·.arrival.beforeZero)
+      let after (v : CostVec Float) := {v with missed := v.missed - before}
+      let billed := after (averageCosts trials chargedCosts)
+      let floor := avg (·.arrival.floorFromZero)
+      let silence := avg (·.arrival.silence) - weights.missed * before
+      let fromZero (t : Trial) := paid t - weights.missed * t.arrival.beforeZero
+      for t in trials do
+        unless t.arrival.floorFromZero ≤ fromZero t + 1e-8 * (1 + paid t) do
+          throw (IO.userError "The arrival floor exceeds playback after removing pre-capture misses")
+      IO.println (s!"  playback from zero, prefix estimates only, charge {mean fromZero} " ++
+        s!"arrival floor {mean (·.arrival.floorFromZero)} " ++
+        s!"gap {mean (fun t => fromZero t - t.arrival.floorFromZero)} silence {fmtF silence 6}")
+      if billed.weightedSum weights ≥ silence then
+        IO.println "  coarse finiteness bound from zero, playback charge reaches silence"
+      reportPrefix "playback from zero" weights (after (averageCosts trials (·.result.costs))) billed floor silence
+    let openRuns := trials.filter (·.result.pendingFrames != 0)
+    let replayCount := if age > w.drain then openRuns.length else 0
+    IO.println (s!"  drain check {openRuns.length}/{o.runs} runs with frames beyond the last position, " ++
+      s!"replayed {replayCount}, weighted cost added {mean (·.addedFrameCost)}")
+    if trials.any (fun t => t.result.pending != 0) then
+      IO.println (s!"  observed total omits pending roughness. Charges include a weighted allowance " ++
+        s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
+    if o.windows then
+      IO.println s!"  packets across links /s {mean (fun t => t.sent.toFloat/o.seconds.toFloat)}"
+      IO.println s!"  spare copies across links /s {mean (fun t => t.copies.toFloat/o.seconds.toFloat)}"
+      if spareWindowFits cfg params then
+        IO.println s!"  spare denials above handover span across links /s {mean (fun t =>
+          t.skippedCopies.toFloat/o.seconds.toFloat)}"
+      IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
+        s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
+    reportCosts trials
+    return trials
+  -- The remaining historical comparisons are separate from the supplied-law report.
+  if !proofReports then
+    if 0 < o.staticRuns then
+      let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
+      let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
+    let trials ← runPlayback
+    IO.println s!"  pending roughness /run {summarizeShifted trials 0 (fun t => t.result.pending.toFloat)}"
+    return
   let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
   let pi := Float.acos (-1)
   if 0 < R then
@@ -5711,50 +5782,10 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
       s!"spare window fits {spareWindowFits cfg params}, handover span {freshSpan cfg}, " ++
       s!"empty-window limit {repairQuota params (repairSlots cfg params 0 [])}")
   if o.limitsOnly then return
-  let trials ← collectTrials cfg params w o label
+  let trials ← runPlayback
   let mean := summarizeShifted trials 0
-  let tailCap := roughnessDrainCap cfg.rate tkn.speedBound w.drain
-  let pending (t : Trial) := tailCap * t.result.pending.toFloat /
-    ((max 1 R).toFloat * o.seconds.toFloat)
-  let chargedCosts (t : Trial) := {t.result.costs with
-    roughness := t.result.costs.roughness + pending t}
-  let average (v : Trial → CostVec Float) :=
-    ((trials.map fun t => (v t).scale t.weight).foldl CostVec.add CostVec.zero).scale
-      (1/o.runs.toFloat)
+  let average := averageCosts trials
   let observed := average (·.result.costs)
-  let c (f : CostVec Float → Float) := mean fun t => f t.result.costs
-  IO.println s!"{label} weighted total {c (CostVec.weightedSum weights)}"
-  if o.windows && o.warm == 0 then
-    -- Full prefix, including outputs before capture zero. Keep the
-    -- drain allowance separate from the observed playback.
-    let cap := playbackRateCap weights.missed cfg.rate
-    let paid (t : Trial) := (chargedCosts t).weightedSum weights
-    let gap (t : Trial) := clippedDifference cap (paid t) t.arrival.floor
-    let excess (t : Trial) := max 0 (paid t - cap)
-    for t in trials do
-      let tol := 1e-8 * (1 + paid t)
-      unless (paid t).isFinite && -tol ≤ gap t && t.arrival.floor ≤ cap &&
-          (paid t - t.arrival.floor - gap t - excess t).abs ≤ tol do
-        throw (IO.userError "Capped prefix and excess do not recover the full playback charge")
-    IO.println (s!"  full prefix estimate/s cap {fmtF cap 5} playback with drain {mean paid} " ++
-      s!"clipped {mean (fun t => min cap (paid t))} excess {mean excess} " ++
-      s!"physical floor {mean (·.arrival.floor)} clipped minus floor {mean gap}")
-  let openRuns := trials.filter (·.result.pendingFrames != 0)
-  let replayCount := if age > w.drain then openRuns.length else 0
-  IO.println (s!"  drain check {openRuns.length}/{o.runs} runs with frames beyond the last position, " ++
-    s!"replayed {replayCount}, weighted cost added {mean (·.addedFrameCost)}")
-  if trials.any (fun t => t.result.pending != 0) then
-    IO.println (s!"  observed total omits pending roughness. Charges include a weighted allowance " ++
-      s!"in trillionths of a cost unit/s {mean (fun t => 1e12 * weights.roughness * pending t)}")
-  if o.windows then
-    IO.println s!"  packets across links /s {mean (fun t => t.sent.toFloat/o.seconds.toFloat)}"
-    IO.println s!"  spare copies across links /s {mean (fun t => t.copies.toFloat/o.seconds.toFloat)}"
-    if spareWindowFits cfg params then
-      IO.println s!"  spare denials above handover span across links /s {mean (fun t =>
-        t.skippedCopies.toFloat/o.seconds.toFloat)}"
-    IO.println (s!"  retries across links /s {mean (fun t => t.retries.toFloat/o.seconds.toFloat)} " ++
-      s!"largest batch {trials.foldl (fun n t => max n t.largestBatch) 0}")
-  reportCosts trials
   IO.println s!"  muted /s {mean (·.result.muted)} extra misses /s {mean (·.result.skipped)}"
   IO.println (s!"  resume drift /s {mean (·.result.resumeClock)} latency drop /s {mean (·.result.resumeLatency)} " ++
     s!"whole-frame cap /s {mean (·.result.resumeLimit)}")
@@ -6561,6 +6592,14 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   testQueueLoads
   let base ← IO.ofExcept (decodePrior proofPriorJson)
   testSignedPropagation base
+  -- Probe the shared arrival calculation with a fixed nominal coupling.
+  -- The worst sign of the OU modulation depends on the supplied coefficient.
+  for a in [(-2 : Float), 0, 2] do
+    let _p : WorldPrior Float := {base with couplingMod := a}
+    let regime (t : Float) : Int := if t < 3 then 0 else 1
+    let share := stormShare regime (fun _ => 0.5) 0
+    unless (share 2 1 - 0.5 * Float.exp (-a.abs)).abs < 1e-12 && share 3 1 == 0 do
+      throw (IO.userError "Storm allowance must use the population modulation and expire on redraw")
   let mute (slope cutoff : Float) :=
     let _p : WorldPrior Float := {base with rtt := ⟨1,slope,1⟩}
     forcedMuteProbUpper (Float.acos (-1)) cutoff 2
@@ -6846,6 +6885,7 @@ def main (args : List String) : IO Unit := do
     for (label,weights) in batch do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
+      reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat weights
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn.maxReplyLag weights
       printClockBounds cfg p label

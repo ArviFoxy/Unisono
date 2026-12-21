@@ -5,8 +5,6 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 public import Unisono.Spec.Models.ProofPriorReal
 
-open scoped Unisono.Spec.ProofPrior
-
 /-!
 # Admissible continuations at a sender handover
 
@@ -30,6 +28,10 @@ open Unisono.Solutions.Adaptive (handle_views_eq)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
+section Comparison
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) (u : ℝ) (L : ℝ≥0) (n : ℕ)
 
@@ -38,7 +40,7 @@ when the missed-sample price is zero. -/
 def cap : ℝ≥0∞ :=
   max (ENNReal.ofReal (playbackRateCap c.missed dep.rate)) L
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 theorem cap_ne_top : cap dep c L ≠ ⊤ :=
   (max_lt ENNReal.ofReal_lt_top ENNReal.coe_lt_top).ne
 
@@ -109,12 +111,13 @@ theorem arrival_le_root (hu : 0 ≤ u) (hu' : u < 1) :
   exact min_le_min hcap (ENNReal.div_le_div_right
     (Arrival.prefixCharge_le dep p la τ hτ.carriesFrames c n hu hu' hp) _)
 
-def floor : ℝ≥0∞ :=
-  max (unifiedNonGaugeFloor dep c u) (limsup (root dep la c u L) atTop)
+/-- Optimize the clipped prefix over all admissible policies before
+taking the horizon limit. This requires no closed-form analytic floor. -/
+def rootLimit : ℝ≥0∞ := limsup (root dep la c u L) atTop
 
-theorem arrivalFloor_le_floor (hu : 0 ≤ u) (hu' : u < 1) :
-    Arrival.arrivalFloor dep la c u ≤ floor dep la c u L := by
-  refine max_le_max le_rfl ?_
+theorem arrivalLimit_le_rootLimit (hu : 0 ≤ u) (hu' : u < 1) :
+    Arrival.arrivalLimit dep la c u ≤ rootLimit dep la c u L := by
+  unfold Arrival.arrivalLimit rootLimit
   have h : Tendsto (fun k : ℕ => k + 1) atTop atTop := tendsto_add_atTop_nat 1
   refine le_trans ?_ (h.limsup_comp_le_limsup (u := root dep la c u L))
   refine limsup_le_limsup ?_
@@ -123,10 +126,10 @@ theorem arrivalFloor_le_floor (hu : 0 ≤ u) (hu' : u < 1) :
   rw [Nat.cast_add,Nat.cast_one] at hk
   exact hk
 
-theorem floor_le_leastExpectedCost {τ : CodedSolution H R M}
+theorem rootLimit_le_leastExpectedCost {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c u M τ) :
-    floor dep la c u L ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
-  refine max_le hτ.nonGaugeFloor_le_leastExpectedCost ?_
+    rootLimit dep la c u L ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  unfold rootLimit
   refine (limsup_le_limsup (Eventually.of_forall fun k => root_le dep la c u L k hτ)).trans ?_
   exact τ.limsup_lintegral_le_leastExpectedCost_of_part tendsto_natCast_atTop_atTop
     (cap_ne_top dep c L) (fun _ _ => min_le_left ..) (fun _ _ => le_rfl)
@@ -292,8 +295,31 @@ theorem excess_le_losses (B : ℕ → ℕ) {τ : CodedSolution H R M}
     limsup (fun k => losses dep la c L k hk (B k) (senderLoss dep la c L k hk)) atTop := by
   rw [tsub_le_iff_left,avg_eq dep la c kn.speedBound L
     (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg)]
-  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
+  have h := rootLimit_le_leastExpectedCost dep la c kn.speedBound L hτ
   refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
   exact (limsup_congr (Eventually.of_forall fun k => price_balance dep la c L k hk (B k))).le
+
+end Comparison
+
+/-! ## Combination with the historical analytic non-gauge bound
+
+Only this extra lower bound uses the original inputs. All the decision
+comparisons above and downstream use the population-specific root limit. -/
+open scoped Unisono.Spec.ProofPrior
+
+variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights) (u : ℝ) (L : ℝ≥0)
+
+def floor : ℝ≥0∞ :=
+  max (unifiedNonGaugeFloor dep c u) (rootLimit dep la c u L)
+
+theorem arrivalFloor_le_floor (hu : 0 ≤ u) (hu' : u < 1) :
+    Arrival.arrivalFloor dep la c u ≤ floor dep la c u L :=
+  max_le_max le_rfl (arrivalLimit_le_rootLimit dep la c u L hu hu')
+
+theorem floor_le_leastExpectedCost {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c u M τ) :
+    floor dep la c u L ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c :=
+  max_le hτ.nonGaugeFloor_le_leastExpectedCost (rootLimit_le_leastExpectedCost dep la c u L hτ)
 
 end Unisono.Solutions.Tight.Bellman

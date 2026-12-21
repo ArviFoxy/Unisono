@@ -267,6 +267,10 @@ private theorem index_some {Msg : Type} (dst : H) (sym : ℕ × ℕ) (start : �
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
 
+section History
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 def handoverStep (b : ℕ) :=
   Classical.choose (unifiedTightSolution_exists_handed_step dep la c hk p la b)
 
@@ -334,6 +338,8 @@ theorem handover_facts (b : ℕ) :
     unfold σ
     rw [unifiedTightSolution_append]
     rfl
+
+end History
 
 private theorem capture_held (b : ℕ) (hkept : (unifiedWorld dep p).source.kept b) :
     let bs := (AlgConfig.ofDeployment dep).capBlock

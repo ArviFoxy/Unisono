@@ -69,8 +69,10 @@ have finite backlog almost surely, and each can be active at time zero
 with positive probability. The controller's admissibility, the cost of
 silence, the [device timestamp bound](docs/theorems.md#timestamps-on-played-frames)
 and the [clock correction bound](docs/theorems.md#clock-correction-on-played-frames)
-also accept the supplied law. The end-to-end cost comparison still depends
-on the historical population.
+also accept the supplied law. So do the Bellman comparison and the
+[physical arrival bound](docs/theorems.md#how-the-comparisons-fit-together).
+The separate service and analytic network outage bounds still depend on
+the historical population.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
 controller on a three-host, two-speaker example. The Lean specification
@@ -144,9 +146,12 @@ the weights on the six objective terms. Weights are symbolic in the proofs.
 | LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 | 1 |
 
 Use `--profile Live` to select a single row, `--windows` to inspect sender
-decisions, and `--trace-levels` to see level changes. With `--proof-prior --warm 0`, the
-evaluator also reports the sender decision count and the bound on the cost
-that later decisions could still save on the scored prefix. The evaluator uses
+decisions, and `--trace-levels` to see level changes. With either prior input,
+`--warm 0` reports the sender decision count and how much later decisions
+could still save on the scored prefix. Add `--windows` to compare playback
+to the arrival floor after subtracting misses before capture begins.
+The [clipping terms](docs/theorems.md#how-much-can-clipping-hide) also
+appear with `--limits-only`. The evaluator uses
 finite histories, time grids, and `Float` arithmetic. A short run checks
 behavior. Its observed costs and ratios are estimates, and do not certify
 a bound over the whole prior.
@@ -162,7 +167,9 @@ a bound over the whole prior.
 
 The [Bellman comparison](lean/Unisono/Bellman/Settlement.lean) bounds
 long-run excess cost using a finite sum of decision losses at each horizon,
-an initial policy restriction, and the cost above a comparison cap. The
+an initial policy restriction, and the cost above a comparison cap.
+[Overflow](lean/Unisono/Bellman/Overflow.lean) bounds that last term and
+proves that it vanishes as the cap rises after the horizon limit. The
 [forecast bound](lean/Unisono/Bellman/Forecast.lean) prices sender decisions
 using the difference between two continuations. Its mean-square benchmark
 is the conditional expectation given the sender's history. Bounding the actual

@@ -1240,6 +1240,10 @@ theorem unifiedTightSolution_longRun_missed_deadlines :
   exact congrArg longRun (funext fun t => lintegral_congr
     (accrued_scheduled_eq_deadlines dep la c hk t))
 
+section OtherCosts
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- The other five charges on the actual closed-loop playback. The
 controller still makes every decision with all six weights. -/
 def nonMissPrefix (kn : TightKnobs ℝ) : ℝ≥0∞ :=
@@ -1260,6 +1264,8 @@ private theorem measurable_nonMissPrefix (kn : TightKnobs ℝ) :
   simpa only [World.accruedCost, ENNReal.coe_zero, zero_mul, add_zero, nonMissPrefix] using
     (measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
       (unifiedTightSolution_codedMeasurable dep la c kn) la {c with missed := 0} T)
+
+end OtherCosts
 
 /-- Joint prefix charge in the six original units. Keep the deadline
 split and signed correction on the same path as all five other costs. -/
@@ -1399,6 +1405,10 @@ def recurringCommitmentPrefix (lo hi N : ℕ) : ℝ≥0∞ :=
   nonMissPrefix dep la c T p kn + c.missed *
     (commitmentOutputs dep la c hk T p lo hi N - startupOutputs dep la c hk T p)
 
+section Startup
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- The same removal on the actual playback path. This is a decomposition
 of the cost after running the controller, with its original weights. -/
 def recurringPlaybackPrefix : ℝ≥0∞ :=
@@ -1434,6 +1444,8 @@ theorem accruedCost_eq_startup_add :
   rw [add_right_comm, add_left_comm (↑c.missed * startupOutputs dep la c hk T p),
     ← mul_add, add_tsub_cancel_of_le (startup_le_missed dep la c hk T p)]
 
+end Startup
+
 theorem recurringPlayback_le_commitment (lo hi N : ℕ) :
     recurringPlaybackPrefix dep la c hk T p ≤
       recurringCommitmentPrefix dep la c hk T p lo hi N := by
@@ -1450,6 +1462,10 @@ theorem commitmentPrefix_eq_startup_add (lo hi N : ℕ) :
     (scheduled_le_commitmentOutputs dep la c hk T p lo hi N))
   unfold recurringCommitmentPrefix commitmentPrefix
   rw [add_left_comm, ← mul_add, add_tsub_cancel_of_le h]
+
+section StartupLimit
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 private theorem drop_startup {A B : Time → UnifiedSpace H R → ℝ≥0∞}
     (he : ∀ t q, A t q = c.missed * startupOutputs dep la c hk t q + B t q) :
@@ -1478,7 +1494,9 @@ private theorem drop_startup {A B : Time → UnifiedSpace H R → ℝ≥0∞}
 theorem unifiedTightSolution_avgExpectedCost_eq_recurring :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c =
       longRun fun t => ∫⁻ q, recurringPlaybackPrefix dep la c hk t q ∂unifiedMeasure :=
-  drop_startup dep la c hk (accruedCost_eq_startup_add dep la c hk)
+  drop_startup dep la c hk fun t q => accruedCost_eq_startup_add dep la c hk t q
+
+end StartupLimit
 
 /-- The full-prior long-run charge is unchanged by dropping startup, including
 when the other terms are infinite. Only the dominating count needs measurability. -/
@@ -2424,6 +2442,10 @@ theorem unifiedTightSolution_excess_le_parityStatic_sub_arrival {M : Type}
   exact (unifiedTightSolution_excess_le_parity_sub_arrival dep la c hk he τ hτ).1.trans
     (tsub_le_tsub le_self_add le_rfl)
 
+section CaptureOrigin
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 omit [Fintype H] in
 /-- At the capture origin the entire six-objective bill is known, even
 for a competing policy that can anticipate every future disturbance. -/
@@ -2517,6 +2539,7 @@ theorem arrivalRateFromZero_le {M : Type} (p : UnifiedSpace H R) (τ : CodedSolu
   exact min_le_of_right_le (ENNReal.div_le_div_right (tsub_le_tsub
     (Arrival.prefixCharge_le dep p la τ hstar c T hu hu' hs) le_rfl) _)
 
+omit pop in
 private theorem rate_refund (cap charge debit t : ℝ≥0∞) :
     min cap (charge / t) ≤ debit / t + min cap ((charge - debit) / t) := by
   rcases le_total cap ((charge - debit) / t) with h | h
@@ -2556,6 +2579,16 @@ private theorem floor_refund_eq (cap : ℝ≥0∞) (charge : ℕ → UnifiedSpac
   refine (limsup_add_le_of_nat _ _).trans ?_
   rw [h0.limsup_eq, zero_add]
 
+omit [Fintype H] in
+/-- Removing the common pre-capture payment before clipping preserves
+the arrival lower bound in the limit for every supported population. -/
+theorem arrivalLimitFromZero_eq (u : ℝ) :
+    (limsup (fun n : ℕ => ∫⁻ p, arrivalRateFromZero dep la c ((n : ℝ)+1) u p
+      ∂unifiedMeasure) atTop) = Arrival.arrivalLimit dep la c u :=
+  floor_refund_eq dep c _ fun n p => Arrival.prefixCharge dep p la c ((n : ℝ)+1) u
+
+end CaptureOrigin
+
 def arrivalFloorFromZero (u : ℝ) : ℝ≥0∞ :=
   max (unifiedNonGaugeFloor dep c u)
     (limsup (fun n : ℕ => ∫⁻ p, arrivalRateFromZero dep la c ((n : ℝ)+1) u p
@@ -2565,8 +2598,7 @@ omit [Fintype H] in
 theorem arrivalFloorFromZero_eq (u : ℝ) :
     arrivalFloorFromZero dep la c u = Arrival.arrivalFloor dep la c u := by
   unfold arrivalFloorFromZero Arrival.arrivalFloor
-  congr 1
-  exact floor_refund_eq dep c _ fun n p => Arrival.prefixCharge dep p la c ((n : ℝ)+1) u
+  rw [arrivalLimitFromZero_eq]
 
 /-- The evaluator removes pre-capture misses from every path after
 combining all witnesses, before applying the maximum rate. -/
@@ -2584,6 +2616,10 @@ theorem scanFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arri
   unfold scanFloorFromZero Arrival.scanFloor
   congr 1
   exact floor_refund_eq dep c _ fun n p => (book p n).amount dep la p ((n : ℝ)+1) grid
+
+section PriceFromZero
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 /-- Expected deadline price on the scored interval. Refund the common
 pre-capture cost on each path before clipping the price per second. -/
@@ -2612,6 +2648,14 @@ theorem settledRateFromZero_le {M : Type}
     (h.trans (Arrival.prefixCharge_le dep p la τ hτ.carriesFrames c T
       hk.speedBound_nonneg hk.speedBound_lt_one hs)) le_rfl) _)
 
+omit [Fintype H] in
+theorem settledLimitFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R) :
+    (limsup (fun n : ℕ => settledRateFromZero dep la c ((n : ℝ)+1) (fun p => book p n)) atTop)
+      = Arrival.settledLimit dep la book :=
+  floor_refund_eq dep c _ fun n p => (book p n).settledAmount dep la p ((n : ℝ)+1)
+
+end PriceFromZero
+
 /-- Reprice the selected intervals before taking the maximum over the
 available witnesses. Remove the common pre-capture cost only once. -/
 def settledFloorFromZero {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R) :
@@ -2623,8 +2667,7 @@ omit [Fintype H] in
 theorem settledFloorFromZero_eq {u : ℝ} (book : UnifiedSpace H R → ℕ → Arrival.DeadlineScan c u R) :
     settledFloorFromZero dep la c book = Arrival.settledFloor dep la book := by
   unfold settledFloorFromZero Arrival.settledFloor
-  congr 1
-  exact floor_refund_eq dep c _ fun n p => (book p n).settledAmount dep la p ((n : ℝ)+1)
+  rw [settledLimitFromZero_eq]
 
 /-- The finite-prefix comparison starting at source time zero certifies
 the same unconditional excess. Neither term pays for negative-time outputs. -/

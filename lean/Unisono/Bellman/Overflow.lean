@@ -4,9 +4,6 @@ public import Unisono.Bellman.Output
 import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Removing the clipping remainder
@@ -30,6 +27,8 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel (preCaptureBounds)
 
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [support : TimingSupport population]
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
   (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
   (p : UnifiedSpace H R) {z : ℝ} (hz : 0 < z)
@@ -39,10 +38,6 @@ local notation "S" => unifiedTightSolution dep la c kn
 local notation "F" => CodedSolution.plays (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la
 local notation "C" => EvalWeights.ofWeights c
 local notation "P" => Real.exp maxClockLogRate / dep.rate
-
-section TargetLaw
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ] [TimingSupport population]
 
 /-- The capture time depends on both the host and the device clock.
 Neither reads the target marks, even after regime switches. -/
@@ -68,44 +63,60 @@ theorem targetFourth_capture (i : ℕ) :
   norm_num
   ring
 
-end TargetLaw
+section Tracking
+omit [DecidableEq H] population
 
-omit [DecidableEq H] in
 theorem framePrice_real (D z : ℝ) :
     framePrice dep.rate D C z =
-      P * (c.sync * (D + P)^2 + c.latency * D + c.tracking * (2 * (D + P)^2 + 2*z)) := by
+      P * (c.sync * (D + P)^2 + c.latency * D +
+        c.tracking * max (D^2) ((P + Real.sqrt z)^2)) := by
   let t := Real.exp maxClockLogRateK / dep.rate
   change t * (c.sync * ((D + t) * (D + t)) + c.latency * D +
-    c.tracking * ((1+1) * ((D+t) * (D+t)) + (1+1)*z)) = _
+    c.tracking * max (D*D) ((t + Real.sqrt z) * (t + Real.sqrt z))) = _
   unfold t
-  rw [maxClockLogRateK_eq,one_add_one_eq_two,← sq]
+  rw [maxClockLogRateK_eq, sq, sq, sq]
 
-omit [DecidableEq H] in
 theorem fourthPrice_real (z : ℝ) :
-    fourthPrice dep.rate C z = P * c.tracking / (2*z) := by
-  change Real.exp maxClockLogRateK / dep.rate * (c.tracking : ℝ) / ((1+1)*z) = _
-  rw [maxClockLogRateK_eq,one_add_one_eq_two]
+    fourthPrice dep.rate C z = P * c.tracking * (1 + P / Real.sqrt z) / (4*z) := by
+  let t := Real.exp maxClockLogRateK / dep.rate
+  change t * (c.tracking : ℝ) * (1 + t / Real.sqrt z) / ((1+1)*(1+1)*z) = _
+  unfold t
+  rw [maxClockLogRateK_eq]
+  norm_num
 
-omit [DecidableEq H] in
-private theorem tracking_split (x : ℝ) (hz : 0 < z) :
-    2*x^2 ≤ 2*z + x^4/(2*z) := by
-  rw [← sub_le_iff_le_add',le_div_iff₀ (by positivity : 0 < 2*z)]
-  nlinarith only [sq_nonneg (x^2-2*z)]
+private theorem early_tangent (a x s : ℝ) (ha : 0 ≤ a) (hs : 0 < s) :
+    (a+x)^2 ≤ (a+s)^2 + (1+a/s)*(x^2-s^2) := by
+  rw [← sub_nonneg]
+  convert mul_nonneg (div_nonneg ha hs.le) (sq_nonneg (x-s)) using 1
+  field_simp
+  ring
 
-omit [DecidableEq H] in
+/-- A target can exceed the budget by an arbitrary amount. The tangent
+at √z and the inequality (x² − 2z)² ≥ 0 pay for all such draws. -/
+theorem tracking_split {a : ℝ} (ha : 0 ≤ a) (D x : ℝ) (hz : 0 < z) :
+    max (D^2) ((a+x)^2) ≤
+      max (D^2) ((a + Real.sqrt z)^2) + (1 + a / Real.sqrt z) * (x^4 / (4*z)) := by
+  have h := early_tangent a x _ ha (Real.sqrt_pos.mpr hz)
+  rw [Real.sq_sqrt hz.le] at h
+  have hx : x^2 - z ≤ x^4/(4*z) := by
+    rw [le_div_iff₀ (by positivity : 0 < 4*z)]
+    nlinarith only [sq_nonneg (x^2 - 2*z)]
+  refine max_le ((le_max_left ..).trans (le_add_of_nonneg_right (by positivity))) ?_
+  exact h.trans (add_le_add (le_max_right ..) (mul_le_mul_of_nonneg_left hx (by positivity)))
+
 private theorem frame_split (D x : ℝ) (hd : 0 ≤ D) (hz : 0 < z) :
     (c.sync * ENNReal.ofReal ((D+P)^2) + c.latency * ENNReal.ofReal D +
-      c.tracking * ENNReal.ofReal (2*(D+P)^2 + 2*x^2)) * ENNReal.ofReal P ≤
+      c.tracking * ENNReal.ofReal (max (D^2) ((P+x)^2))) * ENNReal.ofReal P ≤
     ENNReal.ofReal (framePrice dep.rate D C z) +
       ENNReal.ofReal (fourthPrice dep.rate C z) * ENNReal.ofReal (x^4) := by
   have hp := (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le
   rw [framePrice_real,fourthPrice_real,← ENNReal.ofReal_mul (by positivity),
     ← ENNReal.ofReal_add (by positivity) (by positivity)]
   have h : (c.sync * (D+P)^2 + c.latency * D +
-      c.tracking * (2*(D+P)^2 + 2*x^2)) * P ≤
-      P * (c.sync * (D+P)^2 + c.latency * D + c.tracking * (2*(D+P)^2 + 2*z)) +
-      P * c.tracking / (2*z) * x^4 := by
-    have ht := mul_le_mul_of_nonneg_left (tracking_split x hz)
+      c.tracking * max (D^2) ((P+x)^2)) * P ≤
+      P * (c.sync * (D+P)^2 + c.latency * D + c.tracking * max (D^2) ((P+Real.sqrt z)^2)) +
+      P * c.tracking * (1 + P / Real.sqrt z) / (4*z) * x^4 := by
+    have ht := mul_le_mul_of_nonneg_left (tracking_split hp D x hz)
       (mul_nonneg hp c.tracking.coe_nonneg)
     simp only [div_eq_mul_inv] at ht ⊢
     linarith only [ht]
@@ -114,7 +125,42 @@ private theorem frame_split (D x : ℝ) (hd : 0 ≤ D) (hz : 0 < z) :
     ENNReal.ofReal_add (by positivity) (by positivity)]
   simp only [ENNReal.ofReal_mul (NNReal.coe_nonneg _),ENNReal.ofReal_coe_nnreal]
 
+end Tracking
+
 local notation "D" => frameDrain (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+
+include hk in
+/-- Latency is at worst one sample early. Since the target is positive,
+the late endpoint pays at most the squared drain when playback is late
+relative to the target. The early endpoint must include the full target. -/
+theorem trackingCost_le_endpoints (i : ℕ) :
+    (W).trackingCost F i ≤ ENNReal.ofReal (max (D^2) ((P+(W).target i)^2)) := by
+  let a := ENNReal.ofReal (max (D^2) ((P+(W).target i)^2))
+  have h (r : Fin R) : (W).trackingAt F r i ≤ a := by
+    unfold World.trackingAt World.latency World.playTime
+    cases ht : playTime ((W).speaker r).out (F r) i with
+    | none => exact bot_le
+    | some t =>
+      dsimp only [Option.map_some]
+      obtain ⟨hl,hu⟩ := unifiedTightSolution_playTime_bounds dep la c hk p r ht
+      rw [neg_div] at hl
+      have hd := hu.trans ((tightSpeakerHardLatencyCap_le dep r kn).trans
+        (tightHardLatencyCap_le_frameDrain dep la c kn))
+      have hx : 0 ≤ (W).target i := (PathSample.targetLatencyAt_pos (extractHyper p.1)
+        ((W).source.capture i)).le
+      refine ENNReal.ofReal_le_ofReal ?_
+      rcases le_total (t - (W).source.capture i) ((W).target i) with he|he
+      · rw [← neg_sq, neg_sub]
+        exact le_max_of_le_right (pow_le_pow_left₀ (sub_nonneg.mpr he)
+          (by linarith only [hl]) 2)
+      · exact le_max_of_le_left (pow_le_pow_left₀ (sub_nonneg.mpr he)
+          ((sub_le_self _ hx).trans hd) 2)
+  unfold World.trackingCost
+  rcases Nat.eq_zero_or_pos R with rfl | hR
+  · simp
+  refine (mul_le_mul_right (sum_le_sum (fun r _ => h r)) _).trans_eq ?_
+  rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc,
+    ENNReal.inv_mul_cancel (by exact_mod_cast hR.ne') (ENNReal.natCast_ne_top R),one_mul]
 
 include hk hz in
 private theorem frame_le (i : ℕ) :
@@ -135,9 +181,7 @@ private theorem frame_le (i : ℕ) :
     (mul_le_mul_right ?_ _)
   · exact (unifiedTightSolution_syncCost_le dep la c hk p i).trans (ENNReal.ofReal_le_ofReal hs)
   · exact (unifiedTightSolution_latencyCost_le dep la c hk p i).trans (ENNReal.ofReal_le_ofReal ha)
-  · refine (unifiedTightSolution_trackingCost_le dep la c hk p i).trans
-      (ENNReal.ofReal_le_ofReal (add_le_add ?_ le_rfl))
-    exact mul_le_mul_of_nonneg_left hs (by norm_num)
+  · exact trackingCost_le_endpoints dep la c hk p i
 
 def targetSum (T : Time) : ℝ≥0∞ :=
   ∑ i ∈ range (sampleBudget dep T), ENNReal.ofReal ((W).target i ^ 4)
@@ -183,6 +227,7 @@ local notation "β" => playBias (c.missed : ℝ) c.discontinuities (stepPrice de
 local notation "V" => dep.rate * Real.exp maxClockLogRate
 local notation "L₀" => comparisonThreshold dep.rate kn.speedBound D C z
 
+omit population in
 include hz in
 private theorem frame_nonneg : 0 ≤ framePrice dep.rate D C z := by
   have ha := (tightHardLatencyCap_pos dep kn).le.trans
@@ -207,7 +252,7 @@ private theorem accrued_le (T : Time) :
   exact (add_le_add (frames_le dep la c hk p hz T)
     (outputs_le dep la c hk p T)).trans_eq (by ac_rfl)
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population in
 private theorem budget_le (n : ℕ) :
     (sampleBudget dep n : ℝ≥0∞) ≤ ENNReal.ofReal V * n + 1 := by
   have hv := mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)
@@ -216,7 +261,7 @@ private theorem budget_le (n : ℕ) :
   rwa [ENNReal.ofReal_natCast,ENNReal.ofReal_add (by positivity) zero_le_one,
     ENNReal.ofReal_mul hv.le,ENNReal.ofReal_natCast,ENNReal.ofReal_one] at h
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population in
 private theorem cap_algebra (b u x v l : ℝ≥0∞) (n : ℕ) (hn : 0 < n)
     (hb : b ≤ v * n + 1) (hl : v * x ≤ l) :
     (x * b + u) / n - l ≤ (u + x) / n := by
@@ -254,9 +299,9 @@ local notation "U" => overflowTail dep.rate C z
 omit [DecidableEq H] in
 private theorem early_nonneg : 0 ≤ Q := by
   have hr := dep.rate_pos
-  have hs := ProofPrior.timing.positive ProofPrior.law.startupStd (by simp [WorldPrior.positiveInputs])
+  have hs := support.positive population.startupStd (by simp [WorldPrior.positiveInputs])
   change 0 ≤ dep.rate * Real.exp maxClockLogRateK *
-    (ProofPrior.law.startupStd *
+    (population.startupStd *
       (1 / Real.sqrt ((((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)) * Real.pi))) + 1
   positivity
 
@@ -269,7 +314,7 @@ private theorem startup_le (u : ℝ) :
   rw [ENNReal.ofReal_eq_coe_nnreal (outputPrice_nonneg dep c u)]
   rfl
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population in
 private theorem fourth_nonneg (hz : 0 < z) : 0 ≤ Y := by
   have hr := dep.rate_pos
   rw [fourthPrice_real]
@@ -291,7 +336,7 @@ private theorem boundary_eq :
     ENNReal.ofReal_add (by positivity) hx,ENNReal.ofReal_add (mul_nonneg ha hq) hb,
     ENNReal.ofReal_mul ha,ENNReal.ofReal_mul hy]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 private theorem tail_eq (hz : 0 < z) :
     ENNReal.ofReal U = ENNReal.ofReal V *
       (ENNReal.ofReal Y * ENNReal.ofReal targetFourth) := by
@@ -349,12 +394,15 @@ theorem limsup_excess_le (L : ℝ≥0) (hl : ENNReal.ofReal L₀ ≤ cap dep c L
     excess_le_boundary dep la c hk hz n hn L hl)).trans_eq ?_
   simpa only [zero_add] using (ht.add_const (ENNReal.ofReal U)).limsup_eq
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 private theorem tail_tendsto :
     Tendsto (fun s : ℝ => ENNReal.ofReal (overflowTail dep.rate C s)) atTop (𝓝 0) := by
   have h : Tendsto (fun s : ℝ => fourthPrice dep.rate C s) atTop (𝓝 0) := by
     simp_rw [fourthPrice_real]
-    exact tendsto_const_nhds.div_atTop (tendsto_id.const_mul_atTop (by norm_num))
+    have hq : Tendsto (fun s : ℝ => P / Real.sqrt s) atTop (𝓝 0) :=
+      tendsto_const_nhds.div_atTop Real.tendsto_sqrt_atTop
+    exact ((hq.const_add 1).const_mul (P * c.tracking)).div_atTop
+      (tendsto_id.const_mul_atTop (by norm_num))
   have h' := (h.mul_const (targetFourth : ℝ)).const_mul
     (dep.rate * Real.exp maxClockLogRateK)
   rw [zero_mul,mul_zero] at h'
@@ -375,6 +423,7 @@ theorem excess_tendsto :
   refine le_trans ?_ (le_max_right _ _)
   exact ENNReal.ofReal_le_coe.mpr ((Real.le_coe_toNNReal cut).trans (NNReal.coe_le_coe.mpr hL))
 
+omit population in
 private theorem remove_tail {d e : ℝ≥0 → ℝ≥0∞} {a : ℝ≥0∞}
     (he : Tendsto e atTop (𝓝 0)) (h : ∀ L, a ≤ d L + e L) :
     a ≤ liminf d atTop := by

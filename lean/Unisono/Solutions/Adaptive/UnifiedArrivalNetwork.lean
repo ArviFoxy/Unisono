@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Earliest possible network observation
@@ -22,6 +19,7 @@ open Unisono.Spec Unisono.Spec.UnifiedWorld Unisono.Spec.UnifiedWorld.PathSample
 open Unisono.Spec.Processes (Tame backlog handledAt handledAt_mono)
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 
+set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H]
   (dep : Deployment H R) (p : UnifiedSpace H R) (r : Fin R)
 
@@ -39,6 +37,8 @@ private theorem clearLoss_le {step : ℝ → ℝ} {y : ℝ} (h : ∀ x ≤ y, st
 private theorem cleared {X : Time → ℝ} (ht : Tame X) (hm : Monotone X)
     {x y : Time} (h : x ≤ y) (hc : ¬ 0 < backlog X y) : backlog X x ≤ y - x :=
   le_sub_iff_add_le'.mpr ((handledAt_mono ht hm h).trans (add_le_of_nonpos_right (le_of_not_gt hc)))
+
+variable [pop : WorldPrior ℝ]
 
 /-- A successful send must avoid the intersection of the loss interval
 with the union of the two storms. No independence of queues is used. -/
@@ -63,24 +63,10 @@ private theorem stormRelease_le (θ : HyperPaths H R) (ω : DynPaths H R) (i j :
         (add_le_add_left h off) (fun hm => hc (.inr hm))
   · exact min_le_of_left_le (cleared (switchedCox_tame ..) (switchedCox_monotone ..) h hl)
 
-/-- Phase wrap increases the release time. Between wraps the slope
-is one minus the power-save amplitude. -/
-private theorem beacon_mono {a T x y : ℝ} (phase : ℝ) (hT : 0 < T)
-    (ha : 0 ≤ a) (ha' : a ≤ 1) (h : x ≤ y) :
-    x + a*T*(1 - Int.fract (x/T + phase)) ≤ y + a*T*(1 - Int.fract (y/T + phase)) := by
-  have hf : (⌊x/T + phase⌋ : ℝ) ≤ (⌊y/T + phase⌋ : ℝ) :=
-    Int.cast_le.mpr (Int.floor_le_floor (add_le_add_left (div_le_div_of_nonneg_right h hT.le) phase))
-  have hd : Int.fract (y/T + phase) - Int.fract (x/T + phase) ≤ (y-x)/T := by
-    rw [sub_div, Int.fract, Int.fract]
-    linarith only [hf]
-  have ht := mul_le_mul_of_nonneg_left hd (mul_nonneg ha hT.le)
-  rw [mul_assoc a T ((y-x)/T), mul_div_cancel₀ _ hT.ne'] at ht
-  linarith only [ht, mul_le_mul_of_nonneg_right ha' (sub_nonneg.mpr h)]
-
 omit [DecidableEq H] in
 /-- A later packet can beat the predicted beacon time only if its
 link has changed regime by then. The switch index never decreases. -/
-theorem beaconRelease_le (i j : H) {x y : Time} (h : x ≤ y) :
+theorem beaconRelease_le [TimingSupport pop] (i j : H) {x y : Time} (h : x ≤ y) :
     let θ := extractHyper p.1
     let ω := extractDyn p.2
     beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x ≤ y + beaconWait θ ω i j y := by
@@ -97,14 +83,12 @@ theorem beaconRelease_le (i j : H) {x y : Time} (h : x ≤ y) :
     have heq : linkRegime θ i j y = linkRegime θ i j x :=
       le_antisymm ((hm (le_of_not_ge hz)).trans_eq he.symm) (hm h)
     change x + beaconWait θ ω i j x ≤ _
-    unfold beaconWait
-    rw [heq]
-    refine beacon_mono _ (logNorm_pos _ _ _) ?_ ?_ h
-    · exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le
-    · exact (mul_le_of_le_one_right (by norm_num : (0 : ℝ) ≤ 9/10)
-        (sigmoid_lt_one _).le).trans (by norm_num)
+    rcases h.eq_or_lt with rfl|hlt
+    · exact le_rfl
+    exact (add_beaconWait_strictMono_within_regime θ ω i j hlt heq.symm).le
   next => exact h.trans hy
 
+omit pop in
 private theorem outageClear_le {X : Time → ℝ} (ht : Tame X) (hm : Monotone X)
     {x y : Time} (h : x ≤ y) (hc : ¬ 0 < backlog X y) (n : ℕ) :
     clearLoss (fun t => t + backlog X t) n x ≤ y := by
@@ -113,6 +97,7 @@ private theorem outageClear_le {X : Time → ℝ} (ht : Tame X) (hm : Monotone X
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Streaming (backlog_nonneg)
 
+omit pop in
 /-- When the actual sampling time is earlier than the candidate, equality
 of the two monotone counters at its endpoints fixes the intervening mark. -/
 private theorem extend_le (d : DelayMark ℝ) (hm : Monotone d.regime) (hi : Monotone d.index)
@@ -134,6 +119,7 @@ private theorem extend_le (d : DelayMark ℝ) (hm : Monotone d.regime) (hi : Mon
     exact add_le_add hy hd
   · exact hy.trans hb
 
+omit pop in
 private theorem minimum_le (a v l z : ℝ) (ha : 0 ≤ a) (hv : 0 ≤ v) :
     a * Real.exp (-v) * max 0 l ≤ a * Real.exp (v * Real.tanh z) * max 0 l := by
   have h := mul_le_mul_of_nonneg_left (Real.neg_one_lt_tanh z).le hv
@@ -141,6 +127,7 @@ private theorem minimum_le (a v l z : ℝ) (ha : 0 ≤ a) (hv : 0 ≤ v) :
   exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr h) ha)
     (le_max_left ..)
 
+omit pop in
 private theorem index_mono {sw count : Time → ℝ} {lam : ℝ} {rate : ℤ → ℝ}
     (hs : Monotone sw) (hl : 0 ≤ lam) (hr : ∀ k, 0 ≤ rate k) (hc : Monotone count) :
     Monotone fun t => ⌊count (cumIntensity sw lam rate t)⌋ :=
@@ -179,34 +166,12 @@ def linkMark (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : DelayMark ℝ
 def pathDelays (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) : PathDelays ℝ :=
   ⟨txMark θ ω i, routeMark θ ω i j, linkMark θ ω i j, rxMark θ ω j⟩
 
-private theorem frac_eq (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
-
-private theorem vol_eq (x : ℝ) : jitVolK x = sigmoid (-1 / 2 + 1 / 2 * x) := by
-  unfold jitVolK
-  rw [sigmoidK_eq]
-  rfl
-
-private theorem host_scale (x y : ℝ) :
-    txJitScaleK x y = logNorm (Real.log (8 / 100000) + 8 / 5 * x) (7 / 20) y := by
-  unfold txJitScaleK
-  rfl
-
-private theorem link_scale (x y : ℝ) :
-    ownJitScaleK x y = logNorm (Real.log (1 / 10000) + 8 / 5 * x) (7 / 20) y := by
-  unfold ownJitScaleK
-  rfl
-
-private theorem route_scale (x y : ℝ) :
-    dynBaseJmpScaleK x y = logNorm (Real.log (4 / 100000) + 8 / 5 * x) (7 / 20) y := by
-  unfold dynBaseJmpScaleK
-  rfl
-
 private theorem route_min (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t u : ℝ) :
     (routeMark θ ω i j).minimum t ≤ dynBaseDelay θ ω i j t u := by
   have h : sExp (sNeg (0 : ℝ)) = 1 := by
     change Real.exp (-(0 : ℝ)) = 1
     rw [neg_zero, Real.exp_zero]
-  simp only [DelayMark.minimum,routeMark,route_scale,h,dynBaseDelay]
+  simp only [DelayMark.minimum,routeMark,dynBaseJmpScaleK,logNormK_eq,h,dynBaseDelay]
   have h1 : ∀ a : ℝ, sMul a 1 = a := fun a => mul_one a
   rw [h1]
   refine le_add_of_nonneg_left (add_nonneg ?_ ?_)
@@ -216,21 +181,22 @@ private theorem route_min (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t
 omit [DecidableEq H] in
 private theorem tx_min (θ : HyperPaths H R) (ω : DynPaths H R) (i : H) (t : ℝ) :
     (txMark θ ω i).minimum t ≤ txJitter θ ω i t := by
-  simp only [DelayMark.minimum,txMark,host_scale,vol_eq,txJitter]
+  simp only [DelayMark.minimum,txMark,txJitScaleK,logNormK_eq,jitVolK,sigmoidK_eq,txJitter]
   exact minimum_le _ _ _ _ (logNorm_pos _ _ _).le (sigmoid_pos _).le
 
 omit [DecidableEq H] in
 private theorem rx_min (θ : HyperPaths H R) (ω : DynPaths H R) (j : H) (t : ℝ) :
     (rxMark θ ω j).minimum t ≤ rxJitter θ ω j t := by
-  simp only [DelayMark.minimum,rxMark,host_scale,vol_eq,rxJitter]
+  simp only [DelayMark.minimum,rxMark,txJitScaleK,logNormK_eq,jitVolK,sigmoidK_eq,rxJitter]
   exact minimum_le _ _ _ _ (logNorm_pos _ _ _).le (sigmoid_pos _).le
 
 omit [DecidableEq H] in
 private theorem link_min (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) (t : ℝ) :
     (linkMark θ ω i j).minimum t ≤ ownJitter θ ω i j t := by
-  simp only [DelayMark.minimum,linkMark,link_scale,vol_eq,ownJitter]
+  simp only [DelayMark.minimum,linkMark,ownJitScaleK,logNormK_eq,jitVolK,sigmoidK_eq,ownJitter]
   exact minimum_le _ _ _ _ (logNorm_pos _ _ _).le (sigmoid_pos _).le
 
+omit pop in
 /-- A second of waiting may reduce both residual backlogs by one
 second. Splitting that second between the queues avoids counting
 overlapping waiting time twice. -/
@@ -246,6 +212,7 @@ private theorem offer_le {a b x y w : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) 1)
   change a*x + v*y ≤ _
   linarith only [h₁, h₂, mul_le_mul_of_nonneg_right hs hw]
 
+omit pop in
 /-- Exact overlap discount for residuals x and y. At rates whose sum
 exceeds one, the common duration is only worth one unit per second. -/
 theorem stormAllowance_eq {a b x y : ℝ} :
@@ -266,6 +233,7 @@ theorem stormAllowance_eq {a b x y : ℝ} :
       linarith only [mul_le_mul_of_nonneg_left hxy hp] : b*y + (1-b)*x ≤ a*x + (1-a)*y)]
     ring
 
+omit pop in
 /-- Given only the two residual workloads and their guaranteed
 couplings, the sender may wait and let both queues drain. The exact
 minimum waits zero or until the shorter workload clears. This concerns
@@ -297,21 +265,15 @@ private theorem share_covers (regime : ℝ → ℤ) (coeff : ℝ → ℝ)
     {t actual finish w z rate work : ℝ}
     (hm : Monotone regime) (ht : t ≤ actual) (ha : actual ≤ z)
     (hf : finish ≤ z + work) (hc : 0 ≤ coeff t) (hn : 0 ≤ rate) (hx : 0 ≤ work)
-    (hg : regime t = regime actual → coeff t * Real.exp (-1/5) ≤ rate) :
+    (hg : regime t = regime actual → coeff t * Real.exp (-|pop.couplingMod|) ≤ rate) :
     let a := stormShare regime coeff t finish w
     a ∈ Set.Icc (0 : ℝ) 1 ∧
       a * max 0 (max 0 (finish-w) - (z-w)) ≤ rate*work := by
   intro a
   have eq : a = if w < finish ∧ regime t = regime finish then
-      min 1 (coeff t * Real.exp (-1/5)) else 0 := by
-    have he : (sExp (sQ (-1) 5) : ℝ) = Real.exp (-1/5) := by
-      rw [frac_eq]
-      change Real.exp _ = _
-      norm_num
-    unfold a stormShare
-    rw [he]
+      min 1 (coeff t * Real.exp (-|pop.couplingMod|)) else 0 := by
     change (if (decide (w < finish) && decide (regime t = regime finish)) = true then
-      min 1 (coeff t * Real.exp (-1/5)) else 0) = _
+      min 1 (coeff t * Real.exp (-|pop.couplingMod|)) else 0) = _
     simp only [Bool.and_eq_true, decide_eq_true_eq]
   rw [eq]
   have hp := mul_nonneg hn hx
@@ -339,18 +301,20 @@ def stormWitness (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) :=
     (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.channelCoupling (linkRegime θ i j t))) 0)
 
 private theorem unmodulated (x p : ℝ) :
-    stormCouplingK x p 0 = sigmoid (-5/2 + 5/2*x + 2/5*p) := by
+    stormCouplingK x p 0 = sigmoid (pop.coupling.intercept + pop.coupling.slope*x + pop.coupling.sd*p) := by
   unfold stormCouplingK
   rw [sigmoidK_eq]
-  change sigmoid (-5/2 + 5/2*x + 2/5*p) * Real.exp (1/5 * Real.tanh 0) = _
+  change sigmoid (pop.coupling.intercept + pop.coupling.slope*x + pop.coupling.sd*p) * Real.exp (pop.couplingMod * Real.tanh 0) = _
   rw [Real.tanh_zero, mul_zero, Real.exp_zero, mul_one]
 
 private theorem modulation_le (x y : ℝ) :
-    sigmoid x * Real.exp (-1/5) ≤ sigmoid x * Real.exp (1/5 * Real.tanh y) := by
+    sigmoid x * Real.exp (-|pop.couplingMod|) ≤ sigmoid x * Real.exp (pop.couplingMod * Real.tanh y) := by
   apply mul_le_mul_of_nonneg_left _ (sigmoid_pos x).le
-  exact Real.exp_le_exp.mpr (by linarith only [Real.neg_one_lt_tanh y])
+  refine Real.exp_le_exp.mpr (abs_le.mp ?_).1
+  rw [abs_mul]
+  exact mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_le_one _)
 
-private theorem stormWitness_le (i j : H) {l x w s : Time}
+private theorem stormWitness_le [TimingSupport pop] (i j : H) {l x w s : Time}
     (hl : l ≤ leaves (extractHyper p.1) (extractDyn p.2) i s)
     (hx : x ≤ released (extractHyper p.1) (extractDyn p.2) i j s)
     (hw : let θ := extractHyper p.1
@@ -391,7 +355,7 @@ private theorem stormWitness_le (i j : H) {l x w s : Time}
     (mul_nonneg (sigmoid_pos _).le (Real.exp_pos _).le) (backlog_nonneg _ _)
     (by intro he; rw [unmodulated, he]; exact modulation_le _ _)
   have channel_eq (ξ v : ℝ) : channelCouplingK ξ v 0 =
-      sigmoid (-5/2 + 5/2*ξ + 2/5*v) := unmodulated _ _
+      sigmoid (pop.coupling.intercept + pop.coupling.slope*ξ + pop.coupling.sd*v) := unmodulated _ _
   have link := share_covers (linkRegime θ i j)
     (fun t => channelCouplingK (xiPairNet θ i j) (θ (.linkRegimeParam i j LinkDraw.channelCoupling (linkRegime θ i j t))) 0)
     (w := w) (rate := channelCouplingAt θ i j rel ct)
@@ -407,7 +371,7 @@ private theorem stormWitness_le (i j : H) {l x w s : Time}
   rw [← add_sub_right_comm, ← add_sub_right_comm] at hcost
   exact le_sub_iff_add_le'.mp hcost
 
-private theorem reach_le (i j : H) {l x w s : Time} (q : ℕ)
+private theorem reach_le [TimingSupport pop] (i j : H) {l x w s : Time} (q : ℕ)
     (hl : l ≤ leaves (extractHyper p.1) (extractDyn p.2) i s)
     (hx : x ≤ released (extractHyper p.1) (extractDyn p.2) i j s)
     (hw : w ≤ stormTime (extractHyper p.1) (extractDyn p.2) dep i j s) :
@@ -485,7 +449,7 @@ theorem readyPass_le (hr : dep.host r ≠ dep.sender) (t cutoff : Time) (n : ℕ
 
 /-- Applies to every packet ordinal, even if the sender can choose the
 transmission time after seeing the entire sample path. -/
-theorem ready_le {t s a : Time} {q : ℕ} (cutoff : Time) (hr : dep.host r ≠ dep.sender) (ht : t ≤ s)
+theorem ready_le [TimingSupport pop] {t s a : Time} {q : ℕ} (cutoff : Time) (hr : dep.host r ≠ dep.sender) (ht : t ≤ s)
     (hd : (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s q = some a) :
     readyAt dep p r t cutoff ≤ a := by
   rw [readyAt, ite_eq_right hr]

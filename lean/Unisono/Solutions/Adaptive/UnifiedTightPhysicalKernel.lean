@@ -100,13 +100,13 @@ def PathDelays.reach [WorldScalar K] (d : PathDelays K)
   let arrival := sAdd (sAdd link txNic) propagation
   sAdd (d.rx.extend arrival arrival) rxNic
 
-/-- A coupling stays above its zero-modulation value times exp(−1/5)
-within a regime. A send after the predicted end of the backlog already
+/-- The log coupling changes by at most the magnitude of the supplied
+modulation coefficient within a regime. A send after the predicted end of the backlog already
 pays for the wait. A redraw before that end voids this witness. -/
 def stormShare [WorldScalar K] (regime : K → Int) (nominal : K → K)
     (sample finish transmit : K) : K :=
   if AlgScalar.lt transmit finish && decide (regime sample = regime finish) then
-    sMin s1 (sMul (nominal sample) (sExp (sQ (-1) 5)))
+    sMin s1 (sMul (nominal sample) (sExp (sNeg (AlgScalar.abs prior.couplingMod))))
   else s0
 
 /-- An extra second spent waiting can drain both queues. Allocate at

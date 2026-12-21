@@ -396,7 +396,8 @@ def deliveredWindow (lo hi : ℕ) (r : Fin R) : AlgSpeakerStats ℝ :=
     physicalBlock cfg p r (w.source.capture (b * cfg.capBlock))
       (blockReceipt dep la c kn w r b) acc) (AlgSpeakerStats.empty kn.latGrid)
 
-def senderAt (n : ℕ) := tightHostStateAt dep la c kn w la dep.sender n
+set_option linter.concreteInstances false in
+def senderAt [WorldPrior ℝ] (n : ℕ) := tightHostStateAt dep la c kn w la dep.sender n
 
 /-- Source index of the oldest completed round still used in the current
 decision. Mirror the sender's queue of completed rounds with one extra

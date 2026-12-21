@@ -3,8 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 public import Unisono.Spec.Models.ProofPriorReal
 
-open scoped Unisono.Spec.ProofPrior
-
 /-!
 # Searching the interruption budget
 
@@ -312,6 +310,10 @@ structure DeadlineScan (c : Weights) (u : ℝ) (R : ℕ) where
 variable {H M : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R) (la : ℕ+)
   {c : Weights} {u : ℝ} (p : UnifiedSpace H R) (T : Time)
 
+section PricedArrivals
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 namespace ReferenceScan
 variable (d : ReferenceScan c R) (ref : ℕ → Fin R)
 
@@ -526,6 +528,23 @@ private theorem rate_grid (hu : u < 1) (g : ℕ) :
 
 end DeadlineScan
 
+/-- Full-prior lower limit using just the purchased arrival witnesses.
+The finite scan is evaluated before integration. -/
+def settledLimit (book : UnifiedSpace H R → ℕ → DeadlineScan c u R) : ℝ≥0∞ :=
+  limsup (fun n : ℕ => ∫⁻ p, min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
+    ((book p n).settledAmount dep la p ((n:ℝ)+1) / ENNReal.ofReal ((n:ℝ)+1))
+    ∂unifiedMeasure) atTop
+
+theorem settledLimit_le_arrivalLimit (book : UnifiedSpace H R → ℕ → DeadlineScan c u R)
+    (hu : u < 1) :
+    settledLimit dep la book ≤ arrivalLimit dep la c u := by
+  refine limsup_le_limsup (Eventually.of_forall fun n => lintegral_mono fun p => ?_)
+  exact min_le_min le_rfl (ENNReal.div_le_div_right ((book p n).settledAmount_le dep la p _ hu) _)
+
+end PricedArrivals
+
+-- The following combinations also take the historical non-gauge floor.
+open scoped Unisono.Spec.ProofPrior
 variable (book : UnifiedSpace H R → ℕ → DeadlineScan c u R)
 
 /-- The offers and caps can be chosen separately on every path and horizon.
@@ -538,10 +557,7 @@ def scanFloor (grid : Option ℕ) : ℝ≥0∞ :=
 the initial caps. The additional rank calculations may use different
 budgets on different speakers, paths and horizons. -/
 def settledFloor : ℝ≥0∞ :=
-  max (unifiedNonGaugeFloor dep c u)
-    (limsup (fun n : ℕ => ∫⁻ p, min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
-      ((book p n).settledAmount dep la p ((n:ℝ)+1) / ENNReal.ofReal ((n:ℝ)+1))
-      ∂unifiedMeasure) atTop)
+  max (unifiedNonGaugeFloor dep c u) (settledLimit dep la book)
 
 theorem scanFloor_le_settledFloor (hu : u < 1) (grid : Option ℕ) :
     scanFloor dep la book grid ≤ settledFloor dep la book := by
@@ -562,10 +578,8 @@ theorem referenceScan_gap_le_shared (upper : ℝ≥0∞) :
   exact max_le_max le_rfl (max_le_max (max_le_max le_rfl zero_le) le_rfl)
 
 theorem settledFloor_le_arrivalFloor (hu : u < 1) :
-    settledFloor dep la book ≤ arrivalFloor dep la c u := by
-  refine max_le_max le_rfl (limsup_le_limsup (Eventually.of_forall fun n =>
-    lintegral_mono fun p => ?_))
-  exact min_le_min le_rfl (ENNReal.div_le_div_right ((book p n).settledAmount_le dep la p _ hu) _)
+    settledFloor dep la book ≤ arrivalFloor dep la c u :=
+  max_le_max le_rfl (settledLimit_le_arrivalLimit dep la book hu)
 
 theorem scanFloor_le_arrivalFloor (hu : u < 1) :
     scanFloor dep la book none ≤ arrivalFloor dep la c u :=

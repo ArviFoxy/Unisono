@@ -565,6 +565,10 @@ private theorem index_erase {Msg : Type} (dst : H) (sym : ℕ × ℕ)
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ)
 
+section History
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 private theorem handoverStep_eq (p : UnifiedSpace H R) (n : ℕ) :
     let σ := unifiedTightSolution dep la c kn
     let w := unifiedWorld dep p
@@ -655,6 +659,8 @@ theorem measurable_handoverView [MeasurableSpace H] [DiscreteMeasurableSpace H] 
     measurable_from_prod_countable_left hm
   exact (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
       (hs.comp (measurable_id.prodMk (hn.add_const 1)))))
+
+end History
 
 private theorem measurable_originalIndex :
     Measurable fun p => originalIndex dep la c hk p r b := by

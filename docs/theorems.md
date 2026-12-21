@@ -659,11 +659,27 @@ its own deterministic fixtures.
 
 ### How the comparisons fit together
 
+The arrival and Bellman results below accept any supported population.
+`Arrival.DeadlineScan.settledAmount_le` bounds each finite search by
+the physical arrival charge. For any admissible competitor, the
+unconditional rates obey
+
+`Arrival.settledLimit ≤ Arrival.arrivalLimit ≤ Bellman.rootLimit ≤ competitor.leastExpectedCost`.
+
+The first two limits use expected charges with the miss-rate cap.
+The root minimizes the clipped expected rate over all admissible policies
+and message types at each horizon. It uses a cap at least as large.
+`settledRateFromZero_le` charges only outputs from capture time zero
+onward. `settledLimitFromZero_eq` proves this removes a common transient
+without changing the long-run floor. The lower bounds can overlap.
+The historical comparison also takes a maximum with `unifiedNonGaugeFloor`.
+The general Bellman accounting has no dependency on that historical term.
+
 | File and declaration | What it establishes |
 |---|---|
-| [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | A full-prior lower bound for admissible competitors under the theorem's physical hypotheses. |
+| [UnifiedWorldLower](../lean/Unisono/Spec/Models/UnifiedWorldLower.lean) · `UnifiedCompared.nonGaugeFloor_le_leastExpectedCost` | Combines receiver overruns and remote delivery under the historical population. |
 | [UnifiedWorldGauge](../lean/Unisono/Spec/Models/UnifiedWorldGauge.lean) · `unified_longRun_gaugeAsym_lower` | A separate asymmetry comparison under its stated assumptions. Combining lower bounds requires controlling overlap. |
-| [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | A comparison that separates service charges and the comparator floor. |
+| [UnifiedTightService](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean) · `unifiedTightSolution_excess_le_splitService` | Separates service charges and the comparator floor under the historical population. |
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
@@ -673,6 +689,38 @@ The infimum ranges over complete admissible policies before expectation.
 This preserves the effect of a sender action on later observations and
 decisions. The comparison leaves policy values and forecast errors explicit.
 Computing these quantities for the live controller remains open.
+
+### How much can clipping hide?
+
+Write $P=e^\kappa/r$ for the maximal sample period, $D$ for the playback
+drain bound, $x$ for the positive target at capture, and $z>0$ for a
+budget in seconds squared. The latency of a played frame lies in $[-P,D]$.
+The [endpoint proof](../lean/Unisono/Bellman/Overflow.lean) gives
+
+$$
+(\ell-x)^2 \le \max\{D^2,(P+x)^2\}
+\le \max\{D^2,(P+\sqrt z)^2\}
+  + \frac{1+P/\sqrt z}{4z}\,x^4 .
+$$
+
+The second inequality bounds the cross term using
+$(x-\sqrt z)^2\ge0$, then uses $(x^2-2z)^2\ge0$.
+The [shared scalar kernel](../lean/Unisono/Bellman/Kernel.lean)
+charges the maximum in the clipping threshold. If the cap reaches
+`comparisonThreshold`, the long-run excess above that cap is at most
+
+$$
+e^{2\kappa}\,c_{\mathrm{tracking}}\,
+\frac{1+P/\sqrt z}{4z}\,a^4\exp(8s^2)
+$$
+
+for target median $a$ and log standard deviation $s$. At a finite
+horizon $n$, add `overflowBoundary / n` for startup, the output potential
+and the last fractional sample. `--limits-only` reports $z=D^2$.
+This is a **coarse finiteness bound**. It controls clipping alone.
+The theorem allows any positive $z$, and `excess_le_decision_forecasts`
+removes the overflow term by taking the horizon limit first and then
+raising the cap. It still charges forecasting and control errors.
 
 ### Which decisions can still affect a score?
 
@@ -704,7 +752,7 @@ For the **long-run** comparison, score through $n-D$ and divide by $n$.
 The fixed delay leaves the limiting upper rate unchanged and the displayed
 allowance tends to zero. This is why $B(n)$ decisions suffice in
 `excess_le_prefix_forecasts`. A single finite score still needs its
-boundary allowance. Use `unified-eval --proof-prior --warm 0` to inspect both cutoffs.
+boundary allowance. Use `unified-eval --prior prior.json --warm 0 --windows` to inspect both cutoffs.
 
 ## 2. Supplementary analytical results
 

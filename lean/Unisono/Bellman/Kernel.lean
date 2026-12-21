@@ -27,15 +27,25 @@ def stepPrice (rate u : K) (c : EvalWeights K) : K :=
 def outputPrice (rate u : K) (c : EvalWeights K) : K :=
   slotPrice c.missed c.discontinuities (stepPrice rate u c)
 
+/-- At latency in [-period, drain] and a positive target, the worst
+error occurs at an endpoint. Budget the early endpoint up to √z. -/
+def trackingBudget (period drain z : K) : K :=
+  sMax (square drain) (square (sAdd period (AlgScalar.sqrt z)))
+
 def framePrice (rate drain : K) (c : EvalWeights K) (z : K) : K :=
   let period := sDiv (sExp maxClockLogRateK) rate
   let width := square (sAdd drain period)
-  let two := sAdd s1 s1
   sMul period (sAdd (sAdd (sMul c.sync width) (sMul c.latency drain))
-    (sMul c.tracking (sAdd (sMul two width) (sMul two z))))
+    (sMul c.tracking (trackingBudget period drain z)))
 
+/-- Coefficient of the fourth moment in the excess over the budget.
+The factor 1 + period/√z comes from the tangent to the early endpoint
+as a function of squared target latency. -/
 def fourthPrice (rate : K) (c : EvalWeights K) (z : K) : K :=
-  sDiv (sMul (sDiv (sExp maxClockLogRateK) rate) c.tracking) (sMul (sAdd s1 s1) z)
+  let period := sDiv (sExp maxClockLogRateK) rate
+  let slope := sAdd s1 (sDiv period (AlgScalar.sqrt z))
+  let two := sAdd s1 s1
+  sDiv (sMul (sMul period c.tracking) slope) (sMul (sMul two two) z)
 
 /-- E[X⁴] for the target law equals its quantile at two log spreads,
 raised to the fourth power. -/

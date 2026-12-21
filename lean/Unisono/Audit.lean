@@ -62,10 +62,13 @@ private def physicalLiteral (e : Expr) : Bool :=
 
 private def embedsScale (decl : Name) (e : Expr) : Bool :=
   if (`Unisono.Spec.UnifiedWorld.PathSample).isPrefixOf decl then physicalLiteral e
-  else if (`Unisono.Spec.UnifiedWorldKernel).isPrefixOf decl then
+  else if (`Unisono.Spec.UnifiedWorldKernel).isPrefixOf decl ||
+      (`Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel).isPrefixOf decl ||
+      (`Unisono.Solutions.Tight.Bellman).isPrefixOf decl then
     let allowed := #[``Unisono.Spec.UnifiedWorldKernel.sQ,
       ``Unisono.Spec.UnifiedWorldKernel.maxClockLogRateK,
-      ``Unisono.Spec.UnifiedWorldKernel.unitModK]
+      ``Unisono.Spec.UnifiedWorldKernel.unitModK,
+      ``Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel.meanEarlyStart]
     !allowed.contains decl && (e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.sQ ||
       e.isConstOf ``Unisono.Spec.UnifiedWorldKernel.AlgScalar.ofFrac)
   else false
@@ -448,6 +451,53 @@ run_cmd do
     ``Unisono.Solutions.Adaptive.Unified.unified_targetSw_count_lintegral_le,
     ``Unisono.Solutions.Tight.unified_targetLatencyAt_sq_lintegral_eq,
     ``Unisono.Solutions.Tight.targetRevisionRate_eq,
+    ``Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel.stormShare,
+    ``Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel.stormTransmit,
+    ``Unisono.Solutions.Tight.Arrival.stormWitness,
+    ``Unisono.Solutions.Tight.Arrival.beaconRelease_le,
+    ``Unisono.Solutions.Tight.Arrival.ready_le,
+    ``Unisono.Solutions.Tight.Arrival.prefixCharge_le,
+    ``Unisono.Solutions.Tight.Arrival.arrivalLimit_le_leastExpectedCost,
+    ``Unisono.Solutions.Tight.senderAt,
+    ``Unisono.Solutions.Tight.handoverStep,
+    ``Unisono.Solutions.Tight.handover_facts,
+    ``Unisono.Solutions.Tight.handoverView,
+    ``Unisono.Solutions.Tight.measurable_handoverView,
+    ``Unisono.Solutions.Tight.observed_playTime_of_age,
+    ``Unisono.Solutions.Tight.accruedCost_zero_eq_preCaptureCost,
+    ``Unisono.Solutions.Tight.accruedCost_eq_startup_add,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_avgExpectedCost_eq_recurring,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_prefix_excess_eq_fromZero,
+    ``Unisono.Solutions.Tight.Arrival.DeadlineScan.settledAmount_le,
+    ``Unisono.Solutions.Tight.Arrival.settledLimit_le_arrivalLimit,
+    ``Unisono.Solutions.Tight.settledLimitFromZero_eq,
+    ``Unisono.Solutions.Tight.settledRateFromZero_le,
+    ``Unisono.Solutions.Tight.arrivalLimitFromZero_eq,
+    ``Unisono.Solutions.Tight.Bellman.arrivalLimit_le_rootLimit,
+    ``Unisono.Solutions.Tight.Bellman.rootLimit_le_leastExpectedCost,
+    ``Unisono.Solutions.Tight.Bellman.price_balance,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_losses,
+    ``Unisono.Solutions.Tight.Bellman.memory_mse,
+    ``Unisono.Solutions.Tight.Bellman.senderCharge_bayes,
+    ``Unisono.Solutions.Tight.Bellman.trackingCost_le_endpoints,
+    ``Unisono.Solutions.Tight.Bellman.overflowTail,
+    ``Unisono.Solutions.Tight.Bellman.overflowBoundary,
+    ``Unisono.Solutions.Tight.Bellman.targetSum_mean,
+    ``Unisono.Solutions.Tight.Bellman.bayes_mse,
+    ``Unisono.Solutions.Tight.Bellman.remainingLoss_le_drain,
+    ``Unisono.Solutions.Tight.Bellman.outputs_le,
+    ``Unisono.Solutions.Tight.Bellman.avg_eq_prefix,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_prefix_forecasts,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_boundary,
+    ``Unisono.Solutions.Tight.Bellman.excess_tendsto,
+    ``Unisono.Solutions.Tight.Bellman.prefix_tendsto,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_decisions,
+    ``Unisono.Solutions.Tight.Bellman.arrivalGap_balance,
+    ``Unisono.Solutions.Tight.Bellman.decisions_le_bound_add_startup,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_forecasts_and_tail,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_decision_forecasts,
+    ``Unisono.Solutions.Tight.Bellman.allLosses_balance,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_all_forecasts,
     ``Unisono.Solutions.Tight.Bellman.targetFourth_capture,
     ``Unisono.Solutions.Tight.carryReference_eq_target_ratio,
     ``Unisono.Solutions.Tight.pathRenewalRate_eq,
@@ -491,29 +541,16 @@ run_cmd do
     ``Unisono.Solutions.Tight.Arrival.weighted_nearbyMisses,
     ``Unisono.Solutions.Tight.Arrival.AdvancePlan.grouped,
     ``Unisono.Solutions.Tight.unifiedTightSolution_excess_le_splitService,
-    ``Unisono.Solutions.Tight.Bellman.bayes_mse,
-    ``Unisono.Solutions.Tight.Bellman.remainingLoss_le_drain,
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
-    ``Unisono.Solutions.Tight.Bellman.outputs_le,
-    ``Unisono.Solutions.Tight.Bellman.avg_eq_prefix,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_prefix_forecasts,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_boundary,
-    ``Unisono.Solutions.Tight.Bellman.excess_tendsto,
-    ``Unisono.Solutions.Tight.Bellman.prefix_tendsto,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_decisions,
-    ``Unisono.Solutions.Tight.Bellman.arrivalGap_balance,
-    ``Unisono.Solutions.Tight.Bellman.decisions_le_bound_add_startup,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_forecasts_and_tail,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_decision_forecasts,
-    ``Unisono.Solutions.Tight.Bellman.allLosses_balance,
-    ``Unisono.Solutions.Tight.Bellman.excess_le_all_forecasts,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList
   for mod in env.header.moduleNames, data in env.header.moduleData do
     unless (`Unisono).isPrefixOf mod do continue
     for decl in data.constNames do
       if pending.contains decl then pending := pending.erase decl
-      if mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel then
+      if mod == `Unisono.Spec.Models.UnifiedWorld || mod == `Unisono.Spec.Models.UnifiedWorldKernel ||
+          mod == `Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel ||
+          mod == `Unisono.Bellman.Kernel then
         if let some (.defnInfo info) := env.find? decl then
           if let some literal := info.value.find? (embedsScale decl) then
             throwError "{decl} embeds {literal}. Supply physical scales through WorldPrior."

@@ -75,6 +75,8 @@ theorem tightHardLatencyCap_le_frameDrain (kn : TightKnobs ℝ) :
   exact le_rfl
 
 section Closure
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 local notation "W" => unifiedWorld dep p
 local notation "F" => CodedSolution.plays (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la
 

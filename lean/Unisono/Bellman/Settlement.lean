@@ -3,9 +3,6 @@ module
 public import Unisono.Bellman.Forecast
 public import Unisono.Solutions.Adaptive.UnifiedTightDrain
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # A finite cutoff for decisions that can affect a scored prefix
@@ -24,6 +21,8 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) (L : ℝ≥0) (n : ℕ)
 
@@ -203,7 +202,7 @@ theorem remainingLoss_le_drain (D : Time) (hd : Real.exp maxClockLogRate / dep.r
       roughnessAllowance dep c D kn / ENNReal.ofReal (n : ℝ) :=
   tsub_le_iff_left.mpr (prefix_le_value dep la c L n hk n D le_rfl hd ha)
 
-omit [Fintype H] [DecidableEq H] in
+omit [Fintype H] [DecidableEq H] pop in
 private theorem allowance_tendsto (kn : TightKnobs ℝ) (hn : 0 < n) :
     Tendsto (fun D : Time => roughnessAllowance dep c D kn / ENNReal.ofReal (n : ℝ))
       atTop (𝓝 0) := by
@@ -331,7 +330,7 @@ theorem excess_le_prefix {τ : CodedSolution H R M} (hτ : UnifiedCompared dep l
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     limsup (fun k => prefixLosses dep la c L k hk (senderLoss dep la c L k hk)) atTop := by
   rw [tsub_le_iff_left,avg_eq_prefix dep la c L hk]
-  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
+  have h := rootLimit_le_leastExpectedCost dep la c kn.speedBound L hτ
   refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
   refine limsup_le_limsup (Eventually.of_forall fun k => ?_)
   dsimp only [prefixLosses,decisionLosses]
@@ -398,7 +397,7 @@ theorem excess_le_all_forecasts
       (fun j => senderCharge dep la c L k hk j (f k j))) atTop := by
   rw [tsub_le_iff_left,avg_eq dep la c kn.speedBound L
     (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg)]
-  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
+  have h := rootLimit_le_leastExpectedCost dep la c kn.speedBound L hτ
   refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
   refine limsup_le_limsup (Eventually.of_forall fun k => ?_)
   rw [allLosses_balance dep la c L k hk]

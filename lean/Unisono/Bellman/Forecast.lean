@@ -3,9 +3,6 @@ module
 public import Unisono.Bellman.Policy
 public import Mathlib.MeasureTheory.Function.ConditionalExpectation.Real
 import Mathlib.MeasureTheory.Function.ConditionalExpectation.PullOut
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
 # Local prediction of paired continuation costs
@@ -23,6 +20,8 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) (L : ℝ≥0) (n : ℕ)
 
@@ -123,7 +122,7 @@ def mse (x y : UnifiedSpace H R → ℝ) : ℝ :=
   ∫ p, (x p - y p)^2 ∂unifiedMeasure
 
 section Projection
-omit [DecidableEq H] [Fintype H]
+omit [DecidableEq H] [Fintype H] pop
 variable {m : MeasurableSpace (UnifiedSpace H R)}
   (hm₀ : m ≤ Prod.instMeasurableSpace)
   {d y : UnifiedSpace H R → ℝ} (hd : MemLp d 2 unifiedMeasure)
@@ -219,7 +218,7 @@ theorem memory_mse (π τ : Policy dep la c kn) (f : Prediction dep la c hk b)
   have he : mse d r = mse d z + mse z r := bayes_mse dep la c L n hk b π τ g
   rw [hp,he,add_assoc,add_sub_cancel_left]
 
-omit [DecidableEq H] [Fintype H] in
+omit [DecidableEq H] [Fintype H] pop in
 private theorem mean_le_rms (x : UnifiedSpace H R → ℝ) (h : MemLp x 2 unifiedMeasure) :
     (∫ p, x p ∂unifiedMeasure) ≤ Real.sqrt (∫ p, x p ^ 2 ∂unifiedMeasure) := by
   let a := ∫ p, x p ∂unifiedMeasure
@@ -287,6 +286,7 @@ theorem senderLoss_le_charge
     iInf_le_of_le π (iInf_le_of_le hπ le_rfl)
   exact (tsub_le_tsub hc le_rfl).trans (price_sub_le_forecast dep la c L n hk b π τ (f π τ))
 
+omit pop in
 private theorem iInf_sub_finite {ι : Sort*} (f : ι → ℝ≥0∞) {a : ℝ≥0∞} (ha : a ≠ ⊤) :
     (⨅ i, f i - a) = (⨅ i, f i) - a := by
   refine le_antisymm ?_ (le_iInf fun i => tsub_le_tsub (iInf_le _ i) le_rfl)

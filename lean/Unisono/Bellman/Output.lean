@@ -5,9 +5,6 @@ public import Unisono.Bellman.Settlement
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
 import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -101,6 +98,8 @@ private theorem skip_le {f : ℕ → Option ℝ}
     rw [missedAt_of_lastPlayed hy hx,hz,add_zero]
     exact le_sub_iff_add_le.mp ((Nat.cast_le.mpr hle).trans (Nat.floor_le (sub_nonneg.mpr hxy.le)))
 
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
   (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
   (p : UnifiedSpace H R) (r : Fin R)
@@ -112,7 +111,7 @@ local notation "J" => stepPrice dep.rate kn.speedBound (EvalWeights.ofWeights c)
 local notation "A" => outputPrice dep.rate kn.speedBound (EvalWeights.ofWeights c)
 local notation "B" => playBias (c.missed : ℝ) c.discontinuities J
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 theorem stepPrice_real (u : ℝ) :
     stepPrice dep.rate u (EvalWeights.ofWeights c) =
       c.roughness * unifiedJumpRoughCap dep u := by
@@ -226,11 +225,11 @@ private theorem cursor_le (T : Time) :
     have hfloor : ⌊x⌋₊ < sampleBudget dep T := Nat.cast_lt.mp (hn.trans_le (Nat.le_ceil _))
     exact (Nat.lt_floor_add_one x).le.trans (by exact_mod_cast Nat.succ_le_of_lt hfloor)
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 theorem outputPrice_nonneg (u : ℝ) : 0 ≤ outputPrice dep.rate u (EvalWeights.ofWeights c) :=
   c.missed.coe_nonneg.trans (slotPrice_bounds _ _ _).1
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem outputBill_nonneg (w : World H R) (f : Fin R → ℕ → Option ℝ) (k : ℕ) :
     0 ≤ outputBill c w f r k := by
   unfold outputBill

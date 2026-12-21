@@ -89,8 +89,17 @@ With `--prior FILE`, the default report estimates playback. Add
 This reports how five queues, callback jitter, ordinary drops and retry
 exhaustion enter the [per-remote release formula](theorems.md#packet-risk-at-release).
 The retry limit, network loadings, logit distributions and modulation
-strengths all come from the supplied law. The end-to-end comparison
-still has additional assumptions tied to the historical inputs.
+strengths all come from the supplied law.
+
+`--warm 0 --windows` compares playback and physical arrival prices under
+either input. In the [arrival calculation](../lean/Unisono/Solutions/Adaptive/UnifiedArrivalNetwork.lean),
+a storm can delay a packet by at least its nominal coupling times
+`exp(−|couplingMod|)` times the residual work, provided the regime persists.
+The absolute value covers either sign of the OU coefficient. A switch
+before the work can drain voids that witness. Host and channel backlogs
+can drain simultaneously, so the bound allocates any extra waiting once.
+Beacon, route and jitter witnesses also use the supplied distributions.
+These terms feed the [Bellman comparison](theorems.md#how-the-comparisons-fit-together).
 
 For any law satisfying `TimingSupport`, Lean checks measurability of the
 trajectory and [well-posedness of the world](../lean/Unisono/Spec/Models/UnifiedWorldLaws.lean).
@@ -199,7 +208,7 @@ split the intensity equally and use the same sampled duration mean.
 The long-run release allowance covers the first five rows, callback
 spill and background losses. A burst loss requires an active medium or
 channel storm and is covered by that charge. The full clock-shift and
-controller cost comparisons still use the historical population.
+service comparisons still use the historical population.
 
 ## Historical audit at `8e3ed40`
 

@@ -4,8 +4,6 @@ public import Unisono.Solutions.Adaptive.UnifiedArrivalNetwork
 public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
 public import Unisono.Spec.Models.ProofPriorReal
 
-open scoped Unisono.Spec.ProofPrior
-
 /-!
 # A lower bound from capture, transmission and device requests
 
@@ -42,6 +40,10 @@ open Unisono.Solutions.Adaptive.Unified (unifiedWorld_capture_lt_bound)
 variable {H M : Type} {R : ℕ} [DecidableEq H]
   (dep : Deployment H R) (p : UnifiedSpace H R) (la : ℕ+) (r : Fin R)
 
+section Prefix
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
 /-- Stop at the accounting horizon if no callback can yet use the frame. -/
 def usableAt (t T : Time) : Time :=
   let d := (unifiedWorld dep p).speaker r
@@ -71,6 +73,7 @@ private theorem in_block (m : ℕ) :
   rw [Nat.add_mul, one_mul, Nat.add_sub_cancel_left]
   exact ⟨Nat.div_mul_le_self m B,Nat.lt_div_mul_add (dep.devBlockSize_pos none)⟩
 
+omit pop in
 private theorem near_end {y : ℝ} (hy : 0 ≤ y) :
     |((⌊y⌋₊ + (la.val - 1) : ℕ) : ℝ) - y| < la.val := by
   have hp : (1 : ℝ) ≤ la.val := by exact_mod_cast la.pos
@@ -210,7 +213,7 @@ theorem crossing_delay {T : Time} {n : ℕ} (hn : n ∈ crossings dep p la r τ 
 
 section Advance
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem before_position (f : ℕ → Option ℝ) {m : ℕ} (hm : 0 < m)
     (j : ℕ) (h : ∀ i < j, ∀ y, f i = some y → y < (m : ℝ)) :
     maxPlayed f j < m := by
@@ -270,6 +273,7 @@ private theorem advance_index (c : Weights) {u : ℝ} (hu : 0 ≤ u) (hu' : u < 
   unfold M
   linarith only [h]
 
+omit pop in
 /-- A bound on the number of steps back to the crossing also gives
 a bound on the output clock. Both use the same interruption price P * e.
 Truncating the earlier index at zero is safe even for late device starts. -/
@@ -381,6 +385,7 @@ private theorem recovery_delay_le {u : ℝ} (hu : 0 ≤ u)
 
 end Advance
 section Price
+omit pop
 
 private theorem quadratic_min {a b t d x : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b)
     (hx : max 0 d ≤ x) :
@@ -685,6 +690,7 @@ private theorem early_before_crossings (T : Time) (k : ℕ) (hk : beforeSource d
   rw [hm k le_rfl, Nat.floor_zero]
   exact Nat.cast_pos.mp ((maxPlayed_nonneg f (j+1)).trans_lt hlo)
 
+omit pop in
 /-- No assumptions on which frames were selected, or on correlation
 between selection, delay and the target. The same argument covers one
 speaker or the intersection of all speakers' first crossings. -/
@@ -707,6 +713,7 @@ private theorem capped_sum {A B : Finset ℕ} {price : ℕ → ℝ} {z unitLoss 
     (le_add_of_nonneg_left (sum_nonneg fun _ _ => le_max_left ..))) ?_
   linarith only [ha,hu,h,mul_le_mul_of_nonneg_right hc (sub_nonneg.mpr hf)]
 
+omit pop in
 private theorem capped_recovery {A B : Finset ℕ} {price : ℕ → ℝ}
     {z unitLoss cost gap : ℝ} {missed forced : ℝ}
     (hf : forced ≤ missed) (hc0 : 0 ≤ cost) (hsub : A ⊆ B)
@@ -723,6 +730,7 @@ end Counting
 
 variable (c : Weights) (T : Time)
 
+omit pop in
 /-- The cheaper payment per unit of lost progress works for every
 mixture of replays, silences and breaks, including zero cost weights. -/
 theorem restartPrice_le {s d : ℝ} {m b : ℕ} (hs : 0 < s) (hd : d ≤ m + s * b) :
@@ -849,7 +857,7 @@ private theorem uncovered_units {u : ℝ} (hu' : u < 1)
   change _ ≤ ((captured dep p T).card - (1-u) * ((K : ℝ)-1) + 1 - (L-(1-u))*A) + L*units
   linarith only [h]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem unit_cost (f : ℕ → Option ℝ) (K : ℕ) {s : ℝ} (hs : 0 < s) :
     ENNReal.ofReal (c.missed * interruptionUnits f (breakCredit c s) K) ≤
       (c.missed : ℝ≥0∞) * missedBefore f K + (c.discontinuities : ℝ≥0∞) * breaksBefore f K := by
@@ -892,7 +900,7 @@ def cappedFloor (B : Finset ℕ) (price : ℕ → ℝ) (unitLoss cost fixed defi
   ⨆ z : {z : ℝ // 0 ≤ z ∧ z * unitLoss ≤ cost},
     ENNReal.ofReal (fixed + max 0 ((∑ n ∈ B, min z.val (price n)) - z.val * deficit))
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem adjacentMisses_le (gate : ℕ → Bool) (K : ℕ) :
     adjacentMisses gate K ≤ ∑ i ∈ range K, (gate i).toNat := by
   induction K with
@@ -940,6 +948,7 @@ theorem cappedFloor_break_credit {u : ℝ} (hu : u < 1) (I : Finset (Fin R))
   exact ENNReal.ofReal_le_ofReal (add_le_add le_rfl (max_le_max le_rfl
     (sub_le_sub le_rfl (mul_le_mul_of_nonneg_left hd z.property.1))))
 
+omit pop in
 /-- Increasing the guaranteed number of misses also increases the
 allowance for omitted crossings. At any admissible price cap the
 allowance grows no faster than the payment, even with a fixed debit. -/
@@ -953,6 +962,7 @@ theorem cappedFloor_mono_misses (B : Finset ℕ) (price : ℕ → ℝ) (unitLoss
   refine max_le_max (add_le_add (mul_le_mul_of_nonneg_left hab hc) le_rfl) ?_
   linarith only [mul_nonneg (sub_nonneg.mpr z.property.2) (sub_nonneg.mpr hab)]
 
+omit pop in
 /-- A finite certificate for the supremum used by both arrival charges.
 At a tie, count prices strictly above the cap for its right derivative
 and prices at least the cap for its left derivative. The evaluator
@@ -1059,6 +1069,7 @@ def advanceFloor (u : ℝ) : ℝ≥0∞ :=
     cappedFloor B (intervalFramePrice dep p la r c T u plan)
       (holeLoss c u) (c.missed-v.val) (forcedPrice c.missed v.val forced (earlyOutputs dep p la r T)) deficit
 
+omit pop in
 /-- A budget grid point is a lower bound only after reserving the
 price of every omitted crossing. The interval load test then lets us
 keep the full price of each selected frame. -/
@@ -1080,6 +1091,7 @@ private theorem ranked_le_capped {unitLoss cost forced early deficit z v b : ℝ
   · exact max_le (hbase n) (hsel n (by assumption))
   · exact hbase n
 
+omit pop in
 private theorem budget_le_cost {unitLoss z v cost : ℝ} (hs : 0 ≤ unitLoss) (hz : 0 ≤ z)
     (hv : v ≤ advanceBudgetAfterHoles unitLoss cost z) : v ≤ cost := by
   change v ≤ cost - z * unitLoss at hv
@@ -1281,7 +1293,7 @@ private theorem advance_crossing_price {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     max_eq_right zero_le]
   exact le_rfl
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem miss_budget (A : Finset ℕ) (f : ℕ → Option ℝ) (K : ℕ)
     {s v : ℝ} (hs : 0 < s) (plan : AdvancePlan v) (hv : 0 ≤ v) (hvc : v ≤ c.missed)
     (early : ℕ → Bool) (h : ∀ k, early k → f k = none ∧ ∀ n ∈ A, ⌊maxPlayed f k⌋₊ < n) :
@@ -1345,7 +1357,7 @@ private theorem recoveryFloor_le {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
   exact add_le_add le_rfl (miss_budget c _ _ _ (sub_pos.mpr hu') plan v.property.1 v.property.2
     (beforeSource dep p la r T) (early_before_crossings dep p la r τ hstar T))
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem frame_sum (w : World H R) (T : Time) (v : Fin R → ℕ → ℝ≥0∞)
     (S : Fin R → Finset ℕ) (hs : ∀ r, ∀ n ∈ S r, w.source.capture n < T) :
     (R : ℝ≥0∞)⁻¹ * ∑ r, ∑ n ∈ S r, v r n * duration w n ≤
@@ -1448,7 +1460,7 @@ private theorem joint_uncovered {u : ℝ} (hu' : u < 1) (hs : τ.WithinStep (uni
   exact sum_le_sum fun i _ => uncovered_units dep p la i τ hstar c T hu' hs
     (fun _ hn => (crossing_delay dep p la i τ hstar hn).1)
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 /-- An incident pair is counted just once in the specification, even if
 the reference precedes the other endpoint in the speaker order. -/
 private theorem incident_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (n : ℕ) (j : Fin R) :
@@ -1480,7 +1492,7 @@ private theorem incident_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (
       unfold World.pairCost
       cases w.playTime f i n <;> cases w.playTime f j n <;> simp [sub_sq_comm]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem pairCost_of_latency (w : World H R) (f : Fin R → ℕ → Option ℝ)
     {n : ℕ} {i j : Fin R} {x y : ℝ} (hx : w.latency f i n = some x)
     (hy : w.latency f j n = some y) :
@@ -1492,7 +1504,7 @@ private theorem pairCost_of_latency (w : World H R) (f : Fin R → ℕ → Optio
   rw [hpx,hpy]
   simp only [sub_sub_sub_cancel_right]
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem incident_convert (w : World H R) (f : Fin R → ℕ → Option ℝ)
     {n : ℕ} {i j : Fin R} {x y : ℝ} (hx : w.latency f i n = some x)
     (hy : w.latency f j n = some y) :
@@ -1537,7 +1549,7 @@ private theorem paired_crossing (i j : Fin R) {n : ℕ}
   refine le_trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right hm hdur)) ?_
   exact incident_convert c w f hx hy
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem incident_total (w : World H R) (f : Fin R → ℕ → Option ℝ) (j : Fin R) (n : ℕ) :
     (R : ℝ≥0∞)⁻¹ * (∑ i, ((c.sync : ℝ≥0∞) * (R : ℝ≥0∞)⁻¹ * w.pairCost f i j n +
         (c.latency * w.latencyAt f i n + c.tracking * w.trackingAt f i n)) * duration w n) ≤
@@ -1696,7 +1708,7 @@ private theorem recovery_frame_le {u : ℝ} (hu : 0 ≤ u)
   rw [hcharge] at h
   exact h
 
-omit [DecidableEq H] in
+omit [DecidableEq H] pop in
 private theorem accrued_subset (w : World H R) (A : Finset ℕ) (v : ℕ → ℝ≥0∞)
     (hs : ∀ n ∈ A, w.source.capture n < T) :
     (∑ n ∈ A, v n * duration w n) ≤ w.accruedFrames v T := by
@@ -2023,29 +2035,44 @@ def prefixRate (u : ℝ) : ℝ≥0∞ :=
   min (ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate))
     (prefixCharge dep p la c T u / ENNReal.ofReal T)
 
+/-- Average unavoidable arrival charge, at the supplied law. -/
+def arrivalLimit (u : ℝ) : ℝ≥0∞ :=
+  limsup (fun n : ℕ => ∫⁻ p, prefixRate dep p la c ((n : ℝ)+1) u ∂unifiedMeasure) atTop
+
+/-- Every admissible networked controller pays at least this much
+under both expected-cost criteria. Only the comparison class's routing
+and speed restrictions are used. -/
+theorem arrivalLimit_le_leastExpectedCost {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (hτ : UnifiedCompared dep la c u M τ) :
+    arrivalLimit dep la c u ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  have ht : Tendsto (fun n : ℕ => (n : ℝ)+1) atTop atTop :=
+    tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
+  unfold arrivalLimit
+  refine τ.limsup_lintegral_le_leastExpectedCost_of_part ht ENNReal.ofReal_ne_top
+    (fun _ _ => min_le_left ..) (fun _ _ => le_rfl) ?_
+  exact hτ.withinStep.mono fun p hs n => min_le_of_right_le
+    (ENNReal.div_le_div_right (prefixCharge_le dep p la τ hτ.carriesFrames c _ hu hu' hs) _)
+
+end Prefix
+
+-- Only the separate analytic non-gauge floor still uses the historical law.
+open scoped Unisono.Spec.ProofPrior
+variable (τ : CodedSolution H R M) (c : Weights)
+
 /-- Full prior, before any realization of the controller. The supremum
 over admissible caps and reference speakers is inside the expectation.
 Also retain the independent analytic floor for overruns and delivery. -/
 def arrivalFloor (u : ℝ) : ℝ≥0∞ :=
-  max (unifiedNonGaugeFloor dep c u)
-    (limsup (fun n : ℕ => ∫⁻ p, prefixRate dep p la c ((n : ℝ)+1) u ∂unifiedMeasure) atTop)
+  max (unifiedNonGaugeFloor dep c u) (arrivalLimit dep la c u)
 
 theorem arrivalFloor_pos (u : ℝ) (hR : 0 < R) (hm : 0 < c.missed) :
     0 < arrivalFloor dep la c u :=
   lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep u hR hm) (le_max_left ..)
 
-/-- Every admissible networked controller pays at least this much
-under both expected-cost criteria. Only the comparison class's routing
-and speed restrictions are used. -/
 theorem arrivalFloor_le_leastExpectedCost {u : ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (hτ : UnifiedCompared dep la c u M τ) :
-    arrivalFloor dep la c u ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
-  have ht : Tendsto (fun n : ℕ => (n : ℝ)+1) atTop atTop :=
-    tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
-  refine max_le hτ.nonGaugeFloor_le_leastExpectedCost ?_
-  refine τ.limsup_lintegral_le_leastExpectedCost_of_part ht ENNReal.ofReal_ne_top
-    (fun _ _ => min_le_left ..) (fun _ _ => le_rfl) ?_
-  exact hτ.withinStep.mono fun p hs n => min_le_of_right_le
-    (ENNReal.div_le_div_right (prefixCharge_le dep p la τ hτ.carriesFrames c _ hu hu' hs) _)
+    arrivalFloor dep la c u ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c :=
+  max_le hτ.nonGaugeFloor_le_leastExpectedCost
+    (arrivalLimit_le_leastExpectedCost dep la τ c hu hu' hτ)
 
 end Unisono.Solutions.Tight.Arrival
