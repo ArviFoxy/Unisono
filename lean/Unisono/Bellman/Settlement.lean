@@ -304,13 +304,35 @@ theorem avg_eq_prefix :
     exact limsup_le_limsup (Eventually.of_forall fun k =>
       add_le_add (value_order dep la c L k hk _).2.2.2 le_rfl)
 
-/-- The long-run comparison sums decisions through the scoring
-horizon and includes the entire cost above the cap. -/
-def prefixLosses (sender : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+/-- Fix the initial information and all prescriptions up to the scoring
+horizon. These are differences of expected rates at one common cap. -/
+def decisionLosses (sender : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
   initialLoss dep la c L n hk +
-    (∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
-      (sender b + betweenLoss dep la c L n hk b)) +
+    ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
+      (sender b + betweenLoss dep la c L n hk b)
+
+theorem decisionLosses_le_forecasts
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+    decisionLosses dep la c L n hk (fun j => senderCharge dep la c L n hk j (f j)) :=
+  add_le_add le_rfl (sum_le_sum fun j _ =>
+    add_le_add (senderLoss_le_charge dep la c L n hk j (f j)) le_rfl)
+
+/-- At a fixed cap the comparison pays the entire playback excess. -/
+def prefixLosses (sender : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  decisionLosses dep la c L n hk sender +
     excess dep la c L n (unifiedTightSolution dep la c kn)
+
+theorem excess_le_prefix {τ : CodedSolution H R M} (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    limsup (fun k => prefixLosses dep la c L k hk (senderLoss dep la c L k hk)) atTop := by
+  rw [tsub_le_iff_left,avg_eq_prefix dep la c L hk]
+  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
+  refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
+  refine limsup_le_limsup (Eventually.of_forall fun k => ?_)
+  dsimp only [prefixLosses,decisionLosses]
+  rw [← add_assoc,← add_assoc,telescope]
 
 /-- Only finitely many local forecast charges per horizon are required.
 No summability of the forecast errors over the infinite future is needed. -/
@@ -320,15 +342,9 @@ theorem excess_le_prefix_forecasts
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     limsup (fun k => prefixLosses dep la c L k hk
-      (fun j => senderCharge dep la c L k hk j (f k j))) atTop := by
-  rw [tsub_le_iff_left,avg_eq_prefix dep la c L hk]
-  have h := (le_max_right _ _).trans (floor_le_leastExpectedCost dep la c kn.speedBound L hτ)
-  refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans (add_le_add h le_rfl))
-  refine limsup_le_limsup (Eventually.of_forall fun k => ?_)
-  dsimp only [prefixLosses]
-  rw [← add_assoc,← add_assoc,← telescope]
-  exact add_le_add (add_le_add le_rfl (sum_le_sum fun j _ =>
-    add_le_add (senderLoss_le_charge dep la c L k hk j (f k j)) le_rfl)) le_rfl
+      (fun j => senderCharge dep la c L k hk j (f k j))) atTop :=
+  (excess_le_prefix dep la c L hk hτ).trans (limsup_le_limsup (Eventually.of_forall fun k =>
+    add_le_add (decisionLosses_le_forecasts dep la c L k hk (f k)) le_rfl))
 
 /-! ## Exact accounting for a fixed horizon -/
 

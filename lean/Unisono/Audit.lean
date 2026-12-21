@@ -41,6 +41,11 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.outputs_le,
     ``Unisono.Solutions.Tight.Bellman.avg_eq_prefix,
     ``Unisono.Solutions.Tight.Bellman.excess_le_prefix_forecasts,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_boundary,
+    ``Unisono.Solutions.Tight.Bellman.excess_tendsto,
+    ``Unisono.Solutions.Tight.Bellman.prefix_tendsto,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_decisions,
+    ``Unisono.Solutions.Tight.Bellman.excess_le_decision_forecasts,
     ``Unisono.Solutions.Tight.Bellman.allLosses_balance,
     ``Unisono.Solutions.Tight.Bellman.excess_le_all_forecasts,
     ``Unisono.Solutions.Core.solution]

@@ -51,4 +51,12 @@ def comparisonThreshold (rate u drain : K) (c : EvalWeights K) (z : K) : K :=
 def overflowTail (rate : K) (c : EvalWeights K) (z : K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK)) (sMul (fourthPrice rate c z) targetFourth)
 
+/-- The one-time charge is divided by the scoring horizon. The input
+`early` is the upper endpoint of `preCaptureBounds` in samples. -/
+def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=
+  let startup := sMul (outputPrice rate u c) early
+  let bias := playBias c.missed c.discontinuities (stepPrice rate u c)
+  sAdd (sAdd (sAdd startup bias) (prefixPrice rate u drain c z))
+    (sMul (fourthPrice rate c z) targetFourth)
+
 end Unisono.Solutions.Tight.Bellman

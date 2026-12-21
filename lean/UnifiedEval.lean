@@ -5096,11 +5096,12 @@ private def reportComparison (label : String) (rate u drain T : Float) (c : Eval
   let step := stepPrice rate u c
   let slot := outputPrice rate u c
   let bias := playBias c.missed c.discontinuities step
-  let startup := slot * (preCaptureBounds (Float.acos (-1)) rate).2
+  let early := (preCaptureBounds (Float.acos (-1)) rate).2
+  let startup := slot * early
   let frame := framePrice rate drain c z
   let cut := comparisonThreshold rate u drain c z
   let tail := overflowTail rate c z
-  let boundary := startup + bias + prefixPrice rate u drain c z + fourthPrice rate c z * targetFourth
+  let boundary := overflowBoundary rate u drain c z early
   unless z > 0 && cut.isFinite && tail.isFinite && boundary.isFinite &&
       0 ≤ tail && 0 ≤ boundary && 0 ≤ cut do
     throw (IO.userError "Invalid Bellman comparison threshold or tail")
