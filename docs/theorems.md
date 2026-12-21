@@ -690,6 +690,43 @@ This preserves the effect of a sender action on later observations and
 decisions. The comparison leaves policy values and forecast errors explicit.
 Computing these quantities for the live controller remains open.
 
+### Late callbacks
+
+A speaker can miss a sample even with immediate delivery and unlimited
+computation. Let B be its block size, r its sample rate, L its request
+lead and κ the clock log-rate limit. For sample j in the block the event
+that jitter exceeds tⱼ = exp(κ) (L + j/r) forces a miss. The same event
+works for every policy, including a new choice at each horizon.
+Its charge fits below the comparison cap. Hence
+`Bellman.receiver_le_rootLimit` holds before choosing a competitor.
+`Bellman.rootLimit_pos` requires at least one speaker and positive
+missed-sample weight.
+
+The host OS score and the callback scale mark selected by its current
+regime are independent standard normals. If m is the median at zero
+OS score and v = slope² + logSd², the unmodulated scale is lognormal
+with log variance v. The modulation factor is at least exp(−1) even at
+a random request time. After integrating the exponential jitter draw,
+shift the two normals in proportion to their loadings and use Jensen's
+inequality. For any real a, a lower bound on this miss probability is
+
+```
+q(t, a) = exp(−exp(log t + 1 − log m + v (1/2 − a)) − v a²/2).
+```
+
+[The kernel](../lean/Unisono/Bellman/Kernel.lean) sums q over j from
+zero through B−1 and multiplies by r exp(−κ)/B.
+[`receiverRate_le_rootLimit`](../lean/Unisono/Bellman/Policy.lean)
+averages the resulting rates over speakers and multiplies by the
+missed-sample weight. The evaluator chooses a separately for each sample
+by solving log a + v a = log t + 1 − log m + v/2 with bisection.
+The theorem accepts any tilt. It does not require the numerical search
+to be exact. Floating-point rounding is outside the proof.
+
+Use the maximum of the receiver and arrival bounds. Adding them could
+count the same miss twice. The receiver term alone can be very small
+when the request lead is large compared with the jitter scale.
+
 ### How much can clipping hide?
 
 Write $P=e^\kappa/r$ for the maximal sample period, $D$ for the playback

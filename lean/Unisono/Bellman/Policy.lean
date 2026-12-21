@@ -1,9 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.Kernel
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 public import Unisono.Spec.Models.ProofPriorReal
+import Unisono.Solutions.Adaptive.UnifiedTightRttOrder
+import Mathlib.Analysis.Convex.Integral
 
 /-!
 # Admissible continuations at a sender handover
@@ -28,8 +31,164 @@ open Unisono.Solutions.Adaptive (handle_views_eq)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
-section Comparison
 set_option linter.concreteInstances false
+
+section Receiver
+open ProbabilityTheory
+
+/-- Shifting a standard normal by h costs h²/2 in the log bound.
+Jensen is applied after this exact change of measure. -/
+private theorem shifted_survival (m s h : ℝ) :
+    ENNReal.ofReal (Real.exp (-Real.exp (m + s^2/2 - s*h) - h^2/2)) ≤
+      ∫⁻ x, ENNReal.ofReal (Real.exp (-Real.exp (m - s*x))) ∂(gaussianReal 0 1) := by
+  let γ := gaussianReal 0 1
+  let f := fun x : ℝ => -Real.exp (m - s*x) - h*x
+  let z := fun x : ℝ => Real.exp (m - s*h) * Real.exp (-s*x)
+  let g := fun x : ℝ => -z x - h*x - h^2/2
+  have changeLaw : (∫⁻ x, ENNReal.ofReal (Real.exp (g x)) ∂γ) =
+      ∫⁻ x, ENNReal.ofReal (Real.exp (-Real.exp (m - s*x))) ∂γ := by
+    calc
+      _ = ENNReal.ofReal (Real.exp (h^2/2)) *
+          ∫⁻ x, ENNReal.ofReal (Real.exp (f (x + h))) ∂γ := by
+        rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+        refine lintegral_congr fun x => ?_
+        rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+        dsimp only [f, g, z]
+        rw [← Real.exp_add, show m - s*h + -s*x = m - s*(x+h) by ring]
+        congr 2
+        ring
+      _ = _ := by
+        rw [← lintegral_normal_shift h (f := fun x => ENNReal.ofReal (Real.exp (f x)))
+          (by unfold f; fun_prop)]
+        refine lintegral_congr fun x => ?_
+        rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+        dsimp only [f]
+        congr 2
+        ring
+  have hz : Integrable z γ :=
+    (integrable_exp_mul_gaussianReal (-s)).const_mul _
+  have hx : Integrable (fun x : ℝ => h*x) γ :=
+    ((memLp_id_gaussianReal 1).integrable (by simp)).const_mul h
+  have hn : Integrable (fun x => -z x) γ := hz.neg
+  have hd : Integrable (fun x => -z x - h*x) γ := hn.sub hx
+  have hg : Integrable g γ := hd.sub (integrable_const _)
+  have he : Integrable (fun x => Real.exp (g x)) γ := by
+    refine (integrable_exp_mul_gaussianReal (-h)).mono' (by unfold g z; fun_prop) ?_
+    filter_upwards with x
+    rw [Real.norm_of_nonneg (Real.exp_pos _).le]
+    have hpos : 0 < z x := mul_pos (Real.exp_pos _) (Real.exp_pos _)
+    exact Real.exp_le_exp.mpr (by unfold g; linarith only [hpos, sq_nonneg h])
+  have hzmean : ∫ x, z x ∂γ = Real.exp (m + s^2/2 - s*h) := by
+    have hmgf : (∫ x, Real.exp (-s*x) ∂γ) = Real.exp (s^2/2) := by
+      simpa [mgf, γ] using mgf_gaussianReal (HasLaw.id (μ := gaussianReal 0 1)) (-s)
+    unfold z
+    rw [integral_const_mul, hmgf, ← Real.exp_add]
+    congr 1
+    ring
+  have hmean : ∫ x, g x ∂γ = -Real.exp (m + s^2/2 - s*h) - h^2/2 := by
+    unfold g
+    rw [integral_sub hd (integrable_const _), integral_sub hn hx,
+      integral_neg, hzmean, integral_const_mul, integral_const]
+    simp [γ]
+  rw [← hmean, ← changeLaw, ← ofReal_integral_eq_lintegral_ofReal he
+    (Eventually.of_forall fun _ => (Real.exp_pos _).le)]
+  exact ENNReal.ofReal_le_ofReal (convexOn_exp.map_integral_le (f := g) Real.continuous_exp.continuousOn
+    isClosed_univ (Eventually.of_forall fun _ => Set.mem_univ _) hg he)
+
+private theorem two_shifts (m a b k : ℝ) :
+    ENNReal.ofReal (Real.exp (-Real.exp (m + (a^2 + b^2)*(1/2 - k)) -
+      (a^2 + b^2)*k^2/2)) ≤
+    ∫⁻ x, ∫⁻ y, ENNReal.ofReal (Real.exp (-Real.exp (m - a*x - b*y)))
+      ∂(gaussianReal 0 1) ∂(gaussianReal 0 1) := by
+  let d := m + b^2/2 - b*(k*b)
+  let p := -(k*b)^2/2
+  have split : ENNReal.ofReal (Real.exp (-Real.exp (m + (a^2 + b^2)*(1/2 - k)) -
+      (a^2 + b^2)*k^2/2)) = ENNReal.ofReal (Real.exp p) *
+        ENNReal.ofReal (Real.exp (-Real.exp (d + a^2/2 - a*(k*a)) - (k*a)^2/2)) := by
+    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
+      show m + (a^2 + b^2)*(1/2 - k) = d + a^2/2 - a*(k*a) by unfold d; ring]
+    congr 2
+    unfold p
+    ring
+  rw [split]
+  refine le_trans (mul_le_mul_right (shifted_survival d a (k*a)) _) ?_
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun x => le_trans ?_ (shifted_survival (m - a*x) b (k*b))
+  apply le_of_eq
+  rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
+    show d - a*x = m - a*x + b^2/2 - b*(k*b) by unfold d; ring]
+  congr 2
+  unfold p
+  ring
+
+variable [pop : WorldPrior ℝ]
+
+/-- Unconditional probability from the least favorable value of the
+bounded driver, integrating both the host score and the selected mark. -/
+theorem callbackMissLower_le {t : ℝ} (ht : 0 < t) (k : ℝ) :
+    ENNReal.ofReal (callbackMissLower t k) ≤
+      ∫⁻ x, rxSampleMissProbAt x t ∂(gaussianReal 0 1) := by
+  have hv : callbackVariance = pop.callback.slope^2 + pop.callback.logSd^2 := by
+    change pop.callback.slope * pop.callback.slope * 1 +
+      pop.callback.logSd * pop.callback.logSd = _
+    rw [mul_one, sq, sq]
+  change ENNReal.ofReal (Real.exp (-Real.exp (callbackLogRatio t + callbackVariance *
+    (1 / (1+1) - k)) - callbackVariance * (k*k) / (1+1))) ≤ _
+  rw [hv, one_add_one_eq_two, ← sq k]
+  refine le_trans (two_shifts (callbackLogRatio t) pop.callback.slope pop.callback.logSd k) ?_
+  refine lintegral_mono fun x => lintegral_mono fun y => le_of_eq ?_
+  change ENNReal.ofReal (Real.exp (-Real.exp (Real.log t + 1 - Real.log pop.callback.median -
+    pop.callback.slope*x - pop.callback.logSd*y))) = _
+  unfold rxCbScaleLo PathSample.logNorm
+  rw [← Real.exp_add, show Real.log t + 1 - Real.log pop.callback.median -
+      pop.callback.slope*x - pop.callback.logSd*y = Real.log t -
+    (Real.log pop.callback.median + pop.callback.slope*x + pop.callback.logSd*y + -1) by ring,
+    Real.exp_sub, Real.exp_log ht]
+
+omit pop in
+private theorem fold_samples (f : ℕ → ℝ) (n : ℕ) :
+    (List.range n).foldl (fun acc j => acc + f j) 0 = ∑ j ∈ range n, f j := by
+  induction n with
+  | zero => simp
+  | succ n ih => rw [List.range_succ, List.foldl_append, ih, sum_range_succ]; rfl
+
+variable {H : Type} {R : ℕ} (dep : Deployment H R) (c : Weights)
+
+theorem receiverRate_le (r : Fin R) (tilt : ℝ → ℝ) :
+    (c.missed : ℝ≥0∞) * ENNReal.ofReal (receiverRate dep.rate (dep.speakerLead r)
+      (dep.devBlockSize (some (dep.device r))) tilt) ≤ unifiedRxSpeakerFloor dep c r := by
+  have hmp : MeasurePreserving (fun θ : HyperSpace H R => θ (.xiHostOs (dep.host r)))
+      hyperMeasure (gaussianReal 0 1) :=
+    measurePreserving_eval_infinitePi hyperCoordLaw (.xiHostOs (dep.host r))
+  have heq : unifiedRxSpeakerFloor dep c r =
+      ∫⁻ x, unifiedRxSpeakerFloorAt dep c r x ∂(gaussianReal 0 1) :=
+    hmp.lintegral_comp (measurable_unifiedRxSpeakerFloorAt dep c r)
+  rw [heq]
+  unfold unifiedRxSpeakerFloorAt unifiedRxRateAt
+  dsimp only
+  rw [lintegral_const_mul' _ _ ENNReal.coe_ne_top, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_finsetSum _ (fun _ _ => measurable_rxSampleMissProbAt _)]
+  let B := dep.devBlockSize (some (dep.device r))
+  let t := fun j : ℕ => Real.exp maxClockLogRate * (dep.speakerLead r + j / dep.rate)
+  have ht (j : ℕ) : 0 < t j :=
+    mul_pos (Real.exp_pos _) (add_pos_of_pos_of_nonneg (dep.speakerLead_pos r)
+      (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))
+  let f := fun j : ℕ => callbackMissLower (t j) (tilt (t j))
+  have hf (j : ℕ) : 0 ≤ f j := (Real.exp_pos _).le
+  have hr : receiverRate dep.rate (dep.speakerLead r) B tilt =
+      dep.rate * Real.exp (-maxClockLogRate) / B * ∑ j ∈ range B, f j := by
+    rw [← fold_samples]
+    dsimp only [f, t]
+    rw [← maxClockLogRateK_eq]
+    rfl
+  rw [hr, ENNReal.ofReal_mul (div_nonneg (mul_nonneg dep.rate_pos.le
+      (Real.exp_pos _).le) (Nat.cast_nonneg _)), ENNReal.ofReal_sum_of_nonneg (fun j _ => hf j)]
+  exact mul_le_mul_right (mul_le_mul_right
+    (sum_le_sum fun j _ => callbackMissLower_le (ht j) (tilt (t j))) _) _
+
+end Receiver
+
+section Comparison
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 variable {H : Type} {R : ℕ} {M : Type} [DecidableEq H]
@@ -125,6 +284,45 @@ theorem arrivalLimit_le_rootLimit (hu : 0 ≤ u) (hu' : u < 1) :
   have hk := arrival_le_root dep la c u L (k+1) hu hu'
   rw [Nat.cast_add,Nat.cast_one] at hk
   exact hk
+
+/-- A callback that arrives too late forces a miss no matter which
+policy is chosen. Its charge fits below the comparison cap, so even
+optimizing separately at each horizon cannot avoid the receiver floor. -/
+theorem receiver_le_rootLimit : unifiedRxXrunFloor dep c ≤ rootLimit dep la c u L := by
+  refine unifiedRxXrunFloor_le_of_prefix dep la c _ ?_
+  intro obs hb hp
+  have h : Tendsto (fun k : ℕ => k + 1) atTop atTop := tendsto_add_atTop_nat 1
+  refine le_trans ?_ (h.limsup_comp_le_limsup (u := root dep la c u L))
+  refine limsup_le_limsup (Eventually.of_forall fun k => ?_)
+  change _ ≤ root dep la c u L (k + 1)
+  refine le_iInf fun _ => le_iInf fun τ => le_iInf fun _ => lintegral_mono fun p => ?_
+  refine le_min ((hb k p).trans ?_) ?_
+  · have hcap : ENNReal.ofReal (c.missed * dep.rate * Real.exp maxClockLogRate) ≤
+        cap dep c L := by
+      rw [← maxClockLogRateK_eq]
+      exact le_max_left ..
+    refine le_trans ?_ hcap
+    rw [mul_assoc, ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_coe_nnreal]
+    exact mul_le_mul_right (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left
+      (Real.exp_le_exp.mpr (neg_le_self maxClockLogRate_pos.le)) dep.rate_pos.le)) _
+  · unfold rate
+    rw [Nat.cast_add, Nat.cast_one]
+    refine (hp τ k p).trans (ENNReal.div_le_div_right ?_ _)
+    unfold World.accruedCost
+    exact le_add_right le_add_self
+
+theorem rootLimit_pos (hR : 0 < R) (hm : 0 < c.missed) : 0 < rootLimit dep la c u L :=
+  (unifiedRxXrunFloor_pos dep hR hm).trans_le (receiver_le_rootLimit dep la c u L)
+
+/-- An evaluable floor on the policy comparison. Each receiver may
+choose its shift as a function of the slack at each sample. -/
+theorem receiverRate_le_rootLimit (tilt : Fin R → ℝ → ℝ) :
+    (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, (c.missed : ℝ≥0∞) *
+        ENNReal.ofReal (receiverRate dep.rate (dep.speakerLead r)
+          (dep.devBlockSize (some (dep.device r))) (tilt r)) ≤ rootLimit dep la c u L := by
+  refine le_trans ?_ (receiver_le_rootLimit dep la c u L)
+  rw [unifiedRxXrunFloor_eq_avg]
+  exact mul_le_mul_right (sum_le_sum fun r _ => receiverRate_le dep c r (tilt r)) _
 
 theorem rootLimit_le_leastExpectedCost {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c u M τ) :

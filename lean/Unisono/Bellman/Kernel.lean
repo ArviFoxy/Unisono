@@ -69,4 +69,32 @@ def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=
   sAdd (sAdd (sAdd startup bias) (prefixPrice rate u drain c z))
     (sMul (fourthPrice rate c z) targetFourth)
 
+/-- Variance of the log scale contributed by the shared OS draw and
+the independent mark selected by the host switch. -/
+def callbackVariance : K :=
+  responseVariance prior.callback.slope s1 prior.callback.logSd
+
+/-- In the least favorable modulation the scale is the unmodulated
+draw times exp(-1). Work in log units even at very small medians. -/
+def callbackLogRatio (threshold : K) : K :=
+  sSub (sAdd (sLog threshold) s1) (sLog prior.callback.median)
+
+/-- Shift the two Gaussian draws in proportion to their loadings.
+A larger shift improves the jitter term and costs a quadratic penalty.
+The comparison holds for every real tilt and positive time threshold. -/
+def callbackMissLower (threshold tilt : K) : K :=
+  let v : K := callbackVariance
+  let two := sAdd s1 s1
+  let mean := sAdd (callbackLogRatio threshold) (sMul v (sSub (sDiv s1 two) tilt))
+  sExp (sSub (sNeg (sExp mean)) (sDiv (sMul v (square tilt)) two))
+
+/-- Average forced misses per second at one receiver. Each sample in
+the block has its own slack and may use its own analysis tilt. -/
+def receiverRate (rate lead : K) (block : Nat) (tilt : K → K) : K :=
+  let blocks := sDiv (sMul rate (sExp (sNeg maxClockLogRateK))) (AlgScalar.ofNat block)
+  let misses := (List.range block).foldl (fun acc j =>
+    let t := sMul (sExp maxClockLogRateK) (sAdd lead (sDiv (AlgScalar.ofNat j) rate))
+    sAdd acc (callbackMissLower t (tilt t))) s0
+  sMul blocks misses
+
 end Unisono.Solutions.Tight.Bellman

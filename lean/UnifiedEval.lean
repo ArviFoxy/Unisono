@@ -5318,6 +5318,36 @@ private def fmtTail (x : Float) (digits : Nat) : String :=
     s!"10^({fmtF (Float.log x / Float.log 10) digits})"
   else fmtF x digits
 
+/-- Minimize exp(rhs − v·a) + v·a²/2 for this one sample.
+The derivative changes sign where log a + v·a = rhs. Stop when no
+Float separates the endpoints. Any returned tilt gives a real bound. -/
+private def callbackTilt (t : Float) : Float := Id.run do
+  let v : Float := callbackVariance
+  let rhs := callbackLogRatio t + v / 2
+  if v == 0 then return 0
+  let mut lo := 0.0
+  let mut hi := max 1 (min (rhs / v) (Float.exp rhs))
+  if !hi.isFinite then return 0
+  while lo < hi do
+    let mid := lo + (hi - lo) / 2
+    if mid == lo || mid == hi then break
+    if Float.log mid + v * mid < rhs then lo := mid else hi := mid
+  return hi
+
+private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
+    (c : EvalWeights Float) : IO Unit := do
+  if R == 0 then return
+  let mut total := 0.0
+  for r in List.finRange R do
+    let lower := receiverRate cfg.rate (cfg.speakerLead r) (cfg.outBlock r) callbackTilt
+    unless 0 ≤ lower && lower.isFinite && lower ≤ cfg.rate do
+      throw (IO.userError s!"Invalid receiver lower bound on speaker {r.val}")
+    total := total + lower
+  let avg := total / R.toFloat
+  let cost := if c.missed == 0 then "0" else fmtTail (c.missed * avg) 12
+  IO.println (s!"{label} Bellman receiver lower bound (Float), log variance {fmtF callbackVariance 8}, " ++
+    s!"{fmtTail avg 12} forced misses/s per speaker, weighted {cost} /s")
+
 private def reportComparison (label : String) (rate u drain T : Float) (c : EvalWeights Float) :
     IO Unit := do
   let z := drain * drain
@@ -5551,6 +5581,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
   IO.println (s!"{label} restart lag {frames} frames {fmtF (1e3*d) 6} ms " ++
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
+  reportReceiver cfg label weights
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
@@ -6592,6 +6623,20 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   testQueueLoads
   let base ← IO.ofExcept (decodePrior proofPriorJson)
   testSignedPropagation base
+  -- With log variance v and median exp(1-v/2), t=1 has optimal
+  -- tilt one. The two-sample block has more slack on its last sample.
+  for slope in [(-1 : Float), 0, 1] do
+    let v := 1 + slope * slope
+    let _p : WorldPrior Float := {base with callback := ⟨Float.exp (1-v/2), slope, 1⟩}
+    let lead := Float.exp (-maxClockLogRateK)
+    let a := callbackTilt 1
+    let miss := callbackMissLower 1 a
+    let single := receiverRate 1 lead 1 callbackTilt
+    let pair := receiverRate 1 lead 2 callbackTilt
+    unless (a-1).abs < 1e-12 && (miss - Float.exp (-1-v/2)).abs < 1e-12 &&
+        (single - lead * miss).abs < 1e-12 && single / 2 < pair && pair < single &&
+        receiverRate 1 (2*lead) 1 callbackTilt < single && callbackMissLower 1 0 < miss do
+      throw (IO.userError "Receiver lower bound lost a loading, block slack or tilt")
   -- Probe the shared arrival calculation with a fixed nominal coupling.
   -- The worst sign of the OU modulation depends on the supplied coefficient.
   for a in [(-2 : Float), 0, 2] do
@@ -6885,6 +6930,7 @@ def main (args : List String) : IO Unit := do
     for (label,weights) in batch do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
+      reportReceiver cfg label weights
       reportComparison label cfg.rate tkn.speedBound (frameDrain cfg p) o.seconds.toFloat weights
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn.maxReplyLag weights

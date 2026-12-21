@@ -18,11 +18,12 @@ Establishes foundational anti-vacuity, baseline, and non-gauge Bayes lower bound
 1. **Output counts and silence.** For any supported population the silent
    policy is admissible and has finite cost. With at least one speaker its
    cost lies between `c.missed * dep.rate * exp (±maxClockLogRate)`.
-   This does not show that a controller beats silence. The receiver and
-   network floors in later sections still use the historical law.
+   This does not show that a controller beats silence. The separate network
+   outage and pause bounds still use the historical law.
 2. **Irreducible receiver hardware xrun floor (`unified_rxXrun_lower_bound`):**
    - Pathwise trigger (`unified_outAt_le_asked_of_cbJitter`, `unified_plays_none_of_cbJitter`)
-     and strictly positive floor `unifiedRxXrunFloor dep c` holding for **every**
+     and a floor `unifiedRxXrunFloor dep c` for any supported population. It is strictly
+     positive with a speaker and a positive miss price. It applies to every
      `CodedSolution H R Msg` (without `UnifiedCompared`, `CarriesFramesOn`, `WithinStep`, or
      `WithinBudget`), in both conditional-on-macro-fields and unconditional forms.
 3. **Causal remote-delivery outage/pause frontier (`unified_remoteDelivery_lower_bound`):**
@@ -1279,11 +1280,13 @@ end SilenceAndCounts
 /-! ## 2. Irreducible receiver hardware xrun floor on `UnifiedWorld` -/
 
 section ReceiverXruns
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ]
 
 /-- Pathwise receiver hardware xrun trigger: if speaker `r`'s device callback jitter on block `b`
 reaches `exp maxClockLogRate * (speakerLead r + j / rate)`, then sample `b * B + j` leaves at or
 before block `b` is handled by the host. -/
-theorem unified_outAt_le_asked_of_cbJitter [DecidableEq H] (dep : Deployment H R)
+theorem unified_outAt_le_asked_of_cbJitter [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) (r : Fin R) (b j : ℕ)
     (hjit : Real.exp maxClockLogRate * (dep.speakerLead r + (j : ℝ) / dep.rate)
       ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep (some (dep.device r)) b
@@ -1315,7 +1318,7 @@ theorem unified_outAt_le_asked_of_cbJitter [DecidableEq H] (dep : Deployment H R
 /-- Any `CodedSolution` (with no comparison, routing, step, or budget assumptions) must output
 `none` at sample `b * B + j` (`j < B`) whenever the receiver callback jitter hits the xrun
 threshold. -/
-theorem unified_plays_none_of_cbJitter [DecidableEq H] (dep : Deployment H R)
+theorem unified_plays_none_of_cbJitter [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (p : UnifiedSpace H R) {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+)
     (r : Fin R) (b j : ℕ) (hj : j < dep.devBlockSize (some (dep.device r)))
     (hjit : Real.exp maxClockLogRate * (dep.speakerLead r + (j : ℝ) / dep.rate)
@@ -1333,62 +1336,42 @@ theorem unified_plays_none_of_cbJitter [DecidableEq H] (dep : Deployment H R)
   exact τ.plays_eq_none_of_out_le (unifiedWorld dep p) lookahead hmem
     (unified_outAt_le_asked_of_cbJitter dep p r b j hjit)
 
-/-- Deterministic lower envelope on the callback-jitter scale factor at OS macro field `xi`
-and standard-Normal regime parameter `g`. -/
+/-- The volatility is a sigmoid and the driver enters through tanh.
+Their product is at least −1 in every regime, even at random request times. -/
 def rxCbScaleLo (xi g : ℝ) : ℝ :=
-  (1 / 10000) * Real.exp ((1 / 2) * xi + (2 / 5) * g - 1)
+  PathSample.logNorm (Real.log pop.callback.median + pop.callback.slope * xi)
+    pop.callback.logSd g * Real.exp (-1)
 
 theorem rxCbScaleLo_pos (xi g : ℝ) : 0 < rxCbScaleLo xi g :=
-  mul_pos (by norm_num) (Real.exp_pos _)
+  mul_pos (PathSample.logNorm_pos ..) (Real.exp_pos _)
 
-/-- Lower bound on the single-sample hardware xrun probability given OS macro field `xi` and
-latency threshold `thr`, integrating over the regime scale parameter `g ~ N(0, 1)` and the
-independent `Exp(1)` callback jitter draw. -/
+private theorem measurable_rxCbScaleLo :
+    Measurable fun q : ℝ × ℝ => rxCbScaleLo q.1 q.2 := by
+  unfold rxCbScaleLo PathSample.logNorm
+  fun_prop
+
+/-- Integrate the exponential callback draw analytically and average
+over the Gaussian regime mark at the selected request. -/
 def rxSampleMissProbAt (xi thr : ℝ) : ℝ≥0∞ :=
   ∫⁻ g, ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo xi g))) ∂(gaussianReal 0 1)
 
+private theorem measurable_rxTail (thr : ℝ) :
+    Measurable fun q : ℝ × ℝ => ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo q.1 q.2))) :=
+  ENNReal.measurable_ofReal.comp (Real.continuous_exp.measurable.comp
+    (measurable_const.div measurable_rxCbScaleLo).neg)
+
 theorem measurable_rxSampleMissProbAt (thr : ℝ) :
-    Measurable fun xi : ℝ => rxSampleMissProbAt xi thr := by
-  have hjoint : Measurable fun q : ℝ × ℝ =>
-      ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo q.1 q.2))) := by
-    unfold rxCbScaleLo
-    have hcont : Continuous fun q : ℝ × ℝ =>
-        Real.exp (-(thr / ((1 / 10000) * Real.exp ((1 / 2) * q.1 + (2 / 5) * q.2 - 1)))) := by
-      refine Real.continuous_exp.comp (Continuous.neg (continuous_const.div ?_ ?_))
-      · exact continuous_const.mul (Real.continuous_exp.comp
-          (((continuous_const.mul continuous_fst).add
-            (continuous_const.mul continuous_snd)).sub continuous_const))
-      · intro q; exact (mul_pos (by norm_num) (Real.exp_pos _)).ne'
-    exact ENNReal.measurable_ofReal.comp hcont.measurable
-  exact Measurable.lintegral_prod_right' hjoint
+    Measurable fun xi : ℝ => rxSampleMissProbAt xi thr :=
+  Measurable.lintegral_prod_right' (measurable_rxTail thr)
 
 theorem rxSampleMissProbAt_pos (xi thr : ℝ) : 0 < rxSampleMissProbAt xi thr := by
-  unfold rxSampleMissProbAt
-  set c₀ : ℝ := Real.exp (-(max 0 thr / rxCbScaleLo xi (-1)))
-  have hc₀ : 0 < c₀ := Real.exp_pos _
-  have hle : ∀ g ∈ Set.Icc (-1 : ℝ) 1,
-      ENNReal.ofReal c₀ ≤ ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo xi g))) := by
-    intro g hg
-    refine ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr ?_)
-    have hsc : rxCbScaleLo xi (-1) ≤ rxCbScaleLo xi g := by
-      unfold rxCbScaleLo
-      exact mul_le_mul_of_nonneg_left (Real.exp_le_exp.mpr (by linarith [hg.1])) (by norm_num)
-    have h1 : thr / rxCbScaleLo xi g ≤ max 0 thr / rxCbScaleLo xi g :=
-      div_le_div_of_nonneg_right (le_max_right 0 thr) (rxCbScaleLo_pos xi g).le
-    have h2 : max 0 thr / rxCbScaleLo xi g ≤ max 0 thr / rxCbScaleLo xi (-1) :=
-      div_le_div_of_nonneg_left (le_max_left 0 thr) (rxCbScaleLo_pos xi (-1)) hsc
-    linarith
-  have hsub : ENNReal.ofReal c₀ * gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)
-      ≤ ∫⁻ g, ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo xi g))) ∂(gaussianReal 0 1) := by
-    calc ENNReal.ofReal c₀ * gaussianReal 0 1 (Set.Icc (-1 : ℝ) 1)
-        = ∫⁻ _ in Set.Icc (-1 : ℝ) 1, ENNReal.ofReal c₀ ∂(gaussianReal 0 1) := by
-          rw [setLIntegral_const]
-      _ ≤ ∫⁻ g in Set.Icc (-1 : ℝ) 1,
-            ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo xi g))) ∂(gaussianReal 0 1) :=
-          setLIntegral_mono' measurableSet_Icc hle
-      _ ≤ _ := setLIntegral_le_lintegral _ _
-  exact lt_of_lt_of_le
-    (ENNReal.mul_pos (ENNReal.ofReal_pos.mpr hc₀).ne' gaussianReal_Icc_neg_one_one_pos.ne') hsub
+  have hm : Measurable fun g => ENNReal.ofReal (Real.exp (-(thr / rxCbScaleLo xi g))) :=
+    by
+      unfold rxCbScaleLo PathSample.logNorm
+      fun_prop
+  rw [rxSampleMissProbAt, lintegral_pos_iff_support hm]
+  convert (show 0 < gaussianReal 0 1 Set.univ by rw [measure_univ]; exact zero_lt_one) using 2
+  exact Set.eq_univ_of_forall fun g => (ENNReal.ofReal_pos.mpr (Real.exp_pos _)).ne'
 
 theorem rxSampleMissProbAt_le_one (xi : ℝ) {thr : ℝ} (hthr : 0 ≤ thr) :
     rxSampleMissProbAt xi thr ≤ 1 := by
@@ -1497,9 +1480,6 @@ theorem unifiedRxXrunFloor_pos (dep : Deployment H R) {c : Weights} (hR : 0 < R)
 
 /-! ### Independence helper on `NonMacroSpace` and probability of the xrun trigger -/
 
-section StartCutoff
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ]
 
 /-- Event that every speaker's playback device starts at or before `M₀`. -/
 def startGoodSet (dep : Deployment H R) (M₀ : ℝ) : Set (UnifiedSpace H R) :=
@@ -1548,7 +1528,8 @@ theorem tendsto_nonMacroMeasure_startGoodRem (dep : Deployment H R) :
   rw [hunion, measure_univ] at hlim
   exact hlim
 
-end StartCutoff
+section Independence
+omit pop
 
 private def prodSwap23 {α β γ δ : Type*} [MeasurableSpace α] [MeasurableSpace β]
     [MeasurableSpace γ] [MeasurableSpace δ] :
@@ -1703,6 +1684,8 @@ private theorem nonMacroMeasure_inter_indep_two
       (measurePreserving_eval_infinitePi (dynCoordLaw (H := H) (R := R)) c₂)
   exact hev.measure_preimage hBm.nullMeasurableSet
 
+end Independence
+
 private theorem measurable_hostRegime_comp {α : Type*} [MeasurableSpace α]
     {θ : α → HyperSpace H R} (hθ : Measurable θ) (h : H)
     {t : α → Time} (ht : Measurable t) :
@@ -1711,7 +1694,7 @@ private theorem measurable_hostRegime_comp {α : Type*} [MeasurableSpace α]
   have hsw : Measurable fun a => θ a (.swHostCells h) :=
     (measurable_pi_apply (HyperCoord.swHostCells h)).comp hθ
   have hrate : Measurable fun a =>
-      Real.exp (Real.log (1 / 300) + 1 * θ a (.swHostRateG h)) :=
+      Real.exp (Real.log pop.hostSwitchRate.median + pop.hostSwitchRate.logSd * θ a (.swHostRateG h)) :=
     Real.continuous_exp.measurable.comp
       (measurable_const.add (measurable_const.mul
         ((measurable_pi_apply (HyperCoord.swHostRateG h)).comp hθ)))
@@ -1726,7 +1709,7 @@ def rxSuffEvent (dep : Deployment H R) (r : Fin R) (b j : ℕ) : Set (UnifiedSpa
        let m := PathSample.hostRegime (extractHyper p.1) h
          (PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r b)
        let thr := Real.exp maxClockLogRate * (dep.speakerLead r + (j : ℝ) / dep.rate)
-       thr ≤ rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x 0 m))
+       thr ≤ rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x DeviceDraw.callbackScale m))
          * max 0 (p.2 (.devCbExp x b))}
 
 theorem measurableSet_rxSuffEvent (dep : Deployment H R) (r : Fin R) (b j : ℕ) :
@@ -1742,7 +1725,7 @@ theorem measurableSet_rxSuffEvent (dep : Deployment H R) (r : Fin R) (b j : ℕ)
       ({p : UnifiedSpace H R | PathSample.hostRegime (extractHyper p.1) h
           (PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r b) = m}
         ∩ {p : UnifiedSpace H R |
-          thr ≤ rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x 0 m))
+          thr ≤ rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x DeviceDraw.callbackScale m))
             * max 0 (p.2 (.devCbExp x b))}) := by
     ext p
     simp only [Set.mem_iUnion, Set.mem_inter_iff, rxSuffEvent, Set.mem_ofPred_eq, x, h, thr]
@@ -1753,17 +1736,14 @@ theorem measurableSet_rxSuffEvent (dep : Deployment H R) (r : Fin R) (b j : ℕ)
   refine MeasurableSet.iUnion fun m => (hM (measurableSet_singleton m)).inter ?_
   have hxi : Measurable fun p : UnifiedSpace H R => p.1 (.xiHostOs h) :=
     (measurable_pi_apply (HyperCoord.xiHostOs h)).comp measurable_fst
-  have hg : Measurable fun p : UnifiedSpace H R => p.1 (.devRegimeParam x 0 m) :=
-    (measurable_pi_apply (HyperCoord.devRegimeParam x 0 m)).comp measurable_fst
+  have hg : Measurable fun p : UnifiedSpace H R => p.1 (.devRegimeParam x DeviceDraw.callbackScale m) :=
+    (measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.callbackScale m)).comp measurable_fst
   have he : Measurable fun p : UnifiedSpace H R => p.2 (.devCbExp x b) :=
     (measurable_pi_apply (DynCoord.devCbExp x b)).comp measurable_snd
   have hrhs : Measurable fun p : UnifiedSpace H R =>
-      rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x 0 m))
+      rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x DeviceDraw.callbackScale m))
         * max 0 (p.2 (.devCbExp x b)) := by
-    unfold rxCbScaleLo
-    exact (measurable_const.mul (Real.continuous_exp.measurable.comp
-      (((measurable_const.mul hxi).add (measurable_const.mul hg)).sub measurable_const))).mul
-      (measurable_const.max he)
+    exact (measurable_rxCbScaleLo.comp (hxi.prodMk hg)).mul (measurable_const.max he)
   exact measurableSet_le measurable_const hrhs
 
 theorem cbJitter_ge_of_mem_rxSuffEvent (dep : Deployment H R) {p : UnifiedSpace H R}
@@ -1779,37 +1759,16 @@ theorem cbJitter_ge_of_mem_rxSuffEvent (dep : Deployment H R) {p : UnifiedSpace 
   set h := dep.host r
   set t := PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r b
   set m := PathSample.hostRegime (extractHyper p.1) h t
-  have hvol_pos : 0 < sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m)) :=
-    sigmoid_pos _
-  have hvol_lt : sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m)) < 1 :=
-    sigmoid_lt_one _
-  have htanh : -1 ≤ Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t) :=
-    (abs_le.mp (Streaming.abs_tanh_le_one _)).1
-  have hexp_ge : Real.exp (-1)
-      ≤ Real.exp (sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m))
-          * Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t)) :=
-    Real.exp_le_exp.mpr (by nlinarith)
-  have hsc_eq : rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x 0 m))
-      = PathSample.logNorm (Real.log (1 / 10000) + 1 / 2 * PathSample.xiOs (extractHyper p.1) h)
-          (2 / 5) (extractHyper p.1 (.devRegimeParam x 0 m)) * Real.exp (-1) := by
-    unfold rxCbScaleLo PathSample.logNorm PathSample.xiOs
-    change (1 / 10000) * Real.exp (1 / 2 * p.1 (.xiHostOs h)
-        + 2 / 5 * p.1 (.devRegimeParam x 0 m) - 1)
-      = Real.exp (Real.log (1 / 10000) + 1 / 2 * p.1 (.xiHostOs h)
-        + 2 / 5 * p.1 (.devRegimeParam x 0 m)) * Real.exp (-1)
-    rw [← Real.exp_add, show Real.log (1 / 10000) + 1 / 2 * p.1 (.xiHostOs h)
-        + 2 / 5 * p.1 (.devRegimeParam x 0 m) + -1
-      = Real.log (1 / 10000) + (1 / 2 * p.1 (.xiHostOs h)
-        + 2 / 5 * p.1 (.devRegimeParam x 0 m) - 1) by ring,
-      Real.exp_add, Real.exp_log (by norm_num)]
-  have hscale_le : rxCbScaleLo (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x 0 m))
-      ≤ PathSample.logNorm (Real.log (1 / 10000) + 1 / 2 * PathSample.xiOs (extractHyper p.1) h)
-          (2 / 5) (extractHyper p.1 (.devRegimeParam x 0 m))
-        * Real.exp (sigmoid (-1 / 2 + 1 / 2 * extractHyper p.1 (.devRegimeParam x 1 m))
-            * Real.tanh (PathSample.devGP (extractHyper p.1) x 0 t)) := by
-    rw [hsc_eq]
-    exact mul_le_mul_of_nonneg_left hexp_ge (PathSample.logNorm_pos _ _ _).le
-  exact hp.trans (mul_le_mul_of_nonneg_right hscale_le (le_max_left 0 _))
+  let v := sigmoid (pop.volatilityCenter + pop.volatilityWidth *
+    extractHyper p.1 (.devRegimeParam x DeviceDraw.callbackVolatility m))
+  let y := PathSample.devGP (extractHyper p.1) x DeviceGP.callback t
+  have hv : |v| ≤ 1 := (abs_of_pos (sigmoid_pos _)).le.trans (sigmoid_lt_one _).le
+  have hmod : Real.exp (-1) ≤ Real.exp (v * Real.tanh y) := by
+    refine Real.exp_le_exp.mpr (abs_le.mp ?_).1
+    rw [abs_mul]
+    exact (mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_le_one _)).trans hv
+  exact hp.trans (mul_le_mul_of_nonneg_right
+    (mul_le_mul_of_nonneg_left hmod (PathSample.logNorm_pos ..).le) (le_max_left _ _))
 
 private theorem devLogRateAt_eq_of_eq_clock_coords {θ₁ θ₂ : HyperSpace H R} {ω₁ ω₂ : DynSpace H R}
     (dep : Deployment H R) (x : Option (Fin R))
@@ -1868,18 +1827,18 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
   let E_m : ℤ → Set (NonMacroSpace H R) := fun m =>
     (startGoodRem dep M₀ ∩ {rem | M_host rem = m}) ∩
       {rem | thr ≤ rxCbScaleLo xi
-        (rem.1 ⟨.devRegimeParam x 0 m, by simp [isMacroCoord]⟩) * max 0 (rem.2 (.devCbExp x b))}
+        (rem.1 ⟨.devRegimeParam x DeviceDraw.callbackScale m, by simp [isMacroCoord]⟩) * max 0 (rem.2 (.devCbExp x b))}
   have hxi_eq : ∀ rem : NonMacroSpace H R, (combineMacro mc rem).1 (.xiHostOs h) = xi := by
     intro rem
     change (if h' : isMacroCoord (HyperCoord.xiHostOs h) then mc ⟨.xiHostOs h, h'⟩
       else rem.1 ⟨.xiHostOs h, h'⟩) = xi
     exact dite_eq_left trivial
   have hgp_eq : ∀ (m : ℤ) (rem : NonMacroSpace H R),
-      (combineMacro mc rem).1 (.devRegimeParam x 0 m)
-        = rem.1 ⟨.devRegimeParam x 0 m, by simp [isMacroCoord]⟩ := by
+      (combineMacro mc rem).1 (.devRegimeParam x DeviceDraw.callbackScale m)
+        = rem.1 ⟨.devRegimeParam x DeviceDraw.callbackScale m, by simp [isMacroCoord]⟩ := by
     intro m rem
-    change (if h' : isMacroCoord (HyperCoord.devRegimeParam x 0 m) then
-      mc ⟨.devRegimeParam x 0 m, h'⟩ else rem.1 ⟨.devRegimeParam x 0 m, h'⟩) = _
+    change (if h' : isMacroCoord (HyperCoord.devRegimeParam x DeviceDraw.callbackScale m) then
+      mc ⟨.devRegimeParam x DeviceDraw.callbackScale m, h'⟩ else rem.1 ⟨.devRegimeParam x DeviceDraw.callbackScale m, h'⟩) = _
     exact dite_eq_right (by simp [isMacroCoord])
   have hEq : startGoodRem dep M₀ ∩ {rem | combineMacro mc rem ∈ rxSuffEvent dep r b j}
       = ⋃ m : ℤ, E_m m := by
@@ -1889,14 +1848,14 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
     · rintro ⟨hsg, hrx⟩
       refine ⟨M_host rem, ⟨hsg, rfl⟩, ?_⟩
       change thr ≤ rxCbScaleLo ((combineMacro mc rem).1 (.xiHostOs h))
-        ((combineMacro mc rem).1 (.devRegimeParam x 0 (M_host rem)))
+        ((combineMacro mc rem).1 (.devRegimeParam x DeviceDraw.callbackScale (M_host rem)))
         * max 0 (rem.2 (.devCbExp x b)) at hrx
       rw [hxi_eq rem, hgp_eq (M_host rem) rem] at hrx
       exact hrx
     · rintro ⟨m, ⟨hsg, hm⟩, hrx⟩
       refine ⟨hsg, ?_⟩
       change thr ≤ rxCbScaleLo ((combineMacro mc rem).1 (.xiHostOs h))
-        ((combineMacro mc rem).1 (.devRegimeParam x 0 (M_host rem)))
+        ((combineMacro mc rem).1 (.devRegimeParam x DeviceDraw.callbackScale (M_host rem)))
         * max 0 (rem.2 (.devCbExp x b))
       rw [hxi_eq rem, hm, hgp_eq m rem]
       exact hrx
@@ -1909,15 +1868,12 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
     intro m
     refine ((measurableSet_startGoodRem dep M₀).inter (hMm (measurableSet_singleton m))).inter ?_
     have hg : Measurable fun rem : NonMacroSpace H R =>
-        rem.1 ⟨.devRegimeParam x 0 m, by simp [isMacroCoord]⟩ :=
+        rem.1 ⟨.devRegimeParam x DeviceDraw.callbackScale m, by simp [isMacroCoord]⟩ :=
       (measurable_pi_apply _).comp measurable_fst
     have he : Measurable fun rem : NonMacroSpace H R => rem.2 (.devCbExp x b) :=
       (measurable_pi_apply (DynCoord.devCbExp x b)).comp measurable_snd
-    unfold rxCbScaleLo
     exact measurableSet_le measurable_const
-      ((measurable_const.mul (Real.continuous_exp.measurable.comp
-        ((measurable_const.add (measurable_const.mul hg)).sub measurable_const))).mul
-        (measurable_const.max he))
+      ((measurable_rxCbScaleLo.comp (measurable_const.prodMk hg)).mul (measurable_const.max he))
   rw [hEq, measure_iUnion hdisj hEm_meas]
   -- Evaluate each `nonMacroMeasure (E_m m)` using `nonMacroMeasure_inter_indep_two`.
   have hterm : ∀ m : ℤ,
@@ -1925,22 +1881,20 @@ theorem nonMacroMeasure_startGood_inter_rxSuffEvent [DecidableEq H] (dep : Deplo
         ≤ nonMacroMeasure (E_m m) := by
     intro m
     let c₁ : {c : HyperCoord H R // ¬ isMacroCoord c} :=
-      ⟨.devRegimeParam x 0 m, by simp [isMacroCoord]⟩
+      ⟨.devRegimeParam x DeviceDraw.callbackScale m, by simp [isMacroCoord]⟩
     let c₂ : DynCoord H R := .devCbExp x b
     let B_set : Set (ℝ × ℝ) := {q | thr ≤ rxCbScaleLo xi q.1 * max 0 q.2}
     have hBm : MeasurableSet B_set := by
       dsimp only [B_set]
-      unfold rxCbScaleLo
       exact measurableSet_le measurable_const
-        ((measurable_const.mul (Real.continuous_exp.measurable.comp
-          ((measurable_const.add (measurable_const.mul measurable_fst)).sub
-            measurable_const))).mul (measurable_const.max measurable_snd))
+        ((measurable_rxCbScaleLo.comp (measurable_const.prodMk measurable_fst)).mul
+          (measurable_const.max measurable_snd))
     have hAinv : ∀ rem rem' : NonMacroSpace H R,
         (∀ c, c ≠ c₁ → rem'.1 c = rem.1 c) → (∀ c, c ≠ c₂ → rem'.2 c = rem.2 c) →
         (rem' ∈ startGoodRem dep M₀ ∩ {rem | M_host rem = m}
           ↔ rem ∈ startGoodRem dep M₀ ∩ {rem | M_host rem = m}) := by
       intro rem rem' h1eq h2eq
-      have hH_ne : ∀ (c : HyperCoord H R), c ≠ .devRegimeParam x 0 m →
+      have hH_ne : ∀ (c : HyperCoord H R), c ≠ .devRegimeParam x DeviceDraw.callbackScale m →
           (combineMacro mc rem').1 c = (combineMacro mc rem).1 c := by
         intro c hc
         by_cases hmc : isMacroCoord c
@@ -2087,7 +2041,7 @@ theorem rxSpeakerObs_le_bound (dep : Deployment H R) (c : Weights) {M₀ : ℝ} 
 
 /-- Pathwise per-speaker bound: `rxSpeakerObs` is at most speaker `r`'s missed-sample cost
 accrued before `T n`, divided by `T n`, for EVERY `CodedSolution` `τ` and EVERY outcome `p`. -/
-theorem rxSpeakerObs_le_speaker_missed [DecidableEq H] (dep : Deployment H R) (c : Weights)
+theorem rxSpeakerObs_le_speaker_missed [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (c : Weights)
     (M₀ : ℝ) (T : ℕ → ℝ) {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+)
     (r : Fin R) (n : ℕ) (p : UnifiedSpace H R) :
     rxSpeakerObs dep c M₀ T r n p
@@ -2184,6 +2138,7 @@ theorem rxSpeakerObs_le_speaker_missed [DecidableEq H] (dep : Deployment H R) (c
       _ ≤ _ := sum_le_tsum _
   · rw [Set.indicator_of_notMem hp]; exact zero_le
 
+omit pop in
 private theorem tendsto_floor_div_nat {ρ M₀ : ℝ} {B : ℕ} (hρ : 0 < ρ) (hB : 0 < B)
     {T : ℕ → ℝ} (hT : Tendsto T atTop atTop) :
     Tendsto (fun n : ℕ =>
@@ -2393,7 +2348,7 @@ theorem rxSpeakerObs_liminf_ge [DecidableEq H] (dep : Deployment H R) (c : Weigh
 for EVERY macro field assignment `mc : MacroSpace H R` and EVERY `CodedSolution H R Msg` `τ`
 (no `UnifiedCompared`, `CarriesFramesOn`, `WithinStep`, or `WithinBudget` required),
 `unifiedRxXrunFloorAt dep c xiOs ≤ τ.leastExpectedCost nonMacroMeasure ...`. -/
-theorem unified_rxXrun_lower_bound_cond [DecidableEq H] (dep : Deployment H R)
+theorem unified_rxXrun_lower_bound_cond [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
     (mc : MacroSpace H R) {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) :
     unifiedRxXrunFloorAt dep c (fun h => mc ⟨.xiHostOs h, trivial⟩)
       ≤ τ.leastExpectedCost nonMacroMeasure (fun rem => unifiedWorld dep (combineMacro mc rem))
@@ -2479,13 +2434,21 @@ theorem unified_rxXrun_lower_bound_cond [DecidableEq H] (dep : Deployment H R)
   rw [one_mul] at hlim
   exact le_of_tendsto hlim (Eventually.of_forall hM₀_bound)
 
-/-- **Unconditional irreducible receiver hardware xrun lower bound on `UnifiedWorld`:**
-for EVERY `CodedSolution H R Msg` `τ` (no `UnifiedCompared`, `CarriesFramesOn`, `WithinStep`,
-or `WithinBudget` required), `unifiedRxXrunFloor dep c ≤ τ.leastExpectedCost ...`. -/
-theorem unified_rxXrun_lower_bound [DecidableEq H] (dep : Deployment H R)
-    {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) :
-    unifiedRxXrunFloor dep c
-      ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c := by
+/-- A single bounded observation works for all policies at once. This
+order of quantifiers permits a different policy at every horizon, including
+an infimum taken before passing to the long-run cost. -/
+theorem unifiedRxXrunFloor_le_of_prefix [TimingSupport pop] [DecidableEq H]
+    (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (upper : ℝ≥0∞)
+    (bound : ∀ obs : ℕ → UnifiedSpace H R → ℝ≥0∞,
+      (∀ n p, obs n p ≤ (c.missed : ℝ≥0∞) *
+        ENNReal.ofReal (dep.rate * Real.exp (-maxClockLogRate))) →
+      (∀ {M : Type} (τ : CodedSolution H R M) (n : ℕ) (p : UnifiedSpace H R),
+        let w := unifiedWorld dep p
+        obs n p ≤ ((c.missed : ℝ≥0∞) * w.accruedOutputs
+          (fun r k => (missedAt (τ.plays w lookahead r) k : ℝ≥0∞)) ((n : ℝ)+1)) /
+            ENNReal.ofReal ((n : ℝ)+1)) →
+      limsup (fun n => ∫⁻ p, obs n p ∂unifiedMeasure) atTop ≤ upper) :
+    unifiedRxXrunFloor dep c ≤ upper := by
   rcases Nat.eq_zero_or_pos R with rfl | hR
   · simp [unifiedRxXrunFloor, unifiedRxXrunFloorAt]
   let T : ℕ → ℝ := fun n => (n : ℝ) + 1
@@ -2493,7 +2456,7 @@ theorem unified_rxXrun_lower_bound [DecidableEq H] (dep : Deployment H R)
   have hTpos : ∀ n, 0 < T n := fun n => by positivity
   have hM₀_bound : ∀ M₀ : ℕ,
       nonMacroMeasure (startGoodRem dep (M₀ : ℝ)) * unifiedRxXrunFloor dep c
-        ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c := by
+        ≤ upper := by
     intro M₀
     let obs : ℕ → UnifiedSpace H R → ℝ≥0∞ := fun n p =>
       (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, rxSpeakerObs dep c (M₀ : ℝ) T r n p
@@ -2507,11 +2470,11 @@ theorem unified_rxXrun_lower_bound [DecidableEq H] (dep : Deployment H R)
             mul_le_mul_right (Finset.sum_le_sum fun r _ =>
               rxSpeakerObs_le_bound dep c (Nat.cast_nonneg M₀) hTpos r n p) _
         _ = _ := avg_fin_const hR _
-    have hpath : ∀ᵐ p ∂unifiedMeasure, ∀ n, obs n p
+    have hpath : ∀ {M : Type} (τ : CodedSolution H R M) n p, obs n p
         ≤ ((c.missed : ℝ≥0∞) * (unifiedWorld dep p).accruedOutputs
             (fun r k => (missedAt (τ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) (T n))
           / ENNReal.ofReal (T n) := by
-      refine Eventually.of_forall fun p n => ?_
+      intro M τ n p
       dsimp only [obs]
       unfold World.accruedOutputs
       calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, rxSpeakerObs dep c (M₀ : ℝ) T r n p
@@ -2542,11 +2505,8 @@ theorem unified_rxXrun_lower_bound [DecidableEq H] (dep : Deployment H R)
       exact (mul_le_mul_right ((Finset.sum_le_sum fun r _ =>
         rxSpeakerObs_liminf_ge dep c (M₀ : ℝ) hT hTpos r).trans
         (sum_liminf_le Finset.univ _)) _).trans (mul_liminf_le _ _)
-    have hrf := τ.limsup_lintegral_le_leastExpectedCost_of_part (P := unifiedMeasure)
-      (world := unifiedWorld dep) (lookahead := lookahead) (c := c)
-      hT (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top) hbdd
-      (fun _ _ => by unfold World.accruedCost; exact le_add_right le_add_self) hpath
-    exact hliminf.trans ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans hrf)
+    exact hliminf.trans ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans
+      (bound obs hbdd hpath))
   have hfl_ne_top : unifiedRxXrunFloor dep c ≠ ⊤ := by
     rw [unifiedRxXrunFloor_eq_avg]
     refine ENNReal.mul_ne_top (ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hR.ne'))
@@ -2573,6 +2533,23 @@ theorem unified_rxXrun_lower_bound [DecidableEq H] (dep : Deployment H R)
     (b := unifiedRxXrunFloor dep c) (Or.inr hfl_ne_top)
   rw [one_mul] at hlim
   exact le_of_tendsto hlim (Eventually.of_forall hM₀_bound)
+
+/-- **Unconditional irreducible receiver hardware xrun lower bound on `UnifiedWorld`:**
+for EVERY `CodedSolution H R Msg` `τ` (no `UnifiedCompared`, `CarriesFramesOn`, `WithinStep`,
+or `WithinBudget` required), `unifiedRxXrunFloor dep c ≤ τ.leastExpectedCost ...`. -/
+theorem unified_rxXrun_lower_bound [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
+    {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+) (c : Weights) :
+    unifiedRxXrunFloor dep c
+      ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) lookahead c := by
+  refine unifiedRxXrunFloor_le_of_prefix dep lookahead c _ ?_
+  intro obs hbdd hpath
+  have hT : Tendsto (fun n : ℕ => (n : ℝ) + 1) atTop atTop :=
+    tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
+  exact τ.limsup_lintegral_le_leastExpectedCost_of_part (P := unifiedMeasure)
+    (world := unifiedWorld dep) (lookahead := lookahead) (c := c)
+    hT (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top) hbdd
+    (fun _ _ => by unfold World.accruedCost; exact le_add_right le_add_self)
+    (Eventually.of_forall fun p n => hpath τ n p)
 
 end ReceiverXruns
 

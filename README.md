@@ -172,9 +172,11 @@ an initial policy restriction, and the cost above a comparison cap.
 proves that it vanishes as the cap rises after the horizon limit. The
 [forecast bound](lean/Unisono/Bellman/Forecast.lean) prices sender decisions
 using the difference between two continuations. Its mean-square benchmark
-is the conditional expectation given the sender's history. Bounding the actual
-controller's errors tightly enough to certify a useful networked gap remains
-open. The [proof guide](docs/theorems.md) explains the assumptions and
+is the conditional expectation given the sender's history. A
+[receiver lower bound](docs/theorems.md#late-callbacks) prices misses forced
+by callback jitter for every competing policy under the supplied law.
+Bounding the controller's errors tightly enough to certify a useful
+networked gap remains open. The [proof guide](docs/theorems.md) explains the assumptions and
 links to the [specification](docs/specification.pdf).
 
 `just rust-integration` runs the shipped Rust network and playback engines

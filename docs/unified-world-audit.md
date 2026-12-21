@@ -180,6 +180,12 @@ use these same inputs at capture and playback times. The time scales
 affect correlations across frames. They drop out of the one-frame
 Gaussian moments by stationarity and independence from the clock.
 
+The [receiver miss floor](theorems.md#late-callbacks) uses the same
+`callback` distribution and the device's host switch process. It
+integrates over the regime mark at request time and the shared OS
+score. The evaluator reports forced misses per second separately from
+the finite playback estimate.
+
 The host pause queue also affects device timestamps. Each host switch
 redraws the response scale from `pauseBias` and a signed factor from the
 hyperbolic tangent of an independent normal draw. The same OS score
