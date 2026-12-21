@@ -3470,16 +3470,16 @@ private def testStaticCharge (check : Bool → String → IO Unit) (close : Floa
 private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
-  let (pDrop,pRetry) : Float × Float := backgroundLossCaps
-  check (close pDrop (2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)) &&
-    close pRetry (2 * 0.6^5 * (4^4/5^5) * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)))
-    "lognormal packet caps include both endpoint tilts and the fifth retry power"
   let pi := Float.acos (-1)
   let (drop,mac) := densityLossCaps pi
-  let tilt := 0.6^5 * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2)
-  check (close pDrop drop && close mac (tilt / Float.sqrt (34*pi)) && mac < pRetry &&
-      !close mac (tilt / Float.sqrt (32*pi)) && !close mac (tilt / (2 * Float.sqrt (34*pi))))
-    "the tilted density includes regime variance and both endpoints"
+  let reflected (x : Float) := (1 + Float.exp (-2*x)) / 2
+  let peakDrop := 2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)
+  let peakMac := 0.6^5 * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2) / Float.sqrt (34*pi)
+  check (close drop (peakDrop * ((Float.exp (-1/2) + Float.exp (-3/2)) / 2) *
+      Float.exp ((1/8)^2 / 2)) && close mac (peakMac * reflected (1/2) * reflected (1/3)) &&
+      !close mac (peakMac * reflected (1/2)) && !close mac (2*mac) &&
+      !close drop peakDrop && !close mac (peakMac * reflected (1/3)))
+    "release caps must integrate both drivers, the drop amplitude and the selected regime variance"
   let (work,jump,fifo) := disruptionRates rate block
   let (work2,jump2,fifo2) := disruptionRates rate (2 * block)
   let (load,events,moment) : Float × Float × Float := disruptionMoments
@@ -6089,32 +6089,36 @@ private def positiveNumber (x : Float) : Lean.Json :=
   if places < 0 then .num ⟨bits * 2 ^ (-places).toNat, 0⟩
   else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
 
-/-- Quantities shared by all weight profiles. Keep the release coefficient
-separate from the distribution-specific loss and propagation proofs. -/
+/-- All profiles share the physical risk per destination before admission. -/
 private def reportPopulationLimits [WorldPrior Float] (rate : Float) (block : Nat) : IO Unit := do
   let (load,starts,callback) : Float × Float × Float := disruptionMoments
   let factor : Float := queueModulationRatio
   let (work,jump,fifo) := disruptionRates rate block
   let total := work + jump + fifo
+  let (drop,mac) := densityLossCaps (Float.acos (-1))
+  let source := rate * Float.exp maxClockLogRateK
+  let risk := min source (source * (drop + mac) + total)
   let quantities := [("target fourth moment (s⁴)", (targetFourth : Float)),
     ("callback fourth moment cap (s⁴)", callback), ("queue modulation factor", factor),
     ("five queues, added work cap (s/s)", factor * load),
     ("five queues, episode rate cap (/s)", factor * starts),
     ("work (frames/s)", work), ("episode starts (frames/s)", jump),
-    ("callback FIFO (frames/s)", fifo), ("per-remote disruption coefficient (frames/s)", total)]
+    ("callback FIFO (frames/s)", fifo), ("per-remote disruption coefficient (frames/s)", total),
+    ("background drop (frames/s)", source * drop), ("quiet MAC exhaustion (frames/s)", source * mac),
+    ("per-remote release risk cap (frames/s)", risk)]
   for (name,x) in quantities do
     unless x.isFinite && x > 0 do
       throw (IO.userError s!"{name} is outside the positive Float range for this population")
   IO.println "Float evaluation of population moments. All weight profiles share these terms."
-  IO.println s!"Release formula at {fmtF rate 0} Hz, {block} frames per capture block. Excludes background loss."
+  IO.println s!"Release formula at {fmtF rate 0} Hz, {block} frames per capture block."
   for (name,x) in quantities do
     -- Fixed-point output can silently round a fourth moment to zero or overflow UInt64.
     let value := if 1e-6 ≤ x && x < 1e10 then fmtF x 9
       else if 1e-15 ≤ x && x < 1e-6 then fmtF x 18
       else (positiveNumber x).compress
     IO.println s!"  {name} {value}"
-  if total ≥ rate then
-    IO.println "The disruption coefficient reaches the nominal frame rate. Coarse finiteness bound."
+  if risk ≥ rate then
+    IO.println "The release risk reaches the nominal frame rate. Coarse finiteness bound."
   IO.println "No playback, end-to-end cost bound or oracle comparison."
 
 /-- A band can replace any lognormal median and spread. For two durations
@@ -6276,17 +6280,30 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let (work, starts) := queueMoments (0.5 : Float) 1 1 ⟨-1,1,1⟩ ⟨1,1,1,1⟩
   unless close work (Float.exp 1 / 2) && close starts (Float.exp 1) &&
       close rttLogVariance (3^2 * (1 + 4 + 1) + 4^2) && close (rttZ (2 : Float)) 0 &&
-      close backgroundLossCaps.2 (Float.exp 0.5 / 8) &&
       close callbackFourth (24 * 2^4 * Float.exp 12) do
     throw (IO.userError "The analytical moments ignored a change of population")
   for n in [0, 1, 3, 6] do
-    let _q : WorldPrior Float := { law with retryLimit := n }
+    let _q : WorldPrior Float := { distinct with
+      retryLimit := n
+      failure := ⟨-5,-1,1⟩, linkFailureMod := -1, channelFailureMod := 0
+      drop := ⟨-6,0,1⟩, dropModWidth := 4 }
+    let pi := Float.acos (-1)
+    let (drop,mac) := densityLossCaps pi
+    let norm := if n == 0 then 1 else n.toFloat * Float.sqrt (12*pi)
+    let expectedDrop := 2 * Float.exp (-4.5) * ((1 + Float.exp (-1)) / 2)^2
     let p : Float := 0.5
     let exhausted := p ^ (n + 1).toFloat
     let backoff := if n == 0 then 0 else (2 : Float) ^ (n-1).toFloat
-    unless macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
+    let expectedMac := exhausted * (Float.exp (-1) + Float.exp (-3)) / norm
+    unless close drop expectedDrop && close mac expectedMac && !close mac (2*expectedMac) &&
+        macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
         retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
       throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
+  let _saturated : WorldPrior Float := {distinct with
+    failure := ⟨1,0,0.01⟩, drop := ⟨1,0,0.01⟩, retryLimit := 2}
+  let pi := Float.acos (-1)
+  unless retryDensity pi (0.01^2) 2 == 1 && densityLossCaps pi == (1, 1/8) do
+    throw (IO.userError "Probability ceilings or the narrow-score fallback failed")
   let sw := ({init := 0} : Jumps Nat).push 1 1
   let draws := sampledParams sw ⟨1⟩ ChannelDraw.count
   unless draws 0 ChannelDraw.firstDuration == draws 0.5 ChannelDraw.firstDuration &&
@@ -6299,7 +6316,7 @@ def main (args : List String) : IO Unit := do
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
-    IO.println "--prior FILE --limits-only evaluates target, callback and queue terms for that law."
+    IO.println "--prior FILE --limits-only evaluates target, callback, queue and packet-loss terms for that law."
     IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."

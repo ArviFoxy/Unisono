@@ -2783,9 +2783,9 @@ theorem measurable_released (i j : H) :
       PathSample.released (extractHyper x.1.1) (extractDyn x.1.2) i j x.2 :=
   (measurable_leaves i).add (measurable_backlog_linkPaused i j measurable_fst (measurable_leaves i))
 
-private theorem measurable_channelTime [DecidableEq H] (dep : Deployment H R) (i : H) :
+theorem measurable_channelTime [DecidableEq H] (dep : Deployment H R) (i : H) :
     Measurable fun x : UnifiedSpace H R × Time =>
-      PathSample.channelTime (hyp x.1) (dyn x.1) dep i x.2 :=
+      PathSample.channelTime (extractHyper x.1.1) (extractDyn x.1.2) dep i x.2 :=
   (measurable_leaves i).add
     (((measurable_baseSplit i dep.sender).mul
       (measurable_baseRtt i dep.sender)).comp measurable_fst)

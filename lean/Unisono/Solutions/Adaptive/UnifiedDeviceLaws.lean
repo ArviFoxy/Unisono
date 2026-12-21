@@ -58,21 +58,20 @@ theorem fp_hasLaw_gaussian_linear {Ω : Type*} [MeasurableSpace Ω] {P : Measure
     (v₁ := NNReal.mk (a ^ 2) (sq_nonneg a) * v₁) (v₂ := NNReal.mk (b ^ 2) (sq_nonneg b) * v₂)
   rw [add_zero] at hconv; exact hconv
 
-/-- `xiNet h` is standard Gaussian `N(0, 1)` under `hyperMeasure`. -/
-theorem fp_hasLaw_xiNet (h : H) :
+set_option linter.concreteInstances false in
+/-- Both network loadings contribute to the endpoint variance. -/
+theorem fp_hasLaw_xiNet [population : WorldPrior ℝ] (h : H) :
     HasLaw (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h)
-      (gaussianReal 0 1) hyperMeasure := by
+      (gaussianReal 0 ⟨scoreVariance, add_nonneg (sq_nonneg _) (sq_nonneg _)⟩) hyperMeasure := by
   have hind : IndepFun (fun θ : HyperSpace H R => θ .xiGlobalNet)
       (fun θ : HyperSpace H R => θ (.xiHostNet h)) hyperMeasure :=
     indepFun_hyper_of_disjoint (S := {.xiGlobalNet}) (T := {.xiHostNet h}) (by simp)
       (f' := fun u => u ⟨.xiGlobalNet, rfl⟩) (g' := fun v => v ⟨.xiHostNet h, rfl⟩)
       (fun _ => rfl) (fun _ => rfl) (measurable_pi_apply _) (measurable_pi_apply _)
   have hl := fp_hasLaw_gaussian_linear (hasLaw_hyperCoord_fp .xiGlobalNet)
-    (hasLaw_hyperCoord_fp (.xiHostNet h)) hind (4 / 5) (3 / 5)
-  have hv : NNReal.mk ((4 / 5 : ℝ) ^ 2) (sq_nonneg _) * 1
-      + NNReal.mk ((3 / 5 : ℝ) ^ 2) (sq_nonneg _) * 1 = 1 := by
-    apply NNReal.eq; change (4 / 5 : ℝ) ^ 2 * 1 + (3 / 5 : ℝ) ^ 2 * 1 = 1; norm_num
-  rw [hv] at hl; exact hl
+    (hasLaw_hyperCoord_fp (.xiHostNet h)) hind population.sharedNetwork population.privateNetwork
+  simp only [mul_one] at hl
+  exact hl
 
 section TargetLaw
 

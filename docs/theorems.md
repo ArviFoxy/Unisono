@@ -62,9 +62,51 @@ and for spilling beyond the callback deadline. The bound is
 Here `B` is the capture block size, `ν` the sample rate and `κ` the clock
 log-rate bound. The [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
 computes the modulation factor `α`, peak work and episode rates `L, J`,
-callback fourth-moment bound `M` and spill factor `r`. The combined
-release-cost comparison still uses distribution-specific packet loss
-and propagation bounds.
+callback fourth-moment bound `M` and spill factor `r`.
+
+### Packet risk at release
+
+[`longRun_release_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
+bounds the long-run expected packet risk in frames per second, averaged
+over all speakers. For a fraction `f` of remote speakers, a source rate
+ceiling `C = ν exp(κ)` and the queue and callback allowance `Q` above,
+the cap is
+
+```text
+min(C, f × (C × (drop + retry) + Q))
+```
+
+The proof covers every supported population. The admission decision can
+depend on the queues. For a measurable decision the charge is an ordinary
+expectation. For an empty deployment the charge is zero.
+
+For each logit with intercept `a`, slope `b` and innovation spread `s`,
+let `v = b² (sharedNetwork² + privateNetwork²) + s²`. Use subscripts
+`d` for drop and `m` for MAC failure. Let `α(w)` be the modulation factor
+above and `n` the number of permitted retries. The [shared
+kernel](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean) evaluates
+
+```text
+drop  = min(1, 2 exp(a_d + 1 + v_d/2) α(dropModWidth))
+retry = failureCap^(n+1) × min(1, 2 exp(a_m + v_m/2) D(n,v_m)
+                                   × cosh(linkFailureMod) cosh(channelFailureMod))
+D(0,v) = 1
+D(n,v) = min(1, 1/(n √(2πv)))     for n > 0
+```
+
+The factor of two covers either endpoint. The [release-time proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightMac.lean)
+shows that selecting a regime at release preserves the relevant Gaussian
+marks. The link and channel clocks do not read the driver paths being
+averaged. Drop and retry failure share a driver, so the proof adds their
+charges without assuming independence. The retry term uses the integral
+of `exp(−x) sigmoid(x)^(n+1)`, which equals `1/n` for positive `n`.
+
+The [controller comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean)
+uses this coefficient multiplied by the missed-frame weight and the repair
+cutoff. Relating the algorithm's selected packets to actual loss counts
+and bounding propagation in that comparison still use the historical law.
+
+### Scope of the remaining proofs
 
 Files opening the scope
 [`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)

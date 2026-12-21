@@ -19,11 +19,14 @@ variable [p : WorldPrior ℝ]
 
 /-- Instantaneous ratio to peak load. The amplitude is refreshed at a
 switch. The Gaussian driver remains continuous across the switch. -/
-def factor (z g : ℝ) : ℝ :=
-  Real.exp (sigmoid (p.loadModulationWidth * z) * Real.tanh g - 1)
+def factorAt (w z g : ℝ) : ℝ :=
+  Real.exp (sigmoid (w * z) * Real.tanh g - 1)
 
-def ratio : ℝ := Real.exp (-1) * Real.cosh (1/2) *
-  min (Real.cosh (1/2)) (Real.exp ((p.loadModulationWidth / 4) ^ 2 / 2))
+def ratioAt (w : ℝ) : ℝ := Real.exp (-1) * Real.cosh (1/2) *
+  min (Real.cosh (1/2)) (Real.exp ((w / 4) ^ 2 / 2))
+
+abbrev factor := factorAt p.loadModulationWidth
+abbrev ratio := ratioAt p.loadModulationWidth
 
 theorem ratio_mem : ratio ∈ Set.Ioo (0:ℝ) 1 := by
   have h := Real.cosh_pos (1/2)
@@ -41,9 +44,12 @@ theorem ratio_mem : ratio ∈ Set.Ioo (0:ℝ) 1 := by
 
 theorem factor_pos (z g : ℝ) : 0 < factor z g := Real.exp_pos _
 
-theorem factor_measurable : Measurable (Function.uncurry factor) :=
+omit p in
+theorem factorAt_measurable (w : ℝ) : Measurable (Function.uncurry (factorAt w)) :=
   (((measurable_sigmoid.comp (measurable_fst.const_mul _)).mul
     (Streaming.continuous_tanh.measurable.comp measurable_snd)).sub_const 1).exp
+
+theorem factor_measurable : Measurable (Function.uncurry factor) := factorAt_measurable _
 
 omit p in
 private theorem centered (w x : ℝ) : |sigmoid (w * x) - 1/2| ≤ |w / 4 * x| := by
@@ -79,24 +85,24 @@ private theorem reflect_le {f g : ℝ → ℝ} (hf : Measurable f) (hg : Measura
   by_contra! hlt
   exact (ENNReal.add_lt_add hlt hlt).not_ge hi
 
-private theorem driver_le (z : ℝ) :
-    ∫⁻ g, ENNReal.ofReal (factor z g) ∂normal ≤
-      ENNReal.ofReal (Real.exp (-1) * Real.cosh (sigmoid (p.loadModulationWidth * z))) := by
-  let a := sigmoid (p.loadModulationWidth * z)
-  let c := Real.exp (-1) * Real.cosh a
-  have h (g : ℝ) : factor z g + factor z (-g) ≤ c + c := by
+omit p in
+/-- A signed linear coupling to a bounded, odd driver. -/
+theorem exp_tanh_le (a : ℝ) :
+    ∫⁻ g, ENNReal.ofReal (Real.exp (a * Real.tanh g)) ∂gaussianReal 0 1 ≤
+      ENNReal.ofReal (Real.cosh a) := by
+  let f (g : ℝ) := Real.exp (a * Real.tanh g)
+  have h (g : ℝ) : f g + f (-g) ≤ Real.cosh a + Real.cosh a := by
     have hcosh : Real.cosh (a * Real.tanh g) ≤ Real.cosh a :=
       Real.cosh_le_cosh.mpr (by
         rw [abs_mul]
         exact mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_le_one _))
-    change Real.exp (a * Real.tanh g - 1) + Real.exp (a * Real.tanh (-g) - 1) ≤ _
-    rw [Real.tanh_neg, mul_neg, sub_eq_add_neg, sub_eq_add_neg, Real.exp_add, Real.exp_add]
+    unfold f
+    rw [Real.tanh_neg, mul_neg]
     rw [Real.cosh_eq (a * Real.tanh g)] at hcosh
-    unfold c
-    linarith only [mul_le_mul_of_nonneg_right hcosh (Real.exp_pos (-1)).le]
-  have hm : Measurable (factor z) := factor_measurable.comp (measurable_const.prodMk measurable_id)
-  have hi := reflect_le (g := fun _ => c) hm measurable_const (fun g => (factor_pos z g).le)
-    (fun _ => (mul_pos (Real.exp_pos _) (Real.cosh_pos a)).le) h
+    linarith only [hcosh]
+  have hm : Measurable f := (Streaming.continuous_tanh.measurable.const_mul a).exp
+  have hi := reflect_le (g := fun _ => Real.cosh a) hm measurable_const (fun _ => (Real.exp_pos _).le)
+    (fun _ => (Real.cosh_pos _).le) h
   rwa [lintegral_const, measure_univ, mul_one] at hi
 
 omit p in
@@ -143,16 +149,30 @@ private theorem amplitude_le (w : ℝ) :
         ring)
     exact hi.trans_eq (lintegral_const_mul_exp_gaussianReal hp.le)
 
+omit p in
+/-- The driver and amplitude can be integrated in the same way for
+queue loads and packet drop logits, with their own widths. -/
+theorem factor_integral_le (w : ℝ) :
+    (∫⁻ z, ∫⁻ g, ENNReal.ofReal (factorAt w z g) ∂gaussianReal 0 1 ∂gaussianReal 0 1)
+      ≤ ENNReal.ofReal (ratioAt w) := by
+  have driver (z : ℝ) :
+      ∫⁻ g, ENNReal.ofReal (factorAt w z g) ∂normal ≤
+        ENNReal.ofReal (Real.exp (-1)) * ENNReal.ofReal (Real.cosh (sigmoid (w*z))) := by
+    simp only [factorAt, sub_eq_add_neg, Real.exp_add, ENNReal.ofReal_mul (Real.exp_pos _).le]
+    rw [lintegral_mul_const' _ _ ENNReal.ofReal_ne_top, mul_comm]
+    exact mul_le_mul_right (exp_tanh_le _) _
+  refine (lintegral_mono driver).trans ?_
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ratioAt, mul_assoc,
+    ENNReal.ofReal_mul (Real.exp_pos (-1)).le]
+  exact mul_le_mul_right (amplitude_le _) _
+
 theorem mean_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]
-    {Z G : Ω → ℝ} (hz : HasLaw Z (gaussianReal 0 1) P) (hg : HasLaw G (gaussianReal 0 1) P) (hi : IndepFun Z G P) :
+    {Z G : Ω → ℝ} (hz : HasLaw Z (gaussianReal 0 1) P) (hg : HasLaw G (gaussianReal 0 1) P)
+    (hi : IndepFun Z G P) :
     ∫⁻ θ, ENNReal.ofReal (factor (Z θ) (G θ)) ∂P ≤ ENNReal.ofReal ratio := by
   have h := (hi.hasLaw_prod hz hg).lintegral_comp factor_measurable.ennreal_ofReal.aemeasurable
   rw [lintegral_prod _ factor_measurable.ennreal_ofReal.aemeasurable] at h
-  refine h.trans_le ((lintegral_mono driver_le).trans ?_)
-  simp_rw [ENNReal.ofReal_mul (Real.exp_pos (-1)).le]
-  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ratio, mul_assoc, ENNReal.ofReal_mul
-    (Real.exp_pos (-1)).le]
-  exact mul_le_mul_right (amplitude_le _) _
+  exact h.trans_le (factor_integral_le _)
 
 section Coordinates
 
@@ -207,6 +227,16 @@ theorem Reads.indep_switch (hf : Reads S f) (hd : Disjoint S T) :
   obtain ⟨_, hm, he⟩ := hf.restrict
   exact indepFun_hyper_of_disjoint hd he (g' := id) (fun _ => rfl) hm measurable_id
 
+theorem stationary_evaluation (t : ℝ) :
+    HasLaw (fun y => stationaryPath 1 1 y t) (gaussianReal 0 1) (stationaryLaw 1 1) := by
+    refine ⟨(measurable_stationaryPath_apply 1 1 t).aemeasurable, ?_⟩
+    have hG := (isGaussianProcess_stationaryPath (1 : ℝ) zero_lt_one).hasGaussianLaw_eval t
+    have hv := covariance_stationaryPath (1 : ℝ) zero_lt_one t t
+    rw [covariance_self hG.memLp_two.aemeasurable] at hv
+    have hv' : variance (fun y => stationaryPath 1 1 y t) (stationaryLaw 1 1) = 1 := by
+      simpa using hv
+    rw [hG.map_eq_gaussianReal, integral_stationaryPath (1 : ℝ) zero_lt_one t, hv', Real.toNNReal_one]
+
 /-- A random time scale preserves the stationary marginal at every
 deterministic time if the scale is independent of the path. -/
 theorem stationary_eval_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
@@ -227,14 +257,8 @@ theorem stationary_eval_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
   rw [Measure.map_apply hm hs, Measure.prod_apply (hm hs)]
   have he (t : ℝ) :
       stationaryLaw 1 1 (Prod.mk t ⁻¹' (eval ⁻¹' s)) = gaussianReal 0 1 s := by
-    have hG := (isGaussianProcess_stationaryPath (1 : ℝ) zero_lt_one).hasGaussianLaw_eval t
-    have hv := covariance_stationaryPath (1 : ℝ) zero_lt_one t t
-    rw [covariance_self hG.memLp_two.aemeasurable] at hv
-    have hv' : variance (fun y => stationaryPath 1 1 y t) (stationaryLaw 1 1) = 1 := by
-      simpa using hv
     change stationaryLaw 1 1 ((fun y => stationaryPath 1 1 y t) ⁻¹' s) = _
-    rw [← Measure.map_apply (measurable_stationaryPath_apply 1 1 t) hs,
-      hG.map_eq_gaussianReal, integral_stationaryPath (1 : ℝ) zero_lt_one t, hv', Real.toNNReal_one]
+    rw [← Measure.map_apply (measurable_stationaryPath_apply 1 1 t) hs, (stationary_evaluation t).map_eq]
   simp_rw [he]
   rw [lintegral_const, measure_univ, mul_one]
 

@@ -802,12 +802,16 @@ theorem inputs_unaffected (dep : Deployment H R) (i j : H) (q : ℕ)
     (t : Time) : lossInputsAt dep (θ,ω) i j t = lossInputsAt dep (θ,ω') i j t :=
   (packet_params_unaffected dep i j q θ heq t).1
 
-theorem inputs_valid (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) :
+set_option linter.concreteInstances false in
+theorem inputs_valid [population : WorldPrior ℝ] [support : TimingSupport population] (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H) (s : Time) :
     let x := lossInputsAt dep p i j s
     x.mac ∈ Set.Icc (0 : ℝ) 1 ∧ x.drop ∈ Set.Icc (0 : ℝ) 1 := by
-  have hm (a : ℝ) : (3/5 * sigmoid a)^5 ∈ Set.Icc (0 : ℝ) 1 := by
-    have hp := mul_nonneg (show (0 : ℝ) ≤ 3/5 by norm_num) (sigmoid_pos a).le
-    exact ⟨pow_nonneg hp _,pow_le_one₀ hp (by linarith only [sigmoid_lt_one a])⟩
+  have hc := support.fractions population.failureCap (by simp [WorldPrior.fractions])
+  have hm (a : ℝ) : (population.failureCap * sigmoid a) ^ (population.retryLimit + 1)
+      ∈ Set.Icc (0 : ℝ) 1 := by
+    have hp := mul_nonneg hc.1.le (sigmoid_pos a).le
+    exact ⟨pow_nonneg hp _,pow_le_one₀ hp
+      ((mul_le_of_le_one_right hc.1.le (sigmoid_lt_one a).le).trans hc.2.le)⟩
   exact ⟨hm _,(sigmoid_pos _).le,(sigmoid_lt_one _).le⟩
 
 end Environment
@@ -1193,6 +1197,10 @@ theorem playback_balance :
   unfold playbackDebit playbackCredit
   omega
 
+section PopulationHandovers
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [TimingSupport population]
+
 omit [Fintype H] in
 /-- A completed handover consumes a whole source block. Counting the
 last captured frame avoids an extra block-size factor in rate bounds. -/
@@ -1212,6 +1220,8 @@ theorem handoverFrames_le :
   have hn : (b+1)*B - 1 < N := Nat.lt_ceil.mpr hlt
   rw [mem_range]
   exact (Nat.le_div_iff_mul_le hB).mpr (by change (b+1)*B ≤ N; omega)
+
+end PopulationHandovers
 
 omit [Fintype H] in
 theorem handovers_card_le :

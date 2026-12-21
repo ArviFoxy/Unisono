@@ -95,8 +95,9 @@ The [prior guide and audit](docs/unified-world-audit.md) explain how to
 replace individual assumptions with physical quantile ranges. Supply a
 complete file. With `--limits-only` the evaluator shows the target and
 callback fourth moments, the five queues' work and episode rates, and
-their contribution to the release formula. The additional loss and
-propagation estimates and `--static-runs` still require `--proof-prior`.
+the [packet risk at release](docs/theorems.md#packet-risk-at-release).
+It separates ordinary packet drops from exhausted retries. The propagation
+estimates and `--static-runs` still require `--proof-prior`.
 
 The four profiles use the **same environment and algorithm**. They change
 the weights on the six objective terms. Weights are symbolic in the proofs.

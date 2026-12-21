@@ -317,8 +317,8 @@ def centralCdfUpper (pi x : K) (pairs : Nat) : K :=
   else outer
 
 /- Inputs for the analytical reports. Derive these from the same population
-as the simulator. Proofs of the resulting numerical bounds currently use
-the historical population, including its signs and retry allowance. -/
+as the simulator. The propagation proofs still use the historical population.
+The release and queue bounds allow arbitrary supported inputs. -/
 
 def squared (x : K) : K := sMul x x
 
@@ -348,42 +348,6 @@ def rttZ (b : K) : K :=
 def forcedMuteProbUpper (pi b : K) : K :=
   if AlgScalar.le (sMul inverseRttMedian b) s1 then s1
   else sMin s1 (sMul (sQ 2 1) (normalTailUpper pi (rttZ b)))
-
-def scalarPower (x : K) : Nat → K
-  | 0 => s1
-  | n + 1 => sMul (scalarPower x n) x
-
-/-- The maximum of exp(-x) sigmoid(x)^(n+1) is attained at exp(x) = n
-when n > 0. The supremum for zero retries is one. -/
-def retryEnvelope (n : Nat) : K :=
-  let attempts := AlgScalar.ofNat (n+1)
-  let ratio := sDiv (AlgScalar.ofNat n) attempts
-  sDiv (scalarPower ratio n) attempts
-
-def quietVariance : K :=
-  responseVariance prior.failure.slope networkVariance prior.failure.sd
-
-def quietExponent : K :=
-  let modulation := sAdd (AlgScalar.abs prior.linkFailureMod) (AlgScalar.abs prior.channelFailureMod)
-  sAdd (sAdd prior.failure.intercept modulation) (sDiv quietVariance (sQ 2 1))
-
-/-- Integrate the exponential envelope over each of the two possible
-endpoint scores. The drop modulation is bounded by one. -/
-def backgroundLossCaps : K × K :=
-  let v := responseVariance prior.drop.slope networkVariance prior.drop.sd
-  let exponent := sAdd (sAdd prior.drop.intercept s1) (sDiv v (sQ 2 1))
-  let retry := sMul (macExhaustionK prior.failureCap) (sMul (sQ 2 1) (retryEnvelope prior.retryLimit))
-  (sMul (sQ 2 1) (sExp exponent), sMul retry (sExp quietExponent))
-
-/-- The integral of exp(-x) sigmoid(x)^(n+1) is 1/n for n > 0.
-With no retries use the pointwise envelope. -/
-def densityLossCaps (pi : K) : K × K :=
-  let n := prior.retryLimit
-  if n == 0 then backgroundLossCaps
-  else
-    let peak := sDiv (sExp quietExponent) (AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) quietVariance))
-    (backgroundLossCaps.1, sMul (macExhaustionK prior.failureCap)
-      (sMul peak (sDiv (sQ 2 1) (AlgScalar.ofNat n))))
 
 /-- Exponential work and start-rate envelopes for one queue. The same
 latent score drives the load and durations, so subtract their slopes
@@ -444,6 +408,33 @@ def queueModulationAt (width : K) : K :=
   let slope := sDiv width (sQ 4 1)
   sMul (sMul (sExp (sNeg s1)) center)
     (sMin center (sExp (sDiv (squared slope) two)))
+
+/-- Tilt the normal density to integrate the retry power. With zero retries
+or a very narrow distribution use the exponential moment alone. -/
+def retryDensity (pi variance : K) (n : Nat) : K :=
+  if n == 0 then s1
+  else
+    let norm := AlgScalar.sqrt (sMul (sMul (sQ 2 1) pi) variance)
+    sMin s1 (sDiv s1 (sMul (AlgScalar.ofNat n) norm))
+
+def reflectedModulation (a : K) : K :=
+  sDiv (sAdd (sExp a) (sExp (sNeg a))) (sQ 2 1)
+
+/-- One release has two possible endpoint scores. Integrate the link
+and channel drivers at their respective random times. Drop and MAC
+share a driver, so we add the charges without factoring their risks. -/
+def densityLossCaps (pi : K) : K × K :=
+  let two := sQ 2 1
+  let vd := responseVariance prior.drop.slope networkVariance prior.drop.sd
+  let vm := responseVariance prior.failure.slope networkVariance prior.failure.sd
+  let d := sExp (sAdd (sAdd prior.drop.intercept s1) (sDiv vd two))
+  let m := sExp (sAdd prior.failure.intercept (sDiv vm two))
+  let drivers := sMul (reflectedModulation prior.linkFailureMod)
+    (reflectedModulation prior.channelFailureMod)
+  let tilt := sMul m (retryDensity pi vm prior.retryLimit)
+  let cap := macExhaustionK prior.failureCap
+  (sMin s1 (sMul two (sMul d (queueModulationAt prior.dropModWidth))),
+   sMin cap (sMul two (sMul cap (sMul tilt drivers))))
 
 def queueModulationRatio : K := queueModulationAt prior.loadModulationWidth
 

@@ -199,6 +199,10 @@ theorem demandMaximum_eq (B I : Finset ℕ) :
 
 end Playback
 
+section PopulationHandovers
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [TimingSupport population]
+
 theorem handover_exists (dep : Deployment H R) (p : UnifiedSpace H R) (T : Time) :
     ∃ b, T ≤ (unifiedWorld dep p).source.handed b := by
   obtain ⟨b,hb⟩ := unifiedWorld_capture_unbounded_tight dep p T
@@ -214,6 +218,8 @@ theorem mem_handoversBefore (dep : Deployment H R) (p : UnifiedSpace H R) (T : T
   · exact fun h => lt_of_not_ge (Nat.find_min (handover_exists dep p T) h)
   · exact fun h => lt_of_not_ge fun hle => h.not_ge ((Nat.find_spec (handover_exists dep p T)).trans
       ((unifiedWorld dep p).source.handed_mono hle))
+
+end PopulationHandovers
 
 section Prices
 

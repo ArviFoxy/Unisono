@@ -172,7 +172,7 @@ def packetLoss (outage storm mac drop : Bool) : Option Loss :=
   else if mac then some .mac else if drop then some .drop else none
 
 /-- Loss environment at the instant of a send. The MAC threshold is
-the probability of exhausting all retries, already raised to power five. -/
+the probability that the first attempt and all permitted retries fail. -/
 structure LossInputs (K : Type) where
   outage : Bool
   storm : Bool

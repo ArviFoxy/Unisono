@@ -436,6 +436,10 @@ theorem unifiedTightSolution_timerEvents_pairwise (dep : Deployment H R) (lookah
         a.reading + (tightParamsOfDeployment dep lookahead c knobs).tick ≤ b.reading :=
   (tTimerInv_run dep lookahead c hupd w la h n).2.1
 
+section PopulationHandovers
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [TimingSupport population]
+
 /-- Unbounded capture handovers on every regular outcome of `UnifiedWorld`. -/
 theorem unifiedWorld_capture_unbounded_tight (dep : Deployment H R) (p : UnifiedSpace H R)
     (T : Time) : ∃ b, T < (unifiedWorld dep p).source.handed b := by
@@ -473,6 +477,8 @@ theorem unifiedWorld_capture_unbounded_tight (dep : Deployment H R) (p : Unified
     (show b * dep.devBlockSize none ≤ (b + 1) * dep.devBlockSize none - 1 by
       rw [Nat.add_mul, one_mul]; have := dep.devBlockSize_pos none; omega)
   exact lt_of_lt_of_le hcap (hlast.trans ((unifiedWorld dep p).source.handed_after b))
+
+end PopulationHandovers
 
 /-- Unbounded playback requests on every regular outcome of `UnifiedWorld`. -/
 theorem unifiedWorld_asked_unbounded_tight (dep : Deployment H R) (p : UnifiedSpace H R)

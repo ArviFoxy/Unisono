@@ -39,14 +39,8 @@ section PopulationMoments
 set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
-theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio := by
-  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
-  have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
-  have four : (sQ 4 1 : ℝ) = 4 := (h 4 1).trans (by norm_num)
-  have half : (sQ 1 2 : ℝ) = 1/2 := (h 1 2).trans (by norm_num)
-  unfold queueModulationRatio queueModulationAt ratio
-  simp only [two, four, half, Real.cosh_eq, sq]
-  rfl
+theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio :=
+  queueModulationAt_real _
 
 def load : ℝ :=
   fpHostPausedLoad + fpLinkPausedLoad + fpOutageLoad + fpMediumStormLoad + fpChannelStormLoad
@@ -857,23 +851,15 @@ theorem longRun_allowance_le :
     longRun (expectedAllowance dep r) ≤ ENNReal.ofReal (perRemote dep) :=
   (allowance_rated dep r).bound
 
-end PopulationDisruption
-
 private theorem disruption_unit (p : UnifiedSpace H R) (b : ℕ) :
     ENNReal.ofReal (packet dep r b p).disruption ≤ 1 := by
   let x := packet dep r b p
-  obtain ⟨hm,hd⟩ : x.mac ∈ Set.Icc (0:ℝ) 1 ∧ x.drop ∈ Set.Icc (0:ℝ) 1 :=
-    inputs_valid dep p dep.sender (dep.host r) _
-  have hq : 0 ≤ x.quietMac := pow_nonneg
-    (mul_nonneg (show (0:ℝ) ≤ 3/5 by norm_num) (sigmoid_pos _).le) 5
+  have hd : x.drop ∈ Set.Icc (0:ℝ) 1 := (inputs_valid dep p dep.sender (dep.host r) _).2
+  have hc := support.fractions population.failureCap (by simp [WorldPrior.fractions])
+  have hq : 0 ≤ x.quietMac := pow_nonneg (mul_nonneg hc.1.le (sigmoid_pos _).le) _
   have hquiet : 0 ≤ x.quietMac + (1-x.quietMac)*x.drop := by
     linarith only [hd.1,mul_nonneg hq (sub_nonneg.mpr hd.2)]
-  have hr : x.risk ≤ 1 := by
-    unfold LossInputs.risk
-    split
-    · exact le_rfl
-    change x.mac + (1-x.mac)*x.drop ≤ 1
-    linarith only [mul_le_mul_of_nonneg_left hd.2 (sub_nonneg.mpr hm.2)]
+  have hr : x.risk ≤ 1 := ENNReal.ofReal_le_one.mp (packet_unit dep r b p)
   apply ENNReal.ofReal_le_one.mpr
   change max 0 (x.risk - (x.quietMac + (1-x.quietMac)*x.drop)) ≤ 1
   exact max_le zero_le_one ((sub_le_self _ hquiet).trans hr)
@@ -910,6 +896,7 @@ private theorem quiet (p : UnifiedSpace H R) (b : ℕ)
   change max 0 (x.risk - (x.quietMac + (1-x.quietMac)*x.drop)) = 0
   rw [hr, sub_self, max_self]
 
+omit population support in
 private theorem parts (a b c d e f : ℝ≥0∞) :
     let u := a+b+c+d+e+f
     a ≤ u ∧ b ≤ u ∧ c ≤ u ∧ d ≤ u ∧ e ≤ u ∧ f ≤ u := by
@@ -950,9 +937,6 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   rw [hz, ENNReal.ofReal_zero]
   exact zero_le
 
-section PopulationSaving
-set_option linter.concreteInstances false
-variable [population : WorldPrior ℝ] [support : TimingSupport population]
 
 /-- Unadjusted fourth-moment allowance for all delayed capture callbacks. -/
 def callbackRate := callbackMomentRate dep.rate (gap dep) fpDevCbJitterPow4Mean
@@ -991,8 +975,6 @@ theorem queueSaving_pos : 0 < queueSaving dep := by
     fpHostPaused_pos.2 fpLinkPaused_pos.2) fpOutage_pos.2) fpMediumStorm_pos.2) fpChannelStorm_pos.2
   exact mul_pos (sub_pos.mpr ratio_mem.2) (by unfold queueRate; positivity)
 
-end PopulationSaving
-
 private theorem recover_peak (i : Fin R) :
     ENNReal.ofReal (perRemote dep) + ENNReal.ofReal (queueSaving dep) =
       ENNReal.ofReal (perRemoteAt dep 1) := by
@@ -1009,17 +991,17 @@ private theorem recover_moment (i : Fin R) :
   congr 1
   ring
 
-variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+variable (admit : Fin R → ℕ → UnifiedSpace H R → Bool)
 
 private theorem speaker_rate :
-    (longRun fun T => ∫⁻ p, disruptionFrames dep la c hk r T p ∂unifiedMeasure) ≤
+    (longRun fun T => ∫⁻ p, chargeFrames dep admit r T LossInputs.disruption p ∂unifiedMeasure) ≤
       if dep.host r = dep.sender then 0 else ENNReal.ofReal (perRemote dep) := by
   split
   · rename_i h
-    simp [disruptionFrames,disruptionAt,h,longRun]
+    simp [chargeFrames,chargeAt,h,longRun]
   refine le_trans ?_ (longRun_allowance_le dep r)
   have hb : (AlgConfig.ofDeployment dep).capBlock = B dep := Nat.max_eq_right (dep.devBlockSize_pos none)
-  have he (T : Time) : (∫⁻ p, disruptionFrames dep la c hk r T p ∂unifiedMeasure) ≤
+  have he (T : Time) : (∫⁻ p, chargeFrames dep admit r T LossInputs.disruption p ∂unifiedMeasure) ≤
       bill dep (allowance dep r) T := by
     unfold bill
     rw [← lintegral_const_mul' _ _ (ENNReal.natCast_ne_top _)]
@@ -1028,16 +1010,21 @@ private theorem speaker_rate :
     rw [hb, handoversBefore, card_range, mul_comm] at h
     have hsub : handoversBefore dep p T ⊆ range (blocks dep T) :=
       range_mono ((Nat.le_div_iff_mul_le (dep.devBlockSize_pos none)).mpr h)
-    unfold disruptionFrames
+    unfold chargeFrames
     rw [hb]
     apply mul_le_mul_right
     refine le_trans (sum_le_sum fun b _ => ?_) (sum_le_sum_of_subset hsub)
-    unfold disruptionAt
+    unfold chargeAt
     split_ifs <;> first | exact zero_le | exact packet_le dep r p b
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (he t) _)
 
+end PopulationDisruption
+
 end Queue
 
+section Population
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [support : TimingSupport population]
 variable {H : Type} {R : ℕ} [DecidableEq H] (dep : Deployment H R)
 
 /-- A common rate per remote speaker, averaged across the entire deployment. -/
@@ -1076,6 +1063,7 @@ def callbackReduction : ℝ≥0∞ :=
   min (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) - analyticCap dep)
     (remoteShare dep (Queue.callbackSaving dep))
 
+omit population support in
 private theorem cap_add (C x y : ℝ≥0∞) :
     min C x + min (C - min C x) y = min C (x+y) := by
   rw [← min_add_add_left, add_tsub_cancel_of_le (min_le_left ..)]
@@ -1083,6 +1071,7 @@ private theorem cap_add (C x y : ℝ≥0∞) :
   · rw [min_eq_right h]
   rw [min_eq_left h, min_eq_left le_self_add, min_eq_left (h.trans le_self_add)]
 
+omit support in
 private theorem recovery {x y : ℝ} (h : ∀ _ : Fin R,
     ENNReal.ofReal (Queue.perRemote dep) + ENNReal.ofReal x = ENNReal.ofReal y) :
     disruptionCap dep + remoteShare dep x = remoteShare dep y := by
@@ -1106,6 +1095,7 @@ theorem analyticCap_add_modulationReduction :
   dsimp only
   rw [cap_add, add_assoc, recovery dep (Queue.recover_peak dep)]
 
+omit support in
 private theorem reduction_pos_iff {x : ℝ} (hx : 0 < x) :
     0 < min (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) - analyticCap dep)
       (remoteShare dep x) ↔ (∃ r, dep.host r ≠ dep.sender) ∧
@@ -1136,24 +1126,39 @@ theorem modulationReduction_pos_iff :
       analyticCap dep < ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) :=
   reduction_pos_iff dep (Queue.queueSaving_pos dep)
 
-variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+variable (admit : Fin R → ℕ → UnifiedSpace H R → Bool)
 
-theorem disruption_le : longRun (disruption dep la c hk) ≤ disruptionCap dep := by
+theorem disruption_le : longRun (fun t => charge dep admit t LossInputs.disruption) ≤ disruptionCap dep := by
   by_cases hr : R = 0
   · subst R
-    simp [disruption, longRun]
-  let f (r : Fin R) (T : Time) := ∫⁻ p, disruptionFrames dep la c hk r T p ∂unifiedMeasure
+    simp [charge, longRun]
+  let f (r : Fin R) (T : Time) := ∫⁻ p, chargeFrames dep admit r T LossInputs.disruption p ∂unifiedMeasure
   have h (s : Finset (Fin R)) : (longRun fun T => ∑ r ∈ s, f r T) ≤
       ∑ r ∈ s, if dep.host r = dep.sender then 0 else ENNReal.ofReal (Queue.perRemote dep) := by
     induction s using Finset.induction_on with
     | empty => simp [longRun]
     | @insert a s ha ih =>
       simp only [sum_insert ha]
-      exact (longRun_add_le _ _).trans (add_le_add (Queue.speaker_rate dep a la c hk) ih)
+      exact (longRun_add_le _ _).trans (add_le_add (Queue.speaker_rate dep a admit) ih)
   exact (longRun_const_mul_le (ENNReal.inv_ne_top.mpr (by exact_mod_cast hr :
     (R:ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (h univ) _)
 
+theorem releaseRate_le_analytic : releaseRate dep admit ≤ analyticCap dep :=
+  min_le_min le_rfl (add_le_add le_rfl (disruption_le dep admit))
+
+/-- Expected packet risk in frames per second, averaged over speakers
+and all physical draws. No hypothesis about admission, loss or recovery
+is required. Use a measurable selector for an ordinary expectation. -/
+theorem longRun_release_le :
+    longRun (fun t => charge dep admit t LossInputs.risk) ≤ analyticCap dep :=
+  (release_le dep admit).trans (releaseRate_le_analytic dep admit)
+
+end Population
+
+variable {H : Type} {R : ℕ} [DecidableEq H] [Fintype H] (dep : Deployment H R)
+  (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
 theorem rateCap_le_analytic : rateCap dep la c hk ≤ analyticCap dep :=
-  min_le_min le_rfl (add_le_add le_rfl (disruption_le dep la c hk))
+  releaseRate_le_analytic dep (originals dep la c hk)
 
 end Unisono.Solutions.Tight.Exposure

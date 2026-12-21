@@ -86,10 +86,11 @@ the same population parameters. With `--proof-prior`, the historical
 numerical reports evaluate [one explicit law](../lean/Unisono/Spec/Models/ProofPrior.lean).
 With `--prior FILE`, the default report estimates playback. Add
 `--limits-only` to evaluate the [population moments](theorems.md) instead.
-This reports work and new episodes for the five queues together. It also
-shows how they and callback jitter enter the per-remote release formula.
-The formula omits background packet loss. Changing a file does not
-transfer the historical end-to-end comparison to the new inputs.
+This reports how five queues, callback jitter, ordinary drops and retry
+exhaustion enter the [per-remote release formula](theorems.md#packet-risk-at-release).
+The retry limit, network loadings, logit distributions and modulation
+strengths all come from the supplied law. The end-to-end comparison
+still has additional assumptions tied to the historical inputs.
 
 For any law satisfying `TimingSupport`, Lean checks measurability of the
 trajectory and [well-posedness of the world](../lean/Unisono/Spec/Models/UnifiedWorldLaws.lean).
@@ -113,9 +114,10 @@ positive probability of backlog at time zero.
 The two host processes share a combined cap, as do link pauses and
 outages. For stalls and timestamp bias, two independent event streams
 split the intensity equally and use the same sampled duration mean.
-The long-run release allowance covers the first five rows and capture
-callback spill. The full clock-shift and controller cost comparisons
-still use the historical population.
+The long-run release allowance covers the first five rows, callback
+spill and background losses. A burst loss requires an active medium or
+channel storm and is covered by that charge. The full clock-shift and
+controller cost comparisons still use the historical population.
 
 ## Historical audit at `8e3ed40`
 

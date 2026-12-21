@@ -159,6 +159,9 @@ end Symbols
 
 section Link
 
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 open Unisono.Spec.Processes (backlog)
 open PathSample
 
@@ -175,13 +178,14 @@ def lossInputsAt (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
   let cb := backlog (channelStorm θ ω) ct
   ⟨decide (0 < backlog (outage θ ω i j) rel),
     decide ((0 < sb ∨ 0 < cb) ∧ 0 < backlog (stormLoss θ ω i j) lv),
-    macFailProb θ i j rel ct sb cb ^ 5, dropProbAt θ i j rel, macFailProb θ i j rel ct 0 0 ^ 5⟩
+    macFailProb θ i j rel ct sb cb ^ (population.retryLimit + 1), dropProbAt θ i j rel,
+    macFailProb θ i j rel ct 0 0 ^ (population.retryLimit + 1)⟩
 
 def lossAtSend (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
     (s : Time) (q : ℕ) : Option Loss :=
   (lossInputsAt dep p i j s).sample (p.2 (.pktMacU i j q)) (p.2 (.pktDropU i j q))
 
-omit [DecidableEq H] in
+omit [DecidableEq H] population in
 private theorem packetLoss_none (a b c d : Bool) :
     packetLoss a b c d = none ↔ ¬(a ∨ c ∨ d ∨ b) := by
   cases a <;> cases b <;> cases c <;> cases d <;> decide
@@ -201,7 +205,7 @@ def channelPacket (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
   | none => .delivered (reaches (extractHyper p.1) (extractDyn p.2) dep i j s q)
       (observed (extractHyper p.1) (extractDyn p.2) dep i j s q)
 
-theorem channelPacket_delivered (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
+theorem channelPacket_delivered [TimingSupport population] (dep : Deployment H R) (p : UnifiedSpace H R) (i j : H)
     (s : Time) (q : ℕ) {x t : Time} (h : channelPacket dep p i j s q = .delivered x t) :
     (unifiedWorld dep p).network.deliver i j s q = some t := by
   unfold channelPacket at h

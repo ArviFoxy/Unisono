@@ -2,9 +2,6 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 public import Unisono.Spec.Models.UnifiedWorldLower
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -18,44 +15,6 @@ open Unisono.Spec.UnifiedWorld (measurable_pausedPath_uncurry)
 variable {H : Type} {R : ℕ}
 
 section CoreDelaysHelpers
-
-private theorem d_measurable_xiNet (h : H) :
-    Measurable fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h := by
-  unfold PathSample.xiNet extractHyper extractHyperCoord; dsimp only
-  exact (measurable_const.mul (measurable_pi_apply
-      (HyperCoord.xiGlobalNet : HyperCoord H R))).add
-    (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostNet h : HyperCoord H R)))
-
-private theorem d_measurable_xiPairNet (i j : H) :
-    Measurable fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j :=
-  (d_measurable_xiNet i).max (d_measurable_xiNet j)
-
-private theorem d_measurable_xiPairNet_u (i j : H) :
-    Measurable fun p : UnifiedSpace H R => PathSample.xiPairNet (extractHyper p.1) i j :=
-  (d_measurable_xiPairNet i j).comp measurable_fst
-
-private theorem xiNet_eq_of_ne {h : H} {c₀ : HyperCoord H R}
-    (h1 : HyperCoord.xiGlobalNet ≠ c₀) (h2 : HyperCoord.xiHostNet h ≠ c₀)
-    {θ₁ θ₂ : HyperSpace H R} (hne : ∀ c ≠ c₀, θ₁ c = θ₂ c) :
-    PathSample.xiNet (extractHyper θ₁) h = PathSample.xiNet (extractHyper θ₂) h := by
-  unfold PathSample.xiNet extractHyper extractHyperCoord; dsimp only
-  rw [hne _ h1, hne _ h2]
-
-private theorem xiPairNet_eq_of_ne {i j : H} {c₀ : HyperCoord H R}
-    (h1 : HyperCoord.xiGlobalNet ≠ c₀) (h2 : HyperCoord.xiHostNet i ≠ c₀)
-    (h3 : HyperCoord.xiHostNet j ≠ c₀)
-    {θ₁ θ₂ : HyperSpace H R} (hne : ∀ c ≠ c₀, θ₁ c = θ₂ c) :
-    PathSample.xiPairNet (extractHyper θ₁) i j = PathSample.xiPairNet (extractHyper θ₂) i j := by
-  unfold PathSample.xiPairNet
-  rw [xiNet_eq_of_ne h1 h2 hne, xiNet_eq_of_ne h1 h3 hne]
-
-private theorem linkRegime_eq_of_ne {i j : H} {c₀ : HyperCoord H R}
-    (h1 : HyperCoord.swLinkCells i j ≠ c₀) (h2 : HyperCoord.swLinkRateG i j ≠ c₀)
-    {θ₁ θ₂ : HyperSpace H R} (hne : ∀ c ≠ c₀, θ₁ c = θ₂ c) {t₁ t₂ : Time} (ht : t₁ = t₂) :
-    PathSample.linkRegime (extractHyper θ₁) i j t₁
-      = PathSample.linkRegime (extractHyper θ₂) i j t₂ := by
-  unfold PathSample.linkRegime PathSample.linkSwRate extractHyper extractHyperCoord; dsimp only
-  rw [hne _ h1, hne _ h2, ht]
 
 theorem unitUniform_Iio_le_fp (p : ℝ) : unitUniform (Set.Iio p) ≤ ENNReal.ofReal p := by
   unfold unitUniform
@@ -84,31 +43,6 @@ theorem lintegral_unified_fst {f : HyperSpace H R → ℝ≥0∞} (hf : Measurab
   unfold unifiedMeasure
   rw [lintegral_prod (f := fun p : UnifiedSpace H R => f p.1) (hf.comp measurable_fst).aemeasurable]
   simp [measure_univ]
-
-/-- Reusable full-prior upper bound on `c * exp (μ + a * xiPairNet θ i j)` on `UnifiedSpace H R`. -/
-private theorem d_lintegral_unified_xiPairNet_le (i j : H) {c μ a : ℝ} (hc : 0 ≤ c) :
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (c * Real.exp (μ + a * PathSample.xiPairNet (extractHyper p.1) i j)) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (c * 2 * Real.exp (μ + a ^ 2 / 2)) := by
-  rw [lintegral_unified_fst (f := fun θ : HyperSpace H R =>
-      ENNReal.ofReal (c * Real.exp (μ + a * PathSample.xiPairNet (extractHyper θ) i j)))
-    (by have := d_measurable_xiPairNet (R := R) i j; fun_prop)]
-  have h0 : ∀ θ : HyperSpace H R,
-      ENNReal.ofReal (c * Real.exp (μ + a * PathSample.xiPairNet (extractHyper θ) i j))
-        = ENNReal.ofReal (c * Real.exp μ)
-          * ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j)) := fun θ => by
-    rw [← ENNReal.ofReal_mul (by positivity), mul_assoc, ← Real.exp_add]
-  simp_rw [h0]
-  rw [lintegral_const_mul _ (by have := d_measurable_xiPairNet (R := R) i j; fun_prop)]
-  calc ENNReal.ofReal (c * Real.exp μ)
-        * ∫⁻ θ, ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j))
-            ∂hyperMeasure
-      ≤ ENNReal.ofReal (c * Real.exp μ) * ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2)) := by
-        gcongr; exact lintegral_exp_xiPairNet_le i j a
-    _ = ENNReal.ofReal (c * 2 * Real.exp (μ + a ^ 2 / 2)) := by
-        rw [← ENNReal.ofReal_mul (by positivity)]
-        congr 1; rw [show c * Real.exp μ * (2 * Real.exp (a ^ 2 / 2))
-          = c * 2 * (Real.exp μ * Real.exp (a ^ 2 / 2)) by ring, ← Real.exp_add]
 
 /-- **Master single-coordinate independence on `UnifiedSpace H R` (hyper coordinate):**
 any measurable `f : UnifiedSpace H R → β` that does not depend on `p.1 c₀` is independent of
@@ -300,8 +234,9 @@ theorem fp_measurable_hostRegime [WorldPrior ℝ] (h : H) {τ : UnifiedSpace H R
       measurable_fst).const_mul _).const_add _ |>.exp
   exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp (hsw.prodMk (hlam.mul hτ)))
 
+set_option linter.concreteInstances false in
 /-- Joint measurability of `linkRegime θ i j (τ p)` for any measurable random time `τ`. -/
-theorem fp_measurable_linkRegime (i j : H) {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
+theorem fp_measurable_linkRegime [WorldPrior ℝ] (i j : H) {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
     Measurable fun p : UnifiedSpace H R => PathSample.linkRegime (extractHyper p.1) i j (τ p) := by
   have hsw : Measurable fun p : UnifiedSpace H R => p.1 (.swLinkCells i j) :=
     (measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)).comp measurable_fst
@@ -359,194 +294,7 @@ theorem lintegral_unified_regimeExp_eq {c : ℤ → HyperCoord H R}
     ⟨measurable_id.aemeasurable, Measure.map_id⟩
   exact lintegral_exp_of_hasLaw_gaussian hG b
 
-/-- Helper: measurable evaluation of a `ℤ`-indexed real hyper-coordinate at a measurable random
-index `M : UnifiedSpace H R → ℤ`. -/
-private theorem measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → ℝ}
-    (hZ : ∀ m, Measurable (Z m)) {M : UnifiedSpace H R → ℤ} (hM : Measurable M) :
-    Measurable fun p : UnifiedSpace H R => Z (M p) p.1 :=
-  (measurable_from_prod_countable_right (f := fun q : ℤ × HyperSpace H R => Z q.1 q.2) hZ).comp
-    (hM.prodMk measurable_fst)
-
 end CoreDelaysHelpers
-
-section NonCoxLoss
-
-theorem unified_dropProb_envelope (i j : H) {rel : UnifiedSpace H R → Time}
-    (hrel_m : Measurable rel)
-    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 26 m, θ₁ c = θ₂ c) →
-      rel (θ₁, ω) = rel (θ₂, ω)) :
-    ∃ f : UnifiedSpace H R → ℝ, Measurable f ∧
-      (∀ p, PathSample.dropProbAt (extractHyper p.1) i j (rel p) ≤ f p) ∧
-      (∀ p p', p.1 = p'.1 → rel p = rel p' → f p = f p') ∧
-      (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤ ENNReal.ofReal fpDropProbCap := by
-  let M : UnifiedSpace H R → ℤ := fun p => PathSample.linkRegime (extractHyper p.1) i j (rel p)
-  have hM_m : Measurable M := fp_measurable_linkRegime i j hrel_m
-  let pCap : UnifiedSpace H R → ℝ := fun p =>
-    Real.exp (-23 / 2 + 3 * PathSample.xiPairNet (extractHyper p.1) i j
-      + (4 / 5) * p.1 (.linkRegimeParam i j 26 (M p)))
-  have hdp_le : ∀ p, PathSample.dropProbAt (extractHyper p.1) i j (rel p) ≤ pCap p := fun p => by
-    unfold PathSample.dropProbAt pCap M
-    have hst := sigmoid_mul_tanh_le_one
-      ((1 / 2) * (extractHyper p.1) (.linkRegimeParam i j 27
-        (PathSample.linkRegime (extractHyper p.1) i j (rel p))))
-      (PathSample.linkGP (extractHyper p.1) i j 6 (rel p))
-    refine (sigmoid_le_exp _).trans (Real.exp_le_exp.mpr ?_)
-    have hg : (extractHyper p.1) (.linkRegimeParam i j 26
-        (PathSample.linkRegime (extractHyper p.1) i j (rel p)))
-      = p.1 (.linkRegimeParam i j 26 (PathSample.linkRegime (extractHyper p.1) i j (rel p))) := rfl
-    rw [hg]; prior_values; linarith
-  have hpCap_m : Measurable pCap := by
-    have hxi := d_measurable_xiPairNet_u (R := R) i j
-    have hg := measurable_hyperRegimeEval (Z := fun m θ => θ (.linkRegimeParam i j 26 m))
-      (fun m => measurable_pi_apply (HyperCoord.linkRegimeParam i j 26 m : HyperCoord H R)) hM_m
-    exact (((hxi.const_mul (3 : ℝ)).const_add (-23 / 2 : ℝ)).add (hg.const_mul (4 / 5 : ℝ))).exp
-  refine ⟨pCap, hpCap_m, hdp_le, ?_, ?_⟩
-  · intro p p' hθ ht
-    dsimp only [pCap, M]
-    rw [hθ, ht]
-  calc (∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure)
-    = ∫⁻ p, ENNReal.ofReal (1 * Real.exp (-23 / 2
-            + 3 * PathSample.xiPairNet (extractHyper p.1) i j))
-          * ENNReal.ofReal (Real.exp ((4 / 5) * p.1 (.linkRegimeParam i j 26 (M p))))
-          ∂unifiedMeasure := by
-        refine lintegral_congr fun p => ?_
-        dsimp only [pCap]; rw [one_mul, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
-    _ = (∫⁻ p, ENNReal.ofReal (1 * Real.exp (-23 / 2
-            + 3 * PathSample.xiPairNet (extractHyper p.1) i j)) ∂unifiedMeasure)
-          * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) ^ 2 / 2)) :=
-        lintegral_unified_regimeExp_eq (c := fun m => .linkRegimeParam i j 26 m)
-          (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-          (by have := d_measurable_xiPairNet_u (R := R) i j; fun_prop) hM_m
-          (fun m θ₁ θ₂ ω hne => Prod.ext
-            (by rw [xiPairNet_eq_of_ne (by simp) (by simp) (by simp) hne])
-            (linkRegime_eq_of_ne (by simp) (by simp) hne (hrel_noG m θ₁ θ₂ ω hne))) (4 / 5)
-    _ ≤ ENNReal.ofReal (1 * 2 * Real.exp (-23 / 2 + (3 : ℝ) ^ 2 / 2))
-          * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) ^ 2 / 2)) := by
-        gcongr; exact d_lintegral_unified_xiPairNet_le i j zero_le_one
-    _ = ENNReal.ofReal fpDropProbCap := by
-        rw [← ENNReal.ofReal_mul (by positivity)]
-        congr 1; unfold fpDropProbCap; rw [one_mul, mul_assoc, ← Real.exp_add]
-
-/-! ## Five failed MAC attempts at a measurable release time -/
-
-/-- Weighted Young-inequality exponential bound for `sigmoid`: for any `p ∈ (0, 1)` and `x : ℝ`,
-`sigmoid x ≤ p ^ p * (1 - p) ^ (1 - p) * Real.exp (p * x)`. -/
-theorem sigmoid_le_young_exp {p : ℝ} (hp0 : 0 < p) (hp1 : p < 1) (x : ℝ) :
-    sigmoid x ≤ p ^ p * (1 - p) ^ (1 - p) * Real.exp (p * x) := by
-  have h1p : 0 < 1 - p := sub_pos.mpr hp1
-  have hgm := Real.geom_mean_le_arith_mean2_weighted h1p.le hp0.le
-    (inv_nonneg.mpr h1p.le) (mul_nonneg (inv_nonneg.mpr hp0.le) (Real.exp_pos (-x)).le)
-    (by ring : (1 - p) + p = 1)
-  have hmul : (1 - p) * (1 - p)⁻¹ + p * (p⁻¹ * Real.exp (-x)) = 1 + Real.exp (-x) := by
-    rw [mul_inv_cancel₀ h1p.ne', ← mul_assoc, mul_inv_cancel₀ hp0.ne', one_mul]
-  rw [hmul, Real.mul_rpow (inv_nonneg.mpr hp0.le) (Real.exp_pos (-x)).le,
-    ← Real.exp_mul, Real.inv_rpow h1p.le, Real.inv_rpow hp0.le] at hgm
-  have hpos : 0 < (1 - p) ^ (1 - p)⁻¹ * (p ^ p⁻¹ * Real.exp (-x * p)) := by
-    -- avoid typo: use direct rpow positivity
-    positivity
-  have hlhs_pos : 0 < ((1 - p) ^ (1 - p))⁻¹ * ((p ^ p)⁻¹ * Real.exp (-x * p)) := by positivity
-  have hinv := inv_anti₀ hlhs_pos hgm
-  unfold sigmoid
-  refine hinv.trans_eq ?_
-  rw [mul_inv, mul_inv, inv_inv, inv_inv, ← Real.exp_neg]
-  ring_nf
-
-/-- Elementary Young bound `sigmoid x ^ 5 ≤ (256 / 3125) * exp x` for all `x : ℝ` (no `rpow`!). -/
-theorem sigmoid_pow_five_le_exp (x : ℝ) : sigmoid x ^ 5 ≤ (256 / 3125) * Real.exp x := by
-  have h1 := sigmoid_le_young_exp (p := 1 / 5) (by norm_num) (by norm_num) x
-  have h5 := pow_le_pow_left₀ (sigmoid_pos x).le h1 5
-  refine h5.trans_eq ?_
-  rw [mul_pow, mul_pow, ← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 1 / 5),
-    ← Real.rpow_natCast, ← Real.rpow_mul (by norm_num : (0 : ℝ) ≤ 1 - 1 / 5),
-    ← Real.exp_natCast_mul]
-  have he1 : (1 / 5 : ℝ) ^ ((1 / 5 : ℝ) * (5 : ℕ)) = 1 / 5 := by
-    rw [show (1 / 5 : ℝ) * (5 : ℕ) = 1 by norm_num, Real.rpow_one]
-  have he4 : (1 - 1 / 5 : ℝ) ^ ((1 - 1 / 5 : ℝ) * (5 : ℕ)) = 256 / 625 := by
-    rw [show (1 - 1 / 5 : ℝ) * (5 : ℕ) = (4 : ℕ) by norm_num, Real.rpow_natCast]; norm_num
-  have hex : (5 : ℕ) * (1 / 5 * x) = x := by push_cast; ring
-  rw [he1, he4, hex]; ring
-
-private theorem sigmoid_mono {a b : ℝ} (h : a ≤ b) : sigmoid a ≤ sigmoid b := by
-  unfold sigmoid
-  have hpos : (0 : ℝ) < 1 + Real.exp (-b) := by positivity
-  exact inv_anti₀ hpos (by linarith [Real.exp_le_exp.mpr (neg_le_neg h)])
-
-theorem unified_macExhaust_envelope (i j : H) {rel ct : UnifiedSpace H R → Time}
-    (hrel_m : Measurable rel)
-    (hrel_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .linkRegimeParam i j 28 m, θ₁ c = θ₂ c) →
-      rel (θ₁, ω) = rel (θ₂, ω)) :
-    ∃ f : UnifiedSpace H R → ℝ, Measurable f ∧
-      (∀ p, PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5 ≤ f p) ∧
-      (∀ p p', p.1 = p'.1 → rel p = rel p' → f p = f p') ∧
-      (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤ ENNReal.ofReal fpMacExhaustCap := by
-  let M : UnifiedSpace H R → ℤ := fun p => PathSample.linkRegime (extractHyper p.1) i j (rel p)
-  have hM_m : Measurable M := fp_measurable_linkRegime i j hrel_m
-  let pCap : UnifiedSpace H R → ℝ := fun p =>
-    (3 / 5 : ℝ) ^ 5 * (256 / 3125) * Real.exp (-16 / 5 + 5 / 6
-      + 2 * PathSample.xiPairNet (extractHyper p.1) i j
-      + (1 / 2) * p.1 (.linkRegimeParam i j 28 (M p)))
-  have hmf_le : ∀ p, PathSample.macFailProb (extractHyper p.1) i j (rel p) (ct p) 0 0 ^ 5
-      ≤ pCap p := fun p => by
-    unfold PathSample.macFailProb pCap M
-    have h0 : ¬ (0 : Time) < 0 := lt_irrefl 0
-    simp only [mul_zero, h0, ↓reduceIte, add_zero]
-    prior_values
-    rw [mul_pow, mul_assoc]
-    refine mul_le_mul_of_nonneg_left ?_ (by norm_num)
-    have ht1 : Real.tanh (PathSample.linkGP (extractHyper p.1) i j 6 (rel p)) ≤ 1 :=
-      (abs_le.mp (Streaming.abs_tanh_lt_one _).le).2
-    have ht2 : Real.tanh (PathSample.chGP (extractHyper p.1) (ct p)) ≤ 1 :=
-      (abs_le.mp (Streaming.abs_tanh_lt_one _).le).2
-    have hg : (extractHyper p.1) (.linkRegimeParam i j 28
-        (PathSample.linkRegime (extractHyper p.1) i j (rel p)))
-      = p.1 (.linkRegimeParam i j 28 (PathSample.linkRegime (extractHyper p.1) i j (rel p))) := rfl
-    have hsig_le : sigmoid ((-16 / 5 + 2 * PathSample.xiPairNet (extractHyper p.1) i j
-          + (1 / 2) * (extractHyper p.1) (.linkRegimeParam i j 28
-              (PathSample.linkRegime (extractHyper p.1) i j (rel p))))
-          + (1 / 2) * Real.tanh (PathSample.linkGP (extractHyper p.1) i j 6 (rel p))
-          + (1 / 3) * Real.tanh (PathSample.chGP (extractHyper p.1) (ct p)))
-        ≤ sigmoid (-16 / 5 + 5 / 6 + 2 * PathSample.xiPairNet (extractHyper p.1) i j
-          + (1 / 2) * p.1 (.linkRegimeParam i j 28
-              (PathSample.linkRegime (extractHyper p.1) i j (rel p)))) := by
-      refine sigmoid_mono ?_; rw [hg]; linarith
-    exact (pow_le_pow_left₀ (sigmoid_pos _).le hsig_le 5).trans (sigmoid_pow_five_le_exp _)
-  have hpCap_m : Measurable pCap := by
-    have hxi := d_measurable_xiPairNet_u (R := R) i j
-    have hg := measurable_hyperRegimeEval (Z := fun m θ => θ (.linkRegimeParam i j 28 m))
-      (fun m => measurable_pi_apply (HyperCoord.linkRegimeParam i j 28 m : HyperCoord H R)) hM_m
-    exact ((((hxi.const_mul (2 : ℝ)).const_add (-16 / 5 + 5 / 6 : ℝ)).add
-      (hg.const_mul (1 / 2 : ℝ))).exp).const_mul _
-  refine ⟨pCap, hpCap_m, hmf_le, ?_, ?_⟩
-  · intro p p' hθ ht
-    dsimp only [pCap, M]
-    rw [hθ, ht]
-  calc (∫⁻ p, ENNReal.ofReal (pCap p) ∂unifiedMeasure)
-    = ∫⁻ p, ENNReal.ofReal ((3 / 5 : ℝ) ^ 5 * (256 / 3125) * Real.exp (-16 / 5 + 5 / 6
-            + 2 * PathSample.xiPairNet (extractHyper p.1) i j))
-          * ENNReal.ofReal (Real.exp ((1 / 2) * p.1 (.linkRegimeParam i j 28 (M p))))
-          ∂unifiedMeasure := by
-        refine lintegral_congr fun p => ?_
-        dsimp only [pCap]; rw [← ENNReal.ofReal_mul (by positivity)]; congr 1
-        rw [Real.exp_add (-16 / 5 + 5 / 6 + 2 * PathSample.xiPairNet (extractHyper p.1) i j)]
-        ring
-    _ = (∫⁻ p, ENNReal.ofReal ((3 / 5 : ℝ) ^ 5 * (256 / 3125) * Real.exp (-16 / 5 + 5 / 6
-            + 2 * PathSample.xiPairNet (extractHyper p.1) i j)) ∂unifiedMeasure)
-          * ENNReal.ofReal (Real.exp ((1 / 2 : ℝ) ^ 2 / 2)) :=
-        lintegral_unified_regimeExp_eq (c := fun m => .linkRegimeParam i j 28 m)
-          (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-          (by have := d_measurable_xiPairNet_u (R := R) i j; fun_prop) hM_m
-          (fun m θ₁ θ₂ ω hne => Prod.ext
-            (by rw [xiPairNet_eq_of_ne (by simp) (by simp) (by simp) hne])
-            (linkRegime_eq_of_ne (by simp) (by simp) hne (hrel_noG m θ₁ θ₂ ω hne))) (1 / 2)
-    _ ≤ ENNReal.ofReal ((3 / 5 : ℝ) ^ 5 * (256 / 3125) * 2
-            * Real.exp (-16 / 5 + 5 / 6 + (2 : ℝ) ^ 2 / 2))
-          * ENNReal.ofReal (Real.exp ((1 / 2 : ℝ) ^ 2 / 2)) := by
-        gcongr; exact d_lintegral_unified_xiPairNet_le i j (by positivity)
-    _ = ENNReal.ofReal fpMacExhaustCap := by
-        rw [← ENNReal.ofReal_mul (by positivity)]
-        congr 1; unfold fpMacExhaustCap; rw [mul_assoc, ← Real.exp_add]
-
-end NonCoxLoss
 
 section DeviceWanderTarget
 

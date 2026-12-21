@@ -130,15 +130,6 @@ def fpDevBiasRate : ℝ :=
   (1 / 4) * (1 / 2)
     * Real.exp (-11 + (3 / 2 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (1 / 2 : ℝ) ^ 2 / 2)
 
-/-- Exact full-prior independent drop probability cap (`≈ 0.00251`). -/
-def fpDropProbCap : ℝ :=
-  2 * Real.exp (-23 / 2 + (3 : ℝ) ^ 2 / 2 + (4 / 5 : ℝ) ^ 2 / 2)
-
-/-- Exact full-prior storm-free MAC retry-exhaustion probability cap (`≈ 0.01001`). -/
-def fpMacExhaustCap : ℝ :=
-  (3 / 5 : ℝ) ^ 5 * (256 / 3125) * 2
-    * Real.exp (-16 / 5 + 5 / 6 + (2 : ℝ) ^ 2 / 2 + (1 / 2 : ℝ) ^ 2 / 2)
-
 set_option linter.concreteInstances false in
 /-- Population mean of the independent target-switch intensity, per second. -/
 def fpTargetSwRateMean [population : WorldPrior ℝ] : ℝ :=
@@ -148,7 +139,6 @@ theorem fpMacHolLoad_nonneg : 0 ≤ fpMacHolLoad := by unfold fpMacHolLoad; posi
 theorem fpMacHolRate_nonneg : 0 ≤ fpMacHolRate := by unfold fpMacHolRate; positivity
 theorem fpDevBiasLoad_nonneg : 0 ≤ fpDevBiasLoad := by unfold fpDevBiasLoad; positivity
 theorem fpDevBiasRate_nonneg : 0 ≤ fpDevBiasRate := by unfold fpDevBiasRate; positivity
-theorem fpDropProbCap_nonneg : 0 ≤ fpDropProbCap := by unfold fpDropProbCap; positivity
 
 /-- Helper: `∫⁻ θ, ofReal (c * exp (μ + a * X θ + b * Z θ))` when `X` and `Z` are independent,
 `Z ~ N(0, 1)`, and `∫⁻ θ, ofReal (exp (a * X θ)) ≤ ofReal M_X`. -/
@@ -252,7 +242,7 @@ private theorem fp_exp_mul_logNorm_inv {c d μ₁ a₁ a₂ b₁ b₂ X g₁ g�
   ring
 
 section TwoPhase
-open QueueModulation (ratio ratio_mem factor Envelope Reads Driver modulated)
+open QueueModulation (ratio ratio_mem factor factorAt Envelope Reads Driver modulated)
 
 set_option linter.concreteInstances false
 variable [p : WorldPrior ℝ]
@@ -282,7 +272,7 @@ private theorem Mark.score (hx : Mark S X) : Score S X 1 1 :=
   ⟨hx.toReads, zero_lt_one, fun a => by
     rw [lintegral_exp_of_hasLaw_gaussian hx.law, mul_one, one_mul]⟩
 
-private theorem variance_real : (networkVariance : ℝ) = scoreVariance := by
+theorem networkVariance_real : (networkVariance : ℝ) = scoreVariance := by
   unfold scoreVariance
   simp only [sq]
   rfl
@@ -296,7 +286,7 @@ private theorem net_score (h : H) :
     dsimp only
     rw [eq .xiGlobalNet (by simp), eq (.xiHostNet h) (by simp)]
   positive := zero_lt_one
-  moment a := by rw [lintegral_exp_network, variance_real, one_mul]
+  moment a := by rw [lintegral_exp_network, networkVariance_real, one_mul]
 
 private theorem pair_score (i j : H) :
     Score {.xiGlobalNet, .xiHostNet i, .xiHostNet j}
@@ -307,7 +297,7 @@ private theorem pair_score (i j : H) :
     dsimp only
     rw [eq .xiGlobalNet (by simp), eq (.xiHostNet i) (by simp), eq (.xiHostNet j) (by simp)]
   positive := by norm_num
-  moment a := by rw [variance_real]; exact lintegral_exp_network_max_le i j a
+  moment a := by rw [networkVariance_real]; exact lintegral_exp_network_max_le i j a
 
 private def peakWork (c : ℝ) (l : Logit ℝ) (x z : ℝ) : ℝ :=
   c * Real.exp (l.intercept + 1 + l.slope * x + l.sd * z)
@@ -399,7 +389,7 @@ private theorem covers_queue (l : Logit ℝ) (d : Durations ℝ) (hc : 0 ≤ c)
   refine ⟨fun θ u => factor (Y θ) (G θ u) * L θ, ?_, ?_, ?_⟩
   · intro θ u
     refine (hld θ u).trans_eq ?_
-    dsimp only [factor, L, peakWork]
+    dsimp only [factor, factorAt, L, peakWork]
     rw [mul_left_comm, ← Real.exp_add]
     congr 2
     ring
