@@ -84,7 +84,7 @@ theorem gaussianReal_Ioi_zero_le_half :
 /-- Bound the positive part of the Gaussian exponent without a grid. For
 negative z, exp(a z) ≥ 1 + a z and (1 − z)² ≥ −4 z. The correction
 therefore costs at most a/2 under a standard normal. -/
-private theorem gaussian_exp_positive_le {a : ℝ} (ha : 0 ≤ a) :
+theorem gaussian_exp_positive_le {a : ℝ} (ha : 0 ≤ a) :
     ∫⁻ z : ℝ, ENNReal.ofReal (Real.exp (max 0 (a*z))) ∂gaussianReal 0 1 ≤
       ENNReal.ofReal (Real.exp (a^2/2) + a/2) := by
   have hpt (z : ℝ) : ENNReal.ofReal (Real.exp (max 0 (a*z))) ≤
@@ -111,20 +111,26 @@ private theorem gaussian_exp_positive_le {a : ℝ} (ha : 0 ≤ a) :
   congr 1
   ring
 
+/-- A nonnegative volatility coefficient moves a sigmoid by at most
+one quarter of the change of its argument, and only positive changes
+can increase the response. -/
+theorem sigmoid_modulation_le (b w z k : ℝ) (hw : 0 ≤ w) (hk : 0 ≤ k) :
+    k * sigmoid (b + w*z) ≤ k * sigmoid b + max 0 (k*w/4*z) := by
+  rcases le_total z 0 with hz | hz
+  · have h0 : b + w*z ≤ b := add_le_of_nonpos_right (mul_nonpos_of_nonneg_of_nonpos hw hz)
+    exact (mul_le_mul_of_nonneg_left (sigmoid_mono_sharp h0) hk).trans
+      (le_add_of_nonneg_right (le_max_left _ _))
+  · have h0 := (abs_le.mp (Unisono.Solutions.Adaptive.Unified.QueueModulation.sigmoid_shift b w z)).2
+    rw [abs_of_nonneg (by positivity)] at h0
+    linarith only [mul_le_mul_of_nonneg_left h0 hk, le_max_right (0:ℝ) (k*w/4*z)]
+
 private theorem report_cosh_le (b w z : ℝ) (hw : 0 ≤ w) :
     Real.cosh (6 * sigmoid (b + w*z)) ≤
       Real.cosh (6 * sigmoid b) * Real.exp (max 0 (6*w/4*z)) := by
-  let δ := max 0 (6*w/4*z)
-  have hδ : 0 ≤ δ := le_max_left _ _
-  have h : 6 * sigmoid (b + w*z) ≤ 6 * sigmoid b + δ := by
-    rcases le_total z 0 with hz | hz
-    · have h0 : b + w*z ≤ b := add_le_of_nonpos_right (mul_nonpos_of_nonneg_of_nonpos hw hz)
-      linarith only [hδ, sigmoid_mono_sharp h0]
-    · have h0 := (abs_le.mp (Unisono.Solutions.Adaptive.Unified.QueueModulation.sigmoid_shift b w z)).2
-      rw [abs_of_nonneg (by positivity)] at h0
-      linarith only [h0, show 6*w/4*z ≤ δ from le_max_right _ _]
+  have hδ := le_max_left (0:ℝ) (6*w/4*z)
+  have h := sigmoid_modulation_le b w z 6 hw (by norm_num)
   refine (cosh_le_cosh_of_nonneg (mul_nonneg (by norm_num) (sigmoid_pos _).le) h).trans ?_
-  rw [Real.cosh_eq, Real.cosh_eq, div_mul_eq_mul_div, add_mul, ← Real.exp_add, ← Real.exp_add]
+  rw [Real.cosh_eq, Real.cosh_eq, div_mul_eq_mul_div _ _ (Real.exp _), add_mul, ← Real.exp_add, ← Real.exp_add]
   exact div_le_div_of_nonneg_right (add_le_add le_rfl (Real.exp_le_exp.mpr (by linarith only [hδ])))
     (by norm_num)
 
@@ -338,7 +344,7 @@ theorem reportVolatilitySixth_real : (reportVolatilitySixth : ℝ) = fpDevGpVolP
   have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
   have four : (sQ 4 1 : ℝ) = 4 := by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num
   have six : (sQ 6 1 : ℝ) = 6 := by change ((6 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 6; norm_num
-  unfold reportVolatilitySixth fpDevGpVolPow6
+  unfold reportVolatilitySixth volatilityUpper fpDevGpVolPow6
   simp only [reflectedModulation, two, four, six, sigmoidK_eq, Real.cosh_eq, sq]
   rfl
 

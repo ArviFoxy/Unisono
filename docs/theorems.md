@@ -483,6 +483,51 @@ when the envelope can exceed the propagation floor. The actual clocks
 may stay much closer. Packet arrival and the other admission checks
 remain separate.
 
+### Beacon buffering and jitter
+
+A directed link draws a persistent beacon period `T`. Each regime has
+its own buffering amplitude `C × sigmoid(d + s X + τ Z)`, where
+`C = beaconCap`, `X` is the larger endpoint score, and `Z` is a fresh
+standard normal. The three logit coefficients come from `beaconLoad`.
+The [window proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
+bounds every wait on a deterministic interval of width `W` by `T` times
+the largest amplitude seen there. The phase can shorten the actual wait.
+Paths outside the propagation gate contribute zero.
+
+Let `G(α)` denote the one-host moment bound `admittedNetExpUpper`
+from the interface calculation. With `w` the one-host score variance,
+the evaluator uses the following bound for orders `k = 1, 2`.
+
+```text
+β = min(k, max(0, −d / (s²w + τ²)))
+N = 1 + W × E[link switch rate]
+M = E[Tᵏ] × Cᵏ
+peak moment ≤ M × min(G(0), exp(βd + (βτ)²/2) × N × 2G(βs))
+```
+
+For any `β` between zero and `k`, `sigmoid(x)ᵏ ≤ exp(βx)`.
+The chosen exponent minimizes the Gaussian moment before admission.
+Bounding the largest of the powers by their sum introduces one expected
+regime count even for the second moment. The link switch rate and period
+are independent lognormal draws, so the formula uses their moments
+directly. The native comparison uses `W = exp(κ) × maxReplyLag`. It
+samples the peak on a fixed interval. A randomly selected interval
+could favor higher loads and requires a separate argument.
+
+For the jitter multiplier the worst continuous modulation in a regime
+gives `exp(k × sigmoid(c + h Z))` with `c = volatilityCenter` and
+`h = volatilityWidth`. The sigmoid derivative is at most one quarter.
+The [Gaussian positive-part estimate](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevSharp.lean)
+then gives the multiplier bound
+
+```text
+a = kh/4
+min(exp(k), exp(k × sigmoid(c)) × (exp(a²/2) + a/2))
+```
+
+This integrates the modulation coefficient. The remaining jitter
+window and controller comparisons still have historical assumptions.
+
 ### Startup and the silence comparison
 
 Device startup time is `σ Z` with `σ = startupStd` and a standard normal

@@ -429,6 +429,32 @@ def regimeCountMoments (law : Unisono.Spec.Scale K) (width : K) : K × K :=
   let changes := sMul rate width
   (sAdd s1 changes, sAdd (sAdd s1 (sMul (sQ 3 1) changes)) (sMul rateSq (squared width)))
 
+/-- The logit obeys sigmoid(x)^k ≤ exp(βx) for any 0 ≤ β ≤ k.
+Minimize the ungated Gaussian exponential moment before accounting
+for the correlation of the load score with admission. -/
+def beaconTilt (k : Nat) : K :=
+  let law := prior.beaconLoad
+  let v := responseVariance law.slope networkVariance law.sd
+  sMin (AlgScalar.ofNat k) (sMax s0 (sDiv (sNeg law.intercept) v))
+
+/-- On a deterministic window, charge the largest buffering amplitude.
+Bounding the maximum of powers by their sum costs one expected regime
+count for any order. The period persists across switches. -/
+def beaconWindowMoment (pi b width : K) (k : Nat) : K :=
+  let two := sQ 2 1
+  let n : K := AlgScalar.ofNat k
+  let period := prior.beaconPeriod
+  let law := prior.beaconLoad
+  let horizon := (regimeCountMoments prior.linkSwitchRate width).1
+  let β : K := beaconTilt k
+  let mass := sMul two (admittedNetExpUpper pi (sMul β law.slope) b)
+  let tilt := sExp (sDiv (squared (sMul β law.sd)) two)
+  let factor := sMul (sMul (sExp (sMul β law.intercept)) tilt) (sMul horizon mass)
+  let base := sExp (sAdd (sMul n (sLog period.median))
+    (sDiv (squared (sMul n period.logSd)) two))
+  let cap := sExp (sMul n (sLog prior.beaconCap))
+  sMul (sMul base cap) (sMin (admittedNetExpUpper pi s0 b) factor)
+
 /-- Bound the weighted active fraction and squared timestamp excursion for a
 window of the given duration. Activity may span multiple host regimes. -/
 def biasWindow (width : K) : K × K :=
@@ -567,16 +593,20 @@ def retryDensity (pi variance : K) (n : Nat) : K :=
 def reflectedModulation (a : K) : K :=
   sDiv (sAdd (sExp a) (sExp (sNeg a))) (sQ 2 1)
 
-/-- Sixth power of the report volatility multiplier, averaged over the
-Gaussian driver and the independently redrawn logit. The slope bound
-of the sigmoid is 1/4. The other bound uses its range. -/
-def reportVolatilitySixth : K :=
-  let six := sQ 6 1
+/-- Bound a monotone volatility response by its range and by the
+Gaussian positive-part moment using the sigmoid derivative bound. -/
+def volatilityUpper (response : K → K) (k : K) : K :=
   let two := sQ 2 1
-  let a := sDiv (sMul six prior.volatilityWidth) (sQ 4 1)
-  let center := reflectedModulation (sMul six (sigmoidK prior.volatilityCenter))
+  let a := sDiv (sMul k prior.volatilityWidth) (sQ 4 1)
+  let center := response (sMul k (sigmoidK prior.volatilityCenter))
   let factor := sAdd (sExp (sDiv (squared a) two)) (sDiv a two)
-  sMin (reflectedModulation six) (sMul center factor)
+  sMin (response k) (sMul center factor)
+
+/-- Report noise uses reflection symmetry of the independent driver. -/
+def reportVolatilitySixth : K := volatilityUpper reflectedModulation (sQ 6 1)
+
+/-- Jitter estimates use the largest possible modulation for a given regime. -/
+def jitterVolatility (k : K) : K := volatilityUpper sExp k
 
 /-- Squared half-step, second and sixth moment bounds for the Gaussian
 report error, and the pause coefficient's squared envelope. The sixth

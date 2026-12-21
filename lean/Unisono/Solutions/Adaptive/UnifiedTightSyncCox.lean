@@ -5,33 +5,16 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
-public import Unisono.Spec.Models.ProofPriorReal
 import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
-# Truncated Full-Prior Network Sync Disturbance Moments & `beaconWait` Suprema (`UnifiedTightSyncCox`)
+# Network moments for synchronization probes
 
-The network, interface and clock-drift moments use the supplied
-population. The volatility and beacon estimates below still use the
-historical law. The gate threshold `B` and cell width `W` are symbolic.
-
-1. **Section 1 (`TruncatedMacroAndVolHelpers`):**
-   - `sigmoid_le_exp_pow` (`sigmoid x ≤ exp (α * x)` for `α ∈ [0, 1]`),
-   - Taylor bounds `exp_neg_le_six_div_cube` and `exp_neg_le_24_div_pow4`,
-   - Sharp `exp(vol)` & `exp(2 * vol)` Gaussian bounds (`fpVolExpPow`),
-   - `unified_baseRtt_trunc_xiPairNet_exp_le` (`≤ 2 * fpTruncXiNetExp α B`) and
-     `lintegral_hyper_trunc_xiPairNet_mul_indep`,
-   - Exact `txNicBase + rxNicBase = nicShare * hostNicScale` identity & truncated `L¹`/`L²` bounds,
-   - Clock guard failure over all intervals passing the peer reply-lag check.
-2. **Section 2 (`SlowNetworkDelayWindowBounds`):**
-   - Exact first and second moment of `(1 + (regimeIdx b - regimeIdx a))` under `cellsLaw 1 (dirac 1)`
-     (`lintegral_one_add_regimeSub_sq_eq`) and `unified_linkRegime_count_moments_eq`,
-   - Generic regime-sum integral lemma `lintegral_unified_regime_sum_apply_le`,
-   - Truncated `L¹` and `L²` bounds on `{baseRtt ≤ B}` for the `beaconWait` window supremum over any
-     deterministic interval `[a, b]` of width `W` (`unified_beaconWaitWinSup_trunc_moments_le`).
-
-(`dynBaseDelay` and jitter scale suprema live in `UnifiedTightSyncDelay.lean`; Cox disjoint-block
-carryover and redrawn-jitter / packet-pass bounds live in `UnifiedTightSyncCoxTail.lean`.)
+Admission selects on both endpoints and their shared route. The interface
+and beacon terms keep this selection when averaging the other marks.
+The beacon allowance uses the largest amplitude across link redraws.
+Jitter volatility and clock drift use the supplied oscillator and noise
+laws. All times and admission thresholds are symbolic.
 -/
 
 @[expose] public noncomputable section
@@ -44,7 +27,8 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (rttLogVariance)
 open Unisono.Spec.Processes (Cells cellsLaw pauseLaw pausedPath pausedPath_zero pausedPath_monotone measurable_pausedPath hasLaw_pausedPath_sub pairOf)
-open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_fst sigmoid_le_exp_pow gaussianReal_Ioi_le_komatsuTail komatsuTail)
+open Unisono.Solutions.Adaptive.Unified (lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp
+  lintegral_unified_fst sigmoid_le_exp_pow)
 
 variable {H : Type} {R : ℕ}
 
@@ -81,114 +65,60 @@ theorem exp_neg_le_24_div_pow4 {u : ℝ} (hu : 0 < u) :
   rw [Real.exp_neg, inv_eq_one_div, div_le_div_iff₀ (Real.exp_pos u) (pow_pos hu 4)]
   linarith
 
-/-- Closed-form sharp upper bound on `E[exp (k * sigmoid (-1/2 + (1/2) * Z))]` for `Z ~ N(0, 1)`
-and `k ≥ 0` via 4-interval step domination at `{0, 1, 2}` (`fpVolExpPow 2 ≈ 2.66`, `√ ≈ 1.63`;
-`fpVolExpPow 1 ≈ 1.59`). -/
+section Volatility
+set_option linter.concreteInstances false
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (jitterVolatility volatilityUpper)
+
+variable [pop : WorldPrior ℝ]
+
+/-- Use the range of the sigmoid or its slope and the positive part
+of the Gaussian mark. This requires no partition of the Gaussian. -/
 def fpVolExpPow (k : ℝ) : ℝ :=
-  Real.exp (k * sigmoid (-1 / 2))
-    + (Real.exp (k * sigmoid 0) - Real.exp (k * sigmoid (-1 / 2))) * (1 / 2)
-    + (Real.exp (k * sigmoid (1 / 2)) - Real.exp (k * sigmoid 0)) * komatsuTail 1
-    + (Real.exp k - Real.exp (k * sigmoid (1 / 2))) * komatsuTail 2
+  let a := k * pop.volatilityWidth / 4
+  min (Real.exp k) (Real.exp (k * sigmoid pop.volatilityCenter) * (Real.exp (a^2/2) + a/2))
+
+theorem jitterVolatility_real (k : ℝ) : jitterVolatility k = fpVolExpPow k := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  have four : (sQ 4 1 : ℝ) = 4 := by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num
+  unfold jitterVolatility volatilityUpper fpVolExpPow
+  simp only [two, four, sigmoidK_eq, sq]
+  rfl
+
+variable [support : TimingSupport pop]
 
 theorem fpVolExpPow_nonneg {k : ℝ} (hk : 0 ≤ k) : 0 ≤ fpVolExpPow k := by
+  have hw : 0 < pop.volatilityWidth := support.positive _ (by simp [WorldPrior.positiveInputs])
   unfold fpVolExpPow
-  have hs0 : sigmoid (-1 / 2 : ℝ) ≤ sigmoid 0 := sigmoid_mono_sharp (by norm_num)
-  have hs1 : sigmoid (0 : ℝ) ≤ sigmoid (1 / 2) := sigmoid_mono_sharp (by norm_num)
-  have hs2 : sigmoid (1 / 2 : ℝ) ≤ 1 := (sigmoid_lt_one _).le
-  have h1 : Real.exp (k * sigmoid (-1 / 2)) ≤ Real.exp (k * sigmoid 0) :=
-    Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left hs0 hk)
-  have h2 : Real.exp (k * sigmoid 0) ≤ Real.exp (k * sigmoid (1 / 2)) :=
-    Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left hs1 hk)
-  have h3 : Real.exp (k * sigmoid (1 / 2)) ≤ Real.exp k :=
-    Real.exp_le_exp.mpr (by nlinarith)
-  have hk1 := komatsuTail_nonneg 1
-  have hk2 := komatsuTail_nonneg 2
-  have he0 := (Real.exp_pos (k * sigmoid (-1 / 2))).le
-  nlinarith
+  dsimp only
+  exact le_min (Real.exp_pos _).le (by positivity)
 
-/-- Sharp Gaussian expectation bound for bounded-volatility factor `exp (k * sigmoid (-1/2 + z/2))`. -/
+/-- A single redraw's exponential multiplier with the most adverse
+continuous modulation in its regime. -/
 theorem lintegral_exp_mul_vol_gaussian_le {k : ℝ} (hk : 0 ≤ k) :
-    ∫⁻ z : ℝ, ENNReal.ofReal (Real.exp (k * sigmoid (-1 / 2 + (1 / 2) * z))) ∂(gaussianReal 0 1)
+    ∫⁻ z : ℝ, ENNReal.ofReal (Real.exp (k * sigmoid
+      (pop.volatilityCenter + pop.volatilityWidth * z))) ∂gaussianReal 0 1
       ≤ ENNReal.ofReal (fpVolExpPow k) := by
-  have hs0 : sigmoid (-1 / 2 : ℝ) ≤ sigmoid 0 := sigmoid_mono_sharp (by norm_num)
-  have hs1 : sigmoid (0 : ℝ) ≤ sigmoid (1 / 2) := sigmoid_mono_sharp (by norm_num)
-  have hs2 : sigmoid (1 / 2 : ℝ) ≤ 1 := (sigmoid_lt_one _).le
-  set a0 := Real.exp (k * sigmoid (-1 / 2))
-  set a1 := Real.exp (k * sigmoid 0)
-  set a2 := Real.exp (k * sigmoid (1 / 2))
-  set a3 := Real.exp k
-  have ha01 : a0 ≤ a1 := Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left hs0 hk)
-  have ha12 : a1 ≤ a2 := Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left hs1 hk)
-  have ha23 : a2 ≤ a3 := Real.exp_le_exp.mpr (by nlinarith)
-  have hpt : ∀ z : ℝ,
-      ENNReal.ofReal (Real.exp (k * sigmoid (-1 / 2 + (1 / 2) * z)))
-        ≤ ENNReal.ofReal a0
-          + (Set.Ioi (0 : ℝ)).indicator (fun _ => ENNReal.ofReal (a1 - a0)) z
-          + (Set.Ioi (1 : ℝ)).indicator (fun _ => ENNReal.ofReal (a2 - a1)) z
-          + (Set.Ioi (2 : ℝ)).indicator (fun _ => ENNReal.ofReal (a3 - a2)) z := fun z => by
-    by_cases hz2 : 2 < z
-    · have hz1 : 1 < z := by linarith
-      have hz0 : 0 < z := by linarith
-      rw [Set.indicator_of_mem hz0, Set.indicator_of_mem hz1, Set.indicator_of_mem hz2,
-        ← ENNReal.ofReal_add (Real.exp_pos _).le (sub_nonneg.mpr ha01),
-        ← ENNReal.ofReal_add (by linarith [Real.exp_pos (k * sigmoid (-1 / 2))]) (sub_nonneg.mpr ha12),
-        ← ENNReal.ofReal_add (by linarith [Real.exp_pos (k * sigmoid (-1 / 2))]) (sub_nonneg.mpr ha23)]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hle : Real.exp (k * sigmoid (-1 / 2 + (1 / 2) * z)) ≤ a3 :=
-        Real.exp_le_exp.mpr (by nlinarith [(sigmoid_lt_one (-1 / 2 + (1 / 2) * z)).le])
-      dsimp only [a0, a1, a2, a3] at hle ⊢; linarith
-    · by_cases hz1 : 1 < z
-      · have hz0 : 0 < z := by linarith
-        rw [Set.indicator_of_mem hz0, Set.indicator_of_mem hz1, Set.indicator_of_notMem hz2, add_zero,
-          ← ENNReal.ofReal_add (Real.exp_pos _).le (sub_nonneg.mpr ha01),
-          ← ENNReal.ofReal_add (by linarith [Real.exp_pos (k * sigmoid (-1 / 2))]) (sub_nonneg.mpr ha12)]
-        refine ENNReal.ofReal_le_ofReal ?_
-        have hle : Real.exp (k * sigmoid (-1 / 2 + (1 / 2) * z)) ≤ a2 :=
-          Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left
-            (sigmoid_mono_sharp (by linarith)) hk)
-        dsimp only [a0, a1, a2] at hle ⊢; linarith
-      · by_cases hz0 : 0 < z
-        · rw [Set.indicator_of_mem hz0, Set.indicator_of_notMem hz1, Set.indicator_of_notMem hz2,
-            add_zero, add_zero, ← ENNReal.ofReal_add (Real.exp_pos _).le (sub_nonneg.mpr ha01)]
-          refine ENNReal.ofReal_le_ofReal ?_
-          have hle : Real.exp (k * sigmoid (-1 / 2 + (1 / 2) * z)) ≤ a1 :=
-            Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left
-              (sigmoid_mono_sharp (by linarith)) hk)
-          dsimp only [a0, a1] at hle ⊢; linarith
-        · rw [Set.indicator_of_notMem hz0, Set.indicator_of_notMem hz1, Set.indicator_of_notMem hz2,
-            add_zero, add_zero, add_zero]
-          refine ENNReal.ofReal_le_ofReal ?_
-          exact Real.exp_le_exp.mpr (mul_le_mul_of_nonneg_left
-            (sigmoid_mono_sharp (by linarith)) hk)
-  refine (lintegral_mono hpt).trans ?_
-  have hm0 : Measurable fun z : ℝ =>
-      ENNReal.ofReal a0 + (Set.Ioi (0 : ℝ)).indicator (fun _ => ENNReal.ofReal (a1 - a0)) z :=
-    Measurable.add (f := fun _ : ℝ => ENNReal.ofReal a0)
-      (g := (Set.Ioi (0 : ℝ)).indicator fun _ => ENNReal.ofReal (a1 - a0))
-      measurable_const (measurable_const.indicator measurableSet_Ioi)
-  have hm1 : Measurable fun z : ℝ =>
-      (ENNReal.ofReal a0 + (Set.Ioi (0 : ℝ)).indicator (fun _ => ENNReal.ofReal (a1 - a0)) z)
-        + (Set.Ioi (1 : ℝ)).indicator (fun _ => ENNReal.ofReal (a2 - a1)) z :=
-    Measurable.add hm0 (measurable_const.indicator measurableSet_Ioi)
-  rw [lintegral_add_left hm1, lintegral_add_left hm0, lintegral_add_left measurable_const,
-    lintegral_const, measure_univ, mul_one,
-    lintegral_indicator_const measurableSet_Ioi,
-    lintegral_indicator_const measurableSet_Ioi,
-    lintegral_indicator_const measurableSet_Ioi]
-  have ht0 := gaussianReal_Ioi_zero_le_half
-  have ht1 := gaussianReal_Ioi_le_komatsuTail 1
-  have ht2 := gaussianReal_Ioi_le_komatsuTail 2
-  refine (add_le_add (add_le_add (add_le_add le_rfl (mul_le_mul_of_nonneg_left ht0 zero_le))
-    (mul_le_mul_of_nonneg_left ht1 zero_le)) (mul_le_mul_of_nonneg_left ht2 zero_le)).trans_eq ?_
-  have hk1 := komatsuTail_nonneg 1
-  have hk2 := komatsuTail_nonneg 2
-  rw [← ENNReal.ofReal_mul (sub_nonneg.mpr ha01),
-    ← ENNReal.ofReal_mul (sub_nonneg.mpr ha12),
-    ← ENNReal.ofReal_mul (sub_nonneg.mpr ha23),
-    ← ENNReal.ofReal_add (Real.exp_pos _).le (by positivity),
-    ← ENNReal.ofReal_add (by positivity) (by positivity),
-    ← ENNReal.ofReal_add (by positivity) (by positivity)]
-  rfl
+  have hw : 0 < pop.volatilityWidth := support.positive _ (by simp [WorldPrior.positiveInputs])
+  let a := k * pop.volatilityWidth / 4
+  let C := Real.exp (k * sigmoid pop.volatilityCenter)
+  unfold fpVolExpPow
+  dsimp only
+  rw [ENNReal.ofReal_min]
+  refine le_min ?_ ?_
+  · refine (lintegral_mono (g := fun _ => ENNReal.ofReal (Real.exp k)) fun z =>
+      ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr
+        (mul_le_of_le_one_right hk (sigmoid_lt_one _).le))).trans_eq ?_
+    rw [lintegral_const, measure_univ, mul_one]
+  · refine (lintegral_mono (g := fun z => ENNReal.ofReal C *
+        ENNReal.ofReal (Real.exp (max 0 (a*z)))) ?_).trans ?_
+    · intro z
+      dsimp only [C]
+      rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+      exact ENNReal.ofReal_le_ofReal (Real.exp_le_exp.mpr (sigmoid_modulation_le _ _ z k hw.le hk))
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ENNReal.ofReal_mul (Real.exp_pos _).le]
+    exact mul_le_mul' le_rfl (gaussian_exp_positive_le (a := a) (by unfold a; positivity))
+
+end Volatility
 
 section AdmittedNetwork
 set_option linter.concreteInstances false
@@ -628,63 +558,75 @@ end TruncatedMacroAndVolHelpers
 /-! ## Section 2: Truncated Slow-Delay Window Suprema (`beaconWait`, `dynBaseDelay`) & Jitter Scales -/
 
 section SlowNetworkDelayWindowBounds
-open scoped Unisono.Spec.ProofPrior
 
-/-- Deterministic regime-sum upper bound on `beaconWait i j t` over `t ∈ [a, b]` (`a ≤ b`). -/
+set_option linter.concreteInstances false
+
+section BeaconPath
+variable [pop : WorldPrior ℝ]
+
+def linkWindowRegime (i j : H) (t : Time) (θ : HyperSpace H R) : ℤ :=
+  PathSample.linkRegime (extractHyper θ) i j t
+
+def linkWindowCount (i j : H) (a b : Time) (θ : HyperSpace H R) : ℕ :=
+  (linkWindowRegime i j b θ - linkWindowRegime i j a θ).toNat + 1
+
+private theorem linkAt_mono (i j : H) {a b : Time} (hab : a ≤ b) (θ : HyperSpace H R) :
+    linkWindowRegime i j a θ ≤ linkWindowRegime i j b θ :=
+  Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left hab
+    (PathSample.logNorm_pos _ _ _).le))
+
+def peakBeaconAmplitude (i j : H) (a b : Time) (θ : HyperSpace H R) : ℝ :=
+  (Finset.range (linkWindowCount i j a b θ)).sup' (by simp [linkWindowCount])
+    (fun n => PathSample.beaconAmp (extractHyper θ) i j (linkWindowRegime i j a θ + n))
+
+/-- A link keeps its period across switches. Every wait in the interval
+is bounded by the largest amplitude times that single period. -/
 def beaconWaitWinSup (i j : H) (a b : Time) (p : UnifiedSpace H R) : ℝ :=
-  let mLo := PathSample.linkRegime (extractHyper p.1) i j a
-  let mHi := PathSample.linkRegime (extractHyper p.1) i j b
-  PathSample.beaconPeriod (extractHyper p.1) i j
-    * ∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
-        PathSample.beaconAmp (extractHyper p.1) i j (mLo + (k : ℤ))
+  PathSample.beaconPeriod (extractHyper p.1) i j * peakBeaconAmplitude i j a b p.1
+
+private theorem peak_attained (i j : H) (a b : Time) (θ : HyperSpace H R) :
+    ∃ n ∈ Finset.range (linkWindowCount i j a b θ),
+      peakBeaconAmplitude i j a b θ =
+        PathSample.beaconAmp (extractHyper θ) i j (linkWindowRegime i j a θ + (n : ℤ)) :=
+  Finset.exists_mem_eq_sup' (by simp [linkWindowCount]) _
+
+variable [support : TimingSupport pop]
+
+private theorem amp_nonneg (i j : H) (θ : HyperSpace H R) (n : ℤ) :
+    0 ≤ PathSample.beaconAmp (extractHyper θ) i j n :=
+  mul_nonneg support.beacon.le (sigmoid_pos _).le
 
 theorem beaconWaitWinSup_nonneg (i j : H) (a b : Time) (p : UnifiedSpace H R) :
     0 ≤ beaconWaitWinSup i j a b p := by
-  unfold beaconWaitWinSup PathSample.beaconPeriod PathSample.beaconAmp
-  exact mul_nonneg (PathSample.logNorm_pos _ _ _).le
-    (Finset.sum_nonneg fun _ _ => mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
+  obtain ⟨n,_,he⟩ := peak_attained i j a b p.1
+  unfold beaconWaitWinSup
+  rw [he]
+  exact mul_nonneg (PathSample.logNorm_pos _ _ _).le (amp_nonneg ..)
 
-/-- Pointwise domination: for every `t ∈ [a, b]`, `beaconWait i j t ≤ beaconWaitWinSup i j a b p`. -/
 theorem beaconWait_le_winSup (i j : H) {a b t : Time} (hat : a ≤ t) (htb : t ≤ b)
     (p : UnifiedSpace H R) :
     PathSample.beaconWait (extractHyper p.1) (extractDyn p.2) i j t
       ≤ beaconWaitWinSup i j a b p := by
-  unfold PathSample.beaconWait beaconWaitWinSup
-  set mLo := PathSample.linkRegime (extractHyper p.1) i j a
-  set m := PathSample.linkRegime (extractHyper p.1) i j t
-  set mHi := PathSample.linkRegime (extractHyper p.1) i j b
-  have hmLo : mLo ≤ m := by
-    unfold mLo m PathSample.linkRegime regimeIdx
-    exact Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left hat
-      (PathSample.logNorm_pos _ _ _).le))
-  have hmHi : m ≤ mHi := by
-    unfold m mHi PathSample.linkRegime regimeIdx
-    exact Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left htb
-      (PathSample.logNorm_pos _ _ _).le))
-  have hfr : 1 - Int.fract (t / PathSample.beaconPeriod (extractHyper p.1) i j
-      + extractDyn p.2 (.linkBeaconPhaseU i j)) ≤ 1 := by
-    linarith [Int.fract_nonneg (t / PathSample.beaconPeriod (extractHyper p.1) i j
-      + extractDyn p.2 (.linkBeaconPhaseU i j))]
-  have hamp_nn : 0 ≤ PathSample.beaconAmp (extractHyper p.1) i j m := by
-    unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le
-  have hper_nn : 0 ≤ PathSample.beaconPeriod (extractHyper p.1) i j :=
-    (PathSample.logNorm_pos _ _ _).le
-  have h1 : PathSample.beaconAmp (extractHyper p.1) i j m
-        * PathSample.beaconPeriod (extractHyper p.1) i j
-        * (1 - Int.fract (t / PathSample.beaconPeriod (extractHyper p.1) i j
-            + extractDyn p.2 (.linkBeaconPhaseU i j)))
-      ≤ PathSample.beaconPeriod (extractHyper p.1) i j
-        * PathSample.beaconAmp (extractHyper p.1) i j m := by
-    nlinarith [mul_nonneg hamp_nn hper_nn]
-  refine h1.trans (mul_le_mul_of_nonneg_left ?_ hper_nn)
-  have hmem : (m - mLo).toNat ∈ Finset.range ((mHi - mLo).toNat + 1) := by
-    rw [Finset.mem_range]; omega
-  have hle := Finset.single_le_sum
-    (f := fun k : ℕ => PathSample.beaconAmp (extractHyper p.1) i j (mLo + (k : ℤ)))
-    (fun _ _ => by unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
-    hmem
-  have hidx : mLo + ((m - mLo).toNat : ℤ) = m := by omega
-  rwa [hidx] at hle
+  let θ := p.1
+  have hlo := linkAt_mono i j hat θ
+  have hhi := linkAt_mono i j htb θ
+  let n := (linkWindowRegime i j t θ - linkWindowRegime i j a θ).toNat
+  have hmem : n ∈ Finset.range (linkWindowCount i j a b θ) := by
+    rw [Finset.mem_range]
+    unfold linkWindowCount n
+    omega
+  have hs := Finset.le_sup' (fun k : ℕ => PathSample.beaconAmp (extractHyper θ) i j
+      (linkWindowRegime i j a θ + (k : ℤ))) hmem
+  rw [show linkWindowRegime i j a θ + (n : ℤ) = linkWindowRegime i j t θ by unfold n; omega] at hs
+  have hP : 0 ≤ PathSample.beaconPeriod (extractHyper θ) i j := (PathSample.logNorm_pos _ _ _).le
+  unfold PathSample.beaconWait
+  dsimp only
+  refine (mul_le_of_le_one_right (mul_nonneg (amp_nonneg ..) hP)
+    (sub_le_self _ (Int.fract_nonneg _))).trans ?_
+  rw [mul_comm]
+  exact mul_le_mul_of_nonneg_left hs hP
+
+end BeaconPath
 
 section LinkSwitch
 set_option linter.concreteInstances false
@@ -985,24 +927,6 @@ theorem unified_linkRegime_count_moments_eq [pop : WorldPrior ℝ] (i j : H) {a 
   exact regimeCount_moments_eq pop.linkSwitchRate (hasLaw_hyperCoord_fp _) (hasLaw_hyperCoord_fp _)
     hz.meas hc.meas (hz.indep hc (by simp)) hab
 
-/-- Closed-form truncated `L¹` and `L²` bounds on `beaconWaitWinSup i j a b` over `{baseRtt i j ≤ B}`
-using `sigmoid x ≤ exp ((1 / 2) * x)` and the beacon parameters of `ProofPrior.law`. -/
-def fpBeaconWinTruncL1 (B W : ℝ) : ℝ :=
-  (9 / 100 : ℝ) * Real.exp (-6 + 2 / 100 + 2 / 100)
-    * fpLinkSwFactor1 W * (2 * fpTruncXiNetExp 2 B)
-
-def fpBeaconWinTruncSq (B W : ℝ) : ℝ :=
-  (9 / 100 : ℝ) ^ 2 * Real.exp (-12 + 8 / 100 + 8 / 100)
-    * fpLinkSwFactor2 W * (2 * fpTruncXiNetExp 4 B)
-
-theorem fpBeaconWinTruncL1_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpBeaconWinTruncL1 B W := by
-  unfold fpBeaconWinTruncL1
-  have := fpLinkSwFactor1_nonneg hW; have := fpTruncXiNetExp_nonneg 2 B; positivity
-
-theorem fpBeaconWinTruncSq_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpBeaconWinTruncSq B W := by
-  unfold fpBeaconWinTruncSq
-  have := fpLinkSwFactor2_nonneg hW; have := fpTruncXiNetExp_nonneg 4 B; positivity
-
 /-- Generic regime-sum Gaussian exponential integral bound: for ANY measurable `W : UnifiedSpace H R → ℝ≥0∞`,
 `mLo : UnifiedSpace H R → ℤ`, `N : UnifiedSpace H R → ℕ` independent of the regime parameter family
 `c : ℤ → HyperCoord H R` (`c m ~ N(0, 1)`), and any `f : ℝ → ℝ≥0∞` with `∫⁻ z, f z ∂N(0,1) ≤ C`:
@@ -1074,539 +998,265 @@ theorem lintegral_unified_regime_sum_apply_le {c : ℤ → HyperCoord H R}
   rw [Finset.sum_congr rfl fun k hk => Set.indicator_of_mem (Finset.mem_range.mp hk) W]
   rw [Finset.sum_const, Finset.card_range, nsmul_eq_mul, mul_comm]
 
-/-- Truncated `L¹` and `L²` bounds on `beaconWaitWinSup i j a b` over `{baseRtt i j ≤ B}` for
-`i ≠ j` and any deterministic interval `[a, b]` (`a ≤ b`, `W = b - a`). -/
-theorem unified_beaconWaitWinSup_trunc_moments_le [DecidableEq H] {i j : H} (hij : i ≠ j)
+section BeaconMoments
+open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads)
+open Unisono.Solutions.Adaptive.Unified (lintegral_mul_of_indepFun)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (beaconWindowMoment beaconTilt
+  admittedNetExpUpper regimeCountMoments)
+
+variable [pop : WorldPrior ℝ]
+
+private def switchCoords (i j : H) : Set (HyperCoord H R) :=
+  {.swLinkCells i j, .swLinkRateG i j}
+
+private theorem link_reads (i j : H) (t : Time) :
+    Reads (R := R) (switchCoords i j) (linkWindowRegime i j t) := by
+  constructor
+  · have hm : Measurable fun θ : HyperSpace H R => PathSample.linkSwRate (extractHyper θ) i j := by
+      unfold PathSample.linkSwRate PathSample.logNorm extractHyper extractHyperCoord
+      dsimp only
+      fun_prop
+    exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
+      ((measurable_pi_apply (.swLinkCells i j : HyperCoord H R)).prodMk (hm.mul measurable_const)))
+  · intro θ θ' he
+    unfold linkWindowRegime PathSample.linkRegime PathSample.linkSwRate extractHyper extractHyperCoord
+    dsimp only
+    rw [he (.swLinkCells i j) (by simp [switchCoords]), he (.swLinkRateG i j) (by simp [switchCoords])]
+
+private theorem linkCount_reads (i j : H) (a b : Time) :
+    Reads (R := R) (switchCoords i j) (linkWindowCount i j a b) :=
+  by
+    have h := (link_reads (R := R) i j b).pair (link_reads i j a)
+    rw [Set.union_self] at h
+    exact h.comp (v := fun q : ℤ × ℤ => (q.1 - q.2).toNat + 1) (by fun_prop)
+
+private theorem count_mean (i j : H) {a b : Time} (hab : a ≤ b) :
+    ∫⁻ θ : HyperSpace H R, (linkWindowCount i j a b θ : ℝ≥0∞) ∂hyperMeasure =
+      ENNReal.ofReal (fpLinkSwFactor1 (b - a)) := by
+  refine Eq.trans (lintegral_congr fun θ => ?_) (unified_linkRegime_count_moments_eq i j hab).1
+  have he : ((linkWindowRegime i j b θ - linkWindowRegime i j a θ).toNat : ℤ) = linkWindowRegime i j b θ - linkWindowRegime i j a θ :=
+    Int.toNat_of_nonneg (sub_nonneg.mpr (linkAt_mono i j hab θ))
+  change _ = ENNReal.ofReal (1 + ((linkWindowRegime i j b θ - linkWindowRegime i j a θ : ℤ) : ℝ))
+  unfold linkWindowCount
+  conv => rhs; rw [← he]
+  push_cast
+  simp [add_comm, ENNReal.ofReal_add]
+
+private def beaconCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
+  routeCoords hij ∪ {.linkBeaconPerG i j}
+
+variable [DecidableEq H]
+
+private def gatedExp (i j : H) (α B : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  ({x : HyperSpace H R | PathSample.baseRtt (extractHyper x) i j ≤ B}).indicator
+    (fun x => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper x) i j))) θ
+
+private def beaconWeight (i j : H) (α B : ℝ) (k : ℕ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  gatedExp i j α B θ * ENNReal.ofReal ((PathSample.beaconPeriod (extractHyper θ) i j)^k)
+
+private theorem beacon_weight {i j : H} (hij : i ≠ j) (α B : ℝ) (k : ℕ) :
+    Reads (R := R) (beaconCoords hij) (beaconWeight i j α B k) ∧
+    (∫⁻ θ : HyperSpace H R, beaconWeight i j α B k θ ∂hyperMeasure) =
+      (∫⁻ θ : HyperSpace H R, gatedExp i j α B θ ∂hyperMeasure) *
+        ENNReal.ofReal (scaleMoment pop.beaconPeriod k) := by
+  have hx : Reads (routeCoords hij) (fun θ : HyperSpace H R =>
+      PathSample.xiPairNet (extractHyper θ) i j) :=
+    by
+      have h := (host_reads (R := R) hij (Or.inl rfl)).pair (host_reads hij (Or.inr rfl))
+      rw [Set.union_self] at h
+      exact h.comp (v := fun q : ℝ × ℝ => max q.1 q.2) (by fun_prop)
+  have hg : Reads (R := R) (routeCoords hij) (gatedExp i j α B) := gated_score_reads hij hx α B
+  let v := fun z : ℝ => ENNReal.ofReal ((PathSample.logNorm (Real.log pop.beaconPeriod.median)
+    pop.beaconPeriod.logSd z)^k)
+  have hv : Measurable v := by unfold v PathSample.logNorm; fun_prop
+  have hp := (Reads.coord (R := R) (.linkBeaconPerG i j)).comp hv
+  refine ⟨(hg.pair hp).comp (v := fun q : ℝ≥0∞ × ℝ≥0∞ => q.1 * q.2) (by fun_prop), ?_⟩
+  have hd : Disjoint (routeCoords hij : Set (HyperCoord H R)) {.linkBeaconPerG i j} := by
+    simp [routeCoords]
+  exact (lintegral_mul_of_indepFun hg.meas hp.meas (hg.indep hp hd)).trans
+    (congrArg (_ * ·) (scaleMoment_eq pop.beaconPeriod
+      (hasLaw_hyperCoord_fp (.linkBeaconPerG i j)) k))
+
+private def beaconMarks (i j : H) (a b : Time) (s : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  ∑ n ∈ Finset.range (linkWindowCount i j a b θ),
+    ENNReal.ofReal (Real.exp (s * θ (.linkBeaconAmpParam i j (linkWindowRegime i j a θ + (n : ℤ)))))
+
+omit [DecidableEq H] in
+private theorem integrate_beacon_marks {i j : H} (hij : i ≠ j) {a b : Time} (hab : a ≤ b)
+    (s : ℝ) {w : HyperSpace H R → ℝ≥0∞} (hw : Reads (beaconCoords hij) w) :
+    (∫⁻ p : UnifiedSpace H R, w p.1 * beaconMarks i j a b s p.1 ∂unifiedMeasure)
+      ≤ ENNReal.ofReal (Real.exp (s^2/2)) *
+        ((∫⁻ θ, w θ ∂hyperMeasure) * ENNReal.ofReal (fpLinkSwFactor1 (b-a))) := by
+  let c := fun n => (HyperCoord.linkBeaconAmpParam i j n : HyperCoord H R)
+  have hm := link_reads (R := R) i j a
+  have hn := linkCount_reads (R := R) i j a b
+  have hd : Disjoint (beaconCoords hij : Set (HyperCoord H R)) (switchCoords i j) := by
+    simp [beaconCoords, routeCoords, switchCoords, Set.disjoint_left]
+  have hc := hn.comp (v := fun n : ℕ => (n : ℝ≥0∞)) (by fun_prop)
+  have he : (∫⁻ p : UnifiedSpace H R, w p.1 * (linkWindowCount i j a b p.1 : ℝ≥0∞) ∂unifiedMeasure)
+      = (∫⁻ θ, w θ ∂hyperMeasure) * ENNReal.ofReal (fpLinkSwFactor1 (b-a)) := by
+    rw [lintegral_unified_fst (f := fun θ => w θ * (linkWindowCount i j a b θ : ℝ≥0∞)) (hw.meas.mul hc.meas),
+      lintegral_mul_of_indepFun hw.meas hc.meas (hw.indep hc hd), count_mean i j hab]
+  rw [← he]
+  apply lintegral_unified_regime_sum_apply_le (c := c)
+    (eval := fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
+    (fun _ => by simp [c, hyperCoordLaw])
+    (W := fun p => w p.1) (mLo := fun p => linkWindowRegime i j a p.1) (N := fun p => linkWindowCount i j a b p.1)
+    (hw.meas.comp measurable_fst) (hm.meas.comp measurable_fst) (hn.meas.comp measurable_fst) ?_
+    (f := fun x => ENNReal.ofReal (Real.exp (s*x))) (by fun_prop)
+    (lintegral_exp_of_hasLaw_gaussian ⟨measurable_id.aemeasurable, Measure.map_id⟩ s).le
+  intro n θ θ' ω hne
+  have hs : ∀ x ∈ switchCoords i j, θ x = θ' x := by
+    intro x hx
+    apply hne
+    rintro rfl
+    simp [switchCoords,c] at hx
+  exact ⟨hw.agree θ θ' (fun x hx => hne x (by
+    rintro rfl
+    simp [beaconCoords, routeCoords, c] at hx)), hm.agree θ θ' hs, hn.agree θ θ' hs⟩
+
+omit [DecidableEq H] in
+private theorem beacon_tilt_bounds (k : ℕ) : (beaconTilt k : ℝ) ∈ Set.Icc 0 (k : ℝ) := by
+  unfold beaconTilt
+  exact ⟨le_min (Nat.cast_nonneg _) (le_max_left _ _), min_le_left _ _⟩
+
+omit [DecidableEq H] in
+private theorem beacon_sigmoid_le (x : ℝ) (k : ℕ) :
+    sigmoid x ^ k ≤ Real.exp (beaconTilt k * x) := by
+  obtain ⟨h₁,h₂⟩ := beacon_tilt_bounds k
+  rcases le_total 0 x with h | h
+  · exact (pow_le_one₀ (sigmoid_pos _).le (sigmoid_lt_one _).le).trans
+      (Real.one_le_exp (mul_nonneg h₁ h))
+  · have hs : sigmoid x ≤ Real.exp x := by
+      simpa using sigmoid_le_exp_pow (α := 1) (by norm_num) le_rfl x
+    refine (pow_le_pow_left₀ (sigmoid_pos _).le hs k).trans ?_
+    rw [← Real.exp_natCast_mul]
+    exact Real.exp_le_exp.mpr (mul_le_mul_of_nonpos_right h₂ h)
+
+def gatedBeaconPeakPower (i j : H) (a b : Time) (B : ℝ) (k : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  ({q : UnifiedSpace H R | PathSample.baseRtt (extractHyper q.1) i j ≤ B}).indicator
+    (fun q => ENNReal.ofReal ((beaconWaitWinSup i j a b q)^k)) p
+
+variable [support : TimingSupport pop]
+
+private theorem peak_cap (i j : H) (a b : Time) (B : ℝ) (k : ℕ) (p : UnifiedSpace H R) :
+    gatedBeaconPeakPower i j a b B k p ≤ ENNReal.ofReal (pop.beaconCap^k) * beaconWeight i j 0 B k p.1 := by
+  unfold gatedBeaconPeakPower beaconWeight gatedExp
+  by_cases h : PathSample.baseRtt (extractHyper p.1) i j ≤ B
+  · rw [Set.indicator_of_mem h, Set.indicator_of_mem h, zero_mul, Real.exp_zero,
+      ENNReal.ofReal_one, one_mul, ← ENNReal.ofReal_mul (pow_nonneg support.beacon.le _)]
+    obtain ⟨n,_,he⟩ := peak_attained i j a b p.1
+    have hP : 0 ≤ PathSample.beaconPeriod (extractHyper p.1) i j := (PathSample.logNorm_pos _ _ _).le
+    apply ENNReal.ofReal_le_ofReal
+    unfold beaconWaitWinSup
+    rw [he, mul_comm, mul_pow]
+    exact mul_le_mul_of_nonneg_right (pow_le_pow_left₀ (amp_nonneg ..)
+      (mul_le_of_le_one_right support.beacon.le (sigmoid_lt_one _).le) k) (pow_nonneg hP _)
+  · rw [Set.indicator_of_notMem h]
+    exact zero_le
+
+omit [DecidableEq H] support pop in
+private theorem beacon_factor (P C β a s x d z : ℝ) :
+    P * (C * Real.exp (β * (a + s * x + d * z))) =
+      C * Real.exp (β * a) * (Real.exp (β * s * x) * P * Real.exp (β * d * z)) := by
+  rw [mul_add, mul_add, Real.exp_add, Real.exp_add, ← mul_assoc β, ← mul_assoc β]
+  ac_rfl
+
+private theorem peak_tilt (i j : H) (a b : Time) (B : ℝ) (k : ℕ) (p : UnifiedSpace H R) :
+    let β : ℝ := beaconTilt k
+    gatedBeaconPeakPower i j a b B k p ≤ ENNReal.ofReal (pop.beaconCap^k * Real.exp (β * pop.beaconLoad.intercept)) *
+      (beaconWeight i j (β * pop.beaconLoad.slope) B k p.1 *
+        beaconMarks i j a b (β * pop.beaconLoad.sd) p.1) := by
+  intro β
+  unfold gatedBeaconPeakPower beaconMarks
+  by_cases h : PathSample.baseRtt (extractHyper p.1) i j ≤ B
+  · obtain ⟨n,hn,he⟩ := peak_attained i j a b p.1
+    refine le_trans ?_ (mul_le_mul' le_rfl (mul_le_mul' le_rfl
+      (Finset.single_le_sum (f := fun r : ℕ => ENNReal.ofReal (Real.exp (β * pop.beaconLoad.sd *
+        p.1 (.linkBeaconAmpParam i j (linkWindowRegime i j a p.1 + (r : ℤ)))))) (fun _ _ => zero_le) hn)))
+    have hP : 0 ≤ PathSample.beaconPeriod (extractHyper p.1) i j := (PathSample.logNorm_pos _ _ _).le
+    have hc := support.beacon
+    unfold beaconWeight gatedExp
+    rw [Set.indicator_of_mem h, Set.indicator_of_mem h,
+      ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity),
+      ← ENNReal.ofReal_mul (by positivity)]
+    apply ENNReal.ofReal_le_ofReal
+    unfold beaconWaitWinSup
+    rw [he, mul_pow, PathSample.beaconAmp, mul_pow]
+    refine (mul_le_mul_of_nonneg_left
+      (mul_le_mul_of_nonneg_left (beacon_sigmoid_le _ k) (pow_nonneg hc.le _))
+      (pow_nonneg hP _)).trans_eq ?_
+    exact beacon_factor _ _ β _ _ _ _ _
+  · rw [Set.indicator_of_notMem h]
+    exact zero_le
+
+omit [DecidableEq H] in
+theorem beaconWindowMoment_real (B W : ℝ) (k : ℕ) :
+    let β : ℝ := beaconTilt k
+    beaconWindowMoment Real.pi B W k =
+      scaleMoment pop.beaconPeriod k * pop.beaconCap^k * min (fpTruncXiNetExp 0 B)
+        (Real.exp (β * pop.beaconLoad.intercept) * Real.exp ((β * pop.beaconLoad.sd)^2 / 2) *
+          (fpLinkSwFactor1 W * (2 * fpTruncXiNetExp (β * pop.beaconLoad.slope) B))) := by
+  intro β
+  unfold beaconWindowMoment scaleMoment fpLinkSwFactor1
+  simp only [regimeCountMoments_real, admittedNetExpUpper_real, drift_two, pow_two]
+  have he : sExp (sMul (AlgScalar.ofNat k) (sLog pop.beaconCap)) = pop.beaconCap^k := by
+    change Real.exp ((k : ℝ) * Real.log pop.beaconCap) = _
+    rw [Real.exp_natCast_mul, Real.exp_log support.beacon]
+  rw [he]
+  rfl
+
+/-- Bound any power of the largest beacon wait envelope under admission.
+The maximum of the powers is bounded by their sum. For every order the
+charge scales with the expected number of regimes. -/
+theorem beaconWindow_moment_le {i j : H} (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ) (k : ℕ) :
+    (∫⁻ p : UnifiedSpace H R, gatedBeaconPeakPower i j a b B k p ∂unifiedMeasure)
+      ≤ ENNReal.ofReal (beaconWindowMoment Real.pi B (b-a) k) := by
+  let β : ℝ := beaconTilt k
+  have hc := pow_nonneg support.beacon.le k
+  have hp := (scaleMoment_pos pop.beaconPeriod k).le
+  rw [beaconWindowMoment_real, ENNReal.ofReal_mul (mul_nonneg hp hc), ENNReal.ofReal_min,
+    ENNReal.ofReal_mul hp, mul_min]
+  refine le_min ?_ ?_
+  · obtain ⟨hw,hi⟩ := beacon_weight (R := R) hij 0 B k
+    have hmass : (∫⁻ θ : HyperSpace H R, gatedExp i j 0 B θ ∂hyperMeasure)
+        ≤ ENNReal.ofReal (fpTruncXiNetExp 0 B) := by
+      simpa only [gatedExp, zero_mul] using
+        (unified_baseRtt_trunc_xiNet_exp_le (R := R) hij (Or.inl rfl) 0 B)
+    refine (lintegral_mono (peak_cap i j a b B k)).trans ?_
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_unified_fst hw.meas, hi]
+    exact (mul_le_mul' le_rfl (mul_le_mul' hmass le_rfl)).trans_eq (by ac_rfl)
+  · obtain ⟨hw,hi⟩ := beacon_weight (R := R) hij (β * pop.beaconLoad.slope) B k
+    have hsum := integrate_beacon_marks hij hab (β * pop.beaconLoad.sd) hw
+    rw [hi] at hsum
+    have hmass : (∫⁻ θ : HyperSpace H R, gatedExp i j (β * pop.beaconLoad.slope) B θ ∂hyperMeasure)
+        ≤ ENNReal.ofReal (2 * fpTruncXiNetExp (β * pop.beaconLoad.slope) B) :=
+      unified_baseRtt_trunc_xiPairNet_exp_le hij _ _
+    refine (lintegral_mono (peak_tilt i j a b B k)).trans ?_
+    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+    refine (mul_le_mul' le_rfl (hsum.trans
+      (mul_le_mul' le_rfl (mul_le_mul' (mul_le_mul' hmass le_rfl) le_rfl)))).trans_eq ?_
+    rw [ENNReal.ofReal_mul hc, ENNReal.ofReal_mul (mul_nonneg (Real.exp_pos _).le (Real.exp_pos _).le),
+      ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul (fpLinkSwFactor1_nonneg (sub_nonneg.mpr hab))]
+    unfold β
+    ac_rfl
+
+/-- First and second moments for a remote directed link, with zero
+charge for paths outside the propagation gate. -/
+theorem unified_beaconWaitWinSup_trunc_moments_le {i j : H} (hij : i ≠ j)
     {a b : Time} (hab : a ≤ b) (B : ℝ) :
     (∫⁻ p : UnifiedSpace H R,
-        ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
-          (fun p' => ENNReal.ofReal (beaconWaitWinSup i j a b p')) p ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpBeaconWinTruncL1 B (b - a)))
+        ({q : UnifiedSpace H R | PathSample.baseRtt (extractHyper q.1) i j ≤ B}).indicator
+          (fun q => ENNReal.ofReal (beaconWaitWinSup i j a b q)) p ∂unifiedMeasure
+      ≤ ENNReal.ofReal (beaconWindowMoment Real.pi B (b-a) 1))
     ∧ (∫⁻ p : UnifiedSpace H R,
-        ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
-          (fun p' => ENNReal.ofReal ((beaconWaitWinSup i j a b p') ^ 2)) p ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpBeaconWinTruncSq B (b - a))) := by
-  set z := pairOf i j hij
-  have hW : 0 ≤ b - a := sub_nonneg.mpr hab
-  have hamp_le : ∀ (θ : HyperSpace H R) (m : ℤ),
-      PathSample.beaconAmp (extractHyper θ) i j m
-        ≤ (9 / 10 : ℝ) * Real.exp (-6)
-          * Real.exp (2 * PathSample.xiPairNet (extractHyper θ) i j)
-          * Real.exp ((1 / 5 : ℝ) * θ (.linkBeaconAmpParam i j m)) := fun θ m => by
-    unfold PathSample.beaconAmp
-    have h1 := sigmoid_le_exp_pow (α := 1 / 2) (by norm_num) (by norm_num)
-      (-12 + 4 * PathSample.xiPairNet (extractHyper θ) i j + (2 / 5) * θ (.linkBeaconAmpParam i j m))
-    refine (mul_le_mul_of_nonneg_left h1 (by prior_values; norm_num)).trans_eq ?_
-    rw [mul_assoc, mul_assoc, ← Real.exp_add, ← Real.exp_add]; congr 2; ring
-  have hreg_m : ∀ t : Time, Measurable fun θ : HyperSpace H R =>
-      PathSample.linkRegime (extractHyper θ) i j t := fun t => by
-    have hrew : (fun θ : HyperSpace H R => PathSample.linkRegime (extractHyper θ) i j t)
-        = fun θ => ⌊pausedPath (θ (.swLinkCells i j))
-            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ (.swLinkRateG i j)) * t)⌋ := funext fun _ => rfl
-    rw [hrew]
-    have hm_sw : Measurable fun θ : HyperSpace H R => (θ (.swLinkCells i j) : Cells) :=
-      measurable_pi_apply (HyperCoord.swLinkCells i j : HyperCoord H R)
-    refine Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp (hm_sw.prodMk ?_))
-    fun_prop
-  have hmRtt : Measurable fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j := by
-    have h1 : (fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) i j)
-        = fun θ => Real.exp (Real.log (1 / 1000)
-          + (7 / 5) * (max ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet i))
-              ((4 / 5) * θ .xiGlobalNet + (3 / 5) * θ (.xiHostNet j))
-            + (7 / 20) * θ (.xiPairRoute z))
-          + (7 / 20) * θ (.pairBaseRttG z)) := funext fun θ => by
-      unfold PathSample.baseRtt PathSample.logNorm PathSample.xiPairNet PathSample.xiNet
-      rw [dite_eq_right hij]; rfl
-    rw [h1]; fun_prop
-  have hN_eq : ∀ θ : HyperSpace H R,
-      (((PathSample.linkRegime (extractHyper θ) i j b
-          - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ)
-        = 1 + ((PathSample.linkRegime (extractHyper θ) i j b
-            - PathSample.linkRegime (extractHyper θ) i j a : ℤ) : ℝ) := fun θ => by
-    have hle : PathSample.linkRegime (extractHyper θ) i j a
-        ≤ PathSample.linkRegime (extractHyper θ) i j b := by
-      unfold PathSample.linkRegime regimeIdx
-      exact Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left hab
-        (PathSample.logNorm_pos _ _ _).le))
-    have h0 : 0 ≤ PathSample.linkRegime (extractHyper θ) i j b
-        - PathSample.linkRegime (extractHyper θ) i j a := sub_nonneg.mpr hle
-    push_cast
-    have hto : ((PathSample.linkRegime (extractHyper θ) i j b
-        - PathSample.linkRegime (extractHyper θ) i j a).toNat : ℤ)
-        = PathSample.linkRegime (extractHyper θ) i j b
-          - PathSample.linkRegime (extractHyper θ) i j a := Int.toNat_of_nonneg h0
-    have htoR : (((PathSample.linkRegime (extractHyper θ) i j b
-        - PathSample.linkRegime (extractHyper θ) i j a).toNat : ℕ) : ℝ)
-        = ((PathSample.linkRegime (extractHyper θ) i j b
-          - PathSample.linkRegime (extractHyper θ) i j a : ℤ) : ℝ) := by exact_mod_cast hto
-    rw [Int.cast_sub] at htoR; linarith
-  -- Reusable factorized integral over `baseRtt ≤ B`, `linkBeaconPerG`, and `swLink*`
-  have hprod_core : ∀ (k : ℕ) (hk : k = 1 ∨ k = 2),
-      ∫⁻ θ : HyperSpace H R,
-          ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp ((2 * (k : ℝ))
-              * PathSample.xiPairNet (extractHyper θ') i j))) θ
-          * ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-          * ((((PathSample.linkRegime (extractHyper θ) i j b
-              - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
-        ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * fpTruncXiNetExp (2 * (k : ℝ)) B)
-        * (ENNReal.ofReal (Real.exp (((k : ℝ) / 5) ^ 2 / 2))
-          * ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a))) := by
-    intro k hk
-    let T1 : Set (HyperCoord H R) := {.linkBeaconPerG i j, .swLinkRateG i j, .swLinkCells i j}
-    have hdisj1 : Disjoint ({.xiGlobalNet, .xiHostNet i, .xiHostNet j,
-        .xiPairRoute z, .pairBaseRttG z} : Set (HyperCoord H R)) T1 := by
-      rw [Set.disjoint_left]; intro c hc
-      simp only [T1, Set.mem_insert_iff, Set.mem_singleton_iff] at hc ⊢
-      rcases hc with rfl | rfl | rfl | rfl | rfl <;> simp
-    have hrew : ∀ θ : HyperSpace H R,
-        ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp ((2 * (k : ℝ))
-              * PathSample.xiPairNet (extractHyper θ') i j))) θ
-          * ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-          * ((((PathSample.linkRegime (extractHyper θ) i j b
-              - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
-        = ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-            (fun θ' => ENNReal.ofReal (Real.exp ((2 * (k : ℝ))
-              * PathSample.xiPairNet (extractHyper θ') i j))) θ
-          * (ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-            * ((((PathSample.linkRegime (extractHyper θ) i j b
-              - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)) :=
-      fun _ => mul_assoc _ _ _
-    simp_rw [hrew]
-    refine lintegral_hyper_trunc_xiPairNet_mul_indep hij (2 * (k : ℝ)) B hdisj1 ?_ ?_
-    · refine ⟨fun u => ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * u ⟨.linkBeaconPerG i j, by simp [T1]⟩))
-          * ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-                (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
-              - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-                (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
-              + 1 : ℕ) : ℝ≥0∞) ^ k), ?_, fun _ => rfl⟩
-      have hm_lam : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩) := by fun_prop
-      let cSw : {c : HyperCoord H R // c ∈ T1} := ⟨.swLinkCells i j, by simp [T1]⟩
-      have hm_cells : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          (u cSw : Cells) := measurable_pi_apply cSw
-      have hm_rb : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          regimeIdx (pausedPath (u cSw))
-            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b :=
-        Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-          (hm_cells.prodMk (hm_lam.mul_const b)))
-      have hm_ra : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          regimeIdx (pausedPath (u cSw))
-            (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a :=
-        Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-          (hm_cells.prodMk (hm_lam.mul_const a)))
-      have hm_n : Measurable fun u : ((c : {c : HyperCoord H R // c ∈ T1}) → c.1.Val) =>
-          ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-                (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
-              - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
-                (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) a).toNat
-              + 1 : ℕ) : ℝ≥0∞) ^ k) :=
-        ((Measurable.of_discrete (f := fun n : ℕ => ((n + 1 : ℕ) : ℝ≥0∞) ^ k)).comp
-          ((Measurable.of_discrete (f := Int.toNat)).comp (hm_rb.sub hm_ra)))
-      exact (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        (measurable_const.mul (measurable_pi_apply _)))).mul hm_n
-    · -- Split `linkBeaconPerG` vs `swLink*` by independence
-      let fP : HyperSpace H R → ℝ≥0∞ := fun θ =>
-        ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-      let fS : HyperSpace H R → ℝ≥0∞ := fun θ =>
-        ((((PathSample.linkRegime (extractHyper θ) i j b
-            - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
-      have hfP_m : Measurable fP := by dsimp only [fP]; fun_prop
-      have hfS_m : Measurable fS :=
-        (Measurable.of_discrete (f := fun n : ℕ => ((n + 1 : ℕ) : ℝ≥0∞) ^ k)).comp
-          ((Measurable.of_discrete (f := Int.toNat)).comp ((hreg_m b).sub (hreg_m a)))
-      have hindPS : IndepFun fP fS hyperMeasure :=
-        indepFun_hyper_of_disjoint (S := {.linkBeaconPerG i j})
-          (T := {.swLinkRateG i j, .swLinkCells i j})
-          (by rw [Set.disjoint_singleton_left]; simp)
-          (f' := fun u => ENNReal.ofReal (Real.exp (((k : ℝ) / 5) * u ⟨.linkBeaconPerG i j, rfl⟩)))
-          (g' := fun v => ((((regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) b
-            - regimeIdx (pausedPath (v ⟨.swLinkCells i j, by simp⟩))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩)) a).toNat
-            + 1 : ℕ) : ℝ≥0∞) ^ k))
-          (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by
-            have hm_lam : Measurable fun v : ((c : {c : HyperCoord H R //
-                c ∈ ({.swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))}) → c.1.Val) =>
-                Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * v ⟨.swLinkRateG i j, by simp⟩) := by fun_prop
-            let cSw' : {c : HyperCoord H R //
-                c ∈ ({.swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))} :=
-              ⟨.swLinkCells i j, by simp⟩
-            have hm_cells : Measurable fun v : ((c : {c : HyperCoord H R //
-                c ∈ ({.swLinkRateG i j, .swLinkCells i j} : Set (HyperCoord H R))}) → c.1.Val) =>
-                (v cSw' : Cells) := measurable_pi_apply cSw'
-            have hm_rb := Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-              (hm_cells.prodMk (hm_lam.mul_const b)))
-            have hm_ra := Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp
-              (hm_cells.prodMk (hm_lam.mul_const a)))
-            exact (Measurable.of_discrete (f := fun n : ℕ => ((n + 1 : ℕ) : ℝ≥0∞) ^ k)).comp
-              ((Measurable.of_discrete (f := Int.toNat)).comp (hm_rb.sub hm_ra)))
-      have hmap := (indepFun_iff_map_prod_eq_prod_map_map hfP_m.aemeasurable hfS_m.aemeasurable).mp hindPS
-      have h1 := lintegral_map' (μ := hyperMeasure) (measurable_fst.mul measurable_snd).aemeasurable
-        (hfP_m.prodMk hfS_m).aemeasurable
-      rw [hmap, lintegral_prod _ (measurable_fst.mul measurable_snd).aemeasurable] at h1
-      dsimp only [Pi.mul_apply] at h1
-      change ∫⁻ θ, fP θ * fS θ ∂hyperMeasure ≤ _
-      rw [← h1]
-      have hpull : ∀ x : ℝ≥0∞, ∫⁻ y : ℝ≥0∞, (x, y).1 * (x, y).2 ∂(hyperMeasure.map fS)
-          = x * ∫⁻ y : ℝ≥0∞, y ∂(hyperMeasure.map fS) := fun x => lintegral_const_mul x measurable_id
-      simp_rw [hpull]
-      rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
-        lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfP_m.aemeasurable,
-        lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hfS_m.aemeasurable,
-        lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.linkBeaconPerG i j)) ((k : ℝ) / 5)]
-      have hfS_eq : ∫⁻ θ, fS θ ∂hyperMeasure
-          = ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a)) := by
-        have hptS : ∀ θ : HyperSpace H R,
-            fS θ = ENNReal.ofReal ((1 + ((PathSample.linkRegime (extractHyper θ) i j b
-              - PathSample.linkRegime (extractHyper θ) i j a : ℤ) : ℝ)) ^ k) := fun θ => by
-          dsimp only [fS]
-          rw [← hN_eq θ, ENNReal.ofReal_pow (Nat.cast_nonneg _), ENNReal.ofReal_natCast]
-        simp_rw [hptS]
-        rcases hk with rfl | rfl
-        · simp only [pow_one, ↓reduceIte]; exact (unified_linkRegime_count_moments_eq i j hab).1
-        · simp only [show (2 : ℕ) ≠ 1 by decide, ↓reduceIte]
-          exact (unified_linkRegime_count_moments_eq i j hab).2
-      rw [hfS_eq]
-  -- Now prove `L¹` and `L²` cleanly via `lintegral_unified_regime_sum_apply_le` + `hprod_core`!
-  have hper_eq : ∀ θ : HyperSpace H R, PathSample.beaconPeriod (extractHyper θ) i j
-      = (1 / 10 : ℝ) * Real.exp ((1 / 5 : ℝ) * θ (.linkBeaconPerG i j)) := fun θ => by
-    unfold PathSample.beaconPeriod PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only [id]; prior_values; rw [Real.exp_add, Real.exp_log (by norm_num)]
-  constructor
-  · -- `L¹` bound
-    have hpt1 : ∀ p : UnifiedSpace H R,
-        ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
-          (fun p' => ENNReal.ofReal (beaconWaitWinSup i j a b p')) p
-        ≤ (ENNReal.ofReal ((9 / 100 : ℝ) * Real.exp (-6))
-            * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp (2 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-            * ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j))))
-          * ∑ k ∈ Finset.range ((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1),
-              ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))))) := fun p => by
-      by_cases hB : PathSample.baseRtt (extractHyper p.1) i j ≤ B
-      · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB]
-        rw [← ENNReal.ofReal_sum_of_nonneg (fun _ _ => (Real.exp_pos _).le),
-          ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
-          ← ENNReal.ofReal_mul (by positivity)]
-        refine ENNReal.ofReal_le_ofReal ?_
-        unfold beaconWaitWinSup; rw [hper_eq p.1]
-        have hsum_le : ∑ k ∈ Finset.range ((PathSample.linkRegime (extractHyper p.1) i j b
-              - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1),
-              PathSample.beaconAmp (extractHyper p.1) i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))
-            ≤ (9 / 10 : ℝ) * Real.exp (-6) * Real.exp (2 * PathSample.xiPairNet (extractHyper p.1) i j)
-              * ∑ k ∈ Finset.range ((PathSample.linkRegime (extractHyper p.1) i j b
-                  - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1),
-                Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                  (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ)))) := by
-          rw [Finset.mul_sum]; exact Finset.sum_le_sum fun k _ => hamp_le p.1 _
-        have hmul := mul_le_mul_of_nonneg_left hsum_le (by positivity :
-          0 ≤ (1 / 10 : ℝ) * Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j)))
-        refine hmul.trans_eq ?_; ring
-      · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB]; simp
-    refine (lintegral_mono hpt1).trans ?_
-    have hW1_m : Measurable fun p : UnifiedSpace H R =>
-        ENNReal.ofReal ((9 / 100 : ℝ) * Real.exp (-6))
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal (Real.exp (2 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-          * ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j))) := by
-      have hm_wn : Measurable fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j := by
-        unfold PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-      exact ((measurable_const.mul (((ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        (measurable_const.mul hm_wn))).indicator (measurableSet_le hmRtt measurable_const)).comp
-        measurable_fst)).mul (by fun_prop))
-    have hreg_p : ∀ t : Time, Measurable fun p : UnifiedSpace H R =>
-        PathSample.linkRegime (extractHyper p.1) i j t := fun t => (hreg_m t).comp measurable_fst
-    have hN_m : Measurable fun p : UnifiedSpace H R =>
-        (PathSample.linkRegime (extractHyper p.1) i j b
-          - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 :=
-      (Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp
-        ((Measurable.of_discrete (f := Int.toNat)).comp ((hreg_p b).sub (hreg_p a)))
-    have hstep := lintegral_unified_regime_sum_apply_le
-      (c := fun m => HyperCoord.linkBeaconAmpParam i j m)
-      (eval := fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
-      (fun _ => by simp [hyperCoordLaw])
-      hW1_m (hreg_p a) hN_m
-      (fun m θ₁ θ₂ ω hne => by
-        have hbr : PathSample.baseRtt (extractHyper θ₁) i j = PathSample.baseRtt (extractHyper θ₂) i j := by
-          unfold PathSample.baseRtt; rw [dite_eq_right hij, dite_eq_right hij]
-          change Real.exp (Real.log (1 / 1000)
-              + (7 / 5) * (max ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet i))
-                  ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet j))
-                + (7 / 20) * θ₁ (.xiPairRoute z))
-              + (7 / 20) * θ₁ (.pairBaseRttG z))
-            = Real.exp (Real.log (1 / 1000)
-              + (7 / 5) * (max ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet i))
-                  ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
-                + (7 / 20) * θ₂ (.xiPairRoute z))
-              + (7 / 20) * θ₂ (.pairBaseRttG z))
-          rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp),
-            hne (.xiPairRoute z) (by simp), hne (.pairBaseRttG z) (by simp)]
-        have hwn : PathSample.xiPairNet (extractHyper θ₁) i j = PathSample.xiPairNet (extractHyper θ₂) i j := by
-          change max ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet i))
-              ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet j))
-            = max ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet i))
-              ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
-          rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp)]
-        have hreg_eq : ∀ t, PathSample.linkRegime (extractHyper θ₁) i j t
-            = PathSample.linkRegime (extractHyper θ₂) i j t := fun t => by
-          change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
-            = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
-          rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
-        refine ⟨?_, hreg_eq a, by dsimp only; rw [hreg_eq a, hreg_eq b]⟩
-        dsimp only
-        have hper := hne (.linkBeaconPerG i j) (by simp)
-        by_cases hB : PathSample.baseRtt (extractHyper θ₁) i j ≤ B
-        · have hB2 : PathSample.baseRtt (extractHyper θ₂) i j ≤ B := hbr ▸ hB
-          rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB2, hwn, hper]
-        · have hB2 : ¬ PathSample.baseRtt (extractHyper θ₂) i j ≤ B := hbr ▸ hB
-          rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB2, hper])
-      (f := fun x => ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) * x))) (by fun_prop)
-      (C := ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) ^ 2 / 2)))
-      (le_of_eq (lintegral_exp_of_hasLaw_gaussian ⟨measurable_id.aemeasurable, by simp⟩ (1 / 5)))
-    refine hstep.trans ?_
-    have hm_inner : Measurable fun θ : HyperSpace H R =>
-        ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal (Real.exp ((2 * (1 : ℝ)) * PathSample.xiPairNet (extractHyper θ') i j))) θ
-        * ENNReal.ofReal (Real.exp (((1 : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-        * ((((PathSample.linkRegime (extractHyper θ) i j b
-            - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ 1) := by
-      have hm_wn : Measurable fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j := by
-        unfold PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-      exact (((ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-          (measurable_const.mul hm_wn))).indicator (measurableSet_le hmRtt measurable_const)).mul
-        (by fun_prop)).mul
-        ((Measurable.of_discrete (f := fun n : ℕ => ((n + 1 : ℕ) : ℝ≥0∞) ^ 1)).comp
-          ((Measurable.of_discrete (f := Int.toNat)).comp ((hreg_m b).sub (hreg_m a))))
-    have hrew1 : ∀ p : UnifiedSpace H R,
-        ENNReal.ofReal ((9 / 100 : ℝ) * Real.exp (-6))
-            * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp (2 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-            * ENNReal.ofReal (Real.exp ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j)))
-            * (((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞)
-        = ENNReal.ofReal ((9 / 100 : ℝ) * Real.exp (-6))
-          * (({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp ((2 * (1 : ℝ)) * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-              * ENNReal.ofReal (Real.exp (((1 : ℝ) / 5) * p.1 (.linkBeaconPerG i j)))
-              * ((((PathSample.linkRegime (extractHyper p.1) i j b
-                  - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ 1)) :=
-      fun p => by simp only [mul_one, pow_one, mul_assoc]
-    simp_rw [hrew1]
-    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_unified_fst hm_inner]
-    have hc1 := hprod_core 1 (Or.inl rfl)
-    simp only [Nat.cast_one, ↓reduceIte] at hc1
-    refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc1 zero_le) zero_le).trans_eq ?_
-    have h1 := fpTruncXiNetExp_nonneg 2 B
-    have h2 := fpLinkSwFactor1_nonneg hW
-    simp only [mul_one]
-    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity),
-      ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (Real.exp_pos _).le]
-    congr 1; unfold fpBeaconWinTruncL1
-    have hex : Real.exp ((1 / 5 : ℝ) ^ 2 / 2) * Real.exp (-6) * Real.exp ((1 / 5 : ℝ) ^ 2 / 2)
-        = Real.exp (-6 + 2 / 100 + 2 / 100) := by
-      rw [← Real.exp_add, ← Real.exp_add]; congr 1; norm_num
-    calc Real.exp ((1 / 5 : ℝ) ^ 2 / 2) * ((9 / 100 : ℝ) * Real.exp (-6)
-            * (2 * fpTruncXiNetExp 2 B * (Real.exp ((1 / 5 : ℝ) ^ 2 / 2) * fpLinkSwFactor1 (b - a))))
-        = (9 / 100 : ℝ) * (Real.exp ((1 / 5 : ℝ) ^ 2 / 2) * Real.exp (-6) * Real.exp ((1 / 5 : ℝ) ^ 2 / 2))
-            * fpLinkSwFactor1 (b - a) * (2 * fpTruncXiNetExp 2 B) := by ring
-      _ = _ := by rw [hex]
-  · -- `L²` bound via Cauchy-Schwarz `(∑_{k < N} a_k)^2 ≤ N * ∑_{k < N} a_k^2`
-    have hpt2 : ∀ p : UnifiedSpace H R,
-        ({p' : UnifiedSpace H R | PathSample.baseRtt (extractHyper p'.1) i j ≤ B}).indicator
-          (fun p' => ENNReal.ofReal ((beaconWaitWinSup i j a b p') ^ 2)) p
-        ≤ (ENNReal.ofReal ((9 / 100 : ℝ) ^ 2 * Real.exp (-12))
-            * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp (4 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-            * ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconPerG i j)))
-            * (((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞))
-          * ∑ k ∈ Finset.range ((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1),
-              ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))))) := fun p => by
-      by_cases hB : PathSample.baseRtt (extractHyper p.1) i j ≤ B
-      · rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB]
-        rw [← ENNReal.ofReal_natCast,
-          ← ENNReal.ofReal_sum_of_nonneg (fun _ _ => (Real.exp_pos _).le),
-          ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity),
-          ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-        refine ENNReal.ofReal_le_ofReal ?_
-        unfold beaconWaitWinSup; rw [hper_eq p.1, mul_pow, mul_pow, ← Real.exp_natCast_mul]
-        set N := (PathSample.linkRegime (extractHyper p.1) i j b
-          - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1
-        have hcs : (∑ k ∈ Finset.range N, PathSample.beaconAmp (extractHyper p.1) i j
-              (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) ^ 2
-            ≤ (N : ℝ) * ∑ k ∈ Finset.range N,
-                (PathSample.beaconAmp (extractHyper p.1) i j
-                  (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) ^ 2 := by
-          have h := sq_sum_le_card_mul_sum_sq (s := Finset.range N)
-            (f := fun k => PathSample.beaconAmp (extractHyper p.1) i j
-              (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ)))
-          simpa [Finset.card_range] using h
-        have hsum_le : ∑ k ∈ Finset.range N,
-              (PathSample.beaconAmp (extractHyper p.1) i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) ^ 2
-            ≤ (9 / 10 : ℝ) ^ 2 * Real.exp (-12)
-              * Real.exp (4 * PathSample.xiPairNet (extractHyper p.1) i j)
-              * ∑ k ∈ Finset.range N,
-                Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                  (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ)))) := by
-          rw [Finset.mul_sum]
-          refine Finset.sum_le_sum fun k _ => ?_
-          have h1 := pow_le_pow_left₀
-            (by unfold PathSample.beaconAmp; exact mul_nonneg (by prior_values; norm_num) (sigmoid_pos _).le)
-            (hamp_le p.1 (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) 2
-          refine h1.trans_eq ?_
-          rw [mul_pow, mul_pow, mul_pow, ← Real.exp_natCast_mul, ← Real.exp_natCast_mul,
-            ← Real.exp_natCast_mul]
-          push_cast
-          have he1 : (2 : ℝ) * (-6 : ℝ) = -12 := by ring
-          have he2 : (2 : ℝ) * (2 * PathSample.xiPairNet (extractHyper p.1) i j)
-              = 4 * PathSample.xiPairNet (extractHyper p.1) i j := by ring
-          have he3 : (2 : ℝ) * ((1 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))))
-              = (2 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) := by ring
-          rw [he1, he2, he3]
-        have hcomb : (∑ k ∈ Finset.range N, PathSample.beaconAmp (extractHyper p.1) i j
-              (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))) ^ 2
-            ≤ (N : ℝ) * ((9 / 10 : ℝ) ^ 2 * Real.exp (-12)
-              * Real.exp (4 * PathSample.xiPairNet (extractHyper p.1) i j)
-              * ∑ k ∈ Finset.range N, Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconAmpParam i j
-                (PathSample.linkRegime (extractHyper p.1) i j a + (k : ℤ))))) :=
-          hcs.trans (mul_le_mul_of_nonneg_left hsum_le (Nat.cast_nonneg N))
-        have hmul := mul_le_mul_of_nonneg_left hcomb (by positivity :
-          0 ≤ (1 / 10 : ℝ) ^ 2 * Real.exp (((2 : ℕ) : ℝ) * ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j))))
-        refine hmul.trans_eq ?_; push_cast
-        have he2 : (2 : ℝ) * ((1 / 5 : ℝ) * p.1 (.linkBeaconPerG i j))
-            = (2 / 5 : ℝ) * p.1 (.linkBeaconPerG i j) := by ring
-        rw [he2]; ring
-      · rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB]; simp
-    refine (lintegral_mono hpt2).trans ?_
-    have hreg_p : ∀ t : Time, Measurable fun p : UnifiedSpace H R =>
-        PathSample.linkRegime (extractHyper p.1) i j t := fun t => (hreg_m t).comp measurable_fst
-    have hN_m : Measurable fun p : UnifiedSpace H R =>
-        (PathSample.linkRegime (extractHyper p.1) i j b
-          - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 :=
-      (Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp
-        ((Measurable.of_discrete (f := Int.toNat)).comp ((hreg_p b).sub (hreg_p a)))
-    have hW2_m : Measurable fun p : UnifiedSpace H R =>
-        ENNReal.ofReal ((9 / 100 : ℝ) ^ 2 * Real.exp (-12))
-          * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-              (fun θ' => ENNReal.ofReal (Real.exp (4 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-          * ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconPerG i j)))
-          * (((PathSample.linkRegime (extractHyper p.1) i j b
-              - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞) := by
-      have hm_wn : Measurable fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j := by
-        unfold PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-      exact (((measurable_const.mul (((ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        (measurable_const.mul hm_wn))).indicator (measurableSet_le hmRtt measurable_const)).comp
-        measurable_fst)).mul (by fun_prop)).mul
-        ((Measurable.of_discrete (f := (Nat.cast : ℕ → ℝ≥0∞))).comp hN_m))
-    have hstep := lintegral_unified_regime_sum_apply_le
-      (c := fun m => HyperCoord.linkBeaconAmpParam i j m)
-      (eval := fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
-      (fun _ => by simp [hyperCoordLaw])
-      hW2_m (hreg_p a) hN_m
-      (fun m θ₁ θ₂ ω hne => by
-        have hbr : PathSample.baseRtt (extractHyper θ₁) i j = PathSample.baseRtt (extractHyper θ₂) i j := by
-          unfold PathSample.baseRtt; rw [dite_eq_right hij, dite_eq_right hij]
-          change Real.exp (Real.log (1 / 1000)
-              + (7 / 5) * (max ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet i))
-                  ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet j))
-                + (7 / 20) * θ₁ (.xiPairRoute z))
-              + (7 / 20) * θ₁ (.pairBaseRttG z))
-            = Real.exp (Real.log (1 / 1000)
-              + (7 / 5) * (max ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet i))
-                  ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
-                + (7 / 20) * θ₂ (.xiPairRoute z))
-              + (7 / 20) * θ₂ (.pairBaseRttG z))
-          rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp),
-            hne (.xiPairRoute z) (by simp), hne (.pairBaseRttG z) (by simp)]
-        have hwn : PathSample.xiPairNet (extractHyper θ₁) i j = PathSample.xiPairNet (extractHyper θ₂) i j := by
-          change max ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet i))
-              ((4 / 5) * θ₁ .xiGlobalNet + (3 / 5) * θ₁ (.xiHostNet j))
-            = max ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet i))
-              ((4 / 5) * θ₂ .xiGlobalNet + (3 / 5) * θ₂ (.xiHostNet j))
-          rw [hne .xiGlobalNet (by simp), hne (.xiHostNet i) (by simp), hne (.xiHostNet j) (by simp)]
-        have hreg_eq : ∀ t, PathSample.linkRegime (extractHyper θ₁) i j t
-            = PathSample.linkRegime (extractHyper θ₂) i j t := fun t => by
-          change regimeIdx (pausedPath (θ₁ (.swLinkCells i j)))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₁ (.swLinkRateG i j))) t
-            = regimeIdx (pausedPath (θ₂ (.swLinkCells i j)))
-              (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * θ₂ (.swLinkRateG i j))) t
-          rw [hne (.swLinkCells i j) (by simp), hne (.swLinkRateG i j) (by simp)]
-        refine ⟨?_, hreg_eq a, by dsimp only; rw [hreg_eq a, hreg_eq b]⟩
-        dsimp only
-        have hper := hne (.linkBeaconPerG i j) (by simp)
-        by_cases hB : PathSample.baseRtt (extractHyper θ₁) i j ≤ B
-        · have hB2 : PathSample.baseRtt (extractHyper θ₂) i j ≤ B := hbr ▸ hB
-          rw [Set.indicator_of_mem hB, Set.indicator_of_mem hB2, hwn, hper, hreg_eq a, hreg_eq b]
-        · have hB2 : ¬ PathSample.baseRtt (extractHyper θ₂) i j ≤ B := hbr ▸ hB
-          rw [Set.indicator_of_notMem hB, Set.indicator_of_notMem hB2, hper, hreg_eq a, hreg_eq b])
-      (f := fun x => ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) * x))) (by fun_prop)
-      (C := ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) ^ 2 / 2)))
-      (le_of_eq (lintegral_exp_of_hasLaw_gaussian ⟨measurable_id.aemeasurable, by simp⟩ (2 / 5)))
-    refine hstep.trans ?_
-    have hm_inner : Measurable fun θ : HyperSpace H R =>
-        ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-          (fun θ' => ENNReal.ofReal (Real.exp ((2 * (2 : ℝ)) * PathSample.xiPairNet (extractHyper θ') i j))) θ
-        * ENNReal.ofReal (Real.exp (((2 : ℝ) / 5) * θ (.linkBeaconPerG i j)))
-        * ((((PathSample.linkRegime (extractHyper θ) i j b
-            - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ 2) := by
-      have hm_wn : Measurable fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j := by
-        unfold PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord; fun_prop
-      exact (((ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-          (measurable_const.mul hm_wn))).indicator (measurableSet_le hmRtt measurable_const)).mul
-        (by fun_prop)).mul
-        ((Measurable.of_discrete (f := fun n : ℕ => ((n + 1 : ℕ) : ℝ≥0∞) ^ 2)).comp
-          ((Measurable.of_discrete (f := Int.toNat)).comp ((hreg_m b).sub (hreg_m a))))
-    have hrew2 : ∀ p : UnifiedSpace H R,
-        ENNReal.ofReal ((9 / 100 : ℝ) ^ 2 * Real.exp (-12))
-            * ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp (4 * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-            * ENNReal.ofReal (Real.exp ((2 / 5 : ℝ) * p.1 (.linkBeaconPerG i j)))
-            * (((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞)
-            * (((PathSample.linkRegime (extractHyper p.1) i j b
-                - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞)
-        = ENNReal.ofReal ((9 / 100 : ℝ) ^ 2 * Real.exp (-12))
-          * (({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-                (fun θ' => ENNReal.ofReal (Real.exp ((2 * (2 : ℝ)) * PathSample.xiPairNet (extractHyper θ') i j))) p.1
-              * ENNReal.ofReal (Real.exp (((2 : ℝ) / 5) * p.1 (.linkBeaconPerG i j)))
-              * ((((PathSample.linkRegime (extractHyper p.1) i j b
-                  - PathSample.linkRegime (extractHyper p.1) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ 2)) :=
-      fun p => by
-        rw [show (2 * (2 : ℝ)) = 4 by norm_num]
-        simp only [sq, mul_assoc]
-    simp_rw [hrew2]
-    rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_unified_fst hm_inner]
-    have hc2 := hprod_core 2 (Or.inr rfl)
-    simp only [Nat.cast_ofNat, show (2 : ℕ) ≠ 1 by decide, ↓reduceIte] at hc2
-    refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc2 zero_le) zero_le).trans_eq ?_
-    have h1 := fpTruncXiNetExp_nonneg 4 B
-    have h2 := fpLinkSwFactor2_nonneg hW
-    rw [show (2 * (2 : ℝ)) = 4 by norm_num]
-    rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity),
-      ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (Real.exp_pos _).le]
-    congr 1; unfold fpBeaconWinTruncSq
-    have hex : Real.exp ((2 / 5 : ℝ) ^ 2 / 2) * Real.exp (-12) * Real.exp ((2 / 5 : ℝ) ^ 2 / 2)
-        = Real.exp (-12 + 8 / 100 + 8 / 100) := by
-      rw [← Real.exp_add, ← Real.exp_add]; congr 1; norm_num
-    calc Real.exp ((2 / 5 : ℝ) ^ 2 / 2) * ((9 / 100 : ℝ) ^ 2 * Real.exp (-12)
-            * (2 * fpTruncXiNetExp 4 B * (Real.exp ((2 / 5 : ℝ) ^ 2 / 2) * fpLinkSwFactor2 (b - a))))
-        = (9 / 100 : ℝ) ^ 2 * (Real.exp ((2 / 5 : ℝ) ^ 2 / 2) * Real.exp (-12)
-            * Real.exp ((2 / 5 : ℝ) ^ 2 / 2))
-            * fpLinkSwFactor2 (b - a) * (2 * fpTruncXiNetExp 4 B) := by ring
-      _ = _ := by rw [hex]
+        ({q : UnifiedSpace H R | PathSample.baseRtt (extractHyper q.1) i j ≤ B}).indicator
+          (fun q => ENNReal.ofReal ((beaconWaitWinSup i j a b q)^2)) p ∂unifiedMeasure
+      ≤ ENNReal.ofReal (beaconWindowMoment Real.pi B (b-a) 2)) := by
+  refine ⟨?_,beaconWindow_moment_le hij hab B 2⟩
+  simpa only [gatedBeaconPeakPower, pow_one] using (beaconWindow_moment_le (R := R) hij hab B 1)
+
+end BeaconMoments
 
 end SlowNetworkDelayWindowBounds
 

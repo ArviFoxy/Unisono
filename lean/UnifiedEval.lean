@@ -408,6 +408,21 @@ private def propagation (wn : Float) (pair : Rng) : Propagation :=
 private def Propagation.base (p : Propagation) (forward : Bool) : Float :=
   p.rtt * sigmoidK (if forward then p.split else -p.split)
 
+private def directedSeed {H : Nat} (seed : Rng) (i j : Fin H) : Rng :=
+  (seed.split 5).split (i.val*H + j.val)
+
+private def linkRegimes (m : Mesh) (seed : Rng) :=
+  regimes m (seed.split 0) (swRateLinkK (seed.g 1))
+
+private def beaconDraw (sw : Jumps Nat) (seed : Rng) : Float × Params 1 :=
+  (beaconPeriodK (seed.g 9), sampledParams sw (seed.split 11) 1)
+
+/-- Largest buffering allowance in a deterministic window. The phase
+can reduce the actual delay. Switches do not redraw the period. -/
+private def beaconPeak (seed : Rng) (score width : Float) : Float :=
+  let (period,marks) := beaconDraw (linkRegimes ⟨0,width,1⟩ seed) seed
+  period * marks.rows.foldl (fun m row => max m (beaconAmpK score row[0])) 0
+
 /-- Pair draws and pair modulation use an unordered key. The two directed
 links have separate queues, switch clocks, jitter and packet coordinates. -/
 def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
@@ -416,7 +431,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let xi := pair.g 0
   let base := (propagation wn pair).base forward
   let shared := ou m (pair.split 4) (pairTimeK (pair.g 5))
-  let sw := regimes m (seed.split 0) (swRateLinkK (seed.g 1))
+  let sw := linkRegimes m seed
   let p := sampledParams sw (seed.split 2) LinkDraw.count
   let gp := modulation m (seed.split 3) population.linkModulationTime LinkGP.count
   let load t := linkBlockLoadK wn (p t LinkDraw.pauseLoad) (p t LinkDraw.pauseModulation) (p t LinkDraw.outageLoad) (p t LinkDraw.outageModulation) (gp LinkGP.pause t) (gp LinkGP.outage t)
@@ -431,9 +446,8 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
   let hol := queue m sw (seed.split 8) fun t =>
     let mean := macHolMeanK (mac t StallDraw.duration)
     ⟨macHolLoadK wn (mac t StallDraw.load),0.5,mean,mean⟩
-  let period := beaconPeriodK (seed.g 9)
+  let (period,beacon) := beaconDraw sw seed
   let phase := (seed.split 10).nextUniform.1
-  let beacon := sampledParams sw (seed.split 11) 1
   let beaconWait (h : Float) :=
     beaconAmpK wn (beacon h 0) * period * (1 - WorldScalar.fract (h/period + phase))
   let jump := redraw m sw (seed.split 12) fun t => routeJumpRateK (p t LinkDraw.routeRate)
@@ -791,6 +805,7 @@ private structure PropagationSample where
   nic : Float
   inverseSq : Float
   driftRisk : Bool
+  beacon : Float
   deriving BEq
 
 /-- Marginalize unused dynamic coordinates to measure the same all-pairs term
@@ -804,17 +819,19 @@ private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
   let srcRate := rate i
   Vector.ofFn fun r =>
     let j := cfg.host r
-    if i == j then ⟨0,0,0,0,false⟩ else
+    if i == j then ⟨0,0,0,0,false,0⟩ else
       let dst := hostNet global (hostSeed seed j)
-      let p := propagation (max src dst) (pairSeed seed i j)
+      let score := max src dst
+      let p := propagation score (pairSeed seed i j)
       let offset := (gatedOffset ceiling (p.base (i < j)) (p.base (j < i))).getD 0
       let inv := square (1 / p.rtt)
       let unsafeRate := pairRateEnvelope srcRate (rate j) * Float.exp (2 * maxClockLogRateK) * elapsed
       let fails := decide (p.rtt < unsafeRate)
       if p.rtt ≤ ceiling then
         let (tx',rx') := hostNic dst (hostSeed seed j)
-        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails⟩
-      else ⟨offset,0,0,inv,fails⟩
+        ⟨offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails,
+          beaconPeak (directedSeed seed i j) score elapsed⟩
+      else ⟨offset,0,0,inv,fails,0⟩
 
 private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
     (draw : Vector PropagationSample R) : Float := Id.run do
@@ -850,7 +867,7 @@ def sampleWorld (cfg : AlgConfig (Fin H) R Float) (w : Window) (history : Float)
   let links := Vector.ofFn fun i : Fin H => Vector.ofFn fun j : Fin H =>
     if i == j then none else
       some (linkPath m hosts[i] hosts[j] ch (pairSeed seed i j)
-        ((seed.split 5).split (i.val*H + j.val)) (i < j))
+        (directedSeed seed i j) (i < j))
   let cap := devicePath m resolution (seed.split 6) hosts[cfg.sender] cfg.rate cfg.capBlock
     0 (stop + cfg.capBufDur * Float.exp maxClockLogRateK) 0 true
   let outs := Vector.ofFn fun r : Fin R =>
@@ -4161,12 +4178,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     let some f := prefixPath.links[i][j] | throw (IO.userError "Missing test link")
     let some b := prefixPath.links[j][i] | throw (IO.userError "Missing reverse test link")
     check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0,offsets[r].inverseSq,false⟩ &&
-      !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨0,0,0,offsets[r].inverseSq,false,0⟩ &&
+      offsets[r].beacon > 0 && !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
       offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
         (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
       "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0,0,false⟩,⟨-1,3,0,0,false⟩]
+  let artificial : Vector PropagationSample 2 := #v[⟨1,1,0,0,false,0⟩,⟨-1,3,0,0,false,0⟩]
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
@@ -5005,8 +5022,8 @@ structure Options where
   -- central cutoff after normalization, below the nine printed decimals.
   cdfPairs : Nat := 6
   staticRuns : Nat := 0
-  staticTilt : Option Nat := none
-  netTilt : Nat := 0
+  staticTilt : Option Int := none
+  netTilt : Int := 0
   -- Preserve the historical split for the default numerical probes.
   jitterShare : Float := 1/4
   -- Historical regression window, shared by the evaluator and the controller.
@@ -5032,6 +5049,12 @@ def parseOptions (o : Options) : List String → Except String Options
     if o.profile.isSome then .error "Use --profile only once"
     else parseOptions { o with profile := some name } xs
   | k :: arg :: xs => do
+    if k == "--static-tilt" || k == "--net-tilt" then
+      let some z := arg.toInt? | throw s!"Expected an integer after {k}"
+      unless (square (AlgScalar.ofInt z : Float)).isFinite do
+        throw s!"Non-finite likelihood exponent for {k}"
+      return ← parseOptions (if k == "--net-tilt" then { o with netTilt := z }
+        else { o with staticTilt := some z }) xs
     let some n := arg.toNat? | throw s!"Expected a natural number after {k}"
     let next ← match k with
       | "--dev-win-half" => pure { o with devWinHalf := n }
@@ -5042,9 +5065,7 @@ def parseOptions (o : Options) : List String → Except String Options
       | "--drain" => pure { o with drain := n }
       | "--runs" => pure { o with runs := n }
       | "--static-runs" => pure { o with staticRuns := n }
-      | "--static-tilt" => pure { o with staticTilt := some n }
       | "--mesh-us" => pure { o with meshUs := n }
-      | "--net-tilt" => pure { o with netTilt := n }
       | "--bands" => pure { o with bands := n }
       | "--cdf-pairs" => pure { o with cdfPairs := n }
       | _ => throw s!"Unknown argument {k}"
@@ -5182,7 +5203,7 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   let drain := frameDrain cfg params
   let extended := {w with drain := max w.drain drain}
   let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
-    (o.meshUs.toFloat/1000000) o.bands o.netTilt.toFloat
+    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
   let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
   if trial.result.pendingFrames == 0 || drain ≤ w.drain then return trial
   -- Replay just the unresolved draws on the same sampled world. Preserve
@@ -5216,6 +5237,8 @@ private def RunningMoment.se (m : RunningMoment) (n : Float) : Float :=
 
 private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     (label : String) (ceiling cap price elapsed : Float) : IO RunningMoment := do
+  let mut beacon : RunningMoment := {}
+  let mut beaconSq : RunningMoment := {}
   let mut inverse : RunningMoment := {}
   let mut risk : RunningMoment := {}
   let mut nic : RunningMoment := {}
@@ -5231,7 +5254,7 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   let tilt := o.staticTilt.getD o.netTilt
   for i in [:o.staticRuns] do
     let seed : Rng := ⟨(start+i).toUInt64⟩
-    let (global,weight) := networkDraw seed tilt.toFloat
+    let (global,weight) := networkDraw seed (AlgScalar.ofInt tilt)
     let draw := propagationDraw cfg seed global ceiling elapsed
     let x := weight * (frameCosts (draw.toArray.map fun d => some d.offset) 0 0 1).1
     let y := weight * propagationCharge cfg draw
@@ -5241,6 +5264,10 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       -- common sender never count as independent samples in the SE.
       let m := remote.foldl (fun t r => t + draw[r].nic) 0
       let v := remote.foldl (fun t r => t + square draw[r].nic) 0
+      let peak := remote.foldl (fun t r => t + draw[r].beacon) 0
+      let peakSq := remote.foldl (fun t r => t + square draw[r].beacon) 0
+      beacon := beacon.push n (weight * peak / remote.length.toFloat)
+      beaconSq := beaconSq.push n (weight * peakSq / remote.length.toFloat)
       let inv := remote.foldl (fun t r => t + draw[r].inverseSq) 0
       let failures := (remote.filter fun r => draw[r].driftRisk).length
       inverse := inverse.push n (weight * inv / remote.length.toFloat)
@@ -5252,7 +5279,7 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     difference := difference.push n (y-x)
     mass := mass + weight
     sqMass := sqMass + weight*weight
-  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq,inverse,risk].all (fun m => m.avg.isFinite && m.ss.isFinite) do
+  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq,inverse,risk,beacon,beaconSq].all (fun m => m.avg.isFinite && m.ss.isFinite) do
     throw (IO.userError "Invalid propagation samples or likelihood weights")
   let n := o.staticRuns.toFloat
   let showMillionths (m : RunningMoment) :=
@@ -5266,6 +5293,8 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   if !remote.isEmpty then
     IO.println (s!"  gated NIC half round trip per remote, mean µs {showMillionths nic} " ++
       s!"second moment ms² {showMillionths nicSq}")
+    IO.println (s!"  gated beacon peak per forward link, mean µs {showMillionths beacon} " ++
+      s!"second moment ms² {showMillionths beaconSq}")
     let invSe := if o.staticRuns < 2 then "n/a" else fmtF (inverse.se n / 1e6) 7
     IO.println (s!"  inverse RTT² ms⁻² {fmtF (inverse.avg / 1e6) 7} (SE {invSe}) " ++
       s!"drift envelope exceeds RTT per million {showMillionths risk}")
@@ -5430,6 +5459,16 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
     IO (Float × Float × RunningMoment) := do
   let pi := Float.acos (-1)
   let elapsed := Float.exp maxClockLogRateK * replyLag
+  let beacon := beaconWindowMoment pi b elapsed 1
+  let beaconSq := beaconWindowMoment pi b elapsed 2
+  let j := jitterVolatility (1 : Float)
+  let j2 := jitterVolatility (2 : Float)
+  unless [beacon,beaconSq,j,j2].all (fun x => x.isFinite && 0 ≤ x) do
+    throw (IO.userError "Invalid beacon or jitter moments")
+  IO.println (s!"{label} gated beacon peak over {fmtF (1e3*elapsed) 6} ms, " ++
+    s!"mean cap µs {fmtF (1e6*beacon) 8} second moment cap ms² {fmtF (1e6*beaconSq) 9} " ++
+    s!"exponents {fmtF (beaconTilt 1) 7} {fmtF (beaconTilt 2) 7}")
+  IO.println (s!"{label} jitter modulation mean multiplier cap {fmtF j 8} second moment cap {fmtF j2 8}")
   let inv := inverseRttSqUpper pi o.cdfPairs
   let risk := driftRttRisk pi pairRateRms elapsed o.cdfPairs
   unless inv.isFinite && 0 < inv && risk.isFinite && 0 ≤ risk && risk ≤ 1 do
@@ -6496,6 +6535,21 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
       driftRttRisk pi 0 1 pairs == 0 && driftRttRisk pi 1 1 pairs == 1 &&
       pairRateEnvelope (0 : Float) 0 == 0 do
     throw (IO.userError "Inverse propagation or clock-drift risk used an incorrect tilt")
+  let _link : WorldPrior Float := {_p with
+    beaconLoad := ⟨-3,0,1⟩,
+    beaconCap := 0.5, beaconPeriod := ⟨0.2,0.1⟩, linkSwitchRate := ⟨0.01,0.1⟩}
+  let atZero := beaconWindowMoment pi 1 0 2
+  let atOne := beaconWindowMoment pi 1 1 2
+  let count := (regimeCountMoments WorldPrior.linkSwitchRate (1 : Float)).1
+  unless beaconTilt (K := Float) 2 == 2 && beaconWindowMoment pi 0 1 1 == 0 &&
+      atZero > 0 && (atOne / atZero - count).abs < 1e-10 &&
+      beaconPeak ⟨42⟩ 0 0 ≤ beaconPeak ⟨42⟩ 0 1 do
+    throw (IO.userError "Beacon peak did not follow the gate and redraw law")
+  let _high : WorldPrior Float := {_link with beaconLoad := ⟨3,0,1⟩}
+  unless beaconTilt (K := Float) 1 == 0 &&
+      beaconWindowMoment pi 1 1 1 == beaconWindowMoment pi 1 0 1 &&
+      jitterVolatility (0 : Float) == 1 do
+    throw (IO.userError "Invalid saturation bound for beacon or jitter modulation")
   let _flat : WorldPrior Float := {_p with rtt := ⟨1,0,0.5⟩}
   -- At zero loading the two endpoint delays coincide, even with private scores.
   let mid := Float.exp 0.5
@@ -6515,6 +6569,17 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       (fmtTail (mute 0 (Float.exp 10)) 12).startsWith "10^(" && fmtTail 0 12 == "underflow" do
     throw (IO.userError "RTT gate must respect the slope, shared scores and small upper tails")
   let originalFields ← IO.ofExcept proofPriorJson.getObj?
+  -- Test the expanded representation before introducing any explicit
+  -- shared laws or physical ranges. No scalar or distribution field
+  -- may silently fall back to the regression population.
+  for (key,value) in originalFields.toList do
+    if (decodePrior (.obj (originalFields.erase key))).toOption.isSome then
+      throw (IO.userError s!"Accepted missing population parameter {key}")
+    if let .obj fields := value then
+      for (field,_) in fields.toList do
+        let incomplete := proofPriorJson.setObjVal! key (.obj (fields.erase field))
+        if (decodePrior incomplete).toOption.isSome then
+          throw (IO.userError s!"Accepted missing population parameter {key}.{field}")
   let shared := Lean.Json.mkObj [("median",Lean.toJson 2),("logSd",Lean.toJson 1)]
   let common := ["hostSwitchRate", "linkSwitchRate", "channelSwitchRate",
     "hostModulationTime", "linkModulationTime", "deviceModulationTime", "channelModulationTime"]
@@ -6700,8 +6765,10 @@ def main (args : List String) : IO Unit := do
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
-    IO.println "--static-runs N estimates prior propagation at seed + runs (at seed with --limits-only)."
-    IO.println "--static-tilt N overrides --net-tilt for those draws only."
+    IO.println "--static-runs N samples propagation, interface delay, clock drift and peak beacon buffering."
+    IO.println "The first draw is at seed + runs, or at seed with --limits-only."
+    IO.println "--static-tilt N overrides --net-tilt for those draws only. Both take signed integers."
+    IO.println "Negative shifts sample the lower network tail, useful for inverse RTT with a positive slope."
     IO.println "--history sets the simulated past before device startup (defaults to --warm)."
     IO.println "To rescore a path, keep history, warm + seconds, drain and sampling options fixed."
     IO.println "net-tilt shifts half the global network draws by N standard deviations."
@@ -6755,6 +6822,9 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "Single-profile selection changed the sweep")
     if (selectedProfiles {profile := some ""}).toOption.isSome then
       throw (IO.userError "Unknown profiles must fail")
+    let shifts ← IO.ofExcept (parseOptions {} ["--net-tilt", "-1", "--static-tilt", "-2"])
+    unless shifts.netTilt == -1 && shifts.staticTilt == some (-2) do
+      throw (IO.userError "Signed network shifts were lost")
     let single ← IO.ofExcept (parseOptions {} ["--dev-win-half", "0"])
     unless single.devWinHalf == 0 && (parseOptions {} ["--dev-win-half", "-1"]).toOption.isNone do
       throw (IO.userError "Device window half-width must be a natural number")

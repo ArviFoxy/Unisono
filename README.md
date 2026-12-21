@@ -113,7 +113,15 @@ With `--prior FILE`, add `--static-runs N` to compare the bound with
 in microseconds and its second moment in squared milliseconds. It also
 compares the [clock guard](docs/theorems.md#clock-drift-during-a-reply)
 bound with the fraction of draws where the oscillator envelope can
-exceed propagation during the allowed reply interval.
+exceed propagation during the allowed reply interval. Over a fixed window
+of that duration it [bounds beacon buffering](docs/theorems.md#beacon-buffering-and-jitter)
+on each admitted forward link, including redraws within the window.
+
+Use `--static-tilt N` to sample either tail of the global network score.
+A negative integer emphasizes lower scores, which give short propagation
+times when the delay slope is positive. `--net-tilt N` also shifts playback
+draws. Each estimate reweights the mixture back to the same population.
+The controller sees neither the shift nor the sampling weights.
 
 Use `--dev-win-half H` to vary the device median window of `2H+1`
 reports. The [timestamp breakdown](docs/theorems.md#combined-timestamp-window)

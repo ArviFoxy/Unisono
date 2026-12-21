@@ -154,6 +154,15 @@ contributes its persistent skew and both wander amplitudes. The sampled
 frequency measures how often this envelope can exceed propagation,
 without simulating the clock paths or assuming a ping was delivered.
 
+The [beacon window](theorems.md#beacon-buffering-and-jitter) uses
+`beaconPeriod` for the persistent period, `beaconLoad` for a new load
+logit at each link switch, and `beaconCap` for its upper limit.
+The evaluator uses the same link seed, switch generator, period and
+regime marks as playback. It measures the largest buffering allowance
+before applying the phase, on a deterministic interval. The jitter and
+report modulation estimates share the supplied `volatilityCenter` and
+`volatilityWidth`.
+
 Each device draws its report correlation time from `reportTime` and
 its hardware grid step from `quantization`. A host switch redraws the
 report scale from `report` and the modulation strength using
