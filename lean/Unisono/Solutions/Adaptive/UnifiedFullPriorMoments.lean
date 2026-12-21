@@ -88,41 +88,50 @@ theorem lintegral_exp_of_hasLaw_gaussian {Ω : Type*} [MeasurableSpace Ω] {P : 
   rw [← lintegral_map' hm.aemeasurable hZ.aemeasurable, hZ.map_eq]
   simpa using lintegral_const_mul_exp_gaussianReal (c := 1) (σ := a) zero_le_one
 
-/-- Exact Gaussian MGF of `PathSample.xiNet (extractHyper θ) h` (`N(0, 1)` marginal). -/
-theorem lintegral_exp_xiNet (h : H) (a : ℝ) :
+section PopulationScores
+
+set_option linter.concreteInstances false
+variable [p : WorldPrior ℝ]
+
+/-- The public loadings need not yield unit variance. -/
+def scoreVariance : ℝ := p.sharedNetwork ^ 2 + p.privateNetwork ^ 2
+
+theorem lintegral_exp_network (h : H) (a : ℝ) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp (a * PathSample.xiNet (extractHyper θ) h))
         ∂hyperMeasure
-      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) := by
+      = ENNReal.ofReal (Real.exp (a ^ 2 * scoreVariance / 2)) := by
   have hrew : ∀ θ : HyperSpace H R,
       ENNReal.ofReal (Real.exp (a * PathSample.xiNet (extractHyper θ) h))
-        = ENNReal.ofReal (Real.exp ((4 / 5 * a) * θ .xiGlobalNet))
-          * ENNReal.ofReal (Real.exp ((3 / 5 * a) * θ (.xiHostNet h))) := fun θ => by
+        = ENNReal.ofReal (Real.exp ((p.sharedNetwork * a) * θ .xiGlobalNet))
+          * ENNReal.ofReal (Real.exp ((p.privateNetwork * a) * θ (.xiHostNet h))) := fun θ => by
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
-    congr 2; unfold PathSample.xiNet extractHyper extractHyperCoord; simp only [id_eq]; prior_values; ring
+    congr 2; unfold PathSample.xiNet extractHyper extractHyperCoord; simp only [id_eq]; ring
   simp_rw [hrew]
   have hind : IndepFun
-      (fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp ((4 / 5 * a) * θ .xiGlobalNet)))
-      (fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp ((3 / 5 * a) * θ (.xiHostNet h))))
+      (fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp ((p.sharedNetwork * a) * θ .xiGlobalNet)))
+      (fun θ : HyperSpace H R => ENNReal.ofReal (Real.exp ((p.privateNetwork * a) * θ (.xiHostNet h))))
       hyperMeasure :=
     indepFun_hyper_of_disjoint
       (S := {.xiGlobalNet}) (T := {.xiHostNet h})
       (by simp)
-      (f' := fun u => ENNReal.ofReal (Real.exp ((4 / 5 * a) * u ⟨.xiGlobalNet, rfl⟩)))
-      (g' := fun v => ENNReal.ofReal (Real.exp ((3 / 5 * a) * v ⟨.xiHostNet h, rfl⟩)))
+      (f' := fun u => ENNReal.ofReal (Real.exp ((p.sharedNetwork * a) * u ⟨.xiGlobalNet, rfl⟩)))
+      (g' := fun v => ENNReal.ofReal (Real.exp ((p.privateNetwork * a) * v ⟨.xiHostNet h, rfl⟩)))
       (fun _ => rfl) (fun _ => rfl)
       (by fun_prop) (by fun_prop)
   rw [lintegral_mul_of_indepFun (by fun_prop) (by fun_prop) hind,
-    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp .xiGlobalNet) (4 / 5 * a),
-    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostNet h)) (3 / 5 * a),
+    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp .xiGlobalNet) (p.sharedNetwork * a),
+    lintegral_exp_of_hasLaw_gaussian (hasLaw_hyperCoord_fp (.xiHostNet h)) (p.privateNetwork * a),
     ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add]
+  unfold scoreVariance
   congr 2; ring
 
-/-- Upper bound `2 * exp (a ^ 2 / 2)` on `E[exp (a * xiPairNet i j)]` for ALL `a : ℝ`. -/
-theorem lintegral_exp_xiPairNet_le (i j : H) (a : ℝ) :
+/-- For either sign of the slope, the selected endpoint contributes
+one of two nonnegative exponentials. No independence of endpoints is needed. -/
+theorem lintegral_exp_network_max_le (i j : H) (a : ℝ) :
     ∫⁻ θ : HyperSpace H R,
         ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j))
         ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2)) := by
+      ≤ ENNReal.ofReal (2 * Real.exp (a ^ 2 * scoreVariance / 2)) := by
   have hpt : ∀ θ : HyperSpace H R,
       ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j))
         ≤ ENNReal.ofReal (Real.exp (a * PathSample.xiNet (extractHyper θ) i))
@@ -142,10 +151,33 @@ theorem lintegral_exp_xiPairNet_le (i j : H) (a : ℝ) :
               ∂hyperMeasure) := by
         refine lintegral_add_left ?_ _
         unfold PathSample.xiNet extractHyper extractHyperCoord; dsimp only; fun_prop
-    _ = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) + ENNReal.ofReal (Real.exp (a ^ 2 / 2)) := by
-        rw [lintegral_exp_xiNet, lintegral_exp_xiNet]
-    _ = ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2)) := by
+    _ = ENNReal.ofReal (Real.exp (a ^ 2 * scoreVariance / 2)) + ENNReal.ofReal (Real.exp (a ^ 2 * scoreVariance / 2)) := by
+        rw [lintegral_exp_network, lintegral_exp_network]
+    _ = ENNReal.ofReal (2 * Real.exp (a ^ 2 * scoreVariance / 2)) := by
         rw [← ENNReal.ofReal_add (Real.exp_pos _).le (Real.exp_pos _).le]; congr 1; ring
+
+end PopulationScores
+
+private theorem scoreVariance_one : scoreVariance = 1 := by
+  unfold scoreVariance
+  prior_values
+  norm_num
+
+/-- Unit variance at the historical input, for the earlier delay estimates. -/
+theorem lintegral_exp_xiNet (h : H) (a : ℝ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (Real.exp (a * PathSample.xiNet (extractHyper θ) h))
+        ∂hyperMeasure
+      = ENNReal.ofReal (Real.exp (a ^ 2 / 2)) := by
+  rw [lintegral_exp_network, scoreVariance_one, mul_one]
+
+/-- Upper bound `2 * exp (a ^ 2 / 2)` on `E[exp (a * xiPairNet i j)]` for ALL `a : ℝ`. -/
+theorem lintegral_exp_xiPairNet_le (i j : H) (a : ℝ) :
+    ∫⁻ θ : HyperSpace H R,
+        ENNReal.ofReal (Real.exp (a * PathSample.xiPairNet (extractHyper θ) i j))
+        ∂hyperMeasure
+      ≤ ENNReal.ofReal (2 * Real.exp (a ^ 2 / 2)) := by
+  simpa only [scoreVariance_one, mul_one] using
+    lintegral_exp_network_max_le (R := R) i j a
 
 /-- **Master regime-coordinate integration lemma (`lintegral_regimeCoord`):**
 on any probability space `(Ω, P)`, if `A : Ω → ℝ≥0∞` and `M : Ω → ℤ` are measurable and for
@@ -534,10 +566,86 @@ theorem inv_convex_comb_le {w m₁ m₂ : ℝ} (hw0 : 0 < w) (hw1 : w < 1)
   have h2 : 0 ≤ (1 - w) * (m₂ / m₁) := by nlinarith [div_pos hm₂ hm₁]
   linarith
 
-/-- Master regime-weighted sum integration over `hyperMeasure`: if `C θ m` (`≥ 0`) is independent
-of the switching coordinates `Ssw` for each `m : ℤ` and satisfies `∫⁻ θ, ofReal (C θ m) ≤ C_bar`,
-then `∫⁻ θ, ofReal (∑ m ∈ Icc (reg s) (reg t), C θ m * len θ m) ≤ ofReal (C_bar * (t - s))`. -/
-theorem hyperMeasure_regime_weighted_sum_le
+/-- At each time there is exactly one active pair of rates. Keep its
+time dependence until after integration over the physical population. -/
+private theorem integrated_rates_le {sw : Time → ℝ} {switchRate : ℝ}
+    (hm : Monotone sw) (hl : 0 ≤ switchRate) {r₁ r₂ : ℤ → Time → ℝ}
+    {M₁ M₂ a b : ℤ → ℝ} {C : ℤ → Time → ℝ}
+    (hc₁ : ∀ m, Continuous (r₁ m)) (hc₂ : ∀ m, Continuous (r₂ m))
+    (hn₁ : ∀ m u, 0 ≤ r₁ m u) (hn₂ : ∀ m u, 0 ≤ r₂ m u)
+    (hb₁ : ∀ m u, r₁ m u ≤ M₁ m) (hb₂ : ∀ m u, r₂ m u ≤ M₂ m)
+    (ha : ∀ m, 0 ≤ a m) (hb : ∀ m, 0 ≤ b m)
+    (hC : ∀ m u, a m * r₁ m u + b m * r₂ m u ≤ C m u) {s t : Time} (hst : s ≤ t) :
+    ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx sw switchRate s) (regimeIdx sw switchRate t),
+      (a m * (regimeCumIntensity sw switchRate r₁ m t - regimeCumIntensity sw switchRate r₁ m s) +
+       b m * (regimeCumIntensity sw switchRate r₂ m t - regimeCumIntensity sw switchRate r₂ m s))) ≤
+      ∫⁻ u in Set.Ioc s t, ENNReal.ofReal (C (regimeIdx sw switchRate u) u) := by
+  let I := Finset.Icc (regimeIdx sw switchRate s) (regimeIdx sw switchRate t)
+  let F (m : ℤ) (u : Time) :=
+    a m * (if regimeIdx sw switchRate u = m then r₁ m u else 0) +
+    b m * (if regimeIdx sw switchRate u = m then r₂ m u else 0)
+  have h₁ (m) := (intervalIntegrable_regimeRate hm hl m (hc₁ m) (hn₁ m) (hb₁ m) s t).const_mul (a m)
+  have h₂ (m) := (intervalIntegrable_regimeRate hm hl m (hc₂ m) (hn₂ m) (hb₂ m) s t).const_mul (b m)
+  have hi (m) (_ : m ∈ I) : IntervalIntegrable (F m) volume s t := (h₁ m).add (h₂ m)
+  have he (m) : a m * (regimeCumIntensity sw switchRate r₁ m t - regimeCumIntensity sw switchRate r₁ m s) +
+      b m * (regimeCumIntensity sw switchRate r₂ m t - regimeCumIntensity sw switchRate r₂ m s) =
+      ∫ u in s..t, F m u := by
+    rw [regimeCumIntensity_sub hm hl m (hc₁ m) (hn₁ m) (hb₁ m),
+      regimeCumIntensity_sub hm hl m (hc₂ m) (hn₂ m) (hb₂ m),
+      ← intervalIntegral.integral_const_mul, ← intervalIntegral.integral_const_mul,
+      ← intervalIntegral.integral_add (h₁ m) (h₂ m)]
+  simp_rw [he]
+  have hn (u : Time) : 0 ≤ ∑ m ∈ I, F m u := by
+    refine Finset.sum_nonneg fun m _ => ?_
+    unfold F
+    split_ifs
+    · exact add_nonneg (mul_nonneg (ha m) (hn₁ m u)) (mul_nonneg (hb m) (hn₂ m u))
+    · simp
+  rw [← intervalIntegral.integral_finsetSum hi, intervalIntegral.integral_of_le hst,
+    ofReal_integral_eq_lintegral_ofReal (integrable_finsetSum I fun m h => (hi m h).1)
+      (Eventually.of_forall hn)]
+  refine setLIntegral_mono' measurableSet_Ioc fun u hu => ENNReal.ofReal_le_ofReal ?_
+  have mem : regimeIdx sw switchRate u ∈ I :=
+    Finset.mem_Icc.mpr ⟨regimeIdx_mono hm hl hu.1.le, regimeIdx_mono hm hl hu.2⟩
+  rw [Finset.sum_eq_single_of_mem _ mem]
+  · simpa only [F, ↓reduceIte] using hC (regimeIdx sw switchRate u) u
+  · intro m _ hne
+    simp [F, Ne.symm hne]
+
+/-- The switch process chooses an index. Only independence from the
+selector is needed, even if the caps at different indices are correlated. -/
+private theorem selected_bound {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {M : Ω → ℤ} (hm : Measurable M)
+    {F : ℤ → Ω → ℝ≥0∞} (hf : ∀ m, Measurable (F m))
+    (hind : ∀ m, IndepFun (F m) M P) {c : ℝ≥0∞}
+    (hc : ∀ m, ∫⁻ θ, F m θ ∂P ≤ c) :
+    ∫⁻ θ, F (M θ) θ ∂P ≤ c := by
+  let w (m : ℤ) (θ : Ω) : ℝ≥0∞ := if M θ = m then 1 else 0
+  have hw (m) : Measurable (w m) :=
+    Measurable.ite (hm (measurableSet_singleton m)) measurable_const measurable_const
+  have hsum (g : ℤ → ℝ≥0∞) (θ : Ω) : ∑' m, g m * w m θ = g (M θ) := by
+    rw [tsum_eq_single (M θ)]
+    · simp [w]
+    · intro m hne
+      simp [w, Ne.symm hne]
+  have he (θ : Ω) : F (M θ) θ = ∑' m, F m θ * w m θ := (hsum (fun m => F m θ) θ).symm
+  have h1 (θ : Ω) : ∑' m, w m θ = 1 := by simpa using hsum (fun _ => 1) θ
+  simp_rw [he]
+  rw [lintegral_tsum (f := fun m θ => F m θ * w m θ) (fun m => ((hf m).mul (hw m)).aemeasurable)]
+  calc
+    _ ≤ ∑' m, c * ∫⁻ θ, w m θ ∂P := by
+      refine tsum_le_tsum fun m => ?_
+      have hi : IndepFun (F m) (w m) P :=
+        (hind m).comp measurable_id (φ := id) (ψ := fun k => if k = m then 1 else 0)
+          (measurable_of_countable _)
+      rw [lintegral_mul_of_indepFun (hf m) (hw m) hi]
+      exact mul_le_mul_left (hc m) _
+    _ = c := by
+      rw [ENNReal.tsum_mul_left, ← lintegral_tsum fun m => (hw m).aemeasurable]
+      simp_rw [h1]
+      simp
+
+private theorem active_cap_le
     {Ssw : Set (HyperCoord H R)}
     {sw : HyperSpace H R → Time → ℝ} {lamSw : HyperSpace H R → ℝ}
     {sw' : ((k : Ssw) → k.1.Val) → Time → ℝ} {lamSw' : ((k : Ssw) → k.1.Val) → ℝ}
@@ -545,113 +653,40 @@ theorem hyperMeasure_regime_weighted_sum_le
     (hlam_eq : ∀ θ, lamSw θ = lamSw' fun k => θ k.1)
     (hsw_m : ∀ u, Measurable fun v => sw' v u)
     (hsw_rc : ∀ v u, ContinuousWithinAt (sw' v) (Set.Ici u) u)
-    (hsw_mono : ∀ θ, Monotone (sw θ))
-    (hlam_m : Measurable lamSw') (hlam_nn : ∀ θ, 0 ≤ lamSw θ)
-    {C : HyperSpace H R → ℤ → ℝ} {C_bar : ℝ}
-    (hC_nn : ∀ θ m, 0 ≤ C θ m) (hC_bar : 0 ≤ C_bar)
-    (hC_meas : ∀ m, Measurable fun θ => C θ m)
-    (hC_ind : ∀ m, IndepFun (fun θ => ENNReal.ofReal (C θ m))
+    (hlam_m : Measurable lamSw')
+    {C : HyperSpace H R → ℤ → Time → ℝ} {b : ℝ} (hb : 0 ≤ b)
+    (hC_m : ∀ m, Measurable fun p : HyperSpace H R × Time => C p.1 m p.2)
+    (hC_ind : ∀ m u, IndepFun (fun θ => ENNReal.ofReal (C θ m u))
         (fun θ (k : Ssw) => θ k.1) hyperMeasure)
-    (hC_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (C θ m) ∂hyperMeasure ≤ ENNReal.ofReal C_bar)
-    {s t : Time} (hst : s ≤ t) :
-    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-        (regimeIdx (sw θ) (lamSw θ) t),
-        C θ m * (∫ u in s..t, if regimeIdx (sw θ) (lamSw θ) u = m then (1 : ℝ) else 0))
-        ∂hyperMeasure
-      ≤ ENNReal.ofReal (C_bar * (t - s)) := by
-  let len' : ((k : Ssw) → k.1.Val) → ℤ → ℝ := fun v m =>
-    ∫ u in s..t, if regimeIdx (sw' v) (lamSw' v) u = m then (1 : ℝ) else 0
-  let len : HyperSpace H R → ℤ → ℝ := fun θ m =>
-    ∫ u in s..t, if regimeIdx (sw θ) (lamSw θ) u = m then (1 : ℝ) else 0
-  have hlen_eq : ∀ θ m, len θ m = len' (fun k => θ k.1) m := fun θ m => by
-    dsimp only [len, len']; rw [hsw_eq θ, hlam_eq θ]
-  have hlen'_m : ∀ m, Measurable fun v => len' v m := fun m => by
-    have hreg := measurable_regimeIdx_uncurry hsw_m hsw_rc hlam_m
-    have hms : MeasurableSet {p : ((k : Ssw) → k.1.Val) × Time |
-        regimeIdx (sw' p.1) (lamSw' p.1) p.2 = m} :=
-      (measurableSet_singleton m).preimage hreg
-    have hint_m : Measurable fun p : ((k : Ssw) → k.1.Val) × Time =>
-        if regimeIdx (sw' p.1) (lamSw' p.1) p.2 = m then (1 : ℝ) else 0 :=
-      measurable_const.ite hms measurable_const
-    have heq : (fun v => len' v m) = fun v =>
-        ∫ u, (if regimeIdx (sw' v) (lamSw' v) u = m then (1 : ℝ) else 0)
-          ∂(volume.restrict (Set.Ioc s t)) := by
-      funext v; dsimp only [len']; rw [intervalIntegral.integral_of_le hst]
-    rw [heq]
-    exact (hint_m.stronglyMeasurable.integral_prod_right').measurable
-  have hlen_m : ∀ m, Measurable fun θ : HyperSpace H R => len θ m := fun m => by
-    have heq : (fun θ : HyperSpace H R => len θ m)
-        = (fun v => len' v m) ∘ fun θ (k : Ssw) => θ k.1 := funext fun θ => hlen_eq θ m
-    rw [heq]
-    exact (hlen'_m m).comp (measurable_pi_iff.mpr fun k => measurable_pi_apply k.1)
-  have hlen_zero_of_not_mem : ∀ θ m,
-      m ∉ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s) (regimeIdx (sw θ) (lamSw θ) t) →
-      len θ m = 0 := fun θ m hm => by
-    dsimp only [len]
-    rw [intervalIntegral.integral_congr (g := fun _ => (0 : ℝ)) fun u hu => ?_]
-    · exact intervalIntegral.integral_zero
-    rw [Set.uIcc_of_le hst] at hu
-    rw [ite_eq_right]
-    intro heq
-    exact hm (Finset.mem_Icc.mpr (heq ▸ ⟨regimeIdx_mono (hsw_mono θ) (hlam_nn θ) hu.1,
-      regimeIdx_mono (hsw_mono θ) (hlam_nn θ) hu.2⟩))
-  have hpt_eq : ∀ θ : HyperSpace H R,
-      ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-          (regimeIdx (sw θ) (lamSw θ) t), C θ m * len θ m)
-        = ∑' m : ℤ, ENNReal.ofReal (C θ m) * ENNReal.ofReal (len θ m) := fun θ => by
-    rw [ENNReal.ofReal_sum_of_nonneg fun m _ =>
-        mul_nonneg (hC_nn θ m) (regime_len_nonneg hst m)]
-    rw [tsum_eq_sum (s := Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-        (regimeIdx (sw θ) (lamSw θ) t))]
-    · exact Finset.sum_congr rfl fun m _ => ENNReal.ofReal_mul (hC_nn θ m)
-    · intro m hm; rw [hlen_zero_of_not_mem θ m hm, ENNReal.ofReal_zero, mul_zero]
-  have hlen_tsum : ∀ θ : HyperSpace H R,
-      (∑' m : ℤ, ENNReal.ofReal (len θ m)) = ENNReal.ofReal (t - s) := fun θ => by
-    rw [tsum_eq_sum (s := Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-        (regimeIdx (sw θ) (lamSw θ) t))]
-    · rw [← ENNReal.ofReal_sum_of_nonneg fun m _ => regime_len_nonneg hst m,
-        regime_len_sum_eq (hsw_mono θ) (hlam_nn θ) hst]
-    · intro m hm; rw [hlen_zero_of_not_mem θ m hm, ENNReal.ofReal_zero]
-  change ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-      (regimeIdx (sw θ) (lamSw θ) t), C θ m * len θ m) ∂hyperMeasure ≤ _
-  simp_rw [hpt_eq]
-  rw [lintegral_tsum (f := fun m θ => ENNReal.ofReal (C θ m) * ENNReal.ofReal (len θ m)) fun m =>
-    ((ENNReal.measurable_ofReal.comp (hC_meas m)).mul
-      (ENNReal.measurable_ofReal.comp (hlen_m m))).aemeasurable]
-  have hterm_le : ∀ m : ℤ,
-      ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (C θ m) * ENNReal.ofReal (len θ m) ∂hyperMeasure
-        ≤ ENNReal.ofReal C_bar * ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (len θ m) ∂hyperMeasure :=
-    fun m => by
-      have hind_m : IndepFun (fun θ : HyperSpace H R => ENNReal.ofReal (C θ m))
-          (fun θ : HyperSpace H R => ENNReal.ofReal (len θ m)) hyperMeasure := by
-        have hcomp := (hC_ind m).comp measurable_id (ENNReal.measurable_ofReal.comp (hlen'_m m))
-        have heq : ((ENNReal.ofReal ∘ fun v => len' v m) ∘ fun θ (k : Ssw) => θ k.1)
-            = fun θ => ENNReal.ofReal (len θ m) := funext fun θ => by
-          dsimp only [Function.comp_apply]; rw [hlen_eq θ m]
-        rwa [Function.id_comp, heq] at hcomp
-      rw [lintegral_mul_of_indepFun (f := fun θ => ENNReal.ofReal (C θ m))
-        (g := fun θ => ENNReal.ofReal (len θ m))
-        (ENNReal.measurable_ofReal.comp (hC_meas m))
-        (ENNReal.measurable_ofReal.comp (hlen_m m)) hind_m]
-      gcongr; exact hC_int m
-  calc ∑' m : ℤ, ∫⁻ θ, ENNReal.ofReal (C θ m) * ENNReal.ofReal (len θ m) ∂hyperMeasure
-      ≤ ∑' m : ℤ, ENNReal.ofReal C_bar * ∫⁻ θ, ENNReal.ofReal (len θ m) ∂hyperMeasure :=
-        tsum_le_tsum hterm_le
-    _ = ENNReal.ofReal C_bar * ∑' m : ℤ, ∫⁻ θ, ENNReal.ofReal (len θ m) ∂hyperMeasure :=
-        ENNReal.tsum_mul_left
-    _ = ENNReal.ofReal C_bar * ∫⁻ θ, (∑' m : ℤ, ENNReal.ofReal (len θ m)) ∂hyperMeasure := by
-        rw [lintegral_tsum (f := fun m θ => ENNReal.ofReal (len θ m))
-          fun m => (ENNReal.measurable_ofReal.comp (hlen_m m)).aemeasurable]
-    _ = ENNReal.ofReal C_bar * ENNReal.ofReal (t - s) := by
-        simp_rw [hlen_tsum]; rw [lintegral_const, measure_univ, mul_one]
-    _ = ENNReal.ofReal (C_bar * (t - s)) := (ENNReal.ofReal_mul hC_bar).symm
+    (hC_int : ∀ m u, ∫⁻ θ, ENNReal.ofReal (C θ m u) ∂hyperMeasure ≤ ENNReal.ofReal b)
+    {s t : Time} :
+    ∫⁻ θ, ∫⁻ u in Set.Ioc s t,
+        ENNReal.ofReal (C θ (regimeIdx (sw θ) (lamSw θ) u) u) ∂volume ∂hyperMeasure
+      ≤ ENNReal.ofReal (b * (t - s)) := by
+  let M (v : (k : Ssw) → k.1.Val) (u : Time) := regimeIdx (sw' v) (lamSw' v) u
+  let V (θ : HyperSpace H R) (k : Ssw) := θ k.1
+  have hV : Measurable V := measurable_pi_iff.mpr fun k => measurable_pi_apply k.1
+  have hM : Measurable (Function.uncurry M) := measurable_regimeIdx_uncurry hsw_m hsw_rc hlam_m
+  have he (θ) (u) : regimeIdx (sw θ) (lamSw θ) u = M (V θ) u := by rw [hsw_eq, hlam_eq]
+  have hm : Measurable fun p : HyperSpace H R × Time => ENNReal.ofReal (C p.1 (M (V p.1) p.2) p.2) :=
+    ((measurable_from_prod_countable_right
+        (f := fun q : ℤ × (HyperSpace H R × Time) => C q.2.1 q.1 q.2.2) hC_m).comp
+      ((hM.comp ((hV.comp measurable_fst).prodMk measurable_snd)).prodMk measurable_id)).ennreal_ofReal
+  simp_rw [he]
+  rw [lintegral_lintegral_swap hm.aemeasurable]
+  calc
+    _ ≤ ∫⁻ _ in Set.Ioc s t, ENNReal.ofReal b := by
+      refine lintegral_mono fun u => ?_
+      have hu : Measurable fun v => M v u := hM.comp (measurable_id.prodMk measurable_const)
+      exact selected_bound (hu.comp hV)
+        (F := fun m θ => ENNReal.ofReal (C θ m u))
+        (fun m => ((hC_m m).comp (measurable_id.prodMk measurable_const)).ennreal_ofReal)
+        (fun m => (hC_ind m u).comp measurable_id hu) (fun m => hC_int m u)
+    _ = _ := by rw [setLIntegral_const, Real.volume_Ioc, ENNReal.ofReal_mul hb]
 
-/-- **Master full-prior `switchedCox` increment & jump-rate theorem:**
-for any `switchedCox` process on `UnifiedSpace H R`, if its instantaneous load is bounded by
-`L_cap θ m` (independent of `Ssw`, mean `≤ E_load`) and its instantaneous total rate is bounded
-by `R_cap θ m` (independent of `Ssw`, mean `≤ E_rate`), then for ALL `s ≤ t`:
-1. `∫⁻ p, ENNReal.ofReal (X p t - X p s) ∂unifiedMeasure ≤ ENNReal.ofReal (E_load * (t - s))`,
-2. `unifiedMeasure {p | X p s < X p t} ≤ ENNReal.ofReal (E_rate * (t - s))`. -/
+/-- Integrate both rates over the actual active intervals. The cap at
+each deterministic time may fluctuate with the same path throughout.
+Only the switch coordinates must be independent of each regime's cap. -/
 theorem switchedCox_unified_inc_and_jump_le
     {Ssw : Set (HyperCoord H R)}
     {sw : HyperSpace H R → Time → ℝ} {lamSw : HyperSpace H R → ℝ}
@@ -678,18 +713,17 @@ theorem switchedCox_unified_inc_and_jump_le
     (hcell₂_m : ∀ m, Measurable fun ω => cell₂ ω m)
     (hlaw₁ : ∀ m, HasLaw (fun ω => cell₁ ω m) (cellsLaw 1 unitExp) dynMeasure)
     (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) dynMeasure)
-    {L_cap R_cap : HyperSpace H R → ℤ → ℝ} {E_load E_rate : ℝ}
-    (hL_nn : ∀ θ m, 0 ≤ L_cap θ m) (hR_nn : ∀ θ m, 0 ≤ R_cap θ m)
+    {L_cap R_cap : HyperSpace H R → ℤ → Time → ℝ} {E_load E_rate : ℝ}
     (hEl : 0 ≤ E_load) (hEr : 0 ≤ E_rate)
-    (hL_le : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u ≤ L_cap θ m)
-    (hR_le : ∀ θ m u, rate₁ θ m u + rate₂ θ m u ≤ R_cap θ m)
-    (hL_m : ∀ m, Measurable fun θ => L_cap θ m) (hR_m : ∀ m, Measurable fun θ => R_cap θ m)
-    (hL_ind : ∀ m, IndepFun (fun θ => ENNReal.ofReal (L_cap θ m))
+    (hL_le : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u ≤ L_cap θ m u)
+    (hR_le : ∀ θ m u, rate₁ θ m u + rate₂ θ m u ≤ R_cap θ m u)
+    (hL_m : ∀ m, Measurable fun p : HyperSpace H R × Time => L_cap p.1 m p.2) (hR_m : ∀ m, Measurable fun p : HyperSpace H R × Time => R_cap p.1 m p.2)
+    (hL_ind : ∀ m u, IndepFun (fun θ => ENNReal.ofReal (L_cap θ m u))
         (fun θ (k : Ssw) => θ k.1) hyperMeasure)
-    (hR_ind : ∀ m, IndepFun (fun θ => ENNReal.ofReal (R_cap θ m))
+    (hR_ind : ∀ m u, IndepFun (fun θ => ENNReal.ofReal (R_cap θ m u))
         (fun θ (k : Ssw) => θ k.1) hyperMeasure)
-    (hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal E_load)
-    (hR_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (R_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal E_rate)
+    (hL_int : ∀ m u, ∫⁻ θ, ENNReal.ofReal (L_cap θ m u) ∂hyperMeasure ≤ ENNReal.ofReal E_load)
+    (hR_int : ∀ m u, ∫⁻ θ, ENNReal.ofReal (R_cap θ m u) ∂hyperMeasure ≤ ENNReal.ofReal E_rate)
     {s t : Time} (hst : s ≤ t) :
     let X : UnifiedSpace H R → Time → ℝ := fun p =>
       switchedCox (sw p.1) (lamSw p.1) (rate₁ p.1) (rate₂ p.1) (mean₁ p.1) (mean₂ p.1)
@@ -722,10 +756,6 @@ theorem switchedCox_unified_inc_and_jump_le
       (hnn₁ p.1) (hnn₂ p.1) (hbdd₁ p.1) (hbdd₂ p.1) (hm₁ p.1) (hm₂ p.1)
       (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _)
       (fun _ => pausedPath_monotone _) (fun _ => pausedPath_monotone _)
-  have hlen_int : ∀ θ m, IntervalIntegrable
-      (fun u => if regimeIdx (sw θ) (lamSw θ) u = m then (1 : ℝ) else 0) volume s t := fun θ m =>
-    intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) (phaseRate := fun _ _ => (1 : ℝ)) m
-      continuous_const (fun _ => zero_le_one) (M := 1) (fun _ => le_rfl) s t
   constructor
   · -- Part 1: expected increment
     have hX_le : ∀ p : UnifiedSpace H R, X p t - X p s ≤ raw p t - raw p s := fun p => by
@@ -738,10 +768,8 @@ theorem switchedCox_unified_inc_and_jump_le
           lintegral_mono fun p => ENNReal.ofReal_le_ofReal (hX_le p)
       _ = ∫⁻ θ, ∫⁻ ω, ENNReal.ofReal (raw (θ, ω) t - raw (θ, ω) s) ∂dynMeasure ∂hyperMeasure :=
           lintegral_prod _ (ENNReal.measurable_ofReal.comp (hraw_t.sub hraw_s)).aemeasurable
-      _ ≤ ∫⁻ θ, ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-            (regimeIdx (sw θ) (lamSw θ) t),
-            L_cap θ m * (∫ u in s..t, if regimeIdx (sw θ) (lamSw θ) u = m then (1 : ℝ) else 0))
-            ∂hyperMeasure := by
+      _ ≤ ∫⁻ θ, ∫⁻ u in Set.Ioc s t,
+          ENNReal.ofReal (L_cap θ (regimeIdx (sw θ) (lamSw θ) u) u) ∂volume ∂hyperMeasure := by
           refine lintegral_mono fun θ => ?_
           have hraw_eq : ∀ ω, raw (θ, ω) t - raw (θ, ω) s
               = ∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s) (regimeIdx (sw θ) (lamSw θ) t),
@@ -841,30 +869,11 @@ theorem switchedCox_unified_inc_and_jump_le
                 ENNReal.ofReal_add (mul_nonneg (hm₁ θ m) (sub_nonneg.mpr (hI1_nn m)))
                   (mul_nonneg (hm₂ θ m) (sub_nonneg.mpr (hI2_nn m)))]
           rw [hsum_eq]
-          refine ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun m _ => ?_)
-          rw [regimeCumIntensity_sub (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-              (hbdd₁ θ m) s t,
-            regimeCumIntensity_sub (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-              (hbdd₂ θ m) s t,
-            ← intervalIntegral.integral_const_mul, ← intervalIntegral.integral_const_mul,
-            ← intervalIntegral.integral_add
-              ((intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-                (hbdd₁ θ m) s t).const_mul _)
-              ((intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-                (hbdd₂ θ m) s t).const_mul _),
-            ← intervalIntegral.integral_const_mul]
-          refine intervalIntegral.integral_mono_on hst
-            (((intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-                (hbdd₁ θ m) s t).const_mul _).add
-             ((intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-                (hbdd₂ θ m) s t).const_mul _))
-            ((hlen_int θ m).const_mul _) fun u _ => ?_
-          split_ifs
-          · linarith [hL_le θ m u]
-          · simp
+          exact integrated_rates_le (hsw_mono θ) (hlam_nn θ) (hcont₁ θ) (hcont₂ θ)
+            (hnn₁ θ) (hnn₂ θ) (hbdd₁ θ) (hbdd₂ θ) (hm₁ θ) (hm₂ θ) (hL_le θ) hst
       _ ≤ ENNReal.ofReal (E_load * (t - s)) :=
-          hyperMeasure_regime_weighted_sum_le hsw_eq hlam_eq hsw_m hsw_rc hsw_mono hlam_m hlam_nn
-            hL_nn hEl hL_m hL_ind hL_int hst
+          active_cap_le hsw_eq hlam_eq hsw_m hsw_rc hlam_m
+            hEl hL_m hL_ind hL_int
   · -- Part 2: jump probability
     have hsub : {p : UnifiedSpace H R | X p s < X p t}
         ⊆ {p : UnifiedSpace H R | raw p s < raw p t} := fun p hlt => by
@@ -879,10 +888,8 @@ theorem switchedCox_unified_inc_and_jump_le
         ≤ unifiedMeasure {p : UnifiedSpace H R | raw p s < raw p t} := measure_mono hsub
       _ = ∫⁻ θ, dynMeasure {ω | raw (θ, ω) s < raw (θ, ω) t} ∂hyperMeasure := by
           unfold unifiedMeasure; rw [Measure.prod_apply hmeas_raw]; rfl
-      _ ≤ ∫⁻ θ, ENNReal.ofReal (∑ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s)
-            (regimeIdx (sw θ) (lamSw θ) t),
-            R_cap θ m * (∫ u in s..t, if regimeIdx (sw θ) (lamSw θ) u = m then (1 : ℝ) else 0))
-            ∂hyperMeasure := by
+      _ ≤ ∫⁻ θ, ∫⁻ u in Set.Ioc s t,
+          ENNReal.ofReal (R_cap θ (regimeIdx (sw θ) (lamSw θ) u) u) ∂volume ∂hyperMeasure := by
           refine lintegral_mono fun θ => ?_
           have hsub_ω : {ω | raw (θ, ω) s < raw (θ, ω) t}
               ⊆ ⋃ m ∈ Finset.Icc (regimeIdx (sw θ) (lamSw θ) s) (regimeIdx (sw θ) (lamSw θ) t),
@@ -979,29 +986,14 @@ theorem switchedCox_unified_inc_and_jump_le
                   exact Finset.sum_congr rfl fun m _ =>
                     (ENNReal.ofReal_add (sub_nonneg.mpr (hI1_nn m))
                       (sub_nonneg.mpr (hI2_nn m))).symm
-          refine hstep1.trans (ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun m _ => ?_))
-          rw [regimeCumIntensity_sub (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-              (hbdd₁ θ m) s t,
-            regimeCumIntensity_sub (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-              (hbdd₂ θ m) s t,
-            ← intervalIntegral.integral_add
-              (intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-                (hbdd₁ θ m) s t)
-              (intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-                (hbdd₂ θ m) s t),
-            ← intervalIntegral.integral_const_mul]
-          refine intervalIntegral.integral_mono_on hst
-            ((intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₁ θ m) (hnn₁ θ m)
-                (hbdd₁ θ m) s t).add
-             (intervalIntegrable_regimeRate (hsw_mono θ) (hlam_nn θ) m (hcont₂ θ m) (hnn₂ θ m)
-                (hbdd₂ θ m) s t))
-            ((hlen_int θ m).const_mul _) fun u _ => ?_
-          split_ifs
-          · linarith [hR_le θ m u]
-          · simp
+          refine hstep1.trans ?_
+          simpa only [one_mul] using integrated_rates_le (hsw_mono θ) (hlam_nn θ)
+            (hcont₁ θ) (hcont₂ θ) (hnn₁ θ) (hnn₂ θ) (hbdd₁ θ) (hbdd₂ θ)
+            (a := fun _ => 1) (b := fun _ => 1) (C := R_cap θ) (fun _ => zero_le_one)
+            (fun _ => zero_le_one) (by simpa only [one_mul] using hR_le θ) hst
       _ ≤ ENNReal.ofReal (E_rate * (t - s)) :=
-          hyperMeasure_regime_weighted_sum_le hsw_eq hlam_eq hsw_m hsw_rc hsw_mono hlam_m hlam_nn
-            hR_nn hEr hR_m hR_ind hR_int hst
+          active_cap_le hsw_eq hlam_eq hsw_m hsw_rc hlam_m
+            hEr hR_m hR_ind hR_int
 
 /-- Elementary dyadic series bound `∑' k : ℕ, 2 ^ (k + 1) / (2 ^ k / 2 + 1) ^ 2 ≤ 43 / 9`. -/
 theorem tsum_dyadic_chebyshev_le :

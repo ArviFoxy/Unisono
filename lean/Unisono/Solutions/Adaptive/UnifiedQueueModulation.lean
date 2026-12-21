@@ -3,9 +3,6 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Mathlib.Analysis.SpecialFunctions.Sigmoid
 public import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 @[expose] public noncomputable section
 
@@ -14,117 +11,288 @@ namespace Unisono.Solutions.Adaptive.Unified.QueueModulation
 open MeasureTheory ProbabilityTheory
 open scoped ENNReal
 open Unisono.Spec.UnifiedWorld
+open Unisono.Spec Unisono.Spec.Processes
+open scoped NNReal
 
-/-- Ratio to the load bound obtained by replacing the modulation by one. -/
-def factor (z : ℝ) : ℝ := Real.exp (sigmoid (1/2 * z) - 1)
+set_option linter.concreteInstances false
+variable [p : WorldPrior ℝ]
 
-def ratio : ℝ := Real.exp (-63/128)
+/-- Instantaneous ratio to peak load. The amplitude is refreshed at a
+switch. The Gaussian driver remains continuous across the switch. -/
+def factor (z g : ℝ) : ℝ :=
+  Real.exp (sigmoid (p.loadModulationWidth * z) * Real.tanh g - 1)
 
-theorem ratio_mem : ratio ∈ Set.Ioo (0:ℝ) 1 :=
-  ⟨Real.exp_pos _, Real.exp_lt_one_iff.mpr (by norm_num)⟩
+def ratio : ℝ := Real.exp (-1) * Real.cosh (1/2) *
+  min (Real.cosh (1/2)) (Real.exp ((p.loadModulationWidth / 4) ^ 2 / 2))
 
-theorem factor_pos (z : ℝ) : 0 < factor z := Real.exp_pos _
+theorem ratio_mem : ratio ∈ Set.Ioo (0:ℝ) 1 := by
+  have h := Real.cosh_pos (1/2)
+  have hlt : Real.cosh (1/2) < Real.exp (1/2) := by
+    rw [Real.cosh_eq]
+    linarith only [Real.exp_lt_exp.mpr (by norm_num : -(1/2:ℝ) < 1/2)]
+  refine ⟨mul_pos (mul_pos (Real.exp_pos _) h) (lt_min h (Real.exp_pos _)), ?_⟩
+  calc
+    ratio ≤ Real.exp (-1) * Real.cosh (1/2) * Real.cosh (1/2) :=
+      mul_le_mul_of_nonneg_left (min_le_left _ _) (mul_pos (Real.exp_pos _) h).le
+    _ < Real.exp (-1) * Real.exp (1/2) * Real.exp (1/2) :=
+      (mul_lt_mul_of_pos_right (mul_lt_mul_of_pos_left hlt (Real.exp_pos _)) h).trans
+        (mul_lt_mul_of_pos_left hlt (mul_pos (Real.exp_pos _) (Real.exp_pos _)))
+    _ = 1 := by rw [← Real.exp_add, ← Real.exp_add]; norm_num
 
-theorem factor_measurable : Measurable factor :=
-  (measurable_sigmoid.comp (measurable_id.const_mul (1/2 : ℝ)) |>.sub_const 1).exp
+theorem factor_pos (z g : ℝ) : 0 < factor z g := Real.exp_pos _
 
-theorem modulation_le (x y : ℝ) : sigmoid x * Real.tanh y ≤ sigmoid x :=
-  mul_le_of_le_one_right (sigmoid_pos _).le
-    ((le_abs_self _).trans (Unisono.Spec.Streaming.abs_tanh_le_one _))
+theorem factor_measurable : Measurable (Function.uncurry factor) :=
+  (((measurable_sigmoid.comp (measurable_fst.const_mul _)).mul
+    (Streaming.continuous_tanh.measurable.comp measurable_snd)).sub_const 1).exp
 
-private theorem centered (x : ℝ) : |sigmoid (1/2 * x) - 1/2| ≤ |1/8 * x| := by
+omit p in
+private theorem centered (w x : ℝ) : |sigmoid (w * x) - 1/2| ≤ |w / 4 * x| := by
   have hd (t : ℝ) (_ : t ∈ Set.univ) : ‖Real.sigmoid t * (1 - Real.sigmoid t)‖ ≤ 1/4 := by
     rw [Real.norm_eq_abs, abs_of_nonneg
       (mul_nonneg (Real.sigmoid_nonneg _) (sub_nonneg.mpr (Real.sigmoid_le_one _)))]
     nlinarith only [sq_nonneg (Real.sigmoid t - 1/2)]
   have h := (convex_univ : Convex ℝ (Set.univ : Set ℝ)).norm_image_sub_le_of_norm_hasDerivWithin_le
     (fun t _ => (Real.hasDerivAt_sigmoid t).hasDerivWithinAt) hd
-    (Set.mem_univ 0) (Set.mem_univ (1/2 * x))
-  rw [Real.sigmoid_zero, ← one_div, sub_zero, Real.norm_eq_abs, Real.norm_eq_abs,
-    abs_mul, abs_of_pos (by norm_num : (0:ℝ) < 1/2)] at h
-  rw [abs_mul, abs_of_pos (by norm_num : (0:ℝ) < 1/8)]
-  exact h.trans_eq (by ring)
+    (Set.mem_univ 0) (Set.mem_univ (w * x))
+  rw [Real.sigmoid_zero, ← one_div, sub_zero, Real.norm_eq_abs, Real.norm_eq_abs] at h
+  rw [show w / 4 * x = 1/4 * (w*x) by ring, abs_mul,
+    abs_of_pos (by norm_num : (0:ℝ) < 1/4)]
+  exact h
 
-/-- Reflect one Gaussian coordinate. The centered logistic amplitude is
-odd and contracts by at least a factor of eight. -/
-private theorem reflected (z : ℝ) :
-    factor z + factor (-z) ≤ Real.exp (-1/2) *
-      (Real.exp (1/8 * z) + Real.exp (1/8 * (-z))) := by
-  have h := Real.cosh_le_cosh.mpr (centered z)
-  rw [Real.cosh_eq, Real.cosh_eq, div_le_div_iff_of_pos_right (by norm_num : (0:ℝ) < 2)] at h
-  have hz : sigmoid (1/2 * (-z)) = 1 - sigmoid (1/2 * z) := by
-    rw [mul_neg]
-    linarith only [sigmoid_add_neg (1/2 * z)]
-  unfold factor
-  rw [hz, mul_neg, show sigmoid (1/2 * z) - 1 = -1/2 + (sigmoid (1/2 * z) - 1/2) by ring,
-    show 1 - sigmoid (1/2 * z) - 1 = -1/2 + -(sigmoid (1/2 * z) - 1/2) by ring,
-    Real.exp_add, Real.exp_add, ← mul_add]
-  exact mul_le_mul_of_nonneg_left h (Real.exp_pos _).le
+private abbrev normal := gaussianReal 0 1
 
-theorem mean_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
-    {Z : Ω → ℝ} (hm : Measurable Z) (hz : HasLaw Z (gaussianReal 0 1) P) :
-    ∫⁻ ω, ENNReal.ofReal (factor (Z ω)) ∂P ≤ ENNReal.ofReal ratio := by
-  have hn : HasLaw (-Z) (gaussianReal 0 1) P := by
-    simpa only [neg_zero] using gaussianReal_neg hz
-  have hpt (ω : Ω) := ENNReal.ofReal_le_ofReal (reflected (Z ω))
-  simp_rw [ENNReal.ofReal_add (factor_pos _).le (factor_pos _).le,
-    ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_add (Real.exp_pos _).le
-      (Real.exp_pos _).le] at hpt
-  have h := lintegral_mono (μ := P) hpt
-  have he := (hz.lintegral_comp factor_measurable.ennreal_ofReal.aemeasurable).trans
-    (hn.lintegral_comp factor_measurable.ennreal_ofReal.aemeasurable).symm
-  erw [lintegral_add_left (factor_measurable.comp hm).ennreal_ofReal,
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left (by fun_prop),
-    lintegral_exp_of_hasLaw_gaussian hz, lintegral_exp_of_hasLaw_gaussian hn, ← he,
-    mul_add, ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← Real.exp_add,
-    show (-1/2:ℝ) + (1/8)^2/2 = -63/128 by norm_num] at h
+-- Reflection at one fixed time. No independence across times is used.
+omit p in
+private theorem reflect_le {f g : ℝ → ℝ} (hf : Measurable f) (hg : Measurable g)
+    (hnf : ∀ z, 0 ≤ f z) (hng : ∀ z, 0 ≤ g z)
+    (h : ∀ z, f z + f (-z) ≤ g z + g (-z)) :
+    ∫⁻ z, ENNReal.ofReal (f z) ∂normal ≤ ∫⁻ z, ENNReal.ofReal (g z) ∂normal := by
+  have hn : HasLaw (fun z : ℝ => -z) normal normal := by
+    simpa only [neg_zero, Pi.neg_def, id_eq, normal] using gaussianReal_neg (show HasLaw id (gaussianReal 0 1) normal from
+      ⟨measurable_id.aemeasurable, Measure.map_id⟩)
+  have pt (z : ℝ) := ENNReal.ofReal_le_ofReal (h z)
+  simp_rw [ENNReal.ofReal_add (hnf _) (hnf _), ENNReal.ofReal_add (hng _) (hng _)] at pt
+  have hi := lintegral_mono (μ := normal) pt
+  erw [lintegral_add_left hf.ennreal_ofReal, lintegral_add_left hg.ennreal_ofReal,
+    hn.lintegral_comp hf.ennreal_ofReal.aemeasurable,
+    hn.lintegral_comp hg.ennreal_ofReal.aemeasurable] at hi
   by_contra! hlt
-  exact (ENNReal.add_lt_add hlt hlt).not_ge h
+  exact (ENNReal.add_lt_add hlt hlt).not_ge hi
 
-variable {H : Type} {R : ℕ} {T : Set (HyperCoord H R)}
-  {Z C : HyperSpace H R → ℝ}
+private theorem driver_le (z : ℝ) :
+    ∫⁻ g, ENNReal.ofReal (factor z g) ∂normal ≤
+      ENNReal.ofReal (Real.exp (-1) * Real.cosh (sigmoid (p.loadModulationWidth * z))) := by
+  let a := sigmoid (p.loadModulationWidth * z)
+  let c := Real.exp (-1) * Real.cosh a
+  have h (g : ℝ) : factor z g + factor z (-g) ≤ c + c := by
+    have hcosh : Real.cosh (a * Real.tanh g) ≤ Real.cosh a :=
+      Real.cosh_le_cosh.mpr (by
+        rw [abs_mul]
+        exact mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_le_one _))
+    change Real.exp (a * Real.tanh g - 1) + Real.exp (a * Real.tanh (-g) - 1) ≤ _
+    rw [Real.tanh_neg, mul_neg, sub_eq_add_neg, sub_eq_add_neg, Real.exp_add, Real.exp_add]
+    rw [Real.cosh_eq (a * Real.tanh g)] at hcosh
+    unfold c
+    linarith only [mul_le_mul_of_nonneg_right hcosh (Real.exp_pos (-1)).le]
+  have hm : Measurable (factor z) := factor_measurable.comp (measurable_const.prodMk measurable_id)
+  have hi := reflect_le (g := fun _ => c) hm measurable_const (fun g => (factor_pos z g).le)
+    (fun _ => (mul_pos (Real.exp_pos _) (Real.cosh_pos a)).le) h
+  rwa [lintegral_const, measure_univ, mul_one] at hi
 
-/-- The amplitude is independent of the unscaled cap. Their product
-is independent of the coordinates selecting the current regime. -/
-structure Separate (T : Set (HyperCoord H R)) (Z C : HyperSpace H R → ℝ) : Prop where
-  amplitude : IndepFun (fun θ => ENNReal.ofReal (factor (Z θ)))
-    (fun θ => ENNReal.ofReal (C θ)) hyperMeasure
-  switches : IndepFun (fun θ => ENNReal.ofReal (factor (Z θ) * C θ))
-    (fun θ (k : T) => θ k.1) hyperMeasure
+omit p in
+private theorem amplitude_le (w : ℝ) :
+    ∫⁻ z, ENNReal.ofReal (Real.cosh (sigmoid (w*z))) ∂normal ≤
+      ENNReal.ofReal (Real.cosh (1/2) *
+        min (Real.cosh (1/2)) (Real.exp ((w / 4)^2 / 2))) := by
+  let f (z : ℝ) := Real.cosh (sigmoid (w*z))
+  have hm : Measurable f := (measurable_sigmoid.comp (measurable_id.const_mul w)).cosh
+  have he (z : ℝ) : f z + f (-z) =
+      2 * Real.cosh (1/2) * Real.cosh (sigmoid (w*z) - 1/2) := by
+    let d := sigmoid (w*z) - 1/2
+    have h₁ : f z = Real.cosh (1/2 + d) := by unfold f d; congr 1; ring
+    have h₂ : f (-z) = Real.cosh (1/2 - d) := by
+      unfold f d
+      rw [mul_neg]
+      congr 1
+      linarith only [sigmoid_add_neg (w*z)]
+    rw [h₁, h₂, Real.cosh_add (1/2) d, Real.cosh_sub (1/2) d]
+    unfold d
+    ring
+  have hp := Real.cosh_pos (1/2)
+  rw [mul_min_of_nonneg _ _ hp.le, ENNReal.ofReal_min]
+  refine le_min ?_ ?_
+  · have hu (z) : |sigmoid (w*z) - 1/2| ≤ |(1/2:ℝ)| := by
+      rw [abs_of_pos (by norm_num : (0:ℝ) < 1/2), abs_le]
+      constructor <;> linarith only [sigmoid_pos (w*z), sigmoid_lt_one (w*z)]
+    have hi := reflect_le (g := fun _ => Real.cosh (1/2) * Real.cosh (1/2))
+      hm measurable_const (fun _ => (Real.cosh_pos _).le) (fun _ => (mul_pos hp hp).le)
+      (fun z => by
+        rw [he]
+        exact (mul_le_mul_of_nonneg_left (Real.cosh_le_cosh.mpr (hu z))
+          (by positivity : 0 ≤ 2 * Real.cosh (1/2))).trans_eq (by ring))
+    rwa [lintegral_const, measure_univ, mul_one] at hi
+  · let g (z : ℝ) := Real.cosh (1/2) * Real.exp (w/4*z)
+    have hi := reflect_le (g := g) hm (by unfold g; fun_prop)
+      (fun _ => (Real.cosh_pos _).le) (fun _ => (mul_pos hp (Real.exp_pos _)).le)
+      (fun z => by
+        rw [he]
+        refine (mul_le_mul_of_nonneg_left (Real.cosh_le_cosh.mpr (centered w z))
+          (by positivity : 0 ≤ 2 * Real.cosh (1/2))).trans_eq ?_
+        unfold g
+        rw [Real.cosh_eq (w/4*z), mul_neg]
+        ring)
+    exact hi.trans_eq (lintegral_const_mul_exp_gaussianReal hp.le)
 
-theorem separate_of_disjoint (i : HyperCoord H R) (read : i.Val → ℝ)
-    (hm : Measurable read) (he : ∀ θ, Z θ = read (θ i))
-    {S : Set (HyperCoord H R)} (hd : Disjoint S T) (hi : i ∉ S) (ht : i ∉ T)
-    {f' : ((c : S) → c.1.Val) → ℝ≥0∞}
-    (hf : ∀ θ, ENNReal.ofReal (C θ) = f' fun c => θ c.1) (hfm : Measurable f') :
-    Separate T Z C := by
-  let a := fun x => ENNReal.ofReal (factor (read x))
-  have ha : Measurable a := (factor_measurable.comp hm).ennreal_ofReal
+theorem mean_le {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]
+    {Z G : Ω → ℝ} (hz : HasLaw Z (gaussianReal 0 1) P) (hg : HasLaw G (gaussianReal 0 1) P) (hi : IndepFun Z G P) :
+    ∫⁻ θ, ENNReal.ofReal (factor (Z θ) (G θ)) ∂P ≤ ENNReal.ofReal ratio := by
+  have h := (hi.hasLaw_prod hz hg).lintegral_comp factor_measurable.ennreal_ofReal.aemeasurable
+  rw [lintegral_prod _ factor_measurable.ennreal_ofReal.aemeasurable] at h
+  refine h.trans_le ((lintegral_mono driver_le).trans ?_)
+  simp_rw [ENNReal.ofReal_mul (Real.exp_pos (-1)).le]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ratio, mul_assoc, ENNReal.ofReal_mul
+    (Real.exp_pos (-1)).le]
+  exact mul_le_mul_right (amplitude_le _) _
+
+section Coordinates
+
+omit p
+variable {H : Type} {R : ℕ} {S T : Set (HyperCoord H R)}
+  {α β : Type} [MeasurableSpace α] [MeasurableSpace β]
+
+/-- A measurable function of a specified subset of the product coordinates. -/
+structure Reads (S : Set (HyperCoord H R)) (f : HyperSpace H R → α) : Prop where
+  meas : Measurable f
+  agree : ∀ θ θ' : HyperSpace H R, (∀ i ∈ S, θ i = θ' i) → f θ = f θ'
+
+variable {f : HyperSpace H R → α} {g : HyperSpace H R → β}
+
+theorem Reads.coord (i : HyperCoord H R) :
+    Reads {i} (fun θ : HyperSpace H R => θ i) :=
+  ⟨measurable_pi_apply i, fun _ _ h => h i rfl⟩
+
+theorem Reads.pair (hf : Reads S f) (hg : Reads T g) :
+    Reads (S ∪ T) (fun θ => (f θ, g θ)) :=
+  ⟨hf.meas.prodMk hg.meas, fun θ θ' h =>
+    Prod.ext (hf.agree θ θ' fun i hi => h i (Or.inl hi))
+      (hg.agree θ θ' fun i hi => h i (Or.inr hi))⟩
+
+theorem Reads.comp (hf : Reads S f) {v : α → β} (hv : Measurable v) :
+    Reads S (fun θ => v (f θ)) :=
+  ⟨hv.comp hf.meas, fun θ θ' h => congrArg v (hf.agree θ θ' h)⟩
+
+private theorem Reads.restrict (hf : Reads S f) :
+    ∃ f' : ((c : S) → c.1.Val) → α, Measurable f' ∧ ∀ θ, f θ = f' (fun c => θ c.1) := by
+  classical
+  let base := Classical.choice (Measure.nonempty_of_neZero (hyperMeasure (H := H) (R := R)))
+  let extend (v : (c : S) → c.1.Val) (i : HyperCoord H R) :=
+    if hi : i ∈ S then v ⟨i, hi⟩ else base i
+  have hm : Measurable extend := by
+    refine measurable_pi_iff.mpr fun i => ?_
+    by_cases hi : i ∈ S
+    · simpa only [extend, dite_eq_left hi] using measurable_pi_apply (X := fun c : S => c.1.Val) ⟨i, hi⟩
+    · simp only [extend, dite_eq_right hi]
+      exact measurable_const
+  refine ⟨f ∘ extend, hf.meas.comp hm, fun θ => hf.agree _ _ fun i hi => ?_⟩
+  simp only [extend, dite_eq_left hi]
+
+theorem Reads.indep (hf : Reads S f) (hg : Reads T g) (hd : Disjoint S T) :
+    IndepFun f g hyperMeasure := by
+  obtain ⟨_, hm, he⟩ := hf.restrict
+  obtain ⟨_, hn, hk⟩ := hg.restrict
+  exact indepFun_hyper_of_disjoint hd he hk hm hn
+
+theorem Reads.indep_switch (hf : Reads S f) (hd : Disjoint S T) :
+    IndepFun f (fun θ (k : T) => θ k.1) hyperMeasure := by
+  obtain ⟨_, hm, he⟩ := hf.restrict
+  exact indepFun_hyper_of_disjoint hd he (g' := id) (fun _ => rfl) hm measurable_id
+
+/-- A random time scale preserves the stationary marginal at every
+deterministic time if the scale is independent of the path. -/
+theorem stationary_eval_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {U : Ω → Time} {Y : Ω → ℝ≥0 → ℝ}
+    (hu : Measurable U) (hy : HasLaw Y (stationaryLaw 1 1) P)
+    (hind : IndepFun U Y P) :
+    HasLaw (fun θ => stationaryPath 1 1 (Y θ) (U θ)) (gaussianReal 0 1) P := by
+  have hfn : HasLaw U (P.map U) P := ⟨hu.aemeasurable, rfl⟩
+  have h := hind.hasLaw_prod hfn hy
+  let eval (q : Time × (ℝ≥0 → ℝ)) := stationaryPath 1 1 q.2 q.1
+  have hm : Measurable eval := (measurable_stationaryPath_uncurry 1 1).comp measurable_swap
+  refine ⟨hm.comp_aemeasurable h.aemeasurable, ?_⟩
+  change P.map (eval ∘ fun θ => (U θ, Y θ)) = _
+  rw [← AEMeasurable.map_map_of_aemeasurable hm.aemeasurable h.aemeasurable, h.map_eq]
+  have : IsProbabilityMeasure (P.map U) :=
+    (Measure.isProbabilityMeasure_map_iff hu.aemeasurable).mpr inferInstance
+  ext s hs
+  rw [Measure.map_apply hm hs, Measure.prod_apply (hm hs)]
+  have he (t : ℝ) :
+      stationaryLaw 1 1 (Prod.mk t ⁻¹' (eval ⁻¹' s)) = gaussianReal 0 1 s := by
+    have hG := (isGaussianProcess_stationaryPath (1 : ℝ) zero_lt_one).hasGaussianLaw_eval t
+    have hv := covariance_stationaryPath (1 : ℝ) zero_lt_one t t
+    rw [covariance_self hG.memLp_two.aemeasurable] at hv
+    have hv' : variance (fun y => stationaryPath 1 1 y t) (stationaryLaw 1 1) = 1 := by
+      simpa using hv
+    change stationaryLaw 1 1 ((fun y => stationaryPath 1 1 y t) ⁻¹' s) = _
+    rw [← Measure.map_apply (measurable_stationaryPath_apply 1 1 t) hs,
+      hG.map_eq_gaussianReal, integral_stationaryPath (1 : ℝ) zero_lt_one t, hv', Real.toNNReal_one]
+  simp_rw [he]
+  rw [lintegral_const, measure_univ, mul_one]
+
+structure Driver (S : Set (HyperCoord H R)) (G : HyperSpace H R → Time → ℝ) : Prop where
+  joint : Measurable (Function.uncurry G)
+  reads : ∀ u, Reads S (fun θ => G θ u)
+  law : ∀ u, HasLaw (fun θ => G θ u) (gaussianReal 0 1) hyperMeasure
+
+theorem driver (band : Scale ℝ) {Y : HyperSpace H R → ℝ≥0 → ℝ} {Z : HyperSpace H R → ℝ}
+    (hy : Reads S Y) (hz : Reads T Z) (hd : Disjoint S T)
+    (hl : HasLaw Y (stationaryLaw 1 1) hyperMeasure) :
+    Driver (S ∪ T) (fun θ t => stationaryPath 1 1 (Y θ)
+      (t / PathSample.logNorm (Real.log band.median) band.logSd (Z θ))) := by
+  let rescale (t z : ℝ) := t / PathSample.logNorm (Real.log band.median) band.logSd z
+  have hr (t) : Measurable (rescale t) := by unfold rescale PathSample.logNorm; fun_prop
   constructor
-  · exact indepFun_hyper_of_disjoint (S := {i}) (T := S) (Set.disjoint_singleton_left.mpr hi)
-      (f' := fun u => a (u ⟨i, rfl⟩)) (g' := f') (fun θ => by rw [he])
-      hf (ha.comp (measurable_pi_apply _)) hfm
-  · let U := insert i S
-    let proj (v : (k : U) → k.1.Val) (k : S) := v ⟨k.1, Set.mem_insert_of_mem _ k.2⟩
-    have hp : Measurable proj := Measurable.of_eval fun _ => measurable_pi_apply _
-    refine indepFun_hyper_of_disjoint (S := U) (T := T)
-      (Set.disjoint_insert_left.mpr ⟨ht, hd⟩)
-      (f' := fun u => a (u ⟨i, Set.mem_insert _ _⟩) * f' (proj u)) (g' := id)
-      (fun θ => ?_) (fun _ => rfl)
-      (Measurable.mul (ha.comp (measurable_pi_apply (⟨i, Set.mem_insert _ _⟩ : U)))
-        (hfm.comp hp)) measurable_id
-    rw [ENNReal.ofReal_mul (factor_pos _).le, he, hf]
+  · refine (measurable_stationaryPath_uncurry 1 1).comp
+      ((hy.meas.comp measurable_fst).prodMk ?_)
+    exact measurable_snd.div ((measurable_const.add
+      (measurable_const.mul (hz.meas.comp measurable_fst))).exp)
+  · intro t
+    exact (hy.pair (hz.comp (hr t))).comp (measurable_stationaryPath_uncurry 1 1)
+  · intro t
+    exact stationary_eval_law (hu := (hr t).comp hz.meas) hl ((hz.comp (hr t)).indep hy hd.symm)
 
-theorem Separate.integrate (h : Separate T Z C)
-    (hm : Measurable Z) (hz : HasLaw Z (gaussianReal 0 1) hyperMeasure)
-    (hc : Measurable C) {b : ℝ}
+end Coordinates
+
+variable {H : Type} {R : ℕ} {S T U V : Set (HyperCoord H R)}
+
+/-- Exactly what the time-integrated Cox estimate needs from a regime
+cap. The switch selects a regime independently of that regime's cap. -/
+structure Envelope (T : Set (HyperCoord H R)) (C : HyperSpace H R → Time → ℝ) (b : ℝ) : Prop where
+  joint : Measurable (Function.uncurry C)
+  switches : ∀ u, IndepFun (fun θ => ENNReal.ofReal (C θ u))
+    (fun θ (k : T) => θ k.1) hyperMeasure
+  mean : ∀ u, ∫⁻ θ, ENNReal.ofReal (C θ u) ∂hyperMeasure ≤ ENNReal.ofReal b
+
+/-- Average over the regime mark and the independent continuous path
+before applying the work or rate moment for the unmodulated score. -/
+theorem modulated {Z C : HyperSpace H R → ℝ} {G : HyperSpace H R → Time → ℝ} {b : ℝ}
+    (hz : Reads U Z) (hl : HasLaw Z (gaussianReal 0 1) hyperMeasure) (hg : Driver V G)
+    (hc : Reads S C) (hd : Disjoint U V) (hi : Disjoint (U ∪ V) S)
+    (ht : Disjoint ((U ∪ V) ∪ S) T)
     (hb : ∫⁻ θ, ENNReal.ofReal (C θ) ∂hyperMeasure ≤ ENNReal.ofReal b) :
-    ∫⁻ θ, ENNReal.ofReal (factor (Z θ) * C θ) ∂hyperMeasure ≤ ENNReal.ofReal (ratio * b) := by
-  simp_rw [ENNReal.ofReal_mul (factor_pos _).le]
-  rw [lintegral_mul_of_indepFun
-    (show Measurable fun θ => ENNReal.ofReal (factor (Z θ)) from
-      (factor_measurable.comp hm).ennreal_ofReal) hc.ennreal_ofReal h.amplitude,
-    ENNReal.ofReal_mul ratio_mem.1.le]
-  exact mul_le_mul' (mean_le hm hz) hb
+    Envelope T (fun θ u => factor (Z θ) (G θ u) * C θ) (ratio * b) := by
+  have hf (u) : Reads (U ∪ V) (fun θ => factor (Z θ) (G θ u)) :=
+    (hz.pair (hg.reads u)).comp factor_measurable
+  constructor
+  · exact (factor_measurable.comp ((hz.meas.comp measurable_fst).prodMk hg.joint)).mul
+      (hc.meas.comp measurable_fst)
+  · intro u
+    exact (((hf u).pair hc).comp (measurable_fst.mul measurable_snd).ennreal_ofReal).indep_switch ht
+  · intro u
+    simp_rw [ENNReal.ofReal_mul (factor_pos _ _).le]
+    rw [lintegral_mul_of_indepFun (f := fun θ => ENNReal.ofReal (factor (Z θ) (G θ u)))
+      (g := fun θ => ENNReal.ofReal (C θ)) (hf u).meas.ennreal_ofReal hc.meas.ennreal_ofReal
+      (((hf u).comp ENNReal.measurable_ofReal).indep (hc.comp ENNReal.measurable_ofReal) hi),
+      ENNReal.ofReal_mul ratio_mem.1.le]
+    exact mul_le_mul' (mean_le hl (hg.law u) (hz.indep (hg.reads u) hd)) hb
 
 end Unisono.Solutions.Adaptive.Unified.QueueModulation

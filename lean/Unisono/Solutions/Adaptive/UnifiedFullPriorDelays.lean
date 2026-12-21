@@ -287,8 +287,9 @@ theorem indepFun_unified_dynCoord {β : Type*} [MeasurableSpace β] (d₀ : DynC
   rw [hf_eq, hd_eq]
   exact hind_pair.comp hg_m (measurable_pi_apply (⟨d₀, rfl⟩ : {d : DynCoord H R // P d}))
 
+set_option linter.concreteInstances false in
 /-- Joint measurability of `hostRegime θ h (τ p)` for any measurable random time `τ`. -/
-theorem fp_measurable_hostRegime (h : H) {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
+theorem fp_measurable_hostRegime [WorldPrior ℝ] (h : H) {τ : UnifiedSpace H R → Time} (hτ : Measurable τ) :
     Measurable fun p : UnifiedSpace H R => PathSample.hostRegime (extractHyper p.1) h (τ p) := by
   have hsw : Measurable fun p : UnifiedSpace H R => p.1 (.swHostCells h) :=
     (measurable_pi_apply (HyperCoord.swHostCells h : HyperCoord H R)).comp measurable_fst

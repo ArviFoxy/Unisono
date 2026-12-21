@@ -3494,15 +3494,17 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "the paired Taylor allowance covers the geometric tail, halving it misses real spill"
   let changes := block.toFloat * speed^2 * events
   let (peakWork,peakJump,peakFifo) := disruptionRatesAt 1 rate block
-  let ratio := Float.exp (-1/2 + (1/8)^2 / 2)
+  let ratio := (Float.exp (-1/2) + Float.exp (-3/2)) / 2 * Float.exp ((1/8)^2 / 2)
   check (close peakWork (rate * speed^3 * load) && close peakJump (2 * changes) &&
       !close peakJump changes && !close peakJump (4 * changes))
     "charge work once and changes once each for capture backlog and the clipped callback"
-  let atZero := Float.exp (-1/2)
+  let atZero := (Float.exp (-1/2) + Float.exp (-3/2)) / 2
+  let wide := ((1 + Float.exp (-1)) / 2)^2
   check (close work (ratio * peakWork) && close jump (ratio * peakJump) &&
       close fifo peakFifo && !close fifo (ratio * peakFifo) &&
-      ratio < 1 && ratio ≥ atZero && ratio^2 < atZero)
-    "average the five queue amplitudes once, applying the factor twice fails at zero"
+      close (queueModulationAt 0) atZero && close (queueModulationAt 4) wide &&
+      atZero < ratio && ratio < wide && wide < 1 && ratio^2 < Float.exp (-1))
+    "reflect both Gaussian drivers, cap broad amplitudes and charge once even at zero modulation"
   check (work > 0 && jump > 0 && fifo > 0 && close work work2 &&
     close (2 * jump) jump2 && close fifo (16 * fifo2))
     "doubling the block preserves work, doubles the jump charge and divides the FIFO tail by 16"
@@ -6087,6 +6089,34 @@ private def positiveNumber (x : Float) : Lean.Json :=
   if places < 0 then .num ⟨bits * 2 ^ (-places).toNat, 0⟩
   else .num ⟨bits * 5 ^ places.toNat, places.toNat⟩
 
+/-- Quantities shared by all weight profiles. Keep the release coefficient
+separate from the distribution-specific loss and propagation proofs. -/
+private def reportPopulationLimits [WorldPrior Float] (rate : Float) (block : Nat) : IO Unit := do
+  let (load,starts,callback) : Float × Float × Float := disruptionMoments
+  let factor : Float := queueModulationRatio
+  let (work,jump,fifo) := disruptionRates rate block
+  let total := work + jump + fifo
+  let quantities := [("target fourth moment (s⁴)", (targetFourth : Float)),
+    ("callback fourth moment cap (s⁴)", callback), ("queue modulation factor", factor),
+    ("five queues, added work cap (s/s)", factor * load),
+    ("five queues, episode rate cap (/s)", factor * starts),
+    ("work (frames/s)", work), ("episode starts (frames/s)", jump),
+    ("callback FIFO (frames/s)", fifo), ("per-remote disruption coefficient (frames/s)", total)]
+  for (name,x) in quantities do
+    unless x.isFinite && x > 0 do
+      throw (IO.userError s!"{name} is outside the positive Float range for this population")
+  IO.println "Float evaluation of population moments. All weight profiles share these terms."
+  IO.println s!"Release formula at {fmtF rate 0} Hz, {block} frames per capture block. Excludes background loss."
+  for (name,x) in quantities do
+    -- Fixed-point output can silently round a fourth moment to zero or overflow UInt64.
+    let value := if 1e-6 ≤ x && x < 1e10 then fmtF x 9
+      else if 1e-15 ≤ x && x < 1e-6 then fmtF x 18
+      else (positiveNumber x).compress
+    IO.println s!"  {name} {value}"
+  if total ≥ rate then
+    IO.println "The disruption coefficient reaches the nominal frame rate. Coarse finiteness bound."
+  IO.println "No playback, end-to-end cost bound or oracle comparison."
+
 /-- A band can replace any lognormal median and spread. For two durations
 the same conditional distribution gives exchangeable, independent draws. -/
 private def expandBand (name : String) (j : Lean.Json) : Except String Lean.Json := do
@@ -6155,7 +6185,7 @@ private def decodePrior (raw : Lean.Json) : Except String (WorldPrior Float) := 
     throw "Expected probability and load caps, selfSpread and nicShare strictly between zero and one"
   return prior
 
-private def testPopulation : IO Unit := do
+private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let base ← IO.ofExcept (decodePrior proofPriorJson)
   let originalFields ← IO.ofExcept proofPriorJson.getObj?
   let shared := Lean.Json.mkObj [("median",Lean.toJson 2),("logSd",Lean.toJson 1)]
@@ -6199,6 +6229,14 @@ private def testPopulation : IO Unit := do
     failure := ⟨0,0,1⟩, linkFailureMod := 0, channelFailureMod := 0, retryLimit := 1
     failureCap := 1/2, callback := ⟨2,0,1⟩}
   let _alt : WorldPrior Float := distinct
+  let (a,b,c) := disruptionRates rate block
+  let (a',b',c') :=
+    let _broad : WorldPrior Float := {distinct with
+      loadModulationWidth := 4
+      callback := {distinct.callback with median := 2 * distinct.callback.median}}
+    disruptionRates rate block
+  unless a' > a && b' > b && close c' (16*c) do
+    throw (IO.userError "Queue modulation and callback scaling must follow separate inputs")
   let expected := 4 * Float.exp 0.5 + 3 * Float.exp 2 + 5 * Float.exp 4.5
   unless close pathRenewalRate expected && close (forecastWander (1 : Float) 2) 1.5 &&
       close jitterSignal.1 8 && close jitterSignal.2 0.25 &&
@@ -6233,6 +6271,7 @@ def main (args : List String) : IO Unit := do
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
     IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
+    IO.println "--prior FILE --limits-only evaluates target, callback and queue terms for that law."
     IO.println "--proof-prior selects the original unmeasured inputs for proof evaluation and regression."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println s!"--profile NAME selects one profile from {String.intercalate ", " (profiles.map Prod.fst)} (default all)."
@@ -6279,10 +6318,10 @@ def main (args : List String) : IO Unit := do
       device := id, messages := 2000, frames := 500000
       devBlockSize := fun d => if d.isSome then dep.outBlock else dep.capBlock
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
-  if !proofReports && (args == ["--self-test"] || o.limitsOnly || o.staticRuns != 0) then
-    throw (IO.userError "Use --proof-prior for --limits-only or --static-runs. Run --self-test separately.")
+  if !proofReports && (args == ["--self-test"] || o.staticRuns != 0) then
+    throw (IO.userError "Use --proof-prior for --static-runs. Run --self-test separately.")
   if args == ["--self-test"] then
-    testPopulation
+    testPopulation cfg.rate cfg.capBlock
     let all ← IO.ofExcept (selectedProfiles {})
     unless all.map Prod.fst == profiles.map Prod.fst do
       throw (IO.userError "Default sweep must include every profile in order")
@@ -6306,6 +6345,8 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "Use positive runs, seconds, mesh-us, bands and drain")
   if proofReports then
     IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
+  else if o.limitsOnly then
+    return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
   if o.limitsOnly then

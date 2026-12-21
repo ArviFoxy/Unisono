@@ -433,11 +433,19 @@ def callbackMomentRate (rate gap moment : K) : K :=
   let gap2 := sMul gap gap
   sMul (sMul rate (sExp maxClockLogRateK)) (sDiv moment (sMul gap2 gap2))
 
-/-- Reflection and the logistic derivative bound 1/4 control the
-modulation term exp(sigmoid(width × Z) - 1). -/
-def queueModulationRatio : K :=
-  let slope := sDiv prior.loadModulationWidth (sQ 4 1)
-  sExp (sAdd (sQ (-1) 2) (sDiv (squared slope) (sQ 2 1)))
+/-- Reflect the stationary Gaussian at each time, then the independent
+regime amplitude. Relative to peak modulation the charge is at most
+exp(-1) cosh(1/2) E[cosh(sigmoid(width Z) - 1/2)]. Use both the range
+and the derivative of the logistic function for the last factor. -/
+def queueModulationAt (width : K) : K :=
+  let two := sQ 2 1
+  let half := sQ 1 2
+  let center := sDiv (sAdd (sExp half) (sExp (sNeg half))) two
+  let slope := sDiv width (sQ 4 1)
+  sMul (sMul (sExp (sNeg s1)) center)
+    (sMin center (sExp (sDiv (squared slope) two)))
+
+def queueModulationRatio : K := queueModulationAt prior.loadModulationWidth
 
 /-- Per remote, in frames per second. Count work on the capture clock
 once. A busy clipped callback either inherits a busy capture or sees an

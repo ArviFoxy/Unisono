@@ -24,9 +24,23 @@ The clock construction is measurable and ignores the target marks.
 For median `a` and log standard deviation `s`, the moment is
 `a⁴ exp(8s²)`. This argument does not assume independence between frames.
 
-The [analytical evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
-computes its moments from the population. The numerical queue, loss and
-propagation bounds still rely on distribution-specific inequalities.
+The [five queue proofs](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+bound expected added work and the probability of new work over any interval
+for a supplied population. For modulation width `w`, the
+[factor relative to peak modulation](../lean/Unisono/Solutions/Adaptive/UnifiedQueueModulation.lean)
+is bounded by `exp(−1) cosh(1/2) min(cosh(1/2), exp(w²/32))`.
+The proof averages the Gaussian path at each instant and the independent
+amplitude draw in the active regime. It allows correlation across time.
+
+[`callbackFourth_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedDeviceLaws.lean)
+bounds the fourth moment of callback jitter at a random capture time by
+`24 a⁴ exp(4 + 8(b² + s²))`, where `a`, `b` and `s` are the callback median,
+host slope and log standard deviation. The capture clock ignores the
+current exponential draw and the regime's scale mark.
+[The release proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
+checks these formulas against the [evaluator](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean).
+The combined release-cost comparison still uses distribution-specific
+loss and propagation bounds.
 Files opening the scope
 [`Unisono.Spec.ProofPrior`](../lean/Unisono/Spec/Models/ProofPriorReal.lean)
 specialize numerical results to the recorded inputs unless a declaration

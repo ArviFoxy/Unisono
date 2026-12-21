@@ -84,8 +84,12 @@ checks the time and rate transforms over real scalars. The analytical
 evaluator derives the queue, callback, retry and propagation terms from
 the same population parameters. With `--proof-prior`, the historical
 numerical reports evaluate [one explicit law](../lean/Unisono/Spec/Models/ProofPrior.lean).
-With `--prior FILE`, only the empirical playback report is enabled.
-A change of file does not transfer proofs about the original moments.
+With `--prior FILE`, the default report estimates playback. Add
+`--limits-only` to evaluate the [population moments](theorems.md) instead.
+This reports work and new episodes for the five queues together. It also
+shows how they and callback jitter enter the per-remote release formula.
+The formula omits background packet loss. Changing a file does not
+transfer the historical end-to-end comparison to the new inputs.
 
 ## Historical audit at `8e3ed40`
 

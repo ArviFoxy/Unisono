@@ -81,14 +81,16 @@ format and run with a supplied population, use
 
 ```sh
 "$eval_bin" --print-proof-prior > prior.json
+"$eval_bin" --prior prior.json --limits-only
 "$eval_bin" --prior prior.json --seed 1 --runs 1 --warm 1 --seconds 1 --drain 1
 ```
 
 The [prior guide and audit](docs/unified-world-audit.md) explain how to
-replace individual assumptions with physical quantile ranges. A supplied
-file must be complete. Its reports cover playback estimates only.
-Distribution-specific numerical bounds, `--static-runs` and `--limits-only`
-are available with `--proof-prior`.
+replace individual assumptions with physical quantile ranges. Supply a
+complete file. With `--limits-only` the evaluator shows the target and
+callback fourth moments, the five queues' work and episode rates, and
+their contribution to the release formula. The additional loss and
+propagation estimates and `--static-runs` still require `--proof-prior`.
 
 The four profiles use the **same environment and algorithm**. They change
 the weights on the six objective terms. Weights are symbolic in the proofs.

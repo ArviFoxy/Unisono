@@ -35,11 +35,18 @@ open QueueModulation (ratio ratio_mem)
 
 namespace Queue
 
+section PopulationMoments
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio := by
-  change Real.exp (((-1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) +
-    (1/2 / (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) * (1/2 / (((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) /
-      (((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ))) = Real.exp (-63/128)
-  norm_num
+  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
+  have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
+  have four : (sQ 4 1 : ℝ) = 4 := (h 4 1).trans (by norm_num)
+  have half : (sQ 1 2 : ℝ) = 1/2 := (h 1 2).trans (by norm_num)
+  unfold queueModulationRatio queueModulationAt ratio
+  simp only [two, four, half, Real.cosh_eq, sq]
+  rfl
 
 def load : ℝ :=
   fpHostPausedLoad + fpLinkPausedLoad + fpOutageLoad + fpMediumStormLoad + fpChannelStormLoad
@@ -47,16 +54,16 @@ def load : ℝ :=
 def jumps : ℝ :=
   fpHostPausedRate + fpLinkPausedRate + fpOutageRate + fpMediumStormRate + fpChannelStormRate
 
-set_option maxHeartbeats 800000 in
 theorem disruptionMoments_real :
     (disruptionMoments : ℝ × ℝ × ℝ) = (load, jumps, fpDevCbJitterPow4Mean) := by
-  unfold load jumps fpDevCbJitterPow4Mean
-  unfold fpHostPausedLoad fpLinkPausedLoad fpOutageLoad fpMediumStormLoad fpChannelStormLoad
-    fpHostPausedRate fpLinkPausedRate fpOutageRate fpMediumStormRate fpChannelStormRate
-  norm_num +instances [disruptionMoments, queueMoments, callbackFourth, responseVariance,
-    squared, networkVariance, ProofPrior.law, proofPrior, s0, s1, sMul, sAdd, sSub, sDiv, sQ,
-    sExp, AlgScalar.mul, AlgScalar.add, AlgScalar.sub, AlgScalar.div, AlgScalar.one,
-    AlgScalar.ofFrac, WorldScalar.exp]
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold disruptionMoments
+  simp only [two]
+  rfl
+
+end PopulationMoments
 
 private def normalizer : ℝ :=
   1 + 2 * (Real.sqrt (4/5) + Real.sqrt (2/5) + Real.sqrt (4/35))
@@ -295,16 +302,8 @@ private theorem stamp_meas (b : ℕ) : Measurable fun p => stamp dep p b :=
   (unifiedWorld_measurableWorld dep).capture _
 
 private theorem fourth (b : ℕ) :
-    (∫⁻ p, ENNReal.ofReal (jitter dep p b ^ 4) ∂unifiedMeasure) ≤ ENNReal.ofReal fpDevCbJitterPow4Mean := by
-  refine unified_devCbJitter_pow4_lintegral_le dep none b (stamp_meas dep b) ?_ ?_
-  · intro m θ θ' ω he
-    exact captureAt_clockDev_only dep ((b+1) * B dep-1)
-      (p₁ := (θ,ω)) (p₂ := (θ',ω))
-      (fun c hc => he c (by cases c <;> simp [isClockDevHyperCoord] at hc ⊢)) (fun _ _ => rfl)
-  · intro θ ω ω' he
-    exact captureAt_clockDev_only dep ((b+1) * B dep-1)
-      (p₁ := (θ,ω)) (p₂ := (θ,ω')) (fun _ _ => rfl)
-      (fun c hc => he c (by cases c <;> simp [isClockDevDynCoord] at hc ⊢))
+    (∫⁻ p, ENNReal.ofReal (jitter dep p b ^ 4) ∂unifiedMeasure) ≤ ENNReal.ofReal fpDevCbJitterPow4Mean :=
+  callbackFourth_capture dep b ((b+1) * B dep-1)
 
 /-- Set just the current unit-exponential draw to one. Capture time is
 determined by the clocks, so this recovers the random multiplier of that draw. -/
@@ -767,6 +766,10 @@ private def allowance (b : ℕ) (p : UnifiedSpace H R) :=
     busy dep (outageQ dep r) 0 b p + busy dep (mediumQ dep) 0 b p +
     busy dep channelQ offset b p + spill dep b p
 
+section PopulationRate
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ]
+
 /-- Exposure in frames per second. The rate for the delayed capture
 callbacks is independent of the factor on the five network queues. -/
 def perRemoteAt (a : ℝ) :=
@@ -798,6 +801,8 @@ theorem perRemote_eq :
       dep.rate * speed * (fpDevCbJitterPow4Mean / (gap dep)^4) * callbackMomentRatio := by
   change perRemoteAt dep queueModulationRatio = _
   rw [queueModulationRatio_real, perRemoteAt_eq]
+
+end PopulationRate
 
 private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
   have h := busy_rated dep (hostQ dep) (fun _ => switchedCox_tame ..)
@@ -928,12 +933,16 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   rw [hz, ENNReal.ofReal_zero]
   exact zero_le
 
+section PopulationSaving
+set_option linter.concreteInstances false
+variable [population : WorldPrior ℝ] [support : TimingSupport population]
+
 /-- Unadjusted fourth-moment allowance for all delayed capture callbacks. -/
 def callbackRate := callbackMomentRate dep.rate (gap dep) fpDevCbJitterPow4Mean
 
 def callbackSaving := callbackRate dep * (1 - (callbackMomentRatio : ℝ))
 
-omit [DecidableEq H] in
+omit [DecidableEq H] support in
 private theorem callbackRate_eq : callbackRate dep =
     dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4) := by
   unfold callbackRate callbackMomentRate
@@ -948,7 +957,9 @@ theorem callbackSaving_pos : 0 < callbackSaving dep := by
   have hg := gap_pos dep
   have h := sub_pos.mpr callbackMomentRatio_mem.2
   have hr := dep.rate_pos
-  unfold speed fpDevCbJitterPow4Mean
+  have hm := support.positive population.callback.median (by simp [WorldPrior.positiveInputs])
+  rw [callbackFourth_real]
+  unfold speed
   positivity
 
 def queueSaving := (1 - ratio) * queueRate dep load jumps
@@ -957,13 +968,13 @@ omit [DecidableEq H] in
 theorem queueSaving_pos : 0 < queueSaving dep := by
   have hb : 0 < B dep := dep.devBlockSize_pos _
   have hg := gap_pos dep
-  have hl : 0 < load := by
-    unfold load fpHostPausedLoad fpLinkPausedLoad fpOutageLoad fpMediumStormLoad fpChannelStormLoad
-    positivity
-  have hj : 0 < jumps := by
-    unfold jumps fpHostPausedRate fpLinkPausedRate fpOutageRate fpMediumStormRate fpChannelStormRate
-    positivity
+  have hl : 0 < load := add_pos (add_pos (add_pos (add_pos
+    fpHostPaused_pos.1 fpLinkPaused_pos.1) fpOutage_pos.1) fpMediumStorm_pos.1) fpChannelStorm_pos.1
+  have hj : 0 < jumps := add_pos (add_pos (add_pos (add_pos
+    fpHostPaused_pos.2 fpLinkPaused_pos.2) fpOutage_pos.2) fpMediumStorm_pos.2) fpChannelStorm_pos.2
   exact mul_pos (sub_pos.mpr ratio_mem.2) (by unfold queueRate; positivity)
+
+end PopulationSaving
 
 private theorem recover_peak (i : Fin R) :
     ENNReal.ofReal (perRemote dep) + ENNReal.ofReal (queueSaving dep) =
