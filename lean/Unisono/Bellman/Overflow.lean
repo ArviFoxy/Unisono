@@ -68,13 +68,13 @@ omit [DecidableEq H] population
 
 theorem framePrice_real (D z : ℝ) :
     framePrice dep.rate D C z =
-      P * (c.sync * (D + P)^2 + c.latency * D +
+      P * (c.sync * ((D + P) / 2)^2 + c.latency * D +
         c.tracking * max (D^2) ((P + Real.sqrt z)^2)) := by
   let t := Real.exp maxClockLogRateK / dep.rate
-  change t * (c.sync * ((D + t) * (D + t)) + c.latency * D +
+  change t * (c.sync * ((D + t) / (1+1) * ((D + t) / (1+1))) + c.latency * D +
     c.tracking * max (D*D) ((t + Real.sqrt z) * (t + Real.sqrt z))) = _
   unfold t
-  rw [maxClockLogRateK_eq, sq, sq, sq]
+  rw [maxClockLogRateK_eq, one_add_one_eq_two, sq, sq, sq]
 
 theorem fourthPrice_real (z : ℝ) :
     fourthPrice dep.rate C z = P * c.tracking * (1 + P / Real.sqrt z) / (4*z) := by
@@ -105,16 +105,16 @@ theorem tracking_split {a : ℝ} (ha : 0 ≤ a) (D x : ℝ) (hz : 0 < z) :
   exact h.trans (add_le_add (le_max_right ..) (mul_le_mul_of_nonneg_left hx (by positivity)))
 
 private theorem frame_split (D x : ℝ) (hd : 0 ≤ D) (hz : 0 < z) :
-    (c.sync * ENNReal.ofReal ((D+P)^2) + c.latency * ENNReal.ofReal D +
+    (c.sync * ENNReal.ofReal (((D+P)/2)^2) + c.latency * ENNReal.ofReal D +
       c.tracking * ENNReal.ofReal (max (D^2) ((P+x)^2))) * ENNReal.ofReal P ≤
     ENNReal.ofReal (framePrice dep.rate D C z) +
       ENNReal.ofReal (fourthPrice dep.rate C z) * ENNReal.ofReal (x^4) := by
   have hp := (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le
   rw [framePrice_real,fourthPrice_real,← ENNReal.ofReal_mul (by positivity),
     ← ENNReal.ofReal_add (by positivity) (by positivity)]
-  have h : (c.sync * (D+P)^2 + c.latency * D +
+  have h : (c.sync * ((D+P)/2)^2 + c.latency * D +
       c.tracking * max (D^2) ((P+x)^2)) * P ≤
-      P * (c.sync * (D+P)^2 + c.latency * D + c.tracking * max (D^2) ((P+Real.sqrt z)^2)) +
+      P * (c.sync * ((D+P)/2)^2 + c.latency * D + c.tracking * max (D^2) ((P+Real.sqrt z)^2)) +
       P * c.tracking * (1 + P / Real.sqrt z) / (4*z) * x^4 := by
     have ht := mul_le_mul_of_nonneg_left (tracking_split hp D x hz)
       (mul_nonneg hp c.tracking.coe_nonneg)
@@ -172,7 +172,8 @@ private theorem frame_le (i : ℕ) :
   have ha := tightHardLatencyCap_le_frameDrain dep la c kn
   have hn := (tightHardLatencyCap_pos dep kn).le
   have hp := (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le
-  have hs := pow_le_pow_left₀ (add_nonneg hn hp) (add_le_add ha (le_refl P)) 2
+  have hs := pow_le_pow_left₀ (div_nonneg (add_nonneg hn hp) (by positivity : (0 : ℝ) ≤ 2))
+    (div_le_div_of_nonneg_right (add_le_add ha (le_refl P)) (by positivity)) 2
   have hper := (unifiedWorld_capture_sub_bounds dep p i.le_succ).2
   rw [Nat.cast_succ,add_sub_cancel_left,mul_one_div] at hper
   refine le_trans ?_ (frame_split dep c D ((W).target i) (hn.trans ha) hz)

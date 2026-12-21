@@ -32,10 +32,13 @@ error occurs at an endpoint. Budget the early endpoint up to √z. -/
 def trackingBudget (period drain z : K) : K :=
   sMax (square drain) (square (sAdd period (AlgScalar.sqrt z)))
 
+/-- The sync objective is bounded by the mean squared distance to any
+common time. The midpoint of [-period, drain] minimizes the maximum
+distance, including when some speakers never cover the frame. -/
 def framePrice (rate drain : K) (c : EvalWeights K) (z : K) : K :=
   let period := sDiv (sExp maxClockLogRateK) rate
-  let width := square (sAdd drain period)
-  sMul period (sAdd (sAdd (sMul c.sync width) (sMul c.latency drain))
+  let radius := sDiv (sAdd drain period) (sAdd s1 s1)
+  sMul period (sAdd (sAdd (sMul c.sync (square radius)) (sMul c.latency drain))
     (sMul c.tracking (trackingBudget period drain z)))
 
 /-- Coefficient of the fourth moment in the excess over the budget.

@@ -594,6 +594,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.excess_le_losses,
     ``Unisono.Solutions.Tight.Bellman.memory_mse,
     ``Unisono.Solutions.Tight.Bellman.senderCharge_bayes,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_syncCost_le,
     ``Unisono.Solutions.Tight.Bellman.trackingCost_le_endpoints,
     ``Unisono.Solutions.Tight.Bellman.overflowTail,
     ``Unisono.Solutions.Tight.Bellman.overflowBoundary,
@@ -662,6 +663,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Arrival.sum_nearbyMisses,
     ``Unisono.Solutions.Tight.Arrival.weighted_nearbyMisses,
     ``Unisono.Solutions.Tight.Arrival.AdvancePlan.grouped,
+    ``Unisono.Solutions.Tight.latencyInterval_midpoint,
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList

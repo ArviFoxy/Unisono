@@ -2719,39 +2719,47 @@ theorem unifiedTightSolution_pairCost_le (dep : Deployment H R) (lookahead : ℕ
             exact pow_le_pow_left₀ (abs_nonneg _) habs 2
           exact ENNReal.ofReal_le_ofReal hsq
 
-/-- Deterministic per-frame upper bound on `World.syncCost` for `unifiedTightSolution`. -/
+omit [DecidableEq H] pop in
+/-- Among reference times for the interval from one period early to the
+latency cap, the midpoint minimizes the largest squared deviation. -/
+theorem latencyInterval_midpoint (period cap : ℝ) :
+    (∀ x ∈ Set.Icc (-period) cap, (x - (cap - period) / 2)^2 ≤ ((cap + period) / 2)^2) ∧
+    ∀ m : ℝ, ((cap + period) / 2)^2 ≤ max ((-period - m)^2) ((cap - m)^2) := by
+  constructor
+  · rintro x ⟨hl,hu⟩
+    rw [← sq_abs]
+    refine pow_le_pow_left₀ (abs_nonneg _) (abs_le.mpr ?_) 2
+    constructor <;> linarith only [hl,hu]
+  intro m
+  have h := le_max_left ((-period - m)^2) ((cap - m)^2)
+  have h' := le_max_right ((-period - m)^2) ((cap - m)^2)
+  nlinarith only [h,h',sq_nonneg ((cap - period)/2 - m)]
+
+/-- Center all play times at the midpoint of the latency interval.
+The variance inequality allows missing speakers and keeps the full
+deployment denominator. -/
 theorem unifiedTightSolution_syncCost_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) (n : ℕ) :
     (unifiedWorld dep p).syncCost
       ((unifiedTightSolution dep lookahead c knobs).plays (unifiedWorld dep p) lookahead) n
-      ≤ ENNReal.ofReal ((tightHardLatencyCap dep knobs + Real.exp maxClockLogRate / dep.rate) ^ 2) := by
-  set w := unifiedWorld dep p
-  set pl := (unifiedTightSolution dep lookahead c knobs).plays w lookahead
-  set M := tightHardLatencyCap dep knobs + Real.exp maxClockLogRate / dep.rate
-  unfold World.syncCost
-  rcases Nat.eq_zero_or_pos R with rfl | hR
-  · simp
-  · have hcard : (Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)).card ≤ R ^ 2 := by
-      calc (Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)).card
-          ≤ (Finset.univ : Finset (Fin R × Fin R)).card := Finset.card_filter_le _ _
-        _ = R ^ 2 := by simp [sq]
-    calc ((R : ENNReal) ^ 2)⁻¹ * ∑ q ∈ Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2),
-          w.pairCost pl q.1 q.2 n
-        ≤ ((R : ENNReal) ^ 2)⁻¹ * ∑ _q ∈ Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2),
-            ENNReal.ofReal (M ^ 2) := by
-          gcongr with q
-          exact unifiedTightSolution_pairCost_le dep lookahead c hk p q.1 q.2 n
-      _ = ((R : ENNReal) ^ 2)⁻¹
-            * (((Finset.univ.filter (fun q : Fin R × Fin R => q.1 < q.2)).card : ENNReal)
-              * ENNReal.ofReal (M ^ 2)) := by
-          rw [Finset.sum_const, nsmul_eq_mul]
-      _ ≤ ((R : ENNReal) ^ 2)⁻¹ * (((R : ENNReal) ^ 2) * ENNReal.ofReal (M ^ 2)) := by
-          gcongr
-          exact_mod_cast hcard
-      _ = ENNReal.ofReal (M ^ 2) := by
-          have hne0 : ((R : ENNReal) ^ 2) ≠ 0 := pow_ne_zero 2 (by exact_mod_cast hR.ne')
-          have hnet : ((R : ENNReal) ^ 2) ≠ ⊤ := ENNReal.pow_ne_top (ENNReal.natCast_ne_top R)
-          rw [← mul_assoc, ENNReal.inv_mul_cancel hne0 hnet, one_mul]
+      ≤ ENNReal.ofReal (((tightHardLatencyCap dep knobs + Real.exp maxClockLogRate / dep.rate) / 2)^2) := by
+  let w := unifiedWorld dep p
+  let pl := (unifiedTightSolution dep lookahead c knobs).plays w lookahead
+  let cap := tightHardLatencyCap dep knobs
+  let period := Real.exp maxClockLogRate / dep.rate
+  let center := w.source.capture n + (cap - period) / 2
+  let radius := (cap + period) / 2
+  have h (r : Fin R) (t : ℝ) (ht : w.playTime pl r n = some t) :
+      (t - center)^2 ≤ radius^2 := by
+    obtain ⟨hl,hu⟩ := unifiedTightSolution_playTime_bounds dep lookahead c hk p r ht
+    rw [neg_div] at hl
+    unfold center
+    rw [← sub_sub]
+    exact (latencyInterval_midpoint period cap).1 _
+      ⟨hl,hu.trans (tightSpeakerHardLatencyCap_le dep r knobs)⟩
+  refine (syncCost_le_avg_sq_dev w pl n center (fun _ => radius^2) (fun _ => sq_nonneg _) h).trans ?_
+  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc]
+  exact (mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le
 
 /-- Deterministic per-frame upper bound on `World.trackingAt` for `unifiedTightSolution`. -/
 theorem unifiedTightSolution_trackingAt_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

@@ -4065,6 +4065,15 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     "fourth moment of the target law"
   let c : EvalWeights Float := ⟨2,3,5,7,11,13⟩
   let period := Float.exp maxClockLogRateK
+  -- Two speakers at opposite endpoints attain the variance bound.
+  -- A missing speaker contributes no pairs. Exceeding the interval
+  -- must break the bound for the two-speaker example.
+  let syncPrice := framePrice 1 2 { c with latency := 0, tracking := 0 } 1
+  let sync (times : Array (Option Float)) := c.sync * (frameCosts times 0 0 period).1
+  check (close (sync #[some (-period),some 2]) syncPrice &&
+    sync #[some (-period),none,some 2] < syncPrice &&
+    sync #[some (-period),some (2+period)] > syncPrice)
+    "synchronization price for endpoint, partial and out-of-range playback"
   check (captureLast 4 1 3 == 3 && captureLast 4 2 3 == 7 && captureLast 4 10 3 == 15 &&
     capturePrice 1 c.latency 4 1 3 == 0 && capturePrice 1 c.latency 4 2 3 > 0)
     "capture handover follows the block of the last required frame"

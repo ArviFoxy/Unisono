@@ -877,6 +877,18 @@ The estimate is subject to sampling and floating-point error.
 Write $P=e^\kappa/r$ for the maximal sample period, $D$ for the playback
 drain bound, $x$ for the positive target at capture, and $z>0$ for a
 budget in seconds squared. The latency of a played frame lies in $[-P,D]$.
+
+The sync objective sums squared time differences over unordered pairs
+and divides by the square of the speaker count. Use the midpoint
+$(D-P)/2$ as the reference latency. The [variance inequality](../lean/Unisono/Solutions/Adaptive/UnifiedTightMissed.lean)
+bounds the objective by the mean squared deviation from this reference.
+A missing speaker contributes zero and stays in the denominator.
+The [midpoint proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightCausal.lean)
+gives a per-frame sync bound of $((D+P)/2)^2$. Every other reference
+has at least this much squared error at one endpoint. This minimizes
+the worst reference error given the interval. The interval itself can
+be much wider than actual playback delays.
+
 The [endpoint proof](../lean/Unisono/Bellman/Overflow.lean) gives
 
 $$
