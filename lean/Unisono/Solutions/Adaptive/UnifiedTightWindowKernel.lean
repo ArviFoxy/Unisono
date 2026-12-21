@@ -430,7 +430,7 @@ def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
     (edges : List (H × AlgEdgeEst K)) (tgt : K) (r : Fin R) (st : AlgSpeakerStats K) : K :=
   if coldSyncBlocked cfg p edges r st then
     let g := max 1 p.knobs.latGrid
-    let factor := fun j => blockedMissFactor cfg p tgt (gridPoint g p.knobs.maxLat j)
+    let factor := fun j => missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)
     sMul (forecastMissPrice cfg p) (sSub (factor 0) (factor g))
   else priorCharge cfg p st
 
@@ -461,7 +461,7 @@ def floorPrice (p : DerivedParams K) (target raw chosen : K) : K :=
     (sMul p.weights.tracking (sSub (sAdd chosen raw) (sAdd target target))))
 
 /-- Reduction in the miss term between grid deadlines. This includes
-timing credit on a blocked row. No new bin earns no reduction. -/
+the timing credit on predicted misses. No new bin earns no reduction. -/
 def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
     (row : List K) (raw retained : K) : K :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
@@ -470,7 +470,7 @@ def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
   sMul penalty (sSub (row.getD (idx raw) s1) (row.getD (idx retained) s1))
 
 /-- Charge only the interval between the two deadlines. For a shorter
-chosen delay, only dilution of the observed mass can hurt. For a longer
+chosen delay, only dilution of the priced observations can hurt. For a longer
 delay, only the model mass can hurt. The model contribution is the combined
 gap minus the weighted observed gap, so it needs no second predictor. -/
 def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (n : Nat)

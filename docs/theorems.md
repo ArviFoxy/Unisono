@@ -796,23 +796,33 @@ and interruption price in both comparisons.
 
 [`deliveryOffer_price`](../lean/Unisono/Bellman/Coordination.lean) writes the
 sender's score as this delivery-weighted price plus an excess D, with
-`0 ≤ D ≤ q T` for nonnegative prices. There are two cases.
+`0 ≤ D ≤ q T` for nonnegative prices. The exact excess is
 
-* Normally D equals `q T`. Timing is charged at every proposed deadline.
-* With no reports from a remote receiver and half its minimum observed
-  RTT above the sync budget, q is one at every deadline. Here D equals
-  `max(tracking × max(0, target − L)², T − M)`. With zero tracking
-  weight and T at most M, the whole row costs M before synchronization.
-  The price cannot veto a longer wait for another receiver in that range.
-  The unchanged risk forecast says nothing about future admission.
+```text
+early = tracking × max(0, target − L)²
+D     = q × max(early, T − M)
+```
 
-The [blocked-row identity](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
-also covers M equal to zero. The coefficient multiplying M stays between
-zero and one and decreases weakly with L. In the
-[window comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean),
-the blocked row now pays for the full variation of its timing credit
-between the grid endpoints. A constant miss forecast alone no longer
-justifies a zero allowance.
+The sender credits latency and late tracking on the fraction q of
+predicted misses, up to the miss price. It keeps early tracking in the
+score so the credit cannot decrease with the deadline.
+`extraTiming_eq_zero` shows that whenever early is zero and T is at most M
+the two prices agree, for **every** forecast. This includes partial
+delivery after feedback. A receiver blocked before any reports has q
+equal to one. Its price in that range is M before synchronization.
+
+The [shared coefficient](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+multiplying M is the raw risk times the remaining share of M, with share
+one at M equal to zero. Both factors lie in [0, 1] and decrease weakly
+with L. The bound on the effect of the prior still applies to the raw
+forecast. For a comparison of **prices**, the
+[window proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
+first applies the same share to the reports. It bounds the difference
+between those priced reports and the forecast using the prior share,
+or the range of the credit for a blocked receiver. It then adds back the
+signed difference to raw miss prices (`decisionTimingRestore`) before
+comparing actual arrival windows. That difference need not vanish as
+more reports arrive.
 
 For any alternative grid vector B and anchor, let C sum the delivery-weighted
 prices and synchronization costs over speakers. Let D sum the excesses.

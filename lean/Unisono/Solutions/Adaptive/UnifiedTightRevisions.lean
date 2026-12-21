@@ -225,10 +225,7 @@ theorem senderOpeningLimit_le_of_price [population : WorldPrior ℝ] [TimingSupp
     refine add_le_add le_rfl (div_le_div_of_nonneg_left
       (mul_nonneg hp (Finset.sum_nonneg fun r _ => sub_nonneg.mpr ?_)) hpos hs)
     dsimp only [q]
-    rw [speakerMissFactor_getD_eq _ _ _ _ _ _ (le_refl g),
-      speakerMissFactor_getD_eq _ _ _ _ _ _ hj]
-    exact add_le_add (speakerEmpProbAt_antitone _ _ hj)
-      (modelMissFactor_antitone cfg p t.edges t.lastTarget r _ hk.maxLat_pos hj)
+    exact speakerMissFactor_antitone cfg p t.edges t.lastTarget r _ hk.maxLat_pos hj (le_refl g)
   exact FirstFill.openingLimit_le cfg p b t.lastTarget q
 
 /-- Compare two prices on the same first reports. Charge the entire

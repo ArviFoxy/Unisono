@@ -1079,23 +1079,25 @@ def speakerMissRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
 /-- Credit the latency and late tracking cost of an unplayed frame. The
 early tracking term stays in the score so the credit increases with delay.
 Clipping at the miss price preserves the sender's bounded comparison. -/
-def blockedMissFactor (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) : K :=
+def missPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) : K :=
   let price := forecastMissPrice cfg p
   let late := sMax s0 (sSub L tgtLat)
   let credit := sAdd (sMul (sMax s0 p.weights.latency) (sMax s0 L))
     (sMul (sMax s0 p.weights.tracking) (sMul late late))
   if AlgScalar.lt s0 price then sSub s1 (sMin s1 (sDiv credit price)) else s1
 
-/-- Coefficients multiplying the miss price in the deadline score. On a
-blocked row the timing credit changes this coefficient even though the miss
-risk remains one. Admission is reconsidered at every sender decision. -/
+/-- Scale each probability by the remaining share of the miss price.
+This linear pass leaves arrival predictions and raw feedback untouched. -/
+def priceMisses (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K) (row : List K) : List K :=
+  let g := max 1 p.knobs.latGrid
+  row.mapIdx fun j q => sMul q (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j))
+
+/-- The deadline search charges timing once, then credits the unplayed
+part in proportion to its predicted probability, also after feedback. -/
 def speakerMissFactor [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
-  let g := max 1 p.knobs.latGrid
-  if coldSyncBlocked cfg p edges r st then
-    (List.range (g + 1)).map fun j => blockedMissFactor cfg p tgtLat (gridPoint g p.knobs.maxLat j)
-  else speakerDeliveryForecast cfg p edges r st
+  priceMisses cfg p tgtLat (speakerMissRisk cfg p edges r st)
 
 /-- Search the image of each speaker's grid under a supplied index map.
 The delivery table and the timing costs must use the same mapped index.

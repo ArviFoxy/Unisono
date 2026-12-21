@@ -367,10 +367,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
       dsimp only [Lraw, Lmax]; rw [(hjRaw r).1]; exact sub_nonneg.mpr (hgp_mono (hjMax_ge r))
     have hprob_le : (probTab r).getD jMax 1 ≤ (probTab r).getD (jRaw r) 1 := by
       dsimp only [probTab]
-      rw [speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
-        speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-      exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
-        (modelMissFactor_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r))
+      exact speakerMissFactor_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r) hjMax_le
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp
     have htrk_diff : (Lmax - tgtLat) ^ 2 - (Lraw r - tgtLat) ^ 2

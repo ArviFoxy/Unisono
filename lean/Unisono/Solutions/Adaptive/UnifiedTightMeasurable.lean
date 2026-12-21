@@ -1934,15 +1934,20 @@ private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
     (hst : Measurable st) :
     Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (st x) := by
-  refine measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) ?_
-    (measurable_speakerDeliveryForecast cfg p r hed hst)
-  refine measurable_list_map' ?_ measurable_const
-  refine measurable_from_prod_countable_left ?_
-  intro j
+  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
+    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
+      (measurable_speakerDeliveryForecast cfg p r hed hst)
+  unfold speakerMissFactor priceMisses
+  rw [measurable_list_iff]
+  refine ⟨by simpa only [List.length_mapIdx] using measurable_list_length hr, fun j => ?_⟩
+  simp only [List.getElem?_mapIdx]
+  refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
   let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
-  have hlate : Measurable fun x => max 0 (L - tgt x) :=
-    measurable_const.max (measurable_const.sub ht)
-  unfold blockedMissFactor
+  change Measurable fun x : β × ℝ => x.2 * missPriceShare cfg p (tgt x.1) L
+  refine measurable_snd.mul ?_
+  have hlate : Measurable fun x : β × ℝ => max 0 (L - tgt x.1) :=
+    measurable_const.max (measurable_const.sub (ht.comp measurable_fst))
+  unfold missPriceShare
   dsimp only
   split
   · exact measurable_const.sub (measurable_const.min ((measurable_const.add

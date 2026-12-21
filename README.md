@@ -269,15 +269,26 @@ identifies a missed opportunity on that path. If all tested playbacks
 cost more than silence, a better policy may still exist. Choosing a
 winner after seeing each path does not give a causal policy.
 
-For an example where the sender misses an opportunity, use the command
-above with `--seed 40 --score-as Stage --windows --trace-levels` in place
-of `--seed 14 --score-as Video`. Inspect the Stage and Video rows. In
-the Stage trace, both receivers have reports, yet the sender requests
-zero delay and forecasts a certain miss. The Video run plays some
-audio and has lower loss at the same Stage prices. Compare `commonMs`
-with `coveredMs` for the effect of charging timing only on predicted
-deliveries. The latter is a forecast comparison, with no playback
-measurement at that hypothetical deadline.
+To separate the controller's decisions from the user's prices, use the
+command above with these seeds and objectives.
+
+* With `--seed 40 --score-as Stage`, the previous sender (commit
+  `e73114a`) requested zero delay despite having delivery reports.
+  Playback from the Video run was cheaper at Stage prices. The revised
+  Stage sender plays audio and beats silence at the original prices.
+* With `--seed 54 --score-as Stage`, Stage has synchronization but
+  plays nothing. Six settings play audio, all more expensive than
+  silence at Stage prices. The cheapest uses Monitor for decisions.
+  Read its `missedTieWithPending` to see how far the price of a miss
+  would have to rise before that playback wins.
+* With `--seed 36 --score-as Stage`, compare `noSync` and `slots`.
+  Stage lacks usable synchronization throughout the scored window.
+  The mute fraction alone would hide the cause.
+* With `--seed 9 --score-as Video`, the revised Video sender plays
+  audio but pays more than silence. Compare `trackingTie` with the
+  tracking price above and `missedTie` with the miss price. These
+  crossings describe this playback alone. A different sequence of
+  decisions can change both the timing errors and the number of misses.
 
 Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
 select a single row, `--windows` to inspect sender decisions, and
@@ -287,10 +298,10 @@ could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
 The sender treats a remote receiver as blocked when it has no delivery
 reports and half its minimum observed round trip exceeds the sync budget.
-In that case every deadline predicts a miss. The sender credits latency
-and late tracking up to the miss price so that waiting for a different
-receiver costs less. Early tracking still counts. A new round trip or
-delivery report can change the next decision. In `--trace-levels`,
+In that case every deadline predicts a miss. A new round trip or
+delivery report can change the next decision. At every decision the
+sender credits latency and late tracking in proportion to predicted
+misses, up to the miss price. Early tracking still counts. In `--trace-levels`,
 `riskChosen` is the forecast and `missFactor` multiplies the miss price
 after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
 gives the remaining timing charge for any weights.
@@ -300,7 +311,10 @@ the one it would choose if timing accrued only on delivery for all
 receivers. It reports the share of scored blocks whose preferred
 deadline changes and the price difference under both the forecast and
 later arrivals. These figures describe deadline prices. Only the actual
-controller produces the playback measurements.
+controller produces the playback measurements. The window report separates
+the change from forecasts to reports at the same prices (`priced prior`)
+from the signed adjustment back to raw misses (`restored timing`). Only
+the first term is bounded by the prior cap.
 
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)

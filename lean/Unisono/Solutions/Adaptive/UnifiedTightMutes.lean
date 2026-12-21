@@ -1245,7 +1245,7 @@ theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : 
       dsimp only [probTab]
       rw [speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
         speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-      exact add_le_add (speakerEmpProbAt_antitone p.knobs.priorBlocks (winStats r) (hjMax_ge r))
+      exact add_le_add (speakerEmpFactor_antitone cfg p tgtLat (winStats r) hmax (hjMax_ge r))
         (hpred_anti r (jRaw r) jMax (hjMax_ge r) hjMax_le)
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp

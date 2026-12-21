@@ -213,7 +213,7 @@ theorem proposal_price_le (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync
         unfold z
         rw [add_comm price]
         exact add_le_add le_rfl (mul_le_of_le_one_right hp
-          (speakerMissFactor_bounds cfg p edges tgt r (win r) (Nat.zero_le _)).2.1)
+          (speakerMissFactor_bounds cfg p edges tgt r (win r) (Nat.zero_le _)).2)
       _ = _ := by rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul]
   have alone : w.latency * x i ≤ R*z := by
     refine le_trans (b := f i) (le_add_of_nonneg_left (mul_nonneg hs (sq_nonneg _)))
@@ -255,14 +255,23 @@ def deliveryOffer (r : Fin R) (j a : ℕ) : ℝ :=
   let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
   p.weights.sync * (L - Gd a)^2 + (1-q)*T + forecastMissPrice cfg p * q
 
-/-- Excess over the delivery-weighted offer at a grid point. The blocked
-branch retains only early tracking or timing beyond the miss price. -/
+/-- Excess over the delivery-weighted offer at a grid point. Each predicted
+miss retains only early tracking or timing beyond the miss price. -/
 def extraTiming (r : Fin R) (j : ℕ) : ℝ :=
   let L := Gd j
   let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
-  if coldSyncBlocked cfg p edges r (win r) then
-    max (p.weights.tracking * (max 0 (tgt-L))^2) (T - forecastMissPrice cfg p)
-  else ((risk) r).getD j 1 * T
+  ((risk) r).getD j 1 * max (p.weights.tracking * (max 0 (tgt-L))^2) (T - forecastMissPrice cfg p)
+
+omit [TimingSupport pop] in
+/-- No excess remains when a miss covers the timing cost and the deadline
+incurs no early tracking charge. No condition on forecast accuracy is needed. -/
+theorem extraTiming_eq_zero (r : Fin R) (j : ℕ)
+    (he : p.weights.tracking * (max 0 (tgt-Gd j))^2 = 0)
+    (ht : p.weights.latency * Gd j + p.weights.tracking * (Gd j-tgt)^2 ≤ forecastMissPrice cfg p) :
+    extraTiming cfg p edges tgt win r j = 0 := by
+  unfold extraTiming
+  dsimp only
+  rw [he, max_eq_left (sub_nonpos.mpr ht), mul_zero]
 
 /-- The sender's price covers the delivery-weighted price at every
 deadline. The excess is at most the timing charge on predicted misses. -/
@@ -281,31 +290,20 @@ theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.late
   let M := forecastMissPrice cfg p
   let S := p.weights.sync * (L - Gd a)^2
   have hl : 0 ≤ L := (drain_grid_bounds p hm.le hj).1
-  have hf : 0 ≤ f ∧ f ≤ 1 := by
-    have h := speakerMissFactor_bounds cfg p edges tgt r (win r) hj
-    exact ⟨h.1,h.2.1⟩
+  let share := missPriceShare cfg p tgt L
+  let E := max (p.weights.tracking * (max 0 (tgt-L))^2) (T-M)
+  have hq : 0 ≤ q := (speakerMissRisk_bounds cfg p edges r (win r) hj).1
+  have hf : f = q * share := speakerMissFactor_eq cfg p edges tgt r (win r) hj
+  have he : T + M * share = M + E := missPriceShare_score cfg p tgt L hl ha hb hp
+  have hE : 0 ≤ E := (mul_nonneg hb (sq_nonneg _)).trans (le_max_left ..)
+  have hET : E ≤ T := by
+    have h : M * share ≤ M := mul_le_of_le_one_right hp (missPriceShare_bounds cfg p tgt L).2
+    linarith only [he, h]
   rw [add_assoc S]
-  change S + T + M*f = S + (1-q)*T + M*q + D ∧ _
-  by_cases hc : coldSyncBlocked cfg p edges r (win r) = true
-  · have hq : q = 1 := by
-      simp [q, speakerMissRisk, hc, List.getD_eq_getElem?_getD, Nat.lt_succ_of_le hj]
-      rfl
-    have hprice : T + M*f = M + D := by
-      unfold f D extraTiming
-      rw [speakerMissFactor_getD_eq cfg p edges tgt r (win r) hj]
-      simp only [modelMissFactor, hc, ↓reduceIte, speakerEmpProbAt,
-        coldSyncBlocked_empty cfg p edges r (win r) hc, Nat.zero_sub, Nat.cast_zero, zero_div, zero_add]
-      exact blockedMissFactor_score cfg p tgt L hl ha hb hp
-    have hd : 0 ≤ D := by
-      simp only [D, extraTiming, hc, ↓reduceIte]
-      exact (mul_nonneg hb (sq_nonneg _)).trans (le_max_left ..)
-    rw [hq, sub_self, zero_mul, one_mul, mul_one, add_zero, add_assoc S T, hprice, add_assoc]
-    exact ⟨rfl, hd, by linarith only [hprice, mul_le_of_le_one_right hp hf.2]⟩
-  · have hq : q = f := by simp only [q, f, speakerMissRisk, speakerMissFactor, hc, Bool.false_eq_true, ↓reduceIte]
-    have hd : D = q*T := by simp only [D, extraTiming, hc, Bool.false_eq_true, ↓reduceIte]; rfl
-    rw [hd, hq]
-    exact ⟨by ring, mul_nonneg hf.1 (add_nonneg (mul_nonneg ha hl)
-      (mul_nonneg hb (sq_nonneg _))), le_rfl⟩
+  change S + T + M*f = S + (1-q)*T + M*q + q*E ∧ 0 ≤ q*E ∧ q*E ≤ q*T
+  refine ⟨?_, mul_nonneg hq hE, mul_le_mul_of_nonneg_left hET hq⟩
+  rw [hf]
+  linarith only [congrArg (fun z => q*z) he]
 
 /-- Compare the actual proposal before the descent limiter with any grid
 offer, including distinct deadlines for different remote receivers. Excess
@@ -354,13 +352,10 @@ private theorem pair_change (hm : 0 < p.knobs.maxLat) (j : Fin R → ℕ)
   intro q
   have mono (r a b : Fin R) (hab : j a ≤ j b) : q r b ≤ q r a := by
     dsimp only [q]
-    rw [speakerMissFactor_getD_eq cfg p edges tgt r (win r) (hj b),
-      speakerMissFactor_getD_eq cfg p edges tgt r (win r) (hj a)]
-    exact add_le_add (speakerEmpProbAt_antitone _ _ hab)
-      (modelMissFactor_antitone cfg p edges tgt r (win r) hm hab)
+    exact speakerMissFactor_antitone cfg p edges tgt r (win r) hm hab (hj b)
   have diff (r a b : Fin R) : q r a - q r b ≤ 1 :=
     (sub_le_self _ (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj b)).1).trans
-      (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj a)).2.1
+      (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj a)).2
   rcases le_total (j i) (j k) with h | h
   · exact add_le_of_le_of_nonpos (diff k i k) (sub_nonpos.mpr (mono i i k h))
   · exact add_le_of_nonpos_of_le (sub_nonpos.mpr (mono k k i h)) (diff i k i)
