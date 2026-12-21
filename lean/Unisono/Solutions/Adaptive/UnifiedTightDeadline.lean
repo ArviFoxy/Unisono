@@ -20,7 +20,7 @@ The following properties relate host decisions to the playback timeline.
 3. **Section 3 (`GuardLockstepAndPace`):** proves `playSampleStep_guard_true`,
    `playSampleStep_lockstep_or_fresh` (lockstep short-gap resume has skip `≤ (k - kLast) * u`),
    `playSampleStep_cont_pace_change` (continuous LQR pace change `≤ min (2u) (gain * (|Δtgt| + u))`
-   plugging straight into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_roughness_split_le`),
+   plugging straight into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le`),
    and `unifiedTightSolution_plays_guard`.
 4. **Section 4 (`SyncedPlayoutBounds`):** proves `synced_playTime_dev_le` turning per-sample
    sync/device/LQR error into sharp per-frame `playTime` deviation, plugging directly into
@@ -700,7 +700,7 @@ private theorem abs_clamp_sub_clamp_le {u a b : ℝ} (hu : 0 ≤ u) :
 for any two consecutive continuous LQR steps `(x → y → z)` at `(k, k + 1, k + 2)` with `0 ≤ u`
 and `0 ≤ gain`, the squared-roughness pace increment `|(z - y) - (y - x)|` is at most
 `min (2 * u) (gain * (|t₂ - t₁ - 1| + u))`, plugging directly into
-`UnifiedRoughnessBound.unifiedWorld_accruedOutputs_roughness_split_le`! -/
+`UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le`! -/
 theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ ctrl.gain)
     (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ) {x y z : ℝ}
     (hy : (playSampleStep u ctrl g₁ t₁ (some (k, x)) (k + 1)).2 = some y)

@@ -27,6 +27,14 @@ def stepPrice (rate u : K) (c : EvalWeights K) : K :=
 def outputPrice (rate u : K) (c : EvalWeights K) : K :=
   slotPrice c.missed c.discontinuities (stepPrice rate u c)
 
+/-- Price the cycles mute, play/mute and play/play/mute. A speed change
+across a mute spans at least three sample periods. Changes on three
+consecutive plays are accounted for separately. -/
+def runPrice (mute stop step : K) : K :=
+  let three := sAdd (sAdd s1 s1) s1
+  let pair := sAdd mute stop
+  sMax (sMax mute (sDiv pair (sAdd s1 s1))) (sDiv (sAdd pair (sDiv step three)) three)
+
 /-- At latency in [-period, drain] and a positive target, the worst
 error occurs at an endpoint. Budget the early endpoint up to √z. -/
 def trackingBudget (period drain z : K) : K :=
@@ -139,6 +147,45 @@ def speakerMean (f : Fin R → K) : K :=
 def outputRate (rate u : K) (c : EvalWeights K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK)) (outputPrice rate u c)
 
+/-- Minimum block size over the actual output devices. -/
+def minOutputBlock (cfg : AlgConfig H R K) : Nat :=
+  ((List.finRange R).map fun r => cfg.devBlockSize (some (cfg.device r))).min?.getD 1
+
+/-- Continuous triples pay for the regulator, up to three exceptional
+positions per block, and the second moment of clock wander. The skew
+term bounds the reciprocal slope error at the physical clamp. -/
+def smoothRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let u := p.knobs.speedBound
+  let width := sAdd u u
+  let skew := sDiv maxRelSkewK (sSub s1 maxRelSkewK)
+  let inside := sMin width (sMul p.playout.gain (sAdd skew u))
+  -- Two triples can straddle a block edge. Within a block the old
+  -- target can cross the scheduled switch frame only once.
+  let fraction := sDiv (AlgScalar.ofNat (2 + 1)) (AlgScalar.ofNat (minOutputBlock cfg))
+  -- Each pace sees two clocks. Square the stretch and divide by
+  -- the minimum period, adding one more clock factor.
+  let stretch (powers : Nat) := sExp (sMul (AlgScalar.ofNat (2 * powers + 1)) maxClockLogRateK)
+  let pace := sMul (sMul (sAdd cfg.rate cfg.rate) (stretch 2))
+    (sAdd (square inside) (sMul fraction (square width)))
+  -- Two steps of less than two frames plus the interpolation endpoint.
+  -- Compare both clock averages with the same endpoint and apply
+  -- (a+b)² ≤ 2(a²+b²). The ratio difference uses one numerator
+  -- stretch, two from wander and two inverse denominator factors.
+  let captureSpan := 2 * 2 + 1
+  let wanderFactor := AlgScalar.ofNat (2 * (2 * captureSpan)^2)
+  let wander := sMul (sMul (sMul wanderFactor (square (sAdd s1 u)))
+    (stretch (1 + 2 + 2))) (sMul (AlgScalar.ofNat R) wanderPairSq)
+  sMul (sAdd pace (sDiv wander cfg.rate)) (sMul cfg.rate (sExp maxClockLogRateK))
+
+def interruptedRate (rate u : K) (c : EvalWeights K) : K :=
+  sMul (sMul rate (sExp maxClockLogRateK))
+    (runPrice c.missed c.discontinuities (stepPrice rate u c))
+
+def controllerOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let u := p.knobs.speedBound
+  sMin (outputRate cfg.rate u c)
+    (sAdd (interruptedRate cfg.rate u c) (sMul c.roughness (smoothRoughRate cfg p)))
+
 /-- At opening the sender pays the opening price. On subsequent
 rounds every positive rise is at most the full latency range. -/
 def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
@@ -237,7 +284,7 @@ def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights
 def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K :=
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
-  let fixed := outputRate cfg.rate p.knobs.speedBound c
+  let fixed := controllerOutputRate cfg p c
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   let skips := speakerMean (skipRemainder cfg p c)
   sAdd (sAdd fixed tail) (sAdd (sAdd (sAdd sync latency) tracking) skips)

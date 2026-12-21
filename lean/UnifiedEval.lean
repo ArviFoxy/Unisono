@@ -4202,6 +4202,16 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     let h := playBias m d j
     let valid (p : Float) := m ≤ p && m+h ≤ p && d ≤ p+h && j+h ≤ p+h
     check (valid a && !(valid (a-1))) "two-state potential covers the four output transitions"
+  -- The last example forces the play/play/mute cycle. Charging a
+  -- fourth period across its single mute would miss the next step.
+  for (m,d,j) in (#[(4,1,2), (2,8,3), (0,0,0), (1,2,27)] : Array (Float × Float × Float)) do
+    let a := runPrice m d j
+    let valid (q : Float) := m ≤ q && m+d ≤ 2*q && m+d+j/3 ≤ 3*q
+    check (valid a && !(valid (a-1)) && a ≤ slotPrice m d j)
+      "interruption price covers each repeatable play and mute pattern"
+    if j == 27 then
+      check (close a 4 && !valid ((m+d+j/4)/3))
+        "an extra period underprices the shortest restart"
   let median := targetLatencyK (0 : Float)
   let spread := Float.log (targetLatencyK 1 / median)
   check (close targetFourth (median ^ 4 * Float.exp (8 * spread * spread)))
@@ -5941,7 +5951,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let pi := Float.acos (-1)
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
   let timed := timingRate cfg p c pi pairs
-  let slots := outputRate rate u c
+  let uniform := outputRate rate u c
+  let interrupted := interruptedRate rate u c
+  let smooth := c.roughness * smoothRoughRate cfg p
+  let slots := controllerOutputRate cfg p c
   let skips := speakerMean (skipRemainder cfg p c)
   let full := playbackRateCap c.missed rate
   let fixed := slots + skips
@@ -5951,6 +5964,12 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     0 ≤ skips && skips ≤ full
   let upper := if usable then min replay timed else replay
   if usable then
+    unless interrupted ≥ 0 && smooth ≥ 0 && smooth.isFinite &&
+        slots == min uniform (interrupted + smooth) do
+      throw (IO.userError s!"Invalid output comparison for {label}")
+    IO.println (s!"{label} Bellman output /s uniform {fmtF uniform 6} " ++
+      s!"interrupted {fmtF interrupted 6} smooth {fmtF smooth 6} " ++
+      s!"charged {fmtF slots 6} saved {fmtF (uniform-slots) 6}")
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
@@ -6002,6 +6021,15 @@ private def trackingTie (c : CostVec Float) (w : EvalWeights Float) (slots : Flo
     some ((w.missed * slots - c.weightedSum {w with tracking := 0}) / c.tracking)
   else none
 
+/-- Miss price above which this playback beats silence. Both sides
+pay for misses, including skipped source frames on resumption. If
+playback saves no misses, raising their price cannot help it win. -/
+private def missedTie (c : CostVec Float) (w : EvalWeights Float) (slots pending : Float) :
+    Option Float :=
+  if slots > c.missed then
+    some ((c.weightedSum {w with missed := 0} + pending * w.roughness) / (slots - c.missed))
+  else none
+
 private def selectedPrices (name : String) : Except String (EvalWeights Float) := do
   let [entry] ← selectedProfiles {profile := some name}
     | throw s!"Expected a single objective for {name}"
@@ -6018,13 +6046,16 @@ private def reportPlayback (label objective : String) (seed : Nat) (w : EvalWeig
   let coverage := t.result.coverage
   let latency := if coverage > 0 then some (c.latency / coverage) else none
   let tie := ((trackingTie c w t.silenceRate).map fun x => fmtF x 6).getD "n/a"
+  let miss (extra : Float) :=
+    ((missedTie c w t.silenceRate extra).map fun x => fmtCharge x 9).getD "n/a"
   let a := t.transit
   IO.println (s!"Playback {label} seed={seed} objective={objective} loss={fmtF paid 6} " ++
     s!"silence={fmtF silence 6} saving={fmtF (silence-paid) 6} muted={fmtF t.result.muted 6} " ++
     s!"slots={fmtF t.silenceRate 6} missed={fmtF c.missed 6} coverage={fmtF coverage 8} " ++
     s!"playedLatencyMs={ms latency} trackingMs2={fmtF (1e6*c.tracking) 6} trackingTie={tie} " ++
     s!"wireMedianMs={ms a.median} wireP95Ms={ms a.p95} wireLost={a.lost}/{a.delivered+a.lost} " ++
-    s!"pendingCharge={fmtCharge (pending*w.roughness) 12}")
+    s!"pendingCharge={fmtCharge (pending*w.roughness) 12} missedTie={miss 0} " ++
+    s!"missedTieWithPending={miss pending}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -6271,6 +6302,13 @@ private def comparePlaybacks (w : EvalWeights Float) (own : PlaybackSample)
 
 private def testPlaybackComparison : IO Unit := do
   let w ← IO.ofExcept (selectedPrices "Unit")
+  let partialPlay := { CostVec.zero (K := Float) with missed := 3, latency := 8 }
+  let changed := { w with missed := 5, roughness := 2 }
+  let beats (x : Float) := partialPlay.weightedSum {changed with missed := x} < 7*x
+  unless missedTie partialPlay changed 7 0 == some 2 &&
+      missedTie partialPlay changed 7 2 == some 3 && !beats 2 && beats 3 &&
+      (missedTie partialPlay changed 3 0).isNone && (missedTie partialPlay changed 2 0).isNone do
+    throw (IO.userError "Miss crossover must charge both playbacks, skips and pending roughness")
   let mute : PlaybackSample := ⟨{CostVec.zero with missed := 2}, 1, 2, true, 0⟩
   let play := {mute with costs := {CostVec.zero with latency := 1}, silent := false}
   let expensive := {play with costs := {CostVec.zero with latency := 3}}

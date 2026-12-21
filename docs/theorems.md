@@ -659,9 +659,34 @@ pair RMS ≤ 4 (short band RMS + long band RMS)
 Each endpoint contributes a host and device oscillator. Minkowski's
 inequality allows the endpoints to share a host. The evaluator prints
 the slope caps in ppm per second. Over `R` speakers the sum of squared
-envelopes has expectation at most `R × wanderPairSq`. This replaces a
-fixed allowance in `tightSmoothRoughRate`. The controller roughness
-comparison accepts the supplied law and requires a discontinuity bound.
+envelopes has expectation at most `R × wanderPairSq`. For minimum
+output block size b, gain g, speed bound u and clock limit κ, the
+full-prior bound for changes across three consecutive plays is
+
+```text
+δ = min(2u, g × (maxRelSkewK / (1 − maxRelSkewK) + u))
+V = r exp(κ)
+smoothRoughRate = V × [2r exp(5κ) (δ² + 3(2u)²/b)
+                     + 200(1+u)² exp(11κ) R × wanderPairSq / r].
+```
+
+At most two triples straddle a block boundary. Inside a block, the
+old target crosses the scheduled switch frame at most once. Together
+these give the factor 3. The incomplete block adds a finite charge
+that vanishes in the long run.
+
+Two consecutive steps advance less than four source frames. Including
+the interpolation endpoint gives at most five capture intervals.
+Comparing both clock averages with the same endpoint costs two such
+spans. Squaring the sum of pace and clock errors using
+(a + b)² ≤ 2(a² + b²) gives the wander factor 2 × (2 × 5)² = 200.
+The clock stretches before squaring are exp(2κ) for pace and exp(5κ)
+for the change in clock ratio. Dividing by the minimum step duration
+adds one further factor of exp(κ).
+
+`unifiedTightSolution_longRun_smooth_le` integrates this estimate over
+the supplied law without assuming a discontinuity rate. The timing
+bound below accounts for speed changes across mutes.
 
 ### Packet risk at release
 
@@ -1170,14 +1195,35 @@ Use Dⱼ = Dₜ with minimum xⱼ = a only if Dₜ < G + P and Mⱼ(a) covers
 V × c.missed. Otherwise keep Dⱼ = xⱼ = G + P. This choice can reduce
 the tracking charge without increasing the skip supplement.
 
+For the output rate write m = c.missed, d = c.discontinuities and
+q = c.roughness. Each comparison prices the same output samples.
+The first charges the full speed range for any continuous step.
+The second uses the [continuous-playback estimate](#wander-and-playback-roughness)
+and reserves a jump charge for a pair of plays followed by a mute.
+If step k ends just before the mute at k+2, neither k+1 nor k+2
+can start the next continuous step. The elapsed time between step
+midpoints is at least 3/V, so the jump costs at most J/3.
+
 ```text
-output and skip rate = V × outputPrice + meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
+J = q V ((1+u) exp(2κ) − (1−u) exp(−2κ))²
+outputPrice = max(m, J, (m+d)/2)
+runPrice = max(m, (m+d)/2, (m+d+J/3)/3)
+controllerOutputRate = min(V × outputPrice, V × runPrice + q × smoothRoughRate)
+output and skip rate = controllerOutputRate + meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
 ```
+
+The three terms in `runPrice` come from constant muting, alternating
+play and mute, and repeating play/play/mute. Summing the Bellman
+inequality around each cycle cancels the potential. Conversely, a
+potential on adjacent pairs satisfies the inequality at this price
+for every transition.
+`runPrice_le_of_feasible` characterizes the least uniform price of
+this envelope. The actual controller need never repeat those cycles.
 
 `skipRemainder_le_iff` characterizes the smallest nonnegative addition
 to Mⱼ(xⱼ) that covers a skip. This comparison is made separately for each
-speaker before averaging or taking expectations. The slot price
-`outputPrice` alone is at least `c.missed` for all weights. The bound
+speaker before averaging or taking expectations. Both slot prices
+are at least `c.missed` for all weights. The bound
 in `controller_excess_le_timing` therefore still covers silence and
 remains a **coarse finiteness bound**.
 

@@ -6,6 +6,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
+import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 import Unisono.Solutions.Adaptive.UnifiedTightMissed
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 
@@ -753,8 +754,6 @@ private theorem tracking_le (i : ℕ) (hR : 0 < R) :
 
 local notation "V" => dep.rate * Real.exp maxClockLogRate
 local notation "Y" => fourthPrice dep.rate C (G^2)
-local notation "A" => outputPrice dep.rate kn.speedBound C
-local notation "bias" => playBias (c.missed : ℝ) c.discontinuities (stepPrice dep.rate kn.speedBound C)
 local notation "startup" => startupWeights dep c kn.speedBound
 local notation "bill" => timingBill dep la c kn
 
@@ -947,23 +946,82 @@ private theorem frame_bill_le (hR : 0 < R) (T : Time) (hex : ∃ n, T ≤ (W).so
   simp only [one_mul]
   exact frame_price_le dep la c hk p hR i
 
+omit [DecidableEq H] pop support in
+/-- Match the minimum over the evaluator's device list with the
+deployment minimum used in the deterministic block count. -/
+private theorem minOutputBlock_eq (hR : 0 < R) :
+    minOutputBlock cfg = tightMinOutBlock dep := by
+  let size (j : Fin R) := dep.devBlockSize (some (dep.device j))
+  have ne : (univ : Finset (Fin R)).Nonempty := ⟨⟨0,hR⟩,mem_univ _⟩
+  obtain ⟨r,_,hr⟩ := Finset.exists_mem_eq_inf' ne size
+  have he : tightMinOutBlock dep = size r := by
+    unfold tightMinOutBlock
+    rw [dite_eq_right hR.ne']
+    exact hr
+  have hmin : ((List.finRange R).map size).min? = some (tightMinOutBlock dep) := by
+    refine List.min?_eq_some_iff.mpr ⟨List.mem_map.mpr ⟨r, by simp, he.symm⟩, ?_⟩
+    intro n hn
+    obtain ⟨j,_,rfl⟩ := List.mem_map.mp hn
+    exact tightMinOutBlock_le dep j
+  change ((List.finRange R).map size).min?.getD 1 = _
+  rw [hmin]
+  rfl
+
+omit support in
+private theorem smoothRoughRate_eq (hR : 0 < R) :
+    smoothRoughRate cfg tp = tightSmoothRoughRate dep la c kn := by
+  unfold smoothRoughRate
+  rw [minOutputBlock_eq dep hR]
+  let u := kn.speedBound
+  let skew : ℝ := maxRelSkewK
+  have he : skew / (1-skew) = 1/999 := by
+    change ((1 : ℤ) / ((1000 : ℕ) : ℝ)) / (1 - ((1 : ℤ) / ((1000 : ℕ) : ℝ))) = _
+    norm_num
+  let q := fun n : ℕ => (n : ℝ)
+  change ((dep.rate+dep.rate) * Real.exp (q 5 * maxClockLogRateK) *
+    (square (min (u+u) ((tp).playout.gain * (skew/(1-skew) + u))) +
+      q 3 / (tightMinOutBlock dep : ℝ) * square (u+u)) +
+    q 200 * square (1+u) * Real.exp (q 11 * maxClockLogRateK) *
+      ((R : ℝ) * wanderPairSq) / dep.rate) * (dep.rate * Real.exp maxClockLogRateK) = _
+  rw [he, ← two_mul u, ← two_mul dep.rate, maxClockLogRateK_eq]
+  have hsq (x : ℝ) : square x = x^2 := (sq _).symm
+  norm_num only [hsq, q, Nat.cast_ofNat]
+  rfl
+
+variable (kn) in
+private def smoothSum (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  (unifiedWorld dep ω).accruedOutputs
+    (smoothRoughness (unifiedWorld dep ω) ((S).plays (unifiedWorld dep ω) la)) T
+
+variable (byRuns : Bool)
+local notation "J" => stepPrice dep.rate kn.speedBound C
+local notation "A" => billedPrice byRuns (c.missed : ℝ) c.discontinuities J
+local notation "bias" => billedBias byRuns (c.missed : ℝ) c.discontinuities J
+private def smoothWeight (b : Bool) (weights : Weights) : ℝ≥0 := if b then weights.roughness else 0
+local notation "deferred" => smoothWeight byRuns c
 local notation "base" => preCaptureMean dep startup + ENNReal.ofReal bias
 local notation "charge" => ENNReal.ofReal A + ENNReal.ofReal Y * ENNReal.ofReal targetFourth
+local notation "smooth" => smoothSum dep la c kn
+local notation "frameRate" => (scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra
 
 include hk pairs in
 private theorem integrated_le [Fintype H] (hR : 0 < R) (T : Time) :
     (∫⁻ ω, (unifiedWorld dep ω).accruedCost ((S).plays (unifiedWorld dep ω) la) c T
         ∂unifiedMeasure) ≤
-    (base + charge * (sampleBudget dep T : ℝ≥0∞)) +
-      ∫⁻ ω, (unifiedWorld dep ω).accruedFrames (bill ω) T ∂unifiedMeasure := by
+    ((base + charge * (sampleBudget dep T : ℝ≥0∞)) +
+      ∫⁻ ω, (unifiedWorld dep ω).accruedFrames (bill ω) T ∂unifiedMeasure) +
+      deferred * ∫⁻ ω, smooth T ω ∂unifiedMeasure := by
   have h (ω : UnifiedSpace H R) :
       (unifiedWorld dep ω).accruedCost ((S).plays (unifiedWorld dep ω) la) c T ≤
-      (preCaptureCost dep startup ω + ((ENNReal.ofReal bias +
+      ((preCaptureCost dep startup ω + ((ENNReal.ofReal bias +
           ENNReal.ofReal A * sampleBudget dep T) + ENNReal.ofReal Y * targetSum dep ω T)) +
-        (unifiedWorld dep ω).accruedFrames (bill ω) T := by
+        (unifiedWorld dep ω).accruedFrames (bill ω) T) + deferred * smooth T ω := by
     unfold World.accruedCost
-    have regroup (a b e f : ℝ≥0∞) : a+b+e+f = a+(b+e+f) := by ac_rfl
-    rw [regroup]
+    have regroup (a b d e f : ℝ≥0∞) : a+(b+d)+e+f = (a+(b+e+f))+d := by ac_rfl
+    have hdef : c.roughness * (if byRuns then smooth T ω else 0) =
+        (deferred : ℝ≥0∞) * smooth T ω := by cases byRuns <;> simp [smoothWeight]
+    rw [accrued_roughness_eq byRuns, mul_add, regroup]
+    refine add_le_add ?_ hdef.le
     have hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n := by
       refine ⟨sampleBudget dep T, le_of_not_gt fun h => ?_⟩
       exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
@@ -971,11 +1029,21 @@ private theorem integrated_le [Fintype H] (hR : 0 < R) (T : Time) :
     have hn (n : ℕ) (ht : (unifiedWorld dep ω).source.capture n < T) : n < Nat.find hex :=
       lt_of_not_ge fun h => ht.not_ge ((Nat.find_spec hex).trans
         ((unifiedWorld dep ω).source.capture_strictMono.monotone h))
-    refine (add_le_add le_rfl (outputs_with_skips_le dep la c hk ω T hn)).trans ?_
+    refine (add_le_add le_rfl (billed_outputs_with_skips_le dep la c hk ω byRuns T hn)).trans ?_
     rw [add_left_comm]
     exact (add_le_add le_rfl (frame_bill_le dep la c hk ω hR T hex)).trans_eq (by ac_rfl)
+  have hm : Measurable (fun ω => targetSum dep ω T) :=
+    Finset.measurable_sum _ fun i _ =>
+      ((unifiedWorld_measurableWorld dep).target i |>.pow_const 4).ennreal_ofReal
+  have hf := (timing_charge dep la c hk pairs hR).meas_acc T
+  have hmain : Measurable fun ω => (preCaptureCost dep startup ω + ((ENNReal.ofReal bias +
+      ENNReal.ofReal A * sampleBudget dep T) + ENNReal.ofReal Y * targetSum dep ω T)) +
+      (unifiedWorld dep ω).accruedFrames (bill ω) T :=
+    ((measurable_preCaptureCost dep _).add
+      (measurable_const.add (measurable_const.mul hm))).add hf
   refine (lintegral_mono (μ := unifiedMeasure) h).trans_eq ?_
-  rw [lintegral_add_right _ ((timing_charge dep la c hk pairs hR).meas_acc T),
+  rw [lintegral_add_left hmain, lintegral_const_mul' _ _ ENNReal.coe_ne_top,
+    lintegral_add_right _ hf,
     lintegral_add_left (measurable_preCaptureCost dep _), lintegral_add_left measurable_const,
     lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, targetSum_mean,
     lintegral_const, measure_univ, mul_one, add_mul]
@@ -997,52 +1065,94 @@ private theorem budget_rate {a b : ℝ≥0∞} (ha : a ≠ ⊤) (hb : b ≠ ⊤)
   rw [Nat.cast_add, Nat.cast_one, Nat.cast_add, Nat.cast_one] at hn
   exact (add_le_add (le_refl a) (mul_le_mul_right hn b)).trans_eq (by ring)
 
-variable [Fintype H]
 local notation "U" => timingRate cfg tp C Real.pi pairs
+local notation "L" => tightSmoothRoughRate dep la c kn
+
+variable (kn) in
+private def comparisonRate : ℝ≥0∞ :=
+  (ENNReal.ofReal V * charge + ENNReal.ofReal frameRate) + deferred * ENNReal.ofReal L
+
+local notation "comparison" => comparisonRate dep la c kn pairs
+
+variable [Fintype H]
+
+include hk in
+private theorem comparison_eq (hR : 0 < R) :
+    ENNReal.ofReal (((V * A + (deferred : ℝ) * L) + V * (Y * targetFourth)) + frameRate) =
+      comparison byRuns := by
+  have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
+  have ha : 0 ≤ A := c.missed.coe_nonneg.trans (missed_le_billedPrice ..)
+  have hy := fourth_nonneg dep c (sq_pos_of_pos (seconds_pos dep la c hk))
+  have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
+  have hs := tightSmoothRoughRate_nonneg dep la c hk
+  have hw := NNReal.coe_nonneg deferred
+  have hf := (timing_charge dep la c hk pairs hR).nonneg
+  have hm := mul_nonneg hw hs
+  have hh := mul_nonneg hy ht
+  have hmain := add_nonneg (mul_nonneg hv ha) hm
+  unfold comparisonRate
+  rw [ENNReal.ofReal_add (add_nonneg hmain (mul_nonneg hv hh)) hf,
+    ENNReal.ofReal_add hmain (mul_nonneg hv hh), ENNReal.ofReal_add (mul_nonneg hv ha) hm,
+    ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hw, ENNReal.ofReal_coe_nnreal,
+    ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hy, mul_add]
+  ac_rfl
 
 include hk in
 private theorem timingRate_eq (hR : 0 < R) :
-    ENNReal.ofReal U = ENNReal.ofReal V * charge +
-      ENNReal.ofReal ((scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra) := by
-  have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
-  have ha := outputPrice_nonneg dep c kn.speedBound
-  have hy := fourth_nonneg dep c (sq_pos_of_pos (seconds_pos dep la c hk))
-  have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
-  change ENNReal.ofReal ((dep.rate * Real.exp maxClockLogRateK * (A) +
-    dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth)) +
-    ((scores).1 + (scores).2.1 + (scores).2.2 + speakerMean extra)) = _
-  rw [maxClockLogRateK_eq, ← sq G, ← mul_add,
-    ENNReal.ofReal_add (mul_nonneg hv (add_nonneg ha (mul_nonneg hy ht)))
-      (timing_charge dep la c hk pairs hR).nonneg,
-    ENNReal.ofReal_mul hv, ENNReal.ofReal_add ha (mul_nonneg hy ht), ENNReal.ofReal_mul hy]
+    ENNReal.ofReal U = min (comparison false) (comparison true) := by
+  rw [← comparison_eq dep la c hk pairs false hR, ← comparison_eq dep la c hk pairs true hR]
+  change ENNReal.ofReal ((min
+    (dep.rate * Real.exp maxClockLogRateK * outputPrice dep.rate kn.speedBound C)
+    (dep.rate * Real.exp maxClockLogRateK *
+      runPrice (c.missed : ℝ) c.discontinuities J + c.roughness * smoothRoughRate cfg tp)
+    + dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth))
+    + frameRate) = _
+  rw [maxClockLogRateK_eq, ← sq G, smoothRoughRate_eq dep la c (kn := kn) hR,
+    ← min_add_add_right, ← min_add_add_right, ENNReal.ofReal_min]
+  simp only [smoothWeight, Bool.false_eq_true, ite_false, ite_true, NNReal.coe_zero, zero_mul, add_zero]
+  rfl
 
 include hk in
-/-- Full-population timing and output bound for the implemented controller.
-No delivery or clock accuracy assumption is made on the selected frames. -/
-theorem controller_le_timingRate (hR : 0 < R) :
-    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ ENNReal.ofReal U := by
+private theorem controller_le_comparison (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ comparison byRuns := by
   have ha : base ≠ ⊤ :=
     ENNReal.add_ne_top.mpr ⟨preCaptureMean_ne_top dep _, ENNReal.ofReal_ne_top⟩
   have hb : charge ≠ ⊤ :=
     ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,
       ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top⟩
-  rw [timingRate_eq dep la c hk pairs hR]
-  refine le_trans ?_ ((longRun_add_le _ _).trans
-    (add_le_add (budget_rate dep ha hb) (timing_charge dep la c hk pairs hR).bound))
+  have hs := unifiedTightSolution_longRun_smooth_le dep la c hk
+  have hdef := (longRun_const_mul_le (a := deferred) ENNReal.coe_ne_top
+    (fun T => ∫⁻ ω, smooth T ω ∂unifiedMeasure)).trans (mul_le_mul_right hs _)
+  have main := (longRun_add_le _ _).trans
+    (add_le_add (budget_rate dep ha hb) (timing_charge dep la c hk pairs hR).bound)
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add main hdef))
   exact limsup_le_limsup (Eventually.of_forall fun T =>
-    ENNReal.div_le_div_right (integrated_le dep la c hk pairs hR T) _)
+    ENNReal.div_le_div_right (integrated_le dep la c hk pairs byRuns hR T) _)
 
 include hk in
-/-- The output slot price alone covers a permanently muted policy. -/
+/-- Full-population timing and output bound for the implemented controller.
+Both choices in the minimum cover the same playback for every weight vector. -/
+theorem controller_le_timingRate (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ ENNReal.ofReal U := by
+  rw [timingRate_eq dep la c hk pairs hR]
+  exact le_min (controller_le_comparison dep la c hk pairs false hR)
+    (controller_le_comparison dep la c hk pairs true hR)
+
+include hk in
+/-- Both output prices cover permanent silence, even before charging
+uncovered source frames or the timing errors. -/
 theorem silence_le_timingRate (hR : 0 < R) :
     (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
       (unifiedWorld dep) la c ≤ ENNReal.ofReal U := by
   rw [timingRate_eq dep la c hk pairs hR]
-  refine (unified_silence_avgExpectedCost_le dep la c).trans (le_add_right ?_)
+  refine (unified_silence_avgExpectedCost_le dep la c).trans ?_
   rw [mul_assoc, mul_comm (c.missed : ℝ), ENNReal.ofReal_mul
     (mul_pos dep.rate_pos (Real.exp_pos _)).le]
-  exact mul_le_mul_right (le_add_right (ENNReal.ofReal_le_ofReal
-    (slotPrice_bounds _ _ _).1)) _
+  have h (b : Bool) : ENNReal.ofReal V * ENNReal.ofReal c.missed ≤ comparison b := by
+    unfold comparisonRate
+    refine le_add_right (le_add_right (mul_le_mul_right (le_add_right ?_) _))
+    exact ENNReal.ofReal_le_ofReal (missed_le_billedPrice ..)
+  exact le_min (h false) (h true)
 
 local notation "D" => frameDrain (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
 local notation "credit" => trackingCredit dep.rate c.tracking

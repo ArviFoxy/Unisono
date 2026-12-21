@@ -25,9 +25,8 @@ The deployment, lookahead, six objective weights and algorithm knobs remain symb
    (`unifiedTightSolution_resume_skip_le`) and non-eviction of held intervals.
 3. **Section 3 (`DeterministicRoughnessBound`):** proves `paceChangeSq` bounds for interior and
    block-boundary continuous triples using `playSampleStep_cont_pace_change`, plugging directly
-   into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_roughness_split_le` and
-   `lintegral_devWanderLip_pair_sq_le` to bound accrued roughness cleanly in terms of the
-   discontinuity count (zero `μ * rate` jump bloat).
+   into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le` to bound the
+   roughness incurred during runs of consecutive plays.
 4. **Section 4 (`BayesErmOptimality`):** proves the deterministic coupled 6-weight optimality
    inequality `chooseBayesErm_total_le` bounding `∑_r (c.sync * (L_r - LmStar)^2 + c.latency * L_r
    + c.tracking * (L_r - tgtLat)^2 + missPen * pComb_r(L_r))` against ANY common grid level `L₀`.
@@ -44,8 +43,8 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive (playAt_mem exists_asked_step_of_plays askedNext_monotone
   askedNext_succ_of_asked)
 open Unisono.Solutions.Adaptive.Unified
-  (unifiedJumpRoughCap paceChangeSq maxDevWanderLipSq maxDevWanderLipSq_nonneg
-   unifiedWorld_accruedOutputs_roughness_split_le)
+  (smoothRoughness paceChangeSq maxDevWanderLipSq maxDevWanderLipSq_nonneg
+   unifiedWorld_accruedOutputs_smooth_le)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
@@ -2897,15 +2896,10 @@ theorem tightMinOutBlock_le (dep : Deployment H R) (r : Fin R) :
   rw [dite_eq_right hR]
   exact Finset.inf'_le _ (Finset.mem_univ r)
 
-/-- **Deterministic tight accrued roughness bound (`unifiedTightSolution_accruedOutputs_roughness_le`):**
-combines `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_roughness_split_le` with the interior
-vs. block-boundary `paceChangeSq` split (`unifiedTightSolution_interior_paceChangeSq_le`),
-shrinking smooth LQR roughness by `~outBlock / 2` (`120×` at 5 ms blocks!):
-1. Interior continuous-triple LQR rate `O(tightInteriorPaceCap² * rate²)`,
-2. Block-boundary LQR rate `O((2 / minOutBlock) * (2u)² * rate²)` (+ `O(1/T)` transient),
-3. Smooth clock-wander Lipschitz term `O(maxDevWanderLipSq / dep.rate)`,
-4. Jump-boundary roughness `unifiedJumpRoughCap dep u * (discontinuities + 1)`. -/
-theorem unifiedTightSolution_accruedOutputs_roughness_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
+/-- On triples of plays the regulator controls the interior change in
+pace. Allow three exceptional positions per output block and a final
+incomplete block at the scoring horizon. -/
+theorem unifiedTightSolution_accruedOutputs_smooth_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
     (T : Time) :
     let σ := unifiedTightSolution dep lookahead c knobs
@@ -2914,15 +2908,13 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le [pop : WorldPrior ℝ] 
     let u := knobs.speedBound
     let capInt := tightInteriorPaceCap dep lookahead c knobs
     let bMin := (tightMinOutBlock dep : ℝ)
-    w.accruedOutputs (w.roughnessCost (σ.plays w lookahead)) T
+    w.accruedOutputs (smoothRoughness w (σ.plays w lookahead)) T
       ≤ ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate)
               * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
             + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
               * maxDevWanderLipSq dep θ / dep.rate)
           * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-        + ENNReal.ofReal (6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2)
-        + ENNReal.ofReal (unifiedJumpRoughCap dep u)
-          * (w.accruedOutputs (fun r k => (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞)) T + 1) := by
+        + ENNReal.ofReal (6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2) := by
   intro σ w θ u capInt bMin
   have hstep : ∀ r k x y, σ.plays w lookahead r k = some x → σ.plays w lookahead r (k + 1) = some y →
       x < y → y < x + 2 → |y - x - 1| ≤ u := fun r k x y hx hy _ _ =>
@@ -2936,7 +2928,7 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le [pop : WorldPrior ℝ] 
   have hcausal : ∀ r k x, σ.plays w lookahead r k = some x → 0 ≤ x := fun r k x hx =>
     (Unisono.Solutions.Adaptive.Unified.codedSolution_plays_capture_lt_out
       σ w lookahead r k hx).1
-  have hsplit := unifiedWorld_accruedOutputs_roughness_split_le dep p hk.speedBound_nonneg
+  have hsplit := unifiedWorld_accruedOutputs_smooth_le dep p hk.speedBound_nonneg
     hk.speedBound_lt_one hstep hcont hcausal T
   have hbMin_pos : 0 < bMin := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hpace : w.accruedOutputs (paceChangeSq (σ.plays w lookahead)) T
@@ -3114,7 +3106,7 @@ theorem unifiedTightSolution_accruedOutputs_roughness_le [pop : WorldPrior ℝ] 
     rw [add_right_comm, ← add_mul, ← ENNReal.ofReal_add hnn1
       (div_nonneg (mul_nonneg (mul_nonneg (mul_nonneg (by norm_num) (sq_nonneg _))
         (Real.exp_pos _).le) (maxDevWanderLipSq_nonneg dep θ)) dep.rate_pos.le)]
-  exact add_le_add hcomb le_rfl
+  exact hcomb
 
 end DeterministicRoughnessBound
 

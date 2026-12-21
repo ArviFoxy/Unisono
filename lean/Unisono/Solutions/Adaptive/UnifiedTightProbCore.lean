@@ -9,9 +9,8 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 /-!
 # Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
 
-Frame counts and the roughness estimate use the supplied law. The roughness
-estimate requires a separate bound on the discontinuity rate. The renewal
-lemma states its own load hypotheses.
+Frame counts and the continuous-playback roughness estimate use the supplied
+law. The renewal lemma states its own load hypotheses.
 
 1. **Section 1 (`LqrLyapunov`):**
    - `playSampleStep_track_ball`: contracting-ball Lyapunov invariant for the speed-bounded
@@ -30,8 +29,7 @@ lemma states its own load hypotheses.
      the extra samples before time zero as an integrable startup charge).
 3. **Section 3 (`UnifiedTightRoughness`):**
    - `tightSmoothRoughRate` accounts for interior samples and block boundaries separately.
-   - `unifiedTightSolution_longRun_roughness_le`: roughness bound in terms of the
-     discontinuity rate over `unifiedMeasure`.
+   - `unifiedTightSolution_longRun_smooth_le`: full-prior bound for triples of plays.
 4. **Section 4 (`SwitchedCoxRenewalChebyshev`):**
    - `switchedCox_backlog_gt_renewal_noLoad_le`: combines `switchedCox_backlog_gt_renewal_le`
      (`cTilt = 2`) with `switchedCox_backlog_gt_dyadic_noLoad_le` on the carryover term
@@ -52,7 +50,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Processes (Cells cellsLaw pausedPath backlog)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound unifiedWorld_outCount_le earlyStartMean outputEnvelope_average_le outputIntercept unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound unifiedJumpRoughCap unifiedJumpRoughCap_nonneg maxDevWanderLipSq maxDevWanderLipSq_nonneg lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le)
+open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le longRun_le_of_nat_bound unifiedWorld_outCount_le earlyStartMean outputEnvelope_average_le outputIntercept unifiedWorld_capture_sub_bounds unifiedWorld_capture_lt_bound unifiedWorld_out_lt_bound smoothRoughness maxDevWanderLipSq maxDevWanderLipSq_nonneg lintegral_maxDevWanderLipSq_le switchedCox_backlog_gt_dyadic_noLoad_le)
 
 variable {H : Type} {R : ℕ}
 
@@ -581,26 +579,17 @@ theorem tightSmoothRoughRate_nonneg [WorldPrior ℝ] [DecidableEq H] (dep : Depl
   have hu : 0 ≤ knobs.speedBound := hk.speedBound_nonneg
   positivity
 
-/-- Roughness as a function of the discontinuity rate under the supplied law,
-for arbitrary finite `dep : Deployment H R`, `lookahead`, ALL 6 weights `c : Weights`, and ALL
-valid `knobs : TightKnobs ℝ`, given any discontinuity-rate bound `discRate`:
-`longRun (E[accruedOutputs roughnessCost]) ≤ ofReal (tightSmoothRoughRate ...) +
- ofReal (unifiedJumpRoughCap dep u) * discRate`. -/
-theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
-    {discRate : ℝ≥0∞}
-    (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
-        (unifiedWorld dep p).accruedOutputs
-          (fun r k => (discontinuityAt ((unifiedTightSolution dep lookahead c knobs).plays
-            (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂unifiedMeasure)
-      ≤ discRate) :
+/-- Full-prior allowance for changes of speed during three consecutive
+plays. The output comparison accounts for the remaining steps. -/
+theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSupport pop]
+    [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          ((unifiedWorld dep p).roughnessCost
+          (smoothRoughness (unifiedWorld dep p)
             ((unifiedTightSolution dep lookahead c knobs).plays
               (unifiedWorld dep p) lookahead)) T ∂unifiedMeasure)
-      ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs)
-        + ENNReal.ofReal (unifiedJumpRoughCap dep knobs.speedBound) * discRate := by
+      ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) := by
   set σ := unifiedTightSolution dep lookahead c knobs
   set rOut : ℝ := dep.rate * Real.exp maxClockLogRate
   set u : ℝ := knobs.speedBound
@@ -610,15 +599,12 @@ theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [Timing
     * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
   set c2 : ℝ := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
   set cConst : ℝ := 6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2
-  set cJ : ℝ := unifiedJumpRoughCap dep u
   have hrp : 0 < dep.rate := dep.rate_pos
   have hbMin_pos : 0 < bMin := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hu0 : 0 ≤ u := hk.speedBound_nonneg
   have hrOut_nn : 0 ≤ rOut := by dsimp only [rOut]; positivity
   have hc1_nn : 0 ≤ c1 := by dsimp only [c1]; positivity
   have hc2_nn : 0 ≤ c2 := by dsimp only [c2]; positivity
-  have hcConst_nn : 0 ≤ cConst := by dsimp only [cConst]; positivity
-  have hcJ_nn : 0 ≤ cJ := unifiedJumpRoughCap_nonneg dep u
   set gOut : Time → DynSpace H R → ℝ≥0∞ := fun T ω =>
     (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ENNReal.ofReal (rOut * (max 0 T
       + max 0 (-PathSample.devStartTime (extractDyn ω) (dep.device r))) + 1)
@@ -640,24 +626,16 @@ theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [Timing
     (ENNReal.ofReal c1 + ENNReal.ofReal c2
         * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1)))
       * gOut T p.2 ∂unifiedMeasure
-  set fDisc : Time → ℝ≥0∞ := fun T => ∫⁻ p : UnifiedSpace H R,
+  let smooth := fun (T : Time) (p : UnifiedSpace H R) =>
     (unifiedWorld dep p).accruedOutputs
-      (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-    ∂unifiedMeasure
-  have hT_le : ∀ T : Time, 0 ≤ T →
-      ∫⁻ p : UnifiedSpace H R, (unifiedWorld dep p).accruedOutputs
-          ((unifiedWorld dep p).roughnessCost (σ.plays (unifiedWorld dep p) lookahead)) T
-          ∂unifiedMeasure
-        ≤ fCont T + ENNReal.ofReal cJ * fDisc T + ENNReal.ofReal (cConst + cJ) := fun T hT => by
-    have hpt : ∀ p : UnifiedSpace H R,
-        (unifiedWorld dep p).accruedOutputs
-            ((unifiedWorld dep p).roughnessCost (σ.plays (unifiedWorld dep p) lookahead)) T
-          ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
-                * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
-            + ENNReal.ofReal cJ * (unifiedWorld dep p).accruedOutputs
-                (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-            + ENNReal.ofReal (cConst + cJ) := fun p => by
-      have hdet := unifiedTightSolution_accruedOutputs_roughness_le dep lookahead c hk p T
+      (smoothRoughness (unifiedWorld dep p) (σ.plays (unifiedWorld dep p) lookahead)) T
+  have hT_le (T : Time) (hT : 0 ≤ T) :
+      ∫⁻ p, smooth T p ∂unifiedMeasure ≤ fCont T + ENNReal.ofReal cConst := by
+    have hpt (p : UnifiedSpace H R) :
+        smooth T p ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
+            * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
+          + ENNReal.ofReal cConst := by
+      have hdet := unifiedTightSolution_accruedOutputs_smooth_le dep lookahead c hk p T
       dsimp only at hdet
       have hlip_nn : 0 ≤ maxDevWanderLipSq dep (extractHyper p.1) := maxDevWanderLipSq_nonneg dep _
       have hc12 : ENNReal.ofReal (c1 + c2 * maxDevWanderLipSq dep (extractHyper p.1))
@@ -671,45 +649,9 @@ theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [Timing
           = c1 + c2 * maxDevWanderLipSq dep (extractHyper p.1) := by
         dsimp only [c1, c2]; ring
       rw [heq_coef, hc12] at hdet
-      calc (unifiedWorld dep p).accruedOutputs
-              ((unifiedWorld dep p).roughnessCost (σ.plays (unifiedWorld dep p) lookahead)) T
-          ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
-                * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1)))
-              * (unifiedWorld dep p).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-            + ENNReal.ofReal cConst
-            + ENNReal.ofReal cJ
-              * ((unifiedWorld dep p).accruedOutputs
-                  (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-                + 1) := hdet
-        _ ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
-                * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
-            + ENNReal.ofReal cConst
-            + (ENNReal.ofReal cJ * (unifiedWorld dep p).accruedOutputs
-                (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-              + ENNReal.ofReal cJ) := by
-              rw [mul_add, mul_one]; gcongr; exact hgOut_ge T hT p
-        _ = (ENNReal.ofReal c1 + ENNReal.ofReal c2
-                * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
-            + ENNReal.ofReal cJ * (unifiedWorld dep p).accruedOutputs
-                (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-            + ENNReal.ofReal (cConst + cJ) := by
-              rw [ENNReal.ofReal_add hcConst_nn hcJ_nn]; ring
-    have hf1_m : Measurable fun p : UnifiedSpace H R =>
-        (ENNReal.ofReal c1 + ENNReal.ofReal c2
-          * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2 :=
-      ((measurable_const.add (measurable_const.mul (hlip_m.comp measurable_fst)))).mul
-        ((hgOut_m T).comp measurable_snd)
-    calc ∫⁻ p, (unifiedWorld dep p).accruedOutputs
-            ((unifiedWorld dep p).roughnessCost (σ.plays (unifiedWorld dep p) lookahead)) T
-            ∂unifiedMeasure
-        ≤ ∫⁻ p, ((ENNReal.ofReal c1 + ENNReal.ofReal c2
-              * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
-            + ENNReal.ofReal cJ * (unifiedWorld dep p).accruedOutputs
-                (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
-            + ENNReal.ofReal (cConst + cJ)) ∂unifiedMeasure := lintegral_mono hpt
-      _ = fCont T + ENNReal.ofReal cJ * fDisc T + ENNReal.ofReal (cConst + cJ) := by
-            rw [lintegral_add_right _ measurable_const, lintegral_add_left hf1_m,
-              lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_const, measure_univ, mul_one]
+      exact hdet.trans (add_le_add (mul_le_mul_right (hgOut_ge T hT p) _) le_rfl)
+    refine (lintegral_mono (μ := unifiedMeasure) hpt).trans_eq ?_
+    rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one]
   have hfCont_lr : longRun fCont ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) := by
     have hfCont_mono : Monotone fCont := fun T₁ T₂ h12 => lintegral_mono fun p => by
       dsimp only [gOut]; gcongr
@@ -760,27 +702,16 @@ theorem unifiedTightSolution_longRun_roughness_le [pop : WorldPrior ℝ] [Timing
       _ = ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) * (N : ℝ≥0∞)
           + ENNReal.ofReal coeff * ENNReal.ofReal (outputIntercept rOut) := by
             rw [mul_add, ← mul_assoc, ← ENNReal.ofReal_mul hcoeff_nn, hrate_eq]
-  have hconst_lr : longRun (fun _ : Time => ENNReal.ofReal (cConst + cJ)) ≤ 0 :=
-    longRun_le_of_nat_bound monotone_const (C := ENNReal.ofReal (cConst + cJ))
+  have hconst_lr : longRun (fun _ : Time => ENNReal.ofReal cConst) ≤ 0 :=
+    longRun_le_of_nat_bound monotone_const (C := ENNReal.ofReal cConst)
       ENNReal.ofReal_ne_top fun _ => by simp
-  calc longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
-          ((unifiedWorld dep p).roughnessCost (σ.plays (unifiedWorld dep p) lookahead)) T
-          ∂unifiedMeasure)
-      ≤ longRun (fun T => fCont T + ENNReal.ofReal cJ * fDisc T + ENNReal.ofReal (cConst + cJ)) := by
-          unfold longRun
-          refine limsup_le_limsup ?_ (by isBoundedDefault) (by isBoundedDefault)
-          filter_upwards [Filter.eventually_ge_atTop (0 : Time)] with T hT
-          exact ENNReal.div_le_div_right (hT_le T hT) _
-    _ ≤ longRun (fun T => fCont T + ENNReal.ofReal cJ * fDisc T)
-          + longRun (fun _ => ENNReal.ofReal (cConst + cJ)) := longRun_add_le _ _
-    _ ≤ (longRun fCont + longRun (fun T => ENNReal.ofReal cJ * fDisc T)) + 0 :=
-          add_le_add (longRun_add_le _ _) hconst_lr
-    _ = longRun fCont + longRun (fun T => ENNReal.ofReal cJ * fDisc T) := add_zero _
-    _ ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs)
-          + ENNReal.ofReal cJ * longRun fDisc :=
-          add_le_add hfCont_lr (longRun_const_mul_le ENNReal.ofReal_ne_top fDisc)
-    _ ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs)
-          + ENNReal.ofReal cJ * discRate := by gcongr
+  refine le_trans (b := longRun (fun T => fCont T + ENNReal.ofReal cConst)) ?_ ?_
+  · unfold longRun
+    refine limsup_le_limsup ?_ (by isBoundedDefault) (by isBoundedDefault)
+    filter_upwards [Filter.eventually_ge_atTop (0 : Time)] with T hT
+    exact ENNReal.div_le_div_right (hT_le T hT) _
+  · exact (longRun_add_le fCont (fun _ => ENNReal.ofReal cConst)).trans
+      ((add_le_add hfCont_lr hconst_lr).trans_eq (add_zero _))
 
 end UnifiedTightRoughness
 

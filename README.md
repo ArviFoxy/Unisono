@@ -245,6 +245,15 @@ ties silence with the other five prices unchanged. A negative value
 means even free tracking would cost too much overall. Zero tracking
 error gives no unique crossing. Repricing never changes the decisions.
 
+`missedTie` gives the price of one miss above which this playback
+beats silence, holding all other prices fixed. Divide the cost of
+the other five objectives by the misses saved relative to silence.
+Skipped source frames count as misses, so the denominator can be
+smaller than the number of played samples. `missedTieWithPending`
+includes the allowance for unfinished speed changes. When playback
+saves no misses both fields read `n/a`. Increasing the miss price
+alone cannot make that trace cheaper than silence.
+
 With the full sweep, `Observed comparison` checks each seed separately.
 It reports a cheaper playback only when its loss plus `pendingCharge`
 for unfinished roughness beats the observed loss of the requested
@@ -286,6 +295,10 @@ controller produces the playback measurements.
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
+The Bellman output line compares a uniform charge per step with the
+sum of two charges. The first covers mutes, stops and speed changes
+across a mute. The second covers speed changes on three consecutive
+plays. The timing bound uses the smaller total.
 The coordination line bounds how far the sender's chosen delays can
 spread by comparing the alternatives of giving all speakers the same
 deadline. It reports the allowance for forecast misses and the price

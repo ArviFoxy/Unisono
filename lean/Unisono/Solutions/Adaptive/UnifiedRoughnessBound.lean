@@ -39,15 +39,15 @@ theorem unifiedJumpRoughCap_nonneg (dep : Deployment H R) (u : ℝ) :
   unfold unifiedJumpRoughCap
   exact mul_nonneg (mul_nonneg (sq_nonneg _) dep.rate_pos.le) (Real.exp_pos _).le
 
-/-- Every roughness step of any `WithinStep u` nonnegative playback on `UnifiedWorld` is bounded
-by `unifiedJumpRoughCap dep u`. -/
-theorem unifiedWorld_roughnessCost_le_jumpCap [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+private theorem roughnessCost_le_of_gap [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
       x < y → y < x + 2 → |y - x - 1| ≤ u)
-    (hcausal : ∀ r k x, plays r k = some x → 0 ≤ x) (r : Fin R) (k : ℕ) :
+    (hcausal : ∀ r k x, plays r k = some x → 0 ≤ x) (r : Fin R) (k : ℕ)
+    (gap : ℝ) (hg : 0 < gap)
+    (hgap : ∀ j, k < j → PlaysContinuously (plays r) j → gap ≤ (j : ℝ) - k) :
     (unifiedWorld dep p).roughnessCost plays r k
-      ≤ ENNReal.ofReal (unifiedJumpRoughCap dep u) := by
+      ≤ ENNReal.ofReal (unifiedJumpRoughCap dep u / gap) := by
   unfold World.roughnessCost
   cases hv : (unifiedWorld dep p).speed plays r k with
   | none => exact zero_le
@@ -63,35 +63,30 @@ theorem unifiedWorld_roughnessCost_le_jumpCap [TimingSupport pop] (dep : Deploym
               refine ENNReal.ofReal_le_ofReal ?_
               have hvb := unifiedWorld_speed_bounds dep p hu0 hu1 hstep hcausal hv
               have hv'b := unifiedWorld_speed_bounds dep p hu0 hu1 hstep hcausal hv'
-              have hkj : k < j := by
+              have hnext : k < j ∧ PlaysContinuously (plays r) j := by
                 classical
                 unfold nextContinuous at hnc
                 split_ifs at hnc with hex
                 injection hnc with hjeq
                 rw [← hjeq]
-                exact (Nat.find_spec hex).1
-              have hdt_ge : Real.exp (-maxClockLogRate) / dep.rate
+                exact Nat.find_spec hex
+              have hkj := hnext.1
+              have hdt_ge : Real.exp (-maxClockLogRate) * (gap / dep.rate)
                   ≤ (((unifiedWorld dep p).speaker r).out j
                     + ((unifiedWorld dep p).speaker r).out (j + 1)
                     - ((unifiedWorld dep p).speaker r).out k
                     - ((unifiedWorld dep p).speaker r).out (k + 1)) / 2 := by
                 have h1 := (unifiedWorld_out_sub_bounds dep p r hkj.le).1
                 have h2 := (unifiedWorld_out_sub_bounds dep p r (Nat.succ_le_succ hkj.le)).1
-                have hkj' : (1 : ℝ) ≤ (j : ℝ) - (k : ℝ) := by
-                  have : (k : ℝ) + 1 ≤ (j : ℝ) := by exact_mod_cast hkj
-                  linarith
-                have hsub1 : Real.exp (-maxClockLogRate) / dep.rate
-                    ≤ Real.exp (-maxClockLogRate) * (((j : ℝ) - (k : ℝ)) / dep.rate) := by
-                  have : 1 / dep.rate ≤ ((j : ℝ) - (k : ℝ)) / dep.rate :=
-                    div_le_div_of_nonneg_right hkj' dep.rate_pos.le
-                  rw [← mul_one_div]
-                  exact mul_le_mul_of_nonneg_left this (Real.exp_pos _).le
+                have hsub := mul_le_mul_of_nonneg_left
+                  (div_le_div_of_nonneg_right (hgap j hkj hnext.2) dep.rate_pos.le)
+                  (Real.exp_pos (-maxClockLogRate)).le
                 have hcast : (((j + 1 : ℕ) : ℝ) - ((k + 1 : ℕ) : ℝ)) = (j : ℝ) - (k : ℝ) := by
                   push_cast; ring
                 rw [hcast] at h2
-                linarith
-              have hdt_pos : 0 < Real.exp (-maxClockLogRate) / dep.rate :=
-                div_pos (Real.exp_pos _) dep.rate_pos
+                linarith only [h1,h2,hsub]
+              have hdt_pos : 0 < Real.exp (-maxClockLogRate) * (gap / dep.rate) :=
+                mul_pos (Real.exp_pos _) (div_pos hg dep.rate_pos)
               have hdiff_abs : |v' - v|
                   ≤ (1 + u) * Real.exp (2 * maxClockLogRate)
                     - (1 - u) * Real.exp (-2 * maxClockLogRate) := by
@@ -108,12 +103,45 @@ theorem unifiedWorld_roughnessCost_le_jumpCap [TimingSupport pop] (dep : Deploym
                     - ((unifiedWorld dep p).speaker r).out (k + 1)) / 2)
                   ≤ ((1 + u) * Real.exp (2 * maxClockLogRate)
                       - (1 - u) * Real.exp (-2 * maxClockLogRate)) ^ 2
-                    / (Real.exp (-maxClockLogRate) / dep.rate) :=
+                    / (Real.exp (-maxClockLogRate) * (gap / dep.rate)) :=
                       (div_le_div_of_nonneg_left (sq_nonneg _) hdt_pos hdt_ge).trans
                         (div_le_div_of_nonneg_right hsq hdt_pos.le)
-                _ = unifiedJumpRoughCap dep u := by
+                _ = unifiedJumpRoughCap dep u / gap := by
+                      rw [Real.exp_neg]
                       unfold unifiedJumpRoughCap
-                      rw [div_div_eq_mul_div, div_eq_mul_inv, Real.exp_neg, inv_inv]
+                      field_simp [dep.rate_pos.ne']
+
+/-- Every roughness step of any `WithinStep u` nonnegative playback on `UnifiedWorld` is bounded
+by `unifiedJumpRoughCap dep u`. -/
+theorem unifiedWorld_roughnessCost_le_jumpCap [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+    {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
+    (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
+      x < y → y < x + 2 → |y - x - 1| ≤ u)
+    (hcausal : ∀ r k x, plays r k = some x → 0 ≤ x) (r : Fin R) (k : ℕ) :
+    (unifiedWorld dep p).roughnessCost plays r k
+      ≤ ENNReal.ofReal (unifiedJumpRoughCap dep u) := by
+  rw [← div_one (unifiedJumpRoughCap dep u)]
+  refine roughnessCost_le_of_gap dep p hu0 hu1 hstep hcausal r k 1 one_pos ?_
+  intro j hj _
+  rw [le_sub_iff_add_le, add_comm]
+  exact_mod_cast hj
+
+/-- A mute at k+2 rules out both possible next steps starting at
+k+1 and k+2. A later restart costs at most one third of a one-step jump. -/
+theorem unifiedWorld_roughnessCost_le_restartCap [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+    {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
+    (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
+      x < y → y < x + 2 → |y - x - 1| ≤ u)
+    (hcausal : ∀ r k x, plays r k = some x → 0 ≤ x) (r : Fin R) (k : ℕ)
+    (hmute : plays r (k+2) = none) :
+    (unifiedWorld dep p).roughnessCost plays r k
+      ≤ ENNReal.ofReal (unifiedJumpRoughCap dep u / 3) := by
+  refine roughnessCost_le_of_gap dep p hu0 hu1 hstep hcausal r k 3 (by norm_num) ?_
+  rintro j hj ⟨x,y,hx,hy,_,_⟩
+  have h₁ : j + 1 ≠ k + 2 := fun h => by rw [h,hmute] at hy; contradiction
+  have h₂ : j ≠ k + 2 := fun h => by rw [h,hmute] at hx; contradiction
+  rw [le_sub_iff_add_le, add_comm]
+  exact_mod_cast (show k + 3 ≤ j by omega)
 
 end JumpRoughCap
 
@@ -735,12 +763,17 @@ theorem maxDevWanderLipSq_nonneg (dep : Deployment H R) (θ : HyperPaths H R) :
     0 ≤ maxDevWanderLipSq dep θ :=
   Finset.sum_nonneg fun _ _ => sq_nonneg _
 
-/-- **Three-way accrued roughness decomposition on `UnifiedWorld`:** splits `w.accruedOutputs
-(w.roughnessCost plays) T` into:
-1. Continuous-triple LQR pace-change squared sum (`2 * dep.rate * exp (5κ) * paceChangeSq`),
-2. Smooth clock-wander Lipschitz term (`200 * (1 + u)² * exp (11κ) * maxDevWanderLipSq / dep.rate`),
-3. Discontinuity-boundary jumps (`unifiedJumpRoughCap dep u * (discontinuities + 1)`). -/
-theorem unifiedWorld_accruedOutputs_roughness_split_le [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+/-- The actual objective restricted to three consecutive plays.
+The output comparison pays for changes across a break separately. -/
+def smoothRoughness (w : World H R) (plays : Fin R → ℕ → Option ℝ)
+    (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
+  match plays r k, plays r (k+1), plays r (k+2) with
+  | some _, some _, some _ => w.roughnessCost plays r k
+  | _, _, _ => 0
+
+/-- Continuous triples pay for the squared change in the commanded pace
+and the sampled clock wander. This sum has no boundary charge. -/
+theorem unifiedWorld_accruedOutputs_smooth_le [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     {plays : Fin R → ℕ → Option ℝ} {u : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hstep : ∀ r k x y, plays r k = some x → plays r (k + 1) = some y →
       x < y → y < x + 2 → |y - x - 1| ≤ u)
@@ -749,219 +782,67 @@ theorem unifiedWorld_accruedOutputs_roughness_split_le [TimingSupport pop] (dep 
     (hcausal : ∀ r k x, plays r k = some x → 0 ≤ x) (T : Time) :
     let w := unifiedWorld dep p
     let θ := extractHyper p.1
-    w.accruedOutputs (w.roughnessCost plays) T
+    w.accruedOutputs (smoothRoughness w plays) T
       ≤ ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
           * w.accruedOutputs (paceChangeSq plays) T
         + ENNReal.ofReal (200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
             * maxDevWanderLipSq dep θ / dep.rate)
-          * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T
-        + ENNReal.ofReal (unifiedJumpRoughCap dep u)
-          * (w.accruedOutputs (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T + 1) := by
+          * w.accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) T := by
   intro w θ
   set cPace : ℝ≥0∞ := ENNReal.ofReal (2 * dep.rate * Real.exp (5 * maxClockLogRate))
   set cLip : ℝ≥0∞ := ENNReal.ofReal (200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
     * maxDevWanderLipSq dep θ / dep.rate)
-  set cJump : ℝ≥0∞ := ENNReal.ofReal (unifiedJumpRoughCap dep u)
-  -- Pointwise bound at `(r, k)` using `discontinuityAt (plays r) (k + 1)` for jump boundaries.
   have hpt : ∀ r : Fin R, ∀ k : ℕ,
-      w.roughnessCost plays r k
-        ≤ cPace * paceChangeSq plays r k
-          + cLip
-          + cJump * (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) := fun r k => by
+      smoothRoughness w plays r k ≤ cPace * paceChangeSq plays r k + cLip := fun r k => by
+    unfold smoothRoughness
     cases hk : plays r k with
-    | none =>
-        have h0 : w.roughnessCost plays r k = 0 := by
-          unfold World.roughnessCost World.speed; simp [hk]
-        rw [h0]; exact zero_le
+    | none => simp
     | some x =>
-        cases hk1 : plays r (k + 1) with
-        | none =>
-            have h0 : w.roughnessCost plays r k = 0 := by
-              unfold World.roughnessCost World.speed; simp [hk, hk1]
-            rw [h0]; exact zero_le
-        | some y =>
-            cases hk2 : plays r (k + 2) with
-            | none =>
-                have hdisc1 : discontinuityAt (plays r) (k + 1) = 1 := by
-                  unfold discontinuityAt
-                  have h1 : (plays r (k + 1)).isSome := by simp [hk1]
-                  have h2 : ¬ PlaysContinuously (plays r) (k + 1) := by
-                    rintro ⟨_, _, _, h2', _, _⟩; rw [hk2] at h2'; cases h2'
-                  simp [h1, h2]
-                rw [hdisc1, Nat.cast_one, mul_one]
-                refine (unifiedWorld_roughnessCost_le_jumpCap dep p hu0 hu1 hstep hcausal r k).trans
-                  ?_
-                exact le_add_left le_rfl
-            | some z =>
-                obtain ⟨hxy1, hxy2⟩ := hcont_of_some r k x y hk hk1
-                obtain ⟨hyz1, hyz2⟩ := hcont_of_some r (k + 1) y z hk1 hk2
-                have hs1 : |y - x - 1| ≤ u := hstep r k x y hk hk1 hxy1 hxy2
-                have hs2 : |z - y - 1| ≤ u := hstep r (k + 1) y z hk1 hk2 hyz1 hyz2
-                have hlip := unifiedWorld_roughnessCost_le_lipschitz dep p hu0 hu1
-                  (hcausal r k x hk) hk hk1 hk2 hs1 hs2
-                have hpc : paceChangeSq plays r k = ENNReal.ofReal (((z - y) - (y - x)) ^ 2) := by
-                  simp [paceChangeSq, hk, hk1, hk2]
-                have hle_sum : (devWanderLip θ dep none
+      cases hk1 : plays r (k+1) with
+      | none => simp
+      | some y =>
+        cases hk2 : plays r (k+2) with
+        | none => simp
+        | some z =>
+          obtain ⟨hxy1, hxy2⟩ := hcont_of_some r k x y hk hk1
+          obtain ⟨hyz1, hyz2⟩ := hcont_of_some r (k + 1) y z hk1 hk2
+          have hs1 : |y - x - 1| ≤ u := hstep r k x y hk hk1 hxy1 hxy2
+          have hs2 : |z - y - 1| ≤ u := hstep r (k + 1) y z hk1 hk2 hyz1 hyz2
+          have hlip := unifiedWorld_roughnessCost_le_lipschitz dep p hu0 hu1
+            (hcausal r k x hk) hk hk1 hk2 hs1 hs2
+          have hpc : paceChangeSq plays r k = ENNReal.ofReal (((z - y) - (y - x)) ^ 2) := by
+            simp [paceChangeSq, hk, hk1, hk2]
+          have hle_sum : (devWanderLip θ dep none
+                + devWanderLip θ dep (some (dep.device r))) ^ 2
+              ≤ maxDevWanderLipSq dep θ :=
+            Finset.single_le_sum
+              (f := fun r' : Fin R => (devWanderLip θ dep none
+                + devWanderLip θ dep (some (dep.device r'))) ^ 2)
+              (fun _ _ => sq_nonneg _) (Finset.mem_univ r)
+          refine hlip.trans ?_
+          have hrp : 0 < dep.rate := dep.rate_pos
+          have hadd : ENNReal.ofReal (
+                2 * dep.rate * Real.exp (5 * maxClockLogRate) * ((z - y) - (y - x)) ^ 2
+                + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
+                  * (devWanderLip θ dep none
                       + devWanderLip θ dep (some (dep.device r))) ^ 2
-                    ≤ maxDevWanderLipSq dep θ :=
-                  Finset.single_le_sum
-                    (f := fun r' : Fin R => (devWanderLip θ dep none
-                      + devWanderLip θ dep (some (dep.device r'))) ^ 2)
-                    (fun _ _ => sq_nonneg _) (Finset.mem_univ r)
-                refine hlip.trans ?_
-                have hrp : 0 < dep.rate := dep.rate_pos
-                have hadd : ENNReal.ofReal (
-                      2 * dep.rate * Real.exp (5 * maxClockLogRate) * ((z - y) - (y - x)) ^ 2
-                      + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
-                        * (devWanderLip θ dep none
-                            + devWanderLip θ dep (some (dep.device r))) ^ 2
-                        / dep.rate)
-                    ≤ cPace * paceChangeSq plays r k + cLip := by
-                  rw [ENNReal.ofReal_add (by positivity) (by positivity), hpc]
-                  refine add_le_add ?_ ?_
-                  · rw [ENNReal.ofReal_mul (by positivity)]
-                  · refine ENNReal.ofReal_le_ofReal ?_
-                    gcongr
-                exact hadd.trans (le_add_right le_rfl)
-  -- Shift `discontinuityAt (plays r) (k + 1)` to `discontinuityAt (plays r) k + 1` on `out < T`.
-  have hshift : ∀ r : Fin R,
-      (∑' k : ℕ, if (w.speaker r).out k < T
-          then (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0)
-        ≤ (∑' k : ℕ, if (w.speaker r).out k < T
-            then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + 1 := fun r => by
-    by_cases hex : ∃ k : ℕ, (w.speaker r).out k < T
-    · set B : ℝ := dep.rate * Real.exp maxClockLogRate
-        * (max 0 T + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)))
-      set K : ℕ := ⌈B⌉₊ + 1
-      have hout_ge : ∀ k ≥ K, ¬ (w.speaker r).out k < T := fun k hk hlt => by
-        have hlt' : (w.speaker r).out k < max 0 T := lt_of_lt_of_le hlt (le_max_right _ _)
-        have hbd := unifiedWorld_out_lt_bound dep p r hlt'
-        have h1 : max 0 T - PathSample.devStartTime (extractDyn p.2) (dep.device r)
-            ≤ max 0 T + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r)) := by
-          linarith [le_max_right (0 : ℝ) (-PathSample.devStartTime (extractDyn p.2) (dep.device r))]
-        have h2 : dep.rate * Real.exp maxClockLogRate
-              * (max 0 T - PathSample.devStartTime (extractDyn p.2) (dep.device r)) ≤ B :=
-          mul_le_mul_of_nonneg_left h1 (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le)
-        have hK : B ≤ (K : ℝ) := (Nat.le_ceil B).trans (by exact_mod_cast Nat.le_succ _)
-        have hk' : (K : ℝ) ≤ (k : ℝ) := Nat.cast_le.mpr hk
-        linarith
-      have hsupp1 : ∀ k : ℕ, k ∉ Finset.range K →
-          (if (w.speaker r).out k < T
-            then (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0) = 0 := fun k hk =>
-        ite_eq_right (hout_ge k (not_lt.mp (Finset.mem_range.not.mp hk)))
-      have hsupp0 : ∀ k : ℕ, k ∉ Finset.range K →
-          (if (w.speaker r).out k < T
-            then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) = 0 := fun k hk =>
-        ite_eq_right (hout_ge k (not_lt.mp (Finset.mem_range.not.mp hk)))
-      rw [tsum_eq_sum hsupp1, tsum_eq_sum hsupp0]
-      set S := (Finset.range K).filter fun k => (w.speaker r).out k < T
-      have hS_ne : S.Nonempty := by
-        obtain ⟨k₀, hk₀⟩ := hex
-        have hk₀_lt : k₀ < K := by by_contra hge; exact hout_ge k₀ (not_lt.mp hge) hk₀
-        exact ⟨k₀, Finset.mem_filter.mpr ⟨Finset.mem_range.mpr hk₀_lt, hk₀⟩⟩
-      set M := S.max' hS_ne
-      have hM_lt : (w.speaker r).out M < T := (Finset.mem_filter.mp (Finset.max'_mem S hS_ne)).2
-      have hS_eq : S = Finset.range (M + 1) := by
-        ext k; simp only [S, Finset.mem_filter, Finset.mem_range]
-        constructor
-        · intro hk
-          exact Nat.lt_succ_of_le (Finset.le_max' S k
-            (Finset.mem_filter.mpr ⟨Finset.mem_range.mpr hk.1, hk.2⟩))
-        · intro hk
-          have hle : k ≤ M := Nat.lt_succ_iff.mp hk
-          have hltT : (w.speaker r).out k < T :=
-            ((w.speaker r).out_strictMono.monotone hle).trans_lt hM_lt
-          have hM_ltK : M < K :=
-            Finset.mem_range.mp (Finset.mem_filter.mp (Finset.max'_mem S hS_ne)).1
-          exact ⟨lt_of_le_of_lt hle hM_ltK, hltT⟩
-      have hrew1 : ∑ k ∈ Finset.range K, (if (w.speaker r).out k < T
-            then (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0)
-          = ∑ k ∈ Finset.range (M + 1), (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) := by
-        rw [← Finset.sum_filter]
-        exact Finset.sum_congr hS_eq fun _ _ => rfl
-      have hrew0 : ∑ k ∈ Finset.range K, (if (w.speaker r).out k < T
-            then (discontinuityAt (plays r) k : ℝ≥0∞) else 0)
-          = ∑ k ∈ Finset.range (M + 1), (discontinuityAt (plays r) k : ℝ≥0∞) := by
-        rw [← Finset.sum_filter]
-        exact Finset.sum_congr hS_eq fun _ _ => rfl
-      rw [hrew1, hrew0, Finset.sum_range_succ, Finset.sum_range_succ']
-      have hlast : (discontinuityAt (plays r) (M + 1) : ℝ≥0∞) ≤ 1 := by
-        unfold discontinuityAt; split_ifs <;> simp
-      have h0le : (0 : ℝ≥0∞) ≤ (discontinuityAt (plays r) 0 : ℝ≥0∞) := zero_le
-      calc (∑ k ∈ Finset.range M, (discontinuityAt (plays r) (k + 1) : ℝ≥0∞))
-              + (discontinuityAt (plays r) (M + 1) : ℝ≥0∞)
-          ≤ (∑ k ∈ Finset.range M, (discontinuityAt (plays r) (k + 1) : ℝ≥0∞)) + 1 :=
-            add_le_add le_rfl hlast
-        _ ≤ (∑ k ∈ Finset.range M, (discontinuityAt (plays r) (k + 1) : ℝ≥0∞))
-              + (discontinuityAt (plays r) 0 : ℝ≥0∞) + 1 := by
-            rw [add_assoc]; exact add_le_add le_rfl (le_add_self)
-    · push Not at hex
-      have h0 : (∑' k : ℕ, if (w.speaker r).out k < T
-          then (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0) = 0 :=
-        tsum_eq_zero_iff.mpr fun k => ite_eq_right (not_lt.mpr (hex k))
-      rw [h0]; exact zero_le
-  by_cases hR : R = 0
-  · subst hR; simp [World.accruedOutputs]
-  · have hR_ne0 : (R : ℝ≥0∞) ≠ 0 := Nat.cast_ne_zero.mpr hR
-    have hR_top : (R : ℝ≥0∞) ≠ ⊤ := ENNReal.natCast_ne_top R
-    have hper_r : ∀ r : Fin R,
-        (∑' k : ℕ, if (w.speaker r).out k < T then w.roughnessCost plays r k else 0)
-        ≤ cPace * (∑' k : ℕ, if (w.speaker r).out k < T then paceChangeSq plays r k else 0)
-          + cLip * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-          + cJump * ((∑' k : ℕ, if (w.speaker r).out k < T
-              then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + 1) := fun r => by
-      calc (∑' k : ℕ, if (w.speaker r).out k < T then w.roughnessCost plays r k else 0)
-          ≤ ∑' k : ℕ, ((if (w.speaker r).out k < T then cPace * paceChangeSq plays r k else 0)
-              + (if (w.speaker r).out k < T then cLip * 1 else 0)
-              + (if (w.speaker r).out k < T
-                  then cJump * (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0)) := by
-              refine tsum_le_tsum fun k => ?_
-              split_ifs
-              · simpa [mul_one] using hpt r k
-              · simp
-        _ = (∑' k : ℕ, if (w.speaker r).out k < T then cPace * paceChangeSq plays r k else 0)
-            + (∑' k : ℕ, if (w.speaker r).out k < T then cLip * 1 else 0)
-            + (∑' k : ℕ, if (w.speaker r).out k < T
-                then cJump * (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0) := by
-              rw [tsum_add, tsum_add]
-        _ = cPace * (∑' k : ℕ, if (w.speaker r).out k < T then paceChangeSq plays r k else 0)
-            + cLip * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-            + cJump * (∑' k : ℕ, if (w.speaker r).out k < T
-                then (discontinuityAt (plays r) (k + 1) : ℝ≥0∞) else 0) := by
-              congr 1
-              · congr 1
-                · rw [← ENNReal.tsum_mul_left]; refine tsum_congr fun k => by split_ifs <;> simp
-                · rw [← ENNReal.tsum_mul_left]; refine tsum_congr fun k => by split_ifs <;> simp
-              · rw [← ENNReal.tsum_mul_left]; refine tsum_congr fun k => by split_ifs <;> simp
-        _ ≤ _ := by gcongr; exact hshift r
-    unfold World.accruedOutputs
-    calc (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-            (∑' k : ℕ, if (w.speaker r).out k < T then w.roughnessCost plays r k else 0)
-        ≤ (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-            (cPace * (∑' k : ℕ, if (w.speaker r).out k < T then paceChangeSq plays r k else 0)
-              + cLip * (∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-              + cJump * ((∑' k : ℕ, if (w.speaker r).out k < T
-                  then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + 1)) := by
-            gcongr with r _; exact hper_r r
-      _ = cPace * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-              ∑' k : ℕ, if (w.speaker r).out k < T then paceChangeSq plays r k else 0)
-          + cLip * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-              ∑' k : ℕ, if (w.speaker r).out k < T then (1 : ℝ≥0∞) else 0)
-          + cJump * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
-              (∑' k : ℕ, if (w.speaker r).out k < T
-                then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + 1) := by
-            have hjump_sum : ∑ r : Fin R, ((∑' k : ℕ, if (w.speaker r).out k < T
-                  then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + 1)
-                = (∑ r : Fin R, ∑' k : ℕ, if (w.speaker r).out k < T
-                  then (discontinuityAt (plays r) k : ℝ≥0∞) else 0) + (R : ℝ≥0∞) := by
-              rw [Finset.sum_add_distrib, Finset.sum_const, Finset.card_univ, Fintype.card_fin,
-                nsmul_eq_mul, mul_one]
-            simp_rw [Finset.sum_add_distrib, ← Finset.mul_sum]
-            rw [hjump_sum, mul_add, mul_add, mul_add, mul_add]
-            have hinv : (R : ℝ≥0∞)⁻¹ * (cJump * (R : ℝ≥0∞)) = cJump := by
-              rw [mul_left_comm, ENNReal.inv_mul_cancel hR_ne0 hR_top, mul_one]
-            rw [hinv]
-            ring
+                  / dep.rate)
+              ≤ cPace * paceChangeSq plays r k + cLip := by
+            rw [ENNReal.ofReal_add (by positivity) (by positivity), hpc]
+            refine add_le_add ?_ ?_
+            · rw [ENNReal.ofReal_mul (by positivity)]
+            · refine ENNReal.ofReal_le_ofReal ?_
+              gcongr
+          exact hadd
+  unfold World.accruedOutputs
+  rw [mul_left_comm cPace, mul_left_comm cLip, ← mul_add,
+    Finset.mul_sum _ _ cPace, Finset.mul_sum _ _ cLip, ← Finset.sum_add_distrib]
+  refine mul_le_mul_right (Finset.sum_le_sum fun r _ => ?_) _
+  rw [← ENNReal.tsum_mul_left, ← ENNReal.tsum_mul_left, ← tsum_add]
+  refine tsum_le_tsum fun k => ?_
+  split_ifs
+  · simpa only [mul_one] using hpt r k
+  · simp
 
 end LipschitzRoughness
 

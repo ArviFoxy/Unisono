@@ -244,7 +244,8 @@ run_cmd do
     ``Unisono.Solutions.Adaptive.Unified.devWanderLip,
     ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_devLogRate_lipschitz,
     ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_roughnessCost_le_lipschitz,
-    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_accruedOutputs_roughness_split_le,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_accruedOutputs_smooth_le,
+    ``Unisono.Solutions.Adaptive.Unified.unifiedWorld_roughnessCost_le_restartCap,
     ``Unisono.Solutions.Adaptive.Unified.wanderBandRms_real,
     ``Unisono.Solutions.Adaptive.Unified.wanderPairSq_real,
     ``Unisono.Solutions.Adaptive.Unified.lintegral_wanderBand_sq,
@@ -516,7 +517,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.unifiedTightSolution_unifiedCompared,
     ``Unisono.Solutions.Tight.unifiedTightSolution_played_sample_lag_le,
     ``Unisono.Solutions.Tight.unifiedTightSolution_longRun_missed_split_inGate_le,
-    ``Unisono.Solutions.Tight.unifiedTightSolution_longRun_roughness_le,
+    ``Unisono.Solutions.Tight.unifiedTightSolution_longRun_smooth_le,
     ``Unisono.Solutions.Tight.modelMissFactor_antitone,
     ``Unisono.Solutions.Tight.Bellman.deliveryOffer_price,
     ``Unisono.Solutions.Tight.Bellman.raw_deliveryOffer_le,
@@ -637,6 +638,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.skipRemainder,
     ``Unisono.Solutions.Tight.Bellman.skipRemainder_le_iff,
     ``Unisono.Solutions.Tight.Bellman.timingRate,
+    ``Unisono.Solutions.Tight.Bellman.controllerOutputRate,
     ``Unisono.Solutions.Tight.Bellman.silence_le_timingRate,
     ``Unisono.Solutions.Tight.Bellman.controller_le_timingRate,
     ``Unisono.Solutions.Tight.Bellman.controller_excess_le_timing,
@@ -654,6 +656,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.remainingLoss_le_drain,
     ``Unisono.Solutions.Tight.Bellman.outputs_le,
     ``Unisono.Solutions.Tight.Bellman.outputs_with_skips_le,
+    ``Unisono.Solutions.Tight.Bellman.billed_outputs_with_skips_le,
     ``Unisono.Solutions.Tight.Bellman.avg_eq_prefix,
     ``Unisono.Solutions.Tight.Bellman.excess_le_prefix_forecasts,
     ``Unisono.Solutions.Tight.Bellman.excess_le_boundary,
@@ -740,6 +743,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.tightParams_gain_scale,
     ``Unisono.Solutions.Tight.latencyInterval_midpoint,
     ``Unisono.Solutions.Tight.Bellman.slotPrice_le_of_feasible,
+    ``Unisono.Solutions.Tight.Bellman.runPrice_le_of_feasible,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList
   for mod in env.header.moduleNames, data in env.header.moduleData do
