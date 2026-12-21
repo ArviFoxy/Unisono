@@ -5,6 +5,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
+import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
 public import Unisono.Spec.Models.ProofPriorReal
@@ -140,26 +141,6 @@ private theorem integrable_splitKernel (a : ℝ) :
   rw [Real.norm_of_nonneg (Real.exp_pos _).le]
   exact Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _))
 
-private theorem gaussian_kernel (a : ℝ) :
-    ∫ x : ℝ, Real.exp (-((a * x / 2) ^ 2)) ∂gaussianReal 0 1 =
-      1 / Real.sqrt (1 + a * a / 2) := by
-  let b := 1 + a * a / 2
-  have hb : 0 < b := by unfold b; nlinarith [sq_nonneg a]
-  have he (x : ℝ) : gaussianPDFReal 0 1 x • Real.exp (-((a * x / 2) ^ 2)) =
-      (Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (-(b / 2) * x ^ 2) := by
-    simp only [gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, smul_eq_mul]
-    rw [mul_assoc, ← Real.exp_add]
-    congr 2
-    unfold b
-    ring
-  rw [integral_gaussianReal_eq_integral_smul (by norm_num : (1 : ℝ≥0) ≠ 0)]
-  simp_rw [he]
-  rw [integral_const_mul, integral_gaussian,
-    show Real.pi / (b / 2) = 2 * Real.pi / b by field_simp,
-    Real.sqrt_div (by positivity)]
-  change _ = 1 / Real.sqrt b
-  field_simp
-
 private def shiftedKernel (a t x : ℝ) : ℝ := splitKernel a x ^ 2 * Real.exp (t * x)
 
 private theorem integral_shiftedKernel (a t : ℝ) :
@@ -226,7 +207,7 @@ private theorem integral_splitSecond (a : ℝ) :
 private theorem integral_splitKernel (a : ℝ) :
     ∫ x, splitKernel a x ∂gaussianReal 0 1 = (splitKernelMoments a).1 := by
   rw [splitKernelMoments_real]
-  exact gaussian_kernel a
+  exact Unisono.Solutions.Adaptive.Unified.QueueModulation.gaussian_kernel a
 
 private theorem integrable_splitEnvelope (a : ℝ) :
     Integrable (splitEnvelope a) (gaussianReal 0 1) := by

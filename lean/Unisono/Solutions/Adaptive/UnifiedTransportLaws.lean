@@ -95,11 +95,6 @@ end SharedHelpers
 
 section CoxBacklogBounds
 
-theorem hostBlockLoad_lt_quarter (θ : HyperPaths H R) (h : H) (m : ℤ) (t : Time) (k : Fin 2) :
-    PathSample.hostBlockLoad θ h m t k < 1 / 4 := by
-  unfold PathSample.hostBlockLoad
-  exact (mul_lt_mul_of_pos_left (softmaxLoad_lt_one _ k) (by prior_values; norm_num)).trans_eq (mul_one _)
-
 theorem linkBlockLoad_lt_quarter (θ : HyperPaths H R) (i j : H) (m : ℤ) (t : Time) (k : Fin 2) :
     PathSample.linkBlockLoad θ i j m t k < 1 / 4 := by
   unfold PathSample.linkBlockLoad

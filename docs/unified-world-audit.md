@@ -119,6 +119,12 @@ use these same inputs at capture and playback times. The time scales
 affect correlations across frames. They drop out of the one-frame
 Gaussian moments by stationarity and independence from the clock.
 
+The host pause queue also affects device timestamps. Each host switch
+redraws the response scale from `pauseBias` and a signed factor from the
+hyperbolic tangent of an independent normal draw. The same OS score
+enters `pauseBias`, `osLoad` and `osPause`. The [joint bound](theorems.md#timestamp-error-from-host-pauses)
+keeps all three loadings together and includes work left from earlier regimes.
+
 A device draws its bias load from `biasLoad` conditional on the host OS
 score, then draws an independent duration mean from `biasDuration` and
 magnitude from `biasSize`. The sign is independent and symmetric. The

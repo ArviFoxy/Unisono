@@ -3,6 +3,7 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevMoments
 public import Unisono.Solutions.Adaptive.UnifiedQueueModulation
+import Mathlib.Analysis.SpecialFunctions.Trigonometric.Series
 
 /-!
 # Device report moments and weighted backlog bounds
@@ -23,7 +24,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Streaming
 open Unisono.Spec.Processes
-open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_geometric_le tsum_geometric_chebyshev_le switchedCoxRaw_sub_eq_sum_tail gaussianReal_Ioi_le_komatsuTail komatsuTail)
+open Unisono.Solutions.Adaptive.Unified (hasLaw_hyperCoord_fp lintegral_unified_fst lintegral_unified_regimeExp_eq hasLaw_unified_hyperCoord hasLaw_unified_dynCoord indepFun_unified_hyperCoord indepFun_unified_dynCoord fp_measurable_hostRegime switchedCox_backlog_gt_geometric_le tsum_geometric_chebyshev_le switchedCoxRaw_sub_eq_sum_tail)
 
 variable {H : Type} {R : ℕ}
 
@@ -171,180 +172,50 @@ theorem lintegral_cosh_six_sigmoid_le :
 
 end Volatility
 
-/-- 4-piece `komatsuTail` bound on `E[tanh(Z)^2]` (`≈ 0.5401`, nearly `2×` smaller than `1`). -/
-def fpTanhSqBound : ℝ :=
-  let t1 := Real.tanh (1 / 2) ^ 2
-  let t2 := Real.tanh 1 ^ 2
-  let t3 := Real.tanh (3 / 2) ^ 2
-  t1 + (t2 - t1) * (2 * komatsuTail (1 / 2))
-    + (t3 - t2) * (2 * komatsuTail 1)
-    + (1 - t3) * (2 * komatsuTail (3 / 2))
-
-private theorem tanh_nonneg_of_nonneg {x : ℝ} (hx : 0 ≤ x) : 0 ≤ Real.tanh x := by
-  rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq]
-  exact div_nonneg (by linarith [Real.exp_le_exp.mpr (by linarith : -x ≤ x)]) (Real.cosh_pos x).le
-
-private theorem tanh_mono_sharp : Monotone Real.tanh := fun a b hab => by
-  have hrew : ∀ x : ℝ, Real.tanh x = 1 - 2 * (1 + Real.exp (2 * x))⁻¹ := fun x => by
-    rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq, Real.cosh_eq]
-    have hexp : Real.exp (2 * x) = Real.exp x * Real.exp x := by
-      rw [← Real.exp_add, two_mul]
-    have hinv : Real.exp (-x) = (Real.exp x)⁻¹ := Real.exp_neg x
-    rw [hexp, hinv]
-    have hne : Real.exp x ≠ 0 := (Real.exp_pos x).ne'
-    have hne1 : Real.exp x + (Real.exp x)⁻¹ ≠ 0 := by positivity
-    have hne2 : 1 + Real.exp x * Real.exp x ≠ 0 := by positivity
-    field_simp [hne, hne1, hne2]
-    ring
-  rw [hrew a, hrew b]
-  have h1 : 1 + Real.exp (2 * a) ≤ 1 + Real.exp (2 * b) := by
-    linarith [Real.exp_le_exp.mpr (by linarith : 2 * a ≤ 2 * b)]
-  have h2 := inv_anti₀ (by positivity : (0 : ℝ) < 1 + Real.exp (2 * a)) h1
-  linarith
-
-private theorem tanh_sq_le_of_abs_le {z a : ℝ} (h : |z| ≤ a) :
-    Real.tanh z ^ 2 ≤ Real.tanh a ^ 2 := by
-  have habs : |Real.tanh z| ≤ Real.tanh a := by
-    rcases le_total 0 z with hz | hz
-    · rw [abs_of_nonneg (tanh_nonneg_of_nonneg hz)]
-      exact tanh_mono_sharp (by rwa [abs_of_nonneg hz] at h)
-    · have htn : Real.tanh z ≤ 0 := by
-        have := tanh_nonneg_of_nonneg (neg_nonneg.mpr hz)
-        rw [Real.tanh_neg] at this; linarith
-      rw [abs_of_nonpos htn, ← Real.tanh_neg]
-      exact tanh_mono_sharp (by rwa [abs_of_nonpos hz] at h)
-  have hsq := pow_le_pow_left₀ (abs_nonneg _) habs 2
-  rwa [sq_abs] at hsq
+/-- Bound the second moment of the standard Gaussian sign driver.
+The squared hyperbolic secant dominates the Gaussian kernel. -/
+def fpTanhSqBound : ℝ := 1 - 1 / Real.sqrt 3
 
 theorem fpTanhSqBound_pos : 0 < fpTanhSqBound := by
-  unfold fpTanhSqBound
-  have h01 : 0 ≤ Real.tanh (1 / 2) := tanh_nonneg_of_nonneg (by norm_num)
-  have h12 : Real.tanh (1 / 2) ^ 2 ≤ Real.tanh 1 ^ 2 :=
-    pow_le_pow_left₀ h01 (tanh_mono_sharp (by norm_num)) 2
-  have h23 : Real.tanh 1 ^ 2 ≤ Real.tanh (3 / 2) ^ 2 :=
-    pow_le_pow_left₀ (tanh_nonneg_of_nonneg zero_le_one) (tanh_mono_sharp (by norm_num)) 2
-  have h34 : Real.tanh (3 / 2) ^ 2 ≤ 1 := by
-    have := pow_le_pow_left₀ (abs_nonneg _) (Real.abs_tanh_lt_one (3 / 2)).le 2
-    rwa [sq_abs, one_pow] at this
-  have hpos : 0 < Real.tanh (1 / 2) ^ 2 := by
-    refine sq_pos_of_pos ?_
-    rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq]
-    exact div_pos (by linarith [Real.exp_lt_exp.mpr (by norm_num : -(1 / 2 : ℝ) < 1 / 2)])
-      (Real.cosh_pos _)
-  have hk1 := komatsuTail_nonneg (1 / 2)
-  have hk2 := komatsuTail_nonneg 1
-  have hk3 := komatsuTail_nonneg (3 / 2)
-  nlinarith
+  have h : 1 < Real.sqrt 3 := by
+    nlinarith only [Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 3), Real.sqrt_nonneg 3]
+  exact sub_pos.mpr (div_lt_one (by positivity) |>.mpr h)
 
-private theorem gaussianReal_abs_gt_le_two_komatsuTail (a : ℝ) :
-    gaussianReal 0 1 {z : ℝ | a < |z|} ≤ ENNReal.ofReal (2 * komatsuTail a) := by
-  have hsub : {z : ℝ | a < |z|} ⊆ Set.Ioi a ∪ Neg.neg ⁻¹' Set.Ioi a := fun z hz => by
-    simp only [Set.mem_ofPred_eq, Set.mem_union, Set.mem_Ioi, Set.mem_preimage] at hz ⊢
-    rcases lt_abs.mp hz with h1 | h2
-    · exact Or.inl h1
-    · exact Or.inr h2
-  have hneg_map : (gaussianReal 0 1).map Neg.neg = gaussianReal 0 1 := by
-    have h := gaussianReal_map_const_mul (μ := 0) (v := 1) (-1 : ℝ)
-    have hfn : (fun x : ℝ => (-1 : ℝ) * x) = Neg.neg := funext fun x => by ring
-    rw [hfn] at h; simpa using h
-  have hpre : gaussianReal 0 1 (Neg.neg ⁻¹' Set.Ioi a) = gaussianReal 0 1 (Set.Ioi a) := by
-    rw [← Measure.map_apply measurable_neg measurableSet_Ioi, hneg_map]
-  calc gaussianReal 0 1 {z : ℝ | a < |z|}
-      ≤ gaussianReal 0 1 (Set.Ioi a ∪ Neg.neg ⁻¹' Set.Ioi a) := measure_mono hsub
-    _ ≤ gaussianReal 0 1 (Set.Ioi a) + gaussianReal 0 1 (Neg.neg ⁻¹' Set.Ioi a) :=
-        measure_union_le _ _
-    _ = gaussianReal 0 1 (Set.Ioi a) + gaussianReal 0 1 (Set.Ioi a) := by rw [hpre]
-    _ ≤ ENNReal.ofReal (komatsuTail a) + ENNReal.ofReal (komatsuTail a) :=
-        add_le_add (gaussianReal_Ioi_le_komatsuTail a) (gaussianReal_Ioi_le_komatsuTail a)
-    _ = ENNReal.ofReal (2 * komatsuTail a) := by
-        rw [← ENNReal.ofReal_add (komatsuTail_nonneg a) (komatsuTail_nonneg a)]; congr 1; ring
+theorem pauseSignSq_real :
+    (Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseSignSq : ℝ) = fpTanhSqBound := by
+  have three : (sQ 3 1 : ℝ) = 3 := by
+    change ((3 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 3
+    norm_num
+  unfold Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseSignSq
+  rw [three]
+  rfl
 
 theorem lintegral_tanh_sq_gaussian_le :
     ∫⁻ z : ℝ, ENNReal.ofReal (Real.tanh z ^ 2) ∂(gaussianReal 0 1)
       ≤ ENNReal.ofReal fpTanhSqBound := by
-  set t1 := Real.tanh (1 / 2) ^ 2
-  set t2 := Real.tanh 1 ^ 2
-  set t3 := Real.tanh (3 / 2) ^ 2
-  have h12 : t1 ≤ t2 := pow_le_pow_left₀ (tanh_nonneg_of_nonneg (by norm_num))
-    (tanh_mono_sharp (by norm_num)) 2
-  have h23 : t2 ≤ t3 := pow_le_pow_left₀ (tanh_nonneg_of_nonneg zero_le_one)
-    (tanh_mono_sharp (by norm_num)) 2
-  have h34 : t3 ≤ 1 := by
-    have := pow_le_pow_left₀ (abs_nonneg _) (Real.abs_tanh_lt_one (3 / 2)).le 2
-    rwa [sq_abs, one_pow] at this
-  have hms : ∀ a : ℝ, MeasurableSet {z : ℝ | a < |z|} := fun a =>
-    measurableSet_lt measurable_const continuous_abs.measurable
-  have hpt : ∀ z : ℝ, ENNReal.ofReal (Real.tanh z ^ 2)
-      ≤ ENNReal.ofReal t1
-        + ({z : ℝ | (1 / 2 : ℝ) < |z|}).indicator (fun _ => ENNReal.ofReal (t2 - t1)) z
-        + ({z : ℝ | (1 : ℝ) < |z|}).indicator (fun _ => ENNReal.ofReal (t3 - t2)) z
-        + ({z : ℝ | (3 / 2 : ℝ) < |z|}).indicator (fun _ => ENNReal.ofReal (1 - t3)) z := fun z => by
-    have hstep : Real.tanh z ^ 2
-        ≤ t1 + (if (1 / 2 : ℝ) < |z| then t2 - t1 else 0)
-          + (if (1 : ℝ) < |z| then t3 - t2 else 0)
-          + (if (3 / 2 : ℝ) < |z| then 1 - t3 else 0) := by
-      by_cases h1 : (1 / 2 : ℝ) < |z|
-      · by_cases h2 : (1 : ℝ) < |z|
-        · by_cases h3 : (3 / 2 : ℝ) < |z|
-          · rw [ite_eq_left h1, ite_eq_left h2, ite_eq_left h3]
-            have hle : Real.tanh z ^ 2 ≤ 1 := by
-              have := pow_le_pow_left₀ (abs_nonneg _) (Real.abs_tanh_lt_one z).le 2
-              rwa [sq_abs, one_pow] at this
-            linarith
-          · rw [ite_eq_left h1, ite_eq_left h2, ite_eq_right h3]
-            linarith [tanh_sq_le_of_abs_le (not_lt.mp h3)]
-        · have h3 : ¬ (3 / 2 : ℝ) < |z| := by linarith
-          rw [ite_eq_left h1, ite_eq_right h2, ite_eq_right h3]
-          linarith [tanh_sq_le_of_abs_le (not_lt.mp h2)]
-      · have h2 : ¬ (1 : ℝ) < |z| := by linarith
-        have h3 : ¬ (3 / 2 : ℝ) < |z| := by linarith
-        rw [ite_eq_right h1, ite_eq_right h2, ite_eq_right h3]
-        linarith [tanh_sq_le_of_abs_le (not_lt.mp h1)]
-    refine (ENNReal.ofReal_le_ofReal hstep).trans_eq ?_
-    have hi : ∀ (a d : ℝ), 0 ≤ d → ENNReal.ofReal (if a < |z| then d else 0)
-        = ({z' : ℝ | a < |z'|}).indicator (fun _ => ENNReal.ofReal d) z := fun a d _ => by
-      by_cases h : a < |z|
-      · rw [ite_eq_left h, Set.indicator_of_mem h]
-      · rw [ite_eq_right h, ENNReal.ofReal_zero, Set.indicator_of_notMem h]
-    have hnn1 : 0 ≤ (if (1 / 2 : ℝ) < |z| then t2 - t1 else 0) := by split_ifs <;> linarith
-    have hnn2 : 0 ≤ (if (1 : ℝ) < |z| then t3 - t2 else 0) := by split_ifs <;> linarith
-    have hnn3 : 0 ≤ (if (3 / 2 : ℝ) < |z| then 1 - t3 else 0) := by split_ifs <;> linarith
-    rw [ENNReal.ofReal_add (by positivity) hnn3, ENNReal.ofReal_add (by positivity) hnn2,
-      ENNReal.ofReal_add (sq_nonneg _) hnn1, hi (1 / 2) _ (by linarith),
-      hi 1 _ (by linarith), hi (3 / 2) _ (by linarith)]
-  have hm1 : Measurable fun z : ℝ =>
-      ({z' : ℝ | (1 / 2 : ℝ) < |z'|}).indicator (fun _ => ENNReal.ofReal (t2 - t1)) z :=
-    measurable_const.indicator (hms _)
-  have hm2 : Measurable fun z : ℝ =>
-      ({z' : ℝ | (1 : ℝ) < |z'|}).indicator (fun _ => ENNReal.ofReal (t3 - t2)) z :=
-    measurable_const.indicator (hms _)
-  have hma1 : Measurable fun z : ℝ => ENNReal.ofReal t1
-      + ({z' : ℝ | (1 / 2 : ℝ) < |z'|}).indicator (fun _ => ENNReal.ofReal (t2 - t1)) z :=
-    measurable_const.add hm1
-  have hma2 : Measurable fun z : ℝ => ENNReal.ofReal t1
-      + ({z' : ℝ | (1 / 2 : ℝ) < |z'|}).indicator (fun _ => ENNReal.ofReal (t2 - t1)) z
-      + ({z' : ℝ | (1 : ℝ) < |z'|}).indicator (fun _ => ENNReal.ofReal (t3 - t2)) z :=
-    hma1.add hm2
-  refine (lintegral_mono hpt).trans ?_
-  rw [lintegral_add_left hma2, lintegral_add_left hma1, lintegral_add_left measurable_const,
-    lintegral_const, measure_univ, mul_one,
-    lintegral_indicator_const (hms _), lintegral_indicator_const (hms _),
-    lintegral_indicator_const (hms _)]
-  have h1 := mul_le_mul_of_nonneg_left (gaussianReal_abs_gt_le_two_komatsuTail (1 / 2)) zero_le
-    (a := ENNReal.ofReal (t2 - t1))
-  have h2 := mul_le_mul_of_nonneg_left (gaussianReal_abs_gt_le_two_komatsuTail 1) zero_le
-    (a := ENNReal.ofReal (t3 - t2))
-  have h3 := mul_le_mul_of_nonneg_left (gaussianReal_abs_gt_le_two_komatsuTail (3 / 2)) zero_le
-    (a := ENNReal.ofReal (1 - t3))
-  refine (add_le_add (add_le_add (add_le_add le_rfl h1) h2) h3).trans_eq ?_
-  have hk1 := komatsuTail_nonneg (1 / 2)
-  have hk2 := komatsuTail_nonneg 1
-  have hk3 := komatsuTail_nonneg (3 / 2)
-  rw [← ENNReal.ofReal_mul (by linarith), ← ENNReal.ofReal_mul (by linarith),
-    ← ENNReal.ofReal_mul (by linarith),
-    ← ENNReal.ofReal_add (sq_nonneg _) (by nlinarith),
-    ← ENNReal.ofReal_add (by nlinarith) (by nlinarith),
-    ← ENNReal.ofReal_add (by nlinarith) (by nlinarith)]
+  have h (z : ℝ) : Real.tanh z ^ 2 ≤ 1 - Real.exp (-(z ^ 2)) := by
+    have hc := Real.cosh_pos z
+    have hs := pow_le_pow_left₀ hc.le (Real.cosh_le_exp_half_sq z) 2
+    rw [sq (Real.exp _), ← Real.exp_add, add_halves] at hs
+    have he : Real.tanh z ^ 2 + (Real.cosh z ^ 2)⁻¹ = 1 := by
+      rw [Real.tanh_eq_sinh_div_cosh, div_pow, ← one_div, ← add_div,
+        show Real.sinh z ^ 2 + 1 = Real.cosh z ^ 2 by linarith only [Real.cosh_sq_sub_sinh_sq z],
+        div_self (by positivity)]
+    rw [Real.exp_neg]
+    exact le_sub_iff_add_le.mpr ((add_le_add le_rfl (inv_anti₀ (by positivity) hs)).trans_eq he)
+  have hi : Integrable (fun z : ℝ => Real.exp (-(z ^ 2))) (gaussianReal 0 1) :=
+    (integrable_const (1 : ℝ)).mono' (by fun_prop) (Eventually.of_forall fun z => by
+      rw [Real.norm_of_nonneg (Real.exp_pos _).le]
+      exact Real.exp_le_one_iff.mpr (neg_nonpos.mpr (sq_nonneg _)))
+  have hmean := Unisono.Solutions.Adaptive.Unified.QueueModulation.gaussian_kernel 2
+  simp_rw [show ∀ x : ℝ, 2 * x / 2 = x by intro x; ring,
+    show (1 : ℝ) + 2 = 3 by norm_num] at hmean
+  refine (lintegral_mono (fun z => ENNReal.ofReal_le_ofReal (h z))).trans_eq ?_
+  have hs : Integrable (fun z : ℝ => 1 - Real.exp (-(z ^ 2))) (gaussianReal 0 1) :=
+    (integrable_const (1 : ℝ)).sub hi
+  rw [← ofReal_integral_eq_lintegral_ofReal hs
+    (Eventually.of_forall fun z => (sq_nonneg _).trans (h z))]
+  rw [integral_sub (integrable_const _) hi, integral_const, probReal_univ, one_smul, hmean]
   rfl
 
 /-- Generic regime-indexed Gaussian expectation bound: if `f : ℝ → ℝ≥0∞` is measurable and

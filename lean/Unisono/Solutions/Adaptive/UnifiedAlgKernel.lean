@@ -704,6 +704,27 @@ timestamps on kept capture blocks. -/
 def capClampSpan (cfg : AlgConfig H R K) (devWin : Nat) : K :=
   sAdd cfg.capBufDur (sMul (AlgScalar.ofNat devWin) cfg.blockDur)
 
+/-- Radius of the capture reference search in blocks. The guard on frame
+distance allows two extra frames and a partially covered boundary block. -/
+def captureSearchRadius (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
+  ceilSlots (sDiv (sAdd (sAdd kn.maxLat kn.lqrClampDur) cfg.capBufDur) cfg.blockDur) + 3
+
+/-- The capture buffer extends the work window beyond the last possible
+report. The bias coefficient is chosen at the original frame time. -/
+def capturePauseSpans (cfg : AlgConfig H R K) (kn : TightKnobs K) : K × K × K :=
+  let n := 2 * captureSearchRadius cfg kn + 2 * kn.devWinHalf
+  let slow := sExp maxClockLogRateK
+  let span (m : Nat) := sMul (sMul slow (AlgScalar.ofNat m)) cfg.blockDur
+  (sMul slow (capClampSpan cfg (2 * kn.devWinHalf + 1)), span n, span (n + cfg.capBuffer))
+
+/-- On playback the queue may accrue work until the end of the block.
+The report's regime is already fixed at the start of the block. -/
+def playbackPauseSpans (cfg : AlgConfig H R K) (kn : TightKnobs K) (r : Fin R) : K × K × K :=
+  let n := 2 * kn.devWinHalf
+  let span (m : Nat) := sMul (sExp maxClockLogRateK)
+    (sAdd (sMul (AlgScalar.ofNat m) (cfg.outBlockDur r)) (cfg.speakerLead r))
+  (span (n+1), span n, span (n+1))
+
 /-- Capture-side hardware timestamp outlier clamp (`[now - 2 * capClampSpan - tol, now + tol]`). -/
 def safeCapReport (cfg : AlgConfig H R K) (kn : TightKnobs K) (now reported : K) : K :=
   let sp := capClampSpan cfg (2 * kn.devWinHalf + 1)

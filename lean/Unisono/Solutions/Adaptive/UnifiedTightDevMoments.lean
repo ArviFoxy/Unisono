@@ -775,7 +775,7 @@ private theorem strip_regime_odd {c : ℤ → HyperCoord H R}
           + (∫⁻ p, ENNReal.ofReal ((C p) ^ 2) ∂unifiedMeasure) := by rw [hsumA, hsumC]
 
 set_option linter.concreteInstances false in
-private theorem hostPaused_eq_of_hyper_eq [WorldPrior ℝ] {h : H} {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R}
+theorem hostPaused_eq_of_hyper_eq [WorldPrior ℝ] {h : H} {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R}
     (hsw : θ₁ (.swHostCells h) = θ₂ (.swHostCells h))
     (hsr : θ₁ (.swHostRateG h) = θ₂ (.swHostRateG h))
     (hxi : θ₁ (.xiHostOs h) = θ₂ (.xiHostOs h))

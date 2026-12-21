@@ -95,7 +95,8 @@ The [prior guide and audit](docs/unified-world-audit.md) explain how to
 replace individual assumptions with physical quantile ranges. Supply a
 complete file. With `--limits-only` the evaluator shows the target and
 callback fourth moments, [device report moments](docs/theorems.md#device-reports),
-the [timestamp bias envelope](docs/theorems.md#persistent-timestamp-bias), host
+the [effect of host pauses on timestamps](docs/theorems.md#timestamp-error-from-host-pauses),
+the [persistent bias envelope](docs/theorems.md#persistent-timestamp-bias), host
 and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries. The propagation

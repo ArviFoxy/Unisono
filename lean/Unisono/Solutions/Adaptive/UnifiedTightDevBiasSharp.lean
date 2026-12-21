@@ -2,29 +2,18 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevSharp
-public import Unisono.Spec.Models.ProofPriorReal
-
-open scoped Unisono.Spec.ProofPrior
 
 /-!
-# Sharpened Device Bias Window `L²` Bounds (`UnifiedTightDevBiasSharp`)
+# Timestamp error from OS pauses and persistent device bias
 
-Uses the weighted random-time `switchedCox` bounds and layer-cake `min B Z ^ 2` lemma from
-`UnifiedTightDevSharp` to prove tight, zero-algorithm-change full-prior `L²` window envelopes
-for both device bias disturbances:
-
-1. `devPBiasBlWinSq` & `unified_devPBiasBlWinSq_le` — window-uniform squared envelope for
-   `(pBias * backlog (hostPaused h))^2` via `backlog_step_le` + layer-cake `min B Z ^ 2`
-   + `fpTanhSqBound` + `u`-pointwise `hostGP` averaging (shrinking capture from `7.73 ms`
-   to `1.95 ms` and playback from `3.54 ms` to `0.72 ms`).
-2. `devBiasStepWinSq` & `unified_devBiasStepWinSq_le` — window-uniform squared envelope for
-   `devBiasStep^2` via `W_0`-lookback (`{0 < backlog τ_lo ∨ X τ_lo < X τ_hi} ⊆ {W_0 < backlog
-   (τ_lo - W_0)} ∪ {X (τ_lo - W_0) < X τ_hi}`), eliminating `capBadBias` / `outBadBias` jumping
-   to `2 * capBufDur` / `outBadCap` (shrinking capture from `10.1 ms` to `0.72 ms` and playback
-   from `4.03 ms` to `0.70 ms`).
+The OS score is shared by pause load, pause durations and the device response.
+Integrate their product before averaging over switches. Only the independent
+device marks factor out. The continuous modulation is averaged for new work,
+while the backlog tail uses a uniform peak.
 -/
 
 @[expose] public noncomputable section
+set_option linter.concreteInstances false
 
 namespace Unisono.Solutions.Tight
 
@@ -34,7 +23,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Spec.Streaming
 open Unisono.Spec.Processes
-open Unisono.Solutions.Adaptive.Unified (fpDevBiasLoad fpDevBiasRate fpDevBiasLoad_nonneg fpDevBiasRate_nonneg lintegral_exp_of_hasLaw_gaussian hasLaw_hyperCoord_fp indepFun_hyper_of_disjoint lintegral_unified_regimeExp_eq fp_measurable_hostRegime isHostPauseHyperCoord isHostPauseDynCoord sigmoid_le_exp softmaxLoad_le_exp hostBlockLoad_lt_quarter)
+open Unisono.Solutions.Adaptive.Unified
 
 variable {H : Type} {R : ℕ}
 
@@ -53,16 +42,6 @@ private theorem lintegral_mul_of_indepFun_sh {Ω : Type*} [MeasurableSpace Ω] {
   rw [lintegral_mul_const _ (show Measurable (fun x : ℝ≥0∞ => x) from measurable_id),
     lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hf,
     lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hg]
-
-private theorem stationaryPath_eval_map_eq (t : ℝ) :
-    (stationaryLaw 1 1).map (fun y : ℝ≥0 → ℝ => stationaryPath 1 1 y t) = gaussianReal 0 1 := by
-  have hG := (isGaussianProcess_stationaryPath (1 : ℝ) zero_lt_one).hasGaussianLaw_eval t
-  have hL2 := hG.memLp_two
-  have hmean := integral_stationaryPath (1 : ℝ) zero_lt_one t
-  have hvar : variance (fun y => stationaryPath 1 1 y t) (stationaryLaw 1 1) = 1 := by
-    have h2 := covariance_stationaryPath (1 : ℝ) zero_lt_one t t
-    rw [covariance_self hL2.aemeasurable] at h2; simpa using h2
-  rw [hG.map_eq_gaussianReal, hmean, hvar, Real.toNNReal_one]
 
 private theorem hyper_exp2_lintegral {c1 c2 : HyperCoord H R}
     (ev1 : c1.Val → ℝ) (ev2 : c2.Val → ℝ)
@@ -173,154 +152,7 @@ private theorem hyper_exp3_lintegral {c1 c2 c3 : HyperCoord H R}
     ← ENNReal.ofReal_mul (mul_nonneg hk0 (Real.exp_pos _).le)]
   congr 1; rw [mul_assoc, ← Real.exp_add, ← Real.exp_add, ← Real.exp_add]; congr 2; ring
 
-private theorem hostGP_exp_tanh_lintegral_le (h : H) (m : ℤ) (u_t : Time) :
-    ∫⁻ θ : HyperSpace H R,
-        ENNReal.ofReal (Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-          * Real.tanh (stationaryPath 1 1 (θ (.hostModGP h 0))
-            (u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ (.hostModTimeG h 0)))))) ∂hyperMeasure
-      ≤ ENNReal.ofReal ((Real.cosh (1 / 2) + Real.cosh 1) / 2) := by
-  have hsig_m : Measurable sigmoid := by
-    unfold sigmoid; exact (measurable_const.add (Real.measurable_exp.comp measurable_neg)).inv
-  have htanh_m : Measurable Real.tanh := by
-    have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
-    rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
-  let Z1 : HyperSpace H R → ℝ × ℝ := fun θ =>
-    (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m)),
-     u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ (.hostModTimeG h 0)))
-  have hZ1_m : Measurable Z1 :=
-    (hsig_m.comp (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 1 m : HyperCoord H R)))).prodMk
-      (measurable_const.div (Real.measurable_exp.comp (measurable_const.add
-        (measurable_const.mul (measurable_pi_apply (HyperCoord.hostModTimeG h 0 : HyperCoord H R))))))
-  have hmgp : Measurable fun θ : HyperSpace H R => θ (.hostModGP h 0) :=
-    measurable_pi_apply (HyperCoord.hostModGP h 0 : HyperCoord H R)
-  let S_gp : Set (HyperCoord H R) := {.hostRegimeParam h 1 m, .hostModTimeG h 0}
-  let T_gp : Set (HyperCoord H R) := {.hostModGP h 0}
-  have hind_gp : IndepFun Z1 (fun θ : HyperSpace H R => θ (.hostModGP h 0)) hyperMeasure :=
-    indepFun_hyper_of_disjoint (S := S_gp) (T := T_gp)
-      (by dsimp only [S_gp, T_gp]; rw [Set.disjoint_singleton_right]; simp)
-      (f' := fun u => (sigmoid ((1 / 2 : ℝ) * u ⟨.hostRegimeParam h 1 m, Or.inl rfl⟩),
-        u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * u ⟨.hostModTimeG h 0, Or.inr rfl⟩)))
-      (g' := fun v => v ⟨.hostModGP h 0, rfl⟩) (fun _ => rfl) (fun _ => rfl)
-      ((hsig_m.comp (measurable_const.mul (measurable_pi_apply
-          (⟨.hostRegimeParam h 1 m, Or.inl rfl⟩ : {c // c ∈ S_gp})))).prodMk
-        (measurable_const.div (Real.measurable_exp.comp (measurable_const.add
-          (measurable_const.mul (measurable_pi_apply (⟨.hostModTimeG h 0, Or.inr rfl⟩ : {c // c ∈ S_gp})))))))
-      (measurable_pi_apply (⟨.hostModGP h 0, rfl⟩ : {c // c ∈ T_gp}))
-  have hmap_gp := (indepFun_iff_map_prod_eq_prod_map_map hZ1_m.aemeasurable hmgp.aemeasurable).mp hind_gp
-  rw [(hasLaw_hyperCoord_fp (.hostModGP h 0)).map_eq] at hmap_gp
-  change hyperMeasure.map (fun θ => (Z1 θ, θ (.hostModGP h 0)))
-    = (hyperMeasure.map Z1).prod (stationaryLaw 1 1) at hmap_gp
-  let Fg : (ℝ × ℝ) × (ℝ≥0 → ℝ) → ℝ≥0∞ := fun q =>
-    ENNReal.ofReal (Real.exp (q.1.1 * Real.tanh (stationaryPath 1 1 q.2 q.1.2)))
-  have hFg_m : Measurable Fg :=
-    ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-      ((measurable_fst.comp measurable_fst).mul (htanh_m.comp
-        ((measurable_stationaryPath_uncurry 1 1).comp
-          (measurable_snd.prodMk (measurable_snd.comp measurable_fst))))))
-  have h1 := lintegral_map (μ := hyperMeasure) hFg_m (hZ1_m.prodMk hmgp)
-  rw [hmap_gp, lintegral_prod _ hFg_m.aemeasurable] at h1
-  change ∫⁻ θ, Fg (Z1 θ, θ (.hostModGP h 0)) ∂hyperMeasure ≤ _
-  rw [← h1]
-  have hae : ∀ᵐ q ∂(hyperMeasure.map Z1), 0 ≤ q.1 := by
-    rw [ae_map_iff hZ1_m.aemeasurable (measurableSet_le measurable_const measurable_fst)]
-    exact Eventually.of_forall fun θ => (sigmoid_pos _).le
-  have h2 : ∫⁻ q : ℝ × ℝ, (∫⁻ y : ℝ≥0 → ℝ, Fg (q, y) ∂(stationaryLaw 1 1)) ∂(hyperMeasure.map Z1)
-      ≤ ∫⁻ q : ℝ × ℝ, ENNReal.ofReal (Real.cosh q.1) ∂(hyperMeasure.map Z1) := by
-    refine lintegral_mono_ae (hae.mono fun ⟨a, t⟩ ha => ?_)
-    dsimp only [Fg]
-    have hm_sp : Measurable fun y : ℝ≥0 → ℝ => stationaryPath 1 1 y t :=
-      (measurable_stationaryPath_uncurry 1 1).comp (measurable_id.prodMk measurable_const)
-    have hm_e : Measurable fun z : ℝ => ENNReal.ofReal (Real.exp (a * Real.tanh z)) :=
-      ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp (measurable_const.mul htanh_m))
-    rw [← lintegral_map hm_e hm_sp, stationaryPath_eval_map_eq t]
-    exact lintegral_exp_mul_tanh_gaussian_le ha
-  refine h2.trans ?_
-  rw [lintegral_map (f := fun q : ℝ × ℝ => ENNReal.ofReal (Real.cosh q.1))
-    (ENNReal.measurable_ofReal.comp (Real.continuous_cosh.measurable.comp measurable_fst)) hZ1_m]
-  have hlaw_g1 := hasLaw_hyperCoord_fp (H := H) (R := R) (.hostRegimeParam h 1 m)
-  have hm_c1 : Measurable fun z : ℝ => ENNReal.ofReal (Real.cosh (sigmoid ((1 / 2 : ℝ) * z))) :=
-    ENNReal.measurable_ofReal.comp (Real.continuous_cosh.measurable.comp
-      (hsig_m.comp (measurable_const.mul measurable_id)))
-  change ∫⁻ θ, (fun z => ENNReal.ofReal (Real.cosh (sigmoid ((1 / 2 : ℝ) * z))))
-      (θ (.hostRegimeParam h 1 m)) ∂hyperMeasure ≤ _
-  rw [← lintegral_map hm_c1 (measurable_pi_apply _), hlaw_g1.map_eq]
-  change ∫⁻ z : ℝ, ENNReal.ofReal (Real.cosh (sigmoid ((1 / 2 : ℝ) * z))) ∂(gaussianReal 0 1) ≤ _
-  have hpt_c : ∀ z : ℝ, ENNReal.ofReal (Real.cosh (sigmoid ((1 / 2 : ℝ) * z)))
-      ≤ ENNReal.ofReal (Real.cosh (1 / 2))
-        + (Set.Ioi (0 : ℝ)).indicator (fun _ => ENNReal.ofReal (Real.cosh 1 - Real.cosh (1 / 2))) z := by
-    intro z
-    have hc12 : Real.cosh (1 / 2) ≤ Real.cosh 1 := cosh_le_cosh_of_nonneg (by norm_num) (by norm_num)
-    by_cases hz : 0 < z
-    · rw [Set.indicator_of_mem hz, ← ENNReal.ofReal_add (Real.cosh_pos _).le (by linarith)]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hle := cosh_le_cosh_of_nonneg (sigmoid_pos ((1 / 2 : ℝ) * z)).le
-        (sigmoid_lt_one ((1 / 2 : ℝ) * z)).le
-      linarith
-    · rw [Set.indicator_of_notMem hz, add_zero]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hs : sigmoid ((1 / 2 : ℝ) * z) ≤ 1 / 2 := by
-        have h1 := sigmoid_mono_sharp (show (1 / 2 : ℝ) * z ≤ 0 by linarith)
-        have h0 : sigmoid 0 = 1 / 2 := by unfold sigmoid; norm_num
-        rwa [h0] at h1
-      exact cosh_le_cosh_of_nonneg (sigmoid_pos _).le hs
-  refine (lintegral_mono hpt_c).trans ?_
-  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-    lintegral_indicator_const measurableSet_Ioi]
-  have h12 := mul_le_mul_of_nonneg_left gaussianReal_Ioi_zero_le_half zero_le
-    (a := ENNReal.ofReal (Real.cosh 1 - Real.cosh (1 / 2)))
-  have hc12 : Real.cosh (1 / 2) ≤ Real.cosh 1 := cosh_le_cosh_of_nonneg (by norm_num) (by norm_num)
-  refine (add_le_add le_rfl h12).trans_eq ?_
-  rw [← ENNReal.ofReal_mul (by linarith), ← ENNReal.ofReal_add (Real.cosh_pos _).le (by linarith)]
-  congr 1; ring
-
-private theorem continuous_hostBlockLoad_sh (θ : HyperSpace H R) (h : H) (m : ℤ) :
-    Continuous (fun t => PathSample.hostBlockLoad (extractHyper θ) h m t 0) := by
-  have hcont_tanh : Continuous Real.tanh := by
-    have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
-    rw [this]; exact Real.continuous_sinh.div Real.continuous_cosh fun z => (Real.cosh_pos z).ne'
-  have hcont_gp : ∀ k : Fin 4, Continuous (PathSample.hostGP (extractHyper θ) h k) := fun k => by
-    unfold PathSample.hostGP extractHyper extractHyperCoord; dsimp only
-    exact (continuous_stationaryPath 1 1 (θ (.hostModGP h k))).comp (continuous_id.div_const _)
-  unfold PathSample.hostBlockLoad softmaxLoad
-  have h1 : Continuous fun t => (-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h
-      + 2 / 5 * θ (.hostRegimeParam h 0 m))
-      + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t) :=
-    continuous_const.add (continuous_const.mul (hcont_tanh.comp (hcont_gp 0)))
-  have h2 : Continuous fun t => (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h
-      + 2 / 5 * θ (.hostRegimeParam h 2 m))
-      + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t) :=
-    continuous_const.add (continuous_const.mul (hcont_tanh.comp (hcont_gp 1)))
-  have hsum_eq : (fun t => ∑ j : Fin 2, Real.exp (if j = 0 then
-        (-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t)))
-      = fun t => Real.exp ((-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t))
-        + Real.exp ((-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t)) :=
-    funext fun t => by simp [Fin.sum_univ_two]
-  have hsum_c : Continuous fun t => ∑ j : Fin 2, Real.exp (if j = 0 then
-        (-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t)) := by
-    rw [hsum_eq]; exact (Real.continuous_exp.comp h1).add (Real.continuous_exp.comp h2)
-  have hden_c : Continuous fun t => 1 + ∑ j : Fin 2, Real.exp (if j = 0 then
-        (-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t)) :=
-    continuous_const.add hsum_c
-  have hden_ne : ∀ t, 1 + ∑ j : Fin 2, Real.exp (if j = 0 then
-        (-7 + 3 / 2 * PathSample.xiOs (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 0 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 t)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h + 2 / 5 * θ (.hostRegimeParam h 2 m))
-          + sigmoid (1 / 2 * θ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 t)) ≠ 0 :=
-    fun t => ne_of_gt (add_pos_of_pos_of_nonneg zero_lt_one (Finset.sum_nonneg fun _ _ => (Real.exp_pos _).le))
-  exact continuous_const.mul ((Real.continuous_exp.comp h1).div hden_c hden_ne)
-
-private theorem hostPauseDenom_pos_sh (θ : HyperSpace H R) (h : H) (m : ℤ) :
+private theorem hostPauseDenom_pos_sh [WorldPrior ℝ] (θ : HyperSpace H R) (h : H) (m : ℤ) :
     0 < PathSample.hostPauseWeight (extractHyper θ) h m * PathSample.hostPauseMean₁ (extractHyper θ) h m
       + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * PathSample.hostPauseMean₂ (extractHyper θ) h m := by
   have hw0 : 0 < PathSample.hostPauseWeight (extractHyper θ) h m := sigmoid_pos _
@@ -352,7 +184,7 @@ private theorem devBiasEp_eq_switchedCox_sh [WorldPrior ℝ] (dep : Deployment H
       = fun m => pausedPath (p.2 (.devBiasCells x 1 m)) := rfl
   dsimp only; rw [hsw, hc0, hc1]
 
-private theorem hostPaused_eq_switchedCox_sh (h : H) (p : UnifiedSpace H R) :
+private theorem hostPaused_eq_switchedCox_sh [WorldPrior ℝ] (h : H) (p : UnifiedSpace H R) :
     PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h
       = switchedCox (pausedPath (p.1 (.swHostCells h)))
           (PathSample.hostSwRate (extractHyper p.1) h)
@@ -378,73 +210,10 @@ private theorem hostPaused_eq_switchedCox_sh (h : H) (p : UnifiedSpace H R) :
       = fun m => pausedPath (p.2 (.hostPauseCells h 1 m)) := rfl
   dsimp only; rw [hsw, hc0, hc1]
 
-private theorem hostPaused_monotone_sh (h : H) (p : UnifiedSpace H R) :
+private theorem hostPaused_monotone_sh [WorldPrior ℝ] (h : H) (p : UnifiedSpace H R) :
     Monotone (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) := by
   rw [hostPaused_eq_switchedCox_sh h p]
   exact switchedCox_monotone _ _ _ _ _ _ _ _
-
-private theorem hostPaused_eq_of_hyper_eq_sh {h : H} {θ₁ θ₂ : HyperSpace H R} {ω : DynSpace H R}
-    (hsw : θ₁ (.swHostCells h) = θ₂ (.swHostCells h))
-    (hsr : θ₁ (.swHostRateG h) = θ₂ (.swHostRateG h))
-    (hxi : θ₁ (.xiHostOs h) = θ₂ (.xiHostOs h))
-    (hxn : θ₁ (.xiHostNet h) = θ₂ (.xiHostNet h))
-    (hxg : θ₁ .xiGlobalNet = θ₂ .xiGlobalNet)
-    (hgp0 : θ₁ (.hostModGP h 0) = θ₂ (.hostModGP h 0))
-    (hgt0 : θ₁ (.hostModTimeG h 0) = θ₂ (.hostModTimeG h 0))
-    (hgp1 : θ₁ (.hostModGP h 1) = θ₂ (.hostModGP h 1))
-    (hgt1 : θ₁ (.hostModTimeG h 1) = θ₂ (.hostModTimeG h 1))
-    (hpar : ∀ (idx : Fin 18) (k : ℤ), θ₁ (.hostRegimeParam h idx k) = θ₂ (.hostRegimeParam h idx k)) :
-    PathSample.hostPaused (extractHyper θ₁) (extractDyn ω) h
-      = PathSample.hostPaused (extractHyper θ₂) (extractDyn ω) h := by
-  have hg0 : ∀ t, PathSample.hostGP (extractHyper θ₁) h 0 t
-      = PathSample.hostGP (extractHyper θ₂) h 0 t := fun t => by
-    unfold PathSample.hostGP PathSample.logNorm
-    change stationaryPath 1 1 (θ₁ (.hostModGP h 0)) (t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ₁ (.hostModTimeG h 0))) = _
-    rw [hgp0, hgt0]; rfl
-  have hg1 : ∀ t, PathSample.hostGP (extractHyper θ₁) h 1 t
-      = PathSample.hostGP (extractHyper θ₂) h 1 t := fun t => by
-    unfold PathSample.hostGP PathSample.logNorm
-    change stationaryPath 1 1 (θ₁ (.hostModGP h 1)) (t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ₁ (.hostModTimeG h 1))) = _
-    rw [hgp1, hgt1]; rfl
-  have hbl : ∀ m t k, PathSample.hostBlockLoad (extractHyper θ₁) h m t k
-      = PathSample.hostBlockLoad (extractHyper θ₂) h m t k := fun m t k => by
-    unfold PathSample.hostBlockLoad PathSample.xiOs PathSample.xiNet
-    refine congrArg ((1 / 4 : ℝ) * ·) (congrFun (congrArg softmaxLoad (funext fun j => ?_)) k)
-    fin_cases j
-    · change (-7 + (3 / 2 : ℝ) * θ₁ (.xiHostOs h) + (2 / 5 : ℝ) * θ₁ (.hostRegimeParam h 0 m))
-          + sigmoid ((1 / 2 : ℝ) * θ₁ (.hostRegimeParam h 1 m)) * Real.tanh (PathSample.hostGP (extractHyper θ₁) h 0 t) = _
-      rw [hxi, hpar 0 m, hpar 1 m, hg0 t]; rfl
-    · change (-65 / 10 + 2 * ((4 / 5 : ℝ) * θ₁ .xiGlobalNet + (3 / 5 : ℝ) * θ₁ (.xiHostNet h))
-            + (2 / 5 : ℝ) * θ₁ (.hostRegimeParam h 2 m))
-          + sigmoid ((1 / 2 : ℝ) * θ₁ (.hostRegimeParam h 3 m)) * Real.tanh (PathSample.hostGP (extractHyper θ₁) h 1 t) = _
-      rw [hxg, hxn, hpar 2 m, hpar 3 m, hg1 t]; rfl
-  have hm1 : PathSample.hostPauseMean₁ (extractHyper θ₁) h
-      = PathSample.hostPauseMean₁ (extractHyper θ₂) h := funext fun m => by
-    unfold PathSample.hostPauseMean₁ PathSample.xiOs
-    change PathSample.logNorm (Real.log (2 / 1000) + 3 / 5 * θ₁ (.xiHostOs h)) (2 / 5) (θ₁ (.hostRegimeParam h 4 m)) = _
-    rw [hxi, hpar 4 m]; rfl
-  have hm2 : PathSample.hostPauseMean₂ (extractHyper θ₁) h
-      = PathSample.hostPauseMean₂ (extractHyper θ₂) h := funext fun m => by
-    unfold PathSample.hostPauseMean₂ PathSample.xiOs
-    change PathSample.logNorm (Real.log (12 / 1000) + 3 / 5 * θ₁ (.xiHostOs h)) (2 / 5) (θ₁ (.hostRegimeParam h 5 m)) = _
-    rw [hxi, hpar 5 m]; rfl
-  have hw : PathSample.hostPauseWeight (extractHyper θ₁) h
-      = PathSample.hostPauseWeight (extractHyper θ₂) h := funext fun m => by
-    unfold PathSample.hostPauseWeight
-    change sigmoid (3 / 2 + 1 / 2 * θ₁ (.hostRegimeParam h 6 m)) = _
-    rw [hpar 6 m]; rfl
-  have hsr' : PathSample.hostSwRate (extractHyper θ₁) h
-      = PathSample.hostSwRate (extractHyper θ₂) h := by
-    unfold PathSample.hostSwRate
-    change PathSample.logNorm (Real.log (1 / 300)) 1 (θ₁ (.swHostRateG h)) = _
-    rw [hsr]; rfl
-  have hsw' : (extractHyper θ₁) (.swHostCells h) = (extractHyper θ₂) (.swHostCells h) := by
-    change pausedPath (θ₁ (.swHostCells h)) = pausedPath (θ₂ (.swHostCells h))
-    rw [hsw]
-  have hbl' : PathSample.hostBlockLoad (extractHyper θ₁) h
-      = PathSample.hostBlockLoad (extractHyper θ₂) h := funext fun m => funext fun t => funext fun k => hbl m t k
-  unfold PathSample.hostPaused
-  rw [hsw', hsr', hm1, hm2, hw, hbl']
 
 private theorem tendsto_dyadic_ceil_right (t : ℝ) :
     Tendsto (fun n : ℕ => ((Int.ceil (t * (2 : ℝ) ^ n) : ℝ) / (2 : ℝ) ^ n))
@@ -491,51 +260,94 @@ private theorem measurable_regime_apply {Ω : Type*} [MeasurableSpace Ω] {α β
 
 /-! ## Section 1: Sharpened Window `pBias * backlog (hostPaused)` `L²` Bound -/
 
+section HostPausePaths
+set_option linter.concreteInstances false
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
+theorem measurable_hostPaused_at (h : H) {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ) :
+    Measurable fun p : UnifiedSpace H R =>
+      PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ p) := by
+  have hpath := Unisono.Solutions.Adaptive.Unified.measurable_hostPaused (R := R) h
+  exact measurable_of_rightContinuous_at _ (fun t => (measurable_pi_apply t).comp hpath.1)
+    hpath.2 hτ_m
+
+theorem measurable_backlog_hostPaused (h : H) {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ) :
+    Measurable fun p : UnifiedSpace H R =>
+      backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (τ p) :=
+  Unisono.Solutions.Adaptive.Unified.measurable_backlog_hostPaused h measurable_id hτ_m
+
+end HostPausePaths
+
 section SharpPBiasBacklogWindowL2
 
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor pauseMoments pauseWindow)
+open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads Driver)
+variable [law : WorldPrior ℝ] [support : TimingSupport law]
 
-private theorem hostCap_mem : 0 < (WorldPrior.hostLoadCap : ℝ) ∧ (WorldPrior.hostLoadCap : ℝ) < 1 :=
-  ProofPrior.timing.fractions _ (by simp [WorldPrior.fractions])
+private theorem hostCap_mem : 0 < law.hostLoadCap ∧ law.hostLoadCap < 1 :=
+  support.fractions _ (by simp [WorldPrior.fractions])
 
-private theorem hostFactor_pos : 0 < backlogFactor (WorldPrior.hostLoadCap : ℝ) :=
+private theorem hostFactor_pos : 0 < backlogFactor law.hostLoadCap :=
   backlogFactor_pos hostCap_mem
 
-/-- Effective `pBias` scale-squared factor after integrating out `tanh(G7)^2` and `exp((4/5)*G6)`. -/
+/-- Independent mark of the squared response to an OS pause. -/
 def fpPBiasTanhSq : ℝ :=
-  fpTanhSqBound * (1 / 200 : ℝ) ^ 2 * Real.exp (8 / 25)
+  fpTanhSqBound * law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.logSd) ^ 2 / 2)
 
-/-- Coupled `exp((6/5)*xiOs) * hostPausedLoad` uniform bound (`≈ 0.0257`). -/
+/-- Peak weighted load. Both load and response read the same host score. -/
 def fpPBiasHostLoad : ℝ :=
-  (1 / 4 : ℝ) * Real.exp (-6 + (27 / 10 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
+  law.hostLoadCap * Real.exp (law.osLoad.intercept + 1
+    + (2 * law.pauseBias.slope + law.osLoad.slope) ^ 2 / 2 + law.osLoad.sd ^ 2 / 2)
 
-/-- Coupled `exp((6/5)*xiOs) * hostPausedLoad` `u`-pointwise bound with exact `hostGP` averaging
-(`≈ 0.0126`, `2.04×` smaller than `fpPBiasHostLoad`). -/
+/-- Weighted load averaged over the modulation mark and stationary driver. -/
 def fpPBiasHostLoadInc : ℝ :=
-  (1 / 4 : ℝ) * ((Real.cosh (1 / 2) + Real.cosh 1) / 2)
-    * Real.exp (-7 + (27 / 10 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
+  QueueModulation.ratio * fpPBiasHostLoad
 
-/-- Coupled `exp((6/5)*xiOs) * hostPausedCvar` bound (`≈ 0.00236 s`). -/
+/-- The old-work tail also involves the duration loading on the same host. -/
 def fpPBiasHostCvar : ℝ :=
-  (1 / 4 : ℝ) * (1 / 500 + 3 / 250)
-    * Real.exp (-6 + (33 / 10 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)
+  law.hostLoadCap * (law.osPause.first + law.osPause.second) *
+    Real.exp (law.osLoad.intercept + 1
+      + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) ^ 2 / 2
+      + law.osLoad.sd ^ 2 / 2 + law.osPause.logSd ^ 2 / 2)
 
-/-- Closed-form full-prior `L²` bound on `devPBiasBlWinSq` over a window of backlog cap `B`,
-regime-switch span `W_reg`, and increment span `W_inc` (`≈ (1.95 ms)²` capture, `≈ (0.72 ms)²`
-playback at default knobs — `4.0×` to `4.9×` smaller in RMS than deterministic `B^2 * fpDevPBiasSq`). -/
+/-- Squared envelope with separate windows for regime selection and new work. -/
 def fpPBiasBacklogSq (B W_reg W_inc : ℝ) : ℝ :=
   fpPBiasTanhSq * (1 + fpHostSwRateMean * W_reg)
-    * (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar)
+    * (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar)
       + 2 * B * W_inc * fpPBiasHostLoadInc)
+
+omit support in
+theorem pauseMoments_real : (pauseMoments : ℝ × ℝ × ℝ × ℝ) =
+    (fpPBiasTanhSq, fpPBiasHostLoad, fpPBiasHostLoadInc, fpPBiasHostCvar) := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  unfold pauseMoments fpPBiasHostLoadInc fpPBiasTanhSq fpPBiasHostLoad fpPBiasHostCvar
+  simp only [two, pauseSignSq_real, QueueModulation.ratioAt_real, sq]
+  rfl
+
+omit support in
+theorem pauseWindow_real (B Wr Wi : ℝ) :
+    pauseWindow (B, Wr, Wi) = fpPBiasBacklogSq B Wr Wi := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  unfold pauseWindow fpPBiasBacklogSq
+  simp only [two, pauseMoments_real, regimeCountMoments_real, sq]
+  rfl
+
+private theorem pause_nonneg :
+    0 ≤ fpPBiasHostLoad ∧ 0 ≤ fpPBiasHostLoadInc ∧ 0 ≤ fpPBiasHostCvar := by
+  have hc := hostCap_mem.1
+  have hd₁ : 0 < law.osPause.first := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hd₂ : 0 < law.osPause.second := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hr := QueueModulation.ratio_mem.1
+  unfold fpPBiasHostLoadInc fpPBiasHostCvar fpPBiasHostLoad
+  exact ⟨by positivity, by positivity, by positivity⟩
 
 theorem fpPBiasBacklogSq_nonneg {B W_reg W_inc : ℝ} (hB : 0 ≤ B) (hWr : 0 ≤ W_reg) (hWi : 0 ≤ W_inc) :
     0 ≤ fpPBiasBacklogSq B W_reg W_inc := by
-  unfold fpPBiasBacklogSq fpPBiasTanhSq fpPBiasHostLoad fpPBiasHostLoadInc fpPBiasHostCvar
+  unfold fpPBiasBacklogSq fpPBiasTanhSq
   have hfac := hostFactor_pos
   have h1 := fpTanhSqBound_pos.le
   have h2 := fpHostSwRateMean_nonneg
-  have hc1 := (Real.cosh_pos (1 / 2)).le
-  have hc2 := (Real.cosh_pos 1).le
+  obtain ⟨hp, hi, hv⟩ := pause_nonneg
   positivity
 
 /-- Window-uniform squared envelope for `(pBias(m) * backlog (hostPaused h) q)^2` over
@@ -546,12 +358,13 @@ def devPBiasBlWinSq (dep : Deployment H R) (x : Option (Fin R)) (B : ℝ)
   let mLo := PathSample.hostRegime (extractHyper p.1) h (τ_lo p)
   let mHi := PathSample.hostRegime (extractHyper p.1) h (τ_hi_reg p)
   let X := PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h
-  (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
+  law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
     * (∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
-        Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo + (k : ℤ))))
-          * Real.tanh (p.1 (.devRegimeParam x 7 (mLo + (k : ℤ)))) ^ 2)
+        Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo + (k : ℤ))))
+          * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo + (k : ℤ)))) ^ 2)
     * (min B (backlog X (τ_lo p)) ^ 2 + 2 * B * (X (τ_hi p) - X (τ_lo p)))
 
+omit support in
 theorem devPBiasBlWinSq_nonneg (dep : Deployment H R) (x : Option (Fin R)) {B : ℝ} (hB : 0 ≤ B)
     {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time} (hle : ∀ p, τ_lo p ≤ τ_hi p) (p : UnifiedSpace H R) :
     0 ≤ devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi p := by
@@ -563,9 +376,9 @@ theorem devPBiasBlWinSq_nonneg (dep : Deployment H R) (x : Option (Fin R)) {B : 
     sub_nonneg.mpr (hmono (hle p))
   have hsum : 0 ≤ ∑ k ∈ Finset.range ((PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_hi_reg p)
       - PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_lo p)).toNat + 1),
-      Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6
+      Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale
         (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_lo p) + (k : ℤ))))
-        * Real.tanh (p.1 (.devRegimeParam x 7
+        * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign
         (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_lo p) + (k : ℤ)))) ^ 2 :=
     Finset.sum_nonneg fun _ _ => mul_nonneg (Real.exp_pos _).le (sq_nonneg _)
   have h2 : 0 ≤ min B (backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
@@ -585,12 +398,13 @@ theorem abs_devPBias_mul_backlog_le_sqrt (dep : Deployment H R) (x : Option (Fin
         (PathSample.devHost dep x)) q ≤ B) :
     let h := PathSample.devHost dep x
     let m := PathSample.hostRegime (extractHyper p.1) h t_r
-    |PathSample.logNorm (Real.log (1 / 200) + (3 / 5) * PathSample.xiOs (extractHyper p.1) h)
-          (2 / 5) ((extractHyper p.1) (.devRegimeParam x 6 m))
-        * Real.tanh ((extractHyper p.1) (.devRegimeParam x 7 m))
+    |PathSample.logNorm (Real.log law.pauseBias.median + law.pauseBias.slope * PathSample.xiOs (extractHyper p.1) h)
+          law.pauseBias.logSd ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasScale m))
+        * Real.tanh ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasSign m))
         * backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) q|
       ≤ Real.sqrt (devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi p) := by
   intro h m
+  have hp : 0 < law.pauseBias.median := support.positive _ (by simp [WorldPrior.positiveInputs])
   rw [← Real.sqrt_sq (abs_nonneg _)]
   refine Real.sqrt_le_sqrt ?_
   rw [sq_abs]
@@ -636,26 +450,27 @@ theorem abs_devPBias_mul_backlog_le_sqrt (dep : Deployment H R) (x : Option (Fin
           mul_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hd) hnn_sum
         exact hneg.trans (mul_nonneg (sub_nonneg.mpr (hX_mono (hq1.trans hq2))) (by linarith))
     rw [hbl_eq]; nlinarith
-  have hp_sq : (PathSample.logNorm (Real.log (1 / 200) + (3 / 5) * PathSample.xiOs (extractHyper p.1) h)
-        (2 / 5) ((extractHyper p.1) (.devRegimeParam x 6 m))
-      * Real.tanh ((extractHyper p.1) (.devRegimeParam x 7 m))) ^ 2
-      ≤ (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
+  have hp_sq : (PathSample.logNorm (Real.log law.pauseBias.median + law.pauseBias.slope * PathSample.xiOs (extractHyper p.1) h)
+        law.pauseBias.logSd ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasScale m))
+      * Real.tanh ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasSign m))) ^ 2
+      ≤ law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
         * ∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
-            Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo + (k : ℤ))))
-              * Real.tanh (p.1 (.devRegimeParam x 7 (mLo + (k : ℤ)))) ^ 2 := by
+            Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo + (k : ℤ))))
+              * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo + (k : ℤ)))) ^ 2 := by
     rw [mul_pow]; unfold PathSample.logNorm
-    change (Real.exp (Real.log (1 / 200) + 3 / 5 * p.1 (.xiHostOs h)
-        + 2 / 5 * p.1 (.devRegimeParam x 6 m))) ^ 2
-      * Real.tanh (p.1 (.devRegimeParam x 7 m)) ^ 2 ≤ _
-    have hsq_eq : (Real.exp (Real.log (1 / 200) + 3 / 5 * p.1 (.xiHostOs h)
-            + 2 / 5 * p.1 (.devRegimeParam x 6 m))) ^ 2
-          * Real.tanh (p.1 (.devRegimeParam x 7 m)) ^ 2
-        = (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
-          * (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 m))
-            * Real.tanh (p.1 (.devRegimeParam x 7 m)) ^ 2) := by
-      rw [Real.exp_add, Real.exp_add, Real.exp_log (by norm_num), mul_pow, mul_pow,
+    change (Real.exp (Real.log law.pauseBias.median + law.pauseBias.slope * p.1 (.xiHostOs h)
+        + law.pauseBias.logSd * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale m))) ^ 2
+      * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign m)) ^ 2 ≤ _
+    have hsq_eq : (Real.exp (Real.log law.pauseBias.median + law.pauseBias.slope * p.1 (.xiHostOs h)
+            + law.pauseBias.logSd * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale m))) ^ 2
+          * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign m)) ^ 2
+        = law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
+          * (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale m))
+            * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign m)) ^ 2) := by
+      rw [Real.exp_add, Real.exp_add, Real.exp_log hp, mul_pow, mul_pow,
         ← Real.exp_natCast_mul, ← Real.exp_natCast_mul]
-      push_cast; ring
+      push_cast
+      simp only [mul_assoc]
     rw [hsq_eq]
     refine mul_le_mul_of_nonneg_left ?_ (by positivity)
     have hk_mem : (m - mLo).toNat ∈ Finset.range ((mHi - mLo).toNat + 1) := by
@@ -663,31 +478,14 @@ theorem abs_devPBias_mul_backlog_le_sqrt (dep : Deployment H R) (x : Option (Fin
     have hm_eq : m = mLo + ((m - mLo).toNat : ℤ) := by omega
     rw [hm_eq]
     exact Finset.single_le_sum
-      (f := fun k : ℕ => Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo + (k : ℤ))))
-        * Real.tanh (p.1 (.devRegimeParam x 7 (mLo + (k : ℤ)))) ^ 2)
+      (f := fun k : ℕ => Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo + (k : ℤ))))
+        * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo + (k : ℤ)))) ^ 2)
       (fun _ _ => mul_nonneg (Real.exp_pos _).le (sq_nonneg _)) hk_mem
   rw [mul_pow]
   exact mul_le_mul hp_sq hbl_sq (sq_nonneg _) (mul_nonneg (by positivity) (Finset.sum_nonneg fun _ _ =>
     mul_nonneg (Real.exp_pos _).le (sq_nonneg _)))
 
-section HostPausePaths
-set_option linter.concreteInstances false
-variable [pop : WorldPrior ℝ] [TimingSupport pop]
-
-theorem measurable_hostPaused_at (h : H) {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ) :
-    Measurable fun p : UnifiedSpace H R =>
-      PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ p) := by
-  have hpath := Unisono.Solutions.Adaptive.Unified.measurable_hostPaused (R := R) h
-  exact measurable_of_rightContinuous_at _ (fun t => (measurable_pi_apply t).comp hpath.1)
-    hpath.2 hτ_m
-
-theorem measurable_backlog_hostPaused (h : H) {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ) :
-    Measurable fun p : UnifiedSpace H R =>
-      backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (τ p) :=
-  Unisono.Solutions.Adaptive.Unified.measurable_backlog_hostPaused h measurable_id hτ_m
-
-end HostPausePaths
-
+omit law support in
 private theorem hostPaused_cells_indep_sh (h : H)
     [DecidablePred (isHostPauseDynCoord (R := R) h)]
     (v_d : (c : {c : DynCoord H R // ¬ isHostPauseDynCoord (R := R) h c}) → c.1.Val) :
@@ -721,6 +519,7 @@ private theorem hostPaused_cells_indep_sh (h : H)
       rw [ite_eq_right (fun h => absurd h (by decide : (1 : Fin 2) ≠ 0)), hcoord_Pd]; rfl
   change iIndepFun (fun (k : Fin 2 × ℤ) u_d => _) μ_d; rw [heq]; exact hind_pi.precomp hg_inj
 
+omit law support in
 private theorem hostPaused_cells_law_sh (h : H) (ph : Fin 2) (m : ℤ)
     [DecidablePred (isHostPauseDynCoord (R := R) h)]
     (v_d : (c : {c : DynCoord H R // ¬ isHostPauseDynCoord (R := R) h c}) → c.1.Val) :
@@ -735,6 +534,60 @@ private theorem hostPaused_cells_law_sh (h : H) (ph : Fin 2) (m : ℤ)
     funext fun u_d => dite_eq_left (show Pd (.hostPauseCells h ph m) from rfl)
   change HasLaw _ (cellsLaw 1 unitExp) _; rw [heq]
   exact ⟨(measurable_pi_apply c₀).aemeasurable, Measure.infinitePi_map_eval _ c₀⟩
+
+private def pausePeak (h : H) (m : ℤ) (θ : HyperSpace H R) : ℝ :=
+  law.hostLoadCap * Real.exp (law.osLoad.intercept + 1
+    + (2 * law.pauseBias.slope + law.osLoad.slope) * θ (.xiHostOs h)
+    + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m))
+
+private def pauseNow (h : H) (m : ℤ) (θ : HyperSpace H R) (u : Time) : ℝ :=
+  QueueModulation.factor (θ (.hostRegimeParam h HostDraw.pauseModulation m))
+    (PathSample.hostGP (extractHyper θ) h HostGP.pause u) * pausePeak h m θ
+
+private theorem pauseNow_le (h : H) (m : ℤ) (θ : HyperSpace H R) (u : Time) :
+    Real.exp (2 * law.pauseBias.slope * θ (.xiHostOs h)) *
+      PathSample.hostBlockLoad (extractHyper θ) h m u 0 ≤ pauseNow h m θ u := by
+  have hh : PathSample.hostBlockLoad (extractHyper θ) h m u 0 ≤ law.hostLoadCap *
+      Real.exp (law.osLoad.intercept + law.osLoad.slope * θ (.xiHostOs h)
+        + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m)
+        + sigmoid (law.loadModulationWidth * θ (.hostRegimeParam h HostDraw.pauseModulation m))
+          * Real.tanh (PathSample.hostGP (extractHyper θ) h HostGP.pause u)) := by
+    unfold PathSample.hostBlockLoad
+    apply mul_le_mul_of_nonneg_left _ hostCap_mem.1.le
+    exact softmaxLoad_le_exp _ 0
+  refine (mul_le_mul_of_nonneg_left hh (Real.exp_pos _).le).trans_eq ?_
+  unfold pauseNow pausePeak QueueModulation.factor QueueModulation.factorAt
+  rw [mul_left_comm, ← Real.exp_add, mul_left_comm (Real.exp _) law.hostLoadCap, ← Real.exp_add]
+  congr 2
+  ring
+
+private theorem pauseNow_le_peak (h : H) (m : ℤ) (θ : HyperSpace H R) (u : Time) :
+    pauseNow h m θ u ≤ pausePeak h m θ := by
+  apply mul_le_of_le_one_left (mul_nonneg hostCap_mem.1.le (Real.exp_pos _).le)
+  exact Real.exp_le_one_iff.mpr (sub_nonpos.mpr (sigmoid_mul_tanh_le_one _ _))
+
+private theorem pausePeak_int (h : H) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (pausePeak h m θ) ∂hyperMeasure ≤
+      ENNReal.ofReal fpPBiasHostLoad :=
+  le_of_eq (hyper_exp2_lintegral (c1 := .xiHostOs h) (c2 := .hostRegimeParam h HostDraw.pauseLoad m)
+    (fun y => y) (fun y => y) measurable_id measurable_id
+    (hasLaw_hyperCoord_fp (.xiHostOs h)) (hasLaw_hyperCoord_fp (.hostRegimeParam h HostDraw.pauseLoad m))
+    (by simp) hostCap_mem.1.le)
+
+private theorem pauseNow_envelope (h : H) (m : ℤ) :
+    QueueModulation.Envelope (∅ : Set (HyperCoord H R)) (pauseNow h m) fpPBiasHostLoadInc := by
+  let S : Set (HyperCoord H R) := {.xiHostOs h} ∪ {.hostRegimeParam h HostDraw.pauseLoad m}
+  have hp : Reads S (pausePeak h m) :=
+    ((Reads.coord (.xiHostOs h)).pair (Reads.coord (.hostRegimeParam h HostDraw.pauseLoad m))).comp
+      (v := fun p : ℝ × ℝ => law.hostLoadCap * Real.exp (law.osLoad.intercept + 1
+        + (2 * law.pauseBias.slope + law.osLoad.slope) * p.1 + law.osLoad.sd * p.2)) (by fun_prop)
+  have hg : Driver ({.hostModGP h HostGP.pause} ∪ {.hostModTimeG h HostGP.pause})
+      (fun θ : HyperSpace H R => PathSample.hostGP (extractHyper θ) h HostGP.pause) :=
+    QueueModulation.driver law.hostModulationTime (Reads.coord (.hostModGP h HostGP.pause))
+      (Reads.coord (.hostModTimeG h HostGP.pause)) (by simp) (hasLaw_hyperCoord_fp _)
+  exact QueueModulation.modulated (Reads.coord (.hostRegimeParam h HostDraw.pauseModulation m))
+    (hasLaw_hyperCoord_fp _) hg hp (by simp)
+    (by simp [S, HostDraw.pauseModulation, HostDraw.pauseLoad]) (by simp) (pausePeak_int h m)
 
 private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     {τ_lo : UnifiedSpace H R → Time} (hlo_m : Measurable τ_lo)
@@ -760,7 +613,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
           (splitPiEquiv (isHostPauseDynCoord (R := R) h)
             (fun c : DynCoord H R => c.Val)).symm (u_d₂, v_d))) :
     ∫⁻ p : UnifiedSpace H R,
-        W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+        W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (min B (backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (τ_lo p)) ^ 2)
         ∂unifiedMeasure
       ≤ ENNReal.ofReal (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
@@ -793,23 +646,17 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
   let rate₂ : HyperSpace H R → ℤ → Time → ℝ := fun θ m t =>
     let w := PathSample.hostPauseWeight (extractHyper θ) h m
     (1 - w) * PathSample.hostBlockLoad (extractHyper θ) h m t 0 / (w * mean₁ θ m + (1 - w) * mean₂ θ m)
-  let W_in : HyperSpace H R → ℝ := fun θ => Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h))
+  let W_in : HyperSpace H R → ℝ := fun θ => Real.exp ((2 * law.pauseBias.slope) * θ (.xiHostOs h))
   have hcont_bl : ∀ (θ : HyperSpace H R) (m : ℤ),
       Continuous (fun t => PathSample.hostBlockLoad (extractHyper θ) h m t 0) :=
-    fun θ m => continuous_hostBlockLoad_sh θ h m
+    fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 0
   have hden_pos : ∀ (θ : HyperSpace H R) (m : ℤ), 0 < PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
       + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m :=
     fun θ m => hostPauseDenom_pos_sh θ h m
   have hload_id : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u
-      = PathSample.hostBlockLoad (extractHyper θ) h m u 0 := fun θ m u => by
-    dsimp only [rate₁, rate₂]
-    set w := PathSample.hostPauseWeight (extractHyper θ) h m
-    set ld := PathSample.hostBlockLoad (extractHyper θ) h m u 0
-    have hdp : w * mean₁ θ m + (1 - w) * mean₂ θ m ≠ 0 := (hden_pos θ m).ne'
-    rw [mul_div_assoc', mul_div_assoc', ← add_div]
-    rw [show mean₁ θ m * (w * ld) + mean₂ θ m * ((1 - w) * ld)
-        = ld * (w * mean₁ θ m + (1 - w) * mean₂ θ m) by ring]
-    exact mul_div_cancel_right₀ ld hdp
+      = PathSample.hostBlockLoad (extractHyper θ) h m u 0 := fun θ m u =>
+    twoPhase_load_identity (sigmoid_pos _) (sigmoid_lt_one _)
+      (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
   have hvar_id : ∀ θ m u, 2 * (mean₁ θ m ^ 2 * rate₁ θ m u + mean₂ θ m ^ 2 * rate₂ θ m u)
       ≤ 2 * PathSample.hostBlockLoad (extractHyper θ) h m u 0 * (mean₁ θ m + mean₂ θ m) := fun θ m u => by
     dsimp only [rate₁, rate₂]
@@ -819,7 +666,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     have hm1 : 0 < mean₁ θ m := PathSample.logNorm_pos _ _ _
     have hm2 : 0 < mean₂ θ m := PathSample.logNorm_pos _ _ _
     have hld : 0 ≤ PathSample.hostBlockLoad (extractHyper θ) h m u 0 :=
-      mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le
+      (hostBlockLoad_mem (extractHyper θ) h m u 0).1.le
     rw [show 2 * (mean₁ θ m ^ 2 * (PathSample.hostPauseWeight (extractHyper θ) h m
           * PathSample.hostBlockLoad (extractHyper θ) h m u 0
           / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
@@ -839,62 +686,38 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
       ≤ (mean₁ θ m + mean₂ θ m) * (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m) := by nlinarith
     nlinarith
-  let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
-    (1 / 4 : ℝ) * Real.exp (-6 + (27 / 10 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
+  have hc := hostCap_mem.1
+  have hd₁ : 0 < law.osPause.first := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have hd₂ : 0 < law.osPause.second := support.positive _ (by simp [WorldPrior.positiveInputs])
+  let L_cap : HyperSpace H R → ℤ → ℝ := fun θ m => pausePeak h m θ
   let V_cap : HyperSpace H R → ℤ → ℝ := fun θ m =>
-    2 * ((1 / 4 : ℝ) * (1 / 500 : ℝ) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-      + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 4 m))
-    + (1 / 4 : ℝ) * (3 / 250 : ℝ) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-      + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 5 m)))
+    2 * (law.hostLoadCap * law.osPause.first * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+      + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseFirst m))
+    + law.hostLoadCap * law.osPause.second * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+      + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseSecond m)))
   have hL_le : ∀ θ m u, W_in θ * (mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u) ≤ L_cap θ m := by
     intro θ m u; rw [hload_id]
-    have hsm := softmaxLoad_le_exp (fun j : Fin 2 =>
-      if j = 0 then (-7 + (3 / 2) * PathSample.xiOs (extractHyper θ) h
-          + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 1 m))
-          * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h
-          + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
-          * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 u)) 0
-    have hst1 := Unisono.Solutions.Adaptive.Unified.sigmoid_mul_tanh_le_one
-      ((1 / 2) * θ (.hostRegimeParam h 1 m)) (PathSample.hostGP (extractHyper θ) h 0 u)
-    dsimp only [W_in, L_cap]; unfold PathSample.hostBlockLoad
-    calc Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ) * softmaxLoad _ (0 : Fin 2))
-        ≤ Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h))
-            * ((1 / 4 : ℝ) * Real.exp (-6 + (3 / 2 : ℝ) * θ (.xiHostOs h)
-              + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))) := by
-          gcongr; refine hsm.trans (Real.exp_le_exp.mpr ?_)
-          simp only [↓reduceIte, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq]; linarith
-      _ = (1 / 4 : ℝ) * Real.exp (-6 + (27 / 10 : ℝ) * θ (.xiHostOs h)
-            + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m)) := by
-          rw [mul_left_comm, ← Real.exp_add]; congr 2; ring
+    exact (pauseNow_le h m θ u).trans (pauseNow_le_peak h m θ u)
   have hV_le : ∀ θ m u, W_in θ * (2 * (mean₁ θ m ^ 2 * rate₁ θ m u + mean₂ θ m ^ 2 * rate₂ θ m u))
       ≤ V_cap θ m := by
     intro θ m u
-    have hv1 := mul_le_mul_of_nonneg_left (hvar_id θ m u) (Real.exp_pos ((6 / 5 : ℝ) * θ (.xiHostOs h))).le
+    have hv1 := mul_le_mul_of_nonneg_left (hvar_id θ m u) (Real.exp_pos ((2 * law.pauseBias.slope) * θ (.xiHostOs h))).le
     have hbl_le : W_in θ * PathSample.hostBlockLoad (extractHyper θ) h m u 0 ≤ L_cap θ m := by
       rw [← hload_id]; exact hL_le θ m u
     have hm1_e : L_cap θ m * mean₁ θ m
-        = (1 / 4 : ℝ) * (1 / 500 : ℝ) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-          + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 4 m)) := by
-      dsimp only [L_cap, mean₁]; unfold PathSample.hostPauseMean₁ PathSample.logNorm PathSample.xiOs
-        extractHyper extractHyperCoord; dsimp only [id]
-      prior_values; rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
-          + (Real.log (2 / 1000) + 3 / 5 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 4 m))
-        = Real.log (1 / 500) + (-6 + 33 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
-          + 2 / 5 * θ (.hostRegimeParam h 4 m)) by norm_num; ring,
-        Real.exp_add, Real.exp_log (by norm_num)]; ring
+        = law.hostLoadCap * law.osPause.first * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+          + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseFirst m)) := by
+      dsimp only [L_cap, pausePeak, mean₁, PathSample.hostPauseMean₁,
+        PathSample.logNorm, PathSample.xiOs, extractHyper, extractHyperCoord, id]
+      simp only [add_mul, Real.exp_add, Real.exp_log hd₁]
+      ring
     have hm2_e : L_cap θ m * mean₂ θ m
-        = (1 / 4 : ℝ) * (3 / 250 : ℝ) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-          + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 5 m)) := by
-      dsimp only [L_cap, mean₂]; unfold PathSample.hostPauseMean₂ PathSample.logNorm PathSample.xiOs
-        extractHyper extractHyperCoord; dsimp only [id]
-      prior_values; rw [mul_assoc, ← Real.exp_add, show -6 + 27 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
-          + (Real.log (12 / 1000) + 3 / 5 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 5 m))
-        = Real.log (3 / 250) + (-6 + 33 / 10 * θ (.xiHostOs h) + 2 / 5 * θ (.hostRegimeParam h 0 m)
-          + 2 / 5 * θ (.hostRegimeParam h 5 m)) by norm_num; ring,
-        Real.exp_add, Real.exp_log (by norm_num)]; ring
+        = law.hostLoadCap * law.osPause.second * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+          + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseSecond m)) := by
+      dsimp only [L_cap, pausePeak, mean₂, PathSample.hostPauseMean₂,
+        PathSample.logNorm, PathSample.xiOs, extractHyper, extractHyperCoord, id]
+      simp only [add_mul, Real.exp_add, Real.exp_log hd₂]
+      ring
     have hpos_m : 0 ≤ mean₁ θ m + mean₂ θ m :=
       add_nonneg (PathSample.logNorm_pos _ _ _).le (PathSample.logNorm_pos _ _ _).le
     dsimp only [V_cap]
@@ -904,40 +727,37 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
       _ ≤ 2 * (L_cap θ m * (mean₁ θ m + mean₂ θ m)) := by gcongr
       _ = 2 * (L_cap θ m * mean₁ θ m + L_cap θ m * mean₂ θ m) := by ring
       _ = _ := by rw [hm1_e, hm2_e]
-  have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal fpPBiasHostLoad := fun m => by
-    exact le_of_eq (hyper_exp2_lintegral (c1 := .xiHostOs h) (c2 := .hostRegimeParam h 0 m)
-      (fun y => y) (fun y => y) measurable_id measurable_id
-      (hasLaw_hyperCoord_fp (.xiHostOs h)) (hasLaw_hyperCoord_fp (.hostRegimeParam h 0 m))
-      (by simp) (by norm_num : (0 : ℝ) ≤ 1 / 4))
+  have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal fpPBiasHostLoad :=
+    fun m => pausePeak_int h m
   have hV_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (V_cap θ m) ∂hyperMeasure
       ≤ ENNReal.ofReal (2 * fpPBiasHostCvar) := fun m => by
-    have h3e : ∀ (idx : Fin 18) (c₀ : ℝ), idx ≠ 0 → 0 ≤ c₀ →
-        ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (c₀ * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-          + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h idx m)))
+    have h3e : ∀ (idx : HostDraw) (c₀ : ℝ), idx ≠ HostDraw.pauseLoad → 0 ≤ c₀ →
+        ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (c₀ * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+          + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h idx m)))
           ∂hyperMeasure
-        = ENNReal.ofReal (c₀ * Real.exp (-6 + (33 / 10 : ℝ) ^ 2 / 2
-          + (2 / 5 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)) := fun idx c₀ hne hc₀ =>
-      hyper_exp3_lintegral (c1 := .xiHostOs h) (c2 := .hostRegimeParam h 0 m)
+        = ENNReal.ofReal (c₀ * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) ^ 2 / 2
+          + law.osLoad.sd ^ 2 / 2 + law.osPause.logSd ^ 2 / 2)) := fun idx c₀ hne hc₀ =>
+      hyper_exp3_lintegral (c1 := .xiHostOs h) (c2 := .hostRegimeParam h HostDraw.pauseLoad m)
         (c3 := .hostRegimeParam h idx m) (fun y => y) (fun y => y) (fun y => y) measurable_id measurable_id measurable_id
-        (hasLaw_hyperCoord_fp (.xiHostOs h)) (hasLaw_hyperCoord_fp (.hostRegimeParam h 0 m))
+        (hasLaw_hyperCoord_fp (.xiHostOs h)) (hasLaw_hyperCoord_fp (.hostRegimeParam h HostDraw.pauseLoad m))
         (hasLaw_hyperCoord_fp (.hostRegimeParam h idx m))
         (by simp) (by simp) (by simp [hne.symm]) hc₀
     have hrew : ∀ θ, ENNReal.ofReal (V_cap θ m)
-        = ENNReal.ofReal (2 * ((1 / 4 : ℝ) * (1 / 500 : ℝ)) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-            + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 4 m)))
-          + ENNReal.ofReal (2 * ((1 / 4 : ℝ) * (3 / 250 : ℝ)) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-            + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 5 m))) := fun θ => by
+        = ENNReal.ofReal (2 * (law.hostLoadCap * law.osPause.first) * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+            + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseFirst m)))
+          + ENNReal.ofReal (2 * (law.hostLoadCap * law.osPause.second) * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+            + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseSecond m))) := fun θ => by
       dsimp only [V_cap]; rw [← ENNReal.ofReal_add (by positivity) (by positivity)]; congr 1; ring
     simp_rw [hrew]
     have hm4 : Measurable fun θ : HyperSpace H R =>
-        ENNReal.ofReal (2 * ((1 / 4 : ℝ) * (1 / 500 : ℝ)) * Real.exp (-6 + (33 / 10 : ℝ) * θ (.xiHostOs h)
-          + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 4 m))) :=
+        ENNReal.ofReal (2 * (law.hostLoadCap * law.osPause.first) * Real.exp (law.osLoad.intercept + 1 + (2 * law.pauseBias.slope + law.osLoad.slope + law.osPause.slope) * θ (.xiHostOs h)
+          + law.osLoad.sd * θ (.hostRegimeParam h HostDraw.pauseLoad m) + law.osPause.logSd * θ (.hostRegimeParam h HostDraw.pauseFirst m))) :=
       ENNReal.measurable_ofReal.comp (measurable_const.mul (Real.measurable_exp.comp
         (((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 4 m : HyperCoord H R))))))
-    rw [lintegral_add_left hm4, h3e 4 _ (by decide) (by norm_num),
-      h3e 5 _ (by decide) (by norm_num), ← ENNReal.ofReal_add (by positivity) (by positivity)]
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R)))).add
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseFirst m : HyperCoord H R))))))
+    rw [lintegral_add_left hm4, h3e HostDraw.pauseFirst _ (by decide) (by positivity),
+      h3e HostDraw.pauseSecond _ (by decide) (by positivity), ← ENNReal.ofReal_add (by positivity) (by positivity)]
     refine le_of_eq (congrArg ENNReal.ofReal ?_)
     unfold fpPBiasHostCvar; ring
   refine lintegral_min_sq_of_tail_le
@@ -955,25 +775,25 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
       dsimp only [lamSw]; unfold PathSample.hostSwRate extractHyper extractHyperCoord; dsimp only
       rw [hcoord_nPh (by simp [Ph, isHostPauseHyperCoord]) u₁ u₂ v])
     (rate₁ := rate₁) (rate₂ := rate₂) (mean₁ := mean₁) (mean₂ := mean₂)
-    (M₁ := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m * (1 / 4)
+    (M₁ := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m * law.hostLoadCap
       / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
-    (M₂ := fun θ m => (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * (1 / 4)
+    (M₂ := fun θ m => (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * law.hostLoadCap
       / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
-    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
+    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le ((hostBlockLoad_mem (extractHyper θ) h m u 0).1.le))
       (hden_pos θ m).le)
     (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-      (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
+      ((hostBlockLoad_mem (extractHyper θ) h m u 0).1.le)) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sigmoid_pos _).le) (hden_pos θ m).le)
+      (mul_le_mul_of_nonneg_left (hostBlockLoad_mem (extractHyper θ) h m u 0).2.le (sigmoid_pos _).le) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sub_nonneg.mpr (sigmoid_lt_one _).le))
+      (mul_le_mul_of_nonneg_left (hostBlockLoad_mem (extractHyper θ) h m u 0).2.le (sub_nonneg.mpr (sigmoid_lt_one _).le))
       (hden_pos θ m).le)
     (fun θ m => (PathSample.logNorm_pos _ _ _).le) (fun θ m => (PathSample.logNorm_pos _ _ _).le)
-    hostCap_mem (fun θ m u => by rw [hload_id]; exact (hostBlockLoad_lt_quarter _ h m u 0).le)
+    hostCap_mem (fun θ m u => by rw [hload_id]; exact (hostBlockLoad_mem (extractHyper θ) h m u 0).2.le)
     (cell₁ := fun ω m => ω (.hostPauseCells h 0 m)) (cell₂ := fun ω m => ω (.hostPauseCells h 1 m))
     (hostPaused_cells_indep_sh h)
     (fun v_d m => hostPaused_cells_law_sh h 0 m v_d)
@@ -981,31 +801,31 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     hWo_m hWo_ind (fun _ => (Real.exp_pos _).le)
     (Real.measurable_exp.comp (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))))
     (L_cap := L_cap) (V_cap := V_cap) (E_load := fpPBiasHostLoad) (C_var := fpPBiasHostCvar)
-    (fun _ _ => by dsimp only [L_cap]; positivity) (fun _ _ => by dsimp only [V_cap]; positivity)
+    (fun _ _ => by dsimp only [L_cap, pausePeak]; positivity) (fun _ _ => by dsimp only [V_cap]; positivity)
     (by unfold fpPBiasHostLoad; positivity) (by unfold fpPBiasHostCvar; positivity)
     hL_le hV_le
     (fun m u v₁ v₂ => by
-      dsimp only [L_cap]
+      dsimp only [L_cap, pausePeak]
       rw [hcoord_Ph (show Ph (.xiHostOs h) from rfl) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 0 m) from ⟨rfl, by decide⟩) u v₁ v₂])
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseLoad m) from ⟨rfl, by decide⟩) u v₁ v₂])
     (fun m u v₁ v₂ => by
       dsimp only [V_cap]
       rw [hcoord_Ph (show Ph (.xiHostOs h) from rfl) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 0 m) from ⟨rfl, by decide⟩) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 4 m) from ⟨rfl, by decide⟩) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 5 m) from ⟨rfl, by decide⟩) u v₁ v₂])
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseLoad m) from ⟨rfl, by decide⟩) u v₁ v₂,
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseFirst m) from ⟨rfl, by decide⟩) u v₁ v₂,
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseSecond m) from ⟨rfl, by decide⟩) u v₁ v₂])
     (fun m => measurable_const.mul (Real.measurable_exp.comp
       ((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-        (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R))))))
+        (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R))))))
     (fun m => measurable_const.mul
       ((measurable_const.mul (Real.measurable_exp.comp
         (((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 4 m : HyperCoord H R)))))).add
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R)))).add
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseFirst m : HyperCoord H R)))))).add
        (measurable_const.mul (Real.measurable_exp.comp
         (((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 5 m : HyperCoord H R))))))))
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R)))).add
+          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseSecond m : HyperCoord H R))))))))
     hL_int hV_int hlo_ind ht (by
       have hX_sc : ∀ p : UnifiedSpace H R, switchedCox (sw p.1) (lamSw p.1) (rate₁ p.1) (rate₂ p.1)
           (mean₁ p.1) (mean₂ p.1) (fun m => pausedPath (p.2 (.hostPauseCells h 0 m)))
@@ -1052,7 +872,7 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
           (splitPiEquiv (isHostPauseDynCoord (R := R) h)
             (fun c : DynCoord H R => c.Val)).symm (u_d₂, v_d))) :
     ∫⁻ p : UnifiedSpace H R,
-        W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+        W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (2 * B * (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ_hi p)
             - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (τ_lo p)))
         ∂unifiedMeasure
@@ -1085,166 +905,26 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
   let rate₂ : HyperSpace H R → ℤ → Time → ℝ := fun θ m t =>
     let w := PathSample.hostPauseWeight (extractHyper θ) h m
     (1 - w) * PathSample.hostBlockLoad (extractHyper θ) h m t 0 / (w * mean₁ θ m + (1 - w) * mean₂ θ m)
-  let W_in : HyperSpace H R → ℝ := fun θ => Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h))
+  let W_in : HyperSpace H R → ℝ := fun θ => Real.exp ((2 * law.pauseBias.slope) * θ (.xiHostOs h))
   have hcont_bl : ∀ (θ : HyperSpace H R) (m : ℤ),
       Continuous (fun t => PathSample.hostBlockLoad (extractHyper θ) h m t 0) :=
-    fun θ m => continuous_hostBlockLoad_sh θ h m
+    fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 0
   have hden_pos : ∀ (θ : HyperSpace H R) (m : ℤ), 0 < PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
       + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m :=
     fun θ m => hostPauseDenom_pos_sh θ h m
   have hload_id : ∀ θ m u, mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u
-      = PathSample.hostBlockLoad (extractHyper θ) h m u 0 := fun θ m u => by
-    dsimp only [rate₁, rate₂]
-    set w := PathSample.hostPauseWeight (extractHyper θ) h m
-    set ld := PathSample.hostBlockLoad (extractHyper θ) h m u 0
-    have hdp : w * mean₁ θ m + (1 - w) * mean₂ θ m ≠ 0 := (hden_pos θ m).ne'
-    rw [mul_div_assoc', mul_div_assoc', ← add_div]
-    rw [show mean₁ θ m * (w * ld) + mean₂ θ m * ((1 - w) * ld)
-        = ld * (w * mean₁ θ m + (1 - w) * mean₂ θ m) by ring]
-    exact mul_div_cancel_right₀ ld hdp
-  let L_u : HyperSpace H R → ℤ → Time → ℝ := fun θ m u =>
-    (1 / 4 : ℝ) * Real.exp (-7 + (27 / 10 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
-      * Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-        * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u))
-  have hsig_m : Measurable sigmoid := by
-    unfold sigmoid; exact (measurable_const.add (Real.measurable_exp.comp measurable_neg)).inv
-  have htanh_m : Measurable Real.tanh := by
-    have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
-    rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
-  have hLu_m : ∀ m, Measurable fun q : HyperSpace H R × Time => L_u q.1 m q.2 := fun m => by
-    dsimp only [L_u]; unfold PathSample.hostGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
-    have hgp1 : Measurable fun q : HyperSpace H R × Time => q.1 (.hostModGP h 0) :=
-      (measurable_pi_apply (HyperCoord.hostModGP h 0 : HyperCoord H R)).comp measurable_fst
-    have hgp2 : Measurable fun q : HyperSpace H R × Time =>
-        q.2 / Real.exp (Real.log 120 + (3 / 5 : ℝ) * q.1 (.hostModTimeG h 0)) :=
-      measurable_snd.div (Real.measurable_exp.comp (measurable_const.add (measurable_const.mul
-        ((measurable_pi_apply (HyperCoord.hostModTimeG h 0 : HyperCoord H R)).comp measurable_fst))))
-    have hgp : Measurable fun q : HyperSpace H R × Time =>
-        stationaryPath 1 1 (q.1 (.hostModGP h 0))
-          (q.2 / Real.exp (Real.log 120 + (3 / 5 : ℝ) * q.1 (.hostModTimeG h 0))) :=
-      (measurable_stationaryPath_uncurry 1 1).comp (hgp1.prodMk hgp2)
-    have hpre_q : Measurable fun q : HyperSpace H R × Time =>
-        (1 / 4 : ℝ) * Real.exp (-7 + (27 / 10 : ℝ) * q.1 (.xiHostOs h)
-          + (2 / 5 : ℝ) * q.1 (.hostRegimeParam h 0 m)) :=
-      measurable_const.mul (Real.measurable_exp.comp
-        ((measurable_const.add (measurable_const.mul
-          ((measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst))).add
-          (measurable_const.mul ((measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R)).comp
-            measurable_fst))))
-    exact hpre_q.mul
-      (Real.measurable_exp.comp ((hsig_m.comp (measurable_const.mul
-        ((measurable_pi_apply (HyperCoord.hostRegimeParam h 1 m : HyperCoord H R)).comp measurable_fst))).mul
-        (htanh_m.comp hgp)))
+      = PathSample.hostBlockLoad (extractHyper θ) h m u 0 := fun θ m u =>
+    twoPhase_load_identity (sigmoid_pos _) (sigmoid_lt_one _)
+      (PathSample.logNorm_pos _ _ _) (PathSample.logNorm_pos _ _ _)
+  let L_u : HyperSpace H R → ℤ → Time → ℝ := fun θ m u => pauseNow h m θ u
   have hLu_le : ∀ θ m u, W_in θ * (mean₁ θ m * rate₁ θ m u + mean₂ θ m * rate₂ θ m u) ≤ L_u θ m u := by
-    intro θ m u; rw [hload_id]
-    have hsm := softmaxLoad_le_exp (fun j : Fin 2 =>
-      if j = 0 then (-7 + (3 / 2) * PathSample.xiOs (extractHyper θ) h
-          + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 0 m))
-        + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 1 m))
-          * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u)
-      else (-65 / 10 + 2 * PathSample.xiNet (extractHyper θ) h
-          + (2 / 5) * (extractHyper θ) (.hostRegimeParam h 2 m))
-        + sigmoid ((1 / 2) * (extractHyper θ) (.hostRegimeParam h 3 m))
-          * Real.tanh (PathSample.hostGP (extractHyper θ) h 1 u)) 0
-    dsimp only [W_in, L_u]; unfold PathSample.hostBlockLoad; prior_values
-    calc Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ) * softmaxLoad _ (0 : Fin 2))
-        ≤ Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ) * Real.exp
-            ((-7 + (3 / 2 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
-              + sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-                * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u))) := by
-          gcongr; simpa only [↓reduceIte, PathSample.xiOs, extractHyper, extractHyperCoord, id_eq] using hsm
-      _ = _ := by
-          rw [Real.exp_add]
-          rw [show Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h)) * ((1 / 4 : ℝ)
-                * (Real.exp (-7 + (3 / 2 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
-                  * Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-                    * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u))))
-              = (1 / 4 : ℝ)
-                * (Real.exp ((6 / 5 : ℝ) * θ (.xiHostOs h))
-                  * Real.exp (-7 + (3 / 2 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m)))
-                * Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-                  * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u)) by ring,
-            ← Real.exp_add]
-          congr 3; ring
-  have hLu_int : ∀ m u_t, ∫⁻ θ, ENNReal.ofReal (L_u θ m u_t) ∂hyperMeasure
-      ≤ ENNReal.ofReal fpPBiasHostLoadInc := fun m u_t => by
-    let pre : HyperSpace H R → ℝ := fun θ =>
-      (1 / 4 : ℝ) * Real.exp (-7 + (27 / 10 : ℝ) * θ (.xiHostOs h) + (2 / 5 : ℝ) * θ (.hostRegimeParam h 0 m))
-    let gpf : HyperSpace H R → ℝ := fun θ =>
-      Real.exp (sigmoid ((1 / 2 : ℝ) * θ (.hostRegimeParam h 1 m))
-        * Real.tanh (PathSample.hostGP (extractHyper θ) h 0 u_t))
-    have hpre_m : Measurable fun θ : HyperSpace H R => ENNReal.ofReal (pre θ) :=
-      ENNReal.measurable_ofReal.comp (measurable_const.mul (Real.measurable_exp.comp
-        ((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h 0 m : HyperCoord H R))))))
-    have hgpf_m : Measurable fun θ : HyperSpace H R => ENNReal.ofReal (gpf θ) := by
-      unfold gpf PathSample.hostGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only [id]
-      have hgp1 : Measurable fun θ : HyperSpace H R => θ (.hostModGP h 0) :=
-        measurable_pi_apply (HyperCoord.hostModGP h 0 : HyperCoord H R)
-      have hgp2 : Measurable fun θ : HyperSpace H R =>
-          u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ (.hostModTimeG h 0)) :=
-        measurable_const.div (Real.measurable_exp.comp (measurable_const.add
-          (measurable_const.mul (measurable_pi_apply (HyperCoord.hostModTimeG h 0 : HyperCoord H R)))))
-      have hgp_u : Measurable fun θ : HyperSpace H R =>
-          stationaryPath 1 1 (θ (.hostModGP h 0))
-            (u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * θ (.hostModTimeG h 0))) :=
-        (measurable_stationaryPath_uncurry 1 1).comp (hgp1.prodMk hgp2)
-      exact ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        ((hsig_m.comp (measurable_const.mul (measurable_pi_apply
-          (HyperCoord.hostRegimeParam h 1 m : HyperCoord H R)))).mul (htanh_m.comp hgp_u)))
-    let S_pg : Set (HyperCoord H R) := {.xiHostOs h, .hostRegimeParam h 0 m}
-    let T_pg : Set (HyperCoord H R) := {.hostRegimeParam h 1 m, .hostModGP h 0, .hostModTimeG h 0}
-    have hmf_pg : Measurable fun u : (c : {c // c ∈ S_pg}) → c.1.Val =>
-        ENNReal.ofReal ((1 / 4 : ℝ) * Real.exp (-7
-          + (27 / 10 : ℝ) * u ⟨.xiHostOs h, Or.inl rfl⟩
-          + (2 / 5 : ℝ) * u ⟨.hostRegimeParam h 0 m, Or.inr rfl⟩)) :=
-      ENNReal.measurable_ofReal.comp (measurable_const.mul (Real.measurable_exp.comp
-        ((measurable_const.add (measurable_const.mul
-          (measurable_pi_apply (⟨.xiHostOs h, Or.inl rfl⟩ : {c // c ∈ S_pg})))).add
-          (measurable_const.mul (measurable_pi_apply (⟨.hostRegimeParam h 0 m, Or.inr rfl⟩ : {c // c ∈ S_pg}))))))
-    have hmg_pg : Measurable fun v : (c : {c // c ∈ T_pg}) → c.1.Val =>
-        ENNReal.ofReal (Real.exp (sigmoid ((1 / 2 : ℝ) * v ⟨.hostRegimeParam h 1 m, Or.inl rfl⟩)
-          * Real.tanh (stationaryPath 1 1 (v ⟨.hostModGP h 0, Or.inr (Or.inl rfl)⟩)
-            (u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * v ⟨.hostModTimeG h 0, Or.inr (Or.inr rfl)⟩))))) := by
-      have hv1 : Measurable fun v : (c : {c // c ∈ T_pg}) → c.1.Val =>
-          v ⟨.hostModGP h 0, Or.inr (Or.inl rfl)⟩ :=
-        measurable_pi_apply (⟨.hostModGP h 0, Or.inr (Or.inl rfl)⟩ : {c // c ∈ T_pg})
-      have hv2 : Measurable fun v : (c : {c // c ∈ T_pg}) → c.1.Val =>
-          u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * v ⟨.hostModTimeG h 0, Or.inr (Or.inr rfl)⟩) :=
-        measurable_const.div (Real.measurable_exp.comp (measurable_const.add (measurable_const.mul
-          (measurable_pi_apply (⟨.hostModTimeG h 0, Or.inr (Or.inr rfl)⟩ : {c // c ∈ T_pg})))))
-      have hgp_v : Measurable fun v : (c : {c // c ∈ T_pg}) → c.1.Val =>
-          stationaryPath 1 1 (v ⟨.hostModGP h 0, Or.inr (Or.inl rfl)⟩)
-            (u_t / Real.exp (Real.log 120 + (3 / 5 : ℝ) * v ⟨.hostModTimeG h 0, Or.inr (Or.inr rfl)⟩)) :=
-        (measurable_stationaryPath_uncurry 1 1).comp (hv1.prodMk hv2)
-      exact ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        ((hsig_m.comp (measurable_const.mul
-          (measurable_pi_apply (⟨.hostRegimeParam h 1 m, Or.inl rfl⟩ : {c // c ∈ T_pg})))).mul
-          (htanh_m.comp hgp_v)))
-    have hind_pg : IndepFun (fun θ => ENNReal.ofReal (pre θ)) (fun θ => ENNReal.ofReal (gpf θ))
-        hyperMeasure :=
-      indepFun_hyper_of_disjoint (S := S_pg) (T := T_pg)
-        (by rw [Set.disjoint_iff]; rintro c ⟨hc1, hc2⟩
-            simp only [S_pg, T_pg, Set.mem_insert_iff, Set.mem_singleton_iff] at hc1 hc2
-            rcases hc1 with rfl | rfl <;> rcases hc2 with h' | h' | h' <;> cases h')
-        (fun _ => rfl) (fun _ => rfl) hmf_pg hmg_pg
-    have hsplit : ∀ θ, ENNReal.ofReal (L_u θ m u_t) = ENNReal.ofReal (pre θ) * ENNReal.ofReal (gpf θ) :=
-      fun θ => ENNReal.ofReal_mul (mul_nonneg (by norm_num) (Real.exp_pos _).le)
-    simp_rw [hsplit]
-    rw [lintegral_mul_of_indepFun_sh hpre_m.aemeasurable hgpf_m.aemeasurable hind_pg]
-    have hpre_int : ∫⁻ θ, ENNReal.ofReal (pre θ) ∂hyperMeasure
-        = ENNReal.ofReal ((1 / 4 : ℝ) * Real.exp (-7 + (27 / 10 : ℝ) ^ 2 / 2 + (2 / 5 : ℝ) ^ 2 / 2)) :=
-      hyper_exp2_lintegral (c1 := .xiHostOs h) (c2 := .hostRegimeParam h 0 m)
-        (fun y => y) (fun y => y) measurable_id measurable_id
-        (hasLaw_hyperCoord_fp (.xiHostOs h)) (hasLaw_hyperCoord_fp (.hostRegimeParam h 0 m))
-        (by simp) (by norm_num : (0 : ℝ) ≤ 1 / 4)
-    have hgpf_int : ∫⁻ θ, ENNReal.ofReal (gpf θ) ∂hyperMeasure
-        ≤ ENNReal.ofReal ((Real.cosh (1 / 2) + Real.cosh 1) / 2) :=
-      hostGP_exp_tanh_lintegral_le h m u_t
-    rw [hpre_int]
-    refine (mul_le_mul_of_nonneg_left hgpf_int zero_le).trans_eq ?_
-    rw [← ENNReal.ofReal_mul (by positivity)]
-    congr 1; unfold fpPBiasHostLoadInc; ring
+    intro θ m u
+    rw [hload_id]
+    exact pauseNow_le h m θ u
+  have hLu_m : ∀ m, Measurable fun q : HyperSpace H R × Time => L_u q.1 m q.2 :=
+    fun m => (pauseNow_envelope h m).joint
+  have hLu_int : ∀ m u, ∫⁻ θ, ENNReal.ofReal (L_u θ m u) ∂hyperMeasure
+      ≤ ENNReal.ofReal fpPBiasHostLoadInc := fun m => (pauseNow_envelope h m).mean
   have hinc_raw := switchedCox_unified_weighted_inc_le Ph Pd
     (sw := sw) (lamSw := lamSw) (fun _ => pausedPath_zero _) (fun _ => pausedPath_monotone _)
     (fun _ => (PathSample.logNorm_pos _ _ _).le)
@@ -1253,22 +933,22 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
       dsimp only [lamSw]; unfold PathSample.hostSwRate extractHyper extractHyperCoord; dsimp only
       rw [hcoord_nPh (by simp [Ph, isHostPauseHyperCoord]) u₁ u₂ v])
     (rate₁ := rate₁) (rate₂ := rate₂) (mean₁ := mean₁) (mean₂ := mean₂)
-    (M₁ := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m * (1 / 4)
+    (M₁ := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m * law.hostLoadCap
       / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
-    (M₂ := fun θ m => (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * (1 / 4)
+    (M₂ := fun θ m => (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * law.hostLoadCap
       / (PathSample.hostPauseWeight (extractHyper θ) h m * mean₁ θ m
         + (1 - PathSample.hostPauseWeight (extractHyper θ) h m) * mean₂ θ m))
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
     (fun θ m => (continuous_const.mul (hcont_bl θ m)).div_const _)
-    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le))
+    (fun θ m u => div_nonneg (mul_nonneg (sigmoid_pos _).le ((hostBlockLoad_mem (extractHyper θ) h m u 0).1.le))
       (hden_pos θ m).le)
     (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le)
-      (mul_nonneg (by prior_values; norm_num) (softmaxLoad_pos _ 0).le)) (hden_pos θ m).le)
+      ((hostBlockLoad_mem (extractHyper θ) h m u 0).1.le)) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sigmoid_pos _).le) (hden_pos θ m).le)
+      (mul_le_mul_of_nonneg_left (hostBlockLoad_mem (extractHyper θ) h m u 0).2.le (sigmoid_pos _).le) (hden_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_left (hostBlockLoad_lt_quarter _ h m u 0).le (sub_nonneg.mpr (sigmoid_lt_one _).le))
+      (mul_le_mul_of_nonneg_left (hostBlockLoad_mem (extractHyper θ) h m u 0).2.le (sub_nonneg.mpr (sigmoid_lt_one _).le))
       (hden_pos θ m).le)
     (fun θ m => (PathSample.logNorm_pos _ _ _).le) (fun θ m => (PathSample.logNorm_pos _ _ _).le)
     (cell₁ := fun ω m => ω (.hostPauseCells h 0 m)) (cell₂ := fun ω m => ω (.hostPauseCells h 1 m))
@@ -1277,15 +957,15 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
     hWo_m hWo_ind (fun _ => (Real.exp_pos _).le)
     (Real.measurable_exp.comp (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))))
     (L_u := L_u) (E_load := fpPBiasHostLoadInc) (W := W_inc)
-    (by unfold fpPBiasHostLoadInc; have := Real.cosh_pos (1 / 2); have := Real.cosh_pos 1; positivity)
+    pause_nonneg.2.1
     hLu_le
     (fun m u_t u v₁ v₂ => by
-      dsimp only [L_u]; unfold PathSample.hostGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
+      dsimp only [L_u, pauseNow, pausePeak]; unfold PathSample.hostGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
       rw [hcoord_Ph (show Ph (.xiHostOs h) from rfl) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 0 m) from ⟨rfl, by decide⟩) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h 1 m) from ⟨rfl, by decide⟩) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostModGP h 0) from ⟨rfl, rfl⟩) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostModTimeG h 0) from ⟨rfl, rfl⟩) u v₁ v₂])
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseLoad m) from ⟨rfl, by decide⟩) u v₁ v₂,
+        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseModulation m) from ⟨rfl, by decide⟩) u v₁ v₂,
+        hcoord_Ph (show Ph (.hostModGP h HostGP.pause) from ⟨rfl, rfl⟩) u v₁ v₂,
+        hcoord_Ph (show Ph (.hostModTimeG h HostGP.pause) from ⟨rfl, rfl⟩) u v₁ v₂])
     hLu_m hLu_int hle2 hwid_i hlo_ind hhi_ind
     (by have hX_sc : ∀ p : UnifiedSpace H R, switchedCox (sw p.1) (lamSw p.1) (rate₁ p.1) (rate₂ p.1)
           (mean₁ p.1) (mean₂ p.1) (fun m => pausedPath (p.2 (.hostPauseCells h 0 m)))
@@ -1315,59 +995,60 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
   rw [← mul_assoc, ← ENNReal.ofReal_mul (by positivity : (0 : ℝ) ≤ 2 * B)]
   congr 2; ring
 
+omit support in
 private theorem pbias_step1_le (dep : Deployment H R) (x : Option (Fin R))
     {τ_lo τ_hi_reg : UnifiedSpace H R → Time}
     (hlo_m : Measurable τ_lo) (hhr_m : Measurable τ_hi_reg)
     {blFac : UnifiedSpace H R → ℝ}
     (hblFac_nn : ∀ p, 0 ≤ blFac p) (hblFac_m : Measurable blFac)
-    (hlo_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hlo_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       τ_lo (θ₁, ω) = τ_lo (θ₂, ω))
-    (hhr_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hhr_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       τ_hi_reg (θ₁, ω) = τ_hi_reg (θ₂, ω))
-    (hbl_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hbl_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       blFac (θ₁, ω) = blFac (θ₂, ω))
-    (hlo_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hlo_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       τ_lo (θ₁, ω) = τ_lo (θ₂, ω))
-    (hhr_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hhr_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       τ_hi_reg (θ₁, ω) = τ_hi_reg (θ₂, ω))
-    (hbl_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hbl_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       blFac (θ₁, ω) = blFac (θ₂, ω)) :
     let h := PathSample.devHost dep x
     let mLo : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_lo p)
     let mHi : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ_hi_reg p)
     ∫⁻ p : UnifiedSpace H R,
-        ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
+        ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
           * (∑ k ∈ Finset.range ((mHi p - mLo p).toNat + 1),
-              Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
-                * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) * blFac p)
+              Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))
+                * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) * blFac p)
         ∂unifiedMeasure
       ≤ ENNReal.ofReal fpPBiasTanhSq
         * ∫⁻ p : UnifiedSpace H R,
             (((mHi p - mLo p).toNat + 1 : ℕ) : ℝ≥0∞)
-              * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+              * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
               * ENNReal.ofReal (blFac p) ∂unifiedMeasure := by
   intro h mLo mHi
   have hmLo_m : Measurable mLo := fp_measurable_hostRegime h hlo_m
   have hmHi_m : Measurable mHi := fp_measurable_hostRegime h hhr_m
   have htsum_eq : ∀ p : UnifiedSpace H R,
-      ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
+      ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
           * (∑ k ∈ Finset.range ((mHi p - mLo p).toNat + 1),
-              Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
-                * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) * blFac p)
+              Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))
+                * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) * blFac p)
         = ∑' k : ℕ,
             ((if k < (mHi p - mLo p).toNat + 1 then
-                ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+                ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
               else 0)
-              * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))))
-            * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) := fun p => by
-    have hreord : (1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))
+              * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))))
+            * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) := fun p => by
+    have hreord : law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))
           * (∑ k ∈ Finset.range ((mHi p - mLo p).toNat + 1),
-              Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
-                * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) * blFac p
-        = ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+              Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))
+                * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) * blFac p
+        = (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
           * ∑ k ∈ Finset.range ((mHi p - mLo p).toNat + 1),
-              Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))
-                * Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2 := by ring
+              Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))
+                * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2 := by ring
     rw [hreord, ENNReal.ofReal_mul (mul_nonneg (by positivity) (hblFac_nn p)),
       ENNReal.ofReal_sum_of_nonneg (fun _ _ => mul_nonneg (Real.exp_pos _).le (sq_nonneg _)),
       Finset.mul_sum, tsum_eq_sum (s := Finset.range ((mHi p - mLo p).toNat + 1))]
@@ -1381,63 +1062,63 @@ private theorem pbias_step1_le (dep : Deployment H R) (x : Option (Fin R))
     ((Measurable.of_discrete (f := Int.toNat)).comp (hmHi_m.sub hmLo_m)).add measurable_const
   have hW_m : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
       if k < (mHi p - mLo p).toNat + 1 then
-        ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+        ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
       else 0 := fun k =>
     Measurable.ite (measurableSet_lt measurable_const hcnt_m)
       (ENNReal.measurable_ofReal.comp
         (((Real.measurable_exp.comp (measurable_const.mul hxi_m)).const_mul _).mul hblFac_m))
       measurable_const
-  have hG6_m : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))) := fun k => by
+  have hScale_m : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
+      ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))) := fun k => by
     let f : ℤ → HyperSpace H R → ℝ≥0∞ := fun m θ =>
-      ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * θ (.devRegimeParam x 6 m)))
+      ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * θ (.devRegimeParam x DeviceDraw.pauseBiasScale m)))
     exact @measurable_regime_apply (UnifiedSpace H R) _ (HyperSpace H R) ℝ≥0∞ _ _ f
       (fun m => ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
-        (measurable_const.mul (measurable_pi_apply (HyperCoord.devRegimeParam x 6 m : HyperCoord H R)))))
+        (measurable_const.mul (measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.pauseBiasScale m : HyperCoord H R)))))
       (fun p => mLo p + (k : ℤ)) Prod.fst (hmLo_m.add measurable_const) measurable_fst
   have htanh_m : Measurable Real.tanh := by
     have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
     rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
-  have hG7_m : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) := fun k => by
+  have hSign_m : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
+      ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) := fun k => by
     let f : ℤ → HyperSpace H R → ℝ≥0∞ := fun m θ =>
-      ENNReal.ofReal (Real.tanh (θ (.devRegimeParam x 7 m)) ^ 2)
+      ENNReal.ofReal (Real.tanh (θ (.devRegimeParam x DeviceDraw.pauseBiasSign m)) ^ 2)
     exact @measurable_regime_apply (UnifiedSpace H R) _ (HyperSpace H R) ℝ≥0∞ _ _ f
       (fun m => ENNReal.measurable_ofReal.comp ((htanh_m.comp
-        (measurable_pi_apply (HyperCoord.devRegimeParam x 7 m : HyperCoord H R))).pow_const 2))
+        (measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.pauseBiasSign m : HyperCoord H R))).pow_const 2))
       (fun p => mLo p + (k : ℤ)) Prod.fst (hmLo_m.add measurable_const) measurable_fst
   simp_rw [htsum_eq]
   have hm_k : ∀ k : ℕ, Measurable fun p : UnifiedSpace H R =>
       ((if k < (mHi p - mLo p).toNat + 1 then
-          ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+          ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
         else 0)
-        * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))))
-      * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) := fun k =>
-    ((hW_m k).mul (hG6_m k)).mul (hG7_m k)
+        * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))))
+      * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) := fun k =>
+    ((hW_m k).mul (hScale_m k)).mul (hSign_m k)
   rw [lintegral_tsum fun k => (hm_k k).aemeasurable]
   have hper_k : ∀ k : ℕ,
       ∫⁻ p : UnifiedSpace H R,
           ((if k < (mHi p - mLo p).toNat + 1 then
-              ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+              ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
             else 0)
-            * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))))
-          * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x 7 (mLo p + (k : ℤ)))) ^ 2) ∂unifiedMeasure
-        ≤ ENNReal.ofReal (fpTanhSqBound * Real.exp (8 / 25))
+            * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))))
+          * ENNReal.ofReal (Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo p + (k : ℤ)))) ^ 2) ∂unifiedMeasure
+        ≤ ENNReal.ofReal (fpTanhSqBound * Real.exp ((2 * law.pauseBias.logSd) ^ 2 / 2))
           * ∫⁻ p : UnifiedSpace H R,
               (if k < (mHi p - mLo p).toNat + 1 then
-                ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+                ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
               else 0) ∂unifiedMeasure := fun k => by
-    have h7 := lintegral_unified_regime_apply_le (c := fun m => .devRegimeParam x 7 m)
+    have h7 := lintegral_unified_regime_apply_le (c := fun m => .devRegimeParam x DeviceDraw.pauseBiasSign m)
       (fun _ y => y) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
       (W := fun p : UnifiedSpace H R => (if k < (mHi p - mLo p).toNat + 1 then
-          ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
-        else 0) * ENNReal.ofReal (Real.exp ((4 / 5 : ℝ) * p.1 (.devRegimeParam x 6 (mLo p + (k : ℤ))))))
+          ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
+        else 0) * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo p + (k : ℤ))))))
       (M := fun p : UnifiedSpace H R => mLo p + (k : ℤ))
-      ((hW_m k).mul (hG6_m k)) (hmLo_m.add measurable_const)
+      ((hW_m k).mul (hScale_m k)) (hmLo_m.add measurable_const)
       (fun m θ₁ θ₂ ω hne' => by
-        have hlo := hlo_noG7 m θ₁ θ₂ ω hne'
-        have hhr := hhr_noG7 m θ₁ θ₂ ω hne'
-        have hbl := hbl_noG7 m θ₁ θ₂ ω hne'
+        have hlo := hlo_noSign m θ₁ θ₂ ω hne'
+        have hhr := hhr_noSign m θ₁ θ₂ ω hne'
+        have hbl := hbl_noSign m θ₁ θ₂ ω hne'
         have hm1 : mLo (θ₁, ω) = mLo (θ₂, ω) := by
           unfold mLo PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord; dsimp only
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hlo]
@@ -1446,18 +1127,18 @@ private theorem pbias_step1_le (dep : Deployment H R) (x : Option (Fin R))
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hhr]
         exact Prod.ext (by
           dsimp only
-          rw [hm1, hm2, hbl, hne' (.xiHostOs h) (by simp), hne' (.devRegimeParam x 6 _) (by simp)])
+          rw [hm1, hm2, hbl, hne' (.xiHostOs h) (by simp), hne' (.devRegimeParam x DeviceDraw.pauseBiasScale _) (by simp [DeviceDraw.pauseBiasScale, DeviceDraw.pauseBiasSign])])
           (by dsimp only; rw [hm1]))
       (f := fun z => ENNReal.ofReal (Real.tanh z ^ 2))
       (ENNReal.measurable_ofReal.comp (htanh_m.pow_const 2)) lintegral_tanh_sq_gaussian_le
-    have h6 := lintegral_unified_regimeExp_eq (c := fun m => .devRegimeParam x 6 m)
+    have h6 := lintegral_unified_regimeExp_eq (c := fun m => .devRegimeParam x DeviceDraw.pauseBiasScale m)
       (fun _ y => y) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
       (M := fun p : UnifiedSpace H R => mLo p + (k : ℤ))
       (hW_m k) (hmLo_m.add measurable_const)
       (fun m θ₁ θ₂ ω hne' => by
-        have hlo := hlo_noG6 m θ₁ θ₂ ω hne'
-        have hhr := hhr_noG6 m θ₁ θ₂ ω hne'
-        have hbl := hbl_noG6 m θ₁ θ₂ ω hne'
+        have hlo := hlo_noScale m θ₁ θ₂ ω hne'
+        have hhr := hhr_noScale m θ₁ θ₂ ω hne'
+        have hbl := hbl_noScale m θ₁ θ₂ ω hne'
         have hm1 : mLo (θ₁, ω) = mLo (θ₂, ω) := by
           unfold mLo PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord; dsimp only
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hlo]
@@ -1465,19 +1146,19 @@ private theorem pbias_step1_le (dep : Deployment H R) (x : Option (Fin R))
           unfold mHi PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord; dsimp only
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hhr]
         exact Prod.ext (by dsimp only; rw [hm1, hm2, hbl, hne' (.xiHostOs h) (by simp)])
-          (by dsimp only; rw [hm1])) (4 / 5)
+          (by dsimp only; rw [hm1])) (2 * law.pauseBias.logSd)
     refine h7.trans (le_of_eq ?_)
-    rw [h6, show (4 / 5 : ℝ) ^ 2 / 2 = 8 / 25 by norm_num,
+    rw [h6,
       ← mul_assoc, mul_right_comm, ← ENNReal.ofReal_mul fpTanhSqBound_pos.le]
   refine (tsum_le_tsum hper_k).trans ?_
   rw [ENNReal.tsum_mul_left, ← lintegral_tsum fun k => (hW_m k).aemeasurable]
   have hsum_nat : ∀ p : UnifiedSpace H R,
       (∑' k : ℕ, if k < (mHi p - mLo p).toNat + 1 then
-          ENNReal.ofReal ((1 / 200 : ℝ) ^ 2 * Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)) * blFac p)
+          ENNReal.ofReal (law.pauseBias.median ^ 2 * Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)) * blFac p)
         else 0)
-      = ENNReal.ofReal ((1 / 200 : ℝ) ^ 2)
+      = ENNReal.ofReal (law.pauseBias.median ^ 2)
         * ((((mHi p - mLo p).toNat + 1 : ℕ) : ℝ≥0∞)
-          * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+          * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (blFac p)) := fun p => by
     rw [tsum_eq_sum (s := Finset.range ((mHi p - mLo p).toNat + 1))
       (fun k hk => ite_eq_right (by simpa [Finset.mem_range] using hk))]
@@ -1486,15 +1167,13 @@ private theorem pbias_step1_le (dep : Deployment H R) (x : Option (Fin R))
       ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_mul (by positivity)]
     ring
   simp_rw [hsum_nat]
-  rw [lintegral_const_mul' (ENNReal.ofReal ((1 / 200 : ℝ) ^ 2)) _ ENNReal.ofReal_ne_top,
+  rw [lintegral_const_mul' (ENNReal.ofReal (law.pauseBias.median ^ 2)) _ ENNReal.ofReal_ne_top,
     ← mul_assoc, ← ENNReal.ofReal_mul (by have := fpTanhSqBound_pos; positivity)]
   refine le_of_eq (congrArg (· * _) (congrArg ENNReal.ofReal ?_))
   unfold fpPBiasTanhSq; ring
 
-/-- **Sharpened full-prior `L²` bound on `devPBiasBlWinSq` (`unified_devPBiasBlWinSq_le`):**
-holds for ANY random window `τ_lo ≤ τ_hi_reg ≤ τ_hi` (`τ_hi_reg - τ_lo ≤ W_reg`,
-`τ_hi - τ_lo ≤ W_inc`) independent of `(isHostPauseHyperCoord h, isHostPauseDynCoord h, swHostCells h,
-devRegimeParam x 6 _, devRegimeParam x 7 _)`, with ZERO deterministic `B^2 * fpDevPBiasSq` blowup! -/
+/-- Joint second moment over a bounded random window. The endpoints must
+ignore host pauses, the host switch cells and the two pause response marks. -/
 theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
     {B W_reg W_inc : ℝ} (hB : 0 ≤ B) (hWr : 0 ≤ W_reg) (hWi : 0 ≤ W_inc)
     {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time}
@@ -1507,17 +1186,17 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
       τ_lo (θ₁, ω) = τ_lo (θ₂, ω))
     (hhr_noSw : ∀ θ₁ θ₂ ω, (∀ c ≠ .swHostCells (PathSample.devHost dep x), θ₁ c = θ₂ c) →
       τ_hi_reg (θ₁, ω) = τ_hi_reg (θ₂, ω))
-    (hlo_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hlo_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       τ_lo (θ₁, ω) = τ_lo (θ₂, ω))
-    (hhr_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hhr_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       τ_hi_reg (θ₁, ω) = τ_hi_reg (θ₂, ω))
-    (hhi_noG6 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 6 m, θ₁ c = θ₂ c) →
+    (hhi_noScale : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasScale m, θ₁ c = θ₂ c) →
       τ_hi (θ₁, ω) = τ_hi (θ₂, ω))
-    (hlo_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hlo_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       τ_lo (θ₁, ω) = τ_lo (θ₂, ω))
-    (hhr_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hhr_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       τ_hi_reg (θ₁, ω) = τ_hi_reg (θ₂, ω))
-    (hhi_noG7 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x 7 m, θ₁ c = θ₂ c) →
+    (hhi_noSign : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.pauseBiasSign m, θ₁ c = θ₂ c) →
       τ_hi (θ₁, ω) = τ_hi (θ₂, ω))
     (hlo_ind : ∀ u_h₁ u_h₂ v_h u_d₁ u_d₂ v_d,
       τ_lo ((splitPiEquiv (isHostPauseHyperCoord (R := R) (PathSample.devHost dep x))
@@ -1574,13 +1253,13 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
       (sub_nonneg.mpr (hostPaused_monotone_sh h p (hle2 p))))
   have hblFac_m : Measurable blFac :=
     ((measurable_const.min hbl_m).pow_const 2).add (measurable_const.mul (hX_hi_m.sub hX_lo_m))
-  have hhp_noDev : ∀ (j : Fin 8) (m : ℤ) θ₁ θ₂ ω,
+  have hhp_noDev : ∀ (j : DeviceDraw) (m : ℤ) θ₁ θ₂ ω,
       (∀ c ≠ .devRegimeParam x j m, θ₁ c = θ₂ c) → X (θ₁, ω) = X (θ₂, ω) := fun j m θ₁ θ₂ ω hne' =>
-    hostPaused_eq_of_hyper_eq_sh (h := h) (ω := ω)
+    hostPaused_eq_of_hyper_eq (h := h) (ω := ω)
       (hne' (.swHostCells h) (by simp)) (hne' (.swHostRateG h) (by simp))
       (hne' (.xiHostOs h) (by simp)) (hne' (.xiHostNet h) (by simp))
       (hne' .xiGlobalNet (by simp))
-      (hne' (.hostModGP h 0) (by simp)) (hne' (.hostModTimeG h 0) (by simp))
+      (hne' (.hostModGP h HostGP.pause) (by simp)) (hne' (.hostModTimeG h HostGP.pause) (by simp))
       (hne' (.hostModGP h 1) (by simp)) (hne' (.hostModTimeG h 1) (by simp))
       (fun idx k => hne' (.hostRegimeParam h idx k) (by simp))
   have hstep1 : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi p)
@@ -1588,22 +1267,22 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
       ≤ ENNReal.ofReal fpPBiasTanhSq
         * ∫⁻ p : UnifiedSpace H R,
             (((mHi p - mLo p).toNat + 1 : ℕ) : ℝ≥0∞)
-              * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+              * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
               * ENNReal.ofReal (blFac p) ∂unifiedMeasure :=
-    pbias_step1_le dep x hlo_m hhr_m hblFac_nn hblFac_m hlo_noG6 hhr_noG6
+    pbias_step1_le dep x hlo_m hhr_m hblFac_nn hblFac_m hlo_noScale hhr_noScale
       (fun m θ₁ θ₂ ω hne' => by
         change min B (backlog (X (θ₁, ω)) (τ_lo (θ₁, ω))) ^ 2
             + 2 * B * (X (θ₁, ω) (τ_hi (θ₁, ω)) - X (θ₁, ω) (τ_lo (θ₁, ω)))
           = min B (backlog (X (θ₂, ω)) (τ_lo (θ₂, ω))) ^ 2
             + 2 * B * (X (θ₂, ω) (τ_hi (θ₂, ω)) - X (θ₂, ω) (τ_lo (θ₂, ω)))
-        rw [hhp_noDev 6 m θ₁ θ₂ ω hne', hlo_noG6 m θ₁ θ₂ ω hne', hhi_noG6 m θ₁ θ₂ ω hne'])
-      hlo_noG7 hhr_noG7
+        rw [hhp_noDev DeviceDraw.pauseBiasScale m θ₁ θ₂ ω hne', hlo_noScale m θ₁ θ₂ ω hne', hhi_noScale m θ₁ θ₂ ω hne'])
+      hlo_noSign hhr_noSign
       (fun m θ₁ θ₂ ω hne' => by
         change min B (backlog (X (θ₁, ω)) (τ_lo (θ₁, ω))) ^ 2
             + 2 * B * (X (θ₁, ω) (τ_hi (θ₁, ω)) - X (θ₁, ω) (τ_lo (θ₁, ω)))
           = min B (backlog (X (θ₂, ω)) (τ_lo (θ₂, ω))) ^ 2
             + 2 * B * (X (θ₂, ω) (τ_hi (θ₂, ω)) - X (θ₂, ω) (τ_lo (θ₂, ω)))
-        rw [hhp_noDev 7 m θ₁ θ₂ ω hne', hlo_noG7 m θ₁ θ₂ ω hne', hhi_noG7 m θ₁ θ₂ ω hne'])
+        rw [hhp_noDev DeviceDraw.pauseBiasSign m θ₁ θ₂ ω hne', hlo_noSign m θ₁ θ₂ ω hne', hhi_noSign m θ₁ θ₂ ω hne'])
   let W_out : UnifiedSpace H R → ℝ≥0∞ := fun p => (((mHi p - mLo p).toNat + 1 : ℕ) : ℝ≥0∞)
   have hWo_m : Measurable W_out := (Measurable.of_discrete (f := fun n : ℕ => (n : ℝ≥0∞))).comp hcnt_m
   have hWo_ind : ∀ u_h₁ u_h₂ v_h u_d₁ u_d₂ v_d,
@@ -1646,40 +1325,41 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
     refine (add_le_add le_rfl hreg_bd).trans_eq ?_
     rw [← ENNReal.ofReal_add zero_le_one (mul_nonneg fpHostSwRateMean_nonneg hWr)]
   have hTermA : ∫⁻ p : UnifiedSpace H R,
-        W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+        W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure :=
     pbias_termA_le h hB hlo_m hWo_m hWo_ind hlo_ind
   have hTermB : ∫⁻ p : UnifiedSpace H R,
-        W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+        W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (2 * B * (X p (τ_hi p) - X p (τ_lo p))) ∂unifiedMeasure
       ≤ ENNReal.ofReal (2 * B * W_inc * fpPBiasHostLoadInc)
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure :=
     pbias_termB_le h hB hlo_m hhi_m hle2 hwid_i hWo_m hWo_ind hlo_ind hhi_ind
-  have hsplit_bl : ∀ p, W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p)
-      = W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))) * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2)
-        + W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))) * ENNReal.ofReal (2 * B * (X p (τ_hi p) - X p (τ_lo p))) := fun p => by
+  have hsplit_bl : ∀ p, W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p)
+      = W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2)
+        + W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (2 * B * (X p (τ_hi p) - X p (τ_lo p))) := fun p => by
     dsimp only [blFac]
     rw [ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg (mul_nonneg (by norm_num) hB)
       (sub_nonneg.mpr (hostPaused_monotone_sh h p (hle2 p)))), mul_add]
   refine hstep1.trans ?_
   change ENNReal.ofReal fpPBiasTanhSq
-      * ∫⁻ p, W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p) ∂unifiedMeasure ≤ _
+      * ∫⁻ p, W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p) ∂unifiedMeasure ≤ _
   simp_rw [hsplit_bl]
   have hm_tA : Measurable fun p : UnifiedSpace H R =>
-      W_out p * ENNReal.ofReal (Real.exp ((6 / 5 : ℝ) * p.1 (.xiHostOs h)))
+      W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
         * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2) :=
     (hWo_m.mul (ENNReal.measurable_ofReal.comp
       (Real.measurable_exp.comp (measurable_const.mul hxi_m)))).mul
       (ENNReal.measurable_ofReal.comp ((measurable_const.min hbl_m).pow_const 2))
   rw [lintegral_add_left hm_tA]
   have hfac := hostFactor_pos
+  obtain ⟨hp, hi, hv⟩ := pause_nonneg
   have hsum_ab := add_le_add hTermA hTermB
-  rw [← add_mul, ← ENNReal.ofReal_add (by unfold fpPBiasHostLoad fpPBiasHostCvar; positivity)
-    (by unfold fpPBiasHostLoadInc; have := Real.cosh_pos (1 / 2); have := Real.cosh_pos 1; positivity)] at hsum_ab
+  rw [← add_mul, ← ENNReal.ofReal_add (by positivity)
+    (by positivity)] at hsum_ab
   refine (mul_le_mul_of_nonneg_left (hsum_ab.trans (mul_le_mul_of_nonneg_left hWo_int zero_le)) zero_le).trans_eq ?_
-  rw [← ENNReal.ofReal_mul (by unfold fpPBiasHostLoad fpPBiasHostCvar fpPBiasHostLoadInc; have := Real.cosh_pos (1 / 2); have := Real.cosh_pos 1; positivity),
+  rw [← ENNReal.ofReal_mul (by positivity),
     ← ENNReal.ofReal_mul (by unfold fpPBiasTanhSq; have := fpTanhSqBound_pos; positivity)]
   congr 1; unfold fpPBiasBacklogSq; ring
 

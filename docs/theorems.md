@@ -99,9 +99,43 @@ establish the estimate at each actual frame time. For a fixed window of
 This allows correlated frames. The evaluator also shows the single-report
 second moment cap `m² exp(2 + 2u²)` and the squared pause coefficient
 envelope `p² exp(2(h² + v²))` for pause median `p`, OS slope `h` and log
-spread `v`. The latter still needs the joint bound with pause backlog.
-The controller comparison uses historical inputs for that term and for
-outlier handling.
+spread `v`. A large OS score can make the response and backlog large
+together. Multiplying their marginal moments would miss this dependence.
+
+### Timestamp error from host pauses
+
+Let `a, b, s` be the intercept, OS slope and logit spread of `osLoad`.
+Let `d₁, d₂, g, t` be the two medians, OS slope and log spread of
+`osPause`. Write `c` for the host load cap, `w` for the modulation width
+and `λ` for the population mean host switch rate. With `p, h, v` as above,
+the [joint moment proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevBiasSharp.lean)
+uses the following factors.
+
+```text
+D = (1 − 1/√3) p² exp(2v²)
+P = c exp(a + 1 + ((2h + b)² + s²)/2)
+A = P exp(−1) cosh(1/2) min(cosh(1/2), exp((w/4)²/2))
+V = c (d₁ + d₂) exp(a + 1 + ((2h + b + g)² + s² + t²)/2)
+F = 4 (1 + c) / (1 − c)²
+
+E[window envelope²] ≤ D (1 + λ Wᵣ) (B² P + 2 B F V + 2 B Wᵢ A)
+```
+
+For a standard normal mark `Z`, `tanh² Z ≤ 1 − exp(−Z²)` gives the
+factor in `D`. The shared OS slopes add before squaring in `P` and
+`V`. Old work uses the peak load and duration bound. New work uses
+the average over the stationary modulation and its amplitude mark.
+
+[`pauseWindow_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
+and [`pauseWindow_playback`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+apply this inequality at the clock-selected windows on each host. The
+[shared span calculations](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+give the backlog cap `B`, regime-selection span `Wᵣ` and new-work span
+`Wᵢ` in seconds. The capture buffer and the last playback block extend
+the time for work to arrive after the last report mark has been chosen.
+The evaluator prints the squared envelope in ms² and its square root in ms.
+These are bounds on one timestamp error term. The full controller comparison
+still uses the historical population.
 
 ### Persistent timestamp bias
 

@@ -40,7 +40,7 @@ set_option linter.concreteInstances false
 variable [population : WorldPrior ℝ]
 
 theorem queueModulationRatio_real : (queueModulationRatio : ℝ) = ratio :=
-  queueModulationAt_real _
+  QueueModulation.ratioAt_real _
 
 def load : ℝ :=
   fpHostPausedLoad + fpLinkPausedLoad + fpOutageLoad + fpMediumStormLoad + fpChannelStormLoad

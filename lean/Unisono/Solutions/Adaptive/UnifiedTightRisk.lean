@@ -146,13 +146,6 @@ end Refresh
 
 section Capacity
 
-theorem ceilSlots_eq (x : ℝ) : ceilSlots x = ⌈x⌉₊ := by
-  change (if decide ((⌊x⌋₊ : ℝ) < x) then ⌊x⌋₊ + 1 else ⌊x⌋₊) = _
-  simp only [decide_eq_true_eq]
-  split
-  next h => exact le_antisymm (Nat.lt_ceil.mpr h) (Nat.ceil_le_floor_add_one x)
-  next h => exact le_antisymm (Nat.floor_le_ceil x) (Nat.ceil_le.mpr (le_of_not_gt h))
-
 /-- Connect the evaluator's sufficient message and frame capacities
 to the symbolic predicate used by the adaptive sender proof. -/
 theorem freshCapacity_iff (dep : Deployment H R) (la : ℕ+) (c : Weights)

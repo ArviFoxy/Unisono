@@ -40,6 +40,14 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : ℕ}
 
+theorem ceilSlots_eq (x : ℝ) : ceilSlots x = ⌈x⌉₊ := by
+  change (if decide ((⌊x⌋₊ : ℝ) < x) then ⌊x⌋₊ + 1 else ⌊x⌋₊) = _
+  simp only [decide_eq_true_eq]
+  split
+  next h => exact le_antisymm (Nat.lt_ceil.mpr h) (Nat.ceil_le_floor_add_one x)
+  next h => exact le_antisymm (Nat.floor_le_ceil x) (Nat.ceil_le.mpr (le_of_not_gt h))
+
+
 /-! ## Section 1: Lifting `UnifiedAlgKernel` at `K = ℝ` to a `CodedSolution` -/
 
 /-- Construct the zero-leakage `AlgConfig` purely from `dep : Deployment H R`. -/

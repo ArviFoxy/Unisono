@@ -450,6 +450,42 @@ def queueModulationAt (width : K) : K :=
   sMul (sMul (sExp (sNeg s1)) center)
     (sMin center (sExp (sDiv (squared slope) two)))
 
+/-- For standard normal Z, E[tanh(Z)²] ≤ 1 − E[exp(−Z²)].
+The factor three comes from adding the Gaussian exponents. -/
+def pauseSignSq : K :=
+  sSub s1 (sDiv s1 (AlgScalar.sqrt (sQ 3 1)))
+
+/-- The squared pause coefficient and the host queue share the OS score.
+Combine their slopes before taking Gaussian moments. Duration adds a
+third loading on the same score when bounding old work. The four terms
+are the independent device factor, peak weighted load, mean weighted
+load cap and weighted load times duration cap. -/
+def pauseMoments : K × K × K × K :=
+  let two := sQ 2 1
+  let halfVar (v : K) := sDiv (squared v) two
+  let pb := prior.pauseBias
+  let l := prior.osLoad
+  let d := prior.osPause
+  let device := sMul (sMul pauseSignSq (squared pb.median)) (sExp (halfVar (sMul two pb.logSd)))
+  let shift := sAdd (sMul two pb.slope) l.slope
+  let base := sAdd l.intercept s1
+  let tilt (a : K) := sAdd (sAdd base (halfVar a)) (halfVar l.sd)
+  let peak := sMul prior.hostLoadCap (sExp (tilt shift))
+  let weighted := sMul (sMul prior.hostLoadCap (sAdd d.first d.second))
+    (sExp (sAdd (tilt (sAdd shift d.slope)) (halfVar d.logSd)))
+  (device, peak, sMul (queueModulationAt prior.loadModulationWidth) peak, weighted)
+
+/-- Squared envelope in seconds squared. The spans are respectively the
+backlog cap B, time span of regime selection, and time span of added work. -/
+def pauseWindow (spans : K × K × K) : K :=
+  let (b, regimes, work) := spans
+  let (device, peak, avg, weighted) : K × K × K × K := pauseMoments
+  let count := (regimeCountMoments prior.hostSwitchRate regimes).1
+  let twice := sMul (sQ 2 1) b
+  let tail := sMul twice (sMul (backlogFactor prior.hostLoadCap) weighted)
+  let added := sMul (sMul twice work) avg
+  sMul (sMul device count) (sAdd (sAdd (sMul (squared b) peak) tail) added)
+
 /-- Tilt the normal density to integrate the retry power. With zero retries
 or a very narrow distribution use the exponential moment alone. -/
 def retryDensity (pi variance : K) (n : Nat) : K :=

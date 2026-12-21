@@ -464,16 +464,6 @@ private theorem quiet_mean (ht : ReleaseTimes i j rel ct) (h : H) :
     ENNReal.ofReal_mul tilt_nonneg]
   exact mul_le_mul_right (mul_le_mul_right driver_mean _) _
 
-omit law support in
-theorem queueModulationAt_real (w : ℝ) : queueModulationAt w = QueueModulation.ratioAt w := by
-  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
-  have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
-  have four : (sQ 4 1 : ℝ) = 4 := (h 4 1).trans (by norm_num)
-  have half : (sQ 1 2 : ℝ) = 1/2 := (h 1 2).trans (by norm_num)
-  unfold queueModulationAt QueueModulation.ratioAt
-  simp only [two, four, half, Real.cosh_eq, sq]
-  rfl
-
 omit support in
 private theorem caps_real :
     densityLossCaps Real.pi = (min 1 (2 * (dropScale * QueueModulation.ratioAt law.dropModWidth)),
@@ -482,7 +472,7 @@ private theorem caps_real :
     change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
     norm_num
   unfold densityLossCaps
-  simp only [macExhaustionK_eq, queueModulationAt_real, networkVariance_real, two,
+  simp only [macExhaustionK_eq, QueueModulation.ratioAt_real, networkVariance_real, two,
     responseVariance, reflectedModulation, dropScale, drivers, tilt, variance, Real.cosh_eq, sq]
   rfl
 

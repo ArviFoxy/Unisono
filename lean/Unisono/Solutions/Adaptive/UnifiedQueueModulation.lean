@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
+public import Unisono.Solutions.Adaptive.UnifiedBoundKernel
+public import Unisono.Spec.Models.UnifiedWorldKernelBridge
+import Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral
 public import Mathlib.Analysis.SpecialFunctions.Sigmoid
 public import Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp
 
@@ -15,6 +18,28 @@ open Unisono.Spec Unisono.Spec.Processes
 open scoped NNReal
 
 set_option linter.concreteInstances false
+/-- The same Gaussian integral controls directional delay splits and
+the random sign of the timestamp error caused by an OS pause. -/
+theorem gaussian_kernel (a : ℝ) :
+    ∫ x : ℝ, Real.exp (-((a * x / 2) ^ 2)) ∂gaussianReal 0 1 =
+      1 / Real.sqrt (1 + a * a / 2) := by
+  let b := 1 + a * a / 2
+  have hb : 0 < b := by unfold b; nlinarith [sq_nonneg a]
+  have he (x : ℝ) : gaussianPDFReal 0 1 x • Real.exp (-((a * x / 2) ^ 2)) =
+      (Real.sqrt (2 * Real.pi))⁻¹ * Real.exp (-(b / 2) * x ^ 2) := by
+    simp only [gaussianPDFReal, NNReal.coe_one, mul_one, sub_zero, smul_eq_mul]
+    rw [mul_assoc, ← Real.exp_add]
+    congr 2
+    unfold b
+    ring
+  rw [integral_gaussianReal_eq_integral_smul (by norm_num : (1 : ℝ≥0) ≠ 0)]
+  simp_rw [he]
+  rw [integral_const_mul, integral_gaussian,
+    show Real.pi / (b / 2) = 2 * Real.pi / b by field_simp,
+    Real.sqrt_div (by positivity)]
+  change _ = 1 / Real.sqrt b
+  field_simp
+
 variable [p : WorldPrior ℝ]
 
 /-- Instantaneous ratio to peak load. The amplitude is refreshed at a
@@ -24,6 +49,17 @@ def factorAt (w z g : ℝ) : ℝ :=
 
 def ratioAt (w : ℝ) : ℝ := Real.exp (-1) * Real.cosh (1/2) *
   min (Real.cosh (1/2)) (Real.exp ((w / 4) ^ 2 / 2))
+
+open Unisono.Spec.UnifiedWorldKernel Unisono.Solutions.Adaptive.UnifiedBoundKernel in
+omit p in
+theorem ratioAt_real (w : ℝ) : queueModulationAt w = ratioAt w := by
+  have h (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = (n : ℝ) / (d : ℝ) := rfl
+  have two : (sQ 2 1 : ℝ) = 2 := (h 2 1).trans (by norm_num)
+  have four : (sQ 4 1 : ℝ) = 4 := (h 4 1).trans (by norm_num)
+  have half : (sQ 1 2 : ℝ) = 1/2 := (h 1 2).trans (by norm_num)
+  unfold queueModulationAt ratioAt
+  simp only [two, four, half, Real.cosh_eq, sq]
+  rfl
 
 abbrev factor := factorAt p.loadModulationWidth
 abbrev ratio := ratioAt p.loadModulationWidth

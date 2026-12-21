@@ -5238,6 +5238,23 @@ private def reportCosts (trials : List Trial) : IO Unit := do
   IO.println s!"  tracking ms² {c (fun v => v.tracking*1e6)} roughness /s² {c (·.roughness)}"
   IO.println s!"  missed /s {c (·.missed)} breaks /s {c (·.discontinuities)}"
 
+private def printPauseBounds (cfg : AlgConfig (Fin H) R Float) (kn : TightKnobs Float)
+    (label : String) : IO Unit := do
+  let (device,peak,avg,weighted) : Float × Float × Float × Float := pauseMoments
+  let emit (name : String) (spans : Float × Float × Float) : IO Unit := do
+    let bound := pauseWindow spans
+    unless bound.isFinite && bound > 0 do
+      throw (IO.userError s!"{name} pause envelope is outside the positive Float range")
+    let (b,regimes,work) := spans
+    IO.println (s!"{label} {name} pause windows (s) cap {fmtF b 7} regimes {fmtF regimes 7} " ++
+      s!"work {fmtF work 7} squared envelope (ms²) {fmtF (1e6*bound) 8} RMS cap (ms) {fmtF (1e3*bound.sqrt) 7}")
+  IO.println (s!"{label} pause sign second moment cap {fmtF (pauseSignSq : Float) 9} " ++
+    s!"device factor {fmtF device 11} weighted peak {fmtF peak 9} " ++
+    s!"weighted work {fmtF avg 9} weighted duration (s) {fmtF weighted 9}")
+  emit "capture" (capturePauseSpans cfg kn)
+  for r in List.finRange R do
+    emit s!"playback {r.val}" (playbackPauseSpans cfg kn r)
+
 def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (proofReports : Bool) : IO Unit := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -5345,6 +5362,7 @@ def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKn
     s!"volatility factor {fmtF (reportVolatilitySixth : Float) 8} pause coefficient squared {fmtF b2 10}")
   IO.println (s!"{label} timestamp bias work/s {fmtF biasWork 10} episodes/s {fmtF biasRate 10} " ++
     s!"load times duration (s) {fmtF biasVariance 10} amplitude second moment (ms²) {fmtF (1e6*biasSq) 7}")
+  printPauseBounds cfg tkn label
   let (active,biasBound) := biasWindow cfg.blockDur
   IO.println (s!"{label} timestamp bias over {fmtF (1e3*cfg.blockDur) 4} ms, " ++
     s!"activity factor {fmtF active 10}, squared envelope (ms²) {fmtF (1e6*biasBound) 8}")
@@ -6328,6 +6346,19 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
         macRetryBackoffK p 0 == backoff && macExhaustionK p == exhausted &&
         retryDelayMass p 1 0 == p - exhausted && retryMass p 0 (fun _ => true) == 1 - exhausted do
       throw (IO.userError s!"Inconsistent retry probabilities at retry limit {n}")
+  -- Opposite loadings cancel only when the square of the coefficient
+  -- and the host queue are integrated against the same OS draw.
+  let _pause : WorldPrior Float := {distinct with
+    pauseBias := ⟨2,-1/2,1⟩,
+    hostLoadCap := 1/2, osLoad := ⟨-2,1,1⟩, osPause := ⟨2,3,-1,1⟩, loadModulationWidth := 1}
+  let (device,peak,avg,weighted) : Float × Float × Float × Float := pauseMoments
+  let expected := 4 * Float.exp 2 * (1 - 1 / Float.sqrt 3)
+  let mod := Float.exp (-1) * ((Float.exp 0.5 + Float.exp (-0.5)) / 2) * Float.exp (1/32)
+  unless close device expected && close peak (Float.exp (-0.5) / 2) && close avg (mod * peak) &&
+      close weighted (5 * Float.exp 0.5 / 2) && !close peak (Float.exp 0.5 / 2) &&
+      close (pauseWindow (2,0,3)) (expected * (4*peak + 96*weighted + 12*avg)) &&
+      close (pauseWindow (2,1,0)) (expected * (1 + 2*Float.exp 0.5) * (4*peak + 96*weighted)) do
+    throw (IO.userError "Pause bias must share the OS score and use separate work and redraw windows")
   -- A different spread in each law catches using the wrong Gaussian tilt.
   let _reports : WorldPrior Float := {distinct with
     quantization := ⟨4,1⟩, report := ⟨2,1/3⟩, pauseBias := ⟨3,-1,1/2⟩,
@@ -6450,6 +6481,7 @@ def main (args : List String) : IO Unit := do
   if proofReports then
     IO.println "Prior: original unmeasured inputs for specialized proofs and regression."
   else if o.limitsOnly then
+    printPauseBounds cfg tkn "Population"
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law, simulation only. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."
