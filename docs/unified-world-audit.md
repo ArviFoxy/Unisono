@@ -101,7 +101,41 @@ rate between successive switches. For queues it splits the mesh at every
 switch and holds only the continuous modulation fixed within each piece.
 It retains the unused exponential draw in units of integrated intensity.
 Consequently a short regime inside one mesh interval can generate work.
-Finite history, interpolation, sampling and floating-point error remain.
+Finite history, clock integration, sampling and floating-point error remain.
+
+### Gaussian values between mesh points
+
+The [stationary Gaussian process](../lean/Unisono/Spec/Processes/StationaryGaussian.lean)
+has unit variance and correlation `exp(−d/τ)` at lag d for a sampled
+correlation time τ. Linear interpolation between samples d apart gives
+their midpoint variance `(1 + exp(−d/τ))/2`. For a fast process this
+loses nearly half the variance. It can change a report or a packet's
+loss probability just because its timestamp lies between mesh points.
+
+The [sampling kernel](../lean/Unisono/Spec/Processes/OUKernel.lean)
+instead conditions on both neighboring values. For left and right
+values L and R, set `a = exp(−d/(2τ))`. The midpoint is
+
+```text
+a (L + R) / (1 + a²) + √tanh(d/(2τ)) Z
+```
+
+where Z is a fresh standard normal. The evaluator bisects the interval
+until it reaches the requested binary fraction. It assigns a seed to
+each midpoint by process, cell and branch, so a repeated query
+returns the same value regardless of the order of packet arrivals.
+Changing the mesh changes the sampled realization. The queue integrator
+still holds continuous modulation fixed between its integration cuts.
+
+The [conditional laws](../lean/Unisono/Spec/Processes/OUBridge.lean)
+hold for every positive correlation time and interval length. Lean
+proves that the mesh step uses a standard normal independent of the
+past. For the midpoint it proves independence from the entire path
+outside the open cell, including both endpoints. This verifies the
+single-step laws in real arithmetic. The pseudorandom generator and
+floating-point recursion remain numerical approximations. Run
+`unified-eval --self-test` to check the second moment at the midpoint
+and the covariance with other values inside and outside the cell.
 
 The sender uses the population means of the two host intensities, one
 link intensity and the shared channel intensity for a remote path.

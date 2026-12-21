@@ -80,7 +80,9 @@ also distinguish smooth propagation changes from sudden route changes.
 The long-run service charge still needs a tight numerical bound.
 
 The [native evaluator](lean/UnifiedEval.lean) runs the adaptive coded
-controller on a three-host, two-speaker example. The Lean specification
+controller on a three-host, two-speaker example. A packet or callback
+between mesh points sees a [conditional Gaussian draw](docs/unified-world-audit.md#gaussian-values-between-mesh-points)
+from the same path as earlier queries. The Lean specification
 and controller accept arbitrary finite deployments. After setting up the
 [build tools](#checking), run a short reproducible replay with
 

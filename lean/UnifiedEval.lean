@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Unisono.Spec.Models.UnifiedWorldKernel
+import Unisono.Spec.Processes.OUKernel
 import Unisono.Solutions.Adaptive.UnifiedBoundKernel
 import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
@@ -14,6 +14,7 @@ past, splits the Cox mesh at regime changes, and interpolates clocks. It is a
 numerical approximation to UnifiedWorld. No Monte Carlo mean is a certificate.
 -/
 open Unisono.Spec.TraceObjectives
+open Unisono.Spec.Processes
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
@@ -84,22 +85,41 @@ def Field.value : Field → Float → Float
 
 instance : CoeFun Field (fun _ => Float → Float) := ⟨Field.value⟩
 
-/-- A stationary OU sample on the mesh, interpolated for off-grid queries. -/
+/-- A binary fraction reaches an endpoint or the midpoint after finitely
+many doublings. The seed of each midpoint depends only on its cell and
+the path to it. Nearby queries therefore share the same intermediate
+draws even when packet times depend on earlier observations. -/
+private partial def ouBetween (seed : Rng) (step x left right : Float) : Float :=
+  let half := step / 2
+  let mid := (OU.midpoint half).draw (left + right) (seed.g 0)
+  let y := x + x
+  if y == 1 then mid
+  else if y < 1 then ouBetween (seed.split 1) half y left mid
+  else ouBetween (seed.split 2) half (y - 1) mid right
+
+/-- Stationary OU samples on mesh knots. Query a conditional bridge
+inside each cell, preserving the same path across query orders. -/
 def ou (m : Mesh) (seed : Rng) (tau : Float) : Field := Id.run do
-  let a := Float.exp (-m.dt / tau)
-  let b := Float.sqrt (1 - a*a)
+  let step := m.dt / tau
+  let c := OU.transition step
   let mut (z,rng) := seed.nextNormal
-  let mut zs := FloatArray.empty
-  for _ in [:m.steps+1] do
-    zs := zs.push z
+  let mut zs := FloatArray.empty.push z
+  for _ in [:m.steps] do
     let (w,r) := rng.nextNormal
     rng := r
-    z := a*z + b*w
+    z := c.draw z w
+    zs := zs.push z
+  let bridges := seed.split 1
   return .path fun t =>
-    let x := max 0 ((t - m.start) / m.dt)
-    let i := min m.steps (natFloor x)
+    let i := min m.steps (natFloor (max 0 ((t - m.start) / m.dt)))
     let left := zs[i]!
-    if i == m.steps then left else left + (x - i.toFloat) * (zs[i+1]! - left)
+    if i == m.steps || t ≤ m.atTime i then left
+    else
+      let right := zs[i+1]!
+      let x := (t - m.atTime i) / (m.atTime (i+1) - m.atTime i)
+      if x ≥ 1 then right
+      else if x > 0 then ouBetween (bridges.split i) step x left right
+      else left
 
 structure Jumps (α : Type) where
   init : α
@@ -4132,6 +4152,45 @@ private def testFillPrice (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
       fillStep cfg gradual < drainStep gradual)
     "an opposite move can release delay but cannot refill at the same time"
 
+/-- Check the sampler against the unit-variance exponential covariance,
+including two points in one half-cell and points in adjacent cells.
+Straight-line interpolation fails the variance check at short timescales. -/
+private def testOU (check : Bool → String → IO Unit) : IO Unit := do
+  let m : Mesh := ⟨-1, 1, 2⟩
+  let seed : Rng := ⟨0⟩
+  let tiny := 1 / ((2 : Float) ^ 56)
+  check ((OU.transition tiny).noise > 0 && (OU.midpoint tiny).noise > 0)
+    "slow OU paths must retain innovations even when exp(-step) rounds to one"
+  let samples := 16384
+  -- A product of two standard Gaussian values has variance at most two.
+  let tol := 6 * Float.sqrt (2 / samples.toFloat)
+  for tau in [0.125, 1.0] do
+    let mut variance := 0.0
+    let mut inside := 0.0
+    let mut outside := 0.0
+    let mut endpoints := 0.0
+    let mut linear := 0.0
+    for i in [:samples] do
+      let path := ou m (seed.split i) tau
+      let mid := path (-0.5)
+      let l := path (-1)
+      let r := path 0
+      let a := path (-0.75)
+      let b := path (-0.625)
+      let c := path 0.25
+      variance := variance + mid*mid
+      inside := inside + a*b
+      outside := outside + mid*c
+      endpoints := endpoints + mid*l
+      linear := linear + ((l+r)/2)^2
+      check (mid == path (-0.5) && a == path (-0.75) && b == path (-0.625))
+        "OU queries must return the same draw after exploring another branch"
+    let withinTolerance (v lag : Float) := (v / samples.toFloat - Float.exp (-lag/tau)).abs < tol
+    check (withinTolerance variance 0 && withinTolerance inside 0.125 && withinTolerance outside 0.75 &&
+      withinTolerance endpoints 0.5 && !withinTolerance linear 0)
+      "OU values must have stationary variance and the correct joint second moments"
+    IO.println s!"OU step/tau {m.dt/tau} midpoint second moment {variance/samples.toFloat} (target 1), linear interpolation {linear/samples.toFloat}"
+
 /-- Analytic integrated-hazard checks. One cell contains multiple regimes.
 The middle regime alone generates events in the second and third tests. -/
 private def testRegimeTiming (check : Bool → String → IO Unit)
@@ -4265,6 +4324,7 @@ private def testPropagation (cfg : AlgConfig (Fin 3) 2 Float) (prefixPath : Samp
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
+  testOU check
   testRegimeTiming check close
   testPrefixGap check close
   testComparison check close

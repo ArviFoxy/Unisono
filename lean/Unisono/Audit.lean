@@ -656,6 +656,8 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Spec.Processes.OU.transition_law,
+    ``Unisono.Spec.Processes.OU.midpoint_law,
     ``Unisono.Solutions.Tight.Bellman.centralMarkMass_le,
     ``Unisono.Solutions.Tight.Bellman.outageSlots_eq,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.probeRttLimit,
