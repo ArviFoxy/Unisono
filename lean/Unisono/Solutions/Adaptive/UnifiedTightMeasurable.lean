@@ -2137,22 +2137,38 @@ private theorem measurable_retentionPrice [WorldPrior ℝ] (cfg : AlgConfig H R 
   exact measurable_snd.add ((hc.add ht).comp measurable_fst)
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_jumpThreshold [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_transitionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
-    Measurable fun x => jumpThreshold cfg p (prev x) (lv x) := by
+    Measurable fun x => transitionPrice cfg p (prev x) (lv x) := by
   have hx := measurable_bufferCost cfg p hpl
     (lv := fun x r => lv x r - discountRoom p) (fun r => (hlv r).sub measurable_const)
   have hb := measurable_bufferCost cfg p hpl hlv
-  unfold jumpThreshold
+  exact hx.add (measurable_const.mul (hb.sub hx))
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_jumpPriceAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r)
+    {fill : β → ℝ} (hf : Measurable fill) :
+    Measurable fun x => jumpPriceAt cfg p (prev x) (lv x) (fill x) := by
+  have hb := measurable_bufferCost cfg p hpl hlv
+  unfold jumpPriceAt
   dsimp only
   refine Measurable.add ?_ (measurable_retentionPrice cfg p hpl hlv)
-  refine Measurable.max ?_ (hx.add (measurable_const.mul (hb.sub hx)))
+  refine Measurable.max ?_ hf
   by_cases h : allowDownwardJump cfg p = true
   · simp only [h, ↓reduceIte]
     exact measurable_const
   · simp only [ite_eq_right h]
     exact measurable_const.min hb
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_jumpThreshold [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => jumpThreshold cfg p (prev x) (lv x) :=
+  measurable_jumpPriceAt cfg p hpl hlv (measurable_transitionPrice cfg p hpl hlv)
 
 private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : Measurable prev) :
     Measurable fun x => (prev x).isEmpty := by
@@ -2184,10 +2200,27 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
   have hc (j : ℕ) (q : Fin R) : Measurable fun x =>
       cappedLevels p (prev x) (best x) j q :=
     (hb q).min ((ho q).max measurable_const)
-  have hcost (j : ℕ) : Measurable fun x => cost x j :=
-    (measurable_evalBayesErmScore cfg p hprob ht (hc j)).add
-      (measurable_cond' hemp (hinit _ (hc j))
-        (measurable_const.max (measurable_jumpThreshold cfg p hpl (hc j))))
+  have hold := measurable_evalBayesErmScore cfg p hprob ht ho
+  have hg := hold.sub (measurable_evalBayesErmScore cfg p hprob ht hb)
+  have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) :=
+    measurable_cond' hemp measurable_const
+      (measurable_bool_and (measurable_bool_and (measurable_sLe measurable_const hold)
+        (measurable_sLt measurable_const hg)) (measurable_sLe hg (measurable_jumpThreshold cfg p hpl hb)))
+  have hcost (j : ℕ) : Measurable fun x => cost x j := by
+    refine (measurable_evalBayesErmScore cfg p hprob ht (hc j)).add ?_
+    have hfee : Measurable fun x =>
+        offerPrice cfg p (renewal x) (prev x) (best x) (score x)
+          (cappedLevels p (prev x) (best x) j) := by
+      have hdis : Measurable fun x =>
+          recoveryFee cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
+        measurable_const.max (measurable_jumpPriceAt cfg p hpl (hc j)
+          (measurable_const.mul (measurable_transitionPrice cfg p hpl (hc j))))
+      have hscore := measurable_evalBayesErmScore cfg p hprob ht (hc j)
+      exact measurable_cond' (measurable_bool_and htest
+        (measurable_sLt (hscore.add hdis) measurable_const)) hdis
+        (measurable_cond' hemp (hinit _ (hc j))
+          (measurable_const.max (measurable_jumpThreshold cfg p hpl (hc j))))
+    exact hfee
   have hchoice : Measurable offer := by
     unfold offer cheapestCap
     refine measurable_list_foldl_const (List.range (max 1 p.knobs.latGrid + 1)) (fun j => ?_)
@@ -2202,7 +2235,7 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
           else base x r
         else base x r := by
     funext x
-    unfold refineLevels offer cost incumbent
+    unfold refineLevels offer cost capCost incumbent
     dsimp only
     split_ifs <;> rfl
   change Measurable (fun x => (refineLevels cfg p (renewal x) (prev x) (best x) (base x) (score x)).1 r)

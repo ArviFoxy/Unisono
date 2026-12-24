@@ -554,13 +554,28 @@ def netHoldCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams 
   decisionHoldCharge cfg p edges tgt win prev -
     (score base + proposalPrice cfg p renewal prev (chooseBayesErm cfg p edges tgt win) base score - score (chooseLevelsHystRaw cfg p edges tgt win prev))
 
-/-- Deduct the improvement remaining after the switch price and the
-part reserved for retained delay. Neither can finance the current fill. -/
+/-- Use the fee of the actual winner. Even a payment deferred by the
+recovery decision must appear in full in the delivery comparison. -/
+def recoveryShortfall [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+  let renewal := probeRenewal cfg p edges
+  let best := chooseBayesErm cfg p edges tgt win
+  let base := chooseLevelsHystBase cfg p edges tgt win prev
+  let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+  let fee := selectedFee (refinementCredit cfg p edges tgt win prev)
+    (proposalPrice cfg p renewal prev best base score) (offerPrice cfg p renewal prev best score raw)
+  fillShortfall (largeStepPrice cfg p renewal prev raw) (paidRetention cfg p prev raw) fee
+
+/-- Deduct the improvement and the retained delay charge. Restore
+any deferred fill once, before applying the physical fill allowance. -/
 def switchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) : ℝ :=
   baseSwitchAllowance cfg p edges tgt win prev - refinementCredit cfg p edges tgt win prev -
-    paidRetention cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)
+    paidRetention cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev) +
+    recoveryShortfall cfg p edges tgt win prev
 
 theorem chooseLevelsHystRaw_score_le_net [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
@@ -579,33 +594,12 @@ theorem chooseLevelsHystRaw_score_le_net [WorldPrior ℝ] (cfg : AlgConfig H R �
       - score (chooseLevelsHystRaw cfg p edges tgt win prev)))
   linarith only [h]
 
-omit [DecidableEq H] in
-private theorem refineLevels_price_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best base : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
-    (hb : largeStepPrice cfg p renewal prev base + paidRetention cfg p prev base ≤
-      proposalPrice cfg p renewal prev best base score) :
-    let x := refineLevels cfg p renewal prev best base score
-    score x.1 + (largeStepPrice cfg p renewal prev x.1 + paidRetention cfg p prev x.1) + x.2 ≤
-      score base + proposalPrice cfg p renewal prev best base score := by
-  intro x
-  rcases (refineLevels_spec cfg p renewal prev best base score).2.2.1 with he | he
-  · change x = (base, 0) at he
-    rw [he, add_zero]
-    exact add_le_add le_rfl hb
-  have hp : largeStepPrice cfg p renewal prev x.1 + paidRetention cfg p prev x.1 ≤
-      capPrice cfg p renewal prev x.1 := by
-    by_cases hf : prev.isEmpty = true
-    · simp only [largeStepPrice, paidRetention, isLargeStep, capPrice, hf, Bool.not_true,
-        Bool.false_and, Bool.false_eq_true, ↓reduceIte, show (s0 : ℝ) = 0 from rfl, add_zero, le_refl]
-    unfold largeStepPrice paidRetention capPrice
-    rw [ite_eq_right hf]
-    split
-    · exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
-    · rw [show (s0 : ℝ) = 0 from rfl, add_zero]
-      unfold initialPrice
-      rw [ite_eq_right hf]
-      exact le_max_left _ _
-  exact (add_le_add (add_le_add le_rfl hp) le_rfl).trans_eq he
+/-- Least nonnegative addition to the winning fee that covers both
+the posted fill and the part reserved for carrying the rise. -/
+theorem fillShortfall_le_iff (posted carry fee x : ℝ) :
+    fillShortfall posted carry fee ≤ x ↔ 0 ≤ x ∧ posted + carry ≤ fee + x := by
+  change max 0 (posted + carry - fee) ≤ x ↔ _
+  rw [max_le_iff, sub_le_iff_le_add']
 
 /-- The same command can be offered twice at different fees. Keeping
 the pair together allows the original price to survive rescoring. -/
@@ -651,22 +645,22 @@ private theorem refineLevels_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) 
     let x := refineLevels cfg p renewal prev best base score
     let fee := proposalPrice cfg p renewal prev best base score
     let low := minimumOffer cfg p renewal prev best base score
-    score x.1 + selectedFee x.2 fee (capPrice cfg p renewal prev x.1) = low ∧
+    score x.1 + selectedFee x.2 fee (offerPrice cfg p renewal prev best score x.1) = low ∧
       score base + fee - x.2 = low ∧
-      (x.1, selectedFee x.2 fee (capPrice cfg p renewal prev x.1)) ∈
-        pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
+      (x.1, selectedFee x.2 fee (offerPrice cfg p renewal prev best score x.1)) ∈
+        pricedOffers p prev best base fee (offerPrice cfg p renewal prev best score) := by
   let fee := proposalPrice cfg p renewal prev best base score
   let inc := score base + fee
   let cost := capCost cfg p renewal prev best score
   let a := cheapestCap (max 1 p.knobs.latGrid) cost
   have ha := cheapestCap_spec (max 1 p.knobs.latGrid) cost
   have hcost : score (cappedLevels p prev best a.1) +
-      capPrice cfg p renewal prev (cappedLevels p prev best a.1) = a.2 := ha.2.1.symm
+      offerPrice cfg p renewal prev best score (cappedLevels p prev best a.1) = a.2 := ha.2.1.symm
   have keep (h : inc ≤ a.2) :
-      score base + selectedFee 0 fee (capPrice cfg p renewal prev base) = min inc a.2 ∧
+      score base + selectedFee 0 fee (offerPrice cfg p renewal prev best score base) = min inc a.2 ∧
         inc - 0 = min inc a.2 ∧
-        (base, selectedFee 0 fee (capPrice cfg p renewal prev base)) ∈
-          pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
+        (base, selectedFee 0 fee (offerPrice cfg p renewal prev best score base)) ∈
+          pricedOffers p prev best base fee (offerPrice cfg p renewal prev best score) := by
     rw [min_eq_left h, sub_zero, selectedFee, ite_eq_right
       (show AlgScalar.lt s0 (0 : ℝ) ≠ true from fun hc => lt_irrefl (0 : ℝ) (of_decide_eq_true hc))]
     exact ⟨rfl, rfl, Set.mem_insert _ _⟩
@@ -675,11 +669,12 @@ private theorem refineLevels_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) 
   · split
     next h =>
       have hlt : a.2 < inc := of_decide_eq_true h
-      change score _ + selectedFee (inc - a.2) fee _ = min inc a.2 ∧
+      change score (cappedLevels p prev best a.1) + selectedFee (inc - a.2) fee
+          (offerPrice cfg p renewal prev best score (cappedLevels p prev best a.1)) = min inc a.2 ∧
         inc - (inc - a.2) = min inc a.2 ∧
         (cappedLevels p prev best a.1, selectedFee (inc - a.2) fee
-          (capPrice cfg p renewal prev (cappedLevels p prev best a.1))) ∈
-          pricedOffers p prev best base fee (capPrice cfg p renewal prev)
+          (offerPrice cfg p renewal prev best score (cappedLevels p prev best a.1))) ∈
+          pricedOffers p prev best base fee (offerPrice cfg p renewal prev best score)
       rw [min_eq_right hlt.le, sub_sub_cancel, selectedFee, ite_eq_left
         (show AlgScalar.lt s0 (inc - a.2) = true from decide_eq_true (sub_pos.mpr hlt))]
       exact ⟨hcost, rfl, Set.mem_insert_of_mem _ ⟨a.1,ha.1,rfl⟩⟩
@@ -704,24 +699,171 @@ theorem chooseLevelsHystRaw_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (
     let credit := refinementCredit cfg p edges tgt win prev
     let fee := proposalPrice cfg p renewal prev best base score
     let low := minimumOffer cfg p renewal prev best base score
-    score raw + selectedFee credit fee (capPrice cfg p renewal prev raw) = low ∧
+    score raw + selectedFee credit fee (offerPrice cfg p renewal prev best score raw) = low ∧
       score base + fee - credit = low ∧
-      (raw, selectedFee credit fee (capPrice cfg p renewal prev raw)) ∈
-        pricedOffers p prev best base fee (capPrice cfg p renewal prev) := by
+      (raw, selectedFee credit fee (offerPrice cfg p renewal prev best score raw)) ∈
+        pricedOffers p prev best base fee (offerPrice cfg p renewal prev best score) := by
   intro raw renewal best base score credit fee low
   refine refineLevels_minimum cfg p renewal prev best base score ?_
-  intro h j hj
+  intro _ j hj
   obtain ⟨_, hi⟩ := cappedLevels_grid_mem cfg p edges tgt win prev hs j hj
   have hmin := forecast_min_le cfg p edges tgt win _ hi hmax hs
-  have hcost : 0 ≤ capPrice cfg p renewal prev (cappedLevels p prev best j) := by
-    unfold capPrice
-    rw [ite_eq_right h]
-    exact le_max_left _ _
+  have hcost : 0 ≤ offerPrice cfg p renewal prev best score (cappedLevels p prev best j) := by
+    exact offerPrice_nonneg ..
   exact hmin.trans (le_add_of_nonneg_right hcost)
 
-/-- The raw command, including its nominal filling charge, competes with
-every common cap. When the search is skipped, the proposed score already
-attains the minimum of the unpriced grid, so no priced cap can beat it. -/
+private theorem jump_gap (guard carry full part : ℝ) (h : part ≤ full) :
+    max 0 (max guard part + carry) ≤ max 0 (max guard full + carry) ∧
+    max 0 (max guard full + carry) ≤ max 0 (max guard part + carry) + (full-part) := by
+  refine ⟨max_le_max le_rfl (add_le_add (max_le_max le_rfl h) le_rfl), ?_⟩
+  refine max_le (add_nonneg (le_max_left ..) (sub_nonneg.mpr h)) ?_
+  refine le_trans ?_ (add_le_add (le_max_right ..) le_rfl)
+  rw [add_right_comm]
+  refine add_le_add (max_le ?_ ?_) le_rfl
+  · exact (le_max_left ..).trans (le_add_of_nonneg_right (sub_nonneg.mpr h))
+  exact (show full = part + (full - part) by ring).le.trans
+    (add_le_add (le_max_right ..) le_rfl)
+
+omit [DecidableEq H] in
+/-- The guard can absorb some of the change of fill price. The carry
+is identical. No discount is available outside a recovery comparison. -/
+theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
+    (score : (Fin R → ℝ) → ℝ) (lv : Fin R → ℝ)
+    (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
+    let fee := offerPrice cfg p renewal prev best score lv
+    let full := capPrice cfg p renewal prev lv
+    let gap := if recoveryOffer cfg p prev best score = true ∧ score lv + fee < groupSilence cfg p
+      then (1 - retentionShare p) * transitionPrice cfg p prev lv else 0
+    fee ≤ full ∧ full ≤ fee + gap := by
+  dsimp only [offerPrice, capFee]
+  have ht := transitionPrice_nonneg cfg p prev lv hp
+  have hq := (retentionShare_bounds p).2
+  split
+  next h =>
+    obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp h
+    have hs : score lv + recoveryFee cfg p prev lv < groupSilence cfg p := of_decide_eq_true hb
+    have ho : ¬prev.isEmpty = true := by
+      intro e
+      simp only [recoveryOffer, e, ↓reduceIte, Bool.false_eq_true] at ha
+    rw [ite_eq_left (And.intro ha hs), capPrice, ite_eq_right ho, sub_mul, one_mul]
+    exact jump_gap _ _ _ _ (mul_le_of_le_one_left ht hq)
+  refine ⟨le_rfl, le_add_of_nonneg_right ?_⟩
+  split
+  · exact mul_nonneg (sub_nonneg.mpr hq) ht
+  exact le_rfl
+
+omit [DecidableEq H] in
+private theorem cap_covers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) :
+    largeStepPrice cfg p renewal prev lv + paidRetention cfg p prev lv ≤
+      capPrice cfg p renewal prev lv := by
+  by_cases hf : prev.isEmpty = true
+  · simp only [largeStepPrice, paidRetention, isLargeStep, capPrice, hf, Bool.not_true,
+      Bool.false_and, Bool.false_eq_true, ↓reduceIte, show (s0 : ℝ) = 0 from rfl, add_zero, le_refl]
+  unfold largeStepPrice paidRetention capPrice
+  rw [ite_eq_right hf]
+  split
+  · exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
+  rw [show (s0 : ℝ) = 0 from rfl, add_zero]
+  unfold initialPrice
+  rw [ite_eq_right hf]
+  exact le_max_left _ _
+
+/-- Bound the correction for the actual winner, including the case
+where the original incumbent wins at a different fee. -/
+theorem recoveryShortfall_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let best := chooseBayesErm cfg p edges tgt win
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+    let base := chooseLevelsHystBase cfg p edges tgt win prev
+    let low := minimumOffer cfg p (probeRenewal cfg p edges) prev best base score
+    recoveryShortfall cfg p edges tgt win prev ≤
+      if recoveryOffer cfg p prev best score = true ∧ low < groupSilence cfg p
+      then (1 - retentionShare p) * transitionPrice cfg p prev raw else 0 := by
+  intro cfg p raw best score base low
+  let renewal := probeRenewal cfg p edges
+  let inc := proposalPrice cfg p renewal prev best base score
+  let price := offerPrice cfg p renewal prev best score
+  let fee := selectedFee (refinementCredit cfg p edges tgt win prev) inc (price raw)
+  let gap := if recoveryOffer cfg p prev best score = true ∧ low < groupSilence cfg p
+    then (1 - retentionShare p) * transitionPrice cfg p prev raw else 0
+  have h := chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg
+  have hm : (raw,fee) ∈ pricedOffers p prev best base inc price := h.2.2
+  have heq : score raw + fee = low := h.1
+  have hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur :=
+    div_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le
+  have hg : 0 ≤ gap := by
+    unfold gap
+    split
+    · exact mul_nonneg (sub_nonneg.mpr (retentionShare_bounds p).2)
+        (transitionPrice_nonneg cfg p prev raw hp)
+    exact le_rfl
+  change fillShortfall (largeStepPrice cfg p renewal prev raw) (paidRetention cfg p prev raw) fee ≤ gap
+  refine (fillShortfall_le_iff ..).mpr ⟨hg, ?_⟩
+  rcases hm with he | ⟨j,_,he⟩
+  · have hlv : raw = base := congrArg Prod.fst he
+    have hf : fee = inc := congrArg Prod.snd he
+    rw [hlv, hf]
+    exact (base_price_spec dep la c hk edges tgt win prev).2.trans (le_add_of_nonneg_right hg)
+  have hlv : cappedLevels p prev best j = raw := congrArg Prod.fst he
+  have hf : price (cappedLevels p prev best j) = fee := congrArg Prod.snd he
+  rw [hlv] at hf
+  unfold gap
+  rw [← heq, ← hf]
+  exact (cap_covers cfg p renewal prev raw).trans (offerPrice_bounds cfg p renewal prev best score raw hp).2
+
+/-- The selected forecast plus the full physical price is at most
+the menu minimum plus the least correction for its winning fee. -/
+private theorem charged_minimum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let renewal := probeRenewal cfg p edges
+    let best := chooseBayesErm cfg p edges tgt win
+    let base := chooseLevelsHystBase cfg p edges tgt win prev
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+    score raw + (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) ≤
+      minimumOffer cfg p renewal prev best base score + recoveryShortfall cfg p edges tgt win prev := by
+  intro raw renewal best base score
+  have h := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hmax hs).1
+  rw [← h, add_assoc]
+  exact add_le_add le_rfl ((fillShortfall_le_iff _ _ _ _).mp le_rfl).2
+
+/-- When the selected fee leaves any fill unpaid, the minimum priced
+forecast is strictly cheaper than missing every sample. Restoring the
+full charge can cost at most the unamortized part of this very rise.
+This compares forecasts before descent, not realized playback. -/
+theorem recovery_forecast_lt_silence [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let best := chooseBayesErm cfg p edges tgt win
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+    let base := chooseLevelsHystBase cfg p edges tgt win prev
+    let renewal := probeRenewal cfg p edges
+    let low := minimumOffer cfg p renewal prev best base score
+    0 < recoveryShortfall cfg p edges tgt win prev →
+      low < groupSilence cfg p ∧
+      score raw + (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) <
+        groupSilence cfg p + (1 - retentionShare p) * transitionPrice cfg p prev raw := by
+  intro cfg p raw best score base renewal low hd
+  have h := recoveryShortfall_le dep la c hk edges tgt win prev
+  dsimp only at h
+  split at h
+  next he =>
+    exact ⟨he.2, (charged_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).trans_lt
+      (add_lt_add_of_lt_of_le he.2 h)⟩
+  exact (hd.not_ge h).elim
+
+/-- Compare the fully charged raw command with each common cap
+while keeping the amount deferred during recovery explicit. -/
 theorem chooseLevelsHystRaw_price_le_cap [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
@@ -733,15 +875,12 @@ theorem chooseLevelsHystRaw_price_le_cap [WorldPrior ℝ] (dep : Deployment H R)
     let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     ∀ j ≤ max 1 p.knobs.latGrid, score raw +
       (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) ≤
-      capCost cfg p renewal prev best score j := by
+      capCost cfg p renewal prev best score j + recoveryShortfall cfg p edges tgt win prev := by
   intro cfg p raw renewal best score j hj
   let base := chooseLevelsHystBase cfg p edges tgt win prev
-  have hp := refineLevels_price_le cfg p renewal prev best base score
-    (base_price_spec dep la c hk edges tgt win prev).2
-  have he := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2.1
-  exact (le_sub_iff_add_le.mpr hp).trans (he.trans_le
-    ((minimumOffer_isLeast cfg p renewal prev best base score).2
-      (Set.mem_insert_of_mem _ ⟨j,hj,rfl⟩)))
+  refine (charged_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).trans ?_
+  exact add_le_add ((minimumOffer_isLeast cfg p renewal prev best base score).2
+    (Set.mem_insert_of_mem _ ⟨j,hj,rfl⟩)) le_rfl
 
 /-- The combined charge on the actual raw command pays for large moves
 and deducts the best available credit on the intermediate grid. -/
@@ -758,16 +897,16 @@ theorem hold_add_largeStep_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+
   let base := chooseLevelsHystBase cfg p edges tgt win prev
   let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
   let best := chooseBayesErm cfg p edges tgt win
-  obtain ⟨hb, hp⟩ := base_price_spec dep la c hk edges tgt win prev
-  have hr : score raw + (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) +
-      refinementCredit cfg p edges tgt win prev ≤
-      score base + proposalPrice cfg p renewal prev best base score :=
-    refineLevels_price_le cfg p renewal prev best base score hp
+  have hb := (base_price_spec dep la c hk edges tgt win prev).1
+  have hr := charged_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg
+  have hm := (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2.1
+  dsimp only at hr hm
+  rw [← hm] at hr
   change decisionHoldCharge cfg p edges tgt win prev -
     (score base + proposalPrice cfg p renewal prev best base score - score raw) +
     largeStepPrice cfg p renewal prev raw ≤
       baseSwitchAllowance cfg p edges tgt win prev - refinementCredit cfg p edges tgt win prev -
-        paidRetention cfg p prev raw
+        paidRetention cfg p prev raw + recoveryShortfall cfg p edges tgt win prev
   linarith only [hb, hr]
 
 /-- Price a commitment from the forgone forecast improvement and the additional
@@ -793,7 +932,8 @@ def senderCapExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParam
   let score := evalBayesErmScore cfg p
     (fun r => speakerMissFactor cfg p t.edges t.lastTarget r (win r)) t.lastTarget
   let raw := chooseLevelsHystRaw cfg p t.edges t.lastTarget win s.levels
-  capCost cfg p renewal s.levels best score (min k (max 1 p.knobs.latGrid)) - score best -
+  capCost cfg p renewal s.levels best score (min k (max 1 p.knobs.latGrid)) +
+    recoveryShortfall cfg p t.edges t.lastTarget win s.levels - score best -
     paidRetention cfg p s.levels raw
 
 private theorem add_floor_fee {applied raw best floor fee excess : ℝ} (adj hold : ℝ)

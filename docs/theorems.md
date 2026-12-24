@@ -796,7 +796,75 @@ checks admissibility under the supplied law. The missed-audio comparison
 uses bounds on the mute and discontinuity rates inside the RTT gate.
 Those rate bounds remain obligations for a complete cost estimate.
 
-#### Pricing a predicted miss
+#### Recovering from a stalled deadline
+
+At each decision, let B be the minimum forecast loss on the grid and
+O the forecast loss at the previous grid levels. Both are sums over R
+speakers. Let T be the full jump threshold for the minimizer.
+After startup, [the sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses the following test for an alternative to holding.
+
+```text
+O ≥ R × c.missed × rate    and    0 < O − B ≤ T
+```
+
+Write N = R × c.missed × rate for the nominal group price of silence.
+O uses the previous levels rounded down to the grid. Timing cost or
+rounding can trigger the test while the receivers still play. Conversely,
+a healthy speaker can keep O below N while another speaker is stalled.
+The test uses the sender's information before the next playback window.
+The forecast includes a possible interruption per missed block.
+Continued silence has no interruptions, so the old forecast can exceed N.
+
+For a cap proposal let F denote the transition price, G the speed guard
+and P the retained delay price. The ordinary cap fee is
+max(0, max(G, F) + P). In recovery the sender considers a second price
+with q = 1 − exp(−decisionRenewalRate × ermRoundDur).
+
+```text
+discounted fee = max(0, max(G, q F) + P)
+use this fee only if forecast(cap) + discounted fee < N
+```
+
+This spreads a one-time fill over the same discounted duration as the
+retention reserve. A tie, a cap that fails the test and any decision
+outside recovery keep their ordinary fees. The incumbent and the
+opening decision keep their existing fees.
+
+[`chooseLevelsHystRaw_minimum`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
+compares the incumbent with all common caps, including a possible tie
+at different fees on the same commands. Write f for the selected fee.
+The nominal charges due on that selection are the posted fill A and
+the retained price C. The least nonnegative correction is
+
+```text
+D = max(0, A + C − f).
+```
+
+`fillShortfall_le_iff` proves minimality. `recoveryShortfall_le` bounds
+D by (1 − q) F when recovery is active and the minimum priced forecast
+is below N. It bounds D by zero otherwise.
+`recovery_forecast_lt_silence` gives two consequences whenever D > 0.
+
+```text
+forecast(raw) + f     < N
+forecast(raw) + A + C < N + (1 − q) F
+```
+
+The second comparison shows the exposure before the forecast is even
+tested against playback. The full charge can exceed the forecast saving.
+The window proof restores D once when it bounds the fill, including the
+comparison with each alternative cap. The evaluator reports how many
+recovery comparisons had positive exposure in the window and the
+time-weighted cost restored to the switching allowance per speaker.
+
+[`sender_future_gap_le_cap`](../lean/Unisono/Solutions/Adaptive/UnifiedTightBlockLoss.lean)
+uses the same decision-time fees when comparing future delivery scores.
+The price difference, descent limit, forecast error, reporting error
+and change in delivery conditions remain. Minimizing the forecast menu
+does not prove that recovery improves realized playback or expected cost.
+
+### Pricing a predicted miss
 
 At deadline L, let q be the sender's miss forecast, M the cost of
 one miss per slot plus one interruption per block, and T the timing cost
@@ -980,9 +1048,9 @@ For large positive cutoffs `endpointTailLower` evaluates the tail
 directly to avoid subtracting a rounded CDF from one.
 
 Let J₁(h) be `admittedRttMeanLower`, a lower bound on E[τ 1{τ ≤ h}].
-For h > 0, `forwardMeanLower` takes the larger of (J₁(h) + h Q(h))/2
-and the earlier bound from the
-smaller direction used for clock correction. For h = 0 it returns zero.
+The shared `clippedRttMeanLower` adds h Q(h) to J₁(h). For h > 0,
+`forwardMeanLower` takes the larger of half this sum and the smaller
+direction estimate used for clock correction. For h = 0 it returns zero.
 With m equal to this lower bound on E[δ], the per-speaker rate in the
 [shared kernel](../lean/Unisono/Bellman/Kernel.lean) is
 
@@ -1354,8 +1422,9 @@ bound the integration loss for exact clipped delays by h²/4 and prove
 that C is a lower bound on the expected saving. The h²/4 term covers
 only discretization. The RTT tail and split estimates have their own
 slack. [The timing proof](../lean/Unisono/Bellman/Timing.lean) uses Qⱼ
-in the command-based frame charge. The alternative joint calculation
-can still set the final bound.
+for command-based synchronization, the separate latency charge and
+tracking in both calculations. When tracking is free the joint calculation
+can set the final bound independently of Qⱼ.
 
 The full population enters this expectation, including paths where
 playback never starts. The receiver needs no physical delay inputs.

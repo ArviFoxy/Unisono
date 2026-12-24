@@ -270,11 +270,16 @@ level vector at a different price. Both offers then remain eligible. -/
 def minimumOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best base : Fin R → K) (score : (Fin R → K) → K) : K :=
   menuMinimum p prev best base (proposalPrice cfg p renewal prev best base score)
-    (capPrice cfg p renewal prev) score
+    (offerPrice cfg p renewal prev best score) score
 
 /-- Strict improvements replace the incumbent. A tie keeps its fee. -/
 def selectedFee (credit incumbent capped : K) : K :=
   if AlgScalar.lt s0 credit then capped else incumbent
+
+/-- The recovery fee ranks commands. Restore any difference before the
+full transition and carry are charged to the window. -/
+def fillShortfall (posted carry fee : K) : K :=
+  sMax s0 (sSub (sAdd posted carry) fee)
 
 /-- Transfer a priced comparison into the unpriced forecast used by
 playback. Remove the winning fee once and keep the signed score change
@@ -358,7 +363,7 @@ def menuLoss (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
   let shift := fun x => sSub (delivered x) (forecast x)
   let unpriced := menuMinimum p prev best base s0 (fun _ => s0)
   let available := unpriced delivered
-  let priced := menuMinimum p prev best base incumbent (capPrice cfg p renewal prev) delivered
+  let priced := menuMinimum p prev best base incumbent (offerPrice cfg p renewal prev best forecast) delivered
   ⟨sSub (sAdd (delivered raw) winnerFee) priced,
    sSub (sSub priced available) winnerFee,
    sSub available caps.independent,

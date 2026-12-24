@@ -406,10 +406,24 @@ gives the remaining timing charge for any weights.
 To see why the sender kept a deadline, add `--trace-levels` to a
 replay. After startup, `gridGain` is the reduction in forecast cost
 from switching the previous grid levels to `bestMs`. The score sums
-over speakers. When `largeProposal=true`, the full switch requires
+over speakers. When `largeProposal=true`, the first stage accepts a full switch for
 `gridGain > jumpThreshold`. If the gain falls short or ties, the
 sender tries a limited step and can keep the previous grid levels.
 Small proposals go straight to the next comparison.
+
+When `recovery=true`, the previous grid levels cost at least as much
+as silence in the forecast and the best improvement is positive but
+at most the full switching threshold. For each alternative deadline,
+the sender tries spreading the fill cost over the forecast holding time.
+It keeps the speed guard and the charge for carrying delay. Only a
+deadline that **beats silence after these charges** gets the discount.
+The original proposal keeps its own fee.
+
+Compare `rawScore + fee` with `groupSilence` for the whole group.
+The earlier `nominalSilence` field is per speaker. `deferredFill`
+is the amount restored in the window accounting to cover the full
+transition. The [sender comparison](docs/theorems.md#recovering-from-a-stalled-deadline)
+explains why a forecast win can still lose on actual playback.
 
 `baseMs` shows the result of that first choice, `rawMs` includes the
 search over intermediate deadlines, and `chosenMs` includes the limit

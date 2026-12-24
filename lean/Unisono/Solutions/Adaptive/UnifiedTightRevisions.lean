@@ -59,7 +59,9 @@ private theorem same_opening [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     refineLevels cfg p a [] best best score = refineLevels cfg p b [] best best score := by
   have hcost : capCost cfg p a [] best score = capCost cfg p b [] best score := by
     funext j
-    simp only [capCost, capPrice, initialPrice, he]
+    simp only [capCost, pricedCap, capFee, recoveryOffer, List.isEmpty_nil, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte, capPrice, initialPrice, he]
+  unfold capCost at hcost
   simp only [refineLevels, proposalPrice, initialPrice, he, hcost, List.isEmpty_nil,
     Bool.true_or, ite_true]
 
@@ -1587,7 +1589,8 @@ def reserveAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPara
     retentionReserve cfg p prev best
   let raw := chooseLevelsHystRaw cfg p edges tgt win prev
   (switchBudget prev.isEmpty initial full gain - refinementCredit cfg p edges tgt win prev -
-    paidRetention cfg p prev raw, retentionCredit cfg p prev best gain)
+    paidRetention cfg p prev raw + recoveryShortfall cfg p edges tgt win prev,
+    retentionCredit cfg p prev best gain)
 
 theorem switchAllowance_add_credit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
@@ -1600,9 +1603,11 @@ theorem switchAllowance_add_credit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p
     (initialPrice cfg p (probeRenewal cfg p edges) prev best) (score (previousGrid p prev) - score best)
   refine ⟨hc.1, ?_⟩
   dsimp only [reserveAllowance, switchAllowance, baseSwitchAllowance]
-  rw [sub_add_eq_add_sub, sub_add_eq_add_sub]
-  exact congrArg (fun a => a - refinementCredit cfg p edges tgt win prev -
-    paidRetention cfg p prev (chooseLevelsHystRaw cfg p edges tgt win prev)) hc.2.2
+  have transfer {a b d : ℝ} (credit fee short : ℝ) (h : a + b = d) :
+      a - credit - fee + short + b = d - credit - fee + short := by
+    rw [← h]
+    ring
+  exact transfer _ _ _ hc.2.2
 
 /-- Gross comparison before amortizing the reserve, and the credit
 earned by amortizing it on the same reported window. Both are weighted

@@ -2491,6 +2491,8 @@ structure WindowAudit where
   bufferPrice : Float := 0
   jumpGain : Float := 0
   switchCap : Float := 0
+  recoveryOffers : Nat := 0
+  deferredFill : Float := 0
   paidRetention : Float := 0
   paidTail : Float := 0
   proposalReserve : Float := 0
@@ -2565,6 +2567,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let mut bufferPrice := 0.0
   let mut jumpGain := 0.0
   let mut switchCap := 0.0
+  let mut recoveryOffers := 0
+  let mut deferredFill := 0.0
   let mut paidTotal := 0.0
   let mut paidTail := 0.0
   let mut proposalReserve := 0.0
@@ -2692,14 +2696,18 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
       beyondWindow cfg p (raw r - assocGet d.previous r 0)).sum else 0
     unless tail.isFinite && 0 ≤ tail && tail ≤ paid + epsilon do
       throw s!"Unfunded price beyond the history window at {d.start}, tail={tail}, price={paid}"
-    let budget := current - credit - paid
+    let stepPrice := offerPrice cfg p d.renewal d.previous proposed forecast raw
+    let fee := selectedFee credit incumbent stepPrice
+    let deferred := fillShortfall buffer paid fee
+    let recover := recoveryOffer cfg p d.previous proposed forecast
+    let budget := current - credit - paid + deferred
     unless paid.isFinite && 0 ≤ paid && hold + buffer ≤ budget + epsilon do
       throw s!"Unfunded retained delay at {d.start}, price={paid}, budget={budget}"
     let allowance := fillAllowance cfg p delayCredit residual budget hold
     unless allowance.isFinite && p.weights.missed * cfg.rate * added ≤ allowance + epsilon do
       throw s!"Switch allowance exceeded at {d.start}, increase={added}, allowance={allowance}"
     let saving := fillCredit cfg p delayCredit residual budget hold relief
-    let gross := fillAllowance cfg p delayCredit residual (fullCharge - credit - paid) hold
+    let gross := fillAllowance cfg p delayCredit residual (fullCharge - credit - paid + deferred) hold
     unless saving.isFinite && 0 ≤ saving && saving ≤ p.knobs.ermRoundDur * relief &&
         (allowance + saving - gross).abs ≤ 1e-8 * (1 + gross.abs + p.knobs.ermRoundDur * reserve) do
       throw s!"Incorrect credit for refill at {d.start}, net={allowance}, saving={saving}, gross={gross}"
@@ -2750,14 +2758,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let extra := ((List.finRange R).map fun r => retainedDelivery cfg p
       (d.factors.getD r.val []) (d.raw.getD r.val 0) (grid.getD r.val 0)).sum
     let stepGain := score old - score d.raw
-    let stepPrice := capPrice cfg p d.renewal d.previous raw
     let priced := hold + (price - extra) + prior + reporting + drift - v.rejected
     let timely := evalBayesErmScoreList cfg p onTime d.target grid
     let command := timely + lift
     -- Check the actual list implementation against the full menu, even
     -- when the sender avoided the search by proving the incumbent unbeatable.
     let opt := minimumOffer cfg p d.renewal d.previous proposed statusQuo forecast
-    let fee := selectedFee credit incumbent stepPrice
     let excess := offerExcess opt fee (score best) (score grid) (score d.raw)
     let later := fun lv => evalBayesErmScoreList cfg p future d.target ((List.finRange R).map lv)
     let rows := fun r : Fin R => future.getD r.val []
@@ -2795,7 +2801,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
         (loss.regret + loss.priceShift + loss.restriction - gap).abs ≤ err do
       throw s!"Inconsistent offer losses at {lo}, gap={gap}, regret={loss.regret}, search={loss.search}, descent={loss.descent}"
     unless opt.isFinite && fee.isFinite && (score d.raw + fee - opt).abs ≤ compareTol &&
-        (score base + incumbent - credit - opt).abs ≤ compareTol && buffer + paid ≤ fee + compareTol &&
+        (score base + incumbent - credit - opt).abs ≤ compareTol && buffer + paid ≤ fee + deferred + compareTol &&
+        (deferred ≤ compareTol || (credit > 0 && recover && forecast raw + fee < groupSilence cfg p)) &&
         (excess - v.hysteresis).abs ≤ compareTol do
       throw s!"Selected offer at {lo} differs from minimum {opt}, fee={fee}"
     unless (debit + command - (v.applied + lift)).abs ≤ tol &&
@@ -2809,7 +2816,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
         gap + lift + buffer ≤ priced + (budget - hold) + tol &&
         selected == d.raw && credit ≥ 0 && saved + tol ≥ credit && hold ≥ -tol &&
         (d.raw == base || (credit > 0 && (saved - credit - stepPrice).abs ≤ tol)) &&
-        (!large || (buffer ≤ stepPrice + tol && stepPrice < stepGain + tol)) do
+        (!large || (buffer ≤ fee + deferred + tol && fee < stepGain + tol)) do
       throw s!"Invalid switch price at block {lo}, raw={rawLoss}, hold={hold}, floor={price}, total={v.hysteresis}"
     unless gap.isFinite && check.isFinite && bound.isFinite && (gap-bound).abs ≤ tol &&
         (v.prior - prior).abs ≤ tol && (v.reporting - reporting).abs ≤ tol && (v.drift - drift).abs ≤ tol &&
@@ -2857,6 +2864,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     scoreSaved := scoreSaved + f*saved
     capCredit := capCredit + f*credit
     switchCap := switchCap + f*budget
+    if recover && hi > lo then recoveryOffers := recoveryOffers + 1
+    deferredFill := deferredFill + f*deferred
     paidTotal := paidTotal + f*paid
     paidTail := paidTail + f*tail
     proposalReserve := proposalReserve + f*reserve
@@ -2911,7 +2920,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   return ⟨acc,uncovered,priorCap,excludedPrior,restoredTiming,intervalCap,directBound,rawGap,floorCap,gridShift,fractionalShift,retained,heldDelay,
     lateDebit,max 0 lateCap,pricedLateCap,winningFee,limiterShift,waiting,menu,openingRegret,openingRestriction,openingCommonCap,
     scale*(max 0 limit),scale*(max 0 extended),scale*outside.toFloat,scoreSaved,capCredit,holdCeiling,
-    bufferPrice,jumpGain,switchCap,paidTotal,paidTail,proposalReserve,renewalCredit,holdCap,pricedBound,
+    bufferPrice,jumpGain,switchCap,recoveryOffers,deferredFill,paidTotal,paidTail,proposalReserve,renewalCredit,holdCap,pricedBound,
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
     fillSaving*perSecond/cfg.rate,roundSaving*perSecond/cfg.rate,
@@ -2957,6 +2966,13 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
     let jump := jumpTrace cfg p old.levels (fun r => best.getD r.val 0) gain
     let (_,credit) := refineLevelsList cfg p renewal factors st.lastTarget old.levels best base
+    let forecast := fun lv => score ((List.finRange R).map lv)
+    let proposed := fun r : Fin R => best.getD r.val 0
+    let selected := fun r : Fin R => raw.getD r.val 0
+    let fee := selectedFee credit
+      (proposalPrice cfg p renewal old.levels proposed (fun r => base.getD r.val 0) forecast)
+      (offerPrice cfg p renewal old.levels proposed forecast selected)
+    let posted := largeStepPrice cfg p renewal old.levels selected
     let carry := retentionPrice cfg p old.levels (fun r => best.getD r.val 0)
     let chosenCarry := retentionPrice cfg p old.levels (fun r => chosen.getD r.val 0)
     let paid := paidRetention cfg p old.levels (fun r => raw.getD r.val 0)
@@ -2964,7 +2980,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let relief := retentionCredit cfg p old.levels (fun r => best.getD r.val 0) gain
     let tail := fun (lv : List Float) => if allowDownwardJump cfg p then 0 else
       retentionShare p * ((List.finRange R).map fun r => beyondWindow cfg p (lv.getD r.val 0 - assocGet old.levels r 0)).sum
-    msg := msg ++ s!" {jump} netSaving={credit} proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
+    let recovery := recoveryOffer cfg p old.levels proposed forecast
+    let deferred := fillShortfall posted paid fee
+    msg := msg ++ s!" {jump} netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
+      s!" proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
@@ -4141,6 +4160,53 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       score best < score pick.1 && score pick.1 + capPrice cfg p 0 old pick.1 < score best + threshold)
     "an accepted full rise can lose to a shorter refill even when it has the best unpriced forecast"
 
+  let silence := 2 * p.weights.missed * cfg.rate
+  let stalled (cost gain : Float) (lv : Fin 2 → Float) :=
+    if lv 0 < 1 then cost else cost - gain
+  let full := capPrice cfg p 0 old best
+  let offer := offerPrice cfg p 0 old best (stalled silence threshold) best
+  let saving := (full + offer) / 2
+  let frozen := stalled silence saving
+  let base := previousGrid p old
+  let replay := refineLevels cfg p 0 old best base frozen
+  let deferred := fillShortfall (largeStepPrice cfg p 0 old best) (paidRetention cfg p old best) offer
+  check (offer < saving && saving < full && recoveryOffer cfg p old best frozen &&
+      !recoveryOffer cfg p [] best frozen && !recoveryOffer cfg p old best (stalled silence 0) &&
+      !recoveryOffer cfg p old best (stalled (silence/2) saving) &&
+      !recoveryOffer cfg p old best (stalled silence (2*threshold)) &&
+      replay.1 0 == 1 && replay.1 1 == 1 && close replay.2 (saving-offer) &&
+      deferred > 0 && close (offer + deferred) full && offer + deferred/2 < full)
+    "recover a stalled deadline, keep a working schedule protected and repay the full fill"
+  -- The extra price of interruptions can make holding costlier than
+  -- silence. A cap that only ties silence after fees cannot defer a fill.
+  let tie := stalled (silence + saving - offer) saving
+  let held := refineLevels cfg p 0 old best base tie
+  let expensive := stalled (silence + saving) saving
+  check (groupSilence cfg p == silence && recoveryOffer cfg p old best tie &&
+      close (tie best + offer) silence && offerPrice cfg p 0 old best tie best == full &&
+      offerPrice cfg p 0 old best expensive best == full &&
+      held.1 0 == 0 && held.2 == 0 && minimumOffer cfg p 0 old best base tie == tie base)
+    "keep the incumbent and its zero fee when the discounted cap only ties silence"
+  -- In the gradual branch the guard binds at the intermediate cap.
+  -- Its positive carry must be paid even after spreading the fill.
+  let mid := cappedLevels slow old best 3
+  let guard := 2 * cfg.rate * slow.knobs.speedBound
+  let carry := paidRetention cfg slow old mid
+  let posted := largeStepPrice cfg slow 0 old mid
+  let midFee := recoveryFee cfg slow old mid
+  let topFee := recoveryFee cfg slow old best
+  let forecast := fun lv : Fin 2 → Float =>
+    if lv 0 < mid 0 then silence else if lv 0 < 1 then silence/2 else silence/2 - (topFee-midFee)/2
+  let win := refineLevels cfg slow 0 old best base forecast
+  let charge := offerPrice cfg slow 0 old best forecast win.1
+  let result := menuLoss cfg slow 0 old best base win.1 forecast (fun _ => silence)
+    charge ⟨silence,silence⟩ silence silence
+  check (carry > 0 && guard < posted && retentionShare slow * posted < guard &&
+      close midFee (guard + carry) && topFee > midFee && win.1 0 == mid 0 && win.1 1 == mid 1 &&
+      win.2 > 0 && charge == midFee && close (fillShortfall posted carry charge) (posted - guard) &&
+      close result.regret charge && close result.priceShift (-charge))
+    "recover at a shorter cap, retain the speed and carry charges, and restore only unpaid fill"
+
 private def testSplitCredit (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (pi bMax hostTilt : Float) (pairs : Nat) : IO Unit := do
   let firstZ := hostTilt / (2 * Float.sqrt 2)
@@ -4594,15 +4660,26 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let shiftedCaps := clockSaving 5 1 3 (fun cap : Float => min (cap+1) 1.5)
   check (close (exactSaving - path 1.5 3) (1/4) && shiftedCaps > exactSaving)
     "shifted cap observations must violate the squared clock deduction"
+  -- A lower estimate may decrease with the cap even though the true
+  -- clipped mean is increasing. Test both choices of the maximum.
+  let endpoint := clockSaving 5 1 1 (fun cap : Float => if cap == 4 then 1 else 0)
+  let interior := clockSaving 5 1 1 (fun cap : Float => if cap == 2 then 1 else 0)
+  check (endpoint == 6 && interior == 4)
+    "a weak estimate at one cap must not erase a stronger endpoint or interior bound"
   check (clippedRttMeanLower pi 0 1 == 0 && clippedRttMeanLower pi (-1) 1 == 0 &&
     clippedRttMeanLower pi (1-retained) 1 > admittedRttMeanLower pi (1-retained) 1)
     "a long path still contributes the cap to the clipped RTT mean"
+  -- At one pair there are two trapezoids. Compare their coefficients
+  -- directly, without assuming monotonicity of the mean estimate.
+  let half := (1-retained)/2
+  let midpoint := propagationMeanLower pi half 1
+  let integrated := (2*retained + half)*mean + (2*half)*midpoint
   check (clockReserve 1 cfg.rate { p.weights with sync := 0 } == 1 &&
     clockReserve 1 cfg.rate { p.weights with sync := 1, missed := 1 } == 1 &&
     close retained (Float.sqrt (Float.exp maxClockLogRateK) / 2) &&
     fixedClockRms pi 1 1 1 == 1 && fixedClockRms pi 0 0 1 == 0 &&
     mean > 0 && retained < rms && rms < 1 && close (1-rms*rms) saved &&
-    saved ≥ (1+retained)*mean && saved < 2*mean)
+    close saved (max ((1+retained)*mean) integrated))
     "retain the skip price, and deduct only a lower bound on the squared error saved"
   check (close (guardLatency gated) 4 && close (guardLatency { gated with syncErrGate := 3 }) 5 &&
     close (lateRms sameHost p p.weights pi 1 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
@@ -7564,7 +7641,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       t.audit.terms.applied - t.audit.terms.alternative + weights.missed*t.audit.grossRise)} " ++
       s!"fill allowance {mean (·.audit.fillLimit)} bound {mean (fun t => t.audit.pricedBound + t.audit.fillLimit)}")
     IO.println (s!"  one-round fill at stored levels {mean (·.audit.fullBuffer)} " ++
-      s!"above decision price {mean (fun t => t.audit.fullBuffer - t.audit.bufferPrice)}")
+      s!"above posted fill {mean (fun t => t.audit.fullBuffer - t.audit.bufferPrice)}")
+    IO.println (s!"  recovery comparisons with exposure {mean (fun t => t.audit.recoveryOffers.toFloat)} " ++
+      s!"deferred fill restored in switch cap {mean (·.audit.deferredFill)}")
     IO.println (s!"  hold cap {mean (·.audit.holdCap)} " ++
       s!"gap using hold and floor prices {mean (·.audit.pricedBound)}")
     IO.println s!"  retained delay deducted from switch cap {mean (·.audit.paidRetention)}"

@@ -998,7 +998,7 @@ private theorem menuLoss_margins [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p :
     (forecast future : (Fin R → ℝ) → ℝ) (winnerFee : ℝ) (caps : CapMinima ℝ)
     (reachable benchmark : ℝ) :
     let inc := proposalPrice cfg p renewal prev best base forecast
-    let fee := capPrice cfg p renewal prev
+    let fee := offerPrice cfg p renewal prev best forecast
     let offers := pricedOffers p prev best base inc fee
     let delivered := fun x => future (projectOffer cfg p prev x)
     let loss := menuLoss cfg p renewal prev best base raw forecast future winnerFee caps reachable benchmark
@@ -1088,7 +1088,7 @@ def senderReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   let base := chooseLevelsHystBase cfg p t.edges t.lastTarget win s.levels
   let x := refineLevels cfg p renewal s.levels best base score
   let inc := proposalPrice cfg p renewal s.levels best base score
-  let price := capPrice cfg p renewal s.levels
+  let price := offerPrice cfg p renewal s.levels best score
   let fee := selectedFee x.2 inc (price x.1)
   let future := evalBayesErmScore cfg p receipts t.lastTarget
   let start := projectOffer cfg p s.levels best
@@ -1568,7 +1568,7 @@ def senderOfferExcess [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPar
   let x := refineLevels cfg p renewal s.levels best base score
   let low := minimumOffer cfg p renewal s.levels best base score
   let fee := selectedFee x.2 (proposalPrice cfg p renewal s.levels best base score)
-    (capPrice cfg p renewal s.levels x.1)
+    (offerPrice cfg p renewal s.levels best score x.1)
   let limited := chooseLevelsGrid cfg p t.edges t.lastTarget win s.levels
   offerExcess low fee (score best) (score limited) (score x.1)
 
@@ -1606,14 +1606,14 @@ theorem sender_future_gap_le_cap [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo 
     let renewal := probeRenewal cfg p t.edges
     let x := refineLevels cfg p renewal s.levels best base score
     let fee := selectedFee x.2 (proposalPrice cfg p renewal s.levels best base score)
-      (capPrice cfg p renewal s.levels x.1)
+      (offerPrice cfg p renewal s.levels best score x.1)
     let alt := cappedLevels p s.levels best k
     let span := commitmentRange dep la c kn w lo hi N n
     let past := deliveredWindow dep la c kn w (feedbackStart dep la c kn w n) s.capCount
     let future := deliveredWindow dep la c kn w span.1 span.2
     let v := storedTerms cfg p s t past future alt
     committed s t = true →
-      v.applied - v.alternative ≤ capPrice cfg p renewal s.levels alt - fee +
+      v.applied - v.alternative ≤ offerPrice cfg p renewal s.levels best score alt - fee +
         (score (storedGrid p t) - score x.1) + v.prior + v.reporting + v.drift := by
   intro cfg p s t win score best base renewal x fee alt span past future v hc
   have hg := sender_grid_eq dep la c kn w hk n hc
@@ -1630,7 +1630,7 @@ theorem sender_future_gap_le_cap [WorldPrior ℝ] (hk : TightKnobsValid kn) (lo 
     simp only [hsub]
     ring
   let low := minimumOffer cfg p renewal s.levels best base score
-  have hmin : low ≤ score alt + capPrice cfg p renewal s.levels alt :=
+  have hmin : low ≤ score alt + offerPrice cfg p renewal s.levels best score alt :=
     (minimumOffer_isLeast cfg p renewal s.levels best base score).2
       (Set.mem_insert_of_mem _ ⟨k, hkcap, rfl⟩)
   have shift : senderOfferExcess cfg p s t =

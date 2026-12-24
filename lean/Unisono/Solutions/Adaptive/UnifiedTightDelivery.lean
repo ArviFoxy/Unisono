@@ -3640,6 +3640,19 @@ theorem decisionHoldCharge_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   · exact add_nonneg (le_max_left ..) le_rfl
 
 omit [DecidableEq H] in
+theorem offerPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
+    (score : (Fin R → ℝ) → ℝ) (lv : Fin R → ℝ) :
+    0 ≤ offerPrice cfg p renewal prev best score lv := by
+  unfold offerPrice capFee
+  split
+  · exact le_max_left _ _
+  unfold capPrice
+  split
+  · exact initialPrice_nonneg ..
+  exact le_max_left _ _
+
+omit [DecidableEq H] in
 /-- The credit is the improvement after accounting for the initial fill
 or the new switch price. The first search always covers every cap. -/
 theorem refineLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -3647,7 +3660,7 @@ theorem refineLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     let x := refineLevels cfg p renewal prev best base score
     let incumbent := score base + proposalPrice cfg p renewal prev best base score
     0 ≤ x.2 ∧ score x.1 + x.2 ≤ incumbent ∧
-      (x = (base, 0) ∨ score x.1 + capPrice cfg p renewal prev x.1 + x.2 = incumbent) ∧
+      (x = (base, 0) ∨ score x.1 + offerPrice cfg p renewal prev best score x.1 + x.2 = incumbent) ∧
       (prev.isEmpty ∨ score best < incumbent → ∀ j ≤ max 1 p.knobs.latGrid,
         incumbent - x.2 ≤ capCost cfg p renewal prev best score j) := by
   let cost := capCost cfg p renewal prev best score
@@ -3655,12 +3668,9 @@ theorem refineLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
   have hspec := cheapestCap_spec (max 1 p.knobs.latGrid) cost
   let lv := cappedLevels p prev best offer.1
   let inc := score base + proposalPrice cfg p renewal prev best base score
-  have he : offer.2 = score lv + capPrice cfg p renewal prev lv := hspec.2.1
-  have hc : 0 ≤ capPrice cfg p renewal prev lv := by
-    unfold capPrice
-    split
-    · exact initialPrice_nonneg ..
-    exact le_max_left _ _
+  have he : offer.2 = score lv + offerPrice cfg p renewal prev best score lv := hspec.2.1
+  have hc : 0 ≤ offerPrice cfg p renewal prev best score lv := by
+    exact offerPrice_nonneg ..
   have hb : score base + 0 ≤ inc := by
     refine add_le_add le_rfl (show 0 ≤ proposalPrice cfg p renewal prev best base score from ?_)
     unfold proposalPrice acceptedPrice
@@ -3673,7 +3683,7 @@ theorem refineLevels_spec [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
   · split
     next h =>
       have hlt : offer.2 < inc := of_decide_eq_true h
-      have hx : score lv + capPrice cfg p renewal prev lv + (inc - offer.2)
+      have hx : score lv + offerPrice cfg p renewal prev best score lv + (inc - offer.2)
           = inc := by rw [← he, add_sub_cancel]
       refine ⟨sub_nonneg.mpr hlt.le, ?_, Or.inr hx, fun _ j hj => ?_⟩
       · exact (add_le_add_left (le_add_of_nonneg_right hc) _).trans_eq hx
