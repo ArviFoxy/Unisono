@@ -893,9 +893,10 @@ Computing these quantities for the live controller remains open.
 
 The [capture proof](../lean/Unisono/Bellman/Capture.lean) prices the
 wait for the complete block containing the last lookahead sample.
-Let the source block size be B, lookahead be A, nominal rate be r,
-and shortest and longest sample periods be p and P. For position j in
-the block, the last required capture index and unavoidable delay are
+Let the source block size be B, lookahead be A and nominal rate be r.
+The shortest and longest sample periods are p = exp(−κ)/r and
+P = exp(κ)/r. For position j in the block, the last required capture
+index and unavoidable delay are
 
 ```text
 m(j) = B (⌊(j + A − 1)/B⌋ + 1) − 1
@@ -937,10 +938,11 @@ The same arrival comparison also prices propagation. Let Z be
 `captureCap`, z the handover cap in [0, Z], and J the capture-only
 expression before taking its positive part. At a remote speaker reserve
 h = (Z − z)/(a p) seconds if a > 0. Set h = 0 for local speakers or
-zero latency price. On each path let δ be the smaller directional
-propagation time, scaled by exp(−κ) and clipped at h. The charge per
-crossing can increase by q = a p max(0, δ − P). The extra subtraction
-of P allows for interpolation even when the block wait was short.
+zero latency price. Write τ for the base round trip and x for the
+forward share of τ in seconds. On each path let δ = min(h, x).
+The charge per crossing can increase by q = a p max(0, δ − P).
+The extra subtraction of P allows for interpolation even when the
+block wait was short.
 
 `Arrival.transit_le_usable` bounds the first delivery from below.
 Each complete block earns B q more, with omission cap z + q ≤ Z.
@@ -949,8 +951,30 @@ when D ≥ s. The unfinished blocks, propagation at the horizon and
 initial speaker offsets have an integrable cost independent of the
 horizon. The proof averages first and then takes the long-run limit.
 
-With m = `propagationMeanLower` evaluated at h, the resulting
-per-speaker rate in the [shared kernel](../lean/Unisono/Bellman/Kernel.lean) is
+The [forward delay proof](../lean/Unisono/Bellman/Forward.lean)
+negates the Gaussian draw for the directional split. This preserves
+the law, holds τ and the spread of the split fixed, and exchanges x
+with τ − x. Since min(h, x) + min(h, τ − x) ≥ min(h, τ), the mean
+of δ is at least half the mean clipped round trip. This argument
+includes links rejected by the controller's synchronization gate.
+
+For a positive cutoff y, let Q(y) be `longRttMass`, a lower bound on
+Pr[τ > y]. A single endpoint has Gaussian log delay with variance
+`rttLogVariance`. The corresponding standardized cutoff is `rttZ y`.
+For a nonnegative private loading, one endpoint clearing the cutoff
+suffices. For a negative loading both endpoints must clear it. Given
+the shared draws the two endpoint events are independent with a common
+probability. Its second moment is at least its squared mean. Hence Q
+uses the single Gaussian tail bound or its square, respectively.
+For large positive cutoffs `endpointTailLower` evaluates the tail
+directly to avoid subtracting a rounded CDF from one.
+
+Let J₁(h) be `admittedRttMeanLower`, a lower bound on E[τ 1{τ ≤ h}].
+For h > 0, `forwardMeanLower` takes the larger of (J₁(h) + h Q(h))/2
+and the earlier bound from the
+smaller direction used for clock correction. For h = 0 it returns zero.
+With m equal to this lower bound on E[δ], the per-speaker rate in the
+[shared kernel](../lean/Unisono/Bellman/Kernel.lean) is
 
 ```text
 max(0, J + max(0, s − D) a p max(0, m − P)).
@@ -962,8 +986,41 @@ a policy can still choose to skip the most expensive frames. The
 finite `FullTiming` report separately asks about covering every source
 frame on a sampled path. That restriction never enters the theorem.
 
-The evaluator takes F to be the maximum of the handover, transit,
-tracking and receiver comparisons because their charges can overlap.
+### Tracking on long forward paths
+
+Even when a = 0, arriving too late to follow the target can be
+expensive. For tracking weight b > 0 and target median M define
+
+```text
+d = P + M + √(Z / (p b)).
+```
+
+On E = {x ≥ d}, a frame played at the first possible crossing has
+delay at least d − P. If the target at capture is at most M, tracking
+alone costs at least Z. Reflecting the directional split as above
+gives Pr[E] ≥ Q(2d)/2. The proof of `longLow_law` splits by the
+target regime at the actual capture time of each frame. For each
+regime the target mark is independent of that index and the forward
+delay. Its probability of being nonpositive is half. Thus the joint
+probability of E and a low mark is Pr[E]/2 for each frame. Repeated
+captures may share the very same target.
+
+Through time T the proof counts the first ⌊s(T − d) − (A + B)⌋₊
+frames to allow for lookahead, block completion and propagation.
+It subtracts the entire crossing deficit D on each long path, even
+if the policy skips precisely the low targets. Startup and end effects
+have bounded expectation and vanish after division by T. The resulting
+rate per remote speaker is
+
+```text
+Z max(0, s/2 − D) Q(2d)/2.
+```
+
+Local speakers and zero tracking or miss price contribute zero.
+`lateTrackingLower_le_rootLimit` proves the mean rate is a lower bound
+under the full law. The evaluator takes F to be the maximum of the
+receiver, handover, transit and two tracking comparisons because their
+charges can overlap.
 The [timing comparison](#pricing-the-playback-guard) takes the
 smaller of two upper rates for U. Lean proves the additive gap is at
 most U − F under `unifiedMeasure`. The printed ratios use Float

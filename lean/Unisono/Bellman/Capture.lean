@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
+public import Unisono.Bellman.Forward
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
-import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 
 /-!
 # The capture block contribution to the policy floor
@@ -62,33 +62,25 @@ private theorem reach_ge (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H)
   · exact h.trans (le_max_left ..)
   exact h
 
-omit [TimingSupport pop] in
-private theorem credit_le (θ : HyperPaths H R) (ω : DynPaths H R) (i j : H) :
-    Real.exp (-maxClockLogRate) * (baseRtt θ i j / 2 -
-      |(baseSplit θ ω i j - 1/2) * baseRtt θ i j|) ≤ baseSplit θ ω i j * baseRtt θ i j := by
-  have h := mul_nonneg (baseSplit_pos θ ω i j).le (baseRtt_nonneg θ i j)
-  refine (mul_le_mul_of_nonneg_left ?_ (Real.exp_pos _).le).trans
-    (mul_le_of_le_one_left h (Real.exp_le_one_iff.mpr (neg_nonpos.mpr maxClockLogRate_pos.le)))
-  linarith only [neg_le_abs ((baseSplit θ ω i j - 1/2) * baseRtt θ i j)]
+open Bellman (forwardDelay forwardDelay_nonneg)
 
-/-- Even the first delivery pass includes at least the smaller
-directional propagation time. Local playback has zero transit. -/
+/-- The first delivery pass includes the full forward propagation
+delay. Local playback has zero transit. -/
 theorem transit_le_usable (t T : Time) :
-    min T (t + propagationCredit dep p (dep.host r)) ≤ usableAt dep p r t T := by
+    min T (t + forwardDelay dep p (dep.host r)) ≤ usableAt dep p r t T := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let i := dep.sender
   let j := dep.host r
-  have h : min T (t + propagationCredit dep p (dep.host r)) ≤ readyAt dep p r t T := by
+  have h : min T (t + forwardDelay dep p (dep.host r)) ≤ readyAt dep p r t T := by
     by_cases hr : dep.host r = dep.sender
     · rw [readyAt, ite_eq_left hr, hr]
-      simpa only [propagationCredit, baseRtt_self, zero_div, mul_zero, abs_zero,
-        sub_zero, add_zero] using (min_le_right T t)
+      simpa only [forwardDelay, baseRtt_self, mul_zero, add_zero] using (min_le_right T t)
     refine le_trans ?_ (readyPass_le dep p r hr t T 0)
     refine min_le_min le_rfl (le_trans ?_ (le_max_left ..))
     refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (hostPaused θ ω j) _))
     refine le_trans ?_ (reach_ge θ ω i j _ _ _ _)
-    refine add_le_add ?_ (credit_le θ ω i j)
+    refine add_le_add ?_ le_rfl
     have hw (x : ℝ) : x ≤ beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x := by
       simp only [beaconRelease]
       split
@@ -107,7 +99,7 @@ theorem transit_le_usable (t T : Time) :
   exact min_le_left ..
 
 theorem handover_le_usable (t T : Time) : min T t ≤ usableAt dep p r t T :=
-  (min_le_min le_rfl (le_add_of_nonneg_right (propagationCredit_nonneg dep p _))).trans
+  (min_le_min le_rfl (le_add_of_nonneg_right (forwardDelay_nonneg dep p _))).trans
     (transit_le_usable dep p r t T)
 
 end Arrival
@@ -228,11 +220,9 @@ private theorem transitPrice_zero : transitPrice dep c 0 = 0 := by
   have hp := div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos
   rw [transitPrice, max_eq_left (sub_nonpos.mpr hp.le), mul_zero]
 
-private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
-    (hc : d ≤ propagationCredit dep p (dep.host r))
+private theorem delay_ge {n : ℕ} {T d : ℝ} (hc : d ≤ forwardDelay dep p (dep.host r))
     (ht : (n : ℝ) + la.val + B ≤ slow * (T-d)) :
-    capturePrice dep.rate c.latency B la.val n + transitPrice dep c d ≤
-      Arrival.framePrice dep p la r c T n := by
+    ((captureLast B la.val n - n : ℕ) : ℝ) * short + d - long ≤ Arrival.delay dep p la r T n := by
   let m := captureLast B la.val n
   obtain ⟨hn,hm⟩ := last_bounds (dep.devBlockSize_pos none) la.val n
   have hT : (W).source.capture m < T-d := capture_lt dep p
@@ -241,10 +231,17 @@ private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
     (W).source.handed_after ((n + (la.val-1)) / B)
   have hw := (le_min (le_sub_iff_add_le.mp hT.le) (add_le_add hh hc)).trans
     (Arrival.transit_le_usable dep p r _ T)
-  have hw' : ((m-n : ℕ) : ℝ) * short + d - long ≤ Arrival.delay dep p la r T n := by
-    unfold Arrival.delay
-    have hnm : n ≤ m := hn
-    linarith only [elapsed dep p hnm, hw]
+  unfold Arrival.delay
+  have hnm : n ≤ m := hn
+  linarith only [elapsed dep p hnm, hw]
+
+private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
+    (hc : d ≤ forwardDelay dep p (dep.host r))
+    (ht : (n : ℝ) + la.val + B ≤ slow * (T-d)) :
+    capturePrice dep.rate c.latency B la.val n + transitPrice dep c d ≤
+      Arrival.framePrice dep p la r c T n := by
+  let m := captureLast B la.val n
+  have hw' := delay_ge dep la p r hc ht
   have hp := (div_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
   have hs := (wait_add (mul_nonneg (Nat.cast_nonneg (m-n)) hp) hd
     (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le).trans (max_le_max le_rfl hw')
@@ -262,7 +259,7 @@ local notation "blockBill" => captureBlockPrice dep.rate c.latency B la.val
 the horizon. Each complete block earns the same additional price per
 frame, with exactly that much added to the cap for omissions. -/
 private theorem transit_sum (T : ℝ) {z d : ℝ} (hz : 0 ≤ z) (hd : 0 ≤ d)
-    (hc : d ≤ propagationCredit dep p (dep.host r)) :
+    (hc : d ≤ forwardDelay dep p (dep.host r)) :
     ((slow * (T-d) - (la.val + (B : ℝ))) / B - 1) *
       (blockBill z + B * transitPrice dep c d) ≤
       ∑ n ∈ Arrival.captured dep p T, min (z + transitPrice dep c d)
@@ -311,43 +308,9 @@ private theorem sum_ge (T : ℝ) {z : ℝ} (hz : 0 ≤ z) :
     ((slow * T - (la.val + (B : ℝ))) / B - 1) * blockBill z ≤
       ∑ n ∈ Arrival.captured dep p T, min z (Arrival.framePrice dep p la r c T n) := by
   simpa only [transitPrice_zero, mul_zero, add_zero, sub_zero] using
-    transit_sum dep la c p r T hz le_rfl (propagationCredit_nonneg dep p (dep.host r))
+    transit_sum dep la c p r T hz le_rfl (forwardDelay_nonneg dep p (dep.host r))
 
 open Arrival (holeLoss holeLoss_pos)
-
-open Unisono.Solutions.Adaptive.Unified (measurable_baseSplit)
-
-omit [TimingSupport pop] in
-theorem propagation_measurable (i : H) :
-    Measurable fun ω : UnifiedSpace H R => propagationCredit dep ω i := by
-  have h : Measurable fun ω : UnifiedSpace H R =>
-      PathSample.baseRtt (extractHyper ω.1) dep.sender i :=
-    (measurable_baseRtt_hyper dep.sender i).comp measurable_fst
-  have hs := measurable_baseSplit (R := R) dep.sender i
-  exact measurable_const.mul ((h.div_const _).sub ((hs.sub measurable_const).mul h).abs)
-
-/-- Room is zero for local playback and whenever the entire fixed
-allowance is needed for skips. The CDF resolution is arbitrary. -/
-theorem propagationMeanLower_le (i : H) {room : ℝ} (hr : 0 ≤ room)
-    (hi : 0 < room → dep.sender ≠ i) (pairs : ℕ) :
-    ENNReal.ofReal (propagationMeanLower Real.pi room pairs) ≤
-      ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (min room (propagationCredit dep ω i))
-        ∂unifiedMeasure := by
-  change ENNReal.ofReal (Real.exp (0 - maxClockLogRateK) *
-    (admittedRttMeanLower Real.pi (room + room) pairs *
-      max 0 (1/(1+1) - Real.sqrt (splitMomentCap pop.splitCap)))) ≤ _
-  rw [zero_sub, maxClockLogRateK_eq, one_add_one_eq_two]
-  rcases hr.eq_or_lt with h|h
-  · subst room
-    have hz : admittedRttMeanLower Real.pi (0 : ℝ) pairs = 0 := by
-      unfold admittedRttMeanLower
-      exact ite_eq_left (decide_eq_true (le_refl _))
-    rw [zero_add, hz, zero_mul, mul_zero, ENNReal.ofReal_zero]
-    exact zero_le
-  rw [ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul' (le_max_left _ _)]
-  exact (mul_le_mul_right (mul_le_mul_left
-    (admittedRttMeanLower_real (R := R) (hi h) (add_pos h h) pairs) _) _).trans
-    (clippedPropagation_lower dep (hi h) hr)
 
 private def lateStart : ℝ :=
   ∑ j : Fin R, max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device j))
@@ -937,7 +900,7 @@ private def transitValue (z d : ℝ) : ℝ :=
   max 0 (base z + max 0 count * transitPrice dep c d)
 
 private def distance (z : ℝ) : ℝ :=
-  min (room z (dep.host r != dep.sender)) (propagationCredit dep p (dep.host r))
+  min (room z (dep.host r != dep.sender)) (forwardDelay dep p (dep.host r))
 
 omit [DecidableEq H] pop in
 private theorem room_bounds {z : ℝ} (hz : z ≤ limit) (remote : Bool) :
@@ -962,10 +925,11 @@ private theorem room_bounds {z : ℝ} (hz : z ≤ limit) (remote : Bool) :
       exact ⟨le_rfl,hx,hp⟩
   · simp only [h, and_false, ite_false, mul_zero, le_refl, hp, and_self]
 
+omit [TimingSupport pop] in
 private theorem distance_bounds {z : ℝ} (hz : z ≤ limit) :
     0 ≤ distance dep c u p r z ∧ distance dep c u p r z ≤ room z true ∧
-    distance dep c u p r z ≤ propagationCredit dep p (dep.host r) :=
-  ⟨le_min (room_bounds dep c u hz _).1 (propagationCredit_nonneg ..),
+    distance dep c u p r z ≤ forwardDelay dep p (dep.host r) :=
+  ⟨le_min (room_bounds dep c u hz _).1 (forwardDelay_nonneg ..),
     (min_le_left ..).trans (room_bounds dep c u hz _).2.1, min_le_right ..⟩
 
 omit [DecidableEq H] pop in
@@ -1011,7 +975,7 @@ private theorem transit_net_cap {z d : ℝ} (hu : u < 1) (hz : z ∈ Set.Icc (0 
 
 private theorem transit_net_ge {T z d : ℝ} (hT : 0 < T) (hu : u < 1)
     (hz : z ∈ Set.Icc (0 : ℝ) limit) (hd : 0 ≤ d) (hr : d ≤ room z true)
-    (hc : d ≤ propagationCredit dep p (dep.host r)) :
+    (hc : d ≤ forwardDelay dep p (dep.host r)) :
     ENNReal.ofReal ((base z + count * transitPrice dep c d) * T -
       transitBoundary dep la c u p z) ≤ Arrival.speakerFloor dep p la r c T u := by
   have hq := transit_cap dep c u hz hr
@@ -1058,7 +1022,7 @@ private theorem payment_bounds {z T : ℝ} (hT : 0 < T) (hu : u < 1)
   -- Zero transit is also an affordable witness when the deficit
   -- exceeds the guaranteed capture rate.
   obtain ⟨y,hy,hyr,hyc,he⟩ : ∃ y, 0 ≤ y ∧ y ≤ room z true ∧
-      y ≤ propagationCredit dep p (dep.host r) ∧
+      y ≤ forwardDelay dep p (dep.host r) ∧
       max 0 count * transitPrice dep c d = count * transitPrice dep c y := by
     rcases le_total 0 count with h|h
     · exact ⟨d,hd,hr,hc,by rw [max_eq_right h]⟩
@@ -1077,43 +1041,44 @@ private theorem payment_bounds {z T : ℝ} (hT : 0 < T) (hu : u < 1)
     (sub_nonpos.mpr (transit_boundary_nn dep la c u p hu hz))]
   exact zero_le
 
-private def paidMean (z : ℝ) : ℝ :=
-  (∑ j : Fin R, payment dep la c u p j z) / R
-
-private theorem transit_prefix {T z : ℝ} (hT : 0 < T) (hR : 0 < R) (hu : u < 1)
-    (hz : z ∈ Set.Icc (0 : ℝ) limit) :
-    ENNReal.ofReal (paidMean dep la c u p z - transitBoundary dep la c u p z / T) ≤
-      Arrival.prefixRate dep p la c T u := by
-  have hb := payment_bounds dep la c u p (T := T) (z := z)
+/-- Convert a price per receiver to a common bound on the capped
+prefix. The boundary need only be integrable and independent of T. -/
+private theorem paid_prefix {T edge : ℝ} (hT : 0 < T) (hR : 0 < R)
+    (pay : Fin R → ℝ) (hn : 0 ≤ edge)
+    (hb : ∀ j, pay j ≤ ceiling ∧ ENNReal.ofReal (pay j * T - edge) ≤
+      Arrival.speakerFloor dep p la j c T u) :
+    ENNReal.ofReal ((∑ j, pay j) / R - edge / T) ≤ Arrival.prefixRate dep p la c T u := by
   have hr : (0 : ℝ) < R := by exact_mod_cast hR
-  have hv : paidMean dep la c u p z ≤ ceiling := by
+  have hv : (∑ j, pay j) / R ≤ ceiling := by
     refine (div_le_iff₀' hr).mpr ?_
     simpa only [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul] using
-      sum_le_sum (s := univ) (fun j _ => (hb j hT hu hz).1)
+      sum_le_sum (s := univ) (fun j _ => (hb j).1)
   refine le_min (ENNReal.ofReal_le_ofReal ((sub_le_self _
-    (div_nonneg (transit_boundary_nn dep la c u p hu hz) hT.le)).trans hv)) ?_
-  let f := fun j => payment dep la c u p j z * T - transitBoundary dep la c u p z
-  have he : paidMean dep la c u p z - transitBoundary dep la c u p z / T =
+    (div_nonneg hn hT.le)).trans hv)) ?_
+  let f := fun j => pay j * T - edge
+  have he : (∑ j, pay j) / R - edge / T =
       ((∑ j : Fin R, f j) / R) / T := by
-    simp only [paidMean, f, sum_sub_distrib, ← sum_mul, sum_const, card_univ, Fintype.card_fin,
+    simp only [f, sum_sub_distrib, ← sum_mul, sum_const, card_univ, Fintype.card_fin,
       nsmul_eq_mul]
     field_simp
   rw [he, ENNReal.ofReal_div_of_pos hT, ENNReal.ofReal_div_of_pos hr, ENNReal.ofReal_natCast,
     div_eq_mul_inv _ (R : ℝ≥0∞), mul_comm _ (R : ℝ≥0∞)⁻¹]
   refine ENNReal.div_le_div_right (le_trans ?_ (le_trans (le_max_left ..) (le_max_left ..))) _
   exact mul_le_mul_right ((ofReal_sum_le _ _).trans (sum_le_sum fun j _ =>
-    (hb j hT hu hz).2.trans ((le_max_left ..).trans (le_max_left ..)))) _
+    (hb j).2.trans ((le_max_left ..).trans (le_max_left ..)))) _
 
+omit [TimingSupport pop] in
 private theorem distance_integrable {z : ℝ} (hz : z ≤ limit) :
     Integrable (fun ω => distance dep c u ω r z) unifiedMeasure := by
   have hm : Measurable (fun ω => distance dep c u ω r z) :=
-    measurable_const.min (propagation_measurable dep (dep.host r))
+    measurable_const.min (forwardDelay_measurable dep (dep.host r))
   refine Integrable.of_bound hm.aestronglyMeasurable (room z true) (Eventually.of_forall ?_)
   intro ω
   have hd := distance_bounds dep c u ω r hz
   rw [Real.norm_eq_abs, abs_of_nonneg hd.1]
   exact hd.2.1
 
+omit [TimingSupport pop] in
 private theorem payment_integrable {z : ℝ} (hz : z ≤ limit) :
     Integrable (fun ω => payment dep la c u ω r z) unifiedMeasure := by
   have hd := distance_integrable dep c u r hz
@@ -1123,7 +1088,7 @@ private theorem payment_integrable {z : ℝ} (hz : z ≤ limit) :
     ((he.const_mul ((c.latency : ℝ) * short)).const_mul (max 0 count)))
 
 private theorem distance_mean {z : ℝ} (hz : z ≤ limit) (pairs : ℕ) :
-    propagationMeanLower Real.pi (room z (dep.host r != dep.sender)) pairs ≤
+    forwardMeanLower Real.pi (room z (dep.host r != dep.sender)) pairs ≤
       ∫ ω, distance dep c u ω r z ∂unifiedMeasure := by
   have h (ω) := (distance_bounds dep c u ω r hz).1
   refine (ENNReal.ofReal_le_ofReal_iff (integral_nonneg h)).mp ?_
@@ -1131,7 +1096,7 @@ private theorem distance_mean {z : ℝ} (hz : z ≤ limit) (pairs : ℕ) :
     (distance_integrable dep c u r hz).aestronglyMeasurable, ENNReal.ofReal_toReal
       (hasFiniteIntegral_iff_ofReal (Eventually.of_forall h) |>.mp
         (distance_integrable dep c u r hz).hasFiniteIntegral).ne]
-  refine propagationMeanLower_le dep (dep.host r) (room_bounds dep c u hz _).1 ?_ pairs
+  refine forwardMeanLower_le dep (dep.host r) (room_bounds dep c u hz _).1 ?_ pairs
   intro hp he
   rw [he, bne_self_eq_false] at hp
   exact (lt_irrefl (0 : ℝ)) hp
@@ -1142,7 +1107,7 @@ private theorem payment_mean {z : ℝ} (hz : z ≤ limit) (pairs : ℕ) :
     transitRate dep.rate u C B la.val z Real.pi pairs (dep.host r != dep.sender) ≤
       ∫ ω, payment dep la c u ω r z ∂unifiedMeasure := by
   let d := fun ω => distance dep c u ω r z
-  let m := propagationMeanLower Real.pi (room z (dep.host r != dep.sender)) pairs
+  let m := forwardMeanLower Real.pi (room z (dep.host r != dep.sender)) pairs
   let price := (c.latency : ℝ) * short
   have hp : 0 ≤ price := mul_nonneg c.latency.coe_nonneg (div_nonneg (Real.exp_pos _).le dep.rate_pos.le)
   have hd := distance_integrable dep c u r hz
@@ -1174,42 +1139,53 @@ inputs. -/
 def transitLower (z : ℝ) (pairs : ℕ) : ℝ :=
   speakerMean fun j => transitRate dep.rate u C B la.val z Real.pi pairs (dep.host j != dep.sender)
 
-private theorem paidMean_lower {z : ℝ} (hz : z ≤ limit) (pairs : ℕ) :
-    Integrable (fun ω => paidMean dep la c u ω z) unifiedMeasure ∧
-      transitLower dep la c u z pairs ≤ ∫ ω, paidMean dep la c u ω z ∂unifiedMeasure := by
-  have hi (j) (_ : j ∈ (univ : Finset (Fin R))) := payment_integrable dep la c u j hz
-  unfold paidMean transitLower speakerMean
-  refine ⟨(integrable_finsetSum _ hi).div_const _, ?_⟩
-  rw [foldl_sum_finRange, integral_div, integral_finsetSum _ hi]
-  exact div_le_div_of_nonneg_right (sum_le_sum fun j _ => payment_mean dep la c u j hz pairs)
-    (Nat.cast_nonneg R)
-
-/-- The finite boundary is integrable and vanishes after division by
-the horizon. Take the limit after integrating over the full law. -/
-theorem transitLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1)
-    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) (pairs : ℕ) :
-    ENNReal.ofReal (transitLower dep la c u z pairs) ≤ Arrival.arrivalLimit dep la c u := by
-  obtain ⟨hi,hl⟩ := paidMean_lower dep la c u hz.2 pairs
-  have hb : Integrable (fun ω => transitBoundary dep la c u ω z) unifiedMeasure := by
-    have := lateStart_integrable dep
-    unfold transitBoundary
-    fun_prop
+/-- Only the expected payment must dominate the lower rate. The payment
+may depend on the horizon and all of the disturbances on a path. -/
+private theorem arrival_of_payments (hR : 0 < R)
+    (rate : Fin R → ℝ) (pay : ℝ → Fin R → UnifiedSpace H R → ℝ)
+    (edge : UnifiedSpace H R → ℝ) (hb : Integrable edge unifiedMeasure)
+    (hn : ∀ ω, 0 ≤ edge ω)
+    (hs : ∀ T, 0 < T → ∀ j ω, pay T j ω ≤ ceiling ∧
+      ENNReal.ofReal (pay T j ω * T - edge ω) ≤ Arrival.speakerFloor dep ω la j c T u)
+    (hm : ∀ T, 0 < T → ∀ j, Integrable (pay T j) unifiedMeasure ∧
+      rate j ≤ ∫ ω, pay T j ω ∂unifiedMeasure) :
+    ENNReal.ofReal (speakerMean rate) ≤ Arrival.arrivalLimit dep la c u := by
   have ht : Tendsto (fun n : ℕ => (n : ℝ) + 1) atTop atTop :=
     tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
-  have hb' : Tendsto (fun n : ℕ => (∫ ω, transitBoundary dep la c u ω z ∂unifiedMeasure) /
+  have hb' : Tendsto (fun n : ℕ => (∫ ω, edge ω ∂unifiedMeasure) /
       ((n : ℝ) + 1)) atTop (𝓝 0) := tendsto_const_nhds.div_atTop ht
-  have ht' := hb'.const_sub (∫ ω, paidMean dep la c u ω z ∂unifiedMeasure)
+  have ht' := hb'.const_sub (speakerMean rate)
   rw [sub_zero] at ht'
-  refine (ENNReal.ofReal_le_ofReal hl).trans ?_
   rw [← (ENNReal.tendsto_ofReal ht').limsup_eq]
   refine limsup_le_limsup (Eventually.of_forall fun n => ?_)
   let T := (n : ℝ) + 1
-  have ht0 : 0 < T := by unfold T; positivity
-  have hobs := hi.sub' (hb.div_const T)
-  rw [← integral_div, ← integral_sub hi (hb.div_const T),
+  have hT : 0 < T := by unfold T; positivity
+  let avg (ω) := (∑ j, pay T j ω) / (R : ℝ)
+  have hi (j) (_ : j ∈ (univ : Finset (Fin R))) := (hm T hT j).1
+  have ha : Integrable avg unifiedMeasure := (integrable_finsetSum _ hi).div_const _
+  have hl : speakerMean rate ≤ ∫ ω, avg ω ∂unifiedMeasure := by
+    unfold avg speakerMean
+    rw [foldl_sum_finRange, integral_div, integral_finsetSum _ hi]
+    exact div_le_div_of_nonneg_right (sum_le_sum fun j _ => (hm T hT j).2) (Nat.cast_nonneg R)
+  refine (ENNReal.ofReal_le_ofReal (sub_le_sub hl (le_refl _))).trans ?_
+  have hobs := ha.sub' (hb.div_const T)
+  rw [← integral_div, ← integral_sub ha (hb.div_const T),
     integral_eq_lintegral_pos_part_sub_lintegral_neg_part hobs]
-  refine le_trans ?_ (lintegral_mono fun ω => transit_prefix dep la c u ω ht0 hR hu hz)
+  refine le_trans ?_ (lintegral_mono fun ω => paid_prefix dep la c u ω hT hR
+    (fun j => pay T j ω) (hn ω) (fun j => hs T hT j ω))
   exact ENNReal.ofReal_le_of_le_toReal (sub_le_self _ ENNReal.toReal_nonneg)
+
+theorem transitLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) (pairs : ℕ) :
+    ENNReal.ofReal (transitLower dep la c u z pairs) ≤ Arrival.arrivalLimit dep la c u := by
+  refine arrival_of_payments dep la c u hR _ (fun _ j ω => payment dep la c u ω j z)
+    (fun ω => transitBoundary dep la c u ω z) ?_
+    (fun ω => transit_boundary_nn dep la c u ω hu hz)
+    (fun _ hT j ω => payment_bounds dep la c u ω j hT hu hz)
+    (fun _ _ j => ⟨payment_integrable dep la c u j hz.2, payment_mean dep la c u j hz.2 pairs⟩)
+  have := lateStart_integrable dep
+  unfold transitBoundary
+  fun_prop
 
 theorem transitLower_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu' : u < 1)
     {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) (pairs : ℕ) :
@@ -1218,6 +1194,285 @@ theorem transitLower_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu'
     (arrivalLimit_le_rootLimit dep la c u L hu hu')
 
 end Transit
+
+/-! ## Tracking on long forward paths
+
+Even without a latency price, a sufficiently late crossing must pay for
+tracking. The cap is charged only when the target at the capture is low.
+On each long path debit the entire possible deficit, allowing the policy
+to leave precisely its most expensive frames uncovered.
+-/
+
+section LateTracking
+
+local notation "limit" => captureCap u C
+local notation "threshold" => lateTrackingDelay dep.rate u C
+local notation "deficit" => captureDeficit dep.rate u
+local notation "ceiling" => (c.missed : ℝ) * dep.rate * Real.exp maxClockLogRate
+local notation "low" => longLow dep (dep.host r)
+local notation "event" => longForward dep (dep.host r)
+
+omit [DecidableEq H] pop in
+private theorem limit_nn (hu : u < 1) : 0 ≤ limit :=
+  div_nonneg c.missed.coe_nonneg (holeLoss_pos c hu).le
+
+omit [DecidableEq H] [TimingSupport pop] in
+private theorem threshold_eq :
+    threshold = if 0 < (c.tracking : ℝ) * short then
+        long + pop.target.median + Real.sqrt (limit / (c.tracking * short)) else 0 := by
+  rw [← maxClockLogRateK_eq]
+  unfold lateTrackingDelay
+  simp only [show ∀ x : ℝ, (AlgScalar.lt s0 x = true) ↔ 0 < x from
+    fun _ => ⟨of_decide_eq_true,decide_eq_true⟩]
+  rfl
+
+omit [DecidableEq H] pop in
+private theorem late_price {a b d t z : ℝ}
+    (ha : 0 ≤ a) (hb : 0 < b * short) (hz : 0 ≤ z)
+    (hd : t + Real.sqrt (z/(b * short)) ≤ d) :
+    z ≤ arrivalPrice a b t d * short := by
+  have hp := div_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos
+  have hb' : 0 < b := pos_of_mul_pos_left hb hp.le
+  let x := max (max 0 d) (t - a/(b+b))
+  have hx : 0 ≤ x := (le_max_left ..).trans (le_max_left ..)
+  have hg : Real.sqrt (z/(b * short)) ≤ x-t :=
+    le_sub_iff_add_le'.mpr (hd.trans ((le_max_right ..).trans (le_max_left ..)))
+  have he : arrivalPrice a b t d = a*x + b*((x-t)*(x-t)) := by
+    unfold arrivalPrice
+    dsimp only
+    rw [ite_eq_left (show AlgScalar.lt s0 b = true from decide_eq_true hb')]
+    rfl
+  rw [he]
+  refine le_trans ?_ (mul_le_mul_of_nonneg_right
+    (le_add_of_nonneg_left (mul_nonneg ha hx)) hp.le)
+  rw [mul_right_comm b, ← pow_two]
+  exact (div_le_iff₀' hb).mp ((Real.sq_sqrt (div_nonneg hz hb.le)).symm.le.trans
+    (pow_le_pow_left₀ (Real.sqrt_nonneg _) hg 2))
+
+private theorem low_price (hu : u < 1) (hd : 0 < threshold) {T : ℝ} {n : ℕ}
+    (hn : (n : ℝ) + la.val + B ≤ slow * (T-threshold))
+    (hl : p ∈ low threshold n) :
+    limit ≤ Arrival.framePrice dep p la r c T n := by
+  have ht := delay_ge dep la p r hl.1 hn
+  have hg := longLow_target dep p _ _ _ hl
+  have hp := (div_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
+  have hb : 0 < (c.tracking : ℝ) * short := by
+    by_contra h
+    rw [threshold_eq, ite_eq_right h] at hd
+    exact lt_irrefl _ hd
+  have hd' : threshold - long ≤ Arrival.delay dep p la r T n :=
+    (sub_le_sub (le_add_of_nonneg_left (mul_nonneg (Nat.cast_nonneg _) hp)) le_rfl).trans ht
+  have h := late_price dep (d := Arrival.delay dep p la r T n) (t := (W).target n)
+    c.latency.coe_nonneg hb (limit_nn c u hu)
+    (by rw [threshold_eq,ite_eq_left hb] at hd'; linarith only [hg,hd'])
+  exact h.trans (mul_le_mul_of_nonneg_left
+    (captureAt_succ_sub_bounds (extractHyper p.1) (extractDyn p.2) (extractRegular p.1 p.2)
+      dep n).1 ((mul_nonneg c.latency.coe_nonneg (le_max_left ..)).trans
+        (least_latency c.latency.coe_nonneg c.tracking.coe_nonneg)))
+
+private def lateFrames (T d : ℝ) : ℕ := ⌊slow * (T-d) - (la.val + (B : ℝ))⌋₊
+
+private def lowCount (T d : ℝ) : ℝ :=
+  ∑ n ∈ range (lateFrames dep la T d), (low d n).indicator 1 p
+
+omit [TimingSupport pop] in
+private theorem lowCount_le (T d : ℝ) :
+    lowCount dep la p r T d ≤ (lateFrames dep la T d : ℝ) := by
+  have h (n : ℕ) : (low d n).indicator (1 : UnifiedSpace H R → ℝ) p ≤ 1 := by
+    simp only [Set.indicator, Pi.one_apply]
+    split <;> norm_num
+  unfold lowCount
+  simpa only [sum_const, card_range, nsmul_eq_mul, mul_one] using
+    sum_le_sum (s := range (lateFrames dep la T d)) (fun n _ => h n)
+
+private theorem low_sum (hu : u < 1) (hd : 0 < threshold) (T : ℝ) :
+    limit * lowCount dep la p r T threshold ≤
+      ∑ n ∈ Arrival.captured dep p T, min limit (Arrival.framePrice dep p la r c T n) := by
+  have hn {n} (h : n ∈ range (lateFrames dep la T threshold)) :
+      (n : ℝ) + la.val + B < slow * (T-threshold) := by
+    have hh : (n : ℝ) < slow * (T-threshold) - (la.val + (B : ℝ)) :=
+      Nat.lt_of_lt_floor (mem_range.mp h)
+    linarith only [hh]
+  have hsub : range (lateFrames dep la T threshold) ⊆ Arrival.captured dep p T := by
+    intro n h
+    rw [Arrival.mem_captured]
+    have he := hn h
+    exact (capture_lt dep p (T := T-threshold) (n := n)
+      (by linarith only [he,Nat.cast_nonneg (α := ℝ) la.val,Nat.cast_nonneg (α := ℝ) B])).trans_le
+      (sub_le_self _ hd.le)
+  have nn (n : ℕ) : 0 ≤ min limit (Arrival.framePrice dep p la r c T n) :=
+    le_min (limit_nn c u hu) (mul_nonneg
+      ((mul_nonneg c.latency.coe_nonneg (le_max_left ..)).trans
+        (least_latency c.latency.coe_nonneg c.tracking.coe_nonneg))
+      (sub_nonneg.mpr ((W).source.capture_strictMono (Nat.lt_succ_self n)).le))
+  rw [lowCount, mul_sum]
+  refine le_trans (sum_le_sum ?_) (sum_le_sum_of_subset_of_nonneg hsub (fun n _ _ => nn n))
+  intro n h
+  by_cases hl : p ∈ low threshold n
+  · rw [Set.indicator_of_mem hl, Pi.one_apply, mul_one]
+    exact le_min le_rfl (low_price dep la c u p r hu hd (hn h).le hl)
+  rw [Set.indicator_of_notMem hl, mul_zero]
+  exact nn n
+
+/-- Center the finite count at half the eligible prefix. This lets
+the expectation use the same rate for every horizon. -/
+private def latePay (T d : ℝ) : ℝ :=
+  limit * (lowCount dep la p r T d / T +
+    (event d).indicator 1 p * (slow/2 - deficit - lateFrames dep la T d / (2*T)))
+
+private def lateBoundary (d : ℝ) : ℝ :=
+  limit * ((slow*d + (la.val + (B : ℝ)) + 1)/2 + 2 + (1-u) * (slow * lateStart dep p + 2))
+
+omit [DecidableEq H] [TimingSupport pop] in
+private theorem lateBoundary_nn (hu : u < 1) {d : ℝ} (hd : 0 ≤ d) :
+    0 ≤ lateBoundary dep la c u p d := by
+  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+  have := dep.rate_pos
+  have := sub_pos.mpr hu
+  unfold lateBoundary
+  exact mul_nonneg (limit_nn c u hu) (by positivity)
+
+omit [DecidableEq H] pop in
+private theorem pay_ceiling (hu : u < 1) : limit * (slow - deficit) ≤ ceiling := by
+  have hv := limit_nn c u hu
+  have hp : limit * (1-u) ≤ (c.missed : ℝ) :=
+    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss c u from le_max_left ..) hv).trans
+      ((le_div_iff₀ (holeLoss_pos c hu)).mp le_rfl)
+  have hslow := (mul_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
+  have hf : slow ≤ fast := mul_le_mul_of_nonneg_right
+    (Real.exp_le_exp.mpr (neg_le_self maxClockLogRate_pos.le)) dep.rate_pos.le
+  rw [deficit_eq]
+  linarith only [mul_le_mul_of_nonneg_left hf hv, mul_le_mul_of_nonneg_right hp hslow,
+    mul_le_mul_of_nonneg_left hf c.missed.coe_nonneg]
+
+private theorem latePay_bounds (hu : u < 1) (hd : 0 < threshold) {T : ℝ} (ht : 0 < T) :
+    latePay dep la c u p r T threshold ≤ ceiling ∧
+      ENNReal.ofReal (latePay dep la c u p r T threshold * T - lateBoundary dep la c u p threshold)
+        ≤ Arrival.speakerFloor dep p la r c T u := by
+  have hlim := limit_nn c u hu
+  have hs := (mul_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
+  by_cases h : p ∈ event threshold
+  · have hN : (lateFrames dep la T threshold : ℝ) ≤ slow * T := by
+      refine (Nat.cast_le.mpr (Nat.floor_mono (R := ℝ)
+        (a := slow * (T-threshold) - (la.val + (B : ℝ))) ?_)).trans
+          (Nat.floor_le (mul_nonneg hs ht.le))
+      exact (sub_le_self _ (by positivity)).trans
+        (mul_le_mul_of_nonneg_left (sub_le_self _ hd.le) hs)
+    rw [latePay, Set.indicator_of_mem h, Pi.one_apply, one_mul]
+    constructor
+    · refine le_trans (mul_le_mul_of_nonneg_left ?_ hlim) (pay_ceiling dep c u hu)
+      have hspan := (div_le_iff₀ ht).mpr hN
+      have hcnt := div_le_div_of_nonneg_right (lowCount_le dep la p r T threshold) ht.le
+      rw [show (lateFrames dep la T threshold : ℝ) / (2*T) =
+        (lateFrames dep la T threshold : ℝ) / T / 2 by rw [div_div, mul_comm T]]
+      linarith only [hspan,hcnt]
+    refine (ENNReal.ofReal_le_ofReal ?_).trans (speaker_capped dep la c u p r ht hu
+      ⟨hlim,le_rfl⟩ (low_sum dep la c u p r hu hd T))
+    have hN' : slow * (T-threshold) - (la.val + (B : ℝ)) <
+        (lateFrames dep la T threshold : ℝ) + 1 := Nat.lt_floor_add_one _
+    rw [lateBoundary, mul_assoc, add_mul, div_mul_cancel₀ _ ht.ne', sub_mul,
+      show (lateFrames dep la T threshold : ℝ) / (2*T) * T =
+        (lateFrames dep la T threshold : ℝ) / 2 by field_simp]
+    linarith only [mul_le_mul_of_nonneg_left hN'.le hlim]
+  have hn (n : ℕ) : p ∉ low threshold n := fun he => h he.1
+  have he : lowCount dep la p r T threshold = 0 := by
+    simp only [lowCount, Set.indicator_of_notMem (hn _), sum_const_zero]
+  rw [latePay, he, Set.indicator_of_notMem h, zero_mul, zero_div, add_zero, mul_zero, zero_mul]
+  exact ⟨mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (Real.exp_pos _).le,
+    (ENNReal.ofReal_of_nonpos (sub_nonpos.mpr (lateBoundary_nn dep la c u p hu hd.le))).le.trans zero_le⟩
+
+private theorem latePay_mean (hu : u < 1) (hd : 0 < threshold)
+    (hcount : 0 ≤ slow/2 - deficit) (pairs : ℕ) {T : ℝ} (ht : 0 < T) :
+    Integrable (fun ω => latePay dep la c u ω r T threshold) unifiedMeasure ∧
+      (slow/2 - deficit) * limit * (if dep.host r != dep.sender then
+        longRttMass Real.pi (threshold+threshold) pairs / 2 else 0) ≤
+        ∫ ω, latePay dep la c u ω r T threshold ∂unifiedMeasure := by
+  let N := lateFrames dep la T threshold
+  have hm := measurableSet_longForward dep (dep.host r) threshold
+  have he : Integrable ((event threshold).indicator (1 : UnifiedSpace H R → ℝ)) unifiedMeasure :=
+    (integrable_const (1 : ℝ)).indicator hm
+  let term (n : ℕ) := (low threshold n).indicator (1 : UnifiedSpace H R → ℝ)
+  have hi (n) (_ : n ∈ range N) : Integrable (term n) unifiedMeasure :=
+    (integrable_const (1 : ℝ)).indicator (longLow_law dep (dep.host r) threshold n).1
+  have hc : Integrable (fun ω => lowCount dep la ω r T threshold) unifiedMeasure :=
+    integrable_finsetSum _ hi
+  have hsum : (∫ ω, lowCount dep la ω r T threshold ∂unifiedMeasure) =
+      (N : ℝ) * (unifiedMeasure.real (event threshold) / 2) := by
+    have ht' (n : ℕ) : (∫ ω, term n ω ∂unifiedMeasure) =
+        unifiedMeasure.real (event threshold) / 2 := by
+      unfold term
+      rw [integral_indicator_one
+        (longLow_law dep (dep.host r) threshold n).1, (longLow_law dep (dep.host r) threshold n).2]
+    change (∫ ω, ∑ n ∈ range N, term n ω ∂unifiedMeasure) = _
+    rw [integral_finsetSum _ hi]
+    simp only [ht', sum_const, card_range, nsmul_eq_mul]
+  refine ⟨((hc.div_const T).add (he.mul_const _)).const_mul _, ?_⟩
+  unfold latePay
+  rw [integral_const_mul, integral_add (hc.div_const T) (he.mul_const _), integral_div,
+    hsum, integral_mul_const, integral_indicator_one hm]
+  refine (mul_le_mul_of_nonneg_left (c := unifiedMeasure.real (event threshold)) ?_
+    (mul_nonneg hcount (limit_nn c u hu))).trans_eq ?_
+  · split
+    next h => exact forwardMass_le dep (Ne.symm (of_decide_eq_true
+      (show decide (dep.host r ≠ dep.sender) = true by simpa using h))) hd pairs
+    exact measureReal_nonneg
+  unfold N
+  field_simp
+  ring
+
+def lateTrackingLower (pairs : ℕ) : ℝ :=
+  speakerMean fun j => lateTrackingRate dep.rate u C Real.pi pairs (dep.host j != dep.sender)
+
+omit [DecidableEq H] [TimingSupport pop] in
+private theorem lateTrackingRate_eq (pairs : ℕ) (remote : Bool) :
+    lateTrackingRate dep.rate u C Real.pi pairs remote =
+      if remote = true ∧ 0 < threshold then max 0 (slow/2 - deficit) * limit *
+        (longRttMass Real.pi (threshold+threshold) pairs / 2) else 0 := by
+  rw [← maxClockLogRateK_eq]
+  unfold lateTrackingRate
+  simp only [Bool.and_eq_true, show ∀ x : ℝ, (AlgScalar.lt s0 x = true) ↔ 0 < x from
+    fun _ => ⟨of_decide_eq_true,decide_eq_true⟩]
+  rw [← one_add_one_eq_two]
+  rfl
+
+/-- The target need not change within the scoring window. The mean
+above integrates each target at its actual capture before taking limits. -/
+theorem lateTrackingLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1) (pairs : ℕ) :
+    ENNReal.ofReal (lateTrackingLower dep c u pairs) ≤ Arrival.arrivalLimit dep la c u := by
+  by_cases h : 0 < threshold ∧ 0 ≤ slow/2 - deficit
+  · have hl : Integrable (fun ω => lateBoundary dep la c u ω threshold) unifiedMeasure := by
+      have := lateStart_integrable dep
+      unfold lateBoundary
+      fun_prop
+    unfold lateTrackingLower
+    refine arrival_of_payments dep la c u hR _ (fun T j ω => latePay dep la c u ω j T threshold)
+      _ hl (fun ω => lateBoundary_nn dep la c u ω hu h.1.le)
+      (fun _ hT j ω => latePay_bounds dep la c u ω j hu h.1 hT) ?_
+    intro T ht j
+    rw [lateTrackingRate_eq, max_eq_right h.2]
+    have hm := latePay_mean dep la c u j hu h.1 h.2 pairs ht
+    rw [mul_ite, mul_zero] at hm
+    simpa only [h.1, and_true] using hm
+  have hz (remote : Bool) : lateTrackingRate dep.rate u C Real.pi pairs remote = 0 := by
+    rw [lateTrackingRate_eq]
+    split
+    next k =>
+      rw [max_eq_left (le_of_not_ge (fun hc => h ⟨k.2,hc⟩)), zero_mul, zero_mul]
+    rfl
+  unfold lateTrackingLower speakerMean
+  rw [foldl_sum_finRange]
+  simp only [hz, sum_const_zero]
+  change ENNReal.ofReal (0 / (R : ℝ)) ≤ _
+  rw [zero_div, ENNReal.ofReal_zero]
+  exact zero_le
+
+theorem lateTrackingLower_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu' : u < 1)
+    (pairs : ℕ) :
+    ENNReal.ofReal (lateTrackingLower dep c u pairs) ≤ rootLimit dep la c u L :=
+  (lateTrackingLower_le_arrivalLimit dep la c u hR hu' pairs).trans
+    (arrivalLimit_le_rootLimit dep la c u L hu hu')
+
+end LateTracking
 
 /-! ## End-to-end comparison
 
@@ -1280,7 +1535,8 @@ def comparisonLower (a z v w : ℝ) (tilt : Fin R → ℝ → ℝ) (pairs : ℕ)
   let handover := ENNReal.ofReal (captureRate dep.rate u C B la.val a)
   let joint := ENNReal.ofReal (captureTargetRate dep.rate u C B la.val z v w)
   let remote := ENNReal.ofReal (transitLower dep la c u a pairs)
-  max rx (max (max handover remote) joint)
+  let late := ENNReal.ofReal (lateTrackingLower dep c u pairs)
+  max rx (max (max handover remote) (max joint late))
 
 omit [Fintype H] in
 theorem comparisonLower_le {M : Type} {τ : CodedSolution H R M}
@@ -1294,7 +1550,8 @@ theorem comparisonLower_le {M : Type} {τ : CodedSolution H R M}
   exact max_le (receiverRate_le_rootLimit dep la c _ _ tilt) (max_le
     (max_le (captureRate_le_rootLimit dep la c _ _ hR hu hu' ha)
       (transitLower_le_rootLimit dep la c _ _ hR hu hu' ha pairs))
-    (captureTargetRate_le_rootLimit dep la c _ _ hR hu hu' hv hw hs hz hm))
+    (max_le (captureTargetRate_le_rootLimit dep la c _ _ hR hu hu' hv hw hs hz hm)
+      (lateTrackingLower_le_rootLimit dep la c _ _ hR hu hu' pairs)))
 
 include hk in
 /-- The lower charges can overlap. This is a coarse finiteness

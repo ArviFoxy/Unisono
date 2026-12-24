@@ -839,6 +839,7 @@ private structure PropagationSample where
   inverseSq : Float
   driftRisk : Bool
   beacon : Float
+  forward : Float
   deriving BEq
 
 /-- Marginalize unused dynamic coordinates to measure the same all-pairs term
@@ -852,19 +853,20 @@ private def propagationDraw (cfg : AlgConfig (Fin H) R Float) (seed : Rng)
   let srcRate := rate i
   Vector.ofFn fun r =>
     let j := cfg.host r
-    if i == j then ⟨0,0,0,0,0,false,0⟩ else
+    if i == j then ⟨0,0,0,0,0,false,0,0⟩ else
       let dst := hostNet global (hostSeed seed j)
       let score := max src dst
       let p := propagation score (pairSeed seed i j)
-      let offset := (gatedOffset ceiling (p.base (i < j)) (p.base (j < i))).getD 0
+      let forward := p.base (i < j)
+      let offset := (gatedOffset ceiling forward (p.base (j < i))).getD 0
       let inv := square (1 / p.rtt)
       let unsafeRate := pairRateEnvelope srcRate (rate j) * Float.exp (2 * maxClockLogRateK) * elapsed
       let fails := decide (p.rtt < unsafeRate)
       if p.rtt ≤ ceiling then
         let (tx',rx') := hostNic dst (hostSeed seed j)
         ⟨score, offset, splitCharge p.rtt p.spread, ((tx + rx') + (tx' + rx)) / 2, inv, fails,
-          beaconPeak (directedSeed seed i j) score elapsed⟩
-      else ⟨score,offset,0,0,inv,fails,0⟩
+          beaconPeak (directedSeed seed i j) score elapsed, forward⟩
+      else ⟨score,offset,0,0,inv,fails,0,forward⟩
 
 private def propagationCharge (cfg : AlgConfig (Fin H) R Float)
     (draw : Vector PropagationSample R) : Float := Id.run do
@@ -4659,12 +4661,13 @@ private def testPropagation (cfg : AlgConfig (Fin 3) 2 Float) (prefixPath : Samp
     check (prefixPath.channelBase i i == 0 && prefixPath.channelBase j i == b.base &&
         b.base > 0) "Channel time uses propagation to the sender only on remote links"
     check (some offsets[r].offset == gatedOffset (1 : Float) f.base b.base &&
-      offsets[r].offset != 0 && offsets[r].charge > 0 && excluded[r] == ⟨offsets[r].score,0,0,0,offsets[r].inverseSq,false,0⟩ &&
+      offsets[r].offset != 0 && offsets[r].charge > 0 && offsets[r].forward == f.base &&
+      excluded[r] == ⟨offsets[r].score,0,0,0,offsets[r].inverseSq,false,0,f.base⟩ &&
       offsets[r].beacon > 0 && !offsets[r].driftRisk && close (offsets[r].inverseSq * square (f.base + b.base)) 1 &&
       offsets[r].nic == ((prefixPath.hosts[i].txNic + prefixPath.hosts[j].rxNic) +
         (prefixPath.hosts[j].txNic + prefixPath.hosts[i].rxNic)) / 2)
       "marginal propagation must reproduce both directions and the gate in the full replay"
-  let artificial : Vector PropagationSample 2 := #v[⟨0,1,1,0,0,false,0⟩,⟨0,-1,3,0,0,false,0⟩]
+  let artificial : Vector PropagationSample 2 := #v[⟨0,1,1,0,0,false,0,0⟩,⟨0,-1,3,0,0,false,0,0⟩]
   check (propagationCharge cfg artificial == 1 &&
       propagationCharge {cfg with host := fun _ => 1} artificial == 0 &&
       propagationCharge cfg excluded == 0 && splitChargeError (0 : Float) == 0 &&
@@ -5909,7 +5912,7 @@ private def fmtTail (x : Float) (digits : Nat) : String :=
   else fmtF x digits
 
 private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (ceiling cap elapsed u : Float) (weights : EvalWeights Float) :
+    (label : String) (ceiling cap elapsed u room : Float) (weights : EvalWeights Float) :
     IO RunningMoment := do
   let price := weights.sync
   let mark := centralMarkMass (Float.acos (-1)) o.cdfPairs
@@ -5921,6 +5924,10 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
   let mut beaconSq : RunningMoment := {}
   let mut inverse : RunningMoment := {}
   let mut risk : RunningMoment := {}
+  let lateDelay := lateTrackingDelay cfg.rate u weights
+  let mut latePath : RunningMoment := {}
+  let mut forward : RunningMoment := {}
+  let mut clipped : RunningMoment := {}
   let mut nic : RunningMoment := {}
   let mut nicSq : RunningMoment := {}
   let remote := (List.finRange R).filter fun r => cfg.host r != cfg.sender
@@ -5957,6 +5964,13 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       let failures := (remote.filter fun r => draw[r].driftRisk).length
       inverse := inverse.push n (weight * inv / remote.length.toFloat)
       risk := risk.push n (weight * failures.toFloat / remote.length.toFloat)
+      -- The competing policy need not use our admission gate.
+      let total := remote.foldl (fun t r => t + draw[r].forward) 0
+      let paid := remote.foldl (fun t r => t + min room draw[r].forward) 0
+      let long := (remote.filter fun r => lateDelay ≤ draw[r].forward).length
+      forward := forward.push n (weight * total / remote.length.toFloat)
+      clipped := clipped.push n (weight * paid / remote.length.toFloat)
+      latePath := latePath.push n (weight * long.toFloat / remote.length.toFloat)
       nic := nic.push n (weight * m / remote.length.toFloat)
       nicSq := nicSq.push n (weight * v / remote.length.toFloat)
     sampled := sampled.push n x
@@ -5964,7 +5978,8 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     difference := difference.push n (y-x)
     mass := mass + weight
     sqMass := sqMass + weight*weight
-  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq,inverse,risk,beacon,beaconSq].all (fun m => m.avg.isFinite && m.ss.isFinite) do
+  unless sqMass > 0 && [sampled,integrated,difference,nic,nicSq,inverse,risk,beacon,beaconSq,
+      forward,clipped,latePath].all (fun m => m.avg.isFinite && m.ss.isFinite) do
     throw (IO.userError "Invalid propagation samples or likelihood weights")
   let n := o.staticRuns.toFloat
   let showMillionths (m : RunningMoment) :=
@@ -5977,6 +5992,11 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
     s!"weighted cap minus split charge/s {fmtF (price*(cap-integrated.avg)) 6}")
   if !remote.isEmpty then
     let cost := unitCost * outage.avg
+    IO.println s!"  ungated forward mean µs {showMillionths forward}"
+    if 0 < room then
+      IO.println s!"  forward mean clipped at {fmtF (1000*room) 6} ms, µs {showMillionths clipped}"
+    if 0 < lateDelay then
+      IO.println s!"  forward delays reaching tracking threshold per million {showMillionths latePath}"
     let pos := weights.latency > 0 && weights.missed > 0
     let se := if o.staticRuns < 2 then "n/a" else
       if outage.ss == 0 || !pos then "0" else fmtTail (unitCost * outage.se n) 12
@@ -6018,9 +6038,11 @@ private def captureOffer (rate latency : Float) (block la : Nat) (limit deficit 
 private def fmtCharge (x : Float) (digits : Nat) : String :=
   if x == 0 then "0" else fmtTail x digits
 
+/-- Return both the arrival floor and the propagation cap used to
+compare its clipped mean with independent samples of the same law. -/
 private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Nat) (label : String)
-    (c : EvalWeights Float) (pairs : Nat) : IO Float := do
-  if R == 0 then return 0
+    (c : EvalWeights Float) (pairs : Nat) : IO (Float × Float) := do
+  if R == 0 then return (0,0)
   let rate := cfg.rate
   let block := cfg.capBlock
   let slow := Float.exp (-maxClockLogRateK) * rate
@@ -6040,22 +6062,34 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
   let transit := speakerMean fun r =>
     transitRate rate u c block la z pi pairs (cfg.host r != cfg.sender)
   let room := transitRoom rate u c z true
-  unless room.isFinite && 0 ≤ room && transit.isFinite && 0 ≤ transit &&
+  let mean := forwardMeanLower pi room pairs
+  let smaller := propagationMeanLower pi room pairs
+  unless room.isFinite && 0 ≤ room && smaller ≤ mean && mean ≤ room && transit.isFinite && 0 ≤ transit &&
       transit ≤ playbackRateCap c.missed rate do
     throw (IO.userError "Invalid capture and transit lower bound")
   IO.println (s!"{label} Bellman capture and transit lower bound (Float) {fmtCharge transit 12} /s, " ++
-    s!"remote clipped mean lower ms {fmtCharge (1000*propagationMeanLower pi room pairs) 9}, " ++
+    s!"remote clipped mean lower ms {fmtCharge (1000*mean) 9}, " ++
+    s!"smaller direction ms {fmtCharge (1000*smaller) 9}, " ++
     s!"increment {fmtCharge (max 0 (transit-lower)) 12} /s, overlaps other floors")
+  let d := lateTrackingDelay rate u c
+  let mass := if d > 0 then longRttMass pi (d+d) pairs / 2 else 0
+  let late := speakerMean fun r => lateTrackingRate rate u c pi pairs (cfg.host r != cfg.sender)
+  unless d.isFinite && 0 ≤ d && mass.isFinite && 0 ≤ mass && mass ≤ 1 &&
+      late.isFinite && 0 ≤ late && late ≤ playbackRateCap c.missed rate do
+    throw (IO.userError "Invalid long-link tracking floor")
+  IO.println (s!"{label} Bellman late tracking lower bound (Float) {fmtCharge late 12} /s, " ++
+    s!"forward threshold ms {fmtCharge (1000*d) 9}, mass lower {fmtCharge mass 12}, " ++
+    s!"cap {fmtCharge limit 12} per crossing, overlaps other floors")
   let captureOnly := lower
-  let lower := max lower transit
-  if c.tracking == 0 || c.latency == 0 || limit == 0 then return lower
+  let lower := max (max lower transit) late
+  if c.tracking == 0 || c.latency == 0 || limit == 0 then return (lower,room)
   -- Balance the fourth-moment penalty and the price of omissions.
   -- The tangent trades one unit of capture price for tracking relief.
   let share := captureDeficit rate u / slow
   let w := balancedTargetScale rate u
   unless 0 < w && w.isFinite && (targetMean : Float).isFinite do
     IO.println s!"{label} target comparison outside Float range"
-    return lower
+    return (lower,room)
   let mean := targetMean - targetDiscount w - targetCut w * share
   let wait := captureOnly / (slow * short * c.latency)
   let slope := min c.latency (limit / (short * targetCut w))
@@ -6064,7 +6098,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
   let reserve := trackingCredit rate c.tracking v * targetCut w
   unless 0 ≤ residual && reserve ≤ limit && v.isFinite do
     IO.println s!"{label} target comparison unavailable at Float precision"
-    return lower
+    return (lower,room)
   let (cut,_,_) ← captureOffer rate residual block la (limit - reserve) deficit
   let joint := captureTargetRate rate u c block la cut v w
   unless 0 ≤ joint && joint.isFinite && joint ≤ playbackRateCap c.missed rate &&
@@ -6074,7 +6108,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"mean target {fmtF (1e3 * targetMean) 6} ms, tangent {fmtF (1e3*v) 6} ms, " ++
     s!"quartic scale {fmtF (1e3*w) 6} ms, residual latency weight {fmtF residual 8}, " ++
     s!"cap {fmtCharge (cut+reserve) 14} per crossing, overlaps other floors")
-  return max lower joint
+  return (max lower joint,room)
 
 private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     (c : EvalWeights Float) : IO Float := do
@@ -6424,7 +6458,7 @@ private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
 /-- The analytic charge and the independent propagation samples use
 the same supplied law in both replay and limits-only mode. -/
 private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
-    (label : String) (b : Float) (kn : TightKnobs Float) (weights : EvalWeights Float) :
+    (label : String) (b room : Float) (kn : TightKnobs Float) (weights : EvalWeights Float) :
     IO (Float × Float × RunningMoment) := do
   let pi := Float.acos (-1)
   let elapsed := Float.exp maxClockLogRateK * kn.maxReplyLag
@@ -6475,7 +6509,7 @@ private def reportStatic (cfg : AlgConfig (Fin H) R Float) (o : Options)
   IO.println (s!"  split integration error at most ms² {fmtF (1e6*propagationError) 8} " ++
     s!"weighted/s {fmtF (weights.sync*propagationError) 7}, excluding sampling and rounding")
   let splitMean ← if 0 < o.staticRuns then
-      reportPropagation cfg o label b staticCap elapsed kn.speedBound weights
+      reportPropagation cfg o label b staticCap elapsed kn.speedBound room weights
     else pure {}
   let (left, right) := if (rttPrivateLoad : Float) < 0 then ("cutoff", "selection")
     else ("product", "midpoint")
@@ -6565,6 +6599,21 @@ private def testPlaybackComparison : IO Unit := do
       transitRoom rate u c cap true == 0 && transitRoom rate u c 0 false == 0 &&
       transitRoom rate u {c with latency := 0} 0 true == 0 do
     throw (IO.userError "Handover and transit must share the miss budget on remote speakers")
+  let pi := Float.acos (-1)
+  let b := {c with latency := 0, tracking := rate}
+  let d := lateTrackingDelay rate u b
+  let excess := d - Float.exp maxClockLogRateK / rate - population.target.median
+  let charge (e : Float) := (Float.exp (-maxClockLogRateK) / rate) * b.tracking * e * e
+  let tail := lateTrackingRate rate u b pi 1 true
+  unless centralCdfUpper pi 10 1 == 1 && endpointTailLower pi 10 1 > 0 &&
+      endpointTailLower pi 0 1 == 1/2 do
+    throw (IO.userError "The Gaussian lower tail must survive rounding of the complementary CDF")
+  unless (charge excess - cap).abs < 1e-12 && charge (excess/2) < cap &&
+      lateTrackingRate rate u c pi 1 true == 0 && lateTrackingRate rate u b pi 1 false == 0 &&
+      lateTrackingRate rate u {b with missed := 0} pi 1 true == 0 && tail > 0 &&
+      forwardMeanLower pi 0 1 == 0 && forwardMeanLower pi room 1 ≤ room &&
+      forwardMeanLower pi room 1 ≥ propagationMeanLower pi room 1 do
+    throw (IO.userError "Tracking threshold must exhaust the cap only after interpolation and propagation")
   let partialPlay := { CostVec.zero (K := Float) with missed := 3, latency := 8 }
   let changed := { w with missed := 5, roughness := 2 }
   let beats (x : Float) := partialPlay.weightedSum {changed with missed := x} < 7*x
@@ -6609,7 +6658,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
   let rx ← reportReceiver cfg label weights
-  let capture ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs
+  let (capture,room) ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
@@ -6699,7 +6748,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   if !replayReports then
     if 0 < o.staticRuns then
       let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
-      let _ ← reportStatic cfg o label b tkn weights
+      let _ ← reportStatic cfg o label b room tkn weights
     let trials ← runPlayback
     IO.println s!"  pending roughness /run {summarizeShifted trials 0 (fun t => t.result.pending.toFloat)}"
     return samples trials pending
@@ -6711,7 +6760,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} expected pre-capture frames per speaker [{fmtF lo 6}, {fmtF hi 6}] " ++
       s!"common cost/s over prefix [{fmtF (price*lo) 6}, {fmtF (price*hi) 6}]")
   let forced ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b tkn weights
+  let (staticCap, propagationError, splitMean) ← reportStatic cfg o label b room tkn weights
   if 2 < params.pingMsgs then
     let delay := initialTick cfg params
     for r in List.finRange R do
@@ -8068,10 +8117,10 @@ def main (args : List String) : IO Unit := do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
-      let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights o.cdfPairs
+      let (capture,room) ← reportCapture cfg tkn.speedBound dep.lookahead label weights o.cdfPairs
       reportComparison label cfg p o.seconds.toFloat (max rx capture) weights o.cdfPairs
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
-      let _ ← reportStatic cfg o label b tkn weights
+      let _ ← reportStatic cfg o label b room tkn weights
       printClockBounds cfg p label
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else

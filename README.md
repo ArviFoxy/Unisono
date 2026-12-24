@@ -228,6 +228,11 @@ Always read it alongside coverage and missed samples.
 
 ### Did the prices favor silence?
 
+Distinguish a replay that costs more than silence from an upper bound
+that permits silence. Lean proves that the current upper bound covers
+silence for every choice of prices. That comparison alone tells us
+nothing about what the listener prefers or what the controller did.
+
 First check whether the preferences make sense for the application.
 At 48 kHz with nominal clocks and unit miss price, one second of
 silence costs 48,000. For full coverage with all other costs zero,
@@ -372,8 +377,15 @@ With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
 The [capture and transit line](docs/theorems.md#capture-and-network-transit)
-prices propagation to remote speakers. It shares the miss budget with the
-wait for a complete source block. The lower bound allows selective playback.
+prices forward propagation to remote speakers. It shares the miss budget
+with the wait for a complete source block. The [late tracking line](docs/theorems.md#tracking-on-long-forward-paths)
+charges long paths where even the earliest playback would overshoot
+a low target. This works even with zero latency weight. Both comparisons
+let the policy skip its most expensive frames. Their charges can overlap,
+so the evaluator takes the larger lower bound. Add `--static-runs N` to
+sample the forward delay with and without the same cap and count how
+often it reaches the tracking threshold. These estimates include links
+the controller rejects.
 The Bellman output line compares a uniform charge per step with the
 sum of two charges. The first covers mutes, stops and speed changes
 across a mute. The second covers speed changes on three consecutive

@@ -409,6 +409,31 @@ def transitRoom (rate u : K) (c : EvalWeights K) (z : K) (remote : Bool) : K :=
   let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
   if remote && AlgScalar.lt s0 unit then sDiv (sSub (captureCap u c) z) unit else s0
 
+/-- Outside the central expansion (x²/2 ≤ 1) use the Komatsu lower
+bound with denominator x + √(x² + 2²). Subtracting the rounded CDF
+from one can erase a small positive tail. -/
+def endpointTailLower (pi x : K) (pairs : Nat) : K :=
+  let two := sAdd s1 s1
+  if AlgScalar.le s0 x && AlgScalar.lt two (square x) then
+    gaussianRatio pi (square two) x
+  else sMax s0 (sSub s1 (centralCdfUpper pi x pairs))
+
+/-- Lower probability that the round trip exceeds a positive threshold.
+One long endpoint suffices for increasing delay. For decreasing delay
+use the second moment of the conditional probability of a long endpoint. -/
+def longRttMass (pi threshold : K) (pairs : Nat) : K :=
+  let tail := endpointTailLower pi (rttZ threshold) pairs
+  if AlgScalar.le s0 (rttPrivateLoad : K) then tail else sMul tail tail
+
+/-- Reflect the directional mark while holding the entire RTT fixed.
+The two clipped forward delays together pay at least the clipped RTT.
+The smaller-direction estimate can still win for very short caps. -/
+def forwardMeanLower (pi room : K) (pairs : Nat) : K :=
+  if AlgScalar.le room s0 then s0 else
+    let clipped := sAdd (admittedRttMeanLower pi room pairs)
+      (sMul room (longRttMass pi room pairs))
+    sMax (propagationMeanLower pi room pairs) (sDiv clipped (sAdd s1 s1))
+
 /-- Per speaker, charge both handover and unavoidable one-way transit.
 Reserve one output period for interpolation. The omission price can
 depend on the propagation time of the path, even for a policy that
@@ -416,12 +441,37 @@ preferentially skips expensive frames. -/
 def transitRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z pi : K)
     (pairs : Nat) (remote : Bool) : K :=
   let room := transitRoom rate u c z remote
-  let mean := propagationMeanLower pi room pairs
+  let mean := forwardMeanLower pi room pairs
   let extra := sMax s0 (sSub mean (sDiv (sExp maxClockLogRateK) rate))
   let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
   let count := sSub (sMul (sExp (sNeg maxClockLogRateK)) rate) (captureDeficit rate u)
   let base := captureNet rate u c.latency block lookahead z
   sMax s0 (sAdd base (sMul (sMax s0 count) (sMul unit extra)))
+
+/-- One-way propagation sufficient to exhaust the omission cap on any
+frame with target at most the median. Reserve a period for interpolation.
+The zero tracking case is excluded by the price below. -/
+def lateTrackingDelay (rate u : K) (c : EvalWeights K) : K :=
+  let period := sDiv (sExp maxClockLogRateK) rate
+  let unit := sMul c.tracking (sDiv (sExp (sNeg maxClockLogRateK)) rate)
+  if AlgScalar.lt s0 unit then
+    sAdd (sAdd period prior.target.median) (AlgScalar.sqrt (sDiv (captureCap u c) unit))
+  else s0
+
+/-- On a sufficiently long RTT, reflection places at least half the
+mass on long forward delays. The active target mark at each capture
+has at least half its mass at or below the median, even on those paths.
+Subtract the full possible crossing deficit on the same paths. -/
+def lateTrackingRate (rate u : K) (c : EvalWeights K) (pi : K) (pairs : Nat)
+    (remote : Bool) : K :=
+  let d := lateTrackingDelay rate u c
+  if remote && AlgScalar.lt s0 d then
+    let two := sAdd s1 s1
+    let mass := sDiv (longRttMass pi (sAdd d d) pairs) two
+    let slow := sMul (sExp (sNeg maxClockLogRateK)) rate
+    let count := sMax s0 (sSub (sDiv slow two) (captureDeficit rate u))
+    sMul (sMul count (captureCap u c)) mass
+  else s0
 
 /-- Transfer this much latency weight to the tangent of the tracking
 loss at a tracking deficit of v seconds. -/

@@ -614,10 +614,20 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.captureRate_le_arrivalLimit,
     ``Unisono.Solutions.Tight.Bellman.captureRate_le_rootLimit,
     ``Unisono.Solutions.Tight.Arrival.transit_le_usable,
+    ``Unisono.Solutions.Tight.Bellman.longRttMass,
+    ``Unisono.Solutions.Tight.Bellman.longRttMass_le,
+    ``Unisono.Solutions.Tight.Bellman.forwardMass_le,
+    ``Unisono.Solutions.Tight.Bellman.forwardMeanLower,
+    ``Unisono.Solutions.Tight.Bellman.forwardMeanLower_le,
     ``Unisono.Solutions.Tight.Bellman.transitLower,
     ``Unisono.Solutions.Tight.Bellman.transitRate,
     ``Unisono.Solutions.Tight.Bellman.transitLower_le_arrivalLimit,
     ``Unisono.Solutions.Tight.Bellman.transitLower_le_rootLimit,
+    ``Unisono.Solutions.Tight.Bellman.longLow_law,
+    ``Unisono.Solutions.Tight.Bellman.lateTrackingDelay,
+    ``Unisono.Solutions.Tight.Bellman.lateTrackingRate,
+    ``Unisono.Solutions.Tight.Bellman.lateTrackingLower_le_arrivalLimit,
+    ``Unisono.Solutions.Tight.Bellman.lateTrackingLower_le_rootLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_arrivalLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_rootLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_balanced,
@@ -717,6 +727,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.endpointTailLower_bounds,
     ``Unisono.Solutions.Tight.Bellman.transitRoom,
     ``Unisono.Solutions.Tight.syncQuadraticCost,
     ``Unisono.Solutions.Tight.quad_le_of_sq_le_linear_add,
