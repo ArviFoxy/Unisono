@@ -372,6 +372,13 @@ command above with these seeds and objectives.
 * With `--seed 36 --score-as Stage`, compare `noSync` and `slots`.
   Stage lacks usable synchronization throughout the scored window.
   The mute fraction alone would hide the cause.
+* With `--seed 273 --profile Stage --score-as Stage --trace-levels`,
+  Stage has synchronization but the audio misses every deadline.
+  At the review near 20 seconds, the sender forecasts a saving of
+  about 613 across both speakers by moving from 39.2 to 180 ms.
+  The switch threshold is about 1,352. Both speakers stay at 39.2 ms
+  despite a predicted miss probability of one. The trace explains
+  the decision. It leaves the actual cost of a 180 ms command open.
 * With `--seed 9 --score-as Video`, the revised Video sender plays
   audio but pays more than silence. In the Video `SpeakerSaving` rows,
   output 0 saves more misses than its timing and interruption costs.
@@ -395,6 +402,22 @@ misses, up to the miss price. Early tracking still counts. In `--trace-levels`,
 `riskChosen` is the forecast and `missFactor` multiplies the miss price
 after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
 gives the remaining timing charge for any weights.
+
+To see why the sender kept a deadline, add `--trace-levels` to a
+replay. After startup, `gridGain` is the reduction in forecast cost
+from switching the previous grid levels to `bestMs`. The score sums
+over speakers. When `largeProposal=true`, the full switch requires
+`gridGain > jumpThreshold`. If the gain falls short or ties, the
+sender tries a limited step and can keep the previous grid levels.
+Small proposals go straight to the next comparison.
+
+`baseMs` shows the result of that first choice, `rawMs` includes the
+search over intermediate deadlines, and `chosenMs` includes the limit
+on how fast a buffer can drain. A zero `jumpPrice` can mean a proposed
+switch was too expensive. In that case `holdCharge` reserves the
+positive forecast gain forgone by holding. Together these two charges
+bound `rawScore − bestScore` in the [sender proof](lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean).
+Use `Playback` for the actual cost after delivery.
 
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all

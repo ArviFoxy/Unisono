@@ -2918,6 +2918,14 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
     (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal),scale*(max 0 joint),examples,common⟩
 
+/-- The proposal comparison can reserve a positive gain even when the
+jump price paid is zero. Print both terms of the proof's hold charge. -/
+private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (prev : List (Fin R × Float)) (best : Fin R → Float) (gain : Float) : String :=
+  let threshold := jumpThreshold cfg p prev best
+  s!"largeProposal={isLargeStep p prev best} gridGain={gain} jumpThreshold={threshold} " ++
+    s!"holdCharge={holdCharge threshold gain} jumpPrice={acceptedPrice threshold gain}"
+
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
 def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -2928,6 +2936,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let factors := (List.finRange R).map fun r =>
     speakerMissFactor cfg p st.edges st.lastTarget r (win r)
   let best := chooseBayesErmList cfg p factors st.lastTarget
+  let base := chooseLevelsHystBaseList cfg p factors st.lastTarget old.levels best
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget win old.levels
   let chosen := (List.finRange R).map fun r => assocGet st.levels r 0
   let score := evalBayesErmScoreList cfg p factors st.lastTarget
@@ -2944,10 +2953,9 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       st.lastTarget (fun r => factors.getD r.val [])
     msg := msg ++ s!" openingLimitMs={1000*lim/(max 1 R).toFloat}"
   else
-    let base := chooseLevelsHystBaseList cfg p factors st.lastTarget old.levels best
     let renewal := probeRenewal cfg p st.edges
     let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
-    let fee := acceptedPrice (jumpThreshold cfg p old.levels (fun r => best.getD r.val 0)) gain
+    let jump := jumpTrace cfg p old.levels (fun r => best.getD r.val 0) gain
     let (_,credit) := refineLevelsList cfg p renewal factors st.lastTarget old.levels best base
     let carry := retentionPrice cfg p old.levels (fun r => best.getD r.val 0)
     let chosenCarry := retentionPrice cfg p old.levels (fun r => chosen.getD r.val 0)
@@ -2956,7 +2964,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let relief := retentionCredit cfg p old.levels (fun r => best.getD r.val 0) gain
     let tail := fun (lv : List Float) => if allowDownwardJump cfg p then 0 else
       retentionShare p * ((List.finRange R).map fun r => beyondWindow cfg p (lv.getD r.val 0 - assocGet old.levels r 0)).sum
-    msg := msg ++ s!" jumpPrice={fee} netSaving={credit} proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
+    msg := msg ++ s!" {jump} netSaving={credit} proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
@@ -2965,7 +2973,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let blocked := coldSyncBlocked cfg p st.edges r (win r)
     let charge := decisionPriorCharge cfg p st.edges st.lastTarget r (win r)
     msg := msg ++ s!" r{r.val}[n={(win r).total} minRttMs={1000*rtt} " ++
-      s!"bestMs={1000*best.getD r.val 0} rawMs={1000*raw.getD r.val 0} " ++
+      s!"bestMs={1000*best.getD r.val 0} baseMs={1000*base.getD r.val 0} rawMs={1000*raw.getD r.val 0} " ++
       s!"chosenMs={1000*chosen.getD r.val 0} risk0={row.getD 0 0} riskChosen={row.getD idx 0} " ++
       s!"missFactor={(factors.getD r.val []).getD idx 0} coldBlocked={blocked} priorCharge={charge}]"
   return msg
@@ -4120,6 +4128,13 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
     if lv 0 < 0.25 then 3*unit else if lv 0 < 1 then unit else 0
   let pick := refineLevels cfg p 0 old best best score
   let threshold := jumpThreshold cfg p old best
+  let trace := jumpTrace cfg p old best
+  let zero := (0 : Float)
+  check (trace threshold == s!"largeProposal=true gridGain={threshold} jumpThreshold={threshold} holdCharge={threshold} jumpPrice={zero}" &&
+      trace (3*unit) == s!"largeProposal=true gridGain={3*unit} jumpThreshold={threshold} holdCharge={zero} jumpPrice={threshold}" &&
+      (trace (-unit)).endsWith s!"holdCharge={zero} jumpPrice={zero}" &&
+      (jumpTrace cfg p old (previousGrid p old) 0).startsWith "largeProposal=false ")
+    "trace the proposal threshold even for ties and holds, and distinguish a smooth step"
   check (close threshold (2*unit) && threshold < score (previousGrid p old) - score best &&
       pick.1 0 == 0.25 && pick.1 1 == 0.25 && close pick.2 (unit / 2) &&
       acceptedPrice threshold threshold == 0 && acceptedPrice threshold (3*unit) == threshold &&
