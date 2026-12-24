@@ -3028,6 +3028,34 @@ Include negative startup times only in a full prefix, just as in scoreSpeaker. -
 private def outputSlots (line : Timeline) (w : Window) : Nat :=
   line.before w.stop - (if w.warm == 0 then 0 else line.before w.warm)
 
+/-- Individual charges per second on the recorded schedule. Sync is
+the only pairwise cost. Keep it in the group score. -/
+structure SpeakerAccount where
+  costs : CostVec Float
+  slots : Float
+  coverage : Float
+  pending : Nat
+
+private def speakerAccount (cap : Timeline) (target : Field) (out : Timeline)
+    (s : SpeakerScore) (w : Window) : SpeakerAccount :=
+  let m := scoreTrace cap target #[s] w #[0]
+  ⟨m.costs, (outputSlots out w).toFloat / (w.stop-w.warm), m.coverage, m.pending⟩
+
+/-- Replay settles source crossings. Keep the original output charges
+and the allowance for the last unresolved change of speed. -/
+private def replayedCosts (old new : CostVec Float) : CostVec Float :=
+  {old with sync := new.sync, latency := new.latency, tracking := new.tracking}
+
+private def SpeakerAccount.replay (old new : SpeakerAccount) : SpeakerAccount :=
+  {old with costs := replayedCosts old.costs new.costs, coverage := new.coverage}
+
+/-- Savings over that device's silent output slots. Muting all other
+outputs eliminates every sync pair. That schedule saves this amount
+divided by the original speaker count, including any silent devices. -/
+private def SpeakerAccount.saving (s : SpeakerAccount) (c : EvalWeights Float)
+    (tailPerSecond : Float) : Float :=
+  c.missed * s.slots - s.costs.weightedSum c - c.roughness * tailPerSecond * s.pending.toFloat
+
 /-- Prices for covering every scored source frame at a single speaker.
 Choose the delay of each frame independently. This relaxation ignores
 sync, changes of speed, breaks and misses, even when playing everything
@@ -3126,6 +3154,7 @@ structure Trial where
   arrival : ArrivalAudit
   addedFrameCost : Float
   fullTiming : List FullTiming
+  accounts : List SpeakerAccount
 
 private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
     (act : AlgAction (Fin H) R Float) : Bool :=
@@ -3135,7 +3164,7 @@ private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Floa
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (traceLevels windows : Bool) :
+    (world : Sample H R) (w : Window) (traceLevels windows : Bool) (account : Bool := false) :
     Except String (Trial × Array FloatArray) := do
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
@@ -3390,6 +3419,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
+  let mut accounts := []
   let mut outputs := #[]
   let mut late := 0
   let mut unavailable := 0
@@ -3435,6 +3465,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
     let score := scoreSpeaker cfg.rate world.cap.line d.line ys w
+    if account then
+      accounts := speakerAccount world.cap.line world.target d.line score w :: accounts
     outputs := outputs.push ys
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
@@ -3510,7 +3542,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[]⟩,outputs)
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
 def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
@@ -4855,6 +4887,22 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "an unplayed speaker contributes only to the normalization"
   check (close v.sync 0.25 && close v.latency 1.5 && close v.tracking 0.5 &&
     close v.missed 0.25 && close v.discontinuities 0 && close v.roughness 0) "source-frame scoring"
+  let left := speakerAccount line target line d w
+  let right := speakerAccount line target line e w
+  let prices : EvalWeights Float := ⟨1,1,1,1,1,1⟩
+  let quiet := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,-1]) w
+  let single := scoreTrace line target #[d,quiet] w #[0,1]
+  let localSaving := (left.saving prices 0 + right.saving prices 0) / 2
+  check (close (localSaving - v.sync) (1 - v.weightedSum prices) &&
+    !close localSaving (1 - v.weightedSum prices) &&
+    close (left.saving prices 0 / 2) (1 - single.costs.weightedSum prices) &&
+    !close (left.saving prices 0) (1 - single.costs.weightedSum prices))
+    "charge pair sync once and keep every output slot when only one speaker plays"
+  let oldAccount := {left with pending := 1}
+  let later := oldAccount.replay {right with pending := 0}
+  check (close later.costs.latency right.costs.latency && close later.costs.missed left.costs.missed &&
+    later.pending == 1 && close (later.saving prices 1) (later.saving prices 0 - 1))
+    "replay updates frame timing and preserves the original missed outputs and roughness allowance"
   let (s,l,t) := frameCosts #[some 2,none,some 5] 1 2 0.5
   check (close s 0.5 && close l (5/6) && close t (5/6)) "partial coverage normalization"
   let held : Held := (∅ : Held).insert (0,0)
@@ -5817,7 +5865,7 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   let extended := {w with drain := max w.drain drain}
   let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
     (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
-  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
+  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows o.scoreAs.isSome)
   let timing ← match diagnose with
     | none => pure []
     | some prices => IO.ofExcept (priceCoverage cfg world params.lookahead extended prices)
@@ -5825,7 +5873,7 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   if trial.result.pendingFrames == 0 || drain ≤ w.drain then return trial
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
-  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false)
+  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false o.scoreAs.isSome)
   for r in List.finRange R do
     unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before (w.stop+w.drain)) do
       throw (IO.userError s!"Frame replay changed playback at seed {o.seed+i}, speaker {r.val}")
@@ -5834,12 +5882,12 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   unless old.costs.sync ≤ new.costs.sync && old.costs.latency ≤ new.costs.latency &&
       old.costs.tracking ≤ new.costs.tracking do
     throw (IO.userError s!"Frame cost decreased during replay at seed {o.seed+i}")
-  let costs := {old.costs with
-    sync := new.costs.sync, latency := new.costs.latency, tracking := new.costs.tracking}
+  let costs := replayedCosts old.costs new.costs
+  let accounts := trial.accounts.zipWith SpeakerAccount.replay extra.accounts
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
-  return {trial with result, addedFrameCost}
+  return {trial with result, addedFrameCost, accounts}
 
 private structure RunningMoment where
   avg : Float := 0
@@ -6190,6 +6238,39 @@ private def reportPlayback (label objective : String) (seed : Nat) (w : EvalWeig
     s!"pendingCharge={fmtCharge (pending*w.roughness) 12} missedTie={miss 0} " ++
     s!"missedTieWithPending={miss pending}")
 
+/-- Reconcile the recorded group score with the saving contributed by
+each speaker before synchronization. Holding all messages and decisions
+fixed, each positive saving is also a witness against total silence. -/
+private def reportSpeakers (label objective : String) (seed count : Nat) (c : EvalWeights Float)
+    (t : Trial) (pending : Float) : IO Unit := do
+  unless count > 0 && t.accounts.length == count &&
+      (t.accounts.map SpeakerAccount.pending).sum == t.result.pending do
+    throw (IO.userError "Incomplete per-speaker playback accounting")
+  let n := count.toFloat
+  let tail := if t.result.pending == 0 then 0 else pending * n / t.result.pending.toFloat
+  let sync := c.sync * t.result.costs.sync
+  let silence := c.missed * t.silenceRate
+  let mut saved := 0.0
+  for (a,i) in t.accounts.zipIdx do
+    let unresolved := tail * a.pending.toFloat
+    let tie := ((missedTie a.costs c a.slots unresolved).map fun x => fmtCharge x 9).getD "n/a"
+    let gain := a.saving c tail
+    let timing := c.latency * a.costs.latency + c.tracking * a.costs.tracking
+    let breaks := c.discontinuities * a.costs.discontinuities
+    let speed := c.roughness * (a.costs.roughness + unresolved)
+    unless a.costs.sync == 0 && gain.isFinite do throw (IO.userError "Invalid individual charge")
+    saved := saved + gain
+    IO.println (s!"SpeakerSaving {label} seed={seed} objective={objective} speaker={i} " ++
+      s!"coverage={fmtF a.coverage 8} savedMisses={fmtF (a.slots-a.costs.missed) 6} " ++
+      s!"timing={fmtF timing 6} breaks={fmtF breaks 6} roughnessWithPending={fmtCharge speed 9} " ++
+      s!"saving={fmtF gain 6} missedTieWithPending={tie} " ++
+      s!"onlySpeakerLoss={fmtF (silence-gain/n) 6}")
+  let charge := t.result.costs.weightedSum c + c.roughness * pending
+  let balance := saved/n - sync
+  IO.println (s!"GroupSaving {label} seed={seed} objective={objective} " ++
+    s!"meanSpeakerSaving={fmtF (saved/n) 6} sync={fmtF sync 6} " ++
+    s!"saving={fmtF balance 6} residual={fmtF (balance - (silence-charge)) 12}")
+
 /-- One diagnostic per seed, using the comparison prices even when
 only a different controller setting is run. Sum before taking ratios. -/
 private def reportFullTiming (objective : String) (seed : Nat) (c : EvalWeights Float)
@@ -6229,6 +6310,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
     reportPlayback label objective (o.seed+i) prices t (pending t)
+    if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
     reportFullTiming objective (o.seed+i) prices (w.stop-w.warm) t.fullTiming
   let avg := summarizeShifted trials 0
   let price (t : Trial) := t.result.costs.weightedSum prices
@@ -8004,6 +8086,7 @@ def main (args : List String) : IO Unit := do
     IO.println "Playback rows are raw per seed. Wire delays are one-way for delivered fresh audio packets."
     IO.println "Repriced rows include likelihood weights. A positive saving means lower loss than silence."
     if o.scoreAs.isSome then
+      IO.println "SpeakerSaving includes pending roughness. onlySpeakerLoss keeps this output and charges all other speakers as muted."
       IO.println "FullTiming rows price complete source coverage with independent delays. They omit sync, breaks, misses and roughness."
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."

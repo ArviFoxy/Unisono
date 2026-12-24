@@ -285,6 +285,23 @@ includes the allowance for unfinished speed changes. When playback
 saves no misses both fields read `n/a`. Increasing the miss price
 alone cannot make that trace cheaper than silence.
 
+With `--score-as`, `SpeakerSaving` separates the benefit of playing
+each output from the price of keeping the group in sync. It credits
+the misses saved against that speaker's own silent slots and deducts
+latency, tracking, breaks and roughness, including the allowance for
+an unfinished speed change. `GroupSaving` averages these savings,
+then subtracts the sync charge once. Its `residual` is the difference
+from scoring the whole group directly with the same allowance.
+
+`onlySpeakerLoss` keeps this speaker's recorded playback and counts
+every other output as muted. The number of speakers stays fixed and
+no pair contributes to sync. A value below `silence` with positive
+coverage identifies a way to play some audio at the existing prices.
+For two speakers the original pair, either speaker alone and silence
+exhaust the ways to keep or mute whole outputs on that trace. For
+larger groups the test omits intermediate subsets. It never changes
+the network traffic or feeds this hindsight choice to the controller.
+
 With the full sweep, `Observed comparison` checks each seed separately.
 It reports a cheaper playback only when its loss plus `pendingCharge`
 for unfinished roughness beats the observed loss of the requested
@@ -318,10 +335,12 @@ command above with these seeds and objectives.
   Stage lacks usable synchronization throughout the scored window.
   The mute fraction alone would hide the cause.
 * With `--seed 9 --score-as Video`, the revised Video sender plays
-  audio but pays more than silence. Compare `trackingTie` with the
-  tracking price above and `missedTie` with the miss price. These
-  crossings describe this playback alone. A different sequence of
-  decisions can change both the timing errors and the number of misses.
+  audio but pays more than silence. In the Video `SpeakerSaving` rows,
+  output 0 saves more misses than its timing and interruption costs.
+  Output 1 spends more on timing alone than it saves in misses. Keeping
+  only output 0 beats silence at the original prices. Compare the two
+  `missedTieWithPending` values with the miss price. A different sequence
+  of decisions can change both timing errors and misses.
 
 Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
 select a single row, `--windows` to inspect sender decisions, and
