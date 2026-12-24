@@ -1417,10 +1417,62 @@ include intervals the controller never realizes.
 
 `timingFrameRate` takes the cheaper of the two full frame calculations.
 The separate calculation includes its skip supplement. When s = 0 only
-the separate calculation applies. `timingRate` adds the output charge
-and the tracking tail at z = G² once. Both output prices are at least
-`c.missed` for all weights. The bound in `controller_excess_le_timing`
-therefore still covers silence and remains a **coarse finiteness bound**.
+the separate calculation applies.
+
+### Crediting covered frames
+
+The earlier `controllerOutputRate` prices output slots without using
+the coverage of the source. A continuous pair advances by less than
+two samples. It can cover at most two integer source positions.
+At time T, every frame captured before T − Dₘₐₓ has either gone
+unplayed forever or belongs to a pair starting before T. Here Dₘₐₓ
+is the controller's hard latency cap. Write v = rate × exp(−κ) for
+the minimum capture rate. For each speaker the proof obtains
+
+```text
+v (T − Dₘₐₓ) ≤ unplayed frames captured before T
+                 + 2 × continuous pairs starting before T.
+```
+
+An allowance of 2b per pair therefore lets us deduct v b per second
+from the output charge if each skipped frame can pay m + b. The
+finite-time bound also pays b exp(−2κ) + b v Dₘₐₓ for rounding and
+frames still awaiting playback. This term vanishes after division by
+T in the long-run comparison.
+
+At fixed slot prices, the continuous loop limits b in both calculations.
+The play/play/mute cycle also limits it in the run calculation.
+[`creditPotential_feasible` and `le_crossingCredit_of_feasible`](../lean/Unisono/Bellman/Output.lean)
+give the largest credits a potential on adjacent play states can pay
+when each pair must allow for two crossings. This is a property of
+the transition inequalities. Real playback can have fewer crossings.
+
+```text
+b₀ = (outputPrice − J) / 2
+b₁ = min(runPrice, 3 runPrice − (m + d + J/3)) / 2
+M = min(minⱼ Mⱼ(xⱼ), s A² + crossingPremium)
+room = max(0, M − V m) / V
+creditedOutputRate = min(V × outputPrice − v min(b₀, room),
+                         V × runPrice + q × smoothRoughRate − v min(b₁, room)).
+```
+
+Here `crossingPremium` is the joint supplement above, evaluated with
+zero shift when s = 0. Taking the minimum over speakers and both
+comparisons ensures the existing skip charges cover repayment.
+[`billed_outputs_with_credit_le`](../lean/Unisono/Bellman/Output.lean)
+uses the actual controller without assuming a delivery fraction.
+`timingRate` adds this reduced output charge, `timingFrameRate` and
+the tracking tail at z = G² once each.
+
+The output charge alone can now fall below the cost of silence.
+For each applied credit b it still allows at least V m − v b, and
+the frame charge allows at least V (m + b). Since V ≥ v, their sum
+is at least 2 V m. The replay threshold also allows a muted output
+and a skipped source on every tick.
+[`twice_silence_le_upper`](../lean/Unisono/Bellman/Timing.lean)
+proves that even the smaller upper rate in `controller_excess_le_timing`
+is at least twice the cost of silence for every weight vector with
+one or more speakers. This remains a **coarse finiteness bound**.
 
 ### Which decisions can still affect a score?
 

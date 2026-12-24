@@ -4315,6 +4315,13 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     let valid (q : Float) := m ≤ q && m+d ≤ 2*q && m+d+j/3 ≤ 3*q
     check (valid a && !(valid (a-1)) && a ≤ slotPrice m d j)
       "interruption price covers each repeatable play and mute pattern"
+    let pair := crossingCredit true m d j
+    let room (x : Float) := 2*x ≤ a && m+d+j/3+2*x ≤ 3*a
+    let direct := crossingCredit false m d j
+    check (0 ≤ pair && room pair && !room (pair+1) &&
+      0 ≤ direct && close (j+2*direct) (slotPrice m d j) &&
+      j+2*(direct+1) > slotPrice m d j)
+      "two crossings must fit the continuous and restart cycles at the unchanged slot price"
     if j == 27 then
       check (close a 4 && !valid ((m+d+j/4)/3))
         "an extra period underprices the shortest restart"
@@ -6200,7 +6207,8 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let uniform := outputRate rate u c
   let interrupted := interruptedRate rate u c
   let smooth := c.roughness * smoothRoughRate cfg p
-  let slots := controllerOutputRate cfg p c
+  let gross := controllerOutputRate cfg p c
+  let slots := creditedOutputRate cfg p c
   let skips := speakerMean (skipRemainder cfg p c)
   let full := playbackRateCap c.missed rate
   let separate := sync + latency + tracking + skips
@@ -6212,11 +6220,22 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let upper := if usable then min replay timed else replay
   if usable then
     unless interrupted ≥ 0 && smooth ≥ 0 && smooth.isFinite &&
-        slots == min uniform (interrupted + smooth) do
+        gross == min uniform (interrupted + smooth) && 0 ≤ slots && slots ≤ gross do
       throw (IO.userError s!"Invalid output comparison for {label}")
     IO.println (s!"{label} Bellman output /s uniform {fmtF uniform 6} " ++
       s!"interrupted {fmtF interrupted 6} smooth {fmtF smooth 6} " ++
-      s!"charged {fmtF slots 6} saved {fmtF (uniform-slots) 6}")
+      s!"before credit {fmtF gross 6} saved {fmtF (uniform-gross) 6}")
+    let room := skipRoom cfg p c
+    let direct := deliveryCredit cfg p c false
+    let runs := deliveryCredit cfg p c true
+    let slow := rate / Float.exp maxClockLogRateK
+    let checkRate := min (uniform - slow*direct) (interrupted + smooth - slow*runs)
+    unless room.isFinite && 0 ≤ direct && direct ≤ room && 0 ≤ runs && runs ≤ room &&
+        (slots-checkRate).abs ≤ 1e-10 * max 1 gross do
+      throw (IO.userError s!"Invalid delivery credit for {label}")
+    IO.println (s!"{label} Bellman credit per crossing uniform {fmtF direct 9} " ++
+      s!"runs {fmtF runs 9} skip room {fmtF room 9} at {fmtF slow 5} frames/s, " ++
+      s!"charged output /s {fmtF slots 6} saved {fmtF (gross-slots) 6}")
     IO.println (s!"{label} Bellman latency horizon {fmtF p.knobs.maxLat 8} s, " ++
       s!"command limit {fmtF (commandLimit cfg p) 8} s, " ++
       s!"receiver slack {fmtF (commandSlack cfg p) 8} s, " ++

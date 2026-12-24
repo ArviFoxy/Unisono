@@ -82,10 +82,10 @@ def billedPrice (byRuns : Bool) (m d j : ℝ) : ℝ :=
 def billedBias (byRuns : Bool) (m d j : ℝ) : ℝ :=
   if byRuns then 3 * runPrice m d j else playBias m d j
 
-private def pairPotential (byRuns : Bool) (m d j : ℝ) (x y : Bool) : ℝ :=
+def creditPotential (byRuns : Bool) (m d j q : ℝ) (x y : Bool) : ℝ :=
   if byRuns then
     let a := runPrice m d j
-    if x then (if y then j/3 + d else d + a) else 2*a
+    if x then (if y then j/3 + d + 2*q else d + a) else 2*a
   else potential m d j x
 
 private theorem runPrice_bounds (m d j : ℝ) :
@@ -111,27 +111,76 @@ private theorem billedPrice_le (byRuns : Bool) (m d j : ℝ) (hm : 0 ≤ m) :
   change max (max m ((m+d)/(1+1))) ((m+d+j/(1+1+1))/(1+1+1)) ≤ _
   exact max_le (max_le h.1 hd) (by linarith only [hm,h.1,h.2.1,hd])
 
-private theorem pairPotential_bounds (byRuns : Bool) (m d j : ℝ)
-    (hm : 0 ≤ m) (hd : 0 ≤ d) (hj : 0 ≤ j) (x y : Bool) :
-    0 ≤ pairPotential byRuns m d j x y ∧
-      pairPotential byRuns m d j x y ≤ billedBias byRuns m d j := by
+/-- Both repeatable cycles constrain how much of the output charge
+can be transferred to a pair of crossings. -/
+theorem le_crossingCredit_iff (byRuns : Bool) {m d j q : ℝ} (hm : 0 ≤ m) :
+    q ≤ crossingCredit byRuns m d j ↔
+      if byRuns then 2*q ≤ runPrice m d j ∧ m+d+j/3+2*q ≤ 3*runPrice m d j
+      else j+2*q ≤ slotPrice m d j := by
+  cases byRuns
+  · change q ≤ max 0 (slotPrice m d j - j) / (1+1) ↔ j+2*q ≤ slotPrice m d j
+    rw [max_eq_right (sub_nonneg.mpr (slotPrice_bounds m d j).2.1)]
+    constructor <;> intro h <;> linarith only [h]
+  obtain ⟨ha,_,hc⟩ := runPrice_bounds m d j
+  let a := runPrice m d j
+  change q ≤ max 0 (min a ((1+1+1)*a - (m+d+j/(1+1+1)))) / (1+1) ↔
+    2*q ≤ a ∧ m+d+j/3+2*q ≤ 3*a
+  norm_num
+  rw [max_eq_right (le_min (hm.trans ha) (sub_nonneg.mpr hc)),
+    le_div_iff₀ (by norm_num : (0 : ℝ) < 2), le_min_iff]
+  constructor <;> rintro ⟨h₁,h₂⟩ <;> constructor <;> linarith only [h₁,h₂]
+
+theorem crossingCredit_nonneg (byRuns : Bool) (m d j : ℝ) :
+    0 ≤ crossingCredit byRuns m d j :=
+  div_nonneg (le_max_left ..) (add_nonneg zero_le_one zero_le_one)
+
+private theorem creditPotential_bounds (byRuns : Bool) (m d j q : ℝ)
+    (hm : 0 ≤ m) (hd : 0 ≤ d) (hj : 0 ≤ j)
+    (hq : q ∈ Set.Icc 0 (crossingCredit byRuns m d j)) (x y : Bool) :
+    0 ≤ creditPotential byRuns m d j q x y ∧
+      creditPotential byRuns m d j q x y ≤ billedBias byRuns m d j := by
   cases byRuns
   · have hb : 0 ≤ playBias m d j := le_max_left _ _
-    cases x <;> simp [pairPotential,billedBias,potential,hb]
-  · obtain ⟨ha,hb,hc⟩ := runPrice_bounds m d j
-    cases x <;> cases y <;> simp only [pairPotential,billedBias,Bool.false_eq_true,
-      ite_false,ite_true] <;> constructor <;> linarith only [hm,hd,hj,ha,hb,hc]
+    cases x <;> simp [creditPotential,billedBias,potential,hb]
+  · obtain ⟨ha,hb,_⟩ := runPrice_bounds m d j
+    have hc := ((le_crossingCredit_iff true hm).mp hq.2).2
+    cases x <;> cases y <;> simp only [creditPotential,billedBias,Bool.false_eq_true,
+      ite_false,ite_true] <;> constructor <;> linarith only [hm,hd,hj,ha,hb,hc,hq.1]
 
-private theorem pairPotential_feasible (byRuns : Bool) (m d j : ℝ) (hm : 0 ≤ m)
-    (x y z : Bool) :
-    slotCost m d (billedStep byRuns j z) x y + pairPotential byRuns m d j y z ≤
-      billedPrice byRuns m d j + pairPotential byRuns m d j x y := by
+theorem creditPotential_feasible (byRuns : Bool) {m d j q : ℝ} (hm : 0 ≤ m)
+    (hq : q ≤ crossingCredit byRuns m d j) (x y z : Bool) :
+    slotCost m d (billedStep byRuns j z + 2*q) x y + creditPotential byRuns m d j q y z ≤
+      billedPrice byRuns m d j + creditPotential byRuns m d j q x y := by
   cases byRuns
-  · exact slotPrice_feasible m d j x y
-  · obtain ⟨ha,hb,hc⟩ := runPrice_bounds m d j
-    cases x <;> cases y <;> cases z <;>
-      simp only [slotCost, billedStep, pairPotential, billedPrice, Bool.false_eq_true,
-        ite_false, ite_true] <;> linarith only [hm,ha,hb,hc]
+  · have h : j+2*q ≤ slotPrice m d j := (le_crossingCredit_iff false hm).mp hq
+    cases x <;> cases y
+    · exact slotPrice_feasible m d j false false
+    · exact slotPrice_feasible m d j false true
+    · exact slotPrice_feasible m d j true false
+    exact add_le_add h le_rfl
+  obtain ⟨ha,hb,_⟩ := runPrice_bounds m d j
+  have h : 2*q ≤ runPrice m d j ∧ m+d+j/3+2*q ≤ 3*runPrice m d j :=
+    (le_crossingCredit_iff true hm).mp hq
+  cases x <;> cases y <;> cases z <;>
+    simp only [slotCost, billedStep, creditPotential, billedPrice, Bool.false_eq_true,
+      ite_false, ite_true] <;> linarith only [hm,ha,hb,h.1,h.2]
+
+/-- No potential on adjacent output states can pay a larger credit
+at this slot price when each continuous pair must cover two frames. -/
+theorem le_crossingCredit_of_feasible (byRuns : Bool) {m d j q : ℝ} (hm : 0 ≤ m)
+    (h : Bool → Bool → ℝ) (hf : ∀ x y z,
+      slotCost m d (billedStep byRuns j z + 2*q) x y + h y z ≤
+        billedPrice byRuns m d j + h x y) :
+    q ≤ crossingCredit byRuns m d j := by
+  rw [le_crossingCredit_iff byRuns hm]
+  have h₀ := hf true true true
+  cases byRuns
+  · exact le_of_add_le_add_right h₀
+  have h₁ := hf false true true
+  have h₂ := hf true true false
+  have h₃ := hf true false true
+  simp only [slotCost, billedStep, billedPrice, Bool.false_eq_true, ite_false, ite_true] at *
+  exact ⟨by linarith only [h₀], by linarith only [h₁,h₂,h₃]⟩
 
 /-- The mute loop, play/mute and play/play/mute cycles force this
 price for every feasible potential on adjacent pairs. This is a
@@ -301,7 +350,7 @@ private theorem billed_le (byRuns : Bool) (w : World H R) (f : Fin R → ℕ →
   · exact le_rfl
 
 omit [DecidableEq H] pop in
-private theorem step_nonneg (u : ℝ) : 0 ≤ stepPrice dep.rate u (EvalWeights.ofWeights c) := by
+theorem step_nonneg (u : ℝ) : 0 ≤ stepPrice dep.rate u (EvalWeights.ofWeights c) := by
   rw [stepPrice_real]
   exact mul_nonneg c.roughness.coe_nonneg (unifiedJumpRoughCap_nonneg _ _)
 
@@ -371,30 +420,42 @@ private theorem outputBill_le (k : ℕ) :
       simp [discontinuityAt,hc,slotCost]
       linarith only [hs,hr]
 
+local notation "limit" => crossingCredit byRuns (c.missed : ℝ) c.discontinuities J
+
 include hk in
-private theorem outputSum_le (K : ℕ) :
-    (∑ k ∈ range K, outputBill c byRuns (W) F r k) ≤
+private theorem outputSum_le {q : ℝ} (hq : q ∈ Set.Icc 0 limit) (K : ℕ) :
+    (∑ k ∈ range K, outputBill c byRuns (W) F r k) + 2*q * continuousBefore (F r) K ≤
       c.missed * cursor (F r) K + slot * (K : ℝ) + initialBias := by
-  let h := fun k => pairPotential byRuns c.missed c.discontinuities J
+  let h := fun k => creditPotential byRuns c.missed c.discontinuities J q
     (F r k).isSome (F r (k+1)).isSome
   have bounds (k : ℕ) : 0 ≤ h k ∧ h k ≤ initialBias :=
-    pairPotential_bounds _ _ _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg
-      (step_nonneg dep c _) _ _
-  have hn := (bounds K).1
-  refine (le_add_of_nonneg_right hn).trans ?_
-  clear hn
+    creditPotential_bounds _ _ _ _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg
+      (step_nonneg dep c _) hq _ _
+  refine (le_add_of_nonneg_right (bounds K).1).trans ?_
   induction K with
   | zero =>
-    simp only [range_zero,sum_empty,Nat.cast_zero,mul_zero,add_zero,zero_add]
-    simp only [cursor, lastPlayed, Option.getD_none, Nat.floor_zero, neverPlayed, range_zero,
-      filter_empty,card_empty,Nat.cast_zero,mul_zero,zero_add]
+    simp only [continuousBefore,range_zero,sum_empty,filter_empty,card_empty,Nat.cast_zero,
+      mul_zero,add_zero,zero_add,cursor,lastPlayed,Option.getD_none,Nat.floor_zero,neverPlayed]
     exact (bounds 0).2
   | succ K ih =>
-    have ht : slotCost c.missed c.discontinuities (billedStep byRuns J (F r (K+2)).isSome)
-        (F r K).isSome (F r (K+1)).isSome + h (K+1) ≤ slot + h K :=
-      pairPotential_feasible _ _ _ _ c.missed.coe_nonneg _ _ _
+    let cost := fun j => slotCost c.missed c.discontinuities j
+      (F r K).isSome (F r (K+1)).isSome
+    let j := billedStep byRuns J (F r (K+2)).isSome
+    have ht : cost (j+2*q) + h (K+1) ≤ slot + h K :=
+      creditPotential_feasible _ c.missed.coe_nonneg hq.2 _ _ _
+    have hs : outputBill c byRuns (W) F r K + c.missed * cursor (F r) K ≤
+        cost j + c.missed * cursor (F r) (K+1) := outputBill_le dep la c hk p r byRuns K
     rw [sum_range_succ,Nat.cast_succ]
-    linarith only [ih,ht,outputBill_le dep la c hk p r byRuns K]
+    by_cases hc : PlaysContinuously (F r) K
+    · rw [continuousBefore_succ_of hc, Nat.cast_succ]
+      obtain ⟨_,_,hx,hy,_⟩ := hc
+      have he : cost (j+2*q) = cost j + 2*q := by simp [cost, slotCost, hx, hy]
+      linarith only [ih,ht,hs,he]
+    rw [continuousBefore_succ_of_not hc]
+    have he : cost j ≤ cost (j+2*q) := by
+      unfold cost slotCost
+      split_ifs <;> first | exact le_rfl | exact le_add_of_nonneg_right (by have := hq.1; positivity)
+    linarith only [ih,ht,hs,he]
 
 /-- Common deterministic horizon for source frames and for output
 samples after source time zero. -/
@@ -431,6 +492,123 @@ private theorem cursor_le (T : Time) {N : ℕ}
     rw [Int.floor_toNat] at hc
     exact (hn _ (hc.trans ho)).le
 
+omit pop in
+private theorem settled_count (f : ℕ → Option ℝ) (n N K : ℕ) (hn : n ≤ N)
+    (h : ∀ i < n, ∀ k, Covers f k i → k < K) :
+    n ≤ neverPlayed f N + 2 * continuousBefore f K := by
+  let steps := (range K).filter (PlaysContinuously f)
+  let skipped := (range N).filter fun i => ¬ PlaysFrame f i
+  let frames (k : ℕ) : Finset ℕ := {⌈(f k).getD 0⌉₊, ⌈(f k).getD 0⌉₊+1}
+  have hsub : range n ⊆ skipped ∪ steps.biUnion frames := by
+    intro i hi
+    have hin := mem_range.mp hi
+    by_cases hp : PlaysFrame f i
+    · obtain ⟨k,hk⟩ := hp
+      have hk' := h i hin k hk
+      obtain ⟨x,y,hx,hy,hxy,hu,hl,hh⟩ := hk
+      refine mem_union_right _ (mem_biUnion.mpr ⟨k,mem_filter.mpr
+        ⟨mem_range.mpr hk', x,y,hx,hy,hxy,hu⟩,?_⟩)
+      have hlo : ⌈x⌉₊ ≤ i := Nat.ceil_le.mpr hl
+      have hhi : i < ⌈x⌉₊+2 := by
+        apply (Nat.cast_lt (α := ℝ)).mp
+        push_cast
+        linarith only [hh,hu,Nat.le_ceil x]
+      simp only [frames,hx,Option.getD_some,mem_insert,mem_singleton]
+      omega
+    exact mem_union_left _ (mem_filter.mpr ⟨mem_range.mpr (hin.trans_le hn),hp⟩)
+  rw [mul_comm]
+  exact (card_range n).symm.le.trans ((card_le_card hsub).trans
+    ((card_union_le _ _).trans (Nat.add_le_add_left
+      (card_biUnion_le_card_mul steps frames 2 fun _ _ => card_le_two) _)))
+
+local notation "slow" => dep.rate / Real.exp maxClockLogRate
+local notation "drain" => tightHardLatencyCap dep kn
+
+include hk in
+/-- All sufficiently old source frames are either never played or
+already assigned to a continuous output step. The last drain interval
+is left out, including any step that might first play after T. -/
+private theorem old_frames_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    slow * (T - drain) ≤ (neverPlayed (F r) N : ℝ) +
+      2 * continuousBefore (F r) (speakerSampleCount dep p r T) := by
+  let n := ⌈slow * (T - drain)⌉₊
+  have he (i : ℕ) (hi : i < n) : (W).source.capture i + drain < T := by
+    have hu := (unifiedWorld_capture_sub_bounds dep p (Nat.zero_le i)).2
+    rw [unifiedWorld_capture_zero, sub_zero, Nat.cast_zero, sub_zero] at hu
+    have hh : (i : ℝ) < slow * (T - drain) := Nat.lt_ceil.mp hi
+    have hr := dep.rate_pos
+    have hp := Real.exp_pos maxClockLogRate
+    rw [div_mul_eq_mul_div, lt_div_iff₀ hp] at hh
+    rw [← mul_div_assoc, le_div_iff₀ hr] at hu
+    apply lt_of_mul_lt_mul_right _ hr.le
+    linarith only [hh,hu]
+  have hN : n ≤ N := le_of_not_gt fun h => (Nat.lt_irrefl N)
+    (hn N (lt_of_le_of_lt (le_add_of_nonneg_right (tightHardLatencyCap_pos dep kn).le) (he N h)))
+  refine (Nat.le_ceil _).trans ?_
+  have hc := settled_count (F r) n N (speakerSampleCount dep p r T) hN (by
+    intro i hi k hk'
+    obtain ⟨x,_,hx,_,_,_,hxi,_⟩ := hk'
+    have hl := unifiedTightSolution_played_sample_lag_le dep la c hk p r hx hxi
+    have ht : ((W).speaker r).out k < T := by
+      linarith only [he i hi, hl, tightSpeakerHardLatencyCap_le dep r kn,
+        div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos]
+    apply lt_of_not_ge
+    intro h
+    have hu : T ≤ ((W).speaker r).out (speakerSampleCount dep p r T) :=
+      Nat.find_spec (exists_out_ge dep p r T)
+    exact ht.not_ge (hu.trans (((W).speaker r).out_strictMono.monotone h)))
+  exact_mod_cast hc
+
+omit pop in
+theorem slotDiscount_bounds {q : ℝ} (hq : 0 ≤ q) :
+    slotDiscount q ∈ Set.Icc 0 q := by
+  change q / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK ∈ Set.Icc 0 q
+  rw [maxClockLogRateK_eq]
+  have he := Real.one_le_exp (show 0 ≤ maxClockLogRate by unfold maxClockLogRate; norm_num)
+  exact ⟨by positivity, (div_le_self (by positivity) he).trans (div_le_self hq he)⟩
+
+omit pop in
+theorem slotDiscount_le_price (byRuns : Bool) {m d j q : ℝ} (hm : 0 ≤ m) (hj : 0 ≤ j)
+    (hq : q ∈ Set.Icc 0 (crossingCredit byRuns m d j)) :
+    slotDiscount q ≤ billedPrice byRuns m d j := by
+  refine (slotDiscount_bounds hq.1).2.trans ?_
+  have h := (le_crossingCredit_iff byRuns hm).mp hq.2
+  cases byRuns
+  · change j+2*q ≤ slotPrice m d j at h
+    change q ≤ slotPrice m d j
+    linarith only [h,hq.1,hj]
+  change 2*q ≤ runPrice m d j ∧ _ at h
+  change q ≤ runPrice m d j
+  linarith only [h.1,hq.1]
+
+variable (kn) in
+def creditBoundary (q : ℝ) : ℝ := slotDiscount q + q * slow * drain
+
+include hk in
+private theorem credit_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q : ℝ} (hq : 0 ≤ q) :
+    slotDiscount q * sampleBudget dep T ≤ creditBoundary dep kn q +
+      q * (neverPlayed (F r) N : ℝ) + 2*q * continuousBefore (F r) (speakerSampleCount dep p r T) := by
+  have hd := (slotDiscount_bounds hq).1
+  have hr := dep.rate_pos
+  have ht := tightHardLatencyCap_pos dep kn
+  unfold creditBoundary
+  have hv := mul_pos hr (Real.exp_pos maxClockLogRate)
+  by_cases hp : 0 ≤ T
+  · have hw := mul_le_mul_of_nonneg_left
+      (Nat.ceil_lt_add_one (mul_nonneg hv.le hp)).le hd
+    have he : slotDiscount q * (dep.rate * Real.exp maxClockLogRate * T) = q * slow * T := by
+      change q / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK * _ = _
+      rw [maxClockLogRateK_eq]
+      field_simp
+    unfold sampleBudget
+    linarith only [hw, he, mul_le_mul_of_nonneg_left (old_frames_le dep la c hk p r T hn) hq]
+  have hz : sampleBudget dep T = 0 :=
+    Nat.ceil_eq_zero.mpr (mul_nonpos_of_nonneg_of_nonpos hv.le (not_le.mp hp).le)
+  rw [hz, Nat.cast_zero, mul_zero]
+  positivity
+
 omit [DecidableEq H] pop in
 theorem outputPrice_nonneg (u : ℝ) : 0 ≤ outputPrice dep.rate u (EvalWeights.ofWeights c) :=
   c.missed.coe_nonneg.trans (slotPrice_bounds _ _ _).1
@@ -456,28 +634,39 @@ private theorem outputBill_ofReal (k : ℕ) :
 
 include hk in
 private theorem speaker_bill_le (T : Time) {N : ℕ}
-    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q : ℝ} (hq : q ∈ Set.Icc 0 limit) :
     let K := speakerSampleCount dep p r T
     ((c.roughness : ℝ≥0∞) * ∑ k ∈ range K, billedRoughness byRuns (W) F r k) +
       (c.missed * ∑ k ∈ range K, (missedAt (F r) k : ℝ≥0∞)) +
       (c.discontinuities * ∑ k ∈ range K, (discontinuityAt (F r) k : ℝ≥0∞)) ≤
     ENNReal.ofReal A * speakerSampleCount dep p r 0 +
-      (ENNReal.ofReal initialBias + ENNReal.ofReal slot * sampleBudget dep T) +
-      c.missed * (neverPlayed (F r) N : ℝ≥0∞) := by
+      (ENNReal.ofReal (initialBias + creditBoundary dep kn q) +
+        ENNReal.ofReal (slot - slotDiscount q) * sampleBudget dep T) +
+      ENNReal.ofReal (c.missed + q) * (neverPlayed (F r) N : ℝ≥0∞) := by
   intro K
   have ha := outputPrice_nonneg dep c kn.speedBound
   have hs : 0 ≤ slot := c.missed.coe_nonneg.trans (missed_le_billedPrice ..)
-  have hb : 0 ≤ initialBias := by
-    have h := pairPotential_bounds byRuns _ _ _ c.missed.coe_nonneg
-      c.discontinuities.coe_nonneg (step_nonneg dep c kn.speedBound) false false
-    exact h.1.trans h.2
+  have hd := (slotDiscount_bounds hq.1).1
+  have hq' := hq.1
+  have hm := add_nonneg c.missed.coe_nonneg hq'
+  have hv := sub_nonneg.mpr (slotDiscount_le_price byRuns c.missed.coe_nonneg
+    (step_nonneg dep c kn.speedBound) hq)
+  have hb : 0 ≤ initialBias + creditBoundary dep kn q := by
+    have h := creditPotential_bounds byRuns _ _ _ _ c.missed.coe_nonneg
+      c.discontinuities.coe_nonneg (step_nonneg dep c kn.speedBound) hq false false
+    refine add_nonneg (h.1.trans h.2) ?_
+    exact add_nonneg hd (mul_nonneg (mul_nonneg hq' (div_pos dep.rate_pos (Real.exp_pos _)).le)
+      (tightHardLatencyCap_pos dep kn).le)
   have hu : (∑ k ∈ range K, outputBill c byRuns (W) F r k) ≤
-      A * (speakerSampleCount dep p r 0 : ℝ) + (initialBias + slot * sampleBudget dep T) +
-        c.missed * (neverPlayed (F r) N : ℝ) := by
-    refine (outputSum_le dep la c hk p r byRuns K).trans ?_
+      A * (speakerSampleCount dep p r 0 : ℝ) + (initialBias + creditBoundary dep kn q +
+        (slot - slotDiscount q) * sampleBudget dep T) +
+        (c.missed + q) * (neverPlayed (F r) N : ℝ) := by
+    have ho := outputSum_le dep la c hk p r byRuns hq K
+    have hc := credit_le dep la c hk p r T hn hq.1
     have ht : (K : ℝ) ≤ (speakerSampleCount dep p r 0 : ℝ) + sampleBudget dep T := by
       exact_mod_cast count_le dep p r T
-    linarith only [mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg,
+    dsimp only [K] at ho ht ⊢
+    linarith only [ho, hc, mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg,
       mul_le_mul_of_nonneg_left ht hs, mul_le_mul_of_nonneg_right
         (show slot ≤ A from billedPrice_le _ _ _ _ c.missed.coe_nonneg)
         (Nat.cast_nonneg (α := ℝ) (speakerSampleCount dep p r 0))]
@@ -485,8 +674,8 @@ private theorem speaker_bill_le (T : Time) {N : ℕ}
   rw [ENNReal.ofReal_sum_of_nonneg (fun i _ => outputBill_nonneg c r byRuns (W) F i),
     ENNReal.ofReal_add (by positivity) (by positivity),
     ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_add hb (by positivity)] at h
-  simp only [ENNReal.ofReal_mul ha, ENNReal.ofReal_mul hs, ENNReal.ofReal_mul c.missed.coe_nonneg,
-    ENNReal.ofReal_coe_nnreal, ENNReal.ofReal_natCast] at h
+  simp only [ENNReal.ofReal_mul ha, ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hm,
+    ENNReal.ofReal_natCast] at h
   simp only [outputBill_ofReal dep la c hk p r byRuns, sum_add_distrib,← mul_sum] at h
   exact h
 
@@ -496,16 +685,18 @@ def startupWeights (u : ℝ) : Weights :=
   { c with missed := ⟨outputPrice dep.rate u (EvalWeights.ofWeights c), outputPrice_nonneg dep c u⟩ }
 
 include hk in
-/-- The two output comparisons use the same cursor and charge the same
-skips. Only the uninterrupted triples can leave this bill. -/
-theorem billed_outputs_with_skips_le (T : Time) {N : ℕ}
-    (hn : ∀ n, (W).source.capture n < T → n < N) :
+/-- Discount every settled frame at the slow capture rate. Repay
+the discount on each skipped frame before taking the speaker mean. -/
+theorem billed_outputs_with_credit_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q : ℝ} (hq : q ∈ Set.Icc 0 limit) :
     c.roughness * (W).accruedOutputs (billedRoughness byRuns (W) F) T +
       c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
       c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
     preCaptureCost dep (startupWeights dep c kn.speedBound) p +
-      (ENNReal.ofReal initialBias + ENNReal.ofReal slot * sampleBudget dep T) +
-      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, c.missed * (neverPlayed (F j) N : ℝ≥0∞) := by
+      (ENNReal.ofReal (initialBias + creditBoundary dep kn q) +
+        ENNReal.ofReal (slot - slotDiscount q) * sampleBudget dep T) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+        ENNReal.ofReal (c.missed + q) * (neverPlayed (F j) N : ℝ≥0∞) := by
   have ho := exists_out_ge dep p
   unfold preCaptureCost
   simp only [World.accruedOutputs_eq_sum _ _ (fun i => ho i T),
@@ -518,12 +709,28 @@ theorem billed_outputs_with_skips_le (T : Time) {N : ℕ}
   have he : ((startupWeights dep c kn.speedBound).missed : ℝ≥0∞) = ENNReal.ofReal A :=
     ENNReal.ofReal_coe_nnreal.symm
   rw [he]
-  refine (mul_le_mul_right (sum_le_sum fun i _ => speaker_bill_le dep la c hk p i byRuns T hn) _).trans ?_
+  refine (mul_le_mul_right (sum_le_sum fun i _ => speaker_bill_le dep la c hk p i byRuns T hn hq) _).trans ?_
   rw [sum_add_distrib,mul_add]
   refine add_le_add ?_ le_rfl
   rw [sum_add_distrib,mul_add,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
     ← mul_assoc,← mul_sum]
   exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
+
+include hk in
+theorem billed_outputs_with_skips_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    c.roughness * (W).accruedOutputs (billedRoughness byRuns (W) F) T +
+      c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
+      c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
+    preCaptureCost dep (startupWeights dep c kn.speedBound) p +
+      (ENNReal.ofReal initialBias + ENNReal.ofReal slot * sampleBudget dep T) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, c.missed * (neverPlayed (F j) N : ℝ≥0∞) := by
+  have h := billed_outputs_with_credit_le dep la c hk p byRuns T hn
+    (show (0 : ℝ) ∈ Set.Icc 0 limit from ⟨le_rfl, crossingCredit_nonneg ..⟩)
+  have hz : slotDiscount (0 : ℝ) = 0 := by
+    change (0 : ℝ) / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK = 0
+    rw [zero_div, zero_div]
+  simpa only [creditBoundary, hz, zero_mul, add_zero, sub_zero, ENNReal.ofReal_coe_nnreal] using h
 
 include hk in
 /-- The source charge only includes frames without a covering step. This

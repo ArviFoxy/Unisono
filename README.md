@@ -138,8 +138,14 @@ tracking and skipped frames. The [joint calculation](docs/theorems.md#pricing-sy
 uses the fact that when all speakers play at the same late instant,
 latency can be high while sync error is zero. The reported shift moves
 the reference time in the proof. The controller keeps its deadlines.
-Only the cheaper frame charge enters the timing bound. Both bounds
-still allow silence.
+Only the cheaper frame charge enters the timing bound.
+
+`Bellman credit per crossing` reports how much of the output charge
+can be [deducted for covered source frames](docs/theorems.md#crediting-covered-frames).
+Two consecutive played samples cross at most two source frames.
+The proof reserves enough to repay the deduction on skipped frames.
+The `Bellman output` line shows the charge before this deduction.
+The `Bellman timing guard` line uses the reduced charge.
 
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
@@ -242,9 +248,10 @@ Always read it alongside coverage and missed samples.
 
 ### Did the prices favor silence?
 
-Distinguish a replay that costs more than silence from an upper bound
-that permits silence. Lean proves that the current upper bound covers
-silence for every choice of prices. That comparison alone tells us
+Start with the replay. The current upper bound allows both a muted
+output and a skipped source frame at every tick. For any prices and
+at least one speaker, Lean proves that the bound is at least twice
+the long-run cost of silence. That limitation of the proof tells us
 nothing about what the listener prefers or what the controller did.
 
 First check whether the preferences make sense for the application.

@@ -35,6 +35,24 @@ def runPrice (mute stop step : K) : K :=
   let pair := sAdd mute stop
   sMax (sMax mute (sDiv pair (sAdd s1 s1))) (sDiv (sAdd pair (sDiv step three)) three)
 
+/-- Spare price per covered source frame. A pair of adjacent plays can
+cross two integers. For the run comparison, both a continuous loop and
+the play/play/mute cycle must be able to pay for the pair. -/
+def crossingCredit (byRuns : Bool) (mute stop step : K) : K :=
+  let two := sAdd s1 s1
+  let room := if byRuns then
+    let three := sAdd two s1
+    let a := runPrice mute stop step
+    sMin a (sSub (sMul three a) (sAdd (sAdd mute stop) (sDiv step three)))
+  else sSub (slotPrice mute stop step) step
+  sDiv (sMax s0 room) two
+
+/-- Convert a credit at the slowest capture rate to the fastest
+possible output clock, leaving the two rates distinct. -/
+def slotDiscount (credit : K) : K :=
+  let stretch := sExp maxClockLogRateK
+  sDiv (sDiv credit stretch) stretch
+
 /-- At latency in [-period, drain] and a positive target, the worst
 error occurs at an endpoint. Budget the early endpoint up to √z. -/
 def trackingBudget (period drain z : K) : K :=
@@ -370,9 +388,33 @@ def timingFrameRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeigh
     sMin separate (sAdd (sAdd crossing (crossingPremium cfg p c)) tracking)
   else separate
 
+/-- A skip must replace the credit for a delivered frame as well as
+its original miss price. Use the least allowance across speakers and
+both frame comparisons. -/
+def skipRoom (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let shifted := sAdd (sMul c.sync (square (crossingRadius cfg p))) (crossingPremium cfg p c)
+  let floor := (List.finRange R).foldr (fun j a => sMin (timingBase cfg p c j) a) shifted
+  let spare := sMax s0 (sSub floor (playbackRateCap c.missed cfg.rate))
+  sDiv spare (sMul cfg.rate (sExp maxClockLogRateK))
+
+def deliveryCredit (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (byRuns : Bool) : K :=
+  let j := stepPrice cfg.rate p.knobs.speedBound c
+  sMin (crossingCredit byRuns c.missed c.discontinuities j) (skipRoom cfg p c)
+
+/-- Deduct the credit inside each output comparison before choosing
+between them. The deferred smoothness charge belongs only to runs. -/
+def creditedOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let j := stepPrice cfg.rate p.knobs.speedBound c
+  let v := sMul cfg.rate (sExp maxClockLogRateK)
+  let rebate := fun b => slotDiscount (deliveryCredit cfg p c b)
+  let uniform := sSub (slotPrice c.missed c.discontinuities j) (rebate false)
+  let runs := sSub (runPrice c.missed c.discontinuities j) (rebate true)
+  sMin (sMul v uniform) (sAdd (sMul v runs) (sMul c.roughness (smoothRoughRate cfg p)))
+
 def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K :=
-  let fixed := controllerOutputRate cfg p c
+  let fixed := creditedOutputRate cfg p c
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 

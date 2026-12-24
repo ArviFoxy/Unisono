@@ -1502,14 +1502,32 @@ private theorem coarseRate_eq (x : ℝ) :
     ENNReal.ofReal_max, ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
   rfl
 
-/-- The cap and tail cover even the policy that never plays audio. -/
+local notation "V" => dep.rate * Real.exp maxClockLogRate
+
+theorem twice_silence_le_clockCharge :
+    2 * (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
+      (unifiedWorld dep) la c ≤ ENNReal.ofReal ((c.missed : ℝ) * V + c.missed * V) := by
+  have h := unified_silence_avgExpectedCost_le dep la c
+  rw [mul_assoc] at h
+  have hn := mul_nonneg c.missed.coe_nonneg (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
+  rw [two_mul, ENNReal.ofReal_add hn hn]
+  exact add_le_add h h
+
+/-- The replay threshold allows both a mute and a source skip on every tick. -/
+theorem twice_silence_le_coarseRate (x : ℝ) :
+    2 * (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
+      (unifiedWorld dep) la c ≤ ENNReal.ofReal (coarseRate dep.rate kn.speedBound D C x) := by
+  rw [coarseRate_eq]
+  refine (twice_silence_le_clockCharge dep la c).trans (le_add_right ?_)
+  exact (ENNReal.ofReal_le_ofReal
+    (twice_missed_le_comparisonThreshold dep la c (kn := kn) x)).trans (le_max_right ..)
+
 theorem silence_le_coarseRate (x : ℝ) :
     (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
       (unifiedWorld dep) la c ≤ ENNReal.ofReal (coarseRate dep.rate kn.speedBound D C x) := by
-  rw [coarseRate_eq]
-  refine (unified_silence_avgExpectedCost_le dep la c).trans (le_add_right ?_)
-  rw [← maxClockLogRateK_eq]
-  exact le_max_left ..
+  have h := twice_silence_le_coarseRate dep la c (kn := kn) x
+  rw [two_mul] at h
+  exact (le_add_right le_rfl).trans h
 
 variable [Fintype H]
 

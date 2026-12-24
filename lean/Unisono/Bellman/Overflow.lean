@@ -229,13 +229,28 @@ local notation "V" => dep.rate * Real.exp maxClockLogRate
 local notation "L₀" => comparisonThreshold dep.rate kn.speedBound D C z
 
 omit population in
-include hz in
 private theorem frame_nonneg : 0 ≤ framePrice dep.rate D C z := by
   have ha := (tightHardLatencyCap_pos dep kn).le.trans
     (tightHardLatencyCap_le_frameDrain dep la c kn)
   have hp := (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le
   rw [framePrice_real]
   positivity
+
+omit population in
+/-- The replay comparison allows both a skipped source and a muted
+output at every tick of the fastest clock. -/
+theorem twice_missed_le_comparisonThreshold (z : ℝ) :
+    (c.missed : ℝ) * V + c.missed * V ≤
+      comparisonThreshold dep.rate kn.speedBound D C z := by
+  let a := outputPrice dep.rate kn.speedBound C
+  have ha : (c.missed : ℝ) ≤ a :=
+    missed_le_billedPrice false _ _ (stepPrice dep.rate kn.speedBound C)
+  change _ ≤ dep.rate * Real.exp maxClockLogRateK *
+    ((c.missed + a) + framePrice dep.rate D C z)
+  rw [maxClockLogRateK_eq, ← add_mul, mul_comm (_ + _)]
+  exact mul_le_mul_of_nonneg_left
+    (le_add_of_le_of_nonneg (add_le_add le_rfl ha) (frame_nonneg dep la c))
+    (mul_pos dep.rate_pos (Real.exp_pos _)).le
 
 include hz hk in
 private theorem accrued_le (T : Time) :
@@ -249,7 +264,7 @@ private theorem accrued_le (T : Time) :
   have regroup (a b e f : ℝ≥0∞) : a+b+e+f = a+(b+e+f) := by ac_rfl
   rw [regroup,hx,
     ENNReal.ofReal_add (add_nonneg c.missed.coe_nonneg (outputPrice_nonneg dep c _))
-      (frame_nonneg dep la c (kn := kn) hz),add_mul]
+      (frame_nonneg dep la c (kn := kn) (z := z)),add_mul]
   exact (add_le_add (frames_le dep la c hk p hz T)
     (outputs_le dep la c hk p T)).trans_eq (by ac_rfl)
 
@@ -328,7 +343,7 @@ private theorem boundary_eq :
   have ha := outputPrice_nonneg dep c kn.speedBound
   have hb : 0 ≤ β := le_max_left _ _
   have hx : 0 ≤ X := add_nonneg (add_nonneg c.missed.coe_nonneg ha)
-    (frame_nonneg dep la c (kn := kn) hz)
+    (frame_nonneg dep la c (kn := kn) (z := z))
   have hy := fourth_nonneg dep c hz
   have hq := early_nonneg dep
   have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
