@@ -653,58 +653,54 @@ private theorem smallerShare_le {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) 
   exact mul_nonneg (sub_nonneg.mpr (pow_le_one₀ (sigmoid_pos _).le (sigmoid_lt_one _).le))
     (splitGain_nonneg _ _)
 
-private theorem admittedShare_le (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
+omit support in
+private theorem clippedShare_le (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
     {room : ℝ} (hr : 0 ≤ room) (p : UnifiedSpace H R) :
-    let t := admittedRtt dep.sender i (room+room) p.1
+    let t := min (room+room) (PathSample.baseRtt (extractHyper p.1) dep.sender i)
     let x := p.2 (.pairSplitG (pairOf dep.sender i hi))
     Real.exp (-maxClockLogRate) * (t * smallerShare pop.splitCap x) ≤
       min room (propagationCredit dep p i) := by
   intro t x
-  have ht : 0 ≤ t := admittedRtt_nonneg _ _ _ _
-  have hb : t ≤ room + room := by
-    unfold t admittedRtt
-    dsimp only
-    split
-    · assumption
-    · exact add_nonneg hr hr
+  have ht : 0 ≤ t := le_min (add_nonneg hr hr) (PathSample.baseRtt_nonneg ..)
+  have hb : t ≤ room + room := min_le_left ..
   refine le_min ?_ ?_
   · have he : Real.exp (-maxClockLogRate) ≤ 1 :=
       Real.exp_le_one_iff.mpr (by unfold maxClockLogRate; norm_num)
     refine (mul_le_of_le_one_left (mul_nonneg ht (smallerShare_bounds _ _).1) he).trans ?_
     exact (mul_le_mul_of_nonneg_left (smallerShare_bounds _ _).2 ht).trans (by linarith only [hb])
-  by_cases h : PathSample.baseRtt (extractHyper p.1) dep.sender i ≤ room+room
-  · unfold propagationCredit
-    dsimp only
-    rw [abs_mul, abs_of_nonneg (PathSample.baseRtt_nonneg _ _ _)]
-    refine mul_le_mul_of_nonneg_left
-      ((mul_le_mul_of_nonneg_left (smallerShare_le hi p) ht).trans_eq ?_) (Real.exp_pos _).le
-    unfold t admittedRtt
-    rw [ite_eq_left h]
-    ring
-  · have ht0 : t = 0 := ite_eq_right h
-    rw [ht0, zero_mul, mul_zero]
-    exact propagationCredit_nonneg dep p i
+  have hT := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender i
+  unfold propagationCredit
+  dsimp only
+  rw [abs_mul, abs_of_nonneg hT]
+  refine mul_le_mul_of_nonneg_left ?_ (Real.exp_pos _).le
+  refine (mul_le_mul_of_nonneg_right (min_le_right _ _) (smallerShare_bounds _ _).1).trans
+    ((mul_le_mul_of_nonneg_left (smallerShare_le hi p) hT).trans_eq ?_)
+  ring
 
+omit support in
 /-- A lower bound for the clipped physical propagation deduction.
 Only the auxiliary share envelope is independent of RTT. The actual
 directional spread can depend on all the shared path scores. -/
 theorem clippedPropagation_lower (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
     {room : ℝ} (hr : 0 ≤ room) :
     ENNReal.ofReal (Real.exp (-maxClockLogRate)) *
-      ((∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt dep.sender i (room+room) θ) ∂hyperMeasure) *
+      ((∫⁻ θ : HyperSpace H R, ENNReal.ofReal
+          (min (room+room) (PathSample.baseRtt (extractHyper θ) dep.sender i)) ∂hyperMeasure) *
         ENNReal.ofReal (max 0 (1/2 - Real.sqrt (splitMomentCap pop.splitCap)))) ≤
       ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (min room (propagationCredit dep p i)) ∂unifiedMeasure := by
-  let t := admittedRtt (R := R) dep.sender i (room+room)
+  have ht := measurable_const (a := room+room) |>.min
+    (measurable_baseRtt_hyper (R := R) dep.sender i)
   let f := fun ω : DynSpace H R => smallerShare pop.splitCap (ω (.pairSplitG (pairOf dep.sender i hi)))
   have hm : Measurable f := (measurable_smallerShare _).comp (measurable_pi_apply _)
   have hf := (smallerShare_mean pop.splitCap).trans_eq
     (dyn_split_integral (R := R) hi (measurable_smallerShare pop.splitCap)).symm
   refine (mul_le_mul_right (mul_le_mul_right hf _) _).trans ?_
-  rw [← lintegral_prod_mul (measurable_admittedRtt _ _ _).ennreal_ofReal.aemeasurable
+  rw [← lintegral_prod_mul ht.ennreal_ofReal.aemeasurable
     hm.ennreal_ofReal.aemeasurable, ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
   refine lintegral_mono fun p => ?_
-  rw [← ENNReal.ofReal_mul (admittedRtt_nonneg _ _ _ _), ← ENNReal.ofReal_mul (Real.exp_pos _).le]
-  exact ENNReal.ofReal_le_ofReal (admittedShare_le dep hi hr p)
+  rw [← ENNReal.ofReal_mul (le_min (add_nonneg hr hr) (PathSample.baseRtt_nonneg ..)),
+    ← ENNReal.ofReal_mul (Real.exp_pos _).le]
+  exact ENNReal.ofReal_le_ofReal (clippedShare_le dep hi hr p)
 
 private theorem offset_gain_integral {s i : H} (hi : s ≠ i) (b : ℝ) {k : ℝ} (hk : 0 ≤ k) :
     let t := admittedRtt (R := R) s i b

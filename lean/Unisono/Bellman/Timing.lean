@@ -161,25 +161,24 @@ private theorem retainedClock_bound (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z �
     (hi : 0 < s-z → dep.sender ≠ i) (pairs : ℕ) :
     FrameBound dep (fun ω _ => retainedClock dep i s z ω) (fixedClockRms Real.pi s z pairs) := by
   let d (ω : UnifiedSpace H R) := min (s-z) (propagationCredit dep ω i)
-  let m := propagationMeanLower Real.pi (s-z) pairs
-  have hsz := add_nonneg (hz.trans hs) hz
+  let saved := clockSaving s z pairs (fun x => propagationMeanLower Real.pi x pairs)
   have hp (ω : UnifiedSpace H R) :
       ENNReal.ofReal ((retainedClock dep i s z ω)^2) +
-        ENNReal.ofReal (s+z) * ENNReal.ofReal (d ω) ≤ ENNReal.ofReal (s^2) := by
+        ENNReal.ofReal ((s+s-d ω)*d ω) = ENNReal.ofReal (s^2) := by
     have hd : 0 ≤ d ω := le_min (sub_nonneg.mpr hs) (propagationCredit_nonneg dep ω i)
-    rw [← ENNReal.ofReal_mul hsz, ← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hsz hd)]
-    change ENNReal.ofReal ((s - d ω)^2 + (s+z) * d ω) ≤ _
-    exact ENNReal.ofReal_le_ofReal (by
-      nlinarith only [mul_le_mul_of_nonneg_right (show d ω ≤ s-z from min_le_left ..) hd])
-  have hh := lintegral_mono (μ := unifiedMeasure) hp
+    have hb : d ω ≤ s+s := (min_le_left ..).trans
+      ((sub_le_self _ hz).trans (le_add_of_nonneg_right (hz.trans hs)))
+    rw [← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg (sub_nonneg.mpr hb) hd)]
+    change ENNReal.ofReal ((s - d ω)^2 + (s+s-d ω) * d ω) = _
+    congr 1
+    ring
+  have hh := lintegral_congr (μ := unifiedMeasure) hp
   rw [lintegral_add_left ((retainedClock_measurable dep i s z).pow_const 2).ennreal_ofReal,
-    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_const, measure_univ, mul_one] at hh
+    lintegral_const, measure_univ, mul_one] at hh
   have hl : (∫⁻ ω, ENNReal.ofReal ((retainedClock dep i s z ω)^2) ∂unifiedMeasure) +
-      ENNReal.ofReal ((s+z)*m) ≤ ENNReal.ofReal (s^2) := by
-    rw [ENNReal.ofReal_mul hsz]
-    exact (add_le_add le_rfl (mul_le_mul_right
-      (propagationMeanLower_le dep i (sub_nonneg.mpr hs) hi pairs) _)).trans hh
-  have he : fixedClockRms Real.pi s z pairs = Real.sqrt (max (z^2) (s^2 - (s+z)*m)) := by
+      ENNReal.ofReal saved ≤ ENNReal.ofReal (s^2) :=
+    (add_le_add le_rfl (clockSaving_le dep i hz hs hi pairs)).trans_eq hh
+  have he : fixedClockRms Real.pi s z pairs = Real.sqrt (max (z^2) (s^2 - saved)) := by
     rw [pow_two, pow_two]
     rfl
   rw [he]

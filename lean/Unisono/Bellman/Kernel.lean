@@ -134,19 +134,55 @@ def clockReserve (fixed rate : K) (c : EvalWeights K) : K :=
     sMin fixed (AlgScalar.sqrt (sDiv (playbackRateCap c.missed rate) c.sync))
   else fixed
 
-/-- Lower bound on the mean of the smaller one-way propagation time
-clipped at room. Only count paths whose entire half RTT fits. -/
+/-- Outside the central expansion (x²/2 ≤ 1) use the Komatsu lower
+bound with denominator x + √(x² + 2²). Subtracting the rounded CDF
+from one can erase a small positive tail. -/
+def endpointTailLower (pi x : K) (pairs : Nat) : K :=
+  let two := sAdd s1 s1
+  if AlgScalar.le s0 x && AlgScalar.lt two (square x) then
+    gaussianRatio pi (square two) x
+  else sMax s0 (sSub s1 (centralCdfUpper pi x pairs))
+
+/-- Lower probability that the round trip exceeds a positive threshold.
+One long endpoint suffices for increasing delay. For decreasing delay
+use the second moment of the conditional probability of a long endpoint. -/
+def longRttMass (pi threshold : K) (pairs : Nat) : K :=
+  let tail := endpointTailLower pi (rttZ threshold) pairs
+  if AlgScalar.le s0 (rttPrivateLoad : K) then tail else sMul tail tail
+
+/-- A lower bound on E[min(b, RTT)]. Paths above the cap still contribute b. -/
+def clippedRttMeanLower (pi b : K) (pairs : Nat) : K :=
+  if AlgScalar.le b s0 then s0 else
+    sAdd (admittedRttMeanLower pi b pairs) (sMul b (longRttMass pi b pairs))
+
+/-- Mean smaller one-way propagation, clipped at the available room.
+The smaller share is at most half, so the RTT can be capped at twice the room. -/
 def propagationMeanLower (pi room : K) (pairs : Nat) : K :=
   let half := sDiv s1 (sAdd s1 s1)
   let share := sMax s0 (sSub half (AlgScalar.sqrt (splitMomentCap prior.splitCap)))
-  let rtt := admittedRttMeanLower pi (sAdd room room) pairs
+  let rtt := clippedRttMeanLower pi (sAdd room room) pairs
   sMul (sExp (sSub s0 maxClockLogRateK)) (sMul rtt share)
 
-/-- For a deduction d between zero and fixed − reserve, the squared
-allowance falls by at least (fixed + reserve) d. -/
+/-- Twice the trapezoid sum for the clipped propagation mean.
+Each path gives a concave function of the cap. -/
+def clockArea (step : K) (mean : K → K) : Nat → K
+  | 0 => s0
+  | n+1 =>
+    let x := sMul (AlgScalar.ofNat n) step
+    sAdd (clockArea step mean n) (sMul step (sAdd (mean x) (mean (sAdd x step))))
+
+/-- Squared clock error saved by a deduction d is (2 fixed − d) d.
+Integrate clipped means up to fixed − reserve, retaining the single
+chord if its endpoint bound is stronger. Zero pairs gives one interval. -/
+def clockSaving (fixed reserve : K) (pairs : Nat) (mean : K → K) : K :=
+  let room := sSub fixed reserve
+  let step := sDiv room (AlgScalar.ofNat (pairs+1))
+  let top := mean room
+  let layers := sAdd (sMul (sAdd reserve reserve) top) (clockArea step mean (pairs+1))
+  sMax (sMul (sAdd fixed reserve) top) layers
+
 def fixedClockRms (pi fixed reserve : K) (pairs : Nat) : K :=
-  let mean := propagationMeanLower pi (sSub fixed reserve) pairs
-  let saved := sMul (sAdd fixed reserve) mean
+  let saved := clockSaving fixed reserve pairs (fun cap => propagationMeanLower pi cap pairs)
   AlgScalar.sqrt (sMax (square reserve) (sSub (square fixed) saved))
 
 /-- RMS excess over the guard, after converting the sender clock
@@ -474,29 +510,12 @@ def transitRoom (rate u : K) (c : EvalWeights K) (z : K) (remote : Bool) : K :=
   let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
   if remote && AlgScalar.lt s0 unit then sDiv (sSub (captureCap u c) z) unit else s0
 
-/-- Outside the central expansion (x²/2 ≤ 1) use the Komatsu lower
-bound with denominator x + √(x² + 2²). Subtracting the rounded CDF
-from one can erase a small positive tail. -/
-def endpointTailLower (pi x : K) (pairs : Nat) : K :=
-  let two := sAdd s1 s1
-  if AlgScalar.le s0 x && AlgScalar.lt two (square x) then
-    gaussianRatio pi (square two) x
-  else sMax s0 (sSub s1 (centralCdfUpper pi x pairs))
-
-/-- Lower probability that the round trip exceeds a positive threshold.
-One long endpoint suffices for increasing delay. For decreasing delay
-use the second moment of the conditional probability of a long endpoint. -/
-def longRttMass (pi threshold : K) (pairs : Nat) : K :=
-  let tail := endpointTailLower pi (rttZ threshold) pairs
-  if AlgScalar.le s0 (rttPrivateLoad : K) then tail else sMul tail tail
-
 /-- Reflect the directional mark while holding the entire RTT fixed.
 The two clipped forward delays together pay at least the clipped RTT.
 The smaller-direction estimate can still win for very short caps. -/
 def forwardMeanLower (pi room : K) (pairs : Nat) : K :=
   if AlgScalar.le room s0 then s0 else
-    let clipped := sAdd (admittedRttMeanLower pi room pairs)
-      (sMul room (longRttMass pi room pairs))
+    let clipped := clippedRttMeanLower pi room pairs
     sMax (propagationMeanLower pi room pairs) (sDiv clipped (sAdd s1 s1))
 
 /-- Per speaker, charge both handover and unavoidable one-way transit.

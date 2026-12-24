@@ -638,8 +638,10 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.controller_excess_le_coarseRate,
     ``Unisono.Solutions.Tight.Bellman.comparisonLower,
     ``Unisono.Solutions.Tight.Bellman.comparisonLower_le,
+    ``Unisono.Solutions.Tight.Bellman.clippedRttMeanLower,
     ``Unisono.Solutions.Tight.Bellman.propagationMeanLower,
     ``Unisono.Solutions.Tight.Bellman.propagationMeanLower_le,
+    ``Unisono.Solutions.Tight.Bellman.clockSaving_le,
     ``Unisono.Solutions.Tight.Bellman.fixedClockRms,
     ``Unisono.Solutions.Tight.Bellman.lateRms,
     ``Unisono.Solutions.Tight.Bellman.proposal_price_le,
@@ -796,6 +798,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.le_crossingCredit_iff,
     ``Unisono.Solutions.Tight.Bellman.creditPotential_feasible,
     ``Unisono.Solutions.Tight.Bellman.le_crossingCredit_of_feasible,
+    ``Unisono.Solutions.Tight.Bellman.clockArea,
+    ``Unisono.Solutions.Tight.Bellman.clockArea_bounds,
+    ``Unisono.Solutions.Tight.Bellman.clockSaving,
     ``Unisono.Solutions.Tight.Bellman.slotDiscount,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList

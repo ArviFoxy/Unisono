@@ -4582,12 +4582,27 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let retained := clockReserve 1 cfg.rate { p.weights with sync := 4*cfg.rate, missed := 1 }
   let mean := propagationMeanLower pi (1-retained) 1
   let rms := fixedClockRms pi 1 retained 1
+  let saved := clockSaving 1 retained 1 (fun cap => propagationMeanLower pi cap 1)
+  let path (d : Float) (pairs : Nat) := clockSaving 5 1 pairs (fun cap => min cap d)
+  check (path 0 3 == 0 && path 1 3 == 9 && path 4 3 == 24 && path 7 3 == 24 &&
+    path 1.5 0 == 9 && path 1.5 3 == 12.5 && path 1.5 7 == 12.75 &&
+    clockSaving 5 5 3 (fun cap : Float => min cap 2) == 0)
+    "clock integration must stop at the reserve and undercharge an interior deduction"
+  -- At d = 1.5 the true saving is 5² − 3.5². Moving each observation
+  -- one step to the right overstates it even with the same end cap.
+  let exactSaving : Float := 5*5 - 3.5*3.5
+  let shiftedCaps := clockSaving 5 1 3 (fun cap : Float => min (cap+1) 1.5)
+  check (close (exactSaving - path 1.5 3) (1/4) && shiftedCaps > exactSaving)
+    "shifted cap observations must violate the squared clock deduction"
+  check (clippedRttMeanLower pi 0 1 == 0 && clippedRttMeanLower pi (-1) 1 == 0 &&
+    clippedRttMeanLower pi (1-retained) 1 > admittedRttMeanLower pi (1-retained) 1)
+    "a long path still contributes the cap to the clipped RTT mean"
   check (clockReserve 1 cfg.rate { p.weights with sync := 0 } == 1 &&
     clockReserve 1 cfg.rate { p.weights with sync := 1, missed := 1 } == 1 &&
     close retained (Float.sqrt (Float.exp maxClockLogRateK) / 2) &&
     fixedClockRms pi 1 1 1 == 1 && fixedClockRms pi 0 0 1 == 0 &&
-    mean > 0 && retained < rms && rms < 1 && close (1-rms*rms) ((1+retained)*mean) &&
-    !close (1-rms*rms) (2*mean))
+    mean > 0 && retained < rms && rms < 1 && close (1-rms*rms) saved &&
+    saved ≥ (1+retained)*mean && saved < 2*mean)
     "retain the skip price, and deduct only a lower bound on the squared error saved"
   check (close (guardLatency gated) 4 && close (guardLatency { gated with syncErrGate := 3 }) 5 &&
     close (lateRms sameHost p p.weights pi 1 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
@@ -6284,11 +6299,16 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       let reserve := clockReserve before cfg.rate c
       let mean := propagationMeanLower pi (before - reserve) pairs
       let rms := fixedClockRms pi before reserve pairs
-      unless 0 ≤ mean && reserve ≤ rms && rms ≤ before && rms.isFinite do
+      let chord := (before + reserve) * mean
+      let saved := clockSaving before reserve pairs (fun cap => propagationMeanLower pi cap pairs)
+      unless 0 ≤ mean && chord ≤ saved && saved.isFinite && saved ≤ (before-reserve)*(before+reserve) &&
+          reserve ≤ rms && rms ≤ before && rms.isFinite do
         throw (IO.userError s!"Invalid propagation deduction on speaker {r.val}")
       IO.println (s!"{label} Bellman clock {r.val} in ms, admission plus slope {fmtF (1000*before) 7} " ++
         s!"reserved {fmtF (1000*reserve) 7} minimum mean deduction {fmtF (1000*mean) 7} " ++
         s!"remaining RMS cap {fmtF (1000*rms) 7}")
+      IO.println (s!"{label} Bellman clock deduction {r.val} in ms², chord {fmtF (1e6*chord) 7} " ++
+        s!"saved {fmtF (1e6*saved) 7} intervals {pairs+1}")
       IO.println (s!"{label} Bellman tracking {r.val} in s, span {fmtF (g + Float.exp maxClockLogRateK / rate) 8} " ++
         s!"floor {fmtF (trackingFloor cfg p c r) 8} RMS {fmtF (trackingRadius cfg p c r) 8} " ++
         s!"using target moments {useTargetMoments cfg p c r}")

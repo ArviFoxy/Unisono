@@ -1319,20 +1319,43 @@ exchange therefore permits the following deduction in clock units.
 
 ```text
 d = min(Lⱼ, exp(−κ) T (1/2 − |f − 1/2|))
-(Sⱼ − d)² ≤ Sⱼ² − (Sⱼ + Zⱼ) d.
+Sⱼ² − (Sⱼ − d)² = (2 Sⱼ − d) d.
 ```
 
 [The propagation proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
-lower-bounds the mean deduction using only paths with T ≤ 2Lⱼ.
-It bounds the smaller fraction from below by a function of the
-independent Gaussian split innovation. This leaves the dependence
-between RTT and the directional spread unrestricted by the proof.
-With n the CDF resolution chosen for the analysis, the kernel uses
+bounds the smaller fraction from below by a function of the independent
+Gaussian split innovation. The directional spread can still depend on
+RTT. At cap x ≥ 0 the smaller fraction is at most half, so even a path
+with T > 2x contributes the capped RTT 2x to this lower estimate.
+For CDF resolution n the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
+uses the following lower bounds, both zero at a zero cap.
 
 ```text
-mⱼ = exp(−κ) admittedRttMeanLower(π, 2Lⱼ, n) max(0, 1/2 − √splitMomentCap(splitCap))
-Qⱼ = √max(Zⱼ², Sⱼ² − (Sⱼ + Zⱼ) mⱼ).
+J(b) = admittedRttMeanLower(π, b, n) + b longRttMass(π, b, n)
+m(x) = exp(−κ) J(2x) max(0, 1/2 − √splitMomentCap(splitCap)).
 ```
+
+Write D for the deduction before clipping. For each path, twice the
+integral of min(x, D) from 0 to Lⱼ equals (2 Lⱼ − d) d. Add 2 Zⱼ d
+to recover the squared error saved. The trapezoid sum underestimates
+the integral because the integrand is concave. All coefficients of
+the clipped means are nonnegative, so each mean can be replaced by
+m(x). Retain the original single chord if its estimate is larger.
+
+```text
+h = Lⱼ / (n + 1)
+A = h ∑_{k=0}^n (m(k h) + m((k+1) h))
+C = max((Sⱼ + Zⱼ) m(Lⱼ), 2 Zⱼ m(Lⱼ) + A)
+Qⱼ = √max(Zⱼ², Sⱼ² − C).
+```
+
+[`clockArea_bounds` and `clockSaving_le`](../lean/Unisono/Bellman/Forward.lean)
+bound the integration loss for exact clipped delays by h²/4 and prove
+that C is a lower bound on the expected saving. The h²/4 term covers
+only discretization. The RTT tail and split estimates have their own
+slack. [The timing proof](../lean/Unisono/Bellman/Timing.lean) uses Qⱼ
+in the command-based frame charge. The alternative joint calculation
+can still set the final bound.
 
 The full population enters this expectation, including paths where
 playback never starts. The receiver needs no physical delay inputs.
