@@ -1397,6 +1397,19 @@ private def recoveryPrices (size : Nat) (base usable capture target : Nat → Fl
     throw "Recovery shares do not balance across omitted crossings"
   return (prices,total)
 
+/-- One request bound per lookahead block, shared by the prefix floor
+and the full-coverage price diagnostic. Capping a late request at the
+end of the available history can only reduce the minimum timing price. -/
+private def requestBounds (cap out : Device) (earliest : Float → Float)
+    (blocks : Nat) (stop : Float) : Except String FloatArray := do
+  unless blocks ≤ cap.callbacks.size do throw "Insufficient capture history for requests"
+  let mut times := FloatArray.empty
+  for b in [:blocks] do
+    let t := cap.callbacks[b]!.atT
+    let ready := if t ≥ stop then stop else earliest t
+    times := times.push (firstPossible out ready stop)
+  return times
+
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
 parameter is passed to the controller. -/
@@ -1412,8 +1425,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let cap := world.cap
   let frames := cap.line.before stop
   let blocks := (frames + p.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
-  unless s > 0 && s ≤ 1 && blocks ≤ cap.callbacks.size do
-    throw "Invalid speed or insufficient capture history for arrival floor"
+  unless s > 0 && s ≤ 1 do throw "Invalid speed for arrival floor"
   let loss := interruptionLoss s credit
   let budget := weights.missed * loss / (loss + unitLoss)
   let mut result : ArrivalAudit := {}
@@ -1438,11 +1450,7 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let d := world.outs[r]
     let samples := d.line.before stop
     let earliest := world.earliest cfg.sender (cfg.host r)
-    let mut times := FloatArray.empty
-    for b in [:blocks] do
-      let t := cap.callbacks[b]!.atT
-      let ready := if t ≥ stop then stop else earliest t
-      times := times.push (firstPossible d ready stop)
+    let times ← requestBounds cap d earliest blocks stop
     let firstUsable := times[(p.lookahead-1)/cfg.capBlock]?.getD stop
     -- Cache one inverse clock lookup per block. All frames in its
     -- lookahead interval have the same first possible output slot.
@@ -3020,6 +3028,55 @@ Include negative startup times only in a full prefix, just as in scoreSpeaker. -
 private def outputSlots (line : Timeline) (w : Window) : Nat :=
   line.before w.stop - (if w.warm == 0 then 0 else line.before w.warm)
 
+/-- Prices for covering every scored source frame at a single speaker.
+Choose the delay of each frame independently. This relaxation ignores
+sync, changes of speed, breaks and misses, even when playing everything
+would require them. Neither price describes an executable schedule. -/
+structure FullTiming where
+  unconstrained : Float
+  requested : Float
+  slots : Nat
+  duration : Float
+  expensive : Float
+
+private def fullTiming (cap : Timeline) (target : Field) (out : Timeline)
+    (times : FloatArray) (lookahead : Nat) (step : Float) (w : Window)
+    (c : EvalWeights Float) : Except String FullTiming := do
+  let mut free := 0.0
+  let mut cost := 0.0
+  let mut duration := 0.0
+  let mut expensive := 0.0
+  let start := if w.warm == 0 then 0 else cap.before w.warm
+  let stop := cap.before w.stop
+  -- Timeline.time interpolates using the next block boundary even
+  -- for the right endpoint of the final scored source interval.
+  if start < stop then
+    unless stop < (cap.starts.size-1)*cap.block && (stop-1+lookahead-1)/cap.block < times.size do
+      throw "Incomplete source or request history for full coverage"
+  for n in [start:stop] do
+    let t := cap.time n
+    let dt := cap.time (n+1) - t
+    let delay := times[(n+lookahead-1)/cap.block]! - step - t
+    let price := arrivalPrice c.latency c.tracking (target t)
+    let paid := price delay * dt
+    free := free + price 0 * dt
+    cost := cost + paid
+    duration := duration + dt
+    if paid ≥ c.missed then expensive := expensive + dt
+  unless free ≤ cost && cost.isFinite && expensive ≤ duration do
+    throw "Inconsistent timing costs for full coverage"
+  return ⟨free,cost,outputSlots out w,duration,expensive⟩
+
+private def priceCoverage (cfg : AlgConfig (Fin H) R Float) (world : Sample H R)
+    (lookahead : Nat) (w : Window) (c : EvalWeights Float) : Except String (List FullTiming) := do
+  let cap := world.cap
+  let blocks := (cap.line.before w.stop + lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
+  let step := Float.exp maxClockLogRateK / cfg.rate
+  (List.finRange R).mapM fun r => do
+    let times ← requestBounds cap world.outs[r] (world.earliest cfg.sender (cfg.host r))
+      blocks (w.stop + w.drain)
+    fullTiming cap.line world.target world.outs[r].line times lookahead step w c
+
 /-- One-way network transit from audio send to receiver interface.
 Receiver scheduling delay is separate. Lost packets have no transit time. -/
 structure WireSample where
@@ -3068,6 +3125,7 @@ structure Trial where
   physical : PhysicalCounts Float
   arrival : ArrivalAudit
   addedFrameCost : Float
+  fullTiming : List FullTiming
 
 private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
     (act : AlgAction (Fin H) R Float) : Bool :=
@@ -3452,7 +3510,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0⟩,outputs)
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[]⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
 def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
@@ -5745,12 +5803,16 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
 
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (w : Window) (o : Options) (i : Nat) : IO Trial := do
+    (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
   let drain := frameDrain cfg params
   let extended := {w with drain := max w.drain drain}
   let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
     (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
   let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows)
+  let timing ← match diagnose with
+    | none => pure []
+    | some prices => IO.ofExcept (priceCoverage cfg world params.lookahead extended prices)
+  let trial := {trial with fullTiming := timing}
   if trial.result.pendingFrames == 0 || drain ≤ w.drain then return trial
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
@@ -5900,7 +5962,7 @@ private def fmtCharge (x : Float) (digits : Nat) : String :=
   if x == 0 then "0" else fmtTail x digits
 
 private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Nat) (label : String)
-    (c : EvalWeights Float) : IO Float := do
+    (c : EvalWeights Float) (pairs : Nat) : IO Float := do
   if R == 0 then return 0
   let rate := cfg.rate
   let block := cfg.capBlock
@@ -5917,6 +5979,18 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
   IO.println (s!"{label} Bellman capture lower bound (Float) {fmtCharge lower 12} /s, " ++
     s!"gross {fmtCharge (blocks*gross) 12} /s, omission debit {fmtCharge (blocks*debit) 12} /s, " ++
     s!"cap {fmtCharge z 14} per crossing, overlaps other floors")
+  let pi := Float.acos (-1)
+  let transit := speakerMean fun r =>
+    transitRate rate u c block la z pi pairs (cfg.host r != cfg.sender)
+  let room := transitRoom rate u c z true
+  unless room.isFinite && 0 ≤ room && transit.isFinite && 0 ≤ transit &&
+      transit ≤ playbackRateCap c.missed rate do
+    throw (IO.userError "Invalid capture and transit lower bound")
+  IO.println (s!"{label} Bellman capture and transit lower bound (Float) {fmtCharge transit 12} /s, " ++
+    s!"remote clipped mean lower ms {fmtCharge (1000*propagationMeanLower pi room pairs) 9}, " ++
+    s!"increment {fmtCharge (max 0 (transit-lower)) 12} /s, overlaps other floors")
+  let captureOnly := lower
+  let lower := max lower transit
   if c.tracking == 0 || c.latency == 0 || limit == 0 then return lower
   -- Balance the fourth-moment penalty and the price of omissions.
   -- The tangent trades one unit of capture price for tracking relief.
@@ -5926,7 +6000,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     IO.println s!"{label} target comparison outside Float range"
     return lower
   let mean := targetMean - targetDiscount w - targetCut w * share
-  let wait := lower / (slow * short * c.latency)
+  let wait := captureOnly / (slow * short * c.latency)
   let slope := min c.latency (limit / (short * targetCut w))
   let v := min (max 0 (mean - wait)) (slope / (2 * c.tracking))
   let residual := c.latency - trackingSlope c.tracking v
@@ -6100,12 +6174,32 @@ private def reportPlayback (label objective : String) (seed : Nat) (w : EvalWeig
     s!"pendingCharge={fmtCharge (pending*w.roughness) 12} missedTie={miss 0} " ++
     s!"missedTieWithPending={miss pending}")
 
+/-- One diagnostic per seed, using the comparison prices even when
+only a different controller setting is run. Sum before taking ratios. -/
+private def reportFullTiming (objective : String) (seed : Nat) (c : EvalWeights Float)
+    (seconds : Float) (xs : List FullTiming) : IO Unit := do
+  if xs.isEmpty then return
+  let ratio (a b : Float) := if b > 0 then fmtCharge (a/b) 9 else "n/a"
+  let report (speaker : String) (ys : List FullTiming) := do
+    let norm := seconds * ys.length.toFloat
+    let slots := (ys.map FullTiming.slots).sum.toFloat
+    let total := (ys.map FullTiming.requested).sum
+    IO.println (s!"FullTiming {objective} seed={seed} speaker={speaker} " ++
+      s!"freeDelay={(fmtCharge ((ys.map FullTiming.unconstrained).sum/norm) 9)} " ++
+      s!"earliest={fmtCharge (total/norm) 9} silence={fmtCharge (slots*c.missed/norm) 9} " ++
+      s!"missedTie={ratio total slots} " ++
+      s!"atLeastOneMiss={ratio (ys.map FullTiming.expensive).sum (ys.map FullTiming.duration).sum}")
+  for (x,i) in xs.zipIdx do report (toString i) [x]
+  report "all" xs
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
   let objective := o.scoreAs.getD label
   let prices ← IO.ofExcept (selectedPrices objective)
-  let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i)
+  let diagnose := if o.scoreAs.isSome && (o.profile.isSome || label == objective) then
+      some prices else none
+  let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i diagnose)
   let mut trials := []
   for (i,task) in tasks.zipIdx.map Prod.swap do
     let t ← IO.ofExcept task.get
@@ -6119,6 +6213,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
     reportPlayback label objective (o.seed+i) prices t (pending t)
+    reportFullTiming objective (o.seed+i) prices (w.stop-w.warm) t.fullTiming
   let avg := summarizeShifted trials 0
   let price (t : Trial) := t.result.costs.weightedSum prices
   let silence (t : Trial) := prices.missed * t.silenceRate
@@ -6345,6 +6440,33 @@ private def comparePlaybacks (w : EvalWeights Float) (own : PlaybackSample)
 
 private def testPlaybackComparison : IO Unit := do
   let w ← IO.ofExcept (selectedPrices "Unit")
+  -- The first scored source interval lasts one second and the next
+  -- lasts two. With one frame of interpolation allowance their earliest
+  -- delays are one and two seconds. Only the latter costs a miss.
+  let line : Timeline := ⟨1,floats [0,1,2,4,5]⟩
+  let requests := floats [100,3,5,7]
+  let c := {w with latency := 1, tracking := 0, missed := 4}
+  let pay (la : Nat) (prices : EvalWeights Float) :=
+    IO.ofExcept (fullTiming line (.constant 1) line requests la 1 ⟨1,4,4⟩ prices)
+  let t ← pay 1 c
+  let later ← pay 2 c
+  let target ← pay 1 {c with latency := 0, tracking := 1}
+  let shortLine : Timeline := ⟨1,floats [0,1,2,4]⟩
+  unless (fullTiming shortLine (.constant 1) line requests 1 1 ⟨1,4,4⟩ c).toOption.isNone &&
+      (fullTiming line (.constant 1) line (floats [1]) 1 1 ⟨1,4,4⟩ c).toOption.isNone &&
+      t.unconstrained == 0 && t.requested == 5 && t.slots == 2 &&
+      t.duration == 3 && t.expensive == 2 && target.requested == 2 &&
+      t.requested < 2*c.missed && later.requested > 2*c.missed do
+    throw (IO.userError "Warm-up, lookahead, frame duration or timing price changed the full-coverage test")
+  let rate := exampleDeployment.rate
+  let u := exampleSpeedBound
+  let cap := captureCap u c
+  let unit := c.latency * (Float.exp (-maxClockLogRateK) / rate)
+  let room := transitRoom rate u c (cap/2) true
+  unless room > 0 && (unit*room - cap/2).abs ≤ 1e-12 && unit*room + cap > cap &&
+      transitRoom rate u c cap true == 0 && transitRoom rate u c 0 false == 0 &&
+      transitRoom rate u {c with latency := 0} 0 true == 0 do
+    throw (IO.userError "Handover and transit must share the miss budget on remote speakers")
   let partialPlay := { CostVec.zero (K := Float) with missed := 3, latency := 8 }
   let changed := { w with missed := 5, roughness := 2 }
   let beats (x : Float) := partialPlay.weightedSum {changed with missed := x} < 7*x
@@ -6389,7 +6511,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
   let rx ← reportReceiver cfg label weights
-  let capture ← reportCapture cfg tkn.speedBound la label weights
+  let capture ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs
   let age := frameDrain cfg params
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
@@ -7848,7 +7970,7 @@ def main (args : List String) : IO Unit := do
       let p := deriveParams cfg dep.lookahead weights tkn
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
-      let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights
+      let capture ← reportCapture cfg tkn.speedBound dep.lookahead label weights o.cdfPairs
       reportComparison label cfg p o.seconds.toFloat (max rx capture) weights o.cdfPairs
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b tkn weights
@@ -7865,6 +7987,8 @@ def main (args : List String) : IO Unit := do
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
     IO.println "Playback rows are raw per seed. Wire delays are one-way for delivered fresh audio packets."
     IO.println "Repriced rows include likelihood weights. A positive saving means lower loss than silence."
+    if o.scoreAs.isSome then
+      IO.println "FullTiming rows price complete source coverage with independent delays. They omit sync, breaks, misses and roughness."
     if o.warm.toFloat < max tkn.syncWin (tkn.ermRoundDur*tkn.ermWindow.toFloat) then
       IO.println "Warning: warm-up shorter than the configured learning history."
   IO.println s!"Fraction of deadline slack for jitter and retries {fmtF tkn.jitterShare 9}"

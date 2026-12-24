@@ -931,8 +931,40 @@ best scale is w = (s M₄/D)^(1/4) when its price fits. The theorem
 choice and bounds the result by `Bellman.rootLimit`. Setting v = 0
 recovers the capture-only rate.
 
-The evaluator takes F to be the maximum of both rates and the receiver
-charge. The [timing comparison](#pricing-the-playback-guard) takes the
+### Capture and network transit
+
+The same arrival comparison also prices propagation. Let Z be
+`captureCap`, z the handover cap in [0, Z], and J the capture-only
+expression before taking its positive part. At a remote speaker reserve
+h = (Z − z)/(a p) seconds if a > 0. Set h = 0 for local speakers or
+zero latency price. On each path let δ be the smaller directional
+propagation time, scaled by exp(−κ) and clipped at h. The charge per
+crossing can increase by q = a p max(0, δ − P). The extra subtraction
+of P allows for interpolation even when the block wait was short.
+
+`Arrival.transit_le_usable` bounds the first delivery from below.
+Each complete block earns B q more, with omission cap z + q ≤ Z.
+Thus the additional net rate is (s − D) q. Use zero transit instead
+when D ≥ s. The unfinished blocks, propagation at the horizon and
+initial speaker offsets have an integrable cost independent of the
+horizon. The proof averages first and then takes the long-run limit.
+
+With m = `propagationMeanLower` evaluated at h, the resulting
+per-speaker rate in the [shared kernel](../lean/Unisono/Bellman/Kernel.lean) is
+
+```text
+max(0, J + max(0, s − D) a p max(0, m − P)).
+```
+
+`transitLower_le_rootLimit` bounds the mean of these rates by the
+Bellman comparison under the full law. No policy needs to know δ, and
+a policy can still choose to skip the most expensive frames. The
+finite `FullTiming` report separately asks about covering every source
+frame on a sampled path. That restriction never enters the theorem.
+
+The evaluator takes F to be the maximum of the handover, transit,
+tracking and receiver comparisons because their charges can overlap.
+The [timing comparison](#pricing-the-playback-guard) takes the
 smaller of two upper rates for U. Lean proves the additive gap is at
 most U − F under `unifiedMeasure`. The printed ratios use Float
 arithmetic. There is no simulated oracle cost.

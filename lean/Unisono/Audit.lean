@@ -613,6 +613,11 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.arrivalFloor_le_floor,
     ``Unisono.Solutions.Tight.Bellman.captureRate_le_arrivalLimit,
     ``Unisono.Solutions.Tight.Bellman.captureRate_le_rootLimit,
+    ``Unisono.Solutions.Tight.Arrival.transit_le_usable,
+    ``Unisono.Solutions.Tight.Bellman.transitLower,
+    ``Unisono.Solutions.Tight.Bellman.transitRate,
+    ``Unisono.Solutions.Tight.Bellman.transitLower_le_arrivalLimit,
+    ``Unisono.Solutions.Tight.Bellman.transitLower_le_rootLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_arrivalLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_rootLimit,
     ``Unisono.Solutions.Tight.Bellman.captureTargetRate_le_balanced,
@@ -710,6 +715,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.transitRoom,
     ``Unisono.Solutions.Tight.syncQuadraticCost,
     ``Unisono.Solutions.Tight.quad_le_of_sq_le_linear_add,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastMissPrice,

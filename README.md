@@ -228,6 +228,16 @@ Always read it alongside coverage and missed samples.
 
 ### Did the prices favor silence?
 
+First check whether the preferences make sense for the application.
+At 48 kHz with nominal clocks and unit miss price, one second of
+silence costs 48,000. For full coverage with all other costs zero,
+Stage reaches that cost at 200 ms mean latency and Video reaches it
+at about 70.7 ms RMS error from the target. A 1% miss charge alone
+buys 2 ms of Stage latency or about 7.07 ms of Video RMS error.
+These are exchange rates implied by the example weights. A listener
+who prefers delayed audio to silence beyond these crossings has a
+different objective.
+
 Use one objective to score playbacks generated with different preferences.
 This command replays a difficult path with all nine settings and scores
 each using Video's six prices. Run it again with `--score-as Stage` to
@@ -245,6 +255,27 @@ ties silence with the other five prices unchanged. A negative value
 means even free tracking would cost too much overall. Zero tracking
 error gives no unique crossing. Repricing never changes the decisions.
 
+With `--score-as`, read the `FullTiming` rows even if no setting plays.
+The evaluator prices every scored source frame with a separately chosen
+delay and no sync, speed, break or miss costs. `freeDelay` allows any
+nonnegative delay. `earliest` also respects the sampled capture handover,
+network arrival bound and first possible output request, allowing one
+sample period for interpolation. Late arrivals are capped at the end
+of the available history. Each price is an optimistic cost per second.
+The individual delays may be impossible to realize together.
+
+* If `earliest` exceeds `silence` on the `speaker=all` row, even this
+  relaxation prices full coverage above silence. Partial playback
+  could still win. Check each speaker for a single costly link.
+* If `earliest` is lower, the test leaves room for full playback.
+  A cheaper **observed** playback under identical prices gives stronger
+  evidence of a missed opportunity.
+* The `FullTiming` field `missedTie` divides this minimum timing bill by
+  the actual output slots. `atLeastOneMiss` is the share of scored
+  source duration whose minimum timing price per frame reaches one
+  miss. Frames and output slots need not correspond one to one.
+
+`Playback` rows use the actual schedules and all six costs.
 `missedTie` gives the price of one miss above which this playback
 beats silence, holding all other prices fixed. Divide the cost of
 the other five objectives by the misses saved relative to silence.
@@ -275,7 +306,9 @@ command above with these seeds and objectives.
 * With `--seed 40 --score-as Stage`, the previous sender (commit
   `e73114a`) requested zero delay despite having delivery reports.
   Playback from the Video run was cheaper at Stage prices. The revised
-  Stage sender plays audio and beats silence at the original prices.
+  Stage sender covers about 49% of the source and beats silence at
+  the original prices. Even the optimistic full-coverage timing price
+  exceeds silence. Compare the two speakers on the `FullTiming` rows.
 * With `--seed 54 --score-as Stage`, Stage has synchronization but
   plays nothing. Six settings play audio, all more expensive than
   silence at Stage prices. The cheapest uses Monitor for decisions.
@@ -319,6 +352,9 @@ the first term is bounded by the prior cap.
 With `--limits-only`, the evaluator reports the [capture and tracking
 floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md#how-much-can-clipping-hide)
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
+The [capture and transit line](docs/theorems.md#capture-and-network-transit)
+prices propagation to remote speakers. It shares the miss budget with the
+wait for a complete source block. The lower bound allows selective playback.
 The Bellman output line compares a uniform charge per step with the
 sum of two charges. The first covers mutes, stops and speed changes
 across a mute. The second covers speed changes on three consecutive

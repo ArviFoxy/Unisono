@@ -370,6 +370,26 @@ One complete block is enough to evaluate it, regardless of run length. -/
 def captureRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z : K) : K :=
   sMax s0 (captureNet rate u c.latency block lookahead z)
 
+/-- Additional transit time that can be priced without exceeding the
+miss budget. The capture block already uses z per omitted crossing. -/
+def transitRoom (rate u : K) (c : EvalWeights K) (z : K) (remote : Bool) : K :=
+  let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
+  if remote && AlgScalar.lt s0 unit then sDiv (sSub (captureCap u c) z) unit else s0
+
+/-- Per speaker, charge both handover and unavoidable one-way transit.
+Reserve one output period for interpolation. The omission price can
+depend on the propagation time of the path, even for a policy that
+preferentially skips expensive frames. -/
+def transitRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z pi : K)
+    (pairs : Nat) (remote : Bool) : K :=
+  let room := transitRoom rate u c z remote
+  let mean := propagationMeanLower pi room pairs
+  let extra := sMax s0 (sSub mean (sDiv (sExp maxClockLogRateK) rate))
+  let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
+  let count := sSub (sMul (sExp (sNeg maxClockLogRateK)) rate) (captureDeficit rate u)
+  let base := captureNet rate u c.latency block lookahead z
+  sMax s0 (sAdd base (sMul (sMax s0 count) (sMul unit extra)))
+
 /-- Transfer this much latency weight to the tangent of the tracking
 loss at a tracking deficit of v seconds. -/
 def trackingSlope (tracking v : K) : K := sMul tracking (sAdd v v)

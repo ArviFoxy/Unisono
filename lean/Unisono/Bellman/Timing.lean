@@ -147,38 +147,6 @@ private theorem selected_measurable [Fintype H] (n : ℕ) :
     (outDevErrAt dep kn r ω ((k+1) / b))) (fun k =>
       (measurable_outDevErrAt dep kn r _).max (measurable_outDevErrAt dep kn r _))
 
-omit support in
-private theorem propagation_measurable (i : H) :
-    Measurable fun ω : UnifiedSpace H R => propagationCredit dep ω i := by
-  have h : Measurable fun ω : UnifiedSpace H R =>
-      PathSample.baseRtt (extractHyper ω.1) dep.sender i :=
-    (measurable_baseRtt_hyper dep.sender i).comp measurable_fst
-  have hs := measurable_baseSplit (R := R) dep.sender i
-  exact measurable_const.mul ((h.div_const _).sub ((hs.sub measurable_const).mul h).abs)
-
-/-- Room is zero for local playback and whenever the entire fixed
-allowance is needed for skips. The CDF resolution is arbitrary. -/
-theorem propagationMeanLower_le (i : H) {room : ℝ} (hr : 0 ≤ room)
-    (hi : 0 < room → dep.sender ≠ i) (pairs : ℕ) :
-    ENNReal.ofReal (propagationMeanLower Real.pi room pairs) ≤
-      ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal (min room (propagationCredit dep ω i))
-        ∂unifiedMeasure := by
-  change ENNReal.ofReal (Real.exp (0 - maxClockLogRateK) *
-    (admittedRttMeanLower Real.pi (room + room) pairs *
-      max 0 (1/(1+1) - Real.sqrt (splitMomentCap pop.splitCap)))) ≤ _
-  rw [zero_sub, maxClockLogRateK_eq, one_add_one_eq_two]
-  rcases hr.eq_or_lt with h|h
-  · subst room
-    have hz : admittedRttMeanLower Real.pi (0 : ℝ) pairs = 0 := by
-      unfold admittedRttMeanLower
-      exact ite_eq_left (decide_eq_true (le_refl _))
-    rw [zero_add, hz, zero_mul, mul_zero, ENNReal.ofReal_zero]
-    exact zero_le
-  rw [ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul' (le_max_left _ _)]
-  exact (mul_le_mul_right (mul_le_mul_left
-    (admittedRttMeanLower_real (R := R) (hi h) (add_pos h h) pairs) _) _).trans
-    (clippedPropagation_lower dep (hi h) hr)
-
 /-- Subtract the smaller directional propagation time on every path,
 retaining the part already allocated to skipped source frames. -/
 private def retainedClock (i : H) (s z : ℝ) (ω : UnifiedSpace H R) : ℝ :=
@@ -1220,7 +1188,7 @@ local notation "credit" => trackingCredit dep.rate c.tracking
 local notation "slope" => trackingSlope (c.tracking : ℝ)
 
 include hk in
-/-- Use the smaller of the replay and timing rates. The three lower
+/-- Use the smaller of the replay and timing rates. The lower
 charges can overlap. This remains a coarse finiteness bound for every
 admissible networked deployment and every set of objective weights. -/
 theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
@@ -1232,11 +1200,11 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
       ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U) -
-        comparisonLower dep la c kn.speedBound a z v w tilt := by
+        comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   rw [ENNReal.ofReal_min]
   exact tsub_le_tsub (le_min (controller_le_coarseRate dep la c hk hx)
     (controller_le_timingRate dep la c hk pairs hR))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one
-      ha hv hw hs hz hm tilt)
+      ha hv hw hs hz hm tilt pairs)
 
 end Unisono.Solutions.Tight.Bellman
