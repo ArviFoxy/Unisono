@@ -1269,8 +1269,8 @@ only some speakers play it. Taking the smaller squared distance for
 each speaker separately would allow different centers and could
 understate the variance. The proof compares the two group totals.
 
-With the mean taken over all speakers, the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
-adds these terms to the output charge and the tracking tail at z = G².
+The separate frame calculation in the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
+uses these terms, with each mean taken over all speakers.
 
 | Weight | Charge before weighting |
 |---|---|
@@ -1362,7 +1362,7 @@ J = q V ((1+u) exp(2κ) − (1−u) exp(−2κ))²
 outputPrice = max(m, J, (m+d)/2)
 runPrice = max(m, (m+d)/2, (m+d+J/3)/3)
 controllerOutputRate = min(V × outputPrice, V × runPrice + q × smoothRoughRate)
-output and skip rate = controllerOutputRate + meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
+separate skip supplement = meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
 ```
 
 The three terms in `runPrice` come from constant muting, alternating
@@ -1375,10 +1375,52 @@ this envelope. The actual controller need never repeat those cycles.
 
 `skipRemainder_le_iff` characterizes the smallest nonnegative addition
 to Mⱼ(xⱼ) that covers a skip. This comparison is made separately for each
-speaker before averaging or taking expectations. Both slot prices
-are at least `c.missed` for all weights. The bound
-in `controller_excess_le_timing` therefore still covers silence and
-remains a **coarse finiteness bound**.
+speaker before averaging or taking expectations.
+
+### Pricing sync and latency together
+
+A speaker that plays at the late end of the interval can have high
+latency. If every speaker plays at that same time, sync costs zero.
+The joint calculation uses a single reference time for the group to
+account for this dependence.
+
+For s > 0 let δ = w/(2s), where s and w are the sync and latency
+weights. Write y for a crossing's time relative to the midpoint A − P
+above. Its actual latency is A + y − P. Since y ≥ −A, even the positive
+part of that latency is at most A + y. Moving the reference time later
+by δ gives the identity proved by `timingShift_cost`.
+
+```text
+s (y − δ)² + w (A + y) = s y² + w A + s δ².
+```
+
+The proof bounds the pairwise sync cost by the mean squared deviation
+from this common reference, including when only some speakers play.
+Each speaker has a width h ≥ A that bounds its offset by −A ≤ y ≤ h.
+After startup, the RMS of h is at most Hⱼ + Wⱼ. Charging s h²
+therefore leaves a fixed supplement for played frames.
+On a skip the same charge pays at least s A² toward the miss price.
+
+```text
+supplement = max(w A + s δ², V × c.missed − s A²)
+joint frame rate = s meanⱼ (Hⱼ + Wⱼ)² + supplement
+                   + c.tracking meanⱼ (Dⱼ + Eⱼ)².
+```
+
+[`crossingPremium_covers`](../lean/Unisono/Bellman/Timing.lean) proves
+the two cases used in the end-to-end bound.
+`crossingPremium_le_of_covers` proves that no other fixed shift can
+reduce this supplement while covering every such interval and skip.
+The proof tests earlier shifts at y = h = max(A, δ) and later shifts
+at y = −A and h = A. This comparison uses a relaxed latency and can
+include intervals the controller never realizes.
+
+`timingFrameRate` takes the cheaper of the two full frame calculations.
+The separate calculation includes its skip supplement. When s = 0 only
+the separate calculation applies. `timingRate` adds the output charge
+and the tracking tail at z = G² once. Both output prices are at least
+`c.missed` for all weights. The bound in `controller_excess_le_timing`
+therefore still covers silence and remains a **coarse finiteness bound**.
 
 ### Which decisions can still affect a score?
 

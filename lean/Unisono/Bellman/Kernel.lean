@@ -345,13 +345,36 @@ def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights
    sMul c.latency (speakerMean fun r => sAdd g (e r)),
    sMul c.tracking (speakerMean fun r => square (sAdd (trackingRadius cfg p c r) (e r))))
 
-def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+/-- Shift the common comparison time later to cancel the linear latency
+term in the square. This changes only the bound on the same playback. -/
+def timingShift (c : EvalWeights K) : K :=
+  if AlgScalar.lt s0 c.sync then sDiv c.latency (sAdd c.sync c.sync) else s0
+
+/-- On a played frame the square leaves a constant after cancellation.
+On a skip the squared crossing radius already covers part of the miss. -/
+def crossingPremium (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let mid := crossingRadius cfg p
+  let played := sAdd (sMul c.latency mid) (sMul c.sync (square (timingShift c)))
+  let skipped := sSub (playbackRateCap c.missed cfg.rate) (sMul c.sync (square mid))
+  sMax played skipped
+
+/-- Compare complete frame bills. Only the separate bill needs the
+per-speaker skip supplement. Both cover the same tracking errors. -/
+def timingFrameRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K :=
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
+  let skips := speakerMean (skipRemainder cfg p c)
+  let separate := sAdd (sAdd (sAdd sync latency) tracking) skips
+  if AlgScalar.lt s0 c.sync then
+    let crossing := sMul c.sync (syncMeanSq cfg p c pi pairs true)
+    sMin separate (sAdd (sAdd crossing (crossingPremium cfg p c)) tracking)
+  else separate
+
+def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) : K :=
   let fixed := controllerOutputRate cfg p c
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  let skips := speakerMean (skipRemainder cfg p c)
-  sAdd (sAdd fixed tail) (sAdd (sAdd (sAdd sync latency) tracking) skips)
+  sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
 end Timing
 

@@ -4606,6 +4606,25 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     !close (2 * crossingRadius mixed narrow) (width + Float.exp maxClockLogRateK / 2) &&
     crossingFloor mixed narrow {p.weights with sync := 0} 1 ≥ syncRadius mixed narrow + Float.exp maxClockLogRateK)
     "the common interval needs the largest fixed allowance once and must preserve the skip credit"
+  let s := pair.weights
+  let mid := crossingRadius mixed narrow
+  let shift := timingShift s
+  let premium := crossingPremium mixed narrow s
+  let endpoint (b y : Float) := s.sync * (y-b)^2 + s.latency * (mid+y)
+  let total := s.sync * mid^2 + premium
+  let costly := {s with missed := (total + 1) / cfg.rate}
+  check (close shift (1/8) && close (endpoint shift mid) total &&
+    close (endpoint shift (-mid)) total &&
+    endpoint 0 mid > total && endpoint (shift+shift) (-mid) > total &&
+    total < playbackRateCap costly.missed cfg.rate &&
+    close (s.sync * mid^2 + crossingPremium mixed narrow costly)
+      (playbackRateCap costly.missed cfg.rate) &&
+    timingShift free.weights == 0 && timingShift common.weights == 0)
+    "the shifted center must balance both endpoints and still pay for skipped frames"
+  let (sy, lt, tr) := timingCharges cfg free free.weights pi 1
+  check (close (timingFrameRate cfg free free.weights pi 1)
+    (sy + lt + tr + speakerMean (skipRemainder cfg free free.weights)))
+    "a zero sync price must keep the separate frame bill"
   let two := {p with
     knobs := {kn with latGrid := 1, maxLat := 1}
     weights := {p.weights with latency := 3/4, tracking := 0, missed := 1/cfg.rate, discontinuities := 0}}
@@ -6184,10 +6203,11 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let slots := controllerOutputRate cfg p c
   let skips := speakerMean (skipRemainder cfg p c)
   let full := playbackRateCap c.missed rate
-  let fixed := slots + skips
+  let separate := sync + latency + tracking + skips
+  let frames := timingFrameRate cfg p c pi pairs
   let targetTail := overflowTail rate c (square g)
   let replay := coarseRate rate u drain c z
-  let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && fixed ≤ timed &&
+  let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && slots ≤ timed &&
     0 ≤ skips && skips ≤ full
   let upper := if usable then min replay timed else replay
   if usable then
@@ -6211,10 +6231,19 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     unless anchored.isFinite && crossing.isFinite && sync == min anchored crossing do
       throw (IO.userError s!"Invalid synchronization comparison for {label}")
     IO.println (s!"{label} Bellman sync /s command {fmtF anchored 6} " ++
-      s!"crossing {fmtF crossing 6} charged {fmtF sync 6} saved {fmtF (anchored-sync) 6} " ++
+      s!"crossing {fmtF crossing 6} separate {fmtF sync 6} saved {fmtF (anchored-sync) 6} " ++
       s!"crossing radius {fmtF (crossingRadius cfg p) 8} s before drift and timestamps")
-    IO.println (s!"{label} Bellman source skips /s full {fmtF full 6} " ++
+    IO.println (s!"{label} Bellman source skips /s full {fmtF full 6} separate " ++
       s!"supplement {fmtF skips 6} saved {fmtF (full-skips) 6}, slots {fmtF slots 6}")
+    let premium := crossingPremium cfg p c
+    let joint := crossing + premium + tracking
+    unless frames == (if c.sync > 0 then min separate joint else separate) &&
+        timed == slots + targetTail + frames && frames ≥ 0 do
+      throw (IO.userError s!"Invalid combined frame charge for {label}")
+    let offer := if c.sync > 0 then fmtF joint 6 else "disabled"
+    IO.println (s!"{label} Bellman frames /s separate {fmtF separate 6} " ++
+      s!"joint {offer} charged {fmtF frames 6} saved {fmtF (separate-frames) 6} " ++
+      s!"shift {fmtF (timingShift c) 8} s premium {fmtF premium 6}")
     for r in List.finRange R do
       let t := clockTerms cfg p r
       let before := t.network + t.slope
@@ -6230,8 +6259,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
         s!"floor {fmtF (trackingFloor cfg p c r) 8} RMS {fmtF (trackingRadius cfg p c r) 8} " ++
         s!"using target moments {useTargetMoments cfg p c r}")
     let tailText := if c.tracking == 0 then "0" else fmtTail targetTail 12
-    IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF fixed 6} " ++
-      s!"sync {fmtF sync 6} latency {fmtF latency 6} tracking {fmtF tracking 6} " ++
+    IO.println (s!"{label} Bellman separate /s sync {fmtF sync 6} latency {fmtF latency 6} " ++
+      s!"tracking {fmtF tracking 6} skips {fmtF skips 6}")
+    IO.println (s!"{label} Bellman timing guard {fmtF g 8} s, weighted /s output {fmtF slots 6} " ++
+      s!"frames {fmtF frames 6} " ++
       s!"target tail {tailText} timing U {fmtF timed 6} replay U {fmtF replay 6}")
   else
     IO.println s!"{label} Bellman timing unavailable in Float, using replay bound"

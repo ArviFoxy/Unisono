@@ -131,6 +131,16 @@ silent stream. `--sync-risk NUM DEN` changes only the squared price.
 The evaluator uses the historical multiplier when the option is omitted.
 Read the propagation miss bound alongside the timing bound. A smaller
 radius limits clock error but can also prevent useful playback.
+
+The `Bellman frames` row compares two ways to bound the cost of the
+same playback. The separate calculation adds bounds for sync, latency,
+tracking and skipped frames. The [joint calculation](docs/theorems.md#pricing-sync-and-latency-together)
+uses the fact that when all speakers play at the same late instant,
+latency can be high while sync error is zero. The reported shift moves
+the reference time in the proof. The controller keeps its deadlines.
+Only the cheaper frame charge enters the timing bound. Both bounds
+still allow silence.
+
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network
