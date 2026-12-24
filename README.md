@@ -124,9 +124,13 @@ for each weight profile. It also bounds [static propagation error](docs/theorems
 The `splitCap` input limits the standard deviation of the log odds of
 the forward share of a round trip. Any positive value is valid. The
 sender uses the observed delay interval without reading this input.
-Set `--sync-risk NUM DEN` to change the controller's [price for uncertainty](docs/theorems.md#clock-correction-on-played-frames).
-The evaluator prints the multiplier and uses the historical benchmark
-setting when the option is omitted.
+The `Bellman admission` row shows the sender's [clock uncertainty limit](docs/theorems.md#clock-correction-on-played-frames)
+in milliseconds. It compares the price of a late shift by this radius
+and the price of squared clock error separately with the cost of a
+silent stream. `--sync-risk NUM DEN` changes only the squared price.
+The evaluator uses the historical multiplier when the option is omitted.
+Read the propagation miss bound alongside the timing bound. A smaller
+radius limits clock error but can also prevent useful playback.
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network
@@ -243,6 +247,13 @@ These are exchange rates implied by the example weights. A listener
 who prefers delayed audio to silence beyond these crossings has a
 different objective.
 
+The sender also uses the latency crossing as one limit on clock
+uncertainty. With the example hardware and weights, this limits Stage
+to a 200 ms radius. Monitor's latency crossing is one second, so its
+squared clock price binds first. These tests use probe observations.
+The controller only learns about delivery and playback through its
+local observations and messages.
+
 Use one objective to score playbacks generated with different preferences.
 This command replays a difficult path with all nine settings and scores
 each using Video's six prices. Run it again with `--score-as Stage` to
@@ -331,6 +342,11 @@ command above with these seeds and objectives.
   Stage sender covers about 49% of the source and beats silence at
   the original prices. Even the optimistic full-coverage timing price
   exceeds silence. Compare the two speakers on the `FullTiming` rows.
+* With `--seed 44 --profile Stage --score-as Stage`, playing both
+  outputs costs more than silence. Output 1 alone beats silence at
+  the same prices. In `SpeakerSaving`, its break-even miss price is
+  below one while output 0's is above one. The recorded choice of
+  which speaker to keep uses hindsight.
 * With `--seed 54 --score-as Stage`, Stage has synchronization but
   plays nothing. Six settings play audio, all more expensive than
   silence at Stage prices. The cheapest uses Monitor for decisions.

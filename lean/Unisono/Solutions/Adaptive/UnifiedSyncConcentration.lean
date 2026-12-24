@@ -1956,13 +1956,15 @@ theorem splitVarianceCap_real (a : ℝ) :
 
 private theorem admissionRadius_real (R : ℕ) (rate maxLat risk : ℝ) (w : EvalWeights ℝ) :
     admissionRadius R rate maxLat risk w =
-      if 0 < risk * staticPrice R w ∧ 0 < w.missed then
-        min maxLat (Real.sqrt (w.missed * rate / (risk * staticPrice R w)))
+      if 0 < w.missed then
+        let b := w.missed * rate
+        let g := if 0 < w.latency then min maxLat (b / w.latency) else maxLat
+        if 0 < risk * staticPrice R w then min g (Real.sqrt (b / (risk * staticPrice R w))) else g
       else maxLat := by
   unfold admissionRadius
   have lt (a : ℝ) : AlgScalar.lt s0 a = true ↔ 0 < a :=
     ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
-  simp only [Bool.and_eq_true, lt]
+  simp only [lt]
   rfl
 
 omit [DecidableEq H] in
@@ -1972,30 +1974,62 @@ theorem tightParams_syncBudget_pos (dep : Deployment H R) (lookahead : ℕ+) (c 
   change 0 < admissionRadius R dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c)
   rw [admissionRadius_real]
   split
-  · next h =>
-      exact lt_min hk.maxLat_pos (Real.sqrt_pos.mpr (div_pos (mul_pos h.2 dep.rate_pos) h.1))
-  · exact hk.maxLat_pos
+  next hm =>
+    have hb := mul_pos hm dep.rate_pos
+    let w := EvalWeights.ofWeights c
+    let b := w.missed * dep.rate
+    let g := if 0 < w.latency then min knobs.maxLat (b / w.latency) else knobs.maxLat
+    have hg : 0 < g := by
+      unfold g
+      split
+      next hl => exact lt_min hk.maxLat_pos (div_pos hb hl)
+      exact hk.maxLat_pos
+    let q := knobs.syncRisk * staticPrice R w
+    change 0 < if 0 < q then min g (Real.sqrt (b / q)) else g
+    split
+    next hq => exact lt_min hg (Real.sqrt_pos.mpr (div_pos hb hq))
+    exact hg
+  exact hk.maxLat_pos
 
 omit [DecidableEq H] in
-/-- With a positive price for missed audio the sender accepts precisely
-the radii within the latency cap whose chosen uncertainty price fits
-the cost of losing one stream. This criterion uses only public inputs. -/
+/-- The sender's radius is the largest within the horizon for which
+neither the latency exposure nor the squared uncertainty price alone
+exceeds the missed-stream budget. Freshness is checked separately. -/
 theorem tightParams_syncBudget_iff (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (hcm : 0 < c.missed) {x : ℝ} (hx : 0 ≤ x) :
     x ≤ (tightParamsOfDeployment dep lookahead c knobs).syncBudget ↔
-      x ≤ knobs.maxLat ∧
+      x ≤ knobs.maxLat ∧ (c.latency : ℝ) * x ≤ (c.missed : ℝ) * dep.rate ∧
         knobs.syncRisk * staticPrice R (EvalWeights.ofWeights c) * x^2 ≤ (c.missed : ℝ) * dep.rate := by
   let w := EvalWeights.ofWeights c
   have hm : 0 < w.missed := hcm
+  let b := w.missed * dep.rate
+  let g := if 0 < w.latency then min knobs.maxLat (b / w.latency) else knobs.maxLat
+  have hb : 0 < b := mul_pos hm dep.rate_pos
+  have hg : x ≤ g ↔ x ≤ knobs.maxLat ∧ w.latency * x ≤ b := by
+    unfold g
+    split
+    next hl => rw [le_min_iff, le_div_iff₀ hl, mul_comm x]
+    next hl =>
+      exact (and_iff_left ((mul_nonpos_of_nonpos_of_nonneg (not_lt.mp hl) hx).trans hb.le)).symm
   change x ≤ admissionRadius R dep.rate knobs.maxLat knobs.syncRisk w ↔
-    x ≤ knobs.maxLat ∧ knobs.syncRisk * staticPrice R w * x^2 ≤ w.missed * dep.rate
-  rw [admissionRadius_real]
+    x ≤ knobs.maxLat ∧ w.latency * x ≤ b ∧ knobs.syncRisk * staticPrice R w * x^2 ≤ b
+  rw [admissionRadius_real, ite_eq_left hm, ← and_assoc, ← hg]
+  dsimp only
   by_cases ha : 0 < knobs.syncRisk * staticPrice R w
-  · rw [ite_eq_left ⟨ha, hm⟩, le_min_iff, Real.le_sqrt hx
-      (div_pos (mul_pos hm dep.rate_pos) ha).le, le_div_iff₀ ha, mul_comm (x^2)]
-  · have hz := (mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) (sq_nonneg x)).trans
-      (mul_pos hm dep.rate_pos).le
-    rw [ite_eq_right (fun h => ha h.1), and_iff_left hz]
+  · rw [ite_eq_left ha, le_min_iff, Real.le_sqrt hx (div_pos hb ha).le,
+      le_div_iff₀ ha, mul_comm (x^2)]
+  · have hz := (mul_nonpos_of_nonpos_of_nonneg (not_lt.mp ha) (sq_nonneg x)).trans hb.le
+    rw [ite_eq_right ha, and_iff_left hz]
+
+omit [DecidableEq H] in
+/-- Even with zero clock risk, a late shift by the entire admitted
+radius cannot by itself cost more than losing the stream. -/
+theorem tightParams_syncBudget_latency_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
+    (c.latency : ℝ) * (tightParamsOfDeployment dep lookahead c knobs).syncBudget ≤
+      (c.missed : ℝ) * dep.rate :=
+  ((tightParams_syncBudget_iff dep lookahead c knobs hcm
+    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2.1
 
 omit [DecidableEq H] in
 /-- At the admission boundary the decision price fits the missed-audio
@@ -2006,7 +2040,7 @@ theorem tightParams_syncBudget_sq_mul_le (dep : Deployment H R) (lookahead : ℕ
       (tightParamsOfDeployment dep lookahead c knobs).syncBudget ^ 2 ≤
       (c.missed : ℝ) * dep.rate :=
   ((tightParams_syncBudget_iff dep lookahead c knobs hcm
-    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2
+    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2.2
 
 /-- The sender compares the observed half RTT plus extrapolation movement
 with its error budget. Dropping the latter gives a necessary RTT condition. -/

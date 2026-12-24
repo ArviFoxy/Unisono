@@ -302,20 +302,30 @@ extrapolation against the admission budget.
 
 For R speakers the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
 prices one speaker's squared offset at
-`a = c.tracking + c.sync × (R − 1)/R`. With positive missed-audio price,
-`tightParams_syncBudget_iff` characterizes the largest admissible radius
-by the two inequalities
+`a = c.tracking + c.sync × (R − 1)/R`. A shift of up to `x` seconds
+can add up to `x` seconds to the positive part of a planned latency.
+With positive missed-audio price,
+[`tightParams_syncBudget_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
+characterizes the largest nonnegative radius satisfying all three tests.
 
 ```text
-radius ≤ maxLat
-syncRisk × a × radius² ≤ c.missed × rate
+x ≤ maxLat
+c.latency × x ≤ c.missed × rate
+syncRisk × a × x² ≤ c.missed × rate
 ```
 
+These are separate limits on uncertainty. The sender rejects a radius
+if either price alone exceeds the cost of missing a stream. An observed
+half round trip can differ substantially from the clock error and from
+the realized delay. Passing both tests gives no bound on the sum of
+all playback costs relative to silence. The sender also checks
+freshness and the availability of a schedule.
+
 The nonnegative multiplier `syncRisk` is a controller input. At one
-the decision prices the full squared radius. A smaller multiplier
-allows more uncertainty before muting. At zero, or with zero
-missed-audio price, only the latency cap limits this radius. The
-separate freshness and schedule checks still apply.
+the decision prices the full squared radius. At zero the latency
+test still applies. A zero latency price removes only that test.
+With zero missed-audio price the sender retains `maxLat` as its
+synchronization radius.
 
 The evaluator exposes this input as `--sync-risk NUM DEN`. For
 reproducibility its benchmark keeps the former price of a unit log-odds

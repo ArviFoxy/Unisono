@@ -742,6 +742,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.crossingRadius,
     ``Unisono.Solutions.Tight.Bellman.missSpreadBudget,
     ``Unisono.Solutions.Tight.Bellman.clockReserve,
+    ``Unisono.Solutions.Tight.tightParams_syncBudget_latency_le,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_sq_mul_le,
     ``Unisono.Solutions.Tight.tightParams_syncBudget_iff,
     ``Unisono.Spec.UnifiedWorld.split1D_affinity_ge,

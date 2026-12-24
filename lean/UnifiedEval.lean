@@ -5197,7 +5197,21 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     close (admissionRadius 2 cfg.rate kn.maxLat 0 costs) kn.maxLat &&
     close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with missed := 0 }) kn.maxLat &&
     close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with sync := 0 }) kn.maxLat)
-    "zero static price or zero miss price uses the finite latency cap"
+    "absent timing prices or zero miss price use the finite latency cap"
+  let paid := { costs with latency := cfg.rate, sync := 2 * cfg.rate }
+  let bound := deriveParams cfg 2 paid {kn with syncRisk := 1}
+  let roomy := deriveParams cfg 2 { paid with latency := 0 } {kn with syncRisk := 0}
+  let linear := deriveParams cfg 2 paid {kn with syncRisk := 0}
+  let ready (params : DerivedParams Float) (rtt : Float) :=
+    let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
+      edges := [(1,⟨0,0,0,rtt⟩)], levels := old }
+    (syncInfoFor params st 1 0).ready
+  check (close bound.syncBudget 1 && ready bound 2 && !ready bound 3 &&
+      close linear.syncBudget 1 && !ready linear 3 && ready roomy 3 &&
+      close (admissionRadius 2 cfg.rate kn.maxLat 1 {paid with missed := 0}) kn.maxLat &&
+      close (admissionRadius 2 cfg.rate kn.maxLat 1
+        {paid with latency := 2 * cfg.rate, sync := 4 * cfg.rate, missed := 2}) bound.syncBudget)
+    "either price may block a clock estimate, and equality in both passes without summing them"
   let bMax := baseRttCeiling scaled.syncBudget kn.maxReplyLag
   let k : Float := maxClockLogRateK
   let floor := Float.exp (-k) * bMax - (Float.exp (2*k)-1)*kn.maxReplyLag
@@ -6129,6 +6143,15 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   let rate := cfg.rate
   let u := p.knobs.speedBound
+  let radius := p.syncBudget
+  let linear := c.latency * radius
+  let quadratic := p.knobs.syncRisk * staticPrice R c * square radius
+  unless radius.isFinite && 0 < radius && radius ≤ p.knobs.maxLat &&
+      linear.isFinite && quadratic.isFinite do
+    throw (IO.userError "Invalid synchronization admission price")
+  IO.println (s!"{label} Bellman admission radius ms {fmtF (1000*radius) 9}, " ++
+    s!"latency exposure /s {fmtF linear 9}, clock risk /s {fmtF quadratic 9}, " ++
+    s!"miss budget per test /s {fmtF (c.missed*rate) 9}")
   let drain := frameDrain cfg p
   let z := drain * drain
   let step := stepPrice rate u c

@@ -358,13 +358,16 @@ must cover the reserve, and pacing permits at most one symbol per handover. -/
 def parityLimit (span k slots : Nat) : Nat :=
   min k ((slots - (span + 2)) / (span / k + 1))
 
-/-- Price the observed half round trip plus extrapolation using the
-controller's risk multiplier. No link or population parameters enter
-this decision. Smaller prices allow more uncertainty before muting. -/
+/-- Price a late shift by the observed uncertainty radius and price
+squared clock error separately. Reject if either charge alone exceeds
+the cost of missing the stream. With zero miss price keep the finite
+horizon for synchronization. -/
 def admissionRadius (R : Nat) (rate maxLat risk : K) (w : EvalWeights K) : K :=
-  let a := sMul risk (staticPrice R w)
-  if AlgScalar.lt s0 a && AlgScalar.lt s0 w.missed then
-    sMin maxLat (AlgScalar.sqrt (sDiv (sMul w.missed rate) a))
+  if AlgScalar.lt s0 w.missed then
+    let budget := sMul w.missed rate
+    let gate := if AlgScalar.lt s0 w.latency then sMin maxLat (sDiv budget w.latency) else maxLat
+    let q := sMul risk (staticPrice R w)
+    if AlgScalar.lt s0 q then sMin gate (AlgScalar.sqrt (sDiv budget q)) else gate
   else maxLat
 
 /-- Budget an earlier restart against the cost of carrying delay while
