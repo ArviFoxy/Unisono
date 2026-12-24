@@ -6220,13 +6220,19 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"increment {fmtCharge (max 0 (transit-lower)) 12} /s, overlaps other floors")
   let d := lateTrackingDelay rate u c
   let mass := if d > 0 then longRttMass pi (d+d) pairs / 2 else 0
+  let fraction := trackingMass rate u c pi pairs
+  let first := trackingLayer rate u c pairs 0
   let late := speakerMean fun r => lateTrackingRate rate u c pi pairs (cfg.host r != cfg.sender)
-  unless d.isFinite && 0 ≤ d && mass.isFinite && 0 ≤ mass && mass ≤ 1 &&
+  unless d.isFinite && 0 ≤ first && first ≤ d && trackingLayer rate u c pairs pairs == d &&
+      mass.isFinite && 0 ≤ mass && fraction.isFinite && mass ≤ fraction + 1e-12 && fraction ≤ 1 &&
       late.isFinite && 0 ≤ late && late ≤ playbackRateCap c.missed rate do
     throw (IO.userError "Invalid long-link tracking floor")
   IO.println (s!"{label} Bellman late tracking lower bound (Float) {fmtCharge late 12} /s, " ++
     s!"forward threshold ms {fmtCharge (1000*d) 9}, mass lower {fmtCharge mass 12}, " ++
     s!"cap {fmtCharge limit 12} per crossing, overlaps other floors")
+  IO.println (s!"{label} Bellman tracking price layers {pairs+1}, " ++
+    s!"first threshold ms {fmtCharge (1000*first) 9}, full threshold ms {fmtCharge (1000*d) 9}, " ++
+    s!"cap fraction lower {fmtCharge fraction 12}, full threshold alone {fmtCharge mass 12}")
   let captureOnly := lower
   let lower := max (max lower transit) late
   if c.tracking == 0 || c.latency == 0 || limit == 0 then return (lower,room)
@@ -6790,6 +6796,16 @@ private def testPlaybackComparison : IO Unit := do
   let excess := d - Float.exp maxClockLogRateK / rate - population.target.median
   let charge (e : Float) := (Float.exp (-maxClockLogRateK) / rate) * b.tracking * e * e
   let tail := lateTrackingRate rate u b pi 1 true
+  let half := trackingLayer rate u b 1 0
+  let halfPrice := charge (half - Float.exp maxClockLogRateK / rate - population.target.median)
+  let endpoint := longRttMass pi (d+d) 1 / 2
+  let extra := longRttMass pi (half+half) 1 / 2
+  unless 0 < half && half < d && trackingLayer rate u b 1 1 == d &&
+      (halfPrice - cap/2).abs < 1e-12 &&
+      trackingMass rate u b pi 0 == longRttMass pi (d+d) 0 / 2 &&
+      (trackingMass rate u b pi 1 - (endpoint + max endpoint extra)/2).abs < 1e-12 &&
+      trackingMass rate u c pi 1 == 0 do
+    throw (IO.userError "Tracking layers must share one cap and retain the full threshold")
   unless centralCdfUpper pi 10 1 == 1 && endpointTailLower pi 10 1 > 0 &&
       endpointTailLower pi 0 1 == 1/2 do
     throw (IO.userError "The Gaussian lower tail must survive rounding of the complementary CDF")

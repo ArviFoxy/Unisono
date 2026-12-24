@@ -1067,32 +1067,58 @@ frame on a sampled path. That restriction never enters the theorem.
 ### Tracking on long forward paths
 
 Even when a = 0, arriving too late to follow the target can be
-expensive. For tracking weight b > 0 and target median M define
+expensive. Let b > 0 be the tracking weight, M the target median and
+Z the price cap for a missed crossing. Divide Z into m equal parts,
+with m = pairs + 1. For each j from 1 through m define
 
 ```text
-d = P + M + √(Z / (p b)).
+zⱼ = j Z / m
+dⱼ = P + M + √(zⱼ / (p b))
+Eⱼ = {forward propagation x ≥ dⱼ}.
 ```
 
-On E = {x ≥ d}, a frame played at the first possible crossing has
-delay at least d − P. If the target at capture is at most M, tracking
-alone costs at least Z. Reflecting the directional split as above
-gives Pr[E] ≥ Q(2d)/2. The proof of `longLow_law` splits by the
-target regime at the actual capture time of each frame. For each
-regime the target mark is independent of that index and the forward
-delay. Its probability of being nonpositive is half. Thus the joint
-probability of E and a low mark is Pr[E]/2 for each frame. Repeated
-captures may share the very same target.
+If the mark selected at capture gives a target at most M, the earliest
+possible crossing on Eⱼ costs at least zⱼ. On a given path take just
+one price, (Z / m) times the number of events Eⱼ that occur. The
+largest qualifying index pays for all these increments together.
+The price never exceeds Z. This choice is available inside the
+pathwise supremum in `Arrival.speakerFloor`. The sender has no access
+to the path's actual propagation time.
 
-Through time T the proof counts the first ⌊s(T − d) − (A + B)⌋₊
-frames to allow for lookahead, block completion and propagation.
-It subtracts the entire crossing deficit D on each long path, even
-if the policy skips precisely the low targets. Startup and end effects
-have bounded expectation and vanish after division by T. The resulting
-rate per remote speaker is
+Reflecting the directional split gives Pr[Eⱼ] ≥ Q(2dⱼ)/2. Every Eⱼ
+contains Eₘ. The numerical tail bounds need not be monotone, so each
+increment can also use Q(2dₘ)/2. The proof of `longLow_law` splits by
+the target regime at each capture. The joint probability of Eⱼ and a
+low target mark is Pr[Eⱼ]/2. Consecutive captures can share a target
+and a single path can qualify for many increments.
+
+Through time T the proof uses the same first ⌊s(T − dₘ) − (A + B)⌋₊
+frames at every price. It subtracts the entire crossing deficit D at
+the path's price, even if the policy skips precisely the low targets.
+Startup and end effects have bounded expectation and vanish after
+division by T. The resulting rate per remote speaker is
 
 ```text
-Z max(0, s/2 − D) Q(2d)/2.
+Z max(0, s/2 − D) × (1/m) ∑ⱼ max(Q(2dⱼ), Q(2dₘ))/2.
 ```
+
+One increment recovers the comparison that only charges a full miss.
+For example, two increments credit half of Z on paths that reach
+d₁ but fall short of d₂, and all of Z on paths reaching d₂.
+
+[`pathTrackingPrice_error`](../lean/Unisono/Bellman/Capture.lean)
+controls the discretization for every path. For any price 0 ≤ z ≤ Z
+whose threshold P + M + √(z / (p b)) is at most x,
+
+```text
+z ≤ pathTrackingPrice + Z / m.
+```
+
+The proof charges all grid prices attained on this path. The next
+increment bounds the remaining difference. This estimate leaves open
+the slack in Q, the restriction to low target marks and the allowance
+for all possible skipped frames. Changing `--cdf-pairs` changes both m
+and the numerical tail approximation.
 
 Local speakers and zero tracking or miss price contribute zero.
 `lateTrackingLower_le_rootLimit` proves the mean rate is a lower bound

@@ -532,29 +532,50 @@ def transitRate (rate u : K) (c : EvalWeights K) (block lookahead : Nat) (z pi :
   let base := captureNet rate u c.latency block lookahead z
   sMax s0 (sAdd base (sMul (sMax s0 count) (sMul unit extra)))
 
-/-- One-way propagation sufficient to exhaust the omission cap on any
-frame with target at most the median. Reserve a period for interpolation.
-The zero tracking case is excluded by the price below. -/
-def lateTrackingDelay (rate u : K) (c : EvalWeights K) : K :=
+/-- Minimum one-way propagation sufficient to charge z on a frame
+whose target is at most the median. Reserve one interpolation period. -/
+def trackingDelayAt (rate : K) (c : EvalWeights K) (z : K) : K :=
   let period := sDiv (sExp maxClockLogRateK) rate
   let unit := sMul c.tracking (sDiv (sExp (sNeg maxClockLogRateK)) rate)
   if AlgScalar.lt s0 unit then
-    sAdd (sAdd period prior.target.median) (AlgScalar.sqrt (sDiv (captureCap u c) unit))
+    sAdd (sAdd period prior.target.median) (AlgScalar.sqrt (sDiv z unit))
   else s0
 
-/-- On a sufficiently long RTT, reflection places at least half the
-mass on long forward delays. The active target mark at each capture
-has at least half its mass at or below the median, even on those paths.
-Subtract the full possible crossing deficit on the same paths. -/
+/-- The final threshold exhausts the entire omission cap. -/
+def lateTrackingDelay (rate u : K) (c : EvalWeights K) : K :=
+  trackingDelayAt rate c (captureCap u c)
+
+/-- Divide the available price into equal parts. Index zero charges
+the first part and index pairs charges the whole cap. -/
+def trackingLayer (rate u : K) (c : EvalWeights K) (pairs j : Nat) : K :=
+  let fraction := sDiv (AlgScalar.ofNat (j+1)) (AlgScalar.ofNat (pairs+1))
+  trackingDelayAt rate c (sMul (captureCap u c) fraction)
+
+/-- The event at the full price is contained in every cheaper event.
+Retain its bound even if numerical CDF estimates are nonmonotone. -/
+def trackingMassAt (pi top d : K) (pairs : Nat) : K :=
+  let tail (x : K) := longRttMass pi (sAdd x x) pairs
+  sDiv (sMax (tail top) (tail d)) (sAdd s1 s1)
+
+/-- Lower bound on the mean fraction of the cap forced by propagation
+when the target is low. The same CDF resolution controls the price grid. -/
+def trackingMass (rate u : K) (c : EvalWeights K) (pi : K) (pairs : Nat) : K :=
+  let top := lateTrackingDelay rate u c
+  if AlgScalar.lt s0 top then
+    let total := (List.range (pairs+1)).foldl (fun acc j =>
+      sAdd acc (trackingMassAt pi top (trackingLayer rate u c pairs j) pairs)) s0
+    sDiv total (AlgScalar.ofNat (pairs+1))
+  else s0
+
+/-- A low target occurs at half the captures in expectation on each
+path event. Debit the entire possible crossing deficit on the same
+event. The sum of all increments never exceeds one omission cap. -/
 def lateTrackingRate (rate u : K) (c : EvalWeights K) (pi : K) (pairs : Nat)
     (remote : Bool) : K :=
-  let d := lateTrackingDelay rate u c
-  if remote && AlgScalar.lt s0 d then
-    let two := sAdd s1 s1
-    let mass := sDiv (longRttMass pi (sAdd d d) pairs) two
+  if remote then
     let slow := sMul (sExp (sNeg maxClockLogRateK)) rate
-    let count := sMax s0 (sSub (sDiv slow two) (captureDeficit rate u))
-    sMul (sMul count (captureCap u c)) mass
+    let count := sMax s0 (sSub (sDiv slow (sAdd s1 s1)) (captureDeficit rate u))
+    sMul (sMul count (captureCap u c)) (trackingMass rate u c pi pairs)
   else s0
 
 /-- Transfer this much latency weight to the tangent of the tracking
