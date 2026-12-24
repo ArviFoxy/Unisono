@@ -1182,12 +1182,32 @@ Local speakers can play before the first coordinated command. The
 absolute guard covers that finite prefix, whose extra charge vanishes
 in the duration-weighted long-run average.
 
+There is another common center. Interpolation can put a crossing at
+most P seconds before capture, even when the receiver's clock estimate
+is very early. Let Sⱼ be the sum of the network and slope allowances
+in `clockTerms`. The fixed part of the clock error can extend the late
+end of the interval by at most exp(κ) maxⱼ Sⱼ. The interval starts at
+−P and has half-width A. Its midpoint relative to capture is A − P.
+
+```text
+A = (Gₗ + P + exp(κ) maxⱼ Sⱼ) / 2
+Hⱼ = max(A, B + dⱼ)
+Wⱼ = exp(κ) timingFrameRms(cfg, params, j, 1, 0).
+```
+
+Wⱼ pays for drift and timestamps. The maximum in Hⱼ preserves the
+allowance B + dⱼ already used to cover skipped source frames below.
+Both centers bound the synchronization cost on each frame, even if
+only some speakers play it. Taking the smaller squared distance for
+each speaker separately would allow different centers and could
+understate the variance. The proof compares the two group totals.
+
 With the mean taken over all speakers, the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
 adds these terms to the output charge and the tracking tail at z = G².
 
 | Weight | Charge before weighting |
 |---|---|
-| Sync | mean of (B + Eⱼ)² |
+| Sync | min(mean of (B + Eⱼ)², mean of (Hⱼ + Wⱼ)²) |
 | Latency | mean of Gₗ + Eⱼ |
 | Tracking | mean of (Dⱼ + Eⱼ)² |
 
@@ -1218,8 +1238,7 @@ last position played before the scoring horizon.
 
 Write V = rate × exp(κ) for the maximum sample rate. A source frame
 lasts at least 1/V seconds, so a rate of V × c.missed on an uncovered
-frame pays for one skip. Let Sⱼ be the sum of the network and slope
-terms in `clockTerms`. Reserve enough of Sⱼ for the sync charge alone
+frame pays for one skip. Reserve enough of Sⱼ for the sync charge alone
 to cover a skip when possible. If c.sync is zero retain all of Sⱼ.
 
 ```text

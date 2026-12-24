@@ -261,6 +261,39 @@ def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
   sMin (sDiv span (sAdd s1 s1)) (coordinatedRadius cfg p)
 
+/-- The earliest crossing is one period before capture, regardless of
+the receiver's clock estimate. Include the largest fixed clock allowance
+only at the late end of the common interval. -/
+def crossingRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let stretch := sExp maxClockLogRateK
+  let fixed := (List.finRange R).foldr (fun r acc =>
+    let t := clockTerms cfg p r
+    sMax (sAdd t.network t.slope) acc) s0
+  let span := sAdd (sAdd (latencySeconds cfg p) (sDiv stretch cfg.rate)) (sMul stretch fixed)
+  sDiv span (sAdd s1 s1)
+
+/-- Keep the skip credit already allocated to each speaker. The clock
+drift and both timestamp errors remain outside the fixed interval. -/
+def crossingFloor (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : Fin R → K :=
+  let a := crossingRadius cfg p
+  let d := syncRadius cfg p
+  fun r =>
+    let t := clockTerms cfg p r
+    let b := sMul (sExp maxClockLogRateK) (clockReserve (sAdd t.network t.slope) cfg.rate c)
+    sMax a (sAdd d b)
+
+/-- Compare common centers after taking the speaker mean. Choosing a
+different center for each speaker would erase synchronization error. -/
+def syncMeanSq (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) (useCrossing : Bool) : K :=
+  if useCrossing then
+    let floor := crossingFloor cfg p c
+    speakerMean fun r => square (sAdd (floor r)
+      (sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 s0)))
+  else
+    let radius := syncRadius cfg p
+    speakerMean fun r => square (sAdd radius (lateRms cfg p c pi pairs r))
+
 /-- Deterministic part of a speaker's timing allowance, given a lower
 bound on the radius used to price tracking. -/
 def timingAtRadius (cfg : AlgConfig H R K) (p : DerivedParams K)
@@ -306,9 +339,9 @@ period. Price the remaining target tail separately at the guard. -/
 def timingCharges (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K × K × K :=
   let g := latencySeconds cfg p
-  let radius := syncRadius cfg p
+  let sync := syncMeanSq cfg p c pi pairs
   let e := lateRms cfg p c pi pairs
-  (sMul c.sync (speakerMean fun r => square (sAdd radius (e r))),
+  (sMul c.sync (sMin (sync false) (sync true)),
    sMul c.latency (speakerMean fun r => sAdd g (e r)),
    sMul c.tracking (speakerMean fun r => square (sAdd (trackingRadius cfg p c r) (e r))))
 

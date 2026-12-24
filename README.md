@@ -367,9 +367,12 @@ uniform command limit stays at the configured horizon.
 The coordination line bounds how far the sender's chosen delays can
 spread by comparing the alternatives of giving all speakers the same
 deadline. It reports the allowance for forecast misses and the price
-of holding a schedule, then adds the playback gate and clock stretch. Synchronization
-uses the smaller of this radius and the absolute playback radius before
-charging each speaker's clock correction and timestamp errors.
+of holding a schedule, then adds the playback gate and clock stretch.
+The Bellman sync line compares that estimate with an interval based on
+the earliest possible playback. Interpolation can advance a frame by
+at most one output period, so only the late end needs the fixed clock
+allowance. Both calculations use one common center for the whole group
+and charge for drift and timestamps. The lower group cost enters the bound.
 The Bellman clock line shows how much of the fixed allowance is
 reserved for skipped frames and how much can be deducted using the
 population distribution of one-way propagation delays. The receiver

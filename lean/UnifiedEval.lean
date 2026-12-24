@@ -4563,6 +4563,15 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
     syncRadius cfg common < syncRadius cfg pair)
     "two-speaker command spread must respond to the price ratio and respect the absolute guard"
+  let mixed := {cfg with host := fun r => if r == 0 then cfg.sender else cfg.host r}
+  let early := Float.exp maxClockLogRateK / cfg.rate
+  let width := latencySeconds cfg narrow + early
+  check (close (2 * crossingRadius mixed narrow) (width + Float.exp maxClockLogRateK) &&
+    close (2 * crossingRadius sameHost narrow) width &&
+    !close (2 * crossingRadius mixed narrow) (width + 2 * Float.exp maxClockLogRateK) &&
+    !close (2 * crossingRadius mixed narrow) (width + Float.exp maxClockLogRateK / 2) &&
+    crossingFloor mixed narrow {p.weights with sync := 0} 1 ≥ syncRadius mixed narrow + Float.exp maxClockLogRateK)
+    "the common interval needs the largest fixed allowance once and must preserve the skip credit"
   let two := {p with
     knobs := {kn with latGrid := 1, maxLat := 1}
     weights := {p.weights with latency := 3/4, tracking := 0, missed := 1/cfg.rate, discontinuities := 0}}
@@ -6092,6 +6101,13 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
       s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
+    let anchored := c.sync * syncMeanSq cfg p c pi pairs false
+    let crossing := c.sync * syncMeanSq cfg p c pi pairs true
+    unless anchored.isFinite && crossing.isFinite && sync == min anchored crossing do
+      throw (IO.userError s!"Invalid synchronization comparison for {label}")
+    IO.println (s!"{label} Bellman sync /s command {fmtF anchored 6} " ++
+      s!"crossing {fmtF crossing 6} charged {fmtF sync 6} saved {fmtF (anchored-sync) 6} " ++
+      s!"crossing radius {fmtF (crossingRadius cfg p) 8} s before drift and timestamps")
     IO.println (s!"{label} Bellman source skips /s full {fmtF full 6} " ++
       s!"supplement {fmtF skips 6} saved {fmtF (full-skips) 6}, slots {fmtF slots 6}")
     for r in List.finRange R do
