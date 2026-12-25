@@ -1591,9 +1591,20 @@ Taking the largest cycle mean gives
 
 ```text
 P(b) = max(m, (m + d)/2, (m + d + J/3 + (2 + u)b)/3, (1 + u)b)
-b₂ = min(runAdvanceCredit(m, d, J, u), room)
+B = max(m, (m + d)/2)
+E = m + d + J/3
+δ = v/V = exp(−2κ)
+b* = min(B/(1 + u), max(0, 3B − E)/(2 + u))   if 3δ < 2 + u
+     max(B/(1 + u), E/(1 + 2u))               otherwise
+b₂ = min(b*, room)
 creditedOutputRate = min(pairRate, V × P(b₂) + q × smoothRoughRate − v b₂).
 ```
+
+The slope of the interrupted cycle after discount is (2 + u)/3 − δ.
+When it is positive, the minimum occurs where a rising cost first
+reaches B, or at zero if already above B. Otherwise continuous play
+must catch up with both of the other costs. Either endpoint works
+when the slope is zero.
 
 [`creditedSlot_advance_isLeast`](../lean/Unisono/Bellman/Output.lean)
 shows that b₂ minimizes the discounted charge for this accounting rule

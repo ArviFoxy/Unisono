@@ -4391,7 +4391,7 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     check (valid a && !(valid (a-1))) "two-state potential covers the four output transitions"
   -- The last example forces the play/play/mute cycle. Charging a
   -- fourth period across its single mute would miss the next step.
-  for (m,d,j) in (#[(4,1,2), (2,8,3), (0,0,0), (1,2,27)] : Array (Float × Float × Float)) do
+  for (m,d,j) in (#[(4,1,2), (4,0,0), (2,8,3), (0,0,0), (1,2,27)] : Array (Float × Float × Float)) do
     let a := runPrice m d j
     let valid (q : Float) := m ≤ q && m+d ≤ 2*q && m+d+j/3 ≤ 3*q
     check (valid a && !(valid (a-1)) && a ≤ slotPrice m d j)
@@ -4425,6 +4425,12 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     close (runAdvanceCredit (1 : Float) 1 0 0) 2 &&
     close (runAdvanceCredit (1 : Float) 1 0 0.9999) (1/2.9999))
     "omitting the final crossing or ignoring the discount at high speed misprices a run"
+  -- Continuous play reaches the interrupted cycle at 4/1.5. Stopping
+  -- there forfeits credit while the mute price still dominates.
+  let muteCredit := runAdvanceCredit (4 : Float) 0 0 0.25
+  let netMute (x : Float) := runAdvancePrice 4 0 0 0.25 x - slotDiscount x
+  check (close muteCredit (4 / 1.25) && netMute muteCredit < netMute (4 / 1.5))
+    "the continuous loop must also reach the mute price when stops are free"
   let median := targetLatencyK (0 : Float)
   let spread := Float.log (targetLatencyK 1 / median)
   check (close targetFourth (median ^ 4 * Float.exp (8 * spread * spread)))
