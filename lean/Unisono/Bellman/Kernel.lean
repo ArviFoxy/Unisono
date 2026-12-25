@@ -53,6 +53,55 @@ def slotDiscount (credit : K) : K :=
   let stretch := sExp maxClockLogRateK
   sDiv (sDiv credit stretch) stretch
 
+/-- Three ways of charging the same output trace. The last two account
+for roughness on uninterrupted triples separately. -/
+inductive OutputCharge where
+  | uniform
+  | restart
+  | advance
+
+def OutputCharge.separatesSmooth : OutputCharge → Bool
+  | .uniform => false
+  | .restart | .advance => true
+
+/-- A run with n continuous steps crosses at most (1+u)n+1 integers.
+Charge the extra frame once, on the last step of the run. The four
+cycle means are mute, play/mute, play/play/mute and continuous play. -/
+def runAdvancePrice (mute stop step u credit : K) : K :=
+  let two := sAdd s1 s1
+  let three := sAdd two s1
+  let pair := sAdd mute stop
+  let restart := sAdd pair (sDiv step three)
+  let interrupted := sDiv (sAdd restart (sMul (sAdd two u) credit)) three
+  sMax (sMax mute (sDiv pair two)) (sMax interrupted (sMul (sAdd s1 u) credit))
+
+/-- Minimize the price after the slow-clock discount. If the interrupted
+cycle rises faster than the discount, stop where the constant cycles
+cease to dominate. Otherwise stop where continuous play dominates. -/
+def runAdvanceCredit (mute stop step u : K) : K :=
+  let two := sAdd s1 s1
+  let three := sAdd two s1
+  let pair := sAdd mute stop
+  let fixed := sMax mute (sDiv pair two)
+  let restart := sAdd pair (sDiv step three)
+  let loop := sDiv fixed (sAdd s1 u)
+  if AlgScalar.lt (sMul three (slotDiscount s1)) (sAdd two u) then
+    sMin loop (sDiv (sMax s0 (sSub (sMul three fixed) restart)) (sAdd two u))
+  else
+    sMax loop (sDiv restart (sAdd s1 (sMul two u)))
+
+def OutputCharge.limit (mode : OutputCharge) (mute stop step u : K) : K :=
+  match mode with
+  | .uniform => crossingCredit false mute stop step
+  | .restart => crossingCredit true mute stop step
+  | .advance => runAdvanceCredit mute stop step u
+
+def OutputCharge.price (mode : OutputCharge) (mute stop step u credit : K) : K :=
+  match mode with
+  | .uniform => slotPrice mute stop step
+  | .restart => runPrice mute stop step
+  | .advance => runAdvancePrice mute stop step u credit
+
 /-- At latency in [-period, drain] and a positive target, the worst
 error occurs at an endpoint. Budget the early endpoint up to √z. -/
 def trackingBudget (period drain z : K) : K :=
@@ -434,19 +483,24 @@ def skipRoom (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) :
   sDiv spare (sMul cfg.rate (sExp maxClockLogRateK))
 
 def deliveryCredit (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
-    (byRuns : Bool) : K :=
+    (mode : OutputCharge) : K :=
   let j := stepPrice cfg.rate p.knobs.speedBound c
-  sMin (crossingCredit byRuns c.missed c.discontinuities j) (skipRoom cfg p c)
+  sMin (mode.limit c.missed c.discontinuities j p.knobs.speedBound) (skipRoom cfg p c)
+
+def creditedSlot (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (mode : OutputCharge) : K :=
+  let u := p.knobs.speedBound
+  let credit := deliveryCredit cfg p c mode
+  sSub (mode.price c.missed c.discontinuities (stepPrice cfg.rate u c) u credit)
+    (slotDiscount credit)
 
 /-- Deduct the credit inside each output comparison before choosing
 between them. The deferred smoothness charge belongs only to runs. -/
 def creditedOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
-  let j := stepPrice cfg.rate p.knobs.speedBound c
   let v := sMul cfg.rate (sExp maxClockLogRateK)
-  let rebate := fun b => slotDiscount (deliveryCredit cfg p c b)
-  let uniform := sSub (slotPrice c.missed c.discontinuities j) (rebate false)
-  let runs := sSub (runPrice c.missed c.discontinuities j) (rebate true)
-  sMin (sMul v uniform) (sAdd (sMul v runs) (sMul c.roughness (smoothRoughRate cfg p)))
+  let smooth := sMul c.roughness (smoothRoughRate cfg p)
+  let bill := fun mode => sMul v (creditedSlot cfg p c mode)
+  sMin (bill .uniform) (sMin (sAdd (bill .restart) smooth) (sAdd (bill .advance) smooth))
 
 def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) : K :=

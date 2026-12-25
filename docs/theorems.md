@@ -1570,13 +1570,35 @@ b₀ = (outputPrice − J) / 2
 b₁ = min(runPrice, 3 runPrice − (m + d + J/3)) / 2
 M = min(minⱼ Mⱼ(xⱼ), s A² + crossingPremium)
 room = max(0, M − V m) / V
-creditedOutputRate = min(V × outputPrice − v min(b₀, room),
-                         V × runPrice + q × smoothRoughRate − v min(b₁, room)).
+pairRate = min(V × outputPrice − v min(b₀, room),
+               V × runPrice + q × smoothRoughRate − v min(b₁, room)).
 ```
 
 Here `crossingPremium` is the joint supplement above, evaluated with
 zero shift when s = 0. Taking the minimum over speakers and both
 comparisons ensures the existing skip charges cover repayment.
+
+The third calculation uses the speed bound u. A continuous run of n
+steps advances by at most (1 + u)n frames. Its closed interval contains
+at most (1 + u)n + 1 integers. For example, the steps from 0 to 1 and
+from 1 to 2 cover three distinct frames. The proof assigns the shared
+endpoint 1 to the second step. Rounding errors cancel at interior
+positions, leaving one extra frame to charge when a run ends.
+
+For credit b, continuous play now pays (1 + u)b per step. The shortest
+interrupted run with a covered frame pays (2 + u)b over its three slots.
+Taking the largest cycle mean gives
+
+```text
+P(b) = max(m, (m + d)/2, (m + d + J/3 + (2 + u)b)/3, (1 + u)b)
+b₂ = min(runAdvanceCredit(m, d, J, u), room)
+creditedOutputRate = min(pairRate, V × P(b₂) + q × smoothRoughRate − v b₂).
+```
+
+[`creditedSlot_advance_isLeast`](../lean/Unisono/Bellman/Output.lean)
+shows that b₂ minimizes the discounted charge for this accounting rule
+over credits in [0, room] and potentials on adjacent play flags. It
+allows all four cycles even when the controller cannot repeat them.
 [`billed_outputs_with_credit_le`](../lean/Unisono/Bellman/Output.lean)
 uses the actual controller without assuming a delivery fraction.
 `timingRate` adds this reduced output charge, `timingFrameRate` and

@@ -142,10 +142,11 @@ Only the cheaper frame charge enters the timing bound.
 
 `Bellman credit per crossing` reports how much of the output charge
 can be [deducted for covered source frames](docs/theorems.md#crediting-covered-frames).
-Two consecutive played samples cross at most two source frames.
-The proof reserves enough to repay the deduction on skipped frames.
-The `Bellman output` line shows the charge before this deduction.
-The `Bellman timing guard` line uses the reduced charge.
+Two consecutive plays cross at most two source frames. The
+`Bellman run advance` line also accounts for the speed limit over
+an entire uninterrupted run. All three calculations reserve enough
+to repay the deduction on skipped frames. The `Bellman timing guard`
+line uses the smallest resulting charge.
 
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
@@ -465,7 +466,7 @@ threshold. These estimates include links the controller rejects.
 The Bellman output line compares a uniform charge per step with the
 sum of two charges. The first covers mutes, stops and speed changes
 across a mute. The second covers speed changes on three consecutive
-plays. The timing bound uses the smaller total.
+plays. These are the prices before credit for covered frames.
 The latency line compares every sender proposal to requesting zero delay
 for the whole group. It shows the resulting command limit, the allowance
 for the receiver and the delay charged before read errors. With positive

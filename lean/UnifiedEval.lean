@@ -4406,6 +4406,25 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     if j == 27 then
       check (close a 4 && !valid ((m+d+j/4)/3))
         "an extra period underprices the shortest restart"
+    for u in [0, 0.25, 0.9999] do
+      for room in [0, 0.5, 32] do
+        let credit := min room (runAdvanceCredit m d j u)
+        let price := runAdvancePrice m d j u credit
+        let bill (x : Float) :=
+          let step := (1+u)*x
+          let restart := (m+d+j/3+step+x)/3
+          max (max m ((m+d)/2)) (max step restart) - x/Float.exp (2*maxClockLogRateK)
+        let net := price - slotDiscount credit
+        check (0 ≤ credit && credit ≤ room && close net (bill credit) &&
+          (List.range 33).all (fun i => net ≤ bill (room*i.toFloat/32) || close net (bill (room*i.toFloat/32))))
+          "the advance credit must respect the skip budget and minimize the discounted cycle price"
+  -- At unit speed [0,1] includes both endpoints. Continuing to 2
+  -- adds one frame. A terminal step still needs the rounding charge.
+  check (close (runAdvancePrice (0 : Float) 0 9 0 1) (5/3) &&
+    !close (runAdvancePrice (0 : Float) 0 9 0 1) ((3+1)/3) &&
+    close (runAdvanceCredit (1 : Float) 1 0 0) 2 &&
+    close (runAdvanceCredit (1 : Float) 1 0 0.9999) (1/2.9999))
+    "omitting the final crossing or ignoring the discount at high speed misprices a run"
   let median := targetLatencyK (0 : Float)
   let spread := Float.log (targetLatencyK 1 / median)
   check (close targetFourth (median ^ 4 * Float.exp (8 * spread * spread)))
@@ -6339,13 +6358,20 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"interrupted {fmtF interrupted 6} smooth {fmtF smooth 6} " ++
       s!"before credit {fmtF gross 6} saved {fmtF (uniform-gross) 6}")
     let room := skipRoom cfg p c
-    let direct := deliveryCredit cfg p c false
-    let runs := deliveryCredit cfg p c true
+    let direct := deliveryCredit cfg p c .uniform
+    let runs := deliveryCredit cfg p c .restart
+    let advance := deliveryCredit cfg p c .advance
+    let price := runAdvancePrice c.missed c.discontinuities (stepPrice rate u c) u advance
     let slow := rate / Float.exp maxClockLogRateK
-    let checkRate := min (uniform - slow*direct) (interrupted + smooth - slow*runs)
+    let previous := min (uniform - slow*direct) (interrupted + smooth - slow*runs)
+    let advanced := rate*Float.exp maxClockLogRateK*price + smooth - slow*advance
     unless room.isFinite && 0 ≤ direct && direct ≤ room && 0 ≤ runs && runs ≤ room &&
-        (slots-checkRate).abs ≤ 1e-10 * max 1 gross do
+        0 ≤ advance && advance ≤ room && advanced.isFinite &&
+        (slots - min previous advanced).abs ≤ 1e-10 * max 1 gross do
       throw (IO.userError s!"Invalid delivery credit for {label}")
+    IO.println (s!"{label} Bellman run advance {fmtF (1+u) 9} frames/step, " ++
+      s!"credit {fmtF advance 9} price {fmtF price 9} /slot, " ++
+      s!"advanced /s {fmtF advanced 6} previous /s {fmtF previous 6} saved {fmtF (previous-slots) 6}")
     IO.println (s!"{label} Bellman credit per crossing uniform {fmtF direct 9} " ++
       s!"runs {fmtF runs 9} skip room {fmtF room 9} at {fmtF slow 5} frames/s, " ++
       s!"charged output /s {fmtF slots 6} saved {fmtF (gross-slots) 6}")
