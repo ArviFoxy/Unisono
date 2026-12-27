@@ -627,8 +627,11 @@ structure SpeakerScore where
   first : FloatArray := FloatArray.empty
   rough : Float := 0
   muted : Nat := 0
+  muteRuns : Nat := 0
+  longestMute : Nat := 0
   skipped : Nat := 0
   breaks : Nat := 0
+  exitBreak : Bool := false
   pendingRough : Bool := false
   coveredSeconds : Float := 0
   resumeClock : Float := 0
@@ -651,6 +654,9 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut coveredSeconds := 0.0
   let mut rough := 0.0
   let mut muted := 0
+  let mut muteRuns := 0
+  let mut longestMute := 0
+  let mut inWindowGap := 0
   let mut skipped := 0
   let mut prefixMissed := 0
   let mut prefixBreaks := 0
@@ -664,6 +670,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut priorGap := 0
   let mut completed := 0
   let mut breaks := 0
+  let mut exitBreak := false
   let mut last := -1.0
   let mut gap := 0
   let mut charged := false
@@ -676,10 +683,17 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     let inside := w.inside t
     if y < 0 then
       if t < w.stop then prefixMissed := prefixMissed + 1
-      if inside then muted := muted+1
+      -- Count contiguous muted output slots intersecting the scoring window.
+      -- The resume accounting below needs the full gap, including warm-up.
+      if inside then
+        if inWindowGap == 0 then muteRuns := muteRuns+1
+        inWindowGap := inWindowGap+1
+        longestMute := max longestMute inWindowGap
+        muted := muted+1
       else if t < w.warm then priorGap := priorGap+1
       gap := gap+1
       continue
+    inWindowGap := 0
     let extra := if last ≥ 0 then extraMissed last y gap else 0
     if t < w.stop then prefixMissed := prefixMissed + extra
     if inside && last ≥ 0 then
@@ -704,7 +718,11 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     if k+1 >= ys.size then break
     let z := ys[k+1]!
     if !continuous y z then
-      if inside then breaks := breaks+1
+      if inside then
+        breaks := breaks+1
+        -- The formal price is attached to k. An interruption at k+1 in
+        -- the drain does not interrupt the scored output itself.
+        exitBreak := !w.inside (out.time (k+1))
       if t < w.stop then prefixBreaks := prefixBreaks+1
       continue
     let u := out.time (k+1)
@@ -729,7 +747,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
         if w.inside start then coveredSeconds := coveredSeconds + (cap.time (n+1) - start)
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
-  return ⟨first,rough,muted,skipped,breaks,charged,coveredSeconds,clock,drop,capSum,carry,
+  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixBreaks,ground,frameFrontier last⟩
 
 def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
@@ -760,6 +778,15 @@ structure Measured where
   staticSync : Float
   residualSync : Float
   coverage : Float
+  pairSeconds : Float
+  maxSeparation : Float
+
+/-- Undo the objective's R² normalization and divide by the duration
+of pairs actually playing the same source frames. Silence has no RMS. -/
+def Measured.pairRms (m : Measured) (n : Nat) (duration : Float) : Option Float :=
+  if m.pairSeconds > 0 then
+    some (n.toFloat * Float.sqrt (m.costs.sync * duration / m.pairSeconds))
+  else none
 
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (w : Window) (offsets : Array Float) : Measured := Id.run do
@@ -768,6 +795,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut sync := 0.0
   let mut lat := 0.0
   let mut trk := 0.0
+  let mut pairSeconds := 0.0
+  let mut maxSeparation := 0.0
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
   for n in [:endFrame] do
     let t := cap.time n
@@ -777,6 +806,17 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
       if n < s.first.size && !s.first[n]!.isNaN then some s.first[n]! else none
     let duration := cap.time (n+1) - t
     let (s,l,e) := frameCosts times t (target t) duration
+    if speakers.size > 1 then
+      let mut count := 0
+      let mut first := 0.0
+      let mut last := 0.0
+      for x in times do
+        if let some value := x then
+          first := if count == 0 then value else min first value
+          last := if count == 0 then value else max last value
+          pairSeconds := pairSeconds + count.toFloat*duration
+          count := count + 1
+      if count > 1 then maxSeparation := max maxSeparation (last-first)
     -- Use exactly the same jointly played frames for all three measurements.
     let static := times.mapIdx fun i x => x.map fun _ => offsets[i]!
     let rest := times.mapIdx fun i x => x.map fun v => v - offsets[i]!
@@ -794,7 +834,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
-    avg (·.coveredSeconds)⟩
+    avg (·.coveredSeconds), pairSeconds, maxSeparation⟩
 
 variable {H R : Nat}
 
@@ -1768,9 +1808,9 @@ structure Playback where
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool) (startupEnd : Float)
-    (rise : Float × Float) (init : Option (Nat × Float))
-    (reason : Option (Nat × Float) → Nat → Option FreshMute) (p : Playback)
-    (probe : Option (Option (Nat × Float) → Nat → Option (Requests Float)) := none)
+    (rise : Float × Float) (init : Option (PlayMemory Float))
+    (reason : Option (PlayMemory Float) → Nat → Option FreshMute) (p : Playback)
+    (probe : Option (Option (PlayMemory Float) → Nat → Option (Requests Float)) := none)
     (awaitingProbe : Option Float := none) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
@@ -1802,7 +1842,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         if inside && t < out && fresh && last.any (fun prev => k != prev.1+1) then
           consistent := consistent && (reason last k).isNone
         -- The regulator updates lastPlayed before the device deadline check.
-        last := some (idx,pos)
+        let pace := match last with
+          | some (i,x,_) => if idx == i+1 then pos-(x+1) else 0
+          | none => 0
+        last := some (idx,pos,pace)
     let mut accepted := false
     if t >= out then
       if inside then late := late+1
@@ -2952,26 +2995,47 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let share := openingShare cfg p (probeRenewal cfg p st.edges)
   let risks := (List.finRange R).map fun r => speakerMissRisk cfg p st.edges r (win r)
   let offer := commonOffer cfg p st.lastTarget factors risks
+  -- The cheapest common deadline is a feasible alternative at the same
+  -- history. Separate its miss price from the price of timing and sync.
+  let riskAt (levels : List Float) := levelMean fun r : Fin R =>
+    let j := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (levels.getD r.val 0)
+    (risks.getD r.val []).getD j 1
+  let price := forecastMissPrice cfg p
+  let count := (max 1 R).toFloat
+  let applied := riskAt chosen
+  let rawRisk := riskAt raw
+  let reference := levelMean fun r : Fin R => (risks.getD r.val []).getD offer.ordinary 1
+  let rawTiming := score raw / count - price * rawRisk
+  let commonTiming := offer.ordinaryCost - price * reference
+  let renewal := probeRenewal cfg p st.edges
+  let proposed := fun r : Fin R => best.getD r.val 0
+  let forecast := fun lv => score ((List.finRange R).map lv)
+  let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
+  let threshold := jumpThreshold cfg p old.levels proposed
+  let gross := if old.levels.isEmpty then initialPrice cfg p renewal old.levels proposed
+    else holdCharge threshold gain + acceptedPrice threshold gain
+  let incumbent := proposalPrice cfg p renewal old.levels proposed (fun r => base.getD r.val 0) forecast
+  let net := (gross - (score base + incumbent - score raw)) / count
+  let ceiling := if price > 0 then
+      toString (cfg.rate * (reference + (commonTiming - rawTiming + net) / price))
+    else "n/a"
   let deadlineMs j := 1000 * gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
   let mut msg := s!"t={t} initialShare={share} targetMs={1000*st.lastTarget} bestScore={score best} " ++
     s!"rawScore={score raw} lowerGridScore={score (chosen.map (gridSnap p))} " ++
     s!"commonMs={deadlineMs offer.ordinary} coveredMs={deadlineMs offer.covered} " ++
+    s!"forecastMissPerSec={cfg.rate*applied} commonMissPerSec={cfg.rate*reference} " ++
+    s!"rawTiming={rawTiming} commonTiming={commonTiming} grossHold={gross/count} netHold={net} " ++
+    s!"forecastMissCapPerSec={ceiling} " ++
     s!"coveredCost={offer.coveredCost} forecastGain={offer.gain} nominalSilence={cfg.rate*p.weights.missed}"
   if old.levels.isEmpty then
-    let lim := openingLimit cfg p (probeRenewal cfg p st.edges)
+    let lim := openingLimit cfg p renewal
       st.lastTarget (fun r => factors.getD r.val [])
     msg := msg ++ s!" openingLimitMs={1000*lim/(max 1 R).toFloat}"
   else
-    let renewal := probeRenewal cfg p st.edges
-    let gain := score ((List.finRange R).map (previousGrid p old.levels)) - score best
-    let jump := jumpTrace cfg p old.levels (fun r => best.getD r.val 0) gain
+    let jump := jumpTrace cfg p old.levels proposed gain
     let (_,credit) := refineLevelsList cfg p renewal factors st.lastTarget old.levels best base
-    let forecast := fun lv => score ((List.finRange R).map lv)
-    let proposed := fun r : Fin R => best.getD r.val 0
     let selected := fun r : Fin R => raw.getD r.val 0
-    let fee := selectedFee credit
-      (proposalPrice cfg p renewal old.levels proposed (fun r => base.getD r.val 0) forecast)
-      (offerPrice cfg p renewal old.levels proposed forecast selected)
+    let fee := selectedFee credit incumbent (offerPrice cfg p renewal old.levels proposed forecast selected)
     let posted := largeStepPrice cfg p renewal old.levels selected
     let carry := retentionPrice cfg p old.levels (fun r => best.getD r.val 0)
     let chosenCarry := retentionPrice cfg p old.levels (fun r => chosen.getD r.val 0)
@@ -3147,7 +3211,29 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- Counts in one speaker's scored output window. A missed device deadline
+precludes playback at that slot regardless of the sender's decision. -/
+structure OutputGaps where
+  slots : Nat
+  muted : Nat
+  skipped : Nat
+  breaks : Nat
+  runs : Nat
+  longest : Nat
+  late : Nat
+  noSync : Nat
+  causes : FreshCounts Nat
+  exitBreak : Bool
+
+def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
+  g.slots > 0 && g.muted == 0 && g.skipped == 0 && g.breaks == g.exitBreak.toNat
+
+private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat) :
+    OutputGaps :=
+  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,s.exitBreak⟩
+
 structure Trial where
+  gaps : List OutputGaps
   result : Measured
   silenceRate : Float
   transit : WireSample
@@ -3448,6 +3534,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
+  let mut gaps := []
   let mut accounts := []
   let mut outputs := #[]
   let mut late := 0
@@ -3503,6 +3590,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       throw "Prefix score omitted missed outputs"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
       throw "Mute totals disagree with the scored playback"
+    let slots := outputSlots d.line w
+    unless score.muted ≤ slots && score.muteRuns ≤ score.muted && score.longestMute ≤ score.muted &&
+        score.muted ≤ score.muteRuns * score.longestMute do
+      throw s!"Invalid output gaps on speaker {r.val}"
+    gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
     unless p.consistent && p.unavailable == 0 && p.causes.total == p.policy do
@@ -3540,9 +3632,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   unless wait.noEdge + wait.expired + wait.capture + wait.schedule + wait.budget + wait.ready == stale do
     throw "Incomplete accounting of requests without fresh synchronization"
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
-  let silenceRate := rate ((List.finRange R).map fun j => outputSlots world.outs[j].line w).sum
+  let silenceRate := rate (gaps.map OutputGaps.slots).sum
   unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
-  return (⟨result,silenceRate,wireSample transit audioLoss,
+  return (⟨gaps.reverse,result,silenceRate,wireSample transit audioLoss,
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
@@ -4327,38 +4419,38 @@ private def testResumeFallback (check : Bool → String → IO Unit)
   let no : Float → Bool := fun _ => false
   let ctrl : Playout Float := ⟨1,1⟩
   let guarded : Float → Bool := fun x => 5 ≤ x && x < 6
-  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0)) 5
+  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0,0)) 5
   check (recovered.2 == some 5 &&
-    candidateFailure 0.25 ctrl 6 (some (0,0)) 5 guarded guarded guarded == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0)) 5).2 == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0)) 5).2 == none)
+    candidateFailure 0.25 ctrl 6 (some (0,0,0)) 5 guarded guarded guarded == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0,0)) 5).2 == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0,0)) 5).2 == none)
     "a retry must land inside both the cached audio and the timing gate"
   check (restartLag (8 : Float) 1 2 10 == 2 && restartLag (8 : Float) 2 0 6 == 3 &&
     restartLag (8 : Float) 0 0 6 == 8 && restartLag (8 : Float) 0 0 0 == 0 &&
     restartLag (1 : Float) 1 2 10 == 1)
     "price marginal delay, with a binding timing gate and zero-price cases"
   let earlierOnly : Float → Bool := fun x => x == 1.25
-  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0)) 2
-  check (resumed == (some (2,1.25),some 1.25) &&
-      candidateFailure (0.25 : Float) ctrl 2 (some (0,0)) 2 allPositions allPositions earlierOnly == none &&
-      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0)) 1).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0)) 2).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0)) 2).2 == some 2)
+  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0,0)) 2
+  check (resumed == (some (2,1.25,0),some 1.25) &&
+      candidateFailure (0.25 : Float) ctrl 2 (some (0,0,0)) 2 allPositions allPositions earlierOnly == none &&
+      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0,0)) 1).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0,0)) 2).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0,0)) 2).2 == some 2)
     "resume from a buffered sample only after a gap and a failed guarded target"
-  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0)) 2
+  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0,0)) 2
   let recoveredOnly : Float → Bool := fun x => x == 8
   check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
     why recoveredOnly recoveredOnly no == some .timing &&
     why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
-  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0)) 2 no recoveredOnly no == some .delivery)
+  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0,0)) 2 no recoveredOnly no == some .delivery)
     "continuous playback cannot jump to a buffered but unreachable target"
   check (candidateFailure (0.25 : Float) ctrl (-1) none 2 no no no == some .startup)
     "a target before capture is not a missing network packet"
-  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0)) 2
+  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0,0)) 2
   check (why allPositions allPositions recoveredOnly == none && rescue.2 == some 8 &&
       why allPositions allPositions no == some .catchup)
     "a failed timing check can be rescued by the second position"
-  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0)) 2 allPositions allPositions no ==
+  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0,0)) 2 allPositions allPositions no ==
     some .timing) "reject both positions when the timing guard fails at the speed ceiling"
   let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
     none (fun _ k => if k == 2 then none else some .timing) {}
@@ -4636,17 +4728,37 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let controller (x y : Float) :=
     (deriveParams cfg p.lookahead ⟨x,x,x,y,x,x⟩ kn).playout
   let step (ctrl : Playout Float) :=
-    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0)) 1).2
+    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0,0)) 1).2
   let a := controller 1 1
   let b := controller (1/4) (1/4)
   let changed := controller (1/4) 1
   check (a.gain > 0 && close a.gain b.gain && step a == step b &&
     changed.gain < a.gain && step changed != step a)
     "rescaling all prices preserves the playback correction, changing their ratio must affect it"
-  check (close (controller 1 0).gain (1 / cfg.capBlock.toFloat) &&
+  check (close (controller 1 0).gain 1 &&
     (controller 0 1).gain == 0 && (controller 0 0).gain == 0 &&
     step (controller 0 0) == some 1)
-    "zero roughness takes the capped limit and zero position price advances one frame"
+    "zero roughness uses the speed interval, zero position price keeps the initial pace"
+  -- A nonzero incoming pace distinguishes velocity feedback from a
+  -- proportional position correction. Saturate in both directions.
+  check (close (regulatedPace (1 : Float) 0.5 0.25 0) 0.125 &&
+      close (regulatedPace (1 : Float) 0.25 0 (-100)) (-0.5) &&
+      close (regulatedPace (1 : Float) 0.25 0.75 100) 1 &&
+      close (regulatedPace (1 : Float) 1 (-1) 2) 1 &&
+      close (regulatedPace (1 : Float) 0 0.25 100) 0.25)
+    "feedback, change and speed projections, and both limiting prices"
+  let carried : Playout Float := ⟨0.5,0⟩
+  let first := playSampleStep 1 carried (fun _ => true) 2.5 (some (0,0,0)) 1
+  let second := playSampleStep 1 carried (fun _ => true) 2.25 first.1 2
+  let blocked := playSampleStep 1 carried (fun _ => false) 2.25 first.1 2
+  let restart := playSampleStep 1 carried (fun _ => true) 3.5 blocked.1 3
+  check (first.1 == some (1,1.25,0.25) && second.1 == some (2,2.375,0.125) &&
+      blocked == (first.1, none) && restart.1 == some (3,3.5,0))
+    "carry the incoming advance across callbacks, reset only on restart"
+  check (close (regulationGain (1 : Float)) (1 - ((1 + Float.sqrt 17 -
+      2 * Float.sqrt ((1 + Float.sqrt 17) / 2)) / 4)^2) &&
+      regulationGain (1e-24 : Float) > 0)
+    "Riccati damping and a price ratio below the precision of subtracting from one"
   let accepts (rtt slope age : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
@@ -5015,13 +5127,33 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (cross.validResume && cross.prefixMissed == 2 && cross.muted == 0 && cross.carry == 2 && cross.resumeClock > 0)
     "the warm-up boundary preserves an open gap"
   let ends := scoreSpeaker 1 line line (floats [-1,-1,2,3,-1,-1,6]) w
+  let clipped := scoreSpeaker 1 line line (floats [0,-1,-1,3,-1,-1,-1,7]) ⟨2,6,2⟩
+  check (clipped.muted == 3 && clipped.muteRuns == 2 && clipped.longestMute == 2 &&
+      clipped.carry == 1 && clipped.muted != clipped.longestMute &&
+      ends.muteRuns == 2 && ends.longestMute == 2 && cross.muteRuns == 0 &&
+      a.muteRuns == 1 && a.longestMute == 1 && a.longestMute != a.muted + a.skipped)
+    "clip gaps at both scoring boundaries, excluding resume skips and out-of-window slots"
+  let firstLong := scoreSpeaker 1 line line (floats [-1,-1,-1,3,-1,5,6]) w
+  let spans := scoreSpeaker 1 line line (floats [0,-1,-1,-1,-1,-1,-1,7]) ⟨2,6,2⟩
+  check (firstLong.muteRuns == 2 && firstLong.longestMute == 3 &&
+      spans.muteRuns == 1 && spans.longestMute == 4 && spans.muted == 4 &&
+      prefixScore.muteRuns == 1 && prefixScore.longestMute == 2)
+    "retain the longest gap even before another run, clipping a single spanning run"
+  let exit := scoreSpeaker 1 line line (floats [0,1,2,3,4,5,-1,7]) w
+  let g := outputGaps exit 6 0 0 default
+  check (g.breaks == 1 && g.exitBreak && g.uninterrupted &&
+      !({g with slots := 0}).uninterrupted && !({g with exitBreak := false}).uninterrupted &&
+      !({g with skipped := 1}).uninterrupted && !(outputGaps spans 4 0 0 default).uninterrupted)
+    "a break into the drain is priced but does not interrupt the scored window"
   check (ends.validResume && ends.muted == 4 && ends.resumeClock == 0 && ends.resumeLimit == 0)
     "startup and a return during drain do not charge a resume in the window"
   let badStep := scoreSpeaker 1 line line (floats [0,2]) w
   check (!badStep.validResume) "reject an adjacent jump of two frames"
   let badClock := scoreSpeaker 1 line ⟨4,floats [0,8,16]⟩ (floats [0,-1,4]) w
   check (!badClock.validResume) "reject output timing outside the oscillator envelope"
-  check (close a.rough (0.25/3)) "roughness across silence"
+  check (close a.rough (0.25/3)) "roughness charges speed changes across a mute"
+  let constant := scoreSpeaker 1 line line (floats [0,1.5,3,4.5]) w
+  check (constant.rough == 0) "steady playback has no change in speed"
   let pending := scoreSpeaker 1 line line (floats [0,1,-1,-1,-1,5,6.5]) ⟨0,2,3⟩
   let resolved := scoreSpeaker 1 line line (floats [0,1,-1,-1,-1,5,6.5]) ⟨0,2,5⟩
   let tailCap := roughnessDrainCap (1 : Float) 0.5 3
@@ -5053,6 +5185,11 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let prices : EvalWeights Float := ⟨1,1,1,1,1,1⟩
   let quiet := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,-1]) w
   let single := scoreTrace line target #[d,quiet] w #[0,1]
+  check (close pair.pairSeconds 6 && close pair.maxSeparation 1 &&
+      (pair.pairRms 2 6).any (fun x => close x 1) &&
+      close partialPair.pairSeconds 6 && (partialPair.pairRms 3 6).any (fun x => close x 1) &&
+      single.pairSeconds == 0 && (single.pairRms 2 6).isNone)
+    "pair spacing uses joint playback time and is undefined when nobody plays together"
   let localSaving := (left.saving prices 0 + right.saving prices 0) / 2
   check (close (localSaving - v.sync) (1 - v.weightedSum prices) &&
     !close localSaving (1 - v.weightedSum prices) &&
@@ -5089,7 +5226,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- actual receiver must suppress even a proposed play in the missing block.
   let hole := held.insert (0,2)
   let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true w.stop (1,3)
-    none (fun last _ => some (if last == some (0,5) then .delivery else .startup)) {}
+    none (fun last _ => some (if last == some (0,5,0) then .delivery else .startup)) {}
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
   check (gated.causes.delivery == 3) "classification uses proposals even when authorization fails"
@@ -5461,9 +5598,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let absent : FirstReceipts := ∅
   let receipts := absent.insert (1,0) 0.1
   let demand := demandAt 4 1 4 (0 : Float) kn.maxLat
-  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0)) 2 demand
+  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0,0)) 2 demand
   let q : Requests Float := (some ⟨(0,0),0⟩,some ⟨(2,2),kn.maxLat⟩)
-  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0)) 2 demand == some (q.1,none))
+  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0,0)) 2 demand == some (q.1,none))
     "a gap allows a second request at the new command"
   let got (b : Nat) := if b == 2 then some (0.1 : Float) else none
   let onTime := service cfg p 0 (fun _ => 0) got 0.2 q
@@ -5792,9 +5929,27 @@ structure Options where
   windows : Bool := false
   limitsOnly : Bool := false
   profile : Option String := none
+  weights : Option (EvalWeights Float) := none
   scoreAs : Option String := none
+  scoreWeights : Option (EvalWeights Float) := none
   blockFrames : Option Nat := none
   leadUs : Option Nat := none
+
+/-- Keep the six prices explicit. Missing or unknown keys must fail before
+any decisions are made. A zero weight deliberately disables a price. -/
+private def readWeights (input : String) : Except String (EvalWeights Float) := do
+  let obj ← (← Lean.Json.parse input).getObj?
+  let names := ["sync","latency","tracking","roughness","missed","discontinuities"]
+  unless obj.size == names.length && names.all obj.contains do
+    throw s!"Expected exactly the six weights {String.intercalate ", " names}"
+  let get (name : String) : Except String Float := do
+    let some (.num n) := obj.get? name | throw s!"Expected a number for weight {name}"
+    let x := n.toFloat
+    unless x.isFinite && x ≥ 0 && (x != 0 || n.mantissa == 0) do
+      throw s!"Weight {name} must be finite, nonnegative and representable"
+    return x
+  return ⟨← get "sync", ← get "latency", ← get "tracking", ← get "roughness",
+    ← get "missed", ← get "discontinuities"⟩
 
 def parseOptions (o : Options) : List String → Except String Options
   | [] => .ok o
@@ -5815,11 +5970,17 @@ def parseOptions (o : Options) : List String → Except String Options
         .error "Expected 0 <= numerator <= denominator and a finite positive denominator"
       else parseOptions {o with jitterShare := a.toFloat / b.toFloat} xs
     | _, _ => .error "Use --jitter-share NUM DEN with natural numbers"
+  | "--weights" :: json :: xs => do
+    if o.profile.isSome || o.weights.isSome then throw "Select one of --weights or --profile once"
+    parseOptions { o with weights := some (← readWeights json) } xs
   | "--profile" :: name :: xs =>
-    if o.profile.isSome then .error "Use --profile only once"
+    if o.profile.isSome || o.weights.isSome then .error "Select one of --weights or --profile once"
     else parseOptions { o with profile := some name } xs
+  | "--score-weights" :: json :: xs => do
+    if o.scoreAs.isSome then throw "Choose one scoring objective"
+    parseOptions { o with scoreAs := some "Comparison", scoreWeights := some (← readWeights json) } xs
   | "--score-as" :: name :: xs =>
-    if o.scoreAs.isSome then .error "Use --score-as only once"
+    if o.scoreAs.isSome then .error "Choose one scoring objective"
     else parseOptions { o with scoreAs := some name } xs
   | k :: arg :: xs => do
     if k == "--static-tilt" || k == "--net-tilt" then
@@ -5892,9 +6053,14 @@ def profiles : List Profile :=
 
 /-- Each profile samples from the same seed, even when run alone. -/
 def selectedProfiles (o : Options) : Except String (List Profile) :=
-  match o.profile with
-  | none => .ok profiles
-  | some label =>
+  match o.profile, o.weights with
+  | some _, some _ => .error "Cannot combine --weights with --profile"
+  | none, some w => .ok [⟨"Custom",w,none⟩]
+  | none, none =>
+    match o.scoreWeights with
+    | some w => .ok (profiles ++ [⟨"Comparison",w,none⟩])
+    | none => .ok profiles
+  | some label, none =>
     match profiles.find? (fun x => x.name == label) with
     | some entry => .ok [entry]
     | none => .error s!"Unknown profile {label}. Choose from {String.intercalate ", " (profiles.map (·.name))}"
@@ -5903,6 +6069,28 @@ def selectedProfiles (o : Options) : Except String (List Profile) :=
 second charge on the disabled objective must leave the price unchanged. -/
 private def testProfilePrices : IO Unit := do
   let frames := exampleDeployment.capBlock.toFloat
+  let input := r#"{"latency":0.25,"sync":8,"discontinuities":9,"missed":7,"tracking":0,"roughness":2}"#
+  let opts ← IO.ofExcept (parseOptions {} ["--weights",input])
+  let [custom] ← IO.ofExcept (selectedProfiles opts) | throw (IO.userError "Expected one custom row")
+  let w := custom.weights
+  let price (sync delay : Float) := CostVec.weightedSum w {CostVec.zero with sync,latency := delay}
+  unless price 1 0 == 8 && price 0 1 == 0.25 && price 1 0 != price 0 1 &&
+      w.tracking == 0 && w.roughness == 2 && w.missed == 7 && w.discontinuities == 9 do
+    throw (IO.userError "Custom prices must be independent of one another and of JSON order")
+  let both ← IO.ofExcept (parseOptions {} ["--profile","Video","--score-weights",input])
+  let [row] ← IO.ofExcept (selectedProfiles both) | throw (IO.userError "Expected one controller")
+  let sweep ← IO.ofExcept (selectedProfiles {both with profile := none})
+  unless row.name == "Video" && row.weights.latency == 0 &&
+      both.scoreWeights.any (fun v => v.latency == w.latency) &&
+      sweep.length == profiles.length+1 && sweep.getLast?.any (fun v => v.name == "Comparison") do
+    throw (IO.userError "Repricing must preserve the controller and include its reference in a sweep")
+  for args in [["--score-weights",input,"--score-as","Video"],["--score-as","Live","--score-weights",input],
+      ["--profile","Video","--weights",input],["--weights",input,"--profile","Live"],
+      ["--weights",input,"--weights",input],["--weights","{}"],
+      ["--weights",input.replace "latency" "delay"],["--weights",input.replace "0.25" "-1"],
+      ["--weights",input.replace "0.25" "null"]] do
+    unless (parseOptions {} args).toOption.isNone do
+      throw (IO.userError "Invalid or ambiguous objective accepted")
   let period := frames / exampleDeployment.rate
   let missing : CostVec Float := { CostVec.zero with missed := frames }
   let check (name : String) (costs : CostVec Float) : IO Unit := do
@@ -6060,7 +6248,8 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   let costs := replayedCosts old.costs new.costs
   let accounts := trial.accounts.zipWith SpeakerAccount.replay extra.accounts
   let result := {old with
-    costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage}
+    costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
+    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return {trial with result, addedFrameCost, accounts}
 
@@ -6234,6 +6423,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
   let transit := speakerMean fun r =>
     transitRate rate u c block la z pi pairs (cfg.host r != cfg.sender)
   let room := transitRoom rate u c z true
+  unless room.isFinite do throw (IO.userError "Transit allowance overflows Float at these weights")
   let mean := forwardMeanLower pi room pairs
   let smaller := propagationMeanLower pi room pairs
   unless room.isFinite && 0 ≤ room && smaller ≤ mean && mean ≤ room && transit.isFinite && 0 ≤ transit &&
@@ -6244,6 +6434,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"smaller direction ms {fmtCharge (1000*smaller) 9}, " ++
     s!"increment {fmtCharge (max 0 (transit-lower)) 12} /s, overlaps other floors")
   let d := lateTrackingDelay rate u c
+  unless d.isFinite do throw (IO.userError "Tracking allowance overflows Float at these weights")
   let mass := if d > 0 then longRttMass pi (d+d) pairs / 2 else 0
   let fraction := trackingMass rate u c pi pairs
   let first := trackingLayer rate u c pairs 0
@@ -6468,7 +6659,10 @@ private def missedTie (c : CostVec Float) (w : EvalWeights Float) (slots pending
     some ((c.weightedSum {w with missed := 0} + pending * w.roughness) / (slots - c.missed))
   else none
 
-private def selectedPrices (name : String) : Except String (EvalWeights Float) := do
+private def selectedPrices (name : String) (o : Options := {}) : Except String (EvalWeights Float) := do
+  if let some w := o.scoreWeights then return w
+  if let some w := o.weights then
+    if name == "Custom" then return w
   let [entry] ← selectedProfiles {profile := some name}
     | throw s!"Expected a single objective for {name}"
   return entry.weights
@@ -6480,6 +6674,8 @@ private def reportPlayback (label objective : String) (seed : Nat) (w : EvalWeig
   let c := t.result.costs
   let paid := c.weightedSum w
   let silence := w.missed * t.silenceRate
+  unless paid.isFinite && silence.isFinite && (paid + pending*w.roughness).isFinite do
+    throw (IO.userError s!"Non-finite playback price for {objective}, seed {seed}")
   let ms (d : Option Float) := (d.map fun x => fmtF (1000*x) 6).getD "n/a"
   let coverage := t.result.coverage
   let latency := if coverage > 0 then some (c.latency / coverage) else none
@@ -6546,12 +6742,20 @@ private def reportFullTiming (objective : String) (seed : Nat) (c : EvalWeights 
   for (x,i) in xs.zipIdx do report (toString i) [x]
   report "all" xs
 
+/-- Separation is defined only for pairs that rendered a common frame. -/
+private def reportQuality (label : String) (seed n : Nat) (duration : Float) (m : Measured) : IO Unit := do
+  let separation := ((m.pairRms n duration).map fun x => fmtF (1000*x) 9).getD "n/a"
+  IO.println (s!"Quality {label} seed={seed} pairSeconds={fmtF m.pairSeconds 9} " ++
+    s!"pairRmsMs={separation} pairPeakMs={if m.pairSeconds > 0 then fmtF (1000*m.maxSeparation) 9 else "n/a"}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
   let objective := o.scoreAs.getD label
-  let prices ← IO.ofExcept (selectedPrices objective)
-  let diagnose := if o.scoreAs.isSome && (o.profile.isSome || label == objective) then
+  let prices ← match o.scoreAs with
+    | none => pure weights
+    | some name => IO.ofExcept (selectedPrices name o)
+  let diagnose := if o.scoreAs.isSome && (o.profile.isSome || o.weights.isSome || label == objective) then
       some prices else none
   let tasks ← (List.range o.runs).mapM fun i => IO.asTask (runTrial cfg params w o i diagnose)
   let mut trials := []
@@ -6566,10 +6770,25 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
+    for (g,r) in t.gaps.zipIdx do
+      let pct := if g.slots == 0 then "n/a" else fmtF (100*g.muted.toFloat/g.slots.toFloat) 8
+      IO.println (s!"OutputGaps {label} seed={o.seed+i} speaker={r} slots={g.slots} " ++
+        s!"muted={g.muted} mutedPct={pct} skipped={g.skipped} breaks={g.breaks} " ++
+        s!"runs={g.runs} longestSlots={g.longest} late={g.late} noSync={g.noSync} " ++
+        s!"undelivered={g.causes.delivery} fence={g.causes.fence} startup={g.causes.startup} " ++
+        s!"cache={g.causes.cache} timing={g.causes.timing} catchup={g.causes.catchup} " ++
+        s!"exitBreak={g.exitBreak} uninterrupted={g.uninterrupted}")
+    reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
     reportFullTiming objective (o.seed+i) prices (w.stop-w.warm) t.fullTiming
   let avg := summarizeShifted trials 0
+  if trials.all fun t => t.silenceRate > 0 then
+    let clean (t : Trial) := if t.gaps.all OutputGaps.uninterrupted then (1 : Float) else 0
+    let runs (t : Trial) := (t.gaps.map OutputGaps.runs).sum.toFloat / (R.toFloat*(w.stop-w.warm))
+    IO.println (s!"Output continuity {label} uninterrupted across all speakers {avg clean} " ++
+      s!"muted percent {avg (fun t => 100*t.result.muted/t.silenceRate)} " ++
+      s!"mute runs/s per speaker {avg runs} extra skips/s per speaker {avg (·.result.skipped)}")
   let price (t : Trial) := t.result.costs.weightedSum prices
   let silence (t : Trial) := prices.missed * t.silenceRate
   IO.println (s!"Repriced {label} as {objective}, loss /s {avg price} silence /s {avg silence} " ++
@@ -6872,6 +7091,22 @@ private def pairedCosts (xs ys : List (CostVec Float)) : Except String (List (Co
   unless xs.length == ys.length do throw "Paired profiles need the same seeds"
   return xs.zipWith (fun x y => x.add (y.scale (-1))) ys
 
+/-- Audit the two adjacent frames around the break-even root. Rounding
+the root and recomputing its price in Float can put an exact tie on either
+side. Allow relative rounding error only in this diagnostic. -/
+private def restartFits (gate budget rate : Float) (price : Float → Float) (frames : Nat) : Bool :=
+  let d := frames.toFloat / rate
+  let next := (frames+1).toFloat / rate
+  -- Allow eight binary64 epsilons for accumulated roundoff in this comparison.
+  let le (a b : Float) := a ≤ b || a - b ≤ (8 / 2^52) * max a b
+  d.isFinite && gate.isFinite && budget.isFinite && (price d).isFinite && (price next).isFinite &&
+    le d gate && le (price d) budget && (budget == 0 || le gate next || le budget (price next))
+
+/-- Zero speed adjustment or zero miss price disables the restart
+budget. A positive product that rounds to zero is a numerical failure. -/
+private def restartBudgetValid (u missed budget : Float) : Bool :=
+  budget.isFinite && (u == 0 || missed == 0 || 0 < budget)
+
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List PlaybackSample) := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -6884,8 +7119,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   let d := frames.toFloat / cfg.rate
   let next := (frames+1).toFloat / cfg.rate
   let price (x : Float) := x * (weights.latency + staticPrice R weights * x)
-  unless d.isFinite && d ≤ gate && price d ≤ budget &&
-      (budget == 0 || next > gate || budget < price next) do
+  unless 0 < params.syncBudget && (forecastMissPrice cfg params).isFinite &&
+      restartBudgetValid tkn.speedBound weights.missed budget do
+    throw (IO.userError "These weights overflow or underflow the controller's Float arithmetic")
+  unless restartFits gate budget cfg.rate price frames do
     throw (IO.userError "Restart lag violates the gate, price or frame rounding rule")
   IO.println (s!"{label} restart lag {frames} frames {fmtF (1e3*d) 6} ms " ++
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
@@ -8213,7 +8450,11 @@ def main (args : List String) : IO Unit := do
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
     IO.println "--print-proof-prior prints an editable JSON example. No law is selected by default."
     IO.println "--profile NAME selects one row (default all, paired on identical seeds)."
-    IO.println "--score-as NAME prices observed playbacks with one objective and compares them with silence."
+    IO.println "--weights JSON replaces the sweep with one controller and objective. Supply all six nonnegative"
+    IO.println "numeric fields sync, latency, tracking, roughness, missed and discontinuities. Excludes --profile."
+    IO.println "--score-as NAME prices playback with a named objective. Use Custom for the --weights objective."
+    IO.println "--score-weights JSON uses separate prices. With no controller selected, it adds that controller"
+    IO.println "to the sweep and compares all results at the supplied prices. Choose one scoring objective."
     IO.println "--block-frames N sets both device block sizes. --lead-us N sets the request lead in microseconds."
     IO.println "The example uses 240 frames and 15000 us. Hardware changes keep the prices below fixed."
     IO.println "  Name  sync  latency  tracking  roughness  missed  discontinuities"
@@ -8254,8 +8495,8 @@ def main (args : List String) : IO Unit := do
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
   let dep := o.deployment
   if let some name := o.scoreAs then
-    let _ ← IO.ofExcept (selectedPrices name)
-    if o.limitsOnly then throw (IO.userError "--score-as requires playback")
+    let _ ← IO.ofExcept (selectedPrices name o)
+    if o.limitsOnly then throw (IO.userError "Repricing requires playback")
   let tkn : TightKnobs Float :=
     { maxLat := 2.0, syncWin := 15.0, syncRisk := o.syncRisk, syncUpdatePeriod := 1.0, maxReplyLag := 0.5
       ctrlMsgsCap := 22, devWinHalf := o.devWinHalf, devClampTol := 0.025
@@ -8295,6 +8536,14 @@ def main (args : List String) : IO Unit := do
       throw (IO.userError "The tracking crossover must reverse the ranking against silence")
     let all ← IO.ofExcept (selectedProfiles {})
     testProfilePrices
+    -- At d = 112/48000, d * (1000 + 51e6*d) is exactly 280 in ℝ.
+    -- A rounded root can fall on either side of the integer. At 281
+    -- the root is strictly between frames 112 and 113.
+    let tiePrice (x : Float) := x * (1000 + 51e6*x)
+    unless restartBudgetValid 0 1 0 && restartBudgetValid 1 0 0 && !restartBudgetValid (1/2) 1 0 &&
+        restartFits 1 280 48000 tiePrice 112 && restartFits 1 281 48000 tiePrice 112 &&
+        !restartFits 1 281 48000 tiePrice 111 && !restartFits 1 281 48000 tiePrice 113 do
+      throw (IO.userError "The restart check must tolerate a rounded tie and detect an incorrect frame")
     testPlaybackComparison
     let names := all.map (·.name)
     unless names == profiles.map (·.name) && names.eraseDups == names do
@@ -8335,6 +8584,12 @@ def main (args : List String) : IO Unit := do
       throw (IO.userError "Jitter share must be a fraction between zero and one")
     return ← selfTest cfg tkn
   let batch ← IO.ofExcept (selectedProfiles o)
+  let showWeights (label : String) (w : EvalWeights Float) : IO Unit := do
+    let number (x : Float) := (positiveNumber x).compress
+    IO.println (s!"{label} weights sync={number w.sync} latency={number w.latency} tracking={number w.tracking} " ++
+      s!"roughness={number w.roughness} missed={number w.missed} discontinuities={number w.discontinuities}")
+  if let some w := o.weights then showWeights "Custom" w
+  if let some w := o.scoreWeights then showWeights "Comparison" w
   if o.staticTilt.isSome && o.staticRuns == 0 then
     throw (IO.userError "Use --static-tilt with positive --static-runs")
   if o.runs == 0 || o.seconds == 0 || o.meshUs == 0 || o.bands == 0 || o.drain == 0 then
@@ -8367,6 +8622,10 @@ def main (args : List String) : IO Unit := do
     IO.println (s!"H=3 R=2 rate={dep.rate} runs={o.runs} seed={o.seed} warm={o.warm}s history={o.history.getD o.warm}s " ++
       s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
+    IO.println "OutputGaps rows count actual slots per speaker. Runs and longestSlots are clipped to the score window."
+    IO.println "A priced exitBreak into the drain is excluded from uninterrupted. Muted percent pools speaker slots per draw."
+    if o.netTilt != 0 then
+      IO.println "Output continuity and Repriced use unnormalized likelihood weights. Estimates can exceed the physical range."
     IO.println "Playback rows are raw per seed. Wire delays are one-way for delivered fresh audio packets."
     IO.println "Repriced rows include likelihood weights. A positive saving means lower loss than silence."
     if o.scoreAs.isSome then
@@ -8378,7 +8637,7 @@ def main (args : List String) : IO Unit := do
   let mut results : List (String × List PlaybackSample) := []
   for entry in batch do
     let costs ← runWeightProfile cfg dep.lookahead tkn o entry.name entry.weights replayReports
-    if !o.limitsOnly && o.profile.isNone then
+    if !o.limitsOnly && o.profile.isNone && o.weights.isNone then
       if let some ref := entry.relativeTo then
         let some baseline := results.lookup ref
           | throw (IO.userError s!"Missing reference profile {ref}")
@@ -8388,9 +8647,9 @@ def main (args : List String) : IO Unit := do
       if o.scoreAs.isSome || batch.any (fun p => p.relativeTo == some entry.name) then
         results := (entry.name,costs) :: results
   if let some name := o.scoreAs then
-    if o.profile.isNone then
+    if o.profile.isNone && o.weights.isNone then
       let some own := results.lookup name | throw (IO.userError s!"Missing playback for {name}")
-      let w ← IO.ofExcept (selectedPrices name)
+      let w ← IO.ofExcept (selectedPrices name o)
       let others := results.reverse.filter fun row => row.1 != name
       for (t,i) in own.zipIdx do
         let rows ← others.mapM fun (label,ts) => do

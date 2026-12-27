@@ -19,7 +19,7 @@ The following properties relate host decisions to the playback timeline.
    deterministic zero-drop for the `.ping`/`.pong` control lanes when `2 < p.pingMsgs`).
 3. **Section 3 (`GuardLockstepAndPace`):** proves `playSampleStep_guard_true`,
    `playSampleStep_lockstep_or_fresh` (lockstep short-gap resume has skip `≤ (k - kLast) * u`),
-   `playSampleStep_cont_pace_change` (continuous LQR pace change `≤ min (2u) (gain * (|Δtgt| + u))`
+   `playSampleStep_cont_pace_change` (continuous LQR pace change `≤ min (2u) (gain * (2u))`
    plugging straight into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le`),
    and `unifiedTightSolution_plays_guard`.
 4. **Section 4 (`SyncedPlayoutBounds`):** proves `synced_playTime_dev_le` turning per-sample
@@ -111,37 +111,50 @@ theorem tightParams_tick_eq_of_gt_two [DecidableEq H] (dep : Deployment H R) (lo
   rw [ite_eq_left hgt]
   rfl
 
-private theorem playoutGain_real (cfg : AlgConfig H R ℝ) (position roughness : ℝ) :
+theorem playoutGain_real (cfg : AlgConfig H R ℝ) (position roughness : ℝ) :
     playoutGain cfg position roughness =
-      if 0 < roughness then min (1 / (cfg.capBlock : ℝ)) (Real.sqrt (position / roughness) / cfg.rate)
-      else if 0 < position then 1 / (cfg.capBlock : ℝ) else 0 := by
-  change (if decide (0 < roughness) = true then
-    min (1 / (cfg.capBlock : ℝ)) (Real.sqrt (position / roughness) / cfg.rate)
-    else if decide (0 < position) = true then 1 / (cfg.capBlock : ℝ) else 0) = _
+      if 0 < position then
+        if 0 < roughness then regulationGain (Real.sqrt (position / roughness) / (cfg.rate * cfg.rate))
+        else 1
+      else 0 := by
+  change (if decide (0 < position) = true then
+    if decide (0 < roughness) = true then
+      regulationGain (Real.sqrt (position / roughness) / (cfg.rate * cfg.rate))
+    else (1 : ℝ) else 0) = _
   simp only [decide_eq_true_eq]
 
 /-- Gain is independent of the cost unit, including when either price
 vanishes. The other three weights can vary freely. -/
 theorem tightParams_gain_scale (dep : Deployment H R) (lookahead : ℕ+)
     (c d : Weights) (knobs : TightKnobs ℝ) {a : ℝ} (ha : 0 < a)
-    (hp : (d.sync : ℝ) + d.tracking = a * (c.sync + c.tracking : ℝ))
+    (hp : staticPrice R (EvalWeights.ofWeights d) = a * staticPrice R (EvalWeights.ofWeights c))
     (hr : (d.roughness : ℝ) = a * c.roughness) :
     (tightParamsOfDeployment dep lookahead d knobs).playout.gain =
       (tightParamsOfDeployment dep lookahead c knobs).playout.gain := by
   let cfg := AlgConfig.ofDeployment dep
-  change playoutGain cfg (d.sync + d.tracking) d.roughness =
-    playoutGain cfg (c.sync + c.tracking) c.roughness
+  change playoutGain cfg (staticPrice R (EvalWeights.ofWeights d)) d.roughness =
+    playoutGain cfg (staticPrice R (EvalWeights.ofWeights c)) c.roughness
   simp only [playoutGain_real, hp, hr, mul_div_mul_left _ _ ha.ne', mul_pos_iff_of_pos_left ha]
 
-/-- Derived LQR proportional gain `p.playout.gain` is always nonnegative. -/
+/-- Derived LQR damping gain `p.playout.gain` is always nonnegative. -/
 theorem tightParams_lqrGain_nonneg [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) :
     0 ≤ (tightParamsOfDeployment dep lookahead c knobs).playout.gain := by
   let cfg := AlgConfig.ofDeployment dep
-  change 0 ≤ playoutGain cfg (c.sync + c.tracking) c.roughness
-  have h : 0 < cfg.rate := dep.rate_pos
+  change 0 ≤ playoutGain cfg (staticPrice R (EvalWeights.ofWeights c)) c.roughness
   rw [playoutGain_real]
-  split_ifs <;> positivity
+  split_ifs with hp hq
+  · let z := Real.sqrt (staticPrice R (EvalWeights.ofWeights c) / c.roughness) / (cfg.rate * cfg.rate)
+    have hz : 0 ≤ z := div_nonneg (Real.sqrt_nonneg _) (mul_self_nonneg _)
+    have hc (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = n / (d : ℝ) := rfl
+    change 0 ≤ regulationGain z
+    change 0 ≤ (let y' := (sQ 1 2 : ℝ) * (z + Real.sqrt (z*z + sQ 16 1))
+                let r' := Real.sqrt (z*y')
+                (r'+r')/(y'+r'))
+    norm_num only [hc, Int.cast_ofNat, Int.cast_one, Nat.cast_ofNat, Nat.cast_one, div_one]
+    positivity
+  · exact zero_le_one
+  · exact le_rfl
 
 end KnobsAndTick
 
@@ -618,7 +631,7 @@ section GuardLockstepAndPace
 
 /-- Whenever `playSampleStep` emits `some x`, `guard x = true` MUST hold. -/
 theorem playSampleStep_guard_true {u : ℝ} {ctrl : Playout ℝ} (guard : ℝ → Bool) (target : ℝ)
-    (last : Option (ℕ × ℝ)) (k : ℕ) {x : ℝ}
+    (last : Option (PlayMemory ℝ)) (k : ℕ) {x : ℝ}
     (hx : (playSampleStep u ctrl guard target last k).2 = some x) :
     guard x = true := by
   cases last with
@@ -626,24 +639,24 @@ theorem playSampleStep_guard_true {u : ℝ} {ctrl : Playout ℝ} (guard : ℝ �
       dsimp only [playSampleStep] at hx
       split_ifs at hx; simp_all
   | some q =>
-      rcases q with ⟨kLast, xLast⟩
+      rcases q with ⟨kLast, xLast, v⟩
       dsimp only [playSampleStep] at hx
       split_ifs at hx <;> simp_all
 
 /-- **Lockstep short-gap resume dichotomy (`playSampleStep_lockstep_or_fresh`):**
-when resuming after a gap (`k ≠ kLast + 1`) from `last = some (kLast, xLast)` with `0 ≤ u`:
+when resuming after a gap (`k ≠ kLast + 1`) from `last = some (kLast, xLast, v)` with `0 ≤ u`:
 - If `guard lockCand = true`, then `playSampleStep` plays `y = lockCand`, which satisfies
   `y ≤ xLast + (k - kLast) * (1 + u)` (whenever `1 ≤ k - kLast`), so the extra skip beyond the
   already-counted muted samples is at most `(k - kLast) * u` (ZERO `L_hard * rate` jump!).
 - Otherwise it falls back to `fresh` (still satisfying `guard fresh = true`). -/
 theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool)
-    (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
-    (hy : (playSampleStep u ctrl guard target (some (kLast, xLast)) k).2 = some y) :
+    (target : ℝ) {kLast k : ℕ} {xLast y v : ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
+    (hy : (playSampleStep u ctrl guard target (some (kLast, xLast, v)) k).2 = some y) :
     guard y = true
       ∧ (y ≤ xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)
           ∨ (guard (max (xLast + (1 + u))
               (min (xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)) target)) = false)) := by
-  refine ⟨playSampleStep_guard_true guard target (some (kLast, xLast)) k hy, ?_⟩
+  refine ⟨playSampleStep_guard_true guard target (some (kLast, xLast, v)) k hy, ?_⟩
   dsimp only [playSampleStep] at hy
   have hbeq : (k == kLast + 1) = false := beq_false_of_ne hkne
   simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hy
@@ -657,7 +670,7 @@ theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 
     dsimp only [minMono, lockHi]; nlinarith
   by_cases hg : guard lockCand = true
   · left
-    change (if guard lockCand = true then (some (k, lockCand), some lockCand) else _).2 = some y
+    change (if guard lockCand = true then (some (k, lockCand, (0 : ℝ)), some lockCand) else _).2 = some y
       at hy
     rw [ite_eq_left hg] at hy
     simp only [Option.some.injEq] at hy
@@ -696,36 +709,44 @@ private theorem abs_clamp_sub_clamp_le {u a b : ℝ} (hu : 0 ≤ u) :
       · simp [max_eq_left ha, max_eq_left hb]
     exact hmax.trans hmin
 
-/-- **Continuous LQR pace-change bound (`playSampleStep_cont_pace_change`):**
-for any two consecutive continuous LQR steps `(x → y → z)` at `(k, k + 1, k + 2)` with `0 ≤ u`
-and `0 ≤ gain`, the squared-roughness pace increment `|(z - y) - (y - x)|` is at most
-`min (2 * u) (gain * (|t₂ - t₁ - 1| + u))`, plugging directly into
-`UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le`! -/
-theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (hgain : 0 ≤ ctrl.gain)
-    (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ) {x y z : ℝ}
-    (hy : (playSampleStep u ctrl g₁ t₁ (some (k, x)) (k + 1)).2 = some y)
-    (hz : (playSampleStep u ctrl g₂ t₂ (some (k + 1, y)) (k + 2)).2 = some z) :
-    |(z - y) - (y - x)| ≤ min (2 * u) (ctrl.gain * (|t₂ - t₁ - 1| + u)) := by
-  dsimp only [playSampleStep] at hy hz
-  simp only [beq_self_eq_true, ↓reduceIte] at hy hz
-  split_ifs at hy with hg1
-  split_ifs at hz with hg2
-  cases hy; cases hz
-  set c₁ := max (-u) (min u (ctrl.gain * (t₁ - (x + 1))))
-  set c₂ := max (-u) (min u (ctrl.gain * (t₂ - (x + 1 + c₁ + 1))))
-  have hc1_abs : |c₁| ≤ u :=
-    abs_le.mpr ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
-  have hdiff_eq :
-      (x + 1 + c₁ + 1 + c₂ - (x + 1 + c₁)) - (x + 1 + c₁ - x) = c₂ - c₁ := by ring
-  change |(x + 1 + c₁ + 1 + c₂ - (x + 1 + c₁)) - (x + 1 + c₁ - x)| ≤ _
-  rw [hdiff_eq]
-  have hlip := abs_clamp_sub_clamp_le (a := ctrl.gain * (t₂ - (x + 1 + c₁ + 1)))
-    (b := ctrl.gain * (t₁ - (x + 1))) hu
-  refine hlip.trans (min_le_min le_rfl ?_)
-  have hlin : ctrl.gain * (t₂ - (x + 1 + c₁ + 1)) - ctrl.gain * (t₁ - (x + 1))
-      = ctrl.gain * ((t₂ - t₁ - 1) - c₁) := by ring
-  rw [hlin, abs_mul, abs_of_nonneg hgain]
-  exact mul_le_mul_of_nonneg_left ((abs_sub _ _).trans (add_le_add le_rfl hc1_abs)) hgain
+/-- The speed projection cannot enlarge a change from an admissible
+pace. No regularity of the target, estimator or schedule is needed. -/
+theorem regulatedPace_change {u g v : ℝ} (hu : 0 ≤ u) (hg : 0 ≤ g) (hv : |v| ≤ u)
+    (error : ℝ) :
+    |regulatedPace u g v error - v| ≤ min (2*u) (g * (2*u)) := by
+  let r := g * (u + u)
+  let w := g * g / ((sQ 2 1 : ℝ) - g) * error - g * v
+  let a := max (-r) (min r w)
+  have hr : 0 ≤ r := mul_nonneg hg (add_nonneg hu hu)
+  have ha : |a| ≤ r := abs_le.mpr ⟨le_max_left _ _, max_le (neg_le_self hr) (min_le_left _ _)⟩
+  have he := abs_clamp_sub_clamp_le (a := v + a) (b := v) hu
+  rw [min_eq_right (abs_le.mp hv).2, max_eq_right (abs_le.mp hv).1, add_sub_cancel_left] at he
+  exact he.trans (min_le_min le_rfl (by rw [two_mul]; exact ha))
+
+/-- The stored pace is exactly the previous continuous advance less one.
+This bound includes target switches and callbacks on different blocks. -/
+theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u)
+    (hgain : 0 ≤ ctrl.gain) (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ)
+    {x y z v : ℝ} {last : Option (PlayMemory ℝ)}
+    (hy : playSampleStep u ctrl g₁ t₁ (some (k, x, v)) (k + 1) = (last, some y))
+    (hz : (playSampleStep u ctrl g₂ t₂ last (k + 2)).2 = some z) :
+    |(z - y) - (y - x)| ≤ min (2*u) (ctrl.gain * (2*u)) := by
+  have hv := ((playSampleStep_props (ctrl := ctrl) hu g₁ t₁ (some (k,x,v)) (k+1)).2
+    k x v y rfl (congrArg Prod.snd hy)).1 rfl
+  have hl : last = some (k+1, y, y - (x+1)) := by
+    simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hy
+    split at hy
+    · cases hy; rfl
+    · cases hy
+  rw [hl] at hz
+  simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hz
+  split at hz
+  · cases hz
+    change |(y + 1 + regulatedPace u ctrl.gain (y-(x+1)) (t₂-(y+1)) - y) - (y-x)| ≤ _
+    rw [show ∀ a : ℝ, y+1+a-y-(y-x) = a-(y-(x+1)) by intro a; ring]
+    rw [sub_sub] at hv
+    exact regulatedPace_change hu hgain hv _
+  · cases hz
 
 end GuardLockstepAndPace
 
@@ -861,7 +882,7 @@ variable [DecidableEq H]
 
 /-- Every `(k, x)` emitted by `foldPlayStep` satisfies `guardOf k x = true`. -/
 theorem foldPlayStep_mem_guard {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) :
-    ∀ (outs : List ℕ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+    ∀ (outs : List ℕ) (init : Option (PlayMemory ℝ) × List (ℕ × ℝ)),
       (∀ q ∈ init.2, guardOf q.1 q.2 = true) →
       ∀ q ∈ (foldPlayStep u ctrl guardOf targetOf init outs).2, guardOf q.1 q.2 = true
   | [], _, hinit, q, hq => hinit q hq
@@ -882,8 +903,8 @@ theorem foldPlayStep_mem_guard {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ →
 
 private theorem stepAsked_foldl_eq_foldPlayStep (u : ℝ) (ctrl : Playout ℝ) (g₁ g₂ : ℕ → ℝ → Bool)
     (t₁ t₂ : ℕ → ℝ) (hg : ∀ j z, g₁ j z = g₂ j z) (ht : ∀ j, t₁ j = t₂ j)
-    (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
-    outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
+    (init : Option (PlayMemory ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
+    outs.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) j =>
       match (playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).2 with
       | some z => ((playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).1, (j, z) :: acc.2)
       | none => ((playSampleStep u ctrl (g₁ j) (t₁ j) acc.1 j).1, acc.2)) init

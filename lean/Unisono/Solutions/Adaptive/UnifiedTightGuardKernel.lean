@@ -116,7 +116,7 @@ def stepAskedTarget (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
 /-- The first candidate with a complete audio window, if one exists.
 This uses the regulator's own search, including the second attempt after
 a gap. It does not advance the actual regulator state. -/
-def availablePosition (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
+def availablePosition (u : K) (ctrl : Playout K) (target : K) (last : Option (PlayMemory K)) (k : Nat)
     (hasWindow : K → Bool) : Option K :=
   (playSampleStep u ctrl hasWindow target last k).2
 
@@ -133,13 +133,13 @@ inductive FreshMute where
 
 /-- The second position can advance beyond the first only on a
 resumption whose first buffered position falls short of the target. -/
-def canCatchUp (last : Option (Nat × K)) (k : Nat) (x target : K) : Bool :=
+def canCatchUp (last : Option (PlayMemory K)) (k : Nat) (x target : K) : Bool :=
   last.any fun prev => k != prev.1 + 1 && AlgScalar.lt x target
 
 /-- A cached position can fail timing while another position succeeds.
 Check the same guarded candidates before recording a miss. The catch-up
 category now means both attempts failed with a later target. -/
-def candidateFailure (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
+def candidateFailure (u : K) (ctrl : Playout K) (target : K) (last : Option (PlayMemory K)) (k : Nat)
     (inCache delivered guard : K → Bool) : Option FreshMute :=
   match availablePosition u ctrl target last k inCache with
   | some x =>
@@ -154,7 +154,7 @@ def candidateFailure (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat
 at the start of the request and the last proposed play before this sample. -/
 def freshMuteAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (r : Fin R) (orig1 : K)
-    (delivered : K → Bool) (last : Option (Nat × K)) (k : Nat) : Option FreshMute :=
+    (delivered : K → Bool) (last : Option (PlayMemory K)) (k : Nat) : Option FreshMute :=
   if stepAskedFenceOk cfg p h st now then
     match st.capRef with
     | none => some .fence

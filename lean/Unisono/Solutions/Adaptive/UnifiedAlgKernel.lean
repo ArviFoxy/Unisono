@@ -152,6 +152,10 @@ structure TightKnobs (K : Type) where
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
 
+/-- Last output index, rendered source position and last continuous advance
+in excess of one frame. A restart has no continuous incoming step. -/
+abbrev PlayMemory (K : Type) := Nat × K × K
+
 /-- Per-sample regulator settings. The lag is in whole capture frames. -/
 structure Playout (K : Type) where
   gain : K
@@ -300,7 +304,7 @@ structure AlgState (H : Type) (R : Nat) (K : Type) where
   prevLevels : List (Fin R × K)
   levels : List (Fin R × K)
   switchFrame : Nat
-  lastPlayed : List (Fin R × Option (Nat × K))
+  lastPlayed : List (Fin R × Option (PlayMemory K))
   pend : List (H × Option (K × K))
   fecPar : List (H × Nat)
   dstNacks : List (H × Nat)
@@ -384,14 +388,23 @@ def restartLag (gate linear quadratic budget : K) : K :=
     if AlgScalar.lt s0 den then sMin gate (sDiv twice den) else gate
   else s0
 
-/-- Each continuous step corrects at most a fraction `1 / capBlock` of
-the position error. Use that fraction if only position has a price.
-With zero position price, advance by one frame. -/
+/-- Dimensionless cycle price is (position / roughness) / rate⁴.
+For z its square root, y = d + 1/d solves y² = z*y + 4. Use
+sqrt(z*y) = 1/d - d to evaluate the damping 1 - d² without
+subtracting two almost equal numbers at audio sample rates. -/
+def regulationGain (z : K) : K :=
+  let y := sMul (sQ 1 2) (sAdd z (AlgScalar.sqrt (sAdd (sMul z z) (sQ 16 1))))
+  let r := AlgScalar.sqrt (sMul z y)
+  sDiv (sAdd r r) (sAdd y r)
+
+/-- The speed-only limit is a projection onto the full speed interval.
+If position is free, hold the preceding pace. -/
 def playoutGain (cfg : AlgConfig H R K) (position roughness : K) : K :=
-  let cap := sDiv s1 (AlgScalar.ofNat cfg.capBlock)
-  if AlgScalar.lt s0 roughness then
-    sMin cap (sDiv (AlgScalar.sqrt (sDiv position roughness)) cfg.rate)
-  else if AlgScalar.lt s0 position then cap else s0
+  if AlgScalar.lt s0 position then
+    if AlgScalar.lt s0 roughness then
+      regulationGain (sDiv (AlgScalar.sqrt (sDiv position roughness)) (sMul cfg.rate cfg.rate))
+    else s1
+  else s0
 
 /-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
 and explicit `knobs : TightKnobs K`. -/
@@ -428,7 +441,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   let arqPaced := min share (ceilSlots (sDiv knobs.retxPace cfg.blockDur))
   let arqReserve := (maxRetxBursts - 1) * arqPaced
   let posW := sAdd w.sync w.tracking
-  let lqrGain := playoutGain cfg posW w.roughness
+  -- Conditional curvature in one coordinate with peer positions fixed.
+  let lqrGain := playoutGain cfg (staticPrice R w) w.roughness
   -- Keep the actuator and slope limits on their own half-radius budget.
   -- Sender admission uses syncBudget below, without changing those limits.
   let syncErrGate : K :=
@@ -1753,33 +1767,42 @@ def resumeFallback (lag : Nat) (lo hi target : K) : K :=
   let earlier := sSub target (AlgScalar.ofNat lag)
   sMax lo (sMax s0 (if AlgScalar.lt hi target then target else earlier))
 
+/-- Project the Riccati change onto the allowed change in pace and
+then onto the speed interval. The extra limit uses the fraction g of
+the entire speed range per sample, including across target revisions.
+At zero roughness price g = 1 and this extra limit is inactive. -/
+def regulatedPace (u g v error : K) : K :=
+  let ge := sDiv (sMul g g) (sSub (sQ 2 1) g)
+  let change := sSub (sMul ge error) (sMul g v)
+  let radius := sMul g (sAdd u u)
+  let limited := sMax (sNeg radius) (sMin radius change)
+  sMax (sNeg u) (sMin u (sAdd v limited))
+
 /-- A continuous step follows the speed-bounded regulator. After a gap
 try the target clipped to the interval from the minimum monotone restart
 to the speed ceiling across the gap, then try the alternate position. -/
 def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
-    (last : Option (Nat × K)) (k : Nat) : Option (Nat × K) × Option K :=
+    (last : Option (PlayMemory K)) (k : Nat) : Option (PlayMemory K) × Option K :=
   match last with
-  | some (kLast, xLast) =>
+  | some (kLast, xLast, v) =>
       if k == kLast + 1 then
         let pred := sAdd xLast s1
-        let corr := sMul ctrl.gain (sSub target pred)
-        let clamped := sMax (sNeg u) (sMin u corr)
-        let cand := sAdd pred clamped
-        if guard cand then (some (k, cand), some cand)
+        let cand := sAdd pred (regulatedPace u ctrl.gain v (sSub target pred))
+        if guard cand then (some (k, cand, sSub cand pred), some cand)
         else (last, none)
       else
         let gapF := AlgScalar.ofNat (k - kLast)
         let minMono := sAdd xLast (sAdd s1 u)
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
         let lockCand := sMax minMono (sMin lockHi target)
-        if guard lockCand then (some (k, lockCand), some lockCand)
+        if guard lockCand then (some (k, lockCand, s0), some lockCand)
         else
           let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
-          if guard fresh then (some (k, fresh), some fresh)
+          if guard fresh then (some (k, fresh, s0), some fresh)
           else (last, none)
   | none =>
       if AlgScalar.lt target s0 then (none, none)
-      else if guard target then (some (k, target), some target)
+      else if guard target then (some (k, target, s0), some target)
       else (none, none)
 
 /-! ### Component 5: Event handlers & deterministic 6-lane budget gating -/
@@ -2078,7 +2101,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
                   let base := sAdd info.refTime
                     (sMul inv1s (sSub (sSub orig1 info.off) info.refTime))
                   (base, inv1s)
-          outputs.foldl (fun (acc : Option (Nat × K) × List (Nat × K)) k =>
+          outputs.foldl (fun (acc : Option (PlayMemory K) × List (Nat × K)) k =>
             let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) invRate))
             let guard (x : K) : Bool :=
               candPlayableK p.lookahead st.held x &&

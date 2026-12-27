@@ -250,26 +250,17 @@ def speakerMean (f : Fin R → K) : K :=
 def outputRate (rate u : K) (c : EvalWeights K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK)) (outputPrice rate u c)
 
-/-- Minimum block size over the actual output devices. -/
-def minOutputBlock (cfg : AlgConfig H R K) : Nat :=
-  ((List.finRange R).map fun r => cfg.devBlockSize (some (cfg.device r))).min?.getD 1
-
-/-- Continuous triples pay for the regulator, up to three exceptional
-positions per block, and the second moment of clock wander. The skew
-term bounds the reciprocal slope error at the physical clamp. -/
+/-- The receiver retains its previous pace across callbacks. All
+continuous triples pay the same change limit and clock wander. -/
 def smoothRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let u := p.knobs.speedBound
   let width := sAdd u u
-  let skew := sDiv maxRelSkewK (sSub s1 maxRelSkewK)
-  let inside := sMin width (sMul p.playout.gain (sAdd skew u))
-  -- Two triples can straddle a block edge. Within a block the old
-  -- target can cross the scheduled switch frame only once.
-  let fraction := sDiv (AlgScalar.ofNat (2 + 1)) (AlgScalar.ofNat (minOutputBlock cfg))
+  let delta := sMin width (sMul p.playout.gain width)
   -- Each pace sees two clocks. Square the stretch and divide by
   -- the minimum period, adding one more clock factor.
   let stretch (powers : Nat) := sExp (sMul (AlgScalar.ofNat (2 * powers + 1)) maxClockLogRateK)
   let pace := sMul (sMul (sAdd cfg.rate cfg.rate) (stretch 2))
-    (sAdd (square inside) (sMul fraction (square width)))
+    (square delta)
   -- Two steps of less than two frames plus the interpolation endpoint.
   -- Compare both clock averages with the same endpoint and apply
   -- (a+b)² ≤ 2(a²+b²). The ratio difference uses one numerator

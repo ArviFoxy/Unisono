@@ -252,7 +252,7 @@ end Receipts
 
 /-- Testing both recorded windows gives the same answer as the
 regulator's own search, even when the two positions coincide. -/
-theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ)
     (window : ℝ → Option (BlockDemand ℝ)) (ok : ℕ → ℝ → Bool) :
     (requests u ctrl target last k window).any (fun q => served q ok) =
       (availablePosition u ctrl target last k (fun x => (window x).any (·.ready ok))).isSome := by
@@ -263,7 +263,7 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     split_ifs <;> simp_all [served, show ∀ x : ℝ, AlgScalar.lt x x = false from
       fun x => decide_eq_false (lt_irrefl x)]
   | some prev =>
-    rcases prev with ⟨i,z⟩
+    rcases prev with ⟨i,z,v⟩
     by_cases hi : k == i+1
     · simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
       split_ifs <;> simp_all [served, show ∀ x : ℝ, AlgScalar.lt x x = false from
@@ -274,10 +274,10 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
     simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
     change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
-        (some (k,a), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
-        (some (k,b), some b) else (some (i,z), none)).2.bind window) ok =
-      (if g a then (some (k,a), some a) else if g b then
-        (some (k,b), some b) else (some (i,z), none)).2.isSome
+        (some (k,a,(0 : ℝ)), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
+        (some (k,b,(0 : ℝ)), some b) else (some (i,z,v), none)).2.bind window) ok =
+      (if g a then (some (k,a,(0 : ℝ)), some a) else if g b then
+        (some (k,b,(0 : ℝ)), some b) else (some (i,z,v), none)).2.isSome
     rw [hrefl]
     by_cases hab : a = b
     · rw [← hab, hrefl]
@@ -288,7 +288,7 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     rw [hne]
     split_ifs <;> simp_all [served, g]
 
-private theorem candidate_delivery_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ)
+private theorem candidate_delivery_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ)
     (cache delivered guard : ℝ → Bool) (h : ∀ x, cache x → delivered x) :
     candidateFailure u ctrl target last k cache delivered guard = some .delivery ↔
       (availablePosition u ctrl target last k (fun _ => true)).isSome ∧
@@ -300,7 +300,7 @@ private theorem candidate_delivery_iff (u : ℝ) (ctrl : Playout ℝ) (target : 
       ¬(last.isNone && AlgScalar.lt target s0) = true := by
     cases last with
     | none => simp only [availablePosition, playSampleStep]; split_ifs <;> simp_all
-    | some a => rcases a with ⟨i,z⟩; simp only [availablePosition, playSampleStep]; split_ifs <;> simp
+    | some a => rcases a with ⟨i,z,v⟩; simp only [availablePosition, playSampleStep]; split_ifs <;> simp
   rw [has]
   unfold candidateFailure
   cases ha : availablePosition u ctrl target last k cache with
@@ -317,7 +317,7 @@ private theorem service_upper_eq (s : Service) : s.upper = (!s.strict).toNat := 
 
 private theorem request_service_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked u : ℝ) (ctrl : Playout ℝ) (target : ℝ)
-    (last : Option (ℕ × ℝ)) (k : ℕ) (cache delivered guard : ℝ → Bool)
+    (last : Option (PlayMemory ℝ)) (k : ℕ) (cache delivered guard : ℝ → Bool)
     (window : ℝ → Option (BlockDemand ℝ)) (h : ∀ x, cache x → delivered x)
     (hw : ∀ x,
       ((window x).any (·.ready (fun b _ => (first b).any (fun a => AlgScalar.lt a asked))) → delivered x) ∧
@@ -1831,7 +1831,7 @@ one of its attempts has zero bad blocks in the physical delay table.
 The price can change across the switch, including within a retry. -/
 theorem requests_grid_histogram [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (r : Fin R)
-    (sw : ℕ) (old new target : ℝ) (last : Option (ℕ × ℝ)) (k : ℕ) (cutoff : ℝ) :
+    (sw : ℕ) (old new target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ) (cutoff : ℝ) :
     let cfg := AlgConfig.ofDeployment dep
     let tp := tightParamsOfDeployment dep la c kn
     let win := demandAt cfg.capBlock tp.lookahead sw (gridSnap tp old) (gridSnap tp new)

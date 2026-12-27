@@ -177,12 +177,75 @@ sensitivity to the playback read. The worst allowed probe delay makes
 the clock estimate a coarse finiteness bound. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
 uses the amplitude and time distributions of both clock bands.
 
+### Did playback stay uninterrupted?
+
+Check `OutputGaps` first. Each row covers one speaker on one draw.
+`mutedPct` is 100 times the number of silent output slots divided by
+the actual number of slots on that device. `runs` counts contiguous
+stretches of silence and `longestSlots` gives the largest one. Only
+slots in the scoring window contribute, including the part of a gap
+that overlaps a boundary. At 48 kHz, 240 consecutive slots last about
+5 ms. Scattered gaps with the same total can interrupt playback many times.
+
+`late` counts deadlines already lost when the device asked for audio.
+Among the remaining slots, `noSync` counts those without fresh
+synchronization. The controller classifies the other mutes as `fence`,
+`startup`, `undelivered`, `cache`, `timing` or `catchup`. These eight
+counts sum to `muted`. For `undelivered` the requested candidate positions
+lacked audio. A short buffer or a late capture can also cause this.
+The count alone cannot identify packet loss.
+
+`skipped` counts extra source samples skipped on resumption. The
+objective's `missed` rate includes both muted slots and these skips.
+`breaks` charges a discontinuity to the preceding played sample. A
+break from the last scored sample into the drain (`exitBreak`) still
+counts toward that price. `Output continuity` estimates the probability
+that **every** speaker has output slots, zero mutes, zero skips and zero
+breaks within the window, excluding that exit. Its muted percentage
+pools the speakers' slots on each draw. With `--net-tilt`, these means
+use unnormalized likelihood weights and can exceed the physical range.
+Use the raw counts for individual playbacks.
+
+### How well does the music play?
+
+After checking for interruptions, read the `Quality` row before comparing
+latency. Each row describes one draw. No audibility threshold is assumed.
+
+* `pairRmsMs` and `pairPeakMs` give the RMS and largest time separation
+  between speakers playing the same frame. Each pair contributes the
+  duration of the frames it plays together to `pairSeconds`. A silent
+  speaker cannot improve these measurements by adding zeroes.
+  When there are no shared frames, the evaluator prints `n/a`.
+* The existing `roughness` objective charges the squared change in physical
+  playback speed divided by the elapsed time between step midpoints. This
+  includes the change between continuous steps separated by a mute.
+
 ### Which playback tradeoffs does the sweep test?
 
 The nine profiles run the **same controller on the same sampled worlds**.
 Each row changes the prices used for decisions and scoring. All six weights
 remain symbolic in the proofs. These are example preferences for the
 48 kHz experiment, with no claim that they describe listener preferences.
+
+Use `--weights` with a complete JSON object to set all six prices for
+the controller, the scorer and the bound evaluator. It replaces the
+named sweep. This example reproduces HiFi. Changing `latency` alone
+changes the price of mean delay in seconds. Changing `sync` alone
+changes the price of the variance of playback times in seconds squared.
+Use `--score-as NAME` to evaluate playback under a named objective,
+or `--score-as Custom` for the detailed breakdown under `--weights`.
+Use `--score-weights JSON` to score under any other six prices without
+changing decisions. With neither `--profile` nor `--weights`, this adds
+the supplied prices as a controller called `Comparison` and compares all
+playbacks under those prices. All prices must be finite and nonnegative.
+Very large or small values can put intermediate results outside the
+range of the native evaluator's floating-point arithmetic.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --weights \
+  '{"sync":50000000,"latency":10,"tracking":100,"roughness":1,"missed":1,"discontinuities":1}' \
+  --score-as Custom --warm 20 --history 20 --seconds 20 --drain 3 --seed 901 --runs 1
+```
 
 | Profile | Sync | Latency | Tracking | Roughness | Missed | Discontinuities |
 |---|---:|---:|---:|---:|---:|---:|
@@ -198,14 +261,18 @@ remain symbolic in the proofs. These are example preferences for the
 
 Unit checks the scoring arithmetic. Equal numerical prices give very
 different influence to seconds, squared seconds and sample counts.
-HiFi prices 1 ms of RMS synchronization error at 50 missed samples per
-second, about 0.1% of the stream. With two speakers playing, that RMS
-is half their time separation. Live and LipSync both charge for latency
-and target error, with different priorities.
+For music, read the HiFi row for uninterrupted playback, then alignment
+and speed variation, before comparing delay. The example prices 1 ms
+of RMS synchronization error at 50 missed samples per second. With two
+speakers playing every frame, this means 2 ms of RMS separation. An
+extra 100 ms of common delay costs one missed sample per second in
+the latency term alone. These ratios describe the example objective.
+They do not establish audibility limits or acceptable loss rates.
 
-For each added row, one of the following costs as much as missing
-240 samples per second. This reference block lasts 5 ms. The prices
-remain fixed when the device block size changes.
+The following historical stress tests use a reference cost equal to
+240 missed samples per second. This describes an exchange rate in the
+objective. It gives neither a measured miss rate nor an acceptable loss
+budget. The prices remain fixed when the device block size changes.
 
 * **Monitor** charges for 5 ms of mean latency and ignores the target.
 * **Video** charges for 5 ms of RMS target error and ignores absolute latency.
@@ -509,7 +576,13 @@ The [Bellman comparison](lean/Unisono/Bellman/Settlement.lean) bounds
 long-run excess cost using a finite sum of decision losses at each horizon,
 an initial policy restriction, and the cost above a comparison cap.
 [Overflow](lean/Unisono/Bellman/Overflow.lean) bounds that last term and
-proves that it vanishes as the cap rises after the horizon limit. The
+proves that it vanishes as the cap rises after the horizon limit.
+The [receiver](lean/Unisono/Bellman/Receiver.lean) keeps the previous
+pace across callback boundaries and limits each change using the
+[quadratic regulator](docs/theorems.md#wander-and-playback-roughness).
+Lean bounds the long-run cost of settled continuous changes within the
+Bellman comparison. Decisions about gaps and the remaining continuation
+costs still need bounds. The
 [forecast bound](lean/Unisono/Bellman/Forecast.lean) prices sender decisions
 using the difference between two continuations. Its mean-square benchmark
 is the conditional expectation given the sender's history. A

@@ -621,7 +621,7 @@ abbrev Requests (K : Type) := Option (BlockDemand K) × Option (BlockDemand K)
 
 /-- Enumerate the distinct attempts by running the regulator with an open
 guard and then excluding its first answer. No cache or receipt data enter. -/
-def requests (u : K) (ctrl : Playout K) (target : K) (last : Option (Nat × K)) (k : Nat)
+def requests (u : K) (ctrl : Playout K) (target : K) (last : Option (PlayMemory K)) (k : Nat)
     (window : K → Option (BlockDemand K)) : Option (Requests K) :=
   let attempt := availablePosition u ctrl target last k
   (attempt (fun _ => true)).map fun x =>
@@ -636,7 +636,7 @@ def demandAt (bs la sw : Nat) (old new x : K) : Option (BlockDemand K) :=
 
 def requestAt [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (h : H) (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) :
-    Option (Nat × K) → Nat → Option (Requests K) :=
+    Option (PlayMemory K) → Nat → Option (Requests K) :=
   let old := gridSnap p (assocGet st.prevLevels r s0)
   let new := gridSnap p (assocGet st.levels r s0)
   if stepAskedFenceOk cfg p h st now then

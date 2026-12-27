@@ -116,7 +116,7 @@ private theorem startupClock [pop : WorldPrior ℝ] [TimingSupport pop] (dep : D
   linarith only [(abs_le.mp hclock).1, (abs_le.mp hdev).1, hrate', hread',
     propagationCredit_nonneg dep p h]
 
-private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (ℕ × ℝ)} {k : ℕ}
+private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (PlayMemory ℝ)} {k : ℕ}
     {cache delivered guard : ℝ → Bool}
     (h : candidateFailure u ctrl target last k cache delivered guard = some .startup) :
     target < 0 := by

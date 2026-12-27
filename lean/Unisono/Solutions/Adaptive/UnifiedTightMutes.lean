@@ -15,10 +15,9 @@ Held-frame and resumption invariants connect epoch decisions to pathwise mute an
      guaranteed held in `stH.held` (`frameHeld = true`).
    - Joint `candPlayableK` & `playable` sufficiency from held capture blocks.
 2. **Section 2 (`PlaySampleBallAndAlgebra`):**
-   - `playSampleStep_resume_ball`: proves the LQR tracking ball `|x - f(k)| ≤ R_B` is **permanently
-     self-preserving across arbitrary mute gaps `k > kLast + 1`** (`gap ≥ 2`, `0 < u ≤ 1/2`), so
-     network outages, packet drops, Cox pauses, and xruns NEVER break the tracking ball or cause
-     wait-for-target mutes on resume!
+   - `playSampleStep_resume_ball` places the restart within `R_B` of the reference when
+     the last position and the target satisfy their error bounds, reference increments
+     stay within `u/2` of one and the guard accepts the entire ball.
    - `empProb_le_linear_split`: 3-line deterministic ratio inequality bounding empirical miss
      probability `B / N ≤ (1 / α) * (B / N_comp) + (1 / (1 - α)) * (U / N_comp)` for any `α ∈ (0, 1)`.
    - `chooseLevelsHyst_sync_le_of_max` bounds the new spread by the forecast comparison
@@ -980,7 +979,7 @@ and `|target - f k| ≤ R_ball ≤ R_B`, then `lockCand` satisfies **`|lockCand 
 (hence `|lockCand - target| ≤ R_B + R_ball` and `guard lockCand = true`), so ANY mute gap caused by
 missing blocks, Cox outages, packet drops, or xruns resumes on the VERY FIRST good sample with ZERO
 wait-for-target mutes and stays strictly inside the tracking ball forever! -/
-theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast : ℝ} {f : ℕ → ℝ}
+theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast v : ℝ} {f : ℕ → ℝ}
     {guard : ℝ → Bool} {kLast k : ℕ}
     (hu0 : 0 ≤ u) (hu_half : u ≤ 1 / 2)
     (hgap : kLast + 2 ≤ k)
@@ -990,7 +989,7 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
     (hf_step : ∀ j, kLast ≤ j → j < k → |f (j + 1) - f j - 1| ≤ u / 2)
     (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
     ∃ x : ℝ,
-      playSampleStep u ctrl guard target (some (kLast, xLast)) k = (some (k, x), some x)
+      playSampleStep u ctrl guard target (some (kLast, xLast, v)) k = (some (k, x, 0), some x)
       ∧ |x - f k| ≤ R_B := by
   have hne : (k == kLast + 1) = false := beq_false_of_ne (by omega)
   -- Telescope `f k - f kLast ∈ [gap * (1 - u / 2), gap * (1 + u / 2)]`
@@ -1029,64 +1028,8 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
   refine ⟨lockCand, ?_, hlc_ball⟩
   unfold playSampleStep
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  change (if guard lockCand = true then (some (k, lockCand), some lockCand) else _) = _
+  change (if guard lockCand = true then (some (k, lockCand, (0 : ℝ)), some lockCand) else _) = _
   simp only [hgd, ↓reduceIte]
-
-/-- **Unified single-step tracking-ball preservation (`playSampleStep_inBall_of_good`):**
-if `last` is either `none` or `some (kLast, xLast)` with `kLast < k` and `|xLast - f kLast| ≤ R_B`,
-and sample `k` is good (`|target - f k| ≤ R_ball`, `|f (j+1) - f j - 1| ≤ δ_max ≤ u/2`,
-`R_ball + δ_max / gain ≤ R_B`, and `guard` accepts the whole ball `[f k - R_B, f k + R_B]`), then
-`playSampleStep` ALWAYS plays `some x` with `|x - f k| ≤ R_B`! -/
-theorem playSampleStep_inBall_of_good {u : ℝ} {ctrl : Playout ℝ} {R_ball δ_max R_B target : ℝ} {f : ℕ → ℝ}
-    {guard : ℝ → Bool} {last : Option (ℕ × ℝ)} {k : ℕ}
-    (hu0 : 0 < u) (hu_half : u ≤ 1 / 2) (hg0 : 0 < ctrl.gain) (hg1 : ctrl.gain ≤ 1)
-    (hδ0 : 0 ≤ δ_max) (hδu : δ_max ≤ u / 2)
-    (hR : R_ball + δ_max / ctrl.gain ≤ R_B)
-    (hlast : match last with
-      | none => 0 ≤ target
-      | some (kLast, xLast) => kLast < k ∧ |xLast - f kLast| ≤ R_B
-          ∧ ∀ j, kLast ≤ j → j < k → |f (j + 1) - f j - 1| ≤ δ_max)
-    (htgt : |target - f k| ≤ R_ball)
-    (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
-    ∃ x : ℝ,
-      playSampleStep u ctrl guard target last k = (some (k, x), some x)
-      ∧ |x - f k| ≤ R_B := by
-  have hRB_ge : R_ball ≤ R_B := by
-    have : 0 ≤ δ_max / ctrl.gain := div_nonneg hδ0 hg0.le
-    linarith
-  cases last with
-  | none =>
-      have ht_ball : |target - f k| ≤ R_B := htgt.trans hRB_ge
-      have hgd : guard target = true := hguard target ht_ball
-      have hnotlt : AlgScalar.lt target (s0 : ℝ) = false := decide_eq_false (not_lt.mpr hlast)
-      refine ⟨target, ?_, ht_ball⟩
-      unfold playSampleStep
-      simp only [hnotlt, Bool.false_eq_true, ↓reduceIte, hgd]
-  | some p0 =>
-      rcases p0 with ⟨kLast, xLast⟩
-      obtain ⟨hlt, hxB, hfstep⟩ := hlast
-      by_cases hsucc : k = kLast + 1
-      · subst hsucc
-        have hδk := hfstep kLast le_rfl (Nat.lt_succ_self kLast)
-        set δ := f (kLast + 1) - f kLast - 1
-        have hf1 : f (kLast + 1) = f kLast + 1 + δ := by dsimp only [δ]; ring
-        set cand := xLast + 1 + max (-u) (min u (ctrl.gain * (target - (xLast + 1))))
-        have hball0 := playSampleStep_track_ball hu0 hg0 hg1 (hδk.trans hδu)
-          (x₀ := xLast) (f₀ := f kLast) (t₁ := target) (δ := δ)
-        rw [← hf1] at hball0
-        have hcand_B : |cand - f (kLast + 1)| ≤ R_B := by
-          have h1 : |target - f (kLast + 1)| + |δ| / ctrl.gain ≤ R_B := by
-            have h2 : |δ| / ctrl.gain ≤ δ_max / ctrl.gain := div_le_div_of_nonneg_right hδk hg0.le
-            linarith
-          exact hball0.trans (max_le hxB h1)
-        have hgd : guard cand = true := hguard cand hcand_B
-        refine ⟨cand, ?_, hcand_B⟩
-        unfold playSampleStep
-        simp only [beq_self_eq_true, ↓reduceIte]
-        change (if guard cand = true then (some (kLast + 1, cand), some cand) else _) = _
-        simp only [hgd, ↓reduceIte]
-      · exact playSampleStep_resume_ball hu0.le hu_half (by omega) hRB_ge hxB htgt
-          (fun j hj1 hj2 => (hfstep j hj1 hj2).trans hδu) hguard
 
 /-- **Deterministic ratio bound for the raw observed miss fraction (`empProb_le_linear_split`):**
 for ANY `0 < α < 1`, ANY reference block count `N_comp > 0`, and ANY counts `B ≤ N` with
@@ -1331,8 +1274,8 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     | _, _, _ =>
         assocGet out.state.lastPlayed r none = initLast ∧ out.plays = [] := by
   intro orig1 initLast out
-  have hgen : ∀ (ref : ℕ) (refRead : ℝ) (l : Option (ℕ × ℝ)) (acc2 : List (ℕ × ℝ)) (ls : List ℕ),
-      ls.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
+  have hgen : ∀ (ref : ℕ) (refRead : ℝ) (l : Option (PlayMemory ℝ)) (acc2 : List (ℕ × ℝ)) (ls : List ℕ),
+      ls.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) j =>
         match (playSampleStep p.knobs.speedBound p.playout
             (stepAskedGuard cfg p h st r orig1 ref refRead j)
             (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
@@ -1378,7 +1321,7 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
         else match st.capRef with
           | none => (initLast, [])
           | some (ref, refRead, _) =>
-              outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) j =>
+              outs.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) j =>
                 match (playSampleStep p.knobs.speedBound p.playout
                     (stepAskedGuard cfg p h st r orig1 ref refRead j)
                     (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
@@ -1430,7 +1373,7 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
             rcases tri with ⟨ref, refRead, _⟩; dsimp only
             split_ifs
             · rfl
-            · refine congrArg (fun (q : Option (ℕ × ℝ) × List (ℕ × ℝ)) =>
+            · refine congrArg (fun (q : Option (PlayMemory ℝ) × List (ℕ × ℝ)) =>
                 (assocSet st.lastPlayed r q.1, q.2.reverse)) ?_
               congr 1; funext acc k
               unfold stepAskedGuard stepAskedTarget stepAskedSyncPair
@@ -1451,7 +1394,7 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
                     rcases pf with ⟨t1, t3, t4⟩; dsimp only
                     split_ifs
                     · rfl
-                    · refine congrArg (fun (q : Option (ℕ × ℝ) × List (ℕ × ℝ)) =>
+                    · refine congrArg (fun (q : Option (PlayMemory ℝ) × List (ℕ × ℝ)) =>
                         (assocSet st.lastPlayed r q.1, q.2.reverse)) ?_
                       congr 1; funext acc k
                       unfold stepAskedGuard stepAskedTarget stepAskedSyncPair
@@ -1469,7 +1412,7 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
 /-- **Abstract pathwise discontinuity & mute decomposition for ANY ball-tracking playback machine
 (`sum_discontinuityAt_and_muted_of_ball`):**
 Given a playback sequence `plays : ℕ → Option ℝ`, a reference trajectory `f : ℕ → ℝ`, an underlying
-algorithm-emitted sequence `alg : ℕ → Option ℝ` with running last-played state `last : ℕ → Option (ℕ × ℝ)`,
+algorithm-emitted sequence `alg : ℕ → Option ℝ` with running last-played state `last : ℕ → Option (PlayMemory ℝ)`,
 a tracking-ball predicate `inBall : ℕ → Prop` (`last k` is `none` or `some (kL, xL)` with `|xL - f kL| ≤ R_B`),
 a local good-sample predicate `Good : ℕ → Prop`, and a ball-break predicate `Break : ℕ → Prop` such that:
 1. On every `Good k ∧ ¬ Break k`:
@@ -1608,98 +1551,6 @@ theorem unifiedTightSolution_exists_handed_step [pop : WorldPrior ℝ] [TimingSu
   · rw [hmn, heq] at hm₀_gt; omega
   · have hbn : (σ.states w la n).handedNext = b := by rw [hmn, hinc] at hm₀_gt; omega
     exact ⟨n, hbn, by rwa [hbn] at he⟩
-
-/-- Sample-by-sample state recursion for `foldPlayStep` on contiguous indices `start + j`. -/
-def runPlayStep (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (start : ℕ)
-    (init : Option (ℕ × ℝ)) : ℕ → Option (ℕ × ℝ)
-  | 0 => init
-  | j + 1 =>
-      (playSampleStep u ctrl (g (start + j)) (t (start + j))
-        (runPlayStep u ctrl g t start init j) (start + j)).1
-
-private theorem runPlayStep_succ_shift (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
-    (start : ℕ) (init : Option (ℕ × ℝ)) (j : ℕ) :
-    runPlayStep u ctrl g t start init (j + 1)
-      = runPlayStep u ctrl g t (start + 1)
-          (playSampleStep u ctrl (g start) (t start) init start).1 j := by
-  induction j with
-  | zero => simp [runPlayStep]
-  | succ j ih =>
-      unfold runPlayStep
-      rw [ih]
-      have hadd : start + (j + 1) = start + 1 + j := by omega
-      rw [hadd]
-
-private theorem playAt_none_of_gt (ls : List (ℕ × ℝ)) (k : ℕ) (hgt : ∀ e ∈ ls, k < e.1) :
-    playAt ls k = none := by
-  induction ls with
-  | nil => rfl
-  | cons a rest ih =>
-      unfold playAt
-      have hne : decide (a.1 = k) = false := decide_eq_false (by have := hgt a List.mem_cons_self; omega)
-      simp only [List.find?_cons, hne]
-      exact ih fun e he => hgt e (List.mem_cons_of_mem _ he)
-
-/-- Exact correspondence between block `foldPlayStep` on `List.range' start len` and
-sample-by-sample `runPlayStep` + `playAt`. -/
-theorem foldPlayStep_range' (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
-    (start len : ℕ) (init : Option (ℕ × ℝ)) (acc2 : List (ℕ × ℝ)) :
-    let res := foldPlayStep u ctrl g t (init, acc2) (List.range' start len)
-    res.1 = runPlayStep u ctrl g t start init len
-      ∧ ∃ emitted : List (ℕ × ℝ),
-          res.2.reverse = acc2.reverse ++ emitted
-          ∧ (∀ e ∈ emitted, start ≤ e.1 ∧ e.1 < start + len)
-          ∧ ∀ j < len,
-              playAt emitted (start + j)
-                = (playSampleStep u ctrl (g (start + j)) (t (start + j))
-                    (runPlayStep u ctrl g t start init j) (start + j)).2 := by
-  induction len generalizing start init acc2 with
-  | zero =>
-      refine ⟨rfl, [], by simp [foldPlayStep], ?_, ?_⟩
-      · intro _ h; cases h
-      · intro _ hj; omega
-  | succ len ih =>
-      set p0 := playSampleStep u ctrl (g start) (t start) init start
-      have hfold_cons : foldPlayStep u ctrl g t (init, acc2) (List.range' start (len + 1))
-          = foldPlayStep u ctrl g t
-              (match p0.2 with | some x => (p0.1, (start, x) :: acc2) | none => (p0.1, acc2))
-              (List.range' (start + 1) len) := by
-        rw [List.range'_succ]; rfl
-      cases hp0 : p0.2 with
-      | none =>
-          obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 acc2
-          rw [hfold_cons, hp0]
-          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
-            emitted, hrev, fun e he => by have := hmem e he; omega, fun j hj => ?_⟩
-          cases j with
-          | zero =>
-              rw [Nat.add_zero, runPlayStep]
-              exact (playAt_none_of_gt emitted start fun e he => by have := hmem e he; omega).trans
-                hp0.symm
-          | succ j =>
-              have hadd : start + (j + 1) = start + 1 + j := by omega
-              rw [hadd, hpa j (by omega), ← hadd, runPlayStep_succ_shift]
-      | some x =>
-          obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 ((start, x) :: acc2)
-          rw [hfold_cons, hp0]
-          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
-            (start, x) :: emitted, ?_, ?_, fun j hj => ?_⟩
-          · rw [hrev]; simp [List.reverse_cons]
-          · intro e he
-            rcases List.mem_cons.mp he with rfl | he'
-            · omega
-            · have := hmem e he'; omega
-          · cases j with
-            | zero =>
-                rw [Nat.add_zero, runPlayStep]
-                unfold playAt; simp only [List.find?_cons, decide_true, Option.map_some]
-                exact hp0.symm
-            | succ j =>
-                have hadd : start + (j + 1) = start + 1 + j := by omega
-                have hne : decide (start = start + (j + 1)) = false := decide_eq_false (by omega)
-                unfold playAt; simp only [List.find?_cons, hne]
-                change playAt emitted (start + (j + 1)) = _
-                rw [hadd, hpa j (by omega), ← hadd, runPlayStep_succ_shift]
 
 /-- One-step evolution of `lastPlayed` for speaker `r`: ONLY an `.asked r b` step changes
 `assocGet stH.lastPlayed r none`! -/

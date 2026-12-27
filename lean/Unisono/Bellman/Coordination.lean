@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.Kernel
 public import Unisono.Solutions.Adaptive.UnifiedTightDevL2
-import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 import Unisono.Solutions.Adaptive.CodedRunMessages
 
@@ -318,7 +318,7 @@ theorem raw_deliveryOffer_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxL
     ∃ (i : Fin R → ℕ) (a : ℕ), (∀ r, raw r = Gd (i r) ∧ i r ≤ max 1 p.knobs.latGrid) ∧
       a ≤ max 1 p.knobs.latGrid ∧ ∀ (j : Fin R → ℕ) (b : ℕ),
       (∀ r, j r ≤ max 1 p.knobs.latGrid) → b ≤ max 1 p.knobs.latGrid →
-      cost i a - cost j b ≤ extra j - extra i + decisionHoldCharge cfg p edges tgt win prev := by
+      cost i a - cost j b ≤ extra j - extra i + netHoldCharge cfg p edges tgt win prev := by
   intro raw cost extra
   obtain ⟨i, hi⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgt win prev hs
   obtain ⟨a, ha', he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hi hm hs
@@ -336,10 +336,102 @@ theorem raw_deliveryOffer_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxL
     unfold cost extra
     rw [← sum_add_distrib]
     exact sum_congr rfl fun r _ => (price r (hj r) b).1
-  have h := chooseLevelsHystRaw_score_le cfg p edges tgt win prev
+  have h := chooseLevelsHystRaw_score_le_net cfg p edges tgt win prev
   change evalBayesErmScore cfg p (table) tgt raw ≤ _ at h
   rw [eq] at h
   linarith only [h, opt]
+
+omit [TimingSupport pop] in
+/-- The incumbent can always be kept. Deducting the improvement after
+pricing intermediate deadlines cannot increase the holding allowance. -/
+theorem netHold_le (prev : List (Fin R × ℝ)) :
+    netHoldCharge cfg p edges tgt win prev ≤ decisionHoldCharge cfg p edges tgt win prev := by
+  have h := refineLevels_spec cfg p (probeRenewal cfg p edges) prev
+    (chooseBayesErm cfg p edges tgt win) (chooseLevelsHystBase cfg p edges tgt win prev)
+    (evalBayesErmScore cfg p (table) tgt)
+  exact sub_le_self _ (sub_nonneg.mpr ((le_add_of_nonneg_right h.1).trans h.2.1))
+
+/-- Sum of the speakers' forecast miss probabilities at the last covered
+grid points. This uses the delivery probabilities before any pricing. -/
+def forecastMisses (x : Fin R → ℝ) : ℝ :=
+  ∑ r, ((risk) r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (x r)) 1
+
+/-- Sync and timing price left in the sender's score after separating
+the full price of a forecast miss, including the interruption proxy. -/
+def forecastTiming (x : Fin R → ℝ) : ℝ :=
+  evalBayesErmScore cfg p (table) tgt x -
+    forecastMissPrice cfg p * forecastMisses cfg p edges win x
+
+theorem forecastTiming_nonneg (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
+    (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
+    (hp : 0 ≤ forecastMissPrice cfg p) {x : Fin R → ℝ} (hx : x ∈ gridCommands p R) :
+    0 ≤ forecastTiming cfg p edges tgt win x := by
+  obtain ⟨j, hj⟩ := hx
+  obtain ⟨a, _, he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hj hm hs
+  unfold forecastTiming forecastMisses
+  rw [he, mul_sum, ← sum_sub_distrib]
+  refine sum_nonneg fun r _ => sub_nonneg.mpr ?_
+  rw [(hj r).1, gridFloorIdx_gridPoint hm (hj r).2]
+  have h := deliveryOffer_price cfg p edges tgt win hm ha hb hp r (hj r).2 a
+  refine le_trans ?_ h.1.symm.le
+  refine le_add_of_le_of_nonneg ?_ h.2.1
+  have hq := (speakerMissRisk_bounds cfg p edges r (win r) (hj r).2).2.1
+  have hl := (drain_grid_bounds p hm.le (hj r).2).1
+  exact le_add_of_nonneg_left (add_nonneg (mul_nonneg hs (sq_nonneg _))
+    (mul_nonneg (sub_nonneg.mpr hq) (add_nonneg (mul_nonneg ha hl) (mul_nonneg hb (sq_nonneg _)))))
+
+/-- The continuous descent limit can retain audio longer. Even after
+rounding down, it cannot increase the unpriced miss forecast. -/
+theorem forecastMisses_drain_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
+    (hs : 0 ≤ p.weights.sync) :
+    forecastMisses cfg p edges win (chooseLevelsHyst cfg p edges tgt win prev) ≤
+      forecastMisses cfg p edges win (chooseLevelsHystRaw cfg p edges tgt win prev) := by
+  obtain ⟨j, hj⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgt win prev hs
+  refine sum_le_sum fun r _ => ?_
+  let i := reachableIndex cfg p prev r (j r)
+  have h := reachableIndex_grid cfg p prev hm _ hj r
+  have hi : i ≤ max 1 p.knobs.latGrid := h.2
+  have hji : j r ≤ i := by
+    unfold i reachableIndex
+    split
+    · exact le_rfl
+    · exact le_max_left ..
+  let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let x := chooseLevelsHyst cfg p edges tgt win prev r
+  have he : gridSnap p x = Gd i := (chooseLevelsGrid_eq cfg p edges tgt win prev hm hs r).trans h.1
+  have hidx : idx x = i := by
+    have ht : idx (Gd (idx x)) = idx (Gd i) := congrArg idx he
+    rw [show idx (Gd (idx x)) = idx x from gridFloorIdx_gridPoint hm (gridFloorIdx_bound p x),
+      show idx (Gd i) = i from gridFloorIdx_gridPoint hm hi] at ht
+    exact ht
+  change ((risk) r).getD (idx x) 1 ≤ _
+  rw [hidx, (hj r).1, gridFloorIdx_gridPoint hm (hj r).2,
+    speakerMissRisk_getD_eq cfg p edges r (win r) hi,
+    speakerMissRisk_getD_eq cfg p edges r (win r) (hj r).2]
+  exact add_le_add (speakerEmpProbAt_antitone _ _ hji)
+    (modelMissRisk_antitone cfg p edges r (win r) hm hji)
+
+/-- Compare the issued deadlines against any joint grid offer. Only
+the difference in retained timing prices and the net hold can fund
+additional predicted misses. No accuracy assumption enters the comparison.
+Keep the price as a multiplier so zero weights are allowed. -/
+theorem applied_miss_price_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
+    (hs : 0 ≤ p.weights.sync) (hp : 0 ≤ forecastMissPrice cfg p)
+    {y : Fin R → ℝ} (hy : y ∈ gridCommands p R) :
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let applied := chooseLevelsHyst cfg p edges tgt win prev
+    let misses := forecastMisses cfg p edges win
+    let timing := forecastTiming cfg p edges tgt win
+    forecastMissPrice cfg p * (misses applied - misses y) ≤
+      timing y - timing raw + netHoldCharge cfg p edges tgt win prev := by
+  intro raw applied misses timing
+  obtain ⟨j, hj⟩ := hy
+  have h := (chooseLevelsHystRaw_score_le_net cfg p edges tgt win prev).trans
+    (add_le_add (forecast_min_le cfg p edges tgt win y hj hm hs) le_rfl)
+  have hq := mul_le_mul_of_nonneg_left (forecastMisses_drain_le cfg p edges tgt win prev hm hs) hp
+  unfold timing forecastTiming misses raw applied
+  rw [mul_sub]
+  linarith only [h, hq]
 
 end Delivered
 
@@ -368,7 +460,7 @@ theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
     (hp : 0 ≤ forecastMissPrice cfg p) :
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
     ∃ a : ℝ, ∑ r, p.weights.sync * (raw r - a)^2 ≤
-      missSpreadBudget cfg p + decisionHoldCharge cfg p edges tgt win prev := by
+      missSpreadBudget cfg p + netHoldCharge cfg p edges tgt win prev := by
   intro raw
   let price := forecastMissPrice cfg p
   let cost (r i : Fin R) (j : ℕ) :=
@@ -390,7 +482,7 @@ theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
   · intro i
     change (∑ r, s r) + (∑ r, cost r r (j r)) ≤ _
     rw [← score]
-    refine (chooseLevelsHystRaw_score_le cfg p edges tgt win prev).trans (add_le_add ?_ le_rfl)
+    refine (chooseLevelsHystRaw_score_le_net cfg p edges tgt win prev).trans (add_le_add ?_ le_rfl)
     refine (chooseBayesErm_le_any_grid cfg p edges tgt win (hj i).2
       (fun _ => (hj i).2) hm hs).trans_eq ?_
     refine sum_congr rfl fun r _ => ?_
@@ -535,6 +627,38 @@ theorem commandLimit_valid : 0 ≤ U ∧ U ≤ kn.maxLat :=
   commandLimit_bounds cfg tp hk.maxLat_pos.le (miss_nonneg dep la c)
 
 include hk in
+/-- At a commitment on any UnifiedWorld trajectory, the same switch
+allowance pays for the posted fill and the excess predicted misses after
+crediting timing. The history is the sender's actual report window. -/
+theorem sender_miss_price_le (n : ℕ) {y : Fin R → ℝ} (hy : y ∈ gridCommands tp R) :
+    let s := stAt n
+    let t := stAt (n+1)
+    let win := decisionStats tp s t
+    let misses := forecastMisses cfg tp t.edges win
+    let timing := forecastTiming cfg tp t.edges t.lastTarget win
+    let raw := chooseLevelsHystRaw cfg tp t.edges t.lastTarget win s.levels
+    let posted := largeStepPrice cfg tp (probeRenewal cfg tp t.edges) s.levels raw
+    committed s t = true →
+      0 ≤ timing raw ∧
+      forecastMissPrice cfg tp * (misses (fun r => assocGet t.levels r 0) - misses y) +
+        timing raw - timing y + posted ≤ switchAllowance cfg tp t.edges t.lastTarget win s.levels := by
+  intro s t win misses timing raw posted hc
+  have hp := miss_nonneg dep la c (kn := kn)
+  have hs : 0 ≤ (tp).weights.sync := c.sync.coe_nonneg
+  have hx : raw ∈ gridCommands tp R := chooseLevelsHystRaw_grid_mem cfg tp t.edges t.lastTarget win s.levels hs
+  refine ⟨forecastTiming_nonneg cfg tp t.edges t.lastTarget win hk.maxLat_pos hs
+    c.latency.coe_nonneg c.tracking.coe_nonneg hp hx, ?_⟩
+  have he : (fun r => assocGet t.levels r 0) =
+      chooseLevelsHyst cfg tp t.edges t.lastTarget win s.levels :=
+    sender_commit_eq dep la c kn W n hc
+  rw [he]
+  refine le_trans (add_le_add ?_ le_rfl)
+    (hold_add_largeStep_le dep la c hk t.edges t.lastTarget win s.levels)
+  have h := applied_miss_price_le cfg tp t.edges t.lastTarget win s.levels hk.maxLat_pos hs hp hy
+  unfold misses timing raw
+  linarith only [h]
+
+include hk in
 private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ))
     (hn : ∀ r, 0 ≤ assocGet prev r 0) (ht : 0 ≤ tgt) (hs : 0 < (tp).weights.sync)
@@ -562,7 +686,8 @@ private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
       (Real.sqrt_nonneg _)
   · rw [min_eq_right h]
     obtain ⟨a, ha⟩ := raw_sync_le_misses cfg tp edges tgt win prev (Fin.pos i) hk.maxLat_pos hs.le hmp
-    exact half_distance raw hs (ha.trans (add_le_add le_rfl hh)) i j
+    have hn := (netHold_le cfg tp edges tgt win prev).trans hh
+    exact half_distance raw hs (ha.trans (add_le_add le_rfl hn)) i j
 
 omit [TimingSupport pop] in
 private theorem step_target (config : AlgConfig H R ℝ) (params : DerivedParams ℝ)

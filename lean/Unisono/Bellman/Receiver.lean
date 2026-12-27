@@ -1,0 +1,363 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.Overflow
+public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
+public import Unisono.Model.Regulation
+
+/-!
+# What the receiver can guarantee about speed changes
+
+One nominal step uses a quadratic continuation. Actual incurred roughness
+uses the two device clocks. The comparison with all causal policies needs
+both the charge for settled steps and the residual continuation loss.
+-/
+
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.Unified
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ}
+
+section Regulation
+open Unisono.Model.Regulation
+
+private theorem frac (n : ℤ) (d : ℕ) : (sQ n d : ℝ) = n / (d : ℝ) := rfl
+
+/-- The cancellation-free expression in the shared kernel implements
+the gain from the infinite-horizon scalar regulation problem. -/
+theorem regulationGain_eq {a : ℝ} (ha : 0 < a) :
+    regulationGain (a^2) = gainFor a := by
+  let y := modulusSum a
+  let r := Real.sqrt (a^2 * y)
+  have hy : 0 < y := by unfold y modulusSum; positivity
+  have hquad : y^2 - 4 = a^2 * y := by
+    unfold y modulusSum
+    have hs := Real.sq_sqrt (show 0 ≤ a^4 + 16 by positivity)
+    linear_combination hs / 4
+  have hr : 0 ≤ r := Real.sqrt_nonneg _
+  have hr2 : r^2 = y^2 - 4 := hquad.symm ▸ Real.sq_sqrt (by positivity : 0 ≤ a^2 * y)
+  have hmod : modulus a = (y-r)/2 := by
+    change (y - Real.sqrt (y^2 - 4)) / 2 = _
+    rw [hquad]
+  have he : (1 / 2 : ℝ) * (a^2 + Real.sqrt (a^2 * a^2 + 16)) = y := by
+    unfold y modulusSum
+    rw [show a^2 * a^2 = a^4 by ring]
+    ring
+  change (let y' := (sQ 1 2 : ℝ) * (a^2 + Real.sqrt (a^2 * a^2 + sQ 16 1))
+          let r' := Real.sqrt (a^2 * y')
+          (r'+r')/(y'+r')) = 1 - modulus a ^ 2
+  norm_num only [frac, Int.cast_ofNat, Int.cast_one, Nat.cast_ofNat, Nat.cast_one, div_one]
+  rw [he,hmod]
+  change (r + r) / (y + r) = 1 - ((y - r) / 2)^2
+  rw [div_eq_iff (by positivity : y + r ≠ 0)]
+  linear_combination ((r-y)/4) * hr2
+
+/-- The actual gain prices position in frames and change of advance
+in frames per slot. Both prices remain symbolic. -/
+theorem receiver_weight (cfg : AlgConfig H R ℝ) (w : EvalWeights ℝ)
+    (hr : 0 < cfg.rate) (hp : 0 < staticPrice R w) (hq : 0 < w.roughness) :
+    let g := playoutGain cfg (staticPrice R w) w.roughness
+    0 < g ∧ g < 1 ∧ weight g = (staticPrice R w / w.roughness) / cfg.rate^4 := by
+  let z := Real.sqrt (staticPrice R w / w.roughness) / (cfg.rate * cfg.rate)
+  have hz : 0 < z := by unfold z; positivity
+  have ha := Real.sqrt_pos.mpr hz
+  have he : playoutGain cfg (staticPrice R w) w.roughness = gainFor (Real.sqrt z) := by
+    rw [playoutGain_real,ite_eq_left hp,ite_eq_left hq,← regulationGain_eq ha,Real.sq_sqrt hz.le]
+  dsimp only
+  rw [he,weight_gainFor ha]
+  refine ⟨gainFor_pos ha,gainFor_lt_one ha,?_⟩
+  rw [show Real.sqrt z ^ 4 = (Real.sqrt z ^ 2)^2 by ring,Real.sq_sqrt hz.le]
+  unfold z
+  rw [div_pow,Real.sq_sqrt (div_pos hp hq).le]
+  ring
+
+/-- The previous pace is v. Both projections are onto intervals
+containing v in pace coordinates. The variational inequality holds for
+any alternative change w satisfying both constraints. -/
+private theorem projection_sign {u g v w : ℝ} (e : ℝ) (hw : |v+w| ≤ u)
+    (hd : |w| ≤ g*(u+u)) :
+    let a := regulatedPace u g v e - v
+    (a-w) * (a-law g (e,v)) ≤ 0 := by
+  let l := law g (e,v)
+  let r := g * (u+u)
+  let d := max (-r) (min r l)
+  let p := max (-u) (min u (v+d))
+  have eq : regulatedPace u g v e = p := by
+    have h2 : (sQ 2 1 : ℝ) = 2 := by norm_num [frac]
+    change max (-u) (min u (v + max (-r) (min r (g*g/(sQ 2 1-g)*e-g*v)))) = _
+    rw [h2, ← sq]
+    rfl
+  dsimp only
+  rw [eq]
+  obtain ⟨hw₁, hw₂⟩ := abs_le.mp hw
+  obtain ⟨hd₁, hd₂⟩ := abs_le.mp hd
+  rcases lt_trichotomy (p-v) w with h | h | h
+  · have hlt : v+d < v+w := by
+      by_contra! hn
+      have hle : v+w ≤ p := le_max_of_le_right (le_min hw₂ hn)
+      linarith
+    have hd' : d < w := by linarith
+    have hl : l ≤ d := by
+      have hr : d < r := hd'.trans_le hd₂
+      exact le_max_of_le_right (le_min (le_of_not_gt fun h' =>
+        hr.not_ge (le_max_of_le_right (le_min le_rfl h'.le))) le_rfl)
+    exact mul_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr h.le) (sub_nonneg.mpr
+      (le_sub_iff_add_le'.mpr (le_max_of_le_right (le_min
+        ((add_le_add_right hl v).trans (hlt.le.trans hw₂)) (add_le_add_right hl v)))))
+  · rw [h,sub_self,zero_mul]
+  · have hlt : v+w < v+d := by
+      by_contra! hn
+      have hle : p ≤ v+w := max_le hw₁ ((min_le_right ..).trans hn)
+      linarith
+    have hd' : w < d := by linarith
+    have hl : d ≤ l := by
+      have hr : -r < d := hd₁.trans_lt hd'
+      exact max_le (le_of_not_gt fun h' =>
+        hr.not_ge (max_le le_rfl ((min_le_right ..).trans h'.le))) (min_le_right ..)
+    exact mul_nonpos_of_nonneg_of_nonpos (sub_nonneg.mpr h.le) (sub_nonpos.mpr
+      (sub_le_iff_le_add'.mpr (max_le (hw₁.trans (hlt.le.trans (add_le_add_right hl v)))
+        ((min_le_right ..).trans (add_le_add_right hl v)))))
+
+/-- At an accepted continuous step, using the local estimate instead
+of the desired position costs at most a squared estimation error in the
+nominal one-step Bellman comparison. The alternative may use the true
+position. It must obey the same speed and change limits. This statement
+does not price a rejection, a restart or a revision to the continuation. -/
+theorem receiver_step_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
+    {x y v target : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired w : ℝ)
+    (hw : |v+w| ≤ u) (hd : |w| ≤ ctrl.gain * (u+u)) :
+    let g := ctrl.gain
+    let state := (desired-(x+1),v)
+    let a := y-(x+1)-v
+    cost g state a + Unisono.Model.Regulation.value g (next state a 0) ≤
+      cost g state w + Unisono.Model.Regulation.value g (next state w 0) +
+        (gainE g * (target-desired))^2 / (1-g) := by
+  intro g state a
+  rw [cost_add_value hg hg', cost_add_value hg hg', add_assoc, ← add_div]
+  refine add_le_add le_rfl (div_le_div_of_nonneg_right ?_ (sub_pos.mpr hg').le)
+  have he : a = regulatedPace u g v (target-(x+1)) - v := by
+    simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hstep
+    split at hstep
+    · cases hstep
+      exact congrArg (· - v) (add_sub_cancel_left _ _)
+    · cases hstep
+  have hv := projection_sign (target-(x+1)) hw hd
+  dsimp only at hv
+  rw [← he] at hv
+  have hdiff : law g (target-(x+1),v) = law g state + gainE g * (target-desired) := by
+    dsimp only [law,state]
+    ring
+  rw [hdiff] at hv
+  nlinarith only [hv, sq_nonneg (a-w-gainE g*(target-desired))]
+
+end Regulation
+
+section Handover
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights) (L : ℝ≥0) (n : ℕ)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
+local notation "S" => unifiedTightSolution dep la c kn
+
+/-- The next continuous step already ends by this handover. Every
+endpoint needed to evaluate this part of the six-term score is fixed.
+The last step before a gap remains in the continuation account. -/
+def settledSmooth (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
+    (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
+  if (w.speaker r).out (k+2) ≤ w.source.handed b ∧ PlaysContinuously (f r) (k+1)
+  then smoothRoughness w f r k else 0
+
+omit [DecidableEq H] pop in
+private theorem settledSmooth_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
+    (r : Fin R) (k : ℕ) : settledSmooth w f b r k ≤ smoothRoughness w f r k := by
+  unfold settledSmooth
+  split
+  · exact le_rfl
+  · exact zero_le
+
+omit [DecidableEq H] pop in
+private theorem output_mono (w : World H R) {x y : Fin R → ℕ → ℝ≥0∞}
+    (h : ∀ r k, x r k ≤ y r k) (T : Time) :
+    w.accruedOutputs x T ≤ w.accruedOutputs y T := by
+  refine mul_le_mul_right (sum_le_sum fun r _ => tsum_le_tsum fun k => ?_) _
+  split
+  · exact h _ _
+  · exact le_rfl
+
+/-- Give settled smooth steps first claim on the clipping budget.
+The cap and denominator are the very ones used by Bellman.price. -/
+def smoothDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+  ∫⁻ p, let w := unifiedWorld dep p
+        min (cap dep c L) ((c.roughness * w.accruedOutputs
+          (settledSmooth w (τ.val.plays w la) b) n) / ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
+
+theorem smoothDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
+    smoothDebit dep la c L n b τ ≤ price dep la c L n τ.val := by
+  refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right ?_ _)
+  let w := unifiedWorld dep p
+  let f := τ.val.plays w la
+  have h : w.accruedOutputs (settledSmooth w f b) n ≤ w.accruedOutputs (w.roughnessCost f) n := by
+    refine output_mono w (fun r k => (settledSmooth_le w f b r k).trans ?_) _
+    unfold smoothRoughness
+    split
+    · exact le_rfl
+    · exact zero_le
+  exact (mul_le_mul_right h _).trans (le_add_right (le_add_right (le_add_left le_rfl)))
+
+theorem smoothDebit_mono (τ : Policy dep la c kn) :
+    Monotone fun b => smoothDebit dep la c L n b τ := by
+  intro b b' hb
+  refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right
+    (mul_le_mul_right (output_mono (unifiedWorld dep p) (fun r k => ?_) _) _) _)
+  unfold settledSmooth
+  split
+  · rename_i h
+    rw [ite_eq_left ⟨h.1.trans ((unifiedWorld dep p).source.handed_mono hb), h.2⟩]
+  · exact zero_le
+
+variable [Fintype H]
+
+/-- Although the continuation can change the next speed across a
+break, it cannot change any of the settled triples. -/
+theorem smoothDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
+    (hτ : before dep la c hk B τ) :
+    smoothDebit dep la c L n b τ = smoothDebit dep la c L n b (live dep la c hk) := by
+  refine lintegral_congr fun p => ?_
+  let w := unifiedWorld dep p
+  let x := (S).plays w la
+  let y := τ.val.plays w la
+  have he : settledSmooth w y b = settledSmooth w x b := by
+    funext r k
+    unfold settledSmooth
+    by_cases ht : (w.speaker r).out (k+2) ≤ w.source.handed b
+    · have hs (i) (hi : i ≤ k+2) : y r i = x r i :=
+        CodedSolution.plays_eq_of_states (hτ.1 p) r i
+          (((w.speaker r).out_strictMono.monotone hi).trans (ht.trans
+            ((w.source.handed_mono hb).trans (handover_facts dep la c hk p B).1.ge)))
+      have hc : PlaysContinuously (y r) (k+1) ↔ PlaysContinuously (x r) (k+1) := by
+        unfold PlaysContinuously
+        rw [hs _ (by omega), hs _ le_rfl]
+      simp only [ht, true_and, hc]
+      split
+      · rename_i hj
+        unfold smoothRoughness
+        rw [hs k (by omega), hs (k+1) (by omega), hs (k+2) le_rfl,
+          w.roughnessCost_eq_of_prefix hs (Nat.lt_succ_self k) hj]
+      · rfl
+    · simp only [ht,false_and,↓reduceIte]
+  change min _ (c.roughness * w.accruedOutputs (settledSmooth w y b) n / _) =
+    min _ (c.roughness * w.accruedOutputs (settledSmooth w x b) n / _)
+  rw [he]
+
+/-- Remove only this interval's newly settled smooth cost from each
+candidate's own price. Both continuation searches optimize the new price.
+Availability failures, breaks, speeds across gaps, clock alignment,
+tracking, latency and the effect on future decisions are still charged. -/
+def residualPrice (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+  price dep la c L n τ.val -
+    (smoothDebit dep la c L n (b+1) τ - smoothDebit dep la c L n b τ)
+
+def residualBetween (b : ℕ) : ℝ≥0∞ :=
+  (⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, residualPrice dep la c L n b τ) -
+  (⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, residualPrice dep la c L n b τ)
+
+local notation "D" => fun j => smoothDebit dep la c L n j (live dep la c hk)
+
+/-- Re-optimizing may change the minimizing policy. This inequality
+does not assume the existence of a minimizer or splice on hidden data. -/
+theorem betweenLoss_le_receiver (b : ℕ) :
+    betweenLoss dep la c L n hk b ≤ residualBetween dep la c L n hk b + ((D) (b+1) - (D) b) := by
+  let next := ⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, residualPrice dep la c L n b τ
+  let now := ⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, residualPrice dep la c L n b τ
+  have hv : value dep la c L n hk (b+1) ≤ next + ((D) (b+1) - (D) b) := by
+    unfold next
+    simp only [ENNReal.iInf_add]
+    refine le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ (iInf_le_of_le h ?_)
+    unfold residualPrice
+    rw [← smoothDebit_eq_of_before dep la c L n hk le_rfl h,
+      ← smoothDebit_eq_of_before dep la c L n hk (Nat.le_succ b) h]
+    exact (tsub_add_cancel_of_le ((tsub_le_self ..).trans
+      (smoothDebit_le_price dep la c L n _ τ))).ge
+  have hq : now ≤ chosenValue dep la c L n hk b :=
+    le_iInf fun τ => le_iInf fun h =>
+      iInf_le_of_le τ (iInf_le_of_le h (tsub_le_self ..))
+  refine tsub_le_iff_right.mpr (hv.trans ?_)
+  rw [add_right_comm]
+  exact add_le_add (tsub_le_iff_right.mp (tsub_le_tsub_left hq next)) le_rfl
+
+/-- Only the continuation comparisons remaining after the receiver
+charge has been removed. The initial and sender terms are unchanged. -/
+def residualDecisions : ℝ≥0∞ :=
+  initialLoss dep la c L n hk +
+    ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
+      (senderLoss dep la c L n hk b + residualBetween dep la c L n hk b)
+
+/-- A long sequence of handovers pays one prefix charge, not a
+worst-case allowance times the number of decisions. -/
+theorem decisionLosses_le_receiver :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+      residualDecisions dep la c L n hk + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) := by
+  have hsum (B : ℕ) : (∑ j ∈ range B, ((D) (j+1) - (D) j)) ≤ (D) B := by
+    induction B with
+    | zero => simp
+    | succ B ih =>
+      rw [sum_range_succ]
+      exact (add_le_add ih le_rfl).trans_eq (add_tsub_cancel_of_le
+        (smoothDebit_mono dep la c L n (live dep la c hk) B.le_succ))
+  unfold decisionLosses residualDecisions
+  refine le_trans (add_le_add le_rfl (sum_le_sum fun j _ =>
+    add_le_add le_rfl (betweenLoss_le_receiver dep la c L n hk j))) ?_
+  simp only [← add_assoc]
+  rw [sum_add_distrib, ← add_assoc]
+  exact add_le_add le_rfl (hsum _)
+
+/-- The prefix charge has a full-prior, infinite-horizon upper bound
+independent of the clipping level. The only dependence on the controller
+is through its actual change limit and the speed interval. -/
+theorem smoothDebit_limsup_le (B : ℕ → ℕ) :
+    limsup (fun j => smoothDebit dep la c L j (B j) (live dep la c hk)) atTop ≤
+      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) := by
+  let a (p : UnifiedSpace H R) (T : Time) :=
+    let w := unifiedWorld dep p
+    w.accruedOutputs (smoothRoughness w ((S).plays w la)) T
+  have h := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
+    (fun p t => (c.roughness : ℝ≥0∞) * a p t) tendsto_natCast_atTop_atTop
+    (obs := fun j p => let w := unifiedWorld dep p
+                       min (cap dep c L) ((c.roughness * w.accruedOutputs
+                         (settledSmooth w ((S).plays w la) (B j)) j) / ENNReal.ofReal (j : ℝ)))
+    (e := fun _ => 0) (Eventually.of_forall fun p j => by
+      rw [add_zero]
+      exact (min_le_right ..).trans (ENNReal.div_le_div_right
+        (mul_le_mul_right (output_mono _ (settledSmooth_le _ _ _) _) _) _))
+  simp only [limsup_const, add_zero, lintegral_const_mul' _ _ ENNReal.coe_ne_top] at h
+  exact h.trans ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+    (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _))
+
+/-- An unconditional comparison with every admissible network policy.
+Only continuous roughness has been bounded here. A small overall gap
+still requires bounding the residual optimizations. -/
+theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn)) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_receiver dep la c l j hk)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (smoothDebit_limsup_le dep la c l hk _))
+
+end Handover
+end Unisono.Solutions.Tight.Bellman

@@ -7,15 +7,12 @@ public import Unisono.Solutions.Adaptive.UnifiedOutputCount
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
 
 /-!
-# Core Probabilistic Infrastructure, LQR Lyapunov, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
+# Core Probabilistic Infrastructure, Roughness & Renewal-Cox Bridge (`UnifiedTightProbCore`)
 
 Frame counts and the continuous-playback roughness estimate use the supplied
 law. The renewal lemma states its own load hypotheses.
 
-1. **Section 1 (`LqrLyapunov`):**
-   - `playSampleStep_track_ball`: contracting-ball Lyapunov invariant for the speed-bounded
-     playout regulator (`|x₁ - f₁| ≤ max |x₀ - f₀| (|t₁ - f₁| + |δ| / g)` whenever `|δ| ≤ u / 2`),
-     eliminating `1/g` noise amplification on the good event.
+1. **Section 1 (`GuardCap`):**
    - `tight_sync_tracking_bad_cap`: combines `unifiedTightSolution_played_lat_sub_lvl_le` with
      `tightParams_syncErrGate_sq_mul_le` to bound `(c.sync + c.tracking) * (2 * syncErrGate)² ≤
      c.missed * dep.rate` unconditionally on bad events.
@@ -28,7 +25,7 @@ law. The renewal lemma states its own load hypotheses.
      per-sample expectation bound into an unconditional `longRun` `accruedOutputs` bound (handling
      the extra samples before time zero as an integrable startup charge).
 3. **Section 3 (`UnifiedTightRoughness`):**
-   - `tightSmoothRoughRate` accounts for interior samples and block boundaries separately.
+   - `tightSmoothRoughRate` uses one pace bound across all continuous triples.
    - `unifiedTightSolution_longRun_smooth_le`: full-prior bound for triples of plays.
 4. **Section 4 (`SwitchedCoxRenewalChebyshev`):**
    - `switchedCox_backlog_gt_renewal_noLoad_le`: combines `switchedCox_backlog_gt_renewal_le`
@@ -54,104 +51,9 @@ open Unisono.Solutions.Adaptive.Unified (longRun_add_le longRun_const_mul_le lon
 
 variable {H : Type} {R : ℕ}
 
-/-! ## Section 1: Contracting-Ball LQR Lyapunov Lemma & Bad-Event `syncErrGate` Cap -/
+/-! ## Section 1: Bad-Event `syncErrGate` Cap -/
 
-section LqrLyapunov
-
-/-- **Contracting-ball Lyapunov step for `playSampleStep` (`playSampleStep_track_ball`):**
-when tracking a true linear reference trajectory `f₁ = f₀ + 1 + δ` with `|δ| ≤ u / 2` and gain
-`0 < g ≤ 1`, one clamped LQR step `x₁ = x₀ + 1 + max (-u) (min u (g * (t₁ - (x₀ + 1))))`
-satisfies `|x₁ - f₁| ≤ max |x₀ - f₀| (|t₁ - f₁| + |δ| / g)` (zero `1 / g` blowup on target
-noise `η₁ = t₁ - f₁`, and strict `u / 2` contraction whenever clamped!). -/
-theorem playSampleStep_track_ball {u g x₀ f₀ t₁ δ : ℝ}
-    (hu : 0 < u) (hg0 : 0 < g) (hg1 : g ≤ 1) (hδ : |δ| ≤ u / 2) :
-    let x₁ := x₀ + 1 + max (-u) (min u (g * (t₁ - (x₀ + 1))))
-    let f₁ := f₀ + 1 + δ
-    |x₁ - f₁| ≤ max |x₀ - f₀| (|t₁ - f₁| + |δ| / g) := by
-  intro x₁ f₁
-  set z₀ := x₀ - f₀
-  set η := t₁ - f₁
-  set A := |η| + |δ| / g
-  have hA_nn : 0 ≤ A := add_nonneg (abs_nonneg η) (div_nonneg (abs_nonneg δ) hg0.le)
-  have hδ_abs := abs_le.mp hδ
-  have hdiff : t₁ - (x₀ + 1) = δ + η - z₀ := by dsimp only [z₀, η, f₁]; ring
-  set corr := g * (δ + η - z₀)
-  have hcorr_eq : g * (t₁ - (x₀ + 1)) = corr := by rw [hdiff]
-  have hx1_sub : x₁ - f₁ = z₀ - δ + max (-u) (min u corr) := by
-    dsimp only [x₁, f₁, z₀]; rw [hcorr_eq]; ring
-  rw [hx1_sub]
-  rcases le_total corr u with hcu | huc
-  · rcases le_total (-u) corr with hnu | hun
-    · -- Case 1: unclamped (`-u ≤ corr ≤ u`)
-      rw [min_eq_right hcu, max_eq_right hnu]
-      have hlin : z₀ - δ + corr = (1 - g) * z₀ + g * η - (1 - g) * δ := by
-        dsimp only [corr]; ring
-      rw [hlin]
-      have h1g : 0 ≤ 1 - g := sub_nonneg.mpr hg1
-      have hδ_g : (1 - g) * |δ| ≤ g * (|δ| / g) := by
-        rw [mul_div_cancel₀ _ hg0.ne']
-        exact mul_le_of_le_one_left (abs_nonneg δ) (by linarith)
-      have habs : |(1 - g) * z₀ + g * η - (1 - g) * δ|
-          ≤ (1 - g) * |z₀| + g * |η| + (1 - g) * |δ| := by
-        have h1 := abs_sub ((1 - g) * z₀ + g * η) ((1 - g) * δ)
-        have h2 := abs_add_le ((1 - g) * z₀) (g * η)
-        rw [abs_mul, abs_of_nonneg h1g] at h1
-        rw [abs_mul, abs_of_nonneg h1g, abs_mul, abs_of_nonneg hg0.le] at h2
-        linarith
-      have hconv : (1 - g) * |z₀| + g * A ≤ max |z₀| A := by
-        have h1 : (1 - g) * |z₀| ≤ (1 - g) * max |z₀| A :=
-          mul_le_mul_of_nonneg_left (le_max_left _ _) h1g
-        have h2 : g * A ≤ g * max |z₀| A :=
-          mul_le_mul_of_nonneg_left (le_max_right _ _) hg0.le
-        linarith
-      dsimp only [A] at hconv ⊢
-      linarith
-    · -- Case 2: lower clamped (`corr ≤ -u`)
-      rw [min_eq_right (hun.trans (by linarith)), max_eq_left hun]
-      have hlt_corr : δ + η - z₀ ≤ -u := by
-        have h1 : g * (δ + η - z₀) ≤ -u := hun
-        have h2 : δ + η - z₀ ≤ (-u) / g := (le_div_iff₀' hg0).mpr h1
-        have h3 : (-u) / g ≤ -u := by
-          rw [div_le_iff₀ hg0]; nlinarith
-        linarith
-      have hlo : -A ≤ z₀ - δ - u := by
-        have : -|η| ≤ η := neg_abs_le η
-        have : 0 ≤ |δ| / g := div_nonneg (abs_nonneg δ) hg0.le
-        dsimp only [A]; linarith
-      have hhi : z₀ - δ - u ≤ |z₀| := by
-        have : z₀ ≤ |z₀| := le_abs_self z₀
-        linarith
-      rw [abs_le]
-      exact ⟨(neg_le_neg (le_max_right _ _)).trans hlo, hhi.trans (le_max_left _ _)⟩
-  · -- Case 3: upper clamped (`u ≤ corr`)
-    rw [min_eq_left huc, max_eq_right (by linarith : -u ≤ u)]
-    have hgt_corr : u ≤ δ + η - z₀ := by
-      have h1 : u ≤ g * (δ + η - z₀) := huc
-      have h2 : u / g ≤ δ + η - z₀ := (div_le_iff₀' hg0).mpr h1
-      have h3 : u ≤ u / g := by
-        rw [le_div_iff₀ hg0]; nlinarith
-      linarith
-    have hhi : z₀ - δ + u ≤ A := by
-      have : η ≤ |η| := le_abs_self η
-      have : 0 ≤ |δ| / g := div_nonneg (abs_nonneg δ) hg0.le
-      dsimp only [A]; linarith
-    have hlo : -|z₀| ≤ z₀ - δ + u := by
-      have : -|z₀| ≤ z₀ := neg_abs_le z₀
-      linarith
-    rw [abs_le]
-    exact ⟨(neg_le_neg (le_max_left _ _)).trans hlo, hhi.trans (le_max_right _ _)⟩
-
-/-- Lifts `playSampleStep_track_ball` directly to a played continuous step of `playSampleStep`. -/
-theorem playSampleStep_track_ball_of_eq {u : ℝ} {ctrl : Playout ℝ}
-    {guard : ℝ → Bool} {t₁ x₀ x₁ f₀ δ : ℝ} {k : ℕ}
-    (hu : 0 < u) (hg0 : 0 < ctrl.gain) (hg1 : ctrl.gain ≤ 1) (hδ : |δ| ≤ u / 2)
-    (hstep : (playSampleStep u ctrl guard t₁ (some (k, x₀)) (k + 1)).2 = some x₁) :
-    |x₁ - (f₀ + 1 + δ)| ≤ max |x₀ - f₀| (|t₁ - (f₀ + 1 + δ)| + |δ| / ctrl.gain) := by
-  unfold playSampleStep at hstep
-  simp only [beq_self_eq_true, ↓reduceIte] at hstep
-  split_ifs at hstep with hgd
-  · injection hstep with hx1; subst hx1
-    exact playSampleStep_track_ball hu hg0 hg1 hδ
+section GuardCap
 
 /-- **Bad-event `syncErrGate` quadratic cost cap (`tight_sync_tracking_bad_cap`):**
 for ANY deployment, positive `c.sync + c.tracking` and `c.missed`, and valid `knobs`,
@@ -191,7 +93,7 @@ theorem tight_sync_tracking_lqrGuard_cap [DecidableEq H] (dep : Deployment H R) 
           mul_le_mul_of_nonneg_left h1 hsq
     _ = (knobs.lqrGateFrac ^ 2 / 4) * ((c.missed : ℝ) * dep.rate) := by ring
 
-end LqrLyapunov
+end GuardCap
 
 /-! ## Section 2: Master Fubini-to-`longRun` & Tail-Uniform Accrued Cost Lemmas -/
 
@@ -545,15 +447,14 @@ section UnifiedTightRoughness
 set_option linter.concreteInstances false
 
 set_option linter.concreteInstances false in
-/-- Separate pace changes at block boundaries from the sampled wander
+/-- Separate changes in commanded pace from the sampled wander
 of the two devices and their hosts. -/
 def tightSmoothRoughRate [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   let rOut := dep.rate * Real.exp maxClockLogRate
   let u := knobs.speedBound
-  let capInt := tightInteriorPaceCap dep lookahead c knobs
-  let bMin := (tightMinOutBlock dep : ℝ)
-  (2 * dep.rate * Real.exp (5 * maxClockLogRate) * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
+  let capInt := tightPaceCap dep lookahead c knobs
+  (2 * dep.rate * Real.exp (5 * maxClockLogRate) * capInt ^ 2
     + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
       * ((R : ℝ) * wanderPairSq) / dep.rate) * rOut
 
@@ -562,10 +463,10 @@ independent of the cost unit. Discontinuities are charged separately. -/
 theorem tightSmoothRoughRate_scale [WorldPrior ℝ] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c d : Weights) (knobs : TightKnobs ℝ)
     {a : ℝ} (ha : 0 < a)
-    (hp : (d.sync : ℝ) + d.tracking = a * (c.sync + c.tracking : ℝ))
+    (hp : staticPrice R (EvalWeights.ofWeights d) = a * staticPrice R (EvalWeights.ofWeights c))
     (hr : (d.roughness : ℝ) = a * c.roughness) :
     tightSmoothRoughRate dep lookahead d knobs = tightSmoothRoughRate dep lookahead c knobs := by
-  simp only [tightSmoothRoughRate, tightInteriorPaceCap,
+  simp only [tightSmoothRoughRate, tightPaceCap,
     tightParams_gain_scale dep lookahead c d knobs ha hp hr]
 
 set_option linter.concreteInstances false in
@@ -575,7 +476,6 @@ theorem tightSmoothRoughRate_nonneg [WorldPrior ℝ] [DecidableEq H] (dep : Depl
   unfold tightSmoothRoughRate
   have := Unisono.Solutions.Adaptive.Unified.wanderPairSq_nonneg
   have hrp : 0 < dep.rate := dep.rate_pos
-  have hbMin : 0 < (tightMinOutBlock dep : ℝ) := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hu : 0 ≤ knobs.speedBound := hk.speedBound_nonneg
   positivity
 
@@ -593,14 +493,11 @@ theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSup
   set σ := unifiedTightSolution dep lookahead c knobs
   set rOut : ℝ := dep.rate * Real.exp maxClockLogRate
   set u : ℝ := knobs.speedBound
-  set capInt : ℝ := tightInteriorPaceCap dep lookahead c knobs
-  set bMin : ℝ := (tightMinOutBlock dep : ℝ)
+  set capInt : ℝ := tightPaceCap dep lookahead c knobs
   set c1 : ℝ := 2 * dep.rate * Real.exp (5 * maxClockLogRate)
-    * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
+    * capInt ^ 2
   set c2 : ℝ := 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate) / dep.rate
-  set cConst : ℝ := 6 * dep.rate * Real.exp (5 * maxClockLogRate) * (2 * u) ^ 2
   have hrp : 0 < dep.rate := dep.rate_pos
-  have hbMin_pos : 0 < bMin := Nat.cast_pos.mpr (tightMinOutBlock_pos dep)
   have hu0 : 0 ≤ u := hk.speedBound_nonneg
   have hrOut_nn : 0 ≤ rOut := by dsimp only [rOut]; positivity
   have hc1_nn : 0 ≤ c1 := by dsimp only [c1]; positivity
@@ -630,11 +527,10 @@ theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSup
     (unifiedWorld dep p).accruedOutputs
       (smoothRoughness (unifiedWorld dep p) (σ.plays (unifiedWorld dep p) lookahead)) T
   have hT_le (T : Time) (hT : 0 ≤ T) :
-      ∫⁻ p, smooth T p ∂unifiedMeasure ≤ fCont T + ENNReal.ofReal cConst := by
+      ∫⁻ p, smooth T p ∂unifiedMeasure ≤ fCont T := by
     have hpt (p : UnifiedSpace H R) :
         smooth T p ≤ (ENNReal.ofReal c1 + ENNReal.ofReal c2
-            * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2
-          + ENNReal.ofReal cConst := by
+            * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1))) * gOut T p.2 := by
       have hdet := unifiedTightSolution_accruedOutputs_smooth_le dep lookahead c hk p T
       dsimp only at hdet
       have hlip_nn : 0 ≤ maxDevWanderLipSq dep (extractHyper p.1) := maxDevWanderLipSq_nonneg dep _
@@ -643,15 +539,14 @@ theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSup
             + ENNReal.ofReal c2 * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper p.1)) := by
         rw [ENNReal.ofReal_add hc1_nn (mul_nonneg hc2_nn hlip_nn), ENNReal.ofReal_mul hc2_nn]
       have heq_coef : 2 * dep.rate * Real.exp (5 * maxClockLogRate)
-              * (capInt ^ 2 + (3 / bMin) * (2 * u) ^ 2)
+              * capInt ^ 2
             + 200 * (1 + u) ^ 2 * Real.exp (11 * maxClockLogRate)
               * maxDevWanderLipSq dep (extractHyper p.1) / dep.rate
           = c1 + c2 * maxDevWanderLipSq dep (extractHyper p.1) := by
         dsimp only [c1, c2]; ring
       rw [heq_coef, hc12] at hdet
-      exact hdet.trans (add_le_add (mul_le_mul_right (hgOut_ge T hT p) _) le_rfl)
-    refine (lintegral_mono (μ := unifiedMeasure) hpt).trans_eq ?_
-    rw [lintegral_add_right _ measurable_const, lintegral_const, measure_univ, mul_one]
+      exact hdet.trans (mul_le_mul_right (hgOut_ge T hT p) _)
+    exact lintegral_mono hpt
   have hfCont_lr : longRun fCont ≤ ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) := by
     have hfCont_mono : Monotone fCont := fun T₁ T₂ h12 => lintegral_mono fun p => by
       dsimp only [gOut]; gcongr
@@ -659,7 +554,7 @@ theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSup
     set coeff : ℝ := c1 + c2 * ((R : ℝ) * wanderPairSq)
     have hcoeff_nn : 0 ≤ coeff := by dsimp only [coeff]; positivity
     have hrate_eq : coeff * rOut = tightSmoothRoughRate dep lookahead c knobs := by
-      dsimp only [coeff, c1, c2, rOut, u, capInt, bMin, tightSmoothRoughRate]; ring
+      dsimp only [coeff, c1, c2, rOut, u, capInt, tightSmoothRoughRate]; ring
     have hhyper_bd : ∫⁻ θ : HyperSpace H R,
         (ENNReal.ofReal c1 + ENNReal.ofReal c2
           * ENNReal.ofReal (maxDevWanderLipSq dep (extractHyper θ))) ∂hyperMeasure
@@ -702,16 +597,11 @@ theorem unifiedTightSolution_longRun_smooth_le [pop : WorldPrior ℝ] [TimingSup
       _ = ENNReal.ofReal (tightSmoothRoughRate dep lookahead c knobs) * (N : ℝ≥0∞)
           + ENNReal.ofReal coeff * ENNReal.ofReal (outputIntercept rOut) := by
             rw [mul_add, ← mul_assoc, ← ENNReal.ofReal_mul hcoeff_nn, hrate_eq]
-  have hconst_lr : longRun (fun _ : Time => ENNReal.ofReal cConst) ≤ 0 :=
-    longRun_le_of_nat_bound monotone_const (C := ENNReal.ofReal cConst)
-      ENNReal.ofReal_ne_top fun _ => by simp
-  refine le_trans (b := longRun (fun T => fCont T + ENNReal.ofReal cConst)) ?_ ?_
-  · unfold longRun
-    refine limsup_le_limsup ?_ (by isBoundedDefault) (by isBoundedDefault)
-    filter_upwards [Filter.eventually_ge_atTop (0 : Time)] with T hT
-    exact ENNReal.div_le_div_right (hT_le T hT) _
-  · exact (longRun_add_le fCont (fun _ => ENNReal.ofReal cConst)).trans
-      ((add_le_add hfCont_lr hconst_lr).trans_eq (add_zero _))
+  refine le_trans ?_ hfCont_lr
+  unfold longRun
+  refine limsup_le_limsup ?_ (by isBoundedDefault) (by isBoundedDefault)
+  filter_upwards [Filter.eventually_ge_atTop (0 : Time)] with T hT
+  exact ENNReal.div_le_div_right (hT_le T hT) _
 
 end UnifiedTightRoughness
 

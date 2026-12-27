@@ -1438,44 +1438,17 @@ private theorem frame_bill_le (hR : 0 < R) (T : Time) (hex : ∃ n, T ≤ (W).so
       exact le_min h (frame_shifted_le dep la c hk p mode hR hs i)
   exact h
 
-omit [DecidableEq H] pop support in
-/-- Match the minimum over the evaluator's device list with the
-deployment minimum used in the deterministic block count. -/
-private theorem minOutputBlock_eq (hR : 0 < R) :
-    minOutputBlock cfg = tightMinOutBlock dep := by
-  let size (j : Fin R) := dep.devBlockSize (some (dep.device j))
-  have ne : (univ : Finset (Fin R)).Nonempty := ⟨⟨0,hR⟩,mem_univ _⟩
-  obtain ⟨r,_,hr⟩ := Finset.exists_mem_eq_inf' ne size
-  have he : tightMinOutBlock dep = size r := by
-    unfold tightMinOutBlock
-    rw [dite_eq_right hR.ne']
-    exact hr
-  have hmin : ((List.finRange R).map size).min? = some (tightMinOutBlock dep) := by
-    refine List.min?_eq_some_iff.mpr ⟨List.mem_map.mpr ⟨r, by simp, he.symm⟩, ?_⟩
-    intro n hn
-    obtain ⟨j,_,rfl⟩ := List.mem_map.mp hn
-    exact tightMinOutBlock_le dep j
-  change ((List.finRange R).map size).min?.getD 1 = _
-  rw [hmin]
-  rfl
-
 omit support in
-private theorem smoothRoughRate_eq (hR : 0 < R) :
+private theorem smoothRoughRate_eq :
     smoothRoughRate cfg tp = tightSmoothRoughRate dep la c kn := by
   unfold smoothRoughRate
-  rw [minOutputBlock_eq dep hR]
   let u := kn.speedBound
-  let skew : ℝ := maxRelSkewK
-  have he : skew / (1-skew) = 1/999 := by
-    change ((1 : ℤ) / ((1000 : ℕ) : ℝ)) / (1 - ((1 : ℤ) / ((1000 : ℕ) : ℝ))) = _
-    norm_num
   let q := fun n : ℕ => (n : ℝ)
   change ((dep.rate+dep.rate) * Real.exp (q 5 * maxClockLogRateK) *
-    (square (min (u+u) ((tp).playout.gain * (skew/(1-skew) + u))) +
-      q 3 / (tightMinOutBlock dep : ℝ) * square (u+u)) +
+    square (min (u+u) ((tp).playout.gain * (u+u))) +
     q 200 * square (1+u) * Real.exp (q 11 * maxClockLogRateK) *
       ((R : ℝ) * wanderPairSq) / dep.rate) * (dep.rate * Real.exp maxClockLogRateK) = _
-  rw [he, ← two_mul u, ← two_mul dep.rate, maxClockLogRateK_eq]
+  rw [← two_mul u, ← two_mul dep.rate, maxClockLogRateK_eq]
   have hsq (x : ℝ) : square x = x^2 := (sq _).symm
   norm_num only [hsq, q, Nat.cast_ofNat]
   rfl
@@ -1745,7 +1718,7 @@ private theorem timingRate_eq (hR : 0 < R) :
       c.roughness * smoothRoughRate cfg tp))
     + dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth))
     + frameRate) = _
-  rw [maxClockLogRateK_eq, ← sq G, smoothRoughRate_eq dep la c (kn := kn) hR]
+  rw [maxClockLogRateK_eq, ← sq G, smoothRoughRate_eq dep la c (kn := kn)]
   simp only [← min_add_add_right, ENNReal.ofReal_min, smoothWeight,
     OutputCharge.separatesSmooth, Bool.false_eq_true, ite_false, ite_true,
     NNReal.coe_zero, zero_mul, add_zero]

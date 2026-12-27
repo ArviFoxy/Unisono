@@ -358,59 +358,59 @@ variable [DecidableEq H]
 /-- Core step properties of `playSampleStep` at `K = ℝ`:
 - adjacent steps satisfy `|y - x - 1| ≤ u`,
 - gap resumptions advance strictly (`x + 1 + u ≤ y`),
-- `last` updates to `some (k, y)` iff `some y` is played. -/
+- `last` stores the position and incoming pace iff `some y` is played. -/
 theorem playSampleStep_props {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool) (target : ℝ)
-    (last : Option (ℕ × ℝ)) (k : ℕ) :
+    (last : Option (PlayMemory ℝ)) (k : ℕ) :
     let res := playSampleStep u ctrl guard target last k
     (match res.2 with
-      | some y => res.1 = some (k, y)
+      | some y => ∃ v, res.1 = some (k, y, v)
       | none => res.1 = last)
-    ∧ (∀ kLast xLast y, last = some (kLast, xLast) → res.2 = some y →
+    ∧ (∀ kLast xLast v y, last = some (kLast, xLast, v) → res.2 = some y →
         (k = kLast + 1 → |y - xLast - 1| ≤ u)
         ∧ (k ≠ kLast + 1 → xLast + 1 + u ≤ y)) := by
   dsimp only
   unfold playSampleStep
   cases last with
   | none =>
-      split_ifs <;> refine ⟨rfl, fun _ _ _ h _ => by cases h⟩
+      split_ifs <;> refine ⟨?_, fun _ _ _ _ h _ => by cases h⟩ <;> first | rfl | exact ⟨_, rfl⟩
   | some p =>
-      rcases p with ⟨kLast, xLast⟩
+      rcases p with ⟨kLast, xLast, v⟩
       by_cases hadj : (k == kLast + 1) = true
       · simp only [hadj, ↓reduceIte]
         have hkeq : k = kLast + 1 := beq_iff_eq.mp hadj
         split_ifs with hg
-        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+        · refine ⟨⟨_, rfl⟩, fun k' x' v' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun _ => ?_, fun hne => absurd hkeq hne⟩
-          show |xLast + 1 + max (-u) (min u (ctrl.gain * (target - (xLast + 1)))) - xLast - 1| ≤ u
-          have hsimp : xLast + 1 + max (-u) (min u (ctrl.gain * (target - (xLast + 1)))) - xLast - 1
-              = max (-u) (min u (ctrl.gain * (target - (xLast + 1)))) := by ring
+          show |xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1| ≤ u
+          have hsimp : xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1
+              = regulatedPace u ctrl.gain v (target - (xLast + 1)) := by ring
           rw [hsimp, abs_le]
-          exact ⟨le_max_left _ _, max_le (by linarith) (min_le_left _ _)⟩
-        · exact ⟨rfl, fun _ _ _ _ h2 => by cases h2⟩
+          exact ⟨le_max_left _ _, max_le (neg_le_self hu) (min_le_left _ _)⟩
+        · exact ⟨rfl, fun _ _ _ _ _ h2 => by cases h2⟩
       · simp only [hadj, Bool.false_eq_true, ↓reduceIte]
         have hkne : k ≠ kLast + 1 := fun h => hadj (beq_iff_eq.mpr h)
         split_ifs with hg1 hg2
-        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+        · refine ⟨⟨_, rfl⟩, fun k' x' v' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
           show xLast + 1 + u ≤ max (xLast + (1 + u)) _
           have h1 : xLast + 1 + u = xLast + (1 + u) := by ring
           rw [h1]; exact le_max_left _ _
-        · refine ⟨rfl, fun k' x' y h1 h2 => ?_⟩
+        · refine ⟨⟨_, rfl⟩, fun k' x' v' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun heq => absurd heq hkne, fun _ => ?_⟩
           show xLast + 1 + u ≤ max (xLast + (1 + u)) _
           have h1 : xLast + 1 + u = xLast + (1 + u) := by ring
           rw [h1]; exact le_max_left _ _
-        · exact ⟨rfl, fun _ _ _ _ h2 => by cases h2⟩
+        · exact ⟨rfl, fun _ _ _ _ _ h2 => by cases h2⟩
 
 /-- Folding `playSampleStep` over consecutive indices `List.range' start n`: tracks exact output
 indices, adjacent step bound `|y - x - 1| ≤ u`, and final `lastPlayed` value. -/
 def foldPlayStep (u : ℝ) (ctrl : Playout ℝ) (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ)
-    (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
-    Option (ℕ × ℝ) × List (ℕ × ℝ) :=
-  outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
+    (init : Option (PlayMemory ℝ) × List (ℕ × ℝ)) (outs : List ℕ) :
+    Option (PlayMemory ℝ) × List (ℕ × ℝ) :=
+  outs.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) k =>
     let (nl, p?) := playSampleStep u ctrl (guardOf k) (targetOf k) acc.1 k
     match p? with
     | some x => (nl, (k, x) :: acc.2)
@@ -418,7 +418,7 @@ def foldPlayStep (u : ℝ) (ctrl : Playout ℝ) (guardOf : ℕ → ℝ → Bool)
 
 theorem foldPlayStep_mem_fst_lt {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ → ℝ → Bool)
     (targetOf : ℕ → ℝ) (start : ℕ) :
-    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+    ∀ (n : ℕ) (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)),
       (∀ p ∈ acc.2, p.1 < start) →
       (∀ p ∈ (foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)).2,
         p ∈ acc.2 ∨ (start ≤ p.1 ∧ p.1 < start + n)) := by
@@ -448,127 +448,97 @@ theorem foldPlayStep_mem_fst_lt {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ �
             · exact Or.inl h1'
           · exact Or.inr ⟨by omega, by omega⟩
 
-private theorem foldPlayStep_step {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
-    (targetOf : ℕ → ℝ) (start : ℕ) :
-    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
-      (∀ p ∈ acc.2, p.1 < start) →
-      (∀ k x y, (k, x) ∈ acc.2 → (k + 1, y) ∈ acc.2 → |y - x - 1| ≤ u) →
-      (∀ x, (start - 1, x) ∈ acc.2 → 0 < start → acc.1 = some (start - 1, x)) →
-      ∀ k x y,
-        (k, x) ∈ (foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)).2 →
-        (k + 1, y) ∈ (foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)).2 →
-        |y - x - 1| ≤ u := by
-  intro n
-  induction n generalizing start with
-  | zero => intro acc _ hst _ k x y hx hy; exact hst k x y hx hy
-  | succ n ih =>
-      intro acc hlt hst hlast k x y hx hy
-      simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hx hy
-      have hprop := playSampleStep_props (ctrl := ctrl) hu (guardOf start)
-        (targetOf start) acc.1 start
-      set res := playSampleStep u ctrl (guardOf start) (targetOf start) acc.1 start
-      cases h2 : res.2 with
+/-- Sample-by-sample state recursion for `foldPlayStep` on contiguous indices `start + j`. -/
+def runPlayStep (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (start : ℕ)
+    (init : Option (PlayMemory ℝ)) : ℕ → Option (PlayMemory ℝ)
+  | 0 => init
+  | j + 1 =>
+      (playSampleStep u ctrl (g (start + j)) (t (start + j))
+        (runPlayStep u ctrl g t start init j) (start + j)).1
+
+private theorem runPlayStep_succ_shift (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
+    (start : ℕ) (init : Option (PlayMemory ℝ)) (j : ℕ) :
+    runPlayStep u ctrl g t start init (j + 1)
+      = runPlayStep u ctrl g t (start + 1)
+          (playSampleStep u ctrl (g start) (t start) init start).1 j := by
+  induction j with
+  | zero => simp [runPlayStep]
+  | succ j ih =>
+      unfold runPlayStep
+      rw [ih]
+      have hadd : start + (j + 1) = start + 1 + j := by omega
+      rw [hadd]
+
+private theorem playAt_none_of_gt (ls : List (ℕ × ℝ)) (k : ℕ) (hgt : ∀ e ∈ ls, k < e.1) :
+    playAt ls k = none := by
+  induction ls with
+  | nil => rfl
+  | cons a rest ih =>
+      unfold playAt
+      have hne : decide (a.1 = k) = false := decide_eq_false (by have := hgt a List.mem_cons_self; omega)
+      simp only [List.find?_cons, hne]
+      exact ih fun e he => hgt e (List.mem_cons_of_mem _ he)
+
+/-- Exact correspondence between block `foldPlayStep` on `List.range' start len` and
+sample-by-sample `runPlayStep` + `playAt`. -/
+theorem foldPlayStep_range' (u : ℝ) (ctrl : Playout ℝ) (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
+    (start len : ℕ) (init : Option (PlayMemory ℝ)) (acc2 : List (ℕ × ℝ)) :
+    let res := foldPlayStep u ctrl g t (init, acc2) (List.range' start len)
+    res.1 = runPlayStep u ctrl g t start init len
+      ∧ ∃ emitted : List (ℕ × ℝ),
+          res.2.reverse = acc2.reverse ++ emitted
+          ∧ (∀ e ∈ emitted, start ≤ e.1 ∧ e.1 < start + len)
+          ∧ ∀ j < len,
+              playAt emitted (start + j)
+                = (playSampleStep u ctrl (g (start + j)) (t (start + j))
+                    (runPlayStep u ctrl g t start init j) (start + j)).2 := by
+  induction len generalizing start init acc2 with
+  | zero =>
+      refine ⟨rfl, [], by simp [foldPlayStep], ?_, ?_⟩
+      · intro _ h; cases h
+      · intro _ hj; omega
+  | succ len ih =>
+      set p0 := playSampleStep u ctrl (g start) (t start) init start
+      have hfold_cons : foldPlayStep u ctrl g t (init, acc2) (List.range' start (len + 1))
+          = foldPlayStep u ctrl g t
+              (match p0.2 with | some x => (p0.1, (start, x) :: acc2) | none => (p0.1, acc2))
+              (List.range' (start + 1) len) := by
+        rw [List.range'_succ]; rfl
+      cases hp0 : p0.2 with
       | none =>
-          simp only [h2] at hx hy
-          exact ih (start + 1) (res.1, acc.2)
-            (fun q hq => Nat.lt_succ_of_lt (hlt q hq)) hst
-            (fun x' hx' _ => absurd (hlt _ hx') (by omega)) k x y hx hy
-      | some z =>
-          simp only [h2] at hx hy
-          have hres1 : res.1 = some (start, z) := by
-            have := hprop.1; rw [h2] at this; exact this
-          refine ih (start + 1) (res.1, (start, z) :: acc.2)
-            (fun q hq => by
-              rcases List.mem_cons.mp hq with rfl | hq'
-              · exact Nat.lt_succ_self start
-              · exact Nat.lt_succ_of_lt (hlt q hq'))
-            (fun k' x' y' hx' hy' => by
-              rcases List.mem_cons.mp hx' with hx0 | hxt <;>
-                rcases List.mem_cons.mp hy' with hy0 | hyt
-              · cases hx0; cases hy0
-              · cases hx0; exact absurd (hlt _ hyt) (by omega)
-              · cases hy0
-                have hl : acc.1 = some (k', x') := hlast x' hxt (Nat.succ_pos k')
-                exact (hprop.2 k' x' z hl h2).1 rfl
-              · exact hst k' x' y' hxt hyt)
-            (fun x' hx' _ => by
-              rcases List.mem_cons.mp hx' with h0 | ht
-              · cases h0; simpa using hres1
-              · exact absurd (hlt _ ht) (by omega)) k x y hx hy
-
-private theorem foldPlayStep_last {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
-    (targetOf : ℕ → ℝ) (start : ℕ) :
-    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) (x : ℝ),
-      0 < n →
-      (∀ p ∈ acc.2, p.1 < start) →
-      (start + n - 1, x) ∈ (foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)).2 →
-      (foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)).1
-        = some (start + n - 1, x) := by
-  intro n
-  induction n generalizing start with
-  | zero => intro _ _ h0; omega
-  | succ n ih =>
-      intro acc x _ hlt hmem
-      simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hmem ⊢
-      have hprop := playSampleStep_props (ctrl := ctrl) hu (guardOf start)
-        (targetOf start) acc.1 start
-      set res := playSampleStep u ctrl (guardOf start) (targetOf start) acc.1 start
-      rcases n with _ | n'
-      · simp only [List.range'_zero, List.foldl_nil] at hmem ⊢
-        cases h2 : res.2 with
-        | none =>
-            simp only [h2] at hmem
-            exact absurd (hlt _ hmem) (by omega)
-        | some z =>
-            simp only [h2, List.mem_cons] at hmem
-            rcases hmem with h0 | ht
-            · cases h0
-              have := hprop.1; rw [h2] at this; simpa using this
-            · exact absurd (hlt _ ht) (by omega)
-      · have hidx : start + (n' + 1 + 1) - 1 = (start + 1) + (n' + 1) - 1 := by omega
-        rw [hidx] at hmem ⊢
-        cases h2 : res.2 with
-        | none =>
-            simp only [h2] at hmem ⊢
-            exact ih (start + 1) (res.1, acc.2) x (Nat.succ_pos n')
-              (fun q hq => Nat.lt_succ_of_lt (hlt q hq)) hmem
-        | some z =>
-            simp only [h2] at hmem ⊢
-            exact ih (start + 1) (res.1, (start, z) :: acc.2) x (Nat.succ_pos n')
-              (fun q hq => by
-                rcases List.mem_cons.mp hq with rfl | hq'
-                · exact Nat.lt_succ_self start
-                · exact Nat.lt_succ_of_lt (hlt q hq')) hmem
-
-private theorem foldPlayStep_first {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guardOf : ℕ → ℝ → Bool)
-    (targetOf : ℕ → ℝ) (k n : ℕ) {x y : ℝ} (hn : 0 < n)
-    (hmem : (k + 1, y) ∈ (foldPlayStep u ctrl guardOf targetOf
-      (some (k, x), []) (List.range' (k + 1) n)).2) :
-    |y - x - 1| ≤ u := by
-  rcases n with _ | n'
-  · omega
-  simp only [foldPlayStep, List.range'_succ, List.foldl_cons] at hmem
-  have hprop := playSampleStep_props (ctrl := ctrl) hu (guardOf (k + 1))
-    (targetOf (k + 1)) (some (k, x)) (k + 1)
-  set res := playSampleStep u ctrl (guardOf (k + 1)) (targetOf (k + 1)) (some (k, x)) (k + 1)
-  cases h2 : res.2 with
-  | none =>
-      simp only [h2] at hmem
-      rcases foldPlayStep_mem_fst_lt guardOf targetOf (k + 2) n' (res.1, [])
-          (fun _ h => by cases h) (k + 1, y) hmem with h1 | h2'
-      · cases h1
-      · omega
-  | some z =>
-      simp only [h2] at hmem
-      rcases foldPlayStep_mem_fst_lt guardOf targetOf (k + 2) n' (res.1, [(k + 1, z)])
-          (fun q hq => by
-            rcases List.mem_cons.mp hq with rfl | hnil
-            · exact Nat.lt_succ_self (k + 1)
-            · cases hnil) (k + 1, y) hmem with h1 | h2'
-      · rcases List.mem_cons.mp h1 with h0 | hnil
-        · cases h0; exact (hprop.2 k x y rfl h2).1 rfl
-        · cases hnil
-      · omega
+          obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 acc2
+          rw [hfold_cons, hp0]
+          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
+            emitted, hrev, fun e he => by have := hmem e he; omega, fun j hj => ?_⟩
+          cases j with
+          | zero =>
+              rw [Nat.add_zero, runPlayStep]
+              exact (playAt_none_of_gt emitted start fun e he => by have := hmem e he; omega).trans
+                hp0.symm
+          | succ j =>
+              have hadd : start + (j + 1) = start + 1 + j := by omega
+              rw [hadd, hpa j (by omega), ← hadd, runPlayStep_succ_shift]
+      | some x =>
+          obtain ⟨h1, emitted, hrev, hmem, hpa⟩ := ih (start + 1) p0.1 ((start, x) :: acc2)
+          rw [hfold_cons, hp0]
+          refine ⟨h1.trans (runPlayStep_succ_shift u ctrl g t start init len).symm,
+            (start, x) :: emitted, ?_, ?_, fun j hj => ?_⟩
+          · rw [hrev]; simp [List.reverse_cons]
+          · intro e he
+            rcases List.mem_cons.mp he with rfl | he'
+            · omega
+            · have := hmem e he'; omega
+          · cases j with
+            | zero =>
+                rw [Nat.add_zero, runPlayStep]
+                unfold playAt; simp only [List.find?_cons, decide_true, Option.map_some]
+                exact hp0.symm
+            | succ j =>
+                have hadd : start + (j + 1) = start + 1 + j := by omega
+                have hne : decide (start = start + (j + 1)) = false := decide_eq_false (by omega)
+                unfold playAt; simp only [List.find?_cons, hne]
+                change playAt emitted (start + (j + 1)) = _
+                rw [hadd, hpa j (by omega), ← hadd, runPlayStep_succ_shift]
 
 variable [pop : WorldPrior ℝ]
 
@@ -632,7 +602,7 @@ private theorem stepHost_lastPlayed_eq_of_ne (cfg : AlgConfig H R ℝ) (p : Deri
   | timer => simp only [stepTimer]; split_ifs <;> rfl
 
 private def tLastAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
-    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) : Option (ℕ × ℝ) :=
+    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) : Option (PlayMemory ℝ) :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep lookahead c knobs
   assocGet (runTightHost cfg p (w.host r)
@@ -684,7 +654,7 @@ private theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+)
         ih fun j hj hjn => hno j hj (by omega)]
 
 omit pop in
-private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option (ℕ × ℝ)) (ks : List ℕ) :
+private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option (PlayMemory ℝ)) (ks : List ℕ) :
     foldPlayStep u ctrl (fun _ _ => false) (fun _ => 0) (init, []) ks = (init, []) := by
   induction ks with
   | nil => rfl
@@ -701,9 +671,9 @@ private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option
 
 omit pop in
 private theorem foldl_playSampleStep_eq (u : ℝ) (ctrl : Playout ℝ)
-    (g₁ g₂ : ℕ → ℝ → Bool) (t₁ t₂ : ℕ → ℝ) (init : Option (ℕ × ℝ) × List (ℕ × ℝ)) (outs : List ℕ)
+    (g₁ g₂ : ℕ → ℝ → Bool) (t₁ t₂ : ℕ → ℝ) (init : Option (PlayMemory ℝ) × List (ℕ × ℝ)) (outs : List ℕ)
     (hg : ∀ k x, g₁ k x = g₂ k x) (ht : ∀ k, t₁ k = t₂ k) :
-    outs.foldl (fun (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)) k =>
+    outs.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) k =>
       match (playSampleStep u ctrl (g₁ k) (t₁ k) acc.1 k).2 with
       | some x => ((playSampleStep u ctrl (g₁ k) (t₁ k) acc.1 k).1, (k, x) :: acc.2)
       | none => ((playSampleStep u ctrl (g₁ k) (t₁ k) acc.1 k).1, acc.2)) init
@@ -899,71 +869,106 @@ private theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Wei
     rw [unifiedTightSolution_append]
     exact congrArg (fun l => playAt l k) h2
 
-/-- **Deterministic adjacent step bound (`unifiedTightSolution_adj_step`):** on every world `w`,
-adjacent played samples of every speaker satisfy `|y - x - 1| ≤ knobs.speedBound` whenever
-`0 ≤ knobs.speedBound` (without extra `x < y, y < x + 2` hypotheses). -/
+/-- Within a block the receiver folds over the requested slots. Between
+blocks no unrelated event changes its memory for this speaker. Thus any
+two adjacent rendered samples use consecutive states of the same kernel,
+even when the callback, target or clock estimate changes. -/
+theorem unifiedTightSolution_receiver (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+    (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (r : Fin R) :
+    let play := (unifiedTightSolution dep lookahead c knobs).plays w la r
+    let ctrl := (tightParamsOfDeployment dep lookahead c knobs).playout
+    ∃ before after : ℕ → ℝ → Option (PlayMemory ℝ), ∀ k x, play k = some x →
+      (∃ guard target, playSampleStep knobs.speedBound ctrl guard target (before k x) k =
+        (after k x, some x)) ∧
+      ∀ y, play (k + 1) = some y → before (k + 1) y = after k x := by
+  classical
+  let σ := unifiedTightSolution dep lookahead c knobs
+  let last := tLastAt dep lookahead c knobs w la r
+  let d := w.speaker r
+  intro play ctrl
+  have asked := fun (n b : ℕ) => @tLastAt_asked H R _ _ dep lookahead c knobs w la r b n
+  dsimp only at asked
+  choose! g t hlast hplay using asked
+  choose! B N hmem hnext hevent hslot using fun (k : ℕ) (x : ℝ) (h : play k = some x) =>
+    exists_asked_step_of_plays σ w la h
+  let run (n b : ℕ) := runPlayStep knobs.speedBound ctrl (g n b) (t n b) (d.first b) (last n)
+  refine ⟨fun k x => run (N k x) (B k x) (k - d.first (B k x)),
+    fun k x => run (N k x) (B k x) (k - d.first (B k x) + 1), ?_⟩
+  intro k x hx
+  have hk := hmem k x hx
+  have hb := hnext k x hx
+  have he := hevent k x hx
+  have hslot₁ := hslot k x hx
+  have hgate := hplay (N k x) (B k x) he k
+  rw [hgate] at hslot₁
+  obtain ⟨hr, emitted, hrev, -, hp⟩ := foldPlayStep_range' knobs.speedBound ctrl
+    (g (N k x) (B k x)) (t (N k x) (B k x)) (d.first (B k x))
+    (d.first (B k x + 1) - d.first (B k x)) (last (N k x)) []
+  have hk' : d.first (B k x) ≤ k ∧ k < d.first (B k x + 1) :=
+    (Unisono.Solutions.Adaptive.mem_block_iff ..).mp hk
+  constructor
+  · refine ⟨g (N k x) (B k x) k, t (N k x) (B k x) k, ?_⟩
+    have ha : d.first (B k x) + (k - d.first (B k x)) = k := Nat.add_sub_of_le hk'.1
+    have hpa := hp (k - d.first (B k x)) (by omega)
+    rw [ha] at hpa
+    change playAt (foldPlayStep knobs.speedBound ctrl _ _ (last (N k x), [])
+      (List.range' (d.first (B k x)) (d.first (B k x + 1) - d.first (B k x)))).2.reverse k =
+        some x at hslot₁
+    rw [hrev, List.reverse_nil, List.nil_append, hpa] at hslot₁
+    apply Prod.ext
+    · dsimp only [run, runPlayStep]
+      rw [ha]
+    · exact hslot₁
+  · intro y hy
+    dsimp only
+    have hb₂ := hnext (k + 1) y hy
+    have he₂ := hevent (k + 1) y hy
+    rcases block_succ hk (hmem (k + 1) y hy) with heq | ⟨heq, hf⟩
+    · rw [heq] at hb₂ he₂ ⊢
+      rw [asked_step_eq σ w la hb₂ he₂ hb he,
+        show k + 1 - d.first (B k x) = k - d.first (B k x) + 1 by omega]
+    · rw [heq] at hf hb₂ he₂ ⊢
+      change d.first (B k x + 1) = k + 1 at hf
+      rw [hf, Nat.sub_self,
+        show k - d.first (B k x) + 1 = d.first (B k x + 1) - d.first (B k x) by omega]
+      have hn : N k x + 1 ≤ N (k + 1) y := by
+        by_contra h
+        have hm := askedNext_monotone σ w la r (show N (k + 1) y ≤ N k x by omega)
+        dsimp only at hm
+        rw [hb, hb₂] at hm
+        omega
+      have hsame : last (N (k + 1) y) = last (N k x + 1) :=
+        tLastAt_eq_of_no_asked dep lookahead c knobs w la r hn fun n h₁ h₂ ha => by
+          have hl := askedNext_monotone σ w la r h₁
+          have hu := askedNext_monotone σ w la r h₂.le
+          dsimp only at hl hu
+          change earliest ((σ.states w la n).toState.key w) (σ.states w la n).toState.due =
+            some (.asked r ((σ.states w la n).askedNext r)) at ha
+          rw [askedNext_succ_of_asked σ w la he] at hl
+          rw [hb₂] at hu
+          have hbn := le_antisymm hu hl
+          rw [hbn] at ha
+          exact h₂.ne (asked_step_eq σ w la hbn ha hb₂ he₂)
+      exact hsame.trans ((hlast _ _ he).trans hr)
+
+/-- Any consecutive plays respect the speed interval on every world. -/
 theorem unifiedTightSolution_adj_step (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (w : World H R) (la : ℕ+) (r : Fin R)
     {k : ℕ} {x y : ℝ}
     (hx : (unifiedTightSolution dep lookahead c knobs).plays w la r k = some x)
     (hy : (unifiedTightSolution dep lookahead c knobs).plays w la r (k + 1) = some y) :
     |y - x - 1| ≤ knobs.speedBound := by
-  set p := tightParamsOfDeployment dep lookahead c knobs
-  have hsp : p.knobs.speedBound = knobs.speedBound := rfl
-  obtain ⟨b₁, n₁, hk₁, hb₁, he₁, hx'⟩ :=
-    exists_asked_step_of_plays (unifiedTightSolution dep lookahead c knobs) w la hx
-  obtain ⟨b₂, n₂, hk₂, hb₂, he₂, hy'⟩ :=
-    exists_asked_step_of_plays (unifiedTightSolution dep lookahead c knobs) w la hy
-  obtain ⟨g₁, tg₁, hl₁, hp₁⟩ := tLastAt_asked dep lookahead c knobs w la he₁
-  rw [hp₁] at hx'
-  rw [← hsp]
-  rcases block_succ hk₁ hk₂ with rfl | ⟨rfl, hfirst⟩
-  · obtain rfl := asked_step_eq (unifiedTightSolution dep lookahead c knobs) w la hb₁ he₁ hb₂ he₂
-    rw [hp₁] at hy'
-    have hxM := List.mem_reverse.mp (playAt_mem hx')
-    have hyM := List.mem_reverse.mp (playAt_mem hy')
-    exact foldPlayStep_step (hsp ▸ hu0) g₁ tg₁ ((w.speaker r).first b₂)
-      ((w.speaker r).first (b₂ + 1) - (w.speaker r).first b₂)
-      (tLastAt dep lookahead c knobs w la r n₁, [])
-      (fun _ h => by cases h) (fun _ _ _ h => by cases h) (fun _ h => by cases h) k x y hxM hyM
-  · have hlt₁ := (w.speaker r).first_strictMono (Nat.lt_add_one b₁)
-    have hk : k = (w.speaker r).first b₁
-        + ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁) - 1 := by omega
-    have hxM := List.mem_reverse.mp (playAt_mem hx')
-    rw [hk] at hxM
-    have hlast : tLastAt dep lookahead c knobs w la r (n₁ + 1) = some (k, x) := by
-      rw [hl₁, hk]
-      exact foldPlayStep_last (hsp ▸ hu0) g₁ tg₁ ((w.speaker r).first b₁)
-        ((w.speaker r).first (b₁ + 1) - (w.speaker r).first b₁)
-        (tLastAt dep lookahead c knobs w la r n₁, []) x (by omega)
-        (fun _ h => by cases h) hxM
-    have hn : n₁ + 1 ≤ n₂ := by
-      by_contra hcon
-      have hm := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r
-        (show n₂ ≤ n₁ by omega)
-      dsimp only at hm
-      omega
-    have hsame : tLastAt dep lookahead c knobs w la r n₂
-        = tLastAt dep lookahead c knobs w la r (n₁ + 1) :=
-      tLastAt_eq_of_no_asked dep lookahead c knobs w la r hn fun n h1 h2 he => by
-        have ha1 := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r h1
-        have ha2 := askedNext_monotone (unifiedTightSolution dep lookahead c knobs) w la r h2.le
-        simp only [askedNext_succ_of_asked (unifiedTightSolution dep lookahead c knobs)
-          w la he₁] at ha1 ha2
-        have hbn : ((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r
-            = b₁ + 1 := by omega
-        rw [hbn] at he
-        exact absurd (asked_step_eq (unifiedTightSolution dep lookahead c knobs) w la
-          hbn he hb₂ he₂) (by omega)
-    obtain ⟨g₂, tg₂, -, hp₂⟩ := tLastAt_asked dep lookahead c knobs w la he₂
-    rw [hp₂] at hy'
-    have hyM := List.mem_reverse.mp (playAt_mem hy')
-    rw [hsame, hlast] at hyM
-    unfold PlaybackDevice.block at hyM
-    rw [hfirst] at hyM
-    have hlt₂ := (w.speaker r).first_strictMono (Nat.lt_add_one (b₁ + 1))
-    exact foldPlayStep_first (hsp ▸ hu0) g₂ tg₂ k
-      ((w.speaker r).first (b₁ + 1 + 1) - (k + 1)) (by omega) hyM
+  obtain ⟨before, after, h⟩ := unifiedTightSolution_receiver dep lookahead c knobs w la r
+  obtain ⟨⟨g, t, hstep⟩, hnext⟩ := h k x hx
+  obtain ⟨g', t', hstep'⟩ := (h _ _ hy).1
+  let ctrl := (tightParamsOfDeployment dep lookahead c knobs).playout
+  have hp := (playSampleStep_props (ctrl := ctrl) hu0 g t (before k x) k).1
+  rw [hstep] at hp
+  obtain ⟨v, hv⟩ := hp
+  change after k x = some (k,x,v) at hv
+  rw [hnext y hy, hv] at hstep'
+  exact ((playSampleStep_props (ctrl := ctrl) hu0 g' t' (some (k,x,v)) (k+1)).2
+    k x v y rfl (congrArg Prod.snd hstep')).1 rfl
 
 /-- **Deterministic speed bound (`unifiedTightSolution_withinStep`):** on every world `w` (and
 hence every outcome of `UnifiedWorld`), adjacent played samples of every speaker satisfy
@@ -977,15 +982,15 @@ theorem unifiedTightSolution_withinStep (dep : Deployment H R) (lookahead : ℕ+
 omit pop in
 private theorem foldPlayStep_strictMono {u : ℝ} {ctrl : Playout ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) (start : ℕ) :
-    ∀ (n : ℕ) (acc : Option (ℕ × ℝ) × List (ℕ × ℝ)),
+    ∀ (n : ℕ) (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)),
       (∀ a, acc.1 = some a → a.1 < start) →
       (∀ q ∈ acc.2, q.1 < start) →
       let res := foldPlayStep u ctrl guardOf targetOf acc (List.range' start n)
       (∀ a, res.1 = some a → a.1 < start + n)
-      ∧ (∀ a, acc.1 = some a → ∃ a', res.1 = some a' ∧ a.1 ≤ a'.1 ∧ a.2 ≤ a'.2)
-      ∧ (∀ q ∈ res.2, q ∉ acc.2 → ∃ a', res.1 = some a' ∧ q.1 ≤ a'.1 ∧ q.2 ≤ a'.2)
+      ∧ (∀ a, acc.1 = some a → ∃ a', res.1 = some a' ∧ a.1 ≤ a'.1 ∧ a.2.1 ≤ a'.2.1)
+      ∧ (∀ q ∈ res.2, q ∉ acc.2 → ∃ a', res.1 = some a' ∧ q.1 ≤ a'.1 ∧ q.2 ≤ a'.2.1)
       ∧ (∀ k y, (k, y) ∈ res.2 → (k, y) ∉ acc.2 →
-          (∀ a, acc.1 = some a → a.2 < y)
+          (∀ a, acc.1 = some a → a.2.1 < y)
           ∧ (∀ i x, (i, x) ∈ res.2 → (i, x) ∉ acc.2 → i < k → x < y)) := by
   intro n
   induction n generalizing start with
@@ -1013,14 +1018,14 @@ private theorem foldPlayStep_strictMono {u : ℝ} {ctrl : Playout ℝ} (hu0 : 0 
           obtain ⟨ga, gb⟩ := g4 k y hky hnot
           exact ⟨fun a ha => ga a (hres0_eq.symm ▸ ha), gb⟩
       | some z =>
-          have hres0_eq : res0.1 = some (start, z) := by
+          obtain ⟨v, hres0_eq⟩ : ∃ v, res0.1 = some (start, z, v) := by
             have := hprop.1; rw [h2] at this; exact this
-          have hstep_a : ∀ a, acc.1 = some a → a.2 < z := fun a ha => by
-            have hp2 := hprop.2 a.1 a.2 z ha h2
+          have hstep_a : ∀ a, acc.1 = some a → a.2.1 < z := fun a ha => by
+            have hp2 := hprop.2 a.1 a.2.1 a.2.2 z ha h2
             by_cases heq : start = a.1 + 1
             · linarith [(abs_le.mp (hp2.1 heq)).1]
             · linarith [hp2.2 heq]
-          set acc1 : Option (ℕ × ℝ) × List (ℕ × ℝ) := (res0.1, (start, z) :: acc.2)
+          set acc1 : Option (PlayMemory ℝ) × List (ℕ × ℝ) := (res0.1, (start, z) :: acc.2)
           have hrec := ih (start + 1) acc1
             (fun a ha => by rw [hres0_eq] at ha; injection ha with h; rw [← h]; exact Nat.lt_succ_self _)
             (fun q hq => by
@@ -1032,12 +1037,12 @@ private theorem foldPlayStep_strictMono {u : ℝ} {ctrl : Playout ℝ} (hu0 : 0 
             fun a ha => ?_,
             fun q hq hnot => ?_,
             fun k y hky hnot => ?_⟩
-          · obtain ⟨a', ha', h1, h2'⟩ := g2 (start, z) hres0_eq
+          · obtain ⟨a', ha', h1, h2'⟩ := g2 (start, z, v) hres0_eq
             have hlt_a : a.1 < start := ha_lt a ha
             exact ⟨a', ha', by omega, (hstep_a a ha).le.trans h2'⟩
           · by_cases hq1 : q ∈ acc1.2
             · rcases List.mem_cons.mp hq1 with rfl | htl
-              · exact g2 (start, z) hres0_eq
+              · exact g2 (start, z, v) hres0_eq
               · exact absurd htl hnot
             · exact g3 q hq hq1
           · by_cases hky1 : (k, y) ∈ acc1.2
@@ -1056,7 +1061,7 @@ private theorem foldPlayStep_strictMono {u : ℝ} {ctrl : Playout ℝ} (hu0 : 0 
                 · omega
               · exact absurd htl hnot
             · obtain ⟨ga, gb⟩ := g4 k y hky hky1
-              have hzy : z < y := ga (start, z) hres0_eq
+              have hzy : z < y := ga (start, z, v) hres0_eq
               refine ⟨fun a ha => (hstep_a a ha).trans hzy, fun i x hix hnotx hilt => ?_⟩
               by_cases hix1 : (i, x) ∈ acc1.2
               · rcases List.mem_cons.mp hix1 with hEq | htl
@@ -1072,7 +1077,7 @@ private theorem tLastAt_mono_inv (dep : Deployment H R) (lookahead : ℕ+) (c : 
       (∀ a, tLastAt dep lookahead c knobs w la r n = some a →
         a.1 < (w.speaker r).first (((unifiedTightSolution dep lookahead c knobs).states w la n).askedNext r))
       ∧ (∀ m ≤ n, ∀ a, tLastAt dep lookahead c knobs w la r m = some a →
-        ∃ a', tLastAt dep lookahead c knobs w la r n = some a' ∧ a.1 ≤ a'.1 ∧ a.2 ≤ a'.2) := by
+        ∃ a', tLastAt dep lookahead c knobs w la r n = some a' ∧ a.1 ≤ a'.1 ∧ a.2.1 ≤ a'.2.1) := by
   set σ := unifiedTightSolution dep lookahead c knobs
   set p := tightParamsOfDeployment dep lookahead c knobs
   have hsp : p.knobs.speedBound = knobs.speedBound := rfl
@@ -1120,7 +1125,7 @@ private theorem tLastAt_mono_inv (dep : Deployment H R) (lookahead : ℕ+) (c : 
 before `(w.speaker r).first ((σ.states w la n).askedNext r)`. -/
 theorem unifiedTightSolution_lastPlayed_lt_first (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (hu0 : 0 ≤ knobs.speedBound) (hu1 : knobs.speedBound < 1)
-    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) {a : ℕ × ℝ}
+    (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) {a : PlayMemory ℝ}
     (ha : assocGet (runTightHost (AlgConfig.ofDeployment dep)
         (tightParamsOfDeployment dep lookahead c knobs) (w.host r)
         ((((unifiedTightSolution dep lookahead c knobs).states w la n).views (w.host r)).map
@@ -1189,7 +1194,7 @@ theorem unifiedTightSolution_plays_strictMono (dep : Deployment H R) (lookahead 
       (fun a ha => hb₁ ▸ hinv₁.1 a ha) (fun _ h => by cases h)
     obtain ⟨a₁, ha₁, _, hx_le_a₁⟩ := hmono₁.2.2.1 (i, x) hxM (fun h => by cases h)
     obtain ⟨a₂, ha₂, _, ha₁_le_a₂⟩ := hinv₂.2 (n₁ + 1) hn_le a₁ (hl₁.symm ▸ ha₁)
-    have ha₂_lt_y : a₂.2 < y := ha2_fn a₂ ha₂
+    have ha₂_lt_y : a₂.2.1 < y := ha2_fn a₂ ha₂
     linarith
 
 end StepBound

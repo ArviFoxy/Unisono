@@ -641,12 +641,29 @@ the receiver and arrival terms.
 
 ### Wander and playback roughness
 
-Let p be the sum of the sync and tracking weights, q the roughness
-weight, B the capture block size and r the sample rate. During continuous
-playback the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-multiplies its position error by `min(1/B, √(p/q)/r)` for q > 0, then
-limits the speed correction. At q = 0 it uses the limiting gain 1/B
-when p > 0. At p = 0 it applies no position correction.
+For R > 0 speakers the diagonal coefficient of the position penalty is
+`p = tracking + sync × (R−1)/R`. This keeps the receiver's own term in
+the common and differential modes. It leaves the cross terms unresolved.
+Let q be the roughness weight, r the sample rate and u the speed bound.
+For p and q positive the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses the quadratic regulator with dimensionless weight `p/(q r⁴)`.
+Its state contains the last position x and the last advance minus one v.
+The gain g damps v. For an estimated target position t the requested
+change is `g²/(2−g) × (t−x−1) − g v`.
+
+Limit the change to ±2gu, then the new pace to ±u. The change limit is
+a design choice. It applies across block boundaries and target changes.
+When p is zero the receiver holds pace. For positive p and zero q the
+gain is one. The buffer and timing checks can still reject the candidate.
+A restart initializes v to zero. The objective still charges the physical
+change of speed across the gap.
+
+For 0 < g < 1, [`receiver_step_le`](../lean/Unisono/Bellman/Receiver.lean)
+compares an accepted step to any change satisfying both limits. In the
+nominal quadratic problem, using t instead of the desired position d
+costs at most `(g²/(2−g) × (t−d))²/(1−g)` in normalized units. This
+local inequality leaves open the error in d, the cost of imposing the
+limits, and the value of keeping future audio available.
 
 Multiplying p and q by the same positive factor preserves the
 [gain](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean) and
@@ -669,21 +686,16 @@ pair RMS ≤ 4 (short band RMS + long band RMS)
 Each endpoint contributes a host and device oscillator. Minkowski's
 inequality allows the endpoints to share a host. The evaluator prints
 the slope caps in ppm per second. Over `R` speakers the sum of squared
-envelopes has expectation at most `R × wanderPairSq`. For minimum
-output block size b, gain g, speed bound u and clock limit κ, the
+envelopes has expectation at most `R × wanderPairSq`. For gain g,
+speed bound u and clock limit κ, the
 full-prior bound for changes across three consecutive plays is
 
 ```text
-δ = min(2u, g × (maxRelSkewK / (1 − maxRelSkewK) + u))
+δ = min(2u, 2gu)
 V = r exp(κ)
-smoothRoughRate = V × [2r exp(5κ) (δ² + 3(2u)²/b)
+smoothRoughRate = V × [2r exp(5κ) δ²
                      + 200(1+u)² exp(11κ) R × wanderPairSq / r].
 ```
-
-At most two triples straddle a block boundary. Inside a block, the
-old target crosses the scheduled switch frame at most once. Together
-these give the factor 3. The incomplete block adds a finite charge
-that vanishes in the long run.
 
 Two consecutive steps advance less than four source frames. Including
 the interpolation endpoint gives at most five capture intervals.
@@ -908,14 +920,46 @@ For the actual proposal A before limiting downward moves,
 [`raw_deliveryOffer_le`](../lean/Unisono/Bellman/Coordination.lean) proves
 
 ```text
-C(A) − C(B) ≤ D(B) − D(A) + decisionHoldCharge
+C(A) − C(B) ≤ D(B) − D(A) + netHoldCharge
 ```
 
-The native window report evaluates the common-deadline comparison before
-holding or limiting a schedule. It checks the gain against the difference
-in excess timing. Forecast error, realized future arrivals, and playback
-costs remain separate. This local inequality alone gives no improvement
-to the unconditional long-run guarantee.
+The net charge subtracts the difference between the incumbent's price
+including its fee and the selected proposal's forecast score. The
+incumbent is always available, so this deduction is nonnegative.
+
+#### Forecast misses at the issued deadlines
+
+Write Q for the sum of the speakers' miss probabilities, M for the
+price of a certain miss, and T for the part of the score left after
+subtracting M Q. On the grid, T is nonnegative. It includes alignment,
+timing on predicted deliveries and any excess timing D.
+Let X be the issued vector after the descent limit. Each component
+of X rounds down to a grid point at least as late as the corresponding
+component of A. The raw delivery forecasts are nonincreasing, so
+Q(X) ≤ Q(A). For any joint grid alternative B,
+[`applied_miss_price_le`](../lean/Unisono/Bellman/Coordination.lean) gives
+
+```text
+M (Q(X) − Q(B)) ≤ T(B) − T(A) + netHoldCharge.
+```
+
+At each actual commitment, `sender_miss_price_le` combines this with
+the [switching allowance](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean).
+The same allowance pays for both the net charge and the posted buffer
+fill. The proof uses the history available at that decision, including
+the change of report window at a rollover.
+
+In `--trace-levels`, B is the cheapest common grid deadline. The
+evaluator reports `rawTiming`, `commonTiming`, `grossHold` and `netHold`
+per speaker. When M is positive, `forecastMissCapPerSec` converts the
+comparison to nominal missing samples per second per speaker, alongside
+`forecastMissPerSec` at X and `commonMissPerSec` at B. At zero price the
+inequality still holds but cannot bound the count by division.
+
+The native window report also checks the gain against the difference
+in excess timing. Forecast error, realized future arrivals and playback
+costs remain separate. These local inequalities leave the unconditional
+long-run bound unchanged.
 
 #### Native evaluation
 
@@ -960,6 +1004,7 @@ one speaker and a positive miss price. The decision losses still use
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
+| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver` | At each handover, deduct settled continuous roughness from the capped price and reoptimize both continuation problems. These deductions telescope. The long-run charge is bounded by `q × smoothRoughRate`. The initial, sender and residual continuation losses remain open. |
 | `Bellman.avg_eq_prefix` and `Bellman.excess_le_prefix_forecasts` | The long-run comparison under `unifiedMeasure` needs only a finite sum of sender forecast charges and intervening decisions at each horizon. |
 
 The infimum ranges over complete admissible policies before expectation.
@@ -1314,7 +1359,9 @@ and average the costs. The latency and tracking terms cancel because
 every deadline occurs equally often. For each unordered pair, only the
 speaker assigned an earlier deadline can pay a larger miss term.
 The increase in its miss coefficient is at most one. This gives
-the independent bound x² ≤ (R − 1) M/2 + H where M is the sender's
+the bound x² ≤ (R − 1) M/2 + netHoldCharge at each decision.
+For the uniform command radius the net charge is bounded by H.
+Here M is the sender's
 forecast price at miss probability one. The price includes one
 interruption per missed block. Actual uninterrupted silence incurs
 no interruption charge.
