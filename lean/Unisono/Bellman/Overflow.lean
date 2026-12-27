@@ -278,7 +278,9 @@ theorem budget_le (n : ℕ) :
     ENNReal.ofReal_mul hv.le,ENNReal.ofReal_natCast,ENNReal.ofReal_one] at h
 
 omit [DecidableEq H] population in
-private theorem cap_algebra (b u x v l : ℝ≥0∞) (n : ℕ) (hn : 0 < n)
+/-- At a cap covering the sustained price, only the initial cost and
+the one sample of rounding can overflow. -/
+theorem excess_le_of_budget (b u x v l : ℝ≥0∞) (n : ℕ) (hn : 0 < n)
     (hb : b ≤ v * n + 1) (hl : v * x ≤ l) :
     (x * b + u) / n - l ≤ (u + x) / n := by
   have hn' : (n : ℝ≥0∞) ≠ 0 := by positivity
@@ -305,7 +307,7 @@ private theorem rate_excess_le (n : ℕ) (hn : 0 < n) (L : ℝ≥0)
   unfold rate
   rw [ENNReal.ofReal_natCast]
   exact (tsub_le_tsub_right (ENNReal.div_le_div_right (accrued_le dep la c hk p hz n) _) _).trans
-    (cap_algebra _ _ _ _ _ n hn (budget_le dep n) hl)
+    (excess_le_of_budget _ _ _ _ _ n hn (budget_le dep n) hl)
 
 local notation "A" => outputPrice dep.rate kn.speedBound C
 local notation "Q" => Prod.snd (preCaptureBounds Real.pi dep.rate)

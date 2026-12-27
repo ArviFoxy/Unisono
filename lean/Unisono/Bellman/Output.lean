@@ -653,7 +653,7 @@ private theorem outputSum_le {q : ℝ} (hq : q ∈ Set.Icc 0 ceilingCredit) (K :
 samples after source time zero. -/
 def sampleBudget (T : Time) : ℕ := ⌈dep.rate * Real.exp maxClockLogRate * T⌉₊
 
-private theorem count_le (T : Time) :
+theorem speaker_count_le_budget (T : Time) :
     speakerSampleCount dep p r T ≤ speakerSampleCount dep p r 0 + sampleBudget dep T := by
   let k := speakerSampleCount dep p r 0
   let n := sampleBudget dep T
@@ -1053,7 +1053,7 @@ private theorem speaker_bill_le (T : Time) {N : ℕ}
     have ho := outputSum_le dep la c hk p r mode hq K
     have hc := credit_le dep la c hk p r T hn hq.1
     have ht : (K : ℝ) ≤ (speakerSampleCount dep p r 0 : ℝ) + sampleBudget dep T := by
-      exact_mod_cast count_le dep p r T
+      exact_mod_cast speaker_count_le_budget dep p r T
     dsimp only [K] at ho ht ⊢
     linarith only [ho, hc, mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg,
       mul_le_mul_of_nonneg_left ht hs, mul_le_mul_of_nonneg_right

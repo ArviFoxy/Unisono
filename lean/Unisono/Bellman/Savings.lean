@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.Overflow
 public import Unisono.Solutions.Adaptive.UnifiedTightService
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 
@@ -14,7 +15,7 @@ restart allowance and all five remaining costs on the same prefix.
 @[expose] public noncomputable section
 namespace Unisono.Solutions.Tight.Bellman
 open MeasureTheory Filter Finset
-open scoped ENNReal NNReal Classical
+open scoped ENNReal NNReal Classical Topology
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
@@ -159,24 +160,101 @@ theorem jointRate_add_le {q : ℝ≥0∞} (hq : q < savingsMargin dep la c hk) :
   rw [← ENNReal.add_div]
   exact ENNReal.div_le_div_right (restored (earned_le dep la c hk t) hd) _
 
-/-- Sufficient test for the stronger comparison with the smaller of
-the two silence costs. Establishing a positive margin from the prior
-and deployment inputs alone is a separate, open obligation. -/
-theorem below_silence_of_margin (hR : 0 < R)
-    (h : ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp maxClockLogRate) -
-      ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) <
-        savingsMargin dep la c hk) :
+omit [Fintype H] in
+private theorem silence_accrued_le (p : UnifiedSpace H R) (T : Time) :
+    (W p).accruedCost ((Z).plays (W p) la) c T ≤
+      c.missed * sampleBudget dep T + preCaptureCost dep c p := by
+  rw [silence_eq, preCaptureCost, ← mul_add]
+  refine mul_le_mul_right ?_ _
+  unfold World.accruedOutputs
+  simp_rw [← speakerSampleCount_eq_tsum]
+  refine le_trans (b := (R : ℝ≥0∞)⁻¹ *
+    ∑ r, ((sampleBudget dep T : ℝ≥0∞) + speakerSampleCount dep p r 0)) ?_ ?_
+  · refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+    rw [add_comm, ← Nat.cast_add]
+    exact Nat.cast_le.mpr (speaker_count_le_budget dep p r T)
+  · rw [sum_add_distrib, sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul,
+      mul_add, ← mul_assoc]
+    exact add_le_add (mul_le_of_le_one_left zero_le (ENNReal.inv_mul_le_one _)) le_rfl
+
+omit [Fintype H] in
+/-- The clip at the maximum physical output rate leaves at most the
+pre-capture slots and one sample of rounding. Keep the actual integral
+of startup, which has no uniform pathwise ceiling. -/
+theorem silence_excess_le (L : ℝ≥0) (n : ℕ) (hn : 0 < n) :
+    excess dep la c L n (Z) ≤ (preCaptureMean dep c + c.missed) / n := by
+  have hc : ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * c.missed ≤
+      cap dep c L := by
+    refine le_trans ?_ (le_max_left _ _)
+    rw [← ENNReal.ofReal_coe_nnreal, ← ENNReal.ofReal_mul (mul_pos dep.rate_pos (Real.exp_pos _)).le,
+      ← maxClockLogRateK_eq, mul_comm _ (c.missed : ℝ), ← mul_assoc]
+    exact le_rfl
+  have hi : (n : ℝ≥0∞)⁻¹ ≠ ⊤ := ENNReal.inv_ne_top.mpr (by positivity)
+  refine le_trans (b := ∫⁻ p, (preCaptureCost dep c p + c.missed) / n ∂unifiedMeasure) ?_ ?_
+  · refine lintegral_mono fun p => ?_
+    unfold rate
+    rw [ENNReal.ofReal_natCast]
+    exact (tsub_le_tsub_right (ENNReal.div_le_div_right (silence_accrued_le dep la c p n) _) _).trans
+      (excess_le_of_budget _ _ _ _ _ n hn (budget_le dep n) hc)
+  · simp_rw [div_eq_mul_inv]
+    rw [lintegral_mul_const' _ _ hi, lintegral_add_right _ measurable_const,
+      lintegral_const, measure_univ, mul_one, preCaptureMean]
+
+omit [Fintype H] in
+/-- The average expected cost of silence is already the smaller of the
+two comparison costs. Use bounded observations at integer horizons and
+remove the vanishing excess. No convergence of individual clocks or
+exchange of expectation and limsup is required. -/
+theorem silence_least_eq_avg :
+    (Z).leastExpectedCost unifiedMeasure (W) la c =
+      (Z).avgExpectedCost unifiedMeasure (W) la c := by
+  refine le_antisymm (min_le_right ..) ?_
+  have hcap : limsup (fun n => price dep la c 0 n (Z)) atTop ≤
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+    (Z).limsup_lintegral_le_leastExpectedCost_of_part tendsto_natCast_atTop_atTop
+      (cap_ne_top dep c 0) (fun _ _ => min_le_left ..) (fun _ _ => le_rfl)
+      (Eventually.of_forall fun _ _ => min_le_right ..)
+  have hn : Tendsto (fun n : ℕ => (n : ℝ≥0∞)) atTop (𝓝 ⊤) := by
+    simpa only [Function.comp_def, ENNReal.ofReal_natCast] using
+      ENNReal.tendsto_ofReal_atTop.comp (tendsto_natCast_atTop_atTop (R := ℝ))
+  have hfin : preCaptureMean dep c + c.missed ≠ ⊤ :=
+    ENNReal.add_ne_top.mpr ⟨preCaptureMean_ne_top dep c, ENNReal.coe_ne_top⟩
+  have ht : Tendsto (fun n : ℕ => (preCaptureMean dep c + c.missed) / n) atTop (𝓝 0) := by
+    simpa using ENNReal.Tendsto.const_div hn (a := preCaptureMean dep c + c.missed) (Or.inr hfin)
+  have he : limsup (fun n => excess dep la c 0 n (Z)) atTop ≤ 0 :=
+    (limsup_le_limsup ((eventually_gt_atTop (0 : ℕ)).mono fun n h =>
+      silence_excess_le dep la c 0 n h)).trans_eq ht.limsup_eq
+  rw [avg_eq dep la c 0 0 (unified_silence_unifiedCompared dep la c 0)]
+  exact (limsup_add_le_of_nat _ _).trans ((add_le_add hcap he).trans_eq (add_zero _))
+
+/-- Deduct the entire sustained margin, including its endpoint. The
+positive-margin hypothesis remains an open full-prior service obligation. -/
+theorem controller_add_margin_le_silence (h : 0 < savingsMargin dep la c hk) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + savingsMargin dep la c hk ≤
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  have hb := jointRate_add_le dep la c hk h
+  rw [add_zero] at hb
+  have hf := ne_top_of_le_ne_top (unified_silence_avgExpectedCost_lt_top dep la c).ne hb
+  have hle : savingsMargin dep la c hk ≤ (Z).avgExpectedCost unifiedMeasure (W) la c -
+      jointRate dep la c hk := by
+    by_contra! hh
+    obtain ⟨q, hq, hq'⟩ := exists_between hh
+    exact hq.not_ge (ENNReal.le_sub_of_add_le_right hf (by
+      rw [add_comm]
+      exact jointRate_add_le dep la c hk hq'))
+  rw [add_comm]
+  exact (add_le_add hle (controller_le_jointRate dep la c hk)).trans (tsub_add_cancel_of_le hb).le
+
+/-- Strictly positive joint savings suffice. There is no extra charge
+for comparing envelopes obtained at opposite oscillator extremes. -/
+theorem below_silence_of_margin (h : 0 < savingsMargin dep la c hk) :
     (S).avgExpectedCost unifiedMeasure (W) la c <
       (Z).leastExpectedCost unifiedMeasure (W) la c := by
-  obtain ⟨q, hq, hq'⟩ := exists_between h
-  refine lt_of_le_of_lt (controller_le_jointRate dep la c hk) ?_
-  refine lt_of_lt_of_le ?_ (unified_silence_leastExpectedCost_ge dep la c hR)
-  by_contra! hb
-  apply hq.not_ge
-  apply ENNReal.le_sub_of_add_le_right ENNReal.ofReal_ne_top
-  rw [add_comm]
-  exact (add_le_add hb le_rfl).trans ((jointRate_add_le dep la c hk hq').trans
-    (unified_silence_avgExpectedCost_le dep la c))
+  have hle := controller_add_margin_le_silence dep la c hk h
+  have hf := ne_top_of_le_ne_top (unified_silence_avgExpectedCost_lt_top dep la c).ne
+    (((le_add_right le_rfl).trans hle).trans (min_le_right ..))
+  exact lt_of_lt_of_le (ENNReal.lt_add_right hf h.ne') hle
 
 
 section Restart
