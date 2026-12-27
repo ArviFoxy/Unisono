@@ -3121,6 +3121,46 @@ Include negative startup times only in a full prefix, just as in scoreSpeaker. -
 private def outputSlots (line : Timeline) (w : Window) : Nat :=
   line.before w.stop - (if w.warm == 0 then 0 else line.before w.warm)
 
+/-- Two relaxations of the same scored interval, with no incoming or
+outgoing break. The first forbids play only on late callbacks. The
+second also forbids play wherever this receiver produced silence.
+Neither relaxation feeds information back to the controller. -/
+structure GapAudit where
+  callback : Float := 0
+  restricted : Float := 0
+  deriving Inhabited
+
+private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
+    (w : Window) (s : SpeakerScore) (late : Nat) : Except String GapAudit := do
+  let stop := d.line.before w.stop
+  let slots := outputSlots d.line w
+  unless stop ≤ ys.size do throw "Output trace ends inside the gap audit"
+  let mut a := 0.0
+  let mut b := 0.0
+  let mut common := 0.0
+  let mut restricted := 0.0
+  let mut count := 0
+  for i in [:slots] do
+    let k := stop-1-i
+    let mute := ys[k]! < 0
+    -- On a free suffix both Bellman increments stay at zero.
+    if !mute && a == 0 && b == 0 then continue
+    let closed := mute && d.line.time k ≤ d.callbacks[k/d.line.block]!.atT
+    if closed then count := count+1
+    let x := gapStep c.missed c.discontinuities closed a
+    let y := gapStep c.missed c.discontinuities mute b
+    common := common+x.1
+    restricted := restricted+y.1
+    a := x.2
+    b := y.2
+  let paid := c.missed*s.muted.toFloat + c.discontinuities*(s.breaks-s.exitBreak.toNat).toFloat
+  let tol := 1e-8*(1+paid)
+  unless count == late && common.isFinite && restricted.isFinite &&
+      c.missed*late.toFloat ≤ common+tol && common ≤ restricted+tol &&
+      restricted ≤ paid+tol && (c.discontinuities > c.missed || paid ≤ restricted+tol) do
+    throw "The two play/mute values disagree with actual interruptions or late callbacks"
+  return ⟨common,restricted⟩
+
 /-- Individual charges per second on the recorded schedule. Sync is
 the only pairwise cost. Keep it in the group score. -/
 structure SpeakerAccount where
@@ -3234,6 +3274,7 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
 
 structure Trial where
   gaps : List OutputGaps
+  gapRates : GapAudit
   result : Measured
   silenceRate : Float
   transit : WireSample
@@ -3535,6 +3576,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
   let mut gaps := []
+  let mut gapPrices : GapAudit := {}
   let mut accounts := []
   let mut outputs := #[]
   let mut late := 0
@@ -3595,6 +3637,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         score.muted ≤ score.muteRuns * score.longestMute do
       throw s!"Invalid output gaps on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
+    let values ← auditGaps params.weights d ys w score missedDeadline
+    gapPrices := ⟨gapPrices.callback+values.callback,gapPrices.restricted+values.restricted⟩
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
     unless p.consistent && p.unavailable == 0 && p.causes.total == p.policy do
@@ -3634,7 +3678,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   let silenceRate := rate (gaps.map OutputGaps.slots).sum
   unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
-  return (⟨gaps.reverse,result,silenceRate,wireSample transit audioLoss,
+  let gapRates : GapAudit := ⟨rate 1 * gapPrices.callback, rate 1 * gapPrices.restricted⟩
+  return (⟨gaps.reverse,gapRates,result,silenceRate,wireSample transit audioLoss,
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
@@ -4461,6 +4506,22 @@ private def testResumeFallback (check : Bool → String → IO Unit)
 
 private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
+  let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
+  let w : Window := ⟨0,6,2⟩
+  let dev : Device := ⟨line,#[⟨-1,0,false⟩,⟨4,0,false⟩]⟩
+  let island := floats [-1,1,2,-1,-1,5,-1,7]
+  let c : EvalWeights Float := ⟨0,0,0,0,1,3⟩
+  let run := fun price window =>
+    (auditGaps price dev island window (scoreSpeaker 1 line line island window) 1).toOption
+  -- The only compulsory mute is slot four. Restricting the schedule
+  -- makes it cheaper to suppress slots one and two. The exit at five
+  -- is billed by the objective but is outside both value functions.
+  check ((run c w).any (fun g => g.callback == 4 && g.restricted == 5) &&
+    (run {c with discontinuities := 1} w).any (fun g => g.callback == 2 && g.restricted == 4) &&
+    (run c {w with warm := 2}).any (fun g => g.callback == 3 && g.restricted == 3) &&
+    !gapAction (1 : Float) false false 3 && gapAction (1 : Float) false false 1 &&
+    gapAction (1 : Float) false true 3 && !gapAction (1 : Float) true true 0)
+    "short islands, partial late callbacks, equal prices, warm-up and terminal breaks"
   check (clippedDifference (8 : Float) 11 3 == 5 && clippedDifference (8 : Float) 3 11 == -5 &&
       clippedDifference (8 : Float) 11 10 == 0 && clippedDifference (0 : Float) 4 3 == 0)
     "clip each cost separately, preserving signs and zero miss price"
@@ -7174,6 +7235,14 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} joint playback estimate /s credit {mean earned} debit {mean debit} " ++
       s!"signed saving {mean (fun t => earned t - debit t)} charged {mean billed} " ++
       s!"silence {mean (fun t => weights.missed * t.silenceRate)}")
+    let exitPrice (t : Trial) := weights.discontinuities *
+      (t.gaps.map (fun (g : OutputGaps) => g.exitBreak.toNat)).sum.toFloat / (o.seconds.toFloat * R.toFloat)
+    let fixedMask (t : Trial) := weights.missed*t.result.muted +
+      weights.discontinuities*t.result.costs.discontinuities - exitPrice t
+    IO.println (s!"{label} play/mute estimate /s callbacks {mean (·.gapRates.callback)} " ++
+      s!"availability {mean fun t => t.gapRates.restricted - t.gapRates.callback} " ++
+      s!"short runs {mean fun t => fixedMask t - t.gapRates.restricted} " ++
+      s!"skips {mean fun t => weights.missed*t.result.skipped} exit {mean exitPrice}")
     if o.windows && o.warm == 0 then
       -- Full prefix, including outputs before capture zero. Keep the
       -- drain allowance separate from the observed playback.

@@ -201,22 +201,27 @@ theorem memory_le : memory dep la c hk b ≤ information dep la c hk b := by
 /-- A readout restricted to the controller state pays two separate
 squared errors. The first measures information discarded by the state,
 the second measures how well the readout uses what remains. -/
+theorem readout_mse {d : UnifiedSpace H R → ℝ} (hd : MemLp d 2 unifiedMeasure)
+    (f : Prediction dep la c hk b) (hf : StronglyMeasurable[memory dep la c hk b] f.readout) :
+    let z := unifiedMeasure[d | information dep la c hk b]
+    let r := unifiedMeasure[d | memory dep la c hk b]
+    mse d f.readout - mse d z = mse z r + mse r f.readout := by
+  intro z r
+  have hm := memory_le dep la c hk b
+  have hr : StronglyMeasurable[memory dep la c hk b] r := stronglyMeasurable_condExp
+  have hp : mse d f.readout = mse d r + mse r f.readout :=
+    projection_mse (hm.trans (information_le dep la c hk b)) hd hf f.square
+  have he : mse d r = mse d z + mse z r := projection_mse
+    (information_le dep la c hk b) hd (hr.mono hm) (hd.condExp (by norm_num))
+  rw [hp,he,add_assoc,add_sub_cancel_left]
+
 theorem memory_mse (π τ : Policy dep la c kn) (f : Prediction dep la c hk b)
     (hf : StronglyMeasurable[memory dep la c hk b] f.readout) :
     let d := difference dep la c L n π τ
     let z := (bayes dep la c L n hk b π τ).readout
     let r := unifiedMeasure[d | memory dep la c hk b]
-    mse d f.readout - mse d z = mse z r + mse r f.readout := by
-  intro d z r
-  have hd := difference_memLp dep la c L n π τ
-  have hm := memory_le dep la c hk b
-  let g : Prediction dep la c hk b :=
-    ⟨r,(show StronglyMeasurable[memory dep la c hk b] r from
-      stronglyMeasurable_condExp).mono hm,hd.condExp (by norm_num)⟩
-  have hp : mse d f.readout = mse d r + mse r f.readout :=
-    projection_mse (hm.trans (information_le dep la c hk b)) hd hf f.square
-  have he : mse d r = mse d z + mse z r := bayes_mse dep la c L n hk b π τ g
-  rw [hp,he,add_assoc,add_sub_cancel_left]
+    mse d f.readout - mse d z = mse z r + mse r f.readout :=
+  readout_mse dep la c hk b (difference_memLp dep la c L n π τ) f hf
 
 omit [DecidableEq H] [Fintype H] pop in
 private theorem mean_le_rms (x : UnifiedSpace H R → ℝ) (h : MemLp x 2 unifiedMeasure) :
@@ -269,21 +274,26 @@ theorem forecastError_state (π τ : Policy dep la c kn) (f : Prediction dep la 
   rw [h]
   exact le_add_of_nonneg_left (integral_nonneg fun _ => sq_nonneg _)
 
+/-- A squared-error estimate for any observable price. Matching the
+target in mean suffices for the reference predictor z. -/
+theorem prediction_mean_error (d : UnifiedSpace H R → ℝ)
+    (f z : Prediction dep la c hk b)
+    (hz : (∫ p, z.readout p ∂unifiedMeasure) = ∫ p, d p ∂unifiedMeasure) :
+    |(∫ p, d p ∂unifiedMeasure) - ∫ p, f.readout p ∂unifiedMeasure| ≤
+      Real.sqrt (mse z.readout f.readout) := by
+  have h := mean_le_rms (z.readout - f.readout) (z.square.sub f.square)
+  have h' := mean_le_rms (f.readout - z.readout) (f.square.sub z.square)
+  simp only [Pi.sub_apply] at h h'
+  rw [integral_sub (z.square.integrable (by norm_num)) (f.square.integrable (by norm_num)),hz] at h
+  rw [integral_sub (f.square.integrable (by norm_num)) (z.square.integrable (by norm_num)),hz] at h'
+  simp_rw [sub_sq_comm (f.readout _) (z.readout _)] at h'
+  exact abs_sub_le_iff.mpr ⟨h,h'⟩
+
 theorem forecast_mean_error (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) :
     |(∫ p, difference dep la c L n π τ p ∂unifiedMeasure) -
       ∫ p, f.readout p ∂unifiedMeasure| ≤ forecastError dep la c L n hk b π τ f := by
   let d := difference dep la c L n π τ
-  have bound (z : Prediction dep la c hk b)
-      (hz : (∫ p, z.readout p ∂unifiedMeasure) = ∫ p, d p ∂unifiedMeasure) :
-      |(∫ p, d p ∂unifiedMeasure) - ∫ p, f.readout p ∂unifiedMeasure| ≤
-        Real.sqrt (mse z.readout f.readout) := by
-    have h := mean_le_rms (z.readout - f.readout) (z.square.sub f.square)
-    have h' := mean_le_rms (f.readout - z.readout) (f.square.sub z.square)
-    simp only [Pi.sub_apply] at h h'
-    rw [integral_sub (z.square.integrable (by norm_num)) (f.square.integrable (by norm_num)),hz] at h
-    rw [integral_sub (f.square.integrable (by norm_num)) (z.square.integrable (by norm_num)),hz] at h'
-    simp_rw [sub_sq_comm (f.readout _) (z.readout _)] at h'
-    exact abs_sub_le_iff.mpr ⟨h,h'⟩
+  have bound := prediction_mean_error dep la c hk b d f
   unfold forecastError
   rw [min_def]
   split

@@ -13,6 +13,19 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
 variable {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
+/-- One backward step of the play/mute relaxation. The first component
+is the increment to the value starting muted. The second is the extra
+continuation cost starting in play. A compulsory mute terminates a run.
+The optional terminal break outside the window is accounted separately. -/
+def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
+  if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
+
+/-- The causal version takes a *forecast* of the extra continuation
+cost. An already playing device never benefits from a voluntary break
+in this relaxation. Ties favor playback. -/
+def gapAction (miss : K) (closed playing : Bool) (forecast : K) : Bool :=
+  !closed && (playing || AlgScalar.le forecast miss)
+
 /-- Maximum mean of the two loops and the play/mute cycle. -/
 def slotPrice (mute stop step : K) : K :=
   sMax (sMax mute step) (sDiv (sAdd mute stop) (sAdd s1 s1))

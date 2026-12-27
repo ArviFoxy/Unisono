@@ -1,0 +1,669 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.Kernel
+public import Unisono.Bellman.Savings
+import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+
+/-!
+# Opportunities to play and the cost of interrupting a run
+
+Relax the receiver to a binary choice at each output. A closed slot forces
+silence. Compare the common callback constraints with the tighter mask of
+the implemented receiver. Only the former is a relaxation for every policy.
+The latter is a decomposition of this particular playback, not an assumption
+that opportunities would stay fixed after changing a receiver decision.
+-/
+
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+namespace Gap
+variable (m d : ℝ) (closed : ℕ → Bool) (N : ℕ)
+
+/-- Reverse scan of a suffix. The second component is the extra cost
+if we enter the suffix playing. Both terminal values are zero. -/
+def scan (k : ℕ) : ℕ → ℝ × ℝ
+  | 0 => (0,0)
+  | n+1 =>
+    let w := scan (k+1) n
+    let z := gapStep m d (closed k) w.2
+    (z.1+w.1, z.2)
+
+def premium (k : ℕ) : ℝ := (scan m d closed k (N-k)).2
+
+def optimum : ℝ := (scan m d closed 0 N).1
+
+/-- x k is the state *before* slot k. There is no charge for entering
+a scoring window. The exit break belongs to the original cost. -/
+def feasible (x : ℕ → Bool) : Prop :=
+  x 0 = false ∧ ∀ k < N, closed k → x (k+1) = false
+
+def charge (x y : Bool) : ℝ := if y then 0 else m + if x then d else 0
+
+def paid (x : ℕ → Bool) : ℝ := ∑ k ∈ range N, charge m d (x k) (x (k+1))
+
+variable {m d}
+
+private theorem step_eq (m d : ℝ) (z : Bool) (v : ℝ) :
+    gapStep m d z v = if z then (m,d) else (min m v,max 0 (v-m)) := rfl
+
+theorem premium_mem (hm : 0 ≤ m) (hd : 0 ≤ d) (k : ℕ) :
+    premium m d closed N k ∈ Set.Icc 0 d := by
+  unfold premium
+  generalize N-k = n
+  induction n generalizing k with
+  | zero => exact ⟨le_rfl,hd⟩
+  | succ n ih =>
+    simp only [scan,step_eq]
+    split
+    · exact ⟨hd,le_rfl⟩
+    · exact ⟨le_max_left ..,max_le hd ((sub_le_self _ hm).trans (ih (k+1)).2)⟩
+
+/-- Loss measured in the same units as a missed sample or a stop. -/
+def regret (m d : ℝ) (z x y : Bool) (v : ℝ) : ℝ :=
+  let w := gapStep m d z v
+  charge m d x y + (if y then v else 0) - (w.1 + if x then w.2 else 0)
+
+private theorem regret_open (m d : ℝ) (x y : Bool) (v : ℝ) :
+    regret m d false x y v =
+      if x then (if y then 0 else m+d-v)
+      else (if y then max 0 (v-m) else max 0 (m-v)) := by
+  cases x <;> cases y <;> simp only [regret,charge,step_eq,Bool.false_eq_true,
+    ↓reduceIte] <;> rcases le_total m v with h | h
+  all_goals first
+    | rw [min_eq_left h]; simp only [max_eq_right (sub_nonneg.mpr h),max_eq_left (sub_nonpos.mpr h)]; ring
+    | rw [min_eq_right h]; simp only [max_eq_right (sub_nonneg.mpr h),max_eq_left (sub_nonpos.mpr h)]; ring
+
+private theorem regret_closed (m d : ℝ) (x : Bool) (v : ℝ) :
+    regret m d true x false v = 0 := by simp only [regret,charge,step_eq,Bool.false_eq_true,
+      ↓reduceIte,add_zero,sub_self]
+
+private theorem regret_nonneg (hm : 0 ≤ m) {v : ℝ} (hv : v ≤ d)
+    {z x y : Bool} (hy : z → y = false) : 0 ≤ regret m d z x y v := by
+  cases z with
+  | true => rw [hy rfl,regret_closed]
+  | false =>
+    rw [regret_open]
+    split_ifs <;> first | exact le_rfl | exact le_max_left .. | linarith only [hm,hv]
+
+/-- One unit of absolute forecast error costs at most one unit of loss,
+and only on an open slot entered muted. No independence is required. -/
+theorem action_regret (m d : ℝ) (z x : Bool) (v a : ℝ) :
+    regret m d z x (gapAction m z x a) v ≤ if z || x then 0 else |a-v| := by
+  cases z with
+  | true => exact (regret_closed m d x v).le
+  | false =>
+    rw [regret_open]
+    cases x with
+    | true => exact le_rfl
+    | false =>
+      change (if decide (a ≤ m) then max 0 (v-m) else max 0 (m-v)) ≤ |a-v|
+      split
+      · rename_i h
+        exact max_le (abs_nonneg _) ((sub_le_sub_left (of_decide_eq_true h) _).trans
+          (by rw [abs_sub_comm]; exact le_abs_self _))
+      · rename_i h
+        exact max_le (abs_nonneg _) ((sub_le_sub_right (le_of_not_ge
+          (of_decide_eq_false (Bool.eq_false_iff.mpr h))) _).trans (le_abs_self _))
+
+private theorem balance (m d : ℝ) (x : ℕ → Bool) (hx : x 0 = false) :
+    paid m d N x - optimum m d closed N =
+      ∑ k ∈ range N, regret m d (closed k) (x k) (x (k+1)) (premium m d closed N (k+1)) := by
+  let V (k : ℕ) := (scan m d closed k (N-k)).1 + if x k then premium m d closed N k else 0
+  have h0 : V 0 = optimum m d closed N := by simp only [V,hx,Bool.false_eq_true,
+    ↓reduceIte,add_zero,Nat.sub_zero,optimum]
+  have hn : V N = 0 := by simp [V,premium,scan]
+  have h : ∀ k ∈ range N,
+      regret m d (closed k) (x k) (x (k+1)) (premium m d closed N (k+1)) =
+        charge m d (x k) (x (k+1)) + (V (k+1) - V k) := by
+    intro k hk
+    have hk' : N-k = N-(k+1)+1 := by have := mem_range.mp hk; omega
+    simp only [V, premium, hk', scan, regret]
+    ring
+  rw [sum_congr rfl h,sum_add_distrib,sum_range_sub,hn,h0,zero_sub,← sub_eq_add_neg]
+  rfl
+
+theorem optimum_le (hm : 0 ≤ m) (hd : 0 ≤ d) {x : ℕ → Bool} (hx : feasible closed N x) :
+    optimum m d closed N ≤ paid m d N x := by
+  rw [← sub_nonneg,balance closed N m d x hx.1]
+  exact sum_nonneg fun k hk => regret_nonneg hm (premium_mem closed N hm hd _).2
+    (hx.2 k (mem_range.mp hk))
+
+/-- One bit of playback state in addition to the continuation forecast. -/
+def run (m : ℝ) (a : ℕ → ℝ) : ℕ → Bool
+  | 0 => false
+  | k+1 => gapAction m (closed k) (run m a k) (a k)
+
+theorem run_feasible (m : ℝ) (a : ℕ → ℝ) : feasible closed N (run closed m a) := by
+  refine ⟨rfl,fun k _ h => ?_⟩
+  simp only [run,gapAction,h,Bool.not_true,Bool.false_and]
+
+theorem run_loss_le (m d : ℝ) (a : ℕ → ℝ) :
+    paid m d N (run closed m a) - optimum m d closed N ≤
+      ∑ k ∈ range N, if closed k || run closed m a k then 0
+        else |a k - premium m d closed N (k+1)| := by
+  rw [balance closed N m d _ rfl]
+  exact sum_le_sum fun k _ => action_regret m d (closed k) (run closed m a k) _ (a k)
+
+/-- The perfect-information value is attained in the binary relaxation. -/
+theorem isLeast (hm : 0 ≤ m) (hd : 0 ≤ d) :
+    IsLeast (paid m d N '' {x | feasible closed N x}) (optimum m d closed N) := by
+  let a := fun k => premium m d closed N (k+1)
+  have h := run_feasible closed N m a
+  refine ⟨⟨_, h, le_antisymm ?_ (optimum_le closed N hm hd h)⟩, ?_⟩
+  · apply sub_nonpos.mp
+    simpa only [a,sub_self,abs_zero,ite_self,sum_const_zero] using run_loss_le closed N m d a
+  · rintro _ ⟨x,hx,rfl⟩
+    exact optimum_le closed N hm hd hx
+
+theorem optimum_mono (hm : 0 ≤ m) (hd : 0 ≤ d) {a b : ℕ → Bool}
+    (hab : ∀ k, a k → b k) : optimum m d a N ≤ optimum m d b N := by
+  obtain ⟨x,hx,he⟩ := (isLeast b N hm hd).1
+  rw [← he]
+  exact optimum_le a N hm hd ⟨hx.1,fun k hk h => hx.2 k hk (hab k h)⟩
+
+/-- If the receiver plays every available sample, the only excess
+in this relaxation is starting a run that ends too soon. A lone play
+before closure costs at most (d-m)⁺. Longer runs reduce that amount. -/
+def shortRuns (m d : ℝ) (x : ℕ → Bool) : ℝ :=
+  ∑ k ∈ range N, if closed k || x k then 0 else
+    max 0 (premium m d closed N (k+1) - m)
+
+theorem paid_eq (m d : ℝ) {x : ℕ → Bool} (hx : x 0 = false)
+    (h : ∀ k, x (k+1) = !closed k) :
+    paid m d N x = optimum m d closed N + shortRuns closed N m d x := by
+  rw [add_comm,← sub_eq_iff_eq_add,balance closed N m d x hx]
+  refine sum_congr rfl fun k _ => ?_
+  rw [h]
+  cases hz : closed k
+  · rw [regret_open]
+    cases x k <;> rfl
+  · exact regret_closed ..
+
+theorem shortRuns_zero (hm : 0 ≤ m) (hd : 0 ≤ d) (h : d ≤ m) (x : ℕ → Bool) :
+    shortRuns closed N m d x = 0 := by
+  refine sum_eq_zero fun k _ => ?_
+  rw [max_eq_left (sub_nonpos.mpr ((premium_mem closed N hm hd (k+1)).2.trans h)),ite_self]
+
+def state (f : ℕ → Option ℝ) : ℕ → Bool
+  | 0 => false
+  | k+1 => (f k).isSome
+
+def stop (x : ℕ → Bool) (k : ℕ) : ℝ := if x k && !x (k+1) then 1 else 0
+
+def skips (f : ℕ → Option ℝ) : ℝ :=
+  ∑ k ∈ range N, if (f k).isSome then (missedAt f k : ℝ) else 0
+
+private theorem stop_le (f : ℕ → Option ℝ) (k : ℕ) :
+    stop (state f) (k+1) ≤ (discontinuityAt f k : ℝ) := by
+  unfold stop
+  split
+  · rename_i h
+    have hp := Bool.and_eq_true_iff.mp h
+    have hz : f (k+1) = none := by simpa [state] using hp.2
+    have hc : ¬PlaysContinuously f k := by
+      rintro ⟨_,_,_,he,_⟩
+      rw [hz] at he
+      contradiction
+    rw [discontinuityAt,ite_eq_left ⟨hp.1,hc⟩,Nat.cast_one]
+  · exact Nat.cast_nonneg _
+
+private theorem charge_eq (m d : ℝ) (f : ℕ → Option ℝ) (k : ℕ) :
+    charge m d (state f k) (state f (k+1)) +
+      m * (if (f k).isSome then (missedAt f k : ℝ) else 0) =
+        m * missedAt f k + d * stop (state f) k := by
+  cases h : f k with
+  | none =>
+    rw [missedAt_of_none h]
+    have hz : state f (k+1) = false := by simp [state,h]
+    cases he : state f k <;> simp [charge,stop,hz,he]
+  | some v => simp [charge,stop,state,h]
+
+/-- Shift the break to the slot where the gap begins. Only the last
+priced break can cross the right edge of the scoring interval. -/
+private theorem shift (m d : ℝ) (f : ℕ → Option ℝ) :
+    paid m d N (state f) + m * skips N f + d * stop (state f) N =
+      m * (∑ k ∈ range N, (missedAt f k : ℝ)) +
+      d * (∑ k ∈ range N, stop (state f) (k+1)) := by
+  have h := sum_congr (s₁ := range N) rfl fun k _ => charge_eq m d f k
+  simp only [sum_add_distrib,← mul_sum] at h
+  have hz : (∑ k ∈ range N, stop (state f) k) + stop (state f) N =
+      ∑ k ∈ range N, stop (state f) (k+1) := by
+    rw [← sum_range_succ,sum_range_succ']
+    simp [stop,state]
+  unfold paid skips
+  rw [h,add_assoc,← mul_add,hz]
+
+def bill (m d : ℝ) (f : ℕ → Option ℝ) : ℝ :=
+  m * (∑ k ∈ range N, (missedAt f k : ℝ)) +
+  d * (∑ k ∈ range N, (discontinuityAt f k : ℝ))
+
+theorem optimum_le_bill (hm : 0 ≤ m) (hd : 0 ≤ d) {f : ℕ → Option ℝ}
+    (hf : ∀ k, closed k → f k = none) :
+    optimum m d closed N ≤ bill N m d f := by
+  have hx : feasible closed N (state f) :=
+    ⟨rfl,fun k _ h => by rw [state,hf k h]; rfl⟩
+  have hs : 0 ≤ skips N f := sum_nonneg fun _ _ => by split <;> positivity
+  have he : 0 ≤ stop (state f) N := by unfold stop; split <;> norm_num
+  refine (optimum_le closed N hm hd hx).trans ?_
+  refine le_trans ((le_add_of_nonneg_right (mul_nonneg hm hs)).trans
+    (le_add_of_nonneg_right (mul_nonneg hd he))) ?_
+  rw [shift]
+  exact add_le_add le_rfl (mul_le_mul_of_nonneg_left (sum_le_sum fun k _ => stop_le f k) hd)
+
+end Gap
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
+local notation "W" => unifiedWorld dep
+local notation "S" => unifiedTightSolution dep la c kn
+
+/-- A compulsory mute includes equality at the device callback. -/
+def callbackClosed (d : PlaybackDevice) (k : ℕ) : Bool :=
+  decide (d.out k ≤ d.asked (d.blockOf k))
+
+omit pop in
+theorem callbackClosed_none {M : Type} (τ : CodedSolution H R M)
+    (w : World H R) (r : Fin R) (k : ℕ) (h : callbackClosed (w.speaker r) k) :
+    τ.plays w la r k = none :=
+  τ.plays_eq_none_of_out_le w la ((w.speaker r).mem_blockOf k) (of_decide_eq_true h)
+
+def callbackValue (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r))
+      (speakerSampleCount dep p r T))
+
+def serviceCost (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time) : ℝ≥0∞ :=
+  c.missed * w.accruedOutputs (fun r k => (missedAt (f r) k : ℝ≥0∞)) T +
+  c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
+
+theorem serviceCost_eq (T : Time) (p : UnifiedSpace H R) (f : Fin R → ℕ → Option ℝ) :
+    serviceCost c (W p) f T = (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+      (Gap.bill (speakerSampleCount dep p r T) c.missed c.discontinuities (f r)) := by
+  have ho := unifiedWorld_output_exists dep p T
+  rw [serviceCost, World.accruedOutputs_eq_sum _ _ ho, World.accruedOutputs_eq_sum _ _ ho,
+    mul_left_comm, mul_left_comm (c.discontinuities : ℝ≥0∞), ← mul_add, mul_sum, mul_sum, ← sum_add_distrib]
+  congr 1
+  refine sum_congr rfl fun r _ => ?_
+  unfold Gap.bill
+  rw [ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_mul c.discontinuities.coe_nonneg]
+  simp only [ENNReal.ofReal_coe_nnreal,← Nat.cast_sum, ENNReal.ofReal_natCast]
+  rfl
+
+/-- This part is common to all network policies. It does not require
+a speed constraint or any success assumption on the live receiver. -/
+theorem callbackValue_le {M : Type} (τ : CodedSolution H R M) (T : Time) (p : UnifiedSpace H R) :
+    callbackValue dep c T p ≤ serviceCost c (W p) (τ.plays (W p) la) T := by
+  rw [serviceCost_eq]
+  exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+    (Gap.optimum_le_bill _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg
+      (callbackClosed_none la τ (W p) r))) _
+
+variable [Fintype H]
+
+def receiverClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  decide ((outputCheck dep la c hk p r k).minimum = 1)
+
+private theorem receiverClosed_iff (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    receiverClosed dep la c hk p r k ↔ (S).plays (W p) la r k = none := by
+  simp only [receiverClosed,InputCheck.mute_eq (outputCheck_agrees dep la c hk p r k),
+    decide_eq_true_eq]
+  split <;> simp_all only [Nat.zero_ne_one]
+
+/-- Value lost by imposing the implemented receiver's actual rejections
+on top of compulsory callback silence. Includes unreceived audio, clock
+admission, feedback and timing guards. It is not all recoverable. -/
+def opportunityLoss (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  Gap.optimum c.missed c.discontinuities (receiverClosed dep la c hk p r) K -
+  Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K
+
+theorem opportunityLoss_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    0 ≤ opportunityLoss dep la c hk p r K :=
+  sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg
+    (fun k h => (receiverClosed_iff dep la c hk p r k).mpr
+      (callbackClosed_none la (S) (W p) r k h)))
+
+/-- Exact local-to-global identity at each output horizon. The last term
+is bounded by one break price per speaker regardless of horizon. -/
+theorem receiver_service_eq (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let f := (S).plays (W p) la r
+    let x := Gap.state f
+    Gap.bill K c.missed c.discontinuities f =
+      Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K +
+      opportunityLoss dep la c hk p r K +
+      Gap.shortRuns (receiverClosed dep la c hk p r) K c.missed c.discontinuities x +
+      c.missed * Gap.skips K f + c.discontinuities * Gap.stop x K := by
+  intro f x
+  have hx (k : ℕ) : x (k+1) = !receiverClosed dep la c hk p r k := by
+    change (f k).isSome = _
+    have he := receiverClosed_iff dep la c hk p r k
+    change _ ↔ f k = none at he
+    cases ht : f k <;> simp_all
+  have hs (k : ℕ) : (discontinuityAt f k : ℝ) = Gap.stop x (k+1) := by
+    unfold f
+    rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+    simp [Gap.stop,x,Gap.state,f,Option.isSome_iff_ne_none]
+  unfold Gap.bill
+  simp_rw [hs]
+  rw [← Gap.shift, Gap.paid_eq _ _ _ _ (x := x) rfl hx]
+  unfold opportunityLoss
+  ring
+
+/-- The rate keeps the actual missed samples, including skipped
+frames at restarts. Subtract only the compulsory binary cost. -/
+def serviceExcess (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  serviceCost c (W p) ((S).plays (W p) la) T - callbackValue dep c T p
+
+def serviceExcessRate : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ p, serviceExcess dep la c (kn := kn) T p ∂unifiedMeasure
+
+omit [Fintype H] in
+private theorem callbackClosed_set (r : Fin R) (k : ℕ) :
+    MeasurableSet {p : UnifiedSpace H R | callbackClosed ((W p).speaker r) k} := by
+    have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
+    have ha : Measurable fun p : UnifiedSpace H R =>
+        ((W p).speaker r).asked (((W p).speaker r).blockOf k) := by
+      refine Measurable.find (f := fun b p => ((W p).speaker r).asked b)
+        (p := fun b p => k ∈ ((W p).speaker r).block b) (hw.asked r) ?_
+        (fun p => ((W p).speaker r).exists_block k)
+      intro b
+      let B := dep.devBlockSize (some (dep.device r))
+      exact MeasurableSet.const (k ∈ List.range' (b*B) ((b+1)*B-b*B))
+    simp only [callbackClosed,decide_eq_true_eq]
+    exact measurableSet_le (hw.out r k) ha
+
+omit [Fintype H] in
+private theorem scan_measurable (r : Fin R) (k n : ℕ) :
+    Measurable fun p : UnifiedSpace H R =>
+      Gap.scan c.missed c.discontinuities (callbackClosed ((W p).speaker r)) k n := by
+    induction n generalizing k with
+    | zero => exact measurable_const
+    | succ n ih =>
+      have hf := (ih (k+1)).fst
+      have hg := (ih (k+1)).snd
+      simp only [Gap.scan, Gap.step_eq]
+      have hstep : Measurable (fun p : UnifiedSpace H R =>
+          let a := (Gap.scan c.missed c.discontinuities
+            (callbackClosed ((W p).speaker r)) (k+1) n).2
+          if callbackClosed ((W p).speaker r) k then ((c.missed : ℝ),(c.discontinuities : ℝ))
+          else (min (c.missed : ℝ) a,max 0 (a-c.missed))) :=
+        Measurable.ite (callbackClosed_set dep r k) (measurable_const.prodMk measurable_const)
+          ((measurable_const.min hg).prodMk (measurable_const.max (hg.sub measurable_const)))
+      exact (hstep.fst.add hf).prodMk hstep.snd
+
+omit [Fintype H] in
+private theorem measurable_callbackValue (T : Time) :
+    Measurable (callbackValue dep c T) := by
+  have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
+  refine measurable_const.mul (Finset.measurable_sum _ fun r _ => Measurable.ennreal_ofReal ?_)
+  let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
+  exact Measurable.find (f := fun n p => Gap.optimum c.missed c.discontinuities (gate p) n)
+    (p := fun n p => T ≤ ((W p).speaker r).out n) (fun n => (scan_measurable dep c r 0 n).fst)
+    (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r T)
+
+theorem serviceExcess_measurable (T : Time) :
+    Measurable (serviceExcess dep la c (kn := kn) T) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have h := Adaptive.Unified.measurable_accruedCost_of_world
+    (Adaptive.Unified.unifiedWorld_measurableWorld dep)
+    (unifiedTightSolution_codedMeasurable dep la c kn) la
+    { c with sync := 0, latency := 0, tracking := 0, roughness := 0 } T
+  simp only [World.accruedCost,ENNReal.coe_zero,zero_mul,zero_add] at h
+  exact h.sub (measurable_callbackValue dep c T)
+
+/-- The three recurring terms above the callback value. -/
+def receiverLossAt (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let f := (S).plays (W p) la r
+  opportunityLoss dep la c hk p r K +
+    Gap.shortRuns (receiverClosed dep la c hk p r) K c.missed c.discontinuities (Gap.state f) +
+    c.missed * Gap.skips K f
+
+def receiverLossPrefix (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (receiverLossAt dep la c hk p r (speakerSampleCount dep p r T))
+
+omit [Fintype H] in
+private theorem callback_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    0 ≤ Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K := by
+  obtain ⟨x,_,h⟩ := (Gap.isLeast (callbackClosed ((W p).speaker r)) K
+    c.missed.coe_nonneg c.discontinuities.coe_nonneg).1
+  rw [← h]
+  exact sum_nonneg fun k _ => by unfold Gap.charge; split_ifs <;> positivity
+
+private theorem receiverLossAt_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    0 ≤ receiverLossAt dep la c hk p r K := by
+  refine add_nonneg (add_nonneg (opportunityLoss_nonneg dep la c hk p r K)
+    (sum_nonneg fun _ _ => ?_)) (mul_nonneg c.missed.coe_nonneg (sum_nonneg fun _ _ => ?_))
+  · split
+    · exact le_rfl
+    · exact le_max_left ..
+  · split <;> positivity
+
+theorem serviceExcess_bounds (T : Time) (p : UnifiedSpace H R) :
+    receiverLossPrefix dep la c hk T p ≤ serviceExcess dep la c (kn := kn) T p ∧
+    serviceExcess dep la c (kn := kn) T p ≤ receiverLossPrefix dep la c hk T p + c.discontinuities := by
+  let K r := speakerSampleCount dep p r T
+  let stop r := Gap.stop (Gap.state ((S).plays (W p) la r)) (K r)
+  let exit := (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal ((c.discontinuities : ℝ) * stop r)
+  have he : exit ≤ c.discontinuities := by
+    have h (r) : ENNReal.ofReal ((c.discontinuities : ℝ) * stop r) ≤ c.discontinuities := by
+      unfold stop Gap.stop
+      split <;> simp
+    refine (mul_le_mul_right (sum_le_sum fun r _ => h r) _).trans ?_
+    rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc]
+    exact (mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans_eq (one_mul _)
+  have hf : callbackValue dep c T p ≠ ⊤ := by
+    by_cases hr : R = 0
+    · subst R
+      simp [callbackValue]
+    · exact ENNReal.mul_ne_top (ENNReal.inv_ne_top.mpr (by exact_mod_cast hr))
+        (ENNReal.sum_ne_top.mpr fun _ _ => ENNReal.ofReal_ne_top)
+  have hb : serviceCost c (W p) ((S).plays (W p) la) T =
+      receiverLossPrefix dep la c hk T p + exit + callbackValue dep c T p := by
+    rw [serviceCost_eq]
+    unfold receiverLossPrefix exit callbackValue
+    rw [← mul_add,← mul_add,← sum_add_distrib,← sum_add_distrib]
+    refine congrArg _ (sum_congr rfl fun r _ => ?_)
+    have hs : 0 ≤ (c.discontinuities : ℝ) * stop r :=
+      mul_nonneg c.discontinuities.coe_nonneg (by unfold stop Gap.stop; split <;> norm_num)
+    rw [← ENNReal.ofReal_add (receiverLossAt_nonneg dep la c hk p r _) hs,
+      ← ENNReal.ofReal_add (add_nonneg (receiverLossAt_nonneg dep la c hk p r _) hs)
+        (callback_nonneg dep c p r _), receiver_service_eq dep la c hk]
+    congr 1
+    unfold receiverLossAt stop K
+    ring
+  rw [serviceExcess,hb,ENNReal.add_sub_cancel_right hf]
+  exact ⟨le_add_right le_rfl,add_le_add le_rfl he⟩
+
+/-- The boundary costs at most one break price, even after averaging
+over the entire prior. Its rate vanishes for every weight vector. -/
+theorem serviceExcessRate_eq :
+    serviceExcessRate dep la c (kn := kn) =
+      longRun fun T => ∫⁻ p, receiverLossPrefix dep la c hk T p ∂unifiedMeasure := by
+  have hz : longRun (fun _ => (c.discontinuities : ℝ≥0∞)) = 0 := by
+    unfold longRun
+    simpa only [ENNReal.div_top] using (ENNReal.Tendsto.const_div
+      ENNReal.tendsto_ofReal_atTop (Or.inr (ENNReal.coe_ne_top (r := c.discontinuities)))).limsup_eq
+  apply le_antisymm
+  · let f := fun T => ∫⁻ p, receiverLossPrefix dep la c hk T p ∂unifiedMeasure
+    have h : serviceExcessRate dep la c (kn := kn) ≤ longRun (fun t => f t + c.discontinuities) := by
+      refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+        ((lintegral_mono fun p => (serviceExcess_bounds dep la c hk t p).2).trans_eq ?_) _)
+      rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
+    exact h.trans ((Adaptive.Unified.longRun_add_le _ _).trans_eq (by rw [hz,add_zero]))
+  · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (lintegral_mono fun p => (serviceExcess_bounds dep la c hk t p).1) _)
+
+/-- Excess charged to output k. The future contributes only the
+compulsory-callback premium, between zero and one break price. -/
+def slotLoss (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  let K := speakerSampleCount dep p r T
+  let gate := callbackClosed ((W p).speaker r)
+  let x := Gap.state ((S).plays (W p) la r)
+  if k < K then Gap.regret c.missed c.discontinuities (gate k) (x k) (x (k+1))
+    (Gap.premium c.missed c.discontinuities gate K (k+1))
+  else 0
+
+omit [Fintype H] in
+/-- In the absence of an imminent compulsory gap, starting a gap
+costs m+d and extending it costs m. Waiting for an already imminent
+closure has a different price. This formula also covers d > m. -/
+theorem slotLoss_eq (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) :
+    let K := speakerSampleCount dep p r T
+    let gate := callbackClosed ((W p).speaker r)
+    let v := Gap.premium c.missed c.discontinuities gate K (k+1)
+    let x := Gap.state ((S).plays (W p) la r)
+    let m : ℝ := c.missed
+    let d : ℝ := c.discontinuities
+    slotLoss dep la c (kn := kn) T r k p =
+      if k < K ∧ gate k = false then
+        if x k then (if x (k+1) then 0 else m+d-v)
+        else (if x (k+1) then max 0 (v-m) else max 0 (m-v))
+      else 0 := by
+  intro K gate v x m d
+  change (if k < K then Gap.regret m d (gate k) (x k) (x (k+1)) v else 0) = _
+  cases h : gate k with
+  | false => simp only [and_true,Gap.regret_open]
+  | true =>
+    have hy : x (k+1) = false := by
+      unfold x
+      rw [Gap.state,callbackClosed_none la (S) (W p) r k h]
+      rfl
+    simp only [hy,Gap.regret_closed,ite_self,Bool.true_eq_false,and_false,↓reduceIte]
+
+omit [Fintype H] in
+theorem slotLoss_mem (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) :
+    slotLoss dep la c (kn := kn) T r k p ∈
+      Set.Icc 0 ((c.missed : ℝ) + c.discontinuities) := by
+  have hv := Gap.premium_mem (callbackClosed ((W p).speaker r))
+    (speakerSampleCount dep p r T) c.missed.coe_nonneg c.discontinuities.coe_nonneg (k+1)
+  rw [slotLoss_eq]
+  have hm := c.missed.coe_nonneg
+  have hd := c.discontinuities.coe_nonneg
+  simp only [Set.mem_Icc]
+  split_ifs <;> constructor <;> first
+    | exact le_max_left ..
+    | apply max_le <;> linarith only [hv.1,hv.2,hm,hd]
+    | linarith only [hv.1,hv.2,hm,hd]
+
+open scoped Unisono.Spec.Streaming.RunMeasurable Unisono.Solutions.Adaptive in
+private theorem state_true (r : Fin R) (k : ℕ) :
+    MeasurableSet {p | Gap.state ((S).plays (W p) la r) k} := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  obtain ⟨a,g,ha,_,h⟩ := Adaptive.Unified.measurable_codedPlays_of_world
+    (Adaptive.Unified.unifiedWorld_measurableWorld dep)
+    (unifiedTightSolution_codedMeasurable dep la c kn) la
+  cases k with
+  | zero => simp [Gap.state]
+  | succ k =>
+    convert ha r k using 1
+    ext p
+    simp only [Set.mem_ofPred_eq,Gap.state,h,Streaming.playsSG]
+    split <;> simp_all
+
+private theorem slotLoss_measurable (T : Time) (r : Fin R) (k : ℕ) :
+    Measurable (slotLoss dep la c (kn := kn) T r k) := by
+  let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
+  let val := fun (n : ℕ) p => Gap.premium c.missed c.discontinuities (gate p) n (k+1)
+  have hv (n : ℕ) : Measurable (val n) := (scan_measurable dep c r (k+1) (n-(k+1))).snd
+  have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
+  simp only [show slotLoss dep la c (kn := kn) T r k = _ from
+    funext (slotLoss_eq dep la c (kn := kn) T r k)]
+  have hnext : Measurable fun p => val (speakerSampleCount dep p r T) p :=
+    Measurable.find (f := val) (p := fun n p => T ≤ ((W p).speaker r).out n) hv
+      (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r T)
+  have hs := state_true dep la c (kn := kn) r
+  have hn : Measurable fun p => speakerSampleCount dep p r T :=
+    measurable_find (p := fun p n => T ≤ ((W p).speaker r).out n)
+      (fun p => exists_out_ge dep p r T) (fun n => measurableSet_le measurable_const (hw.out r n))
+  have hz : MeasurableSet {p : UnifiedSpace H R | gate p k = false} := by
+    simpa only [gate,Set.compl_ofPred,Bool.not_eq_true] using (callbackClosed_set dep r k).compl
+  exact Measurable.ite ((measurableSet_lt (measurable_const (a := k)) hn).inter hz)
+    (Measurable.ite (hs k) (Measurable.ite (hs (k+1)) measurable_const
+      (measurable_const.sub hnext)) (Measurable.ite (hs (k+1))
+        (measurable_const.max (hnext.sub measurable_const))
+        (measurable_const.max (measurable_const.sub hnext)))) measurable_const
+
+theorem slotLoss_memLp (T : Time) (r : Fin R) (k : ℕ) :
+    MemLp (slotLoss dep la c (kn := kn) T r k) 2 unifiedMeasure := by
+  have hm := slotLoss_measurable dep la c (kn := kn) T r k
+  exact MemLp.of_bound hm.aestronglyMeasurable ((c.missed : ℝ)+c.discontinuities)
+    (Eventually.of_forall fun p => by
+      have h := slotLoss_mem dep la c (kn := kn) T r k p
+      rw [Real.norm_eq_abs,abs_of_nonneg h.1]
+      exact h.2)
+
+theorem receiverLossAt_eq_slots (T : Time) (p : UnifiedSpace H R) (r : Fin R) :
+    let K := speakerSampleCount dep p r T
+    let f := (S).plays (W p) la r
+    receiverLossAt dep la c hk p r K =
+      (∑ k ∈ range K, slotLoss dep la c (kn := kn) T r k p) + c.missed * Gap.skips K f := by
+  intro K f
+  let x := Gap.state f
+  let gate := callbackClosed ((W p).speaker r)
+  have h := Gap.balance gate K c.missed c.discontinuities x rfl
+  have hx (k : ℕ) : x (k+1) = !receiverClosed dep la c hk p r k := by
+    change (f k).isSome = _
+    have he := receiverClosed_iff dep la c hk p r k
+    change _ ↔ f k = none at he
+    cases ht : f k <;> simp_all
+  rw [Gap.paid_eq _ _ _ _ (x := x) rfl hx] at h
+  refine congrArg (· + (c.missed : ℝ) * Gap.skips K f) ?_
+  unfold opportunityLoss
+  rw [sub_add_eq_add_sub]
+  refine h.trans (sum_congr rfl fun k hk' => ?_)
+  exact (ite_eq_left (mem_range.mp hk')).symm
+
+/-- Skips beyond the silent slots already paid for. -/
+def skipPrefix (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal ((c.missed : ℝ) *
+    Gap.skips (speakerSampleCount dep p r T) ((S).plays (W p) la r))
+
+/-- Sum signed mean prediction errors only after converting everything
+to actual output slots. No deterministic bound on device startup or
+interchange of the infinite horizon and an expectation is needed. -/
+theorem receiverLossPrefix_integral (T : Time) :
+    (∫⁻ p, receiverLossPrefix dep la c hk T p ∂unifiedMeasure) =
+      (R : ℝ≥0∞)⁻¹ * (∑ r, ∑' k, ENNReal.ofReal
+        (∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure)) +
+      ∫⁻ p, skipPrefix dep la c (kn := kn) T p ∂unifiedMeasure := by
+  let f := slotLoss dep la c (kn := kn) T
+  let q := fun r k p => ENNReal.ofReal (f r k p)
+  have hq (r k) : Measurable (q r k) := (slotLoss_measurable dep la c T r k).ennreal_ofReal
+  have hs : Measurable fun p => ∑ r, ∑' k, q r k p :=
+    Finset.measurable_sum _ fun r _ => Measurable.tsum (L := .unconditional ℕ) (hq r)
+  have he (p) : receiverLossPrefix dep la c hk T p =
+      (R : ℝ≥0∞)⁻¹ * (∑ r, ∑' k, q r k p) + skipPrefix dep la c (kn := kn) T p := by
+    rw [receiverLossPrefix,skipPrefix,← mul_add,← sum_add_distrib]
+    refine congrArg _ (sum_congr rfl fun r _ => ?_)
+    let K := speakerSampleCount dep p r T
+    have h0 (k : ℕ) : 0 ≤ f r k p := (slotLoss_mem dep la c (kn := kn) T r k p).1
+    have hx (k : ℕ) (h : k ∉ range K) : q r k p = 0 := by
+      unfold q f slotLoss
+      rw [ite_eq_right (show ¬ k < K from mt mem_range.mpr h),ENNReal.ofReal_zero]
+    rw [receiverLossAt_eq_slots,tsum_eq_sum hx]
+    have hn : 0 ≤ Gap.skips K ((S).plays (W p) la r) :=
+      sum_nonneg fun _ _ => by split <;> positivity
+    rw [ENNReal.ofReal_add (sum_nonneg fun k _ => h0 k)
+      (mul_nonneg c.missed.coe_nonneg hn),ENNReal.ofReal_sum_of_nonneg (fun k _ => h0 k)]
+  have hs' : Measurable fun p => (R : ℝ≥0∞)⁻¹ * ∑ r, ∑' k, q r k p := measurable_const.mul hs
+  rw [lintegral_congr he,lintegral_add_left hs',
+    lintegral_const_mul _ hs,lintegral_finsetSum _ (fun r _ => Measurable.tsum (L := .unconditional ℕ) (hq r))]
+  refine congrArg (· + _) (congrArg _ (sum_congr rfl fun r _ => ?_))
+  rw [lintegral_tsum fun k => (hq r k).aemeasurable]
+  exact tsum_congr fun k => (ofReal_integral_eq_lintegral_ofReal
+    ((slotLoss_memLp dep la c (kn := kn) T r k).integrable (by norm_num))
+    (Eventually.of_forall fun p => (slotLoss_mem dep la c (kn := kn) T r k p).1)).symm
+
+end Unisono.Solutions.Tight.Bellman

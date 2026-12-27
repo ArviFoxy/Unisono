@@ -1,15 +1,17 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
+public import Unisono.Bellman.Availability
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
 
 /-!
-# What the receiver can guarantee about speed changes
+# Receiver decisions in the network Bellman comparison
 
 One nominal step uses a quadratic continuation. Actual incurred roughness
 uses the two device clocks. The comparison with all causal policies needs
-both the charge for settled steps and the residual continuation loss.
+a single charge for settled speed changes, missed samples and interruptions
+above the common play/mute floor, plus the residual continuation loss.
 -/
 
 @[expose] public noncomputable section
@@ -261,15 +263,45 @@ private theorem output_mono (w : World H R) {x y : Fin R → ℕ → ℝ≥0∞}
   · exact h _ _
   · exact le_rfl
 
-/-- Give settled smooth steps first claim on the clipping budget.
-The cap and denominator are the very ones used by Bellman.price. -/
-def smoothDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
-  ∫⁻ p, let w := unifiedWorld dep p
-        min (cap dep c L) ((c.roughness * w.accruedOutputs
-          (settledSmooth w (τ.val.plays w la) b) n) / ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
+/-- A miss is known at k. A break is booked at k but only known at
+k+1. Hold back the latter until both endpoints are fixed. -/
+def settledService (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) : ℝ≥0∞ :=
+  c.missed * w.accruedOutputs (fun r k =>
+    if (w.speaker r).out k ≤ w.source.handed b then (missedAt (f r) k : ℝ≥0∞) else 0) T +
+  c.discontinuities * w.accruedOutputs (fun r k =>
+    if (w.speaker r).out (k+1) ≤ w.source.handed b then (discontinuityAt (f r) k : ℝ≥0∞) else 0) T
 
-theorem smoothDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
-    smoothDebit dep la c L n b τ ≤ price dep la c L n τ.val := by
+omit [DecidableEq H] pop in
+private theorem settledService_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
+    settledService c w f b T ≤ serviceCost c w f T := by
+  refine add_le_add (mul_le_mul_right (output_mono w (fun r k => ?_) _) _)
+    (mul_le_mul_right (output_mono w (fun r k => ?_) _) _) <;>
+    split <;> first | exact le_rfl | exact zero_le
+
+omit [DecidableEq H] pop in
+private theorem settledService_mono (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time) :
+    Monotone fun b => settledService c w f b T := by
+  intro b b' hb
+  refine add_le_add (mul_le_mul_right (output_mono w (fun r k => ?_) _) _)
+    (mul_le_mul_right (output_mono w (fun r k => ?_) _) _)
+  all_goals
+    split
+    · rename_i h
+      rw [ite_eq_left (h.trans (w.source.handed_mono hb))]
+    · exact zero_le
+
+/-- Reserve the entire prefix's unavoidable callback bill before
+charging any excess. The same reserve is used at every handover.
+It is computed only by the proof, with no lookahead in the policy. -/
+def receiverDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+  ∫⁻ p, let w := unifiedWorld dep p
+        let f := τ.val.plays w la
+        min (cap dep c L) ((c.roughness * w.accruedOutputs (settledSmooth w f b) n +
+          (settledService c w f b n - callbackValue dep c n p)) /
+            ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
+
+theorem receiverDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
+    receiverDebit dep la c L n b τ ≤ price dep la c L n τ.val := by
   refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right ?_ _)
   let w := unifiedWorld dep p
   let f := τ.val.plays w la
@@ -279,13 +311,17 @@ theorem smoothDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
     split
     · exact le_rfl
     · exact zero_le
-  exact (mul_le_mul_right h _).trans (le_add_right (le_add_right (le_add_left le_rfl)))
+  change _ ≤ w.accruedCost f c n
+  rw [World.accruedCost,add_assoc (_ + _ + _ + _)]
+  exact add_le_add (le_add_left (mul_le_mul_right h _)) ((tsub_le_self ..).trans
+    (settledService_le c w f b n))
 
-theorem smoothDebit_mono (τ : Policy dep la c kn) :
-    Monotone fun b => smoothDebit dep la c L n b τ := by
+theorem receiverDebit_mono (τ : Policy dep la c kn) :
+    Monotone fun b => receiverDebit dep la c L n b τ := by
   intro b b' hb
-  refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right
-    (mul_le_mul_right (output_mono (unifiedWorld dep p) (fun r k => ?_) _) _) _)
+  refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right (add_le_add
+    (mul_le_mul_right (output_mono (unifiedWorld dep p) (fun r k => ?_) _) _)
+    (tsub_le_tsub_right (settledService_mono c _ _ _ hb) _)) _)
   unfold settledSmooth
   split
   · rename_i h
@@ -295,10 +331,10 @@ theorem smoothDebit_mono (τ : Policy dep la c kn) :
 variable [Fintype H]
 
 /-- Although the continuation can change the next speed across a
-break, it cannot change any of the settled triples. -/
-theorem smoothDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
+break, it cannot change any settled charge. -/
+theorem receiverDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
     (hτ : before dep la c hk B τ) :
-    smoothDebit dep la c L n b τ = smoothDebit dep la c L n b (live dep la c hk) := by
+    receiverDebit dep la c L n b τ = receiverDebit dep la c L n b (live dep la c hk) := by
   refine lintegral_congr fun p => ?_
   let w := unifiedWorld dep p
   let x := (S).plays w la
@@ -322,23 +358,40 @@ theorem smoothDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la 
           w.roughnessCost_eq_of_prefix hs (Nat.lt_succ_self k) hj]
       · rfl
     · simp only [ht,false_and,↓reduceIte]
-  change min _ (c.roughness * w.accruedOutputs (settledSmooth w y b) n / _) =
-    min _ (c.roughness * w.accruedOutputs (settledSmooth w x b) n / _)
-  rw [he]
+  have hf : settledService c w y b n = settledService c w x b n := by
+    have hs (r : Fin R) (k : ℕ) (ht : (w.speaker r).out k ≤ w.source.handed b)
+        (i : ℕ) (hi : i ≤ k) : y r i = x r i :=
+      CodedSolution.plays_eq_of_states (hτ.1 p) r i
+        (((w.speaker r).out_strictMono.monotone hi).trans (ht.trans
+          ((w.source.handed_mono hb).trans (handover_facts dep la c hk p B).1.ge)))
+    unfold settledService
+    congr 2 <;> congr 1 <;> funext r k <;> split
+    · rename_i ht
+      rw [missedAt_congr k (hs r k ht)]
+    · rfl
+    · rename_i ht
+      unfold discontinuityAt PlaysContinuously
+      rw [hs r (k+1) ht k k.le_succ, hs r (k+1) ht (k+1) le_rfl]
+    · rfl
+  change min _ ((c.roughness * w.accruedOutputs (settledSmooth w y b) n +
+    (settledService c w y b n - _)) / _) =
+      min _ ((c.roughness * w.accruedOutputs (settledSmooth w x b) n +
+        (settledService c w x b n - _)) / _)
+  rw [he,hf]
 
-/-- Remove only this interval's newly settled smooth cost from each
+/-- Remove only this interval's new receiver charge from each
 candidate's own price. Both continuation searches optimize the new price.
-Availability failures, breaks, speeds across gaps, clock alignment,
-tracking, latency and the effect on future decisions are still charged. -/
+The callback reserve, clipping, speeds across gaps, clock alignment,
+tracking, latency and the effect on future decisions remain in the comparison. -/
 def residualPrice (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
   price dep la c L n τ.val -
-    (smoothDebit dep la c L n (b+1) τ - smoothDebit dep la c L n b τ)
+    (receiverDebit dep la c L n (b+1) τ - receiverDebit dep la c L n b τ)
 
 def residualBetween (b : ℕ) : ℝ≥0∞ :=
   (⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, residualPrice dep la c L n b τ) -
   (⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, residualPrice dep la c L n b τ)
 
-local notation "D" => fun j => smoothDebit dep la c L n j (live dep la c hk)
+local notation "D" => fun j => receiverDebit dep la c L n j (live dep la c hk)
 
 /-- Re-optimizing may change the minimizing policy. This inequality
 does not assume the existence of a minimizer or splice on hidden data. -/
@@ -351,10 +404,10 @@ theorem betweenLoss_le_receiver (b : ℕ) :
     simp only [ENNReal.iInf_add]
     refine le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ (iInf_le_of_le h ?_)
     unfold residualPrice
-    rw [← smoothDebit_eq_of_before dep la c L n hk le_rfl h,
-      ← smoothDebit_eq_of_before dep la c L n hk (Nat.le_succ b) h]
+    rw [← receiverDebit_eq_of_before dep la c L n hk le_rfl h,
+      ← receiverDebit_eq_of_before dep la c L n hk (Nat.le_succ b) h]
     exact (tsub_add_cancel_of_le ((tsub_le_self ..).trans
-      (smoothDebit_le_price dep la c L n _ τ))).ge
+      (receiverDebit_le_price dep la c L n _ τ))).ge
   have hq : now ≤ chosenValue dep la c L n hk b :=
     le_iInf fun τ => le_iInf fun h =>
       iInf_le_of_le τ (iInf_le_of_le h (tsub_le_self ..))
@@ -380,7 +433,7 @@ theorem decisionLosses_le_receiver :
     | succ B ih =>
       rw [sum_range_succ]
       exact (add_le_add ih le_rfl).trans_eq (add_tsub_cancel_of_le
-        (smoothDebit_mono dep la c L n (live dep la c hk) B.le_succ))
+        (receiverDebit_mono dep la c L n (live dep la c hk) B.le_succ))
   unfold decisionLosses residualDecisions
   refine le_trans (add_le_add le_rfl (sum_le_sum fun j _ =>
     add_le_add le_rfl (betweenLoss_le_receiver dep la c L n hk j))) ?_
@@ -388,43 +441,54 @@ theorem decisionLosses_le_receiver :
   rw [sum_add_distrib, ← add_assoc]
   exact add_le_add le_rfl (hsum _)
 
-/-- The prefix charge has a full-prior, infinite-horizon upper bound
-independent of the clipping level. The only dependence on the controller
-is through its actual change limit and the speed interval. -/
-theorem smoothDebit_limsup_le (B : ℕ → ℕ) :
-    limsup (fun j => smoothDebit dep la c L j (B j) (live dep la c hk)) atTop ≤
-      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) := by
+/-- Charge the whole prefix once. The service rate is the expectation of
+the actual play/mute excess, including skips. Its split into opportunity
+loss and short runs is pathwise. A small analytic bound on the former
+is still needed. -/
+theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
+    limsup (fun j => receiverDebit dep la c L j (B j) (live dep la c hk)) atTop ≤
+      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        serviceExcessRate dep la c (kn := kn) := by
   let a (p : UnifiedSpace H R) (T : Time) :=
     let w := unifiedWorld dep p
     w.accruedOutputs (smoothRoughness w ((S).plays w la)) T
+  let e := serviceExcess dep la c (kn := kn)
   have h := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
-    (fun p t => (c.roughness : ℝ≥0∞) * a p t) tendsto_natCast_atTop_atTop
+    (fun p t => (c.roughness : ℝ≥0∞) * a p t + e t p) tendsto_natCast_atTop_atTop
     (obs := fun j p => let w := unifiedWorld dep p
+                       let f := (S).plays w la
                        min (cap dep c L) ((c.roughness * w.accruedOutputs
-                         (settledSmooth w ((S).plays w la) (B j)) j) / ENNReal.ofReal (j : ℝ)))
+                         (settledSmooth w f (B j)) j +
+                         (settledService c w f (B j) j - callbackValue dep c j p)) /
+                           ENNReal.ofReal (j : ℝ)))
     (e := fun _ => 0) (Eventually.of_forall fun p j => by
       rw [add_zero]
-      exact (min_le_right ..).trans (ENNReal.div_le_div_right
-        (mul_le_mul_right (output_mono _ (settledSmooth_le _ _ _) _) _) _))
-  simp only [limsup_const, add_zero, lintegral_const_mul' _ _ ENNReal.coe_ne_top] at h
-  exact h.trans ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
-    (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _))
+      exact (min_le_right ..).trans (ENNReal.div_le_div_right (add_le_add
+        (mul_le_mul_right (output_mono _ (settledSmooth_le _ _ _) _) _)
+        (tsub_le_tsub_right (settledService_le c _ _ _ _) _)) _))
+  have he (T : Time) : Measurable (e T) := serviceExcess_measurable dep la c T
+  simp only [limsup_const,add_zero,lintegral_add_right _ (he _),
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top] at h
+  exact h.trans ((longRun_add_le _ _).trans (add_le_add
+    ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+      (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)) le_rfl))
 
 /-- An unconditional comparison with every admissible network policy.
-Only continuous roughness has been bounded here. A small overall gap
-still requires bounding the residual optimizations. -/
+The missed and interruption term deducts the common callback value
+before integration. The residual optimizations remain open. -/
 theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn)) atTop := by
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        serviceExcessRate dep la c (kn := kn))) atTop := by
   refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => ?_))
   refine (limsup_le_limsup (Eventually.of_forall fun j =>
     decisionLosses_le_receiver dep la c l j hk)).trans ?_
   exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
-    (smoothDebit_limsup_le dep la c l hk _))
+    (receiverDebit_limsup_le dep la c l hk _))
 
 /-- Retain a single residual continuation loss per handover. Replace
 only its companion sender decision with the paired price estimate. -/
@@ -462,19 +526,114 @@ theorem forecastResidual_le
   exact add_le_add (senderCharge_le_loss dep la c L n hk j _ (hf j (mem_range.mp hj))) le_rfl
 
 /-- Full-prior bound for the implemented policy with arbitrary observable
-forecasts, including readouts of the sender's retained state. The only
-receiver term priced analytically here is continuous roughness. -/
+forecasts, including readouts of the sender's retained state. Continuous
+roughness has an analytic bound. Service excess is still an expectation. -/
 theorem excess_le_receiver_forecasts {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     (f : ℝ≥0 → ℕ → (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => forecastResidual dep la c l j hk (f l j)) atTop +
-      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn)) atTop := by
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        serviceExcessRate dep la c (kn := kn))) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_ le_rfl))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_forecastResidual dep la c l j hk (f l j))
+
+/-! ## Predicting the actual price of lost output opportunities -/
+
+variable (T : Time) (r : Fin R) (k b : ℕ)
+
+/-- An estimation target for the retained sender state at handover b.
+The conditional expectation is a benchmark, not a computable filter. -/
+def slotPosterior : Prediction dep la c hk b where
+  readout := unifiedMeasure[slotLoss dep la c (kn := kn) T r k | memory dep la c hk b]
+  observable := (show StronglyMeasurable[memory dep la c hk b] _ from
+    stronglyMeasurable_condExp).mono (memory_le dep la c hk b)
+  square := (slotLoss_memLp dep la c (kn := kn) T r k).condExp (by norm_num)
+
+theorem slotReadout_mse (f : Prediction dep la c hk b)
+    (hf : StronglyMeasurable[memory dep la c hk b] f.readout) :
+    let x := slotLoss dep la c (kn := kn) T r k
+    let h := unifiedMeasure[x | information dep la c hk b]
+    let z := (slotPosterior dep la c hk T r k b).readout
+    mse x f.readout = mse x h + mse h z + mse z f.readout := by
+  intro x h z
+  have he := readout_mse dep la c hk b (slotLoss_memLp dep la c (kn := kn) T r k) f hf
+  change mse x f.readout - mse x h = mse h z + mse z f.readout at he
+  linarith only [he]
+
+/-- A fixed output slot can contribute at most a miss and a break, and
+nothing when it is outside the horizon. Cap even a poor predictor by
+that unconditional allowance so a constant forecast on an infinite
+tail of unscored slots cannot produce infinite error. -/
+def slotAllowance : ℝ≥0∞ :=
+  ∫⁻ p, if ((unifiedWorld dep p).speaker r).out k < T then
+    (c.missed : ℝ≥0∞) + c.discontinuities else 0 ∂unifiedMeasure
+
+def slotEstimate (f : Prediction dep la c hk b) : ℝ≥0∞ :=
+  min (slotAllowance dep c T r k) (ENNReal.ofReal
+    ((∫ p, f.readout p ∂unifiedMeasure) +
+      Real.sqrt (mse (slotPosterior dep la c hk T r k b).readout f.readout)))
+
+private theorem slotPosterior_mean :
+    (∫ p, (slotPosterior dep la c hk T r k b).readout p ∂unifiedMeasure) =
+      ∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure :=
+  integral_condExp ((memory_le dep la c hk b).trans (information_le dep la c hk b))
+
+theorem slotEstimate_ge (f : Prediction dep la c hk b) :
+    ENNReal.ofReal (∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure) ≤
+      slotEstimate dep la c hk T r k b f := by
+  refine le_min ?_ ?_
+  · rw [ofReal_integral_eq_lintegral_ofReal
+      ((slotLoss_memLp dep la c (kn := kn) T r k).integrable (by norm_num))
+      (Eventually.of_forall fun p => (slotLoss_mem dep la c (kn := kn) T r k p).1)]
+    refine lintegral_mono fun p => ?_
+    split
+    · have h := (slotLoss_mem dep la c (kn := kn) T r k p).2
+      simpa only [ENNReal.ofReal_add c.missed.coe_nonneg c.discontinuities.coe_nonneg,
+        ENNReal.ofReal_coe_nnreal] using ENNReal.ofReal_le_ofReal h
+    · rename_i h
+      have hn : speakerSampleCount dep p r T ≤ k :=
+        Nat.find_min' (exists_out_ge dep p r T) (le_of_not_gt h)
+      simp only [slotLoss,ite_eq_right (not_lt.mpr hn),ENNReal.ofReal_zero,le_refl]
+  · apply ENNReal.ofReal_le_ofReal
+    have h := (abs_le.mp (prediction_mean_error dep la c hk b _ f
+      (slotPosterior dep la c hk T r k b) (slotPosterior_mean dep la c hk T r k b))).2
+    exact sub_le_iff_le_add'.mp h
+
+theorem slotEstimate_posterior :
+    slotEstimate dep la c hk T r k b (slotPosterior dep la c hk T r k b) =
+      ENNReal.ofReal (∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure) := by
+  refine le_antisymm ((min_le_right ..).trans ?_) (slotEstimate_ge dep la c hk T r k b _)
+  simp [mse,slotPosterior_mean]
+
+/-- The index of the information used to predict each slot is chosen
+in advance. The assessment includes unplayed slots and the whole prior.
+Restart skips stay at their own price. -/
+def estimatedServiceRate (handover : Fin R → ℕ → ℕ)
+    (f : Time → (i : Fin R) → (j : ℕ) → Prediction dep la c hk (handover i j)) : ℝ≥0∞ :=
+  longRun fun t =>
+    (R : ℝ≥0∞)⁻¹ * (∑ i, ∑' j, slotEstimate dep la c hk t i j (handover i j) (f t i j)) +
+    ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure
+
+theorem serviceExcessRate_le_estimate (handover : Fin R → ℕ → ℕ)
+    (f : Time → (i : Fin R) → (j : ℕ) → Prediction dep la c hk (handover i j)) :
+    serviceExcessRate dep la c (kn := kn) ≤ estimatedServiceRate dep la c hk handover f := by
+  rw [serviceExcessRate_eq dep la c hk]
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [receiverLossPrefix_integral]
+  exact add_le_add (mul_le_mul_right (sum_le_sum fun i _ =>
+    tsum_le_tsum fun j => slotEstimate_ge dep la c hk t i j _ _) _) le_rfl
+
+theorem estimatedServiceRate_posterior (handover : Fin R → ℕ → ℕ) :
+    estimatedServiceRate dep la c hk handover
+      (fun t i j => slotPosterior dep la c hk t i j (handover i j)) =
+    serviceExcessRate dep la c (kn := kn) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  simp only [estimatedServiceRate,slotEstimate_posterior,receiverLossPrefix_integral]
 
 end Handover
 end Unisono.Solutions.Tight.Bellman
