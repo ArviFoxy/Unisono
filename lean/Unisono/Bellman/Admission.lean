@@ -97,7 +97,6 @@ theorem admission_packet (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     exact ha
   · cases hc
 
-
 /-- The local alternative and its predicted disadvantage per exposed
 speaker-second. The action depends only on the sender's local history.
 If there is no eligible estimate or no packet to change, the two actions
@@ -169,7 +168,6 @@ theorem admission_sum_le (pick : ℕ → Fin R) (B : ℕ) :
   rw [senderLoss_eq_admission dep la c hk (pick j)]
   exact le_add_right (le_add_right le_rfl)
 
-
 /-- Let z be the posterior saving from changing the action and m the
 predicted cost of that change. Only an underestimate of z can hide an
 improvement. With a strictly positive margin, the one-sided error
@@ -238,7 +236,6 @@ theorem admissionPrediction_nonneg (exposure : ℝ≥0) (τ : Policy dep la c kn
   · exact le_rfl
   exact le_max_left ..
 
-
 /-- Optimize over whole policies in the same order as senderCharge.
 A replay with the ordinary future policy is one sample of a fixed
 comparison. It cannot replace either optimization. -/
@@ -289,6 +286,7 @@ theorem residual_le_admission (pick : ℕ → Fin R) (exposure : ℕ → ℝ≥0
 
 /-- All six prices accrue on complete networked continuations. The
 receiver's missed samples, breaks and smooth roughness enter once.
+The delivery allowance uses the requested window and run boundaries.
 The remaining optimizations and posterior errors still need bounds. -/
 theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
@@ -298,9 +296,10 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        serviceExcessRate dep la c (kn := kn))) atTop := by
+        deliveryServiceRate dep la c hk true)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
-    (Eventually.of_forall fun l => add_le_add ?_ le_rfl))
+    (Eventually.of_forall fun l => add_le_add ?_
+      (add_le_add le_rfl (serviceExcessRate_delivery dep la c hk).2)))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 

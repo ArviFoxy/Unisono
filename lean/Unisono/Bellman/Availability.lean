@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Kernel
 public import Unisono.Bellman.Savings
+public import Unisono.Solutions.Adaptive.UnifiedTightBlockLoss
 import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 
 /-!
@@ -665,5 +666,244 @@ theorem receiverLossPrefix_integral (T : Time) :
   exact tsum_congr fun k => (ofReal_integral_eq_lintegral_ofReal
     ((slotLoss_memLp dep la c (kn := kn) T r k).integrable (by norm_num))
     (Eventually.of_forall fun p => (slotLoss_mem dep la c (kn := kn) T r k p).1)).symm
+
+/-! ## Price of unavailable audio
+
+Value the delivery failures holding the other rejections fixed. A run
+can introduce one break when it starts, or remove one when it ends.
+There is no per-block interruption fee inside the run. -/
+
+namespace Gap
+
+def previous (p : ℕ → Bool) : ℕ → Bool
+  | 0 => false
+  | k+1 => p k
+
+def occurrences (N : ℕ) (p : ℕ → Bool) : ℝ :=
+  ∑ k ∈ range N, if p k then (1 : ℝ) else 0
+
+def withoutDelivery (closed missing : ℕ → Bool) (k : ℕ) : Bool :=
+  closed k && !missing k
+
+def deliveryUpper (m d : ℝ) (closed missing : ℕ → Bool) (N : ℕ) : ℝ :=
+  deliveryPrice m d (occurrences N missing)
+    (occurrences N fun k => previous (fun i => !closed i) k && missing k) 0
+
+def deliveryLower (m d : ℝ) (missing : ℕ → Bool) (N : ℕ) : ℝ :=
+  max 0 (deliveryPrice m d (occurrences N missing) 0
+    (occurrences N fun k => previous missing k && !missing k))
+
+variable {m d : ℝ} (closed missing : ℕ → Bool) (N : ℕ)
+
+omit pop in
+private theorem mask_charge (hm : 0 ≤ m) (hd : 0 ≤ d) (x y prev hole start : Bool)
+    (hp : (x && !prev) → start) :
+    charge m d (x && !prev) (y && !hole) - charge m d x y ≤
+      m * (if hole then 1 else 0) + d * (if start && hole then 1 else 0) := by
+  cases hole
+  · cases y <;> cases x <;> cases prev <;> simp [charge,hd]
+  · have h : 0 ≤ charge m d x y := by unfold charge; split_ifs <;> positivity
+    refine (sub_le_self _ h).trans ?_
+    simp only [Bool.not_true, Bool.and_false, Bool.and_true, charge,
+      Bool.false_eq_true, ↓reduceIte, mul_one]
+    cases he : x && !prev
+    · simp only [Bool.false_eq_true, ↓reduceIte, add_zero]
+      split <;> linarith only [hd]
+    · simp only [hp he, ↓reduceIte, mul_one, le_refl]
+
+omit pop in
+private theorem fill_charge (hd : 0 ≤ d) (x y prev hole : Bool) (hy : hole → y = false) :
+    m * (if hole then 1 else 0) - d * (if prev && !hole then 1 else 0) ≤
+      charge m d x y - charge m d (x || prev) (y || hole) := by
+  cases hole
+  · cases prev <;> cases x <;> cases y <;> simp [charge,hd]
+  · rw [hy rfl]
+    cases x <;> simp [charge,hd]
+
+omit pop in
+/-- Mask exactly the failed windows in an optimal schedule for the
+other obstacles. A new break requires the preceding slot to be open
+even in the fully restricted schedule. -/
+theorem delivery_le (hm : 0 ≤ m) (hd : 0 ≤ d) :
+    optimum m d closed N - optimum m d (withoutDelivery closed missing) N ≤
+      deliveryUpper m d closed missing N := by
+  obtain ⟨x,hx,he⟩ := (isLeast (withoutDelivery closed missing) N hm hd).1
+  change feasible (withoutDelivery closed missing) N x at hx
+  let y (k : ℕ) := x k && !previous missing k
+  have hy : feasible closed N y := by
+    refine ⟨by simp [y,hx.1],fun k hk h => ?_⟩
+    cases ha : missing k
+    · have hz := hx.2 k hk (by simp [withoutDelivery,h,ha])
+      simp [y,hz]
+    · simp [y,previous,ha]
+  rw [← he]
+  refine (sub_le_sub (optimum_le closed N hm hd hy) le_rfl).trans ?_
+  change paid m d N y - paid m d N x ≤ m * occurrences N missing +
+    d * (occurrences N (fun k => previous (fun i => !closed i) k && missing k) - 0)
+  rw [sub_zero,paid,paid,← sum_sub_distrib,occurrences,occurrences,mul_sum,mul_sum,← sum_add_distrib]
+  refine sum_le_sum fun k hk => mask_charge hm hd (x k) (x (k+1))
+    (previous missing k) (missing k) (previous (fun i => !closed i) k) ?_
+  cases k with
+  | zero => simp [hx.1]
+  | succ i =>
+    intro h
+    obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp h
+    have hi : i < N := Nat.lt_of_succ_lt (mem_range.mp hk)
+    cases hc : closed i
+    · simp only [previous,hc,Bool.not_false]
+    have ht := hx.2 i hi (by simp only [withoutDelivery,hc,Bool.true_and]; exact h₂)
+    exact absurd h₁ (by simp [ht])
+
+omit pop in
+/-- Fill each delivery run in an optimal restricted schedule. At most
+one break at the run's right edge can offset the missed-slot price. -/
+theorem le_delivery (hm : 0 ≤ m) (hd : 0 ≤ d) (sub : ∀ k, missing k → closed k) :
+    deliveryLower m d missing N ≤
+      optimum m d closed N - optimum m d (withoutDelivery closed missing) N := by
+  refine max_le (sub_nonneg.mpr (optimum_mono N hm hd (fun k h =>
+    (Bool.and_eq_true_iff.mp h).1))) ?_
+  obtain ⟨x,hx,he⟩ := (isLeast closed N hm hd).1
+  change feasible closed N x at hx
+  let y (k : ℕ) := x k || previous missing k
+  have hy : feasible (withoutDelivery closed missing) N y := by
+    refine ⟨by simp [y,previous,hx.1],fun k hk h => ?_⟩
+    obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp h
+    simp only [y,previous,hx.2 k hk h₁,Bool.false_or]
+    simpa only [Bool.not_eq_true'] using h₂
+  rw [← he]
+  refine le_trans ?_ (sub_le_sub le_rfl (optimum_le _ N hm hd hy))
+  change m * occurrences N missing +
+    d * (0 - occurrences N (fun k => previous missing k && !missing k)) ≤
+    paid m d N x - paid m d N y
+  rw [zero_sub,mul_neg,← sub_eq_add_neg,paid,paid,← sum_sub_distrib,
+    occurrences,occurrences,mul_sum,mul_sum,← sum_sub_distrib]
+  exact sum_le_sum fun k hk => fill_charge hd (x k) (x (k+1))
+    (previous missing k) (missing k) fun h => hx.2 k (mem_range.mp hk) (sub k h)
+
+end Gap
+
+/-- For a network speaker use the receipt of the requested blocks
+at the commanded grid deadline, with the actual early and slack
+adjustments. Local and remote equality at the callback differ. -/
+def missingWindow (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  if dep.host r = dep.sender then decide ((outputCheck dep la c hk p r k).delivery = 1)
+  else
+    let s := outputService dep la c hk p r k
+    decide (s.gridMiss + s.early - s.slack = 1)
+
+theorem missingWindow_iff (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    missingWindow dep la c hk p r k ↔
+      outputCheck dep la c hk p r k = .fresh (some .delivery) := by
+  have h (a : InputCheck) : a.delivery = 1 ↔ a = .fresh (some .delivery) := by
+    cases a with
+    | fresh q => simp [InputCheck.delivery]
+    | _ => decide
+  unfold missingWindow
+  split
+  · exact decide_eq_true_iff.trans (h _)
+  next hr =>
+    dsimp only
+    rw [← outputService_remote_eq dep la c hk p r k hr]
+    exact decide_eq_true_iff.trans (h _)
+
+private theorem missingWindow_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : missingWindow dep la c hk p r k) : receiverClosed dep la c hk p r k := by
+  rw [receiverClosed, (missingWindow_iff dep la c hk p r k).mp h]
+  rfl
+
+/-- All other rejections, including every compulsory mute. The value
+is computed on this trace only. Changing delivery would generally
+change future requests and the other rejections too. -/
+def otherOpportunity (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  Gap.optimum c.missed c.discontinuities
+    (Gap.withoutDelivery (receiverClosed dep la c hk p r) (missingWindow dep la c hk p r)) K -
+  Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K
+
+theorem otherOpportunity_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    0 ≤ otherOpportunity dep la c hk p r K := by
+  apply sub_nonneg.mpr
+  refine Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg ?_
+  intro k h
+  have hx : outputCheck dep la c hk p r k = .late := by
+    unfold outputCheck checkRequested
+    dsimp only
+    exact ite_eq_right (not_lt.mpr (of_decide_eq_true h))
+  have hd : missingWindow dep la c hk p r k = false := by
+    rw [Bool.eq_false_iff,ne_eq,missingWindow_iff,hx]
+    nofun
+  rw [Gap.withoutDelivery,hd,receiverClosed,hx]
+  rfl
+
+/-- The actual delivery component of opportunity loss lies between
+two run prices. Both depend on the joint receipt pattern, not an
+independent probability for each output. -/
+theorem deliveryOpportunity_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let miss := missingWindow dep la c hk p r
+    let closed := receiverClosed dep la c hk p r
+    let other := otherOpportunity dep la c hk p r K
+    opportunityLoss dep la c hk p r K ∈ Set.Icc
+      (other + Gap.deliveryLower c.missed c.discontinuities miss K)
+      (other + Gap.deliveryUpper c.missed c.discontinuities closed miss K) := by
+  intro miss closed other
+  have lo := Gap.le_delivery closed miss K c.missed.coe_nonneg c.discontinuities.coe_nonneg
+    (missingWindow_closed dep la c hk p r)
+  have hi := Gap.delivery_le closed miss K c.missed.coe_nonneg c.discontinuities.coe_nonneg
+  dsimp only [other,otherOpportunity,miss,closed,opportunityLoss] at *
+  exact ⟨by linarith only [lo],by linarith only [hi]⟩
+
+
+/-- Substitute the signed receipt counts and run boundaries for the
+delivery component only. Keep the costs of short islands of playback
+and skipped source frames at their implemented values. -/
+def deliveryService (upper : Bool) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let f := (S).plays (W p) la r
+  let miss := missingWindow dep la c hk p r
+  let closed := receiverClosed dep la c hk p r
+  let cost := if upper then Gap.deliveryUpper c.missed c.discontinuities closed miss K
+    else Gap.deliveryLower c.missed c.discontinuities miss K
+  otherOpportunity dep la c hk p r K + cost +
+    Gap.shortRuns closed K c.missed c.discontinuities (Gap.state f) +
+    c.missed * Gap.skips K f
+
+theorem deliveryService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    receiverLossAt dep la c hk p r K ∈ Set.Icc
+      (deliveryService dep la c hk false p r K) (deliveryService dep la c hk true p r K) := by
+  obtain ⟨h₁,h₂⟩ := deliveryOpportunity_bounds dep la c hk p r K
+  exact ⟨add_le_add (add_le_add h₁ le_rfl) le_rfl,add_le_add (add_le_add h₂ le_rfl) le_rfl⟩
+
+/-- The approximation pays at most one break per entry and one per
+exit, independently of the length of the missing interval. -/
+theorem deliveryService_width (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let miss := missingWindow dep la c hk p r
+    let openBefore := Gap.previous (fun i => !receiverClosed dep la c hk p r i)
+    let entries := Gap.occurrences K fun k => openBefore k && miss k
+    let exits := Gap.occurrences K fun k => Gap.previous miss k && !miss k
+    deliveryService dep la c hk true p r K - deliveryService dep la c hk false p r K ≤
+      (c.discontinuities : ℝ) * (entries + exits) := by
+  intro miss openBefore entries exits
+  simp only [deliveryService, Bool.false_eq_true, ↓reduceIte, add_sub_add_right_eq_sub,
+    add_sub_add_left_eq_sub]
+  let count := Gap.occurrences K miss
+  change (c.missed : ℝ)*count + c.discontinuities*(entries-0) -
+    max 0 ((c.missed : ℝ)*count + c.discontinuities*(0-exits)) ≤ _
+  exact (sub_le_sub le_rfl (le_max_right ..)).trans_eq (by ring)
+
+def deliveryServiceRate (upper : Bool) : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (deliveryService dep la c hk upper p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+
+/-- The same bounds hold for the service term in the full prior
+comparison. Keep the joint charges inside the time limit. -/
+theorem serviceExcessRate_delivery :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc
+      (deliveryServiceRate dep la c hk false) (deliveryServiceRate dep la c hk true) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk p r _).1) _) _)
+  · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk p r _).2) _) _)
 
 end Unisono.Solutions.Tight.Bellman

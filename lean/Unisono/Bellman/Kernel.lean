@@ -26,6 +26,12 @@ in this relaxation. Ties favor playback. -/
 def gapAction (miss : K) (closed playing : Bool) (forecast : K) : Bool :=
   !closed && (playing || AlgScalar.le forecast miss)
 
+/-- Price a group of missing slots together. In the upper estimate
+a run can create a break at entry. In the lower estimate it can absorb
+a break at exit. Both counts exclude the outer window boundary. -/
+def deliveryPrice (m d slots entries exits : K) : K :=
+  sAdd (sMul m slots) (sMul d (sSub entries exits))
+
 /-- Maximum mean of the two loops and the play/mute cycle. -/
 def slotPrice (mute stop step : K) : K :=
   sMax (sMax mute step) (sDiv (sAdd mute stop) (sAdd s1 s1))

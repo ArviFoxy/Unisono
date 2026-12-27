@@ -1804,6 +1804,8 @@ structure Playback where
   causes : FreshCounts Nat := default
   consistent : Bool := true
   runs : List RequestRun := []
+  -- Half-open ranges of delivery failures, in reverse sample order.
+  deliveryRuns : List (Nat × Nat) := []
   deriving Inhabited
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
@@ -1821,6 +1823,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut policy := p.policy
   let mut duringRise := p.duringRise
   let mut causes := p.causes
+  let mut holes := p.deliveryRuns
   let mut consistent := p.consistent
   let start := line.time trace.size
   let mut runs := p.runs
@@ -1859,6 +1862,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         | some why =>
           if why == .startup then consistent := consistent && out < startupEnd
           causes := causes.bump why
+          if why == .delivery then
+            holes := match holes with
+              | (i,j) :: rest => if k == j then (i,k+1) :: rest else (k,k+1) :: holes
+              | [] => [(k,k+1)]
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else
@@ -1874,7 +1881,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs⟩
+    policy,duringRise,causes,consistent,runs,holes⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -3121,45 +3128,85 @@ Include negative startup times only in a full prefix, just as in scoreSpeaker. -
 private def outputSlots (line : Timeline) (w : Window) : Nat :=
   line.before w.stop - (if w.warm == 0 then 0 else line.before w.warm)
 
-/-- Two relaxations of the same scored interval, with no incoming or
-outgoing break. The first forbids play only on late callbacks. The
-second also forbids play wherever this receiver produced silence.
-Neither relaxation feeds information back to the controller. -/
+/-- The callback-only schedule, all rejections except delivery, and
+all rejections. Every scan starts muted and ignores the exit break.
+The intermediate mask is a valuation of this trace, with no feedback
+to the controller or presumption that missing audio can be recovered. -/
 structure GapAudit where
   callback : Float := 0
   restricted : Float := 0
+  other : Float := 0
+  deliveryLower : Float := 0
+  deliveryUpper : Float := 0
   deriving Inhabited
 
+def GapAudit.add (x y : GapAudit) : GapAudit :=
+  ⟨x.callback+y.callback,x.restricted+y.restricted,x.other+y.other,
+    x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper⟩
+
+def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
+  ⟨x.callback*f,x.restricted*f,x.other*f,x.deliveryLower*f,x.deliveryUpper*f⟩
+
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
-    (w : Window) (s : SpeakerScore) (late : Nat) : Except String GapAudit := do
+    (w : Window) (s : SpeakerScore) (late : Nat)
+    (delivery : List (Nat × Nat)) (expected : Nat) : Except String GapAudit := do
   let stop := d.line.before w.stop
   let slots := outputSlots d.line w
+  let start := stop-slots
   unless stop ≤ ys.size do throw "Output trace ends inside the gap audit"
+  let mut entries := 0
+  let mut exits := 0
+  let mut n := 0
+  for (i,j) in delivery do
+    unless start ≤ i && i < j && j ≤ stop do throw "Delivery run outside the scored slots"
+    n := n+(j-i)
+    if start < i && ys[i-1]! ≥ 0 then entries := entries+1
+    if j < stop then exits := exits+1
+  let price (a b : Nat) := deliveryPrice c.missed c.discontinuities n.toFloat a.toFloat b.toFloat
+  let low := max 0 (price 0 exits)
+  let high := price entries 0
+  let mut holes := delivery
   let mut a := 0.0
   let mut b := 0.0
+  let mut g := 0.0
   let mut common := 0.0
   let mut restricted := 0.0
+  let mut other := 0.0
   let mut count := 0
+  let mut failures := 0
   for i in [:slots] do
     let k := stop-1-i
     let mute := ys[k]! < 0
-    -- On a free suffix both Bellman increments stay at zero.
-    if !mute && a == 0 && b == 0 then continue
+    -- On a free suffix all three Bellman increments stay at zero.
+    if !mute && a == 0 && b == 0 && g == 0 then continue
     let closed := mute && d.line.time k ≤ d.callbacks[k/d.line.block]!.atT
     if closed then count := count+1
+    let mut missing := false
+    if let (lo,hi) :: rest := holes then
+      if lo ≤ k && k < hi then
+        unless mute && !closed do throw "Delivery failure overlaps a play or compulsory mute"
+        failures := failures+1
+        missing := true
+        if lo == k then holes := rest
     let x := gapStep c.missed c.discontinuities closed a
     let y := gapStep c.missed c.discontinuities mute b
+    let z := gapStep c.missed c.discontinuities (mute && !missing) g
     common := common+x.1
     restricted := restricted+y.1
+    other := other+z.1
     a := x.2
     b := y.2
+    g := z.2
   let paid := c.missed*s.muted.toFloat + c.discontinuities*(s.breaks-s.exitBreak.toNat).toFloat
   let tol := 1e-8*(1+paid)
   unless count == late && common.isFinite && restricted.isFinite &&
-      c.missed*late.toFloat ≤ common+tol && common ≤ restricted+tol &&
+      c.missed*late.toFloat ≤ common+tol && common ≤ other+tol &&
       restricted ≤ paid+tol && (c.discontinuities > c.missed || paid ≤ restricted+tol) do
-    throw "The two play/mute values disagree with actual interruptions or late callbacks"
-  return ⟨common,restricted⟩
+    throw "The play/mute values disagree with actual interruptions or late callbacks"
+  unless holes.isEmpty && n == expected && failures == n && high.isFinite && other.isFinite &&
+      low ≤ restricted-other+tol && restricted-other ≤ high+tol do
+    throw "Delivery price disagrees with the receiver mask or run boundaries"
+  return ⟨common,restricted,other,low,high⟩
 
 /-- Individual charges per second on the recorded schedule. Sync is
 the only pairwise cost. Keep it in the group score. -/
@@ -3696,8 +3743,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         score.muted ≤ score.muteRuns * score.longestMute do
       throw s!"Invalid output gaps on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
-    let values ← auditGaps params.weights d ys w score missedDeadline
-    gapPrices := ⟨gapPrices.callback+values.callback,gapPrices.restricted+values.restricted⟩
+    let values ← auditGaps params.weights d ys w score missedDeadline p.deliveryRuns p.causes.delivery
+    gapPrices := gapPrices.add values
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
     unless p.consistent && p.unavailable == 0 && p.causes.total == p.policy do
@@ -3739,7 +3786,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
   let silenceRate := rate (gaps.map OutputGaps.slots).sum
   unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
-  let gapRates : GapAudit := ⟨rate 1 * gapPrices.callback, rate 1 * gapPrices.restricted⟩
+  let gapRates := gapPrices.scale (rate 1)
   return (⟨gaps.reverse,gapRates,result,silenceRate,wireSample transit audioLoss,
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
@@ -4598,7 +4645,7 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let island := floats [-1,1,2,-1,-1,5,-1,7]
   let c : EvalWeights Float := ⟨0,0,0,0,1,3⟩
   let run := fun price window =>
-    (auditGaps price dev island window (scoreSpeaker 1 line line island window) 1).toOption
+    (auditGaps price dev island window (scoreSpeaker 1 line line island window) 1 [] 0).toOption
   -- The only compulsory mute is slot four. Restricting the schedule
   -- makes it cheaper to suppress slots one and two. The exit at five
   -- is billed by the objective but is outside both value functions.
@@ -4608,6 +4655,15 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     !gapAction (1 : Float) false false 3 && gapAction (1 : Float) false false 1 &&
     gapAction (1 : Float) false true 3 && !gapAction (1 : Float) true true 0)
     "short islands, partial late callbacks, equal prices, warm-up and terminal breaks"
+  let hole := floats [0,-1,-1,-1,-1,5,-1,7]
+  let cost := {c with discontinuities := 1}
+  let observe := auditGaps cost dev hole w (scoreSpeaker 1 line line hole w) 1
+  check ((observe [(1,4)] 3).toOption.any (fun g => g.deliveryLower == 2 &&
+      g.deliveryUpper == 4 && g.restricted-g.other == 3) &&
+    (observe [(1,5)] 4).toOption.isNone && (observe [(1,4)] 2).toOption.isNone &&
+    (auditGaps c dev island w (scoreSpeaker 1 line line island w) 1 [(3,4),(0,1)] 2).toOption.any
+      (fun g => g.deliveryLower == 0 && g.deliveryUpper == 5 && g.restricted-g.other == 1))
+    "price a delivery run once, including a shifted break and a leading run"
   check (clippedDifference (8 : Float) 11 3 == 5 && clippedDifference (8 : Float) 3 11 == -5 &&
       clippedDifference (8 : Float) 11 10 == 0 && clippedDifference (0 : Float) 4 3 == 0)
     "clip each cost separately, preserving signs and zero miss price"
@@ -7440,6 +7496,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"availability {mean fun t => t.gapRates.restricted - t.gapRates.callback} " ++
       s!"short runs {mean fun t => fixedMask t - t.gapRates.restricted} " ++
       s!"skips {mean fun t => weights.missed*t.result.skipped} exit {mean exitPrice}")
+    IO.println (s!"{label} delivery part of availability /s " ++
+      s!"lower {mean (·.gapRates.deliveryLower)} " ++
+      s!"value {mean fun t => t.gapRates.restricted-t.gapRates.other} " ++
+      s!"upper {mean (·.gapRates.deliveryUpper)} " ++
+      s!"other rejections {mean fun t => t.gapRates.other-t.gapRates.callback}")
     if o.windows && o.warm == 0 then
       -- Full prefix, including outputs before capture zero. Keep the
       -- drain allowance separate from the observed playback.
