@@ -3272,6 +3272,15 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
     OutputGaps :=
   ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,s.exitBreak⟩
 
+/-- Log the decision independently of its outcome. The physical time is
+used only to check the common history of two replays. -/
+structure TimerVisit where
+  atT : Float
+  block : Nat
+  issued : List Float
+  proposed : List Float
+  deriving BEq
+
 structure Trial where
   gaps : List OutputGaps
   gapRates : GapAudit
@@ -3311,6 +3320,8 @@ structure Trial where
   addedFrameCost : Float
   fullTiming : List FullTiming
   accounts : List SpeakerAccount
+  visit : Option TimerVisit
+  continuation : Option Measured
 
 private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
     (act : AlgAction (Fin H) R Float) : Bool :=
@@ -3320,8 +3331,10 @@ private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Floa
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (traceLevels windows : Bool) (account : Bool := false) :
+    (world : Sample H R) (w : Window) (traceLevels windows : Bool) (account : Bool := false)
+    (priceEpoch : Option Nat := none) (takeProposal : Bool := false) :
     Except String (Trial × Array FloatArray) := do
+  let mut visit := none
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
   let mut packets : Originals := ∅
@@ -3402,7 +3415,18 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
     let clk := world.hosts[h].clk
     let now := clk.read t
-    let (st,act) := stepHost cfg params h states[h] ⟨now,obs⟩
+    let (issued,action) := stepHost cfg params h states[h] ⟨now,obs⟩
+    let mut st := issued
+    let mut act := action
+    if priceEpoch.isSome && h == cfg.sender && priceEpoch == some issued.epochId &&
+        states[h].epochId != issued.epochId &&
+        !states[h].levels.isEmpty && committed states[h] issued then
+      unless obs matches .timer do throw "An epoch changed outside a timer"
+      unless visit.isNone do throw "Sender committed the same epoch twice"
+      let levels := timerProposal cfg params states[h] issued
+      visit := some (⟨t, issued.capCount, issued.levels.map Prod.snd, levels.map Prod.snd⟩ : TimerVisit)
+      if takeProposal then
+        (st,act) := useTimerProposal levels issued action
     if windows && h == cfg.sender then
       if !probed && 2 < params.pingMsgs then
         if let .timer _ := ev then
@@ -3708,7 +3732,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse⟩,outputs)
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse,visit,none⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
 def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
@@ -4457,6 +4481,31 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       reviewed.levels == computeLevelList cfg p both ready.lastTarget
         (ready.curRoundStats :: ready.roundHist) old)
     "the actual handover uses the open histogram without rolling it over"
+  let (rolled,action) := stepHost cfg short cfg.sender ready ⟨short.knobs.ermRoundDur,.timer⟩
+  let levels := timerProposal cfg short ready rolled
+  -- Materialize the rows once. Recomputing the forecast in the nested
+  -- grid search would make this test far more expensive than the sender.
+  let rows := (List.finRange 2).map fun r =>
+    let stats := assocGet ready.curRoundStats r (AlgSpeakerStats.empty kn.latGrid)
+    speakerMissFactor cfg short ready.edges ready.lastTarget r stats
+  let best := chooseTableLevels cfg short (fun r => rows.getD r.val []) ready.lastTarget
+  check (committed ready rolled && rolled.epochId == ready.epochId+1 &&
+      levels == (List.finRange 2).map fun r => (r, if allowDownwardJump cfg short then best r
+        else max (best r) (drainFloor short old r)))
+    "a timer proposal uses the completed feedback history and the same fractional descent floor"
+  let replacement := [(0,kn.maxLat),(1,kn.maxLat/2)]
+  let (changed,wire) := useTimerProposal replacement rolled action
+  let received := wire.sends.filterMap fun (dst,msg,_) => match msg with
+    | .sync info => some (dst,info.levels,info.prevLevels,info.switchFrame,info.epochId)
+    | _ => none
+  let shape (a : AlgAction (Fin 3) 2 Float) := a.sends.map fun (dst,msg,sym) =>
+    (dst,laneOfMsg msg sym,sym)
+  check (changed.levels == replacement && rolled.levels != replacement &&
+      changed.prevLevels == old && changed.log == rolled.log && wire.timers == action.timers &&
+      shape action == shape wire && !received.isEmpty &&
+      received.all fun (_,lv,prev,sw,ep) =>
+        lv == replacement && prev == old && sw == rolled.switchFrame && ep == rolled.epochId)
+    "changing a committed value updates the sender and its sync packets without changing the gate"
 
 private def testResumeFallback (check : Bool → String → IO Unit)
     (line : Timeline) (w : Window) (hole : Held) : IO Unit := do
@@ -5987,6 +6036,7 @@ structure Options where
   -- Historical regression window, shared by the evaluator and the controller.
   devWinHalf : Nat := 40
   traceLevels : Bool := false
+  priceEpoch : Option Nat := none
   windows : Bool := false
   limitsOnly : Bool := false
   profile : Option String := none
@@ -6054,6 +6104,9 @@ def parseOptions (o : Options) : List String → Except String Options
     if (k == "--block-frames" || k == "--lead-us") && (n == 0 || !n.toFloat.isFinite) then
       throw s!"Expected a finite positive integer after {k}"
     let next ← match k with
+      | "--price-epoch" =>
+        if n == 0 || o.priceEpoch.isSome then throw "Choose one positive sender epoch"
+        pure { o with priceEpoch := some n }
       | "--block-frames" => pure { o with blockFrames := some n }
       | "--lead-us" => pure { o with leadUs := some n }
       | "--dev-win-half" => pure { o with devWinHalf := n }
@@ -6282,22 +6335,21 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
   else
     IO.println "  zero missed weight makes the strict silence test impossible"
 
--- Keep world generation and scoring inside the task, even after optimization.
-@[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
+private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (world : Sample H R) (w : Window) (o : Options) (i : Nat) (takeProposal : Bool) :
+    IO (Trial × Array FloatArray) := do
   let drain := frameDrain cfg params
   let extended := {w with drain := max w.drain drain}
-  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
-    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
-  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w o.traceLevels o.windows o.scoreAs.isSome)
-  let timing ← match diagnose with
-    | none => pure []
-    | some prices => IO.ofExcept (priceCoverage cfg world params.lookahead extended prices)
-  let trial := {trial with fullTiming := timing}
-  if trial.result.pendingFrames == 0 || drain ≤ w.drain then return trial
+  -- The window audit checks identities for the original minimizer.
+  -- The intervention is scored on the resulting playback only.
+  let account := o.scoreAs.isSome && !takeProposal
+  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w (o.traceLevels && !takeProposal)
+    (o.windows && !takeProposal) account o.priceEpoch takeProposal)
+  if trial.result.pendingFrames == 0 || drain ≤ w.drain then return (trial,outputs)
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
-  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false o.scoreAs.isSome)
+  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false account
+    o.priceEpoch takeProposal)
   for r in List.finRange R do
     unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before (w.stop+w.drain)) do
       throw (IO.userError s!"Frame replay changed playback at seed {o.seed+i}, speaker {r.val}")
@@ -6312,7 +6364,30 @@ private def reportPrefix (kind : String) (weights : EvalWeights Float) (observed
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
-  return {trial with result, addedFrameCost, accounts}
+  return ({trial with result, addedFrameCost, accounts, visit := extra.visit},replayed)
+
+-- Keep world generation and scoring inside the task, even after optimization.
+@[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
+  let extended := {w with drain := max w.drain (frameDrain cfg params)}
+  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
+    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
+  let (trial,outputs) ← settleTrial cfg params world w o i false
+  let timing ← match diagnose with
+    | none => pure []
+    | some prices => IO.ofExcept (priceCoverage cfg world params.lookahead extended prices)
+  let trial := {trial with fullTiming := timing}
+  let some visit := trial.visit | return trial
+  if visit.issued == visit.proposed then return trial
+  let (alt,replayed) ← settleTrial cfg params world w o i true
+  unless alt.visit == trial.visit && alt.silenceRate == trial.silenceRate &&
+      alt.gapRates.callback == trial.gapRates.callback &&
+      (alt.result.costs.weightedSum params.weights).isFinite do
+    throw (IO.userError s!"Invalid paired sender decision at seed {o.seed+i}")
+  for r in List.finRange R do
+    unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before visit.atT) do
+      throw (IO.userError s!"Different playback before decision at seed {o.seed+i}, speaker {r.val}")
+  return {trial with continuation := some alt.result}
 
 private structure RunningMoment where
   avg : Float := 0
@@ -6809,6 +6884,44 @@ private def reportQuality (label : String) (seed n : Nat) (duration : Float) (m 
   IO.println (s!"Quality {label} seed={seed} pairSeconds={fmtF m.pairSeconds 9} " ++
     s!"pairRmsMs={separation} pairPeakMs={if m.pairSeconds > 0 then fmtF (1000*m.maxSeparation) 9 else "n/a"}")
 
+/-- Signed paired differences. A missed commitment and an identical
+proposal each contribute zero. Keep all draws and use the controller's
+own six prices, even when the ordinary playback is also repriced. -/
+private def reportEpoch (label : String) (epoch seed : Nat) (rate : Float) (w : EvalWeights Float)
+    (pending : Trial → Float) (ts : List Trial) : IO Unit := do
+  let diff (t : Trial) := match t.continuation with
+    | none => CostVec.zero
+    | some alt => t.result.costs.add (alt.costs.scale (-1))
+  let gain (t : Trial) := (diff t).weightedSum w
+  let mean := summarizeShifted ts 0
+  let cap := playbackRateCap w.missed rate
+  let clipped (t : Trial) := match t.continuation with
+    | none => 0
+    | some alt => clippedDifference cap (t.result.costs.weightedSum w) (alt.costs.weightedSum w)
+  let lo (t : Trial) := match t.continuation with
+    | none => 0
+    | some alt => gain t - w.roughness * pending {t with result := alt}
+  let hi (t : Trial) := if t.continuation.isSome then gain t + w.roughness * pending t else 0
+  for (t,i) in ts.zipIdx do
+    let info := match t.visit with
+      | none => "commit=false"
+      | some v => s!"commit=true block={v.block} time={v.atT} issued={v.issued} proposed={v.proposed}"
+    unless (lo t).isFinite && (hi t).isFinite && lo t ≤ gain t && gain t ≤ hi t &&
+        cap.isFinite && (clipped t).abs ≤ cap do
+      throw (IO.userError s!"Invalid continuation prices at seed {seed+i}")
+    let alt := t.continuation.getD t.result
+    IO.println (s!"EpochPrice {label} seed={seed+i} epoch={epoch} {info} changed={t.continuation.isSome} " ++
+      s!"mutedSavedPerSec={t.result.muted-alt.muted} skippedSavedPerSec={t.result.skipped-alt.skipped} " ++
+      s!"gainPerSec={gain t} low={lo t} high={hi t} clipped={clipped t}")
+  IO.println (s!"{label} one timer decision at epoch {epoch}, changed " ++
+    s!"{(ts.filter (·.continuation.isSome)).length}/{ts.length}. Positive favors the proposal. " ++
+    s!"Paired gain /s {mean gain}, allowing for pending roughness {mean lo} to {mean hi}.")
+  IO.println s!"  observed paired gain /s after clipping each cost at {cap} is {mean clipped}"
+  IO.println (s!"  weighted gain /s sync {mean fun t => w.sync * (diff t).sync} " ++
+    s!"latency {mean fun t => w.latency * (diff t).latency} tracking {mean fun t => w.tracking * (diff t).tracking} " ++
+    s!"roughness {mean fun t => w.roughness * (diff t).roughness} missed {mean fun t => w.missed * (diff t).missed} " ++
+    s!"breaks {mean fun t => w.discontinuities * (diff t).discontinuities}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
@@ -6843,6 +6956,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
     reportFullTiming objective (o.seed+i) prices (w.stop-w.warm) t.fullTiming
+  if let some epoch := o.priceEpoch then reportEpoch label epoch o.seed cfg.rate weights pending trials.reverse
   let avg := summarizeShifted trials 0
   if trials.all fun t => t.silenceRate > 0 then
     let clean (t : Trial) := if t.gaps.all OutputGaps.uninterrupted then (1 : Float) else 0
@@ -8529,7 +8643,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--price-epoch N] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -8550,6 +8664,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
+    IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
     IO.println "--static-runs N samples propagation, interface delay, clock drift and peak beacon buffering."
     IO.println "The first draw is at seed + runs, or at seed with --limits-only."
     IO.println "--static-tilt N overrides --net-tilt for those draws only. Both take signed integers."
@@ -8578,6 +8693,7 @@ def main (args : List String) : IO Unit := do
   -- The benchmark gives the forecast one FEC group of prior weight.
   let groupSize := 8
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
+  if o.priceEpoch.isSome && o.limitsOnly then throw (IO.userError "Pricing a sender epoch requires playback")
   let dep := o.deployment
   if let some name := o.scoreAs then
     let _ ← IO.ofExcept (selectedPrices name o)
