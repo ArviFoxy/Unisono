@@ -188,10 +188,6 @@ def admissionMargin (R : Nat) (rate risk radius : K) (c : EvalWeights K) : K :=
     (sMul (sMul risk (staticPrice R c)) (square radius))
   sSub (sMul c.missed rate) timing
 
-def edgeRadius (p : DerivedParams K) (e : AlgEdgeEst K) (now : K) : K :=
-  let move := sMul (clampSymK p.syncSlopeCap e.slope) (sSub now e.refTime)
-  sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs move)
-
 /-- An alternative exists only on a current estimate with a schedule
 inside the latency horizon. Retain the implemented comparison, including
 its zero miss price convention and floating-point boundary behavior. -/

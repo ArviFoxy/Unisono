@@ -1847,6 +1847,13 @@ def levelSwitchCooldown (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
   AlgScalar.floorNat (sMul (sAdd (sAdd kn.maxLat kn.lqrClampDur) cfg.capBufDur) cfg.rate)
     + 2 * cfg.capBlock + 1
 
+/-- The offset interval uses half the observed round trip plus
+extrapolation since the probe. Both the sender and the paired price
+comparison use this same radius. -/
+@[inline] def edgeRadius (p : DerivedParams K) (e : AlgEdgeEst K) (now : K) : K :=
+  let move := sMul (clampSymK p.syncSlopeCap e.slope) (sSub now e.refTime)
+  sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs move)
+
 /-- Build `AlgSyncInfo` for remote destination `dst` at current sender reading `now`. -/
 def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
     (dst : H) (now : K) : AlgSyncInfo R K :=
@@ -1859,10 +1866,7 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
       let age := sSub now e.refTime
       let sl := clampSymK p.syncSlopeCap e.slope
       let movement := sMul sl age
-      -- Use the observed half-RTT as the asymmetry radius and reserve
-      -- the extrapolated offset movement since the last probe. This is
-      -- a decision proxy. Drift and delay still enter the error analysis.
-      let radius := sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs movement)
+      let radius := edgeRadius p e now
       let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius p.syncBudget
       let offNow := sAdd e.off movement
       ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh && !st.levels.isEmpty⟩
