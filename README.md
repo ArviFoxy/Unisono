@@ -556,9 +556,16 @@ The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.
 It uses the target moments at capture only when the radius decreases
 and the minimum allowance still pays for a skip.
-The long-run comparison uses the smaller of the replay and timing
-upper rates. It covers silence for every weight profile, so the ratio
-only quantifies how loose the current bound is. The evaluator uses
+The long-run numeric comparison uses the smaller of the replay and
+timing upper rates. It covers silence for every weight profile, so
+the ratio only quantifies how loose these formulas are. The
+[joint playback comparison](docs/theorems.md#crediting-actual-playback)
+also credits accepted output slots and pays for skips at restarts.
+On simulated draws, `joint playback estimate` uses each controller's own
+prices, including when `--score-as` changes the separate playback report.
+Its debit includes the other five costs and the pending roughness
+allowance. Signed savings are averaged before making any comparison
+to silence. The full-prior margin is still unknown. The evaluator uses
 finite histories, time grids and `Float` arithmetic. A short run checks
 behavior. Its observed costs and ratios are estimates, and do not certify
 a bound over the whole prior.

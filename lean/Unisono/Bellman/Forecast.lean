@@ -236,36 +236,102 @@ private theorem mean_le_rms (x : UnifiedSpace H R → ℝ) (h : MemLp x 2 unifie
   unfold a at h0
   linarith only [h0]
 
-/-- A signed forecast of the effect of forcing the chosen action, plus
-the root excess MSE of that forecast. Retain the sign until after the
-expectation to credit decisions predicted to be better. -/
-def forecastCharge (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) : ℝ≥0∞ :=
+/-- Posterior of the same paired price given only the state retained
+by the actual sender. This benchmark needs no state from a competing
+deployment and does not give the controller access to future draws. -/
+def stateBayes (π τ : Policy dep la c kn) : Prediction dep la c hk b where
+  readout := unifiedMeasure[difference dep la c L n π τ | memory dep la c hk b]
+  observable := (show StronglyMeasurable[memory dep la c hk b] _ from
+    stronglyMeasurable_condExp).mono (memory_le dep la c hk b)
+  square := (difference_memLp dep la c L n π τ).condExp (by norm_num)
+
+/-- For a signed comparison of two fixed policies, both posterior
+means integrate to the same price difference. The smaller RMS error
+therefore suffices. This does not equate the policies available with
+and without the discarded history. -/
+def forecastError (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) : ℝ :=
+  Real.sqrt (min (mse (bayes dep la c L n hk b π τ).readout f.readout)
+    (mse (stateBayes dep la c L n hk b π τ).readout f.readout))
+
+/-- For a predictor computed from the retained state, the discarded
+history is already reflected in the policies' costs. It is not
+charged again as estimation error. -/
+theorem forecastError_state (π τ : Policy dep la c kn) (f : Prediction dep la c hk b)
+    (hf : StronglyMeasurable[memory dep la c hk b] f.readout) :
+    forecastError dep la c L n hk b π τ f =
+      Real.sqrt (mse (stateBayes dep la c L n hk b π τ).readout f.readout) := by
+  have h := memory_mse dep la c L n hk b π τ f hf
+  dsimp only at h
+  rw [bayes_mse dep la c L n hk b π τ f,add_sub_cancel_left] at h
+  unfold forecastError
+  apply congrArg Real.sqrt
+  apply min_eq_right
+  rw [h]
+  exact le_add_of_nonneg_left (integral_nonneg fun _ => sq_nonneg _)
+
+theorem forecast_mean_error (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) :
+    |(∫ p, difference dep la c L n π τ p ∂unifiedMeasure) -
+      ∫ p, f.readout p ∂unifiedMeasure| ≤ forecastError dep la c L n hk b π τ f := by
   let d := difference dep la c L n π τ
-  let z := (bayes dep la c L n hk b π τ).readout
-  ENNReal.ofReal ((∫ p, f.readout p ∂unifiedMeasure) +
-    Real.sqrt (mse d f.readout - mse d z))
+  have bound (z : Prediction dep la c hk b)
+      (hz : (∫ p, z.readout p ∂unifiedMeasure) = ∫ p, d p ∂unifiedMeasure) :
+      |(∫ p, d p ∂unifiedMeasure) - ∫ p, f.readout p ∂unifiedMeasure| ≤
+        Real.sqrt (mse z.readout f.readout) := by
+    have h := mean_le_rms (z.readout - f.readout) (z.square.sub f.square)
+    have h' := mean_le_rms (f.readout - z.readout) (f.square.sub z.square)
+    simp only [Pi.sub_apply] at h h'
+    rw [integral_sub (z.square.integrable (by norm_num)) (f.square.integrable (by norm_num)),hz] at h
+    rw [integral_sub (f.square.integrable (by norm_num)) (z.square.integrable (by norm_num)),hz] at h'
+    simp_rw [sub_sq_comm (f.readout _) (z.readout _)] at h'
+    exact abs_sub_le_iff.mpr ⟨h,h'⟩
+  unfold forecastError
+  rw [min_def]
+  split
+  · exact bound (bayes dep la c L n hk b π τ) (integral_condExp (information_le dep la c hk b))
+  · exact bound (stateBayes dep la c L n hk b π τ) (integral_condExp
+      ((memory_le dep la c hk b).trans (information_le dep la c hk b)))
+
+/-- Retain the sign until after the expectation to credit decisions
+predicted to be better. All prices are already divided by the horizon. -/
+def forecastCharge (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) : ℝ≥0∞ :=
+  ENNReal.ofReal ((∫ p, f.readout p ∂unifiedMeasure) + forecastError dep la c L n hk b π τ f)
 
 theorem price_sub_le_forecast (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) :
     price dep la c L n π.val - price dep la c L n τ.val ≤
       forecastCharge dep la c L n hk b π τ f := by
-  let d := difference dep la c L n π τ
-  let z := bayes dep la c L n hk b π τ
-  have he : (∫ p, z.readout p ∂unifiedMeasure) = ∫ p, d p ∂unifiedMeasure :=
-    integral_condExp (information_le dep la c hk b)
-  have h := mean_le_rms (z.readout - f.readout) (z.square.sub f.square)
-  simp only [Pi.sub_apply] at h
-  rw [integral_sub (z.square.integrable (by norm_num)) (f.square.integrable (by norm_num)),he] at h
   rw [price_sub]
-  dsimp only [forecastCharge]
-  rw [bayes_mse dep la c L n hk b π τ f,add_sub_cancel_left]
-  exact ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp h)
+  exact ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp
+    (abs_sub_le_iff.mp (forecast_mean_error dep la c L n hk b π τ f)).1)
+
+/-- The excess charged for estimating a pair is at most twice its
+posterior RMS error. This controls the bound's approximation error,
+not the actual cost of committing to the chosen action. -/
+theorem forecastCharge_le (π τ : Policy dep la c kn) (f : Prediction dep la c hk b) :
+    forecastCharge dep la c L n hk b π τ f ≤
+      price dep la c L n π.val - price dep la c L n τ.val +
+        ENNReal.ofReal (2 * forecastError dep la c L n hk b π τ f) := by
+  rw [price_sub]
+  refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+  linarith only [(abs_sub_le_iff.mp (forecast_mean_error dep la c L n hk b π τ f)).2]
 
 theorem forecastCharge_bayes (π τ : Policy dep la c kn) :
     forecastCharge dep la c L n hk b π τ (bayes dep la c L n hk b π τ) =
       price dep la c L n π.val - price dep la c L n τ.val := by
-  rw [price_sub]
-  dsimp only [forecastCharge,bayes]
-  rw [sub_self,Real.sqrt_zero,add_zero,integral_condExp (information_le dep la c hk b)]
+  refine le_antisymm ((forecastCharge_le dep la c L n hk b π τ _).trans ?_)
+    (price_sub_le_forecast ..)
+  have h : forecastError dep la c L n hk b π τ (bayes dep la c L n hk b π τ) = 0 := by
+    unfold forecastError
+    apply Real.sqrt_eq_zero_of_nonpos
+    exact (min_le_left ..).trans (by simp [mse])
+  rw [h,mul_zero,ENNReal.ofReal_zero,add_zero]
+
+theorem forecastCharge_stateBayes (π τ : Policy dep la c kn) :
+    forecastCharge dep la c L n hk b π τ (stateBayes dep la c L n hk b π τ) =
+      price dep la c L n π.val - price dep la c L n τ.val := by
+  refine le_antisymm ((forecastCharge_le dep la c L n hk b π τ _).trans ?_)
+    (price_sub_le_forecast ..)
+  rw [forecastError_state _ _ _ _ _ _ _ _ _ _ stronglyMeasurable_condExp]
+  simp [mse]
 
 /-- For each possible alternative, compare against the best continuation
 with our prescription fixed. There is no requirement that a best
@@ -309,6 +375,40 @@ theorem senderCharge_bayes :
     ne_top_of_le_ne_top (cap_ne_top dep c L) (price_le_cap ..)
   simp_rw [iInf_sub_finite _ ht]
   rfl
+
+/-- The smaller information set suffices for this *pricing* identity.
+The chosen action itself need not be optimal under either information set. -/
+theorem senderCharge_stateBayes :
+    senderCharge dep la c L n hk b (stateBayes dep la c L n hk b) =
+      senderLoss dep la c L n hk b := by
+  rw [← senderCharge_bayes dep la c L n hk b]
+  unfold senderCharge
+  simp only [forecastCharge_bayes,forecastCharge_stateBayes]
+
+/-- Uniform error for the comparisons that enter this sender decision.
+Only admissible continuations with the required prefix participate. -/
+def pricedWithin (f : Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk b)
+    (ε : ℝ≥0∞) : Prop :=
+  ∀ τ, before dep la c hk b τ →
+    ∀ π, afterAction dep la c hk b (live dep la c hk) π →
+      ENNReal.ofReal (2 * forecastError dep la c L n hk b π τ (f π τ)) ≤ ε
+
+theorem senderCharge_le_loss
+    (f : Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk b)
+    {ε : ℝ≥0∞} (hf : pricedWithin dep la c L n hk b f ε) :
+    senderCharge dep la c L n hk b f ≤ senderLoss dep la c L n hk b + ε := by
+  rw [← senderCharge_bayes dep la c L n hk b]
+  unfold senderCharge
+  refine iSup_le fun τ => iSup_le fun ht => ?_
+  have h := le_iSup_of_le τ (f := fun τ => ⨆ _ : before dep la c hk b τ,
+    ⨅ π, ⨅ _ : afterAction dep la c hk b (live dep la c hk) π,
+      forecastCharge dep la c L n hk b π τ (bayes dep la c L n hk b π τ))
+    (le_iSup_of_le ht le_rfl)
+  refine le_trans ?_ (add_le_add h le_rfl)
+  simp only [ENNReal.iInf_add,forecastCharge_bayes]
+  exact iInf_mono fun π => iInf_mono fun hp =>
+    (forecastCharge_le dep la c L n hk b π τ (f π τ)).trans
+      (add_le_add le_rfl (hf τ ht π hp))
 
 /-- An unconditional end-to-end inequality for any family of local
 predictions. Each label concerns a pair of closed loops, including all

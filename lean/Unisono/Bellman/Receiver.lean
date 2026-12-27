@@ -78,6 +78,52 @@ theorem receiver_weight (cfg : AlgConfig H R ℝ) (w : EvalWeights ℝ)
   rw [div_pow,Real.sq_sqrt (div_pos hp hq).le]
   ring
 
+private theorem regulatedPace_eq (u g v e : ℝ) :
+    regulatedPace u g v e =
+      max (-u) (min u (v + max (-(g*(u+u))) (min (g*(u+u)) (law g (e,v))))) := by
+  have h2 : (sQ 2 1 : ℝ) = 2 := by norm_num [frac]
+  change max (-u) (min u (v + max (-(g*(u+u))) (min (g*(u+u))
+    (g*g/(sQ 2 1-g)*e-g*v)))) = _
+  rw [h2, ← sq]
+  rfl
+
+private theorem accepted_change {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
+    {x y v target : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y) :
+    y-(x+1)-v = regulatedPace u ctrl.gain v (target-(x+1)) - v := by
+  simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hstep
+  split at hstep
+  · cases hstep
+    exact congrArg (· - v) (add_sub_cancel_left _ _)
+  · cases hstep
+
+/-- Both limits act on a single scalar. The larger violation suffices
+even if the nominal regulator would exceed both limits at once. -/
+def limitError (u g v a : ℝ) : ℝ :=
+  max 0 (max (|a| - g*(u+u)) (|v+a| - u))
+
+private theorem projection_error_le (u g v e : ℝ) :
+    let a := law g (e,v)
+    |regulatedPace u g v e - v - a| ≤ limitError u g v a := by
+  intro a
+  let r := g*(u+u)
+  let d := max (-r) (min r a)
+  let E := limitError u g v a
+  have h0 : 0 ≤ E := le_max_left ..
+  have h1 : |a| - r ≤ E := le_max_of_le_right (le_max_left ..)
+  have h2 : |v+a| - u ≤ E := le_max_of_le_right (le_max_right ..)
+  obtain ⟨ha,hb⟩ := abs_le.mp (sub_le_iff_le_add.mp h1)
+  obtain ⟨hc,hd⟩ := abs_le.mp (sub_le_iff_le_add.mp h2)
+  have hl : a-E ≤ d := le_max_of_le_right (le_min (by linarith) (by linarith))
+  have hr : d ≤ a+E := max_le (by linarith) ((min_le_right ..).trans (by linarith))
+  rw [regulatedPace_eq]
+  change |max (-u) (min u (v+d)) - v - a| ≤ E
+  have hp : v+a-E ≤ max (-u) (min u (v+d)) :=
+    le_max_of_le_right (le_min (by linarith) (by linarith))
+  have hq : max (-u) (min u (v+d)) ≤ v+a+E :=
+    max_le (by linarith) ((min_le_right ..).trans (by linarith))
+  exact abs_le.mpr ⟨by linarith only [hp],by linarith only [hq]⟩
+
 /-- The previous pace is v. Both projections are onto intervals
 containing v in pace coordinates. The variational inequality holds for
 any alternative change w satisfying both constraints. -/
@@ -89,11 +135,7 @@ private theorem projection_sign {u g v w : ℝ} (e : ℝ) (hw : |v+w| ≤ u)
   let r := g * (u+u)
   let d := max (-r) (min r l)
   let p := max (-u) (min u (v+d))
-  have eq : regulatedPace u g v e = p := by
-    have h2 : (sQ 2 1 : ℝ) = 2 := by norm_num [frac]
-    change max (-u) (min u (v + max (-r) (min r (g*g/(sQ 2 1-g)*e-g*v)))) = _
-    rw [h2, ← sq]
-    rfl
+  have eq : regulatedPace u g v e = p := regulatedPace_eq ..
   dsimp only
   rw [eq]
   obtain ⟨hw₁, hw₂⟩ := abs_le.mp hw
@@ -144,12 +186,7 @@ theorem receiver_step_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
   intro g state a
   rw [cost_add_value hg hg', cost_add_value hg hg', add_assoc, ← add_div]
   refine add_le_add le_rfl (div_le_div_of_nonneg_right ?_ (sub_pos.mpr hg').le)
-  have he : a = regulatedPace u g v (target-(x+1)) - v := by
-    simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hstep
-    split at hstep
-    · cases hstep
-      exact congrArg (· - v) (add_sub_cancel_left _ _)
-    · cases hstep
+  have he : a = regulatedPace u g v (target-(x+1)) - v := accepted_change hstep
   have hv := projection_sign (target-(x+1)) hw hd
   dsimp only at hv
   rw [← he] at hv
@@ -158,6 +195,36 @@ theorem receiver_step_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
     ring
   rw [hdiff] at hv
   nlinarith only [hv, sq_nonneg (a-w-gainE g*(target-desired))]
+
+/-- Compare an accepted step directly to the *unconstrained* quadratic
+optimum. The price separates error in the decentralized target from
+violations of the pace and change limits. A rejected step is covered
+by the playback accounting instead. -/
+theorem receiver_step_limit_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
+    {x y v target : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired : ℝ) :
+    let g := ctrl.gain
+    let state := (desired-(x+1),v)
+    let a := y-(x+1)-v
+    let requested := law g (target-(x+1),v)
+    cost g state a + Unisono.Model.Regulation.value g (next state a 0) ≤
+      Unisono.Model.Regulation.value g state +
+        (limitError u g v requested + |gainE g * (target-desired)|)^2 / (1-g) := by
+  intro g state a requested
+  rw [cost_add_value hg hg']
+  refine add_le_add le_rfl (div_le_div_of_nonneg_right ?_ (sub_pos.mpr hg').le)
+  have he : requested - law g state = gainE g * (target-desired) := by
+    dsimp only [requested,state,law]
+    ring
+  have hp : |a - requested| ≤ limitError u g v requested := by
+    unfold a
+    rw [accepted_change hstep]
+    exact projection_error_le ..
+  have h := abs_sub_le a requested (law g state)
+  rw [he] at h
+  rw [← sq_abs]
+  exact pow_le_pow_left₀ (abs_nonneg _) (h.trans (add_le_add hp le_rfl)) 2
 
 end Regulation
 
@@ -358,6 +425,56 @@ theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
     decisionLosses_le_receiver dep la c l j hk)).trans ?_
   exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
     (smoothDebit_limsup_le dep la c l hk _))
+
+/-- Retain a single residual continuation loss per handover. Replace
+only its companion sender decision with the paired price estimate. -/
+def forecastResidual
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) : ℝ≥0∞ :=
+  initialLoss dep la c L n hk +
+    ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
+      (senderCharge dep la c L n hk b (f b) + residualBetween dep la c L n hk b)
+
+theorem residual_le_forecastResidual
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    residualDecisions dep la c L n hk ≤ forecastResidual dep la c L n hk f :=
+  add_le_add le_rfl (sum_le_sum fun b _ => add_le_add
+    (senderLoss_le_charge dep la c L n hk b (f b)) le_rfl)
+
+/-- The approximation budget is in units of cost per second. If each
+of the B normalized comparisons consumes at most ε/B, the total extra
+charge is at most ε at *every* horizon. This is an accuracy requirement
+on a predictor, not a claim about the current delivery forecast. -/
+theorem forecastResidual_le
+    (f : (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j)
+    {ε : ℝ≥0∞} (hf : let B := handoversThrough (AlgConfig.ofDeployment dep) n
+      ∀ j < B, pricedWithin dep la c L n hk j (f j) (ε / B)) :
+    forecastResidual dep la c L n hk f ≤ residualDecisions dep la c L n hk + ε := by
+  let B := handoversThrough (AlgConfig.ofDeployment dep) n
+  have h : (∑ _ ∈ range B, ε / (B : ℝ≥0∞)) ≤ ε := by
+    rw [sum_const,card_range,nsmul_eq_mul,mul_comm,div_eq_mul_inv,mul_assoc]
+    exact (mul_le_mul_right (ENNReal.inv_mul_le_one _) _).trans_eq (mul_one _)
+  unfold forecastResidual residualDecisions
+  rw [add_assoc]
+  refine add_le_add le_rfl (le_trans ?_ (add_le_add le_rfl h))
+  rw [← sum_add_distrib]
+  refine sum_le_sum fun j hj => ?_
+  rw [add_right_comm]
+  exact add_le_add (senderCharge_le_loss dep la c L n hk j _ (hf j (mem_range.mp hj))) le_rfl
+
+/-- Full-prior bound for the implemented policy with arbitrary observable
+forecasts, including readouts of the sender's retained state. The only
+receiver term priced analytically here is continuous roughness. -/
+theorem excess_le_receiver_forecasts {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (f : ℝ≥0 → ℕ → (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => forecastResidual dep la c l j hk (f l j)) atTop +
+      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn)) atTop := by
+  refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => add_le_add ?_ le_rfl))
+  exact limsup_le_limsup (Eventually.of_forall fun j =>
+    residual_le_forecastResidual dep la c l j hk (f l j))
 
 end Handover
 end Unisono.Solutions.Tight.Bellman

@@ -661,9 +661,12 @@ change of speed across the gap.
 For 0 < g < 1, [`receiver_step_le`](../lean/Unisono/Bellman/Receiver.lean)
 compares an accepted step to any change satisfying both limits. In the
 nominal quadratic problem, using t instead of the desired position d
-costs at most `(g²/(2−g) × (t−d))²/(1−g)` in normalized units. This
-local inequality leaves open the error in d, the cost of imposing the
-limits, and the value of keeping future audio available.
+costs at most `(g²/(2−g) × (t−d))²/(1−g)` in normalized units. Against
+the unconstrained quadratic optimum, `receiver_step_limit_le` adds
+`max(0, |a|−2gu, |v+a|−u)` to the absolute prediction error in pace
+before squaring, where a is the requested change. Both comparisons leave
+open the distribution of target errors, revisions to the schedule and
+the value of keeping future audio available.
 
 Multiplying p and q by the same positive factor preserves the
 [gain](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean) and
@@ -1011,6 +1014,20 @@ The infimum ranges over complete admissible policies before expectation.
 This preserves the effect of a sender action on later observations and
 decisions. The comparison leaves policy values and forecast errors explicit.
 Computing these quantities for the live controller remains open.
+
+For a **fixed pair of policies**, conditioning the signed price difference
+on the sender's retained state preserves its mean. Thus a predictor that
+uses only that state can be charged its RMS distance to this smaller
+posterior. The history discarded by the sender may still affect which
+policy it selects. The pricing identity `senderCharge_stateBayes` makes
+no claim about the value of having more information.
+
+`excess_le_receiver_forecasts` combines this forecast comparison with
+the settled receiver charge. For the B handovers through a horizon, the
+prices already include division by the horizon. A uniform posterior
+RMS error of at most ε/(2B) for each relevant pair would inflate the
+total bound by at most ε, independently of the horizon
+(`forecastResidual_le`). A rate for the implemented predictor is open.
 
 ### Capture and tracking
 
@@ -1668,9 +1685,32 @@ the frame charge allows at least V (m + b). Since V ≥ v, their sum
 is at least 2 V m. The replay threshold also allows a muted output
 and a skipped source on every tick.
 [`twice_silence_le_upper`](../lean/Unisono/Bellman/Timing.lean)
-proves that even the smaller upper rate in `controller_excess_le_timing`
-is at least twice the cost of silence for every weight vector with
-one or more speakers. This remains a **coarse finiteness bound**.
+proves that the smaller of the replay and timing rates is at least
+twice the cost of silence for every weight vector with one or more
+speakers. These two formulas give a **coarse finiteness bound**.
+
+### Crediting actual playback
+
+[`controller_le_jointRate`](../lean/Unisono/Bellman/Savings.lean)
+uses the full prior and the receiver's input checks. Write S(T) for
+expected silence cost, P(T) for the expected miss price of accepted
+outputs and D(T) for the other five expected charges plus the miss price
+of the whole-frame restart cap. All three use the same prefix. The
+joint upper rate is
+
+`limsup (S(T) + D(T) − P(T)) / T`.
+
+The proof credits a slot only after the receiver accepts it, including
+timing and availability checks. It charges extra skips at the ends
+of gaps. `controller_excess_le_timing` takes the minimum of this rate
+and the two analytic rates before subtracting the comparator floor.
+
+Let m be the liminf of the positive part of **expected** net credit
+`(P(T)−D(T))/T`. Losses on individual draws still count. Every positive
+q below m can be deducted from the average silence cost. If m exceeds
+`missed × r × (exp(κ)−exp(−κ))`, the controller also beats the smaller
+of the two silence costs. This is a sufficient test. Proving that a
+nonempty region of input parameters passes it remains open.
 
 ### Which decisions can still affect a score?
 

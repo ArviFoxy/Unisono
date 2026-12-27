@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Capture
 public import Unisono.Bellman.Coordination
+public import Unisono.Bellman.Savings
 public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
@@ -1798,7 +1799,7 @@ local notation "slope" => trackingSlope (c.tracking : ℝ)
 
 include hk in
 /-- No choice of prices can remove the two miss allowances from the
-upper rate used in the controller comparison. -/
+replay and timing formulas alone. -/
 theorem twice_silence_le_upper (hR : 0 < R) (x : ℝ) :
     2 * (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
       (unifiedWorld dep) la c ≤ ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U) := by
@@ -1807,9 +1808,9 @@ theorem twice_silence_le_upper (hR : 0 < R) (x : ℝ) :
     (twice_silence_le_timingRate dep la c hk pairs hR)
 
 include hk in
-/-- Use the smaller of the replay and timing rates. The lower
-charges can overlap. This remains a coarse finiteness bound for every
-admissible networked deployment and every set of objective weights. -/
+/-- Use the full-prior accepted-output comparison alongside the coarse
+replay and timing rates. The analytic rates ensure finiteness. An
+improvement over silence requires estimating the joint expectation. -/
 theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R)
     {x a z v w : ℝ} (hx : 0 < x) (ha : a ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound C))
@@ -1818,11 +1819,13 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (tilt : Fin R → ℝ → ℝ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U) -
+      min (jointRate dep la c hk)
+        (ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U)) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   rw [ENNReal.ofReal_min]
-  exact tsub_le_tsub (le_min (controller_le_coarseRate dep la c hk hx)
-    (controller_le_timingRate dep la c hk pairs hR))
+  exact tsub_le_tsub (le_min (controller_le_jointRate dep la c hk)
+    (le_min (controller_le_coarseRate dep la c hk hx)
+      (controller_le_timingRate dep la c hk pairs hR)))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one
       ha hv hw hs hz hm tilt pairs)
 

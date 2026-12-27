@@ -7158,6 +7158,22 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     let trials ← collectTrials cfg params w o label pending
     let mean := summarizeShifted trials 0
     IO.println s!"{label} weighted total {mean (fun t => t.result.costs.weightedSum weights)}"
+    -- Mirror Bellman.cost_add_credit_le at the controller's own prices.
+    -- Keep each draw signed. A loss on one path offsets gains on others.
+    let earned (t : Trial) := weights.missed * (t.silenceRate - t.result.muted)
+    let debit (t : Trial) :=
+      ({chargedCosts t with missed := t.result.resumeLimit}).weightedSum weights
+    let billed (t : Trial) :=
+      ({chargedCosts t with missed := t.result.muted + t.result.resumeLimit}).weightedSum weights
+    for t in trials do
+      let allowance := billed t
+      unless allowance.isFinite && (earned t).isFinite && (debit t).isFinite &&
+          t.result.skipped ≤ t.result.resumeLimit && t.result.muted ≤ t.silenceRate &&
+          (chargedCosts t).weightedSum weights ≤ allowance do
+        throw (IO.userError "Invalid accepted-output credit or restart charge")
+    IO.println (s!"{label} joint playback estimate /s credit {mean earned} debit {mean debit} " ++
+      s!"signed saving {mean (fun t => earned t - debit t)} charged {mean billed} " ++
+      s!"silence {mean (fun t => weights.missed * t.silenceRate)}")
     if o.windows && o.warm == 0 then
       -- Full prefix, including outputs before capture zero. Keep the
       -- drain allowance separate from the observed playback.
