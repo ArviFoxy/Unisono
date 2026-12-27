@@ -25,10 +25,10 @@ Held-frame and resumption invariants connect epoch decisions to pathwise mute an
 3. **Section 3 (`AlgPlayedAndMutePathwise`):**
    - `unifiedTightSolution_exists_asked_step` & `unifiedTightSolution_exists_handed_step` (from
      `unifiedTightSolution_nonZeno`).
-   - Exact per-sample `stepAsked` tracking invariant (`TightLastPlayedInv`, `tightLastPlayedInv_run`)
-     linking `assocGet stH.lastPlayed r none`, `playSampleStep`, and `CodedSolution.plays`.
-   - Pathwise discontinuity and mute-count bounds (`sum_discontinuityAt_and_muted_of_ball`) splitting
-     every horizon `K` into `BadSample`, `BallBreak`, and bounded wait-for-target recoveries.
+   - `stepAsked_eq_foldPlayStep` and `tightHostStateAt_lastPlayed_step` connect requests
+     to the position and pace retained by the receiver.
+   - `sum_discontinuityAt_and_muted_of_ball` bounds mute and break counts under
+     explicit assumptions on successful playback and recovery.
 -/
 
 @[expose] public noncomputable section
@@ -972,13 +972,9 @@ end HeldNonEviction
 
 section PlaySampleBallAndAlgebra
 
-/-- **Permanent resume-ball preservation across arbitrary mute gaps (`playSampleStep_resume_ball`):**
-if the last played sample `(kLast, xLast)` satisfies `|xLast - f kLast| ≤ R_B`, `gap := k - kLast ≥ 2`,
-`0 < u ≤ 1 / 2`, the true smooth reference satisfies `|f (j + 1) - f j - 1| ≤ u / 2` on `[kLast, k)`,
-and `|target - f k| ≤ R_ball ≤ R_B`, then `lockCand` satisfies **`|lockCand - f k| ≤ R_B`**
-(hence `|lockCand - target| ≤ R_B + R_ball` and `guard lockCand = true`), so ANY mute gap caused by
-missing blocks, Cox outages, packet drops, or xruns resumes on the VERY FIRST good sample with ZERO
-wait-for-target mutes and stays strictly inside the tracking ball forever! -/
+/-- After a gap, bounded reference increments and errors on both
+endpoints place the first restart candidate inside the tracking ball.
+Playback also requires the guard to accept every point in the ball. -/
 theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast v : ℝ} {f : ℕ → ℝ}
     {guard : ℝ → Bool} {kLast k : ℕ}
     (hu0 : 0 ≤ u) (hu_half : u ≤ 1 / 2)
@@ -1409,25 +1405,9 @@ theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   cases st.capRef <;>
   exact ⟨rfl, rfl⟩
 
-/-- **Abstract pathwise discontinuity & mute decomposition for ANY ball-tracking playback machine
-(`sum_discontinuityAt_and_muted_of_ball`):**
-Given a playback sequence `plays : ℕ → Option ℝ`, a reference trajectory `f : ℕ → ℝ`, an underlying
-algorithm-emitted sequence `alg : ℕ → Option ℝ` with running last-played state `last : ℕ → Option (PlayMemory ℝ)`,
-a tracking-ball predicate `inBall : ℕ → Prop` (`last k` is `none` or `some (kL, xL)` with `|xL - f kL| ≤ R_B`),
-a local good-sample predicate `Good : ℕ → Prop`, and a ball-break predicate `Break : ℕ → Prop` such that:
-1. On every `Good k ∧ ¬ Break k`:
-   - If `inBall k`: `alg k = some x`, `plays k = some x` (so NOT muted!), AND `inBall (k + 1)`!
-   - If `¬ inBall k` AND `¬ Wait k` (not in a wait-for-target interval): `plays k = some x` AND `inBall (k + 1)`!
-2. On every `¬ Break k`: if `alg k = none`, then `inBall k → inBall (k + 1)` (muted steps without a
-   ball break NEVER break `inBall`!).
-3. Every `discontinuityAt plays k = 1` implies `plays k = some _ ∧ plays (k + 1) = none` (proved in
-   `UnifiedTightDecomp.unifiedTightSolution_discontinuityAt_eq_some_none`!).
-
-THEN for EVERY horizon `K : ℕ`:
-- **`#{k < K : plays k = none} ≤ #{k < K : ¬ Good k} + #{k < K : Break k} + #{k < K : Wait k ∧ ¬ inBall k}`**, AND
-- **`∑ k < K, discontinuityAt plays k ≤ #{k < K : Good k ∧ ¬ Good (k + 1)} + #{k < K : Break (k + 1)} + #{k < K : ¬ inBall (k + 1) ∧ Wait (k + 1)}`**
-  (in fact, `discontinuityAt` only triggers on entry into `¬ Good`, `Break`, or `¬ inBall ∧ Wait` —
-  at most **1 per bad/break/wait episode**!)! -/
+/-- If good samples play whenever the tracking and recovery tests allow,
+count mutes by failed tests and discontinuities by entries into silence.
+The hypotheses describe the required playback behavior on this path. -/
 theorem sum_discontinuityAt_and_muted_of_ball
     (plays : ℕ → Option ℝ) (inBall Good Break Wait : ℕ → Prop) (K : ℕ)
     (hdisc_eq : ∀ k, discontinuityAt plays k = 1 → (plays k).isSome ∧ plays (k + 1) = none)

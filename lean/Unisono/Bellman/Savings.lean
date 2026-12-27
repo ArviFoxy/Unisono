@@ -178,4 +178,258 @@ theorem below_silence_of_margin (hR : 0 < R)
   exact (add_le_add hb le_rfl).trans ((jointRate_add_le dep la c hk hq').trans
     (unified_silence_avgExpectedCost_le dep la c))
 
+
+section Restart
+
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_captured_sub_bounds
+  codedSolution_plays_capture_lt_out unifiedWorld_measurableWorld measurable_accruedCost_of_world)
+open Unisono.Spec.TraceObjectives (clockExcess resumeDrift resumeDrop resumeCap)
+
+omit pop in
+private theorem excess_nonneg : 0 ≤ (clockExcess : ℝ) := by
+  rw [clockExcess_real]
+  exact sub_nonneg.mpr (Real.one_le_exp (by norm_num [maxClockLogRate]))
+
+omit [Fintype H] in
+/-- Rounding the physical restart allowance costs at most one frame
+per completed break, plus clock stretch on skips and the gap itself. -/
+private theorem restart_rounding (p : UnifiedSpace H R) (r : Fin R)
+    {i j : ℕ} (hij : i ≤ j) {x y : ℝ} (hx : 0 ≤ x) (hxy : x ≤ y) :
+    let w := W p
+    let g := j-i
+    let a := (clockExcess : ℝ)
+    let m := (⌊y-x-1⌋ - (g : ℤ)).toNat
+    let drop := resumeDrop dep.rate w.source.capture x y ((w.speaker r).out i) ((w.speaker r).out (j+1))
+    (resumeCap (resumeDrift g) drop : ℝ) ≤
+      (1+a) * m + 2*a*g + (1+3*a) := by
+  intro w g a m drop
+  let v := dep.rate * Real.exp maxClockLogRate
+  have hv := mul_nonneg dep.rate_pos.le (Real.exp_pos maxClockLogRate).le
+  have hr := dep.rate_pos.ne'
+  have ha : 0 ≤ a := excess_nonneg
+  have hc : v * (w.captured y - w.captured x) ≤ (1+a)*(y-x) := by
+    refine (mul_le_mul_of_nonneg_left (unifiedWorld_captured_sub_bounds dep p hx hxy).2 hv).trans_eq ?_
+    unfold a
+    rw [clockExcess_real, two_mul, Real.exp_add]
+    field_simp
+    ring
+  have ho : (g : ℝ)+1 ≤ v * (((W p).speaker r).out (j+1) - ((W p).speaker r).out i) := by
+    refine le_trans ?_ (mul_le_mul_of_nonneg_left
+      (Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r (Nat.le_succ_of_le hij)).1 hv)
+    unfold v g
+    rw [Nat.cast_sub hij, Nat.cast_succ, Real.exp_neg]
+    apply le_of_eq
+    field_simp
+    ring
+  have hmi : ⌊y-x-1⌋ ≤ (m : ℤ) + (g : ℤ) := by unfold m; omega
+  have hmr : (⌊y-x-1⌋ : ℝ) ≤ (m : ℝ) + g := by exact_mod_cast hmi
+  have hm : y-x ≤ (m : ℝ) + g + 2 := by linarith only [hmr,Int.lt_floor_add_one (y-x-1)]
+  have hd : drop ≤ (1+a)*(m : ℝ) + a*g + (1+2*a) := by
+    change dep.rate * Real.exp maxClockLogRateK *
+      max 0 ((_ - w.captured x) - (_ - w.captured y)) ≤ _
+    rw [maxClockLogRateK_eq,mul_max_of_nonneg _ _ hv, mul_zero]
+    refine max_le (by positivity) ?_
+    change v * ((_ - w.captured x) - (_ - w.captured y)) ≤ _
+    change (g : ℝ)+1 ≤ v * ((w.speaker r).out (j+1) - (w.speaker r).out i) at ho
+    linarith only [ho,hc,mul_le_mul_of_nonneg_left hm (show 0 ≤ 1+a by positivity)]
+  have hd0 : 0 ≤ drop := mul_nonneg hv (le_max_left _ _)
+  change (⌊a * ((g+1 : ℕ) : ℝ) + drop⌋₊ : ℝ) ≤ _
+  refine (Nat.floor_le (by positivity)).trans ?_
+  rw [Nat.cast_add,Nat.cast_one]
+  linarith only [hd]
+
+omit pop in
+private theorem nonempty_resume (f : ℕ → Option ℝ) (j : ℕ)
+    (hg : resumeGap f (j+1) ≠ 0) :
+    IsResumeStep f (j+1) ∧ (f (priorPlay f (j+1))).isSome := by
+  have hp : (f (j+1)).isSome ∧ (f (priorPlay f (j+1))).isSome := by
+    by_contra hn
+    exact hg (ite_eq_right hn)
+  have hi : priorPlay f (j+1) ≤ j := Nat.findGreatest_le j
+  refine ⟨⟨hp.1,Nat.succ_pos _,⟨_,Nat.lt_succ_of_le hi,hp.2⟩,?_⟩,hp.2⟩
+  rintro ⟨x,y,hx,-⟩
+  change f j = some x at hx
+  have hj : j ≤ priorPlay f (j+1) := Nat.le_findGreatest le_rfl (by rw [hx]; rfl)
+  rw [resumeGap,ite_eq_left hp] at hg
+  omega
+
+private theorem slot_rounding (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    let f := (S).plays (W p) la r
+    let a := (clockExcess : ℝ)
+    let z := (outputCheck dep la c hk p r k).minimum
+    (1 : ℝ) + extraCapAt dep (W p) r f k ≤
+      ((1-z : ℕ) : ℝ) + (1+a)*missedAt f k + 2*a*resumeGap f k +
+        (if IsResumeStep f k then 1+3*a else 0) := by
+  intro f a z
+  have ha : 0 ≤ a := excess_nonneg
+  by_cases hg : resumeGap f k = 0
+  · have ht : z ≤ missedAt f k := (missedAt_input_bounds dep la c hk p r k).1
+    have hz : (1 : ℝ) ≤ ((1-z : ℕ) : ℝ) + missedAt f k := by
+      exact_mod_cast (show 1 ≤ (1-z) + missedAt f k by omega)
+    rw [extraCapAt,ite_eq_left hg, Nat.cast_zero,add_zero]
+    refine hz.trans (le_trans ?_ (le_add_of_nonneg_right (by split <;> positivity)))
+    refine le_trans ?_ (le_add_of_nonneg_right (by positivity))
+    exact add_le_add le_rfl (le_mul_of_one_le_left (Nat.cast_nonneg _) (le_add_of_nonneg_right ha))
+  cases k with
+  | zero => exact (hg (by simp [resumeGap])).elim
+  | succ j =>
+    obtain ⟨hr,hi⟩ := nonempty_resume f j hg
+    let i := priorPlay f (j+1)
+    obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp hi
+    obtain ⟨y,hy⟩ := Option.isSome_iff_exists.mp hr.1
+    have hij : i ≤ j := Nat.findGreatest_le j
+    have hmono : ∀ t < j+1, ∀ x, f t = some x → x < y :=
+      fun t ht _ hx => unifiedTightSolution_plays_strictMono dep la c kn
+        hk.speedBound_nonneg hk.speedBound_lt_one (W p) la r ht hx hy
+    have hgap : resumeGap f (j+1) = j-i := ite_eq_left ⟨hr.1,hi⟩
+    have hz : z = 0 := by
+      have h := InputCheck.mute_eq (outputCheck_agrees dep la c hk p r (j+1))
+      change z = if f (j+1) = none then 1 else 0 at h
+      simpa only [hy,reduceCtorEq,↓reduceIte] using h
+    change f i = some x at hx
+    have hx0 := (codedSolution_plays_capture_lt_out (S) (W p) la r i hx).1
+    have h := restart_rounding dep p r hij hx0 (hmono i (by omega) x hx).le
+    rw [ite_eq_left hr,hz,Nat.sub_zero,Nat.cast_one,add_assoc,add_assoc]
+    refine add_le_add le_rfl ?_
+    rw [missedAt_succ_of_prev_lt hy hmono,ite_eq_left hr.2.2.1]
+    have hne : j-i ≠ 0 := hgap ▸ hg
+    simp only [extraCapAt,resumeDropAt,hgap,ite_eq_right hne,
+      show priorPlay f (j+1) = i from rfl,
+      show Nat.findGreatest (fun t => (f t).isSome = true) j = i from rfl,
+      hx,hy,Option.getD_some]
+    rw [← add_assoc]
+    exact h
+
+/-- The clock stretch on the unknown skipped distance contributes a
+single excess. Two more excesses cover the elapsed silent intervals. -/
+def restartFactor : ℝ≥0 := ⟨1 + 3 * clockExcess, by have := excess_nonneg; positivity⟩
+
+private theorem sum_rounding (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let w := W p
+    let f := (S).plays w la r
+    let z := fun k => (outputCheck dep la c hk p r k).minimum
+    (∑ _ ∈ range K, (1 : ℝ≥0∞)) + (∑ k ∈ range K, (extraCapAt dep w r f k : ℝ≥0∞)) ≤
+      (∑ k ∈ range K, ((1-z k : ℕ) : ℝ≥0∞)) + restartFactor *
+        ((∑ k ∈ range K, (missedAt f k : ℝ≥0∞)) + ∑ k ∈ range K, (discontinuityAt f k : ℝ≥0∞)) := by
+  intro w f z
+  let a := (clockExcess : ℝ)
+  let M := ∑ k ∈ range K, missedAt f k
+  let D := ∑ k ∈ range K, discontinuityAt f k
+  let N := ((range K).filter (fun k => IsResumeStep f k)).card
+  let G := ∑ k ∈ range K, resumeGap f k
+  have hg : G ≤ M := by
+    refine (sum_resumeGap_le f K).trans (sum_le_sum fun k _ => ?_)
+    split
+    · rename_i hy
+      exact (missedAt_of_none hy).ge
+    · exact Nat.zero_le _
+  have hn : N ≤ D := card_resumeSteps_le_sum_discontinuityAt f K
+  have ha : 0 ≤ a := excess_nonneg
+  have h := sum_le_sum (s := range K) (fun k _ => slot_rounding dep la c hk p r k)
+  rw [sum_add_distrib,sum_add_distrib,← sum_filter,sum_const,nsmul_eq_mul,
+    sum_add_distrib,sum_add_distrib,← mul_sum,← mul_sum] at h
+  have h' : (K : ℝ) + ↑(∑ k ∈ range K, extraCapAt dep w r f k) ≤
+      ↑(∑ k ∈ range K, (1-z k)) + (1+3*a)*((M : ℝ)+D) := by
+    have hb : (1+a)*(M : ℝ) + 2*a*G + N*(1+3*a) ≤ (1+3*a)*((M : ℝ)+D) := by
+      have hr := mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hg : (G : ℝ) ≤ M)
+        (show (0 : ℝ) ≤ 2*a by positivity)
+      have hs := mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hn : (N : ℝ) ≤ D)
+        (show (0 : ℝ) ≤ 1+3*a by positivity)
+      linarith only [hr,hs]
+    simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_sum] at h
+    rw [add_assoc,add_assoc] at h
+    exact h.trans (add_le_add le_rfl (by rw [← add_assoc]; exact hb))
+  have hs := ENNReal.ofReal_le_ofReal h'
+  rw [ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_add (Nat.cast_nonneg M) (Nat.cast_nonneg D),
+    show ENNReal.ofReal (1+3*a) = (restartFactor : ℝ≥0∞) from
+      @ENNReal.ofReal_coe_nnreal restartFactor] at hs
+  simp only [ENNReal.ofReal_natCast] at hs
+  simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_sum]
+  exact hs
+
+/-- Reprice exactly the same trajectory. This changes no decisions
+and remains defined when either of the event prices is zero. -/
+def restartPrices (c : Weights) : Weights :=
+  { c with
+    missed := c.missed * restartFactor
+    discontinuities := c.discontinuities + c.missed * restartFactor }
+
+private theorem prefix_rounding (T : Time) (p : UnifiedSpace H R) :
+    (W p).accruedCost ((Z).plays (W p) la) c T + playbackDebit dep la c kn T p ≤
+      (W p).accruedCost ((S).plays (W p) la) (restartPrices c) T + acceptedCredit dep la c hk T p := by
+  let w := W p
+  let f := (S).plays w la
+  let z := fun r k => (outputCheck dep la c hk p r k).minimum
+  have h : w.accruedOutputs (fun _ _ => 1) T +
+        w.accruedOutputs (fun r k => extraCapAt dep w r (f r) k) T ≤
+      w.accruedOutputs (fun r k => ((1-z r k : ℕ) : ℝ≥0∞)) T + restartFactor *
+        (w.accruedOutputs (fun r k => missedAt (f r) k) T +
+          w.accruedOutputs (fun r k => discontinuityAt (f r) k) T) := by
+    have ho := unifiedWorld_output_exists dep p T
+    simp only [w, World.accruedOutputs_eq_sum _ _ ho]
+    rw [← mul_add,← mul_add,mul_left_comm (restartFactor : ℝ≥0∞),← mul_add]
+    apply mul_le_mul_right
+    rw [← sum_add_distrib,← sum_add_distrib,mul_sum,← sum_add_distrib]
+    exact sum_le_sum fun r _ => sum_rounding dep la c hk p r _
+  rw [silence_eq,playbackDebit,add_left_comm,← mul_add]
+  refine (add_le_add le_rfl (mul_le_mul_right h _)).trans_eq ?_
+  simp only [World.accruedCost,nonMissPrefix,acceptedCredit,restartPrices,ENNReal.coe_add,
+    ENNReal.coe_mul,mul_add,add_mul,mul_assoc,z,f,w]
+  ring
+
+/-- The full-prior joint upper rate never exceeds the actual cost
+repriced by the clock stretch on missed samples and at most that
+same price on each break. This bounds the pessimism of the restart
+calculation, independently of any forecast or service hypothesis. -/
+theorem jointRate_le_repriced :
+    jointRate dep la c hk ≤ (S).avgExpectedCost unifiedMeasure (W) la (restartPrices c) := by
+  unfold CodedSolution.avgExpectedCost jointRate longRun
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (tsub_le_iff_right.mpr ?_) _)
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have hm := measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
+    (unifiedTightSolution_codedMeasurable dep la c kn) la (restartPrices c) t
+  unfold earned silencePrefix charged
+  rw [← lintegral_add_left ((unified_silence_unifiedCompared dep la c
+      kn.speedBound).measurableAccrued t),← lintegral_add_left hm]
+  exact lintegral_mono (prefix_rounding dep la c hk t)
+
+/-- Relative loss of precision for positive break price. This compares
+the upper rate with the *same controller*, not with the Bayes optimum. -/
+def restartRatio (c : Weights) : ℝ≥0 :=
+  max restartFactor (1 + c.missed * restartFactor / c.discontinuities)
+
+theorem jointRate_le_ratio (hd : 0 < c.discontinuities) :
+    jointRate dep la c hk ≤ (restartRatio c : ℝ≥0∞) *
+      (S).avgExpectedCost unifiedMeasure (W) la c := by
+  let ρ := restartRatio c
+  have h1 : 1 ≤ ρ := le_max_of_le_right (le_add_of_nonneg_right zero_le)
+  have hm : (restartPrices c).missed ≤ ρ * c.missed :=
+    (mul_comm c.missed restartFactor).le.trans (mul_le_mul_left (le_max_left ..) _)
+  have hb : (restartPrices c).discontinuities ≤ ρ * c.discontinuities := by
+    rw [← div_le_iff₀ hd,restartPrices,add_div,div_self hd.ne']
+    exact le_max_right ..
+  refine (jointRate_le_repriced dep la c hk).trans ?_
+  unfold CodedSolution.avgExpectedCost
+  refine le_trans ?_ (Adaptive.Unified.longRun_const_mul_le ENNReal.coe_ne_top _)
+  unfold longRun
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine lintegral_mono fun p => ?_
+  have scale (x : ℝ≥0) (y : ℝ≥0∞) :
+      (x : ℝ≥0∞) * y ≤ (ρ : ℝ≥0∞) * ((x : ℝ≥0∞) * y) :=
+    le_mul_of_one_le_left zero_le (by exact_mod_cast h1)
+  simp only [World.accruedCost,mul_add]
+  have h (a b : ℝ≥0) (h : a ≤ ρ * b) (y : ℝ≥0∞) :
+      (a : ℝ≥0∞) * y ≤ (ρ : ℝ≥0∞) * ((b : ℝ≥0∞) * y) := by
+    rw [← mul_assoc,← ENNReal.coe_mul]
+    exact mul_le_mul_left (ENNReal.coe_le_coe.mpr h) _
+  exact add_le_add (add_le_add (add_le_add (add_le_add (add_le_add
+    (scale _ _) (scale _ _)) (scale _ _)) (scale _ _)) (h _ _ hm _)) (h _ _ hb _)
+
+end Restart
 end Unisono.Solutions.Tight.Bellman

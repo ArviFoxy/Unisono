@@ -8,28 +8,17 @@ public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
 
 /-!
-# Deterministic Fresh-Audio Zero-Drop, Playout Guard, Roughness & Bayes-ERM Optimality
+# Sender capacity, playback guards, continuous roughness and deadline forecasts
 
-The pathwise delivery and grid results take the public population law.
-The deployment, lookahead, six objective weights and algorithm knobs remain symbolic.
+Under the stated fresh-audio capacity condition, the sender's budget
+gate passes scheduled systematic and parity packets. They still face
+network delay and loss. Playback has its own availability and timing
+checks. The pace bound covers every continuous triple, including
+callback boundaries and changes to the target.
 
-1. **Section 1 (`FreshAudioZeroDrop`):** proves `kept_handed_index_gap_le` (bounded capture-block
-   index gap across any `physRateBoundK` window even through arbitrary host pauses), the inductive
-   `.audioFresh` log invariant `runTightHost_freshAudio_log_inv`, and deterministic zero-drop
-   transmission of BOTH systematic (`unifiedTightSolution_handed_audio_noDrop`) and paced parity
-   (`unifiedTightSolution_handed_parity_noDrop`) packets under the explicit symbolic capacity
-   condition `tightFreshAudioBudgetOk`.
-2. **Section 2 (`PlayoutGuardAndMissedPathwise`):** extracts the deterministic `2 * syncErrGate`
-   tracking bound `|latX - lvl| ≤ 2 * tp.syncErrGate` on every played sample, characterizes
-   `stepAskedGuard` at `target`, and proves the deterministic pathwise resume-skip bound
-   (`unifiedTightSolution_resume_skip_le`) and non-eviction of held intervals.
-3. **Section 3 (`DeterministicRoughnessBound`):** proves `paceChangeSq` bounds for interior and
-   block-boundary continuous triples using `playSampleStep_cont_pace_change`, plugging directly
-   into `UnifiedRoughnessBound.unifiedWorld_accruedOutputs_smooth_le` to bound the
-   roughness incurred during runs of consecutive plays.
-4. **Section 4 (`BayesErmOptimality`):** proves the deterministic coupled 6-weight optimality
-   inequality `chooseBayesErm_total_le` bounding `∑_r (c.sync * (L_r - LmStar)^2 + c.latency * L_r
-   + c.tracking * (L_r - tgtLat)^2 + missPen * pComb_r(L_r))` against ANY common grid level `L₀`.
+The deadline grid comparison uses predicted misses, an interruption
+allowance per missed block and timing prices. It does not price
+roughness or prove that a chosen deadline minimizes playback loss.
 -/
 
 @[expose] public noncomputable section
@@ -2306,7 +2295,7 @@ theorem unifiedTightSolution_accruedOutputs_smooth_le [pop : WorldPrior ℝ] [Ti
 
 end DeterministicRoughnessBound
 
-/-! ## Section 4: Deterministic Coupled 6-Weight Empirical-Bayes + ERM Optimality Inequality -/
+/-! ## Section 4. Comparing predicted costs on the deadline grid -/
 
 section BayesErmOptimality
 

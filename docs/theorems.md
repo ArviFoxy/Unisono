@@ -1705,6 +1705,24 @@ timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate
 and the two analytic rates before subtracting the comparator floor.
 
+How much can the whole-frame cap overcharge? Put
+`a = exp(2κ)−1` and `F = 1+3a`, with κ the physical log-rate limit.
+For g consecutive silent slots followed by a restart that actually
+skips m extra frames, the cap is at most
+`(1+a)m + 2ag + F`. The first term accounts for clock stretch on the
+skipped distance. The second allows drift across the gap. The last
+allows rounding and drift over the final interval. Completed gaps
+use disjoint silent slots, each with a preceding interruption.
+
+`jointRate_le_repriced` bounds the joint rate by the cost of the
+**same playback** with missed price M replaced by FM and break price
+D replaced by D + FM. For D > 0, `jointRate_le_ratio` gives
+
+`actual average expected cost ≤ joint rate ≤ max(F, 1 + FM/D) × actual average expected cost`.
+
+This measures the precision of the playback accounting. It leaves
+the comparison with a competing policy open.
+
 Let m be the liminf of the positive part of **expected** net credit
 `(P(T)−D(T))/T`. Losses on individual draws still count. Every positive
 q below m can be deducted from the average silence cost. If m exceeds

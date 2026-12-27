@@ -703,6 +703,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.controller_le_timingRate,
     ``Unisono.Solutions.Tight.Bellman.cost_add_credit_le,
     ``Unisono.Solutions.Tight.Bellman.controller_le_jointRate,
+    ``Unisono.Solutions.Tight.Bellman.jointRate_le_repriced,
+    ``Unisono.Solutions.Tight.Bellman.jointRate_le_ratio,
     ``Unisono.Solutions.Tight.Bellman.jointRate_add_le,
     ``Unisono.Solutions.Tight.Bellman.below_silence_of_margin,
     ``Unisono.Solutions.Tight.Bellman.controller_excess_le_timing,
