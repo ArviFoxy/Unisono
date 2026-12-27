@@ -180,6 +180,39 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : Nat} [DecidableEq H]
 
+/-- Instantaneous saving per speaker-second in the sender's admission
+test. The sender checks the two timing exposures separately. The full
+continuation must still price coverage, changes of speed and breaks. -/
+def admissionMargin (R : Nat) (rate risk radius : K) (c : EvalWeights K) : K :=
+  let timing := sMax (sMul c.latency radius)
+    (sMul (sMul risk (staticPrice R c)) (square radius))
+  sSub (sMul c.missed rate) timing
+
+def edgeRadius (p : DerivedParams K) (e : AlgEdgeEst K) (now : K) : K :=
+  let move := sMul (clampSymK p.syncSlopeCap e.slope) (sSub now e.refTime)
+  sAdd (sMul (sQ 1 2) e.minRtt) (AlgScalar.abs move)
+
+/-- An alternative exists only on a current estimate with a schedule
+inside the latency horizon. Retain the implemented comparison, including
+its zero miss price convention and floating-point boundary behavior. -/
+def admissionOffer (p : DerivedParams K) (st : AlgState H R K) (dst : H) (now : K) :
+    Option (Bool × K) := do
+  let e ← lookupEdge st.edges dst
+  let radius := edgeRadius p e now
+  guard (!st.levels.isEmpty && AlgScalar.le (sSub now e.refTime) p.fenceAge &&
+    AlgScalar.le radius p.knobs.maxLat)
+  return (AlgScalar.le radius p.syncBudget, radius)
+
+/-- Change only the ready bit on this handover's already scheduled
+packets for one host, including any simultaneous repair and copy. -/
+def setAdmission (dst : H) (ready : Bool) (a : AlgAction H R K) : AlgAction H R K :=
+  {a with sends := a.sends.map fun (h,msg,code) =>
+    (h, if h = dst then match msg with
+      | .audio b first cap target fresh info =>
+        .audio b first cap target fresh {info with ready}
+      | other => other
+    else msg, code)}
+
 /-- Both the absolute deadline and the distance to the selected
 level constrain the estimated latency of an emitted sample. -/
 def guardLatency (p : DerivedParams K) : K :=
