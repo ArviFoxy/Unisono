@@ -4941,6 +4941,14 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     discontinuities := pair.weights.sync * cfg.capBlock.toFloat / cfg.rate, tracking := cfg.rate}}
   let priced := {pair with weights := {pair.weights with
     discontinuities := 0, missed := 1 / cfg.rate}}
+  let tie := {pair with
+    knobs := {pair.knobs with latGrid := 2, maxLat := 2}
+    weights := {pair.weights with tracking := 1}}
+  let strict := {tie with weights := {tie.weights with sync := tie.weights.sync + 1}}
+  check (gridTimingPrice tie == tie.weights.sync && commandRadius cfg tie > 0 &&
+    commandRadiusCap cfg strict > 0 && commandRadius cfg strict == 0 &&
+    commandRadius cfg {strict with knobs := {strict.knobs with latGrid := 3}} > 0)
+    "only strict domination on the actual grid eliminates the command spread"
   check (close (commandLimit cfg priced) (1 + 1/16) &&
     close (commandLimit cfg {priced with weights := {priced.weights with sync := 0}}) 2 &&
     close (commandLimit cfg {priced with weights := {priced.weights with missed := 0}}) 0 &&
@@ -6714,6 +6722,8 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"charged {fmtF (latencySeconds cfg p) 8} s before read errors")
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
+      s!"grid price {fmtF (gridTimingPrice p) 6} per other speaker, " ++
+      s!"radius cap {fmtF (commandRadiusCap cfg p) 8} s, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
       s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")

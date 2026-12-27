@@ -333,7 +333,7 @@ def missSpreadBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
 cost of assigning each one to the whole group. The former gives a
 quadratic inequality in the square root of the sync charge. The latter
 caps the charge independently of the tracking and latency weights. -/
-def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+def commandRadiusCap (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   let two := sAdd s1 s1
   let full := sDiv (commandLimit cfg p) two
@@ -347,6 +347,22 @@ def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     let limit := sMin (square root) (sAdd (missSpreadBudget cfg p) h)
     sMin full (AlgScalar.sqrt (sDiv limit (sMul two w.sync)))
   else full
+
+/-- On the quadratic grid, changing from x to y can increase the
+zero-target timing cost by at most this price times (x-y)².
+The grid denominator is always positive, even for a zero grid knob. -/
+def gridTimingPrice (p : DerivedParams K) : K :=
+  let g := AlgScalar.ofNat (max 1 p.knobs.latGrid)
+  sAdd (sMul p.weights.latency (sDiv (square g) p.knobs.maxLat))
+    (sMul p.weights.tracking g)
+
+/-- A common maximum never raises forecast misses. Its extra timing
+cost relative to the chosen grid anchor can be paid by the sync cost
+when the latter strictly dominates the grid price at all other speakers.
+In that case every update preserves equality of the commands. -/
+def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let price := sMul (AlgScalar.ofNat (R-1)) (gridTimingPrice p)
+  if AlgScalar.lt price p.weights.sync then s0 else commandRadiusCap cfg p
 
 /-- Receiver allowance relative to its selected command, before the
 endpoint clock and device reading errors. -/

@@ -10,9 +10,10 @@ import Unisono.Solutions.Adaptive.CodedRunMessages
 # Spread of the commanded playout times
 
 The raw forecast choices compete with every common grid deadline.
-After that choice the sender can limit decreases using the old levels. A
-diameter bound survives this step without adding a new copy of the
-old spread. Apply it to the actual history used on a played frame.
+When the sync weight dominates the discrete timing price, every
+proposal agrees and all later updates preserve that agreement. Otherwise
+a diameter bound survives the descent limiter without charging the old
+spread again. Apply both cases to the history used on a played frame.
 -/
 
 @[expose] public noncomputable section
@@ -172,12 +173,158 @@ theorem commandLimit_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       split <;> positivity
   · exact ⟨hm, le_rfl⟩
 
+section Agreement
+
+omit pop in
+/-- For distinct grid indices i < j, the step is at least L/g² and
+the ratio of the sum of the two deadlines to their difference is at
+most j. The second fact avoids charging the largest tracking slope
+on the smallest step, which occurs at the opposite end of the grid. -/
+private theorem grid_step {g i j : ℕ} {L : ℝ} (hL : 0 < L) (hij : i < j) (hj : j ≤ g) :
+    let x := gridPoint g L i
+    let y := gridPoint g L j
+    1 ≤ ((g : ℝ)^2 / L) * (y-x) ∧ x+y ≤ (g : ℝ) * (y-x) := by
+  intro x y
+  have hg : 0 < g := lt_of_lt_of_le (Nat.zero_lt_of_lt hij) hj
+  have hg' : 0 < (g : ℝ) := Nat.cast_pos.mpr hg
+  have he (k : ℕ) : gridPoint g L k = L / (g : ℝ)^2 * (k : ℝ)^2 := by
+    unfold gridPoint
+    rw [max_eq_right hg]
+    change L * (((k : ℝ) / g) * ((k : ℝ) / g)) = _
+    ring
+  have hstep : (i : ℝ) + 1 ≤ j := by exact_mod_cast hij
+  have hi : 0 ≤ (i : ℝ) := Nat.cast_nonneg _
+  have hd : 1 ≤ (j : ℝ)^2 - (i : ℝ)^2 := by
+    nlinarith only [hi, pow_le_pow_left₀ (by positivity) hstep 2]
+  have hsum : (i : ℝ)^2 + (j : ℝ)^2 ≤ g * ((j : ℝ)^2 - (i : ℝ)^2) := by
+    calc
+      _ ≤ (j : ℝ) * (i + (j : ℝ)) := by
+        nlinarith only [mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hij.le : (i : ℝ) ≤ j) hi]
+      _ ≤ _ := by
+        have hs : 0 ≤ (i : ℝ) + (j : ℝ) := by positivity
+        exact mul_le_mul (Nat.cast_le.mpr hj)
+          (by nlinarith only [mul_le_mul_of_nonneg_right hstep hs]) hs hg'.le
+  dsimp only [x, y]
+  rw [he, he, ← mul_sub, ← mul_add]
+  constructor
+  · rwa [← mul_assoc, div_mul_div_cancel₀ hL.ne', div_self (by positivity), one_mul]
+  · rw [mul_left_comm (g : ℝ)]
+    exact mul_le_mul_of_nonneg_left hsum (by positivity)
+
+omit pop in
+private theorem grid_price_eq (p : DerivedParams ℝ) :
+    let g : ℝ := ↑(max 1 p.knobs.latGrid)
+    gridTimingPrice p =
+      p.weights.latency * (g^2 / p.knobs.maxLat) + p.weights.tracking * g := by
+  intro g
+  rw [pow_two]
+  rfl
+
+omit pop in
+/-- Bound the signed change at zero target. The anchor can lie on
+either side of a speaker's proposed command. -/
+private theorem grid_timing_le (p : DerivedParams ℝ) (hm : 0 < p.knobs.maxLat)
+    (hl : 0 ≤ p.weights.latency) (ht : 0 ≤ p.weights.tracking)
+    (i : ℕ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let G := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
+    p.weights.latency * (G j-G i) + p.weights.tracking * ((G j)^2-(G i)^2) ≤
+      gridTimingPrice p * (G j-G i)^2 := by
+  intro G
+  rw [grid_price_eq]
+  rcases le_or_gt j i with h | h
+  · have hji : G j ≤ G i := drain_grid_mono p hm.le h
+    have hsq := pow_le_pow_left₀ (drain_grid_bounds p hm.le hj).1 hji 2
+    exact (add_nonpos (mul_nonpos_of_nonneg_of_nonpos hl (sub_nonpos.mpr hji))
+      (mul_nonpos_of_nonneg_of_nonpos ht (sub_nonpos.mpr hsq))).trans (by positivity)
+  obtain ⟨hmin, hsum⟩ := grid_step hm h hj
+  have hd : 0 ≤ G j - G i := sub_nonneg.mpr (drain_grid_mono p hm.le h.le)
+  have ha := mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hmin hd) hl
+  have hb := mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right hsum hd) ht
+  dsimp only [G] at ha hb ⊢
+  linarith only [ha,hb]
+
+omit pop in
+/-- Compare the forecast optimum to giving every speaker the command
+of speaker i. The latter's own timing and delivery costs do not change.
+Every other increase can be paid from the deviations of just that pair. -/
+private theorem zero_spread (i : Fin R) (d f : Fin R → ℝ) {price sync : ℝ}
+    (hp : 0 ≤ price) (hs : ((R-1 : ℕ) : ℝ) * price < sync)
+    (hd : ∀ r, 0 ≤ d r) (hi : f i = 0)
+    (hf : ∀ r, f r ≤ price * (d i + d r))
+    (h : ∑ r, sync * d r ≤ ∑ r, f r) (k : Fin R) : d k = 0 := by
+  have hsum : ∑ r, f r ≤ ((R-1 : ℕ) : ℝ) * price * ∑ r, d r := by
+    rw [← add_sum_erase univ f (mem_univ i), hi, zero_add]
+    refine le_trans (b := ∑ _ ∈ univ.erase i, price * ∑ r, d r) ?_ ?_
+    · refine sum_le_sum fun r hr => (hf r).trans (mul_le_mul_of_nonneg_left ?_ hp)
+      have hir := (mem_erase.mp hr).1.symm
+      rw [← sum_pair (f := d) hir]
+      exact sum_le_sum_of_subset_of_nonneg (subset_univ _) (fun j _ _ => hd j)
+    · rw [sum_const, card_erase_of_mem (mem_univ i), card_univ, Fintype.card_fin,
+        nsmul_eq_mul, mul_assoc]
+  rw [← mul_sum] at h
+  refine le_antisymm (le_of_not_gt fun hk => ?_) (hd k)
+  have hpos := hk.trans_le (single_le_sum (f := d) (fun r _ => hd r) (mem_univ k))
+  exact (mul_lt_mul_of_pos_right hs hpos).not_ge (h.trans hsum)
+
+end Agreement
+
 section Offers
 
 variable [DecidableEq H] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
 
 local notation "table" => fun r => speakerMissFactor cfg p edges tgt r (win r)
+
+/-- Compare with the largest proposed deadline, moving the zero-target
+timing cost via the optimal grid anchor. A nonnegative target reduces
+the increase, and every miss forecast weakly decreases. -/
+theorem proposal_agrees (hm : 0 < p.knobs.maxLat) (ht : 0 ≤ tgt)
+    (hl : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
+    (hp : 0 ≤ forecastMissPrice cfg p)
+    (hs : ((R-1 : ℕ) : ℝ) * gridTimingPrice p < p.weights.sync) (k l : Fin R) :
+    chooseBayesErm cfg p edges tgt win k = chooseBayesErm cfg p edges tgt win l := by
+  let x := chooseBayesErm cfg p edges tgt win
+  let G := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let w := p.weights
+  let price := forecastMissPrice cfg p
+  have hn : 0 ≤ gridTimingPrice p := by rw [grid_price_eq]; positivity
+  have hsync := (mul_nonneg (Nat.cast_nonneg _) hn).trans hs.le
+  obtain ⟨m, hm', j, hj, hopt⟩ :=
+    chooseIndexedLevels_minimum cfg p (table) tgt (fun _ n => n) hsync
+  change ∀ r, x r = G (j r) ∧ j r ≤ max 1 p.knobs.latGrid at hj
+  obtain ⟨i, _, hmax⟩ := exists_max_image univ j ⟨k, mem_univ k⟩
+  let d r := (x r - G m)^2
+  let f r := w.latency * (x i - x r) + w.tracking * ((x i - tgt)^2 - (x r - tgt)^2)
+  let cost r := w.latency * x r + w.tracking * (x r - tgt)^2 + price * ((table) r).getD (j r) 1
+  have h : ∑ r, (w.sync * d r + cost r) ≤ ∑ r, (f r + cost r) := by
+    have ho := hopt (j i) (hj i).2 (fun _ => j i) (fun _ => (hj i).2)
+    refine le_trans ?_ (ho.trans ?_)
+    · refine sum_le_sum fun r _ => ?_
+      simp only [cost, d, add_assoc]
+      exact le_rfl
+    · refine sum_le_sum fun r _ => ?_
+      change w.sync * (G (j i) - G (j i))^2 + w.latency * G (j i) +
+        w.tracking * (G (j i) - tgt)^2 + price * ((table) r).getD (j i) 1 ≤ f r + cost r
+      rw [← (hj i).1, sub_self, zero_pow (by decide : 2 ≠ 0), mul_zero, zero_add]
+      have hmiss := mul_le_mul_of_nonneg_left
+        (speakerMissFactor_antitone cfg p edges tgt r (win r) hm (hmax r (mem_univ r)) (hj i).2) hp
+      dsimp only [cost, f, price]
+      linarith only [hmiss]
+  simp only [sum_add_distrib] at h
+  have hf (r) : f r ≤ gridTimingPrice p * (d i + d r) := by
+    have ha := grid_timing_le p hm hl hb m (hj i).2
+    have hr := grid_timing_le p hm hl hb (j r) hm'
+    have hx : x r ≤ x i := by
+      rw [(hj r).1, (hj i).1]
+      exact drain_grid_mono p hm.le (hmax r (mem_univ r))
+    have hgain := mul_nonneg (mul_nonneg hb ht) (sub_nonneg.mpr hx)
+    dsimp only [f, d, w]
+    rw [(hj i).1, (hj r).1] at hgain ⊢
+    linarith only [ha, hr, hgain]
+  have hz := zero_spread i d f hn hs (fun _ => sq_nonneg _)
+    (by simp only [f, sub_self, mul_zero, zero_add]) hf (le_of_add_le_add_right h)
+  have he (r) : x r = G m := sub_eq_zero.mp (sq_eq_zero_iff.mp (hz r))
+  exact (he k).trans (he l).symm
 
 /-- At the observed target the all-zero deadline and zero anchor give
 a feasible forecast. Bound a single proposed latency charge by its
@@ -536,6 +683,43 @@ variable [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
   (prev : List (Fin R × ℝ))
 
+/-- Step rounding, the common cap search and continuous descent all
+preserve pairwise equality. This includes a fractional previous level. -/
+private theorem command_pair_eq (i j : Fin R)
+    (he : chooseBayesErm cfg p edges tgt win i = chooseBayesErm cfg p edges tgt win j)
+    (ho : assocGet prev i 0 = assocGet prev j 0) :
+    chooseLevelsHyst cfg p edges tgt win prev i = chooseLevelsHyst cfg p edges tgt win prev j := by
+  have hold : assocGet prev i s0 = assocGet prev j s0 := ho
+  have hg : previousGrid p prev i = previousGrid p prev j := by
+    unfold previousGrid
+    rw [hold]
+  have hb : chooseLevelsHystBase cfg p edges tgt win prev i =
+      chooseLevelsHystBase cfg p edges tgt win prev j := by
+    unfold chooseLevelsHystBase
+    dsimp only
+    split
+    · exact he
+    split
+    · exact he
+    split
+    · exact he
+    split
+    · dsimp only
+      rw [he,hg]
+    · exact hg
+  have hr : chooseLevelsHystRaw cfg p edges tgt win prev i =
+      chooseLevelsHystRaw cfg p edges tgt win prev j := by
+    unfold chooseLevelsHystRaw refineLevels
+    dsimp only
+    split_ifs
+    · simp only [cappedLevels, he, hg]
+    · exact hb
+    · exact hb
+  unfold chooseLevelsHyst
+  split
+  · exact hr
+  · simp only [drainFloor, hr, hold]
+
 private theorem base_le_max (hm : 0 < p.knobs.maxLat) (hd : 0 ≤ drainStep p)
     (i : Fin R) (hx : chooseBayesErm cfg p edges tgt win i ≤ p.knobs.maxLat)
     (hn : 0 ≤ assocGet prev i 0) :
@@ -589,19 +773,20 @@ private def commandBudget (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : �
 
 private theorem command_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     commandRadius cfg p =
-      if 0 < p.weights.sync then min (commandLimit cfg p / 2)
+      if ((R-1 : ℕ) : ℝ) * gridTimingPrice p < p.weights.sync then 0
+      else if 0 < p.weights.sync then min (commandLimit cfg p / 2)
         (Real.sqrt (commandBudget cfg p / (2 * p.weights.sync)))
       else commandLimit cfg p / 2 := by
-  unfold commandRadius commandBudget syncQuadraticCost slope
+  unfold commandRadius commandRadiusCap commandBudget syncQuadraticCost slope
   dsimp only
-  simp only [show (AlgScalar.lt s0 p.weights.sync = true) = (0 < p.weights.sync) from
-    propext decide_eq_true_iff, ← (one_add_one_eq_two : (1 : ℝ) + 1 = 2), pow_two]
+  simp only [show ∀ x : ℝ, (AlgScalar.lt x p.weights.sync = true) = (x < p.weights.sync)
+    from fun _ => propext decide_eq_true_iff, ← (one_add_one_eq_two : (1 : ℝ) + 1 = 2), pow_two]
   rfl
 
 theorem commandRadius_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (hm : 0 ≤ commandLimit cfg p) : 0 ≤ commandRadius cfg p := by
   rw [command_eq]
-  split <;> positivity
+  split_ifs <;> positivity
 
 variable [DecidableEq H] [TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -770,6 +955,15 @@ private theorem update_coordinated (edges : List (H × AlgEdgeEst ℝ)) (tgt : �
         (by norm_num)
   have hold := ih.2 i j
   rw [command_eq] at hold ⊢
+  by_cases hg : ((R-1 : ℕ) : ℝ) * gridTimingPrice tp < (tp).weights.sync
+  · rw [ite_eq_left hg] at hold ⊢
+    have ho : assocGet prev i 0 = assocGet prev j 0 := by
+      apply sub_eq_zero.mp
+      exact abs_nonpos_iff.mp (by linarith only [hold])
+    have he := proposal_agrees cfg tp edges tgt win hk.maxLat_pos ht c.latency.coe_nonneg
+      c.tracking.coe_nonneg (miss_nonneg dep la c) hg i j
+    rw [command_pair_eq cfg tp edges tgt win prev i j he ho, sub_self, abs_zero, zero_div]
+  rw [ite_eq_right hg] at hold ⊢
   by_cases hs : 0 < (tp).weights.sync
   · rw [ite_eq_left hs] at hold ⊢
     refine le_min hfull ?_
@@ -848,5 +1042,21 @@ theorem canonical_levels_le (hR : 0 < R) {n : ℕ} {e : TightEpoch R}
     (hc.2 j i)
   exact abs_le.mpr ⟨by linarith only [h, hmin r (mem_univ r)],
     by linarith only [h, hmax r (mem_univ r)]⟩
+
+include hk in
+/-- Zero command spread at every source frame assigned an epoch.
+Receivers can still play at different physical times due to local
+clock estimation, device readings and the playout guard. -/
+theorem canonical_levels_agree {n : ℕ} {e : TightEpoch R}
+    (he : canonicalEpochAt dep la c kn (W) la n = some e)
+    (hs : ((R-1 : ℕ) : ℝ) * gridTimingPrice tp < (c.sync : ℝ)) (i j : Fin R) :
+    e.lv i = e.lv j := by
+  obtain ⟨a, ha⟩ := (canonical_levels_le dep la c hk p (Fin.pos i) he).2
+  have hz : D = 0 := by
+    rw [command_eq]
+    exact ite_eq_left (show ((R-1 : ℕ) : ℝ) * gridTimingPrice tp < (tp).weights.sync from hs)
+  rw [hz] at ha
+  have eq (r) : e.lv r = a := sub_eq_zero.mp (abs_nonpos_iff.mp (ha r))
+  exact (eq i).trans (eq j).symm
 
 end Unisono.Solutions.Tight.Bellman
