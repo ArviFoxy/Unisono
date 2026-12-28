@@ -9,8 +9,8 @@ import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 
 Use the first decision and the cache at the request. A positive check
 covers the velocity range of every subsequent regulated sample. Charge
-all unverified slots, but charge interruptions only where an offer was
-possible. At entry, separate a missing command from a late request.
+all unverified slots. An internal interruption requires a commanded
+stop. At entry, separate a missing command from a late request.
 The former can be forecast from the local command history with a
 single bounded state and a constant cumulative undercharge.
 The actual device deadline is applied outside the receiver.
@@ -515,15 +515,41 @@ theorem offered_false_iff (b : ℕ) :
   rw [commandState_at_request dep la c hk p r (block_mem dep p r b j hj)]
   rw [hblk,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none]
 
-private theorem silent (b j : ℕ) (hj : j < B) (he : offered dep la c hk p r b = false) :
-    F (b*B+j) = none := by
-  have h := congrFun (commandState_played dep la c hk p r) (b*B+j+1)
-  rw [Gap.state,(offered_false_iff dep la c hk p r b).mp he j hj,Bool.false_and] at h
-  exact Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp h)
+/-- A command followed immediately by no command. Boundary handling
+is separate, so the shared kernel only tests the two command bits. -/
+def falls (x : ℕ → Bool) (k : ℕ) : Prop :=
+  boundaryCut (x k) (x (k+1)) true = true
+
+omit pop [Fintype H] [DecidableEq H] in
+theorem falls_iff (x : ℕ → Bool) (k : ℕ) :
+    falls x k ↔ x k = true ∧ x (k+1) = false := by
+  simp only [falls,boundaryCut,Bool.and_true,Bool.and_eq_true,Bool.not_eq_true']
+
+/-- Within one callback the device deadline can only erase a prefix.
+Once we play, a later mute in the same block must be commanded by
+the receiver. This also uses the cache guarantee of commandState_played. -/
+theorem internal_stop {b j : ℕ} (hj : j < B-1)
+    (ha : (F (b*B+j)).isSome) (hz : F (b*B+j+1) = none) :
+    falls (commandState dep la c hk p r) (b*B+j+1) := by
+  let k := b*B+j
+  have hb (i : ℕ) (hi : i ∈ (D).block b) : (D).blockOf i = b :=
+    le_antisymm (block_le ((D).mem_blockOf i) hi le_rfl) (block_le hi ((D).mem_blockOf i) le_rfl)
+  have h₀ : (D).blockOf k = b := hb _ (block_mem dep p r b j (by omega))
+  have h₁ : (D).blockOf (k+1) = b := hb _ (block_mem dep p r b (j+1) (by omega))
+  have h := congrFun (commandState_played dep la c hk p r) (k+1)
+  rw [Gap.state] at h
+  obtain ⟨hc,ht⟩ := Bool.and_eq_true_iff.mp (h.symm.trans ha)
+  have ht' : timelyState (D) (k+1+1) = true := by
+    simp only [timelyState,Gap.previous,callbackClosed,h₀,h₁,Bool.not_eq_true',
+      decide_eq_false_iff_not,not_le] at ht ⊢
+    exact ht.trans ((D).out_strictMono (Nat.lt_succ_self _))
+  have he := congrFun (commandState_played dep la c hk p r) (k+1+1)
+  rw [Gap.state,ht',Bool.and_true] at he
+  exact (falls_iff ..).mpr ⟨hc,he.symm.trans (by rw [show F (k+1) = none from hz]; rfl)⟩
 
 /-- Each uncertified callback has three separately priced risks.
 Its unverified slots can be silent. An internal interruption needs a
-possible start on this block. A boundary interruption needs a final
+commanded stop on this block. A boundary interruption needs a final
 command on the preceding block and no timely first command here. -/
 inductive Exposure where
   | slots
@@ -537,9 +563,33 @@ instance : Fintype Exposure :=
 def exposed (e : Exposure) (b : ℕ) : Prop :=
   ready dep la c hk p r b = false ∧ match e with
     | .slots => True
-    | .inside => offered dep la c hk p r b = true
+    | .inside => ∃ j < B-1, falls (commandState dep la c hk p r) (b*B+j+1)
     | .entry => boundaryCut (commandState dep la c hk p r (b*B))
         (commandState dep la c hk p r (b*B+1)) (timelyState (D) (b*B+1)) = true
+
+/-- The risk of an internal interruption now depends on local
+commands alone. A command drop already rules out full coverage. -/
+theorem inside_iff (b : ℕ) :
+    exposed dep la c hk p r .inside b ↔
+      ∃ j < B-1, falls (commandState dep la c hk p r) (b*B+j+1) := by
+  refine ⟨fun h => h.2, fun h => ⟨?_,h⟩⟩
+  obtain ⟨j,hj,hc⟩ := h
+  apply Bool.eq_false_iff.mpr
+  intro hr
+  have hy := played dep la c hk p r hr (block_mem dep p r b (j+1) (by omega))
+  have he := congrFun (commandState_played dep la c hk p r) (b*B+j+1+1)
+  rw [Gap.state] at he
+  have ht := (Bool.and_eq_true_iff.mp (he.symm.trans hy)).1
+  exact Bool.false_ne_true (((falls_iff ..).mp hc).2.symm.trans ht)
+
+/-- Every newly charged block also passed the earlier offer test. -/
+theorem inside_requires_offer (b : ℕ) (h : exposed dep la c hk p r .inside b) :
+    offered dep la c hk p r b = true := by
+  obtain ⟨j,hj,hc⟩ := (inside_iff dep la c hk p r b).mp h
+  apply Bool.eq_true_of_not_eq_false
+  intro ho
+  exact Bool.false_ne_true (((offered_false_iff dep la c hk p r b).mp ho j (by omega)).symm.trans
+    ((falls_iff ..).mp hc).1)
 
 /-- Only the preceding command is used. If it arrived late we may
 still overcharge. The current callback must actually start muted. -/
@@ -602,12 +652,11 @@ private theorem entering_block (b : ℕ) :
       · exact (sum_le_sum_of_subset (range_mono (Nat.sub_le B 1))).trans
           (breaks_per_callback dep la c hk p r b)
       next hn =>
-        have ho : offered dep la c hk p r b = false := Bool.eq_false_iff.mpr fun h => hn ⟨hr,h⟩
         apply le_of_eq
         refine sum_eq_zero fun j hj => ?_
-        have hs := silent dep la c hk p r b j ((mem_range.mp hj).trans_le (Nat.sub_le B 1)) ho
-        rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk,hs]
-        rfl
+        rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+        exact ite_eq_right fun h => hn ⟨hr,j,mem_range.mp hj,
+          internal_stop dep la c hk p r (mem_range.mp hj) h.1 h.2⟩
     · split
       · exact entering_le _ _
       next hn =>
@@ -938,6 +987,76 @@ section Prediction
 
 local notation "issued" q:max => commandState dep la c hk q r
 local notation "mass" => kn.priorBlocks
+
+/-- Before testing the next command, the current slot is commanded
+and this block has not yet been charged for an internal stop. -/
+def atRisk (b j : ℕ) : Set (UnifiedSpace H R) :=
+  {q | (issued q) (b*B+j+1) = true ∧
+    ∀ i < j, ¬falls (issued q) (b*B+i+1)}
+
+theorem atRisk_observable (b j : ℕ) :
+    MeasurableSet[commandInformation dep la c hk r (b*B+j+1)]
+      (atRisk dep la c hk r b j) := by
+  let k := b*B+j+1
+  let s : Set (Fin (k+1) → Bool) := {v | v ⟨k,Nat.lt_succ_self _⟩ = true ∧
+    ∀ i, ∀ h : i < j, ¬boundaryCut (v ⟨b*B+i+1,by dsimp only [k]; omega⟩)
+      (v ⟨b*B+i+1+1,by dsimp only [k]; omega⟩) true = true}
+  exact ⟨s,(Set.to_countable s).measurableSet,rfl⟩
+
+private def firstStop (b j : ℕ) : Set (UnifiedSpace H R) :=
+  atRisk dep la c hk r b j ∩ {q | (issued q) (b*B+j+1+1) = false}
+
+private theorem firstStop_measurable (b j : ℕ) : MeasurableSet (firstStop dep la c hk r b j) :=
+  (commandInformation_le dep la c hk r _ _ (atRisk_observable dep la c hk r b j)).inter
+    (measurableSet_eq_fun (commandState_measurable dep la c hk r _) measurable_const)
+
+private theorem firstStop_disjoint (b : ℕ) :
+    (↑(range (B-1)) : Set ℕ).PairwiseDisjoint (firstStop dep la c hk r b) := by
+  have h {i j : ℕ} (hij : i < j) {q : UnifiedSpace H R}
+      (hi : q ∈ firstStop dep la c hk r b i) (hj : q ∈ firstStop dep la c hk r b j) : False :=
+    hj.1.2 i hij ((falls_iff ..).mpr ⟨hi.1.1,hi.2⟩)
+  intro i _ j _ hne
+  refine Set.disjoint_left.mpr fun q hi hj => ?_
+  exact (lt_or_gt_of_ne hne).elim (fun a => h a hi hj) (fun a => h a hj hi)
+
+private theorem inside_union (b : ℕ) :
+    failureEvent dep la c hk r .inside b =
+      ⋃ j ∈ range (B-1), firstStop dep la c hk r b j := by
+  ext q
+  rw [failureEvent,Set.mem_ofPred_eq,inside_iff,Set.mem_iUnion₂]
+  constructor
+  · intro h
+    obtain ⟨hj,hc⟩ := Nat.find_spec h
+    obtain ⟨ha,hz⟩ := (falls_iff ..).mp hc
+    exact ⟨Nat.find h,mem_range.mpr hj,⟨ha,
+      fun i hi ht => Nat.find_min h hi ⟨hi.trans hj,ht⟩⟩,hz⟩
+  rintro ⟨j,hj,⟨ha,_⟩,hz⟩
+  exact ⟨j,mem_range.mp hj,(falls_iff ..).mpr ⟨ha,hz⟩⟩
+
+/-- Price the internal exposure from the existing next-command
+Bayesian filter. Only charge the first stop in a block. The eligibility
+test uses earlier bits only, so there is no union-bound slack, no
+device independence assumption and no error per callback. -/
+theorem inside_probability (b : ℕ) :
+    unifiedMeasure (failureEvent dep la c hk r .inside b) =
+      ∑ j ∈ range (B-1), ENNReal.ofReal (∫ q in atRisk dep la c hk r b j,
+        commandPosterior dep la c hk r (b*B+j+1) q ∂unifiedMeasure) := by
+  rw [inside_union,measure_biUnion_finset (firstStop_disjoint dep la c hk r b)
+    (fun j _ => firstStop_measurable dep la c hk r b j)]
+  refine sum_congr rfl fun j _ => ?_
+  let k := b*B+j+1
+  let missing := {q | (issued q) (k+1) = false}
+  have hm : MeasurableSet missing :=
+    measurableSet_eq_fun (commandState_measurable dep la c hk r _) measurable_const
+  have he : commandOutcome dep la c hk r k = missing.indicator (fun _ => (1 : ℝ)) := by
+    funext q
+    simp only [commandOutcome,CommandRisk.outcome,Set.indicator,missing,
+      Set.mem_ofPred_eq,Bool.not_eq_true']
+  rw [commandPosterior,setIntegral_condExp (commandInformation_le dep la c hk r k)
+    ((commandOutcome_memLp dep la c hk r k).integrable (by norm_num))
+    (atRisk_observable dep la c hk r b j),he,setIntegral_indicator hm,
+    setIntegral_one_eq_measureReal,ofReal_measureReal]
+  rfl
 
 /-- An eligible missing command is observable just after issuing it.
 A late command is a separate physical event. -/

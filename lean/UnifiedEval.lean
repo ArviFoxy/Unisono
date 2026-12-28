@@ -1819,6 +1819,9 @@ structure Playback where
   -- Timely callbacks with an on-air predecessor and a missing frame
   -- that even the slowest continuous path must reach.
   barriers : Nat := 0
+  -- Intersect the score window at the block level. A late callback
+  -- can erase a prefix, but cannot create a new stop inside it.
+  internalBlocks : Nat := 0
   deriving Inhabited
 
 private def extendRun (runs : List (Nat × Nat)) (k : Nat) : List (Nat × Nat) :=
@@ -1853,6 +1856,9 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut runs := p.runs
   let mut last := init
   let mut barriers := p.barriers
+  let mut touched := false
+  let mut issued := false
+  let mut cut := false
   let first := trace.size
   let mut witness := false
   if let some u := speed then
@@ -1883,7 +1889,13 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           | some (i,x,_,start) => if idx == i+1 then (pos-(x+1),start) else (0,idx)
           | none => (0,idx)
         last := some (idx,pos,incoming)
-    if inside && probe.isSome then commands := commands.push (if y < 0 then 0 else 1)
+    -- Use adjacent commands, even on the unscored part of a block.
+    -- Reset the predecessor bit at every new callback. The boundary
+    -- between callbacks is charged separately.
+    touched := touched || inside
+    cut := cut || boundaryCut issued (decide (0 ≤ y)) true
+    issued := decide (0 ≤ y)
+    if inside && probe.isSome then commands := commands.push (if issued then 1 else 0)
     let mut accepted := false
     if t >= out then
       if inside then late := late+1
@@ -1926,7 +1938,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs,holes,waits,blocked,extra,commands,barriers⟩
+    policy,duringRise,causes,consistent,runs,holes,waits,blocked,extra,commands,barriers,
+    p.internalBlocks + (touched && cut).toNat⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -3668,6 +3681,7 @@ structure CallbackAudit where
   timing : Nat := 0
   credit : Nat := 0
   empty : Nat := 0
+  internalBlocks : Nat := 0
   waived : Nat := 0
   prevLast : Bool := false
   visits : Nat := 0
@@ -3739,15 +3753,38 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
   ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,
     serviceReserve,s.exitBreak,checked,callbacks⟩
 
+/-- Fraction of the scoring window covered by subsequent nominal
+rounds, with the survival probability applied at each transition. -/
+private def holdExposure (w : Window) (start period survival : Float) : Float := Id.run do
+  if w.stop ≤ start || period ≤ 0 || w.stop ≤ w.warm then return 0
+  let mut total := 0.0
+  let mut weight := survival
+  for j in [:natFloor ((w.stop-start)/period)] do
+    let t := start + (j+1).toFloat*period
+    total := total + weight * max 0 (min w.stop (t+period) - max w.warm t)
+    weight := weight * survival
+  return total/(w.stop-w.warm)
+
 inductive PriceRequest where
   | epoch (n : Nat)
   | rise (n : Nat)
   | admission (block speaker : Nat)
   deriving BEq
 
+/-- Both prices are computed before forking the replay. Keep the forecast
+at the one-round optimum to distinguish prediction from action selection. -/
+structure RiseAudit where
+  additional : Float
+  move : Float
+  held : Float
+  firstStep : Float
+  firstMove : Float
+  firstHeld : Float
+  deriving BEq
+
 inductive SenderChoice where
   | levels (issued proposed : List Float) (gain margin : Float)
-  | rise (issued proposed : List Float) (room step linear quadratic gain : Float)
+  | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
   | admission (sole ready : Bool) (radius margin switchUpper : Float)
   deriving BEq
 
@@ -3809,6 +3846,8 @@ structure Trial where
   visit : Option DecisionVisit
   continuation : Option Measured
   continuationGaps : List OutputGaps
+  commandSeconds : Float
+  extraCommandSeconds : Float
 
 private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
     (act : AlgAction (Fin H) R Float) : Bool :=
@@ -3834,6 +3873,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let stop := d.line.before w.stop
     (stop-outputSlots d.line w,stop)
   let mut decisions := #[]
+  let mut commandSeconds := 0.0
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
   queue := queue.insert (world.cap.callbacks[0]!.atT,0,0) (.cap 0)
@@ -3917,18 +3957,25 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       unless obs matches .timer do throw "An epoch changed outside a timer"
       unless visit.isNone do throw "Sender committed the same epoch twice"
       let (levels,choice) ← if rise then do
-          let q := timerRise cfg params states[h] issued
+          let (start,hold) := riseParts cfg params states[h] issued
+          let rounds := holdRounds params
+          let q := start.extend hold rounds
           let x := q.step
           let levels := raisedLevels issued.levels x
           let gain := q.gain x
           unless q.room.isFinite && q.linear.isFinite && q.quadratic.isFinite &&
               0 ≤ x && x ≤ q.room && q.room ≤ max 0 (drainStep params) &&
               q.quadratic ≥ 0 && gain.isFinite && gain ≥ 0 &&
+              0 ≤ rounds && rounds.isFinite && start.room == hold.room &&
+              (gain - (start.gain x + rounds * hold.gain x)).abs ≤
+                1e-8*(1+gain+(start.gain x).abs) &&
+              gain ≥ q.gain start.step - 1e-8*(1+gain) &&
               gain ≥ q.gain q.room - 1e-8*(1+gain) &&
               levels.all (fun item => item.2 ≤ params.knobs.maxLat) do
             throw "Invalid common change to a held schedule"
           pure (levels,SenderChoice.rise (issued.levels.map Prod.snd) (levels.map Prod.snd)
-            q.room x q.linear q.quadratic gain)
+            q.room x q.linear q.quadratic gain
+            ⟨rounds,start.gain x,hold.gain x,start.step,start.gain start.step,hold.gain start.step⟩)
         else do
           let levels := timerProposal cfg params states[h] issued
           let predicted := timerGain cfg params states[h] issued levels
@@ -4077,6 +4124,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
         wait := wait.add (syncWait params states[cfg.sender] h atSender) n
+    -- Integrate the stored command by parts. The true time is used
+    -- only after the sender's choice, never for the duration forecast.
+    if request.isSome && h == cfg.sender && committed states[h] st then
+      let remaining := max 0 (w.stop - max t w.warm)
+      commandSeconds := commandSeconds + remaining * (totalDelay st.levels - totalDelay states[h].levels)
     if (windows || traceLevels) && h == cfg.sender then
       if st.capCount == 0 && !st.levels.isEmpty then
         throw "Sender committed a schedule before the first capture handover"
@@ -4250,7 +4302,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let bill := c.missed * (score.muted+score.skipped).toFloat + c.discontinuities * score.breaks.toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
-    let a := checked[r.val]!
+    let a := { checked[r.val]! with internalBlocks := p.internalBlocks }
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
     let cap := refreshCapacity c.missed c.discontinuities (cfg.outBlock r)
@@ -4264,7 +4316,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       throw s!"Invalid first-command forecast on speaker {r.val}"
     unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected &&
-        score.breaks ≤ 1 + (rejected-a.empty)*cap + (rejected-a.waived) do
+        a.internalBlocks ≤ rejected-a.empty &&
+        score.breaks ≤ 1 + a.internalBlocks*cap + (rejected-a.waived) do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
     if windows then
@@ -4395,7 +4448,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse,visit,none,[]⟩,outputs)
+      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse,visit,none,[],
+    commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
 def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
@@ -5220,6 +5274,21 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       {q with room := 1}.step == (1 : Float) && {q with quadratic := 0}.step == q.room &&
       {q with linear := 0, quadratic := 0}.step == (0 : Float) && {q with linear := 1}.step == (0 : Float))
     "the common rise checks the interior, both boundaries and the flat case"
+  -- One late report in four and a model probability of one half.
+  -- Four effective prior blocks give 3/8. One base block gives 3/10.
+  check (retainedRisk 4 1 4 1 (3/8 : Float) == (3/10) &&
+      retainedRisk 4 1 4 1 (3/8 : Float) != (3/8) &&
+      retainedRisk 0 1 1 0 (1 : Float) == 1)
+    "surviving evidence must not pay a second time for the chance of renewal"
+  let atRest : RisePrice Float := ⟨2,2,1⟩
+  let net := q.extend atRest 1
+  check (net.step == 0.25 && net.gain net.step == q.gain net.step + atRest.gain net.step &&
+      net.gain q.step < 0 && (q.extend atRest 0).step == q.step &&
+      (q.extend atRest 2).step == 0)
+    "the same feasible command can lose on continuation and a long enough tail must stop it"
+  check (holdExposure ⟨0,5,0⟩ 0 2 0.5 == 0.25 &&
+      holdExposure ⟨3,5,0⟩ 0 2 0.5 == 0.375 && holdExposure ⟨0,1,0⟩ 0 2 1 == 0)
+    "exclude the move, clip both window boundaries and discount each surviving round once"
   let steady := {ready with levels := rolled.levels}
   let raised := timerRise cfg short steady rolled
   let moved := raisedLevels rolled.levels raised.step
@@ -6370,7 +6439,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let held : Held := (∅ : Held).insert (0,0)
   let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true w.stop (1,3)
     none (fun _ _ => none) {}
-  check (ys.late == 2 && ys.policy == 0) "deadline accounting"
+  check (ys.late == 2 && ys.policy == 0 && ys.internalBlocks == 0)
+    "a late prefix with all commands issued cannot interrupt a block"
+  let suffix := recordBlock line (-1) 0 4 1 held [(1,1),(2,2),(3,3)] w true w.stop (0,0)
+    none (fun _ _ => some .delivery) {}
+  let middle := recordBlock line (-1) 0 4 1 held [(0,0),(2,2)] w true w.stop (0,0)
+    none (fun _ _ => some .delivery) {}
+  check (suffix.internalBlocks == 0 && middle.internalBlocks == 1)
+    "only blocks containing a commanded play followed by a mute pay the internal cap"
   let ys := ys.samples
   check (ys[0]! < 0 && ys[1]! < 0 && ys[2]! == 2 && ys[3]! == 3) "partial late callback"
   check (!playableAt held 0 4 2 3.5 && !playableAt held 0 4 2 4.5 &&
@@ -7431,7 +7507,9 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
       throw (IO.userError s!"Different playback before decision at seed {o.seed+i}, speaker {r.val}")
   unless alt.gaps.map (·.slots) == trial.gaps.map (·.slots) do
     throw (IO.userError s!"The alternate decision changed the device slots at seed {o.seed+i}")
-  return {trial with continuation := some alt.result, continuationGaps := alt.gaps}
+  return {trial with
+    continuation := some alt.result, continuationGaps := alt.gaps,
+    extraCommandSeconds := alt.commandSeconds - trial.commandSeconds}
 
 private structure RunningMoment where
   avg : Float := 0
@@ -7992,19 +8070,32 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
       | none => "commit=false"
       | some v =>
         let choice := match v.decision with
-          | .rise issued proposed room step linear quadratic pred =>
-            -- Convert the one-round forecast to its exposure in the score.
-            -- The intersection uses real time only in this diagnostic.
+          | .rise issued proposed room step linear quadratic pred audit =>
+            -- The solver prices the renewal tail to infinity. Also
+            -- intersect each predicted round with the actual score
+            -- window so the discarded tail is visible separately.
             let duration := score.stop - score.warm
             let overlap := max 0 (min score.stop (v.atT+roundDuration) - max score.warm v.atT)
             let billed := min (rate*w.missed) pred
+            let q := audit.additional / (1+audit.additional)
+            let exposure := overlap/duration
+            let later := holdExposure score v.atT roundDuration q
+            let finite := exposure*audit.move + later*audit.held
+            let first := exposure*audit.firstMove + later*audit.firstHeld
+            let extra := (exposure/2+later)*step
             let gaps : List OutputGaps := if t.continuation.isSome then t.continuationGaps else t.gaps
             let alt := t.continuation.getD t.result
             let rms := ((alt.pairRms gaps.length duration).map (fun x => fmtF (1000*x) 9)).getD "n/a"
             let misses := (gaps.map fun g : OutputGaps => g.muted + g.skipped).sum
             s!"exposure={overlap/duration} estimatedGainPerSec={billed*overlap/duration} " ++
+              s!"laterExposure={later} extraRounds={audit.additional} finiteGain={finite} " ++
+              s!"moveGain={audit.move} heldGain={audit.held} firstMs={1000*audit.firstStep} " ++
+              s!"firstFiniteGain={first} firstLatency={w.latency*(exposure/2+later)*audit.firstStep} " ++
+              s!"forecastExtraMs={1000*extra} commandExtraMs={1000*t.extraCommandSeconds} " ++
               s!"altClean={gaps.all OutputGaps.uninterrupted} altBreaks={(gaps.map OutputGaps.breaks).sum} " ++
               s!"altMissed={misses} altLongestSlots={(gaps.map OutputGaps.longest).foldl max 0} " ++
+              s!"altUndelivered={(gaps.map fun g : OutputGaps => g.causes.delivery).sum} altLate={(gaps.map OutputGaps.late).sum} " ++
+              s!"altTiming={(gaps.map fun g : OutputGaps => g.causes.timing).sum} altSkipped={(gaps.map OutputGaps.skipped).sum} " ++
               s!"altPairSeconds={alt.pairSeconds} altPairRmsMs={rms} issued={issued} proposed={proposed} roomMs={1000*room} riseMs={1000*step} " ++
               s!"linear={linear} quadratic={quadratic} predictedPerSpeakerSec={pred}"
           | .levels issued proposed pred margin => s!"issued={issued} proposed={proposed} " ++
@@ -8067,7 +8158,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
-        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived}")
+        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived} internalBlocks={a.internalBlocks}")
       IO.println (s!"FirstCommand {label} seed={o.seed+i} speaker={r} visits={a.visits} " ++
         s!"absent={a.absent} late={a.lateFirst} predicted={fmtF a.predicted 9} " ++
         s!"squared={fmtF a.squared 9} risk={fmtF a.risk 9}")
@@ -8518,7 +8609,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       ((t.gaps.zip (List.finRange R)).map fun (g,r) =>
         let failed := g.callbacks-g.checked.ready
         callbackRisk weights.missed weights.discontinuities tkn.speedBound (cfg.outBlock r)
-          g.slots (g.slots-g.checked.credit) (failed-g.checked.empty)
+          g.slots (g.slots-g.checked.credit) g.checked.internalBlocks
           (failed-g.checked.waived)).sum / scale
     let other (t : Trial) :=
       ({chargedCosts t with missed := 0, discontinuities := 0}).weightedSum weights
@@ -9893,7 +9984,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--price-epoch N | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -9915,6 +10006,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
+    IO.println "  finiteGain clips the nominal continuation to the score window. commandExtraMs measures stored deadlines."
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
     IO.println "--price-admission B R reverses the clock admission bit for speaker R's host at capture block B (both zero-based)."
     IO.println "  Only fresh estimates inside the horizon with an outgoing audio packet qualify. Other draws contribute zero."

@@ -1202,6 +1202,33 @@ theorem slope_error (hr : 0 ≤ q.room) (hq : 0 ≤ q.quadratic)
     linarith only [mul_le_mul_of_nonneg_left h hp.le, sq_nonneg (δ-2*q.quadratic*(x-q.step))]
   exact hl
 
+/-- The effective block count has already mixed in the risk of renewal.
+Undo only that extra weight, leaving the base pseudocount intact.
+The model input can be any real number, including a censored estimate. -/
+theorem retainedRisk_eq {n k m : ℕ} (hk : 0 < k) (hm : 0 < m) (c : ℕ) (model : ℝ) :
+    retainedRisk n k m c ((c + (m : ℝ)*model) / (n+m : ℕ)) =
+      (c + (k : ℝ)*model) / (n+k : ℕ) := by
+  have h : (m : ℝ) ≠ 0 := by exact_mod_cast hm.ne'
+  have h₁ : ((n+m : ℕ) : ℝ) ≠ 0 := by positivity
+  have h₂ : ((n+k : ℕ) : ℝ) ≠ 0 := by positivity
+  change ((1 - (k : ℝ)/m)*c + (k : ℝ)/m * (↑(n+m : ℕ) *
+    ((c + (m : ℝ)*model) / (n+m : ℕ)))) / (n+k : ℕ) = _
+  field_simp
+  ring
+
+theorem extend_gain (move hold : RisePrice ℝ) (d x : ℝ) :
+    (move.extend hold d).gain x = move.gain x + d * hold.gain x := by
+  change -(x * (move.linear + d*hold.linear + x*(move.quadratic + d*hold.quadratic))) =
+    -(x * (move.linear + x*move.quadratic)) + d * -(x * (hold.linear + x*hold.quadratic))
+  ring
+
+private theorem held_cost (l t x latency tracking delivery : ℝ) :
+    latency*x + tracking*((l+x-t)^2-(l-t)^2) + delivery*x =
+      let a := (latency+delivery)/2 + tracking*(l-t)
+      x * (a+a + x*tracking) := by
+  dsimp only
+  ring
+
 end Quadratic
 
 section Physical
@@ -1209,9 +1236,78 @@ omit [Fintype H] [TimingSupport pop]
 
 local notation "states" => AlgState H R ℝ × AlgState H R ℝ
 
+omit [DecidableEq H] in
+/-- The small-hazard denominator used by the kernel is exact over ℝ.
+The intensity is the public mean. The actual residual lifetime at a
+data-dependent commitment need not have this geometric distribution. -/
+theorem duration (p : DerivedParams ℝ) (hd : 0 < p.knobs.ermRoundDur) :
+    let s := Real.exp (-(decisionRenewalRate * p.knobs.ermRoundDur))
+    s ∈ Set.Ioo (0:ℝ) 1 ∧ holdRounds p = s / (1-s) := by
+  let x : ℝ := decisionRenewalRate * p.knobs.ermRoundDur
+  have hrate : 0 < (decisionRenewalRate : ℝ) :=
+    add_pos (add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
+      (add_pos (Real.exp_pos _) (Real.exp_pos _))) (Real.exp_pos _)
+  have hx : 0 < x := mul_pos hrate hd
+  have hs := Real.exp_lt_one_iff.mpr (neg_neg_of_pos hx)
+  refine ⟨⟨Real.exp_pos _,hs⟩,?_⟩
+  have he := mul_le_mul_of_nonneg_right (Real.add_one_le_exp x) (Real.exp_pos (-x)).le
+  rw [← Real.exp_add,add_neg_cancel,Real.exp_zero,add_mul,one_mul] at he
+  let s := Real.exp (-x)
+  let d := max (1-s) (x*s)
+  have hd' : d = 1-s := max_eq_left (le_sub_iff_add_le.mpr he)
+  change (if decide (0 < d) = true then s/d else 0) = s/(1-s)
+  rw [hd', ite_eq_left (decide_eq_true (sub_pos.mpr hs))]
+
+omit [DecidableEq H] in
+/-- After N complete future rounds, the exact unpaid nominal gain
+is the same continuation multiplied by the N-round survival factor.
+It vanishes for either sign of the held gain. -/
+theorem continuation (p : DerivedParams ℝ) (hd : 0 < p.knobs.ermRoundDur)
+    (move hold : RisePrice ℝ) (x : ℝ) :
+    let s := Real.exp (-(decisionRenewalRate * p.knobs.ermRoundDur))
+    let rest := holdRounds p * hold.gain x
+    (∀ N : ℕ, (move.extend hold (holdRounds p)).gain x =
+      move.gain x + (∑ i ∈ range N, s^(i+1) * hold.gain x) + s^N * rest) ∧
+      Tendsto (fun N : ℕ => s^N * rest) atTop (nhds 0) := by
+  intro s rest
+  obtain ⟨hs,h⟩ := duration p hd
+  have hd' : 0 < 1-s := sub_pos.mpr hs.2
+  have hrec : rest = s * hold.gain x + s * rest := by
+    dsimp only [rest]
+    rw [h]
+    change s/(1-s)*_ = s*_ + s*(s/(1-s)*_)
+    field_simp
+    ring
+  constructor
+  · intro N
+    induction N with
+    | zero => simp only [range_zero, sum_empty, add_zero, pow_zero, one_mul, extend_gain, rest]
+    | succ N ih =>
+      rw [ih, sum_range_succ, pow_succ]
+      linear_combination s^N * hrec
+  · simpa only [zero_mul] using (tendsto_pow_atTop_nhds_zero_of_lt_one
+      (show 0 ≤ s from hs.1.le) hs.2).mul_const rest
+
 private def cell (u : states) (r : Fin R) :=
   riseCell (cfg) (params) (assocGet u.1.levels r s0) (assocGet u.2.levels r s0) u.2.lastTarget
     (speakerMissFactor (cfg) (params) u.2.edges u.2.lastTarget r (decisionStats (params) u.1 u.2 r))
+
+def surviving (u : states) (r : Fin R) : List ℝ :=
+  let stats := decisionStats (params) u.1 u.2 r
+  retainedFactors (cfg) (params) r u.2.lastTarget stats
+    (speakerMissRisk (cfg) (params) u.2.edges r stats)
+
+private def heldCell (u : states) (r : Fin R) :=
+  riseCell (cfg) (params) (assocGet u.1.levels r s0) (assocGet u.2.levels r s0) u.2.lastTarget
+    (surviving dep la c (kn := kn) u r)
+
+private theorem parts_eq (u : states) :
+    timerRise (cfg) (params) u.1 u.2 =
+      (risePrice (params) ((List.finRange R).map (cell dep la c (kn := kn) u))).extend
+        (holdPrice (params) ((List.finRange R).map (heldCell dep la c (kn := kn) u)))
+        (holdRounds (params)) := by
+  simp only [timerRise,riseParts,List.map_map,Function.comp_def]
+  rfl
 
 omit [DecidableEq H] pop in
 private theorem min_fold (l : List (ℝ × ℝ)) {d : ℝ} (hd : 0 ≤ d)
@@ -1241,11 +1337,20 @@ private theorem room (u : states) :
     split
     · exact le_rfl
     exact le_max_left ..)
+  rw [parts_eq]
   exact ⟨hm.1, fun r => hm.2 (f r) (List.mem_map.mpr ⟨r,List.mem_finRange r,rfl⟩)⟩
 
 private theorem curvature (u : states) :
     0 ≤ (timerRise (cfg) (params) u.1 u.2).quadratic := by
   let h := kn.ermRoundDur / (1+1)
+  have hn : 0 ≤ holdRounds (params) := by
+    unfold holdRounds
+    dsimp only
+    split
+    · next h => exact div_nonneg (Real.exp_pos _).le (of_decide_eq_true h).le
+    · exact le_rfl
+  rw [parts_eq]
+  refine add_nonneg ?_ (mul_nonneg hn c.tracking.coe_nonneg)
   change 0 ≤ (c.tracking : ℝ)/(1+1) + (if _ then
     (c.roughness : ℝ)/(h*h)/(h*h) else 0)
   have hh := mul_self_nonneg h
@@ -1290,16 +1395,18 @@ theorem feasible (u : states) :
 /-- Secant of the very same capped delivery row used for the held
 deadline. This is the nominal price of misses and interruptions,
 not an assertion about the true arrival distribution. -/
-def deliverySlope (u : states) (r : Fin R) : ℝ :=
+def secant (u : states) (r : Fin R) (row : List ℝ) : ℝ :=
   let g := max 1 kn.latGrid
   let l := assocGet u.2.levels r (0 : ℝ)
   let j := gridFloorIdx g kn.maxLat l
   let lo := gridPoint g kn.maxLat j
   let hi := gridPoint g kn.maxLat (min g (j+1))
-  let row := speakerMissFactor (cfg) (params) u.2.edges u.2.lastTarget r
-    (decisionStats (params) u.1 u.2 r)
   ((c.missed : ℝ) * dep.rate + c.discontinuities * (dep.rate / (cfg).capBlock)) *
     (if lo < hi then (row.getD (j+1) 1 - row.getD j 1)/(hi-lo) else 0)
+
+def deliverySlope (u : states) (r : Fin R) : ℝ :=
+  secant dep c (kn := kn) u r (speakerMissFactor (cfg) (params) u.2.edges u.2.lastTarget r
+    (decisionStats (params) u.1 u.2 r))
 
 /-- Change from a held command over the nominal move and return
 to zero relative pace. Common displacement preserves the nominal
@@ -1312,10 +1419,10 @@ def nominal (u : states) (x : ℝ) (r : Fin R) : ℝ :=
     c.roughness*((-x/h/h)^2 + (x/h/h)^2)) / 2
 
 include hk in
-theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
-    (timerRise (cfg) (params) u.1 u.2).gain x =
+private theorem move_gain (u : states) (x : ℝ) (hR : 0 < R) :
+    (risePrice (params) ((List.finRange R).map (cell dep la c (kn := kn) u))).gain x =
       -(∑ r, nominal dep la c (kn := kn) u x r) / R := by
-  let q := timerRise (cfg) (params) u.1 u.2
+  let q := risePrice (params) ((List.finRange R).map (cell dep la c (kn := kn) u))
   let f := fun r => (cell dep la c (kn := kn) u r).2
   let h := kn.ermRoundDur / 2
   have hh : 0 < h := half_pos hk.ermRoundDur_pos
@@ -1327,7 +1434,7 @@ theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
       ((kn.ermRoundDur/(1+1))*(kn.ermRoundDur/(1+1))) else 0) = _
     rw [he, ite_eq_left (decide_eq_true (mul_pos hh hh))]
   have hf : q.linear = (∑ r, f r)/R := by
-    simp only [q,timerRise,risePrice,List.foldl_map,List.length_map,List.length_finRange,
+    simp only [q,risePrice,List.foldl_map,List.length_map,List.length_finRange,
       max_eq_right (show 1 ≤ R from hR),foldl_sum_finRange]
     rfl
   have hn (r : Fin R) : nominal dep la c (kn := kn) u x r =
@@ -1335,7 +1442,7 @@ theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
     rw [hq,nominal,cycle_cost]
     have he (a b : ℝ) : (AlgScalar.lt a b = true) = (a < b) := decide_eq_true_eq
     have ht : sAdd s1 s1 = (2:ℝ) := one_add_one_eq_two
-    simp only [f,cell,riseCell,deliverySlope,he,ht]
+    simp only [f,cell,riseCell,deliverySlope,secant,he,ht]
     rfl
   change -(x*(q.linear+x*q.quadratic)) = _
   simp_rw [hn]
@@ -1343,6 +1450,49 @@ theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
     Fintype.card_fin,nsmul_eq_mul]
   have hp : (R : ℝ) ≠ 0 := by positivity
   field_simp
+
+/-- Same delivery cell and same pair differences, with no additional
+change of speed. This term is paid only for surviving rounds. -/
+def continuing (u : states) (x : ℝ) (r : Fin R) : ℝ :=
+  let l := assocGet u.2.levels r (0 : ℝ)
+  let t := u.2.lastTarget
+  c.latency*x + c.tracking*((l+x-t)^2-(l-t)^2) +
+    secant dep c (kn := kn) u r (surviving dep la c (kn := kn) u r)*x
+
+private theorem hold_gain (u : states) (x : ℝ) (hR : 0 < R) :
+    (holdPrice (params) ((List.finRange R).map (heldCell dep la c (kn := kn) u))).gain x =
+      -(∑ r, continuing dep la c (kn := kn) u x r) / R := by
+  let a := risePrice (params) ((List.finRange R).map (heldCell dep la c (kn := kn) u))
+  let f := fun r => (heldCell dep la c (kn := kn) u r).2
+  have hf : a.linear = (∑ r, f r)/R := by
+    simp only [a,risePrice,List.foldl_map,List.length_map,List.length_finRange,
+      max_eq_right (show 1 ≤ R from hR),foldl_sum_finRange]
+    rfl
+  have hn (r : Fin R) : continuing dep la c (kn := kn) u x r =
+      x*(f r + f r + x*(c.tracking : ℝ)) := by
+    rw [continuing,held_cost]
+    have he (a b : ℝ) : (AlgScalar.lt a b = true) = (a < b) := decide_eq_true_eq
+    have ht : sAdd s1 s1 = (2:ℝ) := one_add_one_eq_two
+    simp only [f,heldCell,riseCell,secant,he,ht]
+    rfl
+  change -(x*(a.linear+a.linear+x*(c.tracking : ℝ))) = _
+  simp_rw [hn]
+  rw [hf,← Finset.mul_sum,Finset.sum_add_distrib,Finset.sum_add_distrib,
+    Finset.sum_const,Finset.card_univ,Fintype.card_fin,nsmul_eq_mul]
+  have hp : (R : ℝ) ≠ 0 := by positivity
+  field_simp
+
+include hk in
+/-- Value used in the actual common-rise comparison. Both components
+are determined before sending. The residual compares this forecast
+with six-objective gains after all subsequent actions and deliveries. -/
+theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
+    (timerRise (cfg) (params) u.1 u.2).gain x =
+      -(∑ r, (nominal dep la c (kn := kn) u x r +
+        holdRounds (params) * continuing dep la c (kn := kn) u x r)) / R := by
+  rw [parts_eq,extend_gain,move_gain dep la c hk u x hR,hold_gain dep la c (kn := kn) u x hR,
+    Finset.sum_add_distrib,← Finset.mul_sum]
+  ring
 
 end Physical
 
@@ -1548,6 +1698,38 @@ def paired (e : ℝ≥0) (π τ : Policy dep la c kn) (x : UnifiedSpace H R → 
   min (price dep la c L n π.val - Buffer.floorPrice dep la c kn.speedBound τ.val L n)
     (ENNReal.ofReal (adjusted (forecast dep la c hk b e x) (unifiedMeasure[d | (Hist)])))
 
+/-- Observable correction with no conditional expectations in the bill.
+The first branch retains the signed mean gain, even for a harmful
+alternative. The second charges only underprediction on paired paths.
+Both use the forecast for this action, not the best action in the cell. -/
+def replay (e : ℝ≥0) (π τ : Policy dep la c kn) (x : UnifiedSpace H R → ℝ) : ℝ≥0∞ :=
+  let d := difference dep la c L n π τ
+  let y := forecast dep la c hk b e x
+  ENNReal.ofReal ((∫ p, y p ∂unifiedMeasure) +
+    min (∫ p, d p ∂unifiedMeasure) (opportunity (d-y)))
+
+/-- The posterior charge is bounded by full-prior paired rollouts.
+In particular a negative mean larger in magnitude than the expected
+forecast rules out any charge for this pair. -/
+theorem paired_le_signed_replay (e : ℝ≥0) (π τ : Policy dep la c kn)
+    {x : UnifiedSpace H R → ℝ} (h : realizes dep la c hk b τ x) :
+    paired dep la c hk b L n e π τ x ≤ replay dep la c hk b L n e π τ x := by
+  let d := difference dep la c L n π τ
+  have hu := history_le dep la c hk b
+  have hd := (difference_memLp dep la c L n π τ).integrable (by norm_num)
+  have hi : Integrable (unifiedMeasure[d | (Hist)]) unifiedMeasure := integrable_condExp
+  have hy := forecast_integrable dep la c hk b e h.2.1
+  have hm := forecast_observable dep la c hk b e (memory_le dep la c hk b) h.2.1
+  refine (min_le_right ..).trans (ENNReal.ofReal_le_ofReal ?_)
+  rw [← min_add_add_left]
+  refine le_min ?_ ?_
+  · have he := (adjusted_bounds hi hy (fun p => (forecast_mem dep la c hk b e x p).1)).2
+    rw [integral_condExp hu, add_comm] at he
+    exact he
+  have hn (z : UnifiedSpace H R → ℝ) : 0 ≤ opportunity z :=
+    integral_nonneg fun _ => le_max_left ..
+  exact (sub_le_self _ (hn _)).trans (add_le_add le_rfl (paired_shortfall hu hd hy hm))
+
 /-- A paired rollout bounds the one-sided posterior error in
 expectation. This works with any admissible continuation, including
 late switches, lost control messages and receiver restarts. -/
@@ -1555,17 +1737,10 @@ theorem paired_le_replay (e : ℝ≥0) (π τ : Policy dep la c kn)
     {x : UnifiedSpace H R → ℝ} (h : realizes dep la c hk b τ x) :
     paired dep la c hk b L n e π τ x ≤ budget dep la c hk b e +
       ENNReal.ofReal (opportunity (difference dep la c L n π τ - forecast dep la c hk b e x)) := by
-  have hu := history_le dep la c hk b
-  have hd := (difference_memLp dep la c L n π τ).integrable (by norm_num)
-  have hy := forecast_integrable dep la c hk b e h.2.1
-  have hm := forecast_observable dep la c hk b e (memory_le dep la c hk b) h.2.1
-  have hle := integral_mono hy (peak_integrable dep la c hk b e) (forecast_le_peak dep la c hk b e h)
-  have hn (z : UnifiedSpace H R → ℝ) : 0 ≤ opportunity z :=
-    integral_nonneg fun _ => le_max_left ..
-  unfold paired
-  refine (min_le_right ..).trans ?_
-  exact (ENNReal.ofReal_le_ofReal ((sub_le_self _ (hn _)).trans
-    (add_le_add hle (paired_shortfall hu hd hy hm)))).trans ENNReal.ofReal_add_le
+  have hle := integral_mono (forecast_integrable dep la c hk b e h.2.1)
+    (peak_integrable dep la c hk b e) (forecast_le_peak dep la c hk b e h)
+  refine (paired_le_signed_replay dep la c hk b L n e π τ h).trans ?_
+  exact (ENNReal.ofReal_le_ofReal (add_le_add hle (min_le_right ..))).trans ENNReal.ofReal_add_le
 
 theorem paired_bounds (e : ℝ≥0) (π τ : Policy dep la c kn)
     {x : UnifiedSpace H R → ℝ} (h : realizes dep la c hk b τ x) :
@@ -1615,6 +1790,31 @@ theorem charge_bounds (e : ℝ≥0) :
   rintro π τ ⟨x,h⟩
   exact ⟨le_iInf fun _ => le_iInf fun hx => (paired_bounds dep la c hk b L n e π τ hx).1,
     iInf_le_of_le x (iInf_le_of_le h (paired_bounds dep la c hk b L n e π τ h).2)⟩
+
+/-- Reoptimize after the signed expectation, before taking the
+infinite-horizon limit. This replaces the posterior in the rise term
+of betweenLoss by differences of ordinary rollout costs. The extra
+charge obeys the same uniform forecast budget as the posterior. -/
+def replayCharge (e : ℝ≥0) : ℝ≥0∞ :=
+  ⨆ τ, ⨆ _ : (Off) τ, ⨅ π, ⨅ _ : (Fix) π, ⨅ x, ⨅ _ : realizes dep la c hk b τ x,
+    replay dep la c hk b L n e π τ x
+
+theorem replayCharge_bounds (e : ℝ≥0) :
+    replayCharge dep la c hk b L n e ∈ Set.Icc (charge dep la c hk b L n e)
+      (loss dep la c hk b L n + budget dep la c hk b e) := by
+  constructor
+  · refine iSup_mono fun τ => iSup_mono fun _ => iInf_mono fun π => iInf_mono fun _ =>
+      iInf_mono fun x => iInf_mono fun h => ?_
+    exact paired_le_signed_replay dep la c hk b L n e π τ h
+  refine (optimize dep la c hk b L n (Off) (fun π τ => ⨅ x, ⨅ _ : realizes dep la c hk b τ x,
+    replay dep la c hk b L n e π τ x) _ ?_).2
+  rintro π τ ⟨x,h⟩
+  refine ⟨le_iInf fun _ => le_iInf fun hx => (paired_bounds dep la c hk b L n e π τ hx).1.trans
+    (paired_le_signed_replay dep la c hk b L n e π τ hx), iInf_le_of_le x (iInf_le_of_le h ?_)⟩
+  have hle := integral_mono (forecast_integrable dep la c hk b e h.2.1)
+    (peak_integrable dep la c hk b e) (forecast_le_peak dep la c hk b e h)
+  rw [price_sub,add_comm]
+  exact (ENNReal.ofReal_le_ofReal (add_le_add hle (min_le_left ..))).trans ENNReal.ofReal_add_le
 
 /-- The incoming cache and the output position can both change.
 The alternative must pay for its own forced interruptions. -/
@@ -1681,6 +1881,16 @@ theorem residual_bounds (pick : ℕ → Fin R) (α β : ℝ≥0) :
   rw [add_assoc]
   exact add_le_add le_rfl (remainder_bounds dep la c hk j L n _).2
 
+private theorem transfer (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
+    (α β : ℝ≥0) (receiver : ℝ≥0∞) :
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop + receiver) atTop ≤
+      liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
+        receiver) atTop + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+  exact (residual_rate_le_outside dep la c hk hm pick α receiver).trans (add_le_add
+    (liminf_le_liminf (Eventually.of_forall fun l => add_le_add (limsup_le_limsup
+      (Eventually.of_forall fun j => (residual_bounds dep la c hk l j (pick j) α β).1))
+      le_rfl)) le_rfl)
+
 /-- All six objectives over the full prior, including the implemented
 receiver's conditional mute and interruption costs. The posterior
 shortfalls and the other continuation decisions still need bounds. -/
@@ -1693,10 +1903,26 @@ theorem excess_le_rise {M : Type} {τ : CodedSolution H R M}
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  exact (excess_le_overlap dep la c hk hτ hm pick α).trans (add_le_add
-    (liminf_le_liminf (Eventually.of_forall fun l => add_le_add (limsup_le_limsup
-      (Eventually.of_forall fun j => (residual_bounds dep la c hk l j (pick j) α β).1))
-      le_rfl)) le_rfl)
+  rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
+  exact (excess_le_receiver dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)
+
+/-- Combine the sender comparison with the receiver's actual command
+stops, the separate late-entry rate and the common callback credit.
+The reserve splits the positive physical lead. It makes no assumption
+on successful playback. The remaining choices and coverage are open. -/
+theorem excess_le_rise_devices {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
+    (pick : ℕ → ℕ → Fin R) (α β : ℝ≥0) {reserve : Fin R → ℝ}
+    (hp : ∀ i, reserve i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    (S).avgExpectedCost unifiedMeasure (W) la c -
+      τ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (Callback.remainingExcess dep la c hk + Callback.latePrice dep c reserve))) atTop +
+        α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+  refine (excess_le_receiver_devices dep la c hk hτ hp).trans ?_
+  refine le_trans ?_ (transfer dep la c hk hm pick α β _)
+  exact liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..))
 
 end Rise
 

@@ -1964,15 +1964,12 @@ private theorem measurable_linkedShare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
   exact (Measurable.of_discrete (f := share)).comp
     (he.snd.snd.fst.prodMk (he.fst.prodMk he.snd.snd.snd.snd.snd.snd.snd.fst))
 
-private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
-    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
-    (hst : Measurable st) :
-    Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (st x) := by
-  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
-    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
-      (measurable_speakerDeliveryForecast cfg p r hed hst)
-  unfold speakerMissFactor priceEntries
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_priceEntries (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {tgt : β → ℝ} {linked : β → ℕ → ℝ} {row : β → List ℝ}
+    (ht : Measurable tgt) (hl : ∀ j, Measurable fun x => linked x j) (hr : Measurable row) :
+    Measurable fun x => priceEntries cfg p (tgt x) (linked x) (row x) := by
+  unfold priceEntries
   rw [measurable_list_iff]
   refine ⟨by simpa only [List.length_mapIdx] using measurable_list_length hr, fun j => ?_⟩
   simp only [List.getElem?_mapIdx]
@@ -1988,12 +1985,77 @@ private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H
     · exact measurable_const.max (measurable_const.sub ((measurable_const.add
         (measurable_const.mul (hlate.mul hlate))).div measurable_const))
     · exact measurable_const
-  have ha := measurable_linkedShare cfg p r hst j
+  have ha := hl j
   change Measurable fun x : β × ℝ =>
-    entryFactor (missPriceShare cfg p (tgt x.1) L) d x.2 (linkedShare cfg p r (st x.1) j)
+    entryFactor (missPriceShare cfg p (tgt x.1) L) d x.2 (linked x.1 j)
   exact (measurable_snd.mul hb).add
     (((measurable_const.max (measurable_snd.sub (ha.comp measurable_fst))).mul measurable_const).min
     ((measurable_const.sub measurable_snd).mul (hb.min measurable_const)))
+
+private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
+    (hst : Measurable st) :
+    Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (st x) := by
+  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
+    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
+      (measurable_speakerDeliveryForecast cfg p r hed hst)
+  exact measurable_priceEntries cfg p ht (measurable_linkedShare cfg p r hst) hr
+
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (retainedFactors retainedRisk)
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_retainedRow [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (r : Fin R) {st : β → AlgSpeakerStats ℝ}
+    {row : β → List ℝ} (hst : Measurable st) (hr : Measurable row) :
+    Measurable fun x => (row x).mapIdx fun j q =>
+      retainedRisk (st x).total (max 1 p.knobs.priorBlocks)
+        (max 1 (forecastBlocks cfg p r (st x).total))
+        ((st x).total - ((st x).counts.take (j+1)).sum) q := by
+  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
+  have h := (comap_measurable algSpeakerStatsEmbed).comp hst
+  let k := max 1 p.knobs.priorBlocks
+  rw [measurable_list_iff]
+  refine ⟨by simpa only [List.length_mapIdx] using measurable_list_length hr, fun j => ?_⟩
+  simp only [List.getElem?_mapIdx]
+  refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
+  let f := fun u : ℝ × ℕ × List ℕ =>
+    retainedRisk u.2.1 k (max 1 (forecastBlocks cfg p r u.2.1))
+      (u.2.1 - (u.2.2.take (j+1)).sum) u.1
+  have hf : Measurable f := by
+    refine measurable_from_prod_countable_left fun a => ?_
+    let m := max 1 (forecastBlocks cfg p r a.1)
+    let b := (k : ℝ) / m
+    let count := a.1 - (a.2.take (j+1)).sum
+    change Measurable fun q : ℝ =>
+      ((1-b)*count + b*((↑(a.1+m : ℕ) : ℝ)*q))/(↑(a.1+k : ℕ) : ℝ)
+    exact (measurable_const.add (measurable_const.mul (measurable_const.mul measurable_id))).div
+      measurable_const
+  change Measurable (f ∘ fun z : β × ℝ => (z.2,(st z.1).total,(st z.1).counts))
+  exact hf.comp (measurable_snd.prodMk ((h.snd.snd.fst.prodMk h.fst).comp measurable_fst))
+
+private theorem measurable_retainedFactors [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
+    {tgt : β → ℝ} {st : β → AlgSpeakerStats ℝ}
+    (hed : Measurable edges) (ht : Measurable tgt) (hst : Measurable st) :
+    Measurable fun x => retainedFactors cfg p r (tgt x) (st x)
+      (speakerMissRisk cfg p (edges x) r (st x)) := by
+  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
+  have h := (comap_measurable algSpeakerStatsEmbed).comp hst
+  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
+    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
+      (measurable_speakerDeliveryForecast cfg p r hed hst)
+  let k := max 1 p.knobs.priorBlocks
+  unfold retainedFactors
+  dsimp only
+  refine measurable_priceEntries cfg p ht (fun j => ?_) ?_
+  · let share := fun z : ℕ × List ℕ × List ℕ =>
+      let row := entryCounts p.knobs.latGrid z.1 z.2.1 z.2.2
+      (linkedBlocks z.1 z.2.1 row j : ℝ) / (↑(z.1 + k : ℕ) : ℝ)
+    change Measurable (share ∘ fun x => ((st x).total,(st x).counts,(st x).neighbors.1))
+    exact (Measurable.of_discrete (f := share)).comp
+      (h.snd.snd.fst.prodMk (h.fst.prodMk h.snd.snd.snd.snd.snd.snd.snd.fst))
+  exact measurable_retainedRow cfg p r hst hr
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
@@ -2473,7 +2535,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice timerRise)
+  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_decisionHistory :
@@ -2522,16 +2584,33 @@ theorem measurable_timerRise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
       (measurable_const (a := (s0 : ℝ))))
     (measurable_assocGet (hl.comp measurable_snd) (measurable_const (a := r))
       (measurable_const (a := (s0 : ℝ)))) ht (hrows r)
+  have hd (r : Fin R) : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      decisionStats p x.1 x.2 r := measurable_sumWindowStats p.knobs.latGrid
+    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+  have hh (r : Fin R) := measurable_riseCell cfg p
+    (measurable_assocGet (hl.comp measurable_fst) (measurable_const (a := r))
+      (measurable_const (a := (s0 : ℝ))))
+    (measurable_assocGet (hl.comp measurable_snd) (measurable_const (a := r))
+      (measurable_const (a := (s0 : ℝ)))) ht (measurable_retainedFactors cfg p r he ht (hd r))
   have hr : Measurable fun x => (q x).room := by
-    simp only [q, timerRise, risePrice, List.foldl_map]
+    simp only [q, timerRise, RisePrice.extend, riseParts, risePrice, List.foldl_map]
     exact measurable_list_foldl_const (List.finRange R)
       (fun r => measurable_snd.min ((hc r).fst.comp measurable_fst)) measurable_const
   have ha : Measurable fun x => (q x).linear := by
-    simp only [q, timerRise, risePrice, List.foldl_map, List.length_map]
-    exact (measurable_list_foldl_const (List.finRange R)
-      (fun r => measurable_snd.add ((hc r).snd.comp measurable_fst)) measurable_const).div
-        measurable_const
-  have hq : Measurable fun x => (q x).quadratic := measurable_const
+    simp only [q, timerRise, RisePrice.extend, riseParts, holdPrice, risePrice, List.foldl_map,
+      List.length_map]
+    refine Measurable.add ?_ (measurable_const.mul (Measurable.add ?_ ?_))
+    · exact (measurable_list_foldl_const (List.finRange R)
+        (fun r => measurable_snd.add ((hc r).snd.comp measurable_fst)) measurable_const).div
+          measurable_const
+    all_goals
+      exact (measurable_list_foldl_const (List.finRange R)
+        (fun r => measurable_snd.add ((hh r).snd.comp measurable_fst)) measurable_const).div
+          measurable_const
+  have hq : Measurable fun x => (q x).quadratic := by
+    simp only [q, timerRise, RisePrice.extend, riseParts, holdPrice, risePrice]
+    exact measurable_const
   exact ⟨hr,ha,hq,measurable_cond' (measurable_sLt ha measurable_const)
     (measurable_cond' (measurable_sLt measurable_const hq)
       (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const⟩

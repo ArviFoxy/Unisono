@@ -466,11 +466,67 @@ def RisePrice.step (price : RisePrice K) : K :=
     else price.room
   else s0
 
+/-- Conditional on keeping the same regime, use the base pseudocount k
+instead of the effective count m that already prices a switch. Recover
+the static mixture from the current probability q and the observed
+late count c without subtracting two close probabilities. -/
+def retainedRisk (n k m c : Nat) (q : K) : K :=
+  let a := sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat m)
+  let observed := sMul (sSub s1 a) (AlgScalar.ofNat c)
+  let mixed := sMul a (sMul (AlgScalar.ofNat (n+m)) q)
+  sDiv (sAdd observed mixed) (AlgScalar.ofNat (n+k))
+
+/-- Keep neighboring late occurrences together when repricing the
+observed window. The posterior here is an empirical forecast. No
+future receipt or sampled switch time is available to the sender. -/
+def retainedFactors [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (target : K) (st : AlgSpeakerStats K) (risk : List K) : List K :=
+  let n := st.total
+  let k := max 1 p.knobs.priorBlocks
+  let m := max 1 (forecastBlocks cfg p r n)
+  let entries := entryCounts p.knobs.latGrid n st.counts st.neighbors.1
+  let linked := fun j => sDiv (AlgScalar.ofNat (linkedBlocks n st.counts entries j))
+    (AlgScalar.ofNat (n+k))
+  let row := risk.mapIdx fun j q => retainedRisk n k m (n - (st.counts.take (j+1)).sum) q
+  priceEntries cfg p target linked row
+
+/-- Price one more round at rest, with the same displacement. Both
+half rounds now carry the delay and neither pays to change speed. -/
+def holdPrice (p : DerivedParams K) (cells : List (K × K)) : RisePrice K :=
+  let a := risePrice p cells
+  ⟨a.room,sAdd a.linear a.linear,p.weights.tracking⟩
+
+/-- Number of *additional* rounds under the sender's mean renewal
+hazard. The lower bound x exp(-x) for 1-exp(-x) protects the Float
+subtraction. This is a duration forecast, not a claim that a switch
+erases the actual difference between the two playback trajectories. -/
+def holdRounds (p : DerivedParams K) : K :=
+  let x := sMul decisionRenewalRate p.knobs.ermRoundDur
+  let q := sExp (sNeg x)
+  let d := sMax (sSub s1 q) (sMul x q)
+  if AlgScalar.lt s0 d then sDiv q d else s0
+
+/-- The same feasible interval, with a continuation value. -/
+def RisePrice.extend (move hold : RisePrice K) (rounds : K) : RisePrice K :=
+  ⟨move.room, sAdd move.linear (sMul rounds hold.linear),
+    sAdd move.quadratic (sMul rounds hold.quadratic)⟩
+
+/-- Construct the current price and the price of a surviving round
+from the same sender-visible histogram and the same deadline cell. -/
+def riseParts [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) : RisePrice K × RisePrice K :=
+  let cells := (List.finRange R).map fun r =>
+    let stats := decisionStats p old st r
+    let risk := speakerMissRisk cfg p st.edges r stats
+    let cell := riseCell cfg p (assocGet old.levels r s0) (assocGet st.levels r s0) st.lastTarget
+    (cell (priceEntries cfg p st.lastTarget (linkedShare cfg p r stats) risk),
+      cell (retainedFactors cfg p r st.lastTarget stats risk))
+  (risePrice p (cells.map Prod.fst),holdPrice p (cells.map Prod.snd))
+
 def timerRise [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) : RisePrice K :=
-  risePrice p ((List.finRange R).map fun r =>
-    riseCell cfg p (assocGet old.levels r s0) (assocGet st.levels r s0) st.lastTarget
-      (speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)))
+  let (move,hold) := riseParts cfg p old st
+  move.extend hold (holdRounds p)
 
 /-- Alter only the values carried by the existing schedule. -/
 def raisedLevels (lv : List (Fin R × K)) (x : K) : List (Fin R × K) :=

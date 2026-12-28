@@ -918,6 +918,23 @@ private theorem residual_le_outside (hm : 0 < c.missed) (pick : ℕ → Fin R) (
   exact le_min ((min_le_left ..).trans (le_add_of_nonneg_right zero_le))
     (admissionBudget_le_peak dep la c hk L n hm pick B α)
 
+/-- Charge the admission decision without changing the receiver
+term. This lets both the posterior and the physical device comparison
+use the same horizon and the same overlap allowance. -/
+theorem residual_rate_le_outside (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
+    (α : ℝ≥0) (receiver : ℝ≥0∞) :
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop + receiver) atTop ≤
+      liminf (fun l => limsup (fun j => outsideResidual dep la c hk l j (pick j) α) atTop +
+        receiver) atTop + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+  rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
+  rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]
+  refine add_le_add ?_ le_rfl
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    (residual_le_admission dep la c hk l j (pick j) _).trans
+      (residual_le_outside dep la c hk l j hm (pick j) α))).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
+
 /-- One explicit overlap term in the full-prior comparison, uniform in
 the horizon and clipping level. The remaining posterior and service
 terms need independent control before the gap is numerically useful. -/
@@ -930,16 +947,8 @@ theorem excess_le_overlap {M : Type} {τ : CodedSolution H R M}
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  rw [← Playback.serviceExcessRate_eq_posterior dep la c hk, ← commandServiceRate_eq dep la c hk]
-  let e := fun (_ : ℝ≥0) (j : ℕ) =>
-    admissionExposure (handoversThrough (AlgConfig.ofDeployment dep) j) α
-  refine (excess_le_admission dep la c hk hτ pick e).trans ?_
-  rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
-  refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
-  rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]
-  refine add_le_add ?_ le_rfl
-  refine (limsup_le_limsup (Eventually.of_forall fun j =>
-    residual_le_outside dep la c hk l j hm (pick j) α)).trans ?_
-  exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
+  rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
+  exact (excess_le_receiver dep la c hk hτ).trans
+    (residual_rate_le_outside dep la c hk hm pick α _)
 
 end Unisono.Solutions.Tight.Bellman
