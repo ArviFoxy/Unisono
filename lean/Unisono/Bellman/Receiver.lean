@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.Overflow
 public import Unisono.Bellman.FirstLate
-public import Unisono.Bellman.Positions
+public import Unisono.Bellman.Decision
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
@@ -823,6 +823,20 @@ theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
         serviceExcessRate dep la c (kn := kn))) atTop := by
   exact (excess_le_receiver_refresh dep la c hk hτ).trans
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..)))
+
+/-- Replace the receiver's service term by the irreducible price of
+hidden outcomes, the issued command's errors under the receiver
+posterior, and source skips. The remaining decisions still cover
+changes in timing and in the continuation after a different action. -/
+theorem excess_le_receiver_decisions {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Decision.rate dep la c hk)) atTop := by
+  rw [← Decision.serviceExcessRate_eq dep la c hk]
+  exact excess_le_receiver dep la c hk hτ
 
 /-- Retain a single residual continuation loss per handover. Replace
 only its companion sender decision with the paired price estimate. -/

@@ -436,4 +436,115 @@ theorem excess_le_forecasts (B : ℕ → ℕ)
   exact add_le_add (add_le_add (add_le_add le_rfl (sum_le_sum fun j _ =>
     add_le_add (senderLoss_le_charge dep la c L k hk j (f k j)) le_rfl)) le_rfl) le_rfl
 
+namespace Selection
+omit [Fintype H] [DecidableEq H] pop
+
+/-- The mean saving if one could take the positive part of this signal.
+Applying this to a conditional mean prices the best binary selection
+from that information for one fixed pair of continuations. -/
+def opportunity (z : UnifiedSpace H R → ℝ) : ℝ :=
+  ∫ p, max 0 (z p) ∂unifiedMeasure
+
+def prefer (z : UnifiedSpace H R → ℝ) := {p | 0 < z p}
+
+variable {d z r : UnifiedSpace H R → ℝ} {u : MeasurableSpace (UnifiedSpace H R)}
+    (hu : u ≤ Prod.instMeasurableSpace) (hd : Integrable d unifiedMeasure)
+
+theorem opportunity_integrable (hz : Integrable z unifiedMeasure) :
+    Integrable (fun p => max 0 (z p)) unifiedMeasure :=
+  (integrable_const (0 : ℝ)).sup hz
+
+theorem prefer_measurable (h : StronglyMeasurable[u] z) : MeasurableSet[u] (prefer z) :=
+  measurableSet_lt measurable_const h.measurable
+
+theorem mean_le (hz : Integrable z unifiedMeasure) :
+    (∫ p, z p ∂unifiedMeasure) ≤ opportunity z :=
+  integral_mono hz (opportunity_integrable hz) (fun _ => le_max_right ..)
+
+include hu hd in
+theorem best_selection :
+    let q := unifiedMeasure[d | u]
+    (∫ p in prefer q, d p ∂unifiedMeasure) = opportunity q ∧
+      ∀ A, MeasurableSet[u] A → (∫ p in A, d p ∂unifiedMeasure) ≤ opportunity q := by
+  intro q
+  have hi : Integrable q unifiedMeasure := integrable_condExp
+  have he (A) (ha : MeasurableSet[u] A) :
+      (∫ p in A, d p ∂unifiedMeasure) = ∫ p, A.indicator q p ∂unifiedMeasure := by
+    rw [integral_indicator (hu A ha), setIntegral_condExp hu hd ha]
+  constructor
+  · rw [he _ (prefer_measurable stronglyMeasurable_condExp)]
+    refine integral_congr_ae (Eventually.of_forall fun p => ?_)
+    by_cases h : 0 < q p
+    · exact (Set.indicator_of_mem (show p ∈ prefer q from h) q).trans (max_eq_right h.le).symm
+    · exact (Set.indicator_of_notMem (show p ∉ prefer q from h) q).trans
+        (max_eq_left (not_lt.mp h)).symm
+  intro A ha
+  rw [he A ha]
+  refine integral_mono (hi.indicator (hu A ha)) (opportunity_integrable hi) fun p => ?_
+  simp only [Set.indicator]
+  split
+  · exact le_max_right ..
+  · exact le_max_left ..
+
+/-- Regret in the full posterior from using a decision based on r.
+A tie in r keeps the incumbent. -/
+def wrongSign (z r : UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) : ℝ :=
+  if (0 < z p ↔ 0 < r p) then 0 else |z p|
+
+theorem error_eq (p : UnifiedSpace H R) :
+    wrongSign z r p = max 0 (z p) - (prefer r).indicator z p := by
+  by_cases hz : 0 < z p <;> by_cases hr : 0 < r p <;>
+    simp [wrongSign, prefer, Set.indicator,
+      abs_of_pos, abs_of_nonpos, le_of_not_gt, le_of_lt, *]
+
+theorem half_rms (hz : MemLp z 2 unifiedMeasure) (hr : MemLp r 2 unifiedMeasure)
+    (he : (∫ p, z p ∂unifiedMeasure) = ∫ p, r p ∂unifiedMeasure) :
+    opportunity z - opportunity r ≤ Real.sqrt (mse z r) / 2 := by
+  have hi := hz.integrable (by norm_num)
+  have hj := hr.integrable (by norm_num)
+  have h := mean_le_rms (fun p => |z p - r p|) (hz.sub hr).abs
+  simp only [sq_abs] at h
+  have hp : (∫ p, 2 * (max 0 (z p) - max 0 (r p)) ∂unifiedMeasure) ≤
+      ∫ p, |z p - r p| + (z p - r p) ∂unifiedMeasure := by
+    refine integral_mono (((opportunity_integrable hi).sub
+      (opportunity_integrable hj)).const_mul _) ((hi.sub hj).abs.add (hi.sub hj)) fun p => ?_
+    change 2 * (max 0 (z p) - max 0 (r p)) ≤ |z p - r p| + (z p - r p)
+    cases max_choice (0 : ℝ) (z p) with
+    | inl h0 => rw [h0]; linarith only [le_max_left 0 (r p), neg_le_abs (z p - r p)]
+    | inr h1 => rw [h1]; linarith only [le_max_right 0 (r p), le_abs_self (z p - r p)]
+  have hdiff : Integrable (fun p => z p - r p) unifiedMeasure := hi.sub hj
+  rw [integral_const_mul, integral_sub (opportunity_integrable hi) (opportunity_integrable hj),
+    integral_add hdiff.abs hdiff, integral_sub hi hj, he, sub_self, add_zero] at hp
+  unfold opportunity mse
+  linarith only [hp,h]
+
+include hu hd in
+/-- Against any observable predictor, the exact price of a mistaken
+decision is the magnitude of the posterior advantage on disagreements. -/
+theorem selection_error (hr : StronglyMeasurable[u] r) :
+    let q := unifiedMeasure[d | u]
+    opportunity q - (∫ p in prefer r, d p ∂unifiedMeasure) =
+      ∫ p, wrongSign q r p ∂unifiedMeasure := by
+  intro q
+  have ha := prefer_measurable hr
+  have hi : Integrable q unifiedMeasure := integrable_condExp
+  simp_rw [error_eq]
+  rw [integral_sub (opportunity_integrable hi) (hi.indicator (hu _ ha)),
+    integral_indicator (hu _ ha), setIntegral_condExp hu hd ha]
+  rfl
+
+include hu hd in
+theorem opportunity_le :
+    opportunity (unifiedMeasure[d | u]) ≤ opportunity d := by
+  rw [← (best_selection hu hd).1, ← integral_indicator
+    (hu _ (prefer_measurable stronglyMeasurable_condExp))]
+  refine integral_mono (hd.indicator (hu _ (prefer_measurable stronglyMeasurable_condExp)))
+    (opportunity_integrable hd) fun p => ?_
+  simp only [Set.indicator]
+  split
+  · exact le_max_right ..
+  · exact le_max_left ..
+
+end Selection
+
 end Unisono.Solutions.Tight.Bellman

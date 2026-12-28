@@ -752,7 +752,7 @@ def serviceExcessRate : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p, serviceExcess dep la c (kn := kn) T p ∂unifiedMeasure
 
 omit [Fintype H] in
-theorem callbackClosed_set (r : Fin R) (k : ℕ) :
+private theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     MeasurableSet {p : UnifiedSpace H R | callbackClosed ((W p).speaker r) k} := by
     have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
     have ha : Measurable fun p : UnifiedSpace H R =>
@@ -767,7 +767,7 @@ theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     exact measurableSet_le (hw.out r k) ha
 
 omit [Fintype H] in
-theorem scan_measurable (r : Fin R) (k n : ℕ) :
+private theorem scan_measurable (r : Fin R) (k n : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       Gap.scan c.missed c.discontinuities (callbackClosed ((W p).speaker r)) k n := by
     induction n generalizing k with
@@ -1032,24 +1032,35 @@ theorem state_true (r : Fin R) (k : ℕ) :
     simp only [Set.mem_ofPred_eq,Gap.state,h,Streaming.playsSG]
     split <;> simp_all
 
-private theorem slotLoss_measurable (T : Time) (r : Fin R) (k : ℕ) :
-    Measurable (slotLoss dep la c (kn := kn) T r k) := by
+omit [Fintype H] in
+/-- Common inputs to the observed service error and the signed
+counterfactual comparison with the other binary action. -/
+theorem slotInputs_measurable (T : Time) (r : Fin R) (k : ℕ) :
+    MeasurableSet {p : UnifiedSpace H R | k < speakerSampleCount dep p r T ∧
+      callbackClosed ((W p).speaker r) k = false} ∧
+    Measurable (fun p => Gap.premium c.missed c.discontinuities
+      (callbackClosed ((W p).speaker r)) (speakerSampleCount dep p r T) (k+1)) := by
   let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
   let val := fun (n : ℕ) p => Gap.premium c.missed c.discontinuities (gate p) n (k+1)
   have hv (n : ℕ) : Measurable (val n) := (scan_measurable dep c r (k+1) (n-(k+1))).snd
   have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
-  simp only [show slotLoss dep la c (kn := kn) T r k = _ from
-    funext (slotLoss_eq dep la c (kn := kn) T r k)]
   have hnext : Measurable fun p => val (speakerSampleCount dep p r T) p :=
     Measurable.find (f := val) (p := fun n p => T ≤ ((W p).speaker r).out n) hv
       (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r T)
-  have hs := state_true dep la c (kn := kn) r
   have hn : Measurable fun p => speakerSampleCount dep p r T :=
     measurable_find (p := fun p n => T ≤ ((W p).speaker r).out n)
       (fun p => exists_out_ge dep p r T) (fun n => measurableSet_le measurable_const (hw.out r n))
   have hz : MeasurableSet {p : UnifiedSpace H R | gate p k = false} := by
     simpa only [gate,Set.compl_ofPred,Bool.not_eq_true] using (callbackClosed_set dep r k).compl
-  exact Measurable.ite ((measurableSet_lt (measurable_const (a := k)) hn).inter hz)
+  exact ⟨(measurableSet_lt (measurable_const (a := k)) hn).inter hz,hnext⟩
+
+private theorem slotLoss_measurable (T : Time) (r : Fin R) (k : ℕ) :
+    Measurable (slotLoss dep la c (kn := kn) T r k) := by
+  simp only [show slotLoss dep la c (kn := kn) T r k = _ from
+    funext (slotLoss_eq dep la c (kn := kn) T r k)]
+  have hs := state_true dep la c (kn := kn) r
+  obtain ⟨hgate,hnext⟩ := slotInputs_measurable dep c T r k
+  exact Measurable.ite hgate
     (Measurable.ite (hs k) (Measurable.ite (hs (k+1)) measurable_const
       (measurable_const.sub hnext)) (Measurable.ite (hs (k+1))
         (measurable_const.max (hnext.sub measurable_const))
