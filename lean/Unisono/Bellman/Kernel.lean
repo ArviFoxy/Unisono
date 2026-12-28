@@ -1130,6 +1130,14 @@ def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
   let load := (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
   (sMul blocks jitter, sMul blocks (sDiv (sMul load (sMul fast duration)) busy))
 
+/-- Only the missed-frame credit on the issued plays. If a request
+misses a deadline, it also misses the first deadline in that block.
+The other five charges and restart skips stay on physical playback. -/
+def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
+  let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
+  let physical := firstLateRates rate lead block pause
+  sMul (sMul m (AlgScalar.ofNat block)) (sMin blocks (sAdd physical.1 physical.2))
+
 /-- Starts in the command stream and the first deadlines missed by
 the device are priced separately. Keep the direct break cap when the
 receiver can restart without waiting for the next callback. -/

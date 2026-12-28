@@ -2482,6 +2482,51 @@ silence comparator. Proving positive savings for a nonempty region of
 networked inputs remains open. The prediction identity leaves open
 how often the controller commands silence.
 
+#### From issued plays to earned credit
+
+Let I(T) be the expected miss price of the slots for which the actual
+receiver issues play. A slot already commanded mute loses no credit if
+its device request is late. The transport guard accepts every proposed
+position. Consequently [`Callback.issuedCredit_eq`](../lean/Unisono/Bellman/FirstLate.lean)
+splits the issued credit on every trajectory into accepted credit and
+the price of play commands erased by late requests. The two pieces
+refer to the same output slots, including a partial final callback.
+
+For speaker i, write Bᵢ for the output block size and λᵢ for the
+[first deadline failure bound](../lean/Unisono/Bellman/FirstLate.lean)
+`Deadline.limit`. Let ρ be the rate, κ the physical log-rate limit,
+Q the callback jitter fourth moment bound and H the host pause load
+bound. Choose a host pause allowance aᵢ strictly between zero and the
+minimum true lead. In seconds, put g = Bᵢ exp(−κ)/ρ and
+δ = leadᵢ exp(−κ) − aᵢ. The [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
+uses
+
+    λᵢ = ρ exp(κ)/Bᵢ × min(1, Q/δ⁴ + Q/(3gδ³) + H Bᵢ exp(κ)/(ρ min(aᵢ,g))).
+
+If any slot in a block is late then the first slot is late. At most
+Bᵢ plays can be lost there. The finite expected number of outputs
+before capture zero contributes zero to the long-run rate.
+[`Callback.lostCredit_rate`](../lean/Unisono/Bellman/FirstLate.lean)
+therefore bounds the long-run expected loss of credit by
+
+    L = c.missed × (∑ᵢ Bᵢ λᵢ) / R.
+
+This applies to any positive number R of speakers over the full prior.
+It allows the command, clock and queue history to be correlated.
+Define `U_issued` and `m_issued` by replacing P(T) above with I(T), retaining the
+same physical debit D(T), including skips and breaks. Theorems
+`jointRate_mem`, `controller_le_issuedRate` and `savingsMargin_mem` give
+
+    U_issued ≤ jointRate ≤ U_issued + L
+    actual average expected cost ≤ U_issued + L
+    max(0, m_issued − L) ≤ m ≤ m_issued.
+
+The expected difference is formed before taking the long-run limits.
+The proof needs no convergence of the individual charges. The strict
+test `m_issued > L` in `below_silence_of_issued` still needs a lower bound
+on sustained issued plays net of those debits. This test does not
+establish that the controller satisfies it.
+
 ### Which decisions can still affect a score?
 
 For capture rate $r$, capture block size $b$ and clock log-rate limit

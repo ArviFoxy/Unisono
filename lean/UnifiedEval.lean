@@ -3583,6 +3583,12 @@ structure CommandAudit where
   unseen : Float := 0
   deriving Inhabited
 
+/-- Only commands seen by the drain get definite credit. Any missing
+suffix is late, but its commands could be either plays or mutes. -/
+private def CommandAudit.issuedCredit (a : CommandAudit) (m slots : Float) : Float × Float :=
+  let possible := slots - a.muted
+  (m * (possible - a.unseen), m * possible)
+
 private def CommandAudit.accumulate (x y : CommandAudit) (f : Float) : CommandAudit :=
   ⟨x.muted+f*y.muted, x.entries+f*y.entries,
     x.predictedMuted+f*y.predictedMuted, x.predictedEntries+f*y.predictedEntries,
@@ -5591,7 +5597,8 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   -- A late first slot absorbs the only break without altering the predictor.
   let .ok issued := run (fun _ => false) 9 | throw (IO.userError "Command prices")
   let .ok clipped := run (· == 0) 6 | throw (IO.userError "Late command prices")
-  check (issued.predictedMuted == 2.75 && issued.predictedEntries == 0.5 &&
+  check (issued.issuedCredit 2 5 == (6,6) && clipped.issuedCredit 2 5 == (6,6) &&
+      issued.predictedMuted == 2.75 && issued.predictedEntries == 0.5 &&
       issued.price == 8 && issued.entries == 1 && issued.muted == 2 &&
       issued.squared == 3.0625 && issued.disagreement == 0.5625 && issued.persistence == 3 &&
       clipped.price == issued.price && clipped.refund == 5 &&
@@ -5612,7 +5619,7 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
             "callback refund must account for every adjacent pair of commands"
   let .ok suffix := auditCommands prices 1 (ByteArray.mk #[1,0]) 4 (· ≥ 2) 11
     | throw (IO.userError "Unrequested suffix prices")
-  check (suffix.refund == 5 && suffix.unseen == 2)
+  check (suffix.refund == 5 && suffix.unseen == 2 && suffix.issuedCredit 2 4 == (2,6))
     "a late suffix after silence cannot create another interruption"
   check ((run (fun _ => false) 10).isOk == false &&
       (run (· == 0) 11).isOk == false &&
@@ -7965,6 +7972,11 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let (jitter,busy) := firstLateRates cfg.rate lead block pause
     let physical := cfg.rate * Float.exp maxClockLogRateK / block.toFloat
     let rate := min physical (jitter + busy)
+    let lost := lostCreditLimit c.missed cfg.rate lead block pause
+    unless lost.isFinite && 0 ≤ lost && lost == c.missed * block.toFloat * rate do
+      throw (IO.userError s!"Invalid issued credit loss on speaker {r.val}")
+    IO.println (s!"{label} issued credit loss r{r.val} slots /s {fmtF (block.toFloat * rate) 9} " ++
+      s!"weighted /s {fmtF lost 9}, long-run upper bound for late requests only")
     let localRate := physical * (commandStartCapacity c.missed c.discontinuities block).toFloat
     let oldRate := physical * (refreshCapacity c.missed c.discontinuities block).toFloat
     let before := startLimit c.missed c.discontinuities cfg.rate lead block pause 0
@@ -8935,6 +8947,16 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"{label} issued service /s unused {mean (·.gapRates.issuedSlack)} " ++
         s!"error cap {mean (·.gapRates.issuedCap)} " ++
         s!"saved vs deadlines {mean fun t => t.gapRates.priceSlack-t.gapRates.issuedSlack}")
+      let issued (t : Trial) := t.commands.issuedCredit weights.missed t.silenceRate
+      for t in trials do
+        let (lo,hi) := issued t
+        let tol := 1e-8 * (1+hi)
+        unless hi.isFinite && -tol ≤ lo && earned t ≤ lo+tol && lo ≤ hi do
+          throw (IO.userError "Rendered playback exceeds observed command credit")
+      IO.println (s!"{label} issued playback estimate /s credit low {mean fun t => (issued t).1} " ++
+        s!"high {mean fun t => (issued t).2} realized {mean earned} " ++
+        s!"lost low {mean fun t => (issued t).1 - earned t} high {mean fun t => (issued t).2 - earned t} " ++
+        s!"net low {mean fun t => (issued t).1 - debit t} high {mean fun t => (issued t).2 - debit t}")
       IO.println (s!"{label} receiver command prediction /s " ++
         s!"mutes {mean (·.commands.predictedMuted)} observed {mean (·.commands.muted)} " ++
         s!"entries {mean (·.commands.predictedEntries)} observed {mean (·.commands.entries)} " ++

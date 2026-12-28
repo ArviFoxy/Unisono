@@ -622,6 +622,262 @@ theorem interruption_rate (hR : 0 < R) :
 
 end Interruptions
 
+section Credit
+
+local notation "W" p:max => unifiedWorld dep p
+local notation "device" p:max => World.speaker (unifiedWorld dep p) r
+local notation "cmd" p:max k:max => commandState dep la c hk p r (k+1)
+
+/-- Credit on the actual receiver's commands before the physical deadline
+check. Future device times are used only to end the accounting interval. -/
+def issuedCredit (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  c.missed * (W p).accruedOutputs
+    (fun i k => if commandState dep la c hk p i (k+1) then 1 else 0) t
+
+def erased (p : UnifiedSpace H R) (k : ℕ) : Prop :=
+  cmd p k = true ∧ callbackClosed (device p) k = true
+
+/-- Lateness during a commanded mute costs no extra credit. -/
+def lostCredit (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  c.missed * (W p).accruedOutputs
+    (fun i k => if erased dep i la c hk p k then 1 else 0) t
+
+theorem measurable_issuedCredit (t : Time) : Measurable (issuedCredit dep la c hk t) :=
+  measurable_const.mul (measurable_accruedOutputs_indicator dep
+    (fun p i k => commandState dep la c hk p i (k+1) = true)
+    (fun i k => measurableSet_eq_fun (commandState_measurable dep la c hk i (k+1))
+      measurable_const) t)
+
+theorem measurable_lostCredit (t : Time) : Measurable (lostCredit dep la c hk t) :=
+  measurable_const.mul (measurable_accruedOutputs_indicator dep
+    (fun p i k => erased dep i la c hk p k)
+    (fun i k => (measurableSet_eq_fun (commandState_measurable dep la c hk i (k+1))
+      measurable_const).inter (callbackClosed_set dep i k)) t)
+
+private theorem slot_credit (p : UnifiedSpace H R) (k : ℕ) :
+    (if cmd p k then 1 else 0 : ℝ≥0∞) =
+      ((1 - (outputCheck dep la c hk p r k).minimum : ℕ) : ℝ≥0∞) +
+        if erased dep r la c hk p k then 1 else 0 := by
+  let f := (unifiedTightSolution dep la c kn).plays (W p) la r
+  have he : (f k).isSome = (cmd p k && !callbackClosed (device p) k) :=
+    congrFun (commandState_played dep la c hk p r) (k+1)
+  rw [InputCheck.mute_eq (outputCheck_agrees dep la c hk p r k)]
+  change _ = ((1 - (if f k = none then 1 else 0) : ℕ) : ℝ≥0∞) + _
+  unfold erased
+  cases hx : cmd p k <;> cases hy : callbackClosed (device p) k <;> cases hz : f k <;>
+    simp only [hx,hy,hz,Option.isSome_none,Option.isSome_some,Bool.false_and,Bool.true_and,
+      Bool.not_false,Bool.not_true] at he ⊢ <;> simp_all
+
+/-- Exact transfer at each horizon, with the real restart decisions and
+transport guard. This needs no independence from the command history. -/
+theorem issuedCredit_eq (t : Time) (p : UnifiedSpace H R) :
+    issuedCredit dep la c hk t p =
+      acceptedCredit dep la c hk t p + lostCredit dep la c hk t p := by
+  have ho := unifiedWorld_output_exists dep p t
+  simp only [issuedCredit,acceptedCredit,lostCredit,World.accruedOutputs_eq_sum _ _ ho,
+    ← mul_add,← sum_add_distrib]
+  congr 2
+  exact sum_congr rfl fun i _ => sum_congr rfl fun k _ => slot_credit dep i la c hk p k
+
+private theorem first_of_erased (p : UnifiedSpace H R) (b j : ℕ) (hj : j < B)
+    (h : erased dep r la c hk p (b*B+j)) : p ∈ Deadline.closed dep r b := by
+  let d := device p
+  have hm := block_mem dep p r b j hj
+  have hb : d.blockOf (b*B+j) = b :=
+    le_antisymm (Adaptive.block_le (d.mem_blockOf _) hm le_rfl)
+      (Adaptive.block_le hm (d.mem_blockOf _) le_rfl)
+  have ht : callbackClosed d (b*B+j) = true := h.2
+  rw [callbackClosed,hb,decide_eq_true_eq] at ht
+  have hu := (d.out_strictMono.monotone (Nat.le_add_right (b*B) j)).trans ht
+  rw [outBlock_eq] at hu
+  exact hu
+
+private def erasedSlots (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (B : ℝ≥0∞) * ∑ b ∈ range (horiz r t),
+    (Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞)) p
+
+omit [Fintype H] in
+private theorem measurable_erasedSlots (t : Time) : Measurable (erasedSlots dep r t) :=
+  measurable_const.mul (Finset.measurable_sum _ fun b _ =>
+    measurable_const.indicator (Deadline.measurable_closed dep r b))
+
+private theorem erased_prefix (t : Time) (p : UnifiedSpace H R) :
+    (∑ k ∈ range (speakerSampleCount dep p r t),
+      if erased dep r la c hk p k then (1 : ℝ≥0∞) else 0) ≤
+      erasedSlots dep r t p + speakerSampleCount dep p r 0 := by
+  let n := horiz r t
+  let I := speakerSampleCount dep p r 0
+  let x k : ℝ≥0∞ := if erased dep r la c hk p k then 1 else 0
+  have hn : sampleBudget dep t ≤ n * B := by
+    rw [outBlock_eq]
+    exact count_cover (dep.devBlockSize_pos _) _
+  have hK : speakerSampleCount dep p r t ≤ n*B+I :=
+    (speaker_count_le_budget dep p r t).trans ((Nat.add_comm ..).le.trans (Nat.add_le_add_right hn _))
+  refine (sum_le_sum_of_subset (f := x) (range_mono hK)).trans ?_
+  rw [sum_range_add,sum_blocks,erasedSlots,mul_sum]
+  refine add_le_add (sum_le_sum fun b _ => ?_) ?_
+  · refine (sum_le_sum (g := fun _ => (Deadline.closed dep r b).indicator
+      (fun _ => (1 : ℝ≥0∞)) p) fun j hj => ?_).trans_eq (by simp [nsmul_eq_mul])
+    unfold x
+    split
+    next h => rw [Set.indicator_of_mem (first_of_erased dep r la c hk p b j (mem_range.mp hj) h)]
+    · exact zero_le
+  · exact (sum_le_sum (g := fun _ => (1 : ℝ≥0∞)) fun i _ => by
+      unfold x; split <;> simp).trans_eq (by simp [I])
+
+omit [Fintype H] in
+private theorem erasedSlots_rate {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    longRun (fun t => ∫⁻ p, (c.missed : ℝ≥0∞) * erasedSlots dep r t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a) := by
+  have he : lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a =
+      ((c.missed : ℝ) * B) * Deadline.limit dep r a := by
+    unfold lostCreditLimit
+    rw [maxClockLogRateK_eq,outBlock_eq]
+    rfl
+  rw [he,ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))]
+  refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+    (mul_le_mul_right (Deadline.closed_rate dep r ha) _))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [lintegral_const_mul _ (measurable_erasedSlots dep r t),
+    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast,
+    mul_assoc]
+  unfold erasedSlots
+  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun b _ =>
+    measurable_const.indicator (Deadline.measurable_closed dep r b))]
+  rw [lintegral_finsetSum _ fun b _ => measurable_const.indicator (Deadline.measurable_closed dep r b)]
+  refine le_of_eq (congrArg (_ * ·) (congrArg (_ * ·) (sum_congr rfl fun b _ => ?_)))
+  rw [lintegral_indicator (Deadline.measurable_closed dep r b),setLIntegral_const,one_mul]
+
+/-- Per speaker-second. For each device its own request lead, block
+length, clock bound, FIFO and pause law determine the allowance. -/
+def creditLimit (a : Fin R → ℝ) : ℝ :=
+  speakerMean fun i => lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead i)
+    ((AlgConfig.ofDeployment dep).outBlock i) (a i)
+
+variable {a : Fin R → ℝ}
+  (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+
+include ha in
+/-- No assumptions on the rate of play, packet delivery, or the
+correlation between the proposed schedule and request lateness. -/
+theorem lostCredit_rate (hR : 0 < R) :
+    longRun (fun t => ∫⁻ p, lostCredit dep la c hk t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (creditLimit dep c a) := by
+  let f (i : Fin R) (t : Time) :=
+    ∫⁻ p, (c.missed : ℝ≥0∞) * erasedSlots dep i t p ∂unifiedMeasure
+  refine le_trans (b := longRun (fun t => invR * ∑ i, f i t)) ?_ ?_
+  · refine drop_constant (preCaptureMean_ne_top dep c) fun t => ?_
+    have h (p : UnifiedSpace H R) : lostCredit dep la c hk t p ≤
+        invR * ∑ i, (c.missed : ℝ≥0∞) * erasedSlots dep i t p + preCaptureCost dep c p := by
+      unfold lostCredit preCaptureCost
+      rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+        World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
+      simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← mul_sum,
+        mul_left_comm (c.missed : ℝ≥0∞) invR,← mul_add,← sum_add_distrib]
+      exact mul_le_mul_right (mul_le_mul_right
+        (sum_le_sum fun i _ => erased_prefix dep i la c hk t p) _) _
+    refine (lintegral_mono h).trans_eq ?_
+    have hm (i : Fin R) : Measurable fun p => (c.missed : ℝ≥0∞) * erasedSlots dep i t p :=
+      measurable_const.mul (measurable_erasedSlots dep i t)
+    rw [lintegral_add_right _ (measurable_preCaptureCost dep _),
+      lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => hm i),
+      lintegral_finsetSum _ fun i _ => hm i]
+    rfl
+  · unfold creditLimit
+    refine longRun_speakerMean hR (fun i => ?_) (fun i => erasedSlots_rate dep i c (ha i))
+    unfold lostCreditLimit
+    rw [maxClockLogRateK_eq,outBlock_eq]
+    exact mul_nonneg (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))
+      (Deadline.limit_nonneg dep i (ha i))
+
+def issued (t : Time) : ℝ≥0∞ :=
+  ∫⁻ p, issuedCredit dep la c hk t p ∂unifiedMeasure
+
+def lost (t : Time) : ℝ≥0∞ :=
+  ∫⁻ p, lostCredit dep la c hk t p ∂unifiedMeasure
+
+theorem issued_eq (t : Time) :
+    issued dep la c hk t = earned dep la c hk t + lost dep la c hk t := by
+  unfold issued earned lost
+  simp_rw [issuedCredit_eq]
+  exact lintegral_add_right _ (measurable_lostCredit dep la c hk t)
+
+/-- Only replace the accepted credit. All five other costs and
+the restart debit use the same physical playback as in jointRate. -/
+def issuedRate : ℝ≥0∞ :=
+  longRun fun t => silencePrefix dep la c t + charged dep la c kn t - issued dep la c hk t
+
+/-- How much the issued play decisions earn after the physical debits,
+before subtracting the credit erased by the device. -/
+def issuedMargin : ℝ≥0∞ :=
+  liminf (fun t => (issued dep la c hk t - charged dep la c kn t) /
+    ENNReal.ofReal t) atTop
+
+include ha in
+theorem jointRate_mem (hR : 0 < R) :
+    jointRate dep la c hk ∈ Set.Icc (issuedRate dep la c hk)
+      (issuedRate dep la c hk + ENNReal.ofReal (creditLimit dep c a)) := by
+  let f := fun t => silencePrefix dep la c t + charged dep la c kn t
+  refine ⟨limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _),?_⟩
+  · dsimp only
+    rw [issued_eq]
+    exact tsub_le_tsub_left (le_add_right le_rfl) _
+  refine le_trans ?_ ((longRun_add_le (fun t => f t - issued dep la c hk t)
+    (lost dep la c hk)).trans (add_le_add le_rfl (lostCredit_rate dep la c hk ha hR)))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  refine tsub_le_iff_right.mpr ?_
+  rw [add_assoc,add_comm (lost dep la c hk t),← issued_eq]
+  exact tsub_le_iff_right.mp le_rfl
+
+include ha in
+theorem controller_le_issuedRate (hR : 0 < R) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      issuedRate dep la c hk + ENNReal.ofReal (creditLimit dep c a) :=
+  (controller_le_jointRate dep la c hk).trans (jointRate_mem dep la c hk ha hR).2
+
+include ha in
+/-- The gap between the two long-run margins is bounded even when
+the lower and upper limits occur on different sequences of horizons. -/
+theorem savingsMargin_mem (hR : 0 < R) :
+    savingsMargin dep la c hk ∈ Set.Icc
+      (issuedMargin dep la c hk - ENNReal.ofReal (creditLimit dep c a))
+      (issuedMargin dep la c hk) := by
+  refine ⟨tsub_le_iff_left.mpr ?_,
+    liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)⟩
+  · rw [add_comm]
+    refine ENNReal.le_of_forall_pos_le_add fun ε hε _ => ?_
+    let δ := ENNReal.ofReal (creditLimit dep c a)
+    have he : ∀ᶠ t in atTop, lost dep la c hk t / ENNReal.ofReal t < δ + ε :=
+      eventually_lt_of_limsup_lt ((lostCredit_rate dep la c hk ha hR).trans_lt
+        (ENNReal.lt_add_right ENNReal.ofReal_ne_top (ENNReal.coe_ne_zero.mpr hε.ne')))
+    unfold issuedMargin savingsMargin
+    rw [add_assoc,← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
+    refine liminf_le_liminf ?_
+    filter_upwards [he] with t ht
+    refine le_trans ?_ (add_le_add le_rfl ht.le)
+    rw [← ENNReal.add_div,issued_eq]
+    refine ENNReal.div_le_div_right (tsub_le_iff_right.mpr ?_) _
+    rw [add_right_comm]
+    exact add_le_add (tsub_le_iff_right.mp le_rfl) le_rfl
+  · rw [issued_eq]
+    exact tsub_le_tsub_right (le_add_right le_rfl) _
+
+include ha in
+/-- A sufficient test. Positivity of the net issued credit beyond
+the explicit physical price is still an open obligation. -/
+theorem below_silence_of_issued (hR : 0 < R)
+    (h : ENNReal.ofReal (creditLimit dep c a) < issuedMargin dep la c hk) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c <
+      (CodedSolution.silence : CodedSolution H R Unit).leastExpectedCost
+        unifiedMeasure (unifiedWorld dep) la c :=
+  below_silence_of_margin dep la c hk
+    (lt_of_lt_of_le (tsub_pos_of_lt h) (savingsMargin_mem dep la c hk ha hR).1)
+
+end Credit
+
 /-- The remaining joint charge. Keep the same slot and internal
 break events. At entry keep just the causal command forecast. -/
 def remainingCount (e : Exposure) (K : ℕ) : ℝ≥0∞ :=

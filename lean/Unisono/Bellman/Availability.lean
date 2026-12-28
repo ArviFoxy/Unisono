@@ -752,7 +752,7 @@ def serviceExcessRate : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p, serviceExcess dep la c (kn := kn) T p ∂unifiedMeasure
 
 omit [Fintype H] in
-private theorem callbackClosed_set (r : Fin R) (k : ℕ) :
+theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     MeasurableSet {p : UnifiedSpace H R | callbackClosed ((W p).speaker r) k} := by
     have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
     have ha : Measurable fun p : UnifiedSpace H R =>

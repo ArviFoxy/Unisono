@@ -236,6 +236,15 @@ slot. It cannot be read as a percentage of missed samples. The
 predictor prices receiver service in the analysis. It does not
 choose the playback command.
 
+With `--windows`, the `issued playback estimate` row separates play
+commands from the audio that reached the device. The lost credit counts
+only late slots for which the receiver issued play. Low and high values
+allow for requests still unseen at the drain. The net values deduct the
+physical playback costs, including restart skips. The [long-run bound
+on lost credit](docs/theorems.md#from-issued-plays-to-earned-credit)
+uses the hardware contract and the population law. It covers one source
+of missed audio and leaves the rate of commanded mutes open.
+
 `skipped` counts extra source samples skipped on resumption. The
 objective's `missed` rate includes both muted slots and these skips.
 `breaks` charges a discontinuity to the preceding played sample. A
