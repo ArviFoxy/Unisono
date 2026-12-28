@@ -408,6 +408,74 @@ def timerRows [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
   (List.finRange R).map fun r =>
     speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
 
+/-! ### A common change to a held schedule
+
+Test a change that the descent limiter can undo at the next decision.
+All speakers see the same increase, so the nominal pairwise differences
+stay fixed. Actual coverage, sync and pace changes are measured by a
+full continuation replay. -/
+
+/-- A local cost difference per speaker-second, linear plus quadratic
+in the added delay. The room is in seconds. -/
+structure RisePrice (K : Type) where
+  room : K
+  linear : K
+  quadratic : K
+
+/-- On a held command use only the part of its current grid cell to
+the right of the issued level. The secant prices the complete delivery
+row, including missed frames and the cost of starting a gap. -/
+def riseCell (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (previous level target : K) (row : List K) : K × K :=
+  let g := max 1 p.knobs.latGrid
+  let j := gridFloorIdx g p.knobs.maxLat level
+  let lo := gridPoint g p.knobs.maxLat j
+  let hi := gridPoint g p.knobs.maxLat (min g (j+1))
+  let room := if AlgScalar.lt s0 (AlgScalar.abs (sSub previous level)) then s0
+    else sMax s0 (sSub hi level)
+  let drop := if AlgScalar.lt lo hi then
+      sDiv (sSub (row.getD (j+1) s1) (row.getD j s1)) (sSub hi lo)
+    else s0
+  let linear := sAdd p.weights.latency (sMul (forecastMissPrice cfg p) drop)
+  (room, sAdd (sDiv linear (sAdd s1 s1)) (sMul p.weights.tracking (sSub level target)))
+
+/-- Two nominal cycles of equal duration. The first moves by x, the
+second holds position and returns to zero relative pace. Each changes
+pace by x / cycle, so the mean roughness price is c * x² / cycle⁴.
+Only the second cycle begins at the raised delay. -/
+def risePrice (p : DerivedParams K) (cells : List (K × K)) : RisePrice K :=
+  let two : K := sAdd s1 s1
+  let cycle := sDiv p.knobs.ermRoundDur two
+  let dt2 := sMul cycle cycle
+  let q := sAdd (sDiv p.weights.tracking two)
+    (if AlgScalar.lt s0 dt2 then sDiv (sDiv p.weights.roughness dt2) dt2 else s0)
+  let budget := sMax s0 (drainStep p)
+  let room := cells.foldl (fun a x => sMin a x.1) budget
+  let slope := cells.foldl (fun a x => sAdd a x.2) s0
+  ⟨room, sDiv slope (AlgScalar.ofNat (max 1 cells.length)), q⟩
+
+def RisePrice.gain (price : RisePrice K) (x : K) : K :=
+  sNeg (sMul x (sAdd price.linear (sMul x price.quadratic)))
+
+/-- The minimizer on the common interval. A flat objective retains
+the issued command, including when both quadratic prices vanish. -/
+def RisePrice.step (price : RisePrice K) : K :=
+  if AlgScalar.lt price.linear s0 then
+    if AlgScalar.lt s0 price.quadratic then
+      sMin price.room (sDiv (sNeg price.linear) (sAdd price.quadratic price.quadratic))
+    else price.room
+  else s0
+
+def timerRise [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) : RisePrice K :=
+  risePrice p ((List.finRange R).map fun r =>
+    riseCell cfg p (assocGet old.levels r s0) (assocGet st.levels r s0) st.lastTarget
+      (speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)))
+
+/-- Alter only the values carried by the existing schedule. -/
+def raisedLevels (lv : List (Fin R × K)) (x : K) : List (Fin R × K) :=
+  lv.map fun item => (item.1,sAdd item.2 x)
+
 /-- Alternative action at a single sender timer commitment. Use the
 joint forecast minimizer before the switching fee, retaining the live
 fractional descent constraint. Only the completed round and the prior

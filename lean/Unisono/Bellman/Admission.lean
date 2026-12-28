@@ -895,20 +895,22 @@ theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
 /-- Keep the posterior error outside the timing proxy, the remaining
 sender choices and all unsettled receiver costs. The cap is applied
 once after summing, as in `admissionBudget`. -/
-def outsideResidual (pick : ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
+def outsideWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0∞) : ℝ≥0∞ :=
   let B := handoversThrough (AlgConfig.ofDeployment dep) n
   min (cap dep c L)
     (∑ j ∈ range B, admissionOutside dep la c hk (pick j) j L n (admissionExposure B α j)) +
     (initialLoss dep la c L n hk +
-      ∑ j ∈ range B, (otherSenderLoss dep la c hk (pick j) j L n +
-        residualBetween dep la c L n hk j))
+      ∑ j ∈ range B, (otherSenderLoss dep la c hk (pick j) j L n + between j))
+
+def outsideResidual (pick : ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
+  outsideWith dep la c hk L n pick α (residualBetween dep la c L n hk)
 
 private theorem residual_le_outside (hm : 0 < c.missed) (pick : ℕ → Fin R) (α : ℝ≥0) :
     let B := handoversThrough (AlgConfig.ofDeployment dep) n
     admissionResidual dep la c hk L n pick (admissionExposure B α) ≤
       outsideResidual dep la c hk L n pick α + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
   intro B
-  unfold admissionResidual outsideResidual
+  unfold admissionResidual outsideResidual outsideWith
   dsimp only
   rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]
   refine add_le_add ?_ le_rfl

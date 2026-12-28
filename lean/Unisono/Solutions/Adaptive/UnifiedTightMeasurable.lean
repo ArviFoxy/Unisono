@@ -2473,7 +2473,68 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (decisionHistory decisionStats timerProposal timerGain timerRows)
+  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice timerRise)
+
+omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
+private theorem measurable_decisionHistory :
+    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => decisionHistory x.1 x.2 := by
+  have hi : Measurable fun x : AlgState H R ℝ => x.epochId :=
+    measurable_algState_g4.snd.snd.snd.snd.fst
+  have h₁ := measurable_algState_g5 (H := H) (R := R)
+  exact measurable_cond' ((Measurable.of_discrete (f := fun i : ℕ × ℕ => i.1 != i.2)).comp
+    ((hi.comp measurable_fst).prodMk (hi.comp measurable_snd))) (h₁.snd.fst.comp measurable_snd)
+    (measurable_list_cons (h₁.fst.comp measurable_fst) (h₁.snd.fst.comp measurable_fst))
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_riseCell (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {old level target : β → ℝ} {row : β → List ℝ}
+    (ho : Measurable old) (hl : Measurable level) (ht : Measurable target)
+    (hr : Measurable row) :
+    Measurable fun x => riseCell cfg p (old x) (level x) (target x) (row x) := by
+  let g := max 1 p.knobs.latGrid
+  have hj := measurable_gridFloorIdx g p.knobs.maxLat hl
+  have hlo := (Measurable.of_discrete (f := gridPoint g p.knobs.maxLat)).comp hj
+  have hi := (Measurable.of_discrete (f := fun i => gridPoint g p.knobs.maxLat (min g (i+1)))).comp hj
+  have h₀ := measurable_list_getD' hr hj (measurable_const (a := (s1 : ℝ)))
+  have h₁ := measurable_list_getD' hr (hj.add_const 1) (measurable_const (a := (s1 : ℝ)))
+  have hd := measurable_cond' (measurable_sLt hlo hi) ((h₁.sub h₀).div (hi.sub hlo))
+    (measurable_const (a := (s0 : ℝ)))
+  exact (measurable_cond' (measurable_sLt measurable_const (ho.sub hl).abs) measurable_const
+    (measurable_const.max (hi.sub hl))).prodMk
+    (((measurable_const.add (measurable_const.mul hd)).div measurable_const).add
+      (measurable_const.mul (hl.sub ht)))
+
+/-- The room, price coefficients and proposed displacement are all
+read from the two sender states, including the hold test. -/
+theorem measurable_timerRise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let q := fun x : AlgState H R ℝ × AlgState H R ℝ => timerRise cfg p x.1 x.2
+    Measurable (fun x => (q x).room) ∧ Measurable (fun x => (q x).linear) ∧
+      Measurable (fun x => (q x).quadratic) ∧ Measurable (fun x => (q x).step) := by
+  intro q
+  have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
+  have ht : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
+  have hrows := (measurable_windowForecast cfg p he ht measurable_decisionHistory).1
+  have hl : Measurable fun x : AlgState H R ℝ => x.levels := measurable_algState_g5.snd.snd.fst
+  have hc (r : Fin R) := measurable_riseCell cfg p
+    (measurable_assocGet (hl.comp measurable_fst) (measurable_const (a := r))
+      (measurable_const (a := (s0 : ℝ))))
+    (measurable_assocGet (hl.comp measurable_snd) (measurable_const (a := r))
+      (measurable_const (a := (s0 : ℝ)))) ht (hrows r)
+  have hr : Measurable fun x => (q x).room := by
+    simp only [q, timerRise, risePrice, List.foldl_map]
+    exact measurable_list_foldl_const (List.finRange R)
+      (fun r => measurable_snd.min ((hc r).fst.comp measurable_fst)) measurable_const
+  have ha : Measurable fun x => (q x).linear := by
+    simp only [q, timerRise, risePrice, List.foldl_map, List.length_map]
+    exact (measurable_list_foldl_const (List.finRange R)
+      (fun r => measurable_snd.add ((hc r).snd.comp measurable_fst)) measurable_const).div
+        measurable_const
+  have hq : Measurable fun x => (q x).quadratic := measurable_const
+  exact ⟨hr,ha,hq,measurable_cond' (measurable_sLt ha measurable_const)
+    (measurable_cond' (measurable_sLt measurable_const hq)
+      (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const⟩
 
 /-- Both sides of the priced comparison are functions of the retained
 states. The replay does not inspect the next feedback or switch time. -/
@@ -2488,13 +2549,7 @@ theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
   have ht : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.lastTarget :=
     measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
-  have hi : Measurable fun x : AlgState H R ℝ => x.epochId :=
-    measurable_algState_g4.snd.snd.snd.snd.fst
-  have hr : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => decisionHistory x.1 x.2 :=
-    measurable_cond' ((Measurable.of_discrete (f := fun i : ℕ × ℕ => i.1 != i.2)).comp
-      ((hi.comp measurable_fst).prodMk (hi.comp measurable_snd))) h₂.snd.fst
-      (measurable_list_cons h₁.fst h₁.snd.fst)
-  obtain ⟨hprob,hbest⟩ := measurable_windowForecast cfg p he ht hr
+  obtain ⟨hprob,hbest⟩ := measurable_windowForecast cfg p he ht measurable_decisionHistory
   have hl : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1.levels := h₁.snd.snd.fst
   have hp : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2 := by
     simp only [timerProposal, timerRows, chooseBayesErmList_getD_eq]
