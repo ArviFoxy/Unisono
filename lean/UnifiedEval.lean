@@ -3193,6 +3193,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let proposed := timerPairSide cfg p old st alternative false
     let residual := timerDecisionRounding predicted (if 0 < predicted then issued else proposed)
     msg := msg ++ s!" pairIssued={issued} pairProposed={proposed} pairDecisionError={residual}"
+    let current := paceCredit cfg p old.levels st.levels
+    let other := paceCredit cfg p old.levels alternative
+    let benefit := paceOpportunity price predicted current other
+    msg := msg ++ s!" paceIssued={current} paceProposed={other} paceOpportunity={benefit}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := risks.getD r.val []
@@ -5061,6 +5065,18 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       fit false (6,6) (6,8) == none && fit true (0,10) (0,1) == none)
     "resampler endpoints, fractional intersections, empty spans and schedule ownership"
   let rise := fun r : Fin 2 => if r == 0 then 0.75 else 0.25
+  -- Over a one-second round, roughness weight rate/2 gives q = 8*rate.
+  -- Marginal refill and pace costs agree at 1/16 second, inside 1/8.
+  let stiff := {slow with weights := {slow.weights with roughness := cfg.rate/2}}
+  let motion := pacedFill cfg stiff 0.5
+  let levels : List (Fin 2 × Float) := [(0,0.75),(1,0.25)]
+  check (motion.step == 1/16 && close (refillCredit cfg stiff 0.5) (cfg.rate/32) &&
+    close (paceCredit cfg stiff prior levels) (cfg.rate/64) &&
+    refillCredit cfg stiff (-1) == 0 && paceCredit cfg stiff [] levels == 0 &&
+    motion.gain (1/8) < motion.gain motion.step &&
+    paceOpportunity (10 : Float) (-3) 1 5 == 1 && paceOpportunity (10 : Float) (-3) 5 1 == 0 &&
+    paceOpportunity (10 : Float) 1 5 5 == 1 && paceOpportunity (10 : Float) 9 0 5 == 10)
+    "only extra credit on the alternative can overturn a negative margin"
   let price := retentionPrice cfg slow prior rise
   -- Residuals 3/8 and 1/4 cost 33/16. The first omitted residual
   -- is 1/8. Its integrated price is 7/48, below the discrete 5/16.
@@ -9122,6 +9138,13 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} smooth range {fmtF (1000*smoothRoom params)} ms, " ++
       s!"eligible for later discount {fmtF (1000*discountRoom params)} ms per speaker")
     if o.limitsOnly then
+      let move := pacedFill cfg params (drainStep params)
+      let m := weights.missed * cfg.rate / tkn.ermRoundDur
+      let x := move.step
+      let pay := move.quadratic * x * x
+      IO.println (s!"{label} planned rise per speaker {fmtF (1000*x) 9} ms, " ++
+        s!"pace price /s {fmtF pay 12}, nominal fill /s {fmtF (m*x) 9}, " ++
+        s!"maximum credit /s {fmtF (refillCredit cfg params (drainStep params)) 9} per decision round")
       let i := max 1 tkn.ermWindow + 1
       let z := retainedRise params (tkn.maxLat - discountRoom params) i
       let cap := max 0 (weights.missed * cfg.rate)

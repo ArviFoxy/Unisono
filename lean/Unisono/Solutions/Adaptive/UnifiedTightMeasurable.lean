@@ -2535,7 +2535,8 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice)
+  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice
+   pacedFill refillCredit paceCredit)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_decisionHistory :
@@ -2615,11 +2616,48 @@ theorem measurable_timerRise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     (measurable_cond' (measurable_sLt measurable_const hq)
       (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const⟩
 
-/-- Both sides of the priced comparison are functions of the retained
-states. The replay does not inspect the next feedback or switch time. -/
-theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
-    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
-      timerGain cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) := by
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_paceCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {old lv : β → List (Fin R × ℝ)} (ho : Measurable old) (hl : Measurable lv) :
+    Measurable fun x => paceCredit cfg p (old x) (lv x) := by
+  have hy (r : Fin R) : Measurable fun x => assocGet (lv x) r (0 : ℝ) :=
+    measurable_assocGet hl measurable_const measurable_const
+  have hx (r : Fin R) : Measurable fun x =>
+      assocGet (lv x) r (0 : ℝ) - assocGet (old x) r 0 :=
+    (hy r).sub (measurable_assocGet ho measurable_const measurable_const)
+  have hc (r : Fin R) : Measurable fun x =>
+      refillCredit cfg p (assocGet (lv x) r 0 - assocGet (old x) r 0) := by
+    let q := fun x => pacedFill cfg p (assocGet (lv x) r 0 - assocGet (old x) r 0)
+    have hr : Measurable fun x => (q x).room :=
+      measurable_cond' measurable_const measurable_const (measurable_const.max
+        ((hx r).min measurable_const))
+    have ha : Measurable fun x => (q x).linear := by
+      simp only [q,pacedFill]
+      exact measurable_const
+    have hq : Measurable fun x => (q x).quadratic := by
+      simp only [q,pacedFill]
+      exact measurable_const
+    have hs : Measurable fun x => (q x).step :=
+      measurable_cond' (measurable_sLt ha measurable_const)
+        (measurable_cond' (measurable_sLt measurable_const hq)
+          (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const
+    exact (hs.mul (ha.add (hs.mul hq))).neg
+  unfold paceCredit
+  refine measurable_cond' (measurable_prevEmpty ho) measurable_const ?_
+  have paid := (measurable_jumpThreshold cfg p ho hy).sub (measurable_retentionPrice cfg p ho hy)
+  have discount := (measurable_const (a := (0 : ℝ))).max ((measurable_bufferCost cfg p ho hy).sub paid)
+  refine (measurable_const.max (Measurable.sub ?_ discount)).div_const _
+  exact measurable_list_foldl_const (List.finRange R)
+    (fun r => measurable_snd.add ((hc r).comp measurable_fst)) measurable_const
+
+/-- All three values can be computed from the same two retained
+states. Neither side has advance notice of delivery or a switch. -/
+theorem measurable_timerPrices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let proposed := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
+    Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
+      Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
+      Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) := by
+  intro proposed
   have hfst : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1 := measurable_fst
   have hsnd : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2 := measurable_snd
   have h₁ := measurable_algState_g5.comp hfst
@@ -2645,8 +2683,14 @@ theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     have hy (r : Fin R) : Measurable fun x => assocGet (l x) r (0 : ℝ) :=
       measurable_assocGet hm measurable_const measurable_const
     exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_jumpThreshold cfg p hl hy)
-  simp only [timerGain, timerRows, evalBayesErmScoreList_eq]
+  refine ⟨?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp⟩
+  simp only [proposed,timerGain, timerRows, evalBayesErmScoreList_eq]
   exact ((hs h₂.snd.snd.fst).sub (hs hp)).div_const _
+
+theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      timerGain cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) :=
+  (measurable_timerPrices cfg p).1
 
 private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}

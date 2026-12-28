@@ -1432,6 +1432,52 @@ This bounds the additional error of the pricing formula. It leaves
 the posterior gains, other decisions and sustained playback savings
 to be bounded.
 
+#### Pricing a refill
+
+Let T be the round duration, u the speed bound and M the miss price
+times the sample rate. Consider a buffer increase z. Slowing playback
+for T/2 to gain x seconds, then returning to nominal speed, changes
+speed twice by x/(T/2). The two changes give the mean roughness cost
+q x² with q = c.roughness / (T/2)⁴. The nominal refill saving is
+
+    g(x) = M x / T − q x²,    0 ≤ x ≤ max(0, min(z, smoothRoom, u T/2)).
+
+The opening fill and the mode permitting abrupt cuts get zero credit.
+For an eligible rise, [`Refill.best`](../lean/Unisono/Bellman/Refill.lean)
+proves that choosing x instead of the computed maximizer x₀ costs at
+least q(x−x₀)² in this calculation. Let C be the maximum credit with
+the entire allowed rise available. `speed_cap` gives C ≤ M u/2.
+
+Take the positive part of each schedule's total credit after deducting
+its existing discount, then divide by the speaker count. Call these
+amounts i for the issued command and a for the proposal. For signed
+forecast y, `fractional` maximizes the clipped advantage over a common
+fraction of the two credits between zero and one. This yields
+
+    f = max(0, min(M, y + max(0, a−i))).
+
+The evaluator prints f as `paceOpportunity`. With exposure e = α/N as
+above, `predicted_le_posted` proves that the expected sum of e f costs
+at most the expected sum of e max(0, min(M, y)) plus α C. The bound
+holds at every horizon, including when no commitment occurs.
+
+Receiver motion can differ from this plan. For one pair of policies
+let r be the conditional expected six-cost saving given the retained
+sender states. The residual charge is
+
+    s = max(0, E[max(0, r−e f)] − E[max(0, −r)]).
+
+The same continuations pay for harmful changes and receive credit
+for beneficial ones. `shortfall_bounds` puts the positive part of the
+pair's mean saving between s and s + E[e f]. `shortfall_le_replay`
+bounds s by the expected positive excess of the realized saving over
+e f. `loss_bounds` and `residual_bounds` carry this interval through
+the causal policy searches and the receiver settlement.
+[`excess_le_refill`](../lean/Unisono/Bellman/Refill.lean) places α C
+outside both long-run limits. The remaining posterior error includes
+availability, interruptions and restarts. Neither its smallness nor
+positive net playback savings follow from the pace calculation.
+
 #### Which delay decisions can missing pair reports change?
 
 An intervening receipt can hide the fact that two late blocks belonged

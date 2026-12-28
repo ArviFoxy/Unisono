@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Timing
-public import Unisono.Bellman.Timer
+public import Unisono.Bellman.Refill
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCoxTail
 public import Unisono.Spec.Models.UnifiedWorldGauge

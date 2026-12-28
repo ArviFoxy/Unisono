@@ -650,7 +650,7 @@ theorem wrongSign_le_pairs (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : Uni
       e * timerDecisionRounding (y p) (pairLimit dep la c hk b p) :=
   prediction_regret z _ e p (readout_pairs dep la c hk b w p)
 
-private theorem active_observable :
+theorem active_observable :
     MeasurableSet[memory dep la c hk b] {p | active dep la c hk b p} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -979,7 +979,7 @@ theorem parts_loss : parts dep la c hk b L n (loss dep la c hk b L n) =
     (fun _ h => h.1.1)
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem parts_ineq {x y r : ℝ≥0∞} (h : x ∈ Set.Icc y (y+r)) (a d f e : ℝ≥0∞) :
+theorem parts_ineq {x y r : ℝ≥0∞} (h : x ∈ Set.Icc y (y+r)) (a d f e : ℝ≥0∞) :
     a + (x + d - f) + e ∈ Set.Icc (a + (y + d - f) + e) (a + (y + d - f) + e + r) := by
   refine ⟨add_le_add (add_le_add le_rfl (tsub_le_tsub (add_le_add h.1 le_rfl) le_rfl)) le_rfl,?_⟩
   rw [add_right_comm _ e r, add_assoc a _ r]
@@ -1085,7 +1085,7 @@ theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
   refine (risk_sum_le dep la c hk B _).trans ?_
   exact normalize dep c hk B α
 
-private theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
+theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
     {price : ℝ} {err : ℕ → ℝ} (hu : 0 ≤ price)
     (hw : ∀ j, err j ≤ if active dep la c hk j p then price else 0) :
     ∑ j ∈ range B, (exposure dep kn B α : ℝ) * err j ≤ α * price := by
@@ -1895,7 +1895,7 @@ theorem adjusted_eq {y z : UnifiedSpace H R → ℝ}
     max_eq_left (sub_nonpos.mpr (hz.trans (h p)))]
   ring
 
-private theorem adjusted_bounds {y z : UnifiedSpace H R → ℝ}
+theorem adjusted_bounds {y z : UnifiedSpace H R → ℝ}
     (hi : Integrable z unifiedMeasure) (hy : Integrable y unifiedMeasure) (h : ∀ p, 0 ≤ y p) :
     adjusted y z ∈ Set.Icc (∫ p, z p ∂unifiedMeasure)
       ((∫ p, z p ∂unifiedMeasure) + ∫ p, y p ∂unifiedMeasure) := by
@@ -1904,7 +1904,7 @@ private theorem adjusted_bounds {y z : UnifiedSpace H R → ℝ}
   exact integral_mono (opportunity_integrable (hy.sub (opportunity_integrable hi))) hy
     fun p => max_le (h p) (sub_le_self _ (le_max_left ..))
 
-private theorem paired_shortfall {u : MeasurableSpace (UnifiedSpace H R)}
+theorem paired_shortfall {u : MeasurableSpace (UnifiedSpace H R)}
     {d y : UnifiedSpace H R → ℝ} (hu : u ≤ Prod.instMeasurableSpace)
     (hd : Integrable d unifiedMeasure) (hy : Integrable y unifiedMeasure)
     (hm : Measurable[u] y) :

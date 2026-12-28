@@ -596,6 +596,14 @@ allows a costly decision if the forecast was wrong.
 The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
 explains what a paired replay can tell us about the Bellman comparison.
 
+`paceIssued` and `paceProposed` price how much of each buffer increase
+could be covered by slowing playback for half a round and returning to
+normal speed. They deduct discounts already in the switching price.
+`paceOpportunity` is the largest positive forecast advantage of the
+proposal when the same fraction of each credit applies. These trace
+fields leave playback unchanged. The [refill comparison](docs/theorems.md#pricing-a-refill)
+separates this allowance from errors in predicting the actual continuation.
+
 `baseMs` shows the result of that first choice, `rawMs` includes the
 search over intermediate deadlines, and `chosenMs` includes the limit
 on how fast a buffer can drain. A zero `jumpPrice` can mean a proposed

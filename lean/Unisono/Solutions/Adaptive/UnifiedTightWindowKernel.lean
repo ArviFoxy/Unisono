@@ -439,16 +439,19 @@ def riseCell (cfg : AlgConfig H R K) (p : DerivedParams K)
   let linear := sAdd p.weights.latency (sMul (forecastMissPrice cfg p) drop)
   (room, sAdd (sDiv linear (sAdd s1 s1)) (sMul p.weights.tracking (sSub level target)))
 
+/-- Mean roughness coefficient for a displacement over one half-round
+followed by a return to nominal pace over the next half-round. -/
+def cycleRoughness (p : DerivedParams K) : K :=
+  let cycle := sDiv p.knobs.ermRoundDur (sAdd s1 s1)
+  let dt2 := sMul cycle cycle
+  if AlgScalar.lt s0 dt2 then sDiv (sDiv p.weights.roughness dt2) dt2 else s0
+
 /-- Two nominal cycles of equal duration. The first moves by x, the
 second holds position and returns to zero relative pace. Each changes
 pace by x / cycle, so the mean roughness price is c * x² / cycle⁴.
 Only the second cycle begins at the raised delay. -/
 def risePrice (p : DerivedParams K) (cells : List (K × K)) : RisePrice K :=
-  let two : K := sAdd s1 s1
-  let cycle := sDiv p.knobs.ermRoundDur two
-  let dt2 := sMul cycle cycle
-  let q := sAdd (sDiv p.weights.tracking two)
-    (if AlgScalar.lt s0 dt2 then sDiv (sDiv p.weights.roughness dt2) dt2 else s0)
+  let q := sAdd (sDiv p.weights.tracking (sAdd s1 s1)) (cycleRoughness p)
   let budget := sMax s0 (drainStep p)
   let room := cells.foldl (fun a x => sMin a x.1) budget
   let slope := cells.foldl (fun a x => sAdd a x.2) s0
@@ -465,6 +468,39 @@ def RisePrice.step (price : RisePrice K) : K :=
       sMin price.room (sDiv (sNeg price.linear) (sAdd price.quadratic price.quadratic))
     else price.room
   else s0
+
+/-- For a proposed increase z, ask how much of the nominal refill
+could instead be earned by slowing playback for half a round, starting
+and ending at nominal pace. This is a price for a counterfactual motion,
+not an assertion about future arrivals or receiver motion. -/
+def pacedFill (cfg : AlgConfig H R K) (p : DerivedParams K) (z : K) : RisePrice K :=
+  let room := if allowDownwardJump cfg p then s0 else sMax s0 (sMin z (drainStep p))
+  let m := sDiv (sMul p.weights.missed cfg.rate) p.knobs.ermRoundDur
+  ⟨room, sNeg m, sMax s0 (cycleRoughness p)⟩
+
+def refillCredit (cfg : AlgConfig H R K) (p : DerivedParams K) (z : K) : K :=
+  let q := pacedFill cfg p z
+  q.gain q.step
+
+/-- Additional credit on one command. Deduct any discount already
+present in the price and leave the cost of retaining extra delay alone.
+The initial fill has no ongoing stream to slow down. -/
+def paceCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old lv : List (Fin R × K)) : K :=
+  if old.isEmpty then s0 else
+    let x := fun r => assocGet lv r s0
+    let total := (List.finRange R).foldl (fun acc r =>
+      sAdd acc (refillCredit cfg p (sSub (x r) (assocGet old r s0)))) s0
+    let paid := sSub (jumpThreshold cfg p old x) (retentionPrice cfg p old x)
+    let discount := sMax s0 (sSub (bufferCost cfg p old x) paid)
+    sDiv (sMax s0 (sSub total discount)) (AlgScalar.ofNat (max 1 R))
+
+/-- Optimistic positive gain on the existing timer pair. Either keep
+the posted prices or credit the nominal pace plan on both commands.
+The same fraction of credit is available on each side. The Bellman
+comparison separately charges any extra conditional advantage. -/
+def paceOpportunity (price gain issued proposed : K) : K :=
+  sMax s0 (sMin price (sAdd gain (sMax s0 (sSub proposed issued))))
 
 /-- Conditional on keeping the same regime, use the base pseudocount k
 instead of the effective count m that already prices a switch. Recover
