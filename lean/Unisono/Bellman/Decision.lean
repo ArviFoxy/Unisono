@@ -489,6 +489,59 @@ theorem cancellation_le :
   opportunity_le (history_le dep la c hk r k)
     ((cancelGain_memLp dep la c hk T r k).integrable (by norm_num))
 
+/-- The other branch of the binary comparison. A positive value
+may require audio that was unavailable at the receiver. -/
+def withheldGain := (prefer (Y))ᶜ.indicator (A)
+
+local notation "G" => withheldGain dep la c hk T r k
+
+theorem withheld_memLp : MemLp (G) 2 unifiedMeasure :=
+  (advantage_memLp dep la c T r k).indicator
+    (history_le dep la c hk r k _ (prefer_measurable (issued_known dep la c hk r k)).compl).nullMeasurableSet
+
+/-- Predict the benefit of playing only on slots where the receiver
+issued no play. No future observation is added to the information. -/
+def withheldPosterior := unifiedMeasure[(G) | (F)]
+
+local notation "Q" => withheldPosterior dep la c hk T r k
+
+theorem withheldPosterior_eq :
+    (Q) =ᵐ[unifiedMeasure] (prefer (Y))ᶜ.indicator (P) :=
+  condExp_indicator ((advantage_memLp dep la c (kn := kn) T r k).integrable (by norm_num))
+    (prefer_measurable (issued_known dep la c hk r k)).compl
+
+/-- The extra value of knowing the hidden outcomes is bounded solely
+on unissued slots. This does not assume a small posterior variance. -/
+theorem withheld_bounds :
+    opportunity (G) ∈ Set.Icc (opportunity (Q))
+      (opportunity (Q) + Real.sqrt (mse (G) (Q)) / 2) := by
+  have hi := withheld_memLp dep la c hk T r k
+  have hm := history_le dep la c hk r k
+  exact ⟨opportunity_le hm (hi.integrable (by norm_num)),
+    sub_le_iff_le_add'.mp (half_rms hi (hi.condExp (by norm_num)) (integral_condExp hm).symm)⟩
+
+/-- Only one of the two opportunities can be nonzero on a given
+slot. Splitting before integration avoids paying the interruption
+twice when the device erases a command. -/
+theorem mean_slot_branches :
+    (∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure) =
+      opportunity (G) + opportunity (gain) := by
+  have he : slotLoss dep la c (kn := kn) T r k =
+      fun p => max 0 ((G) p) + max 0 ((gain) p) := by
+    funext p
+    rw [cancelGain_price,withheldGain]
+    have hs := issued_positive dep la c hk r k p
+    split
+    next h =>
+      rw [Set.indicator_of_notMem (Set.notMem_compl_iff.mpr (hs.mpr h)),max_self,zero_add]
+    next h =>
+      rw [Set.indicator_of_mem (Set.mem_compl (mt hs.mp h)),
+        slot_eq dep la c hk T r k p,error_eq,Set.indicator_of_notMem (mt hs.mp h),sub_zero,add_zero]
+  rw [he,integral_add
+    (opportunity_integrable ((withheld_memLp dep la c hk T r k).integrable (by norm_num)))
+    (opportunity_integrable ((cancelGain_memLp dep la c hk T r k).integrable (by norm_num)))]
+  rfl
+
 /-- Average the two nonnegative prices at the same output before
 passing to the time limit. Slot count, arrival failures and command
 history can all be dependent. No independence correction is needed. -/

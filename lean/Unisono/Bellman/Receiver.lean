@@ -990,6 +990,23 @@ theorem excess_le_receiver_starts {M : Type} {τ : CodedSolution H R M}
     (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
       (Starts.service_bounds dep la c hk hR ha n).2)))
 
+/-- The service part removed from betweenLoss is now priced using
+only the command predictor and analytic allowances. No posterior,
+device outcomes or realized skip counts enter this service budget.
+The continuation and the predictor's mean price remain open. -/
+theorem excess_le_receiver_prediction {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Starts.forecastBudget dep la c hk a n)) atTop :=
+  (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
+      (Starts.service_prediction_bounds dep la c hk hR ha n).2)))
+
 /-- Retain a single residual continuation loss per handover. Replace
 only its companion sender decision with the paired price estimate. -/
 def forecastResidual

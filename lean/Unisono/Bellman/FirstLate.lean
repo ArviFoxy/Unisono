@@ -638,9 +638,12 @@ def erased (p : UnifiedSpace H R) (k : ℕ) : Prop :=
   cmd p k = true ∧ callbackClosed (device p) k = true
 
 /-- Lateness during a commanded mute costs no extra credit. -/
-def lostCredit (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  c.missed * (W p).accruedOutputs
+def erasures (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (W p).accruedOutputs
     (fun i k => if erased dep i la c hk p k then 1 else 0) t
+
+def lostCredit (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  c.missed * erasures dep la c hk t p
 
 theorem measurable_issuedCredit (t : Time) : Measurable (issuedCredit dep la c hk t) :=
   measurable_const.mul (measurable_accruedOutputs_indicator dep
@@ -648,11 +651,14 @@ theorem measurable_issuedCredit (t : Time) : Measurable (issuedCredit dep la c h
     (fun i k => measurableSet_eq_fun (commandState_measurable dep la c hk i (k+1))
       measurable_const) t)
 
-theorem measurable_lostCredit (t : Time) : Measurable (lostCredit dep la c hk t) :=
-  measurable_const.mul (measurable_accruedOutputs_indicator dep
+theorem measurable_erasures (t : Time) : Measurable (erasures dep la c hk t) :=
+  measurable_accruedOutputs_indicator dep
     (fun p i k => erased dep i la c hk p k)
     (fun i k => (measurableSet_eq_fun (commandState_measurable dep la c hk i (k+1))
-      measurable_const).inter (callbackClosed_set dep i k)) t)
+      measurable_const).inter (callbackClosed_set dep i k)) t
+
+theorem measurable_lostCredit (t : Time) : Measurable (lostCredit dep la c hk t) :=
+  measurable_const.mul (measurable_erasures dep la c hk t)
 
 private theorem slot_credit (p : UnifiedSpace H R) (k : ℕ) :
     (if cmd p k then 1 else 0 : ℝ≥0∞) =
@@ -674,7 +680,7 @@ theorem issuedCredit_eq (t : Time) (p : UnifiedSpace H R) :
     issuedCredit dep la c hk t p =
       acceptedCredit dep la c hk t p + lostCredit dep la c hk t p := by
   have ho := unifiedWorld_output_exists dep p t
-  simp only [issuedCredit,acceptedCredit,lostCredit,World.accruedOutputs_eq_sum _ _ ho,
+  simp only [issuedCredit,acceptedCredit,lostCredit,erasures,World.accruedOutputs_eq_sum _ _ ho,
     ← mul_add,← sum_add_distrib]
   congr 2
   exact sum_congr rfl fun i _ => sum_congr rfl fun k _ => slot_credit dep i la c hk p k
@@ -760,37 +766,56 @@ variable {a : Fin R → ℝ}
   (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
 
 include ha in
-/-- No assumptions on the rate of play, packet delivery, or the
-correlation between the proposed schedule and request lateness. -/
-theorem lostCredit_rate (hR : 0 < R) :
-    longRun (fun t => ∫⁻ p, lostCredit dep la c hk t p ∂unifiedMeasure) ≤
-      ENNReal.ofReal (creditLimit dep c a) := by
+-- Only the accounting unit varies here. The receiver always uses c.
+private theorem price_erasures (w : Weights) (hR : 0 < R) :
+    longRun (fun t => ∫⁻ p, (w.missed : ℝ≥0∞) * erasures dep la c hk t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (creditLimit dep w a) := by
   let f (i : Fin R) (t : Time) :=
-    ∫⁻ p, (c.missed : ℝ≥0∞) * erasedSlots dep i t p ∂unifiedMeasure
+    ∫⁻ p, (w.missed : ℝ≥0∞) * erasedSlots dep i t p ∂unifiedMeasure
   refine le_trans (b := longRun (fun t => invR * ∑ i, f i t)) ?_ ?_
-  · refine drop_constant (preCaptureMean_ne_top dep c) fun t => ?_
-    have h (p : UnifiedSpace H R) : lostCredit dep la c hk t p ≤
-        invR * ∑ i, (c.missed : ℝ≥0∞) * erasedSlots dep i t p + preCaptureCost dep c p := by
-      unfold lostCredit preCaptureCost
+  · refine drop_constant (preCaptureMean_ne_top dep w) fun t => ?_
+    have h (p : UnifiedSpace H R) : (w.missed : ℝ≥0∞) * erasures dep la c hk t p ≤
+        invR * ∑ i, (w.missed : ℝ≥0∞) * erasedSlots dep i t p + preCaptureCost dep w p := by
+      unfold erasures preCaptureCost
       rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
         World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
       simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← mul_sum,
-        mul_left_comm (c.missed : ℝ≥0∞) invR,← mul_add,← sum_add_distrib]
+        mul_left_comm (w.missed : ℝ≥0∞) invR,← mul_add,← sum_add_distrib]
       exact mul_le_mul_right (mul_le_mul_right
         (sum_le_sum fun i _ => erased_prefix dep i la c hk t p) _) _
     refine (lintegral_mono h).trans_eq ?_
-    have hm (i : Fin R) : Measurable fun p => (c.missed : ℝ≥0∞) * erasedSlots dep i t p :=
+    have hm (i : Fin R) : Measurable fun p => (w.missed : ℝ≥0∞) * erasedSlots dep i t p :=
       measurable_const.mul (measurable_erasedSlots dep i t)
     rw [lintegral_add_right _ (measurable_preCaptureCost dep _),
       lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => hm i),
       lintegral_finsetSum _ fun i _ => hm i]
     rfl
   · unfold creditLimit
-    refine longRun_speakerMean hR (fun i => ?_) (fun i => erasedSlots_rate dep i c (ha i))
+    refine longRun_speakerMean hR (fun i => ?_) (fun i => erasedSlots_rate dep i w (ha i))
     unfold lostCreditLimit
     rw [maxClockLogRateK_eq,outBlock_eq]
-    exact mul_nonneg (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))
+    exact mul_nonneg (mul_nonneg w.missed.coe_nonneg (Nat.cast_nonneg _))
       (Deadline.limit_nonneg dep i (ha i))
+
+include ha in
+/-- No assumptions on the rate of play, packet delivery, or the
+correlation between the proposed schedule and request lateness. -/
+theorem lostCredit_rate (hR : 0 < R) :
+    longRun (fun t => ∫⁻ p, lostCredit dep la c hk t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (creditLimit dep c a) :=
+  price_erasures dep la c hk ha c hR
+
+/-- In slots per speaker-second, independent of the price of a miss. -/
+def erasureLimit (a : Fin R → ℝ) : ℝ :=
+  speakerMean fun i => lostCreditLimit 1 dep.rate (dep.speakerLead i)
+    ((AlgConfig.ofDeployment dep).outBlock i) (a i)
+
+include ha in
+theorem erasure_rate (hR : 0 < R) :
+    longRun (fun t => ∫⁻ p, erasures dep la c hk t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (erasureLimit dep a) := by
+  simpa only [creditLimit,erasureLimit,NNReal.coe_one,ENNReal.coe_one,one_mul] using
+    price_erasures dep la c hk ha {c with missed := 1} hR
 
 def issued (t : Time) : ℝ≥0∞ :=
   ∫⁻ p, issuedCredit dep la c hk t p ∂unifiedMeasure

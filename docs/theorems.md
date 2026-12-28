@@ -2478,9 +2478,81 @@ the frame charge allows at least V (m + b). Since V ≥ v, their sum
 is at least 2 V m. The replay threshold also allows a muted output
 and a skipped source on every tick.
 [`twice_silence_le_upper`](../lean/Unisono/Bellman/Timing.lean)
-proves that the least of the replay, timing and callback rates is at least
+proves that the least of the replay, timing and two callback rates is at least
 twice the cost of silence for every weight vector with one or more
 speakers. These formulas give a **coarse finiteness bound**.
+
+### Pricing muted outputs
+
+Let ρ be the sample rate, κ the physical log-rate bound and u the
+speed bound. In each speaker's prefix let K count outputs, N mutes and
+S extra source frames skipped at restarts. For a nonempty play history,
+[`Restart.advance_le`](../lean/Unisono/Bellman/Restart.lean) gives
+
+`S + (1−u)(K−N−1) ≤ last played position`.
+
+The implemented receiver advances at least 1−u even when a device
+erases intervening commands. Each skipped frame consumes additional
+source advance. The native evaluator checks the whole-frame consequence
+on the prefix including warm-up and excluding drain. The proof uses
+capture and output clocks over the same physical interval. After
+averaging, skips per speaker-second cost at most
+
+`Mδ + M(1−u)μ`, where `δ = ρ(exp(κ) − (1−u)exp(−κ))`.
+
+Here μ is the limsup of expected muted slots per speaker-second,
+M prices missed samples and D prices interruptions. Write J for the
+weighted speed-change bound `stepPrice`. A mute can end one run and
+affect the last continuous pair before it. That change in speed spans
+at least three device periods. Two boundary slots and the integrable
+device startup offset add zero to the long-run rate.
+
+[`controller_le_coverageRate`](../lean/Unisono/Bellman/Timing.lean)
+bounds the controller cost under the full prior by `B + Pμ`, with
+
+    B = Mδ + target overflow + sync + latency + tracking + smooth roughness
+    P = M + D + J/3 + M(1−u).
+
+The frame charge here has no extra payment for unplayed source frames.
+Roughness on uninterrupted triples retains its separate bound.
+[`savings_of_coverage`](../lean/Unisono/Bellman/Timing.lean) requires
+`B + Pμ < Mρ exp(−κ)`. This is a sufficient condition. No nonempty
+region has yet been certified. A sample mean cannot discharge it.
+
+#### What the receiver can forecast
+
+Before each command, `CommandRisk` reads one of two probabilities of
+commanding mute, selected by the preceding command. It updates only
+that entry after the decision. Let N̂ be the sum of these predictions
+per speaker-second and Ĉ the corresponding price, charging M per
+predicted mute and another D after a play command. Both denote the
+limsup of the expected rate. The time cutoff selects which predictions
+count. The predictor never sees that cutoff or the future device mask.
+
+[`Restart.prediction_prefix`](../lean/Unisono/Bellman/Restart.lean)
+bounds the absolute count discrepancy by `commandMass + 1` slots for
+every prefix. This controls the mean count even when individual
+predictions are poor. Let E be the speaker mean of the block size
+times the [first deadline failure bound](#from-issued-plays-to-earned-credit).
+Only an erased play can add a mute to a commanded mute count.
+Consequently `N̂ ≤ μ ≤ N̂ + E`. The fixed discrepancy vanishes.
+The bound `B + P(N̂ + E)` uses a causal forecast for every mute.
+
+The [receiver comparison](../lean/Unisono/Bellman/Receiver.lean)
+uses a smaller interruption charge. At a withheld slot the binary
+service regret is at most M, plus D only if the last command was play.
+At an issued slot the existing device start allowance A applies.
+[`Starts.service_prediction_bounds`](../lean/Unisono/Bellman/Starts.lean)
+therefore bounds the service part removed from `betweenLoss` by
+
+    Ĉ + Mδ + M(1−u)(N̂ + E) + A.
+
+The opposite endpoint is the positive part of the receiver's
+conditional advantage on withheld slots, taken before averaging.
+It bounds this binary service term only. Playing may require unavailable
+audio. `excess_le_receiver_prediction` retains the sender and residual
+continuation losses. Neither the predictor's mean price nor those
+losses have a small certified upper bound.
 
 ### Crediting actual playback
 
@@ -2496,8 +2568,8 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart rate and the four analytic rates before subtracting the
-comparator floor. Separately, `commandRate_eq` keeps the other four
+the restart rate, the mute-based bound and the four analytic rates
+before subtracting the comparator floor. Separately, `commandRate_eq` keeps the other four
 costs on the original playback and charges restarts at their actual
 cost. It gives an equivalent formula for the controller's cost, so
 including it in that minimum would recover the original cost.

@@ -150,11 +150,17 @@ an entire uninterrupted run. All three calculations reserve enough
 to repay the deduction on skipped frames. The `Bellman timing guard`
 line uses the smallest resulting charge.
 
-`Bellman callback output` reports a separate bound using the maximum
-number of breaks permitted in each device callback. The long-run
-comparison uses the least of the replay, timing and callback bounds.
-All three still allow a missed slot and a skipped source frame on
-every tick.
+`Bellman callback output` uses the maximum number of breaks per
+device callback. `Bellman run output` also uses the first deadline
+in each callback. Even the smallest of the four fully evaluated upper
+bounds is at least twice the cost of silence.
+
+`Bellman coverage` prices [actual muted outputs](docs/theorems.md#pricing-muted-outputs)
+and limits restart skips using the source advance left after playback.
+It reports the fixed cost per second, the additional cost per muted
+slot and the mute rate that would suffice to beat silence. A rate of
+`none` means the fixed cost already exhausts the budget. The full-prior
+mute rate is still open. The threshold says nothing about audibility.
 
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also

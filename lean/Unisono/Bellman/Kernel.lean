@@ -1182,6 +1182,32 @@ def startTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeigh
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
+/-- Fastest possible capture minus the minimum source advance if
+all outputs play at the slowest allowed pace and device clock. -/
+def restartSkipRate (rate u m : K) : K :=
+  sMul m (captureDeficit rate u)
+
+/-- The source advance lost at a muted slot can reappear as extra
+skips when playback resumes. -/
+def skipPerMute (u m : K) : K := sMul m (sSub s1 u)
+
+/-- One muted output can end one run and close the last continuous
+pair before it. The corresponding speed change spans at least three
+device periods. Uninterrupted triples have a separate rate. -/
+def mutePrice (rate u : K) (c : EvalWeights K) : K :=
+  sAdd (sAdd (sAdd c.missed c.discontinuities)
+    (sDiv (stepPrice rate u c) (sAdd (sAdd s1 s1) s1))) (skipPerMute u c.missed)
+
+/-- Cost remaining before any charge for actual muted outputs.
+The timing charge uses no supplement for unplayed source frames. -/
+def coverageFixed (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) : K :=
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  let (sync, latency, tracking) := timingCharges cfg p c pi pairs
+  let skip := restartSkipRate cfg.rate p.knobs.speedBound c.missed
+  sAdd (sAdd (sAdd skip tail) (sAdd (sAdd sync latency) tracking))
+    (sMul c.roughness (smoothRoughRate cfg p))
+
 end RunTiming
 
 /-- Six independent marks must lie within one standard deviation.

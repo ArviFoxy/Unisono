@@ -420,6 +420,14 @@ private theorem interior_unplayed {f : ℕ → Option ℝ}
   rw [Option.some.inj (ha.symm.trans hl), Option.some.inj (hb.symm.trans hy)] at hab
   exact hab.not_ge hgap
 
+/-- Extra source-frame misses on slots that actually play. -/
+def Gap.skips (N : ℕ) (f : ℕ → Option ℝ) : ℝ :=
+  ∑ k ∈ range N, if (f k).isSome then (missedAt f k : ℝ) else 0
+
+def Gap.mute (f : ℕ → Option ℝ) (k : ℕ) : ℝ := if (f k).isSome then 0 else 1
+
+def Gap.mutes (N : ℕ) (f : ℕ → Option ℝ) : ℝ := ∑ k ∈ range N, Gap.mute f k
+
 /-- The cursor counts uncovered source frames strictly below the last
 played position rounded down. It is only used for analysis. -/
 private def cursor (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=
@@ -578,11 +586,11 @@ private def outputBill (w : World H R) (f : Fin R → ℕ → Option ℝ) (r : F
     c.discontinuities * (discontinuityAt (f r) k : ℝ)
 
 include hk in
-private theorem outputBill_le (k : ℕ) :
-    outputBill c byRuns (W) F r k + c.missed * cursor (F r) k ≤
+private theorem outputBill_exact (k : ℕ) :
+    outputBill c byRuns (W) F r k ≤
       slotCost c.missed c.discontinuities (billedStep byRuns J (F r (k+2)).isSome)
         (F r k).isSome (F r (k+1)).isSome +
-        c.missed * cursor (F r) (k+1) := by
+        c.missed * (if (F r k).isSome then (missedAt (F r) k : ℝ) else 0) := by
   have mono : ∀ ⦃i k x y⦄, i < k → F r i = some x → F r k = some y → x < y :=
     fun {_ _ _ _} => unifiedTightSolution_plays_strictMono dep la c kn hk.speedBound_nonneg
       hk.speedBound_lt_one (W) la r
@@ -592,24 +600,43 @@ private theorem outputBill_le (k : ℕ) :
   cases hx : F r k with
   | none =>
     have hb : ¬ PlaysContinuously (F r) k := by simp [PlaysContinuously,hx]
-    simp [zero hb,discontinuityAt,hx,Spec.missedAt_of_none hx,slotCost,cursor,
-      lastPlayed_succ_none hx]
+    simp [zero hb,discontinuityAt,hx,Spec.missedAt_of_none hx,slotCost]
   | some x =>
-    have hs := mul_le_mul_of_nonneg_left
-      (skip_le (fun _ _ h => (S).nonneg_of_plays (W) la h) mono hx) c.missed.coe_nonneg
     cases hy : F r (k+1) with
     | none =>
       have hb : ¬ PlaysContinuously (F r) k := by simp [PlaysContinuously,hy]
       simp [zero hb,discontinuityAt,hx,hb,slotCost]
-      linarith only [hs]
+      exact (add_comm ..).le
     | some y =>
       have hu := (abs_le.mp (unifiedTightSolution_adj_step dep la c kn
         hk.speedBound_nonneg (W) la r hx hy)).2
       have hc : PlaysContinuously (F r) k :=
         ⟨x,y,hx,hy,mono k.lt_succ_self hx hy,by linarith only [hu,hk.speedBound_lt_one]⟩
       have hr := billed_step_le dep la c hk p r byRuns k hx hy
-      simp [discontinuityAt,hc,slotCost]
-      linarith only [hs,hr]
+      simp [discontinuityAt,hc,slotCost,hx]
+      linarith only [hr]
+
+include hk in
+private theorem skipped_step (k : ℕ) :
+    (if (F r k).isSome then (missedAt (F r) k : ℝ) else 0) + cursor (F r) k ≤
+      cursor (F r) (k+1) := by
+  cases hx : F r k with
+  | none => simp [cursor,lastPlayed_succ_none hx]
+  | some x =>
+    exact skip_le (fun _ _ h => (S).nonneg_of_plays (W) la h)
+      (fun {_ _ _ _} => unifiedTightSolution_plays_strictMono dep la c kn hk.speedBound_nonneg
+        hk.speedBound_lt_one (W) la r) hx
+
+include hk in
+private theorem outputBill_le (k : ℕ) :
+    outputBill c byRuns (W) F r k + c.missed * cursor (F r) k ≤
+      slotCost c.missed c.discontinuities (billedStep byRuns J (F r (k+2)).isSome)
+        (F r k).isSome (F r (k+1)).isSome +
+        c.missed * cursor (F r) (k+1) := by
+  have h := outputBill_exact dep la c hk p r byRuns k
+  have hs := mul_le_mul_of_nonneg_left (skipped_step dep la c hk p r k) c.missed.coe_nonneg
+  rw [mul_add] at hs
+  exact (add_le_add_left h _).trans (by rw [add_assoc]; exact add_le_add le_rfl hs)
 
 variable (mode : OutputCharge)
 
@@ -1175,6 +1202,64 @@ theorem outputs_le (T : Time) :
   rw [one_mul, ENNReal.ofReal_add c.missed.coe_nonneg (outputPrice_nonneg dep c _),
     ENNReal.ofReal_coe_nnreal,add_mul]
   ac_rfl
+
+section MuteBill
+
+local notation "exitFee" => (c.missed : ℝ) + c.discontinuities + J / 3
+
+omit [DecidableEq H] pop in
+private theorem next_mute (f : ℕ → Option ℝ) (K n : ℕ) :
+    ∑ k ∈ range K, Gap.mute f (k+n) ≤ Gap.mutes K f + n := by
+  induction n with
+  | zero => simp [Gap.mutes]
+  | succ n ih =>
+    have he := sum_range_succ' (fun k => Gap.mute f (k+n)) K
+    rw [sum_range_succ] at he
+    simp only [Nat.add_right_comm _ 1 n] at he
+    rw [Nat.cast_succ]
+    simp only [← Nat.add_assoc]
+    have h0 : 0 ≤ Gap.mute f (0+n) := by unfold Gap.mute; split <;> norm_num
+    have h1 : Gap.mute f (K+n) ≤ 1 := by unfold Gap.mute; split <;> norm_num
+    linarith only [he,ih,h0,h1]
+
+include hk in
+private theorem bill_to_mute (k : ℕ) :
+    outputBill c true (W) F r k ≤
+      (c.missed : ℝ) * (if (F r k).isSome then (missedAt (F r) k : ℝ) else 0) +
+      c.missed * Gap.mute (F r) k + c.discontinuities * Gap.mute (F r) (k+1) +
+      J / 3 * Gap.mute (F r) (k+2) := by
+  refine (outputBill_exact dep la c hk p r true k).trans ?_
+  have hj := step_nonneg dep c kn.speedBound
+  unfold Gap.mute
+  cases (F r k).isSome <;> cases (F r (k+1)).isSome <;> cases (F r (k+2)).isSome <;>
+    simp only [slotCost,billedStep,Bool.false_eq_true,↓reduceIte,mul_one,mul_zero] <;>
+    linarith only [hj,c.discontinuities.coe_nonneg]
+
+include hk in
+/-- The last two slots can be affected by a mute beyond the horizon.
+Their combined allowance is constant in the length of the prefix. -/
+private theorem mute_bill (K : ℕ) :
+    ∑ k ∈ range K, outputBill c true (W) F r k ≤
+      c.missed * Gap.skips K (F r) + exitFee * (Gap.mutes K (F r) + 2) := by
+  refine (sum_le_sum fun k _ => bill_to_mute dep la c hk p r k).trans ?_
+  simp only [sum_add_distrib,← mul_sum,Gap.skips]
+  have hd := mul_le_mul_of_nonneg_left (next_mute (F r) K 1) c.discontinuities.coe_nonneg
+  have hj := step_nonneg dep c kn.speedBound
+  have he := mul_le_mul_of_nonneg_left (next_mute (F r) K 2) (div_nonneg hj (by norm_num : (0:ℝ) ≤ 3))
+  simp only [Gap.mutes,Nat.cast_one,Nat.cast_ofNat] at hd he ⊢
+  linarith only [hd,he,c.discontinuities.coe_nonneg,c.missed.coe_nonneg]
+
+include hk in
+theorem mute_outputs_le (K : ℕ) :
+    c.roughness * (∑ k ∈ range K, billedRoughness true (W) F r k) +
+      c.missed * (∑ k ∈ range K, (missedAt (F r) k : ℝ≥0∞)) +
+      c.discontinuities * (∑ k ∈ range K, (discontinuityAt (F r) k : ℝ≥0∞)) ≤
+    ENNReal.ofReal (c.missed * Gap.skips K (F r) + exitFee * (Gap.mutes K (F r) + 2)) := by
+  have h := ENNReal.ofReal_le_ofReal (mute_bill dep la c hk p r K)
+  rw [ENNReal.ofReal_sum_of_nonneg (fun k _ => outputBill_nonneg c r true (W) F k)] at h
+  simpa only [outputBill_ofReal dep la c hk p r true, sum_add_distrib,← mul_sum] using h
+
+end MuteBill
 
 section Refresh
 local notation "C" => EvalWeights.ofWeights c

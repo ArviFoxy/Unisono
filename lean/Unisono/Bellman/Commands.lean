@@ -634,7 +634,7 @@ def commandServiceRate : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, commandPrefix dep la c hk t p ∂unifiedMeasure
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem average_le {a b : Fin R → ℝ} {e : ℝ}
+theorem command_average_le {a b : Fin R → ℝ} {e : ℝ}
     (h : ∀ r, a r ≤ b r + e) :
     (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (a r) ≤
       (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (b r) + ENNReal.ofReal e := by
@@ -659,7 +659,7 @@ theorem commandPrefix_bounds (T : Time) (p : UnifiedSpace H R) :
   have hp (r) := commandService_bounds dep la c hk p r (n r)
   constructor
   · rw [← add_assoc]
-    refine h.2.trans (add_le_add (average_le ?_) le_rfl)
+    refine h.2.trans (add_le_add (command_average_le ?_) le_rfl)
     intro r
     have hr := (hp r).1
     exact sub_le_iff_le_add'.mp (by rw [← neg_sub]; exact neg_le.mp hr)
@@ -667,7 +667,7 @@ theorem commandPrefix_bounds (T : Time) (p : UnifiedSpace H R) :
     have hs : ∀ r, commandService dep la c hk p r (n r) ≤
         cost r + (commandMass dep kn+1 : ℝ)*c.missed :=
       fun r => sub_le_iff_le_add'.mp (hp r).2
-    exact (average_le hs).trans (add_le_add h.1 le_rfl)
+    exact (command_average_le hs).trans (add_le_add h.1 le_rfl)
 
 omit [Fintype H] [DecidableEq H] pop in
 private theorem transfer_rate {f g w : Time → UnifiedSpace H R → ℝ≥0∞}

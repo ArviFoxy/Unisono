@@ -649,6 +649,8 @@ structure SpeakerScore where
   carry : Nat := 0
   validResume : Bool := true
   prefixMissed : Nat := 0
+  prefixSkipped : Nat := 0
+  prefixLast : Float := -1
   prefixBreaks : Nat := 0
   -- A continuous step before stop set a new record and crossed this frame.
   ground : ByteArray := ByteArray.empty
@@ -668,6 +670,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut inWindowGap := 0
   let mut skipped := 0
   let mut prefixMissed := 0
+  let mut prefixSkipped := 0
+  let mut prefixLast := -1.0
   let mut prefixBreaks := 0
   let mut record := 0.0
   let mut ground := ByteArray.empty
@@ -704,7 +708,10 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
       continue
     inWindowGap := 0
     let extra := if last ≥ 0 then extraMissed last y gap else 0
-    if t < w.stop then prefixMissed := prefixMissed + extra
+    if t < w.stop then
+      prefixMissed := prefixMissed + extra
+      prefixSkipped := prefixSkipped + extra
+      prefixLast := y
     if inside && last ≥ 0 then
       skipped := skipped + extra
       if gap > 0 then
@@ -757,7 +764,18 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry,prefixMissed,prefixBreaks,ground,frameFrontier last⟩
+    valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,prefixBreaks,ground,frameFrontier last⟩
+
+/-- Whole-frame check of the source advance inequality, including
+warm-up and excluding the drain. A restart can use an arbitrarily
+large jump when there is enough source material. -/
+def SpeakerScore.restartFits (s : SpeakerScore) (u : Float) (slots : Nat) : Bool :=
+  let plays := slots - (s.prefixMissed - s.prefixSkipped)
+  let advance := s.prefixSkipped.toFloat + (plays - 1).toFloat * (1-u)
+  s.prefixSkipped ≤ s.prefixMissed && s.prefixMissed - s.prefixSkipped ≤ slots &&
+    (if plays == 0 then s.prefixSkipped == 0 && s.prefixLast < 0
+     else s.prefixLast ≥ 0 && advance < (natFloor s.prefixLast + 1).toFloat)
+
 
 def Timeline.before (d : Timeline) (stop : Float) : Nat := Id.run do
   let mut lo := 0
@@ -4434,6 +4452,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     outputs := outputs.push ys
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
+    unless score.restartFits params.knobs.speedBound (d.line.before w.stop) do
+      throw s!"Excess restart skips on speaker {r.val}, skipped={score.prefixSkipped}"
     if w.warm == 0 && score.prefixMissed != score.muted + score.skipped then
       throw "Prefix score omitted missed outputs"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
@@ -6539,6 +6559,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     handoversThrough cfg block == 2 && handoversThrough cfg (2 * block) == 3)
     "the handover cutoff must round up and include clock drift"
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
+  let warmPrefix := scoreSpeaker 1 line line (floats [0,1,-1,5,6,7,8,9]) ⟨4,4,2⟩
+  check (warmPrefix.skipped == 0 && warmPrefix.prefixSkipped == 2 && warmPrefix.prefixLast == 5 &&
+      warmPrefix.restartFits 0 4 && !({warmPrefix with prefixLast := 3}).restartFits 0 4)
+    "prefix accounting includes pre-window restarts and excludes drain positions"
   let silent := floats [0,-1,2]
   check (samePlayback silent (floats [0,-1,2,3]) 3 &&
     !samePlayback silent (floats [0,1,2,3]) 3 && !samePlayback silent (floats [0,-1]) 3)
@@ -8105,6 +8129,18 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     0 ≤ skips && skips ≤ full
   let upper := if usable then min replay (min timed (min refresh started)) else replay
   if usable then
+    let skipRate := restartSkipRate rate u c.missed
+    let fixed := coverageFixed cfg p c pi pairs
+    let price := mutePrice rate u c
+    let margin := c.missed * rate * Float.exp (-maxClockLogRateK) - fixed
+    unless fixed.isFinite && price.isFinite && 0 ≤ fixed && 0 ≤ price &&
+        fixed == skipRate + targetTail + (sync + latency + tracking) + smooth &&
+        price == c.missed + c.discontinuities + step / 3 + c.missed * (1-u) do
+      throw (IO.userError s!"Invalid mute comparison for {label}")
+    let room := if margin > 0 && price > 0 then s!"< {fmtF (margin / price) 6} /s"
+      else "none"
+    IO.println (s!"{label} Bellman coverage skip base /s {fmtF skipRate 6} fixed /s {fmtF fixed 6} price per mute {fmtF price 9} " ++
+      s!"sufficient mute rate {room} (actual prior rate open)")
     unless started.isFinite && started == startOutput + targetTail + frames &&
         playbackRateCap c.missed rate ≤ startOutput &&
         startOutput ≤ refreshed + 1e-10*(1+refreshed) do

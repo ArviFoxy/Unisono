@@ -461,9 +461,6 @@ def state (f : ℕ → Option ℝ) : ℕ → Bool
 
 def stop (x : ℕ → Bool) (k : ℕ) : ℝ := if x k && !x (k+1) then 1 else 0
 
-def skips (f : ℕ → Option ℝ) : ℝ :=
-  ∑ k ∈ range N, if (f k).isSome then (missedAt f k : ℝ) else 0
-
 private theorem stop_le (f : ℕ → Option ℝ) (k : ℕ) :
     stop (state f) (k+1) ≤ (discontinuityAt f k : ℝ) := by
   unfold stop

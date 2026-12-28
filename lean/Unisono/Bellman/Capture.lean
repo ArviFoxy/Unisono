@@ -312,12 +312,12 @@ private theorem sum_ge (T : ℝ) {z : ℝ} (hz : 0 ≤ z) :
 
 open Arrival (holeLoss holeLoss_pos)
 
-private def lateStart : ℝ :=
+def lateStart : ℝ :=
   ∑ j : Fin R, max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device j))
 
 
 omit [DecidableEq H] pop in
-private theorem deficit_eq :
+theorem deficit_eq :
     captureDeficit dep.rate u = fast - (1-u)*slow := by rw [← maxClockLogRateK_eq]; rfl
 
 private theorem gap_le {T : ℝ} (hT : 0 < T) (hu : u < 1) :
@@ -690,7 +690,7 @@ private theorem bonusSum_mean (v w T : ℝ) :
   simp only [(bonus_mean dep c v w _).2, sum_const, card_range, nsmul_eq_mul]
 
 omit [DecidableEq H] [TimingSupport pop] in
-private theorem lateStart_integrable : Integrable (lateStart dep) unifiedMeasure := by
+theorem lateStart_integrable : Integrable (lateStart dep) unifiedMeasure := by
   refine integrable_finsetSum _ fun j _ => ?_
   have hs : MeasurePreserving (Prod.snd : UnifiedSpace H R → DynSpace H R)
       unifiedMeasure dynMeasure := measurePreserving_snd
@@ -788,7 +788,7 @@ theorem captureTargetRate_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u)
     (arrivalLimit_le_rootLimit dep la c u L hu hu')
 
 omit [DecidableEq H] pop in
-private theorem deficit_pos (hu : 0 ≤ u) : 0 < captureDeficit dep.rate u := by
+theorem deficit_pos (hu : 0 ≤ u) : 0 < captureDeficit dep.rate u := by
   rw [deficit_eq]
   have h := mul_lt_mul_of_pos_right
     (Real.exp_lt_exp.mpr (neg_lt_self maxClockLogRate_pos)) dep.rate_pos

@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.FirstLate
 public import Unisono.Bellman.Decision
+public import Unisono.Bellman.Restart
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 
 /-!
@@ -636,5 +637,123 @@ theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
   refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
   rw [receiver_eq dep i la c hk t p]
   exact ENNReal.ofReal_add_le
+
+/-- Remaining issue decisions, priced only where the receiver did
+not request play. A position need not have been feasible. -/
+def withheldRate : ℝ≥0∞ :=
+  longRun fun t => invR * ∑ i, ∑' k, ENNReal.ofReal
+    (Selection.opportunity (Decision.withheldGain dep la c hk t i k))
+
+private theorem service_branches (t : Time) :
+    (∫⁻ p, receiverLossPrefix dep la c hk t p ∂unifiedMeasure) =
+      (invR * (∑ i, ∑' k, ENNReal.ofReal
+        (Selection.opportunity (Decision.withheldGain dep la c hk t i k))) +
+        ∫⁻ p, paidPrefix dep la c kn t p ∂unifiedMeasure) +
+        ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure := by
+  rw [receiverLossPrefix_integral, (paid_integral dep la c hk t).2, ← mul_add, ← sum_add_distrib]
+  refine congrArg (· + _) (congrArg _ (sum_congr rfl fun i _ => ?_))
+  rw [← tsum_add]
+  refine tsum_congr fun k => ?_
+  rw [Decision.mean_slot_branches dep la c hk t i k]
+  exact ENNReal.ofReal_add (integral_nonneg fun _ => le_max_left ..)
+    (integral_nonneg fun _ => le_max_left ..)
+
+/-- Price the difference between the unissued branch and the actual
+service excess. The skip charge retains the full-prior mute rate. -/
+theorem service_withheld_bounds (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (withheldRate dep la c hk)
+      (withheldRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n) +
+        Restart.skipBudget dep la c kn) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  simp only [service_branches]
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun _ =>
+      ENNReal.div_le_div_right ((le_add_right le_rfl).trans (le_add_right le_rfl)) _)
+  refine (longRun_add_le _ _).trans (add_le_add ?_ (Restart.skipRate_le dep la c hk))
+  exact (longRun_add_le _ _).trans (add_le_add le_rfl (paidRate_le dep la c hk hR ha n))
+
+local notation "q" => skipPerMute kn.speedBound M
+local notation "mass" => commandMass dep kn
+
+/-- A stop can only have its full price when the preceding command
+was play. A long commanded mute pays only M per additional sample. -/
+private theorem withheld_le_command (t : Time) (p : UnifiedSpace H R) (k : ℕ) :
+    (if (cmd p) (k+1) then 0 else slotLoss dep la c (kn := kn) t r k p) ≤
+      Gap.charge M D ((cmd p) k) ((cmd p) (k+1)) := by
+  have hv := (Gap.premium_mem (gate p) (K t p) c.missed.coe_nonneg
+    c.discontinuities.coe_nonneg (k+1)).1
+  have hm := c.missed.coe_nonneg
+  have hd := c.discontinuities.coe_nonneg
+  rw [Gap.charge,slotLoss_eq,commandState_played dep la c hk p r]
+  cases hn : (cmd p) (k+1)
+  · cases hb : (cmd p) k <;>
+      simp only [hn,hb,Bool.false_eq_true,↓reduceIte,Bool.false_and,Bool.true_and] <;>
+      split_ifs <;> first | apply max_le <;> linarith only [hv,hm,hd]
+                          | linarith only [hv,hm,hd]
+  · exact le_rfl
+
+def forecast (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  invR * ∑ i, ENNReal.ofReal (CommandRisk.forecast mass
+    (commandState dep la c hk p i) M D (speakerSampleCount dep p i t))
+
+def forecastRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, forecast dep la c hk t p ∂unifiedMeasure
+
+private theorem remaining_prefix (t : Time) (p : UnifiedSpace H R) :
+    remaining dep r la c hk t p ≤
+      CommandRisk.forecast mass (cmd p) M D (K t p) +
+        M * Gap.skips (K t p) ((S).plays (W p) la r) + commandReserve M D mass := by
+  rw [add_right_comm]
+  refine add_le_add (le_trans ?_ (sub_le_iff_le_add'.mp
+    (CommandRisk.bounds mass (cmd p) c.missed.coe_nonneg c.discontinuities.coe_nonneg (K t p)).2)) le_rfl
+  exact sum_le_sum fun k _ => withheld_le_command dep r la c hk t p k
+
+private theorem remaining_forecast :
+    remainingRate dep la c hk ≤ forecastRate dep la c hk + Restart.skipBudget dep la c kn := by
+  have h (t : Time) (p : UnifiedSpace H R) :
+      invR * ∑ i, ENNReal.ofReal (remaining dep i la c hk t p) ≤
+      (forecast dep la c hk t p + Restart.debit dep la c kn q t p) +
+        ENNReal.ofReal (commandReserve M D mass) := by
+    refine (command_average_le (fun i => remaining_prefix dep i la c hk t p)).trans
+      (add_le_add (le_trans ?_ (add_le_add le_rfl (Restart.skipPrefix_le dep la c hk t p))) le_rfl)
+    unfold forecast skipPrefix
+    rw [← mul_add,← sum_add_distrib]
+    exact mul_le_mul_right (sum_le_sum fun _ _ => ENNReal.ofReal_add_le) _
+  have h' := rate_le_of_prefix ENNReal.ofReal_ne_top h
+  simp only [lintegral_add_right' _ (Restart.debit_aemeasurable dep la c (kn := kn) q _)] at h'
+  exact h'.trans ((longRun_add_le _ _).trans
+    (add_le_add le_rfl (Restart.debit_rate dep la c (kn := kn) q)))
+
+/-- All remaining policy-dependent terms in this service bound are
+computed from earlier command bits. The other terms price starts near
+device closures, clock drift and the loss of issued play commands. -/
+def forecastBudget (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ≥0∞ :=
+  forecastRate dep la c hk +
+    (ENNReal.ofReal (restartSkipRate dep.rate kn.speedBound M) +
+      ENNReal.ofReal q * (Restart.predictionRate dep la c hk + ENNReal.ofReal (erasureLimit dep a))) +
+    ENNReal.ofReal (meanLimit dep c a n)
+
+/-- Value of the positive posterior advantage on unissued slots.
+The binary comparison omits audio availability, so some of those
+play decisions can be infeasible in the original control problem. -/
+def posteriorWithheldRate : ℝ≥0∞ :=
+  longRun fun t => invR * ∑ i, ∑' k, ENNReal.ofReal
+    (Selection.opportunity (Decision.withheldPosterior dep la c hk t i k))
+
+theorem service_prediction_bounds (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (posteriorWithheldRate dep la c hk)
+      (forecastBudget dep la c hk a n) := by
+  constructor
+  · refine le_trans ?_ (service_withheld_bounds dep la c hk hR ha n).1
+    exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (mul_le_mul_right (sum_le_sum fun i _ => tsum_le_tsum fun k =>
+        ENNReal.ofReal_le_ofReal (Decision.withheld_bounds dep la c hk t i k).1) _) _)
+  · exact (service_bounds dep la c hk hR ha n).2.trans (add_le_add
+      ((remaining_forecast dep la c hk).trans (add_le_add le_rfl (add_le_add le_rfl
+        (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR ha).2 _)))) le_rfl)
 
 end Unisono.Solutions.Tight.Bellman.Starts
