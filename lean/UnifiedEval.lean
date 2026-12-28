@@ -3185,8 +3185,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   -- This matches the sender interval charged in Bellman.Timer. A
   -- target update or clock reply outside a rollover incurs no margin.
   if timerCommitted old st then
-    let predicted := timerGain cfg p old st (timerProposal cfg p old st)
-    msg := msg ++ s!" timerGain={predicted} timerMargin={timerMargin price predicted}"
+    let alternative := timerProposal cfg p old st
+    let predicted := timerGain cfg p old st alternative
+    let rounding := timerRounding cfg p old st alternative
+    msg := msg ++ s!" timerGain={predicted} timerMargin={timerMargin price predicted} timerRounding={rounding} timerDecisionRounding={timerDecisionRounding predicted rounding}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := risks.getD r.val []
@@ -5405,6 +5407,17 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
     "a timer proposal uses the completed feedback history and the same fractional descent floor"
   let replacement := [(0,kn.maxLat),(1,kn.maxLat/2)]
   let estimate := timerGain cfg short ready rolled replacement
+  let reports := (decisionStats short ready rolled 0).total
+  let charged := reportRounding cfg short 0 reports
+  let distinct := {rolled with levels := [(0,0),(1,kn.maxLat/2)]}
+  let halfBin := gridPoint (max 1 kn.latGrid) kn.maxLat 1 / 2
+  check (0 < halfBin && 0 < charged && timerRounding cfg short ready rolled rolled.levels == 0 &&
+      timerRounding cfg short ready distinct replacement == charged &&
+      timerRounding cfg short ready distinct [(0,halfBin),(1,kn.maxLat/2)] == 0)
+    "one changed bin pays two endpoints averaged over both speakers, and equal bins cancel"
+  check (timerDecisionRounding (2 : Float) 1 == 0 && timerDecisionRounding (-2 : Float) 2 == 0 &&
+      timerDecisionRounding (0 : Float) 2 == 2 && timerDecisionRounding (-1 : Float) 2 == 1)
+    "rounding can only contribute the part beyond the observed margin"
   check (estimate != 0 && timerGain cfg short ready rolled rolled.levels == 0 &&
       timerGain cfg short ready {rolled with levels := replacement} rolled.levels == -estimate &&
       timerMargin (1 : Float) (-2) == 1 && timerMargin (1 : Float) 2 == 0 &&
@@ -6153,6 +6166,11 @@ private def testRenewalForecast (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPa
     denom ≤ unrounded && unrounded < denom+1
   check (k < mass && valid mass && !valid (mass+1) && !valid (mass-1))
     "effective remote count must round the total exposure down by less than one block"
+  let size := (n+mass).toFloat
+  let expected := forecastMissPrice cfg p * (n.toFloat/size - n.toFloat/(size+1))
+  check (reportRounding localCfg p 0 n == 0 && reportRounding cfg p 0 0 == 0 &&
+      close (reportRounding cfg p 0 n) expected && 0 < expected)
+    "a remote price uses precisely one reciprocal step, with no local or empty-window debit"
   let filled := (AlgSpeakerStats.empty kn.latGrid)
   let a := {filled with total := n, counts := filled.counts.set 0 n}
   let b := {filled with total := n, unrecovered := n}
@@ -8679,13 +8697,15 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   let denom := (n+mass).toFloat
   let share := mass.toFloat / denom
   let rounding := n.toFloat / (denom * (denom+1))
-  let price := forecastMissPrice cfg p
+  let priced := reportRounding cfg p r n
+  let cap := timerRoundingCap cfg p
   unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
-      k ≤ mass && share ≤ 1 && rounding.isFinite && (rounding * price).isFinite do
-    throw (IO.userError "Nonfinite forecast exposure or block count")
+      k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && 2*priced ≤ cap && cap.isFinite do
+    throw (IO.userError "Invalid forecast exposure, block count or rounding bound")
   IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
     s!"base {k} effective {mass} prior share {fmtF share 9} " ++
-    s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF (rounding*price) 6}")
+    s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
+    s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List PlaybackSample) := do
