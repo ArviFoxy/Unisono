@@ -1096,6 +1096,52 @@ Here `waitRate` is the long-run rate of the waiting allowances. This
 bounds the error of the accounting. Comparing complete policies still
 requires pricing how their decisions change later states.
 
+#### When the callback cannot stay in play
+
+Suppose the previous output played position x, the next request is
+timely, and its n output slots are in the scored prefix. Let ℓ be
+the resampler lookahead in frames and u the fractional speed limit.
+[`bufferBarrier`](../lean/Unisono/Bellman/Kernel.lean) checks for a
+missing source block's first frame in
+
+`[x + ℓ, x + ℓ + n(1 − u))`.
+
+The full transport at the request includes recovered frames, even
+ones that the controller might since have evicted. The test is
+sufficient. Testing only block starts can miss other obstructions.
+
+[`Buffer.forced`](../lean/Unisono/Bellman/Buffer.lean) proves that
+continuous playback must advance by at least n(1 − u) frames. It
+cannot jump over a missing frame's open resampler window in a
+continuous step of length less than two, since ℓ is at least one.
+A frame exactly at the far endpoint need never be read. A mute or
+a discontinuous jump costs a break at k and at least one miss at k+1.
+[`asked_and_held_of_plays`](../lean/Unisono/Solutions/Adaptive/CodedActions.lean)
+ties the available frames to that precise request.
+
+`Buffer.counts` assigns distinct transitions to different callbacks.
+All charged misses occur in timely slots. With A late slots, B flagged
+callbacks, miss weight M and break weight D, the service bill is at least
+
+`max(callbackBill, M × A + (M + D) × B)`.
+
+The maximum prevents counting breaks twice. Take it separately for
+each speaker, then average. The native evaluator also requires the
+previous slot and the complete callback to lie in the scored window.
+It checks that each flagged callback has a break and that the combined
+lower bound fits the actual service bill.
+
+[`Buffer.floorPrice_le`](../lean/Unisono/Bellman/Buffer.lean) uses
+the same clipping, horizon and full prior as the Bellman price.
+[`Timer.charge_le_reserve`](../lean/Unisono/Bellman/Timer.lean)
+limits the value of a change to the fixed-action price less the
+infimum of this lower bound over the alternative continuations.
+Each alternative uses its **own** previous positions and arrivals.
+The controller never receives this diagnostic. The cap can only
+reduce the existing timer charge, so the uniform accumulation bound
+below still holds. A replay cannot establish a numerical improvement
+after the policy search.
+
 #### Selecting a delay at a sender timer
 
 [`Timer.actions`](../lean/Unisono/Bellman/Timer.lean) recovers the

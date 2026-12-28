@@ -26,6 +26,29 @@ in this relaxation. Ties favor playback. -/
 def gapAction (miss : K) (closed playing : Bool) (forecast : K) : Bool :=
   !closed && (playing || AlgScalar.le forecast miss)
 
+/-- A missing frame inside the minimum forward sweep makes unbroken
+playback impossible in this callback. A frame exactly at the far
+lookahead boundary is still outside the open resampler window. -/
+def crossesAbsent (u x : K) (la n frame : Nat) : Bool :=
+  let start := sAdd x (AlgScalar.ofNat la)
+  let finish := sAdd start (sMul (AlgScalar.ofNat n) (sSub s1 u))
+  AlgScalar.le start (AlgScalar.ofNat frame) && AlgScalar.lt (AlgScalar.ofNat frame) finish
+
+/-- Only probe the leading frame of each source block. A positive
+witness is sufficient even without assuming atomic delivery. -/
+def bufferBarrier (u x : K) (la n block : Nat) (held : Nat → Bool) : Bool :=
+  let start := sAdd x (AlgScalar.ofNat la)
+  let finish := sAdd start (sMul (AlgScalar.ofNat n) (sSub s1 u))
+  let lo := AlgScalar.floorNat start / block
+  let hi := AlgScalar.floorNat finish / block
+  (List.range' lo (hi + 1 - lo)).any fun b =>
+    crossesAbsent u x la n (b * block) && !held (b * block)
+
+/-- A late output always costs a miss. Each witnessed *timely*
+callback costs a break and a separate miss. -/
+def bufferBill (miss stop : K) (late barriers : Nat) : K :=
+  sAdd (sMul miss (AlgScalar.ofNat late)) (sMul (sAdd miss stop) (AlgScalar.ofNat barriers))
+
 /-- A receiver can observe the sequence of positions it issues, even
 when a late callback prevents the device from playing them. Keep two
 probabilities of issuing silence, indexed by the preceding command. -/

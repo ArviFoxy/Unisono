@@ -117,8 +117,9 @@ private theorem coded_askedNext_step (σ : CodedSolution H R Msg) (w : World H R
             | none => left; rfl
             | some u => left; exact congrFun (coded_handle_askedNext σ w lookahead _ _ _ _) r
 
-/-- **Where a played sample comes from** (`exists_asked_step_of_plays`). -/
-theorem exists_asked_step_of_plays (σ : CodedSolution H R Msg) (w : World H R)
+/-- The request which authorized playback and the frames held then,
+before any later delivery can change the available positions. -/
+theorem asked_and_held_of_plays (σ : CodedSolution H R Msg) (w : World H R)
     (lookahead : ℕ+) {r : Fin R} {k : ℕ} {x : ℝ} (hx : σ.plays w lookahead r k = some x) :
     ∃ b n, k ∈ (w.speaker r).block b
       ∧ (σ.states w lookahead n).askedNext r = b
@@ -126,7 +127,9 @@ theorem exists_asked_step_of_plays (σ : CodedSolution H R Msg) (w : World H R)
           (σ.states w lookahead n).toState.due = some (.asked r b)
       ∧ (σ (w.host r) ((σ.states w lookahead n).views (w.host r) ++
           [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
-            .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k = some x := by
+            .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k = some x
+      ∧ ∀ f : ℕ, |(f : ℝ) - x| < (lookahead : ℕ) →
+          f ∈ (σ.states w lookahead n).held (w.host r) := by
   unfold CodedSolution.plays at hx
   split_ifs at hx with hex
   set m := Nat.find hex
@@ -157,7 +160,25 @@ theorem exists_asked_step_of_plays (σ : CodedSolution H R Msg) (w : World H R)
         [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
           .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k with
     | none => simp [hp] at hx
-    | some y => simp only [hp] at hx; split_ifs at hx; exact hx
+    | some y =>
+      simp only [hp] at hx
+      split_ifs at hx with h
+      obtain rfl := Option.some.inj hx
+      refine ⟨rfl, fun f hf => ?_⟩
+      simpa only [Observation.frames, Finset.union_empty] using h.2 f hf
+
+/-- **Where a played sample comes from** (`exists_asked_step_of_plays`). -/
+theorem exists_asked_step_of_plays (σ : CodedSolution H R Msg) (w : World H R)
+    (lookahead : ℕ+) {r : Fin R} {k : ℕ} {x : ℝ} (hx : σ.plays w lookahead r k = some x) :
+    ∃ b n, k ∈ (w.speaker r).block b
+      ∧ (σ.states w lookahead n).askedNext r = b
+      ∧ earliest ((σ.states w lookahead n).toState.key w)
+          (σ.states w lookahead n).toState.due = some (.asked r b)
+      ∧ (σ (w.host r) ((σ.states w lookahead n).views (w.host r) ++
+          [⟨(w.clock (w.host r)).read ((w.speaker r).asked b),
+            .asked r ((w.speaker r).block b) ((w.speaker r).reported b)⟩])).plays k = some x := by
+  obtain ⟨b,n,hk,hb,he,ha,_⟩ := asked_and_held_of_plays σ w lookahead hx
+  exact ⟨b,n,hk,hb,he,ha⟩
 
 end Generic
 

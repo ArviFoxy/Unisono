@@ -195,6 +195,19 @@ counts sum to `muted`. For `undelivered` the requested candidate positions
 lacked audio. A short buffer or a late capture can also cause this.
 The count alone cannot identify packet loss.
 
+`barriers` counts timely callbacks where every continuous playback path
+from the last rendered position would need a frame absent at the request.
+The [buffer test](docs/theorems.md#when-the-callback-cannot-stay-in-play)
+accounts for the speed limit and the resampler window. A different
+earlier delay or transmission could change the result. An unflagged
+break might still be unavoidable.
+
+`callbackBill` is the minimum cost of missed slots and breaks under
+device deadlines alone. `serviceReserve` also uses `barriers`. Both
+use the controller's prices for one speaker over the whole scored
+window. Divide by its duration for a cost per second. Neither number
+measures savings available to another controller.
+
 `deferred` means the receiver could play now, but even the slowest
 permitted playback would hit a missing frame inside this callback
 before repaying the cost of a break. It tests both restart candidates

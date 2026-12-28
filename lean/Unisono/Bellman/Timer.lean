@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Admission
+public import Unisono.Bellman.Buffer
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 /-!
@@ -678,13 +679,15 @@ def risk (exposure : ℝ≥0) : ℝ≥0∞ :=
 /-- The signed posterior is used for all histories, including those
 without a decision. Distinct continuation policies may still differ on
 these histories. Only the margin vanishes there. The best selection
-from memory independently caps both error charges. -/
+from memory caps both error charges. In addition, the alternative
+pays for interruptions forced by its own incoming state and arrivals. -/
 def pairCharge (exposure : ℝ≥0) (π τ : Policy dep la c kn) : ℝ≥0∞ :=
   let d := difference dep la c L n π τ
   let m := margin dep la c hk b exposure τ
   let r := unifiedMeasure[d | memory dep la c hk b]
-  min (ENNReal.ofReal (opportunity r))
-    (min (switchCharge m (unifiedMeasure[d | history dep la c hk b])) (switchCharge m r))
+  min (price dep la c L n π.val - Buffer.floorPrice dep la c kn.speedBound τ.val L n)
+    (min (ENNReal.ofReal (opportunity r))
+      (min (switchCharge m (unifiedMeasure[d | history dep la c hk b])) (switchCharge m r)))
 
 theorem pair_bounds (exposure : ℝ≥0) (π τ : Policy dep la c kn) :
     let gain := price dep la c L n π.val - price dep la c L n τ.val
@@ -706,8 +709,9 @@ theorem pair_bounds (exposure : ℝ≥0) (π τ : Policy dep la c kn) :
       switchCharge_le_expected m _ hm hi (fun p => (hm p).trans (hw p)) hw⟩
   have h := bounds _ (history_le dep la c hk b)
   have hu := (memory_le dep la c hk b).trans (history_le dep la c hk b)
-  refine ⟨le_min ?_ (le_min h.1 (bounds _ hu).1),
-    (min_le_right ..).trans ((min_le_left ..).trans h.2)⟩
+  have hf := Buffer.floorPrice_le dep la c kn.speedBound τ.val L n τ.property
+  refine ⟨le_min (tsub_le_tsub le_rfl hf) (le_min ?_ (le_min h.1 (bounds _ hu).1)),
+    (min_le_right ..).trans ((min_le_right ..).trans ((min_le_left ..).trans h.2))⟩
   unfold gain
   rw [price_sub, ← integral_condExp hu]
   exact ENNReal.ofReal_le_ofReal (mean_le integrable_condExp)
@@ -719,7 +723,7 @@ theorem pair_le_opportunity (exposure : ℝ≥0) (π τ : Policy dep la c kn) :
     let r := unifiedMeasure[d | memory dep la c hk b]
     pairCharge dep la c hk b L n exposure π τ ≤ ENNReal.ofReal (opportunity r) ∧
     opportunity r ≤ opportunity d :=
-  ⟨min_le_left .., opportunity_le ((memory_le dep la c hk b).trans
+  ⟨(min_le_right ..).trans (min_le_left ..), opportunity_le ((memory_le dep la c hk b).trans
     (history_le dep la c hk b)) ((difference_memLp dep la c L n π τ).integrable (by norm_num))⟩
 
 /-- Bound the charge by the value of selecting on the printed score
@@ -794,6 +798,20 @@ theorem charge_le_opportunity (exposure : ℝ≥0) :
   refine iSup_mono fun τ => iSup_mono fun _ => iInf_mono fun π => iInf_mono fun _ => ?_
   have h := pair_le_opportunity dep la c hk b L n exposure π τ
   exact h.1.trans (ENNReal.ofReal_le_ofReal h.2)
+
+/-- Optimize the buffer lower bound over the alternatives themselves.
+The incoming position can change when the sender changes its command. -/
+theorem charge_le_reserve (exposure : ℝ≥0) :
+    charge dep la c hk b L n exposure ≤
+      (V) (F) - ⨅ τ, ⨅ _ : (M) τ, Buffer.floorPrice dep la c kn.speedBound τ.val L n := by
+  simp only [ENNReal.sub_iInf]
+  refine iSup_mono fun τ => iSup_mono fun _ => ?_
+  have ht : Buffer.floorPrice dep la c kn.speedBound τ.val L n ≠ ⊤ :=
+    ne_top_of_le_ne_top (cap_ne_top dep c L)
+      ((Buffer.floorPrice_le dep la c kn.speedBound τ.val L n τ.property).trans (price_le_cap ..))
+  unfold fullValue
+  simp_rw [← iInf_sub_finite _ ht]
+  exact iInf_mono fun π => iInf_mono fun _ => min_le_left ..
 
 theorem charge_bounds (exposure : ℝ≥0) :
     charge dep la c hk b L n exposure ∈ Set.Icc (loss dep la c hk b L n)

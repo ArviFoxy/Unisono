@@ -1814,6 +1814,9 @@ structure Playback where
   extraBlocked : Nat := 0
   -- Diagnostic trace of the local command, before any device deadline test.
   commands : ByteArray := ByteArray.empty
+  -- Timely callbacks with an on-air predecessor and a missing frame
+  -- that even the slowest continuous path must reach.
+  barriers : Nat := 0
   deriving Inhabited
 
 private def extendRun (runs : List (Nat × Nat)) (k : Nat) : List (Nat × Nat) :=
@@ -1827,7 +1830,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (reason : Option (PlayMemory Float) → Nat → Option FreshMute) (p : Playback)
     (probe : Option (Option (PlayMemory Float) → Nat → Option (Requests Float)) := none)
     (awaitingProbe : Option Float := none)
-    (switchGap : Nat → Bool := fun _ => false) : Playback := Id.run do
+    (switchGap : Nat → Bool := fun _ => false)
+    (speed : Option Float := none) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -1846,6 +1850,16 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let start := line.time trace.size
   let mut runs := p.runs
   let mut last := init
+  let mut barriers := p.barriers
+  let first := trace.size
+  let mut witness := false
+  if let some u := speed then
+    if 0 < first && 0 < line.block && t < start && w.inside (line.time (first-1)) &&
+        w.inside (line.time (first+line.block-1)) then
+      let x := trace[first-1]!
+      if x ≥ 0 && bufferBarrier u x lookahead line.block bs (fun n => held.contains (host,n / bs)) then
+        barriers := barriers + 1
+        witness := true
   for _ in [:line.block] do
     let k := trace.size
     let out := line.time k
@@ -1900,10 +1914,16 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         | some q => runs := pushRequest runs t start q miss
         | none => consistent := consistent && !miss
     trace := trace.push (if accepted then y else -1)
+  if witness then
+    let mut broken := false
+    for i in [first:trace.size] do
+      let step := trace[i]! - trace[i-1]!
+      if trace[i]! < 0 || step ≤ 0 || 2 ≤ step then broken := true
+    consistent := consistent && broken
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs,holes,waits,blocked,extra,commands⟩
+    policy,duringRise,causes,consistent,runs,holes,waits,blocked,extra,commands,barriers⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -3513,14 +3533,18 @@ structure OutputGaps where
   late : Nat
   noSync : Nat
   causes : FreshCounts Nat
+  barriers : Nat
+  callbackBill : Float
+  serviceReserve : Float
   exitBreak : Bool
 
 def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
   g.slots > 0 && g.muted == 0 && g.skipped == 0 && g.breaks == g.exitBreak.toNat
 
-private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat) :
+private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat)
+    (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0) :
     OutputGaps :=
-  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,s.exitBreak⟩
+  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,serviceReserve,s.exitBreak⟩
 
 inductive PriceRequest where
   | epoch (n : Nat)
@@ -3810,7 +3834,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
         (assocGet rx.lastPlayed r none) reason tr probe awaiting
-        (Unisono.Solutions.Tight.switchGuardGap cfg params h rx r (assocGet st.outOrigin r 0)))
+        (Unisono.Solutions.Tight.switchGuardGap cfg params h rx r (assocGet st.outOrigin r 0))
+        (some params.knobs.speedBound))
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -3975,9 +4000,17 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless score.muted ≤ slots && score.muteRuns ≤ score.muted && score.longestMute ≤ score.muted &&
         score.muted ≤ score.muteRuns * score.longestMute do
       throw s!"Invalid output gaps on speaker {r.val}"
-    gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
+    unless p.barriers + score.exitBreak.toNat ≤ score.breaks &&
+        missedDeadline + p.barriers ≤ score.muted + score.skipped do
+      throw s!"A buffer barrier has no corresponding break and miss on speaker {r.val}"
     let values ← auditGaps params.weights d ys w score missedDeadline p.deliveryRuns p.causes.delivery
       p.deferredRuns p.causes.deferred
+    let c := params.weights
+    let reserve := max values.callback (bufferBill c.missed c.discontinuities missedDeadline p.barriers)
+    let bill := c.missed * (score.muted+score.skipped).toFloat + c.discontinuities * score.breaks.toFloat
+    unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
+      throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
+    gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve :: gaps
     if windows then
       extraBlocked := extraBlocked + p.extraBlocked
       if p.extraBlocked == 0 then
@@ -4778,6 +4811,17 @@ private def testSplitCredit (check : Bool → String → IO Unit) (close : Float
 private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (line : Timeline) (hole : Held) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
+  let missing := fun n : Nat => n != 8
+  check (bufferBarrier (0.25 : Float) 4 2 3 4 missing &&
+      !bufferBarrier (0.25 : Float) 4 2 2 4 missing &&
+      !bufferBarrier (0 : Float) 4 2 2 4 missing &&
+      bufferBarrier (0 : Float) 6 2 1 4 missing &&
+      !bufferBarrier (0 : Float) 6 2 1 4 (fun _ => true) &&
+      !bufferBarrier (0 : Float) 7 2 4 4 missing)
+    "a barrier depends on speed, the open lookahead endpoints and this callback's received frames"
+  check (bufferBill (3 : Float) 5 4 2 == 28 && bufferBill (0 : Float) 5 4 2 == 10 &&
+      bufferBill (3 : Float) 0 4 2 == 18)
+    "late slots and witnessed callbacks pay separate miss prices, only the latter pay a break"
   let early : Timeline := ⟨4,floats [-5,-1,3]⟩
   check (early.before 0 == 5 && early.time 5 == 0 && line.before 0 == 0)
     "exclude the output exactly at capture zero from the common mutes"
@@ -7480,6 +7524,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"runs={g.runs} longestSlots={g.longest} late={g.late} noSync={g.noSync} " ++
         s!"undelivered={g.causes.delivery} fence={g.causes.fence} startup={g.causes.startup} " ++
         s!"cache={g.causes.cache} timing={g.causes.timing} catchup={g.causes.catchup} deferred={g.causes.deferred} " ++
+        s!"barriers={g.barriers} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
         s!"exitBreak={g.exitBreak} uninterrupted={g.uninterrupted}")
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
@@ -9416,6 +9461,7 @@ def main (args : List String) : IO Unit := do
       s!"score={o.seconds}s drain={o.drain}s mesh={o.meshUs}us bandSteps={o.bands} netTilt={o.netTilt} priorBlocks={tkn.priorBlocks}")
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
     IO.println "OutputGaps rows count actual slots per speaker. Runs and longestSlots are clipped to the score window."
+    IO.println "Barriers count full timely callbacks forced to break given the last rendered position and arrivals."
     IO.println "A priced exitBreak into the drain is excluded from uninterrupted. Muted percent pools speaker slots per draw."
     if o.netTilt != 0 then
       IO.println "Output continuity and Repriced use unnormalized likelihood weights. Estimates can exceed the physical range."

@@ -594,6 +594,10 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Timer.loss_sum_le,
     ``Unisono.Solutions.Tight.Bellman.Timer.charge_bounds,
     ``Unisono.Solutions.Tight.Bellman.Timer.charge_le_opportunity,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.callback_le,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.reserve_le,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.floorPrice_le,
+    ``Unisono.Solutions.Tight.Bellman.Timer.charge_le_reserve,
     ``Unisono.Solutions.Tight.Bellman.Timer.parts_loss,
     ``Unisono.Solutions.Tight.Bellman.Timer.risk_uniform,
     ``Unisono.Solutions.Tight.Bellman.Timer.residual_bounds,
@@ -851,6 +855,12 @@ run_cmd do
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
     ``Unisono.Solutions.Tight.Bellman.Timer.best_selection,
+    ``Unisono.Solutions.Tight.Bellman.bufferBarrier,
+    ``Unisono.Solutions.Tight.Bellman.bufferBill,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.forced,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.counts,
+    ``Unisono.Solutions.Tight.Bellman.Buffer.bill_le,
+    ``Unisono.Solutions.Adaptive.asked_and_held_of_plays,
     ``Unisono.Solutions.Tight.Bellman.switchGuardGap_rejects,
     ``Unisono.Solutions.Tight.Bellman.Gap.entry_attained,
     ``Unisono.Solutions.Tight.Bellman.Gap.mask_price,
