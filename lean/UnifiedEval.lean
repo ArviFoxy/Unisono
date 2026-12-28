@@ -3521,6 +3521,11 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
   let budget := persistence.toFloat + squared/lambda
   unless score.isFinite && (score-budget).abs ≤ 1e-7*(1+budget) do
     throw "Command prediction squared error disagrees with the online score identity"
+  let switchBudget := (commandScoreFactor mass : Float) * persistence.toFloat
+  let half := (commandScoreFactor mass : Float) / 2
+  let uniformBudget := half*half*commands.size.toFloat + lambda
+  unless squared ≤ min uniformBudget switchBudget + 1e-7*(1+switchBudget) do
+    throw "Command forecast exceeded its squared error bound"
   let correction := commandReserve m d mass * q.afterPlay +
     (mass+1).toFloat * m * (q.afterMute-1)
   let tol := 1e-7*(1+bill+callback+price+correction.abs)
@@ -5158,6 +5163,11 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     IO Unit := do
   let prices : EvalWeights Float := ⟨0,0,0,0,2,5⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
+  check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3) &&
+    close (commandScoreLimit (1 : Float) 19 20 1) (4/15) &&
+    close (commandScoreLimit (1 : Float) 18 20 1) (4/9) &&
+    commandScoreLimit (1 : Float) 0 20 0 == 1)
+    "command prediction bounds include the exact cache refresh threshold and zero mass"
   let run := auditCommands prices 1 cmds 5
   -- Predictions before observing the commands are 1, 0, 1/2, 3/4, 1/2.
   -- A late first slot absorbs the only break without altering the predictor.
@@ -8223,6 +8233,12 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   IO.println (s!"{label} command prediction mass {mass} slots, prefix undercharge ≤ " ++
     s!"{fmtF reserve 6} per speaker, ≤ {fmtF (reserve/o.seconds.toFloat) 6} /s at " ++
     s!"{o.seconds} s, vanishes in the long run. Separate callback and skip charges.")
+  let predictionCaps := (List.finRange R).map fun r =>
+    fmtF (commandScoreLimit weights.missed weights.discontinuities (cfg.outBlock r) mass) 9
+  IO.println (s!"{label} command prediction squared error per switch ≤ " ++
+    s!"{fmtF (commandScoreFactor mass) 9}, long-run per-slot ceilings {predictionCaps}, " ++
+    s!"prefix allowance ≤ {fmtF (max (mass+1).toFloat (5 * commandScoreFactor mass)) 6}, " ++
+    "before late callback erasures")
   let rx ← reportReceiver cfg label weights
   let (capture,room) ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs
   let age := frameDrain cfg params

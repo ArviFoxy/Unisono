@@ -228,6 +228,14 @@ row reports the cost of starting short runs and a separate allowance
 for the risk of waiting. The comparison uses the cache seen at each
 request. It cannot predict all the effects of changing earlier actions.
 
+The `command prediction squared error` row bounds a two-probability
+predictor of the next play or mute command given past commands.
+Its [Bayesian comparison](docs/theorems.md#predicting-the-next-command)
+uses the same history. The row reports squared probability error per
+slot. It cannot be read as a percentage of missed samples. The
+predictor prices receiver service in the analysis. It does not
+choose the playback command.
+
 `skipped` counts extra source samples skipped on resumption. The
 objective's `missed` rate includes both muted slots and these skips.
 `breaks` charges a discontinuity to the preceding played sample. A

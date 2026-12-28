@@ -684,6 +684,20 @@ def refreshCapacity (m d : K) (block : Nat) : Nat :=
   if AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
   then min 2 block else block
 
+/-- Squared error per change of the requested play/mute bit.
+Valid even at zero history mass. -/
+def commandScoreFactor (mass : Nat) : K :=
+  sDiv (AlgScalar.ofNat (2 * (mass + 1))) (AlgScalar.ofNat (2 * mass + 1))
+
+/-- Per-slot mean squared error ceiling relative to the conditional
+mute probability. Compare with the fixed prediction 1/2 and with
+persistence. Each break can be paired with one restart. -/
+def commandScoreLimit (m d : K) (block mass : Nat) : K :=
+  let perBlock := AlgScalar.ofNat (2 * refreshCapacity m d block)
+  let f : K := commandScoreFactor mass
+  let half := sDiv f (AlgScalar.ofNat 2)
+  sMin (sMul half half) (sMul f (sDiv perBlock (AlgScalar.ofNat block)))
+
 /-- A break replaces one slot's mute or roughness charge. Reserve its
 excess for each possible break, allowing different device block sizes. -/
 def refreshSlot (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K) : K :=

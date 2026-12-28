@@ -1500,6 +1500,54 @@ predictor's realized mean squared errors summed and divided by λ.
 This comparison uses a fixed number of slots under the full prior.
 It leaves the value of the receiver's other observations open.
 
+#### Predicting the next command
+
+Fix a speaker with B slots per callback. Write C for the
+[callback break limit](../lean/Unisono/Bellman/Refresh.lean) returned by
+`refreshCapacity`. C is min(2, B) when D > M and (B − 1)M ≤ D.
+Otherwise the proof uses B. The calculation is on commands **before**
+a late callback can erase the beginning of a run.
+
+Let Yₖ denote a commanded mute, qₖ the online probability of a mute
+and zₖ the conditional probability given all preceding command bits.
+The [shared error formula](../lean/Unisono/Bellman/Kernel.lean) uses
+
+```text
+f = 2λ / (2λ − 1)
+L = min((f/2)², 2 f C / B).
+```
+
+On every prefix of K commands, `CommandRisk.score_le_changes`
+bounds the squared error sum by f times the number of changes from
+the previous bit. The initial bit is mute. There can be at most
+one more entry into play than exit from play. Counting exits on the
+actual cache gives at most 2 C K / B + 5 changes. Independently,
+`CommandRisk.score_le_half` completes the square against the fixed
+prediction 1/2, giving (f/2)² K + λ even on a rapidly switching trace.
+
+Thus `commandPosterior_prefix` proves, under the entire prior,
+
+```text
+Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 5 f).
+```
+
+The first sum is irreducible uncertainty for this information set.
+The second is the error of the two stored probabilities relative to
+the Bayesian predictor. The additive term is paid once. Dividing by
+K gives the long-run ceiling L in `commandPosterior_rate`.
+For the predicted cost entering `commandService`, the price of a
+mute is M after silence and M + D after play. `commandPrice_rate`
+bounds the long-run mean squared difference from the Bayesian **cost**
+forecast by (M + D)² L. The result keeps all prices, the history
+mass and the callback size symbolic.
+
+A receiver can predict a long outage accurately while playing very
+little. Neither bound controls the fraction of played samples or the
+value of a different buffering decision. A Bayesian filter with the
+receiver's full packet and clock history has more information.
+
+#### Pricing the commands after a late callback
+
 The device plays exactly the commands that propose play and have a
 timely callback. To combine the command price and the compulsory
 callback price, [Gap.mask_price](../lean/Unisono/Bellman/Commands.lean)

@@ -213,7 +213,7 @@ private theorem fold_stop {m d : ℝ} {i b B : ℕ} {x : ℝ}
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
 omit [TimingSupport pop] in
-private theorem asked_stop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem asked_second_break_stops (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (r : Fin R) (now report : ℝ)
     {i b B : ℕ} {x : ℝ} (hb : cfg.outBlock r = B)
     (hu : 0 ≤ p.knobs.speedBound) (hm : 0 ≤ p.weights.missed)
@@ -313,7 +313,7 @@ theorem second_break_stops_block (b : ℕ) {i j : ℕ} (hij : i < j) (hj : j < B
   rw [add_assoc,eq (i+1) (by omega) (by omega)] at hi1
   rw [add_assoc,eq (j+1) (by omega) (by omega)] at hj1
   rw [eq l (by omega) hl]
-  exact asked_stop _ (tightParamsOfDeployment dep la c kn) _ st _ now _ rfl
+  exact asked_second_break_stops _ (tightParamsOfDeployment dep la c kn) _ st _ now _ rfl
     hk.speedBound_nonneg c.missed.coe_nonneg hd hp (by omega) hij hx hi1 hy hj1 l hjl hl
 
 omit pop in
@@ -333,6 +333,80 @@ private theorem card_pair (s : Finset ℕ)
     · exact h _ hj _ hk _ hi h₃ h₂
     · exact h _ hk _ hj _ hi h₃ h₁
 
+omit pop in
+/-- Count either issued stops or audible interruptions. The second
+stop need only rule out another play within the same callback. -/
+theorem callback_count_le {m d : ℝ} {block : ℕ} (f : ℕ → ℕ)
+    (hf : ∀ k, f k ≤ 1)
+    (stop : m < d → ((block-1 : ℕ) : ℝ)*m ≤ d →
+      ∀ i j k, i < j → j < k → k < block → f i = 1 → f j = 1 → f k = 0) :
+    ∑ k ∈ range block, f k ≤ refreshCapacity m d block := by
+  let s := (range block).filter fun k => f k = 1
+  have eq : ∑ k ∈ range block, f k = s.card := by
+    have : s.card = ∑ _k ∈ s, (1 : ℕ) := by simp
+    rw [this]
+    unfold s
+    rw [sum_filter]
+    exact sum_congr rfl fun k _ => by have := hf k; split <;> omega
+  have hs := card_le_card (filter_subset (fun k => f k = 1) (range block))
+  rw [card_range] at hs
+  rw [eq,refreshCapacity]
+  split
+  · rename_i h
+    have hd : m < d := of_decide_eq_true (Bool.and_eq_true_iff.mp h).1
+    have hp : ((block-1 : ℕ) : ℝ)*m ≤ d := of_decide_eq_true (Bool.and_eq_true_iff.mp h).2
+    refine le_min (card_pair s ?_) hs
+    intro i hi j hj k hk' hij hjk
+    have he := stop hd hp i j k hij hjk (mem_range.mp (mem_filter.mp hk').1)
+      (mem_filter.mp hi).2 (mem_filter.mp hj).2
+    exact Nat.zero_ne_one (he.symm.trans (mem_filter.mp hk').2)
+  exact hs
+
+omit pop in
+theorem callback_prefix {block count : ℕ} (hb : 0 < block) (f : ℕ → ℕ)
+    (h : ∀ b, ∑ k ∈ range block, f (b*block+k) ≤ count) (K : ℕ) :
+    ∑ k ∈ range K, f k ≤ (K / block + 1) * count := by
+  have h' : ∀ n, ∑ k ∈ range (n*block), f k ≤ n * count := by
+    intro n
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [Nat.succ_mul, sum_range_add, Nat.succ_mul]
+      exact Nat.add_le_add ih (h n)
+  apply le_trans _ (h' (K/block+1))
+  apply sum_le_sum_of_subset (range_mono _)
+  rw [Nat.add_mul,one_mul,Nat.mul_comm (K/block)]
+  have := Nat.mod_add_div K block
+  have := Nat.mod_lt K hb
+  omega
+
+omit pop in
+theorem callback_count_rate {m d : ℝ} {block : ℕ} (hb : 0 < block) (f : ℕ → ℕ)
+    (hf : ∀ k, f k ≤ 1) (h : ∀ b, ∑ k ∈ range block, f (b*block+k) ≤ refreshCapacity m d block)
+    (K : ℕ) : (∑ k ∈ range K, (f k : ℝ)) ≤
+      (refreshCapacity m d block : ℝ) / block * K + 2 := by
+  have hbp : 0 < (block : ℝ) := Nat.cast_pos.mpr hb
+  by_cases he : refreshCapacity m d block = block
+  · rw [he, div_self hbp.ne', one_mul]
+    refine le_trans ?_ (le_add_of_nonneg_right (by norm_num : (0:ℝ) ≤ 2))
+    calc
+      _ ≤ ∑ _k ∈ range K, (1 : ℝ) := sum_le_sum fun k _ => by exact_mod_cast hf k
+      _ = _ := by simp
+  have hc : refreshCapacity m d block ≤ 2 := by
+    unfold refreshCapacity at he ⊢
+    split_ifs at he ⊢
+    · exact min_le_left ..
+    · exact absurd rfl he
+  have hd : ((K / block : ℕ) : ℝ) ≤ (K : ℝ) / block := by
+    rw [le_div_iff₀ hbp]
+    exact_mod_cast Nat.div_mul_le_self K block
+  rw [← Nat.cast_sum]
+  refine (Nat.cast_le.mpr (callback_prefix hb f h K)).trans ?_
+  rw [Nat.cast_mul,Nat.cast_add,Nat.cast_one,add_mul,one_mul]
+  have hc' : (refreshCapacity m d block : ℝ) ≤ 2 := by exact_mod_cast hc
+  refine add_le_add ((mul_le_mul_of_nonneg_right hd (Nat.cast_nonneg _)).trans_eq ?_) hc'
+  ring
+
 local notation "cap" => refreshCapacity (c.missed : ℝ) c.discontinuities B
 
 include hk in
@@ -340,81 +414,26 @@ include hk in
 sample, including a break on its last slot. -/
 theorem breaks_per_callback (b : ℕ) :
     ∑ k ∈ range B, discontinuityAt (F) (b*B+k) ≤ cap := by
-  let s := (range B).filter fun k => discontinuityAt (F) (b*B+k) = 1
-  have eq : ∑ k ∈ range B, discontinuityAt (F) (b*B+k) = s.card := by
-    have : s.card = ∑ _k ∈ s, (1 : ℕ) := by simp
-    rw [this]
-    unfold s
-    rw [sum_filter]
-    apply sum_congr rfl
-    intro k _
-    unfold discontinuityAt
-    split <;> simp
-  have hs := card_le_card (filter_subset (fun k => discontinuityAt (F) (b*B+k) = 1) (range B))
-  rw [card_range] at hs
-  rw [eq,refreshCapacity]
-  split
-  · rename_i h
-    have hd : (c.missed : ℝ) < c.discontinuities :=
-      of_decide_eq_true (Bool.and_eq_true_iff.mp h).1
-    have hp : ((B-1 : ℕ) : ℝ)*c.missed ≤ c.discontinuities :=
-      of_decide_eq_true (Bool.and_eq_true_iff.mp h).2
-    refine le_min (card_pair s ?_) hs
-    intro i hi j hj k hk' hij hjk
-    have hnone := second_break_stops_block dep la c hk p r b hij (mem_range.mp
-      (mem_filter.mp hj).1) hd hp (mem_filter.mp hi).2 (mem_filter.mp hj).2
-      k hjk (mem_range.mp (mem_filter.mp hk').1)
-    have hone := (mem_filter.mp hk').2
-    simp [discontinuityAt,hnone] at hone
-  · exact hs
+  refine callback_count_le _ (fun k => by unfold discontinuityAt; split <;> simp) ?_
+  intro hd hp i j k hij hjk hkb hi hj
+  have hnone := second_break_stops_block dep la c hk p r b hij (hjk.trans hkb)
+    hd hp hi hj k hjk hkb
+  simp [discontinuityAt,hnone]
 
 include hk in
 theorem breaks_prefix (K : ℕ) :
-    ∑ k ∈ range K, discontinuityAt (F) k ≤ (K / B + 1) * cap := by
-  have h : ∀ n, ∑ k ∈ range (n*B), discontinuityAt (F) k ≤ n * cap := by
-    intro n
-    induction n with
-    | zero => simp
-    | succ n ih =>
-      rw [Nat.succ_mul, sum_range_add, Nat.succ_mul]
-      exact Nat.add_le_add ih (breaks_per_callback dep la c hk p r n)
-  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  apply le_trans _ (h (K/B+1))
-  apply sum_le_sum_of_subset (range_mono _)
-  rw [Nat.add_mul,one_mul,Nat.mul_comm (K/B)]
-  have := Nat.mod_add_div K B
-  have := Nat.mod_lt K hb
-  omega
+    ∑ k ∈ range K, discontinuityAt (F) k ≤ (K / B + 1) * cap :=
+  callback_prefix (by rw [outBlock_eq]; exact dep.devBlockSize_pos _)
+    _ (breaks_per_callback dep la c hk p r) K
 
 include hk in
 /-- The prefix pays at most two additional breaks at the horizon.
 There is no additive term per decision window. -/
 theorem breaks_prefix_rate (K : ℕ) :
     (∑ k ∈ range K, (discontinuityAt (F) k : ℝ)) ≤
-      (cap : ℝ) / B * K + 2 := by
-  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hbp : 0 < (B : ℝ) := Nat.cast_pos.mpr hb
-  by_cases he : cap = B
-  · rw [he, div_self hbp.ne', one_mul]
-    refine le_trans ?_ (le_add_of_nonneg_right (by norm_num : (0:ℝ) ≤ 2))
-    calc
-      _ ≤ ∑ _k ∈ range K, (1 : ℝ) := sum_le_sum fun k _ => by
-        unfold discontinuityAt
-        split <;> simp
-      _ = _ := by simp
-  have hc : cap ≤ 2 := by
-    unfold refreshCapacity at he ⊢
-    split_ifs at he ⊢
-    · exact min_le_left ..
-    · exact absurd rfl he
-  have hd : ((K / B : ℕ) : ℝ) ≤ (K : ℝ) / B := by
-    rw [le_div_iff₀ hbp]
-    exact_mod_cast Nat.div_mul_le_self K B
-  rw [← Nat.cast_sum]
-  refine (Nat.cast_le.mpr (breaks_prefix dep la c hk p r K)).trans ?_
-  rw [Nat.cast_mul,Nat.cast_add,Nat.cast_one,add_mul,one_mul]
-  have hc' : (cap : ℝ) ≤ 2 := by exact_mod_cast hc
-  refine add_le_add ((mul_le_mul_of_nonneg_right hd (Nat.cast_nonneg _)).trans_eq ?_) hc'
-  ring
+      (cap : ℝ) / B * K + 2 :=
+  callback_count_rate (by rw [outBlock_eq]; exact dep.devBlockSize_pos _)
+    _ (fun k => by unfold discontinuityAt; split <;> simp)
+    (breaks_per_callback dep la c hk p r) K
 
 end Unisono.Solutions.Tight.Bellman
