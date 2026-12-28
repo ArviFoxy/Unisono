@@ -488,10 +488,11 @@ def openingRefund (cfg : AlgConfig H R K) (p : DerivedParams K) (limit : K) : K 
     sMul weight (sSub (sMul (AlgScalar.ofNat R) p.knobs.maxLat) limit)
 
 /-- Upper bound on the prior contribution in objective units for one speaker. -/
-def priorCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (st : AlgSpeakerStats K) : K :=
+def priorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (st : AlgSpeakerStats K) : K :=
   let pen := sAdd (sMul p.weights.missed cfg.rate)
     (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-  let k := max 1 p.knobs.priorBlocks
+  let k := max 1 (forecastBlocks cfg p r st.total)
   sMul pen (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k)))
 
 /-- The blocked row has no reports. Only the range of the timing credit
@@ -502,7 +503,7 @@ def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedPara
     let g := max 1 p.knobs.latGrid
     let factor := fun j => missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)
     sMul (forecastMissPrice cfg p) (sSub (factor 0) (factor g))
-  else priorCharge cfg p st
+  else priorCharge cfg p r st
 
 /-- Synchronization cost of a delay vector around one common anchor. -/
 def syncAt (p : DerivedParams K) (lv : Fin R → K) (a : K) : K :=

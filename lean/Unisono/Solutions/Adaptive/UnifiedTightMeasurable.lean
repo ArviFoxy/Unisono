@@ -1753,23 +1753,23 @@ private theorem measurable_predLateProb [WorldPrior ℝ] (evalDep : EvalDep ℝ)
   exact measurable_predLateAt evalDep evalKn L _ _
 
 private def speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (gN prior : ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
+    (gN : ℕ) (prior : ℕ → ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
     (j : ℕ) : ℕ × List ℝ :=
   let cumLe := acc.1 + st.counts.getD j 0
   let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
-    (AlgScalar.ofNat (st.total + max 1 prior))
+    (AlgScalar.ofNat (st.total + max 1 (prior st.total)))
   let pPred := if isLocal then s0
     else lateDeliveryProb evalDep evalKn
       { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt }
       (gridPoint gN maxLat j)
       (syncRmsUpper evalKn
         { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt })
-  (cumLe, sAdd pEmp (forecastContribution prior st.total startup
+  (cumLe, sAdd pEmp (forecastContribution (prior st.total) st.total startup
     (gridPoint gN maxLat j) pPred) :: acc.2)
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ)
-    (evalKn : EvalKnobs ℝ) (gN prior : ℕ) (maxLat : ℝ) (j : ℕ) :
+    (evalKn : EvalKnobs ℝ) (gN : ℕ) (prior : ℕ → ℕ) (maxLat : ℝ) (j : ℕ) :
     Measurable fun q : (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ) =>
       speakerCombStep isLocal evalDep evalKn gN prior maxLat q.1.1 q.1.2.1 q.1.2.2.2 q.1.2.2.1 q.2 j := by
   let Q := (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ)
@@ -1788,8 +1788,10 @@ private theorem measurable_speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (ev
     (Measurable.of_discrete (f := fun u : ℕ × ℕ => u.1 + u.2)).comp
       ((measurable_fst.comp measurable_snd).prodMk
         (measurable_list_getD' hcnt (measurable_const (a := j)) (measurable_const (a := 0))))
+  have hk := measurable_natCast' ((Measurable.of_discrete
+    (f := fun n : ℕ => max 1 (prior n))).comp htot)
   have hden := measurable_natCast' ((Measurable.of_discrete
-    (f := fun n : ℕ => n + max 1 prior)).comp htot)
+    (f := fun n : ℕ => n + max 1 (prior n))).comp htot)
   have hpEmp := (measurable_natCast' ((Measurable.of_discrete (f := fun u : ℕ × ℕ =>
     u.1 - min u.1 u.2)).comp (htot.prodMk hcum))).div hden
   have hpPred : Measurable fun q : Q =>
@@ -1810,7 +1812,7 @@ private theorem measurable_speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (ev
   refine hcum.prodMk (measurable_list_cons (hpEmp.add ?_) (measurable_snd.comp measurable_snd))
   refine measurable_cond' ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp htot) ?_ ?_
   · exact (measurable_cond' (measurable_sLt measurable_const hstart) measurable_const measurable_const).max hpPred
-  · exact (measurable_const.div hden).mul hpPred
+  · exact (hk.div hden).mul hpPred
 
 private theorem measurable_scoreFromLog {f : β → ℝ} (hf : Measurable f) (slope : ℝ) :
     Measurable fun x => scoreFromLog (f x) slope := by
@@ -1901,11 +1903,11 @@ private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgCo
     · exact measurable_const.add (hrttObs.const_mul _)
   let rows (kn : EvalKnobs ℝ) (x : β) :=
       (List.range (gN + 1)).foldl
-        (fun acc j => speakerCombStep isLocal evalDep kn gN p.knobs.priorBlocks p.knobs.maxLat
+        (fun acc j => speakerCombStep isLocal evalDep kn gN (forecastBlocks cfg p r) p.knobs.maxLat
           (wnHat x) (rttObs x) (start x) (st x) acc j) (0, [])
   have hfold (kn : EvalKnobs ℝ) : Measurable (rows kn) :=
     measurable_list_foldl_const (List.range (gN + 1))
-      (fun j => (measurable_speakerCombStep isLocal evalDep kn gN p.knobs.priorBlocks p.knobs.maxLat j).comp
+      (fun j => (measurable_speakerCombStep isLocal evalDep kn gN (forecastBlocks cfg p r) p.knobs.maxLat j).comp
         (((hwnHat.comp measurable_fst).prodMk
           ((hrttObs.comp measurable_fst).prodMk
             ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))

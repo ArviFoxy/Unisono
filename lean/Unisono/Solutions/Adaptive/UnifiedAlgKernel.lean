@@ -112,7 +112,7 @@ structure TightKnobs (K : Type) where
   ermWindow : Nat
   /-- Number of intervals on the quadratic latency grid (`latGrid + 1` points on `[0, maxLat]`). -/
   latGrid : Nat
-  /-- Effective observations assigned to the model tail (at least one block). -/
+  /-- Base model count before path renewal (clamped to at least one block). -/
   priorBlocks : Nat
   /-- Conservative macro-field posterior margin (in standard-normal units) for Empirical-Bayes. -/
   bayesMargin : K
@@ -963,9 +963,44 @@ def startupDelay (dep : EvalDep K) (kn : TightKnobs K) (isLocal : Bool) (rtt : K
     (AlgScalar.ofNat (dep.capBlock + dep.outBlock + dep.lookahead)) dep.rate)
   sAdd (sAdd hardware kn.delayPad) (if isLocal then s0 else sMul (sQ 1 2) rtt)
 
+/-- Mean intensity on a remote forward path. For each family use its own
+lognormal mean, median × exp(logSd² / 2). Count both endpoint hosts,
+the directed link and the shared channel once each. -/
+def pathRenewalRate : K :=
+  let host := swRateHostK (sDiv prior.hostSwitchRate.logSd (sQ 2 1))
+  let link := swRateLinkK (sDiv prior.linkSwitchRate.logSd (sQ 2 1))
+  let channel := swRateChannelK (sDiv prior.channelSwitchRate.logSd (sQ 2 1))
+  sAdd (sAdd host host) (sAdd link channel)
+
+/-- Discount future rounds by path survival at the mean rate. This
+prices the first buffer without using any sampled rates or switch times. -/
+def renewalShare (roundDur : K) : K :=
+  sSub s1 (sExp (sNeg (sMul pathRenewalRate roundDur)))
+
+/-- Odds of a change before a uniform time in a round, at a
+constant intensity with integrated hazard x. The exact value lies
+between x/2 and x. These bounds protect the subtraction at small x. -/
+def renewalOdds (x : K) : K :=
+  let half := sMul (sQ 1 2) x
+  let a := sSub s1 (sExp (sNeg x))
+  if AlgScalar.lt s0 a then sMin x (sMax half (sSub (sDiv x a) s1))
+  else half
+
+/-- Weight the previous observations by survival at the mean path
+intensity. Multiplying n/(n+k) by (1-exp(-x))/x amounts to adding
+(n+k) times the renewal odds to the model count. Round down to give
+the reports the benefit of the fractional block. The path estimate
+is a proxy because a switch retains some of the link properties. -/
+def forecastBlocks [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (n : Nat) : Nat :=
+  let k := max 1 p.knobs.priorBlocks
+  if cfg.host r = cfg.sender || n == 0 then k else
+    let x := sMul pathRenewalRate p.knobs.ermRoundDur
+    k + AlgScalar.floorNat (sMul (AlgScalar.ofNat (n+k)) (renewalOdds x))
+
 /-- Model contribution to the delay survival estimate. Before feedback, the
 hardware/RTT estimate sets a delay floor while the prior prices longer stalls.
-Afterwards the model contributes k pseudo-observations alongside n observations. -/
+Afterwards the model contributes the effective count alongside n reports. -/
 def forecastContribution (prior total : Nat) (startup level model : K) : K :=
   if total == 0 then
     sMax (if AlgScalar.lt level startup then s1 else s0) model
@@ -1053,23 +1088,25 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
     { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let startup := startupDelay evalDep kn isLocal rttObs
+  let mass := forecastBlocks cfg p r st.total
   fun j =>
     let L := gridPoint gN kn.maxLat j
     let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
-    forecastContribution kn.priorBlocks st.total startup L pPred
+    forecastContribution mass st.total startup L pPred
 
-/-- Both sources estimate the same miss event. Use a weighted average so
-the model cannot impose a permanent tail after many successful deliveries. -/
+/-- Each deadline mixes the same two sources. Keep the prior weight
+fixed across the grid so the risk remains decreasing. -/
 def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
   let kn := p.knobs
   let gN := max 1 kn.latGrid
   let predict := deliveryPrediction cfg p edges r st
+  let mass := forecastBlocks cfg p r st.total
   let (_, probsRev) := (List.range (gN + 1)).foldl (fun (acc : Nat × List K) j =>
     let cumLe := acc.1 + st.counts.getD j 0
     let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
-      (AlgScalar.ofNat (st.total + max 1 kn.priorBlocks))
+      (AlgScalar.ofNat (st.total + max 1 mass))
     (cumLe, sAdd pEmp (predict j) :: acc.2)) (0, [])
   probsRev.reverse
 
@@ -1328,20 +1365,6 @@ def beyondWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (rise : K) : K :=
   carryTail (sMax s0 (sMul p.weights.missed cfg.rate))
     (sMax s0 p.weights.latency) (sMax s0 p.weights.tracking) (sMax s0 (drainStep p))
     (retainedRise p (sSub rise (discountRoom p)) (max 1 p.knobs.ermWindow + 1))
-
-/-- Mean intensity on a remote forward path. For each family use its own
-lognormal mean, median × exp(logSd² / 2). Count both endpoint hosts,
-the directed link and the shared channel once each. -/
-def pathRenewalRate : K :=
-  let host := swRateHostK (sDiv prior.hostSwitchRate.logSd (sQ 2 1))
-  let link := swRateLinkK (sDiv prior.linkSwitchRate.logSd (sQ 2 1))
-  let channel := swRateChannelK (sDiv prior.channelSwitchRate.logSd (sQ 2 1))
-  sAdd (sAdd host host) (sAdd link channel)
-
-/-- Discount future rounds by path survival at the mean rate. This
-prices the first buffer without using any sampled rates or switch times. -/
-def renewalShare (roundDur : K) : K :=
-  sSub s1 (sExp (sNeg (sMul pathRenewalRate roundDur)))
 
 /-- Mean renewal intensity for a delivery decision. Both a change of
 the forward path and a new target can invalidate a delay forecast. -/

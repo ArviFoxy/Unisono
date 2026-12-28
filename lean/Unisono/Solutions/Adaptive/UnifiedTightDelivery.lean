@@ -3555,7 +3555,7 @@ theorem speakerEmpProbAt_antitone (prior : ℕ) (st : AlgSpeakerStats ℝ) {j₁
 theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) :
     speakerMissRisk cfg p edges r st = (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
-      speakerEmpProbAt p.knobs.priorBlocks st j + modelMissRisk cfg p edges r st j := by
+      speakerEmpProbAt (forecastBlocks cfg p r st.total) st j + modelMissRisk cfg p edges r st j := by
   by_cases hb : coldSyncBlocked cfg p edges r st = true
   · simp only [speakerMissRisk, modelMissRisk, hb, ↓reduceIte]
     apply List.ext_getElem
@@ -3570,10 +3570,10 @@ theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
       let res := (List.range m).foldl (fun (acc : ℕ × List ℝ) k =>
         let cumLe := acc.1 + st.counts.getD k 0
         let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
-          (AlgScalar.ofNat (st.total + max 1 p.knobs.priorBlocks))
+          (AlgScalar.ofNat (st.total + max 1 (forecastBlocks cfg p r st.total)))
         (cumLe, sAdd pEmp (pPredAt k) :: acc.2)) (0, [])
       res.1 = ∑ i ∈ Finset.range m, st.counts.getD i 0
-      ∧ res.2.reverse = (List.range m).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
+      ∧ res.2.reverse = (List.range m).map fun k => speakerEmpProbAt (forecastBlocks cfg p r st.total) st k + pPredAt k := by
     intro m
     induction m with
     | zero => simp
@@ -3587,14 +3587,14 @@ theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
         congr 2
         have hemp_eq : (sDiv (AlgScalar.ofNat (st.total - min st.total
                 (∑ i ∈ Finset.range m, st.counts.getD i 0 + st.counts.getD m 0)))
-              (AlgScalar.ofNat (st.total + max 1 p.knobs.priorBlocks)) : ℝ)
-              = speakerEmpProbAt p.knobs.priorBlocks st m := by
+              (AlgScalar.ofNat (st.total + max 1 (forecastBlocks cfg p r st.total))) : ℝ)
+              = speakerEmpProbAt (forecastBlocks cfg p r st.total) st m := by
           unfold speakerEmpProbAt
           rw [Finset.sum_range_succ]
           rfl
         rw [hemp_eq]; rfl
   have hlist : speakerDeliveryForecast cfg p edges r st
-      = (List.range (gN + 1)).map fun k => speakerEmpProbAt p.knobs.priorBlocks st k + pPredAt k := by
+      = (List.range (gN + 1)).map fun k => speakerEmpProbAt (forecastBlocks cfg p r st.total) st k + pPredAt k := by
     have hspec := (hfold (gN + 1)).2
     have hmatch : ∀ a b : ℕ × List ℝ, a = b →
         (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
@@ -3609,7 +3609,7 @@ theorem speakerMissRisk_getD_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : 
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerMissRisk cfg p edges r st).getD j 1 =
-      speakerEmpProbAt p.knobs.priorBlocks st j + modelMissRisk cfg p edges r st j := by
+      speakerEmpProbAt (forecastBlocks cfg p r st.total) st j + modelMissRisk cfg p edges r st j := by
   rw [speakerMissRisk_eq, List.getD_eq_getElem?_getD, List.getElem?_map,
     List.getElem?_range (Nat.lt_succ_of_le hj)]
   rfl
@@ -4213,13 +4213,15 @@ theorem modelMissRisk_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derived
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     modelMissRisk cfg p edges r st j ≤
-      ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) / ((st.total + max 1 p.knobs.priorBlocks : ℕ) : ℝ) := by
+      ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) / ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) := by
   unfold modelMissRisk
   split
   next hb =>
-    have hk : (0 : ℝ) < ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) :=
+    have hk : (0 : ℝ) < ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) :=
       Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
-    rw [coldSyncBlocked_empty cfg p edges r st hb, zero_add, div_self hk.ne']
+    have h₀ := coldSyncBlocked_empty cfg p edges r st hb
+    rw [h₀] at hk ⊢
+    rw [zero_add, div_self hk.ne']
   unfold deliveryPredProbAt deliveryPrediction
   dsimp only
   refine forecastContribution_le _ _ _ _ _ ?_
@@ -4256,11 +4258,11 @@ theorem missMixture_bounds (b n k : ℕ) (hb : b ≤ n) (hk : 0 < k)
 /-- At every grid point the sender forecasts a miss risk in [0,1].
 Its absolute deviation from the raw observed miss fraction (zero at an
 empty window) is at most k/(n+k), including on arbitrary network traces.
-This controls the forecast's influence. Window sampling error is separate. -/
+Here k includes the renewal adjustment. Sampling error is separate. -/
 theorem speakerMissRisk_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
-    let k := max 1 p.knobs.priorBlocks
+    let k := max 1 (forecastBlocks cfg p r st.total)
     let b := st.total - min st.total (∑ i ∈ Finset.range (j+1), st.counts.getD i 0)
     let v := (speakerMissRisk cfg p edges r st).getD j 1
     0 ≤ v ∧ v ≤ 1 ∧ |v - (b : ℝ) / st.total| ≤ (k : ℝ) / ((st.total + k : ℕ) : ℝ) := by

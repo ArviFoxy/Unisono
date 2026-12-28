@@ -443,8 +443,10 @@ identifies a missed opportunity on that path. If all tested playbacks
 cost more than silence, a better policy may still exist. Choosing a
 winner after seeing each path does not give a causal policy.
 
-To separate the controller's decisions from the user's prices, use the
-command above with these seeds and objectives.
+The following historical examples illustrate how to separate decisions
+from prices using the command above. They predate the sender's adjustment
+for path changes. With the current controller, check the printed choices
+and prices for each seed before interpreting the result.
 
 * With `--seed 40 --score-as Stage`, the previous sender (commit
   `e73114a`) requested zero delay despite having delivery reports.
@@ -495,6 +497,23 @@ misses, up to the miss price. Early tracking still counts. In `--trace-levels`,
 `riskChosen` is the forecast and `missFactor` multiplies the miss price
 after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
 gives the remaining timing charge for any weights.
+
+For a remote speaker, the sender now accounts for the possibility
+that the path changes before a request in the next round. It reduces
+the weight of recent delivery reports by an estimate of how much of
+that round will pass before a switch. The estimate uses the population
+mean rates for both endpoints, the directed link and the shared
+channel. The sender cannot see the sampled switch rates. A switch
+can leave propagation, queued work and shared conditions intact, so
+this is an approximation to the prediction problem.
+
+The `remote forecast` row gives the effective count for one nominal
+round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)
+on a single deadline. Actual counts vary. In `--windows`, compare
+`ordered delivery` and `scheduled delivery` with the observed cost of
+missing audio and entering silence. Those two checks use later
+arrivals to score the requests the receiver made. The sender cannot
+use that hindsight when it chooses a delay.
 
 To see why the sender kept a deadline, add `--trace-levels` to a
 replay. After startup, `gridGain` is the reduction in forecast cost

@@ -222,6 +222,82 @@ private theorem half_step {x : ℝ} (hx : 0 < x) :
   linarith only [he]
 
 omit pop in
+private theorem odds_eq {x : ℝ} (hx : 0 < x) :
+    renewalOdds x = x / (1 - Real.exp (-x)) - 1 := by
+  have ha := sub_pos.mpr (Real.exp_lt_one_iff.mpr (neg_neg_of_pos hx))
+  have hl := mul_le_mul_of_nonneg_left (half_step hx) hx.le
+  rw [mul_add, ← mul_div_assoc x 1 x, mul_one, div_self hx.ne', ← mul_div_assoc x 1 (1-Real.exp (-x)),
+    mul_one, mul_comm x (1/2)] at hl
+  have ht := mul_le_mul_of_nonneg_right (Real.add_one_le_exp x) (Real.exp_pos (-x)).le
+  rw [← Real.exp_add, add_neg_cancel, Real.exp_zero] at ht
+  have hu : x / (1 - Real.exp (-x)) ≤ x+1 :=
+    (div_le_iff₀ ha).mpr (by linarith only [ht])
+  have hh : (sQ 1 2 : ℝ) = 1 / 2 := by
+    change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) = _
+    norm_num
+  change (if decide (0 < 1 - Real.exp (-x)) then
+    min x (max (sQ 1 2 * x) (x / (1 - Real.exp (-x)) - 1)) else _) = _
+  rw [ite_eq_left (decide_eq_true ha), hh, max_eq_right (le_sub_iff_add_le.mpr hl),
+    min_eq_right (sub_le_iff_le_add.mpr hu)]
+
+private theorem path_pos : 0 < (pathRenewalRate : ℝ) :=
+  add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _)) (add_pos (Real.exp_pos _) (Real.exp_pos _))
+
+/-- The weight assigned to n reports with fractional prior counts.
+The exponential is evaluated at the public mean path intensity. It
+does not condition on the packet history or the sampled intensity. -/
+def reportWeight (p : DerivedParams ℝ) (n : ℕ) : ℝ :=
+  let x := (pathRenewalRate : ℝ) * p.knobs.ermRoundDur
+  (n : ℝ) / ((n + max 1 p.knobs.priorBlocks : ℕ) : ℝ) * ((1 - Real.exp (-x)) / x)
+
+omit pop in
+private theorem count_interval (m : ℕ) {x : ℝ} (hx : 0 < x) :
+    let z := (m : ℝ) * x / (1 - Real.exp (-x))
+    let d := ((m + ⌊(m : ℝ) * renewalOdds x⌋₊ : ℕ) : ℝ)
+    d ≤ z ∧ z < d + 1 := by
+  have ha := sub_pos.mpr (Real.exp_lt_one_iff.mpr (neg_neg_of_pos hx))
+  have hu : 0 ≤ renewalOdds x := by
+    rw [odds_eq hx]
+    exact sub_nonneg.mpr ((one_le_div ha).mpr (by linarith only [Real.add_one_le_exp (-x)]))
+  have h := Nat.floor_le (mul_nonneg (Nat.cast_nonneg m) hu)
+  have h' := Nat.lt_floor_add_one ((m : ℝ) * renewalOdds x)
+  dsimp only
+  rw [Nat.cast_add, mul_div_assoc, ← sub_add_cancel (x / (1 - Real.exp (-x))) 1,
+    ← odds_eq hx, mul_add, mul_one]
+  constructor <;> linarith only [h,h']
+
+/-- The implemented sender rounds down the prior count. Its report
+weight exceeds the fractional weight by at most one reciprocal step.
+The bound applies at each actual nonempty remote decision. -/
+theorem forecastBlocks_weight [DecidableEq H] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) (hr : cfg.host r ≠ cfg.sender) (hd : 0 < p.knobs.ermRoundDur)
+    {n : ℕ} (hn : 0 < n) :
+    let d := ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ)
+    (n : ℝ) / d - reportWeight p n ∈ Set.Icc 0 (n / (d * (d+1))) := by
+  intro d
+  let x := (pathRenewalRate : ℝ) * p.knobs.ermRoundDur
+  let m := n + max 1 p.knobs.priorBlocks
+  let z := (m : ℝ) * x / (1 - Real.exp (-x))
+  have hx : 0 < x := mul_pos path_pos hd
+  have hp : 0 < d := Nat.cast_pos.mpr (by omega)
+  have he : d = ((m + ⌊(m : ℝ) * renewalOdds x⌋₊ : ℕ) : ℝ) := by
+    simp only [d,forecastBlocks,decide_eq_false hr,beq_eq_false_iff_ne.mpr hn.ne',
+      Bool.false_or,Bool.false_eq_true,↓reduceIte]
+    have hk := le_trans (le_max_left 1 p.knobs.priorBlocks)
+      (Nat.le_add_right _ ⌊(m : ℝ) * renewalOdds x⌋₊)
+    change ((n + max 1 (max 1 p.knobs.priorBlocks + ⌊(m : ℝ) * renewalOdds x⌋₊) : ℕ) : ℝ) = _
+    rw [max_eq_right hk, ← Nat.add_assoc]
+  have hi : d ≤ z ∧ z < d + 1 := by rw [he]; exact count_interval m hx
+  have hq : reportWeight p n = (n : ℝ) / z := by
+    change (n : ℝ) / m * ((1 - Real.exp (-x)) / x) = _ / ((m : ℝ) * x / (1 - Real.exp (-x)))
+    rw [div_div_eq_mul_div, div_mul_div_comm]
+  rw [hq]
+  refine ⟨sub_nonneg.mpr (div_le_div_of_nonneg_left (Nat.cast_nonneg _) hp hi.1), ?_⟩
+  refine le_trans (sub_le_sub_left (div_le_div_of_nonneg_left
+    (Nat.cast_nonneg n) (hp.trans_le hi.1) hi.2.le) _) ?_
+  exact le_of_eq (by field_simp; ring)
+
+omit pop in
 /-- Integrate an affine lower estimate without requiring any upper
 moment of the duration being bounded. -/
 private theorem affine {Ω : Type} [MeasurableSpace Ω] {P : Measure Ω} [IsProbabilityMeasure P]

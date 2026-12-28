@@ -2453,7 +2453,8 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, risks, stats.map (rawTable p.knobs.latGrid),
     (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p st.edges, cap,
-    (stats.map (priorCharge cfg p)).sum - cap⟩
+    ((List.finRange R).map fun r => priorCharge cfg p r
+      (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum - cap⟩
 
 /-- Source blocks are grouped by the sender's commitment boundaries. Delayed
 recovery is credited once, even if learned by the sender in a later epoch. -/
@@ -5694,6 +5695,37 @@ private def testPropagation (cfg : AlgConfig (Fin 3) 2 Float) (prefixPath : Samp
       close (splitCharge 2 0.9) (4 * splitRefinedCap 0.9))
     "average split innovations only between distinct hosts and square the admitted RTT"
 
+private def testRenewalForecast (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  -- Half the paths survive to the end. Averaging over the whole
+  -- round must retain more reports than pricing just its endpoint.
+  let z := Float.log 2
+  let tiny := (1 : Float) / 2^60
+  check (renewalOdds (0 : Float) == 0 && close (renewalOdds z) (2*z-1) &&
+      tiny/2 ≤ renewalOdds tiny && renewalOdds tiny ≤ tiny &&
+      close (renewalOdds (1000 : Float)) 999)
+    "uniform request time, vanishing hazard and saturated renewal"
+  let kn := p.knobs
+  let k := max 1 kn.priorBlocks
+  let n := cfg.capBlock
+  let localCfg := { cfg with host := fun _ => cfg.sender }
+  check (forecastBlocks localCfg p 0 n == k && forecastBlocks cfg p 0 0 == k)
+    "local and empty windows keep the original prior"
+  let x := pathRenewalRate * kn.ermRoundDur
+  let mass := forecastBlocks cfg p 0 n
+  let unrounded := (n+k).toFloat * x / (1-Float.exp (-x))
+  let valid (count : Nat) :=
+    let denom := (n+count).toFloat
+    denom ≤ unrounded && unrounded < denom+1
+  check (k < mass && valid mass && !valid (mass+1) && !valid (mass-1))
+    "effective remote count must round the total exposure down by less than one block"
+  let filled := (AlgSpeakerStats.empty kn.latGrid)
+  let a := {filled with total := n, counts := filled.counts.set 0 n}
+  let b := {filled with total := n, unrecovered := n}
+  let risk := fun st => (speakerDeliveryForecast cfg p [] 0 st).getLast?.getD 0
+  check (close (risk b - risk a) (n.toFloat / (n+mass).toFloat))
+    "all-success and all-lost windows must differ by the retained observation weight"
+
 private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (edge : AlgEdgeEst Float) (check : Bool → String → IO Unit)
     (close : Float → Float → Bool) : IO Unit := do
@@ -6380,6 +6412,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "one-way startup floor and partial risk before a retransmission can arrive"
   let risks (stats : AlgSpeakerStats Float) :=
     speakerMissRisk cfg p [(1,edge)] 0 stats
+  testRenewalForecast cfg p check close
   testBlockedPricing cfg p edge check close
   let pricing := { p with weights := { costs with latency := 0, tracking := 1 } }
   check (close (floorPrice pricing 1 0 0.5) (-0.75) && close (floorPrice pricing 0 0 0.5) 0.25 &&
@@ -8004,12 +8037,33 @@ budget. A positive product that rounds to zero is a numerical failure. -/
 private def restartBudgetValid (u missed budget : Float) : Bool :=
   budget.isFinite && (u == 0 || missed == 0 || 0 < budget)
 
+/-- Nominal exposure only. The actual window length and report
+counts at a decision depend on the messages the sender received. -/
+private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) : IO Unit := do
+  let some r := (List.finRange R).find? (fun r => cfg.host r != cfg.sender) | return
+  let n := ceilSlots (p.knobs.ermRoundDur / cfg.blockDur)
+  let k := max 1 p.knobs.priorBlocks
+  let mass := forecastBlocks cfg p r n
+  let x := pathRenewalRate * p.knobs.ermRoundDur
+  let denom := (n+mass).toFloat
+  let share := mass.toFloat / denom
+  let rounding := n.toFloat / (denom * (denom+1))
+  let price := forecastMissPrice cfg p
+  unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
+      k ≤ mass && share ≤ 1 && rounding.isFinite && (rounding * price).isFinite do
+    throw (IO.userError "Nonfinite forecast exposure or block count")
+  IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
+    s!"base {k} effective {mass} prior share {fmtF share 9} " ++
+    s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF (rounding*price) 6}")
+
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List PlaybackSample) := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
+  reportRenewalForecast cfg params label
   let frames := params.playout.lagFrames
   let gate := tkn.lqrGateFrac * params.syncErrGate
   let budget := tkn.speedBound * (weights.missed * cfg.rate)
@@ -9483,7 +9537,7 @@ def main (args : List String) : IO Unit := do
   if !replayReports && args == ["--self-test"] then
     throw (IO.userError "Run --self-test on its own. It supplies its own test populations.")
   -- Both evaluator kernels receive the same experiment settings.
-  -- The benchmark gives the forecast one FEC group of prior weight.
+  -- Start with one FEC group before accounting for path changes.
   let groupSize := 8
   let o ← IO.ofExcept (parseOptions {} (if args == ["--self-test"] then [] else args))
   if o.priceRequest.isSome && o.limitsOnly then throw (IO.userError "Pricing a sender decision requires playback")
@@ -9605,6 +9659,7 @@ def main (args : List String) : IO Unit := do
       let label := entry.name
       let weights := entry.weights
       let p := deriveParams cfg dep.lookahead weights tkn
+      reportRenewalForecast cfg p label
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
       let (capture,room) ← reportCapture cfg tkn.speedBound dep.lookahead label weights o.cdfPairs

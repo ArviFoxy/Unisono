@@ -2,6 +2,7 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDelivery
+public import Unisono.Solutions.Adaptive.UnifiedTightRenewal
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 /-!
@@ -192,15 +193,16 @@ def observedMiss (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
   (windowBadBlocks st j : ℝ) / st.total
 
 /-- Fraction of the effective sample size contributed by the forecast. -/
-def priorShare (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) : ℝ :=
-  let k := max 1 p.knobs.priorBlocks
+def priorShare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) (st : AlgSpeakerStats ℝ) : ℝ :=
+  let k := max 1 (forecastBlocks cfg p r st.total)
   (k : ℝ) / ((st.total + k : ℕ) : ℝ)
 
 private theorem interval_shift [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hij : i ≤ j) (hj : j ≤ max 1 p.knobs.latGrid) :
     let q := speakerMissRisk cfg p edges r st
-    |(q.getD i 1 - q.getD j 1) - (observedMiss st i - observedMiss st j)| ≤ priorShare p st := by
+    |(q.getD i 1 - q.getD j 1) - (observedMiss st i - observedMiss st j)| ≤ priorShare cfg p r st := by
   intro q
   let pred := modelMissRisk cfg p edges r st
   have hbad : windowBadBlocks st j ≤ windowBadBlocks st i := by
@@ -211,7 +213,7 @@ private theorem interval_shift [population : WorldPrior ℝ] [TimingSupport popu
     (Nat.sub_le _ _).trans (Nat.sub_le _ _)
   have hpred : 0 ≤ pred i - pred j :=
     sub_nonneg.mpr (modelMissRisk_antitone cfg p edges r st hmax hij)
-  have hpred' : pred i - pred j ≤ priorShare p st :=
+  have hpred' : pred i - pred j ≤ priorShare cfg p r st :=
     (sub_le_self _ (modelMissRisk_nonneg cfg p edges r st j)).trans
       (modelMissRisk_le cfg p edges r st i)
   have h := (missMixture_bounds _ _ _ hcap
@@ -227,7 +229,7 @@ theorem speakerMissRisk_difference [population : WorldPrior ℝ] [TimingSupport 
     (hmax : 0 < p.knobs.maxLat) {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid)
     (hj : j ≤ max 1 p.knobs.latGrid) :
     let q := speakerMissRisk cfg p edges r st
-    observedMiss st i - observedMiss st j ≤ q.getD i 1 - q.getD j 1 + priorShare p st := by
+    observedMiss st i - observedMiss st j ≤ q.getD i 1 - q.getD j 1 + priorShare cfg p r st := by
   intro q
   rcases le_total i j with h | h
   · have hl := (abs_le.mp (interval_shift cfg p edges r st hmax h hj)).1
@@ -990,6 +992,99 @@ private theorem observed_bounds (st : AlgSpeakerStats ℝ) (i : ℕ) :
   · simp [hz]
   exact (div_le_one (Nat.cast_pos.mpr (Nat.pos_of_ne_zero hz))).mpr (Nat.cast_le.mpr (Nat.sub_le _ _))
 
+/-- The model prediction before multiplication by its effective
+share. At a nonempty remote window the prior share is positive. -/
+def modelFraction [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
+  modelMissRisk cfg p edges r st j / priorShare cfg p r st
+
+/-- Exact fractional version of the sender's chosen mixture. This
+changes only the integer rounding of the effective count. -/
+def fractionalRisk [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
+  let w := Renewal.reportWeight p st.total
+  w * observedMiss st j + (1-w) * modelFraction cfg p edges r st j
+
+private theorem risk_rounding [pop : WorldPrior ℝ] [TimingSupport pop]
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
+    (r : Fin R) (st : AlgSpeakerStats ℝ) (hr : cfg.host r ≠ cfg.sender)
+    (hd : 0 < p.knobs.ermRoundDur) (hn : 0 < st.total)
+    {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let d := ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ)
+    let q := fractionalRisk cfg p edges r st j
+    q ∈ Set.Icc (0 : ℝ) 1 ∧
+      |(speakerMissRisk cfg p edges r st).getD j 1 - q| ≤ st.total / (d*(d+1)) := by
+  intro d q
+  let w := Renewal.reportWeight p st.total
+  let n := (st.total : ℝ)
+  let k := max 1 (forecastBlocks cfg p r st.total)
+  let a := observedMiss st j
+  let b := modelFraction cfg p edges r st j
+  have hn' : 0 < n := Nat.cast_pos.mpr hn
+  have hk : 0 < (k : ℝ) := Nat.cast_pos.mpr (by unfold k; omega)
+  have hd' : d = n + k := Nat.cast_add ..
+  have hpos : 0 < d := hd'.symm ▸ add_pos hn' hk
+  have hshare : 0 < priorShare cfg p r st := div_pos hk hpos
+  have ha : a ∈ Set.Icc (0 : ℝ) 1 := observed_bounds st j
+  have hb : b ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨div_nonneg (modelMissRisk_nonneg cfg p edges r st j) hshare.le,
+     (div_le_one hshare).mpr (modelMissRisk_le cfg p edges r st j)⟩
+  have hw : n / d - w ∈ Set.Icc 0 (n / (d*(d+1))) :=
+    Renewal.forecastBlocks_weight cfg p r hr hd hn
+  have hw₁ : w ≤ 1 := (sub_nonneg.mp hw.1).trans
+    ((div_le_one hpos).mpr (hd'.symm ▸ le_add_of_nonneg_right hk.le))
+  have hw₀ : 0 ≤ w := by
+    have hsub : n / (d*(d+1)) ≤ n / d :=
+      div_le_div_of_nonneg_left hn'.le hpos (le_mul_of_one_le_right hpos.le (by linarith))
+    linarith only [hw.2,hsub]
+  have hq : q = w*a + (1-w)*b := rfl
+  have hw' := sub_nonneg.mpr hw₁
+  refine ⟨?_, ?_⟩
+  · rw [hq]
+    exact ⟨add_nonneg (mul_nonneg hw₀ ha.1) (mul_nonneg hw' hb.1),
+      (add_le_add (mul_le_of_le_one_right hw₀ ha.2)
+        (mul_le_of_le_one_right hw' hb.2)).trans_eq (add_sub_cancel ..)⟩
+  have he : (speakerMissRisk cfg p edges r st).getD j 1 = n/d*a + (1-n/d)*b := by
+    rw [speakerMissRisk_getD_eq cfg p edges r st hj]
+    have he' : 1 - n/d = priorShare cfg p r st := by
+      change 1 - n/d = k / d
+      rw [← div_self hpos.ne', ← sub_div, hd', add_sub_cancel_left]
+    rw [he']
+    dsimp only [b,modelFraction]
+    rw [mul_div_cancel₀ _ hshare.ne']
+    change (windowBadBlocks st j : ℝ)/d + _ = n/d * (windowBadBlocks st j / n) + _
+    rw [div_mul_div_comm,mul_comm d, mul_div_mul_left _ _ hn'.ne']
+  rw [he,hq,show n/d*a + (1-n/d)*b - (w*a + (1-w)*b) = (n/d-w)*(a-b) by ring,
+    abs_mul, abs_of_nonneg hw.1]
+  exact (mul_le_of_le_one_right hw.1 (abs_sub_le_iff.mpr
+    ⟨(sub_le_self _ hb.1).trans ha.2,(sub_le_self _ ha.1).trans hb.2⟩)).trans hw.2
+
+/-- The effect of rounding on one sender deadline, including the
+cost of entering silence. It is separate from forecast bias and
+from the price of applying a different command to the receiver. -/
+theorem forecast_rounding_price [pop : WorldPrior ℝ] [TimingSupport pop]
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (hr : cfg.host r ≠ cfg.sender)
+    (hd : 0 < p.knobs.ermRoundDur) (hn : 0 < st.total) (hp : 0 ≤ gridPenalty cfg p)
+    {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let d := ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ)
+    let q := fractionalRisk cfg p edges r st j
+    let f := runMissFactor (gridShare cfg p tgt j) (breakPriceShare cfg p) q
+    gridPenalty cfg p * |(speakerMissFactor cfg p edges tgt r st).getD j 1 - f| ≤
+      gridPenalty cfg p * (st.total / (d*(d+1))) := by
+  intro d q f
+  obtain ⟨hq,he⟩ := risk_rounding cfg p edges r st hr hd hn hj
+  have hm := speakerMissRisk_bounds cfg p edges r st hj
+  have h (x y : ℝ) (hx : x ∈ Set.Icc (0 : ℝ) 1) (hy : y ∈ Set.Icc (0 : ℝ) 1) :=
+    (runMissFactor_sub_le (b := gridShare cfg p tgt j) (missPriceShare_bounds ..).1
+      (breakPriceShare_bounds cfg p).1 (missPriceShare_sum cfg p tgt _) hx hy).trans
+      (max_le (abs_nonneg _) (le_abs_self _))
+  rw [speakerMissFactor_eq cfg p edges tgt r st hj]
+  have hrisk : (speakerMissRisk cfg p edges r st).getD j 1 ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨hm.1,hm.2.1⟩
+  exact mul_le_mul_of_nonneg_left ((abs_sub_le_iff.mpr
+    ⟨h _ _ hrisk hq,(h _ _ hq hrisk).trans_eq (abs_sub_comm ..)⟩).trans he) hp
+
 /-- Price the sender's observations at exactly the same deadlines as its
 forecast. The raw fractions remain available for physical comparisons. -/
 def observedFactor (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1021,11 +1116,11 @@ private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
     let f := speakerMissFactor cfg p edges tgt r st
     (observedFactor cfg p tgt st i - observedFactor cfg p tgt st j) -
-      (f.getD i 1 - f.getD j 1) ≤ priorShare p st := by
+      (f.getD i 1 - f.getD j 1) ≤ priorShare cfg p r st := by
   intro f
   let q := speakerMissRisk cfg p edges r st
   let x := observedMiss st
-  let w := priorShare p st
+  let w := priorShare cfg p r st
   have h (k) (hk : k ≤ max 1 p.knobs.latGrid) :
       q.getD k 1 ∈ Set.Icc (0 : ℝ) 1 ∧ |q.getD k 1 - x k| ≤ w := by
     obtain ⟨h₀,h₁,h₂⟩ := speakerMissRisk_bounds cfg p edges r st hk
