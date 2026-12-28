@@ -5884,6 +5884,21 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     commandRadiusCap cfg strict > 0 && commandRadius cfg strict == 0 &&
     commandRadius cfg {strict with knobs := {strict.knobs with latGrid := 3}} > 0)
     "only strict domination on the actual grid eliminates the command spread"
+  let edge : DerivedParams Float := {priced with
+    syncErrGate := 2
+    knobs := {priced.knobs with
+      maxLat := 4, latGrid := 4, lqrGateFrac := 1, speedBound := 1/2, ermRoundDur := 2}}
+  let split := splitCeiling 2 edge
+  let widen : DerivedParams Float := {edge with knobs := {edge.knobs with ermRoundDur := 3}}
+  check (splitCeiling 2 {edge with weights := {edge.weights with sync := 8}} == 1/4 &&
+      splitCeiling 2 {edge with weights := {edge.weights with sync := 9}} == 0)
+    "the first grid step is retained at exact equality in the split test"
+  check (split == 1/4 && preservesSplit edge split &&
+      commandRadius cfg edge == split/2 && commandRadiusCap cfg edge > split/2 &&
+      !preservesSplit widen split &&
+      gridSnap widen (split+drainStep widen) > max split (gridSnap widen (drainStep widen)) &&
+      commandRadius cfg widen == commandRadiusCap cfg widen)
+    "reject a split interval amplified by a rounded rise"
   check (close (commandLimit cfg priced) (1 + 1/16) &&
     close (commandLimit cfg {priced with weights := {priced.weights with sync := 0}}) 2 &&
     close (commandLimit cfg {priced with weights := {priced.weights with missed := 0}}) 0 &&
@@ -7871,6 +7886,8 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
       s!"grid price {fmtF (gridTimingPrice p) 6} per other speaker, " ++
+      s!"split ceiling {fmtF (splitCeiling R p) 8} s, " ++
+      s!"preserved {preservesSplit p (splitCeiling R p)}, " ++
       s!"radius cap {fmtF (commandRadiusCap cfg p) 8} s, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
       s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++

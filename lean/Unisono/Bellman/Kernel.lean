@@ -596,13 +596,39 @@ def gridTimingPrice (p : DerivedParams K) : K :=
   sAdd (sMul p.weights.latency (sDiv (square g) p.knobs.maxLat))
     (sMul p.weights.tracking g)
 
-/-- A common maximum never raises forecast misses. Its extra timing
-cost relative to the chosen grid anchor can be paid by the sync cost
-when the latter strictly dominates the grid price at all other speakers.
-In that case every update preserves equality of the commands. -/
+/-- If the latest proposal is y and some speaker receives an earlier
+proposal, moving everyone to y cannot raise forecast misses. In units
+of the spread, at most R-1 speakers pay the timing slope at y. The two
+extreme speakers already pay at least half the squared spread in the
+anchor objective. Keep the latest grid point that can pass that test. -/
+def splitCeiling (count : Nat) (p : DerivedParams K) : K :=
+  let g := max 1 p.knobs.latGrid
+  let G := gridPoint g p.knobs.maxLat
+  let w := p.weights
+  (List.range g).foldr (fun i z =>
+    let y := G (i+1)
+    let slope := sAdd w.latency (sMul w.tracking (sAdd y y))
+    let total := sMul (AlgScalar.ofNat (count-1)) slope
+    if AlgScalar.lt (sAdd total total) (sMul w.sync (sSub y (G i)))
+    then z else sMax y z) s0
+
+/-- A rounded rise starting anywhere below b must either stay below b
+or reach the same grid point as a rise from zero. Otherwise repeated
+partial steps could amplify a small disagreement. -/
+def preservesSplit (p : DerivedParams K) (b : K) : Bool :=
+  let step := drainStep p
+  let top := sAdd b step
+  AlgScalar.le top p.knobs.maxLat &&
+    AlgScalar.le (gridSnap p top) (sMax b (gridSnap p step))
+
+/-- Strict grid dominance forces exact agreement. Otherwise intersect
+the hold bound with the invariant low-deadline interval when applicable. -/
 def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let price := sMul (AlgScalar.ofNat (R-1)) (gridTimingPrice p)
-  if AlgScalar.lt price p.weights.sync then s0 else commandRadiusCap cfg p
+  if AlgScalar.lt price p.weights.sync then s0 else
+    let cap := commandRadiusCap cfg p
+    let b := splitCeiling R p
+    if preservesSplit p b then sMin cap (sDiv b (sAdd s1 s1)) else cap
 
 /-- Receiver allowance relative to its selected command, before the
 endpoint clock and device reading errors. -/
