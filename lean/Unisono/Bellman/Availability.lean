@@ -166,7 +166,7 @@ def regret (m d : ℝ) (z x y : Bool) (v : ℝ) : ℝ :=
   let w := gapStep m d z v
   charge m d x y + (if y then v else 0) - (w.1 + if x then w.2 else 0)
 
-private theorem regret_open (m d : ℝ) (x y : Bool) (v : ℝ) :
+theorem regret_open (m d : ℝ) (x y : Bool) (v : ℝ) :
     regret m d false x y v =
       if x then (if y then 0 else m+d-v)
       else (if y then max 0 (v-m) else max 0 (m-v)) := by
@@ -284,11 +284,11 @@ theorem rejectedEntry_regret {u x : ℝ} {la block k : ℕ} {held : List (ℕ ×
     simp only [regret_open,Bool.false_eq_true,↓reduceIte]
     exact ⟨hp',he.trans (le_max_right ..),max_eq_left (by linarith only [he,hp'])⟩
 
-private theorem regret_closed (m d : ℝ) (x : Bool) (v : ℝ) :
+theorem regret_closed (m d : ℝ) (x : Bool) (v : ℝ) :
     regret m d true x false v = 0 := by simp only [regret,charge,step_eq,Bool.false_eq_true,
       ↓reduceIte,add_zero,sub_self]
 
-private theorem regret_nonneg (hm : 0 ≤ m) {v : ℝ} (hv : v ≤ d)
+theorem regret_nonneg (hm : 0 ≤ m) {v : ℝ} (hv : v ≤ d)
     {z x y : Bool} (hy : z → y = false) : 0 ≤ regret m d z x y v := by
   cases z with
   | true => rw [hy rfl,regret_closed]
@@ -316,7 +316,7 @@ theorem action_regret (m d : ℝ) (z x : Bool) (v a : ℝ) :
         exact max_le (abs_nonneg _) ((sub_le_sub_right (le_of_not_ge
           (of_decide_eq_false (Bool.eq_false_iff.mpr h))) _).trans (le_abs_self _))
 
-private theorem balance (m d : ℝ) (x : ℕ → Bool) (hx : x 0 = false) :
+theorem balance (m d : ℝ) (x : ℕ → Bool) (hx : x 0 = false) :
     paid m d N x - optimum m d closed N =
       ∑ k ∈ range N, regret m d (closed k) (x k) (x (k+1)) (premium m d closed N (k+1)) := by
   let V (k : ℕ) := (scan m d closed k (N-k)).1 + if x k then premium m d closed N k else 0
@@ -698,7 +698,7 @@ theorem deferred_certificate (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
 def receiverClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
   decide ((outputCheck dep la c hk p r k).minimum = 1)
 
-private theorem receiverClosed_iff (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+theorem receiverClosed_iff (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     receiverClosed dep la c hk p r k ↔ (S).plays (W p) la r k = none := by
   simp only [receiverClosed,InputCheck.mute_eq (outputCheck_agrees dep la c hk p r k),
     decide_eq_true_eq]

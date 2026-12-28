@@ -2,6 +2,8 @@
 module
 public import Unisono.Bellman.Overflow
 public import Unisono.Bellman.FirstLate
+public import Unisono.Bellman.Positions
+import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
 
@@ -1082,6 +1084,55 @@ private theorem servicePriceRate_mono {f g : UnifiedSpace H R → Fin R → ℕ 
   limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
       ENNReal.ofReal_le_ofReal (h p r _)) _) _)
+
+/-- Remove only the startup part of the decision error. Its random
+prefix has finite mean under the entire world prior. The remaining
+account includes the physical deadlines, timing, motion, cache,
+breaks and skipped frames on the same sequence of requests. -/
+theorem serviceExcessRate_positions :
+    serviceExcessRate dep la c (kn := kn) =
+      servicePriceRate dep (Position.recurring dep la c hk) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  apply le_antisymm
+  · let fee := c.missed + c.discontinuities
+    let e (p : UnifiedSpace H R) := (fee : ℝ≥0∞) * startupAllowance dep la c kn p
+    have he : (∫⁻ p, e p ∂unifiedMeasure) ≠ ⊤ := by
+      unfold e
+      rw [lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+      exact ENNReal.mul_ne_top ENNReal.coe_ne_top (startupAllowance_finite dep la c kn)
+    unfold servicePriceRate
+    conv_rhs => rw [← one_mul (longRun _),← ENNReal.coe_one]
+    apply longRun_le_mul_add he
+    intro t
+    rw [ENNReal.coe_one,one_mul,← lintegral_add_left
+      (show Measurable e from measurable_const.mul (measurable_startupAllowance dep la c kn))]
+    refine lintegral_mono fun p => ?_
+    refine le_trans ?_ (add_le_add (mul_le_mul_right (startupOutputs_le dep la c hk t p)
+      (fee : ℝ≥0∞)) le_rfl)
+    rw [startupOutputs,World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+      mul_left_comm (fee : ℝ≥0∞),mul_sum _ _ (fee : ℝ≥0∞),← mul_add,← sum_add_distrib]
+    refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+    have h := (Position.recurring_bounds dep la c hk p r (speakerSampleCount dep p r t)).2
+    refine (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add.mp h)).trans
+      ((ENNReal.ofReal_add_le ..).trans_eq ?_)
+    rw [ENNReal.ofReal_mul (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg),
+      ← NNReal.coe_add,ENNReal.ofReal_coe_nnreal,← Nat.cast_sum,ENNReal.ofReal_natCast,Nat.cast_sum]
+    rfl
+  · exact servicePriceRate_mono dep (g := receiverLossAt dep la c hk)
+      (fun p r k => sub_nonneg.mp (Position.recurring_bounds dep la c hk p r k).1)
+
+/-- The coefficient of each receiver decision comes from the actual
+position set, with no renewal assumption. The residual includes any
+effect of changing today's action on tomorrow's state. -/
+theorem excess_le_receiver_positions {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        servicePriceRate dep (Position.recurring dep la c hk))) atTop := by
+  rw [← serviceExcessRate_positions dep la c hk]
+  exact excess_le_receiver dep la c hk hτ
 
 private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → ℕ → ℝ)
     (h : ∀ p r K, f p r K - receiverLossAt dep la c hk p r K ∈ Set.Icc 0 (e p r K)) :

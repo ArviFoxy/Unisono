@@ -1792,6 +1792,18 @@ def pushRequest (runs : List RequestRun) (k : Nat) (t start : Float) (q : Reques
     else ⟨k,t,start,q,miss,1⟩ :: runs
   | [] => [⟨k,t,start,q,miss,1⟩]
 
+/-- Among timely, fresh mutes, separate positions barred only by the
+incoming playback state from those with no admissible cache interval. -/
+structure PositionCounts where
+  offered : Nat := 0
+  delivery : Nat := 0
+  locked : Nat := 0
+  first : Nat := 0
+  firstWait : Nat := 0
+  firstLocked : Nat := 0
+  firstClosed : Nat := 0
+  deriving Inhabited
+
 /-- Disjoint accounting of muted samples in the scored interval. Priority is
 deadline, failed transport authorization, missing sync and remaining policy.
 This classifies observed decisions, without attributing counterfactual causes. -/
@@ -1811,6 +1823,8 @@ structure Playback where
   -- Half-open ranges of delivery failures, in reverse sample order.
   deliveryRuns : List (Nat × Nat) := []
   deferredRuns : List (Nat × Nat) := []
+  positionRuns : List (Nat × Nat) := []
+  positions : PositionCounts := {}
   -- Union of failed delivery and the receiver's forbidden transition interval.
   blockedRuns : List (Nat × Nat) := []
   extraBlocked : Nat := 0
@@ -1836,7 +1850,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (probe : Option (Option (PlayMemory Float) → Nat → Option (Requests Float)) := none)
     (awaitingProbe : Option Float := none)
     (switchGap : Nat → Bool := fun _ => false)
-    (speed : Option Float := none) (fullRun : Bool := false) : Playback := Id.run do
+    (speed : Option Float := none) (fullRun : Bool := false)
+    (room : Option (PlayMemory Float) → Nat → Bool := fun _ _ => false) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -1848,6 +1863,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut causes := p.causes
   let mut holes := p.deliveryRuns
   let mut waits := p.deferredRuns
+  let mut offers := p.positionRuns
+  let mut counters := p.positions
   let mut blocked := p.blockedRuns
   let mut extra := p.extraBlocked
   let mut commands := p.commands
@@ -1911,6 +1928,17 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           causes := causes.bump why
           if why == .delivery then holes := extendRun holes k
           if why == .deferred then waits := extendRun waits k
+          let ok := room prev k
+          let locked := !ok && prev.isSome && room none k
+          if ok then offers := extendRun offers k
+          counters := {
+            offered := counters.offered + ok.toNat
+            delivery := counters.delivery + (ok && why == .delivery).toNat
+            locked := counters.locked + locked.toNat
+            first := counters.first + (first == k && ok && why != .deferred).toNat
+            firstWait := counters.firstWait + (first == k && ok && why == .deferred).toNat
+            firstLocked := counters.firstLocked + (first == k && locked).toNat
+            firstClosed := counters.firstClosed + (first == k && !ok && !locked).toNat }
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else
@@ -1938,7 +1966,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs,holes,waits,blocked,extra,commands,barriers,
+    policy,duringRise,causes,consistent,runs,holes,waits,offers,counters,blocked,extra,commands,barriers,
     p.internalBlocks + (touched && cut).toNat⟩
 
 inductive Due (H R : Nat) where
@@ -3343,10 +3371,20 @@ private def auditDeadline (c : EvalWeights Float) (ys : FloatArray) (start slots
     gridValue := posted, earlyCost := early, slackCost := slack
     scheduledValue := scheduled, errorCap := width, priceSlack := unused}
 
-private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
+/-- Bellman values on the realized information states, holding subsequent
+buffers and positions fixed. A later change of state is a separate cost. -/
+structure PositionPrice where
+  minimum : Float := 0
+  stopped : Float := 0
+  waited : Float := 0
+  started : Float := 0
+  deriving Inhabited
+
+private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
     (delivery : List (Nat × Nat)) (expected : Nat)
-    (deferrals : List (Nat × Nat) := []) (expectedWaits : Nat := 0) : Except String GapAudit := do
+    (deferrals : List (Nat × Nat)) (expectedWaits : Nat)
+    (offers : List (Nat × Nat)) (expectedOffers : Nat) : Except String (GapAudit × PositionPrice) := do
   let stop := d.line.before w.stop
   let slots := outputSlots d.line w
   let start := stop-slots
@@ -3364,6 +3402,13 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
   let high := price entries 0
   let mut holes := delivery
   let mut waits := deferrals
+  let mut rooms := offers
+  let mut roomCount := 0
+  let mut value := 0.0
+  let mut delta := 0.0
+  let mut stopLoss := 0.0
+  let mut waitLoss := 0.0
+  let mut startLoss := 0.0
   let cap := refreshCapacity c.missed c.discontinuities d.line.block
   let mut breakBlock := (stop-1)/d.line.block
   let mut breaks := s.exitBreak.toNat
@@ -3385,8 +3430,8 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
   for i in [:slots] do
     let k := stop-1-i
     let mute := ys[k]! < 0
-    -- The fourth scan reopens priced candidates on the same history.
-    if !mute && a == 0 && b == 0 && g == 0 && premium == 0 then continue
+    -- All scans can skip a play once every continuation premium is zero.
+    if !mute && a == 0 && b == 0 && g == 0 && premium == 0 && delta == 0 then continue
     let closed := mute && d.line.time k ≤ d.callbacks[k/d.line.block]!.atT
     if closed then count := count+1
     let mut missing := false
@@ -3421,6 +3466,21 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
           reopen := true
           waited := waited + max 0 (c.missed-premium)
           if nextClosed == stop || k+horizon < nextClosed then waitBound := waitBound+c.missed
+    let mut offered := false
+    if let (lo,hi) :: rest := rooms then
+      if lo ≤ k && k < hi then
+        unless mute && !closed do throw "Position offer on a play or a late slot"
+        roomCount := roomCount+1
+        offered := true
+        if lo == k then rooms := rest
+    if reopen && !offered then throw "Priced deferral outside the admissible positions"
+    if offered then
+      if priorPlay then stopLoss := stopLoss + (c.missed+c.discontinuities-delta)
+      else waitLoss := waitLoss + max 0 (c.missed-delta)
+    if !mute && !priorPlay then startLoss := startLoss + max 0 (delta-c.missed)
+    let v := gapStep c.missed c.discontinuities (mute && !offered) delta
+    value := value+v.1
+    delta := v.2
     if mute && !reopen then nextClosed := k
     if !mute && !priorPlay then started := started + max 0 (premium-c.missed)
     let r := gapStep c.missed c.discontinuities (mute && !reopen) premium
@@ -3448,10 +3508,20 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
       opened ≤ restricted+tol && (paid-opened-started-waited).abs ≤ tol &&
       waited ≤ waitBound+tol && waitBound ≤ c.missed*waitCount.toFloat+tol do
     throw "Restart decisions disagree with the reopened Bellman value"
-  return {
+  unless rooms.isEmpty && roomCount == expectedOffers && common ≤ value+tol &&
+      value ≤ opened+tol && (paid-value-stopLoss-waitLoss-startLoss).abs ≤ tol do
+    throw "Position prices disagree with the receiver's service cost"
+  return ({
     callback := common, restricted, reopened := opened, started, waited, waitBound, other,
     deliveryLower := low, deliveryUpper := high,
-    entries := (s.breaks-s.exitBreak.toNat).toFloat}
+    entries := (s.breaks-s.exitBreak.toNat).toFloat}, ⟨value,stopLoss,waitLoss,startLoss⟩)
+
+private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
+    (w : Window) (s : SpeakerScore) (late : Nat)
+    (delivery : List (Nat × Nat)) (expected : Nat)
+    (deferrals : List (Nat × Nat) := []) (expectedWaits : Nat := 0) : Except String GapAudit :=
+  Prod.fst <$> auditGapsWithPositions c d ys w s late delivery expected deferrals expectedWaits
+    deferrals expectedWaits
 
 /-- Rates in the scored interval. The extra callback cost is measured
 against the same binary optimum as the Bellman receiver charge. -/
@@ -3681,6 +3751,8 @@ private def startsInBlock (start : Nat) (prev : Bool) (plays : List (Nat × Floa
 /-- A separate check from the trace of actual mutes. Each counted block
 intersects the score window, but only slots in the window earn credit. -/
 structure CallbackAudit where
+  positions : PositionCounts := {}
+  price : PositionPrice := {}
   ready : Nat := 0
   inactive : Nat := 0
   entry : Nat := 0
@@ -4133,7 +4205,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
         (assocGet rx.lastPlayed r none) reason tr probe awaiting
         (Unisono.Solutions.Tight.switchGuardGap cfg params h rx r (assocGet st.outOrigin r 0))
-        (some params.knobs.speedBound) fullRun)
+        (some params.knobs.speedBound) fullRun
+        (positionAllowed cfg params h rx now r (assocGet st.outOrigin r 0)))
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -4309,14 +4382,15 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless p.barriers + score.exitBreak.toNat ≤ score.breaks &&
         missedDeadline + p.barriers ≤ score.muted + score.skipped do
       throw s!"A buffer barrier has no corresponding break and miss on speaker {r.val}"
-    let values ← auditGaps params.weights d ys w score missedDeadline p.deliveryRuns p.causes.delivery
-      p.deferredRuns p.causes.deferred
+    let (values,price) ← auditGapsWithPositions params.weights d ys w score missedDeadline
+      p.deliveryRuns p.causes.delivery p.deferredRuns p.causes.deferred
+      p.positionRuns p.positions.offered
     let c := params.weights
     let reserve := max values.callback (bufferBill c.missed c.discontinuities missedDeadline p.barriers)
     let bill := c.missed * (score.muted+score.skipped).toFloat + c.discontinuities * score.breaks.toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
-    let a := { checked[r.val]! with internalBlocks := p.internalBlocks }
+    let a := { checked[r.val]! with internalBlocks := p.internalBlocks, positions := p.positions, price }
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
     let cap := refreshCapacity c.missed c.discontinuities (cfg.outBlock r)
@@ -4931,6 +5005,11 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       !gap {boundary with capRef := none} 0.5 &&
       !gap {boundary with prevLevels := [(0,1)], levels := [(0,0)]} 0.5)
     "only the open interval between the two timing gates guarantees a mute"
+  let fit := positionIn (K := Float) 2 6
+  check (fit true (0,0) (0,2) == some 0 && fit true (3.5,4) (2,6) == some 3.5 &&
+      fit true (6,8) (4,9) == none && fit false (6,6) (5,8) == some 6 &&
+      fit false (6,6) (6,8) == none && fit true (0,10) (0,1) == none)
+    "resampler endpoints, fractional intersections, empty spans and schedule ownership"
   let rise := fun r : Fin 2 => if r == 0 then 0.75 else 0.25
   let price := retentionPrice cfg slow prior rise
   -- Residuals 3/8 and 1/4 cost 33/16. The first omitted residual
@@ -5491,6 +5570,11 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     gapAction (1 : Float) false true 3 && !gapAction (1 : Float) true true 0)
     "short islands, partial late callbacks, equal prices, warm-up and terminal breaks"
   let hole := floats [0,-1,-1,-1,-1,5,-1,7]
+  let room := auditGapsWithPositions c dev hole w (scoreSpeaker 1 line line hole w) 1 [] 0 [] 0
+  check ((room [(1,4)] 3).toOption.any (fun (_,v) => v.minimum == 4 && v.stopped == 3 &&
+      v.waited == 0 && v.started == 0) && (room [(1,5)] 4).toOption.isNone &&
+      (room [(0,2)] 2).toOption.isNone && (room [(1,4)] 1).toOption.isNone)
+    "position prices charge a stop once and reject late, played or miscounted offers"
   let reopen := fun ys waits =>
     (auditGaps c dev ys w (scoreSpeaker 1 line line ys w) 1 [] 0 waits 1).toOption
   check ((reopen hole [(1,2)]).any (fun a => a.waited == 0 && a.waitBound == 0) &&
@@ -8217,6 +8301,13 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
         s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived} " ++
         s!"internalBlocks={a.internalBlocks} issuedStarts={a.issuedStarts}")
+      let q := a.positions
+      let v := a.price
+      IO.println (s!"Position {label} seed={o.seed+i} speaker={r} open={q.offered} " ++
+        s!"deliveryOpen={q.delivery} locked={q.locked} firstChoice={q.first} " ++
+        s!"firstWait={q.firstWait} firstLocked={q.firstLocked} firstClosed={q.firstClosed} " ++
+        s!"minimum={fmtF v.minimum 9} stopped={fmtF v.stopped 9} " ++
+        s!"waited={fmtF v.waited 9} started={fmtF v.started 9}")
       IO.println (s!"FirstCommand {label} seed={o.seed+i} speaker={r} visits={a.visits} " ++
         s!"absent={a.absent} late={a.lateFirst} predicted={fmtF a.predicted 9} " ++
         s!"squared={fmtF a.squared 9} risk={fmtF a.risk 9}")

@@ -27,7 +27,7 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 set_option linter.concreteInstances false
 
-private theorem cache {la : ℕ} {held : List (ℕ × ℕ)} {x y z : ℝ}
+theorem cache {la : ℕ} {held : List (ℕ × ℕ)} {x y z : ℝ}
     (ha : 0 < la) (hx : 0 ≤ x) (hxy : x ≤ y) (hyz : y ≤ z)
     (h : cachedSpan la held x z) : candPlayableK la held y := by
   obtain ⟨iv,hiv,h⟩ := List.any_eq_true.mp h
@@ -52,7 +52,7 @@ private theorem cache {la : ℕ} {held : List (ℕ × ℕ)} {x y z : ℝ}
 
 /-- The delay calculated by this callback, measured at a fractional
 source position. Both clocks are affine inside the calculation. -/
-private def age (base slope dt ref read : ℝ) (k : ℕ) (x : ℝ) :=
+def age (base slope dt ref read : ℝ) (k : ℕ) (x : ℝ) :=
   base + slope * (k * dt) - (read + (x - ref) * dt)
 
 private theorem along {base slope dt ref read x a b v : ℝ} {k j n : ℕ}
@@ -95,7 +95,7 @@ variable (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) (st : AlgStat
 
 local notation "raw" => stepAskedGuard cfg p h st r orig ref read
 local notation "sp" => stepAskedSyncPair cfg h st orig
-private def selected (x : ℝ) : ℝ :=
+def selected (x : ℝ) : ℝ :=
   if AlgScalar.lt x (AlgScalar.ofNat st.switchFrame)
   then sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
   else sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
@@ -104,7 +104,7 @@ local notation "limit" => p.knobs.maxLat + p.knobs.lqrClampDur
 local notation "gate" => p.knobs.lqrGateFrac * p.syncErrGate
 local notation "delay" => age (sp).1 (sp).2 (1 / cfg.rate) ref read
 
-private theorem guard_iff (k : ℕ) (x : ℝ) :
+theorem guard_iff (k : ℕ) (x : ℝ) :
     raw k x ↔ candPlayableK p.lookahead st.held x ∧
     delay k x ∈ Set.Icc (max 0 (level x - gate)) (min (limit) (level x + gate)) ∧
     |(ref : ℝ) - x| ≤ ((limit) + cfg.capBufDur) * cfg.rate ∧

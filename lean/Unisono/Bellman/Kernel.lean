@@ -315,6 +315,70 @@ inductive RunCheck where
   | ready
   deriving DecidableEq, BEq, Repr
 
+/-- The open resampler window fits in [a,b) precisely on a closed
+interval of positions. A cache starting at zero has no left neighbour.
+Keep a negative upper endpoint when even position zero lacks lookahead. -/
+def positionSpan (la : Nat) (iv : Nat × Nat) : K × K :=
+  (AlgScalar.ofNat (if iv.1 == 0 then 0 else iv.1 + (la-1)),
+    sSub (AlgScalar.ofNat iv.2) (AlgScalar.ofNat la))
+
+/-- Invert the affine timing guard on one side of the schedule change.
+At a restart keep the receiver's monotone lower limit. A continuous
+step must also satisfy the upper and lower speed limits. -/
+def positionBand (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (orig : K) (ref : Nat) (read : K)
+    (k : Nat) (last : Option (PlayMemory K)) (old : Bool) : K × K :=
+  let sp := stepAskedSyncPair cfg h st orig
+  let out := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
+  let levels := if old then st.prevLevels else st.levels
+  let level := sMax s0 (sMin (assocGet levels r s0) p.knobs.maxLat)
+  let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
+  let limit := sAdd p.knobs.maxLat p.knobs.lqrClampDur
+  let width := sMul (sAdd limit cfg.capBufDur) cfg.rate
+  let x := fun age => sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub out read) age) cfg.rate)
+  let lo := sMax (sSub (AlgScalar.ofNat ref) width) (x (sMin limit (sAdd level gate)))
+  let hi := sMin (sAdd (AlgScalar.ofNat ref) width) (x (sMax s0 (sSub level gate)))
+  let sw := AlgScalar.ofNat st.switchFrame
+  let anchor := if old then sSub sw (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)) else sw
+  let low := sMax anchor lo
+  match last with
+  | none => (low,hi)
+  | some (i,y,_,_) =>
+    let u := p.knobs.speedBound
+    if k == i+1 then
+      (sMax low (sSub (sAdd y s1) u), sMin hi (sAdd (sAdd y s1) u))
+    else (sMax low (sAdd y (sAdd s1 u)),hi)
+
+/-- Leftmost position in this intersection. Equality is permitted
+at a resampler edge. The switch frame belongs to the new schedule. -/
+def positionIn (la sw : Nat) (old : Bool) (band : K × K) (iv : Nat × Nat) : Option K :=
+  let span := positionSpan la iv
+  let x := sMax band.1 span.1
+  if AlgScalar.le x (sMin band.2 span.2) && (!old || AlgScalar.lt x (AlgScalar.ofNat sw))
+    then some x else none
+
+/-- Search the entire cache with constant auxiliary storage. This is
+the feasibility set before pricing starts, choosing a pace or rounding
+a retry. It uses no knowledge of later arrivals or device deadlines. -/
+def positionOpen (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (orig : K) (ref : Nat) (read : K)
+    (k : Nat) (last : Option (PlayMemory K)) : Bool :=
+  let side (old : Bool) :=
+    let band := positionBand cfg p h st r orig ref read k last old
+    st.held.any fun iv => (positionIn p.lookahead st.switchFrame old band iv).isSome
+  side true || side false
+
+/-- Receiver-local eligibility for the position search. The device's
+physical deadline is checked separately on the realized trajectory. -/
+def positionAllowed (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K)
+    (last : Option (PlayMemory K)) (k : Nat) : Bool :=
+  syncIsFresh cfg p.knobs h st now && stepAskedFenceOk cfg p h st now &&
+    match st.capRef with
+    | none => false
+    | some (ref,read,_) => positionOpen cfg p h st r orig ref read k last
+
+
 /-- Cover all open resampling windows from x through y by one cached
 interval. At an integral y the frame y + lookahead is unnecessary. -/
 def cachedSpan (la : Nat) (held : List (Nat × Nat)) (x y : K) : Bool :=
