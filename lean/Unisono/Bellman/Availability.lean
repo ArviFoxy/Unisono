@@ -1033,19 +1033,20 @@ theorem state_true (r : Fin R) (k : ℕ) :
     split <;> simp_all
 
 omit [Fintype H] in
-/-- Common inputs to the observed service error and the signed
-counterfactual comparison with the other binary action. -/
-theorem slotInputs_measurable (T : Time) (r : Fin R) (k : ℕ) :
+/-- Common inputs to the service error and the signed comparison
+of commands. The stop function can truncate the feedback horizon. -/
+theorem slotFeedback_measurable (T : Time) (r : Fin R) (k : ℕ) (stop : ℕ → ℕ) :
     MeasurableSet {p : UnifiedSpace H R | k < speakerSampleCount dep p r T ∧
       callbackClosed ((W p).speaker r) k = false} ∧
     Measurable (fun p => Gap.premium c.missed c.discontinuities
-      (callbackClosed ((W p).speaker r)) (speakerSampleCount dep p r T) (k+1)) := by
+      (callbackClosed ((W p).speaker r)) (stop (speakerSampleCount dep p r T)) (k+1)) := by
   let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
   let val := fun (n : ℕ) p => Gap.premium c.missed c.discontinuities (gate p) n (k+1)
   have hv (n : ℕ) : Measurable (val n) := (scan_measurable dep c r (k+1) (n-(k+1))).snd
   have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
-  have hnext : Measurable fun p => val (speakerSampleCount dep p r T) p :=
-    Measurable.find (f := val) (p := fun n p => T ≤ ((W p).speaker r).out n) hv
+  have hnext : Measurable fun p => val (stop (speakerSampleCount dep p r T)) p :=
+    Measurable.find (f := fun n => val (stop n)) (p := fun n p => T ≤ ((W p).speaker r).out n)
+      (fun n => hv (stop n))
       (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r T)
   have hn : Measurable fun p => speakerSampleCount dep p r T :=
     measurable_find (p := fun p n => T ≤ ((W p).speaker r).out n)
@@ -1053,6 +1054,14 @@ theorem slotInputs_measurable (T : Time) (r : Fin R) (k : ℕ) :
   have hz : MeasurableSet {p : UnifiedSpace H R | gate p k = false} := by
     simpa only [gate,Set.compl_ofPred,Bool.not_eq_true] using (callbackClosed_set dep r k).compl
   exact ⟨(measurableSet_lt (measurable_const (a := k)) hn).inter hz,hnext⟩
+
+omit [Fintype H] in
+theorem slotInputs_measurable (T : Time) (r : Fin R) (k : ℕ) :
+    MeasurableSet {p : UnifiedSpace H R | k < speakerSampleCount dep p r T ∧
+      callbackClosed ((W p).speaker r) k = false} ∧
+    Measurable (fun p => Gap.premium c.missed c.discontinuities
+      (callbackClosed ((W p).speaker r)) (speakerSampleCount dep p r T) (k+1)) :=
+  slotFeedback_measurable dep c T r k id
 
 private theorem slotLoss_measurable (T : Time) (r : Fin R) (k : ℕ) :
     Measurable (slotLoss dep la c (kn := kn) T r k) := by
@@ -1478,7 +1487,7 @@ The union prevents paying twice for a missing block during a refill. -/
 def serviceWindow (withSwitch : Bool) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
   missingWindow dep la c hk p r k || (withSwitch && switchWindow dep la c hk p r k)
 
-private theorem serviceWindow_closed (withSwitch : Bool) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+theorem serviceWindow_closed (withSwitch : Bool) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
     (h : serviceWindow dep la c hk withSwitch p r k) : receiverClosed dep la c hk p r k :=
   (Bool.or_eq_true_iff.mp h).elim (missingWindow_closed dep la c hk p r k)
     (fun hx => switchWindow_closed dep la c hk p r k (Bool.and_eq_true_iff.mp hx).2)

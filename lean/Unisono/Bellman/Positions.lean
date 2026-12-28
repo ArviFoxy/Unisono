@@ -316,7 +316,7 @@ private theorem block (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
 /-- Either the first n slots already determine the continuation
 price, or they are all open and any further premium must pay for
 these n opportunities. No assumption about the next closure. -/
-private theorem cut {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+theorem premium_cut {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
     (a : ℕ → Bool) (K k n : ℕ) :
     let whole := Gap.premium m d a K k
     let part := Gap.premium m d a (min K (k+n)) k
@@ -355,7 +355,7 @@ closures beyond n steps. Zero at n*M ≥ D, including exact ties. -/
 theorem premium_error {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
     (a : ℕ → Bool) (K k n : ℕ) :
     |Gap.premium m d a K k - Gap.premium m d a (min K (k+n)) k| ≤ max 0 (d - n*m) := by
-  rcases cut hm hd a K k n with he | ⟨hz,hb⟩
+  rcases premium_cut hm hd a K k n with he | ⟨hz,hb⟩
   · rw [he,sub_self,abs_zero]
     exact le_max_left ..
   · rw [hz,sub_zero,abs_of_nonneg (Gap.premium_mem a K hm hd k).1]

@@ -34,6 +34,12 @@ the incremental cost and the credit to carry across the next boundary. -/
 def gapAdvance (miss stop : K) (closed : Bool) (credit : K) : K × K :=
   if closed then (sAdd miss credit, s0) else (s0, sMin stop (sAdd credit miss))
 
+/-- Marginal cost of forcing a previously open slot to be silent.
+Use the credit from the already restricted past and the continuation
+premium of the original future. A nearby stop can absorb the charge. -/
+def closurePrice (miss credit premium : K) : K :=
+  sMax s0 (sSub (sAdd miss credit) premium)
+
 /-- The causal version takes a *forecast* of the extra continuation
 cost. An already playing device never benefits from a voluntary break
 in this relaxation. Ties favor playback. -/

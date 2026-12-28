@@ -3275,6 +3275,9 @@ structure GapAudit where
   other : Float := 0
   deliveryLower : Float := 0
   deliveryUpper : Float := 0
+  beforeRefund : Float := 0
+  afterFeedback : Float := 0
+  feedbackTail : Float := 0
   entries : Float := 0
   refund : Float := 0
   shortfall : Float := 0
@@ -3300,7 +3303,9 @@ def GapAudit.withForecast (x : GapAudit) (refund shortfall unused allowance : Fl
 def GapAudit.add (x y : GapAudit) : GapAudit :=
   ⟨x.callback+y.callback,x.restricted+y.restricted,x.reopened+y.reopened,
     x.started+y.started,x.waited+y.waited,x.waitBound+y.waitBound,x.other+y.other,
-    x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,x.entries+y.entries,
+    x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,
+    x.beforeRefund+y.beforeRefund,x.afterFeedback+y.afterFeedback,x.feedbackTail+y.feedbackTail,
+    x.entries+y.entries,
     x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance,
     x.gridValue+y.gridValue,x.earlyCost+y.earlyCost,x.slackCost+y.slackCost,
     x.scheduledValue+y.scheduledValue,x.errorCap+y.errorCap,x.priceSlack+y.priceSlack,
@@ -3308,7 +3313,8 @@ def GapAudit.add (x y : GapAudit) : GapAudit :=
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
   ⟨x.callback*f,x.restricted*f,x.reopened*f,x.started*f,x.waited*f,x.waitBound*f,
-    x.other*f,x.deliveryLower*f,x.deliveryUpper*f,x.entries*f,
+    x.other*f,x.deliveryLower*f,x.deliveryUpper*f,
+    x.beforeRefund*f,x.afterFeedback*f,x.feedbackTail*f,x.entries*f,
     x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f,
     x.gridValue*f,x.earlyCost*f,x.slackCost*f,x.scheduledValue*f,x.errorCap*f,x.priceSlack*f,
     x.issuedSlack*f,x.issuedCap*f⟩
@@ -3421,6 +3427,12 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
   let mut waited := 0.0
   let mut waitBound := 0.0
   let mut nextClosed := stop
+  let mut nextOther := stop
+  let mut beforeRefund := 0.0
+  let mut afterFeedback := 0.0
+  let mut incremental := 0.0
+  let mut feedbackTail := 0.0
+  let tail := max 0 (c.discontinuities - d.line.block.toFloat*c.missed)
   let mut a := 0.0
   let mut b := 0.0
   let mut g := 0.0
@@ -3444,6 +3456,29 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
         missing := true
         if lo == k then holes := rest
     let priorPlay := start < k && ys[k-1]! ≥ 0
+    -- While scanning back, g is the premium just after k with the
+    -- marked slots open. Each earlier play belongs to at most one
+    -- backward walk. Never charge the same entry twice in a run.
+    if missing then
+      let mut credit := 0.0
+      let mut j := k
+      while start < j && ys[j-1]! ≥ 0 && credit < c.discontinuities do
+        credit := (gapAdvance c.missed c.discontinuities false credit).2
+        j := j-1
+      let full := closurePrice c.missed credit g
+      let seen := nextOther < k+1+d.line.block
+      let bounded := closurePrice c.missed credit (if seen then g else 0)
+      let immediate := closurePrice c.missed credit 0
+      let allowance := min immediate tail
+      let tol := 1e-8 * (1+c.missed+c.discontinuities)
+      unless full ≤ bounded + tol && bounded ≤ full + allowance + tol &&
+          bounded ≤ immediate + tol do throw "Invalid closure price at a receiver request"
+      beforeRefund := beforeRefund+immediate
+      afterFeedback := afterFeedback+bounded
+      incremental := incremental+full
+      feedbackTail := feedbackTail+allowance
+    else if mute then
+      nextOther := k
     if priorPlay && mute then
       let block := (k-1)/d.line.block
       if block != breakBlock then
@@ -3506,6 +3541,9 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
   unless holes.isEmpty && n == expected && failures == n && high.isFinite && other.isFinite &&
       low ≤ restricted-other+tol && restricted-other ≤ high+tol do
     throw "Delivery price disagrees with the receiver mask or run boundaries"
+  unless (incremental-(restricted-other)).abs ≤ tol && beforeRefund ≤ high+tol &&
+      incremental ≤ afterFeedback+tol && afterFeedback ≤ incremental+feedbackTail+tol do
+    throw "Marginal closure prices disagree with full play/mute values"
   unless waits.isEmpty && waitCount == expectedWaits && common ≤ opened+tol &&
       opened ≤ restricted+tol && (paid-opened-started-waited).abs ≤ tol &&
       waited ≤ waitBound+tol && waitBound ≤ c.missed*waitCount.toFloat+tol do
@@ -3515,7 +3553,7 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
     throw "Position prices disagree with the receiver's service cost"
   return ({
     callback := common, restricted, reopened := opened, started, waited, waitBound, other,
-    deliveryLower := low, deliveryUpper := high,
+    deliveryLower := low, deliveryUpper := high, beforeRefund, afterFeedback, feedbackTail,
     entries := (s.breaks-s.exitBreak.toNat).toFloat}, ⟨value,stopLoss,waitLoss,startLoss⟩)
 
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
@@ -5608,10 +5646,12 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let cost := {c with discontinuities := 1}
   let observe := auditGaps cost dev hole w (scoreSpeaker 1 line line hole w) 1
   check ((observe [(1,4)] 3).toOption.any (fun g => g.deliveryLower == 2 &&
-      g.deliveryUpper == 4 && g.restricted-g.other == 3) &&
+      g.deliveryUpper == 4 && g.beforeRefund == 4 && g.afterFeedback == 3 &&
+      g.feedbackTail == 0 && g.restricted-g.other == 3) &&
     (observe [(1,5)] 4).toOption.isNone && (observe [(1,4)] 2).toOption.isNone &&
     (auditGaps c dev island w (scoreSpeaker 1 line line island w) 1 [(3,4),(0,1)] 2).toOption.any
-      (fun g => g.deliveryLower == 0 && g.deliveryUpper == 5 && g.restricted-g.other == 1))
+      (fun g => g.deliveryLower == 0 && g.deliveryUpper == 5 && g.beforeRefund == 4 &&
+        g.afterFeedback == 1 && g.feedbackTail == 0 && g.restricted-g.other == 1))
     "price a delivery run once, including a shifted break and a leading run"
   check (clippedDifference (8 : Float) 11 3 == 5 && clippedDifference (8 : Float) 3 11 == -5 &&
       clippedDifference (8 : Float) 11 10 == 0 && clippedDifference (0 : Float) 4 3 == 0)
@@ -8840,7 +8880,14 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"value {mean fun t => t.gapRates.restricted-t.gapRates.other} " ++
       s!"upper {mean (·.gapRates.deliveryUpper)} " ++
       s!"other rejections {mean fun t => t.gapRates.other-t.gapRates.callback}")
+    let feedback (x : Trial → GapAudit) :=
+      s!"before refund {mean fun t => (x t).beforeRefund} " ++
+      s!"one block {mean fun t => (x t).afterFeedback} " ++
+      s!"full {mean fun t => (x t).restricted-(x t).other} " ++
+      s!"remaining cap {mean fun t => (x t).feedbackTail}"
+    IO.println (s!"{label} delivery cost /s {feedback (·.gapRates)}")
     if o.windows then
+      IO.println (s!"{label} delivery and switch cost /s {feedback (·.blockedRates)}")
       IO.println (s!"{label} delivery and switch gap /s extra forced slots {mean (·.extraBlocked)} " ++
         s!"lower {mean (·.blockedRates.deliveryLower)} " ++
         s!"value {mean fun t => t.blockedRates.restricted-t.blockedRates.other} " ++

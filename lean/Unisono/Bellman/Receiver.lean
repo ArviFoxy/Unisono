@@ -281,22 +281,104 @@ private theorem advance_balance (z : Bool) {u v : ℝ}
       · rw [min_eq_right (show v ≤ u+m by linarith only [h']),min_eq_right h']
         ring
 
-/-- The same two numbers per mask suffice for an arbitrary prefix.
-There is no terminal fee for an open run, even at a command change. -/
-theorem orderedCost_eq (hm : 0 ≤ m) (hd : 0 ≤ d) (a : ℕ → Bool) (N : ℕ) :
-    orderedCost m d a N = optimum m d a N := by
-  let V (k : ℕ) := (scan m d a k (N-k)).1 + min (credit m d a k) (premium m d a N k)
-  have h0 : V 0 = optimum m d a N := by
-    simp only [V,credit,min_eq_left (premium_mem a N hm hd 0).1,add_zero,Nat.sub_zero,optimum]
+private theorem advance_split (z : Bool) (u : ℝ) {v : ℝ} (hv : v ∈ Set.Icc 0 d) :
+    let a := gapAdvance m d z u
+    a.1 + min a.2 v = min (m+u) v + if z then closurePrice m u v else 0 := by
+  cases z with
+  | false =>
+    change 0 + min (min d (u+m)) v = min (m+u) v + 0
+    rw [zero_add,add_zero,min_assoc,min_eq_right ((min_le_right _ _).trans hv.2),add_comm u]
+  | true =>
+    change m+u + min 0 v = min (m+u) v + max 0 (m+u-v)
+    rw [min_eq_left hv.1,add_zero]
+    rcases le_total (m+u) v with h | h
+    · rw [min_eq_left h,max_eq_left (sub_nonpos.mpr h),add_zero]
+    · rw [min_eq_right h,max_eq_right (sub_nonneg.mpr h),add_comm v,sub_add_cancel]
+
+/-- Change one mask into another from left to right. Each changed slot
+uses the already revised past and the original future. This also prices
+simultaneous additions and removals, with opposite signs. -/
+theorem orderedCost_change (hm : 0 ≤ m) (hd : 0 ≤ d) (a b : ℕ → Bool) (N : ℕ) :
+    orderedCost m d a N = optimum m d b N + ∑ k ∈ range N,
+      let price := closurePrice m (credit m d a k) (premium m d b N (k+1))
+      (if a k then price else 0) - (if b k then price else 0) := by
+  let V (k : ℕ) := (scan m d b k (N-k)).1 + min (credit m d a k) (premium m d b N k)
+  have h0 : V 0 = optimum m d b N := by
+    simp only [V,credit,min_eq_left (premium_mem b N hm hd 0).1,add_zero,Nat.sub_zero,optimum]
   have hn : V N = 0 := by
     simp only [V,premium,tsub_self,scan,min_eq_right (credit_mem hm hd a N).1,add_zero]
-  have step : ∀ k ∈ range N, settlement m d a k = -(V (k+1) - V k) := by
+  have step : ∀ k ∈ range N, settlement m d a k = -(V (k+1) - V k) +
+      (let price := closurePrice m (credit m d a k) (premium m d b N (k+1))
+       (if a k then price else 0) - (if b k then price else 0)) := by
     intro k hk
     have h : N-k = N-(k+1)+1 := by have := mem_range.mp hk; omega
-    have e := advance_balance (m := m) (a k) (credit_mem hm hd a k) (premium_mem a N hm hd (k+1))
-    simp only [V,premium,h,scan,credit,settlement] at e ⊢
-    linarith only [e]
-  rw [orderedCost,sum_congr rfl step,sum_neg_distrib,sum_range_sub,h0,hn,zero_sub,neg_neg]
+    have hv := premium_mem b N hm hd (k+1)
+    have e := advance_balance (m := m) (b k) (credit_mem hm hd a k) hv
+    have h₁ := advance_split (m := m) (a k) (credit m d a k) hv
+    have h₂ := advance_split (m := m) (b k) (credit m d a k) hv
+    simp only [V,premium,h,scan,credit,settlement] at e h₁ h₂ ⊢
+    linarith only [e,h₁,h₂]
+  rw [orderedCost,sum_congr rfl step,sum_add_distrib,sum_neg_distrib,sum_range_sub,h0,hn,
+    zero_sub,neg_neg]
+
+/-- No terminal fee for an open run, even at a command change. -/
+theorem orderedCost_eq (hm : 0 ≤ m) (hd : 0 ≤ d) (a : ℕ → Bool) (N : ℕ) :
+    orderedCost m d a N = optimum m d a N := by
+  simpa only [sub_self,sum_const_zero,add_zero] using orderedCost_change hm hd a a N
+
+/-- Finite-feedback cost of the marked closures. All other rejections
+stay fixed. The premium uses only the next n slots, even if the scored
+prefix extends further. -/
+def increments (m d : ℝ) (a mark : ℕ → Bool) (N n : ℕ) : ℝ :=
+  ∑ k ∈ range N, if mark k then closurePrice m (credit m d a k)
+    (premium m d (withoutDelivery a mark) (min N (k+1+n)) (k+1)) else 0
+
+/-- The error is zero on unmarked slots. On other slots even a large
+unseen break price cannot refund more than the immediate charge. -/
+def incrementError (m d : ℝ) (a mark : ℕ → Bool) (N n : ℕ) : ℝ :=
+  ∑ k ∈ range N, if mark k then min (m + credit m d a k) (max 0 (d - n*m)) else 0
+
+private theorem closure_error (hm : 0 ≤ m) (hd : 0 ≤ d) {u : ℝ} (hu : 0 ≤ u)
+    (b : ℕ → Bool) (N k n : ℕ) :
+    closurePrice m u (premium m d b (min N (k+n)) k) -
+      closurePrice m u (premium m d b N k) ∈ Set.Icc 0 (min (m+u) (max 0 (d - n*m))) := by
+  have hv := (premium_mem b N hm hd k).1
+  have h := add_nonneg hm hu
+  rcases Position.premium_cut hm hd b N k n with he | ⟨hz,hb⟩
+  · rw [he,sub_self]
+    exact ⟨le_rfl,le_min h (le_max_left ..)⟩
+  rw [hz]
+  change max 0 (m+u-0) - max 0 (m+u-premium m d b N k) ∈ _
+  rw [sub_zero,max_eq_right h]
+  exact ⟨sub_nonneg.mpr (max_le h (sub_le_self _ hv)),le_min (sub_le_self _ (le_max_left ..))
+    ((sub_le_comm.mp (le_max_right ..)).trans (hb.trans (le_max_right ..)))⟩
+
+/-- Reopening a set of forced slots reduces the binary Bellman cost
+by the sum of the marginal prices, up to the displayed refund. At
+n*m ≥ d even the last slot of a prefix is priced exactly. -/
+theorem increments_bounds (hm : 0 ≤ m) (hd : 0 ≤ d) (a mark : ℕ → Bool)
+    (ha : ∀ k, mark k → a k) (N n : ℕ) :
+    increments m d a mark N n -
+      (optimum m d a N - optimum m d (withoutDelivery a mark) N) ∈
+      Set.Icc 0 (incrementError m d a mark N n) := by
+  let b := withoutDelivery a mark
+  have he := orderedCost_change hm hd a b N
+  rw [orderedCost_eq hm hd] at he
+  rw [he,add_sub_cancel_left,increments,incrementError,← sum_sub_distrib]
+  have step (k : ℕ) :
+      let u := credit m d a k
+      let price := closurePrice m u (premium m d b N (k+1))
+      (if mark k then closurePrice m u (premium m d b (min N (k+1+n)) (k+1)) else 0) -
+        ((if a k then price else 0) - (if b k then price else 0)) ∈
+      Set.Icc 0 (if mark k then min (m+u) (max 0 (d - n*m)) else 0) := by
+    by_cases h : mark k
+    · have hb : b k = false := by simp only [b,withoutDelivery,h,Bool.not_true,Bool.and_false]
+      simp only [h,ha k h,hb,Bool.false_eq_true,↓reduceIte,sub_zero]
+      exact closure_error hm hd (credit_mem hm hd a k).1 b N (k+1) n
+    · have hb : b k = a k := by simp only [b,withoutDelivery,Bool.eq_false_iff.mpr h,
+        Bool.not_false,Bool.and_true]
+      simp only [h,hb,Bool.false_eq_true,↓reduceIte,sub_self,Set.mem_Icc,le_refl,and_self]
+  exact ⟨sum_nonneg (fun k _ => (step k).1),sum_le_sum (fun k _ => (step k).2)⟩
 
 private theorem credit_antitone (hm : 0 ≤ m) (hd : 0 ≤ d) {a b : ℕ → Bool}
     (hab : ∀ i, a i → b i) (k : ℕ) : credit m d b k ≤ credit m d a k := by
@@ -387,6 +469,61 @@ theorem changeCost_add_le (hm : 0 ≤ m) (hd : 0 ≤ d) (a b : ℕ → Bool) (N 
     cases hs : previous (fun i => !z i) k <;>
       simp only [hs,Bool.false_eq_true,↓reduceIte,mul_one,mul_zero,add_le_add_iff_left] at hk ⊢
     all_goals exact hk
+
+/-- The delayed price is already below both the cost of muting the
+whole prefix and the old charge of one break per entry. -/
+theorem increments_le (hm : 0 ≤ m) (hd : 0 ≤ d) (a mark : ℕ → Bool)
+    (ha : ∀ k, mark k → a k) (N n : ℕ) :
+    increments m d a mark N n ≤ min (m*N) (deliveryUpper m d a mark N) := by
+  let b := withoutDelivery a mark
+  have hor : (fun k => a k || b k) = a := by
+    funext k
+    simp only [b,withoutDelivery]
+    cases a k <;> rfl
+  have hne : (fun k => a k != b k) = mark := by
+    funext k
+    by_cases h : mark k
+    · simp [b,withoutDelivery,h,ha k h]
+    · simp [b,withoutDelivery,h]
+  have hz : changeCost m d b a N = 0 := by
+    refine sum_eq_zero fun k _ => ?_
+    simp only [b,withoutDelivery]
+    cases a k <;> simp
+  have he := changeCost_add_le hm hd a b N
+  have hor' (k : ℕ) : (a k || b k) = a k := congrFun hor k
+  have hne' (k : ℕ) : (a k != b k) = mark k := congrFun hne k
+  simp only [hor',hne',hz,add_zero] at he
+  unfold deliveryUpper
+  change _ ≤ min (m*N) (m*occurrences N mark + d*(_ - (0 : ℝ)))
+  rw [sub_zero]
+  refine le_trans ?_ he
+  rw [changeCost,hor]
+  refine sum_le_sum fun k _ => ?_
+  by_cases h : mark k
+  · have hb : b k = false := by simp [b,withoutDelivery,h]
+    simp only [h,ha k h,hb,Bool.not_false,Bool.and_true,↓reduceIte,settlement,advance_eq]
+    exact max_le (add_nonneg hm (credit_mem hm hd a k).1)
+      (sub_le_self _ (premium_mem b _ hm hd _).1)
+  · simp [b,withoutDelivery,h]
+
+theorem incrementError_le (hm : 0 ≤ m) (hd : 0 ≤ d) (a mark : ℕ → Bool)
+    (ha : ∀ k, mark k → a k) (N n : ℕ) :
+    incrementError m d a mark N n ≤ min m (max 0 (d - n*m)) * N := by
+  rw [min_mul_of_nonneg _ _ (Nat.cast_nonneg N)]
+  refine le_min (le_trans ?_ ((increments_le hm hd a mark ha N 0).trans (min_le_left ..))) ?_
+  · unfold incrementError increments
+    refine sum_le_sum fun k _ => ?_
+    have he : premium m d (withoutDelivery a mark) (min N (k+1+0)) (k+1) = 0 := by
+      rw [premium,show min N (k+1+0)-(k+1) = 0 by omega,scan]
+    rw [he]
+    split
+    · exact (min_le_left ..).trans (le_trans (sub_zero _).symm.le (le_max_right ..))
+    · exact le_rfl
+  · refine le_trans (b := ∑ _ ∈ range N, max 0 (d - n*m)) (sum_le_sum fun k _ => ?_) ?_
+    · split
+      · exact min_le_right ..
+      · exact le_max_left ..
+    · simp [mul_comm]
 
 end Gap
 
@@ -1214,6 +1351,116 @@ private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → �
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
   have he := (h p r (speakerSampleCount dep p r t)).2
   exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp he)).trans (ENNReal.ofReal_add_le ..)
+
+section Feedback
+variable (withSwitch : Bool) (depth : Fin R → ℕ)
+
+/-- Price missing inputs and, optionally, switch rejections on the
+observed sequence of receiver requests. Keep the cost of all other
+rejections, short runs and extra source skips on that same prefix.
+The future observations are for delayed scoring only. -/
+def feedbackService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let closed := receiverClosed dep la c hk p r
+  let mark := serviceWindow dep la c hk withSwitch p r
+  let f := (S).plays (unifiedWorld dep p) la r
+  otherOpportunity dep la c hk withSwitch p r K +
+    Gap.increments c.missed c.discontinuities closed mark K (depth r) +
+    Gap.shortRuns closed K c.missed c.discontinuities (Gap.state f) +
+    c.missed * Gap.skips K f
+
+def feedbackError (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  Gap.incrementError c.missed c.discontinuities (receiverClosed dep la c hk p r)
+    (serviceWindow dep la c hk withSwitch p r) K (depth r)
+
+theorem feedbackService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    feedbackService dep la c hk withSwitch depth p r K - receiverLossAt dep la c hk p r K ∈
+      Set.Icc 0 (feedbackError dep la c hk withSwitch depth p r K) := by
+  have h := Gap.increments_bounds c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _
+    (serviceWindow_closed dep la c hk withSwitch p r) K (depth r)
+  have balance (a b t x : ℝ) : b-t+x-(a-t) = x-(a-b) := by ring
+  simp only [feedbackService,receiverLossAt,otherOpportunity,opportunityLoss,feedbackError,
+    add_sub_add_right_eq_sub,balance]
+  exact h
+
+/-- An improvement over the boundary count on every trace, including
+zero feedback and a horizon ending inside the gap. -/
+theorem feedbackService_le_delivery (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    feedbackService dep la c hk withSwitch depth p r K ≤
+      deliveryService dep la c hk withSwitch true p r K :=
+  add_le_add (add_le_add (add_le_add le_rfl
+    ((Gap.increments_le c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _
+      (serviceWindow_closed dep la c hk withSwitch p r) K (depth r)).trans
+        (min_le_right ..))) le_rfl) le_rfl
+
+/-- Use the actual refund limit on each speaker. The bound holds over
+the full prior even when marks occur in every callback. -/
+theorem feedbackRate_bounds :
+    let full := serviceExcessRate dep la c (kn := kn)
+    servicePriceRate dep (feedbackService dep la c hk withSwitch depth) ∈ Set.Icc full
+      (min (deliveryServiceRate dep la c hk withSwitch true)
+        (full + servicePriceRate dep (feedbackError dep la c hk withSwitch depth))) := by
+  have h := servicePriceRate_bounds dep la c hk _ _
+    (feedbackService_bounds dep la c hk withSwitch depth)
+  exact ⟨h.1,le_min (servicePriceRate_mono dep
+    (feedbackService_le_delivery dep la c hk withSwitch depth)) h.2⟩
+
+/-- A uniform limit in cost per second. The truncation term is at
+most the smaller of one miss and the unearned break fee per sample.
+No mixing, renewal or successful-delivery hypothesis is needed. -/
+theorem feedbackRate_le (n : ℕ) (hn : ∀ r, n ≤ depth r) :
+    servicePriceRate dep (feedbackService dep la c hk withSwitch depth) ≤
+      serviceExcessRate dep la c (kn := kn) + ENNReal.ofReal
+        (min (c.missed : ℝ) (max 0 ((c.discontinuities : ℝ) - n * (c.missed : ℝ))) *
+          dep.rate * Real.exp maxClockLogRate) := by
+  let unit : ℝ≥0 := ⟨min (c.missed : ℝ) (max 0 ((c.discontinuities : ℝ) - n * (c.missed : ℝ))),
+    le_min c.missed.coe_nonneg (le_max_left ..)⟩
+  rw [serviceExcessRate_eq dep la c hk]
+  refine servicePriceRate_add_le dep la c kn.speedBound unit (g := receiverLossAt dep la c hk)
+    (fun p r K => ?_)
+  refine (feedbackService_bounds dep la c hk withSwitch depth p r K).2.trans ?_
+  refine (Gap.incrementError_le c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _
+    (serviceWindow_closed dep la c hk withSwitch p r) K (depth r)).trans ?_
+  exact mul_le_mul_of_nonneg_right (min_le_min le_rfl (max_le_max le_rfl
+    (sub_le_sub_left (mul_le_mul_of_nonneg_right (Nat.cast_le.mpr (hn r)) c.missed.coe_nonneg) _)))
+      (Nat.cast_nonneg _)
+
+/-- Exact at each speaker's own break-even horizon. If misses are
+free, no run earns any credit and zero feedback is enough. -/
+theorem feedbackRate_eq (h : ∀ r, c.missed = 0 ∨
+    (c.discontinuities : ℝ) ≤ depth r * (c.missed : ℝ)) :
+    servicePriceRate dep (feedbackService dep la c hk withSwitch depth) =
+      serviceExcessRate dep la c (kn := kn) := by
+  have he : feedbackService dep la c hk withSwitch depth = receiverLossAt dep la c hk := by
+    funext p r K
+    obtain ⟨hl,hu⟩ := feedbackService_bounds dep la c hk withSwitch depth p r K
+    have hb := Gap.incrementError_le c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _
+      (serviceWindow_closed dep la c hk withSwitch p r) K (depth r)
+    apply sub_eq_zero.mp
+    refine le_antisymm (hu.trans (hb.trans ?_)) hl
+    rcases h r with hz | hd
+    · rw [hz,NNReal.coe_zero,min_eq_left (le_max_left ..),zero_mul]
+    · rw [max_eq_left (sub_nonpos.mpr hd),min_eq_right c.missed.coe_nonneg,zero_mul]
+  rw [he,serviceExcessRate_eq dep la c hk]
+  rfl
+
+/-- Either price the marked receiver closures or split the cost into
+hidden information and disagreement with the local posterior. Both
+account for the same receiver component. A change in future requests
+under a different action stays in the residual decisions. -/
+theorem excess_le_feedbackService {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (n : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        min (servicePriceRate dep (feedbackService dep la c hk withSwitch depth))
+          (Decision.feedbackRate dep la c hk n))) atTop :=
+  (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf (Eventually.of_forall fun _ =>
+    add_le_add le_rfl (add_le_add le_rfl (le_min
+      (feedbackRate_bounds dep la c hk withSwitch depth).1
+      (Decision.feedbackRate_bounds dep la c hk n).1))))
+
+end Feedback
 
 def deadlineRate : ℝ≥0∞ := servicePriceRate dep (deadlineService dep la c hk)
 

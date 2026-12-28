@@ -39,18 +39,24 @@ local notation "S" => unifiedTightSolution dep la c kn
 local notation "M" => (c.missed : ℝ)
 local notation "D" => (c.discontinuities : ℝ)
 
-/-- Reduction of the one-step service bill plus continuation cost
-if the request issues play instead of mute. A positive sign favors
-play. At a missed deadline the command cannot affect this output. -/
-def advantage (kn : TightKnobs ℝ) (p : UnifiedSpace H R) : ℝ :=
+/-- The horizon used for the continuation can be shortened without
+changing the slots scored or the information at the request. -/
+def advantageThrough (kn : TightKnobs ℝ) (stop : ℕ → ℕ) (p : UnifiedSpace H R) : ℝ :=
   let K := speakerSampleCount dep p r T
   let gate := callbackClosed ((W p).speaker r)
   let x := Gap.state ((unifiedTightSolution dep la c kn).plays (W p) la r)
   if k < K ∧ gate k = false then
-    M + (if x k then D else 0) - Gap.premium M D gate K (k+1)
+    M + (if x k then D else 0) - Gap.premium M D gate (stop K) (k+1)
   else 0
 
+/-- Reduction of the one-step service bill plus continuation cost
+if the request issues play instead of mute. A positive sign favors
+play. At a missed deadline the command cannot affect this output. -/
+def advantage (kn : TightKnobs ℝ) : UnifiedSpace H R → ℝ :=
+  advantageThrough dep la c T r k kn id
+
 local notation "A" => advantage dep la c T r k kn
+local notation "Aₙ" n:max => advantageThrough dep la c T r k kn (fun K => min K (k+1+n))
 
 /-- The label can be settled with bounded delayed feedback whenever
 n miss prices cover one break. This is a statement about feedback,
@@ -63,7 +69,7 @@ theorem advantage_window (p : UnifiedSpace H R) (n : ℕ) :
       M + (if x k then D else 0) - Gap.premium M D gate (min K (k+1+n)) (k+1)
       else 0
     |(A) p - short| ≤ max 0 (D - n*M) := by
-  dsimp only [advantage]
+  dsimp only [advantage,advantageThrough,id]
   split
   · rw [sub_sub_sub_cancel_left,abs_sub_comm]
     exact Position.premium_error c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _ _ _
@@ -72,22 +78,27 @@ theorem advantage_window (p : UnifiedSpace H R) (n : ℕ) :
 
 variable [Fintype H]
 
-private theorem advantage_measurable : Measurable (A) := by
-  obtain ⟨hgate,hnext⟩ := slotInputs_measurable dep c T r k
+private theorem advantage_measurable (stop : ℕ → ℕ) :
+    Measurable (advantageThrough dep la c T r k kn stop) := by
+  obtain ⟨hgate,hnext⟩ := slotFeedback_measurable dep c T r k stop
   exact Measurable.ite hgate
     ((measurable_const.add (Measurable.ite (state_true dep la c (kn := kn) r k)
       measurable_const measurable_const)).sub hnext) measurable_const
 
-theorem advantage_memLp : MemLp (A) 2 unifiedMeasure := by
-  refine MemLp.of_bound (advantage_measurable dep la c (kn := kn) T r k).aestronglyMeasurable
+theorem advantageThrough_memLp (stop : ℕ → ℕ) :
+    MemLp (advantageThrough dep la c T r k kn stop) 2 unifiedMeasure := by
+  refine MemLp.of_bound (advantage_measurable dep la c (kn := kn) T r k stop).aestronglyMeasurable
     (M+D) (Eventually.of_forall fun p => ?_)
   have hv := Gap.premium_mem (callbackClosed ((W p).speaker r))
-    (speakerSampleCount dep p r T) c.missed.coe_nonneg c.discontinuities.coe_nonneg (k+1)
+    (stop (speakerSampleCount dep p r T)) c.missed.coe_nonneg c.discontinuities.coe_nonneg (k+1)
   rw [Real.norm_eq_abs,abs_le]
-  unfold advantage
+  unfold advantageThrough
   dsimp only
   split_ifs <;> constructor <;>
     linarith only [hv.1,hv.2,c.missed.coe_nonneg,c.discontinuities.coe_nonneg]
+
+theorem advantage_memLp : MemLp (A) 2 unifiedMeasure :=
+  advantageThrough_memLp dep la c T r k id
 
 /-- The actual input to stepHost. The current callback is included.
 The event index used to reconstruct this list is never observed. -/
@@ -129,6 +140,69 @@ theorem issued_known : StronglyMeasurable[F] (Y) := by
 def posterior : UnifiedSpace H R → ℝ := unifiedMeasure[(A) | (F)]
 
 local notation "P" => posterior dep la c hk T r k
+
+/-- A label obtained from n subsequent physical outputs. Only the
+receiver's local request history conditions the forecast. -/
+def feedbackPosterior (n : ℕ) : UnifiedSpace H R → ℝ := unifiedMeasure[Aₙ n | (F)]
+
+omit [Fintype H] in
+/-- Censoring a future break can only make issuing play look better.
+There is no approximation charge on a late or unscored output. -/
+theorem advantage_feedback (n : ℕ) (p : UnifiedSpace H R) :
+    (Aₙ n) p - (A) p ∈ Set.Icc 0
+      (if k < speakerSampleCount dep p r T ∧ callbackClosed ((W p).speaker r) k = false
+       then max 0 (D - n*M) else 0) := by
+  dsimp only [advantage,advantageThrough,id]
+  split
+  · rw [sub_sub_sub_cancel_left]
+    rcases Position.premium_cut c.missed.coe_nonneg c.discontinuities.coe_nonneg
+      (callbackClosed ((W p).speaker r)) (speakerSampleCount dep p r T) (k+1) n with he | ⟨hz,hb⟩
+    · rw [he,sub_self]
+      exact ⟨le_rfl,le_max_left ..⟩
+    · rw [hz,sub_zero]
+      exact ⟨(Gap.premium_mem _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg _).1,
+        hb.trans (le_max_right ..)⟩
+  · exact ⟨(sub_self _).ge,(sub_self _).le⟩
+
+theorem feedbackPosterior_eq (n : ℕ) (hn : D ≤ n*M) :
+    feedbackPosterior dep la c hk T r k n = (P) := by
+  have he : (Aₙ n) = (A) := by
+    funext p
+    have h := advantage_feedback dep la c (kn := kn) T r k n p
+    rw [max_eq_left (sub_nonpos.mpr hn),ite_self] at h
+    exact sub_eq_zero.mp (le_antisymm h.2 h.1)
+  rw [feedbackPosterior,he,posterior]
+
+/-- A squared-error fit to the delayed labels targets the conditional
+advantage, with an additive irreducible noise term. -/
+theorem feedback_mse (n : ℕ) {f : UnifiedSpace H R → ℝ}
+    (ho : StronglyMeasurable[F] f) (hf : MemLp f 2 unifiedMeasure) :
+    let q := feedbackPosterior dep la c hk T r k n
+    mse (Aₙ n) f = mse (Aₙ n) q + mse q f :=
+  projection_mse (history_le dep la c hk r k) (advantageThrough_memLp dep la c T r k _) ho hf
+
+/-- Price any observable choice, including the actual command, using
+the delayed-label posterior. Unseen breaks can increase the bound only
+on issued plays. The integral is over the same prior as mean_slot. -/
+theorem feedback_choice_le (n : ℕ) {f : UnifiedSpace H R → ℝ}
+    (hf : StronglyMeasurable[F] f) :
+    opportunity (P) - (∫ p in prefer f, (A) p ∂unifiedMeasure) ≤
+      (∫ p, wrongSign (feedbackPosterior dep la c hk T r k n) f p ∂unifiedMeasure) +
+      (∫ p in prefer f, (Aₙ n) p - (A) p ∂unifiedMeasure) := by
+  have hu := history_le dep la c hk r k
+  have hi := (advantage_memLp dep la c (kn := kn) T r k).integrable (by norm_num)
+  have hj : Integrable (Aₙ n) unifiedMeasure :=
+    (advantageThrough_memLp dep la c (kn := kn) T r k _).integrable (by norm_num)
+  have hb : (P) ≤ᵐ[unifiedMeasure] feedbackPosterior dep la c hk T r k n :=
+    condExp_mono hi hj (Eventually.of_forall fun p =>
+      sub_nonneg.mp (advantage_feedback dep la c (kn := kn) T r k n p).1)
+  have h : opportunity (P) ≤ opportunity (feedbackPosterior dep la c hk T r k n) :=
+    integral_mono_ae (opportunity_integrable (show Integrable (P) unifiedMeasure from
+      integrable_condExp)) (opportunity_integrable integrable_condExp)
+      (hb.mono fun _ h => max_le_max le_rfl h)
+  rw [feedbackPosterior,← selection_error hu hj hf,
+    integral_sub hj.integrableOn hi.integrableOn,sub_add_sub_cancel]
+  exact sub_le_sub_right h _
 
 theorem posterior_mse {f : UnifiedSpace H R → ℝ}
     (ho : StronglyMeasurable[F] f) (hf : MemLp f 2 unifiedMeasure) :
@@ -218,6 +292,73 @@ theorem mean_slot :
   erw [← selection_error hu hi hy]
   exact (sub_add_sub_cancel (opportunity (A)) (opportunity (P)) _).symm
 
+def feedbackAllowance (n : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  if ((W p).speaker r).out k < T then max 0 (D - n*M) else 0
+
+omit [Fintype H] in
+private theorem allowance_integrable (n : ℕ) :
+    Integrable (feedbackAllowance dep c T r k n) unifiedMeasure :=
+  (integrable_const _).indicator (measurableSet_lt
+    ((Adaptive.Unified.unifiedWorld_measurableWorld dep).out r k) measurable_const)
+
+/-- Score the actual issued bit using only n subsequent slots. The
+first difference is the loss of information, the integral prices
+disagreement with the delayed-label posterior, and only an issued
+play needs insurance against a break beyond the feedback window. -/
+def feedbackScore (n : ℕ) : ℝ :=
+  let q := feedbackPosterior dep la c hk T r k n
+  opportunity (Aₙ n) - opportunity q + (∫ p, wrongSign q (Y) p ∂unifiedMeasure) +
+    ∫ p in prefer (Y), feedbackAllowance dep c T r k n p ∂unifiedMeasure
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem sign_bound {a b e : ℝ} (h : b-a ∈ Set.Icc 0 e) (s : Prop) [Decidable s] :
+    max 0 b - (if s then b else 0) + (if s then e else 0) -
+      (max 0 a - (if s then a else 0)) ∈ Set.Icc 0 e := by
+  have hm : max 0 a ≤ max 0 b := max_le_max le_rfl (sub_nonneg.mp h.1)
+  have hx : max 0 b ≤ max 0 a + (b-a) :=
+    max_le (add_nonneg (le_max_left ..) h.1) (by linarith only [le_max_right (0 : ℝ) a])
+  split <;> constructor <;> linarith only [hm,hx,h.2]
+
+theorem mean_slot_le_feedback (n : ℕ) :
+    let full := ∫ p, slotLoss dep la c (kn := kn) T r k p ∂unifiedMeasure
+    feedbackScore dep la c hk T r k n ∈ Set.Icc full
+      (full + ∫ p, feedbackAllowance dep c T r k n p ∂unifiedMeasure) := by
+  have hu := history_le dep la c hk r k
+  have hy := issued_known dep la c hk r k
+  have hs := hu _ (prefer_measurable hy)
+  have hi : Integrable (Aₙ n) unifiedMeasure :=
+    (advantageThrough_memLp dep la c (kn := kn) T r k _).integrable (by norm_num)
+  have ha := allowance_integrable dep c T r k n
+  have hl := (slotLoss_memLp dep la c (kn := kn) T r k).integrable (by norm_num)
+  let f (p : UnifiedSpace H R) := max 0 ((Aₙ n) p) - (prefer (Y)).indicator (Aₙ n) p +
+    (prefer (Y)).indicator (feedbackAllowance dep c T r k n) p
+  have hf : Integrable f unifiedMeasure :=
+    ((opportunity_integrable hi).sub (hi.indicator hs)).add (ha.indicator hs)
+  have he : feedbackScore dep la c hk T r k n = ∫ p, f p ∂unifiedMeasure := by
+    simp only [feedbackScore,feedbackPosterior,f]
+    erw [← selection_error hu hi hy,sub_add_sub_cancel,
+      integral_add ((opportunity_integrable hi).sub (hi.indicator hs)) (ha.indicator hs),
+      integral_sub (opportunity_integrable hi) (hi.indicator hs),
+      integral_indicator hs,integral_indicator hs]
+    rfl
+  have hb (p : UnifiedSpace H R) :
+      f p - slotLoss dep la c (kn := kn) T r k p ∈ Set.Icc 0 (feedbackAllowance dep c T r k n p) := by
+    rw [slot_eq dep la c hk,error_eq]
+    apply sign_bound
+    have hh := advantage_feedback dep la c (kn := kn) T r k n p
+    refine ⟨hh.1,hh.2.trans ?_⟩
+    unfold feedbackAllowance
+    split
+    · rename_i h
+      rw [ite_eq_left (not_le.mp (Nat.find_min (exists_out_ge dep p r T) h.1))]
+    · split
+      · exact le_max_left ..
+      · exact le_rfl
+  dsimp only
+  rw [he,← integral_add hl ha]
+  exact ⟨integral_mono hl hf (fun p => sub_nonneg.mp (hb p).1),
+    integral_mono hf (hl.add ha) (fun p => sub_le_iff_le_add'.mp (hb p).2)⟩
+
 /-- An arbitrary causal estimate of the advantage. Its sign mistakes
 cost at most its RMS error relative to the posterior, independently of
 the posterior variance. This does not charge irreducible noise twice. -/
@@ -293,7 +434,7 @@ def cancelGain := (prefer (Y)).indicator (-(A))
 local notation "gain" => cancelGain dep la c hk T r k
 
 theorem cancelGain_measurable : Measurable (gain) :=
-  (advantage_measurable dep la c T r k).neg.indicator
+  (advantage_measurable dep la c (kn := kn) T r k id).neg.indicator
     (history_le dep la c hk r k _ (prefer_measurable (issued_known dep la c hk r k)))
 
 theorem cancelGain_memLp : MemLp (gain) 2 unifiedMeasure :=
@@ -360,5 +501,83 @@ theorem serviceExcessRate_eq :
     serviceExcessRate dep la c (kn := kn) = rate dep la c hk := by
   rw [Bellman.serviceExcessRate_eq dep la c hk]
   simp only [receiverLossPrefix_integral,mean_slot dep la c hk,rate]
+
+/-- The charge uses the posterior of the truncated advantage and
+keeps the implemented receiver's skips at their actual price. -/
+def feedbackRate (n : ℕ) : ℝ≥0∞ :=
+  longRun fun t => (R : ℝ≥0∞)⁻¹ *
+    (∑ i, ∑' j, ENNReal.ofReal (feedbackScore dep la c hk t i j n)) +
+      ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure
+
+omit [Fintype H] in
+private theorem allowance_sum (n : ℕ) :
+    let u : ℝ≥0 := ⟨max 0 (D - n*M),le_max_left ..⟩
+    let z : CodedSolution H R Unit := CodedSolution.silence
+    (R : ℝ≥0∞)⁻¹ * (∑ i, ∑' j, ENNReal.ofReal
+      (∫ p, feedbackAllowance dep c T i j n p ∂unifiedMeasure)) =
+      ∫⁻ p, (W p).accruedCost (z.plays (W p) la) {c with missed := u} T ∂unifiedMeasure := by
+  intro u z
+  let a i j p := ENNReal.ofReal (feedbackAllowance dep c T i j n p)
+  have hm (i j) : Measurable (a i j) :=
+    (Measurable.ite (measurableSet_lt ((Adaptive.Unified.unifiedWorld_measurableWorld dep).out i j)
+      measurable_const) measurable_const measurable_const).ennreal_ofReal
+  have hs i := Measurable.tsum (L := .unconditional ℕ) (hm i)
+  have he (p) : (W p).accruedCost (z.plays (W p) la) {c with missed := u} T =
+      (R : ℝ≥0∞)⁻¹ * ∑ i, ∑' j, a i j p := by
+    have hz : z.plays (W p) la = fun _ _ => none :=
+      funext fun i => funext fun j => CodedSolution.silence_plays_eq_none _ _ i j
+    rw [hz,world_accruedCost_none_eq,World.accruedOutputs,mul_left_comm (u : ℝ≥0∞),mul_sum]
+    refine congrArg _ (sum_congr rfl fun i _ => ?_)
+    rw [← ENNReal.tsum_mul_left]
+    refine tsum_congr fun j => ?_
+    unfold a feedbackAllowance
+    split
+    · exact (mul_one _).trans ENNReal.ofReal_coe_nnreal.symm
+    · rw [mul_zero,ENNReal.ofReal_zero]
+  rw [lintegral_congr he,lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => hs i),
+    lintegral_finsetSum _ fun i _ => hs i]
+  refine congrArg _ (sum_congr rfl fun i _ => ?_)
+  rw [lintegral_tsum fun j => (hm i j).aemeasurable]
+  refine tsum_congr fun j => ofReal_integral_eq_lintegral_ofReal
+    (allowance_integrable dep c T i j n) (Eventually.of_forall fun p => ?_)
+  unfold feedbackAllowance
+  split
+  · exact le_max_left ..
+  · exact le_rfl
+
+/-- Sum only over real output slots before taking the infinite-time
+limit. A finite feedback horizon costs at most its residual break fee
+times the physical output rate, irrespective of clock or network law. -/
+theorem feedbackRate_bounds (n : ℕ) :
+    let full := serviceExcessRate dep la c (kn := kn)
+    feedbackRate dep la c hk n ∈ Set.Icc full
+      (full + ENNReal.ofReal (positionTailRate dep.rate M D n)) := by
+  let u : ℝ≥0 := ⟨max 0 (D - n*M),le_max_left ..⟩
+  let z : CodedSolution H R Unit := CodedSolution.silence
+  let count (t : Time) := ∫⁻ p, (W p).accruedCost (z.plays (W p) la)
+    {c with missed := u} t ∂unifiedMeasure
+  have hc : longRun count ≤ ENNReal.ofReal (positionTailRate dep.rate M D n) := by
+    change _ ≤ ENNReal.ofReal ((u : ℝ) * dep.rate * Real.exp maxClockLogRateK)
+    rw [maxClockLogRateK_eq]
+    exact unified_silence_avgExpectedCost_le dep la {c with missed := u}
+  dsimp only
+  rw [Bellman.serviceExcessRate_eq dep la c hk]
+  constructor
+  · refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+    dsimp only
+    rw [receiverLossPrefix_integral]
+    exact add_le_add (mul_le_mul_right (sum_le_sum fun i _ => tsum_le_tsum fun j =>
+      ENNReal.ofReal_le_ofReal (mean_slot_le_feedback dep la c hk t i j n).1) _) le_rfl
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le
+    (fun t => ∫⁻ p, receiverLossPrefix dep la c hk t p ∂unifiedMeasure) count).trans
+      (add_le_add le_rfl hc))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only [count]
+  rw [receiverLossPrefix_integral,← allowance_sum dep la c t n,add_right_comm,
+    ← mul_add,← sum_add_distrib]
+  refine add_le_add (mul_le_mul_right (sum_le_sum fun i _ => ?_) _) le_rfl
+  rw [← tsum_add]
+  exact tsum_le_tsum fun j => (ENNReal.ofReal_le_ofReal
+    (mean_slot_le_feedback dep la c hk t i j n).2).trans (ENNReal.ofReal_add_le ..)
 
 end Unisono.Solutions.Tight.Bellman.Decision

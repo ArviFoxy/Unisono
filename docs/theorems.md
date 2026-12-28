@@ -1209,6 +1209,35 @@ reports both accounts under `--windows`. Short runs, restarts, the
 unavoidable callback price and the remaining rejections stay in the
 calculation. A changed policy may create a different trace.
 
+[`Gap.orderedCost_change`](../lean/Unisono/Bellman/Receiver.lean)
+prices the union more precisely. Start with the other rejections and
+restore the marked slots in time order. For each restored rejection,
+let `M` price one miss and `D` one interruption. The open run just
+before the slot has earned credit `u = min(D, M × run length)`.
+Let `v` be the extra cost of entering the following slot in play,
+with the later marks still removed. The marginal cost is
+`max(0, M + u − v)`. Summing gives the exact change in the binary
+Bellman value, including when a nearby break absorbs the charge.
+
+With only `n` subsequent slots to compute `v`, each marked slot
+overstates that cost by at most `min(M + u, max(0, D − n M))`.
+The evaluator reports the immediate charge, one block of feedback,
+the full value and the sum of these error limits under
+`delivery and switch cost /s`. The feedback is for scoring past
+decisions. A receiver never gets the future mask as input.
+
+[`Decision.feedbackRate_bounds`](../lean/Unisono/Bellman/Decision.lean)
+uses the same feedback horizon for a different question. Given the
+local history at a request, what was the expected advantage of issuing
+play? The score separates hidden information, disagreement with the
+posterior and an allowance for breaks beyond the observed window.
+The excess from truncation is at most
+`max(0, D − n M) × rate × exp(maxClockLogRate)` per second under the
+full prior. At `n M ≥ D` the delayed and full labels agree.
+`excess_le_feedbackService` takes the smaller of the two service bounds.
+Neither estimates how future requests would change under another
+policy. That continuation remains open.
+
 The requested position can fail outside the interval that rules out
 every candidate. Write `o` and `n` for the old and new
 delays. At `a < o` the receiver requests the old target. At `a ≥ o` it
