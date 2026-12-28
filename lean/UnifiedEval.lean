@@ -2434,6 +2434,8 @@ structure Decision (R : Nat) where
   factors : List (List Float)
   risks : List (List Float)
   linked : List (Nat → Float)
+  -- Service forecast only. The deadline objective still uses linked.
+  projected : List (Nat → Float)
   reported : List (List Float)
   levels : List Float
   raw : List Float
@@ -2453,7 +2455,10 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
     (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   let linked := (List.finRange R).map fun r => linkedShare cfg p r (decisionStats p old st r)
-  ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, risks, linked, stats.map (rawTable p.knobs.latGrid),
+  let projected := (List.finRange R).map fun r =>
+    linkedPrediction cfg p st.edges r (decisionStats p old st r)
+  ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, risks,
+    linked, projected, stats.map (rawTable p.knobs.latGrid),
     (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p st.edges, cap,
     ((List.finRange R).map fun r => priorCharge cfg p r
       (stats.getD r.val (AlgSpeakerStats.empty p.knobs.latGrid))).sum - cap⟩
@@ -3544,6 +3549,7 @@ private structure DeliveryForecast where
   missing : Float := 0
   starts : Float := 0
   breaks : Float := 0
+  reported : Float := 0
   deriving Inhabited
 
 private def issuedForecast (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -3552,11 +3558,13 @@ private def issuedForecast (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams 
   let j := gridFloorIdx g p.knobs.maxLat (d.levels.getD r.val 0)
   let q := (d.risks.getD r.val []).getD j 1
   let L := gridPoint g p.knobs.maxLat j
-  let a := (d.linked.getD r.val (fun _ => 0)) j
-  ⟨q,entryMass q a / cfg.capBlock.toFloat,issuedBreaks cfg p d.target L q a / cfg.rate⟩
+  let seen := (d.linked.getD r.val (fun _ => 0)) j
+  let a := (d.projected.getD r.val (fun _ => 0)) j
+  ⟨q,entryMass q a / cfg.capBlock.toFloat,issuedBreaks cfg p d.target L q a / cfg.rate,
+    issuedBreaks cfg p d.target L q seen / cfg.rate⟩
 
 private def DeliveryForecast.accrue (x y : DeliveryForecast) (n : Float) : DeliveryForecast :=
-  ⟨x.missing+n*y.missing,x.starts+n*y.starts,x.breaks+n*y.breaks⟩
+  ⟨x.missing+n*y.missing,x.starts+n*y.starts,x.breaks+n*y.breaks,x.reported+n*y.reported⟩
 
 /-- Individual charges per second on the recorded schedule. Sync is
 the only pairwise cost. Keep it in the group score. -/
@@ -4173,6 +4181,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let slack := transferCap c.missed c.discontinuities block * slots.toFloat
       let tol := 1e-8 * (1+paid+c.missed*pred.missing+pred.breaks)
       let whole := c.discontinuities * pairedBlocks block slots.toFloat n
+      unless pred.breaks ≤ pred.reported + tol && pred.reported.isFinite do
+        throw "The queue estimate increased the posted interruption price"
       unless limit.isFinite && slack.isFinite && -tol ≤ refund && -tol ≤ backed &&
           backed ≤ c.missed*(slots.toFloat-n) + tol && backed ≤ whole + tol &&
           (limit-paid-unused).abs ≤ tol && unused ≤ slack + tol &&
@@ -4471,6 +4481,12 @@ private def testOpening (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Flo
     queueForecast (0 : Float) (2/3) 1 1 deadline == 0 &&
     !close risk (queueForecast 0.25 0 1 2 deadline))
     "the queue forecast respects phase order and charges more if all episodes are slow"
+  let releases := queueWindow (some deadline) (0.25 : Float) (2/3) 1 2 deadline
+  check (close releases (risk - queueForecast 0.25 (2/3) 1 2 (deadline + deadline)) &&
+    close (queueWindow (some 0) (0.25 : Float) (2/3) 1 2 deadline) 0 &&
+    close (queueWindow none (0.25 : Float) (2/3) 1 2 deadline) risk &&
+    !close releases risk)
+    "only the interval of work that can drain over a block is charged for releases"
   let flatRisk := fun _ : Fin 2 => List.replicate (max 1 kn.latGrid + 1) (1.0 : Float)
   let priced := {p with weights := {p.weights with latency := 1}}
   let flatLimit := openingLimit cfg priced 1 0 flatRisk
@@ -8324,6 +8340,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"coverage error {mean fun t => weights.missed*(t.result.muted-t.forecast.missing)} " ++
         s!"start error {mean fun t => weights.discontinuities*(t.gapRates.entries-t.forecast.starts)} " ++
         s!"cap {mean fun t => weights.discontinuities*t.forecast.starts-t.forecast.breaks}")
+      IO.println (s!"{label} interruption prices at same requests /s " ++
+        s!"search {mean (·.forecast.reported)} service estimate {mean (·.forecast.breaks)} " ++
+        s!"actual {mean fun t => weights.discontinuities*t.gapRates.entries}")
       IO.println (s!"{label} play/mute allowance /s " ++
         s!"refund {mean (·.gapRates.refund)} " ++
         s!"shortfall {mean (·.gapRates.shortfall)} " ++

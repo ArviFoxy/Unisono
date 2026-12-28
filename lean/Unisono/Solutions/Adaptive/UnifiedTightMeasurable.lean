@@ -1531,9 +1531,9 @@ private theorem measurable_repairRisk [WorldPrior ℝ] (copy : Bool) {base rate 
   exact measurable_cond' (measurable_sLt he hh)
     ((attempt copy hh).mul (attempt false (hh.sub he))) (attempt copy hh)
 
-private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
+private theorem measurable_queueWindow (span : Option ℝ) {rho w m1 m2 h : β → ℝ} (hr : Measurable rho)
     (hw : Measurable w) (hm1 : Measurable m1) (hm2 : Measurable m2) (hh : Measurable h) :
-    Measurable fun x => queueForecast (rho x) (w x) (m1 x) (m2 x) (h x) := by
+    Measurable fun x => queueWindow span (rho x) (w x) (m1 x) (m2 x) (h x) := by
   have h0 : Measurable fun _ : β => (0 : ℝ) := measurable_const
   have h1 : Measurable fun _ : β => (1 : ℝ) := measurable_const
   have hi := hm1.max hm2
@@ -1544,8 +1544,15 @@ private theorem measurable_queueForecast {rho w m1 m2 h : β → ℝ} (hr : Meas
     have num := (h1.sub hr).mul ((w1.mul (hi.sub hm1)).add (w2.mul (hi.sub hm2)))
     have den := (w1.add w2).mul ((hi.sub lo).add (hr.mul lo))
     exact measurable_cond' (measurable_sLt h0 den) (h0.max (h1.min (num.div den))) h0
-  exact (ha.mul (measurable_mh2Tail hr lo lo hh)).add
-    ((h1.sub ha).mul (measurable_mh2Tail hr hm1 hm2 hh))
+  cases span with
+  | none =>
+    exact (ha.mul (measurable_mh2Tail hr lo lo hh)).add
+      ((h1.sub ha).mul (measurable_mh2Tail hr hm1 hm2 hh))
+  | some dt =>
+    have release {m : β → ℝ} (hm : Measurable m) :=
+      (measurable_mh2Tail hr hm hm hh).mul
+        (h0.max (h1.sub (Real.measurable_exp.comp (((h1.sub hr).mul_const dt).div hm).neg)))
+    exact (ha.mul (release lo)).add ((h1.sub ha).mul (release hi))
 
 private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable a0)
     (ha1 : Measurable a1) (isSecond : Bool) :
@@ -1557,10 +1564,11 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
   · exact he0.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
   · exact he1.div ((measurable_const (a := (s1 : ℝ))).add (he0.add he1))
 
-private theorem measurable_predLateAt [WorldPrior ℝ] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
+private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
+    (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
     Measurable fun q : ℝ × ℝ =>
       let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
-      lateDeliveryAt evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
+      deliveryAt span evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
   let wn : ℝ × ℝ → ℝ := fun q => sMax q.1 q.1
   have hw : Measurable fun q : ℝ × ℝ => q.1 := measurable_fst
   have hwn : Measurable wn := hw.max hw
@@ -1727,7 +1735,7 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (evalDep : EvalDep ℝ) (
     dsimp only
     exact (measurable_const.add ((hbrtt.const_mul (sigmoidK s0)).add (htx.add hrx))).add
       (((hDP.add hDD).add hDJ).add (hBcnA.mul_const (beaconPeriodK s0)))
-  unfold lateDeliveryAt packetMissForecast medianLinkForecast
+  unfold deliveryAt packetMissForecast medianLinkForecast
   dsimp only
   have hh := ((measurable_const (a := L)).sub hdBase).sub heSync
   refine measurable_cond' (measurable_sLe hh (measurable_const (a := (s0 : ℝ))))
@@ -1737,15 +1745,15 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (evalDep : EvalDep ℝ) (
   have hphase {z : ℝ × ℝ → ℝ} (hz : Measurable z) :
       Measurable fun q => outageWeightK (z q) s0 :=
     measurable_sigmoidK ((measurable_const.sub (measurable_const.mul hz)).add measurable_const)
-  have hp1 := measurable_queueForecast (hHLoad false)
+  have hp1 := measurable_queueWindow span (hHLoad false)
     (measurable_const (a := hostPauseWeightK s0)) (measurable_const (a := hostPauseMean1K s0 s0))
     (measurable_const (a := hostPauseMean2K s0 s0)) hhQ
-  have hp2 := measurable_queueForecast (hLLoad false)
+  have hp2 := measurable_queueWindow span (hLLoad false)
     (measurable_const (a := linkPauseWeightK s0)) hLPM1 hLPM2 hhQ
-  have hp3 := measurable_queueForecast (hLLoad true) (hphase hwn) hOM1 hOM2 hhQ
-  have hp4 := measurable_queueForecast (hHLoad true) (hphase hw) hStM1 hStM2
+  have hp3 := measurable_queueWindow span (hLLoad true) (hphase hwn) hOM1 hOM2 hhQ
+  have hp4 := measurable_queueWindow span (hHLoad true) (hphase hw) hStM1 hStM2
     (hhQ.div hStC)
-  have hp5 := measurable_queueForecast hChLoad (hphase hw) hCM1 hCM2
+  have hp5 := measurable_queueWindow span hChLoad (hphase hw) hCM1 hCM2
     (hhQ.div hChC)
   have hp6 := measurable_mh2Tail hHol (measurable_const (a := macHolMeanK s0))
     (measurable_const (a := macHolMeanK s0)) hhQ
@@ -1758,79 +1766,11 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (evalDep : EvalDep ℝ) (
   have hpLoss := measurable_repairRisk evalKn.immediateCopy (hDrop.add hExhaustion)
     hMacF hMacR hjS hLag hhJ
   have hpSG := ((measurable_const (a := (s1 : ℝ))).min ((hHLoad true).add hChLoad)).mul
-    (measurable_queueForecast hSL (measurable_const (a := stormLossWeightK s0))
+    (measurable_queueWindow none hSL (measurable_const (a := stormLossWeightK s0))
       (measurable_const (a := stormLossMean1K s0))
       (measurable_const (a := stormLossMean2K s0)) hhQ)
   exact (measurable_const (a := (s1 : ℝ))).min (((hp1.add hp1).add (hp2.add hp3)).add
     ((hp4.add hp5).add ((hp6.add hpSG).add hpLoss)))
-
-private theorem measurable_predLateProb [WorldPrior ℝ] (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L : ℝ) :
-    Measurable fun q : ℝ × ℝ =>
-      let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
-      lateDeliveryProb evalDep evalKn rc L (syncRmsUpper evalKn rc) := by
-  exact measurable_predLateAt evalDep evalKn L _ _
-
-private def speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
-    (gN : ℕ) (prior : ℕ → ℕ) (maxLat : ℝ) (wnHat rtt startup : ℝ) (st : AlgSpeakerStats ℝ) (acc : ℕ × List ℝ)
-    (j : ℕ) : ℕ × List ℝ :=
-  let cumLe := acc.1 + st.counts.getD j 0
-  let pEmp := sDiv (AlgScalar.ofNat (st.total - min st.total cumLe))
-    (AlgScalar.ofNat (st.total + max 1 (prior st.total)))
-  let pPred := if isLocal then s0
-    else lateDeliveryProb evalDep evalKn
-      { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt }
-      (gridPoint gN maxLat j)
-      (syncRmsUpper evalKn
-        { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rtt })
-  (cumLe, sAdd pEmp (forecastContribution (prior st.total) st.total startup
-    (gridPoint gN maxLat j) pPred) :: acc.2)
-
-omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem measurable_speakerCombStep [WorldPrior ℝ] (isLocal : Bool) (evalDep : EvalDep ℝ)
-    (evalKn : EvalKnobs ℝ) (gN : ℕ) (prior : ℕ → ℕ) (maxLat : ℝ) (j : ℕ) :
-    Measurable fun q : (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ) =>
-      speakerCombStep isLocal evalDep evalKn gN prior maxLat q.1.1 q.1.2.1 q.1.2.2.2 q.1.2.2.1 q.2 j := by
-  let Q := (ℝ × ℝ × AlgSpeakerStats ℝ × ℝ) × (ℕ × List ℝ)
-  have hwn : Measurable fun q : Q => q.1.1 := measurable_fst.comp measurable_fst
-  have hrtt : Measurable fun q : Q => q.1.2.1 :=
-    measurable_fst.comp (measurable_snd.comp measurable_fst)
-  have hst : Measurable fun q : Q => q.1.2.2.1 :=
-    measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
-  have hstart : Measurable fun q : Q => q.1.2.2.2 :=
-    measurable_snd.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
-  have hstEmb := (comap_measurable algSpeakerStatsEmbed).comp hst
-  have hcnt := hstEmb.fst
-  have htot := hstEmb.snd.snd.fst
-  let cumFn : Q → ℕ := fun q => q.2.1 + q.1.2.2.1.counts.getD j 0
-  have hcum : Measurable cumFn :=
-    (Measurable.of_discrete (f := fun u : ℕ × ℕ => u.1 + u.2)).comp
-      ((measurable_fst.comp measurable_snd).prodMk
-        (measurable_list_getD' hcnt (measurable_const (a := j)) (measurable_const (a := 0))))
-  have hk := measurable_natCast' ((Measurable.of_discrete
-    (f := fun n : ℕ => max 1 (prior n))).comp htot)
-  have hden := measurable_natCast' ((Measurable.of_discrete
-    (f := fun n : ℕ => n + max 1 (prior n))).comp htot)
-  have hpEmp := (measurable_natCast' ((Measurable.of_discrete (f := fun u : ℕ × ℕ =>
-    u.1 - min u.1 u.2)).comp (htot.prodMk hcum))).div hden
-  have hpPred : Measurable fun q : Q =>
-      if isLocal = true then (s0 : ℝ)
-      else lateDeliveryProb evalDep evalKn
-        { medianLinkForecast q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }
-        (gridPoint gN maxLat j)
-        (syncRmsUpper evalKn
-          { medianLinkForecast q.1.1 q.1.1 (s0 : ℝ) s0 q.1.1 s0 with baseRtt := q.1.2.1 }) := by
-    cases isLocal
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      exact measurable_comp_eq
-        (measurable_predLateProb evalDep evalKn (gridPoint gN maxLat j))
-        (hwn.prodMk hrtt)
-        fun _ => rfl
-    · simp only [↓reduceIte]; exact measurable_const
-  unfold speakerCombStep forecastContribution
-  refine hcum.prodMk (measurable_list_cons (hpEmp.add ?_) (measurable_snd.comp measurable_snd))
-  refine measurable_cond' ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp htot) ?_ ?_
-  · exact (measurable_cond' (measurable_sLt measurable_const hstart) measurable_const measurable_const).max hpPred
-  · exact (hk.div hden).mul hpPred
 
 private theorem measurable_scoreFromLog {f : β → ℝ} (hf : Measurable f) (slope : ℝ) :
     Measurable fun x => scoreFromLog (f x) slope := by
@@ -1854,11 +1794,12 @@ private theorem measurable_combineScores {f g : β → ℝ} (hf : Measurable f)
   · simp only [ha]
     exact hg
 
-private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ)
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges)
-    (hst : Measurable st) :
-    Measurable fun x => speakerDeliveryForecast cfg p (edges x) r (st x) := by
+    (hst : Measurable st) (j : ℕ) :
+    Measurable fun x => projectedDelivery span cfg p (edges x) r (st x) j := by
   let law := (inferInstance : WorldPrior ℝ)
   let rttMed0 := law.rtt.median
   let rttObs : β → ℝ := fun x => match lookupEdge (edges x) (cfg.host r) with
@@ -1919,44 +1860,81 @@ private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgCo
     split
     · exact measurable_const
     · exact measurable_const.add (hrttObs.const_mul _)
-  let rows (kn : EvalKnobs ℝ) (x : β) :=
-      (List.range (gN + 1)).foldl
-        (fun acc j => speakerCombStep isLocal evalDep kn gN (forecastBlocks cfg p r) p.knobs.maxLat
-          (wnHat x) (rttObs x) (start x) (st x) acc j) (0, [])
-  have hfold (kn : EvalKnobs ℝ) : Measurable (rows kn) :=
-    measurable_list_foldl_const (List.range (gN + 1))
-      (fun j => (measurable_speakerCombStep isLocal evalDep kn gN (forecastBlocks cfg p r) p.knobs.maxLat j).comp
-        (((hwnHat.comp measurable_fst).prodMk
-          ((hrttObs.comp measurable_fst).prodMk
-            ((hst.comp measurable_fst).prodMk (hstart.comp measurable_fst)))).prodMk measurable_snd))
-      (measurable_const (a := (0, ([] : List ℝ))))
-  have heq : (fun x => speakerDeliveryForecast cfg p (edges x) r (st x))
-      = fun x => (rows (forecastWithReports evalKn (st x).total) x).2.reverse := by
-    have hpr : ∀ a b : ℕ × List ℝ, a = b →
-        (match a with | (_, pr) => pr.reverse) = b.2.reverse := by
-      rintro ⟨_, _⟩ _ rfl; rfl
-    funext x
-    unfold speakerDeliveryForecast deliveryPrediction rows
-    refine hpr _ _ (congrArg (fun f => (List.range (gN + 1)).foldl f (0, [])) ?_)
-    funext acc j
-    unfold speakerCombStep start
-    by_cases hloc : cfg.host r = cfg.sender
-    · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
-      rfl
-    · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
-      dsimp only [wnHat, wnRaw, wnRtt, rttObs, rttSlope, jitSlope, jitMed0, rttMed0, law]
-      cases lookupEdge (edges x) (cfg.host r) <;> rfl
-  rw [heq]
-  have hm : Measurable fun x => rows (forecastWithReports evalKn (st x).total) x := by
-    have ht : Measurable fun x => (st x).total :=
-      ((comap_measurable algSpeakerStatsEmbed).comp hst).snd.snd.fst
-    have hc : Measurable fun x => (st x).total == 0 :=
-      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp ht
-    convert measurable_cond' hc (hfold evalKn) (hfold {evalKn with immediateCopy := false}) using 1
+  have ht : Measurable fun x => (st x).total :=
+    ((comap_measurable algSpeakerStatsEmbed).comp hst).snd.snd.fst
+  have hc : Measurable fun x => (st x).total == 0 := (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp ht
+  let L := gridPoint gN p.knobs.maxLat j
+  let pred (kn : EvalKnobs ℝ) (x : β) :=
+    let rc := { medianLinkForecast (wnHat x) (wnHat x) s0 s0 (wnHat x) s0 with baseRtt := rttObs x }
+    let d := forecastJitterShare kn
+    if isLocal then s0 else deliveryAt span evalDep kn rc L (syncRmsUpper kn rc) (sSub s1 d) d
+  have hp (kn : EvalKnobs ℝ) : Measurable (pred kn) := by
+    unfold pred
+    dsimp only
+    split
+    · exact measurable_const
+    · exact measurable_comp_eq (measurable_predLateAt span evalDep kn L
+        (sSub s1 (forecastJitterShare kn)) (forecastJitterShare kn))
+        (hwnHat.prodMk hrttObs) (fun _ => rfl)
+  have hp' : Measurable fun x => pred (forecastWithReports evalKn (st x).total) x := by
+    convert measurable_cond' hc (hp evalKn) (hp {evalKn with immediateCopy := false}) using 1
     funext x
     unfold forecastWithReports
     split <;> rfl
-  exact measurable_list_reverse' (measurable_snd.comp hm)
+  have hk := measurable_natCast' ((Measurable.of_discrete
+    (f := fun n : ℕ => max 1 (forecastBlocks cfg p r n))).comp ht)
+  have hd := measurable_natCast' ((Measurable.of_discrete
+    (f := fun n : ℕ => n + max 1 (forecastBlocks cfg p r n))).comp ht)
+  have hf : Measurable fun x => forecastContribution (forecastBlocks cfg p r (st x).total)
+      (st x).total (start x) L (pred (forecastWithReports evalKn (st x).total) x) := by
+    unfold forecastContribution
+    exact measurable_cond' hc
+      ((measurable_cond' (measurable_sLt measurable_const hstart) measurable_const measurable_const).max hp')
+      ((hk.div hd).mul hp')
+  convert hf using 1
+  funext x
+  unfold projectedDelivery pred start
+  by_cases hloc : cfg.host r = cfg.sender
+  · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
+    rfl
+  · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
+    dsimp only [wnHat, wnRaw, wnRtt, rttObs, rttSlope, jitSlope, jitMed0, rttMed0, law]
+    cases lookupEdge (edges x) (cfg.host r) <;> rfl
+
+private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges)
+    (hst : Measurable st) :
+    Measurable fun x => speakerDeliveryForecast cfg p (edges x) r (st x) := by
+  let gN := max 1 p.knobs.latGrid
+  let step (x : β) (acc : ℕ × List ℝ) (j : ℕ) :=
+    let c := acc.1 + (st x).counts.getD j 0
+    let n := (st x).total
+    let emp := ((n - min n c : ℕ) : ℝ) / ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ)
+    (c, (emp + projectedDelivery none cfg p (edges x) r (st x) j) :: acc.2)
+  have hs (j : ℕ) : Measurable fun q : β × (ℕ × List ℝ) => step q.1 q.2 j := by
+    have hem := ((comap_measurable algSpeakerStatsEmbed).comp hst).comp
+      (show Measurable (fun q : β × (ℕ × List ℝ) => q.1) from measurable_fst)
+    have ht := hem.snd.snd.fst
+    have hc := (Measurable.of_discrete (f := fun u : ℕ × ℕ => u.1 + u.2)).comp
+      ((measurable_fst.comp measurable_snd).prodMk
+        (measurable_list_getD' hem.fst (measurable_const (a := j)) (measurable_const (a := 0))))
+    have hd := measurable_natCast' ((Measurable.of_discrete
+      (f := fun n : ℕ => n + max 1 (forecastBlocks cfg p r n))).comp ht)
+    have he := (measurable_natCast' ((Measurable.of_discrete (f := fun u : ℕ × ℕ =>
+      u.1 - min u.1 u.2)).comp (ht.prodMk hc))).div hd
+    exact hc.prodMk (measurable_list_cons
+      (he.add ((measurable_projectedDelivery none cfg p r hed hst j).comp measurable_fst))
+      (measurable_snd.comp measurable_snd))
+  have hfold := measurable_list_foldl_const (step := step) (List.range (gN+1)) hs
+    (measurable_const (a := (0, ([] : List ℝ))))
+  convert measurable_list_reverse' (measurable_snd.comp hfold) using 1
+  funext x
+  unfold speakerDeliveryForecast
+  dsimp only
+  change (match (List.range (gN+1)).foldl (step x) (0,[]) with | (_,l) => l.reverse) =
+    ((List.range (gN+1)).foldl (step x) (0,[])).2.reverse
+  cases (List.range (gN+1)).foldl (step x) (0,[]); rfl
 
 private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {st : β → AlgSpeakerStats ℝ}

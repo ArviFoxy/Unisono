@@ -1195,9 +1195,22 @@ Keep the allocation meaningful for every choice of the input. -/
 def forecastJitterShare (kn : EvalKnobs K) : K :=
   sMax s0 (sMin s1 kn.jitterShare)
 
+/-- Over one source block a workload can release at most one block
+of work. With the threshold held fixed, an exceedance can end only
+in this window of residual work. The exponential tail is a forecast. -/
+def queueWindow (span : Option K) (rho w m1 m2 h : K) : K :=
+  match span with
+  | none => queueForecast rho w m1 m2 h
+  | some dt =>
+    let a := shortWorkShare rho w m1 m2
+    let phase := fun m =>
+      let endProb := sMax s0 (sSub s1 (sExp (sNeg (sDiv (sMul (sSub s1 rho) dt) m))))
+      sMul (mh2Tail rho m m h) endProb
+    sAdd (sMul a (phase (sMin m1 m2))) (sMul (sSub s1 a) (phase (sMax m1 m2)))
+
 /-- Blind delivery forecast for a fixed allocation of the slack between
 shared queues and jitter including the price of delayed MAC successes. -/
-def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
+def deliveryAt (span : Option K) (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
     (L eSync queue jitter : K) : K :=
   let dBase := deliveryBaseDelay dep rc
   let h := sSub (sSub L dBase) eSync
@@ -1205,13 +1218,13 @@ def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
   else
     let hQ := sMul queue h
     let hJ := sMul jitter h
-    let pHostS := queueForecast rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
-    let pHostR := queueForecast rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
-    let pLinkP := queueForecast rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
-    let pOut := queueForecast rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ
-    let pMed := queueForecast rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
+    let pHostS := queueWindow span rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ
+    let pHostR := queueWindow span rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ
+    let pLinkP := queueWindow span rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ
+    let pOut := queueWindow span rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ
+    let pMed := queueWindow span rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
       (sDiv hQ rc.stormCoupS)
-    let pCh := queueForecast rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
+    let pCh := queueWindow span rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
       (sDiv hQ rc.chCoup)
     let pHol := mh2Tail rc.macHolRho rc.macHolM rc.macHolM hQ
     let pLoss := packetMissForecast dep kn rc hJ
@@ -1219,6 +1232,10 @@ def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
       (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ)
     sMin s1 (sAdd (sAdd (sAdd pHostS pHostR) (sAdd pLinkP pOut))
       (sAdd (sAdd pMed pCh) (sAdd (sAdd pHol pStormGate) pLoss)))
+
+def lateDeliveryAt (dep : EvalDep K) (kn : EvalKnobs K) (rc : LinkForecast K)
+    (L eSync queue jitter : K) : K :=
+  deliveryAt none dep kn rc L eSync queue jitter
 
 /-- Both attempts reserve the same amount of time for shared queues.
 Only the remaining jitter allowance can cover feedback and a retry. -/

@@ -1056,6 +1056,16 @@ theorem issuedServiceRate_le :
     (servicePriceRate_mono dep (f := issuedService dep la c hk)
       (g := deadlineService dep la c hk) (fun _ _ _ => min_le_right ..))
 
+/-- The service term in the comparator bound uses the queue correction.
+Even after taking the minimum with the receiver's deadline price,
+the full-prior rate is no larger than pricing only reported pairs at
+the very same requests. This does not compare two different policies. -/
+theorem issuedServiceRate_queue_credit :
+    issuedServiceRate dep la c hk ≤ servicePriceRate dep (fun p r K =>
+      min (reportedService dep la c hk p r K) (deadlineService dep la c hk p r K)) :=
+  servicePriceRate_mono dep (f := issuedService dep la c hk) fun p r K =>
+    min_le_min (forecastService_queue_credit dep la c hk p r K).1 le_rfl
+
 theorem issuedErrorRate_le :
     issuedErrorRate dep la c hk ≤
       min (issuedBreakRate dep la c hk) (deadlineErrorRate dep la c hk) :=
@@ -1153,6 +1163,453 @@ theorem deadlineErrorRate_le_extra :
   rw [ENNReal.ofReal_mul (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg),
     ← NNReal.coe_add,ENNReal.ofReal_coe_nnreal,← Nat.cast_sum,ENNReal.ofReal_natCast, Nat.cast_sum]
   rfl
+
+/-! ## Separating predictable service error from counting noise
+
+Use the receiver's play/mute history as a statistical benchmark.
+The receiver does not feed hidden clock data back to the controller.
+No independence or stationarity of successive events is needed. -/
+
+namespace Playback
+
+inductive Event where
+  | mute
+  | interruption
+
+def Event.weight (kind : Event) (c : Weights) : ℝ≥0 :=
+  match kind with
+  | .mute => c.missed
+  | .interruption => c.discontinuities
+
+def outcome (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (kind : Event) (k : ℕ) :
+    UnifiedSpace H R → ℝ :=
+  match kind with
+  | .mute => scoredMute dep la c (kn := kn) T r k
+  | .interruption => breakEvent dep la c (kn := kn) T r k
+
+variable (kind : Event)
+local notation "Y" => outcome dep la c kn T r kind
+
+local notation "played" => playedBefore dep la c (kn := kn) r
+local notation "muted" => scoredMute dep la c (kn := kn) T r
+
+/-- Only past outcomes. At k the receiver knows whether the previous
+output played. The random number of outputs before T is not given. -/
+@[instance_reducible] def history (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (k : ℕ) :
+    MeasurableSpace (UnifiedSpace H R) :=
+  (⨆ i ≤ k, MeasurableSpace.comap (playedBefore dep la c (kn := kn) r i) inferInstance) ⊔
+    ⨆ i < k, MeasurableSpace.comap (scoredMute dep la c (kn := kn) T r i) inferInstance
+
+local notation "F" => history dep la c kn T r
+
+theorem history_le : (F) k ≤ Prod.instMeasurableSpace :=
+  sup_le
+    (iSup_le fun i => iSup_le fun _ => (measurable_playedBefore dep la c (kn := kn) r i).comap_le)
+    (iSup_le fun i => iSup_le fun _ => (measurable_scoredMute dep la c (kn := kn) T r i).comap_le)
+
+omit [Fintype H] in
+private theorem history_mono : Monotone (F) :=
+  fun _ _ h => sup_le_sup
+    (iSup_le fun i => iSup_le fun hi => le_iSup_of_le i (le_iSup_of_le (hi.trans h) le_rfl))
+    (iSup_le fun i => iSup_le fun hi =>
+      le_iSup_of_le i (le_iSup_of_le (lt_of_lt_of_le hi h) le_rfl))
+
+omit [Fintype H] in
+private theorem played_known : MeasurableSet[(F) k] {p | (played) k p = 1} := by
+  have h : MeasurableSpace.comap ((played) k) inferInstance ≤ (F) k := by
+    refine le_trans ?_ le_sup_left
+    exact le_iSup_of_le k (le_iSup_of_le (le_refl k) le_rfl)
+  exact measurableSet_eq_fun ((comap_measurable ((played) k)).mono h le_rfl) measurable_const
+
+/-- Conditional probability of a mute or interruption at a particular output.
+This conditional expectation is used only for the comparison. -/
+def posterior (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (kind : Event) (k : ℕ) : UnifiedSpace H R → ℝ :=
+  unifiedMeasure[outcome dep la c kn T r kind k | history dep la c kn T r k]
+
+local notation "P" => posterior dep la c kn T r kind
+
+/-- A single conditional mute probability prices both missed slots
+and interruptions. A continuing mute has zero interruption price. -/
+theorem posterior_eq :
+    posterior dep la c kn T r .interruption k =ᵐ[unifiedMeasure]
+      {p | (played) k p = 1}.indicator (posterior dep la c kn T r .mute k) := by
+  have hm : MemLp ((muted) k) 2 unifiedMeasure := by
+    refine MemLp.of_bound (measurable_scoredMute dep la c (kn := kn) T r k).aestronglyMeasurable 1
+      (Eventually.of_forall fun p => ?_)
+    unfold scoredMute
+    dsimp only
+    split <;> norm_num
+  simp only [posterior,outcome,breakEvent_eq]
+  exact condExp_indicator (hm.integrable (by norm_num)) (played_known dep la c (kn := kn) T r k)
+
+private theorem event_sq : MemLp ((Y) k) 2 unifiedMeasure := by
+  have hm : Measurable ((Y) k) := by
+    cases kind
+    · exact measurable_scoredMute dep la c (kn := kn) T r k
+    · exact measurable_breakEvent dep la c (kn := kn) T r k
+  refine MemLp.of_bound hm.aestronglyMeasurable 1 (Eventually.of_forall fun p => ?_)
+  cases kind <;> simp only [outcome,scoredMute,breakEvent] <;> split <;> norm_num
+
+/-- Signed cumulative count error. -/
+def noise (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (kind : Event) (N : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  ∑ i ∈ range N, (outcome dep la c kn T r kind i p - posterior dep la c kn T r kind i p)
+
+local notation "errSum" => noise dep la c kn T r kind
+
+private theorem noise_sq (N : ℕ) : MemLp ((errSum) N) 2 unifiedMeasure :=
+  memLp_finsetSum (range N) (f := fun i => (Y) i - (P) i) fun i _ =>
+    let h := event_sq dep la c (kind := kind) (kn := kn) T r i
+    h.sub (h.condExp (by norm_num))
+
+omit [Fintype H] in
+private theorem noise_known (N : ℕ) : StronglyMeasurable[(F) N] ((errSum) N) := by
+  refine Finset.stronglyMeasurable_fun_sum (range N) (f := fun i => (Y) i - (P) i) ?_
+  intro i hi
+  have h := mem_range.mp hi
+  have hm : MeasurableSpace.comap ((muted) i) inferInstance ≤ (F) N := by
+    refine le_trans ?_ le_sup_right
+    exact le_iSup_of_le i (le_iSup_of_le h le_rfl)
+  have hs : MeasurableSet[(F) N] {p | (played) i p = 1} :=
+    history_mono dep la c (kn := kn) T r h.le _ (played_known dep la c (kn := kn) T r i)
+  have hy : Measurable[(F) N] ((Y) i) := by
+    have hmu := (comap_measurable ((muted) i)).mono hm le_rfl
+    cases kind
+    · exact hmu
+    · rw [outcome,breakEvent_eq]
+      exact hmu.indicator hs
+  exact hy.stronglyMeasurable.sub
+    ((show StronglyMeasurable[(F) i] ((P) i) from stronglyMeasurable_condExp).mono
+      (history_mono dep la c (kn := kn) T r h.le))
+
+/-- Cross terms vanish because each earlier innovation is known at
+the next prediction. The variance accumulates once per event. -/
+theorem noise_mse (N : ℕ) :
+    (∫ p, ((errSum) N p)^2 ∂unifiedMeasure) = ∑ i ∈ range N, mse ((Y) i) ((P) i) := by
+  induction N with
+  | zero => simp [noise]
+  | succ n ih =>
+    have hn := noise_sq dep la c (kind := kind) (kn := kn) T r n
+    have hy := event_sq dep la c (kind := kind) (kn := kn) T r n
+    have hp : MemLp ((P) n) 2 unifiedMeasure := hy.condExp (by norm_num)
+    have hm : StronglyMeasurable[(F) n] ((P) n) := stronglyMeasurable_condExp
+    have he := projection_mse (history_le dep la c (kn := kn) T r n) hy
+      (hm.sub (noise_known dep la c (kind := kind) (kn := kn) T r n)) (hp.sub hn)
+    change mse ((Y) n) ((P) n - (errSum) n) = mse ((Y) n) ((P) n) + mse ((P) n) ((P) n - (errSum) n) at he
+    rw [sum_range_succ,← ih,add_comm _ (mse _ _)]
+    have h1 : mse ((P) n) ((P) n - (errSum) n) = ∫ p, ((errSum) n p)^2 ∂unifiedMeasure := by
+      simp only [mse,Pi.sub_apply,sub_sub_cancel]
+    rw [← h1,← he]
+    refine integral_congr_ae (Eventually.of_forall fun p => ?_)
+    simp only [noise,sum_range_succ,Pi.sub_apply]
+    ring
+
+/-- For these binary targets the expected count controls the entire
+variance. This can be much smaller than the number of output slots. -/
+theorem noise_variance_le (N : ℕ) :
+    (∫ p, ((errSum) N p)^2 ∂unifiedMeasure) ≤ ∑ i ∈ range N, ∫ p, (Y) i p ∂unifiedMeasure := by
+  rw [noise_mse]
+  refine sum_le_sum fun i _ => ?_
+  have hy := event_sq dep la c (kind := kind) (kn := kn) T r i
+  have he := projection_mse (history_le dep la c (kn := kn) T r i) hy
+    (y := fun _ => 0) stronglyMeasurable_const (memLp_const _)
+  have hz : 0 ≤ mse ((P) i) (fun _ => 0) := integral_nonneg fun _ => sq_nonneg _
+  refine (le_add_of_nonneg_right hz).trans_eq (he.symm.trans ?_)
+  refine integral_congr_ae (Eventually.of_forall fun p => ?_)
+  cases kind <;> simp only [outcome,scoredMute,breakEvent,sub_zero] <;> split <;> norm_num
+
+/-- Expected absolute error in the posted units for one speaker.
+The expected count controls the noise even under regime changes. -/
+theorem noise_price (N : ℕ) :
+    (∫⁻ p, ENNReal.ofReal ((kind.weight c : ℝ) * ‖(errSum) N p‖) ∂unifiedMeasure) ≤
+      ENNReal.ofReal ((kind.weight c : ℝ) *
+        Real.sqrt (∑ i ∈ range N, ∫ p, (Y) i p ∂unifiedMeasure)) := by
+  have hn := (noise_sq dep la c (kind := kind) (kn := kn) T r N).norm
+  have hi := (hn.integrable (by norm_num)).const_mul (kind.weight c : ℝ)
+  rw [← ofReal_integral_eq_lintegral_ofReal hi
+    (Eventually.of_forall fun _ => mul_nonneg (kind.weight c).coe_nonneg (norm_nonneg _)),
+    integral_const_mul]
+  refine ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left
+    ((mean_le_rms _ hn).trans (Real.sqrt_le_sqrt ?_)) (kind.weight c).coe_nonneg)
+  simp only [Real.norm_eq_abs,sq_abs]
+  exact noise_variance_le dep la c (kind := kind) (kn := kn) T r N
+
+private theorem noise_price_le (N : ℕ) :
+    (∫⁻ p, ENNReal.ofReal ((kind.weight c : ℝ) * ‖(errSum) N p‖) ∂unifiedMeasure) ≤
+      ENNReal.ofReal ((kind.weight c : ℝ) * Real.sqrt N) := by
+  refine (noise_price dep la c (kind := kind) (kn := kn) T r N).trans (ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (Real.sqrt_le_sqrt ?_) (kind.weight c).coe_nonneg))
+  refine (sum_le_sum (g := fun _ => (1 : ℝ)) fun i _ => ?_).trans_eq (by simp)
+  refine (integral_mono ((event_sq dep la c (kind := kind) (kn := kn) T r i).integrable (by norm_num))
+    (integrable_const (1 : ℝ)) ?_).trans_eq (by simp)
+  intro p
+  cases kind <;> simp only [outcome,scoredMute,breakEvent] <;> split <;> norm_num
+
+private theorem noise_measurable (N : ℕ) :
+    Measurable fun p => ENNReal.ofReal ((kind.weight c : ℝ) * ‖(errSum) N p‖) :=
+  (measurable_const.mul ((noise_known dep la c (kind := kind) (kn := kn) T r N).mono
+    (history_le dep la c (kn := kn) T r N)).measurable.norm).ennreal_ofReal
+
+/-- Outputs predating capture are silent at the device. They start no
+interruption. Neither term needs a bound on the initial clock offset. -/
+def initial (T : Time) (r : Fin R) (kind : Event) (p : UnifiedSpace H R) : ℝ :=
+  match kind with
+  | .mute => (min (speakerSampleCount dep p r 0) (speakerSampleCount dep p r T) : ℕ)
+  | .interruption => 0
+
+def realized (T : Time) (r : Fin R) (kind : Event) (p : UnifiedSpace H R) : ℝ :=
+  let closed := receiverClosed dep la c hk p r
+  let K := speakerSampleCount dep p r T
+  match kind with
+  | .mute => (c.missed : ℝ) * Gap.occurrences K closed
+  | .interruption => (c.discontinuities : ℝ) * internalBreaks closed K
+
+/-- The sum of conditional prices on the same output indices. This is
+a statistical target. The sender sees neither this sum nor the future. -/
+def predicted (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (kind : Event) (p : UnifiedSpace H R) : ℝ :=
+  (kind.weight c : ℝ) * (initial dep T r kind p +
+    ∑ i ∈ range (sampleBudget dep T), posterior dep la c kn T r kind i p)
+
+theorem price_difference (p : UnifiedSpace H R) :
+    |realized dep la c hk T r kind p - predicted dep la c kn T r kind p| =
+      (kind.weight c : ℝ) * ‖(errSum) (sampleBudget dep T) p‖ := by
+  have hs : realized dep la c hk T r kind p = (kind.weight c : ℝ) * (initial dep T r kind p +
+      ∑ i ∈ range (sampleBudget dep T), (Y) i p) := by
+    have h := speaker_count_le_budget dep p r T
+    cases kind
+    · exact congrArg (fun v => (c.missed : ℝ) * v) (scoredMute_sum dep la c hk T p r h).symm
+    · simp only [realized,Event.weight,initial,zero_add,outcome,breakEvent_sum dep la c hk T p r h]
+  rw [hs,predicted,noise,sum_sub_distrib,← mul_sub,add_sub_add_left_eq_sub,abs_mul,
+    abs_of_nonneg (kind.weight c).coe_nonneg,Real.norm_eq_abs]
+
+/-- Same order as the receiver rate, with the decision and the
+realization on the same path before taking the prior integral. -/
+def pricePrefix (f : Time → Fin R → UnifiedSpace H R → ℝ) (T : Time) : ℝ≥0∞ :=
+  ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ i, ENNReal.ofReal (f T i p) ∂unifiedMeasure
+
+private theorem price_prefix_le {f g : Time → Fin R → UnifiedSpace H R → ℝ}
+    (h : ∀ t i p, f t i p - g t i p ≤ |realized dep la c hk t i kind p - predicted dep la c kn t i kind p|) :
+    pricePrefix f T ≤ pricePrefix g T +
+      ENNReal.ofReal ((kind.weight c : ℝ) * Real.sqrt (sampleBudget dep T)) := by
+  let N := sampleBudget dep T
+  let e (i : Fin R) (p : UnifiedSpace H R) :=
+    ENNReal.ofReal ((kind.weight c : ℝ) * ‖noise dep la c kn T i kind N p‖)
+  have hm (i : Fin R) : Measurable (e i) := noise_measurable dep la c (kind := kind) (kn := kn) T i N
+  have hs : Measurable fun p => ∑ i, e i p := Finset.measurable_sum _ fun i _ => hm i
+  have hi : (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ i, e i p ∂unifiedMeasure) ≤
+      ENNReal.ofReal ((kind.weight c : ℝ) * Real.sqrt N) := by
+    rw [lintegral_const_mul _ hs,lintegral_finsetSum _ (fun i _ => hm i)]
+    refine (mul_le_mul_right (sum_le_sum fun i _ =>
+      noise_price_le dep la c (kind := kind) (kn := kn) T i N) _).trans ?_
+    rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc]
+    exact (mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans_eq (one_mul _)
+  refine le_trans ?_ (add_le_add le_rfl hi)
+  have hsum : Measurable fun p => (R : ℝ≥0∞)⁻¹ * ∑ i, e i p := measurable_const.mul hs
+  unfold pricePrefix
+  rw [← lintegral_add_right _ hsum]
+  refine lintegral_mono fun p => ?_
+  rw [← mul_add,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  have hu := (h T i p).trans_eq (price_difference dep la c (kind := kind) hk T i p)
+  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp hu)).trans (ENNReal.ofReal_add_le ..)
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem noise_vanishes :
+    longRun (fun t => ENNReal.ofReal
+      ((kind.weight c : ℝ) * Real.sqrt (sampleBudget dep t))) = 0 := by
+  let a := dep.rate * Real.exp maxClockLogRate
+  let d := (kind.weight c : ℝ)
+  have ha : 0 ≤ a := mul_nonneg dep.rate_pos.le (Real.exp_pos _).le
+  have hd : 0 ≤ d := (kind.weight c).coe_nonneg
+  have ht : Tendsto (fun t : ℝ => d * Real.sqrt (a+1) / Real.sqrt t) atTop (nhds 0) :=
+    tendsto_const_nhds.div_atTop Real.tendsto_sqrt_atTop
+  have hu : Tendsto (fun t : ℝ => ENNReal.ofReal (d * Real.sqrt (a+1) / Real.sqrt t))
+      atTop (nhds 0) := by
+    simpa only [ENNReal.ofReal_zero] using! (ENNReal.continuous_ofReal.tendsto 0).comp ht
+  refine le_antisymm ((limsup_le_limsup ?_).trans_eq hu.limsup_eq) zero_le
+  filter_upwards [eventually_ge_atTop (1 : ℝ)] with t ht1
+  have hp : 0 < t := zero_lt_one.trans_le ht1
+  have hN : (sampleBudget dep t : ℝ) ≤ (a+1)*t := by
+    rw [add_mul,one_mul]
+    exact (Nat.ceil_lt_add_one (mul_nonneg ha hp.le)).le.trans (add_le_add le_rfl ht1)
+  rw [← ENNReal.ofReal_div_of_pos hp]
+  apply ENNReal.ofReal_le_ofReal
+  refine (div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left
+    (Real.sqrt_le_sqrt hN) hd) hp.le).trans_eq ?_
+  rw [Real.sqrt_mul (by positivity),← mul_assoc]
+  exact (div_eq_div_iff hp.ne' (Real.sqrt_pos.mpr hp).ne').mpr
+    (by rw [mul_assoc,Real.mul_self_sqrt hp.le])
+
+private theorem rate_le {f g : Time → Fin R → UnifiedSpace H R → ℝ}
+    (h : ∀ t i p, f t i p - g t i p ≤ |realized dep la c hk t i kind p - predicted dep la c kn t i kind p|) :
+    longRun (pricePrefix f) ≤ longRun (pricePrefix g) := by
+  refine le_trans ?_ ((longRun_add_le (pricePrefix g)
+    (fun t => ENNReal.ofReal ((kind.weight c : ℝ) * Real.sqrt (sampleBudget dep t)))).trans_eq
+    (by rw [noise_vanishes,add_zero]))
+  exact limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (price_prefix_le dep la c (kind := kind) hk t h) _)
+
+/-- Other charges can depend on the entire trajectory. This permits
+replacing the two correlated prices in succession. -/
+private theorem swap (price : Time → Fin R → UnifiedSpace H R → ℝ → ℝ)
+    (h : ∀ t i p x y, |price t i p x - price t i p y| ≤ |x-y|) :
+    longRun (pricePrefix fun t i p => price t i p (realized dep la c hk t i kind p)) =
+      longRun (pricePrefix fun t i p => price t i p (predicted dep la c kn t i kind p)) := by
+  have hs t i p := abs_sub_le_iff.mp (h t i p (realized dep la c hk t i kind p)
+    (predicted dep la c kn t i kind p))
+  exact le_antisymm (rate_le dep la c hk kind fun t i p => (hs t i p).1)
+    (rate_le dep la c hk kind fun t i p => (hs t i p).2)
+
+/-- A one-Lipschitz prefix price can use the posterior sum in place
+of the realized cost of interruptions. Coverage, deadlines and debit
+caps may be correlated with the entire sequence of innovations. -/
+theorem rate_eq (price : UnifiedSpace H R → Fin R → ℕ → ℝ → ℝ)
+    (h : ∀ p i K x y, |price p i K x - price p i K y| ≤ |x-y|) :
+    servicePriceRate dep (fun p i K => price p i K ((c.discontinuities : ℝ) *
+      internalBreaks (receiverClosed dep la c hk p i) K)) =
+      longRun (pricePrefix fun t i p =>
+        price p i (speakerSampleCount dep p i t) (predicted dep la c kn t i .interruption p)) := by
+  exact swap dep la c hk .interruption
+    (fun t i p => price p i (speakerSampleCount dep p i t)) (fun _ i p => h p i _)
+
+/-- Both prices are in units of loss. Retain the compulsory callback
+floor and the integer charge for skipped source frames at restarts. -/
+def excess (kn : TightKnobs ℝ) (T : Time) (r : Fin R) (p : UnifiedSpace H R)
+    (mutes interruptions : ℝ) : ℝ :=
+  let w := unifiedWorld dep p
+  let K := speakerSampleCount dep p r T
+  mutes + interruptions -
+    Gap.optimum c.missed c.discontinuities (callbackClosed (w.speaker r)) K +
+    c.missed * Gap.skips K ((unifiedTightSolution dep la c kn).plays w la r)
+
+def posteriorExcessRate (kn : TightKnobs ℝ) : ℝ≥0∞ :=
+  longRun (pricePrefix fun t i p =>
+    excess dep la c kn t i p (predicted dep la c kn t i .mute p)
+      (predicted dep la c kn t i .interruption p))
+
+include hk in
+/-- Exact receiver contribution removed from betweenLoss. Counting
+noise costs zero in the long-run comparison for both terms together.
+This leaves the conditional probabilities themselves to be bounded. -/
+theorem serviceExcessRate_eq_posterior :
+    serviceExcessRate dep la c (kn := kn) = posteriorExcessRate dep la c kn := by
+  let f := excess dep la c kn
+  let m := fun t i => realized dep la c hk t i .mute
+  let d := fun t i => realized dep la c hk t i .interruption
+  let q := fun t i => predicted dep la c kn t i .mute
+  have h (t : Time) (i : Fin R) (p : UnifiedSpace H R) :
+      receiverLossAt dep la c hk p i (speakerSampleCount dep p i t) =
+        f t i p (m t i p) (d t i p) := by
+    rw [receiverLossAt_price]
+    change ((c.missed : ℝ) * _ + c.discontinuities * (_ - 0) - _ + _) = _
+    rw [sub_zero]
+    rfl
+  rw [serviceExcessRate_eq dep la c hk]
+  simp only [receiverLossPrefix,h]
+  change longRun (pricePrefix fun t i p => f t i p (m t i p) (d t i p)) = _
+  refine (swap dep la c hk .mute (fun t i p x => f t i p x (d t i p)) ?_).trans
+    (swap dep la c hk .interruption (fun t i p => f t i p (q t i p)) ?_)
+  · intro t i p x y
+    simp only [f,excess,add_sub_add_right_eq_sub,sub_sub_sub_cancel_right,le_refl]
+  · intro t i p x y
+    simp only [f,excess,add_sub_add_right_eq_sub,sub_sub_sub_cancel_right,
+      add_sub_add_left_eq_sub,le_refl]
+
+/-- Post only the portion of the queue estimate backed by actual
+coverage. The remaining price is a shortfall relative to this amount. -/
+def backed (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  backedBreaks (c.missed : ℝ) c.discontinuities
+    (AlgConfig.ofDeployment dep).capBlock K (Gap.occurrences K (receiverClosed dep la c hk p r))
+    (issuedTotals dep la c hk p r K).breaks
+
+/-- The shortfall survives at full price. The callback relaxation
+and the cost of restarting are the same as in the receiver theorem. -/
+def service (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) (z : ℝ) : ℝ :=
+  let m := (c.missed : ℝ)
+  let w := unifiedWorld dep p
+  let b := backed dep la c hk p r K
+  let missed := Gap.occurrences K (receiverClosed dep la c hk p r)
+  min (m * missed + (b + max 0 (z-b)) -
+    Gap.optimum m c.discontinuities (callbackClosed (w.speaker r)) K +
+    m * Gap.skips K ((S).plays w la r)) (deadlineService dep la c hk p r K)
+
+private theorem service_eq (p : UnifiedSpace H R) (i : Fin R) (K : ℕ) :
+    issuedService dep la c hk p i K = service dep la c hk p i K
+      ((c.discontinuities : ℝ) * internalBreaks (receiverClosed dep la c hk p i) K) := by
+  let e := (c.discontinuities : ℝ) * internalBreaks (receiverClosed dep la c hk p i) K
+  let b := backed dep la c hk p i K
+  have eq : forecastService dep la c hk p i K =
+      receiverLossAt dep la c hk p i K + max 0 (b-e) :=
+    sub_eq_iff_eq_add'.mp (forecastService_error dep la c hk p i K)
+  have hs (z y : ℝ) : z + max 0 (y-z) = max z y := by
+    rw [add_max,add_zero,add_sub_cancel]
+  unfold issuedService service
+  dsimp only
+  rw [eq,receiverLossAt_price]
+  congr 1
+  change ((c.missed : ℝ) * _ + c.discontinuities * (_ - 0) - _ + _) + max 0 (b-e) =
+    _ + (b + max 0 (e-b)) - _ + _
+  rw [sub_zero,hs, max_comm b e, ← hs e b]
+  unfold e
+  ring
+
+/-- The interruption term used by the end-to-end Bellman comparison,
+with the posterior shortfall evaluated once per speaker and prefix. -/
+def posteriorIssuedRate : ℝ≥0∞ :=
+  longRun (pricePrefix fun t i p => service dep la c hk p i (speakerSampleCount dep p i t)
+    (predicted dep la c kn t i .interruption p))
+
+theorem issuedServiceRate_eq_posterior :
+    issuedServiceRate dep la c hk = posteriorIssuedRate dep la c hk := by
+  unfold issuedServiceRate
+  rw [show issuedService dep la c hk = _ from funext fun p => funext fun i =>
+    funext (service_eq dep la c hk p i)]
+  refine rate_eq dep la c hk (service dep la c hk) ?_
+  intro p i K x y
+  unfold service
+  dsimp only
+  refine (abs_min_sub_min_le_max ..).trans (max_le ?_ (by rw [sub_self,abs_zero]; exact abs_nonneg _))
+  rw [add_sub_add_right_eq_sub,sub_sub_sub_cancel_right,add_sub_add_left_eq_sub,
+    add_sub_add_left_eq_sub]
+  refine (abs_max_sub_max_le_max ..).trans (max_le ?_ ?_)
+  · rw [sub_self,abs_zero]
+    exact abs_nonneg _
+  · rw [sub_sub_sub_cancel_right]
+
+/-- Remaining overcharge in the same units as the service comparison.
+Only positive excess of the backed price over the posterior count matters. -/
+def width (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) (z : ℝ) : ℝ :=
+  min (max 0 (backed dep la c hk p r K - z)) (deadlineWidth dep la c hk p r K)
+
+def posteriorErrorRate : ℝ≥0∞ :=
+  longRun (pricePrefix fun t i p => width dep la c hk p i (speakerSampleCount dep p i t)
+    (predicted dep la c kn t i .interruption p))
+
+theorem issuedErrorRate_eq_posterior :
+    issuedErrorRate dep la c hk = posteriorErrorRate dep la c hk := by
+  have he (p : UnifiedSpace H R) (i : Fin R) (K : ℕ) :
+      issuedWidth dep la c hk p i K = width dep la c hk p i K
+        ((c.discontinuities : ℝ) * internalBreaks (receiverClosed dep la c hk p i) K) := by
+    rw [issuedWidth,forecastService_error]
+    rfl
+  unfold issuedErrorRate
+  rw [show issuedWidth dep la c hk = _ from funext fun p => funext fun i => funext (he p i)]
+  refine rate_eq dep la c hk (width dep la c hk) ?_
+  intro p i K x y
+  unfold width
+  refine (abs_min_sub_min_le_max ..).trans (max_le ?_ (by rw [sub_self,abs_zero]; exact abs_nonneg _))
+  refine (abs_max_sub_max_le_max ..).trans (max_le ?_ ?_)
+  · rw [sub_self,abs_zero]
+    exact abs_nonneg _
+  · rw [sub_sub_sub_cancel_left,abs_sub_comm]
+
+theorem posteriorIssuedRate_bounds :
+    posteriorIssuedRate dep la c hk ∈ Set.Icc (posteriorExcessRate dep la c kn)
+      (posteriorExcessRate dep la c kn + posteriorErrorRate dep la c hk) := by
+  rw [← serviceExcessRate_eq_posterior dep la c hk]
+  rw [← issuedServiceRate_eq_posterior,← issuedErrorRate_eq_posterior]
+  exact issuedServiceRate_bounds dep la c hk
+
+end Playback
 
 end Handover
 end Unisono.Solutions.Tight.Bellman

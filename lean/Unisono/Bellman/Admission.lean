@@ -926,11 +926,12 @@ theorem excess_le_overlap {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => outsideResidual dep la c hk l j (pick j) α) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        issuedServiceRate dep la c hk)) atTop +
+        Playback.posteriorExcessRate dep la c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+  rw [← Playback.serviceExcessRate_eq_posterior dep la c hk, ← commandServiceRate_eq dep la c hk]
   let e := fun (_ : ℝ≥0) (j : ℕ) =>
     admissionExposure (handoversThrough (AlgConfig.ofDeployment dep) j) α
-  refine (excess_le_issued dep la c hk hτ pick e).trans ?_
+  refine (excess_le_admission dep la c hk hτ pick e).trans ?_
   rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
   refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
   rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]

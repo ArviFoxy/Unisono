@@ -1704,14 +1704,16 @@ structure IssuedRisk where
   missing : ℝ
   starts : ℝ
   breaks : ℝ
-  /-- Counterfactual price for these same deadlines without using pairs. -/
+  /-- Price at these same deadlines using only the observed pairs. -/
+  reported : ℝ
+  /-- Price at these same deadlines without using pairs. -/
   unlinked : ℝ
 
 local notation "cfg" => AlgConfig.ofDeployment dep
 local notation "Bsize" => (Nat.cast (AlgConfig.capBlock (AlgConfig.ofDeployment dep)) : ℝ)
 
-/-- Prices per output carried from the sender's bounded report window.
-Use precisely the lower grid endpoint priced by the controller. -/
+/-- Evaluate both the search price and the service estimate from the
+same bounded report window at the lower endpoint of the chosen grid cell. -/
 def committedRisk (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (n : ℕ) : IssuedRisk :=
   let s := senderAt dep la c kn (W p) n
   let t := senderAt dep la c kn (W p) (n+1)
@@ -1721,15 +1723,16 @@ def committedRisk (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (n : 
   let j := gridFloorIdx g kn.maxLat (assocGet t.levels r 0)
   let q := (speakerMissRisk cfg params t.edges r stats).getD j 1
   let L := gridPoint g kn.maxLat j
-  let a := linkedShare cfg params r stats j
+  let a := linkedPrediction cfg params t.edges r stats j
   ⟨q,entryMass q a / Bsize,issuedBreaks cfg params t.lastTarget L q a / dep.rate,
+    issuedBreaks cfg params t.lastTarget L q (linkedShare cfg params r stats j) / dep.rate,
     forecastBreaks cfg params t.lastTarget L q / dep.rate⟩
 
 /-- Zero before the first command. Any missing audio there is charged
 in full by the error term. The simulation maintains this recursion
 incrementally for the audit only. -/
 def latestRisk (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) : ℕ → IssuedRisk
-  | 0 => ⟨0,0,0,0⟩
+  | 0 => ⟨0,0,0,0,0⟩
   | n+1 =>
     let s := senderAt dep la c kn (W p) n
     let t := senderAt dep la c kn (W p) (n+1)
@@ -1743,7 +1746,7 @@ def requestedRisk (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : IssuedRisk :=
 def issuedTotals (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : IssuedRisk :=
   let x := requestedRisk dep la c hk p r
   ⟨∑ k ∈ range K, (x k).missing, ∑ k ∈ range K, (x k).starts, ∑ k ∈ range K, (x k).breaks,
-    ∑ k ∈ range K, (x k).unlinked⟩
+    ∑ k ∈ range K, (x k).reported, ∑ k ∈ range K, (x k).unlinked⟩
 
 omit pop in
 /-- Absolute error of the interruption price per output compared with
@@ -1784,7 +1787,7 @@ to fail. It imposes no assumption on subsequent requests. -/
 private theorem committedRisk_bounds (kn : TightKnobs ℝ) (p : UnifiedSpace H R)
     (r : Fin R) (n : ℕ) :
     let x := committedRisk dep la c kn p r n
-    x.breaks ≤ x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
+    x.reported ∈ Set.Icc x.breaks x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
       x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) := by
   intro x
   let s := senderAt dep la c kn (W p) n
@@ -1796,8 +1799,8 @@ private theorem committedRisk_bounds (kn : TightKnobs ℝ) (p : UnifiedSpace H R
   let g := max 1 kn.latGrid
   let j := gridFloorIdx g kn.maxLat (assocGet t.levels r 0)
   let L := gridPoint g kn.maxLat j
-  let a := linkedShare cfg params r (decisionStats params s t r) j
-  have ha : 0 ≤ a := linkedShare_nonneg ..
+  let a := linkedPrediction cfg params t.edges r (decisionStats params s t r) j
+  have ha : 0 ≤ a := linkedPrediction_nonneg ..
   let b := missPriceShare cfg params t.lastTarget L
   let d := breakPriceShare cfg params
   have hd : 0 ≤ d := (breakPriceShare_bounds cfg params).1
@@ -1806,8 +1809,14 @@ private theorem committedRisk_bounds (kn : TightKnobs ℝ) (p : UnifiedSpace H R
       (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
   have he : 0 ≤ entryMass x.missing a :=
     le_min (le_max_left ..) (sub_nonneg.mpr hq.2)
-  refine ⟨div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left
-    (sub_nonneg.mp (entry_discount (b := b) hd hq.1 ha).1) hm) dep.rate_pos.le,hq,
+  let seen := linkedShare cfg params r (decisionStats params s t r) j
+  have hprice : entryShare b d x.missing a ≤ entryShare b d x.missing seen :=
+    min_le_min (mul_le_mul_of_nonneg_right
+      (max_le_max le_rfl (sub_le_sub le_rfl (linkedPrediction_ge ..))) hd) le_rfl
+  have hdsc := entry_discount (b := b) (a := seen) hd hq.1 (linkedShare_nonneg ..)
+  refine ⟨⟨div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left hprice hm) dep.rate_pos.le,
+    div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left
+      (sub_nonneg.mp hdsc.1) hm) dep.rate_pos.le⟩,hq,
     div_le_div_of_nonneg_right (min_le_min (max_le hq.1 (sub_le_self _ ha)) le_rfl)
       (Nat.cast_nonneg _),?_,?_⟩
   · rw [show x.breaks = forecastMissPrice cfg params * entryShare b d x.missing a / dep.rate
@@ -1823,17 +1832,17 @@ private theorem committedRisk_bounds (kn : TightKnobs ℝ) (p : UnifiedSpace H R
 
 private theorem requestedRisk_bounds (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let x := requestedRisk dep la c hk p r k
-    x.breaks ≤ x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
+    x.reported ∈ Set.Icc x.breaks x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
       x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) := by
   suffices ∀ n, let x := latestRisk dep la c kn p r n;
-                 x.breaks ≤ x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
+                 x.reported ∈ Set.Icc x.breaks x.unlinked ∧ x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts ≤ pairedBlocks Bsize 1 x.missing ∧
                    x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) from
     this (Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r
       (((W p).speaker r).blockOf k)))
   intro n
   induction n with
   | zero =>
-    change (0 : ℝ) ≤ 0 ∧ (0 : ℝ) ∈ Set.Icc (0 : ℝ) 1 ∧ 0 ≤ min (0 : ℝ) (1-0)/Bsize ∧
+    change (0 : ℝ) ∈ Set.Icc (0 : ℝ) 0 ∧ (0 : ℝ) ∈ Set.Icc (0 : ℝ) 1 ∧ 0 ≤ min (0 : ℝ) (1-0)/Bsize ∧
       (0 : ℝ) ∈ Set.Icc (0 : ℝ) ((c.discontinuities : ℝ)*0)
     simp
   | succ n ih =>
@@ -1870,19 +1879,173 @@ theorem issuedTotals_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     rw [mul_sum]
     exact sum_le_sum fun k (_ : k ∈ range K) => (h k).2.2.2
 
+/-- Sum over requested slots, including changes of deadline and every
+restart. Isolate the model's contribution to the posted break discount
+from the contribution of observed neighboring misses. -/
+theorem issuedTotals_queue_credit (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let x := issuedTotals dep la c hk p r K
+    x.reported ∈ Set.Icc x.breaks x.unlinked :=
+  ⟨sum_le_sum fun k (_ : k ∈ range K) => (requestedRisk_bounds dep la c hk p r k).1.1,
+   sum_le_sum fun k (_ : k ∈ range K) => (requestedRisk_bounds dep la c hk p r k).1.2⟩
+
 /-- Charge the very same sequence of decisions without using the
 evidence for adjacent misses. This inequality compares prices only. -/
 theorem issuedTotals_discount (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let x := issuedTotals dep la c hk p r K
     x.breaks ≤ x.unlinked :=
-  sum_le_sum fun k (_ : k ∈ range K) => (requestedRisk_bounds dep la c hk p r k).1
+  let h := issuedTotals_queue_credit dep la c hk p r K
+  h.1.trans h.2
 
 /-- Count the actual internal breaks. No charge for the left edge, and
 the right-edge break drops out in the long-run comparison. -/
 def internalBreaks (closed : ℕ → Bool) (K : ℕ) : ℝ :=
   Gap.occurrences K fun k => Gap.previous (fun i => !closed i) k && closed k
 
-private theorem receiverLossAt_price (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+/-- The kth output starting at the first nonnegative device time.
+An initial mute is not an interruption. Scoring stops strictly before T. -/
+def breakEvent (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  let x := Gap.state ((S).plays (W p) la r)
+  let i := speakerSampleCount dep p r 0 + k
+  if i < speakerSampleCount dep p r T ∧ x i ∧ ¬ x (i+1) then 1 else 0
+
+/-- Whether the preceding output played. This bit is already known
+before the receiver commits to the next output. -/
+def playedBefore (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  if Gap.state ((S).plays (W p) la r) (speakerSampleCount dep p r 0 + k) then 1 else 0
+
+/-- Mute indicator on the scored interval, padded by zeros at the end. -/
+def scoredMute (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  let i := speakerSampleCount dep p r 0 + k
+  if i < speakerSampleCount dep p r T ∧ ¬Gap.state ((S).plays (W p) la r) (i+1) then 1 else 0
+
+omit [Fintype H] in
+theorem breakEvent_eq (T : Time) (r : Fin R) (k : ℕ) :
+    breakEvent dep la c (kn := kn) T r k =
+      {p | playedBefore dep la c (kn := kn) r k p = 1}.indicator
+        (scoredMute dep la c (kn := kn) T r k) := by
+  funext p
+  simp only [breakEvent,Set.indicator,Set.mem_ofPred,playedBefore,scoredMute]
+  split_ifs <;> first | rfl | simp_all
+
+theorem measurable_playedBefore (r : Fin R) (k : ℕ) :
+    Measurable (playedBefore dep la c (kn := kn) r k) := by
+  let f (j : ℕ) (p : UnifiedSpace H R) : ℝ :=
+    if Gap.state ((S).plays (W p) la r) (j+k) then 1 else 0
+  have hf (j : ℕ) : Measurable (f j) :=
+    Measurable.ite (state_true dep la c (kn := kn) r (j+k)) measurable_const measurable_const
+  exact Measurable.find (f := f) (p := fun n p => 0 ≤ ((W p).speaker r).out n) hf
+    (fun n => measurableSet_le measurable_const
+      ((Adaptive.Unified.unifiedWorld_measurableWorld dep).out r n))
+    (fun p => exists_out_ge dep p r 0)
+
+theorem measurable_scoredMute (T : Time) (r : Fin R) (k : ℕ) :
+    Measurable (scoredMute dep la c (kn := kn) T r k) := by
+  have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
+  have hn : Measurable fun p => speakerSampleCount dep p r T :=
+    measurable_find (p := fun p n => T ≤ ((W p).speaker r).out n)
+      (fun p => exists_out_ge dep p r T) (fun n => measurableSet_le measurable_const (hw.out r n))
+  let f (j : ℕ) (p : UnifiedSpace H R) : ℝ :=
+    if j+k < speakerSampleCount dep p r T ∧ ¬Gap.state ((S).plays (W p) la r) (j+k+1) then 1 else 0
+  have hf (j : ℕ) : Measurable (f j) :=
+    Measurable.ite ((measurableSet_lt (measurable_const (a := j+k)) hn).inter
+      (state_true dep la c (kn := kn) r (j+k+1)).compl) measurable_const measurable_const
+  exact Measurable.find (f := f) (p := fun n p => 0 ≤ ((W p).speaker r).out n) hf
+    (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r 0)
+
+theorem measurable_breakEvent (T : Time) (r : Fin R) (k : ℕ) :
+    Measurable (breakEvent dep la c (kn := kn) T r k) := by
+  rw [breakEvent_eq]
+  exact (measurable_scoredMute dep la c (kn := kn) T r k).indicator
+    (measurableSet_eq_fun (measurable_playedBefore dep la c (kn := kn) r k) measurable_const)
+
+omit pop in
+private theorem padded_sum (a : ℕ → ℝ) {J K N : ℕ} (hN : K ≤ J+N) :
+    (∑ i ∈ range J, if i < K then a i else 0) +
+      (∑ k ∈ range N, if J+k < K then a (J+k) else 0) = ∑ i ∈ range K, a i := by
+  have hf : (range (J+N)).filter (fun i => i < K) = range K := by
+    ext i
+    rw [mem_filter,mem_range,mem_range]
+    exact and_iff_right_of_imp fun h => h.trans_le hN
+  rw [← sum_range_add (f := fun i => if i < K then a i else 0),← sum_filter,hf]
+
+/-- The pre-capture outputs still cost one mute apiece. The remaining
+ones fit in the deterministic budget, including for a random offset. -/
+theorem scoredMute_sum (T : Time) (p : UnifiedSpace H R) (r : Fin R) {N : ℕ}
+    (hN : speakerSampleCount dep p r T ≤ speakerSampleCount dep p r 0 + N) :
+    (min (speakerSampleCount dep p r 0) (speakerSampleCount dep p r T) : ℕ) +
+      (∑ k ∈ range N, scoredMute dep la c (kn := kn) T r k p) =
+      Gap.occurrences (speakerSampleCount dep p r T) (receiverClosed dep la c hk p r) := by
+  let J := speakerSampleCount dep p r 0
+  let K := speakerSampleCount dep p r T
+  let closed := receiverClosed dep la c hk p r
+  let a (i : ℕ) : ℝ := if closed i then 1 else 0
+  refine Eq.trans ?_ (padded_sum a hN)
+  congr 1
+  · have hf : (range J).filter (fun i => i < K) = range (min J K) := by
+      ext i
+      rw [mem_filter,mem_range,mem_range,lt_min_iff]
+    rw [← sum_filter,hf]
+    have h1 (i : ℕ) (hi : i ∈ range (min J K)) : a i = 1 := by
+      have hij : i < J := (lt_min_iff.mp (mem_range.mp hi)).1
+      have ht : ((W p).speaker r).out i < 0 :=
+        lt_of_not_ge (Nat.find_min (exists_out_ge dep p r 0) hij)
+      exact ite_eq_left ((receiverClosed_iff dep la c hk p r i).mpr
+        (Arrival.plays_none_before_capture dep p la r (S)
+          (unifiedTightSolution_carriesFrames dep la c kn) ht))
+    rw [sum_congr rfl h1, sum_const,card_range,nsmul_eq_mul,mul_one]
+  · refine sum_congr rfl fun k _ => ?_
+    have he : closed (J+k) ↔ (S).plays (W p) la r (J+k) = none :=
+      receiverClosed_iff dep la c hk p r (J+k)
+    change (if J+k < K ∧ ¬((S).plays (W p) la r (J+k)).isSome then (1 : ℝ) else 0) =
+      if J+k < K then a (J+k) else 0
+    simp only [a,ite_and,Option.not_isSome_iff_eq_none,he]
+
+/-- The clock envelope supplies a deterministic number of event indices.
+Outputs earlier than capture zero cannot interrupt any playback, even if
+there are arbitrarily many such outputs. -/
+theorem breakEvent_sum (T : Time) (p : UnifiedSpace H R) (r : Fin R) {N : ℕ}
+    (hN : speakerSampleCount dep p r T ≤ speakerSampleCount dep p r 0 + N) :
+    ∑ k ∈ range N, breakEvent dep la c (kn := kn) T r k p =
+      internalBreaks (receiverClosed dep la c hk p r) (speakerSampleCount dep p r T) := by
+  let J := speakerSampleCount dep p r 0
+  let K := speakerSampleCount dep p r T
+  let x := Gap.state ((S).plays (W p) la r)
+  let closed := receiverClosed dep la c hk p r
+  let a (i : ℕ) : ℝ := if Gap.previous (fun j => !closed j) i && closed i then 1 else 0
+  let f (i : ℕ) : ℝ := if i < K then a i else 0
+  have hx (k : ℕ) : x (k+1) = !closed k := by
+    let v := (S).plays (W p) la r
+    change (v k).isSome = _
+    have he : closed k ↔ v k = none := receiverClosed_iff dep la c hk p r k
+    cases ht : v k <;> simp_all
+  have he (k : ℕ) : f k = if k < K ∧ x k ∧ ¬x (k+1) then 1 else 0 := by
+    have hp : Gap.previous (fun i => !closed i) k = x k := by
+      cases k with
+      | zero => rfl
+      | succ i => exact (hx i).symm
+    unfold f a
+    rw [hp,hx]
+    cases closed k <;> simp [ite_and]
+  have h0 : ∑ k ∈ range J, f k = 0 := by
+    refine sum_eq_zero fun k h => ?_
+    rw [he]
+    cases k with
+    | zero => simp [x,Gap.state]
+    | succ j =>
+      have hj : j < J := Nat.lt_of_succ_lt (mem_range.mp h)
+      have ht : ((W p).speaker r).out j < 0 :=
+        lt_of_not_ge (Nat.find_min (exists_out_ge dep p r 0) hj)
+      have ho := Arrival.plays_none_before_capture dep p la r (S)
+        (unifiedTightSolution_carriesFrames dep la c kn) ht
+      simp only [x,Gap.state,ho,Option.isSome_none,Bool.false_eq_true,false_and,
+        and_false,↓reduceIte]
+  have ha : (∑ k ∈ range J, f k) + (∑ i ∈ range N, f (J+i)) = ∑ i ∈ range K, a i :=
+    padded_sum a hN
+  rw [h0,zero_add] at ha
+  refine Eq.trans ?_ ha
+  exact sum_congr rfl fun i _ => (he (J+i)).symm
+
+theorem receiverLossAt_price (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let f := (S).plays (W p) la r
     let closed := receiverClosed dep la c hk p r
     receiverLossAt dep la c hk p r K =
@@ -1977,22 +2140,42 @@ theorem serviceExcessRate_le_forecast :
     (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
       ENNReal.ofReal_le_ofReal (receiver_le_forecast dep la c hk p r _)) _) _)
 
-/-- Transfer the counterfactual unlinked price on the same realized
-commands, missing slots and interruptions as the implemented policy. -/
-def unlinkedService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+/-- Transfer a break price on the implemented commands. Both missed
+slots and interruptions are counted on the actual receiver path. -/
+def serviceWithBreaks (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) (price : ℝ) : ℝ :=
   let closed := receiverClosed dep la c hk p r
-  let q := issuedTotals dep la c hk p r K
   receiverLossAt dep la c hk p r K +
     max 0 (backedBreaks (c.missed : ℝ) c.discontinuities Bsize K
-      (Gap.occurrences K closed) q.unlinked - c.discontinuities * internalBreaks closed K)
+      (Gap.occurrences K closed) price - c.discontinuities * internalBreaks closed K)
+
+def reportedService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  serviceWithBreaks dep la c hk p r K (issuedTotals dep la c hk p r K).reported
+
+def unlinkedService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  serviceWithBreaks dep la c hk p r K (issuedTotals dep la c hk p r K).unlinked
+
+private theorem serviceWithBreaks_mono (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    Monotone (serviceWithBreaks dep la c hk p r K) := by
+  intro x y h
+  unfold serviceWithBreaks
+  dsimp only
+  rw [Gap.backed_eq,Gap.backed_eq]
+  exact add_le_add le_rfl (max_le_max le_rfl (sub_le_sub (min_le_min h le_rfl) le_rfl))
+
+/-- Correcting the prior affects only the unused backed charge.
+A shortfall still costs the entire realized interruption. -/
+theorem forecastService_queue_credit (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    reportedService dep la c hk p r K ∈ Set.Icc
+      (forecastService dep la c hk p r K) (unlinkedService dep la c hk p r K) := by
+  have h := issuedTotals_queue_credit dep la c hk p r K
+  have hm := serviceWithBreaks_mono dep la c hk p r K
+  refine ⟨le_trans (le_of_eq ?_) (hm h.1),hm h.2⟩
+  exact sub_eq_iff_eq_add'.mp (forecastService_error dep la c hk p r K)
 
 theorem forecastService_discount (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
-    forecastService dep la c hk p r K ≤ unlinkedService dep la c hk p r K := by
-  unfold unlinkedService
-  dsimp only
-  rw [← sub_le_iff_le_add',forecastService_error,Gap.backed_eq,Gap.backed_eq]
-  exact max_le_max le_rfl (sub_le_sub (min_le_min (issuedTotals_discount dep la c hk p r K)
-    le_rfl) le_rfl)
+    forecastService dep la c hk p r K ≤ unlinkedService dep la c hk p r K :=
+  let h := forecastService_queue_credit dep la c hk p r K
+  h.1.trans h.2
 
 /-- The reduction survives integration over the entire prior and the
 infinite-horizon limit. It does not presume that any deadline predicts

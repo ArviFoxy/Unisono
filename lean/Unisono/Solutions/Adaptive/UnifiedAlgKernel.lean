@@ -1086,7 +1086,7 @@ def forecastWithReports (k : EvalKnobs K) (total : Nat) : EvalKnobs K :=
 
 /-- Forecast contribution for each deadline. Construct the link
 estimate once per speaker, before accumulating the empirical counts. -/
-def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) :
     Nat → K :=
   let kn := p.knobs
@@ -1121,8 +1121,14 @@ def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
   let mass := forecastBlocks cfg p r st.total
   fun j =>
     let L := gridPoint gN kn.maxLat j
-    let pPred := if isLocal then s0 else lateDeliveryProb evalDep evalKn rcPred L eSyncPred
+    let pPred := if isLocal then s0 else
+      let f := forecastJitterShare evalKn
+      deliveryAt span evalDep evalKn rcPred L eSyncPred (sSub s1 f) f
     forecastContribution mass st.total startup L pPred
+
+def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
+  projectedDelivery none cfg p edges r st
 
 /-- Each deadline mixes the same two sources. Keep the prior weight
 fixed across the grid so the risk remains decreasing. -/
@@ -1232,6 +1238,18 @@ def linkedShare [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
   let row := entryCounts p.knobs.latGrid st.total st.counts st.neighbors.1
   let d := st.total + max 1 (forecastBlocks cfg p r st.total)
   fun j => sDiv (AlgScalar.ofNat (linkedBlocks st.total st.counts row j)) (AlgScalar.ofNat d)
+
+/-- Forecast for the service comparison at a committed deadline.
+Keep the empirical pairs and discount model queue delays predicted
+to outlast one more block. The deadline search itself credits only
+recorded pairs. Isolated drops and cold admission stay at full price. -/
+def linkedPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
+  let seen := linkedShare cfg p r st
+  if coldSyncBlocked cfg p edges r st then seen else
+    let marginal := deliveryPrediction cfg p edges r st
+    let starts := projectedDelivery (some cfg.blockDur) cfg p edges r st
+    fun j => sAdd (seen j) (sMax s0 (sSub (marginal j) (starts j)))
 
 /-- Entry mass needs both a newly missing block and an earlier available one. -/
 def entryMass (q a : K) : K :=
