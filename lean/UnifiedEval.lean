@@ -1833,7 +1833,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (probe : Option (Option (PlayMemory Float) → Nat → Option (Requests Float)) := none)
     (awaitingProbe : Option Float := none)
     (switchGap : Nat → Bool := fun _ => false)
-    (speed : Option Float := none) : Playback := Id.run do
+    (speed : Option Float := none) (fullRun : Bool := false) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -1915,6 +1915,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         match query prev k with
         | some q => runs := pushRequest runs k t start q miss
         | none => consistent := consistent && !miss
+    if fullRun && !accepted then consistent := false
     trace := trace.push (if accepted then y else -1)
   if witness then
     let mut broken := false
@@ -3656,6 +3657,33 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- A separate check from the trace of actual mutes. Each counted block
+intersects the score window, but only slots in the window earn credit. -/
+structure CallbackAudit where
+  ready : Nat := 0
+  inactive : Nat := 0
+  entry : Nat := 0
+  gap : Nat := 0
+  switch : Nat := 0
+  timing : Nat := 0
+  credit : Nat := 0
+  deriving Inhabited
+
+def CallbackAudit.add (a : CallbackAudit) (test : RunCheck) (slots : Nat) : CallbackAudit :=
+  match test with
+  | .ready => { a with ready := a.ready+1, credit := a.credit+slots }
+  | .inactive => { a with inactive := a.inactive+1 }
+  | .entry => { a with entry := a.entry+1 }
+  | .gap => { a with gap := a.gap+1 }
+  | .switch => { a with switch := a.switch+1 }
+  | .timing => { a with timing := a.timing+1 }
+
+def CallbackAudit.timely (a : CallbackAudit) : Nat :=
+  a.ready + a.inactive + a.entry + a.gap + a.switch + a.timing
+
+def callbackCount (lo hi bs : Nat) : Nat :=
+  if lo < hi then (hi-1)/bs + 1 - lo/bs else 0
+
 /-- Counts in one speaker's scored output window. A missed device deadline
 precludes playback at that slot regardless of the sender's decision. -/
 structure OutputGaps where
@@ -3672,14 +3700,17 @@ structure OutputGaps where
   callbackBill : Float
   serviceReserve : Float
   exitBreak : Bool
+  checked : CallbackAudit
+  callbacks : Nat
 
 def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
   g.slots > 0 && g.muted == 0 && g.skipped == 0 && g.breaks == g.exitBreak.toNat
 
 private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat)
-    (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0) :
-    OutputGaps :=
-  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,serviceReserve,s.exitBreak⟩
+    (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0)
+    (checked : CallbackAudit := {}) (callbacks : Nat := 0) : OutputGaps :=
+  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,
+    serviceReserve,s.exitBreak,checked,callbacks⟩
 
 inductive PriceRequest where
   | epoch (n : Nat)
@@ -3784,6 +3815,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut states : Vector (AlgState (Fin H) R Float) H :=
     Vector.replicate H (AlgState.init params.knobs.latGrid)
   let mut traces := Array.replicate R ({} : Playback)
+  let mut checked := Array.replicate R ({} : CallbackAudit)
   let mut symbols : Std.HashMap (Nat × Nat) (List Nat) := ∅
   let mut held : Held := ∅
   let mut serial := 0
@@ -3961,10 +3993,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           retries := retries + requests.length
           largestBatch := max largestBatch requests.length
     if let .out r b := ev then
+      let (lo,hi) := spans[r]
+      let bs := cfg.outBlock r
+      let n := min hi ((b+1)*bs) - max lo (b*bs)
       if windows then
-        let (lo,hi) := spans[r]
-        let bs := cfg.outBlock r
-        let n := min hi ((b+1)*bs) - max lo (b*bs)
         accrued := accrued.modify r.val fun x => x.accrue forecasts[r.val]! n.toFloat
       let fresh := syncIsFresh cfg params.knobs h states[h] now
       let beforeStale := traces[r.val]!.stale
@@ -3972,6 +4004,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- presentation times of the same capture boundary. Measure overlap with
       -- fresh-sync mutes, without feeding any physical times to the controller.
       let rx := states[h]
+      let mut fullRun := false
+      if 0 < n && t < world.outs[r].line.time (b*bs) then
+        let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
+          (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
+        let test := callbackCheck cfg params h rx now r orig (b*bs) bs
+        fullRun := test == .ready
+        checked := checked.modify r.val (·.add test n)
       let sw := rx.switchFrame / world.cap.line.block
       let rise := if sw < world.cap.line.starts.size then
           let boundary := world.cap.line.starts[sw]!
@@ -3990,7 +4029,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
         (assocGet rx.lastPlayed r none) reason tr probe awaiting
         (Unisono.Solutions.Tight.switchGuardGap cfg params h rx r (assocGet st.outOrigin r 0))
-        (some params.knobs.speedBound))
+        (some params.knobs.speedBound) fullRun)
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -4168,7 +4207,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let bill := c.missed * (score.muted+score.skipped).toFloat + c.discontinuities * score.breaks.toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
-    gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve :: gaps
+    let a := checked[r.val]!
+    let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
+    let rejected := count - a.ready
+    let cap := refreshCapacity c.missed c.discontinuities (cfg.outBlock r)
+    unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
+        slots ≤ a.credit + rejected * cfg.outBlock r && score.breaks ≤ 1 + rejected * (cap+1) do
+      throw s!"Invalid callback credit on speaker {r.val}"
+    gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
     if windows then
       extraBlocked := extraBlocked + p.extraBlocked
       if p.extraBlocked == 0 then
@@ -5000,6 +5046,30 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     (line : Timeline) (hole : Held) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let missing := fun n : Nat => n != 8
+  let run := sweepCheck (0.25 : Float) 2
+  let yes := fun (_ : Nat) (_ : Float) => true
+  check (run 0 [(3,11)] yes 7 4 4 == .ready &&
+      run 0 [(3,10)] yes 7 4 4 == .gap && run 0 [(3,6),(7,11)] yes 7 4 4 == .gap &&
+      run 0 [(3,11)] yes 7 4 4.125 == .gap && run 9 [(3,11)] yes 7 4 4 == .switch &&
+      run 4 [(3,11)] (fun k x => k != 11 || x > 7) 7 4 4 == .timing &&
+      run 4 [(3,11)] (fun k x => k != 11 || x < 9) 7 4 4 == .timing)
+    "a full run needs its interior, both extreme speeds, an unchanged deadline and open endpoints"
+  check (callbackCount 3 9 4 == 3 && callbackCount 4 8 4 == 1 && callbackCount 3 3 4 == 0)
+    "partial callbacks intersecting a nonempty score window are counted once"
+  let d := p.knobs.maxLat / 2
+  let fixed := { p with
+    lookahead := 2
+    syncErrGate := d
+    knobs := {p.knobs with lqrGateFrac := 1/2, speedBound := 0} }
+  let cross (old next : Float) :=
+    let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with
+      held := [(0,8)]
+      switchFrame := 5
+      prevLevels := [(0,old)]
+      levels := [(0,next)] }
+    callbackSweep cfg fixed cfg.sender st 0 (d+4/cfg.rate) 0 0 0 1 4
+  check (cross d (d+d/4) == .ready && cross d 0 == .switch && cross 0 d == .switch)
+    "a reachable switch must pass both deadlines, including the frame exactly on the boundary"
   check (bufferBarrier (0.25 : Float) 4 2 3 4 missing &&
       !bufferBarrier (0.25 : Float) 4 2 2 4 missing &&
       !bufferBarrier (0 : Float) 4 2 2 4 missing &&
@@ -7912,6 +7982,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"cache={g.causes.cache} timing={g.causes.timing} catchup={g.causes.catchup} deferred={g.causes.deferred} " ++
         s!"barriers={g.barriers} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
         s!"exitBreak={g.exitBreak} uninterrupted={g.uninterrupted}")
+      let a := g.checked
+      IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
+        s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
+        s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
+        s!"extra={g.slots-g.muted-a.credit}")
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
@@ -8352,6 +8427,20 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} joint playback estimate /s credit {mean earned} debit {mean debit} " ++
       s!"signed saving {mean (fun t => earned t - debit t)} charged {mean billed} " ++
       s!"silence {mean (fun t => weights.missed * t.silenceRate)}")
+    let scale := (max 1 R).toFloat * o.seconds.toFloat
+    let credit (t : Trial) := weights.missed *
+      (t.gaps.map (fun g : OutputGaps => g.checked.credit)).sum.toFloat / scale
+    let risk (t : Trial) :=
+      ((t.gaps.zip (List.finRange R)).map fun (g,r) =>
+        callbackRisk weights.missed weights.discontinuities tkn.speedBound (cfg.outBlock r)
+          g.slots (g.slots-g.checked.credit) (g.callbacks-g.checked.ready)).sum / scale
+    let other (t : Trial) :=
+      ({chargedCosts t with missed := 0, discontinuities := 0}).weightedSum weights
+    IO.println (s!"{label} callback coverage /s credit {mean credit} " ++
+      s!"uncredited plays {mean (fun t => earned t - credit t)} " ++
+      s!"signed saving {mean (fun t => credit t - debit t)}")
+    IO.println (s!"{label} callback rate estimate /s service {mean risk} timing and roughness {mean other} " ++
+      s!"total {mean (fun t => risk t + other t)} (long-run expression, excludes prefix terms)")
     let exitPrice (t : Trial) := weights.discontinuities *
       (t.gaps.map (fun (g : OutputGaps) => g.exitBreak.toNat)).sum.toFloat / (o.seconds.toFloat * R.toFloat)
     let fixedMask (t : Trial) := weights.missed*t.result.muted +

@@ -82,7 +82,7 @@ def charged (kn : TightKnobs ℝ) (T : Time) : ℝ≥0∞ :=
   ∫⁻ p, playbackDebit dep la c kn T p ∂unifiedMeasure
 
 omit [Fintype H] in
-private theorem silencePrefix_finite (T : Time) : silencePrefix dep la c T ≠ ⊤ := by
+theorem silencePrefix_finite (T : Time) : silencePrefix dep la c T ≠ ⊤ := by
   intro ht
   apply (unified_silence_avgExpectedCost_lt_top dep la c).ne
   change limsup (fun t => silencePrefix dep la c t / ENNReal.ofReal t) atTop = ⊤

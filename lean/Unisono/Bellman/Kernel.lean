@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Spec.TraceObjectives
-public import Unisono.Solutions.Adaptive.UnifiedAlgKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
 
 /-! Prices for removing clipping from the finite Bellman comparison.
 The scale z is in seconds squared and only enters the analysis. -/
@@ -290,6 +290,68 @@ section Timing
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : Nat} [DecidableEq H]
+
+/-- Reasons a callback cannot be certified before generating its samples.
+Only a positive result implies anything about the eventual commands. -/
+inductive RunCheck where
+  | inactive
+  | entry
+  | gap
+  | switch
+  | timing
+  | ready
+  deriving DecidableEq, BEq, Repr
+
+/-- Cover all open resampling windows from x through y by one cached
+interval. At an integral y the frame y + lookahead is unnecessary. -/
+def cachedSpan (la : Nat) (held : List (Nat × Nat)) (x y : K) : Bool :=
+  let left := AlgScalar.floorNat x - (la - 1)
+  let right := ceilSlots y + la
+  held.any fun a => decide (a.1 ≤ left ∧ right ≤ a.2)
+
+/-- After the first issued position x, bound every possible regulated
+position for n more samples. With a fixed deadline all timing limits
+reduce to affine inequalities at three vertices. -/
+def sweepCheck (u : K) (la sw : Nat) (held : List (Nat × Nat))
+    (guard : Nat → K → Bool) (k n : Nat) (x : K) : RunCheck :=
+  let slow := sAdd x (sMul (AlgScalar.ofNat n) (sSub s1 u))
+  let fast := sAdd x (sMul (AlgScalar.ofNat n) (sAdd s1 u))
+  let cut := AlgScalar.ofNat sw
+  if !cachedSpan la held x fast then .gap
+  else if AlgScalar.lt x cut && AlgScalar.le cut fast then .switch
+  else if guard k x && guard (k+n) slow && guard (k+n) fast then .ready
+  else .timing
+
+/-- A scheduled switch need not interrupt playback. If the swept region
+straddles it, test each deadline on the entire region. The actual switch
+frame still enters the cooldown constraint in both guards. -/
+def callbackSweep (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (orig : K) (ref : Nat) (read : K)
+    (start n : Nat) (x : K) : RunCheck :=
+  let test sw state := sweepCheck p.knobs.speedBound p.lookahead sw st.held
+    (stepAskedGuard cfg p h state r orig ref read) start n x
+  let single := test st.switchFrame st
+  if single = .switch then
+    if test 0 {st with levels := st.prevLevels} = .ready ∧
+        test 0 {st with prevLevels := st.levels} = .ready then .ready else .switch
+  else single
+
+/-- Only callback inputs enter this test. The first proposal uses the
+real controller, including its restart decision. The remaining samples
+need no trajectory rollout. Device timeliness is charged separately. -/
+def callbackCheck (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (start len : Nat) : RunCheck :=
+  if syncIsFresh cfg p.knobs h st now && stepAskedFenceOk cfg p h st now then
+    match st.capRef with
+    | none => .inactive
+    | some (ref, read, _) =>
+      let init := assocGet st.lastPlayed r none
+      let g := guardedAt cfg p h st r orig ref read start init
+      let target := stepAskedTarget cfg p h st r orig ref read start
+      match (playSampleStep p.knobs.speedBound p.playout g target init start).2 with
+      | none => .entry
+      | some x => callbackSweep cfg p h st r orig ref read start (len-1) x
+  else .inactive
 
 /-- Predicted saving per speaker-second. Latency and clock uncertainty
 share the same miss budget. The continuation still has to account for
@@ -683,6 +745,15 @@ receiver would wait even then. -/
 def refreshCapacity (m d : K) (block : Nat) : Nat :=
   if AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
   then min 2 block else block
+
+/-- Miss and break charge after eliminating individual playback samples.
+An uncertified callback can interrupt the preceding block and end runs
+of its own. Source progress also pays for extra skips on resumption.
+The initial latency and the final exit break are prefix terms only. -/
+def callbackRisk (m d u : K) (block slots uncovered failed : Nat) : K :=
+  let stops := AlgScalar.ofNat (failed * (refreshCapacity m d block + 1))
+  let drift := sMul (sAdd clockExcess u) (AlgScalar.ofNat slots)
+  sAdd (sMul m (sAdd (AlgScalar.ofNat (2 * uncovered)) drift)) (sMul (sAdd m d) stops)
 
 /-- Squared error per change of the requested play/mute bit.
 Valid even at zero history mass. -/

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Bellman.Availability
+public import Unisono.Bellman.Callback
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
 
@@ -710,6 +710,20 @@ theorem excess_le_receiver_refresh {M : Type} {τ : CodedSolution H R M}
     decisionLosses_le_receiver dep la c l j hk)).trans ?_
   exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
     (le_min (receiverDebit_limsup_le dep la c l hk _) (receiverDebit_limsup_refresh_le dep la c l hk _)))
+
+/-- Replace the receiver's actual mute, skip and break counts by tests
+at callback boundaries. Subtract forced device losses on the same
+trajectory. Later decisions still have to be optimized. -/
+theorem excess_le_receiver_callbacks {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Callback.excessRate dep la c hk) callbackDebit) atTop := by
+  exact (excess_le_receiver_refresh dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_min
+      (add_le_add le_rfl (Callback.serviceExcessRate_le dep la c hk)) le_rfl)))
 
 end Callback
 
