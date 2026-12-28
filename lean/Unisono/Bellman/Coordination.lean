@@ -340,11 +340,11 @@ theorem miss_charge_le_silence (hmute : 0 ≤ p.weights.missed * cfg.rate)
   have hd : 0 ≤ d := (breakPriceShare_bounds cfg p).1
   have hb : 0 ≤ b := (missPriceShare_bounds ..).1
   have hs : b + d ≤ 1 := missPriceShare_sum ..
-  have h := runMissFactor_mono hb le_rfl hd hq.1 hq.2.1 le_rfl
-  have he : runMissFactor b d 1 = b := by
-    rw [runMissFactor_real,one_mul,one_mul,sub_self,zero_mul,min_eq_right hd,add_zero]
+  have h := (entryFactor_bounds (a := linkedShare cfg p r (win r) j) hb hd
+    (show ((speakerMissRisk cfg p edges r (win r)).getD j 1) ∈ Set.Icc (0 : ℝ) 1 from
+      ⟨hq.1,hq.2.1⟩)).2
   rw [speakerMissFactor_eq cfg p edges tgt r (win r) hj]
-  refine (mul_le_mul_of_nonneg_left (h.trans (he.le.trans (le_sub_iff_add_le.mpr hs))) hp).trans_eq ?_
+  refine (mul_le_mul_of_nonneg_left (h.trans (le_sub_iff_add_le.mpr hs)) hp).trans_eq ?_
   rw [mul_sub,mul_one,show forecastMissPrice cfg p * d = _ from
     breakPriceShare_scale cfg p hmute hstop]
   exact add_sub_cancel_right _ _
@@ -427,7 +427,7 @@ def deliveryOffer (r : Fin R) (j a : ℕ) : ℝ :=
   let q := ((risk) r).getD j 1
   let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
   p.weights.sync * (L - Gd a)^2 + (1-q)*T + p.weights.missed * cfg.rate * q +
-    forecastBreaks cfg p tgt L q
+    issuedBreaks cfg p tgt L q (linkedShare cfg p r (win r) j)
 
 /-- Excess over the delivery-weighted offer at a grid point. Each predicted
 miss retains only early tracking or timing beyond the miss price. -/
@@ -469,7 +469,7 @@ theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.late
   let share := missPriceShare cfg p tgt L
   let E := max (p.weights.tracking * (max 0 (tgt-L))^2) (T-B)
   have hq : 0 ≤ q := (speakerMissRisk_bounds cfg p edges r (win r) hj).1
-  have hf : f = runMissFactor share (breakPriceShare cfg p) q :=
+  have hf : f = entryFactor share (breakPriceShare cfg p) q (linkedShare cfg p r (win r) j) :=
     speakerMissFactor_eq cfg p edges tgt r (win r) hj
   have he : T + M * share = B + E := missPriceShare_score cfg p tgt L hl ha hb hmute hstop
   have hE : 0 ≤ E := (mul_nonneg hb (sq_nonneg _)).trans (le_max_left ..)
@@ -481,11 +481,11 @@ theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.late
       exact le_of_add_le_add_right h
     linarith only [he, h]
   rw [add_assoc S]
-  change S + T + M*f = S + (1-q)*T + B*q + forecastBreaks cfg p tgt L q + q*E ∧
+  change S + T + M*f = S + (1-q)*T + B*q + issuedBreaks cfg p tgt L q (linkedShare cfg p r (win r) j) + q*E ∧
     0 ≤ q*E ∧ q*E ≤ q*T
   refine ⟨?_, mul_nonneg hq hE, mul_le_mul_of_nonneg_left hET hq⟩
-  rw [hf,runMissFactor_real,mul_add]
-  let stop := runBreakShare share (breakPriceShare cfg p) q
+  rw [hf,entryFactor_real,mul_add]
+  let stop := entryShare share (breakPriceShare cfg p) q (linkedShare cfg p r (win r) j)
   change S + T + (M*(q*share) + M*stop) = S + (1-q)*T + B*q + M*stop + q*E
   linarith only [congrArg (fun z => q*z) he]
 
@@ -568,7 +568,7 @@ theorem forecastTiming_nonneg (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sy
       (add_nonneg (mul_nonneg ha hl) (mul_nonneg hb (sq_nonneg _)))))) ?_
   have hd := (breakPriceShare_bounds cfg p).1
   exact mul_nonneg (add_nonneg hmute hstop) (le_min (mul_nonneg
-    (speakerMissRisk_bounds cfg p edges r (win r) (hj r).2).1 hd)
+    (le_max_left (0 : ℝ) _) hd)
     (mul_nonneg (sub_nonneg.mpr hq) (le_min (missPriceShare_bounds ..).1 hd)))
 
 /-- The continuous descent limit can retain audio longer. Even after

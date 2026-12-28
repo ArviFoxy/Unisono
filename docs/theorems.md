@@ -1012,9 +1012,11 @@ arithmetic. For nonempty remote windows and positive round duration,
 0 ≤ n / d − w ≤ n / (d (d + 1)).
 ```
 
-The empirical and model probabilities are both in [0, 1]. The
+Apply the same report weight to both the missed fraction and the
+fraction left after subtracting linked pairs. Both quantities are in
+[0, 1], so the same rounding allowance covers either one. The
 [price proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-uses the resulting risk interval and the contraction of the run price.
+uses the larger of these two errors, without adding them.
 `forecast_rounding_price` bounds the effect on a single deadline by
 `(missed × rate + discontinuities × rate / capBlock) × n / (d (d + 1))`.
 For a comparison of two deadlines add both allowances. Over disjoint
@@ -1056,20 +1058,39 @@ the two prices agree, for **every** forecast. This includes partial
 delivery after feedback. A receiver blocked before any reports has q
 equal to one. Its price in that range is M before synchronization.
 
-The [shared run price](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
-also prices transitions into silence. Write J for the cost of one
-interruption per block per second and B for the remaining miss price
-after the timing credit. The added interruption allowance is
-`min(q J, (1 − q) min(B, J))`. A run requires both a missed block
-and an earlier playable one. The bound on the effect of the prior
-still applies to the raw forecast. For a comparison of **prices**, the
-[window proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-first applies the same share to the reports. It bounds the difference
-between those priced reports and the forecast using the prior share,
-or the range of the credit for a blocked receiver. It then adds back the
-signed difference to raw miss prices (`decisionTimingRestore`) before
-comparing actual arrival windows. That difference need not vanish as
-more reports arrive.
+The [interruption price](../lean/Unisono/Solutions/Adaptive/UnifiedTightEntries.lean)
+distinguishes two late blocks in a row from two isolated late blocks.
+Each receiver records the smaller delay bucket of two consecutive
+receipts when their source indices differ by one, in either order.
+An intervening receipt or a report boundary can hide a pair. Lost
+blocks count towards misses and supply no pair evidence. The extra
+state per report is one histogram with two more bins than the grid
+parameter, plus the last observed index and bucket.
+
+At grid index j write m(j) for the number of misses in the reports
+and p(j) for the number of recorded pairs with **both** blocks late.
+A burst can split as the deadline increases. For example, an earlier
+arrival in the middle of a burst can leave two isolated misses.
+The sender takes the smallest nonincreasing majorant of the estimated
+number of starts so the deadline search remains valid. With d as above,
+
+```text
+r(j) = max over i ≥ j of max(0, m(i) − p(i))
+a(j) = max(0, m(j) − r(j)) / d
+e(j) = min(max(0, q − a(j)), 1 − q).
+```
+
+Write J for the cost of one interruption per block per second and B for
+the remaining miss price after the timing credit. The added price is
+`min(e(j) J, (1 − q) B)`. A new interruption needs a playable predecessor.
+At the same marginal q, the reduction in price lies between zero and
+`J min(q, a(j))`. The sender gives no credit for unobserved pairs in the
+model contribution. The [window proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
+holds the pair credit fixed while comparing the raw and predicted miss
+fractions. One prior share, or the range of timing credit for a blocked
+receiver, still covers the change in relative price. The signed adjustment
+to raw miss prices (`decisionTimingRestore`) need not vanish with more
+reports.
 
 For any alternative grid vector B and anchor, let C sum the delivery-weighted
 prices and synchronization costs over speakers. Let D sum the excesses.
@@ -1319,9 +1340,9 @@ to be bounded.
 the service part of `betweenLoss_le_receiver` after the increments
 telescope. It uses the receiver's command predictor with the late
 callback correction below. The other service bounds still apply to
-this quantity. In particular, `excess_le_issued` uses the smaller
-long-run rate from the sender forecast or the ordered comparison
-below. Let M price one missed sample, D one interruption and
+this quantity. In particular, `excess_le_issued` takes the cheaper
+of the sender forecast and the ordered comparison below for each
+speaker on the same realized prefix, before taking expectations. Let M price one missed sample, D one interruption and
 u = D / capBlock. For each speaker, count N muted slots, A played
 slots and E internal interruptions. Of the interruption charge P
 posted before the requests, retain
@@ -1339,6 +1360,16 @@ exceed silence. For M > 0, `forecastService_savings` bounds the loss of
 positive savings on those two costs by the fraction min(1, u / M).
 Extra source skips and timing costs are separate.
 
+For conditional miss probability h after an available block,
+`issuedBreaks_bellman` bounds the absolute error against the two-state
+Bellman continuation by `u × |e(j) − (1 − q) h|` per output. The error is
+zero for a continuation with entry mass e(j). This does not identify the
+true conditional probability. The transfer to observed slots above pays
+any shortfall. `forecastServiceRate_discount` shows that using pairs can
+only decrease this allowance over the full prior and infinite horizon
+**with the same issued deadlines and played samples**. Choosing a different
+deadline can change what plays.
+
 Over the full prior, `forecastServiceRate_le` adds at most the smaller
 of two rates to the receiver service excess. One is the long-run rate
 of the posted charge P, which uses no realized mute or break counts.
@@ -1347,6 +1378,28 @@ with zero error when both prices vanish. The second term inside the
 minimum improves the first when D exceeds the cost of missing a block.
 The allowance itself still uses realized coverage and interruptions.
 It gives no lower bound on how much audio plays.
+
+The [receiver bound](../lean/Unisono/Bellman/Receiver.lean)
+uses the same rejections, short runs and skipped samples on both
+sides. Let V be the actual receiver charge above the callback floor,
+E₁ the unused interruption price and E₂ the excess of the ordered
+deadline price over V. With W the bound on E₂, Lean proves
+
+```text
+issuedService − V = min(E₁, E₂)
+0 ≤ issuedService − V ≤ min(E₁, W)
+actual service rate ≤ issuedServiceRate ≤ actual service rate + issuedErrorRate
+issuedServiceRate ≤ min(forecastServiceRate, deadlineRate)
+issuedErrorRate ≤ min(issuedBreakRate, deadlineErrorRate)
+```
+
+The first two comparisons apply per speaker and prefix. The rate
+inequalities follow by monotonicity and subadditivity over the whole
+prior. They allow different speakers to benefit from different
+estimates. This is an accounting decision using logged outcomes. It
+does not give the controller future observations. The `issued service`
+row under `--windows` reports the unused price, its cap and the
+reduction compared with using ordered deadlines alone.
 
 The [ordered comparison](../lean/Unisono/Bellman/Receiver.lean)
 keeps the receiver's actual requests. An open slot adds M to a

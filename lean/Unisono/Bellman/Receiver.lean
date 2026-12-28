@@ -897,25 +897,28 @@ theorem deadlineService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   simpa only [deadlineService,receiverLossAt,opportunityLoss,deadlineWidth,
     add_sub_add_right_eq_sub,sub_sub_sub_cancel_right] using h
 
-def deadlineRate : ℝ≥0∞ :=
+/-- Average over speakers and the full prior, then take the time limit.
+The price may use the recorded history for the comparison only. -/
+def servicePriceRate (price : UnifiedSpace H R → Fin R → ℕ → ℝ) : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (deadlineService dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+    (price p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
 
-def deadlineErrorRate : ℝ≥0∞ :=
-  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (deadlineWidth dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+omit [Fintype H] in
+private theorem servicePriceRate_mono {f g : UnifiedSpace H R → Fin R → ℕ → ℝ}
+    (h : ∀ p r k, f p r k ≤ g p r k) : servicePriceRate dep f ≤ servicePriceRate dep g :=
+  limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+      ENNReal.ofReal_le_ofReal (h p r _)) _) _)
 
-/-- Full-prior comparison on the same prefix and sample counts.
-A positive density of deadline errors remains a rate term. -/
-theorem deadlineRate_bounds :
-    deadlineRate dep la c hk ∈ Set.Icc (serviceExcessRate dep la c (kn := kn))
-      (serviceExcessRate dep la c (kn := kn) + deadlineErrorRate dep la c hk) := by
+private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → ℕ → ℝ)
+    (h : ∀ p r K, f p r K - receiverLossAt dep la c hk p r K ∈ Set.Icc 0 (e p r K)) :
+    servicePriceRate dep f ∈ Set.Icc (serviceExcessRate dep la c (kn := kn))
+      (serviceExcessRate dep la c (kn := kn) + servicePriceRate dep e) := by
   constructor
   · rw [serviceExcessRate_eq dep la c hk]
-    exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-      (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
-        ENNReal.ofReal_le_ofReal (sub_nonneg.mp (deadlineService_bounds dep la c hk p r _).1)) _) _)
-  unfold deadlineRate serviceExcessRate deadlineErrorRate
+    exact servicePriceRate_mono dep (f := receiverLossAt dep la c hk)
+      (fun p r k => sub_nonneg.mp (h p r k).1)
+  unfold servicePriceRate serviceExcessRate
   refine le_trans ?_ (longRun_add_le _ _)
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   dsimp only
@@ -925,8 +928,65 @@ theorem deadlineRate_bounds :
   unfold receiverLossPrefix
   rw [← mul_add,← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
-  have h := (deadlineService_bounds dep la c hk p r (speakerSampleCount dep p r t)).2
-  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp h)).trans (ENNReal.ofReal_add_le ..)
+  have he := (h p r (speakerSampleCount dep p r t)).2
+  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp he)).trans (ENNReal.ofReal_add_le ..)
+
+def deadlineRate : ℝ≥0∞ := servicePriceRate dep (deadlineService dep la c hk)
+
+def deadlineErrorRate : ℝ≥0∞ := servicePriceRate dep (deadlineWidth dep la c hk)
+
+/-- Full-prior comparison on the same prefix and sample counts.
+A positive density of deadline errors remains a rate term. -/
+theorem deadlineRate_bounds :
+    deadlineRate dep la c hk ∈ Set.Icc (serviceExcessRate dep la c (kn := kn))
+      (serviceExcessRate dep la c (kn := kn) + deadlineErrorRate dep la c hk) :=
+  servicePriceRate_bounds dep la c hk _ _ (deadlineService_bounds dep la c hk)
+
+/-- Both service prices pay for the same rejections and skips. Take
+the cheaper one separately for each speaker in each prefix. -/
+def issuedService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  min (forecastService dep la c hk p r K) (deadlineService dep la c hk p r K)
+
+/-- The first term is exactly the unused backed interruption charge
+by forecastService_error. Either comparison can be exact. -/
+def issuedWidth (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  min (forecastService dep la c hk p r K - receiverLossAt dep la c hk p r K)
+    (deadlineWidth dep la c hk p r K)
+
+theorem issuedService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    issuedService dep la c hk p r K - receiverLossAt dep la c hk p r K ∈
+      Set.Icc 0 (issuedWidth dep la c hk p r K) := by
+  have h := deadlineService_bounds dep la c hk p r K
+  rw [issuedService,issuedWidth,← min_sub_sub_right,forecastService_error]
+  exact ⟨le_min (le_max_left ..) h.1,min_le_min le_rfl h.2⟩
+
+def issuedServiceRate : ℝ≥0∞ := servicePriceRate dep (issuedService dep la c hk)
+
+def issuedErrorRate : ℝ≥0∞ := servicePriceRate dep (issuedWidth dep la c hk)
+
+/-- No selection cost accrues. Only the analysis compares prices after
+observing the history. The actual policy sees its ordinary observations. -/
+theorem issuedServiceRate_bounds :
+    issuedServiceRate dep la c hk ∈ Set.Icc (serviceExcessRate dep la c (kn := kn))
+      (serviceExcessRate dep la c (kn := kn) + issuedErrorRate dep la c hk) :=
+  servicePriceRate_bounds dep la c hk _ _ (issuedService_bounds dep la c hk)
+
+theorem issuedServiceRate_le :
+    issuedServiceRate dep la c hk ≤
+      min (forecastServiceRate dep la c hk) (deadlineRate dep la c hk) :=
+  le_min (servicePriceRate_mono dep (f := issuedService dep la c hk)
+    (g := forecastService dep la c hk) (fun _ _ _ => min_le_left ..))
+    (servicePriceRate_mono dep (f := issuedService dep la c hk)
+      (g := deadlineService dep la c hk) (fun _ _ _ => min_le_right ..))
+
+theorem issuedErrorRate_le :
+    issuedErrorRate dep la c hk ≤
+      min (issuedBreakRate dep la c hk) (deadlineErrorRate dep la c hk) :=
+  le_min (servicePriceRate_mono dep (f := issuedWidth dep la c hk)
+    (g := fun p r K => (issuedTotals dep la c hk p r K).breaks)
+    (fun p r K => (min_le_left ..).trans (forecastService_error_le dep la c hk p r K)))
+    (servicePriceRate_mono dep (f := issuedWidth dep la c hk)
+      (g := deadlineWidth dep la c hk) (fun _ _ _ => min_le_right ..))
 
 /-- Even perfectly alternating deadline errors cannot cost more
 than muting the whole prefix. No assumption on the clock phase,

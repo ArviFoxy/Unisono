@@ -554,11 +554,9 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
-/-- Keep the cheaper full-prior comparison for the same actions.
-The first prices the interruption forecast posted before the request.
-The second preserves the order of the requested source windows and
-charges disagreements with their grid deadlines. Neither changes the
-information available to the controller. -/
+/-- Use the cheaper comparison for each speaker on each realized
+prefix before integrating. Both charge the actions taken by the same
+receiver. Neither comparison changes its information or behavior. -/
 theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     (pick : ℕ → ℕ → Fin R) (exposure : ℝ≥0 → ℕ → ℕ → ℝ≥0) :
@@ -567,11 +565,10 @@ theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        min (forecastServiceRate dep la c hk) (deadlineRate dep la c hk))) atTop := by
+        issuedServiceRate dep la c hk)) atTop := by
   exact (excess_le_admission dep la c hk hτ pick exposure).trans (liminf_le_liminf
     (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
       ((commandServiceRate_eq dep la c hk).le.trans
-        (le_min (serviceExcessRate_le_forecast dep la c hk)
-          (deadlineRate_bounds dep la c hk).1)))))
+        (issuedServiceRate_bounds dep la c hk).1))))
 
 end Unisono.Solutions.Tight.Bellman

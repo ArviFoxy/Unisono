@@ -248,6 +248,9 @@ structure AlgSpeakerStats (K : Type) where
   prevDelay : K
   jitSum : K
   jitCnt : Nat
+  /-- Histogram of the smaller bucket in each observed adjacent pair,
+  and the last source block with its delay bucket. -/
+  neighbors : List Nat × Option (Nat × Nat) := ([], none)
 
 /-- Wire messages exchanged between hosts (strictly zero leaked environment parameters). -/
 inductive AlgMsg (H : Type) (R : Nat) (K : Type) where
@@ -897,7 +900,7 @@ def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
 /-! ### Component 3: Blind Empirical-Bayes + ERM coupled 6-weight newsvendor level selector -/
 
 def AlgSpeakerStats.empty (latGrid : Nat) : AlgSpeakerStats K :=
-  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0⟩
+  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0, (List.replicate (max 1 latGrid + 2) 0, none)⟩
 
 /-- Quadratic latency grid point `G(j) = maxLat * (j / latGrid)²`. -/
 def gridPoint (latGrid : Nat) (maxLat : K) (j : Nat) : K :=
@@ -929,11 +932,31 @@ def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeaker
     { counts := s.counts.set b (s.counts.getD b 0 + 1)
       unrecovered := s.unrecovered
       total := s.total + 1
-      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
+      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1, neighbors := s.neighbors }
   else
     { s with
       unrecovered := s.unrecovered + 1, total := s.total + 1
       hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
+
+/-- Count a shared miss only across two adjacent source blocks. A
+reordered neighbor is still a pair. Any intervening receipt can cost us
+a pair, but cannot turn non-neighbors into evidence for a shared gap. -/
+def observePair (state : List Nat × Option (Nat × Nat)) (id bucket : Nat) :
+    List Nat × Option (Nat × Nat) :=
+  let counts := state.1
+  let updated := match state.2 with
+    | some (prev, before) =>
+        if id + 1 == prev || prev + 1 == id then
+          let j := min before bucket
+          counts.set j (counts.getD j 0 + 1)
+        else counts
+    | none => counts
+  (updated, some (id, bucket))
+
+def recordArrival (kn : TightKnobs K) (s : AlgSpeakerStats K) (id : Nat) (d : K) :
+    AlgSpeakerStats K :=
+  let b := gridBucket (max 1 kn.latGrid) kn.maxLat d
+  { recordDelay kn s d with neighbors := observePair s.neighbors id b }
 
 /-- Unrecovered blocks contribute to both counts without moving the delay history. -/
 def recordLosses (s : AlgSpeakerStats K) (n : Nat) : AlgSpeakerStats K :=
@@ -947,7 +970,11 @@ def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
   let counts := (List.range (gN + 1)).map fun i => a.counts.getD i 0 + b.counts.getD i 0
   let (hasPrev, prevD) :=
     if b.hasPrev then (true, b.prevDelay) else (a.hasPrev, a.prevDelay)
-  { counts, unrecovered := a.unrecovered + b.unrecovered, total := a.total + b.total
+  -- Only the raw receipt stream observes pairs. Never join report boundaries.
+  let pairs := (List.range (gN + 2)).map fun i =>
+    a.neighbors.1.getD i 0 + b.neighbors.1.getD i 0
+  { counts, neighbors := (pairs, none)
+    unrecovered := a.unrecovered + b.unrecovered, total := a.total + b.total
     hasPrev, prevDelay := prevD
     jitSum := sAdd a.jitSum b.jitSum, jitCnt := a.jitCnt + b.jitCnt }
 
@@ -1181,7 +1208,51 @@ def forecastBreaks (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt L q : K) :
   sMul (forecastMissPrice cfg p)
     (runBreakShare (missPriceShare cfg p tgt L) (breakPriceShare cfg p) q)
 
-/-- Apply the run price to the combined delivery prediction. -/
+/-- For each deadline, subtract observed late neighboring pairs
+from all late reports. Unresolved and isolated reports are charged as
+possible starts. The suffix maximum is the least decreasing upper
+estimate, preserving the order required by the deadline search. -/
+def entryCounts (g n : Nat) (counts pairs : List Nat) : List Nat :=
+  (List.range (max 1 g + 1)).map fun j =>
+    n - (counts.take (j+1)).sum - (pairs.drop (j+1)).sum
+
+def entryCeiling (row : List Nat) (j : Nat) : Nat :=
+  (row.drop j).foldr max 0
+
+def linkedBlocks (n : Nat) (counts row : List Nat) (j : Nat) : Nat :=
+  n - (counts.take (j+1)).sum - entryCeiling row j
+
+/-- Only observations can certify neighboring misses. Keep the
+model's entire contribution available for possible new interruptions. -/
+def linkedShare [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
+  let row := entryCounts p.knobs.latGrid st.total st.counts st.neighbors.1
+  let d := st.total + max 1 (forecastBlocks cfg p r st.total)
+  fun j => sDiv (AlgScalar.ofNat (linkedBlocks st.total st.counts row j)) (AlgScalar.ofNat d)
+
+/-- Entry mass needs both a newly missing block and an earlier available one. -/
+def entryMass (q a : K) : K :=
+  sMin (sMax s0 (sSub q a)) (sSub s1 q)
+
+/-- Price the marginal missed block and a new entry into silence
+separately. The latter is also bounded by the available mass. -/
+def entryShare (b d q a : K) : K :=
+  sMin (sMul (sMax s0 (sSub q a)) d) (sMul (sSub s1 q) (sMin b d))
+
+def entryFactor (b d q a : K) : K :=
+  sAdd (sMul q b) (entryShare b d q a)
+
+def issuedBreaks (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt L q a : K) : K :=
+  sMul (forecastMissPrice cfg p)
+    (entryShare (missPriceShare cfg p tgt L) (breakPriceShare cfg p) q a)
+
+def priceEntries (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K)
+    (a : Nat → K) (row : List K) : List K :=
+  let g := max 1 p.knobs.latGrid
+  let d := breakPriceShare cfg p
+  row.mapIdx fun j q => entryFactor (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)) d q (a j)
+
+/-- With no pair information every miss could start a new interruption. -/
 def priceMisses (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K) (row : List K) : List K :=
   let g := max 1 p.knobs.latGrid
   let d := breakPriceShare cfg p
@@ -1192,7 +1263,7 @@ part in proportion to its predicted probability, also after feedback. -/
 def speakerMissFactor [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
-  priceMisses cfg p tgtLat (speakerMissRisk cfg p edges r st)
+  priceEntries cfg p tgtLat (linkedShare cfg p r st) (speakerMissRisk cfg p edges r st)
 
 /-- Search the image of each speaker's grid under a supplied index map.
 The delivery table and the timing costs must use the same mapped index.
@@ -2163,7 +2234,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
     let rawD := sAdd (sAdd (sAdd (sSub now capRead) (cfg.speakerLead r)) (cfg.outBlockDur r))
       (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
     let cur := assocGet acc r emptyS
-    assocSet acc r (if lost then recordLost cur else recordDelay kn cur rawD))
+    assocSet acc r (if lost then recordLost cur else recordArrival kn cur b rawD))
     st.curRoundStats
   ⟨{ stTmp with
       capRing := ring1, capCount := b + 1, capOrigin := orig1, hasCapOrigin := true
@@ -2301,7 +2372,7 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         spks.foldl (fun acc2 r =>
           let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
-          assocSet acc2 r (recordDelay kn (assocGet acc2 r emptyS) rawD)) acc)
+          assocSet acc2 r (recordArrival kn (assocGet acc2 r emptyS) s rawD)) acc)
         st.curRoundStats
       if 0 < expired then
         spks.foldl (fun acc r =>

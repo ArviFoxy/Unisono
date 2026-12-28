@@ -507,6 +507,14 @@ channel. The sender cannot see the sampled switch rates. A switch
 can leave propagation, queued work and shared conditions intact, so
 this is an approximation to the prediction problem.
 
+To estimate interruptions the receiver also reports pairs of adjacent
+source blocks that arrived late together. They count as two missed
+blocks, but the second need not start a new interruption. The
+[price calculation](docs/theorems.md#pricing-a-predicted-miss) accounts
+for bursts that split at a longer deadline. In `--windows` the
+`play/mute forecast at request` row compares the estimate with actual
+interruptions. Either sign of error is possible.
+
 The `remote forecast` row gives the effective count for one nominal
 round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)
 on a single deadline. Actual counts vary. In `--windows`, compare

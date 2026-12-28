@@ -3,6 +3,7 @@ module
 public import Unisono.Spec.Models.UnifiedWorldLower
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightEntries
 public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 public import Unisono.Solutions.Adaptive.UnifiedRoughnessBound
 public import Unisono.Spec.Models.UnifiedWorldKernelBridge
@@ -3623,13 +3624,22 @@ theorem priceMisses_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt 
   simp only [List.getD_eq_getElem?_getD, List.getElem?_mapIdx, List.getElem?_eq_getElem hj]
   rfl
 
+omit [DecidableEq H] in
+theorem priceEntries_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+    (a : ℕ → ℝ) (row : List ℝ) {j : ℕ} (hj : j < row.length) :
+    (priceEntries cfg p tgt a row).getD j 1 =
+      entryFactor (gridShare cfg p tgt j) (breakPriceShare cfg p) (row.getD j 1) (a j) := by
+  unfold priceEntries
+  simp only [List.getD_eq_getElem?_getD,List.getElem?_mapIdx,List.getElem?_eq_getElem hj]
+  rfl
+
 theorem speakerMissFactor_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerMissFactor cfg p edges tgt r st).getD j 1 =
-      runMissFactor (gridShare cfg p tgt j) (breakPriceShare cfg p)
-        ((speakerMissRisk cfg p edges r st).getD j 1) := by
-  apply priceMisses_getD
+      entryFactor (gridShare cfg p tgt j) (breakPriceShare cfg p)
+        ((speakerMissRisk cfg p edges r st).getD j 1) (linkedShare cfg p r st j) := by
+  apply priceEntries_getD
   rw [speakerMissRisk_eq, List.length_map, List.length_range]
   exact Nat.lt_succ_of_le hj
 
@@ -4410,6 +4420,22 @@ theorem gridShare_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 theorem runMissFactor_real (b d q : ℝ) :
     runMissFactor b d q = q*b + min (q*d) ((1-q)*min b d) := rfl
 
+/-- At fixed deadlines and marginal risk, linked reports can remove at
+most the price of one start per linked block. -/
+theorem entry_discount {b d q a : ℝ} (hd : 0 ≤ d) (hq : 0 ≤ q) (ha : 0 ≤ a) :
+    runBreakShare b d q - entryShare b d q a ∈ Set.Icc (0 : ℝ) (min a q * d) := by
+  change min (q*d) ((1-q)*min b d) - min (max 0 (q-a)*d) ((1-q)*min b d) ∈ _
+  have hm : max 0 (q-a) ≤ q := max_le hq (sub_le_self _ ha)
+  have he : q ≤ min a q + max 0 (q-a) := by
+    rw [min_add]
+    exact le_min (by linarith only [le_max_right (0:ℝ) (q-a)])
+      (le_add_of_nonneg_right (le_max_left ..))
+  refine ⟨sub_nonneg.mpr (min_le_min (mul_le_mul_of_nonneg_right hm hd) le_rfl),
+    sub_le_iff_le_add.mpr ?_⟩
+  rw [add_min]
+  exact min_le_min (by rw [← add_mul]; exact mul_le_mul_of_nonneg_right he hd)
+    (le_add_of_nonneg_left (mul_nonneg (le_min ha hq) hd))
+
 /-- The price is the lower of paying for the possible starts and
 foregoing all coverage. Both possible sides of a run must be funded. -/
 theorem runBreakShare_eq (b : ℝ) {d q : ℝ} (hd : 0 ≤ d) (hq : q ≤ 1) :
@@ -4448,19 +4474,32 @@ theorem speakerMissFactor_bounds [pop : WorldPrior ℝ] [TimingSupport pop]
     (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let f := (speakerMissFactor cfg p edges tgt r st).getD j 1
     0 ≤ f ∧ f ≤ 1 := by
-  rw [speakerMissFactor_eq cfg p edges tgt r st hj,runMissFactor_real]
-  let q := (speakerMissRisk cfg p edges r st).getD j 1
-  let b := gridShare cfg p tgt j
-  let d := breakPriceShare cfg p
+  rw [speakerMissFactor_eq cfg p edges tgt r st hj]
   have hq := speakerMissRisk_bounds cfg p edges r st hj
-  have hs : 0 ≤ b ∧ b ≤ 1 := missPriceShare_bounds ..
-  have hd : 0 ≤ d := (breakPriceShare_bounds cfg p).1
-  have hm := sub_nonneg.mpr hq.2.1
-  refine ⟨add_nonneg (mul_nonneg hq.1 hs.1) (le_min (mul_nonneg hq.1 hd)
-    (mul_nonneg hm (le_min hs.1 hd))),?_⟩
-  have h : min (q*d) ((1-q)*min b d) ≤ (1-q)*b :=
-    (min_le_right ..).trans (mul_le_mul_of_nonneg_left (min_le_left ..) hm)
-  exact (add_le_add le_rfl h).trans (by change q*b + (1-q)*b ≤ 1; linarith only [hs.2])
+  have hb : gridShare cfg p tgt j ∈ Set.Icc (0 : ℝ) 1 := missPriceShare_bounds ..
+  have h := entryFactor_bounds (a := linkedShare cfg p r st j) hb.1
+    (breakPriceShare_bounds cfg p).1 (show (speakerMissRisk cfg p edges r st).getD j 1 ∈
+      Set.Icc (0 : ℝ) 1 from ⟨hq.1,hq.2.1⟩)
+  exact ⟨h.1,h.2.trans hb.2⟩
+
+private theorem speakerEntry_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
+    (r : Fin R) (st : AlgSpeakerStats ℝ) (hm : 0 < p.knobs.maxLat)
+    {i j : ℕ} (hij : i ≤ j) (hj : j ≤ max 1 p.knobs.latGrid) :
+    let q := speakerMissRisk cfg p edges r st
+    q.getD j 1 - linkedShare cfg p r st j ≤ q.getD i 1 - linkedShare cfg p r st i := by
+  dsimp only
+  rw [speakerMissRisk_getD_eq cfg p edges r st hj,
+    speakerMissRisk_getD_eq cfg p edges r st (hij.trans hj),
+    add_sub_right_comm,add_sub_right_comm _ (modelMissRisk cfg p edges r st i)]
+  refine add_le_add ?_ (modelMissRisk_antitone cfg p edges r st hm hij)
+  unfold speakerEmpProbAt
+  rw [linkedShare_residual,linkedShare_residual]
+  refine div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _)
+  have hsum : ∑ k ∈ range (i+1), st.counts.getD k 0 ≤ ∑ k ∈ range (j+1), st.counts.getD k 0 :=
+    sum_le_sum_of_subset (range_mono (Nat.succ_le_succ hij))
+  exact Nat.cast_le.mpr (min_le_min (Nat.sub_le_sub_left
+    (min_le_min_left st.total hsum) _) (entryCeiling_antitone _ hij))
 
 theorem speakerMissFactor_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
@@ -4472,9 +4511,10 @@ theorem speakerMissFactor_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
   unfold f
   rw [speakerMissFactor_eq cfg p edges tgt r st hj,
     speakerMissFactor_eq cfg p edges tgt r st (hij.trans hj)]
-  refine runMissFactor_mono (missPriceShare_bounds cfg p tgt _).1 (gridShare_antitone cfg p tgt hm hij)
+  refine entryFactor_mono (missPriceShare_bounds cfg p tgt _).1 (gridShare_antitone cfg p tgt hm hij)
     (breakPriceShare_bounds cfg p).1 (speakerMissRisk_bounds cfg p edges r st hj).1 ?_
     (speakerMissRisk_bounds cfg p edges r st (hij.trans hj)).2.1
+    (speakerEntry_antitone cfg p edges r st hm hij hj)
   rw [speakerMissRisk_getD_eq cfg p edges r st hj,
     speakerMissRisk_getD_eq cfg p edges r st (hij.trans hj)]
   exact add_le_add (speakerEmpProbAt_antitone _ _ hij)
