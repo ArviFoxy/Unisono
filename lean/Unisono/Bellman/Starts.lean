@@ -407,12 +407,10 @@ private theorem measurable_envelope (t : Time) : Measurable (envelope dep r c n 
   exact measurable_const.add (measurable_const.mul
     (Finset.measurable_sum (range (horizon t+n)) fun b _ => measurable_late dep r b))
 
+include hk in
 private theorem price_prefix (p : UnifiedSpace H R) (t : Time) :
-    ENNReal.ofReal (receiverLossAt dep la c hk p r (K t p)) ≤
-      ENNReal.ofReal (remaining dep r la c hk t p) + envelope dep r c n t p +
-        c.discontinuities * (K 0 p : ℝ≥0∞) := by
-  rw [receiver_eq dep r la c hk t p,add_assoc]
-  refine ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)
+    ENNReal.ofReal (∑ k ∈ range (K t p), price p (K t p) k) ≤
+      envelope dep r c n t p + c.discontinuities * (K 0 p : ℝ≥0∞) := by
   refine (ENNReal.ofReal_le_ofReal (prefix_price dep r la c hk n p t)).trans
     (ENNReal.ofReal_add_le.trans (add_le_add ?_ ?_))
   · refine ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)
@@ -483,6 +481,77 @@ end Price
 
 local notation "invR" => (R : ℝ≥0∞)⁻¹
 
+/-- On the actual trace, the service debit for issuing play is the
+best saving from cancelling it with the benefit of hindsight. -/
+theorem paid_eq_cancel (t : Time) (p : UnifiedSpace H R) (k : ℕ) :
+    price p (K t p) k = max 0 (Decision.cancelGain dep la c hk t r k p) := by
+  rw [Decision.cancelGain_price]
+  by_cases h : k < K t p
+  · exact paid_eq dep r la c hk t p h
+  simp only [paid,Gap.premium,Nat.sub_eq_zero_of_le (le_of_not_gt h),Gap.scan,mul_zero,
+    slotLoss,ite_eq_right h,ite_self]
+
+def paidPrefix (kn : TightKnobs ℝ) (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  invR * ∑ i, ENNReal.ofReal (∑ k ∈ range (speakerSampleCount dep p i t),
+    paid dep i la c kn p (speakerSampleCount dep p i t) k)
+
+/-- Even a rule with access to future device failures cannot save
+more in the single-decision service comparison. -/
+def paidRate (kn : TightKnobs ℝ) : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, paidPrefix dep la c kn t p ∂unifiedMeasure
+
+/-- Accumulate the maximum saving at each actual request when the
+decision can see the receiver history and can delete the command.
+These local savings do not change the incoming states of later slots. -/
+def cancellationRate : ℝ≥0∞ :=
+  longRun fun t => invR * ∑ i, ∑' k, ENNReal.ofReal
+    (Selection.opportunity (Decision.cancelPosterior dep la c hk t i k))
+
+theorem paid_integral (t : Time) :
+    Measurable (paidPrefix dep la c kn t) ∧
+    (∫⁻ p, paidPrefix dep la c kn t p ∂unifiedMeasure) =
+      invR * ∑ i, ∑' k, ENNReal.ofReal
+        (Selection.opportunity (Decision.cancelGain dep la c hk t i k)) := by
+  let z := Decision.cancelGain dep la c hk t
+  let q := fun i k p => ENNReal.ofReal (max 0 (z i k p))
+  have hm (i k) : Measurable (q i k) :=
+    (measurable_const.max (Decision.cancelGain_measurable dep la c hk t i k)).ennreal_ofReal
+  have hs (i) := Measurable.tsum (L := .unconditional ℕ) (hm i)
+  have he : paidPrefix dep la c kn t = fun p => invR * ∑ i, ∑' k, q i k p := by
+    funext p
+    unfold paidPrefix
+    refine congrArg _ (sum_congr rfl fun i _ => ?_)
+    have hx (k : ℕ) (h : k ∉ range (speakerSampleCount dep p i t)) : q i k p = 0 := by
+      have hk' : ¬k < speakerSampleCount dep p i t := mt mem_range.mpr h
+      unfold q z
+      rw [← paid_eq_cancel dep i la c hk t p k]
+      simp only [paid,Gap.premium,Nat.sub_eq_zero_of_le (le_of_not_gt hk'),Gap.scan,mul_zero,
+        ENNReal.ofReal_zero]
+    rw [tsum_eq_sum hx,ENNReal.ofReal_sum_of_nonneg (fun k _ =>
+      (paid_mem dep i la c (kn := kn) p _ k).1)]
+    exact sum_congr rfl fun k _ => congrArg _ (paid_eq_cancel dep i la c hk t p k)
+  rw [he]
+  have hm' := Finset.measurable_sum univ fun i _ => hs i
+  refine ⟨measurable_const.mul hm',?_⟩
+  rw [lintegral_const_mul _ hm',lintegral_finsetSum _ fun i _ => hs i]
+  refine congrArg _ (sum_congr rfl fun i _ => ?_)
+  rw [lintegral_tsum fun k => (hm i k).aemeasurable]
+  refine tsum_congr fun k => ?_
+  have hi := Selection.opportunity_integrable
+    ((Decision.cancelGain_memLp dep la c hk t i k).integrable (by norm_num))
+  exact (ofReal_integral_eq_lintegral_ofReal hi (Eventually.of_forall fun _ =>
+    le_max_left ..)).symm
+
+/-- The same paid charge bounds every local Bayesian cancellation
+over the infinite horizon without any filter performance assumption. -/
+theorem cancellation_le_paid :
+    cancellationRate dep la c hk ≤ paidRate dep la c kn := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [(paid_integral dep la c hk t).2]
+  exact mul_le_mul_right (sum_le_sum fun i _ => tsum_le_tsum fun k =>
+    ENNReal.ofReal_le_ofReal (Decision.cancellation_le dep la c hk t i k)) _
+
 /-- Actual cost above the compulsory service value, omitting just the
 cost of issuing play. Unissued commands retain their full debit. -/
 def remainingRate : ℝ≥0∞ :=
@@ -504,40 +573,33 @@ private theorem remaining_le :
   rw [receiver_eq dep i la c hk t p]
   exact le_add_of_nonneg_right (sum_nonneg fun k _ => (paid_mem dep i la c (kn := kn) p _ k).1)
 
+include hk in
 private theorem aggregate (n : Fin R → ℕ) (t : Time) :
-    (∫⁻ p, receiverLossPrefix dep la c hk t p ∂unifiedMeasure) ≤
-    (∫⁻ p, invR * ∑ i, ENNReal.ofReal (remaining dep i la c hk t p) ∂unifiedMeasure) +
+    (∫⁻ p, paidPrefix dep la c kn t p ∂unifiedMeasure) ≤
       invR * (∑ i, ∫⁻ p, envelope dep i c (n i) t p ∂unifiedMeasure) +
       preCaptureMean dep {c with missed := c.discontinuities} := by
   let u := {c with missed := c.discontinuities}
-  have h (p : UnifiedSpace H R) : receiverLossPrefix dep la c hk t p ≤
-      invR * (∑ i, ENNReal.ofReal (remaining dep i la c hk t p)) +
+  have h (p : UnifiedSpace H R) : paidPrefix dep la c kn t p ≤
       invR * (∑ i, envelope dep i c (n i) t p) + preCaptureCost dep u p := by
     unfold preCaptureCost u
     rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
     simp only [sum_const,card_range,nsmul_eq_mul,mul_one]
-    rw [mul_left_comm (c.discontinuities : ℝ≥0∞),mul_sum _ _ (c.discontinuities : ℝ≥0∞),← mul_add,← mul_add,
-      ← sum_add_distrib,← sum_add_distrib]
+    rw [mul_left_comm (c.discontinuities : ℝ≥0∞),mul_sum _ _ (c.discontinuities : ℝ≥0∞),
+      ← mul_add,← sum_add_distrib]
     exact mul_le_mul_right (sum_le_sum fun i _ => price_prefix dep i la c hk (n i) p t) _
   refine (lintegral_mono h).trans_eq ?_
   have hm := Finset.measurable_sum univ fun i _ => measurable_envelope dep i c (n i) t
-  have hp : Measurable (fun p => invR * ∑ i, envelope dep i c (n i) t p) :=
-    measurable_const.mul hm
-  rw [lintegral_add_right _ (measurable_preCaptureCost dep u),
-    lintegral_add_right _ hp,lintegral_const_mul _ hm,
+  rw [lintegral_add_right _ (measurable_preCaptureCost dep u),lintegral_const_mul _ hm,
     lintegral_finsetSum _ fun i _ => measurable_envelope dep i c (n i) t]
   rfl
 
-/-- Full-prior bound for the issued-play branch, including all physical
-starts. The remaining term is unchanged. The one-time number of
-pre-capture outputs has finite expectation, so it adds no rate. -/
-theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
+include hk in
+/-- Full-prior bound for the issued-play branch alone. The one-time
+pre-capture charge has finite expectation, so it adds no rate. -/
+theorem paidRate_le (hR : 0 < R) {a : Fin R → ℝ}
     (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
     (n : Fin R → ℕ) :
-    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (remainingRate dep la c hk)
-      (remainingRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n)) := by
-  refine ⟨remaining_le dep la c hk,?_⟩
-  rw [serviceExcessRate_eq dep la c hk]
+    paidRate dep la c kn ≤ ENNReal.ofReal (meanLimit dep c a n) := by
   have hp (i : Fin R) : 0 ≤ startLimit M D dep.rate (dep.speakerLead i)
       ((AlgConfig.ofDeployment dep).outBlock i) (a i) (n i) := by
     rw [limit_eq]
@@ -546,6 +608,33 @@ theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
   let g (i : Fin R) (t : Time) := ∫⁻ p, envelope dep i c (n i) t p ∂unifiedMeasure
   have he := longRun_speakerMean (f := g) hR hp (fun i => envelope_rate dep i c (n i) (ha i))
   exact (drop_constant (preCaptureMean_ne_top dep {c with missed := c.discontinuities})
-    (aggregate dep la c hk n)).trans ((longRun_add_le _ _).trans (add_le_add le_rfl he))
+    (aggregate dep la c hk n)).trans he
+
+theorem cancellationRate_le (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    cancellationRate dep la c hk ≤ ENNReal.ofReal (meanLimit dep c a n) :=
+  (cancellation_le_paid dep la c hk).trans (paidRate_le dep la c hk hR ha n)
+
+/-- Remove only the issued-play branch. Remaining charges are kept
+jointly on the same physical trajectory. -/
+theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (remainingRate dep la c hk)
+      (remainingRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n)) := by
+  refine ⟨remaining_le dep la c hk,?_⟩
+  rw [serviceExcessRate_eq dep la c hk]
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl
+    (paidRate_le dep la c hk hR ha n)))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_right _ (paid_integral dep la c hk t).1]
+  refine lintegral_mono fun p => ?_
+  unfold receiverLossPrefix paidPrefix
+  rw [← mul_add,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  rw [receiver_eq dep i la c hk t p]
+  exact ENNReal.ofReal_add_le
 
 end Unisono.Solutions.Tight.Bellman.Starts

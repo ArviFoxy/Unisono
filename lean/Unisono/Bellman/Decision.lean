@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Positions
 public import Unisono.Bellman.Forecast
+import Mathlib.MeasureTheory.Function.ConditionalExpectation.Indicator
 
 /-!
 # What a receiver needs to predict
@@ -108,6 +109,11 @@ def issued (p : UnifiedSpace H R) : ℝ :=
 
 local notation "Y" => issued dep la c hk r k
 
+private theorem issued_positive (p : UnifiedSpace H R) :
+    p ∈ prefer (Y) ↔ commandState dep la c hk p r (k+1) := by
+  change (0 : ℝ) < (if commandState dep la c hk p r (k+1) then 1 else 0) ↔ _
+  cases commandState dep la c hk p r (k+1) <;> simp
+
 theorem issued_known : StronglyMeasurable[F] (Y) := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -154,10 +160,7 @@ theorem slot_eq (p : UnifiedSpace H R) :
   let v := Gap.premium M D gate K (k+1)
   let y := commandState dep la c hk p r (k+1)
   have he : (prefer (Y)).indicator (A) p = if y then (A) p else 0 := by
-    have hs : p ∈ prefer (Y) ↔ y := by
-      change (0 : ℝ) < (if y then 1 else 0) ↔ y
-      cases y <;> simp
-    exact if_congr hs rfl rfl
+    exact if_congr (issued_positive dep la c hk r k p) rfl rfl
   rw [error_eq,he,slotLoss_eq]
   change (if k < K ∧ gate k = false then
     if x k then (if x (k+1) then 0 else M+D-v)
@@ -281,6 +284,69 @@ theorem disagreement_le {f : UnifiedSpace H R → ℝ} (hf : MemLp f 2 unifiedMe
       ← max_add_add_right]
     exact max_le_max (le_add_of_nonneg_right (abs_nonneg _))
       (by linarith only [le_abs_self (a p - f p)])
+
+/-- The value of withholding a play that the receiver really issued.
+A cancellation on a mute is a no-op. This comparison cannot turn a
+missing position into an available one. -/
+def cancelGain := (prefer (Y)).indicator (-(A))
+
+local notation "gain" => cancelGain dep la c hk T r k
+
+theorem cancelGain_measurable : Measurable (gain) :=
+  (advantage_measurable dep la c T r k).neg.indicator
+    (history_le dep la c hk r k _ (prefer_measurable (issued_known dep la c hk r k)))
+
+theorem cancelGain_memLp : MemLp (gain) 2 unifiedMeasure :=
+  (advantage_memLp dep la c T r k).neg.indicator
+    (history_le dep la c hk r k _ (prefer_measurable (issued_known dep la c hk r k))).nullMeasurableSet
+
+/-- This is the play branch of the same loss entering mean_slot.
+It is zero on late requests even if the receiver issued play. -/
+theorem cancelGain_price (p : UnifiedSpace H R) :
+    max 0 ((gain) p) = if commandState dep la c hk p r (k+1) then
+      slotLoss dep la c (kn := kn) T r k p else 0 := by
+  have hs := issued_positive dep la c hk r k p
+  rw [slot_eq dep la c hk T r k,error_eq,cancelGain]
+  split
+  next h =>
+    rw [Set.indicator_of_mem (hs.mpr h),Set.indicator_of_mem (hs.mpr h),
+      ← max_sub_sub_right,sub_self,zero_sub,Pi.neg_apply,max_comm]
+  next h =>
+    rw [Set.indicator_of_notMem (mt hs.mp h),max_self]
+
+/-- Bayes value of the option to cancel, given the actual local
+request history. This fixes the incoming state at the decision. -/
+def cancelPosterior : UnifiedSpace H R → ℝ := unifiedMeasure[(gain) | (F)]
+
+local notation "Z" => cancelPosterior dep la c hk T r k
+
+theorem cancelPosterior_eq :
+    (Z) =ᵐ[unifiedMeasure] (prefer (Y)).indicator (-(P)) := by
+  have hi := (advantage_memLp dep la c (kn := kn) T r k).integrable (by norm_num)
+  have hs := prefer_measurable (issued_known dep la c hk r k)
+  refine (condExp_indicator hi.neg hs).trans ?_
+  filter_upwards [condExp_neg (μ := unifiedMeasure) (A) (F)] with p h
+  by_cases hp : p ∈ prefer (Y)
+  · rw [Set.indicator_of_mem hp,Set.indicator_of_mem hp]
+    exact h
+  · rw [Set.indicator_of_notMem hp,Set.indicator_of_notMem hp]
+
+/-- The posterior sign attains the best saving from deleting a
+command. In particular no randomized arrival model or delivery
+hypothesis is required of the receiver. -/
+theorem best_cancellation :
+    MeasurableSet[F] (prefer (Z)) ∧
+    (∫ p in prefer (Z), (gain) p ∂unifiedMeasure) = opportunity (Z) ∧
+      ∀ B, MeasurableSet[F] B →
+        (∫ p in B, (gain) p ∂unifiedMeasure) ≤ opportunity (Z) :=
+  ⟨prefer_measurable stronglyMeasurable_condExp,
+    best_selection (history_le dep la c hk r k)
+      ((cancelGain_memLp dep la c hk T r k).integrable (by norm_num))⟩
+
+theorem cancellation_le :
+    opportunity (Z) ≤ opportunity (gain) :=
+  opportunity_le (history_le dep la c hk r k)
+    ((cancelGain_memLp dep la c hk T r k).integrable (by norm_num))
 
 /-- Average the two nonnegative prices at the same output before
 passing to the time limit. Slot count, arrival failures and command
