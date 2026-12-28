@@ -547,11 +547,10 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        min (commandServiceRate dep la c hk) (serviceUpper dep la c hk))) atTop := by
+        commandServiceRate dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
-      (add_le_add le_rfl (le_min (commandServiceRate_bounds dep la c hk).1
-        (serviceUpper_bounds dep la c hk).1))))
+      (add_le_add le_rfl (commandServiceRate_eq dep la c hk).ge)))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
@@ -569,6 +568,7 @@ theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
         forecastServiceRate dep la c hk)) atTop := by
   exact (excess_le_admission dep la c hk hτ pick exposure).trans (liminf_le_liminf
     (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
-      ((min_le_right ..).trans (min_le_left ..)))))
+      ((commandServiceRate_eq dep la c hk).le.trans
+        ((serviceUpper_bounds dep la c hk).1.trans (min_le_left ..))))))
 
 end Unisono.Solutions.Tight.Bellman

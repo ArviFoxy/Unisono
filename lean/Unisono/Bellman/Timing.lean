@@ -1819,12 +1819,12 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (tilt : Fin R → ℝ → ℝ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      min (min (jointRate dep la c hk) (min (commandRate dep la c hk) (entryRate dep la c hk)))
+      min (min (jointRate dep la c hk) (entryRate dep la c hk))
         (ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U)) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   rw [ENNReal.ofReal_min]
   exact tsub_le_tsub (le_min (le_min (controller_le_jointRate dep la c hk)
-    (le_min (commandRate_bounds dep la c hk).1 (entryRate_bounds dep la c hk).1))
+    (entryRate_bounds dep la c hk).1)
     (le_min (controller_le_coarseRate dep la c hk hx)
       (controller_le_timingRate dep la c hk pairs hR)))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one

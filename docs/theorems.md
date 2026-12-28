@@ -1267,10 +1267,10 @@ to be bounded.
 
 [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces
 the service part of `betweenLoss_le_receiver` after the increments
-telescope. It takes the lowest of the two run bounds, the restart
-bound, the sender's issued forecast with its errors and the receiver's
-command bound.
-The sender transfer costs at most
+telescope. It uses the receiver's command predictor with the late
+callback correction below. The other service bounds still apply to
+this quantity. In particular, `excess_le_issued` uses the sender's
+forecast instead. The sender transfer costs at most
 `c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
 above actual service excess.
 
@@ -1282,6 +1282,8 @@ and Mq after silence. Update just the selected probability by
 `q ← q + (mute − q) / λ`. The initial probabilities are zero after
 play and one after silence. The evaluator takes the mass from the
 existing prior count in blocks. The proofs allow any natural mass.
+The evaluator runs this predictor on receiver commands. It does
+not participate in choosing the commands.
 
 [`CommandRisk.balance`](../lean/Unisono/Bellman/Commands.lean)
 gives an exact prefix identity. Command cost minus prediction equals
@@ -1296,16 +1298,31 @@ predictor's realized mean squared errors summed and divided by λ.
 This comparison uses a fixed number of slots under the full prior.
 It leaves the value of the receiver's other observations open.
 
-The device plays exactly those commands that propose play and have a
-timely callback. With n late slots and i entries into lateness, adding
-both traces' costs can double count at most
-`max(M,D) × n + D × i`. Multiple proposed interruptions can fall
-inside a single late callback. The command count gives another cap
-in `Gap.mask_price`. After taking the long-run rate, the fixed
-prediction reserve vanishes. Only the overlap allowance remains in
-`commandServiceRate_bounds`. Actual skips at restarts still count.
-The controller has no access to future lateness. The predictor is
-evaluated separately and does not choose playback actions.
+The device plays exactly the commands that propose play and have a
+timely callback. To combine the command price and the compulsory
+callback price, [Gap.mask_price](../lean/Unisono/Bellman/Commands.lean)
+subtracts three duplicate charges, each computed from adjacent commands
+and callback times.
+
+* Deduct M for a commanded mute at a late slot.
+* Deduct D for a commanded stop if the preceding play was late.
+* At an entry into lateness, deduct D unless the commands on both
+  sides proposed play. Only then can lateness create an extra stop.
+
+The last two cases are disjoint. A single late callback can erase
+several commanded interruptions. The audit starts muted and charges
+an exit into the drain separately. Under `--windows`, the evaluator's
+`command transfer` line reports the refund, the corrected prediction
+and the realized price for misses and internal breaks.
+
+Before the final exit, the corrected prediction minus actual price
+is in `[−λ(M + D), λM]` on every prefix. Both rates divide the full
+expected prefix by elapsed time. These fixed reserves and the single
+possible exit vanish. `commandServiceRate_eq` therefore identifies the
+receiver service term exactly under the full prior. The controller
+never sees future callback outcomes. This is a bound on the **signed
+cumulative error** in pricing the receiver's decisions. The quality of
+those decisions and the size of the joint correction remain open.
 
 #### Native evaluation
 
@@ -2046,10 +2063,11 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the command and restart rates and the two analytic rates before subtracting the
-comparator floor. `commandRate_bounds` keeps the other four costs on
-the original playback and charges restarts at their actual cost. Its
-excess over the full cost is at most the rate of the callback allowance.
+the restart rate and the two analytic rates before subtracting the
+comparator floor. Separately, `commandRate_eq` keeps the other four
+costs on the original playback and charges restarts at their actual
+cost. It gives an equivalent formula for the controller's cost, so
+including it in that minimum would recover the original cost.
 
 How much can the whole-frame cap overcharge? Put
 `a = exp(2κ)−1` and `F = 1+3a`, with κ the physical log-rate limit.
@@ -2074,8 +2092,8 @@ Let m be the liminf of the positive part of **expected** net credit
 q below m can be deducted from the average silence cost. By
 `silence_least_eq_avg`, any strictly positive m suffices to beat the
 silence comparator. Proving positive savings for a nonempty region of
-networked inputs remains open. Neither the prediction identity nor the
-callback allowance bounds how often the controller commands silence.
+networked inputs remains open. The prediction identity leaves open
+how often the controller commands silence.
 
 ### Which decisions can still affect a score?
 

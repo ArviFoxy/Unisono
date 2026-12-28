@@ -1040,11 +1040,10 @@ theorem excess_le_timer {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (α l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        min (commandServiceRate dep la c hk) (serviceUpper dep la c hk))) atTop := by
+        commandServiceRate dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
-      (add_le_add le_rfl (le_min (commandServiceRate_bounds dep la c hk).1
-        (serviceUpper_bounds dep la c hk).1))))
+      (add_le_add le_rfl (commandServiceRate_eq dep la c hk).ge)))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     (residual_bounds dep la c hk l j (α l j)).1)
 

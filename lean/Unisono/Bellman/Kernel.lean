@@ -81,6 +81,17 @@ number of runs. The error disappears in the long-run rate. -/
 def commandReserve (m d : K) (mass : Nat) : K :=
   sMul (AlgScalar.ofNat (mass+1)) (sAdd m d)
 
+/-- Duplicate charges when a device erases commands. A requested mute
+at a late slot is already paid by the callback. A requested stop after
+an erased play cannot interrupt audio. An entry into lateness costs an
+additional stop only if the commands on both sides are plays.
+Used only in the proof and replay, never by the receiver. -/
+def callbackRefund (m d : K) (prev play wasTimely timely : Bool) : K :=
+  let mute := !play && !timely
+  let hidden := prev && !play && !wasTimely
+  let duplicate := wasTimely && !timely && !(prev && play)
+  sAdd (if mute then m else s0) (if hidden || duplicate then d else s0)
+
 /-- Price a group of missing slots together. In the upper estimate
 a run can create a break at entry. In the lower estimate it can absorb
 a break at exit. Both counts exclude the outer window boundary. -/

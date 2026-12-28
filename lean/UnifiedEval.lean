@@ -3329,8 +3329,7 @@ structure CommandAudit where
   predictedEntries : Float := 0
   price : Float := 0
   callbackPrice : Float := 0
-  overlap : Float := 0
-  width : Float := 0
+  refund : Float := 0
   squared : Float := 0
   persistence : Float := 0
   disagreement : Float := 0
@@ -3341,7 +3340,7 @@ private def CommandAudit.accumulate (x y : CommandAudit) (f : Float) : CommandAu
   ⟨x.muted+f*y.muted, x.entries+f*y.entries,
     x.predictedMuted+f*y.predictedMuted, x.predictedEntries+f*y.predictedEntries,
     x.price+f*y.price, x.callbackPrice+f*y.callbackPrice,
-    x.overlap+f*y.overlap, x.width+f*y.width, x.squared+f*y.squared,
+    x.refund+f*y.refund, x.squared+f*y.squared,
     x.persistence+f*y.persistence, x.disagreement+f*y.disagreement, x.unseen+f*y.unseen⟩
 
 /-- Read the prediction before the command. True device times are used
@@ -3363,7 +3362,9 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
   let mut squared := 0.0
   let mut persistence := 0
   let mut disagreement := 0.0
+  let mut refund := 0.0
   for i in [:slots] do
+    let prev := playing
     if h : i < commands.size then
       let risk := q.read playing
       predicted := predicted + risk
@@ -3380,7 +3381,13 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
         if playing then starts := starts+1
       q := q.observe mass playing mute
       playing := !mute
+    else
+      -- Complete the unseen, entirely late suffix with plays. These
+      -- add no command cost and are never rendered by the device.
+      playing := true
     let failed := late i
+    if failed || !timely then
+      refund := refund + callbackRefund c.missed c.discontinuities prev playing timely (!failed)
     if failed then
       closed := closed+1
       if timely then interruptions := interruptions+1
@@ -3391,11 +3398,6 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
   let d := c.discontinuities
   let bill := deliveryPrice m d missing.toFloat starts.toFloat 0
   let callback := deliveryPrice m d closed.toFloat interruptions.toFloat 0
-  let overlap := bill + callback - paid
-  -- Each hidden interruption needs a preceding erased play. Charge
-  -- that slot at most once, and never more starts than were issued.
-  let width := min (deliveryPrice (max m d) d closed.toFloat interruptions.toFloat 0)
-    (callback + deliveryPrice 0 (max 0 (d-m)) 0 starts.toFloat 0)
   -- Compare the predictions with the fixed persistence rule. Both
   -- start with exactly the same two predictions, so the initial
   -- squared distance in CommandRisk.score_balance is zero.
@@ -3409,11 +3411,11 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
     (mass+1).toFloat * m * (q.afterMute-1)
   let tol := 1e-7*(1+bill+callback+price+correction.abs)
   unless price.isFinite && q.afterPlay ≥ 0 && q.afterPlay ≤ 1 &&
-      q.afterMute ≥ 0 && q.afterMute ≤ 1 && -tol ≤ overlap && overlap ≤ width+tol &&
+      q.afterMute ≥ 0 && q.afterMute ≤ 1 && -tol ≤ refund && (bill+callback-refund-paid).abs ≤ tol &&
       (bill-price-correction).abs ≤ tol &&
       (price - (m*predicted+d*predictedStarts)).abs ≤ tol do
     throw "Command forecast or callback overlap disagrees with receiver service"
-  return ⟨missing.toFloat,starts.toFloat,predicted,predictedStarts,price,callback,overlap,width,
+  return ⟨missing.toFloat,starts.toFloat,predicted,predictedStarts,price,callback,refund,
     squared,persistence.toFloat,disagreement,(slots-commands.size).toFloat⟩
 
 /-- Most recent sender prediction at each request. The receiver may still
@@ -5028,14 +5030,28 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   check (issued.predictedMuted == 2.75 && issued.predictedEntries == 0.5 &&
       issued.price == 8 && issued.entries == 1 && issued.muted == 2 &&
       issued.squared == 3.0625 && issued.disagreement == 0.5625 && issued.persistence == 3 &&
-      clipped.price == issued.price && clipped.overlap == 5 && clipped.width == 5 &&
+      clipped.price == issued.price && clipped.refund == 5 &&
       commandReserve (2 : Float) 5 1 == 14)
     "a compulsory callback failure cannot change the local transition forecast"
   let .ok hidden := auditCommands prices 1 (ByteArray.mk #[1,0,1,0,1,0]) 6 (fun _ => true) 12
     | throw (IO.userError "Erased interruption prices")
-  check (hidden.entries == 3 && hidden.overlap == 21 && hidden.width == 21)
+  check (hidden.entries == 3 && hidden.refund == 21)
     "a single late callback can erase multiple proposed interruption events"
+  for a in [false, true] do
+    for b in [false, true] do
+      for u in [false, true] do
+        for v in [false, true] do
+          let charge (x y : Bool) : Float :=
+            if y then 0 else prices.missed + if x then prices.discontinuities else 0
+          let refund := callbackRefund prices.missed prices.discontinuities a b u v
+          check (charge a b + charge u v - refund == charge (a && u) (b && v))
+            "callback refund must account for every adjacent pair of commands"
+  let .ok suffix := auditCommands prices 1 (ByteArray.mk #[1,0]) 4 (· ≥ 2) 11
+    | throw (IO.userError "Unrequested suffix prices")
+  check (suffix.refund == 5 && suffix.unseen == 2)
+    "a late suffix after silence cannot create another interruption"
   check ((run (fun _ => false) 10).isOk == false &&
+      (run (· == 0) 11).isOk == false &&
       (auditCommands prices 0 cmds 6 (fun _ => false) 9).isOk == false &&
       (auditCommands prices 0 cmds 6 (· == 5) 16).isOk)
     "reject excess break charges and unobserved timely commands at the drain"
@@ -7901,6 +7917,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"at {fmtF blocks 9} capture blocks/s, excludes the coverage error")
   let mass := cfg.capBlock * tkn.priorBlocks
   let reserve := commandReserve weights.missed weights.discontinuities mass
+  let over := (mass+1).toFloat * weights.missed
+  IO.println (s!"{label} command transfer with callback refunds, prefix overcharge ≤ " ++
+    s!"{fmtF over 6} per speaker, ≤ {fmtF (over/o.seconds.toFloat) 6} /s at " ++
+    s!"{o.seconds} s, long-run transfer error 0, excludes prediction cost and skips.")
   IO.println (s!"{label} command prediction mass {mass} slots, prefix undercharge ≤ " ++
     s!"{fmtF reserve 6} per speaker, ≤ {fmtF (reserve/o.seconds.toFloat) 6} /s at " ++
     s!"{o.seconds} s, vanishes in the long run. Separate callback and skip charges.")
@@ -7992,8 +8012,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
           weights.missed*t.commands.muted + weights.discontinuities*t.commands.entries}")
       IO.println (s!"{label} command transfer /s " ++
         s!"late {mean (·.commands.callbackPrice)} short {mean fun t =>
-          t.commands.callbackPrice-t.gapRates.callback} overlap {mean (·.commands.overlap)} " ++
-        s!"width {mean (·.commands.width)} unseen {mean (·.commands.unseen)} " ++
+          t.commands.callbackPrice-t.gapRates.callback} refund {mean (·.commands.refund)} " ++
+        s!"net {mean fun t => t.commands.price + t.commands.callbackPrice - t.commands.refund} " ++
+        s!"paid {mean fixedMask} unseen {mean (·.commands.unseen)} " ++
         s!"squared error {mean (·.commands.squared)} persistence {mean (·.commands.persistence)}")
       IO.println (s!"{label} command squared deviation /s " ++
         s!"from persistence {mean (·.commands.disagreement)} " ++
