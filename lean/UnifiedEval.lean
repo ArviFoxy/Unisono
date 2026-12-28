@@ -1775,20 +1775,22 @@ def FreshCounts.total (s : FreshCounts Nat) :=
 
 /-- Repeated demands in a callback share exactly the same receipt tests. -/
 structure RequestRun where
+  firstSlot : Nat
   asked : Float
   firstOutput : Float
   q : Requests Float
   deliveryMiss : Bool
   count : Nat
 
-def pushRequest (runs : List RequestRun) (t start : Float) (q : Requests Float)
+def pushRequest (runs : List RequestRun) (k : Nat) (t start : Float) (q : Requests Float)
     (miss : Bool) : List RequestRun :=
   match runs with
   | a :: rest =>
-    if a.asked == t && a.firstOutput == start && a.q == q && a.deliveryMiss == miss then
+    if a.firstSlot + a.count == k && a.asked == t && a.firstOutput == start &&
+        a.q == q && a.deliveryMiss == miss then
       {a with count := a.count + 1} :: rest
-    else ⟨t,start,q,miss,1⟩ :: runs
-  | [] => [⟨t,start,q,miss,1⟩]
+    else ⟨k,t,start,q,miss,1⟩ :: runs
+  | [] => [⟨k,t,start,q,miss,1⟩]
 
 /-- Disjoint accounting of muted samples in the scored interval. Priority is
 deadline, failed transport authorization, missing sync and remaining policy.
@@ -1911,7 +1913,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           if !miss then extra := extra+1
         if gap || miss then blocked := extendRun blocked k
         match query prev k with
-        | some q => runs := pushRequest runs t start q miss
+        | some q => runs := pushRequest runs k t start q miss
         | none => consistent := consistent && !miss
     trace := trace.push (if accepted then y else -1)
   if witness then
@@ -1978,12 +1980,22 @@ structure ServiceCounts (α : Type) where
   waits : WaitCounts α
   deriving Inhabited
 
+structure DeadlineDifference where
+  firstSlot : Nat
+  count : Nat
+  delivery : Bool
+  grid : Bool
+  scheduled : Bool
+
 /-- Evaluate both deadlines after drain, so even a callback that preceded
-the grid deadline sees eventual FEC recovery in the grid test. -/
+the grid deadline sees eventual FEC recovery in the grid test. Return
+only the disagreements in chronological order. A missing request
+between two identical demands must still split the run. -/
 def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
     (limit : Float) (cap : Timeline) (first : FirstReceipts) (runs : List RequestRun)
-    (acc : ServiceCounts Nat) (earliest : Nat → Float) : Except String (ServiceCounts Nat) := do
+    (acc : ServiceCounts Nat) (earliest : Nat → Float) : Except String (ServiceCounts Nat × List DeadlineDifference) := do
   let mut a := acc
+  let mut differences := []
   let receipt (b : Nat) := first[((cfg.host r).val,b)]?
   for d in runs do
     for q in [d.q.1,d.q.2] do
@@ -1999,6 +2011,8 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         s.upper ≤ bound.upper && bound.grid == s.grid &&
         (cfg.host r == cfg.sender || d.deliveryMiss.toNat == s.upper) do
       throw s!"Receipt times disagree with delivery on speaker {r.val} at {d.asked}"
+    if s.grid == d.deliveryMiss || bound.upper != d.deliveryMiss.toNat then
+      differences := ⟨d.firstSlot,d.count,d.deliveryMiss,!s.grid,bound.upper != 0⟩ :: differences
     let mut waits := a.waits
     if s.upper != 0 then
       let horizon := min limit (d.asked + p.knobs.maxLat)
@@ -2010,7 +2024,7 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
       a.lower + d.count*s.lower, a.upper + d.count*s.upper, a.floorEarly + d.count*bound.early,
       a.floorSlack + d.count*bound.slack, a.scheduled + d.count*bound.upper, waits⟩
   unless a.waits.total == a.upper do throw "The wait bands must partition the callback charge"
-  return a
+  return (a,differences)
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
 
@@ -3211,18 +3225,87 @@ structure GapAudit where
   shortfall : Float := 0
   unused : Float := 0
   allowance : Float := 0
+  gridValue : Float := 0
+  earlyCost : Float := 0
+  slackCost : Float := 0
+  scheduledValue : Float := 0
+  errorCap : Float := 0
+  priceSlack : Float := 0
   deriving Inhabited
 
 def GapAudit.add (x y : GapAudit) : GapAudit :=
   ⟨x.callback+y.callback,x.restricted+y.restricted,x.reopened+y.reopened,
     x.started+y.started,x.waited+y.waited,x.waitBound+y.waitBound,x.other+y.other,
     x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,x.entries+y.entries,
-    x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance⟩
+    x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance,
+    x.gridValue+y.gridValue,x.earlyCost+y.earlyCost,x.slackCost+y.slackCost,
+    x.scheduledValue+y.scheduledValue,x.errorCap+y.errorCap,x.priceSlack+y.priceSlack⟩
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
   ⟨x.callback*f,x.restricted*f,x.reopened*f,x.started*f,x.waited*f,x.waitBound*f,
     x.other*f,x.deliveryLower*f,x.deliveryUpper*f,x.entries*f,
-    x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f⟩
+    x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f,
+    x.gridValue*f,x.earlyCost*f,x.slackCost*f,x.scheduledValue*f,x.errorCap*f,x.priceSlack*f⟩
+
+/-- Reprice the actual requests at the posted grid deadlines. All
+other rejections stay closed. The union closes at the first failure
+of either test, so one disagreement cannot spend the same run twice.
+The earliest possible callback gives a second upper price which can
+recover grid misses even before the actual request time is known.
+This replay uses eventual receipts and never supplies them to stepHost. -/
+private def auditDeadline (c : EvalWeights Float) (ys : FloatArray) (start slots : Nat)
+    (differences : List DeadlineDifference) (g : GapAudit) : Except String GapAudit := do
+  let mut pending := differences
+  let mut actual := 0.0
+  let mut posted := 0.0
+  let mut early := 0.0
+  let mut slack := 0.0
+  let mut a := 0.0
+  let mut b := 0.0
+  let mut u := 0.0
+  let mut floorCredit := 0.0
+  let mut scheduled := 0.0
+  let mut over := 0.0
+  let m := c.missed
+  let d := c.discontinuities
+  for k in [start:start+slots] do
+    let closed := decide (ys[k]! < 0)
+    let mut grid := closed
+    let mut byFloor := closed
+    if let q :: rest := pending then
+      if q.firstSlot ≤ k then
+        unless k < q.firstSlot+q.count && (!q.delivery || (closed && q.scheduled)) do
+          throw "Invalid deadline disagreement"
+        grid := (closed && !q.delivery) || q.grid
+        byFloor := (closed && !q.delivery) || q.scheduled
+        if k+1 == q.firstSlot+q.count then pending := rest
+    if !closed && !grid && !byFloor && u == d && floorCredit == d then continue
+    let x := gapAdvance m d closed a
+    let y := gapAdvance m d grid b
+    let z := gapAdvance m d (closed || grid) u
+    let f := gapAdvance m d byFloor floorCredit
+    scheduled := scheduled+f.1
+    if byFloor && !closed then over := over+f.1
+    floorCredit := f.2
+    actual := actual+x.1
+    posted := posted+y.1
+    if closed && !grid then early := early+z.1
+    if grid && !closed then slack := slack+z.1
+    a := x.2
+    b := y.2
+    u := z.2
+  let tol := 1e-8*(1+g.restricted+posted)
+  let unused := min (posted+early) scheduled - actual
+  let width := min (early+slack) over
+  unless pending.isEmpty && (actual-g.restricted).abs ≤ tol && posted.isFinite &&
+      scheduled.isFinite && over.isFinite && unused.isFinite && width.isFinite &&
+      -tol ≤ unused && unused ≤ width+tol && scheduled ≤ actual+over+tol &&
+      early.isFinite && slack.isFinite && g.other ≤ posted+tol &&
+      actual ≤ posted+early+tol && posted ≤ actual+slack+tol do
+    throw "Ordered deadline prices disagree with the receiver Bellman value"
+  return { g with
+    gridValue := posted, earlyCost := early, slackCost := slack
+    scheduledValue := scheduled, errorCap := width, priceSlack := unused}
 
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
@@ -3968,6 +4051,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   for r in List.finRange R do
     let d := world.outs[r]
     let p := traces[r.val]!
+    let mut differences := []
     if windows then
       if cfg.host r != cfg.sender && 2 < params.pingMsgs then
         let mut committed := 0
@@ -3979,8 +4063,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw "Too many outputs committed by the first probe deadline"
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
-      supply ← auditRequests cfg params r limit world.cap.line first p.runs supply
+      let (updated,diff) ← auditRequests cfg params r limit world.cap.line first p.runs supply
         (fun b => earliest world.cap.callbacks[b]!.atT)
+      supply := updated
+      differences := diff
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
       physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical earliest
@@ -4053,7 +4139,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           (limit-paid-unused).abs ≤ tol && unused ≤ slack + tol &&
           unused ≤ max 0 (whole-c.discontinuities*values.entries) + tol do
         throw "Invalid transfer of interruption prices to output slots"
-      gapPrices := gapPrices.add {values with refund, shortfall, unused, allowance := limit}
+      let priced ← auditDeadline c ys start slots differences values
+      gapPrices := gapPrices.add {priced with refund, shortfall, unused, allowance := limit}
     else gapPrices := gapPrices.add values
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
@@ -5760,6 +5847,23 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     descend (gridSnap gate once) != descend once)
     "a draining speaker keeps its fractional progress without forcing its peer to fill"
 
+private def testOrderedDeadline (check : Bool → String → IO Unit) (c : EvalWeights Float)
+    (q : Requests Float) : IO Unit := do
+  let more := fun k => pushRequest (pushRequest [] 1 0.2 0.2 q true) k 0.2 0.2 q true
+  check ((more 2).length == 1 && (more 3).length == 2)
+    "nonadjacent requests must preserve intervening output slots"
+  let cmp := fun m d forced => auditDeadline {c with missed := m, discontinuities := d}
+    (floats [0,1,-1,-1,4,5]) 1 5 [⟨2,2,true,false,true⟩,⟨5,1,false,true,forced⟩]
+      {restricted := m+m+min m d}
+  check ((cmp 1 3 true).toOption.any (fun z =>
+      z.gridValue == 4 && z.earlyCost == 3 && z.slackCost == 2 && z.scheduledValue == 5 &&
+        z.priceSlack == 2 && z.errorCap == 2) &&
+    (cmp 1 3 false).toOption.any (fun z =>
+      z.scheduledValue == 3 && z.priceSlack == 0 && z.errorCap == 0) &&
+    (cmp 0 3 true).toOption.any (fun z => z.gridValue == 0 && z.earlyCost == 0) &&
+    (cmp 1 0 true).toOption.any (fun z => z.gridValue == 1 && z.earlyCost == 2))
+    "deadline correction shares short runs and handles zero miss or interruption prices"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -6316,26 +6420,27 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     slack.gridMiss == 1 && slack.slack == 1 && slack.upper == 0)
     "receipt ties, recovered fallback and credit for a later callback"
   let observed (miss : Bool) := auditRequests cfg p 0 (kn.maxLat + 2) line absent
-    [⟨0.2,0.2,(q.1,none),miss,1⟩] default (fun b => line.starts[b]!)
+    [⟨0,0.2,0.2,(q.1,none),miss,1⟩] default (fun b => line.starts[b]!)
   check ((observed true).isOk) "charge a missing block"
+  testOrderedDeadline check p.weights q
   let fault := observed false
   check (fault matches .error _) "an absent block cannot serve the callback"
-  let shortDrain := auditRequests cfg p 0 0.2 line absent [⟨0.1,0.1,(none,q.2),true,1⟩] default (fun b => line.starts[b]!)
+  let shortDrain := auditRequests cfg p 0 0.2 line absent [⟨0,0.1,0.1,(none,q.2),true,1⟩] default (fun b => line.starts[b]!)
   check (shortDrain matches .error _) "reject unresolved grid deadlines"
   let sameTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
-    [⟨0.1,0.1,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
+    [⟨0,0.1,0.1,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
   check (sameTime matches .error _) "the remote callback precedes an equal-time packet arrival"
   let wrongTime := auditRequests cfg p 0 (kn.maxLat+2) line receipts
-    [⟨0.2,1 + (cfg.speakerLead 0) * Float.exp maxClockLogRateK,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
+    [⟨0,0.2,1 + (cfg.speakerLead 0) * Float.exp maxClockLogRateK,(q.1,none),false,1⟩] default (fun b => line.starts[b]!)
   check (wrongTime matches .error _) "detect a callback earlier than the hardware limit"
   let prices : SenderPrices 2 := (∅ : SenderPrices 2).insert 0 [(0,kn.maxLat)]
-  let repeated : List RequestRun := [⟨0.2,0.2,(q.1,none),true,cfg.capBlock+1⟩]
+  let repeated : List RequestRun := [⟨0,0.2,0.2,(q.1,none),true,cfg.capBlock+1⟩]
   let debit ← IO.ofExcept (auditDemand cfg p 0 (kn.maxLat+2) line absent prices repeated
     (cfg.capBlock+1) default)
   check (debit.nominal == cfg.capBlock && debit.excess == 1 && debit.upper == cfg.capBlock+1)
     "one source block cannot pay for an extra repeated request"
   let partialUse ← IO.ofExcept (auditDemand cfg p 0 (kn.maxLat+2) line absent prices
-    [⟨0.2,0.2,(q.1,none),true,1⟩] 1 default)
+    [⟨0,0.2,0.2,(q.1,none),true,1⟩] 1 default)
   check (partialUse.unfilled + 1 == cfg.capBlock && partialUse.upper - partialUse.unfilled == 1)
     "return unused frames even for a partially used late block"
   check (lateBlockLimit (6 : Float) 4 3 1 == 2 && lateBlockLimit (0 : Float) 4 3 1 == 1 &&
@@ -8003,6 +8108,15 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"value {mean fun t => t.blockedRates.restricted-t.blockedRates.other} " ++
         s!"upper {mean (·.blockedRates.deliveryUpper)} " ++
         s!"other rejections {mean fun t => t.blockedRates.other-t.blockedRates.callback}")
+      IO.println (s!"{label} ordered delivery /s grid {mean fun t =>
+        t.gapRates.gridValue-t.gapRates.other} early cap {mean (·.gapRates.earlyCost)} " ++
+        s!"slack cap {mean (·.gapRates.slackCost)} actual {mean fun t =>
+          t.gapRates.restricted-t.gapRates.other} " ++
+        s!"unused {mean fun t => t.gapRates.gridValue+t.gapRates.earlyCost-t.gapRates.restricted}")
+      IO.println (s!"{label} scheduled delivery /s earliest {mean fun t =>
+        t.gapRates.scheduledValue-t.gapRates.other} " ++
+        s!"combined {mean fun t => t.gapRates.restricted-t.gapRates.other+t.gapRates.priceSlack} " ++
+        s!"unused {mean (·.gapRates.priceSlack)} error cap {mean (·.gapRates.errorCap)}")
       IO.println (s!"{label} play/mute forecast at request /s " ++
         s!"muted {mean (·.forecast.missing)} actual {mean (·.result.muted)} " ++
         s!"entry ceiling {mean (·.forecast.starts)} actual {mean (·.gapRates.entries)} " ++

@@ -230,6 +230,165 @@ theorem receiver_step_limit_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → B
 
 end Regulation
 
+namespace Gap
+
+/-- Unsettled credit immediately before a slot. This state uses only
+the ordered past of the supplied mask, including across handovers. -/
+def credit (m d : ℝ) (closed : ℕ → Bool) : ℕ → ℝ
+  | 0 => 0
+  | k+1 => (gapAdvance m d (closed k) (credit m d closed k)).2
+
+def settlement (m d : ℝ) (closed : ℕ → Bool) (k : ℕ) : ℝ :=
+  (gapAdvance m d (closed k) (credit m d closed k)).1
+
+def orderedCost (m d : ℝ) (closed : ℕ → Bool) (N : ℕ) :=
+  ∑ k ∈ range N, settlement m d closed k
+
+variable {m d : ℝ}
+
+private theorem advance_eq (z : Bool) (u : ℝ) :
+    gapAdvance m d z u = if z then (m+u,0) else (0,min d (u+m)) := rfl
+
+theorem credit_mem (hm : 0 ≤ m) (hd : 0 ≤ d) (a : ℕ → Bool) (k : ℕ) :
+    credit m d a k ∈ Set.Icc 0 d := by
+  induction k with
+  | zero => exact ⟨le_rfl,hd⟩
+  | succ k h =>
+    rw [credit,advance_eq]
+    split
+    · exact ⟨le_rfl,hd⟩
+    · exact ⟨le_min hd (add_nonneg h.1 hm),min_le_left ..⟩
+
+/-- At a cut, the interaction between the two sides is the smaller
+of the accumulated credit and the premium for entering in play. -/
+private theorem advance_balance (z : Bool) {u v : ℝ}
+    (hu : u ∈ Set.Icc 0 d) (hv : v ∈ Set.Icc 0 d) :
+    let a := gapAdvance m d z u
+    let b := gapStep m d z v
+    a.1 + min a.2 v = b.1 + min u b.2 := by
+  have hb : gapStep m d z v = if z then (m,d) else (min m v,max 0 (v-m)) := rfl
+  simp only [advance_eq,hb]
+  split
+  · rw [min_eq_left hv.1,min_eq_left hu.2,add_zero]
+  · rw [zero_add,min_assoc,min_eq_right ((min_le_right _ _).trans hv.2)]
+    rcases le_total v m with h | h
+    · rw [min_eq_right (show v ≤ u+m by linarith only [h,hu.1]),min_eq_right h,
+        max_eq_left (sub_nonpos.mpr h),min_eq_right hu.1,add_zero]
+    · rw [min_eq_left h,max_eq_right (sub_nonneg.mpr h)]
+      rcases le_total u (v-m) with h' | h'
+      · rw [min_eq_left (show u+m ≤ v by linarith only [h']),min_eq_left h',add_comm]
+      · rw [min_eq_right (show v ≤ u+m by linarith only [h']),min_eq_right h']
+        ring
+
+/-- The same two numbers per mask suffice for an arbitrary prefix.
+There is no terminal fee for an open run, even at a command change. -/
+theorem orderedCost_eq (hm : 0 ≤ m) (hd : 0 ≤ d) (a : ℕ → Bool) (N : ℕ) :
+    orderedCost m d a N = optimum m d a N := by
+  let V (k : ℕ) := (scan m d a k (N-k)).1 + min (credit m d a k) (premium m d a N k)
+  have h0 : V 0 = optimum m d a N := by
+    simp only [V,credit,min_eq_left (premium_mem a N hm hd 0).1,add_zero,Nat.sub_zero,optimum]
+  have hn : V N = 0 := by
+    simp only [V,premium,tsub_self,scan,min_eq_right (credit_mem hm hd a N).1,add_zero]
+  have step : ∀ k ∈ range N, settlement m d a k = -(V (k+1) - V k) := by
+    intro k hk
+    have h : N-k = N-(k+1)+1 := by have := mem_range.mp hk; omega
+    have e := advance_balance (m := m) (a k) (credit_mem hm hd a k) (premium_mem a N hm hd (k+1))
+    simp only [V,premium,h,scan,credit,settlement] at e ⊢
+    linarith only [e]
+  rw [orderedCost,sum_congr rfl step,sum_neg_distrib,sum_range_sub,h0,hn,zero_sub,neg_neg]
+
+private theorem credit_antitone (hm : 0 ≤ m) (hd : 0 ≤ d) {a b : ℕ → Bool}
+    (hab : ∀ i, a i → b i) (k : ℕ) : credit m d b k ≤ credit m d a k := by
+  induction k with
+  | zero => exact le_rfl
+  | succ k ih =>
+    by_cases h : b k
+    · simpa only [credit,advance_eq,h,↓reduceIte] using (credit_mem hm hd a (k+1)).1
+    · have h' : ¬ a k := fun x => h (hab k x)
+      simp only [credit,advance_eq,h,h']
+      exact min_le_min le_rfl (add_le_add ih le_rfl)
+
+/-- Price only closures present in a and absent in b. A closure in
+either history exhausts the common credit. Consecutive differences
+therefore cost at most one interruption between them. -/
+def changeCost (m d : ℝ) (a b : ℕ → Bool) (N : ℕ) :=
+  ∑ k ∈ range N, if a k && !b k then settlement m d (fun i => a i || b i) k else 0
+
+theorem orderedCost_le (hm : 0 ≤ m) (hd : 0 ≤ d) (a b : ℕ → Bool) (N : ℕ) :
+    orderedCost m d a N ≤ orderedCost m d b N + changeCost m d a b N := by
+  let z := fun i => a i || b i
+  have hb : ∀ i, b i → z i := fun i h => by simp only [z,h,Bool.or_true]
+  refine le_trans (b := orderedCost m d z N) ?_ ?_
+  · rw [orderedCost_eq hm hd,orderedCost_eq hm hd]
+    exact optimum_mono N hm hd fun k h => by simp only [z,h,Bool.true_or]
+  unfold orderedCost changeCost
+  rw [← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  have h := credit_antitone hm hd hb k
+  change settlement m d z k ≤ settlement m d b k +
+    if a k && !b k then settlement m d z k else 0
+  cases ha : a k <;> cases hb' : b k <;>
+    simp only [settlement,advance_eq,z,ha,hb',Bool.not_true,Bool.not_false,Bool.and_true,
+      Bool.and_false,Bool.false_or,Bool.true_or,Bool.false_eq_true,↓reduceIte,zero_add,
+      add_zero,add_le_add_iff_left,le_refl] at h ⊢
+  all_goals exact h
+
+/-- Both directions spend disjoint parts of a single play/mute
+budget. A new interruption can only be charged on leaving a slot
+which was open under both tests. The first slot is free of breaks. -/
+theorem changeCost_add_le (hm : 0 ≤ m) (hd : 0 ≤ d) (a b : ℕ → Bool) (N : ℕ) :
+    let diff := fun k => a k != b k
+    let entry := fun k => previous (fun i => !(a i || b i)) k && diff k
+    changeCost m d a b N + changeCost m d b a N ≤
+      min (m*N) (m*occurrences N diff + d*occurrences N entry) := by
+  intro diff entry
+  let z := fun i => a i || b i
+  have hz : (fun i => b i || a i) = z := funext fun i => Bool.or_comm ..
+  have eq : changeCost m d a b N + changeCost m d b a N =
+      ∑ k ∈ range N, if diff k then settlement m d z k else 0 := by
+    rw [changeCost,changeCost,hz,← sum_add_distrib]
+    refine sum_congr rfl fun k _ => ?_
+    change (if a k && !b k then settlement m d z k else 0) + _ = _
+    dsimp only [diff]
+    by_cases ha : a k <;> by_cases hb : b k <;> simp [ha,hb]
+  rw [eq]
+  refine le_min ?_ ?_
+  · refine le_trans (b := orderedCost m d z N) (sum_le_sum fun k _ => ?_) ?_
+    · split
+      · exact le_rfl
+      · rw [settlement,advance_eq]
+        split
+        · exact add_nonneg hm (credit_mem hm hd z k).1
+        · exact le_rfl
+    rw [orderedCost_eq hm hd]
+    have h := optimum_le z N hm hd (x := fun _ => false) ⟨rfl,fun _ _ _ => rfl⟩
+    simpa [paid,charge,mul_comm] using h
+  rw [occurrences,occurrences,mul_sum,mul_sum,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  have hk : credit m d z k ≤ if previous (fun i => !z i) k then d else 0 := by
+    cases k with
+    | zero => exact le_rfl
+    | succ i =>
+      rw [previous]
+      cases h : z i with
+      | true => rw [credit,advance_eq,h]; exact le_rfl
+      | false => exact (credit_mem hm hd z _).2
+  change (if diff k then settlement m d z k else 0) ≤
+    m*(if diff k then 1 else 0) + d*(if previous (fun i => !z i) k && diff k then 1 else 0)
+  cases h : diff k with
+  | false => simp
+  | true =>
+    have hclosed : z k := by
+      dsimp only [diff] at h
+      dsimp only [z]
+      cases h₁ : a k <;> cases h₂ : b k <;> simp [h₁,h₂] at h ⊢
+    simp only [settlement,advance_eq,hclosed,Bool.and_true,↓reduceIte,mul_one]
+    cases hs : previous (fun i => !z i) k <;>
+      simp only [hs,Bool.false_eq_true,↓reduceIte,mul_one,mul_zero,add_le_add_iff_left] at hk ⊢
+    all_goals exact hk
+
+end Gap
+
 section Handover
 
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -634,6 +793,229 @@ theorem estimatedServiceRate_posterior (handover : Fin R → ℕ → ℕ) :
     serviceExcessRate dep la c (kn := kn) := by
   rw [serviceExcessRate_eq dep la c hk]
   simp only [estimatedServiceRate,slotEstimate_posterior,receiverLossPrefix_integral]
+
+/-- Only the delivery test is exchanged. Keep late callbacks, stale
+clocks, failed admission, timing, buffer and restart rejections in
+their original slots. The grid receipt test may require a later
+arrival. It is a price of a recorded action, never an observation. -/
+def gridClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  (receiverClosed dep la c hk p r k && !missingWindow dep la c hk p r k) ||
+    !(outputService dep la c hk p r k).grid
+
+/-- For a remote speaker the differences are precisely early requests
+and the slack that would turn a grid miss into an actual play. A
+timing rejection cannot collect that slack. -/
+theorem gridClosed_remote (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (hr : dep.host r ≠ dep.sender) :
+    let a := receiverClosed dep la c hk p r k
+    let b := gridClosed dep la c hk p r k
+    let s := outputService dep la c hk p r k
+    (a && !b).toNat = s.early ∧ (b && !a).toNat = (if a then 0 else s.slack) := by
+  have h : missingWindow dep la c hk p r k → receiverClosed dep la c hk p r k := by
+    intro h
+    rw [receiverClosed,(missingWindow_iff dep la c hk p r k).mp h]
+    rfl
+  simp only [gridClosed,missingWindow,ite_eq_right hr] at h ⊢
+  generalize outputService dep la c hk p r k = s at *
+  generalize receiverClosed dep la c hk p r k = a at *
+  rcases s with ⟨g,t,i⟩
+  cases a <;> cases g <;> cases t <;> first | exact ⟨rfl,rfl⟩ | exact absurd (h rfl) Bool.false_ne_true
+
+/-- Check the same grid-priced requests by the earliest callback
+permitted by the hardware contract and the physical clock envelope. -/
+def floorClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  (receiverClosed dep la c hk p r k && !missingWindow dep la c hk p r k) ||
+    decide (0 < (scheduledService dep la c hk p r k).upper)
+
+theorem floorClosed_of_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : receiverClosed dep la c hk p r k) : floorClosed dep la c hk p r k := by
+  rw [floorClosed,h,Bool.true_and]
+  by_cases h' : missingWindow dep la c hk p r k
+  · have ht : (outputCheck dep la c hk p r k).delivery = 1 := by
+      rw [(missingWindow_iff dep la c hk p r k).mp h']
+      rfl
+    have he : 0 < (scheduledService dep la c hk p r k).upper :=
+      lt_of_lt_of_le (show 0 < (outputCheck dep la c hk p r k).delivery by rw [ht]; exact Nat.zero_lt_one)
+        ((outputService_delivery_bounds dep la c hk p r k).2.trans
+          (outputService_le_scheduled dep la c hk p r k))
+    rw [decide_eq_true he,Bool.or_true]
+  · rw [Bool.eq_false_iff.mpr h',Bool.not_false,Bool.true_or]
+
+omit [Fintype H] [DecidableEq H] pop in
+/-- Use the better upper price on each complete prefix. The hardware
+test is one-sided. Its error is confined to additional closures.
+The grid test can err both ways but needs a surcharge only for
+closures that it failed to predict. -/
+private theorem ordered_interval {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    (a b u : ℕ → Bool) (N : ℕ) (hu : ∀ k, a k → u k) :
+    min (Gap.orderedCost m d b N + Gap.changeCost m d a b N)
+      (Gap.orderedCost m d u N) - Gap.optimum m d a N ∈
+      Set.Icc 0 (min (Gap.changeCost m d a b N + Gap.changeCost m d b a N)
+        (Gap.changeCost m d u a N)) := by
+  rw [← Gap.orderedCost_eq hm hd]
+  have hlu : Gap.orderedCost m d a N ≤ Gap.orderedCost m d u N := by
+    rw [Gap.orderedCost_eq hm hd,Gap.orderedCost_eq hm hd]
+    exact Gap.optimum_mono N hm hd hu
+  refine ⟨sub_nonneg.mpr (le_min (Gap.orderedCost_le hm hd a b N) hlu),le_min ?_ ?_⟩
+  · refine (sub_le_sub (min_le_left ..) le_rfl).trans ?_
+    linarith only [Gap.orderedCost_le hm hd b a N]
+  · exact (sub_le_sub (min_le_right ..) le_rfl).trans
+      (sub_le_iff_le_add'.mpr (Gap.orderedCost_le hm hd u a N))
+
+/-- Value the selected deadlines at the actual source positions and
+speed-limited fallback requests. Keep short starts and integer skips
+on the implemented trajectory. The two deadline prices share them. -/
+def deadlineService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let a := receiverClosed dep la c hk p r
+  let b := gridClosed dep la c hk p r
+  let w := unifiedWorld dep p
+  let f := (S).plays w la r
+  let m : ℝ := c.missed
+  let d : ℝ := c.discontinuities
+  let grid := Gap.orderedCost m d b K + Gap.changeCost m d a b K
+  let scheduled := Gap.orderedCost m d (floorClosed dep la c hk p r) K
+  min grid scheduled - Gap.optimum m d (callbackClosed (w.speaker r)) K +
+    Gap.shortRuns a K m d (Gap.state f) + m * Gap.skips K f
+
+def deadlineWidth (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let a := receiverClosed dep la c hk p r
+  let b := gridClosed dep la c hk p r
+  let m : ℝ := c.missed
+  let d : ℝ := c.discontinuities
+  min (Gap.changeCost m d a b K + Gap.changeCost m d b a K)
+    (Gap.changeCost m d (floorClosed dep la c hk p r) a K)
+
+/-- An exact controller-dependent error interval for the service
+component removed by betweenLoss_le_receiver. No payment per window.
+Agreement kills both directions of the transfer. -/
+theorem deadlineService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    deadlineService dep la c hk p r K - receiverLossAt dep la c hk p r K ∈
+      Set.Icc 0 (deadlineWidth dep la c hk p r K) := by
+  have h := ordered_interval c.missed.coe_nonneg c.discontinuities.coe_nonneg
+    (receiverClosed dep la c hk p r) (gridClosed dep la c hk p r) (floorClosed dep la c hk p r) K
+    (floorClosed_of_closed dep la c hk p r)
+  simpa only [deadlineService,receiverLossAt,opportunityLoss,deadlineWidth,
+    add_sub_add_right_eq_sub,sub_sub_sub_cancel_right] using h
+
+def deadlineRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (deadlineService dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+
+def deadlineErrorRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (deadlineWidth dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+
+/-- Full-prior comparison on the same prefix and sample counts.
+A positive density of deadline errors remains a rate term. -/
+theorem deadlineRate_bounds :
+    deadlineRate dep la c hk ∈ Set.Icc (serviceExcessRate dep la c (kn := kn))
+      (serviceExcessRate dep la c (kn := kn) + deadlineErrorRate dep la c hk) := by
+  constructor
+  · rw [serviceExcessRate_eq dep la c hk]
+    exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+        ENNReal.ofReal_le_ofReal (sub_nonneg.mp (deadlineService_bounds dep la c hk p r _).1)) _) _)
+  unfold deadlineRate serviceExcessRate deadlineErrorRate
+  refine le_trans ?_ (longRun_add_le _ _)
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_left (serviceExcess_measurable dep la c (kn := kn) t)]
+  refine lintegral_mono fun p => ?_
+  refine le_trans ?_ (add_le_add (serviceExcess_bounds dep la c hk t p).1 le_rfl)
+  unfold receiverLossPrefix
+  rw [← mul_add,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  have h := (deadlineService_bounds dep la c hk p r (speakerSampleCount dep p r t)).2
+  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp h)).trans (ENNReal.ofReal_add_le ..)
+
+/-- Even perfectly alternating deadline errors cannot cost more
+than muting the whole prefix. No assumption on the clock phase,
+feedback latency, connectivity or availability of receiver data. -/
+theorem deadlineErrorRate_le :
+    deadlineErrorRate dep la c hk ≤
+      ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp maxClockLogRate) := by
+  let z : CodedSolution H R Unit := CodedSolution.silence
+  refine le_trans (b := z.avgExpectedCost unifiedMeasure (unifiedWorld dep) la c)
+    ?_ (unified_silence_avgExpectedCost_le dep la c)
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun p => ?_
+  let w := unifiedWorld dep p
+  have hsil : z.plays w la = fun _ _ => none :=
+    funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k
+  rw [hsil,world_accruedCost_none_eq]
+  unfold World.accruedOutputs
+  simp_rw [← speakerSampleCount_eq_tsum]
+  rw [mul_left_comm (c.missed : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  have h := (Gap.changeCost_add_le c.missed.coe_nonneg c.discontinuities.coe_nonneg
+    (receiverClosed dep la c hk p r) (gridClosed dep la c hk p r)
+    (speakerSampleCount dep p r t)).trans (min_le_left ..)
+  refine (ENNReal.ofReal_le_ofReal ((min_le_left _ _).trans h)).trans_eq ?_
+  rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
+
+/-- The part of the schedule charge in excess of actual delivery
+failures. A local receipt tied with a request can count here. -/
+def deadlineExtra (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℕ :=
+  (scheduledService dep la c hk p r k).upper - (outputCheck dep la c hk p r k).delivery
+
+private theorem extra_pos (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (hu : floorClosed dep la c hk p r k) (ha : receiverClosed dep la c hk p r k = false) :
+    0 < deadlineExtra dep la c hk p r k := by
+  rw [floorClosed,ha,Bool.false_and,Bool.false_or,decide_eq_true_eq] at hu
+  have hz : (outputCheck dep la c hk p r k).delivery = 0 := by
+    rw [receiverClosed] at ha
+    cases hv : outputCheck dep la c hk p r k with
+    | fresh q =>
+      cases q with
+      | none => rfl
+      | some y => rw [hv] at ha; contradiction
+    | _ => rfl
+  rw [deadlineExtra,hz,Nat.sub_zero]
+  exact hu
+
+/-- A conservative count-only bound. The ordered comparison additionally
+refunds the credit already spent by neighboring closures. -/
+theorem deadlineWidth_le_extra (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    deadlineWidth dep la c hk p r K ≤
+      ((c.missed : ℝ) + c.discontinuities) *
+        ∑ k ∈ range K, (deadlineExtra dep la c hk p r k : ℝ) := by
+  unfold deadlineWidth
+  refine (min_le_right ..).trans ?_
+  rw [Gap.changeCost,mul_sum]
+  refine sum_le_sum fun k _ => ?_
+  split
+  · rename_i h
+    obtain ⟨hu,ha⟩ := Bool.and_eq_true_iff.mp h
+    have hx := extra_pos dep la c hk p r k hu (by simpa only [Bool.not_eq_true'] using ha)
+    have h1 : (1 : ℝ) ≤ deadlineExtra dep la c hk p r k := by exact_mod_cast (Nat.succ_le_of_lt hx)
+    refine le_trans ?_ (le_mul_of_one_le_right (add_nonneg c.missed.coe_nonneg
+      c.discontinuities.coe_nonneg) h1)
+    simp only [Gap.settlement,Gap.advance_eq,hu,Bool.true_or,↓reduceIte]
+    exact add_le_add le_rfl (Gap.credit_mem c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _).2
+  · exact mul_nonneg (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg)
+      (Nat.cast_nonneg _)
+
+/-- No repeated fee for rolling the command history. In particular
+sublinear expected extra closures give zero transfer error. The full
+prior rate of those extra closures is still a quantity to bound. -/
+theorem deadlineErrorRate_le_extra :
+    deadlineErrorRate dep la c hk ≤
+      ((c.missed + c.discontinuities : ℝ≥0) : ℝ≥0∞) * inputRate dep (deadlineExtra dep la c hk) := by
+  let fee := c.missed + c.discontinuities
+  unfold inputRate
+  refine le_trans ?_ (longRun_const_mul_le (a := (fee : ℝ≥0∞)) ENNReal.coe_ne_top _)
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine lintegral_mono fun p => ?_
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+    mul_left_comm (fee : ℝ≥0∞),mul_sum _ _ (fee : ℝ≥0∞)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  have h := deadlineWidth_le_extra dep la c hk p r (speakerSampleCount dep p r t)
+  refine (ENNReal.ofReal_le_ofReal h).trans_eq ?_
+  rw [ENNReal.ofReal_mul (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg),
+    ← NNReal.coe_add,ENNReal.ofReal_coe_nnreal,← Nat.cast_sum,ENNReal.ofReal_natCast, Nat.cast_sum]
+  rfl
 
 end Handover
 end Unisono.Solutions.Tight.Bellman

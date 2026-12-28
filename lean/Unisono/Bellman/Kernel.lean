@@ -20,6 +20,13 @@ The optional terminal break outside the window is accounted separately. -/
 def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
   if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
 
+/-- Value an ordered availability history in one pass. The outstanding
+credit is the smaller of the price of ending playback and the value of
+the open run so far. Only a forced mute settles this credit. Return
+the incremental cost and the credit to carry across the next boundary. -/
+def gapAdvance (miss stop : K) (closed : Bool) (credit : K) : K × K :=
+  if closed then (sAdd miss credit, s0) else (s0, sMin stop (sAdd credit miss))
+
 /-- The causal version takes a *forecast* of the extra continuation
 cost. An already playing device never benefits from a voluntary break
 in this relaxation. Ties favor playback. -/
