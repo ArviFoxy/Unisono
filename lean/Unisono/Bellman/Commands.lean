@@ -381,7 +381,7 @@ def commandState (p : UnifiedSpace H R) (r : Fin R) : ℕ → Bool
     let h := dep.host r
     ((S) h (((S).states (W p) la (n+1)).views h)).plays k |>.isSome
 
-private theorem commandState_at_request (p : UnifiedSpace H R) (r : Fin R) {b k : ℕ}
+theorem commandState_at_request (p : UnifiedSpace H R) (r : Fin R) {b k : ℕ}
     (hmem : k ∈ ((W p).speaker r).block b) :
     let w := W p
     let d := w.speaker r

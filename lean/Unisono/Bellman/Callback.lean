@@ -1,15 +1,18 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Availability
+public import Unisono.Bellman.Commands
 public import Unisono.Bellman.Refresh
 import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+import Mathlib.Algebra.Order.Chebyshev
 
 /-!
 # Playback credit at a callback
 
 Use the first decision and the cache at the request. A positive check
 covers the velocity range of every subsequent regulated sample. Charge
-all unverified slots and only the callbacks that can contain a gap.
+all unverified slots, but charge interruptions only where an offer was
+possible. The boundary price separates missing commands from failures
+despite a command, using the posterior given earlier commands.
 The actual device deadline is applied outside the receiver.
 -/
 
@@ -283,6 +286,79 @@ theorem proposed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
         exact Option.isSome_iff_exists.mpr ⟨y,hy⟩
   · contradiction
 
+/-- Up to the first accepted sample the live state equals the incoming
+state. Consequently the fixed-state test detects exactly the blocks
+that issue at least one command. -/
+private theorem no_offer {u : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
+    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ)
+    (start len : ℕ) (init : Option (PlayMemory ℝ)) :
+    ((List.range' start len).any fun k =>
+      (playSampleStep u ctrl (g k init) (t k) init k).2.isSome) = false ↔
+    ∀ j < len, playAt (foldPlayStep u ctrl g t (init,[]) (List.range' start len)).2.reverse
+      (start+j) = none := by
+  let last := runPlayStep u ctrl g t start init
+  let out (j : ℕ) (q : Option (PlayMemory ℝ)) :=
+    (playSampleStep u ctrl (g (start+j) q) (t (start+j)) q (start+j)).2
+  have same (j : ℕ) (h : ∀ i < j, out i init = none ∨ out i (last i) = none) :
+      last j = init := by
+    induction j with
+    | zero => rfl
+    | succ j ih =>
+      have he := ih fun i hi => h i (Nat.lt_succ_of_lt hi)
+      have hn := h j (Nat.lt_succ_self _)
+      rw [he,or_self] at hn
+      have hp := (playSampleStep_props (ctrl := ctrl) hu (g (start+j) init)
+        (t (start+j)) init (start+j)).1
+      unfold out at hn
+      rw [hn] at hp
+      change (playSampleStep u ctrl (g (start+j) (last j)) (t (start+j)) (last j) (start+j)).1 = _
+      rw [he]
+      exact hp
+  have first : ((List.range' start len).any fun k =>
+      (playSampleStep u ctrl (g k init) (t k) init k).2.isSome) = false ↔
+      ∀ j < len, out j init = none := by
+    rw [Bool.eq_false_iff,ne_eq,List.any_eq_true]
+    constructor
+    · intro hn j hj
+      cases he : out j init with
+      | none => rfl
+      | some x => exact False.elim (hn ⟨start+j,List.mem_range'_1.mpr (by omega),
+          Option.isSome_iff_exists.mpr ⟨x,he⟩⟩)
+    · rintro h ⟨k,hk,hs⟩
+      obtain ⟨hlo,hhi⟩ := List.mem_range'_1.mp hk
+      have hm := h (k-start) (by omega)
+      unfold out at hm
+      rw [Nat.add_sub_cancel' hlo] at hm
+      rw [hm] at hs
+      contradiction
+  obtain ⟨_,ls,he,_,hp⟩ := foldPlayStep_range' u ctrl g t start len init []
+  rw [first,he,List.reverse_nil,List.nil_append]
+  constructor
+  · intro h j hj
+    rw [hp j hj]
+    change out j (last j) = none
+    rw [same j (fun i hi => Or.inl (h i (hi.trans hj)))]
+    exact h j hj
+  · intro h j hj
+    have hn (i : ℕ) (hi : i < len) : out i (last i) = none := (hp i hi).symm.trans (h i hi)
+    rw [← same j (fun i hi => Or.inr (hn i (hi.trans hj)))]
+    exact hn j hj
+
+theorem callbackOffer_false_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (k len : ℕ) (rep : ℝ)
+    (hu : 0 ≤ p.knobs.speedBound) :
+    callbackOffer cfg p h st now r (stepAskedOrig1 cfg p st now r (List.range' k len) rep) k len =
+      false ↔ ∀ j < len, playAt (stepAsked cfg p h st now r (List.range' k len) rep).plays
+        (k+j) = none := by
+  have eq := stepAsked_eq_foldPlayStep cfg p h st now r (List.range' k len) rep
+  dsimp only at eq
+  cases hs : syncIsFresh cfg p.knobs h st now <;> cases hf : stepAskedFenceOk cfg p h st now <;>
+    cases hc : st.capRef <;>
+    simp only [callbackOffer,hs,hf,hc,Bool.false_and,Bool.true_and,Bool.false_eq_true,↓reduceIte] at eq ⊢
+  all_goals first
+    | rw [eq.2]; exact no_offer hu _ _ _ _ _ _
+    | rw [eq.2]; exact iff_of_true trivial fun _ _ => rfl
+
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
   (p : UnifiedSpace H R) (r : Fin R)
@@ -378,9 +454,6 @@ def uncovered (K : ℕ) : ℕ :=
 
 def blockCount (bs K : ℕ) : ℕ := if K = 0 then 0 else (K-1)/bs + 1
 
-def failed (K : ℕ) : ℕ :=
-  ((range (blockCount B K)).filter fun b => ready dep la c hk p r b = false).card
-
 theorem mutes_le (K : ℕ) :
     ((range K).filter fun k => F k = none).card ≤ uncovered dep la c hk p r K := by
   apply card_le_card
@@ -411,32 +484,117 @@ private theorem block_mem (b j : ℕ) (hj : j < B) : b*B+j ∈ (D).block b := by
   rw [Nat.add_mul,one_mul]
   omega
 
+/-- A receiver input test. The memory used in every probe is the one
+at the start of the request. A late callback may still have offers. -/
+def offered (b : ℕ) : Bool :=
+  let host := dep.host r
+  let n := requestStep dep la c hk p r b
+  let st := tightHostStateAt dep la c kn (W) la host n
+  let now := ((W).clock host).read ((D).asked b)
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let orig := stepAskedOrig1 cfg tp st now r ((D).block b) ((D).reported b)
+  callbackOffer cfg tp host st now r orig (b*B) B
+
+/-- This event is identifiable from the receiver's local command bits,
+without observing physical callback deadlines. -/
+theorem offered_false_iff (b : ℕ) :
+    offered dep la c hk p r b = false ↔
+      ∀ j < B, commandState dep la c hk p r (b*B+j+1) = false := by
+  have hblk : (D).block b = List.range' (b*B) B := by
+    rw [outBlock_eq]
+    change List.range' (b*_) ((b+1)*dep.devBlockSize (some (dep.device r)) - b*_) = _
+    rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
+  unfold offered
+  dsimp only
+  rw [hblk,callbackOffer_false_iff _ _ _ _ _ _ _ _ _ hk.speedBound_nonneg]
+  apply forall_congr'
+  intro j
+  apply forall_congr'
+  intro hj
+  rw [commandState_at_request dep la c hk p r (block_mem dep p r b j hj)]
+  rw [hblk,Option.isSome_eq_false_iff,Option.isNone_iff_eq_none]
+
+private theorem silent (b j : ℕ) (hj : j < B) (he : offered dep la c hk p r b = false) :
+    F (b*B+j) = none := by
+  have h := congrFun (commandState_played dep la c hk p r) (b*B+j+1)
+  rw [Gap.state,(offered_false_iff dep la c hk p r b).mp he j hj,Bool.false_and] at h
+  exact Option.isNone_iff_eq_none.mp (Option.isSome_eq_false_iff.mp h)
+
+/-- Each uncertified callback has three separately priced risks.
+Its unverified slots can be silent. An internal interruption needs a
+possible start on this block. A boundary interruption needs an offer
+on the preceding block. -/
+inductive Exposure where
+  | slots
+  | inside
+  | entry
+  deriving DecidableEq
+
+instance : Fintype Exposure :=
+  ⟨{.slots,.inside,.entry},by intro e; cases e <;> simp⟩
+
+def exposed (e : Exposure) (b : ℕ) : Prop :=
+  ready dep la c hk p r b = false ∧ match e with
+    | .slots => True
+    | .inside => offered dep la c hk p r b = true
+    | .entry => b = 0 ∨ offered dep la c hk p r (b-1) = true
+
+def count (e : Exposure) (K : ℕ) : ℕ :=
+  ((range (blockCount B K)).filter (exposed dep la c hk p r e)).card
+
+def failed (K : ℕ) : ℕ := count dep la c hk p r .slots K
+
 local notation "cap" => refreshCapacity (c.missed : ℝ) c.discontinuities B
 
 private theorem entering_block (b : ℕ) :
     ∑ j ∈ range B, entering (F) (b*B+j) ≤
-      if ready dep la c hk p r b = false then cap+1 else 0 := by
-  split
-  · have h := breaks_per_callback dep la c hk p r b
-    generalize B = n at h ⊢
-    cases n with
-    | zero => simp only [range_zero,sum_empty]; exact Nat.zero_le _
-    | succ n =>
+      (if exposed dep la c hk p r .inside b then cap else 0) +
+      (if exposed dep la c hk p r .entry b then 1 else 0) := by
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  cases hr : ready dep la c hk p r b with
+  | true =>
+    have hz : ∑ j ∈ range B, entering (F) (b*B+j) = 0 := by
+      refine sum_eq_zero fun j hj => ?_
+      have hp := played dep la c hk p r hr (block_mem dep p r b j (mem_range.mp hj))
+      generalize b*B+j = k at hp ⊢
+      cases k with
+      | zero => rfl
+      | succ k =>
+        rw [entering,unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+        exact ite_eq_right fun h => by simp [h.2] at hp
+    rw [hz]
+    exact Nat.zero_le _
+  | false =>
+    have eq : ∑ j ∈ range B, entering (F) (b*B+j) =
+        (∑ j ∈ range (B-1), discontinuityAt (F) (b*B+j)) + entering (F) (b*B) := by
+      conv_lhs => arg 1; rw [← Nat.sub_add_cancel hB]
       rw [sum_range_succ']
-      have hs := (sum_le_sum_of_subset (range_mono (Nat.le_succ n)) (f := fun j =>
-        discontinuityAt (F) (b*(n+1)+j))).trans h
-      exact Nat.add_le_add hs (entering_le _ _)
-  next ha =>
-    have hr : ready dep la c hk p r b := by simpa using ha
-    apply le_of_eq
-    refine sum_eq_zero fun j hj => ?_
-    have hp := played dep la c hk p r hr (block_mem dep p r b j (mem_range.mp hj))
-    generalize b*B+j = k at hp ⊢
-    cases k with
-    | zero => rfl
-    | succ k =>
-      rw [entering,unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
-      exact ite_eq_right fun h => by simp [h.2] at hp
+      rfl
+    rw [eq]
+    apply Nat.add_le_add
+    · split
+      · exact (sum_le_sum_of_subset (range_mono (Nat.sub_le B 1))).trans
+          (breaks_per_callback dep la c hk p r b)
+      next hn =>
+        have ho : offered dep la c hk p r b = false := Bool.eq_false_iff.mpr fun h => hn ⟨hr,h⟩
+        apply le_of_eq
+        refine sum_eq_zero fun j hj => ?_
+        have hs := silent dep la c hk p r b j ((mem_range.mp hj).trans_le (Nat.sub_le B 1)) ho
+        rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk,hs]
+        rfl
+    · split
+      · exact entering_le _ _
+      next hn =>
+        cases b with
+        | zero => exact False.elim (hn ⟨hr,Or.inl rfl⟩)
+        | succ b =>
+          have ho : offered dep la c hk p r b = false :=
+            Bool.eq_false_iff.mpr fun h => hn ⟨hr,Or.inr h⟩
+          have hs := silent dep la c hk p r b (B-1) (by omega) ho
+          rw [Nat.succ_mul,show b*B+B = b*B+(B-1)+1 by omega,entering,
+            unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk,hs]
+          exact le_rfl
 
 omit pop in
 private theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
@@ -454,9 +612,11 @@ private theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
 stop up to the proved refresh capacity inside it. Only the final exit
 is outside all counted blocks. -/
 theorem interruptions_le (K : ℕ) :
-    ∑ k ∈ range K, discontinuityAt (F) k ≤ failed dep la c hk p r K * (cap+1) + 1 := by
+    ∑ k ∈ range K, discontinuityAt (F) k ≤
+      count dep la c hk p r .inside K * cap + count dep la c hk p r .entry K + 1 := by
   have aux (n : ℕ) : ∑ k ∈ range (n*B), entering (F) k ≤
-      ∑ b ∈ range n, if ready dep la c hk p r b = false then cap+1 else 0 := by
+      ∑ b ∈ range n, ((if exposed dep la c hk p r .inside b then cap else 0) +
+        (if exposed dep la c hk p r .entry b then 1 else 0)) := by
     induction n with
     | zero => simp
     | succ n ih =>
@@ -465,7 +625,8 @@ theorem interruptions_le (K : ℕ) :
   have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
   have h := (sum_le_sum_of_subset (f := entering (F)) (range_mono (count_cover hB K))).trans
     (aux (blockCount B K))
-  rw [← sum_filter,sum_const,smul_eq_mul] at h
+  rw [sum_add_distrib,← sum_filter,← sum_filter,sum_const,sum_const,
+    smul_eq_mul,smul_eq_mul,mul_one] at h
   have he : ∑ k ∈ range K, discontinuityAt (F) k = ∑ k ∈ range (K+1), entering (F) k := by
     rw [sum_range_succ',entering,add_zero]
     rfl
@@ -482,7 +643,8 @@ open Unisono.Solutions.Adaptive.Unified (codedSolution_plays_capture_lt_out)
 the number of silent samples in a failed callback enters this price. -/
 def price (K : ℕ) : ℝ :=
   callbackRisk (c.missed : ℝ) c.discontinuities kn.speedBound B K
-    (uncovered dep la c hk p r K) (failed dep la c hk p r K)
+    (uncovered dep la c hk p r K) (count dep la c hk p r .inside K)
+    (count dep la c hk p r .entry K)
 
 /-- Initial lag, integer rounding and the exit break. This is paid
 once per entire prefix, independently of callback count. -/
@@ -523,7 +685,8 @@ theorem bill_le (K : ℕ) :
   let m : ℝ := c.missed
   let d : ℝ := c.discontinuities
   let a : ℝ := Real.exp maxClockLogRate * dep.rate * tightHardLatencyCap dep kn
-  let z := failed dep la c hk p r K * (refreshCapacity m d B + 1)
+  let z := count dep la c hk p r .inside K * refreshCapacity m d B +
+    count dep la c hk p r .entry K
   let q : ℝ := uncovered dep la c hk p r K
   let drift := (clockExcess + kn.speedBound) * K
   let stops := ∑ k ∈ range K, (discontinuityAt (F) k : ℝ)
@@ -592,21 +755,40 @@ local notation "cap" => refreshCapacity (c.missed : ℝ) c.discontinuities B
 /-- The contribution of one unchecked block. Charging all B outputs
 overcounts only the final partial block. -/
 def failurePrice : ℝ :=
-  callbackRisk (c.missed : ℝ) c.discontinuities 0 B 0 B 1
+  callbackRisk (c.missed : ℝ) c.discontinuities 0 B 0 B 1 1
 
 omit pop [Fintype H] [DecidableEq H] in
 theorem failurePrice_eq :
     failurePrice dep c r = (c.missed : ℝ)*(2*B) +
       ((c.missed : ℝ)+c.discontinuities)*((cap : ℝ)+1) := by
   change (c.missed : ℝ)*((↑(2*B) : ℝ) + ((clockExcess : ℝ)+0)*(↑(0 : ℕ) : ℝ)) +
-    ((c.missed : ℝ)+c.discontinuities)*(↑(1*(cap+1)) : ℝ) = _
+    ((c.missed : ℝ)+c.discontinuities)*(↑(1*cap+1) : ℝ) = _
   simp only [one_mul,Nat.cast_mul,Nat.cast_ofNat,Nat.cast_add,Nat.cast_one,Nat.cast_zero,
     mul_zero,add_zero]
 
+/-- Prices on the three input events. The unit added to the break
+price pays for rounding when a run resumes. -/
+def exposurePrice : Exposure → ℝ
+  | .slots => (c.missed : ℝ) * (2 * B)
+  | .inside => ((c.missed : ℝ) + c.discontinuities) * cap
+  | .entry => (c.missed : ℝ) + c.discontinuities
+
 omit pop [Fintype H] [DecidableEq H] in
-private theorem fee_nonneg : 0 ≤ failurePrice dep c r := by
-  rw [failurePrice_eq]
-  positivity
+private theorem exposure_nonneg (e : Exposure) : 0 ≤ exposurePrice dep c r e := by
+  cases e <;> simp only [exposurePrice] <;> positivity
+
+omit pop in
+private theorem sum_exposures (f : Exposure → ℝ) :
+    ∑ e, f e = f .slots + (f .inside + f .entry) := by
+  rw [show (univ : Finset Exposure) = {.slots,.inside,.entry} from rfl]
+  simp
+
+omit pop [Fintype H] [DecidableEq H] in
+theorem sum_exposurePrice :
+    ∑ e, ENNReal.ofReal (exposurePrice dep c r e) = ENNReal.ofReal (failurePrice dep c r) := by
+  rw [← ENNReal.ofReal_sum_of_nonneg (fun e _ => exposure_nonneg dep c r e),sum_exposures,
+    failurePrice_eq]
+  simp only [exposurePrice,mul_add,mul_one]
 
 theorem uncovered_le (K : ℕ) :
     uncovered dep la c hk p r K ≤ failed dep la c hk p r K * B := by
@@ -629,7 +811,10 @@ theorem uncovered_le (K : ℕ) :
   have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
   have h := (sum_le_sum_of_subset (f := f) (range_mono (count_cover hB K))).trans_eq
     (aux (blockCount B K))
-  simpa only [uncovered,failed,f,← sum_filter,sum_const,smul_eq_mul,mul_one] using h
+  have he : exposed dep la c hk p r .slots = (fun b => ready dep la c hk p r b = false) := by
+    funext b
+    simp only [exposed,and_true]
+  simpa only [uncovered,failed,count,he,f,← sum_filter,sum_const,smul_eq_mul,mul_one] using h
 
 omit pop in
 private theorem blockCount_step {bs : ℕ} (hb : 0 < bs) (K : ℕ) :
@@ -661,12 +846,12 @@ private theorem count_le {bs : ℕ} (hb : 0 < bs) {K A N : ℕ} (h : K ≤ A+N) 
     rw [Nat.succ_add]
     exact (blockCount_step hb _).trans (Nat.succ_le_succ ih)
 
-private theorem failed_le {K A N : ℕ} (h : K ≤ A+N) :
-    failed dep la c hk p r K ≤ failed dep la c hk p r N + A := by
+private theorem count_bound (e : Exposure) {K A N : ℕ} (h : K ≤ A+N) :
+    count dep la c hk p r e K ≤ count dep la c hk p r e N + A := by
   have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  let f : ℕ → ℕ := fun b => if ready dep la c hk p r b = false then 1 else 0
-  have he (M : ℕ) : failed dep la c hk p r M = ∑ b ∈ range (blockCount B M), f b := by
-    simp only [f,← sum_filter,sum_const,smul_eq_mul,mul_one,failed]
+  let f : ℕ → ℕ := fun b => if exposed dep la c hk p r e b then 1 else 0
+  have he (M : ℕ) : count dep la c hk p r e M = ∑ b ∈ range (blockCount B M), f b := by
+    simp only [f,← sum_filter,sum_const,smul_eq_mul,mul_one,count]
   rw [he,he]
   refine (sum_le_sum_of_subset (f := f) (range_mono (count_le hb h))).trans ?_
   rw [sum_range_add]
@@ -681,9 +866,9 @@ private theorem raw_le (t : Time) :
     let K := speakerSampleCount dep p r t
     let A := speakerSampleCount dep p r 0
     ENNReal.ofReal (price dep la c hk p r K) ≤
-      drift kn * (c.missed : ℝ≥0∞) * K +
-      ENNReal.ofReal (failurePrice dep c r) * A +
-      ENNReal.ofReal (failurePrice dep c r) * failed dep la c hk p r (sampleBudget dep t) := by
+      drift kn * (c.missed : ℝ≥0∞) * K + ENNReal.ofReal (failurePrice dep c r) * A +
+      ∑ e, ENNReal.ofReal (exposurePrice dep c r e) *
+        count dep la c hk p r e (sampleBudget dep t) := by
   intro K A
   let m : ℝ := c.missed
   let d : ℝ := c.discontinuities
@@ -691,84 +876,252 @@ private theorem raw_le (t : Time) :
   have hg : 0 ≤ g := add_nonneg (by
     rw [clockExcess_real]
     exact sub_nonneg.mpr (Real.one_le_exp (by norm_num [maxClockLogRate]))) hk.speedBound_nonneg
-  have hf := fee_nonneg dep c r
   have hm := c.missed.coe_nonneg
   have hu : (uncovered dep la c hk p r K : ℝ) ≤ (failed dep la c hk p r K : ℝ) * B := by
     exact_mod_cast uncovered_le dep la c hk p r K
-  have h₁ : price dep la c hk p r K ≤ g*m*K + failurePrice dep c r * failed dep la c hk p r K := by
-    rw [failurePrice_eq]
+  have h₁ : price dep la c hk p r K ≤ g*m*K +
+      ∑ e, exposurePrice dep c r e * count dep la c hk p r e K := by
+    rw [sum_exposures]
     change m*((↑(2*uncovered dep la c hk p r K) : ℝ) + g*K) +
-      (m+d)*(↑(failed dep la c hk p r K*(cap+1)) : ℝ) ≤ _
-    rw [Nat.cast_mul,Nat.cast_ofNat,Nat.cast_mul,Nat.cast_add,Nat.cast_one]
+      (m+d)*(↑(count dep la c hk p r .inside K*cap + count dep la c hk p r .entry K) : ℝ) ≤ _
+    simp only [exposurePrice,Nat.cast_mul,Nat.cast_ofNat,Nat.cast_add]
+    unfold failed at hu
     dsimp only [m,d]
     linarith only [mul_le_mul_of_nonneg_left hu hm]
-  have h₂ : (failed dep la c hk p r K : ℝ) ≤
-      A + (failed dep la c hk p r (sampleBudget dep t) : ℝ) := by
-    rw [add_comm]
-    exact_mod_cast failed_le dep la c hk p r (speaker_count_le_budget dep p r t)
-  have he := ENNReal.ofReal_le_ofReal (h₁.trans (add_le_add le_rfl
-    (mul_le_mul_of_nonneg_left h₂ hf)))
-  rw [mul_add,← add_assoc,ENNReal.ofReal_add (by positivity) (by positivity),
-    ENNReal.ofReal_add (by positivity) (by positivity),ENNReal.ofReal_mul (mul_nonneg hg hm),
-    ENNReal.ofReal_mul hg,ENNReal.ofReal_mul hf,ENNReal.ofReal_mul hf] at he
-  simpa only [drift,m,g,ENNReal.ofReal_natCast,ENNReal.ofReal_coe_nnreal] using he
+  have hn (e : Exposure) : 0 ≤ exposurePrice dep c r e * count dep la c hk p r e K :=
+    mul_nonneg (exposure_nonneg dep c r e) (Nat.cast_nonneg _)
+  refine (ENNReal.ofReal_le_ofReal h₁).trans ?_
+  rw [ENNReal.ofReal_add (by positivity) (sum_nonneg fun e _ => hn e),
+    ENNReal.ofReal_sum_of_nonneg (fun e _ => hn e), ENNReal.ofReal_mul (mul_nonneg hg hm),
+    ENNReal.ofReal_mul hg,ENNReal.ofReal_natCast,add_assoc,← sum_exposurePrice,
+    sum_mul,← sum_add_distrib]
+  refine add_le_add (by simp only [drift,g,ENNReal.ofReal_coe_nnreal,le_refl]) ?_
+  refine sum_le_sum fun e _ => ?_
+  rw [ENNReal.ofReal_mul (exposure_nonneg dep c r e),ENNReal.ofReal_natCast,← mul_add,add_comm (A : ℝ≥0∞)]
+  refine mul_le_mul_right ?_ _
+  exact_mod_cast count_bound dep la c hk p r e (speaker_count_le_budget dep p r t)
 
-/-- Marginal event under the full law. This also includes an untimely
-request. No output from this callback is used to define the event. -/
-def failureEvent (b : ℕ) : Set (UnifiedSpace H R) :=
-  {q | ready dep la c hk q r b = false}
+/-- Joint events under the full law, including late requests. The
+boundary event uses adjacent requests without assuming independence. -/
+def failureEvent (e : Exposure) (b : ℕ) : Set (UnifiedSpace H R) :=
+  {q | exposed dep la c hk q r e b}
 
-private def cover (b : ℕ) : UnifiedSpace H R → ℝ≥0∞ :=
-  (toMeasurable unifiedMeasure (failureEvent dep la c hk r b)).indicator 1
+section Prediction
 
-private theorem measurable_cover (b : ℕ) : Measurable (cover dep la c hk r b) :=
+/-- An offer in the previous callback is known from the command
+history strictly before the first command of the new block. -/
+def priorOffer (b : ℕ) : Set (UnifiedSpace H R) := {q | offered dep la c hk q r b}
+
+theorem priorOffer_observable (b : ℕ) :
+    MeasurableSet[commandInformation dep la c hk r ((b+1)*B)] (priorOffer dep la c hk r b) := by
+  let read := pastCommands dep la c hk r ((b+1)*B)
+  let ix (j : Fin B) : Fin ((b+1)*B + 1) := ⟨b*B+j.val+1,by rw [Nat.succ_mul]; omega⟩
+  let A := {v : Fin ((b+1)*B+1) → Bool | ∃ j, v (ix j) = true}
+  have he : priorOffer dep la c hk r b = read ⁻¹' A := by
+    ext q
+    change offered dep la c hk q r b = true ↔
+      ∃ j : Fin B, commandState dep la c hk q r (b*B+j.val+1) = true
+    constructor
+    · intro hp
+      by_contra hn
+      have hno := (offered_false_iff dep la c hk q r b).mpr fun j hj =>
+        Bool.eq_false_iff.mpr fun h => hn ⟨⟨j,hj⟩,h⟩
+      exact Bool.false_ne_true (hno.symm.trans hp)
+    · rintro ⟨j,hj⟩
+      cases he : offered dep la c hk q r b with
+      | true => rfl
+      | false =>
+        rw [(offered_false_iff dep la c hk q r b).mp he j j.isLt] at hj
+        contradiction
+  rw [he]
+  exact (comap_measurable read) (Set.to_countable A).measurableSet
+
+/-- No first command. The test excludes physical lateness: a proposal
+can miss the device deadline even when this bit is false. -/
+def firstMute (b : ℕ) : Set (UnifiedSpace H R) :=
+  {q | commandState dep la c hk q r (b*B+1) = false}
+
+private theorem mute_fails (b : ℕ) (h : p ∈ firstMute dep la c hk r b) :
+    ready dep la c hk p r b = false := by
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have hm := congrFun (commandState_played dep la c hk p r) (b*B+1)
+  change commandState dep la c hk p r (b*B+1) = false at h
+  rw [Gap.state,h,Bool.false_and] at hm
+  exact Bool.eq_false_iff.mpr fun hh =>
+    Bool.false_ne_true (hm.symm.trans (played dep la c hk p r hh (block_mem dep p r b 0 hB)))
+
+/-- Exact split of the actual boundary probability in the full-prior
+budget. One part is the Bayes prediction of a missing first command,
+restricted to histories where the previous callback could play.
+The remainder includes lateness and failed sweeps despite a command. -/
+theorem entry_probability (b : ℕ) :
+    let E := failureEvent dep la c hk r .entry (b+1)
+    unifiedMeasure E =
+      ENNReal.ofReal (∫ q in priorOffer dep la c hk r b,
+        commandPosterior dep la c hk r ((b+1)*B) q ∂unifiedMeasure) +
+      unifiedMeasure (E \ firstMute dep la c hk r (b+1)) := by
+  intro E
+  let A := priorOffer dep la c hk r b
+  let M := firstMute dep la c hk r (b+1)
+  let k := (b+1)*B
+  have hm : MeasurableSet M :=
+    measurableSet_eq_fun (commandState_measurable dep la c hk r (k+1)) measurable_const
+  have he : E ∩ M = A ∩ M := by
+    ext q
+    change (ready dep la c hk q r (b+1) = false ∧
+      (b+1 = 0 ∨ offered dep la c hk q r b = true)) ∧ q ∈ M ↔
+        offered dep la c hk q r b = true ∧ q ∈ M
+    exact ⟨fun h => ⟨h.1.2.resolve_left (Nat.succ_ne_zero b),h.2⟩,
+      fun h => ⟨⟨mute_fails dep la c hk q r (b+1) h.2,Or.inr h.1⟩,h.2⟩⟩
+  have hy : commandOutcome dep la c hk r k = M.indicator (fun _ => (1 : ℝ)) := by
+    funext q
+    simp only [commandOutcome,CommandRisk.outcome,M,firstMute,k,Set.indicator,
+      Set.mem_ofPred_eq,Bool.not_eq_true']
+  have hi := (commandOutcome_memLp dep la c hk r k).integrable (by norm_num)
+  rw [← measure_inter_add_sdiff E hm,he,commandPosterior,setIntegral_condExp
+    (commandInformation_le dep la c hk r k) hi (priorOffer_observable dep la c hk r b),
+    hy,setIntegral_indicator hm,setIntegral_const,smul_eq_mul,mul_one,ofReal_measureReal]
+
+/-- Error in probability units from using the command predictor at the
+start of the next callback. Multiply by the entry price to get cost. -/
+def entryError (b : ℕ) : ℝ :=
+  let k := (b+1)*B
+  Real.sqrt (mse (commandPosterior dep la c hk r k) (commandPrediction dep la c hk r k))
+
+/-- Sum the forecast errors at disjoint callback starts, not over
+overlapping suffixes. The one-off term in the squared mean tends to
+zero. The remaining ceiling can exceed one, in which case it is coarse. -/
+theorem entryError_sum_le (N : ℕ) :
+    let mass := commandMass dep kn
+    (∑ b ∈ range N, entryError dep la c hk r b)^2 ≤
+      (N : ℝ) * (commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * ↑(N*B+1) +
+        max (mass+1 : ℝ) (5 * commandScoreFactor mass)) := by
+  intro mass
+  let y := commandOutcome dep la c hk r
+  let z := commandPosterior dep la c hk r
+  let f := commandPrediction dep la c hk r
+  let score (k : ℕ) := mse (y k) (z k) + mse (z k) (f k)
+  have nn (k : ℕ) : 0 ≤ score k := add_nonneg
+    (integral_nonneg fun _ => sq_nonneg _) (integral_nonneg fun _ => sq_nonneg _)
+  have h₁ (b : ℕ) : entryError dep la c hk r b ^ 2 ≤ score ((b+1)*B) := by
+    unfold entryError
+    dsimp only
+    unfold mse
+    rw [Real.sq_sqrt (integral_nonneg fun _ => sq_nonneg _)]
+    exact le_add_of_nonneg_left (integral_nonneg fun _ => sq_nonneg _)
+  have h₂ : ∑ b ∈ range N, score ((b+1)*B) ≤ ∑ k ∈ range (N*B+1), score k := by
+    have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+    induction N with
+    | zero => rw [range_zero,sum_empty]; exact sum_nonneg fun k _ => nn k
+    | succ n ih =>
+      rw [sum_range_succ, sum_range_succ (n := (n+1)*B)]
+      refine add_le_add (ih.trans (sum_le_sum_of_subset_of_nonneg
+        (range_mono ?_) fun k _ _ => nn k)) le_rfl
+      rw [Nat.succ_mul]
+      omega
+  refine (sq_sum_le_card_mul_sum_sq (s := range N) (f := entryError dep la c hk r)).trans ?_
+  rw [card_range]
+  exact mul_le_mul_of_nonneg_left (((sum_le_sum fun b _ => h₁ b).trans h₂).trans
+    (commandPosterior_prefix dep la c hk r (N*B+1))) (Nat.cast_nonneg _)
+
+/-- The existing bounded-memory forecast can replace the posterior
+in the boundary price at the cost of its root mean squared error.
+The other failure events are unchanged. -/
+theorem entry_probability_online_le (b : ℕ) :
+    let k := (b+1)*B
+    let E := failureEvent dep la c hk r .entry (b+1)
+    let f := commandPrediction dep la c hk r k
+    unifiedMeasure E ≤
+      ENNReal.ofReal ((∫ q in priorOffer dep la c hk r b, f q ∂unifiedMeasure) +
+        entryError dep la c hk r b) + unifiedMeasure (E \ firstMute dep la c hk r (b+1)) := by
+  intro k E f
+  let z := commandPosterior dep la c hk r k
+  have hz : MemLp z 2 unifiedMeasure :=
+    (commandOutcome_memLp dep la c hk r k).condExp (by norm_num)
+  have hf := commandPrediction_memLp dep la c hk r k
+  have hdiff : MemLp (z - f) 2 unifiedMeasure := hz.sub hf
+  have hr := mean_le_rms (fun q => |z q - f q|) hdiff.abs
+  simp only [sq_abs] at hr
+  rw [entry_probability]
+  refine add_le_add (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp ?_)) le_rfl
+  rw [← integral_sub (hz.integrable (by norm_num) |>.restrict)
+    (hf.integrable (by norm_num) |>.restrict)]
+  refine (le_abs_self _).trans ?_
+  rw [← Real.norm_eq_abs]
+  refine (norm_integral_le_integral_norm _).trans ((setIntegral_le_integral
+    (hdiff.integrable (by norm_num)).norm (Eventually.of_forall fun _ => norm_nonneg _)).trans ?_)
+  simp only [Pi.sub_apply,Real.norm_eq_abs]
+  exact hr
+
+end Prediction
+
+private def cover (e : Exposure) (b : ℕ) : UnifiedSpace H R → ℝ≥0∞ :=
+  (toMeasurable unifiedMeasure (failureEvent dep la c hk r e b)).indicator 1
+
+private theorem measurable_cover (e : Exposure) (b : ℕ) : Measurable (cover dep la c hk r e b) :=
   measurable_const.indicator (measurableSet_toMeasurable _ _)
 
-private theorem failed_le_cover (K : ℕ) :
-    (failed dep la c hk p r K : ℝ≥0∞) ≤
-      ∑ b ∈ range (blockCount B K), cover dep la c hk r b p := by
-  rw [failed,← sum_boole]
+private theorem count_le_cover (e : Exposure) (K : ℕ) :
+    (count dep la c hk p r e K : ℝ≥0∞) ≤
+      ∑ b ∈ range (blockCount B K), cover dep la c hk r e b p := by
+  rw [count,← sum_boole]
   refine sum_le_sum fun b _ => ?_
   split
   next h =>
-    have hb : p ∈ failureEvent dep la c hk r b := h
+    have hb : p ∈ failureEvent dep la c hk r e b := h
     rw [cover,Set.indicator_of_mem (subset_toMeasurable unifiedMeasure _ hb)]
     rfl
   · exact zero_le
 
 local notation "speakerInv" => (R : ℝ≥0∞)⁻¹
 local notation "fee" i:max => ENNReal.ofReal (failurePrice dep c i)
+local notation "unitFee" i:max e:max => ENNReal.ofReal (exposurePrice dep c i e)
 local notation "lengthAt" i:max t:max =>
   blockCount (AlgConfig.outBlock (AlgConfig.ofDeployment dep) i) (sampleBudget dep t)
 
-/-- Deterministic number of marginal events for each speaker.
-The use of outer probabilities avoids assuming a measurable version of
-the chosen request state. No product of callback probabilities occurs. -/
+/-- A fixed number of input events for each speaker and horizon.
+Outer probabilities suffice even without measurability of readiness. -/
 def failureBudget (t : Time) : ℝ≥0∞ :=
-  speakerInv * ∑ i, fee i * ∑ b ∈ range (lengthAt i t),
-    unifiedMeasure (failureEvent dep la c hk i b)
+  speakerInv * ∑ i, ∑ e, unitFee i e * ∑ b ∈ range (lengthAt i t),
+    unifiedMeasure (failureEvent dep la c hk i e b)
+
+/-- The refinement only removes charges. It works at every horizon,
+for every choice of the six weights, with no assumptions on playback. -/
+theorem failureBudget_le (t : Time) :
+    failureBudget dep la c hk t ≤
+      speakerInv * ∑ i, fee i * ∑ b ∈ range (lengthAt i t),
+        unifiedMeasure {q | ready dep la c hk q i b = false} := by
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  rw [← sum_exposurePrice, sum_mul]
+  refine sum_le_sum fun e _ => mul_le_mul_right (sum_le_sum fun b _ => ?_) _
+  apply measure_mono
+  intro q h
+  exact h.1
 
 private def envelope (t : Time) (q : UnifiedSpace H R) : ℝ≥0∞ :=
-  speakerInv * ∑ i, fee i * ∑ b ∈ range (lengthAt i t), cover dep la c hk i b q
+  speakerInv * ∑ i, ∑ e, unitFee i e * ∑ b ∈ range (lengthAt i t), cover dep la c hk i e b q
 
 private theorem measurable_envelope (t : Time) :
     Measurable (envelope dep la c hk t) :=
-  measurable_const.mul (Finset.measurable_sum _ fun i _ => measurable_const.mul
-    (Finset.measurable_sum _ fun b _ => measurable_cover dep la c hk i b))
+  measurable_const.mul (Finset.measurable_sum _ fun i _ => Finset.measurable_sum _ fun e _ =>
+    measurable_const.mul (Finset.measurable_sum _ fun b _ => measurable_cover dep la c hk i e b))
 
 private theorem integral_envelope (t : Time) :
     (∫⁻ q, envelope dep la c hk t q ∂unifiedMeasure) = failureBudget dep la c hk t := by
-  have hm (i : Fin R) := Finset.measurable_sum (range (lengthAt i t))
-    (fun b _ => measurable_cover dep la c hk i b)
-  have hp (i : Fin R) : Measurable fun q =>
-      fee i * ∑ b ∈ range (lengthAt i t), cover dep la c hk i b q :=
-    measurable_const.mul (hm i)
+  have hm (i : Fin R) (e : Exposure) := Finset.measurable_sum (range (lengthAt i t))
+    (fun b _ => measurable_cover dep la c hk i e b)
+  have hp (i : Fin R) (e : Exposure) : Measurable fun q =>
+      unitFee i e * ∑ b ∈ range (lengthAt i t), cover dep la c hk i e b q :=
+    measurable_const.mul (hm i e)
+  have hs (i : Fin R) := Finset.measurable_sum univ (fun e _ => hp i e)
   unfold envelope failureBudget
-  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun i _ => hp i),
-    lintegral_finsetSum _ fun i _ => hp i]
+  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun i _ => hs i),
+    lintegral_finsetSum _ fun i _ => hs i]
   congr 1
   refine sum_congr rfl fun i _ => ?_
-  rw [lintegral_const_mul _ (hm i),lintegral_finsetSum _ fun b _ => measurable_cover dep la c hk i b]
+  rw [lintegral_finsetSum _ fun e _ => hp i e]
+  refine sum_congr rfl fun e _ => ?_
+  rw [lintegral_const_mul _ (hm i e),lintegral_finsetSum _ fun b _ => measurable_cover dep la c hk i e b]
   congr 1
   refine sum_congr rfl fun b _ => ?_
   unfold cover
@@ -793,7 +1146,7 @@ private theorem service_le_envelope (t : Time) :
   refine mul_le_mul_right (sum_le_sum fun i _ => (raw_le dep la c hk p i t).trans ?_) _
   exact add_le_add (add_le_add le_rfl (mul_le_mul_left (single_le_sum
     (f := fun j => fee j) (fun _ _ => zero_le) (mem_univ i)) _))
-    (mul_le_mul_right (failed_le_cover dep la c hk p i _) _)
+    (sum_le_sum fun e _ => mul_le_mul_right (count_le_cover dep la c hk p i e _) _)
 
 /-- Keep the four other charges on the same horizon as the failures.
 There is no presumption of their independence or separate convergence. -/

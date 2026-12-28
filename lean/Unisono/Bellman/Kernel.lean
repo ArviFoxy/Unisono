@@ -353,6 +353,22 @@ def callbackCheck (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
       | some x => callbackSweep cfg p h st r orig ref read start (len-1) x
   else .inactive
 
+/-- Can this callback start or continue a run? Up to its first accepted
+position the incoming playback memory cannot change. Test each slot
+with that same memory, without advancing the receiver or the device. -/
+def callbackOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (start len : Nat) : Bool :=
+  if syncIsFresh cfg p.knobs h st now && stepAskedFenceOk cfg p h st now then
+    match st.capRef with
+    | none => false
+    | some (ref, read, _) =>
+      let init := assocGet st.lastPlayed r none
+      (List.range' start len).any fun k =>
+        let g := guardedAt cfg p h st r orig ref read k init
+        let target := stepAskedTarget cfg p h st r orig ref read k
+        (playSampleStep p.knobs.speedBound p.playout g target init k).2.isSome
+  else false
+
 /-- Predicted saving per speaker-second. Latency and clock uncertainty
 share the same miss budget. The continuation still has to account for
 actual coverage, synchronization, changes of speed and breaks. -/
@@ -746,12 +762,11 @@ def refreshCapacity (m d : K) (block : Nat) : Nat :=
   if AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
   then min 2 block else block
 
-/-- Miss and break charge after eliminating individual playback samples.
-An uncertified callback can interrupt the preceding block and end runs
-of its own. Source progress also pays for extra skips on resumption.
-The initial latency and the final exit break are prefix terms only. -/
-def callbackRisk (m d u : K) (block slots uncovered failed : Nat) : K :=
-  let stops := AlgScalar.ofNat (failed * (refreshCapacity m d block + 1))
+/-- Breaks inside a block require an offer in that block. A break on
+entry requires an offer in the preceding block. Keep the two counts
+separate from uncovered slots and the one-off prefix charge. -/
+def callbackRisk (m d u : K) (block slots uncovered internal boundary : Nat) : K :=
+  let stops := AlgScalar.ofNat (internal * refreshCapacity m d block + boundary)
   let drift := sMul (sAdd clockExcess u) (AlgScalar.ofNat slots)
   sAdd (sMul m (sAdd (AlgScalar.ofNat (2 * uncovered)) drift)) (sMul (sAdd m d) stops)
 

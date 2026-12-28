@@ -3667,7 +3667,19 @@ structure CallbackAudit where
   switch : Nat := 0
   timing : Nat := 0
   credit : Nat := 0
+  empty : Nat := 0
+  afterEmpty : Nat := 0
+  prevEmpty : Bool := false
   deriving Inhabited
+
+/-- Treat the callback preceding the score window as possibly playing.
+This can only overcharge the first boundary. Late callbacks still
+participate in both counts, even though they earn no coverage. -/
+def CallbackAudit.record (a : CallbackAudit) (full empty : Bool) : CallbackAudit :=
+  { a with
+    empty := a.empty + (!full && empty).toNat
+    afterEmpty := a.afterEmpty + (!full && a.prevEmpty).toNat
+    prevEmpty := empty }
 
 def CallbackAudit.add (a : CallbackAudit) (test : RunCheck) (slots : Nat) : CallbackAudit :=
   match test with
@@ -4005,12 +4017,20 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- fresh-sync mutes, without feeding any physical times to the controller.
       let rx := states[h]
       let mut fullRun := false
-      if 0 < n && t < world.outs[r].line.time (b*bs) then
+      if 0 < n then
         let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
           (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
         let test := callbackCheck cfg params h rx now r orig (b*bs) bs
-        fullRun := test == .ready
-        checked := checked.modify r.val (·.add test n)
+        if t < world.outs[r].line.time (b*bs) then
+          fullRun := test == .ready
+          checked := checked.modify r.val (·.add test n)
+        let empty := match test with
+          | .inactive => true
+          | .entry => !callbackOffer cfg params h rx now r orig (b*bs) bs
+          | _ => false
+        unless empty == act.plays.isEmpty do
+          throw s!"First possible offer disagrees with the receiver on speaker {r.val}, block {b}"
+        checked := checked.modify r.val (·.record fullRun empty)
       let sw := rx.switchFrame / world.cap.line.block
       let rise := if sw < world.cap.line.starts.size then
           let boundary := world.cap.line.starts[sw]!
@@ -4212,7 +4232,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let rejected := count - a.ready
     let cap := refreshCapacity c.missed c.discontinuities (cfg.outBlock r)
     unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
-        slots ≤ a.credit + rejected * cfg.outBlock r && score.breaks ≤ 1 + rejected * (cap+1) do
+        slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected && a.afterEmpty ≤ rejected &&
+        score.breaks ≤ 1 + (rejected-a.empty)*cap + (rejected-a.afterEmpty) do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
     if windows then
@@ -5255,6 +5276,15 @@ private def testResumeFallback (check : Bool → String → IO Unit)
     "an accepted fallback cannot also be charged as a mute"
 
 private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := do
+  let a := ({} : CallbackAudit).record false true
+  let b := a.record false true
+  let c := b.record false false
+  let d := (a.record true false).record false true
+  check (a.empty == 1 && a.afterEmpty == 0 && b.empty == 2 && b.afterEmpty == 1 &&
+      c.empty == 2 && c.afterEmpty == 2 && d.empty == 2 && d.afterEmpty == 0 &&
+      callbackRisk (1 : Float) 4 0 4 0 0 0 1 == 5 &&
+      callbackRisk (1 : Float) 4 0 4 0 0 1 0 == 10)
+    "only an offered block can break internally or carry playback to the next block"
   let held := [(0,8)]
   let base := candPlayableK (K := Float) 2 held
   let guard (u m d : Float) := entryGuard u m d 2 4 held base
@@ -7986,7 +8016,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
-        s!"extra={g.slots-g.muted-a.credit}")
+        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} afterEmpty={a.afterEmpty}")
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
@@ -8432,8 +8462,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       (t.gaps.map (fun g : OutputGaps => g.checked.credit)).sum.toFloat / scale
     let risk (t : Trial) :=
       ((t.gaps.zip (List.finRange R)).map fun (g,r) =>
+        let failed := g.callbacks-g.checked.ready
         callbackRisk weights.missed weights.discontinuities tkn.speedBound (cfg.outBlock r)
-          g.slots (g.slots-g.checked.credit) (g.callbacks-g.checked.ready)).sum / scale
+          g.slots (g.slots-g.checked.credit) (failed-g.checked.empty)
+          (failed-g.checked.afterEmpty)).sum / scale
     let other (t : Trial) :=
       ({chargedCosts t with missed := 0, discontinuities := 0}).weightedSum weights
     IO.println (s!"{label} callback coverage /s credit {mean credit} " ++
