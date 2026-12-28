@@ -3355,14 +3355,10 @@ theorem chooseLevelsGrid_grid_mem [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   obtain ⟨_, hi⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
   exact projectOffer_grid_mem cfg p prevLevels _ hi
 
-/-- Exact characterization of `evalBayesErmScore` on any grid vector `lv r = G(jLv r)`:
-it equals the minimum over grid anchors `m ≤ gN` of the coupled 6-weight sum (with `m = 0` when
-`w.sync ≤ 0`), and achieves that minimum at some `mStar ≤ gN`. -/
-theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (probTab : Fin R → List ℝ) (tgtLat : ℝ) {lv : Fin R → ℝ} {jLv : Fin R → ℕ}
-    (hgrid : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (jLv r)
-      ∧ jLv r ≤ max 1 p.knobs.latGrid)
-    (hmax : 0 < p.knobs.maxLat) (hws : 0 ≤ p.weights.sync) :
+/-- The sender prices a fractional stored delay using its actual
+timing cost and the delivery bin immediately below it. -/
+theorem evalBayesErmScore_floor_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (probTab : Fin R → List ℝ) (tgtLat : ℝ) (lv : Fin R → ℝ) (hws : 0 ≤ p.weights.sync) :
     let kn := p.knobs
     let w := p.weights
     let gN := max 1 kn.latGrid
@@ -3372,12 +3368,13 @@ theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
       evalBayesErmScore cfg p probTab tgtLat lv
         = ∑ r : Fin R, (w.sync * (lv r - gridPoint gN kn.maxLat mStar) ^ 2
             + w.latency * lv r + w.tracking * (lv r - tgtLat) ^ 2
-            + missPen * (probTab r).getD (jLv r) 1)
+            + missPen * (probTab r).getD (gridFloorIdx gN kn.maxLat (lv r)) 1)
       ∧ ∀ m ≤ gN, evalBayesErmScore cfg p probTab tgtLat lv
           ≤ ∑ r : Fin R, (w.sync * (lv r - gridPoint gN kn.maxLat m) ^ 2
               + w.latency * lv r + w.tracking * (lv r - tgtLat) ^ 2
-              + missPen * (probTab r).getD (jLv r) 1) := by
+              + missPen * (probTab r).getD (gridFloorIdx gN kn.maxLat (lv r)) 1) := by
   intro kn w gN blkRate missPen
+  let jLv (r : Fin R) := gridFloorIdx gN kn.maxLat (lv r)
   let f (m : ℕ) : ℝ :=
     ∑ r : Fin R, (w.sync * (lv r - gridPoint gN kn.maxLat m) ^ 2
       + w.latency * lv r + w.tracking * (lv r - tgtLat) ^ 2
@@ -3395,12 +3392,11 @@ theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     intro Lm
     rw [foldl_sum_finRange]
     refine Finset.sum_congr rfl fun r _ => ?_
-    have hjfl : gridFloorIdx gN kn.maxLat (lv r) = jLv r := by
-      rw [(hgrid r).1]; exact gridFloorIdx_gridPoint hmax (hgrid r).2
     change (w.sync * ((lv r - Lm) * (lv r - Lm))
       + (w.latency * lv r + w.tracking * ((lv r - tgtLat) * (lv r - tgtLat))))
       + missPen * (probTab r).getD (gridFloorIdx gN kn.maxLat (lv r)) 1 = _
-    rw [hjfl]; ring
+    unfold jLv
+    ring
   unfold evalBayesErmScore
   dsimp only
   by_cases hws0 : w.sync ≤ 0
@@ -3409,9 +3405,9 @@ theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     simp only [hle, ↓reduceIte]
     refine ⟨0, Nat.zero_le _, ?_, fun m _ => ?_⟩
     · refine (heval_at s0).trans (Finset.sum_congr rfl fun r _ => ?_)
-      simp [hws_eq]
+      simp [hws_eq, jLv]
     · refine (heval_at s0).trans_le (Finset.sum_le_sum fun r _ => ?_)
-      simp [hws_eq]
+      simp [hws_eq, jLv]
   · have hle : AlgScalar.le p.weights.sync s0 = false := decide_eq_false hws0
     simp only [hle, Bool.false_eq_true, ↓reduceIte]
     have hfold_eq : (List.range (gN + 1)).foldl
@@ -3440,6 +3436,33 @@ theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
         hle_all m' (List.mem_range.mpr (Nat.lt_succ_of_le hm'))⟩
     · exact ⟨m, Nat.lt_succ_iff.mp (List.mem_range.mp hm), heqm, fun m' hm' =>
         hle_all m' (List.mem_range.mpr (Nat.lt_succ_of_le hm'))⟩
+
+/-- Exact characterization of `evalBayesErmScore` on any grid vector `lv r = G(jLv r)`:
+it equals the minimum over grid anchors `m ≤ gN` of the coupled stationary score (with `m = 0` when
+`w.sync ≤ 0`), and achieves that minimum at some `mStar ≤ gN`. -/
+theorem evalBayesErmScore_grid_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (probTab : Fin R → List ℝ) (tgtLat : ℝ) {lv : Fin R → ℝ} {jLv : Fin R → ℕ}
+    (hgrid : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (jLv r)
+      ∧ jLv r ≤ max 1 p.knobs.latGrid)
+    (hmax : 0 < p.knobs.maxLat) (hws : 0 ≤ p.weights.sync) :
+    let kn := p.knobs
+    let w := p.weights
+    let gN := max 1 kn.latGrid
+    let blkRate := cfg.rate / (cfg.capBlock : ℝ)
+    let missPen := w.missed * cfg.rate + w.discontinuities * blkRate
+    ∃ mStar ≤ gN,
+      evalBayesErmScore cfg p probTab tgtLat lv
+        = ∑ r : Fin R, (w.sync * (lv r - gridPoint gN kn.maxLat mStar) ^ 2
+            + w.latency * lv r + w.tracking * (lv r - tgtLat) ^ 2
+            + missPen * (probTab r).getD (jLv r) 1)
+      ∧ ∀ m ≤ gN, evalBayesErmScore cfg p probTab tgtLat lv
+          ≤ ∑ r : Fin R, (w.sync * (lv r - gridPoint gN kn.maxLat m) ^ 2
+              + w.latency * lv r + w.tracking * (lv r - tgtLat) ^ 2
+              + missPen * (probTab r).getD (jLv r) 1) := by
+  have hi (r : Fin R) : gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r) = jLv r := by
+    rw [(hgrid r).1]
+    exact gridFloorIdx_gridPoint hmax (hgrid r).2
+  simpa only [hi] using evalBayesErmScore_floor_eq cfg p probTab tgtLat lv hws
 
 /-- The optimizer is attained on the mapped grid. Evaluate its score
 at the best sync anchor and compare it with any other mapped vector

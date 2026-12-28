@@ -900,7 +900,7 @@ def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
   let ring1 := pushBounded devWin (b, resid) ring
   (ring1, medianK (ring1.map Prod.snd))
 
-/-! ### Component 3: Blind Empirical-Bayes + ERM coupled 6-weight newsvendor level selector -/
+/-! ### Component 3: Coupled sender delay selection from the delivery forecast -/
 
 def AlgSpeakerStats.empty (latGrid : Nat) : AlgSpeakerStats K :=
   ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0, (List.replicate (max 1 latGrid + 2) 0, none)⟩
@@ -1340,9 +1340,9 @@ def gridFloorIdx (latGrid : Nat) (maxLat L : K) : Nat :=
   let j := min gN (gridBucket gN maxLat L)
   if AlgScalar.le (gridPoint gN maxLat j) L then j else j - 1
 
-/-- Evaluate the coupled 6-weight stationary ERM objective for a candidate level vector `lv`
-at the optimal grid anchor `Lm ∈ {G(0), ..., G(gN)}` (matching `chooseBayesErm` identically so
-`evalBayesErmScore(L_new) = bestM.2` with zero `w.sync` grid-rounding loss!). -/
+/-- Score synchronization, latency, tracking, missed samples and interruptions for `lv`
+at the best grid anchor, as in `chooseBayesErm`. Roughness affects the
+receiver gain and the realized cost. It has no term in this stationary score. -/
 def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (probTab : Fin R → List K) (tgtLat : K) (lv : Fin R → K) : K :=
   let kn := p.knobs

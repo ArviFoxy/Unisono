@@ -257,6 +257,24 @@ theorem rawTable_getD (g : ℕ) (s : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ 
   · simp [windowBadBlocks, hz]
   · rw [max_eq_right (Nat.pos_of_ne_zero hz)]
 
+/-- A table change is additive even for commands on the fractional
+descent floor. The minimizing synchronization anchor can be kept. -/
+theorem score_table_sub_floor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
+    (s t : Fin R → List ℝ) (lv : Fin R → ℝ) (hs : 0 ≤ p.weights.sync) :
+    let pen := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    evalBayesErmScore cfg p s tgt lv - evalBayesErmScore cfg p t tgt lv =
+      ∑ r, pen * ((s r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r)) 1 - (t r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r)) 1) := by
+  intro pen
+  obtain ⟨a, ha, ea, sa⟩ := evalBayesErmScore_floor_eq cfg p s tgt lv hs
+  obtain ⟨b, hb, eb, sb⟩ := evalBayesErmScore_floor_eq cfg p t tgt lv hs
+  apply le_antisymm
+  · refine (sub_le_sub (sa b hb) eb.ge).trans_eq ?_
+    rw [← Finset.sum_sub_distrib]
+    exact Finset.sum_congr rfl fun _ _ => by rw [add_sub_add_left_eq_sub, mul_sub]
+  · refine le_trans ?_ (sub_le_sub ea.ge (sb a ha))
+    rw [← Finset.sum_sub_distrib]
+    exact le_of_eq (Finset.sum_congr rfl fun _ _ => by rw [add_sub_add_left_eq_sub, mul_sub])
+
 /-- Changing the table leaves the minimization over the sync anchor unchanged.
 Only the coefficient at the actual level of each speaker enters the change. -/
 theorem score_table_sub [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
@@ -266,16 +284,10 @@ theorem score_table_sub [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedP
     let pen := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
     evalBayesErmScore cfg p s tgt lv - evalBayesErmScore cfg p t tgt lv =
       ∑ r, pen * ((s r).getD (i r) 1 - (t r).getD (i r) 1) := by
-  intro pen
-  obtain ⟨a, ha, ea, sa⟩ := evalBayesErmScore_grid_eq cfg p s tgt hi hmax hs
-  obtain ⟨b, hb, eb, sb⟩ := evalBayesErmScore_grid_eq cfg p t tgt hi hmax hs
-  apply le_antisymm
-  · refine (sub_le_sub (sa b hb) eb.ge).trans_eq ?_
-    rw [← Finset.sum_sub_distrib]
-    exact Finset.sum_congr rfl fun _ _ => by rw [add_sub_add_left_eq_sub, mul_sub]
-  · refine le_trans ?_ (sub_le_sub ea.ge (sb a ha))
-    rw [← Finset.sum_sub_distrib]
-    exact le_of_eq (Finset.sum_congr rfl fun _ _ => by rw [add_sub_add_left_eq_sub, mul_sub])
+  have hf (r : Fin R) : gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r) = i r := by
+    rw [(hi r).1]
+    exact gridFloorIdx_gridPoint hmax (hi r).2
+  simpa only [hf] using score_table_sub_floor cfg p tgt s t lv hs
 
 /-- Forecast and hindsight use one minimizer, with no distributional
 conditions on the table or on the chronology of the observations. -/
@@ -1100,6 +1112,166 @@ theorem forecast_rounding_price [pop : WorldPrior ℝ] [TimingSupport pop]
   exact mul_le_mul_of_nonneg_left (abs_sub_le_iff.mpr
     ⟨hf (abs_sub_le_iff.mp he).1 (abs_sub_le_iff.mp hl).1,
      hf (abs_sub_le_iff.mp he).2 (abs_sub_le_iff.mp hl).2⟩) hp
+
+section ReportRounding
+
+open Unisono.Spec.UnifiedWorldKernel (sQ)
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+
+/-- The same estimator before the effective report count is rounded.
+No adjustment applies at a local device or before receiving evidence. -/
+def fractionalRow (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (r : Fin R) (st : AlgSpeakerStats ℝ) : List ℝ :=
+  if cfg.host r = cfg.sender ∨ st.total = 0 then speakerMissFactor cfg p edges tgt r st
+  else (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
+    entryFactor (gridShare cfg p tgt j) (breakPriceShare cfg p)
+      (fractionalRisk cfg p edges r st j) (fractionalLinked p st j)
+
+private theorem row_error (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (r : Fin R) (st : AlgSpeakerStats ℝ) (hd : 0 < p.knobs.ermRoundDur)
+    (hp : 0 ≤ gridPenalty cfg p) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    |gridPenalty cfg p * ((speakerMissFactor cfg p edges tgt r st).getD j 1 -
+      (fractionalRow cfg p edges tgt r st).getD j 1)| ≤ reportRounding cfg p r st.total := by
+  rw [abs_mul, abs_of_nonneg hp]
+  unfold fractionalRow reportRounding
+  by_cases hr : cfg.host r = cfg.sender
+  · simp only [hr, true_or, ↓reduceIte, sub_self, abs_zero, mul_zero]; exact le_rfl
+  rw [ite_eq_right hr]
+  by_cases hn : st.total = 0
+  · rw [ite_eq_left (Or.inr hn), sub_self, abs_zero, mul_zero]
+    change 0 ≤ gridPenalty cfg p * ((st.total : ℝ) / _)
+    rw [hn, Nat.cast_zero, zero_div, mul_zero]
+  rw [ite_eq_right (not_or.mpr ⟨hr,hn⟩)]
+  nth_rw 2 [List.getD_eq_getElem?_getD]
+  rw [List.getElem?_eq_getElem (by simpa using Nat.lt_succ_of_le hj), Option.getD_some,
+    List.getElem_map, List.getElem_range]
+  exact forecast_rounding_price cfg p edges tgt r st hr hd (Nat.pos_of_ne_zero hn) hp hj
+
+variable (old st : AlgState H R ℝ) (proposal : List (Fin R × ℝ))
+
+/-- Reprice precisely the same two commands, including both switching
+charges. This isolates rounding from a change in the optimizer's menu. -/
+def fractionalTimerGain : ℝ :=
+  let rows := fun r => fractionalRow cfg p st.edges st.lastTarget r (decisionStats p old st r)
+  let price (lv : List (Fin R × ℝ)) :=
+    let x := fun r => assocGet lv r (0 : ℝ)
+    evalBayesErmScore cfg p rows st.lastTarget x + jumpThreshold cfg p old.levels x
+  (price st.levels - price proposal) / (max 1 R : ℕ)
+
+omit [DecidableEq H] pop [TimingSupport pop] in
+private theorem bin_error {f : ℕ → ℝ} {a b : ℕ} {e : ℝ} (ha : |f a| ≤ e) (hb : |f b| ≤ e) :
+    |f a - f b| ≤ if a == b then 0 else 2 * e := by
+  by_cases h : a = b
+  · simp only [h, beq_self_eq_true, ↓reduceIte, sub_self, abs_zero, le_refl]
+  rw [ite_eq_right (by simpa only [beq_iff_eq] using h), two_mul]
+  exact (abs_sub ..).trans (add_le_add ha hb)
+
+/-- Every score term except the report-dependent miss and interruption
+prices cancels. The bound holds for the issued fractional levels and any
+feasible alternative, including an adaptively selected one. -/
+theorem timerGain_rounding (hd : 0 < p.knobs.ermRoundDur)
+    (hs : 0 ≤ p.weights.sync) (hp : 0 ≤ gridPenalty cfg p) :
+    |timerGain cfg p old st proposal - fractionalTimerGain cfg p old st proposal| ≤
+      timerRounding cfg p old st proposal := by
+  let raw := fun r => speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
+  let ideal := fun r => fractionalRow cfg p st.edges st.lastTarget r (decisionStats p old st r)
+  let bill (q : Fin R → List ℝ) (lv : List (Fin R × ℝ)) :=
+    let x := fun r => assocGet lv r (0 : ℝ)
+    evalBayesErmScore cfg p q st.lastTarget x + jumpThreshold cfg p old.levels x
+  let err (r : Fin R) (j : ℕ) := gridPenalty cfg p * ((raw r).getD j 1 - (ideal r).getD j 1)
+  let bin (lv : List (Fin R × ℝ)) (r : Fin R) :=
+    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r 0)
+  have diff (lv) : bill raw lv - bill ideal lv = ∑ r, err r (bin lv r) := by
+    dsimp only [bill]
+    rw [add_sub_add_right_eq_sub]
+    exact score_table_sub_floor cfg p st.lastTarget raw ideal _ hs
+  have gain : timerGain cfg p old st proposal =
+      (bill raw st.levels - bill raw proposal) / (max 1 R : ℕ) := by
+    unfold timerGain timerRows
+    dsimp only
+    rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq]
+    rfl
+  rw [gain]
+  change |(_ - _) / ((max 1 R : ℕ) : ℝ) -
+    (bill ideal st.levels - bill ideal proposal) / ((max 1 R : ℕ) : ℝ)| ≤ _
+  rw [← sub_div, sub_sub_sub_comm, diff, diff, ← sum_sub_distrib, abs_div,
+    abs_of_nonneg (Nat.cast_nonneg (max 1 R) : (0 : ℝ) ≤ _)]
+  unfold timerRounding
+  dsimp only
+  rw [foldl_sum_finRange]
+  apply div_le_div_of_nonneg_right _ (Nat.cast_nonneg _)
+  refine (abs_sum_le_sum_abs ..).trans (sum_le_sum fun r _ => ?_)
+  have h (lv) : |err r (bin lv r)| ≤ reportRounding cfg p r (decisionStats p old st r).total :=
+    row_error cfg p st.edges st.lastTarget r _ hd hp (gridFloorIdx_bound p _)
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = _
+    norm_num
+  rw [two]
+  exact bin_error (f := err r) (h st.levels) (h proposal)
+
+omit [DecidableEq H] pop [TimingSupport pop] in
+theorem timerRoundingCap_nonneg (hp : 0 ≤ gridPenalty cfg p) :
+    0 ≤ timerRoundingCap cfg p :=
+  div_nonneg hp (Nat.cast_nonneg _)
+
+omit [TimingSupport pop] in
+private theorem reportRounding_pair_le (hp : 0 ≤ gridPenalty cfg p) (r : Fin R) (n : ℕ) :
+    2 * reportRounding cfg p r n ≤ timerRoundingCap cfg p := by
+  unfold reportRounding
+  by_cases hr : cfg.host r = cfg.sender
+  · rw [ite_eq_left hr]
+    change 2 * (0 : ℝ) ≤ _
+    rw [mul_zero]
+    exact timerRoundingCap_nonneg cfg p hp
+  rw [ite_eq_right hr]
+  let k := max 1 p.knobs.priorBlocks
+  let d := ((n + max 1 (forecastBlocks cfg p r n) : ℕ) : ℝ)
+  have hk : 0 < (k : ℝ) := Nat.cast_pos.mpr (by unfold k; omega)
+  have hd : n + (k : ℝ) ≤ d := by
+    refine (Nat.cast_add n k).symm.le.trans (Nat.cast_le.mpr (Nat.add_le_add_left ?_ _))
+    apply le_trans _ (le_max_right ..)
+    unfold forecastBlocks
+    dsimp only
+    split
+    · exact le_rfl
+    · exact Nat.le_add_right _ _
+  have hpos := (add_pos_of_nonneg_of_pos (Nat.cast_nonneg _) hk).trans_le hd
+  have h : (n : ℝ) * (2 * k) * 2 ≤ d * (d+1) := by
+    refine le_trans ?_ (mul_le_mul hd (hd.trans (le_add_of_nonneg_right zero_le_one))
+      (add_nonneg (Nat.cast_nonneg _) hk.le) hpos.le)
+    nlinarith only [sq_nonneg ((n : ℝ) - k)]
+  change 2 * (gridPenalty cfg p * (n / (d * (d+1)))) ≤ gridPenalty cfg p / ((2*k : ℕ) : ℝ)
+  rw [Nat.cast_mul, Nat.cast_ofNat, mul_left_comm, ← mul_one_div (gridPenalty cfg p)]
+  refine mul_le_mul_of_nonneg_left ?_ hp
+  rw [← mul_div_assoc, div_le_div_iff₀ (by positivity) (by positivity), one_mul]
+  linarith only [h]
+
+omit [TimingSupport pop] in
+/-- Uniform over all topologies, retained histories and proposed
+delays. The sharper observation-dependent price is zero when the
+two lists differ only within delivery bins. -/
+theorem timerRounding_le (hp : 0 ≤ gridPenalty cfg p) :
+    timerRounding cfg p old st proposal ≤ timerRoundingCap cfg p := by
+  unfold timerRounding
+  dsimp only
+  rw [foldl_sum_finRange]
+  have hu := timerRoundingCap_nonneg cfg p hp
+  have ht : 0 < ((max 1 R : ℕ) : ℝ) := Nat.cast_pos.mpr (by omega)
+  apply (div_le_iff₀ ht).mpr
+  refine le_trans (b := ∑ _ : Fin R, timerRoundingCap cfg p) ?_ ?_
+  · refine sum_le_sum fun r _ => ?_
+    split
+    · exact hu
+    · have two : (sQ 2 1 : ℝ) = 2 := by
+        change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = _
+        norm_num
+      rw [two]
+      exact reportRounding_pair_le cfg p hp _ _
+  rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul, mul_comm]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hu
+
+end ReportRounding
 
 /-- Price the sender's observations at exactly the same deadlines as its
 forecast. The raw fractions remain available for physical comparisons. -/

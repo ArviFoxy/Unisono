@@ -557,6 +557,36 @@ def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
       (jumpThreshold cfg p old.levels x)
   sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
 
+/-- One reciprocal step in the empirical weight, priced at one
+deadline. Empty and local histograms have no renewal rounding. -/
+def reportRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (n : Nat) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    let d := AlgScalar.ofNat (n + max 1 (forecastBlocks cfg p r n))
+    sMul (forecastMissPrice cfg p) (sDiv (AlgScalar.ofNat n) (sMul d (sAdd d s1)))
+
+/-- Rounding cancels when the two feasible commands use the same
+delivery bin, even if their timing and transition costs differ. -/
+def timerRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
+  let bin := fun (lv : List (Fin R × K)) r =>
+    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
+  let total := (List.finRange R).foldl (fun acc r =>
+    sAdd acc (if bin st.levels r == bin proposal r then s0
+      else sMul (sQ 2 1) (reportRounding cfg p r (decisionStats p old st r).total))) s0
+  sDiv total (AlgScalar.ofNat (max 1 R))
+
+/-- Uniform price of rounding both endpoints, per speaker-second.
+For k base blocks and n reports, (k+n)² ≥ 4kn. -/
+def timerRoundingCap (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sDiv (forecastMissPrice cfg p) (AlgScalar.ofNat (2 * max 1 p.knobs.priorBlocks))
+
+/-- Only uncertainty beyond the observed gain can reverse a decision.
+This price concerns a binary choice. The magnitude of the forecast
+itself still has the larger error reported by `timerRounding`. -/
+def timerDecisionRounding (gain error : K) : K :=
+  sMax s0 (sSub error (AlgScalar.abs gain))
+
 /-- Only predicted disadvantages support retaining the issued action.
 Bound confidence by the price of a full second of missed outputs. -/
 def timerMargin (missRate gain : K) : K :=
