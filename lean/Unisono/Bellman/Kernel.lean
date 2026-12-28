@@ -83,6 +83,19 @@ def CommandRisk.observe (q : CommandRisk K) (mass : Nat) (playing mute : Bool) :
 def CommandRisk.price (q : CommandRisk K) (m d : K) (playing : Bool) : K :=
   sMul (if playing then sAdd m d else m) (q.read playing)
 
+/-- A cut at the first output needs a final command on the preceding
+block and no timely first command. Only the accounting sees timeliness. -/
+def boundaryCut (prev first timely : Bool) : Bool :=
+  prev && !(first && timely)
+
+/-- Predict the missing-command part before seeing the current block.
+Keep the after-play coordinate of the command filter, in callback units. -/
+def boundaryRead (q : K) (prev : Bool) : K := if prev then q else s0
+
+/-- Update only the coordinate used in the boundary charge. -/
+def boundaryUpdate (mass : Nat) (q : K) (prev first : Bool) : K :=
+  (CommandRisk.observe ⟨q,s1⟩ mass prev (!first)).afterPlay
+
 /-- Maximum undercharge on a whole prefix, independent of the
 number of runs. The error disappears in the long-run rate. -/
 def commandReserve (m d : K) (mass : Nat) : K :=
@@ -763,7 +776,7 @@ def refreshCapacity (m d : K) (block : Nat) : Nat :=
   then min 2 block else block
 
 /-- Breaks inside a block require an offer in that block. A break on
-entry requires an offer in the preceding block. Keep the two counts
+entry requires the last command of the preceding block. Keep the counts
 separate from uncovered slots and the one-off prefix charge. -/
 def callbackRisk (m d u : K) (block slots uncovered internal boundary : Nat) : K :=
   let stops := AlgScalar.ofNat (internal * refreshCapacity m d block + boundary)

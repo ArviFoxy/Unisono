@@ -3,7 +3,6 @@ module
 public import Unisono.Bellman.Commands
 public import Unisono.Bellman.Refresh
 import Unisono.Solutions.Adaptive.UnifiedTightDecomp
-import Mathlib.Algebra.Order.Chebyshev
 
 /-!
 # Playback credit at a callback
@@ -11,8 +10,9 @@ import Mathlib.Algebra.Order.Chebyshev
 Use the first decision and the cache at the request. A positive check
 covers the velocity range of every subsequent regulated sample. Charge
 all unverified slots, but charge interruptions only where an offer was
-possible. The boundary price separates missing commands from failures
-despite a command, using the posterior given earlier commands.
+possible. At entry, separate a missing command from a late request.
+The former can be forecast from the local command history with a
+single bounded state and a constant cumulative undercharge.
 The actual device deadline is applied outside the receiver.
 -/
 
@@ -523,8 +523,8 @@ private theorem silent (b j : ℕ) (hj : j < B) (he : offered dep la c hk p r b 
 
 /-- Each uncertified callback has three separately priced risks.
 Its unverified slots can be silent. An internal interruption needs a
-possible start on this block. A boundary interruption needs an offer
-on the preceding block. -/
+possible start on this block. A boundary interruption needs a final
+command on the preceding block and no timely first command here. -/
 inductive Exposure where
   | slots
   | inside
@@ -538,7 +538,32 @@ def exposed (e : Exposure) (b : ℕ) : Prop :=
   ready dep la c hk p r b = false ∧ match e with
     | .slots => True
     | .inside => offered dep la c hk p r b = true
-    | .entry => b = 0 ∨ offered dep la c hk p r (b-1) = true
+    | .entry => boundaryCut (commandState dep la c hk p r (b*B))
+        (commandState dep la c hk p r (b*B+1)) (timelyState (D) (b*B+1)) = true
+
+/-- Only the preceding command is used. If it arrived late we may
+still overcharge. The current callback must actually start muted. -/
+theorem entry_iff (b : ℕ) :
+    exposed dep la c hk p r .entry b ↔
+      commandState dep la c hk p r (b*B) = true ∧ (F (b*B)).isSome = false := by
+  have hm := congrFun (commandState_played dep la c hk p r) (b*B+1)
+  rw [Gap.state] at hm
+  simp only [exposed,boundaryCut,← hm,Bool.and_eq_true,Bool.not_eq_true']
+  refine ⟨fun h => h.2,fun h => ⟨?_,h⟩⟩
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  exact Bool.eq_false_iff.mpr fun hr => Bool.false_ne_true
+    (h.2.symm.trans (played dep la c hk p r hr (block_mem dep p r b 0 hB)))
+
+/-- The last command test refines the previous whole-block offer test. -/
+theorem entry_requires_offer (b : ℕ) (h : exposed dep la c hk p r .entry (b+1)) :
+    offered dep la c hk p r b = true := by
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have hp := ((entry_iff dep la c hk p r _).mp h).1
+  rw [Nat.succ_mul,show b*B+B = b*B+(B-1)+1 by omega] at hp
+  apply Bool.eq_true_of_not_eq_false
+  intro he
+  exact Bool.false_ne_true (((offered_false_iff dep la c hk p r b).mp he (B-1)
+    (by omega)).symm.trans hp)
 
 def count (e : Exposure) (K : ℕ) : ℕ :=
   ((range (blockCount B K)).filter (exposed dep la c hk p r e)).card
@@ -586,15 +611,18 @@ private theorem entering_block (b : ℕ) :
     · split
       · exact entering_le _ _
       next hn =>
-        cases b with
-        | zero => exact False.elim (hn ⟨hr,Or.inl rfl⟩)
-        | succ b =>
-          have ho : offered dep la c hk p r b = false :=
-            Bool.eq_false_iff.mpr fun h => hn ⟨hr,Or.inr h⟩
-          have hs := silent dep la c hk p r b (B-1) (by omega) ho
-          rw [Nat.succ_mul,show b*B+B = b*B+(B-1)+1 by omega,entering,
-            unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk,hs]
-          exact le_rfl
+        rw [entry_iff] at hn
+        have hm := congrFun (commandState_played dep la c hk p r) (b*B)
+        generalize b*B = k at hn hm ⊢
+        cases k with
+        | zero => exact le_rfl
+        | succ k =>
+          rw [Gap.state] at hm
+          rw [entering,unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+          refine le_of_eq (ite_eq_right fun hc => hn ⟨?_,?_⟩)
+          · exact (Bool.and_eq_true_iff.mp (hm.symm.trans hc.1)).1
+          · rw [hc.2]
+            rfl
 
 omit pop in
 private theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
@@ -908,150 +936,266 @@ def failureEvent (e : Exposure) (b : ℕ) : Set (UnifiedSpace H R) :=
 
 section Prediction
 
-/-- An offer in the previous callback is known from the command
-history strictly before the first command of the new block. -/
-def priorOffer (b : ℕ) : Set (UnifiedSpace H R) := {q | offered dep la c hk q r b}
+local notation "issued" q:max => commandState dep la c hk q r
+local notation "mass" => kn.priorBlocks
 
-theorem priorOffer_observable (b : ℕ) :
-    MeasurableSet[commandInformation dep la c hk r ((b+1)*B)] (priorOffer dep la c hk r b) := by
-  let read := pastCommands dep la c hk r ((b+1)*B)
-  let ix (j : Fin B) : Fin ((b+1)*B + 1) := ⟨b*B+j.val+1,by rw [Nat.succ_mul]; omega⟩
-  let A := {v : Fin ((b+1)*B+1) → Bool | ∃ j, v (ix j) = true}
-  have he : priorOffer dep la c hk r b = read ⁻¹' A := by
+/-- An eligible missing command is observable just after issuing it.
+A late command is a separate physical event. -/
+def absent (b : ℕ) : Set (UnifiedSpace H R) :=
+  {q | (issued q) (b*B) = true ∧ (issued q) (b*B+1) = false}
+
+def lateFirst (b : ℕ) : Set (UnifiedSpace H R) :=
+  {q | (issued q) (b*B) = true ∧ (issued q) (b*B+1) = true ∧
+    timelyState ((unifiedWorld dep q).speaker r) (b*B+1) = false}
+
+private theorem measurable_absent (b : ℕ) : MeasurableSet (absent dep la c hk r b) :=
+  (measurableSet_eq_fun (commandState_measurable dep la c hk r (b*B)) measurable_const).inter
+    (measurableSet_eq_fun (commandState_measurable dep la c hk r (b*B+1)) measurable_const)
+
+private theorem entry_split (b : ℕ) :
+    unifiedMeasure (failureEvent dep la c hk r .entry b) =
+      unifiedMeasure (absent dep la c hk r b) + unifiedMeasure (lateFirst dep la c hk r b) := by
+  let E := failureEvent dep la c hk r .entry b
+  let A := absent dep la c hk r b
+  have h (q : UnifiedSpace H R) : q ∈ E ↔ q ∈ A ∨ q ∈ lateFirst dep la c hk r b := by
+    have hm := congrFun (commandState_played dep la c hk q r) (b*B+1)
+    rw [Gap.state] at hm
+    change exposed dep la c hk q r .entry b ↔ _
+    rw [entry_iff,hm]
+    cases hx : (issued q) (b*B+1) <;> simp only [A,absent,lateFirst,Set.mem_ofPred_eq,
+      hx,Bool.false_and,Bool.true_and,Bool.false_eq_true,Bool.true_eq_false,and_false,and_true,
+      false_and,true_and,or_false,false_or]
+  have he : E ∩ A = A := Set.inter_eq_right.mpr fun q hq => (h q).mpr (.inl hq)
+  have hd : E \ A = lateFirst dep la c hk r b := by
     ext q
-    change offered dep la c hk q r b = true ↔
-      ∃ j : Fin B, commandState dep la c hk q r (b*B+j.val+1) = true
-    constructor
-    · intro hp
-      by_contra hn
-      have hno := (offered_false_iff dep la c hk q r b).mpr fun j hj =>
-        Bool.eq_false_iff.mpr fun h => hn ⟨⟨j,hj⟩,h⟩
-      exact Bool.false_ne_true (hno.symm.trans hp)
-    · rintro ⟨j,hj⟩
-      cases he : offered dep la c hk q r b with
-      | true => rfl
-      | false =>
-        rw [(offered_false_iff dep la c hk q r b).mp he j j.isLt] at hj
-        contradiction
-  rw [he]
-  exact (comap_measurable read) (Set.to_countable A).measurableSet
+    rw [Set.mem_sdiff,h]
+    exact ⟨fun w => w.1.resolve_left w.2,fun w =>
+      ⟨.inr w,fun ha => Bool.false_ne_true (ha.2.symm.trans w.2.1)⟩⟩
+  rw [← measure_inter_add_sdiff E (measurable_absent dep la c hk r b),he,hd]
 
-/-- No first command. The test excludes physical lateness: a proposal
-can miss the device deadline even when this bit is false. -/
-def firstMute (b : ℕ) : Set (UnifiedSpace H R) :=
-  {q | commandState dep la c hk q r (b*B+1) = false}
+def boundaryOutcome (b : ℕ) : UnifiedSpace H R → ℝ :=
+  (absent dep la c hk r b).indicator (fun _ => 1)
 
-private theorem mute_fails (b : ℕ) (h : p ∈ firstMute dep la c hk r b) :
-    ready dep la c hk p r b = false := by
-  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hm := congrFun (commandState_played dep la c hk p r) (b*B+1)
-  change commandState dep la c hk p r (b*B+1) = false at h
-  rw [Gap.state,h,Bool.false_and] at hm
-  exact Bool.eq_false_iff.mpr fun hh =>
-    Bool.false_ne_true (hm.symm.trans (played dep la c hk p r hh (block_mem dep p r b 0 hB)))
+private theorem outcome_memLp (b : ℕ) : MemLp (boundaryOutcome dep la c hk r b) 2 unifiedMeasure :=
+  (memLp_const (1 : ℝ)).indicator (measurable_absent dep la c hk r b).nullMeasurableSet
 
-/-- Exact split of the actual boundary probability in the full-prior
-budget. One part is the Bayes prediction of a missing first command,
-restricted to histories where the previous callback could play.
-The remainder includes lateness and failed sweeps despite a command. -/
+/-- Bayes forecast using the same information as the local command
+predictor. This does not condition on the hidden callback deadline. -/
+def boundaryPosterior (b : ℕ) : UnifiedSpace H R → ℝ :=
+  unifiedMeasure[boundaryOutcome dep la c hk r b | commandInformation dep la c hk r (b*B)]
+
+private theorem event_mean (b : ℕ) :
+    (∫ q, boundaryOutcome dep la c hk r b q ∂unifiedMeasure) =
+      unifiedMeasure.real (absent dep la c hk r b) :=
+  integral_indicator_one (measurable_absent dep la c hk r b)
+
+/-- Only a late first command remains outside the posterior term. -/
 theorem entry_probability (b : ℕ) :
-    let E := failureEvent dep la c hk r .entry (b+1)
-    unifiedMeasure E =
-      ENNReal.ofReal (∫ q in priorOffer dep la c hk r b,
-        commandPosterior dep la c hk r ((b+1)*B) q ∂unifiedMeasure) +
-      unifiedMeasure (E \ firstMute dep la c hk r (b+1)) := by
-  intro E
-  let A := priorOffer dep la c hk r b
-  let M := firstMute dep la c hk r (b+1)
-  let k := (b+1)*B
-  have hm : MeasurableSet M :=
-    measurableSet_eq_fun (commandState_measurable dep la c hk r (k+1)) measurable_const
-  have he : E ∩ M = A ∩ M := by
-    ext q
-    change (ready dep la c hk q r (b+1) = false ∧
-      (b+1 = 0 ∨ offered dep la c hk q r b = true)) ∧ q ∈ M ↔
-        offered dep la c hk q r b = true ∧ q ∈ M
-    exact ⟨fun h => ⟨h.1.2.resolve_left (Nat.succ_ne_zero b),h.2⟩,
-      fun h => ⟨⟨mute_fails dep la c hk q r (b+1) h.2,Or.inr h.1⟩,h.2⟩⟩
-  have hy : commandOutcome dep la c hk r k = M.indicator (fun _ => (1 : ℝ)) := by
+    unifiedMeasure (failureEvent dep la c hk r .entry b) =
+      ENNReal.ofReal (∫ q, boundaryPosterior dep la c hk r b q ∂unifiedMeasure) +
+        unifiedMeasure (lateFirst dep la c hk r b) := by
+  rw [entry_split,boundaryPosterior,integral_condExp (commandInformation_le dep la c hk r (b*B)),
+    event_mean,ofReal_measureReal]
+
+/-- Use one probability across all callbacks, even across restarts.
+Update it only when a cut would have been possible. -/
+def boundaryHistory (n bs : ℕ) (x : ℕ → Bool) : ℕ → ℝ
+  | 0 => 0
+  | b+1 => boundaryUpdate n (boundaryHistory n bs x b) (x (b*bs)) (x (b*bs+1))
+
+def boundaryForecast (b : ℕ) (q : UnifiedSpace H R) : ℝ :=
+  boundaryRead (boundaryHistory mass B (issued q) b) ((issued q) (b*B))
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem history_congr (n bs : ℕ) (hp : 0 < bs) {x y : ℕ → Bool} (b : ℕ)
+    (h : ∀ i ≤ b*bs, x i = y i) :
+    boundaryHistory n bs x b = boundaryHistory n bs y b := by
+  induction b with
+  | zero => rfl
+  | succ b ih =>
+    rw [Nat.succ_mul] at h
+    rw [boundaryHistory,boundaryHistory,ih (fun i hi => h i (by omega)),
+      h (b*bs) (by omega),h (b*bs+1) (by omega)]
+
+theorem boundaryForecast_observable (b : ℕ) :
+    StronglyMeasurable[commandInformation dep la c hk r (b*B)]
+      (boundaryForecast dep la c hk r b) := by
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  let past := pastCommands dep la c hk r (b*B)
+  let ext := fun (v : Fin (b*B+1) → Bool) (i : ℕ) => if h : i < b*B+1 then v ⟨i,h⟩ else false
+  let calcRisk v := boundaryRead (boundaryHistory mass B (ext v) b) (ext v (b*B))
+  have he : boundaryForecast dep la c hk r b = calcRisk ∘ past := by
     funext q
-    simp only [commandOutcome,CommandRisk.outcome,M,firstMute,k,Set.indicator,
-      Set.mem_ofPred_eq,Bool.not_eq_true']
-  have hi := (commandOutcome_memLp dep la c hk r k).integrable (by norm_num)
-  rw [← measure_inter_add_sdiff E hm,he,commandPosterior,setIntegral_condExp
-    (commandInformation_le dep la c hk r k) hi (priorOffer_observable dep la c hk r b),
-    hy,setIntegral_indicator hm,setIntegral_const,smul_eq_mul,mul_one,ofReal_measureReal]
+    have hx (i : ℕ) (hi : i ≤ b*B) : (issued q) i = ext (past q) i := by
+      unfold ext
+      rw [dite_eq_left (Nat.lt_succ_of_le hi)]
+      rfl
+    rw [boundaryForecast,history_congr mass B hB b hx,hx (b*B) le_rfl]
+    rfl
+  rw [he]
+  exact ((measurable_of_countable calcRisk).comp (comap_measurable past)).stronglyMeasurable
 
-/-- Error in probability units from using the command predictor at the
-start of the next callback. Multiply by the entry price to get cost. -/
-def entryError (b : ℕ) : ℝ :=
-  let k := (b+1)*B
-  Real.sqrt (mse (commandPosterior dep la c hk r k) (commandPrediction dep la c hk r k))
+omit pop [Fintype H] [DecidableEq H] in
+private theorem history_mem (n bs : ℕ) (x : ℕ → Bool) (b : ℕ) :
+    boundaryHistory n bs x b ∈ Set.Icc (0 : ℝ) 1 := by
+  induction b with
+  | zero => exact ⟨le_rfl,zero_le_one⟩
+  | succ b ih =>
+    rw [boundaryHistory]
+    cases x (b*bs)
+    · exact ih
+    · change _ + _ / (↑(n+1 : ℕ) : ℝ) ∈ _
+      rw [Nat.cast_add,Nat.cast_one]
+      refine CommandRisk.update_mem n ih ?_
+      change (if !x (b*bs+1) then (1 : ℝ) else 0) ∈ _
+      split <;> exact ⟨by norm_num,by norm_num⟩
 
-/-- Sum the forecast errors at disjoint callback starts, not over
-overlapping suffixes. The one-off term in the squared mean tends to
-zero. The remaining ceiling can exceed one, in which case it is coarse. -/
-theorem entryError_sum_le (N : ℕ) :
-    let mass := commandMass dep kn
-    (∑ b ∈ range N, entryError dep la c hk r b)^2 ≤
-      (N : ℝ) * (commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * ↑(N*B+1) +
-        max (mass+1 : ℝ) (5 * commandScoreFactor mass)) := by
-  intro mass
-  let y := commandOutcome dep la c hk r
-  let z := commandPosterior dep la c hk r
-  let f := commandPrediction dep la c hk r
-  let score (k : ℕ) := mse (y k) (z k) + mse (z k) (f k)
-  have nn (k : ℕ) : 0 ≤ score k := add_nonneg
-    (integral_nonneg fun _ => sq_nonneg _) (integral_nonneg fun _ => sq_nonneg _)
-  have h₁ (b : ℕ) : entryError dep la c hk r b ^ 2 ≤ score ((b+1)*B) := by
-    unfold entryError
-    dsimp only
-    unfold mse
-    rw [Real.sq_sqrt (integral_nonneg fun _ => sq_nonneg _)]
-    exact le_add_of_nonneg_left (integral_nonneg fun _ => sq_nonneg _)
-  have h₂ : ∑ b ∈ range N, score ((b+1)*B) ≤ ∑ k ∈ range (N*B+1), score k := by
-    have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
-    induction N with
-    | zero => rw [range_zero,sum_empty]; exact sum_nonneg fun k _ => nn k
-    | succ n ih =>
-      rw [sum_range_succ, sum_range_succ (n := (n+1)*B)]
-      refine add_le_add (ih.trans (sum_le_sum_of_subset_of_nonneg
-        (range_mono ?_) fun k _ _ => nn k)) le_rfl
-      rw [Nat.succ_mul]
-      omega
-  refine (sq_sum_le_card_mul_sum_sq (s := range N) (f := entryError dep la c hk r)).trans ?_
-  rw [card_range]
-  exact mul_le_mul_of_nonneg_left (((sum_le_sum fun b _ => h₁ b).trans h₂).trans
-    (commandPosterior_prefix dep la c hk r (N*B+1))) (Nat.cast_nonneg _)
+private theorem forecast_mem (b : ℕ) : boundaryForecast dep la c hk r b p ∈ Set.Icc (0 : ℝ) 1 := by
+  unfold boundaryForecast boundaryRead
+  split
+  · exact history_mem _ _ _ _
+  · exact ⟨le_rfl,zero_le_one⟩
 
-/-- The existing bounded-memory forecast can replace the posterior
-in the boundary price at the cost of its root mean squared error.
-The other failure events are unchanged. -/
-theorem entry_probability_online_le (b : ℕ) :
-    let k := (b+1)*B
-    let E := failureEvent dep la c hk r .entry (b+1)
-    let f := commandPrediction dep la c hk r k
-    unifiedMeasure E ≤
-      ENNReal.ofReal ((∫ q in priorOffer dep la c hk r b, f q ∂unifiedMeasure) +
-        entryError dep la c hk r b) + unifiedMeasure (E \ firstMute dep la c hk r (b+1)) := by
-  intro k E f
-  let z := commandPosterior dep la c hk r k
-  have hz : MemLp z 2 unifiedMeasure :=
-    (commandOutcome_memLp dep la c hk r k).condExp (by norm_num)
-  have hf := commandPrediction_memLp dep la c hk r k
-  have hdiff : MemLp (z - f) 2 unifiedMeasure := hz.sub hf
-  have hr := mean_le_rms (fun q => |z q - f q|) hdiff.abs
-  simp only [sq_abs] at hr
-  rw [entry_probability]
-  refine add_le_add (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp ?_)) le_rfl
-  rw [← integral_sub (hz.integrable (by norm_num) |>.restrict)
-    (hf.integrable (by norm_num) |>.restrict)]
-  refine (le_abs_self _).trans ?_
-  rw [← Real.norm_eq_abs]
-  refine (norm_integral_le_integral_norm _).trans ((setIntegral_le_integral
-    (hdiff.integrable (by norm_num)).norm (Eventually.of_forall fun _ => norm_nonneg _)).trans ?_)
-  simp only [Pi.sub_apply,Real.norm_eq_abs]
-  exact hr
+private theorem forecast_memLp (b : ℕ) : MemLp (boundaryForecast dep la c hk r b) 2 unifiedMeasure := by
+  have hm := (boundaryForecast_observable dep la c hk r b).mono
+    (commandInformation_le dep la c hk r (b*B))
+  refine MemLp.of_bound hm.aestronglyMeasurable 1 (Eventually.of_forall fun q => ?_)
+  have hv := forecast_mem dep la c hk q r b
+  rw [Real.norm_eq_abs,abs_of_nonneg hv.1]
+  exact hv.2
+
+theorem boundaryForecast_mse (b : ℕ) :
+    let y := boundaryOutcome dep la c hk r b
+    let z := boundaryPosterior dep la c hk r b
+    let f := boundaryForecast dep la c hk r b
+    mse y f = mse y z + mse z f :=
+  projection_mse (commandInformation_le dep la c hk r (b*B)) (outcome_memLp dep la c hk r b)
+    (boundaryForecast_observable dep la c hk r b) (forecast_memLp dep la c hk r b)
+
+local notation "y" b:max => boundaryOutcome dep la c hk r b
+local notation "f" b:max => boundaryForecast dep la c hk r b
+local notation "q" b:max => boundaryHistory mass B (issued p) b
+
+private theorem step (b : ℕ) :
+    (y b) p - (f b) p = (mass+1 : ℝ) * (q (b+1) - q b) := by
+  have hn : (mass+1 : ℝ) ≠ 0 := by positivity
+  rw [boundaryHistory]
+  cases hprev : (issued p) (b*B)
+  · simp only [boundaryOutcome,absent,Set.indicator,Set.mem_ofPred_eq,boundaryForecast,hprev,
+      Bool.false_eq_true,false_and,↓reduceIte]
+    change (0 : ℝ) - 0 = _ * (q b - q b)
+    simp
+  · simp only [boundaryOutcome,absent,Set.indicator,Set.mem_ofPred_eq,boundaryForecast,hprev,
+      true_and]
+    change (if (issued p) (b*B+1) = false then (1 : ℝ) else 0) - q b =
+      _ * (q b + ((if !(issued p) (b*B+1) then 1 else 0) - q b) / (↑(mass+1 : ℕ) : ℝ) - q b)
+    simp only [Nat.cast_add,Nat.cast_one,Bool.not_eq_true',add_sub_cancel_left]
+    exact (mul_div_cancel₀ _ hn).symm
+
+/-- This is an identity on each trace, including during long outages.
+Every prefix undercharges by at most one prior mass plus one visit. -/
+theorem boundaryForecast_balance (N : ℕ) :
+    (∑ b ∈ range N, (y b) p) - (∑ b ∈ range N, (f b) p) = (mass+1 : ℝ) * q N := by
+  rw [← sum_sub_distrib,sum_congr rfl (fun b _ => step dep la c hk p r b),
+    ← mul_sum,sum_range_sub,boundaryHistory,sub_zero]
+
+/-- The estimate of the number of missing commands can replace the
+count for any horizon. The error does not grow with the number of cuts. -/
+theorem boundaryForecast_bounds (N : ℕ) :
+    (∑ b ∈ range N, (y b) p) - (∑ b ∈ range N, (f b) p) ∈ Set.Icc (0 : ℝ) (mass+1) := by
+  rw [boundaryForecast_balance]
+  have h := history_mem mass B (issued p) N
+  exact ⟨mul_nonneg (by positivity) h.1,mul_le_of_le_one_right (by positivity) h.2⟩
+
+private theorem score_step (b : ℕ) :
+    let l := (mass+1 : ℝ)
+    (2*l-1) * ((y b) p - (f b) p)^2 + l^2 * ((q (b+1))^2 - (q b)^2) ≤ 2*l * (y b) p := by
+  intro l
+  have hu : 0 ≤ l := by unfold l; positivity
+  have he : (y b) p - (f b) p = l * (q (b+1) - q b) := step dep la c hk p r b
+  have hd : l * q (b+1) = (y b) p - (f b) p + l * q b := by rw [he]; ring
+  have h : ((y b) p)^2 = (y b) p ∧ 0 ≤ (y b) p := by
+    unfold boundaryOutcome Set.indicator
+    split <;> simp
+  have ha : ((f b) p = 0 ∧ (y b) p = 0 ∧ q (b+1) = q b) ∨ (f b) p = q b := by
+    cases hprev : (issued p) (b*B)
+    · left
+      simp only [boundaryForecast,boundaryRead,hprev,Bool.false_eq_true,↓reduceIte,boundaryOutcome,
+        Set.indicator,absent,Set.mem_ofPred_eq,false_and,boundaryHistory]
+      exact ⟨rfl,trivial,rfl⟩
+    · right
+      rw [boundaryForecast,boundaryRead,ite_eq_left hprev]
+  rcases ha with ⟨ha,hb,hc⟩ | ha
+  · rw [ha,hb,hc]
+    simp
+  rw [mul_sub,← mul_pow,hd,ha]
+  nlinarith only [congrArg (fun x => 2*l*x) h.1,
+    mul_nonneg (mul_nonneg hu h.2) (history_mem mass B (issued p) b).1]
+
+private theorem score (N : ℕ) :
+    (∑ b ∈ range N, ((y b) p - (f b) p)^2) ≤ commandScoreFactor mass * ∑ b ∈ range N, (y b) p := by
+  let l := (mass+1 : ℝ)
+  have hp : 0 < 2*l-1 := by unfold l; linarith only [Nat.cast_nonneg (α := ℝ) mass]
+  have h := sum_le_sum (s := range N) fun b _ => score_step dep la c hk p r b
+  rw [sum_add_distrib,← mul_sum,← mul_sum,← mul_sum,
+    sum_range_sub (fun b => (q b)^2),boundaryHistory,zero_pow (by decide : 2 ≠ 0),sub_zero] at h
+  rw [CommandRisk.factor_eq,div_mul_eq_mul_div,le_div_iff₀ hp,mul_comm]
+  exact (le_add_of_nonneg_right (mul_nonneg (sq_nonneg l) (sq_nonneg (q N)))).trans h
+
+/-- Compare on callback starts only. Squared error against the posterior
+plus irreducible noise costs at most 2(mass+1)/(2mass+1) per eligible
+missing command in expectation. No stationarity assumption is needed. -/
+theorem boundaryForecast_score (N : ℕ) :
+    let z := boundaryPosterior dep la c hk r
+    (∑ b ∈ range N, (mse (y b) (z b) + mse (z b) (f b))) ≤
+      commandScoreFactor mass * ∑ b ∈ range N, unifiedMeasure.real (absent dep la c hk r b) := by
+  intro z
+  have h₁ : ∀ b ∈ range N, Integrable (fun w => ((y b) w - (f b) w)^2) unifiedMeasure :=
+    fun b _ => ((outcome_memLp dep la c hk r b).sub (forecast_memLp dep la c hk r b)).integrable_sq
+  have h₂ : ∀ b ∈ range N, Integrable (y b) unifiedMeasure :=
+    fun b _ => (outcome_memLp dep la c hk r b).integrable (by norm_num)
+  rw [sum_congr rfl (fun b _ => (boundaryForecast_mse dep la c hk r b).symm),
+    sum_congr (s₁ := range N) rfl (fun b _ => (event_mean dep la c hk r b).symm)]
+  unfold mse
+  rw [← integral_finsetSum _ h₁,← integral_finsetSum _ h₂,← integral_const_mul]
+  exact integral_mono (integrable_finsetSum _ h₁) ((integrable_finsetSum _ h₂).const_mul _)
+    fun w => score dep la c hk w r N
+
+/-- Only the first summand is computed from local forecasts.
+The second is the separate cost of physically late first commands. -/
+def forecastEntries (N : ℕ) : ℝ≥0∞ :=
+  ENNReal.ofReal (∑ b ∈ range N, ∫ w, (f b) w ∂unifiedMeasure) +
+    ∑ b ∈ range N, unifiedMeasure (lateFirst dep la c hk r b)
+
+theorem entry_forecast_bounds (N : ℕ) :
+    let actual := ∑ b ∈ range N, unifiedMeasure (failureEvent dep la c hk r .entry b)
+    let estimate := forecastEntries dep la c hk r N
+    estimate ≤ actual ∧ actual ≤ estimate + ENNReal.ofReal (mass+1 : ℝ) := by
+  let A w := ∑ b ∈ range N, (y b) w
+  let P w := ∑ b ∈ range N, (f b) w
+  have hA : ∀ b ∈ range N, Integrable (y b) unifiedMeasure :=
+    fun b _ => (outcome_memLp dep la c hk r b).integrable (by norm_num)
+  have hP : ∀ b ∈ range N, Integrable (f b) unifiedMeasure :=
+    fun b _ => (forecast_memLp dep la c hk r b).integrable (by norm_num)
+  have ha : Integrable A unifiedMeasure := integrable_finsetSum _ hA
+  have hp : Integrable P unifiedMeasure := integrable_finsetSum _ hP
+  have hl : (∫ w, P w ∂unifiedMeasure) ≤ ∫ w, A w ∂unifiedMeasure :=
+    integral_mono hp ha fun w => sub_nonneg.mp (boundaryForecast_bounds dep la c hk w r N).1
+  have hu : (∫ w, A w ∂unifiedMeasure) ≤ (∫ w, P w ∂unifiedMeasure) + (mass+1 : ℝ) := by
+    have hb := integral_mono ha (hp.add (integrable_const (mass+1 : ℝ)))
+      fun w => sub_le_iff_le_add'.mp (boundaryForecast_bounds dep la c hk w r N).2
+    simpa only [Pi.add_apply,integral_add hp (integrable_const _),integral_const,probReal_univ,one_smul] using hb
+  have he : (∑ b ∈ range N, unifiedMeasure (absent dep la c hk r b)) =
+      ENNReal.ofReal (∫ w, A w ∂unifiedMeasure) := by
+    unfold A
+    rw [integral_finsetSum _ hA,ENNReal.ofReal_sum_of_nonneg (fun b _ => by
+      rw [event_mean]; exact measureReal_nonneg)]
+    exact sum_congr rfl fun b _ => by rw [event_mean,ofReal_measureReal]
+  dsimp only [forecastEntries]
+  rw [sum_congr rfl (fun b _ => entry_split dep la c hk r b),sum_add_distrib,he,
+    ← integral_finsetSum _ hP,add_right_comm _ _ (ENNReal.ofReal (mass+1 : ℝ))]
+  exact ⟨add_le_add (ENNReal.ofReal_le_ofReal hl) le_rfl,
+    add_le_add ((ENNReal.ofReal_le_ofReal hu).trans ENNReal.ofReal_add_le) le_rfl⟩
 
 end Prediction
 
@@ -1097,6 +1241,57 @@ theorem failureBudget_le (t : Time) :
   apply measure_mono
   intro q h
   exact h.1
+
+/-- Replace just the entry count by the forecast and the late
+residual. Slot coverage and internal breaks are still priced jointly
+with those events, under the same world law. -/
+def forecastCount (e : Exposure) (N : ℕ) : ℝ≥0∞ :=
+  if e = .entry then forecastEntries dep la c hk r N
+  else ∑ b ∈ range N, unifiedMeasure (failureEvent dep la c hk r e b)
+
+def forecastBudget (t : Time) : ℝ≥0∞ :=
+  speakerInv * ∑ i, ∑ e, unitFee i e * forecastCount dep la c hk i e (lengthAt i t)
+
+def forecastReserve (kn : TightKnobs ℝ) : ℝ≥0∞ :=
+  speakerInv * ∑ i, unitFee i .entry * ENNReal.ofReal (kn.priorBlocks+1 : ℝ)
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem reserve_finite : forecastReserve dep c kn ≠ ⊤ := by
+  cases R with
+  | zero => simp [forecastReserve]
+  | succ n =>
+    exact ENNReal.mul_ne_top (ENNReal.inv_ne_top.mpr (by simp))
+      (ENNReal.sum_ne_top.mpr fun _ _ =>
+        ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)
+
+/-- A single reserve for the entire run, irrespective of switching,
+the number of callbacks or the probability of outages. -/
+theorem forecastBudget_bounds (t : Time) :
+    forecastBudget dep la c hk t ≤ failureBudget dep la c hk t ∧
+    failureBudget dep la c hk t ≤ forecastBudget dep la c hk t + forecastReserve dep c kn := by
+  unfold forecastBudget failureBudget forecastReserve
+  constructor
+  · refine mul_le_mul_right (sum_le_sum fun i _ => sum_le_sum fun e _ => mul_le_mul_right ?_ _) _
+    rw [forecastCount]
+    split
+    next he =>
+      subst e
+      exact (entry_forecast_bounds dep la c hk i _).1
+    · exact le_rfl
+  rw [← mul_add,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  let a := ENNReal.ofReal (kn.priorBlocks+1 : ℝ)
+  have he : unitFee i .entry * a = ∑ e, unitFee i e * (if e = .entry then a else 0) := by
+    simp only [mul_ite,mul_zero,sum_ite_eq',mem_univ,↓reduceIte]
+  rw [he,← sum_add_distrib]
+  refine sum_le_sum fun e _ => ?_
+  rw [← mul_add,forecastCount]
+  refine mul_le_mul_right ?_ _
+  by_cases ht : e = .entry
+  · subst e
+    simp only [↓reduceIte]
+    exact (entry_forecast_bounds dep la c hk i _).2
+  · simp only [ht,↓reduceIte,add_zero,le_refl]
 
 private def envelope (t : Time) (q : UnifiedSpace H R) : ℝ≥0∞ :=
   speakerInv * ∑ i, ∑ e, unitFee i e * ∑ b ∈ range (lengthAt i t), cover dep la c hk i e b q
@@ -1155,7 +1350,7 @@ def other (t : Time) (q : UnifiedSpace H R) : ℝ≥0∞ :=
     {c with missed := 0, discontinuities := 0} t
 
 def risk : ℝ≥0∞ :=
-  longRun fun t => (∫⁻ q, other dep la c (kn := kn) t q ∂unifiedMeasure) + failureBudget dep la c hk t
+  longRun fun t => (∫⁻ q, other dep la c (kn := kn) t q ∂unifiedMeasure) + forecastBudget dep la c hk t
 
 private def initialFee : ℝ≥0∞ :=
   (∑ i, fee i) * preCaptureMean dep {c with missed := 1}
@@ -1198,11 +1393,30 @@ private theorem drop_constant {a b : Time → ℝ≥0∞} {e : ℝ≥0∞} (he :
   refine le_trans ?_ ((longRun_add_le b (fun _ => e)).trans_eq (by rw [h0,add_zero]))
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)
 
+/-- Replacing the boundary probabilities by the online forecast and
+the separate lateness residual has zero long-run cost. This also
+holds after deducting the compulsory cost at each horizon. -/
+theorem longRun_forecast (base debit : Time → ℝ≥0∞) :
+    longRun (fun t => base t + forecastBudget dep la c hk t - debit t) =
+      longRun (fun t => base t + failureBudget dep la c hk t - debit t) := by
+  apply le_antisymm
+  · refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+    exact tsub_le_tsub_right (add_le_add le_rfl (forecastBudget_bounds dep la c hk t).1) _
+  refine drop_constant (reserve_finite dep c (kn := kn)) fun t => tsub_le_iff_right.mpr ?_
+  rw [add_right_comm]
+  refine (add_le_add le_rfl (forecastBudget_bounds dep la c hk t).2).trans ?_
+  rw [← add_assoc]
+  exact add_le_add le_tsub_add le_rfl
+
 /-- Eliminate all realized service counts. The startup debit remains
 finite even when a device starts before source time zero. -/
 theorem rate_le_risk :
     rate dep la c hk ≤ drift kn * (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
       risk dep la c hk := by
+  have he := longRun_forecast dep la c hk
+    (fun t => ∫⁻ q, other dep la c (kn := kn) t q ∂unifiedMeasure) (fun _ => 0)
+  simp only [tsub_zero] at he
+  rw [risk,he]
   refine le_trans ?_ ((longRun_add_le
     (fun t => drift kn * silencePrefix dep la c t)
     (fun t => (∫⁻ q, other dep la c (kn := kn) t q ∂unifiedMeasure) + failureBudget dep la c hk t)).trans
@@ -1213,11 +1427,12 @@ theorem rate_le_risk :
 /-- Debit against a competitor after removing the compulsory binary
 play/mute cost. Subtract at the same horizon, before the limsup. -/
 def excessRate : ℝ≥0∞ :=
-  longRun fun t => drift kn * silencePrefix dep la c t + failureBudget dep la c hk t -
+  longRun fun t => drift kn * silencePrefix dep la c t + forecastBudget dep la c hk t -
     ∫⁻ q, callbackValue dep c t q ∂unifiedMeasure
 
 theorem serviceExcessRate_le :
     serviceExcessRate dep la c (kn := kn) ≤ excessRate dep la c hk := by
+  rw [excessRate,longRun_forecast]
   let E := ENNReal.ofReal (boundary dep c kn)
   refine drop_constant (ENNReal.add_ne_top.mpr ⟨initialFee_ne_top dep c,
     (show E ≠ ⊤ from ENNReal.ofReal_ne_top)⟩) ?_

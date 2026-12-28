@@ -39,7 +39,7 @@ def history : ℕ → CommandRisk ℝ
 def forecast (m d : ℝ) (K : ℕ) : ℝ :=
   ∑ k ∈ range K, (history mass x k).price m d (x k)
 
-private theorem update_mem {p y : ℝ} (hp : p ∈ Set.Icc (0 : ℝ) 1)
+theorem update_mem {p y : ℝ} (hp : p ∈ Set.Icc (0 : ℝ) 1)
     (hy : y ∈ Set.Icc (0 : ℝ) 1) :
     p + (y-p) / (mass+1 : ℝ) ∈ Set.Icc (0 : ℝ) 1 := by
   have hd : 0 < (mass+1 : ℝ) := by positivity

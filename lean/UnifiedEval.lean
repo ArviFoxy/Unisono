@@ -3668,18 +3668,33 @@ structure CallbackAudit where
   timing : Nat := 0
   credit : Nat := 0
   empty : Nat := 0
-  afterEmpty : Nat := 0
-  prevEmpty : Bool := false
+  waived : Nat := 0
+  prevLast : Bool := false
+  visits : Nat := 0
+  absent : Nat := 0
+  lateFirst : Nat := 0
+  predicted : Float := 0
+  risk : Float := 0
+  squared : Float := 0
   deriving Inhabited
 
-/-- Treat the callback preceding the score window as possibly playing.
-This can only overcharge the first boundary. Late callbacks still
-participate in both counts, even though they earn no coverage. -/
-def CallbackAudit.record (a : CallbackAudit) (full empty : Bool) : CallbackAudit :=
+/-- Predict only on the local commands. A separate term prices a late
+first command. The preceding block may lie in the warm-up interval. -/
+def CallbackAudit.record (a : CallbackAudit) (mass : Nat) (full empty first last onTime : Bool) :
+    CallbackAudit :=
+  let estimate := boundaryRead a.risk a.prevLast
+  let absent := (a.prevLast && !first).toNat
+  let err := estimate - absent.toFloat
   { a with
     empty := a.empty + (!full && empty).toNat
-    afterEmpty := a.afterEmpty + (!full && a.prevEmpty).toNat
-    prevEmpty := empty }
+    waived := a.waived + (!full && !boundaryCut a.prevLast first onTime).toNat
+    prevLast := last
+    visits := a.visits + a.prevLast.toNat
+    absent := a.absent + absent
+    lateFirst := a.lateFirst + (a.prevLast && first && !onTime).toNat
+    predicted := a.predicted + estimate
+    risk := boundaryUpdate mass a.risk a.prevLast first
+    squared := a.squared + err*err }
 
 def CallbackAudit.add (a : CallbackAudit) (test : RunCheck) (slots : Nat) : CallbackAudit :=
   match test with
@@ -4017,11 +4032,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- fresh-sync mutes, without feeding any physical times to the controller.
       let rx := states[h]
       let mut fullRun := false
+      let last := act.plays.getLast?.any (fun q => q.1 + 1 == (b+1)*bs)
       if 0 < n then
         let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
           (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
         let test := callbackCheck cfg params h rx now r orig (b*bs) bs
-        if t < world.outs[r].line.time (b*bs) then
+        let onTime := decide (t < world.outs[r].line.time (b*bs))
+        if onTime then
           fullRun := test == .ready
           checked := checked.modify r.val (·.add test n)
         let empty := match test with
@@ -4030,7 +4047,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           | _ => false
         unless empty == act.plays.isEmpty do
           throw s!"First possible offer disagrees with the receiver on speaker {r.val}, block {b}"
-        checked := checked.modify r.val (·.record fullRun empty)
+        let firstIssued := act.plays.head?.any (fun q => q.1 == b*bs)
+        unless firstIssued == (test != .entry && test != .inactive) && (!fullRun || last) do
+          throw s!"Boundary commands disagree with the callback check on speaker {r.val}, block {b}"
+        checked := checked.modify r.val
+          (·.record params.knobs.priorBlocks fullRun empty firstIssued last onTime)
+      else
+        checked := checked.modify r.val (fun a => {a with prevLast := last})
       let sw := rx.switchFrame / world.cap.line.block
       let rise := if sw < world.cap.line.starts.size then
           let boundary := world.cap.line.starts[sw]!
@@ -4231,9 +4254,16 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
     let cap := refreshCapacity c.missed c.discontinuities (cfg.outBlock r)
+    let mass := params.knobs.priorBlocks
+    let debt := a.absent.toFloat - a.predicted
+    let tol := 1e-8 * (1 + a.absent.toFloat)
+    unless a.risk.isFinite && 0 ≤ a.risk && a.risk ≤ 1 &&
+        (debt - (mass+1).toFloat*a.risk).abs ≤ tol &&
+        a.absent + a.lateFirst + a.waived ≤ rejected && a.visits ≤ count do
+      throw s!"Invalid first-command forecast on speaker {r.val}"
     unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
-        slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected && a.afterEmpty ≤ rejected &&
-        score.breaks ≤ 1 + (rejected-a.empty)*cap + (rejected-a.afterEmpty) do
+        slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected &&
+        score.breaks ≤ 1 + (rejected-a.empty)*cap + (rejected-a.waived) do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
     if windows then
@@ -5276,15 +5306,19 @@ private def testResumeFallback (check : Bool → String → IO Unit)
     "an accepted fallback cannot also be charged as a mute"
 
 private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := do
-  let a := ({} : CallbackAudit).record false true
-  let b := a.record false true
-  let c := b.record false false
-  let d := (a.record true false).record false true
-  check (a.empty == 1 && a.afterEmpty == 0 && b.empty == 2 && b.afterEmpty == 1 &&
-      c.empty == 2 && c.afterEmpty == 2 && d.empty == 2 && d.afterEmpty == 0 &&
+  let a := ({} : CallbackAudit).record 1 false false true true true
+  let b := a.record 1 false true false false true
+  let c := b.record 1 false false true true false
+  let d := c.record 1 false false true true false
+  let e := d.record 1 true false true true true
+  check (a.waived == 1 && a.risk == 0 && b.empty == 1 && b.absent == 1 && b.predicted == 0 &&
+      b.risk == 0.5 && c.risk == 0.5 && c.predicted == 0 && c.waived == 2 &&
+      d.lateFirst == 1 && d.predicted == 0.5 && d.risk == 0.25 && e.waived == 2 &&
+      e.predicted == 0.75 && e.risk == 0.125 && e.visits == 3 &&
+      !boundaryCut false false false && boundaryCut true true false && !boundaryCut true true true &&
       callbackRisk (1 : Float) 4 0 4 0 0 0 1 == 5 &&
       callbackRisk (1 : Float) 4 0 4 0 0 1 0 == 10)
-    "only an offered block can break internally or carry playback to the next block"
+    "charge only reachable boundary cuts and keep device lateness out of the forecast"
   let held := [(0,8)]
   let base := candPlayableK (K := Float) 2 held
   let guard (u m d : Float) := entryGuard u m d 2 4 held base
@@ -8016,7 +8050,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
-        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} afterEmpty={a.afterEmpty}")
+        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived}")
+      IO.println (s!"FirstCommand {label} seed={o.seed+i} speaker={r} visits={a.visits} " ++
+        s!"absent={a.absent} late={a.lateFirst} predicted={fmtF a.predicted 9} " ++
+        s!"squared={fmtF a.squared 9} risk={fmtF a.risk 9}")
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
@@ -8465,7 +8502,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         let failed := g.callbacks-g.checked.ready
         callbackRisk weights.missed weights.discontinuities tkn.speedBound (cfg.outBlock r)
           g.slots (g.slots-g.checked.credit) (failed-g.checked.empty)
-          (failed-g.checked.afterEmpty)).sum / scale
+          (failed-g.checked.waived)).sum / scale
     let other (t : Trial) :=
       ({chargedCosts t with missed := 0, discontinuities := 0}).weightedSum weights
     IO.println (s!"{label} callback coverage /s credit {mean credit} " ++
@@ -8473,6 +8510,16 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"signed saving {mean (fun t => credit t - debit t)}")
     IO.println (s!"{label} callback rate estimate /s service {mean risk} timing and roughness {mean other} " ++
       s!"total {mean (fun t => risk t + other t)} (long-run expression, excludes prefix terms)")
+    let first (t : Trial) (f : CallbackAudit → Float) :=
+      ((t.gaps.map (fun g => f g.checked)).sum / scale) *
+        (weights.missed + weights.discontinuities)
+    let entryReserve := (tkn.priorBlocks+1).toFloat *
+      (weights.missed + weights.discontinuities) / o.seconds.toFloat
+    IO.println (s!"{label} first command charge /s absent " ++
+      s!"{mean (fun t => first t (·.absent.toFloat))} predicted " ++
+      s!"{mean (fun t => first t (·.predicted))} late " ++
+      s!"{mean (fun t => first t (·.lateFirst.toFloat))} " ++
+      s!"undercharge cap /s {fmtF entryReserve 9} (observed requests, restart forecast at window start)")
     let exitPrice (t : Trial) := weights.discontinuities *
       (t.gaps.map (fun (g : OutputGaps) => g.exitBreak.toNat)).sum.toFloat / (o.seconds.toFloat * R.toFloat)
     let fixedMask (t : Trial) := weights.missed*t.result.muted +
