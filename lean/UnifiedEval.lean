@@ -5570,6 +5570,10 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     gapAction (1 : Float) false true 3 && !gapAction (1 : Float) true true 0)
     "short islands, partial late callbacks, equal prices, warm-up and terminal breaks"
   let hole := floats [0,-1,-1,-1,-1,5,-1,7]
+  let start := fun (m d : Float) n => startLimit m d 48000 0.015 240 0.005 n
+  check (start 1 1 1 == 0 && start 0 0 1 == 0 && start 0 1 0 == start 0 1 1 &&
+      0 < start 1 240 1 && start 1 240 1 < start 1 240 0 && start 1 481 2 < start 1 481 1)
+    "service loss on starts near a late callback"
   check (positionTailRate (1 : Float) 1 3 2 > 0 && positionTailRate (1 : Float) 1 3 3 == 0 &&
       positionTailRate (1 : Float) 0 3 4 > 0 && positionTailRate (1 : Float) 0 0 0 == 0)
     "a finite price horizon includes ties and requires positive miss price for a positive break fee"
@@ -7890,6 +7894,14 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let rate := min physical (jitter + busy)
     let localRate := physical * (commandStartCapacity c.missed c.discontinuities block).toFloat
     let oldRate := physical * (refreshCapacity c.missed c.discontinuities block).toFloat
+    let before := startLimit c.missed c.discontinuities cfg.rate lead block pause 0
+    let near := if 0 < c.missed && (c.discontinuities/c.missed).isFinite then
+      ceilSlots (max 0 (c.discontinuities/c.missed - 1) / block.toFloat) else 0
+    let after := startLimit c.missed c.discontinuities cfg.rate lead block pause near
+    unless before.isFinite && 0 ≤ before && after.isFinite && 0 ≤ after do
+      throw (IO.userError s!"Invalid start price on speaker {r.val}")
+    IO.println (s!"{label} start price r{r.val} next {near} callbacks /s {fmtF after 9} " ++
+      s!"no deadline information /s {fmtF before 9}, device closures only")
     let limit := interruptionLimit c.missed c.discontinuities cfg.rate lead block pause
     unless limit.isFinite && 0 ≤ limit && limit ≤ oldRate && limit ≤ localRate+rate do
       throw (IO.userError s!"Invalid receiver interruption rate on speaker {r.val}")

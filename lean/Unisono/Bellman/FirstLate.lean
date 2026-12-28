@@ -99,7 +99,7 @@ private theorem lead (p : UnifiedSpace H R) (b : ℕ) :
 def closed (b : ℕ) : Set (UnifiedSpace H R) :=
   {p | (device p).out (b*B) ≤ (device p).asked b}
 
-private theorem measurable_closed (b : ℕ) : MeasurableSet (closed dep r b) :=
+theorem measurable_closed (b : ℕ) : MeasurableSet (closed dep r b) :=
   measurableSet_le ((unifiedWorld_measurableWorld dep).out r (b*B))
     ((unifiedWorld_measurableWorld dep).asked r b)
 
@@ -190,7 +190,7 @@ private theorem horizon_le {t : Time} (ht : 0 ≤ t) :
     exact h.trans (sub_le_iff_le_add.mpr hc.le)
 
 omit pop [DecidableEq H] in
-private theorem affine {a : ℝ} (ha : 0 ≤ a) (b : ℝ) :
+theorem affine {a : ℝ} (ha : 0 ≤ a) (b : ℝ) :
     longRun (fun t => ENNReal.ofReal ((horizon dep r t : ℝ)*a + b)) ≤ ENNReal.ofReal (tick*a) := by
   refine le_trans ?_ (longRun_ofReal_linear_add_const_le (tick*a) (a+b))
   refine limsup_le_limsup ?_
@@ -402,7 +402,7 @@ private theorem cut_block (b : ℕ) :
   exact Nat.add_le_add ht edge
 
 omit pop [DecidableEq H] [Fintype H] in
-private theorem chunks (f : ℕ → ℕ) (b n : ℕ) :
+theorem sum_blocks {α : Type*} [AddCommMonoid α] (f : ℕ → α) (b n : ℕ) :
     ∑ k ∈ range (n*b), f k = ∑ i ∈ range n, ∑ j ∈ range b, f (i*b+j) := by
   induction n with
   | zero => simp
@@ -419,7 +419,7 @@ theorem breaks_from_starts (K n : ℕ) (hK : K ≤ n*B) :
   have expand : z ≤ ∑ k ∈ range (n*B), discontinuityAt (F) k :=
     sum_le_sum_of_subset (range_mono hK)
   constructor
-  · rw [chunks] at expand
+  · rw [sum_blocks] at expand
     exact expand.trans ((sum_le_sum fun i _ => breaks_per_callback dep la c hk p r i).trans_eq
       (by simp))
   have eq (i : ℕ) : discontinuityAt (F) i = cut (X) (i+1) := by
@@ -434,11 +434,11 @@ theorem breaks_from_starts (K n : ℕ) (hK : K ≤ n*B) :
     exact expand.trans (Nat.add_le_add_left (by unfold cut; split <;> simp) _)
   have h2 : ∑ k ∈ range (n*B), cut (X) k ≤ (∑ k ∈ range (n*B), cut (cmd) k) +
       ∑ b ∈ range n, if p ∈ Deadline.closed dep r b then 1 else 0 := by
-    rw [chunks,chunks,← sum_add_distrib]
+    rw [sum_blocks,sum_blocks,← sum_add_distrib]
     exact sum_le_sum fun b _ => cut_block dep r la c hk p b
   have h3 : ∑ k ∈ range (n*B), cut (cmd) k ≤ n*newRuns := by
     refine (cuts_le_starts (cmd) rfl _).trans ?_
-    rw [chunks]
+    rw [sum_blocks]
     exact (sum_le_sum fun i _ => command_starts_per_callback dep la c hk p r i).trans_eq
       (by simp)
   omega
@@ -491,17 +491,22 @@ local notation "lim" a:max => interruptionLimit (c.missed : ℝ) c.discontinuiti
   (dep.speakerLead r) B a
 
 omit [Fintype H] [DecidableEq H] in
+theorem Deadline.limit_nonneg {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    0 ≤ Deadline.limit dep r a := by
+  rw [Deadline.limit_eq]
+  have hB := dep.devBlockSize_pos (some (dep.device r))
+  have ht := Deadline.tail_nonneg dep r (sub_pos.mpr ha.2)
+  have h := fpHostPausedLoad_nonneg (p := pop)
+  have hh := ha.1
+  have hz := dep.rate_pos
+  positivity
+
+omit [Fintype H] [DecidableEq H] in
 private theorem limit_bounds {a : ℝ}
     (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
     0 ≤ Deadline.limit dep r a ∧ 0 ≤ lim a := by
-  have h₁ : 0 ≤ Deadline.limit dep r a := by
-    rw [Deadline.limit_eq]
-    have hB := dep.devBlockSize_pos (some (dep.device r))
-    have ht := Deadline.tail_nonneg dep r (sub_pos.mpr ha.2)
-    have h := fpHostPausedLoad_nonneg (p := pop)
-    have hh := ha.1
-    have hz := dep.rate_pos
-    positivity
+  have h₁ := Deadline.limit_nonneg dep r ha
   have hz : 0 ≤ tickRate := div_nonneg
     (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (Nat.cast_nonneg _)
   have he : lim a = min (tickRate * stops) (tickRate * newRuns + Deadline.limit dep r a) := by
@@ -568,6 +573,26 @@ theorem meanInterruptions_nonneg : 0 ≤ meanInterruptions dep c a := by
   rw [foldl_sum_finRange]
   exact div_nonneg (sum_nonneg fun i _ => (limit_bounds dep i c (ha i)).2) (Nat.cast_nonneg _)
 
+omit [Fintype H] [DecidableEq H] pop in
+theorem longRun_speakerMean {f : Fin R → Time → ℝ≥0∞} {g : Fin R → ℝ} (hR : 0 < R)
+    (hg : ∀ i, 0 ≤ g i) (hf : ∀ i, longRun (f i) ≤ ENNReal.ofReal (g i)) :
+    longRun (fun t => invR * ∑ i, f i t) ≤ ENNReal.ofReal (speakerMean g) := by
+  have h (s : Finset (Fin R)) : longRun (fun t => ∑ i ∈ s, f i t) ≤
+      ∑ i ∈ s, ENNReal.ofReal (g i) := by
+    induction s using Finset.induction_on with
+    | empty => simp [longRun]
+    | @insert i s hi ih =>
+      simp only [sum_insert hi]
+      exact (longRun_add_le _ _).trans (add_le_add (hf i) ih)
+  unfold speakerMean
+  rw [foldl_sum_finRange]
+  change _ ≤ ENNReal.ofReal ((∑ i, g i) / (R : ℝ))
+  rw [div_eq_inv_mul, ENNReal.ofReal_mul (by positivity),
+    ENNReal.ofReal_inv_of_pos (Nat.cast_pos.mpr hR), ENNReal.ofReal_natCast,
+    ENNReal.ofReal_sum_of_nonneg (fun i _ => hg i)]
+  exact (longRun_const_mul_le (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne' :
+    (R : ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (h univ) _)
+
 include hk ha in
 /-- Full-prior cost driver. Average over devices after charging the
 carry-in state and the physical deadline of each receiver separately. -/
@@ -592,21 +617,8 @@ theorem interruption_rate (hR : 0 < R) :
       lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => measurable_stopEnvelope dep i c t),
       lintegral_finsetSum _ fun i _ => measurable_stopEnvelope dep i c t]
     rfl
-  · have h (s : Finset (Fin R)) : longRun (fun t => ∑ i ∈ s, f i t) ≤
-        ∑ i ∈ s, ENNReal.ofReal (g i) := by
-      induction s using Finset.induction_on with
-      | empty => simp [longRun]
-      | @insert i s hi ih =>
-        simp only [sum_insert hi]
-        exact (longRun_add_le _ _).trans (add_le_add (stop_rate dep i c (ha i)) ih)
-    unfold meanInterruptions speakerMean
-    rw [foldl_sum_finRange]
-    change _ ≤ ENNReal.ofReal ((∑ i, g i) / (R : ℝ))
-    rw [div_eq_inv_mul, ENNReal.ofReal_mul (by positivity),
-      ENNReal.ofReal_inv_of_pos (Nat.cast_pos.mpr hR), ENNReal.ofReal_natCast,
-      ENNReal.ofReal_sum_of_nonneg (fun i _ => (limit_bounds dep i c (ha i)).2)]
-    exact (longRun_const_mul_le (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne' :
-      (R : ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (h univ) _)
+  · exact longRun_speakerMean hR (fun i => (limit_bounds dep i c (ha i)).2)
+      (fun i => stop_rate dep i c (ha i))
 
 end Interruptions
 

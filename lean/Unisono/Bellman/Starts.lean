@@ -1,0 +1,551 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.FirstLate
+public import Unisono.Bellman.Decision
+import Unisono.Solutions.Adaptive.UnifiedTightStartup
+
+/-!
+# What starting too close to a missed device deadline costs
+
+On the actual receiver path, a start pays exactly the remaining premium
+in the binary comparison with compulsory device closures. Once a slot is
+timely, so is every later slot of that callback. A late callback can
+therefore affect starts in at most n preceding blocks, up to an explicit
+residual. Correlation between commands, queueing and device noise is
+unrestricted. This comparison leaves the price of not playing and
+changes of future state untouched.
+-/
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.Starts
+open MeasureTheory Filter Finset Callback
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.TraceObjectives
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.Unified
+
+set_option linter.concreteInstances false
+
+private theorem timely_starts (y : ℕ → Bool) (a B : ℕ)
+    (h : ∀ i < B-1, y (a+i+1) → y (a+i+1+1)) :
+    ∑ i ∈ range B, commandStart y (a+i) ≤ 1 := by
+  suffices ∀ n ≤ B, ∑ i ∈ range n, commandStart y (a+i) ≤ (y (a+n)).toNat from
+    (this B le_rfl).trans (by cases y (a+B) <;> decide)
+  intro n
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    intro hn
+    rw [sum_range_succ]
+    rw [← Nat.add_assoc]
+    by_cases hn0 : n = 0
+    · subst n
+      simp only [range_zero,sum_empty,zero_add,Nat.add_zero]
+      cases ha : y a <;> cases hb : y (a+1) <;> simp [commandStart,ha,hb]
+    by_cases hy : y (a+n)
+    · have ht : y (a+n+1) := by
+        cases n with
+        | zero => contradiction
+        | succ n => exact h n (by omega) hy
+      simpa [commandStart,hy,ht] using ih (by omega)
+    · have z := ih (by omega)
+      rw [Bool.eq_false_iff.mpr hy,Bool.toNat_false] at z
+      rw [Nat.eq_zero_of_le_zero z]
+      cases ht : y (a+n+1) <;> simp [commandStart,hy,ht]
+
+private theorem start_and (x y : ℕ → Bool) (k : ℕ) :
+    commandStart (fun j => x j && y j) k ≤ commandStart x k + commandStart y k := by
+  simp only [commandStart]
+  split_ifs <;> first | omega | grind
+
+private theorem open_price {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    (a : ℕ → Bool) (K k n : ℕ) (h : ∀ i < n, a (k+i) = false) :
+    Gap.premium m d a K k ≤ max 0 (d - n*m) := by
+  induction n generalizing k with
+  | zero =>
+    rw [Nat.cast_zero,zero_mul,sub_zero,max_eq_right hd]
+    exact (Gap.premium_mem a K hm hd k).2
+  | succ n ih =>
+    by_cases hk : K ≤ k
+    · rw [Gap.premium,Nat.sub_eq_zero_of_le hk,Gap.scan]
+      exact le_max_left ..
+    have h₀ := h 0 (Nat.succ_pos _)
+    rw [Nat.add_zero] at h₀
+    have ht := ih (k+1) fun i hi => by
+      rw [show k+1+i = k+(i+1) by omega]
+      exact h _ (by omega)
+    rw [Gap.premium,show K-k = K-(k+1)+1 by omega,Gap.scan,h₀]
+    change max 0 (Gap.premium m d a K (k+1)-m) ≤ _
+    rw [Nat.cast_succ,add_mul,one_mul]
+    refine max_le (le_max_left ..) ?_
+    rcases le_total 0 (d-n*m) with h₁|h₁
+    · rw [max_eq_right h₁] at ht
+      exact le_trans (by linarith only [ht]) (le_max_right ..)
+    · rw [max_eq_left h₁] at ht
+      exact le_trans (by linarith only [hm,ht]) (le_max_left ..)
+
+variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
+  (dep : Deployment H R) (r : Fin R)
+
+local notation "B" => AlgConfig.outBlock (AlgConfig.ofDeployment dep) r
+local notation "W" => unifiedWorld dep
+local notation "device" p:max => World.speaker (W p) r
+
+private theorem block_index (p : UnifiedSpace H R) (b j : ℕ) (hj : j < B) :
+    (device p).blockOf (b*B+j) = b := by
+  have hm := block_mem dep p r b j hj
+  have hh := (device p).mem_blockOf (b*B+j)
+  exact le_antisymm (Adaptive.block_le hh hm le_rfl) (Adaptive.block_le hm hh le_rfl)
+
+private theorem later (p : UnifiedSpace H R) (b i j : ℕ) (hi : i ≤ j) (hj : j < B)
+    (h : callbackClosed (device p) (b*B+i) = false) :
+    callbackClosed (device p) (b*B+j) = false := by
+  simp only [callbackClosed,block_index dep r p b i (by omega),block_index dep r p b j hj,
+    decide_eq_false_iff_not,not_le] at h ⊢
+  exact h.trans_le ((device p).out_strictMono.monotone (Nat.add_le_add_left hi _))
+
+private theorem clear_run (p : UnifiedSpace H R) (b j n : ℕ) (hj : j < B)
+    (h : callbackClosed (device p) (b*B+j) = false)
+    (hf : ∀ l < n, p ∉ Deadline.closed dep r (b+1+l)) :
+    ∀ i < n*B+1, callbackClosed (device p) (b*B+j+i) = false := by
+  intro i hi
+  rw [Nat.add_assoc]
+  by_cases hl : j+i < B
+  · exact later dep r p b j (j+i) (by omega) hl h
+  have hb : 0 < B := by omega
+  let q := (j+i)/B
+  have hq : 1 ≤ q := (Nat.le_div_iff_mul_le hb).mpr (by simpa using le_of_not_gt hl)
+  have hu : q < n+1 := (Nat.div_lt_iff_lt_mul hb).mpr (by rw [Nat.succ_mul]; omega)
+  let a := b+1+(q-1)
+  have h₀ : callbackClosed (device p) (a*B+0) = false := by
+    rw [callbackClosed,block_index dep r p a 0 hb,Nat.add_zero,outBlock_eq,decide_eq_false_iff_not]
+    exact hf _ (by omega)
+  have he : b*B+(j+i) = a*B + (j+i)%B := by
+    rw [show a = b+q by unfold a; omega,Nat.add_mul,Nat.add_assoc]
+    exact congrArg (b*B + ·) (Nat.div_add_mod' (j+i) B).symm
+  rw [he]
+  exact later dep r p a 0 _ (Nat.zero_le _) (Nat.mod_lt _ hb) h₀
+
+variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+  (hk : TightKnobsValid kn)
+
+local notation "M" => (c.missed : ℝ)
+local notation "D" => (c.discontinuities : ℝ)
+local notation "S" => unifiedTightSolution dep la c kn
+local notation "X" p:max => Gap.state (CodedSolution.plays (S) (W p) la r)
+local notation "C" => (min B (commandStartCapacity M D B + 1) : ℕ)
+
+include hk in
+/-- At most one additional physical start, even if the same delay has
+erased several commands in a block. -/
+theorem per_callback (p : UnifiedSpace H R) (b : ℕ) :
+    ∑ j ∈ range B, commandStart (X p) (b*B+j) ≤ C := by
+  apply le_min
+  · exact (sum_le_sum (g := fun _ => (1 : ℕ)) fun _ _ => by
+      unfold commandStart; split <;> simp).trans_eq (by simp)
+  let y := timelyState (device p)
+  have h : ∑ j ∈ range B, commandStart y (b*B+j) ≤ 1 := by
+    apply timely_starts
+    intro i hi
+    simp only [y,timelyState,Gap.previous,Bool.not_eq_true']
+    exact later dep r p b i (i+1) (by omega) (by omega)
+  rw [commandState_played dep la c hk p r]
+  refine le_trans ?_ (Nat.add_le_add (command_starts_per_callback dep la c hk p r b) h)
+  rw [← sum_add_distrib]
+  exact sum_le_sum fun _ _ => start_and ..
+
+local notation "gate" p:max => callbackClosed (device p)
+local notation "K" t:max p:max => speakerSampleCount dep p r t
+local notation "cmd" p:max => commandState dep la c hk p r
+
+/-- Positive only on a physical start immediately preceding a short
+open run in the compulsory callback mask. No charge on an erased play. -/
+def paid (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (N k : ℕ) : ℝ :=
+  let x := Gap.state ((unifiedTightSolution dep la c kn).plays (W p) la r)
+  commandStart x k * Gap.premium M D (gate p) N k
+
+local notation "price" => paid dep r la c kn
+
+omit [Fintype H] in
+private theorem paid_mem (p : UnifiedSpace H R) (N k : ℕ) :
+    price p N k ∈ Set.Icc 0 D := by
+  have hv := Gap.premium_mem (gate p) N c.missed.coe_nonneg c.discontinuities.coe_nonneg k
+  unfold paid commandStart
+  dsimp only
+  split
+  · simpa only [Nat.cast_one,one_mul] using hv
+  · simp only [Nat.cast_zero,zero_mul]
+    exact ⟨le_rfl,c.discontinuities.coe_nonneg⟩
+
+/-- In the signed decision comparison, this is exactly the whole
+issued-play branch. The other branch prices unissued plays. -/
+theorem paid_eq (t : Time) (p : UnifiedSpace H R) {k : ℕ} (h : k < K t p) :
+    price p (K t p) k =
+      if (cmd p) (k+1) then slotLoss dep la c (kn := kn) t r k p else 0 := by
+  have hx : (X p) (k+1) = ((cmd p) (k+1) && !(gate p) k) := by
+    rw [commandState_played dep la c hk p r]
+    rfl
+  rw [slotLoss_eq]
+  change (commandStart (X p) k : ℝ) * Gap.premium M D (gate p) (K t p) k = _
+  by_cases h₀ : (gate p) k = false
+  · have ht : Gap.premium M D (gate p) (K t p) k =
+        max 0 (Gap.premium M D (gate p) (K t p) (k+1)-M) := by
+      unfold Gap.premium
+      rw [show K t p - k = K t p - (k+1) + 1 by omega,Gap.scan,h₀]
+      rfl
+    rw [ht]
+    cases hy : (cmd p) (k+1) <;> cases hz : (X p) k <;>
+      simp [commandStart,hx,h₀,h,hy,hz]
+  · simp [commandStart,hx,h₀]
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem premium_mono {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    {a b : ℕ → Bool} (hab : ∀ j, a j → b j) (N k : ℕ) :
+    Gap.premium m d a N k ≤ Gap.premium m d b N k := by
+  unfold Gap.premium
+  generalize N-k = n
+  induction n generalizing k with
+  | zero => exact le_rfl
+  | succ n ih =>
+    cases h : b k with
+    | true =>
+      have hv := (Gap.premium_mem a (k+(n+1)) hm hd k).2
+      rw [Gap.premium,Nat.add_sub_cancel_left] at hv
+      conv_rhs => rw [Gap.scan,h]
+      exact hv
+    | false =>
+      have h₀ : a k = false := Bool.eq_false_iff.mpr fun he =>
+        Bool.false_ne_true (h.symm.trans (hab k he))
+      rw [Gap.scan,Gap.scan,h,h₀]
+      exact max_le_max le_rfl (sub_le_sub (ih (k+1)) le_rfl)
+
+/-- The replay prices starts with every local restriction included.
+This upper-bounds the deadline-only play branch slot by slot. -/
+theorem paid_le_position (p : UnifiedSpace H R) {N k : ℕ} (h : k < N) :
+    price p N k ≤
+      if (X p) (k+1) then Position.errorAt dep la c hk p r N k else 0 := by
+  let a := Position.closed dep la c hk p r
+  by_cases hy : (X p) (k+1)
+  · have ho : a k = false := by
+      apply Bool.eq_false_iff.mpr
+      intro hc
+      rw [Gap.state,(Position.masks dep la c hk p r k).2.2 hc] at hy
+      contradiction
+    have hm : Gap.premium M D (gate p) N k ≤ Gap.premium M D a N k :=
+      premium_mono c.missed.coe_nonneg c.discontinuities.coe_nonneg
+        (fun i => (Position.masks dep la c hk p r i).1) N k
+    have ht : Gap.premium M D a N k = max 0 (Gap.premium M D a N (k+1) - M) := by
+      unfold Gap.premium
+      rw [show N-k = N-(k+1)+1 by omega,Gap.scan,ho]
+      rfl
+    rw [ite_eq_left hy]
+    refine le_trans (mul_le_mul_of_nonneg_left hm (Nat.cast_nonneg (commandStart (X p) k))) ?_
+    change _ ≤ Gap.regret M D (a k) ((X p) k) ((X p) (k+1)) _
+    rw [ht,ho,Gap.regret_open]
+    cases hx : (X p) k <;> simp [commandStart,hx,hy,a]
+  · simp [paid,commandStart,hy]
+
+/-- Charge unissued plays and skipped frames on the actual positions.
+This retains both the cost of ending a run and of waiting to start. -/
+def remaining (t : Time) (p : UnifiedSpace H R) : ℝ :=
+  (∑ k ∈ range (K t p), if (cmd p) (k+1) then 0 else slotLoss dep la c (kn := kn) t r k p) +
+    M * Gap.skips (K t p) ((S).plays (W p) la r)
+
+theorem receiver_eq (t : Time) (p : UnifiedSpace H R) :
+    receiverLossAt dep la c hk p r (K t p) = remaining dep r la c hk t p +
+      ∑ k ∈ range (K t p), price p (K t p) k := by
+  rw [receiverLossAt_eq_slots,remaining,add_right_comm _ (_ * _),← sum_add_distrib]
+  refine congrArg (· + _) (sum_congr rfl fun k hk' => ?_)
+  rw [paid_eq dep r la c hk t p (mem_range.mp hk')]
+  split <;> simp
+
+section Price
+variable (n : ℕ)
+
+private def tail (c : Weights) (bs n : ℕ) : ℝ :=
+  max 0 ((c.discontinuities : ℝ) - (↑(n*bs+1) : ℝ) * c.missed)
+
+private def extra (c : Weights) (bs n : ℕ) : ℝ :=
+  max 0 ((c.discontinuities : ℝ) - c.missed) - tail c bs n
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem extra_nonneg (bs : ℕ) : 0 ≤ extra c bs n := by
+  have hm := c.missed.coe_nonneg
+  unfold extra tail
+  rw [Nat.cast_add,Nat.cast_one,add_mul,one_mul]
+  exact sub_nonneg.mpr (max_le_max le_rfl
+    (sub_le_sub_left (le_add_of_nonneg_left (mul_nonneg (Nat.cast_nonneg _) hm)) _))
+
+private def late (p : UnifiedSpace H R) (b : ℕ) : ℝ :=
+  if p ∈ Deadline.closed dep r b then 1 else 0
+
+local notation "L" p:max => late dep r p
+local notation "tailFee" => tail c B n
+local notation "extraFee" => extra c B n
+local notation "base" => ((C : ℝ) * tailFee)
+local notation "surcharge" => ((n : ℝ) * ((C : ℝ) * extraFee))
+
+omit [Fintype H] in
+private theorem late_nonneg (p : UnifiedSpace H R) (b : ℕ) : 0 ≤ (L p) b := by
+  unfold late
+  split <;> simp
+
+omit [Fintype H] in
+private theorem start_price (p : UnifiedSpace H R) (N b j : ℕ) (hj : j < B)
+    (h : (X p) (b*B+j+1)) :
+    Gap.premium M D (gate p) N (b*B+j) ≤
+      tailFee + (∑ l ∈ range n, (L p) (b+1+l)) * extraFee := by
+  have hm := c.missed.coe_nonneg
+  have hd := c.discontinuities.coe_nonneg
+  have ht : (gate p) (b*B+j) = false := by
+    apply Bool.eq_false_iff.mpr
+    intro h₀
+    rw [Gap.state,callbackClosed_none la (S) (W p) r _ h₀] at h
+    contradiction
+  by_cases hf : ∀ l < n, p ∉ Deadline.closed dep r (b+1+l)
+  · have hclear := clear_run dep r p b j n hj ht hf
+    exact (open_price hm hd _ N _ _ hclear).trans
+      (le_add_of_nonneg_right (mul_nonneg
+        (sum_nonneg fun _ _ => late_nonneg dep r p _) (extra_nonneg c n B)))
+  push Not at hf
+  obtain ⟨l,hl,hz⟩ := hf
+  have hc : 1 ≤ ∑ i ∈ range n, (L p) (b+1+i) := by
+    have hu := single_le_sum (f := fun i => (L p) (b+1+i))
+      (fun _ _ => late_nonneg dep r p _) (mem_range.mpr hl)
+    simpa only [late,hz,↓reduceIte] using hu
+  have h₀ := open_price hm hd (gate p) N (b*B+j) 1 (by
+    intro i hi
+    simpa only [show i = 0 by omega,Nat.add_zero] using ht)
+  rw [Nat.cast_one,one_mul] at h₀
+  refine h₀.trans ?_
+  rw [show max 0 (D-M) = tailFee + extraFee by unfold extra; ring]
+  exact add_le_add le_rfl (le_mul_of_one_le_left (extra_nonneg c n B) hc)
+
+include hk in
+private theorem block_price (p : UnifiedSpace H R) (N b : ℕ) :
+    ∑ j ∈ range B, price p N (b*B+j) ≤
+      base + (∑ l ∈ range n, (L p) (b+1+l)) * ((C : ℝ) * extraFee) := by
+  let count := ∑ l ∈ range n, (L p) (b+1+l)
+  let unit := tailFee + count * extraFee
+  have hu : 0 ≤ unit := add_nonneg (le_max_left ..) (mul_nonneg
+    (sum_nonneg fun _ _ => late_nonneg dep r p _) (extra_nonneg c n B))
+  have hc : (∑ j ∈ range B, (commandStart (X p) (b*B+j) : ℝ)) ≤ (C : ℝ) := by
+    exact_mod_cast per_callback dep r la c hk p b
+  refine le_trans (b := (∑ j ∈ range B, (commandStart (X p) (b*B+j) : ℝ)) * unit) ?_
+    ((mul_le_mul_of_nonneg_right hc hu).trans_eq ?_)
+  · rw [sum_mul]
+    refine sum_le_sum fun j hj => ?_
+    change (commandStart (X p) (b*B+j) : ℝ) * _ ≤ _
+    by_cases h : (X p) (b*B+j+1)
+    · exact mul_le_mul_of_nonneg_left (start_price dep r la c (kn := kn) n p N b j
+        (mem_range.mp hj) h) (Nat.cast_nonneg _)
+    · simp [commandStart,h]
+  · unfold unit count
+    ring
+
+/- Shifting the count by j+1 places includes at most n extra
+callbacks on the right. No stationarity at the initial time is used. -/
+omit pop [Fintype H] [DecidableEq H] in
+private theorem count_ahead (f : ℕ → ℝ) (hf : ∀ i, 0 ≤ f i) (h : ℕ) :
+    ∑ b ∈ range h, ∑ j ∈ range n, f (b+1+j) ≤ (n : ℝ) * ∑ i ∈ range (h+n), f i := by
+  rw [sum_comm]
+  have shifted (j : ℕ) (hj : j < n) :
+      ∑ b ∈ range h, f (b+1+j) ≤ ∑ i ∈ range (h+n), f i := by
+    have he := sum_range_add f (1+j) h
+    have ht := sum_le_sum_of_subset_of_nonneg (f := f)
+      (range_mono (show 1+j+h ≤ h+n by omega)) (fun i _ _ => hf i)
+    rw [he] at ht
+    have hz : 0 ≤ ∑ i ∈ range (1+j), f i := sum_nonneg fun i _ => hf i
+    refine le_trans ?_ ((le_add_of_nonneg_left hz).trans ht)
+    exact le_of_eq (sum_congr rfl fun b _ => congrArg f (by omega))
+  simpa only [sum_const,card_range,nsmul_eq_mul] using
+    (sum_le_sum (s := range n) fun j hj => shifted j (mem_range.mp hj))
+
+local notation "horizon" t:max => Deadline.horizon dep r t
+
+include hk in
+private theorem prefix_price (p : UnifiedSpace H R) (t : Time) :
+    ∑ k ∈ range (K t p), price p (K t p) k ≤
+      ((horizon t : ℝ)*base + surcharge * ∑ b ∈ range (horizon t+n), (L p) b) +
+        D * (K 0 p : ℝ) := by
+  let h := horizon t
+  let f := price p (K t p)
+  have hK : K t p ≤ h*B + K 0 p := by
+    have hh : sampleBudget dep t ≤ h*B := by
+      rw [outBlock_eq]
+      exact count_cover (dep.devBlockSize_pos _) _
+    exact (speaker_count_le_budget dep p r t).trans
+      ((Nat.add_le_add_left hh _).trans_eq (Nat.add_comm ..))
+  have hn : ∑ i ∈ range (K t p), f i ≤ ∑ i ∈ range (h*B+K 0 p), f i :=
+    sum_le_sum_of_subset_of_nonneg (range_mono hK) fun i _ _ =>
+      (paid_mem dep r la c (kn := kn) p _ i).1
+  rw [sum_range_add,sum_blocks] at hn
+  refine hn.trans (add_le_add ?_ ?_)
+  · refine le_trans (sum_le_sum fun b _ => block_price dep r la c hk n p (K t p) b) ?_
+    rw [sum_add_distrib,sum_const,card_range,nsmul_eq_mul,← sum_mul]
+    refine add_le_add le_rfl ?_
+    have he := mul_le_mul_of_nonneg_right
+      (count_ahead n (L p) (late_nonneg dep r p) h)
+      (mul_nonneg (Nat.cast_nonneg C) (extra_nonneg c n B))
+    exact he.trans_eq (by unfold h; ring)
+  · refine le_trans (sum_le_sum (g := fun _ => D) fun i _ =>
+      (paid_mem dep r la c (kn := kn) p (K t p) _).2) ?_
+    rw [sum_const,card_range,nsmul_eq_mul,mul_comm]
+
+private def envelope (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  ENNReal.ofReal ((horizon t : ℝ)*base) + ENNReal.ofReal surcharge *
+    ∑ b ∈ range (horizon t+n), (Deadline.closed dep r b).indicator (fun _ => 1) p
+
+omit [Fintype H] in
+private theorem measurable_late (b : ℕ) :
+    Measurable ((Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞))) :=
+  measurable_const.indicator (Deadline.measurable_closed dep r b)
+
+omit [Fintype H] in
+private theorem measurable_envelope (t : Time) : Measurable (envelope dep r c n t) := by
+  unfold envelope
+  exact measurable_const.add (measurable_const.mul
+    (Finset.measurable_sum (range (horizon t+n)) fun b _ => measurable_late dep r b))
+
+private theorem price_prefix (p : UnifiedSpace H R) (t : Time) :
+    ENNReal.ofReal (receiverLossAt dep la c hk p r (K t p)) ≤
+      ENNReal.ofReal (remaining dep r la c hk t p) + envelope dep r c n t p +
+        c.discontinuities * (K 0 p : ℝ≥0∞) := by
+  rw [receiver_eq dep r la c hk t p,add_assoc]
+  refine ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)
+  refine (ENNReal.ofReal_le_ofReal (prefix_price dep r la c hk n p t)).trans
+    (ENNReal.ofReal_add_le.trans (add_le_add ?_ ?_))
+  · refine ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)
+    rw [ENNReal.ofReal_mul (mul_nonneg (Nat.cast_nonneg _)
+      (mul_nonneg (Nat.cast_nonneg _) (extra_nonneg c n B))),
+      ENNReal.ofReal_sum_of_nonneg (fun b _ => late_nonneg dep r p b)]
+    exact le_of_eq (congrArg (_ * ·) (sum_congr rfl fun b _ => by
+      simp only [late,Set.indicator_apply]
+      split <;> simp))
+  · rw [ENNReal.ofReal_mul c.discontinuities.coe_nonneg,ENNReal.ofReal_coe_nnreal,
+      ENNReal.ofReal_natCast]
+
+local notation "tick" => dep.rate * Real.exp maxClockLogRate / (B : ℝ)
+local notation "lim" a:max => startLimit M D dep.rate (dep.speakerLead r) B a n
+local notation "valid" a:max => a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)
+
+omit [Fintype H] in
+private theorem late_rate {a : ℝ} (ha : valid a) :
+    longRun (fun t => ∑ b ∈ range (horizon t+n), unifiedMeasure (Deadline.closed dep r b)) ≤
+      ENNReal.ofReal (Deadline.limit dep r a) := by
+  refine le_trans ?_ (Deadline.closed_rate dep r ha)
+  refine drop_constant (ENNReal.natCast_ne_top n) fun t => ?_
+  rw [sum_range_add]
+  refine add_le_add le_rfl ?_
+  exact (sum_le_sum (g := fun _ => (1 : ℝ≥0∞)) fun _ _ => prob_le_one).trans_eq (by simp)
+
+omit [Fintype H] [DecidableEq H] [TimingSupport pop] in
+private theorem limit_eq (a : ℝ) :
+    lim a = tick * base + Deadline.limit dep r a * surcharge := by
+  unfold startLimit
+  rw [maxClockLogRateK_eq,outBlock_eq]
+  rfl
+
+omit [Fintype H] [DecidableEq H] in
+private theorem terms_nonneg {a : ℝ} (ha : valid a) :
+    0 ≤ tick * base ∧ 0 ≤ Deadline.limit dep r a * surcharge := by
+  have ht := div_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos maxClockLogRate).le)
+    (Nat.cast_nonneg B : 0 ≤ (B : ℝ))
+  exact ⟨mul_nonneg ht (mul_nonneg (Nat.cast_nonneg _) (le_max_left ..)),
+    mul_nonneg (Deadline.limit_nonneg dep r ha)
+      (mul_nonneg (Nat.cast_nonneg _) (mul_nonneg (Nat.cast_nonneg _) (extra_nonneg c n B)))⟩
+
+omit [Fintype H] in
+private theorem envelope_rate {a : ℝ} (ha : valid a) :
+    longRun (fun t => ∫⁻ p, envelope dep r c n t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (lim a) := by
+  have hb : 0 ≤ base := mul_nonneg (Nat.cast_nonneg _) (le_max_left ..)
+  have hs : 0 ≤ surcharge :=
+    mul_nonneg (Nat.cast_nonneg _) (mul_nonneg (Nat.cast_nonneg _) (extra_nonneg c n B))
+  have he := terms_nonneg dep r c n ha
+  rw [limit_eq,ENNReal.ofReal_add he.1 he.2,mul_comm (Deadline.limit dep r a),ENNReal.ofReal_mul hs]
+  have hf := Deadline.affine dep r hb 0
+  rw [← outBlock_eq] at hf
+  simp only [add_zero] at hf
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add hf
+    ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+      (mul_le_mul_right (late_rate dep r n ha) _))))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  unfold envelope
+  dsimp only
+  have hm := measurable_late dep r
+  rw [lintegral_add_left measurable_const,lintegral_const,measure_univ,mul_one,
+    lintegral_const_mul _ (Finset.measurable_sum (range (horizon t+n)) fun b _ => hm b),lintegral_finsetSum _ fun b _ => hm b]
+  refine le_of_eq (congrArg (_ + ·) (congrArg (_ * ·) (sum_congr rfl fun b _ => ?_)))
+  rw [lintegral_indicator (Deadline.measurable_closed dep r b),setLIntegral_const,one_mul]
+
+end Price
+
+local notation "invR" => (R : ℝ≥0∞)⁻¹
+
+/-- Actual cost above the compulsory service value, omitting just the
+cost of issuing play. Unissued commands retain their full debit. -/
+def remainingRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, invR * ∑ i, ENNReal.ofReal (remaining dep i la c hk t p)
+    ∂unifiedMeasure
+
+/-- Per-speaker analysis horizons and queue allowances need not agree.
+Neither number enters the algorithm. -/
+def meanLimit (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ :=
+  speakerMean fun i => startLimit M D dep.rate (dep.speakerLead i)
+    ((AlgConfig.ofDeployment dep).outBlock i) (a i) (n i)
+
+private theorem remaining_le :
+    remainingRate dep la c hk ≤ serviceExcessRate dep la c (kn := kn) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun i _ =>
+      ENNReal.ofReal_le_ofReal ?_) _) _)
+  rw [receiver_eq dep i la c hk t p]
+  exact le_add_of_nonneg_right (sum_nonneg fun k _ => (paid_mem dep i la c (kn := kn) p _ k).1)
+
+private theorem aggregate (n : Fin R → ℕ) (t : Time) :
+    (∫⁻ p, receiverLossPrefix dep la c hk t p ∂unifiedMeasure) ≤
+    (∫⁻ p, invR * ∑ i, ENNReal.ofReal (remaining dep i la c hk t p) ∂unifiedMeasure) +
+      invR * (∑ i, ∫⁻ p, envelope dep i c (n i) t p ∂unifiedMeasure) +
+      preCaptureMean dep {c with missed := c.discontinuities} := by
+  let u := {c with missed := c.discontinuities}
+  have h (p : UnifiedSpace H R) : receiverLossPrefix dep la c hk t p ≤
+      invR * (∑ i, ENNReal.ofReal (remaining dep i la c hk t p)) +
+      invR * (∑ i, envelope dep i c (n i) t p) + preCaptureCost dep u p := by
+    unfold preCaptureCost u
+    rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
+    simp only [sum_const,card_range,nsmul_eq_mul,mul_one]
+    rw [mul_left_comm (c.discontinuities : ℝ≥0∞),mul_sum _ _ (c.discontinuities : ℝ≥0∞),← mul_add,← mul_add,
+      ← sum_add_distrib,← sum_add_distrib]
+    exact mul_le_mul_right (sum_le_sum fun i _ => price_prefix dep i la c hk (n i) p t) _
+  refine (lintegral_mono h).trans_eq ?_
+  have hm := Finset.measurable_sum univ fun i _ => measurable_envelope dep i c (n i) t
+  have hp : Measurable (fun p => invR * ∑ i, envelope dep i c (n i) t p) :=
+    measurable_const.mul hm
+  rw [lintegral_add_right _ (measurable_preCaptureCost dep u),
+    lintegral_add_right _ hp,lintegral_const_mul _ hm,
+    lintegral_finsetSum _ fun i _ => measurable_envelope dep i c (n i) t]
+  rfl
+
+/-- Full-prior bound for the issued-play branch, including all physical
+starts. The remaining term is unchanged. The one-time number of
+pre-capture outputs has finite expectation, so it adds no rate. -/
+theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (remainingRate dep la c hk)
+      (remainingRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n)) := by
+  refine ⟨remaining_le dep la c hk,?_⟩
+  rw [serviceExcessRate_eq dep la c hk]
+  have hp (i : Fin R) : 0 ≤ startLimit M D dep.rate (dep.speakerLead i)
+      ((AlgConfig.ofDeployment dep).outBlock i) (a i) (n i) := by
+    rw [limit_eq]
+    have h := terms_nonneg dep i c (n i) (ha i)
+    exact add_nonneg h.1 h.2
+  let g (i : Fin R) (t : Time) := ∫⁻ p, envelope dep i c (n i) t p ∂unifiedMeasure
+  have he := longRun_speakerMean (f := g) hR hp (fun i => envelope_rate dep i c (n i) (ha i))
+  exact (drop_constant (preCaptureMean_ne_top dep {c with missed := c.discontinuities})
+    (aggregate dep la c hk n)).trans ((longRun_add_le _ _).trans (add_le_add le_rfl he))
+
+end Unisono.Solutions.Tight.Bellman.Starts

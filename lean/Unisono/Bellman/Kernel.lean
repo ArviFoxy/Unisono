@@ -1134,6 +1134,19 @@ def interruptionLimit (m d rate lead : K) (block : Nat) (pause : K) : K :=
   let starts := sMul blocks (AlgScalar.ofNat (commandStartCapacity m d block))
   sMin (sMul blocks (AlgScalar.ofNat (refreshCapacity m d block))) (sAdd starts late)
 
+/-- A device can erase a prefix, creating one additional physical
+start. A costly start either meets a late callback within the next n
+blocks or pays the remaining premium after n complete timely blocks.
+The horizon is for analysis only. -/
+def startLimit (m d rate lead : K) (block : Nat) (pause : K) (n : Nat) : K :=
+  let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
+  let physical := firstLateRates rate lead block pause
+  let late := sMin blocks (sAdd physical.1 physical.2)
+  let cap := AlgScalar.ofNat (min block (commandStartCapacity m d block + 1))
+  let tail := sMax s0 (sSub d (sMul (AlgScalar.ofNat (n*block+1)) m))
+  let extra := sSub (sMax s0 (sSub d m)) tail
+  sAdd (sMul blocks (sMul cap tail)) (sMul late (sMul (AlgScalar.ofNat n) (sMul cap extra)))
+
 section RunTiming
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 variable {H : Type} {R : Nat} [DecidableEq H]
