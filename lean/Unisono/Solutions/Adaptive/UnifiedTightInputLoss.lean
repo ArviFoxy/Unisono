@@ -54,69 +54,6 @@ theorem availablePosition_spec (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (la
 
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (staticPrice)
 
-/-- Squaring the rationalized root gives the marginal price test.
-The sign check on the right is essential for the reverse implication. -/
-private theorem lagPrice_iff {x l q b : ℝ} (hx : 0 ≤ x) (hl : 0 ≤ l)
-    (hq : 0 ≤ q) (hb : 0 < b) :
-    let s := Real.sqrt (l * l + (q + q) * (b + b))
-    x * (l + s) ≤ b + b ↔ x * (l + q * x) ≤ b := by
-  intro s
-  have hs : 0 ≤ x * s := mul_nonneg hx (Real.sqrt_nonneg _)
-  have he : (b + b - x * l)^2 - (x * s)^2 = 4 * b * (b - x * (l + q * x)) := by
-    rw [mul_pow x s, show s^2 = l*l + (q+q)*(b+b) from Real.sq_sqrt (by positivity)]
-    ring
-  have hp : 0 < 4 * b := by positivity
-  rw [mul_add, ← le_sub_iff_add_le']
-  constructor
-  · intro h
-    have hpos := sub_nonneg.mpr (pow_le_pow_left₀ hs h 2)
-    rw [he] at hpos
-    exact sub_nonneg.mp (nonneg_of_mul_nonneg_right hpos hp)
-  · intro h
-    have hpos := mul_nonneg hp.le (sub_nonneg.mpr h)
-    rw [← he] at hpos
-    have hxl : x * l ≤ b :=
-      (mul_le_mul_of_nonneg_left (le_add_of_nonneg_right (mul_nonneg hq hx)) hx).trans h
-    exact (sq_le_sq₀ hs (sub_nonneg.mpr (hxl.trans (le_add_of_nonneg_right hb.le)))).mp
-      (sub_nonneg.mp hpos)
-
-/-- Zero budget disables a paid lag. Otherwise use the entire gate when
-both delay prices vanish. No division by a zero price is necessary. -/
-theorem restartLag_iff {x g l q b : ℝ} (hx : 0 ≤ x) (hg : 0 ≤ g) (hl : 0 ≤ l)
-    (hq : 0 ≤ q) (hb : 0 ≤ b) :
-    x ≤ restartLag g l q b ↔ x ≤ g ∧ x * (l + q * x) ≤ b ∧ (b = 0 → x = 0) := by
-  rcases hb.eq_or_lt with he | hp
-  · subst b
-    have hz : restartLag g l q 0 = 0 := by
-      have h : AlgScalar.lt (0 : ℝ) 0 ≠ true := fun e => (lt_irrefl _) (of_decide_eq_true e)
-      unfold restartLag
-      exact ite_eq_right h
-    rw [hz]
-    refine ⟨fun h => ?_, fun h => (h.2.2 rfl).le⟩
-    rw [le_antisymm h hx]
-    exact ⟨hg, by rw [zero_mul], fun _ => rfl⟩
-  let s := Real.sqrt (l*l + (q+q)*(b+b))
-  have hs : 0 ≤ s := Real.sqrt_nonneg _
-  have hform : restartLag g l q b =
-      if AlgScalar.lt 0 (l+s) then min g ((b+b)/(l+s)) else g := by
-    unfold restartLag
-    rw [ite_eq_left (show AlgScalar.lt (s0 : ℝ) b = true from decide_eq_true hp)]
-    rfl
-  have hh : x * (l+s) ≤ b+b ↔ x * (l + q*x) ≤ b := lagPrice_iff hx hl hq hp
-  rw [hform, ← hh]
-  simp only [ne_of_gt hp, false_implies, and_true]
-  rcases (add_nonneg hl hs).eq_or_lt with he | hd
-  · have hn : AlgScalar.lt 0 (l+s) ≠ true :=
-      fun h => (not_lt.mpr he.ge) (of_decide_eq_true h)
-    rw [ite_eq_right hn, ← he, mul_zero, and_iff_left (add_nonneg hb hb)]
-  rw [ite_eq_left (show AlgScalar.lt 0 (l+s) = true from decide_eq_true hd), le_min_iff,
-    le_div_iff₀ hd]
-
-private theorem lagQuadratic_nonneg (R : ℕ) (c : Weights) :
-    0 ≤ staticPrice R (EvalWeights.ofWeights c) := by
-  change 0 ≤ (c.tracking : ℝ) + (c.sync : ℝ) * (((R-1 : ℕ) : ℝ) / (max 1 R : ℕ))
-  positivity
-
 /-- Characterize every integer lag inside the receiver's retry limit.
 This is a price test on the proposed lag. The guard still decides
 whether the cached audio can be played at that position. -/
@@ -131,16 +68,16 @@ theorem tightParams_lagFrames_iff (dep : Deployment H R) (la : ℕ+) (c : Weight
   intro p g b q x
   have hg : 0 ≤ g := mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk)
   have hl : 0 ≤ (c.latency : ℝ) := c.latency.coe_nonneg
-  have hq : 0 ≤ q := lagQuadratic_nonneg R c
+  have hq : 0 ≤ q := staticPrice_nonneg R c
   have hb : 0 ≤ b := mul_nonneg hk.speedBound_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-  let d := restartLag g (c.latency : ℝ) q b
-  have hd : 0 ≤ d := (restartLag_iff le_rfl hg hl hq hb).mpr
+  let d := quadraticRadius g (c.latency : ℝ) q b
+  have hd : 0 ≤ d := (quadraticRadius_iff le_rfl hg hl hq hb).mpr
     ⟨hg, by rw [zero_mul]; exact hb, fun _ => rfl⟩
   have hx : 0 ≤ x := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
   change n ≤ ⌊dep.rate * d⌋₊ ↔ _
   rw [Nat.le_floor_iff (mul_nonneg dep.rate_pos.le hd), mul_comm dep.rate,
     ← div_le_iff₀ dep.rate_pos]
-  exact restartLag_iff hx hg hl hq hb
+  exact quadraticRadius_iff hx hg hl hq hb
 
 /-- Bound the extra lag relative to the first, speed-clipped proposal.
 If neither attempt plays, there is no position change to charge here.
@@ -196,7 +133,7 @@ theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
   have hd : 0 ≤ d := div_nonneg (le_max_left _ _) dep.rate_pos.le
   have hdx : d ≤ x := div_le_div_of_nonneg_right
     (playSampleStep_retry_lag kn.speedBound p.playout target guard i k z v h) dep.rate_pos.le
-  have hq : 0 ≤ q := lagQuadratic_nonneg R c
+  have hq : 0 ≤ q := staticPrice_nonneg R c
   exact ⟨hdx.trans hx.1, (mul_le_mul hdx
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left hdx hq))
     (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hd)) (hd.trans hdx)).trans hx.2.1⟩

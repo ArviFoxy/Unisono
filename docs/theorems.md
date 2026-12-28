@@ -301,49 +301,82 @@ compares half the stored round trip **plus** the magnitude of its
 extrapolation against the admission budget.
 
 The [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-uses the paired price `a = c.tracking + c.sync × (R − 1)/R`. For
-positive missed-audio price it accepts a nonnegative radius x when
-all three tests pass.
+uses the paired price `a = c.tracking + c.sync × (R − 1)/R`. Let
+`B = c.missed × rate`. For positive missed-audio price, the clock gate
+accepts a nonnegative radius x exactly when
 
 ```text
 x ≤ maxLat
-c.latency × x ≤ c.missed × rate
-syncRisk × a × x² ≤ c.missed × rate
+x × (c.latency + syncRisk × a × x) ≤ B.
 ```
 
-The sender also tests a solitary offer when it has R remote clock
-estimates, even the shortest round trip fails the paired test and
-there is a unique shortest path. Only that host can use
-`a = c.tracking`. Missing entries and ties keep the paired test.
-Both the delivery forecast before the first report and the outgoing
-ready bit use the same rule. The sender still requires a fresh clock
-and a schedule.
+The sender and the receiver's restart calculation share a
+[rationalized quadratic root](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean).
+Both the cold delivery forecast and the ready bit use the same cutoffs.
+Freshness, extrapolation and a nonempty schedule still matter at send time.
 
+The sender considers a solitary offer if it has R remote estimates
+and the unique shortest round trip already fails the paired test.
 [`soleOffer_excludes`](../lean/Unisono/Bellman/Admission.lean)
-proves that no other host can get a ready bit from that sender state.
-A receiver can retain an earlier clock estimate. Actual overlap,
-interruptions and restarts remain in the six-objective continuation.
-[`tightParams_syncBudget_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
-uses the outer radius for the timing bound. This can substantially
-overcharge synchronization. The two price tests also leave the cost
-of paying both exposures together unresolved.
+shows that no other host can get a ready bit from this sender state.
+Older commands can still play the same source frame.
 
-[`admissionOffer_margin`](../lean/Unisono/Bellman/Admission.lean)
-identifies the implemented comparison for either price. For each pair
-of continuations the proof credits negative posterior savings before
-taking the positive part of the mean. Both the complete sender history
-and the retained state give valid estimates for a fixed comparison.
-The proof limits forecast confidence per speaker-second to
-`c.missed × rate`. The decision itself uses the full prices.
-`admissionResidual_le` bounds the additional cost of this approximation
-by `c.missed × rate × ∑ exposure` uniformly in the horizon and clipping
-level. At zero exposure the admission calculation is exact but still
-requires solving the posterior continuation problem. This result
-does not bound the size of the underlying decision loss.
+For this offer, let lo and hi be predicted savings from admitting the
+receiver at the paired price and at the tracking-only price respectively.
+The worst regret of admitting is `max(0, −lo)`. The worst regret of
+declining is `max(0, hi)`. The first is no larger when `lo + hi ≥ 0`.
+This gives the implemented midpoint curvature `(a + c.tracking)/2`.
+The midpoint follows from minimizing worst regret among the two pure
+actions. It makes no assumption that peers are equally likely to be
+playing or silent. The paired test retains its single price.
+
+[`admissionOffer_regret`](../lean/Unisono/Bellman/Admission.lean)
+proves that the chosen bit minimizes this regret and that its value is
+`max(0, (hi − lo)/2 − |(lo + hi)/2|)` even at ties. This covers the
+timing proxy only. The full synchronization bound uses the outer
+radius in [`tightParams_syncBudget_joint_le`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean).
+It permits overlap on every played frame.
+
+For the full Bellman comparison, g is the largest signed gain from
+reversing the bit under the proxy, scaled by the chosen exposure.
+Only a disadvantage common to every price earns forecast confidence.
+[`admissionPrediction_error`](../lean/Unisono/Bellman/Admission.lean)
+bounds the switch charge by `max(0, g) + 1[z > 0] × max(0, z − g)`,
+where z is the posterior gain on complete continuations. This separates local regret
+from errors outside the proxy, including actual overlap, missing audio,
+breaks, restarts and changes of speed. `admissionSwitch_le` integrates
+this charge and preserves credit for harmful changes. The same bound
+applies with the full sender history or the retained state.
+
+[`excess_le_overlap`](../lean/Unisono/Bellman/Admission.lean) carries
+one explicit allowance into the infinite-horizon networked comparison.
+Let t denote the outer cutoff. For positive missed-audio price the
+allowance is α times
+
+```text
+P = max(0, t × (c.latency + syncRisk × a × t) − B) ≤ B.
+```
+
+This is the evaluator's worst play regret at the solitary cutoff.
+For an admission, the paired cost increases with x up to t. For a
+rejection above t, the tracking-only saving decreases with x.
+Continuity of the price puts a tie between zero and that rejected
+radius, where the two regrets agree. This bounds rejected offers too.
+`admissionProxyGain_le` obtains the nonnegative radius directly from
+the sender's stored edge at the handover.
+
+The symbolic total exposure α is distributed over all possible
+handovers. The resulting allowance α × P is independent of the
+horizon and the clipping level. `outsideResidual` still includes the
+posterior gains beyond the proxy, all other sender choices and the
+unsettled receiver comparison. These terms can dominate the result.
+Separately, `admissionResidual_rate` bounds the overhead of using the
+confidence approximation by α × B relative to the original decision
+loss. Setting α to zero leaves the posterior problem unsolved.
 
 The nonnegative multiplier `syncRisk` is a controller input. At one
 the decision prices the full squared radius. At zero the latency
-test still applies. A zero latency price removes only that test.
+charge still applies. A zero latency price removes only that charge.
 With zero missed-audio price the sender retains `maxLat` as its
 synchronization radius.
 

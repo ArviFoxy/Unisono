@@ -367,24 +367,10 @@ must cover the reserve, and pacing permits at most one symbol per handover. -/
 def parityLimit (span k slots : Nat) : Nat :=
   min k ((slots - (span + 2)) / (span / k + 1))
 
-/-- Price a late shift by the observed uncertainty radius and price
-squared clock error separately. Reject if either charge alone exceeds
-the cost of missing the stream. With zero miss price keep the finite
-horizon for synchronization. -/
-def admissionRadius (R : Nat) (rate maxLat risk : K) (w : EvalWeights K) : K :=
-  if AlgScalar.lt s0 w.missed then
-    let budget := sMul w.missed rate
-    let gate := if AlgScalar.lt s0 w.latency then sMin maxLat (sDiv budget w.latency) else maxLat
-    let q := sMul risk (staticPrice R w)
-    if AlgScalar.lt s0 q then sMin gate (AlgScalar.sqrt (sDiv budget q)) else gate
-  else maxLat
-
-/-- Budget an earlier restart against the cost of carrying delay while
-catching up at speed u. For lag d, the marginal price in that calculation
-is (linear + quadratic * d) * d / u. Use the smaller of the gate and
-the nonnegative break-even root, rationalized for small quadratic prices.
-This prices a decision without assuming the receiver can catch up. -/
-def restartLag (gate linear quadratic budget : K) : K :=
+/-- Largest nonnegative distance inside the gate whose linear and
+quadratic charges together fit the budget. Rationalize the root to
+avoid cancellation. A zero budget disables movement. -/
+def quadraticRadius (gate linear quadratic budget : K) : K :=
   if AlgScalar.lt s0 budget then
     let twice := sAdd budget budget
     let root := AlgScalar.sqrt (sAdd (sMul linear linear)
@@ -392,6 +378,21 @@ def restartLag (gate linear quadratic budget : K) : K :=
     let den := sAdd linear root
     if AlgScalar.lt s0 den then sMin gate (sDiv twice den) else gate
   else s0
+
+/-- A solitary announcement excludes concurrent offers but older
+commands can still play the same frame. For that decision use the
+midpoint of the no-peer and all-peer curvatures. This minimizes the
+worst regret of the two pure actions for the timing proxy. -/
+def admissionPrice (R : Nat) (sole : Bool) (w : EvalWeights K) : K :=
+  let paired := staticPrice R w
+  if sole then sDiv (sAdd w.tracking paired) (sAdd s1 s1) else paired
+
+/-- The late shift and squared uncertainty share a single missed-stream
+budget. With no miss price retain the finite synchronization horizon. -/
+def admissionRadius (R : Nat) (sole : Bool) (rate maxLat risk : K) (w : EvalWeights K) : K :=
+  if AlgScalar.lt s0 w.missed then
+    quadraticRadius maxLat w.latency (sMul risk (admissionPrice R sole w)) (sMul w.missed rate)
+  else maxLat
 
 /-- Dimensionless cycle price is (position / roughness) / rate⁴.
 For z its square root, y = d + 1/d solves y² = z*y + 4. Use
@@ -455,7 +456,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
       sMin knobs.maxLat
         (sMul (sQ 1 2) (AlgScalar.sqrt (sDiv (sMul w.missed cfg.rate) posW)))
     else knobs.maxLat
-  let lag := restartLag (sMul knobs.lqrGateFrac syncErrGate) w.latency
+  -- Marginal catch-up charge for lag d at speed u is d * (linear + quadratic * d) / u.
+  let lag := quadraticRadius (sMul knobs.lqrGateFrac syncErrGate) w.latency
     (staticPrice R w) (sMul knobs.speedBound (sMul w.missed cfg.rate))
   let playout : Playout K := ⟨lqrGain, AlgScalar.floorNat (sMul cfg.rate lag)⟩
   -- Tight derived fence age and pong RTT cap (100% derived from `TightKnobs`, zero magic constants!):
@@ -480,8 +482,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, playout, syncErrGate
-    syncBudget := admissionRadius 1 cfg.rate knobs.maxLat knobs.syncRisk w
-    pairedBudget := admissionRadius R cfg.rate knobs.maxLat knobs.syncRisk w
+    syncBudget := admissionRadius R true cfg.rate knobs.maxLat knobs.syncRisk w
+    pairedBudget := admissionRadius R false cfg.rate knobs.maxLat knobs.syncRisk w
     fenceAge, pongRttCap, syncSlopeCap }
 
 omit prior in

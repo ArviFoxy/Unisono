@@ -156,6 +156,81 @@ theorem tightParams_lqrGain_nonneg [DecidableEq H] (dep : Deployment H R) (looka
   · exact zero_le_one
   · exact le_rfl
 
+/-- Squaring the rationalized root gives the joint price test.
+The sign check on the right is essential for the reverse implication. -/
+private theorem radiusPrice_iff {x l q b : ℝ} (hx : 0 ≤ x) (hl : 0 ≤ l)
+    (hq : 0 ≤ q) (hb : 0 < b) :
+    let s := Real.sqrt (l * l + (q + q) * (b + b))
+    x * (l + s) ≤ b + b ↔ x * (l + q * x) ≤ b := by
+  intro s
+  have hs : 0 ≤ x * s := mul_nonneg hx (Real.sqrt_nonneg _)
+  have he : (b + b - x * l)^2 - (x * s)^2 = 4 * b * (b - x * (l + q * x)) := by
+    rw [mul_pow x s, show s^2 = l*l + (q+q)*(b+b) from Real.sq_sqrt (by positivity)]
+    ring
+  have hp : 0 < 4 * b := by positivity
+  rw [mul_add, ← le_sub_iff_add_le']
+  constructor
+  · intro h
+    have hpos := sub_nonneg.mpr (pow_le_pow_left₀ hs h 2)
+    rw [he] at hpos
+    exact sub_nonneg.mp (nonneg_of_mul_nonneg_right hpos hp)
+  · intro h
+    have hpos := mul_nonneg hp.le (sub_nonneg.mpr h)
+    rw [← he] at hpos
+    have hxl : x * l ≤ b :=
+      (mul_le_mul_of_nonneg_left (le_add_of_nonneg_right (mul_nonneg hq hx)) hx).trans h
+    exact (sq_le_sq₀ hs (sub_nonneg.mpr (hxl.trans (le_add_of_nonneg_right hb.le)))).mp
+      (sub_nonneg.mp hpos)
+
+/-- Zero budget gives radius zero. Otherwise use the entire gate when
+both delay prices vanish. No division by a zero price is necessary. -/
+theorem quadraticRadius_iff {x g l q b : ℝ} (hx : 0 ≤ x) (hg : 0 ≤ g) (hl : 0 ≤ l)
+    (hq : 0 ≤ q) (hb : 0 ≤ b) :
+    x ≤ quadraticRadius g l q b ↔ x ≤ g ∧ x * (l + q * x) ≤ b ∧ (b = 0 → x = 0) := by
+  rcases hb.eq_or_lt with he | hp
+  · subst b
+    have hz : quadraticRadius g l q 0 = 0 := by
+      have h : AlgScalar.lt (0 : ℝ) 0 ≠ true := fun e => (lt_irrefl _) (of_decide_eq_true e)
+      unfold quadraticRadius
+      exact ite_eq_right h
+    rw [hz]
+    refine ⟨fun h => ?_, fun h => (h.2.2 rfl).le⟩
+    rw [le_antisymm h hx]
+    exact ⟨hg, by rw [zero_mul], fun _ => rfl⟩
+  let s := Real.sqrt (l*l + (q+q)*(b+b))
+  have hs : 0 ≤ s := Real.sqrt_nonneg _
+  have hform : quadraticRadius g l q b =
+      if AlgScalar.lt 0 (l+s) then min g ((b+b)/(l+s)) else g := by
+    unfold quadraticRadius
+    rw [ite_eq_left (show AlgScalar.lt (s0 : ℝ) b = true from decide_eq_true hp)]
+    rfl
+  have hh : x * (l+s) ≤ b+b ↔ x * (l + q*x) ≤ b := radiusPrice_iff hx hl hq hp
+  rw [hform, ← hh]
+  simp only [ne_of_gt hp, false_implies, and_true]
+  rcases (add_nonneg hl hs).eq_or_lt with he | hd
+  · have hn : AlgScalar.lt 0 (l+s) ≠ true :=
+      fun h => (not_lt.mpr he.ge) (of_decide_eq_true h)
+    rw [ite_eq_right hn, ← he, mul_zero, and_iff_left (add_nonneg hb hb)]
+  rw [ite_eq_left (show AlgScalar.lt 0 (l+s) = true from decide_eq_true hd), le_min_iff,
+    le_div_iff₀ hd]
+
+theorem staticPrice_nonneg (R : ℕ) (c : Weights) :
+    0 ≤ staticPrice R (EvalWeights.ofWeights c) := by
+  change 0 ≤ (c.tracking : ℝ) + (c.sync : ℝ) * (((R-1 : ℕ) : ℝ) / (max 1 R : ℕ))
+  positivity
+
+/-- Both restart and admission use the same positive root when their
+budget is positive. The latency gate still binds when both prices vanish. -/
+theorem quadraticRadius_pos {g l q b : ℝ} (hg : 0 < g) (hb : 0 < b) :
+    0 < quadraticRadius g l q b := by
+  unfold quadraticRadius
+  rw [ite_eq_left (show AlgScalar.lt (s0 : ℝ) b = true from decide_eq_true hb)]
+  let den := l + Real.sqrt (l*l + (q+q)*(b+b))
+  change 0 < if AlgScalar.lt 0 den then min g ((b+b)/den) else g
+  split
+  next hd => exact lt_min hg (div_pos (add_pos hb hb) (of_decide_eq_true hd))
+  exact hg
+
 end KnobsAndTick
 
 /-! ## Section 2: Timer spacing, consecutive timer gap, and `NonZeno` progress -/

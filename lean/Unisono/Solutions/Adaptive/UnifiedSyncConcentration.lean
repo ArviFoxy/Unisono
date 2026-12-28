@@ -1954,103 +1954,78 @@ theorem splitVarianceCap_real (a : ℝ) :
       show (sQ 4 1 : ℝ) = 4 by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num]
   rfl
 
-private theorem admissionRadius_real (R : ℕ) (rate maxLat risk : ℝ) (w : EvalWeights ℝ) :
-    admissionRadius R rate maxLat risk w =
-      if 0 < w.missed then
-        let b := w.missed * rate
-        let g := if 0 < w.latency then min maxLat (b / w.latency) else maxLat
-        if 0 < risk * staticPrice R w then min g (Real.sqrt (b / (risk * staticPrice R w))) else g
-      else maxLat := by
-  unfold admissionRadius
-  have lt (a : ℝ) : AlgScalar.lt s0 a = true ↔ 0 < a :=
-    ⟨fun h => of_decide_eq_true h, fun h => decide_eq_true h⟩
-  simp only [lt]
-  rfl
+omit [DecidableEq H] in
+theorem admissionPrice_sole_le (R : ℕ) (c : Weights) :
+    admissionPrice R true (EvalWeights.ofWeights c) ≤ staticPrice R (EvalWeights.ofWeights c) := by
+  let q := staticPrice R (EvalWeights.ofWeights c)
+  have h : (c.tracking : ℝ) ≤ q :=
+    le_add_of_nonneg_right (mul_nonneg c.sync.coe_nonneg
+      (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)))
+  change ((c.tracking : ℝ) + q) / (1 + 1) ≤ q
+  linarith only [h]
+
+omit [DecidableEq H] in
+theorem admissionPrice_nonneg (R : ℕ) (sole : Bool) (c : Weights) :
+    0 ≤ admissionPrice R sole (EvalWeights.ofWeights c) := by
+  have h := staticPrice_nonneg R c
+  cases sole
+  · exact h
+  · exact div_nonneg (add_nonneg c.tracking.coe_nonneg h) (add_nonneg zero_le_one zero_le_one)
 
 omit [DecidableEq H] in
 theorem tightParams_syncBudget_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) :
     0 < (tightParamsOfDeployment dep lookahead c knobs).syncBudget := by
-  change 0 < admissionRadius 1 dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c)
-  rw [admissionRadius_real]
+  change 0 < admissionRadius R true dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c)
+  unfold admissionRadius
   split
-  next hm =>
-    have hb := mul_pos hm dep.rate_pos
-    let w := EvalWeights.ofWeights c
-    let b := w.missed * dep.rate
-    let g := if 0 < w.latency then min knobs.maxLat (b / w.latency) else knobs.maxLat
-    have hg : 0 < g := by
-      unfold g
-      split
-      next hl => exact lt_min hk.maxLat_pos (div_pos hb hl)
-      exact hk.maxLat_pos
-    let q := knobs.syncRisk * staticPrice 1 w
-    change 0 < if 0 < q then min g (Real.sqrt (b / q)) else g
-    split
-    next hq => exact lt_min hg (Real.sqrt_pos.mpr (div_pos hb hq))
-    exact hg
+  next hm => exact quadraticRadius_pos hk.maxLat_pos (mul_pos (of_decide_eq_true hm) dep.rate_pos)
   exact hk.maxLat_pos
 
 omit [DecidableEq H] in
-/-- The sender's radius is the largest within the horizon for which
-neither the latency exposure nor the squared uncertainty price alone
-exceeds the missed-stream budget. Freshness is checked separately. -/
-theorem tightParams_admissionRadius_iff (dep : Deployment H R) (count : ℕ) (c : Weights)
-    (knobs : TightKnobs ℝ) (hcm : 0 < c.missed) {x : ℝ} (hx : 0 ≤ x) :
-    x ≤ admissionRadius count dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c) ↔
-      x ≤ knobs.maxLat ∧ (c.latency : ℝ) * x ≤ (c.missed : ℝ) * dep.rate ∧
-        knobs.syncRisk * staticPrice count (EvalWeights.ofWeights c) * x^2 ≤ (c.missed : ℝ) * dep.rate := by
-  let w := EvalWeights.ofWeights c
-  have hm : 0 < w.missed := hcm
-  let b := w.missed * dep.rate
-  let g := if 0 < w.latency then min knobs.maxLat (b / w.latency) else knobs.maxLat
-  have hb : 0 < b := mul_pos hm dep.rate_pos
-  have hg : x ≤ g ↔ x ≤ knobs.maxLat ∧ w.latency * x ≤ b := by
-    unfold g
-    split
-    next hl => rw [le_min_iff, le_div_iff₀ hl, mul_comm x]
-    next hl =>
-      exact (and_iff_left ((mul_nonpos_of_nonpos_of_nonneg (not_lt.mp hl) hx).trans hb.le)).symm
-  change x ≤ admissionRadius count dep.rate knobs.maxLat knobs.syncRisk w ↔
-    x ≤ knobs.maxLat ∧ w.latency * x ≤ b ∧ knobs.syncRisk * staticPrice count w * x^2 ≤ b
-  rw [admissionRadius_real, ite_eq_left hm, ← and_assoc, ← hg]
-  dsimp only
-  by_cases ha : 0 < knobs.syncRisk * staticPrice count w
-  · rw [ite_eq_left ha, le_min_iff, Real.le_sqrt hx (div_pos hb ha).le,
-      le_div_iff₀ ha, mul_comm (x^2)]
-  · have hz := (mul_nonpos_of_nonpos_of_nonneg (not_lt.mp ha) (sq_nonneg x)).trans hb.le
-    rw [ite_eq_right ha, and_iff_left hz]
+/-- The gate accepts exactly the radii whose joint price fits. This is
+the same rationalized root as in the receiver's restart decision. -/
+theorem tightParams_admissionRadius_iff (dep : Deployment H R) (sole : Bool) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed)
+    {x : ℝ} (hx : 0 ≤ x) :
+    x ≤ admissionRadius R sole dep.rate knobs.maxLat knobs.syncRisk (EvalWeights.ofWeights c) ↔
+      x ≤ knobs.maxLat ∧ x * ((c.latency : ℝ) +
+        knobs.syncRisk * admissionPrice R sole (EvalWeights.ofWeights c) * x) ≤
+          (c.missed : ℝ) * dep.rate := by
+  have hm : 0 < (c.missed : ℝ) := hcm
+  have hb := mul_pos hm dep.rate_pos
+  have hq := mul_nonneg hk.syncRisk_nonneg (admissionPrice_nonneg R sole c)
+  unfold admissionRadius
+  rw [ite_eq_left (show AlgScalar.lt s0 (EvalWeights.ofWeights c).missed = true from
+    decide_eq_true hm)]
+  exact (quadraticRadius_iff hx hk.maxLat_pos.le c.latency.coe_nonneg hq hb.le).trans
+    (and_congr_right' (and_iff_left (fun h => False.elim (hb.ne' h))))
 
 omit [DecidableEq H] in
-/-- The envelope for either decision includes tracking. Each paired
-offer is also subject to the full synchronization price. -/
+/-- Even the wider envelope charges for overlap with earlier offers. -/
 theorem tightParams_syncBudget_iff (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    (knobs : TightKnobs ℝ) (hcm : 0 < c.missed) {x : ℝ} (hx : 0 ≤ x) :
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed)
+    {x : ℝ} (hx : 0 ≤ x) :
     x ≤ (tightParamsOfDeployment dep lookahead c knobs).syncBudget ↔
-      x ≤ knobs.maxLat ∧ (c.latency : ℝ) * x ≤ (c.missed : ℝ) * dep.rate ∧
-        knobs.syncRisk * staticPrice 1 (EvalWeights.ofWeights c) * x^2 ≤ (c.missed : ℝ) * dep.rate :=
-  tightParams_admissionRadius_iff dep 1 c knobs hcm hx
+      x ≤ knobs.maxLat ∧ x * ((c.latency : ℝ) +
+        knobs.syncRisk * admissionPrice R true (EvalWeights.ofWeights c) * x) ≤
+          (c.missed : ℝ) * dep.rate :=
+  tightParams_admissionRadius_iff dep true c hk hcm hx
 
 omit [DecidableEq H] in
-/-- Even with zero clock risk, a late shift by the entire admitted
-radius cannot by itself cost more than losing the stream. -/
-theorem tightParams_syncBudget_latency_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+/-- At the outer boundary the two exposures share one budget. The
+actual uncertainty, including the possibility of older commands,
+is still charged at full price by the timing comparison. -/
+theorem tightParams_syncBudget_joint_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
-    (c.latency : ℝ) * (tightParamsOfDeployment dep lookahead c knobs).syncBudget ≤
-      (c.missed : ℝ) * dep.rate :=
-  ((tightParams_syncBudget_iff dep lookahead c knobs hcm
-    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2.1
-
-omit [DecidableEq H] in
-/-- At the admission boundary the decision price fits the missed-audio
-budget. The full timing comparison still charges all of the uncertainty. -/
-theorem tightParams_syncBudget_sq_mul_le (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (hcm : 0 < c.missed) :
-    knobs.syncRisk * staticPrice 1 (EvalWeights.ofWeights c) *
-      (tightParamsOfDeployment dep lookahead c knobs).syncBudget ^ 2 ≤
-      (c.missed : ℝ) * dep.rate :=
-  ((tightParams_syncBudget_iff dep lookahead c knobs hcm
-    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2.2
+    let x := (tightParamsOfDeployment dep lookahead c knobs).syncBudget
+    (c.latency : ℝ) * x + knobs.syncRisk * admissionPrice R true (EvalWeights.ofWeights c) * x^2 ≤
+      (c.missed : ℝ) * dep.rate := by
+  intro x
+  have h := ((tightParams_syncBudget_iff dep lookahead c hk hcm
+    (tightParams_syncBudget_pos dep lookahead c hk).le).mp le_rfl).2
+  rw [mul_add, mul_comm x, mul_left_comm x, ← sq] at h
+  exact h
 
 theorem offerBudget_outer {p : DerivedParams ℝ} {sole : Bool} {radius : ℝ}
     (h : AlgScalar.le radius (offerBudget p sole) = true) :

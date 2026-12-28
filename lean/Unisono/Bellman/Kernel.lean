@@ -291,13 +291,20 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 
 variable {H : Type} {R : Nat} [DecidableEq H]
 
-/-- Instantaneous saving per speaker-second in the sender's admission
-test. The sender checks the two timing exposures separately. The full
-continuation must still price coverage, changes of speed and breaks. -/
-def admissionMargin (R : Nat) (rate risk radius : K) (c : EvalWeights K) : K :=
-  let timing := sMax (sMul c.latency radius)
-    (sMul (sMul risk (staticPrice R c)) (square radius))
-  sSub (sMul c.missed rate) timing
+/-- Predicted saving per speaker-second. Latency and clock uncertainty
+share the same miss budget. The continuation still has to account for
+actual coverage, synchronization, changes of speed and breaks. -/
+def admissionMargin (R : Nat) (sole : Bool) (rate risk radius : K) (c : EvalWeights K) : K :=
+  let q := sMul risk (admissionPrice R sole c)
+  sSub (sMul c.missed rate) (sMul radius (sAdd c.latency (sMul q radius)))
+
+/-- Largest saving from reversing the bit in the timing proxy.
+For a solitary offer the endpoints include both stale overlap and
+no peer. Paired offers retain their fixed all-peer price. A negative
+value gives the margin common to every price in this interval. -/
+def admissionSwitchUpper (R : Nat) (sole ready : Bool) (rate risk x : K) (c : EvalWeights K) : K :=
+  if ready then sNeg (admissionMargin R false rate risk x c)
+  else admissionMargin (if sole then 1 else R) false rate risk x c
 
 /-- An alternative exists only on a current estimate with a schedule
 inside the latency horizon. Retain the implemented comparison, including
