@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Bellman.Callback
+public import Unisono.Bellman.FirstLate
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
 
@@ -724,6 +724,22 @@ theorem excess_le_receiver_callbacks {M : Type} {τ : CodedSolution H R M}
   exact (excess_le_receiver_refresh dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_min
       (add_le_add le_rfl (Callback.serviceExcessRate_le dep la c hk)) le_rfl)))
+
+/-- Replace the late first command by a physical rate in the receiver
+term of the comparison. The remaining decisions, command forecast,
+coverage and internal interruption events still need bounds. -/
+theorem excess_le_receiver_devices {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) {reserve : Fin R → ℝ}
+    (hp : ∀ i, reserve i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (Callback.remainingExcess dep la c hk + Callback.latePrice dep c reserve)) callbackDebit)
+      atTop := by
+  exact (excess_le_receiver_callbacks dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_min
+      (add_le_add le_rfl (Callback.excessRate_le_device dep la c hk hp)) le_rfl)))
 
 end Callback
 

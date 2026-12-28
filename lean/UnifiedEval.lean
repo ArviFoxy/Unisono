@@ -4259,6 +4259,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let tol := 1e-8 * (1 + a.absent.toFloat)
     unless a.risk.isFinite && 0 ≤ a.risk && a.risk ≤ 1 &&
         (debt - (mass+1).toFloat*a.risk).abs ≤ tol &&
+        a.squared ≤ commandScoreFactor mass * a.absent.toFloat + tol &&
         a.absent + a.lateFirst + a.waived ≤ rejected && a.visits ≤ count do
       throw s!"Invalid first-command forecast on speaker {r.val}"
     unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
@@ -7666,6 +7667,22 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let lower := receiverRate cfg.rate (cfg.speakerLead r) (cfg.outBlock r) callbackTilt
     unless 0 ≤ lower && lower.isFinite && lower ≤ cfg.rate do
       throw (IO.userError s!"Invalid receiver lower bound on speaker {r.val}")
+    -- Split the lead equally, giving any pause allowance beyond a
+    -- whole block back to jitter. The theorem accepts any interior split.
+    let lead := cfg.speakerLead r
+    let block := cfg.outBlock r
+    let slow := Float.exp (-(maxClockLogRateK : Float))
+    let pause := slow * min (lead / 2) (block.toFloat / cfg.rate)
+    let (jitter,busy) := firstLateRates cfg.rate lead block pause
+    let physical := cfg.rate * Float.exp maxClockLogRateK / block.toFloat
+    let rate := min physical (jitter + busy)
+    unless jitter.isFinite && busy.isFinite && 0 ≤ jitter && 0 ≤ busy &&
+        0 < pause && pause < slow*lead do
+      throw (IO.userError s!"Invalid first-output delay bound on speaker {r.val}")
+    IO.println (s!"{label} late first command r{r.val} pause allowance ms {fmtF (1000*pause) 9} " ++
+      s!"FIFO /s {fmtF jitter 9} host /s {fmtF busy 9} limit /s {fmtF rate 9} " ++
+      s!"entry cost /s {fmtF ((c.missed+c.discontinuities)*rate) 9} " ++
+      s!"all blocks /s {fmtF physical 9}")
     total := total + lower
   let avg := total / R.toFloat
   let cost := if c.missed == 0 then "0" else fmtTail (c.missed * avg) 12
@@ -8513,8 +8530,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     let first (t : Trial) (f : CallbackAudit → Float) :=
       ((t.gaps.map (fun g => f g.checked)).sum / scale) *
         (weights.missed + weights.discontinuities)
-    let entryReserve := (tkn.priorBlocks+1).toFloat *
-      (weights.missed + weights.discontinuities) / o.seconds.toFloat
+    let entryReserve := commandReserve weights.missed weights.discontinuities tkn.priorBlocks /
+      o.seconds.toFloat
+    IO.println (s!"{label} first command cumulative squared error factor " ++
+      s!"{fmtF (commandScoreFactor tkn.priorBlocks) 9} per eligible missing command")
     IO.println (s!"{label} first command charge /s absent " ++
       s!"{mean (fun t => first t (·.absent.toFloat))} predicted " ++
       s!"{mean (fun t => first t (·.predicted))} late " ++

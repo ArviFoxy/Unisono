@@ -476,7 +476,7 @@ private theorem entering_le (f : ℕ → Option ℝ) (k : ℕ) : entering f k �
   | succ k => rw [entering,discontinuityAt]; split <;> omega
 
 omit [Fintype H] in
-private theorem block_mem (b j : ℕ) (hj : j < B) : b*B+j ∈ (D).block b := by
+theorem block_mem (b j : ℕ) (hj : j < B) : b*B+j ∈ (D).block b := by
   rw [Adaptive.mem_block_iff]
   rw [outBlock_eq] at hj ⊢
   change b * dep.devBlockSize (some (dep.device r)) ≤ _ ∧

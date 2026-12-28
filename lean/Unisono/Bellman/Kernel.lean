@@ -999,6 +999,27 @@ def receiverRate (rate lead : K) (block : Nat) (tilt : K → K) : K :=
     sAdd acc (callbackMissLower t (tilt t))) s0
   sMul blocks misses
 
+/-- Late first outputs per second. Reserve part of the minimum true
+lead for host pauses. Bound the FIFO spill by the callback fourth
+moment, and charge disjoint intervals of busy time to host work.
+Both terms apply to the whole population, before imposing any
+conditions on the receiver's commands. -/
+def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
+  let fast := sExp maxClockLogRateK
+  let slow := sExp (sNeg maxClockLogRateK)
+  let duration := sDiv (AlgScalar.ofNat block) rate
+  let gap := sMul duration slow
+  let tolerance := sSub (sMul slow lead) pause
+  let busy := sMin pause gap
+  let blocks := sDiv (sMul rate fast) (AlgScalar.ofNat block)
+  let a := square tolerance
+  -- Integrating the fourth-moment tail from earlier requests gives
+  -- ∫[x,∞) t⁻⁴ dt = 1 / (3 x³).
+  let jitter := sAdd (sDiv callbackFourth (square a))
+    (sDiv callbackFourth (sMul (sMul (AlgScalar.ofNat 3) gap) (sMul a tolerance)))
+  let load := (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
+  (sMul blocks jitter, sMul blocks (sDiv (sMul load (sMul fast duration)) busy))
+
 /-- Six independent marks must lie within one standard deviation.
 Use an upper bound on each one-sided tail before taking the product. -/
 def centralMarkMass (pi : K) (pairs : Nat) : K :=
