@@ -141,7 +141,7 @@ private theorem projection :
   exact (integral_condExp hm₀ (f := g * d) (μ := unifiedMeasure)).symm.trans (integral_congr_ae he)
 
 include hm₀ hd hobs hy in
-private theorem projection_mse :
+theorem projection_mse :
     let z := unifiedMeasure[d | m]
     mse d y = mse d z + mse z y := by
   intro z

@@ -1048,14 +1048,48 @@ reports both accounts under `--windows`. Short runs, restarts, the
 unavoidable callback price and the remaining rejections stay in the
 calculation. A changed policy may create a different trace.
 
-[`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) uses the
-smaller of the two upper rates and the rate from the issued forecast
-with its measured errors. This replaces the service part of
-`betweenLoss_le_receiver` after the increments telescope.
-`serviceUpper_bounds` limits the extra charge above actual service
-excess by `c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
-over the full prior. The service excess itself, sender errors and
-residual continuation loss still need useful upper bounds.
+#### What the receiver can predict
+
+[`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces
+the service part of `betweenLoss_le_receiver` after the increments
+telescope. It takes the lowest of the two run bounds, the sender's
+issued forecast with its errors, and the receiver's command bound.
+The sender transfer costs at most
+`c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
+above actual service excess.
+
+The [receiver predictor](../lean/Unisono/Bellman/Kernel.lean) keeps a
+probability of proposing silence after each of play and mute. Let M
+price one miss, D one interruption and λ be one plus the observation
+mass in slots. Before the next command, predict (M + D)q after play
+and Mq after silence. Update just the selected probability by
+`q ← q + (mute − q) / λ`. The initial probabilities are zero after
+play and one after silence. The evaluator takes the mass from the
+existing prior count in blocks. The proofs allow any natural mass.
+
+[`CommandRisk.balance`](../lean/Unisono/Bellman/Commands.lean)
+gives an exact prefix identity. Command cost minus prediction equals
+`λ ((M + D) q_play + M (q_mute − 1))` at the end of the prefix.
+Its magnitude stays bounded even through arbitrarily many regime
+changes. Signed errors can cancel. For a separate test of accuracy,
+`commandPosterior_error` compares squared errors relative to the
+conditional mute probability given the earlier commands. The sum
+of the predictor's excess error and its squared distance from
+persistence is at most the excess error of persistence plus the
+predictor's realized mean squared errors summed and divided by λ.
+This comparison uses a fixed number of slots under the full prior.
+It leaves the value of the receiver's other observations open.
+
+The device plays exactly those commands that propose play and have a
+timely callback. With n late slots and i entries into lateness, adding
+both traces' costs can double count at most
+`max(M,D) × n + D × i`. Multiple proposed interruptions can fall
+inside a single late callback. The command count gives another cap
+in `Gap.mask_price`. After taking the long-run rate, the fixed
+prediction reserve vanishes. Only the overlap allowance remains in
+`commandServiceRate_bounds`. Actual skips at restarts still count.
+The controller has no access to future lateness. The predictor is
+evaluated separately and does not choose playback actions.
 
 #### Native evaluation
 
@@ -1795,8 +1829,11 @@ joint upper rate is
 
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
-of gaps. `controller_excess_le_timing` takes the minimum of this rate
-and the two analytic rates before subtracting the comparator floor.
+of gaps. `controller_excess_le_timing` takes the minimum of this rate,
+the command rate and the two analytic rates before subtracting the
+comparator floor. `commandRate_bounds` keeps the other four costs on
+the original playback and charges restarts at their actual cost. Its
+excess over the full cost is at most the rate of the callback allowance.
 
 How much can the whole-frame cap overcharge? Put
 `a = exp(2κ)−1` and `F = 1+3a`, with κ the physical log-rate limit.
@@ -1818,10 +1855,11 @@ the comparison with a competing policy open.
 
 Let m be the liminf of the positive part of **expected** net credit
 `(P(T)−D(T))/T`. Losses on individual draws still count. Every positive
-q below m can be deducted from the average silence cost. If m exceeds
-`missed × r × (exp(κ)−exp(−κ))`, the controller also beats the smaller
-of the two silence costs. This is a sufficient test. Proving that a
-nonempty region of input parameters passes it remains open.
+q below m can be deducted from the average silence cost. By
+`silence_least_eq_avg`, any strictly positive m suffices to beat the
+silence comparator. Proving positive savings for a nonempty region of
+networked inputs remains open. Neither the prediction identity nor the
+callback allowance bounds how often the controller commands silence.
 
 ### Which decisions can still affect a score?
 

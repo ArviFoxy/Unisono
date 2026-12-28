@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.Capture
 public import Unisono.Bellman.Coordination
-public import Unisono.Bellman.Savings
+public import Unisono.Bellman.Commands
 public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
@@ -1808,8 +1808,8 @@ theorem twice_silence_le_upper (hR : 0 < R) (x : ℝ) :
     (twice_silence_le_timingRate dep la c hk pairs hR)
 
 include hk in
-/-- Use the full-prior accepted-output comparison alongside the coarse
-replay and timing rates. The analytic rates ensure finiteness. An
+/-- Use both accepted outputs and proposed commands alongside the
+coarse replay and timing rates. The analytic rates ensure finiteness. An
 improvement over silence requires estimating the joint expectation. -/
 theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R)
@@ -1819,11 +1819,12 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
     (tilt : Fin R → ℝ → ℝ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      min (jointRate dep la c hk)
+      min (min (jointRate dep la c hk) (commandRate dep la c hk))
         (ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x) U)) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   rw [ENNReal.ofReal_min]
-  exact tsub_le_tsub (le_min (controller_le_jointRate dep la c hk)
+  exact tsub_le_tsub (le_min (le_min (controller_le_jointRate dep la c hk)
+    (commandRate_bounds dep la c hk).1)
     (le_min (controller_le_coarseRate dep la c hk hx)
       (controller_le_timingRate dep la c hk pairs hR)))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Receiver
+public import Unisono.Bellman.Commands
 import Unisono.Solutions.Adaptive.UnifiedSyncConcentration
 
 /-!
@@ -529,7 +530,7 @@ theorem admissionResidual_le (pick : ℕ → Fin R) (exposure : ℕ → ℝ≥0)
 
 /-- All six prices accrue on complete networked continuations. The
 receiver's missed samples, breaks and smooth roughness enter once.
-The delivery allowance uses the requested window and run boundaries.
+Use the cheaper transfer from sender reports or receiver commands.
 The remaining optimizations and posterior errors still need bounds. -/
 theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
@@ -539,10 +540,11 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        serviceUpper dep la c hk)) atTop := by
+        min (commandServiceRate dep la c hk) (serviceUpper dep la c hk))) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
-      (add_le_add le_rfl (serviceUpper_bounds dep la c hk).1)))
+      (add_le_add le_rfl (le_min (commandServiceRate_bounds dep la c hk).1
+        (serviceUpper_bounds dep la c hk).1))))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
@@ -559,6 +561,7 @@ theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
         forecastServiceRate dep la c hk)) atTop := by
   exact (excess_le_admission dep la c hk hτ pick exposure).trans (liminf_le_liminf
-    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl (min_le_left ..))))
+    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
+      ((min_le_right ..).trans (min_le_left ..)))))
 
 end Unisono.Solutions.Tight.Bellman

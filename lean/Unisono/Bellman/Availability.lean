@@ -548,22 +548,30 @@ theorem serviceExcess_bounds (T : Time) (p : UnifiedSpace H R) :
   rw [serviceExcess,hb,ENNReal.add_sub_cancel_right hf]
   exact ⟨le_add_right le_rfl,add_le_add le_rfl he⟩
 
+omit [Fintype H] [DecidableEq H] pop in
+/-- A finite one-off cost is free in the full-prior long-run rate. -/
+theorem rate_le_of_prefix {f g : Time → UnifiedSpace H R → ℝ≥0∞}
+    {e : ℝ≥0∞} (he : e ≠ ⊤) (h : ∀ t p, f t p ≤ g t p + e) :
+    (longRun fun t => ∫⁻ p, f t p ∂unifiedMeasure) ≤
+    (longRun fun t => ∫⁻ p, g t p ∂unifiedMeasure) := by
+  have hz : longRun (fun _ => e) = 0 := by
+    unfold longRun
+    simpa only [ENNReal.div_top] using (ENNReal.Tendsto.const_div
+      ENNReal.tendsto_ofReal_atTop (Or.inr he)).limsup_eq
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le
+    (fun t => ∫⁻ p, g t p ∂unifiedMeasure) (fun _ => e)).trans_eq (by rw [hz,add_zero]))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact (lintegral_mono (h t)).trans_eq (by
+    rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one])
+
 /-- The boundary costs at most one break price, even after averaging
 over the entire prior. Its rate vanishes for every weight vector. -/
 theorem serviceExcessRate_eq :
     serviceExcessRate dep la c (kn := kn) =
       longRun fun T => ∫⁻ p, receiverLossPrefix dep la c hk T p ∂unifiedMeasure := by
-  have hz : longRun (fun _ => (c.discontinuities : ℝ≥0∞)) = 0 := by
-    unfold longRun
-    simpa only [ENNReal.div_top] using (ENNReal.Tendsto.const_div
-      ENNReal.tendsto_ofReal_atTop (Or.inr (ENNReal.coe_ne_top (r := c.discontinuities)))).limsup_eq
   apply le_antisymm
-  · let f := fun T => ∫⁻ p, receiverLossPrefix dep la c hk T p ∂unifiedMeasure
-    have h : serviceExcessRate dep la c (kn := kn) ≤ longRun (fun t => f t + c.discontinuities) := by
-      refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-        ((lintegral_mono fun p => (serviceExcess_bounds dep la c hk t p).2).trans_eq ?_) _)
-      rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
-    exact h.trans ((Adaptive.Unified.longRun_add_le _ _).trans_eq (by rw [hz,add_zero]))
+  · exact rate_le_of_prefix ENNReal.coe_ne_top fun t p =>
+      (serviceExcess_bounds dep la c hk t p).2
   · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (lintegral_mono fun p => (serviceExcess_bounds dep la c hk t p).1) _)
 

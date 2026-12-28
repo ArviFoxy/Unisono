@@ -26,6 +26,38 @@ in this relaxation. Ties favor playback. -/
 def gapAction (miss : K) (closed playing : Bool) (forecast : K) : Bool :=
   !closed && (playing || AlgScalar.le forecast miss)
 
+/-- A receiver can observe the sequence of positions it issues, even
+when a late callback prevents the device from playing them. Keep two
+probabilities of issuing silence, indexed by the preceding command. -/
+structure CommandRisk (K : Type) where
+  afterPlay : K
+  afterMute : K
+  deriving Inhabited
+
+/-- Initially predict persistence. A window starts with no preceding play. -/
+def CommandRisk.init : CommandRisk K := ⟨s0, s1⟩
+
+def CommandRisk.read (q : CommandRisk K) (playing : Bool) : K :=
+  if playing then q.afterPlay else q.afterMute
+
+/-- Discounted Bernoulli counts with fixed total prior mass in slots.
+Only a visit to the corresponding state ages its history. No output
+time, delivery oracle or future proposal is required. -/
+def CommandRisk.observe (q : CommandRisk K) (mass : Nat) (playing mute : Bool) : CommandRisk K :=
+  let p := q.read playing
+  let y := if mute then s1 else s0
+  let next := sAdd p (sDiv (sSub y p) (AlgScalar.ofNat (mass+1)))
+  if playing then ⟨next, q.afterMute⟩ else ⟨q.afterPlay, next⟩
+
+/-- The next mute incurs an interruption only after a play. -/
+def CommandRisk.price (q : CommandRisk K) (m d : K) (playing : Bool) : K :=
+  sMul (if playing then sAdd m d else m) (q.read playing)
+
+/-- Maximum undercharge on a whole prefix, independent of the
+number of runs. The error disappears in the long-run rate. -/
+def commandReserve (m d : K) (mass : Nat) : K :=
+  sMul (AlgScalar.ofNat (mass+1)) (sAdd m d)
+
 /-- Price a group of missing slots together. In the upper estimate
 a run can create a break at entry. In the lower estimate it can absorb
 a break at exit. Both counts exclude the outer window boundary. -/
