@@ -1504,6 +1504,168 @@ theorem retentionPrice_sum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
     rw [retentionPrice_eq, he]
     ring
 
+/-- Even when the guarded cap wins, only the unpaid fraction of the
+posted price can be deferred. A smooth step has no debt. The opening
+and the original incumbent cannot borrow from future rounds. -/
+theorem recoveryShortfall_le_posted [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    recoveryShortfall cfg p edges tgt win prev ≤
+      (1 - retentionShare p) * largeStepPrice cfg p (probeRenewal cfg p edges) prev raw := by
+  intro cfg p raw
+  let renewal := probeRenewal cfg p edges
+  have h := recoveryShortfall_le dep la c hk edges tgt win prev
+  dsimp only at h
+  have hr := sub_nonneg.mpr (retentionShare_bounds p).2
+  by_cases hl : isLargeStep p prev raw = true
+  · rw [largeStepPrice, ite_eq_left hl]
+    refine h.trans ?_
+    split
+    · exact le_rfl
+    exact mul_nonneg hr (transitionPrice_nonneg cfg p prev raw (div_nonneg
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le))
+  rw [largeStepPrice, ite_eq_right hl]
+  by_cases he : prev.isEmpty = true
+  · simp only [recoveryOffer, he, ↓reduceIte, Bool.false_eq_true, false_and] at h
+    rw [initialPrice, ite_eq_left he]
+    exact h.trans (mul_nonneg hr (mul_nonneg (openingShare_bounds cfg p renewal).1 (le_max_left ..)))
+  let best := chooseBayesErm cfg p edges tgt win
+  let base := chooseLevelsHystBase cfg p edges tgt win prev
+  let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+  let fee := selectedFee (refinementCredit cfg p edges tgt win prev)
+    (proposalPrice cfg p renewal prev best base score) (offerPrice cfg p renewal prev best score raw)
+  have hf : 0 ≤ fee := by
+    unfold fee selectedFee
+    split
+    · exact offerPrice_nonneg ..
+    rw [proposalPrice, ite_eq_right he]
+    unfold acceptedPrice
+    split
+    · exact le_max_left ..
+    exact le_rfl
+  change fillShortfall (largeStepPrice cfg p renewal prev raw) (paidRetention cfg p prev raw) fee ≤ _
+  rw [largeStepPrice, paidRetention, ite_eq_right hl, ite_eq_right hl, initialPrice, ite_eq_right he]
+  change max (0 : ℝ) (0 + 0 - fee) ≤ _ * 0
+  rw [mul_zero,zero_add]
+  exact max_le le_rfl (sub_nonpos.mpr hf)
+
+/-- Restore one round of the correction in `switchAllowance` at each
+actual commitment. This is separate from weighting a forecast by the
+number of blocks for which it was in force. -/
+def cumulativeDeferred [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (w : World H R) (kn : TightKnobs ℝ) (N F : ℕ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w
+  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ F then
+    if committed (s n) (s (n+1)) then kn.ermRoundDur *
+      recoveryShortfall cfg p (s (n+1)).edges (s (n+1)).lastTarget
+        (decisionStats p (s n) (s (n+1))) (s n).levels else 0
+    else 0
+
+/-- The residual and the amount restored for the winning fee cannot
+both spend the full refill. Their sum has a single pathwise allowance. -/
+theorem cumulativeDeferred_joint_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (w : World H R) (N F : ℕ) :
+    let p := tightParamsOfDeployment dep la c kn
+    let r := retentionShare p
+    let price := (c.missed : ℝ) * dep.rate
+    let unpaid := cumulativeUnpriced dep la c w kn N F
+    unpaid + cumulativeDeferred dep la c w kn N F ≤
+      r * unpaid + (1-r) * price * cumulativeFill dep la c w kn N F := by
+  intro p r price unpaid
+  let cfg := AlgConfig.ofDeployment dep
+  let s := senderAt dep la c kn w
+  unfold unpaid cumulativeUnpriced cumulativeDeferred cumulativeFill
+  dsimp only
+  rw [Finset.mul_sum, Finset.mul_sum, ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+  refine Finset.sum_le_sum fun n _ => ?_
+  let t := s (n+1)
+  let added := addedDelay (s n).levels t.levels
+  let posted := postedFill cfg p (s n) t
+  let debt := if committed (s n) t then kn.ermRoundDur *
+    recoveryShortfall cfg p t.edges t.lastTarget (decisionStats p (s n) t) (s n).levels else 0
+  have hd : debt ≤ kn.ermRoundDur * ((1-r) * posted) := by
+    unfold debt posted postedFill
+    split
+    · exact mul_le_mul_of_nonneg_left
+        (recoveryShortfall_le_posted dep la c hk _ _ _ _) hk.ermRoundDur_pos.le
+    rw [mul_zero, mul_zero]
+  split
+  · change price * added - kn.ermRoundDur * posted + debt ≤
+      r * (price * added - kn.ermRoundDur * posted) + (1-r) * price * added
+    exact (add_le_add le_rfl hd).trans_eq (by ring)
+  simp only [mul_zero,add_zero,le_refl]
+
+private theorem outstanding_prefix [population : WorldPrior ℝ] [TimingSupport population]
+    (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+    (hk : TightKnobsValid kn) (hR : 0 < R) (w : World H R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let r := retentionShare p
+    let price := (c.missed : ℝ) * dep.rate
+    let start := r * residualCap cfg p 0 + (1-r) * kn.maxLat
+    (cumulativeUnpriced dep la c w kn N F + cumulativeDeferred dep la c w kn N F) / R ≤
+      price * start + price * outstandingFillStep cfg p * revisionCount dep la c w kn N F := by
+  intro cfg p r price start
+  have hprice : 0 ≤ price := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have hr := retentionShare_bounds p
+  obtain ⟨hu,hv⟩ := cumulativeUnpriced_le_revisions dep la c hk w hR N F
+  rw [div_le_iff₀ (Nat.cast_pos.mpr hR)]
+  refine (cumulativeDeferred_joint_le dep la c hk w N F).trans
+    ((add_le_add (mul_le_mul_of_nonneg_left (hu.trans hv) hr.1)
+      (mul_le_mul_of_nonneg_left (cumulativeFill_le_revisions dep la c hk w hR N F)
+        (mul_nonneg (sub_nonneg.mpr hr.2) hprice))).trans_eq ?_)
+  let count := (revisionCount dep la c w kn N F : ℝ)
+  change r * (R * (price * residualCap cfg p 0 + price * residualStep cfg p * count)) +
+    (1-r) * price * (R * (kn.maxLat + fillStep cfg p * count)) =
+    (price * start + price * (r * residualStep cfg p + (1-r) * fillStep cfg p) * count) * R
+  unfold start
+  ring
+
+/-- Full-prior cost of the nominal buffer increases still outstanding
+after one payment of the selected fee per commitment. The opening term
+vanishes. The joint slope uses the tighter of the cooldown and the
+expected revision count, allowing arbitrary event horizons. -/
+theorem unified_outstandingFill_longRun_le [population : WorldPrior ℝ] [TimingSupport population]
+    (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+    (hk : TightKnobsValid kn) (hR : 0 < R) (N : Time → UnifiedSpace H R → ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal
+      ((cumulativeUnpriced dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊ +
+        cumulativeDeferred dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊) / R)
+        ∂unifiedMeasure) ≤ ENNReal.ofReal (outstandingFillRate cfg p) := by
+  intro cfg p
+  let r := retentionShare p
+  let price := (c.missed : ℝ) * dep.rate
+  let initial := price * (r * residualCap cfg p 0 + (1-r) * kn.maxLat)
+  let fee := price * outstandingFillStep cfg p
+  have hr := retentionShare_bounds p
+  have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (add_nonneg (mul_nonneg hr.1 (residualStep_nonneg dep la c hk))
+      (mul_nonneg (sub_nonneg.mpr hr.2) (fillStep_bounds dep la c hk).1))
+  change _ ≤ ENNReal.ofReal (fee * min (dep.rate / levelSwitchCooldown cfg kn) (triggerRate p))
+  rw [ENNReal.ofReal_mul hf, ENNReal.ofReal_min]
+  refine le_trans (b := ENNReal.ofReal fee * revisionRate dep la c kn N) ?_
+    (mul_le_mul_right (le_min (revisionRate_le dep la c hk hR N)
+      (revisionRate_le_triggers dep la c hk N)) _)
+  unfold revisionRate
+  refine longRun_le_mul_add (C := ENNReal.ofReal initial) ENNReal.ofReal_ne_top fee.toNNReal ?_
+  intro T
+  let count := fun ω => ENNReal.ofReal
+    (revisionCount dep la c (unifiedWorld dep ω) kn (N T ω) ⌊T * dep.rate⌋₊)
+  refine (lintegral_mono (g := fun ω => ENNReal.ofReal initial + ENNReal.ofReal fee * count ω)
+    fun ω => (ENNReal.ofReal_le_ofReal (outstanding_prefix dep la c hk hR
+      (unifiedWorld dep ω) (N T ω) ⌊T * dep.rate⌋₊)).trans ?_).trans_eq ?_
+  · exact ENNReal.ofReal_add_le.trans (add_le_add le_rfl (ENNReal.ofReal_mul hf).le)
+  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  rfl
+
 omit [DecidableEq H] in
 private theorem gain_saving (gain threshold saving : ℝ) (hs : 0 ≤ saving) :
     min gain threshold + min saving (max 0 (gain - threshold)) =

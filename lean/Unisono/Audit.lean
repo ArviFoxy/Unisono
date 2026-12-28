@@ -526,6 +526,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.serviceExcess_bounds,
     ``Unisono.Solutions.Tight.Bellman.serviceExcessRate_eq,
     ``Unisono.Solutions.Tight.Bellman.missingWindow_iff,
+    ``Unisono.Solutions.Tight.Bellman.switchWindow_closed,
+    ``Unisono.Solutions.Tight.Bellman.otherOpportunity_switch_le,
     ``Unisono.Solutions.Tight.Bellman.otherOpportunity_nonneg,
     ``Unisono.Solutions.Tight.Bellman.deliveryOpportunity_bounds,
     ``Unisono.Solutions.Tight.Bellman.deliveryService_width,
@@ -539,6 +541,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.serviceExcessRate_le_forecast,
     ``Unisono.Solutions.Tight.Bellman.excess_le_issued,
     ``Unisono.Solutions.Tight.Bellman.serviceExcessRate_delivery,
+    ``Unisono.Solutions.Tight.Bellman.serviceUpper_bounds,
     ``Unisono.Solutions.Tight.Bellman.slotLoss_eq,
     ``Unisono.Solutions.Tight.Bellman.slotLoss_memLp,
     ``Unisono.Solutions.Tight.Bellman.receiverLossAt_eq_slots,
@@ -657,6 +660,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.hold_add_largeStep_le,
     ``Unisono.Solutions.Tight.sender_future_gap_le_cap,
     ``Unisono.Solutions.Tight.retentionPrice_sum,
+    ``Unisono.Solutions.Tight.recoveryShortfall_le_posted,
+    ``Unisono.Solutions.Tight.cumulativeDeferred_joint_le,
+    ``Unisono.Solutions.Tight.unified_outstandingFill_longRun_le,
     ``Unisono.Solutions.Tight.Erasure.charge_bounds,
     ``Unisono.Solutions.Tight.Protection.throughCharge_eq,
     ``Unisono.Solutions.Tight.Exposure.rate_le,
@@ -808,6 +814,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.switchGuardGap_rejects,
     ``Unisono.Solutions.Tight.Bellman.Gap.entry_attained,
     ``Unisono.Solutions.Tight.Bellman.Gap.runMissFactor_bellman,
     ``Unisono.Solutions.Tight.Bellman.forecastBreaks_bellman,

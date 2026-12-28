@@ -87,6 +87,27 @@ def stepAskedGuard (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : A
       (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
     && AlgScalar.le swF (sAdd x swCoolF)
 
+/-- At the switch frame the old and new delay gates can leave an
+interval in which no source position passes. Use the receiver's own
+clock and capture reference, before inspecting the cache or the last
+play. The strict tests leave both boundary cases to the usual guard. -/
+def switchGuardGap (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (orig : K) : Nat → Bool :=
+  match st.capRef with
+  | none => fun _ => false
+  | some (ref, read, _) =>
+    let sp := stepAskedSyncPair cfg h st orig
+    let old := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+    let next := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+    let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
+    let invRate := sDiv s1 cfg.rate
+    let boundary := sAdd read
+      (sMul (sSub (AlgScalar.ofNat st.switchFrame) (AlgScalar.ofNat ref)) invRate)
+    fun k =>
+      let out := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) invRate))
+      let elapsed := sSub out boundary
+      AlgScalar.lt (sAdd old gate) elapsed && AlgScalar.lt elapsed (sSub next gate)
+
 /-- Concrete fence-freshness check used by `stepAsked`. -/
 def stepAskedFenceOk (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) : Bool :=

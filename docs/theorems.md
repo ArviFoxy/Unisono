@@ -848,8 +848,10 @@ O uses the previous levels rounded down to the grid. Timing cost or
 rounding can trigger the test while the receivers still play. Conversely,
 a healthy speaker can keep O below N while another speaker is stalled.
 The test uses the sender's information before the next playback window.
-The forecast includes a possible interruption per missed block.
-Continued silence has no interruptions, so the old forecast can exceed N.
+With predicted miss fraction x the interruption charge per block is
+capped by both x and the available fraction 1 − x. Continued silence has
+no interruptions. Early tracking or synchronization can still push the
+forecast above N.
 
 For a cap proposal let F denote the transition price, G the speed guard
 and P the retained delay price. The ordinary cap fee is
@@ -892,6 +894,31 @@ The window proof restores D once when it bounds the fill, including the
 comparison with each alternative cap. The evaluator reports how many
 recovery comparisons had positive exposure in the window and the
 time-weighted cost restored to the switching allowance per speaker.
+
+There is also a bound for a single payment at each commitment, even
+when the command is superseded before serving a block. Write Δ for the
+round duration, M for the nominal cost of all positive changes in the
+stored delays, and U = M − Δ A for the unpriced part. The
+[refill proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
+gives
+
+```text
+recoveryShortfall_le_posted   D ≤ (1 − q) A
+cumulativeDeferred_joint_le  ∑ (U + Δ D) ≤ q ∑ U + (1 − q) ∑ M
+```
+
+`unified_outstandingFill_longRun_le` integrates this over the whole prior
+and bounds the long-run cost per speaker by
+
+```text
+c.missed × rate × (q × residualStep + (1 − q) × fillStep)
+  × min(rate / levelSwitchCooldown, 1 / Δ + targetRevisionRate).
+```
+
+The opening cost vanishes in this limit. The evaluator checks the two
+inequalities above and reports the prefix price under `outstanding/s`.
+This measures nominal refill left after the selected fee. Receiver mutes
+and charges weighted by the actual duration of a command remain separate.
 
 [`sender_future_gap_le_cap`](../lean/Unisono/Solutions/Adaptive/UnifiedTightBlockLoss.lean)
 uses the same decision-time fees when comparing future delivery scores.
@@ -983,6 +1010,52 @@ The native window report also checks the gain against the difference
 in excess timing. Forecast error, realized future arrivals and playback
 costs remain separate. These local inequalities leave the unconditional
 long-run bound unchanged.
+
+#### Forced mutes at a schedule change
+
+At each timely request with a fresh clock and capture reference, let
+`a` be the estimated output time minus the estimated capture time of
+the switch frame. Let `g = lqrGateFrac × syncErrGate`. The
+[receiver calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightGuardKernel.lean)
+tests the open interval
+
+```text
+old delay + g < a < new delay − g.
+```
+
+[`switchGuardGap_rejects`](../lean/Unisono/Bellman/Availability.lean)
+proves that every candidate fails inside it. Before the switch frame
+the candidate is too late for the old schedule. At or beyond the frame
+it is too early for the new one. This also rules out a retry with a
+full cache. Equality at either boundary stays with the ordinary checks.
+The receiver knows these inputs at the request. The sender does not
+observe this test when it issues a schedule.
+
+`switchWindow_closed` connects the test to the implemented receiver.
+For the play/mute Bellman calculation, take the union of these slots
+and missing delivery windows. Overlaps count once. If the union has
+`n` slots, `i` entries from open slots and `j` exits, the cost of adding
+these restrictions to the other rejections on the same trace lies in
+
+```text
+[max(0, c.missed × n − c.discontinuities × j),
+        c.missed × n + c.discontinuities × i].
+```
+
+The remaining opportunity loss cannot increase, by
+`otherOpportunity_switch_le`. The interval can widen. The evaluator
+reports both accounts under `--windows`. Short runs, restarts, the
+unavoidable callback price and the remaining rejections stay in the
+calculation. A changed policy may create a different trace.
+
+[`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) uses the
+smaller of the two upper rates and the rate from the issued forecast
+with its measured errors. This replaces the service part of
+`betweenLoss_le_receiver` after the increments telescope.
+`serviceUpper_bounds` limits the extra charge above actual service
+excess by `c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
+over the full prior. The service excess itself, sender errors and
+residual continuation loss still need useful upper bounds.
 
 #### Native evaluation
 

@@ -873,16 +873,123 @@ private theorem missingWindow_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ
   rw [receiverClosed, (missingWindow_iff dep la c hk p r k).mp h]
   rfl
 
+omit [Fintype H] pop in
+/-- On the old side of the boundary the candidate is too late. At the
+boundary and on its new side it is too early. This excludes *every*
+position, including retries, regardless of cache and velocity. -/
+theorem switchGuardGap_rejects (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (k ref : ℕ) (read targetLatency : ℝ)
+    (hr : 0 < cfg.rate) (hc : st.capRef = some (ref,read,targetLatency))
+    (hx : switchGuardGap cfg p h st r orig k = true) (x : ℝ) :
+    stepAskedGuard cfg p h st r orig ref read k x = false := by
+  let old := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
+  let next := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
+  let gate := p.knobs.lqrGateFrac * p.syncErrGate
+  let sp := stepAskedSyncPair cfg h st orig
+  let out := sp.1 + sp.2 * (k * (1 / cfg.rate))
+  let age := fun y : ℝ => out - (read + (y - ref) * (1 / cfg.rate))
+  let sw : ℝ := st.switchFrame
+  simp only [switchGuardGap,hc,Bool.and_eq_true] at hx
+  have h₁ : old + gate < age sw := of_decide_eq_true hx.1
+  have h₂ : age sw < next - gate := of_decide_eq_true hx.2
+  have ha : Antitone age := fun _ _ he => sub_le_sub_left
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_right (sub_le_sub he le_rfl)
+      (one_div_nonneg.mpr hr.le))) _
+  apply Bool.eq_false_iff.mpr
+  intro hg
+  simp only [stepAskedGuard,Bool.and_eq_true] at hg
+  have ht : |age x - (if AlgScalar.lt x sw then old else next)| ≤ gate :=
+    of_decide_eq_true hg.2.1.1.2
+  split at ht
+  next hl =>
+    have hle := ha (le_of_lt (show x < sw from of_decide_eq_true hl))
+    linarith only [hle,h₁,(abs_le.mp ht).2]
+  next hl =>
+    have hle := ha (le_of_not_gt (of_decide_eq_false (Bool.eq_false_iff.mpr hl) : ¬x < sw))
+    linarith only [hle,h₂,(abs_le.mp ht).1]
+
+omit [Fintype H] pop in
+private theorem switchGuardGap_mute (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (orig : ℝ) (k : ℕ)
+    (hr : 0 < cfg.rate) (hx : switchGuardGap cfg p h st r orig k = true)
+    (delivered : ℝ → Bool) (last : Option (PlayMemory ℝ)) :
+    (InputCheck.fresh (freshMuteAt cfg p h st now r orig delivered last k)).minimum = 1 := by
+  unfold freshMuteAt
+  split
+  · cases hc : st.capRef with
+    | none => rfl
+    | some val =>
+      obtain ⟨ref, read, targetLatency⟩ := val
+      let guard := stepAskedGuard cfg p h st r orig ref read k
+      let target := stepAskedTarget cfg p h st r orig ref read k
+      have hg := switchGuardGap_rejects cfg p h st r orig k ref read targetLatency hr hc hx
+      have hn : availablePosition p.knobs.speedBound p.playout target last k guard = none := by
+        unfold availablePosition
+        cases he : (playSampleStep p.knobs.speedBound p.playout guard target last k).2 with
+        | none => rfl
+        | some x =>
+          have hp := playSampleStep_guard_true guard target last k he
+          exact absurd hp (Bool.eq_false_iff.mp (hg x))
+      change (InputCheck.fresh (candidateFailure p.knobs.speedBound p.playout target last k
+        (candPlayableK p.lookahead st.held) delivered guard)).minimum = 1
+      unfold candidateFailure
+      split
+      · rename_i x _
+        rw [hn,show guard x = false from hg x]
+        rfl
+      · split_ifs <;> rfl
+  · rfl
+
+/-- Use the inputs available at the receiver's request. A late callback
+or a stale clock is accounted for separately. No delivery event or actual
+play is used to predict this rejection. -/
+def switchWindow (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  let w := W p
+  let d := w.speaker r
+  let b := d.blockOf k
+  let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  let h := dep.host r
+  let cfg := AlgConfig.ofDeployment dep
+  let params := tightParamsOfDeployment dep la c kn
+  let st := tightHostStateAt dep la c kn w la h n
+  let now := (w.clock h).read (d.asked b)
+  let orig := stepAskedOrig1 cfg params st now r (d.block b) (d.reported b)
+  decide (d.asked b < d.out k) && syncIsFresh cfg params.knobs h st now &&
+    switchGuardGap cfg params h st r orig k
+
+theorem switchWindow_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : switchWindow dep la c hk p r k) : receiverClosed dep la c hk p r k := by
+  simp only [switchWindow,Bool.and_eq_true,decide_eq_true_eq] at h
+  unfold receiverClosed outputCheck checkRequested
+  dsimp only
+  rw [ite_eq_left h.1.1, checkBlock, ite_eq_left h.1.2]
+  apply decide_eq_true
+  exact switchGuardGap_mute _ _ _ _ _ _ _ _ dep.rate_pos h.2 _ _
+
+/-- The two accounts describe the same trajectory. Including the
+switch interval removes more rejections from the unpriced remainder.
+The union prevents paying twice for a missing block during a refill. -/
+def serviceWindow (withSwitch : Bool) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  missingWindow dep la c hk p r k || (withSwitch && switchWindow dep la c hk p r k)
+
+private theorem serviceWindow_closed (withSwitch : Bool) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : serviceWindow dep la c hk withSwitch p r k) : receiverClosed dep la c hk p r k :=
+  (Bool.or_eq_true_iff.mp h).elim (missingWindow_closed dep la c hk p r k)
+    (fun hx => switchWindow_closed dep la c hk p r k (Bool.and_eq_true_iff.mp hx).2)
+
+section WindowService
+variable (withSwitch : Bool)
+
 /-- All other rejections, including every compulsory mute. The value
 is computed on this trace only. Changing delivery would generally
 change future requests and the other rejections too. -/
 def otherOpportunity (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
   Gap.optimum c.missed c.discontinuities
-    (Gap.withoutDelivery (receiverClosed dep la c hk p r) (missingWindow dep la c hk p r)) K -
+    (Gap.withoutDelivery (receiverClosed dep la c hk p r) (serviceWindow dep la c hk withSwitch p r)) K -
   Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K
 
 theorem otherOpportunity_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
-    0 ≤ otherOpportunity dep la c hk p r K := by
+    0 ≤ otherOpportunity dep la c hk withSwitch p r K := by
   apply sub_nonneg.mpr
   refine Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg ?_
   intro k h
@@ -893,54 +1000,56 @@ theorem otherOpportunity_nonneg (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   have hd : missingWindow dep la c hk p r k = false := by
     rw [Bool.eq_false_iff,ne_eq,missingWindow_iff,hx]
     nofun
-  rw [Gap.withoutDelivery,hd,receiverClosed,hx]
+  have hs : switchWindow dep la c hk p r k = false := by
+    have hn : ¬ ((W p).speaker r).asked (((W p).speaker r).blockOf k) < ((W p).speaker r).out k :=
+      not_lt.mpr (of_decide_eq_true h)
+    simp only [switchWindow, decide_eq_false hn, Bool.false_and]
+  rw [Gap.withoutDelivery,serviceWindow,hd,hs,Bool.and_false,receiverClosed,hx]
   rfl
 
-/-- The actual delivery component of opportunity loss lies between
-two run prices. Both depend on the joint receipt pattern, not an
-independent probability for each output. -/
+/-- The identified component of opportunity loss lies between two
+run prices. Both depend on the joint pattern of rejections. -/
 theorem deliveryOpportunity_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
-    let miss := missingWindow dep la c hk p r
+    let miss := serviceWindow dep la c hk withSwitch p r
     let closed := receiverClosed dep la c hk p r
-    let other := otherOpportunity dep la c hk p r K
+    let other := otherOpportunity dep la c hk withSwitch p r K
     opportunityLoss dep la c hk p r K ∈ Set.Icc
       (other + Gap.deliveryLower c.missed c.discontinuities miss K)
       (other + Gap.deliveryUpper c.missed c.discontinuities closed miss K) := by
   intro miss closed other
   have lo := Gap.le_delivery closed miss K c.missed.coe_nonneg c.discontinuities.coe_nonneg
-    (missingWindow_closed dep la c hk p r)
+    (serviceWindow_closed dep la c hk withSwitch p r)
   have hi := Gap.delivery_le closed miss K c.missed.coe_nonneg c.discontinuities.coe_nonneg
   dsimp only [other,otherOpportunity,miss,closed,opportunityLoss] at *
   exact ⟨by linarith only [lo],by linarith only [hi]⟩
 
 
-/-- Substitute the signed receipt counts and run boundaries for the
-delivery component only. Keep the costs of short islands of playback
+/-- Substitute the identified rejections and their run boundaries. Keep the costs of short islands of playback
 and skipped source frames at their implemented values. -/
 def deliveryService (upper : Bool) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
   let f := (S).plays (W p) la r
-  let miss := missingWindow dep la c hk p r
+  let miss := serviceWindow dep la c hk withSwitch p r
   let closed := receiverClosed dep la c hk p r
   let cost := if upper then Gap.deliveryUpper c.missed c.discontinuities closed miss K
     else Gap.deliveryLower c.missed c.discontinuities miss K
-  otherOpportunity dep la c hk p r K + cost +
+  otherOpportunity dep la c hk withSwitch p r K + cost +
     Gap.shortRuns closed K c.missed c.discontinuities (Gap.state f) +
     c.missed * Gap.skips K f
 
 theorem deliveryService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     receiverLossAt dep la c hk p r K ∈ Set.Icc
-      (deliveryService dep la c hk false p r K) (deliveryService dep la c hk true p r K) := by
-  obtain ⟨h₁,h₂⟩ := deliveryOpportunity_bounds dep la c hk p r K
+      (deliveryService dep la c hk withSwitch false p r K) (deliveryService dep la c hk withSwitch true p r K) := by
+  obtain ⟨h₁,h₂⟩ := deliveryOpportunity_bounds dep la c hk withSwitch p r K
   exact ⟨add_le_add (add_le_add h₁ le_rfl) le_rfl,add_le_add (add_le_add h₂ le_rfl) le_rfl⟩
 
 /-- The approximation pays at most one break per entry and one per
 exit, independently of the length of the missing interval. -/
 theorem deliveryService_width (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
-    let miss := missingWindow dep la c hk p r
+    let miss := serviceWindow dep la c hk withSwitch p r
     let openBefore := Gap.previous (fun i => !receiverClosed dep la c hk p r i)
     let entries := Gap.occurrences K fun k => openBefore k && miss k
     let exits := Gap.occurrences K fun k => Gap.previous miss k && !miss k
-    deliveryService dep la c hk true p r K - deliveryService dep la c hk false p r K ≤
+    deliveryService dep la c hk withSwitch true p r K - deliveryService dep la c hk withSwitch false p r K ≤
       (c.discontinuities : ℝ) * (entries + exits) := by
   intro miss openBefore entries exits
   simp only [deliveryService, Bool.false_eq_true, ↓reduceIte, add_sub_add_right_eq_sub,
@@ -952,21 +1061,35 @@ theorem deliveryService_width (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
 
 def deliveryServiceRate (upper : Bool) : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (deliveryService dep la c hk upper p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+    (deliveryService dep la c hk withSwitch upper p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
 
 /-- The same bounds hold for the service term in the full prior
 comparison. Keep the joint charges inside the time limit. -/
 theorem serviceExcessRate_delivery :
     serviceExcessRate dep la c (kn := kn) ∈ Set.Icc
-      (deliveryServiceRate dep la c hk false) (deliveryServiceRate dep la c hk true) := by
+      (deliveryServiceRate dep la c hk withSwitch false) (deliveryServiceRate dep la c hk withSwitch true) := by
   rw [serviceExcessRate_eq dep la c hk]
   constructor
   · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
-        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk p r _).1) _) _)
+        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk withSwitch p r _).1) _) _)
   · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
-        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk p r _).2) _) _)
+        ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk withSwitch p r _).2) _) _)
+
+end WindowService
+
+/-- Including the gaps never increases the residual opportunity cost.
+The removed part is still charged by the bounds on the union of runs. -/
+theorem otherOpportunity_switch_le (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    otherOpportunity dep la c hk true p r K ≤ otherOpportunity dep la c hk false p r K := by
+  refine sub_le_sub (Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg ?_) le_rfl
+  intro k h
+  obtain ⟨hc,he⟩ := Bool.and_eq_true_iff.mp h
+  refine Bool.and_eq_true_iff.mpr ⟨hc,?_⟩
+  cases hd : missingWindow dep la c hk p r k
+  · simp only [serviceWindow,hd,Bool.false_and,Bool.false_or,Bool.not_false]
+  · simp only [serviceWindow,hd,Bool.true_or,Bool.not_true,Bool.false_eq_true] at he
 
 /-! ## Transfer the posted deadline price to requested audio
 
@@ -1370,5 +1493,24 @@ theorem forecastServiceRate_le :
   rw [← hunit] at h
   refine (ENNReal.ofReal_le_ofReal h).trans ((ENNReal.ofReal_add_le ..).trans ?_)
   rw [ENNReal.ofReal_mul unit.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
+
+/-- Use the least of three upper rates for the same receiver. The two
+run accounts keep the onset and exit prices. The issued forecast gives
+a uniform fallback even if the number of short runs is large. -/
+def serviceUpper : ℝ≥0∞ :=
+  min (forecastServiceRate dep la c hk)
+    (min (deliveryServiceRate dep la c hk false true) (deliveryServiceRate dep la c hk true true))
+
+/-- The transfer error is uniformly bounded after taking the full-prior
+long-run limit. This does not bound the size of the service loss itself. -/
+theorem serviceUpper_bounds :
+    let actual := serviceExcessRate dep la c (kn := kn)
+    serviceUpper dep la c hk ∈ Set.Icc actual
+      (actual + ENNReal.ofReal ((c.discontinuities : ℝ) / (2*Bsize) * dep.rate *
+        Real.exp maxClockLogRate)) :=
+  ⟨le_min (serviceExcessRate_le_forecast dep la c hk)
+      (le_min (serviceExcessRate_delivery dep la c hk false).2
+        (serviceExcessRate_delivery dep la c hk true).2),
+    (min_le_left ..).trans (forecastServiceRate_le dep la c hk)⟩
 
 end Unisono.Solutions.Tight.Bellman

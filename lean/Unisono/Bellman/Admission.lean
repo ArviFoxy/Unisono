@@ -539,10 +539,10 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        deliveryServiceRate dep la c hk true)) atTop := by
+        serviceUpper dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
-      (add_le_add le_rfl (serviceExcessRate_delivery dep la c hk).2)))
+      (add_le_add le_rfl (serviceUpper_bounds dep la c hk).1)))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
@@ -558,10 +558,7 @@ theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
         forecastServiceRate dep la c hk)) atTop := by
-  refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
-    (Eventually.of_forall fun l => add_le_add ?_
-      (add_le_add le_rfl (serviceExcessRate_le_forecast dep la c hk))))
-  exact limsup_le_limsup (Eventually.of_forall fun j =>
-    residual_le_admission dep la c hk l j (pick j) (exposure l j))
+  exact (excess_le_admission dep la c hk hτ pick exposure).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl (min_le_left ..))))
 
 end Unisono.Solutions.Tight.Bellman

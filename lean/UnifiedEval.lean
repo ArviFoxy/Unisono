@@ -1806,14 +1806,23 @@ structure Playback where
   runs : List RequestRun := []
   -- Half-open ranges of delivery failures, in reverse sample order.
   deliveryRuns : List (Nat × Nat) := []
+  -- Union of failed delivery and the receiver's forbidden transition interval.
+  blockedRuns : List (Nat × Nat) := []
+  extraBlocked : Nat := 0
   deriving Inhabited
+
+private def extendRun (runs : List (Nat × Nat)) (k : Nat) : List (Nat × Nat) :=
+  match runs with
+  | (i,j) :: rest => if k == j then (i,k+1) :: rest else (k,k+1) :: runs
+  | [] => [(k,k+1)]
 
 def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (held : Held) (plays : List (Nat × Float)) (w : Window) (fresh : Bool) (startupEnd : Float)
     (rise : Float × Float) (init : Option (PlayMemory Float))
     (reason : Option (PlayMemory Float) → Nat → Option FreshMute) (p : Playback)
     (probe : Option (Option (PlayMemory Float) → Nat → Option (Requests Float)) := none)
-    (awaitingProbe : Option Float := none) : Playback := Id.run do
+    (awaitingProbe : Option Float := none)
+    (switchGap : Nat → Bool := fun _ => false) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -1824,6 +1833,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut duringRise := p.duringRise
   let mut causes := p.causes
   let mut holes := p.deliveryRuns
+  let mut blocked := p.blockedRuns
+  let mut extra := p.extraBlocked
   let mut consistent := p.consistent
   let start := line.time trace.size
   let mut runs := p.runs
@@ -1862,10 +1873,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         | some why =>
           if why == .startup then consistent := consistent && out < startupEnd
           causes := causes.bump why
-          if why == .delivery then
-            holes := match holes with
-              | (i,j) :: rest => if k == j then (i,k+1) :: rest else (k,k+1) :: holes
-              | [] => [(k,k+1)]
+          if why == .delivery then holes := extendRun holes k
         | none => consistent := false
         if rise.1 ≤ out && out < rise.2 then duringRise := duringRise+1
       else
@@ -1874,6 +1882,11 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     if let some query := probe then
       if inside && fresh && t < out then
         let miss := causes.delivery != before
+        let gap := switchGap k
+        if gap then
+          consistent := consistent && y < 0
+          if !miss then extra := extra+1
+        if gap || miss then blocked := extendRun blocked k
         match query prev k with
         | some q => runs := pushRequest runs t start q miss
         | none => consistent := consistent && !miss
@@ -1881,7 +1894,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs,holes⟩
+    policy,duringRise,causes,consistent,runs,holes,blocked,extra⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -2562,6 +2575,7 @@ structure WindowAudit where
   revisions : Float := 0
   recurring : Float := 0
   prefixUnpaid : Float := 0
+  prefixDeferred : Float := 0
   prefixAllowance : Float := 0
   prefixRefund : Float := 0
   firstShare : Float := 0
@@ -2638,6 +2652,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let lastFrame := natFloor (w.stop * cfg.rate)
   let mut prefixAdded := 0.0
   let mut prefixUnpaid := 0.0
+  let mut prefixDeferred := 0.0
   let mut prefixAllowance := 0.0
   let mut prefixRefund := 0.0
   let mut revisions := 0
@@ -2750,6 +2765,13 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let stepPrice := offerPrice cfg p d.renewal d.previous proposed forecast raw
     let fee := selectedFee credit incumbent stepPrice
     let deferred := fillShortfall buffer paid fee
+    -- One payment per actual commitment, even when its scored tenure is zero.
+    let roundDebt := p.knobs.ermRoundDur * deferred
+    let share := retentionShare p
+    unless roundDebt.isFinite && 0 ≤ roundDebt &&
+        roundDebt ≤ (1-share) * p.knobs.ermRoundDur * posted + epsilon do
+      throw s!"Deferred fill exceeds the unpaid fraction of the posted price at {d.start}"
+    if d.newSwitch ≤ lastFrame then prefixDeferred := prefixDeferred + roundDebt
     let recover := recoveryOffer cfg p d.previous proposed forecast
     let budget := current - credit - paid + deferred
     unless paid.isFinite && 0 ≤ paid && hold + buffer ≤ budget + epsilon do
@@ -2962,6 +2984,12 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
   let capByChanges := R.toFloat * revisionCap cfg p revisions
   let netLimit := price * R.toFloat * residualCap cfg p lastFrame
   let tolerance := 1e-8 * (1 + netLimit)
+  let share := retentionShare p
+  let jointDue := share * prefixUnpaid + (1-share) * price * prefixAdded
+  let opening := share * residualCap cfg p 0 + (1-share) * p.knobs.maxLat
+  let jointCap := R.toFloat * price * (opening + outstandingFillStep cfg p * revisions.toFloat)
+  unless prefixUnpaid + prefixDeferred ≤ jointDue + tolerance && jointDue ≤ jointCap + tolerance do
+    throw s!"Outstanding nominal fill exceeded its allowance through source frame {lastFrame}"
   unless prefixAdded ≤ grossLimit + 1e-8 * (1 + grossLimit) &&
       prefixUnpaid ≤ prefixAllowance + tolerance && prefixAllowance + prefixRefund ≤ capByChanges + tolerance &&
       revisions ≤ lastFrame / levelSwitchCooldown cfg p.knobs && capByChanges ≤ netLimit + tolerance do
@@ -2975,7 +3003,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     grossRise*perSecond,netRise*perSecond,riseLimit*perSecond,fullBuffer,
     unpaid*perSecond/cfg.rate,unpaidLimit*perSecond/cfg.rate,fillLimit*perSecond/cfg.rate,
     fillSaving*perSecond/cfg.rate,roundSaving*perSecond/cfg.rate,
-    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixAllowance/prefixScale,prefixRefund/prefixScale,
+    revisions.toFloat/w.stop,recurring/w.stop,prefixUnpaid/prefixScale,prefixDeferred/prefixScale,
+    prefixAllowance/prefixScale,prefixRefund/prefixScale,
     (ds[0]?).elim 0 (fun d => openingShare cfg p d.renewal),scale*(max 0 joint),examples,common⟩
 
 /-- The proposal comparison can reserve a positive gain even when the
@@ -3374,6 +3403,8 @@ structure DecisionVisit where
 structure Trial where
   gaps : List OutputGaps
   gapRates : GapAudit
+  blockedRates : GapAudit
+  extraBlocked : Float
   forecast : DeliveryForecast
   result : Measured
   silenceRate : Float
@@ -3630,7 +3661,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           some handover else none
       traces := traces.modify r.val (fun tr => recordBlock world.outs[r].line t h.val cfg.capBlock
         params.lookahead held act.plays w fresh (startupCutoff cfg params r) rise
-        (assocGet rx.lastPlayed r none) reason tr probe awaiting)
+        (assocGet rx.lastPlayed r none) reason tr probe awaiting
+        (Unisono.Solutions.Tight.switchGuardGap cfg params h rx r (assocGet st.outOrigin r 0)))
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -3722,6 +3754,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut scores := #[]
   let mut gaps := []
   let mut gapPrices : GapAudit := {}
+  let mut blockedPrices : GapAudit := {}
+  let mut extraBlocked := 0
   let mut accounts := []
   let mut outputs := #[]
   let mut late := 0
@@ -3789,6 +3823,15 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
     let values ← auditGaps params.weights d ys w score missedDeadline p.deliveryRuns p.causes.delivery
     if windows then
+      extraBlocked := extraBlocked + p.extraBlocked
+      if p.extraBlocked == 0 then
+        blockedPrices := blockedPrices.add values
+      else
+        let both ← auditGaps params.weights d ys w score missedDeadline p.blockedRuns
+          (p.causes.delivery + p.extraBlocked)
+        unless both.other ≤ values.other + 1e-8 * (1+values.other) do
+          throw "Clearing the transition mask raised the remaining opportunity loss"
+        blockedPrices := blockedPrices.add both
       let pred := accrued[r.val]!
       let block := cfg.capBlock.toFloat
       -- The same forecast also predicts silence on failed admission.
@@ -3860,7 +3903,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless -tol ≤ cap && 0 ≤ forecast.missing && forecast.missing ≤ silenceRate + tol &&
         (expected + coverage + grouping + cap - paid).abs ≤ tol do
       throw "The sender forecast and its residuals disagree with the play/mute price"
-  return (⟨gaps.reverse,gapRates,forecast,result,silenceRate,wireSample transit audioLoss,
+  return (⟨gaps.reverse,gapRates,blockedPrices.scale (rate 1),rate extraBlocked,
+    forecast,result,silenceRate,wireSample transit audioLoss,
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
@@ -4341,6 +4385,15 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       latGrid := 4, ermWindow := 2, ermRoundDur := 1, speedBound := 0.25, lqrGateFrac := 0.5}
     weights := {p.weights with latency := 2, tracking := 4, missed := 1}}
   let prior : List (Fin 2 × Float) := [(0,0.25),(1,0.75)]
+  let boundary : AlgState (Fin 3) 2 Float :=
+    { AlgState.init slow.knobs.latGrid with capRef := some (0,0,0), levels := [(0,1)] }
+  let timed := {slow with syncErrGate := 0.25}
+  let gap (state : AlgState (Fin 3) 2 Float) (origin : Float) :=
+    Unisono.Solutions.Tight.switchGuardGap cfg timed cfg.sender state 0 origin 0
+  check (!gap boundary 0.125 && gap boundary 0.5 && !gap boundary 0.875 &&
+      !gap {boundary with capRef := none} 0.5 &&
+      !gap {boundary with prevLevels := [(0,1)], levels := [(0,0)]} 0.5)
+    "only the open interval between the two timing gates guarantees a mute"
   let rise := fun r : Fin 2 => if r == 0 then 0.75 else 0.25
   let price := retentionPrice cfg slow prior rise
   -- Residuals 3/8 and 1/4 cost 33/16. The first omitted residual
@@ -4494,7 +4547,15 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       !recoveryOffer cfg p old best (stalled silence (2*threshold)) &&
       replay.1 0 == 1 && replay.1 1 == 1 && close replay.2 (saving-offer) &&
       deferred > 0 && close (offer + deferred) full && offer + deferred/2 < full)
-    "recover a stalled deadline, keep a working schedule protected and repay the full fill"
+    "keep the single-round price with abrupt descent unless the stream stalls"
+  let slowFee := recoveryFee cfg slow old best
+  let gain := (slowFee + capPrice cfg slow 0 old best) / 2
+  let live := stalled (3*silence/4) gain
+  let livePick := refineLevels cfg slow 0 old best base live
+  check (!allowDownwardJump cfg slow && live base < silence && live best > 0 &&
+      !recoveryOffer cfg slow old best live && slowFee < gain && gain < capPrice cfg slow 0 old best &&
+      livePick.1 0 == 0 && livePick.1 1 == 0 && livePick.2 == 0)
+    "a working schedule with slow descent must still pay the immediate refill price"
   -- The extra price of interruptions can make holding costlier than
   -- silence. A cap that only ties silence after fees cannot defer a fill.
   let tie := stalled (silence + saving - offer) saving
@@ -7622,6 +7683,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"upper {mean (·.gapRates.deliveryUpper)} " ++
       s!"other rejections {mean fun t => t.gapRates.other-t.gapRates.callback}")
     if o.windows then
+      IO.println (s!"{label} delivery and switch gap /s extra forced slots {mean (·.extraBlocked)} " ++
+        s!"lower {mean (·.blockedRates.deliveryLower)} " ++
+        s!"value {mean fun t => t.blockedRates.restricted-t.blockedRates.other} " ++
+        s!"upper {mean (·.blockedRates.deliveryUpper)} " ++
+        s!"other rejections {mean fun t => t.blockedRates.other-t.blockedRates.callback}")
       IO.println (s!"{label} play/mute forecast at request /s " ++
         s!"muted {mean (·.forecast.missing)} actual {mean (·.result.muted)} " ++
         s!"entry ceiling {mean (·.forecast.starts)} actual {mean (·.gapRates.entries)} " ++
@@ -7826,6 +7892,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} total nominal fill per speaker, per revision {fmtF (1000*fillStep cfg params) 7} ms, " ++
       s!"weighted prefix/s {fmtF totalFill 6}, recurring/s {fmtF recurringFill 6}, " ++
       s!"cooldown alone/s {fmtF byCooldown 6}")
+    IO.println (s!"{label} outstanding nominal fill after one payment per commitment, " ++
+      s!"per revision {fmtF (1000*outstandingFillStep cfg params) 7} ms, " ++
+      s!"recurring weighted cost/s per speaker {fmtF (outstandingFillRate cfg params) 6}")
     let prefixCost := prefixResidualLimit cfg params w.stop
     unless prefixCost.isFinite && 0 ≤ prefixCost &&
         prefixCost ≤ weights.missed * cfg.rate * residualCap cfg params lastFrame do
@@ -8395,6 +8464,8 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"  weighted fill/s charged once {mean (fun t => weights.missed*t.audit.grossRise - t.audit.unpaid)} " ++
       s!"unpriced {mean (·.audit.unpaid)} unpriced limit {mean (·.audit.unpaidLimit)}")
     IO.println (s!"  nominal prefix per speaker, unpaid/s {mean (·.audit.prefixUnpaid)} " ++
+      s!"deferred once/s {mean (·.audit.prefixDeferred)} " ++
+      s!"outstanding/s {mean (fun t => t.audit.prefixUnpaid + t.audit.prefixDeferred)} " ++
       s!"change allowance/s {mean (·.audit.prefixAllowance)} " ++
       s!"opening refund/s {mean (·.audit.prefixRefund)} " ++
       s!"later level changes/s {mean (·.audit.revisions)} recurring price/s {mean (·.audit.recurring)}")

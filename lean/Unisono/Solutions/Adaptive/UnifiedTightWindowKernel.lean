@@ -198,6 +198,20 @@ def triggeredFillRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     (triggerRate p)
   sMul fee rate
 
+/-- One payment covers at least retentionShare of the posted fill.
+Apply the full rise allowance to the remainder and the residual
+allowance to the covered fraction, counting each revision once. -/
+def outstandingFillStep (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let r := retentionShare p
+  sAdd (sMul r (residualStep cfg p)) (sMul (sSub s1 r) (fillStep cfg p))
+
+/-- Long-run nominal cost left after the winning fee, per speaker.
+Count one payment per commitment, regardless of the command's tenure. -/
+def outstandingFillRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let fee := sMul (sMul p.weights.missed cfg.rate) (outstandingFillStep cfg p)
+  sMul fee (sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+    (triggerRate p))
+
 /-- Per-speaker weighted nominal fill left unpaid up to source time T.
 The cooldown is pathwise. The trigger count holds in expectation. -/
 def prefixResidualLimit (cfg : AlgConfig H R K) (p : DerivedParams K) (T : K) : K :=
