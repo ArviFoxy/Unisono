@@ -752,7 +752,7 @@ def serviceExcessRate : ℝ≥0∞ :=
   longRun fun T => ∫⁻ p, serviceExcess dep la c (kn := kn) T p ∂unifiedMeasure
 
 omit [Fintype H] in
-private theorem callbackClosed_set (r : Fin R) (k : ℕ) :
+theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     MeasurableSet {p : UnifiedSpace H R | callbackClosed ((W p).speaker r) k} := by
     have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
     have ha : Measurable fun p : UnifiedSpace H R =>
@@ -767,7 +767,7 @@ private theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     exact measurableSet_le (hw.out r k) ha
 
 omit [Fintype H] in
-private theorem scan_measurable (r : Fin R) (k n : ℕ) :
+theorem scan_measurable (r : Fin R) (k n : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
       Gap.scan c.missed c.discontinuities (callbackClosed ((W p).speaker r)) k n := by
     induction n generalizing k with
@@ -1017,7 +1017,7 @@ theorem slotLoss_mem (T : Time) (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) :
     | linarith only [hv.1,hv.2,hm,hd]
 
 open scoped Unisono.Spec.Streaming.RunMeasurable Unisono.Solutions.Adaptive in
-private theorem state_true (r : Fin R) (k : ℕ) :
+theorem state_true (r : Fin R) (k : ℕ) :
     MeasurableSet {p | Gap.state ((S).plays (W p) la r) k} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -2127,9 +2127,13 @@ theorem receiverLossAt_le_issued (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   exact add_le_add (sub_le_sub (Gap.deliveryAllowance_le c.missed.coe_nonneg
     d Bsize K n e q.missing q.breaks) le_rfl) le_rfl
 
-def forecastServiceRate : ℝ≥0∞ :=
+/-- Average over speakers and the full prior, then take the time limit.
+The price may use the recorded history for the comparison only. -/
+def servicePriceRate (price : UnifiedSpace H R → Fin R → ℕ → ℝ) : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (forecastService dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+    (price p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+
+def forecastServiceRate : ℝ≥0∞ := servicePriceRate dep (forecastService dep la c hk)
 
 /-- The comparison includes all clocks, losses, switches and callback
 patterns of the full prior. The forecast error remains an open term. -/
@@ -2278,46 +2282,53 @@ private theorem forecastService_slack (p : UnifiedSpace H R) (r : Fin R) (K : �
   exact (sub_le_self _ (mul_nonneg hd (occurrences_bounds K _).1)).trans
     (Gap.backedBreaks_le hm hd hB (occurrences_bounds K _) _)
 
-/-- A uniform rate for the extra slack in transferring the posted price
-to the actual receiver charge. Use silence just to count output slots.
-The device startup term vanishes in the same full-prior limit. -/
-private theorem forecastServiceRate_le_cap :
-    forecastServiceRate dep la c hk ≤ serviceExcessRate dep la c (kn := kn) +
-      ENNReal.ofReal (slotCap * dep.rate * Real.exp maxClockLogRate) := by
-  rw [serviceExcessRate_eq dep la c hk]
-  let unit : ℝ≥0 := ⟨slotCap, (Gap.transferCap_bounds c.missed.coe_nonneg
-    c.discontinuities.coe_nonneg (Nat.cast_nonneg _)).1⟩
+omit [Fintype H] in
+include la c in
+/-- Turn a per-output error into a full-prior rate. The silence
+identity supplies the slot count, including early device starts. -/
+theorem servicePriceRate_add_le (u : ℝ) (unit : ℝ≥0) {f g : UnifiedSpace H R → Fin R → ℕ → ℝ}
+    (diff : ∀ p r K, f p r K - g p r K ≤ (unit : ℝ) * K) :
+    servicePriceRate dep f ≤ servicePriceRate dep g +
+      ENNReal.ofReal ((unit : ℝ) * dep.rate * Real.exp maxClockLogRate) := by
   let weights := {c with missed := unit}
   let z : CodedSolution H R Unit := CodedSolution.silence
-  let base (t : Time) (p : UnifiedSpace H R) := receiverLossPrefix dep la c hk t p
+  let base (t : Time) (p : UnifiedSpace H R) :=
+    (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (g p r (speakerSampleCount dep p r t))
   let count (t : Time) (p : UnifiedSpace H R) := (W p).accruedCost (z.plays (W p) la) weights t
-  have hunit : (unit : ℝ) = slotCap := rfl
   have hz : longRun (fun t => ∫⁻ p, count t p ∂unifiedMeasure) ≤
-      ENNReal.ofReal (slotCap * dep.rate * Real.exp maxClockLogRate) := by
-    rw [← hunit]
+      ENNReal.ofReal ((unit : ℝ) * dep.rate * Real.exp maxClockLogRate) := by
     exact unified_silence_avgExpectedCost_le dep la weights
   refine le_trans ?_ ((Adaptive.Unified.longRun_add_le
     (fun t => ∫⁻ p, base t p ∂unifiedMeasure)
     (fun t => ∫⁻ p, count t p ∂unifiedMeasure)).trans (add_le_add le_rfl hz))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   have hmeas : Measurable (count t) :=
-    (unified_silence_unifiedCompared dep la weights kn.speedBound).measurableAccrued t
+    (unified_silence_unifiedCompared dep la weights u).measurableAccrued t
   dsimp only
   rw [← lintegral_add_right _ hmeas]
   refine lintegral_mono fun p => ?_
   have hsil : z.plays (W p) la = fun _ _ => none :=
     funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k
-  unfold base receiverLossPrefix count
+  unfold base count
   rw [hsil,world_accruedCost_none_eq]
   unfold World.accruedOutputs
   simp_rw [← speakerSampleCount_eq_tsum]
   rw [mul_left_comm (weights.missed : ℝ≥0∞),← mul_add,mul_sum _ _ (weights.missed : ℝ≥0∞),← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
   let K := speakerSampleCount dep p r t
-  have h := sub_le_iff_le_add'.mp (forecastService_slack dep la c hk p r K)
-  rw [← hunit] at h
+  have h := sub_le_iff_le_add'.mp (diff p r K)
   refine (ENNReal.ofReal_le_ofReal h).trans ((ENNReal.ofReal_add_le ..).trans ?_)
   rw [ENNReal.ofReal_mul unit.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
+
+private theorem forecastServiceRate_le_cap :
+    forecastServiceRate dep la c hk ≤ serviceExcessRate dep la c (kn := kn) +
+      ENNReal.ofReal (slotCap * dep.rate * Real.exp maxClockLogRate) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  exact servicePriceRate_add_le dep la c kn.speedBound
+    ⟨slotCap, (Gap.transferCap_bounds c.missed.coe_nonneg
+      c.discontinuities.coe_nonneg (Nat.cast_nonneg _)).1⟩
+    (f := forecastService dep la c hk) (g := receiverLossAt dep la c hk)
+    (forecastService_slack dep la c hk)
 
 /-- The smaller of the actual posted rate and the parameter-only cap
 controls the extra cost in the issued-price Bellman comparison. -/

@@ -313,6 +313,66 @@ private theorem block (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     · simp at ok
   · simp at ok
 
+/-- Either the first n slots already determine the continuation
+price, or they are all open and any further premium must pay for
+these n opportunities. No assumption about the next closure. -/
+private theorem cut {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    (a : ℕ → Bool) (K k n : ℕ) :
+    let whole := Gap.premium m d a K k
+    let part := Gap.premium m d a (min K (k+n)) k
+    part = whole ∨ (part = 0 ∧ whole ≤ d - n*m) := by
+  induction n generalizing k with
+  | zero =>
+    have he : min K (k+0) - k = 0 := by omega
+    exact Or.inr ⟨by simp only [Gap.premium,he,Gap.scan],by
+      simpa only [Nat.cast_zero,zero_mul,sub_zero] using (Gap.premium_mem a K hm hd k).2⟩
+  | succ n ih =>
+    by_cases h : K ≤ k
+    · exact Or.inl (by rw [min_eq_left (by omega : K ≤ k+n.succ)])
+    have step (L : ℕ) (hL : k < L) :
+        Gap.premium m d a L k =
+          if a k then d else max 0 (Gap.premium m d a L (k+1) - m) := by
+      unfold Gap.premium
+      rw [show L-k = (L-(k+1))+1 by omega,Gap.scan]
+      cases a k <;> rfl
+    dsimp only
+    rw [step K (by omega),step (min K (k+n.succ)) (by omega),
+      show k+n.succ = k+1+n by omega]
+    split
+    · exact Or.inl rfl
+    rcases ih (k+1) with he | ⟨hz,hb⟩
+    · rw [he]
+      exact Or.inl rfl
+    rw [hz,zero_sub,max_eq_left (neg_nonpos.mpr hm)]
+    rcases le_total (Gap.premium m d a K (k+1) - m) 0 with h0 | h0
+    · exact Or.inl (max_eq_left h0).symm
+    · refine Or.inr ⟨rfl,?_⟩
+      rw [max_eq_right h0,Nat.cast_succ,add_mul,one_mul]
+      linarith only [hb]
+
+/-- Absolute error in the continuation price from dropping all
+closures beyond n steps. Zero at n*M ≥ D, including exact ties. -/
+theorem premium_error {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    (a : ℕ → Bool) (K k n : ℕ) :
+    |Gap.premium m d a K k - Gap.premium m d a (min K (k+n)) k| ≤ max 0 (d - n*m) := by
+  rcases cut hm hd a K k n with he | ⟨hz,hb⟩
+  · rw [he,sub_self,abs_zero]
+    exact le_max_left ..
+  · rw [hz,sub_zero,abs_of_nonneg (Gap.premium_mem a K hm hd k).1]
+    exact hb.trans (le_max_right ..)
+
+private theorem regret_lipschitz (m d : ℝ) (x y : Bool) (a b : ℝ) :
+    |Gap.regret m d false x y a - Gap.regret m d false x y b| ≤ |a-b| := by
+  rw [Gap.regret_open,Gap.regret_open]
+  cases x <;> cases y <;> simp only [Bool.false_eq_true,↓reduceIte]
+  · exact (abs_max_sub_max_le_max ..).trans (max_le
+      (by rw [sub_self,abs_zero]; exact abs_nonneg _) (by rw [sub_sub_sub_cancel_left,abs_sub_comm]))
+  · exact (abs_max_sub_max_le_max ..).trans (max_le
+      (by rw [sub_self,abs_zero]; exact abs_nonneg _) (by rw [sub_sub_sub_cancel_right]))
+  · rw [sub_sub_sub_cancel_left,abs_sub_comm]
+  · rw [sub_self,abs_zero]
+    exact abs_nonneg _
+
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -424,6 +484,23 @@ theorem errorAt_mem (p : UnifiedSpace H R) (r : Fin R) (K k : ℕ) :
   · rw [he h,Gap.regret_closed]
     exact add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg
 
+/-- Unlike the controller itself, the audit can settle the price
+after observing n more slots. This bounds the resulting error for
+the actual play, defer, or stop decision, including physical mutes. -/
+theorem errorAt_window (p : UnifiedSpace H R) (r : Fin R) (K k n : ℕ) :
+    |errorAt dep la c hk p r K k - errorAt dep la c hk p r (min K (k+1+n)) k| ≤
+      max 0 (D - n*M) := by
+  unfold errorAt
+  dsimp only
+  cases h : closed dep la c hk p r k
+  · exact (regret_lipschitz ..).trans
+      (premium_error c.missed.coe_nonneg c.discontinuities.coe_nonneg _ _ _ _)
+  · have he : Gap.state ((S).plays (W p) la r) (k+1) = false := by
+      rw [Gap.state,(masks dep la c hk p r k).2.2 h]
+      rfl
+    rw [he,Gap.regret_closed,Gap.regret_closed,sub_self,abs_zero]
+    exact le_max_left ..
+
 /-- The mandatory part of the receiver loss on the realized states.
 Do not use this term as a floor for other histories. -/
 def restriction (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
@@ -457,6 +534,36 @@ def recurring (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
   restriction dep la c hk p r K + (∑ k ∈ range K,
     if startupAt dep la c hk p r k = 1 then 0 else errorAt dep la c hk p r K k) +
     M * Gap.skips K ((S).plays (W p) la r)
+
+/-- The binary optimum in restriction admits a forward scan. Only the
+decision term needs later observations, here limited to n more slots. -/
+def window (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  restriction dep la c hk p r K + (∑ k ∈ range K,
+    if startupAt dep la c hk p r k = 1 then 0 else
+      errorAt dep la c hk p r (min K (k+1+n)) k) +
+    M * Gap.skips K ((S).plays (W p) la r)
+
+theorem window_error (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    |recurring dep la c hk p r K - window dep la c hk n p r K| ≤ max 0 (D - n*M) * K := by
+  rw [recurring,window,add_sub_add_right_eq_sub,add_sub_add_left_eq_sub,← sum_sub_distrib]
+  refine (abs_sum_le_sum_abs _ _).trans ?_
+  have h := sum_le_sum (s := range K) (g := fun _ => max 0 (D - n*M))
+    (f := fun k => |(if startupAt dep la c hk p r k = 1 then 0 else errorAt dep la c hk p r K k)
+      - (if startupAt dep la c hk p r k = 1 then 0 else
+        errorAt dep la c hk p r (min K (k+1+n)) k)|) (fun k _ => by
+      split
+      · rw [sub_self,abs_zero]; exact le_max_left ..
+      · exact errorAt_window dep la c hk p r K k n)
+  simpa only [sum_const,card_range,nsmul_eq_mul,mul_comm] using h
+
+/-- With positive miss price this is a finite amount of delayed
+feedback, even when the mean service is defined on an infinite run. -/
+theorem window_exact {n : ℕ} (h : D ≤ n*M) :
+    window dep la c hk n = recurring dep la c hk := by
+  funext p r K
+  have he := window_error dep la c hk n p r K
+  rw [max_eq_left (sub_nonpos.mpr h),zero_mul] at he
+  exact (sub_eq_zero.mp (abs_nonpos_iff.mp he)).symm
 
 theorem recurring_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     receiverLossAt dep la c hk p r K - recurring dep la c hk p r K ∈

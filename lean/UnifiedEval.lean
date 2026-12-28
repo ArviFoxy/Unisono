@@ -5570,6 +5570,9 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     gapAction (1 : Float) false true 3 && !gapAction (1 : Float) true true 0)
     "short islands, partial late callbacks, equal prices, warm-up and terminal breaks"
   let hole := floats [0,-1,-1,-1,-1,5,-1,7]
+  check (positionTailRate (1 : Float) 1 3 2 > 0 && positionTailRate (1 : Float) 1 3 3 == 0 &&
+      positionTailRate (1 : Float) 0 3 4 > 0 && positionTailRate (1 : Float) 0 0 0 == 0)
+    "a finite price horizon includes ties and requires positive miss price for a positive break fee"
   let room := auditGapsWithPositions c dev hole w (scoreSpeaker 1 line line hole w) 1 [] 0 [] 0
   check ((room [(1,4)] 3).toOption.any (fun (_,v) => v.minimum == 4 && v.stopped == 3 &&
       v.waited == 0 && v.started == 0) && (room [(1,5)] 4).toOption.isNone &&
@@ -7870,6 +7873,16 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     -- whole block back to jitter. The theorem accepts any interior split.
     let lead := cfg.speakerLead r
     let block := cfg.outBlock r
+    let residual := positionTailRate cfg.rate c.missed c.discontinuities block
+    let horizon := if c.discontinuities == 0 then "0" else
+      if 0 < c.missed && (c.discontinuities/c.missed).isFinite then
+        let n := ceilSlots (c.discontinuities/c.missed)
+        if c.discontinuities ≤ n.toFloat*c.missed then toString n else "n/a"
+      else "n/a"
+    unless residual.isFinite && 0 ≤ residual do
+      throw (IO.userError s!"Invalid position price tail on speaker {r.val}")
+    IO.println (s!"{label} position r{r.val} feedback slots {horizon} " ++
+      s!"tail after {block} slots /s {fmtF residual 9}, excludes forecast error")
     let slow := Float.exp (-(maxClockLogRateK : Float))
     let pause := slow * min (lead / 2) (block.toFloat / cfg.rate)
     let (jitter,busy) := firstLateRates cfg.rate lead block pause

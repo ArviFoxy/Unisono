@@ -20,6 +20,13 @@ The optional terminal break outside the window is accounted separately. -/
 def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
   if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
 
+/-- Residual break price after observing n further slots. One
+additional open slot reduces the largest possible premium by one
+miss price. The timing envelope converts this to cost per second. -/
+def positionTailRate (rate m d : K) (n : Nat) : K :=
+  let left := sMax s0 (sSub d (sMul (AlgScalar.ofNat n) m))
+  sMul (sMul left rate) (sExp maxClockLogRateK)
+
 /-- Value an ordered availability history in one pass. The outstanding
 credit is the smaller of the price of ending playback and the value of
 the open run so far. Only a forced mute settles this credit. Return

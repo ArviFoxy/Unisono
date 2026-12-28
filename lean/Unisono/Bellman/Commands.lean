@@ -822,13 +822,16 @@ private theorem measurable_requestStep (r : Fin R) (b : ℕ) :
   exact (measurableSet_eq_fun (hh i) measurable_const).inter
     (measurableSet_eq_fun (hh (i+1)) measurable_const)
 
-theorem commandState_measurable (r : Fin R) (k : ℕ) :
-    Measurable fun p => commandState dep la c hk p r k := by
-  cases k with
-  | zero => exact measurable_const
-  | succ k =>
-  let : MeasurableSpace H := ⊤
-  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+/-- Information held by the speaker host immediately after receiving
+the request for slot k. Neither its global index nor device success
+is part of the local event history. -/
+def requestView (r : Fin R) (k : ℕ) (p : UnifiedSpace H R) :=
+  let b := ((W p).speaker r).blockOf k
+  let n := requestStep dep la c hk p r b
+  ((S).states (W p) la (n+1)).views (dep.host r)
+
+theorem measurable_requestView [MeasurableSpace H] [DiscreteMeasurableSpace H]
+    (r : Fin R) (k : ℕ) : Measurable (requestView dep la c hk r k) := by
   let h := dep.host r
   let st := fun p n => (S).states (W p) la n
   let n := fun p => requestStep dep la c hk p r (((W p).speaker r).blockOf k)
@@ -845,7 +848,17 @@ theorem commandState_measurable (r : Fin R) (k : ℕ) :
   have hv : Measurable fun p => (st p (n p + 1)).views h :=
     (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
       (hs.comp (measurable_id.prodMk (hn.add_const 1)))))
-  have ha := (unifiedTightSolution_codedMeasurable dep la c kn h).comp hv
+  exact hv
+
+theorem commandState_measurable (r : Fin R) (k : ℕ) :
+    Measurable fun p => commandState dep la c hk p r k := by
+  cases k with
+  | zero => exact measurable_const
+  | succ k =>
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have ha := (unifiedTightSolution_codedMeasurable dep la c kn (dep.host r)).comp
+    (measurable_requestView dep la c hk r k)
   exact measurable_option_isSome ((measurable_pi_apply k).comp (measurable_codedAction_plays.comp ha))
 
 /-- Only earlier proposals. No callback outcome or global event index is

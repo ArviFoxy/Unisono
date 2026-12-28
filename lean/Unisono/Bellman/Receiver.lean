@@ -1072,12 +1072,6 @@ theorem deadlineService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   simpa only [deadlineService,receiverLossAt,opportunityLoss,deadlineWidth,
     add_sub_add_right_eq_sub,sub_sub_sub_cancel_right] using h
 
-/-- Average over speakers and the full prior, then take the time limit.
-The price may use the recorded history for the comparison only. -/
-def servicePriceRate (price : UnifiedSpace H R → Fin R → ℕ → ℝ) : ℝ≥0∞ :=
-  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (price p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
-
 omit [Fintype H] in
 private theorem servicePriceRate_mono {f g : UnifiedSpace H R → Fin R → ℕ → ℝ}
     (h : ∀ p r k, f p r k ≤ g p r k) : servicePriceRate dep f ≤ servicePriceRate dep g :=
@@ -1133,6 +1127,43 @@ theorem excess_le_receiver_positions {M : Type} {τ : CodedSolution H R M}
         servicePriceRate dep (Position.recurring dep la c hk))) atTop := by
   rw [← serviceExcessRate_positions dep la c hk]
   exact excess_le_receiver dep la c hk hτ
+
+/-- Uniform truncation error per second of playback. This is a bound
+on how much *later* feedback can change the receiver price. Forecasting
+the next n slots from the local observations is a separate problem. -/
+def positionTail (n : ℕ) : ℝ≥0∞ :=
+  ENNReal.ofReal (positionTailRate dep.rate (c.missed : ℝ) c.discontinuities n)
+
+theorem positionWindow_bounds (n : ℕ) :
+    let price := servicePriceRate dep (Position.window dep la c hk n)
+    let full := serviceExcessRate dep la c (kn := kn)
+    full ≤ price + positionTail dep c n ∧ price ≤ full + positionTail dep c n := by
+  let unit : ℝ≥0 := ⟨max 0 ((c.discontinuities : ℝ) - n * (c.missed : ℝ)),le_max_left ..⟩
+  dsimp only
+  rw [serviceExcessRate_positions dep la c hk]
+  rw [positionTail]
+  change _ ≤ _ + ENNReal.ofReal ((unit : ℝ) * dep.rate * Real.exp maxClockLogRateK) ∧
+    _ ≤ _ + ENNReal.ofReal ((unit : ℝ) * dep.rate * Real.exp maxClockLogRateK)
+  rw [maxClockLogRateK_eq]
+  constructor
+  · exact servicePriceRate_add_le dep la c kn.speedBound unit
+      (fun p r k => (abs_le.mp (Position.window_error dep la c hk n p r k)).2)
+  · exact servicePriceRate_add_le dep la c kn.speedBound unit (fun p r k => by
+      rw [← neg_sub]
+      exact neg_le.mp (abs_le.mp (Position.window_error dep la c hk n p r k)).1)
+
+/-- Retain the actual residual decisions in the Bellman comparison.
+At n*M ≥ D the displayed tail is zero on every deployment. This
+horizon is in output samples, independent of the hardware block size. -/
+theorem excess_le_positionWindow {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (n : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (servicePriceRate dep (Position.window dep la c hk n) + positionTail dep c n))) atTop :=
+  (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf (Eventually.of_forall fun _ =>
+    add_le_add le_rfl (add_le_add le_rfl (positionWindow_bounds dep la c hk n).1)))
 
 private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → ℕ → ℝ)
     (h : ∀ p r K, f p r K - receiverLossAt dep la c hk p r K ∈ Set.Icc 0 (e p r K)) :
