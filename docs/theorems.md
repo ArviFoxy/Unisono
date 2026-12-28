@@ -1270,9 +1270,32 @@ the service part of `betweenLoss_le_receiver` after the increments
 telescope. It uses the receiver's command predictor with the late
 callback correction below. The other service bounds still apply to
 this quantity. In particular, `excess_le_issued` uses the sender's
-forecast instead. The sender transfer costs at most
-`c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
-above actual service excess.
+forecast. Let M price one missed sample, D one interruption and
+u = D / capBlock. For each speaker, count N muted slots, A played
+slots and E internal interruptions. Of the interruption charge P
+posted before the requests, retain
+
+```text
+H = min(P, u × min(N, A), M × A).
+```
+
+The `--windows` report refunds P − H and charges the shortfall
+max(0, D E − H). After correcting the miss count, the allowance is
+M N + max(H, D E). [`forecastService_error`](../lean/Unisono/Bellman/Availability.lean)
+identifies the unused charge max(0, H − D E) exactly. Because H ≤ M A,
+the allowance preserves the amount by which mutes and interruptions
+exceed silence. For M > 0, `forecastService_savings` bounds the loss of
+positive savings on those two costs by the fraction min(1, u / M).
+Extra source skips and timing costs are separate.
+
+Over the full prior, `forecastServiceRate_le` adds at most the smaller
+of two rates to the receiver service excess. One is the long-run rate
+of the posted charge P, which uses no realized mute or break counts.
+The other is `min(u / 2, M u / (M + u)) × rate × exp(maxClockLogRate)`,
+with zero error when both prices vanish. The second term inside the
+minimum improves the first when D exceeds the cost of missing a block.
+The allowance itself still uses realized coverage and interruptions.
+It gives no lower bound on how much audio plays.
 
 The [receiver predictor](../lean/Unisono/Bellman/Kernel.lean) keeps a
 probability of proposing silence after each of play and mute. Let M

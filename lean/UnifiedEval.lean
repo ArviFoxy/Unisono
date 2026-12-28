@@ -3207,9 +3207,9 @@ structure GapAudit where
   deliveryLower : Float := 0
   deliveryUpper : Float := 0
   entries : Float := 0
-  mixing : Float := 0
-  drift : Float := 0
-  deficit : Float := 0
+  refund : Float := 0
+  shortfall : Float := 0
+  unused : Float := 0
   allowance : Float := 0
   deriving Inhabited
 
@@ -3217,12 +3217,12 @@ def GapAudit.add (x y : GapAudit) : GapAudit :=
   ⟨x.callback+y.callback,x.restricted+y.restricted,x.reopened+y.reopened,
     x.started+y.started,x.waited+y.waited,x.waitBound+y.waitBound,x.other+y.other,
     x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,x.entries+y.entries,
-    x.mixing+y.mixing,x.drift+y.drift,x.deficit+y.deficit,x.allowance+y.allowance⟩
+    x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance⟩
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
   ⟨x.callback*f,x.restricted*f,x.reopened*f,x.started*f,x.waited*f,x.waitBound*f,
     x.other*f,x.deliveryLower*f,x.deliveryUpper*f,x.entries*f,
-    x.mixing*f,x.drift*f,x.deficit*f,x.allowance*f⟩
+    x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f⟩
 
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
@@ -4033,22 +4033,27 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- The same forecast also predicts silence on failed admission.
       -- Charge every output rejection here, retaining its cause separately.
       let n := score.muted.toFloat
-      let mix := pairedBlocks block slots.toFloat pred.missing - pred.starts
-      let drift := pairDrift block slots.toFloat n pred.missing
-      let deficit := runDeficit block slots.toFloat n values.entries
-      let limit := deliveryAllowance params.weights.missed params.weights.discontinuities block
-        slots.toFloat n values.entries pred.missing pred.starts pred.breaks
+      let backed := backedBreaks c.missed c.discontinuities block slots.toFloat n pred.breaks
+      let refund := pred.breaks - backed
+      let shortfall := max 0 (c.discontinuities*values.entries - backed)
+      let unused := max 0 (backed - c.discontinuities*values.entries)
+      let limit := deliveryAllowance c.missed c.discontinuities block
+        slots.toFloat n values.entries pred.missing pred.breaks
       let paid := deliveryPrice params.weights.missed params.weights.discontinuities n values.entries 0
       let start := d.line.before w.stop - slots
       let lateAt (i : Nat) := decide (d.line.time (start+i) ≤ d.callbacks[(start+i)/d.line.block]!.atT)
       let mass := cfg.capBlock * params.knobs.priorBlocks
       let audit ← auditCommands params.weights mass p.commands slots lateAt paid
       commandPrices := commandPrices.accumulate audit 1
-      let slack := params.weights.discontinuities * (slots.toFloat / 2 / block)
-      let tol := 1e-8 * (1+paid+params.weights.missed*pred.missing)
-      unless limit.isFinite && paid ≤ limit + tol && limit ≤ paid + slack + tol && -tol ≤ mix do
-        throw "Invalid transfer of block-entry prices to output slots"
-      gapPrices := gapPrices.add {values with mixing := mix, drift, deficit, allowance := limit}
+      let slack := transferCap c.missed c.discontinuities block * slots.toFloat
+      let tol := 1e-8 * (1+paid+c.missed*pred.missing+pred.breaks)
+      let whole := c.discontinuities * pairedBlocks block slots.toFloat n
+      unless limit.isFinite && slack.isFinite && -tol ≤ refund && -tol ≤ backed &&
+          backed ≤ c.missed*(slots.toFloat-n) + tol && backed ≤ whole + tol &&
+          (limit-paid-unused).abs ≤ tol && unused ≤ slack + tol &&
+          unused ≤ max 0 (whole-c.discontinuities*values.entries) + tol do
+        throw "Invalid transfer of interruption prices to output slots"
+      gapPrices := gapPrices.add {values with refund, shortfall, unused, allowance := limit}
     else gapPrices := gapPrices.add values
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
@@ -5693,12 +5698,16 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     close (runMissFactor 0.75 0.25 0.25) 0.25 &&
     close (runMissFactor 0.75 0.25 0.75) 0.625)
     "a high interruption price cannot make a block more valuable than guaranteed silence"
-  check (runDeficit (4 : Float) 16 8 2 == 0 && runDeficit (4 : Float) 16 3 2 == 1.25 &&
-    runDeficit (4 : Float) 16 15 1 == 0.75 && deliveryAllowance (1 : Float) 2 4 16 3 2 2 0.5 1 == 7 &&
-    deliveryAllowance (1 : Float) 2 4 16 12 1 8 2 4 == 16 &&
-    deliveryAllowance (1 : Float) 2 4 16 16 0 0 0 0 == 16 &&
-    deliveryAllowance (1 : Float) 2 4 16 0 0 16 0 0 == 0)
-    "charge insufficient samples on either side and cover a change of forecast"
+  check (backedBreaks (1 : Float) 2 4 16 3 1 == 1 &&
+    deliveryAllowance (1 : Float) 2 4 16 3 2 2 1 == 7 &&
+    deliveryAllowance (1 : Float) 2 4 16 12 1 8 4 == 14 &&
+    deliveryAllowance (1 : Float) 2 4 16 16 0 0 0 == 16 &&
+    deliveryAllowance (1 : Float) 2 4 16 0 0 16 0 == 0 &&
+    deliveryAllowance (1 : Float) 8 4 16 13 0 8 5 == 16 &&
+    deliveryAllowance (1 : Float) 8 4 16 13 1 8 5 == 21 &&
+    transferCap (0 : Float) 0 4 == 0 && transferCap (0 : Float) 2 4 == 0 &&
+    transferCap (1 : Float) 2 4 == 1/4 && close (transferCap (1 : Float) 8 4) (2/3))
+    "refund unused forecasts, cover actual shortfalls, and handle free silence"
   let quadratic := { pair with weights := {pair.weights with latency := 0, tracking := 1} }
   check (missPriceShare cfg quadratic 1 0 == 1 &&
     close (missPriceShare cfg quadratic 1 1.5) (3/4) && missPriceShare cfg quadratic 1 3 == 0 &&
@@ -7912,9 +7921,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
   -- Extra slack over the play/mute price, independent of horizon.
   let blocks := cfg.rate * Float.exp maxClockLogRateK / cfg.capBlock.toFloat
-  let slack := deliveryPrice weights.missed weights.discontinuities 0 (blocks/2) 0
+  let slack := transferCap weights.missed weights.discontinuities cfg.capBlock.toFloat *
+    cfg.rate * Float.exp maxClockLogRateK
   IO.println (s!"{label} play/mute transfer slack ceiling /s {fmtF slack 9} " ++
-    s!"at {fmtF blocks 9} capture blocks/s, excludes the coverage error")
+    s!"block ceiling {fmtF (weights.discontinuities*blocks/2) 9}, excludes coverage and break errors")
   let mass := cfg.capBlock * tkn.priorBlocks
   let reserve := commandReserve weights.missed weights.discontinuities mass
   let over := (mass+1).toFloat * weights.missed
@@ -8001,9 +8011,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"start error {mean fun t => weights.discontinuities*(t.gapRates.entries-t.forecast.starts)} " ++
         s!"cap {mean fun t => weights.discontinuities*t.forecast.starts-t.forecast.breaks}")
       IO.println (s!"{label} play/mute allowance /s " ++
-        s!"mix {mean fun t => weights.discontinuities*t.gapRates.mixing} " ++
-        s!"drift {mean fun t => weights.discontinuities*t.gapRates.drift} " ++
-        s!"block deficit {mean fun t => weights.discontinuities*t.gapRates.deficit} " ++
+        s!"refund {mean (·.gapRates.refund)} " ++
+        s!"shortfall {mean (·.gapRates.shortfall)} " ++
+        s!"unused {mean (·.gapRates.unused)} " ++
         s!"upper {mean (·.gapRates.allowance)} paid {mean fixedMask}")
       IO.println (s!"{label} receiver command prediction /s " ++
         s!"mutes {mean (·.commands.predictedMuted)} observed {mean (·.commands.muted)} " ++

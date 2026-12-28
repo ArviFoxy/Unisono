@@ -103,26 +103,32 @@ side. Use a fractional count so adjacent windows can share a boundary. -/
 def pairedBlocks (block slots missing : K) : K :=
   sDiv (sMin missing (sSub slots missing)) block
 
-/-- Deficit of whole blocks on the shorter side of the observed gaps. -/
-def runDeficit (block slots missing entries : K) : K :=
-  sMax s0 (sSub entries (pairedBlocks block slots missing))
+/-- The posted interruption budget survives only to the extent that the
+observed output has both played and muted blocks. It cannot spend more
+than the value of the slots saved relative to silence. A short run that
+actually costs more gets charged separately. -/
+def backedBreaks (m d block slots missing posted : K) : K :=
+  let played := sSub slots missing
+  let pairs := sMul (sDiv d block) (sMin missing played)
+  sMin posted (sMin pairs (sMul m played))
 
-/-- Extra pairs of blocks needed to cover the observed mix of play
-and silence. A more one-sided outcome needs no extra pairs. -/
-def pairDrift (block slots missing predicted : K) : K :=
-  sMax s0 (sSub (pairedBlocks block slots missing) (pairedBlocks block slots predicted))
+/-- Worst possible unused charge per output, maximizing over coverage.
+The two bounds cross when a break costs one block of missed output. -/
+def transferCap (m d block : K) : K :=
+  let u := sDiv d block
+  let half := sDiv u (sAdd s1 s1)
+  if AlgScalar.lt s0 (sAdd m u) then sMin half (sMul m (sDiv u (sAdd m u))) else s0
 
-/-- Transfer the entry allowance to all muted output slots. The signed
-coverage error is paid once. The two sides of a break together use at
-most half as many pairs as there are whole-block equivalents. -/
-def deliveryAllowance (m d block slots missing entries predicted starts breaks : K) : K :=
-  let price := sAdd (sMul m predicted) breaks
-  let bias := sSub missing predicted
-  let cap := sSub (sMul d starts) breaks
-  let mix := sSub (pairedBlocks block slots predicted) starts
-  let drift := pairDrift block slots missing predicted
-  let deficit := runDeficit block slots missing entries
-  sAdd (sAdd (sAdd price (sMul m bias)) cap) (sMul d (sAdd (sAdd mix drift) deficit))
+/-- Restore the signed coverage error once. Refund unbacked charges and
+pay only the shortfall for breaks that actually occurred. The latter
+and the coverage error are realized quantities, not forecasts. -/
+def deliveryAllowance (m d block slots missing entries predicted posted : K) : K :=
+  let price := sAdd (sMul m predicted) posted
+  let correction := sMul m (sSub missing predicted)
+  let kept := backedBreaks m d block slots missing posted
+  let refund := sSub posted kept
+  let shortfall := sMax s0 (sSub (sMul d entries) kept)
+  sAdd (sSub (sAdd price correction) refund) shortfall
 
 /-- Maximum mean of the two loops and the play/mute cycle. -/
 def slotPrice (mute stop step : K) : K :=

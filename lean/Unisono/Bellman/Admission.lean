@@ -555,7 +555,7 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
 /-- Use the prices issued before the output requests in the same
-unconditional comparison. Forecast drift and partial blocks are charged
+unconditional comparison. The shortfall in the posted interruption budget is charged
 jointly with coverage before taking the long-run limit. -/
 theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
