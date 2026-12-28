@@ -329,7 +329,7 @@ structure HostPath where
   raw : Field
   clk : ClockPath
   sw : Jumps Nat
-  pause : Field
+  pauseFinish : Jumps Float
   storm : Field
   coupling : Field
   quietCoupling : Field
@@ -338,6 +338,14 @@ structure HostPath where
   rx : Field × DelayMark Float
   txNic : Float
   rxNic : Float
+
+/-- Preserve simultaneous FIFO releases in Float. Reconstructing the
+finish by adding a rounded residual wait can reverse adjacent events. -/
+private def released (finish : Jumps Float) (t : Float) : Float :=
+  max t (finish.get t)
+
+def HostPath.pause (host : HostPath) (t : Float) : Float :=
+  max 0 (host.pauseFinish.get t - t)
 
 private def hostNet (global : Float) (seed : Rng) := xiNetK global (seed.g 0)
 
@@ -357,7 +365,7 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
   let p := sampledParams sw (seed.split 7) HostDraw.count
   let gp := modulation m (seed.split 8) population.hostModulationTime HostGP.count
   let load t := hostBlockLoadK os net (p t HostDraw.pauseLoad) (p t HostDraw.pauseModulation) (p t HostDraw.stormLoad) (p t HostDraw.stormModulation) (gp HostGP.pause t) (gp HostGP.storm t)
-  let pause := queue m sw (seed.split 9) (fun t =>
+  let pause := queueFinishes m sw (seed.split 9) (fun t =>
     ⟨population.hostLoadCap, hostPauseWeightK (p t HostDraw.pauseMix),
       hostPauseMean1K os (p t HostDraw.pauseFirst), hostPauseMean2K os (p t HostDraw.pauseSecond)⟩)
     (fun t => load t false)
@@ -488,7 +496,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
     persistent p own (fun row => ownJitScaleK wn row[LinkDraw.jitterScale]) (fun row => jitVolK row[LinkDraw.jitterVolatility]), dst.rx.2⟩
   let packets := seed.split 14
   let reach (s channelBase : Float) (q : Nat) : PacketDraw := Id.run do
-    let lv := s + src.pause s
+    let lv := released src.pauseFinish s
     let rel := lv + pause lv
     let ct := lv + channelBase
     let sb := src.storm lv
@@ -522,7 +530,7 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
       | none => .ok (reaches u)
     return ⟨⟨fail,slot,macRetryBackoffK fail u * retry⟩,x,outcome,fun timely => retryMass fail x.drop fun m =>
       let t := reaches m
-      timely (t + dst.pause t)⟩
+      timely (released dst.pauseFinish t)⟩
   -- Use the existing mesh length as a finite witness for the supremum.
   -- Keep the first pass too. A later check can cross a beacon redraw.
   let earliest (channelBase t : Float) :=
@@ -589,7 +597,8 @@ def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
     let (jit,r) := rng.nextExp (devCbScaleK host.os (p req DeviceDraw.callbackScale))
     let q := max fifo (req + jit * Float.exp (jitVolK (p req DeviceDraw.callbackVolatility)*Float.tanh (gp DeviceGP.callback req)))
     fifo := q
-    let wait := host.pause q
+    let delivery := released host.pauseFinish q
+    let wait := delivery - q
     let (u,r) := r.nextUniform
     let bad := u < devOutProbK host.os (p t DeviceDraw.outlierProbability) (gp DeviceGP.outlier t)
     let report := host.clk.read t +
@@ -598,7 +607,7 @@ def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
       (if bad then devOutAmpK (p t DeviceDraw.outlierSize) * r.nextNormal.1 else 0) +
       devPBiasK host.os (p t DeviceDraw.pauseBiasScale) (p t DeviceDraw.pauseBiasSign) * wait +
       (if episode t > 0 then (if bias t BiasDraw.sign ≥ 0 then 1 else -1) * devBiasAmpK (bias t BiasDraw.magnitude) else 0)
-    calls := calls.push (⟨q+wait,report,bad⟩ : Callback)
+    calls := calls.push (⟨delivery,report,bad⟩ : Callback)
   starts := starts.push (time (count*block))
   return ⟨⟨block,starts⟩, calls⟩
 
@@ -4337,7 +4346,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw s!"Wrong or unauthorized retry for block {b} at packet {q}"
       let packet ← match draw.outcome with
         | .ok reach => do
-          let arrival := reach + world.hosts[dst].pause reach
+          let arrival := released world.hosts[dst].pauseFinish reach
           serial := serial + 1
           let event := Due.msg h dst msg authorized reach
           queue := queue.insert (arrival,1+R+hostRank cfg h,serial) event
@@ -5877,6 +5886,9 @@ private def testCox (check : Bool → String → IO Unit) : IO Unit := do
   let sw : Jumps Nat := {init := 0}
   let seed : Rng := ⟨0⟩
   let p : Cox.Regime Float := ⟨3/4, 1/4, 1/16, 5/16⟩
+  let finish : Jumps Float := {init := 0.3}
+  check (released finish 0.035 == released finish 0.036 && released finish 0.4 == 0.4)
+    "a common FIFO finish must preserve callback order"
   let pulse (t : Float) := p.cap * 4*t*(1-t)
   check (p.rate == 3 && p.select (p.cap/2) (1/16) == some .first &&
       p.select (p.cap/2) (1/8) == some .second && p.select (p.cap/2) (1/2) == none &&
