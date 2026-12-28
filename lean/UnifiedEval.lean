@@ -3536,7 +3536,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             unless bits.all (· == ready) do throw "Admission disagrees with sender packets"
             if !bits.isEmpty then
               unless visit.isNone do throw "Sender repeated the same handover"
-              let margin := admissionMargin R cfg.rate params.knobs.syncRisk radius params.weights
+              let count := if soleOffer R params issued.edges dst then 1 else R
+              let margin := admissionMargin count cfg.rate params.knobs.syncRisk radius params.weights
               unless radius.isFinite && margin.isFinite do throw "Non-finite sender admission price"
               visit := some (⟨t,b,.admission ready radius margin⟩ : DecisionVisit)
               if takeProposal then act := setAdmission dst (!ready) action
@@ -5258,7 +5259,7 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   let empty := AlgSpeakerStats.empty kn.latGrid
   let base := 2 * cfg.rate * kn.speedBound
   let gate := deriveParams cfg 2 { costs with sync := 1024 * cfg.rate } kn
-  let atBudget := 2 * gate.syncBudget
+  let atBudget := 2 * gate.pairedBudget
   let row (rtt : Float) (st : AlgSpeakerStats Float) :=
     speakerMissRisk cfg gate [(1,{ edge with minRtt := rtt })] 0 st
   let over := atBudget + edge.minRtt
@@ -5267,6 +5268,22 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     (row over (recordDelay kn empty 0.01)).getLast?.any (· < 1) &&
     (speakerMissRisk cfg gate [] 0 empty).getLast?.any (· < 1))
     "only a blocked remote without feedback gets a constant miss forecast"
+  let send (x y : Float) : AlgState (Fin 3) 2 Float :=
+    { AlgState.init kn.latGrid with
+      levels := [(0,0),(1,0)]
+      edges := [(1,⟨0,0,0,x⟩),(2,⟨0,0,0,y⟩)] }
+  let one := send over (2 * over)
+  let tied := send over over
+  let small := send atBudget over
+  check (over < 2 * gate.syncBudget && (syncInfoFor gate one 1 0).ready &&
+    !(syncInfoFor gate one 2 0).ready &&
+    !coldSyncBlocked cfg gate one.edges 0 empty && coldSyncBlocked cfg gate one.edges 1 empty &&
+    admissionOffer gate one 1 0 == some (true,over/2) &&
+    !(syncInfoFor gate tied 1 0).ready && !(syncInfoFor gate tied 2 0).ready &&
+    (syncInfoFor gate small 1 0).ready && !(syncInfoFor gate small 2 0).ready &&
+    !(syncInfoFor gate one 1 (gate.fenceAge+1)).ready &&
+    !(syncInfoFor gate (send (3*gate.syncBudget) (4*gate.syncBudget)) 1 0).ready)
+    "only the unique shortest remote can claim solitary playback within the tracking and age limits"
   let bad := [(1,{ edge with minRtt := over })]
   let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0, discontinuities := 0 } }
   let heard := recordDelay kn empty 0.01
@@ -5809,9 +5826,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   testClockTerms cfg p old check close
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
   let fullRisk := deriveParams cfg 2 scaled.weights {kn with syncRisk := 1}
-  check (close (3.5 * kn.syncRisk * square scaled.syncBudget) 1 &&
-    close (3.5 * square fullRisk.syncBudget) 1 &&
-    3.5 * square scaled.syncBudget > 1 &&
+  check (close (3.5 * kn.syncRisk * square scaled.pairedBudget) 1 &&
+    close (3.5 * square fullRisk.pairedBudget) 1 &&
+    3.5 * square scaled.pairedBudget > 1 &&
     close scaled.syncErrGate 0.25 && scaled.syncErrGate == fullRisk.syncErrGate)
     "risk must scale admission for tracking and sync without discounting the actuator error"
   testStaticCharge check close
@@ -6854,7 +6871,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   let rate := cfg.rate
   let u := p.knobs.speedBound
-  let radius := p.syncBudget
+  let radius := p.pairedBudget
   let linear := c.latency * radius
   let quadratic := p.knobs.syncRisk * staticPrice R c * square radius
   unless radius.isFinite && 0 < radius && radius ≤ p.knobs.maxLat &&
@@ -6863,6 +6880,9 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} Bellman admission radius ms {fmtF (1000*radius) 9}, " ++
     s!"latency exposure /s {fmtF linear 9}, clock risk /s {fmtF quadratic 9}, " ++
     s!"miss budget per test /s {fmtF (c.missed*rate) 9}")
+  IO.println (s!"{label} sole receiver radius ms {fmtF (1000*p.syncBudget) 9}, " ++
+    s!"latency exposure /s {fmtF (c.latency*p.syncBudget) 9}, " ++
+    s!"tracking risk /s {fmtF (p.knobs.syncRisk*c.tracking*square p.syncBudget) 9}")
   let drain := frameDrain cfg p
   let z := drain * drain
   let step := stepPrice rate u c
@@ -7865,7 +7885,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"recent but awaiting capture {mean (·.wait.capture)} awaiting schedule {mean (·.wait.schedule)} " ++
     s!"ready at sender {mean (·.wait.ready)}")
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.wait.budget)} " ++
-    s!"(radius {fmtF (1000*params.syncBudget)} ms)")
+    s!"(paired {fmtF (1000*params.pairedBudget)} ms, sole {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
     IO.println (s!"  unavoidable misses (prefix including warm-up) price {mean (·.arrival.forced)} " ++
       s!"including additional source shortage {mean (·.arrival.shortage)} " ++

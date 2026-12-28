@@ -166,7 +166,8 @@ theorem syncInfoFor_good (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
       dsimp only at hready ⊢
       obtain ⟨⟨_, hrtt_nn, hlimit, t_e, hte_read, hoff_e⟩, hte_le⟩ := hedge e hlk
       simp only [Bool.and_eq_true] at hready
-      obtain ⟨⟨hfresh, hgate⟩, _⟩ := hready
+      obtain ⟨⟨hfresh, hfit⟩, _⟩ := hready
+      have hgate := offerBudget_outer hfit
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
       have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate

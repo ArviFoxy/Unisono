@@ -363,7 +363,7 @@ theorem senderLoss_le_charge
   exact (tsub_le_tsub hc le_rfl).trans (price_sub_le_forecast dep la c L n hk b π τ (f π τ))
 
 omit pop in
-private theorem iInf_sub_finite {ι : Sort*} (f : ι → ℝ≥0∞) {a : ℝ≥0∞} (ha : a ≠ ⊤) :
+theorem iInf_sub_finite {ι : Sort*} (f : ι → ℝ≥0∞) {a : ℝ≥0∞} (ha : a ≠ ⊤) :
     (⨅ i, f i - a) = (⨅ i, f i) - a := by
   refine le_antisymm ?_ (le_iInf fun i => tsub_le_tsub (iInf_le _ i) le_rfl)
   by_cases h : a ≤ ⨅ i, f i

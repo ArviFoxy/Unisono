@@ -185,7 +185,9 @@ structure DerivedParams (K : Type) where
   grace : Nat
   playout : Playout K
   syncErrGate : K
+  /-- Outer clock envelope, including single-receiver announcements. -/
   syncBudget : K
+  pairedBudget : K
   fenceAge : K
   pongRttCap : K
   syncSlopeCap : K
@@ -475,7 +477,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, playout, syncErrGate
-    syncBudget := admissionRadius R cfg.rate knobs.maxLat knobs.syncRisk w
+    syncBudget := admissionRadius 1 cfg.rate knobs.maxLat knobs.syncRisk w
+    pairedBudget := admissionRadius R cfg.rate knobs.maxLat knobs.syncRisk w
     fenceAge, pongRttCap, syncSlopeCap }
 
 omit prior in
@@ -1070,6 +1073,21 @@ def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
     (cumLe, sAdd pEmp (predict j) :: acc.2)) (0, [])
   probsRev.reverse
 
+/-- A pair can contribute to synchronization cost only if both ends play.
+Consider one receiver alone when the sender has a full table of distinct
+remote estimates and *every* path fails even the RTT part of the paired
+test. Require a unique shortest RTT. An incomplete table or tie keeps the
+paired rule. Previously delivered schedules may still overlap this offer. -/
+def soleOffer [DecidableEq H] (R : Nat) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (dst : H) : Bool :=
+  edges.length == R && (lookupEdge edges dst).elim false fun e =>
+    AlgScalar.lt p.pairedBudget (sMul (sQ 1 2) e.minRtt) &&
+      edges.all fun a => decide (a.1 = dst) || AlgScalar.lt e.minRtt a.2.minRtt
+
+/-- The outer envelope always applies, including during a transition. -/
+def offerBudget (p : DerivedParams K) (sole : Bool) : K :=
+  if sole then p.syncBudget else sMin p.syncBudget p.pairedBudget
+
 /-- With no delivery observations, a remote whose measured RTT alone
 exceeds the admission budget cannot be made ready by adding playback delay.
 A missing RTT is different: the first probe can still admit the receiver.
@@ -1078,7 +1096,7 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Bool :=
   st.total == 0 && decide (cfg.host r ≠ cfg.sender) &&
     (lookupEdge edges (cfg.host r)).elim false fun e =>
-      AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
+      AlgScalar.lt (offerBudget p (soleOffer R p edges (cfg.host r))) (sMul (sQ 1 2) e.minRtt)
 
 /-- Upper scale for one missed block and one interruption, per second.
 The search charges interruptions separately at starts of missing runs. -/
@@ -1890,7 +1908,8 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
       let sl := clampSymK p.syncSlopeCap e.slope
       let movement := sMul sl age
       let radius := edgeRadius p e now
-      let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius p.syncBudget
+      let budget := offerBudget p (soleOffer R p st.edges dst)
+      let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius budget
       let offNow := sAdd e.off movement
       ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh && !st.levels.isEmpty⟩
   | none =>

@@ -300,13 +300,10 @@ also rejects round trips longer than twice the latency limit. It
 compares half the stored round trip **plus** the magnitude of its
 extrapolation against the admission budget.
 
-For R speakers the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-prices one speaker's squared offset at
-`a = c.tracking + c.sync × (R − 1)/R`. A shift of up to `x` seconds
-can add up to `x` seconds to the positive part of a planned latency.
-With positive missed-audio price,
-[`tightParams_syncBudget_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
-characterizes the largest nonnegative radius satisfying all three tests.
+The [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses the paired price `a = c.tracking + c.sync × (R − 1)/R`. For
+positive missed-audio price it accepts a nonnegative radius x when
+all three tests pass.
 
 ```text
 x ≤ maxLat
@@ -314,12 +311,35 @@ c.latency × x ≤ c.missed × rate
 syncRisk × a × x² ≤ c.missed × rate
 ```
 
-These are separate limits on uncertainty. The sender rejects a radius
-if either price alone exceeds the cost of missing a stream. An observed
-half round trip can differ substantially from the clock error and from
-the realized delay. Passing both tests gives no bound on the sum of
-all playback costs relative to silence. The sender also checks
-freshness and the availability of a schedule.
+The sender also tests a solitary offer when it has R remote clock
+estimates, even the shortest round trip fails the paired test and
+there is a unique shortest path. Only that host can use
+`a = c.tracking`. Missing entries and ties keep the paired test.
+Both the delivery forecast before the first report and the outgoing
+ready bit use the same rule. The sender still requires a fresh clock
+and a schedule.
+
+[`soleOffer_excludes`](../lean/Unisono/Bellman/Admission.lean)
+proves that no other host can get a ready bit from that sender state.
+A receiver can retain an earlier clock estimate. Actual overlap,
+interruptions and restarts remain in the six-objective continuation.
+[`tightParams_syncBudget_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
+uses the outer radius for the timing bound. This can substantially
+overcharge synchronization. The two price tests also leave the cost
+of paying both exposures together unresolved.
+
+[`admissionOffer_margin`](../lean/Unisono/Bellman/Admission.lean)
+identifies the implemented comparison for either price. For each pair
+of continuations the proof credits negative posterior savings before
+taking the positive part of the mean. Both the complete sender history
+and the retained state give valid estimates for a fixed comparison.
+The proof limits forecast confidence per speaker-second to
+`c.missed × rate`. The decision itself uses the full prices.
+`admissionResidual_le` bounds the additional cost of this approximation
+by `c.missed × rate × ∑ exposure` uniformly in the horizon and clipping
+level. At zero exposure the admission calculation is exact but still
+requires solving the posterior continuation problem. This result
+does not bound the size of the underlying decision loss.
 
 The nonnegative multiplier `syncRisk` is a controller input. At one
 the decision prices the full squared radius. At zero the latency

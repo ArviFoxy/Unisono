@@ -229,7 +229,7 @@ def admissionOffer (p : DerivedParams K) (st : AlgState H R K) (dst : H) (now : 
   let radius := edgeRadius p e now
   guard (!st.levels.isEmpty && AlgScalar.le (sSub now e.refTime) p.fenceAge &&
     AlgScalar.le radius p.knobs.maxLat)
-  return (AlgScalar.le radius p.syncBudget, radius)
+  return (AlgScalar.le radius (offerBudget p (soleOffer R p st.edges dst)), radius)
 
 /-- Change only the ready bit on this handover's already scheduled
 packets for one host, including any simultaneous repair and copy. -/
