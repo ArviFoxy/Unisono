@@ -150,6 +150,12 @@ an entire uninterrupted run. All three calculations reserve enough
 to repay the deduction on skipped frames. The `Bellman timing guard`
 line uses the smallest resulting charge.
 
+`Bellman callback output` reports a separate bound using the maximum
+number of breaks permitted in each device callback. The long-run
+comparison uses the least of the replay, timing and callback bounds.
+All three still allow a missed slot and a skipped source frame on
+every tick.
+
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network
@@ -210,10 +216,13 @@ use the controller's prices for one speaker over the whole scored
 window. Divide by its duration for a cost per second. Neither number
 measures savings available to another controller.
 
-`deferred` means the receiver could play now, but even the slowest
-permitted playback would hit a missing frame inside this callback
-before repaying the cost of a break. It tests both restart candidates
-when available. The test keeps an ongoing run and permits ties.
+`deferred` means the receiver could play now and chose to wait.
+It tests both restart candidates when available. Even the slowest
+playback may hit a missing frame before earning the price of a break.
+Also, if a run started in this callback has already failed, the
+receiver may wait for the next cache refresh. This second decision
+uses the remaining slots and the relative prices of misses and breaks.
+Both tests let a continuing run play.
 The [restart decision](docs/theorems.md#starting-a-run-from-the-receiver-cache)
 row reports the cost of starting short runs and a separate allowance
 for the risk of waiting. The comparison uses the cache seen at each

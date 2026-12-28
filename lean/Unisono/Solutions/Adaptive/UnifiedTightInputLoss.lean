@@ -83,7 +83,7 @@ theorem tightParams_lagFrames_iff (dep : Deployment H R) (la : ℕ+) (c : Weight
 If neither attempt plays, there is no position change to charge here.
 The missed frame is counted separately by the input check. -/
 theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z v : ℝ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     let a := max lo (min hi target)
@@ -106,8 +106,8 @@ theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (
   refine max_le hn ?_
   unfold y
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
-  change a - (if guard a then (some (k,a,(0 : ℝ)), some a) else
-    if guard b then (some (k,b,(0 : ℝ)), some b) else (some (i,z,v), none)).2.getD a ≤ _
+  change a - (if guard a then (some (k,a,(0 : ℝ),k), some a) else
+    if guard b then (some (k,b,(0 : ℝ),k), some b) else (some (i,z,v), none)).2.getD a ≤ _
   split_ifs
   · exact (sub_self a).le.trans hn
   · exact hab
@@ -118,7 +118,7 @@ inside both the timing gate and the marginal price budget. This bounds
 the immediate command, without predicting how long the delay will last. -/
 theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
-    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z v : ℝ) (h : k ≠ i + 1) :
+    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
     let p := tightParamsOfDeployment dep la c kn
     let a := max (z + (1 + kn.speedBound))
       (min (z + ((k - i : ℕ) : ℝ) * (1 + kn.speedBound)) target)
@@ -142,7 +142,7 @@ theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
 the target is within the ceiling, a retry can also use the priced lag,
 subject to monotonicity, nonnegativity and the same guard. -/
 theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z v : ℝ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     (playSampleStep u ctrl guard target (some (i,z,v)) k).2.isSome ↔
@@ -152,8 +152,8 @@ theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) 
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
   let a := max lo (min hi target)
   let b := resumeFallback ctrl.lagFrames lo hi target
-  have eq : (if guard a then (some (k,a,(0 : ℝ)), some a) else
-        if guard b then (some (k,b,(0 : ℝ)), some b) else (some (i,z,v), none)).2.isSome ↔
+  have eq : (if guard a then (some (k,a,(0 : ℝ),k), some a) else
+        if guard b then (some (k,b,(0 : ℝ),k), some b) else (some (i,z,v), none)).2.isSome ↔
       guard a ∨ guard b := by
     split_ifs <;> simp_all
   refine eq.trans ?_

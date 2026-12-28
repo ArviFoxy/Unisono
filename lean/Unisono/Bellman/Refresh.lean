@@ -1,0 +1,420 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.Kernel
+public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
+import Unisono.Solutions.Adaptive.UnifiedTightCausal
+import Unisono.Solutions.Adaptive.UnifiedTightDecomp
+
+/-!
+# Breaks between receiver cache refreshes
+
+After a break and a recovery, the receiver records the first play
+of the new run. If it breaks again, a sufficiently large break price
+rules out another start until the next callback. A late request can remove an initial segment
+of plays, so we use this invariant only after the first rendered sample.
+-/
+
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman
+open Finset Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive (playAt playAt_mem mem_block_iff)
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open scoped Classical
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ} [DecidableEq H]
+
+/-- For a fresh attempt after a failed start in the same callback,
+the signed saving of one run of n slots is n*m minus the price of
+a possible break. Compare a single run with waiting until refresh.
+The two extreme savings are one play followed by a break and an
+unbroken suffix. The test minimizes worst regret over this interval.
+
+This local comparison freezes the other costs. The actual play and
+mute trace, including any change of continuation, is charged by
+entryService_bounds. -/
+theorem repeat_entry_regret {m d u x v y : ℝ} {block k i first la : ℕ}
+    {held : List (ℕ × ℕ)} {raw : ℝ → Bool}
+    (hm : 0 ≤ m) (hd : 0 ≤ d) (hb : 0 < block)
+    (hi : i + 1 < k) (hf : k - k % block ≤ first)
+    (hraw : raw y) (hs : shortEntry u m d la block k held y = false) :
+    let accept := entryGuard u m d la block held raw k (some (i,x,v,first)) y
+    let full := ((block - k % block : ℕ) : ℝ) * m
+    let err := fun (a : Bool) (z : ℝ) => max 0 (if a then -z else z)
+    let price := min full (max 0 (d-m))
+    (∀ z ∈ Set.Icc (m-d) full, err accept z ≤ price) ∧
+      ∀ a : Bool, ∃ z ∈ Set.Icc (m-d) full, price ≤ err a z := by
+  intro accept full err price
+  have hn : (1 : ℝ) ≤ ((block - k % block : ℕ) : ℝ) := by
+    exact_mod_cast (show 1 ≤ block - k % block by have := Nat.mod_lt k hb; omega)
+  have hfull : m ≤ full := le_mul_of_one_le_left hm hn
+  have hle : m-d ≤ full := (sub_le_self _ hd).trans hfull
+  have hgate : accept = true ↔ ¬(m < d ∧ full + m ≤ d) := by
+    have hne : k ≠ i + 1 := by omega
+    have he : AlgScalar.le (sMul (AlgScalar.ofNat (block - k % block + 1)) m) d =
+        decide (full + m ≤ d) := by
+      change decide (((block - k % block + 1 : ℕ) : ℝ)*m ≤ d) = _
+      rw [Nat.cast_add, Nat.cast_one, add_mul, one_mul]
+    have he' : AlgScalar.lt m d = decide (m < d) := rfl
+    simp [accept,entryGuard,hraw,hs,waitForRefresh,hne,he,he']
+    have : ¬first + k % block < k := by omega
+    grind
+  constructor
+  · intro z hz
+    have h0 := hm.trans hfull
+    unfold price err
+    split
+    · rename_i h
+      have ht := hgate.mp h
+      have h : d-m ≤ full := by
+        by_contra! h
+        exact ht ⟨by linarith only [h,h0],by linarith only [h]⟩
+      exact le_min (max_le h0 (by linarith only [hz.1,h]))
+        (max_le_max le_rfl (by linarith only [hz.1]))
+    · rename_i h
+      have ht := (not_not.mp (mt hgate.mpr h)).2
+      exact (max_le h0 hz.2).trans (le_min le_rfl
+        (le_max_of_le_right (by linarith only [ht])))
+  · intro a
+    cases a with
+    | false => exact ⟨full,⟨hle,le_rfl⟩,(min_le_left ..).trans (le_max_right ..)⟩
+    | true =>
+      refine ⟨m-d,⟨le_rfl,hle⟩,?_⟩
+      change price ≤ max 0 (-(m-d))
+      rw [neg_sub]
+      exact min_le_right ..
+
+/-- At the first possible restart the suffix has at most B-2 slots. -/
+private theorem wait_after_break {m d : ℝ} {i j b B : ℕ} {x : ℝ} {v : ℝ × ℕ} (hs : b*B ≤ v.2)
+    (hm : 0 ≤ m) (hp : ((B-1 : ℕ) : ℝ)*m ≤ d)
+    (hi : i+1 < j) (hj : j < B) :
+    waitForRefresh m d B (b*B+j) (some (b*B+i,x,v)) = true := by
+  change (decide (b*B+j - (b*B+j) % B ≤ v.2) && decide (((B - (b*B+j) % B + 1 : ℕ) : ℝ) * m ≤ d)) = true
+  rw [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hj, Bool.and_eq_true,
+    decide_eq_true_eq, decide_eq_true_eq]
+  refine ⟨by omega, (mul_le_mul_of_nonneg_right ?_ hm).trans hp⟩
+  exact_mod_cast (show B-j+1 ≤ B-1 by omega)
+
+private theorem block_guard {m d : ℝ} {i b B : ℕ} {x : ℝ} {v : ℝ × ℕ} (hs : b*B ≤ v.2)
+    (hm : 0 ≤ m) (hd : m < d) (hp : ((B-1 : ℕ) : ℝ)*m ≤ d)
+    (u : ℝ) (hu : 0 ≤ u) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
+    (raw : ℕ → ℝ → Bool) (t : ℕ → ℝ) (init : Option (PlayMemory ℝ))
+    (plays : ℕ → Option ℝ) :
+    let g := fun k last => entryGuard u m d la B held (raw k) k last
+    let last := runPlayStep u ctrl g t (b*B) init
+    (∀ j, i < j → j < B → plays j =
+      (playSampleStep u ctrl (g (b*B+j) (last j)) (t (b*B+j)) (last j) (b*B+j)).2) →
+    last (i+1) = some (b*B+i,x,v) → plays (i+1) = none →
+    ∀ j, i < j → j < B → plays j = none := by
+  intro g last hstep hinit hnone j hi hj
+  have inv : ∀ l, i < l → l < B → last l = some (b*B+i,x,v) ∧ plays l = none := by
+    intro l hl
+    change i+1 ≤ l at hl
+    induction l, hl using Nat.le_induction with
+    | base => exact fun _ => ⟨hinit,hnone⟩
+    | succ l hl ih =>
+      intro hlt
+      have ⟨hmem,hplay⟩ := ih (by omega)
+      have hnext : last (l+1) = some (b*B+i,x,v) := by
+        rw [hstep l hl (by omega)] at hplay
+        change (playSampleStep u ctrl (g (b*B+l) (last l)) (t (b*B+l)) (last l) (b*B+l)).1 = _
+        apply Eq.trans _ hmem
+        have hw := (playSampleStep_props (ctrl := ctrl) hu (g (b*B+l) (last l))
+          (t (b*B+l)) (last l) (b*B+l)).1
+        rw [hplay] at hw
+        exact hw
+      refine ⟨hnext,?_⟩
+      rw [hstep (l+1) (by omega) hlt]
+      by_contra h
+      obtain ⟨y,hy⟩ := Option.isSome_iff_exists.mp (Option.isSome_iff_ne_none.mpr h)
+      have hg := playSampleStep_guard_true _ _ _ _ hy
+      have hw := wait_after_break (b := b) (x := x) (v := v) hs hm hp
+        (show i+1 < l+1 by omega) hlt
+      have hne : b*B+(l+1) ≠ b*B+i+1 := by omega
+      have hd' : AlgScalar.lt m d = true := decide_eq_true hd
+      simp only [g,entryGuard,hnext,hw,hd',Option.any_some,beq_eq_false_iff_ne.mpr hne,
+        Bool.not_true,Bool.false_and,Bool.false_or,Bool.and_false] at hg
+      contradiction
+  exact (inv j hi hj).2
+
+/-- After an emitted play followed by a mute, the memory either still
+points at that play or records a run that started within this block. -/
+private theorem after_mute (u : ℝ) (hu : 0 ≤ u) (ctrl : Playout ℝ)
+    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ)
+    (s : ℕ) (init : Option (PlayMemory ℝ)) {i j : ℕ} (hij : i < j) {y : ℝ} :
+    let last := runPlayStep u ctrl g t s init
+    let step := fun l => playSampleStep u ctrl (g (s+l) (last l)) (t (s+l)) (last l) (s+l)
+    (step i).2 = some y → (step (i+1)).2 = none →
+    ∀ a, last (j+1) = some a → a.1 = s+i ∨ s ≤ a.2.2.2 := by
+  intro last step hplay hm
+  have mem (k : ℕ) : last (k+1) = (step k).1 := rfl
+  have props (l : ℕ) := (playSampleStep_props (ctrl := ctrl) hu (g (s+l) (last l))
+    (t (s+l)) (last l) (s+l)).1
+  change i+1 ≤ j at hij
+  induction j, hij using Nat.le_induction with
+  | base =>
+    have h₁ := props i
+    have h₂ := props (i+1)
+    unfold step at hplay hm
+    rw [hplay] at h₁
+    rw [hm] at h₂
+    obtain ⟨v,hv⟩ := h₁
+    have he : last (i+1+1) = some (s+i,y,v) := Eq.trans h₂ hv
+    intro a ha
+    rw [he] at ha
+    cases ha
+    exact Or.inl rfl
+  | succ j hj ih =>
+    intro a ha
+    rw [mem] at ha
+    unfold step at ha
+    cases h : last (j+1) with
+    | none =>
+      rw [h] at ha
+      simp only [playSampleStep] at ha
+      split_ifs at ha; cases ha
+      exact Or.inr (Nat.le_add_right _ _)
+    | some q =>
+      obtain ⟨k,x,v,first⟩ := q
+      have hq : k = s+i ∨ s ≤ first := ih _ h
+      rw [h] at ha
+      simp only [playSampleStep] at ha
+      split_ifs at ha <;> cases ha <;> simp only [beq_iff_eq] at * <;> omega
+
+private theorem fold_stop {m d : ℝ} {i b B : ℕ} {x : ℝ}
+    (hm : 0 ≤ m) (hd : m < d) (hp : ((B-1 : ℕ) : ℝ)*m ≤ d)
+    (u : ℝ) (hu : 0 ≤ u) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
+    (raw : ℕ → ℝ → Bool) (t : ℕ → ℝ) (init : Option (PlayMemory ℝ)) (h : i+1 < B)
+    {l : ℕ} {y : ℝ} (hli : l < i) :
+    let g := fun k last => entryGuard u m d la B held (raw k) k last
+    let ls := (foldPlayStep u ctrl g t (init,[]) (List.range' (b*B) B)).2.reverse
+    playAt ls (b*B+l) = some y → playAt ls (b*B+(l+1)) = none →
+    playAt ls (b*B+i) = some x → playAt ls (b*B+(i+1)) = none →
+    ∀ j, i < j → j < B → playAt ls (b*B+j) = none := by
+  intro g ls hl hnl hi hnone
+  obtain ⟨_,emitted,he,_,hstep⟩ := foldPlayStep_range' u ctrl g t (b*B) B init []
+  change ls = _ at he
+  rw [List.reverse_nil, List.nil_append] at he
+  rw [he, hstep i (by omega)] at hi
+  let last := runPlayStep u ctrl g t (b*B) init
+  have hmem := (playSampleStep_props (ctrl := ctrl) hu (g (b*B+i) (last i))
+    (t (b*B+i)) (last i) (b*B+i)).1
+  change (playSampleStep u ctrl (g (b*B+i) (last i)) (t (b*B+i)) (last i) (b*B+i)).2 = _ at hi
+  rw [hi] at hmem
+  obtain ⟨v,hv⟩ := hmem
+  rw [he,hstep l (by omega)] at hl
+  rw [he,hstep (l+1) (by omega)] at hnl
+  have hs : b*B+i = b*B+l ∨ b*B ≤ v.2 := after_mute u hu ctrl g t (b*B) init hli
+    hl hnl (b*B+i,x,v) hv
+  exact block_guard (i := i) (b := b) (B := B) (x := x) (v := v) (by omega) hm hd hp u hu ctrl la held
+    raw t init (fun j => playAt ls (b*B+j)) (fun j _ hj => he ▸ hstep j hj) hv hnone
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
+omit [TimingSupport pop] in
+private theorem asked_stop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (r : Fin R) (now report : ℝ)
+    {i b B : ℕ} {x : ℝ} (hb : cfg.outBlock r = B)
+    (hu : 0 ≤ p.knobs.speedBound) (hm : 0 ≤ p.weights.missed)
+    (hd : p.weights.missed < p.weights.discontinuities)
+    (hp : ((B-1 : ℕ) : ℝ)*p.weights.missed ≤ p.weights.discontinuities) (hi : i+1 < B)
+    {l : ℕ} {y : ℝ} (hli : l < i) :
+    let ls := (stepAsked cfg p h st now r (List.range' (b*B) B) report).plays
+    playAt ls (b*B+l) = some y → playAt ls (b*B+(l+1)) = none →
+    playAt ls (b*B+i) = some x → playAt ls (b*B+(i+1)) = none →
+    ∀ j, i < j → j < B → playAt ls (b*B+j) = none := by
+  subst B
+  intro ls hl hnl hplay
+  have he := stepAsked_eq_foldPlayStep cfg p h st now r
+    (List.range' (b*cfg.outBlock r) (cfg.outBlock r)) report
+  dsimp only at he
+  unfold ls at *
+  split at he
+  · rename_i ref read target _ _ _
+    rw [he.2] at hl hnl hplay ⊢
+    let orig := stepAskedOrig1 cfg p st now r (List.range' (b*cfg.outBlock r) (cfg.outBlock r)) report
+    exact fold_stop hm hd hp _ hu p.playout p.lookahead st.held
+      (stepAskedGuard cfg p h st r orig ref read) (stepAskedTarget cfg p h st r orig ref read)
+      (assocGet st.lastPlayed r none) hi hli hl hnl hplay
+  · rw [he.2] at hplay
+    cases hplay
+
+variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+  (p : UnifiedSpace H R) (r : Fin R)
+
+local notation "B" => AlgConfig.outBlock (AlgConfig.ofDeployment dep) r
+local notation "W" => unifiedWorld dep p
+local notation "S" => unifiedTightSolution dep la c kn
+local notation "F" => CodedSolution.plays (S) (W) la r
+
+include hk in
+private theorem current_block (b : ℕ) :
+    let d := (W).speaker r
+    let cfg := AlgConfig.ofDeployment dep
+    let params := tightParamsOfDeployment dep la c kn
+    ∃ (st : AlgState H R ℝ) (now : ℝ), ∀ j < B,
+      F (b*B+j) = if d.asked b < d.out (b*B+j) then
+        playAt (stepAsked cfg params (dep.host r) st now r
+          (List.range' (b*B) B) (d.reported b)).plays (b*B+j)
+        else none := by
+  intro d cfg params
+  obtain ⟨n,hbn,he⟩ := unifiedTightSolution_exists_asked_step dep la c hk p la r b
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la h n
+  let now := ((W).clock h).read (d.asked b)
+  refine ⟨st,now,fun j hj => ?_⟩
+  have hblk : d.block b = List.range' (b*B) B := by
+    rw [outBlock_eq]
+    change List.range' (b*_) ((b+1)*dep.devBlockSize (some (dep.device r)) - b*_) = _
+    rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
+  have hmem : b*B+j ∈ d.block b := by
+    rw [hblk,List.mem_range'_1]
+    omega
+  let ls := (stepAsked cfg params h st now r (d.block b) (d.reported b)).plays
+  let held := ((S).states (W) la n).held h
+  have ha : playable la held (playAt ls (b*B+j)) = playAt ls (b*B+j) := by
+    cases hy : playAt ls (b*B+j) with
+    | none => rfl
+    | some x =>
+      exact stepAsked_proposed_playable dep la c hk p r n now (d.block b) (d.reported b)
+        (playAt_mem hy)
+  have hp := unifiedTightSolution_plays_at_asked_step dep la c kn p la r hmem hbn he
+  change F (b*B+j) = if d.asked b < d.out (b*B+j) then
+    playable la held (playAt ls (b*B+j)) else none at hp
+  rw [hp, ha, ← hblk]
+
+include hk in
+/-- No third break can follow two breaks in a funded callback.
+The request can initially be late. After the first play, the remaining
+output times are all strictly later than that request. -/
+theorem second_break_stops_block (b : ℕ) {i j : ℕ} (hij : i < j) (hj : j < B)
+    (hd : (c.missed : ℝ) < c.discontinuities)
+    (hp : ((B - 1 : ℕ) : ℝ) * c.missed ≤ c.discontinuities)
+    (hi' : discontinuityAt (F) (b*B+i) = 1) (hj' : discontinuityAt (F) (b*B+j) = 1) :
+    ∀ l, j < l → l < B → F (b*B+l) = none := by
+  intro l hjl hl
+  rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk] at hi' hj'
+  obtain ⟨hi,hi1⟩ := of_not_not (fun h => Nat.zero_ne_one ((ite_eq_right h).symm.trans hi'))
+  obtain ⟨hj0,hj1⟩ := of_not_not (fun h => Nat.zero_ne_one ((ite_eq_right h).symm.trans hj'))
+  obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp hi
+  obtain ⟨y,hy⟩ := Option.isSome_iff_exists.mp hj0
+  obtain ⟨st,now,h⟩ := current_block dep la c hk p r b
+  have ht : ((W).speaker r).asked b < ((W).speaker r).out (b*B+i) := by
+    by_contra hn
+    rw [h _ (by omega),ite_eq_right hn] at hx
+    cases hx
+  have eq (q : ℕ) (hq : i ≤ q) (hq' : q < B) :=
+    (h q hq').trans (ite_eq_left (ht.trans_le (((W).speaker r).out_strictMono.monotone
+      (Nat.add_le_add_left hq (b*B)))))
+  rw [eq i le_rfl (by omega)] at hx
+  rw [eq j hij.le hj] at hy
+  rw [add_assoc,eq (i+1) (by omega) (by omega)] at hi1
+  rw [add_assoc,eq (j+1) (by omega) (by omega)] at hj1
+  rw [eq l (by omega) hl]
+  exact asked_stop _ (tightParamsOfDeployment dep la c kn) _ st _ now _ rfl
+    hk.speedBound_nonneg c.missed.coe_nonneg hd hp (by omega) hij hx hi1 hy hj1 l hjl hl
+
+omit pop in
+private theorem card_pair (s : Finset ℕ)
+    (h : ∀ i ∈ s, ∀ j ∈ s, ∀ k ∈ s, i < j → j < k → False) : s.card ≤ 2 := by
+  by_contra! ht
+  obtain ⟨i,j,k,hi,hj,hk,hij,hik,hjk⟩ := two_lt_card_iff.mp ht
+  rcases lt_or_gt_of_ne hij with h₁|h₁
+  · rcases lt_or_gt_of_ne hjk with h₂|h₂
+    · exact h _ hi _ hj _ hk h₁ h₂
+    rcases lt_or_gt_of_ne hik with h₃|h₃
+    · exact h _ hi _ hk _ hj h₃ h₂
+    · exact h _ hk _ hi _ hj h₃ h₁
+  · rcases lt_or_gt_of_ne hik with h₂|h₂
+    · exact h _ hj _ hi _ hk h₁ h₂
+    rcases lt_or_gt_of_ne hjk with h₃|h₃
+    · exact h _ hj _ hk _ hi h₃ h₂
+    · exact h _ hk _ hj _ hi h₃ h₁
+
+local notation "cap" => refreshCapacity (c.missed : ℝ) c.discontinuities B
+
+include hk in
+/-- Breaks are charged to the callback containing the final played
+sample, including a break on its last slot. -/
+theorem breaks_per_callback (b : ℕ) :
+    ∑ k ∈ range B, discontinuityAt (F) (b*B+k) ≤ cap := by
+  let s := (range B).filter fun k => discontinuityAt (F) (b*B+k) = 1
+  have eq : ∑ k ∈ range B, discontinuityAt (F) (b*B+k) = s.card := by
+    have : s.card = ∑ _k ∈ s, (1 : ℕ) := by simp
+    rw [this]
+    unfold s
+    rw [sum_filter]
+    apply sum_congr rfl
+    intro k _
+    unfold discontinuityAt
+    split <;> simp
+  have hs := card_le_card (filter_subset (fun k => discontinuityAt (F) (b*B+k) = 1) (range B))
+  rw [card_range] at hs
+  rw [eq,refreshCapacity]
+  split
+  · rename_i h
+    have hd : (c.missed : ℝ) < c.discontinuities :=
+      of_decide_eq_true (Bool.and_eq_true_iff.mp h).1
+    have hp : ((B-1 : ℕ) : ℝ)*c.missed ≤ c.discontinuities :=
+      of_decide_eq_true (Bool.and_eq_true_iff.mp h).2
+    refine le_min (card_pair s ?_) hs
+    intro i hi j hj k hk' hij hjk
+    have hnone := second_break_stops_block dep la c hk p r b hij (mem_range.mp
+      (mem_filter.mp hj).1) hd hp (mem_filter.mp hi).2 (mem_filter.mp hj).2
+      k hjk (mem_range.mp (mem_filter.mp hk').1)
+    have hone := (mem_filter.mp hk').2
+    simp [discontinuityAt,hnone] at hone
+  · exact hs
+
+include hk in
+theorem breaks_prefix (K : ℕ) :
+    ∑ k ∈ range K, discontinuityAt (F) k ≤ (K / B + 1) * cap := by
+  have h : ∀ n, ∑ k ∈ range (n*B), discontinuityAt (F) k ≤ n * cap := by
+    intro n
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [Nat.succ_mul, sum_range_add, Nat.succ_mul]
+      exact Nat.add_le_add ih (breaks_per_callback dep la c hk p r n)
+  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  apply le_trans _ (h (K/B+1))
+  apply sum_le_sum_of_subset (range_mono _)
+  rw [Nat.add_mul,one_mul,Nat.mul_comm (K/B)]
+  have := Nat.mod_add_div K B
+  have := Nat.mod_lt K hb
+  omega
+
+include hk in
+/-- The prefix pays at most two additional breaks at the horizon.
+There is no additive term per decision window. -/
+theorem breaks_prefix_rate (K : ℕ) :
+    (∑ k ∈ range K, (discontinuityAt (F) k : ℝ)) ≤
+      (cap : ℝ) / B * K + 2 := by
+  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have hbp : 0 < (B : ℝ) := Nat.cast_pos.mpr hb
+  by_cases he : cap = B
+  · rw [he, div_self hbp.ne', one_mul]
+    refine le_trans ?_ (le_add_of_nonneg_right (by norm_num : (0:ℝ) ≤ 2))
+    calc
+      _ ≤ ∑ _k ∈ range K, (1 : ℝ) := sum_le_sum fun k _ => by
+        unfold discontinuityAt
+        split <;> simp
+      _ = _ := by simp
+  have hc : cap ≤ 2 := by
+    unfold refreshCapacity at he ⊢
+    split_ifs at he ⊢
+    · exact min_le_left ..
+    · exact absurd rfl he
+  have hd : ((K / B : ℕ) : ℝ) ≤ (K : ℝ) / B := by
+    rw [le_div_iff₀ hbp]
+    exact_mod_cast Nat.div_mul_le_self K B
+  rw [← Nat.cast_sum]
+  refine (Nat.cast_le.mpr (breaks_prefix dep la c hk p r K)).trans ?_
+  rw [Nat.cast_mul,Nat.cast_add,Nat.cast_one,add_mul,one_mul]
+  have hc' : (cap : ℝ) ≤ 2 := by exact_mod_cast hc
+  refine add_le_add ((mul_le_mul_of_nonneg_right hd (Nat.cast_nonneg _)).trans_eq ?_) hc'
+  ring
+
+end Unisono.Solutions.Tight.Bellman

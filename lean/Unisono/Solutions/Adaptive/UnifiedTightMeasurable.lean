@@ -2595,6 +2595,18 @@ private theorem measurable_entryGuard (u m d : ℝ) (la : ℕ)
   have hn : Measurable fun w : β × ℝ => restartHorizon m d (block w.1) (k w.1) :=
     ((Measurable.of_discrete (f := fun p : ℕ × ℕ =>
       restartHorizon m d p.1 p.2)).comp (hb.prodMk hk)).comp measurable_fst
+  have hw : Measurable fun b => waitForRefresh m d (block b) (k b) (last b) := by
+    let gate (p : ℕ × ℕ × ℕ) :=
+      waitForRefresh m d p.1 p.2.1 (some (0, 0, 0, p.2.2))
+    have heq : (fun b => waitForRefresh m d (block b) (k b) (last b)) =
+        fun b => (last b).elim false (fun q => gate (block b,k b,q.2.2.2)) := by
+      funext b
+      cases last b <;> rfl
+    rw [heq]
+    refine measurable_opt_elim measurable_const ?_ hl
+    exact (Measurable.of_discrete (f := gate)).comp
+      ((hb.comp measurable_fst).prodMk ((hk.comp measurable_fst).prodMk
+        (measurable_snd.snd.snd.snd)))
   have he : Measurable fun w : β × ℝ => heldEdge (held w.1) (AlgScalar.floorNat w.2) :=
     (Measurable.of_discrete (f := fun p : List (ℕ × ℕ) × ℕ =>
       heldEdge p.1 p.2)).comp ((hh.comp measurable_fst).prodMk (measurable_floorNat' measurable_snd))
@@ -2604,11 +2616,12 @@ private theorem measurable_entryGuard (u m d : ℝ) (la : ℕ)
     decide (0 < la ∧ 0 < n) && AlgScalar.lt (sMul (AlgScalar.ofNat n) m) d)).comp hn
   exact measurable_bool_and hg (measurable_bool_or
     (measurable_bool_or (hadj.comp measurable_fst) (measurable_const (a := !AlgScalar.lt m d)))
-    (measurable_bool_not (measurable_bool_and
-      (measurable_bool_and (measurable_bool_and hprice htested)
-        (measurable_sLe measurable_snd (measurable_natCast' he)))
-      (measurable_sLt (measurable_natCast' he)
-        ((measurable_snd.add ((measurable_natCast' hn).mul_const (1-u))).add_const (la : ℝ))))))
+    (measurable_bool_and (measurable_bool_not (hw.comp measurable_fst))
+      (measurable_bool_not (measurable_bool_and
+        (measurable_bool_and (measurable_bool_and hprice htested)
+          (measurable_sLe measurable_snd (measurable_natCast' he)))
+        (measurable_sLt (measurable_natCast' he)
+          ((measurable_snd.add ((measurable_natCast' hn).mul_const (1-u))).add_const (la : ℝ)))))))
 
 private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
     {guard : β → ℝ → Bool} {tgt : β → ℝ} {last : β → Option (PlayMemory ℝ)} {k : β → ℕ}
@@ -2618,32 +2631,33 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
   have heq : (fun b => playSampleStep u ctrl (guard b) (tgt b) (last b) (k b))
       = fun b => (last b).elim
           (if AlgScalar.lt (tgt b) s0 then (none, none)
-            else if guard b (tgt b) then (some (k b, tgt b, s0), some (tgt b)) else (none, none))
+            else if guard b (tgt b) then (some (k b, tgt b, s0, k b), some (tgt b)) else (none, none))
           (fun q =>
             if (k b == q.1 + 1) = true then
               let pred := sAdd q.2.1 s1
-              let cand := sAdd pred (regulatedPace u ctrl.gain q.2.2 (sSub (tgt b) pred))
-              if guard b cand then (some (k b, cand, sSub cand pred), some cand) else (some q, none)
+              let cand := sAdd pred (regulatedPace u ctrl.gain q.2.2.1 (sSub (tgt b) pred))
+              if guard b cand then (some (k b, cand, sSub cand pred, q.2.2.2), some cand) else (some q, none)
             else
               let gapF := AlgScalar.ofNat (k b - q.1)
               let minMono := sAdd q.2.1 (sAdd s1 u)
               let lockHi := sAdd q.2.1 (sMul gapF (sAdd s1 u))
               let lockCand := sMax minMono (sMin lockHi (tgt b))
-              if guard b lockCand then (some (k b, lockCand, s0), some lockCand)
+              if guard b lockCand then (some (k b, lockCand, s0, k b), some lockCand)
               else
                 let fresh := resumeFallback ctrl.lagFrames minMono lockHi (tgt b)
-                if guard b fresh then (some (k b, fresh, s0), some fresh) else (some q, none)) := by
+                if guard b fresh then (some (k b, fresh, s0, k b), some fresh) else (some q, none)) := by
     funext b; cases last b <;> rfl
   rw [heq]
   refine measurable_opt_elim ?_ ?_ hl
   · refine measurable_cond' (measurable_sLt ht measurable_const) measurable_const ?_
     exact measurable_cond' (hg.comp (measurable_id.prodMk ht))
-      ((measurable_some.comp (hk.prodMk (ht.prodMk (measurable_const (a := (0 : ℝ)))))).prodMk (measurable_some.comp ht)) measurable_const
+      ((measurable_some.comp (hk.prodMk (ht.prodMk ((measurable_const (a := (0 : ℝ))).prodMk hk)))).prodMk (measurable_some.comp ht)) measurable_const
   · have hb : Measurable fun p : β × PlayMemory ℝ => p.1 := measurable_fst
     have hk' := hk.comp hb
     have hkl : Measurable fun p : β × PlayMemory ℝ => p.2.1 := measurable_fst.comp measurable_snd
     have hxl : Measurable fun p : β × PlayMemory ℝ => p.2.2.1 := measurable_snd.snd.fst
-    have hv : Measurable fun p : β × PlayMemory ℝ => p.2.2.2 := measurable_snd.snd.snd
+    have hv : Measurable fun p : β × PlayMemory ℝ => p.2.2.2.1 := measurable_snd.snd.snd.fst
+    have hfirst : Measurable fun p : β × PlayMemory ℝ => p.2.2.2.2 := measurable_snd.snd.snd.snd
     have ht' := ht.comp hb
     refine measurable_cond'
       ((Measurable.of_discrete (f := fun q : ℕ × ℕ => q.1 == q.2 + 1)).comp (hk'.prodMk hkl))
@@ -2657,7 +2671,7 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
       have hcand := hpred.add ((measurable_const (a := -u)).max
         ((measurable_const (a := u)).min (hv.add hlimited)))
       exact measurable_cond' (hg.comp (hb.prodMk hcand))
-        ((measurable_some.comp (hk'.prodMk (hcand.prodMk (hcand.sub hpred)))).prodMk (measurable_some.comp hcand))
+        ((measurable_some.comp (hk'.prodMk (hcand.prodMk ((hcand.sub hpred).prodMk hfirst)))).prodMk (measurable_some.comp hcand))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
     · have hgap := measurable_natCast'
         ((Measurable.of_discrete (f := fun q : ℕ × ℕ => q.1 - q.2)).comp (hk'.prodMk hkl))
@@ -2668,9 +2682,9 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
         (ht'.sub_const (ctrl.lagFrames : ℝ))
       have hfr := hminM.max ((measurable_const (a := (0 : ℝ))).max halt)
       refine measurable_cond' (hg.comp (hb.prodMk hlc))
-        ((measurable_some.comp (hk'.prodMk (hlc.prodMk (measurable_const (a := (0 : ℝ)))))).prodMk (measurable_some.comp hlc)) ?_
+        ((measurable_some.comp (hk'.prodMk (hlc.prodMk ((measurable_const (a := (0 : ℝ))).prodMk hk')))).prodMk (measurable_some.comp hlc)) ?_
       exact measurable_cond' (hg.comp (hb.prodMk hfr))
-        ((measurable_some.comp (hk'.prodMk (hfr.prodMk (measurable_const (a := (0 : ℝ)))))).prodMk (measurable_some.comp hfr))
+        ((measurable_some.comp (hk'.prodMk (hfr.prodMk ((measurable_const (a := (0 : ℝ))).prodMk hk')))).prodMk (measurable_some.comp hfr))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in

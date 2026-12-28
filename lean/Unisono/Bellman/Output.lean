@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Kernel
+public import Unisono.Bellman.Refresh
 public import Unisono.Bellman.Settlement
 public import Unisono.Spec.ShiftedPlayback
 import Unisono.Solutions.Adaptive.UnifiedTightCausal
@@ -1068,6 +1069,39 @@ private theorem speaker_bill_le (T : Time) {N : ℕ}
   simp only [outputBill_ofReal dep la c hk p r mode.separatesSmooth, sum_add_distrib,← mul_sum] at h
   exact h
 
+private theorem aggregate_output_price (T : Time) (N : ℕ) (q : ℝ)
+    (earlyPrice : Weights) (fixed : ℝ≥0∞)
+    (h : ∀ r, let K := speakerSampleCount dep p r T
+      c.roughness * (∑ k ∈ range K, billedRoughness mode.separatesSmooth (W) F r k) +
+        c.missed * (∑ k ∈ range K, (missedAt (F r) k : ℝ≥0∞)) +
+        c.discontinuities * (∑ k ∈ range K, (discontinuityAt (F r) k : ℝ≥0∞)) ≤
+      ENNReal.ofReal (earlyPrice.missed : ℝ) * speakerSampleCount dep p r 0 + fixed +
+        ENNReal.ofReal (c.missed + q) * (neverPlayed (F r) N : ℝ≥0∞)) :
+    c.roughness * (W).accruedOutputs (billedRoughness mode.separatesSmooth (W) F) T +
+      c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
+      c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
+    preCaptureCost dep earlyPrice p + fixed +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+        ENNReal.ofReal (c.missed + q) * (neverPlayed (F j) N : ℝ≥0∞) := by
+  have ho := exists_out_ge dep p
+  unfold preCaptureCost
+  simp only [World.accruedOutputs_eq_sum _ _ (fun i => ho i T),
+    World.accruedOutputs_eq_sum _ _ (fun i => ho i 0),sum_const,card_range,nsmul_eq_mul,mul_one]
+  rw [mul_left_comm (c.roughness : ℝ≥0∞),mul_left_comm (c.missed : ℝ≥0∞),
+    mul_left_comm (c.discontinuities : ℝ≥0∞),← mul_add,← mul_add,
+    mul_left_comm (earlyPrice.missed : ℝ≥0∞)]
+  rw [mul_sum _ _ (c.roughness : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞),
+    mul_sum _ _ (c.discontinuities : ℝ≥0∞),← sum_add_distrib,← sum_add_distrib]
+  have he : (earlyPrice.missed : ℝ≥0∞) = ENNReal.ofReal (earlyPrice.missed : ℝ) :=
+    ENNReal.ofReal_coe_nnreal.symm
+  rw [he]
+  refine (mul_le_mul_right (sum_le_sum fun i _ => h i) _).trans ?_
+  rw [sum_add_distrib,mul_add]
+  refine add_le_add ?_ le_rfl
+  rw [sum_add_distrib,mul_add,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
+    ← mul_assoc,← mul_sum]
+  exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
+
 include hk in
 /-- Discount every settled frame at the slow capture rate. Repay
 the discount on each skipped frame before taking the speaker mean. -/
@@ -1081,24 +1115,8 @@ theorem billed_outputs_with_credit_le (T : Time) {N : ℕ}
         ENNReal.ofReal (priceAt q - slotDiscount q) * sampleBudget dep T) +
       (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
         ENNReal.ofReal (c.missed + q) * (neverPlayed (F j) N : ℝ≥0∞) := by
-  have ho := exists_out_ge dep p
-  unfold preCaptureCost
-  simp only [World.accruedOutputs_eq_sum _ _ (fun i => ho i T),
-    World.accruedOutputs_eq_sum _ _ (fun i => ho i 0),sum_const,card_range,nsmul_eq_mul,mul_one]
-  rw [mul_left_comm (c.roughness : ℝ≥0∞),mul_left_comm (c.missed : ℝ≥0∞),
-    mul_left_comm (c.discontinuities : ℝ≥0∞),← mul_add,← mul_add,
-    mul_left_comm ((early q).missed : ℝ≥0∞)]
-  rw [mul_sum _ _ (c.roughness : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞),
-    mul_sum _ _ (c.discontinuities : ℝ≥0∞),← sum_add_distrib,← sum_add_distrib]
-  have he : ((early q).missed : ℝ≥0∞) = ENNReal.ofReal ((early q).missed : ℝ) :=
-    ENNReal.ofReal_coe_nnreal.symm
-  rw [he]
-  refine (mul_le_mul_right (sum_le_sum fun i _ => speaker_bill_le dep la c hk p i mode T hn hq) _).trans ?_
-  rw [sum_add_distrib,mul_add]
-  refine add_le_add ?_ le_rfl
-  rw [sum_add_distrib,mul_add,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
-    ← mul_assoc,← mul_sum]
-  exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
+  exact aggregate_output_price dep la c (kn := kn) p mode T N q (early q) _
+    (fun i => speaker_bill_le dep la c hk p i mode T hn hq)
 
 include hk in
 theorem billed_outputs_with_skips_le (T : Time) {N : ℕ}
@@ -1152,5 +1170,114 @@ theorem outputs_le (T : Time) :
   rw [one_mul, ENNReal.ofReal_add c.missed.coe_nonneg (outputPrice_nonneg dep c _),
     ENNReal.ofReal_coe_nnreal,add_mul]
   ac_rfl
+
+section Refresh
+local notation "C" => EvalWeights.ofWeights c
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "basic" => max (c.missed : ℝ) J
+local notation "excess" => max (0 : ℝ) ((c.discontinuities : ℝ) - basic)
+local notation "P" => refreshSlot cfg kn.speedBound C
+omit [DecidableEq H] pop in
+private theorem foldr_max (f : Fin R → ℝ) (l : List (Fin R)) :
+    let z := l.foldr (fun r b => max (f r) b) 0
+    0 ≤ z ∧ ∀ r ∈ l, f r ≤ z := by
+  induction l with
+  | nil => exact ⟨le_rfl, fun _ h => by cases h⟩
+  | cons i l ih =>
+    refine ⟨le_max_of_le_right ih.1,fun j hj => ?_⟩
+    rcases List.mem_cons.mp hj with h|h
+    · subst j; exact le_max_left ..
+    exact le_max_of_le_right (ih.2 j h)
+
+omit [DecidableEq H] pop in
+theorem refreshSlot_bounds :
+    basic ≤ P ∧ ∀ r : Fin R,
+      basic + excess * ((refreshCapacity (c.missed : ℝ) c.discontinuities
+        ((cfg).outBlock r) : ℝ) / ((cfg).outBlock r : ℝ)) ≤ P := by
+  let f := fun i : Fin R => excess * ((refreshCapacity (c.missed : ℝ) c.discontinuities
+    ((cfg).outBlock i)) : ℝ) / ((cfg).outBlock i : ℝ)
+  have h := foldr_max f (List.finRange R)
+  refine ⟨le_add_of_nonneg_right h.1, fun i => add_le_add le_rfl ?_⟩
+  rw [← mul_div_assoc]
+  exact h.2 i (List.mem_finRange _)
+
+omit [DecidableEq H] pop in
+theorem refreshSlot_nonneg : 0 ≤ P :=
+  c.missed.coe_nonneg.trans ((le_max_left ..).trans (refreshSlot_bounds dep c (kn := kn)).1)
+
+include hk in
+/-- A break excludes both a mute and a speed-change charge at that
+slot. Extra skipped frames advance the unplayed cursor. -/
+private theorem refresh_sum (K : ℕ) :
+    ∑ k ∈ range K, outputBill c false (W) F r k ≤
+      c.missed * cursor (F r) K + basic * K +
+      excess * ∑ k ∈ range K, (discontinuityAt (F r) k : ℝ) := by
+  induction K with
+  | zero =>
+    simp [cursor,lastPlayed,neverPlayed]
+  | succ k ih =>
+    have h := outputBill_le dep la c hk p r false k
+    have ha : (c.missed : ℝ) ≤ basic := le_max_left ..
+    have hj : J ≤ basic := le_max_right ..
+    have hd : (c.discontinuities : ℝ) - basic ≤ excess := le_max_right ..
+    have hc : slotCost c.missed c.discontinuities
+        (billedStep false J (F r (k+2)).isSome) (F r k).isSome (F r (k+1)).isSome ≤
+        basic + excess * (discontinuityAt (F r) k : ℝ) := by
+      rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+      cases hx : F r k <;> cases hy : F r (k+1) <;>
+        simp [slotCost,billedStep]
+      linarith only [hd,hj,ha]
+    rw [sum_range_succ,sum_range_succ,Nat.cast_succ]
+    linarith only [ih,h,hc]
+
+variable [Fintype H]
+
+include hk in
+private theorem refresh_bill (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    let K := speakerSampleCount dep p r T
+    ∑ k ∈ range K, outputBill c false (W) F r k ≤
+      P * speakerSampleCount dep p r 0 + (2*excess + P * sampleBudget dep T) +
+        c.missed * (neverPlayed (F r) N : ℝ) := by
+  intro K
+  have hs : (K : ℝ) ≤ (speakerSampleCount dep p r 0 : ℝ) + sampleBudget dep T := by
+    exact_mod_cast speaker_count_le_budget dep p r T
+  have hd := mul_le_mul_of_nonneg_left (breaks_prefix_rate dep la c hk p r K)
+    (show 0 ≤ excess from le_max_left ..)
+  have hu := mul_le_mul_of_nonneg_right ((refreshSlot_bounds dep c (kn := kn)).2 r)
+    (Nat.cast_nonneg (α := ℝ) K)
+  have ht := mul_le_mul_of_nonneg_left hs (refreshSlot_nonneg dep c (kn := kn))
+  have hc := mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg
+  have hsum := refresh_sum dep la c hk p r K
+  linarith only [hd,hu,ht,hc,hsum]
+
+def refreshStartup (u : ℝ) : Weights :=
+  {c with missed := (refreshSlot cfg u C).toNNReal}
+
+include hk in
+theorem refresh_outputs_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q : ℝ} (hq : 0 ≤ q) :
+    c.roughness * (W).accruedOutputs (billedRoughness false (W) F) T +
+      c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
+      c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
+    preCaptureCost dep (refreshStartup dep c kn.speedBound) p +
+      (ENNReal.ofReal (2*excess) + ENNReal.ofReal P * sampleBudget dep T) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+        ENNReal.ofReal (c.missed + q) * (neverPlayed (F j) N : ℝ≥0∞) := by
+  refine aggregate_output_price dep la c (kn := kn) p .uniform T N q _ _ (fun i => ?_)
+  intro K
+  have h := ENNReal.ofReal_le_ofReal (refresh_bill dep la c hk p i T hn)
+  have hp := refreshSlot_nonneg dep c (kn := kn)
+  have hx : 0 ≤ excess := le_max_left ..
+  rw [ENNReal.ofReal_sum_of_nonneg (fun k _ => outputBill_nonneg c i false (W) F k),
+    ENNReal.ofReal_add (by positivity) (by positivity),ENNReal.ofReal_add (by positivity)
+    (by positivity), ENNReal.ofReal_add (by positivity) (by positivity)] at h
+  simp only [ENNReal.ofReal_mul hp, ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_natCast,
+    outputBill_ofReal dep la c hk p i false, sum_add_distrib,← mul_sum] at h
+  simp only [refreshStartup, Real.coe_toNNReal _ hp, OutputCharge.separatesSmooth]
+  exact h.trans (add_le_add le_rfl (mul_le_mul_left
+    (ENNReal.ofReal_le_ofReal (le_add_of_nonneg_right hq)) _))
+
+end Refresh
 
 end Unisono.Solutions.Tight.Bellman

@@ -153,8 +153,9 @@ structure TightKnobs (K : Type) where
   speedBound : K
 
 /-- Last output index, rendered source position and last continuous advance
-in excess of one frame. A restart has no continuous incoming step. -/
-abbrev PlayMemory (K : Type) := Nat × K × K
+in excess of one frame, followed by the index where this run began. A
+restart has no continuous incoming step and resets the run index. -/
+abbrev PlayMemory (K : Type) := Nat × K × K × Nat
 
 /-- Per-sample regulator settings. The lag is in whole capture frames. -/
 structure Playout (K : Type) where
@@ -1957,12 +1958,20 @@ def shortEntry (u m d : K) (lookahead block k : Nat) (held : List (Nat × Nat)) 
     !frameHeld held edge && AlgScalar.le x (AlgScalar.ofNat edge) &&
     AlgScalar.lt (AlgScalar.ofNat edge) (sAdd y (AlgScalar.ofNat lookahead))
 
+/-- When a run started on this cache has already failed, compare the
+cost of waiting for refresh with the regret on a one-sample restart.
+A run carried across the callback boundary can still recover once. -/
+def waitForRefresh (m d : K) (block k : Nat) (last : Option (PlayMemory K)) : Bool :=
+  last.any fun q =>
+    decide (k - k % block ≤ q.2.2.2) &&
+    AlgScalar.le (sMul (AlgScalar.ofNat (block - k % block + 1)) m) d
+
 /-- Apply the service decision to each restart candidate independently.
 Continuing an existing run does not incur another interruption. -/
 def entryGuard (u m d : K) (lookahead block : Nat) (held : List (Nat × Nat))
     (guard : K → Bool) (k : Nat) (last : Option (PlayMemory K)) (x : K) : Bool :=
   guard x && (last.any (fun q => k == q.1 + 1) || !AlgScalar.lt m d ||
-    !shortEntry u m d lookahead block k held x)
+    (!waitForRefresh m d block k last && !shortEntry u m d lookahead block k held x))
 
 /-- A continuous step follows the speed-bounded regulator. After a gap
 try the target clipped to the interval from the minimum monotone restart
@@ -1970,25 +1979,25 @@ to the speed ceiling across the gap, then try the alternate position. -/
 def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
     (last : Option (PlayMemory K)) (k : Nat) : Option (PlayMemory K) × Option K :=
   match last with
-  | some (kLast, xLast, v) =>
+  | some (kLast, xLast, v, first) =>
       if k == kLast + 1 then
         let pred := sAdd xLast s1
         let cand := sAdd pred (regulatedPace u ctrl.gain v (sSub target pred))
-        if guard cand then (some (k, cand, sSub cand pred), some cand)
+        if guard cand then (some (k, cand, sSub cand pred, first), some cand)
         else (last, none)
       else
         let gapF := AlgScalar.ofNat (k - kLast)
         let minMono := sAdd xLast (sAdd s1 u)
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
         let lockCand := sMax minMono (sMin lockHi target)
-        if guard lockCand then (some (k, lockCand, s0), some lockCand)
+        if guard lockCand then (some (k, lockCand, s0, k), some lockCand)
         else
           let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
-          if guard fresh then (some (k, fresh, s0), some fresh)
+          if guard fresh then (some (k, fresh, s0, k), some fresh)
           else (last, none)
   | none =>
       if AlgScalar.lt target s0 then (none, none)
-      else if guard target then (some (k, target, s0), some target)
+      else if guard target then (some (k, target, s0, k), some target)
       else (none, none)
 
 /-! ### Component 5: Event handlers & deterministic 6-lane budget gating -/

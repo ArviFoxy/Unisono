@@ -382,9 +382,9 @@ theorem playSampleStep_props {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guar
         · refine ⟨⟨_, rfl⟩, fun k' x' v' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun _ => ?_, fun hne => absurd hkeq hne⟩
-          show |xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1| ≤ u
-          have hsimp : xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1
-              = regulatedPace u ctrl.gain v (target - (xLast + 1)) := by ring
+          show |xLast + 1 + regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) - xLast - 1| ≤ u
+          have hsimp : xLast + 1 + regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) - xLast - 1
+              = regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) := by ring
           rw [hsimp, abs_le]
           exact ⟨le_max_left _ _, max_le (neg_le_self hu) (min_le_left _ _)⟩
         · exact ⟨rfl, fun _ _ _ _ _ h2 => by cases h2⟩

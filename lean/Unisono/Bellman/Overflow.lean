@@ -278,6 +278,21 @@ theorem budget_le (n : ℕ) :
     ENNReal.ofReal_mul hv.le,ENNReal.ofReal_natCast,ENNReal.ofReal_one] at h
 
 omit [DecidableEq H] population in
+theorem budget_rate {a b : ℝ≥0∞} (ha : a ≠ ⊤) (hb : b ≠ ⊤) :
+    longRun (fun T => a + b * (sampleBudget dep T : ℝ≥0∞)) ≤ ENNReal.ofReal V * b := by
+  have hv := mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)
+  refine longRun_le_of_nat_bound («C» := a + b * (ENNReal.ofReal V + 1)) ?_
+    (ENNReal.add_ne_top.mpr ⟨ha, ENNReal.mul_ne_top hb
+      (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top, ENNReal.one_ne_top⟩)⟩) ?_
+  · intro s t hst
+    exact add_le_add le_rfl (mul_le_mul_right (Nat.cast_le.mpr
+      (Nat.ceil_mono (mul_le_mul_of_nonneg_left hst hv.le))) _)
+  intro n
+  have hn := budget_le dep (n+1)
+  rw [Nat.cast_add, Nat.cast_one, Nat.cast_add, Nat.cast_one] at hn
+  exact (add_le_add (le_refl a) (mul_le_mul_right hn b)).trans_eq (by ring)
+
+omit [DecidableEq H] population in
 /-- At a cap covering the sustained price, only the initial cost and
 the one sample of rounding can overflow. -/
 theorem excess_le_of_budget (b u x v l : ℝ≥0∞) (n : ℕ) (hn : 0 < n)

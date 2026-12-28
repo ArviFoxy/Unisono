@@ -575,6 +575,34 @@ theorem callbackValue_le {M : Type} (τ : CodedSolution H R M) (T : Time) (p : U
 
 variable [Fintype H]
 
+/-- Waiting to the next callback loses at most the remaining miss
+price in the binary service comparison. The price test requires that
+even this amount fit inside the regret of playing a one-slot run. -/
+def refreshCovers (m d : ℝ) (block k : ℕ) : Prop :=
+  m < d ∧ ((block - k % block + 1 : ℕ) : ℝ) * m ≤ d
+
+omit pop in
+private theorem rejected_start {m d u x : ℝ} {block k la : ℕ} {held : List (ℕ × ℕ)}
+    {last : Option (PlayMemory ℝ)} {raw : ℝ → Bool}
+    (hb : raw x) (hno : ¬entryGuard u m d la block held raw k last x) :
+    shortEntry u m d la block k held x ∨ refreshCovers m d block k := by
+  by_cases hs : shortEntry u m d la block k held x
+  · exact Or.inl hs
+  have hd : m < d := by
+    by_contra h
+    have h' : AlgScalar.lt m d = false := decide_eq_false h
+    exact hno (by simp only [entryGuard,hb,h',Bool.not_false,Bool.or_true,Bool.true_or,
+      Bool.true_and])
+  have hw : waitForRefresh m d block k last := by
+    by_contra h
+    exact hno (by simp only [entryGuard,hb,Bool.eq_false_iff.mpr h,Bool.eq_false_iff.mpr hs,
+      Bool.not_false,Bool.or_true,Bool.true_and])
+  refine Or.inr ⟨hd,?_⟩
+  cases last with
+  | none => cases hw
+  | some a =>
+    exact of_decide_eq_true (Bool.and_eq_true_iff.mp hw).2
+
 omit pop in
 /-- A deferral is a concrete candidate accepted by the original cache
 and timing tests and rejected by the price test, after both retries. -/
@@ -584,7 +612,7 @@ private theorem deferred_candidate {u m d target : ℝ} {la block k : ℕ}
     (h : candidateFailure u ctrl target last k cache delivered
       (entryGuard u m d la block held raw k last) raw = some .deferred) :
     ∃ x, availablePosition u ctrl target last k raw = some x ∧
-      raw x ∧ shortEntry u m d la block k held x := by
+      raw x ∧ (shortEntry u m d la block k held x ∨ refreshCovers m d block k) := by
   let g := entryGuard u m d la block held raw k last
   have hs : ∀ x, g x → raw x := fun _ hx => (Bool.and_eq_true_iff.mp hx).1
   unfold candidateFailure at h
@@ -595,10 +623,8 @@ private theorem deferred_candidate {u m d target : ℝ} {la block k : ℕ}
       by_cases ht : (availablePosition u ctrl target last k raw).isSome = true
       · obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ht
         have hb := playSampleStep_guard_true (u := u) (ctrl := ctrl) raw target last k hx
-        refine ⟨x,hx,hb,?_⟩
-        by_contra hno
-        have hg : g x := by simp only [g,entryGuard,hb,Bool.eq_false_iff.mpr hno,
-          Bool.not_false,Bool.or_true,Bool.and_true]
+        refine ⟨x,hx,hb,rejected_start (last := last) hb ?_⟩
+        intro hg
         exact hn (Bool.or_eq_true_iff.mpr (Or.inr
           ((availablePosition_spec u ctrl target last k raw g hs).2 x hx hg)))
       · rw [ite_eq_right ht] at h
@@ -620,7 +646,8 @@ theorem deferred_test (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
     let held := requestCache dep la c hk p r k
     let block := (AlgConfig.ofDeployment dep).outBlock r
     ∃ x, candPlayableK (max 1 (la : ℕ)) held x ∧
-      shortEntry kn.speedBound (c.missed : ℝ) c.discontinuities (max 1 (la : ℕ)) block k held x := by
+      (shortEntry kn.speedBound (c.missed : ℝ) c.discontinuities (max 1 (la : ℕ)) block k held x ∨
+        refreshCovers c.missed c.discontinuities block k) := by
   intro held block
   have ht := of_decide_eq_true h
   unfold outputCheck checkRequested at ht
@@ -639,21 +666,34 @@ theorem deferred_test (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
     · cases ht
   · cases ht
 
-/-- Price every actual deferral on the full network. This supplies a
-forced stop for the rejected action, without assuming a delivery rate
-or any future behavior of the algorithm. -/
-theorem deferred_forces_stop (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+/-- Both restart rules meet the price condition in the Bellman wait
+allowance. Only the cache barrier certifies a forced stop. A wait for
+refresh can miss otherwise playable samples, including the final slot. -/
+theorem deferred_certificate (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
     (h : deferred dep la c hk p r k) :
     let held := requestCache dep la c hk p r k
     let block := (AlgConfig.ofDeployment dep).outBlock r
     let n := restartHorizon (c.missed : ℝ) c.discontinuities block k
-    0 < n ∧ k % block + n < block ∧ n * (c.missed : ℝ) < c.discontinuities ∧
-    ∃ x, candPlayableK (max 1 (la : ℕ)) held x ∧
-      ∀ y : ℕ → ℝ, y 0 = x → (∀ i < n, |y (i+1) - y i - 1| ≤ kn.speedBound) →
-        ¬ ∀ i ≤ n, candPlayableK (max 1 (la : ℕ)) held (y i) := by
-  obtain ⟨x,hx,hs⟩ := deferred_test dep la c hk p r k h
-  obtain ⟨hn,hb,hp,hy⟩ := Gap.shortEntry_forces_stop hk.speedBound_lt_one hs
-  exact ⟨hn,hb,hp,x,hx,hy⟩
+    n * (c.missed : ℝ) < c.discontinuities ∧
+      (refreshCovers c.missed c.discontinuities block k ∨
+        (0 < n ∧ k % block + n < block ∧
+        ∃ x, candPlayableK (max 1 (la : ℕ)) held x ∧
+          ∀ y : ℕ → ℝ, y 0 = x → (∀ i < n, |y (i+1) - y i - 1| ≤ kn.speedBound) →
+            ¬ ∀ i ≤ n, candPlayableK (max 1 (la : ℕ)) held (y i))) := by
+  intro held block n
+  obtain ⟨x,hx,hs|hw⟩ := deferred_test dep la c hk p r k h
+  · obtain ⟨hn,hb,hp,hy⟩ := Gap.shortEntry_forces_stop hk.speedBound_lt_one hs
+    exact ⟨hp,Or.inr ⟨hn,hb,x,hx,hy⟩⟩
+  · refine ⟨?_,Or.inl hw⟩
+    have hn : n ≤ block - (k % block + 1) := by
+      unfold n restartHorizon
+      split
+      · exact min_le_left ..
+      · exact le_rfl
+    rcases c.missed.coe_nonneg.eq_or_lt with he|hm
+    · simpa only [← he,mul_zero] using hw.1
+    exact lt_of_lt_of_le (mul_lt_mul_of_pos_right (Nat.cast_lt.mpr
+      (show n < block - k % block + 1 by omega)) hm) hw.2
 
 def receiverClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
   decide ((outputCheck dep la c hk p r k).minimum = 1)
@@ -894,7 +934,7 @@ theorem entryService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     cases hy : f k <;> simp_all
   have hb := Gap.paid_le_entries K block x wait c.missed.coe_nonneg
     c.discontinuities.coe_nonneg rfl (fun k h =>
-      (deferred_forces_stop dep la c hk p r k h).2.2.1)
+      (deferred_certificate dep la c hk p r k h).1)
   have ha := Gap.entries_le_paid K m d block x wait rfl
   rw [he] at hb ha
   let floor := Gap.optimum m d (callbackClosed ((W p).speaker r)) K

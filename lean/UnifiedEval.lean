@@ -1879,10 +1879,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         if inside && t < out && fresh && last.any (fun prev => k != prev.1+1) then
           consistent := consistent && (reason last k).isNone
         -- The regulator updates lastPlayed before the device deadline check.
-        let pace := match last with
-          | some (i,x,_) => if idx == i+1 then pos-(x+1) else 0
-          | none => 0
-        last := some (idx,pos,pace)
+        let incoming := match last with
+          | some (i,x,_,start) => if idx == i+1 then (pos-(x+1),start) else (0,idx)
+          | none => (0,idx)
+        last := some (idx,pos,incoming)
     if inside && probe.isSome then commands := commands.push (if y < 0 then 0 else 1)
     let mut accepted := false
     if t >= out then
@@ -3345,6 +3345,9 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
   let high := price entries 0
   let mut holes := delivery
   let mut waits := deferrals
+  let cap := refreshCapacity c.missed c.discontinuities d.line.block
+  let mut breakBlock := (stop-1)/d.line.block
+  let mut breaks := s.exitBreak.toNat
   let mut waitCount := 0
   let mut opened := 0.0
   let mut premium := 0.0
@@ -3375,6 +3378,13 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
         missing := true
         if lo == k then holes := rest
     let priorPlay := start < k && ys[k-1]! ≥ 0
+    if priorPlay && mute then
+      let block := (k-1)/d.line.block
+      if block != breakBlock then
+        breakBlock := block
+        breaks := 0
+      breaks := breaks + 1
+      unless breaks ≤ cap do throw "Too many breaks between cache refreshes"
     let mut reopen := false
     if let (lo,hi) :: rest := waits then
       if lo ≤ k && k < hi then
@@ -3382,7 +3392,11 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
         waitCount := waitCount+1
         if lo == k then waits := rest
         let horizon := restartHorizon c.missed c.discontinuities d.line.block k
-        unless 0 < horizon && k%d.line.block+horizon < d.line.block &&
+        -- A repeat restart may be held on the final slot. Even in
+        -- that case it must cover the remainder and one more miss.
+        let remaining := d.line.block - k%d.line.block
+        unless (0 < horizon || (remaining+1).toFloat*c.missed ≤ c.discontinuities) &&
+            k%d.line.block+horizon < d.line.block &&
             horizon.toFloat*c.missed < c.discontinuities do throw "Invalid restart price"
         if !priorPlay then
           reopen := true
@@ -5078,38 +5092,38 @@ private def testResumeFallback (check : Bool → String → IO Unit)
   let no : Float → Bool := fun _ => false
   let ctrl : Playout Float := ⟨1,1⟩
   let guarded : Float → Bool := fun x => 5 ≤ x && x < 6
-  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0,0)) 5
+  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0,0,0)) 5
   check (recovered.2 == some 5 &&
-    candidateFailure 0.25 ctrl 6 (some (0,0,0)) 5 guarded guarded guarded == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0,0)) 5).2 == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0,0)) 5).2 == none)
+    candidateFailure 0.25 ctrl 6 (some (0,0,0,0)) 5 guarded guarded guarded == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0,0,0)) 5).2 == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0,0,0)) 5).2 == none)
     "a retry must land inside both the cached audio and the timing gate"
   check (quadraticRadius (8 : Float) 1 2 10 == 2 && quadraticRadius (8 : Float) 2 0 6 == 3 &&
     quadraticRadius (8 : Float) 0 0 6 == 8 && quadraticRadius (8 : Float) 0 0 0 == 0 &&
     quadraticRadius (1 : Float) 1 2 10 == 1)
     "price marginal delay, with a binding timing gate and zero-price cases"
   let earlierOnly : Float → Bool := fun x => x == 1.25
-  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0,0)) 2
-  check (resumed == (some (2,1.25,0),some 1.25) &&
-      candidateFailure (0.25 : Float) ctrl 2 (some (0,0,0)) 2 allPositions allPositions earlierOnly == none &&
-      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0,0)) 1).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0,0)) 2).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0,0)) 2).2 == some 2)
+  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0,0,0)) 2
+  check (resumed == (some (2,1.25,0,2),some 1.25) &&
+      candidateFailure (0.25 : Float) ctrl 2 (some (0,0,0,0)) 2 allPositions allPositions earlierOnly == none &&
+      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0,0,0)) 1).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0,0,0)) 2).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0,0,0)) 2).2 == some 2)
     "resume from a buffered sample only after a gap and a failed guarded target"
-  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0,0)) 2
+  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0,0,0)) 2
   let recoveredOnly : Float → Bool := fun x => x == 8
   check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
     why recoveredOnly recoveredOnly no == some .timing &&
     why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
-  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0,0)) 2 no recoveredOnly no == some .delivery)
+  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0,0,0)) 2 no recoveredOnly no == some .delivery)
     "continuous playback cannot jump to a buffered but unreachable target"
   check (candidateFailure (0.25 : Float) ctrl (-1) none 2 no no no == some .startup)
     "a target before capture is not a missing network packet"
-  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0,0)) 2
+  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0,0,0)) 2
   check (why allPositions allPositions recoveredOnly == none && rescue.2 == some 8 &&
       why allPositions allPositions no == some .catchup)
     "a failed timing check can be rescued by the second position"
-  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0,0)) 2 allPositions allPositions no ==
+  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0,0,0)) 2 allPositions allPositions no ==
     some .timing) "reject both positions when the timing guard fails at the speed ceiling"
   let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
     none (fun _ k => if k == 2 then none else some .timing) {}
@@ -5124,15 +5138,21 @@ private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := 
   let guard (u m d : Float) := entryGuard u m d 2 4 held base
   check (base 5 && base 6 && !base 7 && !guard 0 1 3 0 none 5 &&
       guard 0 1 3 2 none 5 && guard 0 1 2 0 none 5 && guard 0.5 1 3 0 none 5 &&
-      guard 0 1 3 1 (some (0,4,0)) 5 && !guard 0 0 1 0 none 5 && guard 0 0 0 0 none 5 &&
+      guard 0 1 3 1 (some (0,4,0,0)) 5 && !guard 0 0 1 0 none 5 && guard 0 0 0 0 none 5 &&
       !shortEntry (0 : Float) 1 3 2 4 0 [(0,8),(8,20)] 5)
     "restart pricing respects callback end, tie, speed, ongoing run, free mutes and touching intervals"
   let ctrl : Playout Float := ⟨1,1⟩
-  let last : Option (PlayMemory Float) := some (0,0,0)
+  let last : Option (PlayMemory Float) := some (0,0,0,0)
   check ((playSampleStep 0 ctrl (guard 0 1 3 5 last) 5 last 5).2 == some 4 &&
       candidateFailure 0 ctrl 5 last 5 base base (guard 0 1 3 5 last) base == none &&
       candidateFailure 0 ctrl 5 none 0 base base (guard 0 1 3 0 none) base == some .deferred)
     "try the longer buffered fallback before charging a deferred restart"
+  let carried : Option (PlayMemory Float) := some (4,3,0,0)
+  let localRun : Option (PlayMemory Float) := some (4,3,0,4)
+  check (guard 0 1 4 6 carried 5 && !guard 0 1 4 6 localRun 5 &&
+    !guard 0 1 2 7 localRun 6 && guard 0 1 1 7 localRun 6 &&
+    guard 0 1 4 8 localRun 3 && guard 0 1 4 5 localRun 5)
+    "one recovery from a carried run, price a second start, reset at the callback boundary"
 
 private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
@@ -5192,7 +5212,9 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     (auditGaps c dev ys w (scoreSpeaker 1 line line ys w) 1 [] 0 waits 1).toOption
   check ((reopen hole [(1,2)]).any (fun a => a.waited == 0 && a.waitBound == 0) &&
       (reopen island [(0,1)]).any (fun a => a.waited == 0 && a.waitBound == 1) &&
-      (reopen hole [(3,4)]).isNone &&
+      (reopen hole [(3,4)]).any (fun a => a.waited == 0 && a.waitBound == 1) &&
+      (auditGaps {c with discontinuities := 1} dev hole w
+        (scoreSpeaker 1 line line hole w) 1 [] 0 [(3,4)] 1).toOption.isNone &&
       (reopen (floats [-1,1,2,3,-1,5,-1,7]) [(0,1)]).any (fun a =>
         a.waited == 1 && a.waitBound == 1))
     "deferred beats a short island, ties at break-even and pays when the reopened run survives"
@@ -5471,7 +5493,7 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let controller (x y : Float) :=
     (deriveParams cfg p.lookahead ⟨x,x,x,y,x,x⟩ kn).playout
   let step (ctrl : Playout Float) :=
-    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0,0)) 1).2
+    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0,0,0)) 1).2
   let a := controller 1 1
   let b := controller (1/4) (1/4)
   let changed := controller (1/4) 1
@@ -5491,12 +5513,12 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (regulatedPace (1 : Float) 0 0.25 100) 0.25)
     "feedback, change and speed projections, and both limiting prices"
   let carried : Playout Float := ⟨0.5,0⟩
-  let first := playSampleStep 1 carried (fun _ => true) 2.5 (some (0,0,0)) 1
+  let first := playSampleStep 1 carried (fun _ => true) 2.5 (some (0,0,0,0)) 1
   let second := playSampleStep 1 carried (fun _ => true) 2.25 first.1 2
   let blocked := playSampleStep 1 carried (fun _ => false) 2.25 first.1 2
   let restart := playSampleStep 1 carried (fun _ => true) 3.5 blocked.1 3
-  check (first.1 == some (1,1.25,0.25) && second.1 == some (2,2.375,0.125) &&
-      blocked == (first.1, none) && restart.1 == some (3,3.5,0))
+  check (first.1 == some (1,1.25,0.25,0) && second.1 == some (2,2.375,0.125,0) &&
+      blocked == (first.1, none) && restart.1 == some (3,3.5,0,3))
     "carry the incoming advance across callbacks, reset only on restart"
   check (close (regulationGain (1 : Float)) (1 - ((1 + Float.sqrt 17 -
       2 * Float.sqrt ((1 + Float.sqrt 17) / 2)) / 4)^2) &&
@@ -6176,7 +6198,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- actual receiver must suppress even a proposed play in the missing block.
   let hole := held.insert (0,2)
   let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true w.stop (1,3)
-    none (fun last _ => some (if last == some (0,5,0) then .delivery else .startup)) {}
+    none (fun last _ => some (if last == some (0,5,0,0) then .delivery else .startup)) {}
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
   check (gated.causes.delivery == 3) "classification uses proposals even when authorization fails"
@@ -6532,9 +6554,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let absent : FirstReceipts := ∅
   let receipts := absent.insert (1,0) 0.1
   let demand := demandAt 4 1 4 (0 : Float) kn.maxLat
-  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0,0)) 2 demand
+  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0,0,0)) 2 demand
   let q : Requests Float := (some ⟨(0,0),0⟩,some ⟨(2,2),kn.maxLat⟩)
-  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0,0)) 2 demand == some (q.1,none))
+  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0,0,0)) 2 demand == some (q.1,none))
     "a gap allows a second request at the new command"
   let got (b : Nat) := if b == 2 then some (0.1 : Float) else none
   let onTime := service cfg p 0 (fun _ => 0) got 0.2 q
@@ -7507,6 +7529,8 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let pi := Float.acos (-1)
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
   let timed := timingRate cfg p c pi pairs
+  let refresh := refreshTimingRate cfg p c pi pairs
+  let refreshed := rate * Float.exp maxClockLogRateK * refreshSlot cfg u c
   let uniform := outputRate rate u c
   let interrupted := interruptedRate rate u c
   let smooth := c.roughness * smoothRoughRate cfg p
@@ -7520,8 +7544,14 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let replay := coarseRate rate u drain c z
   let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && slots ≤ timed &&
     0 ≤ skips && skips ≤ full
-  let upper := if usable then min replay timed else replay
+  let upper := if usable then min replay (min timed refresh) else replay
   if usable then
+    unless refresh.isFinite && refresh == refreshed + targetTail + frames &&
+        playbackRateCap c.missed rate ≤ refreshed do
+      throw (IO.userError s!"Invalid callback comparison for {label}")
+    IO.println (s!"{label} Bellman callback output /s {fmtF refreshed 6} " ++
+      s!"break caps {(List.finRange R).map fun r => refreshCapacity c.missed c.discontinuities (cfg.outBlock r)} " ++
+      s!"U {fmtF refresh 6} saved {fmtF (max 0 (timed-refresh)) 6}")
     unless interrupted ≥ 0 && smooth ≥ 0 && smooth.isFinite &&
         gross == min uniform (interrupted + smooth) && 0 ≤ slots && slots ≤ gross do
       throw (IO.userError s!"Invalid output comparison for {label}")

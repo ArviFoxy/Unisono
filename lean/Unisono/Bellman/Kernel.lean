@@ -677,6 +677,29 @@ def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
+/-- A callback may end a carried run and one new run. The earliest
+second local start could occur at offset two. Check whether the
+receiver would wait even then. -/
+def refreshCapacity (m d : K) (block : Nat) : Nat :=
+  if AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
+  then min 2 block else block
+
+/-- A break replaces one slot's mute or roughness charge. Reserve its
+excess for each possible break, allowing different device block sizes. -/
+def refreshSlot (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K) : K :=
+  let a := sMax c.missed (stepPrice cfg.rate u c)
+  let extra := sMax s0 (sSub c.discontinuities a)
+  let share := fun r => sDiv
+    (sMul extra (AlgScalar.ofNat (refreshCapacity c.missed c.discontinuities (cfg.outBlock r))))
+    (AlgScalar.ofNat (cfg.outBlock r))
+  sAdd a ((List.finRange R).foldr (fun r b => sMax (share r) b) s0)
+
+def refreshTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) : K :=
+  let fixed := sMul (sMul cfg.rate (sExp maxClockLogRateK)) (refreshSlot cfg p.knobs.speedBound c)
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
+
 end Timing
 
 /-- The one-time charge is divided by the scoring horizon. The input

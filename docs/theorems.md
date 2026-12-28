@@ -1226,12 +1226,25 @@ applies separately to both possible starts. It uses neither future
 arrivals nor a prediction of the next callback. An ongoing run has a
 different break price and bypasses the test.
 
-[`deferred_forces_stop`](../lean/Unisono/Bellman/Availability.lean)
-recovers such a position from each actual deferral. For any
+[`deferred_certificate`](../lean/Unisono/Bellman/Availability.lean)
+separates the cache barrier from a wait for refresh. In the barrier case, for any
 speed-feasible continuation from that position with the same cache,
 `Gap.rejectedEntry_regret` gives a lower bound D − nM on the binary
 regret of starting. Its horizon includes the forced stop. Waiting
 has zero regret for that particular play/mute comparison.
+
+After a run started in this callback breaks, the receiver can wait
+until the next callback. Let L count the remaining slots including
+this one. In a comparison of one more run with waiting, the saving
+ranges from M − D for one play followed by a break to LM for an
+uninterrupted suffix. The largest regrets of starting and waiting
+are max(0, D − M) and LM respectively.
+[`repeat_entry_regret`](../lean/Unisono/Bellman/Refresh.lean) proves
+the smaller worst regret for the receiver's decision when the cache
+test allows that candidate. The test waits if D > M and (L + 1)M ≤ D.
+It can defer even the final slot. This comparison prices only misses
+and breaks. The receiver stores the start index of the current run
+alongside its last position and pace.
 
 An actual deferral can change the next position. Reopen deferred
 slots entered from silence along the recorded history. Charge the
@@ -1556,7 +1569,7 @@ one speaker and a positive miss price. The decision losses still use
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
-| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver` | At each handover, deduct settled continuous roughness from the capped price and reoptimize both continuation problems. These deductions telescope. The long-run charge is bounded by `q × smoothRoughRate`. The initial, sender and residual continuation losses remain open. |
+| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver_refresh` | At each handover, deduct newly settled continuous roughness and the service cost above the compulsory callback floor from each policy's own capped price. Reoptimize both continuations. The deductions telescope. The initial, sender and residual continuation losses remain open. |
 | `Bellman.avg_eq_prefix` and `Bellman.excess_le_prefix_forecasts` | The long-run comparison under `unifiedMeasure` needs only a finite sum of sender forecast charges and intervening decisions at each horizon. |
 
 The infimum ranges over complete admissible policies before expectation.
@@ -2228,15 +2241,39 @@ uses the actual controller without assuming a delivery fraction.
 `timingRate` adds this reduced output charge, `timingFrameRate` and
 the tracking tail at z = G² once each.
 
+For a device block of B slots, if D > M and (B − 1)M ≤ D, even the
+earliest possible second start in the block would wait. A block may
+end an incoming run and one new run.
+[`breaks_prefix_rate`](../lean/Unisono/Bellman/Refresh.lean) bounds
+the count over K slots by K min(2,B)/B + 2 in this region. Outside
+it the comparison permits a break every slot. With J the maximum
+weighted roughness per slot, a break replaces the ordinary allowance
+A = max(M,J). Only max(0,D − A) is added per break.
+[`controller_le_refreshTimingRate`](../lean/Unisono/Bellman/Timing.lean)
+combines the largest per-slot allowance across speakers with the same
+frame and tracking charges. The two extra breaks disappear in the
+long-run rate.
+
+Let P be the per-slot allowance above and V the maximum device frame
+rate. [`receiverDebit_limsup_refresh_le`](../lean/Unisono/Bellman/Receiver.lean)
+charges at most V(P + M) for the receiver term removed from
+`betweenLoss` across all handovers. The extra VM pays for skipped
+source frames. This is a coarse alternative to the sum of weighted
+smooth roughness and service excess. The proof takes the smaller
+charge. It pays for startup and the last partial callback once per
+horizon. The timing bound on the whole controller accounts for
+skips within the source-frame charge, so these two bounds must
+never be added.
+
 The output charge alone can now fall below the cost of silence.
 For each applied credit b it still allows at least V m − v b, and
 the frame charge allows at least V (m + b). Since V ≥ v, their sum
 is at least 2 V m. The replay threshold also allows a muted output
 and a skipped source on every tick.
 [`twice_silence_le_upper`](../lean/Unisono/Bellman/Timing.lean)
-proves that the smaller of the replay and timing rates is at least
+proves that the least of the replay, timing and callback rates is at least
 twice the cost of silence for every weight vector with one or more
-speakers. These two formulas give a **coarse finiteness bound**.
+speakers. These formulas give a **coarse finiteness bound**.
 
 ### Crediting actual playback
 
@@ -2252,7 +2289,7 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart rate and the two analytic rates before subtracting the
+the restart rate and the three analytic rates before subtracting the
 comparator floor. Separately, `commandRate_eq` keeps the other four
 costs on the original playback and charges restarts at their actual
 cost. It gives an equivalent formula for the controller's cost, so

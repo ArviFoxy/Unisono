@@ -90,8 +90,8 @@ private theorem regulatedPace_eq (u g v e : ℝ) :
   rfl
 
 private theorem accepted_change {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y) :
+    {x y v target : ℝ} {k first : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,first)) (k+1)).2 = some y) :
     y-(x+1)-v = regulatedPace u ctrl.gain v (target-(x+1)) - v := by
   simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hstep
   split at hstep
@@ -175,8 +175,8 @@ nominal one-step Bellman comparison. The alternative may use the true
 position. It must obey the same speed and change limits. This statement
 does not price a rejection, a restart or a revision to the continuation. -/
 theorem receiver_step_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    {x y v target : ℝ} {k first : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,first)) (k+1)).2 = some y)
     (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired w : ℝ)
     (hw : |v+w| ≤ u) (hd : |w| ≤ ctrl.gain * (u+u)) :
     let g := ctrl.gain
@@ -203,8 +203,8 @@ optimum. The price separates error in the decentralized target from
 violations of the pace and change limits. A rejected step is covered
 by the playback accounting instead. -/
 theorem receiver_step_limit_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    {x y v target : ℝ} {k first : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,first)) (k+1)).2 = some y)
     (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired : ℝ) :
     let g := ctrl.gain
     let state := (desired-(x+1),v)
@@ -459,17 +459,21 @@ def receiverDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
           (settledService c w f b n - callbackValue dep c n p)) /
             ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
 
+omit [DecidableEq H] pop in
+private theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
+    w.accruedOutputs (settledSmooth w f b) T ≤ w.accruedOutputs (w.roughnessCost f) T := by
+  refine output_mono w (fun r k => (settledSmooth_le w f b r k).trans ?_) _
+  unfold smoothRoughness
+  split
+  · exact le_rfl
+  · exact zero_le
+
 theorem receiverDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
     receiverDebit dep la c L n b τ ≤ price dep la c L n τ.val := by
   refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right ?_ _)
   let w := unifiedWorld dep p
   let f := τ.val.plays w la
-  have h : w.accruedOutputs (settledSmooth w f b) n ≤ w.accruedOutputs (w.roughnessCost f) n := by
-    refine output_mono w (fun r k => (settledSmooth_le w f b r k).trans ?_) _
-    unfold smoothRoughness
-    split
-    · exact le_rfl
-    · exact zero_le
+  have h := settled_rough_le w f b n
   change _ ≤ w.accruedCost f c n
   rw [World.accruedCost,add_assoc (_ + _ + _ + _)]
   exact add_le_add (le_add_left (mul_le_mul_right h _)) ((tsub_le_self ..).trans
@@ -632,6 +636,83 @@ theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
     ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
       (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)) le_rfl))
 
+section Callback
+
+local notation "prices" => EvalWeights.ofWeights c
+local notation "burst" => (2 * max (0 : ℝ) ((c.discontinuities : ℝ) -
+  max (c.missed : ℝ) (stepPrice dep.rate kn.speedBound prices)))
+local notation "early" => refreshStartup dep c kn.speedBound
+local notation "unitBill" => (ENNReal.ofReal
+  (refreshSlot (AlgConfig.ofDeployment dep) kn.speedBound prices) + (c.missed : ℝ≥0∞))
+local notation "callbackDebit" => (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) * unitBill)
+
+include hk in
+private theorem settled_refresh_le (p : UnifiedSpace H R) (b : ℕ) (T : Time) :
+    let w := unifiedWorld dep p
+    let f := (S).plays w la
+    c.roughness * w.accruedOutputs (settledSmooth w f b) T +
+      (settledService c w f b T - callbackValue dep c T p) ≤
+    (preCaptureCost dep early p + ENNReal.ofReal burst) + unitBill * sampleBudget dep T := by
+  intro w f
+  refine le_trans (add_le_add (mul_le_mul_right (settled_rough_le w f b T) _)
+    ((tsub_le_self ..).trans (settledService_le c w f b T))) ?_
+  have hn (i : ℕ) (h : w.source.capture i < T) : i < sampleBudget dep T :=
+    Nat.cast_lt.mp ((unifiedWorld_capture_lt_bound dep p h).trans_le (Nat.le_ceil _))
+  have h := refresh_outputs_le dep la c hk p T hn (q := 0) le_rfl
+  simp only [add_zero, ENNReal.ofReal_coe_nnreal] at h
+  rw [serviceCost, ← add_assoc]
+  refine h.trans ?_
+  have hs := sum_le_sum (s := univ) (fun r _ => mul_le_mul_right
+    (Nat.cast_le (α := ℝ≥0∞) |>.mpr (neverPlayed_le (f r) (sampleBudget dep T))) (c.missed : ℝ≥0∞))
+  refine (add_le_add le_rfl (mul_le_mul_right hs _)).trans ?_
+  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc (R : ℝ≥0∞)⁻¹]
+  refine (add_le_add le_rfl (mul_le_mul_left (ENNReal.inv_mul_le_one _) _)).trans_eq ?_
+  rw [one_mul, add_mul]
+  ac_rfl
+
+/-- Bound the telescoped receiver term of 'betweenLoss' without assuming
+any realized delivery rate. Charge source skips separately. The startup
+and last partial callback are paid just once for the entire horizon. -/
+theorem receiverDebit_limsup_refresh_le (B : ℕ → ℕ) :
+    limsup (fun j => receiverDebit dep la c L j (B j) (live dep la c hk)) atTop ≤
+      callbackDebit := by
+  have h := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
+    (fun p t => (preCaptureCost dep early p + ENNReal.ofReal burst) +
+      unitBill * sampleBudget dep t) tendsto_natCast_atTop_atTop
+    (obs := fun j p => let w := unifiedWorld dep p
+                       let f := (S).plays w la
+                       min (cap dep c L) ((c.roughness * w.accruedOutputs
+                         (settledSmooth w f (B j)) j +
+                         (settledService c w f (B j) j - callbackValue dep c j p)) /
+                           ENNReal.ofReal (j : ℝ)))
+    (e := fun _ => 0) (Eventually.of_forall fun p j => by
+      rw [add_zero]
+      exact (min_le_right ..).trans
+        (ENNReal.div_le_div_right (settled_refresh_le dep la c hk p (B j) j) _))
+  simp only [limsup_const,add_zero,lintegral_add_right _ measurable_const,
+    lintegral_const, measure_univ, mul_one] at h
+  exact h.trans (budget_rate dep
+    (ENNReal.add_ne_top.mpr ⟨preCaptureMean_ne_top dep _,ENNReal.ofReal_ne_top⟩)
+    (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,ENNReal.coe_ne_top⟩))
+
+/-- A finite price for the receiver component of the policy comparison.
+The optimization over residual decisions is still present. -/
+theorem excess_le_receiver_refresh {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        serviceExcessRate dep la c (kn := kn)) callbackDebit) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_receiver dep la c l j hk)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (le_min (receiverDebit_limsup_le dep la c l hk _) (receiverDebit_limsup_refresh_le dep la c l hk _)))
+
+end Callback
+
 /-- An unconditional comparison with every admissible network policy.
 The missed and interruption term deducts the common callback value
 before integration. The residual optimizations remain open. -/
@@ -642,12 +723,8 @@ theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn))) atTop := by
-  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
-    (Eventually.of_forall fun l => ?_))
-  refine (limsup_le_limsup (Eventually.of_forall fun j =>
-    decisionLosses_le_receiver dep la c l j hk)).trans ?_
-  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
-    (receiverDebit_limsup_le dep la c l hk _))
+  exact (excess_le_receiver_refresh dep la c hk hτ).trans
+    (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..)))
 
 /-- Retain a single residual continuation loss per handover. Replace
 only its companion sender decision with the paired price estimate. -/
