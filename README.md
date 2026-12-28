@@ -502,6 +502,18 @@ is the amount restored in the window accounting to cover the full
 transition. The [sender comparison](docs/theorems.md#recovering-from-a-stalled-deadline)
 explains why a forecast win can still lose on actual playback.
 
+Use `--price-epoch N` to test a single noninitial timer commitment.
+The alternative keeps the descent limit and takes the joint proposal
+before switching fees. Both runs use the same world and resume normal
+control after that event. In `EpochPrice`, `predictedPerSpeakerSec`
+compares the feasible commands using the sender's forecast plus the
+ordinary switching charge. A positive value favors the proposal.
+`gainPerSec` uses all six realized costs over the scored window.
+The forecast and realized average can cover different lengths of time.
+Include unchanged and absent decisions with zero gain in averages.
+The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
+explains what a paired replay can tell us about the Bellman comparison.
+
 `baseMs` shows the result of that first choice, `rawMs` includes the
 search over intermediate deadlines, and `chosenMs` includes the limit
 on how fast a buffer can drain. A zero `jumpPrice` can mean a proposed

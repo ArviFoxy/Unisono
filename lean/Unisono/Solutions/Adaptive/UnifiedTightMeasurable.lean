@@ -2,6 +2,7 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Unisono.Solutions.Adaptive.UnifiedTightAlgorithm
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 /-!
 # Borel Measurability and Complete `UnifiedCompared` Membership of `unifiedTightSolution`
@@ -2289,6 +2290,42 @@ private theorem measurable_speakerEdgesKnown (cfg : AlgConfig H R ℝ)
     (measurable_option_isSome (measurable_lookupEdge (he.comp measurable_fst)
       ((Measurable.of_discrete (f := cfg.host)).comp measurable_snd)))
 
+private theorem measurable_windowForecast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
+    {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
+    (hed : Measurable edges) (ht : Measurable tgt) (hr : Measurable rounds) :
+  let winS : β → Fin R → AlgSpeakerStats ℝ := fun x r =>
+    sumWindowStats p.knobs.latGrid
+      ((rounds x).map fun rnd => assocGet rnd r (AlgSpeakerStats.empty p.knobs.latGrid))
+  (∀ r, Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (winS x r)) ∧
+    (∀ r, Measurable fun x => chooseBayesErm cfg p (edges x) (tgt x) (winS x) r) := by
+  intro winS
+  have hprob : ∀ r : Fin R, Measurable fun x =>
+      speakerMissFactor cfg p (edges x) (tgt x) r (winS x r) := fun r =>
+    measurable_speakerMissFactor cfg p r hed ht
+      (measurable_sumWindowStats p.knobs.latGrid
+        (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+          (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) hr))
+  have hLnew : ∀ r : Fin R, Measurable fun x =>
+      chooseBayesErm cfg p (edges x) (tgt x) (winS x) r := by
+    intro r
+    have hcore := measurable_chooseBayesErm_core (max 1 p.knobs.latGrid) p.knobs.maxLat
+      (forecastMissPrice cfg p) p.weights ht hprob r
+    convert hcore using 1
+    funext x
+    unfold chooseBayesErm chooseTableLevels chooseIndexedLevels bestForAux bestAnchorAux anchorScoreAux spkCostAux
+    by_cases hsy : AlgScalar.le p.weights.sync s0 = true
+    · simp only [hsy, ↓reduceIte]
+    · simp only [hsy]; rfl
+  exact ⟨hprob,hLnew⟩
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_drainFloor (p : DerivedParams ℝ) {prevLevels : β → List (Fin R × ℝ)}
+    (hpl : Measurable prevLevels) (r : Fin R) : Measurable fun x => drainFloor p (prevLevels x) r := by
+  unfold drainFloor
+  refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))
+  exact (measurable_assocGet hpl (measurable_const (a := r)) measurable_const).min measurable_const
+
 private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {rounds : β → List (List (Fin R × AlgSpeakerStats ℝ))}
@@ -2310,23 +2347,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
     simp only [probeRenewal, probeRenewalAt, Bool.cond_eq_ite]
     exact measurable_cond' (measurable_speakerEdgesKnown cfg hed)
       (measurable_const.mul (measurable_const.div hslow)) measurable_const
-  have hprob : ∀ r : Fin R, Measurable fun x =>
-      speakerMissFactor cfg p (edges x) (tgt x) r (winS x r) := fun r =>
-    measurable_speakerMissFactor cfg p r hed ht
-      (measurable_sumWindowStats p.knobs.latGrid
-        (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
-          (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) hr))
-  have hLnew : ∀ r : Fin R, Measurable fun x =>
-      chooseBayesErm cfg p (edges x) (tgt x) (winS x) r := by
-    intro r
-    have hcore := measurable_chooseBayesErm_core (max 1 p.knobs.latGrid) p.knobs.maxLat
-      (forecastMissPrice cfg p) p.weights ht hprob r
-    convert hcore using 1
-    funext x
-    unfold chooseBayesErm chooseTableLevels chooseIndexedLevels bestForAux bestAnchorAux anchorScoreAux spkCostAux
-    by_cases hsy : AlgScalar.le p.weights.sync s0 = true
-    · simp only [hsy, ↓reduceIte]
-    · simp only [hsy]; rfl
+  obtain ⟨hprob,hLnew⟩ := measurable_windowForecast cfg p hed ht hr
   let gN := max 1 p.knobs.latGrid
   let LoldOf : β → Fin R → ℝ := fun x => previousGrid p (prevLevels x)
   have hLold : ∀ r : Fin R, Measurable fun x => LoldOf x r := fun r =>
@@ -2401,10 +2422,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
   have hfnRaw : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHystRaw cfg p (edges x) (tgt x) (winS x) (prevLevels x) r :=
     measurable_refineLevels cfg p hrenew hpl hprob ht hLnew hfnBase hLold
-  have hdownFloor (r : Fin R) : Measurable fun x => drainFloor p (prevLevels x) r := by
-    unfold drainFloor
-    refine measurable_const.max (measurable_const.min (Measurable.sub ?_ measurable_const))
-    exact (measurable_assocGet hpl (measurable_const (a := r)) measurable_const).min measurable_const
+  have hdownFloor := measurable_drainFloor p hpl
   have hfn : ∀ r : Fin R, Measurable fun x =>
       chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r := fun r => by
     have heq : (fun x => chooseLevelsHyst cfg p (edges x) (tgt x) (winS x) (prevLevels x) r)
@@ -2424,6 +2442,48 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
     (measurable_from_prod_countable_left
       (f := fun q : β × Fin R =>
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
+
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+  (decisionHistory decisionStats timerProposal timerGain timerRows)
+
+/-- Both sides of the priced comparison are functions of the retained
+states. The replay does not inspect the next feedback or switch time. -/
+theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      timerGain cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) := by
+  have hfst : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1 := measurable_fst
+  have hsnd : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2 := measurable_snd
+  have h₁ := measurable_algState_g5.comp hfst
+  have h₂ := measurable_algState_g5.comp hsnd
+  have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
+  have ht : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
+  have hi : Measurable fun x : AlgState H R ℝ => x.epochId :=
+    measurable_algState_g4.snd.snd.snd.snd.fst
+  have hr : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => decisionHistory x.1 x.2 :=
+    measurable_cond' ((Measurable.of_discrete (f := fun i : ℕ × ℕ => i.1 != i.2)).comp
+      ((hi.comp measurable_fst).prodMk (hi.comp measurable_snd))) h₂.snd.fst
+      (measurable_list_cons h₁.fst h₁.snd.fst)
+  obtain ⟨hprob,hbest⟩ := measurable_windowForecast cfg p he ht hr
+  have hl : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1.levels := h₁.snd.snd.fst
+  have hp : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2 := by
+    simp only [timerProposal, timerRows, chooseBayesErmList_getD_eq]
+    refine measurable_list_map' (measurable_snd.prodMk ?_) measurable_const
+    refine measurable_from_prod_countable_left fun r => ?_
+    exact measurable_cond' (measurable_bool_or (measurable_prevEmpty hl) measurable_const)
+      (hbest r) ((hbest r).max (measurable_drainFloor p hl r))
+  let score := fun x : AlgState H R ℝ × AlgState H R ℝ => fun l : List (Fin R × ℝ) =>
+    let y := fun r => assocGet l r (0 : ℝ)
+    evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p x.2.edges x.2.lastTarget r
+      (decisionStats p x.1 x.2 r)) x.2.lastTarget y + jumpThreshold cfg p x.1.levels y
+  have hs {l : AlgState H R ℝ × AlgState H R ℝ → List (Fin R × ℝ)} (hm : Measurable l) :
+      Measurable fun x => score x (l x) := by
+    have hy (r : Fin R) : Measurable fun x => assocGet (l x) r (0 : ℝ) :=
+      measurable_assocGet hm measurable_const measurable_const
+    exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_jumpThreshold cfg p hl hy)
+  simp only [timerGain, timerRows, evalBayesErmScoreList_eq]
+  exact ((hs h₂.snd.snd.fst).sub (hs hp)).div_const _
 
 private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
@@ -4444,6 +4504,13 @@ theorem measurable_tightState [WorldPrior ℝ] [DecidableEq H] [Countable H] [Me
       runTightHost cfg tp h (v.map toAlgEvent) :=
   measurable_fst.comp ((measurable_runHostStep cfg tp h).comp
     (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id))
+
+/-- The three discrete fields that identify a noninitial timer
+commitment. No assumptions on the law of the local view are needed. -/
+theorem measurable_roundFields [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] :
+    Measurable fun s : AlgState H R ℝ => (s.epochCap, s.levels.length, s.switchFrame) :=
+  measurable_algState_g4.snd.snd.snd.snd.snd.prodMk
+    ((measurable_list_length measurable_algState_g5.snd.snd.fst).prodMk measurable_algState_g6.snd)
 
 /-- The actual command used to price arrivals, including a possible
 command change at the current event. -/

@@ -318,24 +318,31 @@ theorem switchCharge_bounds (m z : UnifiedSpace H R → ℝ)
     ENNReal.ofReal_le_ofReal (switchError_bounds (hm p) (z p)).1) le_rfl, tsub_le_self⟩
 
 omit [Fintype H] [DecidableEq H] pop in
-/-- The excess from using a nonnegative forecast is at most its
-scale. The comparison uses both signs of the posterior. -/
-theorem switchCharge_le (m z : UnifiedSpace H R → ℝ)
+/-- A decision that occurs only on some histories need only pay for
+its confidence on those histories. Keep both signs of the posterior. -/
+theorem switchCharge_le_expected (m z : UnifiedSpace H R → ℝ)
     (hm : ∀ p, 0 ≤ m p) (hi : Integrable z unifiedMeasure)
-    {budget : ℝ} (hb : 0 ≤ budget) (h : ∀ p, m p ≤ budget) :
-    switchCharge m z ≤ ENNReal.ofReal (∫ p, z p ∂unifiedMeasure) + ENNReal.ofReal budget := by
+    {budget : UnifiedSpace H R → ℝ} (hb : ∀ p, 0 ≤ budget p) (h : ∀ p, m p ≤ budget p) :
+    switchCharge m z ≤ ENNReal.ofReal (∫ p, z p ∂unifiedMeasure) +
+      ∫⁻ p, ENNReal.ofReal (budget p) ∂unifiedMeasure := by
   rw [signed_mean hi, switchCharge, tsub_le_iff_right, add_right_comm]
   refine le_trans ?_ (add_le_add (tsub_le_iff_right.mp le_rfl) le_rfl)
   have hpos : AEMeasurable (fun p => ENNReal.ofReal (max 0 (z p))) unifiedMeasure :=
     ENNReal.measurable_ofReal.comp_aemeasurable
       ((integrable_const (0 : ℝ)).sup hi).aemeasurable
-  have hc : ENNReal.ofReal budget =
-      ∫⁻ _ : UnifiedSpace H R, ENNReal.ofReal budget ∂unifiedMeasure := by simp
-  rw [hc, ← lintegral_add_left' hpos]
+  rw [← lintegral_add_left' hpos]
   refine lintegral_mono fun p => ?_
-  rw [← ENNReal.ofReal_add (le_max_left ..) hb]
+  rw [← ENNReal.ofReal_add (le_max_left ..) (hb p)]
   exact ENNReal.ofReal_le_ofReal ((switchError_bounds (hm p) (z p)).2.trans
-    (max_le (add_nonneg (le_max_left ..) hb) (add_le_add (le_max_right ..) (h p))))
+    (max_le (add_nonneg (le_max_left ..) (hb p)) (add_le_add (le_max_right ..) (h p))))
+
+omit [Fintype H] [DecidableEq H] pop in
+theorem switchCharge_le (m z : UnifiedSpace H R → ℝ)
+    (hm : ∀ p, 0 ≤ m p) (hi : Integrable z unifiedMeasure)
+    {budget : ℝ} (hb : 0 ≤ budget) (h : ∀ p, m p ≤ budget) :
+    switchCharge m z ≤ ENNReal.ofReal (∫ p, z p ∂unifiedMeasure) + ENNReal.ofReal budget := by
+  simpa only [lintegral_const, measure_univ, mul_one] using
+    switchCharge_le_expected m z hm hi (budget := fun _ => budget) (fun _ => hb) h
 
 omit [Fintype H] [DecidableEq H] pop in
 theorem switchCharge_zero (z : UnifiedSpace H R → ℝ) (hi : Integrable z unifiedMeasure) :

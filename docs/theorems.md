@@ -1096,6 +1096,59 @@ Here `waitRate` is the long-run rate of the waiting allowances. This
 bounds the error of the accounting. Comparing complete policies still
 requires pricing how their decisions change later states.
 
+#### Selecting a delay at a sender timer
+
+[`Timer.actions`](../lean/Unisono/Bellman/Timer.lean) recovers the
+issued and alternative wire actions from the same local timer view.
+The alternative uses the joint grid proposal with the existing descent
+limit. It replaces levels only in sync packets that passed the gate.
+If no timer commits between consecutive handovers, the observation is
+empty. The comparison fixes the run before this decision. It searches
+over admissible whole policies that retain its effective transition or
+issue the alternative. Later choices can change in both searches.
+
+For a fixed pair let d be the clipped six-cost difference, positive when
+the alternative saves cost. Write z and r for its conditional means given
+the full local timer history and the two retained sender states. Let y be
+the score difference from `timerGain`, which sees only those states.
+The value of taking a positive signal q on a fixed pair is the integral
+of d over the event q > 0. Ties keep the current action.
+
+[`Timer.selection_split`](../lean/Unisono/Bellman/Timer.lean) proves
+that the value lost by using y instead of z is exactly
+
+```text
+E[ |z| × 1{z and r choose differently} ]
++ E[ |r| × 1{r and y choose differently} ].
+```
+
+The first term is at most half the root mean square distance between
+the two conditional means. The sum is at most the average absolute
+realized gain on disagreements between d and y. These expectations
+use the full prior. Choosing between entire continuations given a local
+observation is a relaxation. Other hosts may lack that observation.
+The native replay follows the ordinary algorithm after one replacement,
+including the change to the sender's stored levels. It measures a single
+pair. In particular a changed internal level can leave the current wire
+action unchanged. A sample average cannot certify the two policy searches.
+
+[`Timer.loss_le_between`](../lean/Unisono/Bellman/Timer.lean) places
+the cost of fixing this choice inside `betweenLoss`. The receiver already
+pays for settled service and continuous changes of pace. To avoid counting
+them twice, `parts_loss` restores the difference between the two searches
+with and without this debit. `pair_selection` caps the forecast charge
+by the value of the retained-state decision. `excess_le_timer` uses the
+result after taking the continuation infima and suprema.
+
+For B handovers let N = B × block duration / round duration.
+`active_time` bounds the number of commitments by N on every path.
+Budgeting α / N of exposure per commitment costs at most
+α × miss price × sample rate above the original residual, uniformly
+in the horizon and comparison cap. At B = 0 the exposure is zero.
+This bounds the additional error of the pricing formula. It leaves
+the posterior gains, other decisions and sustained playback savings
+to be bounded.
+
 #### What the receiver can predict
 
 [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces

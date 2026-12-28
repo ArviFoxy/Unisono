@@ -398,19 +398,45 @@ def decisionStats (p : DerivedParams K) (old st : AlgState H R K) (r : Fin R) :=
 def committed (old st : AlgState H R K) : Bool :=
   !st.levels.isEmpty && (old.levels.isEmpty || st.switchFrame != old.switchFrame)
 
+/-- The sender's noninitial commitment on a completed round. A target
+change at a capture or a newly received clock reply cannot qualify. -/
+def timerCommitted (old st : AlgState H R K) : Bool :=
+  decide (old.epochCap < st.epochCap) && !old.levels.isEmpty && committed old st
+
+def timerRows [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) : List (List K) :=
+  (List.finRange R).map fun r =>
+    speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
+
 /-- Alternative action at a single sender timer commitment. Use the
 joint forecast minimizer before the switching fee, retaining the live
 fractional descent constraint. Only the completed round and the prior
 command are used. No other timer or capture is rescheduled. -/
 def timerProposal [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) : List (Fin R × K) :=
-  let rows := (List.finRange R).map fun r =>
-    speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
-  let best := chooseBayesErmList cfg p rows st.lastTarget
+  let best := chooseBayesErmList cfg p (timerRows cfg p old st) st.lastTarget
   (List.finRange R).map fun r =>
     let x := best.getD r.val s0
     (r, if old.levels.isEmpty || allowDownwardJump cfg p then x
         else sMax x (drainFloor p old.levels r))
+
+/-- Predict a *difference* per speaker-second on the two feasible
+commands, including the downward limiter. Use the same forecast and
+switching price for both. Positive favors changing the issued command.
+The subsequent playback, including roughness, is scored separately. -/
+def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
+  let rows := timerRows cfg p old st
+  let price (lv : List (Fin R × K)) :=
+    let x := fun r => assocGet lv r s0
+    sAdd (evalBayesErmScoreList cfg p rows st.lastTarget ((List.finRange R).map x))
+      (jumpThreshold cfg p old.levels x)
+  sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
+
+/-- Only predicted disadvantages support retaining the issued action.
+Bound confidence by the price of a full second of missed outputs. -/
+def timerMargin (missRate gain : K) : K :=
+  sMax s0 (sMin missRate (sNeg gain))
 
 /-- At a noninitial timer commitment the only messages carrying the new
 levels are the already gated sync packets. Keep the previous schedule,

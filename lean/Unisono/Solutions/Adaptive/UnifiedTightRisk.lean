@@ -589,7 +589,7 @@ private theorem handoverStep_eq (p : UnifiedSpace H R) (n : ℕ) :
   · exact le_of_not_gt fun h => (Nat.not_succ_le_self b)
       (hb.ge.trans ((hm h).trans hx.le))
 
-private theorem measurable_handoverStep :
+theorem measurable_handoverStep :
     Measurable fun p => handoverStep dep la c hk p b := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩

@@ -455,7 +455,7 @@ theorem common_view (b : ℕ) {τ : Policy dep la c kn} (h : before dep la c hk 
 def afterAction (b : ℕ) (π τ : Policy dep la c kn) : Prop :=
   before dep la c hk b τ ∧ agrees dep la c hk b τ π
 
-private theorem handover_strict (p : UnifiedSpace H R) :
+theorem handover_strict (p : UnifiedSpace H R) :
     StrictMono (handoverStep dep la c hk p) := by
   let σ := unifiedTightSolution dep la c kn
   let w := unifiedWorld dep p
@@ -469,7 +469,7 @@ private theorem handover_strict (p : UnifiedSpace H R) :
   exact fun _ _ hij => lt_of_not_ge fun h =>
     hij.not_ge ((eq _).ge.trans ((mono h).trans (eq _).le))
 
-private theorem next_after (b : ℕ) {τ : Policy dep la c kn}
+theorem next_after (b : ℕ) {τ : Policy dep la c kn}
     (h : before dep la c hk (b+1) τ) :
     afterAction dep la c hk b (live dep la c hk) τ := by
   exact ⟨⟨fun p j hj => h.1 p j

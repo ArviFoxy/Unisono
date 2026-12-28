@@ -224,7 +224,7 @@ theorem memory_mse (π τ : Policy dep la c kn) (f : Prediction dep la c hk b)
   readout_mse dep la c hk b (difference_memLp dep la c L n π τ) f hf
 
 omit [DecidableEq H] [Fintype H] pop in
-private theorem mean_le_rms (x : UnifiedSpace H R → ℝ) (h : MemLp x 2 unifiedMeasure) :
+theorem mean_le_rms (x : UnifiedSpace H R → ℝ) (h : MemLp x 2 unifiedMeasure) :
     (∫ p, x p ∂unifiedMeasure) ≤ Real.sqrt (∫ p, x p ^ 2 ∂unifiedMeasure) := by
   let a := ∫ p, x p ∂unifiedMeasure
   have hx := h.integrable (by norm_num)

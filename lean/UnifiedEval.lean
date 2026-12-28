@@ -3528,12 +3528,12 @@ inductive PriceRequest where
   deriving BEq
 
 inductive SenderChoice where
-  | levels (issued proposed : List Float)
+  | levels (issued proposed : List Float) (gain margin : Float)
   | admission (ready : Bool) (radius margin : Float)
   deriving BEq
 
 def SenderChoice.changed : SenderChoice → Bool
-  | .levels issued proposed => issued != proposed
+  | .levels issued proposed .. => issued != proposed
   | .admission .. => true
 
 /-- Log the decision independently of its outcome. The physical time is
@@ -3691,13 +3691,16 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let mut st := issued
     let mut act := action
     if request.isSome && h == cfg.sender && request == some (.epoch issued.epochId) &&
-        states[h].epochId != issued.epochId &&
-        !states[h].levels.isEmpty && committed states[h] issued then
+        timerCommitted states[h] issued then
       unless obs matches .timer do throw "An epoch changed outside a timer"
       unless visit.isNone do throw "Sender committed the same epoch twice"
       let levels := timerProposal cfg params states[h] issued
+      let predicted := timerGain cfg params states[h] issued levels
+      let margin := timerMargin (params.weights.missed*cfg.rate) predicted
+      unless predicted.isFinite && 0 ≤ margin && margin ≤ params.weights.missed*cfg.rate &&
+          (issued.levels != levels || predicted == 0) do throw "Invalid timer forecast"
       visit := some (⟨t,issued.capCount,
-        .levels (issued.levels.map Prod.snd) (levels.map Prod.snd)⟩ : DecisionVisit)
+        .levels (issued.levels.map Prod.snd) (levels.map Prod.snd) predicted margin⟩ : DecisionVisit)
       if takeProposal then
         (st,act) := useTimerProposal levels issued action
     if let some (.admission block speaker) := request then
@@ -3823,7 +3826,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw s!"No sender schedule after handover {b}"
       if windows && w.inside t then
         if let .cap b := ev then prices := prices.insert b st.levels
+      unless timerCommitted states[h] st ==
+          (states[h].epochId != st.epochId && !states[h].levels.isEmpty && committed states[h] st) do
+        throw "Epoch and capture counters disagree at a timer commitment"
       if st.epochId != states[h].epochId then
+        unless st.epochCap == states[h].capCount && states[h].epochCap < st.epochCap &&
+            params.knobs.ermRoundDur ≤ (st.epochCap-states[h].epochCap).toFloat*cfg.blockDur do
+          throw "A sender round closed without its capture budget"
         epochs := pushBounded (max 1 params.knobs.ermWindow + 1) st.epochCap epochs
       if committed states[h] st then
         -- Compare with the most recent capture only after stepHost has acted.
@@ -4859,11 +4868,18 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
     let stats := assocGet ready.curRoundStats r (AlgSpeakerStats.empty kn.latGrid)
     speakerMissFactor cfg short ready.edges ready.lastTarget r stats
   let best := chooseTableLevels cfg short (fun r => rows.getD r.val []) ready.lastTarget
-  check (committed ready rolled && rolled.epochId == ready.epochId+1 &&
+  check (timerCommitted ready rolled && !timerCommitted ready reviewed &&
+      !timerCommitted {ready with levels := []} rolled && rolled.epochId == ready.epochId+1 &&
       levels == (List.finRange 2).map fun r => (r, if allowDownwardJump cfg short then best r
         else max (best r) (drainFloor short old r)))
     "a timer proposal uses the completed feedback history and the same fractional descent floor"
   let replacement := [(0,kn.maxLat),(1,kn.maxLat/2)]
+  let estimate := timerGain cfg short ready rolled replacement
+  check (estimate != 0 && timerGain cfg short ready rolled rolled.levels == 0 &&
+      timerGain cfg short ready {rolled with levels := replacement} rolled.levels == -estimate &&
+      timerMargin (1 : Float) (-2) == 1 && timerMargin (1 : Float) 2 == 0 &&
+      timerMargin (1 : Float) (-0.5) == 0.5)
+    "swapping the two feasible commands reverses the forecast and only losses carry a margin"
   let (changed,wire) := useTimerProposal replacement rolled action
   let received := wire.sends.filterMap fun (dst,msg,_) => match msg with
     | .sync info => some (dst,info.levels,info.prevLevels,info.switchFrame,info.epochId)
@@ -7411,7 +7427,8 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
       | none => "commit=false"
       | some v =>
         let choice := match v.decision with
-          | .levels issued proposed => s!"issued={issued} proposed={proposed}"
+          | .levels issued proposed pred margin => s!"issued={issued} proposed={proposed} " ++
+              s!"predictedPerSpeakerSec={pred} marginPerSpeakerSec={margin}"
           | .admission ready radius margin =>
             s!"ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin}"
         s!"commit=true block={v.block} time={v.atT} {choice}"
