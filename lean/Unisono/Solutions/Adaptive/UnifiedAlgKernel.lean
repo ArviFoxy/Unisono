@@ -1819,6 +1819,41 @@ def regulatedPace (u g v error : K) : K :=
   let limited := sMax (sNeg radius) (sMin radius change)
   sMax (sNeg u) (sMin u (sAdd v limited))
 
+/-- Longest prefix strictly cheaper to mute than to interrupt, limited to
+the slots *after* k in this hardware callback. The final price comparison
+below also checks the strict inequality after scalar rounding. -/
+def restartHorizon (m d : K) (block k : Nat) : Nat :=
+  let left := block - (k % block + 1)
+  if AlgScalar.lt s0 m then
+    min left (ceilSlots (sMin (AlgScalar.ofNat block) (sDiv d m)) - 1)
+  else left
+
+/-- Possible first absent frame. Check absence separately, so correctness
+does not require sorted, disjoint or maximally coalesced intervals. -/
+def heldEdge (held : List (Nat × Nat)) (base : Nat) : Nat :=
+  match held.find? (fun iv => decide (iv.1 ≤ base ∧ base < iv.2)) with
+  | some iv => iv.2
+  | none => base
+
+/-- A missing frame is a barrier while the callback owns the cache.
+Even at minimum speed the run would hit that barrier before earning
+the cost of one break. Exact contact with the open window is safe. -/
+def shortEntry (u m d : K) (lookahead block k : Nat) (held : List (Nat × Nat)) (x : K) : Bool :=
+  let n := restartHorizon m d block k
+  let edge := heldEdge held (AlgScalar.floorNat x)
+  let y := sAdd x (sMul (AlgScalar.ofNat n) (sSub s1 u))
+  decide (0 < lookahead ∧ 0 < n) &&
+    AlgScalar.lt (sMul (AlgScalar.ofNat n) m) d &&
+    !frameHeld held edge && AlgScalar.le x (AlgScalar.ofNat edge) &&
+    AlgScalar.lt (AlgScalar.ofNat edge) (sAdd y (AlgScalar.ofNat lookahead))
+
+/-- Apply the service decision to each restart candidate independently.
+Continuing an existing run does not incur another interruption. -/
+def entryGuard (u m d : K) (lookahead block : Nat) (held : List (Nat × Nat))
+    (guard : K → Bool) (k : Nat) (last : Option (PlayMemory K)) (x : K) : Bool :=
+  guard x && (last.any (fun q => k == q.1 + 1) || !AlgScalar.lt m d ||
+    !shortEntry u m d lookahead block k held x)
+
 /-- A continuous step follows the speed-bounded regulator. After a gap
 try the target clipped to the interval from the minimum monotone restart
 to the speed ceiling across the gap, then try the alternate position. -/
@@ -2164,7 +2199,9 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
             let target := if AlgScalar.lt tgtOld swF then tgtOld
               else sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
             let (nextLast, played?) :=
-              playSampleStep kn.speedBound p.playout guard target acc.1 k
+              playSampleStep kn.speedBound p.playout
+                (entryGuard kn.speedBound p.weights.missed p.weights.discontinuities
+                  p.lookahead (cfg.outBlock r) st.held guard k acc.1) target acc.1 k
             match played? with
             | some x => (nextLast, (k, x) :: acc.2)
             | none => (nextLast, acc.2)) (initLast, [])

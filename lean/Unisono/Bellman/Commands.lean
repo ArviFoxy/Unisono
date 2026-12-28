@@ -501,10 +501,21 @@ theorem commandServiceRate_bounds :
 
 /-- Keep the four timing and regulation costs on the original positions.
 The policy still receives all six weights. -/
-def commandCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def baseCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let w := W p
   w.accruedCost ((S).plays w la) { c with missed := 0, discontinuities := 0 } T +
-    callbackValue dep c T p + commandPrefix dep la c hk T p
+    callbackValue dep c T p
+
+omit [Fintype H] in
+private theorem baseCost_add_service (T : Time) (p : UnifiedSpace H R) :
+    (W p).accruedCost ((S).plays (W p) la) c T =
+      baseCost dep la c (kn := kn) T p + serviceExcess dep la c (kn := kn) T p := by
+  unfold baseCost serviceExcess
+  rw [add_assoc,add_tsub_cancel_of_le (callbackValue_le dep la c (S) T p)]
+  simp only [World.accruedCost,serviceCost,ENNReal.coe_zero,zero_mul,add_zero,add_assoc]
+
+def commandCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  baseCost dep la c (kn := kn) T p + commandPrefix dep la c hk T p
 
 def commandRate : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, commandCost dep la c hk t p ∂unifiedMeasure
@@ -513,18 +524,11 @@ theorem commandCost_bounds (T : Time) (p : UnifiedSpace H R) :
     let cost := (W p).accruedCost ((S).plays (W p) la) c T
     cost ≤ commandCost dep la c hk T p + (under + c.discontinuities) ∧
     commandCost dep la c hk T p ≤ cost + widthPrefix dep c T p + over := by
-  intro cost
-  let base := (W p).accruedCost ((S).plays (W p) la)
-    { c with missed := 0, discontinuities := 0 } T + callbackValue dep c T p
-  have he : cost = base + serviceExcess dep la c (kn := kn) T p := by
-    unfold base serviceExcess
-    rw [add_assoc,add_tsub_cancel_of_le (callbackValue_le dep la c (S) T p)]
-    simp only [cost,World.accruedCost,serviceCost,ENNReal.coe_zero,zero_mul,add_zero,add_assoc]
   obtain ⟨hl,hu⟩ := commandPrefix_bounds dep la c hk T p
-  rw [he]
+  dsimp only [commandCost]
+  rw [baseCost_add_service dep la c (kn := kn) T p]
   constructor
-  · change _ ≤ (base + commandPrefix dep la c hk T p) + _
-    rw [add_assoc base (commandPrefix ..)]
+  · rw [add_assoc _ (commandPrefix ..)]
     exact add_le_add le_rfl hl
   · rw [add_assoc,add_assoc,← add_assoc (serviceExcess ..)]
     exact add_le_add le_rfl hu
@@ -540,6 +544,52 @@ theorem commandRate_bounds :
     (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,ENNReal.coe_ne_top⟩) ENNReal.ofReal_ne_top
     (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg).measurableAccrued
     (commandCost_bounds dep la c hk)
+
+def waitPrefix (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (waitWidth dep la c hk p r (speakerSampleCount dep p r T))
+
+def waitRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, waitPrefix dep la c hk t p ∂unifiedMeasure
+
+def entryCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  baseCost dep la c (kn := kn) T p + entryPrefix dep la c hk T p
+
+def entryRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, entryCost dep la c hk t p ∂unifiedMeasure
+
+theorem entryCost_bounds (T : Time) (p : UnifiedSpace H R) :
+    let cost := (W p).accruedCost ((S).plays (W p) la) c T
+    cost ≤ entryCost dep la c hk T p + c.discontinuities ∧
+    entryCost dep la c hk T p ≤ cost + waitPrefix dep la c hk T p := by
+  have h := serviceExcess_bounds dep la c hk T p
+  have hp (r) := entryService_bounds dep la c hk p r (speakerSampleCount dep p r T)
+  dsimp only [entryCost]
+  rw [baseCost_add_service dep la c (kn := kn) T p]
+  constructor
+  · rw [add_assoc _ (entryPrefix ..)]
+    exact add_le_add le_rfl (h.2.trans (add_le_add (mul_le_mul_right (sum_le_sum fun r _ =>
+      ENNReal.ofReal_le_ofReal (hp r).1) _) le_rfl))
+  · rw [add_assoc _ (serviceExcess ..)]
+    refine add_le_add le_rfl (le_trans ?_ (add_le_add h.1 le_rfl))
+    unfold entryPrefix receiverLossPrefix waitPrefix
+    rw [← mul_add,← sum_add_distrib]
+    exact mul_le_mul_right (sum_le_sum fun r _ =>
+      (ENNReal.ofReal_le_ofReal (hp r).2).trans ENNReal.ofReal_add_le) _
+
+/-- All six objectives use one trajectory and horizon. The entire
+overestimate is bounded by the rate of the wait allowances. This
+prices the approximation, without asserting coverage or a gain. -/
+theorem entryRate_bounds :
+    let actual := (S).avgExpectedCost unifiedMeasure (W) la c
+    entryRate dep la c hk ∈ Set.Icc actual (actual + waitRate dep la c hk) := by
+  refine transfer_rate (f := fun t p => (W p).accruedCost ((S).plays (W p) la) c t)
+    (g := entryCost dep la c hk) (w := waitPrefix dep la c hk)
+    (a := c.discontinuities) ENNReal.coe_ne_top ENNReal.zero_ne_top
+    (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg).measurableAccrued ?_
+  intro t p
+  rw [add_zero]
+  exact entryCost_bounds dep la c hk t p
 
 private theorem requestStep_eq (p : UnifiedSpace H R) (r : Fin R) (b n : ℕ) :
     requestStep dep la c hk p r b = n ↔

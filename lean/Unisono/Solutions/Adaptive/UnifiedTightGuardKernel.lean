@@ -87,6 +87,13 @@ def stepAskedGuard (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : A
       (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
     && AlgScalar.le swF (sAdd x swCoolF)
 
+/-- The receiver's complete guard, including the decision to start a run. -/
+def guardedAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : AlgState H R K)
+    (r : Fin R) (orig : K) (ref : Nat) (read : K) (k : Nat) (last : Option (PlayMemory K)) :
+    K → Bool :=
+  entryGuard p.knobs.speedBound p.weights.missed p.weights.discontinuities
+    p.lookahead (cfg.outBlock r) st.held (stepAskedGuard cfg p h st r orig ref read k) k last
+
 /-- At the switch frame the old and new delay gates can leave an
 interval in which no source position passes. Use the receiver's own
 clock and capture reference, before inspecting the cache or the last
@@ -150,6 +157,7 @@ inductive FreshMute where
   | cache
   | timing
   | catchup
+  | deferred
   deriving DecidableEq, Repr
 
 /-- The second position can advance beyond the first only on a
@@ -161,11 +169,13 @@ def canCatchUp (last : Option (PlayMemory K)) (k : Nat) (x target : K) : Bool :=
 Check the same guarded candidates before recording a miss. The catch-up
 category now means both attempts failed with a later target. -/
 def candidateFailure (u : K) (ctrl : Playout K) (target : K) (last : Option (PlayMemory K)) (k : Nat)
-    (inCache delivered guard : K → Bool) : Option FreshMute :=
+    (inCache delivered guard : K → Bool) (beforePrice : K → Bool := fun _ => false) :
+    Option FreshMute :=
   match availablePosition u ctrl target last k inCache with
   | some x =>
     if guard x || (availablePosition u ctrl target last k guard).isSome then none
-    else some (if canCatchUp last k x target then .catchup else .timing)
+    else some (if (availablePosition u ctrl target last k beforePrice).isSome then .deferred
+      else if canCatchUp last k x target then .catchup else .timing)
   | none =>
     if last.isNone && AlgScalar.lt target s0 then some .startup
     else if (availablePosition u ctrl target last k delivered).isSome then some .cache
@@ -183,6 +193,7 @@ def freshMuteAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
       candidateFailure p.knobs.speedBound p.playout
         (stepAskedTarget cfg p h st r orig1 ref refRead k) last k
         (candPlayableK p.lookahead st.held) delivered
+        (guardedAt cfg p h st r orig1 ref refRead k last)
         (stepAskedGuard cfg p h st r orig1 ref refRead k)
   else some .fence
 

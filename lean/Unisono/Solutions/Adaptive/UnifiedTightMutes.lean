@@ -845,17 +845,11 @@ theorem candPlayableLoop_eq_true_iff (held : List (ℕ × ℕ)) (base d : ℕ) :
       · intro h
         exact ⟨h (d + 1) le_rfl, fun j hj => h j (Nat.le_succ_of_le hj)⟩
 
-/-- On every run a positive controller check suffices for the transport's
-strict lookahead test. Neither delivery nor cache retention is assumed. -/
-theorem playable_of_candPlayableK_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
-    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
-    (hR : 0 < R) (h : H) (n : ℕ) {x : ℝ}
-    (hc : candPlayableK (max 1 (la : ℕ))
-      (tightHostStateAt dep la c knobs (unifiedWorld dep p) la h n).held x = true) :
-    playable la (((unifiedTightSolution dep la c knobs).states (unifiedWorld dep p) la n).held h)
-      (some x) = some x := by
-  have hla : 1 ≤ (la : ℕ) := la.pos
-  rw [max_eq_right hla] at hc
+/-- Every integer strictly inside a cached playback window is held.
+This statement concerns the actual cache, before any transport check. -/
+theorem candPlayableK_window {la : ℕ} (hla : 0 < la) {held : List (ℕ × ℕ)} {x : ℝ}
+    (hc : candPlayableK la held x) :
+    0 ≤ x ∧ ∀ q : ℕ, |(q : ℝ) - x| < la → frameHeld held q := by
   unfold candPlayableK at hc
   split at hc
   next => contradiction
@@ -865,16 +859,12 @@ theorem playable_of_candPlayableK_run [pop : WorldPrior ℝ] [TimingSupport pop]
     rw [hf] at hc
     unfold candWindow at hc
     rw [candPlayableLoop_eq_true_iff] at hc
-    unfold playable
-    simp only
-    apply ite_eq_left
     refine ⟨hx, fun q hq => ?_⟩
     rw [abs_lt] at hq
     have hl : ⌊x⌋₊ < q + (la : ℕ) := by
       exact_mod_cast (show (⌊x⌋₊ : ℝ) < (q : ℝ) + (la : ℕ) by linarith [Nat.floor_le hx])
     let lo := ⌊x⌋₊ - ((la : ℕ) - 1)
     have he : lo + (q - lo) = q := by unfold lo; omega
-    apply (tightHeldInv_run dep la c hk p la hR n).held_sound h q
     rw [← he]
     apply hc (q - lo)
     unfold lo
@@ -888,6 +878,23 @@ theorem playable_of_candPlayableK_run [pop : WorldPrior ℝ] [TimingSupport pop]
       have hu : q < ⌊x⌋₊ + (la : ℕ) := by
         exact_mod_cast (show (q : ℝ) < (⌊x⌋₊ : ℝ) + (la : ℕ) by linarith)
       omega
+
+/-- On every run a positive controller check suffices for the transport's
+strict lookahead test. Neither delivery nor cache retention is assumed. -/
+theorem playable_of_candPlayableK_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (p : UnifiedSpace H R)
+    (hR : 0 < R) (h : H) (n : ℕ) {x : ℝ}
+    (hc : candPlayableK (max 1 (la : ℕ))
+      (tightHostStateAt dep la c knobs (unifiedWorld dep p) la h n).held x = true) :
+    playable la (((unifiedTightSolution dep la c knobs).states (unifiedWorld dep p) la n).held h)
+      (some x) = some x := by
+  have hla : 1 ≤ (la : ℕ) := la.pos
+  rw [max_eq_right hla] at hc
+  obtain ⟨hx, hw⟩ := candPlayableK_window hla hc
+  unfold playable
+  simp only
+  apply ite_eq_left
+  exact ⟨hx, fun q hq => (tightHeldInv_run dep la c hk p la hR n).held_sound h q (hw q hq)⟩
 
 /-- Every position proposed by the real-valued controller on a run passes
 the transport's held-frame check. This does not imply that a callback was
@@ -1246,157 +1253,6 @@ theorem unifiedTightSolution_exists_asked_step [pop : WorldPrior ℝ] [TimingSup
   · rw [hmn, heq] at hm₀_gt; omega
   · have hbn : (σ.states w la n).askedNext r = b := by rw [hmn, hinc] at hm₀_gt; omega
     exact ⟨n, hbn, by rwa [hbn] at he⟩
-
-/-- Pure block-step folding lemma: `stepAsked` equals `foldPlayStep` with `stepAskedGuard` and
-`stepAskedTarget` whenever `syncIsFresh`, `stepAskedFenceOk`, and `st.capRef = some _`. -/
-theorem stepAsked_eq_foldPlayStep [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
-    (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (outs : List ℕ) (rep : ℝ) :
-    let orig1 := stepAskedOrig1 cfg p st now r outs rep
-    let initLast := assocGet st.lastPlayed r none
-    let out := stepAsked cfg p h st now r outs rep
-    match syncIsFresh cfg p.knobs h st now, stepAskedFenceOk cfg p h st now, st.capRef with
-    | true, true, some (ref, refRead, _) =>
-        let res := foldPlayStep p.knobs.speedBound p.playout
-          (stepAskedGuard cfg p h st r orig1 ref refRead)
-          (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs
-        assocGet out.state.lastPlayed r none = res.1 ∧ out.plays = res.2.reverse
-    | _, _, _ =>
-        assocGet out.state.lastPlayed r none = initLast ∧ out.plays = [] := by
-  intro orig1 initLast out
-  have hgen : ∀ (ref : ℕ) (refRead : ℝ) (l : Option (PlayMemory ℝ)) (acc2 : List (ℕ × ℝ)) (ls : List ℕ),
-      ls.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) j =>
-        match (playSampleStep p.knobs.speedBound p.playout
-            (stepAskedGuard cfg p h st r orig1 ref refRead j)
-            (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
-        | some x => ((playSampleStep p.knobs.speedBound p.playout
-            (stepAskedGuard cfg p h st r orig1 ref refRead j)
-            (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, (j, x) :: acc.2)
-        | none => ((playSampleStep p.knobs.speedBound p.playout
-            (stepAskedGuard cfg p h st r orig1 ref refRead j)
-            (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, acc.2)) (l, acc2)
-      = foldPlayStep p.knobs.speedBound p.playout
-          (stepAskedGuard cfg p h st r orig1 ref refRead)
-          (stepAskedTarget cfg p h st r orig1 ref refRead) (l, acc2) ls := by
-    intro ref refRead l acc2 ls
-    induction ls generalizing l acc2 with
-    | nil => rfl
-    | cons j js ihj =>
-        dsimp only [List.foldl_cons, foldPlayStep]
-        cases hps : (playSampleStep p.knobs.speedBound p.playout
-            (stepAskedGuard cfg p h st r orig1 ref refRead j)
-            (stepAskedTarget cfg p h st r orig1 ref refRead j) l j).2 with
-        | none => exact ihj _ _
-        | some x => exact ihj _ _
-  have hbody : assocGet out.state.lastPlayed r none
-        = (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-            (initLast, [])
-          else match st.capRef with
-            | none => (initLast, [])
-            | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.playout
-                  (stepAskedGuard cfg p h st r orig1 ref refRead)
-                  (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).1
-      ∧ out.plays
-        = (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-            (initLast, [])
-          else match st.capRef with
-            | none => (initLast, [])
-            | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.playout
-                  (stepAskedGuard cfg p h st r orig1 ref refRead)
-                  (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).2.reverse := by
-    have hres_eq : (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-          (initLast, [])
-        else match st.capRef with
-          | none => (initLast, [])
-          | some (ref, refRead, _) =>
-              outs.foldl (fun (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) j =>
-                match (playSampleStep p.knobs.speedBound p.playout
-                    (stepAskedGuard cfg p h st r orig1 ref refRead j)
-                    (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).2 with
-                | some x => ((playSampleStep p.knobs.speedBound p.playout
-                    (stepAskedGuard cfg p h st r orig1 ref refRead j)
-                    (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, (j, x) :: acc.2)
-                | none => ((playSampleStep p.knobs.speedBound p.playout
-                    (stepAskedGuard cfg p h st r orig1 ref refRead j)
-                    (stepAskedTarget cfg p h st r orig1 ref refRead j) acc.1 j).1, acc.2)) (initLast, []))
-        = (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-            (initLast, [])
-          else match st.capRef with
-            | none => (initLast, [])
-            | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.playout
-                  (stepAskedGuard cfg p h st r orig1 ref refRead)
-                  (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs) := by
-      split_ifs
-      · rfl
-      · cases st.capRef with
-        | none => rfl
-        | some tri => rcases tri with ⟨ref, refRead, _⟩; exact hgen ref refRead initLast [] outs
-    have hstep_pair : (out.state.lastPlayed, out.plays) = (assocSet st.lastPlayed r
-        (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-            (initLast, [])
-          else match st.capRef with
-            | none => (initLast, [])
-            | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.playout
-                  (stepAskedGuard cfg p h st r orig1 ref refRead)
-                  (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).1,
-        (if (!syncIsFresh cfg p.knobs h st now || !stepAskedFenceOk cfg p h st now) = true then
-            (initLast, [])
-          else match st.capRef with
-            | none => (initLast, [])
-            | some (ref, refRead, _) =>
-                foldPlayStep p.knobs.speedBound p.playout
-                  (stepAskedGuard cfg p h st r orig1 ref refRead)
-                  (stepAskedTarget cfg p h st r orig1 ref refRead) (initLast, []) outs).2.reverse) := by
-      rw [← hres_eq]
-      dsimp only [out]
-      unfold stepAsked stepAskedFenceOk
-      dsimp only
-      by_cases hs : h = cfg.sender
-      · simp only [eq_true hs, ↓reduceIte]
-        cases hcr : st.capRef with
-        | none => split_ifs <;> rfl
-        | some tri =>
-            rcases tri with ⟨ref, refRead, _⟩; dsimp only
-            split_ifs
-            · rfl
-            · refine congrArg (fun (q : Option (PlayMemory ℝ) × List (ℕ × ℝ)) =>
-                (assocSet st.lastPlayed r q.1, q.2.reverse)) ?_
-              congr 1; funext acc k
-              unfold stepAskedGuard stepAskedTarget stepAskedSyncPair
-              simp only [orig1, stepAskedOrig1, eq_true hs, ↓reduceIte]
-              split <;> rename_i heq <;> simp [heq]
-      · simp only [eq_false hs, ↓reduceIte]
-        cases hcr : st.capRef with
-        | none => split_ifs <;> rfl
-        | some tri =>
-            rcases tri with ⟨ref, refRead, _⟩
-            cases hsy : st.sync with
-            | none =>
-                cases st.pongFence <;> simp only [Bool.not_false, Bool.or_true, ↓reduceIte] <;> rfl
-            | some info =>
-                cases st.pongFence with
-                | none => simp only [Bool.not_false, Bool.or_true, ↓reduceIte]; rfl
-                | some pf =>
-                    rcases pf with ⟨t1, t3, t4⟩; dsimp only
-                    split_ifs
-                    · rfl
-                    · refine congrArg (fun (q : Option (PlayMemory ℝ) × List (ℕ × ℝ)) =>
-                        (assocSet st.lastPlayed r q.1, q.2.reverse)) ?_
-                      congr 1; funext acc k
-                      unfold stepAskedGuard stepAskedTarget stepAskedSyncPair
-                      simp only [orig1, stepAskedOrig1, eq_false hs, hsy, ↓reduceIte]
-                      split <;> rename_i heq <;> simp [heq]
-    refine ⟨?_, congrArg Prod.snd hstep_pair⟩
-    have hlp : out.state.lastPlayed = _ := congrArg Prod.fst hstep_pair
-    rw [hlp, assocGet_assocSet_self]
-  rw [hbody.1, hbody.2]
-  cases syncIsFresh cfg p.knobs h st now <;>
-  cases stepAskedFenceOk cfg p h st now <;>
-  cases st.capRef <;>
-  exact ⟨rfl, rfl⟩
 
 /-- If good samples play whenever the tracking and recovery tests allow,
 count mutes by failed tests and discontinuities by entries into silence.

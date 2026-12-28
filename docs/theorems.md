@@ -1048,12 +1048,61 @@ reports both accounts under `--windows`. Short runs, restarts, the
 unavoidable callback price and the remaining rejections stay in the
 calculation. A changed policy may create a different trace.
 
+#### Starting a run from the receiver cache
+
+Let M price a missed slot, D a break, u the maximum deviation of the
+source advance from one frame per slot and ℓ the resampler lookahead.
+The cache is fixed for one device callback. For a candidate x and an
+absent frame E ahead of it, the open interval (E − ℓ, E + ℓ) is
+unplayable. Its width is at least two frames. A step advances at most
+1 + u < 2, so a continuous run cannot jump across it.
+
+The [receiver](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+checks the longest positive integer n such that n slots remain *after*
+this slot in the callback and nM < D. If x + n(1 − u) + ℓ > E, the run
+would pay D and save at most nM before its first break. The test
+applies separately to both possible starts. It uses neither future
+arrivals nor a prediction of the next callback. An ongoing run has a
+different break price and bypasses the test.
+
+[`deferred_forces_stop`](../lean/Unisono/Bellman/Availability.lean)
+recovers such a position from each actual deferral. For any
+speed-feasible continuation from that position with the same cache,
+`Gap.rejectedEntry_regret` gives a lower bound D − nM on the binary
+regret of starting. Its horizon includes the forced stop. Waiting
+has zero regret for that particular play/mute comparison.
+
+An actual deferral can change the next position. Reopen deferred
+slots entered from silence along the recorded history. Charge the
+difference between the reopened and compulsory callback values.
+For a start, pay the positive part of the next Bellman premium minus
+M. For a deferral, pay at most M, and pay zero if the reopened history
+closes within n slots of the decision. The native `restart decision`
+row reports these prices per speaker-second. The observed waiting
+charge can be lower than its allowance. The scan checks that the
+reopened value plus both observed charges recovers the actual service
+bill before skips and any break crossing the end of the window.
+
+`serviceExcessRate_le_entries` adds back the skips and averages over
+`unifiedMeasure`. The end break costs at most D per speaker for the
+whole prefix, so its rate tends to zero. The other charges can persist.
+[`entryRate_bounds`](../lean/Unisono/Bellman/Commands.lean) keeps
+synchronization, tracking, latency and roughness on the same playback.
+For the long-run expected cost A of the implemented controller it gives
+
+`A ≤ entryRate ≤ A + waitRate`.
+
+Here `waitRate` is the long-run rate of the waiting allowances. This
+bounds the error of the accounting. Comparing complete policies still
+requires pricing how their decisions change later states.
+
 #### What the receiver can predict
 
 [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces
 the service part of `betweenLoss_le_receiver` after the increments
-telescope. It takes the lowest of the two run bounds, the sender's
-issued forecast with its errors, and the receiver's command bound.
+telescope. It takes the lowest of the two run bounds, the restart
+bound, the sender's issued forecast with its errors and the receiver's
+command bound.
 The sender transfer costs at most
 `c.discontinuities × rate × exp(maxClockLogRate) / (2 × capBlock)`
 above actual service excess.
@@ -1830,7 +1879,7 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the command rate and the two analytic rates before subtracting the
+the command and restart rates and the two analytic rates before subtracting the
 comparator floor. `commandRate_bounds` keeps the other four costs on
 the original playback and charges restarts at their actual cost. Its
 excess over the full cost is at most the rate of the callback allowance.

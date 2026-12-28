@@ -142,6 +142,114 @@ private theorem regret_open (m d : ℝ) (x y : Bool) (v : ℝ) :
     | rw [min_eq_left h]; simp only [max_eq_right (sub_nonneg.mpr h),max_eq_left (sub_nonpos.mpr h)]; ring
     | rw [min_eq_right h]; simp only [max_eq_right (sub_nonneg.mpr h),max_eq_left (sub_nonpos.mpr h)]; ring
 
+/-- A missing frame cannot be jumped over by any feasible speed change.
+The excluded open interval has width at least two source frames. -/
+private theorem barrier {la edge n : ℕ} {u : ℝ} {held : List (ℕ × ℕ)} {y : ℕ → ℝ}
+    (hl : 0 < la) (hu : u < 1) (hx : y 0 ≤ edge) (he : frameHeld held edge = false)
+    (hw : ∀ i ≤ n, candPlayableK la held (y i))
+    (hs : ∀ i < n, |y (i+1) - y i - 1| ≤ u) :
+    y 0 + n * (1-u) + la ≤ (edge : ℝ) := by
+  have hla : (1 : ℝ) ≤ la := by exact_mod_cast (show 1 ≤ la from hl)
+  have step (i : ℕ) (hi : i ≤ n) (h : y i < (edge : ℝ) + la) :
+      y i + la ≤ (edge : ℝ) := by
+    by_contra! hbad
+    have := (candPlayableK_window hl (hw i hi)).2 edge
+      (abs_lt.mpr ⟨by linarith only [h], by linarith only [hbad]⟩)
+    simp only [he, Bool.false_eq_true] at this
+  have inv (i : ℕ) (hi : i ≤ n) :
+      y 0 + i * (1-u) ≤ y i ∧ y i + la ≤ (edge : ℝ) := by
+    induction i with
+    | zero => exact ⟨by simp, step 0 hi (by linarith only [hx, hla])⟩
+    | succ i ih =>
+      obtain ⟨lower,upper⟩ := ih (by omega)
+      obtain ⟨lo,up⟩ := abs_le.mp (hs i hi)
+      refine ⟨?_,step _ hi (by linarith only [upper,up,hu,hla])⟩
+      rw [Nat.cast_succ, add_mul, one_mul]
+      linarith only [lower,lo]
+  obtain ⟨h,h'⟩ := inv n le_rfl
+  exact (add_le_add_left h _).trans h'
+
+/-- Certificate returned by the actual entry test. Every feasible
+playback from this position must stop inside this very callback. -/
+theorem shortEntry_forces_stop {u x : ℝ} {la block k : ℕ} {held : List (ℕ × ℕ)}
+    (hu : u < 1) (h : shortEntry u m d la block k held x) :
+    let n := restartHorizon m d block k
+    0 < n ∧ k % block + n < block ∧ n * m < d ∧
+    ∀ y : ℕ → ℝ, y 0 = x → (∀ i < n, |y (i+1) - y i - 1| ≤ u) →
+      ¬ ∀ i ≤ n, candPlayableK la held (y i) := by
+  intro n
+  let e := heldEdge held (AlgScalar.floorNat x)
+  simp only [shortEntry, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
+  obtain ⟨⟨⟨⟨⟨hl,hn⟩,hp⟩,he⟩,hx⟩,hy⟩ := h
+  have hleft : n ≤ block - (k % block + 1) := by
+    unfold n restartHorizon
+    split
+    · exact min_le_left ..
+    · exact le_rfl
+  change 0 < n at hn
+  refine ⟨hn,by omega,of_decide_eq_true hp,?_⟩
+  intro y h0 hs hw
+  have hxe : x ≤ (e : ℝ) := of_decide_eq_true hx
+  have hlt : (e : ℝ) < x + n * (1-u) + la := of_decide_eq_true hy
+  have hle := barrier hl hu (h0.le.trans hxe) he hw hs
+  rw [h0] at hle
+  exact hlt.not_ge hle
+
+/-- Backward price at a slot with a forced mute j places ahead.
+Earlier closures can only increase this lower bound. -/
+theorem premium_of_stop (hm : 0 ≤ m) (d : ℝ) {k j : ℕ}
+    (ht : k+j < N) (hc : closed (k+j)) :
+    d - j * m ≤ premium m d closed N k := by
+  induction j generalizing k with
+  | zero =>
+    have hz : N-k = (N-(k+1))+1 := by omega
+    simp only [Nat.add_zero] at hc
+    simp only [premium,hz,scan,step_eq,hc,↓reduceIte,Nat.cast_zero,zero_mul,sub_zero,le_refl]
+  | succ j ih =>
+    have hz : N-k = (N-(k+1))+1 := by omega
+    have h := ih (k := k+1) (by omega) (by rwa [show k+1+j = k+j.succ by omega])
+    unfold premium at h ⊢
+    rw [hz,scan]
+    simp only [step_eq,Nat.cast_succ,add_mul,one_mul]
+    split
+    · exact sub_le_self _ (add_nonneg (mul_nonneg (Nat.cast_nonneg _) hm) hm)
+    · exact le_trans (by linarith only [h]) (le_max_right _ _)
+
+/-- Service regret for an entry from silence. Any continuation that uses
+this position and the current cache has strictly positive entry regret.
+The comparison covers a horizon containing the certified stop. -/
+theorem rejectedEntry_regret {u x : ℝ} {la block k : ℕ} {held : List (ℕ × ℕ)}
+    (hm : 0 ≤ m) (hu : u < 1) (h : shortEntry u m d la block k held x)
+    (y : ℕ → ℝ) (h0 : y 0 = x)
+    (ht : k + restartHorizon m d block k < N)
+    (hs : ∀ i < restartHorizon m d block k, |y (i+1) - y i - 1| ≤ u)
+    (hw : ∀ i ≤ restartHorizon m d block k, closed (k+i) = false → candPlayableK la held (y i))
+    (ho : closed k = false) :
+    let v := premium m d closed N (k+1)
+    let excess := d - restartHorizon m d block k * m
+    0 < excess ∧ excess ≤ regret m d false false true v ∧
+      regret m d false false false v = 0 := by
+  intro v excess
+  obtain ⟨_,_,hp,hstop⟩ := shortEntry_forces_stop hu h
+  have hmiss := hstop y h0 hs
+  push Not at hmiss
+  obtain ⟨i,hi,hn⟩ := hmiss
+  have hc : closed (k+i) = true := by
+    cases he : closed (k+i)
+    · exact absurd (hw i hi he) hn
+    · rfl
+  cases i with
+  | zero => exact (hn (hw 0 hi ho)).elim
+  | succ j =>
+    rw [show k+j.succ = k+1+j by omega] at hc
+    have hv : d - j*m ≤ v := premium_of_stop closed N hm d (by omega) hc
+    have hmul := mul_le_mul_of_nonneg_right (Nat.cast_le (α := ℝ) |>.mpr hi) hm
+    rw [Nat.cast_succ,add_mul,one_mul] at hmul
+    have he : excess ≤ v-m := by unfold excess; linarith only [hv,hmul]
+    have hp' : 0 < excess := sub_pos.mpr hp
+    simp only [regret_open,Bool.false_eq_true,↓reduceIte]
+    exact ⟨hp',he.trans (le_max_right ..),max_eq_left (by linarith only [he,hp'])⟩
+
 private theorem regret_closed (m d : ℝ) (x : Bool) (v : ℝ) :
     regret m d true x false v = 0 := by simp only [regret,charge,step_eq,Bool.false_eq_true,
       ↓reduceIte,add_zero,sub_self]
@@ -190,6 +298,66 @@ private theorem balance (m d : ℝ) (x : ℕ → Bool) (hx : x 0 = false) :
     ring
   rw [sum_congr rfl h,sum_add_distrib,sum_range_sub,hn,h0,zero_sub,← sub_eq_add_neg]
   rfl
+
+/-- Reopen only price deferrals entered from physical silence. All
+other receiver constraints stay in place along the observed history.
+This mask gives a comparison for this receiver, never an oracle floor. -/
+def reopen (x wait : ℕ → Bool) (k : ℕ) : Bool :=
+  !(x (k+1) || (!x k && wait k))
+
+/-- If the reopened history itself has a forced mute inside the priced
+window, deferring cannot cost anything in the binary Bellman problem.
+Otherwise allow one missed slot for a changed continuation. -/
+def waitCost (closed : ℕ → Bool) (N n k : ℕ) (m : ℝ) : ℝ :=
+  if ∃ i < n, k+1+i < N ∧ closed (k+1+i) then 0 else m
+
+theorem waitCost_bounds (closed : ℕ → Bool) (N n k : ℕ)
+    (hm : 0 ≤ m) (hd : 0 ≤ d) (hp : n*m < d) :
+    max 0 (m - premium m d closed N (k+1)) ≤ waitCost closed N n k m ∧
+      waitCost closed N n k m ≤ m := by
+  unfold waitCost
+  split
+  · rename_i h
+    obtain ⟨i,hi,ht,hc⟩ := h
+    have hv := premium_of_stop closed N hm d ht hc
+    have hmul := mul_le_mul_of_nonneg_right (Nat.cast_le (α := ℝ) |>.mpr hi) hm
+    rw [Nat.cast_succ,add_mul,one_mul] at hmul
+    exact ⟨max_le le_rfl (by linarith only [hv,hmul,hp]), hm⟩
+  · exact ⟨max_le hm (sub_le_self _ (premium_mem closed N hm hd _).1),le_rfl⟩
+
+/-- Above the reopened value, pay only for short accepted starts
+and for a possible change of continuation after a deferred start. -/
+def entryCosts (m d : ℝ) (N block : ℕ) (x wait : ℕ → Bool) : ℝ :=
+  ∑ k ∈ range N, if x k then 0 else
+    if x (k+1) then max 0 (premium m d (reopen x wait) N (k+1) - m)
+    else if wait k then waitCost (reopen x wait) N (restartHorizon m d block k) k m else 0
+
+theorem paid_le_entries (block : ℕ) (x wait : ℕ → Bool)
+    (hm : 0 ≤ m) (hd : 0 ≤ d) (hx : x 0 = false)
+    (hp : ∀ k, wait k → (restartHorizon m d block k : ℝ) * m < d) :
+    paid m d N x - optimum m d (reopen x wait) N ≤ entryCosts m d N block x wait := by
+  rw [balance _ _ _ _ _ hx,entryCosts]
+  refine sum_le_sum fun k _ => ?_
+  cases hv : x k <;> cases hy : x (k+1) <;> cases hw : wait k <;>
+    simp only [reopen,hv,hy,hw,Bool.not_true,Bool.not_false,Bool.false_and,Bool.true_and,
+      Bool.false_or,Bool.true_or,regret_open,regret_closed,Bool.false_eq_true,↓reduceIte,le_refl]
+  exact (waitCost_bounds (reopen x wait) N _ k hm hd (hp k hw)).1
+
+/-- The whole approximation error is confined to the charged waits.
+There is no per-start or per-step allowance for a run that actually played. -/
+def waitAllowance (m d : ℝ) (N block : ℕ) (x wait : ℕ → Bool) : ℝ :=
+  ∑ k ∈ range N, if x k || x (k+1) || !wait k then 0 else
+    waitCost (reopen x wait) N (restartHorizon m d block k) k m
+
+theorem entries_le_paid (m d : ℝ) (block : ℕ) (x wait : ℕ → Bool) (hx : x 0 = false) :
+    entryCosts m d N block x wait ≤
+      paid m d N x - optimum m d (reopen x wait) N + waitAllowance m d N block x wait := by
+  rw [balance _ _ _ _ _ hx,entryCosts,waitAllowance,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  cases hv : x k <;> cases hy : x (k+1) <;> cases hw : wait k <;>
+    simp only [reopen,hv,hy,hw,Bool.not_true,Bool.not_false,Bool.false_and,Bool.true_and,
+      Bool.false_or,Bool.true_or,regret_open,regret_closed,Bool.false_eq_true,↓reduceIte,add_zero,le_refl]
+  exact le_add_of_nonneg_left (le_max_left ..)
 
 theorem optimum_le (hm : 0 ≤ m) (hd : 0 ≤ d) {x : ℕ → Bool} (hx : feasible closed N x) :
     optimum m d closed N ≤ paid m d N x := by
@@ -372,6 +540,86 @@ theorem callbackValue_le {M : Type} (τ : CodedSolution H R M) (T : Time) (p : U
       (callbackClosed_none la τ (W p) r))) _
 
 variable [Fintype H]
+
+omit pop in
+/-- A deferral is a concrete candidate accepted by the original cache
+and timing tests and rejected by the price test, after both retries. -/
+private theorem deferred_candidate {u m d target : ℝ} {la block k : ℕ}
+    {held : List (ℕ × ℕ)} {last : Option (PlayMemory ℝ)} {ctrl : Playout ℝ}
+    {cache delivered raw : ℝ → Bool}
+    (h : candidateFailure u ctrl target last k cache delivered
+      (entryGuard u m d la block held raw k last) raw = some .deferred) :
+    ∃ x, availablePosition u ctrl target last k raw = some x ∧
+      raw x ∧ shortEntry u m d la block k held x := by
+  let g := entryGuard u m d la block held raw k last
+  have hs : ∀ x, g x → raw x := fun _ hx => (Bool.and_eq_true_iff.mp hx).1
+  unfold candidateFailure at h
+  split at h
+  · split at h
+    · cases h
+    · rename_i hn
+      by_cases ht : (availablePosition u ctrl target last k raw).isSome = true
+      · obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ht
+        have hb := playSampleStep_guard_true (u := u) (ctrl := ctrl) raw target last k hx
+        refine ⟨x,hx,hb,?_⟩
+        by_contra hno
+        have hg : g x := by simp only [g,entryGuard,hb,Bool.eq_false_iff.mpr hno,
+          Bool.not_false,Bool.or_true,Bool.and_true]
+        exact hn (Bool.or_eq_true_iff.mpr (Or.inr
+          ((availablePosition_spec u ctrl target last k raw g hs).2 x hx hg)))
+      · rw [ite_eq_right ht] at h
+        split at h <;> cases h
+  · split_ifs at h <;> cases h
+
+/-- The cache belongs to the exact request that produced the decision.
+Neither the price test nor this certificate sees any later arrival. -/
+def requestCache (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : List (ℕ × ℕ) :=
+  let b := ((W p).speaker r).blockOf k
+  let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  (tightHostStateAt dep la c kn (W p) la (dep.host r) n).held
+
+def deferred (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
+  decide (outputCheck dep la c hk p r k = .fresh (some .deferred))
+
+theorem deferred_test (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : deferred dep la c hk p r k) :
+    let held := requestCache dep la c hk p r k
+    let block := (AlgConfig.ofDeployment dep).outBlock r
+    ∃ x, candPlayableK (max 1 (la : ℕ)) held x ∧
+      shortEntry kn.speedBound (c.missed : ℝ) c.discontinuities (max 1 (la : ℕ)) block k held x := by
+  intro held block
+  have ht := of_decide_eq_true h
+  unfold outputCheck checkRequested at ht
+  dsimp only at ht
+  split at ht
+  · unfold checkBlock at ht
+    split at ht
+    · simp only [InputCheck.fresh.injEq, freshMuteAt] at ht
+      split at ht
+      · split at ht
+        · cases ht
+        · unfold guardedAt at ht
+          obtain ⟨x,_,hx,hs⟩ := deferred_candidate ht
+          exact ⟨x,(Bool.and_eq_true_iff.mp hx).1,hs⟩
+      · cases ht
+    · cases ht
+  · cases ht
+
+/-- Price every actual deferral on the full network. This supplies a
+forced stop for the rejected action, without assuming a delivery rate
+or any future behavior of the algorithm. -/
+theorem deferred_forces_stop (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
+    (h : deferred dep la c hk p r k) :
+    let held := requestCache dep la c hk p r k
+    let block := (AlgConfig.ofDeployment dep).outBlock r
+    let n := restartHorizon (c.missed : ℝ) c.discontinuities block k
+    0 < n ∧ k % block + n < block ∧ n * (c.missed : ℝ) < c.discontinuities ∧
+    ∃ x, candPlayableK (max 1 (la : ℕ)) held x ∧
+      ∀ y : ℕ → ℝ, y 0 = x → (∀ i < n, |y (i+1) - y i - 1| ≤ kn.speedBound) →
+        ¬ ∀ i ≤ n, candPlayableK (max 1 (la : ℕ)) held (y i) := by
+  obtain ⟨x,hx,hs⟩ := deferred_test dep la c hk p r k h
+  obtain ⟨hn,hb,hp,hy⟩ := Gap.shortEntry_forces_stop hk.speedBound_lt_one hs
+  exact ⟨hn,hb,hp,x,hx,hy⟩
 
 def receiverClosed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Bool :=
   decide ((outputCheck dep la c hk p r k).minimum = 1)
@@ -574,6 +822,73 @@ theorem serviceExcessRate_eq :
       (serviceExcess_bounds dep la c hk t p).2
   · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (lintegral_mono fun p => (serviceExcess_bounds dep la c hk t p).1) _)
+
+/-- Debit above the compulsory callbacks. Separate the opportunity
+cost before pricing, the accepted short runs, the price of waiting
+and the actual skips. The comparison follows the same history, so
+we allow the future after a deferral to change. -/
+def entryService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let f := (S).plays (W p) la r
+  let x := Gap.state f
+  let wait := deferred dep la c hk p r
+  let block := (AlgConfig.ofDeployment dep).outBlock r
+  let m := (c.missed : ℝ)
+  let d := (c.discontinuities : ℝ)
+  Gap.optimum m d (Gap.reopen x wait) K -
+    Gap.optimum m d (callbackClosed ((W p).speaker r)) K +
+    Gap.entryCosts m d K block x wait + m * Gap.skips K f
+
+def waitWidth (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  Gap.waitAllowance c.missed c.discontinuities K ((AlgConfig.ofDeployment dep).outBlock r)
+    (Gap.state ((S).plays (W p) la r)) (deferred dep la c hk p r)
+
+theorem entryService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let actual := receiverLossAt dep la c hk p r K
+    entryService dep la c hk p r K ∈ Set.Icc actual (actual + waitWidth dep la c hk p r K) := by
+  let f := (S).plays (W p) la r
+  let x := Gap.state f
+  let wait := deferred dep la c hk p r
+  let block := (AlgConfig.ofDeployment dep).outBlock r
+  let m := (c.missed : ℝ)
+  let d := (c.discontinuities : ℝ)
+  let closed := receiverClosed dep la c hk p r
+  have he : Gap.paid m d K x = Gap.optimum m d closed K + Gap.shortRuns closed K m d x := by
+    refine Gap.paid_eq _ _ _ _ rfl fun k => ?_
+    have h := receiverClosed_iff dep la c hk p r k
+    change closed k ↔ f k = none at h
+    change (f k).isSome = !closed k
+    cases hy : f k <;> simp_all
+  have hb := Gap.paid_le_entries K block x wait c.missed.coe_nonneg
+    c.discontinuities.coe_nonneg rfl (fun k h =>
+      (deferred_forces_stop dep la c hk p r k h).2.2.1)
+  have ha := Gap.entries_le_paid K m d block x wait rfl
+  rw [he] at hb ha
+  let floor := Gap.optimum m d (callbackClosed ((W p).speaker r)) K
+  let actual := Gap.optimum m d closed K - floor + Gap.shortRuns closed K m d x + m * Gap.skips K f
+  change Gap.optimum m d (Gap.reopen x wait) K - floor +
+      Gap.entryCosts m d K block x wait + m * Gap.skips K f ∈
+    Set.Icc actual (actual + Gap.waitAllowance m d K block x wait)
+  unfold actual
+  constructor
+  · linarith only [hb]
+  · linarith only [ha]
+
+def entryPrefix (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (entryService dep la c hk p r (speakerSampleCount dep p r t))
+
+def entryServiceRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, entryPrefix dep la c hk t p ∂unifiedMeasure
+
+/-- No charge per decision or per callback is added when passing to
+the long run. The single possible end break is handled by
+`serviceExcessRate_eq`. -/
+theorem serviceExcessRate_le_entries :
+    serviceExcessRate dep la c (kn := kn) ≤ entryServiceRate dep la c hk := by
+  rw [serviceExcessRate_eq dep la c hk]
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+      (entryService_bounds dep la c hk p r (speakerSampleCount dep p r t)).1) _) _)
 
 /-- Excess charged to output k. The future contributes only the
 compulsory-callback premium, between zero and one break price. -/
@@ -928,9 +1243,11 @@ private theorem switchGuardGap_mute (cfg : AlgConfig H R ℝ) (p : DerivedParams
     | none => rfl
     | some val =>
       obtain ⟨ref, read, targetLatency⟩ := val
-      let guard := stepAskedGuard cfg p h st r orig ref read k
+      let guard := guardedAt cfg p h st r orig ref read k last
       let target := stepAskedTarget cfg p h st r orig ref read k
-      have hg := switchGuardGap_rejects cfg p h st r orig k ref read targetLatency hr hc hx
+      have raw := switchGuardGap_rejects cfg p h st r orig k ref read targetLatency hr hc hx
+      have hg (x : ℝ) : guard x = false := by
+        simp only [guard, guardedAt, entryGuard, raw x, Bool.false_and]
       have hn : availablePosition p.knobs.speedBound p.playout target last k guard = none := by
         unfold availablePosition
         cases he : (playSampleStep p.knobs.speedBound p.playout guard target last k).2 with
@@ -939,7 +1256,7 @@ private theorem switchGuardGap_mute (cfg : AlgConfig H R ℝ) (p : DerivedParams
           have hp := playSampleStep_guard_true guard target last k he
           exact absurd hp (Bool.eq_false_iff.mp (hg x))
       change (InputCheck.fresh (candidateFailure p.knobs.speedBound p.playout target last k
-        (candPlayableK p.lookahead st.held) delivered guard)).minimum = 1
+        (candPlayableK p.lookahead st.held) delivered guard (stepAskedGuard cfg p h st r orig ref read k))).minimum = 1
       unfold candidateFailure
       split
       · rename_i x _
@@ -1502,12 +1819,14 @@ theorem forecastServiceRate_le :
   refine (ENNReal.ofReal_le_ofReal h).trans ((ENNReal.ofReal_add_le ..).trans ?_)
   rw [ENNReal.ofReal_mul unit.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
 
-/-- Use the least of three upper rates for the same receiver. The two
-run accounts keep the onset and exit prices. The issued forecast gives
-a uniform fallback even if the number of short runs is large. -/
+/-- Use the least of four upper rates for the same receiver. The two
+run accounts keep the onset and exit prices. The restart account
+prices deferrals. The issued forecast gives a uniform fallback even
+if the number of short runs is large. -/
 def serviceUpper : ℝ≥0∞ :=
   min (forecastServiceRate dep la c hk)
-    (min (deliveryServiceRate dep la c hk false true) (deliveryServiceRate dep la c hk true true))
+    (min (entryServiceRate dep la c hk)
+      (min (deliveryServiceRate dep la c hk false true) (deliveryServiceRate dep la c hk true true)))
 
 /-- The transfer error is uniformly bounded after taking the full-prior
 long-run limit. This does not bound the size of the service loss itself. -/
@@ -1517,8 +1836,9 @@ theorem serviceUpper_bounds :
       (actual + ENNReal.ofReal ((c.discontinuities : ℝ) / (2*Bsize) * dep.rate *
         Real.exp maxClockLogRate)) :=
   ⟨le_min (serviceExcessRate_le_forecast dep la c hk)
-      (le_min (serviceExcessRate_delivery dep la c hk false).2
-        (serviceExcessRate_delivery dep la c hk true).2),
+      (le_min (serviceExcessRate_le_entries dep la c hk)
+        (le_min (serviceExcessRate_delivery dep la c hk false).2
+          (serviceExcessRate_delivery dep la c hk true).2)),
     (min_le_left ..).trans (forecastServiceRate_le dep la c hk)⟩
 
 end Unisono.Solutions.Tight.Bellman

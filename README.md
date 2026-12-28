@@ -190,10 +190,19 @@ that overlaps a boundary. At 48 kHz, 240 consecutive slots last about
 `late` counts deadlines already lost when the device asked for audio.
 Among the remaining slots, `noSync` counts those without fresh
 synchronization. The controller classifies the other mutes as `fence`,
-`startup`, `undelivered`, `cache`, `timing` or `catchup`. These eight
+`startup`, `undelivered`, `cache`, `timing`, `catchup` or `deferred`. These nine
 counts sum to `muted`. For `undelivered` the requested candidate positions
 lacked audio. A short buffer or a late capture can also cause this.
 The count alone cannot identify packet loss.
+
+`deferred` means the receiver could play now, but even the slowest
+permitted playback would hit a missing frame inside this callback
+before repaying the cost of a break. It tests both restart candidates
+when available. The test keeps an ongoing run and permits ties.
+The [restart decision](docs/theorems.md#starting-a-run-from-the-receiver-cache)
+row reports the cost of starting short runs and a separate allowance
+for the risk of waiting. The comparison uses the cache seen at each
+request. It cannot predict all the effects of changing earlier actions.
 
 `skipped` counts extra source samples skipped on resumption. The
 objective's `missed` rate includes both muted slots and these skips.

@@ -235,8 +235,8 @@ theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) 
   · rw [max_eq_right hn, ← or_assoc, or_self]
 
 private theorem candidateFailure_agrees (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ)
-    (cache delivered guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
-    InputCheck.agrees (.fresh (candidateFailure u ctrl target last k cache delivered guard))
+    (cache delivered guard beforePrice : ℝ → Bool) (hs : ∀ x, guard x → cache x) :
+    InputCheck.agrees (.fresh (candidateFailure u ctrl target last k cache delivered guard beforePrice))
       (playSampleStep u ctrl guard target last k).2 := by
   obtain ⟨h₁,h₂⟩ := availablePosition_spec u ctrl target last k cache guard hs
   unfold candidateFailure InputCheck.agrees
@@ -266,7 +266,7 @@ def previousProposal (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
   | none => init
   | some (ref, read, _) =>
     runPlayStep tp.knobs.speedBound tp.playout
-      (stepAskedGuard cfg tp h st r orig ref read)
+      (guardedAt cfg tp h st r orig ref read)
       (stepAskedTarget cfg tp h st r orig ref read) start init (k - start)
 
 def checkBlock (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
@@ -281,7 +281,7 @@ def checkBlock (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
 private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ)
     (delivered : ℝ → Bool) (start len j : ℕ) (hj : j < len) :
-    let g := stepAskedGuard cfg tp h st r orig ref read
+    let g := guardedAt cfg tp h st r orig ref read
     let t := stepAskedTarget cfg tp h st r orig ref read
     let u := tp.knobs.speedBound
     let ctrl := tp.playout
@@ -289,18 +289,17 @@ private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
     let last := runPlayStep u ctrl g t start init j
     let k := start + j
     let why := candidateFailure u ctrl (t k) last k (candPlayableK tp.lookahead st.held)
-      delivered (g k)
+      delivered (g k last) (stepAskedGuard cfg tp h st r orig ref read k)
     let res := foldPlayStep u ctrl g t (init, []) (List.range' start len)
     InputCheck.agrees (.fresh why) (playAt res.2.reverse k) := by
   intro g t u ctrl init last k why res
   obtain ⟨_,emitted,he,_,hplay⟩ := foldPlayStep_range' u ctrl g t start len init []
   change res.2.reverse = _ at he
   rw [he, List.reverse_nil, List.nil_append, hplay j hj]
-  refine candidateFailure_agrees u ctrl (t k) last k _ delivered (g k) ?_
+  refine candidateFailure_agrees u ctrl (t k) last k _ delivered (g k last) (stepAskedGuard cfg tp h st r orig ref read k) ?_
   intro x hx
-  unfold g stepAskedGuard at hx
-  rw [Bool.and_eq_true] at hx
-  exact hx.1
+  unfold g guardedAt entryGuard stepAskedGuard at hx
+  exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hx).1).1
 
 theorem checkBlock_agrees [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (start len : ℕ) (report : ℝ)

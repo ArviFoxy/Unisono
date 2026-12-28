@@ -2464,6 +2464,41 @@ private theorem measurable_candPlayableK (la : ℕ)
   exact (Measurable.of_discrete (f := fun q : List (ℕ × ℕ) × ℕ × Bool =>
     candWindow la q.2.1 q.2.2 q.1)).comp (hh.prodMk (hbase.prodMk hfrac))
 
+private theorem measurable_entryGuard (u m d : ℝ) (la : ℕ)
+    {block k : β → ℕ} {held : β → List (ℕ × ℕ)} {last : β → Option (PlayMemory ℝ)}
+    {guard : β → ℝ → Bool} (hb : Measurable block) (hh : Measurable held)
+    (hg : Measurable fun p : β × ℝ => guard p.1 p.2) (hk : Measurable k)
+    (hl : Measurable last) :
+    Measurable fun w : β × ℝ => entryGuard u m d la (block w.1) (held w.1)
+      (guard w.1) (k w.1) (last w.1) w.2 := by
+  have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
+  have hadj : Measurable fun b => (last b).any (fun q => k b == q.1 + 1) := by
+    have heq : (fun b => (last b).any (fun q => k b == q.1 + 1)) =
+        fun b => (last b).elim false (fun q => k b == q.1 + 1) := by
+      funext b
+      cases last b <;> rfl
+    rw [heq]
+    refine measurable_opt_elim measurable_const ?_ hl
+    exact (Measurable.of_discrete (f := fun p : ℕ × ℕ => p.1 == p.2 + 1)).comp
+      ((hk.comp measurable_fst).prodMk (measurable_fst.comp measurable_snd))
+  have hn : Measurable fun w : β × ℝ => restartHorizon m d (block w.1) (k w.1) :=
+    ((Measurable.of_discrete (f := fun p : ℕ × ℕ =>
+      restartHorizon m d p.1 p.2)).comp (hb.prodMk hk)).comp measurable_fst
+  have he : Measurable fun w : β × ℝ => heldEdge (held w.1) (AlgScalar.floorNat w.2) :=
+    (Measurable.of_discrete (f := fun p : List (ℕ × ℕ) × ℕ =>
+      heldEdge p.1 p.2)).comp ((hh.comp measurable_fst).prodMk (measurable_floorNat' measurable_snd))
+  have htested := (Measurable.of_discrete (f := fun p : List (ℕ × ℕ) × ℕ =>
+    !frameHeld p.1 p.2)).comp ((hh.comp measurable_fst).prodMk he)
+  have hprice := (Measurable.of_discrete (f := fun n : ℕ =>
+    decide (0 < la ∧ 0 < n) && AlgScalar.lt (sMul (AlgScalar.ofNat n) m) d)).comp hn
+  exact measurable_bool_and hg (measurable_bool_or
+    (measurable_bool_or (hadj.comp measurable_fst) (measurable_const (a := !AlgScalar.lt m d)))
+    (measurable_bool_not (measurable_bool_and
+      (measurable_bool_and (measurable_bool_and hprice htested)
+        (measurable_sLe measurable_snd (measurable_natCast' he)))
+      (measurable_sLt (measurable_natCast' he)
+        ((measurable_snd.add ((measurable_natCast' hn).mul_const (1-u))).add_const (la : ℝ))))))
+
 private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
     {guard : β → ℝ → Bool} {tgt : β → ℝ} {last : β → Option (PlayMemory ℝ)} {k : β → ℕ}
     (hg : Measurable fun p : β × ℝ => guard p.1 p.2) (ht : Measurable tgt)
@@ -2825,35 +2860,38 @@ private def stepAskedPlayGuard (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     && AlgScalar.le swF (sAdd x (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
 
 private def stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (ctx : List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
+    (ctx : (List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
     (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) (k : ℕ) :
     Option (PlayMemory ℝ) × List (ℕ × ℝ) :=
-  let (held, ref, refRead, lvlOld, lvlNew, swF, syncBase, syncSlope) := ctx
+  let ((held, block), ref, refRead, lvlOld, lvlNew, swF, syncBase, syncSlope) := ctx
   let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
   let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
   let target := if AlgScalar.lt tgtOld swF then tgtOld
     else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
   let res := playSampleStep p.knobs.speedBound p.playout
-    (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut) target acc.1 k
+    (entryGuard p.knobs.speedBound p.weights.missed p.weights.discontinuities p.lookahead
+      block held (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut) k acc.1)
+    target acc.1 k
   res.2.elim (res.1, acc.2) fun x => (res.1, (k, x) :: acc.2)
 
 private def stepAskedPlayLoop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (ctx : List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
+    (ctx : (List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
     (init : Option (PlayMemory ℝ)) (outs : List ℕ) : Option (PlayMemory ℝ) × List (ℕ × ℝ) :=
   outs.foldl (stepAskedPlayStep cfg p ctx) (init, [])
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
-    Measurable fun u : ((List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
+    Measurable fun u : (((List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
         (Option (PlayMemory ℝ) × List (ℕ × ℝ))) × ℕ =>
       stepAskedPlayStep cfg p u.1.1 u.1.2 u.2 := by
   have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
-  let C := List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
+  let C := (List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
   let U := (C × (Option (PlayMemory ℝ) × List (ℕ × ℝ))) × ℕ
   have hc : Measurable fun u : U => u.1.1 := measurable_fst.comp measurable_fst
   have hacc : Measurable fun u : U => u.1.2 := measurable_snd.comp measurable_fst
   have hk : Measurable fun u : U => u.2 := measurable_snd
-  have hheld : Measurable fun u : U => u.1.1.1 := measurable_fst.comp hc
+  have hheld : Measurable fun u : U => u.1.1.1.1 := hc.fst.fst
+  have hblock : Measurable fun u : U => u.1.1.1.2 := hc.fst.snd
   have href : Measurable fun u : U => u.1.1.2.1 := measurable_fst.comp (measurable_snd.comp hc)
   have hrefF : Measurable fun u : U => (u.1.1.2.1 : ℝ) := measurable_natCast' href
   have hrefR : Measurable fun u : U => u.1.1.2.2.1 :=
@@ -2888,10 +2926,10 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
   let tgtFn : U → ℝ := fun u =>
     if AlgScalar.lt (tgtOldFn u) u.1.1.2.2.2.2.2.1 then tgtOldFn u else tgtNewFn u
   have htgt : Measurable tgtFn := measurable_cond' (measurable_sLt htgtOld hswF) htgtOld htgtNew
-  have hguard : Measurable fun w : U × ℝ =>
-      stepAskedPlayGuard cfg p w.1.1.1.1 w.1.1.1.2.1 w.1.1.1.2.2.1 w.1.1.1.2.2.2.1
-        w.1.1.1.2.2.2.2.1 w.1.1.1.2.2.2.2.2.1 (soFn w.1) w.2 := by
-    unfold stepAskedPlayGuard
+  let base := fun u : U => stepAskedPlayGuard cfg p u.1.1.1.1 u.1.1.2.1 u.1.1.2.2.1
+    u.1.1.2.2.2.1 u.1.1.2.2.2.2.1 u.1.1.2.2.2.2.2.1 (soFn u)
+  have hguard : Measurable fun w : U × ℝ => base w.1 w.2 := by
+    unfold base stepAskedPlayGuard
     have hcapT : Measurable fun w : U × ℝ =>
         sAdd w.1.1.1.2.2.1 (sMul (sSub w.2 (AlgScalar.ofNat w.1.1.1.2.1)) (sDiv s1 cfg.rate)) :=
       (hrefR.comp measurable_fst).add
@@ -2920,10 +2958,13 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
               cfg.capBufDur) cfg.rate))))
         (measurable_sLe hswFw
           (measurable_snd.add_const (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))))
+  have hfull := measurable_entryGuard p.knobs.speedBound p.weights.missed
+    p.weights.discontinuities p.lookahead (guard := base) hblock hheld hguard hk hacc.fst
   have hres := measurable_playSampleStep p.knobs.speedBound p.playout
-    (guard := fun u : U => stepAskedPlayGuard cfg p u.1.1.1 u.1.1.2.1 u.1.1.2.2.1 u.1.1.2.2.2.1
-      u.1.1.2.2.2.2.1 u.1.1.2.2.2.2.2.1 (soFn u))
-    hguard htgt (measurable_fst.comp hacc) hk
+    (guard := fun u : U =>
+      entryGuard p.knobs.speedBound p.weights.missed p.weights.discontinuities p.lookahead
+        u.1.1.1.2 u.1.1.1.1 (base u) u.2 u.1.2.1)
+    hfull htgt (measurable_fst.comp hacc) hk
   refine measurable_opt_elim
     ((measurable_fst.comp hres).prodMk (measurable_snd.comp hacc)) ?_ (measurable_snd.comp hres)
   exact (measurable_fst.comp (hres.comp measurable_fst)).prodMk
@@ -2932,12 +2973,12 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
 private theorem measurable_stepAskedPlayLoop (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
-    Measurable fun z : (List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
+    Measurable fun z : ((List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ) ×
         Option (PlayMemory ℝ) × List ℕ =>
       stepAskedPlayLoop cfg p z.1 z.2.1 z.2.2 := by
   have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
   have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
-  let C := List (ℕ × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
+  let C := (List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ
   let Z := C × Option (PlayMemory ℝ) × List ℕ
   let V := (Z × (Option (PlayMemory ℝ) × List (ℕ × ℝ))) × ℕ
   unfold stepAskedPlayLoop
@@ -3105,7 +3146,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
     if !frFn q || !fenFn q then (initLFn q, ([] : List (ℕ × ℝ)))
     else q.1.capRef.elim (initLFn q, []) fun cr =>
       stepAskedPlayLoop cfg p
-        (q.1.held, cr.1, cr.2.1, lvlOldFn q, lvlNewFn q, swFFn q, (spFn q).1, (spFn q).2)
+        ((q.1.held, cfg.outBlock q.2.2.1), cr.1, cr.2.1, lvlOldFn q, lvlNewFn q, swFFn q, (spFn q).1, (spFn q).2)
         (initLFn q) q.2.2.2.1
   have hplayPair : Measurable playPairFn := by
     refine measurable_cond' (measurable_bool_or (measurable_bool_not hfr) (measurable_bool_not hfen))
@@ -3114,9 +3155,9 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
     have hq : Measurable fun z : Q × (ℕ × ℝ × ℝ) => z.1 := measurable_fst
     have hcr : Measurable fun z : Q × (ℕ × ℝ × ℝ) => z.2 := measurable_snd
     have hctx : Measurable fun z : Q × (ℕ × ℝ × ℝ) =>
-        (z.1.1.held, z.2.1, z.2.2.1, lvlOldFn z.1, lvlNewFn z.1, swFFn z.1,
+        ((z.1.1.held, cfg.outBlock z.1.2.2.1), z.2.1, z.2.2.1, lvlOldFn z.1, lvlNewFn z.1, swFFn z.1,
           (spFn z.1).1, (spFn z.1).2) :=
-      (hg3.snd.snd.snd.snd.snd.comp hq).prodMk
+      ((hg3.snd.snd.snd.snd.snd.comp hq).prodMk (houtB.comp hq)).prodMk
         ((measurable_fst.comp hcr).prodMk
           ((measurable_fst.comp (measurable_snd.comp hcr)).prodMk
             ((hlvlOld.comp hq).prodMk
