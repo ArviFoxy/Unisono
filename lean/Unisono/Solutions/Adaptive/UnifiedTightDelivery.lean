@@ -1976,62 +1976,75 @@ theorem unifiedTightSolution_played_lat_sub_lvl_le [WorldPrior ℝ] (dep : Deplo
     obtain ⟨_, ⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hsw⟩⟩ := hguard
     exact of_decide_eq_true hsw
 
-/-- **Characterization of `stepAskedGuard` at `target`:**
-whenever `target` selects a level branch consistent with `x < swF` (`tgtOld < swF ∨ swF ≤ target`),
-satisfies `candPlayableK`, buffer-depth, and the switch cooldown bound `swF ≤ target + swCool`,
-`stepAskedGuard` accepts `target`! -/
-theorem stepAskedGuard_target_eq_true (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+/-- At a change of level the new target can lie before the switch.
+The mismatch then costs the entire rise in delay at the timing gate. -/
+private theorem requested_age {age : ℝ → ℝ} {sw a b old new cap gate : ℝ}
+    (ha : StrictAnti age) (ho : age a = old) (hn : age b = new)
+    (lo : old ∈ Set.Icc 0 cap) (ln : new ∈ Set.Icc 0 cap) (hg : 0 ≤ gate) :
+    let x := if AlgScalar.lt a sw then a else b
+    age x ∈ Set.Icc 0 cap ∧
+      (|age x - (if AlgScalar.lt x sw then old else new)| ≤ gate ↔
+        age sw < old ∨ new ≤ age sw ∨ new - old ≤ gate) := by
+  intro x
+  by_cases h : a < sw
+  · have ht : AlgScalar.lt a sw = true := decide_eq_true h
+    have he : x = a := ite_eq_left ht
+    rw [he,ite_eq_left ht,ho,sub_self,abs_zero]
+    exact ⟨lo,iff_of_true hg (Or.inl ((ha h).trans_eq ho))⟩
+  have he : x = b := ite_eq_right (fun t => h (of_decide_eq_true t))
+  have hl : old ≤ age sw := ho.ge.trans (ha.antitone (le_of_not_gt h))
+  rw [he,hn,or_iff_right (not_lt.mpr hl)]
+  refine ⟨ln,?_⟩
+  by_cases hb : b < sw
+  · have ht : age sw < new := (ha hb).trans_eq hn
+    have hc : AlgScalar.lt b sw = true := decide_eq_true hb
+    rw [ite_eq_left hc,or_iff_right (not_le.mpr ht),
+      abs_of_nonneg (sub_nonneg.mpr (hl.trans ht.le))]
+  · have hc : ¬ AlgScalar.lt b sw = true := fun t => hb (of_decide_eq_true t)
+    rw [ite_eq_right hc,sub_self,abs_zero]
+    exact iff_of_true hg (Or.inl (hn.ge.trans (ha.antitone (le_of_not_gt hb))))
+
+/-- Exact timing, cache and depth test at the position requested by
+the receiver. Velocity and the price of a restart are checked separately. -/
+theorem stepAskedGuard_target_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ)
     (hrate : 0 < cfg.rate) (hmax : 0 ≤ p.knobs.maxLat) (hcl : 0 ≤ p.knobs.lqrClampDur)
-    (hlf : 0 ≤ p.knobs.lqrGateFrac) (hsg : 0 ≤ p.syncErrGate) :
+    (hgate : 0 ≤ p.knobs.lqrGateFrac * p.syncErrGate) :
     let sp := stepAskedSyncPair cfg h st orig1
-    let lvlOld := sMax s0 (sMin (assocGet st.prevLevels r s0) p.knobs.maxLat)
-    let lvlNew := sMax s0 (sMin (assocGet st.levels r s0) p.knobs.maxLat)
-    let swF : ℝ := AlgScalar.ofNat st.switchFrame
-    let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
-    let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
-    let target := if AlgScalar.lt tgtOld swF then tgtOld
-      else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
-    candPlayableK p.lookahead st.held target = true →
-    |(ref : ℝ) - target| ≤ (p.knobs.maxLat + p.knobs.lqrClampDur + cfg.capBufDur) * cfg.rate →
-    (tgtOld < swF ∨ swF ≤ target) →
-    swF ≤ target + (levelSwitchCooldown cfg p.knobs : ℝ) →
-    stepAskedGuard cfg p h st r orig1 ref refRead k target = true := by
-  intro sp lvlOld lvlNew swF syncedOut tgtOld target hcand hdepth hbr hsw
-  unfold stepAskedGuard
-  set lvlEff := if AlgScalar.lt tgtOld swF then lvlOld else lvlNew
-  have hlat_eq : sSub syncedOut
-      (sAdd refRead (sMul (sSub target (AlgScalar.ofNat ref)) (sDiv s1 cfg.rate))) = lvlEff := by
-    by_cases hlt : AlgScalar.lt tgtOld swF = true
-    · simp only [target, lvlEff, hlt, ↓reduceIte]
-      change syncedOut - (refRead + ((ref : ℝ) + ((syncedOut - refRead) - lvlOld) * cfg.rate - (ref : ℝ))
-        * (1 / cfg.rate)) = lvlOld
-      field_simp [hrate.ne']; ring
-    · simp only [target, lvlEff, hlt, Bool.false_eq_true, ↓reduceIte]
-      change syncedOut - (refRead + ((ref : ℝ) + ((syncedOut - refRead) - lvlNew) * cfg.rate - (ref : ℝ))
-        * (1 / cfg.rate)) = lvlNew
-      field_simp [hrate.ne']; ring
-  have hlvlX_eq : (if AlgScalar.lt target swF = true then lvlOld else lvlNew) = lvlEff := by
-    by_cases hlt : AlgScalar.lt tgtOld swF = true
-    · have ht_eq : target = tgtOld := by simp [target, hlt]
-      simp only [lvlEff, hlt, ht_eq, ↓reduceIte]
-    · have hnot : ¬ tgtOld < swF := fun h' => hlt (decide_eq_true h')
-      have hge : swF ≤ target := hbr.resolve_left hnot
-      have ht_not : AlgScalar.lt target swF = false := decide_eq_false (not_lt.mpr hge)
-      simp only [lvlEff, hlt, ht_not, Bool.false_eq_true, ↓reduceIte]
-  have hlvl0 : 0 ≤ lvlEff := by
-    dsimp only [lvlEff]; split_ifs <;> exact le_max_left _ _
-  have hlvl_hi : lvlEff ≤ p.knobs.maxLat := by
-    dsimp only [lvlEff]; split_ifs <;> exact max_le hmax (min_le_right _ _)
-  simp only [hcand, Bool.true_and, Bool.and_eq_true]
-  refine ⟨⟨⟨⟨decide_eq_true (by rw [hlat_eq]; exact hlvl0),
-      decide_eq_true (by rw [hlat_eq]; change lvlEff ≤ p.knobs.maxLat + p.knobs.lqrClampDur; linarith)⟩,
-    decide_eq_true (by
-      rw [hlat_eq, hlvlX_eq]
-      change |lvlEff - lvlEff| ≤ p.knobs.lqrGateFrac * p.syncErrGate
-      rw [sub_self, abs_zero]; exact mul_nonneg hlf hsg)⟩,
-    decide_eq_true hdepth⟩,
-    decide_eq_true hsw⟩
+    let old := max 0 (min (assocGet st.prevLevels r 0) p.knobs.maxLat)
+    let new := max 0 (min (assocGet st.levels r 0) p.knobs.maxLat)
+    let sw : ℝ := st.switchFrame
+    let out := sp.1 + sp.2 * (k * (1 / cfg.rate))
+    let x := stepAskedTarget cfg p h st r orig1 ref refRead k
+    stepAskedGuard cfg p h st r orig1 ref refRead k x = true ↔
+      candPlayableK p.lookahead st.held x = true ∧
+      (out - (refRead + (sw - ref) * (1 / cfg.rate)) < old ∨
+        new ≤ out - (refRead + (sw - ref) * (1 / cfg.rate)) ∨
+        new - old ≤ p.knobs.lqrGateFrac * p.syncErrGate) ∧
+      |(ref : ℝ) - x| ≤ (p.knobs.maxLat + p.knobs.lqrClampDur + cfg.capBufDur) * cfg.rate ∧
+      sw ≤ x + (levelSwitchCooldown cfg p.knobs : ℝ) := by
+  intro sp old new sw out x
+  let age := fun y : ℝ => out - (refRead + (y - ref) * (1 / cfg.rate))
+  have ha : StrictAnti age := by
+    intro y z hyz
+    dsimp only [age]
+    linarith only [mul_pos (sub_pos.mpr hyz) (one_div_pos.mpr hrate)]
+  have ht (l : ℝ) : age (ref + (out - refRead - l) * cfg.rate) = l := by
+    dsimp only [age]
+    field_simp
+    ring
+  have hb (l : ℝ) : max 0 (min l p.knobs.maxLat) ∈ Set.Icc (0 : ℝ) p.knobs.maxLat :=
+    ⟨le_max_left .., max_le hmax (min_le_right ..)⟩
+  obtain ⟨hl,he⟩ := requested_age (sw := sw) ha (ht old) (ht new) (hb _) (hb _) hgate
+  change |age x - (if AlgScalar.lt x sw then old else new)| ≤ _ ↔ _ at he
+  have hlim : age x ≤ p.knobs.maxLat + p.knobs.lqrClampDur :=
+    hl.2.trans (le_add_of_nonneg_right hcl)
+  simp only [stepAskedGuard,Bool.and_eq_true]
+  change (_ ∧ ((((decide (0 ≤ age x) = true ∧ decide (age x ≤ p.knobs.maxLat + p.knobs.lqrClampDur) = true) ∧
+    decide (|age x - (if AlgScalar.lt x sw then old else new)| ≤ p.knobs.lqrGateFrac * p.syncErrGate) = true) ∧
+    decide (|(ref : ℝ) - x| ≤ _) = true) ∧ decide (sw ≤ x + _) = true)) ↔ _
+  simp only [decide_eq_true_eq,show 0 ≤ age x from hl.1,hlim,he,true_and,and_assoc]
+  exact Iff.rfl
 
 /-- **`coalesceInterval` exact membership:** inserting `[lo, hi)` into `held` covers `n` iff
 `n ∈ [lo, hi)` or `n` was already covered by `held`! -/

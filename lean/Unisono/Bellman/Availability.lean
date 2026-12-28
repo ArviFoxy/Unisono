@@ -1365,6 +1365,102 @@ theorem switchWindow_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
   apply decide_eq_true
   exact switchGuardGap_mute _ _ _ _ _ _ _ _ dep.rate_pos h.2 _ _
 
+omit [Fintype H] [DecidableEq H] pop in
+private theorem reachable_start {u x : ℝ} {ctrl : Playout ℝ} {k : ℕ}
+    {last : Option (PlayMemory ℝ)} {raw : ℝ → Bool}
+    (hn : 0 ≤ x) (hr : ∀ a, last = some a → k ≠ a.1+1 ∧ a.2.1 + (1+u) ≤ x)
+    (hg : raw x) : (playSampleStep u ctrl raw x last k).2.isSome := by
+  cases last with
+  | none =>
+    have ht : ¬AlgScalar.lt x s0 = true := fun h => (not_lt_of_ge hn) (of_decide_eq_true h)
+    simp only [playSampleStep,ite_eq_right ht,ite_eq_left hg,Option.isSome_some]
+  | some a =>
+    obtain ⟨hgap,hlo⟩ := hr a rfl
+    exact (playSampleStep_resume_iff u ctrl x raw a.1 k a.2.1 a.2.2 hgap).mpr
+      (Or.inr (Or.inl (by rw [max_eq_right hn,max_eq_right hlo]; exact hg)))
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem ready_or_wait {u target : ℝ} {ctrl : Playout ℝ} {k : ℕ}
+    {last : Option (PlayMemory ℝ)} {cache delivered guard raw : ℝ → Bool}
+    (h : (playSampleStep u ctrl raw target last k).2.isSome) (hc : ∀ x, raw x → cache x) :
+    let why := candidateFailure u ctrl target last k cache delivered guard raw
+    why = none ∨ why = some .deferred := by
+  have h₁ := (availablePosition_spec u ctrl target last k cache raw hc).1 h
+  obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp h₁
+  change (availablePosition u ctrl target last k raw).isSome = true at h
+  simp only [candidateFailure,hx,h,ite_true]
+  split <;> first | exact Or.inl rfl | exact Or.inr rfl
+
+/-- At a reachable buffered restart, a closure in the Bellman comparison
+can only occur during a rise larger than the gate. A price deferral is
+already reopened and charged separately by 'entryCosts'. -/
+theorem scheduledEntry_closed (p : UnifiedSpace H R) (r : Fin R) (k ref : ℕ) (read tgt : ℝ) :
+    let w := W p
+    let d := w.speaker r
+    let b := d.blockOf k
+    let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    let h := dep.host r
+    let st := tightHostStateAt dep la c kn w la h n
+    let now := (w.clock h).read (d.asked b)
+    let orig := stepAskedOrig1 cfg tp st now r (d.block b) (d.reported b)
+    let last := previousProposal cfg tp h st r orig (d.first b) k
+    let sp := stepAskedSyncPair cfg h st orig
+    let out := sp.1 + sp.2 * (k * (1 / cfg.rate))
+    let old := max 0 (min (assocGet st.prevLevels r 0) kn.maxLat)
+    let new := max 0 (min (assocGet st.levels r 0) kn.maxLat)
+    let x := stepAskedTarget cfg tp h st r orig ref read k
+    let age := out - (read + (st.switchFrame - (ref : ℝ)) * (1 / cfg.rate))
+    let gate := kn.lqrGateFrac * tp.syncErrGate
+    let played := Gap.state ((S).plays w la r)
+    d.asked b < d.out k → syncIsFresh cfg tp.knobs h st now → stepAskedFenceOk cfg tp h st now →
+    st.capRef = some (ref, read, tgt) → played k = false →
+    st.switchFrame ≤ x + (levelSwitchCooldown cfg tp.knobs : ℝ) → candPlayableK tp.lookahead st.held x →
+    |(ref : ℝ) - x| ≤ (kn.maxLat + kn.lqrClampDur + cfg.capBufDur) * cfg.rate →
+    (∀ a, last = some a → k ≠ a.1+1 ∧ a.2.1 + (1+kn.speedBound) ≤ x) →
+    Gap.reopen played (deferred dep la c hk p r) k →
+    gate < new - old ∧ age ∈ Set.Ico old new ∧
+      (switchWindow dep la c hk p r k ∨ age ≤ old + gate ∨ new - gate ≤ age) := by
+  intro w d b n cfg tp h st now orig last sp out old new x age gate played ht hs hf hc hm hx hw hd hr hclosed
+  have hbad : ¬(age < old ∨ new ≤ age ∨ new - old ≤ gate) := by
+    intro hg
+    have hraw := (stepAskedGuard_target_iff cfg tp h st r orig ref read k dep.rate_pos
+      hk.maxLat_pos.le hk.lqrClampDur_pos.le
+      (mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk))).mpr
+        ⟨hw,hg,hd,hx⟩
+    have hn : 0 ≤ x := by
+      by_contra! hneg
+      have hh : AlgScalar.lt x s0 = true := decide_eq_true hneg
+      simp only [candPlayableK,hh,ite_true,Bool.false_eq_true] at hw
+    have hentry := reachable_start (ctrl := tp.playout)
+      hn hr hraw
+    have ho : outputCheck dep la c hk p r k = .fresh none ∨ deferred dep la c hk p r k := by
+      rw [deferred,decide_eq_true_eq]
+      unfold outputCheck checkRequested
+      dsimp only
+      rw [ite_eq_left ht,checkBlock,ite_eq_left hs]
+      dsimp only
+      rw [freshMuteAt,ite_eq_left hf,hc]
+      simp only [InputCheck.fresh.injEq]
+      apply ready_or_wait hentry
+      exact fun _ hguard => (Bool.and_eq_true_iff.mp hguard).1
+    have hp : played (k+1) || deferred dep la c hk p r k :=
+      Bool.or_eq_true_iff.mpr (ho.imp_left (outputCheck_agrees dep la c hk p r k).mp)
+    simp only [Gap.reopen,hm,Bool.not_false,Bool.true_and,hp,Bool.not_true,Bool.false_eq_true] at hclosed
+  obtain ⟨ho,hn,hg⟩ := not_or.mp hbad |>.imp_right not_or.mp
+  refine ⟨lt_of_not_ge hg,⟨le_of_not_gt ho,lt_of_not_ge hn⟩,?_⟩
+  by_cases hlo : age ≤ old + gate
+  · exact Or.inr (Or.inl hlo)
+  by_cases hhi : new - gate ≤ age
+  · exact Or.inr (Or.inr hhi)
+  left
+  simp only [switchWindow,Bool.and_eq_true,decide_eq_true_eq]
+  refine ⟨⟨ht,hs⟩,?_⟩
+  change switchGuardGap cfg tp h st r orig k = true
+  simp only [switchGuardGap,hc,Bool.and_eq_true]
+  exact ⟨decide_eq_true (lt_of_not_ge hlo),decide_eq_true (lt_of_not_ge hhi)⟩
+
 /-- The two accounts describe the same trajectory. Including the
 switch interval removes more rejections from the unpriced remainder.
 The union prevents paying twice for a missing block during a refill. -/

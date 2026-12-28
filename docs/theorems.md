@@ -1209,6 +1209,29 @@ reports both accounts under `--windows`. Short runs, restarts, the
 unavoidable callback price and the remaining rejections stay in the
 calculation. A changed policy may create a different trace.
 
+The requested position can fail outside the interval that rules out
+every candidate. Write `o` and `n` for the old and new
+delays. At `a < o` the receiver requests the old target. At `a ≥ o` it
+requests the new target, which still falls before the switch frame
+when `a < n`. The receiver then checks it against the old delay.
+Given cache coverage, depth and cooldown,
+[`stepAskedGuard_target_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+proves that the guard rejects this target exactly when
+`n − o > g` and `o ≤ a < n`. Another position may still work.
+
+[`scheduledEntry_closed`](../lean/Unisono/Bellman/Availability.lean)
+follows that test through the Bellman comparison after a silent slot.
+Assume the request is timely, synchronization is fresh, the clock
+fence passes, and the capture reference and buffered target meet the
+conditions above. Also assume there is no previous command, or there
+is a gap and the target is at least `1 + u` frames ahead of the last
+command, where `u` is the speed bound.
+The comparison reopens deliberate waits and prices them in `entryCosts`.
+Under these conditions a restart that remains closed lies in the
+rejection interval above. Outside the forced interval it must be
+within `g` of either endpoint. The timing test is exact at every
+horizon. The frequency of these opportunities remains to be bounded.
+
 #### Starting a run from the receiver cache
 
 Let M price a missed slot, D a break, u the maximum deviation of the
