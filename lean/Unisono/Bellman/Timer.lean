@@ -534,6 +534,100 @@ theorem readout_rounding (p : UnifiedSpace H R) :
       timerRounding_le _ _ _ _ _ hp⟩
   simp only [readout,fractionalReadout,countError,ha,↓reduceIte,sub_self,abs_zero,le_refl,and_self]
 
+/-- Hypothetical missing bucket lists, priced on the two commands
+actually compared. They need not be available at decision time. -/
+abbrev RestoredPairs (A : Type) (N : ℕ) := ℕ → UnifiedSpace A N → Fin N → List ℕ
+
+def completedReadout (w : RestoredPairs H R) (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk b p then
+    let v := retained dep la c (kn := kn) (view dep la c hk b p)
+    let a := timerProposal (cfg) (params) v.1 v.2
+    let rows := fun r => completedRow (cfg) (params) v.2.edges v.2.lastTarget r
+      (decisionStats (params) v.1 v.2 r) (w b p r)
+    gainAtRows (cfg) (params) v.1 v.2 a rows
+  else 0
+
+/-- Computable from the sender's own memory, independently of which
+pairs were actually omitted. The sign chooses the adverse endpoint. -/
+def pairLimit (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk b p then
+    let v := retained dep la c (kn := kn) (view dep la c hk b p)
+    let a := timerProposal (cfg) (params) v.1 v.2
+    timerPairSide (cfg) (params) v.1 v.2 a (decide (0 < prediction dep la c (kn := kn) v))
+  else 0
+
+def breakRate : ℝ := c.discontinuities * (dep.rate / ((cfg).capBlock : ℝ))
+
+theorem readout_pairs (w : RestoredPairs H R) (p : UnifiedSpace H R) :
+    let y := readout dep la c hk b p
+    let x := completedReadout dep la c hk b w p
+    (if 0 < y then y - x else -(y - x)) ≤ pairLimit dep la c hk b p := by
+  by_cases ha : active dep la c hk b p
+  · let v := retained dep la c (kn := kn) (view dep la c hk b p)
+    have h := timerGain_pairs (cfg) (params) v.1 v.2 (timerProposal (cfg) (params) v.1 v.2)
+      (w b p) (decide (0 < prediction dep la c (kn := kn) v)) c.sync.coe_nonneg
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+      (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+    simp only [completedReadout, readout, pairLimit, ha, ↓reduceIte, decide_eq_true_eq] at h ⊢
+    exact h
+  simp [completedReadout,readout,pairLimit,ha]
+
+/-- Certify the same choice against all completions, including at
+ties. Only a strictly positive score selects the alternative. -/
+theorem sameChoice_of_pairLimit (w : RestoredPairs H R) (p : UnifiedSpace H R) :
+    let y := readout dep la c hk b p
+    let δ := pairLimit dep la c hk b p
+    (if 0 < y then δ < y else δ ≤ -y) →
+      (0 < completedReadout dep la c hk b w p ↔ 0 < y) := by
+  intro y δ h
+  let x := completedReadout dep la c hk b w p
+  have hu : (if 0 < y then y - x else -(y - x)) ≤ δ := readout_pairs dep la c hk b w p
+  change 0 < x ↔ 0 < y
+  split at h
+  next hy =>
+    rw [ite_eq_left hy] at hu
+    exact iff_of_true (by linarith only [h,hu]) hy
+  next hy =>
+    rw [ite_eq_right hy] at hu
+    exact iff_of_false (by linarith only [h,hu]) hy
+
+theorem pairLimit_bounds (p : UnifiedSpace H R) :
+    pairLimit dep la c hk b p ∈ Set.Icc (0 : ℝ)
+      (if active dep la c hk b p then breakRate dep c else 0) := by
+  by_cases ha : active dep la c hk b p
+  · simp only [pairLimit,ha,↓reduceIte]
+    exact timerPairSide_bounds _ _ _ _ _ _ (mul_nonneg c.discontinuities.coe_nonneg
+      (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  simp [pairLimit,ha]
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem prediction_regret (z y : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
+    {x δ : ℝ} (h : (if 0 < y p then y p - x else -(y p - x)) ≤ δ) :
+    wrongSign z y p ≤ |z p - e * x| + e * timerDecisionRounding (y p) δ := by
+  have he := e.coe_nonneg
+  change wrongSign z y p ≤ |z p - e * x| + e * max 0 (δ - |y p|)
+  unfold wrongSign
+  split
+  · exact add_nonneg (abs_nonneg _) (mul_nonneg he (le_max_left ..))
+  next disagree =>
+    have rem := le_max_right (0 : ℝ) (δ - |y p|)
+    by_cases hz : 0 < z p
+    · have hy : ¬ 0 < y p := fun a => disagree (iff_of_true hz a)
+      rw [ite_eq_right hy] at h
+      rw [abs_of_nonpos (le_of_not_gt hy)] at rem
+      have hu : x ≤ max 0 (δ - |y p|) := by
+        rw [abs_of_nonpos (le_of_not_gt hy)]
+        linarith only [h,rem]
+      rw [abs_of_pos hz]
+      linarith only [mul_le_mul_of_nonneg_left hu he,le_abs_self (z p - e*x)]
+    have hy : 0 < y p := of_not_not fun a => disagree (iff_of_false hz a)
+    rw [ite_eq_left hy] at h
+    have hu : -x ≤ max 0 (δ - |y p|) := by
+      rw [abs_of_pos hy] at rem ⊢
+      linarith only [h,rem]
+    rw [abs_of_nonpos (le_of_not_gt hz)]
+    linarith only [mul_le_mul_of_nonneg_left hu he,neg_le_abs (z p - e*x)]
+
 /-- Apply directly to the memory-posterior error in `selection_split`.
 A wrong sign already pays the magnitude of the issued forecast in the
 absolute error. Only rounding beyond that magnitude can add regret. -/
@@ -541,30 +635,20 @@ theorem wrongSign_le_fractional (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p 
     let y := readout dep la c hk b
     wrongSign z y p ≤ |z p - e * fractionalReadout dep la c hk b p| +
       e * timerDecisionRounding (y p) (countError dep la c hk b p) := by
-  intro y
-  let x := fractionalReadout dep la c hk b p
-  let δ := countError dep la c hk b p
-  have he := e.coe_nonneg
-  change wrongSign z y p ≤ |z p - e * x| + e * max 0 (δ - |y p|)
-  unfold wrongSign
+  apply prediction_regret
+  refine le_trans ?_ (readout_rounding dep la c hk b p).1
   split
-  · exact add_nonneg (abs_nonneg _) (mul_nonneg he (le_max_left ..))
-  next disagree =>
-    have h : |z p| + e * |y p| ≤ |z p - e * y p| := by
-      by_cases hz : 0 < z p
-      · have hy : y p ≤ 0 := le_of_not_gt fun a => disagree (iff_of_true hz a)
-        rw [abs_of_pos hz, abs_of_nonpos hy, mul_neg, ← sub_eq_add_neg]
-        exact le_abs_self _
-      have hy : 0 < y p := of_not_not fun a => disagree (iff_of_false hz a)
-      rw [abs_of_nonpos (le_of_not_gt hz), abs_of_pos hy]
-      linarith only [neg_le_abs (z p - e * y p)]
-    have hδ : |e * x - e * y p| ≤ e * δ := by
-      rw [abs_sub_comm, ← mul_sub, abs_mul, abs_of_nonneg he]
-      exact mul_le_mul_of_nonneg_left (readout_rounding dep la c hk b p).1 he
-    have ht := h.trans ((abs_sub_le (z p) (e * x) (e * y p)).trans (add_le_add le_rfl hδ))
-    refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_of_nonneg_left (le_max_right ..) he))
-    rw [mul_sub]
-    linarith only [ht]
+  · exact le_abs_self _
+  · exact neg_le_abs _
+
+/-- A correction to pair counts can reverse the decision only to
+the extent its adverse price exceeds the observed margin. -/
+theorem wrongSign_le_pairs (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
+    (w : RestoredPairs H R) :
+    let y := readout dep la c hk b
+    wrongSign z y p ≤ |z p - e * completedReadout dep la c hk b w p| +
+      e * timerDecisionRounding (y p) (pairLimit dep la c hk b p) :=
+  prediction_regret z _ e p (readout_pairs dep la c hk b w p)
 
 private theorem active_observable :
     MeasurableSet[memory dep la c hk b] {p | active dep la c hk b p} := by
@@ -1001,15 +1085,13 @@ theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
   refine (risk_sum_le dep la c hk B _).trans ?_
   exact normalize dep c hk B α
 
-/-- This bound holds on every trajectory. Exposure normalization
-prevents the count error from growing with the number of timers. -/
-theorem countError_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
-    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * countError dep la c hk j p ≤
-      α * timerRoundingCap (cfg) (params) := by
+private theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
+    {price : ℝ} {err : ℕ → ℝ} (hu : 0 ≤ price)
+    (hw : ∀ j, err j ≤ if active dep la c hk j p then price else 0) :
+    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * err j ≤ α * price := by
   let e := exposure dep kn B α
-  have hu := timerRoundingCap_nonneg _ _ (penalty_nonneg dep la c (kn := kn))
   refine (sum_bounded dep la c hk p B e hu _ (fun j => ?_)).trans ?_
-  · refine (mul_le_mul_of_nonneg_left (readout_rounding dep la c hk j p).2 e.coe_nonneg).trans ?_
+  · refine (mul_le_mul_of_nonneg_left (hw j) e.coe_nonneg).trans ?_
     rw [mul_ite, mul_zero]
   have h := rounds_nonneg dep hk B
   rw [← mul_assoc, show e = Real.toNNReal (α / rounds dep kn B) from rfl,
@@ -1018,6 +1100,25 @@ theorem countError_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
   · rw [← he,zero_mul,zero_mul]
     exact mul_nonneg α.coe_nonneg hu
   rw [mul_div_cancel₀ _ hp.ne']
+
+/-- This bound holds on every trajectory. Exposure normalization
+prevents the count error from growing with the number of timers. -/
+theorem countError_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
+    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * countError dep la c hk j p ≤
+      α * timerRoundingCap (cfg) (params) := by
+  exact exposure_sum dep la c hk p B α (timerRoundingCap_nonneg _ _
+    (penalty_nonneg dep la c (kn := kn))) fun j => (readout_rounding dep la c hk j p).2
+
+/-- Uniform in the number of commitments. This is a ceiling for
+the report-order contribution alone. The per-decision charge can
+be zero even with evictions, for instance at identical bins. -/
+theorem missingPair_sum (p : UnifiedSpace H R)
+    (B : ℕ) (α : ℝ≥0) :
+    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * pairLimit dep la c hk j p ≤
+      α * breakRate dep c := by
+  apply exposure_sum dep la c hk p B α
+    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  exact fun j => (pairLimit_bounds dep la c hk j p).2
 
 /-- Cumulative price of wrong decisions for any sequence of paired
 posterior advantages. The residual compares those advantages with
@@ -1038,22 +1139,30 @@ theorem wrongSign_sum (z : ℕ → UnifiedSpace H R → ℝ) (p : UnifiedSpace H
 def fractionalAllowance (j : ℕ) (e : ℝ≥0) (p : UnifiedSpace H R) : ℝ :=
   e * timerMargin (c.missed * dep.rate) (fractionalReadout dep la c hk j p)
 
+omit [Fintype H] [DecidableEq H] pop in
+private theorem margin_stability (m : ℝ) {x y δ : ℝ} (hd : 0 ≤ δ)
+    (h : (if 0 < y then y - x else -(y-x)) ≤ δ) :
+    timerMargin m y ≤ timerMargin m x + δ := by
+  change max 0 (min m (-y)) ≤ max 0 (min m (-x)) + δ
+  split at h
+  next hy =>
+    exact (max_le le_rfl ((min_le_right ..).trans (neg_nonpos.mpr hy.le))).trans
+      (add_nonneg (le_max_left ..) hd)
+  rw [← max_add_add_right,← min_add_add_right]
+  exact max_le_max (le_add_of_nonneg_right hd)
+    (min_le_min (le_add_of_nonneg_right hd) (by linarith only [h]))
+
 private theorem allowance_rounding (j : ℕ) (e : ℝ≥0) (p : UnifiedSpace H R) :
     allowance dep la c hk j e p ≤
       fractionalAllowance dep la c hk j e p + e * countError dep la c hk j p := by
-  let y := readout dep la c hk j p
-  let x := fractionalReadout dep la c hk j p
-  let m := (c.missed : ℝ) * dep.rate
-  have h := (readout_rounding dep la c hk j p).1
-  have hn : 0 ≤ countError dep la c hk j p := (abs_nonneg _).trans h
-  have he : |max 0 (min m (-y)) - max 0 (min m (-x))| ≤ countError dep la c hk j p := by
-    refine (abs_max_sub_max_le_max ..).trans (max_le (by rw [sub_self,abs_zero]; exact hn) ?_)
-    refine (abs_min_sub_min_le_max ..).trans (max_le (by rw [sub_self,abs_zero]; exact hn) ?_)
-    rw [neg_sub_neg,abs_sub_comm]
-    exact h
   unfold allowance fractionalAllowance
   rw [← mul_add]
-  exact mul_le_mul_of_nonneg_left (sub_le_iff_le_add'.mp (abs_le.mp he).2) e.coe_nonneg
+  have h := (readout_rounding dep la c hk j p).1
+  refine mul_le_mul_of_nonneg_left (margin_stability _ ((abs_nonneg _).trans h) ?_) e.coe_nonneg
+  refine le_trans ?_ h
+  split
+  · exact le_abs_self _
+  · exact neg_le_abs _
 
 omit [Fintype H] [DecidableEq H] pop in
 private theorem integrate_slack (f g : UnifiedSpace H R → ℝ) (s : ℝ)
@@ -1064,19 +1173,12 @@ private theorem integrate_slack (f g : UnifiedSpace H R → ℝ) (s : ℝ)
   · exact lintegral_mono fun p => (ENNReal.ofReal_le_ofReal (h p)).trans ENNReal.ofReal_add_le
   rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
 
-/-- For each pair of continuations in the sender comparison, price the
-advantage of the memory posterior over the actual score sign. This is
-the second regret term in `selection_split`, before optimizing the
-continuations. Forecast bias includes the actual effect of the actions
-on all future observations and all six playback costs. -/
-theorem selection_fractional (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn) :
+private theorem selection_cost (L : ℝ≥0) (n B : ℕ) (π τ : ℕ → Policy dep la c kn) :
     let d := fun j => difference dep la c L n (π j) (τ j)
     let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
     let y := fun j => readout dep la c hk j
-    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) ≤
-      (∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, |z j p -
-        exposure dep kn B α * fractionalReadout dep la c hk j p|) ∂unifiedMeasure) +
-        ENNReal.ofReal (α * timerRoundingCap (cfg) (params)) := by
+    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) =
+      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, wrongSign (z j) (y j) p) ∂unifiedMeasure := by
   intro d z y
   have hm (j) := (memory_le dep la c hk j).trans (history_le dep la c hk j)
   have hy (j) : StronglyMeasurable[memory dep la c hk j] (y j) := readout_observable dep la c hk j
@@ -1092,6 +1194,40 @@ theorem selection_fractional (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (π τ : �
   simp_rw [he]
   rw [← integral_finsetSum _ hi, ofReal_integral_eq_lintegral_ofReal
     (integrable_finsetSum _ hi) (Eventually.of_forall hn)]
+
+/-- Same local posterior and same continuation policies for every
+possible restoration of pair evidence. Price only the adverse change
+beyond the observed margin. The remaining forecast error is open. -/
+theorem selection_pairs (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (w : RestoredPairs H R)
+    (π τ : ℕ → Policy dep la c kn) :
+    let d := fun j => difference dep la c L n (π j) (τ j)
+    let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
+    let y := fun j => readout dep la c hk j
+    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) ≤
+      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, (|z j p -
+        exposure dep kn B α * completedReadout dep la c hk j w p| +
+          exposure dep kn B α * timerDecisionRounding (y j p)
+            (pairLimit dep la c hk j p))) ∂unifiedMeasure := by
+  intro d z y
+  rw [selection_cost dep la c hk L n B π τ]
+  exact lintegral_mono fun p => ENNReal.ofReal_le_ofReal (sum_le_sum fun j _ =>
+    wrongSign_le_pairs dep la c hk j (z j) (exposure dep kn B α) p w)
+
+/-- For each pair of continuations in the sender comparison, price the
+advantage of the memory posterior over the actual score sign. This is
+the second regret term in `selection_split`, before optimizing the
+continuations. Forecast bias includes the actual effect of the actions
+on all future observations and all six playback costs. -/
+theorem selection_fractional (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn) :
+    let d := fun j => difference dep la c L n (π j) (τ j)
+    let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
+    let y := fun j => readout dep la c hk j
+    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) ≤
+      (∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, |z j p -
+        exposure dep kn B α * fractionalReadout dep la c hk j p|) ∂unifiedMeasure) +
+        ENNReal.ofReal (α * timerRoundingCap (cfg) (params)) := by
+  intro d z y
+  rw [selection_cost dep la c hk L n B π τ]
   exact integrate_slack _ _ _ fun p => wrongSign_sum dep la c hk z p B α
 
 /-- Integrate the fractional margins under the unconditioned prior.
@@ -1144,6 +1280,21 @@ theorem residual_fractional (α : ℝ≥0) :
         ENNReal.ofReal (α * timerRoundingCap (cfg) (params))) :=
   (residual_bounds_margins dep la c hk L n α).2.trans
     (add_le_add le_rfl (risk_fractional dep la c hk (B) α))
+
+/-- The margin in the actual timer part of the Bellman bound,
+repriced with any supplied missing witnesses. The second summand
+inside the integral has the uniform bound in missingPair_sum.
+The first still depends on the two chosen commands. -/
+theorem residual_pairs (α : ℝ≥0) (w : RestoredPairs H R) :
+    residual dep la c hk L n α ≤ residualDecisions dep la c L n hk +
+      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range (B),
+        exposure dep kn (B) α * (timerMargin (c.missed * dep.rate)
+          (completedReadout dep la c hk j w p) + pairLimit dep la c hk j p)) ∂unifiedMeasure := by
+  refine (residual_bounds_margins dep la c hk L n α).2.trans (add_le_add le_rfl ?_)
+  rw [risk_sum_eq]
+  refine lintegral_mono fun p => ENNReal.ofReal_le_ofReal (sum_le_sum fun j _ => ?_)
+  exact mul_le_mul_of_nonneg_left (margin_stability (c.missed * dep.rate)
+    (pairLimit_bounds dep la c hk j p).1 (readout_pairs dep la c hk j w p)) (exposure dep kn (B) α).coe_nonneg
 
 /-- Uniform in the clip and horizon. The cost of using the estimated
 margin is at most α missed streams. This does not bound the cost of

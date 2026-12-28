@@ -79,6 +79,87 @@ theorem linkedBlocks_le (g n : ℕ) (counts pairs : List ℕ) {j : ℕ} (hj : j 
   change n - (counts.take (j+1)).sum - entryCeiling row j ≤ _
   omega
 
+/-- An entry in a larger report can have extra evidence at the
+same deadline. D bounds the number of extra pairs in each remaining
+tail of the histogram, including the requested deadline j. -/
+def PairEvidence (j D : ℕ) (a b : List ℕ) : Prop :=
+  ∀ i ≥ j, (b.drop (i+1)).sum ∈ Set.Icc (a.drop (i+1)).sum ((a.drop (i+1)).sum + D)
+
+namespace Receipts
+
+private theorem bump (xs : List ℕ) (k j : ℕ) :
+    ((xs.set k (xs.getD k 0 + 1)).drop j).sum =
+      (xs.drop j).sum + if j ≤ k ∧ k < xs.length then 1 else 0 := by
+  induction xs generalizing k j with
+  | nil => simp
+  | cons x xs ih =>
+    cases k with
+    | zero =>
+      cases j <;> simp [List.getD_eq_getElem?_getD]
+      omega
+    | succ k =>
+      cases j with
+      | zero =>
+        have h := ih k 0
+        simp only [List.drop_zero,Nat.zero_le,true_and] at h
+        simp only [List.set_cons_succ,List.drop_zero,List.sum_cons,List.length_cons,
+          Nat.zero_le,true_and,Nat.succ_lt_succ_iff,List.getD_cons_succ,h,add_assoc]
+      | succ j =>
+        simpa only [List.set_cons_succ,List.drop_succ_cons,List.length_cons,
+          Nat.succ_lt_succ_iff,Nat.succ_le_succ_iff,List.getD_cons_succ] using ih k j
+
+/-- Hypothetically restore any list of omitted pair buckets. Each
+is the smaller delay bucket of the two neighboring source blocks.
+This prices a correction to the reported counts only. No assumption
+on the number, order or probability of those omissions is needed. -/
+def restore (a : List ℕ) : List ℕ → List ℕ
+  | [] => a
+  | k :: ks =>
+    let row := restore a ks
+    row.set k (row.getD k 0 + 1)
+
+theorem evidence (a ks : List ℕ) (j : ℕ) :
+    PairEvidence j ks.length a (restore a ks) := by
+  induction ks with
+  | nil => intro i _; simp [restore]
+  | cons k ks ih =>
+    intro i hi
+    have ⟨hl,hu⟩ := ih i hi
+    rw [restore,bump,List.length_cons,Set.mem_Icc]
+    split <;> omega
+
+end Receipts
+
+/-- A suffix maximum cannot amplify the effect of missing pairs.
+In particular, the charge for a split at a later deadline is covered
+by the same budget as the charge for the deadline being priced. -/
+theorem linkedBlocks_change {j D : ℕ} {a b : List ℕ} (h : PairEvidence j D a b)
+    (g n : ℕ) (counts : List ℕ) :
+    let f := fun pairs => linkedBlocks n counts (entryCounts g n counts pairs) j
+    f b ∈ Set.Icc (f a) (f a + D) := by
+  let row := entryCounts g n counts
+  have compare (i : ℕ) (hi : j ≤ i) :
+      (row a).getD i 0 ∈ Set.Icc ((row b).getD i 0) ((row b).getD i 0 + D) := by
+    have ⟨hl,hu⟩ := h i hi
+    simp only [row,entryCounts,List.getD_eq_getElem?_getD,List.getElem?_map,
+      Set.mem_Icc]
+    by_cases hi' : i < max 1 g + 1
+    · rw [List.getElem?_range hi']
+      simp only [Option.map_some,Option.getD_some]
+      omega
+    rw [List.getElem?_eq_none (by simpa only [List.length_range] using le_of_not_gt hi')]
+    simp
+  have ub (xs : List ℕ) := (entryCeiling_le_iff xs j _).mp le_rfl
+  have h₁ : entryCeiling (row b) j ≤ entryCeiling (row a) j :=
+    (entryCeiling_le_iff ..).mpr fun i hi => (compare i hi).1.trans (ub _ i hi)
+  have h₂ : entryCeiling (row a) j ≤ entryCeiling (row b) j + D :=
+    (entryCeiling_le_iff ..).mpr fun i hi =>
+      (compare i hi).2.trans (Nat.add_le_add_right (ub _ i hi) D)
+  change n - (counts.take (j+1)).sum - entryCeiling (row b) j ∈
+    Set.Icc (n - (counts.take (j+1)).sum - entryCeiling (row a) j)
+      (n - (counts.take (j+1)).sum - entryCeiling (row a) j + D)
+  constructor <;> omega
+
 section
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H] [WorldPrior ℝ]
@@ -106,6 +187,25 @@ theorem linkedShare_residual (j : ℕ) :
   congr 2
   omega
 
+/-- Fixed history, changing only which source neighbors were
+recognized. Use the actual rounded report weight of this receiver. -/
+theorem linkedShare_change {j D : ℕ} {pairs : List ℕ}
+    (h : PairEvidence j D st.neighbors.1 pairs) :
+    let f := linkedShare cfg p r st j
+    let g := linkedShare cfg p r {st with neighbors := (pairs, none)} j
+    let n := st.total + max 1 (forecastBlocks cfg p r st.total)
+    g ∈ Set.Icc f (f + D / (n : ℝ)) := by
+  have ⟨hl,hu⟩ := linkedBlocks_change h p.knobs.latGrid st.total st.counts
+  let l := fun xs => linkedBlocks st.total st.counts
+    (entryCounts p.knobs.latGrid st.total st.counts xs) j
+  let den := ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ)
+  have hd : 0 ≤ den := Nat.cast_nonneg _
+  change (l pairs : ℝ) / den ∈ Set.Icc ((l st.neighbors.1 : ℝ) / den)
+    ((l st.neighbors.1 : ℝ) / den + D / den)
+  rw [← add_div]
+  exact ⟨div_le_div_of_nonneg_right (Nat.cast_le.mpr hl) hd,
+    div_le_div_of_nonneg_right (by rw [← Nat.cast_add]; exact Nat.cast_le.mpr hu) hd⟩
+
 end
 
 theorem entryShare_eq {b d q a : ℝ} (hd : 0 ≤ d) (hq : q ≤ 1) :
@@ -114,6 +214,24 @@ theorem entryShare_eq {b d q a : ℝ} (hd : 0 ≤ d) (hq : q ≤ 1) :
     min ((1-q)*b) (min (max 0 (q-a)) (1-q) * d)
   rw [min_mul_of_nonneg _ _ hd,mul_min_of_nonneg _ _ (sub_nonneg.mpr hq)]
   exact min_left_comm ..
+
+/-- Additional evidence changes only the interruption component.
+The cap by playable mass can only reduce the change. This also applies
+to the service forecast when both estimates use the same model credit. -/
+theorem entryShare_change {b d q a z e : ℝ} (hd : 0 ≤ d) (hz : z ∈ Set.Icc a (a+e)) :
+    entryShare b d q a - entryShare b d q z ∈ Set.Icc (0 : ℝ) (d*e) := by
+  have h := hz.1
+  have he : 0 ≤ e := by linarith only [h,hz.2]
+  change min (max 0 (q-a) * d) ((1-q)*min b d) -
+    min (max 0 (q-z) * d) ((1-q)*min b d) ∈ _
+  refine ⟨sub_nonneg.mpr (min_le_min (mul_le_mul_of_nonneg_right
+    (max_le_max le_rfl (sub_le_sub le_rfl h)) hd) le_rfl),?_⟩
+  have hmax : max 0 (q-a) ≤ max 0 (q-z) + e := by
+    refine max_le (add_nonneg (le_max_left ..) he) ?_
+    linarith only [hz.2,le_max_right (0 : ℝ) (q-z)]
+  rw [sub_le_iff_le_add',← min_add_add_right]
+  exact min_le_min (by simpa only [add_mul,mul_comm e d] using
+    mul_le_mul_of_nonneg_right hmax hd) (le_add_of_nonneg_right (mul_nonneg hd he))
 
 theorem entryFactor_real (b d q a : ℝ) :
     entryFactor b d q a = q*b + min (max 0 (q-a)*d) ((1-q)*min b d) := rfl

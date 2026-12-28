@@ -1432,6 +1432,52 @@ This bounds the additional error of the pricing formula. It leaves
 the posterior gains, other decisions and sustained playback savings
 to be bounded.
 
+#### Which delay decisions can missing pair reports change?
+
+An intervening receipt can hide the fact that two late blocks belonged
+to one outage. Consider any additional list of such pairs, encoded by
+the smaller delay bucket in each pair. Hold the two candidate commands,
+timing, fill prices, marginal delivery risks and prior fixed. This tests
+a source of error in a given comparison. The controller can encounter a
+different menu and different feedback if it starts using more evidence.
+
+With the entry notation above, the sender can compute the number
+of late reports still charged as possible starts at bin j,
+
+    h(j) = min(m(j), r(j)).
+
+For D additional pairs, [linkedShare_change](../lean/Unisono/Solutions/Adaptive/UnifiedTightEntries.lean)
+bounds the extra linked fraction by D/d. The suffix maximum cannot
+multiply a missing pair by the number of grid bins. Independently of D,
+at most h(j)/d remains to be credited. The interruption price can fall
+by at most J h(j)/d, where J is the discontinuity weight times the
+capture block rate. Neither correction reduces the missed-frame price.
+
+For each command average this last bound over speakers, counting zero
+where both commands fall in the same bin. Call the results I for the
+issued command and P for the proposal. For original gain y and corrected
+gain x, [timerGain_pairs](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
+gives −P ≤ y − x ≤ I. Only one side matters for the decision. For y > 0
+use δ = I and require δ < y. For y ≤ 0 use δ = P and require δ ≤ −y.
+[Timer.sameChoice_of_pairLimit](../lean/Unisono/Bellman/Timer.lean)
+proves the choice agrees for every completion under these tests.
+A failed test leaves the choice unresolved. The correction bound permits
+extra pairs that could be physically impossible.
+
+The native `--trace-levels` fields `pairIssued`, `pairProposed` and
+`pairDecisionError` report I, P and max(0, δ − |y|) in units of cost
+per speaker-second. For the retained-state posterior r above and
+exposure e = α/N, `Timer.selection_pairs` bounds the second term of
+`selection_split` by the full-prior integral of the sum of
+
+    |r − e x| + e max(0, δ − |y|).
+
+`Timer.residual_pairs` uses the corrected margin plus the uncertainty
+in the timer charge of `excess_le_timer`. By `Timer.missingPair_sum`
+the sum of e δ never exceeds α J on any path, independently of the
+horizon. This uniform ceiling is coarse. The posterior error, history
+compression loss and remaining continuation values are still open.
+
 #### What the receiver can predict
 
 [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces

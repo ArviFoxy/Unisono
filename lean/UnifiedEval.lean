@@ -3189,6 +3189,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let predicted := timerGain cfg p old st alternative
     let rounding := timerRounding cfg p old st alternative
     msg := msg ++ s!" timerGain={predicted} timerMargin={timerMargin price predicted} timerRounding={rounding} timerDecisionRounding={timerDecisionRounding predicted rounding}"
+    let issued := timerPairSide cfg p old st alternative true
+    let proposed := timerPairSide cfg p old st alternative false
+    let residual := timerDecisionRounding predicted (if 0 < predicted then issued else proposed)
+    msg := msg ++ s!" pairIssued={issued} pairProposed={proposed} pairDecisionError={residual}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := risks.getD r.val []
@@ -5377,7 +5381,8 @@ private def testRetryBands (check : Bool → String → IO Unit) (close : Float 
 
 private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (old : List (Fin 2 × Float)) (fast : AlgState (Fin 3) 2 Float)
-    (both : List (Fin 3 × AlgEdgeEst Float)) (check : Bool → String → IO Unit) : IO Unit := do
+    (both : List (Fin 3 × AlgEdgeEst Float)) (check : Bool → String → IO Unit)
+    (close : Float → Float → Bool) : IO Unit := do
   let kn := p.knobs
   check (!probeDecision cfg 0 [] both false && !probeDecision cfg 1 [] fast.edges false &&
       probeDecision cfg 1 [] both false &&
@@ -5453,6 +5458,16 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       timerRounding cfg short ready distinct replacement == charged &&
       timerRounding cfg short ready distinct [(0,halfBin),(1,kn.maxLat/2)] == 0)
     "one changed bin pays two endpoints averaged over both speakers, and equal bins cancel"
+  -- One isolated late arrival at zero, on time at the proposal.
+  -- A correction on the wrong side must not weaken a negative score.
+  let prm := {short with weights := {short.weights with discontinuities := cfg.capBlock.toFloat}}
+  let scale := cfg.rate / (reports + max 1 (forecastBlocks cfg prm 0 reports)).toFloat / 2
+  let side := timerPairSide cfg prm ready distinct
+  check (reports == 1 && 0 < scale && close (side replacement true) scale &&
+      side replacement false == 0 && side [(0,halfBin),(1,kn.maxLat/2)] true == 0 &&
+      timerDecisionRounding (-scale/2) (side replacement false) == 0 &&
+      0 < timerDecisionRounding (scale/2) (side replacement true))
+    "a possible link reversal depends on which command earns the discount and vanishes in one bin"
   check (timerDecisionRounding (2 : Float) 1 == 0 && timerDecisionRounding (-2 : Float) 2 == 0 &&
       timerDecisionRounding (0 : Float) 2 == 2 && timerDecisionRounding (-1 : Float) 2 == 1)
     "rounding can only contribute the part beyond the observed margin"
@@ -6878,7 +6893,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let emptyStart : AlgState (Fin 3) 2 Float := AlgState.init kn.latGrid
   let fast := {emptyStart with edges := [(1,⟨0,0,0,0.01⟩)]}
   let both := setEdgeEst fast.edges 2 ⟨0,0,0,0.18⟩
-  testFirstReview cfg p old fast both check
+  testFirstReview cfg p old fast both check close
   check (syncWait p emptyStart 1 0 == .noEdge && syncWait p fast 1 (p.fenceAge+1) == .expired &&
     syncWait p fast 1 0 == .capture && syncWait p {fast with capCount := 1} 1 0 == .schedule &&
     syncWait p {fast with levels := old} 1 0 == .ready &&

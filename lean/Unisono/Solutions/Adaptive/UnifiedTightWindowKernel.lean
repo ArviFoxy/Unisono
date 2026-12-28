@@ -576,6 +576,31 @@ def timerRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
       else sMul (sQ 2 1) (reportRounding cfg p r (decisionStats p old st r).total))) s0
   sDiv total (AlgScalar.ofNat (max 1 R))
 
+/-- Late reports still priced as possible entries after all the
+observed links and the suffix maximum. Even knowing every missing
+neighbor cannot give more additional credit than this. -/
+def pairRoom (p : DerivedParams K) (s : AlgSpeakerStats K) (j : Nat) : Nat :=
+  let row := entryCounts p.knobs.latGrid s.total s.counts s.neighbors.1
+  min (s.total - (s.counts.take (j+1)).sum) (entryCeiling row j)
+
+/-- Upper price of restoring links on one side of a fixed comparison.
+Improving the incumbent can reverse a positive gain. Improving the
+proposal can reverse a negative one. Matching delivery bins cancel. -/
+def timerPairSide [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) (issued : Bool) : K :=
+  let bin := fun (lv : List (Fin R × K)) r =>
+    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
+  let price := sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))
+  let total := (List.finRange R).foldl (fun acc r =>
+    let i := bin st.levels r
+    let j := bin proposal r
+    let s := decisionStats p old st r
+    let d := s.total + max 1 (forecastBlocks cfg p r s.total)
+    sAdd acc (if i == j then s0 else
+      sMul price (sDiv (AlgScalar.ofNat (pairRoom p s (if issued then i else j)))
+        (AlgScalar.ofNat d)))) s0
+  sDiv total (AlgScalar.ofNat (max 1 R))
+
 /-- Uniform price of rounding both endpoints, per speaker-second.
 For k base blocks and n reports, (k+n)² ≥ 4kn. -/
 def timerRoundingCap (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

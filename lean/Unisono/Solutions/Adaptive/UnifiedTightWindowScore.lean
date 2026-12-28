@@ -1148,16 +1148,69 @@ private theorem row_error (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     List.getElem_map, List.getElem_range]
   exact forecast_rounding_price cfg p edges tgt r st hr hd (Nat.pos_of_ne_zero hn) hp hj
 
+/-- Reprice the same deadlines with the same marginal miss forecast.
+No other statistic or control parameter changes. -/
+def completedRow (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (r : Fin R) (s : AlgSpeakerStats ℝ) (w : List ℕ) : List ℝ :=
+  priceEntries cfg p tgt (linkedShare cfg p r {s with neighbors := (Receipts.restore s.neighbors.1 w, none)})
+    (speakerMissRisk cfg p edges r s)
+
+omit [TimingSupport pop] in
+private theorem row_pair_credit (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
+    (r : Fin R) (s : AlgSpeakerStats ℝ) (w : List ℕ)
+    (hm : 0 ≤ p.weights.missed * cfg.rate)
+    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
+    {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
+    let n := s.total + max 1 (forecastBlocks cfg p r s.total)
+    gridPenalty cfg p * ((speakerMissFactor cfg p edges tgt r s).getD j 1 -
+      (completedRow cfg p edges tgt r s w).getD j 1) ∈ Set.Icc (0 : ℝ)
+        (p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)) *
+          ((pairRoom p s j : ℕ) / (n : ℝ))) := by
+  intro n
+  let z := {s with neighbors := (Receipts.restore s.neighbors.1 w, none)}
+  let d := breakPriceShare cfg p
+  let u := ((pairRoom p s j : ℕ) : ℝ) / n
+  have ha : linkedShare cfg p r z j ∈ Set.Icc (linkedShare cfg p r s j)
+      (linkedShare cfg p r s j + u) := by
+    refine ⟨(linkedShare_change cfg p r s (Receipts.evidence s.neighbors.1 w j)).1,?_⟩
+    let m := s.total - (s.counts.take (j+1)).sum
+    let row := entryCounts p.knobs.latGrid s.total s.counts
+    let f := fun a => m - entryCeiling (row a) j
+    change (f z.neighbors.1 : ℝ) / n ≤ (f s.neighbors.1 : ℝ) / n +
+      ((min m (entryCeiling (row s.neighbors.1) j) : ℕ) : ℝ) / n
+    rw [← add_div,← Nat.cast_add]
+    refine div_le_div_of_nonneg_right (Nat.cast_le.mpr ?_) (Nat.cast_nonneg _)
+    unfold f
+    omega
+  have hq : j < (speakerMissRisk cfg p edges r s).length := by
+    rw [speakerMissRisk_eq,List.length_map,List.length_range]
+    exact Nat.lt_succ_of_le hj
+  rw [speakerMissFactor_eq cfg p edges tgt r s hj, completedRow, priceEntries_getD _ _ _ _ _ hq]
+  let q := (speakerMissRisk cfg p edges r s).getD j 1
+  let f (x : ℝ) := entryShare (gridShare cfg p tgt j) d q x
+  let M := forecastMissPrice cfg p
+  have he : f (linkedShare cfg p r s j) - f (linkedShare cfg p r z j) ∈ Set.Icc (0 : ℝ) (d*u) :=
+    entryShare_change (breakPriceShare_bounds cfg p).1 ha
+  have hM : 0 ≤ M := add_nonneg hm hd
+  change M * ((q * _ + f _) - (q * _ + f _)) ∈ _
+  rw [add_sub_add_left_eq_sub, ← breakPriceShare_scale cfg p hm hd, mul_assoc]
+  exact ⟨mul_nonneg hM he.1,mul_le_mul_of_nonneg_left he.2 hM⟩
+
 variable (old st : AlgState H R ℝ) (proposal : List (Fin R × ℝ))
+
+/-- Price a fixed pair of feasible commands under a supplied
+delivery table, including their different transition costs. -/
+def gainAtRows (rows : Fin R → List ℝ) : ℝ :=
+  let price (lv : List (Fin R × ℝ)) :=
+    let x := fun r => assocGet lv r (0 : ℝ)
+    evalBayesErmScore cfg p rows st.lastTarget x + jumpThreshold cfg p old.levels x
+  (price st.levels - price proposal) / (max 1 R : ℕ)
 
 /-- Reprice precisely the same two commands, including both switching
 charges. This isolates rounding from a change in the optimizer's menu. -/
 def fractionalTimerGain : ℝ :=
   let rows := fun r => fractionalRow cfg p st.edges st.lastTarget r (decisionStats p old st r)
-  let price (lv : List (Fin R × ℝ)) :=
-    let x := fun r => assocGet lv r (0 : ℝ)
-    evalBayesErmScore cfg p rows st.lastTarget x + jumpThreshold cfg p old.levels x
-  (price st.levels - price proposal) / (max 1 R : ℕ)
+  gainAtRows cfg p old st proposal rows
 
 omit [DecidableEq H] pop [TimingSupport pop] in
 private theorem bin_error {f : ℕ → ℝ} {a b : ℕ} {e : ℝ} (ha : |f a| ≤ e) (hb : |f b| ≤ e) :
@@ -1167,15 +1220,15 @@ private theorem bin_error {f : ℕ → ℝ} {a b : ℕ} {e : ℝ} (ha : |f a| �
   rw [ite_eq_right (by simpa only [beq_iff_eq] using h), two_mul]
   exact (abs_sub ..).trans (add_le_add ha hb)
 
-/-- Every score term except the report-dependent miss and interruption
-prices cancels. The bound holds for the issued fractional levels and any
-feasible alternative, including an adaptively selected one. -/
-theorem timerGain_rounding (hd : 0 < p.knobs.ermRoundDur)
-    (hs : 0 ≤ p.weights.sync) (hp : 0 ≤ gridPenalty cfg p) :
-    |timerGain cfg p old st proposal - fractionalTimerGain cfg p old st proposal| ≤
-      timerRounding cfg p old st proposal := by
+omit [TimingSupport pop] in
+private theorem timerGain_error (ideal : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync) :
+    timerGain cfg p old st proposal - gainAtRows cfg p old st proposal ideal =
+      (∑ r, let raw := speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
+            let f (lv : List (Fin R × ℝ)) :=
+              let j := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r 0)
+              gridPenalty cfg p * (raw.getD j 1 - (ideal r).getD j 1)
+            f st.levels - f proposal) / ((max 1 R : ℕ) : ℝ) := by
   let raw := fun r => speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
-  let ideal := fun r => fractionalRow cfg p st.edges st.lastTarget r (decisionStats p old st r)
   let bill (q : Fin R → List ℝ) (lv : List (Fin R × ℝ)) :=
     let x := fun r => assocGet lv r (0 : ℝ)
     evalBayesErmScore cfg p q st.lastTarget x + jumpThreshold cfg p old.levels x
@@ -1193,10 +1246,25 @@ theorem timerGain_rounding (hd : 0 < p.knobs.ermRoundDur)
     rw [evalBayesErmScoreList_eq, evalBayesErmScoreList_eq]
     rfl
   rw [gain]
-  change |(_ - _) / ((max 1 R : ℕ) : ℝ) -
-    (bill ideal st.levels - bill ideal proposal) / ((max 1 R : ℕ) : ℝ)| ≤ _
-  rw [← sub_div, sub_sub_sub_comm, diff, diff, ← sum_sub_distrib, abs_div,
+  change (_ - _) / ((max 1 R : ℕ) : ℝ) -
+    (bill ideal st.levels - bill ideal proposal) / ((max 1 R : ℕ) : ℝ) = _
+  rw [← sub_div, sub_sub_sub_comm, diff, diff, ← sum_sub_distrib]
+
+/-- Every score term except the report-dependent miss and interruption
+prices cancels. The bound holds for the issued fractional levels and any
+feasible alternative, including an adaptively selected one. -/
+theorem timerGain_rounding (hd : 0 < p.knobs.ermRoundDur)
+    (hs : 0 ≤ p.weights.sync) (hp : 0 ≤ gridPenalty cfg p) :
+    |timerGain cfg p old st proposal - fractionalTimerGain cfg p old st proposal| ≤
+      timerRounding cfg p old st proposal := by
+  unfold fractionalTimerGain
+  rw [timerGain_error _ _ _ _ _ _ hs,abs_div,
     abs_of_nonneg (Nat.cast_nonneg (max 1 R) : (0 : ℝ) ≤ _)]
+  let raw := fun r => speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
+  let ideal := fun r => fractionalRow cfg p st.edges st.lastTarget r (decisionStats p old st r)
+  let err (r : Fin R) (j : ℕ) := gridPenalty cfg p * ((raw r).getD j 1 - (ideal r).getD j 1)
+  let bin (lv : List (Fin R × ℝ)) (r : Fin R) :=
+    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r 0)
   unfold timerRounding
   dsimp only
   rw [foldl_sum_finRange]
@@ -1270,6 +1338,70 @@ theorem timerRounding_le (hp : 0 ≤ gridPenalty cfg p) :
       exact reportRounding_pair_le cfg p hp _ _
   rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul, mul_comm]
   exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hu
+
+omit [TimingSupport pop] in
+/-- Completing the reports discounts both commands. Bound the
+signed change by the remaining entry price on the relevant side
+only. Even adversarial completions cancel in identical grid bins. -/
+theorem timerGain_pairs (w : Fin R → List ℕ) (issued : Bool)
+    (hs : 0 ≤ p.weights.sync) (hm : 0 ≤ p.weights.missed * cfg.rate)
+    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    let rows := fun r => completedRow cfg p st.edges st.lastTarget r (decisionStats p old st r) (w r)
+    let δ := timerGain cfg p old st proposal - gainAtRows cfg p old st proposal rows
+    (if issued then δ else -δ) ≤ timerPairSide cfg p old st proposal issued := by
+  intro rows
+  dsimp only
+  rw [timerGain_error _ _ _ _ _ _ hs]
+  unfold timerPairSide
+  dsimp only
+  rw [foldl_sum_finRange]
+  have h (r : Fin R) (lv : List (Fin R × ℝ)) := row_pair_credit cfg p st.edges st.lastTarget r
+    (decisionStats p old st r) (w r) hm hd (gridFloorIdx_bound p (assocGet lv r 0))
+  cases issued with
+  | false =>
+    rw [ite_eq_right (by decide), ← neg_div, ← sum_neg_distrib]
+    refine div_le_div_of_nonneg_right (sum_le_sum fun r _ => ?_) (Nat.cast_nonneg _)
+    split
+    next eq =>
+      rw [show (UnifiedWorldKernel.s0 : ℝ) = 0 from rfl] at eq
+      rw [beq_iff_eq.mp eq, sub_self, neg_zero]
+      exact le_rfl
+    rw [neg_sub]
+    exact (sub_le_self _ (h r st.levels).1).trans (h r proposal).2
+  | true =>
+    rw [ite_eq_left rfl]
+    refine div_le_div_of_nonneg_right (sum_le_sum fun r _ => ?_) (Nat.cast_nonneg _)
+    split
+    next eq =>
+      rw [show (UnifiedWorldKernel.s0 : ℝ) = 0 from rfl] at eq
+      rw [beq_iff_eq.mp eq, sub_self]
+      exact le_rfl
+    exact (sub_le_self _ (h r proposal).1).trans (h r st.levels).2
+
+omit [TimingSupport pop] in
+theorem timerPairSide_bounds (issued : Bool)
+    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    timerPairSide cfg p old st proposal issued ∈ Set.Icc (0 : ℝ)
+      (p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) := by
+  let b := p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  unfold timerPairSide
+  dsimp only
+  rw [foldl_sum_finRange]
+  have hr : 0 < ((max 1 R : ℕ) : ℝ) := Nat.cast_pos.mpr (by omega)
+  constructor
+  · refine div_nonneg (sum_nonneg fun r _ => ?_) hr.le
+    split
+    · exact le_rfl
+    exact mul_nonneg hd (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+  apply (div_le_iff₀ hr).mpr
+  refine le_trans (b := ∑ _ : Fin R, b) (sum_le_sum fun r _ => ?_) ?_
+  · split
+    · exact hd
+    apply mul_le_of_le_one_right hd
+    apply div_le_one_of_le₀ _ (Nat.cast_nonneg _)
+    exact Nat.cast_le.mpr (((min_le_left ..).trans (Nat.sub_le ..)).trans (Nat.le_add_right ..))
+  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_comm]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hd
 
 end ReportRounding
 
