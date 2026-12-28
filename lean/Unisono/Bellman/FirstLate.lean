@@ -337,6 +337,279 @@ theorem lateFirst_subset (b : ℕ) :
   rw [outBlock_eq] at h
   exact h
 
+section Interruptions
+
+private def cut (x : ℕ → Bool) (k : ℕ) : ℕ :=
+  if x k = true ∧ x (k+1) = false then 1 else 0
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem cuts_le_starts (x : ℕ → Bool) (hx : x 0 = false) (n : ℕ) :
+    ∑ k ∈ range n, cut x k ≤ ∑ k ∈ range n, commandStart x k := by
+  have balance (i : ℕ) :
+      (∑ k ∈ range i, cut x k) + (x i).toNat = ∑ k ∈ range i, commandStart x k := by
+    induction i with
+    | zero => simp [hx]
+    | succ i ih =>
+      rw [sum_range_succ,sum_range_succ,← ih,add_assoc,add_assoc]
+      cases h₁ : x i <;> cases h₂ : x (i+1) <;> simp [cut,commandStart,h₁,h₂]
+  exact (Nat.le_add_right _ _).trans_eq (balance n)
+
+variable (p : UnifiedSpace H R)
+
+local notation "cmd" => commandState dep la c hk p r
+local notation "F" => CodedSolution.plays (unifiedTightSolution dep la c kn) (unifiedWorld dep p) la r
+local notation "X" => Gap.state (F)
+local notation "newRuns" => commandStartCapacity (c.missed : ℝ) c.discontinuities B
+local notation "stops" => refreshCapacity (c.missed : ℝ) c.discontinuities B
+
+/-- Within a callback only a command cut can stop playback. At the
+boundary the device can additionally erase a continued command. -/
+private theorem cut_block (b : ℕ) :
+    ∑ j ∈ range B, cut (X) (b*B+j) ≤
+      (∑ j ∈ range B, cut (cmd) (b*B+j)) + if p ∈ Deadline.closed dep r b then 1 else 0 := by
+  have hB : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have edge : cut (X) (b*B) ≤ cut (cmd) (b*B) + if p ∈ Deadline.closed dep r b then 1 else 0 := by
+    rw [cut,commandState_played dep la c hk p r]
+    split
+    next h =>
+      have hprev := (Bool.and_eq_true_iff.mp h.1).1
+      cases hc : cmd (b*B+1) with
+      | false => simp [cut,hprev,hc]
+      | true =>
+        have ht := h.2
+        dsimp only at ht
+        rw [hc,Bool.true_and] at ht
+        have hd := lateFirst_subset dep r la c hk b (show p ∈ lateFirst dep la c hk r b
+          from ⟨hprev,hc,ht⟩)
+        rw [ite_eq_left hd]
+        exact Nat.le_add_left _ _
+    next => exact Nat.zero_le _
+  have inner (i) (hi : i < B-1) : cut (X) (b*B+(i+1)) ≤ cut (cmd) (b*B+(i+1)) := by
+    rw [cut,← add_assoc]
+    split
+    next h =>
+      have hz : F (b*B+i+1) = none :=
+        Option.not_isSome_iff_eq_none.mp (fun he => Bool.false_ne_true (h.2.symm.trans he))
+      have hf := internal_stop dep la c hk p r hi h.1 hz
+      exact (ite_eq_left ((falls_iff ..).mp hf)).ge
+    next => exact Nat.zero_le _
+  have ht := sum_le_sum (s := range (B-1)) fun i hi => inner i (mem_range.mp hi)
+  have eq (z : ℕ → Bool) : ∑ j ∈ range B, cut z (b*B+j) =
+      (∑ i ∈ range (B-1), cut z (b*B+(i+1))) + cut z (b*B) := by
+    conv_lhs => arg 1; rw [← Nat.sub_add_cancel hB]
+    exact sum_range_succ' _ _
+  rw [eq,eq,add_assoc]
+  exact Nat.add_le_add ht edge
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem chunks (f : ℕ → ℕ) (b n : ℕ) :
+    ∑ k ∈ range (n*b), f k = ∑ i ∈ range n, ∑ j ∈ range b, f (i*b+j) := by
+  induction n with
+  | zero => simp
+  | succ n ih => rw [Nat.succ_mul,sum_range_add,ih,sum_range_succ]
+
+include hk in
+/-- The entire prefix has at most one exit break still uncharged.
+Both bounds include the last partially scored block. -/
+theorem breaks_from_starts (K n : ℕ) (hK : K ≤ n*B) :
+    let z := ∑ k ∈ range K, discontinuityAt (F) k
+    z ≤ n*stops ∧ z ≤ n*newRuns + 1 +
+      ∑ b ∈ range n, if p ∈ Deadline.closed dep r b then 1 else 0 := by
+  intro z
+  have expand : z ≤ ∑ k ∈ range (n*B), discontinuityAt (F) k :=
+    sum_le_sum_of_subset (range_mono hK)
+  constructor
+  · rw [chunks] at expand
+    exact expand.trans ((sum_le_sum fun i _ => breaks_per_callback dep la c hk p r i).trans_eq
+      (by simp))
+  have eq (i : ℕ) : discontinuityAt (F) i = cut (X) (i+1) := by
+    rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+    simp [cut,Gap.state]
+  have h1 : z ≤ (∑ k ∈ range (n*B), cut (X) k) + 1 := by
+    simp_rw [eq] at expand
+    have hz : cut (X) 0 = 0 := by simp [cut,Gap.state]
+    have he := sum_range_succ' (cut (X)) (n*B)
+    rw [sum_range_succ,hz,add_zero] at he
+    rw [← he] at expand
+    exact expand.trans (Nat.add_le_add_left (by unfold cut; split <;> simp) _)
+  have h2 : ∑ k ∈ range (n*B), cut (X) k ≤ (∑ k ∈ range (n*B), cut (cmd) k) +
+      ∑ b ∈ range n, if p ∈ Deadline.closed dep r b then 1 else 0 := by
+    rw [chunks,chunks,← sum_add_distrib]
+    exact sum_le_sum fun b _ => cut_block dep r la c hk p b
+  have h3 : ∑ k ∈ range (n*B), cut (cmd) k ≤ n*newRuns := by
+    refine (cuts_le_starts (cmd) rfl _).trans ?_
+    rw [chunks]
+    exact (sum_le_sum fun i _ => command_starts_per_callback dep la c hk p r i).trans_eq
+      (by simp)
+  omega
+
+private def stopEnvelope (t : Time) (q : UnifiedSpace H R) : ℝ≥0∞ :=
+  let n := horiz r t
+  min ((n*stops : ℕ) : ℝ≥0∞)
+    (((n*newRuns+1 : ℕ) : ℝ≥0∞) + ∑ b ∈ range n,
+      (Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞)) q)
+
+omit [Fintype H] in
+private theorem measurable_stopEnvelope (t : Time) :
+    Measurable (stopEnvelope dep r c t) := by
+  unfold stopEnvelope
+  dsimp only
+  exact Measurable.min measurable_const (Measurable.add measurable_const
+    (Finset.measurable_sum (range (horiz r t)) fun b _ =>
+      (measurable_const (a := (1 : ℝ≥0∞))).indicator (Deadline.measurable_closed dep r b)))
+
+include hk in
+private theorem prefix_envelope (t : Time) :
+    let K := speakerSampleCount dep p r t
+    (∑ k ∈ range K, (discontinuityAt (F) k : ℝ≥0∞)) ≤
+      stopEnvelope dep r c t p + speakerSampleCount dep p r 0 := by
+  intro K
+  let N := sampleBudget dep t
+  let I := speakerSampleCount dep p r 0
+  let n := horiz r t
+  have hn : N ≤ n * B := by
+    rw [outBlock_eq]
+    exact count_cover (dep.devBlockSize_pos _) _
+  have hKI : K ≤ N+I := (speaker_count_le_budget dep p r t).trans_eq (Nat.add_comm ..)
+  have hp : ∑ k ∈ range N, (discontinuityAt (F) k : ℝ≥0∞) ≤ stopEnvelope dep r c t p := by
+    have h := breaks_from_starts dep r la c hk p N n hn
+    rw [← Nat.cast_sum]
+    refine le_min (Nat.cast_le.mpr h.1) ((Nat.cast_le.mpr h.2).trans_eq ?_)
+    rw [Nat.cast_add,Nat.cast_sum]
+    congr 1
+    refine sum_congr rfl fun b _ => ?_
+    simp only [Set.indicator_apply,Nat.cast_ite,Nat.cast_one,Nat.cast_zero]
+  refine (sum_le_sum_of_subset (range_mono hKI)).trans ?_
+  rw [sum_range_add]
+  refine add_le_add hp ?_
+  exact (sum_le_sum (g := fun _ => (1 : ℝ≥0∞)) fun i _ => by
+    unfold discontinuityAt
+    split <;> simp).trans_eq (by simp [I])
+
+local notation "tickRate" => dep.rate * Real.exp maxClockLogRate / (B : ℝ)
+local notation "lim" a:max => interruptionLimit (c.missed : ℝ) c.discontinuities dep.rate
+  (dep.speakerLead r) B a
+
+omit [Fintype H] [DecidableEq H] in
+private theorem limit_bounds {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    0 ≤ Deadline.limit dep r a ∧ 0 ≤ lim a := by
+  have h₁ : 0 ≤ Deadline.limit dep r a := by
+    rw [Deadline.limit_eq]
+    have hB := dep.devBlockSize_pos (some (dep.device r))
+    have ht := Deadline.tail_nonneg dep r (sub_pos.mpr ha.2)
+    have h := fpHostPausedLoad_nonneg (p := pop)
+    have hh := ha.1
+    have hz := dep.rate_pos
+    positivity
+  have hz : 0 ≤ tickRate := div_nonneg
+    (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (Nat.cast_nonneg _)
+  have he : lim a = min (tickRate * stops) (tickRate * newRuns + Deadline.limit dep r a) := by
+    unfold interruptionLimit
+    rw [maxClockLogRateK_eq,outBlock_eq]
+    rfl
+  rw [he]
+  exact ⟨h₁,le_min (mul_nonneg hz (Nat.cast_nonneg _))
+    (add_nonneg (mul_nonneg hz (Nat.cast_nonneg _)) h₁)⟩
+
+omit [Fintype H] in
+private theorem stop_rate {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    longRun (fun t => ∫⁻ q, stopEnvelope dep r c t q ∂unifiedMeasure) ≤ ENNReal.ofReal (lim a) := by
+  have hz : 0 ≤ tickRate := div_nonneg
+    (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (Nat.cast_nonneg _)
+  have he : lim a = min (tickRate * stops) (tickRate * newRuns + Deadline.limit dep r a) := by
+    unfold interruptionLimit
+    rw [maxClockLogRateK_eq,outBlock_eq]
+    rfl
+  rw [he,ENNReal.ofReal_min,ENNReal.ofReal_add (mul_nonneg hz (Nat.cast_nonneg _))
+    (limit_bounds dep r c ha).1]
+  apply le_min
+  · have hf := Deadline.affine dep r (Nat.cast_nonneg (α := ℝ) stops) 0
+    rw [← outBlock_eq] at hf
+    refine le_trans ?_ hf
+    refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+    refine (lintegral_mono fun _ => min_le_left ..).trans_eq ?_
+    dsimp only
+    rw [lintegral_const,measure_univ,mul_one,add_zero,ENNReal.ofReal_mul (by positivity),
+      ENNReal.ofReal_natCast,ENNReal.ofReal_natCast,Nat.cast_mul]
+  · have hf := Deadline.affine dep r (Nat.cast_nonneg (α := ℝ) newRuns) 1
+    rw [← outBlock_eq] at hf
+    refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add hf (Deadline.closed_rate dep r ha)))
+    refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+    refine (lintegral_mono fun _ => min_le_right ..).trans_eq ?_
+    dsimp only
+    rw [lintegral_add_left measurable_const,lintegral_const,measure_univ,mul_one,
+      ENNReal.ofReal_add (by positivity) zero_le_one,ENNReal.ofReal_mul (by positivity),
+      ENNReal.ofReal_natCast,ENNReal.ofReal_natCast,ENNReal.ofReal_one,
+      Nat.cast_add,Nat.cast_one,Nat.cast_mul]
+    rw [lintegral_finsetSum _ fun b _ =>
+      measurable_const.indicator (Deadline.measurable_closed dep r b)]
+    congr 1
+    exact sum_congr rfl fun b _ => by
+      rw [lintegral_indicator (Deadline.measurable_closed dep r b),setLIntegral_const,one_mul]
+
+/-- Average number of actual interruptions per speaker up to the physical cutoff. -/
+def interruptionCount (kn : TightKnobs ℝ) (t : Time) (q : UnifiedSpace H R) : ℝ≥0∞ :=
+  (unifiedWorld dep q).accruedOutputs (fun i k => (discontinuityAt
+    ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep q) la i) k : ℝ≥0∞)) t
+
+def meanInterruptions (a : Fin R → ℝ) : ℝ :=
+  speakerMean fun i => interruptionLimit (c.missed : ℝ) c.discontinuities dep.rate
+    (dep.speakerLead i) ((AlgConfig.ofDeployment dep).outBlock i) (a i)
+
+variable {a : Fin R → ℝ}
+  (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+
+include ha in
+omit [Fintype H] [DecidableEq H] in
+theorem meanInterruptions_nonneg : 0 ≤ meanInterruptions dep c a := by
+  unfold meanInterruptions speakerMean
+  rw [foldl_sum_finRange]
+  exact div_nonneg (sum_nonneg fun i _ => (limit_bounds dep i c (ha i)).2) (Nat.cast_nonneg _)
+
+include hk ha in
+/-- Full-prior cost driver. Average over devices after charging the
+carry-in state and the physical deadline of each receiver separately. -/
+theorem interruption_rate (hR : 0 < R) :
+    longRun (fun t => ∫⁻ q, interruptionCount dep la c kn t q ∂unifiedMeasure) ≤
+      ENNReal.ofReal (meanInterruptions dep c a) := by
+  let f (i : Fin R) (t : Time) := ∫⁻ q, stopEnvelope dep i c t q ∂unifiedMeasure
+  let g (i : Fin R) := interruptionLimit (c.missed : ℝ) c.discontinuities dep.rate
+    (dep.speakerLead i) ((AlgConfig.ofDeployment dep).outBlock i) (a i)
+  refine le_trans (b := longRun (fun t => invR * ∑ i, f i t)) ?_ ?_
+  · refine drop_constant (preCaptureMean_ne_top dep {c with missed := 1}) fun t => ?_
+    have h (q : UnifiedSpace H R) : interruptionCount dep la c kn t q ≤
+        invR * ∑ i, stopEnvelope dep i c t q + preCaptureCost dep {c with missed := 1} q := by
+      unfold interruptionCount preCaptureCost
+      rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep q t),
+        World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep q 0)]
+      simp only [ENNReal.coe_one,one_mul,sum_const,card_range,nsmul_eq_mul,mul_one,
+        ← mul_add,← sum_add_distrib]
+      exact mul_le_mul_right (sum_le_sum fun i _ => prefix_envelope dep i la c hk q t) _
+    refine (lintegral_mono h).trans_eq ?_
+    rw [lintegral_add_right _ (measurable_preCaptureCost dep _),
+      lintegral_const_mul _ (Finset.measurable_sum univ fun i _ => measurable_stopEnvelope dep i c t),
+      lintegral_finsetSum _ fun i _ => measurable_stopEnvelope dep i c t]
+    rfl
+  · have h (s : Finset (Fin R)) : longRun (fun t => ∑ i ∈ s, f i t) ≤
+        ∑ i ∈ s, ENNReal.ofReal (g i) := by
+      induction s using Finset.induction_on with
+      | empty => simp [longRun]
+      | @insert i s hi ih =>
+        simp only [sum_insert hi]
+        exact (longRun_add_le _ _).trans (add_le_add (stop_rate dep i c (ha i)) ih)
+    unfold meanInterruptions speakerMean
+    rw [foldl_sum_finRange]
+    change _ ≤ ENNReal.ofReal ((∑ i, g i) / (R : ℝ))
+    rw [div_eq_inv_mul, ENNReal.ofReal_mul (by positivity),
+      ENNReal.ofReal_inv_of_pos (Nat.cast_pos.mpr hR), ENNReal.ofReal_natCast,
+      ENNReal.ofReal_sum_of_nonneg (fun i _ => (limit_bounds dep i c (ha i)).2)]
+    exact (longRun_const_mul_le (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne' :
+      (R : ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (h univ) _)
+
+end Interruptions
+
 /-- The remaining joint charge. Keep the same slot and internal
 break events. At entry keep just the causal command forecast. -/
 def remainingCount (e : Exposure) (K : ℕ) : ℝ≥0∞ :=

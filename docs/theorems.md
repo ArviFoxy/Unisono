@@ -1526,10 +1526,10 @@ It leaves the value of the receiver's other observations open.
 #### Predicting the next command
 
 Fix a speaker with B slots per callback. Write C for the
-[callback break limit](../lean/Unisono/Bellman/Refresh.lean) returned by
-`refreshCapacity`. C is min(2, B) when D > M and (B − 1)M ≤ D.
-Otherwise the proof uses B. The calculation is on commands **before**
-a late callback can erase the beginning of a run.
+[command start limit](../lean/Unisono/Bellman/Commands.lean) returned by
+`commandStartCapacity`. C is one when D > M and (B − 1)M ≤ D.
+Otherwise the proof uses B. A run carried into the callback already
+paid for its start. Count commands before device deadline failures.
 
 Let Yₖ denote a commanded mute, qₖ the online probability of a mute
 and zₖ the conditional probability given all preceding command bits.
@@ -1542,16 +1542,16 @@ L = min((f/2)², 2 f C / B).
 
 On every prefix of K commands, `CommandRisk.score_le_changes`
 bounds the squared error sum by f times the number of changes from
-the previous bit. The initial bit is mute. There can be at most
-one more entry into play than exit from play. Counting exits on the
-actual cache gives at most 2 C K / B + 5 changes. Independently,
+the previous bit. The initial bit is mute, so each exit has a preceding
+start. Counting starts in full callbacks and the final partial callback
+gives at most 2 C K / B + 2 changes. Independently,
 `CommandRisk.score_le_half` completes the square against the fixed
 prediction 1/2, giving (f/2)² K + λ even on a rapidly switching trace.
 
 Thus `commandPosterior_prefix` proves, under the entire prior,
 
 ```text
-Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 5 f).
+Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 2 f).
 ```
 
 The first sum is irreducible uncertainty for this information set.
@@ -2030,6 +2030,14 @@ interval of radius D, including after a switch. On each source frame
 the proof uses the midpoint of the commands in effect for that frame.
 The receivers need no access to this midpoint.
 
+The actual grid further restricts D. If unequal proposals have maximum
+y = Gᵢ, [`proposal_split`](../lean/Unisono/Bellman/Coordination.lean)
+requires s (Gᵢ − Gᵢ₋₁) ≤ 2 (R − 1) (c.latency + 2 c.tracking y).
+Let b₀ be the largest such y, or zero for an empty set.
+When `preservesSplit` verifies that rounding a partial rise preserves
+agreement or keeps both deadlines within [0,b₀], use min(D,b₀/2).
+The strict agreement test sets D to zero.
+
 ```text
 S = exp(κ) (lqrGateFrac × syncErrGate + (exp(κ) − 1) C) + P
 B = min((G + P)/2, D + S)
@@ -2336,6 +2344,13 @@ horizon. The timing bound on the whole controller accounts for
 skips within the source-frame charge, so these two bounds must
 never be added.
 
+[`receiverDebit_limsup_starts_le`](../lean/Unisono/Bellman/Receiver.lean)
+also bounds this same receiver term using the command starts above.
+For each speaker the break allowance is the smaller of the old cap
+and V C/B plus the [first deadline failure rate](../lean/Unisono/Bellman/FirstLate.lean).
+Only the excess of the break price over the ordinary slot allowance is
+charged at the mean of those rates. The proof keeps the full skip allowance.
+
 The output charge alone can now fall below the cost of silence.
 For each applied credit b it still allows at least V m − v b, and
 the frame charge allows at least V (m + b). Since V ≥ v, their sum
@@ -2360,7 +2375,7 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart rate and the three analytic rates before subtracting the
+the restart rate and the four analytic rates before subtracting the
 comparator floor. Separately, `commandRate_eq` keeps the other four
 costs on the original playback and charges restarts at their actual
 cost. It gives an equivalent formula for the controller's cost, so

@@ -210,7 +210,173 @@ private theorem fold_stop {m d : ℝ} {i b B : ℕ} {x : ℝ}
   exact block_guard (i := i) (b := b) (B := B) (x := x) (v := v) (by omega) hm hd hp u hu ctrl la held
     raw t init (fun j => playAt ls (b*B+j)) (fun j _ hj => he ▸ hstep j hj) hv hnone
 
+/-- A command starts a run exactly when the preceding slot had no
+command. The state at index zero is false. -/
+def commandStart (x : ℕ → Bool) (k : ℕ) : ℕ :=
+  if x k = false ∧ x (k+1) = true then 1 else 0
+
+/-- Did the preceding request or step issue a play for slot k−1? -/
+def carrying (k : ℕ) (last : Option (PlayMemory ℝ)) : Bool :=
+  last.any fun q => k == q.1 + 1
+
+private def localRun (s : ℕ) : Option (PlayMemory ℝ) → Prop
+  | none => False
+  | some q => s ≤ q.1 ∧ s ≤ q.2.2.2
+
+/-- The receiver records the first sample on every successful restart.
+Mutes retain that record, even if the whole run was late at the device. -/
+private theorem memory_step {s k : ℕ} (hk : s ≤ k)
+    (u : ℝ) (ctrl : Playout ℝ) (g : ℝ → Bool) (t : ℝ) (a : Option (PlayMemory ℝ))
+    (ha : ∀ q, a = some q → q.1 < k) :
+    let step := playSampleStep u ctrl g t a k
+    (∀ q, step.1 = some q → q.1 < k+1) ∧
+    carrying (k+1) step.1 = step.2.isSome ∧
+    (localRun s a ∨ (carrying k a = false ∧ step.2.isSome = true) → localRun s step.1) := by
+  cases a with
+  | none =>
+    simp only [playSampleStep]
+    split_ifs <;> simp [carrying, localRun, hk]
+  | some q =>
+    obtain ⟨i,x,v,f⟩ := q
+    have hi : i < k := ha _ rfl
+    simp only [playSampleStep]
+    split_ifs <;> simp_all [carrying, localRun]
+    omega
+
+/-- Once a run that began in this block has stopped, the wait test
+excludes every later restart using the same cache. -/
+private theorem local_wait {m d : ℝ} {b B i : ℕ} (hi : i < B)
+    (hm : 0 ≤ m) (hd : m < d) (hp : ((B-1 : ℕ) : ℝ)*m ≤ d)
+    (u : ℝ) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
+    (raw : ℝ → Bool) (t : ℝ) (a : Option (PlayMemory ℝ))
+    (ha : ∀ q, a = some q → q.1 < b*B+i)
+    (h : localRun (b*B) a) (he : carrying (b*B+i) a = false) :
+    let g := entryGuard u m d la B held raw (b*B+i) a
+    (playSampleStep u ctrl g t a (b*B+i)).2 = none := by
+  obtain _ | ⟨k,x,v⟩ := a
+  · exact False.elim h
+  have hk : k < b*B+i := ha _ rfl
+  have hs : b*B ≤ k := h.1
+  have hne : (b*B+i == k+1) = false := he
+  have hneq := beq_eq_false_iff_ne.mp hne
+  have hw := wait_after_break (i := k-b*B) (b := b) (x := x) (v := v)
+    h.2 hm hp (by omega) hi
+  rw [Nat.add_sub_cancel' hs] at hw
+  intro g
+  have hn (z : ℝ) : g z = false := by
+    simp only [g,entryGuard,hw,show AlgScalar.lt m d = true from decide_eq_true hd,
+      Option.any_some,hne,Bool.not_true,Bool.false_and,Bool.or_false,Bool.and_false]
+  simp only [playSampleStep,hne,hn,Bool.false_eq_true,ite_false]
+
+private theorem fold_starts {m d : ℝ} {b B : ℕ} (hm : 0 ≤ m)
+    (u : ℝ) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
+    (raw : ℕ → ℝ → Bool) (t : ℕ → ℝ) (init : Option (PlayMemory ℝ))
+    (hinit : ∀ q, init = some q → q.1 < b*B) (x : ℕ → Bool)
+    (hprev : x (b*B) = carrying (b*B) init) :
+    let g := fun k last => entryGuard u m d la B held (raw k) k last
+    let last := runPlayStep u ctrl g t (b*B) init
+    let bit := fun i => (playSampleStep u ctrl (g (b*B+i) (last i)) (t (b*B+i))
+      (last i) (b*B+i)).2.isSome
+    (∀ i < B, x (b*B+i+1) = bit i) →
+      x (b*B+B) = carrying (b*B+B) (last B) ∧
+      ∑ i ∈ range B, commandStart x (b*B+i) ≤ commandStartCapacity m d B := by
+  intro g last bit hx
+  let total (n : ℕ) := ∑ i ∈ range n, commandStart x (b*B+i)
+  have inv (n : ℕ) (hn : n ≤ B) :
+      (∀ q, last n = some q → q.1 < b*B+n) ∧
+      x (b*B+n) = carrying (b*B+n) (last n) ∧
+      (waitsOnRepeat m d B → total n ≤ 1 ∧ (total n = 1 → localRun (b*B) (last n))) := by
+    induction n with
+    | zero => exact ⟨hinit,hprev,fun _ => by simp [total]⟩
+    | succ n ih =>
+      obtain ⟨hidx, hc, ht⟩ := ih (by omega)
+      have hs := memory_step (Nat.le_add_right (b*B) n) u ctrl (g (b*B+n) (last n))
+        (t (b*B+n)) (last n) hidx
+      refine ⟨hs.1,(hx n hn).trans hs.2.1.symm,fun hw => ?_⟩
+      obtain ⟨hle,hloc⟩ := ht hw
+      have he : total (n+1) = total n + commandStart x (b*B+n) := sum_range_succ _ n
+      rw [he,commandStart,hc,hx n hn]
+      split
+      next h =>
+        have hz : total n = 0 := by
+          by_contra hzero
+          have hp := Bool.and_eq_true_iff.mp hw
+          have hn' := local_wait (b := b) (B := B) (i := n) hn hm
+            (of_decide_eq_true hp.1) (of_decide_eq_true hp.2) u ctrl la held (raw (b*B+n))
+            (t (b*B+n)) (last n) hidx (hloc (by omega)) h.1
+          exact Bool.false_ne_true
+            ((congrArg Option.isSome hn'.symm).trans h.2)
+        exact ⟨by omega,fun _ => hs.2.2 (Or.inr h)⟩
+      next => exact ⟨hle,fun h => hs.2.2 (Or.inl (hloc h))⟩
+  obtain ⟨_,hb,hcount⟩ := inv B le_rfl
+  have hslots : total B ≤ B := by
+    refine le_trans (b := ∑ _i ∈ range B, 1) (sum_le_sum fun i _ => ?_) (by simp)
+    unfold commandStart
+    split <;> simp
+  refine ⟨hb,?_⟩
+  rw [commandStartCapacity]
+  split
+  next h => exact le_min (hcount h).1 hslots
+  next => exact hslots
+
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
+
+omit [TimingSupport pop] in
+/-- Propagate the carry bit and count starts through one real receiver
+request. A rejected request issues nothing, even if it retains memory. -/
+theorem asked_starts (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (r : Fin R) (now report : ℝ)
+    {b B : ℕ} (hb : cfg.outBlock r = B) (hB : 0 < B) (hm : 0 ≤ p.weights.missed)
+    (x : ℕ → Bool) (hinit : ∀ q, assocGet st.lastPlayed r none = some q → q.1 < b*B)
+    (hprev : x (b*B) = carrying (b*B) (assocGet st.lastPlayed r none)) :
+    let out := stepAsked cfg p h st now r (List.range' (b*B) B) report
+    (∀ i < B, x (b*B+i+1) = (playAt out.plays (b*B+i)).isSome) →
+      x (b*B+B) = carrying (b*B+B) (assocGet out.state.lastPlayed r none) ∧
+      ∑ i ∈ range B, commandStart x (b*B+i) ≤
+        commandStartCapacity p.weights.missed p.weights.discontinuities B := by
+  subst B
+  let B := cfg.outBlock r
+  let ls := List.range' (b*B) B
+  intro out he
+  have ha := stepAsked_eq_foldPlayStep cfg p h st now r ls report
+  dsimp only at ha
+  split at ha
+  · rename_i ref read target _ _ _
+    let orig := stepAskedOrig1 cfg p st now r ls report
+    let g := guardedAt cfg p h st r orig ref read
+    let t := stepAskedTarget cfg p h st r orig ref read
+    let init := assocGet st.lastPlayed r none
+    obtain ⟨hmem,emitted,hls,_,hx⟩ :=
+      foldPlayStep_range' p.knobs.speedBound p.playout g t (b*B) B init []
+    rw [List.reverse_nil,List.nil_append] at hls
+    have ho : assocGet out.state.lastPlayed r none = runPlayStep p.knobs.speedBound
+        p.playout g t (b*B) init B := ha.1.trans hmem
+    have hp : out.plays = emitted := ha.2.trans hls
+    rw [ho]
+    apply fold_starts hm p.knobs.speedBound p.playout p.lookahead st.held
+      (stepAskedGuard cfg p h st r orig ref read) t init hinit x hprev
+    intro i hi
+    rw [he i hi,hp,hx i hi]
+    rfl
+  · have hz (i) (hi : i < B) : x (b*B+i+1) = false := by
+      rw [he i hi,show out.plays = [] from ha.2]
+      rfl
+    constructor
+    · have hp : x (b*B+B) = false := by
+        have := hz (B-1) (by unfold B; omega)
+        rwa [show b*B+(B-1)+1 = b*B+B by unfold B; omega] at this
+      rw [hp,show assocGet out.state.lastPlayed r none = assocGet st.lastPlayed r none from ha.1]
+      cases hq : assocGet st.lastPlayed r none with
+      | none => rfl
+      | some q =>
+        have hh : q.1 < b*B := hinit q hq
+        simp only [carrying,Option.any_some,eq_comm (a := false),beq_eq_false_iff_ne]
+        unfold B at *
+        omega
+    · exact le_trans (le_of_eq (sum_eq_zero fun i hi => by
+        have h := hz i (mem_range.mp hi)
+        unfold B at h
+        simp [commandStart,h])) (Nat.zero_le _)
 
 omit [TimingSupport pop] in
 theorem asked_second_break_stops (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -381,29 +547,25 @@ theorem callback_prefix {block count : ℕ} (hb : 0 < block) (f : ℕ → ℕ)
   omega
 
 omit pop in
-theorem callback_count_rate {m d : ℝ} {block : ℕ} (hb : 0 < block) (f : ℕ → ℕ)
-    (hf : ∀ k, f k ≤ 1) (h : ∀ b, ∑ k ∈ range block, f (b*block+k) ≤ refreshCapacity m d block)
+theorem callback_count_rate {bound block slack : ℕ} (hcap : bound = block ∨ bound ≤ slack) (hb : 0 < block) (f : ℕ → ℕ)
+    (hf : ∀ k, f k ≤ 1) (h : ∀ b, ∑ k ∈ range block, f (b*block+k) ≤ bound)
     (K : ℕ) : (∑ k ∈ range K, (f k : ℝ)) ≤
-      (refreshCapacity m d block : ℝ) / block * K + 2 := by
+      (bound : ℝ) / block * K + slack := by
   have hbp : 0 < (block : ℝ) := Nat.cast_pos.mpr hb
-  by_cases he : refreshCapacity m d block = block
+  by_cases he : bound = block
   · rw [he, div_self hbp.ne', one_mul]
-    refine le_trans ?_ (le_add_of_nonneg_right (by norm_num : (0:ℝ) ≤ 2))
+    refine le_trans ?_ (le_add_of_nonneg_right (Nat.cast_nonneg slack))
     calc
       _ ≤ ∑ _k ∈ range K, (1 : ℝ) := sum_le_sum fun k _ => by exact_mod_cast hf k
       _ = _ := by simp
-  have hc : refreshCapacity m d block ≤ 2 := by
-    unfold refreshCapacity at he ⊢
-    split_ifs at he ⊢
-    · exact min_le_left ..
-    · exact absurd rfl he
+  have hc : bound ≤ slack := hcap.resolve_left he
   have hd : ((K / block : ℕ) : ℝ) ≤ (K : ℝ) / block := by
     rw [le_div_iff₀ hbp]
     exact_mod_cast Nat.div_mul_le_self K block
   rw [← Nat.cast_sum]
   refine (Nat.cast_le.mpr (callback_prefix hb f h K)).trans ?_
   rw [Nat.cast_mul,Nat.cast_add,Nat.cast_one,add_mul,one_mul]
-  have hc' : (refreshCapacity m d block : ℝ) ≤ 2 := by exact_mod_cast hc
+  have hc' : (bound : ℝ) ≤ slack := by exact_mod_cast hc
   refine add_le_add ((mul_le_mul_of_nonneg_right hd (Nat.cast_nonneg _)).trans_eq ?_) hc'
   ring
 
@@ -431,9 +593,13 @@ include hk in
 There is no additive term per decision window. -/
 theorem breaks_prefix_rate (K : ℕ) :
     (∑ k ∈ range K, (discontinuityAt (F) k : ℝ)) ≤
-      (cap : ℝ) / B * K + 2 :=
-  callback_count_rate (by rw [outBlock_eq]; exact dep.devBlockSize_pos _)
-    _ (fun k => by unfold discontinuityAt; split <;> simp)
+      (cap : ℝ) / B * K + 2 := by
+  simpa only [Nat.cast_ofNat] using callback_count_rate (bound := cap) (slack := 2) (by
+    rw [refreshCapacity]
+    split
+    · exact Or.inr (min_le_left ..)
+    · exact Or.inl rfl) (by rw [outBlock_eq]; exact dep.devBlockSize_pos _)
+    (fun k => discontinuityAt (F) k) (fun k => by unfold discontinuityAt; split <;> simp)
     (breaks_per_callback dep la c hk p r) K
 
 end Unisono.Solutions.Tight.Bellman

@@ -1917,12 +1917,12 @@ theorem excess_le_rise_devices {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        (Callback.remainingExcess dep la c hk + Callback.latePrice dep c reserve))) atTop +
+      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (Callback.remainingExcess dep la c hk + Callback.latePrice dep c reserve))
+        (receiverRunDebit dep c kn reserve)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  refine (excess_le_receiver_devices dep la c hk hτ hp).trans ?_
-  refine le_trans ?_ (transfer dep la c hk hm pick α β _)
-  exact liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..))
+  have hR : 0 < R := Nat.zero_lt_of_lt (pick 0 0).isLt
+  exact (excess_le_receiver_devices dep la c hk hτ hR hp).trans (transfer dep la c hk hm pick α β _)
 
 end Rise
 

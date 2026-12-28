@@ -441,51 +441,71 @@ theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
   · simp only [ht,↓reduceIte,decide_eq_true (le_of_not_gt ht),Bool.not_true,Bool.and_false,
       Option.isSome_none]
 
-/-- The final commanded play of a run. This is counted before the
-physical callback can erase an initial segment. -/
-private def commandStop (x : ℕ → Bool) (k : ℕ) : ℕ :=
-  if x (k+1) = true ∧ x (k+1+1) = false then 1 else 0
-
-private theorem command_stops_per_callback (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
+/-- The carry bit at a callback boundary is the last command of the
+preceding block, even when that command missed its physical deadline.
+There is no new run charge just for crossing the boundary. -/
+theorem command_starts_per_callback (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
     let B := (AlgConfig.ofDeployment dep).outBlock r
     let x := commandState dep la c hk p r
-    ∑ k ∈ range B, commandStop x (b*B+k) ≤ refreshCapacity (c.missed : ℝ) c.discontinuities B := by
+    ∑ k ∈ range B, commandStart x (b*B+k) ≤
+      commandStartCapacity (c.missed : ℝ) c.discontinuities B := by
   intro B x
-  refine callback_count_le _ (fun k => by unfold commandStop; split <;> simp) ?_
-  intro hd hp i j k hij hjk hkb hi hj
   let w := W p
   let d := w.speaker r
   let h := dep.host r
-  let n := requestStep dep la c hk p r b
-  let now := (w.clock h).read (d.asked b)
-  let st := tightHostStateAt dep la c kn w la h n
-  let ls := (stepAsked (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-    h st now r (List.range' (b*B) B) (d.reported b)).plays
-  have hblk : d.block b = List.range' (b*B) B := by
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let n := requestStep dep la c hk p r
+  let st i := tightHostStateAt dep la c kn w la h (n i)
+  let prev i := assocGet (st i).lastPlayed r none
+  have hB : 0 < B := by unfold B; rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  have hreq (i) : ((S).states w la (n i)).askedNext r = i ∧
+      earliest (((S).states w la (n i)).toState.key w) (((S).states w la (n i)).toState.due)
+        = some (.asked r i) :=
+    Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r i)
+  have hinit (i) (q) (hq : prev i = some q) : q.1 < i*B := by
+    have hh := unifiedTightSolution_lastPlayed_lt_first dep la c kn
+      hk.speedBound_nonneg hk.speedBound_lt_one w la r (n i) hq
+    rw [(hreq i).1] at hh
     unfold B
     rw [outBlock_eq]
-    change List.range' (b*_) ((b+1)*dep.devBlockSize (some (dep.device r)) - b*_) = _
-    rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
-  have he (l : ℕ) (hl : l < B) : x (b*B+l+1) = (playAt ls (b*B+l)).isSome := by
-    have mem : b*B+l ∈ d.block b := by rw [hblk,List.mem_range'_1]; omega
-    have eq := commandState_at_request dep la c hk p r mem
-    change x (b*B+l+1) = (playAt (stepAsked (AlgConfig.ofDeployment dep)
-      (tightParamsOfDeployment dep la c kn) h st now r (d.block b) (d.reported b)).plays _).isSome at eq
-    rw [hblk] at eq
-    exact eq
-  have hs (l : ℕ) (hl : l+1 < B) (hl' : commandStop x (b*B+l) = 1) :
-      (∃ a, playAt ls (b*B+l) = some a) ∧ playAt ls (b*B+(l+1)) = none := by
-    have ht : x (b*B+l+1) = true ∧ x (b*B+l+1+1) = false :=
-      of_not_not (fun hn => Nat.zero_ne_one ((ite_eq_right hn).symm.trans hl'))
-    rw [he l (by omega), show b*B+l+1+1 = b*B+(l+1)+1 by omega, he (l+1) hl] at ht
-    exact ⟨Option.isSome_iff_exists.mp ht.1, Option.not_isSome_iff_eq_none.mp (by simp [ht.2])⟩
-  obtain ⟨⟨a,ha⟩,hi'⟩ := hs i (by omega) hi
-  obtain ⟨⟨z,hz⟩,hj'⟩ := hs j (by omega) hj
-  have hnone : playAt ls (b*B+k) = none :=
-    asked_second_break_stops (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-      h st r now (d.reported b) (b := b) (B := B) rfl hk.speedBound_nonneg c.missed.coe_nonneg
-      hd hp (by omega) hij ha hi' hz hj' k hjk hkb
-  simp [commandStop,he k hkb,hnone]
+    exact hh
+  have advance (i) (hi : x (i*B) = carrying (i*B) (prev i)) :
+      x ((i+1)*B) = carrying ((i+1)*B) (prev (i+1)) ∧
+      ∑ k ∈ range B, commandStart x (i*B+k) ≤
+        commandStartCapacity (c.missed : ℝ) c.discontinuities B := by
+    let now := (w.clock h).read (d.asked i)
+    let act := stepAsked cfg tp h (st i) now r (d.block i) (d.reported i)
+    have hl : prev (i+1) = assocGet act.state.lastPlayed r none := by
+      have hsame := tightHostStateAt_lastPlayed_eq_of_askedNext dep la c kn p la r
+        ((hreq (i+1)).1.trans (askedNext_succ_of_asked (S) w la (hreq i).2).symm)
+      have hh := tightHostStateAt_lastPlayed_step dep la c kn p la r (n i)
+      dsimp only at hh
+      rw [(hreq i).1,ite_eq_left (hreq i).2] at hh
+      exact hsame.trans hh
+    have hblk : d.block i = List.range' (i*B) B := by
+      unfold B
+      rw [outBlock_eq]
+      change List.range' (i*_) ((i+1)*dep.devBlockSize (some (dep.device r)) - i*_) = _
+      rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
+    have he (k) (hk' : k < B) : x (i*B+k+1) = (playAt act.plays (i*B+k)).isSome := by
+      have mem : i*B+k ∈ d.block i := by rw [hblk,List.mem_range'_1]; omega
+      exact commandState_at_request dep la c hk p r mem
+    rw [Nat.succ_mul,hl]
+    unfold act at he ⊢
+    rw [hblk] at he ⊢
+    exact asked_starts cfg tp h (st i) r now (d.reported i) rfl hB c.missed.coe_nonneg x
+      (hinit i) hi he
+  have carry (i) : x (i*B) = carrying (i*B) (prev i) := by
+    induction i with
+    | zero =>
+      have hz : prev 0 = none := Option.eq_none_iff_forall_not_mem.mpr fun q hq => by
+        have := hinit 0 q hq
+        omega
+      rw [hz,zero_mul]
+      rfl
+    | succ i ih => exact (advance i ih).1
+  exact (advance b (carry b)).2
 
 /-- Use the configured prior count in capture blocks as the observation
 mass in slots. The signed estimate below allows any finite mass. -/
@@ -495,37 +515,29 @@ def commandMass (dep : Deployment H R) (kn : TightKnobs ℝ) :=
 omit [Fintype H] [DecidableEq H] pop in
 private theorem persistence_changes (x : ℕ → Bool) (hx : x 0 = false) (K : ℕ) :
     CommandRisk.score x (fun _ => .init) K ≤
-      2 * (∑ k ∈ range K, (commandStop x k : ℝ)) + 1 := by
-  have h (n : ℕ) : CommandRisk.score x (fun _ => .init) (n+1) =
-      2 * (∑ k ∈ range n, (commandStop x k : ℝ)) + if x (n+1) then 1 else 0 := by
+      2 * (∑ k ∈ range K, (commandStart x k : ℝ)) := by
+  have h (n : ℕ) : CommandRisk.score x (fun _ => .init) n + (if x n then 1 else 0) =
+      2 * (∑ k ∈ range n, (commandStart x k : ℝ)) := by
     induction n with
-    | zero =>
-      cases he : x 1 <;>
-        norm_num [CommandRisk.score,CommandRisk.read,CommandRisk.init,CommandRisk.outcome,hx,he,
-          show (s0 : ℝ) = 0 from rfl,show (s1 : ℝ) = 1 from rfl]
+    | zero => simp [CommandRisk.score,hx]
     | succ n ih =>
       unfold CommandRisk.score at ih ⊢
-      rw [sum_range_succ,ih,sum_range_succ]
-      cases h₁ : x (n+1) <;> cases h₂ : x (n+1+1) <;>
-        norm_num [commandStop,CommandRisk.read,CommandRisk.init,CommandRisk.outcome,h₁,h₂,
+      rw [sum_range_succ,sum_range_succ,mul_add,← ih]
+      cases h₁ : x n <;> cases h₂ : x (n+1) <;>
+        norm_num [commandStart,CommandRisk.read,CommandRisk.init,CommandRisk.outcome,h₁,h₂,
           show (s0 : ℝ) = 0 from rfl, show (s1 : ℝ) = 1 from rfl]
       ring
-  refine le_trans (b := CommandRisk.score x (fun _ => .init) (K+1)) ?_ ?_
-  · unfold CommandRisk.score
-    rw [sum_range_succ]
-    exact le_add_of_nonneg_right (sq_nonneg _)
-  rw [h]
-  exact add_le_add le_rfl (by split <;> norm_num)
+  exact le_trans (le_add_of_nonneg_right (by split <;> norm_num)) (h K).le
 
 omit [Fintype H] [DecidableEq H] pop in
 private theorem combine_limits {x f a z k u : ℝ} (hk : 0 ≤ k) (hs : x ≤ a*k + u)
-    (hc : x ≤ f*(2*(z*k+2)+1)) :
-    x ≤ min a (f*(2*z))*k + max u (5*f) := by
+    (hc : x ≤ f*(2*(z*k+1))) :
+    x ≤ min a (f*(2*z))*k + max u (2*f) := by
   rw [min_mul_of_nonneg _ _ hk, ← min_add_add_right]
   refine le_min (hs.trans (add_le_add le_rfl (le_max_left ..))) ?_
   refine hc.trans ?_
   calc
-    _ = f*(2*z)*k + 5*f := by ring
+    _ = f*(2*z)*k + 2*f := by ring
     _ ≤ _ := add_le_add le_rfl (le_max_right ..)
 
 /-- Error of the two-number predictor used in 'commandService'.
@@ -537,18 +549,23 @@ theorem commandScore_prefix (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let x := commandState dep la c hk p r
     CommandRisk.score x (CommandRisk.history mass x) K ≤
       commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        max (mass+1 : ℝ) (5 * commandScoreFactor mass) := by
+        max (mass+1 : ℝ) (2 * commandScoreFactor mass) := by
   intro B mass x
-  let cap := refreshCapacity (c.missed : ℝ) c.discontinuities B
+  let cap := commandStartCapacity (c.missed : ℝ) c.discontinuities B
   let f := (commandScoreFactor mass : ℝ)
   have hf : 0 ≤ f := by
     unfold f
     rw [CommandRisk.factor_eq]
     exact div_nonneg (by positivity) (by linarith only [Nat.cast_nonneg (α := ℝ) mass])
   have hb : 0 < B := by unfold B; rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hc : ∑ k ∈ range K, (commandStop x k : ℝ) ≤ (cap : ℝ) / B * K + 2 :=
-    callback_count_rate hb _ (fun k => by unfold commandStop; split <;> simp)
-      (command_stops_per_callback dep la c hk p r) K
+  have hc : ∑ k ∈ range K, (commandStart x k : ℝ) ≤ (cap : ℝ) / B * K + 1 := by
+    have hcap : cap = B ∨ cap ≤ 1 := by
+      unfold cap commandStartCapacity
+      split
+      · exact Or.inr (min_le_left ..)
+      · exact Or.inl rfl
+    simpa only [Nat.cast_one] using callback_count_rate hcap hb (commandStart x)
+      (fun k => by unfold commandStart; split <;> simp) (command_starts_per_callback dep la c hk p r) K
   have he : commandScoreLimit (c.missed : ℝ) c.discontinuities B mass =
       min (f/2 * (f/2)) (f * (2 * ((cap : ℝ)/B))) := by
     change min (f/2 * (f/2)) (f * (((2*cap : ℕ) : ℝ) / B)) = _
@@ -557,7 +574,7 @@ theorem commandScore_prefix (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   refine combine_limits (Nat.cast_nonneg _) (CommandRisk.score_le_half mass x K) ?_
   refine (CommandRisk.score_le_changes mass x K).trans (mul_le_mul_of_nonneg_left ?_ hf)
   exact (persistence_changes x rfl K).trans
-    (add_le_add (mul_le_mul_of_nonneg_left hc (by norm_num)) le_rfl)
+    (mul_le_mul_of_nonneg_left hc (by norm_num))
 
 /-- Use the online price of proposed commands. Restore the compulsory
 callback charge above its Bellman floor and remove only the charges
@@ -1004,10 +1021,10 @@ theorem commandPosterior_prefix (r : Fin R) (K : ℕ) :
     let z := commandPosterior dep la c hk r
     (∑ k ∈ range K, (mse (y k) (z k) + mse (z k) (f k))) ≤
       commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        max (mass+1 : ℝ) (5 * commandScoreFactor mass) := by
+        max (mass+1 : ℝ) (2 * commandScoreFactor mass) := by
   intro B mass y f z
   let upper := commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-    max (mass+1 : ℝ) (5 * commandScoreFactor mass)
+    max (mass+1 : ℝ) (2 * commandScoreFactor mass)
   have hr (k : ℕ) : mse (y k) (z k) + mse (z k) (f k) = mse (y k) (f k) :=
     (commandPrediction_mse dep la c hk r k).symm
   have hi : ∀ k ∈ range K, Integrable (fun p => (y k p - f k p)^2) unifiedMeasure :=
@@ -1032,7 +1049,7 @@ private theorem command_error_rate (r : Fin R) (g : ℕ → ℝ) {a : ℝ} (ha :
   let mass := commandMass dep kn
   let u := commandScoreLimit (c.missed : ℝ) c.discontinuities
     ((AlgConfig.ofDeployment dep).outBlock r) mass
-  let e := max (mass+1 : ℝ) (5 * commandScoreFactor mass)
+  let e := max (mass+1 : ℝ) (2 * commandScoreFactor mass)
   have ht : Tendsto (fun K : ℕ => a * e / (K : ℝ)) atTop (𝓝 0) :=
     tendsto_const_nhds.div_atTop tendsto_natCast_atTop_atTop
   have hb : Tendsto (fun K : ℕ => a * u + a * e / (K : ℝ)) atTop (𝓝 (a * u)) := by

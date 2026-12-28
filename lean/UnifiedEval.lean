@@ -3670,6 +3670,14 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- Count new runs in increasing issued slot order. A run spanning a
+callback boundary is charged only where it began. This check precedes
+physical deadline erasures and includes the two partial callbacks. -/
+private def startsInBlock (start : Nat) (prev : Bool) (plays : List (Nat × Float)) : Nat :=
+  let next := if prev then some start else none
+  (plays.foldl (fun (acc : Option Nat × Nat) q =>
+    (some (q.1+1), acc.2 + (acc.1 != some q.1).toNat)) (next,0)).2
+
 /-- A separate check from the trace of actual mutes. Each counted block
 intersects the score window, but only slots in the window earn credit. -/
 structure CallbackAudit where
@@ -3682,6 +3690,7 @@ structure CallbackAudit where
   credit : Nat := 0
   empty : Nat := 0
   internalBlocks : Nat := 0
+  issuedStarts : Nat := 0
   waived : Nat := 0
   prevLast : Bool := false
   visits : Nat := 0
@@ -4097,8 +4106,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let firstIssued := act.plays.head?.any (fun q => q.1 == b*bs)
         unless firstIssued == (test != .entry && test != .inactive) && (!fullRun || last) do
           throw s!"Boundary commands disagree with the callback check on speaker {r.val}, block {b}"
-        checked := checked.modify r.val
-          (·.record params.knobs.priorBlocks fullRun empty firstIssued last onTime)
+        let starts := startsInBlock (b*bs) checked[r.val]!.prevLast act.plays
+        let cap := commandStartCapacity params.weights.missed params.weights.discontinuities bs
+        unless starts ≤ cap do
+          throw s!"Repeated receiver starts on speaker {r.val}, block {b}, {starts} > {cap}"
+        checked := checked.modify r.val fun a =>
+          let next := a.record params.knobs.priorBlocks fullRun empty firstIssued last onTime
+          {next with issuedStarts := a.issuedStarts + starts}
       else
         checked := checked.modify r.val (fun a => {a with prevLast := last})
       let sw := rx.switchFrame / world.cap.line.block
@@ -4317,6 +4331,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless a.timely ≤ count && a.credit + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected &&
         a.internalBlocks ≤ rejected-a.empty &&
+        score.breaks ≤ 1 + a.issuedStarts + a.lateFirst &&
         score.breaks ≤ 1 + a.internalBlocks*cap + (rejected-a.waived) do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
@@ -5376,6 +5391,13 @@ private def testResumeFallback (check : Bool → String → IO Unit)
     "an accepted fallback cannot also be charged as a mute"
 
 private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := do
+  let separated : List (Nat × Float) := [(4,0), (6,2), (7,3)]
+  let cap := commandStartCapacity (1 : Float) 3 4
+  check (startsInBlock 4 true separated == cap && cap == 1 &&
+    startsInBlock 4 false separated > cap && startsInBlock 4 false separated == 2 &&
+    startsInBlock 4 true [(5,1), (7,3)] > cap && commandStartCapacity (1 : Float) 2 4 == 4 &&
+    commandStartCapacity (0 : Float) 0 4 == 4 && commandStartCapacity (0 : Float) 1 4 == 1)
+    "a carried run permits one recovery, two new starts violate the funded callback limit"
   let a := ({} : CallbackAudit).record 1 false false true true true
   let b := a.record 1 false true false false true
   let c := b.record 1 false false true true false
@@ -5415,7 +5437,7 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let prices : EvalWeights Float := ⟨0,0,0,0,2,5⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3) &&
-    close (commandScoreLimit (1 : Float) 19 20 1) (4/15) &&
+    close (commandScoreLimit (1 : Float) 19 20 1) (2/15) &&
     close (commandScoreLimit (1 : Float) 18 20 1) (4/9) &&
     commandScoreLimit (1 : Float) 0 20 0 == 1)
     "command prediction bounds include the exact cache refresh threshold and zero mass"
@@ -7769,6 +7791,14 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let (jitter,busy) := firstLateRates cfg.rate lead block pause
     let physical := cfg.rate * Float.exp maxClockLogRateK / block.toFloat
     let rate := min physical (jitter + busy)
+    let localRate := physical * (commandStartCapacity c.missed c.discontinuities block).toFloat
+    let oldRate := physical * (refreshCapacity c.missed c.discontinuities block).toFloat
+    let limit := interruptionLimit c.missed c.discontinuities cfg.rate lead block pause
+    unless limit.isFinite && 0 ≤ limit && limit ≤ oldRate && limit ≤ localRate+rate do
+      throw (IO.userError s!"Invalid receiver interruption rate on speaker {r.val}")
+    IO.println (s!"{label} receiver r{r.val} issued starts /s {fmtF localRate 9} " ++
+      s!"plus late {fmtF rate 9} interruption limit /s {fmtF limit 9} " ++
+      s!"previous /s {fmtF oldRate 9}")
     unless jitter.isFinite && busy.isFinite && 0 ≤ jitter && 0 ≤ busy &&
         0 < pause && pause < slow*lead do
       throw (IO.userError s!"Invalid first-output delay bound on speaker {r.val}")
@@ -7832,6 +7862,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let pi := Float.acos (-1)
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
   let timed := timingRate cfg p c pi pairs
+  let pause (r : Fin R) := Float.exp (-(maxClockLogRateK : Float)) *
+    min (cfg.speakerLead r / 2) ((cfg.outBlock r).toFloat / cfg.rate)
+  let started := startTimingRate cfg p c pi pairs pause
+  let startOutput := startOutputRate cfg u c pause
   let refresh := refreshTimingRate cfg p c pi pairs
   let refreshed := rate * Float.exp maxClockLogRateK * refreshSlot cfg u c
   let uniform := outputRate rate u c
@@ -7847,8 +7881,14 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let replay := coarseRate rate u drain c z
   let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && slots ≤ timed &&
     0 ≤ skips && skips ≤ full
-  let upper := if usable then min replay (min timed refresh) else replay
+  let upper := if usable then min replay (min timed (min refresh started)) else replay
   if usable then
+    unless started.isFinite && started == startOutput + targetTail + frames &&
+        playbackRateCap c.missed rate ≤ startOutput &&
+        startOutput ≤ refreshed + 1e-10*(1+refreshed) do
+      throw (IO.userError s!"Invalid receiver run comparison for {label}")
+    IO.println (s!"{label} Bellman run output /s {fmtF startOutput 6} " ++
+      s!"U {fmtF started 6} saved {fmtF (max 0 (refresh-started)) 6}")
     unless refresh.isFinite && refresh == refreshed + targetTail + frames &&
         playbackRateCap c.missed rate ≤ refreshed do
       throw (IO.userError s!"Invalid callback comparison for {label}")
@@ -8175,7 +8215,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
-        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived} internalBlocks={a.internalBlocks}")
+        s!"extra={g.slots-g.muted-a.credit} empty={a.empty} waived={a.waived} " ++
+        s!"internalBlocks={a.internalBlocks} issuedStarts={a.issuedStarts}")
       IO.println (s!"FirstCommand {label} seed={o.seed+i} speaker={r} visits={a.visits} " ++
         s!"absent={a.absent} late={a.lateFirst} predicted={fmtF a.predicted 9} " ++
         s!"squared={fmtF a.squared 9} risk={fmtF a.risk 9}")
@@ -8570,7 +8611,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     fmtF (commandScoreLimit weights.missed weights.discontinuities (cfg.outBlock r) mass) 9
   IO.println (s!"{label} command prediction squared error per switch ≤ " ++
     s!"{fmtF (commandScoreFactor mass) 9}, long-run per-slot ceilings {predictionCaps}, " ++
-    s!"prefix allowance ≤ {fmtF (max (mass+1).toFloat (5 * commandScoreFactor mass)) 6}, " ++
+    s!"prefix allowance ≤ {fmtF (max (mass+1).toFloat (2 * commandScoreFactor mass)) 6}, " ++
     "before late callback erasures")
   let rx ← reportReceiver cfg label weights
   let (capture,room) ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs

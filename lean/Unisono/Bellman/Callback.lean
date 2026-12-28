@@ -674,7 +674,7 @@ private theorem entering_block (b : ℕ) :
             rfl
 
 omit pop in
-private theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
+theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
     K ≤ blockCount bs K * bs := by
   cases K with
   | zero => exact Nat.zero_le _
@@ -1503,7 +1503,7 @@ private theorem average (t : Time) (f : UnifiedSpace H R → ℝ≥0∞) :
   rfl
 
 omit pop in
-private theorem drop_constant {a b : Time → ℝ≥0∞} {e : ℝ≥0∞} (he : e ≠ ⊤)
+theorem drop_constant {a b : Time → ℝ≥0∞} {e : ℝ≥0∞} (he : e ≠ ⊤)
     (h : ∀ t, a t ≤ b t + e) : longRun a ≤ longRun b := by
   have h0 : longRun (fun _ => e) = 0 := by
     unfold longRun

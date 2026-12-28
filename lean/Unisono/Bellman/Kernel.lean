@@ -794,12 +794,19 @@ def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
-/-- A callback may end a carried run and one new run. The earliest
-second local start could occur at offset two. Check whether the
-receiver would wait even then. -/
+/-- The earliest second local start could occur at offset two.
+Check whether the receiver would wait even then. -/
+def waitsOnRepeat (m d : K) (block : Nat) : Bool :=
+  AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
+
+/-- A callback can end a carried run and a new run. -/
 def refreshCapacity (m d : K) (block : Nat) : Nat :=
-  if AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
-  then min 2 block else block
+  if waitsOnRepeat m d block then min 2 block else block
+
+/-- A carried run has already been counted at the callback where
+it started. Count only newly issued runs before device erasures. -/
+def commandStartCapacity (m d : K) (block : Nat) : Nat :=
+  if waitsOnRepeat m d block then min 1 block else block
 
 /-- Breaks inside a block require an offer in that block. A break on
 entry requires the last command of the preceding block. Keep the counts
@@ -816,9 +823,9 @@ def commandScoreFactor (mass : Nat) : K :=
 
 /-- Per-slot mean squared error ceiling relative to the conditional
 mute probability. Compare with the fixed prediction 1/2 and with
-persistence. Each break can be paired with one restart. -/
+persistence. Each stop can be paired with a preceding start. -/
 def commandScoreLimit (m d : K) (block mass : Nat) : K :=
-  let perBlock := AlgScalar.ofNat (2 * refreshCapacity m d block)
+  let perBlock := AlgScalar.ofNat (2 * commandStartCapacity m d block)
   let f : K := commandScoreFactor mass
   let half := sDiv f (AlgScalar.ofNat 2)
   sMin (sMul half half) (sMul f (sDiv perBlock (AlgScalar.ofNat block)))
@@ -1045,6 +1052,39 @@ def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
     (sDiv callbackFourth (sMul (sMul (AlgScalar.ofNat 3) gap) (sMul a tolerance)))
   let load := (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
   (sMul blocks jitter, sMul blocks (sDiv (sMul load (sMul fast duration)) busy))
+
+/-- Starts in the command stream and the first deadlines missed by
+the device are priced separately. Keep the direct break cap when the
+receiver can restart without waiting for the next callback. -/
+def interruptionLimit (m d rate lead : K) (block : Nat) (pause : K) : K :=
+  let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
+  let physical := firstLateRates rate lead block pause
+  let late := sMin blocks (sAdd physical.1 physical.2)
+  let starts := sMul blocks (AlgScalar.ofNat (commandStartCapacity m d block))
+  sMin (sMul blocks (AlgScalar.ofNat (refreshCapacity m d block))) (sAdd starts late)
+
+section RunTiming
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+variable {H : Type} {R : Nat} [DecidableEq H]
+
+/-- Charge only the excess of a break over a slot's existing allowance.
+Each receiver uses its own block size, lead and analysis split. -/
+def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
+    (pause : Fin R → K) : K :=
+  let base := sMax c.missed (stepPrice cfg.rate u c)
+  let extra := sMax s0 (sSub c.discontinuities base)
+  let rate := sMul cfg.rate (sExp maxClockLogRateK)
+  let stops := speakerMean fun r =>
+    interruptionLimit c.missed c.discontinuities cfg.rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+  sAdd (sMul rate base) (sMul extra stops)
+
+def startTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pi : K) (pairs : Nat) (pause : Fin R → K) : K :=
+  let fixed := startOutputRate cfg p.knobs.speedBound c pause
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
+
+end RunTiming
 
 /-- Six independent marks must lie within one standard deviation.
 Use an upper bound on each one-sided tail before taking the product. -/
