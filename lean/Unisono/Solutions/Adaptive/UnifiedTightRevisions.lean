@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
+public import Unisono.Solutions.Adaptive.UnifiedTightRenewal
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 
 /-!
@@ -59,7 +60,7 @@ private theorem same_opening [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     refineLevels cfg p a [] best best score = refineLevels cfg p b [] best best score := by
   have hcost : capCost cfg p a [] best score = capCost cfg p b [] best score := by
     funext j
-    simp only [capCost, pricedCap, capFee, recoveryOffer, List.isEmpty_nil, Bool.false_and,
+    simp only [capCost, pricedCap, capFee, recoveryPlan, List.isEmpty_nil, Bool.false_and,
       Bool.false_eq_true, ↓reduceIte, capPrice, initialPrice, he]
   unfold capCost at hcost
   simp only [refineLevels, proposalPrice, initialPrice, he, hcost, List.isEmpty_nil,
@@ -1504,6 +1505,45 @@ theorem retentionPrice_sum [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
     rw [retentionPrice_eq, he]
     ring
 
+/-- The working-group gate can pay the proposed transition and the
+entire retained delay reserve at the prior duration of each remote
+path. This prices a fixed sender forecast. It does not condition the
+path law on reaching this history or predict realized future deliveries. -/
+theorem working_recovery_prior_price [population : WorldPrior ℝ] [TimingSupport population]
+    (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+    (hk : TightKnobsValid kn) (r : Fin R) (hr : dep.host r ≠ dep.sender)
+    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
+    (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let best := chooseBayesErm cfg p edges tgt win
+    let score := evalBayesErmScore cfg p (fun k => speakerMissFactor cfg p edges tgt k (win k)) tgt
+    let old := score (previousGrid p prev)
+    old < groupSilence cfg p → recoveryOffer cfg p prev best score = true →
+      ENNReal.ofReal (transitionPrice cfg p prev best + retentionReserve cfg p prev best) <
+        ENNReal.ofReal (old - score best) *
+        ∫⁻ ω : UnifiedSpace H R, ENNReal.ofReal
+          (Renewal.priorRounds kn.ermRoundDur dep.sender (dep.host r) ω) ∂unifiedMeasure := by
+  intro cfg p best score old hl ha
+  let gain := old - score best
+  have hfee : recoveryFee cfg p prev best < gain :=
+    lt_sub_iff_add_lt'.mpr (working_recovery_le dep la c hk edges tgt win prev hl ha).2
+  have hg : 0 < gain := (le_max_left ..).trans_lt hfee
+  have h := Renewal.price_horizon_le (R := R) p hk.ermRoundDur_pos hr.symm
+  have hp := h.1.1
+  have hs : retentionShare p * (transitionPrice cfg p prev best + retentionReserve cfg p prev best) <
+      gain := by
+    rw [mul_add]
+    exact lt_of_le_of_lt (le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)) hfee
+  have hh : transitionPrice cfg p prev best + retentionReserve cfg p prev best <
+      gain * (1 / retentionShare p) := by
+    rw [mul_one_div, lt_div_iff₀ hp, mul_comm]
+    exact hs
+  have hz := (ENNReal.ofReal_lt_ofReal_iff (mul_pos hg (one_div_pos.mpr hp))).mpr hh
+  rw [ENNReal.ofReal_mul hg.le] at hz
+  exact hz.trans_le (mul_le_mul_right ((ENNReal.ofReal_le_ofReal
+    (le_max_left _ _)).trans h.2) _)
+
 /-- Even when the guarded cap wins, only the unpaid fraction of the
 posted price can be deferred. A smooth step has no debt. The opening
 and the original incumbent cannot borrow from future rounds. -/
@@ -1529,7 +1569,7 @@ theorem recoveryShortfall_le_posted [WorldPrior ℝ] (dep : Deployment H R) (la 
       (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le))
   rw [largeStepPrice, ite_eq_right hl]
   by_cases he : prev.isEmpty = true
-  · simp only [recoveryOffer, he, ↓reduceIte, Bool.false_eq_true, false_and] at h
+  · simp only [recoveryOffer, recoveryPlan, he, ↓reduceIte, Bool.false_eq_true, false_and] at h
     rw [initialPrice, ite_eq_left he]
     exact h.trans (mul_nonneg hr (mul_nonneg (openingShare_bounds cfg p renewal).1 (le_max_left ..)))
   let best := chooseBayesErm cfg p edges tgt win

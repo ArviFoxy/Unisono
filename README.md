@@ -283,8 +283,11 @@ lean/.lake/build/bin/unified-eval --proof-prior --weights \
 
 Unit checks the scoring arithmetic. Equal numerical prices give very
 different influence to seconds, squared seconds and sample counts.
-For music, read the HiFi row for uninterrupted playback, then alignment
-and speed variation, before comparing delay. The example prices 1 ms
+For music, check interruptions and missed audio first, then alignment
+and speed variation, before comparing delay. None of the profiles
+enforces that ordering. HiFi charges only one extra missed sample per
+interruption. Continuity raises that price and also charges 200 times
+as much as HiFi for a second of delay. HiFi prices 1 ms
 of RMS synchronization error at 50 missed samples per second. With two
 speakers playing every frame, this means 2 ms of RMS separation. An
 extra 100 ms of common delay costs one missed sample per second in
@@ -501,13 +504,19 @@ over speakers. When `largeProposal=true`, the first stage accepts a full switch 
 sender tries a limited step and can keep the previous grid levels.
 Small proposals go straight to the next comparison.
 
-When `recovery=true`, the previous grid levels cost at least as much
-as silence in the forecast and the best improvement is positive but
-at most the full switching threshold. For each alternative deadline,
-the sender tries spreading the fill cost over the forecast holding time.
-It keeps the speed guard and the charge for carrying delay. Only a
-deadline that **beats silence after these charges** gets the discount.
-The original proposal keeps its own fee.
+When `recovery=true`, the best forecast improvement is positive but
+at most the full switching threshold. The sender considers spreading
+a one-time buffer increase over the forecast holding time. It keeps
+the speed guard and the charge for carrying delay. Each discounted
+deadline must **beat silence after these charges**.
+
+If the previous grid command already beats silence, recovery requires
+gradual descent. The joint proposal must beat the previous command
+after fees. Each proposal that gets the discount, including the
+joint proposal, must pay at least its posted transition price.
+That price already spreads part of a gradual increase across rounds.
+The incumbent keeps its usual fee. A lower forecast cost does
+not guarantee fewer interruptions on the network.
 
 Compare `rawScore + fee` with `groupSilence` for the whole group.
 The earlier `nominalSilence` field is per speaker. `deferredFill`
@@ -524,6 +533,11 @@ ordinary switching charge. A positive value favors the proposal.
 `gainPerSec` uses all six realized costs over the scored window.
 The forecast and realized average can cover different lengths of time.
 Include unchanged and absent decisions with zero gain in averages.
+With `--trace-levels`, each noninitial timer commitment reports
+`timerGain` and `timerMargin` on the issued run. The margin is the
+forecast advantage of keeping the command, clipped between zero
+and the price of a second of missing audio. A zero margin still
+allows a costly decision if the forecast was wrong.
 The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
 explains what a paired replay can tell us about the Bellman comparison.
 

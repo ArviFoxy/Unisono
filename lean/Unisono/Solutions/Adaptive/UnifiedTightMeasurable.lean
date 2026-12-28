@@ -2228,10 +2228,22 @@ private theorem measurable_refineLevels [WorldPrior ‚Ñù] (cfg : AlgConfig H R ‚Ñ
     (hb q).min ((ho q).max measurable_const)
   have hold := measurable_evalBayesErmScore cfg p hprob ht ho
   have hg := hold.sub (measurable_evalBayesErmScore cfg p hprob ht hb)
-  have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) :=
-    measurable_cond' hemp measurable_const
-      (measurable_bool_and (measurable_bool_and (measurable_sLe measurable_const hold)
+  have hfeeBest : Measurable fun x => recoveryFee cfg p (prev x) (best x) :=
+    measurable_const.max (measurable_jumpPriceAt cfg p hpl hb
+      (measurable_const.mul (measurable_transitionPrice cfg p hpl hb)))
+  have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) := by
+    simp only [recoveryOffer, recoveryPlan, apply_ite Prod.fst]
+    exact measurable_cond' hemp measurable_const
+      (measurable_bool_and (measurable_bool_and
+        (measurable_bool_or (measurable_sLe measurable_const hold)
+          (measurable_bool_and (measurable_bool_and measurable_const
+            (measurable_bool_or measurable_const
+              (measurable_sLe (measurable_transitionPrice cfg p hpl hb) hfeeBest)))
+            (measurable_sLt hfeeBest hg)))
         (measurable_sLt measurable_const hg)) (measurable_sLe hg (measurable_jumpThreshold cfg p hpl hb)))
+  have hstalled : Measurable fun x => (recoveryPlan cfg p (prev x) (best x) (score x)).2 := by
+    simp only [recoveryPlan, apply_ite Prod.snd]
+    exact measurable_cond' hemp measurable_const (measurable_sLe measurable_const hold)
   have hcost (j : ‚Ñï) : Measurable fun x => cost x j := by
     refine (measurable_evalBayesErmScore cfg p hprob ht (hc j)).add ?_
     have hfee : Measurable fun x =>
@@ -2242,7 +2254,9 @@ private theorem measurable_refineLevels [WorldPrior ‚Ñù] (cfg : AlgConfig H R ‚Ñ
         measurable_const.max (measurable_jumpPriceAt cfg p hpl (hc j)
           (measurable_const.mul (measurable_transitionPrice cfg p hpl (hc j))))
       have hscore := measurable_evalBayesErmScore cfg p hprob ht (hc j)
-      exact measurable_cond' (measurable_bool_and htest
+      have hfund := measurable_bool_or hstalled
+        (measurable_sLe (measurable_transitionPrice cfg p hpl (hc j)) hdis)
+      exact measurable_cond' (measurable_bool_and (measurable_bool_and htest hfund)
         (measurable_sLt (hscore.add hdis) measurable_const)) hdis
         (measurable_cond' hemp (hinit _ (hc j))
           (measurable_const.max (measurable_jumpThreshold cfg p hpl (hc j))))

@@ -3115,6 +3115,11 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     msg := msg ++ s!" {jump} netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
       s!" proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
+  -- This matches the sender interval charged in Bellman.Timer. A
+  -- target update or clock reply outside a rollover incurs no margin.
+  if timerCommitted old st then
+    let predicted := timerGain cfg p old st (timerProposal cfg p old st)
+    msg := msg ++ s!" timerGain={predicted} timerMargin={timerMargin price predicted}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
     let row := risks.getD r.val []
@@ -4747,9 +4752,21 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
   let live := stalled (3*silence/4) gain
   let livePick := refineLevels cfg slow 0 old best base live
   check (!allowDownwardJump cfg slow && live base < silence && live best > 0 &&
-      !recoveryOffer cfg slow old best live && slowFee < gain && gain < capPrice cfg slow 0 old best &&
-      livePick.1 0 == 0 && livePick.1 1 == 0 && livePick.2 == 0)
-    "a working schedule with slow descent must still pay the immediate refill price"
+      slowFee < gain && gain < transitionPrice cfg slow old best &&
+      !recoveryOffer cfg slow old best live && livePick.1 0 == 0 && livePick.2 == 0)
+    "keep playing when the proposed fee cannot cover the immediate audio fill"
+  let lasting := {slow with knobs := {slow.knobs with
+    speedBound := 0, ermRoundDur := 1 / (decisionRenewalRate : Float)}}
+  let retained := recoveryFee cfg lasting old best
+  let enough := (retained + capPrice cfg lasting 0 old best) / 2
+  let viable := stalled (3*silence/4) enough
+  let funded := refineLevels cfg lasting 0 old best base viable
+  check (!allowDownwardJump cfg lasting && retained < enough && viable best > 0 &&
+      transitionPrice cfg lasting old best ≤ retained &&
+      recoveryOffer cfg lasting old best viable &&
+      !recoveryOffer cfg lasting old best (stalled retained retained) &&
+      funded.1 0 == 1 && funded.1 1 == 1 && close funded.2 (enough - retained))
+    "recover in a working group only with full immediate funding and a strict projected gain"
   -- The extra price of interruptions can make holding costlier than
   -- silence. A cap that only ties silence after fees cannot defer a fill.
   let tie := stalled (silence + saving - offer) saving

@@ -741,11 +741,12 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
   have hq := (retentionShare_bounds p).2
   split
   next h =>
-    obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp h
+    obtain ⟨hfund,hb⟩ := Bool.and_eq_true_iff.mp h
+    have ha : recoveryOffer cfg p prev best score = true := (Bool.and_eq_true_iff.mp hfund).1
     have hs : score lv + recoveryFee cfg p prev lv < groupSilence cfg p := of_decide_eq_true hb
     have ho : ¬prev.isEmpty = true := by
       intro e
-      simp only [recoveryOffer, e, ↓reduceIte, Bool.false_eq_true] at ha
+      simp only [recoveryOffer, recoveryPlan, e, ↓reduceIte, Bool.false_eq_true] at ha
     rw [ite_eq_left (And.intro ha hs), capPrice, ite_eq_right ho, sub_mul, one_mul]
     exact jump_gap _ _ _ _ (mul_le_of_le_one_left ht hq)
   refine ⟨le_rfl, le_add_of_nonneg_right ?_⟩
@@ -881,6 +882,137 @@ theorem chooseLevelsHystRaw_price_le_cap [WorldPrior ℝ] (dep : Deployment H R)
   refine (charged_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).trans ?_
   exact add_le_add ((minimumOffer_isLeast cfg p renewal prev best base score).2
     (Set.mem_insert_of_mem _ ⟨j,hj,rfl⟩)) le_rfl
+
+omit [DecidableEq H] in
+private theorem working_fee [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
+    (score : (Fin R → ℝ) → ℝ) (lv : Fin R → ℝ)
+    (hl : score (previousGrid p prev) < groupSilence cfg p) :
+    largeStepPrice cfg p renewal prev lv ≤ offerPrice cfg p renewal prev best score lv := by
+  have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
+    decide_eq_false hl.not_ge
+  unfold offerPrice capFee
+  split
+  next h =>
+    obtain ⟨ha,hf⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).1
+    have he : ¬prev.isEmpty = true := by
+      intro h0
+      simp only [recoveryPlan, h0, ↓reduceIte, Bool.false_eq_true] at ha
+    simp only [recoveryPlan, ite_eq_right he, ho, fundedCap, Bool.false_or] at hf
+    unfold largeStepPrice
+    split
+    · exact of_decide_eq_true hf
+    rw [initialPrice, ite_eq_right he]
+    exact le_max_left ..
+  have hn : 0 ≤ paidRetention cfg p prev lv := by
+    unfold paidRetention
+    split
+    · exact retentionPrice_nonneg ..
+    exact le_rfl
+  exact (le_add_of_nonneg_right hn).trans (cap_covers ..)
+
+/-- On a forecast cheaper than silence, even the winning discounted
+offer covers the immediate large move. Restoring the shortfall consumes
+at most the amount reserved for carrying delay in the very same
+`switchAllowance`. This includes a win by the original incumbent. -/
+theorem working_shortfall_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+    score (previousGrid p prev) < groupSilence cfg p →
+      recoveryShortfall cfg p edges tgt win prev ≤ paidRetention cfg p prev raw := by
+  intro cfg p raw score hl
+  let best := chooseBayesErm cfg p edges tgt win
+  let base := chooseLevelsHystBase cfg p edges tgt win prev
+  let renewal := probeRenewal cfg p edges
+  let inc := proposalPrice cfg p renewal prev best base score
+  let price := offerPrice cfg p renewal prev best score
+  let fee := selectedFee (refinementCredit cfg p edges tgt win prev) inc (price raw)
+  have hn (lv : Fin R → ℝ) : 0 ≤ paidRetention cfg p prev lv := by
+    unfold paidRetention
+    split
+    · exact retentionPrice_nonneg ..
+    exact le_rfl
+  have hm : (raw,fee) ∈ pricedOffers p prev best base inc price :=
+    (chooseLevelsHystRaw_minimum cfg p edges tgt win prev hk.maxLat_pos c.sync.coe_nonneg).2.2
+  change fillShortfall (largeStepPrice cfg p renewal prev raw) (paidRetention cfg p prev raw)
+    fee ≤ paidRetention cfg p prev raw
+  refine (fillShortfall_le_iff ..).mpr ⟨hn raw, add_le_add ?_ le_rfl⟩
+  rcases hm with he | ⟨j,_,he⟩
+  · have hlv : raw = base := congrArg Prod.fst he
+    have hf : fee = inc := congrArg Prod.snd he
+    rw [hlv, hf]
+    exact (le_add_of_nonneg_right (hn base)).trans (base_price_spec dep la c hk edges tgt win prev).2
+  have hlv : cappedLevels p prev best j = raw := congrArg Prod.fst he
+  have hf : price (cappedLevels p prev best j) = fee := congrArg Prod.snd he
+  rw [hlv] at hf
+  rw [← hf]
+  exact working_fee cfg p renewal prev best score raw hl
+
+omit [DecidableEq H] in
+private theorem working_best [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
+    (score : (Fin R → ℝ) → ℝ)
+    (hl : score (previousGrid p prev) < groupSilence cfg p)
+    (ha : recoveryOffer cfg p prev best score = true) :
+    offerPrice cfg p renewal prev best score best = recoveryFee cfg p prev best ∧
+    score best + recoveryFee cfg p prev best < score (previousGrid p prev) := by
+  have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
+    decide_eq_false hl.not_ge
+  have he : ¬prev.isEmpty = true := by
+    intro h0
+    simp only [recoveryOffer, recoveryPlan, h0, ↓reduceIte, Bool.false_eq_true] at ha
+  have hr := ha
+  simp only [recoveryOffer, recoveryPlan, ite_eq_right he, ho, Bool.false_or,
+    Bool.and_eq_true_iff] at hr
+  have hg : recoveryFee cfg p prev best < score (previousGrid p prev) - score best :=
+    of_decide_eq_true hr.1.1.2
+  have ht := add_lt_of_lt_sub_left hg
+  refine ⟨?_,ht⟩
+  unfold offerPrice capFee
+  refine ite_eq_left (Bool.and_eq_true_iff.mpr
+    ⟨Bool.and_eq_true_iff.mpr ⟨ha,?_⟩,decide_eq_true (ht.trans hl)⟩)
+  simpa only [recoveryPlan, ite_eq_right he, ho] using hr.1.1.1.2
+
+/-- Guaranteed gain in the sender's pre-descent forecast after paying
+for the full immediate rise. The right side is a feasible cap at the
+top grid index. No assumption on future delivery is used. -/
+theorem working_recovery_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ) (prev : List (Fin R × ℝ)) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let raw := chooseLevelsHystRaw cfg p edges tgt win prev
+    let best := chooseBayesErm cfg p edges tgt win
+    let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
+    let full := score best + recoveryFee cfg p prev best
+    score (previousGrid p prev) < groupSilence cfg p →
+      recoveryOffer cfg p prev best score = true →
+      score raw + largeStepPrice cfg p (probeRenewal cfg p edges) prev raw ≤ full ∧
+      full < score (previousGrid p prev) := by
+  intro cfg p raw best score full hl ha
+  let g := max 1 p.knobs.latGrid
+  let renewal := probeRenewal cfg p edges
+  obtain ⟨_,js,hj,_⟩ := chooseBayesErm_total_le cfg p edges tgt win
+    (j₀ := 0) (Nat.zero_le _) c.sync.coe_nonneg
+  have he : cappedLevels p prev best g = best := by
+    funext r
+    refine min_eq_left ?_
+    apply le_max_of_le_right
+    exact (hj r).1.le.trans (gridPoint_mono_real hk.maxLat_pos (hj r).2)
+  obtain ⟨hp,ht⟩ := working_best cfg p renewal prev best score hl ha
+  refine ⟨?_,ht⟩
+  have hc := chooseLevelsHystRaw_price_le_cap dep la c hk edges tgt win prev g le_rfl
+  change score raw + (largeStepPrice cfg p renewal prev raw + paidRetention cfg p prev raw) ≤
+    score (cappedLevels p prev best g) + offerPrice cfg p renewal prev best score
+      (cappedLevels p prev best g) + recoveryShortfall cfg p edges tgt win prev at hc
+  rw [he, hp, ← add_assoc] at hc
+  exact le_of_add_le_add_right (hc.trans (add_le_add le_rfl
+    (working_shortfall_le dep la c hk edges tgt win prev hl)))
+
 
 /-- The combined charge on the actual raw command pays for large moves
 and deducts the best available credit on the intermediate grid. -/

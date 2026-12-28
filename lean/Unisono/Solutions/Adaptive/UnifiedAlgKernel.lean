@@ -1500,17 +1500,6 @@ sample and has no interruptions between playing and silence. -/
 def groupSilence (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sMul (AlgScalar.ofNat R) (sMul p.weights.missed cfg.rate)
 
-/-- A recovery offer needs an incumbent whose projected cost reaches
-the cost of silence and a forecast gain that did not fund a full jump.
-All speakers contribute to the cost and to the silence reference. -/
-def recoveryOffer (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool :=
-  if prev.isEmpty then false else
-    let old := score (previousGrid p prev)
-    let gain := sSub old (score best)
-    AlgScalar.le (groupSilence cfg p) old && AlgScalar.lt s0 gain &&
-      AlgScalar.le gain (jumpThreshold cfg p prev best)
-
 /-- Spread a one-time fill over the same horizon as the retained
 rise. Neither the speed guard nor the carry charge is discounted. -/
 def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
@@ -1518,23 +1507,48 @@ def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
   let fill := sMul (retentionShare p) (transitionPrice cfg p prev lv)
   sMax s0 (jumpPriceAt cfg p prev lv fill)
 
+/-- In a working group, the fee on a rise must cover the complete
+first-round audio debit even if the forecast expires immediately.
+A stalled group can still compare a discounted rise with silence. -/
+def fundedCap (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (stalled : Bool) (lv : Fin R → K) : Bool :=
+  stalled || AlgScalar.le (transitionPrice cfg p prev lv) (recoveryFee cfg p prev lv)
+
+/-- Compute both eligibility and the silence comparison once, before
+the cap scan. During gradual descent the joint proposal must cover its
+own fill and strictly repay the fee before shorter caps can compete. -/
+def recoveryPlan (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool × Bool :=
+  if prev.isEmpty then (false, false) else
+    let old := score (previousGrid p prev)
+    let gain := sSub old (score best)
+    let stalled := AlgScalar.le (groupSilence cfg p) old
+    let eligible := stalled || (!allowDownwardJump cfg p &&
+      fundedCap cfg p prev false best && AlgScalar.lt (recoveryFee cfg p prev best) gain)
+    (eligible && AlgScalar.lt s0 gain && AlgScalar.le gain (jumpThreshold cfg p prev best), stalled)
+
+def recoveryOffer (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool :=
+  (recoveryPlan cfg p prev best score).1
+
 /-- A missed block can include an interruption penalty that continued
 silence does not incur. Require the priced cap to beat silence itself,
 even when the old forecast is worse. A tie pays the ordinary price. -/
 def capFee (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
-    (prev : List (Fin R × K)) (recover : Bool) (forecast : K) (lv : Fin R → K) : K :=
-  if recover && AlgScalar.lt (sAdd forecast (recoveryFee cfg p prev lv)) (groupSilence cfg p)
+    (prev : List (Fin R × K)) (recover : Bool × Bool) (forecast : K) (lv : Fin R → K) : K :=
+  if recover.1 && fundedCap cfg p prev recover.2 lv &&
+      AlgScalar.lt (sAdd forecast (recoveryFee cfg p prev lv)) (groupSilence cfg p)
   then recoveryFee cfg p prev lv else capPrice cfg p renewal prev lv
 
 def offerPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) (lv : Fin R → K) : K :=
-  capFee cfg p renewal prev (recoveryOffer cfg p prev best score) (score lv) lv
+  capFee cfg p renewal prev (recoveryPlan cfg p prev best score) (score lv) lv
 
 /-- Pass the recovery decision explicitly to the grid scan. Capturing a
 partially applied score alone would repeat both endpoint forecasts at
 every grid point in the compiled sender. -/
 def pricedCap (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : List (Fin R × K))
-    (best : Fin R → K) (score : (Fin R → K) → K) (recover : Bool) (j : Nat) : K :=
+    (best : Fin R → K) (score : (Fin R → K) → K) (recover : Bool × Bool) (j : Nat) : K :=
   let lv := cappedLevels p prev best j
   let forecast := score lv
   sAdd forecast (capFee cfg p renewal prev recover forecast lv)
@@ -1542,7 +1556,7 @@ def pricedCap (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev 
 /-- The full cost function for comparisons with the actual sender. -/
 def capCost (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (prev : List (Fin R × K))
     (best : Fin R → K) (score : (Fin R → K) → K) : Nat → K :=
-  pricedCap cfg p renewal prev best score (recoveryOffer cfg p prev best score)
+  pricedCap cfg p renewal prev best score (recoveryPlan cfg p prev best score)
 
 /-- A jump that passed the original strict test still has to pay its
 threshold when compared with intermediate deadlines. A hold or a tie
@@ -1564,7 +1578,7 @@ def refineLevels (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K) (pr
     (best base : Fin R → K) (score : (Fin R → K) → K) : (Fin R → K) × K :=
   let incumbent := sAdd (score base) (proposalPrice cfg p renewal prev best base score)
   if prev.isEmpty || AlgScalar.lt (score best) incumbent then
-    let recover := recoveryOffer cfg p prev best score
+    let recover := recoveryPlan cfg p prev best score
     let offer := cheapestCap (max 1 p.knobs.latGrid) (pricedCap cfg p renewal prev best score recover)
     if AlgScalar.lt offer.2 incumbent then
       (cappedLevels p prev best offer.1, sSub incumbent offer.2)

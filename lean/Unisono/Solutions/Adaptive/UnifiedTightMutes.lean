@@ -1689,8 +1689,8 @@ theorem telescoping_upward_jumps_le {L : ℕ → ℝ} {M : ℝ} (hL : ∀ m, 0 �
   have hK := (hL K).2
   linarith
 
-/-- Helper: `gridPoint gN maxLat j` is monotone in `j` when `0 < maxLat`. -/
-private theorem gridPoint_mono_real {gN j₁ j₂ : ℕ} {maxLat : ℝ} (hmax : 0 < maxLat) (h12 : j₁ ≤ j₂) :
+/-- `gridPoint gN maxLat j` is monotone in `j` when `0 < maxLat`. -/
+theorem gridPoint_mono_real {gN j₁ j₂ : ℕ} {maxLat : ℝ} (hmax : 0 < maxLat) (h12 : j₁ ≤ j₂) :
     gridPoint gN maxLat j₁ ≤ gridPoint gN maxLat j₂ := by
   unfold gridPoint
   change maxLat * (((j₁ : ℝ) / ((max 1 gN : ℕ) : ℝ)) * ((j₁ : ℝ) / ((max 1 gN : ℕ) : ℝ)))

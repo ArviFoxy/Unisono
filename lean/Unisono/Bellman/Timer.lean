@@ -649,29 +649,39 @@ theorem selection_split (π τ : Policy dep la c kn) :
 /-- Exposure converts a per-second margin into a contribution to the
 scored average. It is a parameter of the bound, never an input to
 stepHost. No forecast is charged on the fallback handover. -/
+def allowance (exposure : ℝ≥0) (p : UnifiedSpace H R) : ℝ :=
+  exposure * timerMargin (c.missed * dep.rate) (readout dep la c hk b p)
+
 def margin (exposure : ℝ≥0) (τ : Policy dep la c kn) (p : UnifiedSpace H R) : ℝ :=
   let v := view dep la c hk b p
   if active dep la c hk b p ∧ τ.val dep.sender v.2 ≠ (S) dep.sender v.2 then
-    exposure * timerMargin (c.missed * dep.rate) (readout dep la c hk b p)
+    allowance dep la c hk b exposure p
   else 0
 
-def allowance (exposure : ℝ≥0) (p : UnifiedSpace H R) : ℝ :=
-  if active dep la c hk b p then exposure * ((c.missed : ℝ) * dep.rate) else 0
+/-- Keep only evidence in favor of the issued command. On a handover
+without a timer, the readout is zero. The full miss price is still a
+uniform ceiling for every prior, deployment and history. -/
+theorem allowance_bounds (e : ℝ≥0) (p : UnifiedSpace H R) :
+    allowance dep la c hk b e p ∈ Set.Icc 0
+      (if active dep la c hk b p then e * ((c.missed : ℝ) * dep.rate) else 0) := by
+  have hp := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  refine ⟨mul_nonneg e.coe_nonneg (le_max_left ..), ?_⟩
+  split
+  · exact mul_le_mul_of_nonneg_left (max_le hp (min_le_left ..)) e.coe_nonneg
+  next ha =>
+    unfold allowance readout
+    rw [ite_eq_right ha]
+    change (e : ℝ) * max 0 (min ((c.missed : ℝ) * dep.rate) (-0)) ≤ 0
+    rw [neg_zero, min_eq_right hp, max_self, mul_zero]
 
 theorem margin_mem (exposure : ℝ≥0) (τ : Policy dep la c kn) (p : UnifiedSpace H R) :
     margin dep la c hk b exposure τ p ∈ Set.Icc 0 (allowance dep la c hk b exposure p) := by
-  have hp := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
-  unfold margin allowance
+  have h := (allowance_bounds dep la c hk b exposure p).1
+  unfold margin
   dsimp only
-  rw [Set.mem_Icc]
   split
-  next h =>
-    rw [ite_eq_left h.1]
-    exact ⟨mul_nonneg exposure.coe_nonneg (le_max_left ..),
-      mul_le_mul_of_nonneg_left (max_le hp (min_le_left ..)) exposure.coe_nonneg⟩
-  split
-  · exact ⟨le_rfl, mul_nonneg exposure.coe_nonneg hp⟩
-  · exact ⟨le_rfl, le_rfl⟩
+  · exact ⟨h,le_rfl⟩
+  · exact ⟨le_rfl,h⟩
 
 def risk (exposure : ℝ≥0) : ℝ≥0∞ :=
   ∫⁻ p, ENNReal.ofReal (allowance dep la c hk b exposure p) ∂unifiedMeasure
@@ -932,31 +942,36 @@ private theorem allowance_sum (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0) :
   rw [sum_mul, eq] at h
   refine le_trans ?_ h
   refine sum_le_sum fun j _ => ?_
-  unfold allowance
+  refine (allowance_bounds dep la c hk j e p).2.trans ?_
   split
   · rw [mul_div_cancel₀ _ hd.ne']
   · rw [zero_mul]
 
+/-- Exact price of the forecast allowance from the same sequence
+of sender margins available in the native replay. Take the expectation
+after summing the clipped margins, including every zero. -/
+theorem risk_sum_eq (B : ℕ) (e : ℝ≥0) :
+    ∑ j ∈ range B, risk dep la c hk j e =
+      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, allowance dep la c hk j e p) ∂unifiedMeasure := by
+  let f := fun j p => ENNReal.ofReal (allowance dep la c hk j e p)
+  have hm (j) : Measurable (f j) := by
+    have h := ((readout_observable dep la c hk j).mono
+      ((memory_le dep la c hk j).trans (history_le dep la c hk j))).measurable
+    exact ENNReal.measurable_ofReal.comp (measurable_const.mul
+      (measurable_const.max (measurable_const.min h.neg)))
+  unfold risk
+  rw [← lintegral_finsetSum (f := f) _ (fun j _ => hm j)]
+  exact lintegral_congr fun p => (ENNReal.ofReal_sum_of_nonneg
+    (fun j _ => (allowance_bounds dep la c hk j e p).1)).symm
+
 theorem risk_sum_le (B : ℕ) (e : ℝ≥0) :
     ∑ j ∈ range B, risk dep la c hk j e ≤ ENNReal.ofReal
       (rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate))) := by
-  let f := fun j p => ENNReal.ofReal (allowance dep la c hk j e p)
-  have hm (j) : Measurable (f j) :=
-    ENNReal.measurable_ofReal.comp (Measurable.ite (measurable_active dep la c hk j)
-      measurable_const measurable_const)
-  unfold risk
-  rw [← lintegral_finsetSum (f := f) _ (fun j _ => hm j)]
+  rw [risk_sum_eq]
   refine (lintegral_mono (g := fun _ => ENNReal.ofReal
     (rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate)))) ?_).trans
       (by rw [lintegral_const, measure_univ, mul_one])
-  intro p
-  have hn (j) (_ : j ∈ range B) : 0 ≤ allowance dep la c hk j e p := by
-    unfold allowance
-    split
-    · exact mul_nonneg e.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-    · exact le_rfl
-  exact (ENNReal.ofReal_sum_of_nonneg hn).ge.trans
-    (ENNReal.ofReal_le_ofReal (allowance_sum dep la c hk p B e))
+  exact fun p => ENNReal.ofReal_le_ofReal (allowance_sum dep la c hk p B e)
 
 /-- Allocate a symbolic total exposure across possible commitments.
 This is an analysis weight. No horizon is sent to the algorithm. -/
@@ -987,21 +1002,30 @@ def residual (α : ℝ≥0) : ℝ≥0∞ :=
     (senderLoss dep la c L n hk j +
       parts dep la c hk j L n (charge dep la c hk j L n (exposure dep kn (B) α)))
 
+/-- Bound the extra charge for replacing the timer part of betweenLoss.
+If the proposal ties or beats the issued command in the forecast,
+the pricing formula adds zero even if keeping that command was costly. -/
+theorem residual_bounds_margins (α : ℝ≥0) :
+    residual dep la c hk L n α ∈ Set.Icc (residualDecisions dep la c L n hk)
+      (residualDecisions dep la c L n hk +
+        ∑ j ∈ range (B), risk dep la c hk j (exposure dep kn (B) α)) := by
+  unfold residual residualDecisions
+  constructor
+  · exact add_le_add le_rfl (sum_le_sum fun j _ => add_le_add le_rfl
+      (parts_bounds dep la c hk j L n _).1)
+  rw [add_assoc, ← sum_add_distrib]
+  refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
+  rw [add_assoc]
+  exact add_le_add le_rfl (parts_bounds dep la c hk j L n _).2
+
 /-- Uniform in the clip and horizon. The cost of using the estimated
 margin is at most α missed streams. This does not bound the cost of
 the underlying decisions by α. -/
 theorem residual_bounds (α : ℝ≥0) :
     residual dep la c hk L n α ∈ Set.Icc (residualDecisions dep la c L n hk)
       (residualDecisions dep la c L n hk + α * c.missed * ENNReal.ofReal dep.rate) := by
-  unfold residual residualDecisions
-  constructor
-  · exact add_le_add le_rfl (sum_le_sum fun j _ => add_le_add le_rfl
-      (parts_bounds dep la c hk j L n _).1)
-  refine le_trans ?_ (add_le_add le_rfl (risk_uniform dep la c hk (B) α))
-  rw [add_assoc, ← sum_add_distrib]
-  refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
-  rw [add_assoc]
-  exact add_le_add le_rfl (parts_bounds dep la c hk j L n _).2
+  have h := residual_bounds_margins dep la c hk L n α
+  exact ⟨h.1,h.2.trans (add_le_add le_rfl (risk_uniform dep la c hk (B) α))⟩
 
 theorem residual_zero :
     residual dep la c hk L n 0 = residualDecisions dep la c L n hk := by

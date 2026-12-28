@@ -831,18 +831,46 @@ checks admissibility under the supplied law. The missed-audio comparison
 uses bounds on the mute and discontinuity rates inside the RTT gate.
 Those rate bounds remain obligations for a complete cost estimate.
 
+#### Pricing the duration of a retained delay
+
+Suppose a round starts at a fixed time. Let d be the round duration
+and Λ the sum of the switching intensities of the two endpoint hosts,
+the forward link, the shared channel and the target. Conditional on Λ,
+the expected number of round starts through the first switch, including
+the current round, is H = 1 / (1 − exp(−d Λ)). The sender can compute
+μ = E[Λ] from the population law. For the five independent log rates
+with standard deviations σᵢ let v = 1 / ∑ᵢ σᵢ⁻².
+
+[`Renewal.price_horizon_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRenewal.lean)
+compares the actual fraction q used in `retentionShare` with the
+mean over `unifiedMeasure` for any distinct endpoint hosts.
+
+```text
+q = 1 − exp(−d μ)
+1/q ≤ max(1/q, 1/2 + exp(v)/(d μ)) ≤ E[H].
+```
+
+The first estimate uses the tangent at the mean intensity. For the
+second, write Zᵢ for the independent standard normal draws. The weight
+W = exp(−v ∑ᵢ Zᵢ/σᵢ − v/2) has mean one and
+E[Λ W²] = μ exp(−v). Completing the square gives
+E[1/Λ] ≥ exp(v)/μ. The extra half round follows from
+1/(1 − exp(−x)) ≥ 1/x + 1/2 for positive x.
+
+The same q prices the reserve for gradual descent and the fill in a
+recovery offer. `retentionPrice_sum` keeps the unpaid fraction
+(1 − q)ⁿ after n rounds. The accounting for actual commitments
+restores any shortfall. Observing a commitment changes the information
+available about Λ. This calculation neither conditions on that feedback
+nor assumes a delivery gain will persist until a switch.
+
 #### Recovering from a stalled deadline
 
 At each decision, let B be the minimum forecast loss on the grid and
 O the forecast loss at the previous grid levels. Both are sums over R
 speakers. Let T be the full jump threshold for the minimizer.
 After startup, [the sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-uses the following test for an alternative to holding.
-
-```text
-O ≥ R × c.missed × rate    and    0 < O − B ≤ T
-```
-
+considers recovery only when 0 < O − B ≤ T.
 Write N = R × c.missed × rate for the nominal group price of silence.
 O uses the previous levels rounded down to the grid. Timing cost or
 rounding can trigger the test while the receivers still play. Conversely,
@@ -856,17 +884,20 @@ forecast above N.
 For a cap proposal let F denote the transition price, G the speed guard
 and P the retained delay price. The ordinary cap fee is
 max(0, max(G, F) + P). In recovery the sender considers a second price
-with q = 1 − exp(−decisionRenewalRate × ermRoundDur).
+with q = `retentionShare` as above.
 
 ```text
-discounted fee = max(0, max(G, q F) + P)
-use this fee only if forecast(cap) + discounted fee < N
+discounted fee f = max(0, max(G, q F) + P)
+O ≥ N     require forecast(cap) + f < N
+O < N     require gradual descent, f ≥ F and forecast(cap) + f < N
 ```
 
 This spreads a one-time fill over the same discounted duration as the
 retention reserve. A tie, a cap that fails the test and any decision
 outside recovery keep their ordinary fees. The incumbent and the
-opening decision keep their existing fees.
+opening decision keep their existing fees. For O < N, the full proposal
+must itself cover F and strictly beat O after the discounted fee
+before any cap can receive a discount.
 
 [`chooseLevelsHystRaw_minimum`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
 compares the incumbent with all common caps, including a possible tie
@@ -877,6 +908,32 @@ the retained price C. The least nonnegative correction is
 ```text
 D = max(0, A + C − f).
 ```
+
+For O < N, `working_shortfall_le` proves D ≤ C, including when
+the incumbent wins. Thus the correction cannot exceed the amount
+deducted for carrying delay in `switchAllowance`. If recovery is
+enabled, `working_recovery_le` also proves
+
+```text
+forecast(selected raw levels) + A ≤ B + discounted fee(full proposal) < O.
+```
+
+The right side is attainable at the largest common cap. This guarantee
+concerns the sender's forecast before limiting downward motion. The
+delivery comparison still charges the limiter, departures from the
+forecast, and actual receiver behavior separately.
+
+For any remote speaker, `working_recovery_prior_price` gives
+
+```text
+transition price(full proposal) + retention reserve(full proposal)
+    < (O − B) × E[H].
+```
+
+The gain O − B is held fixed in this comparison. The expectation
+integrates only the duration over the full law. In particular, this
+does not assume that the controller sees future switches or that the
+same gain persists on the path that led to the offer.
 
 `fillShortfall_le_iff` proves minimality. `recoveryShortfall_le` bounds
 D by (1 − q) F when recovery is active and the minimum priced forecast
@@ -1188,9 +1245,20 @@ result after taking the continuation infima and suprema.
 
 For B handovers let N = B × block duration / round duration.
 `active_time` bounds the number of commitments by N on every path.
-Budgeting α / N of exposure per commitment costs at most
-α × miss price × sample rate above the original residual, uniformly
-in the horizon and comparison cap. At B = 0 the exposure is zero.
+Let M be the miss price times the sample rate. For each interval
+take the forecast advantage of keeping the command, clipped to [0,M].
+The margin is zero when no timer commits or the forecast favors the
+alternative. At exposure α / N the full-prior excess of the timer
+formula over the original residual is bounded by
+
+```text
+(α / N) × E[ ∑ⱼ max(0, min(M, −yⱼ)) ] ≤ α × M.
+```
+
+`risk_sum_eq` and `residual_bounds_margins` give the first bound.
+`risk_uniform` gives the second uniformly in the horizon and comparison
+cap. At B = 0 the exposure is zero. The native `--trace-levels` rows
+report the individual margins before scaling by the exposure.
 This bounds the additional error of the pricing formula. It leaves
 the posterior gains, other decisions and sustained playback savings
 to be bounded.
