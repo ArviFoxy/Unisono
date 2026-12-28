@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.Admission
 public import Unisono.Bellman.Buffer
-public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
 import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 
 /-!
@@ -499,6 +499,73 @@ def readout (p : UnifiedSpace H R) : ℝ :=
     prediction dep la c (kn := kn) (retained dep la c (kn := kn) (view dep la c hk b p))
   else 0
 
+/-- Use exactly the same commands and data as the sender, with a
+fractional effective prior count. This comparison does not give the
+sender access to the latent switch process. -/
+def fractionalReadout (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk b p then
+    let u := retained dep la c (kn := kn) (view dep la c hk b p)
+    fractionalTimerGain (cfg) (params) u.1 u.2 (timerProposal (cfg) (params) u.1 u.2)
+  else 0
+
+/-- Computable from the same two states as the issued forecast. -/
+def countError (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk b p then
+    let u := retained dep la c (kn := kn) (view dep la c hk b p)
+    timerRounding (cfg) (params) u.1 u.2 (timerProposal (cfg) (params) u.1 u.2)
+  else 0
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem penalty_nonneg : 0 ≤ gridPenalty (cfg) (params) :=
+  add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+
+/-- Both bounds hold before taking an expectation, including at
+adaptively chosen sender epochs. No concentration of reports is needed. -/
+theorem readout_rounding (p : UnifiedSpace H R) :
+    |readout dep la c hk b p - fractionalReadout dep la c hk b p| ≤
+      countError dep la c hk b p ∧
+    countError dep la c hk b p ≤
+      if active dep la c hk b p then timerRoundingCap (cfg) (params) else 0 := by
+  by_cases ha : active dep la c hk b p
+  · simp only [readout,fractionalReadout,countError,ha,↓reduceIte,prediction]
+    have hp := penalty_nonneg dep la c (kn := kn)
+    exact ⟨timerGain_rounding _ _ _ _ _ hk.ermRoundDur_pos c.sync.coe_nonneg hp,
+      timerRounding_le _ _ _ _ _ hp⟩
+  simp only [readout,fractionalReadout,countError,ha,↓reduceIte,sub_self,abs_zero,le_refl,and_self]
+
+/-- Apply directly to the memory-posterior error in `selection_split`.
+A wrong sign already pays the magnitude of the issued forecast in the
+absolute error. Only rounding beyond that magnitude can add regret. -/
+theorem wrongSign_le_fractional (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R) :
+    let y := readout dep la c hk b
+    wrongSign z y p ≤ |z p - e * fractionalReadout dep la c hk b p| +
+      e * timerDecisionRounding (y p) (countError dep la c hk b p) := by
+  intro y
+  let x := fractionalReadout dep la c hk b p
+  let δ := countError dep la c hk b p
+  have he := e.coe_nonneg
+  change wrongSign z y p ≤ |z p - e * x| + e * max 0 (δ - |y p|)
+  unfold wrongSign
+  split
+  · exact add_nonneg (abs_nonneg _) (mul_nonneg he (le_max_left ..))
+  next disagree =>
+    have h : |z p| + e * |y p| ≤ |z p - e * y p| := by
+      by_cases hz : 0 < z p
+      · have hy : y p ≤ 0 := le_of_not_gt fun a => disagree (iff_of_true hz a)
+        rw [abs_of_pos hz, abs_of_nonpos hy, mul_neg, ← sub_eq_add_neg]
+        exact le_abs_self _
+      have hy : 0 < y p := of_not_not fun a => disagree (iff_of_false hz a)
+      rw [abs_of_nonpos (le_of_not_gt hz), abs_of_pos hy]
+      linarith only [neg_le_abs (z p - e * y p)]
+    have hδ : |e * x - e * y p| ≤ e * δ := by
+      rw [abs_sub_comm, ← mul_sub, abs_mul, abs_of_nonneg he]
+      exact mul_le_mul_of_nonneg_left (readout_rounding dep la c hk b p).1 he
+    have ht := h.trans ((abs_sub_le (z p) (e * x) (e * y p)).trans (add_le_add le_rfl hδ))
+    refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_of_nonneg_left (le_max_right ..) he))
+    rw [mul_sub]
+    linarith only [ht]
+
 private theorem active_observable :
     MeasurableSet[memory dep la c hk b] {p | active dep la c hk b p} := by
   let : MeasurableSpace H := ⊤
@@ -858,12 +925,12 @@ private theorem rounds_nonneg (B : ℕ) : 0 ≤ rounds dep kn B :=
   div_nonneg (mul_nonneg (Nat.cast_nonneg _) (block_nonneg dep)) hk.ermRoundDur_pos.le
 
 private theorem sum_bounded (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
-    (w : ℕ → ℝ) (hw : ∀ j, w j ≤
-      if active dep la c hk j p then e * ((c.missed : ℝ) * dep.rate) else 0) :
-    ∑ j ∈ range B, w j ≤ rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate)) := by
+    {price : ℝ} (hp : 0 ≤ price) (w : ℕ → ℝ)
+    (hw : ∀ j, w j ≤ if active dep la c hk j p then e * price else 0) :
+    ∑ j ∈ range B, w j ≤ rounds dep kn B * (e * price) := by
   let d := kn.ermRoundDur
-  let x := (e : ℝ) * (c.missed * dep.rate)
-  have hx := mul_nonneg e.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+  let x := (e : ℝ) * price
+  have hx := mul_nonneg e.coe_nonneg hp
   have hd : 0 < d := hk.ermRoundDur_pos
   have h := mul_le_mul_of_nonneg_right (active_time dep la c hk p B)
     (div_nonneg hx hd.le)
@@ -879,7 +946,8 @@ private theorem sum_bounded (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0)
 private theorem allowance_sum (p : UnifiedSpace H R) (B : ℕ) (e : ℝ≥0) :
     ∑ j ∈ range B, allowance dep la c hk j e p ≤
       rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate)) := by
-  exact sum_bounded dep la c hk p B e _ (fun j => (allowance_bounds dep la c hk j e p).2)
+  exact sum_bounded dep la c hk p B e (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    _ (fun j => (allowance_bounds dep la c hk j e p).2)
 
 /-- Exact price of the forecast allowance from the same sequence
 of sender margins available in the native replay. Take the expectation
@@ -933,6 +1001,113 @@ theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
   refine (risk_sum_le dep la c hk B _).trans ?_
   exact normalize dep c hk B α
 
+/-- This bound holds on every trajectory. Exposure normalization
+prevents the count error from growing with the number of timers. -/
+theorem countError_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
+    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * countError dep la c hk j p ≤
+      α * timerRoundingCap (cfg) (params) := by
+  let e := exposure dep kn B α
+  have hu := timerRoundingCap_nonneg _ _ (penalty_nonneg dep la c (kn := kn))
+  refine (sum_bounded dep la c hk p B e hu _ (fun j => ?_)).trans ?_
+  · refine (mul_le_mul_of_nonneg_left (readout_rounding dep la c hk j p).2 e.coe_nonneg).trans ?_
+    rw [mul_ite, mul_zero]
+  have h := rounds_nonneg dep hk B
+  rw [← mul_assoc, show e = Real.toNNReal (α / rounds dep kn B) from rfl,
+    Real.coe_toNNReal _ (div_nonneg α.coe_nonneg h)]
+  rcases h.eq_or_lt with he | hp
+  · rw [← he,zero_mul,zero_mul]
+    exact mul_nonneg α.coe_nonneg hu
+  rw [mul_div_cancel₀ _ hp.ne']
+
+/-- Cumulative price of wrong decisions for any sequence of paired
+posterior advantages. The residual compares those advantages with
+the fractional forecasts on precisely the same issued commands. -/
+theorem wrongSign_sum (z : ℕ → UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
+    ∑ j ∈ range B, wrongSign (z j) (readout dep la c hk j) p ≤
+      (∑ j ∈ range B, |z j p - exposure dep kn B α * fractionalReadout dep la c hk j p|) +
+        α * timerRoundingCap (cfg) (params) := by
+  refine le_trans (sum_le_sum fun j _ =>
+    wrongSign_le_fractional dep la c hk j (z j) (exposure dep kn B α) p) ?_
+  rw [sum_add_distrib]
+  refine add_le_add le_rfl (le_trans ?_ (countError_sum dep la c hk p B α))
+  refine sum_le_sum fun j _ => mul_le_mul_of_nonneg_left ?_ (exposure dep kn B α).coe_nonneg
+  exact max_le ((abs_nonneg _).trans (readout_rounding dep la c hk j p).1)
+    (sub_le_self _ (abs_nonneg _))
+
+/-- The exact same clipping as the implemented margin. -/
+def fractionalAllowance (j : ℕ) (e : ℝ≥0) (p : UnifiedSpace H R) : ℝ :=
+  e * timerMargin (c.missed * dep.rate) (fractionalReadout dep la c hk j p)
+
+private theorem allowance_rounding (j : ℕ) (e : ℝ≥0) (p : UnifiedSpace H R) :
+    allowance dep la c hk j e p ≤
+      fractionalAllowance dep la c hk j e p + e * countError dep la c hk j p := by
+  let y := readout dep la c hk j p
+  let x := fractionalReadout dep la c hk j p
+  let m := (c.missed : ℝ) * dep.rate
+  have h := (readout_rounding dep la c hk j p).1
+  have hn : 0 ≤ countError dep la c hk j p := (abs_nonneg _).trans h
+  have he : |max 0 (min m (-y)) - max 0 (min m (-x))| ≤ countError dep la c hk j p := by
+    refine (abs_max_sub_max_le_max ..).trans (max_le (by rw [sub_self,abs_zero]; exact hn) ?_)
+    refine (abs_min_sub_min_le_max ..).trans (max_le (by rw [sub_self,abs_zero]; exact hn) ?_)
+    rw [neg_sub_neg,abs_sub_comm]
+    exact h
+  unfold allowance fractionalAllowance
+  rw [← mul_add]
+  exact mul_le_mul_of_nonneg_left (sub_le_iff_le_add'.mp (abs_le.mp he).2) e.coe_nonneg
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem integrate_slack (f g : UnifiedSpace H R → ℝ) (s : ℝ)
+    (h : ∀ p, f p ≤ g p + s) :
+    (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤
+      (∫⁻ p, ENNReal.ofReal (g p) ∂unifiedMeasure) + ENNReal.ofReal s := by
+  refine le_trans (b := ∫⁻ p, ENNReal.ofReal (g p) + ENNReal.ofReal s ∂unifiedMeasure) ?_ ?_
+  · exact lintegral_mono fun p => (ENNReal.ofReal_le_ofReal (h p)).trans ENNReal.ofReal_add_le
+  rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
+
+/-- For each pair of continuations in the sender comparison, price the
+advantage of the memory posterior over the actual score sign. This is
+the second regret term in `selection_split`, before optimizing the
+continuations. Forecast bias includes the actual effect of the actions
+on all future observations and all six playback costs. -/
+theorem selection_fractional (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn) :
+    let d := fun j => difference dep la c L n (π j) (τ j)
+    let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
+    let y := fun j => readout dep la c hk j
+    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) ≤
+      (∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, |z j p -
+        exposure dep kn B α * fractionalReadout dep la c hk j p|) ∂unifiedMeasure) +
+        ENNReal.ofReal (α * timerRoundingCap (cfg) (params)) := by
+  intro d z y
+  have hm (j) := (memory_le dep la c hk j).trans (history_le dep la c hk j)
+  have hy (j) : StronglyMeasurable[memory dep la c hk j] (y j) := readout_observable dep la c hk j
+  have he (j) : opportunity (z j) - (∫ p in prefer (y j), d j p ∂unifiedMeasure) =
+      ∫ p, wrongSign (z j) (y j) p ∂unifiedMeasure :=
+    selection_error (hm j) ((difference_memLp dep la c L n (π j) (τ j)).integrable (by norm_num)) (hy j)
+  have hi (j) (_ : j ∈ range B) : Integrable (wrongSign (z j) (y j)) unifiedMeasure := by
+    have hz : Integrable (z j) unifiedMeasure := integrable_condExp
+    have a := (opportunity_integrable hz).sub (hz.indicator (hm j _ (prefer_measurable (hy j))))
+    exact a.congr (Eventually.of_forall fun p => (error_eq p).symm)
+  have hn (p) : 0 ≤ ∑ j ∈ range B, wrongSign (z j) (y j) p :=
+    sum_nonneg fun _ _ => by unfold wrongSign; split <;> simp only [le_refl,abs_nonneg]
+  simp_rw [he]
+  rw [← integral_finsetSum _ hi, ofReal_integral_eq_lintegral_ofReal
+    (integrable_finsetSum _ hi) (Eventually.of_forall hn)]
+  exact integrate_slack _ _ _ fun p => wrongSign_sum dep la c hk z p B α
+
+/-- Integrate the fractional margins under the unconditioned prior.
+The additive term prices only rounding, uniformly in the horizon. -/
+theorem risk_fractional (B : ℕ) (α : ℝ≥0) :
+    ∑ j ∈ range B, risk dep la c hk j (exposure dep kn B α) ≤
+      (∫⁻ p, ENNReal.ofReal (∑ j ∈ range B,
+        fractionalAllowance dep la c hk j (exposure dep kn B α) p) ∂unifiedMeasure) +
+        ENNReal.ofReal (α * timerRoundingCap (cfg) (params)) := by
+  rw [risk_sum_eq]
+  refine integrate_slack _ _ _ fun p => ?_
+  refine le_trans (sum_le_sum fun j _ =>
+    allowance_rounding dep la c hk j (exposure dep kn B α) p) ?_
+  rw [sum_add_distrib]
+  exact add_le_add le_rfl (countError_sum dep la c hk p B α)
+
 variable (L : ℝ≥0) (n : ℕ)
 local notation "B" => handoversThrough (cfg) n
 
@@ -958,6 +1133,17 @@ theorem residual_bounds_margins (α : ℝ≥0) :
   refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
   rw [add_assoc]
   exact add_le_add le_rfl (parts_bounds dep la c hk j L n _).2
+
+/-- The report count correction inside the actual timer component
+of `betweenLoss`. Fractional forecast margins and the continuation
+losses still have to be controlled independently. -/
+theorem residual_fractional (α : ℝ≥0) :
+    residual dep la c hk L n α ≤ residualDecisions dep la c L n hk +
+      ((∫⁻ p, ENNReal.ofReal (∑ j ∈ range (B),
+        fractionalAllowance dep la c hk j (exposure dep kn (B) α) p) ∂unifiedMeasure) +
+        ENNReal.ofReal (α * timerRoundingCap (cfg) (params))) :=
+  (residual_bounds_margins dep la c hk L n α).2.trans
+    (add_le_add le_rfl (risk_fractional dep la c hk (B) α))
 
 /-- Uniform in the clip and horizon. The cost of using the estimated
 margin is at most α missed streams. This does not bound the cost of
@@ -1746,7 +1932,8 @@ theorem budget_uniform (B : ℕ) (β : ℝ≥0) :
   refine ENNReal.ofReal_le_ofReal ?_
   have h := integral_mono (integrable_finsetSum _ hi)
     (integrable_const (rounds dep kn B * (e * ((c.missed : ℝ) * dep.rate))))
-    (fun p => sum_bounded dep la c hk p B e (fun j => f j p)
+    (fun p => sum_bounded dep la c hk p B e (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+      (fun j => f j p)
       (fun j => (forecast_mem dep la c hk j e _ p).2))
   rwa [integral_const,probReal_univ,one_smul] at h
 
