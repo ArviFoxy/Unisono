@@ -53,6 +53,68 @@ variable {m d}
 private theorem step_eq (m d : ℝ) (z : Bool) (v : ℝ) :
     gapStep m d z v = if z then (m,d) else (min m v,max 0 (v-m)) := rfl
 
+/-- Extra cost of entering in play. Only the conditional risk after
+an available block affects this continuation difference. -/
+private theorem forecast_bias (hm : 0 ≤ m) (hd : 0 ≤ d) {h : ℝ}
+    (hh : h ∈ Set.Icc (0 : ℝ) 1) :
+    ∃ v ∈ Set.Icc (0 : ℝ) d, min m v = min m (h*d) ∧
+      v = h * (gapStep m d true v).2 + (1-h) * (gapStep m d false v).2 := by
+  rcases le_or_gt (h*d) m with he | he
+  · refine ⟨h*d,⟨mul_nonneg hh.1 hd,mul_le_of_le_one_left hd hh.2⟩,rfl,?_⟩
+    simp only [step_eq,Bool.false_eq_true,↓reduceIte,
+      max_eq_left (sub_nonpos.mpr he),mul_zero,add_zero]
+  have hp : 0 < h := lt_of_le_of_ne hh.1 (by
+    intro hz
+    rw [← hz,zero_mul] at he
+    exact hm.not_gt he)
+  let v := m + (h*d-m)/h
+  have hv : m ≤ v := le_add_of_nonneg_right (div_nonneg (sub_nonneg.mpr he.le) hp.le)
+  have hx : h*v = h*m+h*d-m := by
+    unfold v
+    rw [mul_add,mul_div_cancel₀ _ hp.ne',add_sub_assoc]
+  have hu : v ≤ d := by
+    apply le_of_mul_le_mul_left _ hp
+    linarith only [hx,mul_le_of_le_one_left hm hh.2]
+  refine ⟨v,⟨hm.trans hv,hu⟩,(min_eq_left hv).trans (min_eq_left he.le).symm,?_⟩
+  simp only [step_eq,Bool.false_eq_true,↓reduceIte,max_eq_right (sub_nonneg.mpr hv)]
+  linarith only [hx]
+
+/-- The largest conditional risk consistent with the marginal q has
+entry mass min(q,1-q). Both endpoints include the degenerate forecasts. -/
+theorem entry_attained {q : ℝ} (hq : q ∈ Set.Icc (0 : ℝ) 1) :
+    ∃ h ∈ Set.Icc (0 : ℝ) 1, (1-q)*h = min q (1-q) := by
+  rcases hq.2.eq_or_lt with he | he
+  · exact ⟨0,⟨le_rfl,zero_le_one⟩,by simp [he]⟩
+  have hp := sub_pos.mpr he
+  exact ⟨min q (1-q)/(1-q),⟨div_nonneg (le_min hq.1 hp.le) hp.le,
+    (div_le_one hp).mpr (min_le_right ..)⟩,mul_div_cancel₀ _ hp.ne'⟩
+
+/-- Compare the sender price to the two-state Bellman update for any
+conditional miss risk h following availability. The upper charge is
+attained at the maximal entry mass. No factorization of the world law
+is used. The real receiver also pays the slot transfer below. -/
+theorem runMissFactor_bellman (hm : 0 ≤ m) (hd : 0 ≤ d) {q h : ℝ}
+    (hq : q ∈ Set.Icc (0 : ℝ) 1) (hh : h ∈ Set.Icc (0 : ℝ) 1) (hmass : (1-q)*h ≤ q) :
+    ∃ v ∈ Set.Icc (0 : ℝ) d,
+      v = h * (gapStep m d true v).2 + (1-h) * (gapStep m d false v).2 ∧
+      min m v = min m (h*d) ∧
+      let g := q * (gapStep m d true v).1 + (1-q) * (gapStep m d false v).1
+      runMissFactor m d q - g ∈ Set.Icc 0 ((min q (1-q) - (1-q)*h)*d) := by
+  obtain ⟨v,hv,hmin,he⟩ := forecast_bias hm hd hh
+  refine ⟨v,hv,he,hmin,?_⟩
+  have hp := sub_nonneg.mpr hq.2
+  have hle := le_min hmass (mul_le_of_le_one_right hp hh.2)
+  have hu := mul_le_mul_of_nonneg_right hle hd
+  change q*m + runBreakShare m d q - (q*m + (1-q)*min m v) ∈ _
+  rw [hmin,runBreakShare_eq _ hd hq.2,mul_min_of_nonneg _ _ hp,← mul_assoc,
+    add_sub_add_left_eq_sub,sub_mul]
+  refine ⟨sub_nonneg.mpr (min_le_min le_rfl hu),?_⟩
+  rcases le_total ((1-q)*m) ((1-q)*h*d) with h | h
+  · rw [min_eq_left h,min_eq_left (h.trans hu),sub_self]
+    exact sub_nonneg.mpr hu
+  · rw [min_eq_right h]
+    exact sub_le_sub (min_le_right ..) le_rfl
+
 theorem premium_mem (hm : 0 ≤ m) (hd : 0 ≤ d) (k : ℕ) :
     premium m d closed N k ∈ Set.Icc 0 d := by
   unfold premium
@@ -905,5 +967,408 @@ theorem serviceExcessRate_delivery :
   · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
         ENNReal.ofReal_le_ofReal (deliveryService_bounds dep la c hk p r _).2) _) _)
+
+/-! ## Transfer the posted deadline price to requested audio
+
+Use the sender's most recent commitment strictly before each output
+request. The receiver can still be using an older command. The difference
+between predicted and actual coverage includes that information delay.
+There is no restart of the accounting at a new deadline. -/
+
+namespace Gap
+
+omit pop in
+private theorem paired_shift {B : ℝ} (hB : 0 ≤ B) (slots x y : ℝ) :
+    pairedBlocks B slots x ≤ pairedBlocks B slots y + |x-y|/B := by
+  change min x (slots-x) / B ≤ min y (slots-y) / B + |x-y|/B
+  rw [← add_div,← min_add_add_right]
+  exact div_le_div_of_nonneg_right (min_le_min
+    (sub_le_iff_le_add'.mp (le_abs_self (x-y)))
+    (by linarith only [neg_le_abs (x-y)])) hB
+
+omit pop in
+private theorem allowance_error_eq (B d m slots n e q starts breaks : ℝ) :
+    deliveryAllowance m d B slots n e q starts breaks - deliveryPrice m d n e 0 =
+      d * (max 0 (pairedBlocks B slots q - pairedBlocks B slots n) +
+        max 0 (pairedBlocks B slots n - e)) := by
+  let a := pairedBlocks B slots n
+  let p := pairedBlocks B slots q
+  change m*q + breaks + m*(n-q) + (d*starts-breaks) +
+    d*(p-starts+max 0 (a-p)+max 0 (e-a)) - (m*n+d*(e-0)) =
+    d*(max 0 (p-a) + max 0 (a-e))
+  have swap (x y : ℝ) : x + max 0 (y-x) = y + max 0 (x-y) := by
+    rcases le_total x y with h | h
+    · rw [max_eq_right (sub_nonneg.mpr h),max_eq_left (sub_nonpos.mpr h)]
+      ring
+    · rw [max_eq_left (sub_nonpos.mpr h),max_eq_right (sub_nonneg.mpr h)]
+      ring
+  linarith only [congrArg (d * ·) (swap p a),congrArg (d * ·) (swap a e)]
+
+omit pop in
+/-- On any horizon the surplus above the actual play/mute charge
+is bounded by the unused pairs and one error in total coverage,
+in units of capture blocks. No fee per change of deadline. -/
+theorem deliveryAllowance_error {B d : ℝ} (hB : 0 ≤ B) (hd : 0 ≤ d)
+    (m slots n e q starts breaks : ℝ) :
+    deliveryAllowance m d B slots n e q starts breaks - deliveryPrice m d n e 0 ∈
+      Set.Icc 0 (d * (|n-q|/B + max 0 (pairedBlocks B slots n - e))) := by
+  rw [allowance_error_eq]
+  refine ⟨mul_nonneg hd (add_nonneg (le_max_left ..) (le_max_left ..)),
+    mul_le_mul_of_nonneg_left (add_le_add (max_le (div_nonneg (abs_nonneg _) hB) ?_) le_rfl) hd⟩
+  rw [abs_sub_comm]
+  exact sub_le_iff_le_add'.mpr (paired_shift hB slots q n)
+
+omit pop in
+/-- A forecast shortfall costs at most the price of a miss and one
+break per block. An overprediction can be dropped altogether when
+the price of losing a whole capture block covers an interruption. -/
+theorem deliveryAllowance_le {B d : ℝ} (hB : 0 ≤ B) (hd : 0 ≤ d)
+    (m slots n e q starts breaks : ℝ) :
+    deliveryAllowance m d B slots n e q starts breaks ≤
+      (m*q + breaks) + (m + d/B)*max 0 (n-q) + max 0 (d/B-m)*max 0 (q-n) +
+        (d*starts-breaks) + d*(pairedBlocks B slots q - starts + runDeficit B slots n e) := by
+  have h : pairDrift B slots n q ≤ |n-q|/B :=
+    max_le (div_nonneg (abs_nonneg _) hB) (sub_le_iff_le_add'.mpr (paired_shift hB slots n q))
+  have hu : d * pairDrift B slots n q ≤ d/B * |n-q| := by
+    rw [div_mul_eq_mul_div,mul_div_assoc]
+    exact mul_le_mul_of_nonneg_left h hd
+  change m*q + breaks + m*(n-q) + (d*starts-breaks) +
+    d*(pairedBlocks B slots q - starts + pairDrift B slots n q + runDeficit B slots n e) ≤ _
+  rcases le_total q n with hn | hn
+  · rw [abs_of_nonneg (sub_nonneg.mpr hn)] at hu
+    rw [max_eq_right (sub_nonneg.mpr hn),max_eq_left (sub_nonpos.mpr hn)]
+    linarith only [hu]
+  · rw [abs_sub_comm,abs_of_nonneg (sub_nonneg.mpr hn)] at hu
+    rw [max_eq_left (sub_nonpos.mpr hn),max_eq_right (sub_nonneg.mpr hn)]
+    linarith only [hu,mul_le_mul_of_nonneg_right (le_max_right 0 (d/B-m)) (sub_nonneg.mpr hn)]
+
+omit pop in
+/-- Both the predicted and the observed pairs fit inside half of the
+output slots. This caps the slack independently of the prediction. -/
+private theorem allowanceSlack {B d slots n e : ℝ} (hB : 0 ≤ B) (hd : 0 ≤ d)
+    (hn : n ∈ Set.Icc (0 : ℝ) slots) (he : 0 ≤ e) (m q starts breaks : ℝ) :
+    deliveryAllowance m d B slots n e q starts breaks - deliveryPrice m d n e 0 ≤
+      d / (2*B) * slots := by
+  let a := pairedBlocks B slots n
+  have ha : 0 ≤ a := div_nonneg (le_min hn.1 (sub_nonneg.mpr hn.2)) hB
+  have hu (x) : pairedBlocks B slots x ≤ slots/2/B := by
+    apply div_le_div_of_nonneg_right _ hB
+    change min x (slots-x) ≤ slots/2
+    linarith only [min_le_left x (slots-x),min_le_right x (slots-x)]
+  have h₁ : max 0 (pairedBlocks B slots q-a) ≤ slots/2/B-a :=
+    max_le (sub_nonneg.mpr (hu n)) (sub_le_sub (hu q) le_rfl)
+  have h₂ : max 0 (a-e) ≤ a := max_le ha (sub_le_self _ he)
+  rw [allowance_error_eq]
+  refine (mul_le_mul_of_nonneg_left (add_le_add h₁ h₂) hd).trans_eq ?_
+  rw [sub_add_cancel]
+  ring
+
+end Gap
+
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+
+structure IssuedRisk where
+  missing : ℝ
+  starts : ℝ
+  breaks : ℝ
+
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "Bsize" => (Nat.cast (AlgConfig.capBlock (AlgConfig.ofDeployment dep)) : ℝ)
+
+/-- Prices per output carried from the sender's bounded report window.
+Use precisely the lower grid endpoint priced by the controller. -/
+def committedRisk (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (n : ℕ) : IssuedRisk :=
+  let s := senderAt dep la c kn (W p) n
+  let t := senderAt dep la c kn (W p) (n+1)
+  let params := tightParamsOfDeployment dep la c kn
+  let stats := decisionStats params s t r
+  let g := max 1 kn.latGrid
+  let j := gridFloorIdx g kn.maxLat (assocGet t.levels r 0)
+  let q := (speakerMissRisk cfg params t.edges r stats).getD j 1
+  let L := gridPoint g kn.maxLat j
+  ⟨q,pairedBlocks Bsize 1 q,forecastBreaks cfg params t.lastTarget L q / dep.rate⟩
+
+/-- Zero before the first command. Any missing audio there is charged
+in full by the error term. The simulation maintains this recursion
+incrementally for the audit only. -/
+def latestRisk (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) : ℕ → IssuedRisk
+  | 0 => ⟨0,0,0⟩
+  | n+1 =>
+    let s := senderAt dep la c kn (W p) n
+    let t := senderAt dep la c kn (W p) (n+1)
+    if committed s t then committedRisk dep la c kn p r n else latestRisk kn p r n
+
+def requestedRisk (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : IssuedRisk :=
+  let b := ((W p).speaker r).blockOf k
+  let n := Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  latestRisk dep la c kn p r n
+
+def issuedTotals (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : IssuedRisk :=
+  let x := requestedRisk dep la c hk p r
+  ⟨∑ k ∈ range K, (x k).missing, ∑ k ∈ range K, (x k).starts, ∑ k ∈ range K, (x k).breaks⟩
+
+omit pop in
+/-- Error of the actual interruption charge per output relative to
+the Bellman continuation with conditional risk h. At the entry mass
+from Gap.entry_attained the error is zero. Summing the upper endpoints
+costs at most the issued block-pair charge in issuedTotals_bounds. -/
+theorem forecastBreaks_bellman {A : Type} {N : ℕ} (params : DerivedParams ℝ)
+    (config : AlgConfig A N ℝ) (hr : 0 < config.rate)
+    (hm : 0 ≤ params.weights.missed) (hd : 0 ≤ params.weights.discontinuities)
+    (t L : ℝ) {q h : ℝ} (hq : q ∈ Set.Icc (0 : ℝ) 1) (hh : h ∈ Set.Icc (0 : ℝ) 1)
+    (hmass : (1-q)*h ≤ q) :
+    let M := forecastMissPrice config params
+    let b := missPriceShare config params t L
+    let d := breakPriceShare config params
+    ∃ v ∈ Set.Icc (0 : ℝ) d,
+      v = h * (gapStep b d true v).2 + (1-h) * (gapStep b d false v).2 ∧
+      min b v = min b (h*d) ∧
+      forecastBreaks config params t L q / config.rate -
+        M * ((1-q)*min b v) / config.rate ∈ Set.Icc (0 : ℝ)
+          (params.weights.discontinuities * ((min q (1-q) - (1-q)*h) / (config.capBlock : ℝ))) := by
+  intro M b d
+  have hm' := mul_nonneg hm hr.le
+  have he := mul_nonneg hd (div_nonneg hr.le (Nat.cast_nonneg (α := ℝ) config.capBlock))
+  have hp : 0 ≤ M := add_nonneg hm' he
+  have hb : 0 ≤ b := (missPriceShare_bounds ..).1
+  obtain ⟨v,hv,heq,hmin,hgap⟩ := Gap.runMissFactor_bellman hb
+    (breakPriceShare_bounds config params).1 hq hh hmass
+  refine ⟨v,hv,heq,hmin,?_⟩
+  change q*b + runBreakShare b d q - (q*b + (1-q)*min b v) ∈
+    Set.Icc (0 : ℝ) ((min q (1-q) - (1-q)*h)*d) at hgap
+  rw [add_sub_add_left_eq_sub] at hgap
+  change M * runBreakShare b d q / config.rate - M * ((1-q)*min b v) / config.rate ∈ _
+  rw [← sub_div,← mul_sub]
+  refine ⟨div_nonneg (mul_nonneg hp hgap.1) hr.le,?_⟩
+  apply (div_le_iff₀ hr).mpr
+  refine (mul_le_mul_of_nonneg_left hgap.2 hp).trans_eq ?_
+  rw [mul_left_comm M,show M*d = _ from breakPriceShare_scale config params hm' he]
+  ring
+
+omit [Fintype H] in
+/-- Feasibility of the price at a sender transition uses the actual
+observed history and the issued level even when delivery is certain
+to fail. It imposes no assumption on subsequent requests. -/
+private theorem committedRisk_bounds (kn : TightKnobs ℝ) (p : UnifiedSpace H R)
+    (r : Fin R) (n : ℕ) :
+    let x := committedRisk dep la c kn p r n
+    x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts = pairedBlocks Bsize 1 x.missing ∧
+      x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) := by
+  intro x
+  let s := senderAt dep la c kn (W p) n
+  let t := senderAt dep la c kn (W p) (n+1)
+  let params := tightParamsOfDeployment dep la c kn
+  have h := speakerMissRisk_bounds cfg params t.edges r (decisionStats params s t r)
+    (gridFloorIdx_bound params (assocGet t.levels r 0))
+  have hq : x.missing ∈ Set.Icc (0 : ℝ) 1 := ⟨h.1,h.2.1⟩
+  refine ⟨hq,rfl,?_⟩
+  let g := max 1 kn.latGrid
+  let j := gridFloorIdx g kn.maxLat (assocGet t.levels r 0)
+  let L := gridPoint g kn.maxLat j
+  obtain ⟨v,_,_,hv,he⟩ := forecastBreaks_bellman params cfg dep.rate_pos
+    c.missed.coe_nonneg c.discontinuities.coe_nonneg t.lastTarget L hq
+    (h := 0) ⟨le_rfl,zero_le_one⟩ (by rw [mul_zero]; exact hq.1)
+  rw [hv,zero_mul,min_eq_right (missPriceShare_bounds ..).1,mul_zero,mul_zero,
+    zero_div,sub_zero,sub_zero] at he
+  exact he
+
+private theorem requestedRisk_bounds (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    let x := requestedRisk dep la c hk p r k
+    x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts = pairedBlocks Bsize 1 x.missing ∧
+      x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) := by
+  suffices ∀ n, let x := latestRisk dep la c kn p r n;
+                 x.missing ∈ Set.Icc (0 : ℝ) 1 ∧ x.starts = pairedBlocks Bsize 1 x.missing ∧
+                   x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) from
+    this (Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r
+      (((W p).speaker r).blockOf k)))
+  intro n
+  induction n with
+  | zero =>
+    change (0 : ℝ) ∈ Set.Icc (0 : ℝ) 1 ∧ 0 = min (0 : ℝ) (1-0)/Bsize ∧
+      (0 : ℝ) ∈ Set.Icc (0 : ℝ) ((c.discontinuities : ℝ)*0)
+    simp
+  | succ n ih =>
+    rw [latestRisk]
+    dsimp only
+    split
+    · exact committedRisk_bounds dep la c kn p r n
+    · exact ih
+
+/-- The cap and mixing allowances in the transfer are nonnegative.
+One sum over slots pays both, with no fee per change of command. -/
+theorem issuedTotals_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let x := issuedTotals dep la c hk p r K
+    x.missing ∈ Set.Icc (0 : ℝ) (K : ℝ) ∧ x.starts ≤ pairedBlocks Bsize (K : ℝ) x.missing ∧
+      x.breaks ∈ Set.Icc (0 : ℝ) (c.discontinuities * x.starts) := by
+  let f := requestedRisk dep la c hk p r
+  have h := requestedRisk_bounds dep la c hk p r
+  have ho : (∑ _ ∈ range K, (1 : ℝ)) = K := by simp
+  dsimp only [issuedTotals]
+  refine ⟨⟨sum_nonneg (fun k _ => (h k).1.1),
+    (sum_le_sum (fun k _ => (h k).1.2)).trans_eq ho⟩,?_,
+      sum_nonneg (fun k _ => (h k).2.2.1),?_⟩
+  · change (∑ k ∈ range K, (f k).starts) ≤
+      min (∑ k ∈ range K, (f k).missing) (K - ∑ k ∈ range K, (f k).missing) / Bsize
+    rw [sum_congr (s₁ := range K) rfl (fun k _ => (h k).2.1)]
+    change (∑ k ∈ range K, min (f k).missing (1-(f k).missing) / Bsize) ≤ _
+    rw [← sum_div]
+    refine div_le_div_of_nonneg_right (le_min (sum_le_sum fun _ _ => min_le_left ..) ?_)
+      (Nat.cast_nonneg _)
+    refine (sum_le_sum (fun k (_ : k ∈ range K) =>
+      min_le_right (f k).missing (1-(f k).missing))).trans_eq ?_
+    rw [sum_sub_distrib,ho]
+  · change _ ≤ (c.discontinuities : ℝ) * ∑ k ∈ range K, (f k).starts
+    rw [mul_sum]
+    exact sum_le_sum fun k (_ : k ∈ range K) => (h k).2.2.2
+
+/-- Count the actual internal breaks. No charge for the left edge, and
+the right-edge break drops out in the long-run comparison. -/
+def internalBreaks (closed : ℕ → Bool) (K : ℕ) : ℝ :=
+  Gap.occurrences K fun k => Gap.previous (fun i => !closed i) k && closed k
+
+private theorem receiverLossAt_price (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let f := (S).plays (W p) la r
+    let closed := receiverClosed dep la c hk p r
+    receiverLossAt dep la c hk p r K =
+      deliveryPrice (c.missed : ℝ) c.discontinuities (Gap.occurrences K closed)
+          (internalBreaks closed K) 0 -
+        Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K +
+        c.missed * Gap.skips K f := by
+  intro f closed
+  let x := Gap.state f
+  have hx (k : ℕ) : x (k+1) = !closed k := by
+    change (f k).isSome = _
+    have he : closed k ↔ f k = none := receiverClosed_iff dep la c hk p r k
+    cases ht : f k <;> simp_all
+  have hp : Gap.paid c.missed c.discontinuities K x =
+      deliveryPrice (c.missed : ℝ) c.discontinuities (Gap.occurrences K closed)
+        (internalBreaks closed K) 0 := by
+    change _ = (c.missed : ℝ)*Gap.occurrences K closed +
+      c.discontinuities*(internalBreaks closed K - 0)
+    rw [sub_zero,internalBreaks,Gap.occurrences,Gap.occurrences,mul_sum,mul_sum,← sum_add_distrib]
+    refine sum_congr rfl fun k _ => ?_
+    have hprev : Gap.previous (fun i => !closed i) k = x k := by
+      cases k with
+      | zero => rfl
+      | succ i => exact (hx i).symm
+    rw [hprev,hx]
+    cases x k <;> cases closed k <;> simp [Gap.charge]
+  rw [← hp,Gap.paid_eq closed K _ _ (x := x) rfl hx]
+  dsimp only [receiverLossAt,opportunityLoss,f,closed,x]
+  ring
+
+/-- Price all receiver mutes, including non-admission, as the controller
+does when it predicts certain silence on a blocked link. Deduct the
+compulsory callback value once and keep the actual restart skips. -/
+def forecastService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  let f := (S).plays (W p) la r
+  let closed := receiverClosed dep la c hk p r
+  let q := issuedTotals dep la c hk p r K
+  let price := deliveryAllowance (c.missed : ℝ) c.discontinuities Bsize K
+    (Gap.occurrences K closed) (internalBreaks closed K) q.missing q.starts q.breaks
+  price - Gap.optimum c.missed c.discontinuities (callbackClosed ((W p).speaker r)) K +
+    c.missed * Gap.skips K f
+
+theorem forecastService_error (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let closed := receiverClosed dep la c hk p r
+    let n := Gap.occurrences K closed
+    let e := internalBreaks closed K
+    let q := issuedTotals dep la c hk p r K
+    forecastService dep la c hk p r K - receiverLossAt dep la c hk p r K ∈
+      Set.Icc 0 ((c.discontinuities : ℝ) *
+        (|n-q.missing|/Bsize + max 0 (pairedBlocks Bsize (K : ℝ) n - e))) := by
+  intro closed n e q
+  rw [receiverLossAt_price]
+  simp only [forecastService,add_sub_add_right_eq_sub,sub_sub_sub_cancel_right]
+  exact Gap.deliveryAllowance_error (Nat.cast_nonneg _) c.discontinuities.coe_nonneg
+    c.missed K n e q.missing q.starts q.breaks
+
+/-- One-sided price for the implemented receiver at any prefix.
+The actual callback value is deducted before aggregation. Only errors
+in the total number of mutes matter here, irrespective of their order
+apart from the explicit deficit of blocks for interruptions. -/
+theorem receiverLossAt_le_issued (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let closed := receiverClosed dep la c hk p r
+    let n := Gap.occurrences K closed
+    let e := internalBreaks closed K
+    let q := issuedTotals dep la c hk p r K
+    let m := (c.missed : ℝ)
+    let d := (c.discontinuities : ℝ)
+    receiverLossAt dep la c hk p r K ≤
+      (m*q.missing + q.breaks) + (m + d/Bsize)*max 0 (n-q.missing) +
+        max 0 (d/Bsize-m)*max 0 (q.missing-n) + (d*q.starts-q.breaks) +
+        d*(pairedBlocks Bsize (K : ℝ) q.missing - q.starts + runDeficit Bsize (K : ℝ) n e) -
+        Gap.optimum m d (callbackClosed ((W p).speaker r)) K +
+        m * Gap.skips K ((S).plays (W p) la r) := by
+  intro closed n e q m d
+  refine (sub_nonneg.mp (forecastService_error dep la c hk p r K).1).trans ?_
+  exact add_le_add (sub_le_sub (Gap.deliveryAllowance_le (Nat.cast_nonneg _)
+    c.discontinuities.coe_nonneg m K n e q.missing q.starts q.breaks) le_rfl) le_rfl
+
+def forecastServiceRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (forecastService dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
+
+/-- The comparison includes all clocks, losses, switches and callback
+patterns of the full prior. The forecast error remains an open term. -/
+theorem serviceExcessRate_le_forecast :
+    serviceExcessRate dep la c (kn := kn) ≤ forecastServiceRate dep la c hk := by
+  rw [serviceExcessRate_eq dep la c hk]
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+      ENNReal.ofReal_le_ofReal (sub_nonneg.mp (forecastService_error dep la c hk p r _).1)) _) _)
+
+private theorem forecastService_slack (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    forecastService dep la c hk p r K - receiverLossAt dep la c hk p r K ≤
+      (c.discontinuities : ℝ) / (2*Bsize) * (K : ℝ) := by
+  rw [receiverLossAt_price]
+  simp only [forecastService,add_sub_add_right_eq_sub,sub_sub_sub_cancel_right]
+  have counts (f : ℕ → Bool) : Gap.occurrences K f ∈ Set.Icc (0 : ℝ) K := by
+    refine ⟨sum_nonneg (fun _ _ => by split <;> norm_num),?_⟩
+    exact le_trans (b := ∑ _ ∈ range K, (1 : ℝ))
+      (sum_le_sum fun _ _ => by split <;> norm_num) (by simp)
+  exact Gap.allowanceSlack (Nat.cast_nonneg _) c.discontinuities.coe_nonneg
+    (counts _) (counts _).1 _ _ _ _
+
+/-- A uniform rate for the extra slack in transferring the posted price
+to the actual receiver charge. Use silence just to count output slots.
+The device startup term vanishes in the same full-prior limit. -/
+theorem forecastServiceRate_le :
+    forecastServiceRate dep la c hk ≤ serviceExcessRate dep la c (kn := kn) +
+      ENNReal.ofReal ((c.discontinuities : ℝ) / (2*Bsize) * dep.rate * Real.exp maxClockLogRate) := by
+  rw [serviceExcessRate_eq dep la c hk]
+  let unit : ℝ≥0 := c.discontinuities / (2*(cfg).capBlock)
+  let weights := {c with missed := unit}
+  let z : CodedSolution H R Unit := CodedSolution.silence
+  let base (t : Time) (p : UnifiedSpace H R) := receiverLossPrefix dep la c hk t p
+  let count (t : Time) (p : UnifiedSpace H R) := (W p).accruedCost (z.plays (W p) la) weights t
+  have hunit : (unit : ℝ) = (c.discontinuities : ℝ) / (2*Bsize) := by
+    simp only [unit,NNReal.coe_div,NNReal.coe_mul,NNReal.coe_ofNat,NNReal.coe_natCast]
+  have hz : longRun (fun t => ∫⁻ p, count t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal ((c.discontinuities : ℝ) / (2*Bsize) * dep.rate * Real.exp maxClockLogRate) := by
+    rw [← hunit]
+    exact unified_silence_avgExpectedCost_le dep la weights
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le
+    (fun t => ∫⁻ p, base t p ∂unifiedMeasure)
+    (fun t => ∫⁻ p, count t p ∂unifiedMeasure)).trans (add_le_add le_rfl hz))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  have hmeas : Measurable (count t) :=
+    (unified_silence_unifiedCompared dep la weights kn.speedBound).measurableAccrued t
+  dsimp only
+  rw [← lintegral_add_right _ hmeas]
+  refine lintegral_mono fun p => ?_
+  have hsil : z.plays (W p) la = fun _ _ => none :=
+    funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k
+  unfold base receiverLossPrefix count
+  rw [hsil,world_accruedCost_none_eq]
+  unfold World.accruedOutputs
+  simp_rw [← speakerSampleCount_eq_tsum]
+  rw [mul_left_comm (weights.missed : ℝ≥0∞),← mul_add,mul_sum _ _ (weights.missed : ℝ≥0∞),← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  let K := speakerSampleCount dep p r t
+  have h := sub_le_iff_le_add'.mp (forecastService_slack dep la c hk p r K)
+  rw [← hunit] at h
+  refine (ENNReal.ofReal_le_ofReal h).trans ((ENNReal.ofReal_add_le ..).trans ?_)
+  rw [ENNReal.ofReal_mul unit.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
 
 end Unisono.Solutions.Tight.Bellman

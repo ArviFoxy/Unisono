@@ -1117,16 +1117,13 @@ theorem chooseLevelsHyst_sync_le_raw [WorldPrior ℝ] [DecidableEq H] (cfg : Alg
 
 /-- Comparing the raw proposal to its largest deadline removes the
 forecast terms. Keep the spread of any delays still being drained. -/
-theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : AlgConfig H R ℝ)
+theorem chooseLevelsHyst_sync_le_of_max [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (cfg : AlgConfig H R ℝ)
     (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 ≤ p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
     (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
-    (hpred_anti : ∀ r (j₁ j₂ : ℕ), j₁ ≤ j₂ → j₂ ≤ max 1 p.knobs.latGrid →
-      modelMissFactor cfg p edges tgtLat r (winStats r) j₂
-        ≤ modelMissFactor cfg p edges tgtLat r (winStats r) j₁) :
+    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
@@ -1181,11 +1178,7 @@ theorem chooseLevelsHyst_sync_le_of_max [WorldPrior ℝ] [DecidableEq H] (cfg : 
       dsimp only [Lraw]; rw [(hjRaw r).1]; exact (hgp_bounds (jRaw r) (hjRaw r).2).1
     have hLmax_b := hgp_bounds jMax hjMax_le
     have hprob_le : (probTab r).getD jMax 1 ≤ (probTab r).getD (jRaw r) 1 := by
-      dsimp only [probTab]
-      rw [speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hjMax_le,
-        speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2]
-      exact add_le_add (speakerEmpFactor_antitone cfg p tgtLat (winStats r) hmax (hjMax_ge r))
-        (hpred_anti r (jRaw r) jMax (hjMax_ge r) hjMax_le)
+      exact speakerMissFactor_antitone cfg p edges tgtLat r (winStats r) hmax (hjMax_ge r) hjMax_le
     have hmp_le : missPen * (probTab r).getD jMax 1 ≤ missPen * (probTab r).getD (jRaw r) 1 :=
       mul_le_mul_of_nonneg_left hprob_le hmp
     have hlat_le : w.latency * Lmax ≤ w.latency * kn.maxLat :=

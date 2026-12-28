@@ -32,6 +32,32 @@ a break at exit. Both counts exclude the outer window boundary. -/
 def deliveryPrice (m d slots entries exits : K) : K :=
   sAdd (sMul m slots) (sMul d (sSub entries exits))
 
+/-- Entries that can be supported by a whole capture block on each
+side. Use a fractional count so adjacent windows can share a boundary. -/
+def pairedBlocks (block slots missing : K) : K :=
+  sDiv (sMin missing (sSub slots missing)) block
+
+/-- Deficit of whole blocks on the shorter side of the observed gaps. -/
+def runDeficit (block slots missing entries : K) : K :=
+  sMax s0 (sSub entries (pairedBlocks block slots missing))
+
+/-- Extra pairs of blocks needed to cover the observed mix of play
+and silence. A more one-sided outcome needs no extra pairs. -/
+def pairDrift (block slots missing predicted : K) : K :=
+  sMax s0 (sSub (pairedBlocks block slots missing) (pairedBlocks block slots predicted))
+
+/-- Transfer the entry allowance to all muted output slots. The signed
+coverage error is paid once. The two sides of a break together use at
+most half as many pairs as there are whole-block equivalents. -/
+def deliveryAllowance (m d block slots missing entries predicted starts breaks : K) : K :=
+  let price := sAdd (sMul m predicted) breaks
+  let bias := sSub missing predicted
+  let cap := sSub (sMul d starts) breaks
+  let mix := sSub (pairedBlocks block slots predicted) starts
+  let drift := pairDrift block slots missing predicted
+  let deficit := runDeficit block slots missing entries
+  sAdd (sAdd (sAdd price (sMul m bias)) cap) (sMul d (sAdd (sAdd mix drift) deficit))
+
 /-- Maximum mean of the two loops and the play/mute cycle. -/
 def slotPrice (mute stop step : K) : K :=
   sMax (sMax mute step) (sDiv (sAdd mute stop) (sAdd s1 s1))
@@ -343,11 +369,12 @@ def commandPriceLimit (count : Nat) (latency sync price : K) : K :=
 
 /-- Bound every command, including a retained older deadline. A positive
 tracking price makes the zero offer depend on an unbounded target. In
-that case the uniform comparison keeps the configured horizon. -/
+that case the uniform comparison keeps the configured horizon.
+At zero delay the capped miss and entry charge never exceeds silence. -/
 def commandLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   if AlgScalar.lt s0 w.latency && AlgScalar.le w.tracking s0 then
-    let bound := commandPriceLimit R w.latency w.sync (forecastMissPrice cfg p)
+    let bound := commandPriceLimit R w.latency w.sync (sMul w.missed cfg.rate)
     sMin p.knobs.maxLat (sDiv bound w.latency)
   else p.knobs.maxLat
 
@@ -360,9 +387,10 @@ def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
 
 /-- When each proposed level serves once as the common alternative,
 latency and tracking cancel in the average. Only one ordering of each
-distinct pair can raise the miss forecast. -/
+distinct pair can raise the miss forecast, by at most one speaker’s
+silence price including the charge for interruption. -/
 def missSpreadBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sDiv (sMul (AlgScalar.ofNat (R-1)) (forecastMissPrice cfg p)) (sAdd s1 s1)
+  sDiv (sMul (AlgScalar.ofNat (R-1)) (sMul p.weights.missed cfg.rate)) (sAdd s1 s1)
 
 /-- Compare the commands both with their maximum and with the average
 cost of assigning each one to the whole group. The former gives a

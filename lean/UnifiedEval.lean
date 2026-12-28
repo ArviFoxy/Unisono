@@ -2383,7 +2383,6 @@ structure Decision (R : Nat) where
   renewal : Float
   priorCap : Float
   excludedPrior : Float
-  totals : List Nat
 
 def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastStart : Nat)
     (old st : AlgState (Fin H) R Float) : Decision R :=
@@ -2398,7 +2397,7 @@ def snapshot (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (pastSt
   let raw := chooseLevelsHystRawList cfg p st.edges st.lastTarget (decisionStats p old st) old.levels
   ⟨old.switchFrame, st.switchFrame, old.levels, pastStart, old.capCount, st.lastTarget, rows, risks, stats.map (rawTable p.knobs.latGrid),
     (List.finRange R).map (fun r => assocGet st.levels r 0), raw, probeRenewal cfg p st.edges, cap,
-    (stats.map (priorCharge cfg p)).sum - cap, stats.map (·.total)⟩
+    (stats.map (priorCharge cfg p)).sum - cap⟩
 
 /-- Source blocks are grouped by the sender's commitment boundaries. Delayed
 recovery is credited once, even if learned by the sender in a later epoch. -/
@@ -2463,7 +2462,7 @@ structure WaitingCase where
 
 /-- Within the sender's common-deadline offers, isolate what changes if
 the timing terms accrue only on delivery. Both searches keep the same
-per-block interruption proxy. Neither alters the played trajectory. -/
+forecast of interruption cost. Neither alters the played trajectory. -/
 private structure CommonOffer where
   ordinary : Nat
   covered : Nat
@@ -2486,8 +2485,10 @@ private def commonCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Flo
   let time := p.weights.latency * latency + p.weights.tracking * tracking
   let mean (rows : List (List Float)) := levelMean fun r : Fin R => (rows.getD r.val []).getD j 1
   let prob := mean risks
-  let price := forecastMissPrice cfg p
-  (time + price * mean factors, (1 - prob) * time + price * prob)
+  let stops := levelMean fun r : Fin R =>
+    forecastBreaks cfg p target level ((risks.getD r.val []).getD j 1)
+  (time + forecastMissPrice cfg p * mean factors,
+    (1 - prob) * time + p.weights.missed * cfg.rate * prob + stops)
 
 private def commonOffer (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (target : Float) (factors risks : List (List Float)) : CommonOffer :=
@@ -2718,7 +2719,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     let limit := commandLimit cfg p
     let ceiling := capPrice cfg p (renewalShare p.knobs.ermRoundDur) d.previous (fun _ => limit)
     let w := p.weights
-    let price := forecastMissPrice cfg p + w.tracking * d.target^2
+    let price := w.missed * cfg.rate + w.tracking * d.target^2
     let budget := commandPriceLimit R w.latency w.sync price
     unless (best.all fun x => w.latency * x ≤ budget + 1e-8 * (1 + budget.abs)) &&
         (d.levels.all fun x => x ≤ limit + 1e-8) do
@@ -2790,7 +2791,7 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
     -- exact credit before switching to the physical arrival tables.
     let reported := d.reported.map (priceMisses cfg p d.target)
     let charge := ((List.finRange R).map fun r =>
-      intervalCharge cfg p (d.totals.getD r.val 0) (reported.getD r.val [])
+      intervalCharge cfg p (reported.getD r.val [])
         (d.factors.getD r.val []) (index (grid.getD r.val 0)) (index (alt.getD r.val 0))).sum
     let movement := fun (a b : List (List Float)) => ((List.finRange R).map fun r =>
       intervalMovement cfg p (a.getD r.val []) (b.getD r.val [])
@@ -3007,7 +3008,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   let riskAt (levels : List Float) := levelMean fun r : Fin R =>
     let j := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (levels.getD r.val 0)
     (risks.getD r.val []).getD j 1
-  let price := forecastMissPrice cfg p
+  let price := p.weights.missed * cfg.rate
   let count := (max 1 R).toFloat
   let applied := riskAt chosen
   let rawRisk := riskAt raw
@@ -3138,14 +3139,21 @@ structure GapAudit where
   other : Float := 0
   deliveryLower : Float := 0
   deliveryUpper : Float := 0
+  entries : Float := 0
+  mixing : Float := 0
+  drift : Float := 0
+  deficit : Float := 0
+  allowance : Float := 0
   deriving Inhabited
 
 def GapAudit.add (x y : GapAudit) : GapAudit :=
   ⟨x.callback+y.callback,x.restricted+y.restricted,x.other+y.other,
-    x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper⟩
+    x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,x.entries+y.entries,
+    x.mixing+y.mixing,x.drift+y.drift,x.deficit+y.deficit,x.allowance+y.allowance⟩
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
-  ⟨x.callback*f,x.restricted*f,x.other*f,x.deliveryLower*f,x.deliveryUpper*f⟩
+  ⟨x.callback*f,x.restricted*f,x.other*f,x.deliveryLower*f,x.deliveryUpper*f,x.entries*f,
+    x.mixing*f,x.drift*f,x.deficit*f,x.allowance*f⟩
 
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
@@ -3206,7 +3214,29 @@ private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
   unless holes.isEmpty && n == expected && failures == n && high.isFinite && other.isFinite &&
       low ≤ restricted-other+tol && restricted-other ≤ high+tol do
     throw "Delivery price disagrees with the receiver mask or run boundaries"
-  return ⟨common,restricted,other,low,high⟩
+  return {
+    callback := common, restricted, other, deliveryLower := low, deliveryUpper := high,
+    entries := (s.breaks-s.exitBreak.toNat).toFloat}
+
+/-- Most recent sender prediction at each request. The receiver may still
+be using an older command. Before the first commitment there is no
+prediction and the entire cost remains in the residual. -/
+private structure DeliveryForecast where
+  missing : Float := 0
+  starts : Float := 0
+  breaks : Float := 0
+  deriving Inhabited
+
+private def issuedForecast (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (d : Decision R) (r : Fin R) : DeliveryForecast :=
+  let g := max 1 p.knobs.latGrid
+  let j := gridFloorIdx g p.knobs.maxLat (d.levels.getD r.val 0)
+  let q := (d.risks.getD r.val []).getD j 1
+  let L := gridPoint g p.knobs.maxLat j
+  ⟨q,pairedBlocks cfg.capBlock.toFloat 1 q,forecastBreaks cfg p d.target L q / cfg.rate⟩
+
+private def DeliveryForecast.accrue (x y : DeliveryForecast) (n : Float) : DeliveryForecast :=
+  ⟨x.missing+n*y.missing,x.starts+n*y.starts,x.breaks+n*y.breaks⟩
 
 /-- Individual charges per second on the recorded schedule. Sync is
 the only pairwise cost. Keep it in the group score. -/
@@ -3344,6 +3374,7 @@ structure DecisionVisit where
 structure Trial where
   gaps : List OutputGaps
   gapRates : GapAudit
+  forecast : DeliveryForecast
   result : Measured
   silenceRate : Float
   transit : WireSample
@@ -3401,6 +3432,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut wire : WireGroups := ∅
   let mut epochs := [0]
   let mut snapshots := #[]
+  let mut forecasts := Array.replicate R ({} : DeliveryForecast)
+  let mut accrued := Array.replicate R ({} : DeliveryForecast)
+  let spans := world.outs.map fun d =>
+    let stop := d.line.before w.stop
+    (stop-outputSlots d.line w,stop)
   let mut decisions := #[]
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
@@ -3565,7 +3601,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if w.inside t then
           retries := retries + requests.length
           largestBatch := max largestBatch requests.length
-    if let .out r _ := ev then
+    if let .out r b := ev then
+      if windows then
+        let (lo,hi) := spans[r]
+        let bs := cfg.outBlock r
+        let n := min hi ((b+1)*bs) - max lo (b*bs)
+        accrued := accrued.modify r.val fun x => x.accrue forecasts[r.val]! n.toFloat
       let fresh := syncIsFresh cfg params.knobs h states[h] now
       let beforeStale := traces[r.val]!.stale
       -- A higher commanded delay opens an interval between the old and new
@@ -3618,7 +3659,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           decisions := decisions.push (levelTrace cfg params t states[h] st ++
             s!" latestBlock={latest} kept={kept} targetErrorMs={1000 * (st.lastTarget - target)}")
         if windows then
-          snapshots := snapshots.push (snapshot cfg params (epochs.head?.getD 0) states[h] st)
+          let d := snapshot cfg params (epochs.head?.getD 0) states[h] st
+          forecasts := (List.finRange R).toArray.map (issuedForecast cfg params d)
+          snapshots := snapshots.push d
     states := states.set h st
     for alarm in act.timers do
       if now < alarm then
@@ -3744,7 +3787,24 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       throw s!"Invalid output gaps on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes :: gaps
     let values ← auditGaps params.weights d ys w score missedDeadline p.deliveryRuns p.causes.delivery
-    gapPrices := gapPrices.add values
+    if windows then
+      let pred := accrued[r.val]!
+      let block := cfg.capBlock.toFloat
+      -- The same forecast also predicts silence on failed admission.
+      -- Charge every output rejection here, retaining its cause separately.
+      let n := score.muted.toFloat
+      let mix := pairedBlocks block slots.toFloat pred.missing - pred.starts
+      let drift := pairDrift block slots.toFloat n pred.missing
+      let deficit := runDeficit block slots.toFloat n values.entries
+      let limit := deliveryAllowance params.weights.missed params.weights.discontinuities block
+        slots.toFloat n values.entries pred.missing pred.starts pred.breaks
+      let paid := deliveryPrice params.weights.missed params.weights.discontinuities n values.entries 0
+      let slack := params.weights.discontinuities * (slots.toFloat / 2 / block)
+      let tol := 1e-8 * (1+paid+params.weights.missed*pred.missing)
+      unless limit.isFinite && paid ≤ limit + tol && limit ≤ paid + slack + tol && -tol ≤ mix do
+        throw "Invalid transfer of block-entry prices to output slots"
+      gapPrices := gapPrices.add {values with mixing := mix, drift, deficit, allowance := limit}
+    else gapPrices := gapPrices.add values
     -- stepAsked_proposed_playable rules out unauthorized proposals in
     -- the real model. Refuse to report the input bounds on a divergent run.
     unless p.consistent && p.unavailable == 0 && p.causes.total == p.policy do
@@ -3787,7 +3847,19 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let silenceRate := rate (gaps.map OutputGaps.slots).sum
   unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
   let gapRates := gapPrices.scale (rate 1)
-  return (⟨gaps.reverse,gapRates,result,silenceRate,wireSample transit audioLoss,
+  let forecast := accrued.foldl (fun x y => x.accrue y (rate 1)) ({} : DeliveryForecast)
+  if windows then
+    let c := params.weights
+    let expected := c.missed * forecast.missing + forecast.breaks
+    let coverage := c.missed * (result.muted - forecast.missing)
+    let grouping := c.discontinuities * (gapRates.entries - forecast.starts)
+    let cap := c.discontinuities * forecast.starts - forecast.breaks
+    let paid := deliveryPrice c.missed c.discontinuities result.muted gapRates.entries 0
+    let tol := 1e-8 * (1 + paid + expected)
+    unless -tol ≤ cap && 0 ≤ forecast.missing && forecast.missing ≤ silenceRate + tol &&
+        (expected + coverage + grouping + cap - paid).abs ≤ tol do
+      throw "The sender forecast and its residuals disagree with the play/mute price"
+  return (⟨gaps.reverse,gapRates,forecast,result,silenceRate,wireSample transit audioLoss,
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
@@ -5047,15 +5119,15 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "timing must use both latency guards, both devices and the selected speaker's clock"
   let pair := { gated with weights := { gated.weights with
       sync := 4, latency := 1, tracking := 0, missed := 0, discontinuities := 1 } }
-  let free := { pair with weights := { pair.weights with sync := 0 } }
+  let free := { pair with weights := { pair.weights with sync := 0, tracking := 1 } }
   let common := { pair with weights := { pair.weights with latency := 0 } }
   let steep := {pair with weights := {pair.weights with
-    discontinuities := pair.weights.sync * cfg.capBlock.toFloat / cfg.rate, tracking := cfg.rate}}
+    missed := pair.weights.sync / cfg.rate, tracking := cfg.rate}}
   let priced := {pair with weights := {pair.weights with
     discontinuities := 0, missed := 1 / cfg.rate}}
   let tie := {pair with
     knobs := {pair.knobs with latGrid := 2, maxLat := 2}
-    weights := {pair.weights with tracking := 1}}
+    weights := {pair.weights with tracking := 1, missed := 1 / cfg.rate}}
   let strict := {tie with weights := {tie.weights with sync := tie.weights.sync + 1}}
   check (gridTimingPrice tie == tie.weights.sync && commandRadius cfg tie > 0 &&
     commandRadiusCap cfg strict > 0 && commandRadius cfg strict == 0 &&
@@ -5070,14 +5142,15 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     latencySeconds cfg priced < guardSeconds priced)
     "command bounds must respect the group budget, anchor cost, and unbounded target"
   check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
-    close (commandRadius cfg pair) (pair.weights.latency / pair.weights.sync) &&
-    close (commandRadius cfg steep) (1/2) &&
-    !close (commandRadius cfg steep) (steep.knobs.maxLat / 2) &&
-    close (commandRadius cfg {steep with weights := {steep.weights with discontinuities := 0}}) 0 &&
+    close (commandLimit cfg pair) 0 && close (commandRadius cfg pair) 0 &&
+    close (missSpreadBudget cfg steep) (pair.weights.sync/2) &&
+    close (commandRadius cfg steep)
+      (commandRadius cfg {steep with weights := {steep.weights with discontinuities := 0}}) &&
+    close (commandRadius cfg {steep with weights := {steep.weights with missed := 0}}) 0 &&
     close (commandRadius cfg common) 0 &&
     close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
-    syncRadius cfg common < syncRadius cfg pair)
-    "two-speaker command spread must respond to the price ratio and respect the absolute guard"
+    syncRadius cfg common > syncRadius cfg pair)
+    "the silence cap must apply even when a break is expensive and misses are free"
   let mixed := {cfg with host := fun r => if r == 0 then cfg.sender else cfg.host r}
   let early := Float.exp maxClockLogRateK / cfg.rate
   let width := latencySeconds cfg narrow + early
@@ -5195,13 +5268,13 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     (speakerMissRisk cfg gate [] 0 empty).getLast?.any (· < 1))
     "only a blocked remote without feedback gets a constant miss forecast"
   let bad := [(1,{ edge with minRtt := over })]
-  let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0 } }
+  let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0, discontinuities := 0 } }
   let heard := recordDelay kn empty 0.01
   check (decisionPriorCharge cfg noTiming bad 0 0 empty == 0 &&
     speakerMissFactor cfg noTiming bad 0 0 heard == row over heard &&
     speakerMissFactor cfg noTiming [] 0 0 empty == speakerMissRisk cfg gate [] 0 empty &&
     !coldSyncBlocked { cfg with host := fun _ => cfg.sender } gate [(cfg.sender,{ edge with minRtt := over })] 0 empty)
-    "free timing leaves risks unchanged and local devices never require sync admission"
+    "free timing and breaks leave risks unchanged and local devices never require sync admission"
   -- With a common deadline, playing the second receiver costs 3/4 of a
   -- miss. Charging the blocked one for latency too would make silence win.
   let pair := {gate with
@@ -5234,6 +5307,30 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
       priceMisses cfg pair 0 (speakerMissRisk cfg pair bad 0 known) &&
     speakerMissFactor cfg pair bad 0 0 known != speakerMissRisk cfg pair bad 0 known)
     "partial delivery must earn the same proportional credit after feedback"
+  -- A missing run incurs a single entry fee. With unit coverage and
+  -- interruption prices the worst arrangement alternates at q=1/2.
+  let runs := {pair with weights := {pair.weights with
+    latency := 0, discontinuities := cfg.capBlock.toFloat / cfg.rate}}
+  let holes := priceMisses cfg runs 0 [1,1/2,0]
+  check (holes == [1/2,1/2,0] && close (forecastBreaks cfg runs 0 1 (1/2)) (1/2) &&
+    close (forecastBreaks cfg runs 0 0 1) 0 && close (forecastBreaks cfg runs 0 1 0) 0 &&
+    close (commonCosts cfg runs 0 [holes,holes] [partialRisk,partialRisk] 1).1 1 &&
+    close (commonCosts cfg runs 0 [holes,holes] [partialRisk,partialRisk] 1).2 1)
+    "interruption prices apply only to starts of missing runs"
+  let costly := {runs with weights := {runs.weights with discontinuities := 3*runs.weights.discontinuities}}
+  check (priceMisses cfg costly 0 partialRisk == [1/4,1/4] &&
+    close (forecastBreaks cfg costly 0 1 (1/2)) (1/2) &&
+    close (runMissFactor 0 1 0.5) 0 &&
+    close (runMissFactor 0.25 0.75 0.25) 0.25 &&
+    close (runMissFactor 0.75 0.25 0.25) 0.25 &&
+    close (runMissFactor 0.75 0.25 0.75) 0.625)
+    "a high interruption price cannot make a block more valuable than guaranteed silence"
+  check (runDeficit (4 : Float) 16 8 2 == 0 && runDeficit (4 : Float) 16 3 2 == 1.25 &&
+    runDeficit (4 : Float) 16 15 1 == 0.75 && deliveryAllowance (1 : Float) 2 4 16 3 2 2 0.5 1 == 7 &&
+    deliveryAllowance (1 : Float) 2 4 16 12 1 8 2 4 == 16 &&
+    deliveryAllowance (1 : Float) 2 4 16 16 0 0 0 0 == 16 &&
+    deliveryAllowance (1 : Float) 2 4 16 0 0 16 0 0 == 0)
+    "charge insufficient samples on either side and cover a change of forecast"
   let quadratic := { pair with weights := {pair.weights with latency := 0, tracking := 1} }
   check (missPriceShare cfg quadratic 1 0 == 1 &&
     close (missPriceShare cfg quadratic 1 1.5) (3/4) && missPriceShare cfg quadratic 1 3 == 0 &&
@@ -6110,12 +6207,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (close (intervalMovement cfg p [1,0] [1,0.25] 0 1) (-cfg.rate/4) &&
     close (intervalMovement cfg p [1,0] [1,0.25] 1 0) (cfg.rate/4))
     "signed prior contributions reverse with the two decisions"
-  let short := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 0 1
-  let long := intervalCharge cfg p kn.priorBlocks [1,0] [1,0.25] 1 0
-  check (close short (cfg.rate/2) && close long (cfg.rate/4) &&
-    close (intervalCharge cfg p 0 [0,0] [1,0] 0 0) 0) "one-sided prior charges"
-  -- An inconsistent table must violate the charge, as a check on the audit.
-  check (intervalCharge cfg p kn.priorBlocks [1,0] [0,0] 1 0 < 0) "detect inconsistent forecast"
+  let short := intervalCharge cfg p [1,0] [1,0.25] 0 1
+  let long := intervalCharge cfg p [1,0] [1,0.25] 1 0
+  check (close short (cfg.rate/4) && close long 0 &&
+    close (intervalCharge cfg p [0,0] [1,0] 0 0) 0) "only adverse changes in relative prices count"
   let unassigned ← IO.ofExcept (auditWindows cfg p w line absent #[])
   check (unassigned.uncovered == 2) "unassigned scored blocks are visible"
   let uncoveredLate ← IO.ofExcept (auditWindows cfg p w line absent #[] prices)
@@ -7441,6 +7536,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   IO.println (s!"{label} restart lag {frames} frames {fmtF (1e3*d) 6} ms " ++
     s!"gate {fmtF (1e3*gate) 6} ms marginal price {fmtF (price d) 9} " ++
     s!"budget {fmtF budget 9} next frame {fmtF (price next) 9}")
+  -- Extra slack over the play/mute price, independent of horizon.
+  let blocks := cfg.rate * Float.exp maxClockLogRateK / cfg.capBlock.toFloat
+  let slack := deliveryPrice weights.missed weights.discontinuities 0 (blocks/2) 0
+  IO.println (s!"{label} play/mute transfer slack ceiling /s {fmtF slack 9} " ++
+    s!"at {fmtF blocks 9} capture blocks/s, excludes the coverage error")
   let rx ← reportReceiver cfg label weights
   let (capture,room) ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs
   let age := frameDrain cfg params
@@ -7501,6 +7601,19 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"value {mean fun t => t.gapRates.restricted-t.gapRates.other} " ++
       s!"upper {mean (·.gapRates.deliveryUpper)} " ++
       s!"other rejections {mean fun t => t.gapRates.other-t.gapRates.callback}")
+    if o.windows then
+      IO.println (s!"{label} play/mute forecast at request /s " ++
+        s!"muted {mean (·.forecast.missing)} actual {mean (·.result.muted)} " ++
+        s!"entry ceiling {mean (·.forecast.starts)} actual {mean (·.gapRates.entries)} " ++
+        s!"price {mean fun t => weights.missed*t.forecast.missing + t.forecast.breaks} " ++
+        s!"coverage error {mean fun t => weights.missed*(t.result.muted-t.forecast.missing)} " ++
+        s!"start error {mean fun t => weights.discontinuities*(t.gapRates.entries-t.forecast.starts)} " ++
+        s!"cap {mean fun t => weights.discontinuities*t.forecast.starts-t.forecast.breaks}")
+      IO.println (s!"{label} play/mute allowance /s " ++
+        s!"mix {mean fun t => weights.discontinuities*t.gapRates.mixing} " ++
+        s!"drift {mean fun t => weights.discontinuities*t.gapRates.drift} " ++
+        s!"block deficit {mean fun t => weights.discontinuities*t.gapRates.deficit} " ++
+        s!"upper {mean (·.gapRates.allowance)} paid {mean fixedMask}")
     if o.windows && o.warm == 0 then
       -- Full prefix, including outputs before capture zero. Keep the
       -- drain allowance separate from the observed playback.

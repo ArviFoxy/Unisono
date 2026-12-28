@@ -499,19 +499,14 @@ def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
     (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
   sMul penalty (sSub (row.getD (idx raw) s1) (row.getD (idx retained) s1))
 
-/-- Charge only the interval between the two deadlines. For a shorter
-chosen delay, only dilution of the priced observations can hurt. For a longer
-delay, only the model mass can hurt. The model contribution is the combined
-gap minus the weighted observed gap, so it needs no second predictor. -/
-def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (n : Nat)
+/-- Positive part of the change in relative prices. A nonlinear run price
+is applied after pooling reports and the prior, so the two endpoints
+must be compared after pricing. -/
+def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K)
     (reported forecast : List K) (i j : Nat) : K :=
-  let pen := sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-  let k := max 1 p.knobs.priorBlocks
-  let w := sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (n + k))
   let raw := sSub (reported.getD i s1) (reported.getD j s1)
   let combined := sSub (forecast.getD i s1) (forecast.getD j s1)
-  sMul pen (if i ≤ j then sMul w raw else sSub (sMul (sSub s1 w) raw) combined)
+  sMul (forecastMissPrice cfg p) (sMax s0 (sSub raw combined))
 
 /-- Direct contribution of the change in interval mass. This calculation
 reads four survival probabilities and never evaluates either level score. -/

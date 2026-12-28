@@ -303,4 +303,22 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
 
+/-- Use the prices issued before the output requests in the same
+unconditional comparison. Forecast drift and partial blocks are charged
+jointly with coverage before taking the long-run limit. -/
+theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    (pick : ℕ → ℕ → Fin R) (exposure : ℝ≥0 → ℕ → ℕ → ℝ≥0) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j =>
+      admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        forecastServiceRate dep la c hk)) atTop := by
+  refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => add_le_add ?_
+      (add_le_add le_rfl (serviceExcessRate_le_forecast dep la c hk))))
+  exact limsup_le_limsup (Eventually.of_forall fun j =>
+    residual_le_admission dep la c hk l j (pick j) (exposure l j))
+
 end Unisono.Solutions.Tight.Bellman

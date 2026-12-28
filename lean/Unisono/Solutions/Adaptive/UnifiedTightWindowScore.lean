@@ -981,27 +981,6 @@ def decisionTerms [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (rs.map (chooseLevelsGrid cfg p edges tgt win prev)) (rs.map (chooseBayesErm cfg p edges tgt win))
     (rs.map alt)
 
-private theorem empirical_scale (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) :
-    speakerEmpProbAt p.knobs.priorBlocks st i =
-      (1 - priorShare p st) * observedMiss st i := by
-  let k := max 1 p.knobs.priorBlocks
-  change (windowBadBlocks st i : ℝ) / ((st.total+k : ℕ) : ℝ) =
-    (1 - (k : ℝ) / ((st.total+k : ℕ) : ℝ)) * ((windowBadBlocks st i : ℝ) / st.total)
-  by_cases hz : st.total = 0
-  · simp [windowBadBlocks, hz]
-  have hn : 0 < (st.total : ℝ) := Nat.cast_pos.mpr (Nat.pos_of_ne_zero hz)
-  have hd : 0 < ((st.total+k : ℕ) : ℝ) := Nat.cast_pos.mpr (by omega)
-  field_simp
-  push_cast
-  ring
-
-private theorem observed_antitone (st : AlgSpeakerStats ℝ) : Antitone (observedMiss st) := by
-  intro i j hij
-  refine div_le_div_of_nonneg_right (Nat.cast_le.mpr ?_) (Nat.cast_nonneg _)
-  unfold windowBadBlocks
-  exact Nat.sub_le_sub_left (min_le_min_left _ (Finset.sum_le_sum_of_subset
-    (Finset.range_mono (Nat.succ_le_succ hij)))) _
-
 private theorem observed_bounds (st : AlgSpeakerStats ℝ) (i : ℕ) :
     0 ≤ observedMiss st i ∧ observedMiss st i ≤ 1 := by
   unfold observedMiss
@@ -1014,7 +993,7 @@ private theorem observed_bounds (st : AlgSpeakerStats ℝ) (i : ℕ) :
 forecast. The raw fractions remain available for physical comparisons. -/
 def observedFactor (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (tgt : ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) : ℝ :=
-  observedMiss st i * gridShare cfg p tgt i
+  runMissFactor (gridShare cfg p tgt i) (breakPriceShare cfg p) (observedMiss st i)
 
 omit [DecidableEq H] in
 private theorem pricedTable_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1026,90 +1005,86 @@ private theorem pricedTable_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   rfl
 
 omit [DecidableEq H] in
-private theorem empiricalFactor_scale (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) :
-    speakerEmpFactor cfg p tgt st i = (1 - priorShare p st) * observedFactor cfg p tgt st i := by
-  rw [speakerEmpFactor, empirical_scale, mul_assoc]
-  rfl
+private theorem two_endpoint_bound {u v w : ℝ} (hw : 0 ≤ w)
+    (hu : u ≤ w) (hv : v ≤ w) (hs : u+v ≤ w) :
+    max 0 u + max 0 v ≤ w := by
+  rcases le_total u 0 with h | h <;> rcases le_total v 0 with k | k <;>
+    simp only [max_eq_left, max_eq_right, h, k, zero_add, add_zero] <;> assumption
 
-omit [DecidableEq H] in
-private theorem observedFactor_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (st : AlgSpeakerStats ℝ) (hm : 0 < p.knobs.maxLat) :
-    Antitone (observedFactor cfg p tgt st) :=
-  fun i _ h => mul_le_mul (observed_antitone st h) (gridShare_antitone cfg p tgt hm h)
-    (missPriceShare_bounds cfg p tgt _).1 (observed_bounds st i).1
+/-- At each endpoint the run price can shrink its adverse change. When
+both endpoints hurt, their sum is controlled by the original bound on
+the interval of delays. Only one prior mass is needed. -/
+private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
+    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat)
+    {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
+    let f := speakerMissFactor cfg p edges tgt r st
+    (observedFactor cfg p tgt st i - observedFactor cfg p tgt st j) -
+      (f.getD i 1 - f.getD j 1) ≤ priorShare p st := by
+  intro f
+  let q := speakerMissRisk cfg p edges r st
+  let x := observedMiss st
+  let w := priorShare p st
+  have h (k) (hk : k ≤ max 1 p.knobs.latGrid) :
+      q.getD k 1 ∈ Set.Icc (0 : ℝ) 1 ∧ |q.getD k 1 - x k| ≤ w := by
+    obtain ⟨h₀,h₁,h₂⟩ := speakerMissRisk_bounds cfg p edges r st hk
+    exact ⟨⟨h₀,h₁⟩,h₂⟩
+  have hu := (abs_le.mp (h i hi).2).1
+  have hv := (abs_le.mp (h j hj).2).2
+  have hs : x i - x j ≤ q.getD i 1 - q.getD j 1 + w :=
+    speakerMissRisk_difference cfg p edges r st hmax hi hj
+  have hw : 0 ≤ w := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
+  have hd := (breakPriceShare_bounds cfg p).1
+  have hc (k) {a b : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) 1) (hb : b ∈ Set.Icc (0 : ℝ) 1) :=
+    runMissFactor_sub_le (b := gridShare cfg p tgt k)
+      (missPriceShare_bounds cfg p tgt _).1 hd (missPriceShare_sum cfg p tgt _) ha hb
+  have hu' : observedFactor cfg p tgt st i - f.getD i 1 ≤ max 0 (x i - q.getD i 1) := by
+    rw [speakerMissFactor_eq cfg p edges tgt r st hi]
+    exact hc i (observed_bounds st i) (h i hi).1
+  have hv' : f.getD j 1 - observedFactor cfg p tgt st j ≤ max 0 (q.getD j 1 - x j) := by
+    rw [speakerMissFactor_eq cfg p edges tgt r st hj]
+    exact hc j (h j hj).1 (observed_bounds st j)
+  rw [sub_sub_sub_comm,sub_eq_add_neg (_ - _),neg_sub]
+  exact (add_le_add hu' hv').trans (two_endpoint_bound hw
+    (by linarith only [hu]) hv (by linarith only [hs]))
 
-omit [DecidableEq H] in
-private theorem observedFactor_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) :
-    0 ≤ observedFactor cfg p tgt st i ∧ observedFactor cfg p tgt st i ≤ 1 := by
-  have hs : 0 ≤ gridShare cfg p tgt i ∧ gridShare cfg p tgt i ≤ 1 := missPriceShare_bounds ..
-  have h := observed_bounds st i
-  exact ⟨mul_nonneg h.1 hs.1, (mul_le_of_le_one_right h.1 hs.2).trans h.2⟩
-
-/-- The prior cost is bounded by the priced mass between deadlines in just one
-source. This allowance is always at most the full effective prior weight. -/
+/-- Compare the change in relative prices with one prior mass, or the
+range of the timing credit when a remote is blocked at every deadline. -/
 theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) (hp : 0 ≤ gridPenalty cfg p)
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
     let raw := priceMisses cfg p tgt (rawTable p.knobs.latGrid st)
     let q := speakerMissFactor cfg p edges tgt r st
-    let charge := intervalCharge cfg p st.total raw q i j
+    let charge := intervalCharge cfg p raw q i j
     gridPenalty cfg p * ((raw.getD i 1 - raw.getD j 1) - (q.getD i 1 - q.getD j 1)) ≤ charge ∧
       charge ≤ decisionPriorCharge cfg p edges tgt r st := by
   intro raw q charge
-  let w := priorShare p st
-  let x := raw.getD i 1 - raw.getD j 1
-  let y := q.getD i 1 - q.getD j 1
-  let pred := modelMissFactor cfg p edges tgt r st
-  have hw : 0 ≤ w := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-  have hx : x = observedFactor cfg p tgt st i - observedFactor cfg p tgt st j := by
-    unfold x raw
-    rw [pricedTable_getD cfg p tgt st hi, pricedTable_getD cfg p tgt st hj]
-  have hy : y = (1-w) * x + (pred i - pred j) := by
-    unfold y q
-    rw [hx, speakerMissFactor_getD_eq cfg p edges tgt r st hi,
-      speakerMissFactor_getD_eq cfg p edges tgt r st hj,
-      empiricalFactor_scale, empiricalFactor_scale, add_sub_add_comm, ← mul_sub]
+  refine ⟨mul_le_mul_of_nonneg_left (le_max_right ..) hp,?_⟩
+  change gridPenalty cfg p * max 0 ((raw.getD i 1 - raw.getD j 1) -
+    (q.getD i 1 - q.getD j 1)) ≤ _
+  rw [pricedTable_getD cfg p tgt st hi,pricedTable_getD cfg p tgt st hj]
   unfold decisionPriorCharge
-  by_cases hb : coldSyncBlocked cfg p edges r st = true
-  · rw [ite_eq_left hb]
-    have hx0 : x = 0 := by
-      rw [hx]
-      simp [observedFactor, observedMiss, coldSyncBlocked_empty cfg p edges r st hb]
+  split
+  next hb =>
     let g := max 1 p.knobs.latGrid
-    have mono : Antitone pred := fun _ _ h => modelMissFactor_antitone cfg p edges tgt r st hmax h
-    have he : pred 0 - pred g =
-        missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat 0) -
-        missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat g) := by
-      simp only [pred, modelMissFactor, modelMissRisk, gridShare, g, hb, ↓reduceIte, one_mul]
-    change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
-      gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ gridPenalty cfg p *
-        (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat 0) -
-          missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat g))
-    rw [← he, hy, hx0]
-    constructor <;> apply mul_le_mul_of_nonneg_left _ hp <;> split
-    · next hij => linarith only [mono hij]
-    · simp only [mul_zero, zero_add, le_refl]
-    · rw [mul_zero]; exact sub_nonneg.mpr (mono (Nat.zero_le g))
-    · simp only [mul_zero, zero_add, zero_sub, neg_sub]
-      exact sub_le_sub (mono (Nat.zero_le j)) (mono hi)
-  rw [ite_eq_right hb]
-  change gridPenalty cfg p * (x-y) ≤ gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ∧
-    gridPenalty cfg p * (if i ≤ j then w*x else (1-w)*x-y) ≤ gridPenalty cfg p * w
-  constructor <;> apply mul_le_mul_of_nonneg_left _ hp <;> split
-  · next hij =>
-      have h : pred j ≤ pred i := modelMissFactor_antitone cfg p edges tgt r st hmax hij
-      linarith only [hy, h]
-  · next hij =>
-      have h : x ≤ 0 := hx.trans_le (sub_nonpos.mpr (observedFactor_antitone cfg p tgt st hmax (le_of_not_ge hij)))
-      linarith only [mul_nonpos_of_nonneg_of_nonpos hw h]
-  · exact mul_le_of_le_one_right hw (hx.trans_le ((sub_le_self _ (observedFactor_bounds cfg p tgt st j).1).trans
-      (observedFactor_bounds cfg p tgt st i).2))
-  · have hi0 : 0 ≤ pred i := modelMissFactor_nonneg cfg p edges tgt r st i
-    have hjw : pred j ≤ w := modelMissFactor_le cfg p edges tgt r st j
-    linarith only [hy, hi0, hjw]
+    let f := gridShare cfg p tgt
+    have hx (k) : observedFactor cfg p tgt st k = 0 := by
+      have hu : 0 ≤ min (gridShare cfg p tgt k) (breakPriceShare cfg p) :=
+        le_min (missPriceShare_bounds ..).1 (breakPriceShare_bounds cfg p).1
+      simp [observedFactor,observedMiss,coldSyncBlocked_empty cfg p edges r st hb,runMissFactor_real,hu]
+    have he (k) (hk : k ≤ g) : q.getD k 1 = f k := by
+      rw [speakerMissFactor_eq cfg p edges tgt r st hk,
+        speakerMissRisk_getD_eq cfg p edges r st hk]
+      simp [speakerEmpProbAt,coldSyncBlocked_empty cfg p edges r st hb,modelMissRisk,hb,
+        runMissFactor_real,f,(breakPriceShare_bounds cfg p).1]
+    have mono : Antitone f := gridShare_antitone cfg p tgt hmax
+    rw [hx,hx,he i hi,he j hj,sub_self,zero_sub,neg_sub]
+    exact mul_le_mul_of_nonneg_left (max_le (sub_nonneg.mpr (mono (Nat.zero_le g)))
+      (sub_le_sub (mono (Nat.zero_le j)) (mono hi))) hp
+  next =>
+    exact mul_le_mul_of_nonneg_left (max_le (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+      (priced_shift cfg p edges tgt r st hmax hi hj)) hp
 
 /-- Compare the applied level vector with any grid alternative on the
 priced reports, including the chosen sync anchor. The excess is the exact
@@ -1164,7 +1139,7 @@ def decisionCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
-  ∑ r, intervalCharge cfg p (win r).total (priceMisses cfg p tgt (rawTable p.knobs.latGrid (win r)))
+  ∑ r, intervalCharge cfg p (priceMisses cfg p tgt (rawTable p.knobs.latGrid (win r)))
     (speakerMissFactor cfg p edges tgt r (win r)) (idx (x r)) (idx (y r))
 
 /-- Signed adjustment from the priced reports to the actual reported

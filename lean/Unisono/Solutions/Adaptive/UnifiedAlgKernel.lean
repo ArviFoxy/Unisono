@@ -1080,11 +1080,17 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
     (lookupEdge edges (cfg.host r)).elim false fun e =>
       AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
 
-/-- The sender's forecast charges a missed sample at every slot and
-one interruption per missed block. Actual silence has no interruptions. -/
+/-- Upper scale for one missed block and one interruption, per second.
+The search charges interruptions separately at starts of missing runs. -/
 def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sAdd (sMul p.weights.missed cfg.rate)
     (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- Fraction of the upper scale due to an interruption. -/
+def breakPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let price := forecastMissPrice cfg p
+  let stop := sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))
+  if AlgScalar.lt s0 price then sMax s0 (sMin s1 (sDiv stop price)) else s0
 
 /-- The sender predicts a certain miss for an unadmitted remote with no
 reports. Keep this risk separate from the price used to rank deadlines. -/
@@ -1093,21 +1099,38 @@ def speakerMissRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
   if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
   else speakerDeliveryForecast cfg p edges r st
 
-/-- Credit the latency and late tracking cost of an unplayed frame. The
-early tracking term stays in the score so the credit increases with delay.
-Clipping at the miss price preserves the sender's bounded comparison. -/
+/-- Net value of one block of coverage, in units of the upper scale.
+Only latency and late tracking earn credit. Keeping early tracking in
+the score preserves monotonicity as the deadline increases. -/
 def missPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) : K :=
   let price := forecastMissPrice cfg p
   let late := sMax s0 (sSub L tgtLat)
   let credit := sAdd (sMul (sMax s0 p.weights.latency) (sMax s0 L))
     (sMul (sMax s0 p.weights.tracking) (sMul late late))
-  if AlgScalar.lt s0 price then sSub s1 (sMin s1 (sDiv credit price)) else s1
+  if AlgScalar.lt s0 price then
+    sMax s0 (sSub (sSub s1 (breakPriceShare cfg p)) (sDiv credit price))
+  else s1
 
-/-- Scale each probability by the remaining share of the miss price.
-This linear pass leaves arrival predictions and raw feedback untouched. -/
+/-- Worst feasible entry rate with marginal miss fraction q and no
+ordering information. Every entry needs both a miss and a preceding play.
+Continuing silence also caps the price by the value of the available
+blocks. The slot comparison charges departures from whole-block runs. -/
+def runBreakShare (b d q : K) : K :=
+  sMin (sMul q d) (sMul (sSub s1 q) (sMin b d))
+
+def runMissFactor (b d q : K) : K :=
+  sAdd (sMul q b) (runBreakShare b d q)
+
+/-- Interruption contribution of the selected deadline, in cost per second. -/
+def forecastBreaks (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt L q : K) : K :=
+  sMul (forecastMissPrice cfg p)
+    (runBreakShare (missPriceShare cfg p tgt L) (breakPriceShare cfg p) q)
+
+/-- Apply the run price to the combined delivery prediction. -/
 def priceMisses (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K) (row : List K) : List K :=
   let g := max 1 p.knobs.latGrid
-  row.mapIdx fun j q => sMul q (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j))
+  let d := breakPriceShare cfg p
+  row.mapIdx fun j q => runMissFactor (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)) d q
 
 /-- The deadline search charges timing once, then credits the unplayed
 part in proportion to its predicted probability, also after feedback. -/

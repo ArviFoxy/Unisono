@@ -16,9 +16,9 @@ network delay and loss. Playback has its own availability and timing
 checks. The pace bound covers every continuous triple, including
 callback boundaries and changes to the target.
 
-The deadline grid comparison uses predicted misses, an interruption
-allowance per missed block and timing prices. It does not price
-roughness or prove that a chosen deadline minimizes playback loss.
+The deadline grid comparison uses predicted coverage, an upper allowance
+for the starts of missing runs and timing prices. Playback roughness and
+the cost of applying a new command enter the receiver comparison.
 -/
 
 @[expose] public noncomputable section
@@ -3533,18 +3533,9 @@ def modelMissRisk [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams 
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
   if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges r st j
 
-/-- The same timing credit applies to the empirical and model parts of the risk. -/
+/-- Value of coverage at this grid point after crediting timing on missed slots. -/
 def gridShare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ) (j : ℕ) : ℝ :=
   missPriceShare cfg p tgt (gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j)
-
-def speakerEmpFactor (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  speakerEmpProbAt p.knobs.priorBlocks st j * gridShare cfg p tgt j
-
-def modelMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R)
-    (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  modelMissRisk cfg p edges r st j * gridShare cfg p tgt j
 
 theorem coldSyncBlocked_empty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ)
@@ -3626,7 +3617,8 @@ theorem speakerMissRisk_getD_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : 
 omit [DecidableEq H] in
 theorem priceMisses_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (row : List ℝ) {j : ℕ} (hj : j < row.length) :
-    (priceMisses cfg p tgt row).getD j 1 = row.getD j 1 * gridShare cfg p tgt j := by
+    (priceMisses cfg p tgt row).getD j 1 =
+      runMissFactor (gridShare cfg p tgt j) (breakPriceShare cfg p) (row.getD j 1) := by
   unfold priceMisses
   simp only [List.getD_eq_getElem?_getD, List.getElem?_mapIdx, List.getElem?_eq_getElem hj]
   rfl
@@ -3635,18 +3627,11 @@ theorem speakerMissFactor_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R)
     (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     (speakerMissFactor cfg p edges tgt r st).getD j 1 =
-      (speakerMissRisk cfg p edges r st).getD j 1 * gridShare cfg p tgt j := by
+      runMissFactor (gridShare cfg p tgt j) (breakPriceShare cfg p)
+        ((speakerMissRisk cfg p edges r st).getD j 1) := by
   apply priceMisses_getD
   rw [speakerMissRisk_eq, List.length_map, List.length_range]
   exact Nat.lt_succ_of_le hj
-
-theorem speakerMissFactor_getD_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R)
-    (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
-    (speakerMissFactor cfg p edges tgt r st).getD j 1 =
-      speakerEmpFactor cfg p tgt st j + modelMissFactor cfg p edges tgt r st j := by
-  rw [speakerMissFactor_eq cfg p edges tgt r st hj, speakerMissRisk_getD_eq cfg p edges r st hj, add_mul]
-  rfl
 
 /-- Coarse full-range latency and tracking allowance. The actual
 increment is bounded by the sum of the per-speaker `floorPrice` terms. -/
@@ -4058,27 +4043,72 @@ private theorem coldMiss_antitone (d : ℝ) {x y : ℝ} (h : x ≤ y) :
   next => split <;> first | exact zero_le_one | exact le_rfl
 
 omit [DecidableEq H] in
+private theorem breakPriceShare_real (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let M := forecastMissPrice cfg p
+    let D := p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    breakPriceShare cfg p = if 0 < M then max 0 (min 1 (D / M)) else 0 := by
+  intro M D
+  change (if decide (0 < M) then max 0 (min 1 (D / M)) else 0) = _
+  simp only [decide_eq_true_eq]
+
+omit [DecidableEq H] in
+theorem breakPriceShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    0 ≤ breakPriceShare cfg p ∧ breakPriceShare cfg p ≤ 1 := by
+  rw [breakPriceShare_real]
+  split
+  · exact ⟨le_max_left ..,max_le zero_le_one (min_le_left ..)⟩
+  · exact ⟨le_rfl,zero_le_one⟩
+
+omit [DecidableEq H] in
+theorem breakPriceShare_scale (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (hm : 0 ≤ p.weights.missed * cfg.rate)
+    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    forecastMissPrice cfg p * breakPriceShare cfg p =
+      p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)) := by
+  let M := forecastMissPrice cfg p
+  let D := p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  have hDM : D ≤ M := le_add_of_nonneg_left hm
+  rw [breakPriceShare_real]
+  change M * (if 0 < M then max 0 (min 1 (D/M)) else 0) = D
+  split
+  · next h =>
+      rw [min_eq_right ((div_le_one h).mpr hDM),max_eq_right (div_nonneg hd h.le),
+        mul_div_cancel₀ _ h.ne']
+  · next h => exact (mul_zero M).trans (le_antisymm hd (hDM.trans (le_of_not_gt h)))
+
+omit [DecidableEq H] in
 private theorem missPriceShare_real (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t L : ℝ) :
     let M := forecastMissPrice cfg p
     let late := max 0 (L-t)
     let E := max 0 p.weights.latency * max 0 L + max 0 p.weights.tracking * (late * late)
-    missPriceShare cfg p t L = if 0 < M then 1 - min 1 (E / M) else 1 := by
+    missPriceShare cfg p t L = if 0 < M then max 0 (1 - breakPriceShare cfg p - E / M) else 1 := by
   intro M late E
-  change (if decide (0 < M) then 1 - min 1 (E / M) else 1) = _
+  change (if decide (0 < M) then max 0 (1 - breakPriceShare cfg p - E / M) else 1) = _
   simp only [decide_eq_true_eq]
 
 omit [DecidableEq H] in
-theorem missPriceShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t L : ℝ) :
-    0 ≤ missPriceShare cfg p t L ∧ missPriceShare cfg p t L ≤ 1 := by
+theorem missPriceShare_sum (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t L : ℝ) :
+    missPriceShare cfg p t L + breakPriceShare cfg p ≤ 1 := by
   rw [missPriceShare_real]
   split
   next h =>
     have ha : 0 ≤ max 0 (L-t) := le_max_left ..
     have he := add_nonneg (mul_nonneg (le_max_left 0 p.weights.latency) (le_max_left 0 L))
       (mul_nonneg (le_max_left 0 p.weights.tracking) (mul_nonneg ha ha))
-    exact ⟨sub_nonneg.mpr (min_le_left ..),
-      sub_le_self _ (le_min zero_le_one (div_nonneg he h.le))⟩
-  next => exact ⟨zero_le_one, le_rfl⟩
+    exact le_sub_iff_add_le.mp (max_le (sub_nonneg.mpr (breakPriceShare_bounds cfg p).2)
+      (sub_le_self _ (div_nonneg he h.le)))
+  next h =>
+    rw [breakPriceShare_real,ite_eq_right h,add_zero]
+
+omit [DecidableEq H] in
+theorem missPriceShare_bounds (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t L : ℝ) :
+    0 ≤ missPriceShare cfg p t L ∧ missPriceShare cfg p t L ≤ 1 := by
+  refine ⟨?_,(le_add_of_nonneg_right (breakPriceShare_bounds cfg p).1).trans
+    (missPriceShare_sum cfg p t L)⟩
+  rw [missPriceShare_real]
+  split
+  · exact le_max_left ..
+  · exact zero_le_one
 
 omit [DecidableEq H] in
 theorem missPriceShare_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (t : ℝ) :
@@ -4089,23 +4119,24 @@ theorem missPriceShare_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ
   next hM =>
     have hx : 0 ≤ max 0 (x-t) := le_max_left ..
     have hxy := max_le_max (le_refl (0 : ℝ)) (sub_le_sub h (le_refl t))
-    refine sub_le_sub le_rfl (min_le_min le_rfl (div_le_div_of_nonneg_right ?_ hM.le))
+    refine max_le_max le_rfl (sub_le_sub le_rfl (div_le_div_of_nonneg_right ?_ hM.le))
     exact add_le_add (mul_le_mul_of_nonneg_left (max_le_max le_rfl h) (le_max_left ..))
       (mul_le_mul_of_nonneg_left (mul_le_mul hxy hxy hx (hx.trans hxy)) (le_max_left ..))
   next => exact le_rfl
 
 omit [DecidableEq H] in
-/-- A blocked receiver contributes exactly one miss plus the larger of
-its early tracking cost and its timing cost above the miss price. In
-particular, pure latency up to that price changes no deadline ranking. -/
+/-- A blocked receiver pays no interruptions. It retains early tracking
+and timing above the cost of missing every sample. -/
 theorem missPriceShare_score (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (t L : ℝ) (hl : 0 ≤ L) (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
-    (hp : 0 ≤ forecastMissPrice cfg p) :
-    let M := forecastMissPrice cfg p
+    (hm : 0 ≤ p.weights.missed * cfg.rate)
+    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    let B := p.weights.missed * cfg.rate
     let T := p.weights.latency * L + p.weights.tracking * (L-t)^2
-    T + M * missPriceShare cfg p t L =
-      M + max (p.weights.tracking * (max 0 (t-L))^2) (T-M) := by
-  intro M T
+    T + forecastMissPrice cfg p * missPriceShare cfg p t L =
+      B + max (p.weights.tracking * (max 0 (t-L))^2) (T-B) := by
+  intro B T
+  let M := forecastMissPrice cfg p
   let early := p.weights.tracking * (max 0 (t-L))^2
   let late := max 0 (L-t)
   let E := p.weights.latency * L + p.weights.tracking * (late * late)
@@ -4118,20 +4149,25 @@ theorem missPriceShare_score (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       ring
     · rw [max_eq_right (sub_nonneg.mpr h), max_eq_left (sub_nonpos.mpr h)]
       ring
-  have hf : M * missPriceShare cfg p t L = M - min M E := by
+  have hBM : B ≤ M := le_add_of_nonneg_right hd
+  have hf : M * missPriceShare cfg p t L = max 0 (B-E) := by
     rw [missPriceShare_real, max_eq_right ha, max_eq_right hb, max_eq_right hl]
-    change M * (if 0 < M then 1 - min 1 (E / M) else 1) = _
-    rcases hp.eq_or_lt with h | h
-    · have hz : M = 0 := h.symm
-      rw [hz, zero_mul, min_eq_left he, sub_self]
-    · rw [ite_eq_left h, mul_sub, mul_one, mul_min_of_nonneg _ _ hp, mul_one, mul_div_cancel₀ _ h.ne']
-  change T + M * _ = M + max early (T-M)
-  rw [hf]
-  rcases le_total M E with h | h
-  · rw [min_eq_left h, max_eq_right (show early ≤ T-M by linarith only [hs,h])]
-    ring
-  · rw [min_eq_right h, max_eq_left (show T-M ≤ early by linarith only [hs,h])]
-    linarith only [hs]
+    change M * (if 0 < M then max 0 (1-breakPriceShare cfg p-E/M) else 1) = _
+    split
+    next h =>
+      rw [mul_max_of_nonneg _ _ h.le,mul_zero,mul_sub,mul_sub,mul_one,mul_div_cancel₀ _ h.ne']
+      have heq : M - M * breakPriceShare cfg p = B := by
+        unfold M
+        rw [breakPriceShare_scale cfg p hm hd]
+        exact add_sub_cancel_right _ _
+      rw [heq]
+    next h =>
+      have hz := le_antisymm (le_of_not_gt h) (hm.trans hBM)
+      rw [hz,zero_mul,max_eq_left (sub_nonpos.mpr (hBM.trans (hz.le.trans he)))]
+  change T + M * _ = B + max early (T-B)
+  rw [hf,add_max,add_max]
+  rw [max_comm (T+0)]
+  congr 1 <;> linarith only [hs]
 
 theorem modelMissRisk_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
@@ -4369,43 +4405,60 @@ theorem gridShare_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (tgt : ℝ) (hm : 0 < p.knobs.maxLat) : Antitone (gridShare cfg p tgt) :=
   fun _ _ h => missPriceShare_antitone cfg p tgt (drain_grid_mono p hm.le h)
 
-omit [DecidableEq H] in
-theorem speakerEmpFactor_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
-    (st : AlgSpeakerStats ℝ) (hm : 0 < p.knobs.maxLat) : Antitone (speakerEmpFactor cfg p tgt st) :=
-  fun _ _ h => mul_le_mul (speakerEmpProbAt_antitone _ _ h) (gridShare_antitone cfg p tgt hm h)
-    (missPriceShare_bounds cfg p tgt _).1 (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
+theorem runMissFactor_real (b d q : ℝ) :
+    runMissFactor b d q = q*b + min (q*d) ((1-q)*min b d) := rfl
 
-theorem modelMissFactor_nonneg [pop : WorldPrior ℝ] [TimingSupport pop]
-    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
-    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) :
-    0 ≤ modelMissFactor cfg p edges tgt r st j :=
-  mul_nonneg (modelMissRisk_nonneg cfg p edges r st j) (missPriceShare_bounds cfg p tgt _).1
+/-- The price is the lower of paying for the possible starts and
+foregoing all coverage. Both possible sides of a run must be funded. -/
+theorem runBreakShare_eq (b : ℝ) {d q : ℝ} (hd : 0 ≤ d) (hq : q ≤ 1) :
+    runBreakShare b d q = min ((1-q)*b) (min q (1-q)*d) := by
+  change min (q*d) ((1-q)*min b d) = _
+  rw [mul_min_of_nonneg _ _ (sub_nonneg.mpr hq),min_mul_of_nonneg _ _ hd,min_left_comm]
 
-theorem modelMissFactor_le [pop : WorldPrior ℝ] [TimingSupport pop]
-    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
-    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) :
-    modelMissFactor cfg p edges tgt r st j ≤
-      ((max 1 p.knobs.priorBlocks : ℕ) : ℝ) / ((st.total + max 1 p.knobs.priorBlocks : ℕ) : ℝ) :=
-  (mul_le_of_le_one_right (modelMissRisk_nonneg cfg p edges r st j)
-    (missPriceShare_bounds cfg p tgt _).2).trans (modelMissRisk_le cfg p edges r st j)
+theorem runMissFactor_mono {b a d x y : ℝ} (hb : 0 ≤ b) (hba : b ≤ a) (hd : 0 ≤ d)
+    (hx : 0 ≤ x) (hxy : x ≤ y) (hy : y ≤ 1) :
+    runMissFactor b d x ≤ runMissFactor a d y := by
+  rw [runMissFactor_real,runMissFactor_real,add_min,add_min]
+  refine min_le_min (add_le_add (mul_le_mul hxy hba hb (hx.trans hxy))
+    (mul_le_mul_of_nonneg_right hxy hd)) ?_
+  have h := min_le_min hba (le_refl d)
+  have hr := mul_le_mul_of_nonneg_left h (sub_nonneg.mpr hy)
+  have hu := mul_le_mul_of_nonneg_left hba hx
+  have ha := mul_le_mul_of_nonneg_left ((min_le_left b d).trans hba) (sub_nonneg.mpr hxy)
+  linarith only [hr,hu,ha]
 
-theorem modelMissFactor_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
-    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
-    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (hm : 0 < p.knobs.maxLat) :
-    Antitone (modelMissFactor cfg p edges tgt r st) :=
-  fun i _ h => mul_le_mul (modelMissRisk_antitone cfg p edges r st hm h)
-    (gridShare_antitone cfg p tgt hm h) (missPriceShare_bounds cfg p tgt _).1
-    (modelMissRisk_nonneg cfg p edges r st i)
+/-- Pricing contracts the one-sided prediction error. This is uniform in
+the ratio of the interruption price to the missed-sample price. -/
+theorem runMissFactor_sub_le {b d x y : ℝ} (hb : 0 ≤ b) (hd : 0 ≤ d) (hs : b+d ≤ 1)
+    (hx : x ∈ Set.Icc (0 : ℝ) 1) (hy : y ∈ Set.Icc (0 : ℝ) 1) :
+    runMissFactor b d x - runMissFactor b d y ≤ max 0 (x-y) := by
+  rcases le_total x y with h | h
+  · exact (sub_nonpos.mpr (runMissFactor_mono hb le_rfl hd hx.1 h hy.2)).trans (le_max_left ..)
+  rw [runMissFactor_real,runMissFactor_real,max_eq_right (sub_nonneg.mpr h),
+    sub_le_iff_le_add,add_min,add_min,add_min]
+  have hu := mul_le_of_le_one_right (sub_nonneg.mpr h) hs
+  have ht := mul_nonneg (sub_nonneg.mpr h) (le_min hb hd)
+  have hv := mul_nonneg (sub_nonneg.mpr h) hd
+  exact min_le_min (by linarith only [hu]) (by linarith only [hu,ht,hv])
 
 theorem speakerMissFactor_bounds [pop : WorldPrior ℝ] [TimingSupport pop]
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let f := (speakerMissFactor cfg p edges tgt r st).getD j 1
     0 ≤ f ∧ f ≤ 1 := by
-  rw [speakerMissFactor_eq cfg p edges tgt r st hj]
-  have h := speakerMissRisk_bounds cfg p edges r st hj
-  have hs : 0 ≤ gridShare cfg p tgt j ∧ gridShare cfg p tgt j ≤ 1 := missPriceShare_bounds ..
-  exact ⟨mul_nonneg h.1 hs.1, (mul_le_of_le_one_right h.1 hs.2).trans h.2.1⟩
+  rw [speakerMissFactor_eq cfg p edges tgt r st hj,runMissFactor_real]
+  let q := (speakerMissRisk cfg p edges r st).getD j 1
+  let b := gridShare cfg p tgt j
+  let d := breakPriceShare cfg p
+  have hq := speakerMissRisk_bounds cfg p edges r st hj
+  have hs : 0 ≤ b ∧ b ≤ 1 := missPriceShare_bounds ..
+  have hd : 0 ≤ d := (breakPriceShare_bounds cfg p).1
+  have hm := sub_nonneg.mpr hq.2.1
+  refine ⟨add_nonneg (mul_nonneg hq.1 hs.1) (le_min (mul_nonneg hq.1 hd)
+    (mul_nonneg hm (le_min hs.1 hd))),?_⟩
+  have h : min (q*d) ((1-q)*min b d) ≤ (1-q)*b :=
+    (min_le_right ..).trans (mul_le_mul_of_nonneg_left (min_le_left ..) hm)
+  exact (add_le_add le_rfl h).trans (by change q*b + (1-q)*b ≤ 1; linarith only [hs.2])
 
 theorem speakerMissFactor_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
@@ -4415,10 +4468,15 @@ theorem speakerMissFactor_antitone [pop : WorldPrior ℝ] [TimingSupport pop]
     f.getD j 1 ≤ f.getD i 1 := by
   intro f
   unfold f
-  rw [speakerMissFactor_getD_eq cfg p edges tgt r st hj,
-    speakerMissFactor_getD_eq cfg p edges tgt r st (hij.trans hj)]
-  exact add_le_add (speakerEmpFactor_antitone cfg p tgt st hm hij)
-    (modelMissFactor_antitone cfg p edges tgt r st hm hij)
+  rw [speakerMissFactor_eq cfg p edges tgt r st hj,
+    speakerMissFactor_eq cfg p edges tgt r st (hij.trans hj)]
+  refine runMissFactor_mono (missPriceShare_bounds cfg p tgt _).1 (gridShare_antitone cfg p tgt hm hij)
+    (breakPriceShare_bounds cfg p).1 (speakerMissRisk_bounds cfg p edges r st hj).1 ?_
+    (speakerMissRisk_bounds cfg p edges r st (hij.trans hj)).2.1
+  rw [speakerMissRisk_getD_eq cfg p edges r st hj,
+    speakerMissRisk_getD_eq cfg p edges r st (hij.trans hj)]
+  exact add_le_add (speakerEmpProbAt_antitone _ _ hij)
+    (modelMissRisk_antitone cfg p edges r st hm hij)
 
 omit [DecidableEq H] in
 
@@ -4715,151 +4773,6 @@ theorem chooseLevelsGrid_total_le [pop : WorldPrior ℝ] [TimingSupport pop] (cf
     change w.sync * (L₀ - L₀) ^ 2 + w.latency * L₀ + w.tracking * (L₀ - tgtLat) ^ 2
       + missPen * (probTab r).getD j₀ 1 = _
     ring)
-
-/-- Each speaker's lower limit can only raise its proposed deadline.
-Monotonicity then bounds the miss term below a common comparison
-deadline using the raw proposal and the hold ceiling. -/
-theorem chooseLevelsGrid_modelMissFactor_le_of_lt [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (edges : List (H × AlgEdgeEst ℝ)) (tgtLat : ℝ)
-    (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
-    {j₀ : ℕ} (hj₀ : j₀ ≤ max 1 p.knobs.latGrid)
-    (hmax : 0 < p.knobs.maxLat) (hws : 0 ≤ p.weights.sync)
-    (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
-    let kn := p.knobs
-    let w := p.weights
-    let gN := max 1 kn.latGrid
-    let blkRate := cfg.rate / (cfg.capBlock : ℝ)
-    let missPen := w.missed * cfg.rate + w.discontinuities * blkRate
-    let L₀ := gridPoint gN kn.maxLat j₀
-    let Lch := chooseLevelsGrid cfg p edges tgtLat winStats prevLevels
-    ∃ jCh : Fin R → ℕ,
-      (∀ r, Lch r = gridPoint gN kn.maxLat (jCh r) ∧ jCh r ≤ gN)
-      ∧ ∑ r : Fin R, (if jCh r < j₀ then
-            missPen * modelMissFactor cfg p edges tgtLat r (winStats r) (jCh r) else 0)
-          ≤ ∑ r : Fin R, (w.latency * L₀ + w.tracking * (L₀ - tgtLat) ^ 2
-              + missPen * modelMissFactor cfg p edges tgtLat r (winStats r) j₀)
-            + holdCeiling cfg p prevLevels := by
-  intro kn w gN blkRate missPen L₀ Lch
-  set probTab : Fin R → List ℝ := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
-  set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
-  obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
-  have hgp_mono : Monotone (gridPoint gN kn.maxLat) := fun a b hab => by
-    unfold gridPoint
-    have hgN_pos : (0 : ℝ) < ((max 1 gN : ℕ) : ℝ) :=
-      Nat.cast_pos.mpr (Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left 1 gN))
-    have hfa : 0 ≤ (a : ℝ) / ((max 1 gN : ℕ) : ℝ) := div_nonneg (Nat.cast_nonneg _) hgN_pos.le
-    have hfab : (a : ℝ) / ((max 1 gN : ℕ) : ℝ) ≤ (b : ℝ) / ((max 1 gN : ℕ) : ℝ) :=
-      div_le_div_of_nonneg_right (Nat.cast_le.mpr hab) hgN_pos.le
-    change kn.maxLat * (((a : ℝ) / ((max 1 gN : ℕ) : ℝ)) * ((a : ℝ) / ((max 1 gN : ℕ) : ℝ)))
-      ≤ kn.maxLat * (((b : ℝ) / ((max 1 gN : ℕ) : ℝ)) * ((b : ℝ) / ((max 1 gN : ℕ) : ℝ)))
-    exact mul_le_mul_of_nonneg_left (mul_le_mul hfab hfab hfa (hfa.trans hfab)) hmax.le
-  have hgp_nn : ∀ k, 0 ≤ gridPoint gN kn.maxLat k := fun k => by
-    unfold gridPoint
-    change 0 ≤ kn.maxLat * (((k : ℝ) / ((max 1 gN : ℕ) : ℝ)) * ((k : ℝ) / ((max 1 gN : ℕ) : ℝ)))
-    positivity
-  have hch_ge : ∃ jCh : Fin R → ℕ,
-      (∀ r, Lch r = gridPoint gN kn.maxLat (jCh r) ∧ jCh r ≤ gN ∧ jRaw r ≤ jCh r) := by
-    dsimp only [Lch]; unfold chooseLevelsGrid projectOffer
-    split_ifs
-    · exact ⟨jRaw, fun r => ⟨(hjRaw r).1, (hjRaw r).2, le_rfl⟩⟩
-    · let jf (r : Fin R) := gridFloorIdx gN kn.maxLat (drainFloor p prevLevels r)
-      refine ⟨fun r => max (jRaw r) (jf r), fun r => ?_⟩
-      refine ⟨?_, max_le (hjRaw r).2 (gridFloorIdx_bound p _), le_max_left _ _⟩
-      change max (Lraw r) (gridPoint gN kn.maxLat (jf r))
-        = gridPoint gN kn.maxLat (max (jRaw r) (jf r))
-      rw [show Lraw r = gridPoint gN kn.maxLat (jRaw r) from (hjRaw r).1]
-      exact hgp_mono.map_max.symm
-  obtain ⟨jCh, hjCh⟩ := hch_ge
-  refine ⟨jCh, fun r => ⟨(hjCh r).1, (hjCh r).2.1⟩, ?_⟩
-  obtain ⟨mStar, hmStar, heq_raw, _⟩ :=
-    evalBayesErmScore_grid_eq cfg p probTab tgtLat hjRaw hmax hws
-  let mCand : ℕ := max mStar j₀
-  let jCand : Fin R → ℕ := fun r => max (jRaw r) j₀
-  have hmCand : mCand ≤ gN := max_le hmStar hj₀
-  have hjCand : ∀ r, jCand r ≤ gN := fun r => max_le (hjRaw r).2 hj₀
-  have hscore : evalBayesErmScore cfg p probTab tgtLat Lraw
-      ≤ ∑ r : Fin R, (w.sync * (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat mCand) ^ 2
-          + w.latency * gridPoint gN kn.maxLat (jCand r)
-          + w.tracking * (gridPoint gN kn.maxLat (jCand r) - tgtLat) ^ 2
-          + missPen * (probTab r).getD (jCand r) 1)
-        + holdCeiling cfg p prevLevels := by
-    refine (chooseLevelsHystRaw_score_le cfg p edges tgtLat winStats prevLevels).trans
-      (add_le_add ?_ (decisionHoldCharge_le_ceiling cfg p edges tgtLat winStats prevLevels
-        hmax.le hws hprice))
-    exact chooseBayesErm_le_any_grid cfg p edges tgtLat winStats hmCand hjCand hmax hws
-  rw [heq_raw] at hscore
-  have hpred_nn : ∀ (r : Fin R) (j : ℕ), 0 ≤ modelMissFactor cfg p edges tgtLat r (winStats r) j :=
-    fun r j => modelMissFactor_nonneg cfg p edges tgtLat r (winStats r) j
-  have hdiff : ∀ r : Fin R,
-      (if jCh r < j₀ then missPen * modelMissFactor cfg p edges tgtLat r (winStats r) (jCh r) else 0)
-        - (w.latency * L₀ + w.tracking * (L₀ - tgtLat) ^ 2
-            + missPen * modelMissFactor cfg p edges tgtLat r (winStats r) j₀)
-      ≤ (w.sync * (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 + w.latency * Lraw r
-            + w.tracking * (Lraw r - tgtLat) ^ 2 + missPen * (probTab r).getD (jRaw r) 1)
-        - (w.sync * (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat mCand) ^ 2
-            + w.latency * gridPoint gN kn.maxLat (jCand r)
-            + w.tracking * (gridPoint gN kn.maxLat (jCand r) - tgtLat) ^ 2
-            + missPen * (probTab r).getD (jCand r) 1) := by
-    intro r
-    have hLraw_eq : Lraw r = gridPoint gN kn.maxLat (jRaw r) := (hjRaw r).1
-    have h1lip : (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat mCand) ^ 2
-        ≤ (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 := by
-      rw [hLraw_eq]
-      have hmax1 : gridPoint gN kn.maxLat (jCand r) = max (gridPoint gN kn.maxLat (jRaw r)) L₀ :=
-        hgp_mono.map_max
-      have hmax2 : gridPoint gN kn.maxLat mCand = max (gridPoint gN kn.maxLat mStar) L₀ :=
-        hgp_mono.map_max
-      rw [hmax1, hmax2]
-      have habs : |max (gridPoint gN kn.maxLat (jRaw r)) L₀ - max (gridPoint gN kn.maxLat mStar) L₀|
-          ≤ |gridPoint gN kn.maxLat (jRaw r) - gridPoint gN kn.maxLat mStar| :=
-        abs_max_sub_max_le_abs _ _ _
-      rw [← sq_abs (max _ _ - max _ _), ← sq_abs (gridPoint _ _ (jRaw r) - _)]
-      exact pow_le_pow_left₀ (abs_nonneg _) habs 2
-    have hsync_ge : w.sync * (gridPoint gN kn.maxLat (jCand r) - gridPoint gN kn.maxLat mCand) ^ 2
-        ≤ w.sync * (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 :=
-      mul_le_mul_of_nonneg_left h1lip hws
-    have hrhs_nn : 0 ≤ w.latency * L₀ + w.tracking * (L₀ - tgtLat) ^ 2
-        + missPen * modelMissFactor cfg p edges tgtLat r (winStats r) j₀ :=
-      add_nonneg (add_nonneg (mul_nonneg hwl (hgp_nn j₀)) (mul_nonneg hwt (sq_nonneg _)))
-        (mul_nonneg hmp (hpred_nn r j₀))
-    by_cases hlt : jRaw r < j₀
-    · have hjC : jCand r = j₀ := max_eq_right hlt.le
-      have hgpC : gridPoint gN kn.maxLat (jCand r) = L₀ := by rw [hjC]
-      have hsync_ge' : w.sync * (L₀ - gridPoint gN kn.maxLat mCand) ^ 2
-          ≤ w.sync * (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 := hgpC ▸ hsync_ge
-      rw [hjC, speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) (hjRaw r).2,
-        speakerMissFactor_getD_eq cfg p edges tgtLat r (winStats r) hj₀]
-      have hemp_ge := speakerEmpFactor_antitone cfg p tgtLat (winStats r) hmax hlt.le
-      have hLraw_nn : 0 ≤ Lraw r := by rw [hLraw_eq]; exact hgp_nn (jRaw r)
-      have hwl_nn : 0 ≤ w.latency * Lraw r := mul_nonneg hwl hLraw_nn
-      have hwt_nn : 0 ≤ w.tracking * (Lraw r - tgtLat) ^ 2 := mul_nonneg hwt (sq_nonneg _)
-      have hmp_ge : missPen * speakerEmpFactor cfg p tgtLat (winStats r) j₀
-          ≤ missPen * speakerEmpFactor cfg p tgtLat (winStats r) (jRaw r) :=
-        mul_le_mul_of_nonneg_left hemp_ge hmp
-      have hch_pred : (if jCh r < j₀ then
-            missPen * modelMissFactor cfg p edges tgtLat r (winStats r) (jCh r) else 0)
-          ≤ missPen * modelMissFactor cfg p edges tgtLat r (winStats r) (jRaw r) := by
-        split_ifs
-        · exact mul_le_mul_of_nonneg_left
-            (modelMissFactor_antitone cfg p edges tgtLat r (winStats r) hmax (hjCh r).2.2) hmp
-        · exact mul_nonneg hmp (hpred_nn r (jRaw r))
-      change _ ≤ _ - (w.sync * (L₀ - gridPoint gN kn.maxLat mCand) ^ 2 + w.latency * L₀
-        + w.tracking * (L₀ - tgtLat) ^ 2 + missPen * _)
-      linarith
-    · have hge : j₀ ≤ jRaw r := Nat.le_of_not_lt hlt
-      have hch_ge_j0 : ¬ jCh r < j₀ := not_lt.mpr (hge.trans (hjCh r).2.2)
-      simp only [hch_ge_j0, ↓reduceIte]
-      have hjC : jCand r = jRaw r := max_eq_left hge
-      have hgpC : gridPoint gN kn.maxLat (jCand r) = Lraw r := by rw [hjC, ← hLraw_eq]
-      have hsync_ge' : w.sync * (Lraw r - gridPoint gN kn.maxLat mCand) ^ 2
-          ≤ w.sync * (Lraw r - gridPoint gN kn.maxLat mStar) ^ 2 := hgpC ▸ hsync_ge
-      rw [hjC, ← hLraw_eq]
-      linarith
-  have hsum_diff := Finset.sum_le_sum fun r (_ : r ∈ Finset.univ) => hdiff r
-  rw [Finset.sum_sub_distrib, Finset.sum_sub_distrib] at hsum_diff
-  linarith
 
 end BayesErmOptimality
 

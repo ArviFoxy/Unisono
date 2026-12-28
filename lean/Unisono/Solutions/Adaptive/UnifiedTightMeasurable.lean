@@ -1943,16 +1943,19 @@ private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H
   simp only [List.getElem?_mapIdx]
   refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
   let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
-  change Measurable fun x : β × ℝ => x.2 * missPriceShare cfg p (tgt x.1) L
-  refine measurable_snd.mul ?_
-  have hlate : Measurable fun x : β × ℝ => max 0 (L - tgt x.1) :=
-    measurable_const.max (measurable_const.sub (ht.comp measurable_fst))
-  unfold missPriceShare
-  dsimp only
-  split
-  · exact measurable_const.sub (measurable_const.min ((measurable_const.add
-      (measurable_const.mul (hlate.mul hlate))).div measurable_const))
-  · exact measurable_const
+  let d := breakPriceShare cfg p
+  have hb : Measurable fun x : β × ℝ => missPriceShare cfg p (tgt x.1) L := by
+    have hlate : Measurable fun x : β × ℝ => max 0 (L - tgt x.1) :=
+      measurable_const.max (measurable_const.sub (ht.comp measurable_fst))
+    unfold missPriceShare
+    dsimp only
+    split
+    · exact measurable_const.max (measurable_const.sub ((measurable_const.add
+        (measurable_const.mul (hlate.mul hlate))).div measurable_const))
+    · exact measurable_const
+  change Measurable fun x : β × ℝ => runMissFactor (missPriceShare cfg p (tgt x.1) L) d x.2
+  exact (measurable_snd.mul hb).add ((measurable_snd.mul measurable_const).min
+    ((measurable_const.sub measurable_snd).mul (hb.min measurable_const)))
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
