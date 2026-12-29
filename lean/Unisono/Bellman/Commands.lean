@@ -622,7 +622,7 @@ private theorem requestStep_eq (p : UnifiedSpace H R) (r : Fin R) (b n : ℕ) :
   · exact le_of_not_gt fun h => (Nat.not_succ_le_self b) (hy.ge.trans ((hm h).trans ha.le))
   · exact le_of_not_gt fun h => (Nat.not_succ_le_self b) (hb.ge.trans ((hm h).trans hx.le))
 
-private theorem measurable_requestStep (r : Fin R) (b : ℕ) :
+theorem measurable_requestStep (r : Fin R) (b : ℕ) :
     Measurable fun p => requestStep dep la c hk p r b := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩

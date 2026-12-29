@@ -348,6 +348,13 @@ theorem ready_measurable (d j : ℕ) :
   exact measurableSet_le ((((ht.sub (hw.capture n)).add_const _).add_const _).add_const _)
     measurable_const
 
+omit [Fintype H] in
+theorem ready_mono (d : ℕ) (p : UnifiedSpace H R) (hm : 0 ≤ kn.maxLat) {i j : ℕ}
+    (h : i ≤ j) : ready dep la c kn b r d i p → ready dep la c kn b r d j p := by
+  simp_rw [ready_iff]
+  rintro ⟨m,hm',ht⟩
+  exact ⟨m,hm',ht.trans (drain_grid_mono (tp) hm h)⟩
+
 def label (d j : ℕ) : UnifiedSpace H R → ℝ :=
   {p | ready dep la c kn b r d j p}ᶜ.indicator (fun _ => 1)
 
@@ -367,10 +374,7 @@ def observed (r : Fin R) (d : ℕ) (p : UnifiedSpace H R) : Survival where
     split <;> exact ⟨by norm_num,by norm_num⟩
   decreasing := by
     intro i j hij
-    have hb : ready dep la c kn b r d i p → ready dep la c kn b r d j p := by
-      simp_rw [ready_iff]
-      rintro ⟨m,hm,ht⟩
-      exact ⟨m,hm,ht.trans (drain_grid_mono (tp) hk.maxLat_pos.le hij)⟩
+    have hb := ready_mono dep la c kn b r d p hk.maxLat_pos.le hij
     simp only [label, Set.indicator, Set.mem_compl_iff, Set.mem_ofPred_eq]
     split_ifs <;> first | exact le_rfl | exact zero_le_one | tauto
 

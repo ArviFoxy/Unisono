@@ -1731,20 +1731,48 @@ return of the proposal when it changes future playback.
 
 #### What future receipts reveal about the decision
 
-At a committed timer the proof can score both the issued deadline and
-a proposed alternative on the same subsequent receipts. It keeps the
-timing, synchronization and transition prices fixed and replaces the
-forecast miss charge by the observed one. If the two deadlines select
-the same grid bin on a speaker the correction cancels.
+At a committed timer the two deadlines are tested on the same subsequent
+packets and audio requests on the issued path. A capture block must arrive
+directly or through coded repair by the packet deadline. It must also be
+in the receiver's cache before a request with a fresh clock estimate,
+a valid timestamp fence, a capture reference and at least one remaining
+output slot. The request deadline spends the one output block reserved
+by the packet test. The order of events at equal times matters.
 
-[`Timer.Receipts.scan_eq`](../lean/Unisono/Bellman/RunEstimate.lean)
-identifies the observed miss charge with the number of unavailable
-blocks times their net price. `gain_eq` gives the resulting difference.
-The evaluation sees these receipts only after the decision. `response`
-is the conditional mean of the clipped difference given the sender's
-retained states at commitment. `prediction_mse` splits squared error
-into the uncertainty left in that information and the distance of the
-implemented estimate from the conditional mean.
+[`Timer.Receipts.available_iff`](../lean/Unisono/Bellman/RunEstimate.lean)
+justifies starting the search at first receipt. `available_of_play` proves
+that using any frame of a block in a resampling window implies eligibility
+when both deadlines hold. The converse can fail. Playback still depends
+on position, speed, the rest of the window and earlier actions.
+
+`scan_eq` prices each unavailable block once. The net price m(i) at bin
+i is the cost of a second of missed output at the nominal sample rate
+(`M = c.missed × dep.rate`) times the bin's timing credit factor.
+`gain_split` and `signal_split` start with the gain when every block is
+unavailable. For issued bin i and proposed bin j, add m(j) for each newly
+available block, subtract m(i) for each lost block and add m(j) − m(i)
+for each shared block, averaging over the round and speakers. With a
+longer deadline there are no losses and the shared change is nonpositive
+(`longer_deadline`). This monotonicity holds on the original trajectory.
+
+`corrected_gain` identifies the change d from the sender's first-round
+forecast as the average difference of its two bin errors. Identical
+bins cancel. For a sender that predicts all misses because the clock
+test blocks admission, `blocked_correction` charges exactly the negative
+net value of blocks that actually become eligible during the round.
+
+Only the replay sees future evidence. `response` is the conditional mean
+of the clipped signal given the sender's retained states at commitment.
+`prediction_mse` splits squared error into the uncertainty left in that
+information and the distance of the implemented estimate from this mean.
+For the sender's frozen review gain x, `review_margin` identifies the
+integrand on the right of `sign_regret_le_replay` at an active decision.
+
+    min(M, max(0, adverse change − |x|))
+
+The adverse change is −d when x > 0 and d otherwise. Only an error
+large enough to reverse the preferred action incurs a charge. This
+bounds the sign error in `price_split` for the two-command comparison.
 
 `between_le_receipts` charges this comparison inside `betweenLoss`.
 It leaves choices outside this menu, the receiver's own settlement
@@ -1760,9 +1788,9 @@ does not establish a small continuation error.
 Fix the same two commands and the same switching rules as in
 [the buffer review](#reconsidering-a-buffer-command). Write g for
 the gain after replacing the first round of estimated deliveries
-with actual receipts. Let z be any later relative value before the
-next switch decision, even one computed with hindsight. The signed
-signal is
+with receipts that pass the receiver request test. Let z be any later
+relative value before the next switch decision, even one computed with
+hindsight. The signed signal is
 
     y(z) = clamp(g + β clip(z), −M, M).
 
@@ -1784,7 +1812,7 @@ future offers.
 The credit in the proof is the positive part of the conditional mean
 of a signed signal given the sender memory at the decision.
 `posted_frozen` identifies the original review credit when using
-predicted delivery. After substituting receipts, the class
+predicted delivery. After checking receipts and requests, the class
 `fromReceipts` permits the forecast to assign zero or to revise z on
 every draw before conditioning. `least_posteriorTail` proves that
 choosing H minimizes the unexplained part of the actual timer menu

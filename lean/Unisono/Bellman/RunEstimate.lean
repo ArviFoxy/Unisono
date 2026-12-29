@@ -7,8 +7,8 @@ import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 /-!
 # Price a timer decision with consecutive receipts
 
-Count missed deadlines for both commands on the same sequence of
-receipts. Compare the current round, the sender's frozen continuation
+Test the two deadlines against the same packets and eligible receiver
+requests. Compare the current round, the sender's frozen continuation
 and the most any later value revision could explain. Condition on the
 retained sender state and charge the residual against the five actual
 playback costs, with subsequent actions free to change.
@@ -52,6 +52,53 @@ theorem scan_least (hm : 0 ≤ m) (n : ℕ) :
     IsLeast (Gap.paid m n '' {x | Gap.feasible a n x}) (receiptScan m a n) := by
   rw [scan_eq]
   exact Gap.isLeast a n hm
+
+/-- A block unavailable to both choices contributes nothing to the
+difference from the all-unavailable calculation. Count a shared block
+once, at the difference of its two prices. -/
+theorem changes_eq (b : ℕ → Bool) (x y : ℝ) (n : ℕ) :
+    let d := receiptChanges x y a b n
+    receiptScan x a n - receiptScan y b n =
+      (receiptScan x (fun _ => true) n - receiptScan y (fun _ => true) n) +
+        (d.1 - d.2.1 + d.2.2) := by
+  dsimp only [receiptChanges,sSub,AlgScalar.sub]
+  induction n with
+  | zero => simp only [scan_eq,Gap.optimum,Gap.occurrences,range_zero,sum_empty,mul_zero,sub_self,
+      add_zero]
+  | succ n ih =>
+    simp only [scan_succ]
+    cases a n <;> cases b n <;>
+      simp only [Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false,
+        Bool.false_eq_true, ↓reduceIte] <;>
+      linarith only [ih]
+
+private theorem scan_full (x : ℝ) (n : ℕ) :
+    receiptScan x (fun _ => true) n = x * n := by
+  rw [scan_eq,Gap.optimum,Gap.occurrences]
+  simp
+
+/-- If the proposal only lengthens the deadline, the entire possible
+upside relative to both being blocked comes from newly eligible blocks.
+The shared service term can only reduce that upside. -/
+theorem changes_longer {b : ℕ → Bool} {x y : ℝ} (h : ∀ k, b k → a k)
+    (hp : y ≤ x) (n : ℕ) :
+    let d := receiptChanges x y a b n
+    d.2.1 = 0 ∧ d.2.2 ≤ 0 ∧ d.1 - d.2.1 + d.2.2 ≤ d.1 := by
+  intro d
+  have hz : d.2.1 = 0 := by
+    dsimp only [d,receiptChanges]
+    rw [scan_eq,Gap.optimum,Gap.occurrences]
+    have hm (k : ℕ) : (b k && !a k) = false := by
+      cases hb : b k with
+      | false => rfl
+      | true => rw [h k hb]; rfl
+    simp only [hm,Bool.false_eq_true,↓reduceIte,sum_const_zero,mul_zero]
+  have ht : d.2.2 ≤ 0 := by
+    dsimp only [d,receiptChanges]
+    rw [scan_eq,Gap.optimum]
+    exact mul_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hp)
+      (sum_nonneg fun _ _ => by split <;> norm_num)
+  exact ⟨hz, ht, by rw [hz,sub_zero]; exact add_le_of_nonpos_right ht⟩
 
 end Receipts
 
@@ -177,6 +224,33 @@ theorem Pricing.mem (mode : Pricing) (v : BufferReview ℝ) (m g : ℝ)
   | frozen => exact Or.inr ⟨(1 + v.additional) * v.flow, rfl⟩
   | ceiling => exact (ceiling_greatest v m g hm ha).1
 
+private theorem clipped_margin {m : ℝ} (hm : 0 ≤ m) (x d : ℝ) :
+    (if 0 < receiptSignal m (x+d) ↔ 0 < receiptSignal m x then (0 : ℝ)
+      else |receiptSignal m (x+d)|) =
+      min m (max 0 ((if 0 < x then -d else d) - |x|)) := by
+  change (if 0 < max (-m) (min m (x+d)) ↔ 0 < max (-m) (min m x) then (0 : ℝ)
+    else |max (-m) (min m (x+d))|) = _
+  rcases hm.eq_or_lt with hz|hp
+  · rw [← hz,neg_zero,max_eq_left (min_le_left ..),max_eq_left (min_le_left ..),
+      ite_eq_left Iff.rfl,min_eq_left (le_max_left ..)]
+  simp only [lt_max_iff,not_lt.mpr (neg_nonpos.mpr hm),false_or,lt_min_iff,hp,true_and]
+  by_cases hx : 0 < x
+  · rw [ite_eq_left hx,abs_of_pos hx,show -d - x = -(x+d) by abel]
+    by_cases hy : 0 < x+d
+    · rw [ite_eq_left (iff_of_true hy hx),max_eq_left (neg_nonpos.mpr hy.le),min_eq_right hm]
+    have hn := le_of_not_gt hy
+    rw [ite_eq_right (fun h => hy (h.mpr hx)),min_eq_right (hn.trans hm),
+      abs_of_nonpos (max_le (neg_nonpos.mpr hm) hn),max_eq_right (neg_nonneg.mpr hn)]
+    rcases le_total (-m) (x+d) with h|h
+    · rw [max_eq_right h,min_eq_right (neg_le.mp h)]
+    rw [max_eq_left h,neg_neg,min_eq_left (le_neg.mpr h)]
+  rw [ite_eq_right hx,abs_of_nonpos (le_of_not_gt hx),sub_neg_eq_add,add_comm d x]
+  by_cases hy : 0 < x+d
+  · have hg := lt_min hp hy
+    rw [ite_eq_right (fun h => hx (h.mp hy)),max_eq_right ((neg_nonpos.mpr hm).trans hg.le),
+      abs_of_pos hg,max_eq_right hy.le]
+  rw [ite_eq_left (iff_of_false hy hx),max_eq_left (le_of_not_gt hy),min_eq_right hm]
+
 end Reconsideration
 
 section Prices
@@ -247,7 +321,44 @@ theorem gain_eq (hs : 0 ≤ p.weights.sync) :
   rw [sum_add_distrib,add_div,← h]
   abel
 
+/-- Total added service less lost service plus the signed timing
+change on shared blocks. The two denominators normalize the round
+length and speaker count independently, including empty sets. -/
+def serviceValue : ℝ :=
+  let x := receiptPrice cfg p st.lastTarget
+  (∑ r, let d := receiptChanges (x ((i) r)) (x ((j) r)) (a r ((i) r)) (a r ((j) r)) n
+        (d.1 - d.2.1 + d.2.2) / ((max 1 n : ℕ) : ℝ)) / ((max 1 R : ℕ) : ℝ)
+
+/-- Switching, synchronization, timing outside the miss credit and
+rounding remain in the first term, even if no callback can help. -/
+theorem gain_split (hs : 0 ≤ p.weights.sync) :
+    receiptGain cfg p old st a n =
+      receiptGain cfg p old st (fun _ _ _ => true) n + serviceValue cfg p old st a n := by
+  rw [gain_eq cfg p old st a n hs, gain_eq cfg p old st _ n hs, serviceValue,
+    add_assoc,← add_div,← sum_add_distrib]
+  congr 2
+  apply sum_congr rfl
+  intro r _
+  dsimp only [blockPrice]
+  rw [← sub_div,← sub_div,← add_div,changes_eq]
+
 end Prices
+
+private theorem held_set {Ω : Type} [MeasurableSpace Ω] {l : Ω → List (ℕ × ℕ)}
+    (hl : Measurable l) (n : ℕ) : MeasurableSet {p | frameHeld (l p) n} := by
+  let step := fun (u : Bool) (x : ℕ × ℕ) => u || decide (x.1 ≤ n ∧ n < x.2)
+  have eq (xs : List (ℕ × ℕ)) (u : Bool) : xs.foldl step u = (u || frameHeld xs n) := by
+    induction xs generalizing u with
+    | nil => simp only [List.foldl_nil,frameHeld,List.any_nil,Bool.or_false]
+    | cons x xs ih =>
+      rw [List.foldl_cons, ih]
+      simp only [step,frameHeld,List.any_cons,Bool.or_assoc]
+  have hm : Measurable fun p => (l p).foldl step false :=
+    measurable_list_foldl (step := fun _ => step)
+      ((Measurable.of_discrete (f := Function.uncurry step)).comp
+        ((measurable_snd.comp measurable_fst).prodMk measurable_snd)) measurable_const hl
+  simp only [eq,Bool.false_or] at hm
+  exact (measurableSet_singleton true).preimage hm
 
 private theorem measurable_scan {Ω : Type} [MeasurableSpace Ω] {m : Ω → ℝ}
     {a : Ω → ℕ → Bool} (hm : Measurable m) (ha : ∀ k, MeasurableSet {p | a p k}) (n : ℕ) :
@@ -287,15 +398,274 @@ variable (b n : ℕ)
 local notation "F" => memory dep la c hk b
 local notation "kept" => retained dep la c (kn := kn) ∘ view dep la c hk b
 
-/-- For each speaker and grid point, test the successive source blocks
-after this handover against the first held copy, including repairs. -/
-def closed (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (j k : ℕ) : Bool :=
-  if ready dep la c kn b r k j p then false else true
+open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld
+  measurable_codedStates_of_world)
 
-private def correction (r : Fin R) (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
+local notation "W" => unifiedWorld dep
+local notation "S" => unifiedTightSolution dep la c kn
+
+/-- The pre-request cache with the receiver's clock and reference checks.
+A request that cannot serve even its final output has no eligible frames. -/
+def cache (p : UnifiedSpace H R) (r : Fin R) (q : ℕ) : List (ℕ × ℕ) :=
+  let w := (W) p
+  let h := dep.host r
+  let d := w.speaker r
+  let t := d.asked q
+  let st := tightHostStateAt dep la c kn w la h (requestStep dep la c hk p r q)
+  requestCache (cfg) (tp) h st ((w.clock h).read t) t (d.out ((q+1)*(cfg).outBlock r-1))
+
+private theorem cache_measurable (r : Fin R) (q : ℕ) :
+    Measurable fun p => cache dep la c hk p r q := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let h := dep.host r
+  have hw := unifiedWorld_measurableWorld dep
+  let st := fun p n => (S).states ((W) p) la n
+  have hs : Measurable (Function.uncurry st) := measurable_from_prod_countable_left fun i =>
+    measurable_codedStates_of_world hw (unifiedTightSolution_codedMeasurable dep la c kn) la i
+  have hv : Measurable fun p => (st p (requestStep dep la c hk p r q)).views h :=
+    (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
+      (hs.comp (measurable_id.prodMk (measurable_requestStep dep la c hk r q)))))
+  have ht := hw.asked r q
+  have hi := measurable_requestInputs (cfg) (tp) h ((measurable_tightState (cfg) (tp) h).comp hv)
+    ((hw.clock_read h).comp (measurable_id.prodMk ht))
+  have ha := measurableSet_lt ht (hw.out r ((q+1)*(cfg).outBlock r-1))
+  simp only [cache,requestCache,AlgScalar.lt,Bool.and_eq_true,decide_eq_true_eq]
+  exact Measurable.ite (((ha.inter ((measurableSet_singleton true).preimage hi.fst)).inter
+    ((measurableSet_singleton true).preimage hi.snd.fst)).inter
+    ((measurableSet_singleton true).preimage hi.snd.snd.fst)) hi.snd.snd.snd measurable_const
+
+omit [DecidableEq H] [Fintype H] pop in
+private theorem aligned_first {bs q a : ℕ} {l : List (ℕ × ℕ)}
+    (ha : AlignedSepHeld bs l) (hf : frameHeld l q) (hb : q / bs = a) :
+    frameHeld l (a*bs) := by
+  obtain ⟨iv,hi,h⟩ := List.any_eq_true.mp hf
+  obtain ⟨hl,hr⟩ := of_decide_eq_true h
+  refine List.any_eq_true.mpr ⟨iv,hi,decide_eq_true ?_⟩
+  rw [← hb]
+  refine ⟨?_,lt_of_le_of_lt (Nat.div_mul_le_self ..) hr⟩
+  exact (Nat.div_mul_cancel (ha.mem_props iv hi).1).ge.trans
+    (Nat.mul_le_mul_right bs (Nat.div_le_div_right hl))
+
+/-- Actual use of any frame in a resampling window witnesses the
+first frame of its whole capture block in the eligible request cache. -/
+theorem cache_of_play (p : UnifiedSpace H R) (r : Fin R) (i f : ℕ) {x : ℝ}
+    (hx : (S).plays ((W) p) la r i = some x)
+    (hf : |(f : ℝ) - x| < (la : ℕ)) :
+    frameHeld (cache dep la c hk p r ((((W) p).speaker r).blockOf i))
+      (f / (cfg).capBlock * (cfg).capBlock) := by
+  let w := (W) p
+  let d := w.speaker r
+  let q := d.blockOf i
+  let h := dep.host r
+  let m := requestStep dep la c hk p r q
+  let st := tightHostStateAt dep la c kn w la h m
+  let now := (w.clock h).read (d.asked q)
+  have hi : i ∈ d.block q := d.mem_blockOf i
+  simp only [commandPosition_played dep la c hk,callbackClosed,decide_eq_true_eq] at hx
+  split at hx
+  · contradiction
+  next he =>
+    have ht : d.asked q < d.out ((q+1)*(cfg).outBlock r-1) := by
+      have hu := List.mem_range'_1.mp hi
+      have ha := (d.first_strictMono (Nat.lt_succ_self q)).le
+      refine (lt_of_not_ge he).trans_le (d.out_strictMono.monotone ?_)
+      rw [outBlock_eq]
+      change i ≤ d.first (q+1) - 1
+      omega
+    rw [commandPosition_at_request dep la c hk p r hi] at hx
+    change Adaptive.playAt ((stepAsked (cfg) (tp) h st now r (d.block q) (d.reported q)).plays) i =
+      some x at hx
+    obtain ⟨hs,ref,read,target,hc,_,hg⟩ :=
+      stepAsked_mem_plays_guard _ _ _ _ _ _ _ _ (Adaptive.playAt_mem hx)
+    have heq := stepAsked_eq_foldPlayStep (cfg) (tp) h st now r (d.block q) (d.reported q)
+    dsimp only at heq
+    rw [hs,hc] at heq
+    cases hb : stepAskedFenceOk (cfg) (tp) h st now <;> rw [hb] at heq
+    · rw [heq.2] at hx
+      contradiction
+    have hcand : candPlayableK (max 1 (la : ℕ)) st.held x :=
+      (Bool.and_eq_true_iff.mp hg).1
+    rw [max_eq_right la.pos] at hcand
+    have hf' := (candPlayableK_window la.pos hcand).2 f hf
+    have hv := tightHeldInv_run dep la c hk p la (lt_of_le_of_lt (Nat.zero_le r.val) r.isLt) m
+    change frameHeld (requestCache (cfg) (tp) h st now (d.asked q)
+      (d.out ((q+1)*(cfg).outBlock r-1))) _
+    rw [requestCache,ite_eq_left (by
+      simp only [AlgScalar.lt,decide_eq_true ht,hs,hb,hc,Option.isSome_some,Bool.and_true])]
+    exact aligned_first (hv.held_aligned h) hf' rfl
+
+/-- Check authorization before this callback, including coded recovery.
+An equal-time receipt still needs the frame in the pre-request cache. -/
+def receivedBy (kn : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R) (k q : ℕ) : Prop :=
+  (blockReceipt dep la c kn ((W) p) r (b+1+k)).any fun t =>
+    AlgScalar.le t ((((W) p).speaker r).asked q)
+
+/-- Searching chronological requests from the first authorization
+cannot discard any request that satisfies the receiver checks. -/
+theorem receivedBy_of_cache (p : UnifiedSpace H R) (r : Fin R) (k q : ℕ)
+    (hc : frameHeld (cache dep la c hk p r q) ((b+1+k)*(cfg).capBlock)) :
+    receivedBy dep la c b kn p r k q := by
+  let i := requestStep dep la c hk p r q
+  let f := (b+1+k)*(cfg).capBlock
+  let held := fun n => f ∈ ((S).states ((W) p) la (n+1)).held (dep.host r)
+  have ht : (S).eventTime ((W) p) la i = (((W) p).speaker r).asked q := by
+    have he := (Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r q)).2
+    unfold CodedSolution.eventTime
+    rw [show earliest (((S).states ((W) p) la i).toState.key ((W) p))
+      ((S).states ((W) p) la i).toState.due = some (.asked r q) from he]
+    rfl
+  have hh : held i := by
+    dsimp only [cache,requestCache] at hc
+    split at hc
+    · have hinv := tightHeldInv_run dep la c hk p la (lt_of_le_of_lt (Nat.zero_le r.val) r.isLt) i
+      exact Adaptive.codedSolution_held_mono (S) ((W) p) la (dep.host r) (Nat.le_succ i)
+        (hinv.held_sound _ _ hc)
+    · contradiction
+  have ex : ∃ n, held n := ⟨i,hh⟩
+  dsimp only [receivedBy,blockReceipt]
+  rw [dite_eq_left ex,Option.any_some]
+  exact decide_eq_true (((S).eventTime_mono ((W) p) la (Nat.find_min' ex hh)).trans_eq ht)
+
+/-- On the issued path the block must meet the packet deadline and be
+in the receiver's cache at some eligible request in the remaining time.
+No assumption that the current admission decision lasts a whole round. -/
+def available (p : UnifiedSpace H R) (r : Fin R) (j k : ℕ) : Prop :=
+  let n := (b+1+k) * (cfg).capBlock
+  let w := (W) p
+  let level := gridPoint (max 1 kn.latGrid) kn.maxLat j
+  ready dep la c kn b r k j p ∧ ∃ q, receivedBy dep la c b kn p r k q ∧
+    frameHeld (cache dep la c hk p r q) n ∧
+    requestFits (cfg) (tp) r (w.source.capture n) ((w.speaker r).asked q) level
+
+/-- Equivalent to scanning the eligible pre-request caches. The actual
+simulator can start that scan at the first receipt. -/
+theorem available_iff (p : UnifiedSpace H R) (r : Fin R) (j k : ℕ) :
+    let n := (b+1+k) * (cfg).capBlock
+    let w := (W) p
+    let level := gridPoint (max 1 kn.latGrid) kn.maxLat j
+    available dep la c hk b p r j k ↔
+      ready dep la c kn b r k j p ∧ ∃ q, frameHeld (cache dep la c hk p r q) n ∧
+        requestFits (cfg) (tp) r (w.source.capture n) ((w.speaker r).asked q) level := by
+  intro n w level
+  constructor
+  · rintro ⟨hd,q,_,hc,hf⟩
+    exact ⟨hd,q,hc,hf⟩
+  rintro ⟨hd,q,hc,hf⟩
+  exact ⟨hd,q,receivedBy_of_cache dep la c hk b p r k q hc,hc,hf⟩
+
+/-- Any use of any frame of this capture block passes the new test
+whenever the receipt and its actual request meet their deadlines.
+Late use and a change of trajectory remain in the continuation error. -/
+theorem available_of_play (p : UnifiedSpace H R) (r : Fin R) (j k i f : ℕ) {x : ℝ}
+    (hx : (S).plays ((W) p) la r i = some x) (hf : |(f : ℝ) - x| < (la : ℕ))
+    (ha : f / (cfg).capBlock = b+1+k) (hd : ready dep la c kn b r k j p)
+    (ht : requestFits (cfg) (tp) r (((W) p).source.capture ((b+1+k)*(cfg).capBlock))
+      ((((W) p).speaker r).asked ((((W) p).speaker r).blockOf i))
+      (gridPoint (max 1 kn.latGrid) kn.maxLat j)) :
+    available dep la c hk b p r j k := by
+  have h := cache_of_play dep la c hk p r i f hx hf
+  rw [ha] at h
+  exact (available_iff dep la c hk b p r j k).mpr ⟨hd,_,h,ht⟩
+
+theorem available_measurable (r : Fin R) (j k : ℕ) :
+    MeasurableSet {p | available dep la c hk b p r j k} := by
+  let n := (b+1+k) * (cfg).capBlock
+  have hw := unifiedWorld_measurableWorld dep
+  simp only [available_iff,Set.ofPred_and,Set.ofPred_exists]
+  refine (ready_measurable dep la c kn b r k j).inter (MeasurableSet.iUnion fun q =>
+    MeasurableSet.inter ?_ ?_)
+  · exact held_set (cache_measurable dep la c hk r q) n
+  · simp only [requestFits,AlgScalar.le,decide_eq_true_eq]
+    exact measurableSet_le (((((hw.asked r q).sub (hw.capture n)).add_const _).add_const _).add_const _)
+      measurable_const
+
+/-- The same cached request still qualifies at a later deadline. This
+monotonicity concerns the two tests on the original path. A sender
+intervention can change the path and is priced separately. -/
+theorem available_mono (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) {i j : ℕ} (h : i ≤ j) :
+    available dep la c hk b p r i k → available dep la c hk b p r j k := by
+  rintro ⟨hd,q,ht,hc,hf⟩
+  have hl := drain_grid_mono (tp) hk.maxLat_pos.le h
+  refine ⟨?_,q,ht,hc,?_⟩
+  · exact ready_mono dep la c kn b r k p hk.maxLat_pos.le h hd
+  · simp only [requestFits,AlgScalar.le,decide_eq_true_eq] at hf ⊢
+    exact hf.trans (add_le_add hl le_rfl)
+
+def closed (p : UnifiedSpace H R) (r : Fin R) (j k : ℕ) : Bool :=
+  if available dep la c hk b p r j k then false else true
+
+/-- A longer buffer earns credit only for newly eligible requests.
+In particular a speaker with no usable requests contributes no service
+gain even if its packet delivery improves at every single deadline. -/
+theorem longer_deadline (p : UnifiedSpace H R) (r : Fin R) {i j : ℕ} (h : i ≤ j) :
+    let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget
+    let f := closed dep la c hk b p r
+    let d := receiptChanges (x i) (x j) (f i) (f j) n
+    d.2.1 = 0 ∧ d.2.2 ≤ 0 ∧ d.1 - d.2.1 + d.2.2 ≤ d.1 := by
+  apply changes_longer
+  · intro k
+    simp only [closed,ite_eq_right_iff,Bool.false_eq_true,imp_false]
+    exact mt (available_mono dep la c hk b p r k h)
+  · exact mul_le_mul_of_nonneg_left
+      (gridShare_antitone (cfg) (tp) _ hk.maxLat_pos h)
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+
+def correction (r : Fin R) (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
   let u := (kept) p
   let row := speakerMissFactor (cfg) (tp) u.2.edges u.2.lastTarget r (decisionStats (tp) u.1 u.2 r)
-  receiptAdjustment (cfg) (tp) u.2.lastTarget j (row.getD j s1) (closed dep la c b kn p r j) n
+  receiptAdjustment (cfg) (tp) u.2.lastTarget j (row.getD j s1) (closed dep la c hk b p r j) n
+
+/-- The blocked row of the *implemented* sender predicts all misses.
+Its replay error is exactly the net value of the requests that become
+eligible, even if the original synchronization estimate is replaced
+partway through the round. Timely packets on their own cost no error. -/
+theorem blocked_correction (r : Fin R) (p : UnifiedSpace H R) {j : ℕ}
+    (hj : j ≤ max 1 kn.latGrid) (hn : 0 < n)
+    (hb : coldSyncBlocked (cfg) (tp) ((kept) p).2.edges r
+      (decisionStats (tp) ((kept) p).1 ((kept) p).2 r)) :
+    let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget j
+    correction dep la c hk b n r p j =
+      -(receiptScan x (fun k => !(closed dep la c hk b p r j k)) n / (n : ℝ)) := by
+  intro x
+  have hs (a : ℕ → Bool) :
+      receiptScan x a n + receiptScan x (fun k => !a k) n = x * n := by
+    rw [← scan_full,scan_eq,scan_eq,scan_eq,Gap.optimum,Gap.optimum,Gap.optimum,← mul_add,
+      Gap.occurrences,Gap.occurrences,Gap.occurrences,← sum_add_distrib]
+    congr 1
+    apply sum_congr rfl
+    intro k _
+    cases a k <;> simp
+  let a := closed dep la c hk b p r j
+  let u := (kept) p
+  let stats := decisionStats (tp) u.1 u.2 r
+  have hr : (speakerMissRisk (cfg) (tp) u.2.edges r stats).getD j 1 = 1 := by
+    rw [speakerMissRisk,ite_eq_left hb,List.getD_eq_getElem?_getD,
+      List.getElem?_replicate,ite_eq_left (show j < max 1 (tp).knobs.latGrid + 1 from
+        Nat.lt_succ_of_le hj)]
+    rfl
+  change receiptScan x a n / ((max 1 n : ℕ) : ℝ) - (M) *
+    (speakerMissFactor (cfg) (tp) u.2.edges u.2.lastTarget r stats).getD j 1 = _
+  rw [speakerMissFactor_eq (cfg) (tp) u.2.edges u.2.lastTarget r stats hj,hr,one_mul,
+    max_eq_right hn]
+  change receiptScan x a n / (n : ℝ) - x = -(receiptScan x (fun k => !a k) n / (n : ℝ))
+  have he := congrArg (fun z : ℝ => z / (n : ℝ)) (hs a)
+  rw [add_div,mul_div_cancel_right₀ _ (Nat.cast_pos.mpr hn).ne'] at he
+  linarith only [he]
+
+/-- Average the changes at the two bins *actually tested*. When a
+speaker keeps its bin the terms cancel before averaging. -/
+def revision (p : UnifiedSpace H R) : ℝ :=
+  (∑ r, let f := correction dep la c hk b n r p
+        f (issuedBin dep la c hk b r p) - f (proposedBin dep la c hk b r p)) /
+      ((max 1 R : ℕ) : ℝ)
+
+theorem corrected_gain (p : UnifiedSpace H R) :
+    receiptGain (cfg) (tp) ((kept) p).1 ((kept) p).2 (closed dep la c hk b p) n =
+      Refill.pricedGain dep la c (kn := kn) ((kept) p) + revision dep la c hk b n p := by
+  exact congrArg (fun t : ℝ => Refill.pricedGain dep la c (kn := kn) ((kept) p) +
+    t / ((max 1 R : ℕ) : ℝ)) (fold_change (fun r => issuedBin dep la c hk b r p)
+      (fun r => proposedBin dep la c hk b r p) (fun r => correction dep la c hk b n r p))
 
 private theorem correction_measurable (r : Fin R) (j : ℕ) :
     Measurable fun p => correction dep la c hk b n r p j := by
@@ -304,9 +674,9 @@ private theorem correction_measurable (r : Fin R) (j : ℕ) :
   have hm : Measurable[(F)] (kept) := comap_measurable _
   have ho := hm.mono ((memory_le dep la c hk b).trans (history_le dep la c hk b)) le_rfl
   obtain ⟨hr,hs⟩ := measurable_timerEntry (cfg) (tp) r j
-  have ha (k : ℕ) : MeasurableSet {p | closed dep la c b kn p r j k} := by
+  have ha (k : ℕ) : MeasurableSet {p | closed dep la c hk b p r j k} := by
     simpa only [closed,ite_eq_right_iff,Bool.false_eq_true,imp_false,Set.compl_ofPred] using
-      (ready_measurable dep la c kn b r k j).compl
+      (available_measurable dep la c hk b r j k).compl
   have h := measurable_scan
     ((measurable_const (a := forecastMissPrice (cfg) (tp))).mul (hs.comp ho)) ha n
   exact (h.div_const _).sub (measurable_const.mul (hr.comp ho))
@@ -320,7 +690,7 @@ theorem posted_measurable :
 
 theorem gain_measurable :
     Measurable fun p => receiptGain (cfg) (tp) ((kept) p).1 ((kept) p).2
-      (closed dep la c b kn p) n := by
+      (closed dep la c hk b p) n := by
   have hu := (memory_le dep la c hk b).trans (history_le dep la c hk b)
   have ht (r : Fin R) := tests_observable dep la c hk b r
   have he := measurable_accumulate (i := issuedBin dep la c hk b) (j := proposedBin dep la c hk b)
@@ -370,8 +740,24 @@ forecast and allow only positive credit for the ceiling. -/
 def signal (p : UnifiedSpace H R) : ℝ :=
   if active dep la c hk b p then
     let u := (kept) p
-    mode.apply ((V) p) (M) (receiptGain (cfg) (tp) u.1 u.2 (closed dep la c b kn p) n)
+    mode.apply ((V) p) (M) (receiptGain (cfg) (tp) u.1 u.2 (closed dep la c hk b p) n)
   else 0
+
+/-- Decompose the actual signal before applying the switching rule
+and clipping. This is the input to the sender-memory projection. -/
+theorem signal_split (p : UnifiedSpace H R) :
+    signal dep la c hk mode b n p =
+      if active dep la c hk b p then
+        let u := (kept) p
+        mode.apply ((V) p) (M)
+          (receiptGain (cfg) (tp) u.1 u.2 (fun _ _ _ => true) n +
+            serviceValue (cfg) (tp) u.1 u.2 (closed dep la c hk b p) n)
+      else 0 := by
+  unfold signal
+  split
+  · dsimp only
+    rw [gain_split (cfg) (tp) _ _ _ n c.sync.coe_nonneg]
+  rfl
 
 /-- Apply the same valuation to the sender's own delivery forecast. -/
 def posted (p : UnifiedSpace H R) : ℝ :=
@@ -415,6 +801,25 @@ theorem posted_frozen (p : UnifiedSpace H R) :
     change max 0 (max (-(M)) (min (M) g)) = max 0 (min (M) g)
     rw [← max_assoc, max_eq_left (neg_nonpos.mpr (limit_nonneg dep c))]
   rw [min_eq_right (limit_nonneg dep c)]
+
+/-- In the replay bound on the sender's frozen review, only the
+adverse part of the receiver correction beyond the posted margin
+costs anything. A tie keeps the issued command. -/
+theorem review_margin (p : UnifiedSpace H R) :
+    wrongSign (signal dep la c hk .frozen b n) (posted dep la c hk .frozen b) p =
+      if active dep la c hk b p then
+        let x := ((V) p).gain (Refill.pricedGain dep la c (kn := kn) ((kept) p))
+        let d := revision dep la c hk b n p
+        min (M) (max 0 ((if 0 < x then -d else d) - |x|))
+      else 0 := by
+  unfold wrongSign signal posted
+  split
+  · dsimp only [Pricing.apply,reviewSignal]
+    simp only [corrected_gain]
+    have h (v : BufferReview ℝ) (f d : ℝ) : v.gain (f+d) = v.gain f + d := add_right_comm ..
+    simp only [h]
+    exact clipped_margin (limit_nonneg dep c) _ _
+  exact ite_eq_left Iff.rfl
 
 theorem signal_mem : MemLp (signal dep la c hk mode b n) 2 unifiedMeasure := by
   have hu := (memory_le dep la c hk b).trans (history_le dep la c hk b)
@@ -517,8 +922,8 @@ theorem price_eq :
   rw [integral_const_mul,integral_congr_ae (read_eq dep la c hk mode n b)]
 
 /-- Bound the regret of the posted decision by a quantity observable
-from one transport replay per world. The upper bound also pays for
-hindsight about future receipts. -/
+from one receiver replay per world. The upper bound also pays for
+hindsight about future receipts and eligible requests. -/
 theorem sign_regret_le_replay :
     let observedGain := signal dep la c hk mode b n
     let q := response dep la c hk mode b n
@@ -608,7 +1013,7 @@ def possible (p : UnifiedSpace H R) : Set ℝ :=
   if active dep la c hk b p then
     let u := retained dep la c (kn := kn) (view dep la c hk b p)
     revisions (Review.reviewAt dep la c hk b p) (M)
-      (receiptGain (cfg) (tp) u.1 u.2 (closed dep la c b kn p) n)
+      (receiptGain (cfg) (tp) u.1 u.2 (closed dep la c hk b p) n)
   else {0}
 
 private theorem possible_greatest (p : UnifiedSpace H R) :
@@ -620,7 +1025,7 @@ private theorem possible_greatest (p : UnifiedSpace H R) :
 
 /-- Only the posterior expectation given the original sender memory
 may be used to assign credit. This class includes both the immediate
-and frozen forecasts repriced on actual receipts. -/
+and frozen forecasts repriced on actual receipts and eligible requests. -/
 def fromReceipts (q : Refill.Estimate dep la c hk) : Prop :=
   ∃ f : UnifiedSpace H R → ℝ, Integrable f unifiedMeasure ∧
     (∀ᵐ p ∂unifiedMeasure, f p ∈ possible dep la c hk n b p) ∧

@@ -25,6 +25,22 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : Nat}
 
+/-- Cache visible to a request that can still supply at least one
+output. Check the same clock, timestamp fence and capture reference as
+`stepAsked`. An empty result precludes service. A cached frame alone
+does not guarantee a feasible speed, position or resampling window. -/
+def requestCache [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (h : H) (st : AlgState H R K) (now asked lastOutput : K) : List (Nat × Nat) :=
+  if AlgScalar.lt asked lastOutput && syncIsFresh cfg p.knobs h st now &&
+      stepAskedFenceOk cfg p h st now && st.capRef.isSome then st.held else []
+
+/-- The packet deadline in `physicalDelay` already reserves one output
+block for the next request. Spend that reserve once when testing the
+actual callback. The packet still has to meet its earlier deadline. -/
+def requestFits (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (capture asked level : K) : Bool :=
+  AlgScalar.le (physicalDelay cfg p r capture asked) (sAdd level (cfg.outBlockDur r))
+
 /-- Miss price on the observed block deadlines. The order of closed
 slots and the state immediately before the window do not affect it. -/
 def receiptScan (m : K) (closed : Nat → Bool) (n : Nat) : K :=
@@ -60,6 +76,14 @@ def receiptGain [DecidableEq H] [BEq K] (cfg : AlgConfig H R K) (p : DerivedPara
         receiptAdjustment cfg p st.lastTarget k (row.getD k s1) (closed r k) n
       sAdd acc (sSub (change i) (change j))) s0
   sAdd g (sDiv add (AlgScalar.ofNat (max 1 R)))
+
+/-- Marginal service value relative to treating every block as unavailable.
+Prices are per block before averaging. The three entries separate service
+gained, service lost and the signed change in timing credit on shared service. -/
+def receiptChanges (issued proposed : K) (blocked nextBlocked : Nat → Bool) (n : Nat) : K × K × K :=
+  (receiptScan proposed (fun k => blocked k && !nextBlocked k) n,
+   receiptScan issued (fun k => nextBlocked k && !blocked k) n,
+   receiptScan (sSub proposed issued) (fun k => !blocked k && !nextBlocked k) n)
 
 /-- Retain both signs before conditioning. Excess beyond this cap
 remains in the comparison with the actual continuation. -/

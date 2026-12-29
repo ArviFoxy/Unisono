@@ -3251,35 +3251,91 @@ private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
   s!"largeProposal={isLargeStep p prev best} gridGain={gain} jumpThreshold={threshold} " ++
     s!"holdCharge={holdCharge threshold gain} jumpPrice={acceptedPrice threshold gain}"
 
-/-- The complete round on the original transport path. A missing
-receipt is still undecided until the later deadline has passed.
-An equal pair of bins cancels without consulting the transport. -/
+/-- Receiver evidence for replay only. Equal-time events use the cache
+as seen before the request, so a later packet at that time cannot help. -/
+private abbrev RequestLog := Array (Float × List (Nat × Nat))
+
+private def firstRequest (calls : RequestLog) (arrival : Float) (frame : Nat) : Option Float :=
+  Id.run do
+    let mut lo := 0
+    let mut hi := calls.size
+    while lo < hi do
+      let mid := (lo+hi)/2
+      if calls[mid]!.1 < arrival then lo := mid+1 else hi := mid
+    for i in [lo:calls.size] do
+      let (t,held) := calls[i]!
+      if frameHeld held frame then return some t
+    return none
+
+structure CallbackPrice where
+  gain : Float
+  unavailable : Float
+  added : Float
+  lost : Float
+  shared : Float
+
+private def CallbackPrice.report (x : CallbackPrice) : String :=
+  s!"callbackGain={x.gain} unavailableGain={x.unavailable} addedService={x.added} " ++
+    s!"lostService={x.lost} sharedTiming={x.shared}"
+
+/-- Both bins use one transport path and one sequence of receiver
+requests. The inner result stays unresolved if only the earlier packet
+deadline has expired. Equal bins need no future evidence. -/
 private def timerReceiptGain (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
-    (first : FirstReceipts) : Option Float := do
+    (first : FirstReceipts) (calls : Array RequestLog) : Option (Float × Option CallbackPrice) := do
   let next := st.capCount
   let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
   let prop := timerProposal cfg p old st
   let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
   let receipt := fun (r : Fin R) b => first[((cfg.host r).val,b)]?
+  let mut resolved := true
   for r in List.finRange R do
     let i := timerBin p r st.levels
     let j := timerBin p r prop
     if i != j then
       guard (next + n ≤ cap.starts.size)
+      let last := level (max i j)
       for b in [next:next+n] do
-        if (receipt r b).isNone then
-          guard (level (max i j) < physicalDelay cfg p r cap.starts[b]! limit)
+        let start := cap.starts[b]!
+        match receipt r b with
+        | none => guard (last < physicalDelay cfg p r start limit)
+        | some t =>
+          if physicalDelay cfg p r start t ≤ last && requestFits cfg p r start limit last &&
+              (firstRequest calls[r.val]! t (b*cfg.capBlock)).isNone then
+            resolved := false
   let closed := fun r j k =>
     !meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) (next+k) (level j)
-  return receiptGain cfg p old st closed n
+  let packet := receiptGain cfg p old st closed n
+  if !resolved then return (packet,none)
+  let rejected := fun r j k =>
+    let b := next+k
+    closed r j k || !((receipt r b).bind fun t =>
+      firstRequest calls[r.val]! t (b*cfg.capBlock)).any fun atT =>
+        requestFits cfg p r cap.starts[b]! atT (level j)
+  let gain := receiptGain cfg p old st rejected n
+  let base := receiptGain cfg p old st (fun _ _ _ => true) n
+  let price := receiptPrice cfg p st.lastTarget
+  let mut added := 0.0
+  let mut lost := 0.0
+  let mut shared := 0.0
+  for r in List.finRange R do
+    let i := timerBin p r st.levels
+    let j := timerBin p r prop
+    if i != j then
+      let (more,less,both) := receiptChanges (price i) (price j) (rejected r i) (rejected r j) n
+      added := added + more
+      lost := lost + less
+      shared := shared + both
+  let scale := (n * max 1 R).toFloat
+  return (packet,some ⟨gain,base,added/scale,lost/scale,shared/scale⟩)
 
 /-- Replay only. The receipt table is filled by the transport, including
 coded repairs. An unobserved receipt counts as late only after the
 later test has expired. The event loop stops strictly before limit. -/
 private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
-    (first : FirstReceipts) : Except String String := do
+    (first : FirstReceipts) (calls : Array RequestLog) : Except String String := do
   let next := st.capCount
   if next ≥ cap.starts.size then return " nextDelivery=unresolved"
   let prop := timerProposal cfg p old st
@@ -3301,7 +3357,7 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   -- window, fill its missing tail, or count an unresolved test as late.
   let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
   let pending := detail ++ s!" receiptBlocks={n} receiptGain=unresolved"
-  let some gain := timerReceiptGain cfg p old st limit cap first | return pending
+  let some (gain,adjusted) := timerReceiptGain cfg p old st limit cap first calls | return pending
   let review := bufferReview cfg p old st prop
   let m := p.weights.missed * cfg.rate
   let repriced := reviewSignal review m gain
@@ -3309,8 +3365,16 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   unless best.isFinite && repriced.isFinite && repriced ≤ best && best ≤ m do
     throw "Buffer review exceeded the feasible switching price"
   let signal := receiptSignal (p.weights.missed * cfg.rate) gain
-  return detail ++ s!" receiptBlocks={n} receiptGain={gain} receiptSignal={signal}" ++
+  let packet := detail ++ s!" receiptBlocks={n} receiptGain={gain} receiptSignal={signal}" ++
     s!" receiptOpportunity={max 0 signal} receiptReview={repriced} receiptCeiling={best}"
+  let some x := adjusted | return packet ++ " callbackGain=unresolved"
+  let frozen := reviewSignal review m x.gain
+  let ceiling := reviewCeiling review m x.gain
+  unless x.gain.isFinite && frozen.isFinite && ceiling.isFinite && frozen ≤ ceiling && ceiling ≤ m &&
+      0 ≤ x.added && 0 ≤ x.lost &&
+      (x.gain - (x.unavailable + x.added - x.lost + x.shared)).abs ≤ 1e-8*(1+m+x.gain.abs) do
+    throw "Callback prices disagree with the two deadline tests"
+  return packet ++ s!" {x.report} callbackReview={frozen} callbackCeiling={ceiling}"
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -4092,7 +4156,7 @@ structure Trial where
   fullTiming : List FullTiming
   accounts : List SpeakerAccount
   visit : Option DecisionVisit
-  receipt : Option Float
+  receipt : Option (Float × Option CallbackPrice)
   continuation : Option Measured
   continuationGaps : List OutputGaps
   commandSeconds : Float
@@ -4114,7 +4178,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let timingAudit := windows || replayTiming
   let mut visit : Option DecisionVisit := none
   let priceTimer := !takeProposal && (request matches some (.epoch _))
-  let mut receipt : FirstReceipts → Option Float := fun _ => none
+  let mut receipt : FirstReceipts → Array RequestLog → Option (Float × Option CallbackPrice) := fun _ _ => none
+  let mut calls : Array RequestLog := Array.replicate R #[]
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
   let mut packets : Originals := ∅
@@ -4127,7 +4192,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let stop := d.line.before w.stop
     (stop-outputSlots d.line w,stop)
   let mut decisions := #[]
-  let mut checks : Array (Nat × (FirstReceipts → Except String String)) := #[]
+  let mut checks : Array (Nat × (FirstReceipts → Array RequestLog → Except String String)) := #[]
   let mut commandSeconds := 0.0
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
@@ -4352,6 +4417,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- presentation times of the same capture boundary. Measure overlap with
       -- fresh-sync mutes, without feeding any physical times to the controller.
       let rx := states[h]
+      if priceTimer || (windows && traceLevels) then
+        let lastOutput := world.outs[r].line.time ((b+1)*bs-1)
+        let cache := requestCache cfg params h rx now t lastOutput
+        if !cache.isEmpty then calls := calls.modify r.val (·.push (t,cache))
       let mut fullRun := false
       let last := act.plays.getLast?.any (fun q => q.1 + 1 == (b+1)*bs)
       let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
@@ -4685,7 +4754,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     duringRise := duringRise + p.duringRise
     scores := scores.push score
   for (i,check) in checks do
-    decisions := decisions.set! i (decisions[i]! ++ (← check first))
+    decisions := decisions.set! i (decisions[i]! ++ (← check first calls))
   let result := scoreTrace world.cap.line world.target scores w offsets
   let (spread, delay, tracking) := result.readout
   if timingAudit then
@@ -4753,7 +4822,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
       physical.groups.map (·.scale (rate cfg.capBlock)), physical.rank.scale (rate cfg.capBlock)⟩,
-    arrival,0,[],accounts.reverse,visit,receipt first,none,[],
+    arrival,0,[],accounts.reverse,visit,receipt first calls,none,[],
     commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
@@ -5859,6 +5928,9 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
       receiptSignal (3 : Float) (-7) == -3 && receiptSignal (3 : Float) 2 == 2 &&
       receiptSignal (3 : Float) 7 == 3)
     "receipt totals depend on the number of missed blocks and respect clipping"
+  check (receiptChanges (5 : Float) 3 burst split 4 == (3,5,-2) &&
+    receiptChanges (5 : Float) 3 (fun _ => true) (fun _ => true) 4 == (0,0,0))
+    "one added, one lost and one shared block change the gain, a jointly blocked block cannot"
   let prices : EvalWeights Float := ⟨0,0,0,0,2⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3))
@@ -6563,6 +6635,24 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
     !(syncInfoFor gate small 1 (gate.fenceAge+1)).ready &&
     !(syncInfoFor gate (send (3*gate.syncBudget) (4*gate.syncBudget)) 1 0).ready)
     "older peer commands can overlap even the unique shortest remote, and stale offers expire"
+  let frame := cfg.capBlock
+  let rx := { small with
+    held := [(frame,2*frame)], capRef := some (frame,0,0)
+    sync := some (syncInfoFor gate small 1 0), pongFence := some (0,0,0) }
+  let cache (s : AlgState (Fin 3) 2 Float) := requestCache cfg gate 1 s 0 0 1
+  check (frameHeld (cache rx) frame && (cache { rx with sync := none }).isEmpty &&
+    (cache { rx with syncRxTime := 1 }).isEmpty && (cache { rx with pongFence := none }).isEmpty &&
+    (cache { rx with capRef := none }).isEmpty && (requestCache cfg gate 1 rx 0 0 0).isEmpty)
+    "a cached packet needs a fresh clock, fence, reference and at least one timely output"
+  let callbacks : RequestLog := #[(0,rx.held),(1,[(0,frame)]),(2,rx.held)]
+  check (firstRequest callbacks 0 frame == some 0 && firstRequest callbacks 1 frame == some 2 &&
+    firstRequest callbacks 2 frame == some 2 && (firstRequest callbacks 3 frame).isNone &&
+    (firstRequest #[] 0 frame).isNone && (firstRequest callbacks 0 (2*frame)).isNone)
+    "look past an evicted block until a new eligible request, respecting event order"
+  let level := physicalDelay cfg gate 0 0 0
+  check (requestFits cfg gate 0 0 0 level &&
+      !(requestFits cfg gate 0 0 (2 * cfg.outBlockDur 0) level))
+    "the callback may spend the single request block already in the packet margin"
   let bad := [(1,{ edge with minRtt := over })]
   let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0 } }
   let heard := recordDelay kn empty 0.01
@@ -8872,11 +8962,18 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
             let ceiling := reviewCeiling review m pred
             let receipt := match t.receipt with
               | none => "receiptGain=unresolved"
-              | some g =>
+              | some (g,adjusted) =>
                 let best := reviewCeiling review m g
                 let residual := max 0 (clipped t - exposure * max 0 best)
-                s!"receiptGain={g} receiptReview={reviewSignal review m g} receiptCeiling={best} " ++
-                  s!"minReviewShortfallPerSec={residual}"
+                let packet := s!"receiptGain={g} receiptReview={reviewSignal review m g} " ++
+                  s!"receiptCeiling={best} minReviewShortfallPerSec={residual}"
+                match adjusted with
+                | none => packet ++ " callbackGain=unresolved"
+                | some x =>
+                  let top := reviewCeiling review m x.gain
+                  let gap := max 0 (clipped t - exposure * max 0 top)
+                  packet ++ s!" {x.report} callbackReview={reviewSignal review m x.gain} " ++
+                    s!"callbackCeiling={top} minCallbackShortfallPerSec={gap}"
             s!"{alternative} issued={issued} proposed={proposed} predictedPerSpeakerSec={pred} " ++
               s!"marginPerSpeakerSec={margin} reviewFlow={review.flow} reviewSurvival={review.survive} " ++
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++

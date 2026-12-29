@@ -3395,6 +3395,77 @@ theorem measurable_delayFields (cfg : AlgConfig H R ℝ) (h : H) (r : Fin R) :
       measurable_algState_g4.fst
 
 omit [Countable H] [DiscreteMeasurableSpace H] in
+private theorem measurable_stepAskedFenceOk (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    {st : β → AlgState H R ℝ} {now : β → ℝ} (hst : Measurable st) (hnow : Measurable now) :
+    Measurable fun x => stepAskedFenceOk cfg p h (st x) (now x) := by
+  have hg1 := measurable_algState_g1.comp hst
+  have hg4 := measurable_algState_g4.comp hst
+  let fenFn : β → Bool := fun q =>
+    if h = cfg.sender then true
+    else (st q).pongFence.elim false fun pf => (st q).capRef.elim false fun cr =>
+      (st q).sync.elim false fun info =>
+        AlgScalar.le pf.2.2 (now q)
+          && AlgScalar.le (sSub (now q) pf.2.2) p.fenceAge
+          && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
+          && AlgScalar.le (sSub pf.2.1 info.refTime) p.fenceAge
+          && AlgScalar.le (sSub info.refTime pf.2.1) p.fenceAge
+  have hfen : Measurable fenFn := by
+    dsimp only [fenFn]
+    by_cases hs : h = cfg.sender
+    · simp only [hs, ↓reduceIte]; exact measurable_const
+    · simp only [hs, ↓reduceIte]
+      refine measurable_opt_elim (measurable_const (a := false)) ?_ hg4.snd.fst
+      refine measurable_opt_elim (measurable_const (a := false)) ?_ (hg4.fst.comp measurable_fst)
+      refine measurable_opt_elim (measurable_const (a := false)) ?_
+        (hg1.snd.snd.snd.snd.fst.comp (measurable_fst.comp measurable_fst))
+      have hnow3 : Measurable fun z : ((β × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          now z.1.1.1 := hnow.comp (measurable_fst.comp (measurable_fst.comp measurable_fst))
+      have ht4_3 : Measurable fun z : ((β × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.1.2.2.2 :=
+        measurable_snd.comp (measurable_snd.comp (measurable_snd.comp
+          (measurable_fst.comp measurable_fst)))
+      have ht3_3 : Measurable fun z : ((β × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.1.2.2.1 :=
+        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
+          (measurable_fst.comp measurable_fst)))
+      have href3 : Measurable fun z : ((β × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.1.2.2.1 :=
+        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
+      have hirt3 : Measurable fun z : ((β × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
+          z.2.refTime :=
+        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
+      exact measurable_bool_and
+        (measurable_bool_and
+          (measurable_bool_and
+            (measurable_bool_and
+              (measurable_sLe ht4_3 hnow3)
+              (measurable_sLe (hnow3.sub ht4_3) (measurable_const (a := p.fenceAge))))
+            (measurable_sLe (ht3_3.sub href3)
+              (measurable_const (a := sAdd p.knobs.maxLat p.knobs.syncWin))))
+          (measurable_sLe (ht3_3.sub hirt3)
+            (measurable_const (a := p.fenceAge))))
+        (measurable_sLe (hirt3.sub ht3_3)
+          (measurable_const (a := p.fenceAge)))
+  convert hfen using 1
+  funext x
+  unfold stepAskedFenceOk
+  by_cases hh : h = cfg.sender
+  · simp only [fenFn,hh,↓reduceIte]
+  simp only [fenFn,hh,↓reduceIte]
+  cases (st x).pongFence <;> cases (st x).capRef <;> cases (st x).sync <;> rfl
+
+omit [Countable H] [DiscreteMeasurableSpace H] in
+/-- Receiver inputs shared by callback eligibility and the actual playback loop. -/
+theorem measurable_requestInputs (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    {st : β → AlgState H R ℝ} {now : β → ℝ} (hst : Measurable st) (hnow : Measurable now) :
+    Measurable fun x => (syncIsFresh cfg p.knobs h (st x) (now x),
+      stepAskedFenceOk cfg p h (st x) (now x), (st x).capRef.isSome, (st x).held) :=
+  (measurable_syncIsFresh cfg p.knobs h hst hnow).prodMk
+    ((measurable_stepAskedFenceOk cfg p h hst hnow).prodMk
+      ((measurable_option_isSome (measurable_algState_g4.comp hst).fst).prodMk
+        (measurable_algState_g3.comp hst).snd.snd.snd.snd.snd))
+
+omit [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × Fin R × List ℕ × ℝ =>
       stepAsked cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2.1 q.2.2.2.2 := by
@@ -3462,52 +3533,8 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   have horig1 : Measurable orig1Fn := measurable_snd.comp hupd
   let frFn : Q → Bool := fun q => syncIsFresh cfg p.knobs h q.1 q.2.1
   have hfr : Measurable frFn := measurable_syncIsFresh cfg p.knobs h hst hnow
-  let fenFn : Q → Bool := fun q =>
-    if h = cfg.sender then true
-    else q.1.pongFence.elim false fun pf => q.1.capRef.elim false fun cr =>
-      q.1.sync.elim false fun info =>
-        AlgScalar.le pf.2.2 q.2.1
-          && AlgScalar.le (sSub q.2.1 pf.2.2) p.fenceAge
-          && AlgScalar.le (sSub pf.2.1 cr.2.1) (sAdd p.knobs.maxLat p.knobs.syncWin)
-          && AlgScalar.le (sSub pf.2.1 info.refTime) p.fenceAge
-          && AlgScalar.le (sSub info.refTime pf.2.1) p.fenceAge
-  have hfen : Measurable fenFn := by
-    dsimp only [fenFn]
-    by_cases hs : h = cfg.sender
-    · simp only [hs, ↓reduceIte]; exact measurable_const
-    · simp only [hs, ↓reduceIte]
-      refine measurable_opt_elim (measurable_const (a := false)) ?_ hg4.snd.fst
-      refine measurable_opt_elim (measurable_const (a := false)) ?_ (hg4.fst.comp measurable_fst)
-      refine measurable_opt_elim (measurable_const (a := false)) ?_
-        (hg1.snd.snd.snd.snd.fst.comp (measurable_fst.comp measurable_fst))
-      have hnow3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
-          z.1.1.1.2.1 := hnow.comp (measurable_fst.comp (measurable_fst.comp measurable_fst))
-      have ht4_3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
-          z.1.1.2.2.2 :=
-        measurable_snd.comp (measurable_snd.comp (measurable_snd.comp
-          (measurable_fst.comp measurable_fst)))
-      have ht3_3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
-          z.1.1.2.2.1 :=
-        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp
-          (measurable_fst.comp measurable_fst)))
-      have href3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
-          z.1.2.2.1 :=
-        measurable_fst.comp (measurable_snd.comp (measurable_snd.comp measurable_fst))
-      have hirt3 : Measurable fun z : ((Q × (ℝ × ℝ × ℝ)) × (ℕ × ℝ × ℝ)) × AlgSyncInfo R ℝ =>
-          z.2.refTime :=
-        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
-      exact measurable_bool_and
-        (measurable_bool_and
-          (measurable_bool_and
-            (measurable_bool_and
-              (measurable_sLe ht4_3 hnow3)
-              (measurable_sLe (hnow3.sub ht4_3) (measurable_const (a := p.fenceAge))))
-            (measurable_sLe (ht3_3.sub href3)
-              (measurable_const (a := sAdd p.knobs.maxLat p.knobs.syncWin))))
-          (measurable_sLe (ht3_3.sub hirt3)
-            (measurable_const (a := p.fenceAge))))
-        (measurable_sLe (hirt3.sub ht3_3)
-          (measurable_const (a := p.fenceAge)))
+  let fenFn : Q → Bool := fun q => stepAskedFenceOk cfg p h q.1 q.2.1
+  have hfen : Measurable fenFn := measurable_stepAskedFenceOk cfg p h hst hnow
   let initLFn : Q → Option (PlayMemory ℝ) := fun q => assocGet q.1.lastPlayed q.2.2.1 none
   have hinitL : Measurable initLFn :=
     measurable_assocGet hg5.snd.snd.snd.fst hr (measurable_const (a := none))
@@ -3578,7 +3605,7 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
   convert measurable_algOutcome_mk hstOut (measurable_const (a := [])) (measurable_const (a := []))
     (measurable_list_reverse' (measurable_snd.comp hplayPair)) using 1
   funext ⟨st, now, r, outs, rep⟩
-  dsimp only [stepAsked, playPairFn, frFn, fenFn, initLFn, lvlOldFn, lvlNewFn, swFFn, spFn,
+  dsimp only [stepAsked, playPairFn, frFn, fenFn, stepAskedFenceOk, initLFn, lvlOldFn, lvlNewFn, swFFn, spFn,
     ring1Fn, orig1Fn, updFn, srFn, firstFn, bFn, ring0Fn, Function.comp_apply]
   generalize updateDevOrigin p.devWin (cfg.outBlockDur r) (assocGet st.outCount r 0)
       (sSub (safeOutReport cfg p.knobs r now rep)
@@ -3624,15 +3651,15 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
         cases p? <;> rfl
   · simp only [hs, ↓reduceIte]
     cases st.pongFence with
-    | none => simp only [Option.elim, Bool.not_false, Bool.or_true, ↓reduceIte]
+    | none => simp only [Bool.not_false, Bool.or_true, ↓reduceIte]
     | some pf =>
         rcases pf with ⟨t1, t3, t4⟩
         cases st.capRef with
-        | none => simp only [Option.elim, Bool.not_false, Bool.or_true, ↓reduceIte]
+        | none => simp only [Bool.not_false, Bool.or_true, ↓reduceIte]
         | some cr =>
             rcases cr with ⟨ref, refRead, tgtLat⟩
             cases hsy : st.sync with
-            | none => simp only [Option.elim, Bool.not_false, Bool.or_true, ↓reduceIte]
+            | none => simp only [Bool.not_false, Bool.or_true, ↓reduceIte]
             | some info =>
                 dsimp only [Option.elim]
                 refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)

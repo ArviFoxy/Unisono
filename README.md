@@ -727,29 +727,43 @@ Read `altPairRmsMs` together with `altPairSeconds` since synchronization
 is scored only where speakers play together.
 Include unchanged and absent decisions with zero gain in averages.
 
-To tell whether the sender misjudged delivery or the value of waiting,
-read these pairs in `EpochPrice`. They use weighted cost per speaker
-per second of one decision round.
+To see why a buffer change looked worthwhile, read across a row of
+`EpochPrice`. The unit is weighted cost saved per speaker per second
+of one decision round. Positive numbers favor the proposal.
 
-| Calculation | Predicted delivery | Actual receipts on the original run |
-| --- | --- | --- |
-| First round including the move | `predictedPerSpeakerSec` | `receiptGain` |
-| Include the frozen continuation | `reviewGain` | `receiptReview` |
-| Most favorable possible later value | `forecastCeiling` | `receiptCeiling` |
+| Calculation | Sender forecast | On-time packets | On-time packets and eligible audio requests |
+| --- | --- | --- | --- |
+| First round including the move | `predictedPerSpeakerSec` | `receiptGain` | `callbackGain` |
+| Include the frozen continuation | `reviewGain` | `receiptReview` | `callbackReview` |
+| Most favorable possible later value | `forecastCeiling` | `receiptCeiling` | `callbackCeiling` |
 
-The receipt comparison keeps both commands, the timing prices and the
-move charge fixed. It tests a complete round of blocks at both deadlines.
-A pending deadline or incomplete required round gives `receiptGain=unresolved`.
-The sender never sees this replay data. The two ceilings and `receiptReview`
-are clipped at the nominal miss price in both directions.
+Both replays keep the commands, timing prices and move charge fixed.
+A timely packet can still be useless. The speaker must have the block
+in its cache when it requests audio, pass the clock and timestamp checks,
+have a capture reference and still have time to play. The request may
+use the one block of time reserved in the packet deadline. These checks
+are necessary for use within those deadlines. Playback also needs a
+feasible position, speed and resampling window.
 
-A negative `receiptCeiling` means that even perfect knowledge of later
-values cannot make the proposal attractive under these switching rules.
-`minReviewShortfallPerSec` shows how much positive gain in the **whole
-scored window** remains unexplained after granting that maximum credit.
-It uses the clipped playback difference. It can include a later missed
-opportunity, so do not add gains from separate interventions on the same
-draw. The [timer comparison](docs/theorems.md#pricing-the-option-to-wait)
+```text
+callbackGain = unavailableGain + addedService − lostService + sharedTiming
+```
+
+Start with the gain if neither command could use any block. Add the net
+value of newly available blocks, subtract the value lost, then account
+for the timing price change on blocks available to both. Each replay
+uses the original run. The sender never sees the future observations.
+An incomplete round or pending test can leave a result `unresolved`.
+
+A negative `callbackCeiling` means that even perfect knowledge of later
+values cannot justify the proposal within this comparison. The ceilings
+and the two replayed review values are clipped at the nominal miss price
+in both directions. `minCallbackShortfallPerSec` shows how much positive
+gain in the **whole scored window** remains unexplained after granting
+that maximum credit. `minReviewShortfallPerSec` uses packets alone.
+Both use the clipped playback difference. A later opportunity can count
+toward both interventions on one draw, so do not add their gains.
+The [timer comparison](docs/theorems.md#pricing-the-option-to-wait)
 accounts for the opportunity to act later.
 
 Use `--price-rise N` to test a common delay increase, or
