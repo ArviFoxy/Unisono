@@ -349,23 +349,18 @@ private theorem count_step {x y u : ℝ} (hx : 0 ≤ x) (hxy : x < y)
   · push_cast
     linarith only [hu,Nat.floor_le hy]
 
-private theorem step_payment (mode : OutputCharge) {m d j u q : ℝ}
-    (hm : 0 ≤ m) (hu : u < 1) (hq : q ∈ Set.Icc 0 (mode.limit m d j u))
+private theorem crossing_payment (mode : OutputCharge) {m d j u q : ℝ}
+    (hu : u < 1) (hq : 0 ≤ q)
     (x y z : Option ℝ) (hs : ∀ t v, x = some t → y = some v →
       0 ≤ t ∧ t < v ∧ v - t - 1 ≤ u) :
     slotCost m d (billedStep mode.separatesSmooth j z.isSome) x.isSome y.isSome +
-      q * (assigned x y z.isSome).card + stepValue mode m d j u q y z ≤
-      mode.price m d j u q + stepValue mode m d j u q x y := by
-  have hf := cycle_feasible mode hm hq.2 x.isSome y.isSome z.isSome
-  unfold stepValue
+      q * (assigned x y z.isSome).card + rounding mode q x y ≤
+      slotCost m d (billedStep mode.separatesSmooth j z.isSome + extraStep mode u q z.isSome)
+        x.isSome y.isSome + rounding mode q y z := by
   have hr : 0 ≤ rounding mode q y z := by
     cases mode <;> cases y <;> cases z <;> first
     | exact le_rfl
-    | exact mul_nonneg hq.1 (sub_nonneg.mpr (Nat.le_ceil _))
-  suffices slotCost m d (billedStep mode.separatesSmooth j z.isSome) x.isSome y.isSome +
-      q * (assigned x y z.isSome).card + rounding mode q x y ≤
-      slotCost m d (billedStep mode.separatesSmooth j z.isSome + extraStep mode u q z.isSome)
-        x.isSome y.isSome + rounding mode q y z by linarith only [this,hf]
+    | exact mul_nonneg hq (sub_nonneg.mpr (Nat.le_ceil _))
   cases x with
   | none =>
     have hz : rounding mode q none y = 0 := by cases mode <;> rfl
@@ -379,8 +374,8 @@ private theorem step_payment (mode : OutputCharge) {m d j u q : ℝ}
       obtain ⟨ht,hv,hs'⟩ := hs t v rfl rfl
       obtain ⟨hp,ha⟩ := count_step ht hv hs' hu z.isSome
       have hp' : ((assigned (some t) (some v) z.isSome).card : ℝ) ≤ 2 := by exact_mod_cast hp
-      have h₂ := mul_le_mul_of_nonneg_left hp' hq.1
-      have h₃ := mul_le_mul_of_nonneg_left ha hq.1
+      have h₂ := mul_le_mul_of_nonneg_left hp' hq
+      have h₃ := mul_le_mul_of_nonneg_left ha hq
       cases mode with
       | uniform | restart =>
         simp only [slotCost,Option.isSome_some,ite_true,extraStep,rounding]
@@ -388,6 +383,185 @@ private theorem step_payment (mode : OutputCharge) {m d j u q : ℝ}
       | advance =>
         cases z <;> simp only [slotCost,Option.isSome_some,Option.isSome_none,ite_true,
           Bool.false_eq_true,ite_false,extraStep,rounding] at h₃ ⊢ <;> linarith only [h₃]
+
+private theorem step_payment (mode : OutputCharge) {m d j u q : ℝ}
+    (hm : 0 ≤ m) (hu : u < 1) (hq : q ∈ Set.Icc 0 (mode.limit m d j u))
+    (x y z : Option ℝ) (hs : ∀ t v, x = some t → y = some v →
+      0 ≤ t ∧ t < v ∧ v - t - 1 ≤ u) :
+    slotCost m d (billedStep mode.separatesSmooth j z.isSome) x.isSome y.isSome +
+      q * (assigned x y z.isSome).card + stepValue mode m d j u q y z ≤
+      mode.price m d j u q + stepValue mode m d j u q x y := by
+  have hf := cycle_feasible mode hm hq.2 x.isSome y.isSome z.isSome
+  unfold stepValue
+  have hr := crossing_payment mode (m := m) (d := d) (j := j) hu hq.1 x y z hs
+  linarith only [hr,hf]
+
+/-- The receiver can fund all continuing steps even at the speed limit.
+The frame comparison covers at least this much for a skipped frame. -/
+theorem runCredit_bounds {m d j u room slots stops : ℝ} (hm : 0 ≤ m)
+    (hu : 0 ≤ u) (hr : 0 ≤ room) :
+    let q := runCredit m d j u room slots stops
+    q ∈ Set.Icc 0 room ∧ (1+u)*q ≤ m := by
+  intro q
+  have hp : 0 < 1+u := by positivity
+  have hc : 0 ≤ min room (m/(1+u)) := le_min hr (div_nonneg hm hp.le)
+  have hv : q ∈ Set.Icc 0 (min room (m/(1+u))) := by
+    unfold q runCredit
+    dsimp only
+    split
+    · exact ⟨le_min hc (div_nonneg (le_max_left ..) (by change 0 ≤ 1+1+u; positivity)),
+        min_le_left ..⟩
+    · exact ⟨hc,le_rfl⟩
+  exact ⟨⟨hv.1,hv.2.trans (min_le_left ..)⟩,
+    by rw [mul_comm]; exact (le_div_iff₀ hp).mp (hv.2.trans (min_le_right ..))⟩
+
+/-- The least nonnegative surcharge covering an isolated play and
+a terminal pair once every slot has been given the mute allowance. -/
+theorem runBreakPrice_le_iff (m d j u q e : ℝ) :
+    runBreakPrice m d j u q ≤ e ↔
+    0 ≤ e ∧ d ≤ m + e ∧ d + j/3 + (2+u)*q ≤ 2*m + e := by
+  change max (max 0 (d-m)) (d+(j/(1+1+1)+(1+1+u)*q)-(m+m)) ≤ e ↔ _
+  norm_num [max_le_iff]
+  constructor
+  · rintro ⟨⟨h,hd⟩,hp⟩
+    exact ⟨h,by linarith only [hd],by linarith only [hp]⟩
+  · rintro ⟨h,hd,hp⟩
+    exact ⟨⟨h,by linarith only [hd]⟩,by linarith only [hp]⟩
+
+theorem slotDiscount_bounds {q : ℝ} (hq : 0 ≤ q) :
+    slotDiscount q ∈ Set.Icc 0 q := by
+  change q / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK ∈ Set.Icc 0 q
+  rw [maxClockLogRateK_eq]
+  have he := Real.one_le_exp (show 0 ≤ maxClockLogRate by unfold maxClockLogRate; norm_num)
+  exact ⟨by positivity, (div_le_self (by positivity) he).trans (div_le_self hq he)⟩
+
+private theorem hinge_price {a b s v z cap x : ℝ} (hs : 0 < s)
+    (hv : 0 ≤ v) (hz : 0 ≤ z) (hx : x ∈ Set.Icc 0 cap) :
+    let q := if v < s*z then min cap (max 0 (a-b)/s) else cap
+    z * max a (b + s*q) - v*q ≤ z * max a (b + s*x) - v*x := by
+  intro q
+  have ha := le_max_left a (b+s*x)
+  have hb := le_max_right a (b+s*x)
+  by_cases h : v < s*z
+  · have eq : q = min cap (max 0 (a-b)/s) := ite_eq_left h
+    rcases lt_or_ge q x with hq | hq
+    · have he : q = max 0 (a-b)/s := eq.trans (min_eq_right
+        (le_of_not_gt fun hlt => hq.not_ge ((eq.trans (min_eq_left hlt.le)).symm ▸ hx.2)))
+      have hl : a ≤ b+s*q := by
+        have ht := (le_max_right 0 (a-b)).trans ((div_le_iff₀ hs).mp he.ge)
+        linarith only [ht]
+      rw [max_eq_right hl]
+      linarith only [mul_le_mul_of_nonneg_left hb hz,
+        mul_le_mul_of_nonneg_right h.le (sub_nonneg.mpr hq.le)]
+    have ht : q ≤ max 0 (a-b)/s := eq.le.trans (min_le_right ..)
+    have hl : max a (b+s*q) ≤ max a (b+s*x) := by
+      refine max_le ha ?_
+      have hd := (le_div_iff₀ hs).mp ht
+      rcases max_choice 0 (a-b) with he | he <;> rw [he] at hd
+      · linarith only [hd,hb,mul_nonneg hs.le hx.1]
+      · linarith only [hd,ha]
+    exact sub_le_sub (mul_le_mul_of_nonneg_left hl hz) (mul_le_mul_of_nonneg_left hq hv)
+  have he : x ≤ q := by simpa only [q,ite_eq_right h] using hx.2
+  have ht : max a (b+s*q) ≤ max a (b+s*x) + s*(q-x) :=
+    max_le (le_add_of_le_of_nonneg ha (mul_nonneg hs.le (sub_nonneg.mpr he)))
+      (by linarith only [hb])
+  linarith only [mul_le_mul_of_nonneg_left ht hz,
+    mul_le_mul_of_nonneg_right (not_lt.mp h) (sub_nonneg.mpr he)]
+
+/-- Lowest joint slot and break charge among credits backed by both
+the frame budget and the speed limit, with the same break-rate bound.
+This only minimizes the allowance in deliveredOutputRate. -/
+theorem runCredit_minimizes {m d j u room slots stops x : ℝ}
+    (hu : 0 ≤ u) (hv : 0 ≤ slots) (hz : 0 ≤ stops)
+    (hx : x ∈ Set.Icc 0 room) (hs : (1+u)*x ≤ m) :
+    let q := runCredit m d j u room slots stops
+    slots * (m - slotDiscount q) + stops * runBreakPrice m d j u q ≤
+    slots * (m - slotDiscount x) + stops * runBreakPrice m d j u x := by
+  let a := max 0 (d-m)
+  let b := d+j/3-2*m
+  let v := slots * slotDiscount (1:ℝ)
+  have eq (t : ℝ) : runBreakPrice m d j u t = max a (b + (2+u)*t) := by
+    change max a (d+(j/(1+1+1)+(1+1+u)*t)-(m+m)) = _
+    unfold b
+    congr 1
+    ring
+  have hs' : x ≤ m/(1+u) :=
+    (le_div_iff₀ (by positivity : 0 < 1+u)).mpr ((mul_comm _ _).le.trans hs)
+  have h := hinge_price (a := a) (b := b) (s := 2+u) (by positivity)
+    (mul_nonneg hv (slotDiscount_bounds zero_le_one).1) hz
+    (show x ∈ Set.Icc 0 (min room (m/(1+u))) from ⟨hx.1,le_min hx.2 hs'⟩)
+  have hk : a-b = max m (m+m-d) - j/3 := by
+    unfold a b
+    rw [← max_sub_sub_right,← max_sub_sub_right]
+    rw [max_comm]
+    congr 1 <;> ring
+  have ht : AlgScalar.lt (sMul slots (slotDiscount s1))
+      (sMul (sAdd (sAdd s1 s1) u) stops) = true ↔ v < (2+u)*stops := by
+    change decide (v < (1+1+u)*stops) = true ↔ _
+    rw [decide_eq_true_iff]
+    norm_num
+  have he : runCredit m d j u room slots stops = if v < (2+u)*stops then
+      min (min room (m/(1+u))) (max 0 (a-b)/(2+u)) else min room (m/(1+u)) := by
+    unfold runCredit
+    dsimp only
+    simp only [ht,hk]
+    change (if v < (2+u)*stops then min (min room (m/(1+u)))
+      (max 0 (max m (m+m-d)-j/(1+1+1))/(1+1+u)) else min room (m/(1+u))) = _
+    norm_num
+  have disc (t : ℝ) : slots * (m - slotDiscount t) = slots*m - v*t := by
+    change slots * (m - t / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK) =
+      slots*m - slots * (1 / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK)*t
+    ring
+  dsimp only at h ⊢
+  rw [disc,disc,eq,eq,he]
+  linarith only [h]
+
+/-- Charge a terminal step at the following break. An unfinished
+prefix can leave at most one such fee and one rounding credit. -/
+private def terminalFee (m j u q : ℝ) : ℝ := max 0 (j/3 + (2+u)*q - m)
+
+private def runDebt (m j u q : ℝ) (x y : Option ℝ) : ℝ :=
+  rounding .advance q x y + if x.isSome ∧ y = none then terminalFee m j u q else 0
+
+private theorem runDebt_bounds {m j u q : ℝ} (hq : 0 ≤ q)
+    (x y : Option ℝ) (hx : ∀ t, x = some t → 0 ≤ t) :
+    runDebt m j u q x y ∈ Set.Icc 0 (q + terminalFee m j u q) := by
+  have hf : 0 ≤ terminalFee m j u q := le_max_left ..
+  refine ⟨add_nonneg ?_ (by split <;> first | exact hf | exact le_rfl),
+    add_le_add ?_ (by split <;> first | exact le_rfl | exact hf)⟩
+  · cases x <;> cases y <;> first
+    | exact le_rfl
+    | exact mul_nonneg hq (sub_nonneg.mpr (Nat.le_ceil _))
+  cases x with
+  | none => exact hq
+  | some t =>
+    cases y with
+    | none => exact hq
+    | some _ =>
+      exact mul_le_of_le_one_right hq (sub_le_iff_le_add'.mpr (Nat.ceil_lt_add_one (hx t rfl)).le)
+
+private theorem delivered_payment {m d j u q : ℝ} (hu : u < 1)
+    (hq : 0 ≤ q) (hc : (1+u)*q ≤ m) (x y z : Option ℝ)
+    (hs : ∀ t v, x = some t → y = some v → 0 ≤ t ∧ t < v ∧ v - t - 1 ≤ u) :
+    slotCost m d (billedStep true j z.isSome) x.isSome y.isSome +
+      q * (assigned x y z.isSome).card + runDebt m j u q x y ≤
+    m + runBreakPrice m d j u q * (if x.isSome ∧ y = none then 1 else 0) +
+      runDebt m j u q y z := by
+  have hv := crossing_payment .advance (m := m) (d := d) (j := j) hu hq x y z hs
+  let e := runBreakPrice m d j u q
+  obtain ⟨_,hd,hp⟩ := (runBreakPrice_le_iff m d j u q e).mp le_rfl
+  have hf : 0 ≤ terminalFee m j u q := le_max_left ..
+  have hl : j/3 + (2+u)*q - m ≤ terminalFee m j u q := le_max_right ..
+  have he : terminalFee m j u q ≤ m + e - d :=
+    max_le (by linarith only [hd]) (by linarith only [hp])
+  unfold runDebt
+  rw [← add_assoc]
+  refine (add_le_add hv le_rfl).trans ?_
+  cases x <;> cases y <;> cases z <;>
+    simp only [OutputCharge.separatesSmooth,slotCost,billedStep,extraStep,
+      Option.isSome_some,Option.isSome_none,reduceCtorEq,
+      Bool.false_eq_true,ite_true,ite_false,true_and,false_and,mul_one,mul_zero] <;>
+    linarith only [hf,hl,he,hc]
 
 private theorem unplayed_mono (f : ℕ → Option ℝ) {i j : ℕ} (h : i ≤ j) :
     neverPlayed f i ≤ neverPlayed f j :=
@@ -789,14 +963,6 @@ private theorem old_frames_le (T : Time) {N : ℕ}
     have ha := adjacent dep la c hk p r hx hy
     exact ⟨ha.2.1,by linarith only [ha.2.2,hk.speedBound_lt_one]⟩)
   exact_mod_cast hc
-
-omit pop in
-theorem slotDiscount_bounds {q : ℝ} (hq : 0 ≤ q) :
-    slotDiscount q ∈ Set.Icc 0 q := by
-  change q / Real.exp maxClockLogRateK / Real.exp maxClockLogRateK ∈ Set.Icc 0 q
-  rw [maxClockLogRateK_eq]
-  have he := Real.one_le_exp (show 0 ≤ maxClockLogRate by unfold maxClockLogRate; norm_num)
-  exact ⟨by positivity, (div_le_self (by positivity) he).trans (div_le_self hq he)⟩
 
 omit pop in
 private theorem early_intersection {b e u δ q p a : ℝ}
@@ -1492,5 +1658,104 @@ theorem start_outputs_le (T : Time) {N : ℕ}
   exact he
 
 end Refresh
+
+section Delivered
+
+local notation "m" => (c.missed : ℝ)
+local notation "fee" q:max => runBreakPrice m c.discontinuities J kn.speedBound q
+local notation "lastFee" q:max => terminalFee m J kn.speedBound q
+
+include hk in
+private theorem delivered_sum {q : ℝ} (hq : 0 ≤ q) (hc : (1+kn.speedBound)*q ≤ m) (K : ℕ) :
+    (∑ k ∈ range K, outputBill c true (W) F r k) + q * crossings (F r) K ≤
+      m * cursor (F r) K + m * K + (fee q) *
+        (∑ k ∈ range K, (discontinuityAt (F r) k : ℝ)) + (q + lastFee q) := by
+  let h := fun k => runDebt m J kn.speedBound q (F r k) (F r (k+1))
+  have bounds (k : ℕ) : h k ∈ Set.Icc 0 (q + lastFee q) :=
+    runDebt_bounds hq _ _ (fun _ hx => (S).nonneg_of_plays (W) la hx)
+  suffices (∑ k ∈ range K, outputBill c true (W) F r k) + q * crossings (F r) K + h 0 ≤
+      m * cursor (F r) K + m * K + (fee q) *
+        (∑ k ∈ range K, (discontinuityAt (F r) k : ℝ)) + h K by
+    exact (le_add_of_nonneg_right (bounds 0).1).trans (this.trans (add_le_add le_rfl (bounds K).2))
+  induction K with
+  | zero =>
+    simp [crossings,cursor,lastPlayed,neverPlayed]
+  | succ k ih =>
+    have hs := delivered_payment (d := c.discontinuities) (j := J)
+      hk.speedBound_lt_one hq hc (F r k) (F r (k+1)) (F r (k+2))
+      (fun _ _ => adjacent dep la c hk p r)
+    have hd : (discontinuityAt (F r) k : ℝ) =
+        if (F r k).isSome ∧ F r (k+1) = none then 1 else 0 := by
+      rw [unifiedTightSolution_discontinuityAt_eq_some_none dep la c hk]
+      split <;> simp only [Nat.cast_one,Nat.cast_zero]
+    rw [← hd] at hs
+    unfold crossings at ih ⊢
+    rw [sum_range_succ,sum_range_succ,sum_range_succ,Nat.cast_add,Nat.cast_succ]
+    unfold h at ih ⊢
+    linarith only [ih,hs,outputBill_le dep la c hk p r true k]
+
+variable (kn) in
+/-- At the horizon, one terminal step and one unfinished rounded
+crossing may still be unpaid. The source drain is also finite. -/
+def runBoundary (q : ℝ) : ℝ :=
+  q + max 0 (J / 3 + (2+kn.speedBound)*q - m) + creditBoundary dep kn q
+
+include hk in
+private theorem delivered_bill (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q room : ℝ}
+    (hq : q ∈ Set.Icc 0 room) (hc : (1+kn.speedBound)*q ≤ m) :
+    let K := speakerSampleCount dep p r T
+    ∑ k ∈ range K, outputBill c true (W) F r k ≤
+      m * speakerSampleCount dep p r 0 + (runBoundary dep c kn q +
+        (m - slotDiscount q) * sampleBudget dep T) + (m + room) * (neverPlayed (F r) N : ℝ) +
+        (fee q) * ∑ k ∈ range K, (discontinuityAt (F r) k : ℝ) := by
+  have ht : (speakerSampleCount dep p r T : ℝ) ≤
+      (speakerSampleCount dep p r 0 : ℝ) + sampleBudget dep T := by
+    exact_mod_cast speaker_count_le_budget dep p r T
+  have h := delivered_sum dep la c hk p r hq.1 hc (speakerSampleCount dep p r T)
+  change _ ≤ _ + (q + lastFee q + creditBoundary dep kn q + _) + _ + _
+  linarith only [h,credit_le dep la c hk p r T hn hq.1,
+    mul_le_mul_of_nonneg_left ht c.missed.coe_nonneg,
+    mul_le_mul_of_nonneg_left (cursor_le dep la c (kn := kn) p r T hn) c.missed.coe_nonneg,
+    mul_le_mul_of_nonneg_right hq.2 (Nat.cast_nonneg (α := ℝ) (neverPlayed (F r) N))]
+
+include hk in
+/-- Keep the delivered-frame discount and the actual break count
+together. The larger replacement price on a skipped frame is paid
+from the very same frame comparison as for the advance bound. -/
+theorem delivered_outputs_le (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) {q room : ℝ}
+    (hq : q ∈ Set.Icc 0 room) (hc : (1+kn.speedBound)*q ≤ m) :
+    c.roughness * (W).accruedOutputs (billedRoughness true (W) F) T +
+      c.missed * (W).accruedOutputs (fun i k => (missedAt (F i) k : ℝ≥0∞)) T +
+      c.discontinuities * (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T ≤
+    preCaptureCost dep c p +
+      (ENNReal.ofReal (runBoundary dep c kn q) +
+        ENNReal.ofReal (m - slotDiscount q) * sampleBudget dep T) +
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
+        ENNReal.ofReal (m + room) * (neverPlayed (F j) N : ℝ≥0∞) +
+      ENNReal.ofReal (fee q) *
+        (W).accruedOutputs (fun i k => (discontinuityAt (F i) k : ℝ≥0∞)) T := by
+  refine aggregate_output_price dep la c (kn := kn) p .advance T N room c _ _ (fun i => ?_)
+  intro K
+  have hs : 0 ≤ m - slotDiscount q := sub_nonneg.mpr
+    ((slotDiscount_bounds hq.1).2.trans (by linarith only [hc,mul_nonneg hk.speedBound_nonneg hq.1]))
+  have hd := ((runBreakPrice_le_iff _ _ _ _ _ (fee q)).mp le_rfl).1
+  have hm := add_nonneg c.missed.coe_nonneg (hq.1.trans hq.2)
+  have hb : 0 ≤ runBoundary dep c kn q :=
+    add_nonneg (add_nonneg hq.1 (le_max_left ..)) (add_nonneg (slotDiscount_bounds hq.1).1
+      (mul_nonneg (mul_nonneg hq.1 (div_pos dep.rate_pos (Real.exp_pos _)).le)
+        (tightHardLatencyCap_pos dep kn).le))
+  have he := ENNReal.ofReal_le_ofReal (delivered_bill dep la c hk p i T hn hq hc)
+  rw [ENNReal.ofReal_sum_of_nonneg (fun k _ => outputBill_nonneg c i true (W) F k),
+    ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_add (by positivity)
+    (by positivity), ENNReal.ofReal_add (by positivity) (by positivity),
+    ENNReal.ofReal_add hb (by positivity), ENNReal.ofReal_mul hd,
+    ENNReal.ofReal_sum_of_nonneg (fun _ _ => Nat.cast_nonneg _)] at he
+  simpa only [ENNReal.ofReal_mul hs, ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_mul hm,
+    ENNReal.ofReal_natCast, outputBill_ofReal dep la c hk p i true, sum_add_distrib, ← mul_sum,
+    OutputCharge.separatesSmooth] using he
+
+end Delivered
 
 end Unisono.Solutions.Tight.Bellman

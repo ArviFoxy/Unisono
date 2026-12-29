@@ -423,18 +423,6 @@ end Cost
 
 section Rate
 
-variable (kn) in
-theorem measurable_interruptions :
-    Measurable (Callback.interruptionCount dep la c kn T) := by
-  let _ : MeasurableSpace H := ⊤
-  have _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
-  unfold Callback.interruptionCount
-  simpa only [World.accruedCost,ENNReal.coe_zero,ENNReal.coe_one,
-    zero_mul,zero_add,one_mul] using
-    (measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
-      (unifiedTightSolution_codedMeasurable dep la c kn) la
-      {sync := 0, latency := 0, tracking := 0, roughness := 0, missed := 0, discontinuities := 1} T)
-
 /-- Use exactly the same interruption sequence and callback floor as
 the receiver Bellman comparison. The controller still sees all six prices. -/
 def servicePrefix (kn : TightKnobs ℝ) (misses : ℝ≥0∞) : ℝ≥0∞ :=
@@ -462,7 +450,7 @@ private theorem service_le_prefix :
     tsub_add_cancel_of_le (callbackValue_le dep la c (S) T p)
   have hd : Measurable fun p => c.discontinuities * (W p).accruedOutputs
       (fun r k => (discontinuityAt ((S).plays (W p) la r) k : ℝ≥0∞)) T :=
-    measurable_const.mul (measurable_interruptions dep la c kn T)
+    measurable_const.mul (Callback.measurable_interruptions dep la c kn T)
   simp_rw [he,serviceCost]
   rw [lintegral_add_right _ hd,lintegral_const_mul' _ _ ENNReal.coe_ne_top]
   exact add_le_add (mul_le_mul_right (expected_missed_le_packetCharge dep la c hk T) _) le_rfl
@@ -664,7 +652,7 @@ private theorem payment_le (f : UnifiedSpace H R → ℝ≥0∞) (hm : Measurabl
     rw [add_mul]
     ac_rfl
   have hi : Measurable fun p => d * Callback.interruptionCount dep la c kn T p :=
-    measurable_const.mul (measurable_interruptions dep la c kn T)
+    measurable_const.mul (Callback.measurable_interruptions dep la c kn T)
   rw [lintegral_add_left hm,lintegral_add_right _ hi,
     lintegral_const_mul' _ _ hd,lintegral_add_left measurable_const,lintegral_const,
     measure_univ,mul_one,lintegral_const_mul' _ _ ENNReal.coe_ne_top] at hb

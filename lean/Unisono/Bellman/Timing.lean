@@ -2067,9 +2067,116 @@ local notation "runCost" a:max => ENNReal.ofReal breakExtra *
 variable {pause : Fin R → ℝ}
   (hpa : ∀ i, pause i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
 
+variable (kn) in
+theorem Callback.measurable_interruptions (T : Time) :
+    Measurable (Callback.interruptionCount dep la c kn T) := by
+  let _ : MeasurableSpace H := ⊤
+  have _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  unfold Callback.interruptionCount
+  simpa only [World.accruedCost,ENNReal.coe_zero,ENNReal.coe_one,
+    zero_mul,zero_add,one_mul] using
+    (measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
+      (unifiedTightSolution_codedMeasurable dep la c kn) la
+      {sync := 0, latency := 0, tracking := 0, roughness := 0, missed := 0, discontinuities := 1} T)
+
+local notation "room" => deliveryCredit cfg tp C OutputCharge.advance
+local notation "stops" => Callback.meanInterruptions dep c pause
+local notation "qRun" => runCredit (c.missed : ℝ) c.discontinuities J kn.speedBound
+  room (dep.rate * Real.exp maxClockLogRateK) stops
+local notation "paidSlot" => ((c.missed : ℝ) - slotDiscount qRun)
+local notation "stopFee" => runBreakPrice (c.missed : ℝ) c.discontinuities J kn.speedBound qRun
+local notation "paidRun" =>
+  (ENNReal.ofReal V * slotCharge paidSlot + ENNReal.ofReal frameRate +
+    (ENNReal.ofReal stopFee * ENNReal.ofReal stops + c.roughness * ENNReal.ofReal L))
+local notation "tailCost" => overflowTail dep.rate C (G*G)
+
+omit support [Fintype H] in
+include hk in
+private theorem delivery_bounds : qRun ∈ Set.Icc 0 room ∧ (1+kn.speedBound)*qRun ≤ c.missed :=
+  runCredit_bounds c.missed.coe_nonneg hk.speedBound_nonneg
+    (deliveryCredit_bounds dep la c hk .advance).1
+
+omit [Fintype H] in
 include hk hpa in
-private theorem start_eq (hR : 0 < R) :
-    ENNReal.ofReal (starts pause) =
+/-- Changing the frame credit or break price cannot lower the reported
+start comparison within this family. A candidate must cover the speed
+limit, the frame replacement charge, isolated plays and terminal pairs.
+The timing, tracking tail and uninterrupted roughness terms are fixed. -/
+theorem startTimingRate_le_of_credit {x e : ℝ}
+    (hx : x ∈ Set.Icc 0 room) (hs : (1+kn.speedBound)*x ≤ c.missed)
+    (he : 0 ≤ e) (hd : (c.discontinuities : ℝ) ≤ c.missed + e)
+    (ht : (c.discontinuities : ℝ) + J/3 + (2+kn.speedBound)*x ≤ 2*c.missed + e) :
+    starts pause ≤
+      ((V * ((c.missed : ℝ) - slotDiscount x) + stops * e +
+        (c.roughness : ℝ) * smoothRoughRate cfg tp) + tailCost) + frameRate := by
+  have hz := Callback.meanInterruptions_nonneg dep c hpa
+  have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRateK)).le
+  have hf := (runBreakPrice_le_iff _ _ _ _ _ _).mpr ⟨he,hd,ht⟩
+  have h := runCredit_minimizes (d := c.discontinuities) (j := J)
+    hk.speedBound_nonneg hv hz hx hs
+  change min (startOutputRate cfg kn.speedBound C pause)
+    (dep.rate * Real.exp maxClockLogRateK * paidSlot + stops * stopFee +
+      (c.roughness : ℝ) * smoothRoughRate cfg tp) + tailCost + frameRate ≤ _
+  refine add_le_add (add_le_add ((min_le_right ..).trans (add_le_add ?_ le_rfl)) le_rfl) le_rfl
+  refine h.trans (add_le_add ?_ (mul_le_mul_of_nonneg_left hf hz))
+  rw [maxClockLogRateK_eq]
+
+include hk hpa in
+private theorem delivered_eq (hR : 0 < R) :
+    ENNReal.ofReal (deliveredOutputRate cfg tp C pause + tailCost + frameRate) = paidRun := by
+  have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
+  obtain ⟨hq,hc⟩ := delivery_bounds dep la c hk (pause := pause)
+  have hp : 0 ≤ paidSlot := sub_nonneg.mpr
+    ((slotDiscount_bounds hq.1).2.trans (by linarith only [hc,mul_nonneg hk.speedBound_nonneg hq.1]))
+  have hx := ((runBreakPrice_le_iff _ _ _ _ _ stopFee).mp le_rfl).1
+  have hs := Callback.meanInterruptions_nonneg dep c hpa
+  have hy := fourth_nonneg dep c (sq_pos_of_pos (seconds_pos dep la c hk))
+  have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
+  have hf := (timing_charge dep la c hk pairs hR).nonneg
+  have hu := mul_nonneg c.roughness.coe_nonneg (tightSmoothRoughRate_nonneg dep la c hk)
+  have h := mul_nonneg hv hp
+  have h' := mul_nonneg hs hx
+  have ht' := mul_nonneg hv (mul_nonneg hy ht)
+  have he : deliveredOutputRate cfg tp C pause =
+      V * paidSlot + stops * stopFee + (c.roughness : ℝ) * L := by
+    change dep.rate * Real.exp maxClockLogRateK * paidSlot + stops * stopFee +
+      (c.roughness : ℝ) * smoothRoughRate cfg tp = _
+    rw [smoothRoughRate_eq dep la c (kn := kn)]
+    exact congrArg (fun x => dep.rate * x * paidSlot + stops * stopFee + (c.roughness : ℝ) * L)
+      (congrArg Real.exp maxClockLogRateK_eq)
+  have htail : tailCost = V * (Y * targetFourth) := by
+    change dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth) = _
+    rw [maxClockLogRateK_eq, ← sq G]
+  rw [he,htail,ENNReal.ofReal_add (add_nonneg (add_nonneg (add_nonneg h h') hu) ht') hf,
+    ENNReal.ofReal_add (add_nonneg (add_nonneg h h') hu) ht', ENNReal.ofReal_add (add_nonneg h h') hu,
+    ENNReal.ofReal_add h h', ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hs,
+    ENNReal.ofReal_mul c.roughness.coe_nonneg, ENNReal.ofReal_coe_nnreal,
+    ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hy, mul_add]
+  ac_rfl
+
+include hk hpa in
+private theorem controller_le_delivered (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ paidRun := by
+  obtain ⟨hq,hc⟩ := delivery_bounds dep la c hk (pause := pause)
+  have h := controller_le_slot_extra dep la c hk pairs .advance hR
+    c (runBoundary dep c kn qRun) paidSlot
+    (fun t ω => ENNReal.ofReal stopFee * Callback.interruptionCount dep la c kn t ω)
+    (fun ω T _ hn => delivered_outputs_le dep la c hk ω T hn hq hc)
+  have hm (t : Time) : Measurable fun ω =>
+      ENNReal.ofReal stopFee * Callback.interruptionCount dep la c kn t ω :=
+    measurable_const.mul (Callback.measurable_interruptions dep la c kn t)
+  refine h.trans (add_le_add le_rfl ?_)
+  simp only [lintegral_add_left (hm _), lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine (longRun_add_le _ _).trans (add_le_add ?_ ?_)
+  · exact (longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+      (mul_le_mul_right (Callback.interruption_rate dep la c hk hpa hR) _)
+  exact (longRun_const_mul_le ENNReal.coe_ne_top _).trans
+    (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)
+
+include hk hpa in
+private theorem basic_start_eq (hR : 0 < R) :
+    ENNReal.ofReal (startOutputRate cfg kn.speedBound C pause + tailCost + frameRate) =
       (ENNReal.ofReal V * slotCharge baseSlot + ENNReal.ofReal frameRate) + runCost pause := by
   have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
   have hp : 0 ≤ baseSlot := c.missed.coe_nonneg.trans (le_max_left ..)
@@ -2093,11 +2200,22 @@ private theorem start_eq (hR : 0 < R) :
   ac_rfl
 
 include hk hpa in
+private theorem start_eq (hR : 0 < R) :
+    ENNReal.ofReal (starts pause) =
+      min ((ENNReal.ofReal V * slotCharge baseSlot + ENNReal.ofReal frameRate) + runCost pause)
+        paidRun := by
+  change ENNReal.ofReal (min (startOutputRate cfg kn.speedBound C pause)
+    (deliveredOutputRate cfg tp C pause) + tailCost + frameRate) = _
+  rw [← min_add_add_right, ← min_add_add_right, ENNReal.ofReal_min,
+    basic_start_eq dep la c hk pairs hpa hR, delivered_eq dep la c hk pairs hpa hR]
+
+include hk hpa in
 /-- Use actual commanded starts and the full-prior first deadline rate.
 Changing the split affects the proof only, and never the receiver. -/
 theorem controller_le_startTimingRate (hR : 0 < R) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ ENNReal.ofReal (starts pause) := by
   rw [start_eq dep la c hk pairs hpa hR]
+  refine le_min ?_ (controller_le_delivered dep la c hk pairs hpa hR)
   have h := controller_le_slot_extra dep la c hk pairs .uniform hR
     {c with missed := (baseSlot).toNNReal} 0 baseSlot
     (fun t ω => ENNReal.ofReal breakExtra * Callback.interruptionCount dep la c kn t ω)
@@ -2459,6 +2577,26 @@ private theorem twice_silence_le_slot (hR : 0 < R) {slot : ℝ}
   rw [mul_comm (c.missed : ℝ),ENNReal.ofReal_mul hv]
   exact mul_le_mul_right (le_add_right (ENNReal.ofReal_le_ofReal hs)) _
 
+include hk in
+omit [Fintype H] in
+private theorem twice_silence_le_delivered (hR : 0 < R) :
+    2 * (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
+      (unifiedWorld dep) la c ≤ paidRun := by
+  have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
+  have hq := (delivery_bounds dep la c hk (pause := pause)).1
+  have hd := (slotDiscount_bounds hq.1).2.trans hq.2
+  have hp : ((c.missed : ℝ) + room) * V ≤ frameRate := by
+    refine le_trans ?_ (skipPrice_rate dep la c hk pairs .advance hR)
+    change ((c.missed : ℝ) + room) * V ≤ ((c.missed : ℝ) + room) *
+      dep.rate * Real.exp maxClockLogRateK
+    rw [maxClockLogRateK_eq, mul_assoc]
+  have hl : (c.missed : ℝ) * V + c.missed * V ≤ V * paidSlot + frameRate := by
+    linarith only [hp,mul_le_mul_of_nonneg_right hd hv]
+  refine (twice_silence_le_clockCharge dep la c).trans (le_add_right
+    ((ENNReal.ofReal_le_ofReal hl).trans (ENNReal.ofReal_add_le.trans (add_le_add ?_ le_rfl))))
+  rw [ENNReal.ofReal_mul hv]
+  exact mul_le_mul_right (le_add_right le_rfl) _
+
 include hk hpa in
 /-- No choice of prices can remove the two miss allowances from the
 replay, timing and callback formulas alone. -/
@@ -2472,7 +2610,8 @@ theorem twice_silence_le_upper (hR : 0 < R) (x : ℝ) :
   exact le_min (twice_silence_le_coarseRate dep la c x)
     (le_min (twice_silence_le_timingRate dep la c hk pairs hR)
       (le_min (twice_silence_le_slot dep la c hk pairs hR
-        ((le_max_left ..).trans (refreshSlot_bounds dep c (kn := kn)).1)) (le_add_right h)))
+        ((le_max_left ..).trans (refreshSlot_bounds dep c (kn := kn)).1))
+        (le_min (le_add_right h) (twice_silence_le_delivered dep la c hk pairs hR))))
 
 include hk hpa in
 private theorem controller_le_analytic (hR : 0 < R) {x : ℝ} (hx : 0 < x) :

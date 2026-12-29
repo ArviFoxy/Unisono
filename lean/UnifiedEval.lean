@@ -6669,6 +6669,15 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (clockTerms cfg { short with knobs := {short.knobs with rttFloor := 1.5} } 0).network 0.75)
     "clock radius must respect admission, probe age, RTT limit and the measurement floor"
   let sameHost := { cfg with host := fun _ => cfg.sender }
+  -- With a mute allowance of 3, an isolated play pays for a break
+  -- of 2. A two-play run has room for 6 - 2 - 3/3 = 3 more units.
+  let knee := runCredit 3 2 3 0 3 4 3
+  check (close knee 1.5 && close (runBreakPrice 3 2 3 0 knee) 0 &&
+    close (runBreakPrice 3 2 3 0 (knee+1)) 2 &&
+    close (runCredit 3 2 3 0.5 3 8 1) 2 &&
+    close (runCredit 3 2 3 0.5 1 8 1) 1 &&
+    close (runBreakPrice 3 7 0 0 0) 4 && close (runCredit 0 7 2 0 1 8 1) 0)
+    "delivery credit must respect the break price, playback advance and uncovered frames"
   let gated := { p with syncErrGate := 1, knobs :=
     { kn with maxLat := 3, lqrClampDur := 2, lqrGateFrac := 1 } }
   let pi := Float.acos (-1)
@@ -8936,7 +8945,9 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let timed := timingRate cfg p c pi pairs
   let pause (r : Fin R) := pauseSplit cfg.rate (cfg.speakerLead r) (cfg.outBlock r)
   let started := startTimingRate cfg p c pi pairs pause
-  let startOutput := startOutputRate cfg u c pause
+  let rawStart := startOutputRate cfg u c pause
+  let delivered := deliveredOutputRate cfg p c pause
+  let startOutput := min rawStart delivered
   let refresh := refreshTimingRate cfg p c pi pairs
   let refreshed := rate * Float.exp maxClockLogRateK * refreshSlot cfg u c
   let uniform := outputRate rate u c
@@ -8985,10 +8996,24 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"including erasures {fmtF (extra * erased) 6} starts {fmtF starts 6} " ++
       s!"closures {fmtF closure 6}, extra per predicted mute {fmtF extra 9}, " ++
       s!"sufficient forecast charge {region} (actual prior rate open)")
+    let stops := stopRate cfg c pause
+    let slotsPerSec := rate * Float.exp maxClockLogRateK
+    let q := runCredit c.missed c.discontinuities step u (deliveryCredit cfg p c .advance)
+      slotsPerSec stops
+    let fee := runBreakPrice c.missed c.discontinuities step u q
+    let tol := 1e-10 * (1+delivered+frames)
     unless started.isFinite && started == startOutput + targetTail + frames &&
-        playbackRateCap c.missed rate ≤ startOutput &&
-        startOutput ≤ refreshed + 1e-10*(1+refreshed) do
+        playbackRateCap c.missed rate ≤ rawStart && rawStart ≤ refreshed + 1e-10*(1+refreshed) &&
+        delivered.isFinite && 0 ≤ q && q ≤ skipRoom cfg p c && (1+u)*q ≤ c.missed + tol &&
+        0 ≤ fee && c.discontinuities ≤ c.missed + fee + tol &&
+        c.discontinuities + step/3 + (2+u)*q ≤ 2*c.missed + fee + tol &&
+        slotsPerSec * (c.missed+q) ≤ frames + tol &&
+        (delivered - (slotsPerSec * (c.missed-slotDiscount q) + stops*fee + smooth)).abs ≤ tol do
       throw (IO.userError s!"Invalid receiver run comparison for {label}")
+    IO.println (s!"{label} Bellman delivered credit {fmtF q 9} per frame, " ++
+      s!"net slots /s {fmtF (slotsPerSec*(c.missed-slotDiscount q)) 6} " ++
+      s!"stops /s {fmtF stops 6} price {fmtF fee 9} breaks /s {fmtF (stops*fee) 6} " ++
+      s!"smooth /s {fmtF smooth 6} total /s {fmtF delivered 6} before /s {fmtF rawStart 6}")
     IO.println (s!"{label} Bellman run output /s {fmtF startOutput 6} " ++
       s!"U {fmtF started 6} saved {fmtF (max 0 (refresh-started)) 6}")
     unless refresh.isFinite && refresh == refreshed + targetTail + frames &&

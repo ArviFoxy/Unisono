@@ -1474,6 +1474,10 @@ def charges (c : EvalWeights K) (device sync latency tracking : K) : K × K × K
 
 end Readout
 
+def stopRate (cfg : AlgConfig H R K) (c : EvalWeights K) (pause : Fin R → K) : K :=
+  speakerMean fun r =>
+    interruptionLimit c.missed c.discontinuities cfg.rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+
 /-- Charge only the excess of a break over a slot's existing allowance.
 Each receiver uses its own block size, lead and analysis split. -/
 def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
@@ -1481,13 +1485,45 @@ def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
   let base := sMax c.missed (stepPrice cfg.rate u c)
   let extra := sMax s0 (sSub c.discontinuities base)
   let rate := sMul cfg.rate (sExp maxClockLogRateK)
-  let stops := speakerMean fun r =>
-    interruptionLimit c.missed c.discontinuities cfg.rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
-  sAdd (sMul rate base) (sMul extra stops)
+  sAdd (sMul rate base) (sMul extra (stopRate cfg c pause))
+
+/-- A single play can end a run. With two plays there can also be a
+terminal crossing and a speed change across the gap. After debiting
+one mute price per slot, charge only the larger remaining deficit. -/
+def runBreakPrice (m d j u q : K) : K :=
+  let two := sAdd s1 s1
+  let endStep := sAdd (sDiv j (sAdd two s1)) (sMul (sAdd two u) q)
+  sMax (sMax s0 (sSub d m)) (sSub (sAdd d endStep) (sAdd m m))
+
+/-- Each continuing step advances by at most 1+u. The credit is
+limited by that step's mute price and by the replacement allowance
+in the frame comparison. Above the kink in the break price, compare
+the marginal break cost with the slow capture rate. -/
+def runCredit (m d j u room slots stops : K) : K :=
+  let cap := sMin room (sDiv m (sAdd s1 u))
+  let two := sAdd s1 s1
+  let span := sAdd two u
+  if AlgScalar.lt (sMul slots (slotDiscount s1)) (sMul span stops) then
+    let spare := sSub (sMax m (sSub (sAdd m m) d)) (sDiv j (sAdd two s1))
+    sMin cap (sDiv (sMax s0 spare) span)
+  else cap
+
+/-- Use the same source-frame credit and actual interruptions on
+one playback. Continuous triples retain the regulator charge. -/
+def deliveredOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
+    (pause : Fin R → K) : K :=
+  let u := p.knobs.speedBound
+  let j := stepPrice cfg.rate u c
+  let v := sMul cfg.rate (sExp maxClockLogRateK)
+  let stops := stopRate cfg c pause
+  let q := runCredit c.missed c.discontinuities j u (deliveryCredit cfg p c .advance) v stops
+  let fee := runBreakPrice c.missed c.discontinuities j u q
+  sAdd (sAdd (sMul v (sSub c.missed (slotDiscount q))) (sMul stops fee))
+    (sMul c.roughness (smoothRoughRate cfg p))
 
 def startTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) (pause : Fin R → K) : K :=
-  let fixed := startOutputRate cfg p.knobs.speedBound c pause
+  let fixed := sMin (startOutputRate cfg p.knobs.speedBound c pause) (deliveredOutputRate cfg p c pause)
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 

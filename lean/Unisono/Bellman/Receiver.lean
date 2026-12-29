@@ -1778,7 +1778,7 @@ private theorem price_per_interrupt (hR : 0 < R) {a : Fin R → ℝ}
     refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
     exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp le_rfl)).trans (ENNReal.ofReal_add_le ..)
   · have hm (t : Time) : Measurable (extra t) :=
-      measurable_const.mul (Reserved.measurable_interruptions dep la c kn t)
+      measurable_const.mul (Callback.measurable_interruptions dep la c kn t)
     simp_rw [lintegral_add_right _ (hm _)]
     refine (longRun_add_le _ _).trans (add_le_add le_rfl ?_)
     simp only [extra,fee,lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
