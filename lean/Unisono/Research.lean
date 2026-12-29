@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Timing
+public import Unisono.Bellman.Switch
 public import Unisono.Bellman.RunEstimate
 public import Unisono.Bellman.Jump
 public import Unisono.Bellman.Retention

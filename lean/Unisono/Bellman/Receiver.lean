@@ -981,7 +981,7 @@ theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
 with smooth roughness and excess service. The continuation can still
 change future crossings, the next speed across a gap, and the callback
 reserve. The cost of those choices remains in the reoptimized residual. -/
-private theorem excess_of_settled_rates {M : Type} {τ : CodedSolution H R M}
+theorem excess_of_settled_rates {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     {timing service : ℝ≥0∞} (ht : TimingBound dep la c kn timing)
     (hs : serviceExcessRate dep la c (kn := kn) ≤ service) :

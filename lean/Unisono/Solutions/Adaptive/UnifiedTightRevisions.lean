@@ -1193,7 +1193,7 @@ theorem unified_cumulativeUnpriced_longRun_triggered_le [population : WorldPrior
 
 /-- A measurable upper bound on the number of changes, valid for every
 event horizon. The count and the sender's prices need not be independent. -/
-private theorem revision_envelope [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+theorem revision_envelope [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) (hR : 0 < R) {T : Time} (ht : 0 ≤ T) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
@@ -1492,6 +1492,38 @@ theorem triggeredFillRate_le_cooldown [WorldPrior ℝ] (dep : Deployment H R) (l
       (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left hd hp) hr)⟩
 
 omit [DecidableEq H] in
+/-- Both the cooldown and the trigger count apply to the same revisions.
+The fixed term is paid once per prefix. -/
+theorem revisionLimit_linear [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) {T : ℝ} (ht : 0 ≤ T) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let k := levelSwitchCooldown cfg kn
+    min ((⌊T * dep.rate⌋₊ / k : ℕ) : ℝ) (prefixRevisionLimit cfg p T) ≤
+      min (dep.rate / k) (triggerRate p) * T + prefixRevisionLimit cfg p 0 := by
+  intro cfg p k
+  let extra := prefixRevisionLimit cfg p 0
+  have he : 0 ≤ extra := by
+    unfold extra cfg p
+    rw [prefixRevisionLimit_eq]
+    exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep le_rfl))
+      (Revisions.fixed_nonneg dep le_rfl hk.ermRoundDur_pos)
+  let F := ⌊T * dep.rate⌋₊
+  have hn : ((F / k : ℕ) : ℝ) ≤ dep.rate / k * T := by
+    have hkpos : 0 < (k : ℝ) := Nat.cast_pos.mpr (Nat.succ_pos _)
+    rw [div_mul_eq_mul_div, le_div_iff₀ hkpos, mul_comm dep.rate]
+    have hv := Nat.cast_le (α := ℝ) |>.mpr (Nat.div_mul_le_self F k)
+    rw [Nat.cast_mul] at hv
+    exact hv.trans (Nat.floor_le (mul_nonneg ht dep.rate_pos.le))
+  have heq : prefixRevisionLimit cfg p T = triggerRate p * T + extra := by
+    change (T + cfg.blockDur) * triggerRate p + (1 + 1) =
+      triggerRate p * T + ((0 + cfg.blockDur) * triggerRate p + (1 + 1))
+    ring
+  rw [min_mul_of_nonneg _ _ ht, ← min_add_add_right]
+  exact le_min ((min_le_left ..).trans (hn.trans (le_add_of_nonneg_right he)))
+    ((min_le_right ..).trans_eq heq)
+
+omit [DecidableEq H] in
 private theorem prefixFillLimit_rate [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn) :
     let cfg := AlgConfig.ofDeployment dep
@@ -1505,30 +1537,10 @@ private theorem prefixFillLimit_rate [WorldPrior ℝ] (dep : Deployment H R) (la
   let extra := prefixRevisionLimit cfg p 0
   have hf : 0 ≤ fee := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
     (fillStep_bounds dep la c hk).1
-  have he : 0 ≤ extra := by
-    unfold extra cfg p
-    rw [prefixRevisionLimit_eq]
-    exact add_nonneg (mul_nonneg Revisions.mean_nonneg (Revisions.horizon_nonneg dep le_rfl))
-      (Revisions.fixed_nonneg dep le_rfl hk.ermRoundDur_pos)
   apply Unisono.Spec.longRun_le (C := ENNReal.ofReal (price * kn.maxLat + fee * extra))
     ENNReal.ofReal_ne_top 0
   intro T ht
-  let F := ⌊T * dep.rate⌋₊
-  have hn : ((F / k : ℕ) : ℝ) ≤ dep.rate / k * T := by
-    have hkpos : 0 < (k : ℝ) := Nat.cast_pos.mpr (Nat.succ_pos _)
-    rw [div_mul_eq_mul_div, le_div_iff₀ hkpos, mul_comm dep.rate]
-    have hv := Nat.cast_le (α := ℝ) |>.mpr (Nat.div_mul_le_self F k)
-    rw [Nat.cast_mul] at hv
-    exact hv.trans (Nat.floor_le (mul_nonneg ht dep.rate_pos.le))
-  have heq : prefixRevisionLimit cfg p T = triggerRate p * T + extra := by
-    change (T + cfg.blockDur) * triggerRate p + (1 + 1) =
-      triggerRate p * T + ((0 + cfg.blockDur) * triggerRate p + (1 + 1))
-    ring
-  have hb : min ((F / k : ℕ) : ℝ) (prefixRevisionLimit cfg p T) ≤
-      min (dep.rate / k) (triggerRate p) * T + extra := by
-    rw [min_mul_of_nonneg _ _ ht, ← min_add_add_right]
-    exact le_min ((min_le_left ..).trans (hn.trans (le_add_of_nonneg_right he)))
-      ((min_le_right ..).trans_eq heq)
+  have hb := revisionLimit_linear dep la c hk ht
   rw [← ENNReal.ofReal_mul' ht]
   refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
   change price * kn.maxLat + fee * _ ≤ fee * min (dep.rate / k) (triggerRate p) * T + _

@@ -1600,6 +1600,76 @@ hold, Y vanishes and t recovers the original positive mean gain. In that
 case the estimate explains none of the gain. Bounding the optimized
 replays and proving sustained savings over silence remain open.
 
+#### Service cost during a buffer increase
+
+For a speaker moving from delay X to Y at source frame f, put x = Y − X.
+Choose any h ≥ 0. Intersect the scored output slots with the physical
+interval
+
+    [capture(f) + X + h/2, capture(f) + Y − h/2).
+
+The sender knows the delay change. It does not observe the physical
+timestamps or the receiver's future rejections. The physical interval
+can differ from the guard test in the receiver's estimated time.
+The evaluator uses h = 0 and h equal to twice the gate tolerance.
+
+[`Switch.increment_mem`](../lean/Unisono/Bellman/Switch.lean) opens
+the receiver's actual rejections in this interval while keeping
+compulsory callback mutes closed. It recomputes the minimum binary
+play/mute cost. This is a change in the value of the constraints on
+the issued trajectory. It does not predict what the receiver would
+have done under another schedule. Each interval opens only slots
+left closed by all earlier intervals.
+
+Write m for the miss price, D for the interruption price, ρ for
+the nominal sample rate and e for exp(maxClockLogRate). The value
+increment lies between zero and
+
+    A(x) = 0                                   if x ≤ h
+    A(x) = m + D + m × e × ρ × (x − h)        otherwise.
+
+The extra m covers rounding. Temporarily closing the entire interval
+bounds its effect by one entry into silence, even if the original
+closures are fragmented. Actual short runs, skips at restart and all
+changes of speed remain in the cost.
+
+Let L = maxLat, d = descentBudget and J = m + D. If h ≥ L both
+prices are zero. Otherwise use
+
+    p = max(J / (h + d), A(L) / (L + d))
+    b = max(p × d, J − p × h).
+
+When h + d = 0 use p = m × e × ρ. Then A(x) ≤ p × x + b for every
+−d ≤ x ≤ L. `least_fee` proves that no affine upper estimate over
+this range can have a smaller intercept. This is a property of the
+interval price alone.
+
+`quote_sum_le` telescopes the **signed** delay changes. The initial
+allowance p × L is paid once per speaker. Opening does not count as a
+revision. Under the full prior, `exposureRate_le` bounds the recurring
+price per speaker and physical second by
+
+    B = b × e × min(ρ / levelSwitchCooldown, triggerRate).
+
+The same B bounds twice the accumulated absolute error rate of
+estimating each increment by A(x)/2 (`error_rate`). `prediction_mse`
+separates the midpoint's squared error into conditional variation and
+excess error relative to the conditional mean given A(x). At a fixed
+physical horizon the target uses each speaker's random sample count.
+`expected_credit` recovers the expected released value from those
+conditional means for every finite event prefix. This defines an
+estimation target. The running controller has no access to those means.
+
+`service_mem` puts the actual service rate between the residual after
+the releases and that residual plus B. `excess_le` takes the smaller
+of this upper bound and the existing reservation and run bounds in
+the Bellman comparison. On the savings side, `savings_mem` refunds
+the same value to the joint playback account. If the refunded margin
+is G, the actual sustained margin lies in [max(0, G − B), G].
+Proving G > B remains open. A finite replay can exceed the recurring
+allowance because it includes the initial charge and a particular
+realization of the revision count.
+
 #### When can a delay increase interrupt playback?
 
 Let G be the timing tolerance `lqrGateFrac × syncErrGate`, ρ the

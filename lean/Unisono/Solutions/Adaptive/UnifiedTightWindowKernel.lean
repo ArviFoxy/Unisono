@@ -160,6 +160,39 @@ All subsequent revisions need a completed round or a changed target. -/
 def triggerRate (p : DerivedParams K) : K :=
   sAdd (sDiv s1 p.knobs.ermRoundDur) targetRevisionRate
 
+/-- Upper price of one physical interval on a rising command.
+Ignore a total of h seconds at the two edges. A nonempty interval can
+include one rounded slot and one interruption. -/
+def riseCharge (rate m stop h x : K) : K :=
+  if AlgScalar.lt h x then sAdd (sAdd m stop) (sMul rate (sSub x h)) else s0
+
+/-- The price of stored delay and the recurring allowance per revision.
+The line covers a decline by d, a rise just beyond h and the largest
+rise L. A zero width with no possible descent still needs a fee for an
+arbitrarily small rise. -/
+def risePrices (rate m stop h L d : K) : K × K :=
+  if AlgScalar.lt h L then
+    let fee := sAdd m stop
+    let base := sAdd h d
+    let slope := if AlgScalar.lt s0 base then
+        sMax (sDiv fee base) (sDiv (riseCharge rate m stop h L) (sAdd L d))
+      else rate
+    (slope, sMax (sMul slope d) (sSub fee (sMul slope h)))
+  else (s0, s0)
+
+/-- The speaker clock bounds the number of slots in a physical
+interval. The capture clock bounds the source horizon in the same
+physical time. -/
+def switchPrices (cfg : AlgConfig H R K) (p : DerivedParams K) (h : K) : K × K :=
+  let m := p.weights.missed
+  risePrices (sMul m (sMul (sExp maxClockLogRateK) cfg.rate)) m
+    p.weights.discontinuities h p.knobs.maxLat (descentBudget cfg p)
+
+def switchRate (cfg : AlgConfig H R K) (p : DerivedParams K) (h : K) : K :=
+  let count := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+    (triggerRate p)
+  sMul (switchPrices cfg p h).2 (sMul (sExp maxClockLogRateK) count)
+
 /-- A rise beyond the two gates consumes more than the bridge limit.
 On every other revision a speaker can earn back at most the descent
 budget. Count one break reserve per such rise, once per revision. -/

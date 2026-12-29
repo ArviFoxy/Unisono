@@ -3587,6 +3587,10 @@ structure GapAudit where
   priceSlack : Float := 0
   issuedSlack : Float := 0
   issuedCap : Float := 0
+  riseValue : Float := 0
+  riseBill : Float := 0
+  coreValue : Float := 0
+  coreBill : Float := 0
   deriving Inhabited
 
 /-- Compare the two allowances on the same speaker before any averaging.
@@ -3605,7 +3609,8 @@ def GapAudit.add (x y : GapAudit) : GapAudit :=
     x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance,
     x.gridValue+y.gridValue,x.earlyCost+y.earlyCost,x.slackCost+y.slackCost,
     x.scheduledValue+y.scheduledValue,x.errorCap+y.errorCap,x.priceSlack+y.priceSlack,
-    x.issuedSlack+y.issuedSlack,x.issuedCap+y.issuedCap⟩
+    x.issuedSlack+y.issuedSlack,x.issuedCap+y.issuedCap,
+    x.riseValue+y.riseValue,x.riseBill+y.riseBill,x.coreValue+y.coreValue,x.coreBill+y.coreBill⟩
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
   ⟨x.callback*f,x.restricted*f,x.reopened*f,x.started*f,x.waited*f,x.waitBound*f,
@@ -3613,7 +3618,8 @@ def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
     x.beforeRefund*f,x.afterFeedback*f,x.feedbackTail*f,x.entries*f,
     x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f,
     x.gridValue*f,x.earlyCost*f,x.slackCost*f,x.scheduledValue*f,x.errorCap*f,x.priceSlack*f,
-    x.issuedSlack*f,x.issuedCap*f⟩
+    x.issuedSlack*f,x.issuedCap*f,
+    x.riseValue*f,x.riseBill*f,x.coreValue*f,x.coreBill*f⟩
 
 /-- Reprice the actual requests at the posted grid deadlines. All
 other rejections stay closed. The union closes at the first failure
@@ -3683,6 +3689,58 @@ structure PositionPrice where
   waited : Float := 0
   started : Float := 0
   deriving Inhabited
+
+/-- Recompute the binary service value after opening only the union
+of the specified slot intervals. Preserve compulsory callback mutes.
+This is an offline pass over the scored slots. -/
+private def relaxedValue (c : EvalWeights Float) (d : Device) (ys : FloatArray)
+    (w : Window) (bands : List (Nat × Nat)) : Float := Id.run do
+  let stop := d.line.before w.stop
+  let mut premium := 0.0
+  let mut cost := 0.0
+  for i in [:outputSlots d.line w] do
+    let k := stop-1-i
+    let mute := ys[k]! < 0
+    if !mute && premium == 0 then continue
+    let closed := mute && (d.line.time k ≤ d.callbacks[k/d.line.block]!.atT ||
+      !bands.any (fun (a,b) => a ≤ k && k < b))
+    let step := gapStep c.missed c.discontinuities closed premium
+    cost := cost + step.1
+    premium := step.2
+  return cost
+
+/-- Compare the realized change in the binary value with the sum of
+physical interval prices and its affine bound. Include every command
+through the source cutoff, even if lost or outside the scored window. -/
+private def auditRises (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
+    (w : Window) (cap : Timeline) (d : Device) (ys : FloatArray) (ds : Array (Decision R))
+    (g : GapAudit) (h : Float) : Except String (Float × Float) := do
+  let last := natFloor (Float.exp maxClockLogRateK * w.stop * cfg.rate)
+  let density := p.weights.missed * (Float.exp maxClockLogRateK * cfg.rate)
+  let mut bands := []
+  let mut charge := 0.0
+  let mut count := 0
+  for cmd in ds do
+    if last < cmd.newSwitch then continue
+    let levels := (List.finRange R).map fun i => (i,cmd.levels.getD i.val 0)
+    if !revised cmd.previous levels then continue
+    count := count+1
+    let old := assocGet cmd.previous r 0
+    let step := assocGet levels r 0 - old
+    charge := charge + riseCharge density p.weights.missed p.weights.discontinuities h step
+    if h < step && cmd.newSwitch < (cap.starts.size-1)*cap.block then
+      let t := cap.time cmd.newSwitch + old + h/2
+      let lo := d.line.before t
+      let hi := d.line.before (t+(step-h))
+      if lo < hi then bands := (lo,hi) :: bands
+  let value := if bands.isEmpty then g.restricted else relaxedValue p.weights d ys w bands
+  let (slope,fee) := switchPrices cfg p h
+  let limit := slope*p.knobs.maxLat + fee*count.toFloat
+  let tol := 1e-8*(1 + g.restricted + charge)
+  unless value.isFinite && charge.isFinite && g.callback ≤ value+tol &&
+      value ≤ g.restricted+tol && g.restricted-value ≤ charge+tol && charge ≤ limit+tol do
+    throw s!"Inconsistent rise costs on speaker {r.val}, width {h}, value {value}, charge {charge}"
+  return (g.restricted-value,charge)
 
 private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
@@ -4775,6 +4833,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let (values,price) ← auditGapsWithPositions params.weights d ys w score missedDeadline
       p.deliveryRuns p.causes.delivery p.deferredRuns p.causes.deferred
       p.positionRuns p.positions.offered
+    let values ← if windows then do
+      let (riseValue,riseBill) ← auditRises cfg params r w world.cap.line d ys snapshots values 0
+      let (coreValue,coreBill) ← auditRises cfg params r w world.cap.line d ys snapshots values
+        (gateSpan params)
+      unless coreValue ≤ riseValue + 1e-8*(1+values.restricted) do
+        throw "Opening a larger interval reduced service credit"
+      pure {values with riseValue,riseBill,coreValue,coreBill}
+    else pure values
     let c := params.weights
     let reserve := max values.callback (bufferBill c.missed c.discontinuities missedDeadline p.barriers)
     let bill := c.missed * (score.muted+score.skipped).toFloat + c.discontinuities * score.breaks.toFloat
@@ -6129,6 +6195,9 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let c : EvalWeights Float := ⟨0,0,0,0,1,3⟩
   let run := fun price window =>
     (auditGaps price dev island window (scoreSpeaker 1 line line island window) 1 [] 0).toOption
+  check (relaxedValue c dev island w [] == 5 &&
+      relaxedValue c dev island w [(0,4),(3,6)] == 4 && relaxedValue c dev island w [(4,5)] == 5)
+    "overlapping rise intervals preserve the compulsory mute and cannot refund a stop twice"
   -- The only compulsory mute is slot four. Restricting the schedule
   -- makes it cheaper to suppress slots one and two. The exit at five
   -- is billed by the objective but is outside both value functions.
@@ -9696,6 +9765,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"remaining cap {mean fun t => (x t).feedbackTail}"
     IO.println (s!"{label} delivery cost /s {feedback (·.gapRates)}")
     if o.windows then
+      IO.println (s!"{label} physical buffer rises /s full value {mean (·.gapRates.riseValue)} " ++
+        s!"full charge {mean (·.gapRates.riseBill)} inner value {mean (·.gapRates.coreValue)} " ++
+        s!"inner charge {mean (·.gapRates.coreBill)} (charges include warm-up)")
       IO.println (s!"{label} delivery and switch cost /s {feedback (·.blockedRates)}")
       IO.println (s!"{label} delivery and switch gap /s extra forced slots {mean (·.extraBlocked)} " ++
         s!"lower {mean (·.blockedRates.deliveryLower)} " ++
@@ -9955,6 +10027,19 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} buffer review survival {fmtF beta 9} additional rounds {fmtF more 9}, " ++
       s!"discount after history window {fmtF (Float.pow beta (max 1 tkn.ermWindow).toFloat) 9} " ++
       s!"credit cap /s {fmtF (weights.missed*cfg.rate) 6} (forecast only)")
+    for width in [0,gateSpan params] do
+      let (slope,fee) := switchPrices cfg params width
+      let recurring := switchRate cfg params width
+      let cost := weights.missed * (Float.exp maxClockLogRateK * cfg.rate)
+      let d := descentBudget cfg params
+      let checkPrice := fun step =>
+        riseCharge cost weights.missed weights.discontinuities width step ≤
+          slope*step + fee + 1e-8 * (1+fee)
+      unless 0 ≤ slope && 0 ≤ fee && recurring.isFinite && 0 ≤ recurring &&
+          checkPrice (-d) && checkPrice width && checkPrice tkn.maxLat do
+        throw (IO.userError "Invalid switch interval charge")
+      IO.println (s!"{label} physical switch intervals, excluded width ms {fmtF (1000*width) 7}, " ++
+        s!"stored price {fmtF slope 8}, per revision {fmtF fee 8}, recurring /s {fmtF recurring 8}")
     IO.println (s!"{label} adjacent play limit {fmtF (1000*bridgeLimit cfg params) 7} ms, " ++
       s!"break exposure /s per affected speaker {fmtF (weights.discontinuities/tkn.ermRoundDur) 7}, " ++
       s!"midpoint /s {fmtF (weights.discontinuities/tkn.ermRoundDur/2) 7}, " ++

@@ -763,24 +763,25 @@ theorem callbackClosed_set (r : Fin R) (k : ℕ) :
     simp only [callbackClosed,decide_eq_true_eq]
     exact measurableSet_le (hw.out r k) ha
 
-omit [Fintype H] in
-private theorem scan_measurable (r : Fin R) (k n : ℕ) :
+omit pop [DecidableEq H] [Fintype H] in
+theorem Gap.scan_measurable {z : UnifiedSpace H R → ℕ → Bool}
+    (hz : ∀ i, MeasurableSet {p | z p i}) (k n : ℕ) :
     Measurable fun p : UnifiedSpace H R =>
-      Gap.scan c.missed c.discontinuities (callbackClosed ((W p).speaker r)) k n := by
-    induction n generalizing k with
-    | zero => exact measurable_const
-    | succ n ih =>
-      have hf := (ih (k+1)).fst
-      have hg := (ih (k+1)).snd
-      simp only [Gap.scan, Gap.step_eq]
-      have hstep : Measurable (fun p : UnifiedSpace H R =>
-          let a := (Gap.scan c.missed c.discontinuities
-            (callbackClosed ((W p).speaker r)) (k+1) n).2
-          if callbackClosed ((W p).speaker r) k then ((c.missed : ℝ),(c.discontinuities : ℝ))
-          else (min (c.missed : ℝ) a,max 0 (a-c.missed))) :=
-        Measurable.ite (callbackClosed_set dep r k) (measurable_const.prodMk measurable_const)
-          ((measurable_const.min hg).prodMk (measurable_const.max (hg.sub measurable_const)))
-      exact (hstep.fst.add hf).prodMk hstep.snd
+      Gap.scan c.missed c.discontinuities (z p) k n := by
+  induction n generalizing k with
+  | zero => exact measurable_const
+  | succ n ih =>
+    have hf := (ih (k+1)).fst
+    have hg := (ih (k+1)).snd
+    simp only [Gap.scan, Gap.step_eq]
+    have hstep : Measurable (fun p : UnifiedSpace H R =>
+        let a := (Gap.scan c.missed c.discontinuities
+          (z p) (k+1) n).2
+        if z p k then ((c.missed : ℝ),(c.discontinuities : ℝ))
+        else (min (c.missed : ℝ) a,max 0 (a-c.missed))) :=
+      Measurable.ite (hz k) (measurable_const.prodMk measurable_const)
+        ((measurable_const.min hg).prodMk (measurable_const.max (hg.sub measurable_const)))
+    exact (hstep.fst.add hf).prodMk hstep.snd
 
 omit [Fintype H] in
 theorem measurable_callbackValue (T : Time) :
@@ -789,7 +790,8 @@ theorem measurable_callbackValue (T : Time) :
   refine measurable_const.mul (Finset.measurable_sum _ fun r _ => Measurable.ennreal_ofReal ?_)
   let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
   exact Measurable.find (f := fun n p => Gap.optimum c.missed c.discontinuities (gate p) n)
-    (p := fun n p => T ≤ ((W p).speaker r).out n) (fun n => (scan_measurable dep c r 0 n).fst)
+    (p := fun n p => T ≤ ((W p).speaker r).out n) (fun n =>
+      (Gap.scan_measurable c (z := gate) (callbackClosed_set dep r) 0 n).fst)
     (fun n => measurableSet_le measurable_const (hw.out r n)) (fun p => exists_out_ge dep p r T)
 
 theorem serviceExcess_measurable (T : Time) :
@@ -1039,7 +1041,8 @@ theorem slotFeedback_measurable (T : Time) (r : Fin R) (k : ℕ) (stop : ℕ →
       (callbackClosed ((W p).speaker r)) (stop (speakerSampleCount dep p r T)) (k+1)) := by
   let gate := fun p : UnifiedSpace H R => callbackClosed ((W p).speaker r)
   let val := fun (n : ℕ) p => Gap.premium c.missed c.discontinuities (gate p) n (k+1)
-  have hv (n : ℕ) : Measurable (val n) := (scan_measurable dep c r (k+1) (n-(k+1))).snd
+  have hv (n : ℕ) : Measurable (val n) :=
+    (Gap.scan_measurable c (z := gate) (callbackClosed_set dep r) (k+1) (n-(k+1))).snd
   have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
   have hnext : Measurable fun p => val (stop (speakerSampleCount dep p r T)) p :=
     Measurable.find (f := fun n => val (stop n)) (p := fun n p => T ≤ ((W p).speaker r).out n)

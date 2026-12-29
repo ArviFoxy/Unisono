@@ -1501,6 +1501,12 @@ def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   sMul (retentionShare p) (retentionReserve cfg p prev next)
 
+/-- Twice the receiver timing tolerance. An increase beyond this
+width separates the old and new timing intervals. -/
+def gateSpan (p : DerivedParams K) : K :=
+  let width := sMul p.knobs.lqrGateFrac p.syncErrGate
+  sAdd width width
+
 /-- Upper limit on a rise between adjacent plays in one callback.
 Each endpoint has one timing gate. The slowest permitted advance and
 the fastest affine receiver clock give the remaining one-slot slack. -/

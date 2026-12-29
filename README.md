@@ -240,6 +240,15 @@ row reports the cost of starting short runs and a separate allowance
 for the risk of waiting. The comparison uses the cache seen at each
 request. It cannot predict all the effects of changing earlier actions.
 
+With `--windows`, `physical buffer rises` reports how much the best
+play/mute cost falls when actual rejections during a delay increase
+are removed. Late callbacks remain compulsory. `full` uses the entire
+increase and `inner` leaves one timing tolerance at each edge.
+Each value covers the scored window, while the corresponding charge
+also includes warm-up. [The long-run allowance](docs/theorems.md#service-cost-during-a-buffer-increase)
+applies to the prior average after the initial buffer cost vanishes.
+It does not bound every replay or all interruptions.
+
 The `command prediction squared error` row bounds a two-probability
 predictor of the next play or mute command given past commands.
 Its [Bayesian comparison](docs/theorems.md#predicting-the-next-command)

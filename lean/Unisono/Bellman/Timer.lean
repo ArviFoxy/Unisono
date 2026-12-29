@@ -258,7 +258,7 @@ local notation "sviews" => senderViews dep la c (kn := kn)
 
 section Observation
 
-private theorem measurable_views [MeasurableSpace H] [DiscreteMeasurableSpace H] (i : ℕ) :
+theorem measurable_views [MeasurableSpace H] [DiscreteMeasurableSpace H] (i : ℕ) :
     Measurable fun p => (sviews) p i :=
   (measurable_pi_apply _).comp ((comap_measurable _).fst.comp
     (measurable_codedState_toState.comp

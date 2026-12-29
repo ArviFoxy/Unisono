@@ -1830,7 +1830,7 @@ private theorem retained_delay [WorldPrior ℝ] (prev : List (Fin R × ℝ)) (r 
       ((old_le_drain _ _ _ ho (drain_nonneg dep la c hk)).trans
         (hsmooth (Bool.eq_false_iff.mpr h)))
 
-private theorem sender_revision_drop_le [WorldPrior ℝ] (n : ℕ) (r : Fin R) :
+theorem sender_revision_drop_le [WorldPrior ℝ] (n : ℕ) (r : Fin R) :
     let cfg := AlgConfig.ofDeployment dep
     let p := tightParamsOfDeployment dep la c kn
     let s := senderAt dep la c kn w n
@@ -2055,7 +2055,7 @@ private theorem balance_cap [WorldPrior ℝ] (levels : List (Fin R × ℝ)) (sw 
   rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
 
 omit hk [DecidableEq H] in
-private theorem sum_through_frame (sw : ℕ → ℕ) (cost balance : ℕ → ℝ) (bound : ℝ)
+theorem sum_through_frame (sw : ℕ → ℕ) (cost balance : ℕ → ℝ) (bound : ℝ)
     (N F : ℕ) (h0 : sw 0 = 0 ∧ 0 ≤ balance 0)
     (hub : ∀ n, sw n ≤ F → balance n ≤ bound)
     (hstep : ∀ n, sw n ≤ sw (n+1) ∧ cost n ≤ balance (n+1) - balance n) :
@@ -2083,7 +2083,7 @@ private theorem sum_through_frame (sw : ℕ → ℕ) (cost balance : ℕ → ℝ
     exact (sub_le_self _ hz).trans (hu N)
 
 omit hk in
-private theorem sender_initial [WorldPrior ℝ] (kn : TightKnobs ℝ) :
+theorem sender_initial [WorldPrior ℝ] (kn : TightKnobs ℝ) :
     senderAt dep la c kn w 0 = AlgState.init kn.latGrid := by
   simp [senderAt, tightHostStateAt, CodedSolution.states, CodedState.start, State.start,
     runTightHost]; rfl

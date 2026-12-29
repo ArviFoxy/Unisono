@@ -4996,6 +4996,15 @@ theorem measurable_tightState [WorldPrior ℝ] [DecidableEq H] [Countable H] [Me
   measurable_fst.comp ((measurable_runHostStep cfg tp h).comp
     (measurable_list_map' (measurable_toAlgEvent.comp measurable_snd) measurable_id))
 
+/-- The transmitted delays and the stored delay of one speaker,
+before any receiver has observed this command. -/
+theorem measurable_delayCommand [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H]
+    (r : Fin R) :
+    Measurable fun s : AlgState H R ℝ => (s.levels, assocGet s.levels r 0) := by
+  have hl : Measurable fun s : AlgState H R ℝ => s.levels :=
+    measurable_algState_g5.snd.snd.fst
+  exact hl.prodMk (measurable_assocGet hl measurable_const measurable_const)
+
 /-- The three discrete fields that identify a noninitial timer
 commitment. No assumptions on the law of the local view are needed. -/
 theorem measurable_roundFields [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] :
