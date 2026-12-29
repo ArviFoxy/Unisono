@@ -849,6 +849,17 @@ uses actual returned timestamps and the estimated command cost. Its
 clock RMS measures uncertainty on covered frames. The pair RMS in the
 playback report measures the desynchronization that actually occurred.
 
+The [sender probe calculation](docs/theorems.md#pricing-the-senders-probe-history)
+uses the reference time the receiver accepted. It looks for a fast
+round trip in each part of the preceding clock history. The
+`SenderProbes` row shows the resulting RMS allowance and how much
+covered audio per second paid the full clock cap. Missing history
+at startup can fill that allowance. A silent speaker contributes zero
+here, so read `OutputGaps` and `Quality` alongside it. The proof uses the
+cheapest valid timing bound and credits issued playback separately.
+The reported limit on sender RMS assumes a specified issue rate.
+Both quantities still need full-prior estimates.
+
 With `--windows`, the [first-cover calculation](lean/Unisono/Bellman/Readout.lean)
 uses the delay estimate at the accepted right endpoint of each source
 frame's first crossing. Estimated spread measures how much those estimates

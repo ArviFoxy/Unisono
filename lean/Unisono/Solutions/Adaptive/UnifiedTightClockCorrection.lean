@@ -23,7 +23,7 @@ variable {H : Type} {R : ℕ} [DecidableEq H]
 
 private theorem frac (z : ℤ) (d : ℕ) : (sQ z d : ℝ) = (z : ℝ) / (d : ℝ) := rfl
 
-private theorem terms_remote (kn : TightKnobs ℝ) (hr : dep.host r ≠ dep.sender) :
+theorem clockTerms_remote (kn : TightKnobs ℝ) (hr : dep.host r ≠ dep.sender) :
     let tp := tightParamsOfDeployment dep la c kn
     let s := tp.syncSlopeCap
     let arm := 3 / 2 * kn.syncWin + tightSyncAgeCap dep la c r kn
@@ -40,7 +40,7 @@ private theorem terms_remote (kn : TightKnobs ℝ) (hr : dep.host r ≠ dep.send
   rfl
 
 omit [DecidableEq H] in
-private theorem slope_den_pos (kn : TightKnobs ℝ) :
+theorem clockSlope_den_pos (kn : TightKnobs ℝ) :
     0 < 1 - (tightParamsOfDeployment dep la c kn).syncSlopeCap :=
   sub_pos.mpr ((tightParams_syncSlopeCap_le_maxRelSkew dep la c kn).trans_lt (by norm_num))
 
@@ -53,9 +53,9 @@ theorem clockTerms_nonneg (hk : TightKnobsValid kn) :
     rw [ite_eq_left (show (AlgConfig.ofDeployment dep).host r =
       (AlgConfig.ofDeployment dep).sender from hr)]
     exact ⟨add_nonneg le_rfl le_rfl, le_rfl, le_rfl⟩
-  rw [terms_remote dep la c r kn hr]
+  rw [clockTerms_remote dep la c r kn hr]
   dsimp only
-  have hden := slope_den_pos dep la c kn
+  have hden := clockSlope_den_pos dep la c kn
   have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
   have hf := tightParams_fenceAge_pos dep la c hk
   have hrt := tightParams_pongRttCap_pos dep la c hk
@@ -72,7 +72,7 @@ theorem clockTerms_nonneg (hk : TightKnobsValid kn) :
   all_goals positivity
 
 omit [DecidableEq H] in
-private theorem conversion_error {s cap e d a b : ℝ}
+theorem clockConversion_error {s cap e d a b : ℝ}
     (hs : |s| ≤ cap) (hcap : 0 < 1 - cap) (he : e = (d + a + b) / (1 + s)) :
     |e - d| ≤ (|a| + |b| + cap * |d|) / (1 - cap) := by
   have hden : 1 - cap ≤ 1 + s := by linarith only [(abs_le.mp hs).1]
@@ -136,13 +136,13 @@ theorem fencedClockError_le (hk : TightKnobsValid kn) (p : UnifiedSpace H R)
   have hid : (corrected - raw) - ((w.clock dep.sender).read t - (w.clock h).read t) =
       corrected - (w.clock dep.sender).read t - dev := by rw [hdev]; ring
   rw [hid, ← hdev]
-  have hden := slope_den_pos dep la c kn
-  refine (conversion_error hs hden heq).trans ?_
+  have hden := clockSlope_den_pos dep la c kn
+  refine (clockConversion_error hs hden heq).trans ?_
   have hrad := min_le_min (le_refl tp.syncBudget)
     (add_le_add_left (div_le_div_of_nonneg_right hlim (by norm_num : (0 : ℝ) ≤ 2))
       (tp.syncSlopeCap * tp.fenceAge))
   dsimp only [q]
-  rw [terms_remote dep la c r kn hr]
+  rw [clockTerms_remote dep la c r kn hr]
   dsimp only
   rw [sub_add_eq_add_sub, sub_add_eq_add_sub, le_sub_iff_add_le]
   simp only [div_mul_eq_mul_div, ← add_div]

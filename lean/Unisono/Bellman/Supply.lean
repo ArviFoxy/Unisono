@@ -686,6 +686,46 @@ local notation "refund" => ENNReal.ofReal (Prod.fst x * (c.missed : ℝ) * (dep.
 local notation "late" => ENNReal.ofReal (Callback.creditLimit dep c a)
 local notation "fixed" => Coverage.net dep la c kn x
 
+variable (kn) in
+/-- Price the timing of covered frames, playback motion, extra skips and
+device erasures. Each commanded slot earns its full missed-sample weight. -/
+def probeAllowance (pairs : ℕ) (pauses : Fin R → ℝ) : ℝ≥0∞ :=
+  probeTimingRate dep la c kn pairs + (motion + jump) +
+    ENNReal.ofReal (Callback.creditLimit dep c pauses)
+
+include hp in
+/-- Charge only the better of the two clock histories, subject to the
+admission cap. The receiver credit and probe prices are unconditional
+prior functionals, not finite replay statistics. -/
+theorem controller_add_probe_le (pairs : ℕ) (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + credit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + probeAllowance dep la c kn pairs a :=
+  (add_le_add le_rfl (netCredit_le dep la c hk hR)).trans
+    (Service.controller_add_issued_with dep la c hk hp hR (probeTiming_bounds dep la c hk pairs hR))
+
+include hp in
+theorem allLosses_add_probe_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) {z : ℝ}
+    (hz : z ∈ Set.Icc (0 : ℝ) (captureCap u (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c u z pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        credit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + probeAllowance dep la c kn pairs a :=
+  (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hz pairs) le_rfl).trans
+    (controller_add_probe_le dep la c hk hp pairs hR)
+
+include hp in
+/-- Sufficient condition. A positive margin needs both probe coverage
+and receiver opportunities under the full prior. -/
+theorem below_silence_of_probes (pairs : ℕ) (hR : 0 < R)
+    (h : probeAllowance dep la c kn pairs a < credit) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt
+    (unified_silence_avgExpectedCost_lt_top dep la c).ne hle h).not_ge
+      (controller_add_probe_le dep la c hk hp pairs hR)
+
 include hp in
 /-- The full-prior controller comparison. The physical debit is explicit.
 The rate of opportunities that meet the remaining tests is still open. -/

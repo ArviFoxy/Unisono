@@ -517,17 +517,18 @@ include hp in
 /-- Keep the timing errors of the first crossings and the actual
 command credit until after integrating each prefix. An issued command
 erased at the device is charged back at most once. -/
-theorem controller_add_issued_le (hR : 0 < R) :
+theorem controller_add_issued_with (hR : 0 < R) {budget : ℝ≥0∞}
+    (ht : TimingBound dep la c kn budget) :
     (S).avgExpectedCost unifiedMeasure (W) la c + issuedCreditRate dep la c hk ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
-        (Readout.timingRate dep la c hk + (motion + jump) + late) := by
+        (budget + (motion + jump) + late) := by
   have hd : longRun (debitMean dep la c (kn := kn)) ≤
-      Readout.timingRate dep la c hk + (motion + jump) :=
-    (Pace.physical_add_le dep la c hk (Readout.timing_bounds dep la c hk hR)
+      budget + (motion + jump) :=
+    (Pace.physical_add_le dep la c hk ht
       (skipPrefix dep la c (kn := kn))).trans
         (add_le_add le_rfl (add_le_add le_rfl (Pace.skipRate_le dep la c hk)))
   let err := fun t => debitMean dep la c (kn := kn) t + callbackMean dep c t
-  have he : longRun err ≤ Readout.timingRate dep la c hk + (motion + jump) + late :=
+  have he : longRun err ≤ budget + (motion + jump) + late :=
     (longRun_add_le _ _).trans (add_le_add hd (Callback.callbackValue_rate dep c hR hp))
   refine le_trans ?_ ((longRun_add_le (silencePrefix dep la c) err).trans (add_le_add le_rfl he))
   have h (t : Time) : spent dep la c (kn := kn) t +
@@ -540,6 +541,13 @@ theorem controller_add_issued_le (hR : 0 < R) :
   have hb := sustain h
   rw [one_mul,zero_add] at hb
   exact hb
+
+include hp in
+theorem controller_add_issued_le (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + issuedCreditRate dep la c hk ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        (Readout.timingRate dep la c hk + (motion + jump) + late) :=
+  controller_add_issued_with dep la c hk hp hR (Readout.timing_bounds dep la c hk hR)
 
 /-- The receiver's estimated spread, delay and target error, including
 probe and device uncertainty, plus the price of motion, extra source

@@ -1404,6 +1404,52 @@ def sync (fixed moment : K) : K :=
 
 end ProbeBand
 
+namespace ProbeGrid
+
+/-- Every quarter-window contains a whole cell strictly inside it.
+These are analysis intervals in sender clock units. -/
+def step (p : DerivedParams K) : K :=
+  let two := sAdd s1 s1
+  let halfWindow := sDiv p.knobs.syncWin two
+  let quarterWindow := sDiv halfWindow two
+  sDiv quarterWindow two
+
+def span (p : DerivedParams K) : K :=
+  sAdd (sAdd p.knobs.syncWin p.knobs.syncWin) p.fenceAge
+
+def cells (p : DerivedParams K) : Nat := AlgScalar.floorNat (sDiv (span p) (step p))
+
+def left (p : DerivedParams K) (ref : K) (i : Nat) : K :=
+  sAdd (sSub ref (span p)) (sMul (AlgScalar.ofNat i) (step p))
+
+/-- The pair holds the arrival reading and the measured round trip of
+a valid sender probe. The interval is closed only at the left end. -/
+def offer (p : DerivedParams K) (lo : K) (x : K × K) : K :=
+  if AlgScalar.le lo x.1 && AlgScalar.lt x.1 (sAdd lo (step p)) then
+    sAdd (sDiv x.2 (sAdd s1 s1)) (sMul p.syncSlopeCap p.fenceAge)
+  else p.syncBudget
+
+def best (p : DerivedParams K) (lo : K) (xs : List (K × K)) : K :=
+  xs.foldl (fun acc x => sMin acc (offer p lo x)) p.syncBudget
+
+/-- Retain the worst cell. Any empty cell restores the admission cap.
+The choice of probes in the control path is unchanged. -/
+def allowance (p : DerivedParams K) (ref : K) (xs : List (K × K)) : K :=
+  (List.range (cells p)).foldl (fun acc i => sMax acc (best p (left p ref i) xs)) s0
+
+/-- Sender offset and extrapolation before oscillator and device errors. -/
+def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
+  if cfg.host r = cfg.sender then s0
+  else sAdd (sDiv a (sSub s1 p.syncSlopeCap)) (clockTerms cfg p r).slope
+
+/-- The residual includes the oscillator drift and both device readings.
+Its prior allowance requires no arrival or coverage estimate. -/
+def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  speakerMean fun r => square (sAdd (syncRadius cfg p)
+    (sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 s0)))
+
+end ProbeGrid
+
 namespace Readout
 
 /-- The latency tested by stepAskedGuard at the rendered position x.

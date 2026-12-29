@@ -389,33 +389,47 @@ variable (kn) in
 def risk (n : ℕ) : ℝ :=
   rms fun j => Real.exp maxClockLogRate * width dep la c kn p j n
 
+/-- A shared duration-weighted second moment for any width with a
+finite per-speaker cap. No measurability of the supremum is needed. -/
+def widthMoment (w : UnifiedSpace H R → Fin R → ℕ → ℝ) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames
+    (fun n => ENNReal.ofReal ((rms fun j => Real.exp maxClockLogRate * w ω j n)^2)) T ∂unifiedMeasure
+
 variable (kn) in
 /-- Remaining prior quantity in the clock price. Duration and coverage
 remain inside the same integral, including dependence on all actions.
 The inequality below only needs the lower Lebesgue integral. -/
-def moment : ℝ≥0∞ :=
-  longRun fun T => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames
-    (fun n => ENNReal.ofReal (risk dep la c kn ω n ^ 2)) T ∂unifiedMeasure
+def moment : ℝ≥0∞ := widthMoment dep (width dep la c kn)
 
-include hk in
-theorem risk_bound :
-    FrameBound dep (risk dep la c kn) (Real.sqrt (moment dep la c kn).toReal) := by
-  let peak (j : Fin R) := Real.exp maxClockLogRate * max 0 (startupClockError cfg tp j)
+theorem widthMoment_le {w : UnifiedSpace H R → Fin R → ℕ → ℝ} {ceiling : Fin R → ℝ}
+    (hw : ∀ ω j n, w ω j n ∈ Set.Icc 0 (ceiling j)) :
+    widthMoment dep w ≤ ENNReal.ofReal ((rms fun j => Real.exp maxClockLogRate * ceiling j)^2) := by
+  let peak (j : Fin R) := Real.exp maxClockLogRate * ceiling j
   have h : FrameBound dep (fun _ _ => rms peak) (rms peak) :=
     FrameBound.static (Real.sqrt_nonneg _) (by rw [lintegral_const, measure_univ, mul_one])
-  have ht : moment dep la c kn ≠ ⊤ := by
-    refine ne_top_of_le_ne_top ENNReal.ofReal_ne_top (le_trans ?_ h.2)
-    refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-    refine lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun n => ?_) T
-    refine ENNReal.ofReal_le_ofReal ?_
-    unfold risk
-    rw [rms_sq, rms_sq]
-    refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) (by positivity)
-    exact pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le (width_nonneg dep la c hk ω j n))
-      (mul_le_mul_of_nonneg_left (width_le dep la c (kn := kn) ω j n) (Real.exp_pos _).le) 2
+  refine le_trans ?_ h.2
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun n => ?_) T
+  refine ENNReal.ofReal_le_ofReal ?_
+  rw [rms_sq, rms_sq]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) (by positivity)
+  exact pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le (hw ω j n).1)
+    (mul_le_mul_of_nonneg_left (hw ω j n).2 (Real.exp_pos _).le) 2
+
+theorem rms_bound {w : UnifiedSpace H R → Fin R → ℕ → ℝ} {ceiling : Fin R → ℝ}
+    (hw : ∀ ω j n, w ω j n ∈ Set.Icc 0 (ceiling j)) :
+    FrameBound dep (fun ω n => rms fun j => Real.exp maxClockLogRate * w ω j n)
+      (Real.sqrt (widthMoment dep w).toReal) := by
+  have ht := ne_top_of_le_ne_top ENNReal.ofReal_ne_top (widthMoment_le dep hw)
   refine ⟨Real.sqrt_nonneg _, ?_⟩
   rw [Real.sq_sqrt ENNReal.toReal_nonneg, ENNReal.ofReal_toReal ht]
   exact le_rfl
+
+include hk in
+theorem risk_bound :
+    FrameBound dep (risk dep la c kn) (Real.sqrt (moment dep la c kn).toReal) :=
+  rms_bound dep (w := width dep la c kn) (ceiling := fun j => max 0 (startupClockError cfg tp j))
+    fun ω j n => ⟨width_nonneg dep la c hk ω j n, width_le dep la c ω j n⟩
 
 section Local
 

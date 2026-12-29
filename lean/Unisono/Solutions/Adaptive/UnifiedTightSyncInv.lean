@@ -1970,6 +1970,13 @@ def SyncedOutEstimate (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
           - propagationCredit dep p h
           + hostPairClockRate dep p h * ((3 / 2) * knobs.syncWin + tp.fenceAge)
           + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
+      -- Tie the error to the packet used by this callback. Bounds on
+      -- other sender probes must apply to this same reference reading.
+      ∧ (∃ info t, stH.sync = some info ∧ info.ready = true ∧
+        (w.clock dep.sender).read t = info.refTime ∧
+        |(w.clock dep.sender).read ((w.speaker r).out k) - (w.clock dep.sender).read t|
+          ≤ tightSyncAgeCap dep lookahead c r knobs ∧
+        e_off = ((w.clock h).read t - (w.clock dep.sender).read t) - info.off)
       ∧ |e_slope + e_off| ≤ |(PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender h - 1 / 2)
             * PathSample.baseRtt (extractHyper p.1) dep.sender h|
           + max 0 (rtt - Real.exp (-maxClockLogRate)
@@ -2031,8 +2038,7 @@ theorem unifiedTightSolution_fenced_syncedOut_err_det (dep : Deployment H R) (lo
   set e_slope : ℝ := (rh ((w.speaker r).out k) - rh t_i)
     - (1 + s) * (rs ((w.speaker r).out k) - rs t_i)
   set e_off : ℝ := (rh t_i - rs t_i) - info.off
-  have he_slope_le : |e_slope|
-      ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * tightSyncAgeCap dep lookahead c r knobs := by
+  have hage : |rs ((w.speaker r).out k) - rs t_i| ≤ tightSyncAgeCap dep lookahead c r knobs := by
     have hs4_le : s₄ ≤ (w.speaker r).asked b := by
       by_contra hlt
       push Not at hlt
@@ -2073,15 +2079,13 @@ theorem unifiedTightSolution_fenced_syncedOut_err_det (dep : Deployment H R) (lo
             + tp.fenceAge + tp.pongRttCap) := by
         rw [← mul_assoc, ← Real.exp_add, two_mul]
       rwa [hexp] at h1
-    have hage : |rs ((w.speaker r).out k) - rs t_i| ≤ tightSyncAgeCap dep lookahead c r knobs := by
-      have htri : |rs ((w.speaker r).out k) - rs t_i|
-          ≤ |rs ((w.speaker r).out k) - rs s₃| + |rs s₃ - rs t_i| := by
-        have hrew : rs ((w.speaker r).out k) - rs t_i
-            = (rs ((w.speaker r).out k) - rs s₃) + (rs s₃ - rs t_i) := by ring
-        rw [hrew]; exact abs_add_le _ _
-      have ht3i : |rs s₃ - rs t_i| ≤ tp.fenceAge := by
-        rw [hrs3, hti_read]; exact ht3_ref
-      unfold tightSyncAgeCap; linarith
+    have ht3i : |rs s₃ - rs t_i| ≤ tp.fenceAge := by
+      rw [hrs3, hti_read]
+      exact ht3_ref
+    unfold tightSyncAgeCap
+    exact (abs_sub_le _ (rs s₃) _).trans (add_le_add hrs_s3 ht3i)
+  have he_slope_le : |e_slope|
+      ≤ (hostPairClockRate dep p h + tp.syncSlopeCap) * tightSyncAgeCap dep lookahead c r knobs := by
     have he_rew : e_slope
         = ((rh ((w.speaker r).out k) - rs ((w.speaker r).out k)) - (rh t_i - rs t_i))
           - s * (rs ((w.speaker r).out k) - rs t_i) := by
@@ -2100,7 +2104,7 @@ theorem unifiedTightSolution_fenced_syncedOut_err_det (dep : Deployment H R) (lo
     exact hstep1.trans (mul_le_mul_of_nonneg_left hage
       (add_nonneg (hostPairClockRate_nonneg dep p h) (tightParams_syncSlopeCap_nonneg dep lookahead c hk)))
   refine ⟨s, e_dev, e_slope, e_off, rtt, hs_le_cap, ?_, rfl, ?_, he_slope_le,
-    hrtt_nn, hrtt_le, hlimit, hoff_i, ?_⟩
+    hrtt_nn, hrtt_le, hlimit, hoff_i, ⟨info, t_i, hsy, hready, hti_read, hage, rfl⟩, ?_⟩
   · rw [hsync_eq, ← hti_read]
     exact syncedOut_sub_senderRead_eq outEst (rh ((w.speaker r).out k)) (rs ((w.speaker r).out k))
       (rs t_i) (rh t_i) info.off info.slope

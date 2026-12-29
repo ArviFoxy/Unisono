@@ -3192,8 +3192,8 @@ Let Z be the long-run rate of the full-prior integral of these squared
 radii, averaged over speakers and weighted by capture duration. Write
 H for `ProbeBand.base`, the mean squared allowance for command spread,
 controller slack and device reads. [`controller_le_probeCost`](../lean/Unisono/Bellman/Timing.lean)
-uses the smaller of the admission bound from `admittedSync_charge`
-and the following synchronization charge, keeping the other four prices.
+takes the smallest of the admission bound from `admittedSync_charge`,
+the sender calculation below and this receiver synchronization charge.
 
     c.sync × (√H + √Z)²
 
@@ -3221,6 +3221,58 @@ excess with the carried-pace bound. `settledRate_le` gives an analytic
 ceiling from admission and output prices. `excess_le_settledRate` retains the
 reoptimized remainder in the full comparison. The analytic ceiling
 is a coarse finiteness bound.
+
+### Pricing the sender's probe history
+
+[`ProbeGrid.offset_le`](../lean/Unisono/Bellman/ProbeGrid.lean)
+uses the sender reference time in the clock estimate the receiver used.
+Let W be the synchronization window, F the allowed fence age, s the
+slope cap and B the admission budget. Partition the preceding 2W + F
+seconds of sender time into complete cells of length W/8, starting
+at the oldest end. In each cell take the minimum of B and every
+valid probe's half round trip plus sF. An empty cell costs B. Let d
+be the largest cell price.
+
+The sender's selected half-window contains a complete cell, or its
+history contains a quarter-window without a valid reply. In the first
+case the two directional minima cost at most the round trip in that
+cell. In the second case a complete empty cell forces the fallback.
+This argument permits history-dependent choices of window and endpoint.
+The remote clock allowance includes d/(1−s) and bounded slope
+extrapolation. Local speakers pay zero for this term.
+
+`ProbeGrid.covered_energy_le` shows how the finite histories at the
+two callbacks bound the squared allowance on a frame's first crossing.
+Deleting replies can only weaken this bound. A frame without a crossing
+contributes zero. Write Zₛ for the resulting full-prior moment with
+all valid replies, weighted by capture duration. Hₛ is the residual
+mean squared allowance for command spread, drift and device reads.
+The sender calculation charges c.sync × (√Hₛ + √Zₛ)². The receiver,
+sender and admission calculations each bound the same timing bill.
+
+[`ProbeGrid.moment_toReal_le`](../lean/Unisono/Bellman/Timing.lean)
+allows a separate nonnegative price threshold for each speaker.
+The ordinary term prices every frame at those thresholds. The excess
+charges only the increase to the squared cap when some possible cell
+relative to capture lacks a qualifying reply. This event is defined
+before choosing a covering pair. The proof uses the whole prior and
+allows correlations between delivery, drift and playback.
+
+[`Supply.controller_add_probe_le`](../lean/Unisono/Bellman/Supply.lean)
+and `Supply.allLosses_add_probe_le` use the same credit C from gross
+receiver opportunities. With A equal to the timing bill plus the
+allowances for speed changes, extra source skips and late callbacks,
+both the controller cost plus C and the device floor plus accumulated
+Bellman losses plus C are at most the cost of silence plus A.
+`Supply.below_silence_of_probes` requires A < C. Proving enough
+opportunities and sufficiently small probe costs remains open.
+
+In the evaluator, `sender probes` reports the RMS limit assuming an
+issued rate of f exp(−κ) slots per second. This is a sensitivity
+calculation. That rate is a lower bound on clock ticks, and the
+algorithm can issue fewer plays. `SenderProbes` reports each raw draw
+before importance weighting. The aggregate estimate uses the replay
+weights. A low price can also result from a lack of covered audio.
 
 ### Crediting actual playback
 

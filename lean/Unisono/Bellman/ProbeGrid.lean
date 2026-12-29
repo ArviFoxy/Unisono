@@ -1,0 +1,552 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.ClockBand
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
+
+/-!
+# Bounding the sender's clock estimate by valid probe arrivals
+
+Any closed estimation window contains an entire analysis cell. A
+missing quarter-window also contains an entire cell. Thus the largest
+of the cell minima bounds the sender's clock error even when rotation
+of the active window depends on the probes. A missing cell restores
+the ordinary admission bound. No independence of the packet delays,
+host clocks, transport history or choice of playback times is needed.
+-/
+
+@[expose] public noncomputable section
+
+namespace Unisono.Solutions.Tight.Bellman.ProbeGrid
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
+open Unisono.Solutions.Adaptive (asked_step_eq block_le)
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.Unified (codedSolution_plays_capture_lt_out)
+
+set_option linter.concreteInstances false
+
+section Cells
+
+private theorem step_eq (q : DerivedParams ℝ) : step q = q.knobs.syncWin / 8 := by
+  change q.knobs.syncWin / (1+1) / (1+1) / (1+1) = _
+  ring
+
+private theorem interior (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
+    {ref a b : ℝ} (ha : ref - span q ≤ a) (hab : a + 1/4 * q.knobs.syncWin ≤ b)
+    (hb : b ≤ ref) :
+    ∃ i < cells q, a < left q ref i ∧ left q ref i + step q ≤ b := by
+  have hstep := step_eq q
+  have hd : 0 < step q := hstep.symm ▸ div_pos hw (by norm_num)
+  let start := ref - span q
+  let j := ⌊(a - start) / step q⌋₊
+  have hlo : (j : ℝ) * step q ≤ a - start :=
+    (le_div_iff₀ hd).mp (Nat.floor_le (div_nonneg (sub_nonneg.mpr ha) hd.le))
+  have hhi : a - start < ((j : ℝ) + 1) * step q :=
+    (div_lt_iff₀ hd).mp (Nat.lt_floor_add_one _)
+  have he : left q ref (j+1) = start + ((j : ℝ) + 1) * step q := by
+    rw [← Nat.cast_add_one]
+    rfl
+  have hr : left q ref (j+1) + step q ≤ b := by
+    rw [he]
+    linarith only [hlo, hab, hstep]
+  refine ⟨j + 1, ?_, lt_of_lt_of_eq (by linarith only [hhi] : a < start + ((j : ℝ)+1) * step q) he.symm, hr⟩
+  change j + 1 + 1 ≤ ⌊span q / step q⌋₊
+  apply Nat.le_floor
+  rw [le_div_iff₀ hd, Nat.cast_add_one, Nat.cast_add_one]
+  rw [he] at hr
+  unfold start at hr
+  linarith only [hr, hb]
+
+private theorem winning {q : DerivedParams ℝ} {l : ℝ} {xs : List (ℝ × ℝ)}
+    {d : ℝ} (ha : best q l xs ≤ d) (hd : d < q.syncBudget) :
+    ∃ x ∈ xs, l ≤ x.1 ∧ x.1 < l + step q ∧
+      x.2 / 2 + q.syncSlopeCap * q.fenceAge ≤ d := by
+  have h (ys : List (ℝ × ℝ)) (z : ℝ) :
+      ys.foldl (fun acc x => sMin acc (offer q l x)) z ≤ d →
+        z ≤ d ∨ ∃ x ∈ ys, offer q l x ≤ d := by
+    induction ys generalizing z with
+    | nil => exact Or.inl
+    | cons y ys ih =>
+      rw [List.foldl_cons]
+      intro ht
+      rcases ih _ ht with ht | ⟨x,hx,he⟩
+      · rcases min_le_iff.mp ht with h₁ | h₂
+        · exact Or.inl h₁
+        exact Or.inr ⟨y,List.mem_cons_self,h₂⟩
+      exact Or.inr ⟨x,List.mem_cons_of_mem _ hx,he⟩
+  obtain ⟨x,hx,he⟩ := (h xs q.syncBudget ha).resolve_left hd.not_ge
+  unfold offer at he
+  split at he
+  · next yes =>
+    obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp yes
+    refine ⟨x,hx,of_decide_eq_true h₁,of_decide_eq_true h₂,?_⟩
+    rw [← one_add_one_eq_two]
+    exact he
+  · exact (hd.not_ge he).elim
+
+private theorem max_bounds (q : DerivedParams ℝ) (ref : ℝ) (xs : List (ℝ × ℝ)) :
+    0 ≤ allowance q ref xs ∧
+      ∀ i < cells q, best q (left q ref i) xs ≤ allowance q ref xs := by
+  let f := fun i => best q (left q ref i) xs
+  have h (is : List ℕ) (z : ℝ) :
+      let m := is.foldl (fun acc i => sMax acc (f i)) z
+      z ≤ m ∧ ∀ i ∈ is, f i ≤ m := by
+    induction is generalizing z with
+    | nil => exact ⟨le_rfl, fun i hi => (List.not_mem_nil hi).elim⟩
+    | cons i is ih =>
+      obtain ⟨hz,ht⟩ := ih (max z (f i))
+      refine ⟨(le_max_left ..).trans hz, fun j hj => ?_⟩
+      rcases List.mem_cons.mp hj with rfl | hj
+      · exact (le_max_right ..).trans hz
+      exact ht j hj
+  have m := h (List.range (cells q)) 0
+  exact ⟨m.1,fun i hi => m.2 i (List.mem_range.mpr hi)⟩
+
+end Cells
+
+variable {H : Type} {R : ℕ} [DecidableEq H]
+  [pop : WorldPrior ℝ] [support : TimingSupport pop]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+  (hk : TightKnobsValid kn) (p : UnifiedSpace H R) (r : Fin R)
+
+local notation "W" => unifiedWorld dep p
+local notation "S" => unifiedTightSolution dep la c kn
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "rs" => Clock.read (World.clock (W) dep.sender)
+local notation "rh" => Clock.read (World.clock (W) (dep.host r))
+local notation "B" => DerivedParams.syncBudget tp
+local notation "F" => DerivedParams.fenceAge tp
+local notation "s" => DerivedParams.syncSlopeCap tp
+local notation "A" => tightSyncAgeCap dep la c r kn
+local notation "Q" => clockTerms cfg tp r
+local notation "Endpoint" => PlayedEndpoint (S) (W) la r
+
+variable (kn) in
+/-- The same four timestamps and validity tests as the sender update. -/
+def observed (x : ℝ × ℝ) : Prop :=
+  ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
+    x.1 = rs t ∧ x.2 = (rh v - rs u) + (rs z - rh y)
+
+variable (kn) in
+def short (d lo : ℝ) : Prop :=
+  ∃ x, observed dep la c kn p r x ∧ lo ≤ x.1 ∧ x.1 < lo + step tp ∧
+    x.2 / 2 + s * F ≤ d
+
+variable (kn) in
+def supports (ref d : ℝ) : Prop :=
+  0 ≤ d ∧ (B ≤ d ∨ ∀ i < cells tp, short dep la c kn p r d (left tp ref i))
+
+variable (kn) in
+/-- The best price supported by the entire trace. Any subset of the
+observed valid pongs gives an upper bound, including a finite replay. -/
+def price (ref : ℝ) : ℝ := sInf {d | supports dep la c kn p r ref d}
+
+private theorem price_nonneg (ref : ℝ) : 0 ≤ price dep la c kn p r ref :=
+  Real.sInf_nonneg (fun _ h => h.1)
+
+private theorem price_le {ref d : ℝ} (h : supports dep la c kn p r ref d) :
+    price dep la c kn p r ref ≤ d :=
+  csInf_le ⟨0, fun _ hu => hu.1⟩ h
+
+include hk in
+private theorem price_cap (ref : ℝ) : price dep la c kn p r ref ≤ B :=
+  price_le dep la c p r ⟨(tightParams_syncBudget_pos dep la c hk).le,Or.inl le_rfl⟩
+
+/-- No completeness requirement on the finite log. Reordering, lost
+probes and cutting the replay short cannot invalidate this direction. -/
+theorem price_le_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
+    (hv : ∀ x ∈ xs, observed dep la c kn p r x) :
+    price dep la c kn p r ref ≤ allowance tp ref xs := by
+  obtain ⟨hn,hm⟩ := max_bounds tp ref xs
+  refine price_le dep la c p r ⟨hn, or_iff_not_imp_left.mpr fun h i hi => ?_⟩
+  obtain ⟨x,hx,hl,hr,hu⟩ := winning (hm i hi) (lt_of_not_ge h)
+  exact ⟨x,hv x hx,hl,hr,hu⟩
+
+include hk in
+private theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
+    (hw : a + 1/4 * kn.syncWin ≤ b) (hb : b ≤ ref)
+    (hd : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
+    ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
+      a < rs t ∧ rs t < b ∧ ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d := by
+  obtain ⟨i,hi,hl,hu⟩ := interior tp hk.syncWin_pos ha hw hb
+  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hr⟩,h₁,h₂,h₃⟩ := hd i hi
+  rw [hx] at h₁ h₂
+  rw [hr] at h₃
+  exact ⟨k,t,u,v,y,z,hv,hl.trans_le h₁,h₂.trans_le hu,h₃⟩
+
+local notation "rate" => hostPairClockRate dep p (dep.host r)
+local notation "extra" => rate * ((3 / 2) * kn.syncWin + F) + (3 / 2) * s * kn.syncWin
+
+include hk in
+/-- A completed half-window supplies both directional minima. In the
+other branch there is a quarter-window with no valid observation, so
+only the admission price is available. -/
+theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p la (dep.host r) info)
+    (hr : info.ready = true) {t : ℝ} (ht : rs t = info.refTime) :
+    |(rh t - rs t) - info.off| ≤ price dep la c kn p r info.refTime + (extra) := by
+  obtain ⟨_,_,ti,te,hi,he,ha,x,hx,hoff,hcase⟩ := h hr
+  have ht' : ti = t := ((W).clock dep.sender).strictMono.injective (hi.trans ht.symm)
+  subst ti
+  have aux : info.refTime - span tp ≤ rs te - 2 * kn.syncWin := by
+    have hspan : span tp = kn.syncWin + kn.syncWin + F := rfl
+    rw [hspan,← ht]
+    linarith only [ha]
+  have he' := he.trans_eq ht
+  rw [← sub_le_iff_le_add]
+  refine le_csInf ⟨B,(tightParams_syncBudget_pos dep la c hk).le,Or.inl le_rfl⟩ ?_
+  intro d hd
+  suffices hmin : min B (x / 2 + s * F) ≤ d by
+    linarith only [hoff,hmin,propagationCredit_nonneg dep p (dep.host r)]
+  rcases hd.2 with hd | hd
+  · exact (min_le_left ..).trans hd
+  rcases hcase with ⟨t₀,hlo,hhi,h⟩ | ⟨a,b,hlo,hw,hhi,h⟩
+  · have hw : rs t₀ + 1/4 * kn.syncWin ≤ rs t₀ + 1/2 * kn.syncWin := by
+      linarith only [hk.syncWin_pos]
+    obtain ⟨k,tm,u,v,y,z,hp,hl,hu,hb⟩ :=
+      witness dep la c hk p r (aux.trans hlo) hw (hhi.trans he') hd
+    have hq := h k k tm u v y z tm u v y z hp hp hl hu hl hu
+    exact (min_le_right ..).trans (by linarith only [hq,hb])
+  · obtain ⟨k,tm,u,v,y,z,hp,hl,hu,_⟩ :=
+      witness dep la c hk p r (aux.trans hlo) hw (hhi.trans he') hd
+    exact (h k tm u v y z hp hl.le hu).elim
+
+local notation "stateAt" m:max => tightHostStateAt dep la c kn (W) la (dep.host r) m
+
+include hk in
+private theorem ready {n : ℕ} (a : Endpoint n) (hr : dep.host r ≠ dep.sender) :
+    SyncedOutEstimate dep la c kn p r a.b a.m a.k ∧
+    ((W).speaker r).asked a.b < ((W).speaker r).out a.k := by
+  obtain ⟨b,m,he,hb,hn,hfresh,_,_,_,_,hfen,_⟩ :=
+    unifiedTightSolution_plays_guard dep la c kn (w := W) rfl r a.played
+  have hbeq : b = a.b := le_antisymm (block_le hb a.inBlock le_rfl) (block_le a.inBlock hb le_rfl)
+  subst hbeq
+  have hmeq : m = a.m := asked_step_eq (S) (W) la hn he a.next a.requested
+  subst hmeq
+  have ht : ((W).speaker r).asked a.b < ((W).speaker r).out a.k :=
+    ((S).toUncoded la).asked_lt_out_of_plays (W) la a.inBlock (by
+      rw [CodedSolution.toUncoded_plays_eq]
+      exact a.played)
+  obtain ⟨t₁,t₃,t₄,info,hp,hs,ht₄,ha,_,hf⟩ := hfen hr
+  exact ⟨unifiedTightSolution_fenced_syncedOut_err_det dep la c hk p r hr a.inBlock a.next ht
+    hfresh ⟨t₁,t₃,t₄,info,hp,hs,ht₄,ha,hf⟩, ht⟩
+
+omit pop support in
+private theorem remote_radius (hr : dep.host r ≠ dep.sender) (d : ℝ) :
+    radius cfg tp r d = d / (1 - s) + (Q).slope := by
+  unfold radius
+  rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+  rfl
+
+omit pop support in
+private theorem radius_mono : Monotone (radius cfg tp r) := by
+  intro x y h
+  by_cases hr : dep.host r = dep.sender
+  · simp only [radius, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    exact le_rfl
+  rw [remote_radius dep la c r hr, remote_radius dep la c r hr]
+  exact add_le_add_left (div_le_div_of_nonneg_right h (clockSlope_den_pos dep la c kn).le) _
+
+omit pop support in
+include hk in
+private theorem radius_nonneg {d : ℝ} (hd : 0 ≤ d) : 0 ≤ radius cfg tp r d := by
+  by_cases hr : dep.host r = dep.sender
+  · unfold radius
+    rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    exact le_rfl
+  rw [remote_radius dep la c r hr, clockTerms_remote dep la c r kn hr]
+  have hden := clockSlope_den_pos dep la c kn
+  have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
+  have hf := tightParams_fenceAge_pos dep la c hk
+  have hrt := tightParams_pongRttCap_pos dep la c hk
+  have hw := hk.syncWin_pos
+  have hage : 0 ≤ A := by
+    unfold tightSyncAgeCap
+    exact add_nonneg (mul_nonneg (Real.exp_pos _).le
+      (add_nonneg (add_nonneg (add_nonneg (dep.speakerLead_pos r).le
+        (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hf.le) hrt.le)) hf.le
+  dsimp only
+  exact add_nonneg (div_nonneg hd hden.le) (div_nonneg (mul_nonneg hcap
+    (add_nonneg (by positivity) hage)) hden.le)
+
+/-- Use the sender reference actually accepted by the receiver at this request. -/
+def endpoint {n : ℕ} (a : Endpoint n) : ℝ :=
+  radius cfg tp r ((stateAt a.m).sync.elim B fun info => price dep la c kn p r info.refTime)
+
+include hk in
+private theorem endpoint_mem {n : ℕ} (a : Endpoint n) :
+    endpoint dep la c p r a ∈ Set.Icc 0 (radius cfg tp r B) := by
+  unfold endpoint
+  cases (stateAt a.m).sync with
+  | none => exact ⟨radius_nonneg dep la c hk r (tightParams_syncBudget_pos dep la c hk).le,le_rfl⟩
+  | some info =>
+    exact ⟨radius_nonneg dep la c hk r (price_nonneg dep la c p r info.refTime),
+      radius_mono dep la c r (price_cap dep la c hk p r info.refTime)⟩
+
+include hk in
+theorem endpoint_clock {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a +
+      (Q).driftArm * rate + (Q).readFactor * speakerOutDevErrFrame dep la c kn r p n := by
+  by_cases hr : dep.host r = dep.sender
+  · refine (endpointClockError_le dep la c r hk p n a).2.trans
+      (add_le_add (add_le_add ?_ le_rfl) le_rfl)
+    refine (sub_le_self _ (propagationCredit_nonneg dep p _)).trans ?_
+    unfold endpoint radius clockTerms
+    rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr),
+      ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    exact zero_add (0 : ℝ) |>.le
+  obtain ⟨h,ht⟩ := ready dep la c hk p r a hr
+  obtain ⟨v,dev,sl,off,_,hv,he,hd,_,hsl,_,_,_,_,⟨info,ti,hsy,hready,hti,_,hoff⟩,_⟩ := h
+  have hc := (tightSyncWinInv_run dep la c hk p la a.m).remote_sync_cov _ info hr hsy
+  have ho := offset_le dep la c hk p r info hc hready hti
+  rw [← hoff] at ho
+  have herr : |dev| ≤ speakerOutDevErrFrame dep la c kn r p n := by
+    rw [hd,mul_one_div, stepAskedOrig1_eq_outOriginExact dep la c kn p r a.next]
+    exact abs_outOrigin_sub_out_le_speakerOutDevErrFrame dep la c hk p r a.covers a.minimal
+      a.pair a.inBlock ht
+  have hden := clockSlope_den_pos dep la c kn
+  have hconv := clockConversion_error hv hden he
+  refine le_trans ?_ (add_le_add le_rfl
+    (mul_le_mul_of_nonneg_left herr (clockTerms_nonneg dep la c r hk).2.2))
+  refine le_trans ?_ (le_trans hconv ?_)
+  · unfold endpointClockError
+    dsimp only
+    rw [hd,mul_one_div]
+    exact le_of_eq (congrArg abs (by ring))
+  unfold endpoint
+  rw [hsy, Option.elim_some, remote_radius dep la c r hr, clockTerms_remote dep la c r kn hr]
+  dsimp only
+  simp only [div_mul_eq_mul_div, ← add_div]
+  apply div_le_div_of_nonneg_right _ hden.le
+  linarith only [ho,hsl]
+
+
+variable (kn) in
+/-- A single price per speaker and source frame, zero without a cover. -/
+def width (n : ℕ) : ℝ := sSup (Set.range (endpoint dep la c (kn := kn) p r (n := n)))
+
+include hk in
+theorem width_mem (n : ℕ) : width dep la c kn p r n ∈ Set.Icc 0 (radius cfg tp r B) := by
+  refine ⟨Real.sSup_nonneg ?_, Real.sSup_le ?_
+    (radius_nonneg dep la c hk r (tightParams_syncBudget_pos dep la c hk).le)⟩
+  · rintro x ⟨a,rfl⟩
+    exact (endpoint_mem dep la c hk p r a).1
+  · rintro x ⟨a,rfl⟩
+    exact (endpoint_mem dep la c hk p r a).2
+
+include hk in
+theorem error_le_width {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a + endpointTimestampError dep la c kn r p n a ≤
+      width dep la c kn p r n + timingEnvelope dep la c kn r 1 (fun _ => 0) p n := by
+  have hu : endpoint dep la c p r a ≤ width dep la c kn p r n := by
+    apply le_csSup _ (Set.mem_range_self a)
+    exact ⟨radius cfg tp r B, by rintro x ⟨e,rfl⟩; exact (endpoint_mem dep la c hk p r e).2⟩
+  have he := endpoint_clock dep la c hk p r a
+  have ht := (endpointTimestampError_le dep la c r hk p n a).2
+  unfold timingEnvelope
+  dsimp only
+  linarith only [hu,he,ht]
+
+variable (kn) in
+def risk (n : ℕ) : ℝ :=
+  ProbeBand.rms fun j => Real.exp maxClockLogRate * width dep la c kn p j n
+
+variable (kn) in
+def moment : ℝ≥0∞ := ProbeBand.widthMoment dep (width dep la c kn)
+
+include hk in
+theorem risk_bound : FrameBound dep (risk dep la c kn) (Real.sqrt (moment dep la c kn).toReal) :=
+  ProbeBand.rms_bound dep (w := width dep la c kn) (ceiling := fun j => radius cfg tp j B)
+    (width_mem dep la c hk)
+
+section FrameWindow
+local notation "E" => Real.exp maxClockLogRate
+local notation "lag" => tightSpeakerHardLatencyCap dep r kn
+
+include hk in
+private theorem span_of_cover {n : ℕ} (a : Endpoint n) :
+    let t := ((W).speaker r).out a.k
+    rs ((W).source.capture n) - E * (E / dep.rate) ≤ rs t ∧ rs t ≤ rs ((W).source.capture n) + E * lag := by
+  intro t
+  let k := a.first
+  let f := ((W).speaker r).out
+  obtain ⟨x,y,hx,hy,_,_,hxn,hny⟩ := a.covers
+  have hmono : f k ≤ f (k+1) := ((W).speaker r).out_strictMono.monotone (Nat.le_succ k)
+  have he : t = f k ∨ t = f (k+1) := a.pair.imp (congrArg f) (congrArg f)
+  have hl : f k ≤ t := he.elim (fun h => h.ge) (fun h => hmono.trans h.ge)
+  have hu : t ≤ f (k+1) := he.elim (fun h => h.le.trans hmono) (fun h => h.le)
+  have hd : f (k+1) - f k ≤ E / dep.rate := by
+    have hs := (unifiedWorld_out_sub_bounds dep p r (Nat.le_succ k)).2
+    have h1 : (((k + 1 : ℕ) : ℝ) - (k : ℝ)) / dep.rate = 1 / dep.rate := by push_cast; ring
+    rw [h1, mul_one_div] at hs
+    exact hs
+  constructor
+  · obtain ⟨_,hy'⟩ := codedSolution_plays_capture_lt_out (S) (W) la r (k+1) hy
+    have hn : n ≤ ⌊y⌋.toNat := by
+      have hfl : (n : ℤ) ≤ ⌊y⌋ := Int.le_floor.mpr (by exact_mod_cast hny)
+      omega
+    have hc : (W).source.capture n ≤ f (k+1) := (((W).source.capture_strictMono.monotone hn).trans hy'.le)
+    exact sub_le_comm.mp (unifiedWorld_clock_sub_le_of_time_le dep p dep.sender
+      (div_nonneg (Real.exp_pos _).le dep.rate_pos.le) (by linarith only [hc,hl,hd]))
+  · have hx' : f k - (W).source.capture n ≤ lag - E / dep.rate :=
+      unifiedTightSolution_played_sample_lag_le dep la c hk p r hx hxn
+    exact sub_le_iff_le_add'.mp (unifiedWorld_clock_sub_le_of_time_le dep p dep.sender
+      (tightSpeakerHardLatencyCap_pos dep r hk).le (by linarith only [hx',hu,hd]))
+
+
+variable (kn) in
+/-- Some complete probe cell in the possible time window of this source
+frame has no timely response. The event uses the sender's exchanges and
+the capture time. It does not test which request or frame was played. -/
+def TooSlow (d : ℝ) (n : ℕ) : Prop :=
+  let now := rs ((W).source.capture n)
+  ∃ l, now - E * (E / dep.rate) - A - span tp ≤ l ∧ l + step tp ≤ now + E * lag + A ∧
+    ¬ short dep la c kn p r d l
+
+omit pop support [DecidableEq H] in
+private theorem cell_mem (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
+    (ref : ℝ) {i : ℕ} (hi : i < cells q) :
+    ref - span q ≤ left q ref i ∧ left q ref i + step q ≤ ref := by
+  have hd : 0 < step q := (step_eq q).symm ▸ div_pos hw (by norm_num)
+  have hl : left q ref i = ref - span q + (i : ℝ) * step q := rfl
+  rw [hl]
+  refine ⟨le_add_of_nonneg_right (by positivity), ?_⟩
+  have h : ((i : ℝ)+1) * step q ≤ span q := by
+    rw [← Nat.cast_add_one, ← le_div_iff₀ hd]
+    exact (Nat.le_floor_iff' (Nat.succ_ne_zero i)).mp hi
+  linarith only [h]
+
+include hk in
+/-- Selection of a favorable or unfavorable request by the controller
+cannot increase the price beyond this bound on the probe history. -/
+theorem width_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
+    (hf : ¬ TooSlow dep la c kn p r d n) :
+    width dep la c kn p r n ≤ radius cfg tp r d := by
+  refine Real.sSup_le ?_ (radius_nonneg dep la c hk r hd)
+  rintro x ⟨a,rfl⟩
+  by_cases hr : dep.host r = dep.sender
+  · simp only [endpoint,radius,ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    exact le_rfl
+  obtain ⟨h,_⟩ := ready dep la c hk p r a hr
+  obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,_,⟨info,t,hsy,_,hti,hage,_⟩,_⟩ := h
+  rw [hti] at hage
+  unfold endpoint
+  rw [hsy,Option.elim_some]
+  refine radius_mono dep la c r (price_le dep la c p r ⟨hd,Or.inr fun i hi => ?_⟩)
+  obtain ⟨hl,hu⟩ := cell_mem tp hk.syncWin_pos info.refTime hi
+  obtain ⟨he,he'⟩ := span_of_cover dep la c hk p r a
+  by_contra hn
+  exact hf ⟨left tp info.refTime i,by linarith only [hl,he,(abs_le.mp hage).2],
+    by linarith only [hu,he',(abs_le.mp hage).1],hn⟩
+
+local notation "priceSq" j:max x:max => (E * radius cfg tp j x)^2
+
+variable (kn) in
+/-- Increment over the ordinary synchronization price, per unit
+of captured audio. The increase is zero for a local speaker. -/
+def excess (d : Fin R → ℝ) (n : ℕ) : ℝ :=
+  (R : ℝ)⁻¹ * ∑ j, if TooSlow dep la c kn p j (d j) n
+    then max 0 (priceSq j B - priceSq j (d j)) else 0
+
+variable (kn) in
+def shortfall (d : Fin R → ℝ) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames
+    (fun n => ENNReal.ofReal (excess dep la c kn ω d n)) T ∂unifiedMeasure
+
+variable (kn) in
+def ordinary (d : Fin R → ℝ) : ℝ :=
+  (ProbeBand.rms fun j => E * radius cfg tp j (d j))^2
+
+/-- Even if every cell fails, the excess can charge at most the
+squared admission radius, independent of the chosen threshold. -/
+theorem excess_le (d : Fin R → ℝ) (n : ℕ) :
+    excess dep la c kn p d n ≤ ordinary dep la c kn (fun _ => B) := by
+  unfold excess ordinary
+  rw [ProbeBand.rms_sq]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) (by positivity)
+  split
+  · exact max_le (sq_nonneg _) (sub_le_self _ (sq_nonneg _))
+  · exact sq_nonneg _
+
+include hk in
+theorem energy_le (d : Fin R → ℝ) (hd : ∀ j, 0 ≤ d j) (n : ℕ) :
+    ENNReal.ofReal (risk dep la c kn p n ^ 2) ≤ ENNReal.ofReal (ordinary dep la c kn d) +
+      ENNReal.ofReal (excess dep la c kn p d n) := by
+  refine le_trans (ENNReal.ofReal_le_ofReal ?_) (ENNReal.ofReal_add_le ..)
+  unfold risk ordinary excess
+  rw [ProbeBand.rms_sq, ProbeBand.rms_sq, ← mul_add, ← sum_add_distrib]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) (by positivity)
+  obtain ⟨hn,hc⟩ := width_mem dep la c hk p j n
+  have h (x : ℝ) (hx : width dep la c kn p j n ≤ radius cfg tp j x) :
+      (E * width dep la c kn p j n)^2 ≤ priceSq j x :=
+    pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hn)
+      (mul_le_mul_of_nonneg_left hx (Real.exp_pos _).le) 2
+  split
+  · exact (h B hc).trans (sub_le_iff_le_add'.mp (le_max_right ..))
+  · next hf =>
+    rw [add_zero]
+    exact h _ (width_of_probes dep la c hk p j n (hd j) hf)
+
+end FrameWindow
+
+section Replay
+variable [Fintype H]
+
+/-- Evaluate one recorded list at the actual request for this sample. -/
+def replay (k : ℕ) (xs : List (ℝ × ℝ)) : ℝ :=
+  let b := ((W).speaker r).blockOf k
+  let m := requestStep dep la c hk p r b
+  radius cfg tp r ((stateAt m).sync.elim B fun info => allowance tp info.refTime xs)
+
+private theorem endpoint_le_replay {n : ℕ} (a : Endpoint n) (xs : List (ℝ × ℝ))
+    (hx : ∀ x ∈ xs, observed dep la c kn p r x) :
+    endpoint dep la c p r a ≤ replay dep la c hk p r a.k xs := by
+  obtain ⟨hs,he⟩ := Classical.choose_spec
+    (unifiedTightSolution_exists_asked_step dep la c hk p la r a.b)
+  have hm : requestStep dep la c hk p r a.b = a.m :=
+    asked_step_eq (S) (W) la hs he a.next a.requested
+  have hb : ((W).speaker r).blockOf a.k = a.b :=
+    le_antisymm (block_le (((W).speaker r).mem_blockOf a.k) a.inBlock le_rfl)
+      (block_le a.inBlock (((W).speaker r).mem_blockOf a.k) le_rfl)
+  unfold replay endpoint
+  dsimp only
+  rw [hb,hm]
+  apply radius_mono dep la c r
+  cases (stateAt a.m).sync with
+  | none => exact le_rfl
+  | some info => exact price_le_allowance dep la c p r info.refTime xs hx
+
+/-- A finite log can omit observations. At a block boundary the two
+endpoints can have different histories. Repeated covers earn no charge. -/
+theorem covered_energy_le {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
+    (hm : ∀ j < k, ¬ Covers ((S).plays (W) la r) j n) (xs ys : List (ℝ × ℝ))
+    (hx : ∀ x ∈ xs, observed dep la c kn p r x) (hy : ∀ x ∈ ys, observed dep la c kn p r x) :
+    (Real.exp maxClockLogRate * width dep la c kn p r n)^2 ≤
+      ProbeBand.energy (replay dep la c hk p r k xs) (replay dep la c hk p r (k+1) ys) := by
+  obtain ⟨a,_⟩ := playedEndpoint_exists dep la c kn r p hc hm (.inl rfl)
+  rw [ProbeBand.energy, maxClockLogRateK_eq, sq]
+  apply mul_self_le_mul_self (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
+  apply mul_le_mul_of_nonneg_left _ (Real.exp_pos _).le
+  refine csSup_le (Set.range_nonempty_iff_nonempty.mpr ⟨a⟩) ?_
+  rintro x ⟨e,rfl⟩
+  have he : e.first = k := le_antisymm (le_of_not_gt fun h => e.minimal _ h hc)
+    (le_of_not_gt fun h => hm _ h e.covers)
+  rcases e.pair with h|h
+  · refine (endpoint_le_replay dep la c hk p r e xs hx).trans ?_
+    rw [h,he]
+    exact le_max_left ..
+  · refine (endpoint_le_replay dep la c hk p r e ys hy).trans ?_
+    rw [h,he]
+    exact le_max_right ..
+
+omit [Fintype H] in
+theorem uncovered_width {n : ℕ} (hm : ¬ PlaysFrame ((S).plays (W) la r) n) :
+    width dep la c kn p r n = 0 := by
+  have h : Set.range (endpoint dep la c (kn := kn) p r (n := n)) = ∅ := by
+    exact Set.eq_empty_of_forall_notMem (by rintro x ⟨a,_⟩; exact hm ⟨a.first,a.covers⟩)
+  rw [width, h, Real.sSup_empty]
+
+end Replay
+end Unisono.Solutions.Tight.Bellman.ProbeGrid
