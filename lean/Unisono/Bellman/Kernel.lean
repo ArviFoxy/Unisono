@@ -1236,6 +1236,18 @@ def restartSkipRate (rate u m : K) : K :=
 skips when playback resumes. -/
 def skipPerMute (u m : K) : K := sMul m (sSub s1 u)
 
+/-- Bound forward skips from consecutive issued positions. Subtract
+the slots already priced as silent. Reserve up to u of the fractional
+advance for a possible erasure. An ordinary speed-limited step is free. -/
+def commandSkip (u x y : K) (gap : Nat) : K :=
+  let advance := sSub (sSub y x) s1
+  let whole := (AlgScalar.floorInt advance - (gap : Int)).toNat
+  sMax (AlgScalar.ofNat whole) (sSub (sSub advance (AlgScalar.ofNat gap)) u)
+
+/-- Removing a position can join two steps. Each contributes at
+most u uncharged frames to the combined advance. -/
+def erasedSkipPrice (u m : K) : K := sMul m (sAdd u u)
+
 /-- Extra price per mute beyond the command predictor. The predictor
 already charges the missed sample. -/
 def forecastExtra (rate u : K) (c : EvalWeights K) : K :=

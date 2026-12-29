@@ -358,15 +358,39 @@ variable [Fintype H]
 def requestStep (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) : ℕ :=
   Classical.choose (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
 
-/-- Read just the bit sent to the local device from its own view, before
-the simulator applies physical timeliness or transport constraints. -/
+/-- The position requested by the speaker host before the device deadline
+check. Only the local view is passed to the receiver. -/
+def commandPosition (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Option ℝ :=
+  let b := ((W p).speaker r).blockOf k
+  let n := requestStep dep la c hk p r b
+  let h := dep.host r
+  ((S) h (((S).states (W p) la (n+1)).views h)).plays k
+
+/-- The preceding play/mute decision, with a silent sentinel at zero. -/
 def commandState (p : UnifiedSpace H R) (r : Fin R) : ℕ → Bool
   | 0 => false
-  | k+1 =>
-    let b := ((W p).speaker r).blockOf k
-    let n := requestStep dep la c hk p r b
+  | k+1 => (commandPosition dep la c hk p r k).isSome
+
+theorem commandPosition_at_request (p : UnifiedSpace H R) (r : Fin R) {b k : ℕ}
+    (hmem : k ∈ ((W p).speaker r).block b) :
+    let w := W p
+    let d := w.speaker r
     let h := dep.host r
-    ((S) h (((S).states (W p) la (n+1)).views h)).plays k |>.isSome
+    let n := requestStep dep la c hk p r b
+    commandPosition dep la c hk p r k = (playAt
+      (stepAsked (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) h
+        (tightHostStateAt dep la c kn w la h n) ((w.clock h).read (d.asked b)) r
+        (d.block b) (d.reported b)).plays k) := by
+  intro w d h n
+  have he := Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
+  have hb : d.blockOf k = b :=
+    le_antisymm (block_le (d.mem_blockOf k) hmem le_rfl) (block_le hmem (d.mem_blockOf k) le_rfl)
+  unfold commandPosition
+  rw [show ((W p).speaker r).blockOf k = b from hb]
+  change ((S) (w.host r) (((S).states w la (n+1)).views (w.host r))).plays k = _
+  rw [asked_step_views (S) w la (n := n) (b := b) (r := r) he.2,Function.update_self,
+    unifiedTightSolution_append]
+  rfl
 
 theorem commandState_at_request (p : UnifiedSpace H R) (r : Fin R) {b k : ℕ}
     (hmem : k ∈ ((W p).speaker r).block b) :
@@ -377,28 +401,14 @@ theorem commandState_at_request (p : UnifiedSpace H R) (r : Fin R) {b k : ℕ}
     commandState dep la c hk p r (k+1) = (playAt
       (stepAsked (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) h
         (tightHostStateAt dep la c kn w la h n) ((w.clock h).read (d.asked b)) r
-        (d.block b) (d.reported b)).plays k).isSome := by
-  intro w d h n
-  have he := Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
-  have hb : d.blockOf k = b :=
-    le_antisymm (block_le (d.mem_blockOf k) hmem le_rfl) (block_le hmem (d.mem_blockOf k) le_rfl)
-  rw [commandState]
-  dsimp only
-  rw [show ((W p).speaker r).blockOf k = b from hb]
-  change (((S) (w.host r) (((S).states w la (n+1)).views (w.host r))).plays k).isSome = _
-  rw [asked_step_views (S) w la (n := n) (b := b) (r := r) he.2,Function.update_self,
-    unifiedTightSolution_append]
-  rfl
+        (d.block b) (d.reported b)).plays k).isSome :=
+  congrArg Option.isSome (commandPosition_at_request dep la c hk p r hmem)
 
 /-- The transport filter never invalidates a position from this
 receiver. The only difference from the issued command is a late request. -/
-theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
-    Gap.state ((S).plays (W p) la r) = fun k =>
-      commandState dep la c hk p r k && timelyState ((W p).speaker r) k := by
-  funext k
-  cases k with
-  | zero => rfl
-  | succ k =>
+theorem commandPosition_played (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
+    (S).plays (W p) la r k =
+      if callbackClosed ((W p).speaker r) k then none else commandPosition dep la c hk p r k := by
   let w := W p
   let d := w.speaker r
   let b := d.blockOf k
@@ -408,8 +418,8 @@ theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
   let now := (w.clock h).read (d.asked b)
   let ls := (stepAsked (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn) h
     (tightHostStateAt dep la c kn w la h n) now r (d.block b) (d.reported b)).plays
-  have hproposed : commandState dep la c hk p r (k+1) = (playAt ls k).isSome :=
-    commandState_at_request dep la c hk p r (d.mem_blockOf k)
+  have hproposed : commandPosition dep la c hk p r k = playAt ls k :=
+    commandPosition_at_request dep la c hk p r (d.mem_blockOf k)
   have ha : playable la (((S).states w la n).held h) (playAt ls k) = playAt ls k := by
     cases hy : playAt ls k with
     | none => rfl
@@ -420,13 +430,22 @@ theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
     (d.mem_blockOf k) he.1 he.2
   change (S).plays w la r k =
     if d.asked b < d.out k then playable la (((S).states w la n).held h) (playAt ls k) else none at hp
-  rw [Gap.state,hproposed,hp,ha]
-  change (if d.asked b < d.out k then playAt ls k else none).isSome =
-    ((playAt ls k).isSome && !decide (d.out k ≤ d.asked b))
-  by_cases ht : d.asked b < d.out k
-  · simp only [ht,↓reduceIte,decide_eq_false (not_le.mpr ht),Bool.not_false,Bool.and_true]
-  · simp only [ht,↓reduceIte,decide_eq_true (le_of_not_gt ht),Bool.not_true,Bool.and_false,
-      Option.isSome_none]
+  rw [hproposed,hp,ha]
+  change (if d.asked b < d.out k then playAt ls k else none) =
+    if decide (d.out k ≤ d.asked b) then none else playAt ls k
+  simp only [decide_eq_true_eq,← not_lt,ite_not]
+
+theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
+    Gap.state ((S).plays (W p) la r) = fun k =>
+      commandState dep la c hk p r k && timelyState ((W p).speaker r) k := by
+  funext k
+  cases k with
+  | zero => rfl
+  | succ k =>
+  rw [Gap.state,commandPosition_played dep la c hk,commandState]
+  change (if callbackClosed _ k then none else _).isSome =
+    (_ && !callbackClosed ((W p).speaker r) k)
+  cases callbackClosed ((W p).speaker r) k <;> simp
 
 /-- Use the configured prior count in capture blocks as the observation
 mass in slots. The signed estimate below allows any finite mass. -/
@@ -649,16 +668,20 @@ theorem measurable_requestView [MeasurableSpace H] [DiscreteMeasurableSpace H]
       (hs.comp (measurable_id.prodMk (hn.add_const 1)))))
   exact hv
 
+theorem commandPosition_measurable (r : Fin R) (k : ℕ) :
+    Measurable fun p => commandPosition dep la c hk p r k := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have ha := (unifiedTightSolution_codedMeasurable dep la c kn (dep.host r)).comp
+    (measurable_requestView dep la c hk r k)
+  exact (measurable_pi_apply k).comp (measurable_codedAction_plays.comp ha)
+
 theorem commandState_measurable (r : Fin R) (k : ℕ) :
     Measurable fun p => commandState dep la c hk p r k := by
   cases k with
   | zero => exact measurable_const
   | succ k =>
-  let : MeasurableSpace H := ⊤
-  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
-  have ha := (unifiedTightSolution_codedMeasurable dep la c kn (dep.host r)).comp
-    (measurable_requestView dep la c hk r k)
-  exact measurable_option_isSome ((measurable_pi_apply k).comp (measurable_codedAction_plays.comp ha))
+  exact measurable_option_isSome (commandPosition_measurable dep la c hk r k)
 
 /-- Only earlier proposals. No callback outcome or global event index is
 provided to the predictor. Slot zero of the state sequence is a sentinel. -/

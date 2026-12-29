@@ -1898,6 +1898,9 @@ structure Playback where
   extraBlocked : Nat := 0
   -- Diagnostic trace of the local command, before any device deadline test.
   commands : ByteArray := ByteArray.empty
+  -- From device startup to the score cutoff, including warm-up.
+  issuedAdvance : Float := 0
+  erasedPlays : Nat := 0
   -- Timely callbacks with an on-air predecessor and a missing frame
   -- that even the slowest continuous path must reach.
   barriers : Nat := 0
@@ -1934,6 +1937,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut blocked := p.blockedRuns
   let mut extra := p.extraBlocked
   let mut commands := p.commands
+  let mut advance := p.issuedAdvance
+  let mut erased := p.erasedPlays
   let mut consistent := p.consistent
   let start := line.time trace.size
   let mut runs := p.runs
@@ -1963,6 +1968,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
         rem := rest
         y := pos
         consistent := consistent && fresh && pos.isFinite && pos ≥ 0
+        if out < w.stop then
+          if t >= out then erased := erased + 1
+          if let some (j,x,_,_) := last then
+            advance := advance + commandSkip (speed.getD 0) x pos (idx-j-1)
         -- Only a gap can offer a second candidate after the first
         -- cached one failed its timing check.
         if inside && t < out && fresh && last.any (fun prev => k != prev.1+1) then
@@ -2033,7 +2042,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
-    policy,duringRise,causes,consistent,runs,holes,offers,counters,blocked,extra,commands,barriers,coverage⟩
+    policy,duringRise,causes,consistent,runs,holes,offers,counters,blocked,extra,commands,
+    advance,erased,barriers,coverage⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -3874,15 +3884,22 @@ structure OutputGaps where
   exitBreak : Bool
   checked : CallbackAudit
   callbacks : Nat
+  -- Unlike the window above these fields include preceding output slots.
+  prefixSkipped : Nat
+  issuedAdvance : Float
+  erasedPlays : Nat
+  unseenPrefix : Nat
 
 def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
   g.slots > 0 && g.muted == 0 && g.skipped == 0 && g.breaks == g.exitBreak.toNat
 
 private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat)
     (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0)
-    (checked : CallbackAudit := {}) (callbacks : Nat := 0) : OutputGaps :=
+    (checked : CallbackAudit := {}) (callbacks : Nat := 0)
+    (playback : Playback := {}) (unseen : Nat := 0) : OutputGaps :=
   ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,
-    serviceReserve,s.exitBreak,checked,callbacks⟩
+    serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
+    playback.erasedPlays,unseen⟩
 
 /-- Fraction of the scoring window covered by subsequent nominal
 rounds, with the survival probability applied at each transition. -/
@@ -4457,8 +4474,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     outputs := outputs.push ys
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
-    unless score.restartFits params.knobs.speedBound (d.line.before w.stop) do
+    let prefixSlots := d.line.before w.stop
+    unless score.restartFits params.knobs.speedBound prefixSlots do
       throw s!"Excess restart skips on speaker {r.val}, skipped={score.prefixSkipped}"
+    -- A request beyond the drain can only erase its own trailing positions.
+    -- The observed prefix already contains every pair of audible endpoints.
+    let upper := p.issuedAdvance + erasedSkipPrice params.knobs.speedBound 1 * p.erasedPlays.toFloat
+    unless upper.isFinite && score.prefixSkipped.toFloat ≤ upper + 1e-8 * (1 + upper) do
+      throw s!"Issued positions underprice speaker {r.val} skips, {score.prefixSkipped} > {upper}"
     if w.warm == 0 && score.prefixMissed != score.muted + score.skipped then
       throw "Prefix score omitted missed outputs"
     if score.muted != missedDeadline + p.unavailable + p.stale + p.policy then
@@ -4493,7 +4516,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
-    gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a count :: gaps
+    gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a
+      count p (prefixSlots - p.samples.size) :: gaps
     if windows then
       extraBlocked := extraBlocked + p.extraBlocked
       if p.extraBlocked == 0 then
@@ -6762,7 +6786,16 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let held : Held := (∅ : Held).insert (0,0)
   let ys := recordBlock line 1 0 4 1 held [(0,0),(1,1),(2,2),(3,3)] w true w.stop (1,3)
     none (fun _ _ => none) {}
-  check (ys.late == 2 && ys.policy == 0)
+  check (commandSkip (0.25 : Float) 100 111 10 == 0 && commandSkip (0.25 : Float) 100 116 10 == 5 &&
+      commandSkip (0.25 : Float) 100 101.25 0 == 0 && commandSkip (0.25 : Float) 0 2.125 1 == 0)
+    "charge only forward jumps beyond the gap and preserve whole skips"
+  -- Erasing the middle position merges the two fractional advances into one skip.
+  let audible := (extraMissed (0 : Float) 4 2).toFloat
+  let offered := commandSkip (0.25 : Float) 0 1.25 0 + commandSkip (0.25 : Float) 1.25 4 1
+  check (audible == 1 && offered == 0.5 && audible == offered + erasedSkipPrice 0.25 1 &&
+      offered + 0.25 < audible)
+    "pay for both advances adjacent to an erased position"
+  check (ys.late == 2 && ys.policy == 0 && ys.erasedPlays == 2 && ys.issuedAdvance == 0)
     "a late prefix with all commands issued counts only the late samples"
   let certify (t : Float) (out : List (Nat × Float)) (n : Nat) :=
     recordBlock line t 0 4 1 held out w true w.stop (0,0) none
@@ -8224,6 +8257,10 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"sufficient mute rate {room} (actual prior rate open)")
     let (erased, closure) := serviceLimits cfg c
     let extra := forecastExtra rate u c
+    let erasedPrice := erasedSkipPrice u c.missed
+    IO.println (s!"{label} skip allowance per erased play {fmtF erasedPrice 9} " ++
+      s!"weighted /s {fmtF (erasedPrice * erased) 9} in addition to issued advances " ++
+      s!"(prior command rate open)")
     let base := fixed + extra * erased + closure
     let balance := c.missed * rate * Float.exp (-maxClockLogRateK) - base
     let clockBase := ProbeBand.base cfg p
@@ -8626,6 +8663,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"barriers={g.barriers} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
         s!"uninterrupted={g.uninterrupted}")
       let a := g.checked
+      let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
+      IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++
+        s!"actual={g.prefixSkipped} issued={fmtF g.issuedAdvance 9} erased={g.erasedPlays} " ++
+        s!"allowance={fmtF extra 9} unseen={g.unseenPrefix} cutoff={fmtF w.stop 6}")
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
@@ -9176,6 +9217,31 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"  full prefix estimate/s cap {fmtF cap 5} playback with drain {mean paid} " ++
         s!"clipped {mean (fun t => min cap (paid t))} excess {mean excess} " ++
         s!"physical floor {mean (·.arrival.floor)} clipped minus floor {mean gap}")
+      -- Keep the physical timing and roughness costs on the rendered trace.
+      -- An unseen suffix cannot affect those rendered skips, but it can
+      -- contain commands whose advances the simulation cannot yet price.
+      if trials.all (fun t => t.gaps.all (·.unseenPrefix == 0)) then
+        let b := erasedSkipPrice tkn.speedBound weights.missed
+        let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
+        let erased (t : Trial) := (t.gaps.map OutputGaps.erasedPlays).sum.toFloat / scale
+        let net (t : Trial) := weights.missed * (t.silenceRate - t.commands.muted) -
+          (({chargedCosts t with missed := 0}).weightedSum weights + advances t)
+        let realized (t : Trial) := weights.missed * t.silenceRate - paid t
+        let transfer (t : Trial) := (weights.missed + b) * erased t
+        for t in trials do
+          let tol := 1e-8 * (1 + paid t + (net t).abs)
+          unless (net t).isFinite && t.commands.unseen == 0 &&
+              (t.result.muted - t.commands.muted - erased t).abs ≤ 1e-8 * (1 + t.result.muted) &&
+              net t ≤ realized t + transfer t + tol do
+            throw (IO.userError "Issued positions do not cover the observed missed samples")
+        let (limit,closure) := serviceLimits cfg weights
+        IO.println (s!"{label} position estimate /s issued advances {mean advances} " ++
+          s!"merged allowance {mean (fun t => b * erased t)} " ++
+          s!"actual skips {mean (fun t => weights.missed * t.result.skipped)} " ++
+          s!"net {mean net} realized {mean realized} transfer {mean transfer} " ++
+          s!"long-run transfer limit {fmtF (closure + b * limit) 6} (prior net open)")
+      else
+        IO.println s!"{label} position estimate unavailable, some callbacks outlast the drain"
       -- Remove pre-capture misses before clipping the physical floor.
       -- Keep the playback drain charge separate from the observation.
       let avg (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum / o.runs.toFloat

@@ -217,6 +217,11 @@ Two further terms accrue on the output timeline, averaged over speakers.
   `missedAt`. A forward jump only adds skips beyond the intervening silent
   slots. Two silent slots cost the same whether adjacent or separated.
 
+For the Lean receiver, a late callback can remove a requested position
+before the device plays it. The [bound from requested positions](theorems.md#skips-from-requested-positions)
+covers the resulting change in skipped frames. The scorer always uses
+the positions that reached the device.
+
 The Rust controllers approximate these costs using information available
 locally. A receiver regulates timing error against the common schedule
 (section 6.4). The sum of squared schedule errors includes both deviations

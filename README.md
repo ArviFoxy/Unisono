@@ -265,6 +265,13 @@ The cost of a muted output in this **bound** includes allowances
 for skipped source frames and changes of speed across a gap.
 The playback score uses the actual misses and changes of speed.
 
+`PrefixSkips` checks a [second bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
+It uses the positions requested by the receiver. Ordinary speed-limited
+steps contribute zero in exact arithmetic. A late callback can erase
+an intermediate position and join two advances. The bound reserves
+at most `2u` extra frames per erased play for this effect, where `u`
+is the configured speed bound. The missed output itself costs one miss.
+
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network
@@ -311,6 +318,15 @@ synchronization. The controller classifies the other mutes as `fence`,
 counts sum to `muted`. For `undelivered` the requested candidate positions
 lacked audio. A short buffer or a late capture can also cause this.
 The count alone cannot identify packet loss.
+
+`PrefixSkips` includes warm-up and excludes the drain. For each speaker,
+compare `actual` with `issued + allowance` in frames. `erased` counts
+play commands that arrived too late. `unseen` counts output slots whose
+callbacks the simulation never reached. With `--windows --warm 0` and
+all requests observed, `position estimate` reports savings relative to
+silence per speaker-second. It keeps the four physical costs on the
+rendered trace. The long-run transfer limit covers deadline effects.
+The expected savings under the full prior remain open.
 
 `barriers` counts timely callbacks where every continuous playback path
 from the last rendered position would need a frame absent at the request.

@@ -2632,6 +2632,50 @@ of missing each output and the allowances for source skips and changes
 of speed. The mean number of commanded mutes under the full prior
 remains open.
 
+### Skips from requested positions
+
+The receiver may jump to a fresh target after a gap if the first
+candidate fails its guard. Bounding every such jump by the normal
+speed limit would miss these skips. [`commandPosition_played`](../lean/Unisono/Bellman/Commands.lean)
+proves that the delivered trace is exactly the local command trace
+with late requests erased.
+
+For successive requested positions x and y with d silent commands
+between them, write `v = y − x − 1 − d`. The shared kernel charges
+
+    q = max(max(0, floor(v)), v − u).
+
+If both positions reach the device, the first argument is the actual
+extra skip count. The excess in q is less than `1 − u` frames.
+[`Restart.commandSkip_zero`](../lean/Unisono/Bellman/Restart.lean)
+gives zero for any ordinary step advancing at most `1 + u`.
+
+Erasing a position joins adjacent advances before rounding. For example,
+at slots 0, 1 and 3 request positions 0, 1.25 and 4 with `u = 0.25`.
+The charges are 0 and 0.5. If the device erases slot 1, the remaining
+jump skips one extra frame after accounting for the two silent slots.
+Reserving u only once would miss part of the cost.
+
+Each edge leaves at most u of its forward advance unpaid. A chain
+with n erased positions has n + 1 edges, at most 2n for n positive.
+[`Restart.skips_le_advances`](../lean/Unisono/Bellman/Restart.lean) proves
+on every prefix that actual skips are at most the sum of q plus
+`2u` per erased play. The proof carries the unused allowance across
+callbacks. There is no terminal payment per block.
+
+Write Q for the long-run rate of the expected sum of Mq per speaker.
+Use E for the device erasure limit above. Under the full prior
+`Restart.skipRate_le_positions` bounds the skip cost by `Q + 2uME`.
+[`CleanWindows.excess_le_budget`](../lean/Unisono/Bellman/CleanWindows.lean)
+uses the following upper bound on the settled service term of the
+Bellman comparison against every admissible competitor.
+
+    M N̂ + min(Mδ + M(1−u)μ, Q + 2uME)
+
+The compulsory device cost is common to the competitors. The other
+decisions, timing errors and roughness retain their own terms.
+The mean costs of issued mutes and advances still need prior bounds.
+
 ### Pricing the receiver's clock correction
 
 [`ProbeBand.atSlot_eq`](../lean/Unisono/Bellman/ClockBand.lean)
@@ -2760,6 +2804,43 @@ needs no additional A. `issuedRate_le` limits the
 overestimate to A. Neither result assumes independent command and
 device failures. Proving I exceeds A over a nonempty region of
 networked inputs remains open.
+
+For `positionMargin`, also replace the delivered skip count in B with
+the [sum of requested advances](#skips-from-requested-positions)
+priced at M. Keep timing and roughness on the physical trace. Then
+`positionMargin_le` bounds this margin by `G + A + 2uME`, where E here
+is the erasure limit in slots per speaker-second. A covers the erased
+output slots and `2uME` covers the change in skipped frames.
+`below_silence_of_positions` requires this new margin to exceed
+`A + 2uME`. Its sign under the full prior remains open.
+
+#### How forecast errors affect savings
+
+Let R(T) and I(T) be the expected rendered and issued play credits
+from the local posterior forecasts in [`CleanWindows`](../lean/Unisono/Bellman/CleanWindows.lean).
+`expected_erased` identifies I(T) − R(T) with the expected price of
+erased plays, including the random device cutoff. If D(T) is
+`positionDebitMean`, then `forecastMargin_le` gives a lower bound on G.
+Take the liminf of the positive part of
+
+    R(T) − D(T) − 2u × (I(T) − R(T))
+
+divided by T. The two forecasts use the same information at the
+receiver request. No independence of device lateness is needed.
+
+For approximate aggregate credits r and i the calculation uses
+`max(0, i − r)` for the estimated erasure price. Let
+`a = max(0, r − R(T))` and `b = max(0, I(T) − i)`.
+`forecastMargin_error` bounds the possible overstatement of savings
+by the limsup of `((1 + 2u)a + 2u b) / T`. These are errors in expected
+totals. The bound does not establish accuracy at individual requests.
+
+`predictedCredit` prices the local two-state predictor's requested
+plays. `predictedCredit_error` bounds b by
+`M × (commandMass + 1)` on every horizon. Consequently
+`forecastMargin_prediction` leaves only the `(1 + 2u)a` term per
+unit time. A small error in rendered credit and a positive net
+margin after physical costs still need proof.
 
 #### From issued plays to earned credit
 

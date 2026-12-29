@@ -437,6 +437,24 @@ def issuedMargin : ℝ≥0∞ :=
 variable (hR : 0 < R) {pause : Fin R → ℝ}
   (hp : ∀ i, pause i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
 
+omit pop in
+/-- Transfer a sustained margin through a prefix error with bounded
+long-run rate. The two margins need no common limiting subsequence. -/
+private theorem transfer_margin {f g e : Time → ℝ≥0∞} {δ : ℝ≥0∞} (hd : δ ≠ ⊤)
+    (he : longRun e ≤ δ) (h : ∀ t, f t ≤ g t + e t) :
+    liminf (fun t => f t / ENNReal.ofReal t) atTop ≤
+      liminf (fun t => g t / ENNReal.ofReal t) atTop + δ := by
+  refine ENNReal.le_of_forall_pos_le_add fun ε hε _ => ?_
+  have hε' : ∀ᶠ t in atTop, e t / ENNReal.ofReal t < δ + ε :=
+    eventually_lt_of_limsup_lt (he.trans_lt
+      (ENNReal.lt_add_right hd (ENNReal.coe_ne_zero.mpr hε.ne')))
+  rw [add_assoc,← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine liminf_le_liminf ?_
+  filter_upwards [hε'] with t ht
+  refine le_trans ?_ (add_le_add le_rfl ht.le)
+  rw [← ENNReal.add_div]
+  exact ENNReal.div_le_div_right (h t) _
+
 include hR hp in
 /-- Replace the unknown rate of credit lost on late callbacks with an
 explicit prior bound. Keep the sign inside each expectation. -/
@@ -447,18 +465,10 @@ theorem margin_mem :
   refine ⟨tsub_le_iff_right.mpr ?_, liminf_le_liminf
     (Eventually.of_forall fun t => ENNReal.div_le_div_right
       (tsub_le_tsub_right (expected_bounds dep la c hk t).1 _) _)⟩
-  refine ENNReal.le_of_forall_pos_le_add fun ε hε _ => ?_
-  let δ := ENNReal.ofReal (Callback.creditLimit dep c pause)
-  have he : ∀ᶠ t in atTop, callbackMean dep c t / ENNReal.ofReal t < δ + ε :=
-    eventually_lt_of_limsup_lt ((Callback.callbackValue_rate dep c hR hp).trans_lt
-      (ENNReal.lt_add_right ENNReal.ofReal_ne_top (ENNReal.coe_ne_zero.mpr hε.ne')))
   unfold margin issuedMargin
-  rw [add_assoc,← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
-  refine liminf_le_liminf ?_
-  filter_upwards [he] with t ht
-  refine le_trans ?_ (add_le_add le_rfl ht.le)
-  rw [← ENNReal.add_div]
-  refine ENNReal.div_le_div_right (tsub_le_iff_right.mpr ?_) _
+  refine transfer_margin ENNReal.ofReal_ne_top (Callback.callbackValue_rate dep c hR hp) ?_
+  intro t
+  refine tsub_le_iff_right.mpr ?_
   rw [add_right_comm]
   exact (expected_bounds dep la c hk t).2.trans (add_le_add (tsub_le_iff_right.mp le_rfl) le_rfl)
 
@@ -470,6 +480,161 @@ theorem below_silence_of_issued
     (S).avgExpectedCost unifiedMeasure (W) la c <
       (Z).leastExpectedCost unifiedMeasure (W) la c :=
   below_silence dep la c hk ((tsub_pos_of_lt hs).trans_le (margin_mem dep la c hk hR hp).1)
+
+local notation "B" => ENNReal.ofReal (erasedSkipPrice kn.speedBound (M))
+
+/-- Keep the four physical costs on the actual trace, but evaluate
+the entire missed-sample debit from the commands, before erasures. -/
+def positionDebitMean : ℝ≥0∞ :=
+  ∫⁻ p, nonMissPrefix dep la c T p kn + Restart.advancePrefix dep la c hk T p ∂unifiedMeasure
+
+def positionMargin : ℝ≥0∞ :=
+  liminf (fun t => (expected dep la c hk true t - positionDebitMean dep la c hk t) /
+    ENNReal.ofReal t) atTop
+
+private theorem debitMean_le_positions :
+    debitMean dep la c (kn := kn) T ≤ positionDebitMean dep la c hk T +
+      B * ∫⁻ p, Callback.erasures dep la c hk T p ∂unifiedMeasure := by
+  have hm : Measurable fun p => nonMissPrefix dep la c T p kn + Restart.advancePrefix dep la c hk T p :=
+    (measurable_nonMissPrefix dep la c T kn).add (Restart.measurable_advancePrefix dep la c hk T)
+  rw [positionDebitMean,← lintegral_const_mul _ (Callback.measurable_erasures dep la c hk T),
+    ← lintegral_add_left hm]
+  refine lintegral_mono fun p => ?_
+  rw [add_assoc]
+  exact add_le_add le_rfl (Restart.skipPrefix_le_advances dep la c hk T p)
+
+private theorem revenue_erased (p : U) :
+    revenue dep la c hk true T p = revenue dep la c hk false T p +
+      Callback.lostCredit dep la c hk T p := by
+  rw [revenue,revenue,Callback.lostCredit,Callback.erasures,World.accruedOutputs_eq_sum _ _
+    (unifiedWorld_output_exists dep p T),mul_left_comm (c.missed : ℝ≥0∞),← mul_add,
+    mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine congrArg _ (sum_congr rfl fun i _ => ?_)
+  simp only [speakerSampleCount,earnedAt,mask_eq dep la c hk,covered,Gap.occurrences,
+    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]
+  rw [ENNReal.ofReal_sum_of_nonneg (fun _ _ => by split <;> norm_num),
+    ENNReal.ofReal_sum_of_nonneg (fun _ _ => by split <;> norm_num),
+    ← mul_add,← sum_add_distrib]
+  refine congrArg _ (sum_congr rfl fun k _ => ?_)
+  simp only [mask,↓reduceIte,Callback.erased]
+  by_cases ha : commandState dep la c hk p i (k+1) = true <;>
+    by_cases hb : callbackClosed ((W p).speaker i) k = true <;> simp [ha,hb]
+
+/-- The difference of the two integrated local posterior forecasts
+counts erased commands exactly. Their common random cutoff stays
+inside both outcomes. -/
+theorem expected_erased :
+    expected dep la c hk true T - expected dep la c hk false T =
+      (c.missed : ℝ≥0∞) * ∫⁻ p, Callback.erasures dep la c hk T p ∂unifiedMeasure := by
+  have hf := ne_top_of_le_ne_top (silencePrefix_finite dep la c T)
+    (expected_le dep la c hk false T)
+  rw [expected_eq] at hf
+  rw [expected_eq,expected_eq,lintegral_congr (revenue_erased dep la c hk T),
+    lintegral_add_right _ (Callback.measurable_lostCredit dep la c hk T),
+    ENNReal.add_sub_cancel_left hf,← lintegral_const_mul _ (Callback.measurable_erasures dep la c hk T)]
+  rfl
+
+local notation "η" => ENNReal.ofReal (kn.speedBound + kn.speedBound)
+
+/-- Margin with the device correction inferred from expected play
+counts. Both inputs are aggregate credits in units of missed samples. -/
+def forecastMargin (rendered requested : Time → ℝ≥0∞) : ℝ≥0∞ :=
+  liminf (fun t => (rendered t - (positionDebitMean dep la c hk t +
+    η * (requested t - rendered t))) / ENNReal.ofReal t) atTop
+
+theorem forecastMargin_le :
+    forecastMargin dep la c hk (expected dep la c hk false) (expected dep la c hk true) ≤
+      margin dep la c hk := by
+  refine liminf_le_liminf (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (tsub_le_tsub_left ?_ _) _)
+  have he : B = η * c.missed := by
+    change ENNReal.ofReal ((M) * (kn.speedBound + kn.speedBound)) = _
+    rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,mul_comm]
+  rw [expected_erased,← mul_assoc,← he]
+  exact debitMean_le_positions dep la c hk t
+
+/-- Optimism in rendered credit and pessimism in requested credit
+can both understate the device correction. Only the former can also
+inflate the direct reward. Inputs are aggregate credit forecasts. -/
+def forecastError (rendered requested : Time → ℝ≥0∞) (t : Time) : ℝ≥0∞ :=
+  let a := rendered t - expected dep la c hk false t
+  let b := expected dep la c hk true t - requested t
+  a + η * (a + b)
+
+omit pop in
+private theorem forecast_error (r i x y d w : ℝ≥0∞) :
+    x - (d + w * (y - x)) ≤
+      r - (d + w * (i - r)) + ((x - r) + w * ((x - r) + (i - y))) := by
+  have hi : i - r ≤ y - x + ((x - r) + (i - y)) := by
+    refine tsub_le_iff_right.mpr ?_
+    calc
+      i ≤ y + (i - y) := le_add_tsub ..
+      _ ≤ (x + (y - x)) + (i - y) := add_le_add (le_add_tsub ..) le_rfl
+      _ ≤ (r + (x - r) + (y - x)) + (i - y) :=
+        add_le_add (add_le_add (le_add_tsub ..) le_rfl) le_rfl
+      _ = _ := by ac_rfl
+  have h := mul_le_mul_right hi w
+  rw [mul_add] at h
+  refine tsub_le_iff_right.mpr ?_
+  calc
+    x ≤ r + (x - r) := le_add_tsub ..
+    _ ≤ (d + w * (i - r) + (r - (d + w * (i - r)))) + (x - r) :=
+      add_le_add (le_add_tsub ..) le_rfl
+    _ ≤ (d + (w * (y - x) + w * ((x - r) + (i - y))) +
+          (r - (d + w * (i - r)))) + (x - r) :=
+      add_le_add (add_le_add (add_le_add le_rfl h) le_rfl) le_rfl
+    _ = _ := by ac_rfl
+
+/-- The forecasts can be biased, and need not have limiting rates.
+Only their one-sided errors per second survive the comparison. -/
+theorem forecastMargin_error (rendered requested : Time → ℝ≥0∞) :
+    forecastMargin dep la c hk rendered requested ≤
+      margin dep la c hk + longRun (forecastError dep la c hk rendered requested) := by
+  by_cases h : longRun (forecastError dep la c hk rendered requested) = ⊤
+  · rw [h,add_top]
+    exact le_top
+  refine le_trans ?_ (add_le_add (forecastMargin_le dep la c hk) le_rfl)
+  unfold forecastMargin
+  exact transfer_margin h le_rfl (fun t => forecast_error _ _ _ _ _ _)
+
+theorem below_silence_of_forecast (rendered requested : Time → ℝ≥0∞)
+    (h : longRun (forecastError dep la c hk rendered requested) <
+      forecastMargin dep la c hk rendered requested) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  below_silence dep la c hk ((tsub_pos_of_lt h).trans_le
+    (tsub_le_iff_right.mpr (forecastMargin_error dep la c hk rendered requested)))
+
+include hR hp in
+/-- Replacing delivered skips by commanded advances loses at most
+the two residual fractions per erased play in the lower bound.
+The callback term separately accounts for the lost output itself. -/
+theorem positionMargin_le :
+    positionMargin dep la c hk ≤ margin dep la c hk +
+      (ENNReal.ofReal (Callback.creditLimit dep c pause) +
+        B * ENNReal.ofReal (Callback.erasureLimit dep pause)) := by
+  have he := (Adaptive.Unified.longRun_const_mul_le
+    (ENNReal.ofReal_ne_top (r := erasedSkipPrice kn.speedBound (M))) _).trans
+    (mul_le_mul_right (Callback.erasure_rate dep la c hk hp hR) _)
+  rw [← add_assoc]
+  refine le_trans ?_ (add_le_add (tsub_le_iff_right.mp (margin_mem dep la c hk hR hp).1) le_rfl)
+  unfold positionMargin issuedMargin
+  refine transfer_margin (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top) he ?_
+  intro t
+  refine tsub_le_iff_right.mpr ?_
+  rw [add_assoc,add_comm (B * _)]
+  exact (tsub_le_iff_right.mp le_rfl).trans (add_le_add le_rfl (debitMean_le_positions dep la c hk t))
+
+include hR hp in
+/-- A sufficient test on a full-prior expectation. Its sign remains
+to be proved for the implemented controller. -/
+theorem below_silence_of_positions
+    (hs : ENNReal.ofReal (Callback.creditLimit dep c pause) +
+        B * ENNReal.ofReal (Callback.erasureLimit dep pause) < positionMargin dep la c hk) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  below_silence dep la c hk ((tsub_pos_of_lt hs).trans_le
+    (tsub_le_iff_right.mpr (positionMargin_le dep la c hk hR hp)))
 
 /-- Add the observed price of skipped source samples to the cost of
 issuing silence. -/
@@ -526,6 +691,146 @@ theorem excess_le_issued {Msg : Type} {τ : CodedSolution H R Msg}
           issuedRate dep la c hk))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
     (serviceExcessRate_le_issued dep la c hk)
+
+/-- Each commanded mute costs exactly one miss before device erasures. -/
+private theorem issuedBill_paid (p : U) (r : Fin R) (n : ℕ) :
+    issuedBill dep la c hk p r n =
+      (M) * Gap.paid 1 n (commandState dep la c hk p r) := by
+  rw [issuedBill_eq,← Gap.paid_eq _ _ _ (x := commandState dep la c hk p r)
+    (fun k => by simp [mask]),Gap.paid,Gap.paid,mul_sum]
+  refine sum_congr rfl fun k _ => ?_
+  cases commandState dep la c hk p r (k+1) <;> simp [Gap.charge]
+
+private theorem measurable_withheld : Measurable (Restart.withheld dep la c hk T) := by
+  refine measurable_const.mul (Finset.measurable_sum _ fun i _ => Measurable.ennreal_ofReal ?_)
+  refine Measurable.find (f := fun n p => Gap.paid 1 n (commandState dep la c hk p i))
+    (p := fun n p => T ≤ ((W p).speaker i).out n) ?_
+    (fun n => measurableSet_le measurable_const
+      ((Adaptive.Unified.unifiedWorld_measurableWorld dep).out i n))
+    (fun p => exists_out_ge dep p i T)
+  exact fun n => Finset.measurable_sum _ fun k _ =>
+    (measurable_of_countable (Gap.charge 1)).comp (commandState_measurable dep la c hk i (k+1))
+
+/-- Expected credit from predicting each command before it is made.
+The device horizon selects which predictions to evaluate. -/
+def predictedCredit : ℝ≥0∞ :=
+  silencePrefix dep la c T -
+    (c.missed : ℝ≥0∞) * ∫⁻ p, Restart.predicted dep la c hk T p ∂unifiedMeasure
+
+private theorem issued_add_withheld :
+    expected dep la c hk true T +
+      (c.missed : ℝ≥0∞) * ∫⁻ p, Restart.withheld dep la c hk T p ∂unifiedMeasure =
+    silencePrefix dep la c T := by
+  have hm : Measurable fun p => (c.missed : ℝ≥0∞) * Restart.withheld dep la c hk T p :=
+    measurable_const.mul (measurable_withheld dep la c hk T)
+  rw [expected_eq,← lintegral_const_mul _ (measurable_withheld dep la c hk T),
+    ← lintegral_add_right _ hm]
+  refine lintegral_congr fun p => ?_
+  rw [silence_by_speaker,revenue,Restart.withheld,mul_left_comm (c.missed : ℝ≥0∞),
+    ← mul_add,mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine congrArg _ (sum_congr rfl fun i _ => ?_)
+  have hi := issuedBill_paid dep la c hk p i ((K) p i)
+  rw [issuedBill_eq] at hi
+  rw [← ENNReal.ofReal_coe_nnreal,← ENNReal.ofReal_mul c.missed.coe_nonneg,← hi,
+    ← ENNReal.ofReal_add (earnedAt_bounds dep la c hk true T p i).1
+      (Gap.optimum_nonneg _ _ c.missed.coe_nonneg),optimum_eq,earnedAt,add_sub_cancel]
+
+local notation "reserve" => (c.missed : ℝ≥0∞) * ENNReal.ofReal ((commandMass dep kn : ℝ) + 1)
+
+/-- Only underestimating the issued credit can hide an erasure.
+This reserve is charged once across the whole prefix. -/
+theorem predictedCredit_error :
+    expected dep la c hk true T - predictedCredit dep la c hk T ≤ reserve := by
+  let a := (c.missed : ℝ≥0∞) * ∫⁻ p, Restart.withheld dep la c hk T p ∂unifiedMeasure
+  let b := (c.missed : ℝ≥0∞) * ∫⁻ p, Restart.predicted dep la c hk T p ∂unifiedMeasure
+  let s := silencePrefix dep la c T
+  have ha : expected dep la c hk true T + a = s := issued_add_withheld dep la c hk T
+  have hf : a ≠ ⊤ := ne_top_of_le_ne_top (silencePrefix_finite dep la c T)
+    ((le_add_left le_rfl).trans_eq ha)
+  have hb : b ≤ a + reserve := by
+    unfold a b
+    rw [← mul_add]
+    refine mul_le_mul_right ?_ _
+    refine (lintegral_mono (fun p => (Restart.prediction_prefix dep la c hk T p).2)).trans_eq ?_
+    rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
+  rw [tsub_le_iff_right,← ENNReal.add_sub_cancel_right hf (a := expected dep la c hk true T),ha]
+  refine tsub_le_iff_right.mpr ?_
+  calc
+    s ≤ s - b + b := tsub_le_iff_right.mp le_rfl
+    _ ≤ s - b + (a + reserve) := add_le_add le_rfl hb
+    _ = reserve + predictedCredit dep la c hk T + a := by
+      change s - b + (a + reserve) = reserve + (s - b) + a
+      ac_rfl
+
+/-- For the actual two-state predictor the entire requested-credit
+error vanishes per second. The rendered-credit estimator still has
+to cover the effect of late callbacks. -/
+theorem forecastMargin_prediction (rendered : Time → ℝ≥0∞) :
+    forecastMargin dep la c hk rendered (predictedCredit dep la c hk) ≤
+      margin dep la c hk + longRun (fun t =>
+        (1 + η) * (rendered t - expected dep la c hk false t)) := by
+  refine (forecastMargin_error dep la c hk rendered _).trans (add_le_add le_rfl ?_)
+  have hzero : longRun (fun _ => η * reserve) = 0 := by
+    have hf : η * reserve ≠ ⊤ := ENNReal.mul_ne_top ENNReal.ofReal_ne_top
+      (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top)
+    simpa only [longRun,ENNReal.div_top] using (ENNReal.Tendsto.const_div
+      ENNReal.tendsto_ofReal_atTop (Or.inr hf)).limsup_eq
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le
+    (fun t => (1 + η) * (rendered t - expected dep la c hk false t))
+    (fun _ => η * reserve)).trans_eq (by rw [hzero,add_zero]))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only [forecastError]
+  rw [add_mul,one_mul,mul_add,add_assoc]
+  exact add_le_add le_rfl (add_le_add le_rfl (mul_le_mul_right (predictedCredit_error dep la c hk t) _))
+
+private theorem issuedRate_split :
+    issuedRate dep la c hk ≤ c.missed * Restart.predictionRate dep la c hk +
+      longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) := by
+  have hw := Adaptive.Unified.longRun_const_mul_le (ENNReal.coe_ne_top (r := c.missed))
+    (fun t => ∫⁻ p, Restart.withheld dep la c hk t p ∂unifiedMeasure)
+  rw [Restart.withheld_rate] at hw
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le _ _).trans (add_le_add hw le_rfl))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  have hm : Measurable fun p => (c.missed : ℝ≥0∞) * Restart.withheld dep la c hk t p :=
+    measurable_const.mul (measurable_withheld dep la c hk t)
+  rw [← lintegral_const_mul _ (measurable_withheld dep la c hk t),
+    ← lintegral_add_left hm]
+  refine lintegral_mono fun p => ?_
+  rw [Restart.withheld,skipPrefix,mul_left_comm (c.missed : ℝ≥0∞),← mul_add,
+    mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  simp only [issuedService,issuedBill_paid dep la c hk]
+  exact ENNReal.ofReal_add_le.trans (add_le_add (by
+    rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]) le_rfl)
+
+/-- The two skip estimates can be chosen separately for every set of
+parameters. The position estimate uses no post-deadline positions. -/
+def serviceBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
+  c.missed * Restart.predictionRate dep la c hk +
+    min (Restart.skipBudget dep la c kn) (Restart.positionBudget dep la c hk a)
+
+include hR hp in
+theorem serviceExcessRate_le_budget :
+    serviceExcessRate dep la c (kn := kn) ≤ serviceBudget dep la c hk pause :=
+  (serviceExcessRate_le_issued dep la c hk).trans
+    ((issuedRate_split dep la c hk).trans (add_le_add le_rfl
+      (le_min (Restart.skipRate_le dep la c hk) (Restart.skipRate_le_positions dep la c hk hR hp))))
+
+include hR hp in
+/-- Replace the settled missed-sample component of the Bellman
+comparison with local predictions, source advances and a device limit.
+Timing, smooth regulation and the other decisions retain their prices. -/
+theorem excess_le_budget {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c -
+      τ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (Readout.timingRate dep la c hk +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          serviceBudget dep la c hk pause))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
+    (serviceExcessRate_le_budget dep la c hk hR hp)
 
 end Savings
 

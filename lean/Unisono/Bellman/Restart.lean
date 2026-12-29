@@ -6,12 +6,17 @@ import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
 import Unisono.Solutions.Adaptive.MeasurableOutputCost
 
 /-!
-# Charging restarts to the available source advance
+# Bounding skipped frames from source advance and issued positions
 
 A later play consumes at least 1 − u frames even after a device erasure.
 Subtract this progress before pricing skipped frames. A silent output
 can release at most that much progress. No restriction on jump length,
 synchronization or packet delivery enters the receiver.
+
+Alternatively, price the jumps in the receiver's actual commands.
+Allow up to two residual fractions per command erased by the device.
+This removes the clock and per-mute allowances at the cost of an
+expectation over local position changes.
 -/
 
 @[expose] public noncomputable section
@@ -80,6 +85,164 @@ private theorem advance (hu : 0 ≤ u) (hu' : u < 1)
 
 end Advance
 
+section Issued
+
+variable {f g : ℕ → Option ℝ} {u : ℝ}
+
+/-- Forward advance beyond the slots already counted as silent. Unlike
+the delivered trace, the command stream includes late requests. -/
+def advanceAt (u : ℝ) (g : ℕ → Option ℝ) (k : ℕ) : ℝ :=
+  match lastPlayed g k, g k with
+  | some x, some y => commandSkip u x y (trailing g k)
+  | _, _ => 0
+
+def advances (u : ℝ) (g : ℕ → Option ℝ) (n : ℕ) : ℝ :=
+  ∑ k ∈ range n, advanceAt u g k
+
+theorem commandSkip_eq (u x y : ℝ) (d : ℕ) :
+    commandSkip u x y d =
+      max ((⌊y-x-1⌋ - (d : ℤ)).toNat : ℝ) (y-x-1-d-u) := rfl
+
+/-- On an edge with both endpoints intact the only overestimate
+is a fraction of a frame. The next lemma removes it on normal steps. -/
+theorem commandSkip_rounding (x y : ℝ) (d : ℕ) (hu : u < 1) :
+    commandSkip u x y d - ((⌊y-x-1⌋ - (d : ℤ)).toNat : ℝ) ∈ Set.Ico 0 (1-u) := by
+  have hi : (⌊y-x-1⌋ : ℝ) - (d : ℝ) ≤ ((⌊y-x-1⌋ - (d : ℤ)).toNat : ℝ) := by
+    exact_mod_cast (show ⌊y-x-1⌋ - (d : ℤ) ≤ ((⌊y-x-1⌋ - (d : ℤ)).toNat : ℤ) by omega)
+  rw [commandSkip_eq]
+  exact ⟨sub_nonneg.mpr (le_max_left ..), sub_lt_iff_lt_add.mpr
+    (max_lt (by linarith only [hu]) (by linarith only [hi,Int.lt_floor_add_one (y-x-1)]))⟩
+
+/-- The command price is zero on every ordinary regulated step. -/
+theorem commandSkip_zero (u x y : ℝ) (hu : u < 1) (h : y ≤ x + (1+u)) :
+    commandSkip u x y 0 = 0 := by
+  have hi : ⌊y-x-1⌋ < 1 := Int.floor_lt.mpr (by norm_num; linarith only [h,hu])
+  rw [commandSkip_eq,Nat.cast_zero,sub_zero,show ⌊y-x-1⌋.toNat = 0 by omega,
+    Nat.cast_zero,max_eq_left (by linarith only [h])]
+
+private theorem advance_nonneg (u : ℝ) (g : ℕ → Option ℝ) (k : ℕ) :
+    0 ≤ advanceAt u g k := by
+  unfold advanceAt
+  split
+  · rw [commandSkip_eq]
+    exact le_trans (Nat.cast_nonneg _) (le_max_left ..)
+  · exact le_rfl
+
+/-- While the two traces disagree, keep the unspent advance from
+the last audible position to the latest erased command. The extra u
+is available to close the next edge, even after several erasures. -/
+private def balance (u : ℝ) (f g : ℕ → Option ℝ) (k : ℕ) (b : ℝ) : Prop :=
+  0 ≤ b ∧ ∀ x, lastPlayed f k = some x → ∃ z, lastPlayed g k = some z ∧
+    ((z = x ∧ trailing g k = trailing f k) ∨
+      z - x - trailing f k + trailing g k + u ≤ b)
+
+private theorem balance_mute {k : ℕ} {b : ℝ} (h : balance u f g k b)
+    (hf : f k = none) (hg : g k = none) : balance u f g (k+1) b := by
+  refine ⟨h.1, fun x hx => ?_⟩
+  rw [lastPlayed_succ_none hf] at hx
+  obtain ⟨z,hz,hz'⟩ := h.2 x hx
+  rw [lastPlayed_succ_none hg,trailing_succ_none hf,trailing_succ_none hg]
+  refine ⟨z,hz,?_⟩
+  rcases hz' with ⟨rfl,he⟩ | he
+  · exact .inl ⟨rfl,by rw [he]⟩
+  · right
+    push_cast
+    linarith only [he]
+
+private theorem balance_erase {k : ℕ} {b y : ℝ} (hu : 0 ≤ u) (h : balance u f g k b)
+    (hf : f k = none) (hg : g k = some y) :
+    balance u f g (k+1) (b + advanceAt u g k + (u+u)) := by
+  refine ⟨add_nonneg (add_nonneg h.1 (advance_nonneg ..)) (add_nonneg hu hu), fun x hx => ?_⟩
+  rw [lastPlayed_succ_none hf] at hx
+  obtain ⟨z,hz,hz'⟩ := h.2 x hx
+  refine ⟨y,lastPlayed_succ_some hg,.inr ?_⟩
+  have ha : y-z-1-trailing g k-u ≤ advanceAt u g k := by
+    rw [advanceAt,hz,hg]
+    exact le_max_right _ _
+  rw [trailing_succ_none hf,trailing_succ_some hg,Nat.cast_zero,Nat.cast_add,Nat.cast_one]
+  rcases hz' with ⟨rfl,he⟩ | he
+  · rw [he] at ha
+    linarith only [h.1,ha]
+  · linarith only [hu,he,ha]
+
+private theorem whole_le {v a : ℝ} (d : ℕ) (ha : 0 ≤ a) (hv : v-d ≤ a) :
+    ((⌊v⌋ - (d : ℤ)).toNat : ℝ) ≤ a := by
+  by_cases hz : (⌊v⌋ - (d : ℤ)).toNat = 0
+  · rwa [hz,Nat.cast_zero]
+  have hi : (((⌊v⌋ - (d : ℤ)).toNat : ℤ) : ℝ) ≤ (⌊v⌋ : ℝ) - (d : ℝ) := by
+    exact_mod_cast (show ((⌊v⌋ - (d : ℤ)).toNat : ℤ) ≤ ⌊v⌋ - (d : ℤ) by omega)
+  rw [Int.cast_natCast] at hi
+  exact hi.trans ((sub_le_sub (Int.floor_le v) le_rfl).trans hv)
+
+private theorem balance_play {k : ℕ} {b y : ℝ} (h : balance u f g k b)
+    (hf : f k = some y) (hg : g k = some y)
+    (hm : ∀ x, lastPlayed f k = some x → x < y) :
+    balance u f g (k+1) (b + advanceAt u g k - missedAt f k) := by
+  refine ⟨sub_nonneg.mpr ?_, fun x hx => ?_⟩
+  · have hp := add_nonneg h.1 (advance_nonneg u g k)
+    cases hx : lastPlayed f k with
+    | none =>
+      have he : ¬ ∃ i < k, (f i).isSome := by
+        rintro ⟨i,hi,hs⟩
+        simp [eq_none_of_lastPlayed_none hx i hi] at hs
+      simpa only [missedAt,hf,he,↓reduceIte,Nat.cast_zero] using hp
+    | some x =>
+      have ht : ⌊1-(y-x)⌋ < 1 := Int.floor_lt.mpr (by norm_num; linarith only [hm x hx])
+      rw [missedAt_of_lastPlayed hf hx,show ⌊1-(y-x)⌋.toNat = 0 by omega,add_zero]
+      obtain ⟨z,hz,hz'⟩ := h.2 x hx
+      have ha : advanceAt u g k = commandSkip u z y (trailing g k) := by rw [advanceAt,hz,hg]
+      rw [ha,commandSkip_eq] at hp ⊢
+      rcases hz' with ⟨rfl,he⟩ | he
+      · rw [he]
+        exact (le_max_left ..).trans (le_add_of_nonneg_left h.1)
+      · have hq := le_max_right ((⌊y-z-1⌋ - (trailing g k : ℤ)).toNat : ℝ)
+          (y-z-1-trailing g k-u)
+        exact whole_le _ hp (by linarith only [he,hq])
+  · rw [lastPlayed_succ_some hf] at hx
+    exact ⟨y,lastPlayed_succ_some hg,.inl ⟨Option.some.inj hx,
+      (trailing_succ_some hg).trans (trailing_succ_some hf).symm⟩⟩
+
+/-- Any pattern of late callbacks, including partial blocks. The two
+fractions paid per erased command suffice on every prefix. -/
+theorem skips_le_advances (hu : 0 ≤ u) (late : ℕ → Bool)
+    (hf : ∀ k, f k = if late k then none else g k)
+    (hm : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y → x < y) (n : ℕ) :
+    Gap.skips n f ≤ advances u g n + (u+u) *
+      Gap.occurrences n (fun k => (g k).isSome && late k) := by
+  let credit (k : ℕ) := advances u g k + (u+u) *
+    Gap.occurrences k (fun i => (g i).isSome && late i) - Gap.skips k f
+  suffices balance u f g n (credit n) from sub_nonneg.mp this.1
+  induction n with
+  | zero =>
+    simp only [credit,advances,Gap.occurrences,Gap.skips,range_zero,sum_empty,
+      mul_zero,add_zero,sub_zero,balance,lastPlayed]
+    exact ⟨le_rfl,fun _ h => by cases h⟩
+  | succ k ih =>
+    have he : credit (k+1) = credit k + advanceAt u g k +
+        (if (g k).isSome && late k then u+u else 0) -
+        (if (f k).isSome then (missedAt f k : ℝ) else 0) := by
+      simp only [credit,advances,Gap.occurrences,Gap.skips,sum_range_succ,mul_add,mul_ite,mul_one,mul_zero]
+      ring
+    rw [he]
+    cases hg : g k with
+    | none =>
+      have ha : f k = none := by simp [hf k,hg]
+      have hz : advanceAt u g k = 0 := by unfold advanceAt; rw [hg]; cases lastPlayed g k <;> rfl
+      simpa [ha,hz] using balance_mute ih ha hg
+    | some y =>
+      cases hl : late k with
+      | true =>
+        have ha : f k = none := by simp [hf k,hl]
+        simpa [ha] using balance_erase hu ih ha hg
+      | false =>
+        have ha : f k = some y := by simp [hf k,hl,hg]
+        have hh (x : ℝ) (hx : lastPlayed f k = some x) : x < y := by
+          obtain ⟨ht,hx'⟩ := lastPlayed_some hx
+          exact hm (by omega) hx' ha
+        simpa [ha] using balance_play ih ha hg hh
+
+end Issued
+
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
   [DecidableEq H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
   {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -137,6 +300,107 @@ theorem skips_le (p : UnifiedSpace H R) (r : Fin R) {t : Time} (ht : 0 < t) :
   have he := (advance_le dep la c hk p r (K p r t)).trans (last_le dep la c (kn := kn) p r ht)
   rw [deficit_eq,initial]
   linarith only [he,mul_le_mul_of_nonneg_left hK (sub_pos.mpr hk.speedBound_lt_one).le]
+
+section Requests
+
+variable [Fintype H]
+open Unisono.Spec.Streaming.RunMeasurable
+local notation "G" p:max i:max => commandPosition dep la c hk p i
+local notation "B" => ENNReal.ofReal (erasedSkipPrice u M)
+
+/-- Only issued positions are inspected. The random output count
+chooses a prefix for evaluation and is never passed to the receiver. -/
+def advancePrefix (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (R : ℝ≥0∞)⁻¹ * ∑ i, ENNReal.ofReal (M * advances u (G p i) (K p i t))
+
+def advanceRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, advancePrefix dep la c hk t p ∂unifiedMeasure
+
+private theorem measurable_history (i : Fin R) (k : ℕ) :
+    (Measurable fun p => lastPlayed (G p i) k) ∧
+    (Measurable fun p => trailing (G p i) k) := by
+  induction k with
+  | zero => exact ⟨measurable_const,measurable_const⟩
+  | succ k ih =>
+    have hg := commandPosition_measurable dep la c hk i k
+    have hs := measurableSet_eq_fun (measurable_option_isSome hg) (measurable_const (a := true))
+    constructor
+    · convert Measurable.ite hs hg ih.1 using 1
+      funext p
+      rcases Option.eq_none_or_eq_some ((G p i) k) with h | ⟨y,h⟩ <;> simp [lastPlayed,h]
+      exact fun _ => inferInstance
+    · convert Measurable.ite hs (measurable_const (a := (0:ℕ))) (ih.2.add_const 1) using 1
+      funext p
+      rcases Option.eq_none_or_eq_some ((G p i) k) with h | ⟨y,h⟩ <;> simp [trailing,h]
+      exact fun _ => inferInstance
+
+theorem measurable_advanceAt (i : Fin R) (k : ℕ) :
+    Measurable fun p => advanceAt u (G p i) k := by
+  obtain ⟨hx,hd⟩ := measurable_history dep la c hk i k
+  have hy := commandPosition_measurable dep la c hk i k
+  have ha := ((measurable_option_getD (g := fun _ => 0) measurable_const hy).sub
+    (measurable_option_getD (g := fun _ => 0) measurable_const hx)).sub_const 1
+  have hw := (measurable_of_countable (fun z : ℤ => (z.toNat : ℝ))).comp
+    (ha.floor.sub ((measurable_of_countable (fun n : ℕ => (n : ℤ))).comp hd))
+  have hb := hw.max ((ha.sub ((measurable_of_countable (fun n : ℕ => (n : ℝ))).comp hd)).sub_const u)
+  have hs := (measurableSet_eq_fun (measurable_option_isSome hx) (measurable_const (a := true))).inter
+    (measurableSet_eq_fun (measurable_option_isSome hy) (measurable_const (a := true)))
+  convert Measurable.ite hs hb (measurable_const (a := 0)) using 1
+  funext p
+  cases hx' : lastPlayed (G p i) k <;> cases hy' : (G p i) k <;>
+    simp [Function.comp_def,advanceAt,hx',hy',commandSkip_eq]
+  exact fun _ => inferInstance
+
+theorem measurable_advancePrefix (t : Time) : Measurable (advancePrefix dep la c hk t) := by
+  refine measurable_const.mul (Finset.measurable_sum _ fun i _ => Measurable.ennreal_ofReal
+    (measurable_const.mul ?_))
+  refine Measurable.find (f := fun n p => advances u (G p i) n)
+    (p := fun n p => t ≤ ((W p).speaker i).out n) ?_
+    (fun n => measurableSet_le measurable_const ((unifiedWorld_measurableWorld dep).out i n))
+    (fun p => exists_out_ge dep p i t)
+  exact fun n => Finset.measurable_sum _ fun k _ => measurable_advanceAt dep la c hk i k
+
+/-- Use the *actual* receiver, including the unconstrained fallback
+jump. No independence between callbacks and commands is required. -/
+theorem skipPrefix_le_advances (t : Time) (p : UnifiedSpace H R) :
+    skipPrefix dep la c (kn := kn) t p ≤
+      advancePrefix dep la c hk t p + B * Callback.erasures dep la c hk t p := by
+  rw [skipPrefix,advancePrefix,Callback.erasures,World.accruedOutputs_eq_sum _ _
+    (unifiedWorld_output_exists dep p t),mul_left_comm B,← mul_add,mul_sum _ _ B,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  let late := callbackClosed ((W p).speaker i)
+  have hb := skips_le_advances hk.speedBound_nonneg late
+    (commandPosition_played dep la c hk p i)
+    (fun {_ _ _ _} => unifiedTightSolution_plays_strictMono dep la c kn
+      hk.speedBound_nonneg hk.speedBound_lt_one (W p) la i) (K p i t)
+  refine (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left hb c.missed.coe_nonneg)).trans ?_
+  rw [mul_add,← mul_assoc]
+  refine ENNReal.ofReal_add_le.trans (add_le_add le_rfl ?_)
+  rw [ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg
+    (add_nonneg hk.speedBound_nonneg hk.speedBound_nonneg)),Gap.occurrences,
+    ENNReal.ofReal_sum_of_nonneg (fun _ _ => by split <;> norm_num)]
+  refine mul_le_mul_right (sum_le_sum fun k _ => ?_) _
+  simp only [Callback.erased,commandState,Bool.and_eq_true,late]
+  split <;> simp [*]
+
+/-- The device part of the skip price is independent of the prediction
+error and vanishes with the speed bound. The advance rate remains open. -/
+def positionBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
+  advanceRate dep la c hk + B * ENNReal.ofReal (Callback.erasureLimit dep a)
+
+theorem skipRate_le_positions (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
+      positionBudget dep la c hk a := by
+  have he := (longRun_const_mul_le (ENNReal.ofReal_ne_top (r := erasedSkipPrice u M)) _).trans
+    (mul_le_mul_right (Callback.erasure_rate dep la c hk ha hR) _)
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl he))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    ((lintegral_mono (skipPrefix_le_advances dep la c hk t)).trans_eq ?_) _)
+  rw [lintegral_add_left (measurable_advancePrefix dep la c hk t),
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+
+end Requests
 
 local notation "q" => skipPerMute u M
 local notation "D" => restartSkipRate dep.rate u M
@@ -334,6 +598,18 @@ theorem prediction_prefix (t : Time) (p : UnifiedSpace H R) :
   · exact command_average_le (fun i => sub_le_iff_le_add'.mp (h i).2)
   · exact command_average_le (fun i =>
       sub_le_iff_le_add'.mp ((neg_sub _ _).symm.le.trans (neg_le.mp (h i).1)))
+
+/-- The two bounded prefix errors disappear before any comparison
+with the physical stream. -/
+theorem withheld_rate :
+    (longRun fun t => ∫⁻ p, withheld dep la c hk t p ∂unifiedMeasure) =
+      predictionRate dep la c hk := by
+  let e := ENNReal.ofReal ((mass : ℝ) + 1)
+  exact le_antisymm
+    (rate_le_of_prefix (e := e) ENNReal.ofReal_ne_top
+      fun t p => (prediction_prefix dep la c hk t p).1)
+    (rate_le_of_prefix (e := e) ENNReal.ofReal_ne_top
+      fun t p => (prediction_prefix dep la c hk t p).2)
 
 theorem mutes_eq_withheld (t : Time) (p : UnifiedSpace H R) :
     mutes dep la c kn t p =
