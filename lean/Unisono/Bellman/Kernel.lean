@@ -1032,10 +1032,21 @@ def waitsOnRepeat (m d : K) (block : Nat) : Bool :=
 def refreshCapacity (m d : K) (block : Nat) : Nat :=
   if waitsOnRepeat m d block then min 2 block else block
 
-/-- A carried run has already been counted at the callback where
-it started. Count only newly issued runs before device erasures. -/
+/-- A second or later local start at offset i needs (block-i+1)*m > d
+when m < d. Count the prefix where this is still possible. Recheck
+the product used by the receiver in case division rounded up. -/
+def repeatPrefix (m d : K) (block : Nat) : Nat :=
+  if AlgScalar.lt m d then
+    let n := if AlgScalar.lt s0 m then min (block+1) (AlgScalar.floorNat (sDiv d m))
+      else block+1
+    let paid := if AlgScalar.le (sMul (AlgScalar.ofNat n) m) d then n else n-1
+    min block (block+1-paid)
+  else block
+
+/-- Two starts need an intervening mute. Only the first local start
+can be outside the prefix, in which case it is the only one. -/
 def commandStartCapacity (m d : K) (block : Nat) : Nat :=
-  if waitsOnRepeat m d block then min 1 block else block
+  min block (max 1 ((repeatPrefix m d block + 1) / 2))
 
 /-- Breaks inside a block require an offer in that block. A break on
 entry requires the last command of the preceding block. Keep the counts
@@ -1058,6 +1069,12 @@ def commandScoreLimit (m d : K) (block mass : Nat) : K :=
   let f : K := commandScoreFactor mass
   let half := sDiv f (AlgScalar.ofNat 2)
   sMin (sMul half half) (sMul f (sDiv perBlock (AlgScalar.ofNat block)))
+
+/-- At most one partially scored callback remains. Its possible
+starts are paid once, independently of the number of full blocks. -/
+def commandScoreReserve (m d : K) (block mass : Nat) : K :=
+  sMax (AlgScalar.ofNat (mass+1)) (sMul (commandScoreFactor mass)
+    (AlgScalar.ofNat (2 * commandStartCapacity m d block)))
 
 /-- A break replaces one slot's mute or roughness charge. Reserve its
 excess for each possible break, allowing different device block sizes. -/

@@ -6133,14 +6133,39 @@ private def testResumeFallback (check : Bool → String → IO Unit)
   check (rescued.consistent && rescued.causes.timing == 2 && !chargedTwice.consistent)
     "an accepted fallback cannot also be charged as a mute"
 
+/-- Enumerate raw guard decisions against a full cache. Setting the
+pace error to zero lets every allowed start attain its target. -/
+private def mostStarts (m d : Float) (block : Nat) : Nat := Id.run do
+  let held := [(0,block+2)]
+  let mut best := 0
+  for mask in [:2^block] do
+    let mut last : Option (PlayMemory Float) := none
+    let mut issued := []
+    for i in [:block] do
+      let k := block+i
+      let guard := entryGuard 0 m d 1 block held (fun _ => mask.testBit i) k last
+      let step := playSampleStep 0 ⟨1,1⟩ guard i.toFloat last k
+      last := step.1
+      if let some x := step.2 then issued := (k,x) :: issued
+    best := max best (startsInBlock block false issued.reverse)
+  return best
+
 private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := do
   let separated : List (Nat × Float) := [(4,0), (6,2), (7,3)]
   let cap := commandStartCapacity (1 : Float) 3 4
   check (startsInBlock 4 true separated == cap && cap == 1 &&
     startsInBlock 4 false separated > cap && startsInBlock 4 false separated == 2 &&
-    startsInBlock 4 true [(5,1), (7,3)] > cap && commandStartCapacity (1 : Float) 2 4 == 4 &&
-    commandStartCapacity (0 : Float) 0 4 == 4 && commandStartCapacity (0 : Float) 1 4 == 1)
+    startsInBlock 4 true [(5,1), (7,3)] > cap && commandStartCapacity (1 : Float) 2 4 == 2 &&
+    commandStartCapacity (0 : Float) 0 4 == 2 && commandStartCapacity (0 : Float) 1 4 == 1)
     "a carried run permits one recovery, two new starts violate the funded callback limit"
+  for block in [:9] do
+    for m in [0,1,2] do
+      for d in [:2*block+3] do
+        check (mostStarts m d.toFloat block == commandStartCapacity m d.toFloat block)
+          s!"restart count at block {block}, miss price {m}, break price {d}"
+  check (mostStarts 1 4 8 > commandStartCapacity (1 : Float) 5 8 &&
+    mostStarts 1 5 8 == commandStartCapacity (2 : Float) 10 8)
+    "one more affordable restart needs two slots, and rescaling preserves the wait rule"
   let a := ({} : CallbackAudit).record 1 false false true true true
   let b := a.record 1 false true false false true
   let c := b.record 1 false false true true false
@@ -6216,7 +6241,8 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3) &&
     close (commandScoreLimit (1 : Float) 19 20 1) (2/15) &&
-    close (commandScoreLimit (1 : Float) 18 20 1) (4/9) &&
+    close (commandScoreLimit (1 : Float) 18 20 1) (4/15) &&
+    close (commandScoreReserve (1 : Float) 18 20 1) (16/3) &&
     commandScoreLimit (1 : Float) 0 20 0 == 1)
     "command prediction bounds include the exact cache refresh threshold and zero mass"
   let run := auditCommands prices 1 cmds 5
@@ -9824,9 +9850,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"{o.seconds} s, vanishes in the long run. Separate callback and skip charges.")
   let predictionCaps := (List.finRange R).map fun r =>
     fmtF (commandScoreLimit weights.missed weights.discontinuities (cfg.outBlock r) mass) 9
+  let predictionReserve := (List.finRange R).foldl (fun a r =>
+    max a (commandScoreReserve weights.missed weights.discontinuities (cfg.outBlock r) mass)) 0
   IO.println (s!"{label} command prediction squared error per switch ≤ " ++
     s!"{fmtF (commandScoreFactor mass) 9}, long-run per-slot ceilings {predictionCaps}, " ++
-    s!"prefix allowance ≤ {fmtF (max (mass+1).toFloat (2 * commandScoreFactor mass)) 6}, " ++
+    s!"prefix allowance ≤ {fmtF predictionReserve 6}, " ++
     "before late callback erasures")
   let rx ← reportReceiver cfg label weights
   let (capture,room) ← reportCapture cfg tkn.speedBound la label weights o.cdfPairs

@@ -1991,9 +1991,23 @@ It leaves the value of the receiver's other observations open.
 
 Fix a speaker with B slots per callback. Write C for the
 [command start limit](../lean/Unisono/Bellman/Commands.lean) returned by
-`commandStartCapacity`. C is one when D > M and (B − 1)M ≤ D.
-Otherwise the proof uses B. A run carried into the callback already
-paid for its start. Count commands before device deadline failures.
+`commandStartCapacity`. M prices a missed sample and D prices a break.
+A run carried into the callback already paid for its start. Count
+commands before device deadline failures.
+
+After the first new run, the [receiver's wait test](../lean/Unisono/Bellman/Refresh.lean)
+rules out a new start at offset i when D > M and (B − i + 1)M ≤ D.
+Let P count the slots before that suffix. When D ≤ M, P = B. When
+D > M, P is max(0, B + 1 − floor(D/M)) for M > 0 and zero for M = 0.
+Two starts require a mute between them. A first start beyond the
+prefix can only be the last start. Thus C = max(1, ceil(P/2)).
+
+For M > 0 and an integer j ≥ 1, `commandStartCapacity_le_iff` gives
+the exact region where this allowance is at most j. Either B ≤ 2j,
+or D ≥ (B + 1 − 2j)M. This homogeneous condition applies across the
+[proposed weight region](../README.md#admissible-weight-ratios-initial-proposal)
+whenever its lower bound on the break price implies the inequality.
+Cache and timing checks can reduce the actual number further.
 
 Let Yₖ denote a commanded mute, qₖ the online probability of a mute
 and zₖ the conditional probability given all preceding command bits.
@@ -2008,14 +2022,14 @@ On every prefix of K commands, `CommandRisk.score_le_changes`
 bounds the squared error sum by f times the number of changes from
 the previous bit. The initial bit is mute, so each exit has a preceding
 start. Counting starts in full callbacks and the final partial callback
-gives at most 2 C K / B + 2 changes. Independently,
+gives at most 2 C K / B + 2 C changes. Independently,
 `CommandRisk.score_le_half` completes the square against the fixed
 prediction 1/2, giving (f/2)² K + λ even on a rapidly switching trace.
 
 Thus `commandPosterior_prefix` proves, under the entire prior,
 
 ```text
-Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 2 f).
+Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 2 f C).
 ```
 
 The first sum is irreducible uncertainty for this information set.

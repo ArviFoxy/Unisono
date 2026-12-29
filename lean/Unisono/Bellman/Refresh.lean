@@ -8,10 +8,10 @@ import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 /-!
 # Breaks between receiver cache refreshes
 
-After a break and a recovery, the receiver records the first play
-of the new run. If it breaks again, a sufficiently large break price
-rules out another start until the next callback. A late request can remove an initial segment
-of plays, so we use this invariant only after the first rendered sample.
+After each recovery the receiver records the first play of the new run.
+The price of a break determines which suffix of the callback is closed
+to repeated starts. Count issued starts before a late request can erase
+an initial segment of the commands.
 -/
 
 @[expose] public noncomputable section
@@ -243,30 +243,96 @@ private theorem memory_step {s k : ℕ} (hk : s ≤ k)
     split_ifs <;> simp_all [carrying, localRun]
     omega
 
-/-- Once a run that began in this block has stopped, the wait test
-excludes every later restart using the same cache. -/
+private theorem repeatPrefix_eq {m d : ℝ} (hm : 0 < m) (hd : m < d) (B : ℕ) :
+    repeatPrefix m d B = min B (B+1-⌊d/m⌋₊) := by
+  let n := min (B+1) ⌊d/m⌋₊
+  have hn : (n : ℝ)*m ≤ d := (le_div_iff₀ hm).mp
+    ((Nat.cast_le.mpr (min_le_right ..)).trans (Nat.floor_le (div_nonneg
+      (hm.trans hd).le hm.le)))
+  rw [repeatPrefix,ite_eq_left (show AlgScalar.lt m d = true from decide_eq_true hd),
+    ite_eq_left (show AlgScalar.lt s0 m = true from decide_eq_true hm)]
+  change min B (B+1 - (if decide ((n : ℝ)*m ≤ d) then n else n-1)) = _
+  rw [ite_eq_left (decide_eq_true hn)]
+  unfold n
+  omega
+
+/-- Past this prefix, even a restart with the entire suffix available
+would fail the receiver's price test. The zero miss price needs no division. -/
+theorem repeatPrefix_wait {m d : ℝ} {B i : ℕ} (hm : 0 ≤ m) (hi : i < B)
+    (hp : repeatPrefix m d B ≤ i) : m < d ∧ ((B-i+1 : ℕ) : ℝ)*m ≤ d := by
+  have hd : m < d := by
+    by_contra h
+    rw [repeatPrefix,ite_eq_right (show ¬AlgScalar.lt m d = true from mt of_decide_eq_true h)] at hp
+    exact hi.not_ge hp
+  refine ⟨hd,?_⟩
+  rcases hm.eq_or_lt with rfl | hm
+  · rw [mul_zero]
+    exact hd.le
+  rw [repeatPrefix_eq hm hd] at hp
+  exact (le_div_iff₀ hm).mp ((Nat.cast_le.mpr (show B-i+1 ≤ ⌊d/m⌋₊ by omega)).trans
+    (Nat.floor_le (div_nonneg (hm.trans hd).le hm.le)))
+
+/-- The start allowance is at most a exactly on this homogeneous
+weight region. A given receiver may issue fewer starts because the
+remaining timing and cache tests can reject a candidate. -/
+theorem commandStartCapacity_le_iff {m d : ℝ} {B a : ℕ} (hm : 0 < m) (ha : 0 < a) :
+    commandStartCapacity m d B ≤ a ↔
+      B ≤ 2*a ∨ ((B+1-2*a : ℕ) : ℝ)*m ≤ d := by
+  rw [commandStartCapacity]
+  by_cases h : B ≤ 2*a
+  · have hl : repeatPrefix m d B ≤ B := by
+      unfold repeatPrefix
+      split
+      · exact min_le_left ..
+      · exact le_rfl
+    omega
+  rw [or_iff_right h]
+  constructor
+  · intro hc
+    rw [show B+1-2*a = B-2*a+1 by omega]
+    exact (repeatPrefix_wait hm.le (lt_of_not_ge h) (by omega)).2
+  intro hd
+  have hn : (1 : ℝ) < ((B+1-2*a : ℕ) : ℝ) := by
+    exact_mod_cast (show 1 < B+1-2*a by omega)
+  have hmd := (lt_mul_of_one_lt_left hm hn).trans_le hd
+  have hlo : B+1-2*a ≤ ⌊d/m⌋₊ := Nat.le_floor ((le_div_iff₀ hm).mpr hd)
+  rw [repeatPrefix_eq hm hmd]
+  omega
+
+/-- A local run has stopped. The remaining suffix is too short to
+justify starting again before a cache refresh. -/
 private theorem local_wait {m d : ℝ} {b B i : ℕ} (hi : i < B)
-    (hm : 0 ≤ m) (hd : m < d) (hp : ((B-1 : ℕ) : ℝ)*m ≤ d)
+    (hm : 0 ≤ m) (hp : repeatPrefix m d B ≤ i)
     (u : ℝ) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
     (raw : ℝ → Bool) (t : ℝ) (a : Option (PlayMemory ℝ))
-    (ha : ∀ q, a = some q → q.1 < b*B+i)
     (h : localRun (b*B) a) (he : carrying (b*B+i) a = false) :
     let g := entryGuard u m d la B held raw (b*B+i) a
     (playSampleStep u ctrl g t a (b*B+i)).2 = none := by
   obtain _ | ⟨k,x,v⟩ := a
   · exact False.elim h
-  have hk : k < b*B+i := ha _ rfl
-  have hs : b*B ≤ k := h.1
+  obtain ⟨hd,hprice⟩ := repeatPrefix_wait hm hi hp
   have hne : (b*B+i == k+1) = false := he
-  have hneq := beq_eq_false_iff_ne.mp hne
-  have hw := wait_after_break (i := k-b*B) (b := b) (x := x) (v := v)
-    h.2 hm hp (by omega) hi
-  rw [Nat.add_sub_cancel' hs] at hw
+  have hw : waitForRefresh m d B (b*B+i) (some (k,x,v)) = true := by
+    change (decide (b*B+i - (b*B+i)%B ≤ v.2) &&
+      decide (((B - (b*B+i)%B + 1 : ℕ) : ℝ)*m ≤ d)) = true
+    rw [Nat.mul_add_mod_self_right, Nat.mod_eq_of_lt hi, Nat.add_sub_cancel,
+      Bool.and_eq_true,decide_eq_true_eq,decide_eq_true_eq]
+    exact ⟨h.2,hprice⟩
   intro g
   have hn (z : ℝ) : g z = false := by
     simp only [g,entryGuard,hw,show AlgScalar.lt m d = true from decide_eq_true hd,
       Option.any_some,hne,Bool.not_true,Bool.false_and,Bool.or_false,Bool.and_false]
   simp only [playSampleStep,hne,hn,Bool.false_eq_true,ite_false]
+
+/-- A start needs a play and the intervening mute before the next
+start. Only a play at the right boundary can lack its mute. -/
+private theorem spaced_starts (x : ℕ → Bool) (s n : ℕ) :
+    2 * (∑ i ∈ range n, commandStart x (s+i)) ≤ n + (x (s+n)).toNat := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [sum_range_succ, ← Nat.add_assoc s n 1, commandStart]
+    cases h : x (s+n) <;> cases x (s+n+1) <;> simp [h] at ih ⊢ <;> omega
 
 private theorem fold_starts {m d : ℝ} {b B : ℕ} (hm : 0 ≤ m)
     (u : ℝ) (ctrl : Playout ℝ) (la : ℕ) (held : List (ℕ × ℕ))
@@ -285,39 +351,34 @@ private theorem fold_starts {m d : ℝ} {b B : ℕ} (hm : 0 ≤ m)
   have inv (n : ℕ) (hn : n ≤ B) :
       (∀ q, last n = some q → q.1 < b*B+n) ∧
       x (b*B+n) = carrying (b*B+n) (last n) ∧
-      (waitsOnRepeat m d B → total n ≤ 1 ∧ (total n = 1 → localRun (b*B) (last n))) := by
+      total n ≤ commandStartCapacity m d B ∧
+      (0 < total n → localRun (b*B) (last n)) := by
     induction n with
-    | zero => exact ⟨hinit,hprev,fun _ => by simp [total]⟩
+    | zero => exact ⟨hinit,hprev,by simp [total]⟩
     | succ n ih =>
-      obtain ⟨hidx, hc, ht⟩ := ih (by omega)
+      obtain ⟨hidx, hc, hle, hloc⟩ := ih (by omega)
       have hs := memory_step (Nat.le_add_right (b*B) n) u ctrl (g (b*B+n) (last n))
         (t (b*B+n)) (last n) hidx
-      refine ⟨hs.1,(hx n hn).trans hs.2.1.symm,fun hw => ?_⟩
-      obtain ⟨hle,hloc⟩ := ht hw
+      refine ⟨hs.1,(hx n hn).trans hs.2.1.symm,?_⟩
       have he : total (n+1) = total n + commandStart x (b*B+n) := sum_range_succ _ n
       rw [he,commandStart,hc,hx n hn]
       split
       next h =>
-        have hz : total n = 0 := by
-          by_contra hzero
-          have hp := Bool.and_eq_true_iff.mp hw
-          have hn' := local_wait (b := b) (B := B) (i := n) hn hm
-            (of_decide_eq_true hp.1) (of_decide_eq_true hp.2) u ctrl la held (raw (b*B+n))
-            (t (b*B+n)) (last n) hidx (hloc (by omega)) h.1
-          exact Bool.false_ne_true
-            ((congrArg Option.isSome hn'.symm).trans h.2)
-        exact ⟨by omega,fun _ => hs.2.2 (Or.inr h)⟩
+        refine ⟨?_,fun _ => hs.2.2 (Or.inr h)⟩
+        have hspace : 2 * total n ≤ n := by
+          simpa only [hc,h.1,Bool.toNat_false,Nat.add_zero] using spaced_starts x (b*B) n
+        rw [commandStartCapacity]
+        by_cases hz : total n = 0
+        · omega
+        have hallowed : n < repeatPrefix m d B := by
+          by_contra! hdeny
+          have hw := local_wait (b := b) hn hm hdeny u ctrl la held (raw (b*B+n))
+            (t (b*B+n)) (last n) (hloc (by omega)) h.1
+          exact Bool.false_ne_true ((congrArg Option.isSome hw.symm).trans h.2)
+        omega
       next => exact ⟨hle,fun h => hs.2.2 (Or.inl (hloc h))⟩
-  obtain ⟨_,hb,hcount⟩ := inv B le_rfl
-  have hslots : total B ≤ B := by
-    refine le_trans (b := ∑ _i ∈ range B, 1) (sum_le_sum fun i _ => ?_) (by simp)
-    unfold commandStart
-    split <;> simp
-  refine ⟨hb,?_⟩
-  rw [commandStartCapacity]
-  split
-  next h => exact le_min (hcount h).1 hslots
-  next => exact hslots
+  obtain ⟨_,hb,hcount,_⟩ := inv B le_rfl
+  exact ⟨hb,hcount⟩
 
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 

@@ -530,14 +530,14 @@ private theorem persistence_changes (x : ℕ → Bool) (hx : x 0 = false) (K : �
   exact le_trans (le_add_of_nonneg_right (by split <;> norm_num)) (h K).le
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem combine_limits {x f a z k u : ℝ} (hk : 0 ≤ k) (hs : x ≤ a*k + u)
-    (hc : x ≤ f*(2*(z*k+1))) :
-    x ≤ min a (f*(2*z))*k + max u (2*f) := by
+private theorem combine_limits {x f a z k u w : ℝ} (hk : 0 ≤ k) (hs : x ≤ a*k + u)
+    (hc : x ≤ f*(2*(z*k+w))) :
+    x ≤ min a (f*(2*z))*k + max u (f*(2*w)) := by
   rw [min_mul_of_nonneg _ _ hk, ← min_add_add_right]
   refine le_min (hs.trans (add_le_add le_rfl (le_max_left ..))) ?_
   refine hc.trans ?_
   calc
-    _ = f*(2*z)*k + 2*f := by ring
+    _ = f*(2*z)*k + f*(2*w) := by ring
     _ ≤ _ := add_le_add le_rfl (le_max_right ..)
 
 /-- Error of the two-number predictor used in 'commandService'.
@@ -549,7 +549,7 @@ theorem commandScore_prefix (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let x := commandState dep la c hk p r
     CommandRisk.score x (CommandRisk.history mass x) K ≤
       commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        max (mass+1 : ℝ) (2 * commandScoreFactor mass) := by
+        commandScoreReserve (c.missed : ℝ) c.discontinuities B mass := by
   intro B mass x
   let cap := commandStartCapacity (c.missed : ℝ) c.discontinuities B
   let f := (commandScoreFactor mass : ℝ)
@@ -558,19 +558,18 @@ theorem commandScore_prefix (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     rw [CommandRisk.factor_eq]
     exact div_nonneg (by positivity) (by linarith only [Nat.cast_nonneg (α := ℝ) mass])
   have hb : 0 < B := by unfold B; rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hc : ∑ k ∈ range K, (commandStart x k : ℝ) ≤ (cap : ℝ) / B * K + 1 := by
-    have hcap : cap = B ∨ cap ≤ 1 := by
-      unfold cap commandStartCapacity
-      split
-      · exact Or.inr (min_le_left ..)
-      · exact Or.inl rfl
-    simpa only [Nat.cast_one] using callback_count_rate hcap hb (commandStart x)
+  have hc : ∑ k ∈ range K, (commandStart x k : ℝ) ≤ (cap : ℝ) / B * K + cap :=
+    callback_count_rate (bound := cap) (Or.inr le_rfl) hb (commandStart x)
       (fun k => by unfold commandStart; split <;> simp) (command_starts_per_callback dep la c hk p r) K
   have he : commandScoreLimit (c.missed : ℝ) c.discontinuities B mass =
       min (f/2 * (f/2)) (f * (2 * ((cap : ℝ)/B))) := by
     change min (f/2 * (f/2)) (f * (((2*cap : ℕ) : ℝ) / B)) = _
     rw [Nat.cast_mul,Nat.cast_ofNat,mul_div_assoc]
-  rw [he]
+  have hr : commandScoreReserve (c.missed : ℝ) c.discontinuities B mass =
+      max (mass+1 : ℝ) (f * (2*cap)) := by
+    change max ((mass+1 : ℕ) : ℝ) (f * ((2*cap : ℕ) : ℝ)) = _
+    rw [Nat.cast_add,Nat.cast_one,Nat.cast_mul,Nat.cast_ofNat]
+  rw [he,hr]
   refine combine_limits (Nat.cast_nonneg _) (CommandRisk.score_le_half mass x K) ?_
   refine (CommandRisk.score_le_changes mass x K).trans (mul_le_mul_of_nonneg_left ?_ hf)
   exact (persistence_changes x rfl K).trans
@@ -1034,10 +1033,10 @@ theorem commandPosterior_prefix (r : Fin R) (K : ℕ) :
     let z := commandPosterior dep la c hk r
     (∑ k ∈ range K, (mse (y k) (z k) + mse (z k) (f k))) ≤
       commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        max (mass+1 : ℝ) (2 * commandScoreFactor mass) := by
+        commandScoreReserve (c.missed : ℝ) c.discontinuities B mass := by
   intro B mass y f z
   let upper := commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-    max (mass+1 : ℝ) (2 * commandScoreFactor mass)
+    commandScoreReserve (c.missed : ℝ) c.discontinuities B mass
   have hr (k : ℕ) : mse (y k) (z k) + mse (z k) (f k) = mse (y k) (f k) :=
     (commandPrediction_mse dep la c hk r k).symm
   have hi : ∀ k ∈ range K, Integrable (fun p => (y k p - f k p)^2) unifiedMeasure :=
@@ -1062,7 +1061,8 @@ private theorem command_error_rate (r : Fin R) (g : ℕ → ℝ) {a : ℝ} (ha :
   let mass := commandMass dep kn
   let u := commandScoreLimit (c.missed : ℝ) c.discontinuities
     ((AlgConfig.ofDeployment dep).outBlock r) mass
-  let e := max (mass+1 : ℝ) (2 * commandScoreFactor mass)
+  let e := commandScoreReserve (c.missed : ℝ) c.discontinuities
+    ((AlgConfig.ofDeployment dep).outBlock r) mass
   have ht : Tendsto (fun K : ℕ => a * e / (K : ℝ)) atTop (𝓝 0) :=
     tendsto_const_nhds.div_atTop tendsto_natCast_atTop_atTop
   have hb : Tendsto (fun K : ℕ => a * u + a * e / (K : ℝ)) atTop (𝓝 (a * u)) := by
