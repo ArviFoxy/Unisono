@@ -2768,6 +2768,14 @@ theorem measurable_timerCarryRadius [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (
   exact measurable_snd.add (((cost hi r).sub
     (cost (measurable_timerCommands cfg p).1 r)).abs.comp measurable_fst)
 
+/-- The sender can price a later move to the same proposed levels
+from its two retained states, including the descent constraint. -/
+theorem measurable_reviewMove [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let alt := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
+    Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).toProposal := by
+  have hl : Measurable fun x : AlgState H R ℝ => x.levels := measurable_algState_g5.snd.snd.fst
+  exact measurable_bufferMove cfg p (hl.comp measurable_snd) (measurable_timerCommands cfg p).1
+
 /-- Observing only the states immediately before and after the sender timer suffices
 to evaluate the continuation forecast, including both directed feasibility tests. -/
 theorem measurable_bufferReview_prices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :

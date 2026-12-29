@@ -66,6 +66,20 @@ remains in the comparison with the actual continuation. -/
 def receiptSignal (limit gain : K) : K :=
   sMax (sNeg limit) (sMin limit gain)
 
+/-- Largest signed receipt signal allowed by any continuation value
+after the next review. When a move to the proposal is possible, the
+issued side can always buy that move. When it is blocked only the
+signal limit remains, unless there is no future round. -/
+def reviewCeiling (v : BufferReview K) (limit now : K) : K :=
+  if v.toProposal.1 then
+    receiptSignal limit (sAdd now (sMul v.survive (sMax s0 v.toProposal.2)))
+  else if AlgScalar.lt s0 v.survive then limit else receiptSignal limit now
+
+/-- Apply the same accounting cap to the continuation on the frozen
+forecast and to both ends of the comparison with realized receipts. -/
+def reviewSignal (v : BufferReview K) (limit now : K) : K :=
+  receiptSignal limit (v.gain now)
+
 end ReceiptWindow
 
 /-- A missing frame inside the minimum forward sweep makes unbroken

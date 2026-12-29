@@ -726,6 +726,32 @@ the longest mute on any speaker.
 Read `altPairRmsMs` together with `altPairSeconds` since synchronization
 is scored only where speakers play together.
 Include unchanged and absent decisions with zero gain in averages.
+
+To tell whether the sender misjudged delivery or the value of waiting,
+read these pairs in `EpochPrice`. They use weighted cost per speaker
+per second of one decision round.
+
+| Calculation | Predicted delivery | Actual receipts on the original run |
+| --- | --- | --- |
+| First round including the move | `predictedPerSpeakerSec` | `receiptGain` |
+| Include the frozen continuation | `reviewGain` | `receiptReview` |
+| Most favorable possible later value | `forecastCeiling` | `receiptCeiling` |
+
+The receipt comparison keeps both commands, the timing prices and the
+move charge fixed. It tests a complete round of blocks at both deadlines.
+A pending deadline or incomplete required round gives `receiptGain=unresolved`.
+The sender never sees this replay data. The two ceilings and `receiptReview`
+are clipped at the nominal miss price in both directions.
+
+A negative `receiptCeiling` means that even perfect knowledge of later
+values cannot make the proposal attractive under these switching rules.
+`minReviewShortfallPerSec` shows how much positive gain in the **whole
+scored window** remains unexplained after granting that maximum credit.
+It uses the clipped playback difference. It can include a later missed
+opportunity, so do not add gains from separate interventions on the same
+draw. The [timer comparison](docs/theorems.md#pricing-the-option-to-wait)
+accounts for the opportunity to act later.
+
 Use `--price-rise N` to test a common delay increase, or
 `--price-admission B R` to reverse the admission decision for
 speaker `R` at capture block `B`. These replays test particular

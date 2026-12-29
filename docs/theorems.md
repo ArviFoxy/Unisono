@@ -1755,6 +1755,68 @@ bounds the aggregate contribution of the clipped receipt signal by
 long-run comparison. A small error on the delivery signal alone
 does not establish a small continuation error.
 
+#### Pricing the option to wait
+
+Fix the same two commands and the same switching rules as in
+[the buffer review](#reconsidering-a-buffer-command). Write g for
+the gain after replacing the first round of estimated deliveries
+with actual receipts. Let z be any later relative value before the
+next switch decision, even one computed with hindsight. The signed
+signal is
+
+    y(z) = clamp(g + β clip(z), −M, M).
+
+Here `clip` applies the feasible cost limits for switching in either
+direction. If the issued side can join the proposal at cost P, even
+the best later information can add at most βP. In
+[`Timer.Receipts`](../lean/Unisono/Bellman/RunEstimate.lean),
+`greatest` proves the maximum is attained. It is
+`clamp(g + βP, −M, M)` when the move is possible, M when it is blocked
+and β is positive, and `clamp(g, −M, M)` when β is zero.
+
+Write H for the positive part of this maximum, or zero at an inactive
+handover. For a realized gain d over the scored horizon and exposure e,
+`least_shortfall` gives the smallest positive residual
+`max(0, d − eH)`. The maximum concerns the two-command forecast.
+Real actions can also change the buffer, the receiver state and the
+future offers.
+
+The credit in the proof is the positive part of the conditional mean
+of a signed signal given the sender memory at the decision.
+`posted_frozen` identifies the original review credit when using
+predicted delivery. After substituting receipts, the class
+`fromReceipts` permits the forecast to assign zero or to revise z on
+every draw before conditioning. `least_posteriorTail` proves that
+choosing H minimizes the unexplained part of the actual timer menu
+over this class. `ceiling_price` shows the charge for that choice is
+exactly e E[H]. Minimizing the residual alone need not reduce their sum.
+
+For handovers b < k, `later_fixed` proves that every policy in the
+menu at k keeps the live action at b. Let τ be a policy from the
+earlier menu and π one from the later menu. For each, measure the
+clipped saving relative to live playback on the same world. Their
+difference d is the saving of acting earlier instead of waiting.
+For the ceiling calculation, `deferredPair` charges
+
+    min(max(0, E[d]), E[max(0, d − eH)]).
+
+The choice to wait is a whole causal policy. All expectations precede
+the infimum over π and supremum over τ. The unchanged policy remains
+available by `deferred_le_live`. If V(b) is the least expected cost
+in menu b, `deferred_mem` bounds this optimized charge from below by
+the posterior residual and from above by V(k) − V(b).
+`between_le_deferred` substitutes it into `betweenLoss`, retaining
+the receipt credit, other choices and receiver settlement.
+`deferred_sum` bounds the sum over consecutive pairs of any increasing
+sequence of handovers by the last menu value less the first. The
+separate credit still has the uniform αM bound.
+
+These statements index decisions by fixed capture handovers. The
+evaluator selects a timer by epoch number. The corresponding handover
+can vary across draws. Subtracting two `clipped` fields on the same
+draw and scoring window compares those two interventions. It does
+not evaluate the policy search or the expectation at fixed handovers.
+
 #### What the receiver can predict
 
 Write M for the price of a missed sample. Fix a finite scored prefix

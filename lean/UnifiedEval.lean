@@ -3251,6 +3251,29 @@ private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
   s!"largeProposal={isLargeStep p prev best} gridGain={gain} jumpThreshold={threshold} " ++
     s!"holdCharge={holdCharge threshold gain} jumpPrice={acceptedPrice threshold gain}"
 
+/-- The complete round on the original transport path. A missing
+receipt is still undecided until the later deadline has passed.
+An equal pair of bins cancels without consulting the transport. -/
+private def timerReceiptGain (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
+    (first : FirstReceipts) : Option Float := do
+  let next := st.capCount
+  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let prop := timerProposal cfg p old st
+  let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let receipt := fun (r : Fin R) b => first[((cfg.host r).val,b)]?
+  for r in List.finRange R do
+    let i := timerBin p r st.levels
+    let j := timerBin p r prop
+    if i != j then
+      guard (next + n ≤ cap.starts.size)
+      for b in [next:next+n] do
+        if (receipt r b).isNone then
+          guard (level (max i j) < physicalDelay cfg p r cap.starts[b]! limit)
+  let closed := fun r j k =>
+    !meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) (next+k) (level j)
+  return receiptGain cfg p old st closed n
+
 /-- Replay only. The receipt table is filled by the transport, including
 coded repairs. An unobserved receipt counts as late only after the
 later test has expired. The event loop stops strictly before limit. -/
@@ -3278,20 +3301,16 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   -- window, fill its missing tail, or count an unresolved test as late.
   let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
   let pending := detail ++ s!" receiptBlocks={n} receiptGain=unresolved"
-  if next + n > cap.starts.size then return pending
-  for r in List.finRange R do
-    let i := timerBin p r st.levels
-    let j := timerBin p r prop
-    if i != j then
-      for b in [next:next+n] do
-        if (receipt r b).isNone &&
-            physicalDelay cfg p r cap.starts[b]! limit ≤ level (max i j) then return pending
-  let closed := fun r j k =>
-    !meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) (next+k) (level j)
-  let gain := receiptGain cfg p old st closed n
+  let some gain := timerReceiptGain cfg p old st limit cap first | return pending
+  let review := bufferReview cfg p old st prop
+  let m := p.weights.missed * cfg.rate
+  let repriced := reviewSignal review m gain
+  let best := reviewCeiling review m gain
+  unless best.isFinite && repriced.isFinite && repriced ≤ best && best ≤ m do
+    throw "Buffer review exceeded the feasible switching price"
   let signal := receiptSignal (p.weights.missed * cfg.rate) gain
   return detail ++ s!" receiptBlocks={n} receiptGain={gain} receiptSignal={signal}" ++
-    s!" receiptOpportunity={max 0 signal}"
+    s!" receiptOpportunity={max 0 signal} receiptReview={repriced} receiptCeiling={best}"
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -4073,6 +4092,7 @@ structure Trial where
   fullTiming : List FullTiming
   accounts : List SpeakerAccount
   visit : Option DecisionVisit
+  receipt : Option Float
   continuation : Option Measured
   continuationGaps : List OutputGaps
   commandSeconds : Float
@@ -4093,6 +4113,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     Except String (Trial × Array FloatArray) := do
   let timingAudit := windows || replayTiming
   let mut visit : Option DecisionVisit := none
+  let priceTimer := !takeProposal && (request matches some (.epoch _))
+  let mut receipt : FirstReceipts → Option Float := fun _ => none
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
   let mut packets : Originals := ∅
@@ -4156,7 +4178,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let kept := d.kept cfg.capBuffer b
         if kept then
           held := held.insert (cfg.sender.val,b)
-          if windows then first := first.insert (cfg.sender.val,b) t
+          if windows || priceTimer then first := first.insert (cfg.sender.val,b) t
         let frames := if kept then (List.range' (b*bs) bs).map fun n =>
             (n,world.target (d.line.time n))
           else []
@@ -4179,7 +4201,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           symbols := symbols.insert (dst.val,g) seen
           let blocks := (recovered k seen).map (g*k+·)
           for b in blocks do
-            if windows && !held.contains (dst.val,b) then first := first.insert (dst.val,b) t
+            if (windows || priceTimer) && !held.contains (dst.val,b) then
+              first := first.insert (dst.val,b) t
             held := held.insert (dst.val,b)
           frames := blocks.flatMap fun b => List.range' (b*cfg.capBlock) cfg.capBlock
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
@@ -4230,6 +4253,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           pure (levels,SenderChoice.levels (issued.levels.map Prod.snd) (levels.map Prod.snd)
             predicted margin review)
       visit := some ⟨t,issued.capCount,choice⟩
+      if priceTimer then
+        receipt := timerReceiptGain cfg params states[h] issued limit world.cap.line
       if takeProposal then
         (st,act) := useTimerProposal levels issued action
     if let some (.admission block speaker) := request then
@@ -4728,7 +4753,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
       physical.groups.map (·.scale (rate cfg.capBlock)), physical.rank.scale (rate cfg.capBlock)⟩,
-    arrival,0,[],accounts.reverse,visit,none,[],
+    arrival,0,[],accounts.reverse,visit,receipt first,none,[],
     commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
@@ -5649,14 +5674,20 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       holdExposure ⟨3,5,0⟩ 0 2 0.5 == 0.375 && holdExposure ⟨0,1,0⟩ 0 2 1 == 0)
     "exclude the move, clip both window boundaries and discount each surviving round once"
   let recourse : BufferReview Float := ⟨3,-1,3,(true,3),(true,4)⟩
-  let stuck := {recourse with toProposal := (false,3)}
-  let worse := {recourse with service := -1}
+  let stuck : BufferReview Float := {recourse with toProposal := (false,3)}
+  let worse : BufferReview Float := {recourse with service := -1}
   check (recourse.survive == 0.75 && recourse.value == 3 && recourse.gain (-2) == 0.25 &&
       recourse.credit 0.125 (-2) == 0.125 && recourse.step recourse.value == recourse.value &&
       stuck.value == 8.0 && stuck.gain (-2) == 4.0 && worse.value == -4.0 &&
       {worse with toIssued := (false,4)}.value == -8.0 && worse.credit 10 1 == 0.0 &&
       {recourse with additional := 0}.gain (-2) == -2.0)
     "rejoining caps both relative values, except when descent forbids the move"
+  check (reviewCeiling worse 10 (-2) == 0.25 && reviewSignal worse 10 (-2) == -5 &&
+      reviewCeiling worse 10 (-3) == -0.75 && reviewCeiling worse 10 9 == 10 &&
+      reviewCeiling stuck 10 (-3) == 10 && reviewCeiling stuck 0 1 == 0 &&
+      reviewCeiling ({stuck with additional := 0} : BufferReview Float) 10 (-3) == -3 &&
+      reviewCeiling ({worse with toProposal := (true,-1)} : BufferReview Float) 10 (-2) == -2)
+    "the feasible forward move alone limits the gain from revising future values"
   check (reviewResidual (-1.0 : Float) 0 (-3) == -3.0 &&
       reviewResidual (0 : Float) 0 (-3) == -3.0 &&
       reviewResidual (1 : Float) 2 (-3) == 0.0 && reviewResidual (1 : Float) 2 5 == 3.0)
@@ -8837,11 +8868,20 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
             let upper := max 0 (clipped t - credit)
             let selected := if 0 < review.gain pred then clipped t else 0
             let regret := max 0 (clipped t) - selected
+            let m := w.missed * rate
+            let ceiling := reviewCeiling review m pred
+            let receipt := match t.receipt with
+              | none => "receiptGain=unresolved"
+              | some g =>
+                let best := reviewCeiling review m g
+                let residual := max 0 (clipped t - exposure * max 0 best)
+                s!"receiptGain={g} receiptReview={reviewSignal review m g} receiptCeiling={best} " ++
+                  s!"minReviewShortfallPerSec={residual}"
             s!"{alternative} issued={issued} proposed={proposed} predictedPerSpeakerSec={pred} " ++
               s!"marginPerSpeakerSec={margin} reviewFlow={review.flow} reviewSurvival={review.survive} " ++
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
               s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
-              s!"reviewSignedPerSec={signed}"
+              s!"reviewSignedPerSec={signed} forecastCeiling={ceiling} {receipt}"
           | .admission ready radius margin upper =>
             s!"ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
               s!"proxySwitchUpperPerSpeakerSec={upper}"
