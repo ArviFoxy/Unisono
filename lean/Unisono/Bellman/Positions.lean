@@ -129,13 +129,13 @@ restart bound is the lower limit shared by both restart candidates. -/
 def motion (u : ℝ) (k : ℕ) (last : Option (PlayMemory ℝ)) (x : ℝ) : Prop :=
   match last with
   | none => True
-  | some (i,y,_,_) =>
+  | some (i,y,_) =>
     if k == i+1 then x ∈ Set.Icc (y+1-u) (y+1+u) else y+(1+u) ≤ x
 
 private def clip (u : ℝ) (k : ℕ) (last : Option (PlayMemory ℝ)) (lo hi : ℝ) :=
   match last with
   | none => (lo,hi)
-  | some (i,y,_,_) =>
+  | some (i,y,_) =>
     if k == i+1 then (max lo (y+1-u),min hi (y+1+u)) else (max lo (y+(1+u)),hi)
 
 private theorem clip_iff (u : ℝ) (k : ℕ) (last : Option (PlayMemory ℝ)) (lo hi x : ℝ) :
@@ -144,7 +144,7 @@ private theorem clip_iff (u : ℝ) (k : ℕ) (last : Option (PlayMemory ℝ)) (l
   cases last with
   | none => simp [motion,clip]
   | some a =>
-    rcases a with ⟨i,y,v,f⟩
+    rcases a with ⟨i,y,v⟩
     simp only [clip,motion]
     split <;> simp only [Set.mem_Icc,max_le_iff,le_min_iff] <;> tauto
 
@@ -203,7 +203,7 @@ private theorem side_iff (hr : 0 < cfg.rate) (old : Bool) (x : ℝ) :
   have he : band old = clip p.knobs.speedBound k last lower upper := by
     cases last with
     | none => rfl
-    | some a => rcases a with ⟨i,y,v,f⟩; rfl
+    | some a => rcases a with ⟨i,y,v⟩; rfl
   have sel (hside : old ↔ x < sw) : Callback.selected p st r x = level := by
     unfold Callback.selected
     cases old with
@@ -287,16 +287,16 @@ estimate can change, so the same test need not force a break. -/
 theorem adjacent_play_le_bridgeLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ) (k : ℕ)
     (hr : 0 < cfg.rate) (hu : 0 ≤ p.knobs.speedBound) (ctrl : Playout ℝ)
-    (last : Option (PlayMemory ℝ)) (a b x y v : ℝ) (i : ℕ)
+    (last : Option (PlayMemory ℝ)) (a b x y v : ℝ)
     (hx : availablePosition p.knobs.speedBound ctrl a last k
-      (guardedAt cfg p h st r orig ref read k last) = some x)
-    (hy : availablePosition p.knobs.speedBound ctrl b (some (k,x,v,i)) (k+1)
-      (guardedAt cfg p h st r orig ref read (k+1) (some (k,x,v,i))) = some y) :
+      (stepAskedGuard cfg p h st r orig ref read k) = some x)
+    (hy : availablePosition p.knobs.speedBound ctrl b (some (k,x,v)) (k+1)
+      (stepAskedGuard cfg p h st r orig ref read (k+1)) = some y) :
     Callback.selected p st r y - Callback.selected p st r x ≤ bridgeLimit cfg p := by
   have gx : stepAskedGuard cfg p h st r orig ref read k x :=
     playSampleStep_guard_true (u := p.knobs.speedBound) (ctrl := ctrl) _ a last k hx
   have gy : stepAskedGuard cfg p h st r orig ref read (k+1) y :=
-    playSampleStep_guard_true (u := p.knobs.speedBound) (ctrl := ctrl) _ b (some (k,x,v,i)) (k+1) hy
+    playSampleStep_guard_true (u := p.knobs.speedBound) (ctrl := ctrl) _ b (some (k,x,v)) (k+1) hy
   have gl := ((Callback.guard_iff _ _ _ _ _ _ _ _ _ _).mp gx).2.1.2.trans (min_le_right ..)
   have gr := (le_max_right ..).trans ((Callback.guard_iff _ _ _ _ _ _ _ _ _ _).mp gy).2.1.1
   have hm := candidate_motion hu hy

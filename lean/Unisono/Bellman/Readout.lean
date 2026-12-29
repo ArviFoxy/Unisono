@@ -1005,7 +1005,7 @@ private theorem block_action [WorldPrior ℝ] (config : AlgConfig H R ℝ) (para
     let prev := previousProposal config params h s r orig start k
     ∃ ref rd l, s.capRef = some (ref,rd,l) ∧
       (playSampleStep params.knobs.speedBound params.playout
-        (guardedAt config params h s r orig ref rd k prev)
+        (stepAskedGuard config params h s r orig ref rd k)
         (stepAskedTarget config params h s r orig ref rd k) prev k).2 = some x := by
   intro orig prev
   have he := stepAsked_eq_foldPlayStep config params h s now r (List.range' start len) report
@@ -1021,7 +1021,7 @@ private theorem block_action [WorldPrior ℝ] (config : AlgConfig H R ℝ) (para
   refine ⟨ref,rd,l,rfl,?_⟩
   obtain ⟨h₁,h₂⟩ := List.mem_range'_1.mp hm
   obtain ⟨_,ys,hy,_,ha⟩ := foldPlayStep_range' params.knobs.speedBound params.playout
-    (guardedAt config params h s r orig ref rd) (stepAskedTarget config params h s r orig ref rd)
+    (stepAskedGuard config params h s r orig ref rd) (stepAskedTarget config params h s r orig ref rd)
     start len (assocGet s.lastPlayed r none) []
   rw [he.2,hy,List.reverse_nil,List.nil_append] at hx
   have hj := ha (k-start) (by omega)
@@ -1045,7 +1045,7 @@ theorem offset_action (n : ℕ) :
       let prev := previousProposal cfg tp h s r orig (d.first a.b) a.k
       ∃ ref rd l, s.capRef = some (ref,rd,l) ∧
         let target := stepAskedTarget cfg tp h s r orig ref rd a.k
-        let gate := guardedAt cfg tp h s r orig ref rd a.k prev
+        let gate := stepAskedGuard cfg tp h s r orig ref rd a.k
         (playSampleStep kn.speedBound (tp).playout gate target prev a.k).2 = some a.x ∧
           offset dep la c hk p r n =
             |atSlot dep la c hk p r a.k target - reference dep la c hk p n +

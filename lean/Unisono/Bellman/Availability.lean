@@ -102,13 +102,9 @@ def bill (m : ℝ) (f : ℕ → Option ℝ) : ℝ := m * ∑ k ∈ range N, (mis
 
 theorem bill_eq (m : ℝ) (f : ℕ → Option ℝ) :
     bill N m f = paid m N (state f) + m * skips N f := by
-  rw [bill,paid,skips,mul_sum,mul_sum,← sum_add_distrib]
-  refine sum_congr rfl fun k _ => ?_
-  cases h : f k with
-  | none =>
-    rw [missedAt_of_none h]
-    simp [charge,state,h]
-  | some x => simp [charge,state,h]
+  rw [bill,missed_eq,mul_add,paid,mutes,mul_sum]
+  refine congrArg (· + m * skips N f) (sum_congr rfl fun k _ => ?_)
+  cases h : f k <;> simp [charge,state,mute,h]
 
 theorem optimum_le_bill (hm : 0 ≤ m) {f : ℕ → Option ℝ}
     (hf : ∀ k, closed k → f k = none) :
@@ -522,7 +518,7 @@ private theorem switchGuardGap_mute (cfg : AlgConfig H R ℝ) (p : DerivedParams
     | none => rfl
     | some val =>
       obtain ⟨ref, read, targetLatency⟩ := val
-      let guard := guardedAt cfg p h st r orig ref read k last
+      let guard := stepAskedGuard cfg p h st r orig ref read k
       let target := stepAskedTarget cfg p h st r orig ref read k
       have raw := switchGuardGap_rejects cfg p h st r orig k ref read targetLatency hr hc hx
       have hg (x : ℝ) : guard x = false := by

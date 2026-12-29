@@ -153,10 +153,9 @@ structure TightKnobs (K : Type) where
   speedBound : K
 
 /-- Last issued index, requested source position and last continuous advance
-in excess of one frame, followed by the index where this run began. A
-restart resets the run index and keeps the previous pace until the next
-continuous step. A jump across a gap is never used as a pace reading. -/
-abbrev PlayMemory (K : Type) := Nat × K × K × Nat
+in excess of one frame. A restart carries the previous pace until the
+next continuous step. A jump across a gap is never a pace reading. -/
+abbrev PlayMemory (K : Type) := Nat × K × K
 
 /-- Per-sample regulator settings. The lag is in whole capture frames. -/
 structure Playout (K : Type) where
@@ -1868,25 +1867,25 @@ to the speed ceiling across the gap, then try the alternate position. -/
 def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
     (last : Option (PlayMemory K)) (k : Nat) : Option (PlayMemory K) × Option K :=
   match last with
-  | some (kLast, xLast, v, first) =>
+  | some (kLast, xLast, v) =>
       if k == kLast + 1 then
         let pred := sAdd xLast s1
         let cand := sAdd pred (regulatedPace u ctrl.gain v (sSub target pred))
-        if guard cand then (some (k, cand, sSub cand pred, first), some cand)
+        if guard cand then (some (k, cand, sSub cand pred), some cand)
         else (last, none)
       else
         let gapF := AlgScalar.ofNat (k - kLast)
         let minMono := sAdd xLast (sAdd s1 u)
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
         let lockCand := sMax minMono (sMin lockHi target)
-        if guard lockCand then (some (k, lockCand, v, k), some lockCand)
+        if guard lockCand then (some (k, lockCand, v), some lockCand)
         else
           let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
-          if guard fresh then (some (k, fresh, v, k), some fresh)
+          if guard fresh then (some (k, fresh, v), some fresh)
           else (last, none)
   | none =>
       if AlgScalar.lt target s0 then (none, none)
-      else if guard target then (some (k, target, s0, k), some target)
+      else if guard target then (some (k, target, s0), some target)
       else (none, none)
 
 /-! ### Component 5: Event handlers & deterministic 6-lane budget gating -/

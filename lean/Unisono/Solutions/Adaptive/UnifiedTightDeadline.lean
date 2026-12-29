@@ -725,7 +725,7 @@ when resuming after a gap (`k ≠ kLast + 1`) from `last = some (kLast, xLast, v
   already-counted muted samples is at most `(k - kLast) * u` (ZERO `L_hard * rate` jump!).
 - Otherwise it falls back to `fresh` (still satisfying `guard fresh = true`). -/
 theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool)
-    (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} {v : ℝ × ℕ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
+    (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} {v : ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
     (hy : (playSampleStep u ctrl guard target (some (kLast, xLast, v)) k).2 = some y) :
     guard y = true
       ∧ (y ≤ xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)
@@ -745,7 +745,7 @@ theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 
     dsimp only [minMono, lockHi]; nlinarith
   by_cases hg : guard lockCand = true
   · left
-    change (if guard lockCand = true then (some (k, lockCand, v.1, k), some lockCand) else _).2 = some y
+    change (if guard lockCand = true then (some (k, lockCand, v), some lockCand) else _).2 = some y
       at hy
     rw [ite_eq_left hg] at hy
     simp only [Option.some.injEq] at hy
@@ -802,13 +802,13 @@ theorem regulatedPace_change {u g v : ℝ} (hu : 0 ≤ u) (hg : 0 ≤ g) (hv : |
 This bound includes target switches and callbacks on different blocks. -/
 theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u)
     (hgain : 0 ≤ ctrl.gain) (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ)
-    {x y z : ℝ} {v : ℝ × ℕ} {last : Option (PlayMemory ℝ)}
+    {x y z : ℝ} {v : ℝ} {last : Option (PlayMemory ℝ)}
     (hy : playSampleStep u ctrl g₁ t₁ (some (k, x, v)) (k + 1) = (last, some y))
     (hz : (playSampleStep u ctrl g₂ t₂ last (k + 2)).2 = some z) :
     |(z - y) - (y - x)| ≤ min (2*u) (ctrl.gain * (2*u)) := by
   have hv := ((playSampleStep_props (ctrl := ctrl) hu g₁ t₁ (some (k,x,v)) (k+1)).2
     k x v y rfl (congrArg Prod.snd hy)).1 rfl
-  have hl : last = some (k+1, y, y - (x+1), v.2) := by
+  have hl : last = some (k+1, y, y - (x+1)) := by
     simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hy
     split at hy
     · cases hy; rfl
@@ -955,27 +955,25 @@ section GuardExtraction
 
 variable [DecidableEq H]
 
-/-- Every `(k, x)` emitted by `foldPlayStep` satisfies every consequence of the guard. -/
-theorem foldPlayStep_mem_guard {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ)
-    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool)
-    (impliesGuard : ∀ k last x, g k last x → guardOf k x) :
+/-- Every `(k, x)` emitted by `foldPlayStep` satisfies the playback guard. -/
+theorem foldPlayStep_mem_guard {u : ℝ} {ctrl : Playout ℝ} (guardOf : ℕ → ℝ → Bool) (targetOf : ℕ → ℝ) :
     ∀ (outs : List ℕ) (init : Option (PlayMemory ℝ) × List (ℕ × ℝ)),
       (∀ q ∈ init.2, guardOf q.1 q.2 = true) →
-      ∀ q ∈ (foldPlayStep u ctrl g targetOf init outs).2, guardOf q.1 q.2 = true
+      ∀ q ∈ (foldPlayStep u ctrl guardOf targetOf init outs).2, guardOf q.1 q.2 = true
   | [], _, hinit, q, hq => hinit q hq
   | k :: ks, init, hinit, q, hq => by
       simp only [foldPlayStep, List.foldl_cons] at hq
-      set res := playSampleStep u ctrl (g k init.1) (targetOf k) init.1 k
+      set res := playSampleStep u ctrl (guardOf k) (targetOf k) init.1 k
       cases h2 : res.2 with
       | none =>
           simp only [h2] at hq
-          exact foldPlayStep_mem_guard guardOf targetOf g impliesGuard ks (res.1, init.2) hinit q hq
+          exact foldPlayStep_mem_guard guardOf targetOf ks (res.1, init.2) hinit q hq
       | some x =>
           simp only [h2] at hq
-          refine foldPlayStep_mem_guard guardOf targetOf g impliesGuard ks (res.1, (k, x) :: init.2) ?_ q hq
+          refine foldPlayStep_mem_guard guardOf targetOf ks (res.1, (k, x) :: init.2) ?_ q hq
           intro p hp
           rcases List.mem_cons.mp hp with rfl | htl
-          · exact impliesGuard _ _ _ (playSampleStep_guard_true (g k init.1) (targetOf k) init.1 k h2)
+          · exact playSampleStep_guard_true (guardOf k) (targetOf k) init.1 k h2
           · exact hinit p htl
 
 /-- Any `(k, x)` emitted by `stepAsked` guarantees `syncIsFresh`, `fenceOk`, `st.capRef = some _`,
@@ -1027,8 +1025,7 @@ theorem stepAsked_mem_plays_guard [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     constructor <;> linarith only [h4', h5']
   · rw [hp.2, List.mem_reverse] at hmem
     exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st r orig1 ref read)
-      (stepAskedTarget cfg p h st r orig1 ref read) (guardedAt cfg p h st r orig1 ref read)
-      (fun _ _ _ h => h)
+      (stepAskedTarget cfg p h st r orig1 ref read)
       outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem
 
 /-- **Run-level playout guard extraction (`unifiedTightSolution_plays_guard`):**

@@ -407,6 +407,17 @@ def Gap.mute (f : ℕ → Option ℝ) (k : ℕ) : ℝ := if (f k).isSome then 0 
 
 def Gap.mutes (N : ℕ) (f : ℕ → Option ℝ) : ℝ := ∑ k ∈ range N, Gap.mute f k
 
+/-- The entire prefix contains exactly one miss per silent output,
+plus any extra skipped or repeated source frames on played outputs.
+There is no dependence on the number of runs. -/
+theorem Gap.missed_eq (N : ℕ) (f : ℕ → Option ℝ) :
+    ∑ k ∈ range N, (missedAt f k : ℝ) = Gap.mutes N f + Gap.skips N f := by
+  rw [Gap.mutes,Gap.skips,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  cases hf : f k with
+  | none => simp [Gap.mute,hf,Spec.missedAt_of_none hf]
+  | some => simp [Gap.mute,hf]
+
 /-- The cursor counts uncovered source frames strictly below the last
 played position rounded down. It is only used for analysis. -/
 private def cursor (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=
@@ -1154,23 +1165,6 @@ theorem outputs_le (T : Time) :
 
 section MuteBill
 
-local notation "exitFee" => (c.missed : ℝ) + J / 3
-
-omit [DecidableEq H] pop in
-private theorem next_mute (f : ℕ → Option ℝ) (K n : ℕ) :
-    ∑ k ∈ range K, Gap.mute f (k+n) ≤ Gap.mutes K f + n := by
-  induction n with
-  | zero => simp [Gap.mutes]
-  | succ n ih =>
-    have he := sum_range_succ' (fun k => Gap.mute f (k+n)) K
-    rw [sum_range_succ] at he
-    simp only [Nat.add_right_comm _ 1 n] at he
-    rw [Nat.cast_succ]
-    simp only [← Nat.add_assoc]
-    have h0 : 0 ≤ Gap.mute f (0+n) := by unfold Gap.mute; split <;> norm_num
-    have h1 : Gap.mute f (K+n) ≤ 1 := by unfold Gap.mute; split <;> norm_num
-    linarith only [he,ih,h0,h1]
-
 include hk in
 private theorem rough_to_break (k : ℕ) :
     c.roughness * billedRoughness true (W) F r k ≤
@@ -1220,74 +1214,50 @@ theorem rough_breaks_le (K : ℕ) :
   refine (mul_le_mul_right (h.trans (add_le_add hd le_rfl)) _).trans_eq ?_
   rw [mul_add,mul_one]
 
+/-- The two slots at the cutoff can witness at most one last
+continuous step followed by a mute. -/
+private def pending (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=
+  if (f k).isSome && (f (k+1)).isSome then 0 else 1
+
 include hk in
 private theorem rough_to_mute (k : ℕ) :
-    c.roughness * (billedRoughness true (W) F r k).toReal ≤ J / 3 * Gap.mute (F r) (k+2) := by
+    c.roughness * (billedRoughness true (W) F r k).toReal ≤
+      J / 3 * (Gap.mute (F r) k + (pending (F r) (k+1) - pending (F r) k)) := by
   by_cases h : PlaysContinuously (F r) k
   · obtain ⟨x,y,hx,hy,_⟩ := h
     refine (billed_step_le dep la c hk p r true k hx hy).trans_eq ?_
-    unfold Gap.mute billedStep
-    cases (F r (k+2)).isSome <;> simp
+    unfold Gap.mute pending billedStep
+    cases (F r (k+2)).isSome <;> simp [hx,hy]
   · have hz := nonpos_iff_eq_zero.mp
       ((billed_le r true (W) F k).trans_eq ((W).roughnessCost_eq_zero_of_break h))
     rw [hz,ENNReal.toReal_zero,mul_zero]
-    exact mul_nonneg (div_nonneg (step_nonneg dep c _) (by norm_num))
-      (by unfold Gap.mute; split <;> norm_num)
+    refine mul_nonneg (div_nonneg (step_nonneg dep c _) (by norm_num)) ?_
+    unfold Gap.mute pending
+    cases (F r k).isSome <;> cases (F r (k+1)).isSome <;>
+      cases (F r (k+2)).isSome <;> norm_num
 
 include hk in
-/-- Bound speed changes across gaps by the number of muted outputs,
-with two extra slots for the end of the prefix. -/
+/-- Bound changes in speed across gaps using the muted slots within
+the prefix and one possible speed change across the cutoff. -/
 theorem rough_mutes_le (K : ℕ) :
     c.roughness * (∑ k ∈ range K, billedRoughness true (W) F r k) ≤
-      ENNReal.ofReal (J/3 * 2) + ENNReal.ofReal (J/3) * ENNReal.ofReal (Gap.mutes K (F r)) := by
+      ENNReal.ofReal (J/3) + ENNReal.ofReal (J/3) * ENNReal.ofReal (Gap.mutes K (F r)) := by
   have hj := div_nonneg (step_nonneg dep c kn.speedBound) (by norm_num : (0:ℝ) ≤ 3)
   have h := sum_le_sum (s := range K) fun k _ => rough_to_mute dep la c hk p r k
-  rw [← mul_sum,← mul_sum] at h
-  have h' := ENNReal.ofReal_le_ofReal (h.trans (mul_le_mul_of_nonneg_left
-    (next_mute (F r) K 2) hj))
+  rw [← mul_sum,← mul_sum,sum_add_distrib,sum_range_sub] at h
+  have he : pending (F r) K - pending (F r) 0 ≤ 1 := by
+    unfold pending
+    split_ifs <;> norm_num
+  have h' := ENNReal.ofReal_le_ofReal (h.trans
+    (mul_le_mul_of_nonneg_left (add_le_add le_rfl he) hj))
   rw [ENNReal.ofReal_mul c.roughness.coe_nonneg,ENNReal.ofReal_coe_nnreal,
-    ENNReal.ofReal_sum_of_nonneg (fun _ _ => ENNReal.toReal_nonneg),
-    Nat.cast_ofNat,mul_add,add_comm (J/3 * Gap.mutes K (F r))] at h'
+    ENNReal.ofReal_sum_of_nonneg (fun k _ => ENNReal.toReal_nonneg),
+    mul_add,mul_one,add_comm _ (J/3)] at h'
   have hf (k : ℕ) : billedRoughness true (W) F r k ≠ ⊤ :=
     ne_top_of_le_ne_top ENNReal.ofReal_ne_top
       ((billed_le r true (W) F k).trans (rough_le dep la c hk p r k))
   simp only [ENNReal.ofReal_toReal (hf _)] at h'
   exact h'.trans (ENNReal.ofReal_add_le.trans (add_le_add le_rfl (ENNReal.ofReal_mul hj).le))
-
-include hk in
-private theorem bill_to_mute (k : ℕ) :
-    outputBill c true (W) F r k ≤
-      (c.missed : ℝ) * (if (F r k).isSome then (missedAt (F r) k : ℝ) else 0) +
-      c.missed * Gap.mute (F r) k +
-      J / 3 * Gap.mute (F r) (k+2) := by
-  refine (outputBill_exact dep la c hk p r true k).trans ?_
-  have hj := step_nonneg dep c kn.speedBound
-  unfold Gap.mute
-  cases (F r k).isSome <;> cases (F r (k+1)).isSome <;> cases (F r (k+2)).isSome <;>
-    simp only [slotCost,billedStep,Bool.false_eq_true,↓reduceIte,mul_one,mul_zero] <;>
-    linarith only [hj]
-
-include hk in
-/-- The last two slots can be affected by a mute beyond the horizon.
-Their combined allowance is constant in the length of the prefix. -/
-private theorem mute_bill (K : ℕ) :
-    ∑ k ∈ range K, outputBill c true (W) F r k ≤
-      c.missed * Gap.skips K (F r) + exitFee * (Gap.mutes K (F r) + 2) := by
-  refine (sum_le_sum fun k _ => bill_to_mute dep la c hk p r k).trans ?_
-  simp only [sum_add_distrib,← mul_sum,Gap.skips]
-  have hj := step_nonneg dep c kn.speedBound
-  have he := mul_le_mul_of_nonneg_left (next_mute (F r) K 2) (div_nonneg hj (by norm_num : (0:ℝ) ≤ 3))
-  simp only [Gap.mutes,Nat.cast_ofNat] at he ⊢
-  linarith only [he,c.missed.coe_nonneg]
-
-include hk in
-theorem mute_outputs_le (K : ℕ) :
-    c.roughness * (∑ k ∈ range K, billedRoughness true (W) F r k) +
-      c.missed * (∑ k ∈ range K, (missedAt (F r) k : ℝ≥0∞)) ≤
-    ENNReal.ofReal (c.missed * Gap.skips K (F r) + exitFee * (Gap.mutes K (F r) + 2)) := by
-  have h := ENNReal.ofReal_le_ofReal (mute_bill dep la c hk p r K)
-  rw [ENNReal.ofReal_sum_of_nonneg (fun k _ => outputBill_nonneg c r true (W) F k)] at h
-  simpa only [outputBill_ofReal dep la c hk p r true, sum_add_distrib,← mul_sum] using h
 
 end MuteBill
 

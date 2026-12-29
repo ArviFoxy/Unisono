@@ -202,25 +202,25 @@ end Guard
 /-- The next sample is chosen by the actual regulator with the incoming
 pace. Use only its speed projection to keep the induction invariant. -/
 private theorem run {u x : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
-    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ) (init : Option (PlayMemory ℝ))
-    (k n : ℕ) (first : (playSampleStep u ctrl (g k init) (t k) init k).2 = some x)
-    (accept : ∀ i < n, ∀ y v z, z ∈ Set.Icc (x+↑(i+1)*(1-u)) (x+↑(i+1)*(1+u)) →
-      g (k+(i+1)) (some (k+i,y,v)) z)
+    (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (init : Option (PlayMemory ℝ))
+    (k n : ℕ) (first : (playSampleStep u ctrl (g k) (t k) init k).2 = some x)
+    (accept : ∀ i < n, ∀ z, z ∈ Set.Icc (x+↑(i+1)*(1-u)) (x+↑(i+1)*(1+u)) →
+      g (k+(i+1)) z)
     (j : ℕ) (hj : j ≤ n) :
     let last := runPlayStep u ctrl g t k init j
-    let step := playSampleStep u ctrl (g (k+j) last) (t (k+j)) last (k+j)
+    let step := playSampleStep u ctrl (g (k+j)) (t (k+j)) last (k+j)
     ∃ y v, step.2 = some y ∧ step.1 = some (k+j,y,v) ∧
       y ∈ Set.Icc (x+j*(1-u)) (x+j*(1+u)) := by
   induction j with
   | zero =>
-    have h := (playSampleStep_props (ctrl := ctrl) hu (g k init) (t k) init k).1
+    have h := (playSampleStep_props (ctrl := ctrl) hu (g k) (t k) init k).1
     rw [first] at h
     obtain ⟨v,hv⟩ := h
     exact ⟨x,v,first,hv,by simp⟩
   | succ i ih =>
     obtain ⟨y,v,_,hl,hy⟩ := ih (by omega)
     have he : runPlayStep u ctrl g t k init (i+1) = some (k+i,y,v) := hl
-    let a := regulatedPace u ctrl.gain v.1 (t (k+(i+1)) - (y+1))
+    let a := regulatedPace u ctrl.gain v (t (k+(i+1)) - (y+1))
     let z := y+1+a
     have low : -u ≤ a := le_max_left _ _
     have high : a ≤ u := max_le (neg_le_self hu) (min_le_left _ _)
@@ -228,7 +228,7 @@ private theorem run {u x : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
       unfold z
       rw [Nat.cast_add,Nat.cast_one]
       constructor <;> linarith only [hy.1,hy.2,low,high]
-    have ok := accept i hj y v z hz
+    have ok := accept i hj z hz
     dsimp only
     rw [he,playSampleStep,ite_eq_left (beq_iff_eq.mpr (Nat.add_assoc k i 1).symm)]
     dsimp only
@@ -260,7 +260,7 @@ theorem sweptSteps_spec (test : ℕ → RunCheck) (n : ℕ) :
   · exact searchSweep_spec test _ _ _ (Nat.zero_le _) (Or.inl rfl)
 
 private theorem run_add (u : ℝ) (ctrl : Playout ℝ)
-    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ) (k : ℕ)
+    (g : ℕ → ℝ → Bool) (t : ℕ → ℝ) (k : ℕ)
     (init : Option (PlayMemory ℝ)) (i j : ℕ) :
     runPlayStep u ctrl g t k init (i+j) =
       runPlayStep u ctrl g t (k+i) (runPlayStep u ctrl g t k init i) j := by
@@ -275,19 +275,19 @@ private theorem swept_run (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (hr : 0 < cfg.rate) (hla : 0 < p.lookahead)
     (init : Option (PlayMemory ℝ)) {k n : ℕ} {x : ℝ}
     (first : (playSampleStep p.knobs.speedBound p.playout
-      (guardedAt cfg p h st r orig ref read k init)
+      (stepAskedGuard cfg p h st r orig ref read k)
       (stepAskedTarget cfg p h st r orig ref read k) init k).2 = some x)
     (ok : callbackSweep cfg p h st r orig ref read k n x = .ready)
     (j : ℕ) (hj : j ≤ n) :
-    let g := guardedAt cfg p h st r orig ref read
+    let g := stepAskedGuard cfg p h st r orig ref read
     let t := stepAskedTarget cfg p h st r orig ref read
     let last := runPlayStep p.knobs.speedBound p.playout g t k init j
-    (playSampleStep p.knobs.speedBound p.playout (g (k+j) last) (t (k+j)) last (k+j)).2.isSome := by
+    (playSampleStep p.knobs.speedBound p.playout (g (k+j)) (t (k+j)) last (k+j)).2.isSome := by
   intro g t last
   let u := p.knobs.speedBound
-  have hg (i : ℕ) (hi : i < n) (y : ℝ) (v : ℝ × ℕ) (z : ℝ)
+  have hg (i : ℕ) (hi : i < n) (z : ℝ)
       (hz : z ∈ Set.Icc (x+↑(i+1)*(1-u)) (x+↑(i+1)*(1+u))) :
-      g (k+(i+1)) (some (k+i,y,v)) z := by
+      g (k+(i+1)) z := by
     have hz' := region cfg p h st r orig ref read hu hu' hr hla ok (j := i+1) hi hz
     exact hz'
   obtain ⟨y,_,hy,_⟩ := run hu p.playout g t init k n first hg j hj
@@ -313,7 +313,7 @@ theorem proposed_reach [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPa
   dsimp only at eq
   split at eq
   next ref read _ _ _ hc =>
-    let g := guardedAt cfg p h st r orig ref read
+    let g := stepAskedGuard cfg p h st r orig ref read
     let t := stepAskedTarget cfg p h st r orig ref read
     let test := fun n => callbackSweep cfg p h st r orig ref read (k+i) n x
     let count := k+len-(k+i+1)
@@ -357,7 +357,7 @@ theorem proposed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
       obtain ⟨ref,read,lat⟩ := a
       rw [hf,hb,hc] at eq
       rw [hc] at ok
-      let g := guardedAt cfg p h st r orig ref read
+      let g := stepAskedGuard cfg p h st r orig ref read
       let t := stepAskedTarget cfg p h st r orig ref read
       have he := (foldPlayStep_range' u p.playout g t k len init []).2
       obtain ⟨emitted,hs,_,hp⟩ := he
@@ -373,15 +373,15 @@ theorem proposed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
 state. Consequently the fixed-state test detects exactly the blocks
 that issue at least one command. -/
 private theorem no_offer {u : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
-    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ)
+    (g : ℕ → ℝ → Bool) (t : ℕ → ℝ)
     (start len : ℕ) (init : Option (PlayMemory ℝ)) :
     ((List.range' start len).any fun k =>
-      (playSampleStep u ctrl (g k init) (t k) init k).2.isSome) = false ↔
+      (playSampleStep u ctrl (g k) (t k) init k).2.isSome) = false ↔
     ∀ j < len, playAt (foldPlayStep u ctrl g t (init,[]) (List.range' start len)).2.reverse
       (start+j) = none := by
   let last := runPlayStep u ctrl g t start init
   let out (j : ℕ) (q : Option (PlayMemory ℝ)) :=
-    (playSampleStep u ctrl (g (start+j) q) (t (start+j)) q (start+j)).2
+    (playSampleStep u ctrl (g (start+j)) (t (start+j)) q (start+j)).2
   have same (j : ℕ) (h : ∀ i < j, out i init = none ∨ out i (last i) = none) :
       last j = init := by
     induction j with
@@ -390,15 +390,15 @@ private theorem no_offer {u : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
       have he := ih fun i hi => h i (Nat.lt_succ_of_lt hi)
       have hn := h j (Nat.lt_succ_self _)
       rw [he,or_self] at hn
-      have hp := (playSampleStep_props (ctrl := ctrl) hu (g (start+j) init)
+      have hp := (playSampleStep_props (ctrl := ctrl) hu (g (start+j))
         (t (start+j)) init (start+j)).1
       unfold out at hn
       rw [hn] at hp
-      change (playSampleStep u ctrl (g (start+j) (last j)) (t (start+j)) (last j) (start+j)).1 = _
+      change (playSampleStep u ctrl (g (start+j)) (t (start+j)) (last j) (start+j)).1 = _
       rw [he]
       exact hp
   have first : ((List.range' start len).any fun k =>
-      (playSampleStep u ctrl (g k init) (t k) init k).2.isSome) = false ↔
+      (playSampleStep u ctrl (g k) (t k) init k).2.isSome) = false ↔
       ∀ j < len, out j init = none := by
     rw [Bool.eq_false_iff,ne_eq,List.any_eq_true]
     constructor

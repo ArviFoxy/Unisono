@@ -2075,7 +2075,7 @@ private theorem coverage_with_timing (hR : 0 < R) {billRate : ℝ}
   rw [add_assoc,add_right_comm (ENNReal.ofReal skipBase)]
   have h := controller_from_budgets dep la c .restart hf
     (rep := 0) (fun ω => timingOnlyBill_le dep la c hk ω hR)
-    c (((c.missed : ℝ) + J/3) * 2) 0
+    c (J/3) 0
     (Restart.debit dep la c kn muteCharge)
     (fun ω T _ _ => by
       simp only [ENNReal.ofReal_zero,zero_mul,sum_const_zero,mul_zero,add_zero]

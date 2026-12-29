@@ -86,12 +86,6 @@ def stepAskedGuard (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : A
       (sMul (sAdd maxLatGuard cfg.capBufDur) cfg.rate)
     && AlgScalar.le swF (sAdd x swCoolF)
 
-/-- Use the same availability and timing guard on every candidate. -/
-def guardedAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : AlgState H R K)
-    (r : Fin R) (orig : K) (ref : Nat) (read : K) (k : Nat) (_last : Option (PlayMemory K)) :
-    K → Bool :=
-  stepAskedGuard cfg p h st r orig ref read k
-
 /-- At the switch frame the old and new delay gates can leave an
 interval in which no source position passes. Use the receiver's own
 clock and capture reference, before inspecting the cache or the last
@@ -189,7 +183,7 @@ def freshMuteAt (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
       candidateFailure p.knobs.speedBound p.playout
         (stepAskedTarget cfg p h st r orig1 ref refRead k) last k
         (candPlayableK p.lookahead st.held) delivered
-        (guardedAt cfg p h st r orig1 ref refRead k last)
+        (stepAskedGuard cfg p h st r orig1 ref refRead k)
   else some .fence
 
 end Unisono.Solutions.Tight

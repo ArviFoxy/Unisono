@@ -309,7 +309,7 @@ def positionBand (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
   let low := sMax anchor lo
   match last with
   | none => (low,hi)
-  | some (i,y,_,_) =>
+  | some (i,y,_) =>
     let u := p.knobs.speedBound
     if k == i+1 then
       (sMax low (sSub (sAdd y s1) u), sMin hi (sAdd (sAdd y s1) u))
@@ -414,7 +414,7 @@ def callbackCheck (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     | none => .inactive
     | some (ref, read, _) =>
       let init := assocGet st.lastPlayed r none
-      let g := guardedAt cfg p h st r orig ref read start init
+      let g := stepAskedGuard cfg p h st r orig ref read start
       let target := stepAskedTarget cfg p h st r orig ref read start
       match (playSampleStep p.knobs.speedBound p.playout g target init start).2 with
       | none => .entry
@@ -432,7 +432,7 @@ def callbackOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     | some (ref, read, _) =>
       let init := assocGet st.lastPlayed r none
       (List.range' start len).any fun k =>
-        let g := guardedAt cfg p h st r orig ref read k init
+        let g := stepAskedGuard cfg p h st r orig ref read k
         let target := stepAskedTarget cfg p h st r orig ref read k
         (playSampleStep p.knobs.speedBound p.playout g target init k).2.isSome
   else false

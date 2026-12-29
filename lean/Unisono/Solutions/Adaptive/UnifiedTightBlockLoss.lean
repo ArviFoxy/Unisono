@@ -274,10 +274,10 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
     simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
     change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
-        (some (k,a,v.1,k), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
-        (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.bind window) ok =
-      (if g a then (some (k,a,v.1,k), some a) else if g b then
-        (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.isSome
+        (some (k,a,v), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
+        (some (k,b,v), some b) else (some (i,z,v), none)).2.bind window) ok =
+      (if g a then (some (k,a,v), some a) else if g b then
+        (some (k,b,v), some b) else (some (i,z,v), none)).2.isSome
     rw [hrefl]
     by_cases hab : a = b
     · rw [← hab, hrefl]

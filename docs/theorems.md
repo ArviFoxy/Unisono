@@ -2617,9 +2617,17 @@ certify savings over silence.
 
 ### Pricing muted outputs
 
+Let K count outputs in a speaker's prefix and N count silent slots.
+[`Gap.missed_eq`](../lean/Unisono/Bellman/Output.lean) counts exactly
+N misses plus any additional skipped or repeated source frames on
+played outputs. The receiver moves strictly forward, so only skips
+can add misses. Write S for these extra skips and M for the miss price.
+[`Restart.serviceCost_eq_mutes_add_skips`](../lean/Unisono/Bellman/Restart.lean)
+gives the mean of `M(N + S)` over speakers at every cutoff. A gap
+already in progress at the cutoff needs no estimate of its duration.
+
 Let ρ be the sample rate, κ the physical log-rate bound and u the
-speed bound. In each speaker's prefix let K count outputs, N mutes and
-S extra source frames skipped at restarts. For a nonempty play history,
+speed bound. For a nonempty play history,
 [`Restart.advance_le`](../lean/Unisono/Bellman/Restart.lean) gives
 
 `S + (1−u)(K−N−1) ≤ last played position`.
@@ -2633,11 +2641,13 @@ averaging, skips per speaker-second cost at most
 
 `Mδ + M(1−u)μ`, where `δ = ρ(exp(κ) − (1−u)exp(−κ))`.
 
-Here μ is the limsup of expected muted slots per speaker-second,
-M prices missed samples and J is the weighted speed-change bound
-`stepPrice`. A mute can affect the last continuous pair before it.
-The change in speed spans at least three device periods. Two boundary
-slots and the integrable startup offset add zero to the long-run rate.
+Here μ is the limsup of expected muted slots per speaker-second and
+J is the weighted speed-change bound `stepPrice`. A mute can affect the
+last continuous step before it. The change in speed spans at least
+three device periods. At most one such change straddles the cutoff,
+so [`rough_mutes_le`](../lean/Unisono/Bellman/Output.lean) allows
+`J/3` at the boundary. That allowance and the integrable startup
+offset add zero to the long-run rate.
 
 [`controller_le_coverageRate`](../lean/Unisono/Bellman/Timing.lean)
 bounds the controller cost under the full prior by `B + Pμ`, with

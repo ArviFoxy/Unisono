@@ -238,8 +238,8 @@ theorem command_run :
   obtain ⟨hr,ys,hrev,_,hp⟩ := foldPlayStep_range' u controllerPace (g b) (t b) (d.first b)
     (d.first (b+1) - d.first b) (last (N b)) []
   have hk' : d.first b + (k - d.first b) = k := Nat.add_sub_of_le hl.1
-  refine ⟨g b k (mem k), t b k, Prod.ext ?_ ?_⟩
-  · have he : (playSampleStep u controllerPace (g b k (mem k)) (t b k) (mem k) k).1 =
+  refine ⟨g b k, t b k, Prod.ext ?_ ?_⟩
+  · have he : (playSampleStep u controllerPace (g b k) (t b k) (mem k) k).1 =
         run b (k - d.first b + 1) := by
       dsimp only [run,runPlayStep]
       rw [hk']
@@ -285,10 +285,10 @@ theorem command_run :
 
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] pop in
 private theorem next_pace {z : ℝ} {q : Playout ℝ} (hz : 0 ≤ z) (hg : 0 ≤ q.gain)
-    (g : ℝ → Bool) (t : ℝ) (k : ℕ) (a : PlayMemory ℝ) (ha : |a.2.2.1| ≤ z) :
+    (g : ℝ → Bool) (t : ℝ) (k : ℕ) (a : PlayMemory ℝ) (ha : |a.2.2| ≤ z) :
     ∃ b : PlayMemory ℝ, (playSampleStep z q g t (some a) k).1 = some b ∧
-      |b.2.2.1| ≤ z ∧ |b.2.2.1-a.2.2.1| ≤ min (2*z) (q.gain*(2*z)) := by
-  rcases a with ⟨i,x,v,l⟩
+      |b.2.2| ≤ z ∧ |b.2.2-a.2.2| ≤ min (2*z) (q.gain*(2*z)) := by
+  rcases a with ⟨i,x,v⟩
   have hv : |v| ≤ z := ha
   have h0 : 0 ≤ min (2*z) (q.gain*(2*z)) := by positivity
   simp only [playSampleStep]
@@ -306,7 +306,7 @@ private theorem next_pace {z : ℝ} {q : Playout ℝ} (hz : 0 ≤ z) (hg : 0 ≤
 private theorem written {mem : ℕ → Option (PlayMemory ℝ)}
     (run : ∀ k, ∃ g t, playSampleStep u controllerPace g t (mem k) k = (mem (k+1), cmd k))
     {i : ℕ} {x y : ℝ} (hx : F i = some x) (hy : F (i+1) = some y) :
-    ∃ b : PlayMemory ℝ, mem (i+2) = some b ∧ b.2.2.1 = y-x-1 := by
+    ∃ b : PlayMemory ℝ, mem (i+2) = some b ∧ b.2.2 = y-x-1 := by
   have toCmd (k : ℕ) (z : ℝ) (h : F k = some z) : cmd k = some z := by
     rw [commandPosition_played dep la c hk p r k] at h
     split at h
@@ -338,8 +338,8 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
   obtain ⟨mem,run⟩ := command_run dep la c hk p r
   have h0 := unifiedTightSolution_adj_step dep la c kn hk.speedBound_nonneg (W) la r hx hy
   have aux (n : ℕ) (hn : i ≤ n) :
-      ∃ b : PlayMemory ℝ, mem (n+2) = some b ∧ |b.2.2.1| ≤ u ∧
-        |b.2.2.1-(y-x-1)| ≤ δ * ((n : ℝ)-i) := by
+      ∃ b : PlayMemory ℝ, mem (n+2) = some b ∧ |b.2.2| ≤ u ∧
+        |b.2.2-(y-x-1)| ≤ δ * ((n : ℝ)-i) := by
     induction n, hn using Nat.le_induction with
     | base =>
       obtain ⟨a,ha,hv⟩ := written dep la c hk p r run hx hy
@@ -351,7 +351,7 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
       obtain ⟨b,hb,hw,hchange⟩ := next_pace hk.speedBound_nonneg
         (tightParams_lqrGain_nonneg dep la c kn) g d (n+2) a hv
       rw [he] at hb
-      refine ⟨b,hb,hw,(abs_sub_le _ a.2.2.1 _).trans ((add_le_add hchange h).trans_eq ?_)⟩
+      refine ⟨b,hb,hw,(abs_sub_le _ a.2.2 _).trans ((add_le_add hchange h).trans_eq ?_)⟩
       change δ + δ * (↑n-↑i) = δ * (↑(n+1)-↑i)
       push_cast
       ring
@@ -643,15 +643,8 @@ private theorem missed_prefix {t : Time} (ht : 0 < t) :
       obtain ⟨h,hx'⟩ := lastPlayed_some hx
       exact position_le dep la c p r (by omega) hx'
   have hs := (Restart.advance_le dep la c hk p r (K t)).trans hl
-  have hcost : ∑ k ∈ range (K t), (missedAt (F r) k : ℝ) =
-      Gap.mutes (K t) (F r) + Gap.skips (K t) (F r) := by
-    rw [Gap.mutes,Gap.skips,← sum_add_distrib]
-    refine sum_congr rfl fun k _ => ?_
-    cases hf : F r k with
-    | none => simp [Gap.mute,hf,Spec.missedAt_of_none hf]
-    | some => simp [Gap.mute,hf]
   have h : ∑ k ∈ range (K t), (missedAt (F r) k : ℝ) ≤ 2 * envelope dep p r t + 1 := by
-    rw [hcost]
+    rw [Gap.missed_eq]
     linarith only [hs,hn,hm,hk.speedBound_nonneg,
       mul_nonneg (sub_pos.mpr hk.speedBound_lt_one).le (sub_nonneg.mpr hm)]
   have h' := ENNReal.ofReal_le_ofReal h

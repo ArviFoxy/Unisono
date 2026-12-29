@@ -83,7 +83,7 @@ theorem tightParams_lagFrames_iff (dep : Deployment H R) (la : ℕ+) (c : Weight
 If neither attempt plays, there is no position change to charge here.
 The missed frame is counted separately by the input check. -/
 theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     let a := max lo (min hi target)
@@ -106,8 +106,8 @@ theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (
   refine max_le hn ?_
   unfold y
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
-  change a - (if guard a then (some (k,a,v.1,k), some a) else
-    if guard b then (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.getD a ≤ _
+  change a - (if guard a then (some (k,a,v), some a) else
+    if guard b then (some (k,b,v), some b) else (some (i,z,v), none)).2.getD a ≤ _
   split_ifs
   · exact (sub_self a).le.trans hn
   · exact hab
@@ -118,7 +118,7 @@ inside both the timing gate and the marginal price budget. This bounds
 the immediate command, without predicting how long the delay will last. -/
 theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
-    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
+    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
     let p := tightParamsOfDeployment dep la c kn
     let a := max (z + (1 + kn.speedBound))
       (min (z + ((k - i : ℕ) : ℝ) * (1 + kn.speedBound)) target)
@@ -142,7 +142,7 @@ theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
 the target is within the ceiling, a retry can also use the priced lag,
 subject to monotonicity, nonnegativity and the same guard. -/
 theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z : ℝ) (v : ℝ × ℕ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     (playSampleStep u ctrl guard target (some (i,z,v)) k).2.isSome ↔
@@ -152,8 +152,8 @@ theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) 
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
   let a := max lo (min hi target)
   let b := resumeFallback ctrl.lagFrames lo hi target
-  have eq : (if guard a then (some (k,a,v.1,k), some a) else
-        if guard b then (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.isSome ↔
+  have eq : (if guard a then (some (k,a,v), some a) else
+        if guard b then (some (k,b,v), some b) else (some (i,z,v), none)).2.isSome ↔
       guard a ∨ guard b := by
     split_ifs <;> simp_all
   refine eq.trans ?_
@@ -203,7 +203,7 @@ def previousProposal (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
   | none => init
   | some (ref, read, _) =>
     runPlayStep tp.knobs.speedBound tp.playout
-      (guardedAt cfg tp h st r orig ref read)
+      (stepAskedGuard cfg tp h st r orig ref read)
       (stepAskedTarget cfg tp h st r orig ref read) start init (k - start)
 
 def checkBlock (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
@@ -218,7 +218,7 @@ def checkBlock (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)
 private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ)
     (delivered : ℝ → Bool) (start len j : ℕ) (hj : j < len) :
-    let g := guardedAt cfg tp h st r orig ref read
+    let g := stepAskedGuard cfg tp h st r orig ref read
     let t := stepAskedTarget cfg tp h st r orig ref read
     let u := tp.knobs.speedBound
     let ctrl := tp.playout
@@ -226,16 +226,16 @@ private theorem checkBlock_ready (cfg : AlgConfig H R ℝ) (tp : DerivedParams �
     let last := runPlayStep u ctrl g t start init j
     let k := start + j
     let why := candidateFailure u ctrl (t k) last k (candPlayableK tp.lookahead st.held)
-      delivered (g k last)
+      delivered (g k)
     let res := foldPlayStep u ctrl g t (init, []) (List.range' start len)
     InputCheck.agrees (.fresh why) (playAt res.2.reverse k) := by
   intro g t u ctrl init last k why res
   obtain ⟨_,emitted,he,_,hplay⟩ := foldPlayStep_range' u ctrl g t start len init []
   change res.2.reverse = _ at he
   rw [he, List.reverse_nil, List.nil_append, hplay j hj]
-  refine candidateFailure_agrees u ctrl (t k) last k _ delivered (g k last) ?_
+  refine candidateFailure_agrees u ctrl (t k) last k _ delivered (g k) ?_
   intro x hx
-  unfold g guardedAt stepAskedGuard at hx
+  unfold g stepAskedGuard at hx
   exact (Bool.and_eq_true_iff.mp hx).1
 
 theorem checkBlock_agrees [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ) (h : H)

@@ -520,40 +520,50 @@ theorem skipRate_le :
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (lintegral_mono (skipPrefix_le dep la c hk t)) _)
 
-local notation "C" => EvalWeights.ofWeights c
-local notation "E" => (M + stepPrice dep.rate u C / 3)
-local notation "P" => mutePrice dep.rate u C
+local notation "step" => stepPrice dep.rate u (EvalWeights.ofWeights c) / 3
 
 include hk in
-private theorem total_charge (p : UnifiedSpace H R) (r : Fin R) (t : Time) :
-    ENNReal.ofReal (M * Gap.skips (K p r t) (F p r) + E * (count t p r + 2)) ≤
-    (ENNReal.ofReal (E * 2) + (base t p)) +
-      ENNReal.ofReal P * ENNReal.ofReal (count t p r) := by
-  have he := add_nonneg c.missed.coe_nonneg
-    (div_nonneg (step_nonneg dep c u) (by norm_num : (0:ℝ) ≤ 3))
-  have hq : 0 ≤ q := mul_nonneg c.missed.coe_nonneg (sub_pos.mpr hk.speedBound_lt_one).le
-  have hp : P = E + q := by
-    change M + stepPrice dep.rate u C / (1+1+1) + q = _
-    norm_num
-  rw [hp,ENNReal.ofReal_add he hq,add_mul (ENNReal.ofReal E),mul_add E (count t p r)]
-  refine ENNReal.ofReal_add_le.trans ((add_le_add (skip_charge dep la c hk p r t)
-    ENNReal.ofReal_add_le).trans ?_)
-  rw [ENNReal.ofReal_mul he]
-  exact le_of_eq (by ac_rfl)
+theorem rough_le (t : Time) (p : UnifiedSpace H R) :
+    c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) t ≤
+    ENNReal.ofReal step + ENNReal.ofReal step * mutes dep la c kn t p := by
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+    mul_left_comm,mul_sum _ _ (c.roughness : ℝ≥0∞)]
+  exact average dep la c (kn := kn) p t _ _ fun i => rough_mutes_le dep la c hk p i (K p i t)
+
+/-- Exactly one charge per muted device output. The only other
+misses are the extra source frames skipped on played outputs. -/
+theorem serviceCost_eq_mutes_add_skips (t : Time) (p : UnifiedSpace H R) :
+    serviceCost c (W p) ((S).plays (W p) la) t =
+    c.missed * mutes dep la c kn t p + skipPrefix dep la c (kn := kn) t p := by
+  rw [serviceCost_eq,mutes_eq,skipPrefix,mul_left_comm (c.missed : ℝ≥0∞),← mul_add,
+    mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
+  have hm : 0 ≤ count t p r := sum_nonneg fun _ _ => by unfold Gap.mute; split <;> norm_num
+  have hs : 0 ≤ Gap.skips (K p r t) (F p r) := sum_nonneg fun _ _ => by split <;> positivity
+  rw [Gap.bill,Gap.missed_eq,mul_add,
+    ENNReal.ofReal_add (mul_nonneg c.missed.coe_nonneg hm) (mul_nonneg c.missed.coe_nonneg hs),
+    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]
+
+local notation "P" => mutePrice dep.rate u (EvalWeights.ofWeights c)
 
 include hk in
-/-- The two boundary slots share one fixed charge across speakers. -/
+/-- The only allowance at the cutoff is for one change of speed.
+All misses are counted inside the prefix. -/
 theorem outputs_le (t : Time) (p : UnifiedSpace H R) :
     c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) t +
-      c.missed * (W p).accruedOutputs (fun r k => (missedAt (F p r) k : ℝ≥0∞)) t ≤
-    ENNReal.ofReal (E * 2) + debit dep la c kn P t p := by
-  simp only [World.accruedOutputs_eq_sum _ _ (fun r => exists_out_ge dep p r t)]
-  rw [mul_left_comm (c.roughness : ℝ≥0∞),mul_left_comm (c.missed : ℝ≥0∞),← mul_add]
-  rw [mul_sum _ _ (c.roughness : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞),
-    ← sum_add_distrib,
-    debit,← add_assoc (ENNReal.ofReal (E * 2))]
-  exact average dep la c (kn := kn) p t _ _ fun r =>
-    (mute_outputs_le dep la c hk p r (K p r t)).trans (total_charge dep la c hk p r t)
+      serviceCost c (W p) ((S).plays (W p) la) t ≤
+    ENNReal.ofReal step + debit dep la c kn P t p := by
+  have hj := div_nonneg (step_nonneg dep c u) (by norm_num : (0:ℝ) ≤ 3)
+  have hq : 0 ≤ q := mul_nonneg c.missed.coe_nonneg (sub_pos.mpr hk.speedBound_lt_one).le
+  have hp : P = M + step + q := by
+    change M + stepPrice dep.rate u (EvalWeights.ofWeights c) / (1+1+1) + q = _
+    norm_num
+  rw [serviceCost_eq_mutes_add_skips]
+  refine (add_le_add (rough_le dep la c hk t p)
+    (add_le_add le_rfl (skipPrefix_le dep la c hk t p))).trans_eq ?_
+  rw [debit,debit,hp,ENNReal.ofReal_add (add_nonneg c.missed.coe_nonneg hj) hq,
+    ENNReal.ofReal_add c.missed.coe_nonneg hj,ENNReal.ofReal_coe_nnreal,add_mul,add_mul]
+  ac_rfl
 
 section Prediction
 
@@ -649,15 +659,5 @@ theorem muteRate_bounds (hR : 0 < R) {a : Fin R → ℝ}
     (Callback.erasure_rate dep la c hk ha hR)))
 
 end Prediction
-
-local notation "step" => stepPrice dep.rate u (EvalWeights.ofWeights c) / 3
-
-include hk in
-theorem rough_le (t : Time) (p : UnifiedSpace H R) :
-    c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) t ≤
-    ENNReal.ofReal (step * 2) + ENNReal.ofReal step * mutes dep la c kn t p := by
-  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
-    mul_left_comm,mul_sum _ _ (c.roughness : ℝ≥0∞)]
-  exact average dep la c (kn := kn) p t _ _ fun i => rough_mutes_le dep la c hk p i (K p i t)
 
 end Unisono.Solutions.Tight.Bellman.Restart
