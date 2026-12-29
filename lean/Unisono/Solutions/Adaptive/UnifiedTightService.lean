@@ -1278,8 +1278,8 @@ theorem unifiedTightSolution_longRun_missed_deadlines :
 
 section OtherCosts
 
-/-- The other five charges on the actual closed-loop playback. The
-controller still makes every decision with all six weights. -/
+/-- The other four charges on the actual closed-loop playback. The
+controller still makes every decision with all five weights. -/
 def nonMissPrefix (kn : TightKnobs ℝ) : ℝ≥0∞ :=
   let w := unifiedWorld dep p
   let f := (unifiedTightSolution dep la c kn).plays w la
@@ -1287,7 +1287,6 @@ def nonMissPrefix (kn : TightKnobs ℝ) : ℝ≥0∞ :=
     + c.latency * w.accruedFrames (w.latencyCost f) T
     + c.tracking * w.accruedFrames (w.trackingCost f) T
     + c.roughness * w.accruedOutputs (w.roughnessCost f) T
-    + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
 
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld
   measurable_accruedCost_of_world) in
@@ -1301,8 +1300,8 @@ theorem measurable_nonMissPrefix (kn : TightKnobs ℝ) :
 
 end OtherCosts
 
-/-- Joint prefix charge in the six original units. Keep the deadline
-split and signed correction on the same path as all five other costs. -/
+/-- Joint prefix charge in the five original units. Keep the deadline
+split and signed correction on the same path as all four other costs. -/
 def schedulePrefix : ℝ≥0∞ :=
   nonMissPrefix dep la c T p kn +
     c.missed * ((R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (deadlineCharge dep la c hk r T p))
@@ -1327,7 +1326,7 @@ theorem accruedCost_le_schedulePrefix :
   intro w
   have hm := missed_le_scheduled dep la c hk T p
   dsimp only [World.accruedCost, schedulePrefix, nonMissPrefix]
-  rw [← accrued_scheduled_eq_deadlines dep la c hk T p, add_right_comm]
+  rw [← accrued_scheduled_eq_deadlines dep la c hk T p]
   exact add_le_add le_rfl (mul_le_mul_right hm _)
 
 /-- One expectation and one limsup, without summing worst-case rates
@@ -1355,7 +1354,7 @@ theorem unifiedTightSolution_excess_le_schedule_sub_arrival {M : Type}
       hk.speedBound_nonneg hk.speedBound_lt_one hτ)
 
 /-- Charge the sender's ranking, fee and restriction terms together with
-request corrections and the other five costs on the same playback path. -/
+request corrections and the other four costs on the same playback path. -/
 def commitmentPrefix (lo hi N : ℕ) (charge : CommitmentCharge → ℝ := CommitmentCharge.actual) :
     ℝ≥0∞ :=
   nonMissPrefix dep la c T p kn +
@@ -1368,7 +1367,7 @@ theorem schedulePrefix_le_commitmentPrefix (lo hi N : ℕ) :
   exact add_le_add le_rfl (mul_le_mul_right
     (scheduled_le_commitmentOutputs dep la c hk T p lo hi N) _)
 
-/-- Compare all six objectives in one prior integral. The cutoffs can
+/-- Compare all five objectives in one prior integral. The cutoffs can
 depend on the path. Realized offer losses, actual requests and
 non-miss costs still have to be integrated to obtain numerical bounds. -/
 theorem unifiedTightSolution_excess_le_commitments_sub_arrival {M : Type}
@@ -1419,7 +1418,7 @@ theorem unifiedTightSolution_excess_le_jointWaiting_sub_arrival {M : Type}
     (tsub_le_tsub (jointWaiting_rates dep la c hk lo hi N).1 le_rfl)
 
 /-- Bound the forecast ceiling by the error on longer deadlines,
-capped by the cost of waiting for them. Keep all six objectives,
+capped by the cost of waiting for them. Keep all five objectives,
 startup and the physical request corrections in the full prior.
 This does not assume calibrated forecasts or a successful playback rate. -/
 theorem unifiedTightSolution_excess_le_waiting_sub_arrival {M : Type}
@@ -1473,7 +1472,7 @@ theorem accruedCost_eq_startup_add :
       c.missed * startupOutputs dep la c hk T p + recurringPlaybackPrefix dep la c hk T p := by
   intro w
   dsimp only [World.accruedCost, recurringPlaybackPrefix, nonMissPrefix]
-  rw [add_right_comm, add_left_comm (↑c.missed * startupOutputs dep la c hk T p),
+  rw [add_left_comm (↑c.missed * startupOutputs dep la c hk T p),
     ← mul_add, add_tsub_cancel_of_le (startup_le_missed dep la c hk T p)]
 
 end Startup
@@ -1520,7 +1519,7 @@ private theorem drop_startup {A B : Time → UnifiedSpace H R → ℝ≥0∞}
     rw [he]
     exact le_add_self
 
-/-- Removing startup leaves the actual unconditional six-objective cost unchanged. -/
+/-- Removing startup leaves the actual unconditional five-objective cost unchanged. -/
 theorem unifiedTightSolution_avgExpectedCost_eq_recurring :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c =
       longRun fun t => ∫⁻ q, recurringPlaybackPrefix dep la c hk t q ∂unifiedMeasure :=
@@ -1539,7 +1538,7 @@ theorem commitmentRate_eq_recurring
   exact drop_startup dep la c hk fun t q =>
     commitmentPrefix_eq_startup_add dep la c hk t q (lo t q) (hi t q) (N t q)
 
-/-- The unconditional six-cost comparison with the transient startup debit
+/-- The unconditional five-cost comparison with the transient startup debit
 removed. Its remaining rate and the arrival floor still require evaluation. -/
 theorem unifiedTightSolution_excess_le_recurring_sub_arrival {M : Type}
     (τ : CodedSolution H R M) (hτ : UnifiedCompared dep la c kn.speedBound M τ)
@@ -1777,7 +1776,7 @@ theorem unifiedTightSolution_longRun_missed_service :
 
 /-- Price originals, copies, parity and other systematic completions at their own send
 times. Subtract their expectations before taking the common limsup
-with the other five objectives. The debit includes the signed playback
+with the other four objectives. The debit includes the signed playback
 adjustment, including local and unissued blocks. -/
 def weightedServicePrefix : ℝ≥0∞ :=
   let credit := expectedServiceBy dep la c hk T
@@ -1814,7 +1813,7 @@ theorem unifiedTightSolution_excess_le_service_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (schedulePrefix_le_weightedService dep la c hk t) _)
 
-/-- Keep all six objectives on the same prefix. The erasure threshold
+/-- Keep all five objectives on the same prefix. The erasure threshold
 partitions the loss calculation. It never changes the policy. -/
 def weightedErasurePrefix (n : ℕ) : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
@@ -1847,7 +1846,6 @@ theorem accruedCost_le_weightedErasure (n : ℕ)
       ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la) c T =
       nonMissPrefix dep la c T p kn + c.missed * missed p := by
     dsimp only [World.accruedCost, nonMissPrefix, missed]
-    rw [add_right_comm]
   simp_rw [he]
   unfold weightedErasurePrefix
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
@@ -1907,7 +1905,7 @@ theorem unifiedTightSolution_excess_le_erasureCeiling_sub_arrival {M : Type}
   exact limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (weightedErasure_bounds dep la c hk t n hn).1 _)
 
-/-- Same prefix for all six costs. The budget affects analysis only. -/
+/-- Same prefix for all five costs. The budget affects analysis only. -/
 def weightedProtectionPrefix (e : ℝ) : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
     c.missed * Protection.charge dep la c hk T e
@@ -2480,7 +2478,7 @@ theorem unifiedTightSolution_excess_le_parityStatic_sub_arrival {M : Type}
 section CaptureOrigin
 
 omit [Fintype H] in
-/-- At the capture origin the entire six-objective bill is known, even
+/-- At the capture origin the entire five-objective bill is known, even
 for a competing policy that can anticipate every future disturbance. -/
 theorem accruedCost_zero_eq_preCaptureCost {M : Type} (p : UnifiedSpace H R)
     (τ : CodedSolution H R M)
@@ -2508,12 +2506,10 @@ theorem accruedCost_zero_eq_preCaptureCost {M : Type} (p : UnifiedSpace H R)
   have hz : w.accruedOutputs (fun _ _ => 0) 0 = 0 := by simp [World.accruedOutputs]
   have hr := he (w.roughnessCost f) (fun _ _ => 0) (fun r k h => by
     simp [World.roughnessCost, World.speed, h])
-  have hd := he (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) (fun _ _ => 0)
-    (fun r k h => by simp [discontinuityAt, h])
   have hm := he (fun r k => (missedAt (f r) k : ℝ≥0∞)) (fun _ _ => 1)
     (fun r k h => by rw [missedAt_of_none h, Nat.cast_one])
   change w.accruedCost f c 0 = _
-  rw [World.accruedCost, hc, hc, hc, hr, hd, hm, hz]
+  rw [World.accruedCost, hc, hc, hc, hr, hm, hz]
   simp only [mul_zero, zero_add, add_zero]
   rfl
 
@@ -2843,7 +2839,7 @@ theorem split_playback_interval (e : ℝ) (pairs : ℕ) :
     rw [← tsub_tsub, tsub_right_comm, ENNReal.add_sub_cancel_right hf]
 
 /-- Replace all-pairs propagation once, after integration, in the full
-six-weight comparison. The identity with the mean on the left keeps the
+five-weight comparison. The identity with the mean on the left keeps the
 signed playback remainder. The last inequality isolates the price of this
 replacement from the packet-repair allowance and the oracle floor. -/
 theorem unifiedTightSolution_excess_le_split {M : Type}
@@ -2874,7 +2870,7 @@ theorem unifiedTightSolution_excess_le_split {M : Type}
   · unfold upper
     rw [add_assoc, ← mul_add, tsub_add_cancel_of_le hl]
 
-/-- The six-weight comparison for the finite interruption search. At a
+/-- The five-weight comparison for the finite miss budget search. At a
 fixed controller, cap and set of offers, the gap over the continuous
 search with exact propagation and all repairs grows by at most three
 terms. They price the repair cutoff, directional split and budget mesh.
@@ -2948,7 +2944,7 @@ theorem unifiedTightSolution_prefix_excess_le_repricedDeadlines {M : Type}
   have hd := settledRateFromZero_le dep la c hk T book τ hτ
   exact ⟨hu, hd, tsub_le_tsub (le_self_add.trans hu) hd, hp⟩
 
-/-- The finite threshold search removes the interruption grid loss.
+/-- The finite threshold search removes the miss budget grid loss.
 For any choice of offers the recomputed cap can only improve the floor.
 Keep the parity credit before bounding its price by the analytic width.
 The remaining full-repair gap still includes the choice of offers and
@@ -2983,14 +2979,14 @@ theorem unifiedTightSolution_excess_le_repricedDeadlines {M : Type}
   have hup := (unifiedTightSolution_excess_le_split dep la c hk he pairs τ hτ).2.2
   refine ⟨tsub_le_tsub (hcost.trans le_self_add) hfloor,
     add_le_add (weightedParity_rate_le_analytic dep la c hk he _ le_rfl) le_rfl,
-    ?_, Arrival.scanFloor_le_settledFloor dep la book hu,
+    ?_, Arrival.scanFloor_le_settledFloor dep la book,
     hfloor,
     fun hR hm => lt_of_lt_of_le (unifiedNonGaugeFloor_pos dep kn.speedBound hR hm) (le_max_left ..)⟩
   exact (tsub_le_tsub_right hup _).trans
     (add_tsub_le_tsub_add.trans (add_le_add add_tsub_le_tsub_add le_rfl))
 
 /-- Take the smaller of two unconditional upper bounds on playback cost.
-Both charge the other five objectives on the same playback prefix.
+Both charge the other four objectives on the same playback prefix.
 The minimum is outside the expectations. Neither accounting rule
 selects the cheaper outcome separately on individual paths. -/
 def recoveryPrefix (e : ℝ) : ℝ≥0∞ :=

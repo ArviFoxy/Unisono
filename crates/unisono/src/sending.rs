@@ -12,9 +12,7 @@ use unisono_core::packet::Format;
 use unisono_core::sender::Settings as StreamSettings;
 use unisono_metrics::FloatGauge;
 use unisono_runtime::audio::Capture;
-use unisono_runtime::level::{
-    Choice, SHIPPED_GAP_COST, SHIPPED_MISSED_COST_S, SHIPPED_MOVE_COST, SHIPPED_SLOPE_US,
-};
+use unisono_runtime::level::{Choice, SHIPPED_MISSED_COST_S, SHIPPED_MOVE_COST, SHIPPED_SLOPE_US};
 use unisono_runtime::network_thread::{NetworkLoop, NetworkThread};
 use unisono_runtime::send::{
     self, CaptureEnd, SHIPPED_CAPTURE_BUFFERS, SHIPPED_KEPT_PACKETS, SHIPPED_SPAN_MS,
@@ -46,7 +44,6 @@ pub(crate) const OPTIONS: &[&str] = &[
     "packet",
     "level",
     "level-choice",
-    "gap-cost",
     "missed-cost",
     "move-cost",
     "level-slope",
@@ -76,13 +73,11 @@ Captures a signal with a software device and sends it to each receiver.
   --packet FRAMES     frames in a packet (240)
   --level MS          the latency that receivers hold at the start, in ms (30)
   --level-choice on|off
-                      whether the level is chosen from the needs that
-                      receivers report (on); the costs below are counted as
-                      the seconds that a millisecond more of level, held for
-                      them, costs as much as
-  --gap-cost S        the cost of a gap of the group of receivers (600)
-  --missed-cost S     the cost of each millisecond of frames missed (60)
-  --move-cost S       the cost of moving the level (60)
+                      choose latency using receiver reports (on).
+                      Each cost below equals the cost of holding
+                      1 ms of extra latency for S seconds.
+  --missed-cost S     cost of missing 1 ms of audio (60)
+  --move-cost S       cost of one latency adjustment (60)
   --level-slope US    how fast the level moves, in microseconds per second;
                       at most 1000, by which the receivers change their
                       pace at most, and less to leave room for the drift of
@@ -656,11 +651,10 @@ fn level_choice(options: &Options, rate: u32, window: u32) -> Result<Option<Choi
         "off" => return Ok(None),
         _ => return Err(Wrong("`--level-choice` is on or off".into())),
     }
-    let gap: f64 = options.get("gap-cost", SHIPPED_GAP_COST)?;
     let missed: f64 = options.get("missed-cost", SHIPPED_MISSED_COST_S)?;
     let moving: f64 = options.get("move-cost", SHIPPED_MOVE_COST)?;
     let slope: i32 = options.get("level-slope", SHIPPED_SLOPE_US)?;
-    let choice = Choice::shipped_with_costs(rate, window, gap, missed, moving, slope)
+    let choice = Choice::shipped_with_costs(rate, window, missed, moving, slope)
         .map_err(|error| Wrong(error.to_string()))?;
     Ok(Some(choice))
 }

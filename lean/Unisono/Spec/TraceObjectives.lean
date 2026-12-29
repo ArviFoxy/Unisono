@@ -3,7 +3,7 @@ module
 public import Unisono.Spec.Models.UnifiedWorldKernel
 
 /-!
-Executable arithmetic for the six objectives in Objectives. The caller supplies
+Executable arithmetic for the five objectives in Objectives. The caller supplies
 true capture/output times and the actual, authorized playback trace. A finite
 trace can only see covers and successor steps through the end of its drain.
 -/

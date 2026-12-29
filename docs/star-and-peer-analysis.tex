@@ -146,9 +146,8 @@ Playout level &
   \multicolumn{2}{>{\raggedright\arraybackslash}p{12.4cm}@{}}{Analyzed in a
   standalone continuous-time Campbell pause model (not specific to topology).
   Exponential pauses with one shared mean admit a closed-form low-latency
-  minimizer of $J_{\mathrm{buf}}(m)$ with discontinuity pricing; general pause
-  distributions with discontinuity pricing can be non-convex and use a 1D
-  search.} \\
+  minimizer of $J_{\mathrm{buf}}(m)$. A quantile rule applies to general
+  pause laws with finite first moment.} \\
 \bottomrule
 \end{tabular}
 \caption{Overview of results across star and peer topologies.}
@@ -164,7 +163,7 @@ Symbol & Meaning \\
 \midrule
 $R$, $N_{\mathrm{host}}$ & Number of speakers; total number of hosts in a communication graph ($K_{R+1}$ denotes the complete graph on $1$ sender and $R$ speakers). \\
 $\rho$, $\Delta t$, $M$ & Nominal audio frame rate ($\text{s}^{-1}$); regulation cycle length ($\text{s}$); samples per cycle $M = \rho\Delta t$. \\
-$c_S, c_\Lambda, c_\Theta, c_R, c_M, c_D$ & Specification objective weights (synchronization, mean latency, tracking, roughness, missed samples, discontinuities; \path{docs/specification.pdf}). \\
+$c_S, c_\Lambda, c_\Theta, c_R, c_M$ & Specification objective weights (synchronization, mean latency, tracking, roughness, missed samples, see \path{docs/specification.pdf}). \\
 $\tilde c_S, \tilde c_\Theta, \tilde c_M$ & Per-cycle normalized control weights $\tilde c_S = (c_S / c_R)\Delta t^4$, $\tilde c_\Theta = (c_\Theta / c_R)\Delta t^4$; missed-seconds weight $\tilde c_M = \rho c_M$. \\
 $\tau_{\mathrm{cap}}(n)$, $T_r(n)$, $\ell_r(n)$ & True capture time of frame $n$; true playback time on speaker $r$; latency $\ell_r(n) = T_r(n) - \tau_{\mathrm{cap}}(n)$, with group mean $\bar\ell$ and deviation $\delta_r = \ell_r - \bar\ell$. \\
 $S_{r,k}$, $p_{r,k}$, $u_{r,k}$, $\Delta u_{r,k}$ & Due source position at start of cycle $k$; speaker $r$'s position; frames read in cycle $k$; pace change $\Delta u_{r,k} = u_{r,k} - u_{r,k-1}$; position error $e_{r,k} = S_{r,k} - p_{r,k}$. \\
@@ -186,10 +185,10 @@ $J_{\mathrm{ctrl}}(g)$, $J_{\mathrm{buf}}(m)$ & Stationary per-cycle Lyapunov co
 \label{sec:framing}
 
 The formal specification (\path{docs/specification.pdf}) evaluates a solution
-against six long-run objectives on a continuous-time event-driven world
+against five long-run objectives on a continuous-time event-driven world
 (\lean{World}): synchronization ($c_S$), mean latency ($c_\Lambda$), latency
-tracking ($c_\Theta$), playback roughness ($c_R$), missed samples ($c_M$), and
-discontinuities ($c_D$). This section states the identities that hold on
+tracking ($c_\Theta$), playback roughness ($c_R$) and missed samples ($c_M$).
+This section states the identities that hold on
 \lean{World} itself and records the approximations and unit conversions linking
 \lean{World} to the per-cycle linear-quadratic control problem of
 Section~\ref{sec:control}.
@@ -302,7 +301,7 @@ rely on the following modeling assumptions:
   implementations clamp playback speed deviation from nominal rate $1$ to
   $[-s_{\max}, s_{\max}]$.
 \item \emph{Omitted terms.} \lean{multiCycleCost} excludes linear mean latency
-  ($c_\Lambda$), missed samples ($c_M$), and discontinuities ($c_D$); those
+  ($c_\Lambda$) and missed samples ($c_M$). These
   enter separately through the playout margin model in Section~\ref{sec:level}.
 \item \emph{Fixed observation filtration (no dual control).} Playback actions
   do not alter network delivery times, so each filtration $(\mathcal{F}_k)$ is
@@ -754,7 +753,7 @@ the discrete specification:
 \begin{itemize}
 \item \emph{Pauses vs.\ outages.} A link \emph{pause} of duration $d$ delays
   packets by $d$ seconds before delivering them, leaving $(d - m)^+$ seconds of
-  empty buffer and one discontinuity whenever $d > m$. During an \emph{outage}
+  empty buffer. During an \emph{outage}
   that drops packets, the entire episode is missed regardless of $m$; the model
   below describes pauses only.
 \item \emph{Unit conversion.} The model counts missed audio in seconds per
@@ -772,8 +771,7 @@ lip-sync margin (target latency minus baseline path and processing delay). The
 steady-state per-second margin cost is
 \[
   J_{\mathrm{buf}}(m) = c_\Lambda m + c_\Theta (m - m_0)^2
-       + \tilde c_M \int (d - m)^+\,d\nu(d)
-       + c_D\,\nu\{d > m\} .
+       + \tilde c_M \int (d - m)^+\,d\nu(d) .
 \]
 
 \begin{theorem}[Playout margin minimizers in the Campbell pause model]
@@ -786,7 +784,7 @@ In \path{lean/Unisono/Analysis/Level.lean}:
   $\int (d - m)^+\,d\nu_r(d)$ across $r$ equals the integral against the
   averaged measure $\bar\nu = \frac{1}{R}\sum_{r=1}^R \nu_r$. (This is integral
   linearity for the Campbell model, not a theorem about \lean{World.missed}.)
-\item \emph{Quantile rule without discontinuity pricing} ($c_D = 0$):
+\item \emph{Quantile rule.}
   when $c_\Theta \ge 0$, $\tilde c_M \ge 0$, and $\nu$ has finite first moment,
   any $m \in \R$ satisfying
   \[
@@ -795,28 +793,20 @@ In \path{lean/Unisono/Analysis/Level.lean}:
   \]
   globally minimizes $J_{\mathrm{buf}}(m)$ over $\R$ (\lean{margin\_best\_missed},
   \lean{margin\_best\_tracking}).
-\item \emph{Closed-form exponential minimizer of $J_{\mathrm{buf}}$ with discontinuities in low-latency
-  mode} (\lean{margin\_best\_exponential\_with\_clicks}): assume
+\item \emph{Closed-form exponential minimizer in low-latency mode}
+  (\lean{margin\_best\_exponential}). Assume
   \begin{itemize}
-  \item $c_\Theta = 0$, $c_\Lambda > 0$, $\tilde c_M \ge 0$, $c_D \ge 0$,
+  \item $c_\Theta = 0$, $c_\Lambda > 0$, $\tilde c_M \ge 0$,
   \item pauses arrive at rate $\lambda > 0$ with a single shared exponential
     duration distribution of mean $\bar d > 0$ (a mixture of exponentials with
     different means across speakers is not exponential).
   \end{itemize}
-  Then $J_{\mathrm{buf}}(m) = c_\Lambda m + \lambda(\tilde c_M \bar d + c_D) e^{-m / \bar d}$
-  is globally minimized on $m \ge 0$ by
+  Then $J_{\mathrm{buf}}(m) = c_\Lambda m + \lambda \tilde c_M \bar d e^{-m / \bar d}$
+  is globally minimized on $m \ge 0$ by $m^* = 0$ when $\tilde c_M=0$ and otherwise by
   \[
     m^* = \max\!\left(0,\;
-      \bar d \ln\!\left(\frac{\lambda\,(\tilde c_M + c_D / \bar d)}{c_\Lambda}\right)\right) .
+      \bar d \ln\!\left(\frac{\lambda\,\tilde c_M}{c_\Lambda}\right)\right) .
   \]
-\item \emph{Non-convexity under atomic pauses}
-  (\lean{discontinuity\_nonconvex\_example}): for a fixed pause duration
-  $d_0 > 0$ arriving at rate $\lambda > 0$, whenever $c_D \lambda > c_\Lambda d_0$
-  the step indicator $\mathbf{1}_{m < d_0}$ creates a downward jump at $m = d_0$
-  with $J_{\mathrm{buf}}(d_0) < J_{\mathrm{buf}}(0)$ and
-  $J_{\mathrm{buf}}(d_0/2) > \frac{1}{2}(J_{\mathrm{buf}}(0) + J_{\mathrm{buf}}(d_0))$.
-  General pause distributions with $c_D > 0$ therefore require a 1D search over
-  candidate margins rather than a local quantile rule \cite{unisono-spec}.
 \end{enumerate}
 \end{theorem}
 
@@ -906,23 +896,21 @@ runtime is exercised by integration tests.
 \section{Simulation evaluation}
 \label{sec:sim}
 
-All numbers in Tables~\ref{tab:oracle}--\ref{tab:asym} are reproduced by
-running \texttt{cargo run --release -p unisono-sim --example star} (defined in
-\path{crates/unisono-sim/examples/star.rs} and regression-tested with paired
-fault-injection controls in \path{crates/unisono-sim/tests/star.rs}). To keep
-the simulator a pure world driving one implementation of every algorithm,
-\path{crates/unisono-sim/src/scene.rs} drives the shipped
-\path{unisono-runtime} SPSC-ring pipelines directly—\texttt{CaptureEnd},
-\texttt{SenderNetBridge}, \texttt{ReceiverNetBridge}, and
-\texttt{ShippedAudio} (\texttt{ReceiverAudio<256, 64, 8, 64>}, full PCM store,
-resampler, fades, and Burg AR(32) concealment)—over serialized version~2 UDP
-wire datagrams, built from the same validated constructors used by the CLI and
-C API (\texttt{SenderSettings::shipped}, \texttt{PlaybackSettings::shipped},
-and \texttt{Choice::shipped\_default}).
+The simulation tables below record historical measurements of the Rust
+integration harness. They predate the change in the buffer selector.
+For a fresh run of the current implementation use
+\texttt{cargo run --release -p unisono-sim --example star}
+(\path{crates/unisono-sim/examples/star.rs}).
+
+The harness in \path{crates/unisono-sim/src/scene.rs} exercises the
+same runtime as the CLI. It passes serialized version~2 UDP datagrams
+between the capture, sender and receiver threads. Each speaker runs
+the production PCM store, resampler, fades and Burg AR(32) concealment.
+The CLI and C API share the validated settings constructors used here.
 
 A deterministic bandlimited quadrature-carrier plus stereo watermark probe
 waveform (\path{crates/unisono-sim/src/probe.rs}) is fed into the sender's
-capture input, and all six canonical objectives of
+capture input, and all five canonical objectives of
 \lean{Unisono.Spec.Objectives} are scored strictly from each speaker's rendered
 output PCM via \texttt{ProbeDecoder} against fixed \lean{World.target}—without
 reading any internal receiver \texttt{Plan}, playhead, or held-frame bitmap.
@@ -942,8 +930,7 @@ maximum sync RMS across seeds. Throughout this section, RMS denotes
 root-mean-square, synchronization RMS is $\sqrt{S}$ in microseconds, peak
 spread is the maximum absolute pairwise playout difference, tracking RMS is
 $\sqrt{\Theta}$, latency is mean latency $\Lambda$, roughness is $R$ in
-$\text{s}^{-2}$, missed is missed output samples per second, and clicks is
-discontinuities per second.
+$\text{s}^{-2}$, and missed is missed output samples per second.
 
 \subsection{Information assumptions, configuration parameters, and boundaries}
 \label{sec:sim-assumptions}
@@ -1046,12 +1033,12 @@ Levels \& weights &
   (Wi-Fi sync). Retransmission on by default (off on \texttt{fixed/no-retx}).
   Modal defaults: $(g_{\mathrm{star}}, g_{\mathrm{com}}, g_{\mathrm{diff}}) =
   (4.0, 0.5, 4.0)\,\text{s}^{-1}$ (lipsync), $(4.0, 0.05, 4.0)\,\text{s}^{-1}$
-  (low-lat). Objective weights: $c_S = 10^6$, $c_R = 10^2$, $c_M = 10^2$,
-  $c_D = 10^3$; lipsync $c_\Theta = 10^4, c_\Lambda = 0$; low-lat
+  (low-lat). The timing inputs were $c_S = 10^6$, $c_R = 10^2$,
+  $c_M = 10^2$, with $c_\Theta = 10^4, c_\Lambda = 0$ for lipsync and
   $c_\Theta = 0, c_\Lambda = 10$. \\
 \bottomrule
 \end{tabular}
-\caption{Exact configuration parameter inventory for all simulation tables.}
+\caption{Selected settings for the historical simulation tables.}
 \label{tab:params}
 \end{table}
 
@@ -1096,12 +1083,6 @@ Graph configuration & \multicolumn{2}{r}{$R_{\mathrm{eff}}(1, 2)$ ($\mu\text{s}^
 Star wired ($\sigma_W = 5\,\mu\text{s}$)                        & \multicolumn{2}{r}{50.00} & 1000.0 \\
 Triangle wired equal ($\sigma_W = \sigma_P = 5\,\mu\text{s}$)   & \multicolumn{2}{r}{16.67} &  333.3 \\
 Wi-Fi src ($\sigma_W = 170\,\mu\text{s}$) + wired peer ($5\,\mu\text{s}$) & \multicolumn{2}{r}{24.99} &    0.4 \\
-\midrule
-\multicolumn{4}{@{}l}{\textbf{[ORACLE / MODEL BENCHMARK] Part C: Campbell $J_{\mathrm{buf}}$ margin (20 seeds $\times$ $3600\,\text{s}$)}} \\
-\midrule
-Parameters ($\lambda = 0.05\,\text{s}^{-1}$, $\bar d = 30\,\text{ms}$) & $m^*$ (ms) & Missed (med [IQR]) & Clicks $\text{s}^{-1}$ (med [IQR]) \\
-\midrule
-$c_\Lambda{=}1, \tilde c_M{=}200, c_D{=}20$ (th.: $0.0035\%$, $0.0012/\text{s}$) & 113.1 & $0.0035\%$ [$0.0019, 0.0041$] & 0.0008 [0.0006, 0.0014] \\
 \bottomrule
 \end{tabular}
 \caption{Offline references from \texttt{crates/unisono-sim/src/oracle.rs}:
@@ -1109,8 +1090,7 @@ Part~A evaluates the coupled Lyapunov cost $J_{\mathrm{model}}$ for one specific
 decentralized Kalman-filter plus \lean{Regulation.law} star design using known
 true noise (via golden-section search, \emph{not} a lower bound over all
 policies); Part~B gives centralized 3-host Graph-Laplacian BLUE effective
-resistance and pair bias; Part~C cross-checks the Campbell $J_{\mathrm{buf}}$
-margin $m^*$ over 20 seeds $\times$ $3600\,\text{s}$.}
+resistance and pair bias.}
 \label{tab:oracle}
 \end{table}
 
@@ -1126,11 +1106,7 @@ wired peers cut pairwise variance by $3\times$ ($50.00 \to 16.67\,\mu\text{s}^2$
 and pair bias by $3\times$ ($1000.0 \to 333.3\,\mu\text{s}$), whereas pairing a
 noisy Wi-Fi sender with a wired peer routes almost all differential flow across
 the wired peer edge ($R_{\mathrm{eff}} = 24.99\,\mu\text{s}^2$, pair bias
-$0.4\,\mu\text{s}$). Part~C cross-checks Theorem~\ref{thm:level} at
-$m^* = 113.1\,\text{ms}$ across $20$ seeds of $3600\,\text{s}$: simulated median
-missed audio ($0.0035\%$, IQR $[0.0019\%, 0.0041\%]$) matches the continuous-time
-Campbell value ($0.0035\%$) with $0.0008\,\text{clicks/s}$ (IQR
-$[0.0006, 0.0014]\,\text{s}^{-1}$, theory $0.0012\,\text{s}^{-1}$).
+$0.4\,\mu\text{s}$).
 
 \subsection{[PRODUCTION PROTOCOL] Multi-topology steady-state comparisons}
 \label{sec:sim-topologies}
@@ -1148,60 +1124,60 @@ row reports both the median and the IQR $[p_{25}, p_{75}]$ on all seven columns
 \centering
 \scriptsize
 \setlength{\tabcolsep}{1.6pt}
-\begin{tabular}{@{}l r r r r r r r@{}}
+\begin{tabular}{@{}l r r r r r r@{}}
 \toprule
-\multicolumn{8}{@{}l}{\textbf{[PRODUCTION PROTOCOL] 10-seed steady-state medians \& IQRs ($[200\,\text{s}, 299\,\text{s})$ of $301.5\,\text{s}$, PCM)}} \\
+\multicolumn{7}{@{}l}{\textbf{[PRODUCTION PROTOCOL] 10-seed steady-state medians \& IQRs ($[200\,\text{s}, 299\,\text{s})$ of $301.5\,\text{s}$, PCM)}} \\
 \midrule
-Configuration & Sync & Peak & Trk & Lat & Rough. & Miss & Clicks \\
-\quad\textit{\tiny IQR [p25, p75] (sync max)} & ($\mu\text{s}$) & ($\mu\text{s}$) & ($\mu\text{s}$) & (ms) & ($\text{s}^{-2}$) & ($\text{s}^{-1}$) & ($\text{s}^{-1}$) \\
+Configuration & Sync & Peak & Trk & Lat & Rough. & Miss \\
+\quad\textit{\tiny IQR [p25, p75] (sync max)} & ($\mu\text{s}$) & ($\mu\text{s}$) & ($\mu\text{s}$) & (ms) & ($\text{s}^{-2}$) & ($\text{s}^{-1}$) \\
 \midrule
-Ideal 2-spk: Peer & 0.00 & 0.0 & 0.0 & 20.00 & $5.93{\times}10^{-8}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [0.0, 0.0] & \tiny [20.00, 20.00] & \tiny [5.93, 5.93]e-8 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Ideal 2-spk: Peer & 0.00 & 0.0 & 0.0 & 20.00 & $5.93{\times}10^{-8}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [0.0, 0.0] & \tiny [20.00, 20.00] & \tiny [5.93, 5.93]e-8 & \tiny [0.00, 0.00] \\
 \midrule
-Wired 2-spk: Hull & 15.70 & 102.7 & 27.8 & 30.02 & $5.29{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 18.4) & \tiny [15.14, 17.80] & \tiny [99.7, 104.8] & \tiny [26.9, 34.4] & \tiny [30.01, 30.02] & \tiny [5.27, 5.34]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 2-spk: Hull & 15.70 & 102.7 & 27.8 & 30.02 & $5.29{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 18.4) & \tiny [15.14, 17.80] & \tiny [99.7, 104.8] & \tiny [26.9, 34.4] & \tiny [30.01, 30.02] & \tiny [5.27, 5.34]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wired 2-spk: Star & 1.35 & 6.7 & 5.9 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.8) & \tiny [1.11, 1.43] & \tiny [6.2, 8.4] & \tiny [5.1, 6.1] & \tiny [30.00, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 2-spk: Star & 1.35 & 6.7 & 5.9 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.8) & \tiny [1.11, 1.43] & \tiny [6.2, 8.4] & \tiny [5.1, 6.1] & \tiny [30.00, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wired 2-spk: Peer (lipsync) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 2-spk: Peer (lipsync) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wired 2-spk: Peer (low-lat) & 1.94 & 9.9 & 13.9 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.2) & \tiny [1.43, 2.15] & \tiny [7.7, 10.3] & \tiny [10.2, 15.2] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 2-spk: Peer (low-lat) & 1.94 & 9.9 & 13.9 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.2) & \tiny [1.43, 2.15] & \tiny [7.7, 10.3] & \tiny [10.2, 15.2] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wired 2-spk: Peer (+100$\mu$s DAC) & 49.75 & 107.2 & 75.6 & 30.06 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 50.3) & \tiny [49.54, 49.99] & \tiny [105.9, 107.5] & \tiny [74.5, 76.6] & \tiny [30.06, 30.06] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 2-spk: Peer (+100$\mu$s DAC) & 49.75 & 107.2 & 75.6 & 30.06 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 50.3) & \tiny [49.54, 49.99] & \tiny [105.9, 107.5] & \tiny [74.5, 76.6] & \tiny [30.06, 30.06] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \midrule
-Wired 3h/4-spk coloc: Star & 1.41 & 8.7 & 5.6 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.7) & \tiny [1.37, 1.56] & \tiny [7.6, 9.0] & \tiny [5.1, 5.8] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 3h/4-spk coloc: Star & 1.41 & 8.7 & 5.6 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.7) & \tiny [1.37, 1.56] & \tiny [7.6, 9.0] & \tiny [5.1, 5.8] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wired 3h/4-spk coloc: Peer & 1.83 & 9.6 & 9.4 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.1) & \tiny [1.72, 1.90] & \tiny [8.7, 10.0] & \tiny [8.8, 10.0] & \tiny [30.01, 30.01] & \tiny [5.09, 5.14]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired 3h/4-spk coloc: Peer & 1.83 & 9.6 & 9.4 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.1) & \tiny [1.72, 1.90] & \tiny [8.7, 10.0] & \tiny [8.8, 10.0] & \tiny [30.01, 30.01] & \tiny [5.09, 5.14]e-4 & \tiny [0.00, 0.00] \\
 \midrule
-Wi-Fi src $\to$ 3 wired: Hull & 144.41 & 890.0 & 225.0 & 90.11 & $9.20{\times}10^{-3}$ & 3.03 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 161.4) & \tiny [133.48, 154.79] & \tiny [860.9, 923.8] & \tiny [198.8, 247.8] & \tiny [90.10, 90.13] & \tiny [4.5e-3, 4.9e-1] & \tiny [1.65, 12.44] & \tiny [0.003, 0.009] \\
+Wi-Fi src $\to$ 3 wired: Hull & 144.41 & 890.0 & 225.0 & 90.11 & $9.20{\times}10^{-3}$ & 3.03 \\[-1pt]
+\quad\tiny [p25, p75] (max 161.4) & \tiny [133.48, 154.79] & \tiny [860.9, 923.8] & \tiny [198.8, 247.8] & \tiny [90.10, 90.13] & \tiny [4.5e-3, 4.9e-1] & \tiny [1.65, 12.44] \\
 \addlinespace[2pt]
-Wi-Fi src $\to$ 3 wired: Star & 40.06 & 160.8 & 231.6 & 90.06 & $6.30{\times}10^{-3}$ & 3.07 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 67.1) & \tiny [39.18, 47.38] & \tiny [155.3, 168.2] & \tiny [213.7, 356.5] & \tiny [89.91, 90.27] & \tiny [2.7e-3, 1.6e-2] & \tiny [1.64, 12.47] & \tiny [0.003, 0.009] \\
+Wi-Fi src $\to$ 3 wired: Star & 40.06 & 160.8 & 231.6 & 90.06 & $6.30{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 67.1) & \tiny [39.18, 47.38] & \tiny [155.3, 168.2] & \tiny [213.7, 356.5] & \tiny [89.91, 90.27] & \tiny [2.7e-3, 1.6e-2] & \tiny [1.64, 12.47] \\
 \addlinespace[2pt]
-Wi-Fi src $\to$ 3 wired: Peer (lip.) & 2.19 & 10.0 & 278.0 & 90.06 & $6.54{\times}10^{-3}$ & 3.07 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.6) & \tiny [2.00, 2.28] & \tiny [8.8, 11.9] & \tiny [242.9, 401.9] & \tiny [89.89, 90.31] & \tiny [2.4e-3, 2.3e-2] & \tiny [1.64, 12.47] & \tiny [0.003, 0.007] \\
+Wi-Fi src $\to$ 3 wired: Peer (lip.) & 2.19 & 10.0 & 278.0 & 90.06 & $6.54{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.6) & \tiny [2.00, 2.28] & \tiny [8.8, 11.9] & \tiny [242.9, 401.9] & \tiny [89.89, 90.31] & \tiny [2.4e-3, 2.3e-2] & \tiny [1.64, 12.47] \\
 \addlinespace[2pt]
-Wi-Fi src $\to$ 3 wired: Peer (low) & 2.25 & 10.5 & 373.1 & 90.11 & $1.30{\times}10^{-2}$ & 3.07 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.5) & \tiny [1.94, 2.42] & \tiny [9.1, 11.7] & \tiny [313.4, 500.2] & \tiny [89.88, 90.39] & \tiny [9.3e-4, 2.8e-2] & \tiny [1.63, 12.45] & \tiny [0.003, 0.009] \\
+Wi-Fi src $\to$ 3 wired: Peer (low) & 2.25 & 10.5 & 373.1 & 90.11 & $1.30{\times}10^{-2}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.5) & \tiny [1.94, 2.42] & \tiny [9.1, 11.7] & \tiny [313.4, 500.2] & \tiny [89.88, 90.39] & \tiny [9.3e-4, 2.8e-2] & \tiny [1.63, 12.45] \\
 \midrule
-2 wired + 2 Wi-Fi (AP): Star & 34.97 & 154.6 & 43.4 & 90.01 & $1.49{\times}10^{-3}$ & 1.92 & 0.004 \\[-1pt]
-\quad\tiny [p25, p75] (max 54.8) & \tiny [32.04, 38.15] & \tiny [143.5, 161.9] & \tiny [37.9, 49.7] & \tiny [89.99, 90.02] & \tiny [1.7e-4, 5.0e-3] & \tiny [0.17, 8.60] & \tiny [0.001, 0.007] \\
+2 wired + 2 Wi-Fi (AP): Star & 34.97 & 154.6 & 43.4 & 90.01 & $1.49{\times}10^{-3}$ & 1.92 \\[-1pt]
+\quad\tiny [p25, p75] (max 54.8) & \tiny [32.04, 38.15] & \tiny [143.5, 161.9] & \tiny [37.9, 49.7] & \tiny [89.99, 90.02] & \tiny [1.7e-4, 5.0e-3] & \tiny [0.17, 8.60] \\
 \addlinespace[2pt]
-2 wired + 2 Wi-Fi (AP): Peer & 10.02 & 37.4 & 16.2 & 90.00 & $1.39{\times}10^{-3}$ & 1.93 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 19.5) & \tiny [7.72, 17.59] & \tiny [30.2, 60.4] & \tiny [11.6, 19.6] & \tiny [89.99, 90.01] & \tiny [4.5e-5, 1.7e-2] & \tiny [0.17, 8.62] & \tiny [0.001, 0.005] \\
+2 wired + 2 Wi-Fi (AP): Peer & 10.02 & 37.4 & 16.2 & 90.00 & $1.39{\times}10^{-3}$ & 1.93 \\[-1pt]
+\quad\tiny [p25, p75] (max 19.5) & \tiny [7.72, 17.59] & \tiny [30.2, 60.4] & \tiny [11.6, 19.6] & \tiny [89.99, 90.01] & \tiny [4.5e-5, 1.7e-2] & \tiny [0.17, 8.62] \\
 \midrule
-1-to-1 bursty Wi-Fi: no-retx & 0.00 & 0.0 & 40.3 & 28.61 & $5.27{\times}10^{1}$ & 2267.4 & 5.717 \\[-1pt]
-\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [34.3, 54.7] & \tiny [28.59, 28.63] & \tiny [50.0, 61.8] & \tiny [2243, 2283] & \tiny [5.646, 5.841] \\
+1-to-1 bursty Wi-Fi: no-retx & 0.00 & 0.0 & 40.3 & 28.61 & $5.27{\times}10^{1}$ & 2267.4 \\[-1pt]
+\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [34.3, 54.7] & \tiny [28.59, 28.63] & \tiny [50.0, 61.8] & \tiny [2243, 2283] \\
 \addlinespace[2pt]
-1-to-1 bursty Wi-Fi: retx+Ch. & 0.00 & 0.0 & 64921 & 94.82 & $9.68{\times}10^{-4}$ & 10.91 & 0.020 \\[-1pt]
-\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [38936, 84559] & \tiny [68.83, 114.47] & \tiny [6.1e-4, 1.7e-2] & \tiny [3.12, 31.99] & \tiny [0.010, 0.020] \\
+1-to-1 bursty Wi-Fi: retx+Ch. & 0.00 & 0.0 & 64921 & 94.82 & $9.68{\times}10^{-4}$ & 10.91 \\[-1pt]
+\quad\tiny [p25, p75] (max 0.0) & \tiny [0.00, 0.00] & \tiny [0.0, 0.0] & \tiny [38936, 84559] & \tiny [68.83, 114.47] & \tiny [6.1e-4, 1.7e-2] & \tiny [3.12, 31.99] \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{[PRODUCTION PROTOCOL]} Steady-state end-to-end black-box PCM
@@ -1223,7 +1199,7 @@ shipped pipelines:
   lip-sync ($1.92\,\mu\text{s}$, IQR $[1.40, 2.13]\,\mu\text{s}$), Peer
   low-latency ($1.94\,\mu\text{s}$, IQR $[1.43, 2.15]\,\mu\text{s}$), and
   co-located 3-host/4-speaker runs ($1.41$ Star, $1.83\,\mu\text{s}$ Peer) all
-  stay within $2\,\mu\text{s}$ RMS with zero missed samples or clicks, whereas
+  stay within $2\,\mu\text{s}$ RMS with zero missed samples, whereas
   legacy Hull degrades to $15.70\,\mu\text{s}$ (IQR $[15.14, 17.80]\,\mu\text{s}$,
   peak $102.7\,\mu\text{s}$) under realistic device and timestamp noise. Star
   tracks slightly tighter than Peer on symmetric calm wired links because
@@ -1242,7 +1218,7 @@ shipped pipelines:
   $[133.48, 154.79]\,\mu\text{s}$). Shipped retransmission repairs the $2\%$
   random Wi-Fi packet drops on all four policies, leaving only rare pauses
   exceeding $90\,\text{ms}$ ($3.03$--$3.07\,\text{samples/s}$, IQR
-  $[1.64, 12.47]\,\text{s}^{-1}$, $0.005\,\text{clicks/s}$).
+  $[1.64, 12.47]\,\text{s}^{-1}$).
 \item \emph{Shared access-point contention.} With two wired and two Wi-Fi
   receivers sharing a contended wireless access point, Peer reduces steady-state
   sync RMS by $3.5\times$ ($34.97$ [IQR $32.04, 38.15$] $\to 10.02$ [IQR
@@ -1263,8 +1239,7 @@ shipped pipelines:
   (\texttt{kept = 256}, \texttt{Choice::shipped\_default} at
   $500\,\mu\text{s/s}$ slope, \texttt{ShippedAudio<256,64,8,64>}) cuts missed
   output samples by $99.5\%$ ($2267.43$ [IQR $2242.97, 2282.85$] $\to 10.91$
-  [IQR $3.12, 31.99$]\,$\text{s}^{-1}$), discontinuities by $99.6\%$ ($5.717$
-  [IQR $5.646, 5.841$] $\to 0.020$ [IQR $0.010, 0.020$]\,$\text{s}^{-1}$), and
+  [IQR $3.12, 31.99$]\,$\text{s}^{-1}$) and
   gap-induced roughness by four orders of magnitude ($52.7$ [IQR $50.0, 61.8$]
   $\to 9.68{\times}10^{-4}$ [IQR $6.08{\times}10^{-4}, 1.68{\times}10^{-2}$]\,$\text{s}^{-2}$),
   by adapting mean latency from $28.61$ (IQR $[28.59, 28.63]$) to $94.82\,\text{ms}$
@@ -1289,84 +1264,84 @@ either the sender links \emph{or} the peer link with and without
 \centering
 \scriptsize
 \setlength{\tabcolsep}{1.6pt}
-\begin{tabular}{@{}l r r r r r r r@{}}
+\begin{tabular}{@{}l r r r r r r@{}}
 \toprule
-\multicolumn{8}{@{}l}{\textbf{[PRODUCTION PROTOCOL] Sweeps A--C (10-seed steady-state medians \& IQRs, $[200\,\text{s}, 299\,\text{s})$)}} \\
+\multicolumn{7}{@{}l}{\textbf{[PRODUCTION PROTOCOL] Sweeps A--C (10-seed steady-state medians \& IQRs, $[200\,\text{s}, 299\,\text{s})$)}} \\
 \midrule
-Sweep configuration & Sync & Peak & Trk & Lat & Rough. & Miss & Clicks \\
-\quad\textit{\tiny IQR [p25, p75] (sync max)} & ($\mu\text{s}$) & ($\mu\text{s}$) & ($\mu\text{s}$) & (ms) & ($\text{s}^{-2}$) & ($\text{s}^{-1}$) & ($\text{s}^{-1}$) \\
+Sweep configuration & Sync & Peak & Trk & Lat & Rough. & Miss \\
+\quad\textit{\tiny IQR [p25, p75] (sync max)} & ($\mu\text{s}$) & ($\mu\text{s}$) & ($\mu\text{s}$) & (ms) & ($\text{s}^{-2}$) & ($\text{s}^{-1}$) \\
 \midrule
-\multicolumn{8}{@{}l}{\emph{Sweep A: CLI \texttt{--sender-clock-prior} / \texttt{--clock-prior} (wired 2-spk Peer and Wi-Fi wandering src $\to$ 3 wired)}} \\
-Wired: \texttt{tcxo / tcxo} & 30.41 & 91.4 & 55.1 & 30.00 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 73.7) & \tiny [22.11, 49.49] & \tiny [74.2, 112.4] & \tiny [41.7, 69.7] & \tiny [29.98, 30.02] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+\multicolumn{7}{@{}l}{\emph{Sweep A: CLI \texttt{--sender-clock-prior} / \texttt{--clock-prior} (wired 2-spk Peer and Wi-Fi wandering src $\to$ 3 wired)}} \\
+Wired: \texttt{tcxo / tcxo} & 30.41 & 91.4 & 55.1 & 30.00 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 73.7) & \tiny [22.11, 49.49] & \tiny [74.2, 112.4] & \tiny [41.7, 69.7] & \tiny [29.98, 30.02] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired: \texttt{consumer / consumer} (def.) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired: \texttt{consumer / consumer} (def.) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired: \texttt{wandering / wandering} & 1.15 & 6.3 & 7.5 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.4) & \tiny [1.10, 1.31] & \tiny [5.6, 7.5] & \tiny [7.2, 7.6] & \tiny [30.01, 30.01] & \tiny [5.10, 5.12]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired: \texttt{wandering / wandering} & 1.15 & 6.3 & 7.5 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.4) & \tiny [1.10, 1.31] & \tiny [5.6, 7.5] & \tiny [7.2, 7.6] & \tiny [30.01, 30.01] & \tiny [5.10, 5.12]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired: \texttt{wandering / consumer} & 1.63 & 8.4 & 7.6 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.9) & \tiny [1.22, 1.84] & \tiny [6.6, 9.2] & \tiny [7.4, 7.7] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired: \texttt{wandering / consumer} & 1.63 & 8.4 & 7.6 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.9) & \tiny [1.22, 1.84] & \tiny [6.6, 9.2] & \tiny [7.4, 7.7] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired: \texttt{tcxo / consumer} & 2.00 & 10.1 & 8.7 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.3) & \tiny [1.45, 2.18] & \tiny [7.9, 10.6] & \tiny [7.1, 9.4] & \tiny [30.01, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired: \texttt{tcxo / consumer} & 2.00 & 10.1 & 8.7 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.3) & \tiny [1.45, 2.18] & \tiny [7.9, 10.6] & \tiny [7.1, 9.4] & \tiny [30.01, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired: \texttt{consumer / wandering} & 1.13 & 6.5 & 7.5 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.3) & \tiny [1.07, 1.28] & \tiny [5.6, 7.3] & \tiny [7.2, 7.6] & \tiny [30.01, 30.01] & \tiny [5.10, 5.12]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired: \texttt{consumer / wandering} & 1.13 & 6.5 & 7.5 & 30.01 & $5.11{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.3) & \tiny [1.07, 1.28] & \tiny [5.6, 7.3] & \tiny [7.2, 7.6] & \tiny [30.01, 30.01] & \tiny [5.10, 5.12]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[2pt]
-Wi-Fi$\to$3w: \texttt{tcxo / tcxo} & 51.92 & 136.6 & 482.4 & 90.31 & $8.93{\times}10^{-3}$ & 3.06 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 74.4) & \tiny [28.86, 63.27] & \tiny [93.4, 178.6] & \tiny [383.2, 621.3] & \tiny [89.90, 90.43] & \tiny [1.6e-3, 4.9e-2] & \tiny [1.63, 12.48] & \tiny [0.003, 0.007] \\
+Wi-Fi$\to$3w: \texttt{tcxo / tcxo} & 51.92 & 136.6 & 482.4 & 90.31 & $8.93{\times}10^{-3}$ & 3.06 \\[-1pt]
+\quad\tiny [p25, p75] (max 74.4) & \tiny [28.86, 63.27] & \tiny [93.4, 178.6] & \tiny [383.2, 621.3] & \tiny [89.90, 90.43] & \tiny [1.6e-3, 4.9e-2] & \tiny [1.63, 12.48] \\
 \addlinespace[1pt]
-Wi-Fi$\to$3w: \texttt{consumer / consumer} & 2.19 & 10.0 & 278.0 & 90.06 & $6.54{\times}10^{-3}$ & 3.07 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.6) & \tiny [2.00, 2.28] & \tiny [8.8, 11.9] & \tiny [242.9, 401.9] & \tiny [89.89, 90.31] & \tiny [2.4e-3, 2.3e-2] & \tiny [1.64, 12.47] & \tiny [0.003, 0.007] \\
+Wi-Fi$\to$3w: \texttt{consumer / consumer} & 2.19 & 10.0 & 278.0 & 90.06 & $6.54{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.6) & \tiny [2.00, 2.28] & \tiny [8.8, 11.9] & \tiny [242.9, 401.9] & \tiny [89.89, 90.31] & \tiny [2.4e-3, 2.3e-2] & \tiny [1.64, 12.47] \\
 \addlinespace[1pt]
-Wi-Fi$\to$3w: \texttt{wandering / wandering} & 1.68 & 9.1 & 94.6 & 90.00 & $1.54{\times}10^{-2}$ & 3.06 & 0.007 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.2) & \tiny [1.58, 1.87] & \tiny [8.0, 9.6] & \tiny [82.5, 123.1] & \tiny [89.94, 90.06] & \tiny [1.4e-3, 1.3e-1] & \tiny [1.65, 12.49] & \tiny [0.004, 0.007] \\
+Wi-Fi$\to$3w: \texttt{wandering / wandering} & 1.68 & 9.1 & 94.6 & 90.00 & $1.54{\times}10^{-2}$ & 3.06 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.2) & \tiny [1.58, 1.87] & \tiny [8.0, 9.6] & \tiny [82.5, 123.1] & \tiny [89.94, 90.06] & \tiny [1.4e-3, 1.3e-1] & \tiny [1.65, 12.49] \\
 \addlinespace[1pt]
-Wi-Fi$\to$3w: \texttt{wandering / consumer} & 2.14 & 11.4 & 105.0 & 90.01 & $6.76{\times}10^{-3}$ & 3.07 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.9) & \tiny [2.04, 2.54] & \tiny [9.4, 13.3] & \tiny [80.4, 148.1] & \tiny [89.92, 90.06] & \tiny [7.0e-4, 1.7e-2] & \tiny [1.65, 12.49] & \tiny [0.003, 0.009] \\
+Wi-Fi$\to$3w: \texttt{wandering / consumer} & 2.14 & 11.4 & 105.0 & 90.01 & $6.76{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.9) & \tiny [2.04, 2.54] & \tiny [9.4, 13.3] & \tiny [80.4, 148.1] & \tiny [89.92, 90.06] & \tiny [7.0e-4, 1.7e-2] & \tiny [1.65, 12.49] \\
 \addlinespace[1pt]
-Wi-Fi$\to$3w: \texttt{tcxo / consumer} & 2.17 & 10.1 & 326.2 & 90.12 & $6.76{\times}10^{-3}$ & 3.07 & 0.005 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.5) & \tiny [1.92, 2.31] & \tiny [8.6, 12.0] & \tiny [287.7, 456.2] & \tiny [89.89, 90.35] & \tiny [1.0e-3, 4.0e-1] & \tiny [1.63, 12.47] & \tiny [0.003, 0.007] \\
+Wi-Fi$\to$3w: \texttt{tcxo / consumer} & 2.17 & 10.1 & 326.2 & 90.12 & $6.76{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.5) & \tiny [1.92, 2.31] & \tiny [8.6, 12.0] & \tiny [287.7, 456.2] & \tiny [89.89, 90.35] & \tiny [1.0e-3, 4.0e-1] & \tiny [1.63, 12.47] \\
 \addlinespace[1pt]
-Wi-Fi$\to$3w: \texttt{consumer / wandering} & 1.54 & 8.1 & 117.4 & 90.02 & $1.36{\times}10^{-3}$ & 3.07 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 1.8) & \tiny [1.43, 1.68] & \tiny [7.4, 8.6] & \tiny [81.7, 167.7] & \tiny [89.91, 90.07] & \tiny [5.6e-4, 1.1e-2] & \tiny [1.65, 12.48] & \tiny [0.003, 0.008] \\
+Wi-Fi$\to$3w: \texttt{consumer / wandering} & 1.54 & 8.1 & 117.4 & 90.02 & $1.36{\times}10^{-3}$ & 3.07 \\[-1pt]
+\quad\tiny [p25, p75] (max 1.8) & \tiny [1.43, 1.68] & \tiny [7.4, 8.6] & \tiny [81.7, 167.7] & \tiny [89.91, 90.07] & \tiny [5.6e-4, 1.1e-2] & \tiny [1.65, 12.48] \\
 \midrule
-\multicolumn{8}{@{}l}{\emph{Sweep B: \lean{SlidingMinRtt} variance floor (wired peer and Wi-Fi src $\to$ wired peer)}} \\
-Wired peer, floor $= 1\,\mu\text{s}$ & 1.67 & 8.4 & 7.6 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.0) & \tiny [1.45, 1.81] & \tiny [7.3, 8.8] & \tiny [7.2, 8.2] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+\multicolumn{7}{@{}l}{\emph{Sweep B: \lean{SlidingMinRtt} variance floor (wired peer and Wi-Fi src $\to$ wired peer)}} \\
+Wired peer, floor $= 1\,\mu\text{s}$ & 1.67 & 8.4 & 7.6 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.0) & \tiny [1.45, 1.81] & \tiny [7.3, 8.8] & \tiny [7.2, 8.2] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired peer, floor $= 5\,\mu\text{s}$ (def.) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired peer, floor $= 5\,\mu\text{s}$ (def.) & 1.92 & 9.8 & 8.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.2) & \tiny [1.40, 2.13] & \tiny [7.8, 10.4] & \tiny [7.1, 8.9] & \tiny [30.01, 30.01] & \tiny [5.10, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired peer, floor $= 25\,\mu\text{s}$ & 4.36 & 18.3 & 11.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 7.0) & \tiny [4.02, 5.24] & \tiny [15.5, 22.5] & \tiny [9.4, 13.2] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired peer, floor $= 25\,\mu\text{s}$ & 4.36 & 18.3 & 11.3 & 30.01 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 7.0) & \tiny [4.02, 5.24] & \tiny [15.5, 22.5] & \tiny [9.4, 13.2] & \tiny [30.00, 30.01] & \tiny [5.09, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wired peer, floor $= 100\,\mu\text{s}$ & 11.70 & 41.3 & 22.9 & 30.00 & $5.12{\times}10^{-4}$ & 0.00 & 0.000 \\[-1pt]
-\quad\tiny [p25, p75] (max 22.1) & \tiny [9.88, 14.09] & \tiny [30.2, 46.4] & \tiny [20.5, 27.3] & \tiny [29.99, 30.01] & \tiny [5.08, 5.13]e-4 & \tiny [0.00, 0.00] & \tiny [0.000, 0.000] \\
+Wired peer, floor $= 100\,\mu\text{s}$ & 11.70 & 41.3 & 22.9 & 30.00 & $5.12{\times}10^{-4}$ & 0.00 \\[-1pt]
+\quad\tiny [p25, p75] (max 22.1) & \tiny [9.88, 14.09] & \tiny [30.2, 46.4] & \tiny [20.5, 27.3] & \tiny [29.99, 30.01] & \tiny [5.08, 5.13]e-4 & \tiny [0.00, 0.00] \\
 \addlinespace[1pt]
-Wi-Fi$\to$peer, floor $= 5\,\mu\text{s}$ (def.) & 2.21 & 9.9 & 47.9 & 90.01 & $7.41{\times}10^{-4}$ & 2.45 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.7) & \tiny [1.69, 2.34] & \tiny [8.3, 11.7] & \tiny [28.6, 67.1] & \tiny [89.99, 90.05] & \tiny [5.1e-4, 2.7e-3] & \tiny [0.00, 10.80] & \tiny [0.000, 0.005] \\
+Wi-Fi$\to$peer, floor $= 5\,\mu\text{s}$ (def.) & 2.21 & 9.9 & 47.9 & 90.01 & $7.41{\times}10^{-4}$ & 2.45 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.7) & \tiny [1.69, 2.34] & \tiny [8.3, 11.7] & \tiny [28.6, 67.1] & \tiny [89.99, 90.05] & \tiny [5.1e-4, 2.7e-3] & \tiny [0.00, 10.80] \\
 \addlinespace[1pt]
-Wi-Fi$\to$peer, floor $= 25\,\mu\text{s}$ & 5.06 & 20.6 & 48.3 & 90.01 & $1.24{\times}10^{-3}$ & 2.45 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 7.5) & \tiny [4.45, 5.70] & \tiny [15.5, 22.7] & \tiny [29.2, 67.1] & \tiny [89.99, 90.05] & \tiny [5.1e-4, 5.4e-3] & \tiny [0.00, 10.79] & \tiny [0.000, 0.005] \\
+Wi-Fi$\to$peer, floor $= 25\,\mu\text{s}$ & 5.06 & 20.6 & 48.3 & 90.01 & $1.24{\times}10^{-3}$ & 2.45 \\[-1pt]
+\quad\tiny [p25, p75] (max 7.5) & \tiny [4.45, 5.70] & \tiny [15.5, 22.7] & \tiny [29.2, 67.1] & \tiny [89.99, 90.05] & \tiny [5.1e-4, 5.4e-3] & \tiny [0.00, 10.79] \\
 \midrule
-\multicolumn{8}{@{}l}{\emph{Sweep C: Modal gains $(g_{\mathrm{com}}, g_{\mathrm{diff}})$ (Wi-Fi wandering src $\to$ 2 wired peers)}} \\
-$g_{\mathrm{com}}{=}0.00$, $g_{\mathrm{diff}}{=}4.0$ (unanch.) & 28.25 & 2509.6 & 2599.2 & 91.42 & $5.67{\times}10^{-3}$ & 4.58 & 0.010 \\[-1pt]
-\quad\tiny [p25, p75] (max 167.5) & \tiny [2.87, 129.13] & \tiny [14.7, 5005.1] & \tiny [2310, 3085] & \tiny [91.06, 92.92] & \tiny [5.1e-4, 3.6e-2] & \tiny [1.02, 14.88] & \tiny [0.001, 0.014] \\
+\multicolumn{7}{@{}l}{\emph{Sweep C: Modal gains $(g_{\mathrm{com}}, g_{\mathrm{diff}})$ (Wi-Fi wandering src $\to$ 2 wired peers)}} \\
+$g_{\mathrm{com}}{=}0.00$, $g_{\mathrm{diff}}{=}4.0$ (unanch.) & 28.25 & 2509.6 & 2599.2 & 91.42 & $5.67{\times}10^{-3}$ & 4.58 \\[-1pt]
+\quad\tiny [p25, p75] (max 167.5) & \tiny [2.87, 129.13] & \tiny [14.7, 5005.1] & \tiny [2310, 3085] & \tiny [91.06, 92.92] & \tiny [5.1e-4, 3.6e-2] & \tiny [1.02, 14.88] \\
 \addlinespace[1pt]
-$g_{\mathrm{com}}{=}0.05$, $g_{\mathrm{diff}}{=}4.0$ (low-lat) & 2.25 & 10.3 & 382.9 & 90.13 & $5.15{\times}10^{-4}$ & 2.29 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.7) & \tiny [1.67, 2.42] & \tiny [7.3, 11.4] & \tiny [267.9, 505.3] & \tiny [89.86, 90.38] & \tiny [5.1e-4, 2.2e-3] & \tiny [0.00, 10.55] & \tiny [0.000, 0.005] \\
+$g_{\mathrm{com}}{=}0.05$, $g_{\mathrm{diff}}{=}4.0$ (low-lat) & 2.25 & 10.3 & 382.9 & 90.13 & $5.15{\times}10^{-4}$ & 2.29 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.7) & \tiny [1.67, 2.42] & \tiny [7.3, 11.4] & \tiny [267.9, 505.3] & \tiny [89.86, 90.38] & \tiny [5.1e-4, 2.2e-3] & \tiny [0.00, 10.55] \\
 \addlinespace[1pt]
-$g_{\mathrm{com}}{=}0.50$, $g_{\mathrm{diff}}{=}4.0$ (lipsync) & 2.09 & 9.7 & 287.0 & 90.07 & $5.16{\times}10^{-4}$ & 2.27 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.7) & \tiny [1.80, 2.52] & \tiny [8.9, 11.6] & \tiny [193.9, 395.0] & \tiny [89.87, 90.30] & \tiny [5.12, 9.61]e-4 & \tiny [0.00, 10.60] & \tiny [0.000, 0.005] \\
+$g_{\mathrm{com}}{=}0.50$, $g_{\mathrm{diff}}{=}4.0$ (lipsync) & 2.09 & 9.7 & 287.0 & 90.07 & $5.16{\times}10^{-4}$ & 2.27 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.7) & \tiny [1.80, 2.52] & \tiny [8.9, 11.6] & \tiny [193.9, 395.0] & \tiny [89.87, 90.30] & \tiny [5.12, 9.61]e-4 & \tiny [0.00, 10.60] \\
 \addlinespace[1pt]
-$g_{\mathrm{com}}{=}2.00$, $g_{\mathrm{diff}}{=}4.0$ & 2.10 & 9.3 & 278.2 & 90.07 & $6.87{\times}10^{-4}$ & 2.27 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.7) & \tiny [1.81, 2.45] & \tiny [8.9, 11.7] & \tiny [191.0, 385.8] & \tiny [89.88, 90.29] & \tiny [5.1e-4, 1.4e-3] & \tiny [0.00, 10.60] & \tiny [0.000, 0.005] \\
+$g_{\mathrm{com}}{=}2.00$, $g_{\mathrm{diff}}{=}4.0$ & 2.10 & 9.3 & 278.2 & 90.07 & $6.87{\times}10^{-4}$ & 2.27 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.7) & \tiny [1.81, 2.45] & \tiny [8.9, 11.7] & \tiny [191.0, 385.8] & \tiny [89.88, 90.29] & \tiny [5.1e-4, 1.4e-3] & \tiny [0.00, 10.60] \\
 \addlinespace[1pt]
-$g_{\mathrm{com}}{=}0.50$, $g_{\mathrm{diff}}{=}8.0$ & 2.09 & 10.1 & 287.0 & 90.07 & $5.19{\times}10^{-4}$ & 2.27 & 0.003 \\[-1pt]
-\quad\tiny [p25, p75] (max 2.7) & \tiny [1.81, 2.50] & \tiny [9.4, 12.3] & \tiny [193.9, 395.0] & \tiny [89.87, 90.30] & \tiny [5.16, 9.65]e-4 & \tiny [0.00, 10.60] & \tiny [0.000, 0.005] \\
+$g_{\mathrm{com}}{=}0.50$, $g_{\mathrm{diff}}{=}8.0$ & 2.09 & 10.1 & 287.0 & 90.07 & $5.19{\times}10^{-4}$ & 2.27 \\[-1pt]
+\quad\tiny [p25, p75] (max 2.7) & \tiny [1.81, 2.50] & \tiny [9.4, 12.3] & \tiny [193.9, 395.0] & \tiny [89.87, 90.30] & \tiny [5.16, 9.65]e-4 & \tiny [0.00, 10.60] \\
 \bottomrule
 \end{tabular}
 \caption{\textbf{[PRODUCTION PROTOCOL]} Steady-state parameter-mismatch sweeps
@@ -1433,8 +1408,8 @@ $1000\,\mu\text{s}$ & Star & 1.35 & 6.7 & 5.9 & $5.12{\times}10^{-4}$ & 0.0 \\[-
 \end{tabular}
 \caption{\textbf{[PRODUCTION PROTOCOL]} Static asymmetry sweep on both sender
 links and peer links (wired 2-host/2-speaker; all rows have $30.01\,\text{ms}$
-mean latency, IQR $[30.00, 30.01]\,\text{ms}$, and $0$ missed samples or
-clicks), compared against the closed-form Graph-Laplacian BLUE floor of
+mean latency, IQR $[30.00, 30.01]$\,ms, and $0$ missed samples),
+compared against the closed-form Graph-Laplacian BLUE floor of
 Corollary~\ref{cor:topologies}.}
 \label{tab:asym}
 \end{table}
@@ -1500,7 +1475,7 @@ implementation:
 
 \begin{itemize}
 \item \emph{End-to-end guarantees.} Connecting the shipped production
-  components to all six streaming costs under \lean{UnifiedWorld}
+  components to all five streaming costs under \lean{UnifiedWorld}
   remains open.
 \item \emph{Integer-to-real estimator equivalence (\texttt{MinRtt},
   \texttt{Kalman}, \texttt{Blue}).} \path{lean/Unisono/MinRtt.lean},

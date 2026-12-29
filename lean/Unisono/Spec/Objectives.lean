@@ -21,8 +21,6 @@ or a non-source output.
 * **Missed samples:** every output sample plays the original sound in its
   place. Each output sample that does not, and each frame that a jump skips
   or plays a second time, counts once, whatever is played instead.
-* **Discontinuities:** playback is continuous. Each break (the start of a
-  gap, or a jump forward or back) counts once, however long it lasts.
 
 Each objective is a long-run average over true time. The cost of a playback
 is the long-run average of their weighted sum; the weights are parameters,
@@ -103,14 +101,6 @@ def missedAt (plays : ℕ → Option ℝ) (k : ℕ) : ℕ := by
               + ⌊1 - (y - x)⌋.toNat
         | none => 0
       else 0
-
-/-- The discontinuities counted at output sample `k`: one if playback breaks
-there, when output sample `k` plays the source and the next one does not
-continue it (it is a non-source output, or jumps forward or back); none
-otherwise. A gap counts once, at its start, however long it lasts. -/
-def discontinuityAt (plays : ℕ → Option ℝ) (k : ℕ) : ℕ := by
-  classical
-  exact if (plays k).isSome ∧ ¬ PlaysContinuously plays k then 1 else 0
 
 /-- The next step after step `k` at which playback is continuous, if there
 is one. -/
@@ -237,7 +227,6 @@ structure Weights where
   tracking : ℝ≥0
   roughness : ℝ≥0
   missed : ℝ≥0
-  discontinuities : ℝ≥0
 
 namespace World
 
@@ -261,12 +250,8 @@ def roughness : ℝ≥0∞ := longRun (w.accruedOutputs (w.roughnessCost plays))
 /-- Missed samples, as a long-run average over the speakers, per second. -/
 def missed : ℝ≥0∞ := longRun (w.accruedOutputs fun r k => (missedAt (plays r) k : ℝ≥0∞))
 
-/-- Discontinuities, as a long-run average over the speakers, per second. -/
-def discontinuities : ℝ≥0∞ :=
-  longRun (w.accruedOutputs fun r k => (discontinuityAt (plays r) k : ℝ≥0∞))
-
 /-- The cost of a playback, for weights `c`: the long-run average of the
-weighted sum of what the six objectives accrue. -/
+weighted sum of what the five objectives accrue. -/
 def cost (c : Weights) : ℝ≥0∞ :=
   longRun fun T =>
     c.sync * w.accruedFrames (w.syncCost plays) T
@@ -274,7 +259,6 @@ def cost (c : Weights) : ℝ≥0∞ :=
       + c.tracking * w.accruedFrames (w.trackingCost plays) T
       + c.roughness * w.accruedOutputs (w.roughnessCost plays) T
       + c.missed * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
-      + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T
 
 end World
 

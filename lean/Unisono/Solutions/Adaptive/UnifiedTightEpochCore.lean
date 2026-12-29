@@ -7,7 +7,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightDecomp
 # Coordinated Frame-Boundary Level Epoch Invariant & `playTime` Decomposition (`UnifiedTightEpoch`)
 
 Establishes the deterministic coordinated-epoch invariant for `unifiedTightSolution` on
-`UnifiedWorld`, 100% symbolic parametric in `dep`, `lookahead`, all 6 weights `c : Weights`, and
+`UnifiedWorld`, 100% symbolic parametric in `dep`, `lookahead`, all 5 weights `c : Weights`, and
 all `knobs : TightKnobs ℝ`:
 
 1. **Section 1 (`EpochHelpers`):**

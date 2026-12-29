@@ -4,9 +4,9 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightEpoch
 
 /-!
-# Deterministic Held Non-Eviction, LQR Resume-Ball Preservation & Pathwise Mute/Discontinuity Bounds (`UnifiedTightMutes`)
+# Deterministic Held Non-Eviction, LQR Resume-Ball Preservation & Pathwise Mute Bounds (`UnifiedTightMutes`)
 
-Held-frame and resumption invariants connect epoch decisions to pathwise mute and break charges.
+Held-frame and resumption invariants connect epoch decisions to pathwise missed samples.
 
 1. **Section 1 (`HeldNonEviction`):**
    - Block-aligned separation invariant `AlignedSepHeld cb held` for `coalesceInterval` / `addHeldFrames`.
@@ -27,7 +27,7 @@ Held-frame and resumption invariants connect epoch decisions to pathwise mute an
      `unifiedTightSolution_nonZeno`).
    - `stepAsked_eq_foldPlayStep` and `tightHostStateAt_lastPlayed_step` connect requests
      to the position and pace retained by the receiver.
-   - `sum_discontinuityAt_and_muted_of_ball` bounds mute and break counts under
+   - `muted_of_ball` bounds mute counts under
      explicit assumptions on successful playback and recovery.
 -/
 
@@ -1129,7 +1129,7 @@ theorem chooseLevelsHyst_sync_le_of_max [pop : WorldPrior ℝ] [TimingSupport po
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 ≤ p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
+    (hmp : 0 ≤ p.weights.missed * cfg.rate)
     (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let kn := p.knobs
     let w := p.weights
@@ -1140,8 +1140,7 @@ theorem chooseLevelsHyst_sync_le_of_max [pop : WorldPrior ℝ] [TimingSupport po
           + holdCeiling cfg p prevLevels + drainSpread cfg p prevLevels := by
   intro kn w Lch
   let gN := max 1 kn.latGrid
-  set blkRate := cfg.rate / (cfg.capBlock : ℝ)
-  set missPen := w.missed * cfg.rate + w.discontinuities * blkRate
+  set missPen := w.missed * cfg.rate
   set probTab : Fin R → List ℝ := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws
@@ -1211,7 +1210,7 @@ theorem chooseLevelsHyst_sync_le_of_max [pop : WorldPrior ℝ] [TimingSupport po
 
 end PlaySampleBallAndAlgebra
 
-/-! ## Section 3: Non-Zeno Step Existence, Exact `stepAsked` Recursion & Pathwise Mute/Discontinuity Bounds -/
+/-! ## Section 3: Non-Zeno Step Existence, Exact `stepAsked` Recursion & Pathwise Mute Bounds -/
 
 section AlgPlayedAndMutePathwise
 
@@ -1255,72 +1254,36 @@ theorem unifiedTightSolution_exists_asked_step [pop : WorldPrior ℝ] [TimingSup
     exact ⟨n, hbn, by rwa [hbn] at he⟩
 
 /-- If good samples play whenever the tracking and recovery tests allow,
-count mutes by failed tests and discontinuities by entries into silence.
+count mutes by failed tests.
 The hypotheses describe the required playback behavior on this path. -/
-theorem sum_discontinuityAt_and_muted_of_ball
+theorem muted_of_ball
     (plays : ℕ → Option ℝ) (inBall Good Break Wait : ℕ → Prop) (K : ℕ)
-    (hdisc_eq : ∀ k, discontinuityAt plays k = 1 → (plays k).isSome ∧ plays (k + 1) = none)
     (hplay_good_ball : ∀ k, Good k → ¬ Break k → inBall k → (plays k).isSome)
     (hplay_good_recover : ∀ k, Good k → ¬ Break k → ¬ inBall k → ¬ Wait k → (plays k).isSome) :
     ((Finset.range K).filter fun k => plays k = none).card
       ≤ ((Finset.range K).filter fun k => ¬ Good k).card
         + ((Finset.range K).filter fun k => Break k).card
-        + ((Finset.range K).filter fun k => ¬ inBall k ∧ Wait k).card
-    ∧ ∑ k ∈ Finset.range K, discontinuityAt plays k
-      ≤ ((Finset.range K).filter fun k => Good k ∧ ¬ Good (k + 1)).card
-        + ((Finset.range K).filter fun k => ¬ Good k ∧ (plays k).isSome ∧ plays (k + 1) = none).card
-        + ((Finset.range K).filter fun k => Break (k + 1)).card
-        + ((Finset.range K).filter fun k => (plays k).isSome ∧ ¬ inBall (k + 1) ∧ Wait (k + 1)).card := by
-  constructor
-  · -- Part 1: Muted samples `k < K`
-    have hsub : ∀ k ∈ Finset.range K,
-        (if plays k = none then (1 : ℕ) else 0)
-        ≤ (if ¬ Good k then 1 else 0) + (if Break k then 1 else 0)
-            + (if ¬ inBall k ∧ Wait k then 1 else 0) := by
-      intro k _
-      by_cases hnone : plays k = none
-      · simp only [hnone, ↓reduceIte]
-        by_cases hg : Good k
-        · by_cases hb : Break k
-          · simp [hb]; omega
-          · by_cases hi : inBall k
-            · have := hplay_good_ball k hg hb hi; rw [hnone] at this; cases this
-            · by_cases hw : Wait k
-              · simp [hi, hw]
-              · have := hplay_good_recover k hg hb hi hw; rw [hnone] at this; cases this
-        · simp [hg]; omega
-      · simp [hnone]
-    have hsum := Finset.sum_le_sum hsub
-    simp only [Finset.sum_add_distrib, Finset.sum_boole, Nat.cast_id] at hsum
-    exact hsum
-  · -- Part 2: Discontinuities `k < K`
-    have hsub : ∀ k ∈ Finset.range K,
-        discontinuityAt plays k
-        ≤ (if Good k ∧ ¬ Good (k + 1) then 1 else 0)
-            + (if ¬ Good k ∧ (plays k).isSome ∧ plays (k + 1) = none then 1 else 0)
-            + (if Break (k + 1) then 1 else 0)
-            + (if (plays k).isSome ∧ ¬ inBall (k + 1) ∧ Wait (k + 1) then 1 else 0) := by
-      intro k _
-      by_cases hd : discontinuityAt plays k = 0
-      · rw [hd]; exact Nat.zero_le _
-      · have hd1 : discontinuityAt plays k = 1 := by
-          unfold discontinuityAt at hd ⊢; split_ifs at hd ⊢ <;> omega
-        rw [hd1]
-        obtain ⟨hpk, hpk1⟩ := hdisc_eq k hd1
-        by_cases hb1 : Break (k + 1)
-        · simp [hb1]; omega
-        · by_cases hg1 : Good (k + 1)
-          · by_cases hi1 : inBall (k + 1)
-            · have := hplay_good_ball (k + 1) hg1 hb1 hi1; rw [hpk1] at this; cases this
-            · by_cases hw1 : Wait (k + 1)
-              · simp [hpk, hi1, hw1]
-              · have := hplay_good_recover (k + 1) hg1 hb1 hi1 hw1; rw [hpk1] at this; cases this
-          · by_cases hgk : Good k
-            · simp [hgk, hg1]; omega
-            · simp [hgk, hpk, hpk1]; omega
-    have hsum := Finset.sum_le_sum hsub
-    simp only [Finset.sum_add_distrib, Finset.sum_boole, Nat.cast_id] at hsum
-    exact hsum
+        + ((Finset.range K).filter fun k => ¬ inBall k ∧ Wait k).card := by
+  have hsub : ∀ k ∈ Finset.range K,
+      (if plays k = none then (1 : ℕ) else 0)
+      ≤ (if ¬ Good k then 1 else 0) + (if Break k then 1 else 0)
+          + (if ¬ inBall k ∧ Wait k then 1 else 0) := by
+    intro k _
+    by_cases hnone : plays k = none
+    · simp only [hnone, ↓reduceIte]
+      by_cases hg : Good k
+      · by_cases hb : Break k
+        · simp [hb]; omega
+        · by_cases hi : inBall k
+          · have := hplay_good_ball k hg hb hi; rw [hnone] at this; cases this
+          · by_cases hw : Wait k
+            · simp [hi, hw]
+            · have := hplay_good_recover k hg hb hi hw; rw [hnone] at this; cases this
+      · simp [hg]; omega
+    · simp [hnone]
+  have hsum := Finset.sum_le_sum hsub
+  simp only [Finset.sum_add_distrib, Finset.sum_boole, Nat.cast_id] at hsum
+  exact hsum
 
 /-- `handedNext` either stays or increments on a `.handed` step. -/
 theorem handedNext_succ {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R) (la : ℕ+) (n : ℕ) :

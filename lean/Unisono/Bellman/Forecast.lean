@@ -8,7 +8,7 @@ import Mathlib.MeasureTheory.Function.ConditionalExpectation.PullOut
 # Local prediction of paired continuation costs
 
 Use the sender's actual information at the decision. The comparator
-includes changes to future observations and all six playback costs.
+includes changes to future observations and all five playback costs.
 -/
 @[expose] public noncomputable section
 
@@ -422,7 +422,7 @@ theorem senderCharge_le_loss
 
 /-- An unconditional end-to-end inequality for any family of local
 predictions. Each label concerns a pair of closed loops, including all
-six costs. The controller and forecasts receive no prior draw. Computing
+five costs. The controller and forecasts receive no prior draw. Computing
 or bounding the continuation searches and Bayes risks remains open. -/
 theorem excess_le_forecasts (B : ℕ → ℕ)
     (f : ℕ → (j : ℕ) → Policy dep la c kn → Policy dep la c kn → Prediction dep la c hk j)

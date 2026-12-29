@@ -537,8 +537,7 @@ def countError (p : UnifiedSpace H R) : ℝ :=
 
 omit [Fintype H] [DecidableEq H] pop in
 theorem penalty_nonneg : 0 ≤ gridPenalty (cfg) (params) :=
-  add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
 
 /-- Both bounds hold before taking an expectation, including at
 adaptively chosen sender epochs. No concentration of reports is needed. -/
@@ -553,72 +552,6 @@ theorem readout_rounding (p : UnifiedSpace H R) :
     exact ⟨timerGain_rounding _ _ _ _ _ hk.ermRoundDur_pos c.sync.coe_nonneg hp,
       timerRounding_le _ _ _ _ _ hp⟩
   simp only [readout,fractionalReadout,countError,ha,↓reduceIte,sub_self,abs_zero,le_refl,and_self]
-
-/-- Hypothetical missing bucket lists, priced on the two commands
-actually compared. They need not be available at decision time. -/
-abbrev RestoredPairs (A : Type) (N : ℕ) := ℕ → UnifiedSpace A N → Fin N → List ℕ
-
-def completedReadout (w : RestoredPairs H R) (p : UnifiedSpace H R) : ℝ :=
-  if active dep la c hk b p then
-    let v := retained dep la c (kn := kn) (view dep la c hk b p)
-    let a := timerProposal (cfg) (params) v.1 v.2
-    let rows := fun r => completedRow (cfg) (params) v.2.edges v.2.lastTarget r
-      (decisionStats (params) v.1 v.2 r) (w b p r)
-    gainAtRows (cfg) (params) v.1 v.2 a rows
-  else 0
-
-/-- Computable from the sender's own memory, independently of which
-pairs were actually omitted. The sign chooses the adverse endpoint. -/
-def pairLimit (p : UnifiedSpace H R) : ℝ :=
-  if active dep la c hk b p then
-    let v := retained dep la c (kn := kn) (view dep la c hk b p)
-    let a := timerProposal (cfg) (params) v.1 v.2
-    timerPairSide (cfg) (params) v.1 v.2 a (decide (0 < prediction dep la c (kn := kn) v))
-  else 0
-
-def breakRate : ℝ := c.discontinuities * (dep.rate / ((cfg).capBlock : ℝ))
-
-theorem readout_pairs (w : RestoredPairs H R) (p : UnifiedSpace H R) :
-    let y := readout dep la c hk b p
-    let x := completedReadout dep la c hk b w p
-    (if 0 < y then y - x else -(y - x)) ≤ pairLimit dep la c hk b p := by
-  by_cases ha : active dep la c hk b p
-  · let v := retained dep la c (kn := kn) (view dep la c hk b p)
-    have h := timerGain_pairs (cfg) (params) v.1 v.2 (timerProposal (cfg) (params) v.1 v.2)
-      (w b p) (decide (0 < prediction dep la c (kn := kn) v)) c.sync.coe_nonneg
-      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-      (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
-    simp only [completedReadout, readout, pairLimit, ha, ↓reduceIte, decide_eq_true_eq] at h ⊢
-    exact h
-  simp [completedReadout,readout,pairLimit,ha]
-
-/-- Certify the same choice against all completions, including at
-ties. Only a strictly positive score selects the alternative. -/
-theorem sameChoice_of_pairLimit (w : RestoredPairs H R) (p : UnifiedSpace H R) :
-    let y := readout dep la c hk b p
-    let δ := pairLimit dep la c hk b p
-    (if 0 < y then δ < y else δ ≤ -y) →
-      (0 < completedReadout dep la c hk b w p ↔ 0 < y) := by
-  intro y δ h
-  let x := completedReadout dep la c hk b w p
-  have hu : (if 0 < y then y - x else -(y - x)) ≤ δ := readout_pairs dep la c hk b w p
-  change 0 < x ↔ 0 < y
-  split at h
-  next hy =>
-    rw [ite_eq_left hy] at hu
-    exact iff_of_true (by linarith only [h,hu]) hy
-  next hy =>
-    rw [ite_eq_right hy] at hu
-    exact iff_of_false (by linarith only [h,hu]) hy
-
-theorem pairLimit_bounds (p : UnifiedSpace H R) :
-    pairLimit dep la c hk b p ∈ Set.Icc (0 : ℝ)
-      (if active dep la c hk b p then breakRate dep c else 0) := by
-  by_cases ha : active dep la c hk b p
-  · simp only [pairLimit,ha,↓reduceIte]
-    exact timerPairSide_bounds _ _ _ _ _ _ (mul_nonneg c.discontinuities.coe_nonneg
-      (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
-  simp [pairLimit,ha]
 
 omit [Fintype H] [DecidableEq H] pop in
 theorem prediction_regret (z y : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
@@ -660,15 +593,6 @@ theorem wrongSign_le_fractional (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p 
   split
   · exact le_abs_self _
   · exact neg_le_abs _
-
-/-- A correction to pair counts can reverse the decision only to
-the extent its adverse price exceeds the observed margin. -/
-theorem wrongSign_le_pairs (z : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
-    (w : RestoredPairs H R) :
-    let y := readout dep la c hk b
-    wrongSign z y p ≤ |z p - e * completedReadout dep la c hk b w p| +
-      e * timerDecisionRounding (y p) (pairLimit dep la c hk b p) :=
-  prediction_regret z _ e p (readout_pairs dep la c hk b w p)
 
 theorem active_observable :
     MeasurableSet[memory dep la c hk b] {p | active dep la c hk b p} := by
@@ -761,7 +685,7 @@ def risk (exposure : ℝ≥0) : ℝ≥0∞ :=
 without a decision. Distinct continuation policies may still differ on
 these histories. Only the margin vanishes there. The best selection
 from memory caps both error charges. In addition, the alternative
-pays for interruptions forced by its own incoming state and arrivals. -/
+pays for misses forced by its own incoming state and arrivals. -/
 def pairCharge (exposure : ℝ≥0) (π τ : Policy dep la c kn) : ℝ≥0∞ :=
   let d := difference dep la c L n π τ
   let m := margin dep la c hk b exposure τ
@@ -1166,17 +1090,6 @@ theorem countError_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0) :
   exact exposure_sum dep la c hk p B α (timerRoundingCap_nonneg _ _
     (penalty_nonneg dep la c (kn := kn))) fun j => (readout_rounding dep la c hk j p).2
 
-/-- Uniform in the number of commitments. This is a ceiling for
-the report-order contribution alone. The per-decision charge can
-be zero even with evictions, for instance at identical bins. -/
-theorem missingPair_sum (p : UnifiedSpace H R)
-    (B : ℕ) (α : ℝ≥0) :
-    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * pairLimit dep la c hk j p ≤
-      α * breakRate dep c := by
-  apply exposure_sum dep la c hk p B α
-    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
-  exact fun j => (pairLimit_bounds dep la c hk j p).2
-
 /-- Cumulative price of wrong decisions for any sequence of paired
 posterior advantages. The residual compares those advantages with
 the fractional forecasts on precisely the same issued commands. -/
@@ -1252,29 +1165,11 @@ theorem selection_cost (L : ℝ≥0) (n B : ℕ) (π τ : ℕ → Policy dep la 
   rw [← integral_finsetSum _ hi, ofReal_integral_eq_lintegral_ofReal
     (integrable_finsetSum _ hi) (Eventually.of_forall hn)]
 
-/-- Same local posterior and same continuation policies for every
-possible restoration of pair evidence. Price only the adverse change
-beyond the observed margin. The remaining forecast error is open. -/
-theorem selection_pairs (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (w : RestoredPairs H R)
-    (π τ : ℕ → Policy dep la c kn) :
-    let d := fun j => difference dep la c L n (π j) (τ j)
-    let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
-    let y := fun j => readout dep la c hk j
-    ENNReal.ofReal (∑ j ∈ range B, (opportunity (z j) - ∫ p in prefer (y j), d j p ∂unifiedMeasure)) ≤
-      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range B, (|z j p -
-        exposure dep kn B α * completedReadout dep la c hk j w p| +
-          exposure dep kn B α * timerDecisionRounding (y j p)
-            (pairLimit dep la c hk j p))) ∂unifiedMeasure := by
-  intro d z y
-  rw [selection_cost dep la c hk L n B π τ]
-  exact lintegral_mono fun p => ENNReal.ofReal_le_ofReal (sum_le_sum fun j _ =>
-    wrongSign_le_pairs dep la c hk j (z j) (exposure dep kn B α) p w)
-
 /-- For each pair of continuations in the sender comparison, price the
 advantage of the memory posterior over the actual score sign. This is
 the second regret term in `selection_split`, before optimizing the
 continuations. Forecast bias includes the actual effect of the actions
-on all future observations and all six playback costs. -/
+on all future observations and all five playback costs. -/
 theorem selection_fractional (L : ℝ≥0) (n B : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn) :
     let d := fun j => difference dep la c L n (π j) (τ j)
     let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
@@ -1338,21 +1233,6 @@ theorem residual_fractional (α : ℝ≥0) :
   (residual_bounds_margins dep la c hk L n α).2.trans
     (add_le_add le_rfl (risk_fractional dep la c hk (B) α))
 
-/-- The margin in the actual timer part of the Bellman bound,
-repriced with any supplied missing witnesses. The second summand
-inside the integral has the uniform bound in missingPair_sum.
-The first still depends on the two chosen commands. -/
-theorem residual_pairs (α : ℝ≥0) (w : RestoredPairs H R) :
-    residual dep la c hk L n α ≤ residualDecisions dep la c L n hk +
-      ∫⁻ p, ENNReal.ofReal (∑ j ∈ range (B),
-        exposure dep kn (B) α * (timerMargin (c.missed * dep.rate)
-          (completedReadout dep la c hk j w p) + pairLimit dep la c hk j p)) ∂unifiedMeasure := by
-  refine (residual_bounds_margins dep la c hk L n α).2.trans (add_le_add le_rfl ?_)
-  rw [risk_sum_eq]
-  refine lintegral_mono fun p => ENNReal.ofReal_le_ofReal (sum_le_sum fun j _ => ?_)
-  exact mul_le_mul_of_nonneg_left (margin_stability (c.missed * dep.rate)
-    (pairLimit_bounds dep la c hk j p).1 (readout_pairs dep la c hk j w p)) (exposure dep kn (B) α).coe_nonneg
-
 /-- Uniform in the clip and horizon. The cost of using the estimated
 margin is at most α missed streams. This does not bound the cost of
 the underlying decisions by α. -/
@@ -1367,7 +1247,7 @@ theorem residual_zero :
   simpa only [ENNReal.coe_zero, zero_mul, add_zero, Set.mem_Icc,
     le_antisymm_iff, and_comm] using residual_bounds dep la c hk L n 0
 
-/-- All six prices under the full prior. This still requires bounding
+/-- All five prices under the full prior. This still requires bounding
 the posterior advantages and the remaining causal continuation searches. -/
 theorem excess_le_timer {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (α : ℝ≥0 → ℕ → ℝ≥0) :
@@ -1407,7 +1287,7 @@ theorem common_move (a b x : ℝ) :
   · ring
 
 /-- One speaker's change in mean cost over the two cycles. The
-delivery secant already includes the prices of misses and breaks.
+delivery secant already includes the price of missed samples.
 Roughness is charged on each change in pace, including the return. -/
 theorem cycle_cost (l t x h latency tracking rough delivery : ℝ) :
     (latency*x + tracking*((l+x-t)^2-(l-t)^2) + delivery*x +
@@ -1679,15 +1559,14 @@ theorem feasible (u : states) :
     exact (add_comm ..).trans_le (le_sub_iff_add_le.mp ((le_max_iff.mp hu).resolve_left hp.not_ge))
 
 /-- Secant of the very same capped delivery row used for the held
-deadline. This is the nominal price of misses and interruptions,
-not an assertion about the true arrival distribution. -/
+deadline. This is the nominal price of missed samples under the forecast. -/
 def secant (u : states) (r : Fin R) (row : List ℝ) : ℝ :=
   let g := max 1 kn.latGrid
   let l := assocGet u.2.levels r (0 : ℝ)
   let j := gridFloorIdx g kn.maxLat l
   let lo := gridPoint g kn.maxLat j
   let hi := gridPoint g kn.maxLat (min g (j+1))
-  ((c.missed : ℝ) * dep.rate + c.discontinuities * (dep.rate / (cfg).capBlock)) *
+  ((c.missed : ℝ) * dep.rate) *
     (if lo < hi then (row.getD (j+1) 1 - row.getD j 1)/(hi-lo) else 0)
 
 def deliverySlope (u : states) (r : Fin R) : ℝ :=
@@ -1771,7 +1650,7 @@ private theorem hold_gain (u : states) (x : ℝ) (hR : 0 < R) :
 include hk in
 /-- Value used in the actual common-rise comparison. Both components
 are determined before sending. The residual compares this forecast
-with six-objective gains after all subsequent actions and deliveries. -/
+with five-objective gains after all subsequent actions and deliveries. -/
 theorem gain_eq (u : states) (x : ℝ) (hR : 0 < R) :
     (timerRise (cfg) (params) u.1 u.2).gain x =
       -(∑ r, (nominal dep la c (kn := kn) u x r +
@@ -2103,7 +1982,7 @@ theorem replayCharge_bounds (e : ℝ≥0) :
   exact (ENNReal.ofReal_le_ofReal (add_le_add hle (min_le_left ..))).trans ENNReal.ofReal_add_le
 
 /-- The incoming cache and the output position can both change.
-The alternative must pay for its own forced interruptions. -/
+The alternative must pay for its own forced misses. -/
 theorem charge_le_reserve (e : ℝ≥0) :
     charge dep la c hk b L n e ≤
       (Val) (Fix) - ⨅ τ, ⨅ _ : (Off) τ, Buffer.floorPrice dep la c kn.speedBound τ.val L n := by
@@ -2178,8 +2057,8 @@ private theorem transfer (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
       (Eventually.of_forall fun j => (residual_bounds dep la c hk l j (pick j) α β).1))
       le_rfl)) le_rfl)
 
-/-- All six objectives over the full prior, including the implemented
-receiver's conditional mute and interruption costs. The posterior
+/-- All five objectives over the full prior, including the implemented
+receiver's conditional mute costs. The posterior
 shortfalls and the other continuation decisions still need bounds. -/
 theorem excess_le_rise {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
@@ -2193,23 +2072,19 @@ theorem excess_le_rise {M : Type} {τ : CodedSolution H R M}
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
   exact (excess_le_receiver dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)
 
-/-- Combine the sender comparison with the receiver's actual command
-stops, the separate late-entry rate and the common callback credit.
-The reserve splits the positive physical lead. It makes no assumption
-on successful playback. The remaining choices and coverage are open. -/
+/-- Combine the sender comparison with the smaller of the receiver's
+service and smoothness estimate and the uniform per-output bound.
+The remaining choices and actual coverage are open. -/
 theorem excess_le_rise_devices {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
-    (pick : ℕ → ℕ → Fin R) (α β : ℝ≥0) {reserve : Fin R → ℝ}
-    (hp : ∀ i, reserve i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    (pick : ℕ → ℕ → Fin R) (α β : ℝ≥0) :
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
       min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        (Callback.remainingExcess dep la c hk + Callback.latePrice dep c reserve))
-        (receiverRunDebit dep c kn reserve)) atTop +
+        serviceExcessRate dep la c (kn := kn)) (receiverRunDebit dep c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  have hR : 0 < R := Nat.zero_lt_of_lt (pick 0 0).isLt
-  exact (excess_le_receiver_devices dep la c hk hτ hR hp).trans (transfer dep la c hk hm pick α β _)
+  exact (excess_le_receiver_outputs dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)
 
 end Rise
 

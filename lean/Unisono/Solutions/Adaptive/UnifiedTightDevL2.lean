@@ -292,8 +292,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate
-      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    (hmp : 0 ≤ p.weights.missed * cfg.rate) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
@@ -304,8 +303,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
         ≤ syncQuadraticCost w.sync b H_hyst := by
   intro kn w Lch b H_hyst
   let gN := max 1 kn.latGrid
-  set blkRate := cfg.rate / (cfg.capBlock : ℝ)
-  set missPen := w.missed * cfg.rate + w.discontinuities * blkRate
+  set missPen := w.missed * cfg.rate
   set probTab : Fin R → List ℝ := fun r => speakerMissFactor cfg p edges tgtLat r (winStats r)
   set Lraw := chooseLevelsHystRaw cfg p edges tgtLat winStats prevLevels
   obtain ⟨jRaw, hjRaw⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgtLat winStats prevLevels hws.le
@@ -413,7 +411,7 @@ theorem chooseLevelsHystRaw_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport p
     have hsum_le : ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2
         ≤ (w.latency + 2 * w.tracking * kn.maxLat) * (∑ r : Fin R, (Lmax - Lraw r)) + H_hyst := by
       simp only [sub_self, zero_pow (by norm_num : 2 ≠ 0), mul_zero, zero_add] at hsum hscore
-      dsimp only [Lraw, missPen, blkRate, kn, w, gN] at hsum hscore ⊢
+      dsimp only [Lraw, missPen, kn, w, gN] at hsum hscore ⊢
       linarith
     linarith
   have hraw_bd : ∑ r : Fin R, w.sync * (Lraw r - gridPoint gN kn.maxLat mRaw) ^ 2
@@ -434,8 +432,7 @@ theorem chooseLevelsHyst_sync_quad_le [pop : WorldPrior ℝ] [TimingSupport pop]
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate
-      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    (hmp : 0 ≤ p.weights.missed * cfg.rate) :
     let kn := p.knobs
     let w := p.weights
     let Lch := chooseLevelsHyst cfg p edges tgtLat winStats prevLevels
@@ -457,8 +454,7 @@ theorem chooseLevelsHyst_sync_quad_le_ceiling [pop : WorldPrior ℝ] [TimingSupp
     (winStats : Fin R → AlgSpeakerStats ℝ) (prevLevels : List (Fin R × ℝ))
     (hR : 0 < R) (hmax : 0 < p.knobs.maxLat) (htgt_nn : 0 ≤ tgtLat) (hws : 0 < p.weights.sync)
     (hwl : 0 ≤ p.weights.latency) (hwt : 0 ≤ p.weights.tracking)
-    (hmp : 0 ≤ p.weights.missed * cfg.rate
-      + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
+    (hmp : 0 ≤ p.weights.missed * cfg.rate)
     (hprice : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let kn := p.knobs
     let w := p.weights

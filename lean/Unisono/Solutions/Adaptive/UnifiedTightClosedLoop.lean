@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Solutions.Adaptive.UnifiedTightMissed
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncProb
 public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
@@ -8,11 +9,11 @@ public import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 # Closed-Loop Telescoping Missed-Sample Bound & Deterministic RTT-Floor Invariant (`UnifiedTightClosedLoop`)
 
 The missed-sample calculation and the propagation floor use the public
-population law. The deployment, lookahead, six weights and knobs remain symbolic.
+population law. The deployment, lookahead, five weights and knobs remain symbolic.
 
 1. **Section 1 (`TelescopingMissedBound`)**
    - `sum_missedAt_telescoping_le` bounds missed samples using mute and
-     discontinuity counts. The maximum latency contributes a single
+     counts of run endings. The maximum latency contributes a single
      boundary term independent of the number of resumes.
    - `unifiedTightSolution_longRun_missed_le` requires bounds on both rates.
 2. **Section 2 (`DeterministicRttFloorInvariant`):**
@@ -22,7 +23,7 @@ population law. The deployment, lookahead, six weights and knobs remain symbolic
    - `unifiedTightSolution_plays_none_of_baseRtt_gt`: whenever
      `2 * tp.syncBudget < tightRttFloor dep p knobs (dep.host r)`, `unifiedTightSolution`
      deterministically outputs `plays r k = none` for every sample `k` (giving zero sync,
-     latency, tracking, roughness, and discontinuity cost on that high-RTT tail!).
+     latency, tracking and roughness cost on that high-RTT tail!).
 -/
 
 @[expose] public noncomputable section
@@ -130,11 +131,11 @@ playout lag bound `out k - capture (⌊x⌋ + 1) ≤ L_hard`:
 ```
 ∑ k < K, missedAt plays k
   ≤ 2 * #{k < K : plays k = none}
-    + ∑ k < K, discontinuityAt plays k
+    + ∑ k < K, runEndAt plays k
     + (exp (2κ) - 1 + u) * K
     + exp κ * dep.rate * L_hard + 2
 ```
-Notice `L_hard` appears **once** (NOT multiplied by `discontinuities`), so it vanishes as `T → ∞`! -/
+The single latency allowance `L_hard` vanishes in the long-run rate. -/
 theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (r : Fin R) {plays : ℕ → Option ℝ} {u L_hard : ℝ} (hu0 : 0 ≤ u) (hu1 : u < 1)
     (hL0 : 0 ≤ L_hard)
@@ -148,7 +149,7 @@ theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [
     (K : ℕ) :
     (∑ k ∈ Finset.range K, (missedAt plays k : ℝ))
       ≤ 2 * (((Finset.range K).filter fun k => plays k = none).card : ℝ)
-        + (∑ k ∈ Finset.range K, (discontinuityAt plays k : ℝ))
+        + (∑ k ∈ Finset.range K, (runEndAt plays k : ℝ))
         + (Real.exp (2 * maxClockLogRate) - 1 + u) * (K : ℝ)
         + Real.exp maxClockLogRate * dep.rate * L_hard + 2 := by
   classical
@@ -190,7 +191,7 @@ theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [
       rw [hplay_empty, Finset.sum_empty, add_zero]
       have hmn : (0 : ℝ) ≤ (((Finset.range K).filter fun k => plays k = none).card : ℝ) :=
         Nat.cast_nonneg _
-      have hd_nn : 0 ≤ ∑ k ∈ Finset.range K, (discontinuityAt plays k : ℝ) :=
+      have hd_nn : 0 ≤ ∑ k ∈ Finset.range K, (runEndAt plays k : ℝ) :=
         Finset.sum_nonneg fun _ _ => Nat.cast_nonneg _
       linarith
   | cons k₀ rest =>
@@ -454,12 +455,12 @@ theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [
         exact_mod_cast (show rest.length ≤ K by simp at h1; omega)
       -- Bound `∑_{(a,b) ∈ pairs, b ≠ a + 1} (b - a) ≤ M + D`:
       -- split `b - a = (b - a - 1) + 1`, where `(b - a - 1)` counts disjoint muted intervals `(a, b)`
-      -- and `1` counts resume steps (`≤ ∑ discontinuityAt`)!
+      -- and `1` counts resume steps (`≤ ∑ runEndAt`)!
       have hgap_sum_le :
           (pairs.map fun pq =>
               if pq.2 = pq.1 + 1 then (0 : ℝ) else ((pq.2 - pq.1 : ℕ) : ℝ)).sum
           ≤ (((Finset.range K).filter fun k => plays k = none).card : ℝ)
-            + (∑ k ∈ Finset.range K, (discontinuityAt plays k : ℝ)) := by
+            + (∑ k ∈ Finset.range K, (runEndAt plays k : ℝ)) := by
         -- Split into `(b - a - 1)` muted count + `1` resume count
         have hsplit_pair :
             (pairs.map fun pq =>
@@ -640,8 +641,8 @@ theorem sum_missedAt_telescoping_le [pop : WorldPrior ℝ] [TimingSupport pop] [
             rw [hcast_eq]
             exact_mod_cast hnat
           have hdisc_ge : (((Finset.range K).filter fun k => IsResumeStep plays k).card : ℝ)
-              ≤ ∑ k ∈ Finset.range K, (discontinuityAt plays k : ℝ) := by
-            exact_mod_cast card_resumeSteps_le_sum_discontinuityAt plays K
+              ≤ ∑ k ∈ Finset.range K, (runEndAt plays k : ℝ) := by
+            exact_mod_cast card_resumeSteps_le_sum_runEndAt plays K
           exact hres_cnt.trans hdisc_ge
       have hu_mul := mul_le_mul_of_nonneg_left hlen_le hu0
       linarith
@@ -692,7 +693,7 @@ theorem unifiedTightSolution_accruedOutputs_muted_measurable [pop : WorldPrior �
     Measurable.ite (measurableSet_lt (hw.out r k) measurable_const)
       (Measurable.ite (hSm r k) measurable_const measurable_const) measurable_const
 
-/-- Given bounds on mute and discontinuity rates, the long-run missed rate is at most
+/-- Given bounds on muted slots and run endings per second, the long-run missed rate is at most
 `2 * muteRate + discRate + (exp (2κ) - 1 + u) * dep.rate * exp κ`. -/
 theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] [Countable H] (dep : Deployment H R)
@@ -705,7 +706,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
       ≤ muteRate)
     (hdisc : longRun (fun T => ∫⁻ p : UnifiedSpace H R,
         (unifiedWorld dep p).accruedOutputs
-          (fun r k => (discontinuityAt ((unifiedTightSolution dep lookahead c knobs).plays
+          (fun r k => (runEndAt ((unifiedTightSolution dep lookahead c knobs).plays
             (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T ∂unifiedMeasure)
       ≤ discRate) :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
@@ -763,7 +764,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
       ≤ 2 * (unifiedWorld dep p).accruedOutputs
           (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
         + (unifiedWorld dep p).accruedOutputs
-          (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
+          (fun r k => (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
         + ENNReal.ofReal drift * gOut T p.2 + ENNReal.ofReal C_lat := fun T hT p => by
     set w := unifiedWorld dep p
     have hper : ∀ r : Fin R,
@@ -771,7 +772,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
         ≤ 2 * (∑' k : ℕ, if (w.speaker r).out k < T then
               if σ.plays w lookahead r k = none then (1 : ℝ≥0∞) else 0 else 0)
           + (∑' k : ℕ, if (w.speaker r).out k < T then
-              (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞) else 0)
+              (runEndAt (σ.plays w lookahead r) k : ℝ≥0∞) else 0)
           + ENNReal.ofReal drift * ENNReal.ofReal (rOut * (max 0 T
               + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1)
           + ENNReal.ofReal C_lat := fun r => by
@@ -880,23 +881,23 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
               if σ.plays w lookahead r k = none then (1 : ℝ≥0∞) else 0 := by
         rw [ENNReal.ofReal_natCast, Finset.sum_boole]
       have hdisc_eq : ENNReal.ofReal (∑ k ∈ Finset.range K,
-            (discontinuityAt (σ.plays w lookahead r) k : ℝ))
-          = ∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞) := by
+            (runEndAt (σ.plays w lookahead r) k : ℝ))
+          = ∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ≥0∞) := by
         rw [ENNReal.ofReal_sum_of_nonneg fun _ _ => Nat.cast_nonneg _]
         refine Finset.sum_congr rfl fun _ _ => ENNReal.ofReal_natCast _
       rw [hlhs_eq] at hof
       have hsum_nn : 0 ≤ 2 * (((Finset.range K).filter
             fun k => σ.plays w lookahead r k = none).card : ℝ)
-          + ∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ) :=
+          + ∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ) :=
         add_nonneg (mul_nonneg (by norm_num) (Nat.cast_nonneg _))
           (Finset.sum_nonneg fun _ _ => Nat.cast_nonneg _)
       have hrhs_eq :
           ENNReal.ofReal (2 * (((Finset.range K).filter
                 fun k => σ.plays w lookahead r k = none).card : ℝ)
-              + (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ))
+              + (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ))
               + drift * (K : ℝ) + C_lat)
           = 2 * (∑ k ∈ Finset.range K, if σ.plays w lookahead r k = none then (1 : ℝ≥0∞) else 0)
-            + (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞))
+            + (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ≥0∞))
             + ENNReal.ofReal drift * ENNReal.ofReal (K : ℝ) + ENNReal.ofReal C_lat := by
         rw [ENNReal.ofReal_add (add_nonneg hsum_nn (mul_nonneg hdrift_nn (Nat.cast_nonneg _))) hClat_nn,
           ENNReal.ofReal_add hsum_nn (mul_nonneg hdrift_nn (Nat.cast_nonneg _)),
@@ -908,7 +909,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
       rw [show Real.exp (2 * maxClockLogRate) - 1 + u = drift from rfl, add_assoc _ _ 2,
         htel_eq, hrhs_eq] at hof
       calc _ ≤ 2 * (∑ k ∈ Finset.range K, if σ.plays w lookahead r k = none then (1 : ℝ≥0∞) else 0)
-              + (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞))
+              + (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ≥0∞))
               + ENNReal.ofReal drift * ENNReal.ofReal (K : ℝ) + ENNReal.ofReal C_lat := hof
         _ ≤ _ := by gcongr
     unfold World.accruedOutputs
@@ -920,14 +921,14 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
             (2 * (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
                 if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0 else 0)
               + (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-                (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
+                (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
               + ENNReal.ofReal drift * ENNReal.ofReal (rOut * (max 0 T
                   + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1)
               + ENNReal.ofReal C_lat) := by gcongr with r _; exact hper r
       _ = 2 * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T
               then if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0 else 0)
           + ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T
-              then (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
+              then (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
           + ENNReal.ofReal drift * ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, ENNReal.ofReal (rOut * (max 0 T
               + max 0 (-PathSample.devStartTime (extractDyn p.2) (dep.device r))) + 1))
           + ENNReal.ofReal C_lat := by
@@ -941,7 +942,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
     (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
     ∂unifiedMeasure
   set fDisc : Time → ℝ≥0∞ := fun T => ∫⁻ p, (unifiedWorld dep p).accruedOutputs
-    (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
+    (fun r k => (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
     ∂unifiedMeasure
   set fOut : Time → ℝ≥0∞ := fun T => ∫⁻ p : UnifiedSpace H R, gOut T p.2 ∂unifiedMeasure
   have hfOut_lr : longRun fOut ≤ ENNReal.ofReal rOut := by
@@ -976,7 +977,7 @@ theorem unifiedTightSolution_longRun_missed_le [pop : WorldPrior ℝ] [TimingSup
         ≤ ∫⁻ p, (2 * (unifiedWorld dep p).accruedOutputs
               (fun r k => if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0) T
             + (unifiedWorld dep p).accruedOutputs
-              (fun r k => (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
+              (fun r k => (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞)) T
             + ENNReal.ofReal drift * gOut T p.2 + ENNReal.ofReal C_lat) ∂unifiedMeasure :=
             lintegral_mono (hpt T hT)
       _ = 2 * fMute T + fDisc T + ENNReal.ofReal drift * fOut T + ENNReal.ofReal C_lat := by
@@ -2307,7 +2308,7 @@ theorem unifiedTightSolution_edge_minRtt_ge_baseRtt (dep : Deployment H R) (look
 /-- **Deterministic high-RTT auto-mute (`unifiedTightSolution_plays_none_of_baseRtt_gt`):**
 whenever a remote speaker's link has `2 * tp.syncBudget < tightRttFloor dep p knobs (dep.host r)`,
 `unifiedTightSolution` deterministically outputs `plays r k = none` for EVERY output sample `k`
-(yielding ZERO sync, latency, tracking, roughness, and discontinuity cost on that high-RTT tail,
+(yielding ZERO sync, latency, tracking and roughness cost on that high-RTT tail,
 and ONLY `1 × rOut` missed samples instead of `2 × rOut`!). -/
 theorem unifiedTightSolution_plays_none_of_baseRtt_gt (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)

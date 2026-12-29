@@ -261,7 +261,7 @@ theorem rawTable_getD (g : ℕ) (s : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ 
 descent floor. The minimizing synchronization anchor can be kept. -/
 theorem score_table_sub_floor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (lv : Fin R → ℝ) (hs : 0 ≤ p.weights.sync) :
-    let pen := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    let pen := p.weights.missed * cfg.rate
     evalBayesErmScore cfg p s tgt lv - evalBayesErmScore cfg p t tgt lv =
       ∑ r, pen * ((s r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r)) 1 - (t r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r)) 1) := by
   intro pen
@@ -281,7 +281,7 @@ theorem score_table_sub [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedP
     (s t : Fin R → List ℝ) (lv : Fin R → ℝ) {i : Fin R → ℕ}
     (hi : ∀ r, lv r = gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat (i r) ∧
       i r ≤ max 1 p.knobs.latGrid) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync) :
-    let pen := p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    let pen := p.weights.missed * cfg.rate
     evalBayesErmScore cfg p s tgt lv - evalBayesErmScore cfg p t tgt lv =
       ∑ r, pen * ((s r).getD (i r) 1 - (t r).getD (i r) 1) := by
   have hf (r : Fin R) : gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (lv r) = i r := by
@@ -350,7 +350,7 @@ theorem projectedScore_submodular [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
     D (x ⊓ y) + D (x ⊔ y) ≤ D x + D y := by
   intro P D
   let w := p.weights
-  let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  let pen := w.missed * cfg.rate
   let f := fun r z => w.latency * z + w.tracking * (z - tgt)^2 +
     pen * (q r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat z) 1
   have parts (z) (hz : z ∈ gridCommands p R) :
@@ -459,7 +459,7 @@ def intervalChange (before after : AlgSpeakerStats ℝ) (i j : ℕ) : ℝ :=
     (observedMiss before i - observedMiss before j)
 
 def gridPenalty (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) : ℝ :=
-  p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  p.weights.missed * cfg.rate
 
 private theorem score_gap_change [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ)
     (s t : Fin R → List ℝ) (x y : Fin R → ℝ) {i j : Fin R → ℕ}
@@ -815,7 +815,7 @@ private theorem waitingTotal_compare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) 
   obtain ⟨i,hi⟩ := hx
   obtain ⟨j,hj⟩ := hy
   let w := p.weights
-  let b := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+  let b := w.missed * cfg.rate
   let f := fun r (d : WaitingSample ℝ) =>
     (w.latency*x r + w.tracking*(x r-d.target)^2 + b*(d.rows.getD r.val []).getD (i r) 1) -
     (w.latency*y r + w.tracking*(y r-d.target)^2 + b*(d.rows.getD r.val []).getD (j r) 1)
@@ -1017,12 +1017,6 @@ def fractionalRisk [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams
   let w := Renewal.reportWeight p st.total
   w * observedMiss st j + (1-w) * modelFraction cfg p edges r st j
 
-/-- Fractional counterpart of the linked mass uses the same report
-weight as the marginal miss estimate. -/
-def fractionalLinked [WorldPrior ℝ] (p : DerivedParams ℝ) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  let row := entryCounts p.knobs.latGrid st.total st.counts st.neighbors.1
-  Renewal.reportWeight p st.total * ((linkedBlocks st.total st.counts row j : ℝ) / st.total)
-
 private theorem risk_rounding [pop : WorldPrior ℝ] [TimingSupport pop]
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
     (r : Fin R) (st : AlgSpeakerStats ℝ) (hr : cfg.host r ≠ cfg.sender)
@@ -1030,11 +1024,9 @@ private theorem risk_rounding [pop : WorldPrior ℝ] [TimingSupport pop]
     {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let d := ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ)
     let q := fractionalRisk cfg p edges r st j
-    let a := fractionalLinked p st j
     let x := (speakerMissRisk cfg p edges r st).getD j 1
-    |x - q| ≤ st.total / (d*(d+1)) ∧
-      |(x - linkedShare cfg p r st j) - (q-a)| ≤ st.total / (d*(d+1)) := by
-  intro d q z x
+    |x - q| ≤ st.total / (d*(d+1)) := by
+  intro d q x
   let w := Renewal.reportWeight p st.total
   let n := (st.total : ℝ)
   let k := max 1 (forecastBlocks cfg p r st.total)
@@ -1061,20 +1053,6 @@ private theorem risk_rounding [pop : WorldPrior ℝ] [TimingSupport pop]
     rw [mul_div_cancel₀ _ hshare.ne']
     change (windowBadBlocks st j : ℝ)/d + _ = n/d * (windowBadBlocks st j / n) + _
     rw [div_mul_div_comm,mul_comm d, mul_div_mul_left _ _ hn'.ne']
-  let row := entryCounts p.knobs.latGrid st.total st.counts st.neighbors.1
-  let u := (linkedBlocks st.total st.counts row j : ℝ) / n
-  have hu : 0 ≤ u := div_nonneg (Nat.cast_nonneg _) hn'.le
-  have hua : u ≤ a := by
-    apply div_le_div_of_nonneg_right _ hn'.le
-    apply Nat.cast_le.mpr
-    refine (le_trans ((le_min_iff.mp (linkedBlocks_le _ _ _ _ hj)).1) ?_)
-    rw [reportPrefix_eq]
-    unfold windowBadBlocks
-    omega
-  have hl : linkedShare cfg p r st j = n/d*u := by
-    unfold u
-    rw [div_mul_div_comm,mul_comm d,mul_div_mul_left _ _ hn'.ne']
-    rfl
   have hc (v : ℝ) (h : v ∈ Set.Icc (0 : ℝ) 1) :
       |(n/d-w)*(v-b)| ≤ n/(d*(d+1)) := by
     rw [abs_mul,abs_of_nonneg hw.1]
@@ -1082,17 +1060,12 @@ private theorem risk_rounding [pop : WorldPrior ℝ] [TimingSupport pop]
       ⟨(sub_le_self _ hb.1).trans h.2,(sub_le_self _ h.1).trans hb.2⟩)).trans hw.2
   have he' : x = n/d*a + (1-n/d)*b := he
   have hq : q = w*a + (1-w)*b := rfl
-  have hz : z = w*u := rfl
-  rw [he',hq,hl,hz]
-  constructor
-  · convert hc a ha using 2
-    ring
-  · convert hc (a-u) ⟨sub_nonneg.mpr hua,(sub_le_self _ hu).trans ha.2⟩ using 2
-    ring
+  rw [he',hq]
+  convert hc a ha using 2
+  ring
 
-/-- The effect of rounding on one sender deadline, including the
-cost of entering silence. It is separate from forecast bias and
-from the price of applying a different command to the receiver. -/
+/-- The effect of rounding on one sender deadline, separate from
+forecast bias and the cost of changing the receiver command. -/
 theorem forecast_rounding_price [pop : WorldPrior ℝ] [TimingSupport pop]
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
     (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (hr : cfg.host r ≠ cfg.sender)
@@ -1100,18 +1073,16 @@ theorem forecast_rounding_price [pop : WorldPrior ℝ] [TimingSupport pop]
     {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     let d := ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ)
     let q := fractionalRisk cfg p edges r st j
-    let f := entryFactor (gridShare cfg p tgt j) (breakPriceShare cfg p) q (fractionalLinked p st j)
+    let f := q * gridShare cfg p tgt j
     gridPenalty cfg p * |(speakerMissFactor cfg p edges tgt r st).getD j 1 - f| ≤
       gridPenalty cfg p * (st.total / (d*(d+1))) := by
   intro d q f
-  obtain ⟨he,hl⟩ := risk_rounding cfg p edges r st hr hd hn hj
-  have hf {x y a z : ℝ} := entryFactor_sub_bound (b := gridShare cfg p tgt j)
-    (q := x) (x := y) (a := a) (z := z) (missPriceShare_bounds ..).1
-    (breakPriceShare_bounds cfg p).1 (missPriceShare_sum cfg p tgt _) ((abs_nonneg _).trans he)
+  have he := risk_rounding cfg p edges r st hr hd hn hj
+  have hb : gridShare cfg p tgt j ∈ Set.Icc (0 : ℝ) 1 := missPriceShare_bounds ..
   rw [speakerMissFactor_eq cfg p edges tgt r st hj]
-  exact mul_le_mul_of_nonneg_left (abs_sub_le_iff.mpr
-    ⟨hf (abs_sub_le_iff.mp he).1 (abs_sub_le_iff.mp hl).1,
-     hf (abs_sub_le_iff.mp he).2 (abs_sub_le_iff.mp hl).2⟩) hp
+  unfold f
+  rw [← sub_mul, abs_mul, abs_of_nonneg hb.1]
+  exact mul_le_mul_of_nonneg_left ((mul_le_of_le_one_right (abs_nonneg _) hb.2).trans he) hp
 
 section ReportRounding
 
@@ -1125,8 +1096,7 @@ def fractionalRow (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (r : Fin R) (st : AlgSpeakerStats ℝ) : List ℝ :=
   if cfg.host r = cfg.sender ∨ st.total = 0 then speakerMissFactor cfg p edges tgt r st
   else (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
-    entryFactor (gridShare cfg p tgt j) (breakPriceShare cfg p)
-      (fractionalRisk cfg p edges r st j) (fractionalLinked p st j)
+    fractionalRisk cfg p edges r st j * gridShare cfg p tgt j
 
 private theorem row_error (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
     (r : Fin R) (st : AlgSpeakerStats ℝ) (hd : 0 < p.knobs.ermRoundDur)
@@ -1147,54 +1117,6 @@ private theorem row_error (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
   rw [List.getElem?_eq_getElem (by simpa using Nat.lt_succ_of_le hj), Option.getD_some,
     List.getElem_map, List.getElem_range]
   exact forecast_rounding_price cfg p edges tgt r st hr hd (Nat.pos_of_ne_zero hn) hp hj
-
-/-- Reprice the same deadlines with the same marginal miss forecast.
-No other statistic or control parameter changes. -/
-def completedRow (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
-    (r : Fin R) (s : AlgSpeakerStats ℝ) (w : List ℕ) : List ℝ :=
-  priceEntries cfg p tgt (linkedShare cfg p r {s with neighbors := (Receipts.restore s.neighbors.1 w, none)})
-    (speakerMissRisk cfg p edges r s)
-
-omit [TimingSupport pop] in
-private theorem row_pair_credit (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
-    (r : Fin R) (s : AlgSpeakerStats ℝ) (w : List ℕ)
-    (hm : 0 ≤ p.weights.missed * cfg.rate)
-    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
-    {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
-    let n := s.total + max 1 (forecastBlocks cfg p r s.total)
-    gridPenalty cfg p * ((speakerMissFactor cfg p edges tgt r s).getD j 1 -
-      (completedRow cfg p edges tgt r s w).getD j 1) ∈ Set.Icc (0 : ℝ)
-        (p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)) *
-          ((pairRoom p s j : ℕ) / (n : ℝ))) := by
-  intro n
-  let z := {s with neighbors := (Receipts.restore s.neighbors.1 w, none)}
-  let d := breakPriceShare cfg p
-  let u := ((pairRoom p s j : ℕ) : ℝ) / n
-  have ha : linkedShare cfg p r z j ∈ Set.Icc (linkedShare cfg p r s j)
-      (linkedShare cfg p r s j + u) := by
-    refine ⟨(linkedShare_change cfg p r s (Receipts.evidence s.neighbors.1 w j)).1,?_⟩
-    let m := s.total - (s.counts.take (j+1)).sum
-    let row := entryCounts p.knobs.latGrid s.total s.counts
-    let f := fun a => m - entryCeiling (row a) j
-    change (f z.neighbors.1 : ℝ) / n ≤ (f s.neighbors.1 : ℝ) / n +
-      ((min m (entryCeiling (row s.neighbors.1) j) : ℕ) : ℝ) / n
-    rw [← add_div,← Nat.cast_add]
-    refine div_le_div_of_nonneg_right (Nat.cast_le.mpr ?_) (Nat.cast_nonneg _)
-    unfold f
-    omega
-  have hq : j < (speakerMissRisk cfg p edges r s).length := by
-    rw [speakerMissRisk_eq,List.length_map,List.length_range]
-    exact Nat.lt_succ_of_le hj
-  rw [speakerMissFactor_eq cfg p edges tgt r s hj, completedRow, priceEntries_getD _ _ _ _ _ hq]
-  let q := (speakerMissRisk cfg p edges r s).getD j 1
-  let f (x : ℝ) := entryShare (gridShare cfg p tgt j) d q x
-  let M := forecastMissPrice cfg p
-  have he : f (linkedShare cfg p r s j) - f (linkedShare cfg p r z j) ∈ Set.Icc (0 : ℝ) (d*u) :=
-    entryShare_change (breakPriceShare_bounds cfg p).1 ha
-  have hM : 0 ≤ M := add_nonneg hm hd
-  change M * ((q * _ + f _) - (q * _ + f _)) ∈ _
-  rw [add_sub_add_left_eq_sub, ← breakPriceShare_scale cfg p hm hd, mul_assoc]
-  exact ⟨mul_nonneg hM he.1,mul_le_mul_of_nonneg_left he.2 hM⟩
 
 variable (old st : AlgState H R ℝ) (proposal : List (Fin R × ℝ))
 
@@ -1250,8 +1172,8 @@ theorem timerGain_error (ideal : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync)
     (bill ideal st.levels - bill ideal proposal) / ((max 1 R : ℕ) : ℝ) = _
   rw [← sub_div, sub_sub_sub_comm, diff, diff, ← sum_sub_distrib]
 
-/-- Every score term except the report-dependent miss and interruption
-prices cancels. The bound holds for the issued fractional levels and any
+/-- Every score term except the report-dependent miss
+price cancels. The bound holds for the issued fractional levels and any
 feasible alternative, including an adaptively selected one. -/
 theorem timerGain_rounding (hd : 0 < p.knobs.ermRoundDur)
     (hs : 0 ≤ p.weights.sync) (hp : 0 ≤ gridPenalty cfg p) :
@@ -1339,83 +1261,20 @@ theorem timerRounding_le (hp : 0 ≤ gridPenalty cfg p) :
   rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul, mul_comm]
   exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hu
 
-omit [TimingSupport pop] in
-/-- Completing the reports discounts both commands. Bound the
-signed change by the remaining entry price on the relevant side
-only. Even adversarial completions cancel in identical grid bins. -/
-theorem timerGain_pairs (w : Fin R → List ℕ) (issued : Bool)
-    (hs : 0 ≤ p.weights.sync) (hm : 0 ≤ p.weights.missed * cfg.rate)
-    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
-    let rows := fun r => completedRow cfg p st.edges st.lastTarget r (decisionStats p old st r) (w r)
-    let δ := timerGain cfg p old st proposal - gainAtRows cfg p old st proposal rows
-    (if issued then δ else -δ) ≤ timerPairSide cfg p old st proposal issued := by
-  intro rows
-  dsimp only
-  rw [timerGain_error _ _ _ _ _ _ hs]
-  unfold timerPairSide
-  dsimp only
-  rw [foldl_sum_finRange]
-  have h (r : Fin R) (lv : List (Fin R × ℝ)) := row_pair_credit cfg p st.edges st.lastTarget r
-    (decisionStats p old st r) (w r) hm hd (gridFloorIdx_bound p (assocGet lv r 0))
-  cases issued with
-  | false =>
-    rw [ite_eq_right (by decide), ← neg_div, ← sum_neg_distrib]
-    refine div_le_div_of_nonneg_right (sum_le_sum fun r _ => ?_) (Nat.cast_nonneg _)
-    split
-    next eq =>
-      rw [show (UnifiedWorldKernel.s0 : ℝ) = 0 from rfl] at eq
-      rw [beq_iff_eq.mp eq, sub_self, neg_zero]
-      exact le_rfl
-    rw [neg_sub]
-    exact (sub_le_self _ (h r st.levels).1).trans (h r proposal).2
-  | true =>
-    rw [ite_eq_left rfl]
-    refine div_le_div_of_nonneg_right (sum_le_sum fun r _ => ?_) (Nat.cast_nonneg _)
-    split
-    next eq =>
-      rw [show (UnifiedWorldKernel.s0 : ℝ) = 0 from rfl] at eq
-      rw [beq_iff_eq.mp eq, sub_self]
-      exact le_rfl
-    exact (sub_le_self _ (h r proposal).1).trans (h r st.levels).2
-
-omit [TimingSupport pop] in
-theorem timerPairSide_bounds (issued : Bool)
-    (hd : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
-    timerPairSide cfg p old st proposal issued ∈ Set.Icc (0 : ℝ)
-      (p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) := by
-  let b := p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
-  unfold timerPairSide
-  dsimp only
-  rw [foldl_sum_finRange]
-  have hr : 0 < ((max 1 R : ℕ) : ℝ) := Nat.cast_pos.mpr (by omega)
-  constructor
-  · refine div_nonneg (sum_nonneg fun r _ => ?_) hr.le
-    split
-    · exact le_rfl
-    exact mul_nonneg hd (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
-  apply (div_le_iff₀ hr).mpr
-  refine le_trans (b := ∑ _ : Fin R, b) (sum_le_sum fun r _ => ?_) ?_
-  · split
-    · exact hd
-    apply mul_le_of_le_one_right hd
-    apply div_le_one_of_le₀ _ (Nat.cast_nonneg _)
-    exact Nat.cast_le.mpr (((min_le_left ..).trans (Nat.sub_le ..)).trans (Nat.le_add_right ..))
-  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_comm]
-  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hd
-
 end ReportRounding
 
 /-- Price the sender's observations at exactly the same deadlines as its
 forecast. The raw fractions remain available for physical comparisons. -/
-def observedFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (i : ℕ) : ℝ :=
-  entryFactor (gridShare cfg p tgt i) (breakPriceShare cfg p) (observedMiss st i) (linkedShare cfg p r st i)
+def observedFactor (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (tgt : ℝ) (st : AlgSpeakerStats ℝ) (i : ℕ) : ℝ :=
+  observedMiss st i * gridShare cfg p tgt i
 
-private theorem pricedTable_getD [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) :
-    (priceEntries cfg p tgt (linkedShare cfg p r st) (rawTable p.knobs.latGrid st)).getD i 1 =
-      observedFactor cfg p tgt r st i := by
-  rw [priceEntries_getD _ _ _ _ _ (by simpa [rawTable] using Nat.lt_succ_of_le hi),
+omit [DecidableEq H] in
+private theorem pricedTable_getD (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (tgt : ℝ) (st : AlgSpeakerStats ℝ) {i : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) :
+    (priceMisses cfg p tgt (rawTable p.knobs.latGrid st)).getD i 1 =
+      observedFactor cfg p tgt st i := by
+  rw [priceMisses_getD _ _ _ _ (by simpa [rawTable] using Nat.lt_succ_of_le hi),
     rawTable_getD _ _ hi]
   rfl
 
@@ -1426,7 +1285,7 @@ private theorem two_endpoint_bound {u v w : ℝ} (hw : 0 ≤ w)
   rcases le_total u 0 with h | h <;> rcases le_total v 0 with k | k <;>
     simp only [max_eq_left, max_eq_right, h, k, zero_add, add_zero] <;> assumption
 
-/-- At each endpoint the run price can shrink its adverse change. When
+/-- The timing credit can only reduce the adverse change at each endpoint. When
 both endpoints hurt, their sum is controlled by the original bound on
 the interval of delays. Only one prior mass is needed. -/
 private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -1434,7 +1293,7 @@ private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
     (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat)
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
     let f := speakerMissFactor cfg p edges tgt r st
-    (observedFactor cfg p tgt r st i - observedFactor cfg p tgt r st j) -
+    (observedFactor cfg p tgt st i - observedFactor cfg p tgt st j) -
       (f.getD i 1 - f.getD j 1) ≤ priorShare cfg p r st := by
   intro f
   let q := speakerMissRisk cfg p edges r st
@@ -1449,16 +1308,15 @@ private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
   have hs : x i - x j ≤ q.getD i 1 - q.getD j 1 + w :=
     speakerMissRisk_difference cfg p edges r st hmax hi hj
   have hw : 0 ≤ w := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-  have hd := (breakPriceShare_bounds cfg p).1
-  have hc (k) (a b : ℝ) :=
-    entryFactor_sub_bound (b := gridShare cfg p tgt k) (q := a) (x := b)
-      (a := linkedShare cfg p r st k) (z := linkedShare cfg p r st k)
-      (missPriceShare_bounds cfg p tgt _).1 hd (missPriceShare_sum cfg p tgt _)
-      (le_max_left 0 (a-b)) (le_max_right ..) (by rw [sub_sub_sub_cancel_right]; exact le_max_right ..)
-  have hu' : observedFactor cfg p tgt r st i - f.getD i 1 ≤ max 0 (x i - q.getD i 1) := by
+  have hc (k) (a b : ℝ) : a * gridShare cfg p tgt k - b * gridShare cfg p tgt k ≤ max 0 (a-b) := by
+    have hm : gridShare cfg p tgt k ∈ Set.Icc (0 : ℝ) 1 := missPriceShare_bounds ..
+    rw [← sub_mul]
+    exact (mul_le_mul_of_nonneg_right (le_max_right _ _) hm.1).trans
+      (mul_le_of_le_one_right (le_max_left ..) hm.2)
+  have hu' : observedFactor cfg p tgt st i - f.getD i 1 ≤ max 0 (x i - q.getD i 1) := by
     rw [speakerMissFactor_eq cfg p edges tgt r st hi]
     exact hc i _ _
-  have hv' : f.getD j 1 - observedFactor cfg p tgt r st j ≤ max 0 (q.getD j 1 - x j) := by
+  have hv' : f.getD j 1 - observedFactor cfg p tgt st j ≤ max 0 (q.getD j 1 - x j) := by
     rw [speakerMissFactor_eq cfg p edges tgt r st hj]
     exact hc j _ _
   rw [sub_sub_sub_comm,sub_eq_add_neg (_ - _),neg_sub]
@@ -1471,7 +1329,7 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) (hp : 0 ≤ gridPenalty cfg p)
     {i j : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) (hj : j ≤ max 1 p.knobs.latGrid) :
-    let raw := priceEntries cfg p tgt (linkedShare cfg p r st) (rawTable p.knobs.latGrid st)
+    let raw := priceMisses cfg p tgt (rawTable p.knobs.latGrid st)
     let q := speakerMissFactor cfg p edges tgt r st
     let charge := intervalCharge cfg p raw q i j
     gridPenalty cfg p * ((raw.getD i 1 - raw.getD j 1) - (q.getD i 1 - q.getD j 1)) ≤ charge ∧
@@ -1480,24 +1338,18 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
   refine ⟨mul_le_mul_of_nonneg_left (le_max_right ..) hp,?_⟩
   change gridPenalty cfg p * max 0 ((raw.getD i 1 - raw.getD j 1) -
     (q.getD i 1 - q.getD j 1)) ≤ _
-  rw [pricedTable_getD cfg p tgt r st hi,pricedTable_getD cfg p tgt r st hj]
+  rw [pricedTable_getD cfg p tgt st hi,pricedTable_getD cfg p tgt st hj]
   unfold decisionPriorCharge
   split
   next hb =>
     let g := max 1 p.knobs.latGrid
     let f := gridShare cfg p tgt
-    have hx (k) : observedFactor cfg p tgt r st k = 0 := by
-      have hu : 0 ≤ min (gridShare cfg p tgt k) (breakPriceShare cfg p) :=
-        le_min (missPriceShare_bounds ..).1 (breakPriceShare_bounds cfg p).1
-      have hl := linkedShare_nonneg cfg p r st k
-      simp only [observedFactor,observedMiss,entryFactor_real]
-      rw [show (st.total : ℝ) = 0 by exact_mod_cast coldSyncBlocked_empty cfg p edges r st hb]
-      simp [max_eq_left (neg_nonpos.mpr hl),hu]
+    have hx (k) : observedFactor cfg p tgt st k = 0 := by
+      simp [observedFactor,observedMiss,coldSyncBlocked_empty cfg p edges r st hb]
     have he (k) (hk : k ≤ g) : q.getD k 1 = f k := by
       rw [speakerMissFactor_eq cfg p edges tgt r st hk,
         speakerMissRisk_getD_eq cfg p edges r st hk]
-      simp [speakerEmpProbAt,coldSyncBlocked_empty cfg p edges r st hb,modelMissRisk,hb,
-        entryFactor_real,f,mul_nonneg (le_max_left (0 : ℝ) _) (breakPriceShare_bounds cfg p).1]
+      simp [speakerEmpProbAt,coldSyncBlocked_empty cfg p edges r st hb,modelMissRisk,hb,f]
     have mono : Antitone f := gridShare_antitone cfg p tgt hmax
     rw [hx,hx,he i hi,he j hj,sub_self,zero_sub,neg_sub]
     exact mul_le_mul_of_nonneg_left (max_le (sub_nonneg.mpr (mono (Nat.zero_le g)))
@@ -1513,11 +1365,11 @@ the actual range of their timing credit. The score excludes playout roughness. -
 theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
-    (hp : 0 ≤ p.weights.missed * cfg.rate + p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    (hp : 0 ≤ p.weights.missed * cfg.rate) :
     let g := max 1 p.knobs.latGrid
     let G := gridPoint g p.knobs.maxLat
     let w := p.weights
-    let pen := w.missed * cfg.rate + w.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))
+    let pen := w.missed * cfg.rate
     let q := fun r => speakerMissFactor cfg p edges tgt r (win r)
     let score := evalBayesErmScore cfg p q tgt
     let chosen := chooseLevelsGrid cfg p edges tgt win prev
@@ -1525,8 +1377,8 @@ theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSuppor
     let cost := fun L a : ℝ => w.sync * (L - a)^2 + w.latency * L + w.tracking * (L - tgt)^2
     ∃ (i : Fin R → ℕ) (m : ℕ), (∀ r, chosen r = G (i r) ∧ i r ≤ g) ∧ m ≤ g ∧
       ∀ (j : Fin R → ℕ) (a : ℕ), (∀ r, j r ≤ g) → a ≤ g →
-        ∑ r, (cost (chosen r) (G m) + pen * observedFactor cfg p tgt r (win r) (i r)) ≤
-          (∑ r, (cost (G (j r)) (G a) + pen * observedFactor cfg p tgt r (win r) (j r))) +
+        ∑ r, (cost (chosen r) (G m) + pen * observedFactor cfg p tgt (win r) (i r)) ≤
+          (∑ r, (cost (G (j r)) (G a) + pen * observedFactor cfg p tgt (win r) (j r))) +
           (score chosen - score best) + ∑ r, decisionPriorCharge cfg p edges tgt r (win r) := by
   intro g G w pen q score chosen best cost
   obtain ⟨i, hi⟩ := chooseLevelsGrid_grid_mem cfg p edges tgt win prev hs
@@ -1538,16 +1390,16 @@ theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSuppor
   have hchosen : score chosen = ∑ r, (x r + pen * (q r).getD (i r) 1) := heq
   have hbest : score best ≤ ∑ r, (y r + pen * (q r).getD (j r) 1) :=
     chooseBayesErm_le_any_grid cfg p edges tgt win ha hj hmax hs
-  have hshift : (∑ r, (x r + pen * observedFactor cfg p tgt r (win r) (i r))) -
-      (∑ r, (y r + pen * observedFactor cfg p tgt r (win r) (j r))) ≤
+  have hshift : (∑ r, (x r + pen * observedFactor cfg p tgt (win r) (i r))) -
+      (∑ r, (y r + pen * observedFactor cfg p tgt (win r) (j r))) ≤
       (∑ r, (x r + pen * (q r).getD (i r) 1)) -
       (∑ r, (y r + pen * (q r).getD (j r) 1)) + ∑ r, decisionPriorCharge cfg p edges tgt r (win r) := by
     rw [← Finset.sum_sub_distrib, ← Finset.sum_sub_distrib, ← Finset.sum_add_distrib]
     refine Finset.sum_le_sum fun r _ => ?_
     have h := intervalCharge_bounds cfg p edges tgt r (win r) hmax hp (hi r).2 (hj r)
     have hpen := h.1.trans h.2
-    rw [pricedTable_getD cfg p tgt r (win r) (hi r).2, pricedTable_getD cfg p tgt r (win r) (hj r)] at hpen
-    change pen * ((observedFactor cfg p tgt r (win r) (i r) - observedFactor cfg p tgt r (win r) (j r)) -
+    rw [pricedTable_getD cfg p tgt (win r) (hi r).2, pricedTable_getD cfg p tgt (win r) (hj r)] at hpen
+    change pen * ((observedFactor cfg p tgt (win r) (i r) - observedFactor cfg p tgt (win r) (j r)) -
       ((q r).getD (i r) 1 - (q r).getD (j r) 1)) ≤ decisionPriorCharge cfg p edges tgt r (win r) at hpen
     linarith only [hpen]
   rw [← hchosen] at hshift
@@ -1559,7 +1411,7 @@ def decisionCharge [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
-  ∑ r, intervalCharge cfg p (priceEntries cfg p tgt (linkedShare cfg p r (win r)) (rawTable p.knobs.latGrid (win r)))
+  ∑ r, intervalCharge cfg p (priceMisses cfg p tgt (rawTable p.knobs.latGrid (win r)))
     (speakerMissFactor cfg p edges tgt r (win r)) (idx (x r)) (idx (y r))
 
 /-- Signed adjustment from the priced reports to the actual reported
@@ -1568,7 +1420,7 @@ def decisionTimingRestore [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     (win : Fin R → AlgSpeakerStats ℝ) (x y : Fin R → ℝ) : ℝ :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
   ∑ r, let raw := rawTable p.knobs.latGrid (win r)
-       intervalMovement cfg p (priceEntries cfg p tgt (linkedShare cfg p r (win r)) raw) raw (idx (x r)) (idx (y r))
+       intervalMovement cfg p (priceMisses cfg p tgt raw) raw (idx (x r)) (idx (y r))
 
 omit [DecidableEq H] in
 private theorem intervalMovement_split (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1636,7 +1488,7 @@ theorem decisionTerms_spec [population : WorldPrior ℝ] [TimingSupport populati
     rw [(hi r).1, (hj r).1, gridFloorIdx_gridPoint hmax (hi r).2,
       gridFloorIdx_gridPoint hmax (hj r).2]
     let raw := rawTable p.knobs.latGrid (win r)
-    refine (intervalMovement_split cfg p (q r) (priceEntries cfg p tgt (linkedShare cfg p r (win r)) raw) raw (i r) (j r)).trans_le ?_
+    refine (intervalMovement_split cfg p (q r) (priceMisses cfg p tgt raw) raw (i r) (j r)).trans_le ?_
     exact add_le_add (intervalCharge_bounds cfg p edges tgt r (win r) hmax hp (hi r).2 (hj r).2).1 le_rfl
 
 namespace FirstFill

@@ -479,7 +479,7 @@ fn invalid_and_duplicate_cli_options_are_rejected() {
         &["send", "--to", "127.0.0.1:9999", "--seconds", "-1"],
         &["send", "--to", "127.0.0.1:9999", "--level", "-5"],
         &["send", "--to", "127.0.0.1:9999", "--packet", "60000"],
-        &["send", "--to", "127.0.0.1:9999", "--gap-cost", "NaN"],
+        &["send", "--to", "127.0.0.1:9999", "--missed-cost", "NaN"],
         &["send", "--to", "127.0.0.1:9999", "--drift", "-1000000000"],
         &[
             "send",

@@ -6,12 +6,12 @@ public import Unisono.Solutions.Adaptive.CodedEvents
 import Unisono.Spec.Skips
 
 /-!
-# Interruptions forced by the frames available at a request
+# Misses forced by the frames available at a request
 
 Hold the incoming position and received frames fixed. Some callbacks
 cannot run continuously even with perfect timing information and the
-slowest permitted pace. Each such callback costs at least one break
-and one missed sample. Different policies can reach different buffers.
+slowest permitted pace. Each such callback forces at least one missed
+sample. Different policies can reach different buffers.
 -/
 @[expose] public noncomputable section
 
@@ -26,12 +26,9 @@ section Path
 
 /-- The first noncontinuous step starting in play always pays the
 sample charge on the *next* output, even for a jump without a mute. -/
-private theorem break_bill {f : ℕ → Option ℝ} {k : ℕ} {x : ℝ} (hx : f k = some x)
+private theorem miss_after_gap {f : ℕ → Option ℝ} {k : ℕ} {x : ℝ} (hx : f k = some x)
     (h : ¬ PlaysContinuously f k) :
-    1 ≤ discontinuityAt f k ∧ 1 ≤ missedAt f (k+1) := by
-  constructor
-  · unfold discontinuityAt
-    rw [ite_eq_left ⟨by rw [hx]; rfl, h⟩]
+    1 ≤ missedAt f (k+1) := by
   cases hy : f (k+1) with
   | none => exact (Unisono.Spec.missedAt_of_none hy).ge
   | some y =>
@@ -62,7 +59,7 @@ theorem forced {u x : ℝ} {la n bs i : ℕ} {held : ℕ → Bool} {f : ℕ → 
       y < z → z < y+2 → |z-y-1| ≤ u)
     (available : ∀ j < n, ∀ z, f (i+j+1) = some z →
       ∀ edge : ℕ, |(edge : ℝ) - z| < la → held edge) :
-    ∃ j < n, 1 ≤ discontinuityAt f (i+j) ∧ 1 ≤ missedAt f (i+j+1) := by
+    ∃ j < n, 1 ≤ missedAt f (i+j+1) := by
   obtain ⟨edge,hstart,hfinish,hmiss⟩ := absent hw
   have ha : (1 : ℝ) ≤ la := by exact_mod_cast (show 1 ≤ la from hl)
   by_contra h
@@ -73,7 +70,7 @@ theorem forced {u x : ℝ} {la n bs i : ℕ} {held : ℕ → Bool} {f : ℕ → 
     | succ j ih =>
       obtain ⟨y,hy,hlo,hhi⟩ := ih (Nat.le_of_succ_le hj)
       have cont : PlaysContinuously f (i+j) :=
-        Classical.byContradiction fun he => h ⟨j,hj,break_bill hy he⟩
+        Classical.byContradiction fun he => h ⟨j,hj,miss_after_gap hy he⟩
       obtain ⟨y',z,hy',hz,hlt,hup⟩ := cont
       obtain rfl := Option.some.inj (hy'.symm.trans hy)
       have pace := (abs_le.mp (step j hj _ _ hy hz hlt hup)).1
@@ -107,7 +104,7 @@ def blocks : Finset ℕ := (range K).filter (blocked σ w la r u bs K)
 
 private theorem witness (hs : σ.WithinStep w la u) {i : ℕ}
     (h : blocked σ w la r u bs K i) :
-    ∃ k, k+1 < K ∧ 1 ≤ discontinuityAt (play) k ∧ 1 ≤ missedAt (play) (k+1) ∧
+    ∃ k, k+1 < K ∧ 1 ≤ missedAt (play) (k+1) ∧
       ∃ b, (d).first b = i+1 ∧ k+1 ∈ (d).block b ∧ ¬callbackClosed (d) (k+1) := by
   obtain ⟨b,q,x,hb,hK,ht,hx,hq,he,hw⟩ := h
   let n := (d).first (b+1) - (i+1)
@@ -124,9 +121,9 @@ private theorem witness (hs : σ.WithinStep w la u) {i : ℕ}
     have eq' := asked_step_eq σ w la hq' he' hq he
     subst q'
     exact decide_eq_true (hg edge hedge)
-  obtain ⟨j,hj,hd,hm⟩ := forced la.pos hw hx (fun j _ => hs r (i+j)) ha
+  obtain ⟨j,hj,hm⟩ := forced la.pos hw hx (fun j _ => hs r (i+j)) ha
   have hmj := mem j hj
-  refine ⟨i+j, ((mem_block_iff ..).mp hmj).2.trans_le hK,hd,hm,b,hb,hmj,?_⟩
+  refine ⟨i+j, ((mem_block_iff ..).mp hmj).2.trans_le hK,hm,b,hb,hmj,?_⟩
   have hk := (d).mem_blockOf (i+j+1)
   have eq : (d).blockOf (i+j+1) = b :=
     le_antisymm (block_le hk hmj le_rfl) (block_le hmj hk le_rfl)
@@ -139,60 +136,51 @@ private theorem witness (hs : σ.WithinStep w la u) {i : ℕ}
 def late (dev : PlaybackDevice) (K : ℕ) : ℕ :=
   ∑ k ∈ range K, if callbackClosed dev k then 1 else 0
 
-/-- Distinct callbacks charge distinct transitions, even when a break
-in the first slot is booked at the preceding callback's last sample. -/
+/-- Distinct timely callbacks witness distinct misses. -/
 theorem counts (hs : σ.WithinStep w la u) :
-    late (d) K + (blocks σ w la r u bs K).card ≤ ∑ k ∈ range K, missedAt (play) k ∧
-    (blocks σ w la r u bs K).card ≤ ∑ k ∈ range K, discontinuityAt (play) k := by
+    late (d) K + (blocks σ w la r u bs K).card ≤ ∑ k ∈ range K, missedAt (play) k := by
   let I := blocks σ w la r u bs K
   have hex (i) (h : i ∈ I) := witness σ w la r u bs K hs (mem_filter.mp h).2
   choose! j hj using hex
   have inj : Set.InjOn j I := by
     intro i hi i' hi' heq
-    obtain ⟨b,hb,h,_⟩ := (hj i hi).2.2.2
-    obtain ⟨b',hb',h',_⟩ := (hj i' hi').2.2.2
+    obtain ⟨b,hb,h,_⟩ := (hj i hi).2.2
+    obtain ⟨b',hb',h',_⟩ := (hj i' hi').2.2
     rw [heq] at h
     have eq : b = b' := le_antisymm (block_le h h' le_rfl) (block_le h' h le_rfl)
     subst b'
     omega
   have h1 : I.card = ∑ _ ∈ I, (1 : ℕ) := by simp
   rw [show blocks σ w la r u bs K = I from rfl, h1]
-  constructor
-  · let openMiss (k : ℕ) := if callbackClosed (d) k then 0 else missedAt (play) k
-    have splitBill : late (d) K + ∑ k ∈ range K, openMiss k = ∑ k ∈ range K, missedAt (play) k := by
-      rw [late, ← sum_add_distrib]
-      refine sum_congr rfl fun k _ => ?_
-      unfold openMiss
-      split
-      · rename_i h
-        rw [Unisono.Spec.missedAt_of_none (callbackClosed_none la σ w r k h),add_zero]
-      exact zero_add _
-    refine (Nat.add_le_add_left ?_ _).trans_eq splitBill
-    refine sum_le_sum_of_injOn (fun i => j i + 1)
-      (fun _ hi _ hi' he => inj hi hi' (Nat.succ.inj he)) ?_ ?_ (fun _ _ _ => Nat.zero_le _)
-    · intro k hk
-      obtain ⟨i,hi,rfl⟩ := mem_image.mp hk
-      exact mem_range.mpr (hj i hi).1
-    intro i hi
-    obtain ⟨_,_,_,ho⟩ := (hj i hi).2.2.2
-    rw [show openMiss (j i + 1) = missedAt (play) (j i + 1) from ite_eq_right ho]
-    exact (hj i hi).2.2.1
-  refine sum_le_sum_of_injOn j inj ?_ (fun i hi => (hj i hi).2.1)
-    (fun _ _ _ => Nat.zero_le _)
-  intro k hk
-  obtain ⟨i,hi,rfl⟩ := mem_image.mp hk
-  exact mem_range.mpr (Nat.lt_of_succ_lt (hj i hi).1)
+  let openMiss (k : ℕ) := if callbackClosed (d) k then 0 else missedAt (play) k
+  have splitBill : late (d) K + ∑ k ∈ range K, openMiss k = ∑ k ∈ range K, missedAt (play) k := by
+    rw [late, ← sum_add_distrib]
+    refine sum_congr rfl fun k _ => ?_
+    unfold openMiss
+    split
+    · rename_i h
+      rw [Unisono.Spec.missedAt_of_none (callbackClosed_none la σ w r k h),add_zero]
+    exact zero_add _
+  refine (Nat.add_le_add_left ?_ _).trans_eq splitBill
+  refine sum_le_sum_of_injOn (fun i => j i + 1)
+    (fun _ hi _ hi' he => inj hi hi' (Nat.succ.inj he)) ?_ ?_ (fun _ _ _ => Nat.zero_le _)
+  · intro k hk
+    obtain ⟨i,hi,rfl⟩ := mem_image.mp hk
+    exact mem_range.mpr (hj i hi).1
+  intro i hi
+  obtain ⟨_,_,_,ho⟩ := (hj i hi).2.2
+  rw [show openMiss (j i + 1) = missedAt (play) (j i + 1) from ite_eq_right ho]
+  exact (hj i hi).2.1
 
 theorem bill_le (c : Weights) (hs : σ.WithinStep w la u) :
-    bufferBill (c.missed : ℝ) c.discontinuities (late (d) K) (blocks σ w la r u bs K).card ≤
-      Gap.bill K c.missed c.discontinuities (play) := by
-  obtain ⟨hm,hd⟩ := counts σ w la r u bs K hs
+    bufferBill (c.missed : ℝ) (late (d) K) (blocks σ w la r u bs K).card ≤
+      Gap.bill K c.missed (play) := by
+  have hm := counts σ w la r u bs K hs
   change (c.missed : ℝ) * late (d) K +
-    ((c.missed : ℝ) + c.discontinuities) * (blocks σ w la r u bs K).card ≤ _
+    (c.missed : ℝ) * (blocks σ w la r u bs K).card ≤ _
   unfold Gap.bill
-  rw [add_mul, ← add_assoc, ← mul_add, ← Nat.cast_add, ← Nat.cast_sum, ← Nat.cast_sum]
-  exact add_le_add (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hm) c.missed.coe_nonneg)
-    (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hd) c.discontinuities.coe_nonneg)
+  rw [← mul_add, ← Nat.cast_add, ← Nat.cast_sum]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hm) c.missed.coe_nonneg
 
 end Path
 
@@ -202,28 +190,27 @@ variable [pop : WorldPrior ℝ] [TimingSupport pop] {H : Type} {R : ℕ} [Decida
   {M : Type} (σ : CodedSolution H R M)
 local notation "W" => unifiedWorld dep
 
-/-- Combine overlapping lower bounds separately for each speaker.
-Late slots add to the misses, but the optimal callback bill can
-already charge for a break. Never add the two full bills. -/
+/-- Late slots and witnessed shortages on timely callbacks are disjoint. -/
 def reserve (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
     (let K := speakerSampleCount dep p r T
-     max (Gap.optimum c.missed c.discontinuities (callbackClosed (((W) p).speaker r)) K)
-       (bufferBill (c.missed : ℝ) c.discontinuities (late (((W) p).speaker r) K)
-         (blocks σ ((W) p) la r u (dep.devBlockSize none) K).card))
+     bufferBill (c.missed : ℝ) (late (((W) p).speaker r) K)
+       (blocks σ ((W) p) la r u (dep.devBlockSize none) K).card)
 
 theorem callback_le (T : Time) (p : UnifiedSpace H R) :
-    callbackValue dep c T p ≤ reserve dep la c u σ T p :=
-  mul_le_mul_right (sum_le_sum fun _ _ => ENNReal.ofReal_le_ofReal (le_max_left ..)) _
+    callbackValue dep c T p ≤ reserve dep la c u σ T p := by
+  refine mul_le_mul_right (sum_le_sum fun i _ => ENNReal.ofReal_le_ofReal ?_) _
+  refine le_add_of_le_of_nonneg ?_ (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))
+  change _ ≤ (c.missed : ℝ) * (late (((W) p).speaker i) (speakerSampleCount dep p i T) : ℝ)
+  unfold Gap.optimum Gap.occurrences late
+  simp only [Nat.cast_sum,Nat.cast_ite,Nat.cast_one,Nat.cast_zero,le_refl]
 
 theorem reserve_le (T : Time) (p : UnifiedSpace H R)
     (hs : σ.WithinStep ((W) p) la u) :
     reserve dep la c u σ T p ≤ serviceCost c ((W) p) (σ.plays ((W) p) la) T := by
   rw [serviceCost_eq]
-  refine mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal (max_le ?_ ?_)) _
-  · exact Gap.optimum_le_bill _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg
-      (callbackClosed_none la σ ((W) p) r)
-  exact bill_le σ ((W) p) la r u _ _ c hs
+  exact mul_le_mul_right (sum_le_sum fun r _ =>
+    ENNReal.ofReal_le_ofReal (bill_le σ ((W) p) la r u _ _ c hs)) _
 
 variable (L : ℝ≥0) (n : ℕ)
 
@@ -239,7 +226,6 @@ theorem floorPrice_le (hσ : UnifiedCompared dep la c u M σ) :
   filter_upwards [hσ.withinStep] with p hs
   refine min_le_min le_rfl (ENNReal.div_le_div_right ((reserve_le dep la c u σ n p hs).trans ?_) _)
   unfold World.accruedCost
-  rw [add_assoc (_ + _ + _ + _)]
   exact le_add_left le_rfl
 
 end Unisono.Solutions.Tight.Bellman.Buffer

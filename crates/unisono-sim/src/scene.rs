@@ -1779,7 +1779,6 @@ mod tests {
                 tracking: 1e4,
                 roughness: 1.0,
                 missed: 1.0,
-                discontinuities: 1.0,
             };
             let mut scene = Scene::new(cfg, &Generator::new(7));
             scene.run(TrueTime::from_seconds(5.7));
@@ -1814,7 +1813,6 @@ mod tests {
             clean_obj.roughness_per_s2
         );
         assert_eq!(clean_obj.missed_per_s, 0.0);
-        assert_eq!(clean_obj.discontinuities_per_s, 0.0);
 
         // 2. Uncalibrated 200 us DAC latency on speaker 1 shifts playback 1:1
         //    (RMS spread across 2 speakers = 200 / 2 = 100 us).
@@ -1865,10 +1863,6 @@ mod tests {
             report.missed_per_s > 400.0,
             "40 ms partition (~1920 frames over 2 s = ~960/s) must be caught as missed PCM, got {}",
             report.missed_per_s
-        );
-        assert!(
-            report.discontinuities_per_s > 0.0,
-            "partition must produce at least one discontinuity in decoded PCM"
         );
     }
 }

@@ -639,49 +639,6 @@ section Further
 
 open MeasureTheory Filter Topology
 
-/-! ## Discontinuities -/
-
-/-- A non-source output counts no discontinuity: a gap counts only at its
-start. -/
-theorem discontinuityAt_none (plays : ℕ → Option ℝ) {k : ℕ} (h : plays k = none) :
-    discontinuityAt plays k = 0 := by
-  simp [discontinuityAt, h]
-
-/-- The start of a gap counts one discontinuity. -/
-theorem discontinuityAt_gap_start (plays : ℕ → Option ℝ) {k : ℕ} {x : ℝ}
-    (hx : plays k = some x) (hnext : plays (k + 1) = none) : discontinuityAt plays k = 1 := by
-  have : ¬ PlaysContinuously plays k := by
-    rintro ⟨a, b, -, hb, -⟩
-    simp [hnext] at hb
-  simp [discontinuityAt, hx, this]
-
-/-- **A gap counts one discontinuity, however long it is.** -/
-theorem discontinuities_gap (plays : ℕ → Option ℝ) {k g : ℕ} {x : ℝ} (hx : plays k = some x)
-    (hg : 0 < g) (hgap : ∀ i, k < i → i ≤ k + g → plays i = none) :
-    ∑ i ∈ Finset.range (g + 1), discontinuityAt plays (k + i) = 1 := by
-  rw [Finset.sum_range_succ', Finset.sum_eq_zero fun i hi =>
-    discontinuityAt_none plays (hgap _ (by omega) (by simp at hi; omega))]
-  simpa using discontinuityAt_gap_start plays hx (hgap (k + 1) (by omega) (by omega))
-
-/-- **A jump counts one discontinuity**: a jump forward by two frames or
-more, or any jump back. -/
-theorem discontinuityAt_jump (plays : ℕ → Option ℝ) {k : ℕ} {x y : ℝ} (hx : plays k = some x)
-    (hy : plays (k + 1) = some y) (hjump : y ≤ x ∨ x + 2 ≤ y) :
-    discontinuityAt plays k = 1 := by
-  have : ¬ PlaysContinuously plays k := by
-    rintro ⟨a, b, ha, hb, hab, hba⟩
-    rw [hx, Option.some.injEq] at ha
-    rw [hy, Option.some.injEq] at hb
-    subst ha
-    subst hb
-    rcases hjump with h | h <;> linarith
-  simp [discontinuityAt, hx, this]
-
-/-- Continuous playback counts no discontinuity. -/
-theorem discontinuityAt_continues (plays : ℕ → Option ℝ) {k : ℕ}
-    (h : PlaysContinuously plays k) : discontinuityAt plays k = 0 := by
-  simp [discontinuityAt, h]
-
 /-! ## Roughness across a break -/
 
 /-- **Roughness across a break.** When the step from output sample `k` has

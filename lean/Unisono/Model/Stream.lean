@@ -21,10 +21,9 @@ Three statements that the rest of the model rests on.
 
 * A receiver misses the frame exactly when the level is below what the frame
   needs there (`margin_neg_iff`).
-* The group of receivers misses the frame exactly when the level is below
-  the largest need over the receivers (`group_misses_iff`). So the gaps and
-  the missed frames of the group depend on the level and on that largest
-  need, and on nothing else.
+* At least one receiver misses the frame exactly when the level is below
+  the largest need over the receivers (`group_misses_iff`). The Rust sender
+  uses this largest need to choose the level.
 * The squared timing errors of the receivers add up to their squared
   distances from their mean, which is what is heard as receivers being out
   of step with each other, plus the squared mean for each receiver, which is

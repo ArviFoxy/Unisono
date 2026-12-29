@@ -4,7 +4,7 @@
 
 [UnifiedWorld](lean/Unisono/Spec/Models/UnifiedWorld.lean) supplies one
 probability law for each known deployment. Evaluate estimation and control
-together on the six [objectives](lean/Unisono/Spec/Objectives.lean).
+together on the five [objectives](lean/Unisono/Spec/Objectives.lean).
 Propose changes to this specification for review if it misses an important
 physical effect. A theorem about an isolated component contributes to a
 streaming guarantee only when its hypotheses and conclusion connect to
@@ -41,6 +41,6 @@ full-prior guarantee, and a simulated estimate.
 
 Lower weighted cost is better. `UnifiedOptimalWithin` measures an additive
 gap against every admissible competitor under the same prior. Keep all
-six weights symbolic. Report unresolved terms and compare against a
+five weights symbolic. Report unresolved terms and compare against a
 strictly positive floor and silence before claiming a useful networked
 optimality guarantee.

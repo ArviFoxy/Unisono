@@ -4,7 +4,6 @@ public import Unisono.Bellman.Timing
 public import Unisono.Bellman.Preferences
 public import Unisono.Bellman.Switch
 public import Unisono.Bellman.CleanWindows
-public import Unisono.Bellman.Jump
 public import Unisono.Bellman.Retention
 public import Unisono.Bellman.ExperienceBound
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions

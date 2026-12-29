@@ -48,7 +48,7 @@ Follow these non-negotiable architectural invariants:
     etc.) to a concrete tuned value.
   - **WHY (read carefully and uphold this in every theorem and algorithm edit):**
     1. **Full symbolic error formula:** We want to see the **full symbolic expression of the error
-       bound as a function of all parameters and all 6 objective weights**, showing explicitly how
+       bound as a function of all parameters and all five objective weights**, showing explicitly how
        every knob and weight drives every error term (`O(1 / slopeGridHalf)`, `O(maxLat / latGrid)`,
        `O(maxLat / adaptTime)`, `O(u)`, `O(c_sync / c_missed)`, etc.).
     2. **No hidden trade-offs or overfitting:** Hardcoded magic constants (`10 s`, `120` grid steps,
@@ -77,7 +77,7 @@ Follow these non-negotiable architectural invariants:
   (`lean/UnifiedEval.lean`, built via `./tools/lean-build.sh unified-eval` and sharing
   `UnifiedWorldKernel` and `UnifiedBoundKernel` directly with formal proofs). Before writing
   new Lean proof modules or claiming progress, evaluate every term mechanically in physical
-  units across a parametric sweep of weight profiles (keeping all 6 weights `c : Weights`
+  units across a parametric sweep of weight profiles (keeping all five weights `c : Weights`
   100% parametric in all theorems — never hardcoding weights!): unit weights, realistic
   multi-room sync weights (e.g. 1 ms RMS sync ≈ 0.1% audio drop), low-latency live weights,
   and lip-sync tracking weights. Report per-objective `U / F`, `Sim_Blind / Sim_Oracle`,

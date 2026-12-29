@@ -9,7 +9,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightSyncInv
 
 Keep every other field of the sender's prescription fixed. Compare
 complete continuations, so an admission can affect later observations,
-interruptions and restarts as well as the timing of a played sample.
+missed samples and restarts as well as the timing of a played sample.
 -/
 @[expose] public noncomputable section
 
@@ -624,7 +624,7 @@ theorem price_sub_le_switchError (π τ : Policy dep la c kn)
 /-- Exposure converts a per-speaker-second price into a contribution
 to the horizon average. Limit forecast confidence to the missed-output
 price over that exposure. This only limits the approximation in the proof.
-The decision and the six realized costs retain their original prices. -/
+The decision and the five realized costs retain their original prices. -/
 def admissionPrediction (exposure : ℝ≥0) (τ : Policy dep la c kn)
     (p : UnifiedSpace H R) : ℝ :=
   if τ.val dep.sender (viewAt p) = (livePolicy).val dep.sender (viewAt p) then 0
@@ -707,7 +707,7 @@ def outsideGain (g z : ℝ) : ℝ := if z ≤ 0 then 0 else max 0 (z - g)
 
 /-- At each posterior, charge the proxy's worst regret and then
 only savings beyond its upper endpoint. The posterior z may include
-all subsequent actions, unobserved peers, breaks and restarts. -/
+all subsequent actions, unobserved peers, missed samples and restarts. -/
 theorem admissionPrediction_error (exposure : ℝ≥0) (τ : Policy dep la c kn)
     (p : UnifiedSpace H R) (z : ℝ) :
     let g := admissionProxyGain dep la c hk r b exposure τ p
@@ -972,9 +972,9 @@ theorem admissionResidual_rate (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
         (mul_le_mul_left (admissionExposure_sum (count j) α) _) _))
   · exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
 
-/-- All six prices accrue on complete networked continuations. The
-receiver's missed samples, breaks and smooth roughness enter once.
-Use the cheaper transfer from sender reports or receiver commands.
+/-- All five prices accrue on complete networked continuations. The
+receiver's missed samples and smooth roughness enter once. The
+command forecast accounts for the receiver's service cost.
 The remaining optimizations and posterior errors still need bounds. -/
 theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
@@ -990,23 +990,6 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
       (add_le_add le_rfl (commandServiceRate_eq dep la c hk).ge)))
   exact limsup_le_limsup (Eventually.of_forall fun j =>
     residual_le_admission dep la c hk l j (pick j) (exposure l j))
-
-/-- Use the cheaper comparison for each speaker on each realized
-prefix before integrating. Both charge the actions taken by the same
-receiver. Neither comparison changes its information or behavior. -/
-theorem excess_le_issued {M : Type} {τ : CodedSolution H R M}
-    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
-    (pick : ℕ → ℕ → Fin R) (exposure : ℝ≥0 → ℕ → ℕ → ℝ≥0) :
-    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
-      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-    liminf (fun l => limsup (fun j =>
-      admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        issuedServiceRate dep la c hk)) atTop := by
-  exact (excess_le_admission dep la c hk hτ pick exposure).trans (liminf_le_liminf
-    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
-      ((commandServiceRate_eq dep la c hk).le.trans
-        (issuedServiceRate_bounds dep la c hk).1))))
 
 /-- Keep the posterior error outside the timing proxy, the remaining
 sender choices and all unsettled receiver costs. The cap is applied

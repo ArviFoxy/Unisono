@@ -92,48 +92,14 @@ private theorem jump_paid {k : ℕ} {x y : ℝ} (hx : f k = some x) (hy : f (k+1
 variable {s : ℝ} (hs : 0 ≤ s) (hpos : ∀ k x, f k = some x → 0 ≤ x)
   (hstep : ∀ k x y, f k = some x → f (k+1) = some y → x < y → y < x+2 → x+s ≤ y)
 
-/-- A break is billed at the last played sample, even if silence lasts
-through the end of the prefix. -/
-def breaksBefore (k : ℕ) : ℕ := ∑ i ∈ Finset.range k, discontinuityAt f i
-
-private theorem pays_break {k : ℕ} {x : ℝ} (hx : f k = some x) (hc : ¬ PlaysContinuously f k) :
-    discontinuityAt f k = 1 :=
-  ite_eq_left ⟨by rw [hx]; rfl, hc⟩
-
-/-- Total cost that can be charged to misses and breaks, in units
-of a missed sample. The price for a break may be fractional. -/
-def interruptionUnits (e : ℝ) (K : ℕ) : ℝ :=
-  missedBefore f K + e * breaksBefore f K
-
-/-- The unit price covers a replay, an interior mute, and the two
-interrupted steps plus the fractional frame at the start of a gap. -/
-theorem crossingUnitLoss_bounds {e : ℝ} (hs : 0 ≤ s) (he : e ∈ Set.Icc (0 : ℝ) s) :
-    let L := crossingUnitLoss s e
-    1 ≤ L ∧ s ≤ L ∧ 1 + 2*s ≤ L * (1+e) ∧ L ≤ crossingLoss s := by
-  have hp := add_pos_of_pos_of_nonneg zero_lt_one he.1
-  have h : 1 + 2*s ≤ crossingUnitLoss s e * (1+e) := by
-    rw [two_mul]
-    exact (div_le_iff₀ hp).mp (le_max_right ..)
-  have h₁ : 1 ≤ crossingUnitLoss s e := by
-    apply le_of_mul_le_mul_right _ hp
-    linarith only [h, hs, he.2]
-  refine ⟨h₁, le_max_left .., h, max_le ?_ ((div_le_iff₀ hp).mpr ?_)⟩
-  · change s ≤ 1 + (s+s)
-    linarith only [hs]
-  · exact le_mul_of_one_le_right (add_nonneg zero_le_one (add_nonneg hs hs))
-      (le_add_of_nonneg_right he.1)
-
 include hs hpos hstep in
-private theorem progress_step {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (k : ℕ) :
+private theorem progress_step (k : ℕ) :
     progress f k + s + reserve f s (k+1) ≤
-      progress f (k+1) + reserve f s k +
-        crossingUnitLoss s e * (missedAt f (k+1) + e * discontinuityAt f k) := by
-  obtain ⟨h₁,hsL,hboth,_⟩ := crossingUnitLoss_bounds hs he
+      progress f (k+1) + reserve f s k + crossingLoss s * missedAt f (k+1) := by
+  have hboth : 1 + 2*s = crossingLoss s := by rw [two_mul]; rfl
+  have h₁ : 1 ≤ crossingLoss s := by linarith only [hs,hboth]
   have hm : 0 ≤ (missedAt f (k+1) : ℝ) := Nat.cast_nonneg _
-  have hpaid : (missedAt f (k+1) : ℝ) ≤
-      crossingUnitLoss s e * (missedAt f (k+1) + e * discontinuityAt f k) :=
-    (le_mul_of_one_le_left hm h₁).trans (mul_le_mul_of_nonneg_left
-      (le_add_of_nonneg_right (mul_nonneg he.1 (Nat.cast_nonneg _))) (zero_le_one.trans h₁))
+  have hpaid := le_mul_of_one_le_left hm h₁
   cases hy : f (k+1) with
   | none =>
     have hn : ¬ (0 ≤ k ∧ NewGround f k) := by
@@ -145,21 +111,11 @@ private theorem progress_step {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (k : �
       rw [maxPlayed_succ_none hy, lastPlayed_succ_none hy]
     have hp : progress f (k+1) = progress f k := by
       rw [progress, hb, newFrames_succ_of_not hn, ← progress]
-    rw [hp, missedAt_of_none hy, Nat.cast_one]
+    rw [hp, missedAt_of_none hy, Nat.cast_one, mul_one]
     simp only [reserve, hy, hb, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-    cases hx : f k with
-    | none =>
-      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-      linarith only [hsL,mul_nonneg (zero_le_one.trans h₁)
-        (mul_nonneg he.1 (Nat.cast_nonneg (α := ℝ) (discontinuityAt f k)))]
-    | some x =>
-      have hd := pays_break f hx (by
-        rintro ⟨_,_,_,hz,_⟩
-        rw [hy] at hz
-        contradiction)
-      rw [hd, Nat.cast_one, mul_one]
-      simp only [Option.isSome_some, ↓reduceIte]
-      linarith only [hboth, max_le zero_le_one (balance_le f k)]
+    cases f k <;> simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte]
+    · linarith only [hs,hboth]
+    · linarith only [hboth, max_le zero_le_one (balance_le f k)]
   | some y =>
     by_cases hc : PlaysContinuously f k
     · obtain ⟨x,z,hx,hz,h₂,h₃⟩ := hc
@@ -179,7 +135,6 @@ private theorem progress_step {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (k : �
     | some x =>
       have hj : (1 : ℝ) ≤ missedAt f (k+1) := by exact_mod_cast jump_paid f hx hy hc
       rw [max_eq_right ((max_le zero_le_one (balance_le f k)).trans hj)] at h
-      rw [pays_break f hx hc, Nat.cast_one, mul_one]
       simp only [reserve, hx, hy, Option.isSome_some, ↓reduceIte]
       linarith only [h,hs,hboth,mul_nonneg (sub_nonneg.mpr h₁) (sub_nonneg.mpr hj)]
 
@@ -203,18 +158,17 @@ private theorem consecutive_step (s L : ℝ) {k : ℕ} (h₀ : f k = none) (h₁
 
 include hs hpos hstep in
 private theorem progress_bound (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none)
-    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (k : ℕ) :
-    let L := crossingUnitLoss s e
-    s * k + reserve f s k + (L-s) * adjacentMisses gate (k+1) ≤
-      progress f k + L * (missedBefore f (k+1) + e * breaksBefore f k) := by
+    (k : ℕ) :
+    let L := crossingLoss s
+    s * k + reserve f s k + (1+s) * adjacentMisses gate (k+1) ≤
+      progress f k + L * missedBefore f (k+1) := by
   intro L
-  have hL : s ≤ L := (crossingUnitLoss_bounds hs he).2.1
+  have hL : s ≤ L := by change s ≤ 1 + (s+s); linarith only [hs]
   have hp := hs.trans hL
   induction k with
   | zero =>
     rw [adjacentMisses, Nat.cast_zero, mul_zero, mul_zero, add_zero, missedBefore_succ,
-      show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add,
-      show breaksBefore f 0 = 0 from Finset.sum_range_zero _, Nat.cast_zero, mul_zero, add_zero]
+      show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add]
     cases h : f 0 with
     | none =>
       rw [missedAt_of_none h]
@@ -227,69 +181,42 @@ private theorem progress_bound (gate : ℕ → Bool) (hg : ∀ k, gate k → f k
         Option.isSome_some, ↓reduceIte, Nat.cast_zero, zero_add]
       exact add_nonneg (sub_nonneg.mpr (Nat.floor_le hx)) hm
   | succ k ih =>
-    rw [Nat.cast_succ, missedBefore_succ f (k+1), adjacentMisses,
-      show breaksBefore f (k+1) = breaksBefore f k + discontinuityAt f k from
-        Finset.sum_range_succ _ _, Nat.cast_add, Nat.cast_add, Nat.cast_add]
+    rw [Nat.cast_succ, missedBefore_succ f (k+1), adjacentMisses, Nat.cast_add, Nat.cast_add]
     split
     next h =>
       obtain ⟨h₀,h₁⟩ := Bool.and_eq_true _ _ |>.mp h
       have ha := consecutive_step f s L (hg k h₀) (hg (k+1) h₁)
       rw [Nat.cast_one]
-      linarith only [ih,ha,mul_nonneg hp (mul_nonneg he.1
-        (Nat.cast_nonneg (α := ℝ) (discontinuityAt f k)))]
+      have hdiff : L-s = 1+s := by change 1+(s+s)-s = _; ring
+      rw [hdiff] at ha
+      linarith only [ih,ha]
     rw [Nat.cast_zero]
-    have ha := progress_step f hs hpos hstep he k
+    have ha := progress_step f hs hpos hstep k
     unfold L at *
     linarith only [ih,ha]
 
 include hs hpos hstep in
-/-- Breaks are counted at the last played output. They can finance the
-fractional restart reserve only once, even in a long sequence of mutes. -/
-theorem first_crossing_count_units (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none)
-    {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (K : ℕ) :
-    let L := crossingUnitLoss s e
-    s * ((K : ℝ)-1) + (L-s)*adjacentMisses gate K ≤ ((newFrames f 0 (K-1)).card : ℝ) +
-      L * interruptionUnits f e K + 1 := by
-  intro L
-  have hL : 0 ≤ L := hs.trans (crossingUnitLoss_bounds hs he).2.1
-  unfold interruptionUnits
+/-- One missed slot can interrupt two steps and lose a fractional
+frame. Consecutive forced misses cost at most one further step each. -/
+theorem first_crossing_count_forced (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none)
+    (K : ℕ) :
+    s * ((K : ℝ)-1) + (1+s)*adjacentMisses gate K ≤ ((newFrames f 0 (K-1)).card : ℝ) +
+      crossingLoss s * missedBefore f K + 1 := by
   cases K with
   | zero =>
     rw [adjacentMisses,Nat.cast_zero,mul_zero,add_zero,zero_sub,mul_neg,mul_one]
-    exact le_trans (neg_nonpos.mpr hs) (by have := he.1; positivity)
+    have hL : 0 ≤ crossingLoss s := by change 0 ≤ 1+(s+s); positivity
+    exact le_trans (neg_nonpos.mpr hs) (by positivity)
   | succ k =>
     rw [Nat.cast_succ,add_sub_cancel_right,Nat.succ_sub_one]
-    have h := progress_bound f hs hpos hstep gate hg he k
+    have h := progress_bound f hs hpos hstep gate hg k
     have hr : 0 ≤ reserve f s k := by
       unfold reserve
       split
       · exact le_rfl
       exact add_nonneg hs (le_max_left ..)
-    have hb : breaksBefore f k ≤ breaksBefore f (k+1) := by
-      unfold breaksBefore
-      rw [Finset.sum_range_succ]
-      exact Nat.le_add_right ..
-    have hd := mul_le_mul_of_nonneg_left
-      (mul_le_mul_of_nonneg_left (Nat.cast_le (α := ℝ) |>.mpr hb) he.1) hL
     dsimp only [progress] at h
-    unfold L at *
-    linarith only [h,hr,hd,balance_le f k]
-
-include hs hpos hstep in
-/-- With no money reserved from the break objective, a mute may
-interrupt two steps and discard one fractional frame. -/
-theorem first_crossing_count_forced (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none)
-    (K : ℕ) :
-    s * ((K : ℝ)-1) + (1+s)*adjacentMisses gate K ≤ ((newFrames f 0 (K-1)).card : ℝ) +
-      crossingLoss s * missedBefore f K + 1 := by
-  have h := first_crossing_count_units f hs hpos hstep gate hg (e := 0) ⟨le_rfl,hs⟩ K
-  have hL : crossingUnitLoss s 0 = crossingLoss s := by
-    change max s (crossingLoss s / (1+0)) = _
-    rw [add_zero, div_one, max_eq_right]
-    change s ≤ 1+(s+s)
-    linarith only [hs]
-  have hsub : crossingLoss s - s = 1+s := by change 1+(s+s)-s = _; ring
-  simpa only [hL, hsub, interruptionUnits, zero_mul, add_zero] using h
+    linarith only [h,hr,balance_le f k]
 
 include hs hpos hstep in
 theorem first_crossing_count (K : ℕ) :
@@ -449,7 +376,7 @@ theorem advanceBudget_round {b v : ℝ} (hv : 0 ≤ v) (hb : v ≤ b) (parts : �
 
 /-- The grid error applies to the complete family of retained offers
 at fixed z, uniformly in the topology, the actual deadlines and prices.
-Only the forced interruptions after the first usable frame cost anything
+Only the forced misses after the first usable frame cost anything
 on rounding up. -/
 theorem AdvancePlan.grid_loss {b : ℝ} (plan : AdvancePlan b) (B : Finset ℕ)
     (base offer : ℕ → ℝ) (cost forced early deficit z : ℝ) (he : early ≤ forced)
@@ -494,7 +421,7 @@ theorem weighted_nearbyMisses_early {v : ℝ} (plan : AdvancePlan v) (A : Finset
     simpa only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero] using h
 
 /-- Sum in output order, so a cluster of future deadlines can never
-charge a single interruption more than v, even through replays. -/
+charge a single missed sample more than v, even through replays. -/
 theorem weighted_nearbyMisses {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ) (K : ℕ) :
     ∑ n ∈ A, plan.share n * nearbyMisses f K (plan.span n) n ≤ v * missedBefore f K := by
   simpa using weighted_nearbyMisses_early f plan A K (fun _ => false) (by simp)
@@ -607,272 +534,33 @@ theorem missed_surplus_mono (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = 
   | false => rw [Bool.toNat_false]; omega
   | true => rw [missedAt_of_none (hg k h), Bool.toNat_true]; omega
 
-include hs hpos hstep in
-/-- Reserve s at the start of silence. The break pays for this reserve
-once, and the first played sample spends it. Replays pay for any
-backward motion separately. A forced silence costs only s here. -/
-private theorem restart_step (hs1 : s ≤ 1) (gate : ℕ → Bool)
-    (hg : ∀ k, gate k → f k = none) (k : ℕ) :
-    cursor f s k + s + (1-s) * (gate (k+1)).toNat ≤
-      cursor f s (k+1) + missedAt f (k+1) + s * discontinuityAt f k := by
-  have hd := mul_nonneg hs (Nat.cast_nonneg (α := ℝ) (discontinuityAt f k))
-  unfold cursor
-  cases hy : f (k+1) with
-  | none =>
-    have hb : (1-s) * ((gate (k+1)).toNat : ℝ) ≤ 1-s := by
-      cases gate (k+1) <;> simp [hs1]
-    rw [lastPlayed_succ_none hy, missedAt_of_none hy]
-    cases hx : f k with
-    | none =>
-      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, Nat.cast_one]
-      linarith only [hb,hd]
-    | some x =>
-      have hc : ¬ PlaysContinuously f k := by
-        rintro ⟨_,_,_,h,_⟩
-        rw [hy] at h
-        contradiction
-      rw [pays_break f hx hc]
-      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte, Nat.cast_one]
-      linarith only [hb]
-  | some y =>
-    have ng : gate (k+1) = false :=
-      Bool.eq_false_iff.mpr fun h => by rw [hg _ h] at hy; contradiction
-    rw [lastPlayed_succ_some hy, Option.getD_some, ng, Bool.toNat_false, Nat.cast_zero, mul_zero]
-    have hr := replay_paid f hy (hpos _ _ hy)
-    cases hx : f k with
-    | none =>
-      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte]
-      linarith only [hr,hd]
-    | some x =>
-      rw [lastPlayed_succ_some hx, Option.getD_some] at hr ⊢
-      simp only [Option.isSome_some, ↓reduceIte]
-      by_cases hc : PlaysContinuously f k
-      · obtain ⟨a,b,ha,hb,h₁,h₂⟩ := hc
-        rw [hx,Option.some.injEq] at ha
-        rw [hy,Option.some.injEq] at hb
-        subst a b
-        linarith only [hstep k x y hx hy h₁ h₂,hd,Nat.cast_nonneg (α := ℝ) (missedAt f (k+1))]
-      rw [pays_break f hx hc, Nat.cast_one]
-      linarith only [hr]
+/-- Lost crossings per missed sample at the minimum playback speed. -/
+def holeLoss (u : ℝ) : ℝ := crossingLoss (1-u)
+
+theorem step_le_holeLoss {u : ℝ} (hu : u < 1) : 1-u ≤ holeLoss u := by
+  change 1-u ≤ 1+(1-u+(1-u))
+  linarith only [hu]
+
+theorem holeLoss_pos {u : ℝ} (hu : u < 1) : 0 < holeLoss u :=
+  (sub_pos.mpr hu).trans_le (step_le_holeLoss hu)
 
 include hs hpos hstep in
-private theorem restart_prefix (hs1 : s ≤ 1) (gate : ℕ → Bool)
-    (hg : ∀ k, gate k → f k = none) (k : ℕ) :
-    s * k + (1-s) * (∑ i ∈ range (k+1), (gate i).toNat : ℕ) ≤
-      cursor f s k + missedBefore f (k+1) + s * breaksBefore f k := by
-  induction k with
-  | zero =>
-    rw [Nat.cast_zero, mul_zero, zero_add, sum_range_one, missedBefore_succ,
-      show missedBefore f 0 = 0 from sum_range_zero _, zero_add,
-      show breaksBefore f 0 = 0 from sum_range_zero _, Nat.cast_zero, mul_zero, add_zero]
-    cases h : f 0 with
-    | none =>
-      rw [missedAt_of_none h, Nat.cast_one]
-      have hb : (1-s) * ((gate 0).toNat : ℝ) ≤ 1-s := by
-        cases gate 0 <;> simp [hs1]
-      simp only [cursor,h,lastPlayed,Option.isSome_none,Bool.false_eq_true,↓reduceIte,
-        Option.getD_none, zero_sub]
-      linarith only [hb]
-    | some x =>
-      have ng : gate 0 = false := Bool.eq_false_iff.mpr fun h' => by rw [hg _ h'] at h; contradiction
-      simp only [cursor,lastPlayed_succ_some h,Option.getD_some,h,Option.isSome_some,↓reduceIte,
-        sub_zero,ng,Bool.toNat_false,Nat.cast_zero,mul_zero]
-      exact add_nonneg (hpos _ _ h) (Nat.cast_nonneg _)
-  | succ k ih =>
-    have he : breaksBefore f (k+1) = breaksBefore f k + discontinuityAt f k := sum_range_succ _ _
-    rw [Nat.cast_succ,sum_range_succ,missedBefore_succ f (k+1),he,Nat.cast_add,Nat.cast_add,Nat.cast_add]
-    linarith only [ih,restart_step f hs hpos hstep hs1 gate hg k]
-
-include hs hpos hstep in
-/-- A shortfall of available source can be paid for with missed
-samples or by interrupting playback. Neither can be reused across
-deadlines, so bound each deficit by the same total budget. -/
-theorem restartDeficit_le (hs1 : s ≤ 1) (gate : ℕ → Bool)
-    (hg : ∀ k, gate k → f k = none) {k K n : ℕ} (hk : k ≤ K) (h : maxPlayed f k < n) :
-    restartDeficit s n k (∑ i ∈ range k, (gate i).toNat) ≤
-      ((missedBefore f K - ∑ i ∈ range K, (gate i).toNat : ℕ) : ℝ) + s * breaksBefore f K := by
-  change max 0 (s * ((k : ℝ) - 1 - (∑ i ∈ range k, (gate i).toNat : ℕ)) - n) ≤ _
-  have hz := add_nonneg
-    (Nat.cast_nonneg (α := ℝ) (missedBefore f K - ∑ i ∈ range K, (gate i).toNat))
-    (mul_nonneg hs (Nat.cast_nonneg (α := ℝ) (breaksBefore f K)))
-  refine max_le hz ?_
-  cases k with
-  | zero =>
-    rw [Nat.cast_zero, sum_range_zero, Nat.cast_zero]
-    linarith only [hz,hs,Nat.cast_nonneg (α := ℝ) n]
-  | succ k =>
-    have hb : breaksBefore f k ≤ breaksBefore f K :=
-      sum_le_sum_of_subset (range_mono (Nat.le_of_succ_le hk))
-    have hpaid : missedBefore f (k+1) ≤
-        (missedBefore f K - ∑ i ∈ range K, (gate i).toNat) + ∑ i ∈ range (k+1), (gate i).toNat :=
-      Nat.sub_le_iff_le_add.mp (missed_surplus_mono f gate hg hk)
-    have hcast := Nat.cast_le (α := ℝ) |>.mpr hpaid
-    rw [Nat.cast_add] at hcast
-    rw [Nat.cast_succ]
-    linarith only [restart_prefix f hs hpos hstep hs1 gate hg k,
-      (cursor_le f hs k).trans_lt h, hcast, mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hb) hs]
-
-/-- Normalize the price of a break by the missed-sample price and cap
-its contribution at one minimum step. The zero-price case spends nothing. -/
-def breakCredit (c : Weights) (s : ℝ) : ℝ :=
-  s * breakFraction s c.missed c.discontinuities
-
-theorem fraction_bounds (c : Weights) (hs : 0 < s) :
-    breakFraction s c.missed c.discontinuities ∈ Set.Icc (0 : ℝ) 1 := by
-  change (if decide (0 < (c.missed : ℝ)) then
-    min 1 ((c.discontinuities : ℝ) / c.missed / s) else 0) ∈ Set.Icc (0 : ℝ) 1
-  split
-  · exact ⟨le_min zero_le_one (by positivity), min_le_left ..⟩
-  exact ⟨le_rfl,zero_le_one⟩
-
-theorem credit_bounds (c : Weights) (hs : 0 < s) :
-    breakCredit c s ∈ Set.Icc (0 : ℝ) s :=
-  ⟨mul_nonneg hs.le (fraction_bounds c hs).1,
-    mul_le_of_le_one_right hs.le (fraction_bounds c hs).2⟩
-
-/-- Maximum omitted crossings per unit priced by the two objectives. -/
-def holeLoss (c : Weights) (u : ℝ) : ℝ :=
-  crossingUnitLoss (1-u) (breakCredit c (1-u))
-
-theorem holeLoss_pos (c : Weights) {u : ℝ} (hu : u < 1) : 0 < holeLoss c u :=
-  (sub_pos.mpr hu).trans_le (le_max_left ..)
-
-/-- Only interruption units outside the interiors of guaranteed gaps
-benefit from the break credit. This is the reduction before ranking. -/
-theorem crossingUnitGap_saving (c : Weights) {u : ℝ} (hu : u < 1)
-    (frames samples adjacent units : ℝ) (ha : adjacent ≤ units) :
-    let s := 1-u
-    let L := holeLoss c u
-    let saving := (crossingLoss s - L) * (units - adjacent)
-    crossingGap s frames samples adjacent + crossingLoss s * units =
-      crossingUnitGap s L frames samples adjacent + L * units + saving ∧ 0 ≤ saving := by
-  intro s L saving
-  constructor
-  · change crossingDeficit s frames samples - (1+s) * adjacent + (1+(s+s))*units =
-      crossingDeficit s frames samples - (L-s)*adjacent + L*units + ((1+(s+s))-L)*(units-adjacent)
-    ring
-  · have hs : 0 < s := sub_pos.mpr hu
-    exact mul_nonneg (sub_nonneg.mpr (crossingUnitLoss_bounds hs.le
-      (credit_bounds c hs)).2.2.2) (sub_nonneg.mpr ha)
-
-theorem credit_price_le (c : Weights) (hs : 0 < s) :
-    (c.missed : ℝ) * breakCredit c s ≤ c.discontinuities := by
-  by_cases h : 0 < (c.missed : ℝ)
-  · have hb : breakFraction s c.missed c.discontinuities ≤ (c.discontinuities : ℝ) / c.missed / s := by
-      change (if decide (0 < (c.missed : ℝ)) then
-        min 1 ((c.discontinuities : ℝ) / c.missed / s) else 0) ≤ _
-      rw [ite_eq_left (decide_eq_true h)]
-      exact min_le_right ..
-    unfold breakCredit
-    rw [mul_comm s, mul_comm (c.missed : ℝ)]
-    exact (le_div_iff₀ h).mp ((le_div_iff₀ hs).mp hb)
-  rw [le_antisymm (le_of_not_gt h) c.missed.coe_nonneg,zero_mul]
-  exact c.discontinuities.coe_nonneg
-
-theorem units_ge_misses {e : ℝ} (he : 0 ≤ e) (K : ℕ) :
-    (missedBefore f K : ℝ) ≤ interruptionUnits f e K :=
-  le_add_of_nonneg_right (mul_nonneg he (Nat.cast_nonneg _))
-
-/-- The two deadline maxima need not occur at the same block. Pay
-the mandatory misses first. Only the remaining shortfall is eligible
-for the break credit. -/
-theorem pricedShortage_le {a m K : ℕ} {d : ℝ} (c : Weights) (hs : 0 < s)
-    (hm : a + m ≤ missedBefore f K)
-    (hd : d ≤ ((missedBefore f K - a : ℕ) : ℝ) + s * breaksBefore f K) :
-    pricedShortage (breakFraction s c.missed c.discontinuities) a m d ≤
-      interruptionUnits f (breakCredit c s) K := by
-  let r := breakFraction s c.missed c.discontinuities
-  have hr : r ∈ Set.Icc (0 : ℝ) 1 := fraction_bounds c hs
-  have hh : (a : ℝ) + m ≤ missedBefore f K := by exact_mod_cast hm
-  rw [Nat.cast_sub (by omega)] at hd
-  change (↑(a + m) : ℝ) + r * max 0 (d-m) ≤ (missedBefore f K : ℝ) + s*r*breaksBefore f K
-  rw [Nat.cast_add,mul_max_of_nonneg _ _ hr.1,mul_zero,add_max,add_zero]
-  refine max_le (hh.trans (le_add_of_nonneg_right
-    (mul_nonneg (mul_nonneg hs.le hr.1) (Nat.cast_nonneg _)))) ?_
-  linarith only [mul_le_mul_of_nonneg_left hd hr.1,
-    mul_le_of_le_one_left (sub_nonneg.mpr hh) hr.2]
-
-/-- A break at k is charged at the frontier reached by playing k.
-The accompanying miss or replay, if any, is charged at k+1. -/
-def nearbyBreaks (K W n : ℕ) : ℕ :=
-  ∑ k ∈ range K, if n ≤ ⌊maxPlayed f (k+1)⌋₊ ∧ ⌊maxPlayed f (k+1)⌋₊ < n+W
-    then discontinuityAt f k else 0
-
-def nearbyUnits (e : ℝ) (K W n : ℕ) : ℝ :=
-  nearbyMisses f K W n + e * nearbyBreaks f K W n
-
-theorem nearbyUnits_nonneg {e : ℝ} (he : 0 ≤ e) (K W n : ℕ) :
-    0 ≤ nearbyUnits f e K W n :=
-  add_nonneg (Nat.cast_nonneg _) (mul_nonneg he (Nat.cast_nonneg _))
-
-private theorem weighted_nearbyBreaks {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ) (K : ℕ) :
-    ∑ n ∈ A, plan.share n * nearbyBreaks f K (plan.span n) n ≤ v * breaksBefore f K := by
-  simp only [nearbyBreaks,breaksBefore,Nat.cast_sum,Finset.mul_sum]
-  rw [sum_comm]
-  refine sum_le_sum fun k _ => ?_
-  have h := mul_le_mul_of_nonneg_right (plan.overlap A ⌊maxPlayed f (k+1)⌋₊)
-    (Nat.cast_nonneg (α := ℝ) (discontinuityAt f k))
-  rw [sum_mul,sum_filter] at h
-  simpa only [Nat.cast_ite,Nat.cast_zero,mul_ite,mul_zero] using h
-
-theorem weighted_nearbyUnits {e v : ℝ} (he : 0 ≤ e) (plan : AdvancePlan v)
-    (A : Finset ℕ) (K : ℕ) (early : ℕ → Bool)
-    (h : ∀ k, early k → f k = none ∧ ∀ n ∈ A, ⌊maxPlayed f k⌋₊ < n) :
-    (∑ n ∈ A, plan.share n * nearbyUnits f e K (plan.span n) n) +
-      v * (↑(∑ k ∈ range K, (early k).toNat) : ℝ) ≤ v * interruptionUnits f e K := by
-  simp only [nearbyUnits,interruptionUnits,mul_add,mul_left_comm _ e,sum_add_distrib,← Finset.mul_sum]
-  rw [add_right_comm]
-  exact add_le_add (weighted_nearbyMisses_early f plan A K early h)
-    (mul_le_mul_of_nonneg_left (weighted_nearbyBreaks f plan A K) he)
-
-theorem interruptionLoss_pos {e : ℝ} (hs : 0 ≤ s) (he : 0 ≤ e) :
-    0 < interruptionLoss s e :=
-  div_pos (add_pos_of_pos_of_nonneg zero_lt_one hs) (add_pos_of_pos_of_nonneg zero_lt_one he)
-
-/-- Combine two valid charges for the same step. If breaks are free,
-use the misses alone. At full credit a unit buys only one frame. -/
-private theorem loss_le {e d m b : ℝ} (hs : 0 ≤ s) (he : e ∈ Set.Icc (0 : ℝ) s)
-    (hm : d ≤ (1+s) * m) (hb : d ≤ m + s*b) :
-    d ≤ interruptionLoss s e * (m + e*b) := by
-  change d ≤ (1+s)/(1+e)*(m+e*b)
-  rw [div_mul_eq_mul_div,le_div_iff₀ (add_pos_of_pos_of_nonneg zero_lt_one he.1)]
-  rcases le_total m b with h | h
-  · linarith only [mul_le_mul_of_nonneg_right hm (add_nonneg zero_le_one he.1),
-      mul_le_mul_of_nonneg_left h (mul_nonneg (add_nonneg zero_le_one hs) he.1)]
-  linarith only [mul_le_mul_of_nonneg_right hb (add_nonneg zero_le_one he.1),
-    mul_nonneg (sub_nonneg.mpr he.2) (sub_nonneg.mpr h)]
-
-include hs hpos hstep in
-private theorem interruption_step (hs1 : s ≤ 1) {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s) (k : ℕ) :
-    cursor f s k + s ≤ cursor f s (k+1) +
-      interruptionLoss s e * (missedAt f (k+1) + e * discontinuityAt f k) := by
-  apply sub_le_iff_le_add'.mp
-  refine loss_le hs he (sub_le_iff_le_add'.mpr (cursor_step f hs hpos hstep hs1 k)) ?_
-  have h := restart_step f hs hpos hstep hs1 (fun _ => false) (by simp) k
-  rw [Bool.toNat_false,Nat.cast_zero,mul_zero,add_zero,add_assoc] at h
-  exact sub_le_iff_le_add'.mpr h
-
-include hs hpos hstep in
-/-- Charge interruptions only between the crossing and the deadline.
-The known price of a break limits the lost progress per unit. -/
-theorem advance_count (hs1 : s ≤ 1) {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s)
+/-- Only misses between the crossing and the deadline can delay
+the next crossing. The loss of progress per miss is at most 1+s. -/
+theorem advance_count (hs1 : s ≤ 1)
     {i j K n m W : ℕ} {y : ℝ} (hi : f i = some y) (hn : (n : ℝ) ≤ y) (hm : m ≤ n+W)
     (hij : i ≤ j) (hj : j < K) (ht : maxPlayed f (j+1) < m) :
-    s * ((j : ℝ) - i) ≤ (m : ℝ) - n + interruptionLoss s e * nearbyUnits f e K W n := by
+    s * ((j : ℝ) - i) ≤ (m : ℝ) - n + (1+s) * nearbyMisses f K W n := by
   let loss := fun k => if n ≤ ⌊maxPlayed f k⌋₊ ∧ ⌊maxPlayed f k⌋₊ < n+W then missedAt f k else 0
-  let br := fun k => if n ≤ ⌊maxPlayed f (k+1)⌋₊ ∧ ⌊maxPlayed f (k+1)⌋₊ < n+W
-    then discontinuityAt f k else 0
-  have hp := interruptionLoss_pos hs he.1
+  have hp := add_pos_of_pos_of_nonneg zero_lt_one hs
   have hbound : ∀ k, i ≤ k → k ≤ j →
-      n + s * ((k : ℝ)-i) ≤ cursor f s k + interruptionLoss s e *
-        ((∑ q ∈ range (k+1), loss q : ℕ) + e * (∑ q ∈ range k, br q : ℕ)) := by
+      n + s * ((k : ℝ)-i) ≤ cursor f s k + (1+s) * (∑ q ∈ range (k+1), loss q : ℕ) := by
     intro k hk
     induction k, hk using Nat.le_induction with
     | base =>
       intro _
       simp only [cursor,hi,Option.isSome_some,↓reduceIte,lastPlayed_succ_some hi,
         Option.getD_some,sub_zero,sub_self,mul_zero,add_zero]
-      have := he.1
       exact le_add_of_le_of_nonneg hn (by positivity)
     | succ k hk ih =>
       intro hkj
@@ -882,17 +570,12 @@ theorem advance_count (hs1 : s ≤ 1) {e : ℝ} (he : e ∈ Set.Icc (0 : ℝ) s)
         Nat.cast_lt.mp ((Nat.floor_le (maxPlayed_nonneg f _)).trans_lt hhi)
       have ha : n ≤ ⌊maxPlayed f (k+1)⌋₊ ∧ ⌊maxPlayed f (k+1)⌋₊ < n+W :=
         ⟨Nat.le_floor hlo,hu.trans_le hm⟩
-      rw [sum_range_succ loss,sum_range_succ br,show loss (k+1) = missedAt f (k+1) from ite_eq_left ha,
-        show br k = discontinuityAt f k from ite_eq_left ha,Nat.cast_succ,Nat.cast_add,Nat.cast_add]
-      linarith only [ih (by omega),interruption_step f hs hpos hstep hs1 he k]
+      rw [sum_range_succ loss,show loss (k+1) = missedAt f (k+1) from ite_eq_left ha,
+        Nat.cast_succ,Nat.cast_add]
+      linarith only [ih (by omega),cursor_step f hs hpos hstep hs1 k]
   have hsum : (∑ q ∈ range (j+1), loss q) ≤ nearbyMisses f K W n :=
     sum_le_sum_of_subset (range_mono hj)
-  have hbr : (∑ q ∈ range j, br q) ≤ nearbyBreaks f K W n :=
-    sum_le_sum_of_subset (range_mono hj.le)
-  have hpay := mul_le_mul_of_nonneg_left
-    (add_le_add (Nat.cast_le (α := ℝ) |>.mpr hsum)
-      (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hbr) he.1)) hp.le
-  unfold nearbyUnits
+  have hpay := mul_le_mul_of_nonneg_left (Nat.cast_le (α := ℝ) |>.mpr hsum) hp.le
   linarith only [hbound j hij le_rfl,hpay,(cursor_le f hs j).trans ht.le]
 
 end Advance

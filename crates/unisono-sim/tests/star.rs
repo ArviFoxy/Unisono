@@ -27,7 +27,6 @@ const LIPSYNC_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
     tracking: 1e4,
     roughness: 1e2,
     missed: 1e2,
-    discontinuities: 1e3,
 };
 
 const LOW_LATENCY_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
@@ -36,7 +35,6 @@ const LOW_LATENCY_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
     tracking: 0.0,
     roughness: 1e2,
     missed: 1e2,
-    discontinuities: 1e3,
 };
 
 /// Wires a full peer mesh among `receivers` (every distinct pair).
@@ -215,7 +213,6 @@ fn ideal_constant_world_attains_near_zero_objectives_with_paired_fault_control()
             report.roughness_per_s2
         );
         assert_eq!(report.missed_per_s, 0.0);
-        assert_eq!(report.discontinuities_per_s, 0.0);
     }
 
     // Paired fault-injection control: 100 us uncalibrated DAC latency on
@@ -548,7 +545,6 @@ fn three_host_four_speaker_colocated_and_shared_ap_contention_scenarios_sync_cle
         wired_rep.sync_rms_us
     );
     assert_eq!(wired_rep.missed_per_s, 0.0);
-    assert_eq!(wired_rep.discontinuities_per_s, 0.0);
 
     // Paired fault-injection control: 100 us uncalibrated DAC delay on speaker
     // 0 breaks the < 10 us wired bound.
@@ -817,10 +813,10 @@ fn cli_prior_variance_floor_and_modal_gain_sweeps_stay_stable() {
             31,
         );
         assert!(
-            rep.sync_rms_us < 25.0 && rep.discontinuities_per_s == 0.0,
-            "priors {label}: sync_rms_us={}, disc={}",
+            rep.sync_rms_us < 25.0 && rep.missed_per_s == 0.0,
+            "priors {label}: sync_rms_us={}, missed_per_s={}",
             rep.sync_rms_us,
-            rep.discontinuities_per_s
+            rep.missed_per_s
         );
     }
 
@@ -847,7 +843,7 @@ fn cli_prior_variance_floor_and_modal_gain_sweeps_stay_stable() {
             32,
         );
         assert!(
-            rep.sync_rms_us < 30.0 && rep.discontinuities_per_s == 0.0,
+            rep.sync_rms_us < 30.0 && rep.missed_per_s == 0.0,
             "variance floor {floor}: sync_rms_us={}",
             rep.sync_rms_us
         );
@@ -887,7 +883,7 @@ fn cli_prior_variance_floor_and_modal_gain_sweeps_stay_stable() {
             33,
         );
         assert!(
-            rep.sync_rms_us < bound_us && rep.discontinuities_per_s == 0.0,
+            rep.sync_rms_us < bound_us && rep.missed_per_s == 0.0,
             "modal {modal:?}: sync_rms_us={}",
             rep.sync_rms_us
         );

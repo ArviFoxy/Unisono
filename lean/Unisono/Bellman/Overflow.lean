@@ -224,7 +224,6 @@ private theorem frames_le (T : Time) :
 
 local notation "X" => prefixPrice dep.rate kn.speedBound D C z
 local notation "Y" => fourthPrice dep.rate C z
-local notation "β" => playBias (c.missed : ℝ) c.discontinuities (stepPrice dep.rate kn.speedBound C)
 local notation "V" => dep.rate * Real.exp maxClockLogRate
 local notation "L₀" => comparisonThreshold dep.rate kn.speedBound D C z
 
@@ -244,7 +243,7 @@ theorem twice_missed_le_comparisonThreshold (z : ℝ) :
       comparisonThreshold dep.rate kn.speedBound D C z := by
   let a := outputPrice dep.rate kn.speedBound C
   have ha : (c.missed : ℝ) ≤ a :=
-    missed_le_billedPrice false _ _ (stepPrice dep.rate kn.speedBound C)
+    missed_le_billedPrice false _ (stepPrice dep.rate kn.speedBound C)
   change _ ≤ dep.rate * Real.exp maxClockLogRateK *
     ((c.missed + a) + framePrice dep.rate D C z)
   rw [maxClockLogRateK_eq, ← add_mul, mul_comm (_ + _)]
@@ -257,11 +256,11 @@ private theorem accrued_le (T : Time) :
     (W).accruedCost F c T ≤
       ENNReal.ofReal X * sampleBudget dep T +
       (preCaptureCost dep (startupWeights dep c kn.speedBound) p +
-        (ENNReal.ofReal β + ENNReal.ofReal Y * targetSum dep p T)) := by
+        ENNReal.ofReal Y * targetSum dep p T) := by
   have hx : X = (c.missed + outputPrice dep.rate kn.speedBound C) +
       framePrice dep.rate D C z := rfl
   unfold World.accruedCost
-  have regroup (a b e f : ℝ≥0∞) : a+b+e+f = a+(b+e+f) := by ac_rfl
+  have regroup (a b e : ℝ≥0∞) : a+b+e = a+(b+e) := add_assoc ..
   rw [regroup,hx,
     ENNReal.ofReal_add (add_nonneg c.missed.coe_nonneg (outputPrice_nonneg dep c _))
       (frame_nonneg dep la c (kn := kn) (z := z)),add_mul]
@@ -314,7 +313,7 @@ private theorem rate_excess_le (n : ℕ) (hn : 0 < n) (L : ℝ≥0)
     (hl : ENNReal.ofReal L₀ ≤ cap dep c L) :
     rate dep la c n (S) p - cap dep c L ≤
     (preCaptureCost dep (startupWeights dep c kn.speedBound) p +
-      (ENNReal.ofReal β + ENNReal.ofReal Y * targetSum dep p n) + ENNReal.ofReal X) / n := by
+      ENNReal.ofReal Y * targetSum dep p n + ENNReal.ofReal X) / n := by
   have h : L₀ = V * X := by
     change dep.rate * Real.exp maxClockLogRateK * X = _
     rw [maxClockLogRateK_eq]
@@ -355,18 +354,17 @@ theorem fourth_nonneg (hz : 0 < z) : 0 ≤ Y := by
 
 include hz in
 private theorem boundary_eq :
-    ENNReal.ofReal B = ENNReal.ofReal A * ENNReal.ofReal Q + ENNReal.ofReal β +
+    ENNReal.ofReal B = ENNReal.ofReal A * ENNReal.ofReal Q +
       ENNReal.ofReal X + ENNReal.ofReal Y * ENNReal.ofReal targetFourth := by
   have ha := outputPrice_nonneg dep c kn.speedBound
-  have hb : 0 ≤ β := le_max_left _ _
   have hx : 0 ≤ X := add_nonneg (add_nonneg c.missed.coe_nonneg ha)
     (frame_nonneg dep la c (kn := kn) (z := z))
   have hy := fourth_nonneg dep c hz
   have hq := early_nonneg dep
   have ht : 0 ≤ (targetFourth : ℝ) := mul_self_nonneg _
-  change ENNReal.ofReal (A * Q + β + X + Y * targetFourth) = _
+  change ENNReal.ofReal (A * Q + X + Y * targetFourth) = _
   rw [ENNReal.ofReal_add (by positivity) (mul_nonneg hy ht),
-    ENNReal.ofReal_add (by positivity) hx,ENNReal.ofReal_add (mul_nonneg ha hq) hb,
+    ENNReal.ofReal_add (mul_nonneg ha hq) hx,
     ENNReal.ofReal_mul ha,ENNReal.ofReal_mul hy]
 
 omit [DecidableEq H] support in
@@ -377,15 +375,15 @@ private theorem tail_eq (hz : 0 < z) :
   rw [maxClockLogRateK_eq,ENNReal.ofReal_mul (mul_pos dep.rate_pos (Real.exp_pos _)).le,
     ENNReal.ofReal_mul (fourth_nonneg dep c hz)]
 
-private theorem integrate_boundary (u : ℝ) (x y b : ℝ≥0∞) (hy : y ≠ ⊤) (n : ℕ) (hn : 0 < n) :
+private theorem integrate_boundary (u : ℝ) (x y : ℝ≥0∞) (hy : y ≠ ⊤) (n : ℕ) (hn : 0 < n) :
     (∫⁻ ω, (preCaptureCost dep (startupWeights dep c u) ω +
-        (b + y * targetSum dep ω n) + x) / n ∂unifiedMeasure) =
-    (preCaptureMean dep (startupWeights dep c u) + (b +
-      y * ((sampleBudget dep n : ℝ≥0∞) * ENNReal.ofReal targetFourth)) + x) / n := by
+        y * targetSum dep ω n + x) / n ∂unifiedMeasure) =
+    (preCaptureMean dep (startupWeights dep c u) +
+      y * ((sampleBudget dep n : ℝ≥0∞) * ENNReal.ofReal targetFourth) + x) / n := by
   have hi : (n : ℝ≥0∞)⁻¹ ≠ ⊤ := ENNReal.inv_ne_top.mpr (by positivity)
   simp_rw [div_eq_mul_inv]
   rw [lintegral_mul_const' _ _ hi,lintegral_add_right _ measurable_const,
-    lintegral_add_left (measurable_preCaptureCost dep _),lintegral_add_left measurable_const,
+    lintegral_add_left (measurable_preCaptureCost dep _),
     lintegral_const_mul' _ _ hy,targetSum_mean]
   simp only [lintegral_const,measure_univ,mul_one,preCaptureMean]
 
@@ -398,20 +396,19 @@ theorem excess_le_boundary (n : ℕ) (hn : 0 < n) (L : ℝ≥0)
     excess dep la c L n (S) ≤ ENNReal.ofReal B / n + ENNReal.ofReal U := by
   refine (lintegral_mono (μ := unifiedMeasure) (fun ω =>
     rate_excess_le dep la c hk ω hz n hn L hl)).trans ?_
-  rw [integrate_boundary dep c _ _ _ _ ENNReal.ofReal_ne_top _ hn,
+  rw [integrate_boundary dep c _ _ _ ENNReal.ofReal_ne_top _ hn,
     boundary_eq dep la c (kn := kn) hz,tail_eq dep c hz]
   have ha := startup_le dep c kn.speedBound
   have hn' : (n : ℝ≥0∞) ≠ 0 := by positivity
   refine (ENNReal.div_le_div_right (add_le_add (add_le_add ha
-    (add_le_add le_rfl (mul_le_mul_right (mul_le_mul_left (budget_le dep n) _) _))) le_rfl)
+    (mul_le_mul_right (mul_le_mul_left (budget_le dep n) _) _)) le_rfl)
     (n : ℝ≥0∞)).trans ?_
   generalize ENNReal.ofReal A * ENNReal.ofReal Q = a
-  generalize ENNReal.ofReal β = b
   generalize ENNReal.ofReal X = x
   generalize ENNReal.ofReal Y = y
   generalize ENNReal.ofReal V = v
   generalize ENNReal.ofReal targetFourth = t
-  rw [show a + (b + y * ((v*n + 1)*t)) + x = (a+b+x+y*t) + v*(y*t)*n by ring,
+  rw [show a + y * ((v*n + 1)*t) + x = (a+x+y*t) + v*(y*t)*n by ring,
     ENNReal.add_div, ENNReal.mul_div_cancel_right hn' (ENNReal.natCast_ne_top _)]
 
 include hk hz in

@@ -249,8 +249,7 @@ theorem sender_opening_le [population : WorldPrior ℝ] [TimingSupport populatio
     chooseLevelsHyst cfg p t.edges t.lastTarget (decisionStats p s t) s.levels at h
   rw [List.isEmpty_iff.mp hi] at h
   have hm : 0 ≤ p.weights.missed * cfg.rate := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
-  have hp : 0 ≤ gridPenalty cfg p := add_nonneg hm
-    (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+  have hp : 0 ≤ gridPenalty cfg p := hm
   rw [show totalDelay t.levels = ∑ r, assocGet t.levels r 0 from
     foldl_sum_finRange (f := fun r => assocGet t.levels r 0)]
   rw [Finset.sum_congr rfl (fun r _ => congrFun h r)]
@@ -487,7 +486,6 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
     obtain ⟨_, hi⟩ := previousGrid_mem p prev
     exact sub_nonneg.mpr (forecast_min_le cfg p edges tgt win _ hi hk.maxLat_pos c.sync.coe_nonneg)
   have ht : 0 ≤ jumpThreshold cfg p prev best := by
-    refine add_nonneg ?_ (bridgeReserve_nonneg ..)
     exact add_nonneg (le_max_of_le_right (transitionPrice_nonneg cfg p prev best (div_nonneg
       (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le)))
       (retentionPrice_nonneg ..)
@@ -534,8 +532,7 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
     unfold acceptedPrice
     rw [ite_eq_left (show AlgScalar.lt (jumpThreshold cfg p prev best) gain = true from
       decide_eq_true hj')]
-    exact le_max_of_le_right ((add_le_add (le_max_right ..) le_rfl).trans
-      (le_add_of_nonneg_right (bridgeReserve_nonneg ..)))
+    exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
 
 /-- The part of the forecast gain that survives the full switching price. -/
 def refinementCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -754,7 +751,6 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     rw [ite_eq_left (And.intro ha hs), capPrice, ite_eq_right ho, sub_mul, one_mul]
     have hm : 0 ≤ motionPrice cfg p prev lv :=
       add_nonneg (le_max_of_le_right ht) (retentionPrice_nonneg ..)
-    have hb := bridgeReserve_nonneg cfg p prev lv
     have he : recoveryMotion cfg p prev lv ≤ motionPrice cfg p prev lv ∧
         motionPrice cfg p prev lv ≤ recoveryMotion cfg p prev lv +
           (transitionPrice cfg p prev lv - retentionShare p * transitionPrice cfg p prev lv) := by
@@ -768,13 +764,10 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
       · exact ⟨le_rfl,he.1⟩
       exact ⟨le_max_right ..,max_le ((le_max_right ..).trans
         (le_add_of_nonneg_right (retentionPrice_nonneg ..))) he.1⟩
-    change paid + bridgeReserve cfg p prev lv ≤
-        max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ∧
-      max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ≤
-        paid + bridgeReserve cfg p prev lv + _
-    rw [max_eq_right (add_nonneg hm hb), add_right_comm paid]
-    exact ⟨add_le_add hpaid.2 le_rfl,
-      add_le_add (he.2.trans (add_le_add hpaid.1 le_rfl)) le_rfl⟩
+    change paid ≤ max 0 (motionPrice cfg p prev lv) ∧
+      max 0 (motionPrice cfg p prev lv) ≤ paid + _
+    rw [max_eq_right hm]
+    exact ⟨hpaid.2,he.2.trans (add_le_add hpaid.1 le_rfl)⟩
   refine ⟨le_rfl, le_add_of_nonneg_right ?_⟩
   split
   · exact mul_nonneg (sub_nonneg.mpr hq) ht
@@ -791,8 +784,7 @@ private theorem cap_covers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
   unfold largeStepPrice paidRetention capPrice
   rw [ite_eq_right hf]
   split
-  · exact le_max_of_le_right ((add_le_add (le_max_right ..) le_rfl).trans
-      (le_add_of_nonneg_right (bridgeReserve_nonneg ..)))
+  · exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
   rw [show (s0 : ℝ) = 0 from rfl, add_zero]
   unfold initialPrice
   rw [ite_eq_right hf]
@@ -930,9 +922,9 @@ private theorem working_fee [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deri
     rw [hf]
     unfold largeStepPrice
     split
-    · exact (le_max_left ..).trans (le_add_of_nonneg_right (bridgeReserve_nonneg ..))
+    · exact le_max_left ..
     rw [initialPrice, ite_eq_right he]
-    exact add_nonneg (le_max_of_le_right (le_max_left ..)) (bridgeReserve_nonneg ..)
+    exact le_max_of_le_right (le_max_left ..)
   have hn : 0 ≤ paidRetention cfg p prev lv := by
     unfold paidRetention
     split
@@ -982,15 +974,12 @@ theorem working_shortfall_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+)
   exact working_fee cfg p renewal prev best score raw hl
 
 omit [DecidableEq H] in
-/-- Smallest fee covering both the immediate fill with its own bridge
-reserve and the amortized motion quote. Neither can fund the bridge. -/
+/-- A working group pays at least the immediate fill or the
+amortized motion quote, whichever is larger. -/
 theorem fundedFee_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) :
     fundedFee cfg p prev false lv =
-      max (transitionPrice cfg p prev lv + bridgeReserve cfg p prev lv)
-        (recoveryFee cfg p prev lv) := by
-  exact (max_add_add_right (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv)
-    (bridgeReserve cfg p prev lv)).symm
+      max (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv) := rfl
 
 omit [DecidableEq H] in
 /-- Eligibility in a playing group has two lower tests on the
@@ -1002,8 +991,8 @@ theorem working_offer_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     (hl : score (previousGrid p prev) < groupSilence cfg p) :
     let gain := score (previousGrid p prev) - score best
     recoveryOffer cfg p prev best score = true ↔ allowDownwardJump cfg p = false ∧
-      transitionPrice cfg p prev best + bridgeReserve cfg p prev best < gain ∧
-      recoveryFee cfg p prev best < gain := by
+      transitionPrice cfg p prev best < gain ∧
+      recoveryMotion cfg p prev best < gain := by
   intro gain
   have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
     decide_eq_false hl.not_ge
@@ -1013,7 +1002,7 @@ theorem working_offer_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     decide ((0 : ℝ) < gain) = true) ↔ _
   rw [decide_eq_true_eq,decide_eq_true_eq,fundedFee_eq,max_lt_iff]
   exact and_iff_left_of_imp fun h =>
-    lt_of_le_of_lt (add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)) h.2.2
+    lt_of_le_of_lt (le_max_left ..) h.2.2
 
 omit [DecidableEq H] in
 private theorem working_best [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -1152,8 +1141,7 @@ private theorem storedTerms_hysteresis_fee_le [population : WorldPrior ℝ] [Tim
       senderHysteresisCap cfg p s t + (excess - netHoldCharge cfg p t.edges t.lastTarget win s.levels) := by
   intro cfg p s t win score hc hr
   have hp : 0 ≤ gridPenalty cfg p :=
-    add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-      (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+    mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have hf := (chooseLevelsGrid_floor_le cfg p t.edges t.lastTarget (decisionStats p s t) s.levels
     hk.maxLat_pos c.sync.coe_nonneg c.latency.coe_nonneg c.tracking.coe_nonneg hp).1
   have heq : storedGrid p t =
@@ -1249,8 +1237,7 @@ theorem deliveryComparison_eq [population : WorldPrior ℝ] [TimingSupport popul
   let p := tightParamsOfDeployment dep la c kn
   let s := senderAt dep la c kn w
   have hpen : 0 ≤ gridPenalty cfg p :=
-    add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-      (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
+    mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
   have hrun : ∀ (past future : Fin R → AlgSpeakerStats ℝ),
       committed (s n) (s (n+1)) = true →
       let alt := fun r => gridPoint (max 1 kn.latGrid) kn.maxLat (min (j r) (max 1 kn.latGrid))
@@ -2705,114 +2692,6 @@ theorem bridgeLimit_pos [WorldPrior ℝ] :
   rw [maxRelSkewK_real]
   exact add_pos_of_nonneg_of_pos (add_nonneg hg hg) (div_pos
     (add_pos_of_pos_of_nonneg (by norm_num) hk.speedBound_nonneg) dep.rate_pos)
-
-omit [DecidableEq H] in
-theorem bridge_den_pos [WorldPrior ℝ] :
-    let cfg := AlgConfig.ofDeployment dep
-    let p := tightParamsOfDeployment dep la c kn
-    0 < bridgeLimit cfg p + descentBudget cfg p ∧ 0 ≤ descentBudget cfg p := by
-  have hd := descent_nonneg dep la c hk
-  exact ⟨add_pos_of_pos_of_nonneg (bridgeLimit_pos dep la c hk) hd,hd⟩
-
-/-- Value one possible break for this change, even if the
-receiver is already in a gap. Remove the round normalization once. -/
-def committedBridge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    (a b : List (Fin R × ℝ)) : ℝ :=
-  if revised a b then p.knobs.ermRoundDur * bridgePrice cfg p a (fun r => assocGet b r 0) else 0
-
-omit hk [DecidableEq H] in
-private theorem bridge_move {b d x y D t : ℝ} {rev : Bool} (ht : 0 < t) (hD : 0 ≤ D)
-    (hp : 0 < b+d) (hdrop : x ≤ y + (rev.toNat : ℝ)*d) :
-    let price := D/(b+d)
-    (if rev then t * (if b < y-x then max 0 (D/t) else 0) else 0) -
-      price*d*rev.toNat ≤ price*y - price*x := by
-  intro price
-  have h0 : 0 ≤ price := div_nonneg hD hp.le
-  have hlow := mul_le_mul_of_nonneg_left hdrop h0
-  split
-  next hr =>
-    split
-    next h =>
-      rw [hr, Bool.toNat_true, Nat.cast_one, mul_one, max_eq_right (div_nonneg hD ht.le),
-        mul_div_cancel₀ _ ht.ne']
-      have he : price * (b+d) = D := div_mul_cancel₀ _ hp.ne'
-      linarith only [he,mul_le_mul_of_nonneg_left h.le h0]
-    linarith only [hlow]
-  linarith only [hlow]
-
-private theorem sender_bridge_move [WorldPrior ℝ] (n : ℕ) :
-    let cfg := AlgConfig.ofDeployment dep
-    let p := tightParamsOfDeployment dep la c kn
-    let d := descentBudget cfg p
-    let price := (c.discontinuities : ℝ) / (bridgeLimit cfg p + d)
-    let a := (senderAt dep la c kn w n).levels
-    let b := (senderAt dep la c kn w (n+1)).levels
-    committedBridge cfg p a b - R * (price*d) * (revised a b).toNat ≤
-      price * totalDelay b - price * totalDelay a := by
-  intro cfg p d price a b
-  have hs := Finset.sum_le_sum (s := Finset.univ) fun r _ =>
-    bridge_move hk.ermRoundDur_pos c.discontinuities.coe_nonneg
-      (bridge_den_pos dep la c hk).1 (sender_revision_drop_le dep la c hk w n r)
-  rw [Finset.sum_sub_distrib, Finset.sum_sub_distrib, Finset.sum_const,
-    Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc,
-    ← Finset.mul_sum, ← Finset.mul_sum] at hs
-  rw [totalDelay_eq, totalDelay_eq]
-  unfold committedBridge
-  rw [bridgePrice_eq, Finset.mul_sum]
-  unfold a b
-  by_cases h : revised (senderAt dep la c kn w n).levels (senderAt dep la c kn w (n+1)).levels = true
-  · simp only [h,↓reduceIte] at hs ⊢
-    exact hs
-  simp only [h, Bool.false_eq_true, ↓reduceIte, Finset.sum_const_zero] at hs ⊢
-  exact hs
-
-/-- One round's break reserve per committed change, up to a source frame.
-The opening schedule and repeated announcements cost zero here. -/
-def cumulativeBridge [WorldPrior ℝ] (kn : TightKnobs ℝ) (N F : ℕ) : ℝ :=
-  let cfg := AlgConfig.ofDeployment dep
-  let p := tightParamsOfDeployment dep la c kn
-  let s := senderAt dep la c kn w
-  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ F then
-    committedBridge cfg p (s n).levels (s (n+1)).levels else 0
-
-/-- Each charged rise uses more than b of the finite delay range and
-forgoes a possible decline of d. Telescope the stored delays, including
-the initial rise in the potential but never in the charge. -/
-theorem cumulativeBridge_le_revisions [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
-    let cfg := AlgConfig.ofDeployment dep
-    let p := tightParamsOfDeployment dep la c kn
-    let d := descentBudget cfg p
-    let price := (c.discontinuities : ℝ) / (bridgeLimit cfg p + d)
-    cumulativeBridge dep la c w kn N F ≤ (R : ℝ) *
-      (price * kn.maxLat + price * d * revisionCount dep la c w kn N F) := by
-  intro cfg p d price
-  let s := senderAt dep la c kn w
-  have hite (q : Prop) [Decidable q] (a b : ℝ) :
-      (if q then a else 0) - (if q then b else 0) = if q then a-b else 0 := by
-    split
-    · rfl
-    exact sub_self _
-  rw [mul_add, ← mul_assoc (R : ℝ) (price*d), ← sub_le_iff_le_add]
-  dsimp only [cumulativeBridge, revisionCount]
-  rw [Nat.cast_sum, Finset.mul_sum, ← Finset.sum_sub_distrib]
-  simp only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero, hite]
-  refine sum_through_frame (fun n => (s n).switchFrame)
-    (fun n => committedBridge cfg p (s n).levels (s (n+1)).levels - R * (price*d) *
-      (revised (s n).levels (s (n+1)).levels).toNat)
-    (fun n => price * totalDelay (s n).levels) _ N F ?_ ?_ ?_
-  · have he : s 0 = AlgState.init kn.latGrid := sender_initial dep la c w kn
-    rw [he]
-    refine ⟨rfl,?_⟩
-    change 0 ≤ price * totalDelay ([] : List (Fin R × ℝ))
-    rw [totalDelay_eq]
-    simp [assocGet]
-  · intro n _
-    rw [totalDelay_eq, Finset.mul_sum]
-    have hp : 0 ≤ price := div_nonneg c.discontinuities.coe_nonneg (bridge_den_pos dep la c hk).1.le
-    refine (Finset.sum_le_sum (g := fun _ => price * kn.maxLat) fun r _ =>
-      mul_le_mul_of_nonneg_left ((stored_levels dep la c hk w hR n).2 r).2 hp).trans_eq ?_
-    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
-  · exact fun n => ⟨(sender_addedDelay_le dep la c hk w hR n).1,sender_bridge_move dep la c hk w n⟩
 
 def cumulativeResidual [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep

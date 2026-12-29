@@ -3,7 +3,7 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 
 /-!
-# Searching the interruption budget
+# Searching the miss budget
 
 Fix the physical deadlines, shares and price caps produced by the
 offline scan on each path. The grid keeps at least G/(G+1) of the
@@ -12,7 +12,7 @@ Searching the cumulative loads removes this grid loss. After selecting
 a budget the cap can be ranked again on the purchased offers. At a
 common crossing each speaker may also buy its own intervals. Only
 one price is earned per frame. The largest purchase sets the common
-cap while each speaker pays its own price for interruption coverage.
+cap while each speaker reserves its own allowance for missing samples.
 All comparisons use the whole unified measure. Errors in choosing
 the offers and in numerical integration remain separate.
 -/
@@ -29,8 +29,8 @@ open scoped ENNReal Classical
 structure DeadlineOffers (c : Weights) (u : ℝ) where
   cap : ℝ
   nonneg : 0 ≤ cap
-  feasible : 0 ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed cap
-  plan : AdvancePlan (advanceBudgetAfterHoles (holeLoss c u) c.missed cap)
+  feasible : 0 ≤ advanceBudgetAfterHoles (holeLoss u) c.missed cap
+  plan : AdvancePlan (advanceBudgetAfterHoles (holeLoss u) c.missed cap)
   /-- Budget used for the final rank calculation. An inadmissible
   choice gives no credit. No optimality hypothesis is required. -/
   purchase : ℝ := 0
@@ -104,7 +104,7 @@ variable {c : Weights} {u : ℝ} (o : DeadlineOffers c u)
 
 /-- Budget points include zero. No grid means all affordable budgets. -/
 def allowed (grid : Option ℕ) (v : ℝ) : Prop :=
-  let b := advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap
+  let b := advanceBudgetAfterHoles (holeLoss u) c.missed o.cap
   0 ≤ v ∧ v ≤ b ∧ ∀ g, grid = some g → ∃ i ≤ max 1 g, v = advanceBudgetAt b g i
 
 def value (v : ℝ) : ℝ :=
@@ -124,7 +124,7 @@ private theorem zero_le_best (grid : Option ℕ) :
     ENNReal.ofReal (c.missed * forced) ≤ o.best B base offer forced early deficit grid := by
   have h0 : o.allowed grid 0 := by
     refine ⟨le_rfl,o.feasible,fun g _ => ⟨0, Nat.zero_le _, ?_⟩⟩
-    change 0 = advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap * (↑(0:ℕ) / (↑(max 1 g) : ℝ))
+    change 0 = advanceBudgetAfterHoles (holeLoss u) c.missed o.cap * (↑(0:ℕ) / (↑(max 1 g) : ℝ))
     rw [Nat.cast_zero,zero_div,mul_zero]
   refine le_iSup_of_le ⟨0,h0⟩ (ENNReal.ofReal_le_ofReal ?_)
   change (c.missed : ℝ) * forced ≤ ((c.missed : ℝ)-0)*forced + 0*early +
@@ -135,12 +135,12 @@ private theorem zero_le_best (grid : Option ℕ) :
 private theorem best_grid (hu : u < 1) (he : 0 ≤ early) (hf : early ≤ forced) (g : ℕ) :
     o.best B base offer forced early deficit none ≤
       gridFactor g * o.best B base offer forced early deficit (some g) := by
-  let b := advanceBudgetAfterHoles (holeLoss c u) c.missed o.cap
+  let b := advanceBudgetAfterHoles (holeLoss u) c.missed o.cap
   let D := o.best B base offer forced early deficit (some g)
   let ratio := 1 / (↑(max 1 g) : ℝ)
   have hr : 0 ≤ ratio := by unfold ratio; positivity
   have hcost : b ≤ c.missed := by
-    exact sub_le_self _ (mul_nonneg o.nonneg (holeLoss_pos c hu).le)
+    exact sub_le_self _ (mul_nonneg o.nonneg (holeLoss_pos hu).le)
   have width : (forced-early) * advanceBudgetAt b g 1 ≤ ratio * (c.missed * forced) := by
     change (forced-early) * (b * (↑(1:ℕ) / (↑(max 1 g) : ℝ))) ≤ _
     rw [Nat.cast_one]
@@ -205,7 +205,7 @@ def thresholdBest : ℝ≥0∞ :=
 
 /-- Exact finite maximization at the original cap. Rounding a budget
 down to the largest affordable load preserves all prices and never
-increases the amount reserved for interruptions. -/
+increases the amount reserved for missed samples. -/
 theorem best_eq_thresholdBest (hf : early ≤ forced) :
     o.best B base offer forced early deficit none =
       o.thresholdBest B base offer forced early deficit := by
@@ -224,7 +224,7 @@ def purchasedPrice (n : ℕ) : ℝ :=
 
 def repriced : ℝ≥0∞ :=
   if o.allowed none o.purchase then
-    let limit := ((c.missed : ℝ)-o.purchase) / holeLoss c u
+    let limit := ((c.missed : ℝ)-o.purchase) / holeLoss u
     let z := rankCut B (o.purchasedPrice base offer) limit deficit
     ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z o.purchase
       (o.plan.receipts B base offer z o.purchase))
@@ -234,18 +234,18 @@ def repriced : ℝ≥0∞ :=
 Only the budget of the chosen intervals stays fixed in this step. -/
 theorem repriced_eq_capped (hu : u < 1) (hv : o.allowed none o.purchase) :
     o.repriced B base offer forced early deficit =
-      cappedFloor B (o.purchasedPrice base offer) (holeLoss c u) (c.missed-o.purchase)
+      cappedFloor B (o.purchasedPrice base offer) (holeLoss u) (c.missed-o.purchase)
         (forcedPrice c.missed o.purchase forced early) deficit := by
-  have hn := (holeLoss_pos c hu).le
+  have hn := (holeLoss_pos hu).le
   have hc : o.purchase ≤ c.missed := hv.2.1.trans
     (sub_le_self _ (mul_nonneg o.nonneg hn))
-  rw [repriced, ite_eq_left hv, cappedFloor_eq_rankCut B _ _ _ (holeLoss_pos c hu) (sub_nonneg.mpr hc)]
+  rw [repriced, ite_eq_left hv, cappedFloor_eq_rankCut B _ _ _ (holeLoss_pos hu) (sub_nonneg.mpr hc)]
   rfl
 
 /-- Every reranked cap is feasible with the same purchased intervals.
 The load test is unchanged even if the cap moves below its original value. -/
 private theorem repriced_le (hu : u < 1) {scale D : ℝ≥0∞}
-    (h : ∀ z, 0 ≤ z → 0 ≤ o.purchase → o.purchase ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed z →
+    (h : ∀ z, 0 ≤ z → 0 ≤ o.purchase → o.purchase ≤ advanceBudgetAfterHoles (holeLoss u) c.missed z →
       scale * ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z o.purchase
         (o.plan.receipts B base offer z o.purchase)) ≤ D) :
     scale * o.repriced B base offer forced early deficit ≤ D := by
@@ -272,7 +272,7 @@ theorem best_le_settled (hf : early ≤ forced) (grid : Option ℕ) :
     ((o.best_eq_thresholdBest B base offer forced early deficit hf).le.trans (le_max_left ..))
 
 private theorem settled_le (hu : u < 1) {scale D : ℝ≥0∞}
-    (h : ∀ z v, 0 ≤ z → 0 ≤ v → v ≤ advanceBudgetAfterHoles (holeLoss c u) c.missed z →
+    (h : ∀ z v, 0 ≤ z → 0 ≤ v → v ≤ advanceBudgetAfterHoles (holeLoss u) c.missed z →
       scale * ENNReal.ofReal (cappedAdvanceValue c.missed forced early deficit z v
         (o.plan.receipts B base offer z v)) ≤ D) :
     scale * o.settled B base offer forced early deficit ≤ D := by
@@ -331,16 +331,16 @@ def price (speed : ℝ) (n : ℕ) : ℝ :=
   univ.sup' ⟨ref n,mem_univ _⟩ (d.quote dep la p T ref speed n)
 
 def fixed (speed : ℝ) : ℝ :=
-  ∑ i, forcedPrice (c.missed : ℝ) (d.spend i).val (pricedSupply dep p la i c T speed)
+  ∑ i, forcedPrice (c.missed : ℝ) (d.spend i).val (pricedSupply dep p la i T speed)
     (earlyOutputs dep p la i T)
 
 /-- Exact improvement in the fixed payment over spending the peak
 everywhere. A speaker with only pre-source misses gets no increase. -/
-theorem fixed_gain (hu : u < 1) :
-    let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
+theorem fixed_gain :
+    let forced := ∑ i : Fin R, pricedSupply dep p la i T u
     let early := ∑ i : Fin R, earlyOutputs dep p la i T
     let gain := ∑ i, (d.peak.val - (d.spend i).val) *
-      (pricedSupply dep p la i c T u - earlyOutputs dep p la i T)
+      (pricedSupply dep p la i T u - earlyOutputs dep p la i T)
     d.fixed dep la p T u = forcedPrice (c.missed : ℝ) d.peak.val forced early + gain ∧ 0 ≤ gain := by
   intro forced early gain
   constructor
@@ -351,16 +351,16 @@ theorem fixed_gain (hu : u < 1) :
     change ((c.missed : ℝ) - (d.spend i).val) * _ + (d.spend i).val * _ = _
     ring
   · exact sum_nonneg fun i _ => mul_nonneg (sub_nonneg.mpr (d.spend i).property.2)
-      (sub_nonneg.mpr (early_le_pricedSupply dep p la i c T hu))
+      (sub_nonneg.mpr (early_le_pricedSupply dep p la i T u))
 
 /-- Only the final cap uses the peak. The deficit is paid once across
 all references, even when their future intervals overlap. -/
 def amount (speed : ℝ) : ℝ≥0∞ :=
   let B := captured dep p T
-  let forced := ∑ i : Fin R, pricedSupply dep p la i c T speed
-  let deficit := gapSum dep p la c T speed + holeLoss c speed * forced
+  let forced := ∑ i : Fin R, pricedSupply dep p la i T speed
+  let deficit := gapSum dep p la T speed + holeLoss speed * forced
   let prices := d.price dep la p T ref speed
-  let z := rankCut B prices (((c.missed : ℝ)-d.peak.val) / holeLoss c speed) deficit
+  let z := rankCut B prices (((c.missed : ℝ)-d.peak.val) / holeLoss speed) deficit
   (R : ℝ≥0∞)⁻¹ * ENNReal.ofReal (d.fixed dep la p T speed +
     max 0 ((∑ n ∈ B, min z (prices n)) - z * deficit))
 
@@ -377,7 +377,7 @@ theorem amount_le (hu : u < 1) :
   simp only [hzero, sum_const_zero, sub_zero, add_zero, referenceCredit_eq]
   unfold amount
   dsimp only
-  rw [← cappedFloor_eq_rankCut _ _ _ _ (holeLoss_pos c hu) (sub_nonneg.mpr d.peak.property.2)]
+  rw [← cappedFloor_eq_rankCut _ _ _ _ (holeLoss_pos hu) (sub_nonneg.mpr d.peak.property.2)]
   refine mul_le_mul_right ?_ _
   unfold cappedFloor
   refine iSup_mono fun z => ENNReal.ofReal_le_ofReal (add_le_add le_rfl
@@ -401,16 +401,16 @@ def fromSpeaker (r : Fin R) (quote : Quote c u) : ℝ≥0∞ :=
   let o := d.speaker r
   let B := captured dep p T
   let K := speakerSampleCount dep p r T
-  let forced := pricedSupply dep p la r c T u
-  let deficit := crossingUnitGap (1-u) (holeLoss c u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
-    holeLoss c u * forced
+  let forced := pricedSupply dep p la r T u
+  let deficit := crossingUnitGap (1-u) (holeLoss u) B.card K (adjacentMisses (forcedAt dep p la r T) K) +
+    holeLoss u * forced
   quote o B (framePrice dep p la r c T) (intervalFramePrice dep p la r c T u o.plan)
     forced (earlyOutputs dep p la r T) deficit
 
 def fromCommon (quote : Quote c u) : ℝ≥0∞ :=
-  let forced := ∑ i : Fin R, pricedSupply dep p la i c T u
+  let forced := ∑ i : Fin R, pricedSupply dep p la i T u
   let early := ∑ i : Fin R, earlyOutputs dep p la i T
-  let deficit := gapSum dep p la c T u + holeLoss c u * forced
+  let deficit := gapSum dep p la T u + holeLoss u * forced
   quote d.common (captured dep p T) (fun n => jointFramePrice dep p la c T (d.ref n) n)
     (fun n => futurePrice dep p la c T u d.common.plan (d.next n) n) forced early deficit
 
@@ -428,8 +428,7 @@ minimum makes the admissible range explicit even for an arbitrary book.
 For any actual witness in this range the minimum leaves it unchanged. -/
 def retained (r : Fin R) : ℝ≥0∞ :=
   min (d.speakerBase r)
-    (max (max (speakerFloor dep p la r c T u) (recoveryFloor dep p la r c T u))
-      (restartFloor dep p la r c T u))
+    (max (speakerFloor dep p la r c T u) (recoveryFloor dep p la r c T u))
 
 /-- Common witnesses are already averaged across speakers. -/
 def retainedCommon : ℝ≥0∞ :=
@@ -450,15 +449,15 @@ def settledAmount : ℝ≥0∞ :=
     (max (max (d.retainedCommon dep la p T) (d.distinctAmount dep la p T))
       ((R : ℝ≥0∞)⁻¹ * d.fromCommon dep la p T DeadlineOffers.settled))
 
-theorem amount_le_settledAmount (hu : u < 1) (grid : Option ℕ) :
+theorem amount_le_settledAmount (grid : Option ℕ) :
     d.amount dep la p T grid ≤ d.settledAmount dep la p T := by
   refine max_le_max (mul_le_mul_right (sum_le_sum fun i _ => max_le_max le_rfl ?_) _)
     (max_le_max (le_max_left ..) (mul_le_mul_right ?_ _))
   · exact (d.speaker i).best_le_settled _ _ _ _ _ _
-      (early_le_pricedSupply dep p la i c T hu) grid
+      (early_le_pricedSupply dep p la i T u) grid
   · refine d.common.best_le_settled _ _ _ _ _ _ ?_ grid
     rw [Nat.cast_sum]
-    exact sum_le_sum fun i _ => early_le_pricedSupply dep p la i c T hu
+    exact sum_le_sum fun i _ => early_le_pricedSupply dep p la i T u
 
 theorem settledAmount_le (hu : u < 1) :
     d.settledAmount dep la p T ≤ prefixCharge dep p la c T u := by
@@ -467,8 +466,8 @@ theorem settledAmount_le (hu : u < 1) :
     (le_trans ?_ ((jointFuturePrefix_le_jointRecoveryPrefix dep p la c T u).trans (le_max_right ..))))
   · unfold independentPrefix
     refine mul_le_mul_right (sum_le_sum fun i _ => max_le (min_le_right ..) ?_) _
-    refine le_trans ?_ (((advanceFloor_le_recoveryFloor dep p la i c T u).trans
-      (le_max_right ..)).trans (le_max_left ..))
+    refine le_trans ?_ ((advanceFloor_le_recoveryFloor dep p la i c T u).trans
+      (le_max_right ..))
     rw [← one_mul (d.fromSpeaker dep la p T i DeadlineOffers.settled)]
     refine (d.speaker i).settled_le _ _ _ _ _ _ hu ?_
     intro z v hz hv he
@@ -485,7 +484,7 @@ theorem settledAmount_le (hu : u < 1) :
 
 theorem amount_le (hu : u < 1) :
     d.amount dep la p T none ≤ prefixCharge dep p la c T u :=
-  (d.amount_le_settledAmount dep la p T hu none).trans (d.settledAmount_le dep la p T hu)
+  (d.amount_le_settledAmount dep la p T none).trans (d.settledAmount_le dep la p T hu)
 
 private theorem amount_mono (grid : Option ℕ) :
     d.amount dep la p T grid ≤ d.amount dep la p T none :=
@@ -507,10 +506,10 @@ private theorem amount_grid (hu : u < 1) (g : ℕ) :
     refine sum_le_sum fun i _ => ?_
     rw [mul_max_of_nonneg _ _ h0]
     exact max_le_max (keep _) ((d.speaker i).best_grid _ _ _ _ _ _ hu (Nat.cast_nonneg _)
-      (early_le_pricedSupply dep p la i c T hu) g)
-  · have h : (↑(∑ i, earlyOutputs dep p la i T) : ℝ) ≤ ∑ i, pricedSupply dep p la i c T u := by
+      (early_le_pricedSupply dep p la i T u) g)
+  · have h : (↑(∑ i, earlyOutputs dep p la i T) : ℝ) ≤ ∑ i, pricedSupply dep p la i T u := by
       rw [Nat.cast_sum]
-      exact sum_le_sum fun i _ => early_le_pricedSupply dep p la i c T hu
+      exact sum_le_sum fun i _ => early_le_pricedSupply dep p la i T u
     exact d.common.best_grid _ _ _ _ _ _ hu (Nat.cast_nonneg _) h g
 
 /-- Same bounded rate and horizon convention as the arrival floor. -/
@@ -554,12 +553,12 @@ budgets on different speakers, paths and horizons. -/
 def settledFloor : ℝ≥0∞ :=
   max (unifiedNonGaugeFloor dep c u) (settledLimit dep la book)
 
-theorem scanFloor_le_settledFloor (hu : u < 1) (grid : Option ℕ) :
+theorem scanFloor_le_settledFloor (grid : Option ℕ) :
     scanFloor dep la book grid ≤ settledFloor dep la book := by
   refine max_le_max le_rfl (limsup_le_limsup (Eventually.of_forall fun n =>
     lintegral_mono fun p => ?_))
   exact min_le_min le_rfl (ENNReal.div_le_div_right
-    ((book p n).amount_le_settledAmount dep la p _ hu grid) _)
+    ((book p n).amount_le_settledAmount dep la p _ grid) _)
 
 /-- For any upper charge, retaining the individually purchased reference
 offers cannot enlarge the full-prior gap, even against the reranked
@@ -578,7 +577,7 @@ theorem settledFloor_le_arrivalFloor (hu : u < 1) :
 
 theorem scanFloor_le_arrivalFloor (hu : u < 1) :
     scanFloor dep la book none ≤ arrivalFloor dep la c u :=
-  (scanFloor_le_settledFloor dep la book hu none).trans (settledFloor_le_arrivalFloor dep la book hu)
+  (scanFloor_le_settledFloor dep la book none).trans (settledFloor_le_arrivalFloor dep la book hu)
 
 /-- Multiplicative loss from discretizing this one search, after the
 speaker average, truncation, prior integration and long-run limit. -/
@@ -625,7 +624,7 @@ theorem settledFloor_le_leastExpectedCost {τ : CodedSolution H R M}
 theorem scanFloor_le_leastExpectedCost (grid : Option ℕ) {τ : CodedSolution H R M}
     (hu : 0 ≤ u) (hu' : u < 1) (hτ : UnifiedCompared dep la c u M τ) :
     scanFloor dep la book grid ≤ τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c :=
-  (scanFloor_le_settledFloor dep la book hu' grid).trans
+  (scanFloor_le_settledFloor dep la book grid).trans
     (settledFloor_le_leastExpectedCost dep la book hu hu' hτ)
 
 end PricedArrivals

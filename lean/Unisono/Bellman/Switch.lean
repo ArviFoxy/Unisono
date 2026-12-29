@@ -9,7 +9,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 # Lost service during changes of playout delay
 
 Removing an interval of closures from the binary service problem saves
-at most its slots and one interruption. Use the *actual* signed change
+at most the price of its slots. Use the actual signed change
 in each speaker's command as a potential increment. This pays a bounded
 startup cost once, then a recurring fee only at revisions. Neither the
 command times nor the outages need to be independent of the clocks.
@@ -29,19 +29,19 @@ open Unisono.Solutions.Adaptive.Unified
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}
 
-private theorem charge_eq (a m D h x : ℝ) :
-    riseCharge a m D h x = if h < x then m + D + a * (x-h) else 0 := by
+private theorem charge_eq (a m h x : ℝ) :
+    riseCharge a m h x = if h < x then m + a * (x-h) else 0 := by
   change (if decide (h < x) then _ else _) = _
   simp only [decide_eq_true_eq]
   rfl
 
-private theorem price_eq (a m D h L d : ℝ) :
-    risePrices a m D h L d =
+private theorem price_eq (a m h L d : ℝ) :
+    risePrices a m h L d =
       if h < L then
         let p := if 0 < h + d then
-            max ((m+D)/(h+d)) (riseCharge a m D h L/(L+d))
+            max (m/(h+d)) (riseCharge a m h L/(L+d))
           else a
-        (p,max (p*d) (m+D-p*h))
+        (p,max (p*d) (m-p*h))
       else (0,0) := by
   unfold risePrices
   simp only [show ∀ x y : ℝ, (AlgScalar.lt x y = true) = (x < y) from
@@ -50,11 +50,11 @@ private theorem price_eq (a m D h L d : ℝ) :
 
 /-- The reusable credit is proportional to *signed* buffer movement.
 The fee also has to cover a rise arbitrarily close to the cutoff. -/
-theorem prices_spec {a m D h L d : ℝ} (ha : 0 ≤ a) (hm : 0 ≤ m) (hD : 0 ≤ D)
+theorem prices_spec {a m h L d : ℝ} (ha : 0 ≤ a) (hm : 0 ≤ m)
     (hh : 0 ≤ h) (hd : 0 ≤ d) :
-    let p := risePrices a m D h L d
+    let p := risePrices a m h L d
     0 ≤ p.1 ∧ 0 ≤ p.2 ∧
-      ∀ x, -d ≤ x → x ≤ L → riseCharge a m D h x ≤ p.1*x + p.2 := by
+      ∀ x, -d ≤ x → x ≤ L → riseCharge a m h x ≤ p.1*x + p.2 := by
   rw [price_eq]
   split
   case isFalse hn =>
@@ -62,17 +62,17 @@ theorem prices_spec {a m D h L d : ℝ} (ha : 0 ≤ a) (hm : 0 ≤ m) (hD : 0 �
     rw [charge_eq,ite_eq_right (not_lt.mpr (hx.trans (le_of_not_gt hn)))]
     simp
   case isTrue hl =>
-    let p := if 0 < h+d then max ((m+D)/(h+d)) (riseCharge a m D h L/(L+d)) else a
-    let f := max (p*d) (m+D-p*h)
+    let p := if 0 < h+d then max (m/(h+d)) (riseCharge a m h L/(L+d)) else a
+    let f := max (p*d) (m-p*h)
     have hp : 0 ≤ p := by
       unfold p
       split
-      · exact le_max_of_le_left (div_nonneg (add_nonneg hm hD) (by assumption : 0 < h+d).le)
+      · exact le_max_of_le_left (div_nonneg hm (by assumption : 0 < h+d).le)
       · exact ha
     have hf : p*d ≤ f := le_max_left ..
-    have hj : m+D-p*h ≤ f := le_max_right ..
+    have hj : m-p*h ≤ f := le_max_right ..
     refine ⟨hp,(mul_nonneg hp hd).trans hf,fun x hx hu => ?_⟩
-    change riseCharge a m D h x ≤ p*x + f
+    change riseCharge a m h x ≤ p*x + f
     rw [charge_eq]
     split
     case isFalse =>
@@ -83,7 +83,7 @@ theorem prices_spec {a m D h L d : ℝ} (ha : 0 ≤ a) (hm : 0 ≤ m) (hD : 0 �
       have ht : 0 < h + d := by
         by_contra hn
         exact (ne_of_lt hap) (ite_eq_right hn)
-      have he : riseCharge a m D h L / (L+d) ≤ p := by
+      have he : riseCharge a m h L / (L+d) ≤ p := by
         unfold p
         rw [ite_eq_left ht]
         exact le_max_right ..
@@ -94,9 +94,9 @@ theorem prices_spec {a m D h L d : ℝ} (ha : 0 ≤ a) (hm : 0 ≤ m) (hD : 0 �
 /-- The recurring fee is the least one possible for an affine bound
 using only this signed change and its range. This comparison is about
 the interval charge, not about the optimal streaming policy. -/
-theorem least_fee {a m D h L d : ℝ} (hh : 0 ≤ h) (hL : 0 ≤ L) (hd : 0 ≤ d)
-    {q f : ℝ} (cover : ∀ x, -d ≤ x → x ≤ L → riseCharge a m D h x ≤ q*x+f) :
-    (risePrices a m D h L d).2 ≤ f := by
+theorem least_fee {a m h L d : ℝ} (hh : 0 ≤ h) (hL : 0 ≤ L) (hd : 0 ≤ d)
+    {q f : ℝ} (cover : ∀ x, -d ≤ x → x ≤ L → riseCharge a m h x ≤ q*x+f) :
+    (risePrices a m h L d).2 ≤ f := by
   have hz := cover 0 (neg_nonpos.mpr hd) hL
   rw [charge_eq,ite_eq_right (not_lt.mpr hh),mul_zero,zero_add] at hz
   rw [price_eq]
@@ -106,14 +106,14 @@ theorem least_fee {a m D h L d : ℝ} (hh : 0 ≤ h) (hL : 0 ≤ L) (hd : 0 ≤ 
     have he := cover (-d) le_rfl ((neg_nonpos.mpr hd).trans hL)
     rw [charge_eq,ite_eq_right (not_lt.mpr ((neg_nonpos.mpr hd).trans hh))] at he
     have hf : q*d ≤ f := by linarith only [he]
-    have hj : m+D ≤ q*h + f := by
-      have hs : Set.Ioc h L ⊆ {x | m+D + a*(x-h) ≤ q*x + f} := by
+    have hj : m ≤ q*h + f := by
+      have hs : Set.Ioc h L ⊆ {x | m + a*(x-h) ≤ q*x + f} := by
         intro x hx
         have hc := cover x (((neg_nonpos.mpr hd).trans hh).trans hx.1.le) hx.2
         rwa [charge_eq,ite_eq_left hx.1] at hc
       have hc := closure_minimal hs (isClosed_le (by fun_prop) (by fun_prop))
       rw [closure_Ioc hl.ne] at hc
-      have ht : m+D+a*(h-h) ≤ q*h+f := hc ⟨le_rfl,hl.le⟩
+      have ht : m+a*(h-h) ≤ q*h+f := hc ⟨le_rfl,hl.le⟩
       simpa only [sub_self,mul_zero,add_zero] using ht
     by_cases ht : 0 < h+d
     · rw [ite_eq_left ht]
@@ -121,15 +121,15 @@ theorem least_fee {a m D h L d : ℝ} (hh : 0 ≤ h) (hL : 0 ≤ L) (hd : 0 ≤ 
           y / (x+d) * d ≤ f := by
         rw [div_mul_eq_mul_div,div_le_iff₀ hp]
         linarith only [mul_le_mul_of_nonneg_right hy hd,mul_le_mul_of_nonneg_right hf hx]
-      let p := max ((m+D)/(h+d)) (riseCharge a m D h L/(L+d))
+      let p := max (m/(h+d)) (riseCharge a m h L/(L+d))
       have hs : p*d ≤ f := by
         unfold p
         rw [max_mul_of_nonneg _ _ hd]
         exact max_le (aux h _ hh ht hj) (aux L _ hL
           (lt_of_lt_of_le ht (add_le_add hl.le le_rfl)) (cover L ((neg_nonpos.mpr hd).trans hL) le_rfl))
-      have hu : (m+D)/(h+d) ≤ p := le_max_left ..
+      have hu : m/(h+d) ≤ p := le_max_left ..
       rw [div_le_iff₀ ht] at hu
-      exact max_le hs (show m+D-p*h ≤ f by linarith only [hs,hu])
+      exact max_le hs (show m-p*h ≤ f by linarith only [hs,hu])
     · rw [ite_eq_right ht]
       have hh₀ : h = 0 := by linarith only [ht,hh,hd]
       have hd₀ : d = 0 := by linarith only [ht,hh,hd]
@@ -166,62 +166,34 @@ private theorem slots_le {out : ℕ → ℝ} {v lo hi : ℝ}
     rw [not_nonempty_iff_eq_empty.mp he,card_empty,Nat.cast_zero]
     exact add_nonneg zero_le_one (mul_nonneg (sub_nonneg.mpr hlo) hv.le)
 
-private theorem entries_le {out : ℕ → ℝ} (ho : Monotone out) (lo hi : ℝ)
-    (z : ℕ → Bool) (N : ℕ) :
-    Gap.occurrences N (fun k =>
-      Gap.previous (fun i => !(z i || band out lo hi i)) k && band out lo hi k) ≤ 1 := by
-  rw [occ,Nat.cast_le_one]
-  apply card_le_one.mpr
-  intro i hi' j hj'
-  by_contra hne
-  wlog hij : i < j generalizing i j
-  · exact this j hj' i hi' (Ne.symm hne) (by omega)
-  cases j with
-  | zero => omega
-  | succ j =>
-    have hx := of_decide_eq_true (Bool.and_eq_true _ _ |>.mp (mem_filter.mp hi').2).2
-    have hy := (Bool.and_eq_true _ _).mp (mem_filter.mp hj').2
-    have hb : band out lo hi j = true := decide_eq_true
-      ⟨hx.1.trans (ho (by omega : i ≤ j)),
-        (ho (Nat.le_succ j)).trans_lt (of_decide_eq_true hy.2).2⟩
-    simpa [Gap.previous,hb] using hy.1
-
-/-- The old closures can be an arbitrary subset of the physical
-interval. Close the entire interval temporarily to avoid charging an
-interruption for every fragment. Outside it, no closure may be removed. -/
-private theorem interval_le {out : ℕ → ℝ} {v m D h x t : ℝ} {z y : ℕ → Bool}
-    (hv : 0 < v) (hm : 0 ≤ m) (hD : 0 ≤ D)
+/-- Even a fragmented subset of the physical interval cannot release
+more than its total number of outputs. -/
+private theorem interval_le {out : ℕ → ℝ} {v m h x t : ℝ} {z y : ℕ → Bool}
+    (hv : 0 < v) (hm : 0 ≤ m)
     (hs : ∀ i j : ℕ, i ≤ j → (j : ℝ)-i ≤ (out j-out i)*v)
     (keep : ∀ k, z k → band out t (t + (x-h)) k = false → y k) (N : ℕ) :
-    Gap.optimum m D z N - Gap.optimum m D y N ≤ riseCharge (m*v) m D h x := by
+    Gap.optimum m z N - Gap.optimum m y N ≤ riseCharge (m*v) m h x := by
   rw [charge_eq]
   let b := band out t (t+(x-h))
   let w := fun k => z k || b k
-  have ho : Monotone out := by
-    intro i j hij
-    exact sub_nonneg.mp (nonneg_of_mul_nonneg_left
-      ((sub_nonneg.mpr (Nat.cast_le.mpr hij)).trans (hs i j hij)) hv)
   split
   case isFalse hn =>
-    apply sub_nonpos.mpr (Gap.optimum_mono N hm hD ?_)
+    apply sub_nonpos.mpr (Gap.optimum_mono N hm ?_)
     intro k hk
     apply keep k hk
     exact decide_eq_false fun hh => hn (by linarith only [hh.1,hh.2])
   case isTrue hx =>
-    have h₁ := Gap.optimum_mono N hm hD (a := z) (b := w)
+    have h₁ := Gap.optimum_mono N hm (a := z) (b := w)
       (fun k hk => by simp only [w,hk,Bool.true_or])
-    have h₂ := Gap.optimum_mono N hm hD (a := Gap.withoutDelivery w b) (b := y)
+    have h₂ := Gap.optimum_mono N hm (a := Gap.withoutDelivery w b) (b := y)
       (fun k hk => by
         cases he : b k
         · exact keep k (by simpa [Gap.withoutDelivery,w,he] using hk) he
         · simp [Gap.withoutDelivery,he] at hk)
-    refine (sub_le_sub h₁ h₂).trans ((Gap.delivery_le w b N hm hD).trans ?_)
-    change m * Gap.occurrences N b +
-      D * (Gap.occurrences N (fun k => Gap.previous (fun i => !w i) k && b k) - 0) ≤ _
-    rw [sub_zero]
-    refine (add_le_add (mul_le_mul_of_nonneg_left (slots_le hv
-      (le_add_of_nonneg_right (sub_nonneg.mpr hx.le)) hs N) hm)
-      (mul_le_mul_of_nonneg_left (entries_le ho _ _ z N) hD)).trans_eq ?_
+    refine (sub_le_sub h₁ h₂).trans ?_
+    rw [Gap.delivery_eq w N b (fun k hk => by simp only [w,hk,Bool.or_true])]
+    refine (mul_le_mul_of_nonneg_left (slots_le hv
+      (le_add_of_nonneg_right (sub_nonneg.mpr hx.le)) hs N) hm).trans_eq ?_
     ring
 
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
@@ -237,10 +209,10 @@ omit [DecidableEq H] [TimingSupport pop] in
 private theorem price_spec (h : ℝ) (hh : 0 ≤ h) (hk : TightKnobsValid kn) :
     let p := switchPrices cfg params h
     0 ≤ p.1 ∧ 0 ≤ p.2 ∧ ∀ x, -descentBudget cfg params ≤ x → x ≤ kn.maxLat →
-      riseCharge (c.missed * (clock * dep.rate)) c.missed c.discontinuities h x ≤ p.1*x+p.2 :=
+      riseCharge (c.missed * (clock * dep.rate)) c.missed h x ≤ p.1*x+p.2 :=
   prices_spec (mul_nonneg c.missed.coe_nonneg
     (mul_pos (Real.exp_pos _) dep.rate_pos).le) c.missed.coe_nonneg
-    c.discontinuities.coe_nonneg hh ((fillStep_bounds dep la c hk).1.trans
+    hh ((fillStep_bounds dep la c hk).1.trans
       (fillStep_bounds dep la c hk).2)
 
 private theorem density (ω : UnifiedSpace H R) (r : Fin R) (i j : ℕ) (hij : i ≤ j) :
@@ -270,8 +242,8 @@ def relaxed (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F : ℕ) : ℕ → �
     else z
 
 def released (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N K : ℕ) : ℝ :=
-  Gap.optimum c.missed c.discontinuities (receiverClosed dep la c hk ω r) K -
-    Gap.optimum c.missed c.discontinuities (relaxed dep la c hk ω r h F N) K
+  Gap.optimum c.missed (receiverClosed dep la c hk ω r) K -
+    Gap.optimum c.missed (relaxed dep la c hk ω r h F N) K
 
 /-- One sender-side upper price, before observing the physical
 interval or any speaker outcomes. The frame cutoff is public. -/
@@ -279,7 +251,7 @@ def quote (kn : TightKnobs ℝ) (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F
   let s := senderAt dep la c kn (W ω) n
   let u := senderAt dep la c kn (W ω) (n+1)
   if u.switchFrame ≤ F ∧ revised s.levels u.levels then
-    riseCharge (c.missed * (clock * dep.rate)) c.missed c.discontinuities h
+    riseCharge (c.missed * (clock * dep.rate)) c.missed h
       (assocGet u.levels r 0 - assocGet s.levels r 0)
   else 0
 
@@ -298,11 +270,11 @@ theorem increment_mem (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F n K : ℕ
   rw [sub_sub_sub_cancel_left,relaxed]
   dsimp only
   split
-  · refine ⟨sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg
+  · refine ⟨sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg
       fun _ hz => ((Bool.and_eq_true _ _).mp hz).1),?_⟩
     apply interval_le (t := (W ω).source.capture u.switchFrame + x + h/2)
       (x := y-x) (mul_pos (Real.exp_pos _) dep.rate_pos) c.missed.coe_nonneg
-      c.discontinuities.coe_nonneg (density dep ω r)
+      (density dep ω r)
     intro k hz he
     exact Bool.and_eq_true _ _ |>.mpr ⟨hz,by rw [he]; simp⟩
   · rw [sub_self]
@@ -426,9 +398,9 @@ theorem released_mem (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N K : ℕ)
       · exact ⟨fun he => Bool.and_eq_true _ _ |>.mpr
           ⟨ih.1 he,by rw [he]; rfl⟩,fun he => ih.2 ((Bool.and_eq_true _ _).mp he).1⟩
       · exact ih
-  exact ⟨sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg c.discontinuities.coe_nonneg
+  exact ⟨sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg
       fun k => (hz k).2), sub_le_sub_left (Gap.optimum_mono K c.missed.coe_nonneg
-        c.discontinuities.coe_nonneg fun k => (hz k).1) _⟩
+        fun k => (hz k).1) _⟩
 
 /-- All event prefixes at once, up to the fastest possible source
 horizon. This is a retrospective decomposition, never a receiver input. -/
@@ -441,12 +413,8 @@ theorem credit_le (h T : ℝ) (ω : UnifiedSpace H R) :
   refine iSup_le fun N => mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal ?_) _
   refine (released_mem dep la c hk ω r h _ N _).2.trans ?_
   unfold receiverLossAt
-  refine (le_add_of_nonneg_right (sum_nonneg fun _ _ => ?_)).trans
-    (le_add_of_nonneg_right (mul_nonneg c.missed.coe_nonneg (sum_nonneg fun _ _ => ?_)))
-  · split
-    · exact le_rfl
-    · exact le_max_left ..
-  · split <;> positivity
+  exact le_add_of_nonneg_right (mul_nonneg c.missed.coe_nonneg (sum_nonneg fun _ _ =>
+    by split <;> positivity))
 
 /-- Total posted exposure. It depends only on the sender commands.
 This can be less than the affine bound when little delay is added. -/
@@ -551,8 +519,8 @@ theorem rate_le (hR : 0 < R) {h : ℝ} (hh : 0 ≤ h)
   exact lintegral_mono fun ω => le_tsub_add.trans (add_le_add le_rfl ((credit_le_exposure dep la c hk h T ω).trans (hb₁ ω)))
 
 /-- The exact value removed by relaxing the binary closures. The
-remaining cost still includes all penalties for actual short runs and
-restart jumps. -/
+remaining cost includes every missed opportunity outside those
+intervals and all skipped source samples. -/
 def residualRate (h : ℝ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ ω, receiverLossPrefix dep la c hk T ω -
     credit dep la c hk h T ω ∂unifiedMeasure
@@ -566,8 +534,8 @@ theorem service_mem (hR : 0 < R) {h : ℝ} (hh : 0 ≤ h) :
     (lintegral_mono fun _ => tsub_le_self ..) _),
     rate_le dep la c hk hR hh (receiverLossPrefix dep la c hk)⟩
 
-/-- Replace this part of betweenLoss without losing the previous
-reservation and run bounds. No postulate about closed-loop delivery. -/
+/-- Compare both the reservation and revision bounds on the same
+receiver component of betweenLoss. -/
 theorem excess_le {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {h : ℝ} (hh : 0 ≤ h) :
     (S).avgExpectedCost unifiedMeasure (W) la c -
@@ -575,12 +543,10 @@ theorem excess_le {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (Readout.timingRate dep la c hk +
         (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-          min (min (Reserved.rate dep la c hk)
-            (servicePriceRate dep (Position.runService dep la c hk)))
+          min (Reserved.rate dep la c hk)
             (residualRate dep la c hk h + ENNReal.ofReal (switchRate cfg params h))))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
-    (le_min (le_min (Reserved.serviceExcessRate_le dep la c hk)
-      (runServiceRate_bounds dep la c hk).1) (service_mem dep la c hk hR hh).2)
+    (le_min (Reserved.serviceExcessRate_le dep la c hk) (service_mem dep la c hk hR hh).2)
 
 def gain (h T : ℝ) : ℝ≥0∞ := ∫⁻ ω, credit dep la c hk h T ω ∂unifiedMeasure
 
@@ -590,7 +556,7 @@ theorem gain_le (hR : 0 < R) {h : ℝ} (hh : 0 ≤ h) :
   simpa only [gain,tsub_self,lintegral_zero,longRun,ENNReal.zero_div,limsup_const,zero_add] using hb
 
 /-- Net credit after refunding only the binary service increment.
-Keep the five non-miss costs and the skip debit at the same horizon.
+Keep the four non-miss costs and the skip debit at the same horizon.
 The refund is a value difference, not a count of accepted samples. -/
 def relaxedMargin (h : ℝ) : ℝ≥0∞ :=
   liminf (fun T => (earned dep la c hk T + gain dep la c hk h T - charged dep la c kn T) /
@@ -728,9 +694,9 @@ private theorem relaxed_set (r : Fin R) (F N k : ℕ) {h : ℝ} (hh : 0 ≤ h) :
 private theorem increment_measurable (r : Fin R) (F n K : ℕ) {h : ℝ} (hh : 0 ≤ h) :
     Measurable (increment dep la c hk r h F n K) := by
   have hz (m) : Measurable fun ω =>
-      Gap.optimum c.missed c.discontinuities (relaxed dep la c hk ω r h F m) K :=
-    (Gap.scan_measurable c (z := fun ω => relaxed dep la c hk ω r h F m)
-      (fun i => relaxed_set dep la c hk r F m i hh) 0 K).fst
+      Gap.optimum c.missed (relaxed dep la c hk ω r h F m) K :=
+    Gap.optimum_measurable c (z := fun ω => relaxed dep la c hk ω r h F m)
+      (fun i => relaxed_set dep la c hk r F m i hh) K
   unfold increment released
   simp_rw [sub_sub_sub_cancel_left]
   exact (hz n).sub (hz (n+1))
@@ -769,9 +735,9 @@ private theorem bounded (hh : 0 ≤ h) (T : Time) :
     MemLp ((label) T) 2 unifiedMeasure ∧
       MemLp (fun ω => (bill) ω / 2) 2 unifiedMeasure := by
   let a := (c.missed : ℝ) * (clock * dep.rate)
-  let b := (c.missed : ℝ) + c.discontinuities
+  let b := (c.missed : ℝ)
   have hm : 0 ≤ a := mul_nonneg c.missed.coe_nonneg (mul_pos (Real.exp_pos _) dep.rate_pos).le
-  have hl : 0 ≤ b := add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg
+  have hl : 0 ≤ b := c.missed.coe_nonneg
   have hu (ω : UnifiedSpace H R) : (bill) ω ≤ b + a*kn.maxLat := by
     unfold quote
     dsimp only

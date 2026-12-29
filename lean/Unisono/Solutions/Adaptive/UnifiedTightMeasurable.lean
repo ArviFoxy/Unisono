@@ -14,7 +14,7 @@ standard Borel `MeasurableSpace` instances, proves `unifiedTightSolution_codedMe
 applies `UnifiedMeasurable.unifiedWorld_measurableWorld` to discharge **`UnifiedCompared`**
 (`measurableCost`, `measurableAccrued`, `withinStep`, `withinBudget`, `carriesFrames`) for
 `unifiedTightSolution` unconditionally across arbitrary finite topologies `Deployment H R`,
-all 6 parametric weights `c : Weights`, and all valid `knobs : TightKnobs ℝ`.
+all five symbolic weights `c : Weights`, and all valid `knobs : TightKnobs ℝ`.
 -/
 
 @[expose] public noncomputable section
@@ -80,8 +80,8 @@ instance instMeasurableSpaceAlgSyncInfo {R : ℕ} : MeasurableSpace (AlgSyncInfo
   ⊔ MeasurableSpace.comap algSyncInfoLevelEmbed inferInstance
 
 def algSpeakerStatsEmbed (s : AlgSpeakerStats ℝ) :
-    List ℕ × ℕ × ℕ × Bool × ℝ × ℝ × ℕ × List ℕ × Option (ℕ × ℕ) :=
-  (s.counts, s.unrecovered, s.total, s.hasPrev, s.prevDelay, s.jitSum, s.jitCnt, s.neighbors)
+    List ℕ × ℕ × ℕ × Bool × ℝ × ℝ × ℕ :=
+  (s.counts, s.unrecovered, s.total, s.hasPrev, s.prevDelay, s.jitSum, s.jitCnt)
 
 instance instMeasurableSpaceAlgSpeakerStats : MeasurableSpace (AlgSpeakerStats ℝ) :=
   MeasurableSpace.comap algSpeakerStatsEmbed inferInstance
@@ -691,13 +691,12 @@ private theorem measurable_algSyncInfo_mk {a b c : β → ℝ} {pl l : β → Li
 
 private theorem measurable_algSpeakerStats_mk {cnt : β → List ℕ} {u t : β → ℕ} {hp : β → Bool}
     {pd js : β → ℝ} {jc : β → ℕ} (h1 : Measurable cnt) (h2 : Measurable u) (h3 : Measurable t)
-    (h4 : Measurable hp) (h5 : Measurable pd) (h6 : Measurable js) (h7 : Measurable jc)
-    {ps : β → List ℕ × Option (ℕ × ℕ)} (h8 : Measurable ps) :
-    Measurable fun x => AlgSpeakerStats.mk (cnt x) (u x) (t x) (hp x) (pd x) (js x) (jc x) (ps x) := by
+    (h4 : Measurable hp) (h5 : Measurable pd) (h6 : Measurable js) (h7 : Measurable jc) :
+    Measurable fun x => AlgSpeakerStats.mk (cnt x) (u x) (t x) (hp x) (pd x) (js x) (jc x) := by
   refine measurable_iff_comap_le.mpr ?_
   rw [instMeasurableSpaceAlgSpeakerStats, MeasurableSpace.comap_comp]
   exact measurable_iff_comap_le.mp
-    (h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk (h6.prodMk (h7.prodMk h8)))))))
+    (h1.prodMk (h2.prodMk (h3.prodMk (h4.prodMk (h5.prodMk (h6.prodMk h7))))))
 
 private theorem measurable_algAction_mk {s : β → List (H × AlgMsg H R ℝ × Option (ℕ × ℕ))}
     {t : β → List ℝ} {pl : β → List (ℕ × ℝ)}
@@ -1370,12 +1369,12 @@ private theorem measurable_gridBucket (latGrid : ℕ) (maxLat : ℝ) {d : β →
     ((Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp hraw)
   exact (Measurable.of_discrete (f := fun n : ℕ => min (max 1 latGrid) n)).comp hidx
 
-private theorem measurable_recordArrival (kn : TightKnobs ℝ)
-    {s : β → AlgSpeakerStats ℝ} {id : β → ℕ} {d : β → ℝ}
-    (hs : Measurable s) (hi : Measurable id) (hd : Measurable d) :
-    Measurable fun x => recordArrival kn (s x) (id x) (d x) := by
+private theorem measurable_recordDelay (kn : TightKnobs ℝ)
+    {s : β → AlgSpeakerStats ℝ} {d : β → ℝ}
+    (hs : Measurable s) (hd : Measurable d) :
+    Measurable fun x => recordDelay kn (s x) (d x) := by
   have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
-  unfold recordArrival recordDelay
+  unfold recordDelay
   have hcnt := (comap_measurable algSpeakerStatsEmbed).fst.comp hs
   have hunr := (comap_measurable algSpeakerStatsEmbed).snd.fst.comp hs
   have htot := (comap_measurable algSpeakerStatsEmbed).snd.snd.fst.comp hs
@@ -1383,11 +1382,8 @@ private theorem measurable_recordArrival (kn : TightKnobs ℝ)
   have hpd := (comap_measurable algSpeakerStatsEmbed).snd.snd.snd.snd.fst.comp hs
   have hjs := (comap_measurable algSpeakerStatsEmbed).snd.snd.snd.snd.snd.fst.comp hs
   have he := (comap_measurable algSpeakerStatsEmbed).snd.snd.snd.snd.snd.snd.comp hs
-  have hjc := he.fst
+  have hjc := he
   have hb := measurable_gridBucket (max 1 kn.latGrid) kn.maxLat hd
-  have hpairs := (Measurable.of_discrete (f := fun z :
-      (List ℕ × Option (ℕ × ℕ)) × ℕ × ℕ => observePair z.1 z.2.1 z.2.2)).comp
-    (he.snd.prodMk (hi.prodMk hb))
   have hdiff : Measurable fun x => |d x - (s x).prevDelay| := (hd.sub hpd).abs
   have hjit := measurable_cond'
     (measurable_bool_and hhp (measurable_sLt hdiff (measurable_const (a := kn.jitCap))))
@@ -1398,17 +1394,11 @@ private theorem measurable_recordArrival (kn : TightKnobs ℝ)
   have hcnt1 := measurable_list_set' hcnt hb
     ((Measurable.of_discrete (f := fun n : ℕ => n + 1)).comp
       (measurable_list_getD' hcnt hb (measurable_const (a := 0))))
-  have push (P : Prop) [Decidable P] (a b : AlgSpeakerStats ℝ)
-      (pairs : List ℕ × Option (ℕ × ℕ)) :
-      { (if P then a else b) with neighbors := pairs } =
-        if P then { a with neighbors := pairs } else { b with neighbors := pairs } := by
-    split <;> rfl
-  simp only [push]
   refine Measurable.ite (measurableSet_le hb measurable_const) ?_ ?_
   · exact measurable_algSpeakerStats_mk hcnt1 hunr htot1 measurable_const hd
-      (measurable_fst.comp hjit) (measurable_snd.comp hjit) hpairs
+      (measurable_fst.comp hjit) (measurable_snd.comp hjit)
   · exact measurable_algSpeakerStats_mk hcnt hunr1 htot1 measurable_const hd
-      (measurable_fst.comp hjit) (measurable_snd.comp hjit) hpairs
+      (measurable_fst.comp hjit) (measurable_snd.comp hjit)
 
 private theorem measurable_recordLosses {s : β → AlgSpeakerStats ℝ} {n : β → ℕ}
     (hs : Measurable s) (hn : Measurable n) : Measurable fun x => recordLosses (s x) (n x) := by
@@ -1417,7 +1407,7 @@ private theorem measurable_recordLosses {s : β → AlgSpeakerStats ℝ} {n : β
   exact measurable_algSpeakerStats_mk hemb.fst
     (hemb.snd.fst.add hn) (hemb.snd.snd.fst.add hn)
     hemb.snd.snd.snd.fst hemb.snd.snd.snd.snd.fst hemb.snd.snd.snd.snd.snd.fst
-    hemb.snd.snd.snd.snd.snd.snd.fst hemb.snd.snd.snd.snd.snd.snd.snd
+    hemb.snd.snd.snd.snd.snd.snd
 
 private theorem measurable_recordLost {s : β → AlgSpeakerStats ℝ} (hs : Measurable s) :
     Measurable fun x => recordLost (s x) := measurable_recordLosses hs (measurable_const (a := 1))
@@ -1441,10 +1431,6 @@ private theorem measurable_mergeStats (latGrid : ℕ)
     measurable_cond' eb.snd.snd.snd.fst
       ((measurable_const (a := true)).prodMk eb.snd.snd.snd.snd.fst)
       (ea.snd.snd.snd.fst.prodMk ea.snd.snd.snd.snd.fst)
-  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
-  have hpairs := (Measurable.of_discrete (f := fun z : List ℕ × List ℕ =>
-    (List.range (max 1 latGrid + 2)).map fun i => z.1.getD i 0 + z.2.getD i 0)).comp
-    (ea.snd.snd.snd.snd.snd.snd.snd.fst.prodMk eb.snd.snd.snd.snd.snd.snd.snd.fst)
   exact measurable_algSpeakerStats_mk hcnt
     ((Measurable.of_discrete (f := fun p : ℕ × ℕ => p.1 + p.2)).comp (ea.snd.fst.prodMk eb.snd.fst))
     ((Measurable.of_discrete (f := fun p : ℕ × ℕ => p.1 + p.2)).comp
@@ -1452,8 +1438,7 @@ private theorem measurable_mergeStats (latGrid : ℕ)
     (measurable_fst.comp hpr) (measurable_snd.comp hpr)
     (ea.snd.snd.snd.snd.snd.fst.add eb.snd.snd.snd.snd.snd.fst)
     ((Measurable.of_discrete (f := fun p : ℕ × ℕ => p.1 + p.2)).comp
-      (ea.snd.snd.snd.snd.snd.snd.fst.prodMk eb.snd.snd.snd.snd.snd.snd.fst))
-    (hpairs.prodMk measurable_const)
+      (ea.snd.snd.snd.snd.snd.snd.prodMk eb.snd.snd.snd.snd.snd.snd))
 
 private theorem measurable_sumWindowStats (latGrid : ℕ)
     {xs : β → List (AlgSpeakerStats ℝ)} (hxs : Measurable xs) :
@@ -1809,7 +1794,7 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
   have hcnt := hstEmb.fst
   have htot := hstEmb.snd.snd.fst
   have hjs := hstEmb.snd.snd.snd.snd.snd.fst
-  have hjc := hstEmb.snd.snd.snd.snd.snd.snd.fst
+  have hjc := hstEmb.snd.snd.snd.snd.snd.snd
   let wnRaw : β → ℝ := fun x =>
     if (st x).jitCnt > 0 then
       let jitObs := sMax p.knobs.rttFloor (sDiv (st x).jitSum (AlgScalar.ofNat (st x).jitCnt))
@@ -1935,20 +1920,6 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
       ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd)))
     (measurable_lookupEdge hed measurable_const)
 
-omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem measurable_linkedShare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
-    (p : DerivedParams ℝ) (r : Fin R) {st : β → AlgSpeakerStats ℝ}
-    (hst : Measurable st) (j : ℕ) :
-    Measurable fun x => linkedShare cfg p r (st x) j := by
-  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
-  have he := (comap_measurable algSpeakerStatsEmbed).comp hst
-  let share := fun z : ℕ × List ℕ × List ℕ =>
-    let row := entryCounts p.knobs.latGrid z.1 z.2.1 z.2.2
-    (linkedBlocks z.1 z.2.1 row j : ℝ) / (↑(z.1 + max 1 (forecastBlocks cfg p r z.1) : ℕ) : ℝ)
-  change Measurable (share ∘ fun x => ((st x).total,(st x).counts,(st x).neighbors.1))
-  exact (Measurable.of_discrete (f := share)).comp
-    (he.snd.snd.fst.prodMk (he.fst.prodMk he.snd.snd.snd.snd.snd.snd.snd.fst))
-
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_missShare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (L : ℝ) {tgt : β → ℝ} (ht : Measurable tgt) :
@@ -1963,25 +1934,19 @@ private theorem measurable_missShare (cfg : AlgConfig H R ℝ) (p : DerivedParam
   · exact measurable_const
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_priceEntries (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    {tgt : β → ℝ} {linked : β → ℕ → ℝ} {row : β → List ℝ}
-    (ht : Measurable tgt) (hl : ∀ j, Measurable fun x => linked x j) (hr : Measurable row) :
-    Measurable fun x => priceEntries cfg p (tgt x) (linked x) (row x) := by
-  unfold priceEntries
+private theorem measurable_priceMisses (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {tgt : β → ℝ} {row : β → List ℝ}
+    (ht : Measurable tgt) (hr : Measurable row) :
+    Measurable fun x => priceMisses cfg p (tgt x) (row x) := by
+  unfold priceMisses
   rw [measurable_list_iff]
   refine ⟨by simpa only [List.length_mapIdx] using measurable_list_length hr, fun j => ?_⟩
   simp only [List.getElem?_mapIdx]
   refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
   let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
-  let d := breakPriceShare cfg p
   have hb : Measurable fun x : β × ℝ => missPriceShare cfg p (tgt x.1) L :=
     measurable_missShare cfg p L (ht.comp measurable_fst)
-  have ha := hl j
-  change Measurable fun x : β × ℝ =>
-    entryFactor (missPriceShare cfg p (tgt x.1) L) d x.2 (linked x.1 j)
-  exact (measurable_snd.mul hb).add
-    (((measurable_const.max (measurable_snd.sub (ha.comp measurable_fst))).mul measurable_const).min
-    ((measurable_const.sub measurable_snd).mul (hb.min measurable_const)))
+  exact measurable_snd.mul hb
 
 private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
@@ -1991,7 +1956,7 @@ private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H
   have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
     measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
       (measurable_speakerDeliveryForecast cfg p r hed hst)
-  exact measurable_priceEntries cfg p ht (measurable_linkedShare cfg p r hst) hr
+  exact measurable_priceMisses cfg p ht hr
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (retainedFactors retainedRisk)
 
@@ -2031,22 +1996,10 @@ private theorem measurable_retainedFactors [WorldPrior ℝ] (cfg : AlgConfig H R
     (hed : Measurable edges) (ht : Measurable tgt) (hst : Measurable st) :
     Measurable fun x => retainedFactors cfg p r (tgt x) (st x)
       (speakerMissRisk cfg p (edges x) r (st x)) := by
-  have : DiscreteMeasurableSpace (List ℕ) := measurable_list_discrete
-  have h := (comap_measurable algSpeakerStatsEmbed).comp hst
   have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
     measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
       (measurable_speakerDeliveryForecast cfg p r hed hst)
-  let k := max 1 p.knobs.priorBlocks
-  unfold retainedFactors
-  dsimp only
-  refine measurable_priceEntries cfg p ht (fun j => ?_) ?_
-  · let share := fun z : ℕ × List ℕ × List ℕ =>
-      let row := entryCounts p.knobs.latGrid z.1 z.2.1 z.2.2
-      (linkedBlocks z.1 z.2.1 row j : ℝ) / (↑(z.1 + k : ℕ) : ℝ)
-    change Measurable (share ∘ fun x => ((st x).total,(st x).counts,(st x).neighbors.1))
-    exact (Measurable.of_discrete (f := share)).comp
-      (h.snd.snd.fst.prodMk (h.fst.prodMk h.snd.snd.snd.snd.snd.snd.snd.fst))
-  exact measurable_retainedRow cfg p r hst hr
+  exact measurable_priceMisses cfg p ht (measurable_retainedRow cfg p r hst hr)
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
     (tgt : ℝ) (probTab : Fin R → List ℝ) (r' : Fin R) (Lm : ℝ) (j : ℕ) : ℝ :=
@@ -2157,8 +2110,7 @@ private theorem measurable_evalBayesErmScore (cfg : AlgConfig H R ℝ) (p : Deri
     Measurable fun x => evalBayesErmScore cfg p (probTab x) (tgt x) (lv x) := by
   unfold evalBayesErmScore
   let gN := max 1 p.knobs.latGrid
-  let blkRate := sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)
-  let missPen := sAdd (sMul p.weights.missed cfg.rate) (sMul p.weights.discontinuities blkRate)
+  let missPen := forecastMissPrice cfg p
   have hevalAt : ∀ Lm : ℝ, Measurable fun x =>
       (List.finRange R).foldl (fun acc r =>
         let L := lv x r
@@ -2270,19 +2222,6 @@ private theorem measurable_jumpPriceAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
     exact measurable_const.min hb
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_bridgePrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
-    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
-    Measurable fun x => bridgePrice cfg p (prev x) (lv x) := by
-  unfold bridgePrice
-  refine measurable_list_foldl_const (List.finRange R)
-    (fun r => measurable_snd.add ?_) measurable_const
-  have h := (hlv r).sub (measurable_assocGet hpl (measurable_const (a := r))
-    (measurable_const (a := (0 : ℝ))))
-  exact measurable_cond' (measurable_sLt measurable_const (h.comp measurable_fst))
-    measurable_const measurable_const
-
-omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_motionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
@@ -2294,8 +2233,7 @@ private theorem measurable_jumpThreshold [WorldPrior ℝ] (cfg : AlgConfig H R �
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => jumpThreshold cfg p (prev x) (lv x) :=
-  (measurable_motionPrice cfg p hpl hlv).add
-    (measurable_const.mul (measurable_bridgePrice cfg p hpl hlv))
+  measurable_motionPrice cfg p hpl hlv
 
 private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : Measurable prev) :
     Measurable fun x => (prev x).isEmpty := by
@@ -2335,8 +2273,7 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
     have ht' := measurable_transitionPrice cfg p hpl hl
     have hm : Measurable fun x => recoveryMotion cfg p (prev x) (lv x) :=
       measurable_const.max (measurable_jumpPriceAt cfg p hpl hl (measurable_const.mul ht'))
-    exact (measurable_cond' hs hm (ht'.max hm)).add
-      (measurable_const.mul (measurable_bridgePrice cfg p hpl hl))
+    exact measurable_cond' hs hm (ht'.max hm)
   have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) := by
     simp only [recoveryOffer, recoveryPlan, apply_ite Prod.fst]
     exact measurable_cond' hemp measurable_const (measurable_bool_and
@@ -2558,7 +2495,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
   (decisionHistory decisionStats timerProposal timerGain timerCarryRadius timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice
-   pacedFill refillCredit paceCredit bridgePair bufferMove bufferReview BufferReview holdRounds)
+   pacedFill refillCredit paceCredit bufferMove bufferReview BufferReview holdRounds)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_decisionHistory :
@@ -2694,45 +2631,11 @@ private theorem measurable_paceCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
   exact measurable_list_foldl_const (List.finRange R)
     (fun r => measurable_snd.add ((hc r).comp measurable_fst)) measurable_const
 
-omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
-private theorem measurable_bridgePair (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
-    {old a b : β → List (Fin R × ℝ)} (ho : Measurable old) (ha : Measurable a) (hb : Measurable b) :
-    Measurable fun x => bridgePair cfg p (old x) (a x) (b x) := by
-  have hm {lv : β → List (Fin R × ℝ)} (hl : Measurable lv) : Measurable fun x =>
-      bridgePrice cfg p (old x) (fun r => assocGet (lv x) r 0) / (max 1 R : ℕ) := by
-    exact (measurable_bridgePrice cfg p ho (fun r =>
-      measurable_assocGet hl (measurable_const (a := r)) measurable_const)).div_const _
-  have he : Measurable fun x => a x == b x := by
-    simp only [show ∀ x, (a x == b x) = decide (a x = b x) from fun x =>
-      Bool.eq_iff_iff.mpr (by rw [beq_iff_eq,decide_eq_true_eq])]
-    apply measurable_decide'
-    rw [show {x | a x = b x} = ⋂ k : ℕ, {x | (a x)[k]? = (b x)[k]?} by
-      ext x; simp only [Set.mem_ofPred_eq,Set.mem_iInter,List.ext_getElem?_iff]]
-    refine MeasurableSet.iInter fun k => ?_
-    let f := fun x => (a x)[k]?
-    let g := fun x => (b x)[k]?
-    have hf : Measurable f := measurable_list_getElem?_const ha k
-    have hg : Measurable g := measurable_list_getElem?_const hb k
-    have eq : {x | f x = g x} = {x | (f x).isSome = (g x).isSome} ∩
-        ⋂ r : Fin R, {x | (f x).getD (r,0) = (g x).getD (r,0)} := by
-      ext x
-      simp only [Set.mem_ofPred_eq,Set.mem_inter_iff,Set.mem_iInter]
-      cases f x <;> cases g x <;> simp
-      next u v => exact ⟨fun h _ => h, fun h => h u.1⟩
-    rw [eq]
-    refine (measurableSet_eq_fun (measurable_option_isSome hf) (measurable_option_isSome hg)).inter
-      (MeasurableSet.iInter fun r => ?_)
-    exact measurableSet_eq_fun (measurable_option_getD measurable_const hf)
-      (measurable_option_getD measurable_const hg)
-  exact measurable_cond' (measurable_bool_or (measurable_prevEmpty ho) he)
-    measurable_const ((hm ha).prodMk (hm hb))
-
 private theorem measurable_timerCommands [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     let proposed := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
     Measurable proposed ∧ Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
       Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
-      Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) ∧
-      Measurable (fun x => bridgePair cfg p x.1.levels x.2.levels (proposed x)) := by
+      Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) := by
   intro proposed
   have hfst : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1 := measurable_fst
   have hsnd : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2 := measurable_snd
@@ -2759,8 +2662,7 @@ private theorem measurable_timerCommands [WorldPrior ℝ] (cfg : AlgConfig H R �
     have hy (r : Fin R) : Measurable fun x => assocGet (l x) r (0 : ℝ) :=
       measurable_assocGet hm measurable_const measurable_const
     exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_motionPrice cfg p hl hy)
-  refine ⟨hp,?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp,
-    measurable_bridgePair cfg p hl h₂.snd.snd.fst hp⟩
+  refine ⟨hp,?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp⟩
   simp only [proposed,timerGain, timerRows, evalBayesErmScoreList_eq]
   exact ((hs h₂.snd.snd.fst).sub (hs hp)).div_const _
 
@@ -2811,16 +2713,6 @@ theorem measurable_timerEntry [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
   exact ⟨measurable_list_getD' (hrows r) measurable_const measurable_const,
     measurable_missShare cfg p _ ht⟩
 
-/-- Both costs and the exposure to new breaks can be computed from the same two retained
-states. Neither side has advance notice of delivery or a switch. -/
-theorem measurable_timerOffers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
-    let proposed := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
-    Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
-      Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
-      Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) ∧
-      Measurable (fun x => bridgePair cfg p x.1.levels x.2.levels (proposed x)) :=
-  (measurable_timerCommands cfg p).2
-
 /-- All three values can be computed from the same two retained
 states. Neither side has advance notice of delivery or a switch. -/
 theorem measurable_timerPrices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
@@ -2828,8 +2720,7 @@ theorem measurable_timerPrices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : D
     Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
       Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
       Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) := by
-  have h := measurable_timerOffers cfg p
-  exact ⟨h.1,h.2.1,h.2.2.1⟩
+  exact (measurable_timerCommands cfg p).2
 
 theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
@@ -2953,54 +2844,6 @@ private theorem measurable_candPlayableK (la : ℕ)
     (f := fun n : ℕ => (AlgScalar.ofNat n : ℝ))).comp hbase) hx
   exact (Measurable.of_discrete (f := fun q : List (ℕ × ℕ) × ℕ × Bool =>
     candWindow la q.2.1 q.2.2 q.1)).comp (hh.prodMk (hbase.prodMk hfrac))
-
-private theorem measurable_entryGuard (u m d : ℝ) (la : ℕ)
-    {block k : β → ℕ} {held : β → List (ℕ × ℕ)} {last : β → Option (PlayMemory ℝ)}
-    {guard : β → ℝ → Bool} (hb : Measurable block) (hh : Measurable held)
-    (hg : Measurable fun p : β × ℝ => guard p.1 p.2) (hk : Measurable k)
-    (hl : Measurable last) :
-    Measurable fun w : β × ℝ => entryGuard u m d la (block w.1) (held w.1)
-      (guard w.1) (k w.1) (last w.1) w.2 := by
-  have : DiscreteMeasurableSpace (List (ℕ × ℕ)) := measurable_list_discrete
-  have hadj : Measurable fun b => (last b).any (fun q => k b == q.1 + 1) := by
-    have heq : (fun b => (last b).any (fun q => k b == q.1 + 1)) =
-        fun b => (last b).elim false (fun q => k b == q.1 + 1) := by
-      funext b
-      cases last b <;> rfl
-    rw [heq]
-    refine measurable_opt_elim measurable_const ?_ hl
-    exact (Measurable.of_discrete (f := fun p : ℕ × ℕ => p.1 == p.2 + 1)).comp
-      ((hk.comp measurable_fst).prodMk (measurable_fst.comp measurable_snd))
-  have hn : Measurable fun w : β × ℝ => restartHorizon m d (block w.1) (k w.1) :=
-    ((Measurable.of_discrete (f := fun p : ℕ × ℕ =>
-      restartHorizon m d p.1 p.2)).comp (hb.prodMk hk)).comp measurable_fst
-  have hw : Measurable fun b => waitForRefresh m d (block b) (k b) (last b) := by
-    let gate (p : ℕ × ℕ × ℕ) :=
-      waitForRefresh m d p.1 p.2.1 (some (0, 0, 0, p.2.2))
-    have heq : (fun b => waitForRefresh m d (block b) (k b) (last b)) =
-        fun b => (last b).elim false (fun q => gate (block b,k b,q.2.2.2)) := by
-      funext b
-      cases last b <;> rfl
-    rw [heq]
-    refine measurable_opt_elim measurable_const ?_ hl
-    exact (Measurable.of_discrete (f := gate)).comp
-      ((hb.comp measurable_fst).prodMk ((hk.comp measurable_fst).prodMk
-        (measurable_snd.snd.snd.snd)))
-  have he : Measurable fun w : β × ℝ => heldEdge (held w.1) (AlgScalar.floorNat w.2) :=
-    (Measurable.of_discrete (f := fun p : List (ℕ × ℕ) × ℕ =>
-      heldEdge p.1 p.2)).comp ((hh.comp measurable_fst).prodMk (measurable_floorNat' measurable_snd))
-  have htested := (Measurable.of_discrete (f := fun p : List (ℕ × ℕ) × ℕ =>
-    !frameHeld p.1 p.2)).comp ((hh.comp measurable_fst).prodMk he)
-  have hprice := (Measurable.of_discrete (f := fun n : ℕ =>
-    decide (0 < la ∧ 0 < n) && AlgScalar.lt (sMul (AlgScalar.ofNat n) m) d)).comp hn
-  exact measurable_bool_and hg (measurable_bool_or
-    (measurable_bool_or (hadj.comp measurable_fst) (measurable_const (a := !AlgScalar.lt m d)))
-    (measurable_bool_and (measurable_bool_not (hw.comp measurable_fst))
-      (measurable_bool_not (measurable_bool_and
-        (measurable_bool_and (measurable_bool_and hprice htested)
-          (measurable_sLe measurable_snd (measurable_natCast' he)))
-        (measurable_sLt (measurable_natCast' he)
-          ((measurable_snd.add ((measurable_natCast' hn).mul_const (1-u))).add_const (la : ℝ)))))))
 
 private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
     {guard : β → ℝ → Bool} {tgt : β → ℝ} {last : β → Option (PlayMemory ℝ)} {k : β → ℕ}
@@ -3289,7 +3132,7 @@ private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
       let rawD := sAdd (sAdd (sAdd (sSub q.2.1 (capRFn q)) (cfg.speakerLead r)) (cfg.outBlockDur r))
         (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
       let cur := assocGet acc r (AlgSpeakerStats.empty p.knobs.latGrid)
-      assocSet acc r (if lostFn q then recordLost cur else recordArrival p.knobs cur q.1.capCount rawD))
+      assocSet acc r (if lostFn q then recordLost cur else recordDelay p.knobs cur rawD))
       q.1.curRoundStats
   have hstats1 : Measurable stats1Fn := by
     refine measurable_list_foldl ?_ hg5.fst measurable_const
@@ -3309,8 +3152,7 @@ private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
         measurable_const)
     exact measurable_assocSet hacc hr'
       (measurable_cond' (hlost.comp (measurable_fst.comp measurable_fst))
-        (measurable_recordLost hcur) (measurable_recordArrival p.knobs hcur
-          (hb.comp (measurable_fst.comp measurable_fst)) hrawD))
+        (measurable_recordLost hcur) (measurable_recordDelay p.knobs hcur hrawD))
   let held1Fn : Q → List (ℕ × ℕ) := fun q =>
     addHeldFrames cfg.capBlock p.cacheCap q.1.held (q.2.2.1.map Prod.fst)
   have hheld1 : Measurable held1Fn :=
@@ -3368,14 +3210,13 @@ private def stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (ctx : (List (ℕ × ℕ) × ℕ) × ℕ × ℝ × ℝ × ℝ × ℝ × ℝ × ℝ)
     (acc : Option (PlayMemory ℝ) × List (ℕ × ℝ)) (k : ℕ) :
     Option (PlayMemory ℝ) × List (ℕ × ℝ) :=
-  let ((held, block), ref, refRead, lvlOld, lvlNew, swF, syncBase, syncSlope) := ctx
+  let ((held, _block), ref, refRead, lvlOld, lvlNew, swF, syncBase, syncSlope) := ctx
   let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) (sDiv s1 cfg.rate)))
   let tgtOld := sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlOld) cfg.rate)
   let target := if AlgScalar.lt tgtOld swF then tgtOld
     else sAdd (AlgScalar.ofNat ref) (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
   let res := playSampleStep p.knobs.speedBound p.playout
-    (entryGuard p.knobs.speedBound p.weights.missed p.weights.discontinuities p.lookahead
-      block held (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut) k acc.1)
+    (stepAskedPlayGuard cfg p held ref refRead lvlOld lvlNew swF syncedOut)
     target acc.1 k
   res.2.elim (res.1, acc.2) fun x => (res.1, (k, x) :: acc.2)
 
@@ -3396,7 +3237,6 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
   have hacc : Measurable fun u : U => u.1.2 := measurable_snd.comp measurable_fst
   have hk : Measurable fun u : U => u.2 := measurable_snd
   have hheld : Measurable fun u : U => u.1.1.1.1 := hc.fst.fst
-  have hblock : Measurable fun u : U => u.1.1.1.2 := hc.fst.snd
   have href : Measurable fun u : U => u.1.1.2.1 := measurable_fst.comp (measurable_snd.comp hc)
   have hrefF : Measurable fun u : U => (u.1.1.2.1 : ℝ) := measurable_natCast' href
   have hrefR : Measurable fun u : U => u.1.1.2.2.1 :=
@@ -3463,13 +3303,8 @@ private theorem measurable_stepAskedPlayStep (cfg : AlgConfig H R ℝ) (p : Deri
               cfg.capBufDur) cfg.rate))))
         (measurable_sLe hswFw
           (measurable_snd.add_const (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))))
-  have hfull := measurable_entryGuard p.knobs.speedBound p.weights.missed
-    p.weights.discontinuities p.lookahead (guard := base) hblock hheld hguard hk hacc.fst
   have hres := measurable_playSampleStep p.knobs.speedBound p.playout
-    (guard := fun u : U =>
-      entryGuard p.knobs.speedBound p.weights.missed p.weights.discontinuities p.lookahead
-        u.1.1.1.2 u.1.1.1.1 (base u) u.2 u.1.2.1)
-    hfull htgt (measurable_fst.comp hacc) hk
+    (guard := base) hguard htgt (measurable_fst.comp hacc) hk
   refine measurable_opt_elim
     ((measurable_fst.comp hres).prodMk (measurable_snd.comp hacc)) ?_ (measurable_snd.comp hres)
   exact (measurable_fst.comp (hres.comp measurable_fst)).prodMk
@@ -3850,7 +3685,7 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
         (cfg.speakersOn h).foldl (fun acc2 r =>
           let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
-          assocSet acc2 r (recordArrival p.knobs (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)) s rawD)) acc)
+          assocSet acc2 r (recordDelay p.knobs (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)) rawD)) acc)
         q.1.curRoundStats
       if 0 < expFn q then
         (cfg.speakersOn h).foldl (fun acc r =>
@@ -3867,7 +3702,7 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
           (cfg.speakersOn h).foldl (fun acc2 r =>
             let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
               (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
-            assocSet acc2 r (recordArrival p.knobs (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)) s rawD)) acc)
+            assocSet acc2 r (recordDelay p.knobs (assocGet acc2 r (AlgSpeakerStats.empty p.knobs.latGrid)) rawD)) acc)
           q.1.curRoundStats := by
       refine measurable_list_foldl ?_ hg5.fst hnewArr
       refine measurable_list_foldl ?_ (measurable_snd.comp measurable_fst) measurable_const
@@ -3885,7 +3720,7 @@ private theorem measurable_receiveAudio (cfg : AlgConfig H R ℝ) (p : DerivedPa
       have hrawD := ((hnetD.add ((Measurable.of_discrete (f := cfg.speakerLead)).comp measurable_snd)).add
         ((Measurable.of_discrete (f := cfg.outBlockDur)).comp measurable_snd)).add_const
         (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) p.knobs.delayPad)
-      exact measurable_assocSet hacc2 measurable_snd (measurable_recordArrival p.knobs hcur hs hrawD)
+      exact measurable_assocSet hacc2 measurable_snd (measurable_recordDelay p.knobs hcur hrawD)
     refine Measurable.ite (measurableSet_lt measurable_const hexp) ?_ hsArr
     refine measurable_list_foldl ?_ hsArr measurable_const
     exact measurable_assocSet (measurable_snd.comp measurable_fst) measurable_snd
@@ -5058,7 +4893,7 @@ theorem unifiedTightSolution_cost_measurable [DecidableEq H] [Countable H]
 /-- **Complete unconditional `UnifiedCompared` membership theorem for `unifiedTightSolution`:**
 discharges ALL five fields (`measurableCost`, `measurableAccrued`, `withinStep`, `withinBudget`,
 `carriesFrames`) polymorphically for arbitrary finite topologies `Deployment H R`, arbitrary
-`lookahead`, all 6 parametric weights `c : Weights`, and all `knobs : TightKnobs ℝ` with
+`lookahead`, all five symbolic weights `c : Weights`, and all `knobs : TightKnobs ℝ` with
 `0 ≤ knobs.speedBound`! -/
 theorem unifiedTightSolution_unifiedCompared [DecidableEq H] [Fintype H]
     (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ}

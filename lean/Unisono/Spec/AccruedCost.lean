@@ -14,7 +14,7 @@ variable {H : Type} {R : ℕ}
 
 namespace World
 
-/-- The weighted sum of the six approved objectives accrued by `plays` in world
+/-- The weighted sum of the five objectives accrued by `plays` in world
 `w` up to true time `T`. -/
 def accruedCost (w : World H R) (plays : Fin R → ℕ → Option ℝ) (c : Weights) (T : Time) :
     ℝ≥0∞ :=
@@ -23,7 +23,6 @@ def accruedCost (w : World H R) (plays : Fin R → ℕ → Option ℝ) (c : Weig
     + c.tracking * w.accruedFrames (w.trackingCost plays) T
     + c.roughness * w.accruedOutputs (w.roughnessCost plays) T
     + c.missed * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
-    + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T
 
 /-- The long-run cost of a playback is the `longRun` average of `accruedCost`. -/
 theorem cost_eq_longRun_accruedCost (w : World H R) (plays : Fin R → ℕ → Option ℝ)
@@ -57,11 +56,10 @@ theorem accruedCost_monotone (w : World H R) (plays : Fin R → ℕ → Option �
     Monotone (w.accruedCost plays c) := by
   intro T₁ T₂ hT
   unfold accruedCost
-  refine add_le_add (add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_) ?_
+  refine add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_
   · exact mul_le_mul_right (w.accruedFrames_monotone _ hT) _
   · exact mul_le_mul_right (w.accruedFrames_monotone _ hT) _
   · exact mul_le_mul_right (w.accruedFrames_monotone _ hT) _
-  · exact mul_le_mul_right (w.accruedOutputs_monotone _ hT) _
   · exact mul_le_mul_right (w.accruedOutputs_monotone _ hT) _
   · exact mul_le_mul_right (w.accruedOutputs_monotone _ hT) _
 

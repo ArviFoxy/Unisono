@@ -115,15 +115,11 @@ private theorem roughness_le :
 
 include seen hd in
 private theorem output_eq (r : Fin R) (k : ℕ) (ht : ((W).speaker r).out k < T) :
-    missedAt (F r) k = missedAt (g r) k ∧
-    discontinuityAt (F r) k = discontinuityAt (g r) k := by
-  have hstep := output_period_le dep p r k
-  have hnext : ((W).speaker r).out (k+1) < T+D := by linarith only [ht,hd,hstep]
-  have he (i) (hi : i ≤ k+1) := seen r i
-    (lt_of_le_of_lt (((W).speaker r).out_strictMono.monotone hi) hnext)
-  refine ⟨(missedAt_congr k fun j hj => he _ (Nat.le_succ_of_le hj)).symm,?_⟩
-  unfold discontinuityAt PlaysContinuously
-  rw [he k (Nat.le_succ k),he (k+1) le_rfl]
+    missedAt (F r) k = missedAt (g r) k := by
+  have hd' : 0 < D := lt_trans (div_pos (Real.exp_pos _) dep.rate_pos) hd
+  exact (missedAt_congr k fun j hj => seen r j
+    (lt_of_le_of_lt (((W).speaker r).out_strictMono.monotone hj)
+      (ht.trans (lt_add_of_pos_right T hd')))).symm
 
 /-- Total possible change after the drain. The objectives average over
 speakers, so the bound charges the speed range only once. -/
@@ -155,16 +151,15 @@ theorem accrued_le_of_before {B : ℕ} (ha : tightHardLatencyCap dep kn ≤ D)
     · exact e _ _ ‹_›
     · rfl
   unfold World.accruedCost roughnessAllowance
-  have reprice (a b x y z : ℝ≥0∞) : a + b + x + y + z = a + (b + z) + x + y := by
+  have reprice (a b x z : ℝ≥0∞) : a + b + x + z = a + (b + z) + x := by
     ac_rfl
   conv_rhs => rw [reprice, ← mul_add]
-  refine add_le_add (add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_) ?_
+  refine add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_
   · exact mul_le_mul_right (frame_sum_le _ le_rfl fun i hi => (hf i hi).1) _
   · exact mul_le_mul_right (frame_sum_le _ le_rfl fun i hi => (hf i hi).2.1) _
   · exact mul_le_mul_right (frame_sum_le _ le_rfl fun i hi => (hf i hi).2.2) _
   · exact mul_le_mul_right (roughness_le dep la c hk p T D h hd) _
-  · exact mul_le_mul_right (hc fun r k ht => by rw [(ho r k ht).1]).le _
-  · exact mul_le_mul_right (hc fun r k ht => by rw [(ho r k ht).2]).le _
+  · exact mul_le_mul_right (hc fun r k ht => by rw [ho r k ht]).le _
 
 end Path
 

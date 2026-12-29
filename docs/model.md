@@ -162,8 +162,8 @@ The receiver has to hand a frame to its device a **lead** $\Lambda_r$ before it
 is due: a cycle of the device, what the device buffers, and the resampler's
 lookahead. The **margin** is
 $m_r(n) = \ell(n) + e_r(n) - D_r(n) - \Lambda_r$. A frame with negative margin
-is **missed**: it is due before it is there, and the receiver conceals it. A
-**gap** is a run of missed frames longer than concealment covers.
+is **missed** because it is due before it arrives. Concealment may mask the
+loss to a listener. The output still counts as a miss.
 
 What the frame **needs** at receiver $r$ is the level at which it is just
 there in time: $D_r(n) + \Lambda_r - e_r(n)$. A receiver misses the frame
@@ -181,9 +181,8 @@ largest need over the receivers.
   sub-millisecond size on wired links;
 - **pauses** $\Pi_r$: episodes during which nothing arrives. An episode of
   length $H$ delays the audio captured at its start by $H$ and what follows by
-  less, down to zero at its end. Episodes form a marked point process with a
-  rate and a law of lengths, both measured; they cluster, and they coincide
-  across receivers far more often than independence would give.
+  less, down to zero at its end. A marked point process models the episode
+  times and lengths. Shared pauses can affect several receivers together.
 
 Packets are also lost, in bursts.
 
@@ -196,57 +195,43 @@ it falls.
 
 ## 5. The objective
 
-The cost per second, for a stream with $N$ receivers, is
+[Lean](../lean/Unisono/Spec/Objectives.lean) and the
+[Rust trace scorer](../crates/unisono-sim/src/objectives.rs) use five
+independently weighted terms. For $N$ speakers, each source frame contributes
+the following amounts over its capture interval.
 
-$$w_{\mathrm{lat}}\,\bar\ell
-\;+\; w_{\mathrm{tgt}}\,(\bar\ell - L_0)^2
-\;+\; w_{\mathrm{gap}}\cdot(\text{gaps of the group per second})
-\;+\; w_{\mathrm{miss}}\cdot(\text{fraction of frames the group misses})
-\;+\; \sum_{r}\Bigl[\,w_{\mathrm{sync}}\,e_r^2
-\;+\; w_{\mathrm{rough}}\,\dot u_r^2\Bigr],$$
+- **Synchronization** sums squared differences of first play times over
+  unordered pairs that both play the frame and divides by $N^2$.
+- **Latency** sums the nonnegative delays of the speakers that play the frame
+  and divides by $N$.
+- **Tracking** sums the squared differences between those delays and the
+  target for that frame and divides by $N$.
 
-subject to $|u_r| \le u_{\max}$. Here $\bar\ell$ is the level, $L_0$ a target
-latency, $e_r$ the timing error of receiver $r$ against the common schedule,
-and $u_r$ the amount by which receiver $r$ plays fast (section 6.4).
+Two further terms accrue on the output timeline, averaged over speakers.
 
-The timing errors are counted against the schedule, which no receiver has to
-ask another about. Their squares add up to the squared distances of the
-errors from their mean over the receivers, which is what is heard as
-receivers being out of step with each other, plus the squared mean once for
-each receiver, which is all of them being early or late together.
-*Lean:* `Unisono.Model.Stream.sum_sq_errors`.
+- **Roughness** charges the squared speed change between successive
+  continuous steps divided by the elapsed time between their midpoints.
+  This includes a speed change across silence.
+- **Missed samples** count each output slot that fails to play the stream,
+  including startup, plus skipped or replayed source frames as defined in
+  `missedAt`. A forward jump only adds skips beyond the intervening silent
+  slots. Two silent slots cost the same whether adjacent or separated.
 
-Gaps are counted on the group. The group misses a frame when at least one
-receiver has nothing to play for it, and a gap of the group is a run of such
-frames: receivers that drop out at the same moment make one gap, which is
-what a listener hears. The two other ways of counting are both wrong. A mean
-over the receivers lets nine receivers on good links make the gaps of a
-tenth count a tenth as much, so the level falls and that receiver drops out
-more, though whoever listens to it hears the same as before. A sum over the
-receivers counts a gap that all of them share $N$ times, so the level rises
-with the number of receivers for a cause that the level of a larger group
-does nothing more against.
+The Rust controllers approximate these costs using information available
+locally. A receiver regulates timing error against the common schedule
+(section 6.4). The sum of squared schedule errors includes both deviations
+from the group mean and a common timing error
+(`Unisono.Model.Stream.sum_sq_errors`). The sender chooses one level
+using the largest need reported across receivers (section 6.5). That choice
+estimates the risk that **any** receiver misses audio, while the trace
+scorer averages actual misses across speakers.
 
-The cost has two parts that are chosen apart: the terms of the level, the
-gaps and the missed frames, which the sender answers with the level (section
-6.5), and the terms of each receiver, which its regulator answers with its
-pace (section 6.4). They are not free of each other, because what a frame
-needs at a receiver contains that receiver's timing error: a receiver that
-plays late needs less. But timing errors within $\varepsilon$ move the need
-of the group by no more than $\varepsilon$, so what the group misses at a
-level lies between what it would miss without timing errors at the levels
-$\varepsilon$ above and below. *Lean:*
-`Unisono.Model.Stream.groupNeed_errors`, `group_misses_errors`. The timing
-errors are microseconds and the needs milliseconds. The needs that the level
-is chosen from are measured at the receivers as they play, timing errors
-included.
-
-The weights, $L_0$ and $u_{\max}$ are parameters of a stream; no value of them
-is built in. A large $w_{\mathrm{tgt}}$ holds the latency at $L_0$, which suits
-audio that accompanies video. With $w_{\mathrm{tgt}} = 0$ the latency follows
-the link. A gap is priced by its occurrence, since a thousand gaps of a
-millisecond are not one second of silence; missed frames are priced as well,
-or one endless gap would be the cheapest way to play.
+These decisions interact. A receiver that plays late needs less latency
+from the sender. Timing errors within $\varepsilon$ move the largest need
+by at most $\varepsilon$, so the group miss indicator lies between the
+indicators at levels $\varepsilon$ above and below in the absence of
+timing errors. See `Unisono.Model.Stream.groupNeed_errors` and
+`group_misses_errors`.
 
 ## 6. What follows
 
@@ -523,15 +508,15 @@ frames a cycle. One cycle therefore takes the state $(E, v)$ to
 
 $$E' = E - v - w + \xi_1, \qquad v' = v + w + \xi_2 .$$
 
-A cycle costs $\rho\,E^2 + w^2$, with one number $\rho > 0$. The first term is
-the timing error of section 5, the second the change of the pace, which is
-what is heard as a change of pitch. With the weights of section 5 and cycles
-of length $h$, $\rho = a^4$ for $a = \kappa h$ and
-$\kappa = (w_{\mathrm{sync}} / w_{\mathrm{rough}})^{1/4}$, the regulator's gain
-per second: a pace that is constant within a cycle changes only between the
-cycles, and the sum of its squared changes, divided by $h$, is the integral of
-$\dot u^2$ for the smoothest pace through the same values. The timing error
-is charged where it is measured, at the start of each cycle.
+The regulator uses a local cycle cost $\rho\,E^2 + w^2$, with $\rho > 0$.
+The first term prices deviation from the schedule at the start of the
+cycle. The second prices changes of pace. For cycle length $h$ and local
+weights $w_{\mathrm{sync}}$ and $w_{\mathrm{rough}}$, the gain per second is
+$\kappa = (w_{\mathrm{sync}} / w_{\mathrm{rough}})^{1/4}$, with
+$a = \kappa h$ and $\rho = a^4$. Dividing the sum of squared changes of
+pace by $h$ gives the integral of $\dot u^2$ for linear interpolation
+between cycle values. This approximates the output-step roughness of
+section 5.
 
 The receiver may choose each $w$ from everything it has seen before that
 cycle, in any way. The problem is to make the cost of all cycles smallest:
@@ -712,110 +697,69 @@ remaining error is as the formula above says when the receiver ignores that
 rate: $(2 - g)/g$ cycles at 120 parts per million, which is 42 microseconds
 for a gain of 4 per second and cycles of 5.3 ms.
 
-**Large errors.** At a start and after a pause the error can be far larger
-than the bound on the rate removes quickly. Slewing at the largest rate left,
-$u$, takes $|e|/u$, and costs $w_{\mathrm{sync}}\,|e|^3 / (3 u)$ for one
-receiver. Jumping costs that receiver one gap, $w_{\mathrm{gap}}$, or nothing
-when it is silent. It jumps when the first exceeds the second. An error that
-all receivers share is no error of synchronization, and is not answered by each
-receiver for itself: the sender moves the level.
-
-In the code the threshold is a setting, in frames, and applies to a distance
-either way. A jump back replays nothing: the frames that a receiver has given
-to its device are behind its playhead and are not given again, so the receiver
-plays silence until the position reaches the playhead.
+**Large errors.** After a pause, a small speed adjustment may take a long
+time to remove the accumulated error. Correcting a schedule error $e$ at
+constant relative speed $u>0$ takes $|e|/u$. Its integrated squared schedule
+error is $|e|^3/(3u)$. The receiver uses a configurable distance threshold
+in frames for jumping directly to the schedule. Skipping forward can miss
+source frames. On a backward jump, frames already sent to the device stay
+behind the playhead, so the receiver plays silence until the position
+catches up. Section 5 describes how both affect the trace score.
 
 ### 6.5 The level
 
-Receiver $r$ has a frame to play when the level is at least what that frame
-needed there: its delay on the way, above the baseline $B_r$, plus the
-receiver's lead $\Lambda_r$. The group has every frame when the level is at
-least the largest of these over the receivers. Write $R(n)$ for that largest
-need of frame $n$. The group misses frame $n$ exactly when $\ell(n) < R(n)$.
-Write $\Gamma(\ell)$ for the rate of gaps of the group, and $\Phi(\ell)$ for
-the fraction of frames it misses, when the level is held at $\ell$: both are
-properties of the one process $R$. A level held at $\ell$ costs
+The Rust sender uses one playout level $\ell$ for all receivers.
+Each receiver estimates the need of the first frame of each packet from
+its level and its position relative to the playhead. It reports maximum
+needs over stretches of $D$ seconds aligned by source frame index. Each
+report covers the last eleven stretches to tolerate occasional packet
+loss. For each stretch the sender takes the maximum over receivers, so
+$y_1,\ldots,y_m$ are estimates of the level needed by the whole group.
 
-$$J(\ell) \;=\; w_{\mathrm{lat}}\,\ell + w_{\mathrm{tgt}}\,(\ell - L_0)^2
-+ w_{\mathrm{gap}}\,\Gamma(\ell) + w_{\mathrm{miss}}\,\Phi(\ell).$$
+**Comparing levels.** In a stretch with need $y$, a pause can leave a frame
+waiting $y-\ell$ seconds too long. Frames captured later in the pause wait
+less. The sender estimates missed duration by clipping the excess to the
+stretch duration, and prices it at the group's missed-audio weight.
 
-The level is one number and $J$ is minimized over a line, so no convexity is
-needed: pause lengths with several typical values give several local minima.
-A minimizer exists when $w_{\mathrm{lat}}$ or $w_{\mathrm{tgt}}$ is positive
-and $w_{\mathrm{miss}}$ is.
+$$c(\ell;y) = w_{\mathrm{miss}}\,\min\bigl((y-\ell)^+,D\bigr).$$
 
-The sender needs $R$ and not a rate from each receiver: rates do not say
-which gaps the receivers share, and the rate of the group lies anywhere
-between the largest of the receivers' rates and their sum. So each receiver
-reports, for each stretch of frame indices, the largest need of a frame in
-it. The stretches are the same for all receivers, because they are counted in
-the index. The sender takes the largest over the receivers for each stretch
-and has the need of the group.
+For one pause beginning at the start of the stretch this gives the exact
+missed duration under the decreasing-delay assumption. For a pause beginning
+later, the overestimate is bounded by the time from the start of the stretch
+to the start of the pause. See `Unisono.Model.Level.volume_missed`,
+`missed_le` and `missed_ge`. The estimate depends only on the current need.
+Rearranging the observed needs preserves their total price.
 
-A receiver measures the need of the first frame of each packet when it takes
-the packet in: the level of that frame, less the time by which the frame is
-ahead of the receiver's playhead. This counts every part of the delay at
-once, the sender's capture cycle and packetizing as well as the path and the
-receiver's own device, and it does not depend on the level in force. Reports
-carry the needs of the last eleven stretches, so a lost report loses nothing.
+The predicted cost per second at a held level is
 
-**The decision.** The sender does not know the law of the needs. It has the
-needs $y_1, \dots, y_m$ of the group in the $m$ stretches it has seen; a
-stretch lasts $D$ seconds. Held at the level $\ell$, a stretch that needs $y$,
-after a stretch that needed $p$, costs
+$$J(\ell) = w_{\mathrm{lat}}\,\ell + w_{\mathrm{tgt}}\,(\ell-L_0)^2
++ \frac{1}{D}\,\mathbb E[c(\ell;Y)].$$
 
-$$c(\ell;\,p, y) \;=\; w_{\mathrm{gap}}\,[\,p \le \ell < y\,]
-\;+\; w_{\mathrm{miss}}\,\min\bigl((y - \ell)^+,\, D\bigr),$$
+Here $L_0$ is the target latency. The Rust chooser prices the fraction of
+time that a group misses audio. The trace scorer prices average missed
+samples per speaker per second. Their units and aggregation differ.
 
-where $[\cdot]$ is 1 when the condition holds and 0 otherwise, and
-$(x)^+$ is $x$ when positive and 0 otherwise. The first term counts a gap
-where one starts: the stretch needs more than the level and the stretch
-before did not. The second is the time of the frames missed: the frames of a
-stretch need less the later they were captured, since they waited less for
-the pause that delayed them, so a stretch with $y > \ell$ is late from its
-first frame and misses about $\min(y - \ell, D)$ seconds. That count of
-missed time is exact for a pause that begins at the start of a stretch, and
-otherwise too large by at most the time from the start of the stretch to the
-start of the pause (*Lean:* `Unisono.Model.Level.volume_missed`, `missed_le`,
-`missed_ge`). The cost per
-second of holding $\ell$ is
+**Predicting the next need.** Among $m+1$ exchangeable needs without ties,
+the probability that the last is the largest is $1/(m+1)$
+(`Unisono.Model.Level.measure_largest`). This motivates the sender's
+predictor. It gives that weight to a draw above the largest observed need
+and the same weight to each of the $m$ observations. For $c_1(\ell)$ equal
+to the mean cost of the new maximum, the resulting prediction is
 
-$$J(\ell) \;=\; w_{\mathrm{lat}}\,\ell + w_{\mathrm{tgt}}\,(\ell - L_0)^2
-+ \frac1D\,\bigl(\text{the mean of } c(\ell;\,p, y) \text{ over the next stretch}\bigr),$$
+$$\mathbb E[c(\ell;Y)] =
+\frac{c_1(\ell)+\sum_{k=1}^{m} c(\ell;y_k)}{m+1}.$$
 
-and the sender chooses the level that makes it smallest. What remains to say
-is what the next stretch is expected to be.
+See `Unisono.Model.Level.integral_predictive`. The predictor is an
+approximation. Exchangeability alone does not determine the conditional
+distribution given the observed needs.
 
-*One in $m + 1$.* Nothing sets the next stretch apart from those seen: the
-law of the $m + 1$ needs is taken to be the same in every order. Then, if no
-two needs are equal, the next need is the largest of them with the
-probability $1/(m+1)$, whatever the law is.
-*Lean:* `Unisono.Model.Level.measure_largest`. After evidence of the length
-$T = mD$, a need above all that were seen is therefore expected about once in
-$T$. This is why little evidence holds the level high.
+For a new maximum above $M=\max(0,y_1,\ldots,y_m)$, the Rust chooser uses
 
-*The next stretch.* With the probability $1/(m+1)$ the next stretch needs more
-than any that was seen, and starts a gap if its need is above the level.
-Otherwise it is one of the stretches seen, each as likely as the others. The
-mean of the cost is then
+$$P(Y>x\mid Y>M)=\left(\frac{S+M}{S+x}\right)^2,\qquad x\ge M.$$
 
-$$\frac{c_1(\ell) + \sum_{k=1}^{m} c(\ell;\,y_{k-1}, y_k)}{m + 1},$$
-
-where $c_1(\ell)$ is the mean cost of a stretch that needs more than all
-seen. *Lean:* `Unisono.Model.Level.integral_predictive`. Taking a stretch
-that falls between two needs seen as the larger of them does not lower the
-cost.
-
-*How much more.* How far above the largest need seen, $M$, the need of such
-a stretch lies is not something the needs seen can say. It is taken from a
-law fixed beforehand: the need exceeds $x$, for $x \ge M$, with the
-probability $\bigl((S + M)/(S + x)\bigr)^2$, with $S = 20$ ms. This is the law
-$(1 + x/S)^{-2}$ of a need about which nothing is known, given that it is
-above $M$. The scale $S$ is the order of what packets and the cycles of
-devices take; the law has no variance, and under it a new largest need lies
-above the last by $S + M$ on average, so that pauses have no typical size.
-The numbers are about links and devices in general and are not fitted to
-anything. *Monitor:* how far each new largest need lay above the one before.
+Here $S=20$ ms is a heuristic scale in the Rust runtime. This tail has
+mean excess $S+M$ and infinite variance. The scale was never fitted to
+measurements.
 
 The sender counts what these two assumptions say
 (`unisono_runtime::level::Checks`). Each stretch is held against the
@@ -829,30 +773,22 @@ that new largest needs lie closer to the old ones than the law takes them
 to, and the level is held higher than it need be; a sum well below half says
 the opposite.
 
-The level so chosen is the best decision under what is stated: the law of
-the next stretch above, and the cost $J$. A level is a whole number of
-nanoseconds from zero to two seconds, and the level chosen is one at which
-$J$ is least among all of them. $J$ changes its form only at the needs that
-were seen and one stretch below each. Between two neighbours of those levels
-it is the sum of a constant, a square, and the mean cost of a stretch that
-needs more than all seen: convex above the largest need and more than a
-stretch below it, and with a convex derivative in between. So it is least at
-the lower of the two levels, at the last level before the upper one, or
-where its derivative passes from negative to positive, which it does at most
-once and where halving finds it. The last level before a need matters: there
-a stretch that the level would just play is missed, and two gaps around it
-become one. The search is floating-point code and is tested, not proved: no
-level on a grid of 5 µs, and none next to a need, costs less than the one
-found (`unisono_runtime::level`, in its tests).
+**Searching for a level.** The sender compares whole nanoseconds from zero
+to two seconds. The formula changes at the observed needs and one stretch
+below each. Above the largest need and more than a stretch below it, the
+cost is convex within each interval. In between, its derivative is convex.
+The search compares endpoints and the integer neighbors of any interior
+minimum found by bisecting the increasing zero crossing of the derivative.
 
-On needs drawn with pauses of 10 to 80 ms every 5, 30 or 300 seconds
-(`unisono_runtime::level`, in its tests), the level chosen from two or ten
-minutes of them cost at most 9% more, over the next half hour, than the best
-level held, which only hindsight gives, when a gap is priced as a
-millisecond of level held for one or for ten minutes. When a gap is priced
-as a millisecond held for a hundred minutes, the level is held higher than
-hindsight would: one large need in two minutes, or none, is no ground to
-expect few of them, and the cost was up to 1.9 times the best.
+The [Rust tests](../crates/unisono-runtime/src/level.rs) check the
+floating-point result against a 5 µs grid and neighboring levels around
+each breakpoint. They also check that when an intermediate stretch can
+play at 30 ms, the chosen level reaches 30 ms for both orders of the
+surrounding shortages. The tests compare costs on fresh draws for three
+missed-duration prices. With latency weight 1,000, the limits are 1.2
+times the best held grid cost for missed-duration weights 6,000 and
+60,000, and twice that cost for weight 600,000. These are finite regression
+tests on synthetic pause sequences.
 
 **Moving the level.** A move costs $c$ once: it stands for the two changes
 of pace, at its start and at its end, that all receivers make at once. It

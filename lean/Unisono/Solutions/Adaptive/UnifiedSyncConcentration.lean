@@ -1667,7 +1667,7 @@ theorem tightParams_syncSlopeCap_le_maxRelSkew (dep : Deployment H R) (lookahead
 
 omit [DecidableEq H] in
 /-- **Deterministic sync-slope cap lever-arm identity (`tightParams_syncSlopeCap_mul_totalArm_le`):**
-for EVERY deployment `dep`, ALL 6 weights `c : Weights`, EVERY `knobs`, and EVERY speaker `r`,
+for EVERY deployment `dep`, ALL 5 weights `c : Weights`, EVERY `knobs`, and EVERY speaker `r`,
 the total slope-cap contribution across `GoodEdgeEst`, `syncInfoFor`, and `e_slope` is bounded
 deterministically by `tp.syncErrGate / 8`! -/
 theorem tightParams_syncSlopeCap_mul_totalArm_le (dep : Deployment H R) (lookahead : ℕ+)

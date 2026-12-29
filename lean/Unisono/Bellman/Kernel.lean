@@ -13,79 +13,11 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
 variable {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
-/-- One backward step of the play/mute relaxation. The first component
-is the increment to the value starting muted. The second is the extra
-continuation cost starting in play. A compulsory mute terminates a run.
-The optional terminal break outside the window is accounted separately. -/
-def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
-  if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
-
-/-- A stop costs h full misses and a remainder r. A zero miss price
-makes every service credit zero, even at the terminal boundary. -/
-def serviceSpan (m d : K) : Nat × K :=
-  if AlgScalar.lt s0 m then
-    let h := AlgScalar.floorNat (sDiv d m)
-    (h, sMin m (sMax s0 (sSub d (sMul (AlgScalar.ofNat h) m))))
-  else (0, s0)
-
-/-- The distance to the next closure includes the current slot when it
-is open. No closure before the scoring boundary leaves all tests clear. -/
-def clearThrough (h : Nat) (distance : Option Nat) : Bool :=
-  distance.all fun n => decide (h < n)
-
-/-- Credit relative to silence. With h whole misses in a break price,
-test h+1 and h+2 slots, including the slot under consideration. -/
-def cleanCredit (m : K) (span : Nat × K) (distance : Option Nat) : K :=
-  let a := if clearThrough span.1 distance then sSub m span.2 else s0
-  let b := if clearThrough (span.1+1) distance then span.2 else s0
-  sAdd a b
-
-/-- Pick the closer of the two full-price tests. Keep the shorter test
-on a tie. No rounding of the objective or of the decision is required. -/
-def singleSpan (m : K) (span : Nat × K) : Nat :=
-  if AlgScalar.lt (sSub m span.2) span.2 then span.1 + 1 else span.1
-
-/-- A discrepancy needs a unique closing slot after h+1 open slots.
-Successive occurrences are separated by at least h+2 slots. -/
-def windowError (m : K) (span : Nat × K) : K :=
-  sDiv (sMin span.2 (sSub m span.2)) (AlgScalar.ofNat (span.1+2))
-
-/-- Reverse sweep over a finite receipt sequence. Saturate the distance
-once both tests are clear. The two returned amounts are service bills. -/
-def windowBills (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
-  let span := serviceSpan m d
-  let h := singleSpan m span
-  let step := fun (k : Nat) (s : Option Nat × K × K) =>
-    let dist := if closed k then some 0 else s.1.bind fun j =>
-      if j ≤ span.1 then some (j+1) else none
-    let x := sSub m (cleanCredit m span dist)
-    let y := if clearThrough h dist then s0 else m
-    (dist, sAdd x s.2.1, sAdd y s.2.2)
-  ((List.range n).foldr step (none,s0,s0)).2
-
-/-- Unpaid break price after n guaranteed plays, including the first. -/
-def runShortfall (m d : K) (n : Nat) : K :=
-  sMax s0 (sSub d (sMul (AlgScalar.ofNat n) m))
-
-/-- Residual break price after observing n further slots. One
-additional open slot reduces the largest possible premium by one
-miss price. The timing envelope converts this to cost per second. -/
-def positionTailRate (rate m d : K) (n : Nat) : K :=
-  sMul (sMul (runShortfall m d n) rate) (sExp maxClockLogRateK)
-
-/-- Value an ordered availability history in one pass. The outstanding
-credit is the smaller of the price of ending playback and the value of
-the open run so far. Only a forced mute settles this credit. Return
-the incremental cost and the credit to carry across the next boundary. -/
-def gapAdvance (miss stop : K) (closed : Bool) (credit : K) : K × K :=
-  if closed then (sAdd miss credit, s0) else (s0, sMin stop (sAdd credit miss))
-
 /-! ## A deadline evaluated on successive receipts
 
 Keep the forecast's timing, synchronization and transition prices.
 Replace its service charge at the two tested bins by the optimal
-play/mute charge on the same ordered receipts. The final open run
-retains its credit, so an unknown terminal break is never assumed.
+play/mute charge on the same receipts.
 -/
 section ReceiptWindow
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
@@ -93,27 +25,23 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 variable {H : Type} {R : Nat}
 
-/-- First component is the settled bill. The second is the largest
-additional bill if the next block is unavailable. -/
-def receiptScan (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
-  (List.range n).foldl (fun a i =>
-    let step := gapAdvance m d (closed i) a.2
-    (sAdd a.1 step.1, step.2)) (s0, s0)
+/-- Miss price on the observed block deadlines. The order of closed
+slots and the state immediately before the window do not affect it. -/
+def receiptScan (m : K) (closed : Nat → Bool) (n : Nat) : K :=
+  (List.range n).foldl (fun a i => if closed i then sAdd a m else a) s0
 
-/-- Prices have units of cost per second of source blocks. On a miss
-retain exactly the timing credit of the sender's price table. -/
-def receiptPrices (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
-    (j : Nat) : K × K :=
+/-- Cost per second of unavailable source blocks after accounting for
+the timing credit of the sender's price table. -/
+def receiptPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
+    (j : Nat) : K :=
   let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
-  (sMul (forecastMissPrice cfg p) (missPriceShare cfg p target level),
-   sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  sMul (forecastMissPrice cfg p) (missPriceShare cfg p target level)
 
 /-- The bin's observed service bill less its entire predicted charge,
 including both the model and the history of reported deliveries. -/
 def receiptAdjustment (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
     (j : Nat) (factor : K) (closed : Nat → Bool) (n : Nat) : K :=
-  let prices := receiptPrices cfg p target j
-  let bill := (receiptScan prices.1 prices.2 closed n).1
+  let bill := receiptScan (receiptPrice cfg p target j) closed n
   sSub (sDiv bill (AlgScalar.ofNat (max 1 n))) (sMul (forecastMissPrice cfg p) factor)
 
 /-- Positive favors the alternative. Both commands use the actual
@@ -122,7 +50,7 @@ future block. The mask is for evaluation only. -/
 def receiptGain [DecidableEq H] [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (closed : Fin R → Nat → Nat → Bool) (n : Nat) : K :=
   let alt := timerProposal cfg p old st
-  let g := reservedGain (timerGain cfg p old st alt) (bridgePair cfg p old.levels st.levels alt)
+  let g := timerGain cfg p old st alt
   let add := (List.finRange R).foldl (fun acc r =>
     let i := timerBin p r st.levels
     let j := timerBin p r alt
@@ -138,36 +66,7 @@ remains in the comparison with the actual continuation. -/
 def receiptSignal (limit gain : K) : K :=
   sMax (sNeg limit) (sMin limit gain)
 
-/-- Number of closed deadlines and number of transitions from open
-to closed. A closed first block has no preceding play in this window. -/
-def runCounts (closed : Nat → Bool) (n : Nat) : Nat × Nat :=
-  (List.range n).foldl (fun x k =>
-    if closed k then (x.1 + 1, if k == 0 || closed (k-1) then x.2 else x.2 + 1)
-    else x) (0,0)
-
-/-- Apply the sender's actual entry tariff to exact marginal and
-adjacent counts. Return its cost per block and the largest possible
-overcharge from discarding the lengths of the individual runs. -/
-def pairBill (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
-  let counts := runCounts closed n
-  let denom := AlgScalar.ofNat (max 1 n)
-  let q := sDiv (AlgScalar.ofNat counts.1) denom
-  let h := sDiv (AlgScalar.ofNat counts.2) denom
-  (entryFactor m d q (sSub q h), sMul h (sMax s0 (sSub d m)))
-
 end ReceiptWindow
-
-/-- Marginal cost of forcing a previously open slot to be silent.
-Use the credit from the already restricted past and the continuation
-premium of the original future. A nearby stop can absorb the charge. -/
-def closurePrice (miss credit premium : K) : K :=
-  sMax s0 (sSub (sAdd miss credit) premium)
-
-/-- The causal version takes a *forecast* of the extra continuation
-cost. An already playing device never benefits from a voluntary break
-in this relaxation. Ties favor playback. -/
-def gapAction (miss : K) (closed playing : Bool) (forecast : K) : Bool :=
-  !closed && (playing || AlgScalar.le forecast miss)
 
 /-- A missing frame inside the minimum forward sweep makes unbroken
 playback impossible in this callback. A frame exactly at the far
@@ -187,10 +86,10 @@ def bufferBarrier (u x : K) (la n block : Nat) (held : Nat → Bool) : Bool :=
   (List.range' lo (hi + 1 - lo)).any fun b =>
     crossesAbsent u x la n (b * block) && !held (b * block)
 
-/-- A late output always costs a miss. Each witnessed *timely*
-callback costs a break and a separate miss. -/
-def bufferBill (miss stop : K) (late barriers : Nat) : K :=
-  sAdd (sMul miss (AlgScalar.ofNat late)) (sMul (sAdd miss stop) (AlgScalar.ofNat barriers))
+/-- A late slot and a witnessed missing frame on a timely callback
+force distinct missed outputs. Count each such miss once. -/
+def bufferBill (miss : K) (late barriers : Nat) : K :=
+  sAdd (sMul miss (AlgScalar.ofNat late)) (sMul miss (AlgScalar.ofNat barriers))
 
 /-- A receiver can observe the sequence of positions it issues, even
 when a late callback prevents the device from playing them. Keep two
@@ -215,109 +114,42 @@ def CommandRisk.observe (q : CommandRisk K) (mass : Nat) (playing mute : Bool) :
   let next := sAdd p (sDiv (sSub y p) (AlgScalar.ofNat (mass+1)))
   if playing then ⟨next, q.afterMute⟩ else ⟨q.afterPlay, next⟩
 
-/-- The next mute incurs an interruption only after a play. -/
-def CommandRisk.price (q : CommandRisk K) (m d : K) (playing : Bool) : K :=
-  sMul (if playing then sAdd m d else m) (q.read playing)
-
-/-- A cut at the first output needs a final command on the preceding
-block and no timely first command. Only the accounting sees timeliness. -/
-def boundaryCut (prev first timely : Bool) : Bool :=
-  prev && !(first && timely)
-
-/-- Predict the missing-command part before seeing the current block.
-Keep the after-play coordinate of the command filter, in callback units. -/
-def boundaryRead (q : K) (prev : Bool) : K := if prev then q else s0
-
-/-- Update only the coordinate used in the boundary charge. -/
-def boundaryUpdate (mass : Nat) (q : K) (prev first : Bool) : K :=
-  (CommandRisk.observe ⟨q,s1⟩ mass prev (!first)).afterPlay
+/-- The previous command informs the probability of a miss. Every
+miss has the same price regardless of the previous command. -/
+def CommandRisk.price (q : CommandRisk K) (m : K) (playing : Bool) : K :=
+  sMul m (q.read playing)
 
 /-- Maximum undercharge on a whole prefix, independent of the
 number of runs. The error disappears in the long-run rate. -/
-def commandReserve (m d : K) (mass : Nat) : K :=
-  sMul (AlgScalar.ofNat (mass+1)) (sAdd m d)
+def commandReserve (m : K) (mass : Nat) : K :=
+  sMul (AlgScalar.ofNat (mass+1)) m
 
-/-- Duplicate charges when a device erases commands. A requested mute
-at a late slot is already paid by the callback. A requested stop after
-an erased play cannot interrupt audio. An entry into lateness costs an
-additional stop only if the commands on both sides are plays.
-Used only in the proof and replay, never by the receiver. -/
-def callbackRefund (m d : K) (prev play wasTimely timely : Bool) : K :=
-  let mute := !play && !timely
-  let hidden := prev && !play && !wasTimely
-  let duplicate := wasTimely && !timely && !(prev && play)
-  sAdd (if mute then m else s0) (if hidden || duplicate then d else s0)
-
-/-- Price a group of missing slots together. In the upper estimate
-a run can create a break at entry. In the lower estimate it can absorb
-a break at exit. Both counts exclude the outer window boundary. -/
-def deliveryPrice (m d slots entries exits : K) : K :=
-  sAdd (sMul m slots) (sMul d (sSub entries exits))
-
-/-- Entries that can be supported by a whole capture block on each
-side. Use a fractional count so adjacent windows can share a boundary. -/
-def pairedBlocks (block slots missing : K) : K :=
-  sDiv (sMin missing (sSub slots missing)) block
-
-/-- The posted interruption budget survives only to the extent that the
-observed output has both played and muted blocks. It cannot spend more
-than the value of the slots saved relative to silence. A short run that
-actually costs more gets charged separately. -/
-def backedBreaks (m d block slots missing posted : K) : K :=
-  let played := sSub slots missing
-  let pairs := sMul (sDiv d block) (sMin missing played)
-  sMin posted (sMin pairs (sMul m played))
-
-/-- Worst possible unused charge per output, maximizing over coverage.
-The two bounds cross when a break costs one block of missed output. -/
-def transferCap (m d block : K) : K :=
-  let u := sDiv d block
-  let half := sDiv u (sAdd s1 s1)
-  if AlgScalar.lt s0 (sAdd m u) then sMin half (sMul m (sDiv u (sAdd m u))) else s0
-
-/-- Restore the signed coverage error once. Refund unbacked charges and
-pay only the shortfall for breaks that actually occurred. The latter
-and the coverage error are realized quantities, not forecasts. -/
-def deliveryAllowance (m d block slots missing entries predicted posted : K) : K :=
-  let price := sAdd (sMul m predicted) posted
-  let correction := sMul m (sSub missing predicted)
-  let kept := backedBreaks m d block slots missing posted
-  let refund := sSub posted kept
-  let shortfall := sMax s0 (sSub (sMul d entries) kept)
-  sAdd (sSub (sAdd price correction) refund) shortfall
-
-/-- Maximum mean of the two loops and the play/mute cycle. -/
-def slotPrice (mute stop step : K) : K :=
-  sMax (sMax mute step) (sDiv (sAdd mute stop) (sAdd s1 s1))
-
-/-- Potential at a playing sample, relative to a muted sample. -/
-def playBias (mute stop step : K) : K :=
-  sMax s0 (sSub stop (slotPrice mute stop step))
+/-- A slot can be muted or begin a continuous step. -/
+def slotPrice (mute step : K) : K := sMax mute step
 
 def stepPrice (rate u : K) (c : EvalWeights K) : K :=
   sMul c.roughness (sMul (sMul (speedChangeSq u) rate) (sExp maxClockLogRateK))
 
 def outputPrice (rate u : K) (c : EvalWeights K) : K :=
-  slotPrice c.missed c.discontinuities (stepPrice rate u c)
+  slotPrice c.missed (stepPrice rate u c)
 
-/-- Price the cycles mute, play/mute and play/play/mute. A speed change
+/-- Price the cycles mute and play/play/mute. A speed change
 across a mute spans at least three sample periods. Changes on three
 consecutive plays are accounted for separately. -/
-def runPrice (mute stop step : K) : K :=
+def runPrice (mute step : K) : K :=
   let three := sAdd (sAdd s1 s1) s1
-  let pair := sAdd mute stop
-  sMax (sMax mute (sDiv pair (sAdd s1 s1))) (sDiv (sAdd pair (sDiv step three)) three)
+  sMax mute (sDiv (sAdd mute (sDiv step three)) three)
 
 /-- Spare price per covered source frame. A pair of adjacent plays can
 cross two integers. For the run comparison, both a continuous loop and
 the play/play/mute cycle must be able to pay for the pair. -/
-def crossingCredit (byRuns : Bool) (mute stop step : K) : K :=
+def crossingCredit (byRuns : Bool) (mute step : K) : K :=
   let two := sAdd s1 s1
   let room := if byRuns then
     let three := sAdd two s1
-    let a := runPrice mute stop step
-    sMin a (sSub (sMul three a) (sAdd (sAdd mute stop) (sDiv step three)))
-  else sSub (slotPrice mute stop step) step
+    let a := runPrice mute step
+    sMin a (sSub (sMul three a) (sAdd mute (sDiv step three)))
+  else sSub (slotPrice mute step) step
   sDiv (sMax s0 room) two
 
 /-- Convert a credit at the slowest capture rate to the fastest
@@ -338,42 +170,40 @@ def OutputCharge.separatesSmooth : OutputCharge → Bool
   | .restart | .advance => true
 
 /-- A run with n continuous steps crosses at most (1+u)n+1 integers.
-Charge the extra frame once, on the last step of the run. The four
-cycle means are mute, play/mute, play/play/mute and continuous play. -/
-def runAdvancePrice (mute stop step u credit : K) : K :=
+Charge the extra frame once, on the last step of the run. The relevant
+cycle means are mute, play/play/mute and continuous play. -/
+def runAdvancePrice (mute step u credit : K) : K :=
   let two := sAdd s1 s1
   let three := sAdd two s1
-  let pair := sAdd mute stop
-  let restart := sAdd pair (sDiv step three)
+  let restart := sAdd mute (sDiv step three)
   let interrupted := sDiv (sAdd restart (sMul (sAdd two u) credit)) three
-  sMax (sMax mute (sDiv pair two)) (sMax interrupted (sMul (sAdd s1 u) credit))
+  sMax mute (sMax interrupted (sMul (sAdd s1 u) credit))
 
 /-- Minimize the price after the slow-clock discount. If the interrupted
 cycle rises faster than the discount, stop where the constant cycles
 cease to dominate. Otherwise stop where continuous play dominates. -/
-def runAdvanceCredit (mute stop step u : K) : K :=
+def runAdvanceCredit (mute step u : K) : K :=
   let two := sAdd s1 s1
   let three := sAdd two s1
-  let pair := sAdd mute stop
-  let fixed := sMax mute (sDiv pair two)
-  let restart := sAdd pair (sDiv step three)
+  let fixed := mute
+  let restart := sAdd mute (sDiv step three)
   let loop := sDiv fixed (sAdd s1 u)
   if AlgScalar.lt (sMul three (slotDiscount s1)) (sAdd two u) then
     sMin loop (sDiv (sMax s0 (sSub (sMul three fixed) restart)) (sAdd two u))
   else
     sMax loop (sDiv restart (sAdd s1 (sMul two u)))
 
-def OutputCharge.limit (mode : OutputCharge) (mute stop step u : K) : K :=
+def OutputCharge.limit (mode : OutputCharge) (mute step u : K) : K :=
   match mode with
-  | .uniform => crossingCredit false mute stop step
-  | .restart => crossingCredit true mute stop step
-  | .advance => runAdvanceCredit mute stop step u
+  | .uniform => crossingCredit false mute step
+  | .restart => crossingCredit true mute step
+  | .advance => runAdvanceCredit mute step u
 
-def OutputCharge.price (mode : OutputCharge) (mute stop step u credit : K) : K :=
+def OutputCharge.price (mode : OutputCharge) (mute step u credit : K) : K :=
   match mode with
-  | .uniform => slotPrice mute stop step
-  | .restart => runPrice mute stop step
-  | .advance => runAdvancePrice mute stop step u credit
+  | .uniform => slotPrice mute step
+  | .restart => runPrice mute step
+  | .advance => runAdvancePrice mute step u credit
 
 /-- At latency in [-period, drain] and a positive target, the worst
 error occurs at an endpoint. Budget the early endpoint up to √z. -/
@@ -751,14 +581,14 @@ def smoothRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     (stretch (1 + 2 + 2))) (sMul (AlgScalar.ofNat R) wanderPairSq)
   sMul (sAdd pace (sDiv wander cfg.rate)) (sMul cfg.rate (sExp maxClockLogRateK))
 
-def interruptedRate (rate u : K) (c : EvalWeights K) : K :=
+def muteAndRoughnessRate (rate u : K) (c : EvalWeights K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK))
-    (runPrice c.missed c.discontinuities (stepPrice rate u c))
+    (runPrice c.missed (stepPrice rate u c))
 
 def controllerOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
   let u := p.knobs.speedBound
   sMin (outputRate cfg.rate u c)
-    (sAdd (interruptedRate cfg.rate u c) (sMul c.roughness (smoothRoughRate cfg p)))
+    (sAdd (muteAndRoughnessRate cfg.rate u c) (sMul c.roughness (smoothRoughRate cfg p)))
 
 /-- Upper bound on one speaker's latency charge when the zero deadline
 costs at most `price` per speaker. The group can spend its entire budget
@@ -776,7 +606,7 @@ def commandPriceLimit (count : Nat) (latency sync price : K) : K :=
 /-- Bound every command, including a retained older deadline. A positive
 tracking price makes the zero offer depend on an unbounded target. In
 that case the uniform comparison keeps the configured horizon.
-At zero delay the capped miss and entry charge never exceeds silence. -/
+At zero delay the capped miss charge never exceeds silence. -/
 def commandLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let w := p.weights
   if AlgScalar.lt s0 w.latency && AlgScalar.le w.tracking s0 then
@@ -794,7 +624,7 @@ def holdBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
 /-- When each proposed level serves once as the common alternative,
 latency and tracking cancel in the average. Only one ordering of each
 distinct pair can raise the miss forecast, by at most one speaker’s
-silence price including the charge for interruption. -/
+silence price. -/
 def missSpreadBudget (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sDiv (sMul (AlgScalar.ofNat (R-1)) (sMul p.weights.missed cfg.rate)) (sAdd s1 s1)
 
@@ -1000,13 +830,13 @@ def skipRoom (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) :
 def deliveryCredit (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (mode : OutputCharge) : K :=
   let j := stepPrice cfg.rate p.knobs.speedBound c
-  sMin (mode.limit c.missed c.discontinuities j p.knobs.speedBound) (skipRoom cfg p c)
+  sMin (mode.limit c.missed j p.knobs.speedBound) (skipRoom cfg p c)
 
 def creditedSlot (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (mode : OutputCharge) : K :=
   let u := p.knobs.speedBound
   let credit := deliveryCredit cfg p c mode
-  sSub (mode.price c.missed c.discontinuities (stepPrice cfg.rate u c) u credit)
+  sSub (mode.price c.missed (stepPrice cfg.rate u c) u credit)
     (slotDiscount credit)
 
 /-- Deduct the credit inside each output comparison before choosing
@@ -1023,74 +853,10 @@ def timingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
   sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
-/-- The earliest second local start could occur at offset two.
-Check whether the receiver would wait even then. -/
-def waitsOnRepeat (m d : K) (block : Nat) : Bool :=
-  AlgScalar.lt m d && AlgScalar.le (sMul (AlgScalar.ofNat (block - 1)) m) d
-
-/-- A callback can end a carried run and a new run. -/
-def refreshCapacity (m d : K) (block : Nat) : Nat :=
-  if waitsOnRepeat m d block then min 2 block else block
-
-/-- A second or later local start at offset i needs (block-i+1)*m > d
-when m < d. Count the prefix where this is still possible. Recheck
-the product used by the receiver in case division rounded up. -/
-def repeatPrefix (m d : K) (block : Nat) : Nat :=
-  if AlgScalar.lt m d then
-    let n := if AlgScalar.lt s0 m then min (block+1) (AlgScalar.floorNat (sDiv d m))
-      else block+1
-    let paid := if AlgScalar.le (sMul (AlgScalar.ofNat n) m) d then n else n-1
-    min block (block+1-paid)
-  else block
-
-/-- Two starts need an intervening mute. Only the first local start
-can be outside the prefix, in which case it is the only one. -/
-def commandStartCapacity (m d : K) (block : Nat) : Nat :=
-  min block (max 1 ((repeatPrefix m d block + 1) / 2))
-
-/-- Breaks inside a block require an offer in that block. A break on
-entry requires the last command of the preceding block. Keep the counts
-separate from uncovered slots and the one-off prefix charge. -/
-def callbackRisk (m d u : K) (block slots uncovered internal boundary : Nat) : K :=
-  let stops := AlgScalar.ofNat (internal * refreshCapacity m d block + boundary)
-  let drift := sMul (sAdd clockExcess u) (AlgScalar.ofNat slots)
-  sAdd (sMul m (sAdd (AlgScalar.ofNat (2 * uncovered)) drift)) (sMul (sAdd m d) stops)
-
 /-- Squared error per change of the requested play/mute bit.
 Valid even at zero history mass. -/
 def commandScoreFactor (mass : Nat) : K :=
   sDiv (AlgScalar.ofNat (2 * (mass + 1))) (AlgScalar.ofNat (2 * mass + 1))
-
-/-- Per-slot mean squared error ceiling relative to the conditional
-mute probability. Compare with the fixed prediction 1/2 and with
-persistence. Each stop can be paired with a preceding start. -/
-def commandScoreLimit (m d : K) (block mass : Nat) : K :=
-  let perBlock := AlgScalar.ofNat (2 * commandStartCapacity m d block)
-  let f : K := commandScoreFactor mass
-  let half := sDiv f (AlgScalar.ofNat 2)
-  sMin (sMul half half) (sMul f (sDiv perBlock (AlgScalar.ofNat block)))
-
-/-- At most one partially scored callback remains. Its possible
-starts are paid once, independently of the number of full blocks. -/
-def commandScoreReserve (m d : K) (block mass : Nat) : K :=
-  sMax (AlgScalar.ofNat (mass+1)) (sMul (commandScoreFactor mass)
-    (AlgScalar.ofNat (2 * commandStartCapacity m d block)))
-
-/-- A break replaces one slot's mute or roughness charge. Reserve its
-excess for each possible break, allowing different device block sizes. -/
-def refreshSlot (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K) : K :=
-  let a := sMax c.missed (stepPrice cfg.rate u c)
-  let extra := sMax s0 (sSub c.discontinuities a)
-  let share := fun r => sDiv
-    (sMul extra (AlgScalar.ofNat (refreshCapacity c.missed c.discontinuities (cfg.outBlock r))))
-    (AlgScalar.ofNat (cfg.outBlock r))
-  sAdd a ((List.finRange R).foldr (fun r b => sMax (share r) b) s0)
-
-def refreshTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
-    (pi : K) (pairs : Nat) : K :=
-  let fixed := sMul (sMul cfg.rate (sExp maxClockLogRateK)) (refreshSlot cfg p.knobs.speedBound c)
-  let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
 
 end Timing
 
@@ -1098,8 +864,7 @@ end Timing
 `early` is the upper endpoint of `preCaptureBounds` in samples. -/
 def overflowBoundary (rate u drain : K) (c : EvalWeights K) (z early : K) : K :=
   let startup := sMul (outputPrice rate u c) early
-  let bias := playBias c.missed c.discontinuities (stepPrice rate u c)
-  sAdd (sAdd (sAdd startup bias) (prefixPrice rate u drain c z))
+  sAdd (sAdd startup (prefixPrice rate u drain c z))
     (sMul (fourthPrice rate c z) targetFourth)
 
 /-- Last frame that must have been captured to release the block holding
@@ -1115,12 +880,10 @@ def capturePrice (rate latency : K) (block lookahead j : Nat) : K :=
   let wait := sMul (AlgScalar.ofNat (captureLast block lookahead j - j)) short
   sMul (sMul latency (sMax s0 (sSub wait long))) short
 
-/-- The price cap per omitted crossing must fit the interruption budget.
-The same break credit is used in the full trajectory comparison. -/
+/-- Each missed sample can remove two adjacent steps and the final
+fractional frame. Cap the price of an omitted crossing accordingly. -/
 def captureCap (u : K) (c : EvalWeights K) : K :=
-  let s := sSub s1 u
-  let credit := sMul s (breakFraction s c.missed c.discontinuities)
-  sDiv c.missed (crossingUnitLoss s credit)
+  sDiv c.missed (crossingLoss (sSub s1 u))
 
 /-- The source can lead minimum required playback by this many frames
 per second in the clock envelope, even without interruptions. -/
@@ -1355,33 +1118,6 @@ def lateSlotLimit (rate lead : K) (block : Nat) (pause : K) : K :=
 def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
   sMul m (lateSlotLimit rate lead block pause)
 
-/-- Playing every timely slot can cost one break per late first
-deadline. A partially late block only loses the affected prefix. -/
-def lateBlockPrice (m d rate lead : K) (block : Nat) (pause : K) : K :=
-  sAdd (lostCreditLimit m rate lead block pause)
-    (sMul d (firstLateLimit rate lead block pause))
-
-/-- Starts in the command stream and the first deadlines missed by
-the device are priced separately. Keep the direct break cap when the
-receiver can restart without waiting for the next callback. -/
-def interruptionLimit (m d rate lead : K) (block : Nat) (pause : K) : K :=
-  let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
-  let late := firstLateLimit rate lead block pause
-  let starts := sMul blocks (AlgScalar.ofNat (commandStartCapacity m d block))
-  sMin (sMul blocks (AlgScalar.ofNat (refreshCapacity m d block))) (sAdd starts late)
-
-/-- A device can erase a prefix, creating one additional physical
-start. A costly start either meets a late callback within the next n
-blocks or pays the remaining premium after n complete timely blocks.
-The horizon is for analysis only. -/
-def startLimit (m d rate lead : K) (block : Nat) (pause : K) (n : Nat) : K :=
-  let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
-  let late := firstLateLimit rate lead block pause
-  let cap := AlgScalar.ofNat (min block (commandStartCapacity m d block + 1))
-  let tail := sMax s0 (sSub d (sMul (AlgScalar.ofNat (n*block+1)) m))
-  let extra := sSub (sMax s0 (sSub d m)) tail
-  sAdd (sMul blocks (sMul cap tail)) (sMul late (sMul (AlgScalar.ofNat n) (sMul cap extra)))
-
 section RunTiming
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 variable {H : Type} {R : Nat} [DecidableEq H]
@@ -1491,59 +1227,6 @@ def charges (c : EvalWeights K) (device sync latency tracking : K) : K × K × K
 
 end Readout
 
-def stopRate (cfg : AlgConfig H R K) (c : EvalWeights K) (pause : Fin R → K) : K :=
-  speakerMean fun r =>
-    interruptionLimit c.missed c.discontinuities cfg.rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
-
-/-- Charge only the excess of a break over a slot's existing allowance.
-Each receiver uses its own block size, lead and analysis split. -/
-def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
-    (pause : Fin R → K) : K :=
-  let base := sMax c.missed (stepPrice cfg.rate u c)
-  let extra := sMax s0 (sSub c.discontinuities base)
-  let rate := sMul cfg.rate (sExp maxClockLogRateK)
-  sAdd (sMul rate base) (sMul extra (stopRate cfg c pause))
-
-/-- A single play can end a run. With two plays there can also be a
-terminal crossing and a speed change across the gap. After debiting
-one mute price per slot, charge only the larger remaining deficit. -/
-def runBreakPrice (m d j u q : K) : K :=
-  let two := sAdd s1 s1
-  let endStep := sAdd (sDiv j (sAdd two s1)) (sMul (sAdd two u) q)
-  sMax (sMax s0 (sSub d m)) (sSub (sAdd d endStep) (sAdd m m))
-
-/-- Each continuing step advances by at most 1+u. The credit is
-limited by that step's mute price and by the replacement allowance
-in the frame comparison. Above the kink in the break price, compare
-the marginal break cost with the slow capture rate. -/
-def runCredit (m d j u room slots stops : K) : K :=
-  let cap := sMin room (sDiv m (sAdd s1 u))
-  let two := sAdd s1 s1
-  let span := sAdd two u
-  if AlgScalar.lt (sMul slots (slotDiscount s1)) (sMul span stops) then
-    let spare := sSub (sMax m (sSub (sAdd m m) d)) (sDiv j (sAdd two s1))
-    sMin cap (sDiv (sMax s0 spare) span)
-  else cap
-
-/-- Use the same source-frame credit and actual interruptions on
-one playback. Continuous triples retain the regulator charge. -/
-def deliveredOutputRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
-    (pause : Fin R → K) : K :=
-  let u := p.knobs.speedBound
-  let j := stepPrice cfg.rate u c
-  let v := sMul cfg.rate (sExp maxClockLogRateK)
-  let stops := stopRate cfg c pause
-  let q := runCredit c.missed c.discontinuities j u (deliveryCredit cfg p c .advance) v stops
-  let fee := runBreakPrice c.missed c.discontinuities j u q
-  sAdd (sAdd (sMul v (sSub c.missed (slotDiscount q))) (sMul stops fee))
-    (sMul c.roughness (smoothRoughRate cfg p))
-
-def startTimingRate (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
-    (pi : K) (pairs : Nat) (pause : Fin R → K) : K :=
-  let fixed := sMin (startOutputRate cfg p.knobs.speedBound c pause) (deliveredOutputRate cfg p c pause)
-  let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  sAdd (sAdd fixed tail) (timingFrameRate cfg p c pi pairs)
-
 /-- Fastest possible capture minus the minimum source advance if
 all outputs play at the slowest allowed pace and device clock. -/
 def restartSkipRate (rate u m : K) : K :=
@@ -1554,7 +1237,7 @@ skips when playback resumes. -/
 def skipPerMute (u m : K) : K := sMul m (sSub s1 u)
 
 /-- Extra price per mute beyond the command predictor. The predictor
-already charges the missed sample and the start of an interruption. -/
+already charges the missed sample. -/
 def forecastExtra (rate u : K) (c : EvalWeights K) : K :=
   sAdd (skipPerMute u c.missed) (sDiv (stepPrice rate u c) (sAdd (sAdd s1 s1) s1))
 
@@ -1562,7 +1245,7 @@ def forecastExtra (rate u : K) (c : EvalWeights K) : K :=
 pair before it. The corresponding speed change spans at least three
 device periods. Uninterrupted triples have a separate rate. -/
 def mutePrice (rate u : K) (c : EvalWeights K) : K :=
-  sAdd (sAdd (sAdd c.missed c.discontinuities)
+  sAdd (sAdd c.missed
     (sDiv (stepPrice rate u c) (sAdd (sAdd s1 s1) s1))) (skipPerMute u c.missed)
 
 /-- Cost remaining before any charge for actual muted outputs.

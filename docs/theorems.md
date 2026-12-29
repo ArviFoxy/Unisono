@@ -6,11 +6,22 @@ The library also builds [Production](../lean/Unisono/Production.lean) and
 [Components](../lean/Unisono/Components.lean). The [audit](../lean/Unisono/Audit.lean)
 checks imported project declarations against the standard Lean axioms
 `propext`, `Classical.choice`, and `Quot.sound`. A successful audit says
-nothing about the numerical size of a bound.
+nothing about the numerical size of a bound. The audit also checks the
+objective fields in the specification and the shared evaluator, and
+checks that each enters the corresponding cost calculation.
 
 ## 1. End-to-end research
 
 ### World and cost
+
+[`Weights`](../lean/Unisono/Spec/Objectives.lean) has five independent
+coefficients for synchronization, latency, tracking, roughness and
+missed samples. Each non-source output counts once, wherever it occurs.
+A position jump adds only the source frames skipped beyond those
+already charged, or replayed. The roughness term still measures the
+change in speed between consecutive continuous steps, including across
+a gap. [`cost_eq_longRun_accruedCost`](../lean/Unisono/Spec/AccruedCost.lean)
+forms the weighted sum on each prefix before taking the long-run rate.
 
 The [world definition](../lean/Unisono/Spec/Models/UnifiedWorld.lean)
 maps a deployment, a [population law](../lean/Unisono/Spec/Models/WorldPrior.lean)
@@ -327,8 +338,8 @@ q = k × c.tracking + p × (√k + 1)² / 2
 t × (c.latency + q × t) ≤ B
 ```
 
-The sender and the receiver's restart calculation share a
-[rationalized quadratic root](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean).
+The [sender's admission calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean)
+uses a rationalized quadratic root.
 The cold delivery forecast and the ready bit both use t. Freshness,
 extrapolation and a nonempty schedule still matter at send time.
 
@@ -357,7 +368,7 @@ Only a disadvantage common to every price earns forecast confidence.
 bounds the switch charge by `max(0, g) + 1[z > 0] × max(0, z − g)`,
 where z is the posterior gain on complete continuations. This separates local regret
 from errors outside the proxy, including actual overlap, missing audio,
-breaks, restarts and changes of speed. `admissionSwitch_le` integrates
+source skips and changes of speed. `admissionSwitch_le` integrates
 this charge and preserves credit for harmful changes. The same bound
 applies with the full sender history or the retained state.
 
@@ -735,7 +746,7 @@ Multiplying p and q by the same positive factor preserves the
 [gain](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean) and
 the [smooth roughness allowance](../lean/Unisono/Solutions/Adaptive/UnifiedTightProbCore.lean)
 for any supplied population. These equalities cover the gain and the
-allowance. Other decisions, including restarts, have separate costs.
+allowance. Restart decisions can still affect coverage and skipped samples.
 
 In a band with amplitude `A` and time scale `T`, the log-rate path
 changes by at most `2 A / T` per second. Write `a, s` for the median
@@ -773,8 +784,8 @@ for the change in clock ratio. Dividing by the minimum step duration
 adds one further factor of exp(κ).
 
 `unifiedTightSolution_longRun_smooth_le` integrates this estimate over
-the supplied law without assuming a discontinuity rate. The timing
-bound below accounts for speed changes across mutes.
+the supplied law. The timing bound below accounts for speed changes
+across mutes.
 
 ### Packet risk at release
 
@@ -863,16 +874,15 @@ defines `unifiedTightSolution` from the
 [shared host step](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean).
 The controller has access to local observations and the public deployment
 contract. Its delivery forecast uses the public population law and estimates link
-conditions from local observations. [`modelMissFactor_antitone`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+conditions from local observations. [`modelMissRisk_antitone`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
 proves that increasing the deadline cannot increase the model contribution
 to the miss term, including when the retry limit is zero. The synchronization
 spread proof uses this result directly. Forecast accuracy remains a separate
 question.
 
 [`unifiedTightSolution_unifiedCompared`](../lean/Unisono/Solutions/Adaptive/UnifiedTightMeasurable.lean)
-checks admissibility under the supplied law. The missed-audio comparison
-uses bounds on the mute and discontinuity rates inside the RTT gate.
-Those rate bounds remain obligations for a complete cost estimate.
+checks admissibility under the supplied law. A full cost estimate still
+needs control of mutes and skipped source frames inside the RTT gate.
 
 #### Pricing the duration of a retained delay
 
@@ -919,21 +929,17 @@ O uses the previous levels rounded down to the grid. Timing cost or
 rounding can trigger the test while the receivers still play. Conversely,
 a healthy speaker can keep O below N while another speaker is stalled.
 The test uses the sender's information before the next playback window.
-With predicted miss fraction x the interruption charge per block is
-capped by both x and the available fraction 1 − x. Continued silence has
-no interruptions. Early tracking or synchronization can still push the
-forecast above N.
+Early tracking or synchronization can still push the forecast above N.
 
-For a cap proposal let F denote the transition price, G the speed guard,
-P the retained delay price and J the [interruption reserve](#when-can-a-delay-increase-interrupt-playback).
-The ordinary cap fee is max(0, max(G, F) + P + J).
+For a cap proposal let F denote the transition price, G the speed guard
+and P the retained delay price. The ordinary cap fee is max(0, max(G, F) + P).
 In recovery the sender considers a second price
 with q = `retentionShare` as above.
 
 ```text
 discounted motion cost m = max(0, max(G, q F) + P)
-O ≥ N     require O − B ≤ T and use f = m + J
-O < N     require gradual descent and use f = max(F, m) + J
+O ≥ N     require O − B ≤ T and use f = m
+O < N     require gradual descent and use f = max(F, m)
 ```
 
 In either case the cap must satisfy `forecast(cap) + f < N`. A tie
@@ -942,7 +948,7 @@ For O < N, the joint proposal must itself beat O at the funded fee
 before any cap receives a discount.
 
 [`fundedFee_eq` and `working_offer_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
-show that this is the smallest fee covering both F + J and m + J.
+show that this is the smallest fee covering both F and m.
 Eligibility in a working group depends on beating both prices. A
 smaller m can no longer make an offer ineligible by falling below F.
 The upper test against T applies only when O ≥ N.
@@ -1060,13 +1066,11 @@ arithmetic. For nonempty remote windows and positive round duration,
 0 ≤ n / d − w ≤ n / (d (d + 1)).
 ```
 
-Apply the same report weight to both the missed fraction and the
-fraction left after subtracting linked pairs. Both quantities are in
-[0, 1], so the same rounding allowance covers either one. The
-[price proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-uses the larger of these two errors, without adding them.
+An observed miss fraction and its model counterpart are both in [0, 1].
+Their mixture therefore changes by at most the error in the report
+weight. The [price proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
 `forecast_rounding_price` bounds the effect on a single deadline by
-`(missed × rate + discontinuities × rate / capBlock) × n / (d (d + 1))`.
+`missed × rate × n / (d (d + 1))`.
 For a comparison of two deadlines add both allowances. Over disjoint
 windows the duration-weighted average of these errors is bounded by
 the same average of their allowances. With fixed report counts the
@@ -1085,9 +1089,8 @@ when comparing deadlines on the observed blocks.
 At deadline L, let q be the sender's miss forecast, M the cost of
 one miss per slot per second and T the timing cost
 `latency × L + tracking × (L − target)²`. Charging timing only on
-predicted delivery gives `(1 − q) T + M q` before synchronization and
-the interruption allowance. Keep both of those charges the same
-in the two comparisons.
+predicted delivery gives `(1 − q) T + M q` before synchronization.
+Keep the synchronization charge fixed in the two comparisons.
 
 [`deliveryOffer_price`](../lean/Unisono/Bellman/Coordination.lean) writes the
 sender's score as this delivery-weighted price plus an excess D, with
@@ -1106,39 +1109,11 @@ the two prices agree, for **every** forecast. This includes partial
 delivery after feedback. A receiver blocked before any reports has q
 equal to one. Its price in that range is M before synchronization.
 
-The [interruption price](../lean/Unisono/Solutions/Adaptive/UnifiedTightEntries.lean)
-distinguishes two late blocks in a row from two isolated late blocks.
-Each receiver records the smaller delay bucket of two consecutive
-receipts when their source indices differ by one, in either order.
-An intervening receipt or a report boundary can hide a pair. Lost
-blocks count towards misses and supply no pair evidence. The extra
-state per report is one histogram with two more bins than the grid
-parameter, plus the last observed index and bucket.
-
-At grid index j write m(j) for the number of misses in the reports
-and p(j) for the number of recorded pairs with **both** blocks late.
-A burst can split as the deadline increases. For example, an earlier
-arrival in the middle of a burst can leave two isolated misses.
-The sender takes the smallest nonincreasing majorant of the estimated
-number of starts so the deadline search remains valid. With d as above,
-
-```text
-r(j) = max over i ≥ j of max(0, m(i) − p(i))
-a(j) = max(0, m(j) − r(j)) / d
-e(j) = min(max(0, q − a(j)), 1 − q).
-```
-
-Write J for the cost of one interruption per block per second and B for
-the remaining miss price after the timing credit. The added price is
-`min(e(j) J, (1 − q) B)`. A new interruption needs a playable predecessor.
-At the same marginal q, the reduction in price lies between zero and
-`J min(q, a(j))`. The sender gives no credit for unobserved pairs in the
-model contribution. The [window proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-holds the pair credit fixed while comparing the raw and predicted miss
-fractions. One prior share, or the range of timing credit for a blocked
-receiver, still covers the change in relative price. The signed adjustment
-to raw miss prices (`decisionTimingRestore`) need not vanish with more
-reports.
+The [window comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
+uses the same timing credit on the predicted and observed miss fractions
+at a given deadline. Its effect on their price difference is at most
+M times the absolute forecast error. The timing adjustment itself can
+persist even with many reports.
 
 For any alternative grid vector B and anchor, let C sum the delivery-weighted
 prices and synchronization costs over speakers. Let D sum the excesses.
@@ -1209,49 +1184,12 @@ observe this test when it issues a schedule.
 
 `switchWindow_closed` connects the test to the implemented receiver.
 For the play/mute Bellman calculation, take the union of these slots
-and missing delivery windows. Overlaps count once. If the union has
-`n` slots, `i` entries from open slots and `j` exits, the cost of adding
-these restrictions to the other rejections on the same trace lies in
-
-```text
-[max(0, c.missed × n − c.discontinuities × j),
-        c.missed × n + c.discontinuities × i].
-```
-
-The remaining opportunity loss cannot increase, by
-`otherOpportunity_switch_le`. The interval can widen. The evaluator
-reports both accounts under `--windows`. Short runs, restarts, the
-unavoidable callback price and the remaining rejections stay in the
-calculation. A changed policy may create a different trace.
-
-[`Gap.orderedCost_change`](../lean/Unisono/Bellman/Receiver.lean)
-prices the union more precisely. Start with the other rejections and
-restore the marked slots in time order. For each restored rejection,
-let `M` price one miss and `D` one interruption. The open run just
-before the slot has earned credit `u = min(D, M × run length)`.
-Let `v` be the extra cost of entering the following slot in play,
-with the later marks still removed. The marginal cost is
-`max(0, M + u − v)`. Summing gives the exact change in the binary
-Bellman value, including when a nearby break absorbs the charge.
-
-With only `n` subsequent slots to compute `v`, each marked slot
-overstates that cost by at most `min(M + u, max(0, D − n M))`.
-The evaluator reports the immediate charge, one block of feedback,
-the full value and the sum of these error limits under
-`delivery and switch cost /s`. The feedback is for scoring past
-decisions. A receiver never gets the future mask as input.
-
-[`Decision.feedbackRate_bounds`](../lean/Unisono/Bellman/Decision.lean)
-uses the same feedback horizon for a different question. Given the
-local history at a request, what was the expected advantage of issuing
-play? The score separates hidden information, disagreement with the
-posterior and an allowance for breaks beyond the observed window.
-The excess from truncation is at most
-`max(0, D − n M) × rate × exp(maxClockLogRate)` per second under the
-full prior. At `n M ≥ D` the delayed and full labels agree.
-`excess_le_feedbackService` takes the smaller of the two service bounds.
-Neither estimates how future requests would change under another
-policy. That continuation remains open.
+and missing delivery windows. Overlaps count once. If the union has n
+slots, `deliveryOpportunity_eq` prices the additional restrictions at
+**exactly `c.missed × n`**. `deliveryService_eq` adds the remaining
+rejections above the mandatory callback floor and the extra source
+frames skipped on playback. This account uses a single realized trace.
+A different policy can change later requests and rejections.
 
 The requested position can fail outside the interval that rules out
 every candidate. Write `o` and `n` for the old and new
@@ -1270,72 +1208,24 @@ fence passes, and the capture reference and buffered target meet the
 conditions above. Also assume there is no previous command, or there
 is a gap and the target is at least `1 + u` frames ahead of the last
 command, where `u` is the speed bound.
-The comparison reopens deliberate waits and prices them in `entryCosts`.
 Under these conditions a restart that remains closed lies in the
 rejection interval above. Outside the forced interval it must be
 within `g` of either endpoint. The timing test is exact at every
 horizon. The frequency of these opportunities remains to be bounded.
 
-#### Starting a run from the receiver cache
+#### What the receiver can play
 
-Let M price a missed slot, D a break, u the maximum deviation of the
-source advance from one frame per slot and ℓ the resampler lookahead.
-The cache is fixed for one device callback. For a candidate x and an
-absent frame E ahead of it, the open interval (E − ℓ, E + ℓ) is
-unplayable. Its width is at least two frames. A step advances at most
-1 + u < 2, so a continuous run cannot jump across it.
-
-The [receiver](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-checks the longest positive integer n such that n slots remain *after*
-this slot in the callback and nM < D. If x + n(1 − u) + ℓ > E, the run
-would pay D and save at most nM before its first break. The test
-applies separately to both possible starts. It uses neither future
-arrivals nor a prediction of the next callback. An ongoing run has a
-different break price and bypasses the test.
-
-[`deferred_certificate`](../lean/Unisono/Bellman/Availability.lean)
-separates the cache barrier from a wait for refresh. In the barrier case, for any
-speed-feasible continuation from that position with the same cache,
-`Gap.rejectedEntry_regret` gives a lower bound D − nM on the binary
-regret of starting. Its horizon includes the forced stop. Waiting
-has zero regret for that particular play/mute comparison.
-
-After a run started in this callback breaks, the receiver can wait
-until the next callback. Let L count the remaining slots including
-this one. In a comparison of one more run with waiting, the saving
-ranges from M − D for one play followed by a break to LM for an
-uninterrupted suffix. The largest regrets of starting and waiting
-are max(0, D − M) and LM respectively.
-[`repeat_entry_regret`](../lean/Unisono/Bellman/Refresh.lean) proves
-the smaller worst regret for the receiver's decision when the cache
-test allows that candidate. The test waits if D > M and (L + 1)M ≤ D.
-It can defer even the final slot. This comparison prices only misses
-and breaks. The receiver stores the start index of the current run
-alongside its last position and pace.
-
-An actual deferral can change the next position. Reopen deferred
-slots entered from silence along the recorded history. Charge the
-difference between the reopened and compulsory callback values.
-For a start, pay the positive part of the next Bellman premium minus
-M. For a deferral, pay at most M, and pay zero if the reopened history
-closes within n slots of the decision. The native `restart decision`
-row reports these prices per speaker-second. The observed waiting
-charge can be lower than its allowance. The scan checks that the
-reopened value plus both observed charges recovers the actual service
-bill before skips and any break crossing the end of the window.
-
-`serviceExcessRate_le_entries` adds back the skips and averages over
-`unifiedMeasure`. The end break costs at most D per speaker for the
-whole prefix, so its rate tends to zero. The other charges can persist.
-[`entryRate_bounds`](../lean/Unisono/Bellman/Commands.lean) keeps
-synchronization, tracking, latency and roughness on the same playback.
-For the long-run expected cost A of the implemented controller it gives
-
-`A ≤ entryRate ≤ A + waitRate`.
-
-Here `waitRate` is the long-run rate of the waiting allowances. This
-bounds the error of the accounting. Comparing complete policies still
-requires pricing how their decisions change later states.
+The receiver searches for a position compatible with the current
+request's cache, lookahead, timing guard, previous proposal and speed
+limit. [`Position.receiver_eq`](../lean/Unisono/Bellman/Positions.lean)
+splits the service loss above the callback floor into the cost of
+position restrictions, disagreement with the feasible play mask and
+extra source skips. The comparison is on the current trajectory.
+`recurring_bounds` limits the difference after omitting initial search
+errors to the price of the startup misses. `serviceExcessRate_positions`
+passes the recurring account to the long-run rate. The controller
+must still trade off future availability against timing and changes
+in speed.
 
 #### When the callback cannot stay in play
 
@@ -1356,21 +1246,15 @@ continuous playback must advance by at least n(1 − u) frames. It
 cannot jump over a missing frame's open resampler window in a
 continuous step of length less than two, since ℓ is at least one.
 A frame exactly at the far endpoint need never be read. A mute or
-a discontinuous jump costs a break at k and at least one miss at k+1.
+a jump outside the continuous range incurs at least one miss.
 [`asked_and_held_of_plays`](../lean/Unisono/Solutions/Adaptive/CodedActions.lean)
 ties the available frames to that precise request.
 
-`Buffer.counts` assigns distinct transitions to different callbacks.
-All charged misses occur in timely slots. With A late slots, B flagged
-callbacks, miss weight M and break weight D, the service bill is at least
-
-`max(callbackBill, M × A + (M + D) × B)`.
-
-The maximum prevents counting breaks twice. Take it separately for
-each speaker, then average. The native evaluator also requires the
-previous slot and the complete callback to lie in the scored window.
-It checks that each flagged callback has a break and that the combined
-lower bound fits the actual service bill.
+`Buffer.counts` assigns distinct misses to different flagged callbacks.
+All these slots are timely. With A late slots, B flagged callbacks and
+miss weight M, the service bill is therefore at least `M × (A + B)` per
+speaker. The native evaluator also requires the previous slot and the
+complete callback to lie in the scored window.
 
 [`Buffer.floorPrice_le`](../lean/Unisono/Bellman/Buffer.lean) uses
 the same clipping, horizon and full prior as the Bellman price.
@@ -1394,7 +1278,7 @@ empty. The comparison fixes the run before this decision. It searches
 over admissible whole policies that retain its effective transition or
 issue the alternative. Later choices can change in both searches.
 
-For a fixed pair let d be the clipped six-cost difference, positive when
+For a fixed pair let d be the clipped five-cost difference, positive when
 the alternative saves cost. Write z and r for its conditional means given
 the full local timer history and the two retained sender states. Let y be
 the score difference from `timerGain`, which sees only those states.
@@ -1477,7 +1361,7 @@ at most the expected sum of e max(0, min(M, y)) plus α C. The bound
 holds at every horizon, including when no commitment occurs.
 
 Receiver motion can differ from this plan. For one pair of policies
-let r be the conditional expected six-cost saving given the retained
+let r be the conditional expected five-cost saving given the retained
 sender states. The residual charge is
 
     s = max(0, E[max(0, r−e f)] − E[max(0, −r)]).
@@ -1490,8 +1374,8 @@ e f. `loss_bounds` and `residual_bounds` carry this interval through
 the causal policy searches and the receiver settlement.
 [`excess_le_refill`](../lean/Unisono/Bellman/Refill.lean) places α C
 outside both long-run limits. The remaining posterior error includes
-availability, interruptions and restarts. Neither its smallness nor
-positive net playback savings follow from the pace calculation.
+availability, source skips and future speed changes. Its magnitude
+and sustained net playback savings remain open.
 
 #### Future demand for the same buffer
 
@@ -1529,7 +1413,7 @@ from the sign rule. The algorithm never observes the future credits.
 
 `between_le_retention` substitutes this clipped price f into the same
 posterior shortfall and receiver settlement as the refill comparison.
-`bayes_error` splits squared error on the paired six-cost difference
+`bayes_error` splits squared error on the paired five-cost difference
 into future uncertainty given the local history, information lost in
 the retained state, and error predicting its conditional mean. Only the
 last RMS error enters the shortfall bound, with credit for harmful
@@ -1579,7 +1463,7 @@ are exact arithmetic claims for the frozen calculation. They leave
 forecast error, floating-point error and the effect of further commands open.
 
 For one pair of admissible continuations let d be the realized difference
-of their capped average costs across all six objectives. Let r be its
+of their capped average costs across all five objectives. Let r be its
 conditional mean given the retained sender states. `selection` splits
 the value lost by the sign of y into the cost of discarding observations
 and the cost of disagreeing with the sign of r. The evaluator reports
@@ -1631,23 +1515,21 @@ the issued trajectory. It does not predict what the receiver would
 have done under another schedule. Each interval opens only slots
 left closed by all earlier intervals.
 
-Write m for the miss price, D for the interruption price, ρ for
-the nominal sample rate and e for exp(maxClockLogRate). The value
-increment lies between zero and
+Write m for the miss price, ρ for the nominal sample rate and e for
+exp(maxClockLogRate). The value increment lies between zero and
 
-    A(x) = 0                                   if x ≤ h
-    A(x) = m + D + m × e × ρ × (x − h)        otherwise.
+    A(x) = 0                                if x ≤ h
+    A(x) = m + m × e × ρ × (x − h)         otherwise.
 
-The extra m covers rounding. Temporarily closing the entire interval
-bounds its effect by one entry into silence, even if the original
-closures are fragmented. Actual short runs, skips at restart and all
-changes of speed remain in the cost.
+The extra m covers rounding the number of output slots. The estimate
+applies to an arbitrary subset of rejections in this interval.
+Skipped source frames and changes of speed remain in the cost.
 
-Let L = maxLat, d = descentBudget and J = m + D. If h ≥ L both
-prices are zero. Otherwise use
+Let L = maxLat and d = descentBudget. If h ≥ L both prices are zero.
+Otherwise use
 
-    p = max(J / (h + d), A(L) / (L + d))
-    b = max(p × d, J − p × h).
+    p = max(m / (h + d), A(L) / (L + d))
+    b = max(p × d, m − p × h).
 
 When h + d = 0 use p = m × e × ρ. Then A(x) ≤ p × x + b for every
 −d ≤ x ≤ L. `least_fee` proves that no affine upper estimate over
@@ -1672,7 +1554,7 @@ estimation target. The running controller has no access to those means.
 
 `service_mem` puts the actual service rate between the residual after
 the releases and that residual plus B. `excess_le` takes the smaller
-of this upper bound and the existing reservation and run bounds in
+of this upper bound and the existing reservation bound in
 the Bellman comparison. On the savings side, `savings_mem` refunds
 the same value to the joint playback account. If the refunded margin
 is G, the actual sustained margin lies in [max(0, G − B), G].
@@ -1680,7 +1562,7 @@ Proving G > B remains open. A finite replay can exceed the recurring
 allowance because it includes the initial charge and a particular
 realization of the revision count.
 
-#### When can a delay increase interrupt playback?
+#### How much can delay rise across adjacent plays?
 
 Let G be the timing tolerance `lqrGateFrac × syncErrGate`, ρ the
 sample rate, u the speed bound and s the maximum absolute skew
@@ -1693,27 +1575,10 @@ callback**, the selected delay can increase by at most
 uses the actual position search. Each endpoint has G of slack. The
 estimated clock advances at most 1/(1−s) slots while playback advances
 at least 1−u source frames. A bigger jump precludes this pair of plays.
-It need not cause a new interruption. The receiver might already be
-silent, skip the transition or use a new estimate at the next callback.
+The receiver might already be silent, skip the transition or use a
+new estimate at the next callback. This limit concerns feasible motion.
 
-Value one possible break at D = c.discontinuities per affected speaker.
-If a revision can lower the delay by at most d, a rise above b consumes
-more than b + d of the available range relative to that decline.
-[`cumulativeBridge_le_revisions`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
-telescopes these changes. The initial delay range contributes at most
-D × maxLat / (b+d) per speaker, once. Over the full prior,
-[`unified_cumulativeBridge_longRun_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
-bounds the recurring price per speaker and nominal source second by
-
-    D × d/(b+d) × min(ρ / levelSwitchCooldown, 1/T + mean target switch rate).
-
-The sender uses J = D/(2T) per exposed speaker in the prices for
-noninitial increases. [`bridgeReserve_minimax`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
-shows that this midpoint minimizes the worst absolute pricing error
-between zero and one extra interruption. `unified_bridgeError_longRun_le`
-bounds the accumulated absolute error on that interval by half the
-recurring exposure above. Any charge beyond the interval remains
-outside this estimate. Playback accounting prices all actual stops.
+#### Comparing the menu with the command issued
 
 [`Timer.Refill.prices_order`](../lean/Unisono/Bellman/Refill.lean)
 compares the actual menu winner with the unrestricted grid proposal
@@ -1724,7 +1589,7 @@ A the same price after applying the descent limiter. For any quantity
 X write ΔX for winner minus alternative, per speaker-second.
 `pricedGain_eq` gives the identity
 
-    reservedGain = Δ(A − F) + Δ(F − menu price) − S.
+    timerGain = Δ(A − F) + Δ(F − menu price) − S.
 
 The two adjustments can have opposite signs. If their sum is
 nonpositive, `no_cap_opportunity` rules out a positive predicted gain.
@@ -1740,15 +1605,12 @@ number of commitments. `excess_le_caps` keeps the receiver costs, other
 decisions and the conditional continuation discrepancy. A zero forecast
 gap gives no guarantee that the continuation discrepancy is small.
 
-For the timer comparison, let I and A be the per-speaker prices on
-the issued and proposed commands, each divided by T. Use zero for
-identical commands. With y, i and a as in the refill comparison, let
-the fraction of pace credit range from zero to one, shared between
-commands. Allow independent break charges in [0,I] and [0,A].
-The extreme signed gains of switching are
+For the timer comparison take y, i and a from the refill calculation.
+Allow the same fraction of pace credit between zero and one for both
+commands. The extreme signed gains of switching are
 
-    lo = y + min(0, a−i) − A
-    hi = y + max(0, a−i) + I.
+    lo = y + min(0, a−i)
+    hi = y + max(0, a−i).
 
 [`timerRegrets_spec`](../lean/Unisono/Bellman/Refill.lean) proves both
 extrema are attained in this forecast calculation. The worst regrets
@@ -1759,214 +1621,73 @@ worst regret is g = max(0,K−S).
 
 The Bellman comparison uses only min(f,g) of this excess.
 `keepGap_observable` proves the sender can compute g from its two
-retained states. Since |a−i| ≤ C and A ≤ D/T, `explained_bounds` gives
+retained states. Since |a−i| ≤ C, `explained_bounds` gives
 
-    0 ≤ f − min(f,g) ≤ (C + D/T)/2
+    0 ≤ f − min(f,g) ≤ C/2
 
-at commitments and zero elsewhere. The issued break price I can only
-increase g. With the same exposure α/N as above, `choicePrice_le`
-bounds the total expected contribution by the original forecast term.
-`residual_le_keepGap` and `excess_le_keepGap` carry the transfer
-allowance α(C + D/T)/2 outside both long-run limits. The posterior
-continuation error still uses f. The two extremes do not bound the
-true return of the proposal when it changes future playback.
+at commitments and zero elsewhere. With the same exposure α/N as above,
+`choicePrice_le` bounds the total expected contribution by the original
+forecast term. `residual_le_keepGap` and `excess_le_keepGap` carry the
+transfer allowance α C/2 outside both long-run limits. The posterior
+continuation error still uses f. The two extremes do not bound the true
+return of the proposal when it changes future playback.
 
-#### Which delay decisions can missing pair reports change?
+#### What future receipts reveal about the decision
 
-An intervening receipt can hide the fact that two late blocks belonged
-to one outage. Consider any additional list of such pairs, encoded by
-the smaller delay bucket in each pair. Hold the two candidate commands,
-timing, fill prices, marginal delivery risks and prior fixed. This tests
-a source of error in a given comparison. The controller can encounter a
-different menu and different feedback if it starts using more evidence.
+At a committed timer the proof can score both the issued deadline and
+a proposed alternative on the same subsequent receipts. It keeps the
+timing, synchronization and transition prices fixed and replaces the
+forecast miss charge by the observed one. If the two deadlines select
+the same grid bin on a speaker the correction cancels.
 
-With the entry notation above, the sender can compute the number
-of late reports still charged as possible starts at bin j,
+[`Timer.Receipts.scan_eq`](../lean/Unisono/Bellman/RunEstimate.lean)
+identifies the observed miss charge with the number of unavailable
+blocks times their net price. `gain_eq` gives the resulting difference.
+The evaluation sees these receipts only after the decision. `response`
+is the conditional mean of the clipped difference given the sender's
+retained states at commitment. `prediction_mse` splits squared error
+into the uncertainty left in that information and the distance of the
+implemented estimate from the conditional mean.
 
-    h(j) = min(m(j), r(j)).
-
-For D additional pairs, [linkedShare_change](../lean/Unisono/Solutions/Adaptive/UnifiedTightEntries.lean)
-bounds the extra linked fraction by D/d. The suffix maximum cannot
-multiply a missing pair by the number of grid bins. Independently of D,
-at most h(j)/d remains to be credited. The interruption price can fall
-by at most J h(j)/d, where J is the discontinuity weight times the
-capture block rate. Neither correction reduces the missed-frame price.
-
-For each command average this last bound over speakers, counting zero
-where both commands fall in the same bin. Call the results I for the
-issued command and P for the proposal. For original gain y and corrected
-gain x, [timerGain_pairs](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
-gives −P ≤ y − x ≤ I. Only one side matters for the decision. For y > 0
-use δ = I and require δ < y. For y ≤ 0 use δ = P and require δ ≤ −y.
-[Timer.sameChoice_of_pairLimit](../lean/Unisono/Bellman/Timer.lean)
-proves the choice agrees for every completion under these tests.
-A failed test leaves the choice unresolved. The correction bound permits
-extra pairs that could be physically impossible.
-
-The native `--trace-levels` fields `pairIssued`, `pairProposed` and
-`pairDecisionError` report I, P and max(0, δ − |y|) in units of cost
-per speaker-second. For the retained-state posterior r above and
-exposure e = α/N, `Timer.selection_pairs` bounds the second term of
-`selection_split` by the full-prior integral of the sum of
-
-    |r − e x| + e max(0, δ − |y|).
-
-`Timer.residual_pairs` uses the corrected margin plus the uncertainty
-in the timer charge of `excess_le_timer`. By `Timer.missingPair_sum`
-the sum of e δ never exceeds α J on any path, independently of the
-horizon. This uniform ceiling is coarse. The posterior error, history
-compression loss and remaining continuation values are still open.
-
-#### Can missing reports change the earlier jump test?
-
-[Timer.Jump](../lean/Unisono/Bellman/Jump.lean) follows the unrestricted
-grid proposal before the sender tries smaller steps, caps increases or
-limits descent. `trace_eq` identifies the shared trace calculation on
-real scalars. On a large proposal, `large_base` proves the first stage
-returns that proposal exactly when the score improvement exceeds the
-fee. A rejected proposal can still lead to a smaller move.
-
-Fix the original proposal and restore any list of missing pairs.
-Use prices per speaker-second. Let O be the restored price of the
-previous grid levels and T the restored proposal price with the jump
-fee, including its bridge reserve. Let P be the price selected by the
-original comparison and V = min(O,T). For the signed `jumpMargin` y
-and the adverse `jumpPairRoom` δ, `gate_bound` proves
-
-    0 ≤ P − V ≤ max(0, δ − |y|) = jumpPairRegret.
-
-The original test uses a strict inequality, so a tie uses the side
-that can make the proposal cheaper. For the final issued and alternative
-prices I and A, both with motion costs, decompose the restored gain as
-
-    X = I − A = (I − P) + (P − V) + (V − A).
-
-The first term prices all subsequent changes and the last compares
-the two original prices with the feasible alternative. Both are signed.
-For a bypass use X as the first term and zero for the rest. When the
-alternative leaves the transport state unchanged the review charges zero
-and any difference in later decisions stays in the posterior error.
-
-Let z be the conditional mean saving of changing policies given sender
-memory. For z > 0 and exposure e, `pair_bounds` uses
-
-    max(0, z − e X) + e ((I − P) + (V − A)) + e jumpPairRegret.
-
-The positive part of this sum bounds z. The comparison subtracts the
-expected negative part of z before optimizing over admissible policies.
-All six costs, including interruptions and changes in playback speed,
-enter z. The forecast error still includes the effect of the decision on
-future observations. A completed table need never be known to the sender.
-
-`residual_bounds` keeps the smaller of this bound and the previous
-timer bound at each handover. With the same normalized exposure,
-`gate_sum` bounds the accumulated missing-pair term on every path by
-α times the interruption price times the capture block rate. The same
-ceiling holds after policy optimization, uniformly in the clip and
-horizon. `excess_le_jump` carries the result into the full-prior
-comparison. A small gate term alone gives no numerical bound on the
-other terms or on the cost of changing the proposal itself.
+`between_le_receipts` charges this comparison inside `betweenLoss`.
+It leaves choices outside this menu, the receiver's own settlement
+and the positive error against the full continuations. `budget_le`
+bounds the aggregate contribution of the clipped receipt signal by
+α times the nominal silence price per speaker.
+`excess_le_receipts` carries the remaining terms to the full-prior
+long-run comparison. A small error on the delivery signal alone
+does not establish a small continuation error.
 
 #### What the receiver can predict
 
-[`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces
-the service part of `betweenLoss_le_receiver` after the increments
-telescope. It uses the receiver's command predictor with the late
-callback correction below. The other service bounds still apply to
-this quantity. In particular, `excess_le_issued` takes the cheaper
-of the sender forecast and the ordered comparison below for each
-speaker on the same realized prefix, before taking expectations. Let M price one missed sample, D one interruption and
-u = D / capBlock. For each speaker, count N muted slots, A played
-slots and E internal interruptions. Of the interruption charge P
-posted before the requests, retain
+Write M for the price of a missed sample. Fix a finite scored prefix
+and a speaker. A late callback forces a miss. In the binary relaxation
+a timely slot is worth M if the receiver issues play. Its value is zero
+when the slot is late or outside the scored prefix. Every realized value
+is nonnegative. [`Decision.full_information_eq`](../lean/Unisono/Bellman/Decision.lean)
+therefore gives the same best expected benefit with or without advance
+knowledge of the deadline. Knowing it can still improve prediction.
+`Decision.serviceExcessRate_eq` accounts for the actual decisions and
+skipped frames. The full control problem also includes the feasible
+positions, synchronization, latency, tracking and changes in speed.
 
-```text
-H = min(P, u × min(N, A), M × A).
-```
-
-The `--windows` report refunds P − H and charges the shortfall
-max(0, D E − H). After correcting the miss count, the allowance is
-M N + max(H, D E). [`forecastService_error`](../lean/Unisono/Bellman/Availability.lean)
-identifies the unused charge max(0, H − D E) exactly. Because H ≤ M A,
-the allowance preserves the amount by which mutes and interruptions
-exceed silence. For M > 0, `forecastService_savings` bounds the loss of
-positive savings on those two costs by the fraction min(1, u / M).
-Extra source skips and timing costs are separate.
-
-For conditional miss probability h after an available block,
-`issuedBreaks_bellman` bounds the absolute error against the two-state
-Bellman continuation by `u × |e(j) − (1 − q) h|` per output. The error is
-zero for a continuation with entry mass e(j). This does not identify the
-true conditional probability. The transfer to observed slots above pays
-any shortfall. `forecastServiceRate_discount` shows that using pairs can
-only decrease this allowance over the full prior and infinite horizon
-**with the same issued deadlines and played samples**. Choosing a different
-deadline can change what plays.
-
-Over the full prior, `forecastServiceRate_le` adds at most the smaller
-of two rates to the receiver service excess. One is the long-run rate
-of the posted charge P, which uses no realized mute or break counts.
-The other is `min(u / 2, M u / (M + u)) × rate × exp(maxClockLogRate)`,
-with zero error when both prices vanish. The second term inside the
-minimum improves the first when D exceeds the cost of missing a block.
-The allowance itself still uses realized coverage and interruptions.
-It gives no lower bound on how much audio plays.
-
-The [receiver bound](../lean/Unisono/Bellman/Receiver.lean)
-uses the same rejections, short runs and skipped samples on both
-sides. Let V be the actual receiver charge above the callback floor,
-E₁ the unused interruption price and E₂ the excess of the ordered
-deadline price over V. With W the bound on E₂, Lean proves
-
-```text
-issuedService − V = min(E₁, E₂)
-0 ≤ issuedService − V ≤ min(E₁, W)
-actual service rate ≤ issuedServiceRate ≤ actual service rate + issuedErrorRate
-issuedServiceRate ≤ min(forecastServiceRate, deadlineRate)
-issuedErrorRate ≤ min(issuedBreakRate, deadlineErrorRate)
-```
-
-The first two comparisons apply per speaker and prefix. The rate
-inequalities follow by monotonicity and subadditivity over the whole
-prior. They allow different speakers to benefit from different
-estimates. This is an accounting decision using logged outcomes. It
-does not give the controller future observations. The `issued service`
-row under `--windows` reports the unused price, its cap and the
-reduction compared with using ordered deadlines alone.
-
-The [ordered comparison](../lean/Unisono/Bellman/Receiver.lean)
-keeps the receiver's actual requests. An open slot adds M to a
-credit capped at D. A closed slot pays M plus the outstanding credit
-and resets it. `Gap.orderedCost_eq` identifies this forward cost C with
-the binary Bellman minimum. At a cut the interaction between the two
-segments is at most D. A single exit correction per speaker vanishes
-in the long-run average.
-
-Write A for the actual closed slots. Preserve the non-delivery
-rejections and check the same windows at the sender's grid deadlines
-(G) or the earliest hardware callback (S). The latter closes every
-slot closed in A. Let J(X,Y) collect the payments from the union
-of the two closed sets at slots closed in X alone. For each prefix
-and speaker,
-
-```text
-V = min(C(G) + J(A,G), C(S))
-0 ≤ V − C(A) ≤ min(J(A,G) + J(G,A), J(S,A)).
-```
-
-`deadlineRate_bounds` uses V above the callback floor together with
-the receiver's short starts and extra skips. `deadlineErrorRate_le_extra`
-bounds the transfer error by M + D times the rate of additional
-closures in the schedule test. A sublinear expected count suffices
-for the allowance to vanish. The estimate of this count on the full prior
-is open. Testing the actual requests does not evaluate which future
-requests a different action would cause.
+The [deadline comparison](../lean/Unisono/Bellman/Receiver.lean) keeps
+the actual requests. Let A be the closed slots, G the closures under
+the sender's grid deadlines and S those under the earliest hardware
+callback. S contains A. A mask X has binary price `C(X) = M × |X|`.
+`deadlinePrice` uses the smaller of `C(A ∪ G)` and `C(S)`. Deducting
+the compulsory callback price and restoring actual skips yields
+`deadlineService`. `deadlineRate_bounds` bounds the rate above the
+actual service excess by `deadlineErrorRate`. In turn
+`deadlineErrorRate_le_extra` bounds the error by M times the rate
+of additional closures in the schedule test. A sublinear expected
+count suffices for the allowance to vanish. Bounding this count
+over the full prior remains open.
 
 The [receiver predictor](../lean/Unisono/Bellman/Kernel.lean) keeps a
-probability of proposing silence after each of play and mute. Let M
-price one miss, D one interruption and λ be one plus the observation
-mass in slots. Before the next command, predict (M + D)q after play
-and Mq after silence. Update just the selected probability by
+probability of proposing silence after each of play and mute. Let λ be
+one plus the observation mass in slots. Before the next command, predict
+cost Mq with q selected by the last command. Update only that entry by
 `q ← q + (mute − q) / λ`. The initial probabilities are zero after
 play and one after silence. The evaluator takes the mass from the
 base prior count in blocks, before the adjustment for path changes.
@@ -1976,7 +1697,7 @@ not participate in choosing the commands.
 
 [`CommandRisk.balance`](../lean/Unisono/Bellman/Commands.lean)
 gives an exact prefix identity. Command cost minus prediction equals
-`λ ((M + D) q_play + M (q_mute − 1))` at the end of the prefix.
+`λ M (q_play + q_mute − 1)` at the end of the prefix.
 Its magnitude stays bounded even through arbitrarily many regime
 changes. Signed errors can cancel. For a separate test of accuracy,
 `commandPosterior_error` compares squared errors relative to the
@@ -1989,122 +1710,84 @@ It leaves the value of the receiver's other observations open.
 
 #### Predicting the next command
 
-Fix a speaker with B slots per callback. Write C for the
-[command start limit](../lean/Unisono/Bellman/Commands.lean) returned by
-`commandStartCapacity`. M prices a missed sample and D prices a break.
-A run carried into the callback already paid for its start. Count
-commands before device deadline failures.
-
-After the first new run, the [receiver's wait test](../lean/Unisono/Bellman/Refresh.lean)
-rules out a new start at offset i when D > M and (B − i + 1)M ≤ D.
-Let P count the slots before that suffix. When D ≤ M, P = B. When
-D > M, P is max(0, B + 1 − floor(D/M)) for M > 0 and zero for M = 0.
-Two starts require a mute between them. A first start beyond the
-prefix can only be the last start. Thus C = max(1, ceil(P/2)).
-
-For M > 0 and an integer j ≥ 1, `commandStartCapacity_le_iff` gives
-the exact region where this allowance is at most j. Either B ≤ 2j,
-or D ≥ (B + 1 − 2j)M. This homogeneous condition applies across the
-[proposed weight region](../README.md#admissible-weight-ratios-initial-proposal)
-whenever its lower bound on the break price implies the inequality.
-Cache and timing checks can reduce the actual number further.
-
 Let Yₖ denote a commanded mute, qₖ the online probability of a mute
 and zₖ the conditional probability given all preceding command bits.
-The [shared error formula](../lean/Unisono/Bellman/Kernel.lean) uses
+The [error bound](../lean/Unisono/Bellman/Commands.lean) uses
 
 ```text
 f = 2λ / (2λ − 1)
-L = min((f/2)², 2 f C / B).
+L = (f/2)².
 ```
 
 On every prefix of K commands, `CommandRisk.score_le_changes`
 bounds the squared error sum by f times the number of changes from
-the previous bit. The initial bit is mute, so each exit has a preceding
-start. Counting starts in full callbacks and the final partial callback
-gives at most 2 C K / B + 2 C changes. Independently,
-`CommandRisk.score_le_half` completes the square against the fixed
-prediction 1/2, giving (f/2)² K + λ even on a rapidly switching trace.
+the previous bit. Independently, `CommandRisk.score_le_half` completes
+the square against the fixed prediction 1/2, giving K L + λ even on
+a rapidly switching trace.
 
 Thus `commandPosterior_prefix` proves, under the entire prior,
 
 ```text
-Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + max(λ, 2 f C).
+Σₖ<K E[(Yₖ − zₖ)²] + Σₖ<K E[(zₖ − qₖ)²] ≤ K L + λ.
 ```
 
 The first sum is irreducible uncertainty for this information set.
 The second is the error of the two stored probabilities relative to
 the Bayesian predictor. The additive term is paid once. Dividing by
 K gives the long-run ceiling L in `commandPosterior_rate`.
-For the predicted cost entering `commandService`, the price of a
-mute is M after silence and M + D after play. `commandPrice_rate`
-bounds the long-run mean squared difference from the Bayesian **cost**
-forecast by (M + D)² L. The result keeps all prices, the history
-mass and the callback size symbolic.
+For the predicted cost entering `commandService`, `commandPrice_rate`
+bounds the long-run mean squared difference from the Bayesian cost
+forecast by M² L. Both results keep the miss price and history mass
+symbolic.
 
 A receiver can predict a long outage accurately while playing very
 little. Neither bound controls the fraction of played samples or the
 value of a different buffering decision. A Bayesian filter with the
 receiver's full packet and clock history has more information.
 
-#### Interruption cost across weight ratios
-
-Use the [README notation](../README.md#admissible-weight-ratios-initial-proposal)
-here. The break price B is in seconds of missed audio, f is the sample
-rate and n is the callback size. For each price B in the proposed range,
-[`ListeningReferences.realize`](../lean/Unisono/Bellman/Preferences.lean)
-constructs weights in the target with any requested split between
-latency and tracking. In particular the lower endpoint is attainable.
-`start_coverage_iff` proves that the command allowance is at most j
-throughout the target exactly when n ≤ 2j or f × B_min ≥ n + 1 − 2j,
-for any integer j ≥ 1.
-
-Write R(b) for `Callback.regionLimit`, the interruption limit at a break
-price of b seconds. It averages over speakers and includes the first
-deadline allowance for each device. `interruption_rate_of_break_floor`
-bounds the long-run expected rate of actual interruptions by R(b) whenever
-B ≥ b. Increasing b can only lower this ceiling. The actual playback
-can change in either direction.
-
-For a cut x between B_min and B_max, `interruption_charge_on_target`
-bounds the long-run expected **discontinuity term** by
-
-```text
-M × max(x × R(B_min), B_max × R(x)).
-```
-
-Both intervals include x. This avoids charging the most expensive breaks
-at a frequency allowed only for cheaper breaks. The split uses known
-prices, so both proofs use the full prior. They use the same receiver.
-No bound on the fraction of audio delivered follows from this calculation.
-
 #### Pricing the commands after a late callback
 
 The device plays exactly the commands that propose play and have a
-timely callback. To combine the command price and the compulsory
-callback price, [Gap.mask_price](../lean/Unisono/Bellman/Commands.lean)
-subtracts three duplicate charges, each computed from adjacent commands
-and callback times.
+timely callback. [`Gap.mask_price`](../lean/Unisono/Bellman/Commands.lean)
+combines the command and callback charges by refunding M for each
+commanded mute in a late slot. This counts each missed output once.
 
-* Deduct M for a commanded mute at a late slot.
-* Deduct D for a commanded stop if the preceding play was late.
-* At an entry into lateness, deduct D unless the commands on both
-  sides proposed play. Only then can lateness create an extra stop.
+After this correction, `commandService_bounds` puts the predicted
+charge minus actual service excess in `[−λM, λM]` for every prefix.
+Actual skips are included on both sides. Averaging over speakers and
+the full prior and dividing by elapsed time makes this fixed allowance
+vanish. `commandServiceRate_eq` therefore identifies the long-run
+service excess exactly. [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean)
+uses this rate in the Bellman comparison. The controller never sees
+future callback outcomes. This bounds signed cumulative pricing error.
+The quality of the decisions and their effect on future playback
+remain open.
 
-The last two cases are disjoint. A single late callback can erase
-several commanded interruptions. The audit starts muted and charges
-an exit into the drain separately. Under `--windows`, the evaluator's
-`command transfer` line reports the refund, the corrected prediction
-and the realized price for misses and internal breaks.
+#### Admissible weight ratios
 
-Before the final exit, the corrected prediction minus actual price
-is in `[−λ(M + D), λM]` on every prefix. Both rates divide the full
-expected prefix by elapsed time. These fixed reserves and the single
-possible exit vanish. `commandServiceRate_eq` therefore identifies the
-receiver service term exactly under the full prior. The controller
-never sees future callback outcomes. This is a bound on the **signed
-cumulative error** in pricing the receiver's decisions. The quality of
-those decisions and the size of the joint correction remain open.
+[`ListeningReferences.target`](../lean/Unisono/Bellman/Preferences.lean)
+expresses the [proposed listening preferences](../README.md#admissible-weight-ratios-initial-proposal)
+in units of missed audio. At nominal sample rate f, let M = f × c.missed
+be positive. Use reference delay ℓ, tracking error e, synchronization
+spread s and speed derivative a. Their relative prices are
+
+    L = c.latency × ℓ / M
+    T = c.tracking × e² / M
+    S = c.sync × s² / M
+    W = c.roughness × a² / M.
+
+For reference missed duration g, take `0 < g < shortInterval` and
+`3 × shortInterval ≤ longInterval`. The proposed region satisfies
+
+    g / longInterval ≤ L + T
+    max(g / longInterval, L) ≤ min(S, W)
+    L + T + S + W ≤ g / shortInterval.
+
+These inequalities are invariant under common positive scaling.
+`ListeningReferences.realize` supplies weights for every split of the
+timing budget between latency and tracking, including both endpoints.
+This target is provisional. A useful guarantee may cover only a
+subset of it. The target itself establishes no guarantee.
 
 #### Native evaluation
 
@@ -2149,7 +1832,7 @@ one speaker and a positive miss price. The decision losses still use
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
-| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver_refresh` | At each handover, deduct newly settled continuous roughness and the service cost above the compulsory callback floor from each policy's own capped price. Reoptimize both continuations. The deductions telescope. The initial, sender and residual continuation losses remain open. |
+| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver` | At each handover, deduct newly settled continuous roughness and the service cost above the compulsory callback floor from each policy's own capped price. Reoptimize both continuations. The deductions telescope. The initial, sender and residual continuation losses remain open. |
 | `Bellman.avg_eq_prefix` and `Bellman.excess_le_prefix_forecasts` | The long-run comparison under `unifiedMeasure` needs only a finite sum of sender forecast charges and intervening decisions at each horizon. |
 
 The infimum ranges over complete admissible policies before expectation.
@@ -2206,8 +1889,9 @@ positive part of
   + λ p [s (μ − M₄/(4w³) − v/2) − (3w/4) D].
 ```
 
-Here z ≥ 0 and z + λ p (3w/4) must fit `captureCap`, the price that a
-miss and its associated break can pay per omitted crossing. This permits
+Here z ≥ 0 and z + λ p (3w/4) must fit `captureCap`, the miss price
+divided by `1 + 2(1−u)`. Each missed output can remove two adjacent
+steps and the last fractional crossing. This comparison permits
 the policy to omit the most expensive frames. For fixed z and v, the
 best scale is w = (s M₄/D)^(1/4) when its price fits. The theorem
 `captureTargetRate_le_balanced` compares every positive scale with that
@@ -2536,7 +2220,7 @@ first compares the forecast minimizer with giving everyone zero delay.
 At sender target T this costs at most p per speaker.
 
 ```text
-M = c.missed × rate + c.discontinuities × rate / capBlock
+M = c.missed × rate
 p = M + c.tracking × T²
 Q(p) = min(R p, p + (R − 1) w² / (4s))   for s > 0
 Q(p) = R p                               for s = 0.
@@ -2576,10 +2260,7 @@ speaker assigned an earlier deadline can pay a larger miss term.
 The increase in its miss coefficient is at most one. This gives
 the bound x² ≤ (R − 1) M/2 + netHoldCharge at each decision.
 For the uniform command radius the net charge is bounded by H.
-Here M is the sender's
-forecast price at miss probability one. The price includes one
-interruption per missed block. Actual uninterrupted silence incurs
-no interruption charge.
+Here M is the nominal price per second at miss probability one.
 
 ```text
 b = (c.latency + 2 × c.tracking × L) √(R (R − 1))
@@ -2736,8 +2417,8 @@ Use Dⱼ = Dₜ with minimum xⱼ = a only if Dₜ < G + P and Mⱼ(a) covers
 V × c.missed. Otherwise keep Dⱼ = xⱼ = G + P. This choice can reduce
 the tracking charge without increasing the skip supplement.
 
-For the output rate write m = c.missed, d = c.discontinuities and
-q = c.roughness. Each comparison prices the same output samples.
+For the output rate write m = c.missed and q = c.roughness.
+Both comparisons price the same output samples.
 The first charges the full speed range for any continuous step.
 The second uses the [continuous-playback estimate](#wander-and-playback-roughness)
 and reserves a jump charge for a pair of plays followed by a mute.
@@ -2747,17 +2428,16 @@ midpoints is at least 3/V, so the jump costs at most J/3.
 
 ```text
 J = q V ((1+u) exp(2κ) − (1−u) exp(−2κ))²
-outputPrice = max(m, J, (m+d)/2)
-runPrice = max(m, (m+d)/2, (m+d+J/3)/3)
+outputPrice = max(m, J)
+runPrice = max(m, (m + J/3)/3)
 controllerOutputRate = min(V × outputPrice, V × runPrice + q × smoothRoughRate)
 separate skip supplement = meanⱼ max(0, V × c.missed − Mⱼ(xⱼ)).
 ```
 
-The three terms in `runPrice` come from constant muting, alternating
-play and mute, and repeating play/play/mute. Summing the Bellman
-inequality around each cycle cancels the potential. Conversely, a
-potential on adjacent pairs satisfies the inequality at this price
-for every transition.
+The two terms in `runPrice` come from constant muting and repeating
+play/play/mute. Summing the Bellman inequality around each cycle
+cancels the potential. Conversely, a potential on adjacent pairs
+satisfies the inequality at this price for every transition.
 `runPrice_le_of_feasible` characterizes the least uniform price of
 this envelope. The actual controller need never repeat those cycles.
 
@@ -2837,7 +2517,7 @@ the transition inequalities. Real playback can have fewer crossings.
 
 ```text
 b₀ = (outputPrice − J) / 2
-b₁ = min(runPrice, 3 runPrice − (m + d + J/3)) / 2
+b₁ = min(runPrice, 3 runPrice − (m + J/3)) / 2
 M = min(minⱼ Mⱼ(xⱼ), s A² + crossingPremium)
 room = max(0, M − V m) / V
 pairRate = min(V × outputPrice − v min(b₀, room),
@@ -2860,9 +2540,9 @@ interrupted run with a covered frame pays (2 + u)b over its three slots.
 Taking the largest cycle mean gives
 
 ```text
-P(b) = max(m, (m + d)/2, (m + d + J/3 + (2 + u)b)/3, (1 + u)b)
-B = max(m, (m + d)/2)
-E = m + d + J/3
+P(b) = max(m, (m + J/3 + (2 + u)b)/3, (1 + u)b)
+B = m
+E = m + J/3
 δ = v/V = exp(−2κ)
 b* = min(B/(1 + u), max(0, 3B − E)/(2 + u))   if 3δ < 2 + u
      max(B/(1 + u), E/(1 + 2u))               otherwise
@@ -2878,53 +2558,19 @@ when the slope is zero.
 
 [`creditedSlot_advance_isLeast`](../lean/Unisono/Bellman/Output.lean)
 shows that b₂ minimizes the discounted charge for this accounting rule
-over credits in [0, room] and potentials on adjacent play flags. It
-allows all four cycles even when the controller cannot repeat them.
+over credits in [0, room] and potentials on adjacent play flags.
+It allows cycles that the actual controller may never repeat.
 [`billed_outputs_with_credit_le`](../lean/Unisono/Bellman/Output.lean)
 uses the actual controller without assuming a delivery fraction.
 `timingRate` adds this reduced output charge, `timingFrameRate` and
 the tracking tail at z = G² once each.
 
-For a device block of B slots, if D > M and (B − 1)M ≤ D, even the
-earliest possible second start in the block would wait. A block may
-end an incoming run and one new run.
-[`breaks_prefix_rate`](../lean/Unisono/Bellman/Refresh.lean) bounds
-the count over K slots by K min(2,B)/B + 2 in this region. Outside
-it the comparison permits a break every slot. With J the maximum
-weighted roughness per slot, a break replaces the ordinary allowance
-A = max(M,J). Only max(0,D − A) is added per break.
-[`controller_le_refreshTimingRate`](../lean/Unisono/Bellman/Timing.lean)
-combines the largest per-slot allowance across speakers with the same
-frame and tracking charges. The two extra breaks disappear in the
-long-run rate.
-
-Let P be the per-slot allowance above and V the maximum device frame
-rate. [`receiverDebit_limsup_refresh_le`](../lean/Unisono/Bellman/Receiver.lean)
-charges at most V(P + M) for the receiver term removed from
-`betweenLoss` across all handovers. The extra VM pays for skipped
-source frames. This is a coarse alternative to the sum of weighted
-smooth roughness and service excess. The proof takes the smaller
-charge. It pays for startup and the last partial callback once per
-horizon. The timing bound on the whole controller accounts for
-skips within the source-frame charge, so these two bounds must
-never be added.
-
-[`receiverDebit_limsup_starts_le`](../lean/Unisono/Bellman/Receiver.lean)
-also bounds this same receiver term using the command starts above.
-For each speaker the break allowance is the smaller of the old cap
-and V C/B plus the [first deadline failure rate](../lean/Unisono/Bellman/FirstLate.lean).
-Only the excess of the break price over the ordinary slot allowance is
-charged at the mean of those rates. The proof keeps the full skip allowance.
-
-The output charge alone can now fall below the cost of silence.
-For each applied credit b it still allows at least V m − v b, and
-the frame charge allows at least V (m + b). Since V ≥ v, their sum
-is at least 2 V m. The replay threshold also allows a muted output
-and a skipped source on every tick.
-[`twice_silence_le_upper`](../lean/Unisono/Bellman/Timing.lean)
-proves that the least of the replay, timing and two callback rates is at least
-twice the cost of silence for every weight vector with one or more
-speakers. These formulas give a **coarse finiteness bound**.
+[`receiverDebit_limsup_outputs_le`](../lean/Unisono/Bellman/Receiver.lean)
+uses the uniform charge for a coarse bound on newly settled receiver
+losses in `betweenLoss`. The price `V × (m + outputPrice)` includes a
+separate worst-case allowance for skipped frames. The estimate stays
+finite even with arbitrarily many handovers. Its size alone cannot
+certify savings over silence.
 
 ### Pricing muted outputs
 
@@ -2945,17 +2591,16 @@ averaging, skips per speaker-second cost at most
 `Mδ + M(1−u)μ`, where `δ = ρ(exp(κ) − (1−u)exp(−κ))`.
 
 Here μ is the limsup of expected muted slots per speaker-second,
-M prices missed samples and D prices interruptions. Write J for the
-weighted speed-change bound `stepPrice`. A mute can end one run and
-affect the last continuous pair before it. That change in speed spans
-at least three device periods. Two boundary slots and the integrable
-device startup offset add zero to the long-run rate.
+M prices missed samples and J is the weighted speed-change bound
+`stepPrice`. A mute can affect the last continuous pair before it.
+The change in speed spans at least three device periods. Two boundary
+slots and the integrable startup offset add zero to the long-run rate.
 
 [`controller_le_coverageRate`](../lean/Unisono/Bellman/Timing.lean)
 bounds the controller cost under the full prior by `B + Pμ`, with
 
     B = Mδ + target overflow + sync + latency + tracking + smooth roughness
-    P = M + D + J/3 + M(1−u).
+    P = M + J/3 + M(1−u).
 
 The frame charge here has no extra payment for unplayed source frames.
 Roughness on uninterrupted triples retains its separate bound.
@@ -2968,59 +2613,24 @@ region has yet been certified. A sample mean cannot discharge it.
 Before each command, `CommandRisk` reads one of two probabilities of
 commanding mute, selected by the preceding command. It updates only
 that entry after the decision. Let N̂ be the sum of these predictions
-per speaker-second and Ĉ the corresponding price, charging M per
-predicted mute and another D after a play command. Both denote the
-limsup of the expected rate. The time cutoff selects which predictions
-count. The predictor never sees that cutoff or the future device mask.
+per speaker-second, taking the limsup of the expected rate. The time
+cutoff selects which predictions count. The predictor never sees
+that cutoff or the future device mask.
 
 [`Restart.prediction_prefix`](../lean/Unisono/Bellman/Restart.lean)
 bounds the absolute count discrepancy by `commandMass + 1` slots for
 every prefix. This controls the mean count even when individual
-predictions are poor. Let E be the speaker mean of the block size
-times the [first deadline failure bound](#from-issued-plays-to-earned-credit).
-Only an erased play can add a mute to a commanded mute count.
-Consequently `N̂ ≤ μ ≤ N̂ + E`. The fixed discrepancy vanishes.
-The bound `B + P(N̂ + E)` uses a causal forecast for every mute.
+predictions are poor. Let E be the speaker mean of the sum of
+[deadline failure rates](#from-issued-plays-to-earned-credit) over
+all offsets of the device block. An erased play adds a mute beyond
+those already commanded. Consequently `N̂ ≤ μ ≤ N̂ + E`, with the fixed
+discrepancy vanishing in the limit.
 
-The [receiver comparison](../lean/Unisono/Bellman/Receiver.lean)
-uses a smaller interruption charge. At a withheld slot the binary
-service regret is at most M, plus D only if the last command was play.
-At an issued slot the existing device start allowance A applies.
-[`Starts.service_prediction_bounds`](../lean/Unisono/Bellman/Starts.lean)
-therefore bounds the service part removed from `betweenLoss` by
-
-    Ĉ + Mδ + M(1−u)(N̂ + E) + A.
-
-The opposite endpoint is the positive part of the receiver's
-conditional advantage on withheld slots, taken before averaging.
-It bounds this binary service term only. Playing may require unavailable
-audio. `excess_le_receiver_prediction` retains the sender and residual
-continuation losses. Neither the predictor's mean price nor those
-losses have a small certified upper bound.
-
-[`controller_le_predictedCost`](../lean/Unisono/Bellman/Timing.lean)
-adds the compulsory service cost back to that same excess. In the
-binary comparison the policy that plays every timely slot is feasible.
-After the first timely slot in a callback, all remaining slots are
-timely. Each late prefix can cost one break at its first slot and
-one miss per late slot. Write Λ for the speaker mean of
-`M × lateSlotLimit + D × firstLateLimit`. The [two rates](#from-issued-plays-to-earned-credit)
-come from the same request and use different deadlines.
-This comparison bounds just the compulsory device cost. The service
-excess still charges the receiver's network and buffer failures.
-
-With `q = M(1−u) + J/3`, the full cost rate is at most
-
-    B + q E + A + Λ + Ĉ + q N̂.
-
-The first four terms are the fixed cost in the evaluator's
-`Bellman command budget` row. The last two terms form the
-`variable command charge`. An additional predicted mute inside a run
-of silence costs M + q. Only a transition from a play command adds D.
-This avoids charging D on every mute, in exchange for a separate
-allowance for device failures. The native window prediction uses
-the same two numbers in `CommandRisk` as the proof. The two required
-full-prior mean rates remain open.
+[`controller_le_commandPrediction`](../lean/Unisono/Bellman/Timing.lean)
+gives the full cost bound `B + P(N̂ + E)`. This accounts for the price
+of missing each output and the allowances for source skips and changes
+of speed. The mean number of commanded mutes under the full prior
+remains open.
 
 ### Pricing the receiver's clock correction
 
@@ -3038,7 +2648,7 @@ radii, averaged over speakers and weighted by capture duration. Write
 H for `ProbeBand.base`, the mean squared allowance for command spread,
 controller slack and device reads. [`controller_le_probeCost`](../lean/Unisono/Bellman/Timing.lean)
 uses the smaller of the admission bound from `admittedSync_charge`
-and the following synchronization charge, keeping the other five prices.
+and the following synchronization charge, keeping the other four prices.
 
     c.sync × (√H + √Z)²
 
@@ -3052,7 +2662,7 @@ crossing is fixed, and synchronization once both crossings are fixed.
 It clips these costs together with settled continuous roughness and
 excess service cost once per path. Both continuation searches deduct
 each candidate's own new charge before reoptimizing. The increments
-telescope, so `excess_le_settled_prediction` pays the timing rate once
+telescope, so `excess_le_settledRate` pays the timing rate once
 over the horizon. The initial decision, sender choices and effects on
 future playback remain in the residual comparison.
 
@@ -3061,9 +2671,9 @@ sums the positive part of each original `betweenLoss` minus its
 reoptimized remainder. It bounds the sum uniformly in the number of
 handovers and the clipping level. For timing it takes the smaller
 of the probe and first-crossing estimates. For service and roughness
-it takes the smaller of the run allowance and the actual excess with
-the smoothness bound. `settledRate_le` gives an analytic ceiling using
-only the admission and run bounds. `excess_le_settledRate` retains the
+it takes the smaller of the uniform output allowance and the actual
+excess with the smoothness bound. `settledRate_le` gives an analytic
+ceiling from admission and output prices. `excess_le_settledRate` retains the
 reoptimized remainder in the full comparison. The analytic ceiling
 is a coarse finiteness bound.
 
@@ -3072,7 +2682,7 @@ is a coarse finiteness bound.
 [`controller_le_jointRate`](../lean/Unisono/Bellman/Savings.lean)
 uses the full prior and the receiver's input checks. Write S(T) for
 expected silence cost, P(T) for the expected miss price of accepted
-outputs and D(T) for the other five expected charges plus the miss price
+outputs and D(T) for the other four expected charges plus the miss price
 of the whole-frame restart cap. All three use the same prefix. The
 joint upper rate is
 
@@ -3080,13 +2690,11 @@ joint upper rate is
 
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
-of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart, coverage, command and probe bounds and the four analytic
-rates before subtracting the comparator floor. Separately,
-`commandRate_eq` keeps the other four
-costs on the original playback and charges restarts at their actual
-cost. It gives an equivalent formula for the controller's cost, so
-including it in that minimum would recover the original cost.
+of gaps. `controller_excess_le_timing` takes the minimum of several
+upper estimates of the same cost before subtracting the comparator
+floor. Separately, `commandRate_eq` uses actual skips and keeps the four
+timing and roughness charges on the original playback. This gives an
+equivalent expression for the controller's cost.
 
 How much can the whole-frame cap overcharge? Put
 `a = exp(2κ)−1` and `F = 1+3a`, with κ the physical log-rate limit.
@@ -3095,13 +2703,14 @@ skips m extra frames, the cap is at most
 `(1+a)m + 2ag + F`. The first term accounts for clock stretch on the
 skipped distance. The second allows drift across the gap. The last
 allows rounding and drift over the final interval. Completed gaps
-use disjoint silent slots, each with a preceding interruption.
+use disjoint silent slots. Their count is bounded by the number of
+missed samples, even when every gap consists of a single muted slot.
 
 `jointRate_le_repriced` bounds the joint rate by the cost of the
-**same playback** with missed price M replaced by FM and break price
-D replaced by D + FM. For D > 0, `jointRate_le_ratio` gives
+**same playback** with only the missed-sample price multiplied by 2F.
+`jointRate_le_ratio` gives
 
-`actual average expected cost ≤ joint rate ≤ max(F, 1 + FM/D) × actual average expected cost`.
+`actual average expected cost ≤ joint rate ≤ 2F × actual average expected cost`.
 
 This measures the precision of the playback accounting. It leaves
 the comparison with a competing policy open.
@@ -3114,67 +2723,40 @@ silence comparator. Proving positive savings for a nonempty region of
 networked inputs remains open. The prediction identity leaves open
 how often the controller commands silence.
 
-#### Uninterrupted windows
+#### Crediting each played output
 
 [`CleanWindows.optimum_eq`](../lean/Unisono/Bellman/CleanWindows.lean)
-gives a second way to compute the binary play/mute price C. Let M be
-the miss price and D the interruption price. For M positive write
-`D = h M + r` with h a whole number and `0 ≤ r < M`. In a prefix of N
-slots let W(j) count starts of j consecutive open slots. Clip each
-test to the end of the prefix. Count overlapping windows separately.
+gives the minimum miss charge under fixed availability. For N slots,
+miss price M and K open slots it is `M × (N − K)`. Playing at every
+open slot attains it in the binary relaxation. This calculation
+does not assume that a feasible path of source positions can use
+all those slots.
 
-`C = M N − (M − r) W(h+1) − r W(h+2)`.
-
-An open run of length L ending in a closure earns `max(0, M L − D)`.
-The last open run earns M per slot because this comparison starts
-muted and ends without a compulsory break. When M is zero the price
-and both credits vanish. `receipt_eq` identifies the same price in
-the forward scan that carries a single outstanding credit.
-
-`opportunity_eq` counts newly clear windows after removing only
-delivery rejections, optionally together with buffer refill
-rejections. All other decisions stay fixed. To keep just one test,
-use the shorter length for `r ≤ M − r` and the longer length otherwise.
-`difference_bound` bounds the absolute pricing error on a difference
-of two masks by `N min(r, M − r) / (h+2)`. Only the slot exactly h+1
-places before a closure can have a rounding error. Such slots are
-separated by at least h+2, and all errors have the same sign for the
-same prices. `fixed_length_lower` shows that h+1 open slots followed
-by one closure force at least this much error for every single fixed
-length with full or zero credit. Two tests suffice for zero error.
-`rate_bounds` converts the one-test error to a long-run rate by
-replacing N with the maximum physical output rate. `excess_le` uses
-this in the receiver component removed from `betweenLoss`. The
-remaining sender and continuation costs stay in the bound.
-
-At each receiver request, `posterior` predicts whether the slot
-is scored and its window is clear. The information is the receiver's
-local request history. The random number of outputs before the
-physical cutoff is part of the outcome. `prediction_mse` separates
-conditional variation from the squared error of a local predictor.
-`expected_eq` sums the two priced probabilities to recover expected
-credit for either issued commands or actual playback. This defines
-a Bayesian target. The runtime receiver does not compute the posterior.
+For each receiver request, `posterior` predicts whether a slot is
+both scored and covered, using the receiver's local history. The random
+number of outputs before the physical cutoff belongs to the outcome.
+`prediction_mse` separates conditional variation from the squared error
+of a local predictor. `expected_eq` sums the probabilities and prices
+them at M to recover expected credit for issued commands or actual
+playback. The runtime receiver does not compute the posterior.
 
 Let E be expected credit on rendered playback and B the expected
-sum of short-run excess, actual integer skips, the exit break,
-synchronization, latency, tracking and speed-change roughness.
+sum of actual integer skips priced at M, synchronization, latency,
+tracking and speed-change roughness.
 `spent_add` proves `expected cost + E = S(T) + B` on the same horizon.
 `cost_eq` passes this balance to the long-run rate. For the sustained
 margin G take the liminf of `max(0, E − B) / T`. `savingsMargin_le`
 proves G is at least the earlier margin using the restart cap.
 
 Let I use credit on issued commands before erasing late requests,
-with the same B. An actual window is clear exactly when the commands
-and the device deadlines are both clear. Thus the extra credit in I
-is bounded by the binary price for compulsory device closures alone.
-Let A be [the existing rate bound](../lean/Unisono/Bellman/Starts.lean)
-that charges each exposed slot and allows one break per late first deadline.
-For nonempty deployments, `margin_mem` gives
-`max(0, I − A) ≤ G ≤ I`. `excess_le_issued` also bounds the receiver
-service excess by the command scan plus actual short-run and skip
-costs. The comparator already pays the compulsory floor, so this
-upper bound needs no additional A. `issuedRate_le` limits the
+with the same B. Actual playback requires a play command and a timely
+device request. The extra credit in I is bounded by the compulsory
+device miss charge. Let A be [`Callback.creditLimit`](../lean/Unisono/Bellman/FirstLate.lean).
+For nonempty deployments `margin_mem` gives
+`max(0, I − A) ≤ G ≤ I`. `excess_le_issued` bounds the receiver service
+excess by the price of commanded mutes plus actual skipped samples.
+The comparator already pays the compulsory floor, so this upper bound
+needs no additional A. `issuedRate_le` limits the
 overestimate to A. Neither result assumes independent command and
 device failures. Proving I exceeds A over a nonempty region of
 networked inputs remains open.
@@ -3207,9 +2789,8 @@ busy intervals pay for the host pauses. Initial backlog contributes
 zero to the long-run rate. The evaluator searches for a low first-slot
 bound by bisection on aᵢ. The proof accepts every interior split.
 
-The first deadline controls whether a block can introduce a break.
-A missed deadline at offset j also implies that the request was late
-by at least j exp(−κ)/ρ relative to the first output. The proof uses
+A missed deadline at offset j implies the request was late by at
+least j exp(−κ)/ρ relative to the first output. The proof uses
 `Deadline.exposed_rate` with reserve −j/ρ, then sums the rates over the
 finite block. Outputs before capture zero have vanishing average cost.
 [`Callback.lostCredit_rate`](../lean/Unisono/Bellman/FirstLate.lean)
@@ -3220,7 +2801,7 @@ bounds the long-run expected loss of credit by
 This applies to any positive number R of speakers over the full prior.
 It allows the command, clock and queue history to be correlated.
 Define `U_issued` and `m_issued` by replacing P(T) above with I(T), retaining the
-same physical debit D(T), including skips and breaks. Theorems
+same physical debit D(T), including the whole-frame skip cap. Theorems
 `jointRate_mem`, `controller_le_issuedRate` and `savingsMargin_mem` give
 
     U_issued ≤ jointRate ≤ U_issued + L
@@ -3282,7 +2863,7 @@ directly on `Unisono.Spec.Solution` and `Unisono.Spec.Objectives`.
 | `Model.Regulation.cost_add_value`, `total_cost_ge`, `total_cost_law`, `value_step`, `distance_from_rest`, `weight_gainFor`, `gain_unique`, `at_limit`, `next_shift` | `Model.Regulation` | Deterministic dynamic-programming minimization, geometric contraction, closed-form unique weight-to-gain relation, and limit behavior for the single-mode quadratic pace regulator. |
 | `Model.RegulationRandom.mean_cost_sum`, `mean_cost_law_le`, `mean_value_law_le`, `mean_cost_rate`, `mean_square_split`, `unforeseen_revision`, `distance_step`, `unforeseen_pace` | `Model.RegulationRandom` | Stochastic separation and long-run cost minimization of the linear regulation law in the single-mode quadratic model under arbitrary martingale (unforeseen) schedule revisions. |
 | `Model.Gains.gains_close`, `gains_of_integers`, `law_close`, `planned`, `cost_of_distance` | `Model.Gains` | Exact closeness bounds between integer floor-rounded gains/planned cycle reads and the real-valued regulation law, plus quadratic cost of deviation from the law. |
-| `Model.Level.measure_largest`, `measure_largest_le`, `integral_predictive`, `volume_missed`, `missed_le`, `missed_ge`, `volume_lasts`, `move_pays_iff` | `Model.Level` | After `N` observed stretches, exchangeable next-stretch exceedance probability is at most `1 / (N + 1)`; predictive cost integral, pause-duration missed-time bounds, and break-even criterion for changing playout level. |
+| `Model.Level.measure_largest`, `measure_largest_le`, `integral_predictive`, `stretchCost_eq_zero`, `volume_missed`, `missed_le`, `missed_ge`, `volume_lasts`, `move_pays_iff` | `Model.Level` | After N observed stretches, the exchangeable next-stretch exceedance probability is at most `1/(N+1)`. A stretch of length D and need y costs `missed × min(max(y−l, 0), D)` at level l. The module also gives predictive integrals, missed-time bounds and a criterion for changing level. |
 | `Model.Descent.clampTo_mem`, `abs_clampTo_sub_le`, `mem_of_rule`, `abs_succ_sub_le`, `sum_sub_le`, `abs_needSlope_le`, `needCost_sub_le`, `sum_needCost_sub_le` | `Model.Descent` | **Choosing a value step by step without a model of what comes** (`sum_sub_le`). No world model: the statements hold for every sequence of costs. A value `x t` is chosen for each `t`; afterwards a cost `f t` of the choice is known. The rule starts at `x₀` and sets value `t + d + 1` to value `t + d` minus the step `η > 0` times a slope `g t` of the cost of choice `t`, moved into the interval from `lo` to `hi` (`clampTo`); the slope of a choice is used `d` choices later. If each slope bounds its cost from above against a fixed value `z` of the interval, `f t (x t) - f t z ≤ g t * (x t - z)`, as a slope of a convex cost does, and every slope is at most `G` in absolute value, then over the first `T` choices the rule costs at most what `z` costs, plus `(x₀ - z) ^ 2 / (2 * η)`, plus `η * G ^ 2 * (1 / 2 + d)` for each choice; and two values in a row differ by at most `η * G` (`abs_succ_sub_le`). The case meant for the level of a playback: a stretch with the need `y` costs `a * l + c * max (y - l) 0` at the level `l` (`needCost`), which lies above its slope line (`needCost_sub_le`), so the rule applied to the needs is within `η * (max a c) ^ 2 * (1 / 2 + d)` per stretch of every fixed level in the long run, whatever the needs are (`sum_needCost_sub_le`). Nothing here is about a solution of the specification yet: the controller does not use this rule. |
 
 ### 2.2 Multi-speaker modal control (`Analysis.ModalControl`)
@@ -3340,7 +2921,7 @@ background jitter tails, and overlapping pauses.
 |---|---|
 | `Analysis.margin_best_missed`, `margin_best_tracking` | Global minimization quantile conditions for playout margin `m` under Campbell mean-latency plus missed-fraction cost `J_buf(m)` (and with quadratic target-margin tracking). |
 | `Analysis.fleet_average_missed_cost` | Linearity of Campbell missed-audio cost over the fleet-averaged pause intensity measure. |
-| `Analysis.margin_best_exponential_with_clicks`, `discontinuity_nonconvex_example` | Closed-form global minimizer `m* = max 0 (h̄ log (λ (w_M + w_D / h̄) / w_Λ))` of `J_buf(m)` for a shared exponential pause distribution (mean pause duration `h̄`, pause arrival rate `λ`, and weights `w_M` for missed audio, `w_D` for discontinuities, and `w_Λ` for mean latency), and an atomic-pause counterexample showing discontinuity penalties can break convexity in general. |
+| `Analysis.margin_best_exponential` | For exponential pause duration of mean h, arrival rate λ and positive latency and miss prices, the global minimizing margin is `max(0, h log(λ w_M / w_Λ))`. Zero miss price gives zero margin. |
 
 ## 3. Production core code (`crates/unisono-core`)
 

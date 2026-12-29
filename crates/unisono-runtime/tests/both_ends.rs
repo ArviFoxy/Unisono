@@ -216,17 +216,15 @@ fn frames_play_a_level_after_they_were_captured() {
 
 #[test]
 fn the_level_moves_to_what_the_receiver_needs_and_frames_follow_it() {
-    // Stretches of 50 ms. A gap is priced low, so that a few seconds of
-    // evidence are enough to bring the level down to the needs: a gap costs
-    // as much as a millisecond of level held for six seconds. The level
-    // moves by 2 ms a second, which the receiver's pace can follow: the pace
+    // Stretches of 50 ms. Ten milliseconds of missed audio cost as much
+    // as a millisecond of level held for six seconds. The level moves by
+    // 2 ms a second, which the receiver's pace can follow. The pace
     // is held within three in a thousand whatever limit is set.
     let choice = Choice {
         weights: Weights {
             latency: 1_000.0,
             target: 0,
             off_target: 0.0,
-            gap: 6.0,
             missed: 600.0,
             moving: 1.0,
         },

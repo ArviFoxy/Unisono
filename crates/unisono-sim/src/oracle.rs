@@ -10,7 +10,7 @@
 //! Graph-BLUE effective resistance, continuous-time Campbell pause cost
 //! `J_buf`) and to cross-check the fixed-point implementations in
 //! `unisono_core`. None of the per-cycle Lyapunov evaluators here is a
-//! lower bound over all policies on the six canonical `Unisono.Spec.Objectives`.
+//! lower bound over all policies on the five canonical `Unisono.Spec.Objectives`.
 
 use crate::clock::FrequencyNoise;
 use crate::random::Generator;
@@ -744,10 +744,9 @@ pub fn blue_pair_bias(nodes: usize, edges: &[GraphEdge], src_node: usize, dst_no
 
 /// `[ORACLE / CENTRALIZED BENCHMARK]` Event-driven block-request pause
 /// simulator for pure exponential link pauses (zero drops, zero background
-/// queueing jitter), returning `(missed_fraction, discontinuity_rate,
-/// discontinuity_count)`.
+/// queueing jitter), returning the fraction of missed blocks.
 #[must_use]
-pub fn pure_pause_block_metrics(
+pub fn pure_pause_missed_fraction(
     pause_rate: f64,
     pause_length: f64,
     cycle: f64,
@@ -755,93 +754,54 @@ pub fn pure_pause_block_metrics(
     duration: f64,
     margin: f64,
     seed: u64,
-) -> (f64, f64, usize) {
+) -> f64 {
     if pause_rate <= 0.0 || pause_length <= 0.0 || duration <= 0.0 || cycle <= 0.0 {
-        return (0.0, 0.0, 0);
+        return 0.0;
     }
     let mut draws = Generator::new(seed);
     let effective_margin = (margin - lookahead_sec).max(0.0);
+    // The first block at or after each endpoint gives a half-open interval.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let first_block = |time: f64| (time / cycle).ceil() as u64;
     let mut t_pause = draws.exponential(1.0 / pause_rate);
     let mut missed_blocks = 0_u64;
-    let mut clicks = 0_usize;
-    let mut last_missed_block: Option<u64> = None;
+    let mut counted_until = 0;
 
     while t_pause < duration {
         let length = draws.exponential(pause_length);
         let paused_until = t_pause + length;
         let cutoff = paused_until - effective_margin;
-        if cutoff > t_pause {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let k_start = (t_pause / cycle).ceil().max(0.0) as u64;
-            let end_time = cutoff.min(duration);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let k_end = if end_time > 0.0 {
-                ((end_time / cycle) - 1e-12).floor().max(0.0) as u64
-            } else {
-                0
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let start_time = k_start as f64 * cycle;
-            if k_start <= k_end && start_time < cutoff {
-                let start_clamped = match last_missed_block {
-                    Some(prev) if k_start <= prev => prev + 1,
-                    _ => k_start,
-                };
-                if start_clamped <= k_end {
-                    let contiguous =
-                        last_missed_block.is_some_and(|prev| start_clamped == prev + 1);
-                    if !contiguous {
-                        clicks += 1;
-                    }
-                    missed_blocks += k_end - start_clamped + 1;
-                    last_missed_block = Some(k_end);
-                }
-            }
+        let start = first_block(t_pause).max(counted_until);
+        let end = first_block(cutoff.min(duration));
+        if start < end {
+            missed_blocks += end - start;
+            counted_until = end;
         }
         t_pause += draws.exponential(1.0 / pause_rate);
     }
-    let total_blocks = (duration / cycle).max(1.0);
     #[allow(clippy::cast_precision_loss)]
-    let missed_frac = missed_blocks as f64 / total_blocks;
-    (missed_frac, as_float(clicks) / duration, clicks)
+    let fraction = missed_blocks as f64 / first_block(duration).max(1) as f64;
+    fraction
 }
 
-/// `[ORACLE / MODEL BENCHMARK]` Closed-form minimizer of the continuous-time
-/// exponential-pause linear buffer cost `J_buf` (latency, missed audio, and
-/// discontinuity rate over `m >= 0`) for Poisson exponential pauses of rate
-/// `rate` and mean duration `mean`. Returns `None` when `w_lat <= 0.0`.
-#[must_use]
-pub fn hold_margin_with_clicks(
-    rate: f64,
-    mean: f64,
-    w_lat: f64,
-    w_missed: f64,
-    w_click: f64,
-) -> Option<f64> {
-    if w_lat <= 0.0 {
-        return None;
-    }
-    if rate <= 0.0 || mean <= 0.0 {
-        return Some(0.0);
-    }
-    let effective_weight = w_missed + w_click / mean;
-    if effective_weight <= 0.0 {
-        return Some(0.0);
-    }
-    let ratio = rate * effective_weight / w_lat;
-    Some(if ratio <= 1.0 { 0.0 } else { mean * ratio.ln() })
-}
-
-/// `[ORACLE / MODEL BENCHMARK]` Closed-form minimizer of `J_buf` when
-/// discontinuities are unpriced (`w_click = 0`).
+/// `[ORACLE / MODEL BENCHMARK]` Minimizer of
+/// `price_ratio * margin + campbell_fraction(rate, mean, margin)` over
+/// nonnegative margins. The ratio is latency cost per second divided by
+/// the cost of missing all audio. A nonpositive ratio returns `None`.
 #[must_use]
 pub fn hold_margin(rate: f64, mean: f64, price_ratio: f64) -> Option<f64> {
-    hold_margin_with_clicks(rate, mean, price_ratio, 1.0, 0.0)
+    if price_ratio <= 0.0 {
+        return None;
+    }
+    if rate <= price_ratio || mean <= 0.0 {
+        return Some(0.0);
+    }
+    Some(mean * (rate / price_ratio).ln())
 }
 
-/// `[ORACLE / CENTRALIZED BENCHMARK]` Expected fraction of missed playback
-/// under exponential pauses (Campbell's formula):
-/// `rate * mean * exp(-margin / mean)`.
+/// `[ORACLE / CENTRALIZED BENCHMARK]` Campbell's estimate of missed playback
+/// under exponential pauses, `rate * mean * exp(-margin / mean)`.
+/// It counts overlapping pauses separately and can exceed one.
 #[must_use]
 pub fn campbell_fraction(rate: f64, mean: f64, margin: f64) -> f64 {
     if rate <= 0.0 || mean <= 0.0 {
@@ -850,28 +810,18 @@ pub fn campbell_fraction(rate: f64, mean: f64, margin: f64) -> f64 {
     rate * mean * (-margin / mean).exp()
 }
 
-/// `[ORACLE / CENTRALIZED BENCHMARK]` Expected discontinuity (click) rate per
-/// second under exponential pauses: `rate * exp(-margin / mean)`.
-#[must_use]
-pub fn click_rate(rate: f64, mean: f64, margin: f64) -> f64 {
-    if rate <= 0.0 || mean <= 0.0 {
-        return 0.0;
-    }
-    rate * (-margin / mean).exp()
-}
-
 #[cfg(test)]
 mod tests {
     use std::f64::consts::PI;
 
     use super::{
         FilteredStarLyapunov, GraphEdge, OffsetKalman, blue_common_variance, blue_diff_variances,
-        blue_pair_bias, campbell_fraction, click_rate, cycle_clock_innovation_cov,
-        cycle_position_weight, decentralized_star_weight, effective_resistance,
-        filtered_star_lyapunov_cost, gain_for_weight, hold_margin, hold_margin_with_clicks, law,
-        minimizing_filtered_star_gain, minimizing_shared_star_gain, mode_lyapunov_cost,
-        process_covariance, pure_pause_block_metrics, residual_measurement_variance,
-        star_lyapunov_cost, steady_state_kalman_gain,
+        blue_pair_bias, campbell_fraction, cycle_clock_innovation_cov, cycle_position_weight,
+        decentralized_star_weight, effective_resistance, filtered_star_lyapunov_cost,
+        gain_for_weight, hold_margin, law, minimizing_filtered_star_gain,
+        minimizing_shared_star_gain, mode_lyapunov_cost, process_covariance,
+        pure_pause_missed_fraction, residual_measurement_variance, star_lyapunov_cost,
+        steady_state_kalman_gain,
     };
     use crate::clock::FrequencyNoise;
     use crate::random::Generator;
@@ -1114,23 +1064,27 @@ mod tests {
     }
 
     #[test]
-    fn campbell_margin_and_pure_pause_metrics_agree() {
-        assert!(hold_margin_with_clicks(0.05, 0.03, 0.0, 1.0, 0.0).is_none());
+    fn campbell_margin_and_pure_pause_misses_agree() {
         let rate = 1.0 / 20.0;
         let mean = 30e-3;
-        let m0 = hold_margin(rate, mean, 1e-3).expect("finite margin");
-        let m1 = hold_margin_with_clicks(rate, mean, 1e-3, 1.0, 0.15).expect("finite margin");
-        assert!(m1 > m0);
-
-        let th_missed = campbell_fraction(rate, mean, m0);
-        let th_clicks = click_rate(rate, mean, m0);
-        let ratio = 0.01 / mean;
-        let discrete_factor = (1.0 - (-ratio).exp()) / ratio;
-        let (sim_missed, sim_clicks, events) =
-            pure_pause_block_metrics(rate, mean, 0.01, 0.0, 1_000_000.0, m0, 11);
-        assert!(events > 500);
+        assert!(hold_margin(rate, mean, 0.0).is_none());
+        assert_eq!(hold_margin(rate, mean, rate), Some(0.0));
+        let price = 1e-3;
+        let margin = hold_margin(rate, mean, price).expect("finite margin");
+        let th_missed = campbell_fraction(rate, mean, margin);
+        // At an interior minimum the latency and miss slopes cancel.
+        assert!((th_missed / mean - price).abs() < 1e-12);
+        let sim_missed = pure_pause_missed_fraction(rate, mean, 0.01, 0.0, 1_000_000.0, margin, 11);
         assert!((sim_missed - th_missed).abs() < 0.10 * th_missed);
-        let expected_clicks = th_clicks * discrete_factor;
-        assert!((sim_clicks - expected_clicks).abs() < 0.10 * expected_clicks);
+    }
+
+    #[test]
+    fn overlapping_pauses_count_each_request_once() {
+        // The first request is at t=0, before the first pause. This draw
+        // covers both remaining requests, including the partial last block.
+        assert_eq!(
+            pure_pause_missed_fraction(100.0, 10.0, 1.0, 0.0, 2.5, 0.0, 11),
+            2.0 / 3.0
+        );
     }
 }

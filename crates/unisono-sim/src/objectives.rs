@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Exact Rust evaluation of the six canonical playback objectives in
+//! Exact Rust evaluation of the five canonical playback objectives in
 //! `Unisono.Spec.Objectives` and the resampler lookahead constraint in
 //! `Unisono.Spec.Solution.playable`.
 //!
 //! Provides:
 //! * Primitive definitions (`is_continuous`, `is_playable`, `playable`,
-//!   `missed_at`, `discontinuity_at`, `step_speed`, `roughness_between`,
+//!   `missed_at`, `step_speed`, `roughness_between`,
 //!   `play_time`, `captured_at`).
 //! * Literal sample-array reference evaluator (`score_samples`).
 //! * Compact streaming evaluator (`ObjectiveRecorder`) with exact first-cover
@@ -129,21 +129,6 @@ pub fn missed_at(plays: &[Option<f64>], k: usize) -> u64 {
     missed_at_step(curr, k, last_some)
 }
 
-/// Discontinuities counted at output sample `k` of `plays`, matching
-/// `Unisono.Spec.discontinuityAt`: `1` if `plays[k]` plays the source and step
-/// `k -> k + 1` is not continuous; `0` otherwise (including at the final
-/// recorded sample where `k + 1` is outside the trace).
-#[must_use]
-pub fn discontinuity_at(plays: &[Option<f64>], k: usize) -> u64 {
-    let Some(&curr) = plays.get(k) else {
-        return 0;
-    };
-    let Some(&next) = plays.get(k + 1) else {
-        return 0;
-    };
-    u64::from(curr.is_some() && !is_continuous(curr, next))
-}
-
 /// Linearly interpolated capture time of fractional source position `position`,
 /// matching `Unisono.Spec.World.captured`.
 #[must_use]
@@ -262,8 +247,6 @@ pub struct ObjectiveWeights {
     pub roughness: f64,
     /// Weight on missed samples per second `missed_per_s`.
     pub missed: f64,
-    /// Weight on discontinuities per second `discontinuities_per_s`, in `s`.
-    pub discontinuities: f64,
 }
 
 impl ObjectiveWeights {
@@ -274,10 +257,9 @@ impl ObjectiveWeights {
         tracking: 0.0,
         roughness: 0.0,
         missed: 0.0,
-        discontinuities: 0.0,
     };
 
-    /// Weighted sum of the six canonical objectives of `report`.
+    /// Weighted sum of the five canonical objectives of `report`.
     #[must_use]
     pub fn weighted_cost(self, report: &ObjectiveReport) -> f64 {
         self.sync * report.sync_s2
@@ -285,11 +267,10 @@ impl ObjectiveWeights {
             + self.tracking * report.tracking_s2
             + self.roughness * report.roughness_per_s2
             + self.missed * report.missed_per_s
-            + self.discontinuities * report.discontinuities_per_s
     }
 }
 
-/// Canonical evaluation report implementing the six objectives of
+/// Canonical evaluation report implementing the five objectives of
 /// `Unisono.Spec.Objectives` together with summary diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ObjectiveReport {
@@ -305,9 +286,6 @@ pub struct ObjectiveReport {
     /// Long-run missed output samples per second per speaker
     /// `Spec.World.missed`.
     pub missed_per_s: f64,
-    /// Long-run playback discontinuities per second per speaker
-    /// `Spec.World.discontinuities`.
-    pub discontinuities_per_s: f64,
     /// RMS inter-speaker timing spread (`sqrt(sync_s2) * 1e6`), in
     /// microseconds.
     pub sync_rms_us: f64,
@@ -320,7 +298,7 @@ pub struct ObjectiveReport {
     /// RMS change in cycle-average playback speed between adjacent continuous
     /// cycles (dimensionless).
     pub cycle_roughness_rms: f64,
-    /// Weighted sum of the six canonical objectives under `ObjectiveWeights`.
+    /// Weighted sum of the five canonical objectives under `ObjectiveWeights`.
     pub weighted_cost: f64,
 }
 
@@ -454,7 +432,6 @@ impl FrameAccum {
 struct OutputTotals {
     roughness: f64,
     missed: u64,
-    discontinuities: u64,
     max_speed_deviation: f64,
     cycle_dv_sq_sum: f64,
     cycle_dv_count: u64,
@@ -522,7 +499,6 @@ fn build_report(
     let tracking_s2 = frames.tracking_accrued / horizon;
     let roughness_per_s2 = outputs.roughness / denom;
     let missed_per_s = u64_to_f64(outputs.missed) / denom;
-    let discontinuities_per_s = u64_to_f64(outputs.discontinuities) / denom;
     let cycle_roughness_rms = if outputs.cycle_dv_count > 0 {
         (outputs.cycle_dv_sq_sum / u64_to_f64(outputs.cycle_dv_count)).sqrt()
     } else {
@@ -534,7 +510,6 @@ fn build_report(
         tracking_s2,
         roughness_per_s2,
         missed_per_s,
-        discontinuities_per_s,
         sync_rms_us: sync_s2.max(0.0).sqrt() * 1e6,
         max_abs_pair_spread_us: frames.max_abs_pair_spread_s * 1e6,
         max_speed_deviation: outputs.max_speed_deviation,
@@ -616,7 +591,6 @@ fn score_speaker_outputs(
             continue;
         }
         totals.missed += missed_at(&plays[..len], k);
-        totals.discontinuities += discontinuity_at(&plays[..len], k);
         if let Some(speed_k) = speeds[k] {
             totals.max_speed_deviation = totals.max_speed_deviation.max((speed_k - 1.0).abs());
             cycle_accum.push(k / cycle_frames, speed_k);
@@ -639,7 +613,7 @@ fn score_speaker_outputs(
     totals.cycle_dv_count += dv_cnt;
 }
 
-/// Literal reference scorer evaluating all six canonical objectives of
+/// Literal reference scorer evaluating all five canonical objectives of
 /// `Unisono.Spec.Objectives` on complete sample arrays.
 #[must_use]
 pub fn score_samples(trace: &SampleTrace<'_>) -> ObjectiveReport {
@@ -756,7 +730,6 @@ struct SpeakerState {
     prev_continuous: Option<ContinuousStep>,
     cycle_accum: CycleRoughnessAccum,
     missed_total: u64,
-    discontinuities_total: u64,
     roughness_total: f64,
     max_speed_deviation: f64,
 }
@@ -765,7 +738,7 @@ struct SpeakerState {
 /// retiring the oldest frame (~1.36 s at 48 kHz).
 const DEFAULT_MAX_BUFFERED_FRAMES: usize = 65_536;
 
-/// Compact streaming evaluator of all six canonical objectives in
+/// Compact streaming evaluator of all five canonical objectives in
 /// `Unisono.Spec.Objectives`.
 ///
 /// Produces the same results as [`score_samples`] while keeping per-speaker
@@ -977,12 +950,7 @@ impl ObjectiveRecorder {
         if let Some((prev_out, prev_play)) = self.speakers[speaker].prev_sample {
             let prev_idx = sample_idx - 1;
             let in_window_prev = prev_out >= self.window_start && prev_out < self.window_end;
-            let continuous = is_continuous(prev_play, effective_play);
-
-            if in_window_prev && prev_play.is_some() && !continuous {
-                self.speakers[speaker].discontinuities_total += 1;
-            }
-            if continuous
+            if is_continuous(prev_play, effective_play)
                 && out_time_s > prev_out
                 && let (Some(start_pos), Some(end_pos)) = (prev_play, effective_play)
             {
@@ -1028,7 +996,6 @@ impl ObjectiveRecorder {
         for sp in &mut self.speakers {
             outputs.roughness += sp.roughness_total;
             outputs.missed += sp.missed_total;
-            outputs.discontinuities += sp.discontinuities_total;
             outputs.max_speed_deviation = outputs.max_speed_deviation.max(sp.max_speed_deviation);
             let (dv_sq, dv_cnt) = sp.cycle_accum.finish();
             outputs.cycle_dv_sq_sum += dv_sq;
@@ -1049,8 +1016,8 @@ impl ObjectiveRecorder {
 mod tests {
     use super::{
         ObjectiveRecorder, ObjectiveReport, ObjectiveWeights, Quantiles, SampleTrace,
-        discontinuity_at, is_continuous, is_playable, missed_at, play_time, playable, quantiles,
-        roughness_between, score_samples, step_speed,
+        is_continuous, is_playable, missed_at, play_time, playable, quantiles, roughness_between,
+        score_samples, step_speed,
     };
 
     const WEIGHTS: ObjectiveWeights = ObjectiveWeights {
@@ -1059,7 +1026,6 @@ mod tests {
         tracking: 1e4,
         roughness: 1e2,
         missed: 5.0,
-        discontinuities: 100.0,
     };
 
     fn assert_reports_match(streaming: &ObjectiveReport, reference: &ObjectiveReport, label: &str) {
@@ -1080,11 +1046,6 @@ mod tests {
                 "missed_per_s",
                 streaming.missed_per_s,
                 reference.missed_per_s,
-            ),
-            (
-                "discontinuities_per_s",
-                streaming.discontinuities_per_s,
-                reference.discontinuities_per_s,
             ),
             ("sync_rms_us", streaming.sync_rms_us, reference.sync_rms_us),
             (
@@ -1142,6 +1103,36 @@ mod tests {
     }
 
     #[test]
+    fn missed_samples_cost_the_same_in_every_arrangement() {
+        // Exactly one second, with no timing error and unit speed on every
+        // continuous step. Include startup, isolated plays and split gaps.
+        let times: Vec<_> = (0..=8).map(|k| f64::from(k) / 8.0).collect();
+        for mask in 0..=u8::MAX {
+            let plays = (0..8)
+                .map(|k| (mask & (1 << k) == 0).then_some(f64::from(k)))
+                .collect();
+            let (streaming, reference) = run_both(&SampleTrace {
+                capture_times: &times,
+                target_latencies: &[0.0; 9],
+                speaker_out_times: &[times[..8].to_vec()],
+                speaker_plays: &[plays],
+                window_start: 0.0,
+                window_end: 1.0,
+                cycle_frames: 2,
+                weights: WEIGHTS,
+            });
+            assert_reports_match(&streaming, &reference, "missed_samples");
+            let missed = f64::from(mask.count_ones());
+            assert_eq!(streaming.missed_per_s, missed, "mask {mask:08b}");
+            assert_eq!(
+                streaming.weighted_cost,
+                WEIGHTS.missed * missed,
+                "mask {mask:08b}"
+            );
+        }
+    }
+
+    #[test]
     fn ideal_zero_cost_trajectory_matches_exact_zero_on_all_error_objectives() {
         let dt = 0.001;
         let target_lat = 0.02;
@@ -1192,7 +1183,6 @@ mod tests {
         assert!(streaming.tracking_s2.abs() < 1e-18);
         assert!(streaming.roughness_per_s2.abs() < 1e-18);
         assert!(streaming.missed_per_s.abs() < 1e-18);
-        assert!(streaming.discontinuities_per_s.abs() < 1e-18);
         assert!(streaming.max_speed_deviation.abs() < 1e-12);
         assert!(streaming.cycle_roughness_rms.abs() < 1e-12);
         assert!(streaming.weighted_cost.abs() < 1e-12);
@@ -1321,11 +1311,8 @@ mod tests {
 
         assert!(is_continuous(play0[38], play0[39]));
         assert!(!is_continuous(play0[39], play0[40]));
-        assert_eq!(discontinuity_at(&play0, 39), 1);
-        assert_eq!(discontinuity_at(&play0, 40), 0);
         assert_eq!(missed_at(&play0, 40), 1);
         assert_eq!(missed_at(&play0, 45), 4);
-        assert_eq!(discontinuity_at(&play0, 79), 1);
         // `play0[79] = 84.7`, `play0[80] = 75.75` -> `floor(1 - (-8.95)) = 9`.
         assert_eq!(missed_at(&play0, 80), 9);
 
@@ -1355,7 +1342,6 @@ mod tests {
         };
         let (streaming, reference) = run_both(&trace);
         assert_reports_match(&streaming, &reference, "pauses_skips_replays");
-        assert!(streaming.discontinuities_per_s > 0.0);
         assert!(streaming.missed_per_s > 0.0);
         assert!(streaming.roughness_per_s2 > 0.0);
     }
@@ -1452,7 +1438,6 @@ mod tests {
         let streaming = recorder.finish();
         assert_reports_match(&streaming, &reference, "lookahead_and_retirement");
         assert!(streaming.missed_per_s > 0.0);
-        assert!(streaming.discontinuities_per_s > 0.0);
     }
 
     #[test]

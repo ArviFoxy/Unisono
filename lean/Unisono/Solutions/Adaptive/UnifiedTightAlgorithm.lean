@@ -12,7 +12,7 @@ The controller uses `UnifiedAlgKernel` at `ℝ`. The evaluator runs the same ker
 `Float`. This sharing does not establish numerical equivalence.
 
 * **`unifiedTightSolution`** takes the public population law `WorldPrior ℝ`, the deployment,
-  lookahead, six objective weights and `TightKnobs ℝ`. It acts on host observations.
+  lookahead, five objective weights and `TightKnobs ℝ`. It acts on host observations.
   Realized scores, disturbance parameters and future events are hidden.
   The same law is used for the controller and all physical clock bounds.
 * **`unifiedTightSolution_carriesFrames`:** sends coded audio symbols strictly on sender-incident
@@ -61,14 +61,13 @@ def AlgConfig.ofDeployment (dep : Deployment H R) : AlgConfig H R ℝ where
   capBuffer := dep.captureBuffer
   speakerLead := dep.speakerLead
 
-/-- Convert `Spec.Weights` into `EvalWeights ℝ` (100% parametric in all 6 weights). -/
+/-- Convert `Spec.Weights` into `EvalWeights ℝ` (100% parametric in all 5 weights). -/
 def EvalWeights.ofWeights (c : Weights) : EvalWeights ℝ where
   sync := (c.sync : ℝ)
   latency := (c.latency : ℝ)
   tracking := (c.tracking : ℝ)
   roughness := (c.roughness : ℝ)
   missed := (c.missed : ℝ)
-  discontinuities := (c.discontinuities : ℝ)
 
 /-- Derive protocol parameters purely from `dep`, `lookahead`, `c : Weights`, and `knobs`. -/
 def tightParamsOfDeployment (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

@@ -15,7 +15,7 @@ Even on paths with no later playback, the hard latency bound limits
 the interval of captures that could still gain a first cover.
 
 Only the three source-frame objectives are stopped at the drain here.
-The roughness, discontinuity and deadline charges stay on the full path.
+Roughness and missed samples are counted on the full output path.
 -/
 @[expose] public noncomputable section
 
@@ -124,7 +124,7 @@ theorem observed_playTime_of_age (U : Time) (r : Fin R) (n : ℕ)
 
 end Closure
 
-/-! ## Six-objective comparison -/
+/-! ## Five-objective comparison -/
 
 variable [Fintype H]
 
@@ -138,7 +138,6 @@ def observedSchedulePrefix [population : WorldPrior ℝ] [TimingSupport populati
     + c.latency * w.accruedFrames (w.latencyCost g) T
     + c.tracking * w.accruedFrames (w.trackingCost g) T
     + c.roughness * w.accruedOutputs (w.roughnessCost f) T
-    + c.discontinuities * w.accruedOutputs (fun r k => (discontinuityAt (f r) k : ℝ≥0∞)) T
     + c.missed * w.accruedOutputs (fun r k => scheduledMaximum dep la c hk p r k) T
 
 /-- At fixed T the observations can only undercount the full charge. -/
@@ -150,8 +149,7 @@ theorem observedSchedulePrefix_le [population : WorldPrior ℝ] [TimingSupport p
     (fun i => observed_partial w f (T+D) i n)
   unfold observedSchedulePrefix schedulePrefix nonMissPrefix
   rw [← accrued_scheduled_eq_deadlines]
-  refine add_le_add (add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) le_rfl)
-    le_rfl) le_rfl
+  refine add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) le_rfl) le_rfl
   · exact mul_le_mul_right (frame_sum_le w le_rfl fun n _ => (hf n).1) _
   · exact mul_le_mul_right (frame_sum_le w le_rfl fun n _ => (hf n).2.1) _
   · exact mul_le_mul_right (frame_sum_le w le_rfl fun n _ => (hf n).2.2) _
@@ -170,11 +168,10 @@ private theorem schedulePrefix_le_of_settled [population : WorldPrior ℝ] [Timi
     frameCosts_le_of_partial w g n f (fun i => Or.inr (hp n hn i).symm)
   unfold observedSchedulePrefix schedulePrefix nonMissPrefix
   rw [← accrued_scheduled_eq_deadlines]
-  refine add_le_add (add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_) ?_
+  refine add_le_add (add_le_add (add_le_add (add_le_add ?_ ?_) ?_) ?_) ?_
   · exact mul_le_mul_right (frame_sum_le w h fun n hn => (hf n hn).1) _
   · exact mul_le_mul_right (frame_sum_le w h fun n hn => (hf n hn).2.1) _
   · exact mul_le_mul_right (frame_sum_le w h fun n hn => (hf n hn).2.2) _
-  · exact mul_le_mul_right (w.accruedOutputs_monotone _ h) _
   · exact mul_le_mul_right (w.accruedOutputs_monotone _ h) _
   · exact mul_le_mul_right (w.accruedOutputs_monotone _ h) _
 
@@ -229,7 +226,7 @@ theorem observedSchedulePrefix_replay [population : WorldPrior ℝ] [TimingSuppo
   exact observedSchedulePrefix_eq dep la c hk
     ((tightHardLatencyCap_le_frameDrain dep la c kn).trans (le_max_right _ _)) T p
 
-/-- The same long-run six-weight charge over the full prior for every
+/-- The same long-run five-weight charge over the full prior for every
 fixed drain. No assumption about resumed playback or eventual delivery.
 The finite comparison shifts time by at most the uncovered part of
 the latency cap. -/

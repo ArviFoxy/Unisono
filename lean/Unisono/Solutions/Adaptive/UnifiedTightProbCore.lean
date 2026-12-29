@@ -441,7 +441,7 @@ theorem longRun_accruedOutputs_le_of_tail_uniform [DecidableEq H] (dep : Deploym
 
 end LongRunFubiniMaster
 
-/-! ## Section 3. Roughness from pace changes, oscillator wander and discontinuities -/
+/-! ## Section 3. Roughness from pace changes, oscillator wander and cross-gap speed changes -/
 
 section UnifiedTightRoughness
 set_option linter.concreteInstances false
@@ -459,7 +459,7 @@ def tightSmoothRoughRate [WorldPrior ℝ] [DecidableEq H] (dep : Deployment H R)
       * ((R : ℝ) * wanderPairSq) / dep.rate) * rOut
 
 /-- The entire smooth allowance in the roughness comparison is
-independent of the cost unit. Discontinuities are charged separately. -/
+independent of the cost unit. Cross-gap changes are bounded separately. -/
 theorem tightSmoothRoughRate_scale [WorldPrior ℝ] [DecidableEq H]
     (dep : Deployment H R) (lookahead : ℕ+) (c d : Weights) (knobs : TightKnobs ℝ)
     {a : ℝ} (ha : 0 < a)

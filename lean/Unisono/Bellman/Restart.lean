@@ -257,7 +257,7 @@ theorem skipRate_le :
     ENNReal.div_le_div_right (lintegral_mono (skipPrefix_le dep la c hk t)) _)
 
 local notation "C" => EvalWeights.ofWeights c
-local notation "E" => (M + c.discontinuities + stepPrice dep.rate u C / 3)
+local notation "E" => (M + stepPrice dep.rate u C / 3)
 local notation "P" => mutePrice dep.rate u C
 
 include hk in
@@ -265,11 +265,11 @@ private theorem total_charge (p : UnifiedSpace H R) (r : Fin R) (t : Time) :
     ENNReal.ofReal (M * Gap.skips (K p r t) (F p r) + E * (count t p r + 2)) ≤
     (ENNReal.ofReal (E * 2) + (base t p)) +
       ENNReal.ofReal P * ENNReal.ofReal (count t p r) := by
-  have he := add_nonneg (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg)
+  have he := add_nonneg c.missed.coe_nonneg
     (div_nonneg (step_nonneg dep c u) (by norm_num : (0:ℝ) ≤ 3))
   have hq : 0 ≤ q := mul_nonneg c.missed.coe_nonneg (sub_pos.mpr hk.speedBound_lt_one).le
   have hp : P = E + q := by
-    change M + c.discontinuities + stepPrice dep.rate u C / (1+1+1) + q = _
+    change M + stepPrice dep.rate u C / (1+1+1) + q = _
     norm_num
   rw [hp,ENNReal.ofReal_add he hq,add_mul (ENNReal.ofReal E),mul_add E (count t p r)]
   refine ENNReal.ofReal_add_le.trans ((add_le_add (skip_charge dep la c hk p r t)
@@ -281,14 +281,12 @@ include hk in
 /-- The two boundary slots share one fixed charge across speakers. -/
 theorem outputs_le (t : Time) (p : UnifiedSpace H R) :
     c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) t +
-      c.missed * (W p).accruedOutputs (fun r k => (missedAt (F p r) k : ℝ≥0∞)) t +
-      c.discontinuities * (W p).accruedOutputs (fun r k => (discontinuityAt (F p r) k : ℝ≥0∞)) t ≤
+      c.missed * (W p).accruedOutputs (fun r k => (missedAt (F p r) k : ℝ≥0∞)) t ≤
     ENNReal.ofReal (E * 2) + debit dep la c kn P t p := by
   simp only [World.accruedOutputs_eq_sum _ _ (fun r => exists_out_ge dep p r t)]
-  rw [mul_left_comm (c.roughness : ℝ≥0∞),mul_left_comm (c.missed : ℝ≥0∞),
-    mul_left_comm (c.discontinuities : ℝ≥0∞),← mul_add,← mul_add]
+  rw [mul_left_comm (c.roughness : ℝ≥0∞),mul_left_comm (c.missed : ℝ≥0∞),← mul_add]
   rw [mul_sum _ _ (c.roughness : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞),
-    mul_sum _ _ (c.discontinuities : ℝ≥0∞),← sum_add_distrib,← sum_add_distrib,
+    ← sum_add_distrib,
     debit,← add_assoc (ENNReal.ofReal (E * 2))]
   exact average dep la c (kn := kn) p t _ _ fun r =>
     (mute_outputs_le dep la c hk p r (K p r t)).trans (total_charge dep la c hk p r t)
@@ -301,9 +299,9 @@ local notation "mass" => commandMass dep kn
 local notation "invR" => (R : ℝ≥0∞)⁻¹
 
 /-- Count commanded mutes before late requests erase any positions.
-The unit charge only counts slots. The commands still use all six weights. -/
+The unit charge only counts slots. The commands still use all five weights. -/
 def withheld (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  invR * ∑ i, ENNReal.ofReal (Gap.paid 1 0 (K p i t) (x p i))
+  invR * ∑ i, ENNReal.ofReal (Gap.paid 1 (K p i t) (x p i))
 
 /-- Each term is computed before the corresponding command. The
 physical prefix selects which terms are scored, never the prediction. -/
@@ -314,24 +312,23 @@ def predictionRate : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, predicted dep la c hk t p ∂unifiedMeasure
 
 private theorem forecast_eq (p : UnifiedSpace H R) (i : Fin R) (n : ℕ) :
-    CommandRisk.forecast mass (x p i) 1 0 n =
+    CommandRisk.forecast mass (x p i) 1 n =
       ∑ k ∈ range n, commandPrediction dep la c hk i k p := by
   refine sum_congr rfl fun k _ => ?_
   let qk := CommandRisk.history mass (x p i) k
-  change (if (x p i) k then (1:ℝ)+0 else 1) * qk.read ((x p i) k) = qk.read ((x p i) k)
-  simp only [add_zero,ite_self,one_mul]
+  change (1:ℝ) * qk.read ((x p i) k) = qk.read ((x p i) k)
+  rw [one_mul]
 
 /-- The prefix error for predicting commanded mutes does not grow
-with the number of callbacks or the number of interruptions. -/
+with the number of callbacks or the number of silent runs. -/
 theorem prediction_prefix (t : Time) (p : UnifiedSpace H R) :
     let e := ENNReal.ofReal ((mass : ℝ) + 1)
     withheld dep la c hk t p ≤ predicted dep la c hk t p + e ∧
     predicted dep la c hk t p ≤ withheld dep la c hk t p + e := by
-  have h (i : Fin R) := CommandRisk.bounds mass (x p i) zero_le_one
-    (le_refl (0:ℝ)) (K p i t)
-  have he : commandReserve (1:ℝ) 0 mass = (mass : ℝ) + 1 := by
-    change (↑(mass + 1 : ℕ) : ℝ) * (1+0) = _
-    rw [Nat.cast_add,Nat.cast_one,add_zero,mul_one]
+  have h (i : Fin R) := CommandRisk.bounds mass (x p i) zero_le_one (K p i t)
+  have he : commandReserve (1:ℝ) mass = (mass : ℝ) + 1 := by
+    change (↑(mass + 1 : ℕ) : ℝ) * 1 = _
+    rw [Nat.cast_add,Nat.cast_one,mul_one]
   simp only [forecast_eq dep la c hk,he,mul_one,Set.mem_Icc] at h
   constructor
   · exact command_average_le (fun i => sub_le_iff_le_add'.mp (h i).2)
@@ -345,13 +342,13 @@ theorem mutes_eq_withheld (t : Time) (p : UnifiedSpace H R) :
     World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),← mul_add,
     ← sum_add_distrib]
   refine congrArg _ (sum_congr rfl fun i _ => ?_)
-  have hn (k : ℕ) : 0 ≤ Gap.charge 1 0 ((x p i) k) ((x p i) (k+1)) := by
+  have hn (k : ℕ) : 0 ≤ Gap.charge 1 ((x p i) (k+1)) := by
     unfold Gap.charge
     split_ifs <;> norm_num
   rw [Gap.paid,ENNReal.ofReal_sum_of_nonneg (fun k _ => hn k),speakerSampleCount,← sum_add_distrib]
   refine sum_congr rfl fun k _ => ?_
   rw [commandState_played dep la c hk p i]
-  simp only [Callback.erased,Gap.charge,timelyState,Gap.previous,ite_self,add_zero]
+  simp only [Callback.erased,Gap.charge,timelyState,Gap.previous]
   by_cases hx : (x p i) (k+1) = true <;>
     by_cases hy : callbackClosed ((W p).speaker i) k = true <;> simp [hx,hy]
 

@@ -18,12 +18,10 @@ to the playback control problem of `Unisono.Spec.Objectives`.
 
 ## Relationship to `Unisono.Spec.Objectives`
 
-The specification's `World.syncCost`, `World.trackingCost`, and
-`World.roughnessCost` are measured in seconds and accrue per output sample, and
-a `Solution` is additionally subject to continuity, speed-bound, and
-data-availability constraints, as well as latency, missed-sample, and
-discontinuity costs. Here we isolate the quadratic position-versus-roughness
-tradeoff under equal-duration cycles of length `Δt` seconds:
+The specification charges synchronization and tracking at source frames
+and roughness on changes in playback speed. Latency, missed samples, speed
+limits and data availability also affect the full problem. Here we isolate
+the quadratic position and roughness costs over cycles of duration `Δt`.
 
 * Speaker `r` starts cycle `k` at position `p_{r,k}`, reads `read r k` frames
   during cycle `k` (`p_{r,k+1} = p_{r,k} + read r k`), and changes its pace by

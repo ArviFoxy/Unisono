@@ -117,8 +117,8 @@ private theorem startupClock [pop : WorldPrior ℝ] [TimingSupport pop] (dep : D
     propagationCredit_nonneg dep p h]
 
 private theorem negativeInitialTarget {u : ℝ} {ctrl : Playout ℝ} {target : ℝ} {last : Option (PlayMemory ℝ)} {k : ℕ}
-    {cache delivered guard beforePrice : ℝ → Bool}
-    (h : candidateFailure u ctrl target last k cache delivered guard beforePrice = some .startup) :
+    {cache delivered guard : ℝ → Bool}
+    (h : candidateFailure u ctrl target last k cache delivered guard = some .startup) :
     target < 0 := by
   unfold candidateFailure at h
   split at h

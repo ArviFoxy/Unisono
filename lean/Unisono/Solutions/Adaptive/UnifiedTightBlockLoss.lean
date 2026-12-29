@@ -289,8 +289,8 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     split_ifs <;> simp_all [served, g]
 
 private theorem candidate_delivery_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ)
-    (cache delivered guard beforePrice : ℝ → Bool) (h : ∀ x, cache x → delivered x) :
-    candidateFailure u ctrl target last k cache delivered guard beforePrice = some .delivery ↔
+    (cache delivered guard : ℝ → Bool) (h : ∀ x, cache x → delivered x) :
+    candidateFailure u ctrl target last k cache delivered guard = some .delivery ↔
       (availablePosition u ctrl target last k (fun _ => true)).isSome ∧
       ¬(availablePosition u ctrl target last k delivered).isSome := by
   have hm := (availablePosition_spec u ctrl target last k delivered cache h).1
@@ -317,12 +317,12 @@ private theorem service_upper_eq (s : Service) : s.upper = (!s.strict).toNat := 
 
 private theorem request_service_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (r : Fin R) (capture : ℕ → ℝ) (first : ℕ → Option ℝ) (asked u : ℝ) (ctrl : Playout ℝ) (target : ℝ)
-    (last : Option (PlayMemory ℝ)) (k : ℕ) (cache delivered guard beforePrice : ℝ → Bool)
+    (last : Option (PlayMemory ℝ)) (k : ℕ) (cache delivered guard : ℝ → Bool)
     (window : ℝ → Option (BlockDemand ℝ)) (h : ∀ x, cache x → delivered x)
     (hw : ∀ x,
       ((window x).any (·.ready (fun b _ => (first b).any (fun a => AlgScalar.lt a asked))) → delivered x) ∧
       (delivered x → (window x).any (·.ready (fun b _ => (first b).any (fun a => receiptTest remote a asked))))) :
-    let charge := if candidateFailure u ctrl target last k cache delivered guard beforePrice =
+    let charge := if candidateFailure u ctrl target last k cache delivered guard =
       some .delivery then 1 else 0
     let cost := ((requests u ctrl target last k window).map
       (service cfg tp r capture first asked)).getD noRequest
@@ -343,7 +343,7 @@ private theorem request_service_bounds (remote : Bool) (cfg : AlgConfig H R ℝ)
   have he : q.isSome = (availablePosition u ctrl target last k (fun _ => true)).isSome := by
     simp only [q, requests, Option.isSome_map]
   dsimp only
-  rw [if_congr (candidate_delivery_iff _ _ _ _ _ _ _ _ _ h) rfl rfl, ← he]
+  rw [if_congr (candidate_delivery_iff _ _ _ _ _ _ _ _ h) rfl rfl, ← he]
   change receiptLower remote ((q.map (service cfg tp r capture first asked)).getD noRequest) ≤ _ ∧
     _ ≤ ((q.map (service cfg tp r capture first asked)).getD noRequest).upper
   rw [service_upper_eq]
@@ -408,7 +408,7 @@ private theorem blockService_bounds (remote : Bool) (cfg : AlgConfig H R ℝ) (t
   | some info =>
     rcases info with ⟨ref,read,lat⟩
     simp only [↓reduceIte]
-    exact request_service_bounds remote cfg tp r capture first asked _ _ _ _ k _ delivered _ _ _ hc (hw _ _)
+    exact request_service_bounds remote cfg tp r capture first asked _ _ _ _ k _ delivered _ _ hc (hw _ _)
 
 section Run
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}

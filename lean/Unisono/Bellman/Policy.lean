@@ -379,7 +379,7 @@ theorem receiver_le_rootLimit : unifiedRxXrunFloor dep c ≤ rootLimit dep la c 
     rw [Nat.cast_add, Nat.cast_one]
     refine (hp τ k p).trans (ENNReal.div_le_div_right ?_ _)
     unfold World.accruedCost
-    exact le_add_right le_add_self
+    exact le_add_self
 
 theorem rootLimit_pos (hR : 0 < R) (hm : 0 < c.missed) : 0 < rootLimit dep la c u L :=
   (unifiedRxXrunFloor_pos dep hR hm).trans_le (receiver_le_rootLimit dep la c u L)

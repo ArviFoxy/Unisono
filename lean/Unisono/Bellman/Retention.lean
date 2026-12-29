@@ -10,7 +10,7 @@ demand can absorb part of the cost of draining the extra delay. It must
 be the same demand in both prices at each speaker. The endpoints below
 refer to this one uncertainty in the decision price. Forecasting the
 actual continuation, including the response of the receivers, still
-has its own error against the conditional six-cost difference.
+has its own error against the conditional five-cost difference.
 -/
 @[expose] public noncomputable section
 namespace Unisono.Solutions.Tight.Bellman.Timer.Retention
@@ -617,7 +617,7 @@ theorem budget (B : ℕ) (α : ℝ≥0) :
 
 /-- Only the possible price error from common future demand is taken
 outside both limits. The signed conditional continuation error, including
-all six objectives and any discrepancy in the drain model, stays inside. -/
+all five objectives and any discrepancy in the drain model, stays inside. -/
 theorem excess_le_retention {Msg : Type} {τ : CodedSolution H R Msg}
     (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) (α : ℝ≥0) :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -

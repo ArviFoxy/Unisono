@@ -17,7 +17,7 @@ the history or credits a packet just because it could have been sent.
 
 Pay back all recoveries outside the mask. Inside it, ignoring retries
 and copies only overcharges targets that they actually rescue after
-a shortfall. Take the long-run rate jointly with interruptions.
+a shortfall. Deduct the compulsory callback misses on the same prefix.
 -/
 
 @[expose] public noncomputable section
@@ -423,40 +423,34 @@ end Cost
 
 section Rate
 
-/-- Use exactly the same interruption sequence and callback floor as
-the receiver Bellman comparison. The controller still sees all six prices. -/
-def servicePrefix (kn : TightKnobs ℝ) (misses : ℝ≥0∞) : ℝ≥0∞ :=
-  c.missed * misses + (∫⁻ p,
-    c.discontinuities * Callback.interruptionCount dep la c kn T p ∂unifiedMeasure) -
-      (∫⁻ p, callbackValue dep c T p ∂unifiedMeasure)
+/-- Service excess after deducting the unavoidable callback misses. -/
+def servicePrefix (misses : ℝ≥0∞) : ℝ≥0∞ :=
+  c.missed * misses - (∫⁻ p, callbackValue dep c T p ∂unifiedMeasure)
 
 omit [Fintype H] in
-private theorem prefix_mono (kn : TightKnobs ℝ) {u v : ℝ≥0∞} (h : u ≤ v) :
-    servicePrefix dep la c T kn u ≤ servicePrefix dep la c T kn v :=
-  tsub_le_tsub (add_le_add (mul_le_mul_right h _) le_rfl) le_rfl
+private theorem prefix_mono {u v : ℝ≥0∞} (h : u ≤ v) :
+    servicePrefix dep c T u ≤ servicePrefix dep c T v :=
+  tsub_le_tsub (mul_le_mul_right h _) le_rfl
 
 private theorem service_le_prefix :
     (∫⁻ p, serviceExcess dep la c (kn := kn) T p ∂unifiedMeasure) ≤
-      servicePrefix dep la c T kn (averagedPacketCharge dep la c hk T) := by
+      servicePrefix dep c T (averagedPacketCharge dep la c hk T) := by
   have hf : (∫⁻ p, callbackValue dep c T p ∂unifiedMeasure) ≠ ⊤ := by
     refine ne_top_of_le_ne_top (silencePrefix_finite dep la c T) (lintegral_mono fun p => ?_)
     refine (callbackValue_le dep la c (CodedSolution.silence : CodedSolution H R Unit) T p).trans ?_
-    exact add_le_add le_add_self le_rfl
+    exact le_add_self
   apply ENNReal.le_sub_of_add_le_right hf
   rw [← lintegral_add_right _ (measurable_callbackValue dep c T)]
   have he (p : UnifiedSpace H R) :
       serviceExcess dep la c (kn := kn) T p + callbackValue dep c T p =
         serviceCost c (W p) ((S).plays (W p) la) T :=
     tsub_add_cancel_of_le (callbackValue_le dep la c (S) T p)
-  have hd : Measurable fun p => c.discontinuities * (W p).accruedOutputs
-      (fun r k => (discontinuityAt ((S).plays (W p) la r) k : ℝ≥0∞)) T :=
-    measurable_const.mul (Callback.measurable_interruptions dep la c kn T)
   simp_rw [he,serviceCost]
-  rw [lintegral_add_right _ hd,lintegral_const_mul' _ _ ENNReal.coe_ne_top]
-  exact add_le_add (mul_le_mul_right (expected_missed_le_packetCharge dep la c hk T) _) le_rfl
+  rw [lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  exact mul_le_mul_right (expected_missed_le_packetCharge dep la c hk T) _
 
 def rate : ℝ≥0∞ :=
-  longRun fun t => servicePrefix dep la c t kn (requested dep la c hk t (price dep la c hk t))
+  longRun fun t => servicePrefix dep c t (requested dep la c hk t (price dep la c hk t))
 
 /-- All terms are integrated on the same prefix. This is the service
 term removed from betweenLoss, with its common callback value deducted. -/
@@ -465,36 +459,36 @@ theorem serviceExcessRate_le :
   unfold serviceExcessRate rate longRun
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     ((service_le_prefix dep la c hk t).trans
-      (prefix_mono dep la c t kn (requested_bounds dep la c hk t).1)) _)
+      (prefix_mono dep c t (requested_bounds dep la c hk t).1)) _)
 
 /-- Separate the cost of physical losses, the deadline and sender
 admission. Copy and retry successes outside the mask retain their credit. -/
 theorem rate_le_split :
     rate dep la c hk ≤ longRun fun t =>
-      servicePrefix dep la c t kn (requested dep la c hk t
+      servicePrefix dep c t (requested dep la c hk t
         (physicalTail dep la c t kn (P).fecParities (P).fecParities +
           (correction dep t (fun r => delayed dep la c hk r t) +
            correction dep t (fun r => withheld dep la c hk r t)) - outsideCredit dep la c hk t)) := by
   unfold rate longRun
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-  exact prefix_mono dep la c t kn (tsub_le_tsub
+  exact prefix_mono dep c t (tsub_le_tsub
     (add_le_add (price_le_split dep la c hk t) le_rfl) le_rfl)
 
 /-- The error of omitting further sends inside the mask costs at most
 one missed-frame price per rescued frame, at the common long-run rate. -/
 theorem rate_le :
     rate dep la c hk ≤
-      (longRun fun t => servicePrefix dep la c t kn (averagedPacketCharge dep la c hk t)) +
+      (longRun fun t => servicePrefix dep c t (averagedPacketCharge dep la c hk t)) +
         c.missed * longRun (rescueCredit dep la c hk) := by
   refine le_trans ?_ (le_trans (longRun_add_le
-    (fun t => servicePrefix dep la c t kn (averagedPacketCharge dep la c hk t))
+    (fun t => servicePrefix dep c t (averagedPacketCharge dep la c hk t))
     (fun t => c.missed * rescueCredit dep la c hk t))
     (add_le_add le_rfl (longRun_const_mul_le ENNReal.coe_ne_top _)))
   unfold rate longRun
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-  refine (prefix_mono dep la c t kn (requested_bounds dep la c hk t).2).trans ?_
+  refine (prefix_mono dep c t (requested_bounds dep la c hk t).2).trans ?_
   unfold servicePrefix
-  rw [mul_add,add_right_comm _ (_ * rescueCredit dep la c hk t)]
+  rw [mul_add]
   apply tsub_le_iff_right.mpr
   rw [add_right_comm _ (_ * rescueCredit dep la c hk t)]
   exact add_le_add le_tsub_add le_rfl
@@ -555,7 +549,7 @@ private theorem debit_le (p : UnifiedSpace H R) :
   refine sum_le_sum fun k _ => ?_
   exact_mod_cast slot_le dep la c hk r p k
 
-/-- All six prices use the same trajectory and horizon. The only
+/-- All five prices use the same trajectory and horizon. The only
 additional allowance over the packet charge is the rescue credit. -/
 def payment : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
@@ -605,6 +599,29 @@ local notation "fee" => ENNReal.ofReal (J / 3)
 local notation "smooth" t:max p:max => World.accruedOutputs (W p)
   (smoothRoughness (W p) (CodedSolution.plays (S) (W p) la)) t
 
+/-- Count possible bridges between two continuous playback runs for
+the roughness estimate only. A constant speed gives zero roughness. -/
+def roughBoundaries (kn : TightKnobs ℝ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (W p).accruedOutputs (fun i k =>
+    (runEndAt ((unifiedTightSolution dep la c kn).plays (W p) la i) k : ℝ≥0∞)) T
+
+include hk in
+private theorem measurable_roughBoundaries :
+    Measurable (roughBoundaries dep la c T kn) := by
+  let f := fun (p : UnifiedSpace H R) i => (S).plays (W p) la i
+  have h (i : Fin R) (k : ℕ) :
+      MeasurableSet {p | (f p i k).isSome ∧ f p i (k+1) = none} := by
+    convert (state_true dep la c (kn := kn) i (k+1)).inter
+      (state_true dep la c (kn := kn) i (k+2)).compl using 1
+    ext p
+    simp only [Set.mem_ofPred_eq, Set.mem_inter_iff, Set.mem_compl_iff, Gap.state, f,
+      Option.not_isSome_iff_eq_none]
+  change Measurable (fun p => roughBoundaries dep la c T kn p)
+  simp only [roughBoundaries, unifiedTightSolution_runEndAt_eq_some_none dep la c hk,
+    apply_ite Nat.cast, Nat.cast_one, Nat.cast_zero]
+  exact measurable_accruedOutputs_indicator dep
+    (fun p i k => (f p i k).isSome ∧ f p i (k+1) = none) h T
+
 include hk in
 omit [Fintype H] in
 /-- For the same interrupted playback, one cross-gap speed change per
@@ -612,8 +629,8 @@ break and one boundary step suffice. This holds even when the last
 continuous step after a break lies beyond the accounting horizon. -/
 theorem rough_le_breaks (p : UnifiedSpace H R) :
     c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) T ≤
-      fee + fee * Callback.interruptionCount dep la c kn T p := by
-  unfold Callback.interruptionCount
+      fee + fee * roughBoundaries dep la c T kn p := by
+  unfold roughBoundaries
   rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
     World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
     mul_left_comm,mul_sum _ _ (c.roughness : ℝ≥0∞)]
@@ -623,11 +640,11 @@ theorem rough_le_breaks (p : UnifiedSpace H R) :
   exact add_le_add ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
     (mul_left_comm _ _ _).le
 
-/-- Breaks already counted by the objective pay for the possible
-speed change across a gap. Misses already include the restart skips. -/
+/-- The second term bounds the squared speed change across gaps.
+The miss count already includes skips on resumption. -/
 def servicePayment : ℝ≥0∞ :=
   c.missed * requested dep la c hk T (price dep la c hk T) +
-    (c.discontinuities + fee) * ∫⁻ p, Callback.interruptionCount dep la c kn T p ∂unifiedMeasure
+    fee * ∫⁻ p, roughBoundaries dep la c T kn p ∂unifiedMeasure
 
 private theorem payment_le (f : UnifiedSpace H R → ℝ≥0∞) (hm : Measurable f)
     (ht : ∀ p, let w := W p
@@ -638,27 +655,21 @@ private theorem payment_le (f : UnifiedSpace H R → ℝ≥0∞) (hm : Measurabl
     payment dep la c hk T ≤
       ((∫⁻ p, f p ∂unifiedMeasure) + (fee + c.roughness *
         ∫⁻ p, smooth T p ∂unifiedMeasure)) + servicePayment dep la c hk T := by
-  let d : ℝ≥0∞ := c.discontinuities + fee
-  have hd : d ≠ ⊤ := ENNReal.add_ne_top.mpr ⟨ENNReal.coe_ne_top,ENNReal.ofReal_ne_top⟩
   have hb : (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) ≤
       ∫⁻ p, f p + ((fee + c.roughness * smooth T p) +
-        d * Callback.interruptionCount dep la c kn T p) ∂unifiedMeasure := by
+        fee * roughBoundaries dep la c T kn p) ∂unifiedMeasure := by
     refine lintegral_mono fun p => ?_
     simp only [nonMissPrefix,accrued_roughness_eq true,↓reduceIte,mul_add]
-    rw [add_assoc]
     refine add_le_add (ht p) ?_
-    refine (add_le_add (add_le_add (rough_le_breaks dep la c hk T p) le_rfl) le_rfl).trans_eq ?_
-    unfold d Callback.interruptionCount
-    rw [add_mul]
+    refine (add_le_add (rough_le_breaks dep la c hk T p) le_rfl).trans_eq ?_
     ac_rfl
-  have hi : Measurable fun p => d * Callback.interruptionCount dep la c kn T p :=
-    measurable_const.mul (Callback.measurable_interruptions dep la c kn T)
+  have hi : Measurable fun p => fee * roughBoundaries dep la c T kn p :=
+    measurable_const.mul (measurable_roughBoundaries dep la c hk T)
   rw [lintegral_add_left hm,lintegral_add_right _ hi,
-    lintegral_const_mul' _ _ hd,lintegral_add_left measurable_const,lintegral_const,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,lintegral_add_left measurable_const,lintegral_const,
     measure_univ,mul_one,lintegral_const_mul' _ _ ENNReal.coe_ne_top] at hb
   unfold payment servicePayment
   refine (add_le_add hb le_rfl).trans_eq ?_
-  unfold d
   ac_rfl
 
 /-- Use the covered clock moment instead of the worst-case network
@@ -669,7 +680,7 @@ def probeBill (pairs : ℕ) : ℝ≥0∞ :=
     longRun (servicePayment dep la c hk)
 
 /-- Price the three frame objectives at the receiver's request histories.
-All six weights enter both this charge and the decisions it evaluates. -/
+All five weights enter both this charge and the decisions it evaluates. -/
 def readoutBill : ℝ≥0∞ :=
   Readout.timingRate dep la c hk + c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
     longRun (servicePayment dep la c hk)
@@ -706,7 +717,7 @@ private theorem controller_le_payment :
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (tsub_le_iff_right.mpr (payment_bounds dep la c hk t).1) _)
 
-/-- A networked upper bound for all six prices. The sign of the
+/-- A networked upper bound for all five prices. The sign of the
 difference from silence is an open expectation problem. -/
 theorem controller_le_probeBill (pairs : ℕ) (hR : 0 < R) :
     (S).avgExpectedCost unifiedMeasure (W) la c ≤ probeBill dep la c hk pairs :=

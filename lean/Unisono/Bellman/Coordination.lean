@@ -41,7 +41,7 @@ private theorem jump_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       jumpThreshold cfg p [] (fun r => x r - assocGet prev r 0) := by
   have he (r : Fin R) : assocGet ([] : List (Fin R × ℝ)) r 0 = 0 := rfl
   simp only [jumpThreshold_eq, transitionPrice_eq, retentionPrice_eq,
-    retentionReserve_eq, bufferCost_eq, bridgeReserve_eq, bridgePrice_eq, he, sub_zero]
+    retentionReserve_eq, bufferCost_eq, he, sub_zero]
 
 private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (hn : ∀ r, 0 ≤ assocGet prev r 0)
@@ -58,8 +58,8 @@ private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     refine le_max_of_le_right (max_le_max le_rfl ?_)
     rw [jump_shift, jumpThreshold_eq, jumpThreshold_eq]
     have h (r : Fin R) : top r - assocGet (a :: l) r 0 ≤ top r := sub_le_self _ (hn r)
-    refine add_le_add (add_le_add (max_le_max ?_ (transitionPrice_mono cfg p [] hp h))
-      (retentionPrice_mono cfg p [] hp h)) (bridgeReserve_mono cfg p [] h)
+    refine add_le_add (max_le_max ?_ (transitionPrice_mono cfg p [] hp h))
+      (retentionPrice_mono cfg p [] hp h)
     split
     · exact le_rfl
     · exact min_le_min le_rfl (bufferCost_mono cfg p [] hp h)
@@ -463,43 +463,26 @@ theorem proposal_split (hm : 0 < p.knobs.maxLat) (ht : 0 ≤ tgt)
       ((mul_le_mul_of_nonneg_left (sub_le_sub_left hlo _) hs).trans hw)
   exact Or.inr ⟨(hi k).trans hcap, (hi l).trans hcap⟩
 
-/-- An interruption is worth paying for only while playback has
-remaining value. This bound includes the interruption price, even at
-zero miss weight or zero total price. -/
+/-- The forecast miss charge never exceeds the cost of missing all
+samples, even at zero miss weight. -/
 theorem miss_charge_le_silence (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
     (r : Fin R) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) :
     forecastMissPrice cfg p * ((table) r).getD j 1 ≤ p.weights.missed * cfg.rate := by
-  let b := gridShare cfg p tgt j
-  let d := breakPriceShare cfg p
-  have hp : 0 ≤ forecastMissPrice cfg p := add_nonneg hmute hstop
-  have hq := speakerMissRisk_bounds cfg p edges r (win r) hj
-  have hd : 0 ≤ d := (breakPriceShare_bounds cfg p).1
-  have hb : 0 ≤ b := (missPriceShare_bounds ..).1
-  have hs : b + d ≤ 1 := missPriceShare_sum ..
-  have h := (entryFactor_bounds (a := linkedShare cfg p r (win r) j) hb hd
-    (show ((speakerMissRisk cfg p edges r (win r)).getD j 1) ∈ Set.Icc (0 : ℝ) 1 from
-      ⟨hq.1,hq.2.1⟩)).2
-  rw [speakerMissFactor_eq cfg p edges tgt r (win r) hj]
-  refine (mul_le_mul_of_nonneg_left (h.trans (le_sub_iff_add_le.mpr hs)) hp).trans_eq ?_
-  rw [mul_sub,mul_one,show forecastMissPrice cfg p * d = _ from
-    breakPriceShare_scale cfg p hmute hstop]
-  exact add_sub_cancel_right _ _
+  exact mul_le_of_le_one_right hmute (speakerMissFactor_bounds cfg p edges tgt r (win r) hj).2
 
 /-- At the observed target the all-zero deadline and zero anchor give
 a feasible forecast. Bound a single proposed latency charge by its
 share of that budget, including the cost of departing from the anchor. -/
 theorem proposal_price_le (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
-    (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) (i : Fin R) :
+    (hmute : 0 ≤ p.weights.missed * cfg.rate) (i : Fin R) :
     p.weights.latency * chooseBayesErm cfg p edges tgt win i ≤
       commandPriceLimit R p.weights.latency p.weights.sync
         (p.weights.missed * cfg.rate + p.weights.tracking * tgt^2) := by
   let x := chooseBayesErm cfg p edges tgt win
   let w := p.weights
   let price := forecastMissPrice cfg p
-  have hp : 0 ≤ price := add_nonneg hmute hstop
+  have hp : 0 ≤ price := hmute
   let z := w.missed * cfg.rate + w.tracking*tgt^2
   let g := max 1 p.knobs.latGrid
   have hzero : gridPoint g p.knobs.maxLat 0 = 0 := by
@@ -522,7 +505,7 @@ theorem proposal_price_le (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync
         unfold z
         rw [add_comm (w.missed * cfg.rate)]
         exact add_le_add le_rfl
-          (miss_charge_le_silence cfg p edges tgt win hmute hstop r (Nat.zero_le _))
+          (miss_charge_le_silence cfg p edges tgt win hmute r (Nat.zero_le _))
       _ = _ := by rw [sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul]
   have alone : w.latency * x i ≤ R*z := by
     refine le_trans (b := f i) (le_add_of_nonneg_left (mul_nonneg hs (sq_nonneg _)))
@@ -537,8 +520,7 @@ theorem proposal_price_le (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync
 
 theorem proposal_le_limit (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
-    (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) (i : Fin R) :
+    (hmute : 0 ≤ p.weights.missed * cfg.rate) (i : Fin R) :
     chooseBayesErm cfg p edges tgt win i ≤ commandLimit cfg p := by
   obtain ⟨_, j, hj, _⟩ :=
     chooseBayesErm_total_le cfg p edges tgt win (j₀ := 0) (Nat.zero_le _) hs
@@ -546,7 +528,7 @@ theorem proposal_le_limit (hm : 0 ≤ p.knobs.maxLat) (hs : 0 ≤ p.weights.sync
   rw [limit_eq]
   split
   · next h =>
-      have hprice := proposal_price_le cfg p edges tgt win hm hs ha hb hmute hstop i
+      have hprice := proposal_price_le cfg p edges tgt win hm hs ha hb hmute i
       rw [le_antisymm h.2 hb, zero_mul, add_zero] at hprice
       refine le_min hmax ((le_div_iff₀ h.1).mpr ?_)
       rwa [mul_comm]
@@ -557,14 +539,12 @@ section Delivered
 local notation "Gd" => gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
 local notation "risk" => fun r => speakerMissRisk cfg p edges r (win r)
 
-/-- Sender-side comparison with timing charged only on forecast delivery.
-The break term prices entry into a missing run after playback. -/
+/-- Sender-side comparison with timing charged only on forecast delivery. -/
 def deliveryOffer (r : Fin R) (j a : ℕ) : ℝ :=
   let L := Gd j
   let q := ((risk) r).getD j 1
   let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
-  p.weights.sync * (L - Gd a)^2 + (1-q)*T + p.weights.missed * cfg.rate * q +
-    issuedBreaks cfg p tgt L q (linkedShare cfg p r (win r) j)
+  p.weights.sync * (L - Gd a)^2 + (1-q)*T + p.weights.missed * cfg.rate * q
 
 /-- Excess over the delivery-weighted offer at a grid point. Each predicted
 miss retains only early tracking or timing beyond the miss price. -/
@@ -588,7 +568,6 @@ theorem extraTiming_eq_zero (r : Fin R) (j : ℕ)
 deadline. The excess is at most the timing charge on predicted misses. -/
 theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.latency)
     (hb : 0 ≤ p.weights.tracking) (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
     (r : Fin R) {j : ℕ} (hj : j ≤ max 1 p.knobs.latGrid) (a : ℕ) :
     let L := Gd j
     let T := p.weights.latency * L + p.weights.tracking * (L-tgt)^2
@@ -606,24 +585,19 @@ theorem deliveryOffer_price (hm : 0 < p.knobs.maxLat) (ha : 0 ≤ p.weights.late
   let share := missPriceShare cfg p tgt L
   let E := max (p.weights.tracking * (max 0 (tgt-L))^2) (T-B)
   have hq : 0 ≤ q := (speakerMissRisk_bounds cfg p edges r (win r) hj).1
-  have hf : f = entryFactor share (breakPriceShare cfg p) q (linkedShare cfg p r (win r) j) :=
+  have hf : f = q * share :=
     speakerMissFactor_eq cfg p edges tgt r (win r) hj
-  have he : T + M * share = B + E := missPriceShare_score cfg p tgt L hl ha hb hmute hstop
+  have he : T + M * share = B + E := missPriceShare_score cfg p tgt L hl ha hb hmute
   have hE : 0 ≤ E := (mul_nonneg hb (sq_nonneg _)).trans (le_max_left ..)
   have hET : E ≤ T := by
-    have h : M * share ≤ B := by
-      have hp : 0 ≤ M := add_nonneg hmute hstop
-      have h := mul_le_of_le_one_right hp (missPriceShare_sum cfg p tgt L)
-      rw [mul_add,breakPriceShare_scale cfg p hmute hstop] at h
-      exact le_of_add_le_add_right h
+    have h : M * share ≤ B :=
+      mul_le_of_le_one_right hmute (missPriceShare_bounds cfg p tgt L).2
     linarith only [he, h]
   rw [add_assoc S]
-  change S + T + M*f = S + (1-q)*T + B*q + issuedBreaks cfg p tgt L q (linkedShare cfg p r (win r) j) + q*E ∧
+  change S + T + M*f = S + (1-q)*T + B*q + q*E ∧
     0 ≤ q*E ∧ q*E ≤ q*T
   refine ⟨?_, mul_nonneg hq hE, mul_le_mul_of_nonneg_left hET hq⟩
-  rw [hf,entryFactor_real,mul_add]
-  let stop := entryShare share (breakPriceShare cfg p) q (linkedShare cfg p r (win r) j)
-  change S + T + (M*(q*share) + M*stop) = S + (1-q)*T + B*q + M*stop + q*E
+  rw [hf]
   linarith only [congrArg (fun z => q*z) he]
 
 /-- Compare the actual proposal before the descent limiter with any grid
@@ -632,8 +606,7 @@ timing on the proposal is deducted from the competitor's allowance. This
 controls a decision error under the sender's forecasts only. -/
 theorem raw_deliveryOffer_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxLat)
     (hs : 0 ≤ p.weights.sync) (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
-    (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    (hmute : 0 ≤ p.weights.missed * cfg.rate) :
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
     let cost (j : Fin R → ℕ) (a : ℕ) := ∑ r, deliveryOffer cfg p edges tgt win r (j r) a
     let extra (j : Fin R → ℕ) := ∑ r, extraTiming cfg p edges tgt win r (j r)
@@ -644,7 +617,7 @@ theorem raw_deliveryOffer_le (prev : List (Fin R × ℝ)) (hm : 0 < p.knobs.maxL
   intro raw cost extra
   obtain ⟨i, hi⟩ := chooseLevelsHystRaw_grid_mem cfg p edges tgt win prev hs
   obtain ⟨a, ha', he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hi hm hs
-  have price := deliveryOffer_price cfg p edges tgt win hm ha hb hmute hstop
+  have price := deliveryOffer_price cfg p edges tgt win hm ha hb hmute
   have eq : evalBayesErmScore cfg p (table) tgt raw = cost i a + extra i := by
     rw [he]
     unfold cost extra
@@ -678,7 +651,7 @@ grid points. This uses the delivery probabilities before any pricing. -/
 def forecastMisses (x : Fin R → ℝ) : ℝ :=
   ∑ r, ((risk) r).getD (gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (x r)) 1
 
-/-- Timing, sync and interruptions remaining after subtracting the
+/-- Timing and sync remaining after subtracting the
 price of missing samples. -/
 def forecastTiming (x : Fin R → ℝ) : ℝ :=
   evalBayesErmScore cfg p (table) tgt x -
@@ -686,8 +659,7 @@ def forecastTiming (x : Fin R → ℝ) : ℝ :=
 
 theorem forecastTiming_nonneg (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
     (ha : 0 ≤ p.weights.latency) (hb : 0 ≤ p.weights.tracking)
-    (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) {x : Fin R → ℝ} (hx : x ∈ gridCommands p R) :
+    (hmute : 0 ≤ p.weights.missed * cfg.rate) {x : Fin R → ℝ} (hx : x ∈ gridCommands p R) :
     0 ≤ forecastTiming cfg p edges tgt win x := by
   obtain ⟨j, hj⟩ := hx
   obtain ⟨a, _, he, _⟩ := evalBayesErmScore_grid_eq cfg p (table) tgt hj hm hs
@@ -695,18 +667,14 @@ theorem forecastTiming_nonneg (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sy
   rw [he, mul_sum, ← sum_sub_distrib]
   refine sum_nonneg fun r _ => sub_nonneg.mpr ?_
   rw [(hj r).1, gridFloorIdx_gridPoint hm (hj r).2]
-  have h := deliveryOffer_price cfg p edges tgt win hm ha hb hmute hstop r (hj r).2 a
+  have h := deliveryOffer_price cfg p edges tgt win hm ha hb hmute r (hj r).2 a
   refine le_trans ?_ h.1.symm.le
   refine le_add_of_le_of_nonneg ?_ h.2.1
   have hq := (speakerMissRisk_bounds cfg p edges r (win r) (hj r).2).2.1
   have hl := (drain_grid_bounds p hm.le (hj r).2).1
-  refine le_add_of_le_of_nonneg (le_add_of_nonneg_left (add_nonneg
+  exact le_add_of_nonneg_left (add_nonneg
     (mul_nonneg hs (sq_nonneg _)) (mul_nonneg (sub_nonneg.mpr hq)
-      (add_nonneg (mul_nonneg ha hl) (mul_nonneg hb (sq_nonneg _)))))) ?_
-  have hd := (breakPriceShare_bounds cfg p).1
-  exact mul_nonneg (add_nonneg hmute hstop) (le_min (mul_nonneg
-    (le_max_left (0 : ℝ) _) hd)
-    (mul_nonneg (sub_nonneg.mpr hq) (le_min (missPriceShare_bounds ..).1 hd)))
+      (add_nonneg (mul_nonneg ha hl) (mul_nonneg hb (sq_nonneg _)))))
 
 /-- The continuous descent limit can retain audio longer. Even after
 rounding down, it cannot increase the unpriced miss forecast. -/
@@ -766,17 +734,16 @@ end Delivered
 /-- Only the receiver with a shorter new deadline can incur an
 increase in miss charges, bounded by that receiver's silence price. -/
 private theorem pair_change (hm : 0 < p.knobs.maxLat) (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ)))
     (j : Fin R → ℕ) (hj : ∀ r, j r ≤ max 1 p.knobs.latGrid) (i k : Fin R) :
     let q := fun r t => forecastMissPrice cfg p * ((table) r).getD (j t) 1
     q k i - q k k + (q i k - q i i) ≤ p.weights.missed * cfg.rate := by
   intro q
-  have hp : 0 ≤ forecastMissPrice cfg p := add_nonneg hmute hstop
+  have hp : 0 ≤ forecastMissPrice cfg p := hmute
   have mono (r a b : Fin R) (hab : j a ≤ j b) : q r b ≤ q r a :=
     mul_le_mul_of_nonneg_left (speakerMissFactor_antitone cfg p edges tgt r (win r) hm hab (hj b)) hp
   have diff (r a b : Fin R) : q r a - q r b ≤ p.weights.missed * cfg.rate :=
     (sub_le_self _ (mul_nonneg hp (speakerMissFactor_bounds cfg p edges tgt r (win r) (hj b)).1)).trans
-      (miss_charge_le_silence cfg p edges tgt win hmute hstop r (hj a))
+      (miss_charge_le_silence cfg p edges tgt win hmute r (hj a))
   rcases le_total (j i) (j k) with h | h
   · exact add_le_of_le_of_nonpos (diff k i k) (sub_nonpos.mpr (mono i i k h))
   · exact add_le_of_nonpos_of_le (sub_nonpos.mpr (mono k k i h)) (diff i k i)
@@ -786,8 +753,7 @@ cancel. Consequently this comparison does not need a bound on the
 target, the grid spacing, or the size of either timing weight. -/
 theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
     (hm : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)
-    (hmute : 0 ≤ p.weights.missed * cfg.rate)
-    (hstop : 0 ≤ p.weights.discontinuities * (cfg.rate / (cfg.capBlock : ℝ))) :
+    (hmute : 0 ≤ p.weights.missed * cfg.rate) :
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
     ∃ a : ℝ, ∑ r, p.weights.sync * (raw r - a)^2 ≤
       missSpreadBudget cfg p + netHoldCharge cfg p edges tgt win prev := by
@@ -821,7 +787,7 @@ theorem raw_sync_le_misses (prev : List (Fin R × ℝ)) (hR : 0 < R)
     simp only [cost, hi, sub_self, zero_pow (by decide : 2 ≠ 0), mul_zero, zero_add]
     rfl
   · intro i k
-    have h := pair_change cfg p edges tgt win hm hmute hstop j (fun r => (hj r).2) i k
+    have h := pair_change cfg p edges tgt win hm hmute j (fun r => (hj r).2) i k
     dsimp only [cost, price]
     dsimp only at h
     linarith only [h]
@@ -1188,14 +1154,8 @@ local notation "S" => unifiedTightSolution dep la c kn
 local notation "stAt" => senderAt dep la c kn (unifiedWorld dep p)
 
 omit pop [DecidableEq H] [TimingSupport pop] in
-private theorem stop_nonneg :
-    0 ≤ (tp).weights.discontinuities * ((cfg).rate / ((cfg).capBlock : ℝ)) :=
-  mul_nonneg c.discontinuities.coe_nonneg
-    (div_nonneg dep.rate_pos.le (Nat.cast_nonneg (α := ℝ) (cfg).capBlock))
-
-omit pop [DecidableEq H] [TimingSupport pop] in
 private theorem miss_nonneg : 0 ≤ forecastMissPrice cfg tp :=
-  add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (stop_nonneg dep la c)
+  mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
 
 include hk in
 omit pop [DecidableEq H] [TimingSupport pop] in
@@ -1223,8 +1183,7 @@ theorem sender_miss_price_le (n : ℕ) {y : Fin R → ℝ} (hy : y ∈ gridComma
   have hs : 0 ≤ (tp).weights.sync := c.sync.coe_nonneg
   have hx : raw ∈ gridCommands tp R := chooseLevelsHystRaw_grid_mem cfg tp t.edges t.lastTarget win s.levels hs
   refine ⟨forecastTiming_nonneg cfg tp t.edges t.lastTarget win hk.maxLat_pos hs
-    c.latency.coe_nonneg c.tracking.coe_nonneg hp (mul_nonneg c.discontinuities.coe_nonneg
-      (div_nonneg dep.rate_pos.le (Nat.cast_nonneg (α := ℝ) (cfg).capBlock))) hx, ?_⟩
+    c.latency.coe_nonneg c.tracking.coe_nonneg hp hx, ?_⟩
   have he : (fun r => assocGet t.levels r 0) =
       chooseLevelsHyst cfg tp t.edges t.lastTarget win s.levels :=
     sender_commit_eq dep la c kn W n hc
@@ -1248,7 +1207,7 @@ private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
   have hp := div_nonneg hmiss hk.ermRoundDur_pos.le
   have hmp := miss_nonneg dep la c (kn := kn)
   have levels := proposal_le_limit cfg tp edges tgt win hk.maxLat_pos.le hs.le
-    c.latency.coe_nonneg c.tracking.coe_nonneg hmiss (stop_nonneg dep la c)
+    c.latency.coe_nonneg c.tracking.coe_nonneg hmiss
   have hh := (decisionHoldCharge_le_cap cfg tp edges tgt win prev hp
     (top := fun _ => commandLimit cfg tp) levels).trans (hold_le cfg tp prev hn hp)
   unfold commandBudget
@@ -1263,7 +1222,7 @@ private theorem raw_distance (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ)
       (Real.sqrt_nonneg _)
   · rw [min_eq_right h]
     obtain ⟨a, ha⟩ := raw_sync_le_misses cfg tp edges tgt win prev (Fin.pos i) hk.maxLat_pos hs.le
-      hmiss (stop_nonneg dep la c)
+      hmiss
     have hn := (netHold_le cfg tp edges tgt win prev).trans hh
     exact half_distance raw hs (ha.trans (add_le_add le_rfl hn)) i j
 
@@ -1351,8 +1310,7 @@ private theorem update_coordinated (edges : List (H × AlgEdgeEst ℝ)) (tgt : �
   let x := chooseLevelsHyst cfg tp edges tgt win prev
   have hx (i) : 0 ≤ x i ∧ x i ≤ U := by
     have hb := proposal_le_limit cfg tp edges tgt win hk.maxLat_pos.le c.sync.coe_nonneg
-      c.latency.coe_nonneg c.tracking.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-      (stop_nonneg dep la c) i
+      c.latency.coe_nonneg c.tracking.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) i
     refine ⟨(chooseLevelsHyst_bounds cfg tp edges tgt win prev hk.maxLat_pos.le
       c.sync.coe_nonneg i).1, ?_⟩
     exact (command_le_max cfg tp edges tgt win prev hk.maxLat_pos (drain_nonneg dep la c hk)

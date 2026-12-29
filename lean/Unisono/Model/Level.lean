@@ -9,12 +9,10 @@ public import Mathlib.Tactic.Linarith
 /-!
 # What is expected of the next stretch
 
-The sender chooses the level from the needs of the stretches it has seen. For
-each stretch it keeps a record: the need of the stretch before it and its
-own. A level costs, in a stretch, what the record of the stretch says
-(`stretchCost`), and the level is chosen to make the mean of that cost over
-the next stretch small. This file states what that mean is taken over, and
-proves the two facts it rests on.
+The Rust sender chooses its level from the needs of the stretches it has
+seen. At a given level, `stretchCost` estimates the missed duration from the
+need of that stretch alone and prices it at the missed-audio weight. This
+file describes the predictive mean used to compare levels.
 
 * **A need larger than all that were seen.** When nothing sets the next
   stretch apart from the `m` seen, that is, when the law of the `m + 1` needs
@@ -147,29 +145,22 @@ theorem measure_largest {n : ℕ} (μ : Measure (Fin n → ℝ)) [IsProbabilityM
 
 /-! ## The mean over the next stretch -/
 
-/-- What a stretch costs at the level `l`, when the stretch before it needed
-`r.1` and it needs `r.2`: `gap` if a gap starts in it, and `missed` for each
-second of its frames that are missed, of which there are `min (r.2 - l) D`
-when it needs more than the level and its length is `D`. -/
-def stretchCost (gap missed D l : ℝ) (r : ℝ × ℝ) : ℝ :=
-  gap * (if r.1 ≤ l ∧ l < r.2 then 1 else 0) + missed * min (max (r.2 - l) 0) D
+/-- At level `l`, price the excess need `y - l` clipped to the duration `D`. -/
+def stretchCost (missed D l y : ℝ) : ℝ :=
+  missed * min (max (y - l) 0) D
 
 /-- A stretch costs nothing at a level that it does not need more than. -/
-theorem stretchCost_eq_zero {gap missed D l : ℝ} {r : ℝ × ℝ} (hD : 0 ≤ D) (h : r.2 ≤ l) :
-    stretchCost gap missed D l r = 0 := by
-  have h1 : ¬(r.1 ≤ l ∧ l < r.2) := fun hc => absurd hc.2 (not_lt.mpr h)
-  have h2 : max (r.2 - l) 0 = 0 := max_eq_right (by linarith)
-  simp [stretchCost, h1, h2, hD]
+theorem stretchCost_eq_zero {missed D l y : ℝ} (hD : 0 ≤ D) (h : y ≤ l) :
+    stretchCost missed D l y = 0 := by
+  rw [stretchCost, max_eq_right (sub_nonpos.mpr h), min_eq_left hD, mul_zero]
 
-/-- The law that the next stretch is taken to have, given the records `rs` of
-the stretches seen and the law `ν` of the record of a stretch that needs more
-than all of them: each stretch seen, and such a stretch, with the same
-weight. -/
-def predictive (rs : List (ℝ × ℝ)) (ν : Measure (ℝ × ℝ)) : Measure (ℝ × ℝ) :=
+/-- The predicted need of the next stretch gives each observed need and
+the law `ν` of a new maximum the same weight. -/
+def predictive (rs : List ℝ) (ν : Measure ℝ) : Measure ℝ :=
   ((rs.length : ℝ≥0∞) + 1)⁻¹ • (ν + (rs.map Measure.dirac).sum)
 
 /-- The mean of a cost over the stretches seen, each counted once. -/
-theorem integral_sum_dirac (rs : List (ℝ × ℝ)) (c : ℝ × ℝ → ℝ) :
+theorem integral_sum_dirac (rs : List ℝ) (c : ℝ → ℝ) :
     Integrable c (rs.map Measure.dirac).sum
       ∧ ∫ r, c r ∂(rs.map Measure.dirac).sum = (rs.map c).sum := by
   induction rs with
@@ -183,7 +174,7 @@ theorem integral_sum_dirac (rs : List (ℝ × ℝ)) (c : ℝ × ℝ → ℝ) :
 /-- **The mean of a cost over the next stretch.** It is the mean of the cost
 over a stretch that needs more than all seen, plus the sum of the cost over
 the stretches seen, divided by their number and one. -/
-theorem integral_predictive (rs : List (ℝ × ℝ)) (ν : Measure (ℝ × ℝ)) (c : ℝ × ℝ → ℝ)
+theorem integral_predictive (rs : List ℝ) (ν : Measure ℝ) (c : ℝ → ℝ)
     (hν : Integrable c ν) :
     ∫ r, c r ∂(predictive rs ν) = (∫ r, c r ∂ν + (rs.map c).sum) / (rs.length + 1) := by
   obtain ⟨hint, hsum⟩ := integral_sum_dirac rs c

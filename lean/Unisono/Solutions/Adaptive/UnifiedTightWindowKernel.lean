@@ -162,22 +162,21 @@ def triggerRate (p : DerivedParams K) : K :=
 
 /-- Upper price of one physical interval on a rising command.
 Ignore a total of h seconds at the two edges. A nonempty interval can
-include one rounded slot and one interruption. -/
-def riseCharge (rate m stop h x : K) : K :=
-  if AlgScalar.lt h x then sAdd (sAdd m stop) (sMul rate (sSub x h)) else s0
+include one rounded slot. -/
+def riseCharge (rate m h x : K) : K :=
+  if AlgScalar.lt h x then sAdd m (sMul rate (sSub x h)) else s0
 
 /-- The price of stored delay and the recurring allowance per revision.
 The line covers a decline by d, a rise just beyond h and the largest
 rise L. A zero width with no possible descent still needs a fee for an
 arbitrarily small rise. -/
-def risePrices (rate m stop h L d : K) : K × K :=
+def risePrices (rate m h L d : K) : K × K :=
   if AlgScalar.lt h L then
-    let fee := sAdd m stop
     let base := sAdd h d
     let slope := if AlgScalar.lt s0 base then
-        sMax (sDiv fee base) (sDiv (riseCharge rate m stop h L) (sAdd L d))
+        sMax (sDiv m base) (sDiv (riseCharge rate m h L) (sAdd L d))
       else rate
-    (slope, sMax (sMul slope d) (sSub fee (sMul slope h)))
+    (slope, sMax (sMul slope d) (sSub m (sMul slope h)))
   else (s0, s0)
 
 /-- The speaker clock bounds the number of slots in a physical
@@ -185,22 +184,12 @@ interval. The capture clock bounds the source horizon in the same
 physical time. -/
 def switchPrices (cfg : AlgConfig H R K) (p : DerivedParams K) (h : K) : K × K :=
   let m := p.weights.missed
-  risePrices (sMul m (sMul (sExp maxClockLogRateK) cfg.rate)) m
-    p.weights.discontinuities h p.knobs.maxLat (descentBudget cfg p)
+  risePrices (sMul m (sMul (sExp maxClockLogRateK) cfg.rate)) m h p.knobs.maxLat (descentBudget cfg p)
 
 def switchRate (cfg : AlgConfig H R K) (p : DerivedParams K) (h : K) : K :=
   let count := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
     (triggerRate p)
   sMul (switchPrices cfg p h).2 (sMul (sExp maxClockLogRateK) count)
-
-/-- A rise beyond the two gates consumes more than the bridge limit.
-On every other revision a speaker can earn back at most the descent
-budget. Count one break reserve per such rise, once per revision. -/
-def bridgeRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  let d := descentBudget cfg p
-  let rate := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
-    (triggerRate p)
-  sMul (sMul p.weights.discontinuities (sDiv d (sAdd (bridgeLimit cfg p) d))) rate
 
 /-- Two simultaneous constraints on recurring unpaid nominal fill,
 in weighted frames per speaker per second. -/
@@ -554,19 +543,15 @@ def retainedRisk (n k m c : Nat) (q : K) : K :=
   let mixed := sMul a (sMul (AlgScalar.ofNat (n+m)) q)
   sDiv (sAdd observed mixed) (AlgScalar.ofNat (n+k))
 
-/-- Keep neighboring late occurrences together when repricing the
-observed window. The posterior here is an empirical forecast. No
-future receipt or sampled switch time is available to the sender. -/
+/-- Reprice the observed window with the retained probability of
+missing each deadline, using only the available receipt histogram. -/
 def retainedFactors [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r : Fin R) (target : K) (st : AlgSpeakerStats K) (risk : List K) : List K :=
   let n := st.total
   let k := max 1 p.knobs.priorBlocks
   let m := max 1 (forecastBlocks cfg p r n)
-  let entries := entryCounts p.knobs.latGrid n st.counts st.neighbors.1
-  let linked := fun j => sDiv (AlgScalar.ofNat (linkedBlocks n st.counts entries j))
-    (AlgScalar.ofNat (n+k))
   let row := risk.mapIdx fun j q => retainedRisk n k m (n - (st.counts.take (j+1)).sum) q
-  priceEntries cfg p target linked row
+  priceMisses cfg p target row
 
 /-- Price one more round at rest, with the same displacement. Both
 half rounds now carry the delay and neither pays to change speed. -/
@@ -597,7 +582,7 @@ def riseParts [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     let stats := decisionStats p old st r
     let risk := speakerMissRisk cfg p st.edges r stats
     let cell := riseCell cfg p (assocGet old.levels r s0) (assocGet st.levels r s0) st.lastTarget
-    (cell (priceEntries cfg p st.lastTarget (linkedShare cfg p r stats) risk),
+    (cell (priceMisses cfg p st.lastTarget risk),
       cell (retainedFactors cfg p r st.lastTarget stats risk))
   (risePrice p (cells.map Prod.fst),holdPrice p (cells.map Prod.snd))
 
@@ -623,8 +608,7 @@ def timerProposal [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
         else sMax x (drainFloor p old.levels r))
 
 /-- Difference per speaker-second on the two feasible commands, with
-the downward limiter and motion costs. The two extra break prices are
-separate so their uncertainty can be charged once. Positive favors the
+the downward limiter and motion costs. Positive favors the
 alternative. Subsequent playback, including roughness, is scored separately. -/
 def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
@@ -724,20 +708,6 @@ def bufferReview [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     sDiv (sSub (exit st.levels) (exit proposal)) n, holdRounds p,
     bufferMove cfg p st.levels proposal, bufferMove cfg p proposal st.levels⟩
 
-/-- Upper prices per speaker of one additional interruption on each
-of the timer's two feasible commands. Identical commands have no
-relative price uncertainty. No timer comparison is made at startup. -/
-def bridgePair [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (old issued proposed : List (Fin R × K)) : K × K :=
-  if old.isEmpty || issued == proposed then (s0,s0) else
-    let per (lv : List (Fin R × K)) := sDiv
-      (bridgePrice cfg p old (fun r => assocGet lv r s0)) (AlgScalar.ofNat (max 1 R))
-    (per issued, per proposed)
-
-/-- Reinsert the reserve on each side of the motion comparison. -/
-def reservedGain (gain : K) (cuts : K × K) : K :=
-  sAdd gain (sDiv (sSub cuts.1 cuts.2) (sAdd s1 s1))
-
 /-- Prices per speaker-second for the raw offer and the command that
 can actually be issued. The same full price is used on each side of
 the limiter. A discounted fee affects only the raw menu. -/
@@ -765,12 +735,12 @@ def CapPrices.allowance (a b : CapPrices K) (limit : K) : K :=
 
 /-- Worst forecast regrets of keeping the issued command and taking
 the alternative, in that order. The endpoints allow a common fraction
-of the pace credit and independent fractions of the two break prices.
+of the pace credit.
 This comparison leaves changes in future playback in the Bellman residual. -/
-def timerRegrets (gain issuedPace proposedPace : K) (cuts : K × K) : K × K :=
+def timerRegrets (gain issuedPace proposedPace : K) : K × K :=
   let change := sSub proposedPace issuedPace
-  let hi := sAdd (sAdd gain (sMax s0 change)) cuts.1
-  let lo := sSub (sAdd gain (sMin s0 change)) cuts.2
+  let hi := sAdd gain (sMax s0 change)
+  let lo := sAdd gain (sMin s0 change)
   (sMax s0 hi, sMax s0 (sNeg lo))
 
 /-- Minimize worst forecast regret among the two deterministic choices.
@@ -785,8 +755,7 @@ def timerKeepGap (regrets : K × K) : K := sMax s0 (sSub regrets.1 regrets.2)
 timer term. The remaining continuation price is separate. -/
 def timerGapAllowance (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let pace := refillCredit cfg p (drainStep p)
-  let cut := sMax s0 (sDiv p.weights.discontinuities p.knobs.ermRoundDur)
-  sDiv (sAdd pace cut) (sAdd s1 s1)
+  sDiv pace (sAdd s1 s1)
 
 /-- One reciprocal step in the empirical weight, priced at one
 deadline. Empty and local histograms have no renewal rounding. -/
@@ -808,31 +777,6 @@ def timerRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
       else sMul (sQ 2 1) (reportRounding cfg p r (decisionStats p old st r).total))) s0
   sDiv total (AlgScalar.ofNat (max 1 R))
 
-/-- Late reports still priced as possible entries after all the
-observed links and the suffix maximum. Even knowing every missing
-neighbor cannot give more additional credit than this. -/
-def pairRoom (p : DerivedParams K) (s : AlgSpeakerStats K) (j : Nat) : Nat :=
-  let row := entryCounts p.knobs.latGrid s.total s.counts s.neighbors.1
-  min (s.total - (s.counts.take (j+1)).sum) (entryCeiling row j)
-
-/-- Upper price of restoring links on one side of a fixed comparison.
-Improving the incumbent can reverse a positive gain. Improving the
-proposal can reverse a negative one. Matching delivery bins cancel. -/
-def timerPairSide [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (old st : AlgState H R K) (proposal : List (Fin R × K)) (issued : Bool) : K :=
-  let bin := fun (lv : List (Fin R × K)) r =>
-    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
-  let price := sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))
-  let total := (List.finRange R).foldl (fun acc r =>
-    let i := bin st.levels r
-    let j := bin proposal r
-    let s := decisionStats p old st r
-    let d := s.total + max 1 (forecastBlocks cfg p r s.total)
-    sAdd acc (if i == j then s0 else
-      sMul price (sDiv (AlgScalar.ofNat (pairRoom p s (if issued then i else j)))
-        (AlgScalar.ofNat d)))) s0
-  sDiv total (AlgScalar.ofNat (max 1 R))
-
 /-- Uniform price of rounding both endpoints, per speaker-second.
 For k base blocks and n reports, (k+n)² ≥ 4kn. -/
 def timerRoundingCap (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
@@ -843,23 +787,6 @@ This price concerns a binary choice. The magnitude of the forecast
 itself still has the larger error reported by `timerRounding`. -/
 def timerDecisionRounding (gain error : K) : K :=
   sMax s0 (sSub error (AlgScalar.abs gain))
-
-/-- Price uncertainty at the earlier test of a large rise or fall.
-The alternatives here are the previous grid point and the unrestricted
-proposal, before capping or limiting descent. Reuse the timer's one-sided
-pair budget with those two level lists. The gain and fee are group totals.
-Return the signed margin, adverse change and possible regret per speaker.
-An initial or smooth proposal bypasses this comparison. -/
-def jumpPairRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (old st : AlgState H R K) (best : Fin R → K) (gain : K) : K × K × K :=
-  if isLargeStep p old.levels best then
-    let levels := fun f : Fin R → K => (List.finRange R).map fun r => (r, f r)
-    let fee := jumpThreshold cfg p old.levels best
-    let margin := sDiv (sSub gain fee) (AlgScalar.ofNat (max 1 R))
-    let holding := { st with levels := levels (previousGrid p old.levels) }
-    let room := timerPairSide cfg p old holding (levels best) (AlgScalar.lt fee gain)
-    (margin, room, timerDecisionRounding margin room)
-  else (s0, s0, s0)
 
 /-- Only predicted disadvantages support retaining the issued action.
 Bound confidence by the price of a full second of missed outputs. -/
@@ -907,8 +834,7 @@ def openingLimitAt (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal target
   let L := gridPoint g p.knobs.maxLat j
   let slope := openingSlope cfg p renewal target L
   if AlgScalar.lt s0 slope then
-    let pen := sAdd (sMul p.weights.missed cfg.rate)
-      (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+    let pen := forecastMissPrice cfg p
     let mass := (List.finRange R).foldl (fun a r =>
       sAdd a (sSub ((rows r).getD j s1) ((rows r).getD g s1))) s0
     sAdd (sMul (AlgScalar.ofNat R) L) (sDiv (sMul pen mass) slope)
@@ -958,14 +884,13 @@ def timerDiscrepancy [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams 
 /-- Upper bound on the prior contribution in objective units for one speaker. -/
 def priorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r : Fin R) (st : AlgSpeakerStats K) : K :=
-  let pen := sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let pen := forecastMissPrice cfg p
   sMul pen (forecastShare cfg p r st)
 
 /-- Price of a unit change in the delivery distribution at a timer.
 The two deadlines partition time into three bins. A change of total
-variation δ on these bins costs at most δ times this price. Reports,
-paired counts, and the two commands are held fixed in this comparison. -/
+variation δ on these bins costs at most δ times this price. Reports
+and the two commands are held fixed in this comparison. -/
 def timerForecastScale [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
   let total := (List.finRange R).foldl (fun acc r =>
@@ -1014,13 +939,11 @@ the timing credit on predicted misses. No new bin earns no reduction. -/
 def retainedDelivery (cfg : AlgConfig H R K) (p : DerivedParams K)
     (row : List K) (raw retained : K) : K :=
   let idx := gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat
-  let penalty := sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let penalty := forecastMissPrice cfg p
   sMul penalty (sSub (row.getD (idx raw) s1) (row.getD (idx retained) s1))
 
-/-- Positive part of the change in relative prices. A nonlinear run price
-is applied after pooling reports and the prior, so the two endpoints
-must be compared after pricing. -/
+/-- Positive part of the change in relative prices. Compare
+the two endpoints after applying the delay-dependent coverage credit. -/
 def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K)
     (reported forecast : List K) (i j : Nat) : K :=
   let raw := sSub (reported.getD i s1) (reported.getD j s1)
@@ -1031,8 +954,7 @@ def intervalCharge (cfg : AlgConfig H R K) (p : DerivedParams K)
 reads four survival probabilities and never evaluates either level score. -/
 def intervalMovement (cfg : AlgConfig H R K) (p : DerivedParams K)
     (before after : List K) (i j : Nat) : K :=
-  let pen := sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+  let pen := forecastMissPrice cfg p
   let gap := fun t : List K => sSub (t.getD i s1) (t.getD j s1)
   sMul pen (sSub (gap after) (gap before))
 

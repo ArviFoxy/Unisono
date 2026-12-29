@@ -25,14 +25,13 @@ structure EvalDep (K : Type) where
   speakerLead : K
   lookahead : Nat
 
-/-- All six objective weights (always symbolic/parametric, never hardcoded). -/
+/-- All five objective weights (always symbolic/parametric, never hardcoded). -/
 structure EvalWeights (K : Type) where
   sync : K
   latency : K
   tracking : K
   roughness : K
   missed : K
-  discontinuities : K
 
 /-- Forecast inputs. -/
 structure EvalKnobs (K : Type) where
@@ -45,14 +44,13 @@ structure EvalKnobs (K : Type) where
   /-- Derived from the two wire budgets and the handover span. -/
   immediateCopy : Bool
 
-/-- Per-objective cost breakdown across all 6 canonical `Objectives.lean` components. -/
+/-- Per-objective cost breakdown across all five canonical `Objectives.lean` components. -/
 structure CostVec (K : Type) where
   sync : K
   latency : K
   tracking : K
   roughness : K
   missed : K
-  discontinuities : K
 
 section Calculations
 
@@ -108,23 +106,7 @@ def clockAdvanceDelay (step s usable distance capture : K) (out : Nat → K) (j 
   let back := sSub (out (j - whole)) (sMul step (sSub span (AlgScalar.ofNat whole)))
   sMax (advanceDelay step s usable distance capture) (sSub back capture)
 
-/-- Fraction of the minimum step s that the break weight can pay for
-in units of the missed-sample price. Never divide by a zero price. -/
-def breakFraction (s missed breaks : K) : K :=
-  if AlgScalar.lt s0 missed then sMin s1 (sDiv (sDiv breaks missed) s) else s0
-
-/-- One missed sample plus a break can interrupt 1+s frames of progress.
-If the break pays for e frames, this costs 1+e units. -/
-def interruptionLoss (s e : K) : K :=
-  sDiv (sAdd s1 s) (sAdd s1 e)
-
-/-- In addition to the forced outputs, the player owes at least
-extra misses. Only price the part of the deficit beyond those misses. -/
-def pricedShortage (fraction : K) (forced extra : Nat) (deficit : K) : K :=
-  sAdd (AlgScalar.ofNat (forced + extra))
-    (sMul fraction (sMax s0 (sSub deficit (AlgScalar.ofNat extra))))
-
-/-- Limit the price gradient so an interruption can pay for all earlier
+/-- Limit the price gradient so a miss can pay for all earlier
 frames to which its position is relevant. -/
 def advanceSlope (step s span budget loss : K) : K :=
   sDiv (sMul budget s) (sMul (sMul loss step) span)
@@ -169,12 +151,6 @@ also fit within this allowance. -/
 def crossingLoss (s : K) : K :=
   sAdd s1 (sAdd s s)
 
-/-- A first mute after playback incurs both one miss and one break.
-Their combined price can cover both adjacent steps and the fractional
-frame. An interior mute still has to pay for one step. -/
-def crossingUnitLoss (s credit : K) : K :=
-  sMax s (sDiv (crossingLoss s) (sAdd s1 credit))
-
 /-- K output samples span K - 1 steps. The final fractional frame
 and any excess of source frames over required progress are unpriced. -/
 def crossingDeficit (s frames samples : K) : K :=
@@ -206,19 +182,6 @@ def shortageCount (s : K) (n samples adjacent : Nat) : Nat :=
   if AlgScalar.lt excess s0 then 0
   else AlgScalar.floorNat (sDiv excess (sAdd s1 s)) + 1
 
-/-- Minimum progress still unpaid before the first possible use of
-frame n. There are K-1 steps. Each forced silence already pays for
-one step. Count only those in this same prefix. -/
-def restartDeficit (s : K) (n samples forced : Nat) : K :=
-  sMax s0 (sSub (sMul s (sSub (sSub (AlgScalar.ofNat samples) s1)
-    (AlgScalar.ofNat forced))) (AlgScalar.ofNat n))
-
-/-- One missed sample can pay for one unit of lost progress. A break
-can pay for the minimum step s > 0, even if the restart replays audio.
-Price the deficit at the cheaper of these two rates. -/
-def restartPrice (missed breaks s deficit : K) : K :=
-  sMul (sMin missed (sDiv breaks s)) deficit
-
 /-- First source position whose lookahead ends in block b or later. -/
 def lookaheadStart (bs la b : Nat) : Nat := b * bs - (la - 1)
 
@@ -232,7 +195,7 @@ crossing before spending the remainder on future deadlines. -/
 def advanceBudgetAfterHoles (unitLoss cost z : K) : K :=
   sSub cost (sMul z unitLoss)
 
-/-- Grid for the offline interruption budget, including both endpoints. -/
+/-- Grid for the offline miss budget, including both endpoints. -/
 def advanceBudgetAt (available : K) (parts i : Nat) : K :=
   sMul available (sDiv (AlgScalar.ofNat i) (AlgScalar.ofNat (max 1 parts)))
 
@@ -242,24 +205,22 @@ def cappedAdvanceValue (cost forced early deficit z budget total : K) : K :=
   sAdd (forcedPrice cost budget forced early) (sMax s0 (sSub total (sMul z deficit)))
 
 def CostVec.weightedSum (w : EvalWeights K) (c : CostVec K) : K :=
-  sAdd (sAdd (sAdd (sAdd (sAdd
+  sAdd (sAdd (sAdd (sAdd
     (sMul w.sync c.sync)
     (sMul w.latency c.latency))
     (sMul w.tracking c.tracking))
     (sMul w.roughness c.roughness))
-    (sMul w.missed c.missed))
-    (sMul w.discontinuities c.discontinuities)
+    (sMul w.missed c.missed)
 
 def CostVec.add (a b : CostVec K) : CostVec K :=
   ⟨sAdd a.sync b.sync, sAdd a.latency b.latency, sAdd a.tracking b.tracking,
-   sAdd a.roughness b.roughness, sAdd a.missed b.missed,
-   sAdd a.discontinuities b.discontinuities⟩
+   sAdd a.roughness b.roughness, sAdd a.missed b.missed⟩
 
 def CostVec.scale (s : K) (a : CostVec K) : CostVec K :=
   ⟨sMul s a.sync, sMul s a.latency, sMul s a.tracking,
-   sMul s a.roughness, sMul s a.missed, sMul s a.discontinuities⟩
+   sMul s a.roughness, sMul s a.missed⟩
 
-def CostVec.zero : CostVec K := ⟨s0, s0, s0, s0, s0, s0⟩
+def CostVec.zero : CostVec K := ⟨s0, s0, s0, s0, s0⟩
 
 /-- Exact `Silence` lower bound `c.missed * rate * exp (-maxClockLogRate)`. -/
 def silenceCost (dep : EvalDep K) (w : EvalWeights K) : K :=

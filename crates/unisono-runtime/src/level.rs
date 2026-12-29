@@ -11,33 +11,30 @@
 //!
 //! # Per-Window Cost Model
 //!
-//! At playout latency `l`, a window with group need `y` following a previous
-//! window with group need `p` incurs cost:
+//! At latency `l`, frames captured later within a pause wait less. Approximate
+//! the missed duration by clipping the excess need to the window duration.
 //!
 //! ```text
-//! c(l; p, y) = w_gap * 1[p <= l < y] + w_miss * min((y - l)+, D).
+//! c(l; y) = w_miss * min((y - l)+, D).
 //! ```
 //!
-//! The first term charges a discontinuity whenever a gap opens (`y > l` after
-//! `p <= l`). The second term approximates missed duration: frames captured
-//! later within a pause wait less, so a window with `y > l` misses roughly
-//! `min(y - l, D)` seconds. The expected steady-state cost rate per second is:
+//! The expected steady-state cost per second is
 //!
 //! ```text
-//! J(l) = w_lat * l + w_tgt * (l - L0)^2 + E[c(l; p, y)] / D,
+//! J(l) = w_lat * l + w_tgt * (l - L0)^2 + E[c(l; y)] / D,
 //! ```
 //!
-//! where `L0` is the target latency and `w_lat`, `w_tgt`, `w_gap`, `w_miss`
+//! where `L0` is the target latency and `w_lat`, `w_tgt`, `w_miss`
 //! are the objective weights.
 //!
 //! # Exchangeable Tail Prediction
 //!
-//! Given `m` observed windows, under exchangeability the next window exceeds
-//! the running maximum `M` with probability `1 / (m + 1)` and otherwise draws
-//! uniformly from the observed empirical pairs `(p, y)`:
+//! With `m` observed windows the predictor assigns probability `1 / (m + 1)`
+//! to a new maximum, motivated by exchangeable continuous observations.
+//! It spreads the remaining probability uniformly over observed needs.
 //!
 //! ```text
-//! E[c(l; p, y)] = (c_tail(l) + sum_{observed} c(l; p, y)) / (m + 1).
+//! E[c(l; y)] = (c_tail(l) + sum_{observed} c(l; y)) / (m + 1).
 //! ```
 //!
 //! Early in a session (small `m`), the `1 / (m + 1)` tail probability keeps
@@ -50,9 +47,9 @@
 //!
 //! Candidate latencies are integer nanoseconds in `[0, max_level]`. `J(l)` is
 //! piecewise smooth with breakpoints only at observed needs `y` and `y - D`.
-//! On each interval between adjacent breakpoints, `J(l)` is convex and its
-//! minimum lies at an endpoint or at the unique zero-crossing of its
-//! derivative (found by bisection).
+//! On each interval check both ends and any interior minimum. Bisection
+//! locates the increasing zero crossing of the derivative, including in
+//! the interval just below the largest need where `J` may be nonconvex.
 //!
 //! # Hysteresis (Move Rule)
 //!
@@ -82,9 +79,6 @@ use crate::InvalidSettings;
 /// are valid on the wire.
 pub const MAX_SLOPE: i32 = 999_999_999;
 
-/// Shipped default gap cost, in seconds of a millisecond of latency.
-pub const SHIPPED_GAP_COST: f64 = 600.0;
-
 /// Shipped default missed-audio cost, in seconds per millisecond missed.
 pub const SHIPPED_MISSED_COST_S: f64 = 60.0;
 
@@ -111,8 +105,6 @@ pub struct Weights {
     /// The cost per second of each square second that the level is away
     /// from the one aimed at.
     pub off_target: f64,
-    /// The cost of one gap of the group.
-    pub gap: f64,
     /// The cost per second of missing every frame; a fraction of the frames
     /// missed costs that fraction of it.
     pub missed: f64,
@@ -143,11 +135,6 @@ impl Weights {
         if !valid_weight(self.off_target) {
             return Err(InvalidSettings::new(
                 "off-target weight must be finite and non-negative",
-            ));
-        }
-        if !valid_weight(self.gap) {
-            return Err(InvalidSettings::new(
-                "gap weight must be finite and non-negative",
             ));
         }
         if !valid_weight(self.missed) {
@@ -188,7 +175,6 @@ impl Choice {
         Choice::shipped_with_costs(
             rate,
             window,
-            SHIPPED_GAP_COST,
             SHIPPED_MISSED_COST_S,
             SHIPPED_MOVE_COST,
             SHIPPED_SLOPE_US,
@@ -206,7 +192,6 @@ impl Choice {
     pub fn shipped_with_costs(
         rate: u32,
         window: u32,
-        gap: f64,
         missed_s: f64,
         moving: f64,
         slope_us: i32,
@@ -231,7 +216,6 @@ impl Choice {
                 latency: 1_000.0,
                 target: 0,
                 off_target: 0.0,
-                gap,
                 missed: missed_s * 1_000.0,
                 moving,
             },
@@ -312,18 +296,6 @@ fn nanoseconds(seconds: f64) -> i64 {
     (seconds * 1e9).round() as i64
 }
 
-/// Where a level lies against the largest need that was seen, which decides
-/// what a stretch that needs more than all seen is expected to cost there.
-#[derive(Clone, Copy)]
-enum Range {
-    /// More than a stretch below it: such a stretch is missed whole.
-    FarBelow,
-    /// Below it by less than a stretch.
-    Below,
-    /// Above it.
-    Above,
-}
-
 /// The probability that a need exceeds `level`, for a need that is larger
 /// than `largest`, the largest that was seen.
 fn exceeds_beyond(level: f64, largest: f64) -> f64 {
@@ -371,8 +343,6 @@ pub struct Chooser {
     // Room for the evidence, made once so that a choice allocates nothing.
     sorted: Vec<f64>,
     sums: Vec<f64>,
-    starts: Vec<f64>,
-    ends: Vec<f64>,
     points: Vec<i64>,
     checks: Checks,
     /// The newest stretch that was held against those before it.
@@ -397,8 +367,6 @@ impl Chooser {
             kept: vec![None; history],
             sorted: Vec::with_capacity(history),
             sums: Vec::with_capacity(history + 1),
-            starts: Vec::with_capacity(history),
-            ends: Vec::with_capacity(history),
             points: Vec::with_capacity(2 * history + 2),
             checks: Checks::default(),
             checked: None,
@@ -560,32 +528,18 @@ impl Chooser {
     /// there are none.
     fn gather(&mut self) -> Option<Evidence<'_>> {
         self.sorted.clear();
-        self.starts.clear();
-        self.ends.clear();
         let length = self.kept.len() as u64;
         let last = self.newest.checked_sub(RECENT as u64)?;
         let first = self.newest.saturating_sub(length - 1);
-        // The need before a stretch that is not known counts as none.
-        let mut before = f64::NEG_INFINITY;
         for stretch in first..=last {
-            let need = self.need(stretch);
-            if let Some(need) = need {
+            if let Some(need) = self.need(stretch) {
                 self.sorted.push(need);
-                // A level in `[before, need)` is exceeded from this stretch
-                // on and not in the one before: a gap starts.
-                if need > before {
-                    self.starts.push(before);
-                    self.ends.push(need);
-                }
             }
-            before = need.unwrap_or(f64::NEG_INFINITY);
         }
         if self.sorted.is_empty() {
             return None;
         }
         self.sorted.sort_unstable_by(f64::total_cmp);
-        self.starts.sort_unstable_by(f64::total_cmp);
-        self.ends.sort_unstable_by(f64::total_cmp);
         self.sums.clear();
         self.sums.push(0.0);
         let mut sum = 0.0;
@@ -596,8 +550,6 @@ impl Chooser {
         Some(Evidence {
             sorted: &self.sorted,
             sums: &self.sums,
-            starts: &self.starts,
-            ends: &self.ends,
             points: &mut self.points,
             stretch: self.stretch,
         })
@@ -611,10 +563,6 @@ struct Evidence<'a> {
     sorted: &'a [f64],
     /// `sums[i]` is the sum of the `i` smallest needs.
     sums: &'a [f64],
-    /// The levels from which on, and up to which, a gap starts at a stretch:
-    /// each sorted on its own.
-    starts: &'a [f64],
-    ends: &'a [f64],
     /// Room for the levels at which the cost changes its form.
     points: &'a mut Vec<i64>,
     /// The length of a stretch, in seconds.
@@ -627,13 +575,6 @@ impl Evidence<'_> {
         self.sorted.len() as f64 * self.stretch
     }
 
-    /// The number of stretches seen at which a gap starts at `level`.
-    fn starts_at(&self, level: f64) -> f64 {
-        let started = self.starts.partition_point(|start| *start <= level);
-        let ended = self.ends.partition_point(|end| *end <= level);
-        started.saturating_sub(ended) as f64
-    }
-
     /// The time of the frames that the stretches seen miss at `level`, in
     /// seconds: `min(need - level, D)` for each stretch above the level.
     fn missed_at(&self, level: f64) -> f64 {
@@ -644,26 +585,17 @@ impl Evidence<'_> {
         partly + wholly
     }
 
-    /// The rate of gaps of the group per second, and the fraction of frames
-    /// it misses, that are expected at `level`: the means over the next
-    /// stretch, which is one of the stretches seen or, as likely as each of
-    /// them, one that needs more than all of them.
-    fn rates(&self, level: f64) -> (f64, f64) {
-        let weight = (self.sorted.len() as f64 + 1.0) * self.stretch;
-        let largest = self.sorted[self.sorted.len() - 1].max(0.0);
-        let gaps = self.starts_at(level) + exceeds_beyond(level, largest);
-        let missed = self.missed_at(level) + missed_beyond(level, self.stretch, largest);
-        (gaps / weight, missed / weight)
+    /// Predicted fraction missed across observed needs and one tail draw.
+    fn missed_fraction(&self, level: f64) -> f64 {
+        let time = (self.sorted.len() as f64 + 1.0) * self.stretch;
+        (self.missed_at(level) + missed_beyond(level, self.stretch, self.largest())) / time
     }
 
     /// The cost per second that holding `level` is expected to have.
     fn cost(&self, level: f64, weights: &Weights) -> f64 {
-        let (gaps, missed) = self.rates(level);
+        let missed = self.missed_fraction(level);
         let off = level - seconds(weights.target);
-        weights.latency * level
-            + weights.off_target * off * off
-            + weights.gap * gaps
-            + weights.missed * missed
+        weights.latency * level + weights.off_target * off * off + weights.missed * missed
     }
 
     /// The largest need that was seen, or zero if all were below it.
@@ -673,26 +605,17 @@ impl Evidence<'_> {
 
     /// The derivative of the expected cost by the level, at `level`, between
     /// two neighbouring levels at which the cost changes its form: where
-    /// `partly` of the stretches seen are missed in part, and the level lies
-    /// in `range`.
-    fn slope(&self, level: f64, partly: f64, range: Range, weights: &Weights) -> f64 {
+    /// `partly` of the observed stretches are missed in part.
+    fn slope(&self, level: f64, partly: f64, weights: &Weights) -> f64 {
         let weight = (self.sorted.len() as f64 + 1.0) * self.stretch;
-        let scale = PRIOR_SCALE + self.largest();
-        let near = PRIOR_SCALE + level;
-        let far = near + self.stretch;
-        // The derivatives of `exceeds_beyond` and of `missed_beyond`.
-        let (gaps, missed) = match range {
-            Range::FarBelow => (0.0, 0.0),
-            Range::Below => (0.0, (scale / far).powi(2) - 1.0),
-            Range::Above => (
-                -2.0 * scale * scale / (near * near * near),
-                (scale / far).powi(2) - (scale / near).powi(2),
-            ),
-        };
+        // The derivative of the tail integral is the difference of the
+        // exceedance probabilities at its moving endpoints.
+        let largest = self.largest();
+        let missed = exceeds_beyond(level + self.stretch, largest) - exceeds_beyond(level, largest);
         let off = level - seconds(weights.target);
         weights.latency
             + 2.0 * weights.off_target * off
-            + (weights.gap * gaps + weights.missed * (missed - partly)) / weight
+            + weights.missed * (missed - partly) / weight
     }
 
     /// The level strictly between `low` and `high` at which the expected
@@ -701,16 +624,9 @@ impl Evidence<'_> {
     fn turn(&self, low: f64, high: f64, weights: &Weights) -> Option<f64> {
         let middle = f64::midpoint(low, high);
         let largest = self.largest();
-        let range = if middle > largest {
-            Range::Above
-        } else if middle + self.stretch > largest {
-            Range::Below
-        } else {
-            Range::FarBelow
-        };
         let partly =
             (above(self.sorted, middle + self.stretch) - above(self.sorted, middle)) as f64;
-        let slope = |level: f64| self.slope(level, partly, range, weights);
+        let slope = |level: f64| self.slope(level, partly, weights);
         if slope(high) <= 0.0 {
             // The cost falls up to the upper level, or has no minimum
             // before it.
@@ -723,10 +639,7 @@ impl Evidence<'_> {
             // largest need it is the derivative that is convex, and it can
             // fall below zero and come back. It is least where the second
             // derivative is zero, which only a level aimed at allows.
-            let Range::Below = range else {
-                return None;
-            };
-            if weights.off_target <= 0.0 {
+            if middle >= largest || middle + self.stretch <= largest || weights.off_target <= 0.0 {
                 return None;
             }
             let weight = (self.sorted.len() as f64 + 1.0) * self.stretch;
@@ -811,15 +724,13 @@ mod tests {
 
     use super::{Choice, Chooser, Weights};
 
-    /// A millisecond of level costs one per second, a gap as much as a
-    /// millisecond of level held for ten minutes, and so do ten milliseconds
-    /// of frames missed in that time; a move costs as much as a millisecond
-    /// held for a minute.
+    /// Ten milliseconds of missed audio cost as much as a millisecond of
+    /// latency held for ten minutes, and a move costs as much as a
+    /// millisecond of latency held for one minute.
     const WEIGHTS: Weights = Weights {
         latency: 1_000.0,
         target: 0,
         off_target: 0.0,
-        gap: 600.0,
         missed: 60_000.0,
         moving: 60.0,
     };
@@ -866,19 +777,13 @@ mod tests {
     /// What `needs` cost at `level`, counted.
     fn counted_cost(needs: &[f64], level: f64, weights: &Weights) -> f64 {
         let time = needs.len() as f64 * 0.05;
-        let mut gaps = 0.0;
         let mut missed = 0.0;
-        let mut before = f64::NEG_INFINITY;
         for &need in needs {
             if need > level {
                 missed += (need - level).min(0.05);
-                if before <= level {
-                    gaps += 1.0;
-                }
             }
-            before = need;
         }
-        weights.latency * level + weights.gap * gaps / time + weights.missed * missed / time
+        weights.latency * level + weights.missed * missed / time
     }
 
     /// Hands `needs` to `chooser` as one receiver's reports on `timeline`,
@@ -918,19 +823,15 @@ mod tests {
     #[test]
     fn the_chosen_level_costs_about_as_little_as_the_best_held_level() {
         let mut numbers = Numbers(0x2545_f491_4f6c_dd1d);
-        // A gap costs as much as a millisecond of level held for one, ten
-        // and a hundred minutes, and the frames missed in proportion. With
-        // the first two, the chosen level costs at most a fifth more than
+        // Ten ms of missed audio cost as much as a millisecond of level
+        // held for one, ten and a hundred minutes. With the first two,
+        // the chosen level costs at most a fifth more than
         // the best level held, which only hindsight gives. With the third a
         // single large need in the evidence, or none, is no ground to expect
         // few of them, and the level is held higher than hindsight would:
         // at most twice the cost.
-        for (gap, bound) in [(60.0, 1.2), (600.0, 1.2), (6_000.0, 2.0)] {
-            let weights = Weights {
-                gap,
-                missed: gap * 100.0,
-                ..WEIGHTS
-            };
+        for (missed, bound) in [(6_000.0, 1.2), (60_000.0, 1.2), (600_000.0, 2.0)] {
+            let weights = Weights { missed, ..WEIGHTS };
             for every in [5.0, 30.0, 300.0] {
                 for minutes in [2usize, 10] {
                     let level = chosen(weights, &needs(&mut numbers, minutes * 1_200, every));
@@ -942,7 +843,7 @@ mod tests {
                     let cost = counted_cost(&fresh, level, &weights);
                     assert!(
                         cost <= best * bound,
-                        "a gap at {gap}, pauses every {every} s, {minutes} minutes seen: \
+                        "missed weight {missed}, pauses every {every} s, {minutes} minutes seen: \
                          level {level}, cost {cost}, best {best}"
                     );
                 }
@@ -953,18 +854,17 @@ mod tests {
     #[test]
     fn no_level_costs_less_than_the_one_found() {
         let mut numbers = Numbers(0x6a09_e667_f3bc_c908);
-        for (gap, target, off_target) in [
-            (60.0, 0, 0.0),
+        for (missed, target, off_target) in [
             (6_000.0, 0, 0.0),
-            (600.0, 30_000_000, 2e6),
-            (6.0, 60_000_000, 5e7),
-            (600.0, 40_000_000, 3e5),
+            (600_000.0, 0, 0.0),
+            (60_000.0, 30_000_000, 2e6),
+            (600.0, 60_000_000, 5e7),
+            (60_000.0, 40_000_000, 3e5),
         ] {
             let weights = Weights {
-                gap,
-                missed: gap * 100.0,
                 target,
                 off_target,
+                missed,
                 ..WEIGHTS
             };
             for (count, every) in [(40, 1.0), (300, 5.0), (300, 1e9), (1_200, 30.0)] {
@@ -1000,7 +900,7 @@ mod tests {
                 }
                 assert!(
                     cost <= least + 1e-9 * least.abs(),
-                    "a gap at {gap}, aimed at {target} with {off_target}, {count} stretches \
+                    "missed weight {missed}, aimed at {target} with {off_target}, {count} stretches \
                      with pauses every {every} s: level {level} costs {cost}, another {least}"
                 );
             }
@@ -1008,25 +908,22 @@ mod tests {
     }
 
     #[test]
-    fn a_level_just_below_a_need_joins_two_gaps() {
-        // Again and again a stretch that needs 50 ms, one that needs 30 ms
-        // and one that needs 40 ms, among stretches that need 5 ms. At
-        // 30 ms the second of them is played, and two gaps start; a
-        // nanosecond below, the three are one gap. Gaps are priced so that
-        // this is the least cost of all levels.
-        let pattern = [0.005, 0.05, 0.03, 0.04];
-        let seen: Vec<f64> = (0..2_000)
-            .map(|i| pattern.get(i % 20).copied().unwrap_or(0.005))
-            .collect();
+    fn the_same_needs_in_any_order_choose_the_same_level() {
+        // At 30 ms the middle stretch plays. Swapping it with the 50 ms
+        // stretch makes the two shortages adjacent. Either way, the best
+        // level is exactly the one that plays the 30 ms stretch.
         let weights = Weights {
-            gap: 5.0,
             missed: 400.0,
             moving: 0.0,
             ..WEIGHTS
         };
-        let level = chosen(weights, &seen);
-        assert!(level > 0.0299 && level < 0.0301, "{level}");
-        assert_eq!(super::nanoseconds(level) % 1_000, 999, "{level}");
+        for pattern in [[0.05, 0.03, 0.04], [0.03, 0.05, 0.04]] {
+            let seen: Vec<f64> = (0..2_000)
+                .map(|i| pattern.get(i % 20).copied().unwrap_or(0.005))
+                .collect();
+            let level = chosen(weights, &seen);
+            assert_eq!(super::nanoseconds(level), 30_000_000);
+        }
     }
 
     #[test]
@@ -1076,21 +973,20 @@ mod tests {
 
     #[test]
     fn little_evidence_holds_the_level_higher_than_much_of_the_same_kind() {
-        let mut numbers = Numbers(0x0123_4567_89ab_cdef);
-        let quiet = needs(&mut numbers, 12_000, 1e9);
-        // Without a cost of moving, the level is the best one for what was
-        // seen: after five seconds, after a minute and after ten.
+        // Keep the observed needs identical so only the probability of
+        // exceeding them changes as the evidence grows.
+        let quiet = vec![0.003; 12_000];
         let weights = Weights {
             moving: 0.0,
             ..WEIGHTS
         };
         let few = chosen(weights, &quiet[..100]);
-        let more = chosen(weights, &quiet[..1_200]);
+        let more = chosen(weights, &quiet[..300]);
         let many = chosen(weights, &quiet);
         assert!(few > more && more > many, "{few} {more} {many}");
-        // The needs are all below 7 ms. After five seconds a larger need is
-        // expected about once in five seconds, and the level is twice that.
-        assert!(few > 0.014 && many < 0.008, "{few} {many}");
+        // With ten minutes of identical reports the tail no longer
+        // justifies holding any extra latency.
+        assert_eq!(super::nanoseconds(many), 3_000_000);
     }
 
     #[test]
@@ -1137,7 +1033,7 @@ mod tests {
         );
         assert!(
             Weights {
-                gap: -1.0,
+                missed: -1.0,
                 ..WEIGHTS
             }
             .validate()

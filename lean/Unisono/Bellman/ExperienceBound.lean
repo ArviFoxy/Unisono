@@ -91,7 +91,7 @@ theorem number_eq {p : UnifiedSpace H R} (ha : active dep la c hk j p) :
 
 variable (L : ℝ≥0) (n : ℕ) (e : ℝ≥0) (ref : Replay dep la c kn)
 
-/-- Use the signed difference of all six prices. Unrequested epochs
+/-- Use the signed difference of all five prices. Unrequested epochs
 give zero on the same world and remain fully charged to transfer. -/
 def label (p : UnifiedSpace H R) : ℝ :=
   if active dep la c hk j p then

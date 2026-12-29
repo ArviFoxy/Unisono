@@ -88,11 +88,10 @@ def estimated (h : 0 < p.knobs.maxLat) : Survival where
   decreasing := fun _ _ hij => div_le_div_of_nonneg_right
     (modelMissRisk_antitone cfg p edges r s h hij) (share_bounds cfg p r s).1.le
 
-/-- Replace just the model estimate. Linked observations are unchanged. -/
+/-- Replace just the model estimate. Keep the observed histogram fixed. -/
 def correctedEntry (y : Survival) (j : ℕ) : ℝ :=
   let seen := speakerEmpProbAt (forecastBlocks cfg p r s.total) s j
-  entryFactor (gridShare cfg p t j) (breakPriceShare cfg p)
-    (seen + priorShare cfg p r s * y.late j) (linkedShare cfg p r s j)
+  (seen + priorShare cfg p r s * y.late j) * gridShare cfg p t j
 
 private theorem entry_eq (h : 0 < p.knobs.maxLat) {i : ℕ} (hi : i ≤ max 1 p.knobs.latGrid) :
     (speakerMissFactor cfg p edges t r s).getD i 1 =
@@ -106,12 +105,11 @@ omit [TimingSupport pop] in
 private theorem one_side (x y : Survival) (i : ℕ) :
     correctedEntry cfg p t r s x i - correctedEntry cfg p t r s y i ≤
       max 0 (priorShare cfg p r s * (x.late i - y.late i)) := by
-  refine entryFactor_sub_bound (missPriceShare_bounds cfg p t _).1
-    (breakPriceShare_bounds cfg p).1 (missPriceShare_sum cfg p t _) (le_max_left ..) ?_ ?_
-  · rw [add_sub_add_left_eq_sub, ← mul_sub]
-    exact le_max_right ..
-  rw [sub_sub_sub_cancel_right, add_sub_add_left_eq_sub, ← mul_sub]
-  exact le_max_right ..
+  have hb : gridShare cfg p t i ∈ Set.Icc (0 : ℝ) 1 := missPriceShare_bounds ..
+  unfold correctedEntry
+  rw [← sub_mul, add_sub_add_left_eq_sub, ← mul_sub]
+  exact (mul_le_mul_of_nonneg_right (le_max_right _ _) hb.1).trans
+    (mul_le_of_le_one_right (le_max_left ..) hb.2)
 
 omit [TimingSupport pop] in
 private theorem price_two (x y : Survival) (i j : ℕ) :

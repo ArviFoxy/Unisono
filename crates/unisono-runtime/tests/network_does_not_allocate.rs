@@ -103,7 +103,6 @@ fn sender_network_turn_allocates_nothing_with_chooser_gaps_and_multiple_receiver
             latency: 1_000.0,
             target: 0,
             off_target: 0.0,
-            gap: 600.0,
             missed: 60_000.0,
             moving: 60.0,
         },

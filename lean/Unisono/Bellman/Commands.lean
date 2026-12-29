@@ -1,16 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Availability
-import Unisono.Bellman.Refresh
 
 /-!
 # Predicting the receiver's service cost from its local commands
 
 Predict the next proposed mute separately after play and after silence.
-Only the former incurs a new interruption. A late device callback
-can erase a play. Its effect can be reconstructed from the commands
-at and next to the late slots. The prediction itself sees only past
-commands. No accuracy hypothesis on the sender is required.
+The prediction uses only past commands. Reconcile requested silence
+with actual device lateness on the same slot, without assuming that
+the two events are independent.
 -/
 
 @[expose] public noncomputable section
@@ -36,8 +34,8 @@ def history : ℕ → CommandRisk ℝ
   | 0 => .init
   | k+1 => (history k).observe mass (x k) (!x (k+1))
 
-def forecast (m d : ℝ) (K : ℕ) : ℝ :=
-  ∑ k ∈ range K, (history mass x k).price m d (x k)
+def forecast (m : ℝ) (K : ℕ) : ℝ :=
+  ∑ k ∈ range K, (history mass x k).price m (x k)
 
 theorem update_mem {p y : ℝ} (hp : p ∈ Set.Icc (0 : ℝ) 1)
     (hy : y ∈ Set.Icc (0 : ℝ) 1) :
@@ -68,12 +66,12 @@ theorem history_mem (k : ℕ) :
       rw [Nat.cast_add,Nat.cast_one]
       exact update_mem mass ih.1 hy
 
-private def potential (m d : ℝ) (q : CommandRisk ℝ) : ℝ :=
-  (mass + 1 : ℝ) * ((m+d) * q.afterPlay + m * (q.afterMute - 1))
+private def potential (m : ℝ) (q : CommandRisk ℝ) : ℝ :=
+  (mass + 1 : ℝ) * (m * q.afterPlay + m * (q.afterMute - 1))
 
-private theorem step_price (q : CommandRisk ℝ) (m d : ℝ) (a b : Bool) :
-    Gap.charge m d a b - q.price m d a =
-      potential mass m d (q.observe mass a (!b)) - potential mass m d q := by
+private theorem step_price (q : CommandRisk ℝ) (m : ℝ) (a b : Bool) :
+    Gap.charge m b - q.price m a =
+      potential mass m (q.observe mass a (!b)) - potential mass m q := by
   have he : (mass+1 : ℝ) ≠ 0 := by positivity
   have hcast : (AlgScalar.ofNat (mass+1) : ℝ) = (mass : ℝ)+1 := by
     change ((↑(mass+1 : ℕ)) : ℝ) = _
@@ -89,31 +87,31 @@ private theorem step_price (q : CommandRisk ℝ) (m d : ℝ) (a b : Bool) :
 
 /-- Exact discrepancy for any sequence of commands. No hypothesis of
 independent transitions, stationarity or successful clock admission. -/
-theorem balance (m d : ℝ) (K : ℕ) :
-    Gap.paid m d K x - forecast mass x m d K =
-      (mass + 1 : ℝ) * ((m+d) * (history mass x K).afterPlay +
+theorem balance (m : ℝ) (K : ℕ) :
+    Gap.paid m K x - forecast mass x m K =
+      (mass + 1 : ℝ) * (m * (history mass x K).afterPlay +
         m * ((history mass x K).afterMute - 1)) := by
-  let v k := potential mass m d (history mass x k)
-  have h (k : ℕ) : Gap.charge m d (x k) (x (k+1)) -
-      (history mass x k).price m d (x k) = v (k+1) - v k :=
-    step_price mass _ m d _ _
+  let v k := potential mass m (history mass x k)
+  have h (k : ℕ) : Gap.charge m (x (k+1)) -
+      (history mass x k).price m (x k) = v (k+1) - v k :=
+    step_price mass _ m _ _
   rw [Gap.paid, forecast, ← sum_sub_distrib,sum_congr (s₁ := range K) rfl (fun k _ => h k),
     sum_range_sub,show v 0 = 0 by change _ * (_ * (0 : ℝ) + _ * (1-1)) = _; ring,sub_zero]
   rfl
 
 /-- The signed error stays between two fixed reserves at *every*
 prefix, without a separate charge for restarts or regime changes. -/
-theorem bounds {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d) (K : ℕ) :
-    Gap.paid m d K x - forecast mass x m d K ∈
-      Set.Icc (-((mass+1 : ℝ)*m)) (commandReserve m d mass) := by
+theorem bounds {m : ℝ} (hm : 0 ≤ m) (K : ℕ) :
+    Gap.paid m K x - forecast mass x m K ∈
+      Set.Icc (-((mass+1 : ℝ)*m)) (commandReserve m mass) := by
   obtain ⟨hp,hs⟩ := history_mem mass x K
   rw [balance]
-  change _ ∈ Set.Icc _ ((↑(mass+1 : ℕ) : ℝ) * (m+d))
+  change _ ∈ Set.Icc _ ((↑(mass+1 : ℕ) : ℝ) * m)
   rw [Nat.cast_add,Nat.cast_one,← mul_neg]
   have h : 0 ≤ (mass+1 : ℝ) := by positivity
   refine ⟨mul_le_mul_of_nonneg_left ?_ h,mul_le_mul_of_nonneg_left ?_ h⟩
-  · linarith only [mul_nonneg (add_nonneg hm hd) hp.1,mul_nonneg hm hs.1]
-  · exact add_le_of_le_of_nonpos (mul_le_of_le_one_right (add_nonneg hm hd) hp.2)
+  · linarith only [mul_nonneg hm hp.1,mul_nonneg hm hs.1]
+  · exact add_le_of_le_of_nonpos (mul_le_of_le_one_right hm hp.2)
       (mul_nonpos_of_nonneg_of_nonpos hm (sub_nonpos.mpr hs.2))
 
 /-- Commanded silence is the binary outcome. Compare a sequence of
@@ -206,7 +204,8 @@ private theorem factor_price {a d z l : ℝ} (hl : 1 ≤ l)
   linarith only [hc, mul_le_mul_of_nonneg_left hd hp.le]
 
 /-- Persistence pays exactly once per change of the command bit.
-The online premium per change tends to zero with history mass. -/
+The bound on the extra prediction error per change tends to zero
+as the history mass increases. -/
 theorem score_le_changes (K : ℕ) :
     score x (history mass x) K ≤ (commandScoreFactor mass : ℝ) *
       score x (fun _ => .init) K := by
@@ -308,50 +307,38 @@ theorem score_le (b : ℕ → CommandRisk ℝ)
 
 /-- Translate disagreement into the error in the exact weighted
 quantity that enters commandService. -/
-theorem price_disagreement {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
-    (b : ℕ → CommandRisk ℝ) (K : ℕ) :
+theorem price_disagreement (m : ℝ) (b : ℕ → CommandRisk ℝ) (K : ℕ) :
     let q := history mass x
-    (∑ k ∈ range K, ((q k).price m d (x k) - (b k).price m d (x k))^2) ≤
-      (m+d)^2 * disagreement x q b K := by
+    (∑ k ∈ range K, ((q k).price m (x k) - (b k).price m (x k))^2) =
+      m^2 * disagreement x q b K := by
   intro q
   rw [disagreement,mul_sum]
-  refine sum_le_sum fun k _ => ?_
-  let w := if x k then m+d else m
-  change (w * (q k).read (x k) - w * (b k).read (x k))^2 ≤ _
+  refine sum_congr rfl fun k _ => ?_
+  change (m * (q k).read (x k) - m * (b k).read (x k))^2 = _
   rw [← mul_sub,mul_pow]
-  refine mul_le_mul_of_nonneg_right ?_ (sq_nonneg _)
-  unfold w
-  split
-  · exact le_rfl
-  · exact pow_le_pow_left₀ hm (le_add_of_nonneg_right hd) _
 
 end CommandRisk
 
 namespace Gap
 
-/-- Only adjacent command pairs touching a late slot contribute.
-The previous state is muted at the beginning of a scoring prefix. -/
-def refund (m d : ℝ) (x y : ℕ → Bool) (K : ℕ) : ℝ :=
-  ∑ k ∈ range K, callbackRefund m d (x k) (x (k+1)) (y k) (y (k+1))
+/-- Count a withheld command at an already late slot only once. -/
+def refund (m : ℝ) (x y : ℕ → Bool) (K : ℕ) : ℝ :=
+  ∑ k ∈ range K, if !x (k+1) && !y (k+1) then m else 0
 
-private theorem refund_step (m d : ℝ) (a b u v : Bool) :
-    charge m d a b + charge m d u v - callbackRefund m d a b u v =
-      charge m d (a && u) (b && v) := by
-  have ha (x y : ℝ) : sAdd x y = x + y := rfl
-  have hz : (s0 : ℝ) = 0 := rfl
-  cases a <;> cases b <;> cases u <;> cases v <;>
-    simp only [charge, callbackRefund, ha, hz, Bool.not_true, Bool.not_false, Bool.false_and,
-      Bool.true_and, Bool.true_or, Bool.false_or, Bool.false_eq_true, ↓reduceIte] <;> ring
-
-/-- The command predictor needs no independence between late callbacks
-and the decisions that would have played there. Reconcile a late request
-at both ends, even if it hides many commanded interruptions. -/
-theorem mask_price (m d : ℝ) (x y : ℕ → Bool) (K : ℕ) :
-    paid m d K x + paid m d K y - refund m d x y K =
-      paid m d K (fun k => x k && y k) := by
+theorem mask_price (m : ℝ) (x y : ℕ → Bool) (K : ℕ) :
+    paid m K x + paid m K y - refund m x y K =
+      paid m K (fun k => x k && y k) := by
   unfold paid refund
   rw [← sum_add_distrib, ← sum_sub_distrib]
-  exact sum_congr rfl fun k _ => refund_step _ _ _ _ _ _
+  refine sum_congr rfl fun k _ => ?_
+  cases hx : x (k+1) <;> cases hy : y (k+1) <;> simp [charge,hx,hy]
+
+theorem paid_eq (m : ℝ) (z : ℕ → Bool) (K : ℕ) {x : ℕ → Bool}
+    (h : ∀ k, x (k+1) = !z k) : paid m K x = optimum m z K := by
+  rw [optimum,occurrences,mul_sum]
+  refine sum_congr rfl fun k _ => ?_
+  rw [h k]
+  cases z k <;> simp [charge]
 
 end Gap
 
@@ -441,158 +428,43 @@ theorem commandState_played (p : UnifiedSpace H R) (r : Fin R) :
   · simp only [ht,↓reduceIte,decide_eq_true (le_of_not_gt ht),Bool.not_true,Bool.and_false,
       Option.isSome_none]
 
-/-- The carry bit at a callback boundary is the last command of the
-preceding block, even when that command missed its physical deadline.
-There is no new run charge just for crossing the boundary. -/
-theorem command_starts_per_callback (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) :
-    let B := (AlgConfig.ofDeployment dep).outBlock r
-    let x := commandState dep la c hk p r
-    ∑ k ∈ range B, commandStart x (b*B+k) ≤
-      commandStartCapacity (c.missed : ℝ) c.discontinuities B := by
-  intro B x
-  let w := W p
-  let d := w.speaker r
-  let h := dep.host r
-  let cfg := AlgConfig.ofDeployment dep
-  let tp := tightParamsOfDeployment dep la c kn
-  let n := requestStep dep la c hk p r
-  let st i := tightHostStateAt dep la c kn w la h (n i)
-  let prev i := assocGet (st i).lastPlayed r none
-  have hB : 0 < B := by unfold B; rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hreq (i) : ((S).states w la (n i)).askedNext r = i ∧
-      earliest (((S).states w la (n i)).toState.key w) (((S).states w la (n i)).toState.due)
-        = some (.asked r i) :=
-    Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r i)
-  have hinit (i) (q) (hq : prev i = some q) : q.1 < i*B := by
-    have hh := unifiedTightSolution_lastPlayed_lt_first dep la c kn
-      hk.speedBound_nonneg hk.speedBound_lt_one w la r (n i) hq
-    rw [(hreq i).1] at hh
-    unfold B
-    rw [outBlock_eq]
-    exact hh
-  have advance (i) (hi : x (i*B) = carrying (i*B) (prev i)) :
-      x ((i+1)*B) = carrying ((i+1)*B) (prev (i+1)) ∧
-      ∑ k ∈ range B, commandStart x (i*B+k) ≤
-        commandStartCapacity (c.missed : ℝ) c.discontinuities B := by
-    let now := (w.clock h).read (d.asked i)
-    let act := stepAsked cfg tp h (st i) now r (d.block i) (d.reported i)
-    have hl : prev (i+1) = assocGet act.state.lastPlayed r none := by
-      have hsame := tightHostStateAt_lastPlayed_eq_of_askedNext dep la c kn p la r
-        ((hreq (i+1)).1.trans (askedNext_succ_of_asked (S) w la (hreq i).2).symm)
-      have hh := tightHostStateAt_lastPlayed_step dep la c kn p la r (n i)
-      dsimp only at hh
-      rw [(hreq i).1,ite_eq_left (hreq i).2] at hh
-      exact hsame.trans hh
-    have hblk : d.block i = List.range' (i*B) B := by
-      unfold B
-      rw [outBlock_eq]
-      change List.range' (i*_) ((i+1)*dep.devBlockSize (some (dep.device r)) - i*_) = _
-      rw [Nat.add_mul,one_mul,Nat.add_sub_cancel_left]
-    have he (k) (hk' : k < B) : x (i*B+k+1) = (playAt act.plays (i*B+k)).isSome := by
-      have mem : i*B+k ∈ d.block i := by rw [hblk,List.mem_range'_1]; omega
-      exact commandState_at_request dep la c hk p r mem
-    rw [Nat.succ_mul,hl]
-    unfold act at he ⊢
-    rw [hblk] at he ⊢
-    exact asked_starts cfg tp h (st i) r now (d.reported i) rfl hB c.missed.coe_nonneg x
-      (hinit i) hi he
-  have carry (i) : x (i*B) = carrying (i*B) (prev i) := by
-    induction i with
-    | zero =>
-      have hz : prev 0 = none := Option.eq_none_iff_forall_not_mem.mpr fun q hq => by
-        have := hinit 0 q hq
-        omega
-      rw [hz,zero_mul]
-      rfl
-    | succ i ih => exact (advance i ih).1
-  exact (advance b (carry b)).2
-
 /-- Use the configured prior count in capture blocks as the observation
 mass in slots. The signed estimate below allows any finite mass. -/
 def commandMass (dep : Deployment H R) (kn : TightKnobs ℝ) :=
   (AlgConfig.ofDeployment dep).capBlock * kn.priorBlocks
 
-omit [Fintype H] [DecidableEq H] pop in
-private theorem persistence_changes (x : ℕ → Bool) (hx : x 0 = false) (K : ℕ) :
-    CommandRisk.score x (fun _ => .init) K ≤
-      2 * (∑ k ∈ range K, (commandStart x k : ℝ)) := by
-  have h (n : ℕ) : CommandRisk.score x (fun _ => .init) n + (if x n then 1 else 0) =
-      2 * (∑ k ∈ range n, (commandStart x k : ℝ)) := by
-    induction n with
-    | zero => simp [CommandRisk.score,hx]
-    | succ n ih =>
-      unfold CommandRisk.score at ih ⊢
-      rw [sum_range_succ,sum_range_succ,mul_add,← ih]
-      cases h₁ : x n <;> cases h₂ : x (n+1) <;>
-        norm_num [commandStart,CommandRisk.read,CommandRisk.init,CommandRisk.outcome,h₁,h₂,
-          show (s0 : ℝ) = 0 from rfl, show (s1 : ℝ) = 1 from rfl]
-      ring
-  exact le_trans (le_add_of_nonneg_right (by split <;> norm_num)) (h K).le
-
-omit [Fintype H] [DecidableEq H] pop in
-private theorem combine_limits {x f a z k u w : ℝ} (hk : 0 ≤ k) (hs : x ≤ a*k + u)
-    (hc : x ≤ f*(2*(z*k+w))) :
-    x ≤ min a (f*(2*z))*k + max u (f*(2*w)) := by
-  rw [min_mul_of_nonneg _ _ hk, ← min_add_add_right]
-  refine le_min (hs.trans (add_le_add le_rfl (le_max_left ..))) ?_
-  refine hc.trans ?_
-  calc
-    _ = f*(2*z)*k + f*(2*w) := by ring
-    _ ≤ _ := add_le_add le_rfl (le_max_right ..)
+/-- Per-command coefficient in the uniform squared-error bound.
+The additive reserve disappears when divided by the horizon. -/
+def commandMseLimit (mass : ℕ) : ℝ :=
+  let a := (commandScoreFactor mass : ℝ) / 2
+  a * a
 
 /-- Error of the two-number predictor used in 'commandService'.
 Count the issued commands at their request, before late erasures.
 Only the ends of the prefix contribute an additive cost. -/
 theorem commandScore_prefix (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
-    let B := (AlgConfig.ofDeployment dep).outBlock r
     let mass := commandMass dep kn
     let x := commandState dep la c hk p r
     CommandRisk.score x (CommandRisk.history mass x) K ≤
-      commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        commandScoreReserve (c.missed : ℝ) c.discontinuities B mass := by
-  intro B mass x
-  let cap := commandStartCapacity (c.missed : ℝ) c.discontinuities B
-  let f := (commandScoreFactor mass : ℝ)
-  have hf : 0 ≤ f := by
-    unfold f
-    rw [CommandRisk.factor_eq]
-    exact div_nonneg (by positivity) (by linarith only [Nat.cast_nonneg (α := ℝ) mass])
-  have hb : 0 < B := by unfold B; rw [outBlock_eq]; exact dep.devBlockSize_pos _
-  have hc : ∑ k ∈ range K, (commandStart x k : ℝ) ≤ (cap : ℝ) / B * K + cap :=
-    callback_count_rate (bound := cap) (Or.inr le_rfl) hb (commandStart x)
-      (fun k => by unfold commandStart; split <;> simp) (command_starts_per_callback dep la c hk p r) K
-  have he : commandScoreLimit (c.missed : ℝ) c.discontinuities B mass =
-      min (f/2 * (f/2)) (f * (2 * ((cap : ℝ)/B))) := by
-    change min (f/2 * (f/2)) (f * (((2*cap : ℕ) : ℝ) / B)) = _
-    rw [Nat.cast_mul,Nat.cast_ofNat,mul_div_assoc]
-  have hr : commandScoreReserve (c.missed : ℝ) c.discontinuities B mass =
-      max (mass+1 : ℝ) (f * (2*cap)) := by
-    change max ((mass+1 : ℕ) : ℝ) (f * ((2*cap : ℕ) : ℝ)) = _
-    rw [Nat.cast_add,Nat.cast_one,Nat.cast_mul,Nat.cast_ofNat]
-  rw [he,hr]
-  refine combine_limits (Nat.cast_nonneg _) (CommandRisk.score_le_half mass x K) ?_
-  refine (CommandRisk.score_le_changes mass x K).trans (mul_le_mul_of_nonneg_left ?_ hf)
-  exact (persistence_changes x rfl K).trans
-    (mul_le_mul_of_nonneg_left hc (by norm_num))
+      commandMseLimit mass * K + (mass+1 : ℝ) :=
+  CommandRisk.score_le_half _ _ _
 
-/-- Use the online price of proposed commands. Restore the compulsory
-callback charge above its Bellman floor and remove only the charges
-counted twice at late requests. The refund is an audit quantity. -/
+/-- Price proposed commands. Remove only charges already covered by
+compulsory lateness and add the actual excess skips. -/
 def commandService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
   let w := W p
   let x := commandState dep la c hk p r
   let d := w.speaker r
-  CommandRisk.forecast (commandMass dep kn) x c.missed c.discontinuities K +
-    Gap.shortRuns (callbackClosed d) K c.missed c.discontinuities (timelyState d) -
-    Gap.refund c.missed c.discontinuities x (timelyState d) K +
+  CommandRisk.forecast (commandMass dep kn) x c.missed K -
+    Gap.refund c.missed x (timelyState d) K +
     c.missed * Gap.skips K ((S).plays w la r)
 
 /-- Both endpoints are independent of the prefix length, feedback delay,
-number of interruptions and joint law of lateness and command decisions. -/
+and of the joint law of lateness and command decisions. -/
 theorem commandService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let mass := commandMass dep kn
     commandService dep la c hk p r K - receiverLossAt dep la c hk p r K ∈
-      Set.Icc (-(commandReserve (c.missed : ℝ) c.discontinuities mass))
+      Set.Icc (-(commandReserve (c.missed : ℝ) mass))
         ((mass+1 : ℝ)*c.missed) := by
   intro mass
   let d := (W p).speaker r
@@ -600,27 +472,23 @@ theorem commandService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   let y := timelyState d
   let f := (S).plays (W p) la r
   let m := (c.missed : ℝ)
-  let b := (c.discontinuities : ℝ)
-  have hm := c.missed.coe_nonneg
-  have hb := c.discontinuities.coe_nonneg
-  have h := Gap.mask_price m b x y K
-  have hf := CommandRisk.bounds mass x hm hb K
-  have h₁ : Gap.paid m b K (Gap.state f) = Gap.optimum m b
-      (receiverClosed dep la c hk p r) K +
-      Gap.shortRuns (receiverClosed dep la c hk p r) K m b (Gap.state f) := by
-    refine Gap.paid_eq _ _ _ _ rfl fun k => ?_
+  have h := Gap.mask_price m x y K
+  have hf := CommandRisk.bounds mass x c.missed.coe_nonneg K
+  have h₁ : Gap.paid m K (Gap.state f) = Gap.optimum m
+      (receiverClosed dep la c hk p r) K := by
+    refine Gap.paid_eq _ _ _ fun k => ?_
     have he : receiverClosed dep la c hk p r k = decide (f k = none) := by
       rw [receiverClosed,InputCheck.mute_eq (outputCheck_agrees dep la c hk p r k)]
       change decide ((if f k = none then 1 else 0) = 1) = _
       split <;> simp [*]
     rw [he,Gap.state]
     cases f k <;> rfl
-  have h₂ := Gap.paid_eq (callbackClosed d) K m b (x := y) rfl (fun _ => rfl)
+  have h₂ := Gap.paid_eq m (callbackClosed d) K (x := y) (fun _ => rfl)
   have hxy : Gap.state f = fun k => x k && y k := commandState_played dep la c hk p r
   rw [← hxy,h₁,h₂] at h
   have heq : commandService dep la c hk p r K - receiverLossAt dep la c hk p r K =
-      -(Gap.paid m b K x - CommandRisk.forecast mass x m b K) := by
-    simp only [commandService,receiverLossAt,opportunityLoss,m,b,d,f,x,y,mass] at h ⊢
+      -(Gap.paid m K x - CommandRisk.forecast mass x m K) := by
+    simp only [commandService,receiverLossAt,opportunityLoss,m,d,x,y,mass] at h ⊢
     linarith only [h]
   rw [heq]
   exact ⟨neg_le_neg hf.2,neg_le.mp hf.1⟩
@@ -645,43 +513,21 @@ theorem command_average_le {a b : Fin R → ℝ} {e : ℝ}
   exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans_eq (one_mul _))
 
 local notation "under" => ENNReal.ofReal
-  (commandReserve (c.missed : ℝ) c.discontinuities (commandMass dep kn))
+  (commandReserve (c.missed : ℝ) (commandMass dep kn))
 local notation "over" => ENNReal.ofReal (((commandMass dep kn : ℕ) + 1 : ℝ) * c.missed)
 
 theorem commandPrefix_bounds (T : Time) (p : UnifiedSpace H R) :
-    serviceExcess dep la c (kn := kn) T p ≤ commandPrefix dep la c hk T p +
-      (under + c.discontinuities) ∧
-    commandPrefix dep la c hk T p ≤ serviceExcess dep la c (kn := kn) T p +
-      over := by
+    serviceExcess dep la c (kn := kn) T p ≤ commandPrefix dep la c hk T p + under ∧
+    commandPrefix dep la c hk T p ≤ serviceExcess dep la c (kn := kn) T p + over := by
+  rw [serviceExcess_eq dep la c hk]
   let n r := speakerSampleCount dep p r T
-  have h := serviceExcess_bounds dep la c hk T p
   have hp (r) := commandService_bounds dep la c hk p r (n r)
   constructor
-  · rw [← add_assoc]
-    refine h.2.trans (add_le_add (command_average_le ?_) le_rfl)
+  · refine command_average_le ?_
     intro r
     have hr := (hp r).1
     exact sub_le_iff_le_add'.mp (by rw [← neg_sub]; exact neg_le.mp hr)
-  · let cost r := receiverLossAt dep la c hk p r (n r)
-    have hs : ∀ r, commandService dep la c hk p r (n r) ≤
-        cost r + (commandMass dep kn+1 : ℝ)*c.missed :=
-      fun r => sub_le_iff_le_add'.mp (hp r).2
-    exact (command_average_le hs).trans (add_le_add h.1 le_rfl)
-
-omit [Fintype H] [DecidableEq H] pop in
-private theorem transfer_rate {f g w : Time → UnifiedSpace H R → ℝ≥0∞}
-    {a b : ℝ≥0∞} (ha : a ≠ ⊤) (hb : b ≠ ⊤) (hm : ∀ t, Measurable (f t))
-    (h : ∀ t p, f t p ≤ g t p + a ∧ g t p ≤ f t p + w t p + b) :
-    let rate := fun (u : Time → UnifiedSpace H R → ℝ≥0∞) =>
-      longRun fun t => ∫⁻ p, u t p ∂unifiedMeasure
-    rate g ∈ Set.Icc (rate f) (rate f + rate w) := by
-  refine ⟨rate_le_of_prefix ha (fun t p => (h t p).1),?_⟩
-  refine (rate_le_of_prefix (g := fun t p => f t p + w t p)
-    hb (fun t p => (h t p).2)).trans ?_
-  simp_rw [show ∀ t, ∫⁻ p, f t p + w t p ∂unifiedMeasure =
-      (∫⁻ p, f t p ∂unifiedMeasure) + ∫⁻ p, w t p ∂unifiedMeasure from
-    fun t => lintegral_add_left (hm t) _]
-  exact Adaptive.Unified.longRun_add_le _ _
+  · exact command_average_le (fun r => sub_le_iff_le_add'.mp (hp r).2)
 
 /-- This identifies the receiver service term in the Bellman comparison.
 Only fixed boundary terms are lost, before taking either limit. The value
@@ -691,15 +537,15 @@ theorem commandServiceRate_eq :
   exact le_antisymm
     (rate_le_of_prefix (e := over) ENNReal.ofReal_ne_top
       (fun t p => (commandPrefix_bounds dep la c hk t p).2))
-    (rate_le_of_prefix (e := under + c.discontinuities)
-      (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top, ENNReal.coe_ne_top⟩)
+    (rate_le_of_prefix (e := under)
+      ENNReal.ofReal_ne_top
       (fun t p => (commandPrefix_bounds dep la c hk t p).1))
 
 /-- Keep the four timing and regulation costs on the original positions.
-The policy still receives all six weights. -/
+The policy still receives all five weights. -/
 def baseCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   let w := W p
-  w.accruedCost ((S).plays w la) { c with missed := 0, discontinuities := 0 } T +
+  w.accruedCost ((S).plays w la) { c with missed := 0 } T +
     callbackValue dep c T p
 
 omit [Fintype H] in
@@ -708,7 +554,7 @@ private theorem baseCost_add_service (T : Time) (p : UnifiedSpace H R) :
       baseCost dep la c (kn := kn) T p + serviceExcess dep la c (kn := kn) T p := by
   unfold baseCost serviceExcess
   rw [add_assoc,add_tsub_cancel_of_le (callbackValue_le dep la c (S) T p)]
-  simp only [World.accruedCost,serviceCost,ENNReal.coe_zero,zero_mul,add_zero,add_assoc]
+  simp only [World.accruedCost,serviceCost,ENNReal.coe_zero,zero_mul,add_zero]
 
 def commandCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   baseCost dep la c (kn := kn) T p + commandPrefix dep la c hk T p
@@ -718,7 +564,7 @@ def commandRate : ℝ≥0∞ :=
 
 theorem commandCost_bounds (T : Time) (p : UnifiedSpace H R) :
     let cost := (W p).accruedCost ((S).plays (W p) la) c T
-    cost ≤ commandCost dep la c hk T p + (under + c.discontinuities) ∧
+    cost ≤ commandCost dep la c hk T p + (under) ∧
     commandCost dep la c hk T p ≤ cost + over := by
   obtain ⟨hl,hu⟩ := commandPrefix_bounds dep la c hk T p
   dsimp only [commandCost]
@@ -731,61 +577,15 @@ theorem commandCost_bounds (T : Time) (p : UnifiedSpace H R) :
 
 /-- Exactly the same long-run cost, expressed using the bounded-memory
 command predictor, late callback corrections and the actual timing and
-restart costs. This identity alone does not show positive savings. -/
+source skips. This identity alone does not show positive savings. -/
 theorem commandRate_eq :
     commandRate dep la c hk = (S).avgExpectedCost unifiedMeasure (W) la c := by
   exact le_antisymm
     (rate_le_of_prefix (e := over) ENNReal.ofReal_ne_top
       (fun t p => (commandCost_bounds dep la c hk t p).2))
-    (rate_le_of_prefix (e := under + c.discontinuities)
-      (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top, ENNReal.coe_ne_top⟩)
+    (rate_le_of_prefix (e := under)
+      ENNReal.ofReal_ne_top
       (fun t p => (commandCost_bounds dep la c hk t p).1))
-
-def waitPrefix (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
-    (waitWidth dep la c hk p r (speakerSampleCount dep p r T))
-
-def waitRate : ℝ≥0∞ :=
-  longRun fun t => ∫⁻ p, waitPrefix dep la c hk t p ∂unifiedMeasure
-
-def entryCost (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  baseCost dep la c (kn := kn) T p + entryPrefix dep la c hk T p
-
-def entryRate : ℝ≥0∞ :=
-  longRun fun t => ∫⁻ p, entryCost dep la c hk t p ∂unifiedMeasure
-
-theorem entryCost_bounds (T : Time) (p : UnifiedSpace H R) :
-    let cost := (W p).accruedCost ((S).plays (W p) la) c T
-    cost ≤ entryCost dep la c hk T p + c.discontinuities ∧
-    entryCost dep la c hk T p ≤ cost + waitPrefix dep la c hk T p := by
-  have h := serviceExcess_bounds dep la c hk T p
-  have hp (r) := entryService_bounds dep la c hk p r (speakerSampleCount dep p r T)
-  dsimp only [entryCost]
-  rw [baseCost_add_service dep la c (kn := kn) T p]
-  constructor
-  · rw [add_assoc _ (entryPrefix ..)]
-    exact add_le_add le_rfl (h.2.trans (add_le_add (mul_le_mul_right (sum_le_sum fun r _ =>
-      ENNReal.ofReal_le_ofReal (hp r).1) _) le_rfl))
-  · rw [add_assoc _ (serviceExcess ..)]
-    refine add_le_add le_rfl (le_trans ?_ (add_le_add h.1 le_rfl))
-    unfold entryPrefix receiverLossPrefix waitPrefix
-    rw [← mul_add,← sum_add_distrib]
-    exact mul_le_mul_right (sum_le_sum fun r _ =>
-      (ENNReal.ofReal_le_ofReal (hp r).2).trans ENNReal.ofReal_add_le) _
-
-/-- All six objectives use one trajectory and horizon. The entire
-overestimate is bounded by the rate of the wait allowances. This
-prices the approximation, without asserting coverage or a gain. -/
-theorem entryRate_bounds :
-    let actual := (S).avgExpectedCost unifiedMeasure (W) la c
-    entryRate dep la c hk ∈ Set.Icc actual (actual + waitRate dep la c hk) := by
-  refine transfer_rate (f := fun t p => (W p).accruedCost ((S).plays (W p) la) c t)
-    (g := entryCost dep la c hk) (w := waitPrefix dep la c hk)
-    (a := c.discontinuities) ENNReal.coe_ne_top ENNReal.zero_ne_top
-    (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg).measurableAccrued ?_
-  intro t p
-  rw [add_zero]
-  exact entryCost_bounds dep la c hk t p
 
 private theorem requestStep_eq (p : UnifiedSpace H R) (r : Fin R) (b n : ℕ) :
     requestStep dep la c hk p r b = n ↔
@@ -1026,17 +826,14 @@ theorem commandPosterior_error (r : Fin R) (K : ℕ) :
 variance and for the online forecast's error against the Bayes filter
 on past commands. The horizon counts commands, including late ones. -/
 theorem commandPosterior_prefix (r : Fin R) (K : ℕ) :
-    let B := (AlgConfig.ofDeployment dep).outBlock r
     let mass := commandMass dep kn
     let y := commandOutcome dep la c hk r
     let f := commandPrediction dep la c hk r
     let z := commandPosterior dep la c hk r
     (∑ k ∈ range K, (mse (y k) (z k) + mse (z k) (f k))) ≤
-      commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-        commandScoreReserve (c.missed : ℝ) c.discontinuities B mass := by
-  intro B mass y f z
-  let upper := commandScoreLimit (c.missed : ℝ) c.discontinuities B mass * K +
-    commandScoreReserve (c.missed : ℝ) c.discontinuities B mass
+      commandMseLimit mass * K + (mass+1 : ℝ) := by
+  intro mass y f z
+  let upper := commandMseLimit mass * K + (mass+1 : ℝ)
   have hr (k : ℕ) : mse (y k) (z k) + mse (z k) (f k) = mse (y k) (f k) :=
     (commandPrediction_mse dep la c hk r k).symm
   have hi : ∀ k ∈ range K, Integrable (fun p => (y k p - f k p)^2) unifiedMeasure :=
@@ -1056,13 +853,10 @@ private theorem command_error_rate (r : Fin R) (g : ℕ → ℝ) {a : ℝ} (ha :
     (hg : ∀ k, g k ∈ Set.Icc 0 (a * mse (commandOutcome dep la c hk r k)
       (commandPrediction dep la c hk r k))) :
     limsup (fun K : ℕ => (∑ k ∈ range K, g k) / K) atTop ≤
-      a * commandScoreLimit (c.missed : ℝ) c.discontinuities
-        ((AlgConfig.ofDeployment dep).outBlock r) (commandMass dep kn) := by
+      a * commandMseLimit (commandMass dep kn) := by
   let mass := commandMass dep kn
-  let u := commandScoreLimit (c.missed : ℝ) c.discontinuities
-    ((AlgConfig.ofDeployment dep).outBlock r) mass
-  let e := commandScoreReserve (c.missed : ℝ) c.discontinuities
-    ((AlgConfig.ofDeployment dep).outBlock r) mass
+  let u := commandMseLimit mass
+  let e := (mass+1 : ℝ)
   have ht : Tendsto (fun K : ℕ => a * e / (K : ℝ)) atTop (𝓝 0) :=
     tendsto_const_nhds.div_atTop tendsto_natCast_atTop_atTop
   have hb : Tendsto (fun K : ℕ => a * u + a * e / (K : ℝ)) atTop (𝓝 (a * u)) := by
@@ -1083,8 +877,7 @@ theorem commandPosterior_rate (r : Fin R) :
     let z := commandPosterior dep la c hk r
     let f := commandPrediction dep la c hk r
     limsup (fun K : ℕ => (∑ k ∈ range K, mse (z k) (f k)) / K) atTop ≤
-      commandScoreLimit (c.missed : ℝ) c.discontinuities
-        ((AlgConfig.ofDeployment dep).outBlock r) (commandMass dep kn) := by
+      commandMseLimit (commandMass dep kn) := by
   intro z f
   refine le_trans (command_error_rate dep la c hk r (fun k => mse (z k) (f k))
     zero_le_one ?_) (one_mul _).le
@@ -1098,49 +891,29 @@ the optimal squared-error forecast of the actual command cost from
 past command bits. Late erasures and source skips are priced separately. -/
 theorem commandPrice_rate (r : Fin R) :
     let x := fun p => commandState dep la c hk p r
-    let paid := fun k p => Gap.charge (c.missed : ℝ) c.discontinuities (x p k) (x p (k+1))
+    let paid := fun k p => Gap.charge (c.missed : ℝ) (x p (k+1))
     let z := fun k => unifiedMeasure[paid k | commandInformation dep la c hk r k]
     let f := fun k p => (CommandRisk.history (commandMass dep kn) (x p) k).price
-      c.missed c.discontinuities (x p k)
+      c.missed (x p k)
     limsup (fun K : ℕ => (∑ k ∈ range K, mse (z k) (f k)) / K) atTop ≤
-      ((c.missed : ℝ) + c.discontinuities)^2 * commandScoreLimit (c.missed : ℝ) c.discontinuities
-        ((AlgConfig.ofDeployment dep).outBlock r) (commandMass dep kn) := by
+      (c.missed : ℝ)^2 * commandMseLimit (commandMass dep kn) := by
   intro x paid z f
   refine command_error_rate dep la c hk r (fun k => mse (z k) (f k)) (sq_nonneg _) fun k =>
     ⟨integral_nonneg (fun _ => sq_nonneg _),?_⟩
-  let a := (c.missed : ℝ) + c.discontinuities
-  let w := fun p => if x p k then a else (c.missed : ℝ)
+  let a := (c.missed : ℝ)
   let y := commandOutcome dep la c hk r k
   let q := commandPrediction dep la c hk r k
-  have hw (p) : w p ∈ Set.Icc 0 a := by
-    unfold w a
-    split
-    · exact ⟨add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg, le_rfl⟩
-    exact ⟨c.missed.coe_nonneg, le_add_of_nonneg_right c.discontinuities.coe_nonneg⟩
-  have obs : StronglyMeasurable[commandInformation dep la c hk r k] w := by
-    let cost := fun v : Fin (k+1) → Bool =>
-      if v ⟨k,Nat.lt_succ_self _⟩ then a else (c.missed : ℝ)
-    exact ((measurable_of_countable cost).comp
-      (comap_measurable (pastCommands dep la c hk r k))).stronglyMeasurable
-  have hs := obs.mono (commandInformation_le dep la c hk r k)
-  have bound (u : UnifiedSpace H R → ℝ) (hu : MemLp u 2 unifiedMeasure) :
-      MemLp (w * u) 2 unifiedMeasure := by
-    refine hu.of_le_mul (c := a) (hs.aestronglyMeasurable.mul hu.aestronglyMeasurable)
-      (Eventually.of_forall fun p => ?_)
-    rw [Pi.mul_apply,norm_mul,Real.norm_eq_abs,abs_of_nonneg (hw p).1]
-    exact mul_le_mul_of_nonneg_right (hw p).2 (norm_nonneg _)
-  have eq : paid k = w * y := by
+  have eq : paid k = fun p => a * y p := by
     funext p
-    change Gap.charge (c.missed : ℝ) c.discontinuities (x p k) (x p (k+1)) =
-      (if x p k then a else (c.missed : ℝ)) * (if !x p (k+1) then 1 else 0)
-    cases x p k <;> cases x p (k+1) <;> simp [Gap.charge,a]
+    change Gap.charge a (x p (k+1)) = a * (if !x p (k+1) then 1 else 0)
+    cases x p (k+1) <;> simp [Gap.charge]
   have hy := commandOutcome_memLp dep la c hk r k
   have hq := commandPrediction_memLp dep la c hk r k
-  have hpaid : MemLp (paid k) 2 unifiedMeasure := by rw [eq]; exact bound y hy
-  have hpred : MemLp (f k) 2 unifiedMeasure := bound q hq
+  have hpaid : MemLp (paid k) 2 unifiedMeasure := by rw [eq]; exact hy.const_mul a
+  have hpred : MemLp (f k) 2 unifiedMeasure := hq.const_mul a
   have he : mse (paid k) (f k) = mse (paid k) (z k) + mse (z k) (f k) :=
     projection_mse (commandInformation_le dep la c hk r k) hpaid
-      (obs.mul (commandPrediction_observable dep la c hk r k)) hpred
+      (stronglyMeasurable_const.mul (commandPrediction_observable dep la c hk r k)) hpred
   refine le_trans (b := mse (paid k) (f k)) ((le_add_of_nonneg_left
     (show 0 ≤ mse (paid k) (z k) from integral_nonneg (fun _ => sq_nonneg _))).trans_eq he.symm) ?_
   unfold mse
@@ -1149,8 +922,7 @@ theorem commandPrice_rate (r : Fin R) :
     ((hy.sub hq).integrable_sq.const_mul _) fun p => ?_
   change (paid k p - f k p)^2 ≤ a^2 * (y p - q p)^2
   rw [eq]
-  change (w p * y p - w p * q p)^2 ≤ a^2 * (y p - q p)^2
+  change (a * y p - a * q p)^2 ≤ a^2 * (y p - q p)^2
   rw [← mul_sub,mul_pow]
-  exact mul_le_mul_of_nonneg_right (pow_le_pow_left₀ (hw p).1 (hw p).2 _) (sq_nonneg _)
 
 end Unisono.Solutions.Tight.Bellman

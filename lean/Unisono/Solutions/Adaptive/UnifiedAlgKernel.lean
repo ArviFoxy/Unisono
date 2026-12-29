@@ -163,7 +163,7 @@ structure Playout (K : Type) where
   lagFrames : Nat
 
 /-- Derived lane budgets, timer period, and LQR regulator gains computed solely from `AlgConfig`,
-`lookahead`, all 6 objective weights `w`, and `knobs : TightKnobs K`. -/
+`lookahead`, all 5 objective weights `w`, and `knobs : TightKnobs K`. -/
 structure DerivedParams (K : Type) where
   lookahead : Nat
   weights : EvalWeights K
@@ -248,9 +248,6 @@ structure AlgSpeakerStats (K : Type) where
   prevDelay : K
   jitSum : K
   jitCnt : Nat
-  /-- Histogram of the smaller bucket in each observed adjacent pair,
-  and the last source block with its delay bucket. -/
-  neighbors : List Nat × Option (Nat × Nat) := ([], none)
 
 /-- Wire messages exchanged between hosts (strictly zero leaked environment parameters). -/
 inductive AlgMsg (H : Type) (R : Nat) (K : Type) where
@@ -417,7 +414,7 @@ def playoutGain (cfg : AlgConfig H R K) (position roughness : K) : K :=
     else s1
   else s0
 
-/-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 6 objective weights `w`,
+/-- Derive all protocol parameters purely from `AlgConfig`, `lookahead`, 5 objective weights `w`,
 and explicit `knobs : TightKnobs K`. -/
 def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     (knobs : TightKnobs K) : DerivedParams K :=
@@ -906,7 +903,7 @@ def updateDevOrigin (devWin : Nat) (D : K) (b : Nat) (safeRep : K)
 /-! ### Component 3: Coupled sender delay selection from the delivery forecast -/
 
 def AlgSpeakerStats.empty (latGrid : Nat) : AlgSpeakerStats K :=
-  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0, (List.replicate (max 1 latGrid + 2) 0, none)⟩
+  ⟨List.replicate (max 1 latGrid + 1) 0, 0, 0, false, s0, s0, 0⟩
 
 /-- Quadratic latency grid point `G(j) = maxLat * (j / latGrid)²`. -/
 def gridPoint (latGrid : Nat) (maxLat : K) (j : Nat) : K :=
@@ -938,31 +935,11 @@ def recordDelay (kn : TightKnobs K) (s : AlgSpeakerStats K) (d : K) : AlgSpeaker
     { counts := s.counts.set b (s.counts.getD b 0 + 1)
       unrecovered := s.unrecovered
       total := s.total + 1
-      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1, neighbors := s.neighbors }
+      hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
   else
     { s with
       unrecovered := s.unrecovered + 1, total := s.total + 1
       hasPrev := true, prevDelay := d, jitSum := jitSum1, jitCnt := jitCnt1 }
-
-/-- Count a shared miss only across two adjacent source blocks. A
-reordered neighbor is still a pair. Any intervening receipt can cost us
-a pair, but cannot turn non-neighbors into evidence for a shared gap. -/
-def observePair (state : List Nat × Option (Nat × Nat)) (id bucket : Nat) :
-    List Nat × Option (Nat × Nat) :=
-  let counts := state.1
-  let updated := match state.2 with
-    | some (prev, before) =>
-        if id + 1 == prev || prev + 1 == id then
-          let j := min before bucket
-          counts.set j (counts.getD j 0 + 1)
-        else counts
-    | none => counts
-  (updated, some (id, bucket))
-
-def recordArrival (kn : TightKnobs K) (s : AlgSpeakerStats K) (id : Nat) (d : K) :
-    AlgSpeakerStats K :=
-  let b := gridBucket (max 1 kn.latGrid) kn.maxLat d
-  { recordDelay kn s d with neighbors := observePair s.neighbors id b }
 
 /-- Unrecovered blocks contribute to both counts without moving the delay history. -/
 def recordLosses (s : AlgSpeakerStats K) (n : Nat) : AlgSpeakerStats K :=
@@ -976,10 +953,7 @@ def mergeStats (latGrid : Nat) (a b : AlgSpeakerStats K) : AlgSpeakerStats K :=
   let counts := (List.range (gN + 1)).map fun i => a.counts.getD i 0 + b.counts.getD i 0
   let (hasPrev, prevD) :=
     if b.hasPrev then (true, b.prevDelay) else (a.hasPrev, a.prevDelay)
-  -- Only the raw receipt stream observes pairs. Never join report boundaries.
-  let pairs := (List.range (gN + 2)).map fun i =>
-    a.neighbors.1.getD i 0 + b.neighbors.1.getD i 0
-  { counts, neighbors := (pairs, none)
+  { counts
     unrecovered := a.unrecovered + b.unrecovered, total := a.total + b.total
     hasPrev, prevDelay := prevD
     jitSum := sAdd a.jitSum b.jitSum, jitCnt := a.jitCnt + b.jitCnt }
@@ -1159,17 +1133,9 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
     (lookupEdge edges (cfg.host r)).elim false fun e =>
       AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
 
-/-- Upper scale for one missed block and one interruption, per second.
-The search charges interruptions separately at starts of missing runs. -/
+/-- Price of a second of entirely missed output at the nominal rate. -/
 def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sAdd (sMul p.weights.missed cfg.rate)
-    (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-
-/-- Fraction of the upper scale due to an interruption. -/
-def breakPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  let price := forecastMissPrice cfg p
-  let stop := sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock))
-  if AlgScalar.lt s0 price then sMax s0 (sMin s1 (sDiv stop price)) else s0
+  sMul p.weights.missed cfg.rate
 
 /-- The sender predicts a certain miss for an unadmitted remote with no
 reports. Keep this risk separate from the price used to rank deadlines. -/
@@ -1178,7 +1144,7 @@ def speakerMissRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
   if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
   else speakerDeliveryForecast cfg p edges r st
 
-/-- Net value of one block of coverage, in units of the upper scale.
+/-- Net value of coverage as a fraction of the nominal miss price.
 Only latency and late tracking earn credit. Keeping early tracking in
 the score preserves monotonicity as the deadline increases. -/
 def missPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) : K :=
@@ -1187,92 +1153,21 @@ def missPriceShare (cfg : AlgConfig H R K) (p : DerivedParams K) (tgtLat L : K) 
   let credit := sAdd (sMul (sMax s0 p.weights.latency) (sMax s0 L))
     (sMul (sMax s0 p.weights.tracking) (sMul late late))
   if AlgScalar.lt s0 price then
-    sMax s0 (sSub (sSub s1 (breakPriceShare cfg p)) (sDiv credit price))
+    sMax s0 (sSub s1 (sDiv credit price))
   else s1
 
-/-- Worst feasible entry rate with marginal miss fraction q and no
-ordering information. Every entry needs both a miss and a preceding play.
-Continuing silence also caps the price by the value of the available
-blocks. The slot comparison charges departures from whole-block runs. -/
-def runBreakShare (b d q : K) : K :=
-  sMin (sMul q d) (sMul (sSub s1 q) (sMin b d))
-
-def runMissFactor (b d q : K) : K :=
-  sAdd (sMul q b) (runBreakShare b d q)
-
-/-- Interruption contribution of the selected deadline, in cost per second. -/
-def forecastBreaks (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt L q : K) : K :=
-  sMul (forecastMissPrice cfg p)
-    (runBreakShare (missPriceShare cfg p tgt L) (breakPriceShare cfg p) q)
-
-/-- For each deadline, subtract observed late neighboring pairs
-from all late reports. Unresolved and isolated reports are charged as
-possible starts. The suffix maximum is the least decreasing upper
-estimate, preserving the order required by the deadline search. -/
-def entryCounts (g n : Nat) (counts pairs : List Nat) : List Nat :=
-  (List.range (max 1 g + 1)).map fun j =>
-    n - (counts.take (j+1)).sum - (pairs.drop (j+1)).sum
-
-def entryCeiling (row : List Nat) (j : Nat) : Nat :=
-  (row.drop j).foldr max 0
-
-def linkedBlocks (n : Nat) (counts row : List Nat) (j : Nat) : Nat :=
-  n - (counts.take (j+1)).sum - entryCeiling row j
-
-/-- Only observations can certify neighboring misses. Keep the
-model's entire contribution available for possible new interruptions. -/
-def linkedShare [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
-  let row := entryCounts p.knobs.latGrid st.total st.counts st.neighbors.1
-  let d := st.total + max 1 (forecastBlocks cfg p r st.total)
-  fun j => sDiv (AlgScalar.ofNat (linkedBlocks st.total st.counts row j)) (AlgScalar.ofNat d)
-
-/-- Forecast for the service comparison at a committed deadline.
-Keep the empirical pairs and discount model queue delays predicted
-to outlast one more block. The deadline search itself credits only
-recorded pairs. Isolated drops and cold admission stay at full price. -/
-def linkedPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
-  let seen := linkedShare cfg p r st
-  if coldSyncBlocked cfg p edges r st then seen else
-    let marginal := deliveryPrediction cfg p edges r st
-    let starts := projectedDelivery (some cfg.blockDur) cfg p edges r st
-    fun j => sAdd (seen j) (sMax s0 (sSub (marginal j) (starts j)))
-
-/-- Entry mass needs both a newly missing block and an earlier available one. -/
-def entryMass (q a : K) : K :=
-  sMin (sMax s0 (sSub q a)) (sSub s1 q)
-
-/-- Price the marginal missed block and a new entry into silence
-separately. The latter is also bounded by the available mass. -/
-def entryShare (b d q a : K) : K :=
-  sMin (sMul (sMax s0 (sSub q a)) d) (sMul (sSub s1 q) (sMin b d))
-
-def entryFactor (b d q a : K) : K :=
-  sAdd (sMul q b) (entryShare b d q a)
-
-def issuedBreaks (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt L q a : K) : K :=
-  sMul (forecastMissPrice cfg p)
-    (entryShare (missPriceShare cfg p tgt L) (breakPriceShare cfg p) q a)
-
-def priceEntries (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K)
-    (a : Nat → K) (row : List K) : List K :=
-  let g := max 1 p.knobs.latGrid
-  let d := breakPriceShare cfg p
-  row.mapIdx fun j q => entryFactor (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)) d q (a j)
-
-/-- With no pair information every miss could start a new interruption. -/
+/-- Price each deadline by its marginal probability of missing the
+block and its net value of coverage. -/
 def priceMisses (cfg : AlgConfig H R K) (p : DerivedParams K) (tgt : K) (row : List K) : List K :=
   let g := max 1 p.knobs.latGrid
-  let d := breakPriceShare cfg p
-  row.mapIdx fun j q => runMissFactor (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)) d q
+  row.mapIdx fun j q => sMul q (missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j))
 
 /-- The deadline search charges timing once, then credits the unplayed
 part in proportion to its predicted probability, also after feedback. -/
 def speakerMissFactor [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K) (r : Fin R) (st : AlgSpeakerStats K) :
     List K :=
-  priceEntries cfg p tgtLat (linkedShare cfg p r st) (speakerMissRisk cfg p edges r st)
+  priceMisses cfg p tgtLat (speakerMissRisk cfg p edges r st)
 
 /-- Search the image of each speaker's grid under a supplied index map.
 The delivery table and the timing costs must use the same mapped index.
@@ -1315,7 +1210,7 @@ def chooseTableLevels (cfg : AlgConfig H R K) (p : DerivedParams K)
   chooseIndexedLevels cfg p probTab tgtLat (fun _ j => j)
 
 /-- Search the forecast table with a common sync anchor. The local
-score charges sync, latency, tracking, missed frames and discontinuities.
+score charges sync, latency, tracking and missed frames.
 Playback accounts for roughness separately. -/
 def chooseBayesErm [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgtLat : K)
@@ -1328,7 +1223,7 @@ def gridFloorIdx (latGrid : Nat) (maxLat L : K) : Nat :=
   let j := min gN (gridBucket gN maxLat L)
   if AlgScalar.le (gridPoint gN maxLat j) L then j else j - 1
 
-/-- Score synchronization, latency, tracking, missed samples and interruptions for `lv`
+/-- Score synchronization, latency, tracking and missed samples for `lv`
 at the best grid anchor, as in `chooseBayesErm`. Roughness affects the
 receiver gain and the realized cost. It has no term in this stationary score. -/
 def evalBayesErmScore [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
@@ -1503,16 +1398,6 @@ def bridgeLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   let drift := sDiv maxRelSkewK (sSub s1 maxRelSkewK)
   sAdd (sAdd gate gate) (sDiv (sAdd drift p.knobs.speedBound) cfg.rate)
 
-/-- Price one interruption per speaker on a rise across disjoint timing
-gates. A gap already in progress or new callback information can absorb
-the change. This is a risk bound for comparing ongoing commands. -/
-def bridgePrice (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
-  let limit := bridgeLimit cfg p
-  let charge := sMax s0 (sDiv p.weights.discontinuities p.knobs.ermRoundDur)
-  (List.finRange R).foldl (fun a r =>
-    sAdd a (if AlgScalar.lt limit (sSub (next r) (assocGet prev r s0)) then charge else s0)) s0
-
 /-- When descent is rate limited, cap the speed charge at a full
 round's price for the proposed increases. A pure descent then pays
 zero and can progress even when one grid interval exceeds a smooth
@@ -1524,22 +1409,15 @@ def jumpPriceAt (cfg : AlgConfig H R K) (p : DerivedParams K)
   let guard := if allowDownwardJump cfg p then speed else sMin speed (bufferCost cfg p prev next)
   sAdd (sMax guard fill) (retentionPrice cfg p prev next)
 
-/-- The interval from no additional stop to one stop per exposed speaker
-has this minimax center. It is a reserve for comparing commands. The
-receiver still pays for actual interruptions, including unrelated ones. -/
-def bridgeReserve (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
-  sMul (sQ 1 2) (bridgePrice cfg p prev next)
-
-/-- Keep the motion cost separate for comparisons which already vary
-the interruption cost over its entire interval. -/
+/-- Charge the proposed change for the immediate transition, speed
+constraint and delay retained over subsequent rounds. -/
 def motionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   jumpPriceAt cfg p prev next (transitionPrice cfg p prev next)
 
 def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
-  sAdd (motionPrice cfg p prev next) (bridgeReserve cfg p prev next)
+  motionPrice cfg p prev next
 
 /-- Charge at most the positive improvement forgone by holding the old
 grid levels. Above the threshold the first stage proposes the forecast
@@ -1646,7 +1524,7 @@ def capPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
   if prev.isEmpty then initialPrice cfg p renewal prev lv else sMax s0 (jumpThreshold cfg p prev lv)
 
 /-- The forecast sums over speakers. A silent group misses every
-sample and has no interruptions between playing and silence. -/
+sample. -/
 def groupSilence (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sMul (AlgScalar.ofNat R) (sMul p.weights.missed cfg.rate)
 
@@ -1657,21 +1535,13 @@ def recoveryMotion (cfg : AlgConfig H R K) (p : DerivedParams K)
   let fill := sMul (retentionShare p) (transitionPrice cfg p prev lv)
   sMax s0 (jumpPriceAt cfg p prev lv fill)
 
-/-- A discounted refill has the same two timing gates as an ordinary
-one. Its interruption reserve cannot fund the audio needed to refill. -/
-def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
-    (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
-  sAdd (recoveryMotion cfg p prev lv) (bridgeReserve cfg p prev lv)
-
 /-- During playback the first round must be fully funded. Top up
 a smaller discounted motion price to the immediate transition price.
-The bridge reserve is additional and never pays for the fill. A stalled
-group can still compare a discounted rise with silence. -/
+A stalled group can still compare a discounted rise with silence. -/
 def fundedFee (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
     (stalled : Bool) (lv : Fin R → K) : K :=
   let motion := recoveryMotion cfg p prev lv
-  let paid := if stalled then motion else sMax (transitionPrice cfg p prev lv) motion
-  sAdd paid (bridgeReserve cfg p prev lv)
+  if stalled then motion else sMax (transitionPrice cfg p prev lv) motion
 
 /-- A profitable funded proposal opens the cap search in a working
 group even if it also passes the ordinary jump test. Making a rise
@@ -1690,9 +1560,8 @@ def recoveryOffer (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool :=
   (recoveryPlan cfg p prev best score).1
 
-/-- A missed block can include an interruption penalty that continued
-silence does not incur. Require the priced cap to beat silence itself,
-even when the old forecast is worse. A tie pays the ordinary price. -/
+/-- Require the discounted cap to beat silence itself, even when
+the old forecast is worse. A tie pays the ordinary price. -/
 def capFee (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (recover : Bool × Bool) (forecast : K) (lv : Fin R → K) : K :=
   let fee := fundedFee cfg p prev recover.2 lv
@@ -1992,49 +1861,6 @@ def regulatedPace (u g v error : K) : K :=
   let limited := sMax (sNeg radius) (sMin radius change)
   sMax (sNeg u) (sMin u (sAdd v limited))
 
-/-- Longest prefix strictly cheaper to mute than to interrupt, limited to
-the slots *after* k in this hardware callback. The final price comparison
-below also checks the strict inequality after scalar rounding. -/
-def restartHorizon (m d : K) (block k : Nat) : Nat :=
-  let left := block - (k % block + 1)
-  if AlgScalar.lt s0 m then
-    min left (ceilSlots (sMin (AlgScalar.ofNat block) (sDiv d m)) - 1)
-  else left
-
-/-- Possible first absent frame. Check absence separately, so correctness
-does not require sorted, disjoint or maximally coalesced intervals. -/
-def heldEdge (held : List (Nat × Nat)) (base : Nat) : Nat :=
-  match held.find? (fun iv => decide (iv.1 ≤ base ∧ base < iv.2)) with
-  | some iv => iv.2
-  | none => base
-
-/-- A missing frame is a barrier while the callback owns the cache.
-Even at minimum speed the run would hit that barrier before earning
-the cost of one break. Exact contact with the open window is safe. -/
-def shortEntry (u m d : K) (lookahead block k : Nat) (held : List (Nat × Nat)) (x : K) : Bool :=
-  let n := restartHorizon m d block k
-  let edge := heldEdge held (AlgScalar.floorNat x)
-  let y := sAdd x (sMul (AlgScalar.ofNat n) (sSub s1 u))
-  decide (0 < lookahead ∧ 0 < n) &&
-    AlgScalar.lt (sMul (AlgScalar.ofNat n) m) d &&
-    !frameHeld held edge && AlgScalar.le x (AlgScalar.ofNat edge) &&
-    AlgScalar.lt (AlgScalar.ofNat edge) (sAdd y (AlgScalar.ofNat lookahead))
-
-/-- When a run started on this cache has already failed, compare the
-cost of waiting for refresh with the regret on a one-sample restart.
-A run carried across the callback boundary can still recover once. -/
-def waitForRefresh (m d : K) (block k : Nat) (last : Option (PlayMemory K)) : Bool :=
-  last.any fun q =>
-    decide (k - k % block ≤ q.2.2.2) &&
-    AlgScalar.le (sMul (AlgScalar.ofNat (block - k % block + 1)) m) d
-
-/-- Apply the service decision to each restart candidate independently.
-Continuing an existing run does not incur another interruption. -/
-def entryGuard (u m d : K) (lookahead block : Nat) (held : List (Nat × Nat))
-    (guard : K → Bool) (k : Nat) (last : Option (PlayMemory K)) (x : K) : Bool :=
-  guard x && (last.any (fun q => k == q.1 + 1) || !AlgScalar.lt m d ||
-    (!waitForRefresh m d block k last && !shortEntry u m d lookahead block k held x))
-
 /-- A continuous step follows the speed-bounded regulator. After a gap
 try the target clipped to the interval from the minimum monotone restart
 to the speed ceiling across the gap, then try the alternate position. -/
@@ -2306,7 +2132,7 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
     let rawD := sAdd (sAdd (sAdd (sSub now capRead) (cfg.speakerLead r)) (cfg.outBlockDur r))
       (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
     let cur := assocGet acc r emptyS
-    assocSet acc r (if lost then recordLost cur else recordArrival kn cur b rawD))
+    assocSet acc r (if lost then recordLost cur else recordDelay kn cur rawD))
     st.curRoundStats
   ⟨{ stTmp with
       capRing := ring1, capCount := b + 1, capOrigin := orig1, hasCapOrigin := true
@@ -2383,9 +2209,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
             let target := if AlgScalar.lt tgtOld swF then tgtOld
               else sAdd refF (sMul (sSub (sSub syncedOut refRead) lvlNew) cfg.rate)
             let (nextLast, played?) :=
-              playSampleStep kn.speedBound p.playout
-                (entryGuard kn.speedBound p.weights.missed p.weights.discontinuities
-                  p.lookahead (cfg.outBlock r) st.held guard k acc.1) target acc.1 k
+              playSampleStep kn.speedBound p.playout guard target acc.1 k
             match played? with
             | some x => (nextLast, (k, x) :: acc.2)
             | none => (nextLast, acc.2)) (initLast, [])
@@ -2448,7 +2272,7 @@ def receiveAudio [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (
         spks.foldl (fun acc2 r =>
           let rawD := sAdd (sAdd (sAdd netD (cfg.speakerLead r)) (cfg.outBlockDur r))
             (sAdd (sDiv (AlgScalar.ofNat p.lookahead) cfg.rate) kn.delayPad)
-          assocSet acc2 r (recordArrival kn (assocGet acc2 r emptyS) s rawD)) acc)
+          assocSet acc2 r (recordDelay kn (assocGet acc2 r emptyS) rawD)) acc)
         st.curRoundStats
       if 0 < expired then
         spks.foldl (fun acc r =>

@@ -2,7 +2,7 @@
 
 Unisono streams uncompressed PCM audio over UDP from one sender to multiple
 speakers. Each receiver has its own clock. The goal is to play the same sample
-at the same time while keeping latency, speed changes, gaps, and breaks low.
+at the same time while keeping delay, tracking error, changes of speed and missed samples low.
 
 The repository contains a **Rust audio system** and a **Lean research
 controller**. The Rust system runs today with virtual devices and optional
@@ -17,7 +17,7 @@ quickly it can be adjusted.**
 
 **Control** chooses when each speaker plays and how to adjust playback
 speed. A larger buffer gives late packets more time to arrive, reducing
-the risk of missed samples and interruptions. Slowing one speaker to
+the risk of missed samples. Slowing one speaker to
 build up its buffer can put it out of sync. Slowing all speakers together
 adds delay for everyone and can move playback away from the target
 latency. Roughness penalizes how rapidly playback speed changes.
@@ -51,17 +51,16 @@ Check what playback would sound like on either side. If that changes
 our understanding of the preferences, record why the target changed
 and reassess coverage against it.
 
-The [six objective weights](lean/Unisono/Spec/Objectives.lean) remain
+The [five objective weights](lean/Unisono/Spec/Objectives.lean) remain
 symbolic. The simulator also accepts weights outside the target.
 
-Multiplying all six prices by the same positive factor preserves the
+Multiplying all five prices by the same positive factor preserves the
 ranking of playbacks. At nominal sample rate `f`, take nonnegative
 weights `c` with `M = f × c.missed > 0`. Use the cost of one second
-of missed audio at that rate as the unit. This leaves five ratios.
+of missed audio at that rate as the unit. This leaves four ratios.
 
 | Ratio | Definition | Listening tradeoff |
 |---|---|---|
-| B | `c.discontinuities / M` | Extra seconds of missed audio equivalent to one interruption, beyond its duration |
 | L | `c.latency × ℓ / M` | Cost of `ℓ` seconds of extra mean delay |
 | T | `c.tracking × e² / M` | Cost of `e` seconds RMS error relative to the target latency |
 | S | `c.sync × s² / M` | Cost of `s` seconds RMS spread of playback times across speakers |
@@ -73,16 +72,19 @@ do not determine them. At full coverage, tracking includes both the
 group’s error relative to the target and the spread across speakers.
 For two speakers, `s` is half their RMS separation.
 
-Consider a gap of `g > 0` seconds with one interruption and no extra
-skips. Repeating it every `H` seconds costs `(g + B) / H` relative to
-continuous silence at the nominal rate, counting only misses and breaks.
-Use two reference intervals, one for rare gaps and one for frequent gaps.
+Count each silent output sample once. Ten silent slots in a row and
+ten isolated silent slots have the same miss cost. Skipping additional
+source frames at resumption or replaying frames can add misses. The
+timing and roughness costs depend on how playback actually changes.
+
+For a total of `g > 0` seconds of missing audio every `H` seconds, the
+miss cost alone is `g / H` relative to continuous silence at the nominal
+rate. Use two intervals to compare rare and frequent gaps.
 
 ```text
-p_low  = (g + B) / H_long
-p_high = (g + B) / H_short
+p_low  = g / H_long
+p_high = g / H_short
 
-0 < B_min ≤ B ≤ B_max
 p_low ≤ L + T
 max(p_low, L) ≤ S
 max(p_low, L) ≤ W
@@ -96,21 +98,15 @@ keep those costs and the combined timing price meaningful even against
 rare gaps. Low-latency playback can set `T = 0`, lip-sync playback can set
 `L = 0`, and a mix can price both.
 
-For fixed references these are linear inequalities in weight ratios.
-They define a **projective polytope**. One way to leave room for a
-five-dimensional interior is to choose `0 < B_min < B_max`,
-`H_short > g + B_max` and `H_long > 3 × H_short`. The factor three
-comes from the three lower bounds on `L + T`, `S` and `W`. The gap
-intervals express tradeoffs. They set no acceptable interruption rate
-and make no guarantee about the controller’s performance.
-
-**Example of partial coverage.** For a callback of `n > 2` samples, the
-[receiver proof](lean/Unisono/Bellman/Preferences.lean) allows at most
-one new run of playback commands when `f × B ≥ n − 1`. If this boundary
-cuts through the target, keep both sides. Below it the proof allows
-more starts, each at a lower break price. We can [combine the two
-bounds](docs/theorems.md#interruption-cost-across-weight-ratios) to
-cover the interruption cost across the target. The overall gap remains open.
+For fixed references the inequalities are linear in the four weight
+ratios. They define a **projective polytope**. The [Lean definition
+and feasibility proof](lean/Unisono/Bellman/Preferences.lean) use
+`0 < g < H_short` and `3 × H_short ≤ H_long`. The factor three comes
+from the lower bounds on `L + T`, `S` and `W`. Strict inequality leaves
+room for a four-dimensional interior. Every split between latency
+and tracking is feasible, including either endpoint. The intervals
+describe tradeoffs. They imply no acceptable miss rate or guarantee
+of good playback. Proved coverage of the target remains open.
 
 ## Run the Rust system
 
@@ -253,10 +249,8 @@ an entire uninterrupted run. All three calculations reserve enough
 to repay the deduction on skipped frames. The `Bellman timing guard`
 line uses the smallest resulting charge.
 
-`Bellman callback output` uses the maximum number of breaks per
-device callback. `Bellman run output` also uses the first deadline
-in each callback. Even the smallest of the four fully evaluated upper
-bounds is at least twice the cost of silence.
+The smaller of the replay and timing upper bounds still exceeds
+the cost of silence. These bounds establish finiteness only.
 
 `Bellman coverage` prices [actual muted outputs](docs/theorems.md#pricing-muted-outputs)
 and limits restart skips using the source advance left after playback.
@@ -265,11 +259,11 @@ slot and the mute rate that would suffice to beat silence. A rate of
 `none` means the fixed cost already exhausts the budget. The full-prior
 mute rate is still open. The threshold says nothing about audibility.
 
-`Bellman command budget` [prices each predicted stop once](docs/theorems.md#what-the-receiver-can-forecast).
-It reports the fixed charge and how much room remains for the predicted
-cost of mutes and interruptions. With `--windows`, the `variable command
-charge` row estimates this second term on the simulated window. A small
-window estimate cannot certify a long-run bound.
+`Bellman command budget` combines the forecast of commanded mutes
+with an allowance for play commands erased by device deadlines.
+The cost of a muted output in this **bound** includes allowances
+for skipped source frames and changes of speed across a gap.
+The playback score uses the actual misses and changes of speed.
 
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
@@ -313,7 +307,7 @@ that overlaps a boundary. At 48 kHz, 240 consecutive slots last about
 `late` counts deadlines already lost when the device asked for audio.
 Among the remaining slots, `noSync` counts those without fresh
 synchronization. The controller classifies the other mutes as `fence`,
-`startup`, `undelivered`, `cache`, `timing`, `catchup` or `deferred`. These nine
+`startup`, `undelivered`, `cache`, `timing` or `catchup`. These eight
 counts sum to `muted`. For `undelivered` the requested candidate positions
 lacked audio. A short buffer or a late capture can also cause this.
 The count alone cannot identify packet loss.
@@ -323,25 +317,13 @@ from the last rendered position would need a frame absent at the request.
 The [buffer test](docs/theorems.md#when-the-callback-cannot-stay-in-play)
 accounts for the speed limit and the resampler window. A different
 earlier delay or transmission could change the result. An unflagged
-break might still be unavoidable.
+miss might still be unavoidable.
 
-`callbackBill` is the minimum cost of missed slots and breaks under
-device deadlines alone. `serviceReserve` also uses `barriers`. Both
-use the controller's prices for one speaker over the whole scored
-window. Divide by its duration for a cost per second. Neither number
-measures savings available to another controller.
-
-`deferred` means the receiver could play now and chose to wait.
-It tests both restart candidates when available. Even the slowest
-playback may hit a missing frame before earning the price of a break.
-Also, if a run started in this callback has already failed, the
-receiver may wait for the next cache refresh. This second decision
-uses the remaining slots and the relative prices of misses and breaks.
-Both tests let a continuing run play.
-The [restart decision](docs/theorems.md#starting-a-run-from-the-receiver-cache)
-row reports the cost of starting short runs and a separate allowance
-for the risk of waiting. The comparison uses the cache seen at each
-request. It cannot predict all the effects of changing earlier actions.
+`callbackBill` prices slots already lost to the device deadline.
+`serviceReserve` also counts distinct missed slots forced by the
+buffer test. Both are costs over one speaker's scored window.
+The receiver tests availability and timing on every candidate.
+There is no minimum profitable run length before it can play.
 
 With `--windows`, `physical buffer rises` reports how much the best
 play/mute cost falls when actual rejections during a delay increase
@@ -350,7 +332,7 @@ increase and `inner` leaves one timing tolerance at each edge.
 Each value covers the scored window, while the corresponding charge
 also includes warm-up. [The long-run allowance](docs/theorems.md#service-cost-during-a-buffer-increase)
 applies to the prior average after the initial buffer cost vanishes.
-It does not bound every replay or all interruptions.
+It does not bound every replay or all misses.
 
 The `command prediction squared error` row bounds a two-probability
 predictor of the next play or mute command given past commands.
@@ -372,37 +354,13 @@ late for the first sample and still serve the rest of the block.
 shows the whole-block charge for comparison. The rate of commanded
 mutes remains open.
 
-The [uninterrupted window comparison](docs/theorems.md#uninterrupted-windows)
-also prices the interruptions those commands imply. With `--windows`,
-`clean playback credit` reports savings after charging actual skips,
-brief starts, the exit break and the four timing and speed-change
-costs. `command windows` shows how much of that credit disappears
-when callbacks are late. The `closures` amount in the command budget
-bounds this loss in the long-run prior average. It does not bound
-each draw. The expected command credit remains unknown.
-
-`delivery windows restored` counts uninterrupted stretches restored
-by lifting delivery rejections while retaining the other rejections
-on the recorded path. Every output slot can start a stretch. For
-example, with an interruption priced at 240 misses, each newly clear
-241-slot window earns one miss price. Windows end at the scoring
-boundary. Changing a deadline could change later decisions, so these
-credits alone cannot predict the gain from changing the controller.
-
-`skipped` counts extra source samples skipped on resumption. The
-objective's `missed` rate includes both muted slots and these skips.
-`breaks` charges a discontinuity to the preceding played sample. A
-break from the last scored sample into the drain (`exitBreak`) still
-counts toward that price. `Output continuity` estimates the probability
-that **every** speaker has output slots, zero mutes, zero skips and zero
-breaks within the window, excluding that exit. Its muted percentage
-pools the speakers' slots on each draw. With `--net-tilt`, these means
-use unnormalized likelihood weights and can exceed the physical range.
-Use the raw counts for individual playbacks.
+The `Output continuity` report summarizes how often an entire scored
+window played without misses. Run counts and longest gaps are
+diagnostics. Neither adds a term to the score.
 
 ### How well does the music play?
 
-After checking for interruptions, read the `Quality` row before comparing
+After checking for missed audio, read the `Quality` row before comparing
 latency. Each row describes one draw. No audibility threshold is assumed.
 
 * `pairRmsMs` and `pairPeakMs` give the RMS and largest time separation
@@ -416,21 +374,21 @@ latency. Each row describes one draw. No audibility threshold is assumed.
 
 ### Which playback tradeoffs does the sweep test?
 
-The nine profiles run the **same controller on the same sampled worlds**.
-Each row changes the prices used for decisions and scoring. All six weights
+The eight profiles run the **same controller on the same sampled worlds**.
+Each row changes the prices used for decisions and scoring. All five weights
 remain symbolic in the proofs. These are example preferences for the
 48 kHz experiment, with no claim that they describe listener preferences.
 The [initial proposal for admissible weight ratios](#admissible-weight-ratios-initial-proposal)
 describes how to compare prices independently of this sweep.
 
-Use `--weights` with a complete JSON object to set all six prices for
+Use `--weights` with a complete JSON object to set all five prices for
 the controller, the scorer and the bound evaluator. It replaces the
 named sweep. This example reproduces HiFi. Changing `latency` alone
 changes the price of mean delay in seconds. Changing `sync` alone
 changes the price of the variance of playback times in seconds squared.
 Use `--score-as NAME` to evaluate playback under a named objective,
 or `--score-as Custom` for the detailed breakdown under `--weights`.
-Use `--score-weights JSON` to score under any other six prices without
+Use `--score-weights JSON` to score under any other five prices without
 changing decisions. With neither `--profile` nor `--weights`, this adds
 the supplied prices as a controller called `Comparison` and compares all
 playbacks under those prices. All prices must be finite and nonnegative.
@@ -439,29 +397,26 @@ range of the native evaluator's floating-point arithmetic.
 
 ```sh
 lean/.lake/build/bin/unified-eval --proof-prior --weights \
-  '{"sync":50000000,"latency":10,"tracking":100,"roughness":1,"missed":1,"discontinuities":1}' \
+  '{"sync":50000000,"latency":10,"tracking":100,"roughness":1,"missed":1}' \
   --score-as Custom --warm 20 --history 20 --seconds 20 --drain 3 --seed 901 --runs 1
 ```
 
-| Profile | Sync | Latency | Tracking | Roughness | Missed | Discontinuities |
-|---|---:|---:|---:|---:|---:|---:|
-| Unit | 1 | 1 | 1 | 1 | 1 | 1 |
-| HiFi | 50,000,000 | 10 | 100 | 1 | 1 | 1 |
-| Live | 10,000,000 | 2,000 | 100 | 1 | 1 | 1 |
-| LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 | 1 |
-| Monitor | 10,000,000 | 48,000 | 0 | 1 | 1 | 1 |
-| Video | 10,000,000 | 0 | 9,600,000 | 1 | 1 | 1 |
-| Smooth | 10,000,000 | 2,000 | 100 | 8,640 | 1 | 1 |
-| Continuity | 10,000,000 | 2,000 | 100 | 1 | 1 | 240 |
-| Stage | 10,000,000 | 240,000 | 0 | 1 | 1 | 1 |
+| Profile | Sync | Latency | Tracking | Roughness | Missed |
+|---|---:|---:|---:|---:|---:|
+| Unit | 1 | 1 | 1 | 1 | 1 |
+| HiFi | 50,000,000 | 10 | 100 | 1 | 1 |
+| Live | 10,000,000 | 2,000 | 100 | 1 | 1 |
+| LipSync | 10,000,000 | 10 | 50,000 | 1 | 1 |
+| Monitor | 10,000,000 | 48,000 | 0 | 1 | 1 |
+| Video | 10,000,000 | 0 | 9,600,000 | 1 | 1 |
+| Smooth | 10,000,000 | 2,000 | 100 | 8,640 | 1 |
+| Stage | 10,000,000 | 240,000 | 0 | 1 | 1 |
 
 Unit checks the scoring arithmetic. Equal numerical prices give very
 different influence to seconds, squared seconds and sample counts.
-For music, check interruptions and missed audio first, then alignment
+For music, check missed audio first, then alignment
 and speed variation, before comparing delay. None of the profiles
-enforces that ordering. HiFi charges only one extra missed sample per
-interruption. Continuity raises that price and also charges 200 times
-as much as HiFi for a second of delay. HiFi prices 1 ms
+enforces that ordering. HiFi prices 1 ms
 of RMS synchronization error at 50 missed samples per second. With two
 speakers playing every frame, this means 2 ms of RMS separation. An
 extra 100 ms of common delay costs one missed sample per second in
@@ -478,13 +433,11 @@ budget. The prices remain fixed when the device block size changes.
 * **Smooth** changes only Live's roughness price. The reference RMS rate
   of speed change is the allowed excursion from unity divided by the
   block duration, or (1/1200) / 0.005 per second.
-* **Continuity** changes only Live's break price. One interruption per
-  second incurs the reference cost in addition to any missing audio.
 * **Stage** charges for 1 ms of mean latency. It increases Monitor's
-  latency price fivefold and keeps the other five prices fixed.
+  latency price fivefold and keeps the other four prices fixed.
 
-In the full sweep, compare the six physical measurements across rows.
-The evaluator pairs Monitor, Smooth and Continuity with Live, Video
+In the full sweep, compare the five physical measurements across rows.
+The evaluator pairs Monitor and Smooth with Live, Video
 with LipSync, and Stage with Monitor. It subtracts the measurements
 within each seed before calculating the mean change and standard error.
 The paired rows use the network importance weights when requested.
@@ -539,8 +492,8 @@ The controller only learns about delivery and playback through its
 local observations and messages.
 
 Use one objective to score playbacks generated with different preferences.
-This command replays a difficult path with all nine settings and scores
-each using Video's six prices. Run it again with `--score-as Stage` to
+This command replays a difficult path with all eight settings and scores
+each using Video's five prices. Run it again with `--score-as Stage` to
 see how a change in the objective affects the ranking.
 
 ```sh
@@ -551,13 +504,13 @@ lean/.lake/build/bin/unified-eval --proof-prior --score-as Video \
 The raw `saving` is the cost of muting every actual output slot minus
 the cost of the observed playback per second. A positive value favors
 playback. `trackingTie` is the tracking price at which that fixed trace
-ties silence with the other five prices unchanged. A negative value
+ties silence with the other four prices unchanged. A negative value
 means even free tracking would cost too much overall. Zero tracking
 error gives no unique crossing. Repricing never changes the decisions.
 
 With `--score-as`, read the `FullTiming` rows even if no setting plays.
 The evaluator prices every scored source frame with a separately chosen
-delay and no sync, speed, break or miss costs. `freeDelay` allows any
+delay and no sync, roughness or miss costs. `freeDelay` allows any
 nonnegative delay. `earliest` also respects the sampled capture handover,
 network arrival bound and first possible output request, allowing one
 sample period for interpolation. Late arrivals are capped at the end
@@ -575,10 +528,10 @@ The individual delays may be impossible to realize together.
   source duration whose minimum timing price per frame reaches one
   miss. Frames and output slots need not correspond one to one.
 
-`Playback` rows use the actual schedules and all six costs.
+`Playback` rows use the actual schedules and all five costs.
 `missedTie` gives the price of one miss above which this playback
 beats silence, holding all other prices fixed. Divide the cost of
-the other five objectives by the misses saved relative to silence.
+the other four objectives by the misses saved relative to silence.
 Skipped source frames count as misses, so the denominator can be
 smaller than the number of played samples. `missedTieWithPending`
 includes the allowance for unfinished speed changes. When playback
@@ -588,7 +541,7 @@ alone cannot make that trace cheaper than silence.
 With `--score-as`, `SpeakerSaving` separates the benefit of playing
 each output from the price of keeping the group in sync. It credits
 the misses saved against that speaker's own silent slots and deducts
-latency, tracking, breaks and roughness, including the allowance for
+latency, tracking and roughness, including the allowance for
 an unfinished speed change. `GroupSaving` averages these savings,
 then subtracts the sync charge once. Its `residual` is the difference
 from scoring the whole group directly with the same allowance.
@@ -617,44 +570,7 @@ identifies a missed opportunity on that path. If all tested playbacks
 cost more than silence, a better policy may still exist. Choosing a
 winner after seeing each path does not give a causal policy.
 
-The following historical examples illustrate how to separate decisions
-from prices using the command above. They predate the sender's adjustment
-for path changes. With the current controller, check the printed choices
-and prices for each seed before interpreting the result.
-
-* With `--seed 40 --score-as Stage`, the previous sender (commit
-  `e73114a`) requested zero delay despite having delivery reports.
-  Playback from the Video run was cheaper at Stage prices. The revised
-  Stage sender covers about 49% of the source and beats silence at
-  the original prices. Even the optimistic full-coverage timing price
-  exceeds silence. Compare the two speakers on the `FullTiming` rows.
-* With `--seed 44 --profile Stage --score-as Stage`, playing both
-  outputs costs more than silence. Output 1 alone beats silence at
-  the same prices. In `SpeakerSaving`, its break-even miss price is
-  below one while output 0's is above one. The recorded choice of
-  which speaker to keep uses hindsight.
-* With `--seed 54 --score-as Stage`, Stage has synchronization but
-  plays nothing. Six settings play audio, all more expensive than
-  silence at Stage prices. The cheapest uses Monitor for decisions.
-  Read its `missedTieWithPending` to see how far the price of a miss
-  would have to rise before that playback wins.
-* With `--seed 36 --score-as Stage`, compare `noSync` and `slots`.
-  Stage lacks usable synchronization throughout the scored window.
-  The mute fraction alone would hide the cause.
-* With `--seed 273 --profile Stage --score-as Stage --trace-levels`,
-  Stage has synchronization but the audio misses every deadline.
-  At the review near 20 seconds, the sender forecasts a saving of
-  about 613 across both speakers by moving from 39.2 to 180 ms.
-  The switch threshold is about 1,352. Both speakers stay at 39.2 ms
-  despite a predicted miss probability of one. The trace explains
-  the decision. It leaves the actual cost of a 180 ms command open.
-* With `--seed 9 --score-as Video`, the revised Video sender plays
-  audio but pays more than silence. In the Video `SpeakerSaving` rows,
-  output 0 saves more misses than its timing and interruption costs.
-  Output 1 spends more on timing alone than it saves in misses. Keeping
-  only output 0 beats silence at the original prices. Compare the two
-  `missedTieWithPending` values with the miss price. A different sequence
-  of decisions can change both timing errors and misses.
+### Diagnosing forecasts and sender choices
 
 Put `--prior FILE` or `--proof-prior` first. Append `--profile Live` to
 select a single row, `--windows` to inspect sender decisions, and
@@ -681,78 +597,18 @@ channel. The sender cannot see the sampled switch rates. A switch
 can leave propagation, queued work and shared conditions intact, so
 this is an approximation to the prediction problem.
 
-To estimate interruptions the receiver also reports pairs of adjacent
-source blocks that arrived late together. They count as two missed
-blocks, but the second need not start a new interruption. The
-[price calculation](docs/theorems.md#pricing-a-predicted-miss) accounts
-for bursts that split at a longer deadline. In `--windows` the
-`play/mute forecast at request` row compares the estimate with actual
-interruptions. Either sign of error is possible.
-
 The `remote forecast` row gives the effective count for one nominal
 round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)
 on a single deadline. Actual counts vary. In `--windows`, compare
 `ordered delivery` and `scheduled delivery` with the observed cost of
-missing audio and entering silence. Those two checks use later
+missing audio. Those two checks use later
 arrivals to score the requests the receiver made. The sender cannot
 use that hindsight when it chooses a delay.
 
-On completed timer replays, `singleWindowChange` measures the effect
-on the signed gain of using one length of uninterrupted receipts at
-each tested deadline. `singleWindowLimit` adds the two error allowances
-for each changed speaker and averages over the deployment. These tests
-count source blocks. The receiver tests above count output samples.
-
-To see why the sender kept a deadline, add `--trace-levels` to a
-replay. After startup, `gridGain` is the reduction in forecast cost
-from switching the previous grid levels to `bestMs`. The score sums
-over speakers. When `largeProposal=true`, the first stage accepts a full switch for
-`gridGain > jumpThreshold`. If the gain falls short or ties, the
-sender tries a limited step and can keep the previous grid levels.
-Small proposals go straight to the next comparison.
-
-For a large proposal, `jumpMargin` is the gain minus the threshold
-per speaker. `jumpPairRoom` bounds how far restoring missing pairs of
-adjacent reports could move that comparison against the selected side.
-`jumpPairRegret` is the positive part left after subtracting the
-absolute margin. Small proposals bypass the test and show zeros.
-These fields hold the proposal fixed. The later `pairDecisionError`
-compares the actual issued command with the feasible alternative. It
-can vanish even when the earlier decision is sensitive to missing reports.
-
-An increase beyond the receiver's two timing gates can force a break.
-The sender reserves half the price of one break per exposed speaker
-in the jump threshold and in both ordinary and discounted caps.
-This minimizes the largest pricing error between zero and one extra
-break. A gap already in progress can absorb the change. The opening
-buffer has no ongoing playback to interrupt.
-
-The sender prices a delay increase halfway between two cases. Later
-demand might absorb the increase immediately, or the sender might have
-to drain all of it at the allowed pace. The [retention proof](docs/theorems.md#future-demand-for-the-same-buffer)
-explains why this midpoint minimizes the worst pricing error for a fixed
-pair. The cases need no assigned probabilities.
-
-`carryRadius` measures the uncertainty in `timerGain` from this source.
-`carryRegret` measures what can be lost by following the sign of that
-gain. The sender can keep a command even when the alternative scores
-better. `carryOpportunity` includes this possible gain too, capped at
-the per-speaker price of missing the stream. `carryIncrement` gives the
-part added by uncertainty. A zero leaves open errors in predicting
-actual delivery, timing and playback.
-
-When `recovery=true`, the sender considers spreading the cost of an
-increase over the forecast holding time. Each discounted deadline
-must **beat silence after fees**. If the previous command is forecast
-to cost at least as much as silence, the proposal must improve that
-forecast by a positive amount within the full switch threshold.
-
-If the previous grid command already beats silence, recovery requires
-gradual descent. The sender charges the larger of the posted transition
-price and the discounted motion price, then adds the interruption
-reserve. The joint proposal must strictly beat the previous command
-at this fee. Passing the ordinary switch threshold leaves the shorter
-offers available. The incumbent keeps its usual fee.
+Use `--trace-levels` to inspect the sender's proposed and chosen
+deadlines. Raising the delay requires building a larger buffer.
+The sender compares the predicted gain with the estimated cost
+of that transition. It limits how fast the buffer can drain.
 
 Compare `rawScore + fee` with `groupSilence` for the whole group.
 The earlier `nominalSilence` field is per speaker. `deferredFill`
@@ -766,85 +622,18 @@ before switching fees. Both runs use the same world and resume normal
 control after that event. In `EpochPrice`, `predictedPerSpeakerSec`
 compares the feasible commands using the sender's forecast plus the
 ordinary switching charge. A positive value favors the proposal.
-`gainPerSec` uses all six realized costs over the scored window.
+`gainPerSec` uses all five realized costs over the scored window.
 The forecast and realized average can cover different lengths of time.
 For a visited decision, `altMissedPct` counts muted and skipped
-samples against output slots across speakers. `altBreaks` counts
-interruptions and `altLongestSlots` is the longest mute on any speaker.
+samples against output slots across speakers. `altLongestSlots` is
+the longest mute on any speaker.
 Read `altPairRmsMs` together with `altPairSeconds` since synchronization
 is scored only where speakers play together.
 Include unchanged and absent decisions with zero gain in averages.
-With `--trace-levels`, each noninitial timer commitment reports
-`timerGain` and `timerMargin` on the issued run. These isolate the
-comparison before reserving for additional breaks. The margin is the
-forecast advantage of keeping the command, clipped between zero
-and the price of a second of missing audio. A zero margin still
-allows a costly decision if the forecast was wrong.
-The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
-explains what a paired replay can tell us about the Bellman comparison.
-
-`reservedGain` includes the two break reserves. It equals
-`limiterEffect + feeEffect − capMargin` per speaker-second, up to
-rounding. The first term measures applying the descent limit, the second
-restores full switching prices on both offers, and the third is the
-advantage the selected offer already earned in the search.
-`reservedOpportunity` clips this gain to the interval from zero to the
-nominal price of silence. `capAllowance` bounds it using only the first
-two terms. These prices describe the sender's forecast. The paired
-replay measures how much audio actually played.
-
-`reviewGain` asks how the comparison changes if the sender can reconsider
-the same two buffers every round. It holds the evidence fixed. The
-[continuation calculation](docs/theorems.md#reconsidering-a-buffer-command)
-uses a separate feasibility test and movement cost in each direction.
-This diagnostic leaves the issued command unchanged. In `EpochPrice`,
-`reviewSelectedPerSec` is the actual clipped saving from following a
-positive recommendation once, and zero on a hold. `reviewRegretPerSec`
-is the saving missed relative to choosing the better replay in hindsight.
-For the bound, `reviewCreditPerSec` scales the forecast to the score
-window. `reviewSignedPerSec` keeps the signed effect of trying the
-proposal on holds and the positive excess over credit on change
-recommendations. Average over all draws before taking a positive part.
-
-For an example of forecast error, replay the same timer with both
-`--seconds 30` and `--seconds 60`.
-
-```sh
-lean/.lake/build/bin/unified-eval --proof-prior --profile Continuity \
-  --seed 82485439069748 --runs 1 --history 20 --warm 20 --seconds 60 --drain 3 \
-  --trace-levels --price-epoch 4
-```
-
-The sender compares 304.2 and 369.8 ms near 40 seconds. The forecast
-favors holding. Moving to 369.8 ms increases loss by 132.58/s over
-the shorter score and saves 192.18/s over the longer one. Future
-delivery and changes to the issued schedule can reverse the comparison.
-This single draw illustrates why the forecast stays diagnostic.
-
-`paceIssued` and `paceProposed` price how much of each buffer increase
-could be covered by slowing playback for half a round and returning to
-normal speed. They deduct discounts already in the switching price.
-`paceOpportunity` is the largest positive forecast advantage of the
-proposal when the same fraction of each credit applies. These trace
-fields leave playback unchanged. The [refill comparison](docs/theorems.md#pricing-a-refill)
-separates this allowance from errors in predicting the actual continuation.
-
-`timerIssuedRisk` and `timerProposedRisk` price one possible interruption
-for each speaker whose delay increase exceeds the limit for adjacent
-plays in one callback. They are averaged over speakers. An existing gap
-can absorb the increase. `keepRegret` and `switchRegret` show the worst
-forecast regret of each choice over the [range of possible costs](docs/theorems.md#when-can-a-delay-increase-interrupt-playback).
-`keepGap` gives the excess of the issued command over the smaller regret.
-`preferProposal` reports a strict improvement on this test. It does
-not change the command. Use `--price-epoch` to check the effect on playback.
-
-`baseMs` shows the result of that first choice, `rawMs` includes the
-search over intermediate deadlines, and `chosenMs` includes the limit
-on how fast a buffer can drain. A zero `jumpPrice` can mean a proposed
-switch was too expensive. In that case `holdCharge` reserves the
-positive forecast gain forgone by holding. Together these two charges
-bound `rawScore − bestScore` in the [sender proof](lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean).
-Use `Playback` for the actual cost after delivery.
+Use `--price-rise N` to test a common delay increase, or
+`--price-admission B R` to reverse the admission decision for
+speaker `R` at capture block `B`. These replays test particular
+choices on a sampled trajectory.
 
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all
@@ -880,7 +669,7 @@ without the same cap and count how often it reaches the full tracking
 threshold. These estimates include links the controller rejects.
 
 The Bellman output line compares a uniform charge per step with the
-sum of two charges. The first covers mutes, stops and speed changes
+sum of two charges. The first covers mutes and speed changes
 across a mute. The second covers speed changes on three consecutive
 plays. These are the prices before credit for covered frames.
 The latency line compares every sender proposal to requesting zero delay
@@ -939,7 +728,7 @@ the ratio only quantifies how loose these formulas are. The
 also credits accepted output slots and pays for skips at restarts.
 On simulated draws, `joint playback estimate` uses each controller's own
 prices, including when `--score-as` changes the separate playback report.
-Its debit includes the other five costs and the pending roughness
+Its debit includes the other four costs and the pending roughness
 allowance. Signed savings are averaged before making any comparison
 to silence. The full-prior margin is still unknown. The evaluator uses
 finite histories, time grids and `Float` arithmetic. A short run checks

@@ -1331,18 +1331,6 @@ theorem measurable_accruedCost_of_SG {dep : Deployment H R} {world : Ω → Worl
       measurable_tsum_ennreal fun k =>
         Measurable.ite (measurableSet_lt ((hw.out r k).comp measurable_snd) measurable_fst)
           ((hc r k).comp measurable_snd) measurable_const)
-  have hdisc : ∀ r k, Measurable fun p => (discontinuityAt (playsSG S G p r) k : ℝ≥0∞) := by
-    intro r k
-    classical
-    have heq : (fun p => (discontinuityAt (playsSG S G p r) k : ℝ≥0∞))
-        = fun p => if p ∈ S r k ∩ {p | PlaysContinuously (playsSG S G p r) k}ᶜ then 1 else 0 := by
-      funext p; unfold discontinuityAt
-      by_cases h1 : p ∈ S r k
-      · by_cases h2 : PlaysContinuously (playsSG S G p r) k <;> simp [playsSG, h1, h2]
-      · simp [playsSG, h1]
-    rw [heq]
-    exact Measurable.ite ((hS r k).inter (measurableSet_playsCont_gen hS hG r k).compl)
-      measurable_const measurable_const
   have h1 : Measurable fun q : Time × Ω =>
       (c.sync : ℝ≥0∞) * (world q.2).accruedFrames ((world q.2).syncCost (playsSG S G q.2)) q.1 :=
     measurable_const.mul (measurable_accruedFrames_of_world hw (measurable_syncCost_gen hw hS hG))
@@ -1362,13 +1350,8 @@ theorem measurable_accruedCost_of_SG {dep : Deployment H R} {world : Ω → Worl
       (c.missed : ℝ≥0∞)
         * (world q.2).accruedOutputs (fun r k => (missedAt (playsSG S G q.2 r) k : ℝ≥0∞)) q.1 :=
     measurable_const.mul (houts (measurable_missedAt_gen hS hG))
-  have h6 : Measurable fun q : Time × Ω =>
-      (c.discontinuities : ℝ≥0∞)
-        * (world q.2).accruedOutputs
-            (fun r k => (discontinuityAt (playsSG S G q.2 r) k : ℝ≥0∞)) q.1 :=
-    measurable_const.mul (houts hdisc)
   unfold World.accruedCost
-  exact ((((h1.add h2).add h3).add h4).add h5).add h6
+  exact (((h1.add h2).add h3).add h4).add h5
 
 private theorem measurable_longRun_of_monotone {acc : Ω → Time → ℝ≥0∞}
     (hmono : ∀ p, Monotone (acc p)) (hmeas : ∀ T : Time, Measurable fun p => acc p T) :

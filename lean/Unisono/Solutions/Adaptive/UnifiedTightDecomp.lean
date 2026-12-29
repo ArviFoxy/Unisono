@@ -7,13 +7,13 @@ public import Unisono.Solutions.Adaptive.UnifiedTightClosedLoop
 # Pathwise Gate Split, Sharp Median `L²` Device Cancellation & Coordinated Level Decomposition (`UnifiedTightDecomp`)
 
 These decompositions use the supplied population, deployment, lookahead,
-six objective weights and algorithm parameters.
+five objective weights and algorithm parameters.
 
 1. **Section 1 (`HighRttGateSplit`):**
    - `tightInGate` (`HyperSpace`-measurable RTT gate `host r = sender ∨ tightRttFloorH ≤ 2 * syncBudget`),
    - Exact auto-mute vanishing on `(inGate r)ᶜ` (`playTime = none`, `pairCost = 0`, `latencyAt = 0`,
-     `trackingAt = 0`, `discontinuityAt = 0`, `missedAt = 1`),
-   - Exact discontinuity characterization `unifiedTightSolution_discontinuityAt_eq_some_none`,
+     `trackingAt = 0`, `missedAt = 1`),
+   - End of a playback run `unifiedTightSolution_runEndAt_eq_some_none`,
    - `unifiedTightSolution_longRun_missed_split_inGate_le`: `1× rOut * P(¬ inGate r)` on the
      auto-muted tail plus `2 * muteRate_inGate + discRate_inGate + drift * rOut * P(inGate r)`.
 2. **Section 2 (`MedianL2AndDevEst`):**
@@ -52,7 +52,7 @@ variable {H : Type} {R : ℕ}
 
 set_option linter.concreteInstances false
 
-/-! ## Section 1: `HyperSpace`-Measurable RTT Gate Split & Exact Discontinuity Characterization -/
+/-! ## Section 1: `HyperSpace`-Measurable RTT Gate Split & Playback Run Endpoints -/
 
 section HighRttGateSplit
 
@@ -177,29 +177,18 @@ theorem unifiedTightSolution_missedAt_eq_one_of_not_inGate (dep : Deployment H R
   unfold missedAt
   rw [unifiedTightSolution_plays_none_of_not_inGate dep lookahead c knobs p r hng k]
 
-theorem unifiedTightSolution_discontinuityAt_zero_of_not_inGate (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ) (p : UnifiedSpace H R) (r : Fin R)
-    (hng : ¬ tightInGate dep lookahead c knobs r p.1) (k : ℕ) :
-    discontinuityAt ((unifiedTightSolution dep lookahead c knobs).plays
-      (unifiedWorld dep p) lookahead r) k = 0 := by
-  unfold discontinuityAt
-  rw [unifiedTightSolution_plays_none_of_not_inGate dep lookahead c knobs p r hng k]
-  simp
-
 omit [TimingSupport pop] in
-/-- **Exact discontinuity characterization for `unifiedTightSolution`:**
-because `unifiedTightSolution` satisfies `WithinStep u` with `u < 1`, two adjacent played samples
-ALWAYS play continuously (`0 < y - x < 2`), so `discontinuityAt` is `1` if and only if
-`plays r k` is `some` and `plays r (k + 1) = none`! -/
-theorem unifiedTightSolution_discontinuityAt_eq_some_none (dep : Deployment H R) (lookahead : ℕ+)
+/-- The speed constraint makes any two adjacent plays continuous.
+A playback run can therefore end only at a transition to silence. -/
+theorem unifiedTightSolution_runEndAt_eq_some_none (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs) (w : World H R) (r : Fin R)
     (k : ℕ) :
-    discontinuityAt ((unifiedTightSolution dep lookahead c knobs).plays w lookahead r) k
+    runEndAt ((unifiedTightSolution dep lookahead c knobs).plays w lookahead r) k
       = if ((unifiedTightSolution dep lookahead c knobs).plays w lookahead r k).isSome
           ∧ (unifiedTightSolution dep lookahead c knobs).plays w lookahead r (k + 1) = none
         then 1 else 0 := by
   set plays := (unifiedTightSolution dep lookahead c knobs).plays w lookahead r
-  unfold discontinuityAt
+  unfold runEndAt
   cases hpk : plays k with
   | none => simp
   | some x =>
@@ -218,7 +207,7 @@ theorem unifiedTightSolution_discontinuityAt_eq_some_none (dep : Deployment H R)
 
 /-- Outside the RTT gate each speaker pays at most the output rate times
 the probability of exclusion. Inside the gate the bound requires separate
-estimates of the mute and discontinuity rates. -/
+estimates of silent slots and completed playback runs per second. -/
 theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep : Deployment H R)
     (lookahead : ℕ+) (c : Weights) {knobs : TightKnobs ℝ} (hk : TightKnobsValid knobs)
     {muteInGateRate discInGateRate : ℝ≥0∞}
@@ -234,7 +223,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
         (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
           if tightInGate dep lookahead c knobs r p.1 then
             ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-              (discontinuityAt ((unifiedTightSolution dep lookahead c knobs).plays
+              (runEndAt ((unifiedTightSolution dep lookahead c knobs).plays
                 (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
           else 0 ∂unifiedMeasure)
       ≤ discInGateRate) :
@@ -294,7 +283,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
             2 * (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
                   if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0 else 0)
               + (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-                  (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
+                  (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
               + ENNReal.ofReal drift * outCap T r p.2 + ENNReal.ofReal C_lat
           else outCap T r p.2) := fun T hT p r => by
     set w := unifiedWorld dep p
@@ -388,7 +377,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
           linarith) K
       have htele : ∑ k ∈ Finset.range K, (missedAt (σ.plays w lookahead r) k : ℝ)
           ≤ 2 * (((Finset.range K).filter fun k => σ.plays w lookahead r k = none).card : ℝ)
-            + ∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ)
+            + ∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ)
             + drift * (K : ℝ) + C_lat := by
         dsimp only [drift, C_lat]; linarith
       have hcast_lhs : (∑ k ∈ Finset.range K, (missedAt (σ.plays w lookahead r) k : ℝ≥0∞))
@@ -400,8 +389,8 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
               σ.plays w lookahead r k = none).card : ℝ)) := by
         rw [← Finset.sum_filter, Finset.sum_const, nsmul_eq_mul, mul_one,
           ← ENNReal.ofReal_ofNat 2, ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (by norm_num)]
-      have hcast_d : (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ≥0∞))
-          = ENNReal.ofReal (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ)) := by
+      have hcast_d : (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ≥0∞))
+          = ENNReal.ofReal (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ)) := by
         rw [← Nat.cast_sum, ← Nat.cast_sum, ENNReal.ofReal_natCast]
       rw [hcast_lhs, hcast_m, hcast_d]
       have hK_enn : ENNReal.ofReal (drift * (K : ℝ)) ≤ ENNReal.ofReal drift * outCap T r p.2 := by
@@ -409,17 +398,17 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
         exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left hK_le hdrift_nn)
       have hnn1 : 0 ≤ 2 * (((Finset.range K).filter fun k =>
           σ.plays w lookahead r k = none).card : ℝ) := mul_nonneg (by norm_num) (Nat.cast_nonneg _)
-      have hnn2 : 0 ≤ ∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ) :=
+      have hnn2 : 0 ≤ ∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ) :=
         Finset.sum_nonneg fun _ _ => Nat.cast_nonneg _
       have hnn3 : 0 ≤ drift * (K : ℝ) := mul_nonneg hdrift_nn (Nat.cast_nonneg _)
       calc ENNReal.ofReal (∑ k ∈ Finset.range K, (missedAt (σ.plays w lookahead r) k : ℝ))
           ≤ ENNReal.ofReal (2 * (((Finset.range K).filter fun k =>
                 σ.plays w lookahead r k = none).card : ℝ)
-              + ∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ)
+              + ∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ)
               + drift * (K : ℝ) + C_lat) := ENNReal.ofReal_le_ofReal htele
         _ = ENNReal.ofReal (2 * (((Finset.range K).filter fun k =>
                 σ.plays w lookahead r k = none).card : ℝ))
-              + ENNReal.ofReal (∑ k ∈ Finset.range K, (discontinuityAt (σ.plays w lookahead r) k : ℝ))
+              + ENNReal.ofReal (∑ k ∈ Finset.range K, (runEndAt (σ.plays w lookahead r) k : ℝ))
               + ENNReal.ofReal (drift * (K : ℝ)) + ENNReal.ofReal C_lat := by
             rw [ENNReal.ofReal_add (add_nonneg (add_nonneg hnn1 hnn2) hnn3) hClat_nn,
               ENNReal.ofReal_add (add_nonneg hnn1 hnn2) hnn3, ENNReal.ofReal_add hnn1 hnn2]
@@ -442,7 +431,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
     (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
       if tightInGate dep lookahead c knobs r p.1 then
         ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-          (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
+          (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
       else 0 ∂unifiedMeasure
   set B_out : Time → ℝ≥0∞ := fun T =>
     ENNReal.ofReal (rOut * max 0 T + rOut * meanEarlyStart π + 1)
@@ -486,7 +475,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
           + ((R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
               if tightInGate dep lookahead c knobs r p.1 then
                 ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-                  (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
+                  (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
               else 0)
           + (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
               (if ¬ tightInGate dep lookahead c knobs r p.1 then outCap T r p.2 else 0)
@@ -500,7 +489,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
               2 * (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
                     if σ.plays (unifiedWorld dep p) lookahead r k = none then (1 : ℝ≥0∞) else 0 else 0)
                 + (∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-                    (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
+                    (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
                 + ENNReal.ofReal drift * outCap T r p.2 + ENNReal.ofReal C_lat
             else outCap T r p.2)
           ≤ 2 * (if tightInGate dep lookahead c knobs r p.1 then
@@ -509,7 +498,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
               else 0)
             + (if tightInGate dep lookahead c knobs r p.1 then
                 ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-                  (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
+                  (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
               else 0)
             + (if ¬ tightInGate dep lookahead c knobs r p.1 then outCap T r p.2 else 0)
             + ENNReal.ofReal drift * (if tightInGate dep lookahead c knobs r p.1 then outCap T r p.2 else 0)
@@ -544,7 +533,7 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
         (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R,
           if tightInGate dep lookahead c knobs r p.1 then
             ∑' k : ℕ, if ((unifiedWorld dep p).speaker r).out k < T then
-              (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
+              (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0
           else 0 := by
       classical
       let _ : MeasurableSpace H := ⊤
@@ -558,13 +547,13 @@ theorem unifiedTightSolution_longRun_missed_split_inGate_le [Countable H] (dep :
           ?_ measurable_const)
       have heq : (fun p : UnifiedSpace H R => ∑' k : ℕ,
             if ((unifiedWorld dep p).speaker r).out k < T then
-              (discontinuityAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
+              (runEndAt (σ.plays (unifiedWorld dep p) lookahead r) k : ℝ≥0∞) else 0)
           = fun p => ⨆ s : Finset ℕ, ∑ k ∈ s,
               if ((unifiedWorld dep p).speaker r).out k < T then
                 if p ∈ S r k ∧ p ∉ S r (k + 1) then (1 : ℝ≥0∞) else 0 else 0 := funext fun p => by
         rw [tsum_eq_iSup_sum]
         refine iSup_congr fun s => Finset.sum_congr rfl fun k _ => ?_
-        rw [unifiedTightSolution_discontinuityAt_eq_some_none dep lookahead c hk]
+        rw [unifiedTightSolution_runEndAt_eq_some_none dep lookahead c hk]
         by_cases hlt : ((unifiedWorld dep p).speaker r).out k < T
         · simp only [hlt, ↓reduceIte]
           rw [hSG p r k, hSG p r (k + 1)]

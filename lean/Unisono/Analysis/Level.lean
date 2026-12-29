@@ -21,10 +21,8 @@ simplifications relative to the discrete specification:
 * **Pauses versus outages.** A **pause** of duration `h` holds packets on a
   link for `h` seconds before delivering them, so a safety margin of `m`
   seconds above baseline path and processing delays absorbs up to `m` seconds
-  and leaves `(h - m)⁺ = max (h - m) 0` seconds of missed audio and one
-  discontinuity (click) whenever `h > m`. By contrast, during an **outage**
-  where packets are dropped rather than delayed, the entire outage duration is
-  missed regardless of `m`; the model here describes pauses only.
+  and leaves `(h - m)⁺ = max (h - m) 0` seconds of missed audio.
+  A margin does not shorten an outage that drops packets.
 * **Unit conversion.** `J(m)` measures missed audio in **seconds per second**
   (`∫ (h - m)⁺ dν`), whereas `Unisono.Spec.Objectives.World.missed` counts
   missed **output samples per second**. Converting a specification missed-sample
@@ -37,20 +35,19 @@ Under Campbell's formula for a stationary marked point process with pause
 intensity measure `ν = λ μ` (arrival rate `λ` per second times duration
 distribution `μ`), a playout margin `m` incurs steady-state per-second cost:
 
-    J(m) = wΛ · m + wΘ · (m - m₀)² + wM · ∫ (h - m)⁺ dν + wD · ν {h > m}
+    J(m) = wΛ · m + wΘ · (m - m₀)² + wM · ∫ (h - m)⁺ dν
 
 where `wΛ` prices mean latency, `wΘ` prices quadratic deviation from a target
 lip-sync margin `m₀` (determined by the target latency minus baseline path and
-processing delay), `wM` prices missed seconds per second, and `wD` prices
-discontinuities per second.
+processing delay), and `wM` prices missed seconds per second.
 
 ## Main results
 
-* **Missed-fraction quantile rule (`margin_best_missed`).** When `wΘ = 0` and
-  `wD = 0`, any margin `m` satisfying `wM · ν {h > m} ≤ wΛ ≤ wM · ν {h ≥ m}`
+* **Missed-fraction quantile rule (`margin_best_missed`).** When `wΘ = 0`,
+  any margin `m` satisfying `wM · ν {h > m} ≤ wΛ ≤ wM · ν {h ≥ m}`
   globally minimizes `wΛ · m + wM · ∫ (h - m)⁺ dν`.
 * **Tracking + missed-fraction minimum (`margin_best_tracking`).** With
-  quadratic tracking penalty `wΘ ≥ 0` around target margin `m₀` and `wD = 0`,
+  quadratic tracking penalty `wΘ ≥ 0` around target margin `m₀`,
   any margin `m` satisfying
   `wM · ν {h > m} ≤ wΛ + 2 wΘ (m - m₀) ≤ wM · ν {h ≥ m}` globally minimizes
   `wΛ · m + wΘ · (m - m₀)² + wM · ∫ (h - m)⁺ dν`.
@@ -60,19 +57,10 @@ discontinuities per second.
   the single-measure cost under `ν̄ = (1 / R) ∑ r, ν r`. (This is an integral
   linearity identity for the Campbell model, not a theorem about
   `World.missed`.)
-* **Closed-form exponential minimum with discontinuities in low-latency mode
-  (`margin_best_exponential_with_clicks`).** When `wΘ = 0`, `wΛ > 0`, and
-  pauses arrive at rate `λ > 0` with a single shared exponential duration
-  distribution of mean `hBar > 0`, pricing discontinuities (`wD ≥ 0`) preserves
-  convexity on `m ≥ 0` and yields the global minimizer
-  `m* = max 0 (hBar * log (λ * (wM + wD / hBar) / wΛ))`. (Note: a mixture of
-  exponential pause distributions with different means across speakers is not
-  exponential.)
-* **Non-convexity under atomic pauses with discontinuities
-  (`discontinuity_nonconvex_example`).** For a fixed pause duration `h₀ > 0`,
-  the step discontinuity of the indicator `1_{m < h₀}` breaks convexity when
-  `wD * λ > wΛ * h₀`, showing why general pause distributions with click
-  penalties require a 1D search rather than a local quantile rule.
+* **Exponential minimum (`margin_best_exponential`).** For exponential
+  durations of mean `hBar > 0`, positive arrival rate and positive prices
+  for misses and latency, the best nonnegative margin without tracking is
+  `max 0 (hBar * log (λ * wM / wΛ))`. A zero miss price gives margin zero.
 -/
 
 @[expose] public noncomputable section
@@ -137,7 +125,7 @@ theorem margin_best_missed (ν : Measure ℝ) [IsFiniteMeasure ν]
 
 /-- **The minimizer with tracking and missed fraction.** With latency weight `wΛ`,
 quadratic tracking penalty `wΘ ≥ 0` around target margin `m₀`, missed-audio
-weight `wM ≥ 0`, and `wD = 0`, any margin `m` satisfying the subgradient bracket
+weight `wM ≥ 0`, any margin `m` satisfying the subgradient bracket
 `wM · ν {h > m} ≤ wΛ + 2 wΘ (m - m₀) ≤ wM · ν {h ≥ m}` globally minimizes
 `x ↦ wΛ · x + wΘ · (x - m₀)² + wM · ∫ max (h - x) 0 dν`. -/
 theorem margin_best_tracking (ν : Measure ℝ) [IsFiniteMeasure ν]
@@ -178,37 +166,29 @@ theorem fleet_average_missed_cost {R : ℕ} (hR : 0 < R) (ν : Fin R → Measure
     nsmul_eq_mul, ← Finset.mul_sum]
   field_simp
 
-/-- **Closed-form exponential pause minimum with discontinuities (low-latency
-mode, `wΘ = 0`).** Suppose pauses arrive at rate `lam > 0` with a single shared
-exponential duration distribution of mean `hBar > 0`, so at margin `x ≥ 0`:
-* expected missed time per second is `lam * hBar * exp (-x / hBar)`,
-* expected discontinuity (click) rate is `lam * exp (-x / hBar)`.
-
-With latency weight `wΛ > 0`, missed-audio weight `wM`, discontinuity weight
-`wD`, and `wM * hBar + wD > 0` (and `wΘ = 0`), the combined objective
-`J(x) = wΛ * x + wM * (lam * hBar * exp (-x / hBar)) + wD * (lam * exp (-x / hBar))`
-is globally minimized over all `x ≥ 0` by
-`m* = max 0 (hBar * log (lam * (wM + wD / hBar) / wΛ))`. -/
-theorem margin_best_exponential_with_clicks {wΛ wM wD lam hBar : ℝ}
-    (hwΛ : 0 < wΛ) (hlam : 0 < lam) (hhBar : 0 < hBar) (hpos : 0 < wM * hBar + wD)
+/-- For exponential pauses of mean `hBar` arriving at rate `lam`,
+the missed time per second at margin `x ≥ 0` is `lam * hBar * exp (-x / hBar)`.
+This minimizes the resulting linear latency plus missed-time cost. -/
+theorem margin_best_exponential {wΛ wM lam hBar : ℝ}
+    (hwΛ : 0 < wΛ) (hlam : 0 < lam) (hhBar : 0 < hBar) (hwM : 0 ≤ wM)
     {x : ℝ} (hx : 0 ≤ x) :
-    let mStar : ℝ := max 0 (hBar * Real.log (lam * (wM + wD / hBar) / wΛ))
+    let mStar : ℝ := max 0 (hBar * Real.log (lam * wM / wΛ))
     wΛ * mStar + wM * (lam * hBar * Real.exp (-(mStar / hBar)))
-        + wD * (lam * Real.exp (-(mStar / hBar)))
-      ≤ wΛ * x + wM * (lam * hBar * Real.exp (-(x / hBar)))
-        + wD * (lam * Real.exp (-(x / hBar))) := by
+      ≤ wΛ * x + wM * (lam * hBar * Real.exp (-(x / hBar))) := by
+  rcases hwM.eq_or_lt with h | h
+  · subst wM
+    simpa using mul_nonneg hwΛ.le hx
   intro mStar
-  set C : ℝ := lam * (wM * hBar + wD)
-  have hC : 0 < C := mul_pos hlam hpos
-  have hC_ratio : lam * (wM + wD / hBar) / wΛ = C / (wΛ * hBar) := by
-    have hh : hBar ≠ 0 := hhBar.ne'
-    have hl : wΛ ≠ 0 := hwΛ.ne'
-    simp only [C]
-    field_simp
+  set C : ℝ := lam * wM * hBar
+  have hC : 0 < C := mul_pos (mul_pos hlam h) hhBar
+  have hC_ratio : lam * wM / wΛ = C / (wΛ * hBar) := by
+    unfold C
+    rw [mul_div_mul_right _ _ hhBar.ne']
   have hrew : ∀ y : ℝ,
-      wΛ * y + wM * (lam * hBar * Real.exp (-(y / hBar))) + wD * (lam * Real.exp (-(y / hBar)))
+      wΛ * y + wM * (lam * hBar * Real.exp (-(y / hBar)))
         = wΛ * y + C * Real.exp (-(y / hBar)) := fun y => by
-    simp only [C]; ring
+    unfold C
+    ring
   rw [hrew mStar, hrew x]
   have hexp_bound : ∀ y : ℝ,
       Real.exp (-(mStar / hBar)) * (1 - (y - mStar) / hBar) ≤ Real.exp (-(y / hBar)) := by
@@ -266,34 +246,5 @@ theorem margin_best_exponential_with_clicks {wΛ wM wD lam hBar : ℝ}
       linarith
     have halg : C * (1 - x / hBar) = C - (C / hBar) * x := by ring
     linarith
-
-/-- **Non-convexity under discontinuities for atomic pauses.** Consider
-identical pauses of fixed duration `h₀ > 0` arriving at rate `lam > 0`, so at
-margin `m` the combined cost is
-`J(m) = wΛ * m + wM * lam * max (h₀ - m) 0 + wD * lam * (if m < h₀ then 1 else 0)`.
-Whenever `wΛ ≥ 0` and `wD * lam > wΛ * h₀` (even with `wM = 0`), the
-step discontinuity of the indicator at `m = h₀` breaks convexity
-(`J(h₀ / 2) > (J(0) + J(h₀)) / 2`) and makes `m = h₀` beat `m = 0`
-(`J(h₀) < J(0)`). -/
-theorem discontinuity_nonconvex_example {wΛ wM wD lam h₀ : ℝ}
-    (hwΛ : 0 ≤ wΛ) (hwM : 0 ≤ wM) (hlam : 0 < lam) (hh₀ : 0 < h₀)
-    (hclick : wΛ * h₀ < wD * lam) :
-    let J : ℝ → ℝ := fun m =>
-      wΛ * m + wM * lam * max (h₀ - m) 0 + wD * lam * (if m < h₀ then 1 else 0)
-    J h₀ < J 0 ∧ (J 0 + J h₀) / 2 < J (h₀ / 2) := by
-  intro J
-  have hJ0 : J 0 = wM * lam * h₀ + wD * lam := by
-    simp only [J, mul_zero, zero_add, sub_zero, max_eq_left hh₀.le, hh₀, ↓reduceIte, mul_one]
-  have hJh : J h₀ = wΛ * h₀ := by
-    simp only [J, sub_self, max_self, mul_zero, add_zero, lt_irrefl, ↓reduceIte]
-  have hhalf_lt : h₀ / 2 < h₀ := by linarith
-  have hhalf_pos : 0 ≤ h₀ - h₀ / 2 := by linarith
-  have hJhalf : J (h₀ / 2) = wΛ * (h₀ / 2) + wM * lam * (h₀ / 2) + wD * lam := by
-    simp only [J, hhalf_lt, ↓reduceIte, mul_one, max_eq_left hhalf_pos]
-    ring
-  rw [hJ0, hJh, hJhalf]
-  have h1 : 0 ≤ wM * lam * h₀ := by positivity
-  have h2 : 0 ≤ wΛ * h₀ := by positivity
-  constructor <;> linarith
 
 end Unisono.Analysis

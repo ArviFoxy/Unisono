@@ -570,10 +570,9 @@ theorem world_accruedCost_none_eq (w : World H R) (c : Weights) (T : Time) :
     funext fun n => by simp [World.trackingCost, World.trackingAt, World.latency, hpt]
   have hrough : w.roughnessCost (fun _ _ => none) = fun _ _ => 0 :=
     funext fun r => funext fun k => by simp [World.roughnessCost, World.speed]
-  have hdisc : ∀ k, discontinuityAt (fun _ => none) k = 0 := fun k => by simp [discontinuityAt]
   have hmiss : ∀ k, missedAt (fun _ => none) k = 1 := fun k => by simp [missedAt]
   unfold World.accruedCost
-  simp [hsync, hlat, htrk, hrough, hdisc, hmiss, World.accruedFrames, World.accruedOutputs]
+  simp [hsync, hlat, htrk, hrough, hmiss, World.accruedFrames, World.accruedOutputs]
 
 section PlaybackTimeline
 set_option linter.concreteInstances false
@@ -2278,7 +2277,7 @@ theorem unified_rxXrun_lower_bound_cond [TimingSupport pop] [DecidableEq H] (dep
     have hrf := τ.limsup_lintegral_le_leastExpectedCost_of_part (P := nonMacroMeasure)
       (world := fun rem => unifiedWorld dep (combineMacro mc rem)) (lookahead := lookahead) (c := c)
       hT (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top) hbdd
-      (fun _ _ => by unfold World.accruedCost; exact le_add_right le_add_self) hpath
+      (fun _ _ => by unfold World.accruedCost; exact le_add_self) hpath
     exact hliminf.trans ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans hrf)
   have hfl_ne_top : unifiedRxXrunFloorAt dep c (fun h => mc ⟨.xiHostOs h, trivial⟩) ≠ ⊤ := by
     unfold unifiedRxXrunFloorAt unifiedRxSpeakerFloorAt unifiedRxRateAt
@@ -2407,7 +2406,7 @@ theorem unified_rxXrun_lower_bound [TimingSupport pop] [DecidableEq H] (dep : De
   exact τ.limsup_lintegral_le_leastExpectedCost_of_part (P := unifiedMeasure)
     (world := unifiedWorld dep) (lookahead := lookahead) (c := c)
     hT (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top) hbdd
-    (fun _ _ => by unfold World.accruedCost; exact le_add_right le_add_self)
+    (fun _ _ => by unfold World.accruedCost; exact le_add_self)
     (Eventually.of_forall fun p n => hpath τ n p)
 
 end ReceiverXruns
@@ -5259,16 +5258,7 @@ private theorem latency_add_missed_le_accruedCost (w : World H R) (plays : Fin R
         + (c.missed : ℝ≥0∞) * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
       ≤ w.accruedCost plays c T := by
   unfold World.accruedCost
-  calc (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
-        + (c.missed : ℝ≥0∞) * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
-      ≤ ((c.sync : ℝ≥0∞) * w.accruedFrames (w.syncCost plays) T
-          + (c.latency : ℝ≥0∞) * w.accruedFrames (w.latencyCost plays) T
-          + (c.tracking : ℝ≥0∞) * w.accruedFrames (w.trackingCost plays) T
-          + (c.roughness : ℝ≥0∞) * w.accruedOutputs (w.roughnessCost plays) T)
-        + (c.missed : ℝ≥0∞) * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T := by
-          refine add_le_add ?_ le_rfl
-          exact le_add_self.trans ((le_add_right le_rfl).trans (le_add_right le_rfl))
-    _ ≤ _ := le_add_right le_rfl
+  exact add_le_add (le_add_right (le_add_right le_add_self)) le_rfl
 
 /-- **Conditional-on-macro-fields remote-delivery outage/pause lower bound on `UnifiedWorld`:**
 for every macro-field assignment `mc : MacroSpace H R` and every `CodedSolution` `τ` carrying
@@ -5500,7 +5490,7 @@ def unifiedNonGaugeSpeakerFloor [DecidableEq H] (dep : Deployment H R) (c : Weig
 /-- **Combined non-gauge Bayes cost floor on `UnifiedWorld`**: dominates both
 `unifiedRxXrunFloor` and `unifiedRemoteDeliveryFloor` while using only the `c.latency` and
 `c.missed` objectives, so downstream optimality theorems can add the gauge asymmetry floor on
-`c.sync` / `c.tracking` / `c.roughness` / `c.discontinuities` cleanly. -/
+`c.sync` / `c.tracking` / `c.roughness` cleanly. -/
 def unifiedNonGaugeFloor [DecidableEq H] (dep : Deployment H R) (c : Weights) (u : ℝ) : ℝ≥0∞ :=
   ∫⁻ mc : MacroSpace H R, unifiedNonGaugeFloorAt dep c u mc ∂macroMeasure
 
@@ -5668,7 +5658,7 @@ uniformly bounded by a finite constant `B ≠ ⊤`, pathwise bounded by the `c.l
 part of `World.accruedCost` divided by `T n`, and has expected `liminf` at least
 `nonMacroMeasure (startGoodRem dep M₀) * unifiedNonGaugeFloor dep c u`.
 Downstream `UnifiedOptimal.lean` can add this observable directly to a gauge-asymmetry observable
-on `c.sync`, `c.tracking`, `c.roughness`, `c.discontinuities` without double-counting. -/
+on `c.sync`, `c.tracking`, `c.roughness` without double-counting. -/
 theorem unifiedNonGauge_horizon_obs [DecidableEq H] (dep : Deployment H R) (c : Weights) (u : ℝ)
     {M₀ : ℝ} (hM₀ : 0 ≤ M₀) {T : ℕ → ℝ} (hT : Tendsto T atTop atTop) (hTpos : ∀ n, 0 < T n)
     {Msg : Type} (τ : CodedSolution H R Msg) (lookahead : ℕ+)

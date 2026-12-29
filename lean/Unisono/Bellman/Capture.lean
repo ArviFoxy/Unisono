@@ -351,7 +351,7 @@ theorem deficit_eq :
     captureDeficit dep.rate u = fast - (1-u)*slow := by rw [← maxClockLogRateK_eq]; rfl
 
 private theorem gap_le {T : ℝ} (hT : 0 < T) (hu : u < 1) :
-    crossingUnitGap (1-u) (holeLoss c u) (↑(Arrival.captured dep p T).card)
+    crossingUnitGap (1-u) (holeLoss u) (↑(Arrival.captured dep p T).card)
       (speakerSampleCount dep p r T)
       (Arrival.adjacentMisses (Arrival.forcedAt dep p la r T) (speakerSampleCount dep p r T)) ≤
     captureDeficit dep.rate u * T + (2 + (1-u) * (slow * lateStart dep p + 2)) := by
@@ -368,7 +368,7 @@ private theorem gap_le {T : ℝ} (hT : 0 < T) (hu : u < 1) :
     exact single_le_sum (f := fun j => max 0 (PathSample.devStartTime (extractDyn p.2)
       (dep.device j))) (fun _ _ => le_max_left ..) (mem_univ r)
   rw [deficit_eq]
-  have hL : 1-u ≤ holeLoss c u := le_max_left ..
+  have hL : 1-u ≤ holeLoss u := Arrival.step_le_holeLoss hu
   refine le_trans (sub_le_self _ (mul_nonneg (sub_nonneg.mpr hL) (Nat.cast_nonneg _))) ?_
   change ((Arrival.captured dep p T).card : ℝ) - (1-u)*((speakerSampleCount dep p r T : ℝ)-1)
     + 1 ≤ _
@@ -528,14 +528,14 @@ private theorem speaker_capped {T z amount : ℝ} (hT : 0 < T) (hu : u < 1)
     (hsum : amount ≤ ∑ n ∈ Arrival.captured dep p T, min z (Arrival.framePrice dep p la r c T n)) :
     ENNReal.ofReal (amount - z * (captureDeficit dep.rate u * T +
       (2 + (1-u) * (slow * lateStart dep p + 2)))) ≤ Arrival.speakerFloor dep p la r c T u := by
-  have hprice := (le_div_iff₀ (holeLoss_pos c hu)).mp
-    (show z ≤ (c.missed : ℝ) / holeLoss c u from hz.2)
-  let forced := Arrival.pricedSupply dep p la r c T u
-  have hf : 0 ≤ forced := (Nat.cast_nonneg _).trans (Arrival.early_le_pricedSupply dep p la r c T hu)
+  have hprice := (le_div_iff₀ (holeLoss_pos hu)).mp
+    (show z ≤ (c.missed : ℝ) / holeLoss u from hz.2)
+  let forced := Arrival.pricedSupply dep p la r T u
+  have hf : 0 ≤ forced := (Nat.cast_nonneg _).trans (Arrival.early_le_pricedSupply dep p la r T u)
   unfold Arrival.speakerFloor Arrival.cappedFloor
   refine le_iSup_of_le ⟨z, hz.1, hprice⟩ (ENNReal.ofReal_le_ofReal ?_)
   refine le_trans ?_ (add_le_add le_rfl (le_max_right ..))
-  have hg := mul_le_mul_of_nonneg_left (gap_le dep la c u p r hT hu) hz.1
+  have hg := mul_le_mul_of_nonneg_left (gap_le dep la u p r hT hu) hz.1
   linarith only [hsum, hg, mul_le_mul_of_nonneg_right hprice hf]
 
 private theorem speaker_ge {T z v w : ℝ} (hT : 0 < T) (hu : u < 1)
@@ -572,8 +572,8 @@ private theorem net_le_cap {T z v w : ℝ} (hT : 0 < T) (hu : u < 1)
   have hd : 0 ≤ budget dep c z v w := add_nonneg hz
     (mul_nonneg (credit_nn dep c hv) (by rw [cut_eq]; positivity))
   have hprice : budget dep c z v w * (1-u) ≤ c.missed :=
-    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss c u from le_max_left ..) hd).trans
-      ((le_div_iff₀ (holeLoss_pos c hu)).mp hm)
+    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss u from Arrival.step_le_holeLoss hu) hd).trans
+      ((le_div_iff₀ (holeLoss_pos hu)).mp hm)
   have he : bill dep la c v z ≤ (B : ℝ)*z := by
     rw [bill, blockPrice_eq]
     simpa only [sum_const, card_range, nsmul_eq_mul] using sum_le_sum (s := range B)
@@ -616,7 +616,7 @@ private theorem prefix_ge {T z v w : ℝ} (hT : 0 < T) (hR : 0 < R) (hu : u < 1)
   have havg : (R : ℝ≥0∞)⁻¹ * ∑ _ : Fin R, ENNReal.ofReal charge = ENNReal.ofReal charge := by
     simp [← mul_assoc, ENNReal.inv_mul_cancel h0 (ENNReal.natCast_ne_top R)]
   exact havg.symm.le.trans (mul_le_mul_right (sum_le_sum fun j _ => le_trans
-    (speaker_ge dep la c u p j hT hu hv hw hs hz hm) (le_trans (le_max_left ..) (le_max_left ..))) _)
+    (speaker_ge dep la c u p j hT hu hv hw hs hz hm) (le_max_left ..)) _)
 
 /-! ## Integrating at random capture times -/
 
@@ -908,10 +908,10 @@ theorem captureRate_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu' 
 
 /-! ## Remote transit
 
-Let z be the price cap for handover. The unused interruption budget
-buys a path-dependent increase in this cap. A fixed one-period discount
-allows for interpolation. Both the increase and the propagation time
-it prices are bounded before averaging over the network law.
+The handover price cap z leaves at most captureCap − z to cover
+remote transit. Clip propagation time at this allowance and deduct
+one output period for interpolation before averaging over the
+network law.
 -/
 
 section Transit
@@ -993,8 +993,8 @@ private theorem transit_net_cap {z d : ℝ} (hu : u < 1) (hz : z ∈ Set.Icc (0 
     (hd : d ≤ room z true) : base z + count * transitPrice dep c d ≤ ceiling := by
   have hq := transit_cap dep c u hz hd
   have hprice : (z + transitPrice dep c d) * (1-u) ≤ c.missed :=
-    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss c u from le_max_left ..) hq.1).trans
-      ((le_div_iff₀ (holeLoss_pos c hu)).mp hq.2)
+    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss u from Arrival.step_le_holeLoss hu) hq.1).trans
+      ((le_div_iff₀ (holeLoss_pos hu)).mp hq.2)
   have hp := (mul_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
   have hf : slow ≤ fast := mul_le_mul_of_nonneg_right
     (Real.exp_le_exp.mpr (neg_le_self maxClockLogRate_pos.le)) dep.rate_pos.le
@@ -1111,7 +1111,7 @@ private theorem paid_prefix {T edge : ℝ} (hT : 0 < T) (hR : 0 < R)
     div_eq_mul_inv _ (R : ℝ≥0∞), mul_comm _ (R : ℝ≥0∞)⁻¹]
   refine ENNReal.div_le_div_right (le_trans ?_ (le_trans (le_max_left ..) (le_max_left ..))) _
   exact mul_le_mul_right ((ofReal_sum_le _ _).trans (sum_le_sum fun j _ =>
-    (hb j).2.trans ((le_max_left ..).trans (le_max_left ..)))) _
+    (hb j).2.trans (le_max_left ..))) _
 
 omit [TimingSupport pop] in
 private theorem distance_integrable {z : ℝ} (hz : z ≤ limit) :
@@ -1533,7 +1533,7 @@ local notation "event" => longForward dep (dep.host r)
 
 omit [DecidableEq H] pop in
 private theorem limit_nn (hu : u < 1) : 0 ≤ limit :=
-  div_nonneg c.missed.coe_nonneg (holeLoss_pos c hu).le
+  div_nonneg c.missed.coe_nonneg (holeLoss_pos hu).le
 
 local notation "cut" => trackingLayer dep.rate u C
 
@@ -1801,8 +1801,8 @@ omit [DecidableEq H] pop in
 private theorem pay_ceiling (hu : u < 1) : limit * (slow - deficit) ≤ ceiling := by
   have hv := limit_nn c u hu
   have hp : limit * (1-u) ≤ (c.missed : ℝ) :=
-    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss c u from le_max_left ..) hv).trans
-      ((le_div_iff₀ (holeLoss_pos c hu)).mp le_rfl)
+    (mul_le_mul_of_nonneg_left (show 1-u ≤ holeLoss u from Arrival.step_le_holeLoss hu) hv).trans
+      ((le_div_iff₀ (holeLoss_pos hu)).mp le_rfl)
   have hslow := (mul_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
   have hf : slow ≤ fast := mul_le_mul_of_nonneg_right
     (Real.exp_le_exp.mpr (neg_le_self maxClockLogRate_pos.le)) dep.rate_pos.le

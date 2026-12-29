@@ -83,7 +83,6 @@ Latency & \frac{1}{R}\sum_r \ell_r(n) & s & \lean{latencyCost} & w_\Lambda \\[2p
 Tracking & \frac{1}{R}\sum_r (\ell_r(n)-L^*(n))^2 & s$^2$ & \lean{trackingCost} & w_\Theta \\[2pt]
 Roughness & (v_r(j)-v_r(k))^2/\Delta t & s$^{-2}$ & \lean{roughnessCost} & w_V \\
 Missed samples & \text{samples not played as captured} & s$^{-1}$ & \lean{missedAt} & w_M \\
-Discontinuities & \text{breaks in playback} & s$^{-1}$ & \lean{discontinuityAt} & w_D \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -100,8 +99,7 @@ play every sample of the source
   mode, at a target latency that the application sets;
 \item with little rate distortion: at the speed at which the source was
   captured, with the speed changing only slowly;
-\item without missed samples and without breaks: every output sample plays
-  the original sound in its place, continuously.
+\item with every output sample playing the original sound in its place.
 \end{itemize}
 This specification does not cover:
 \begin{itemize}
@@ -407,21 +405,11 @@ plays $g$ non-source outputs, then resumes where it stopped & $g$ & \lean{missed
 \end{tabular}
 \end{center}
 
-A speaker that resumes where it stopped plays all subsequent audio later by
-the duration of the gap; that increases its synchronization and latency
-costs rather than its missed samples.
-
-\begin{definition}[Discontinuities]
-Playback of speaker $r$ breaks after output sample $k$ when $p_r(k)$ plays
-the source and the step from $k$ to $k+1$ is not continuous: the next output
-sample is a non-source output, jumps forward by two frames or more, or jumps
-back (\lean{discontinuityAt}). Each break counts one discontinuity. A gap
-counts one however long it lasts (\lean{discontinuities\_gap}), and a jump
-counts one (\lean{discontinuityAt\_jump}).
-\end{definition}
-
-Missed samples measure how much sound is lost; discontinuities measure how
-often playback breaks, each break being an audible click.
+When playback resumes where it stopped, subsequent audio is delayed by
+the gap duration. This can change synchronization, latency and tracking.
+Ten silent outputs cost ten misses whether consecutive or separated,
+provided there are no additional skips or replays. The timing of played
+frames and the changes in playback speed still enter the cost.
 
 \begin{definition}[Long-run averages and cost]
 A term of each frame accrues until true time $T$ as
@@ -435,18 +423,18 @@ of each output sample accrues as
 \]
 (\lean{World.accruedOutputs}). The long-run average of $A$ is
 $\limsup_{T \to \infty} A(T)/T$ (\lean{longRun}). The cost of a playback,
-for weights $w = (w_S, w_\Lambda, w_\Theta, w_V, w_M, w_D) \ge 0$
+for weights $w = (w_S, w_\Lambda, w_\Theta, w_V, w_M) \ge 0$
 (\lean{Weights}), is
 \[
 \begin{aligned}
   J = \limsup_{T \to \infty} \frac{1}{T}\Bigl(
       &w_S A_S(T) + w_\Lambda A_\Lambda(T) + w_\Theta A_\Theta(T) \\
-    &+ w_V A_V(T) + w_M A_M(T) + w_D A_D(T) \Bigr),
+    &+ w_V A_V(T) + w_M A_M(T) \Bigr),
 \end{aligned}
 \]
 where $A_S$, $A_\Lambda$ and $A_\Theta$ accrue $S$, $\Lambda$ and $\Theta$
-per frame, and $A_V$, $A_M$ and $A_D$ accrue roughness, missed samples and
-discontinuities per output sample (\lean{World.cost}). The cost of a
+per frame. $A_V$ and $A_M$ accrue roughness and missed samples per output
+sample (\lean{World.cost}). The cost of a
 solution in a world is the cost of what its speakers play in its run in that
 world (\lean{Solution.cost}); when the world is random, a solution's cost is
 its expected cost (\lean{Solution.expectedCost}).
@@ -568,7 +556,7 @@ Neither draw is visible to a host.
 \end{itemize}
 
 The native evaluator samples an approximation over a finite interval.
-Its nine objective profiles vary the weights for the same controller,
+Its eight objective profiles vary the weights for the same controller,
 deployment, and random seeds. The evaluator compares physical costs
 within each seed before averaging the differences. It can also score
 all realized playbacks and silence using a single set of weights.
@@ -636,7 +624,7 @@ directly.
 
 For a coded solution $\sigma$, let $A_\sigma(T)$ be its accrued cost by
 true time $T$ in the world constructed from the sample. It includes the
-six charges of Section~\ref{sec:objectives} with the given weights.
+five charges of Section~\ref{sec:objectives} with the given weights.
 There are two orders in which to take the long-run average and expectation.
 In the notation of \path{lean/Unisono/Spec/AverageCost.lean}, write
 \begin{align*}

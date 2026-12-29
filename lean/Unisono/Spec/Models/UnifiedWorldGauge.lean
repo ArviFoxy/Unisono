@@ -8725,7 +8725,7 @@ private theorem liminf_accrued_ge_of_eventually_none_rates (w : World H R)
             * w.accruedOutputs (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
           ≤ w.accruedCost plays c T := by
         unfold World.accruedCost
-        exact le_add_right le_add_self
+        exact le_add_self
       refine le_trans ?_ (ENNReal.div_le_div_right hmiss_le _)
       rw [w.accruedOutputs_eq_sum _ (fun r => hout_unb r T)]
       have hspeaker : ∀ r : Fin R,
@@ -9075,10 +9075,8 @@ private theorem twoWorld_liminf_ge_of_rates {w₁ w₂ : World H R}
             + (c.tracking : ℝ≥0∞) * w₁.accruedFrames (w₁.trackingCost plays) T
             + (c.roughness : ℝ≥0∞) * w₁.accruedOutputs (w₁.roughnessCost plays) T
             + (c.missed : ℝ≥0∞) * w₁.accruedOutputs
-              (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
-            + (c.discontinuities : ℝ≥0∞) * w₁.accruedOutputs
-              (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T :=
-        le_add_right (add_le_add (le_add_right (add_le_add le_self_add le_rfl)) le_rfl)
+              (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T :=
+        add_le_add (le_add_right (add_le_add le_self_add le_rfl)) le_rfl
       have hw2_le : (c.sync : ℝ≥0∞) * w₂.accruedFrames (w₂.syncCost plays) T
             + (c.tracking : ℝ≥0∞) * w₂.accruedFrames (w₂.trackingCost plays) T
           ≤ (c.sync : ℝ≥0∞) * w₂.accruedFrames (w₂.syncCost plays) T
@@ -9086,10 +9084,8 @@ private theorem twoWorld_liminf_ge_of_rates {w₁ w₂ : World H R}
             + (c.tracking : ℝ≥0∞) * w₂.accruedFrames (w₂.trackingCost plays) T
             + (c.roughness : ℝ≥0∞) * w₂.accruedOutputs (w₂.roughnessCost plays) T
             + (c.missed : ℝ≥0∞) * w₂.accruedOutputs
-              (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T
-            + (c.discontinuities : ℝ≥0∞) * w₂.accruedOutputs
-              (fun r k => (discontinuityAt (plays r) k : ℝ≥0∞)) T :=
-        le_add_right (le_add_right (le_add_right (add_le_add le_self_add le_rfl)))
+              (fun r k => (missedAt (plays r) k : ℝ≥0∞)) T :=
+        le_add_right (le_add_right (add_le_add le_self_add le_rfl))
       calc ((c.sync : ℝ≥0∞) * w₁.accruedFrames (w₁.syncCost plays) T
               + (c.tracking : ℝ≥0∞) * w₁.accruedFrames (w₁.trackingCost plays) T
               + ((c.sync : ℝ≥0∞) * w₂.accruedFrames (w₂.syncCost plays) T

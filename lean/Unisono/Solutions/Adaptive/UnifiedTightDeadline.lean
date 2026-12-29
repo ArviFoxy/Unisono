@@ -1028,7 +1028,7 @@ theorem stepAsked_mem_plays_guard [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   · rw [hp.2, List.mem_reverse] at hmem
     exact foldPlayStep_mem_guard (stepAskedGuard cfg p h st r orig1 ref read)
       (stepAskedTarget cfg p h st r orig1 ref read) (guardedAt cfg p h st r orig1 ref read)
-      (fun _ _ _ h => (Bool.and_eq_true_iff.mp h).1)
+      (fun _ _ _ h => h)
       outs (assocGet st.lastPlayed r none, []) (fun _ h => by cases h) (k, x) hmem
 
 /-- **Run-level playout guard extraction (`unifiedTightSolution_plays_guard`):**

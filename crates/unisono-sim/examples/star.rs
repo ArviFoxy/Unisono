@@ -6,7 +6,7 @@
 //! Runs the shipped [`unisono_runtime`] SPSC-ring pipelines (`CaptureEnd`,
 //! `SenderNetBridge`, `ReceiverNetBridge`, `ShippedAudio` /
 //! `ReceiverAudio<256, 64, 8, 64>`) over real serialized UDP wire bytes via
-//! [`unisono_sim::scene::Scene`], scoring all six canonical objectives of
+//! [`unisono_sim::scene::Scene`], scoring all five canonical objectives of
 //! `Unisono.Spec.Objectives` strictly from black-box rendered PCM output via
 //! `ProbeDecoder`, alongside offline `[ORACLE / MODEL BENCHMARK]` and
 //! `[ORACLE / CENTRALIZED BENCHMARK]` references from [`unisono_sim::oracle`].
@@ -68,7 +68,6 @@ const LIPSYNC_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
     tracking: 1e4,
     roughness: 1e2,
     missed: 1e2,
-    discontinuities: 1e3,
 };
 
 const LOW_LATENCY_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
@@ -77,7 +76,6 @@ const LOW_LATENCY_WEIGHTS: ObjectiveWeights = ObjectiveWeights {
     tracking: 0.0,
     roughness: 1e2,
     missed: 1e2,
-    discontinuities: 1e3,
 };
 
 #[derive(Clone, Copy)]
@@ -115,7 +113,6 @@ struct Summary {
     mean_latency_ms: Quantiles,
     roughness: Quantiles,
     missed_per_s: Quantiles,
-    disc_per_s: Quantiles,
 }
 
 fn summarize(reports: &[ObjectiveReport]) -> Summary {
@@ -130,13 +127,12 @@ fn summarize(reports: &[ObjectiveReport]) -> Summary {
         mean_latency_ms: collect(|r| r.mean_latency_s * 1e3),
         roughness: collect(|r| r.roughness_per_s2),
         missed_per_s: collect(|r| r.missed_per_s),
-        disc_per_s: collect(|r| r.discontinuities_per_s),
     }
 }
 
 fn print_summary_row(label: &str, s: &Summary) {
     println!(
-        "{label:<44} | {:7.2} [{:5.2}-{:5.2}] (max {:6.1}) | {:7.1} [{:5.1}-{:5.1}] | {:8.1} [{:6.1}-{:6.1}] | {:6.2} [{:5.2}-{:5.2}] | {:8.2e} [{:8.2e}-{:8.2e}] | {:6.2} [{:5.2}-{:5.2}] | {:5.3} [{:5.3}-{:5.3}]",
+        "{label:<44} | {:7.2} [{:5.2}-{:5.2}] (max {:6.1}) | {:7.1} [{:5.1}-{:5.1}] | {:8.1} [{:6.1}-{:6.1}] | {:6.2} [{:5.2}-{:5.2}] | {:8.2e} [{:8.2e}-{:8.2e}] | {:6.2} [{:5.2}-{:5.2}]",
         s.sync_rms_us.median,
         s.sync_rms_us.p25,
         s.sync_rms_us.p75,
@@ -156,16 +152,13 @@ fn print_summary_row(label: &str, s: &Summary) {
         s.missed_per_s.median,
         s.missed_per_s.p25,
         s.missed_per_s.p75,
-        s.disc_per_s.median,
-        s.disc_per_s.p25,
-        s.disc_per_s.p75,
     );
 }
 
 fn print_table_header(title: &str) {
     println!("\n=== {title} ===");
     println!(
-        "{:<44} | {:^34} | {:^21} | {:^24} | {:^20} | {:^28} | {:^20} | {:^19}",
+        "{:<44} | {:^34} | {:^21} | {:^24} | {:^20} | {:^28} | {:^20}",
         "Configuration",
         "Sync RMS us [IQR] (max)",
         "Peak us [IQR]",
@@ -173,9 +166,8 @@ fn print_table_header(title: &str) {
         "Lat ms [IQR]",
         "Rough s-2 [IQR]",
         "Miss/s [IQR]",
-        "Clk/s [IQR]"
     );
-    println!("{}", "-".repeat(230));
+    println!("{}", "-".repeat(209));
 }
 
 fn wire_full_peer_mesh(receivers: &mut [ReceiverConfig], peer_weight_q16: u32) {
@@ -423,13 +415,11 @@ fn print_oracle_benchmarks(smoke: bool) {
     // Campbell pause margin calculator (20-seed median & IQR in full mode).
     let dur = if smoke { 120.0 } else { 3_600.0 };
     let seeds: &[u64] = if smoke { &SMOKE_SEEDS } else { &CAMPBELL_SEEDS };
-    if let Some(m_star) = oracle::hold_margin_with_clicks(1.0 / 20.0, 30e-3, 1.0, 200.0, 20.0) {
+    if let Some(m_star) = oracle::hold_margin(1.0 / 20.0, 30e-3, 1.0 / 200.0) {
         let th_miss = oracle::campbell_fraction(1.0 / 20.0, 30e-3, m_star);
-        let th_clk = oracle::click_rate(1.0 / 20.0, 30e-3, m_star);
         let mut misses = Vec::with_capacity(seeds.len());
-        let mut clicks = Vec::with_capacity(seeds.len());
         for &seed in seeds {
-            let (miss_frac, clk_rate, _) = oracle::pure_pause_block_metrics(
+            let miss_frac = oracle::pure_pause_missed_fraction(
                 1.0 / 20.0,
                 30e-3,
                 cycle,
@@ -439,23 +429,17 @@ fn print_oracle_benchmarks(smoke: bool) {
                 seed,
             );
             misses.push(miss_frac * 100.0);
-            clicks.push(clk_rate);
         }
         let q_miss = quantiles(&misses);
-        let q_clk = quantiles(&clicks);
         println!(
-            "[ORACLE / MODEL BENCHMARK] Campbell J_buf margin (lambda=0.05/s, d=30 ms, {} seeds x {:.0}s): m*={:.1} ms | theory miss={:.4}%, clicks={:.4}/s | sim_miss={:.4}% [{:.4}-{:.4}%], sim_clicks={:.4}/s [{:.4}-{:.4}/s]",
+            "[ORACLE / MODEL BENCHMARK] Campbell J_buf margin (lambda=0.05/s, d=30 ms, {} seeds x {:.0}s): m*={:.1} ms | theory miss={:.4}% | sim_miss={:.4}% [{:.4}-{:.4}%]",
             seeds.len(),
             dur,
             m_star * 1e3,
             th_miss * 100.0,
-            th_clk,
             q_miss.median,
             q_miss.p25,
             q_miss.p75,
-            q_clk.median,
-            q_clk.p25,
-            q_clk.p75,
         );
     }
 }

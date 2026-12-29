@@ -9,7 +9,7 @@ public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 
 Charge every output to silence once. Return its price if the receiver's
 checks accept it. Before passing to a rate, deduct the whole-frame
-restart allowance and all five remaining costs on the same prefix.
+restart allowance and the four timing and roughness costs on the same prefix.
 -/
 
 @[expose] public noncomputable section
@@ -55,9 +55,7 @@ theorem cost_add_credit_le (T : Time) (p : UnifiedSpace H R) :
   let w := W p
   let f := (S).plays w la
   have h : w.accruedCost f c T = nonMissPrefix dep la c T p kn +
-      c.missed * w.accruedOutputs (fun r k => missedAt (f r) k) T := by
-    dsimp only [World.accruedCost, nonMissPrefix, w, f]
-    rw [add_right_comm]
+      c.missed * w.accruedOutputs (fun r k => missedAt (f r) k) T := rfl
   rw [h,silence_eq,playbackDebit,acceptedCredit,add_assoc,add_left_comm
     ((c.missed : ℝ≥0∞) * _), ← mul_add, ← mul_add]
   refine add_le_add le_rfl (mul_le_mul_right ?_ _)
@@ -122,7 +120,7 @@ theorem controller_le_jointRate :
   exact lintegral_mono (cost_add_credit_le dep la c hk t)
 
 /-- Only sustained net gains count. The charge includes skipped
-samples, interruptions, synchronization, latency, tracking and roughness. -/
+samples, synchronization, latency, tracking and roughness. -/
 def savingsMargin : ℝ≥0∞ :=
   liminf (fun t => (earned dep la c hk t - charged dep la c kn t) /
     ENNReal.ofReal t) atTop
@@ -140,8 +138,8 @@ private theorem restored {s p d : ℝ≥0∞} (hp : p ≤ s) (hd : d ≤ p) :
     (tsub_add_cancel_of_le ((tsub_le_self ..).trans hp)).le
 
 /-- Every strictly smaller rate than the net margin can be deducted
-from average silence. No convergence assumption on any of the six
-components, nor interchange of time limit and prior integral. -/
+from average silence. This requires neither convergence of the
+individual costs nor exchanging the time limit and prior integral. -/
 theorem jointRate_add_le {q : ℝ≥0∞} (hq : q < savingsMargin dep la c hk) :
     jointRate dep la c hk + q ≤ (Z).avgExpectedCost unifiedMeasure (W) la c := by
   unfold jointRate CodedSolution.avgExpectedCost longRun
@@ -270,7 +268,7 @@ private theorem excess_nonneg : 0 ≤ (clockExcess : ℝ) := by
 
 omit [Fintype H] in
 /-- Rounding the physical restart allowance costs at most one frame
-per completed break, plus clock stretch on skips and the gap itself. -/
+per completed gap, plus clock stretch on skips and the gap itself. -/
 private theorem restart_rounding (p : UnifiedSpace H R) (r : Fin R)
     {i j : ℕ} (hij : i ≤ j) {x y : ℝ} (hx : 0 ≤ x) (hxy : x ≤ y) :
     let w := W p
@@ -337,7 +335,7 @@ private theorem slot_rounding (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     let z := (outputCheck dep la c hk p r k).minimum
     (1 : ℝ) + extraCapAt dep (W p) r f k ≤
       ((1-z : ℕ) : ℝ) + (1+a)*missedAt f k + 2*a*resumeGap f k +
-        (if IsResumeStep f k then 1+3*a else 0) := by
+        (if resumeGap f k ≠ 0 then 1+3*a else 0) := by
   intro f a z
   have ha : 0 ≤ a := excess_nonneg
   by_cases hg : resumeGap f k = 0
@@ -367,7 +365,7 @@ private theorem slot_rounding (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     change f i = some x at hx
     have hx0 := (codedSolution_plays_capture_lt_out (S) (W p) la r i hx).1
     have h := restart_rounding dep p r hij hx0 (hmono i (by omega) x hx).le
-    rw [ite_eq_left hr,hz,Nat.sub_zero,Nat.cast_one,add_assoc,add_assoc]
+    rw [ite_eq_left hg,hz,Nat.sub_zero,Nat.cast_one,add_assoc,add_assoc]
     refine add_le_add le_rfl ?_
     rw [missedAt_succ_of_prev_lt hy hmono,ite_eq_left hr.2.2.1]
     have hne : j-i ≠ 0 := hgap ▸ hg
@@ -378,9 +376,9 @@ private theorem slot_rounding (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :
     rw [← add_assoc]
     exact h
 
-/-- The clock stretch on the unknown skipped distance contributes a
-single excess. Two more excesses cover the elapsed silent intervals. -/
-def restartFactor : ℝ≥0 := ⟨1 + 3 * clockExcess, by have := excess_nonneg; positivity⟩
+/-- Each nonempty completed gap contains a distinct missed sample.
+This pays for rounding the skipped distance once per such gap. -/
+def restartFactor : ℝ≥0 := ⟨(1 + 3 * clockExcess) * 2, by have := excess_nonneg; positivity⟩
 
 private theorem sum_rounding (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let w := W p
@@ -388,12 +386,11 @@ private theorem sum_rounding (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     let z := fun k => (outputCheck dep la c hk p r k).minimum
     (∑ _ ∈ range K, (1 : ℝ≥0∞)) + (∑ k ∈ range K, (extraCapAt dep w r f k : ℝ≥0∞)) ≤
       (∑ k ∈ range K, ((1-z k : ℕ) : ℝ≥0∞)) + restartFactor *
-        ((∑ k ∈ range K, (missedAt f k : ℝ≥0∞)) + ∑ k ∈ range K, (discontinuityAt f k : ℝ≥0∞)) := by
+        (∑ k ∈ range K, (missedAt f k : ℝ≥0∞)) := by
   intro w f z
   let a := (clockExcess : ℝ)
   let M := ∑ k ∈ range K, missedAt f k
-  let D := ∑ k ∈ range K, discontinuityAt f k
-  let N := ((range K).filter (fun k => IsResumeStep f k)).card
+  let N := ((range K).filter (fun k => resumeGap f k ≠ 0)).card
   let G := ∑ k ∈ range K, resumeGap f k
   have hg : G ≤ M := by
     refine (sum_resumeGap_le f K).trans (sum_le_sum fun k _ => ?_)
@@ -401,17 +398,22 @@ private theorem sum_rounding (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     · rename_i hy
       exact (missedAt_of_none hy).ge
     · exact Nat.zero_le _
-  have hn : N ≤ D := card_resumeSteps_le_sum_discontinuityAt f K
+  have hn : N ≤ M := by
+    refine le_trans (b := G) ?_ hg
+    have h : N = ∑ k ∈ range K, (if resumeGap f k ≠ 0 then (1 : ℕ) else 0) := by
+      rw [← sum_filter,sum_const,smul_eq_mul,mul_one]
+    rw [h]
+    exact sum_le_sum fun k _ => by split <;> omega
   have ha : 0 ≤ a := excess_nonneg
   have h := sum_le_sum (s := range K) (fun k _ => slot_rounding dep la c hk p r k)
   rw [sum_add_distrib,sum_add_distrib,← sum_filter,sum_const,nsmul_eq_mul,
     sum_add_distrib,sum_add_distrib,← mul_sum,← mul_sum] at h
   have h' : (K : ℝ) + ↑(∑ k ∈ range K, extraCapAt dep w r f k) ≤
-      ↑(∑ k ∈ range K, (1-z k)) + (1+3*a)*((M : ℝ)+D) := by
-    have hb : (1+a)*(M : ℝ) + 2*a*G + N*(1+3*a) ≤ (1+3*a)*((M : ℝ)+D) := by
+      ↑(∑ k ∈ range K, (1-z k)) + (1+3*a)*2*(M : ℝ) := by
+    have hb : (1+a)*(M : ℝ) + 2*a*G + N*(1+3*a) ≤ (1+3*a)*2*(M : ℝ) := by
       have hr := mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hg : (G : ℝ) ≤ M)
         (show (0 : ℝ) ≤ 2*a by positivity)
-      have hs := mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hn : (N : ℝ) ≤ D)
+      have hs := mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hn : (N : ℝ) ≤ M)
         (show (0 : ℝ) ≤ 1+3*a by positivity)
       linarith only [hr,hs]
     simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_sum] at h
@@ -420,19 +422,16 @@ private theorem sum_rounding (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   have hs := ENNReal.ofReal_le_ofReal h'
   rw [ENNReal.ofReal_add (by positivity) (by positivity),
     ENNReal.ofReal_add (by positivity) (by positivity),
-    ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_add (Nat.cast_nonneg M) (Nat.cast_nonneg D),
-    show ENNReal.ofReal (1+3*a) = (restartFactor : ℝ≥0∞) from
+    ENNReal.ofReal_mul (by positivity),
+    show ENNReal.ofReal ((1+3*a)*2) = (restartFactor : ℝ≥0∞) from
       @ENNReal.ofReal_coe_nnreal restartFactor] at hs
   simp only [ENNReal.ofReal_natCast] at hs
   simp only [sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_sum]
   exact hs
 
-/-- Reprice exactly the same trajectory. This changes no decisions
-and remains defined when either of the event prices is zero. -/
+/-- Inflate the miss price only for the comparison with the same trajectory. -/
 def restartPrices (c : Weights) : Weights :=
-  { c with
-    missed := c.missed * restartFactor
-    discontinuities := c.discontinuities + c.missed * restartFactor }
+  { c with missed := c.missed * restartFactor }
 
 private theorem prefix_rounding (T : Time) (p : UnifiedSpace H R) :
     (W p).accruedCost ((Z).plays (W p) la) c T + playbackDebit dep la c kn T p ≤
@@ -443,24 +442,21 @@ private theorem prefix_rounding (T : Time) (p : UnifiedSpace H R) :
   have h : w.accruedOutputs (fun _ _ => 1) T +
         w.accruedOutputs (fun r k => extraCapAt dep w r (f r) k) T ≤
       w.accruedOutputs (fun r k => ((1-z r k : ℕ) : ℝ≥0∞)) T + restartFactor *
-        (w.accruedOutputs (fun r k => missedAt (f r) k) T +
-          w.accruedOutputs (fun r k => discontinuityAt (f r) k) T) := by
+        w.accruedOutputs (fun r k => missedAt (f r) k) T := by
     have ho := unifiedWorld_output_exists dep p T
     simp only [w, World.accruedOutputs_eq_sum _ _ ho]
-    rw [← mul_add,← mul_add,mul_left_comm (restartFactor : ℝ≥0∞),← mul_add]
+    rw [← mul_add,mul_left_comm (restartFactor : ℝ≥0∞),← mul_add]
     apply mul_le_mul_right
-    rw [← sum_add_distrib,← sum_add_distrib,mul_sum,← sum_add_distrib]
+    rw [← sum_add_distrib,mul_sum,← sum_add_distrib]
     exact sum_le_sum fun r _ => sum_rounding dep la c hk p r _
   rw [silence_eq,playbackDebit,add_left_comm,← mul_add]
   refine (add_le_add le_rfl (mul_le_mul_right h _)).trans_eq ?_
-  simp only [World.accruedCost,nonMissPrefix,acceptedCredit,restartPrices,ENNReal.coe_add,
-    ENNReal.coe_mul,mul_add,add_mul,mul_assoc,z,f,w]
+  simp only [World.accruedCost,nonMissPrefix,acceptedCredit,restartPrices,
+    ENNReal.coe_mul,mul_add,mul_assoc,z,f,w]
   ring
 
-/-- The full-prior joint upper rate never exceeds the actual cost
-repriced by the clock stretch on missed samples and at most that
-same price on each break. This bounds the pessimism of the restart
-calculation, independently of any forecast or service hypothesis. -/
+/-- The full-prior joint upper rate is bounded by repricing missed samples
+of the same controller. No forecast or service assumption is needed. -/
 theorem jointRate_le_repriced :
     jointRate dep la c hk ≤ (S).avgExpectedCost unifiedMeasure (W) la (restartPrices c) := by
   unfold CodedSolution.avgExpectedCost jointRate longRun
@@ -475,21 +471,15 @@ theorem jointRate_le_repriced :
       kn.speedBound).measurableAccrued t),← lintegral_add_left hm]
   exact lintegral_mono (prefix_rounding dep la c hk t)
 
-/-- Relative loss of precision for positive break price. This compares
-the upper rate with the *same controller*, not with the Bayes optimum. -/
-def restartRatio (c : Weights) : ℝ≥0 :=
-  max restartFactor (1 + c.missed * restartFactor / c.discontinuities)
-
-theorem jointRate_le_ratio (hd : 0 < c.discontinuities) :
-    jointRate dep la c hk ≤ (restartRatio c : ℝ≥0∞) *
+/-- Relative error of the accounting bound for the same controller. -/
+theorem jointRate_le_ratio :
+    jointRate dep la c hk ≤ (restartFactor : ℝ≥0∞) *
       (S).avgExpectedCost unifiedMeasure (W) la c := by
-  let ρ := restartRatio c
-  have h1 : 1 ≤ ρ := le_max_of_le_right (le_add_of_nonneg_right zero_le)
-  have hm : (restartPrices c).missed ≤ ρ * c.missed :=
-    (mul_comm c.missed restartFactor).le.trans (mul_le_mul_left (le_max_left ..) _)
-  have hb : (restartPrices c).discontinuities ≤ ρ * c.discontinuities := by
-    rw [← div_le_iff₀ hd,restartPrices,add_div,div_self hd.ne']
-    exact le_max_right ..
+  let ρ := restartFactor
+  have h1 : 1 ≤ ρ := by
+    change (1 : ℝ) ≤ (1 + 3 * clockExcess) * 2
+    linarith only [excess_nonneg]
+  have hm : (restartPrices c).missed ≤ ρ * c.missed := (mul_comm c.missed ρ).le
   refine (jointRate_le_repriced dep la c hk).trans ?_
   unfold CodedSolution.avgExpectedCost
   refine le_trans ?_ (Adaptive.Unified.longRun_const_mul_le ENNReal.coe_ne_top _)
@@ -506,8 +496,8 @@ theorem jointRate_le_ratio (hd : 0 < c.discontinuities) :
       (a : ℝ≥0∞) * y ≤ (ρ : ℝ≥0∞) * ((b : ℝ≥0∞) * y) := by
     rw [← mul_assoc,← ENNReal.coe_mul]
     exact mul_le_mul_left (ENNReal.coe_le_coe.mpr h) _
-  exact add_le_add (add_le_add (add_le_add (add_le_add (add_le_add
-    (scale _ _) (scale _ _)) (scale _ _)) (scale _ _)) (h _ _ hm _)) (h _ _ hb _)
+  exact add_le_add (add_le_add (add_le_add (add_le_add
+    (scale _ _) (scale _ _)) (scale _ _)) (scale _ _)) (h _ _ hm _)
 
 end Restart
 end Unisono.Solutions.Tight.Bellman
