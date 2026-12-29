@@ -2777,10 +2777,11 @@ theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
 
 /-- Observing only the states immediately before and after the sender timer suffices
 to evaluate the continuation forecast, including both directed feasibility tests. -/
-theorem measurable_bufferReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+theorem measurable_bufferReview_prices [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     let alt := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
-    Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).gain
-      (timerGain cfg p x.1 x.2 (alt x)) := by
+    (Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).gain
+      (timerGain cfg p x.1 x.2 (alt x))) ∧
+      Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).flow := by
   intro alt
   have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
     measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
@@ -2823,7 +2824,13 @@ theorem measurable_bufferReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : 
     measurable_cond' hb.fst (hu.max (hp.max hb.snd).neg) hu
   have hs : Measurable fun x => (v x).survive :=
     measurable_const (a := holdRounds p / (1 + holdRounds p))
-  exact (measurable_timerGain cfg p).add (hs.mul hv)
+  exact ⟨(measurable_timerGain cfg p).add (hs.mul hv), hflow⟩
+
+theorem measurable_bufferReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let alt := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
+    Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).gain
+      (timerGain cfg p x.1 x.2 (alt x)) :=
+  (measurable_bufferReview_prices cfg p).1
 
 private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}

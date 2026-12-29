@@ -540,19 +540,8 @@ pairs differ on histories with no timer. -/
 theorem loss_bounds :
     let t := posteriorTail dep la c hk q j L n e
     loss dep la c hk j L n ∈ Set.Icc t (t + (P)) := by
-  dsimp only [loss,posteriorTail,fullValue]
-  rw [Set.mem_Icc]
-  simp only [ENNReal.sub_iInf]
-  have ht (τ : Policy dep la c kn) : price dep la c L n τ.val ≠ ⊤ :=
-    ne_top_of_le_ne_top (cap_ne_top dep c L) (price_le_cap ..)
-  constructor
-  · refine iSup_mono fun τ => iSup_mono fun _ => ?_
-    simp_rw [← iInf_sub_finite _ (ht τ)]
-    exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk q j L n e π τ).1
-  refine iSup_le fun τ => iSup_le fun h => ?_
-  refine le_trans ?_ (add_le_add (le_iSup_of_le τ (le_iSup_of_le h le_rfl)) le_rfl)
-  simp_rw [← iInf_sub_finite _ (ht τ),ENNReal.iInf_add]
-  exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk q j L n e π τ).2
+  exact menu_envelope dep la c hk j L n (shortfall dep la c hk q j L n e) (P)
+    (shortfall_bounds dep la c hk q j L n e)
 
 theorem parts_bounds :
     let t := parts dep la c hk j L n (posteriorTail dep la c hk q j L n e)

@@ -883,6 +883,27 @@ theorem charge_le_reserve (exposure : ℝ≥0) :
   exact reserve_bound dep la c hk b L n (M) (pairCharge dep la c hk b L n exposure)
     (fun _ _ _ => min_le_left ..)
 
+/-- A pairwise lower price and its uniform allowance survive the
+optimization over both sets of continuations. Optimize after averaging. -/
+theorem menu_envelope (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞)
+    (slack : ℝ≥0∞)
+    (h : ∀ π τ, price dep la c L n π.val - price dep la c L n τ.val ∈
+      Set.Icc (bill π τ) (bill π τ + slack)) :
+    let t := ⨆ τ, ⨆ _ : (M) τ, ⨅ π, ⨅ _ : (F) π, bill π τ
+    loss dep la c hk b L n ∈ Set.Icc t (t + slack) := by
+  dsimp only [loss,fullValue]
+  rw [Set.mem_Icc]
+  simp only [ENNReal.sub_iInf]
+  have ht (τ : Policy dep la c kn) : price dep la c L n τ.val ≠ ⊤ :=
+    ne_top_of_le_ne_top (cap_ne_top dep c L) (price_le_cap ..)
+  constructor
+  · refine iSup_mono fun τ => iSup_mono fun _ => ?_
+    simp_rw [← iInf_sub_finite _ (ht τ)]
+    exact iInf_mono fun π => iInf_mono fun _ => (h π τ).1
+  refine iSup_le fun τ => iSup_le fun ha => ?_
+  refine le_trans ?_ (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
+  simp_rw [← iInf_sub_finite _ (ht τ),ENNReal.iInf_add]
+  exact iInf_mono fun π => iInf_mono fun _ => (h π τ).2
 private theorem optimize (off : Policy dep la c kn → Prop)
     (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞) (slack : ℝ≥0∞)
     (bounds : ∀ π τ, off τ → bill π τ ∈ Set.Icc
@@ -914,8 +935,8 @@ theorem charge_bounds (exposure : ℝ≥0) :
     (risk dep la c hk b exposure) (fun π τ _ => pair_bounds dep la c hk b L n exposure π τ)
 
 
-def unpaidValue (eligible : Policy dep la c kn → Prop) : ℝ≥0∞ :=
-  ⨅ τ, ⨅ _ : eligible τ, residualPrice dep la c L n b τ
+def unpaidValue (timing : Bool) (eligible : Policy dep la c kn → Prop) : ℝ≥0∞ :=
+  ⨅ τ, ⨅ _ : eligible τ, remainingPrice dep la c L n timing b τ
 
 local notation "U" => unpaidValue dep la c (kn := kn) b L n
 local notation "E" => before dep la c hk (b+1)
@@ -923,17 +944,20 @@ local notation "A" => afterAction dep la c hk b (live dep la c hk)
 
 /-- The debit already paid on the receiver side can change both the
 value and the optimizing continuation. Recompute the two optima. -/
-def settled (eligible : Policy dep la c kn → Prop) := (V) eligible - (U) eligible
+def settled (timing : Bool) (eligible : Policy dep la c kn → Prop) := (V) eligible - (U) timing eligible
 
 /-- Substitute a charge for the full cost of the timer choice.
 Subtract the settled part for the fixed decision and restore that
 of the menu. The two outside differences retain every other decision. -/
-def components (off : Policy dep la c kn → Prop) (x : ℝ≥0∞) : ℝ≥0∞ :=
-  (U) (E) - (U) (F) +
-    (x + settled dep la c b L n off - settled dep la c b L n (F)) +
-    ((U) off - (U) (A))
+def components (timing : Bool) (off : Policy dep la c kn → Prop) (x : ℝ≥0∞) : ℝ≥0∞ :=
+  (U) timing (E) - (U) timing (F) +
+    (x + settled dep la c b L n timing off - settled dep la c b L n timing (F)) +
+    ((U) timing off - (U) timing (A))
 
-def parts (x : ℝ≥0∞) : ℝ≥0∞ := components dep la c hk b L n (M) x
+def settledParts (timing : Bool) (x : ℝ≥0∞) : ℝ≥0∞ :=
+  components dep la c hk b L n timing (M) x
+
+def parts (x : ℝ≥0∞) : ℝ≥0∞ := settledParts dep la c hk b L n false x
 
 omit [Fintype H] [DecidableEq H] pop in
 private theorem restore {a d u v : ℝ≥0∞} (ha : a ≠ ⊤) (hd : d ≤ a) (hu : u ≤ a)
@@ -943,14 +967,14 @@ private theorem restore {a d u v : ℝ≥0∞} (ha : a ≠ ⊤) (hd : d ≤ a) (
     ENNReal.add_sub_cancel_left (ne_top_of_le_ne_top ha tsub_le_self)]
 
 omit [Fintype H] in
-private theorem unpaid_le (eligible : Policy dep la c kn → Prop) :
-    (U) eligible ≤ (V) eligible :=
+private theorem unpaid_le (timing : Bool) (eligible : Policy dep la c kn → Prop) :
+    (U) timing eligible ≤ (V) eligible :=
   iInf_mono fun _ => iInf_mono fun _ => tsub_le_self
 
-private theorem components_eq (off : Policy dep la c kn → Prop)
+private theorem components_eq (timing : Bool) (off : Policy dep la c kn → Prop)
     (lo : ∀ τ, (F) τ → off τ) (hi : ∀ τ, off τ → (A) τ) :
-    components dep la c hk b L n off ((V) (F) - (V) off) =
-      residualBetween dep la c L n hk b := by
+    components dep la c hk b L n timing off ((V) (F) - (V) off) =
+      remainingBetween dep la c L n hk timing b := by
   have hf : (V) (F) ≠ ⊤ :=
     ne_top_of_le_ne_top (cap_ne_top dep c L) (iInf_le_of_le (live dep la c hk)
       (iInf_le_of_le (before_fixed dep la c hk b (live_before dep la c hk (b+1)))
@@ -958,13 +982,13 @@ private theorem components_eq (off : Policy dep la c kn → Prop)
   have hm : (V) off ≤ (V) (F) :=
     le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ
       (iInf_le_of_le (lo τ h) le_rfl)
-  have he : (U) (F) ≤ (U) (E) :=
+  have he : (U) timing (F) ≤ (U) timing (E) :=
     le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ
       (iInf_le_of_le (before_fixed dep la c hk b h) le_rfl)
-  have ho : (U) off ≤ (U) (F) :=
+  have ho : (U) timing off ≤ (U) timing (F) :=
     le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ
       (iInf_le_of_le (lo τ h) le_rfl)
-  have ha : (U) (A) ≤ (U) off :=
+  have ha : (U) timing (A) ≤ (U) timing off :=
     le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ (iInf_le_of_le (hi τ h) le_rfl)
   unfold components settled
   rw [restore hf hm (unpaid_le ..) (unpaid_le ..) ho,
@@ -973,10 +997,14 @@ private theorem components_eq (off : Policy dep la c kn → Prop)
 
 /-- The signed correction recovers the original receiver decomposition
 exactly, without requiring any Bellman minimum to be attained. -/
+theorem settledParts_loss (timing : Bool) :
+    settledParts dep la c hk b L n timing (loss dep la c hk b L n) =
+      remainingBetween dep la c L n hk timing b :=
+  components_eq dep la c hk b L n timing (M) (fun _ => fixed_menu dep la c hk b) (fun _ h => h.1.1)
+
 theorem parts_loss : parts dep la c hk b L n (loss dep la c hk b L n) =
-    residualBetween dep la c L n hk b := by
-  exact components_eq dep la c hk b L n (M) (fun _ => fixed_menu dep la c hk b)
-    (fun _ h => h.1.1)
+    residualBetween dep la c L n hk b :=
+  settledParts_loss dep la c hk b L n false
 
 omit [Fintype H] [DecidableEq H] pop in
 theorem parts_ineq {x y r : ℝ≥0∞} (h : x ∈ Set.Icc y (y+r)) (a d f e : ℝ≥0∞) :
@@ -1085,14 +1113,13 @@ theorem risk_uniform (B : ℕ) (α : ℝ≥0) :
   refine (risk_sum_le dep la c hk B _).trans ?_
   exact normalize dep c hk B α
 
-theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
+theorem exposed_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
     {price : ℝ} {err : ℕ → ℝ} (hu : 0 ≤ price)
-    (hw : ∀ j, err j ≤ if active dep la c hk j p then price else 0) :
-    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * err j ≤ α * price := by
+    (hw : ∀ j, err j ≤ if active dep la c hk j p then
+      (exposure dep kn B α : ℝ) * price else 0) :
+    ∑ j ∈ range B, err j ≤ α * price := by
   let e := exposure dep kn B α
-  refine (sum_bounded dep la c hk p B e hu _ (fun j => ?_)).trans ?_
-  · refine (mul_le_mul_of_nonneg_left (hw j) e.coe_nonneg).trans ?_
-    rw [mul_ite, mul_zero]
+  refine (sum_bounded dep la c hk p B e hu _ hw).trans ?_
   have h := rounds_nonneg dep hk B
   rw [← mul_assoc, show e = Real.toNNReal (α / rounds dep kn B) from rfl,
     Real.coe_toNNReal _ (div_nonneg α.coe_nonneg h)]
@@ -1100,6 +1127,15 @@ theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
   · rw [← he,zero_mul,zero_mul]
     exact mul_nonneg α.coe_nonneg hu
   rw [mul_div_cancel₀ _ hp.ne']
+
+theorem exposure_sum (p : UnifiedSpace H R) (B : ℕ) (α : ℝ≥0)
+    {price : ℝ} {err : ℕ → ℝ} (hu : 0 ≤ price)
+    (hw : ∀ j, err j ≤ if active dep la c hk j p then price else 0) :
+    ∑ j ∈ range B, (exposure dep kn B α : ℝ) * err j ≤ α * price := by
+  let e := exposure dep kn B α
+  refine exposed_sum dep la c hk p B α hu fun j => ?_
+  refine (mul_le_mul_of_nonneg_left (hw j) e.coe_nonneg).trans ?_
+  rw [mul_ite, mul_zero]
 
 /-- This bound holds on every trajectory. Exposure normalization
 prevents the count error from growing with the number of timers. -/
@@ -2056,12 +2092,12 @@ theorem charge_le_reserve (e : ℝ≥0) :
   exact iInf_le_of_le x (iInf_le_of_le h (min_le_left ..))
 
 def remainder (e : ℝ≥0) :=
-  components dep la c hk b L n (Off) (charge dep la c hk b L n e)
+  components dep la c hk b L n false (Off) (charge dep la c hk b L n e)
 
 theorem remainder_bounds (e : ℝ≥0) :
     remainder dep la c hk b L n e ∈ Set.Icc (residualBetween dep la c L n hk b)
       (residualBetween dep la c L n hk b + budget dep la c hk b e) := by
-  rw [← components_eq dep la c hk b L n (Off) (fixed_offers dep la c hk b)
+  rw [residualBetween, ← components_eq dep la c hk b L n false (Off) (fixed_offers dep la c hk b)
     (offers_after dep la c hk b)]
   exact parts_ineq (charge_bounds dep la c hk b L n e) _ _ _ _
 

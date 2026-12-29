@@ -6,6 +6,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 
 import Unisono.Bellman.Kernel
+import Unisono.Bellman.ExperienceKernel
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.TreeMap
@@ -6854,6 +6855,13 @@ private def testReservedGroup (check : Bool → String → IO Unit) (lostPacket 
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
+  let a := Experience.cell (1 : Float) (-1)
+  let b := Experience.cell (1 : Float) 1
+  let table := Experience.fit [(a,Experience.mark (1/2 : Float) 4 7), (a,-1),
+    (b,Experience.mark (1/2 : Float) 4 (-9)), (b,2)]
+  check (table.read a == 1 && table.choose a && table.read b == 0 && !table.choose b &&
+    !table.choose (false,false) && !table.choose (false,true))
+    "paired buffer labels must saturate symmetrically and keep the issued command on ties"
   testOU check
   testCox check
   testRegimeTiming check close
@@ -8695,6 +8703,33 @@ private def reportQuality (label : String) (seed n : Nat) (duration : Float) (m 
   IO.println (s!"Quality {label} seed={seed} pairSeconds={fmtF m.pairSeconds 9} " ++
     s!"pairRmsMs={separation} pairPeakMs={if m.pairSeconds > 0 then fmtF (1000*m.maxSeparation) 9 else "n/a"}")
 
+/-- Only the cell can be queried by the decision. Price the result on
+the held worlds using both the bounded label and all six raw costs. -/
+structure EpochSample where
+  cell : Experience.Cell
+  weight : Float
+  mark : Float
+  gain : Float
+  changed : Bool
+
+def reportEpochFit (label : String) (train test : List EpochSample) : IO Unit := do
+  if train.isEmpty || test.isEmpty then return
+  let table := Experience.fit (train.map fun x => (x.cell, x.weight * x.mark))
+  let selected (x : EpochSample) := table.choose x.cell
+  let avg (f : EpochSample → Float) := summarizeSamples (test.map fun x => x.weight * f x) 0
+  for k in [(false,false),(false,true),(true,false),(true,true)] do
+    let count := fun (xs : List EpochSample) => (xs.filter fun x => x.cell == k).length
+    unless (table.read k).isFinite do throw (IO.userError "Nonfinite buffer training price")
+    IO.println (s!"EpochCell {label} flow={k.1} review={k.2} train={count train} test={count test} " ++
+      s!"sum={table.read k} take={table.choose k} " ++
+      s!"heldContribution={avg fun x => if x.cell == k then x.mark else 0}")
+  IO.println (s!"EpochFit {label} train={train.length} test={test.length} " ++
+    s!"changed={(test.filter fun x => x.changed && selected x).length} " ++
+    s!"marked={avg fun x => if selected x then x.mark else 0} " ++
+    s!"gain={avg fun x => if selected x then x.gain else 0} " ++
+    s!"review={avg fun x => if x.cell.2 then x.gain else 0} " ++
+    s!"positivePart={avg fun x => max 0 x.gain}")
+
 /-- Signed paired differences. A missed commitment and an identical
 proposal each contribute zero. Keep all draws and use the controller's
 own six prices, even when the ordinary playback is also repriced. -/
@@ -8710,11 +8745,11 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
   let clipped (t : Trial) := match t.continuation with
     | none => 0
     | some alt => clippedDifference cap (t.result.costs.weightedSum w) (alt.costs.weightedSum w)
+  let exposure := roundDuration / (score.stop - score.warm)
   let reviewPayment (t : Trial) : Float × Float :=
     match t.visit with
     | some ⟨_, _, .levels _ _ pred _ review⟩ =>
       -- Both terms use the units of the entire scored window.
-      let exposure := roundDuration / (score.stop - score.warm)
       let credit := exposure * review.credit (w.missed*rate) pred
       (credit, reviewResidual (review.gain pred) credit (clipped t))
     | _ => (0,0)
@@ -8785,6 +8820,15 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     s!"Paired gain /s {mean gain}, allowing for pending roughness {mean lo} to {mean hi}.")
   IO.println s!"  observed paired gain /s after clipping each cost at {cap} is {mean clipped}"
   if let .epoch _ := request then
+    let samples := ts.map fun t =>
+      let k := match t.visit with
+        | some ⟨_, _, .levels _ _ pred _ v⟩ => Experience.cell v.flow (v.gain pred)
+        | _ => (false,false)
+      EpochSample.mk k t.weight (Experience.mark exposure (w.missed*rate) (clipped t))
+        (gain t) t.continuation.isSome
+    -- Fit once, then freeze before scoring the remaining whole worlds.
+    let split := samples.length / 2
+    reportEpochFit label (samples.take split) (samples.drop split)
     IO.println (s!"  review credit /s {mean fun t => (reviewPayment t).1}, " ++
       s!"signed residual /s {mean fun t => (reviewPayment t).2} before clipping the mean")
   IO.println (s!"  weighted gain /s sync {mean fun t => w.sync * (diff t).sync} " ++
@@ -10806,6 +10850,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
     IO.println "  finiteGain clips the nominal continuation to the score window. commandExtraMs measures stored deadlines."
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
+    IO.println "  With multiple runs, EpochFit trains on the first half and scores the second half. Positive gain favors changing."
     IO.println "--price-admission B R reverses the clock admission bit for speaker R's host at capture block B (both zero-based)."
     IO.println "  Only fresh estimates inside the horizon with an outgoing audio packet qualify. Other draws contribute zero."
     IO.println "--static-runs N samples propagation, interface delay, clock drift and peak beacon buffering."
