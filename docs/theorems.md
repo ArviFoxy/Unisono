@@ -2554,6 +2554,29 @@ audio. `excess_le_receiver_prediction` retains the sender and residual
 continuation losses. Neither the predictor's mean price nor those
 losses have a small certified upper bound.
 
+[`controller_le_predictedCost`](../lean/Unisono/Bellman/Timing.lean)
+adds the compulsory service cost back to that same excess. In the
+binary comparison the policy that plays every timely slot is feasible.
+After the first timely slot in a callback, all remaining slots are
+timely. Thus each block with a late first deadline can cost at most
+one interruption plus the block size in missed samples. Write Λ for
+the speaker mean of `(M × block size + D) × first deadline failure rate bound`.
+This comparison bounds just the compulsory device cost. The service
+excess still charges the receiver's network and buffer failures.
+
+With `q = M(1−u) + J/3`, the full cost rate is at most
+
+    B + q E + A + Λ + Ĉ + q N̂.
+
+The first four terms are the fixed cost in the evaluator's
+`Bellman command budget` row. The last two terms form the
+`variable command charge`. An additional predicted mute inside a run
+of silence costs M + q. Only a transition from a play command adds D.
+This avoids charging D on every mute, in exchange for a separate
+allowance for device failures. The native window prediction uses
+the same two numbers in `CommandRisk` as the proof. The two required
+full-prior mean rates remain open.
+
 ### Crediting actual playback
 
 [`controller_le_jointRate`](../lean/Unisono/Bellman/Savings.lean)
@@ -2568,8 +2591,9 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart rate, the mute-based bound and the four analytic rates
-before subtracting the comparator floor. Separately, `commandRate_eq` keeps the other four
+the restart rate, both bounds on muted outputs and the four analytic
+rates before subtracting the comparator floor. Separately,
+`commandRate_eq` keeps the other four
 costs on the original playback and charges restarts at their actual
 cost. It gives an equivalent formula for the controller's cost, so
 including it in that minimum would recover the original cost.

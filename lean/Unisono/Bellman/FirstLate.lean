@@ -510,7 +510,7 @@ private theorem limit_bounds {a : ℝ}
   have hz : 0 ≤ tickRate := div_nonneg
     (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (Nat.cast_nonneg _)
   have he : lim a = min (tickRate * stops) (tickRate * newRuns + Deadline.limit dep r a) := by
-    unfold interruptionLimit
+    unfold interruptionLimit firstLateLimit
     rw [maxClockLogRateK_eq,outBlock_eq]
     rfl
   rw [he]
@@ -524,7 +524,7 @@ private theorem stop_rate {a : ℝ}
   have hz : 0 ≤ tickRate := div_nonneg
     (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le) (Nat.cast_nonneg _)
   have he : lim a = min (tickRate * stops) (tickRate * newRuns + Deadline.limit dep r a) := by
-    unfold interruptionLimit
+    unfold interruptionLimit firstLateLimit
     rw [maxClockLogRateK_eq,outBlock_eq]
     rfl
   rw [he,ENNReal.ofReal_min,ENNReal.ofReal_add (mul_nonneg hz (Nat.cast_nonneg _))
@@ -738,7 +738,7 @@ private theorem erasedSlots_rate {a : ℝ}
       ENNReal.ofReal (lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a) := by
   have he : lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a =
       ((c.missed : ℝ) * B) * Deadline.limit dep r a := by
-    unfold lostCreditLimit
+    unfold lostCreditLimit firstLateLimit
     rw [maxClockLogRateK_eq,outBlock_eq]
     rfl
   rw [he,ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))]
@@ -792,7 +792,7 @@ private theorem price_erasures (w : Weights) (hR : 0 < R) :
     rfl
   · unfold creditLimit
     refine longRun_speakerMean hR (fun i => ?_) (fun i => erasedSlots_rate dep i w (ha i))
-    unfold lostCreditLimit
+    unfold lostCreditLimit firstLateLimit
     rw [maxClockLogRateK_eq,outBlock_eq]
     exact mul_nonneg (mul_nonneg w.missed.coe_nonneg (Nat.cast_nonneg _))
       (Deadline.limit_nonneg dep i (ha i))

@@ -783,7 +783,7 @@ private theorem scan_measurable (r : Fin R) (k n : ℕ) :
       exact (hstep.fst.add hf).prodMk hstep.snd
 
 omit [Fintype H] in
-private theorem measurable_callbackValue (T : Time) :
+theorem measurable_callbackValue (T : Time) :
     Measurable (callbackValue dep c T) := by
   have hw := Adaptive.Unified.unifiedWorld_measurableWorld dep
   refine measurable_const.mul (Finset.measurable_sum _ fun r _ => Measurable.ennreal_ofReal ?_)

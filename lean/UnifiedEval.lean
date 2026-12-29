@@ -7997,6 +7997,13 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"cap {fmtCharge (cut+reserve) 14} per crossing, overlaps other floors")
   return (max lower joint,room)
 
+private def pauseSplit (rate lead : Float) (block : Nat) : Float :=
+  Float.exp (-(maxClockLogRateK : Float)) * min (lead / 2) (block.toFloat / rate)
+
+private def startDepth (c : EvalWeights Float) (block : Nat) : Nat :=
+  if 0 < c.missed && (c.discontinuities/c.missed).isFinite then
+    ceilSlots (max 0 (c.discontinuities/c.missed - 1) / block.toFloat) else 0
+
 private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     (c : EvalWeights Float) : IO Float := do
   if R == 0 then return 0
@@ -8020,10 +8027,14 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     IO.println (s!"{label} position r{r.val} feedback slots {horizon} " ++
       s!"tail after {block} slots /s {fmtF residual 9}, excludes forecast error")
     let slow := Float.exp (-(maxClockLogRateK : Float))
-    let pause := slow * min (lead / 2) (block.toFloat / cfg.rate)
+    let pause := pauseSplit cfg.rate lead block
     let (jitter,busy) := firstLateRates cfg.rate lead block pause
     let physical := cfg.rate * Float.exp maxClockLogRateK / block.toFloat
-    let rate := min physical (jitter + busy)
+    let rate := firstLateLimit cfg.rate lead block pause
+    let closure := lateBlockPrice c.missed c.discontinuities cfg.rate lead block pause
+    unless rate == min physical (jitter + busy) && closure.isFinite &&
+        closure == (c.missed * block.toFloat + c.discontinuities) * rate do
+      throw (IO.userError s!"Invalid callback service price on speaker {r.val}")
     let lost := lostCreditLimit c.missed cfg.rate lead block pause
     unless lost.isFinite && 0 ≤ lost && lost == c.missed * block.toFloat * rate do
       throw (IO.userError s!"Invalid issued credit loss on speaker {r.val}")
@@ -8032,8 +8043,7 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let localRate := physical * (commandStartCapacity c.missed c.discontinuities block).toFloat
     let oldRate := physical * (refreshCapacity c.missed c.discontinuities block).toFloat
     let before := startLimit c.missed c.discontinuities cfg.rate lead block pause 0
-    let near := if 0 < c.missed && (c.discontinuities/c.missed).isFinite then
-      ceilSlots (max 0 (c.discontinuities/c.missed - 1) / block.toFloat) else 0
+    let near := startDepth c block
     let after := startLimit c.missed c.discontinuities cfg.rate lead block pause near
     unless before.isFinite && 0 ≤ before && after.isFinite && 0 ≤ after do
       throw (IO.userError s!"Invalid start price on speaker {r.val}")
@@ -8108,8 +8118,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let pi := Float.acos (-1)
   let (sync, latency, tracking) := timingCharges cfg p c pi pairs
   let timed := timingRate cfg p c pi pairs
-  let pause (r : Fin R) := Float.exp (-(maxClockLogRateK : Float)) *
-    min (cfg.speakerLead r / 2) ((cfg.outBlock r).toFloat / cfg.rate)
+  let pause (r : Fin R) := pauseSplit cfg.rate (cfg.speakerLead r) (cfg.outBlock r)
   let started := startTimingRate cfg p c pi pairs pause
   let startOutput := startOutputRate cfg u c pause
   let refresh := refreshTimingRate cfg p c pi pairs
@@ -8141,6 +8150,23 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       else "none"
     IO.println (s!"{label} Bellman coverage skip base /s {fmtF skipRate 6} fixed /s {fmtF fixed 6} price per mute {fmtF price 9} " ++
       s!"sufficient mute rate {room} (actual prior rate open)")
+    let extra := forecastExtra rate u c
+    let erased := speakerMean fun r =>
+      lostCreditLimit 1 rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+    let starts := speakerMean fun r =>
+      startLimit c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r)
+        (pause r) (startDepth c (cfg.outBlock r))
+    let closure := speakerMean fun r =>
+      lateBlockPrice c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+    let base := fixed + extra * erased + starts + closure
+    let balance := c.missed * rate * Float.exp (-maxClockLogRateK) - base
+    unless extra == c.missed * (1-u) + step / 3 && base.isFinite && fixed ≤ base do
+      throw (IO.userError s!"Invalid forecast budget for {label}")
+    let region := if balance > 0 then s!"< {fmtF balance 6} /s" else "none"
+    IO.println (s!"{label} Bellman command budget /s fixed {fmtF base 6} " ++
+      s!"including erasures {fmtF (extra * erased) 6} starts {fmtF starts 6} " ++
+      s!"closures {fmtF closure 6}, extra per predicted mute {fmtF extra 9}, " ++
+      s!"sufficient forecast charge {region} (actual prior rate open)")
     unless started.isFinite && started == startOutput + targetTail + frames &&
         playbackRateCap c.missed rate ≤ startOutput &&
         startOutput ≤ refreshed + 1e-10*(1+refreshed) do
@@ -9021,6 +9047,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"high {mean fun t => (issued t).2} realized {mean earned} " ++
         s!"lost low {mean fun t => (issued t).1 - earned t} high {mean fun t => (issued t).2 - earned t} " ++
         s!"net low {mean fun t => (issued t).1 - debit t} high {mean fun t => (issued t).2 - debit t}")
+      let extra := forecastExtra cfg.rate tkn.speedBound weights
+      IO.println (s!"{label} variable command charge /s " ++
+        s!"{mean fun t => t.commands.price + extra * t.commands.predictedMuted} " ++
+        "(window estimate only, excludes the fixed charge)")
       IO.println (s!"{label} receiver command prediction /s " ++
         s!"mutes {mean (·.commands.predictedMuted)} observed {mean (·.commands.muted)} " ++
         s!"entries {mean (·.commands.predictedEntries)} observed {mean (·.commands.entries)} " ++

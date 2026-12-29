@@ -162,6 +162,12 @@ slot and the mute rate that would suffice to beat silence. A rate of
 `none` means the fixed cost already exhausts the budget. The full-prior
 mute rate is still open. The threshold says nothing about audibility.
 
+`Bellman command budget` [prices each predicted stop once](docs/theorems.md#what-the-receiver-can-forecast).
+It reports the fixed charge and how much room remains for the predicted
+cost of mutes and interruptions. With `--windows`, the `variable command
+charge` row estimates this second term on the simulated window. A small
+window estimate cannot certify a long-run bound.
+
 With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network

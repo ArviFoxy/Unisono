@@ -1223,6 +1223,40 @@ private theorem next_mute (f : ℕ → Option ℝ) (K n : ℕ) :
     linarith only [he,ih,h0,h1]
 
 include hk in
+private theorem rough_to_mute (k : ℕ) :
+    c.roughness * (billedRoughness true (W) F r k).toReal ≤ J / 3 * Gap.mute (F r) (k+2) := by
+  by_cases h : PlaysContinuously (F r) k
+  · obtain ⟨x,y,hx,hy,_⟩ := h
+    refine (billed_step_le dep la c hk p r true k hx hy).trans_eq ?_
+    unfold Gap.mute billedStep
+    cases (F r (k+2)).isSome <;> simp
+  · have hz := nonpos_iff_eq_zero.mp
+      ((billed_le r true (W) F k).trans_eq ((W).roughnessCost_eq_zero_of_break h))
+    rw [hz,ENNReal.toReal_zero,mul_zero]
+    exact mul_nonneg (div_nonneg (step_nonneg dep c _) (by norm_num))
+      (by unfold Gap.mute; split <;> norm_num)
+
+include hk in
+/-- Only the non-smooth part. This keeps interruption accounting
+independent of how many muted slots follow each break. -/
+theorem rough_mutes_le (K : ℕ) :
+    c.roughness * (∑ k ∈ range K, billedRoughness true (W) F r k) ≤
+      ENNReal.ofReal (J/3 * 2) + ENNReal.ofReal (J/3) * ENNReal.ofReal (Gap.mutes K (F r)) := by
+  have hj := div_nonneg (step_nonneg dep c kn.speedBound) (by norm_num : (0:ℝ) ≤ 3)
+  have h := sum_le_sum (s := range K) fun k _ => rough_to_mute dep la c hk p r k
+  rw [← mul_sum,← mul_sum] at h
+  have h' := ENNReal.ofReal_le_ofReal (h.trans (mul_le_mul_of_nonneg_left
+    (next_mute (F r) K 2) hj))
+  rw [ENNReal.ofReal_mul c.roughness.coe_nonneg,ENNReal.ofReal_coe_nnreal,
+    ENNReal.ofReal_sum_of_nonneg (fun _ _ => ENNReal.toReal_nonneg),
+    Nat.cast_ofNat,mul_add,add_comm (J/3 * Gap.mutes K (F r))] at h'
+  have hf (k : ℕ) : billedRoughness true (W) F r k ≠ ⊤ :=
+    ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+      ((billed_le r true (W) F k).trans (rough_le dep la c hk p r k))
+  simp only [ENNReal.ofReal_toReal (hf _)] at h'
+  exact h'.trans (ENNReal.ofReal_add_le.trans (add_le_add le_rfl (ENNReal.ofReal_mul hj).le))
+
+include hk in
 private theorem bill_to_mute (k : ℕ) :
     outputBill c true (W) F r k ≤
       (c.missed : ℝ) * (if (F r k).isSome then (missedAt (F r) k : ℝ) else 0) +

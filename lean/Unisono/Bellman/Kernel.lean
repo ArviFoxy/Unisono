@@ -1130,21 +1130,27 @@ def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
   let load := (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
   (sMul blocks jitter, sMul blocks (sDiv (sMul load (sMul fast duration)) busy))
 
-/-- Only the missed-frame credit on the issued plays. If a request
-misses a deadline, it also misses the first deadline in that block.
-The other five charges and restart skips stay on physical playback. -/
-def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
+/-- A late first slot bounds every deadline failure of the block. -/
+def firstLateLimit (rate lead : K) (block : Nat) (pause : K) : K :=
   let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
   let physical := firstLateRates rate lead block pause
-  sMul (sMul m (AlgScalar.ofNat block)) (sMin blocks (sAdd physical.1 physical.2))
+  sMin blocks (sAdd physical.1 physical.2)
+
+/-- Only the missed-frame credit on issued plays. -/
+def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
+  sMul (sMul m (AlgScalar.ofNat block)) (firstLateLimit rate lead block pause)
+
+/-- Play at every timely slot. A late block can charge one break
+and at most the block size in misses, regardless of its duration. -/
+def lateBlockPrice (m d rate lead : K) (block : Nat) (pause : K) : K :=
+  sMul (sAdd (sMul m (AlgScalar.ofNat block)) d) (firstLateLimit rate lead block pause)
 
 /-- Starts in the command stream and the first deadlines missed by
 the device are priced separately. Keep the direct break cap when the
 receiver can restart without waiting for the next callback. -/
 def interruptionLimit (m d rate lead : K) (block : Nat) (pause : K) : K :=
   let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
-  let physical := firstLateRates rate lead block pause
-  let late := sMin blocks (sAdd physical.1 physical.2)
+  let late := firstLateLimit rate lead block pause
   let starts := sMul blocks (AlgScalar.ofNat (commandStartCapacity m d block))
   sMin (sMul blocks (AlgScalar.ofNat (refreshCapacity m d block))) (sAdd starts late)
 
@@ -1154,8 +1160,7 @@ blocks or pays the remaining premium after n complete timely blocks.
 The horizon is for analysis only. -/
 def startLimit (m d rate lead : K) (block : Nat) (pause : K) (n : Nat) : K :=
   let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
-  let physical := firstLateRates rate lead block pause
-  let late := sMin blocks (sAdd physical.1 physical.2)
+  let late := firstLateLimit rate lead block pause
   let cap := AlgScalar.ofNat (min block (commandStartCapacity m d block + 1))
   let tail := sMax s0 (sSub d (sMul (AlgScalar.ofNat (n*block+1)) m))
   let extra := sSub (sMax s0 (sSub d m)) tail
@@ -1190,6 +1195,11 @@ def restartSkipRate (rate u m : K) : K :=
 /-- The source advance lost at a muted slot can reappear as extra
 skips when playback resumes. -/
 def skipPerMute (u m : K) : K := sMul m (sSub s1 u)
+
+/-- Extra price per mute beyond the command predictor. The predictor
+already charges the missed sample and the start of an interruption. -/
+def forecastExtra (rate u : K) (c : EvalWeights K) : K :=
+  sAdd (skipPerMute u c.missed) (sDiv (stepPrice rate u c) (sAdd (sAdd s1 s1) s1))
 
 /-- One muted output can end one run and close the last continuous
 pair before it. The corresponding speed change spans at least three

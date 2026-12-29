@@ -177,11 +177,13 @@ private theorem integrable_initial :
   unfold initial
   fun_prop
 
+theorem measurable_mutes [Fintype H] (t : Time) : Measurable (mutes dep la c kn t) :=
+  measurable_accruedOutputs_indicator dep _ (fun i k =>
+    (state_true dep la c (kn := kn) i (k+1)).compl) t
+
 theorem debit_aemeasurable [Fintype H] (price : ℝ) (t : Time) :
     AEMeasurable (debit dep la c kn price t) unifiedMeasure := by
-  have hm : Measurable (mutes dep la c kn t) :=
-    measurable_accruedOutputs_indicator dep _ (fun i k =>
-      (state_true dep la c (kn := kn) i (k+1)).compl) t
+  have hm := measurable_mutes dep la c (kn := kn) t
   have hi := (integrable_initial dep c (kn := kn)).aestronglyMeasurable.aemeasurable
   exact (aemeasurable_const.add (ENNReal.measurable_ofReal.comp_aemeasurable hi)).add
     (measurable_const.mul hm).aemeasurable
@@ -374,5 +376,15 @@ theorem muteRate_bounds (hR : 0 < R) {a : Fin R → ℝ}
     (Callback.erasure_rate dep la c hk ha hR)))
 
 end Prediction
+
+local notation "step" => stepPrice dep.rate u (EvalWeights.ofWeights c) / 3
+
+include hk in
+theorem rough_le (t : Time) (p : UnifiedSpace H R) :
+    c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) t ≤
+    ENNReal.ofReal (step * 2) + ENNReal.ofReal step * mutes dep la c kn t p := by
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+    mul_left_comm,mul_sum _ _ (c.roughness : ℝ≥0∞)]
+  exact average dep la c (kn := kn) p t _ _ fun i => rough_mutes_le dep la c hk p i (K p i t)
 
 end Unisono.Solutions.Tight.Bellman.Restart

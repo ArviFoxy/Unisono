@@ -441,7 +441,7 @@ private theorem late_rate {a : ℝ} (ha : valid a) :
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] in
 private theorem limit_eq (a : ℝ) :
     lim a = tick * base + Deadline.limit dep r a * surcharge := by
-  unfold startLimit
+  unfold startLimit firstLateLimit
   rw [maxClockLogRateK_eq,outBlock_eq]
   rfl
 
@@ -756,4 +756,146 @@ theorem service_prediction_bounds (hR : 0 < R) {a : Fin R → ℝ}
       ((remaining_forecast dep la c hk).trans (add_le_add le_rfl (add_le_add le_rfl
         (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR ha).2 _)))) le_rfl)
 
+section Service
+local notation "unitFee" => (M * (B : ℝ) + D)
+local notation "ready" p:max => timelyState (device p)
+local notation "slots" t:max => Deadline.horizon dep r t
+local notation "charge" p:max k:max => Gap.charge M D ((ready p) k) ((ready p) (k+1))
+
+omit [Fintype H] in
+private theorem callback_block (p : UnifiedSpace H R) (b : ℕ) :
+    ∑ j ∈ range B, charge p (b*B+j) ≤ unitFee * late dep r p b := by
+  have hb : 0 < B := by rw [outBlock_eq]; exact dep.devBlockSize_pos _
+  by_cases hc : p ∈ Deadline.closed dep r b
+  · have h (j : ℕ) (hj : j ∈ range B) :
+        charge p (b*B+j) ≤ M + if j = 0 then D else 0 := by
+      cases j with
+      | zero =>
+        simp only [Gap.charge,↓reduceIte]
+        split_ifs <;> linarith only [c.missed.coe_nonneg,c.discontinuities.coe_nonneg]
+      | succ j =>
+        have h := later dep r p b j (j+1) (Nat.le_succ j) (mem_range.mp hj)
+        simp only [Gap.charge,timelyState,Gap.previous,← Nat.add_assoc,
+          Nat.succ_ne_zero,↓reduceIte,add_zero]
+        by_cases hu : (gate p) (b*B+j) = false
+        · have ht := h hu
+          rw [← Nat.add_assoc] at ht
+          simp only [ht,Bool.not_false,↓reduceIte]
+          exact c.missed.coe_nonneg
+        · split
+          · exact c.missed.coe_nonneg
+          · have hn : (!(gate p) (b*B+j)) ≠ true := fun he => hu (by simpa using he)
+            erw [ite_eq_right hn,add_zero]
+    refine (sum_le_sum h).trans_eq ?_
+    simp [sum_add_distrib,late,hc,hb,mul_comm]
+  · have ho : (gate p) (b*B+0) = false := by
+      rw [callbackClosed,block_index dep r p b 0 hb,decide_eq_false_iff_not,Nat.add_zero,outBlock_eq]
+      exact hc
+    have hz (j : ℕ) (hj : j ∈ range B) : charge p (b*B+j) = 0 := by
+      simp [Gap.charge,timelyState,Gap.previous,
+        later dep r p b 0 j (Nat.zero_le _) (mem_range.mp hj) ho]
+    rw [sum_eq_zero hz,late,ite_eq_right hc,mul_zero]
+
+omit [Fintype H] in
+private theorem callback_prefix (t : Time) (p : UnifiedSpace H R) :
+    Gap.optimum M D (gate p) (K t p) ≤
+      unitFee * (∑ b ∈ range (slots t), late dep r p b) + (M+D) * (K 0 p : ℝ) := by
+  have hh : sampleBudget dep t ≤ slots t * B := by
+    rw [outBlock_eq]
+    exact count_cover (dep.devBlockSize_pos _) _
+  have hn := (speaker_count_le_budget dep p r t).trans
+    ((Nat.add_le_add_left hh _).trans_eq (Nat.add_comm ..))
+  refine (Gap.optimum_le _ _ c.missed.coe_nonneg c.discontinuities.coe_nonneg
+    (x := ready p) ⟨rfl, fun k _ h => by simp only [timelyState,Gap.previous,h,Bool.not_true]⟩).trans ?_
+  have h (k : ℕ) : charge p k ∈ Set.Icc (0:ℝ) (M+D) := by
+    unfold Gap.charge
+    split_ifs <;> constructor <;> linarith only [c.missed.coe_nonneg,c.discontinuities.coe_nonneg]
+  unfold Gap.paid
+  refine (sum_le_sum_of_subset_of_nonneg (range_mono hn) (fun i _ _ => (h i).1)).trans ?_
+  rw [sum_range_add,sum_blocks,mul_sum]
+  refine add_le_add (sum_le_sum fun b _ => callback_block dep r c p b) ?_
+  exact (sum_le_sum fun i _ => (h (_ + i)).2).trans_eq (by simp [mul_comm,add_mul])
+
+private def callbackBill (t : Time) (p : UnifiedSpace H R) :=
+  ENNReal.ofReal unitFee * ∑ b ∈ range (slots t),
+    (Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞)) p
+
+omit [Fintype H] in
+private theorem callback_measurable (t : Time) : Measurable (callbackBill dep r c t) :=
+  measurable_const.mul (Finset.measurable_sum _ fun b _ => measurable_late dep r b)
+
+omit [Fintype H] in
+private theorem callback_price (t : Time) (p : UnifiedSpace H R) :
+    ENNReal.ofReal (Gap.optimum M D (gate p) (K t p)) ≤ callbackBill dep r c t p +
+      ((c.missed + c.discontinuities : ℝ≥0) : ℝ≥0∞) * (K 0 p : ℝ≥0∞) := by
+  refine (ENNReal.ofReal_le_ofReal (callback_prefix dep r c t p)).trans
+    (ENNReal.ofReal_add_le.trans (add_le_add ?_ ?_))
+  · have hu : 0 ≤ unitFee := by positivity
+    rw [ENNReal.ofReal_mul hu,ENNReal.ofReal_sum_of_nonneg
+      (fun b _ => late_nonneg dep r p b)]
+    exact le_of_eq (congrArg (_ * ·) (sum_congr rfl fun b _ => by
+      simp only [late,Set.indicator_apply]
+      split <;> simp))
+  · rw [ENNReal.ofReal_mul (add_nonneg c.missed.coe_nonneg c.discontinuities.coe_nonneg),
+      ← NNReal.coe_add,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast]
+
+omit [Fintype H] in
+private theorem callback_rate {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    longRun (fun t => ∫⁻ p, callbackBill dep r c t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (unitFee * Deadline.limit dep r a) := by
+  rw [ENNReal.ofReal_mul (show 0 ≤ unitFee by positivity)]
+  refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+    (mul_le_mul_right (Deadline.closed_rate dep r ha) _))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  unfold callbackBill
+  dsimp only
+  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun b _ => measurable_late dep r b),
+    lintegral_finsetSum _ fun b _ => measurable_late dep r b]
+  exact le_of_eq (congrArg (_ * ·) (sum_congr rfl fun b _ => by
+    rw [lintegral_indicator (Deadline.measurable_closed dep r b),setLIntegral_const,one_mul]))
+
+/-- The compulsory binary service optimum charges at most one break
+and a full block of muted slots per late first deadline. -/
+def closureLimit (a : Fin R → ℝ) : ℝ :=
+  speakerMean fun i => lateBlockPrice M D dep.rate (dep.speakerLead i)
+    ((AlgConfig.ofDeployment dep).outBlock i) (a i)
+
+omit [Fintype H] [TimingSupport pop] [DecidableEq H] in
+private theorem closure_eq (a : Fin R → ℝ) :
+    closureLimit dep c a = speakerMean fun i =>
+      (M * ((AlgConfig.ofDeployment dep).outBlock i : ℝ) + D) * Deadline.limit dep i (a i) := by
+  unfold closureLimit
+  congr 1
+  funext i
+  unfold lateBlockPrice firstLateLimit
+  rw [maxClockLogRateK_eq,outBlock_eq]
+  rfl
+
+omit [Fintype H] in
+theorem callbackValue_rate (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    longRun (fun t => ∫⁻ p, callbackValue dep c t p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (closureLimit dep c a) := by
+  rw [closure_eq]
+  let z := {c with missed := c.missed + c.discontinuities}
+  let f (i : Fin R) (t : Time) := ∫⁻ p, callbackBill dep i c t p ∂unifiedMeasure
+  refine le_trans (b := longRun (fun t => invR * ∑ i, f i t)) ?_
+    (longRun_speakerMean hR (fun i => mul_nonneg (by positivity)
+      (Deadline.limit_nonneg dep i (ha i))) (fun i => callback_rate dep i c (ha i)))
+  refine drop_constant (preCaptureMean_ne_top dep z) fun t => ?_
+  have h (p : UnifiedSpace H R) : callbackValue dep c t p ≤
+      invR * ∑ i, callbackBill dep i c t p + preCaptureCost dep z p := by
+    unfold preCaptureCost
+    rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p 0)]
+    simp only [sum_const,card_range,nsmul_eq_mul,mul_one]
+    rw [mul_left_comm (z.missed : ℝ≥0∞),mul_sum _ _ (z.missed : ℝ≥0∞),← mul_add,← sum_add_distrib]
+    exact mul_le_mul_right (sum_le_sum fun i _ => callback_price dep i c t p) _
+  refine (lintegral_mono h).trans_eq ?_
+  have hm := Finset.measurable_sum univ fun i _ => callback_measurable dep i c t
+  rw [lintegral_add_right _ (measurable_preCaptureCost dep z),lintegral_const_mul _ hm,
+    lintegral_finsetSum _ fun i _ => callback_measurable dep i c t]
+  rfl
+
+end Service
 end Unisono.Solutions.Tight.Bellman.Starts

@@ -3,7 +3,7 @@ module
 public import Unisono.Bellman.Capture
 public import Unisono.Bellman.Coordination
 public import Unisono.Bellman.FirstLate
-public import Unisono.Bellman.Restart
+public import Unisono.Bellman.Starts
 public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
@@ -1950,11 +1950,10 @@ def coverageRate : ℝ≥0∞ :=
     ENNReal.ofReal muteCharge * Restart.muteRate dep la c kn
 
 include hk in
-private theorem coverage_eq (hR : 0 < R) :
-    coverageRate dep la c kn pairs =
+private theorem fixedCoverage_eq (hR : 0 < R) :
+    ENNReal.ofReal fixedCoverage =
       (ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (netFrames)) +
-        ((ENNReal.ofReal skipBase + ENNReal.ofReal muteCharge * Restart.muteRate dep la c kn) +
-          c.roughness * ENNReal.ofReal L) := by
+        (ENNReal.ofReal skipBase + c.roughness * ENNReal.ofReal L) := by
   have hv := (mul_pos dep.rate_pos (Real.exp_pos maxClockLogRate)).le
   have hp : 0 ≤ skipBase :=
     mul_nonneg c.missed.coe_nonneg (deficit_pos dep kn.speedBound hk.speedBound_nonneg).le
@@ -1969,7 +1968,7 @@ private theorem coverage_eq (hR : 0 < R) :
       dep.rate * Real.exp maxClockLogRateK * (fourthPrice dep.rate C (G*G) * targetFourth) +
       (netFrames) + (c.roughness : ℝ) * smoothRoughRate cfg tp = _
     rw [maxClockLogRateK_eq, ← sq G, smoothRoughRate_eq dep la c (kn := kn)]
-  rw [coverageRate,he,ENNReal.ofReal_add (add_nonneg (add_nonneg hp h) hf) hs,
+  rw [he,ENNReal.ofReal_add (add_nonneg (add_nonneg hp h) hf) hs,
     ENNReal.ofReal_add (add_nonneg hp h) hf, ENNReal.ofReal_add hp h,
     ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hy, ENNReal.ofReal_mul c.roughness.coe_nonneg,
     ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_zero,zero_add]
@@ -1980,7 +1979,8 @@ include hk in
 missed. The fixed prefix fees vanish in the long-run average. -/
 theorem controller_le_coverageRate (hR : 0 < R) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ coverageRate dep la c kn pairs := by
-  rw [coverage_eq dep la c hk pairs hR]
+  rw [coverageRate,fixedCoverage_eq dep la c hk pairs hR,add_assoc,
+    add_right_comm (ENNReal.ofReal skipBase)]
   have h := controller_from_budgets dep la c .restart
     (timingOnlyBill_charge dep la c hk pairs hR)
     (rep := 0) (fun ω => timingOnlyBill_le dep la c hk ω hR)
@@ -2005,6 +2005,88 @@ theorem controller_le_commandPrediction (hR : 0 < R) :
         (Restart.predictionRate dep la c hk + ENNReal.ofReal (Callback.erasureLimit dep pause)) :=
   (controller_le_coverageRate dep la c hk pairs hR).trans
     (add_le_add le_rfl (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR hpa).2 _))
+
+local notation "supply" a:max =>
+  Restart.predictionRate dep la c hk + ENNReal.ofReal (Callback.erasureLimit dep a)
+local notation "changeFee" => ENNReal.ofReal (J/3)
+local notation "drainFee" => ENNReal.ofReal (skipPerMute kn.speedBound (c.missed : ℝ))
+local notation "compulsory" a:max => ENNReal.ofReal (Starts.closureLimit dep c a)
+
+/-- Price the start of an interruption separately from its duration.
+Only the predicted number of mutes and the predicted command price
+need estimates under the closed-loop law. -/
+def predictedCost (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ≥0∞ :=
+  ENNReal.ofReal fixedCoverage + Starts.forecastRate dep la c hk +
+    ENNReal.ofReal (forecastExtra dep.rate kn.speedBound C) * (supply a) +
+    ENNReal.ofReal (Starts.meanLimit dep c a n) + compulsory a
+
+variable (kn) in
+private def serviceBill (t : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  serviceExcess dep la c (kn := kn) t ω + callbackValue dep c t ω +
+    changeFee * Restart.mutes dep la c kn t ω
+
+include hk in
+omit [Fintype H] in
+private theorem service_budget :
+    OutputBudget dep la c (kn := kn) .restart 0 c (J/3 * 2) 0 (serviceBill dep la c kn) := by
+  intro ω T _ _
+  simp only [ENNReal.ofReal_zero,zero_mul,sum_const_zero,mul_zero,add_zero,serviceBill,
+    serviceExcess,tsub_add_cancel_of_le (callbackValue_le dep la c (S) T ω)]
+  rw [add_assoc]
+  refine (add_le_add (Restart.rough_le dep la c hk T ω) le_rfl).trans ?_
+  unfold serviceCost
+  rw [add_right_comm (ENNReal.ofReal (J/3 * 2)),add_assoc]
+  exact add_le_add (le_add_left le_rfl) le_rfl
+
+include hk hpa in
+private theorem service_rate (hR : 0 < R) (n : Fin R → ℕ) :
+    longRun (fun T => ∫⁻ ω, serviceBill dep la c kn T ω + c.roughness * smooth T ω ∂unifiedMeasure) ≤
+      (Starts.forecastBudget dep la c hk pause n + compulsory pause + changeFee * (supply pause)) +
+        c.roughness * ENNReal.ofReal L := by
+  have hs := serviceExcess_measurable dep la c (kn := kn)
+  have hc := measurable_callbackValue dep c
+  have hm (t : Time) : Measurable (serviceBill dep la c kn t) :=
+    ((hs t).add (hc t)).add (measurable_const.mul (Restart.measurable_mutes dep la c t))
+  simp only [lintegral_add_left (hm _),lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine (longRun_add_le _ _).trans (add_le_add ?_
+    ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+      (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)))
+  have he (t : Time) : (∫⁻ ω, serviceBill dep la c kn t ω ∂unifiedMeasure) =
+      ((∫⁻ ω, serviceExcess dep la c (kn := kn) t ω ∂unifiedMeasure) +
+        (∫⁻ ω, callbackValue dep c t ω ∂unifiedMeasure)) +
+        changeFee * ∫⁻ ω, Restart.mutes dep la c kn t ω ∂unifiedMeasure := by
+    unfold serviceBill
+    have hb : Measurable (fun ω =>
+        serviceExcess dep la c (kn := kn) t ω + callbackValue dep c t ω) := (hs t).add (hc t)
+    rw [lintegral_add_left hb,lintegral_add_left (hs t),
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  simp only [he]
+  refine (longRun_add_le _ _).trans (add_le_add ?_
+    ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+      (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR hpa).2 _)))
+  exact (longRun_add_le _ _).trans
+    (add_le_add (Starts.service_prediction_bounds dep la c hk hR hpa n).2
+      (Starts.callbackValue_rate dep c hR hpa))
+
+include hk hpa in
+/-- Add the compulsory service value back to the very same service
+excess bounded in the Bellman comparison. The skip base is paid once. -/
+theorem controller_le_predictedCost (hR : 0 < R) (n : Fin R → ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      predictedCost dep la c hk pairs pause n := by
+  have h := controller_from_budgets dep la c .restart (timingOnlyBill_charge dep la c hk pairs hR)
+    (rep := 0) (fun ω => timingOnlyBill_le dep la c hk ω hR)
+    c (J/3 * 2) 0 (serviceBill dep la c kn) (service_budget dep la c hk)
+  refine (h.trans (add_le_add le_rfl (service_rate dep la c hk hpa hR n))).trans_eq ?_
+  have hex : ENNReal.ofReal (forecastExtra dep.rate kn.speedBound C) = drainFee + changeFee := by
+    have hq : 0 ≤ skipPerMute kn.speedBound (c.missed : ℝ) :=
+      mul_nonneg c.missed.coe_nonneg (sub_pos.mpr hk.speedBound_lt_one).le
+    change ENNReal.ofReal (skipPerMute kn.speedBound (c.missed : ℝ) + J / (1+1+1)) = _
+    rw [show (1+1+1 : ℝ) = 3 by norm_num, ENNReal.ofReal_add hq
+      (div_nonneg (step_nonneg dep c _) (by norm_num))]
+  rw [predictedCost,hex,fixedCoverage_eq dep la c hk pairs hR,Starts.forecastBudget,
+    add_mul drainFee]
+  ac_rfl
 
 include hk in
 /-- Sufficient test only. The inequality on the actual full-prior
@@ -2121,7 +2203,8 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
       min (min (jointRate dep la c hk) (entryRate dep la c hk))
         (min (ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x)
-          (min U (min refresh (starts pause))))) (coverageRate dep la c kn pairs)) -
+          (min U (min refresh (starts pause)))))
+          (min (coverageRate dep la c kn pairs) (⨅ n, predictedCost dep la c hk pairs pause n))) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   simp only [ENNReal.ofReal_min]
   exact tsub_le_tsub (le_min (le_min (controller_le_jointRate dep la c hk)
@@ -2130,7 +2213,8 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
       (le_min (controller_le_timingRate dep la c hk pairs hR)
         (le_min (controller_le_refreshTimingRate dep la c hk pairs hR)
           (controller_le_startTimingRate dep la c hk pairs hpa hR))))
-      (controller_le_coverageRate dep la c hk pairs hR)))
+      (le_min (controller_le_coverageRate dep la c hk pairs hR)
+        (le_iInf (controller_le_predictedCost dep la c hk pairs hpa hR)))))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one
       ha hv hw hs hz hm tilt pairs)
 
