@@ -470,8 +470,8 @@ include hp in
 /-- Absolute cost comparison, keeping a potentially nonzero credit on
 both sides of the silence threshold. Neither the rate nor a statistical
 relationship between erasures and service is assumed. -/
-theorem controller_add_credit_le (pairs : ℕ) (hR : 0 < R) (hx : Coverage.Feasible u room x) :
-    (S).avgExpectedCost unifiedMeasure (W) la c + (refund + ret * rate dep la c hk) ≤
+theorem controller_add_issued_share_le (pairs : ℕ) (hR : 0 < R) (hx : Coverage.Feasible u room x) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + (refund + ret * issuedCreditRate dep la c hk) ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c + (fixed pairs + ret * late) := by
   obtain ⟨e,he,h⟩ := Coverage.prefix_bound dep la c hk pairs hR hx
   let err := fun t => e t + ret * callbackMean dep c t
@@ -480,13 +480,21 @@ theorem controller_add_credit_le (pairs : ℕ) (hR : 0 < R) (hx : Coverage.Feasi
       ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
         (mul_le_mul_right (Callback.callbackValue_rate dep c hR hp) _)))
   refine le_trans ?_ ((longRun_add_le (silencePrefix dep la c) err).trans (add_le_add le_rfl herr))
-  apply sustain (f := spent dep la c (kn := kn)) (g := mean dep la c hk)
+  apply sustain (f := spent dep la c (kn := kn)) (g := expected dep la c hk true)
   intro t
-  have hi := (mean_le dep la c hk t).trans (expected_bounds dep la c hk t).2
+  have hi := (expected_bounds dep la c hk t).2
   refine le_trans (add_le_add le_rfl (add_le_add le_rfl (mul_le_mul_right hi ret))) ?_
   unfold err
   rw [mul_add,← add_assoc (refund * ENNReal.ofReal t),← add_assoc,← add_assoc (silencePrefix dep la c t)]
   exact add_le_add (h t) le_rfl
+
+include hp in
+/-- Disjoint service intervals give one lower bound on issued credit. -/
+theorem controller_add_credit_le (pairs : ℕ) (hR : 0 < R) (hx : Coverage.Feasible u room x) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + (refund + ret * rate dep la c hk) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + (fixed pairs + ret * late) :=
+  (add_le_add le_rfl (add_le_add le_rfl (mul_le_mul_right (rate_le dep la c hk) _))).trans
+    (controller_add_issued_share_le dep la c hk hp pairs hR hx)
 
 include hp in
 /-- The same deduction bounds accumulated Bellman losses, including
@@ -578,22 +586,21 @@ theorem allLosses_add_intervals_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) {
 /-- Service above the compulsory callback loss is charged inside
 `betweenLoss`. An erased command cannot cost a second late fee here. -/
 theorem service_add_credit_le :
-    serviceExcessRate dep la c (kn := kn) + rate dep la c hk ≤
+    serviceExcessRate dep la c (kn := kn) + issuedCreditRate dep la c hk ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c + Pace.jumpRate dep la c kn := by
   refine (add_le_add (serviceExcessRate_le_issued dep la c hk) le_rfl).trans ?_
-  suffices issuedRate dep la c hk + (0 + 1 * rate dep la c hk) ≤
+  suffices issuedRate dep la c hk + (0 + 1 * issuedCreditRate dep la c hk) ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c + Pace.jumpRate dep la c kn by
     simpa only [one_mul,zero_add] using this
   refine le_trans ?_ ((longRun_add_le (silencePrefix dep la c) _).trans
     (add_le_add le_rfl (Pace.skipRate_le dep la c hk)))
   unfold issuedRate servicePriceRate
-  apply sustain (g := mean dep la c hk)
+  apply sustain (g := expected dep la c hk true)
   intro t
-  simp only [zero_mul,one_mul,zero_add,mean]
-  rw [silencePrefix,← lintegral_add_left
+  simp only [zero_mul,one_mul,zero_add]
+  rw [expected_eq,silencePrefix,← lintegral_add_left
     ((unified_silence_unifiedCompared dep la c kn.speedBound).measurableAccrued t)]
   refine (le_lintegral_add ..).trans (lintegral_mono fun p => ?_)
-  refine (add_le_add le_rfl (credit_le dep la c hk t p)).trans ?_
   rw [silence_by_speaker,revenue,skipPrefix,← mul_add,← sum_add_distrib,← mul_add,
     ← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
@@ -613,7 +620,7 @@ theorem service_add_credit_le :
 settled. The credit pays for issued samples. The cost of future decisions
 remains in the continuation comparison. -/
 theorem settledBetween_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) (B : ℕ → ℕ) :
-    limsup (fun j => settledBetween dep la c clip j hk true (B j)) atTop + rate dep la c hk ≤
+    limsup (fun j => settledBetween dep la c clip j hk true (B j)) atTop + issuedCreditRate dep la c hk ≤
       min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
         (motion + ((Z).avgExpectedCost unifiedMeasure (W) la c + jump)) := by
   refine (add_le_add (settledBetween_rate dep la c clip hk B hR pairs) le_rfl).trans ?_

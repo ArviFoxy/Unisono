@@ -476,6 +476,23 @@ def ServiceScan.step (a : ServiceScan K) (u refill : K) (k : Nat) (o : ServiceOf
     ⟨seen,seen,reach,k+1,a.count+1⟩
   else {a with seen, reach}
 
+/-- The regulator's first attempt before checking the cache and
+timing guard. Only the previous play memory and current target enter. -/
+def firstSourceRequest (p : DerivedParams K) (block k : Nat) (target : K)
+    (last : Option (PlayMemory K)) : Option (Nat × K) :=
+  (availablePosition p.knobs.speedBound p.playout target last k (fun _ => true)).map
+    (fun x => (AlgScalar.floorNat x / block, x))
+
+/-- Would a single source block cover this attempt? Keep the actual
+clock, switch and timestamp fence. The sender count checks the cache
+lifetime. This test only accounts for service after the fact. -/
+def serviceFromBlock (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (k handed b : Nat)
+    (x : K) : Bool :=
+  b < handed && handed ≤ b + 2*p.cacheCap &&
+    (serviceOffer cfg p h {st with held := [(b*cfg.capBlock,(b+1)*cfg.capBlock)]}
+      now r orig k).containsRange (x,x)
+
 /-- Receiver-local eligibility for the position search. The device's
 physical deadline is checked separately on the realized trajectory. -/
 def positionAllowed (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
@@ -1257,6 +1274,24 @@ def firstLateLimit (rate lead : K) (block : Nat) (pause : K) : K :=
   let blocks := sDiv (sMul rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
   let physical := firstLateRates rate lead block pause
   sMin blocks (sAdd physical.1 physical.2)
+
+/-- Every retained block in this prefix has been handed over by time t,
+even on the slowest source clock. Leave a whole capture buffer at the end. -/
+def supplyPrefix (rate t : K) (block buffer : Nat) : Nat :=
+  let perBlock := sDiv (sDiv rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
+  AlgScalar.floorNat (sMul perBlock t) - buffer
+
+/-- Capture overwrites per second, in frames. Use the time from
+the last sample of a block to its overwrite as the callback lead.
+The pause allowance fits one slow block and half the minimum lead. -/
+def overwriteRates (rate : K) (block buffer : Nat) : K × K :=
+  let n : K := AlgScalar.ofNat block
+  let duration := sDiv n rate
+  let lead := sAdd (sMul (AlgScalar.ofNat (buffer-1)) duration) (sDiv s1 rate)
+  let pause := sMin (sMul duration (sExp maxClockLogRateK))
+    (sDiv (sMul (sExp (sNeg maxClockLogRateK)) lead) (sAdd s1 s1))
+  let rates := firstLateRates rate lead block pause
+  (sMul n rates.1, sMul n rates.2)
 
 /-- Maximum number of source frames whose last required handover
 can fall between two consecutive callback starts, after any fixed

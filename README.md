@@ -451,6 +451,22 @@ receiver's positions and clock observations on played frames. A positive
 net figure in a finite run does not establish positive savings under
 the full prior. The long-run credit and timing estimates remain open.
 
+The [single-block service bound](docs/theorems.md#from-source-blocks-to-issued-commands)
+starts with the regulator's first proposed position at each slot.
+`--windows` reports `BlockClaims` for each speaker. The **offered** count
+asks whether the source block containing that position would suffice on
+its own. The **visible** count requires that the block was already at the
+receiver. Each such slot must have a play command. The **gross** count
+also admits offers for overwritten blocks and lost originals. Lean deducts
+upper bounds for those losses before converting gross opportunities into
+issued-play credit. Each block contributes at most its frame count.
+
+The printed `eventual transport supply` bound applies when the hardware
+budget covers fresh audio. It counts frames by source time and allows
+arbitrarily late arrivals. A playback guarantee still needs the rate of
+usable requests under the full prior. All three counts are diagnostics
+and leave the five objective weights unchanged.
+
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
 diagnostics. Neither adds a term to the score.

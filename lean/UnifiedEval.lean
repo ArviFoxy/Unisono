@@ -3927,10 +3927,31 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- Cap claims on each original at its frame count. A packet that
+arrives late can contribute visible slots later in the same block.
+The gross count includes lost and overwritten blocks as if available.
+Subtract their full-prior ceilings before using it as play credit. -/
+structure BlockClaims where
+  counts : Std.HashMap Nat (Nat × Nat) := ∅
+  offered : Nat := 0
+  gross : Nat := 0
+  visible : Nat := 0
+  deriving Inhabited
+
+def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool) : BlockClaims :=
+  let (n,m) := a.counts.getD b (0,0)
+  let i := (decide (n < size)).toNat
+  let j := (seen && m < size).toNat
+  { counts := a.counts.insert b (n+i,m+j)
+    offered := a.offered + i
+    gross := a.gross + (if absent then i else j)
+    visible := a.visible + j }
+
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
+  claims : BlockClaims := {}
   witnessed : Bool := false
   credited : Nat := 0
   issued : Nat := 0
@@ -3938,21 +3959,41 @@ structure ServiceAudit where
 
 def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
-    (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float)) :
+    (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float))
+    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) :
     Except String ServiceAudit := do
   let bs := cfg.outBlock r
   let mut rest := commands
   let mut out := a
+  let mut last := assocGet st.lastPlayed r none
   for k in [b*bs:min hi ((b+1)*bs)] do
     let played := rest.head?.any (fun q => q.1 == k)
-    if played then rest := rest.tail
-    let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k
-      (serviceOffer cfg p h st now r orig k)
+    let o := serviceOffer cfg p h st now r orig k
+    let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
+    let mut claims := out.claims
+    if let some (j,x) := firstSourceRequest p cfg.capBlock k o.target last then
+      if lo ≤ k && j < cutoff && serviceFromBlock cfg p h st now r orig k handed j x then
+        let seen := held.contains (h.val,j)
+        if seen && (!played || !rest.head?.any (fun q => q.2 == x)) then
+          throw s!"Receiver lost a guaranteed play at speaker {r.val}, slot {k}, source block {j}"
+        let lost := match packets[(h.val,j)]? with
+          | some (.lost _,_) => h != cfg.sender
+          | _ => false
+        claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen
+    -- Carry the actual command into the following slot, including
+    -- retry balance and pace. A muted slot leaves memory unchanged.
+    if played then
+      let expected := rest.head?.map Prod.snd
+      let (mem,y) := playSampleStep p.knobs.speedBound p.playout (fun x => some x == expected)
+        o.target last k
+      unless y == expected do throw s!"Cannot recover play memory at speaker {r.val}, slot {k}"
+      last := mem
+      rest := rest.tail
     let hit := next.count != out.scan.count
     let witness := out.witnessed || played
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
-    out := ⟨next, !hit && witness,
+    out := ⟨next, claims, !hit && witness,
       out.credited + (hit && lo ≤ out.scan.start).toNat, out.issued + (played && lo ≤ k).toNat⟩
   return out
 
@@ -4426,7 +4467,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
         (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
       if windows && b*bs < hi then
+        let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
         let service ← checked[r.val]!.service.block cfg params h rx now r orig b lo hi act.plays
+          states[cfg.sender].capCount cutoff held world.cap packets
         checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
@@ -4700,7 +4743,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       positions := p.positions, coveredSlots := p.coveredSlots, price }
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
-    unless a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
+    let claims := a.service.claims
+    unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered &&
+        claims.offered ≤ slots && claims.visible ≤ a.service.issued &&
+        a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
         a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
@@ -5593,6 +5639,14 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (init.reach == some (5,5) && next.count == 2 && narrow.count == 1 &&
       narrow.past == init.seen && retry.count == 2 && retry.start == 3)
     "a narrow band can miss the slowest adjacent step but admit a later restart"
+  let late := (({} : BlockClaims).add 1 0 false false).add 1 0 false true
+  let lost := (late.add 1 1 true false).add 1 1 true false
+  let repaired := lost.add 1 1 true true
+  check (late.offered == 1 && late.gross == 1 && late.visible == 1 &&
+      lost.offered == 2 && lost.gross == 2 && lost.visible == 1 &&
+      repaired.gross == 2 && repaired.visible == 2 &&
+      (late.add 1 1 false false).gross == 1)
+    "repeated requests share one debit, late packets earn credit only on arrival"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -5620,6 +5674,15 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let issued := stepAsked cfg fixed cfg.sender splitCache 0 0 [0,1,2,3,4,5] 0
   check (issued.plays == [(0,2),(4,6)])
     "the receiver plays each eligible slot even if its next sample is missing"
+  let checkBlock (handed : Nat) (x : Float) :=
+    serviceFromBlock cfg fixed cfg.sender splitCache 0 0 0 0 handed 0 x
+  check (firstSourceRequest fixed 4 0 2 none == some (0,2) &&
+      firstSourceRequest fixed 4 1 8 (some (0,2,0,0)) == some (0,3) &&
+      firstSourceRequest fixed 4 0 (-1) none == none)
+    "use the regulator's proposed position when its speed limit prevents reaching the target"
+  check (checkBlock 1 2 && !checkBlock 0 2 && !checkBlock (2*fixed.cacheCap+1) 2 &&
+      !checkBlock 1 cfg.capBlock.toFloat)
+    "one-block service requires handover, cache retention and complete lookahead"
   let cross (old next : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with
       held := [(0,8)]
@@ -9073,6 +9136,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       if o.windows then
         IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
+        let m := a.service.claims
+        IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
+          s!"offered={m.offered} gross={m.gross} visible={m.visible}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -9558,6 +9624,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"{label} service intervals /s {mean intervals} " ++
         s!"issued credit lower estimate {mean fun t => weights.missed * intervals t} " ++
         "(finite window only, prior rate open)")
+      let claims (f : BlockClaims → Nat) (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
+        f g.checked.service.claims)).sum.toFloat / scale
+      IO.println (s!"{label} single-block opportunities /s offered {mean (claims (·.offered))} " ++
+        s!"gross {mean (claims (·.gross))} visible {mean (claims (·.visible))} " ++
+        "(finite window only, gross still includes overwritten and lost originals)")
       let issued (t : Trial) := t.commands.issuedCredit weights.missed t.silenceRate
       let rendered (t : Trial) := weights.missed*t.silenceRate - t.gapRates.restricted
       let charged (t : Trial) := (chargedCosts t).weightedSum weights - t.gapRates.restricted
@@ -9755,6 +9826,18 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"  disruption caps /s queue work {fmtF (share * work) 6} " ++
       s!"jumps {fmtF (share * jump) 6} callback FIFO {fmtF (share * fifo) 6} " ++
       s!"including background and capture cap {fmtF analytic 6}")
+    let (overflowJitter,overflowBusy) := overwriteRates cfg.rate cfg.capBlock cfg.capBuffer
+    let slow := cfg.rate / Float.exp maxClockLogRateK
+    let debit := overflowJitter + overflowBusy + analytic
+    unless debit.isFinite && 0 ≤ overflowJitter && 0 ≤ overflowBusy do
+      throw (IO.userError "Invalid capture overwrite rates")
+    IO.println (s!"{label} single-block service debit /s overwrite jitter {fmtF overflowJitter 8} " ++
+      s!"host work {fmtF overflowBusy 8} original loss {fmtF analytic 6} " ++
+      s!"total {fmtF debit 6} weighted {fmtF (weights.missed * debit) 6}, " ++
+      s!"source prefix {fmtF slow 6} frames/s, gross service rate open")
+    if freshCapacity cfg params then
+      IO.println (s!"{label} eventual transport supply ≥ {fmtF (max 0 (slow-debit)) 6} frames/s " ++
+        "per speaker by source time, before arrival deadlines and playout checks")
     IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
       s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     for i in [0:params.fecParities+1] do

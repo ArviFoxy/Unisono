@@ -3085,10 +3085,14 @@ in the previous section, `Service.controller_add_credit_le` proves
 Here v_slow is the minimum clock rate in samples per second. The same
 inequality holds with the device floor plus accumulated Bellman losses
 in place of J. In the service component of `betweenLoss`, both policies
-already pay the compulsory callback cost. `Service.service_add_credit_le`
+already pay the compulsory callback cost. Let C be the full rate of
+issued credit before device erasure. `Service.service_add_credit_le`
 therefore gives
 
-    serviceExcessRate + I ≤ J_silence + L.
+    serviceExcessRate + C ≤ J_silence + L.
+
+`Service.controller_add_issued_share_le` also allows C in place of I
+in the controller comparison. The interval count gives I ≤ C.
 
 **Timing from the receiver.** Let T be `Readout.probeRate`, which uses
 the receiver's estimated spread, delay and tracking error at the first
@@ -3115,6 +3119,63 @@ This condition on prior moments remains open. The evaluator's
 `service comparison /s` substitutes finite-window estimates of I and T.
 A proof needs to control their expectations with the actual dependence
 between requests, including long gaps without synchronization.
+
+### From source blocks to issued commands
+
+[`Supply.received_rate`](../lean/Unisono/Bellman/Supply.lean) counts
+frames the transport eventually authorizes, including repairs. For
+capture block size n, buffer length d in blocks and slowest capture
+rate v, use the first max(0, floor(v t / n) − d) blocks at time t.
+Every retained block there has been handed over by t. Rounding and the
+buffer cost at most n(d + 1) frames once.
+
+The time from the last sample of a block to overwrite is at least
+((d − 1)n + 1) / (f exp κ), where f is the nominal rate and κ the log
+clock bound. `overwriteRates` uses this lead in the callback tail and
+host workload bounds. `Supply.overwrite_le` removes the initial queue
+charge in the long-run limit. Add the original wire loss ceiling
+`Exposure.analyticCap` to obtain D, in frames per second per speaker.
+When fresh audio fits the bandwidth contract, the liminf expected
+rate of eventual authorizations by source time is at least max(0, v − D).
+This allows arbitrary delays. It does not bound missed samples.
+
+For a timing-sensitive bound, consider the first position proposed by
+the regulator before it tests the cache. `firstSourceRequest` uses the
+actual previous command, pace and restart balance. A speed limit can
+place this position in a different block from the target. Require the
+block to be in the prefix above, already handed over and inside the
+cache retention window. Test the position against just that block
+with the actual clock, timestamp fence and schedule. This excludes
+resampling windows that straddle two blocks.
+
+`Supply.visible_forces` proves that when the transport has authorized
+the block before the request step, the actual cache contains the
+necessary interval and the receiver issues exactly the proposed position. The gross count G(t)
+also accepts a missing block in that test if it was overwritten or the
+original was lost. Intact late packets earn credit only on arrival.
+Assign each slot to one block and cap its claims at n. Even a long stall
+cannot spend the cost of the same lost block repeatedly.
+
+`Supply.gross_le` bounds G(t) by issued commands plus all overwritten
+frames in the prefix and original wire losses before t. Average over
+speakers and take the liminf of the full-prior lower integral per
+second to define G. The loss counts are measurable, so the debit can
+pass through the lower integral even with dependent requests. Then
+
+    C ≥ c.missed × max(0, G − D).
+
+`Supply.controller_add_net_le`, `Supply.settledBetween_add_net_le` and
+`Supply.allLosses_add_net_le` apply this credit to the expected controller
+cost, the settled part of the Bellman loss and the device floor plus
+all accumulated losses. These comparisons allow arbitrary bandwidth.
+An unsent intact original needs actual visibility to count.
+
+**Open term.** The gross rate G still depends on synchronization,
+arrival order and the controller's position history.
+`Supply.below_silence_of_gross` gives a sufficient inequality on G.
+A finite `BlockClaims` trace cannot establish that inequality. The
+visible and gross counts, and the separate service interval count,
+can describe the same commands. Their credits cannot be added.
 
 ### Pricing the receiver's clock correction
 
