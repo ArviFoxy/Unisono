@@ -301,41 +301,54 @@ compares half the stored round trip **plus** the magnitude of its
 extrapolation against the admission budget.
 
 The [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-uses the paired price `a = c.tracking + c.sync × (R − 1)/R`. Let
-`B = c.missed × rate`. For positive missed-audio price, the clock gate
-accepts a nonnegative radius x exactly when
+uses one cutoff t. The sender cannot infer that peers are silent from
+the latest offers. A peer can still play the same frame on an earlier
+announcement. With R speakers, admitting one speaker adds at most R−1
+pairs. Dividing by R² in the group cost gives a coefficient of
+`p = c.sync × (R − 1)/R` per offered speaker before the outer average.
+
+Let x be the offered radius, k be `syncRisk` and B be `c.missed × rate`.
+The clock proxy models the offered error at RMS √k × x. It allows peer
+clock error up to t in the opposite direction, even if x is smaller.
+For each speaker-second the predicted savings range from lo to hi.
 
 ```text
-x ≤ maxLat
-x × (c.latency + syncRisk × a × x) ≤ B.
+hi = B − c.latency × x − k × c.tracking × x²
+lo = hi − p × (√k × x + t)²
+```
+
+Admitting risks losing `max(0, −lo)`. Declining risks losing
+`max(0, hi)`. A nonnegative midpoint favors admission. For positive
+miss price, t is the largest x in [0, maxLat] that passes this midpoint
+test when x itself is the common cutoff.
+
+```text
+q = k × c.tracking + p × (√k + 1)² / 2
+t × (c.latency + q × t) ≤ B
 ```
 
 The sender and the receiver's restart calculation share a
 [rationalized quadratic root](../lean/Unisono/Solutions/Adaptive/UnifiedTightDeadline.lean).
-Both the cold delivery forecast and the ready bit use the same cutoffs.
-Freshness, extrapolation and a nonempty schedule still matter at send time.
+The cold delivery forecast and the ready bit both use t. Freshness,
+extrapolation and a nonempty schedule still matter at send time.
 
-The sender considers a solitary offer if it has R remote estimates
-and the unique shortest round trip already fails the paired test.
-[`soleOffer_excludes`](../lean/Unisono/Bellman/Admission.lean)
-shows that no other host can get a ready bit from this sender state.
-Older commands can still play the same source frame.
-
-For this offer, let lo and hi be predicted savings from admitting the
-receiver at the paired price and at the tracking-only price respectively.
-The worst regret of admitting is `max(0, −lo)`. The worst regret of
-declining is `max(0, hi)`. The first is no larger when `lo + hi ≥ 0`.
-This gives the implemented midpoint curvature `(a + c.tracking)/2`.
-The midpoint follows from minimizing worst regret among the two pure
-actions. It makes no assumption that peers are equally likely to be
-playing or silent. The paired test retains its single price.
-
+For any x in the latency horizon, the implemented comparison x ≤ t
+minimizes worst regret between the two bits at the **fixed** peer limit t.
 [`admissionOffer_regret`](../lean/Unisono/Bellman/Admission.lean)
-proves that the chosen bit minimizes this regret and that its value is
-`max(0, (hi − lo)/2 − |(lo + hi)/2|)` even at ties. This covers the
-timing proxy only. The full synchronization bound uses the outer
-radius in [`tightParams_syncBudget_joint_le`](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean).
-It permits overlap on every played frame.
+gives its value `max(0, (hi − lo)/2 − |(lo + hi)/2|)`. There can be ties
+even above t when the midpoint is constant. This is a timing proxy.
+The [timing bound](../lean/Unisono/Bellman/Timing.lean) charges the full
+admitted radius and allows overlap on every played frame.
+
+[`syncCost_without_speaker`](../lean/Unisono/Bellman/Admission.lean)
+identifies the exact synchronization increment at fixed peer crossings.
+For a pair with measured separation d the excess over the proxy is
+`max(0, d² − (√k × x + t)²)`. An absent crossing contributes zero.
+`admissionSwitch_frame_le` adds the weighted excess only on admission.
+`separationExcess_rate` bounds its accumulated group contribution for
+one selected speaker per frame by the analytic synchronization allowance.
+This is part of the same timing bill. Changing a sender bit can also
+change which frames play, other speakers on the host and later actions.
 
 For the full Bellman comparison, g is the largest signed gain from
 reversing the bit under the proxy, scaled by the chosen exposure.
@@ -350,20 +363,17 @@ applies with the full sender history or the retained state.
 
 [`excess_le_overlap`](../lean/Unisono/Bellman/Admission.lean) carries
 one explicit allowance into the infinite-horizon networked comparison.
-Let t denote the outer cutoff. For positive missed-audio price the
-allowance is α times
+For positive missed-audio price, the allowance is α times the worst
+play regret at t.
 
 ```text
-P = max(0, t × (c.latency + syncRisk × a × t) − B) ≤ B.
+P = max(0, p × (√k + 1)² × t² − hi(t)) ≤ B
 ```
 
-This is the evaluator's worst play regret at the solitary cutoff.
-For an admission, the paired cost increases with x up to t. For a
-rejection above t, the tracking-only saving decreases with x.
-Continuity of the price puts a tie between zero and that rejected
-radius, where the two regrets agree. This bounds rejected offers too.
-`admissionProxyGain_le` obtains the nonnegative radius directly from
-the sender's stored edge at the handover.
+The worst regret of admission increases up to t. The worst regret
+of declining decreases above t. If an offer can be declined within
+the horizon, continuity gives a tie at t. `admissionProxyGain_le`
+obtains the nonnegative radius from the sender's stored edge.
 
 The symbolic total exposure α is distributed over all possible
 handovers. The resulting allowance α × P is independent of the
@@ -375,8 +385,8 @@ confidence approximation by α × B relative to the original decision
 loss. Setting α to zero leaves the posterior problem unsolved.
 
 The nonnegative multiplier `syncRisk` is a controller input. At one
-the decision prices the full squared radius. At zero the latency
-charge still applies. A zero latency price removes only that charge.
+the offered error is priced at the full radius. At zero the peer
+uncertainty and the latency charge still apply.
 With zero missed-audio price the sender retains `maxLat` as its
 synchronization radius.
 
@@ -2981,8 +2991,8 @@ Let Z be the long-run rate of the full-prior integral of these squared
 radii, averaged over speakers and weighted by capture duration. Write
 H for `ProbeBand.base`, the mean squared allowance for command spread,
 controller slack and device reads. [`controller_le_probeCost`](../lean/Unisono/Bellman/Timing.lean)
-uses the following synchronization charge in the command comparison
-above, keeping the other five charges.
+uses the smaller of the admission bound from `admittedSync_charge`
+and the following synchronization charge, keeping the other five prices.
 
     c.sync × (√H + √Z)²
 
@@ -2999,6 +3009,17 @@ each candidate's own new charge before reoptimizing. The increments
 telescope, so `excess_le_settled_prediction` pays the timing rate once
 over the horizon. The initial decision, sender choices and effects on
 future playback remain in the residual comparison.
+
+[`settledBetween_rate`](../lean/Unisono/Bellman/Receiver.lean)
+sums the positive part of each original `betweenLoss` minus its
+reoptimized remainder. It bounds the sum uniformly in the number of
+handovers and the clipping level. For timing it takes the smaller
+of the probe and first-crossing estimates. For service and roughness
+it takes the smaller of the run allowance and the actual excess with
+the smoothness bound. `settledRate_le` gives an analytic ceiling using
+only the admission and run bounds. `excess_le_settledRate` retains the
+reoptimized remainder in the full comparison. The analytic ceiling
+is a coarse finiteness bound.
 
 ### Crediting actual playback
 

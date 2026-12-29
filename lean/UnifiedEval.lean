@@ -4312,7 +4312,7 @@ structure RiseAudit where
 inductive SenderChoice where
   | levels (issued proposed : List Float) (gain margin : Float) (review : BufferReview Float)
   | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
-  | admission (sole ready : Bool) (radius margin switchUpper : Float)
+  | admission (ready : Bool) (radius margin switchUpper : Float)
   deriving BEq
 
 def SenderChoice.changed : SenderChoice → Bool
@@ -4542,12 +4542,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             unless bits.all (· == ready) do throw "Admission disagrees with sender packets"
             if !bits.isEmpty then
               unless visit.isNone do throw "Sender repeated the same handover"
-              let sole := soleOffer R params issued.edges dst
-              let margin := admissionMargin R sole cfg.rate params.knobs.syncRisk radius params.weights
-              let upper := admissionSwitchUpper R sole ready cfg.rate params.knobs.syncRisk radius params.weights
+              let margin := admissionMargin R cfg.rate params.knobs.syncRisk params.syncBudget radius params.weights
+              let upper := admissionSwitchUpper R ready cfg.rate params.knobs.syncRisk params.syncBudget radius params.weights
               unless radius.isFinite && margin.isFinite && upper.isFinite do
                 throw "Non-finite sender admission price"
-              visit := some (⟨t,b,.admission sole ready radius margin upper⟩ : DecisionVisit)
+              visit := some (⟨t,b,.admission ready radius margin upper⟩ : DecisionVisit)
               if takeProposal then act := setAdmission dst (!ready) action
     if windows && h == cfg.sender then
       if !probed && 2 < params.pingMsgs then
@@ -4802,7 +4801,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   -- Only a release can widen the audit ceiling, only on its host.
   -- The bound on the original controller is always audited unchanged.
   let releasedHost := match takeProposal, request, visit with
-    | true, some (.admission _ speaker), some ⟨_,_,.admission _ false ..⟩ =>
+    | true, some (.admission _ speaker), some ⟨_,_,.admission false ..⟩ =>
         if hs : speaker < R then some (cfg.host ⟨speaker,hs⟩) else none
     | _, _, _ => none
   let mut forced := 0
@@ -6635,7 +6634,8 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       edges := [(1,⟨0,slope,0,rtt⟩)], levels := old }
     (syncInfoFor p st 1 age).ready
   let limit := 2 * p.syncBudget
-  check (close p.syncBudget kn.maxLat && accepts limit 0 0 && !accepts (limit + 1) 0 0 &&
+  check (close p.syncBudget (min kn.maxLat (2 / (1 + Float.sqrt kn.syncRisk))) &&
+    accepts limit 0 0 && !accepts (limit + 1) 0 0 &&
     !accepts limit p.syncSlopeCap 1 && !accepts limit (-p.syncSlopeCap) 1 &&
     !accepts 0 0 (p.fenceAge+1)) "uncertainty budget, extrapolation and freshness"
   let offered : AlgState (Fin 3) 2 Float := {AlgState.init kn.latGrid with
@@ -6653,7 +6653,7 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     admissionOffer restricted offered 1 0 == some (false,p.syncBudget) &&
     admissionOffer p offered 2 0 == none && admissionOffer p offered 1 (p.fenceAge+1) == none &&
     admissionOffer p {offered with levels := []} 1 0 == none &&
-    admissionOffer p {offered with edges := [(1,⟨0,0,0,limit+1⟩)]} 1 0 == none &&
+    admissionOffer p {offered with edges := [(1,⟨0,0,0,2*kn.maxLat+1⟩)]} 1 0 == none &&
     bits raised == [(true,some (7,0)), (false,some (7,0)), (true,some (6,1)), (false,none)] &&
     bits (setAdmission 1 false raised) == bits batch && raised.timers == batch.timers &&
     raised.plays == batch.plays) "one admission affects only the host's transmitted audio and repairs"
@@ -6968,7 +6968,7 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   let empty := AlgSpeakerStats.empty kn.latGrid
   let base := 2 * cfg.rate * kn.speedBound
   let gate := deriveParams cfg 2 { costs with sync := 1024 * cfg.rate } kn
-  let atBudget := 2 * gate.pairedBudget
+  let atBudget := 2 * gate.syncBudget
   let row (rtt : Float) (st : AlgSpeakerStats Float) :=
     speakerMissRisk cfg gate [(1,{ edge with minRtt := rtt })] 0 st
   let over := atBudget + edge.minRtt
@@ -6984,15 +6984,15 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   let one := send over (2 * over)
   let tied := send over over
   let small := send atBudget over
-  check (over < 2 * gate.syncBudget && (syncInfoFor gate one 1 0).ready &&
+  check (!(syncInfoFor gate one 1 0).ready &&
     !(syncInfoFor gate one 2 0).ready &&
-    !coldSyncBlocked cfg gate one.edges 0 empty && coldSyncBlocked cfg gate one.edges 1 empty &&
-    admissionOffer gate one 1 0 == some (true,over/2) &&
+    coldSyncBlocked cfg gate one.edges 0 empty && coldSyncBlocked cfg gate one.edges 1 empty &&
+    admissionOffer gate one 1 0 == some (false,over/2) &&
     !(syncInfoFor gate tied 1 0).ready && !(syncInfoFor gate tied 2 0).ready &&
     (syncInfoFor gate small 1 0).ready && !(syncInfoFor gate small 2 0).ready &&
-    !(syncInfoFor gate one 1 (gate.fenceAge+1)).ready &&
+    !(syncInfoFor gate small 1 (gate.fenceAge+1)).ready &&
     !(syncInfoFor gate (send (3*gate.syncBudget) (4*gate.syncBudget)) 1 0).ready)
-    "only the unique shortest remote can claim solitary playback inside the joint budget and age limits"
+    "older peer commands can overlap even the unique shortest remote, and stale offers expire"
   let bad := [(1,{ edge with minRtt := over })]
   let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0, discontinuities := 0 } }
   let heard := recordDelay kn empty 0.01
@@ -7138,39 +7138,34 @@ private def testOrderedDeadline (check : Bool → String → IO Unit) (c : EvalW
 private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float)
     (costs : EvalWeights Float) (check : Bool → String → IO Unit)
     (close : Float → Float → Bool) : IO Unit := do
-  check (close (admissionRadius 1 false cfg.rate kn.maxLat kn.syncRisk costs) kn.maxLat &&
-    close (admissionRadius 2 false cfg.rate kn.maxLat 0 costs) kn.maxLat &&
-    close (admissionRadius 2 false cfg.rate kn.maxLat kn.syncRisk { costs with missed := 0 }) kn.maxLat &&
-    close (admissionRadius 2 false cfg.rate kn.maxLat kn.syncRisk { costs with sync := 0 }) kn.maxLat)
+  check (close (admissionRadius 1 cfg.rate kn.maxLat kn.syncRisk costs) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with missed := 0 }) kn.maxLat &&
+    close (admissionRadius 2 cfg.rate kn.maxLat kn.syncRisk { costs with sync := 0 }) kn.maxLat)
     "absent timing prices or zero miss price use the finite latency cap"
-  let paid := { costs with latency := cfg.rate, sync := 4 * cfg.rate }
+  let paid := { costs with latency := cfg.rate, sync := 2 * cfg.rate }
   let bound := deriveParams cfg 2 paid {kn with syncRisk := 1}
-  let roomy := deriveParams cfg 2 { paid with latency := 0 } {kn with syncRisk := 0}
-  let linear := deriveParams cfg 2 paid {kn with syncRisk := 0}
+  let certain := deriveParams cfg 2 paid {kn with syncRisk := 0}
+  let linear := deriveParams cfg 2 {paid with sync := 0} {kn with syncRisk := 0}
   let ready (params : DerivedParams Float) (rtt : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init kn.latGrid with
       edges := [(1,⟨0,0,0,rtt⟩)], levels := [(0,0)] }
     (syncInfoFor params st 1 0).ready
-  -- Paired costs at radius 1/2 are 1/2 for latency and 1/2 for clock error.
-  -- At 5/8 both charges alone still fit, but their sum exceeds the budget.
-  check (close bound.pairedBudget 0.5 && ready bound 1 && !ready bound 1.25 &&
-      close linear.syncBudget 1 && !ready linear 3 && ready roomy 3 &&
-      close (admissionRadius 2 false cfg.rate kn.maxLat 1 {paid with missed := 0}) kn.maxLat &&
-      close (admissionRadius 2 false cfg.rate kn.maxLat 1
-        {paid with latency := 2 * cfg.rate, sync := 8 * cfg.rate, missed := 2}) bound.pairedBudget)
-    "latency and uncertainty must spend the same budget, including equality and rescaling"
-  let soleMargin (x : Float) := admissionMargin 2 true cfg.rate 1 x paid / cfg.rate
-  -- With unknown overlap the two play costs are x and x + 2*x².
-  check (close bound.syncBudget ((Float.sqrt 5 - 1)/2) &&
-      close (soleMargin bound.syncBudget) 0 && 0 < soleMargin 0.6 && soleMargin 0.625 < 0 &&
-      admissionMargin 2 false cfg.rate 1 0.6 paid < 0 &&
-      0 < admissionMargin 1 false cfg.rate 1 0.625 paid)
-    "the solitary price must account for both possible extremes of peer playback"
-  let gain (ready : Bool) (x : Float) := admissionSwitchUpper 2 true ready cfg.rate 1 x paid / cfg.rate
-  check (close (gain true 0.6) 0.32 && close (gain false 0.6) 0.4 &&
+  -- At x=t=1/2, the pair price ranges from zero to (x+t)²=1.
+  -- Charging only x² would incorrectly admit x=5/8.
+  check (close bound.syncBudget 0.5 && ready bound 1 && !ready bound 1.25 &&
+      close linear.syncBudget 1 && !ready linear 3 &&
+      close certain.syncBudget (Float.sqrt 3 - 1) && !ready certain 1.5 &&
+      close (admissionRadius 2 cfg.rate kn.maxLat 1
+        {paid with latency := 2 * cfg.rate, sync := 4 * cfg.rate, missed := 2}) bound.syncBudget)
+    "joint budget, boundary, rescaling and peer uncertainty even with a perfect offered clock"
+  let gain (ready : Bool) (x : Float) :=
+    admissionSwitchUpper 2 ready cfg.rate 1 bound.syncBudget x paid / cfg.rate
+  check (close (gain true 0.375) 0.140625 && close (gain false 0.375) 0.625 &&
       gain true 0.625 > gain false 0.625 &&
-      close (gain true bound.syncBudget) (gain false bound.syncBudget))
-    "the preferred action must switch where worst regrets cross"
+      close (gain true bound.syncBudget) (gain false bound.syncBudget) &&
+      close (overlapPrice 2 1 0.5 0.25 paid / cfg.rate) 0.5625 &&
+      close (overlapPrice 3 4 0.5 0.25 paid / cfg.rate) (4/3))
+    "price the full peer radius off the boundary and switch where worst regrets cross"
 
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
@@ -7734,9 +7729,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   testClockTerms cfg p old check close
   let scaled := deriveParams cfg 2 { costs with tracking := 3 * cfg.rate } kn
   let fullRisk := deriveParams cfg 2 scaled.weights {kn with syncRisk := 1}
-  check (close (3.5 * kn.syncRisk * square scaled.pairedBudget) 1 &&
-    close (3.5 * square fullRisk.pairedBudget) 1 &&
-    3.5 * square scaled.pairedBudget > 1 &&
+  check (close ((3 * kn.syncRisk + square (1 + Float.sqrt kn.syncRisk) / 4) * square scaled.syncBudget) 1 &&
+    close (4 * square fullRisk.syncBudget) 1 &&
+    4 * square scaled.syncBudget > 1 &&
     close scaled.syncErrGate 0.25 && scaled.syncErrGate == fullRisk.syncErrGate)
     "risk must scale admission for tracking and sync without discounting the actuator error"
   testStaticCharge check close
@@ -8874,25 +8869,22 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   let rate := cfg.rate
   let u := p.knobs.speedBound
-  let radius := p.pairedBudget
+  let radius := p.syncBudget
   let linear := c.latency * radius
-  let quadratic := p.knobs.syncRisk * staticPrice R c * square radius
+  let quadratic := admissionPrice R p.knobs.syncRisk c * square radius
   unless radius.isFinite && 0 < radius && radius ≤ p.knobs.maxLat &&
       linear.isFinite && quadratic.isFinite do
     throw (IO.userError "Invalid synchronization admission price")
   IO.println (s!"{label} Bellman admission radius ms {fmtF (1000*radius) 9}, " ++
     s!"latency exposure /s {fmtF linear 9}, clock risk /s {fmtF quadratic 9}, " ++
     s!"joint budget /s {fmtF (c.missed*rate) 9}")
-  let sole := p.syncBudget
-  let lo := -(admissionSwitchUpper R true true rate p.knobs.syncRisk sole c)
-  let hi := admissionSwitchUpper R true false rate p.knobs.syncRisk sole c
-  let center := admissionMargin R true rate p.knobs.syncRisk sole c
-  unless sole.isFinite && 0 < sole && sole ≤ p.knobs.maxLat &&
-      lo.isFinite && hi.isFinite && center.isFinite do
-    throw (IO.userError "Invalid solitary offer price")
-  IO.println (s!"{label} sole receiver radius ms {fmtF (1000*p.syncBudget) 9}, " ++
-    s!"proxy savings /s [{fmtF lo 9}, {fmtF hi 9}], midpoint {fmtF center 9}, " ++
-    s!"worst play regret /s {fmtF (max 0 (-lo)) 9}")
+  let lo := -(admissionSwitchUpper R true rate p.knobs.syncRisk radius radius c)
+  let hi := admissionSwitchUpper R false rate p.knobs.syncRisk radius radius c
+  let center := admissionMargin R rate p.knobs.syncRisk radius radius c
+  unless lo.isFinite && hi.isFinite && center.isFinite do
+    throw (IO.userError "Invalid clock overlap price")
+  IO.println (s!"{label} peer overlap at cutoff, proxy savings /s [{fmtF lo 9}, {fmtF hi 9}], " ++
+    s!"midpoint {fmtF center 9}, worst play regret /s {fmtF (max 0 (-lo)) 9}")
   let drain := frameDrain cfg p
   let z := drain * drain
   let step := stepPrice rate u c
@@ -9302,8 +9294,8 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
               s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
               s!"reviewSignedPerSec={signed}"
-          | .admission sole ready radius margin upper =>
-            s!"sole={sole} ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
+          | .admission ready radius margin upper =>
+            s!"ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
               s!"proxySwitchUpperPerSpeakerSec={upper}"
         s!"commit=true block={v.block} time={v.atT} {choice}"
     unless (lo t).isFinite && (hi t).isFinite && lo t ≤ gain t && gain t ≤ hi t &&
@@ -10283,7 +10275,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     s!"recent but awaiting capture {mean (·.wait.capture)} awaiting schedule {mean (·.wait.schedule)} " ++
     s!"ready at sender {mean (·.wait.ready)}")
   IO.println (s!"  of no sync /s, recent sender estimate above uncertainty budget {mean (·.wait.budget)} " ++
-    s!"(paired {fmtF (1000*params.pairedBudget)} ms, sole {fmtF (1000*params.syncBudget)} ms)")
+    s!"(limit {fmtF (1000*params.syncBudget)} ms)")
   if o.windows then
     IO.println (s!"  unavoidable misses (prefix including warm-up) price {mean (·.arrival.forced)} " ++
       s!"including additional source shortage {mean (·.arrival.shortage)} " ++

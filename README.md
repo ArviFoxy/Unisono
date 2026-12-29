@@ -125,11 +125,11 @@ The `splitCap` input limits the standard deviation of the log odds of
 the forward share of a round trip. Any positive value is valid. The
 sender uses the observed delay interval without reading this input.
 The `Bellman admission` row shows the sender's [clock uncertainty limit](docs/theorems.md#clock-correction-on-played-frames)
-in milliseconds. The sum of the late shift and squared uncertainty
-charges must fit the cost of missing the stream. The solitary offer
-also prices possible overlap with older commands. Its row shows the
-range of predicted savings and the worst regret of playing at the
-cutoff. `--sync-risk NUM DEN` changes only the squared price.
+in milliseconds. The same cutoff applies to all remote speakers.
+A peer can still play an older command even if its latest offer is
+declined. The overlap row shows the resulting range of predicted
+savings and the worst regret at the cutoff. `--sync-risk NUM DEN`
+sets the offered speaker's modeled mean square per squared radius.
 The evaluator uses the historical multiplier when the option is omitted.
 Read the propagation miss bound alongside the timing bound. A smaller
 radius limits clock error but can also prevent useful playback.

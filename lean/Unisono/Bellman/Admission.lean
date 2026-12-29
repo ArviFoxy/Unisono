@@ -20,6 +20,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.Unified (longRun_const_mul_le)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H]
@@ -31,7 +32,7 @@ theorem admissionOffer_eq (tp : DerivedParams ℝ) (st : AlgState H R ℝ)
     (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
     (h : admissionOffer tp st dst now = some (a,x)) :
     (syncInfoFor tp st dst now).ready = a ∧ x ≤ tp.knobs.maxLat ∧
-      (a = true ↔ x ≤ offerBudget tp (soleOffer R tp st.edges dst)) ∧
+      (a = true ↔ x ≤ tp.syncBudget) ∧
       ∃ e, lookupEdge st.edges dst = some e ∧ x = edgeRadius tp e now := by
   unfold admissionOffer at h
   cases he : lookupEdge st.edges dst with
@@ -44,7 +45,7 @@ theorem admissionOffer_eq (tp : DerivedParams ℝ) (st : AlgState H R ℝ)
       cases h
     simp only [he, Option.bind_eq_bind, Option.bind_some, guard, hh, ↓reduceIte] at h
     have heq : (AlgScalar.le (edgeRadius tp e now)
-        (offerBudget tp (soleOffer R tp st.edges dst)), edgeRadius tp e now) = (a,x) :=
+        tp.syncBudget, edgeRadius tp e now) = (a,x) :=
       Option.some.inj h
     cases heq
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at hh
@@ -55,162 +56,282 @@ theorem admissionOffer_eq (tp : DerivedParams ℝ) (st : AlgState H R ℝ)
     rw [show AlgScalar.le (sSub now e.refTime) tp.fenceAge = true from hh.1.2,
       hh.1.1, Bool.not_false, Bool.and_true, Bool.true_and]
 
-private theorem lookup_mem {edges : List (H × AlgEdgeEst ℝ)} {dst : H} {e : AlgEdgeEst ℝ}
-    (h : lookupEdge edges dst = some e) : (dst,e) ∈ edges := by
-  unfold lookupEdge at h
-  obtain ⟨⟨d,f⟩,hf,rfl⟩ := Option.map_eq_some_iff.mp h
-  have he : d = dst := by simpa using List.find?_some hf
-  subst d
-  exact List.mem_of_find?_eq_some hf
-
-private theorem sole_shorter (tp : DerivedParams ℝ) (edges : List (H × AlgEdgeEst ℝ))
-    {i j : H} {a b : AlgEdgeEst ℝ} (hne : i ≠ j) (hs : soleOffer R tp edges i = true)
-    (ha : lookupEdge edges i = some a) (hb : lookupEdge edges j = some b) :
-    tp.pairedBudget < a.minRtt / 2 ∧ a.minRtt < b.minRtt := by
-  simp only [soleOffer, ha, Option.elim_some, Bool.and_eq_true, List.all_eq_true] at hs
-  have h := hs.2.2 (j,b) (lookup_mem hb)
-  simp only [decide_eq_false hne.symm, Bool.false_or] at h
-  have hlt : tp.pairedBudget < ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * a.minRtt :=
-    of_decide_eq_true hs.2.1
-  exact ⟨by norm_num at hlt; linarith only [hlt], of_decide_eq_true h⟩
-
-/-- A solitary announcement excludes every other host at the same
-sender state, even with extrapolation. Previously sent messages and
-receiver queues still enter the cost of the complete continuation. -/
-theorem soleOffer_excludes (tp : DerivedParams ℝ) (st : AlgState H R ℝ) {i j : H}
-    (hne : i ≠ j) (hs : soleOffer R tp st.edges i = true) (now : ℝ) :
-    (syncInfoFor tp st j now).ready = false := by
-  cases ha : lookupEdge st.edges i with
-  | none => simp [soleOffer, ha] at hs
-  | some a =>
-    unfold syncInfoFor
-    cases hb : lookupEdge st.edges j with
-    | none => rfl
-    | some b =>
-      obtain ⟨hg, hlt⟩ := sole_shorter tp st.edges hne hs ha hb
-      have hj : soleOffer R tp st.edges j = false := Bool.eq_false_iff.mpr fun h =>
-        (not_lt.mpr hlt.le) (sole_shorter tp st.edges hne.symm h hb ha).2
-      apply Bool.eq_false_iff.mpr
-      intro h
-      dsimp only at h
-      simp only [Bool.and_eq_true, hj] at h
-      have hr : b.minRtt ≤ 2 * min tp.syncBudget tp.pairedBudget :=
-        rtt_le_of_sync_radius h.1.2
-      linarith only [hr, hg, hlt, min_le_right tp.syncBudget tp.pairedBudget]
+omit [DecidableEq H] in
+private theorem overlapPrice_eq (risk t x : ℝ) (w : EvalWeights ℝ) :
+    overlapPrice R risk t x w = peerPrice R w * (Real.sqrt risk * x + t)^2 := by
+  rw [sq]
+  rfl
 
 omit [DecidableEq H] in
-/-- The implemented bit maximizes the two instantaneous proxy values.
-Solitary offers use the midpoint of the possible overlap prices. -/
-theorem admissionMargin_iff (hk : TightKnobsValid kn) (hm : 0 < c.missed) (sole : Bool)
-    {x : ℝ} (hx : 0 ≤ x) (hu : x ≤ kn.maxLat) :
-    x ≤ offerBudget (tightParamsOfDeployment dep la c kn) sole ↔
-      0 ≤ admissionMargin R sole dep.rate kn.syncRisk x (EvalWeights.ofWeights c) := by
-  let w := EvalWeights.ofWeights c
-  have h (single : Bool) :
-      x ≤ admissionRadius R single dep.rate kn.maxLat kn.syncRisk w ↔
-        0 ≤ admissionMargin R single dep.rate kn.syncRisk x w := by
-    rw [tightParams_admissionRadius_iff dep single c hk hm hx, and_iff_right hu]
-    exact sub_nonneg.symm
-  cases sole
-  · change x ≤ min (admissionRadius R true dep.rate kn.maxLat kn.syncRisk w)
-      (admissionRadius R false dep.rate kn.maxLat kn.syncRisk w) ↔ _
-    rw [le_min_iff, ← h false]
-    refine and_iff_right_of_imp fun hp => ?_
-    rw [tightParams_admissionRadius_iff dep true c hk hm hx]
-    have hq := ((tightParams_admissionRadius_iff dep false c hk hm hx).mp hp).2
-    exact ⟨hu, le_trans (mul_le_mul_of_nonneg_left (add_le_add le_rfl
-      (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left
-        (admissionPrice_sole_le R c) hk.syncRisk_nonneg) hx)) hx) hq⟩
-  · exact h true
+private theorem admissionMargin_self (rate risk x : ℝ) (w : EvalWeights ℝ) :
+    admissionMargin R rate risk x x w =
+      w.missed * rate - x * (w.latency + admissionPrice R risk w * x) := by
+  change w.missed * rate - x * (w.latency + risk * w.tracking * x) -
+    overlapPrice R risk x x w / (1 + 1) = w.missed * rate - x *
+      (w.latency + (risk * w.tracking +
+        peerPrice R w * ((Real.sqrt risk + 1) * (Real.sqrt risk + 1)) / (1 + 1)) * x)
+  rw [overlapPrice_eq]
+  ring
 
-/-- The margin used in the continuation comparison is the difference
-between the rejected and accepted instantaneous costs. Switching the
-actual bit has nonnegative predicted cost. -/
+omit [DecidableEq H] in
+/-- Largest common radius whose own boundary offer favors playback.
+For an actual offer the peer keeps the common cutoff, even at x = 0. -/
+theorem admissionMargin_iff (hk : TightKnobsValid kn) (hm : 0 < c.missed)
+    {x : ℝ} (hx : 0 ≤ x) (hu : x ≤ kn.maxLat) :
+    x ≤ (tightParamsOfDeployment dep la c kn).syncBudget ↔
+      0 ≤ admissionMargin R dep.rate kn.syncRisk x x (EvalWeights.ofWeights c) := by
+  rw [tightParams_syncBudget_iff dep la c hk hm hx, and_iff_right hu, admissionMargin_self]
+  exact sub_nonneg.symm
+
+omit [DecidableEq H] in
+private theorem saving_anti (hk : TightKnobsValid kn) {x y : ℝ}
+    (hx : 0 ≤ x) (hxy : x ≤ y) :
+    admissionSaving dep.rate kn.syncRisk y (EvalWeights.ofWeights c) ≤
+      admissionSaving dep.rate kn.syncRisk x (EvalWeights.ofWeights c) := by
+  have hq := mul_nonneg hk.syncRisk_nonneg c.tracking.coe_nonneg
+  exact sub_le_sub_left (mul_le_mul hxy
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left hxy hq))
+    (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hx)) (hx.trans hxy)) _
+
+omit [DecidableEq H] in
+private theorem overlap_mono {t u x y risk : ℝ} (ht : 0 ≤ t) (htu : t ≤ u)
+    (hx : 0 ≤ x) (hxy : x ≤ y) :
+    overlapPrice R risk t x (EvalWeights.ofWeights c) ≤
+      overlapPrice R risk u y (EvalWeights.ofWeights c) := by
+  rw [overlapPrice_eq,overlapPrice_eq]
+  have hr := Real.sqrt_nonneg risk
+  exact mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (add_nonneg (mul_nonneg hr hx) ht)
+    (add_le_add (mul_le_mul_of_nonneg_left hxy hr) htu) _) (peerPrice_nonneg R c)
+
+omit [DecidableEq H] in
+private theorem margin_anti (hk : TightKnobsValid kn) {t u x y : ℝ}
+    (ht : 0 ≤ t) (htu : t ≤ u) (hx : 0 ≤ x) (hxy : x ≤ y) :
+    admissionMargin R dep.rate kn.syncRisk u y (EvalWeights.ofWeights c) ≤
+      admissionMargin R dep.rate kn.syncRisk t x (EvalWeights.ofWeights c) :=
+  sub_le_sub (saving_anti dep c hk hx hxy)
+    (div_le_div_of_nonneg_right (overlap_mono c ht htu hx hxy) (add_nonneg zero_le_one zero_le_one))
+
+omit [DecidableEq H] in
+/-- If any candidate is declined within the latency horizon, the
+two regrets tie at the common boundary. This includes the flat case
+where the own clock and latency both have zero price. -/
+private theorem boundary_tie (hk : TightKnobsValid kn) (hm : 0 < c.missed)
+    {x : ℝ} (hu : x ≤ kn.maxLat)
+    (h : (tightParamsOfDeployment dep la c kn).syncBudget < x) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    admissionMargin R dep.rate kn.syncRisk t t (EvalWeights.ofWeights c) = 0 := by
+  intro t
+  let w := EvalWeights.ofWeights c
+  let m := fun z => admissionMargin R dep.rate kn.syncRisk z z w
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  have hm₀ : 0 ≤ m t := (admissionMargin_iff dep la c hk hm ht (h.le.trans hu)).mp le_rfl
+  have hm₁ : m x < 0 :=
+    lt_of_not_ge (mt (admissionMargin_iff dep la c hk hm (ht.trans h.le) hu).mpr h.not_ge)
+  have hc : Continuous m := by
+    simp only [m, admissionMargin_self]
+    fun_prop
+  obtain ⟨y,⟨hty,hyx⟩,he⟩ :=
+    intermediate_value_Icc' h.le hc.continuousOn (show (0 : ℝ) ∈ Set.Icc (m x) (m t) from ⟨hm₁.le,hm₀⟩)
+  have hyt : y ≤ t :=
+    (admissionMargin_iff dep la c hk hm (ht.trans hty) (hyx.trans hu)).mpr he.ge
+  exact (congrArg m (le_antisymm hty hyt)).trans he
+
+/-- For the fixed peer cutoff the actual bit takes a maximizer of
+the midpoint saving. Above the cutoff a flat price can still tie. -/
 theorem admissionOffer_margin (hk : TightKnobsValid kn) (hm : 0 < c.missed)
     (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
     (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
     (hx : 0 ≤ x) :
-    let tp := tightParamsOfDeployment dep la c kn
-    let sole := soleOffer R tp st.edges dst
-    let m := admissionMargin R sole dep.rate kn.syncRisk x (EvalWeights.ofWeights c)
-    (a = true ↔ 0 ≤ m) ∧ (if a then m else -m) = |m| := by
-  intro tp sole m
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    let m := admissionMargin R dep.rate kn.syncRisk t x (EvalWeights.ofWeights c)
+    (if a then m else -m) = |m| := by
+  intro t m
   obtain ⟨_,hu,he,_⟩ := admissionOffer_eq _ _ _ _ ho
-  have ha : a = true ↔ 0 ≤ m :=
-    he.trans (admissionMargin_iff dep la c hk hm _ hx hu)
-  refine ⟨ha,?_⟩
-  split
-  next h => exact (abs_of_nonneg (ha.mp h)).symm
-  next h => exact (abs_of_neg (lt_of_not_ge (mt ha.mpr h))).symm
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  cases a
+  · have h : t < x := lt_of_not_ge (mt he.mpr Bool.false_ne_true)
+    have hneg : m ≤ 0 := (margin_anti dep c hk ht le_rfl ht h.le).trans_eq
+      (boundary_tie dep la c hk hm hu h)
+    exact (abs_of_nonpos hneg).symm
+  · have htu := ((tightParams_syncBudget_iff dep la c hk hm ht).mp le_rfl).1
+    have hpos : 0 ≤ m := ((admissionMargin_iff dep la c hk hm ht htu).mp le_rfl).trans
+      (margin_anti dep c hk ht le_rfl hx (he.mp rfl))
+    exact (abs_of_nonneg hpos).symm
 
-/-- Half the range of the timing proxy. The paired test fixes the
-all-peer price. Only a solitary offer uses the interval between
-no peers and all peers. This is uncertainty in the proxy, not a
-probability of peer activity. -/
-def overlapWidth (R : ℕ) (sole : Bool) (risk x : ℝ) (w : EvalWeights ℝ) : ℝ :=
-  if sole then risk * (staticPrice R w - w.tracking) * x^2 / 2 else 0
-
-/-- Endpoint algebra for both possible decisions. The signed upper
-limit can be negative when every price favors the chosen action. -/
-theorem admissionSwitchUpper_eq (count : ℕ) (sole ready : Bool) (rate risk x : ℝ)
+/-- Worst signed gain from reversing the bit, including the uncertainty
+in earlier admissions. A negative value favors keeping the action. -/
+theorem admissionSwitchUpper_eq (count : ℕ) (ready : Bool) (rate risk t x : ℝ)
     (w : EvalWeights ℝ) :
-    let m := admissionMargin count sole rate risk x w
-    admissionSwitchUpper count sole ready rate risk x w =
-      overlapWidth count sole risk x w - (if ready then m else -m) := by
-  have h₁ : staticPrice 1 w = w.tracking := by
-    change w.tracking + w.sync * (↑(1 - 1 : ℕ) / ↑(max 1 1 : ℕ)) = _
-    norm_num
-  have h₀ (j : ℕ) : admissionMargin j false rate risk x w =
-      w.missed * rate - x * (w.latency + risk * staticPrice j w * x) := rfl
-  have hs : admissionMargin count true rate risk x w =
-      w.missed * rate - x * (w.latency + risk * ((w.tracking + staticPrice count w)/(1+1)) * x) := rfl
-  have hn (a : ℝ) : sNeg a = -a := rfl
-  cases sole <;> cases ready <;>
-    simp only [admissionSwitchUpper, overlapWidth, Bool.false_eq_true, ↓reduceIte, h₀, hs, h₁, hn] <;>
-    ring
+    let m := admissionMargin count rate risk t x w
+    admissionSwitchUpper count ready rate risk t x w =
+      overlapPrice count risk t x w / 2 - (if ready then m else -m) := by
+  let hi := admissionSaving rate risk x w
+  let width := overlapPrice count risk t x w
+  change (if ready then width - hi else hi) =
+    width / 2 - (if ready then hi - width / (1+1) else -(hi - width / (1+1)))
+  cases ready <;> simp only [Bool.false_eq_true, ↓reduceIte] <;> ring
 
-/-- Minimum worst regret among the two pure actions, for the actual
-offer. It vanishes whenever every allowed price selects the same bit.
-Positive regret and the error outside this interval enter the
-continuation separately in `admissionPrediction_error`. -/
+/-- Minimum worst regret among the two pure actions for the clock
+proxy. The correction for the true continuation is charged separately
+in admissionPrediction_error. -/
 theorem admissionOffer_regret (hk : TightKnobsValid kn) (hm : 0 < c.missed)
     (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
     (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
     (hx : 0 ≤ x) :
-    let tp := tightParamsOfDeployment dep la c kn
-    let sole := soleOffer R tp st.edges dst
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
     let w := EvalWeights.ofWeights c
-    let loss := fun bit => max 0 (admissionSwitchUpper R sole bit dep.rate kn.syncRisk x w)
-    let m := admissionMargin R sole dep.rate kn.syncRisk x w
-    loss a = max 0 (overlapWidth R sole kn.syncRisk x w - |m|) ∧
+    let loss := fun bit => max 0 (admissionSwitchUpper R bit dep.rate kn.syncRisk t x w)
+    let m := admissionMargin R dep.rate kn.syncRisk t x w
+    loss a = max 0 (overlapPrice R kn.syncRisk t x w / 2 - |m|) ∧
       ∀ bit, loss a ≤ loss bit := by
-  intro tp sole w loss m
-  have he : (if a then m else -m) = |m| := (admissionOffer_margin dep la c hk hm st dst now ho hx).2
-  have eq : loss a = max 0 (overlapWidth R sole kn.syncRisk x w - |m|) := by
+  intro t w loss m
+  have eq : loss a = max 0 (overlapPrice R kn.syncRisk t x w / 2 - |m|) := by
     unfold loss
-    rw [admissionSwitchUpper_eq, he]
-  refine ⟨eq,fun bit => ?_⟩
+    rw [admissionSwitchUpper_eq, admissionOffer_margin dep la c hk hm st dst now ho hx]
+  refine ⟨eq, fun bit => ?_⟩
   rw [eq]
   unfold loss
   rw [admissionSwitchUpper_eq]
   exact max_le_max le_rfl (sub_le_sub_left
     (by cases bit; exact neg_le_abs m; exact le_abs_self m) _)
 
-omit [DecidableEq H] in
-private theorem pairedMargin_anti (hk : TightKnobsValid kn) (count : ℕ) {x y : ℝ}
-    (hx : 0 ≤ x) (hxy : x ≤ y) :
-    admissionMargin count false dep.rate kn.syncRisk y (EvalWeights.ofWeights c) ≤
-      admissionMargin count false dep.rate kn.syncRisk x (EvalWeights.ofWeights c) := by
-  have hq := mul_nonneg hk.syncRisk_nonneg (staticPrice_nonneg count c)
-  exact sub_le_sub_left (mul_le_mul hxy
-    (add_le_add le_rfl (mul_le_mul_of_nonneg_left hxy hq))
-    (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hx)) (hx.trans hxy)) _
+section Frame
+variable (w : World H R) (f : Fin R → ℕ → Option ℝ) (r : Fin R) (i : ℕ)
 
-/-- The worst possible local regret occurs at the outer cutoff, even
-for rejected offers whose radius is larger than this cutoff. -/
+omit [DecidableEq H] in
+private theorem incident_pairs :
+    (∑ j ∈ univ.erase r, w.pairCost f r j i) =
+      ∑ p ∈ (univ.filter (fun p : Fin R × Fin R => p.1 < p.2)).filter
+        (fun p => p.1 = r ∨ p.2 = r), w.pairCost f p.1 p.2 i := by
+  refine sum_bij (fun j _ => if r < j then (r,j) else (j,r)) ?_ ?_ ?_ ?_
+  · intro j hj
+    have hn := (mem_erase.mp hj).1
+    split
+    · next h => simp [h]
+    · next h => simp [lt_of_le_of_ne (not_lt.mp h) hn]
+  · intro j _ k _ h
+    split at h <;> split at h <;> simp only [Prod.mk.injEq] at h <;> grind
+  · rintro ⟨a,b⟩ hab
+    simp only [mem_filter,mem_univ,true_and] at hab
+    obtain ⟨hlt, rfl | rfl⟩ := hab
+    · exact ⟨b, mem_erase.mpr ⟨hlt.ne',mem_univ _⟩, ite_eq_left hlt⟩
+    · exact ⟨a, mem_erase.mpr ⟨hlt.ne,mem_univ _⟩, ite_eq_right hlt.not_gt⟩
+  · intro j _
+    split
+    · rfl
+    · dsimp only
+      unfold World.pairCost
+      cases w.playTime f r i <;> cases w.playTime f j i <;> try rfl
+      exact congrArg ENNReal.ofReal (by ring)
+
+omit [DecidableEq H] in
+/-- Exact marginal synchronization cost of adding a speaker while
+holding all other crossings fixed. This deletion is accounting only.
+It need not be a feasible sender action. -/
+theorem syncCost_without_speaker :
+    w.syncCost f i = w.syncCost (Function.update f r (fun _ => none)) i +
+      ((R : ℝ≥0∞)^2)⁻¹ * ∑ j ∈ univ.erase r, w.pairCost f r j i := by
+  let g := Function.update f r (fun _ => none)
+  have hr : w.playTime g r i = none := playTime_eq_none_of_not_covers w g r i
+    (fun k => by simp [Covers, g])
+  have he (j : Fin R) (hj : j ≠ r) : w.playTime g j i = w.playTime f j i := by
+    simp only [World.playTime, g, Function.update_of_ne hj]
+  rw [World.syncCost,World.syncCost,incident_pairs,← mul_add]
+  conv_rhs => rhs; rhs; rw [sum_filter]
+  rw [← sum_add_distrib]
+  refine congrArg (_ * ·) (sum_congr rfl fun p _ => ?_)
+  change w.pairCost f p.1 p.2 i = w.pairCost g p.1 p.2 i + _
+  split
+  · next h =>
+      rcases h with h|h
+      · simp [World.pairCost, h, hr]
+      · simp [World.pairCost, h, hr]
+  · next h =>
+      rw [add_zero, World.pairCost, World.pairCost, he p.1 (fun e => h (.inl e)),
+        he p.2 (fun e => h (.inr e))]
+
+/-- Charge per offered speaker, before the outer average over R.
+An absent crossing contributes zero, exactly as in World.syncCost. -/
+def marginalSync : ℝ :=
+  (c.sync : ℝ) / R * ∑ j ∈ univ.erase r, (w.pairCost f r j i).toReal
+
+/-- Excess over the squared separation in the clock proxy. In particular,
+timing revisions, host drift and device errors can make it positive.
+No assertion about their magnitude is needed. -/
+def separationExcess (risk t x : ℝ) : ℝ :=
+  (c.sync : ℝ) / R * ∑ j ∈ univ.erase r,
+    max 0 ((w.pairCost f r j i).toReal - (Real.sqrt risk * x + t)^2)
+
+omit [DecidableEq H] in
+theorem marginalSync_le (risk t x : ℝ) :
+    marginalSync c w f r i ≤ overlapPrice R risk t x (EvalWeights.ofWeights c) +
+      separationExcess c w f r i risk t x := by
+  let a := (Real.sqrt risk * x + t)^2
+  have hR : 1 ≤ R := Nat.succ_le_of_lt (Nat.zero_le r.val |>.trans_lt r.isLt)
+  have hc : (c.sync : ℝ) / R * ∑ _j ∈ univ.erase r, a =
+      overlapPrice R risk t x (EvalWeights.ofWeights c) := by
+    rw [overlapPrice_eq, sum_const, nsmul_eq_mul, card_erase_of_mem (mem_univ r),
+      card_univ, Fintype.card_fin]
+    change (c.sync : ℝ) / R * (↑(R-1 : ℕ) * a) =
+      c.sync * (↑(R-1 : ℕ) / ↑(max 1 R)) * a
+    rw [max_eq_right hR]
+    ring
+  rw [← hc, marginalSync, separationExcess, ← mul_add, ← sum_add_distrib]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_)
+    (div_nonneg c.sync.coe_nonneg (Nat.cast_nonneg _))
+  exact sub_le_iff_le_add'.mp (le_max_right ..)
+
+omit [DecidableEq H] in
+/-- Replacing the proxy pair cost by the actual fixed-frame marginal
+charges the excess only for an admitted offer. The gain from reversing
+a rejection can only decrease when a peer is heard. Other changes to
+the continuation still enter admissionPrediction_error. -/
+theorem admissionSwitch_frame_le (ready : Bool) (rate risk t x : ℝ) :
+    let hi := admissionSaving rate risk x (EvalWeights.ofWeights c)
+    let cost := marginalSync c w f r i
+    (if ready then cost - hi else hi - cost) ≤
+      admissionSwitchUpper R ready rate risk t x (EvalWeights.ofWeights c) +
+        (if ready then separationExcess c w f r i risk t x else 0) := by
+  intro hi cost
+  cases ready
+  · change hi - cost ≤ hi + 0
+    rw [add_zero]
+    exact sub_le_self _ (mul_nonneg (div_nonneg c.sync.coe_nonneg (Nat.cast_nonneg _))
+      (sum_nonneg fun _ _ => ENNReal.toReal_nonneg))
+  · change cost - hi ≤ overlapPrice R risk t x (EvalWeights.ofWeights c) - hi + _
+    rw [sub_add_eq_add_sub]
+    exact sub_le_sub (marginalSync_le c w f r i risk t x) le_rfl
+
+omit [DecidableEq H] in
+/-- Restore the group normalization. Even if the offered speaker
+and radius are chosen after seeing the frame, the excess consumes
+at most the realized sync charge. -/
+theorem separationExcess_le (risk t x : ℝ) :
+    ENNReal.ofReal (separationExcess c w f r i risk t x) / R ≤
+      c.sync * w.syncCost f i := by
+  have hr : 0 < (R : ℝ) := Nat.cast_pos.mpr (lt_of_le_of_lt (Nat.zero_le _) r.isLt)
+  have h : ENNReal.ofReal (separationExcess c w f r i risk t x) ≤
+      c.sync / (R : ℝ≥0∞) * ∑ j ∈ univ.erase r, w.pairCost f r j i := by
+    rw [separationExcess, ENNReal.ofReal_mul (div_nonneg c.sync.coe_nonneg hr.le),
+      ENNReal.ofReal_div_of_pos hr, ENNReal.ofReal_natCast, ENNReal.ofReal_coe_nnreal,
+      ENNReal.ofReal_sum_of_nonneg (fun _ _ => le_max_left ..)]
+    refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
+    exact (ENNReal.ofReal_le_ofReal (max_le ENNReal.toReal_nonneg
+      (sub_le_self _ (sq_nonneg _)))).trans ENNReal.ofReal_toReal_le
+  refine (ENNReal.div_le_div_right h _).trans ?_
+  rw [syncCost_without_speaker w f r i]
+  refine le_trans ?_ (mul_le_mul_right (le_add_left le_rfl) _)
+  simp only [div_eq_mul_inv, ENNReal.inv_pow]
+  exact le_of_eq (by ring)
+
+
+end Frame
+
+
+/-- Worst local regret at the common cutoff, including rejected offers. -/
 def admissionPeak (kn : TightKnobs ℝ) : ℝ :=
   let t := (tightParamsOfDeployment dep la c kn).syncBudget
-  max 0 (admissionSwitchUpper R true true dep.rate kn.syncRisk t (EvalWeights.ofWeights c))
+  max 0 (admissionSwitchUpper R true dep.rate kn.syncRisk t t (EvalWeights.ofWeights c))
 
 omit [DecidableEq H] in
 theorem admissionPeak_le (hk : TightKnobsValid kn) (hm : 0 < c.missed) :
@@ -218,70 +339,35 @@ theorem admissionPeak_le (hk : TightKnobsValid kn) (hm : 0 < c.missed) :
   let t := (tightParamsOfDeployment dep la c kn).syncBudget
   let w := EvalWeights.ofWeights c
   have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
-  have hu : t ≤ kn.maxLat := ((tightParams_syncBudget_iff dep la c hk hm ht).mp le_rfl).1
-  have hz := (admissionMargin_iff dep la c hk hm true ht hu).mp le_rfl
+  have hu := ((tightParams_syncBudget_iff dep la c hk hm ht).mp le_rfl).1
+  have hz := (admissionMargin_iff dep la c hk hm ht hu).mp le_rfl
   refine max_le (mul_nonneg hm.le dep.rate_pos.le) ?_
-  refine le_trans (b := admissionSwitchUpper R true false dep.rate kn.syncRisk t w) ?_ ?_
+  refine le_trans (b := admissionSwitchUpper R false dep.rate kn.syncRisk t t w) ?_ ?_
   · rw [admissionSwitchUpper_eq, admissionSwitchUpper_eq]
     exact sub_le_sub_left (neg_le_self hz) _
-  · change w.missed * dep.rate - t * (w.latency + kn.syncRisk * staticPrice 1 w * t) ≤
-      w.missed * dep.rate
-    exact sub_le_self _ (mul_nonneg ht (add_nonneg c.latency.coe_nonneg
-      (mul_nonneg (mul_nonneg hk.syncRisk_nonneg (staticPrice_nonneg 1 c)) ht)))
-
-omit [DecidableEq H] in
-private theorem declined_le_peak (hk : TightKnobsValid kn) (hm : 0 < c.missed)
-    {x : ℝ} (hx : 0 ≤ x) (hu : x ≤ kn.maxLat)
-    (h : admissionMargin R true dep.rate kn.syncRisk x (EvalWeights.ofWeights c) < 0) :
-    admissionMargin 1 false dep.rate kn.syncRisk x (EvalWeights.ofWeights c) ≤
-      admissionPeak dep la c kn := by
-  let w := EvalWeights.ofWeights c
-  let m := fun z => admissionMargin R true dep.rate kn.syncRisk z w
-  have hc : Continuous m := by
-    change Continuous fun z => w.missed * dep.rate -
-      z * (w.latency + kn.syncRisk * admissionPrice R true w * z)
-    fun_prop
-  have h₀ : 0 ≤ m 0 := by
-    change 0 ≤ w.missed * dep.rate - 0 * _
-    rw [zero_mul, sub_zero]
-    exact mul_nonneg hm.le dep.rate_pos.le
-  obtain ⟨y, ⟨hy, hyx⟩, he⟩ :=
-    intermediate_value_Icc' hx hc.continuousOn (show (0:ℝ) ∈ Set.Icc (m x) (m 0) from ⟨h.le,h₀⟩)
-  have ht : y ≤ (tightParamsOfDeployment dep la c kn).syncBudget :=
-    (admissionMargin_iff dep la c hk hm true hy (hyx.trans hu)).mpr he.ge
-  have htie : admissionSwitchUpper R true false dep.rate kn.syncRisk y w =
-      admissionSwitchUpper R true true dep.rate kn.syncRisk y w := by
-    rw [admissionSwitchUpper_eq, admissionSwitchUpper_eq]
-    change _ - (-m y) = _ - m y
-    rw [he,neg_zero]
-  have hp := neg_le_neg (pairedMargin_anti dep c hk R hy ht)
-  exact (pairedMargin_anti dep c hk 1 hy hyx).trans (htie.le.trans (hp.trans (le_max_right ..)))
+  · exact sub_le_self _ (mul_nonneg ht (add_nonneg c.latency.coe_nonneg
+      (mul_nonneg (mul_nonneg hk.syncRisk_nonneg c.tracking.coe_nonneg) ht)))
 
 theorem admissionOffer_le_peak (hk : TightKnobsValid kn) (hm : 0 < c.missed)
     (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
     (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
     (hx : 0 ≤ x) :
-    let tp := tightParamsOfDeployment dep la c kn
-    let sole := soleOffer R tp st.edges dst
-    admissionSwitchUpper R sole a dep.rate kn.syncRisk x (EvalWeights.ofWeights c) ≤
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    admissionSwitchUpper R a dep.rate kn.syncRisk t x (EvalWeights.ofWeights c) ≤
       admissionPeak dep la c kn := by
-  intro tp sole
+  intro t
   obtain ⟨_,hu,hbit,_⟩ := admissionOffer_eq _ _ _ _ ho
-  have hopt := (admissionOffer_regret dep la c hk hm st dst now ho hx).1
-  by_cases hs : sole = true
-  · rw [hs]
-    change a = true ↔ x ≤ offerBudget tp sole at hbit
-    rw [hs] at hbit
-    cases a
-    · apply declined_le_peak dep la c hk hm hx hu
-      exact lt_of_not_ge (mt (admissionMargin_iff dep la c hk hm true hx hu).mpr
-        (mt hbit.mpr Bool.false_ne_true))
-    · exact (neg_le_neg (pairedMargin_anti dep c hk R hx (hbit.mp rfl))).trans (le_max_right ..)
-  · refine (le_max_right (0:ℝ) _).trans (hopt.le.trans (le_trans ?_ (le_max_left ..)))
-    exact max_le le_rfl (sub_nonpos.mpr (by
-      change overlapWidth R sole _ _ _ ≤ _
-      rw [overlapWidth,ite_eq_right hs]
-      exact abs_nonneg _))
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  refine le_trans ?_ (le_max_right ..)
+  cases a
+  · have h : t < x := lt_of_not_ge (mt hbit.mpr Bool.false_ne_true)
+    have tie : admissionSwitchUpper R false dep.rate kn.syncRisk t t (EvalWeights.ofWeights c) =
+        admissionSwitchUpper R true dep.rate kn.syncRisk t t (EvalWeights.ofWeights c) := by
+      rw [admissionSwitchUpper_eq,admissionSwitchUpper_eq,boundary_tie dep la c hk hm hu h]
+      simp
+    exact (saving_anti dep c hk ht h.le).trans_eq tie
+  · have h := hbit.mp rfl
+    exact sub_le_sub (overlap_mono c ht le_rfl hx h) (saving_anti dep c hk hx h)
 
 variable [pop : WorldPrior ℝ]
 
@@ -331,12 +417,42 @@ def admissionAlternative (kn : TightKnobs ℝ) (r : Fin R)
   match v.getLast?.bind (fun e => admissionOffer tp st (dep.host r) e.reading) with
   | none => (encode act,0)
   | some (ready,x) =>
-    let sole := soleOffer R tp st.edges (dep.host r)
-    let gain := admissionSwitchUpper R sole ready dep.rate kn.syncRisk x (EvalWeights.ofWeights c)
+    let gain := admissionSwitchUpper R ready dep.rate kn.syncRisk tp.syncBudget x (EvalWeights.ofWeights c)
     (encode (setAdmission (dep.host r) (!ready) act), gain)
 
 variable [TimingSupport pop] [Fintype H] (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ)
   (L : ℝ≥0) (n : ℕ)
+
+include hk in
+/-- Accumulate the part of the separation price outside the proxy,
+selecting one speaker per capture frame. The uniform bound allows
+arbitrary correlations with the active receiver and its estimates.
+It is already included in the timing bill and must not be added again. -/
+theorem separationExcess_rate (pairs : ℕ) (hR : 0 < R)
+    (pick : UnifiedSpace H R → ℕ → Fin R) (radius : UnifiedSpace H R → ℕ → ℝ) :
+    let tp := tightParamsOfDeployment dep la c kn
+    let sync := syncMeanSq (AlgConfig.ofDeployment dep) tp (EvalWeights.ofWeights c) Real.pi pairs
+    longRun (fun T => ∫⁻ p,
+      let w := unifiedWorld dep p
+      let f := (unifiedTightSolution dep la c kn).plays w la
+      w.accruedFrames (fun i => ENNReal.ofReal (separationExcess c w f (pick p i) i
+        kn.syncRisk tp.syncBudget (radius p i)) / R) T ∂unifiedMeasure) ≤
+      c.sync * ENNReal.ofReal (min (sync false) (sync true)) := by
+  intro tp sync
+  have h := (admittedSync_charge dep la c hk pairs hR).bound
+  refine le_trans ?_ ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+    (mul_le_mul_right h (c.sync : ℝ≥0∞)))
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine lintegral_mono fun p => ?_
+  let w := unifiedWorld dep p
+  let f := (unifiedTightSolution dep la c kn).plays w la
+  have he := w.accruedFrames_weighted c.sync 0 (w.syncCost f) (w.syncCost f) T
+  simp only [zero_mul,add_zero] at he
+  exact (w.accruedFrames_mono (fun i => separationExcess_le c w f (pick p i) i
+    kn.syncRisk tp.syncBudget (radius p i)) T).trans_eq he.symm
+
 
 local notation "livePolicy" => live dep la c hk
 local notation "viewAt" => handoverView dep la c hk b

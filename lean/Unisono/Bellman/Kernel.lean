@@ -607,20 +607,24 @@ def callbackOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
         (playSampleStep p.knobs.speedBound p.playout g target init k).2.isSome
   else false
 
-/-- Predicted saving per speaker-second. Latency and clock uncertainty
-share the same miss budget. The continuation still has to account for
-actual coverage, synchronization, changes of speed and breaks. -/
-def admissionMargin (R : Nat) (sole : Bool) (rate risk radius : K) (c : EvalWeights K) : K :=
-  let q := sMul risk (admissionPrice R sole c)
-  sSub (sMul c.missed rate) (sMul radius (sAdd c.latency (sMul q radius)))
+/-- Saving with no peer contribution. Positive values favor playback. -/
+def admissionSaving (rate risk x : K) (w : EvalWeights K) : K :=
+  sSub (sMul w.missed rate) (sMul x (sAdd w.latency (sMul (sMul risk w.tracking) x)))
 
-/-- Largest saving from reversing the bit in the timing proxy.
-For a solitary offer the endpoints include both stale overlap and
-no peer. Paired offers retain their fixed all-peer price. A negative
-value gives the margin common to every price in this interval. -/
-def admissionSwitchUpper (R : Nat) (sole ready : Bool) (rate risk x : K) (c : EvalWeights K) : K :=
-  if ready then sNeg (admissionMargin R false rate risk x c)
-  else admissionMargin (if sole then 1 else R) false rate risk x c
+/-- Width of the pair price interval. The peer may be following a
+previous announcement anywhere inside the common radius, including
+when the incoming offer has a much better clock. -/
+def overlapPrice (R : Nat) (risk limit x : K) (w : EvalWeights K) : K :=
+  sMul (peerPrice R w) (squared (sAdd (sMul (AlgScalar.sqrt risk) x) limit))
+
+def admissionMargin (R : Nat) (rate risk limit x : K) (w : EvalWeights K) : K :=
+  sSub (admissionSaving rate risk x w) (sDiv (overlapPrice R risk limit x w) (sAdd s1 s1))
+
+/-- Largest signed saving from reversing the bit over the pair price
+interval. At a negative value all proxy prices favor keeping the bit. -/
+def admissionSwitchUpper (R : Nat) (ready : Bool) (rate risk limit x : K) (w : EvalWeights K) : K :=
+  let hi := admissionSaving rate risk x w
+  if ready then sSub (overlapPrice R risk limit x w) hi else hi
 
 /-- An alternative exists only on a current estimate with a schedule
 inside the latency horizon. Retain the implemented comparison, including
@@ -631,7 +635,7 @@ def admissionOffer (p : DerivedParams K) (st : AlgState H R K) (dst : H) (now : 
   let radius := edgeRadius p e now
   guard (!st.levels.isEmpty && AlgScalar.le (sSub now e.refTime) p.fenceAge &&
     AlgScalar.le radius p.knobs.maxLat)
-  return (AlgScalar.le radius (offerBudget p (soleOffer R p st.edges dst)), radius)
+  return (AlgScalar.le radius p.syncBudget, radius)
 
 /-- Change only the ready bit on this handover's already scheduled
 packets for one host, including any simultaneous repair and copy. -/

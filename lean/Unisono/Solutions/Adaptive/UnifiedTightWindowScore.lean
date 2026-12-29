@@ -174,7 +174,7 @@ theorem coldSyncBlocked_no_ready (cfg : AlgConfig H R ℝ) (p : DerivedParams �
   | none => rfl
   | some e =>
     rw [h] at hb
-    have hlt : offerBudget p (soleOffer R p s.edges (cfg.host r)) <
+    have hlt : p.syncBudget <
         ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * e.minRtt :=
       of_decide_eq_true hb.2
     norm_num at hlt

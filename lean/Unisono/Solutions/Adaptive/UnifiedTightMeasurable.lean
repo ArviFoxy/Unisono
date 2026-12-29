@@ -1111,25 +1111,6 @@ private theorem measurable_lookupEdge {edges : β → List (H × AlgEdgeEst ℝ)
   exact (Measurable.of_discrete (f := fun p : H × H => decide (p.2 = p.1))).comp
     ((hd.comp measurable_fst).prodMk (measurable_fst.comp measurable_snd))
 
-private theorem measurable_offerBudget (R : ℕ) (p : DerivedParams ℝ)
-    {edges : β → List (H × AlgEdgeEst ℝ)} {dst : β → H}
-    (he : Measurable edges) (hd : Measurable dst) :
-    Measurable fun x => offerBudget p (soleOffer R p (edges x) (dst x)) := by
-  refine (Measurable.of_discrete (f := offerBudget p)).comp ?_
-  unfold soleOffer
-  refine measurable_bool_and
-    ((Measurable.of_discrete (f := fun n : ℕ => n == R)).comp (measurable_list_length he))
-    (measurable_opt_elim measurable_const ?_ (measurable_lookupEdge he hd))
-  have hr : Measurable fun e : AlgEdgeEst ℝ => e.minRtt :=
-    (comap_measurable algEdgeEstEmbed).snd.snd.snd
-  have hx : Measurable fun x : β × AlgEdgeEst ℝ => x.2.minRtt := hr.comp measurable_snd
-  refine measurable_bool_and (measurable_sLt measurable_const (measurable_const.mul hx))
-    (measurable_list_all' ?_ (he.comp measurable_fst))
-  refine measurable_bool_or ?_ (measurable_sLt (hx.comp measurable_fst)
-    (hr.comp (measurable_snd.comp measurable_snd)))
-  exact (Measurable.of_discrete (f := fun p : H × H => decide (p.2 = p.1))).comp
-    (((hd.comp measurable_fst).comp measurable_fst).prodMk (measurable_fst.comp measurable_snd))
-
 private theorem measurable_setEdgeEst {edges : β → List (H × AlgEdgeEst ℝ)} {dst : β → H}
     {e : β → AlgEdgeEst ℝ} (hed : Measurable edges) (hd : Measurable dst) (he : Measurable e) :
     Measurable fun x => setEdgeEst (edges x) (dst x) (e x) := by
@@ -1332,7 +1313,7 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
         (AlgScalar.le (sSub (now x) e.refTime) p.fenceAge
           && AlgScalar.le (sAdd (sMul (sQ 1 2) e.minRtt)
             (AlgScalar.abs (sMul (clampSymK p.syncSlopeCap e.slope)
-              (sSub (now x) e.refTime)))) (offerBudget p (soleOffer R p (st x).edges (dst x))) &&
+              (sSub (now x) e.refTime)))) p.syncBudget &&
         !(st x).levels.isEmpty) := by
     refine measurable_opt_elim
       (measurable_algSyncInfo_mk (measurable_const (a := (0 : ℝ))) (measurable_const (a := (0 : ℝ)))
@@ -1351,7 +1332,7 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
         (measurable_const (a := p.fenceAge)))
       (measurable_sLe (((measurable_const (a := (sQ 1 2 : ℝ))).mul he_rtt).add
         (he_sl.mul ((hn.comp measurable_fst).sub he_ref)).abs)
-        ((measurable_offerBudget R p hg1.snd.snd.snd.fst hd).comp measurable_fst))
+        (measurable_const (a := p.syncBudget)))
     have hoff := he_off.add (he_sl.mul ((hn.comp measurable_fst).sub he_ref))
     exact measurable_algSyncInfo_mk hoff he_sl (hn.comp measurable_fst)
       (hprevLvls.comp measurable_fst) (hlvls.comp measurable_fst) (hg6.snd.comp measurable_fst)
@@ -1950,8 +1931,7 @@ private theorem measurable_coldSyncBlocked (cfg : AlgConfig H R ℝ) (p : Derive
   refine measurable_bool_and (measurable_bool_and
     ((Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp htot) measurable_const) ?_
   exact measurable_opt_elim measurable_const
-    (measurable_sLt ((measurable_offerBudget R p hed (measurable_const (a := cfg.host r))).comp
-      measurable_fst) (measurable_const.mul
+    (measurable_sLt (measurable_const (a := p.syncBudget)) (measurable_const.mul
       ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd)))
     (measurable_lookupEdge hed measurable_const)
 

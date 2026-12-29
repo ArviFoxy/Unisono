@@ -1245,7 +1245,7 @@ private theorem syncInfoFor_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) 
   | some e =>
       rw [hlk] at hready; dsimp only at hready
       simp only [Bool.and_eq_true] at hready
-      exact (hedges e hlk).trans (rtt_le_of_sync_radius (offerBudget_outer hready.1.2))
+      exact (hedges e hlk).trans (rtt_le_of_sync_radius hready.1.2)
 
 omit [TimingSupport pop] in
 private theorem applySync_ready_rtt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)

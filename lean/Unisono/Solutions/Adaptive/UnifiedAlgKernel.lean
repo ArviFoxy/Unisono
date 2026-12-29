@@ -93,8 +93,8 @@ structure TightKnobs (K : Type) where
   maxLat : K
   /-- Sliding two-half-window duration (s) for one-way-minimum + slope clock sync (`> 0`). -/
   syncWin : K
-  /-- Nonnegative price multiplier for the squared uncertainty radius
-  in the admission decision. The timing bound uses the full radius. -/
+  /-- Modeled own mean square clock error per squared probe radius.
+  Overlap uses the entire admitted peer radius. -/
   syncRisk : K
   /-- Continuous sync update acceptance period (s) at receivers (`> 0`). -/
   syncUpdatePeriod : K
@@ -186,9 +186,8 @@ structure DerivedParams (K : Type) where
   grace : Nat
   playout : Playout K
   syncErrGate : K
-  /-- Outer clock envelope, including single-receiver announcements. -/
+  /-- Shared clock envelope for all remote announcements. -/
   syncBudget : K
-  pairedBudget : K
   fenceAge : K
   pongRttCap : K
   syncSlopeCap : K
@@ -380,19 +379,24 @@ def quadraticRadius (gate linear quadratic budget : K) : K :=
     if AlgScalar.lt s0 den then sMin gate (sDiv twice den) else gate
   else s0
 
-/-- A solitary announcement excludes concurrent offers but older
-commands can still play the same frame. For that decision use the
-midpoint of the no-peer and all-peer curvatures. This minimizes the
-worst regret of the two pure actions for the timing proxy. -/
-def admissionPrice (R : Nat) (sole : Bool) (w : EvalWeights K) : K :=
-  let paired := staticPrice R w
-  if sole then sDiv (sAdd w.tracking paired) (sAdd s1 s1) else paired
+/-- Sync is normalized by R² over unordered pairs. Per offered speaker,
+at most R-1 pairs can appear when it joins. -/
+def peerPrice (R : Nat) (w : EvalWeights K) : K :=
+  sMul w.sync (sDiv (AlgScalar.ofNat (R - 1)) (AlgScalar.ofNat (max 1 R)))
 
-/-- The late shift and squared uncertainty share a single missed-stream
-budget. With no miss price retain the finite synchronization horizon. -/
-def admissionRadius (R : Nat) (sole : Bool) (rate maxLat risk : K) (w : EvalWeights K) : K :=
+/-- At the common cutoff t the offered clock has modeled RMS sqrt(risk)*t.
+Any earlier peer offer can contribute up to t in the opposite direction.
+The two endpoints of the incremental pair price are zero and the full
+squared separation. The midpoint balances worst regrets at the cutoff. -/
+def admissionPrice (R : Nat) (risk : K) (w : EvalWeights K) : K :=
+  let spread := sAdd (AlgScalar.sqrt risk) s1
+  sAdd (sMul risk w.tracking) (sDiv (sMul (peerPrice R w) (squared spread)) (sAdd s1 s1))
+
+/-- Largest common radius at which admission minimizes worst regret in
+the clock comparison. A zero miss price keeps the finite horizon. -/
+def admissionRadius (R : Nat) (rate maxLat risk : K) (w : EvalWeights K) : K :=
   if AlgScalar.lt s0 w.missed then
-    quadraticRadius maxLat w.latency (sMul risk (admissionPrice R sole w)) (sMul w.missed rate)
+    quadraticRadius maxLat w.latency (admissionPrice R risk w) (sMul w.missed rate)
   else maxLat
 
 /-- Dimensionless cycle price is (position / roughness) / rate⁴.
@@ -483,8 +487,7 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
     freshMsgs, retxMsgs, freshFrames, retxFrames
     tick, devWin := 2 * knobs.devWinHalf + 1
     fecK, fecParities, arqPaced, arqReserve, cacheCap, grace, playout, syncErrGate
-    syncBudget := admissionRadius R true cfg.rate knobs.maxLat knobs.syncRisk w
-    pairedBudget := admissionRadius R false cfg.rate knobs.maxLat knobs.syncRisk w
+    syncBudget := admissionRadius R cfg.rate knobs.maxLat knobs.syncRisk w
     fenceAge, pongRttCap, syncSlopeCap }
 
 omit prior in
@@ -1146,21 +1149,6 @@ def speakerDeliveryForecast [DecidableEq H] (cfg : AlgConfig H R K) (p : Derived
     (cumLe, sAdd pEmp (predict j) :: acc.2)) (0, [])
   probsRev.reverse
 
-/-- A pair can contribute to synchronization cost only if both ends play.
-Consider one receiver alone when the sender has a full table of distinct
-remote estimates and *every* path fails even the RTT part of the paired
-test. Require a unique shortest RTT. An incomplete table or tie keeps the
-paired rule. Previously delivered schedules may still overlap this offer. -/
-def soleOffer [DecidableEq H] (R : Nat) (p : DerivedParams K)
-    (edges : List (H × AlgEdgeEst K)) (dst : H) : Bool :=
-  edges.length == R && (lookupEdge edges dst).elim false fun e =>
-    AlgScalar.lt p.pairedBudget (sMul (sQ 1 2) e.minRtt) &&
-      edges.all fun a => decide (a.1 = dst) || AlgScalar.lt e.minRtt a.2.minRtt
-
-/-- The outer envelope always applies, including during a transition. -/
-def offerBudget (p : DerivedParams K) (sole : Bool) : K :=
-  if sole then p.syncBudget else sMin p.syncBudget p.pairedBudget
-
 /-- With no delivery observations, a remote whose measured RTT alone
 exceeds the admission budget cannot be made ready by adding playback delay.
 A missing RTT is different: the first probe can still admit the receiver.
@@ -1169,7 +1157,7 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Bool :=
   st.total == 0 && decide (cfg.host r ≠ cfg.sender) &&
     (lookupEdge edges (cfg.host r)).elim false fun e =>
-      AlgScalar.lt (offerBudget p (soleOffer R p edges (cfg.host r))) (sMul (sQ 1 2) e.minRtt)
+      AlgScalar.lt p.syncBudget (sMul (sQ 1 2) e.minRtt)
 
 /-- Upper scale for one missed block and one interruption, per second.
 The search charges interruptions separately at starts of missing runs. -/
@@ -2117,7 +2105,7 @@ def levelSwitchCooldown (cfg : AlgConfig H R K) (kn : TightKnobs K) : Nat :=
     + 2 * cfg.capBlock + 1
 
 /-- The offset interval uses half the observed round trip plus
-extrapolation since the probe. Both the sender and the paired price
+extrapolation since the probe. Both the sender and the clock price
 comparison use this same radius. -/
 @[inline] def edgeRadius (p : DerivedParams K) (e : AlgEdgeEst K) (now : K) : K :=
   let move := sMul (clampSymK p.syncSlopeCap e.slope) (sSub now e.refTime)
@@ -2136,8 +2124,7 @@ def syncInfoFor [DecidableEq H] (p : DerivedParams K) (st : AlgState H R K)
       let sl := clampSymK p.syncSlopeCap e.slope
       let movement := sMul sl age
       let radius := edgeRadius p e now
-      let budget := offerBudget p (soleOffer R p st.edges dst)
-      let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius budget
+      let fresh := AlgScalar.le age p.fenceAge && AlgScalar.le radius p.syncBudget
       let offNow := sAdd e.off movement
       ⟨offNow, sl, now, prevLvls, lvls, st.switchFrame, st.epochId, fresh && !st.levels.isEmpty⟩
   | none =>

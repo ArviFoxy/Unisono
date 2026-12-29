@@ -402,8 +402,7 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       rw [hlk] at hready; dsimp only at hready ⊢
       obtain ⟨⟨hbr_lo, t_e, hte_read, sumFB, hsum_le, hoff_e, hbranch⟩, hte_le⟩ := hedge e hlk
       simp only [Bool.and_eq_true] at hready
-      obtain ⟨⟨hfresh, hfit⟩, _⟩ := hready
-      have hgate := offerBudget_outer hfit
+      obtain ⟨⟨hfresh, hgate⟩, _⟩ := hready
       have hage_le : now - e.refTime ≤ tp.fenceAge := of_decide_eq_true hfresh
       have hage_nn : 0 ≤ now - e.refTime := sub_nonneg.mpr hte_le
       have hrtt_le : e.minRtt ≤ 2 * tp.syncBudget := rtt_le_of_sync_radius hgate

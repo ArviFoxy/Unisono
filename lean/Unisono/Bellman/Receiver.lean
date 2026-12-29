@@ -854,24 +854,43 @@ def remainingDecisions : ℝ≥0∞ :=
     ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
       (senderLoss dep la c L n hk b + remainingBetween dep la c L n hk timing b)
 
+/-- Each handover removes only the positive difference made by
+settling the receiver's debit. The continuation is reoptimized for both
+prices. This cannot charge a saving at one handover against a loss at
+another. -/
+def settledBetween (B : ℕ) : ℝ≥0∞ :=
+  ∑ j ∈ range B, (betweenLoss dep la c L n hk j -
+    remainingBetween dep la c L n hk timing j)
+
+theorem settledBetween_le (B : ℕ) :
+    settledBetween dep la c L n hk timing B ≤ (D) B := by
+  induction B with
+  | zero => simp [settledBetween]
+  | succ B ih =>
+    rw [settledBetween, sum_range_succ]
+    have h := tsub_le_iff_left.mpr (betweenLoss_le_settled dep la c L n hk timing B)
+    exact (add_le_add ih h).trans_eq (add_tsub_cancel_of_le
+      (settledDebit_mono dep la c L n timing (live dep la c hk) B.le_succ))
+
+/-- Keep the part withdrawn from the original Bellman comparison
+visible before applying the single prefix bound. -/
+theorem decisionLosses_le_remaining :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+      remainingDecisions dep la c L n hk timing +
+        settledBetween dep la c L n hk timing (handoversThrough (AlgConfig.ofDeployment dep) n) := by
+  unfold decisionLosses remainingDecisions settledBetween
+  rw [add_assoc, ← sum_add_distrib]
+  refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
+  rw [add_assoc]
+  exact add_le_add le_rfl (le_add_tsub ..)
+
 /-- The increments telescope to at most one prefix charge for the
 whole sequence of handovers. -/
 theorem decisionLosses_le_settled :
     decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
-      remainingDecisions dep la c L n hk timing + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) := by
-  have hsum (B : ℕ) : (∑ j ∈ range B, ((D) (j+1) - (D) j)) ≤ (D) B := by
-    induction B with
-    | zero => simp
-    | succ B ih =>
-      rw [sum_range_succ]
-      exact (add_le_add ih le_rfl).trans_eq (add_tsub_cancel_of_le
-        (settledDebit_mono dep la c L n timing (live dep la c hk) B.le_succ))
-  unfold decisionLosses remainingDecisions
-  refine le_trans (add_le_add le_rfl (sum_le_sum fun j _ =>
-    add_le_add le_rfl (betweenLoss_le_settled dep la c L n hk timing j))) ?_
-  simp only [← add_assoc]
-  rw [sum_add_distrib, ← add_assoc]
-  exact add_le_add le_rfl (hsum _)
+      remainingDecisions dep la c L n hk timing + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) :=
+  (decisionLosses_le_remaining dep la c L n hk timing).trans
+    (add_le_add le_rfl (settledBetween_le dep la c L n hk timing _))
 
 end Settlement
 
@@ -941,12 +960,10 @@ theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
 
 /-- A clip on the joint debit cannot cost more than the original
 clipped output debit plus the timing price. No independence is used. -/
-private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
+private theorem settledDebit_joint (B : ℕ → ℕ) {budget : ℝ≥0∞}
     (hx : TimingBound dep la c kn budget) :
     limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
-      budget +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-          serviceExcessRate dep la c (kn := kn)) := by
+      budget + limsup (fun j => receiverDebit dep la c L j (B j) (live dep la c hk)) atTop := by
   obtain ⟨f, hm, hf, hr⟩ := hx
   let rate (j : ℕ) (p : UnifiedSpace H R) := f j p / ENNReal.ofReal (j : ℝ)
   have he := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
@@ -954,7 +971,7 @@ private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
     (Eventually.of_forall fun _ _ => le_add_right le_rfl)
   simp only [limsup_const, add_zero] at he
   refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans
-    (add_le_add (he.trans hr) (receiverDebit_limsup_le dep la c L hk B)))
+    (add_le_add (he.trans hr) le_rfl))
   refine limsup_le_limsup (Eventually.of_forall fun j => ?_)
   change settledDebit dep la c L j true (B j) _ ≤
     (∫⁻ p, rate j p ∂unifiedMeasure) + settledDebit dep la c L j false (B j) _
@@ -969,6 +986,15 @@ private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
   rw [add_assoc, ENNReal.add_div, ← min_add_add_left]
   exact le_min ((min_le_left ..).trans (le_add_left le_rfl)) ((min_le_right ..).trans
     (add_le_add (ENNReal.div_le_div_right hb _) le_rfl))
+
+private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
+    (hx : TimingBound dep la c kn budget) :
+    limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
+      budget +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          serviceExcessRate dep la c (kn := kn)) :=
+  (settledDebit_joint dep la c L hk B hx).trans
+    (add_le_add le_rfl (receiverDebit_limsup_le dep la c L hk B))
 
 theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
     limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
@@ -1137,6 +1163,61 @@ theorem receiverDebit_limsup_starts_le (B : ℕ → ℕ) (hR : 0 < R) {reserve :
     ENNReal.ofReal_add (mul_nonneg hv hb) (mul_nonneg hx hs),
     ENNReal.ofReal_mul hv, ENNReal.ofReal_mul hx, ENNReal.ofReal_mul hv,
     ENNReal.ofReal_coe_nnreal, mul_add, add_right_comm]
+
+/-- Joint price of the settled part of betweenLoss. Both estimates of
+timing include the actual first covering steps. Both service accounts
+include restarts, interruptions and the change of speed. -/
+def settledRate (pairs : ℕ) (reserve : Fin R → ℝ) : ℝ≥0∞ :=
+  min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+    min (receiverRunDebit dep c kn reserve)
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        serviceExcessRate dep la c (kn := kn))
+
+/-- The analytic fallback contains no unestimated trajectory moments.
+It is a coarse finiteness bound. -/
+theorem settledRate_le (pairs : ℕ) (reserve : Fin R → ℝ) :
+    settledRate dep la c hk pairs reserve ≤
+      admittedTimingRate dep la c kn pairs + receiverRunDebit dep c kn reserve :=
+  add_le_add ((min_le_left ..).trans (probeTimingRate_le dep la c kn pairs)) (min_le_left ..)
+
+/-- Unconditional uniform rate for the actual reductions in betweenLoss.
+The prefix may contain arbitrarily many handovers. We pay for each
+newly settled receiver cost at most once. -/
+theorem settledBetween_rate (B : ℕ → ℕ) (hR : 0 < R) {reserve : Fin R → ℝ}
+    (hp : ∀ i, reserve i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (pairs : ℕ) :
+    limsup (fun j => settledBetween dep la c L j hk true (B j)) atTop ≤
+      settledRate dep la c hk pairs reserve := by
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    settledBetween_le dep la c L j hk true (B j))).trans ?_
+  have hx : TimingBound dep la c kn
+      (min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk)) := by
+    rcases min_choice (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) with h | h
+    · rw [h]
+      exact probeTiming_bounds dep la c hk pairs hR
+    · rw [h]
+      exact Readout.timing_bounds dep la c hk hR
+  exact (settledDebit_joint dep la c L hk B hx).trans (add_le_add le_rfl
+    (le_min (receiverDebit_limsup_starts_le dep la c L hk B hR hp)
+      (receiverDebit_limsup_le dep la c L hk B)))
+
+/-- Apply the same rate before removing the clipping level. Future
+observations and actions still belong to remainingDecisions. -/
+theorem excess_le_settledRate {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {reserve : Fin R → ℝ}
+    (hp : ∀ i, reserve i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      settledRate dep la c hk pairs reserve) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_remaining dep la c l j hk true)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (settledBetween_rate dep la c l hk _ hR hp pairs))
+
 
 private theorem excess_le_receiver_limit {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (limit : ℝ≥0∞)

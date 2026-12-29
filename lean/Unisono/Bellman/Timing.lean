@@ -1127,13 +1127,14 @@ private theorem sync_le (i : ℕ) (hR : 0 < R) (cross : Bool) :
   exact pow_le_pow_left₀ (abs_nonneg _) (ha j t ht) 2
 
 include hk in
-private theorem timingOnlyBill_charge [Fintype H] (hR : 0 < R) :
-    Charge dep (timingOnlyBill dep la c kn) (netFrames) := by
+/-- The actual synchronization objective, before the latency,
+tracking or source-skip prices. Both centers use the admitted radius. -/
+theorem admittedSync_charge [Fintype H] (hR : 0 < R) :
+    Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
+      (min (syncPrice false) (syncPrice true)) := by
   have hc := (sync_charge dep la c hk pairs hR false).min
     (sync_charge dep la c hk pairs hR true)
-  refine timingAtSync_charge dep la c hk pairs hR
-    (f := fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
-    (v := min (syncPrice false) (syncPrice true)) (hc.mono (sync_meas dep la c) ?_)
+  refine hc.mono (sync_meas dep la c) ?_
   intro ω i
   have hb (cross : Bool) : (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la) i ≤
       (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((dist j cross ω i)^2) := by
@@ -1144,6 +1145,11 @@ private theorem timingOnlyBill_charge [Fintype H] (hR : 0 < R) :
     · exact le_rfl
     · rw [ENNReal.ofReal_zero]; exact zero_le
   exact le_min (hb false) (hb true)
+
+include hk in
+private theorem timingOnlyBill_charge [Fintype H] (hR : 0 < R) :
+    Charge dep (timingOnlyBill dep la c kn) (netFrames) :=
+  timingAtSync_charge dep la c hk pairs hR (admittedSync_charge dep la c hk pairs hR)
 
 include hk in
 private theorem latency_le (i : ℕ) :
@@ -2205,8 +2211,25 @@ private def probeTiming (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
     (unifiedWorld dep ω).accruedFrames (timingOnlyBill dep la c kn ω) T
 
 variable (kn) in
+/-- Analytic ceiling on the three accrued frame prices. The fixed
+clock part is computed from the same threshold as sender admission.
+No coverage, service or probe moment is an input. -/
+def admittedTimingRate : ℝ≥0∞ :=
+  ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (netFrames)
+
+variable (kn) in
+/-- Both arguments cover the same bill. Narrow probe intervals can
+lower the price, but a loose estimate of their moment can never raise
+it above the explicit admission bound. -/
 def probeTimingRate : ℝ≥0∞ :=
-  ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (probeFrames dep la c kn pairs)
+  ENNReal.ofReal V * slotCharge (0 : ℝ) +
+    ENNReal.ofReal (min (probeFrames dep la c kn pairs) (netFrames))
+
+variable (kn) in
+omit [Fintype H] in
+theorem probeTimingRate_le :
+    probeTimingRate dep la c kn pairs ≤ admittedTimingRate dep la c kn pairs :=
+  add_le_add le_rfl (ENNReal.ofReal_le_ofReal (min_le_right ..))
 
 variable (kn) in
 /-- A measurable prefix price for the three frame objectives, with its
@@ -2223,10 +2246,17 @@ def TimingBound (budget : ℝ≥0∞) : Prop :=
     longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤ budget
 
 include hk in
+private theorem admitted_probe_charge (hR : 0 < R) :
+    Charge dep (timingOnlyBill dep la c kn) (min (probeFrames dep la c kn pairs) (netFrames)) := by
+  have hp : Charge dep (timingOnlyBill dep la c kn) (probeFrames dep la c kn pairs) :=
+    timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR)
+  exact (hp.min (timingOnlyBill_charge dep la c hk pairs hR)).mono hp.meas
+      (fun _ _ => le_min le_rfl le_rfl)
+
+include hk in
 theorem probeTiming_bounds (hR : 0 < R) :
     TimingBound dep la c kn (probeTimingRate dep la c kn pairs) := by
-  have h : Charge dep (timingOnlyBill dep la c kn) (probeFrames dep la c kn pairs) :=
-    timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR)
+  have h := admitted_probe_charge dep la c hk pairs hR
   have hm (T : Time) : Measurable (fun ω => targetSum dep ω T) :=
     Finset.measurable_sum _ fun i _ =>
       ((unifiedWorld_measurableWorld dep).target i |>.pow_const 4).ennreal_ofReal
@@ -2341,8 +2371,7 @@ law remains open, so this alone gives no strict savings certificate. -/
 theorem controller_le_probeCost (hR : 0 < R) (n : Fin R → ℕ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
       probeCost dep la c hk pairs pause n :=
-  service_with_timing dep la c hk hpa hR n
-    (timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR))
+  service_with_timing dep la c hk hpa hR n (admitted_probe_charge dep la c hk pairs hR)
 
 include hk in
 /-- Sufficient test only. The inequality on the actual full-prior
