@@ -16,9 +16,9 @@ network delay and loss. Playback has its own availability and timing
 checks. The pace bound covers every continuous triple, including
 callback boundaries and changes to the target.
 
-The deadline grid comparison uses predicted coverage, an upper allowance
-for the starts of missing runs and timing prices. Playback roughness and
-the cost of applying a new command enter the receiver comparison.
+The deadline grid comparison uses predicted coverage, the price per
+missed sample and timing prices. Playback roughness and the cost of
+applying a new command enter the receiver comparison.
 -/
 
 @[expose] public noncomputable section
@@ -2221,8 +2221,8 @@ section DeterministicRoughnessBound
 
 variable [DecidableEq H]
 
-/-- Uniform bound on the pace change, including block edges and
-schedule switches. A gap is priced separately by the output account. -/
+/-- Bound on changes of pace during continuous playback, including
+block edges and schedule switches. Misses are counted per output slot. -/
 def tightPaceCap (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) : ℝ :=
   min (2 * knobs.speedBound)

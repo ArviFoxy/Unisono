@@ -428,13 +428,20 @@ shows the whole-block charge for comparison. The rate of commanded
 mutes remains open.
 
 The [`ServiceIntervals` check](docs/theorems.md#counting-service-from-request-inputs)
-uses the cache, clock readings and schedule at each request. Each
-credited interval must contain at least one issued play, whatever the
-previous position, speed and saved jump balance allowed by those inputs.
-With `--windows`, the evaluator checks each interval against the commands
-and reports `service intervals /s`. Only intervals wholly inside the
-scored window count. This is a conservative way to count issued plays.
-The long-run rate under the prior remains unknown.
+uses the cache, clock readings and schedule at each request. When the
+guard accepts every position the receiver could try first, that slot
+earns credit immediately. Consecutive slots can each earn credit.
+Otherwise a restart check can guarantee one play somewhere in a longer
+interval. The evaluator checks each credited interval against the issued
+commands. Only intervals wholly inside the scored window count.
+
+With `--windows`, `service intervals /s` reports the count per speaker
+per second. For complete prefixes, `service comparison /s` prices these
+plays against silence and deducts timing uncertainty, speed changes,
+extra skipped frames and late callbacks. The timing estimate uses the
+receiver's positions and clock observations on played frames. A positive
+net figure in a finite run does not establish positive savings under
+the full prior. The long-run credit and timing estimates remain open.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are

@@ -368,8 +368,8 @@ def serviceOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
   else ⟨s0,[]⟩
 
 /-- The first coordinate bounds x − v i from below for all feasible past
-positions x at slots i. The second bounds x from above. Here v includes
-the ordinary speed ceiling and the refill earned during a gap. -/
+positions x at slots i. The second bounds x from above. Use the speed
+ceiling for first attempts and add the available refill for retries. -/
 def ServiceBand.includePast (v : K) (k : Nat) (a : Option (K × K)) (b : ServiceBand K) :
     Option (K × K) :=
   if AlgScalar.le b.left b.right then
@@ -378,6 +378,11 @@ def ServiceBand.includePast (v : K) (k : Nat) (a : Option (K × K)) (b : Service
       | none => (y,b.right)
       | some (l,r) => (sMin l y,sMax r b.right))
   else a
+
+def ServiceOffer.containsRange (o : ServiceOffer K) (bounds : K × K) : Bool :=
+  AlgScalar.le s0 bounds.1 && o.bands.any fun b =>
+    AlgScalar.le b.left bounds.1 && AlgScalar.le bounds.2 b.right &&
+      b.cut.elim true (fun x => AlgScalar.lt bounds.2 x)
 
 /-- Test every possible last position before a run of silent commands.
 If the first restart falls short, the retry can use at least the refill
@@ -388,17 +393,35 @@ def ServiceOffer.covers (o : ServiceOffer K) (fast v : K) (k : Nat)
     | none => (o.target,o.target)
     | some (l,r) => (sMin o.target (sAdd l (sMul v (AlgScalar.ofNat k))),
         sMax o.target (sAdd r fast))
-  AlgScalar.le s0 lo && o.bands.any fun b =>
-    AlgScalar.le b.left lo && AlgScalar.le hi b.right &&
-      b.cut.elim true (fun x => AlgScalar.lt hi x)
+  o.containsRange (lo,hi)
 
-/-- Freeze the bounds at the start of each uncredited interval. The
-running bounds continue to include every feasible position. Completing
-an interval certifies one command somewhere inside it, even when the
-last slot itself stays silent. -/
+/-- The speed interval limits the next step from every preceding play.
+For older positions the first restart can reach x + (k-i) (1+u).
+If it cannot reach the target, the retry can only advance farther.
+When the target itself passes, a retry below it is unnecessary. -/
+def ServiceOffer.rangeAt (o : ServiceOffer K) (u : K) (k : Nat)
+    (reach : Option (K × K)) : K × K :=
+  let fast := sAdd s1 u
+  match reach with
+  | none => (o.target,o.target)
+  | some (l,h) => (sMin o.target (sSub (sAdd l (sMul fast (AlgScalar.ofNat k))) (sAdd u u)),
+      sMax o.target (sAdd h fast))
+
+/-- When the target is accepted, intersect the guard with the range
+of possible commands before saving bounds for subsequent requests. -/
+def ServiceOffer.reachable (o : ServiceOffer K) (bounds : K × K) : List (ServiceBand K) :=
+  if o.containsRange (o.target,o.target) then
+    o.bands.map fun b => {b with left := sMax b.left bounds.1, right := sMin b.right bounds.2}
+  else o.bands
+
+/-- Keep both x − (1+u)i for the first restart and x − v i for the
+refill-assisted retry. A slot admitting every first candidate earns
+credit immediately. Otherwise freeze the retry bounds at the start
+of the interval until at least one play can be guaranteed. -/
 structure ServiceScan (K : Type) where
   seen : Option (K × K) := none
   past : Option (K × K) := none
+  reach : Option (K × K) := none
   start : Nat := 0
   count : Nat := 0
   deriving Inhabited
@@ -407,10 +430,13 @@ def ServiceScan.step (a : ServiceScan K) (u refill : K) (k : Nat) (o : ServiceOf
     ServiceScan K :=
   let fast := sAdd s1 u
   let v := sAdd fast (sMax s0 refill)
-  let seen := o.bands.foldl (ServiceBand.includePast v k) a.seen
-  if a.start < k && o.covers fast v k a.past then
-    ⟨seen,seen,k+1,a.count+1⟩
-  else {a with seen}
+  let bounds := o.rangeAt u k a.reach
+  let bands := o.reachable bounds
+  let seen := bands.foldl (ServiceBand.includePast v k) a.seen
+  let reach := bands.foldl (ServiceBand.includePast fast k) a.reach
+  if o.containsRange bounds || (a.start < k && o.covers fast v k a.past) then
+    ⟨seen,seen,reach,k+1,a.count+1⟩
+  else {a with seen, reach}
 
 /-- Receiver-local eligibility for the position search. The device's
 physical deadline is checked separately on the realized trajectory. -/

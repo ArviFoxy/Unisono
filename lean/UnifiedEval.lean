@@ -5478,9 +5478,16 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let b := a.step 0 0 1 ⟨1,[band 1 1]⟩
   let c := b.step 0 0 2 ⟨2,[band 2 2]⟩
   let e := c.step 0 0 3 ⟨3,[band 3 3]⟩
-  check (a.count == 0 && b.count == 1 && c.count == 1 && e.count == 2 &&
-      e.start == 4 && c.past == some (0,1) && c.seen == some (0,2))
-    "service credits cannot overlap and the previous bounds stay fixed until the next credit"
+  check (a.count == 1 && b.count == 2 && c.count == 3 && e.count == 4 &&
+      e.start == 4 && c.reach == some (0,2))
+    "each forced output counts even when consecutive slots have zero speed tolerance"
+  let init := first.step 0.25 0 0 ⟨5,[band 0 10]⟩
+  let next := init.step 0.25 0 1 ⟨6,[band 5.75 6.25]⟩
+  let narrow := init.step 0.25 0 1 ⟨6,[band 5.76 6.25]⟩
+  let retry := narrow.step 0.25 0 2 ⟨7,[band 7 7]⟩
+  check (init.reach == some (5,5) && next.count == 2 && narrow.count == 1 &&
+      narrow.past == init.seen && retry.count == 2 && retry.start == 3)
+    "a narrow band can miss the slowest adjacent step but admit a later restart"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -6912,6 +6919,13 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let prices : EvalWeights Float := ⟨1,1,1,1,1⟩
   let quiet := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,-1]) w
   let single := scoreTrace line target #[d,quiet] w #[0,1]
+  let missBill (xs : List Float) :=
+    let trace := scoreSpeaker 1 line line (floats xs) w
+    (scoreTrace line target #[trace] w #[0]).costs.missed * (w.stop - w.warm)
+  check (close (missBill [-1,-1,2,3,4,5]) 2 && close (missBill [0,1,-1,-1,4,5]) 2 &&
+      close (missBill [0,1,2,3,-1,-1]) 2 && close (missBill [0,-1,2,-1,4,5]) 2 &&
+      close (missBill [0,1,-1,-1,6,7]) 4)
+    "two silent slots have the same miss price in any grouping and two extra skips add two"
   check (close pair.pairSeconds 6 && close pair.maxSeparation 1 &&
       (pair.pairRms 2 6).any (fun x => close x 1) &&
       close partialPair.pairSeconds 6 && (partialPair.pairRms 3 6).any (fun x => close x 1) &&
@@ -9258,6 +9272,8 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
   let scale := (max 1 R).toFloat * o.seconds.toFloat
+  let intervals (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
+    g.checked.service.credited)).sum.toFloat / scale
   let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
   reportRenewalForecast cfg params label
   let frames := params.playout.lagFrames
@@ -9370,8 +9386,6 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"muted {mean (·.forecast)} actual {mean (·.result.muted)} " ++
         s!"price {mean fun t => weights.missed*t.forecast} " ++
         s!"coverage error {mean fun t => weights.missed*(t.result.muted-t.forecast)}")
-      let intervals (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
-        g.checked.service.credited)).sum.toFloat / scale
       IO.println (s!"{label} service intervals /s {mean intervals} " ++
         s!"issued credit lower estimate {mean fun t => weights.missed * intervals t} " ++
         "(finite window only, prior rate open)")
@@ -10000,6 +10014,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         let pace := weights.roughness * carriedRoughRate cfg params
         let byJump := playbackRateCap m cfg.rate * jumpShare params
         let skips := min (min byClock byCommand) byJump
+        let credit := m * pool intervals
+        let debit := s + l + t + (pace + byJump + closure)
+        IO.println (s!"{label} service comparison /s credit {fmtF credit 9} timing {fmtF (s+l+t) 9} " ++
+          s!"roughness {fmtF pace 9} jump {fmtF byJump 9} late {fmtF closure 9} " ++
+          s!"net {fmtF (credit-debit) 9} (finite-window estimates of open terms, no certificate)")
         let charge := s + l + t + (pace + (m * predicted + skips + closure))
         unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand && 0 ≤ byJump do
           throw (IO.userError "Invalid playback estimate from issued positions and pace")

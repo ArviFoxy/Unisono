@@ -454,8 +454,8 @@ structure RisePrice (K : Type) where
   quadratic : K
 
 /-- On a held command use only the part of its current grid cell to
-the right of the issued level. The secant prices the complete delivery
-row, including missed frames and the cost of starting a gap. -/
+the right of the issued level. The secant prices the change in predicted
+misses after crediting the timing costs avoided on unplayed frames. -/
 def riseCell (cfg : AlgConfig H R K) (p : DerivedParams K)
     (previous level target : K) (row : List K) : K × K :=
   let g := max 1 p.knobs.latGrid

@@ -2915,30 +2915,44 @@ that the union of the resulting intervals is exactly the set of positions
 that pass the guard, before imposing motion constraints. The old schedule
 ends strictly before the switch frame.
 
-Write f = 1 + u, v = f + max(0, jumpRefill), in frames per output slot.
-At the start of an uncredited interval, freeze two numbers from all
-earlier slots i and all their allowed positions x.
+Write f = 1 + u and v = f + max(0, jumpRefill), in frames per output
+slot. At slot k let y be the requested target. The scan keeps a range
+of positions x for each previous slot i through running extrema. It
+never reads the receiver's actual choice. When no previous position
+is possible, test just y.
 
-    l = min(x − v i)
-    h = max x
+**First attempt.** Across all earlier positions take l = min(x − f i)
+and h = max x. Test whether one current guard band contains the interval
 
-At slot k, after at least one earlier slot in the uncredited interval,
-let y be the requested target. Test whether one current band contains
+    [min(y, l + f k − 2u), max(y, h + f)]
 
-    [min(y, l + v k), max(y, h + f)]
+with a nonnegative lower endpoint. With a play in the previous slot,
+the regulator can advance by any amount from f − 2u to f. After a gap,
+the first attempt clips y between x + f and x + f(k − i). In both
+cases the tested interval contains the first candidate. A successful
+test guarantees a play at k, even if k − 1 already earned credit.
 
-with a nonnegative lower endpoint. With no earlier allowed position,
-test just the target. The bounds for the next interval continue to
-accumulate in the background.
+When y itself passes, intersect the current bands with this interval
+before updating the extrema. This is safe even if the first attempt
+fails. A retry from below y can advance toward it. If the first
+attempt could reach y and still failed, the minimum restart position
+must already exceed y, and the retry cannot fall below that minimum.
+When y fails, retain the full bands.
+
+**Retry.** At the beginning of each uncredited interval, freeze
+l′ = min(x − v i) and h′ = max x over all earlier positions. From the
+second slot of that interval onward, also test the band
+
+    [min(y, l′ + v k), max(y, h′ + f)].
 
 If no command has played in this interval, the previous position
-predates the interval. The minimum monotone restart is at most h + f.
-If the first candidate falls below the tested band, the retry can reach
-at least min(y, l + v k) using only the refill earned since that position.
-With no previous command the receiver tries y directly. Thus a successful
-test implies the receiver issued at least one play somewhere in the
-interval. It need not have issued it at k. Close the interval and begin
-the next one at k + 1. [`Pace.offer_run`](../lean/Unisono/Bellman/Pace.lean)
+predates the interval. The minimum restart position is at most h′ + f.
+If the first attempt falls short of the tested band, the retry can reach
+at least min(y, l′ + v k) using only the refill since the last play.
+Success guarantees at least one play somewhere in the interval.
+
+Either success earns just one credit. Close the interval and start
+again at k + 1. [`Pace.offer_run`](../lean/Unisono/Bellman/Pace.lean)
 links this argument to the receiver's state across callbacks.
 
 `Service.intervals_le` bounds the count by actual issued plays on every
@@ -2957,11 +2971,31 @@ therefore gives
 
     serviceExcessRate + I ≤ J_silence + L.
 
-`Service.settledBetween_le` adds timing and roughness once across all
-handovers. The controller's remaining decisions still carry their own
-Bellman losses. These inequalities do not establish a positive I.
-Doing so requires a probability bound on the request intervals,
-including dependence across requests. Finite runs cannot supply it.
+**Timing from the receiver.** Let T be `Readout.probeRate`, which uses
+the receiver's estimated spread, delay and tracking error at the first
+crossing of each source frame. It includes probe and device uncertainty.
+With A the speed-change bound, L the extra skip allowance and M E the
+charge for late callbacks, `Service.controller_add_intervals_le` proves
+
+    J + I ≤ J_silence + T + c.roughness × A + L + M E.
+
+For each physical cutoff the actual played credit equals issued credit
+less erasures. The proof first bounds erasures and integrates the prefix
+costs. It then combines the liminf credit with the limsup cost.
+`Service.controller_add_issued_le` keeps the full issued credit and
+the matched timing errors before relaxing them to I and T.
+`Service.allLosses_add_intervals_le` gives the same inequality with the
+device floor plus accumulated Bellman losses in place of J.
+
+`Service.settledBetween_le` takes the smaller of the earlier timing
+bound and the matched timing rate, and adds roughness once across all
+handovers. The remaining decisions still carry their own Bellman losses.
+
+The interval test beats silence if I exceeds T + c.roughness × A + L + M E.
+This condition on prior moments remains open. The evaluator's
+`service comparison /s` substitutes finite-window estimates of I and T.
+A proof needs to control their expectations with the actual dependence
+between requests, including long gaps without synchronization.
 
 ### Pricing the receiver's clock correction
 
