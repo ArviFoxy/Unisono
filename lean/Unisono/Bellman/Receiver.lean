@@ -264,7 +264,7 @@ theorem credit_mem (hm : 0 ≤ m) (hd : 0 ≤ d) (a : ℕ → Bool) (k : ℕ) :
 
 /-- At a cut, the interaction between the two sides is the smaller
 of the accumulated credit and the premium for entering in play. -/
-private theorem advance_balance (z : Bool) {u v : ℝ}
+theorem advance_balance (z : Bool) {u v : ℝ}
     (hu : u ∈ Set.Icc 0 d) (hv : v ∈ Set.Icc 0 d) :
     let a := gapAdvance m d z u
     let b := gapStep m d z v

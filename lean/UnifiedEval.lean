@@ -3251,6 +3251,28 @@ private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
   s!"largeProposal={isLargeStep p prev best} gridGain={gain} jumpThreshold={threshold} " ++
     s!"holdCharge={holdCharge threshold gain} jumpPrice={acceptedPrice threshold gain}"
 
+/-- Separate the cost of compressing an exact receipt sequence into
+counts from the cost of predicting those counts at decision time. -/
+private def pairTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (st : AlgState (Fin H) R Float) (prop : List (Fin R × Float))
+    (closed : Fin R → Nat → Nat → Bool) (n : Nat) : Float × Float := Id.run do
+  let mut delta := 0.0
+  let mut limit := 0.0
+  for r in List.finRange R do
+    let i := timerBin p r st.levels
+    let j := timerBin p r prop
+    if i != j then
+      let cost := fun k =>
+        let price := receiptPrices cfg p st.lastTarget k
+        let v := receiptScan price.1 price.2 (closed r k) n
+        let pair := pairBill price.1 price.2 (closed r k) n
+        (pair.1 - v.1 / n.toFloat, pair.2)
+      let x := cost i
+      let y := cost j
+      delta := delta + (x.1 - y.1)
+      limit := limit + max x.2 y.2
+  return (delta / (max 1 R).toFloat, limit / (max 1 R).toFloat)
+
 /-- Replay only. The receipt table is filled by the transport, including
 coded repairs. An unobserved receipt counts as late only after the
 later test has expired. The event loop stops strictly before limit. -/
@@ -3273,7 +3295,28 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   let err := timerDiscrepancy cfg p old st prop late
   let paid := timerForecastScale cfg p old st prop * err
   let excess := timerDecisionRounding (timerGain cfg p old st prop) paid
-  return s!" nextDelivery={next} observedVariation={err} observedCharge={paid} observedExcess={excess}"
+  let detail := s!" nextDelivery={next} observedVariation={err} observedCharge={paid} observedExcess={excess}"
+  -- Compare one entire review interval. Do not shorten a difficult
+  -- window, fill its missing tail, or count an unresolved test as late.
+  let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
+  let pending := detail ++ s!" receiptBlocks={n} receiptGain=unresolved"
+  if next + n > cap.starts.size then return pending
+  for r in List.finRange R do
+    let i := timerBin p r st.levels
+    let j := timerBin p r prop
+    if i != j then
+      for b in [next:next+n] do
+        if (receipt r b).isNone &&
+            physicalDelay cfg p r cap.starts[b]! limit ≤ level (max i j) then return pending
+  let closed := fun r j k =>
+    !meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) (next+k) (level j)
+  let gain := receiptGain cfg p old st closed n
+  let signal := receiptSignal (p.weights.missed * cfg.rate) gain
+  let terminal := p.weights.discontinuities * (cfg.rate/cfg.capBlock.toFloat) / n.toFloat
+  let pair := pairTrace cfg p st prop closed n
+  return detail ++ s!" receiptBlocks={n} receiptGain={gain} receiptSignal={signal}" ++
+    s!" receiptOpportunity={max 0 signal} receiptTerminal={terminal}" ++
+    s!" pairDelta={pair.1} pairLimit={pair.2}"
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -5926,6 +5969,25 @@ private def testRestartPrice (check : Bool → String → IO Unit) : IO Unit := 
 
 private def testPrefixGap (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
+  -- Both histories lose two blocks. A common outage ends one run,
+  -- alternating losses end two. A very short run can be muted instead.
+  let burst := fun i : Nat => i == 2 || i == 3
+  let split := fun i : Nat => i == 1 || i == 3
+  check (runCounts burst 4 == (2,1) && runCounts split 4 == (2,2) &&
+      runCounts (fun _ => true) 4 == (4,0) && runCounts burst 0 == (0,0) &&
+      pairBill (3 : Float) 2 split 4 == (2.5,0) && pairBill (3 : Float) 5 burst 4 == (2.75,0.5) &&
+      pairBill (3 : Float) 5 split 4 == (3,1) && pairBill (3 : Float) 2 burst 0 == (0,0))
+    "adjacent counts distinguish outages, ignore an initial stop and bound the price of compression"
+  check (receiptScan (3 : Float) 2 burst 4 == (8,0) &&
+      receiptScan (3 : Float) 2 split 4 == (10,0) &&
+      receiptScan (3 : Float) 5 split 4 == (12,0) &&
+      receiptScan (3 : Float) 5 burst 2 == (0,5) &&
+      receiptScan (3 : Float) 5 burst 0 == (0,0) &&
+      receiptScan (3 : Float) 0 split 4 == (6,0) &&
+      receiptScan (0 : Float) 5 split 4 == (0,0) &&
+      receiptSignal (3 : Float) (-7) == -3 && receiptSignal (3 : Float) 2 == 2 &&
+      receiptSignal (3 : Float) 7 == 3)
+    "ordered receipt prices preserve runs, terminal credit, clipping and free service terms"
   let prices : EvalWeights Float := ⟨0,0,0,0,2,5⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3) &&

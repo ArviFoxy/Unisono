@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Spec.TraceObjectives
-public import Unisono.Solutions.Adaptive.UnifiedTightGuardKernel
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 
 /-! Prices for removing clipping from the finite Bellman comparison.
 The scale z is in seconds squared and only enters the analysis. -/
@@ -33,6 +33,83 @@ the open run so far. Only a forced mute settles this credit. Return
 the incremental cost and the credit to carry across the next boundary. -/
 def gapAdvance (miss stop : K) (closed : Bool) (credit : K) : K × K :=
   if closed then (sAdd miss credit, s0) else (s0, sMin stop (sAdd credit miss))
+
+/-! ## A deadline evaluated on successive receipts
+
+Keep the forecast's timing, synchronization and transition prices.
+Replace its service charge at the two tested bins by the optimal
+play/mute charge on the same ordered receipts. The final open run
+retains its credit, so an unknown terminal break is never assumed.
+-/
+section ReceiptWindow
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
+
+variable {H : Type} {R : Nat}
+
+/-- First component is the settled bill. The second is the largest
+additional bill if the next block is unavailable. -/
+def receiptScan (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
+  (List.range n).foldl (fun a i =>
+    let step := gapAdvance m d (closed i) a.2
+    (sAdd a.1 step.1, step.2)) (s0, s0)
+
+/-- Prices have units of cost per second of source blocks. On a miss
+retain exactly the timing credit of the sender's price table. -/
+def receiptPrices (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
+    (j : Nat) : K × K :=
+  let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+  (sMul (forecastMissPrice cfg p) (missPriceShare cfg p target level),
+   sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
+
+/-- The bin's observed service bill less its entire predicted charge,
+including both the model and the history of reported deliveries. -/
+def receiptAdjustment (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
+    (j : Nat) (factor : K) (closed : Nat → Bool) (n : Nat) : K :=
+  let prices := receiptPrices cfg p target j
+  let bill := (receiptScan prices.1 prices.2 closed n).1
+  sSub (sDiv bill (AlgScalar.ofNat (max 1 n))) (sMul (forecastMissPrice cfg p) factor)
+
+/-- Positive favors the alternative. Both commands use the actual
+limiter. Equal deadline tests on a speaker cancel before reading any
+future block. The mask is for evaluation only. -/
+def receiptGain [DecidableEq H] [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (closed : Fin R → Nat → Nat → Bool) (n : Nat) : K :=
+  let alt := timerProposal cfg p old st
+  let g := reservedGain (timerGain cfg p old st alt) (bridgePair cfg p old.levels st.levels alt)
+  let add := (List.finRange R).foldl (fun acc r =>
+    let i := timerBin p r st.levels
+    let j := timerBin p r alt
+    if i == j then acc else
+      let row := speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
+      let change := fun k =>
+        receiptAdjustment cfg p st.lastTarget k (row.getD k s1) (closed r k) n
+      sAdd acc (sSub (change i) (change j))) s0
+  sAdd g (sDiv add (AlgScalar.ofNat (max 1 R)))
+
+/-- Retain both signs before conditioning. Excess beyond this cap
+remains in the comparison with the actual continuation. -/
+def receiptSignal (limit gain : K) : K :=
+  sMax (sNeg limit) (sMin limit gain)
+
+/-- Number of closed deadlines and number of transitions from open
+to closed. A closed first block has no preceding play in this window. -/
+def runCounts (closed : Nat → Bool) (n : Nat) : Nat × Nat :=
+  (List.range n).foldl (fun x k =>
+    if closed k then (x.1 + 1, if k == 0 || closed (k-1) then x.2 else x.2 + 1)
+    else x) (0,0)
+
+/-- Apply the sender's actual entry tariff to exact marginal and
+adjacent counts. Return its cost per block and the largest possible
+overcharge from discarding the lengths of the individual runs. -/
+def pairBill (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
+  let counts := runCounts closed n
+  let denom := AlgScalar.ofNat (max 1 n)
+  let q := sDiv (AlgScalar.ofNat counts.1) denom
+  let h := sDiv (AlgScalar.ofNat counts.2) denom
+  (entryFactor m d q (sSub q h), sMul h (sMax s0 (sSub d m)))
+
+end ReceiptWindow
 
 /-- Marginal cost of forcing a previously open slot to be silent.
 Use the credit from the already restricted past and the continuation

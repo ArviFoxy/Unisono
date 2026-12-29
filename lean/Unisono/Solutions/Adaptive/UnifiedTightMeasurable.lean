@@ -1970,6 +1970,19 @@ private theorem measurable_linkedShare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
     (he.snd.snd.fst.prodMk (he.fst.prodMk he.snd.snd.snd.snd.snd.snd.snd.fst))
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_missShare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (L : ℝ) {tgt : β → ℝ} (ht : Measurable tgt) :
+    Measurable fun x => missPriceShare cfg p (tgt x) L := by
+  have hlate : Measurable fun x : β => max 0 (L - tgt x) :=
+    measurable_const.max (measurable_const.sub ht)
+  unfold missPriceShare
+  dsimp only
+  split
+  · exact measurable_const.max (measurable_const.sub ((measurable_const.add
+      (measurable_const.mul (hlate.mul hlate))).div measurable_const))
+  · exact measurable_const
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_priceEntries (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {tgt : β → ℝ} {linked : β → ℕ → ℝ} {row : β → List ℝ}
     (ht : Measurable tgt) (hl : ∀ j, Measurable fun x => linked x j) (hr : Measurable row) :
@@ -1981,15 +1994,8 @@ private theorem measurable_priceEntries (cfg : AlgConfig H R ℝ) (p : DerivedPa
   refine measurable_option_map ?_ (measurable_list_getElem?_const hr j)
   let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
   let d := breakPriceShare cfg p
-  have hb : Measurable fun x : β × ℝ => missPriceShare cfg p (tgt x.1) L := by
-    have hlate : Measurable fun x : β × ℝ => max 0 (L - tgt x.1) :=
-      measurable_const.max (measurable_const.sub (ht.comp measurable_fst))
-    unfold missPriceShare
-    dsimp only
-    split
-    · exact measurable_const.max (measurable_const.sub ((measurable_const.add
-        (measurable_const.mul (hlate.mul hlate))).div measurable_const))
-    · exact measurable_const
+  have hb : Measurable fun x : β × ℝ => missPriceShare cfg p (tgt x.1) L :=
+    measurable_missShare cfg p L (ht.comp measurable_fst)
   have ha := hl j
   change Measurable fun x : β × ℝ =>
     entryFactor (missPriceShare cfg p (tgt x.1) L) d x.2 (linked x.1 j)
@@ -2803,6 +2809,22 @@ theorem measurable_timerTests [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     bin (measurable_timerCommands cfg p).1, hs, fun j => ?_⟩
   exact (measurable_cond' (measurable_coldSyncBlocked cfg p r he hd)
     (measurable_const (a := (1 : ℝ))) (measurable_projectedDelivery none cfg p r he hd j)).div hs
+
+/-- The sender knows both the forecast charge and the value of a missed
+block at each tested deadline before observing any new receipts. -/
+theorem measurable_timerEntry [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) (j : ℕ) :
+    Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      (speakerMissFactor cfg p x.2.edges x.2.lastTarget r (decisionStats p x.1 x.2 r)).getD j s1) ∧
+    Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      missPriceShare cfg p x.2.lastTarget (gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j)) := by
+  have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
+  have ht : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
+  have hrows := (measurable_windowForecast cfg p he ht measurable_decisionHistory).1
+  exact ⟨measurable_list_getD' (hrows r) measurable_const measurable_const,
+    measurable_missShare cfg p _ ht⟩
 
 /-- Both costs and the exposure to new breaks can be computed from the same two retained
 states. Neither side has advance notice of delivery or a switch. -/
