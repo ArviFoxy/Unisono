@@ -2213,6 +2213,62 @@ a policy can still choose to skip the most expensive frames. The
 finite `FullTiming` report separately asks about covering every source
 frame on a sampled path. That restriction never enters the theorem.
 
+### Device request lead
+
+The receiver has to decide when the device asks for a block. That
+usually brings the delivery deadline forward. A delayed callback can
+give the receiver more time. Charging the full nominal lead on every
+frame would overstate the unavoidable cost.
+
+For each speaker with nominal lead L and output block size O, reserve
+0 ≤ e < L and choose a host pause allowance y strictly between zero and
+exp(−κ)(L − e). Let N be `firstLateLimit` evaluated at the remaining
+lead L − e and allowance y. The [callback bound](../lean/Unisono/Bellman/FirstLate.lean)
+limits the expected rate of blocks requested at most exp(−κ)e seconds
+before their first output, including blocks requested after that output.
+
+The [assignment proof](../lean/Unisono/Bellman/RequestLead.lean) charges
+each lost lead credit to the last callback starting before the desired
+deadline. That callback must itself be exposed. Its interval can cover
+at most G = B + 1 + O exp(κ)/exp(−κ) source frames, allowing for capture
+block rounding. This holds even when the controller uses delays to
+choose which frames to skip. No independence between callbacks and
+network delays is required.
+
+Let ℓ be exp(−κ)e clipped to (Z − z)/(a p), or zero if a = 0.
+Compute the forward mean bound m from the preceding section using the
+remaining budget Z − z − a p ℓ. A local speaker has m = 0.
+The shared `leadRate` kernel gives the following per-speaker lower rate.
+
+```text
+max(0, J + (s − D) a p max(0, ℓ + m − P) − a p ℓ G N).
+```
+
+Only the lead credit is at risk on an exposed callback. Capture and
+propagation still apply. Early startup and horizon edges have an
+integrable charge whose contribution per second vanishes.
+
+`deviceFloor` takes the supremum of the speaker mean over feasible
+allocations. The evaluator tries e = L i/(pairs + 1) for i from zero
+through `--cdf-pairs`, splitting the remaining time between host and
+FIFO delays. Every feasible allocation is a witness. None affects
+the controller.
+
+`deviceFloor_le_liminf_root` bounds the lower limit of the optimized
+prefix rates under the full prior at **every** clipping threshold.
+This permits a deduction on the same horizons that realize the largest
+accumulated losses. For each threshold, `deviceFloor_add_allLosses_le`
+and `allLosses_le_timing` give
+
+```text
+deviceFloor + limsupₙ [initialLossₙ + Σⱼ (senderLossₙⱼ + betweenLossₙⱼ)
+                        + clippingExcessₙ] ≤ controller cost ≤ U.
+```
+
+The sum is over all handovers before taking the limit. The floor is
+deducted once. This coarse finiteness bound does not establish a small
+receiver loss or positive expected savings over silence.
+
 ### Tracking on long forward paths
 
 Even when a = 0, arriving too late to follow the target can be
@@ -2272,10 +2328,10 @@ and the numerical tail approximation.
 Local speakers and zero tracking or miss price contribute zero.
 `lateTrackingLower_le_rootLimit` proves the mean rate is a lower bound
 under the full law. The evaluator takes F to be the maximum of the
-receiver, handover, transit and two tracking comparisons because their
+receiver, handover, transit, device lead and two tracking comparisons because their
 charges can overlap.
 The [timing comparison](#pricing-the-playback-guard) takes the
-smaller of two upper rates for U. Lean proves the additive gap is at
+minimum of the analytic upper rates for U. Lean proves the additive gap is at
 most U − F under `unifiedMeasure`. The printed ratios use Float
 arithmetic. There is no simulated oracle cost.
 

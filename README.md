@@ -753,7 +753,11 @@ floor](docs/theorems.md#capture-and-tracking), [clipping terms](docs/theorems.md
 and [playback timing charges](docs/theorems.md#pricing-the-playback-guard).
 The [capture and transit line](docs/theorems.md#capture-and-network-transit)
 prices forward propagation to remote speakers. It shares the miss budget
-with the wait for a complete source block. The [late tracking line](docs/theorems.md#tracking-on-long-forward-paths)
+with the wait for a complete source block. The [device lead lines](docs/theorems.md#device-request-lead)
+also account for the time between a device asking for a block and playing
+it. They deduct the credit that late requests can erase. This lower bound
+applies on the same horizons as the accumulated Bellman losses.
+The [late tracking line](docs/theorems.md#tracking-on-long-forward-paths)
 charges long paths where even the earliest playback would overshoot
 a low target. This works even with zero latency weight. The
 `Bellman tracking price layers` row shows how much of the miss budget
@@ -761,7 +765,7 @@ can be charged at shorter delays. It compares the mean fraction of the
 budget forced by propagation with the probability bound for reaching
 the full price. The number of increments is `--cdf-pairs` plus one.
 
-Both comparisons let the policy skip its most expensive frames.
+These comparisons let the policy skip its most expensive frames.
 Their charges can overlap, so the evaluator takes the larger lower
 bound. Add `--static-runs N` to sample the forward delay with and
 without the same cap and count how often it reaches the full tracking

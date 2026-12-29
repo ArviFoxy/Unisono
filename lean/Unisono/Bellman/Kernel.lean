@@ -1284,6 +1284,43 @@ def firstLateLimit (rate lead : K) (block : Nat) (pause : K) : K :=
   let physical := firstLateRates rate lead block pause
   sMin blocks (sAdd physical.1 physical.2)
 
+/-- Maximum number of source frames whose last required handover
+can fall between two consecutive callback starts, after any fixed
+translation. Capture groups can straddle an endpoint. -/
+def leadExposure (capture output : Nat) : K :=
+  let ratio := sDiv (sExp maxClockLogRateK) (sExp (sNeg maxClockLogRateK))
+  sAdd (AlgScalar.ofNat (capture + 1)) (sMul (AlgScalar.ofNat output) ratio)
+
+/-- Reserve e seconds of the device lead. Convert to true time at
+the fastest clock, capped by what an omitted crossing can pay. -/
+def leadCredit (rate u : K) (c : EvalWeights K) (z e : K) : K :=
+  sMin (transitRoom rate u c z true) (sMul (sExp (sNeg maxClockLogRateK)) e)
+
+/-- A request that eats into the reserve can forfeit the lead
+credit on every exposed frame, even on paths with unusually long
+propagation. The capture and forward parts are still payable. -/
+def leadDebit (rate u : K) (c : EvalWeights K) (capture output : Nat)
+    (z lead e pause : K) : K :=
+  let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
+  let loss := sMul unit (leadCredit rate u c z e)
+  sMul (sMul loss (leadExposure capture output))
+    (firstLateLimit rate (sSub lead e) output pause)
+
+/-- Charge capture, propagation and device lead jointly. Use only
+the residual omission budget to clip the propagation distribution.
+The reserve e and host allowance pause are analysis variables. -/
+def leadRate (rate u : K) (c : EvalWeights K) (capture la output : Nat)
+    (z lead e pause pi : K) (pairs : Nat) (remote : Bool) : K :=
+  let unit := sMul c.latency (sDiv (sExp (sNeg maxClockLogRateK)) rate)
+  let l := leadCredit rate u c z e
+  let room := transitRoom rate u c (sAdd z (sMul unit l)) remote
+  let mean := sAdd l (forwardMeanLower pi room pairs)
+  let extra := sMax s0 (sSub mean (sDiv (sExp maxClockLogRateK) rate))
+  let count := sSub (sMul (sExp (sNeg maxClockLogRateK)) rate) (captureDeficit rate u)
+  let base := captureNet rate u c.latency capture la z
+  let gross := sAdd base (sMul count (sMul unit extra))
+  sMax s0 (sSub gross (leadDebit rate u c capture output z lead e pause))
+
 /-- Only the missed-frame credit on issued plays. -/
 def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
   sMul (sMul m (AlgScalar.ofNat block)) (firstLateLimit rate lead block pause)

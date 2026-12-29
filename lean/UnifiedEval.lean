@@ -6398,6 +6398,23 @@ private def testComparison (check : Bool → String → IO Unit) (close : Float 
     close (captureCap 0 c) (2 * c.missed / 3) &&
     captureRate 1 0 c 1 1 (captureCap 0 c) == 0 && captureRate 1 0 free 4 1 0 == 0)
     "miss and break credit, including free omissions and one-frame handover"
+  -- One-frame capture and local output isolate the device lead. The
+  -- failure case leaves negligible time for FIFO jitter.
+  let clock := Float.exp (-maxClockLogRateK)
+  let turns := 32 * clock - (32 * period - 32 * clock)
+  let unit := c.latency * (clock / 32)
+  let exposure := 2 + 4 * period / clock
+  let cost := turns * unit * (clock/2 - period/32)
+  let charge := unit * (clock/2) * exposure * firstLateLimit 32 (1/2) 4 (clock/8)
+  let quote (e a : Float) := leadRate 32 0 c 1 1 4 0 1 e a (Float.acos (-1)) 1 false
+  check (close (leadExposure 1 4) exposure &&
+    close (leadCredit 32 0 c 0 (1/2)) (clock/2) &&
+    leadCredit 32 0 c (captureCap 0 c) (1/2) == 0 &&
+    leadCredit 32 0 free 0 (1/2) == 0 &&
+    close (quote (1/2) (clock/8)) (cost-charge) && 0 < charge && charge < cost &&
+    quote 0 (clock/8) == 0 && quote (1/2) (clock/8) < cost &&
+    quote (1/2) (clock * (1/2 - 1/32^6)) == 0)
+    "device deadlines require omission room and a debit for late callbacks"
   check (close targetMean (median * Float.exp (spread^2 / 2)) &&
     close targetSecond (median^2 * Float.exp (2 * spread^2)) &&
     close (targetCenteredSq 1) (1 - 2 * targetMean + targetSecond) &&
@@ -8627,6 +8644,43 @@ private def captureOffer (rate latency : Float) (block la : Nat) (limit deficit 
 private def fmtCharge (x : Float) (digits : Nat) : String :=
   if x == 0 then "0" else fmtTail x digits
 
+private def pauseSplit (rate lead : Float) (block : Nat) : Float :=
+  Float.exp (-(maxClockLogRateK : Float)) * min (lead / 2) (block.toFloat / rate)
+
+/-- Search only over allocations of the known hardware lead in the
+lower bound. No simulated arrival or receiver action enters this search. -/
+private def reportLead (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Nat) (label : String)
+    (c : EvalWeights Float) (z pi : Float) (pairs : Nat) : IO Float := do
+  let rate := cfg.rate
+  let slow := Float.exp (-(maxClockLogRateK : Float))
+  let mut total := 0.0
+  for r in List.finRange R do
+    let block := cfg.outBlock r
+    let lead := cfg.speakerLead r
+    let remote := cfg.host r != cfg.sender
+    let mut best := (0.0,0.0,0.0)
+    for i in [:pairs+1] do
+      let e := lead * i.toFloat / (pairs+1).toFloat
+      let pause := pauseSplit rate (lead-e) block
+      if !(0 ≤ e && e < lead && 0 < pause && pause < slow * (lead-e)) then continue
+      let value := leadRate rate u c cfg.capBlock la block z lead e pause pi pairs remote
+      unless value.isFinite && 0 ≤ value && value ≤ playbackRateCap c.missed rate do
+        throw (IO.userError s!"Invalid device lead bound for {label} speaker {r.val}")
+      if best.2.2 == 0 || best.1 < value then best := (value,e,pause)
+    let (value,e,pause) := best
+    unless 0 < pause do throw (IO.userError "Device lead too small to price at Float precision")
+    let credit := leadCredit rate u c z e
+    let debit := leadDebit rate u c cfg.capBlock block z lead e pause
+    let late := firstLateLimit rate (lead-e) block pause
+    unless credit.isFinite && 0 ≤ credit && credit ≤ slow * e && debit.isFinite && 0 ≤ debit do
+      throw (IO.userError "Invalid allowance for late callback requests")
+    total := total + value
+    IO.println (s!"{label} Bellman device lead r{r.val} reserve ms {fmtF (1000*e) 9} " ++
+      s!"credit ms {fmtF (1000*credit) 9} pause ms {fmtF (1000*pause) 9} " ++
+      s!"exposed frames {fmtF (leadExposure cfg.capBlock block) 6} " ++
+      s!"late blocks/s {fmtF late 9} debit/s {fmtCharge debit 9} floor/s {fmtCharge value 12}")
+  return total / R.toFloat
+
 /-- Return both the arrival floor and the propagation cap used to
 compare its clipped mean with independent samples of the same law. -/
 private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Nat) (label : String)
@@ -8661,6 +8715,9 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"remote clipped mean lower ms {fmtCharge (1000*mean) 9}, " ++
     s!"smaller direction ms {fmtCharge (1000*smaller) 9}, " ++
     s!"increment {fmtCharge (max 0 (transit-lower)) 12} /s, overlaps other floors")
+  let device ← reportLead cfg u la label c z pi pairs
+  IO.println (s!"{label} Bellman capture, transit and device lead lower bound (Float) " ++
+    s!"{fmtCharge device 12} /s, increment {fmtCharge (max 0 (device-transit)) 12} /s, overlaps other floors")
   let d := lateTrackingDelay rate u c
   unless d.isFinite do throw (IO.userError "Tracking allowance overflows Float at these weights")
   let mass := if d > 0 then longRttMass pi (d+d) pairs / 2 else 0
@@ -8678,7 +8735,7 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"first threshold ms {fmtCharge (1000*first) 9}, full threshold ms {fmtCharge (1000*d) 9}, " ++
     s!"cap fraction lower {fmtCharge fraction 12}, full threshold alone {fmtCharge mass 12}")
   let captureOnly := lower
-  let lower := max (max lower transit) late
+  let lower := max (max (max lower transit) device) late
   if c.tracking == 0 || c.latency == 0 || limit == 0 then return (lower,room)
   -- Balance the fourth-moment penalty and the price of omissions.
   -- The tangent trades one unit of capture price for tracking relief.
@@ -8706,9 +8763,6 @@ private def reportCapture (cfg : AlgConfig (Fin H) R Float) (u : Float) (la : Na
     s!"quartic scale {fmtF (1e3*w) 6} ms, residual latency weight {fmtF residual 8}, " ++
     s!"cap {fmtCharge (cut+reserve) 14} per crossing, overlaps other floors")
   return (max lower joint,room)
-
-private def pauseSplit (rate lead : Float) (block : Nat) : Float :=
-  Float.exp (-(maxClockLogRateK : Float)) * min (lead / 2) (block.toFloat / rate)
 
 private def startDepth (c : EvalWeights Float) (block : Nat) : Nat :=
   if 0 < c.missed && (c.discontinuities/c.missed).isFinite then

@@ -2446,6 +2446,32 @@ theorem twice_silence_le_upper (hR : 0 < R) (x : ℝ) :
         ((le_max_left ..).trans (refreshSlot_bounds dep c (kn := kn)).1)) (le_add_right h)))
 
 include hk hpa in
+private theorem controller_le_analytic (hR : 0 < R) {x : ℝ} (hx : 0 < x) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x)
+        (min U (min refresh (starts pause)))) := by
+  simp only [ENNReal.ofReal_min]
+  exact le_min (controller_le_coarseRate dep la c hk hx)
+    (le_min (controller_le_timingRate dep la c hk pairs hR)
+      (le_min (controller_le_refreshTimingRate dep la c hk pairs hR)
+        (controller_le_startTimingRate dep la c hk pairs hpa hR)))
+
+include hpa in
+/-- A coarse finiteness bound for all decisions at any clipping
+threshold. This is the same analytic upper rate as in the evaluator.
+The physical floor is deducted once from the sum, never once per
+handover. No small estimation or service error is assumed. -/
+theorem allLosses_le_timing (clip : ℝ≥0) (hR : 0 < R) {x z : ℝ} (hx : 0 < x)
+    (hz : z ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound C)) :
+    limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
+      ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x)
+        (min U (min refresh (starts pause)))) - deviceFloor dep la c kn.speedBound z pairs := by
+  have h := (deviceFloor_add_allLosses_le dep la c hk clip hR hz pairs).trans
+    (controller_le_analytic dep la c hk pairs hpa hR hx)
+  exact ENNReal.le_sub_of_add_le_left
+    (ne_top_of_le_ne_top ENNReal.ofReal_ne_top ((le_add_right le_rfl).trans h)) h
+
+include hk hpa in
 /-- Combine accepted outputs, proposed commands and restart decisions
 with the coarse replay, timing and callback rates. The analytic rates ensure finiteness. An
 improvement over silence requires estimating the joint expectation. -/
@@ -2464,13 +2490,9 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
             (min (⨅ n, predictedCost dep la c hk pairs pause n)
               (⨅ n, probeCost dep la c hk pairs pause n)))) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
-  simp only [ENNReal.ofReal_min]
   exact tsub_le_tsub (le_min (le_min (controller_le_jointRate dep la c hk)
     (entryRate_bounds dep la c hk).1)
-    (le_min (le_min (controller_le_coarseRate dep la c hk hx)
-      (le_min (controller_le_timingRate dep la c hk pairs hR)
-        (le_min (controller_le_refreshTimingRate dep la c hk pairs hR)
-          (controller_le_startTimingRate dep la c hk pairs hpa hR))))
+    (le_min (controller_le_analytic dep la c hk pairs hpa hR hx)
       (le_min (controller_le_coverageRate dep la c hk pairs hR)
         (le_min (le_iInf (controller_le_predictedCost dep la c hk pairs hpa hR))
           (le_iInf (controller_le_probeCost dep la c hk pairs hpa hR))))))

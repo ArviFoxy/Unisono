@@ -103,23 +103,33 @@ theorem measurable_closed (b : ℕ) : MeasurableSet (closed dep r b) :=
   measurableSet_le ((unifiedWorld_measurableWorld dep).out r (b*B))
     ((unifiedWorld_measurableWorld dep).asked r b)
 
+/-- The first output is less than the reserved lead after the
+actual request, or the request is already too late. The equality
+case is included so the same comparison covers missed deadlines. -/
+def exposed (e : ℝ) (b : ℕ) : Set (UnifiedSpace H R) :=
+  {p | (device p).out (b*B) ≤ (device p).asked b + slow * e}
+
+theorem measurable_exposed (e : ℝ) (b : ℕ) : MeasurableSet (exposed dep r e b) :=
+  measurableSet_le ((unifiedWorld_measurableWorld dep).out r (b*B))
+    (((unifiedWorld_measurableWorld dep).asked r b).add_const _)
+
 private def spill (δ : ℝ) (b : ℕ) : Set (UnifiedSpace H R) :=
   {p | request dep r p b + δ < pre dep r p b}
 
-private def work (δ : ℝ) (b : ℕ) : Set (UnifiedSpace H R) :=
-  closed dep r b \ toMeasurable unifiedMeasure (spill dep r δ b)
+private def work (e δ : ℝ) (b : ℕ) : Set (UnifiedSpace H R) :=
+  exposed dep r e b \ toMeasurable unifiedMeasure (spill dep r δ b)
 
-private theorem measurable_work (δ : ℝ) (b : ℕ) : MeasurableSet (work dep r δ b) :=
-  (measurable_closed dep r b).diff (measurableSet_toMeasurable _ _)
+private theorem measurable_work (e δ : ℝ) (b : ℕ) : MeasurableSet (work dep r e δ b) :=
+  (measurable_exposed dep r e b).diff (measurableSet_toMeasurable _ _)
 
-private theorem busy {p : UnifiedSpace H R} {δ : ℝ} {b : ℕ} (h : p ∈ work dep r δ b) :
-    slow * dep.speakerLead r - δ ≤ backlog (host dep r p) (request dep r p b + δ) := by
+private theorem busy {e : ℝ} {p : UnifiedSpace H R} {δ : ℝ} {b : ℕ} (h : p ∈ work dep r e δ b) :
+    slow * (dep.speakerLead r - e) - δ ≤ backlog (host dep r p) (request dep r p b + δ) := by
   have hp : pre dep r p b ≤ request dep r p b + δ :=
     not_lt.mp fun he => h.2 (subset_toMeasurable unifiedMeasure (spill dep r δ b) he)
   have hm : (device p).asked b ≤ request dep r p b + δ +
       backlog (host dep r p) (request dep r p b + δ) :=
     handledAt_mono (switchedCox_tame ..) (switchedCox_monotone ..) hp
-  have hc : (device p).out (b*B) ≤ (device p).asked b := h.1
+  have hc : (device p).out (b*B) ≤ (device p).asked b + slow * e := h.1
   linarith only [lead dep r p b,hc,hm]
 
 private def tail (δ : ℝ) :=
@@ -137,18 +147,18 @@ private theorem spill_bound {δ : ℝ} (hδ : 0 < δ) (b : ℕ) :
     (fun j k θ ω₁ ω₂ h => clocks dep r j (fun _ _ => rfl)
       (fun i hi => h i (by cases i <;> simp [isClockDevDynCoord] at hi ⊢))) b
 
-private theorem count_work {a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
-    (hs : δ = slow * dep.speakerLead r - a) (K : ℕ) :
+private theorem count_work {e a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
+    (hs : δ = slow * (dep.speakerLead r - e) - a) (K : ℕ) :
     let s := min a gap
-    (∑ b ∈ range K, unifiedMeasure (work dep r δ b)) ≤
+    (∑ b ∈ range K, unifiedMeasure (work dep r e δ b)) ≤
       (∫⁻ p, ENNReal.ofReal (min (K : ℝ) (initial dep r p / s)) ∂unifiedMeasure) +
       ENNReal.ofReal (fpHostPausedLoad * (fast * ((K : ℝ) * D) + δ + s) / s) := by
   intro s
-  let f b := (work dep r δ b).indicator (1 : UnifiedSpace H R → ℝ≥0∞)
+  let f b := (work dep r e δ b).indicator (1 : UnifiedSpace H R → ℝ≥0∞)
   have hf (b : ℕ) : Measurable (f b) :=
-    measurable_const.indicator (measurable_work dep r δ b)
-  have he (b : ℕ) : unifiedMeasure (work dep r δ b) = ∫⁻ p, f b p ∂unifiedMeasure :=
-    (lintegral_indicator_one (measurable_work dep r δ b)).symm
+    measurable_const.indicator (measurable_work dep r e δ b)
+  have he (b : ℕ) : unifiedMeasure (work dep r e δ b) = ∫⁻ p, f b p ∂unifiedMeasure :=
+    (lintegral_indicator_one (measurable_work dep r e δ b)).symm
   rw [sum_congr rfl (fun b _ => he b),← lintegral_finsetSum _ (fun b _ => hf b)]
   refine le_trans ?_ (unified_hostPaused_busy_blocks_lintegral_le (dep.host r)
     («D» := D) (tBase := request dep r)
@@ -158,9 +168,10 @@ private theorem count_work {a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
   refine lintegral_mono fun p => ?_
   rw [card_filter,Nat.cast_sum]
   refine sum_le_sum fun b _ => ?_
-  by_cases hw : p ∈ work dep r δ b
+  by_cases hw : p ∈ work dep r e δ b
   · have hb : a ≤ backlog (host dep r p) (request dep r p b + δ) := by
-      simpa only [hs,sub_sub_cancel] using busy dep r hw
+      have h := busy dep r hw
+      linarith only [hs,h]
     unfold host at hb
     rw [show f b p = 1 from Set.indicator_of_mem hw _,ite_eq_left hb,Nat.cast_one]
   · rw [show f b p = 0 from Set.indicator_of_notMem hw _]
@@ -225,20 +236,20 @@ private theorem tail_nonneg {δ : ℝ} (hδ : 0 < δ) : 0 ≤ tail dep r δ := b
   unfold tail
   positivity
 
-private theorem count_closed {a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
-    (hs : δ = slow * dep.speakerLead r - a) (t : Time) :
+private theorem count_exposed {e a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
+    (hs : δ = slow * (dep.speakerLead r - e) - a) (t : Time) :
     let s := min a gap
     let K := horizon dep r t
-    (∑ b ∈ range K, unifiedMeasure (closed dep r b)) ≤ startup dep r s t +
+    (∑ b ∈ range K, unifiedMeasure (exposed dep r e b)) ≤ startup dep r s t +
       ENNReal.ofReal ((K : ℝ)*tail dep r δ) +
       ENNReal.ofReal ((K : ℝ)*(fpHostPausedLoad * (fast * D) / s) +
         fpHostPausedLoad * (δ + s) / s) := by
   intro s K
-  have hc (b : ℕ) : unifiedMeasure (closed dep r b) ≤
-      ENNReal.ofReal (tail dep r δ) + unifiedMeasure (work dep r δ b) := by
+  have hc (b : ℕ) : unifiedMeasure (exposed dep r e b) ≤
+      ENNReal.ofReal (tail dep r δ) + unifiedMeasure (work dep r e δ b) := by
     let S := toMeasurable unifiedMeasure (spill dep r δ b)
-    rw [← measure_inter_add_sdiff (closed dep r b) (measurableSet_toMeasurable _ (spill dep r δ b))]
-    refine add_le_add ((measure_mono (Set.inter_subset_right (s := closed dep r b)
+    rw [← measure_inter_add_sdiff (exposed dep r e b) (measurableSet_toMeasurable _ (spill dep r δ b))]
+    refine add_le_add ((measure_mono (Set.inter_subset_right (s := exposed dep r e b)
       (t := S))).trans ?_) le_rfl
     unfold S
     rw [measure_toMeasurable]
@@ -255,35 +266,45 @@ private theorem count_closed {a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
 /-- The nominal device rate is always available as a ceiling. This
 matters for very short lead times, where the moment bound can exceed it. -/
 def limit (a : ℝ) :=
-  let prices := firstLateRates dep.rate (dep.speakerLead r) B a
-  min tick (prices.1 + prices.2)
+  firstLateLimit dep.rate (dep.speakerLead r) B a
 
 omit [DecidableEq H] [TimingSupport pop] in
-private theorem limit_eq (a : ℝ) :
+private theorem firstLate_eq (l a : ℝ) :
     let s := min a gap
-    limit dep r a = min tick (tick * tail dep r (slow * dep.speakerLead r - a) +
+    firstLateLimit dep.rate l B a = min tick (tick * tail dep r (slow * l - a) +
       tick * (fpHostPausedLoad * (fast * D) / s)) := by
   intro s
   have three : (AlgScalar.ofNat 3 : ℝ) = 3 := by
     change ((3 : ℕ) : ℝ) = 3
     norm_num
-  unfold limit firstLateRates
+  unfold firstLateLimit firstLateRates
   rw [maxClockLogRateK_eq,three]
-  let δ := slow * dep.speakerLead r - a
+  let δ := slow * l - a
   change min tick (tick * (fpDevCbJitterPow4Mean / (δ*δ*(δ*δ)) +
     fpDevCbJitterPow4Mean / (3 * gap * (δ*δ*δ))) + tick * (fpHostPausedLoad * (fast * D) / s)) = _
   rw [show δ*δ*(δ*δ) = δ^4 by ring,show δ*δ*δ = δ^3 by ring]
   rfl
 
-/-- Full-prior count per second of blocks missing their first deadline.
-The split is an analysis variable in seconds, independent of the policy. -/
-theorem closed_rate {a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * dep.speakerLead r)) :
-    longRun (fun t => ∑ b ∈ range (horizon dep r t), unifiedMeasure (closed dep r b)) ≤
-      ENNReal.ofReal (limit dep r a) := by
-  let δ := slow * dep.speakerLead r - a
+omit [DecidableEq H] in
+theorem firstLate_nonneg {l a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * l)) :
+    0 ≤ firstLateLimit dep.rate l B a := by
+  rw [firstLate_eq]
+  have hB := dep.devBlockSize_pos (some (dep.device r))
+  have ht := tail_nonneg dep r (sub_pos.mpr ha.2)
+  have h := fpHostPausedLoad_nonneg (p := pop)
+  have hh := ha.1
+  have hz := dep.rate_pos
+  positivity
+
+/-- Rate of requests that use up any of a reserved portion of
+the nominal lead. No independence of requests and frames is needed. -/
+theorem exposed_rate {e a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * (dep.speakerLead r - e))) :
+    longRun (fun t => ∑ b ∈ range (horizon dep r t), unifiedMeasure (exposed dep r e b)) ≤
+      ENNReal.ofReal (firstLateLimit dep.rate (dep.speakerLead r - e) B a) := by
+  let δ := slow * (dep.speakerLead r - e) - a
   let s := min a gap
   have hδ : 0 < δ := sub_pos.mpr ha.2
-  rw [limit_eq,ENNReal.ofReal_min]
+  rw [firstLate_eq,ENNReal.ofReal_min]
   refine le_min ?_ ?_
   · have h := affine dep r zero_le_one 0
     simp only [mul_one,add_zero,ENNReal.ofReal_natCast] at h
@@ -291,7 +312,7 @@ theorem closed_rate {a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * dep.speakerLead r)) 
     refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
     simpa only [sum_const,card_range,nsmul_eq_mul,mul_one] using
       (sum_le_sum (s := range (horizon dep r t)) (g := fun _ => (1 : ℝ≥0∞))
-        fun b _ => (show unifiedMeasure (closed dep r b) ≤ 1 from prob_le_one))
+        fun b _ => (show unifiedMeasure (exposed dep r e b) ≤ 1 from prob_le_one))
   have hs : 0 < s := lt_min ha.1 (mul_pos (div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos _))
     dep.rate_pos) (Real.exp_pos _))
   have hw : 0 ≤ fpHostPausedLoad * (fast * D) / s :=
@@ -307,7 +328,17 @@ theorem closed_rate {a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * dep.speakerLead r)) 
     (add_le_add ((longRun_add_le (startup dep r s) _).trans
       ((add_le_add (startup_zero dep r s).le hc).trans_eq (zero_add _))) hp))
   exact limsup_le_limsup (Eventually.of_forall fun t =>
-    ENNReal.div_le_div_right (count_closed dep r ha.1 hδ rfl t) _)
+    ENNReal.div_le_div_right (count_exposed dep r (e := e) ha.1 hδ rfl t) _)
+
+/-- Full-prior count per second of blocks missing their first deadline.
+The split is an analysis variable in seconds, independent of the policy. -/
+theorem closed_rate {a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * dep.speakerLead r)) :
+    longRun (fun t => ∑ b ∈ range (horizon dep r t), unifiedMeasure (closed dep r b)) ≤
+      ENNReal.ofReal (limit dep r a) := by
+  have eq (b : ℕ) : exposed dep r 0 b = closed dep r b := by
+    simp only [exposed,closed,mul_zero,add_zero]
+  have h := exposed_rate dep r (e := 0) (a := a) (by rwa [sub_zero])
+  simpa only [eq,sub_zero,limit] using h
 
 end Deadline
 
@@ -494,13 +525,7 @@ omit [Fintype H] [DecidableEq H] in
 theorem Deadline.limit_nonneg {a : ℝ}
     (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
     0 ≤ Deadline.limit dep r a := by
-  rw [Deadline.limit_eq]
-  have hB := dep.devBlockSize_pos (some (dep.device r))
-  have ht := Deadline.tail_nonneg dep r (sub_pos.mpr ha.2)
-  have h := fpHostPausedLoad_nonneg (p := pop)
-  have hh := ha.1
-  have hz := dep.rate_pos
-  positivity
+  exact Deadline.firstLate_nonneg dep r ha
 
 omit [Fintype H] [DecidableEq H] in
 private theorem limit_bounds {a : ℝ}

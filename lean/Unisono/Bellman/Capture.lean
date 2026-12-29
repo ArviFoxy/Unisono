@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Overflow
 public import Unisono.Bellman.Forward
+public import Unisono.Bellman.RequestLead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -66,33 +67,36 @@ open Bellman (forwardDelay forwardDelay_nonneg)
 
 /-- The first delivery pass includes the full forward propagation
 delay. Local playback has zero transit. -/
-theorem transit_le_usable (t T : Time) :
-    min T (t + forwardDelay dep p (dep.host r)) ≤ usableAt dep p r t T := by
+theorem transit_le_ready (t T : Time) :
+    min T (t + forwardDelay dep p (dep.host r)) ≤ readyAt dep p r t T := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let i := dep.sender
   let j := dep.host r
-  have h : min T (t + forwardDelay dep p (dep.host r)) ≤ readyAt dep p r t T := by
-    by_cases hr : dep.host r = dep.sender
-    · rw [readyAt, ite_eq_left hr, hr]
-      simpa only [forwardDelay, baseRtt_self, mul_zero, add_zero] using (min_le_right T t)
-    refine le_trans ?_ (readyPass_le dep p r hr t T 0)
-    refine min_le_min le_rfl (le_trans ?_ (le_max_left ..))
-    refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (hostPaused θ ω j) _))
-    refine le_trans ?_ (reach_ge θ ω i j _ _ _ _)
-    refine add_le_add ?_ le_rfl
-    have hw (x : ℝ) : x ≤ beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x := by
-      simp only [beaconRelease]
-      split
-      · exact le_add_of_nonneg_right (beaconWait_nonneg ..)
-      exact le_rfl
-    refine le_trans ?_ (hw _)
-    refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (macHolPaused θ ω i j) _))
-    refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (outage θ ω i j) _))
-    refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (linkPaused θ ω i j) _))
-    exact le_trans (le_add_of_nonneg_right (backlog_nonneg (hostPaused θ ω i) t))
-      (le_add_of_nonneg_right (le_min (backlog_nonneg (stormLoss θ ω i j) _)
-        (le_trans (backlog_nonneg (mediumStorm θ ω i) _) (le_max_left ..))))
+  by_cases hr : dep.host r = dep.sender
+  · rw [readyAt, ite_eq_left hr, hr]
+    simpa only [forwardDelay, baseRtt_self, mul_zero, add_zero] using (min_le_right T t)
+  refine le_trans ?_ (readyPass_le dep p r hr t T 0)
+  refine min_le_min le_rfl (le_trans ?_ (le_max_left ..))
+  refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (hostPaused θ ω j) _))
+  refine le_trans ?_ (reach_ge θ ω i j _ _ _ _)
+  refine add_le_add ?_ le_rfl
+  have hw (x : ℝ) : x ≤ beaconRelease (linkRegime θ i j) (beaconWait θ ω i j) x := by
+    simp only [beaconRelease]
+    split
+    · exact le_add_of_nonneg_right (beaconWait_nonneg ..)
+    exact le_rfl
+  refine le_trans ?_ (hw _)
+  refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (macHolPaused θ ω i j) _))
+  refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (outage θ ω i j) _))
+  refine le_trans ?_ (le_add_of_nonneg_right (backlog_nonneg (linkPaused θ ω i j) _))
+  exact le_trans (le_add_of_nonneg_right (backlog_nonneg (hostPaused θ ω i) t))
+    (le_add_of_nonneg_right (le_min (backlog_nonneg (stormLoss θ ω i j) _)
+      (le_trans (backlog_nonneg (mediumStorm θ ω i) _) (le_max_left ..))))
+
+theorem transit_le_usable (t T : Time) :
+    min T (t + forwardDelay dep p (dep.host r)) ≤ usableAt dep p r t T := by
+  have h := transit_le_ready dep p r t T
   simp only [usableAt]
   split
   · exact le_min (min_le_left ..) (h.trans (le_max_left ..))
@@ -235,13 +239,12 @@ private theorem delay_ge {n : ℕ} {T d : ℝ} (hc : d ≤ forwardDelay dep p (d
   have hnm : n ≤ m := hn
   linarith only [elapsed dep p hnm, hw]
 
-private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
-    (hc : d ≤ forwardDelay dep p (dep.host r))
-    (ht : (n : ℝ) + la.val + B ≤ slow * (T-d)) :
+private theorem frame_of_delay {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
+    (hw' : ((captureLast B la.val n - n : ℕ) : ℝ) * short + d - long ≤
+      Arrival.delay dep p la r T n) :
     capturePrice dep.rate c.latency B la.val n + transitPrice dep c d ≤
       Arrival.framePrice dep p la r c T n := by
   let m := captureLast B la.val n
-  have hw' := delay_ge dep la p r hc ht
   have hp := (div_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
   have hs := (wait_add (mul_nonneg (Nat.cast_nonneg (m-n)) hp) hd
     (div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos).le).trans (max_le_max le_rfl hw')
@@ -253,25 +256,36 @@ private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
   exact (mul_nonneg c.latency.coe_nonneg (le_max_left ..)).trans
     (least_latency c.latency.coe_nonneg c.tracking.coe_nonneg)
 
+private theorem framePrice_ge {n : ℕ} {T d : ℝ} (hd : 0 ≤ d)
+    (hc : d ≤ forwardDelay dep p (dep.host r))
+    (ht : (n : ℝ) + la.val + B ≤ slow * (T-d)) :
+    capturePrice dep.rate c.latency B la.val n + transitPrice dep c d ≤
+      Arrival.framePrice dep p la r c T n := by
+  exact frame_of_delay dep la c p r hd (delay_ge dep la p r hc ht)
+
 local notation "blockBill" => captureBlockPrice dep.rate c.latency B la.val
 
 /-- Omit the last partial block and any lookahead or transit outside
 the horizon. Each complete block earns the same additional price per
 frame, with exactly that much added to the cap for omissions. -/
-private theorem transit_sum (T : ℝ) {z d : ℝ} (hz : 0 ≤ z) (hd : 0 ≤ d)
-    (hc : d ≤ forwardDelay dep p (dep.host r)) :
-    ((slow * (T-d) - (la.val + (B : ℝ))) / B - 1) *
-      (blockBill z + B * transitPrice dep c d) ≤
+private theorem transit_sum_with (T : ℝ) {z d e cost : ℝ} (hz : 0 ≤ z) (hd : 0 ≤ d)
+    (hearly : 0 ≤ e) (f : ℕ → ℝ) (hn : ∀ i, 0 ≤ f i)
+    (hbudget : ∑ n ∈ Arrival.captured dep p T, f n ≤ cost)
+    (hf : ∀ n : ℕ, (n : ℝ) + la.val + B ≤ slow * (T-e-d) →
+      capturePrice dep.rate c.latency B la.val n + transitPrice dep c d ≤
+        Arrival.framePrice dep p la r c T n + f n) :
+    ((slow * (T-e-d) - (la.val + (B : ℝ))) / B - 1) *
+      (blockBill z + B * transitPrice dep c d) - cost ≤
       ∑ n ∈ Arrival.captured dep p T, min (z + transitPrice dep c d)
         (Arrival.framePrice dep p la r c T n) := by
-  let x := (slow * (T-d) - (la.val + (B : ℝ))) / B
+  let x := (slow * (T-e-d) - (la.val + (B : ℝ))) / B
   let N := ⌊x⌋₊
   have hB := dep.devBlockSize_pos none
   have hBr : (0 : ℝ) < B := by exact_mod_cast hB
-  have en (n : ℕ) (hn : n < N*B) : (n : ℝ) < slow * (T-d) - (la.val + (B : ℝ)) := by
+  have en (n : ℕ) (hn : n < N*B) : (n : ℝ) < slow * (T-e-d) - (la.val + (B : ℝ)) := by
     have hN : 0 < ⌊x⌋₊ := (Nat.pos_of_mul_pos_right (Nat.zero_lt_of_lt hn))
     have hx := Nat.floor_le (Nat.floor_pos.mp hN |> zero_le_one.trans)
-    have hmul : ((N*B : ℕ) : ℝ) ≤ slow * (T-d) - (la.val + (B : ℝ)) := by
+    have hmul : ((N*B : ℕ) : ℝ) ≤ slow * (T-e-d) - (la.val + (B : ℝ)) := by
       rw [Nat.cast_mul]
       exact (le_div_iff₀ hBr).mp hx
     exact (Nat.cast_lt.mpr hn).trans_le hmul
@@ -280,29 +294,45 @@ private theorem transit_sum (T : ℝ) {z d : ℝ} (hz : 0 ≤ z) (hd : 0 ≤ d)
   have he : blockBill z + B * price = ∑ j ∈ range B,
       (min z (capturePrice dep.rate c.latency B la.val j) + price) := by
     rw [blockPrice_eq, sum_add_distrib, sum_const, card_range, nsmul_eq_mul]
-  rw [he]
+  rw [sub_le_iff_le_add]
+  refine le_trans ?_ (add_le_add le_rfl hbudget)
+  rw [← sum_add_distrib, he]
   refine le_trans (mul_le_mul_of_nonneg_right
     (show x-1 ≤ (N : ℝ) by linarith only [Nat.lt_floor_add_one x])
     (sum_nonneg fun j _ => add_nonneg (le_min hz (price_nonneg dep la c j)) hp)) ?_
-  let v := fun n => min (z+price) (Arrival.framePrice dep p la r c T n)
+  let v := fun n => min (z+price) (Arrival.framePrice dep p la r c T n) + f n
   refine le_trans (block_sum v _ B N ?_) ?_
   · intro i hi j hj
     have h := en _ (lt_of_lt_of_le (Nat.add_lt_add_left hj (i*B))
       (by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right _ hi))
-    refine le_min (add_le_add (min_le_left ..) le_rfl) (le_trans
+    unfold v
+    conv_rhs => rw [← min_add_add_right]
+    refine le_min ((add_le_add (min_le_left ..) le_rfl).trans (le_add_of_nonneg_right (hn _))) (le_trans
       (add_le_add ((min_le_right ..).trans ?_) le_rfl)
-      (framePrice_ge dep la c p r hd hc (n := i*B+j) (by linarith only [h])))
+      (hf (i*B+j) (by linarith only [h])))
     rw [price_eq, price_eq, last_periodic hB]
   · refine sum_le_sum_of_subset_of_nonneg ?_ ?_
     · intro n hn
       have h := capture_lt dep p
         ((en n (mem_range.mp hn)).trans_le (sub_le_self _ (by positivity)))
-      exact (Arrival.mem_captured dep p).mpr (h.trans_le (sub_le_self _ hd))
+      exact (Arrival.mem_captured dep p).mpr (h.trans_le ((sub_le_self _ hd).trans (sub_le_self _ hearly)))
     · intro n _ _
-      refine le_min (add_nonneg hz hp) (mul_nonneg ?_ (sub_nonneg.mpr
-        ((W).source.capture_strictMono (Nat.lt_succ_self n)).le))
+      refine add_nonneg (le_min (add_nonneg hz hp) (mul_nonneg ?_ (sub_nonneg.mpr
+        ((W).source.capture_strictMono (Nat.lt_succ_self n)).le))) (hn _)
       exact (mul_nonneg c.latency.coe_nonneg (le_max_left ..)).trans
         (least_latency c.latency.coe_nonneg c.tracking.coe_nonneg)
+
+private theorem transit_sum (T : ℝ) {z d : ℝ} (hz : 0 ≤ z) (hd : 0 ≤ d)
+    (hc : d ≤ forwardDelay dep p (dep.host r)) :
+    ((slow * (T-d) - (la.val + (B : ℝ))) / B - 1) *
+      (blockBill z + B * transitPrice dep c d) ≤
+      ∑ n ∈ Arrival.captured dep p T, min (z + transitPrice dep c d)
+        (Arrival.framePrice dep p la r c T n) := by
+  simpa only [sub_zero] using transit_sum_with dep la c p r T hz hd (le_refl 0)
+    (fun _ => 0) (fun _ => le_refl 0) (cost := 0) (by simp) (fun n ht => by
+      rw [sub_zero] at ht
+      rw [add_zero]
+      exact framePrice_ge dep la c p r hd hc ht)
 
 private theorem sum_ge (T : ℝ) {z : ℝ} (hz : 0 ≤ z) :
     ((slow * T - (la.val + (B : ℝ))) / B - 1) * blockBill z ≤
@@ -973,14 +1003,18 @@ private theorem transit_net_cap {z d : ℝ} (hu : u < 1) (hz : z ∈ Set.Icc (0 
     mul_le_mul_of_nonneg_left hf hq.1, mul_le_mul_of_nonneg_right hprice hp,
     mul_le_mul_of_nonneg_left hf c.missed.coe_nonneg]
 
-private theorem transit_net_ge {T z d : ℝ} (hT : 0 < T) (hu : u < 1)
+private theorem net_of_sum {T z d e cost : ℝ} (hT : 0 < T) (hu : u < 1)
     (hz : z ∈ Set.Icc (0 : ℝ) limit) (hd : 0 ≤ d) (hr : d ≤ room z true)
-    (hc : d ≤ forwardDelay dep p (dep.host r)) :
-    ENNReal.ofReal ((base z + count * transitPrice dep c d) * T -
-      transitBoundary dep la c u p z) ≤ Arrival.speakerFloor dep p la r c T u := by
+    (hearly : 0 ≤ e)
+    (h : ((slow * (T-e-d) - (la.val + (B : ℝ))) / B - 1) *
+      (blockBill z + B * transitPrice dep c d) - cost ≤
+      ∑ n ∈ Arrival.captured dep p T, min (z + transitPrice dep c d)
+        (Arrival.framePrice dep p la r c T n)) :
+    ENNReal.ofReal ((base z + count * transitPrice dep c d) * T - cost -
+      (transitBoundary dep la c u p z + slow * e * limit)) ≤
+      Arrival.speakerFloor dep p la r c T u := by
   have hq := transit_cap dep c u hz hr
-  refine le_trans (ENNReal.ofReal_le_ofReal ?_) (speaker_capped dep la c u p r hT hu hq
-    (transit_sum dep la c p r T hz.1 hd hc))
+  refine le_trans (ENNReal.ofReal_le_ofReal ?_) (speaker_capped dep la c u p r hT hu hq h)
   have hB : (0 : ℝ) < B := by exact_mod_cast dep.devBlockSize_pos none
   have hp := (mul_pos (Real.exp_pos (-maxClockLogRate)) dep.rate_pos).le
   have hb := block_bounds dep la c hz.1
@@ -992,12 +1026,24 @@ private theorem transit_net_ge {T z d : ℝ} (hT : 0 < T) (hu : u < 1)
     (add_nonneg hb.1 (transitPrice_nn dep c d)) (by have := hd.trans hr; positivity)
   have h2 := mul_le_mul_of_nonneg_right hq.2
     (show 0 ≤ 2 + (1-u) * (slow * lateStart dep p + 2) by positivity)
-  have he : ((slow * (T-d) - (la.val + (B : ℝ))) / B - 1) *
+  have he : ((slow * (T-e-d) - (la.val + (B : ℝ))) / B - 1) *
       (blockBill z + B * transitPrice dep c d) =
-      (slow * T - (slow * d + (la.val + (B : ℝ)) + B)) *
+      (slow * (T-e) - (slow * d + (la.val + (B : ℝ)) + B)) *
         (blockBill z / B + transitPrice dep c d) := by field_simp; ring
+  have h3 := mul_le_mul_of_nonneg_left
+    ((add_le_add hb.2 (le_refl (transitPrice dep c d))).trans hq.2)
+    (mul_nonneg hp hearly)
   rw [he, base_eq, transitBoundary]
-  linarith only [h1,h2]
+  linarith only [h1,h2,h3]
+
+private theorem transit_net_ge {T z d : ℝ} (hT : 0 < T) (hu : u < 1)
+    (hz : z ∈ Set.Icc (0 : ℝ) limit) (hd : 0 ≤ d) (hr : d ≤ room z true)
+    (hc : d ≤ forwardDelay dep p (dep.host r)) :
+    ENNReal.ofReal ((base z + count * transitPrice dep c d) * T -
+      transitBoundary dep la c u p z) ≤ Arrival.speakerFloor dep p la r c T u := by
+  simpa only [sub_zero, mul_zero, zero_mul, add_zero] using
+    net_of_sum dep la c u p r hT hu hz hd hr (le_refl 0) (cost := 0)
+      (by simpa only [sub_zero] using transit_sum dep la c p r T hz.1 hd hc)
 
 omit [DecidableEq H] [TimingSupport pop] in
 private theorem transit_boundary_nn {z : ℝ} (hu : u < 1) (hz : z ∈ Set.Icc (0 : ℝ) limit) :
@@ -1139,6 +1185,16 @@ inputs. -/
 def transitLower (z : ℝ) (pairs : ℕ) : ℝ :=
   speakerMean fun j => transitRate dep.rate u C B la.val z Real.pi pairs (dep.host j != dep.sender)
 
+/-- The physical charge guaranteed along every sequence of growing
+horizons. A limsup alone cannot be deducted from a limsup of losses. -/
+def sustainedArrival : ℝ≥0∞ :=
+  liminf (fun n : ℕ =>
+    ∫⁻ p, Arrival.prefixRate dep p la c ((n : ℝ) + 1) u ∂unifiedMeasure) atTop
+
+private theorem sustained_le_arrivalLimit :
+    sustainedArrival dep la c u ≤ Arrival.arrivalLimit dep la c u :=
+  liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)
+
 /-- Only the expected payment must dominate the lower rate. The payment
 may depend on the horizon and all of the disturbances on a path. -/
 private theorem arrival_of_payments (hR : 0 < R)
@@ -1147,26 +1203,27 @@ private theorem arrival_of_payments (hR : 0 < R)
     (hn : ∀ ω, 0 ≤ edge ω)
     (hs : ∀ T, 0 < T → ∀ j ω, pay T j ω ≤ ceiling ∧
       ENNReal.ofReal (pay T j ω * T - edge ω) ≤ Arrival.speakerFloor dep ω la j c T u)
-    (hm : ∀ T, 0 < T → ∀ j, Integrable (pay T j) unifiedMeasure ∧
+    (hm : ∀ᶠ T in atTop, 0 < T → ∀ j, Integrable (pay T j) unifiedMeasure ∧
       rate j ≤ ∫ ω, pay T j ω ∂unifiedMeasure) :
-    ENNReal.ofReal (speakerMean rate) ≤ Arrival.arrivalLimit dep la c u := by
+    ENNReal.ofReal (speakerMean rate) ≤ sustainedArrival dep la c u := by
   have ht : Tendsto (fun n : ℕ => (n : ℝ) + 1) atTop atTop :=
     tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
   have hb' : Tendsto (fun n : ℕ => (∫ ω, edge ω ∂unifiedMeasure) /
       ((n : ℝ) + 1)) atTop (𝓝 0) := tendsto_const_nhds.div_atTop ht
   have ht' := hb'.const_sub (speakerMean rate)
   rw [sub_zero] at ht'
-  rw [← (ENNReal.tendsto_ofReal ht').limsup_eq]
-  refine limsup_le_limsup (Eventually.of_forall fun n => ?_)
+  rw [← (ENNReal.tendsto_ofReal ht').liminf_eq]
+  refine liminf_le_liminf ?_
+  filter_upwards [ht.eventually hm] with n hh
   let T := (n : ℝ) + 1
   have hT : 0 < T := by unfold T; positivity
   let avg (ω) := (∑ j, pay T j ω) / (R : ℝ)
-  have hi (j) (_ : j ∈ (univ : Finset (Fin R))) := (hm T hT j).1
+  have hi (j) (_ : j ∈ (univ : Finset (Fin R))) := (hh hT j).1
   have ha : Integrable avg unifiedMeasure := (integrable_finsetSum _ hi).div_const _
   have hl : speakerMean rate ≤ ∫ ω, avg ω ∂unifiedMeasure := by
     unfold avg speakerMean
     rw [foldl_sum_finRange, integral_div, integral_finsetSum _ hi]
-    exact div_le_div_of_nonneg_right (sum_le_sum fun j _ => (hm T hT j).2) (Nat.cast_nonneg R)
+    exact div_le_div_of_nonneg_right (sum_le_sum fun j _ => (hh hT j).2) (Nat.cast_nonneg R)
   refine (ENNReal.ofReal_le_ofReal (sub_le_sub hl (le_refl _))).trans ?_
   have hobs := ha.sub' (hb.div_const T)
   rw [← integral_div, ← integral_sub ha (hb.div_const T),
@@ -1178,11 +1235,13 @@ private theorem arrival_of_payments (hR : 0 < R)
 theorem transitLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1)
     {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) (pairs : ℕ) :
     ENNReal.ofReal (transitLower dep la c u z pairs) ≤ Arrival.arrivalLimit dep la c u := by
+  refine le_trans ?_ (sustained_le_arrivalLimit dep la c u)
   refine arrival_of_payments dep la c u hR _ (fun _ j ω => payment dep la c u ω j z)
     (fun ω => transitBoundary dep la c u ω z) ?_
     (fun ω => transit_boundary_nn dep la c u ω hu hz)
     (fun _ hT j ω => payment_bounds dep la c u ω j hT hu hz)
-    (fun _ _ j => ⟨payment_integrable dep la c u j hz.2, payment_mean dep la c u j hz.2 pairs⟩)
+    (Eventually.of_forall fun _ _ j => ⟨payment_integrable dep la c u j hz.2,
+      payment_mean dep la c u j hz.2 pairs⟩)
   have := lateStart_integrable dep
   unfold transitBoundary
   fun_prop
@@ -1192,6 +1251,265 @@ theorem transitLower_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu'
     ENNReal.ofReal (transitLower dep la c u z pairs) ≤ rootLimit dep la c u L :=
   (transitLower_le_arrivalLimit dep la c u hR hu' hz pairs).trans
     (arrivalLimit_le_rootLimit dep la c u L hu hu')
+
+section Lead
+
+open RequestLead
+local notation "O" => dep.devBlockSize (some (dep.device r))
+local notation "unit" => ((c.latency : ℝ) * short)
+local notation "lead" z:max e:max => leadCredit dep.rate u C z e
+local notation "cap" z:max e:max => z + unit * lead z e
+local notation "path" z:max e:max => distance dep c u p r (cap z e)
+local notation "fee" z:max e:max => unit * lead z e * leadExposure B O
+local notation "reserve" e:max => Real.exp (-maxClockLogRate) * e
+
+omit [DecidableEq H] pop in
+private theorem lead_bounds {z e : ℝ} (hz : z ≤ limit) (he : 0 ≤ e) :
+    0 ≤ lead z e ∧ lead z e ≤ reserve e ∧ (cap z e) ≤ limit ∧
+      lead z e + room (cap z e) true ≤ room z true := by
+  have hx : lead z e = min (room z true) (reserve e) := by
+    rw [← maxClockLogRateK_eq]
+    rfl
+  have hr := room_bounds dep c u hz true
+  have hp : 0 ≤ unit := mul_nonneg c.latency.coe_nonneg
+    (div_nonneg (Real.exp_pos _).le dep.rate_pos.le)
+  have hc : (cap z e) ≤ limit := le_sub_iff_add_le'.mp
+    ((mul_le_mul_of_nonneg_left (hx.le.trans (min_le_left ..)) hp).trans hr.2.2)
+  refine ⟨(le_min hr.1 (mul_nonneg (Real.exp_pos _).le he)).trans hx.ge,
+    hx.le.trans (min_le_right ..), hc, ?_⟩
+  have hm := (room_bounds dep c u hc true).2.2
+  have eq (y : ℝ) : room y true = if 0 < unit then (limit-y)/unit else 0 := by
+    rw [← maxClockLogRateK_eq]
+    simp only [transitRoom,Bool.and_eq_true,true_and]
+    change (if decide (0 < (c.latency : ℝ) *
+      (Real.exp (-maxClockLogRateK) / dep.rate)) = true then _ else _) = _
+    simp only [decide_eq_true_eq]
+    rfl
+  rcases hp.eq_or_lt with h|h
+  · simp only [hx,eq,not_lt_of_ge h.ge,ite_false,add_zero]
+    exact min_le_left ..
+  have hroom : room z true = (limit-z)/unit := by rw [eq,ite_eq_left h]
+  rw [hroom,le_div_iff₀' h]
+  linarith only [hm]
+
+private theorem lead_sum {T z e : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) (he : 0 ≤ e) :
+    let d := lead z e + path z e
+    ((slow * (T-early dep p-d) - (la.val + (B : ℝ))) / B - 1) *
+      (blockBill z + B * transitPrice dep c d) - RequestLead.bill dep p r T e (fee z e) ≤
+      ∑ n ∈ Arrival.captured dep p T, min (z + transitPrice dep c d)
+        (Arrival.framePrice dep p la r c T n) := by
+  intro d
+  obtain ⟨hl,hle,hc,_⟩ := lead_bounds dep c u hz.2 he
+  obtain ⟨hp,_,hpath⟩ := distance_bounds dep c u p r hc
+  have hd := add_nonneg hl hp
+  have hx := mul_nonneg (mul_nonneg c.latency.coe_nonneg
+    (div_nonneg (Real.exp_pos (-maxClockLogRate)).le dep.rate_pos.le)) hl
+  refine transit_sum_with dep la c p r T hz.1 hd (early_nn dep p) _
+    (fun n => ite_nonneg hx le_rfl) (lost_sum dep p la r T e d _ hx) ?_
+  intro n hn
+  let m := captureLast B la.val n
+  have ha := early_nn dep p
+  by_cases hh : lost dep p r T e ((W).source.capture m + d)
+  · rw [ite_eq_left hh]
+    have hq := framePrice_ge dep la c p r hp hpath (T := T) (n := n)
+      (hn.trans (mul_le_mul_of_nonneg_left (by dsimp only [d]; linarith only [ha,hl])
+        (mul_nonneg (Real.exp_pos _).le dep.rate_pos.le)))
+    have hs : max 0 (d-long) ≤ max 0 (path z e-long) + lead z e := by
+      refine max_le (add_nonneg (le_max_left ..) hl) ?_
+      dsimp only [d]
+      linarith only [le_max_right 0 (path z e-long)]
+    unfold transitPrice at hq ⊢
+    linarith only [hq,mul_le_mul_of_nonneg_left hs (mul_nonneg c.latency.coe_nonneg
+      (div_nonneg (Real.exp_pos (-maxClockLogRate)).le dep.rate_pos.le))]
+  rw [ite_eq_right hh,add_zero]
+  obtain ⟨hm,hm'⟩ := last_bounds (dep.devBlockSize_pos none) la.val n
+  have ht : (W).source.capture m + d ≤ T - early dep p :=
+    le_sub_iff_add_le.mp (capture_lt dep p (n := m)
+      ((show (m : ℝ) < (n : ℝ) + la.val + B by exact_mod_cast hm').trans_le hn)).le
+  have hr : (W).source.capture m + path z e ≤
+      Arrival.readyAt dep p r (Arrival.handover dep p la n) T := by
+    refine (le_min ?_ (add_le_add ((W).source.handed_after
+      ((n + (la.val-1)) / B)) hpath)).trans (Arrival.transit_le_ready dep p r _ T)
+    change (W).source.capture m + path z e ≤ T
+    unfold d at ht
+    linarith only [ht,hl,ha]
+  have hw := usable dep p r ht (h := Arrival.handover dep p la n)
+    (by dsimp only [d]; linarith only [hr,hle]) hh
+  refine frame_of_delay dep la c p r hd ?_
+  unfold Arrival.delay
+  linarith only [hw,elapsed dep p hm]
+
+private def leadPayment (T z e : ℝ) : ℝ :=
+  let gross := base z + count * transitPrice dep c (lead z e + path z e)
+  max 0 (gross - RequestLead.bill dep p r T e (fee z e) / T)
+
+private def leadBoundary (z : ℝ) : ℝ :=
+  transitBoundary dep la c u p z + slow * early dep p * limit
+
+omit [DecidableEq H] [TimingSupport pop] in
+private theorem edge_nn (hu : u < 1) {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit) :
+    0 ≤ leadBoundary dep la c u p z :=
+  add_nonneg (transit_boundary_nn dep la c u p hu hz) (mul_nonneg
+    (mul_nonneg (mul_nonneg (Real.exp_pos _).le dep.rate_pos.le) (early_nn dep p)) (hz.1.trans hz.2))
+
+private theorem lead_payment_bounds {T z e : ℝ} (hT : 0 < T) (hu : u < 1)
+    (hz : z ∈ Set.Icc (0 : ℝ) limit) (he : 0 ≤ e) :
+    leadPayment dep la c u p r T z e ≤ ceiling ∧
+    ENNReal.ofReal (leadPayment dep la c u p r T z e * T - leadBoundary dep la c u p z) ≤
+      Arrival.speakerFloor dep p la r c T u := by
+  obtain ⟨hl,_,hc,hr⟩ := lead_bounds dep c u hz.2 he
+  obtain ⟨hp,hd,_⟩ := distance_bounds dep c u p r hc
+  have hy := (add_le_add (le_refl (lead z e)) hd).trans hr
+  have hx : 0 ≤ fee z e := mul_nonneg (mul_nonneg (mul_nonneg c.latency.coe_nonneg
+    (div_nonneg (Real.exp_pos _).le dep.rate_pos.le)) hl) (exposure_nn dep r)
+  have hb : 0 ≤ RequestLead.bill dep p r T e (fee z e) := mul_nonneg hx (Nat.cast_nonneg _)
+  have hc' := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (Real.exp_pos maxClockLogRate).le
+  simp only [leadPayment]
+  refine ⟨max_le hc' ((sub_le_self _ (div_nonneg hb hT.le)).trans
+    (transit_net_cap dep la c u hu hz hy)), ?_⟩
+  rw [max_mul_of_nonneg _ _ hT.le, ← max_sub_sub_right, ENNReal.ofReal_max,zero_mul,
+    ENNReal.ofReal_of_nonpos (sub_nonpos.mpr (edge_nn dep la c u p hu hz)),max_eq_right
+      zero_le,sub_mul,div_mul_cancel₀ _ hT.ne']
+  exact net_of_sum dep la c u p r hT hu hz (add_nonneg hl hp) hy
+    (early_nn dep p) (lead_sum dep la c u p r hz he)
+
+local notation "estimate" z:max e:max a:max n:max =>
+  leadRate dep.rate u C B la.val O z (dep.speakerLead r) e a Real.pi n (dep.host r != dep.sender)
+local notation "badRate" e:max a:max =>
+  firstLateLimit dep.rate (dep.speakerLead r - e) O a
+local notation "pred" z:max e:max n:max =>
+  forwardMeanLower Real.pi (room (cap z e) (dep.host r != dep.sender)) n
+
+omit [TimingSupport pop] in
+private theorem lead_rate_eq (z e a : ℝ) (pairs : ℕ) :
+    estimate z e a pairs = max 0
+      (base z + count * transitPrice dep c (lead z e + pred z e pairs) -
+        (fee z e) * badRate e a) := by
+  rw [← maxClockLogRateK_eq]
+  rfl
+
+private theorem value_integrable {z e : ℝ} (hc : (cap z e) ≤ limit) (T : ℝ) :
+    Integrable (fun ω => leadPayment dep la c u ω r T z e) unifiedMeasure := by
+  have h := distance_integrable dep c u r hc
+  have hp := bill_integrable dep r T e (fee z e)
+  unfold leadPayment transitPrice
+  dsimp only
+  exact (integrable_const _).sup (((integrable_const _).add
+    (((integrable_const _).sup
+      (((integrable_const _).add h).sub (integrable_const _))).const_mul unit |>.const_mul _)).sub
+      (hp.div_const _))
+
+/-- No independence between the propagation mark and the number
+of late requests. Their prices are combined before taking the mean. -/
+private theorem lead_mean {z e a ε : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit)
+    (he : 0 ≤ e) (ha : a ∈ Set.Ioo 0 (reserve (dep.speakerLead r - e)))
+    (hε : 0 < ε) (pairs : ℕ) :
+    ∀ᶠ T in atTop, (estimate z e a pairs) - ε ≤
+      ∫ q, leadPayment dep la c u q r T z e ∂unifiedMeasure := by
+  obtain ⟨hl,_,hc,_⟩ := lead_bounds dep c u hz.2 he
+  have hp : 0 ≤ unit := mul_nonneg c.latency.coe_nonneg
+    (div_nonneg (Real.exp_pos _).le dep.rate_pos.le)
+  have hx := mul_nonneg (mul_nonneg hp hl) (exposure_nn dep r)
+  filter_upwards [eventually_bill dep r ha hx hε] with T ht
+  rw [lead_rate_eq,sub_le_iff_le_add]
+  have hn : 0 ≤ ∫ q, leadPayment dep la c u q r T z e ∂unifiedMeasure :=
+    integral_nonneg fun _ => le_max_left ..
+  refine max_le (add_nonneg hn hε.le) ?_
+  rcases le_total 0 count with h|h
+  · let y := fun q => distance dep c u q r (cap z e)
+    let m := lead z e + pred z e pairs
+    have hi : Integrable (fun q => lead z e + y q) unifiedMeasure :=
+      (integrable_const _).add (distance_integrable dep c u r hc)
+    have hd : Integrable (fun q => lead z e + y q - long) unifiedMeasure :=
+      hi.sub (integrable_const _)
+    have hl' := (integrable_const (0 : ℝ)).sup hd
+    have hm : max 0 (m - long) ≤
+        ∫ q, max 0 (lead z e + y q - long) ∂unifiedMeasure := by
+      refine max_le (integral_nonneg fun _ => le_max_left ..) ?_
+      refine le_trans ?_ (integral_mono hd hl' fun _ => le_max_right ..)
+      unfold y
+      rw [integral_sub hi (integrable_const _),integral_add (integrable_const _)
+        (distance_integrable dep c u r hc), integral_const, integral_const, probReal_univ,
+        one_smul, one_smul]
+      exact sub_le_sub (add_le_add le_rfl (distance_mean dep c u r hc pairs)) le_rfl
+    have hj := ((integrable_const (base z)).add ((hl'.const_mul unit).const_mul count))
+    have hk := (bill_integrable dep r T e (fee z e)).div_const T
+    have hf := integral_mono (hj.sub' hk) (value_integrable dep la c u r hc T)
+      (fun _ => le_max_right ..)
+    rw [integral_sub hj hk,integral_add' (integrable_const _) ((hl'.const_mul unit).const_mul count),
+      integral_const,probReal_univ,one_smul,integral_const_mul,integral_const_mul,integral_div] at hf
+    have hg := mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hm hp) h
+    refine sub_le_iff_le_add.mpr ((add_le_add le_rfl hg).trans ((sub_le_iff_le_add.mp hf).trans ?_))
+    linarith only [ht]
+  · have hs := mul_nonneg (Real.exp_pos (-maxClockLogRate)).le dep.rate_pos.le
+    have hb := mul_le_mul_of_nonneg_left (block_bounds dep la c hz.1).2 hs
+    have hq := mul_nonneg hx (Callback.Deadline.firstLate_nonneg dep r ha)
+    have hy := mul_nonpos_of_nonpos_of_nonneg h (transitPrice_nn dep c (lead z e + pred z e pairs))
+    rw [base_eq]
+    linarith only [hb,hq,hy,mul_nonpos_of_nonpos_of_nonneg h hz.1,hn,hε]
+
+/-- Lead allocations are analytical choices, independent for each
+speaker. The host allowance must leave positive time for the FIFO. -/
+def LeadAllocation (e a : Fin R → ℝ) : Prop :=
+  ∀ j, 0 ≤ e j ∧ a j ∈ Set.Ioo 0 (reserve (dep.speakerLead j - e j))
+
+def leadLower (z : ℝ) (e a : Fin R → ℝ) (pairs : ℕ) : ℝ :=
+  speakerMean fun j => leadRate dep.rate u C B la.val (dep.devBlockSize (some (dep.device j)))
+    z (dep.speakerLead j) (e j) (a j) Real.pi pairs (dep.host j != dep.sender)
+
+theorem leadLower_le_sustained (hR : 0 < R) (hu : u < 1)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit)
+    {e a : Fin R → ℝ} (ha : LeadAllocation dep e a) (pairs : ℕ) :
+    ENNReal.ofReal (leadLower dep la c u z e a pairs) ≤ sustainedArrival dep la c u := by
+  let rate := fun j => leadRate dep.rate u C B la.val (dep.devBlockSize (some (dep.device j)))
+    z (dep.speakerLead j) (e j) (a j) Real.pi pairs (dep.host j != dep.sender)
+  have hB : Integrable (fun q => leadBoundary dep la c u q z) unifiedMeasure := by
+    have hl := lateStart_integrable dep
+    have he := early_integrable dep
+    unfold leadBoundary transitBoundary
+    fun_prop
+  have hr : (R : ℝ) ≠ 0 := by exact_mod_cast hR.ne'
+  have hlim : Tendsto (fun ε : ℝ => ENNReal.ofReal (leadLower dep la c u z e a pairs - ε))
+      (𝓝[>] 0) (𝓝 (ENNReal.ofReal (leadLower dep la c u z e a pairs))) := by
+    simpa only [sub_zero] using ENNReal.tendsto_ofReal
+      ((tendsto_const_nhds (x := leadLower dep la c u z e a pairs)).sub
+        (show Tendsto (fun ε : ℝ => ε) (𝓝[>] 0) (𝓝 0) from nhdsWithin_le_nhds))
+  refine le_of_tendsto hlim ?_
+  filter_upwards [self_mem_nhdsWithin] with ε hε
+  have hs : speakerMean (fun j => rate j - ε) = leadLower dep la c u z e a pairs - ε := by
+    change speakerMean (fun j => rate j - ε) = speakerMean rate - ε
+    unfold speakerMean
+    rw [foldl_sum_finRange,foldl_sum_finRange,sum_sub_distrib,sum_const,card_univ,Fintype.card_fin,
+      nsmul_eq_mul]
+    change ((∑ j, rate j) - R * ε) / (R : ℝ) = (∑ j, rate j) / (R : ℝ) - ε
+    rw [sub_div, mul_div_cancel_left₀ _ hr]
+  rw [← hs]
+  refine arrival_of_payments dep la c u hR _ (fun T j ω => leadPayment dep la c u ω j T z (e j))
+    _ hB (fun ω => edge_nn dep la c u ω hu hz)
+    (fun _ hT j ω => lead_payment_bounds dep la c u ω j hT hu hz (ha j).1) ?_
+  have hm := eventually_all.mpr fun j =>
+    lead_mean dep la c u j hz (ha j).1 (ha j).2 (show 0 < ε from hε) pairs
+  filter_upwards [hm] with T ht
+  exact fun _ j => ⟨value_integrable dep la c u j (lead_bounds dep c u hz.2 (ha j).1).2.2.1 T,
+    ht j⟩
+
+theorem leadLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit)
+    {e a : Fin R → ℝ} (ha : LeadAllocation dep e a) (pairs : ℕ) :
+    ENNReal.ofReal (leadLower dep la c u z e a pairs) ≤ Arrival.arrivalLimit dep la c u :=
+  (leadLower_le_sustained dep la c u hR hu hz ha pairs).trans
+    (sustained_le_arrivalLimit dep la c u)
+
+theorem leadLower_le_rootLimit (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu' : u < 1)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) limit)
+    {e a : Fin R → ℝ} (ha : LeadAllocation dep e a) (pairs : ℕ) :
+    ENNReal.ofReal (leadLower dep la c u z e a pairs) ≤ rootLimit dep la c u L :=
+  (leadLower_le_arrivalLimit dep la c u hR hu' hz ha pairs).trans
+    (arrivalLimit_le_rootLimit dep la c u L hu hu')
+
+
+end Lead
 
 end Transit
 
@@ -1644,10 +1962,11 @@ theorem lateTrackingLower_le_arrivalLimit (hR : 0 < R) (hu : u < 1) (pairs : ℕ
       unfold lateBoundary
       fun_prop
     unfold lateTrackingLower
+    refine le_trans ?_ (sustained_le_arrivalLimit dep la c u)
     exact arrival_of_payments dep la c u hR _ (fun T j ω => latePay dep la c u ω j T pairs)
       _ hl (fun ω => lateBoundary_nn dep la c u ω hu h.1.le)
       (fun _ hT j ω => latePay_bounds dep la c u ω j hu h.1 h.2 pairs hT)
-      (fun _ hT j => latePay_mean dep la c u j hu h.1 h.2 pairs hT)
+      (Eventually.of_forall fun _ hT j => latePay_mean dep la c u j hu h.1 h.2 pairs hT)
   have hz (remote : Bool) : lateTrackingRate dep.rate u C Real.pi pairs remote = 0 := by
     rw [lateTrackingRate_eq]
     split
@@ -1740,7 +2059,52 @@ theorem controller_le_coarseRate {x : ℝ} (hx : 0 < x) :
   exact limsup_le_of_le (by isBoundedDefault)
     (Eventually.of_forall fun n => price_le_cap dep la c L n (S))
 
-/-- Receiver, handover, transit and tracking can charge the same frame. -/
+/-- Any admissible allocation can be used as a numerical witness.
+The sender and the receiver never see this choice. -/
+def deviceFloor (z : ℝ) (pairs : ℕ) : ℝ≥0∞ :=
+  ⨆ (e : Fin R → ℝ) (a : Fin R → ℝ) (_ : LeadAllocation dep e a),
+    ENNReal.ofReal (leadLower dep la c u z e a pairs)
+
+omit [TimingSupport pop] [Fintype H] in
+theorem leadLower_le_deviceFloor (z : ℝ) {e a : Fin R → ℝ}
+    (ha : LeadAllocation dep e a) (pairs : ℕ) :
+    ENNReal.ofReal (leadLower dep la c u z e a pairs) ≤ deviceFloor dep la c u z pairs :=
+  le_iSup_of_le e (le_iSup_of_le a (le_iSup_of_le ha le_rfl))
+
+omit [Fintype H] in
+theorem deviceFloor_le_liminf_root (L : ℝ≥0) (hR : 0 < R) (hu : 0 ≤ u) (hu' : u < 1)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) (captureCap u C)) (pairs : ℕ) :
+    deviceFloor dep la c u z pairs ≤ liminf (root dep la c u L) atTop := by
+  refine le_trans (b := sustainedArrival dep la c u)
+    (iSup_le fun _ => iSup_le fun _ => iSup_le fun he =>
+      leadLower_le_sustained dep la c u hR hu' hz he pairs) ?_
+  rw [← liminf_nat_add _ 1]
+  refine liminf_le_liminf (Eventually.of_forall fun k => ?_)
+  simpa only [Nat.cast_add,Nat.cast_one] using arrival_le_root dep la c u L (k+1) hu hu'
+
+/-- Charge the *same* horizon's initial decision, all sender
+and intervening receiver losses and the clipping tail. The lower
+charge is sustained, so it survives even on a subsequence realizing
+the largest accumulated loss. -/
+theorem deviceFloor_add_allLosses_le (L : ℝ≥0) (hR : 0 < R)
+    {z : ℝ} (hz : z ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound C)) (pairs : ℕ) :
+    deviceFloor dep la c kn.speedBound z pairs +
+      limsup (fun n => allLosses dep la c L n hk (senderLoss dep la c L n hk)) atTop ≤
+        (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
+  rw [avg_eq dep la c kn.speedBound L
+    (unifiedTightSolution_unifiedCompared dep la c hk.speedBound_nonneg)]
+  refine le_trans (add_le_add (deviceFloor_le_liminf_root dep la c _ L hR
+    hk.speedBound_nonneg hk.speedBound_lt_one hz pairs) le_rfl) ?_
+  rw [liminf_eq_iSup_iInf_of_nat, ENNReal.iSup_add]
+  refine iSup_le fun k => ?_
+  rw [← limsup_const_add _ _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine limsup_le_limsup ?_
+  filter_upwards [eventually_ge_atTop k] with n hn
+  rw [allLosses_balance dep la c L n hk]
+  exact add_le_add (iInf₂_le n hn) le_rfl
+
+
+/-- Receiver, handover, transit, device lead and tracking can charge the same frame. -/
 def comparisonLower (a z v w : ℝ) (tilt : Fin R → ℝ → ℝ) (pairs : ℕ) : ℝ≥0∞ :=
   let rx := (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, (c.missed : ℝ≥0∞) *
     ENNReal.ofReal (receiverRate dep.rate (dep.speakerLead j)
@@ -1749,7 +2113,7 @@ def comparisonLower (a z v w : ℝ) (tilt : Fin R → ℝ → ℝ) (pairs : ℕ)
   let joint := ENNReal.ofReal (captureTargetRate dep.rate u C B la.val z v w)
   let remote := ENNReal.ofReal (transitLower dep la c u a pairs)
   let late := ENNReal.ofReal (lateTrackingLower dep c u pairs)
-  max rx (max (max handover remote) (max joint late))
+  max (deviceFloor dep la c u a pairs) (max rx (max (max handover remote) (max joint late)))
 
 omit [Fintype H] in
 theorem comparisonLower_le {M : Type} {τ : CodedSolution H R M}
@@ -1760,6 +2124,8 @@ theorem comparisonLower_le {M : Type} {τ : CodedSolution H R M}
     comparisonLower dep la c u a z v w tilt pairs ≤
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c := by
   refine le_trans ?_ (rootLimit_le_leastExpectedCost dep la c u 0 hτ)
+  refine max_le (iSup_le fun _ => iSup_le fun _ => iSup_le fun he =>
+    leadLower_le_rootLimit dep la c u _ hR hu hu' ha he pairs) ?_
   exact max_le (receiverRate_le_rootLimit dep la c _ _ tilt) (max_le
     (max_le (captureRate_le_rootLimit dep la c _ _ hR hu hu' ha)
       (transitLower_le_rootLimit dep la c _ _ hR hu hu' ha pairs))
