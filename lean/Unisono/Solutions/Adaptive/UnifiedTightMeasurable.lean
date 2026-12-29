@@ -3489,6 +3489,42 @@ private theorem measurable_stepAskedPlayLoop (cfg : AlgConfig H R ℝ) (p : Deri
   exact measurable_comp_eq (measurable_stepAskedPlayStep cfg p) hmap fun _ => rfl
 
 omit [Countable H] [DiscreteMeasurableSpace H] in
+private theorem measurable_syncPair (cfg : AlgConfig H R ℝ) (h : H)
+    {s : β → AlgState H R ℝ} {orig : β → ℝ} (hs : Measurable s) (ho : Measurable orig) :
+    Measurable fun x => stepAskedSyncPair cfg h (s x) (orig x) := by
+  unfold stepAskedSyncPair
+  by_cases he : h = cfg.sender
+  · simp only [he, ↓reduceIte]
+    exact ho.prodMk (measurable_const (a := (s1 : ℝ)))
+  simp only [he, ↓reduceIte]
+  convert measurable_opt_elim (h := fun x (info : AlgSyncInfo R ℝ) =>
+    let i := sDiv s1 (sAdd s1 (clampSkewK info.slope))
+    (sAdd info.refTime (sMul i (sSub (sSub (orig x) info.off) info.refTime)),i))
+    (ho.prodMk (measurable_const (a := (s1 : ℝ)))) ?_
+    ((measurable_algState_g1.comp hs).snd.snd.snd.snd.fst) using 1
+  · funext x
+    change _ = (s x).sync.elim _ _
+    cases (s x).sync <;> rfl
+  have hoff : Measurable fun q : β × AlgSyncInfo R ℝ => q.2.off :=
+    measurable_algSyncInfoEmbed.fst.comp measurable_snd
+  have hsl : Measurable fun q : β × AlgSyncInfo R ℝ => clampSkewK q.2.slope :=
+    measurable_clampSkewK (measurable_algSyncInfoEmbed.snd.fst.comp measurable_snd)
+  have href : Measurable fun q : β × AlgSyncInfo R ℝ => q.2.refTime :=
+    measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
+  have hi := (measurable_const (a := (s1 : ℝ))).div ((measurable_const (a := s1)).add hsl)
+  exact (href.add (hi.mul (((ho.comp measurable_fst).sub hoff).sub href))).prodMk hi
+
+omit [Countable H] [DiscreteMeasurableSpace H] in
+/-- The updated receiver state retains both the origin used in this
+callback and the same affine clock correction and capture reference. -/
+theorem measurable_delayFields (cfg : AlgConfig H R ℝ) (h : H) (r : Fin R) :
+    Measurable fun s : AlgState H R ℝ =>
+      (stepAskedSyncPair cfg h s (assocGet s.outOrigin r 0), s.capRef) :=
+  (measurable_syncPair cfg h measurable_id
+    (measurable_assocGet measurable_algState_g3.snd.snd.fst measurable_const measurable_const)).prodMk
+      measurable_algState_g4.fst
+
+omit [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × Fin R × List ℕ × ℝ =>
       stepAsked cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2.1 q.2.2.2.2 := by
@@ -3626,20 +3662,10 @@ private theorem measurable_stepAsked (cfg : AlgConfig H R ℝ) (p : DerivedParam
       let inv1s := sDiv s1 (sAdd s1 s)
       (sAdd info.refTime (sMul inv1s (sSub (sSub (orig1Fn q) info.off) info.refTime)), inv1s)
   have hsp : Measurable spFn := by
-    dsimp only [spFn]
-    by_cases hs : h = cfg.sender
-    · simp only [hs, ↓reduceIte]; exact horig1.prodMk (measurable_const (a := s1))
-    · simp only [hs, ↓reduceIte]
-      refine measurable_opt_elim (horig1.prodMk (measurable_const (a := s1))) ?_
-        hg1.snd.snd.snd.snd.fst
-      have hoff : Measurable fun p' : Q × AlgSyncInfo R ℝ => p'.2.off :=
-        measurable_algSyncInfoEmbed.fst.comp measurable_snd
-      have hsl : Measurable fun p' : Q × AlgSyncInfo R ℝ => clampSkewK p'.2.slope :=
-        measurable_clampSkewK (measurable_algSyncInfoEmbed.snd.fst.comp measurable_snd)
-      have href : Measurable fun p' : Q × AlgSyncInfo R ℝ => p'.2.refTime :=
-        measurable_algSyncInfoEmbed.snd.snd.fst.comp measurable_snd
-      have hinv := (measurable_const (a := (s1 : ℝ))).div ((measurable_const (a := s1)).add hsl)
-      exact (href.add (hinv.mul (((horig1.comp measurable_fst).sub hoff).sub href))).prodMk hinv
+    convert measurable_syncPair cfg h hst horig1 using 1
+    funext q
+    dsimp only [spFn, stepAskedSyncPair]
+    cases q.1.sync <;> rfl
   let playPairFn : Q → Option (PlayMemory ℝ) × List (ℕ × ℝ) := fun q =>
     if !frFn q || !fenFn q then (initLFn q, ([] : List (ℕ × ℝ)))
     else q.1.capRef.elim (initLFn q, []) fun cr =>

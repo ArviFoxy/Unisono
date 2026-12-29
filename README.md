@@ -737,6 +737,27 @@ if the command forecast costs zero. With `--windows`, the probe cost
 uses actual returned timestamps and the estimated command cost. Its
 clock RMS measures uncertainty on covered frames. The pair RMS in the
 playback report measures the desynchronization that actually occurred.
+
+With `--windows`, the [first-cover calculation](lean/Unisono/Bellman/Readout.lean)
+uses the delay estimate at the accepted right endpoint of each source
+frame's first crossing. Estimated spread measures how much those estimates
+differ from their mean among the speakers playing that frame. Error measures
+the difference between each estimate and its actual crossing delay. Both
+RMS values use all speakers and the full scored duration, with zero on
+uncovered frames. The controller never observes the actual crossing delay.
+
+The three timing charges use the error on the same frame as the estimate.
+Their full-prior rates enter `excess_le_settled_readout` and
+`Reserved.readout_savings_le`. The [receiver proof](lean/Unisono/Bellman/Receiver.lean)
+uses the same accepted position to price speed limits and retries after
+a gap. `Readout.estimation_error` splits the expected squared error at a
+fixed source frame into uncertainty given the local request history,
+loss from compressing that history into state, loss from reducing the
+state to the delay estimate, and error in that estimate given its value
+and slot. All three conditional means benchmark the same selected slot
+offline. The simulator measures the total error. A positive margin on a
+sampled window does not establish savings over the full prior.
+
 The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.
 It uses the target moments at capture only when the radius decreases

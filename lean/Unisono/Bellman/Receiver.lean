@@ -231,6 +231,69 @@ theorem receiver_step_limit_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → B
   rw [← sq_abs]
   exact pow_le_pow_left₀ (abs_nonneg _) (h.trans (add_le_add hp le_rfl)) 2
 
+/-- Apply to the two conclusions of Readout.offset_action. The nominal
+quadratic command, speed and change limits, and the fallback after a gap
+all affect the same disagreement term in controlSq. A failed entry earns
+no timing charge and is still priced by the service account. -/
+theorem receiver_offset {u rate target y offset : ℝ} {ctrl : Playout ℝ} {gate : ℝ → Bool}
+    {prev : Option (PlayMemory ℝ)} {k : ℕ} (hr : 0 < rate) (delta : ℝ)
+    (step : (playSampleStep u ctrl gate target prev k).2 = some y)
+    (price : offset = |delta + (target-y)/rate|) :
+    match prev with
+    | none => offset = |delta|
+    | some (i,x,v,_) =>
+      if k = i+1 then
+        let e := target-(x+1)
+        let a := law ctrl.gain (e,v)
+        let ideal := delta + (e-v-a)/rate
+        abs (offset - |ideal|) ≤ limitError u ctrl.gain v a / rate
+      else
+        let lo := x+(1+u)
+        let hi := x+((k-i : ℕ):ℝ)*(1+u)
+        let lock := max lo (min hi target)
+        let retry := resumeFallback ctrl.lagFrames lo hi target
+        (gate lock = true ∧ offset = |delta+(target-lock)/rate|) ∨
+          (gate lock = false ∧ gate retry = true ∧ offset = |delta+(target-retry)/rate| ∧
+            lock-retry ≤ ctrl.lagFrames) := by
+  cases prev with
+  | none =>
+    simp only [playSampleStep] at step
+    split_ifs at step
+    simp only [Option.some.injEq] at step
+    subst y
+    simpa only [sub_self,zero_div,add_zero] using price
+  | some q =>
+    obtain ⟨i,x,v,l⟩ := q
+    dsimp only
+    split
+    next h =>
+      subst k
+      have hp := projection_error_le u ctrl.gain v (target-(x+1))
+      dsimp only at hp
+      rw [← accepted_change step] at hp
+      rw [price]
+      refine (abs_abs_sub_abs_le _ _).trans ?_
+      rw [add_sub_add_left_eq_sub, ← sub_div,abs_div,abs_of_pos hr]
+      refine div_le_div_of_nonneg_right ?_ hr.le
+      rw [← abs_neg]
+      convert hp using 2
+      ring
+    next h =>
+      have hl := playSampleStep_retry_lag u ctrl target gate i k x (v,l) h
+      dsimp only at hl
+      rw [step,Option.getD_some] at hl
+      simp only [playSampleStep,beq_iff_eq,h,↓reduceIte] at step
+      split at step
+      next hg =>
+        cases step
+        exact Or.inl ⟨hg,price⟩
+      next hg =>
+        split at step
+        next ht =>
+          cases step
+          exact Or.inr ⟨Bool.eq_false_iff.mpr hg,ht,price,(le_max_right ..).trans hl⟩
+        · cases step
+
 end Regulation
 
 namespace Gap

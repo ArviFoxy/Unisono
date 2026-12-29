@@ -840,6 +840,10 @@ structure Measured where
   pairSeconds : Float
   maxSeparation : Float
   readout : Float × Float × Float
+  -- Offline only. The receiver never sees the physical crossing time.
+  matched : Float × Float × Float
+  errorSq : Float
+  estimateSpreadSq : Float
 
 /-- Undo the objective's R² normalization and divide by the duration
 of pairs actually playing the same source frames. Silence has no RMS. -/
@@ -860,6 +864,11 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut spread := 0.0
   let mut delay := 0.0
   let mut tracking := 0.0
+  let mut matchedSync := 0.0
+  let mut matchedLatency := 0.0
+  let mut matchedTracking := 0.0
+  let mut errorSq := 0.0
+  let mut estimateSpreadSq := 0.0
   let audit := speakers.any fun s => 0 < s.delay.size
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
   for n in [:endFrame] do
@@ -875,7 +884,15 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
       let samples := times.mapIdx fun i x =>
         x.map fun _ => (speakers[i]!.delay[n]!, speakers[i]!.uncertainty[n]!)
       let mid := Readout.center samples.toList
-      for x in samples do
+      for x in samples, time in times do
+        if let (some (z,_), some arrival) := (x,time) then
+          let err := (arrival - t - z).abs
+          let (ds,dl,de) := Readout.widths mid goal (some (z,err))
+          matchedSync := matchedSync + duration * square ds
+          matchedLatency := matchedLatency + duration * dl
+          matchedTracking := matchedTracking + duration * square de
+          errorSq := errorSq + duration * square err
+          estimateSpreadSq := estimateSpreadSq + duration * square (z-mid)
         let (ds,dl,de) := Readout.widths mid goal x
         spread := spread + duration * square ds
         delay := delay + duration * dl
@@ -909,7 +926,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
-    spread/denom, delay/denom, tracking/denom⟩
+    (spread/denom, delay/denom, tracking/denom),
+    (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
+    errorSq/denom, estimateSpreadSq/denom⟩
 
 variable {H R : Nat}
 
@@ -4813,6 +4832,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     decisions := decisions.set! i (decisions[i]! ++ check first)
   let result := scoreTrace world.cap.line world.target scores w offsets
   let (spread, delay, tracking) := result.readout
+  if timingAudit then
+    let (s,l,t) := result.matched
+    let covers (actual bound : Float) := bound.isFinite && actual ≤ bound + 1e-10 * (1+bound)
+    unless covers result.costs.sync s && covers result.costs.latency l &&
+        covers result.costs.tracking t && covers result.errorSq s && covers result.estimateSpreadSq s do
+      throw "First-cover estimates failed to bound the timing terms"
   unless spread.isFinite && delay.isFinite && tracking.isFinite do
     throw "Covered frame without a finite receiver delay and clock interval"
   -- All unordered pairs, including unplayed ones. The prior moment
@@ -6936,13 +6961,24 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   let w : Window := ⟨0,8,1⟩
   let measured (width : Float) :=
     let s := scoreSpeaker 1 line line xs w (floats [2,width]) args
-    (scoreTrace line (.constant 2) #[s,default] w #[0,0]).readout
+    scoreTrace line (.constant 2) #[s,default] w #[0,0]
   let e : Float := Float.exp maxClockLogRateK
   let u := e * (1 + (e-1)*5) + e
-  let (ds, dl, dt) := measured 1
+  let (ds, dl, dt) := (measured 1).readout
   check (close ds (u*u/8) && close dl ((5+u)/8) && close dt (square (3+u)/8) &&
-    !close dl (measured 2).2.1 && close (Readout.center [none,some (1,5),some (3,4)]) 2)
+    !close dl (measured 2).readout.2.1 && close (Readout.center [none,some (1,5),some (3,4)]) 2)
     "use the first cover's right callback, ignore missing peers in the center and retain room normalization"
+
+  -- Two frames have actual latency 3 and delay estimate 5. The other
+  -- speaker is silent. Two eight-slot traces give denominator 16.
+  let m := measured 1
+  let (s,l,t) := m.matched
+  let bad := scoreTrace line (.constant 2)
+    #[{ (scoreSpeaker 1 line line xs w (floats [2,1]) args) with delay := floats [2,2] },default] w #[0,0]
+  check (close s (4/8) && close l (7/8) && close t (25/8) &&
+    close m.errorSq (4/8) && close m.estimateSpreadSq 0 && m.matched == (measured 2).matched &&
+    bad.costs.latency > 2/8 && bad.costs.latency ≤ bad.matched.2.1)
+    "charge the local clock error once per first cover, independently of probe width"
 
 private def testParitySlots (check : Bool → String → IO Unit)
     (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
@@ -8178,7 +8214,8 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   let accounts := trial.accounts.zipWith SpeakerAccount.replay extra.accounts
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
-    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout}
+    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
+    matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
     result, addedFrameCost, accounts, visit := extra.visit,
@@ -10124,6 +10161,16 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       let smooth := weights.roughness * smoothRoughRate cfg params
       let readoutService := pool reservedCharge
       let total := s + l + t + smooth + readoutService
+      let err := pool (·.result.errorSq)
+      let control := pool (·.result.estimateSpreadSq)
+      let ms := weights.sync * pool (·.result.matched.1)
+      let ml := weights.latency * pool (·.result.matched.2.1)
+      let mt := weights.tracking * pool (·.result.matched.2.2)
+      let matched := ms + ml + mt + smooth + readoutService
+      IO.println (s!"  first cover, estimated spread ms {fmtF (1000*Float.sqrt control) 9} " ++
+        s!"error RMS ms {fmtF (1000*Float.sqrt err) 9} sync /s {fmtF ms 9} " ++
+        s!"latency {fmtF ml 9} tracking {fmtF mt 9} total {fmtF matched 9} " ++
+        s!"margin {fmtF (floor-matched) 9} (uses realized error, window estimate only)")
       unless total.isFinite && 0 ≤ s && 0 ≤ l && 0 ≤ t do
         throw (IO.userError "Invalid timing charge on the receiver estimates")
       IO.println (s!"  receiver estimates ms, device RMS {fmtF (1000*Float.sqrt device) 9} " ++

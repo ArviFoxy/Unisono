@@ -116,11 +116,11 @@ private theorem endpoint_le (n : ℕ) (a : PlayedEndpoint (S) (W) la r n) :
   exact reading_le _ _ _ _ _ _ _ h
 
 omit pop support in
-private theorem measurable_first {Ω : Type} [MeasurableSpace Ω]
+theorem measurable_first {Ω α : Type} [MeasurableSpace Ω] [MeasurableSpace α] (fallback : α)
     (cov : ℕ → Ω → Prop) (hm : ∀ k, MeasurableSet {ω | cov k ω})
-    (val : ℕ → Ω → ℝ) (hv : ∀ k, Measurable (val k)) :
-    Measurable fun ω => @dite ℝ (∃ k, cov k ω) (Classical.propDecidable _)
-      (fun h => val (@Nat.find _ (Classical.decPred _) h) ω) (fun _ => 0) := by
+    (val : ℕ → Ω → α) (hv : ∀ k, Measurable (val k)) :
+    Measurable fun ω => @dite α (∃ k, cov k ω) (Classical.propDecidable _)
+      (fun h => val (@Nat.find _ (Classical.decPred _) h) ω) (fun _ => fallback) := by
   let U : Set Ω := {ω | ∃ k, cov k ω}
   have hu : MeasurableSet U := by
     unfold U
@@ -129,7 +129,7 @@ private theorem measurable_first {Ω : Type} [MeasurableSpace Ω]
   have hc (k) : MeasurableSet {ω : U | cov k ω.1} := measurable_subtypeVal (hm k)
   have hm' (k) : Measurable fun ω : U => val k ω.1 := (hv k).comp measurable_subtypeVal
   exact Measurable.dite (Measurable.find (p := fun k ω => cov k ω.1)
-    hm' hc (fun ω => ω.2)) (g := fun _ => (0 : ℝ)) measurable_const hu
+    hm' hc (fun ω => ω.2)) (g := fun _ => fallback) measurable_const hu
 
 /-- The index selected for the read is random. On the measurable set
 of covered frames take the least covering sample, then read the two
@@ -146,7 +146,7 @@ theorem selected_measurable [Fintype H] (n : ℕ) :
     simp_rw [cov, heq]
     exact measurableSet_covers_gen hs hx r n k
   let b := (cfg).outBlock r
-  exact measurable_first cov hm (fun k ω => max (outDevErrAt dep kn r ω (k / b))
+  exact measurable_first 0 cov hm (fun k ω => max (outDevErrAt dep kn r ω (k / b))
     (outDevErrAt dep kn r ω ((k+1) / b))) (fun k =>
       (measurable_outDevErrAt dep kn r _).max (measurable_outDevErrAt dep kn r _))
 
