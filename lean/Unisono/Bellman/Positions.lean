@@ -372,6 +372,34 @@ private theorem block (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     · simp at ok
   · simp at ok
 
+/-- Each known open position pays one miss price toward the possible
+next interruption. The end of the scored prefix is not a forced stop. -/
+theorem premium_le_of_open {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
+    (a : ℕ → Bool) (K k n : ℕ) (h : ∀ i < n, a (k+i) = false) :
+    Gap.premium m d a K k ≤ max 0 (d - n*m) := by
+  induction n generalizing k with
+  | zero =>
+    rw [Nat.cast_zero,zero_mul,sub_zero,max_eq_right hd]
+    exact (Gap.premium_mem a K hm hd k).2
+  | succ n ih =>
+    by_cases hk : K ≤ k
+    · rw [Gap.premium,Nat.sub_eq_zero_of_le hk,Gap.scan]
+      exact le_max_left ..
+    have h₀ := h 0 (Nat.succ_pos _)
+    rw [Nat.add_zero] at h₀
+    have ht := ih (k+1) fun i hi => by
+      rw [show k+1+i = k+(i+1) by omega]
+      exact h _ (by omega)
+    rw [Gap.premium,show K-k = K-(k+1)+1 by omega,Gap.scan,h₀]
+    change max 0 (Gap.premium m d a K (k+1)-m) ≤ _
+    rw [Nat.cast_succ,add_mul,one_mul]
+    refine max_le (le_max_left ..) ?_
+    rcases le_total 0 (d-n*m) with h₁|h₁
+    · rw [max_eq_right h₁] at ht
+      exact le_trans (by linarith only [ht]) (le_max_right ..)
+    · rw [max_eq_left h₁] at ht
+      exact le_trans (by linarith only [hm,ht]) (le_max_left ..)
+
 /-- Either the first n slots already determine the continuation
 price, or they are all open and any further premium must pay for
 these n opportunities. No assumption about the next closure. -/
@@ -587,6 +615,136 @@ theorem receiver_eq (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   dsimp only [receiverLossAt,opportunityLoss,restriction,a,x,f]
   ring
 
+/-- Charge only a real transition from muted to playing. The reach
+calculation sees the cache at the request. Its application to a physical
+start (possibly following an erased command) is for analysis only. -/
+def startPrice (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ℝ :=
+  let x := Gap.state ((S).plays (W p) la r)
+  commandStart x k * runShortfall M D (Callback.reach dep la c hk p r k)
+
+/-- In the comparison at the reached states the exact play branch is
+the premium at the start, including that first sample. It vanishes for
+a continuation. No future play mask enters the upper endpoint. -/
+theorem play_error (p : UnifiedSpace H R) (r : Fin R) {K k : ℕ} (hk' : k < K)
+    (hy : ((S).plays (W p) la r k).isSome) :
+    let x := Gap.state ((S).plays (W p) la r)
+    let a := closed dep la c hk p r
+    errorAt dep la c hk p r K k = commandStart x k * Gap.premium M D a K k ∧
+    errorAt dep la c hk p r K k ≤ startPrice dep la c hk p r k := by
+  intro x a
+  let n := Callback.reach dep la c hk p r k
+  have ho (i : ℕ) (hi : i < n) : a (k+i) = false := by
+    apply Bool.eq_false_iff.mpr
+    intro hc
+    have h := (Callback.reach_played dep la c hk p r k hy).2 i hi
+    rw [(masks dep la c hk p r (k+i)).2.2 hc] at h
+    contradiction
+  have ha : a k = false := ho 0 (Callback.reach_played dep la c hk p r k hy).1
+  have hp : Gap.premium M D a K k = max 0 (Gap.premium M D a K (k+1) - M) := by
+    unfold Gap.premium
+    rw [show K-k = K-(k+1)+1 by omega,Gap.scan,ha]
+    rfl
+  have he : errorAt dep la c hk p r K k = commandStart x k * Gap.premium M D a K k := by
+    change Gap.regret M D (a k) (x k) (x (k+1)) (Gap.premium M D a K (k+1)) = _
+    rw [ha,Gap.regret_open,hp,commandStart,show x (k+1) = true from hy]
+    cases x k <;> simp
+  refine ⟨he,he.le.trans (mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _))⟩
+  exact premium_le_of_open c.missed.coe_nonneg c.discontinuities.coe_nonneg a K k n ho
+
+/-- Sufficient local condition for zero play regret, including equality.
+Changing the future states remains a separate Bellman term. -/
+theorem paid_run (p : UnifiedSpace H R) (r : Fin R) {K k : ℕ} (hk' : k < K)
+    (hy : ((S).plays (W p) la r k).isSome)
+    (h : D ≤ Callback.reach dep la c hk p r k * M) :
+    errorAt dep la c hk p r K k = 0 := by
+  refine le_antisymm ((play_error dep la c hk p r hk' hy).2.trans ?_)
+    (errorAt_mem dep la c hk p r K k).1
+  unfold startPrice
+  dsimp only
+  change _ * max (0 : ℝ) (D - Callback.reach dep la c hk p r k * M) ≤ 0
+  rw [max_eq_left (sub_nonpos.mpr h),mul_zero]
+
+/-- Total uncertainty due to pricing starts before future availability
+is known. It is zero on all carried runs and fully covered starts. -/
+def startWidth (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  ∑ k ∈ range K, startPrice dep la c hk p r k
+
+/-- Keep actual restrictions, stop and defer costs, and source skips.
+Only the issued-play branch of the local decision changes. -/
+def runService (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
+  restriction dep la c hk p r K + (∑ k ∈ range K,
+    if ((S).plays (W p) la r k).isSome then startPrice dep la c hk p r k
+    else errorAt dep la c hk p r K k) + M * Gap.skips K ((S).plays (W p) la r)
+
+theorem runService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    runService dep la c hk p r K - receiverLossAt dep la c hk p r K ∈
+      Set.Icc 0 (startWidth dep la c hk p r K) := by
+  rw [runService,receiver_eq,add_sub_add_right_eq_sub,add_sub_add_left_eq_sub,← sum_sub_distrib]
+  have hn (k : ℕ) : 0 ≤ startPrice dep la c hk p r k :=
+    mul_nonneg (Nat.cast_nonneg _) (le_max_left ..)
+  constructor
+  · refine sum_nonneg fun k h => ?_
+    split
+    next hy => exact sub_nonneg.mpr (play_error dep la c hk p r (mem_range.mp h) hy).2
+    · exact sub_nonneg.mpr le_rfl
+  · refine sum_le_sum fun k _ => ?_
+    split
+    · exact sub_le_self _ (errorAt_mem dep la c hk p r K k).1
+    · rw [sub_self]; exact hn k
+
+omit pop in
+private theorem starts_le (f : ℕ → Option ℝ) (K : ℕ) :
+    ∑ k ∈ range K, commandStart (Gap.state f) k ≤ (∑ k ∈ range K, discontinuityAt f k) + 1 := by
+  let x := Gap.state f
+  have h (n : ℕ) : ∑ k ∈ range n, commandStart x k ≤
+      (∑ k ∈ range n, discontinuityAt f k) + (x n && x (n+1)).toNat := by
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [sum_range_succ,sum_range_succ]
+      have hc : (x n && x (n+1)).toNat + commandStart x n = (x (n+1)).toNat := by
+        cases h₀ : x n <;> cases h₁ : x (n+1) <;> simp [commandStart,h₀,h₁]
+      have hb : (x (n+1)).toNat ≤ discontinuityAt f n + (x (n+1) && x (n+1+1)).toNat := by
+        by_cases hp : (f n).isSome
+        · cases hy : f (n+1) with
+          | none =>
+            have hs : ¬PlaysContinuously f n := by simp [PlaysContinuously,hy]
+            simp [x,Gap.state,discontinuityAt,hp,hs]
+          | some y => simp [x,Gap.state,hy,hp]
+        · simp [x,Gap.state,hp]
+      omega
+  exact (h K).trans (Nat.add_le_add_left (by cases x K && x (K+1) <;> decide) _)
+
+omit pop in
+private theorem start_sum_le (f : ℕ → Option ℝ) (K : ℕ) {d : ℝ} (hd : 0 ≤ d)
+    {z : ℕ → ℝ} (h : ∀ k < K, z k ≤ (commandStart (Gap.state f) k : ℝ) * d) :
+    ∑ k ∈ range K, z k ≤ d * ((∑ k ∈ range K, (discontinuityAt f k : ℝ)) + 1) := by
+  have hc : (∑ k ∈ range K, (commandStart (Gap.state f) k : ℝ)) ≤
+      (∑ k ∈ range K, (discontinuityAt f k : ℝ)) + 1 := by exact_mod_cast starts_le f K
+  refine le_trans ?_ (mul_le_mul_of_nonneg_left hc hd)
+  rw [mul_comm, sum_mul]
+  exact sum_le_sum fun k hk => h k (mem_range.mp hk)
+
+/-- Each start beyond the first needs a charged interruption. At least
+one play is guaranteed at every physical start, even at the last slot
+of a late callback. -/
+theorem startWidth_le (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let f := (S).plays (W p) la r
+    startWidth dep la c hk p r K ≤ runShortfall M D 1 *
+      ((∑ k ∈ range K, (discontinuityAt f k : ℝ)) + 1) := by
+  intro f
+  refine start_sum_le f K (le_max_left ..) fun k _ => ?_
+  change (commandStart (Gap.state f) k : ℝ) *
+    runShortfall M D (Callback.reach dep la c hk p r k) ≤ _
+  rw [commandStart]
+  split
+  next h =>
+    have hn := (Callback.reach_played dep la c hk p r k h.2).1
+    refine mul_le_mul_of_nonneg_left ?_ (Nat.cast_nonneg _)
+    exact max_le_max le_rfl (sub_le_sub_left (mul_le_mul_of_nonneg_right
+      (Nat.cast_le.mpr hn) c.missed.coe_nonneg) _)
+  · simp only [Nat.cast_zero,zero_mul,le_refl]
+
 /-- Omit only the local error of a muted startup slot. Its influence
 on subsequent state and opportunity prices stays in the comparison. -/
 def recurring (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
@@ -601,6 +759,52 @@ def window (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) : ℝ :=
     if startupAt dep la c hk p r k = 1 then 0 else
       errorAt dep la c hk p r (min K (k+1+n)) k) +
     M * Gap.skips K ((S).plays (W p) la r)
+
+/-- A shorter horizon can overcharge a mute. It can undercharge a play
+only at a start, where the current slot also earns the missed price. -/
+private theorem errorAt_under (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) {K k : ℕ}
+    (h : k < K) :
+    let f := (S).plays (W p) la r
+    errorAt dep la c hk p r K k - errorAt dep la c hk p r (min K (k+1+n)) k ≤
+      (commandStart (Gap.state f) k : ℝ) * runShortfall M D (n+1) := by
+  intro f
+  let a := closed dep la c hk p r
+  by_cases hy : (f k).isSome
+  · have h' : k < min K (k+1+n) := by omega
+    rw [(play_error dep la c hk p r h hy).1, (play_error dep la c hk p r h' hy).1,
+      ← mul_sub, show k+1+n = k+(n+1) by omega]
+    exact mul_le_mul_of_nonneg_left ((le_abs_self _).trans (premium_error
+      c.missed.coe_nonneg c.discontinuities.coe_nonneg a K k (n+1))) (Nat.cast_nonneg _)
+  have hv : Gap.premium M D a (min K (k+1+n)) (k+1) ≤ Gap.premium M D a K (k+1) := by
+    rcases premium_cut c.missed.coe_nonneg c.discontinuities.coe_nonneg a K (k+1) n with
+      he | ⟨hz,_⟩
+    · exact he.le
+    rw [hz]
+    exact (Gap.premium_mem a K c.missed.coe_nonneg c.discontinuities.coe_nonneg _).1
+  refine le_trans (sub_nonpos.mpr ?_) (mul_nonneg (Nat.cast_nonneg _) (le_max_left ..))
+  unfold errorAt
+  dsimp only
+  rw [show Gap.state ((S).plays (W p) la r) (k+1) = false from Bool.eq_false_iff.mpr hy]
+  cases closed dep la c hk p r k
+  · simp only [Gap.regret_open,Bool.false_eq_true,↓reduceIte]
+    split
+    · exact sub_le_sub_left hv _
+    · exact max_le_max le_rfl (sub_le_sub_left hv _)
+  · rw [Gap.regret_closed,Gap.regret_closed]
+
+/-- A one-sided correction for delayed service feedback. The initial
+start costs at most one extra fee over the whole speaker history. -/
+theorem window_under (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
+    let f := (S).plays (W p) la r
+    recurring dep la c hk p r K - window dep la c hk n p r K ≤
+      runShortfall M D (n+1) * ((∑ k ∈ range K, (discontinuityAt f k : ℝ)) + 1) := by
+  intro f
+  rw [recurring,window,add_sub_add_right_eq_sub,add_sub_add_left_eq_sub,← sum_sub_distrib]
+  refine start_sum_le f K (le_max_left ..) fun k h => ?_
+  split
+  · rw [sub_self]
+    exact mul_nonneg (Nat.cast_nonneg _) (le_max_left ..)
+  · exact errorAt_under dep la c hk n p r h
 
 theorem window_error (n : ℕ) (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
     |recurring dep la c hk p r K - window dep la c hk n p r K| ≤ max 0 (D - n*M) * K := by

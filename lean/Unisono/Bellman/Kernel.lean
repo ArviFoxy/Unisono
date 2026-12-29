@@ -20,12 +20,15 @@ The optional terminal break outside the window is accounted separately. -/
 def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
   if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
 
+/-- Unpaid break price after n guaranteed plays, including the first. -/
+def runShortfall (m d : K) (n : Nat) : K :=
+  sMax s0 (sSub d (sMul (AlgScalar.ofNat n) m))
+
 /-- Residual break price after observing n further slots. One
 additional open slot reduces the largest possible premium by one
 miss price. The timing envelope converts this to cost per second. -/
 def positionTailRate (rate m d : K) (n : Nat) : K :=
-  let left := sMax s0 (sSub d (sMul (AlgScalar.ofNat n) m))
-  sMul (sMul left rate) (sExp maxClockLogRateK)
+  sMul (sMul (runShortfall m d n) rate) (sExp maxClockLogRateK)
 
 /-- Value an ordered availability history in one pass. The outstanding
 credit is the smaller of the price of ending playback and the value of
@@ -502,6 +505,31 @@ def callbackSweep (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     if test 0 {st with levels := st.prevLevels} = .ready ∧
         test 0 {st with prevLevels := st.levels} = .ready then .ready else .switch
   else single
+
+/-- Keep a witnessed lower endpoint. A failed test need not rule out
+a longer run, especially at a schedule change. Only successes count. -/
+def searchSweep (test : Nat → RunCheck) (lo hi : Nat) : Nat → Nat
+  | 0 => lo
+  | fuel+1 =>
+    if hi ≤ lo+1 then lo else
+    let mid := (lo+hi)/2
+    if test mid = .ready then searchSweep test mid hi fuel
+    else searchSweep test lo mid fuel
+
+/-- Number of further samples certified without running the regulator.
+The common case takes one test. The fallback uses logarithmic work. -/
+def sweptSteps (test : Nat → RunCheck) (n : Nat) : Nat :=
+  if test n = .ready then n else searchSweep test 0 n (n.log2 + 1)
+
+/-- After issuing x at slot k, price the uninterrupted part of this
+callback. The position comes from the real regulator. No future
+arrivals, future proposals or device times enter the test. -/
+def callbackReach (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (r : Fin R) (orig : K) (k stop : Nat) (x : K) : Nat :=
+  match st.capRef with
+  | none => 1
+  | some (ref,read,_) =>
+    sweptSteps (fun n => callbackSweep cfg p h st r orig ref read k n x) (stop-(k+1)) + 1
 
 /-- Only callback inputs enter this test. The first proposal uses the
 real controller, including its restart decision. The remaining samples

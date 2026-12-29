@@ -424,16 +424,11 @@ end Cost
 section Rate
 
 variable (kn) in
-def interruptions (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  (W p).accruedOutputs (fun r k =>
-    (discontinuityAt ((S).plays (W p) la r) k : ℝ≥0∞)) T
-
-variable (kn) in
-private theorem measurable_interruptions :
-    Measurable (interruptions dep la c kn T) := by
+theorem measurable_interruptions :
+    Measurable (Callback.interruptionCount dep la c kn T) := by
   let _ : MeasurableSpace H := ⊤
   have _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
-  unfold interruptions
+  unfold Callback.interruptionCount
   simpa only [World.accruedCost,ENNReal.coe_zero,ENNReal.coe_one,
     zero_mul,zero_add,one_mul] using
     (measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
@@ -443,8 +438,8 @@ private theorem measurable_interruptions :
 /-- Use exactly the same interruption sequence and callback floor as
 the receiver Bellman comparison. The controller still sees all six prices. -/
 def servicePrefix (kn : TightKnobs ℝ) (misses : ℝ≥0∞) : ℝ≥0∞ :=
-  c.missed * misses + (∫⁻ p, c.discontinuities * (W p).accruedOutputs
-    (fun r k => (discontinuityAt ((unifiedTightSolution dep la c kn).plays (W p) la r) k : ℝ≥0∞)) T ∂unifiedMeasure) -
+  c.missed * misses + (∫⁻ p,
+    c.discontinuities * Callback.interruptionCount dep la c kn T p ∂unifiedMeasure) -
       (∫⁻ p, callbackValue dep c T p ∂unifiedMeasure)
 
 omit [Fintype H] in
@@ -629,8 +624,8 @@ break and one boundary step suffice. This holds even when the last
 continuous step after a break lies beyond the accounting horizon. -/
 theorem rough_le_breaks (p : UnifiedSpace H R) :
     c.roughness * (W p).accruedOutputs (billedRoughness true (W p) ((S).plays (W p) la)) T ≤
-      fee + fee * interruptions dep la c kn T p := by
-  unfold interruptions
+      fee + fee * Callback.interruptionCount dep la c kn T p := by
+  unfold Callback.interruptionCount
   rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
     World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T),
     mul_left_comm,mul_sum _ _ (c.roughness : ℝ≥0∞)]
@@ -644,7 +639,7 @@ theorem rough_le_breaks (p : UnifiedSpace H R) :
 speed change across a gap. Misses already include the restart skips. -/
 def servicePayment : ℝ≥0∞ :=
   c.missed * requested dep la c hk T (price dep la c hk T) +
-    (c.discontinuities + fee) * ∫⁻ p, interruptions dep la c kn T p ∂unifiedMeasure
+    (c.discontinuities + fee) * ∫⁻ p, Callback.interruptionCount dep la c kn T p ∂unifiedMeasure
 
 private theorem payment_le (f : UnifiedSpace H R → ℝ≥0∞) (hm : Measurable f)
     (ht : ∀ p, let w := W p
@@ -659,16 +654,16 @@ private theorem payment_le (f : UnifiedSpace H R → ℝ≥0∞) (hm : Measurabl
   have hd : d ≠ ⊤ := ENNReal.add_ne_top.mpr ⟨ENNReal.coe_ne_top,ENNReal.ofReal_ne_top⟩
   have hb : (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) ≤
       ∫⁻ p, f p + ((fee + c.roughness * smooth T p) +
-        d * interruptions dep la c kn T p) ∂unifiedMeasure := by
+        d * Callback.interruptionCount dep la c kn T p) ∂unifiedMeasure := by
     refine lintegral_mono fun p => ?_
     simp only [nonMissPrefix,accrued_roughness_eq true,↓reduceIte,mul_add]
     rw [add_assoc]
     refine add_le_add (ht p) ?_
     refine (add_le_add (add_le_add (rough_le_breaks dep la c hk T p) le_rfl) le_rfl).trans_eq ?_
-    unfold d interruptions
+    unfold d Callback.interruptionCount
     rw [add_mul]
     ac_rfl
-  have hi : Measurable fun p => d * interruptions dep la c kn T p :=
+  have hi : Measurable fun p => d * Callback.interruptionCount dep la c kn T p :=
     measurable_const.mul (measurable_interruptions dep la c kn T)
   rw [lintegral_add_left hm,lintegral_add_right _ hi,
     lintegral_const_mul' _ _ hd,lintegral_add_left measurable_const,lintegral_const,

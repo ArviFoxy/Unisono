@@ -241,6 +241,102 @@ private theorem run {u x : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
     · exact ⟨z,_,rfl,rfl,hz⟩
     next hno => exact False.elim (hno ok)
 
+private theorem searchSweep_spec (test : ℕ → RunCheck) (fuel lo hi : ℕ) (hl : lo ≤ hi)
+    (ok : lo = 0 ∨ test lo = .ready) :
+    let n := searchSweep test lo hi fuel
+    n ≤ hi ∧ (n = 0 ∨ test n = .ready) := by
+  induction fuel generalizing lo hi with
+  | zero => exact ⟨hl,ok⟩
+  | succ fuel ih =>
+    rw [searchSweep]
+    split
+    · exact ⟨hl,ok⟩
+    dsimp only
+    split
+    next h => exact ih _ _ (by omega) (Or.inr h)
+    · obtain ⟨hb,ho⟩ := ih lo ((lo+hi)/2) (by omega) ok
+      exact ⟨hb.trans (by omega),ho⟩
+
+theorem sweptSteps_spec (test : ℕ → RunCheck) (n : ℕ) :
+    sweptSteps test n ≤ n ∧ (sweptSteps test n = 0 ∨ test (sweptSteps test n) = .ready) := by
+  unfold sweptSteps
+  split
+  next h => exact ⟨le_rfl,Or.inr h⟩
+  · exact searchSweep_spec test _ _ _ (Nat.zero_le _) (Or.inl rfl)
+
+private theorem run_add (u : ℝ) (ctrl : Playout ℝ)
+    (g : ℕ → Option (PlayMemory ℝ) → ℝ → Bool) (t : ℕ → ℝ) (k : ℕ)
+    (init : Option (PlayMemory ℝ)) (i j : ℕ) :
+    runPlayStep u ctrl g t k init (i+j) =
+      runPlayStep u ctrl g t (k+i) (runPlayStep u ctrl g t k init i) j := by
+  induction j with
+  | zero => rfl
+  | succ j ih =>
+    rw [← Nat.add_assoc,runPlayStep,runPlayStep,ih,Nat.add_assoc k]
+
+private theorem swept_run (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ)
+    (hu : 0 ≤ p.knobs.speedBound) (hu' : p.knobs.speedBound < 1)
+    (hr : 0 < cfg.rate) (hla : 0 < p.lookahead)
+    (init : Option (PlayMemory ℝ)) {k n : ℕ} {x : ℝ}
+    (first : (playSampleStep p.knobs.speedBound p.playout
+      (guardedAt cfg p h st r orig ref read k init)
+      (stepAskedTarget cfg p h st r orig ref read k) init k).2 = some x)
+    (ok : callbackSweep cfg p h st r orig ref read k n x = .ready)
+    (j : ℕ) (hj : j ≤ n) :
+    let g := guardedAt cfg p h st r orig ref read
+    let t := stepAskedTarget cfg p h st r orig ref read
+    let last := runPlayStep p.knobs.speedBound p.playout g t k init j
+    (playSampleStep p.knobs.speedBound p.playout (g (k+j) last) (t (k+j)) last (k+j)).2.isSome := by
+  intro g t last
+  let u := p.knobs.speedBound
+  have hg (i : ℕ) (hi : i < n) (y : ℝ) (v : ℝ × ℕ) (z : ℝ)
+      (hz : z ∈ Set.Icc (x+↑(i+1)*(1-u)) (x+↑(i+1)*(1+u))) :
+      g (k+(i+1)) (some (k+i,y,v)) z := by
+    have hz' := region cfg p h st r orig ref read hu hu' hr hla ok (j := i+1) hi hz
+    simp only [g,guardedAt,entryGuard,hz',Option.any_some,Nat.add_assoc,beq_self_eq_true,
+      Bool.true_or,Bool.true_and]
+  obtain ⟨y,_,hy,_⟩ := run hu p.playout g t init k n first hg j hj
+  exact Option.isSome_iff_exists.mpr ⟨y,hy⟩
+
+/-- A run can start in the middle of the callback, after a mute or a
+late prefix. Keep the actual incoming velocity and entry decision at i. -/
+theorem proposed_reach [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (h : H) (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (k len : ℕ) (rep : ℝ)
+    (hu : 0 ≤ p.knobs.speedBound) (hu' : p.knobs.speedBound < 1)
+    (hr : 0 < cfg.rate) (hla : 0 < p.lookahead) {i : ℕ} (hi : i < len) {x : ℝ}
+    (first : playAt (stepAsked cfg p h st now r (List.range' k len) rep).plays (k+i) = some x)
+    (j : ℕ) (hj : j < callbackReach cfg p h st r
+      (stepAskedOrig1 cfg p st now r (List.range' k len) rep) (k+i) (k+len) x) :
+    i+j < len ∧
+    (playAt (stepAsked cfg p h st now r (List.range' k len) rep).plays (k+i+j)).isSome := by
+  by_cases hj0 : j = 0
+  · subst j
+    exact ⟨hi,Option.isSome_iff_exists.mpr ⟨x,first⟩⟩
+  let orig := stepAskedOrig1 cfg p st now r (List.range' k len) rep
+  let init := assocGet st.lastPlayed r none
+  have eq := stepAsked_eq_foldPlayStep cfg p h st now r (List.range' k len) rep
+  dsimp only at eq
+  split at eq
+  next ref read _ _ _ hc =>
+    let g := guardedAt cfg p h st r orig ref read
+    let t := stepAskedTarget cfg p h st r orig ref read
+    let test := fun n => callbackSweep cfg p h st r orig ref read (k+i) n x
+    let count := k+len-(k+i+1)
+    rw [callbackReach,hc] at hj
+    change j < sweptSteps test count + 1 at hj
+    obtain ⟨hle,hok⟩ := sweptSteps_spec test count
+    have hj' : i+j < len := by unfold count at *; omega
+    have ok := hok.resolve_left (by omega)
+    obtain ⟨emitted,hs,_,hp⟩ :=
+      (foldPlayStep_range' p.knobs.speedBound p.playout g t k len init []).2
+    rw [eq.2,hs,List.reverse_nil,List.nil_append,hp i hi] at first
+    refine ⟨hj',?_⟩
+    rw [eq.2,hs,List.reverse_nil,List.nil_append,Nat.add_assoc,hp _ hj',run_add,← Nat.add_assoc]
+    exact swept_run cfg p h st r orig ref read hu hu' hr hla _ first ok j (by omega)
+  · rw [eq.2] at first
+    contradiction
+
 /-- This is a statement about the actual list of proposals, including
 entry rejection and the carried velocity. No readiness premise remains
 on any sample after the first decision. -/
@@ -276,14 +372,7 @@ theorem proposed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams �
       split at ok
       · contradiction
       next x hfirst =>
-        have hg (i : ℕ) (hi : i < len-1) (y : ℝ) (v : ℝ × ℕ) (z : ℝ)
-            (hz : z ∈ Set.Icc (x+↑(i+1)*(1-u)) (x+↑(i+1)*(1+u))) :
-            g (k+(i+1)) (some (k+i,y,v)) z := by
-          have hz' := region cfg p h st r orig ref read hu hu' hr hla ok (j := i+1) hi hz
-          simp only [g,guardedAt,entryGuard,hz',Option.any_some,Nat.add_assoc,beq_self_eq_true,
-            Bool.true_or,Bool.true_and]
-        obtain ⟨y,_,hy,_⟩ := run hu p.playout g t init k (len-1) hfirst hg j (by omega)
-        exact Option.isSome_iff_exists.mpr ⟨y,hy⟩
+        exact swept_run cfg p h st r orig ref read hu hu' hr hla init hfirst ok j (by omega)
   · contradiction
 
 /-- Up to the first accepted sample the live state equals the incoming
@@ -418,22 +507,85 @@ theorem played {b k : ℕ} (h : ready dep la c hk p r b) (hm : k ∈ (D).block b
     (F k).isSome :=
   (outputCheck_agrees dep la c hk p r k).mp (accepted dep la c hk p r h hm)
 
+/-- Evaluate the cache test on the position issued for k, even if the
+device later erases it. There is no credit for an absent proposal. -/
+def reach (k : ℕ) : ℕ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let b := (D).blockOf k
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la h (requestStep dep la c hk p r b)
+  let now := ((W).clock h).read ((D).asked b)
+  let orig := stepAskedOrig1 cfg tp st now r ((D).block b) ((D).reported b)
+  match playAt (stepAsked cfg tp h st now r ((D).block b) ((D).reported b)).plays k with
+  | none => 0
+  | some x => callbackReach cfg tp h st r orig k ((D).first (b+1)) x
+
+/-- The receiver commands the entire certified interval. The certificate
+uses no information about whether the current request was timely. -/
+theorem reach_issued (k : ℕ) (h : commandState dep la c hk p r (k+1)) :
+    0 < reach dep la c hk p r k ∧ ∀ j < reach dep la c hk p r k,
+      (D).blockOf (k+j) = (D).blockOf k ∧ commandState dep la c hk p r (k+j+1) := by
+  let d := D
+  let b := d.blockOf k
+  let start := d.first b
+  let len := d.first (b+1) - start
+  let host := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la host (requestStep dep la c hk p r b)
+  let now := ((W).clock host).read (d.asked b)
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let orig := stepAskedOrig1 cfg tp st now r (d.block b) (d.reported b)
+  have hm : k ∈ List.range' start len := d.mem_blockOf k
+  obtain ⟨hlo,hhi⟩ := List.mem_range'_1.mp hm
+  rw [commandState_at_request dep la c hk p r (d.mem_blockOf k)] at h
+  obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp h
+  rw [reach]
+  dsimp only
+  rw [hx]
+  change 0 < callbackReach cfg tp host st r orig k (d.first (b+1)) x ∧
+    ∀ j < callbackReach cfg tp host st r orig k (d.first (b+1)) x, _
+  constructor
+  · unfold callbackReach
+    split <;> omega
+  intro j hj
+  have he : d.first (b+1) = start + len := by unfold len; omega
+  have hi : start + (k-start) = k := Nat.add_sub_cancel' hlo
+  have first : playAt (stepAsked cfg tp host st now r (List.range' start len)
+      (d.reported b)).plays (start+(k-start)) = some x := by rw [hi]; exact hx
+  have test := proposed_reach cfg tp host st now r start len (d.reported b)
+    hk.speedBound_nonneg hk.speedBound_lt_one dep.rate_pos
+    (la.pos.trans_le (le_max_right 1 la.val)) (i := k-start) (by omega) first j
+  rw [hi,← he] at test
+  obtain ⟨hlt,hp⟩ := test hj
+  have hb : k+j ∈ d.block b := List.mem_range'_1.mpr (by change start ≤ _ ∧ _ < start+len; omega)
+  refine ⟨le_antisymm (block_le (d.mem_blockOf _) hb le_rfl)
+    (block_le hb (d.mem_blockOf _) le_rfl),?_⟩
+  rw [commandState_at_request dep la c hk p r hb]
+  exact hp
+
+/-- Once the first sample reaches the device, every later deadline in
+that callback is satisfied. Transport authorization follows from the
+actual bounded receiver cache. -/
+theorem reach_played (k : ℕ) (h : (F k).isSome) :
+    0 < reach dep la c hk p r k ∧ ∀ j < reach dep la c hk p r k, (F (k+j)).isSome := by
+  have e (i : ℕ) : (F i).isSome = (commandState dep la c hk p r (i+1) &&
+      timelyState (D) (i+1)) := congrFun (commandState_played dep la c hk p r) (i+1)
+  rw [e,Bool.and_eq_true] at h
+  obtain ⟨hpos,hr⟩ := reach_issued dep la c hk p r k h.1
+  refine ⟨hpos,fun j hj => ?_⟩
+  obtain ⟨hb,hc⟩ := hr j hj
+  rw [e,hc,Bool.true_and]
+  have ht := h.2
+  simp only [timelyState,Gap.previous,callbackClosed,hb,Bool.not_eq_true',
+    decide_eq_false_iff_not,not_le] at ht ⊢
+  exact ht.trans_le ((D).out_strictMono.monotone (Nat.le_add_right k j))
+
 /-- Verified part of the joint playback credit. Even the final partial
 block earns only the slots strictly before T. -/
 def credit (T : Time) : ℝ≥0∞ :=
   c.missed * (W).accruedOutputs
     (fun i k => if ready dep la c hk p i (((W).speaker i).blockOf k) then 1 else 0) T
-
-theorem credit_le (T : Time) :
-    credit dep la c hk p T ≤ acceptedCredit dep la c hk T p := by
-  have ho := unifiedWorld_output_exists dep p T
-  rw [credit,acceptedCredit,World.accruedOutputs_eq_sum _ _ ho,World.accruedOutputs_eq_sum _ _ ho]
-  refine mul_le_mul_right (mul_le_mul_right (sum_le_sum fun i _ => sum_le_sum fun k _ => ?_) _) _
-  split
-  next h =>
-    rw [accepted dep la c hk p i h (((W).speaker i).mem_blockOf k)]
-    simp only [InputCheck.minimum,Nat.sub_zero,Nat.cast_one,le_refl]
-  · exact zero_le
 
 /-- The sign still requires a lower bound on accepted callback inputs
 net of the joint debit. This comparison assumes no independence. -/
@@ -441,9 +593,66 @@ def margin : ℝ≥0∞ :=
   liminf (fun T => ((∫⁻ q, credit dep la c hk q T ∂unifiedMeasure) -
     charged dep la c kn T) / ENNReal.ofReal T) atTop
 
+/-- Count a slot once, including a partial first or last callback.
+A run witness is either the first command of a block or a new physical
+start. Only its initiating command needs a device test. -/
+def covered (k : ℕ) : Prop :=
+  ready dep la c hk p r ((D).blockOf k) ∨
+  ∃ i ≤ k, (i = (D).first ((D).blockOf i) ∨
+      (commandState dep la c hk p r i && timelyState (D) i) = false) ∧
+    commandState dep la c hk p r (i+1) ∧ timelyState (D) (i+1) ∧
+    k-i < reach dep la c hk p r i
+
+theorem covered_played {k : ℕ} (h : covered dep la c hk p r k) : (F k).isSome := by
+  rcases h with hr | ⟨i,hi,_,hc,ht,hj⟩
+  · exact played dep la c hk p r hr ((D).mem_blockOf k)
+  have hp : Gap.state (F) (i+1) := by
+    rw [commandState_played dep la c hk p r]
+    exact Bool.and_eq_true_iff.mpr ⟨hc,ht⟩
+  have hy := (reach_played dep la c hk p r i hp).2 (k-i) hj
+  rwa [Nat.add_sub_cancel' hi] at hy
+
+def runCredit (T : Time) : ℝ≥0∞ :=
+  c.missed * (W).accruedOutputs
+    (fun i k => if covered dep la c hk p i k then 1 else 0) T
+
+theorem runCredit_bounds (T : Time) :
+    runCredit dep la c hk p T ∈ Set.Icc (credit dep la c hk p T)
+      (acceptedCredit dep la c hk T p) := by
+  have ho := unifiedWorld_output_exists dep p T
+  simp only [Set.mem_Icc,credit,runCredit,acceptedCredit,World.accruedOutputs_eq_sum _ _ ho]
+  constructor <;> refine mul_le_mul_right
+    (mul_le_mul_right (sum_le_sum fun i _ => sum_le_sum fun k _ => ?_) _) _
+  · split
+    next h => rw [ite_eq_left (show covered dep la c hk p i k from Or.inl h)]
+    · exact zero_le
+  · split
+    next h =>
+      rw [(outputCheck_agrees dep la c hk p i k).mpr (covered_played dep la c hk p i h)]
+      simp only [InputCheck.minimum,Nat.sub_zero,Nat.cast_one,le_refl]
+    · exact zero_le
+
+/-- The same five non-miss charges and restart skips are debited on
+every horizon, before the long-run comparison to silence. -/
+def runMargin : ℝ≥0∞ :=
+  liminf (fun T => ((∫⁻ q, runCredit dep la c hk q T ∂unifiedMeasure) -
+    charged dep la c kn T) / ENNReal.ofReal T) atTop
+
+theorem runMargin_bounds :
+    runMargin dep la c hk ∈ Set.Icc (margin dep la c hk) (savingsMargin dep la c hk) :=
+  ⟨liminf_le_liminf (Eventually.of_forall fun T => ENNReal.div_le_div_right
+    (tsub_le_tsub_right (lintegral_mono fun q => (runCredit_bounds dep la c hk q T).1) _) _),
+   liminf_le_liminf (Eventually.of_forall fun T => ENNReal.div_le_div_right
+    (tsub_le_tsub_right (lintegral_mono fun q => (runCredit_bounds dep la c hk q T).2) _) _)⟩
+
+theorem credit_le (T : Time) :
+    credit dep la c hk p T ≤ acceptedCredit dep la c hk T p :=
+  let h := runCredit_bounds dep la c hk p T
+  h.1.trans h.2
+
 theorem margin_le : margin dep la c hk ≤ savingsMargin dep la c hk :=
-  liminf_le_liminf (Eventually.of_forall fun T => ENNReal.div_le_div_right
-    (tsub_le_tsub_right (lintegral_mono fun q => credit_le dep la c hk q T) _) _)
+  let h := runMargin_bounds dep la c hk
+  h.1.trans h.2
 
 section Counts
 

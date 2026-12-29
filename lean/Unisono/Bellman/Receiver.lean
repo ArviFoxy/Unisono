@@ -1241,9 +1241,9 @@ theorem excess_le_receiver_decisions {M : Type} {τ : CodedSolution H R M}
   rw [← Decision.serviceExcessRate_eq dep la c hk]
   exact excess_le_receiver dep la c hk hτ
 
-/-- Replace the entire issued-play branch of the receiver comparison
-by a price from the device model and the command start limit. The
-remaining rate still charges unissued plays and source skips. -/
+/-- Price the issued-play branch using the better of the device law
+and the receiver's buffer. The remaining rate still charges unissued
+plays and source skips. -/
 theorem excess_le_receiver_starts {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {a : Fin R → ℝ}
     (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
@@ -1252,10 +1252,13 @@ theorem excess_le_receiver_starts {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        (Starts.remainingRate dep la c hk + ENNReal.ofReal (Starts.meanLimit dep c a n)))) atTop :=
-  (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
-    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
-      (Starts.service_bounds dep la c hk hR ha n).2)))
+        (Starts.remainingRate dep la c hk + min (ENNReal.ofReal (Starts.meanLimit dep c a n))
+          (servicePriceRate dep (Position.startWidth dep la c hk))))) atTop := by
+  have he := le_min (Starts.service_bounds dep la c hk hR ha n).2
+    (Starts.service_le_runs dep la c hk)
+  rw [min_add_add_left] at he
+  exact (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl he)))
 
 /-- The service part removed from betweenLoss is now priced using
 only the command predictor and analytic allowances. No posterior,
@@ -1635,6 +1638,129 @@ private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → �
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
   have he := (h p r (speakerSampleCount dep p r t)).2
   exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp he)).trans (ENNReal.ofReal_add_le ..)
+
+/-- Price the play branch from the buffer at the implementing request.
+The interval width retains only unrepaid starts. The other branches
+still include actual missed opportunities and restart skips. -/
+theorem runServiceRate_bounds :
+    servicePriceRate dep (Position.runService dep la c hk) ∈
+      Set.Icc (serviceExcessRate dep la c (kn := kn))
+        (serviceExcessRate dep la c (kn := kn) +
+          servicePriceRate dep (Position.startWidth dep la c hk)) :=
+  servicePriceRate_bounds dep la c hk _ _ (Position.runService_bounds dep la c hk)
+
+omit [Fintype H] in
+private theorem interruption_prefix (t : Time) (p : UnifiedSpace H R)
+    {d : ℝ} (hd : 0 ≤ d) (z : Fin R → ℕ → ℝ)
+    (hz : ∀ i K, z i K ≤ d * ((∑ k ∈ range K,
+      (discontinuityAt ((S).plays (unifiedWorld dep p) la i) k : ℝ)) + 1)) :
+    let fee := ENNReal.ofReal d
+    (R : ℝ≥0∞)⁻¹ * ∑ i, ENNReal.ofReal (z i (speakerSampleCount dep p i t)) ≤
+        fee * Callback.interruptionCount dep la c kn t p + fee := by
+  intro fee
+  let f := (S).plays (unifiedWorld dep p) la
+  let count (i : Fin R) := ∑ k ∈ range (speakerSampleCount dep p i t),
+    (discontinuityAt (f i) k : ℝ≥0∞)
+  have h (i : Fin R) :
+      ENNReal.ofReal (z i (speakerSampleCount dep p i t)) ≤ fee * count i + fee := by
+    refine (ENNReal.ofReal_le_ofReal (hz i _)).trans_eq ?_
+    rw [ENNReal.ofReal_mul hd,ENNReal.ofReal_add (by positivity) zero_le_one,
+      ENNReal.ofReal_one,ENNReal.ofReal_sum_of_nonneg (fun _ _ => Nat.cast_nonneg _),mul_add,mul_one]
+    simp only [ENNReal.ofReal_natCast]
+    rfl
+  refine (mul_le_mul_right (sum_le_sum (fun i _ => h i)) _).trans ?_
+  rw [sum_add_distrib,← mul_sum,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_add,
+    mul_left_comm _ fee,← mul_assoc _ (R : ℝ≥0∞),Callback.interruptionCount,
+    World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t)]
+  exact add_le_add le_rfl ((mul_le_mul_left (ENNReal.inv_mul_le_one _) _).trans (one_mul _).le)
+
+include hk in
+private theorem price_per_interrupt (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    {d : ℝ} (hd : 0 ≤ d) (f g : UnifiedSpace H R → Fin R → ℕ → ℝ)
+    (h : ∀ p i K, f p i K - g p i K ≤ d * ((∑ k ∈ range K,
+      (discontinuityAt ((S).plays (unifiedWorld dep p) la i) k : ℝ)) + 1)) :
+    servicePriceRate dep f ≤ servicePriceRate dep g + ENNReal.ofReal d *
+        ENNReal.ofReal (Callback.meanInterruptions dep c a) := by
+  let fee := ENNReal.ofReal d
+  let price (t : Time) (p : UnifiedSpace H R) := (R : ℝ≥0∞)⁻¹ *
+    ∑ i, ENNReal.ofReal (g p i (speakerSampleCount dep p i t))
+  let extra (t : Time) (p : UnifiedSpace H R) := fee * Callback.interruptionCount dep la c kn t p
+  refine le_trans (b := longRun fun t => ∫⁻ p, price t p + extra t p ∂unifiedMeasure)
+    (rate_le_of_prefix (e := fee) ENNReal.ofReal_ne_top ?_) ?_
+  · intro t p
+    rw [add_assoc]
+    refine le_trans ?_ (add_le_add le_rfl (interruption_prefix dep la c (kn := kn) t p hd
+      (fun i K => f p i K - g p i K) (h p)))
+    unfold price
+    rw [← mul_add,← sum_add_distrib]
+    refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+    exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp le_rfl)).trans (ENNReal.ofReal_add_le ..)
+  · have hm (t : Time) : Measurable (extra t) :=
+      measurable_const.mul (Reserved.measurable_interruptions dep la c kn t)
+    simp_rw [lintegral_add_right _ (hm _)]
+    refine (longRun_add_le _ _).trans (add_le_add le_rfl ?_)
+    simp only [extra,fee,lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+    exact (longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+      (mul_le_mul_right (Callback.interruption_rate dep la c hk ha hR) _)
+
+/-- Full-prior ceiling when no distributional information about cache
+occupancy is used. The initial play disappears in the time average.
+The preceding interval can use much less of this allowance. -/
+theorem startWidth_rate (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    servicePriceRate dep (Position.startWidth dep la c hk) ≤
+      ENNReal.ofReal (runShortfall (c.missed : ℝ) c.discontinuities 1) *
+        ENNReal.ofReal (Callback.meanInterruptions dep c a) := by
+  have hz : servicePriceRate dep (fun _ _ _ => 0) = 0 := by
+    simp [servicePriceRate,longRun]
+  rw [← zero_add (ENNReal.ofReal _ * _),← hz]
+  refine price_per_interrupt dep la c hk hR ha (le_max_left ..) _ _ fun p i K => ?_
+  rw [sub_zero]
+  exact Position.startWidth_le dep la c hk p i K
+
+/-- The correction for an upper bound counts starts instead of slots.
+The window score itself may still overestimate the cost of waiting. -/
+theorem window_service_le (n : ℕ) (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    serviceExcessRate dep la c (kn := kn) ≤ servicePriceRate dep (Position.window dep la c hk n) +
+      ENNReal.ofReal (runShortfall (c.missed : ℝ) c.discontinuities (n+1)) *
+        ENNReal.ofReal (Callback.meanInterruptions dep c a) := by
+  rw [serviceExcessRate_positions dep la c hk]
+  exact price_per_interrupt dep la c hk hR ha (le_max_left ..) _ _
+    (Position.window_under dep la c hk n)
+
+/-- Truncate only the settled service term. Once the current slot and
+n further slots can pay for a break, no upward correction is needed.
+The continuation still prices changes to later receiver states. -/
+theorem excess_le_settled_window {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (n : ℕ) (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i)) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (Readout.timingRate dep la c hk +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          (servicePriceRate dep (Position.window dep la c hk n) +
+            ENNReal.ofReal (runShortfall (c.missed : ℝ) c.discontinuities (n+1)) *
+              ENNReal.ofReal (Callback.meanInterruptions dep c a))))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
+    (window_service_le dep la c hk n hR ha)
+
+/-- The new price and the packet reservation bound the same service
+increment in betweenLoss. Use the smaller one, with the same remaining
+decisions, first-cover timing and smooth roughness as before. -/
+theorem excess_le_settled_runs {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (Readout.timingRate dep la c hk +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          min (Reserved.rate dep la c hk)
+            (servicePriceRate dep (Position.runService dep la c hk))))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
+    (le_min (Reserved.serviceExcessRate_le dep la c hk) (runServiceRate_bounds dep la c hk).1)
 
 section Feedback
 variable (withSwitch : Bool) (depth : Fin R → ℕ)

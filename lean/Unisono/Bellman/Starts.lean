@@ -59,32 +59,6 @@ private theorem start_and (x y : ℕ → Bool) (k : ℕ) :
   simp only [commandStart]
   split_ifs <;> first | omega | grind
 
-private theorem open_price {m d : ℝ} (hm : 0 ≤ m) (hd : 0 ≤ d)
-    (a : ℕ → Bool) (K k n : ℕ) (h : ∀ i < n, a (k+i) = false) :
-    Gap.premium m d a K k ≤ max 0 (d - n*m) := by
-  induction n generalizing k with
-  | zero =>
-    rw [Nat.cast_zero,zero_mul,sub_zero,max_eq_right hd]
-    exact (Gap.premium_mem a K hm hd k).2
-  | succ n ih =>
-    by_cases hk : K ≤ k
-    · rw [Gap.premium,Nat.sub_eq_zero_of_le hk,Gap.scan]
-      exact le_max_left ..
-    have h₀ := h 0 (Nat.succ_pos _)
-    rw [Nat.add_zero] at h₀
-    have ht := ih (k+1) fun i hi => by
-      rw [show k+1+i = k+(i+1) by omega]
-      exact h _ (by omega)
-    rw [Gap.premium,show K-k = K-(k+1)+1 by omega,Gap.scan,h₀]
-    change max 0 (Gap.premium m d a K (k+1)-m) ≤ _
-    rw [Nat.cast_succ,add_mul,one_mul]
-    refine max_le (le_max_left ..) ?_
-    rcases le_total 0 (d-n*m) with h₁|h₁
-    · rw [max_eq_right h₁] at ht
-      exact le_trans (by linarith only [ht]) (le_max_right ..)
-    · rw [max_eq_left h₁] at ht
-      exact le_trans (by linarith only [hm,ht]) (le_max_left ..)
-
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
   (dep : Deployment H R) (r : Fin R)
 
@@ -227,23 +201,11 @@ theorem paid_le_position (p : UnifiedSpace H R) {N k : ℕ} (h : k < N) :
       if (X p) (k+1) then Position.errorAt dep la c hk p r N k else 0 := by
   let a := Position.closed dep la c hk p r
   by_cases hy : (X p) (k+1)
-  · have ho : a k = false := by
-      apply Bool.eq_false_iff.mpr
-      intro hc
-      rw [Gap.state,(Position.masks dep la c hk p r k).2.2 hc] at hy
-      contradiction
-    have hm : Gap.premium M D (gate p) N k ≤ Gap.premium M D a N k :=
+  · have hm : Gap.premium M D (gate p) N k ≤ Gap.premium M D a N k :=
       premium_mono c.missed.coe_nonneg c.discontinuities.coe_nonneg
         (fun i => (Position.masks dep la c hk p r i).1) N k
-    have ht : Gap.premium M D a N k = max 0 (Gap.premium M D a N (k+1) - M) := by
-      unfold Gap.premium
-      rw [show N-k = N-(k+1)+1 by omega,Gap.scan,ho]
-      rfl
-    rw [ite_eq_left hy]
-    refine le_trans (mul_le_mul_of_nonneg_left hm (Nat.cast_nonneg (commandStart (X p) k))) ?_
-    change _ ≤ Gap.regret M D (a k) ((X p) k) ((X p) (k+1)) _
-    rw [ht,ho,Gap.regret_open]
-    cases hx : (X p) k <;> simp [commandStart,hx,hy,a]
+    rw [ite_eq_left hy,(Position.play_error dep la c hk p r h hy).1]
+    exact mul_le_mul_of_nonneg_left hm (Nat.cast_nonneg _)
   · simp [paid,commandStart,hy]
 
 /-- Charge unissued plays and skipped frames on the actual positions.
@@ -305,7 +267,7 @@ private theorem start_price (p : UnifiedSpace H R) (N b j : ℕ) (hj : j < B)
     contradiction
   by_cases hf : ∀ l < n, p ∉ Deadline.closed dep r (b+1+l)
   · have hclear := clear_run dep r p b j n hj ht hf
-    exact (open_price hm hd _ N _ _ hclear).trans
+    exact (Position.premium_le_of_open hm hd _ N _ _ hclear).trans
       (le_add_of_nonneg_right (mul_nonneg
         (sum_nonneg fun _ _ => late_nonneg dep r p _) (extra_nonneg c n B)))
   push Not at hf
@@ -314,7 +276,7 @@ private theorem start_price (p : UnifiedSpace H R) (N b j : ℕ) (hj : j < B)
     have hu := single_le_sum (f := fun i => (L p) (b+1+i))
       (fun _ _ => late_nonneg dep r p _) (mem_range.mpr hl)
     simpa only [late,hz,↓reduceIte] using hu
-  have h₀ := open_price hm hd (gate p) N (b*B+j) 1 (by
+  have h₀ := Position.premium_le_of_open hm hd (gate p) N (b*B+j) 1 (by
     intro i hi
     simpa only [show i = 0 by omega,Nat.add_zero] using ht)
   rw [Nat.cast_one,one_mul] at h₀
@@ -553,6 +515,30 @@ theorem cancellation_le_paid :
   exact mul_le_mul_right (sum_le_sum fun i _ => tsum_le_tsum fun k =>
     ENNReal.ofReal_le_ofReal (Decision.cancellation_le dep la c hk t i k)) _
 
+/-- The best gain from cancelling this command, even with future
+deadline information, is at most the uncovered part of its break price.
+On a mute, an erased command, or a continuation both sides vanish. -/
+theorem cancel_le_startPrice (t : Time) (p : UnifiedSpace H R) (k : ℕ) :
+    max 0 (Decision.cancelGain dep la c hk t r k p) ≤
+      Position.startPrice dep la c hk p r k := by
+  rw [← paid_eq_cancel dep r la c hk t p k]
+  have hn : 0 ≤ Position.startPrice dep la c hk p r k :=
+    mul_nonneg (Nat.cast_nonneg _) (le_max_left ..)
+  by_cases h : k < K t p
+  · refine (paid_le_position dep r la c hk p h).trans ?_
+    split
+    next hy => exact (Position.play_error dep la c hk p r h hy).2
+    · exact hn
+  simpa only [paid,Gap.premium,Nat.sub_eq_zero_of_le (le_of_not_gt h),Gap.scan,mul_zero] using hn
+
+theorem paidRate_le_startWidth :
+    paidRate dep la c kn ≤ servicePriceRate dep (Position.startWidth dep la c hk) := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun i _ =>
+      ENNReal.ofReal_le_ofReal (sum_le_sum fun k _ => ?_)) _) _)
+  rw [paid_eq_cancel dep i la c hk t p k]
+  exact cancel_le_startPrice dep i la c hk t p k
+
 /-- Actual cost above the compulsory service value, omitting just the
 cost of issuing play. Unissued commands retain their full debit. -/
 def remainingRate : ℝ≥0∞ :=
@@ -617,17 +603,20 @@ theorem cancellationRate_le (hR : 0 < R) {a : Fin R → ℝ}
     cancellationRate dep la c hk ≤ ENNReal.ofReal (meanLimit dep c a n) :=
   (cancellation_le_paid dep la c hk).trans (paidRate_le dep la c hk hR ha n)
 
-/-- Remove only the issued-play branch. Remaining charges are kept
-jointly on the same physical trajectory. -/
-theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
+/-- Even the best selection based on the Bayesian posterior of the
+cancellation gain cannot save more than either of these two rates. -/
+theorem cancellationRate_le_runs (hR : 0 < R) {a : Fin R → ℝ}
     (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
     (n : Fin R → ℕ) :
-    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (remainingRate dep la c hk)
-      (remainingRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n)) := by
-  refine ⟨remaining_le dep la c hk,?_⟩
+    cancellationRate dep la c hk ≤ min (ENNReal.ofReal (meanLimit dep c a n))
+      (servicePriceRate dep (Position.startWidth dep la c hk)) :=
+  le_min (cancellationRate_le dep la c hk hR ha n)
+    ((cancellation_le_paid dep la c hk).trans (paidRate_le_startWidth dep la c hk))
+
+private theorem service_le_branches :
+    serviceExcessRate dep la c (kn := kn) ≤ remainingRate dep la c hk + paidRate dep la c kn := by
   rw [serviceExcessRate_eq dep la c hk]
-  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl
-    (paidRate_le dep la c hk hR ha n)))
+  refine le_trans ?_ (longRun_add_le _ _)
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   dsimp only
   rw [← lintegral_add_right _ (paid_integral dep la c hk t).1]
@@ -637,6 +626,23 @@ theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
   refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
   rw [receiver_eq dep i la c hk t p]
   exact ENNReal.ofReal_add_le
+
+/-- Remove only the issued-play branch. Remaining charges are kept
+jointly on the same physical trajectory. -/
+theorem service_bounds (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (n : Fin R → ℕ) :
+    serviceExcessRate dep la c (kn := kn) ∈ Set.Icc (remainingRate dep la c hk)
+      (remainingRate dep la c hk + ENNReal.ofReal (meanLimit dep c a n)) :=
+  ⟨remaining_le dep la c hk, (service_le_branches dep la c hk).trans
+    (add_le_add le_rfl (paidRate_le dep la c hk hR ha n))⟩
+
+/-- A second price for exactly the same branch, with the actual cache
+and no device-tail approximation. -/
+theorem service_le_runs :
+    serviceExcessRate dep la c (kn := kn) ≤ remainingRate dep la c hk +
+      servicePriceRate dep (Position.startWidth dep la c hk) :=
+  (service_le_branches dep la c hk).trans (add_le_add le_rfl (paidRate_le_startWidth dep la c hk))
 
 /-- Remaining issue decisions, priced only where the receiver did
 not request play. A position need not have been feasible. -/
