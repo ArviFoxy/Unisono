@@ -660,7 +660,7 @@ theorem measurable_handoverView [MeasurableSpace H] [DiscreteMeasurableSpace H] 
 
 end History
 
-private theorem measurable_originalIndex [population : WorldPrior ℝ] [TimingSupport population] :
+theorem measurable_originalIndex [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable fun p => originalIndex dep la c hk p r b := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -820,11 +820,17 @@ def originalSelected [population : WorldPrior ℝ] [TimingSupport population] (p
   dep.host r ≠ dep.sender ∧ (unifiedWorld dep p).source.handed b < T ∧
     originalIndex dep la c hk p r b = some q
 
-def slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
+/-- Test a packet at a fixed offset from the original. Selection still
+uses the original ordinal. A send witness is needed to interpret a
+nonzero offset as a repair. -/
+def offsetLoss [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   if originalSelected dep la c hk r b q T p then
     if (lossAtSend dep p dep.sender (dep.host r)
-        ((unifiedWorld dep p).source.handed b) q).isSome then 1 else 0
+        ((unifiedWorld dep p).source.handed b) (q + off)).isSome then 1 else 0
   else 0
+
+def slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  offsetLoss dep la c hk r b q T 0 p
 
 omit [Fintype H] in
 private theorem measurable_noDelivery {Ω : Type} [MeasurableSpace Ω] {w : Ω → World H R}
@@ -842,15 +848,15 @@ theorem measurable_originalSelected [population : WorldPrior ℝ] [TimingSupport
   exact (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
       (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
 
-theorem measurable_slotLoss [population : WorldPrior ℝ] [TimingSupport population] :
-    Measurable (slotLoss dep la c hk r b q T) := by
+theorem measurable_offsetLoss [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) :
+    Measurable (offsetLoss dep la c hk r b q T off) := by
   have hw := unifiedWorld_measurableWorld dep
   have hsel := measurable_originalSelected dep la c hk r b q T
   have hl : MeasurableSet {p | (lossAtSend dep p dep.sender (dep.host r)
-        ((unifiedWorld dep p).source.handed b) q).isSome} := by
+        ((unifiedWorld dep p).source.handed b) (q + off)).isSome} := by
     have he (p : UnifiedSpace H R) (s : Time) :
-        (lossAtSend dep p dep.sender (dep.host r) s q).isSome ↔
-        (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s q = none := by
+        (lossAtSend dep p dep.sender (dep.host r) s (q + off)).isSome ↔
+        (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s (q + off) = none := by
       rw [Option.isSome_iff_ne_none, ne_eq, lossAtSend_none, not_not]
       change _ ↔ PathSample.delivery _ _ _ _ _ _ _ = _
       rw [PathSample.delivery]
@@ -858,8 +864,13 @@ theorem measurable_slotLoss [population : WorldPrior ℝ] [TimingSupport populat
       next h => exact iff_of_true h rfl
       next h => exact iff_of_false h (by nofun)
     simp_rw [he]
-    exact measurable_noDelivery dep r b q hw
+    exact measurable_noDelivery dep r b (q + off) hw
   exact Measurable.ite hsel (Measurable.ite hl measurable_const measurable_const) measurable_const
+
+
+theorem measurable_slotLoss [population : WorldPrior ℝ] [TimingSupport population] :
+    Measurable (slotLoss dep la c hk r b q T) :=
+  measurable_offsetLoss dep la c hk r b q T 0
 
 private theorem selection_off_packet [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) {ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe dep.sender (dep.host r) q d → p.2 d = ω' d) :
@@ -879,19 +890,19 @@ private theorem selection_off_packet [population : WorldPrior ℝ] [TimingSuppor
     rw [hsrc,hi]
   exact ⟨hsel, fun h => (index_unaffected dep la c hk r b _ q heq h.2.2).2.symm⟩
 
-private theorem refresh_slot [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (u v : ℝ) :
+private theorem refresh_offset [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) (p : UnifiedSpace H R) (u v : ℝ) :
     let i := dep.sender
     let j := dep.host r
     let x := lossInputsAt dep p i j ((unifiedWorld dep p).source.handed b)
-    slotLoss dep la c hk r b q T (redrawCoordinate (.pktDropU i j q) (redrawCoordinate (.pktMacU i j q) p u) v) =
+    offsetLoss dep la c hk r b q T off (redrawCoordinate (.pktDropU i j (q + off)) (redrawCoordinate (.pktMacU i j (q + off)) p u) v) =
       if originalSelected dep la c hk r b q T p then
         if (x.sample u v).isSome then 1 else 0
       else 0 := by
   intro i j x
-  let ω' : DynSpace H R := Function.update (Function.update p.2 (.pktMacU i j q) u) (.pktDropU i j q) v
+  let ω' : DynSpace H R := Function.update (Function.update p.2 (.pktMacU i j (q + off)) u) (.pktDropU i j (q + off)) v
   have heq (d : DynCoord H R) (hd : ¬ isLinkPktCoordGe i j q d) : p.2 d = ω' d := by
-    have hm : d ≠ .pktMacU i j q := by rintro rfl; exact hd ⟨rfl,rfl,le_rfl⟩
-    have hv : d ≠ .pktDropU i j q := by rintro rfl; exact hd ⟨rfl,rfl,le_rfl⟩
+    have hm : d ≠ .pktMacU i j (q + off) := by rintro rfl; exact hd ⟨rfl,rfl,Nat.le_add_right _ _⟩
+    have hv : d ≠ .pktDropU i j (q + off) := by rintro rfl; exact hd ⟨rfl,rfl,Nat.le_add_right _ _⟩
     unfold ω'
     rw [Function.update_of_ne hv, Function.update_of_ne hm]
   have hsrc : (unifiedWorld dep p).source = (unifiedWorld dep (p.1,ω')).source :=
@@ -900,12 +911,12 @@ private theorem refresh_slot [population : WorldPrior ℝ] [TimingSupport popula
   have hinput : lossInputsAt dep (p.1,ω') i j ((unifiedWorld dep (p.1,ω')).source.handed b) = x := by
     rw [← hsrc]
     exact (inputs_unaffected dep i j q p.1 heq _).symm
-  have hmu : ω' (.pktMacU i j q) = u := by
+  have hmu : ω' (.pktMacU i j (q + off)) = u := by
     unfold ω'
     rw [Function.update_of_ne (by nofun), Function.update_self]
-  have hdv : ω' (.pktDropU i j q) = v := Function.update_self ..
-  change slotLoss dep la c hk r b q T (p.1,ω') = _
-  unfold slotLoss lossAtSend
+  have hdv : ω' (.pktDropU i j (q + off)) = v := Function.update_self ..
+  change offsetLoss dep la c hk r b q T off (p.1,ω') = _
+  unfold offsetLoss lossAtSend
   dsimp only
   rw [if_congr hsel rfl rfl, hinput]
   unfold i j at hmu hdv
@@ -917,24 +928,30 @@ def slotRisk [population : WorldPrior ℝ] [TimingSupport population] (p : Unifi
       ((unifiedWorld dep p).source.handed b)).risk
   else 0
 
-theorem slotRisk_eq [population : WorldPrior ℝ] [TimingSupport population] :
-    slotRisk dep la c hk r b q T = averageCoordinate (.pktMacU dep.sender (dep.host r) q)
-      (averageCoordinate (.pktDropU dep.sender (dep.host r) q) (slotLoss dep la c hk r b q T)) := by
+theorem slotRisk_offset [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) :
+    slotRisk dep la c hk r b q T = averageCoordinate (.pktMacU dep.sender (dep.host r) (q + off))
+      (averageCoordinate (.pktDropU dep.sender (dep.host r) (q + off)) (offsetLoss dep la c hk r b q T off)) := by
   funext p
   let i := dep.sender
   let j := dep.host r
   let s := (unifiedWorld dep p).source.handed b
   let x := lossInputsAt dep p i j s
-  change _ = ∫⁻ u, ∫⁻ v, slotLoss dep la c hk r b q T
-    (redrawCoordinate (.pktDropU i j q) (redrawCoordinate (.pktMacU i j q) p u) v) ∂unitUniform ∂unitUniform
+  change _ = ∫⁻ u, ∫⁻ v, offsetLoss dep la c hk r b q T off
+    (redrawCoordinate (.pktDropU i j (q + off)) (redrawCoordinate (.pktMacU i j (q + off)) p u) v) ∂unitUniform ∂unitUniform
   unfold i j
-  have he := refresh_slot dep la c hk r b q T p
+  have he := refresh_offset dep la c hk r b q T off p
   dsimp only at he
   simp_rw [he]
   unfold slotRisk
   split
   · exact (sample_avg x (inputs_valid dep p i j s).1 (inputs_valid dep p i j s).2).symm
   · simp
+
+
+theorem slotRisk_eq [population : WorldPrior ℝ] [TimingSupport population] :
+    slotRisk dep la c hk r b q T = averageCoordinate (.pktMacU dep.sender (dep.host r) q)
+      (averageCoordinate (.pktDropU dep.sender (dep.host r) q) (slotLoss dep la c hk r b q T)) :=
+  slotRisk_offset dep la c hk r b q T 0
 
 theorem measurable_slotRisk [population : WorldPrior ℝ] [TimingSupport population] :
     Measurable (slotRisk dep la c hk r b q T) := by
@@ -953,12 +970,15 @@ section Exposure
 variable [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (r : Fin R) (b : ℕ) (T : Time)
 
+def offsetLost [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) (p : UnifiedSpace H R) : Bool :=
+  if dep.host r = dep.sender then false else
+    (originalIndex dep la c hk p r b).any fun q =>
+      (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) (q + off)).isSome
+
 /-- Every original lost on the wire, even when the handover itself
 was already late. Exclude local capture and unsent originals. -/
 def originalLost [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) : Bool :=
-  if dep.host r = dep.sender then false else
-    (originalIndex dep la c hk p r b).any fun q =>
-      (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) q).isSome
+  offsetLost dep la c hk r b 0 p
 
 /-- No ordinal or per-packet draw appears in the risk. Only the emission
 decision depends on the algorithm, and the timing is the physical handover. -/
@@ -969,21 +989,28 @@ def originalRisk [population : WorldPrior ℝ] [TimingSupport population] (p : U
         ((unifiedWorld dep p).source.handed b)).risk
     else 0
 
-theorem sum_slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
-    (∑' q, slotLoss dep la c hk r b q T p) =
-      if b ∈ handoversBefore dep p T then ((originalLost dep la c hk r b p).toNat : ℝ≥0∞)
+theorem sum_offsetLoss [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) (p : UnifiedSpace H R) :
+    (∑' q, offsetLoss dep la c hk r b q T off p) =
+      if b ∈ handoversBefore dep p T then ((offsetLost dep la c hk r b off p).toNat : ℝ≥0∞)
       else 0 := by
   simp only [mem_handoversBefore]
   by_cases hr : dep.host r = dep.sender
-  · simp [slotLoss,originalSelected,originalLost,hr]
+  · simp [offsetLoss,originalSelected,offsetLost,hr]
   cases h : originalIndex dep la c hk p r b with
-  | none => simp [slotLoss,originalSelected,originalLost,hr,h]
+  | none => simp [offsetLoss,originalSelected,offsetLost,hr,h]
   | some q =>
-    rw [tsum_eq_single q (fun k hk' => by simp [slotLoss,originalSelected,h,Ne.symm hk'])]
-    simp only [slotLoss,originalSelected,originalLost,hr,h,Option.any_some]
-    cases (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) q).isSome <;>
+    rw [tsum_eq_single q (fun k hk' => by simp [offsetLoss,originalSelected,h,Ne.symm hk'])]
+    simp only [offsetLoss,originalSelected,offsetLost,hr,h,Option.any_some]
+    cases (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) (q + off)).isSome <;>
       simp [hr]
     split_ifs <;> first | rfl | contradiction
+
+
+theorem sum_slotLoss [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
+    (∑' q, slotLoss dep la c hk r b q T p) =
+      if b ∈ handoversBefore dep p T then ((originalLost dep la c hk r b p).toNat : ℝ≥0∞)
+      else 0 :=
+  sum_offsetLoss dep la c hk r b T 0 p
 
 theorem sum_slotRisk [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) :
     (∑' q, slotRisk dep la c hk r b q T p) =
@@ -1133,14 +1160,14 @@ takes precedence in the cause table. -/
 private theorem originalLost_failed [population : WorldPrior ℝ] [TimingSupport population] (b : ℕ) (level : ℝ)
     (h : originalLost dep la c hk r b p) :
     (originalFailure dep la c hk p r b level).isSome := by
-  unfold originalLost at h
+  unfold originalLost offsetLost at h
   split at h
   · contradiction
   next hr =>
     cases hi : originalIndex dep la c hk p r b with
     | none => simp [hi] at h
     | some q =>
-      simp only [hi,Option.any_some] at h
+      simp only [hi,Option.any_some,Nat.add_zero] at h
       obtain ⟨why,hw⟩ := Option.isSome_iff_exists.mp h
       have hp : originalPath dep la c hk p r b = .lost why := by
         simp only [originalPath,hr,hi,channelPacket,hw,↓reduceIte]
@@ -1391,7 +1418,7 @@ private theorem measurable_countTo {Ω M : Type} [MeasurableSpace Ω] [Measurabl
       (measurable_fst.comp measurable_snd) (measurable_list_getElem?_const ha j)
   exact Measurable.ite (hj (measurableSet_singleton (some d))) measurable_const measurable_const
 
-private theorem measurable_deadline [population : WorldPrior ℝ] [TimingSupport population] {t : UnifiedSpace H R → Option Time} (ht : Measurable t) :
+theorem measurable_deadline [population : WorldPrior ℝ] [TimingSupport population] {t : UnifiedSpace H R → Option Time} (ht : Measurable t) :
     MeasurableSet {p | ∃ a, t p = some a ∧ physicalDelay (AlgConfig.ofDeployment dep)
       (tightParamsOfDeployment dep la c kn) r
       ((unifiedWorld dep p).source.capture (b * (AlgConfig.ofDeployment dep).capBlock)) a ≤
@@ -2295,7 +2322,7 @@ def pivotal [population : WorldPrior ℝ] [TimingSupport population] (p : Unifie
     (repair (DerivedParams.fecKPos tp) tp.fecParities b fun i =>
       decide (timelyBefore dep la c hk r b q p i ∨ offered dep la c r b q kn p i)).isSome
 
-private theorem through_succ [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (i : ℕ) :
+theorem through_succ [population : WorldPrior ℝ] [TimingSupport population] (p : UnifiedSpace H R) (i : ℕ) :
     timelyThrough dep la c hk r b p q i ↔
       timelyBefore dep la c hk r b q p i ∨
         offered dep la c r b q kn p i ∧ packetTimely dep la c hk r b q p := by
@@ -2615,7 +2642,7 @@ private theorem refresh_overrun [population : WorldPrior ℝ] [TimingSupport pop
       unfold z redrawPacket redrawCoordinate
       dsimp only
       rw [Function.update_of_ne (by nofun), Function.update_of_ne (by nofun), Function.update_self]
-    unfold slotLoss
+    unfold slotLoss offsetLoss
     rw [ite_eq_left (hsel.mpr h), hs, ha]
     change (if (if ((lossInputsAt dep z i j s).sample (z.2 (.pktMacU i j q))
       (z.2 (.pktDropU i j q))).isSome then (1 : ℝ≥0∞) else 0) = 1 then 0 else
@@ -2764,15 +2791,15 @@ theorem lintegral_selectedLate_retry_balance [population : WorldPrior ℝ] [Timi
   · simp [saved, rest, h]
   have ha : originalSelected dep la c hk r b q T p := by
     by_contra hn
-    simp [debit, slotLoss, retryOverrun, hn] at h
+    simp [debit, slotLoss,offsetLoss, retryOverrun, hn] at h
   have hf : (originalFailure dep la c hk p r b (physicalPrice dep la c hk p r b)).isSome := by
     by_cases he : retryOverrun dep la c hk r b q T p = 0
     · have hl : originalLost dep la c hk r b p := by
-        simpa [debit, he, slotLoss, ha, originalLost, ha.1, ha.2.2, Option.isSome_iff_ne_none] using h
+        simpa [debit, he, slotLoss,offsetLoss,Nat.add_zero, ha, originalLost,offsetLost, ha.1, ha.2.2, Option.isSome_iff_ne_none] using h
       exact originalLost_failed dep la c hk r p b _ hl
     exact retryOverrun_failed dep la c hk r b q T p he
   have hu : debit p = 1 := by
-    simp only [debit, retryOverrun, slotLoss, ha, ↓reduceIte] at h ⊢
+    simp only [debit, retryOverrun, slotLoss,offsetLoss,Nat.add_zero, ha, ↓reduceIte] at h ⊢
     cases he : (lossAtSend dep p dep.sender (dep.host r)
       ((unifiedWorld dep p).source.handed b) q).isSome <;> simp [he] at h ⊢
     exact h
@@ -2834,36 +2861,45 @@ theorem refreshed_selection [population : WorldPrior ℝ] [TimingSupport populat
   obtain ⟨hsel,hprice⟩ := selection_off_packet dep la c hk r b j T p he
   exact ⟨hsel.symm, fun h => (hprice h).symm⟩
 
-theorem earlier_loss [population : WorldPrior ℝ] [TimingSupport population] (hj : j < q) (u v : ℝ) :
+theorem earlier_offset [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) (hj : j + off < q) (u v : ℝ) :
     let z := redrawPacket p dep.sender (dep.host r) q u v
-    slotLoss dep la c hk r b j T z = slotLoss dep la c hk r b j T p ∧
-      (slotLoss dep la c hk r b j T p = 1 →
+    offsetLoss dep la c hk r b j T off z = offsetLoss dep la c hk r b j T off p ∧
+      (offsetLoss dep la c hk r b j T off p = 1 →
         physicalPrice dep la c hk p r b = physicalPrice dep la c hk z r b) := by
   intro z
+  have hj0 : j ≤ q := by omega
   let i := dep.sender
   let d := dep.host r
-  have he := redraw_off p i d q u v hj.le
+  have he := redraw_off p i d q u v hj0
   have hs : (unifiedWorld dep p).source = (unifiedWorld dep z).source :=
     (unifiedWorld_eq_off_pktGe dep p.1 i d j he).2.1
-  obtain ⟨hsel,hp⟩ := refreshed_selection dep la c hk r b T j q p hj.le u v
-  have hl : lossAtSend dep p i d ((unifiedWorld dep p).source.handed b) j =
-      lossAtSend dep z i d ((unifiedWorld dep z).source.handed b) j := by
+  obtain ⟨hsel,hp⟩ := refreshed_selection dep la c hk r b T j q p hj0 u v
+  have hl : lossAtSend dep p i d ((unifiedWorld dep p).source.handed b) (j + off) =
+      lossAtSend dep z i d ((unifiedWorld dep z).source.handed b) (j + off) := by
     have hm := redraw_off p i d q u v le_rfl
-    have hnot : ¬q ≤ j := not_le.mpr hj
+    have hnot : ¬q ≤ j + off := not_le.mpr hj
     have hx := inputs_unaffected dep i d j p.1 he ((unifiedWorld dep z).source.handed b)
     unfold lossAtSend
     rw [hs]
-    rw [hx,hm (.pktMacU i d j) (fun h => hnot h.2.2),
-      hm (.pktDropU i d j) (fun h => hnot h.2.2)]
+    rw [hx,hm (.pktMacU i d (j + off)) (fun h => hnot h.2.2),
+      hm (.pktDropU i d (j + off)) (fun h => hnot h.2.2)]
     rfl
   constructor
-  · unfold slotLoss
+  · unfold offsetLoss
     unfold i d at hl
     rw [if_congr hsel rfl rfl,hl]
   intro h
   by_cases h' : originalSelected dep la c hk r b j T p
   · exact hp h'
-  simp [slotLoss,h'] at h
+  simp [offsetLoss,h'] at h
+
+
+theorem earlier_loss [population : WorldPrior ℝ] [TimingSupport population] (hj : j < q) (u v : ℝ) :
+    let z := redrawPacket p dep.sender (dep.host r) q u v
+    slotLoss dep la c hk r b j T z = slotLoss dep la c hk r b j T p ∧
+      (slotLoss dep la c hk r b j T p = 1 →
+        physicalPrice dep la c hk p r b = physicalPrice dep la c hk z r b) :=
+  earlier_offset dep la c hk r b T j q p 0 hj u v
 
 /-- Test one backoff against this particular block's command. The
 retry, jitter and receiver-pause clocks use their original coordinates. -/
@@ -2875,7 +2911,7 @@ def retryOnTime [population : WorldPrior ℝ] [TimingSupport population] (s u : 
 
 theorem slotLoss_cases [population : WorldPrior ℝ] [TimingSupport population] :
     slotLoss dep la c hk r b j T p = 0 ∨ slotLoss dep la c hk r b j T p = 1 := by
-  unfold slotLoss
+  unfold slotLoss offsetLoss
   split_ifs <;> simp
 
 /-- On fixing the price, only the current channel outcome remains
@@ -3021,12 +3057,12 @@ theorem averagedRepairFrames_eq [population : WorldPrior ℝ] [TimingSupport pop
   refine congrArg (_ * ·) (tsum_congr fun b => ?_)
   simp only [recovery_of_slot,mem_handoversBefore]
   by_cases hr : dep.host r = dep.sender
-  · simp [slotLoss,originalSelected,originalLost,hr]
+  · simp [slotLoss,offsetLoss,originalSelected,originalLost,offsetLost,hr]
   cases h : originalIndex dep la c hk p r b with
-  | none => simp [slotLoss,originalSelected,originalLost,hr,h]
+  | none => simp [slotLoss,offsetLoss,originalSelected,originalLost,offsetLost,hr,h]
   | some j =>
-    rw [tsum_eq_single j (fun l hl => by simp [slotLoss,originalSelected,h,Ne.symm hl])]
-    simp only [slotLoss,originalSelected,originalLost,hr,h,Option.any_some,Option.elim_some]
+    rw [tsum_eq_single j (fun l hl => by simp [slotLoss,offsetLoss,originalSelected,h,Ne.symm hl])]
+    simp only [slotLoss,offsetLoss,Nat.add_zero,originalSelected,originalLost,offsetLost,hr,h,Option.any_some,Option.elim_some]
     cases (lossAtSend dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed b) j).isSome <;>
       simp [hr]
     split_ifs <;> first | rfl | contradiction

@@ -42,7 +42,7 @@ def playbackDebit (kn : TightKnobs ℝ) (T : Time) (p : UnifiedSpace H R) : ℝ�
     (fun r k => extraCapAt dep w r ((unifiedTightSolution dep la c kn).plays w la r) k) T
 
 omit [Fintype H] in
-private theorem silence_eq (T : Time) (p : UnifiedSpace H R) :
+theorem silence_eq (T : Time) (p : UnifiedSpace H R) :
     (W p).accruedCost ((Z).plays (W p) la) c T =
       c.missed * (W p).accruedOutputs (fun _ _ => 1) T := by
   have h : (Z).plays (W p) la = fun _ _ => none :=
@@ -93,7 +93,7 @@ theorem silencePrefix_finite (T : Time) : silencePrefix dep la c T ≠ ⊤ := by
   rw [ht] at hle
   rw [top_unique hle, ENNReal.top_div_of_ne_top ENNReal.ofReal_ne_top]
 
-private theorem earned_le (T : Time) :
+theorem earned_le (T : Time) :
     earned dep la c hk T ≤ silencePrefix dep la c T := by
   refine lintegral_mono fun p => ?_
   rw [silence_eq]

@@ -2168,6 +2168,67 @@ def auditRecovery (k parity b original : Nat) (group : List WireAttempt)
       seen := s.i :: seen
   return a
 
+/-- First integrate the entire reservation on the physical link. Count
+missing opportunities due to deadlines and withheld rows separately.
+Only actual arrivals can contribute to playback. -/
+structure RankCounts where
+  potential : Float := 0
+  observed : Float := 0
+  delayed : Float := 0
+  withheld : Float := 0
+  unserved : Float := 0
+  outside : Float := 0
+  deriving Inhabited
+
+def RankCounts.scale (a : RankCounts) (z : Float) : RankCounts :=
+  ⟨a.potential*z, a.observed*z, a.delayed*z, a.withheld*z, a.unserved*z, a.outside*z⟩
+
+/-- When feedback did not enable a row, evaluate the physical draw at
+the reserved ordinal on the unchanged history. Never enqueue that draw
+or count it as delivery. An actual row has to match the slot exactly. -/
+def auditRank (dst b k rows : Nat) (protectedLane lost recovered : Bool)
+    (packets : Originals) (group : List WireAttempt) (timely : Float → Bool)
+    (a : RankCounts) (unused : Nat → Nat → Except String (Option Float) :=
+      fun _ _ => .error "No path supplied for an unused repair slot") : Except String RankCounts := do
+  let members := protectedGroup k rows b
+  if !protectedLane || !members.all (fun m => packets.contains (dst,m)) then
+    return {a with outside := a.outside + (lost && recovered).toNat.toFloat}
+  let risk m := (packets[(dst,m)]?.map (fun x => x.2.1.risk)).getD 0
+  let mass := ((erasureCurve b rows risk members)[rows]?).getD 0
+  unless mass.isFinite && 0 ≤ mass && mass ≤ risk b + 1e-12 do
+    throw "Invalid probability of recovery by the reserved rows"
+  let mut erased := 0
+  let mut late := 0
+  let mut heldBack := 0
+  if lost then
+    for m in members do
+      let some (packet,_,q,_) := packets[(dst,m)]? | throw "Missing protected handover"
+      let offset := rowOffset k b m
+      let (atReceiver,issued) ← if offset == 0 then
+          pure ((match packet with | .delivered _ t => some t | _ => none),true)
+        else do
+          match group.find? (fun w => w.i == k + m%k) with
+          | some row =>
+            unless row.q == q + offset && row.handed == some m do
+              throw "Wrong repair symbol at the reserved packet ordinal"
+            pure (row.arrival,true)
+          | none => pure (← unused m (q+offset),false)
+      match atReceiver with
+      | none => erased := erased + 1
+      | some t =>
+        if !timely t then late := late + 1
+        else if !issued then heldBack := heldBack + 1
+    unless recovered || rows < erased + late + heldBack do
+      throw "A complete timely issued group failed to recover the target"
+  let canDecode := lost && erased ≤ rows
+  return {
+    potential := a.potential + mass, observed := a.observed + canDecode.toNat.toFloat,
+    delayed := a.delayed + (canDecode && rows < erased + late).toNat.toFloat,
+    withheld := a.withheld + (canDecode && erased + late ≤ rows &&
+      rows < erased + late + heldBack).toNat.toFloat,
+    unserved := a.unserved + (canDecode && !recovered).toNat.toFloat,
+    outside := a.outside + (lost && !canDecode && recovered).toNat.toFloat }
+
 structure GroupCounts where
   potential : Float := 0
   observed : Float := 0
@@ -2296,6 +2357,7 @@ structure PhysicalCounts (α : Type) where
   openDelay : α
   protectionCounts : Array ProtectionCounts
   groups : Array GroupCounts
+  rank : RankCounts
   deriving Inhabited
 
 def PhysicalCounts.total {α : Type} [Add α] (a : PhysicalCounts α) :=
@@ -2317,7 +2379,9 @@ def PhysicalCounts.bump (a : PhysicalCounts Nat) (why : Failure) (n : Nat) :=
 maintained transport history. Recovery can happen before a delayed original. -/
 def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
     (cap : Device) (prices : SenderPrices R) (first : FirstReceipts) (packets : Originals) (wire : WireGroups)
-    (expected : Nat) (acc : PhysicalCounts Nat) (earliest : Float → Float := id) :
+    (expected : Nat) (acc : PhysicalCounts Nat) (earliest : Float → Float := id)
+    (unused : Nat → Nat → Except String (Option Float) :=
+      fun _ _ => .error "No path supplied for an unused repair slot") :
     Except String (PhysicalCounts Nat) := do
   let mut a := acc
   let dst := (cfg.host r).val
@@ -2393,7 +2457,9 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
         overrunRisk := a.overrunRisk + mass * cfg.capBlock.toFloat}
       let groups ← auditGroup dst b p.fecK p.fecParities protectedLane lost actual packets group
         (fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level) a.groups
-      a := {a with groups}
+      let rank ← auditRank dst b p.fecK p.fecParities protectedLane lost actual packets group
+        (fun t => physicalDelay cfg p r cap.line.starts[b]! t ≤ level) a.rank unused
+      a := {a with groups,rank}
       if let .lost _ := sent then
         let protectionCounts ← auditProtection p.fecParities gain a.protectionCounts
         a := {a with
@@ -4447,7 +4513,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut unavailable := 0
   -- Only a release can widen the audit ceiling, only on its host.
   -- The bound on the original controller is always audited unchanged.
-  let released := match takeProposal, request, visit with
+  let releasedHost := match takeProposal, request, visit with
     | true, some (.admission _ speaker), some ⟨_,_,.admission _ false ..⟩ =>
         if hs : speaker < R then some (cfg.host ⟨speaker,hs⟩) else none
     | _, _, _ => none
@@ -4484,7 +4550,15 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       differences := diff
       demand ← auditDemand cfg params r limit world.cap.line first prices p.runs
         (supply.grid - before) demand
-      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical earliest
+      let unused (b q : Nat) : Except String (Option Float) := do
+        let dst := cfg.host r
+        let some path := world.links[cfg.sender][dst] | throw "Missing remote link"
+        let sentAt := world.cap.callbacks[b]!.atT
+        match (path.reach sentAt (world.channelBase cfg.sender cfg.sender) q).outcome with
+        | .error _ => return none
+        | .ok t => return some (released world.hosts[dst].pauseFinish t)
+      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical
+        earliest unused
     let mut ys := p.samples
     let mut missedDeadline := p.late
     -- A callback past the drain cannot authorize any earlier output.
@@ -4594,7 +4668,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     -- fractions of the propagation floor. No latent values enter stepHost.
     if let some f := world.links[cfg.sender][cfg.host r] then
       let some b := world.links[cfg.host r][cfg.sender] | throw "Missing reverse link"
-      let budget := if released == some (cfg.host r) then params.knobs.maxLat else params.syncBudget
+      let budget := if releasedHost == some (cfg.host r) then params.knobs.maxLat else params.syncBudget
       let ceiling := baseRttCeiling budget params.knobs.maxReplyLag
       if let some offset := gatedOffset ceiling f.base b.base then
         residual := residual + p.stale
@@ -4669,7 +4743,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.laterParity / ((w.stop-w.warm)*R.toFloat), physical.laterRank / ((w.stop-w.warm)*R.toFloat), rate physical.outside,
       rate physical.impossible, rate physical.openLoss, rate physical.openDelay,
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
-      physical.groups.map (·.scale (rate cfg.capBlock))⟩,arrival,0,[],accounts.reverse,visit,none,[],
+      physical.groups.map (·.scale (rate cfg.capBlock)), physical.rank.scale (rate cfg.capBlock)⟩,
+    arrival,0,[],accounts.reverse,visit,none,[],
     commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
@@ -6663,6 +6738,61 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   check (close joined.probeEnergy expected && !close missing.probeEnergy expected)
     "price both endpoints across a callback boundary and ignore later covers"
 
+private def testParitySlots (check : Bool → String → IO Unit)
+    (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
+  let kn := p.knobs
+  let costs := p.weights
+  let span := freshSpan cfg
+  let group := p.fecK
+  for quota in [:group+1] do
+    let room := freshReserve span group quota
+    check (parityLimit span group room == quota &&
+      (quota == 0 || parityLimit span group (room-1) == quota-1))
+      "the next enabled parity consumes one slot for every intersected group"
+    let paced := (List.range' group group).filterMap (pacedParitySlot group quota)
+    check (paced == List.range quota && (List.range group).all fun i =>
+      (pacedParitySlot group quota i).isNone)
+      "distinct previous-group repairs start only after a full group"
+  let frameBound := deriveParams {cfg with frames := (freshReserve span group 1) * cfg.capBlock - 1}
+    2 costs kn
+  check (freshCapacity cfg p && p.fecParities == group && frameBound.fecParities == 0 &&
+    feedbackParity p (max 1 kn.fecHighNacks) (List.range group) == group && p.cacheCap ≥ group + (group - 1))
+    "frame headroom, feedback escalation and retention until the final paced repair"
+  let reports := max 1 kn.fecHighNacks
+  let isolated := sortDedupNat [group,0,group,2*group,0]
+  check (groupDemand group isolated == 1 && feedbackParity p reports isolated == 1 &&
+    nextRoundParity p reports 1 group == 1 && nextRoundParity p 0 1 group == 0 &&
+    groupDemand group (sortDedupNat [group,group-1,group+1,group+1]) == 2 &&
+    groupDemand group [] == 0)
+    "repeated losses and separate groups do not compound the repair quota"
+  let slots := freshSlots cfg p
+  let fullLane := {p with freshMsgs := slots, freshFrames := slots * cfg.capBlock}
+  check (ceilSlots (1.0 : Float) == 1 && ceilSlots (1.25 : Float) == 2 &&
+    freshCapacity cfg fullLane && !freshCapacity cfg {fullLane with freshMsgs := slots-1} &&
+    !freshCapacity cfg {fullLane with freshFrames := slots * cfg.capBlock - 1})
+    "fresh audio requires room in both budgets and rounds up only fractional slots"
+
+private def testReservedGroup (check : Bool → String → IO Unit) (lostPacket : Originals)
+    (x : LossInputs Float) (send : Nat → Nat → Option Float → WireAttempt) : IO Unit := do
+  let protectedPackets := lostPacket.insert (1,1) (.delivered 0.1 0.15,x,1,default)
+  let parityAt (t : Option Float) := {send 2 1 t with handed := some 1}
+  let oneRow (t : Option Float) (served : Bool) :=
+    auditRank 1 0 1 1 true true served protectedPackets [parityAt t] (· ≤ 0.2) {}
+  let lostRow ← IO.ofExcept (oneRow none false)
+  let lateRow ← IO.ofExcept (oneRow (some 0.3) false)
+  let rescued ← IO.ofExcept (oneRow (some 0.2) true)
+  let denied ← IO.ofExcept (auditRank 1 0 1 1 true true false protectedPackets [] (· ≤ 0.2) {}
+    fun b q => if b == 1 && q == 2 then .ok (some 0.2) else .error "Wrong unused slot")
+  check (protectedGroup 3 2 4 == [7,6,5,4,3] && protectedGroup 3 0 4 == erasureGroup 3 4 &&
+    rowOffset 3 4 5 == 0 && rowOffset 3 4 6 == 1 &&
+    lostRow.potential == 0.375 && lostRow.observed == 0 && lostRow.unserved == 0 &&
+    lateRow.observed == 1 && lateRow.delayed == 1 && lateRow.unserved == 1 &&
+    rescued.observed == 1 && rescued.delayed == 0 && rescued.unserved == 0 &&
+    denied.withheld == 1 && denied.unserved == 1 && denied.delayed == 0 &&
+    (oneRow (some 0.2) false matches .error _) &&
+    (auditRank 1 0 1 1 true true false protectedPackets [send 3 1 none] (· ≤ 0.2) {} matches .error _))
+    "the lost target needs a surviving row at its own ordinal, on time, including at equality"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -7260,35 +7390,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     packetLoss true true true true == some .outage && packetLoss false true true true == some .storm &&
     packetLoss false false true true == some .mac && packetLoss false false false true == some .drop)
     "directed offsets, symbol identity and competing packet losses"
-  let span := freshSpan cfg
-  let group := p.fecK
-  for quota in [:group+1] do
-    let room := freshReserve span group quota
-    check (parityLimit span group room == quota &&
-      (quota == 0 || parityLimit span group (room-1) == quota-1))
-      "the next enabled parity consumes one slot for every intersected group"
-    let paced := (List.range' group group).filterMap (pacedParitySlot group quota)
-    check (paced == List.range quota && (List.range group).all fun i =>
-      (pacedParitySlot group quota i).isNone)
-      "distinct previous-group repairs start only after a full group"
-  let frameBound := deriveParams {cfg with frames := (freshReserve span group 1) * cfg.capBlock - 1}
-    2 costs kn
-  check (freshCapacity cfg p && p.fecParities == group && frameBound.fecParities == 0 &&
-    feedbackParity p (max 1 kn.fecHighNacks) (List.range group) == group && p.cacheCap ≥ group + (group - 1))
-    "frame headroom, feedback escalation and retention until the final paced repair"
-  let reports := max 1 kn.fecHighNacks
-  let isolated := sortDedupNat [group,0,group,2*group,0]
-  check (groupDemand group isolated == 1 && feedbackParity p reports isolated == 1 &&
-    nextRoundParity p reports 1 group == 1 && nextRoundParity p 0 1 group == 0 &&
-    groupDemand group (sortDedupNat [group,group-1,group+1,group+1]) == 2 &&
-    groupDemand group [] == 0)
-    "repeated losses and separate groups do not compound the repair quota"
-  let slots := freshSlots cfg p
-  let fullLane := {p with freshMsgs := slots, freshFrames := slots * cfg.capBlock}
-  check (ceilSlots (1.0 : Float) == 1 && ceilSlots (1.25 : Float) == 2 &&
-    freshCapacity cfg fullLane && !freshCapacity cfg {fullLane with freshMsgs := slots-1} &&
-    !freshCapacity cfg {fullLane with freshFrames := slots * cfg.capBlock - 1})
-    "fresh audio requires room in both budgets and rounds up only fractional slots"
+  testParitySlots check cfg p
   let shortBuffer := {cfg with capBuffer := 1}
   let cap : Device := ⟨line,#[⟨0.05,0,false⟩]⟩
   checkArrivalMisses check
@@ -7408,6 +7510,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "joint target erasure mass distinguishes one loss from a whole-group outage"
   check (erasureGroup 3 4 == [5,4,3] && erasureCurve 2 0 risks [2] == [0])
     "a zero parity budget cannot price an erased target"
+  testReservedGroup check lostPacket x send
   let bothLost := lostPacket.insert (1,1) (.lost .storm,{x with storm := true},1,default)
   let repeated := [send 2 2 (some 0.1), send 3 2 (some 0.2)]
   let shortRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false bothLost repeated (· ≤ 0.2) #[])
@@ -8203,15 +8306,18 @@ private def serviceLimits (cfg : AlgConfig (Fin H) R Float) (c : EvalWeights Flo
 
 /-- Sum the remaining charges directly. Subtracting the old sync cap
 from a total can lose all the smaller terms at large sync weights. -/
-private def probeOther (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+private def probeFixed (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (pairs : Nat) : Float :=
   let (_, latency, tracking) := timingCharges cfg p c (Float.acos (-1)) pairs
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  tail + latency + tracking + c.roughness * smoothRoughRate cfg p
+
+private def probeOther (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (pairs : Nat) : Float :=
   let (erased, starts, closure) := serviceLimits cfg c
   let skip := restartSkipRate cfg.rate p.knobs.speedBound c.missed
   let extra := forecastExtra cfg.rate p.knobs.speedBound c
-  let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  skip + tail + latency + tracking + c.roughness * smoothRoughRate cfg p +
-    extra * erased + starts + closure
+  skip + probeFixed cfg p c pairs + extra * erased + starts + closure
 
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
@@ -9697,6 +9803,51 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"  wire balance /s recovered {mean (·.physical.repairedOnWire)} " ++
       s!"other late {mean otherLate} playback adjustment {mean adjustment} " ++
       s!"missed estimate {mean averaged} (in expectation only)")
+    let rankTail (t : Trial) := t.physical.risk - t.physical.rank.potential
+    let rankCeiling (t : Trial) := rankTail t + t.physical.rank.unserved
+    let rankMiss (t : Trial) :=
+      rankCeiling t - t.physical.rank.outside + otherLate t + adjustment t
+    for t in trials do
+      let v := t.physical.rank
+      let tol := 1e-8 * (1 + t.physical.lostOnWire + t.physical.risk + (averaged t).abs)
+      unless rankTail t ≥ -tol && v.unserved ≤ v.delayed + v.withheld && v.delayed + v.withheld ≤ v.observed && (rankMiss t).isFinite &&
+          (v.observed - v.unserved + v.outside - t.physical.repairedOnWire).abs ≤ tol &&
+          (rankMiss t - averaged t - (v.observed - v.potential)).abs ≤ tol do
+        throw (IO.userError "Reserved rows disagree with the receiver service charge")
+    IO.println (s!"  reserved rows, frames/s physical potential {mean (·.physical.rank.potential)} " ++
+      s!"observed {mean (·.physical.rank.observed)} tail {mean rankTail} " ++
+      s!"deadline {mean (·.physical.rank.delayed)} withheld {mean (·.physical.rank.withheld)} " ++
+      s!"unserved {mean (·.physical.rank.unserved)} " ++
+      s!"outside repairs {mean (·.physical.rank.outside)} " ++
+      s!"wire ceiling {mean rankCeiling} missed estimate {mean rankMiss} (in expectation only)")
+    do
+      -- The service price already includes skips at the actual callback.
+      -- Preserve signed fluctuations until after averaging over draws.
+      let rescued (t : Trial) := t.physical.rank.delayed + t.physical.rank.withheld -
+        t.physical.rank.unserved
+      let requested (t : Trial) := rankMiss t + rescued t
+      let restart := stepPrice cfg.rate tkn.speedBound weights / 3
+      let breakCost := restart * observed.discontinuities
+      let oldCost (t : Trial) := restart * t.result.muted
+      let reservedCharge (t : Trial) := weights.missed * requested t +
+        (weights.discontinuities + restart) * t.result.costs.discontinuities
+      let jointSaving (t : Trial) := weights.missed * t.silenceRate -
+        ({chargedCosts t with missed := requested t}).weightedSum weights
+      let clock := (trials.map (fun t => t.weight*t.probeMoment)).sum / o.runs.toFloat
+      let sync := weights.sync * ProbeBand.sync (ProbeBand.base cfg params) clock
+      let fixed := probeFixed cfg params weights o.cdfPairs
+      let combined := fixed + sync + (trials.map (fun t => t.weight * reservedCharge t)).sum / o.runs.toFloat
+      let floor := weights.missed * cfg.rate * Float.exp (-maxClockLogRateK)
+      unless combined.isFinite && 0 ≤ breakCost && 0 ≤ fixed && 0 ≤ sync do
+        throw (IO.userError "Invalid reserved service or clock price")
+      IO.println (s!"  reserved playback /s rescued {mean rescued} requested {mean requested} " ++
+        s!"signed saving {mean jointSaving} (window estimates of joint expectations)")
+      IO.println (s!"  restart roughness /s per mute {mean oldCost} per break {fmtF breakCost 8} " ++
+        s!"one boundary step {fmtF (restart / o.seconds.toFloat) 8}")
+      IO.println (s!"  reserved service /s missed, breaks and restart roughness {mean reservedCharge} " ++
+        s!"timing and smooth excluding sync {fmtF fixed 6} sync {fmtF sync 6} total {fmtF combined 6} " ++
+        s!"silence lower {fmtF floor 6} margin {fmtF (floor-combined) 6} " ++
+        "(window estimate of long-run expression, no certificate)")
     for n in [0:params.fecParities+1] do
       let row (t : Trial) := t.physical.groups[n]?.getD {}
       let covered (t : Trial) := (row t).observed - (row t).parityShort - (row t).dataLate +

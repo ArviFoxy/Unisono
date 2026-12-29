@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Overflow
 public import Unisono.Bellman.Timing
+public import Unisono.Bellman.Reserved
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
@@ -1112,6 +1113,21 @@ theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
         serviceExcessRate dep la c (kn := kn))) atTop := by
   exact (excess_le_receiver_refresh dep la c hk hτ).trans
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..)))
+
+/-- Use the sender's reserved rows for the service component of
+betweenLoss. Common disruptions stay inside the prior integral. The
+price of ignoring further recoveries within the mask is bounded
+by Reserved.rate_le. Timing and continuation remain in residualDecisions. -/
+theorem excess_le_receiver_reserved {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Reserved.rate dep la c hk)) atTop :=
+  (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
+      (Reserved.serviceExcessRate_le dep la c hk))))
 
 /-- Replace the receiver's service term by the irreducible price of
 hidden outcomes, the issued command's errors under the receiver

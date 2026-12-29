@@ -1223,6 +1223,55 @@ private theorem next_mute (f : ℕ → Option ℝ) (K n : ℕ) :
     linarith only [he,ih,h0,h1]
 
 include hk in
+private theorem rough_to_break (k : ℕ) :
+    c.roughness * billedRoughness true (W) F r k ≤
+      ENNReal.ofReal (J/3) * discontinuityAt (F r) (k+1) := by
+  by_cases h : PlaysContinuously (F r) k
+  · obtain ⟨x,y,hx,hy,_⟩ := h
+    cases hz : F r (k+2) with
+    | some z => simp [billedRoughness,hx,hy,hz]
+    | none =>
+      have hs : discontinuityAt (F r) (k+1) = 1 := by
+        have hn : ¬ PlaysContinuously (F r) (k+1) := by
+          rintro ⟨_,_,_,h,_⟩
+          rw [hz] at h
+          contradiction
+        simp [discontinuityAt,hy,hn]
+      have hf : billedRoughness true (W) F r k ≠ ⊤ :=
+        ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+          ((billed_le r true (W) F k).trans (rough_le dep la c hk p r k))
+      have he := ENNReal.ofReal_le_ofReal (billed_step_le dep la c hk p r true k hx hy)
+      rw [ENNReal.ofReal_mul c.roughness.coe_nonneg,ENNReal.ofReal_coe_nnreal,
+        ENNReal.ofReal_toReal hf,hz] at he
+      rw [hs,Nat.cast_one,mul_one]
+      exact he
+  · rw [nonpos_iff_eq_zero.mp ((billed_le r true (W) F k).trans_eq
+      ((W).roughnessCost_eq_zero_of_break h)),mul_zero]
+    exact zero_le
+
+include hk in
+/-- Once continuous triples are accounted for, a remaining speed change
+requires a break on the following step. At most one such break falls
+outside the prefix, independently of the length of the interruption. -/
+theorem rough_breaks_le (K : ℕ) :
+    c.roughness * (∑ k ∈ range K, billedRoughness true (W) F r k) ≤
+      ENNReal.ofReal (J/3) + ENNReal.ofReal (J/3) *
+        ∑ k ∈ range K, (discontinuityAt (F r) k : ℝ≥0∞) := by
+  let d := fun k => (discontinuityAt (F r) k : ℝ≥0∞)
+  rw [mul_sum]
+  refine (sum_le_sum fun k _ => rough_to_break dep la c hk p r k).trans ?_
+  rw [← mul_sum]
+  have h : ∑ k ∈ range K, d (k+1) ≤ ∑ k ∈ range (K+1), d k := by
+    rw [sum_range_succ']
+    exact le_self_add
+  have hd : d K ≤ 1 := by
+    simp [d,discontinuityAt]
+    split <;> norm_num
+  rw [sum_range_succ,add_comm] at h
+  refine (mul_le_mul_right (h.trans (add_le_add hd le_rfl)) _).trans_eq ?_
+  rw [mul_add,mul_one]
+
+include hk in
 private theorem rough_to_mute (k : ℕ) :
     c.roughness * (billedRoughness true (W) F r k).toReal ≤ J / 3 * Gap.mute (F r) (k+2) := by
   by_cases h : PlaysContinuously (F r) k

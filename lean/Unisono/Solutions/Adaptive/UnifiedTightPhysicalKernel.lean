@@ -211,6 +211,15 @@ def erasureCurve [WorldScalar K] (target limit : Nat) (risk : Nat → K) :
 /-- Group members in reverse handover order. -/
 def erasureGroup (k b : Nat) := (List.range' (b / k * k) k).reverse
 
+/-- One sample per handover. Use the data symbol in the first group and
+the following packet (a distinct repair row) at each reserved handover
+of the next group. The newest handover comes first in the integral. -/
+def protectedGroup (k rows b : Nat) := (List.range' (b / k * k) (k + rows)).reverse
+
+/-- The first original and the row after it have the same physical loss
+law but use different packet draws. -/
+def rowOffset (k b j : Nat) : Nat := if j < (b / k + 1) * k then 0 else 1
+
 /-- Sum surviving uniform intervals. The second component is the next
 upper endpoint, so each accepted band is counted once. -/
 def retryBands [WorldScalar K] (p : K) (band : K → K) : Nat → K × K

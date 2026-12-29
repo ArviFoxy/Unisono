@@ -266,6 +266,18 @@ theorem parityCache_iff_kept (p : UnifiedSpace H R) (b j : ℕ) :
   rw [hp]
   exact List.mem_append_right _ (List.mem_cons_self ..)
 
+omit pop support [Fintype H] in
+private theorem packet_bounds {M : Type} (σ : CodedSolution H R M) (w : World H R)
+    (la : ℕ+) (i d : H) {n l : ℕ} {msg : M} {cs : CodedSend}
+    (hl : (sendsAt σ w la n i)[l]? = some (d,msg,cs)) :
+    let q := numberAt σ w la i d n l
+    (σ.states w la n).sentCount i d ≤ q ∧ q < (σ.states w la (n+1)).sentCount i d := by
+  refine ⟨Nat.le_add_right _ _,?_⟩
+  rw [sent_step, numberAt]
+  have hu := Unisono.Solutions.Adaptive.countTo_le (sendsAt σ w la n i) (l+1) d
+  rw [Unisono.Solutions.Adaptive.countTo_succ hl rfl] at hu
+  exact Nat.add_lt_add_left hu _
+
 include hk in
 /-- When capture kept the preceding group and the current handover,
 the pacing decision suffices to authorize a row for the whole group. Its
@@ -280,7 +292,8 @@ theorem freshParity_offered (p : UnifiedSpace H R) (b a j : ℕ)
     (∀ m < tp.fecK, (unifiedWorld dep p).source.kept ((b / tp.fecK - 1) * tp.fecK + m) = true) →
     let σ := unifiedTightSolution dep la c kn
     let q := (σ.states (unifiedWorld dep p) la n).sentCount dep.sender (dep.host r)
-    originalIndex dep la c hk p r b = some q ∧ offered dep la c r a (q+1) kn p (tp.fecK+j) := by
+    originalIndex dep la c hk p r b = some q ∧ sentInHandover dep la c hk r b (q+1) p ∧
+      offered dep la c r a (q+1) kn p (tp.fecK+j) := by
   intro tp n st ha hslot hgroup
   have hcache := (parityCache_iff_kept dep la c hk r p b j hslot).mpr hgroup
   let cfg := AlgConfig.ofDeployment dep
@@ -311,14 +324,18 @@ theorem freshParity_offered (p : UnifiedSpace H R) (b a j : ℕ)
     (codedSendOf k cfg.capBlock) hpre
   obtain ⟨_,_,hout⟩ := handover_facts dep la c hk p b
   rw [he] at hout
-  refine ⟨?_,n,pre.length+1,msg,codedSendOf k cfg.capBlock (some repairSym),?_,?_,?_⟩
+  have hrow : (sendsAt σ w la n dep.sender)[pre.length+1]? =
+      some (dst,msg,codedSendOf k cfg.capBlock (some repairSym)) := by
+    rw [hout]
+    exact hget
+  have hq : numberAt σ w la dep.sender dst n (pre.length+1) = q + 1 := by
+    rw [numberAt,hout,hnum]
+  refine ⟨?_,?_,n,pre.length+1,msg,_,hq,hrow,?_⟩
   · unfold originalIndex
     rw [he]
     exact hi
-  · unfold numberAt
-    rw [hout,hnum]
-  · rw [hout]
-    exact hget
+  · rw [← hq]
+    exact packet_bounds σ w la dep.sender dst hrow
   · have hR : 0 < R := lt_of_le_of_lt (Nat.zero_le r.val) r.isLt
     have hneeds : (fecGroup k cfg.capBlock (b / tp.fecK - 1)).needs (tp.fecK+j) ⊆
         (σ.states w la (n+1)).held dep.sender := by
@@ -550,18 +567,6 @@ private theorem spareCopy_mem (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r 
   rw [hc] at h
   exact ⟨f,cap,t,i,h⟩
 
-omit pop support [Fintype H] in
-private theorem packet_bounds {M : Type} (σ : CodedSolution H R M) (w : World H R)
-    (la : ℕ+) (i d : H) {n l : ℕ} {msg : M} {cs : CodedSend}
-    (hl : (sendsAt σ w la n i)[l]? = some (d,msg,cs)) :
-    let q := numberAt σ w la i d n l
-    (σ.states w la n).sentCount i d ≤ q ∧ q < (σ.states w la (n+1)).sentCount i d := by
-  refine ⟨Nat.le_add_right _ _,?_⟩
-  rw [sent_step, numberAt]
-  have hu := Unisono.Solutions.Adaptive.countTo_le (sendsAt σ w la n i) (l+1) d
-  rw [Unisono.Solutions.Adaptive.countTo_succ hl rfl] at hu
-  exact Nat.add_lt_add_left hu _
-
 private theorem handover_own_offer (p : UnifiedSpace H R) (b l : ℕ) (msg : AlgMsg H R ℝ)
     (hkept : (unifiedWorld dep p).source.kept b) :
     let cfg := AlgConfig.ofDeployment dep
@@ -592,6 +597,23 @@ private theorem handover_own_offer (p : UnifiedSpace H R) (b l : ℕ) (msg : Alg
     rw [← hk']
     exact ite_eq_left hsub
   exact ⟨ho,packet_bounds σ w la dep.sender (dep.host r) hl⟩
+
+/-- The original at its selected link ordinal authorizes its systematic
+symbol. This uses the gated batch, even if other sends share the event. -/
+theorem originalIndex_offer (p : UnifiedSpace H R) {b q : ℕ}
+    (hkept : (unifiedWorld dep p).source.kept b)
+    (hi : originalIndex dep la c hk p r b = some q) :
+    offered dep la c r b q kn p (b % (tightParamsOfDeployment dep la c kn).fecK) ∧
+      sentInHandover dep la c hk r b q p := by
+  let tp := tightParamsOfDeployment dep la c kn
+  let code := codedSendOf (DerivedParams.fecKPos tp) (AlgConfig.ofDeployment dep).capBlock
+  obtain ⟨_,_,hout⟩ := handover_facts dep la c hk p b
+  unfold originalIndex at hi
+  obtain ⟨l,msg,hl,hq⟩ := systematicIndex_spec _ _ _ _ code hi
+  have h := handover_own_offer dep la c hk r p b l msg hkept (by rw [hout]; exact hl)
+  simp only [numberAt,hout] at h
+  rw [← hq]
+  exact h
 
 /-- At every remote capture with a surplus, the copy is authorized at
 its own packet ordinal. Even if the fresh lane is exhausted, it counts
@@ -1023,10 +1045,15 @@ def pacedOrdinal (p : UnifiedSpace H R) (a t : ℕ) : ℕ :=
   let σ := unifiedTightSolution dep la c kn
   (σ.states (unifiedWorld dep p) la n).sentCount dep.sender (dep.host r) + 1
 
-private theorem pacedRows_offer (p : UnifiedSpace H R) (a t : ℕ)
+/-- Each enabled row is sent at the selected link ordinal immediately
+after the systematic. This certifies both the symbol and the handover. -/
+theorem pacedRows_offer (p : UnifiedSpace H R) (a t : ℕ)
     (hr : dep.host r ≠ dep.sender) (ht : t ∈ pacedRows dep la c hk r p a) :
-    offered dep la c r a (pacedOrdinal dep la c hk r p a t) kn p
-      ((tightParamsOfDeployment dep la c kn).fecK+t) := by
+    let k := (tightParamsOfDeployment dep la c kn).fecK
+    let b := parityHandover k a t
+    ∃ q, originalIndex dep la c hk p r b = some q ∧
+      q + 1 = pacedOrdinal dep la c hk r p a t ∧ sentInHandover dep la c hk r b (q+1) p ∧
+      offered dep la c r a (q+1) kn p (k+t) := by
   let tp := tightParamsOfDeployment dep la c kn
   let b := parityHandover tp.fecK a t
   obtain ⟨_,hkept,hs,hgroup⟩ := mem_filter.mp ht
@@ -1042,10 +1069,17 @@ private theorem pacedRows_offer (p : UnifiedSpace H R) (a t : ℕ)
       have he : b / tp.fecK = a / tp.fecK + 1 :=
         Nat.eq_of_mul_eq_mul_right hk' (Nat.add_right_cancel hdiv)
       rw [he,Nat.add_sub_cancel]
-    refine (freshParity_offered dep la c hk r p b a t hr hkept hg hslot ?_).2
-    rw [← hg]
-    exact hgroup
+    obtain ⟨hi,ho⟩ := freshParity_offered dep la c hk r p b a t hr hkept hg hslot
+      (by rw [← hg]; exact hgroup)
+    exact ⟨_,hi,rfl,ho⟩
   · contradiction
+
+private theorem pacedOffered (p : UnifiedSpace H R) (a t : ℕ)
+    (hr : dep.host r ≠ dep.sender) (ht : t ∈ pacedRows dep la c hk r p a) :
+    offered dep la c r a (pacedOrdinal dep la c hk r p a t) kn p
+      ((tightParamsOfDeployment dep la c kn).fecK+t) := by
+  obtain ⟨q,_,hq,_,ho⟩ := pacedRows_offer dep la c hk r p a t hr ht
+  exact hq ▸ ho
 
 /-- Credit a scheduled row exactly one step from full rank. The
 original's ordinal j and this row's ordinal q are on the same link. -/
@@ -1065,8 +1099,8 @@ private theorem pacedCredit_le (p : UnifiedSpace H R) (a j : ℕ)
   let rows := pacedRows dep la c hk r p a
   have hinj : Set.InjOn ord rows := by
     intro t ht u hu he
-    have h := pacedRows_offer dep la c hk r p a t hs.1 ht
-    have h' := pacedRows_offer dep la c hk r p a u hs.1 hu
+    have h := pacedOffered dep la c hk r p a t hs.1 ht
+    have h' := pacedOffered dep la c hk r p a u hs.1 hu
     unfold ord at he
     rw [he] at h
     exact Nat.add_left_cancel (offered_unique dep la c r a _ kn p h h')
@@ -1074,7 +1108,7 @@ private theorem pacedCredit_le (p : UnifiedSpace H R) (a j : ℕ)
   rw [sum_image hinj]
   unfold pacedCredit
   refine le_of_eq (sum_congr rfl fun t ht => ?_)
-  have h := pacedRows_offer dep la c hk r p a t hs.1 ht
+  have h := pacedOffered dep la c hk r p a t hs.1 ht
   unfold ord
   rw [parity_credit_of_offered dep la c hk r T p a j _ _ (Nat.le_add_right _ _) h]
   simp only [hs,true_and]
@@ -1257,7 +1291,7 @@ def nonMissPrefix (kn : TightKnobs ℝ) : ℝ≥0∞ :=
 
 open Unisono.Solutions.Adaptive.Unified (unifiedWorld_measurableWorld
   measurable_accruedCost_of_world) in
-private theorem measurable_nonMissPrefix (kn : TightKnobs ℝ) :
+theorem measurable_nonMissPrefix (kn : TightKnobs ℝ) :
     Measurable (nonMissPrefix dep la c T · kn) := by
   let _ : MeasurableSpace H := ⊤
   have _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -1786,6 +1820,18 @@ def weightedErasurePrefix (n : ℕ) : ℝ≥0∞ :=
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
     c.missed * Erasure.charge dep la c hk T n
 
+/-- Requested misses per speaker on the actual callback schedule. -/
+theorem expected_missed_le_packetCharge :
+    (∫⁻ p, (unifiedWorld dep p).accruedOutputs
+      (fun r k => (missedAt ((unifiedTightSolution dep la c kn).plays (unifiedWorld dep p) la r) k :
+        ℝ≥0∞)) T ∂unifiedMeasure) ≤ averagedPacketCharge dep la c hk T := by
+  refine le_trans (lintegral_mono fun p => ?_) (playback_le_averagedPacketCharge dep la c hk T)
+  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  rw [← Nat.cast_sum]
+  exact Nat.cast_le.mpr ((sum_le_sum fun k _ => (missedAt_block_bounds dep la c hk p r k).2).trans
+    (block_le_playback dep la c hk r T p))
+
 /-- Use the true callback in the packet bound. The hardware-floor
 schedule can count more misses than this charge covers. -/
 theorem accruedCost_le_weightedErasure (n : ℕ)
@@ -1806,14 +1852,7 @@ theorem accruedCost_le_weightedErasure (n : ℕ)
   unfold weightedErasurePrefix
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
     lintegral_const_mul' _ _ ENNReal.coe_ne_top, Erasure.charge_eq dep la c hk T n hn]
-  refine add_le_add le_rfl (mul_le_mul_right (le_trans (lintegral_mono fun p => ?_)
-    (playback_le_averagedPacketCharge dep la c hk T)) _)
-  dsimp only [missed]
-  rw [World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p T)]
-  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
-  rw [← Nat.cast_sum]
-  exact Nat.cast_le.mpr ((sum_le_sum fun k _ => (missedAt_block_bounds dep la c hk p r k).2).trans
-    (block_le_playback dep la c hk r T p))
+  exact add_le_add le_rfl (mul_le_mul_right (expected_missed_le_packetCharge dep la c hk T) _)
 
 theorem avgExpectedCost_le_erasure (n : ℕ)
     (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
@@ -1849,7 +1888,7 @@ theorem weightedErasure_bounds (n : ℕ)
     (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     weightedErasurePrefix dep la c hk T n ≤ weightedErasureCeiling dep la c hk T n ∧
     weightedErasureCeiling dep la c hk T n ≤ weightedErasurePrefix dep la c hk T n +
-      c.missed * Erasure.physicalTail dep la c T kn n := by
+      c.missed * Erasure.physicalTail dep la c T kn 0 n := by
   obtain ⟨hl,hu⟩ := Erasure.charge_bounds dep la c hk T n hn
   unfold weightedErasurePrefix weightedErasureCeiling
   rw [add_assoc,← mul_add]

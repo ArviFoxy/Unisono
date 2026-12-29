@@ -3,7 +3,7 @@ module
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 
 /-!
-# Joint loss of the original packets of a coding group
+# Joint loss of data and reserved packets of a coding group
 
 Integrate the fresh packet uniforms in reverse handover order. Earlier
 losses, the capture mask and all shared disturbances stay fixed at
@@ -69,22 +69,26 @@ theorem index_lt {a b j q : ℕ} (hab : a < b)
 
 end Ordinal
 
+-- One packet per handover. Increasing its offset preserves packet order
+-- even when the sender chooses its original ordinals adaptively.
+variable (shift : ℕ → ℕ)
+
 /-- Actual loss and its pre-transmission mass. Both vanish outside the
 horizon and for unsent blocks. Only one ordinal can contribute. -/
 def hit (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  ∑' q, slotLoss dep la c hk r b q T p
+  ∑' q, offsetLoss dep la c hk r b q T (shift b) p
 
 def price (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   ∑' q, slotRisk dep la c hk r b q T p
 
-private theorem hit_meas (b : ℕ) : Measurable (hit dep la c hk r T b) :=
-  .tsum fun q => measurable_slotLoss dep la c hk r b q T
+private theorem hit_meas (b : ℕ) : Measurable (hit dep la c hk r T shift b) :=
+  .tsum fun q => measurable_offsetLoss dep la c hk r b q T (shift b)
 
 private theorem price_meas (b : ℕ) : Measurable (price dep la c hk r T b) :=
   .tsum fun q => measurable_slotRisk dep la c hk r b q T
 
-private theorem hit_le (b : ℕ) (p : UnifiedSpace H R) : hit dep la c hk r T b p ≤ 1 := by
-  rw [hit,sum_slotLoss]
+private theorem hit_le (b : ℕ) (p : UnifiedSpace H R) : hit dep la c hk r T shift b p ≤ 1 := by
+  rw [hit,sum_offsetLoss]
   split
   · exact_mod_cast Bool.toNat_le _
   · exact zero_le
@@ -109,18 +113,19 @@ private theorem price_le (b : ℕ) (p : UnifiedSpace H R) : price dep la c hk r 
 
 /-- An earlier outcome is unchanged when the fresh MAC and drop draws
 at the selected packet q are refreshed. -/
-private theorem earlier_hit {a b q : ℕ} (h : a < b) (p : UnifiedSpace H R)
+private theorem earlier_hit (hm : Monotone shift) {a b q : ℕ} (h : a < b) (p : UnifiedSpace H R)
     (hs : originalSelected dep la c hk r b q T p) (u v : ℝ) :
-    hit dep la c hk r T a (redrawPacket p dep.sender (dep.host r) q u v) =
-      hit dep la c hk r T a p := by
-  have hs' := (refreshed_selection dep la c hk r b T q q p le_rfl u v).1.mp hs
+    hit dep la c hk r T shift a (redrawPacket p dep.sender (dep.host r) (q + shift b) u v) =
+      hit dep la c hk r T shift a p := by
+  have hs' := (refreshed_selection dep la c hk r b T q (q + shift b) p (Nat.le_add_right ..) u v).1.mp hs
   refine tsum_congr fun j => ?_
   by_cases hj : j < q
-  · exact (earlier_loss dep la c hk r a T j q p hj u v).1
+  · exact (earlier_offset dep la c hk r a T j (q + shift b) p (shift a)
+      (Nat.add_lt_add_of_lt_of_le hj (hm h.le)) u v).1
   have hn (z : UnifiedSpace H R) (hz : originalSelected dep la c hk r b q T z) :
       ¬originalSelected dep la c hk r a j T z :=
     fun ha => hj (index_lt dep la c hk r z h ha.2.2 hz.2.2)
-  simp only [slotLoss,hn _ hs,hn _ hs',↓reduceIte]
+  simp only [offsetLoss,hn _ hs,hn _ hs',↓reduceIte]
 
 def Fixed (f : UnifiedSpace H R → ℝ≥0∞) : Prop :=
   ∀ p q u v, f (redrawPacket p dep.sender (dep.host r) q u v) = f p
@@ -146,20 +151,20 @@ section Weighted
 variable {w : UnifiedSpace H R → ℝ≥0∞} (hw : Measurable w)
   (hbound : ∀ p, w p ≤ 1) (b : ℕ)
   (hbefore : ∀ q p, originalSelected dep la c hk r b q T p → ∀ u v,
-    w (redrawPacket p dep.sender (dep.host r) q u v) = w p)
+    w (redrawPacket p dep.sender (dep.host r) (q + shift b) u v) = w p)
 
 include hw hbound hbefore in
 private theorem slot_integral (q : ℕ) :
-    (∫⁻ p, w p * slotLoss dep la c hk r b q T p ∂unifiedMeasure) =
+    (∫⁻ p, w p * offsetLoss dep la c hk r b q T (shift b) p ∂unifiedMeasure) =
     ∫⁻ p, w p * slotRisk dep la c hk r b q T p ∂unifiedMeasure := by
-  let A := DynCoord.pktMacU (R := R) dep.sender (dep.host r) q
-  let B := DynCoord.pktDropU (R := R) dep.sender (dep.host r) q
-  have hm : Measurable (fun p => w p * slotLoss dep la c hk r b q T p) := hw.mul (measurable_slotLoss dep la c hk r b q T)
-  rw [← lintegral_avg B hm, ← lintegral_avg A (measurable_avg B hm),slotRisk_eq]
+  let A := DynCoord.pktMacU (R := R) dep.sender (dep.host r) (q + shift b)
+  let B := DynCoord.pktDropU (R := R) dep.sender (dep.host r) (q + shift b)
+  have hm : Measurable (fun p => w p * offsetLoss dep la c hk r b q T (shift b) p) := hw.mul (measurable_offsetLoss dep la c hk r b q T (shift b))
+  rw [← lintegral_avg B hm, ← lintegral_avg A (measurable_avg B hm),slotRisk_offset dep la c hk r b q T (shift b)]
   refine lintegral_congr fun p => ?_
   have hfin := ne_top_of_le_ne_top ENNReal.one_ne_top (hbound p)
-  let z := redrawPacket p dep.sender (dep.host r) q
-  let f := slotLoss dep la c hk r b q T
+  let z := redrawPacket p dep.sender (dep.host r) (q + shift b)
+  let f := offsetLoss dep la c hk r b q T (shift b)
   change (∫⁻ u, ∫⁻ v, w (z u v) * f (z u v) ∂unitUniform ∂unitUniform) =
     w p * (∫⁻ u, ∫⁻ v, f (z u v) ∂unitUniform ∂unitUniform)
   rw [← lintegral_const_mul' _ _ hfin]
@@ -169,17 +174,17 @@ private theorem slot_integral (q : ℕ) :
   by_cases h : originalSelected dep la c hk r b q T p
   · exact congrArg (· * f (z u v)) (hbefore q p h u v)
   have hn : ¬originalSelected dep la c hk r b q T (z u v) :=
-    mt (refreshed_selection dep la c hk r b T q q p le_rfl u v).1.mpr h
-  simp only [f, slotLoss,hn,↓reduceIte,mul_zero]
+    mt (refreshed_selection dep la c hk r b T q (q + shift b) p (Nat.le_add_right ..) u v).1.mpr h
+  simp only [f, offsetLoss,hn,↓reduceIte,mul_zero]
 
 include hw hbound hbefore in
 private theorem weighted_hit :
-    (∫⁻ p, w p * hit dep la c hk r T b p ∂unifiedMeasure) =
+    (∫⁻ p, w p * hit dep la c hk r T shift b p ∂unifiedMeasure) =
     ∫⁻ p, w p * price dep la c hk r T b p ∂unifiedMeasure := by
   simp only [hit,price,← ENNReal.tsum_mul_left]
-  rw [lintegral_tsum (f := fun q p => w p * slotLoss dep la c hk r b q T p) (fun q => (hw.mul (measurable_slotLoss dep la c hk r b q T)).aemeasurable),
+  rw [lintegral_tsum (f := fun q p => w p * offsetLoss dep la c hk r b q T (shift b) p) (fun q => (hw.mul (measurable_offsetLoss dep la c hk r b q T (shift b))).aemeasurable),
     lintegral_tsum (f := fun q p => w p * slotRisk dep la c hk r b q T p) (fun q => (hw.mul (measurable_slotRisk dep la c hk r b q T)).aemeasurable)]
-  exact tsum_congr fun q => slot_integral dep la c hk r T hw hbound b hbefore q
+  exact tsum_congr fun q => slot_integral dep la c hk r T shift hw hbound b hbefore q
 
 omit pop support [DecidableEq H] [Fintype H] in
 include hw hbound in
@@ -198,11 +203,11 @@ private theorem integral_survival {f : UnifiedSpace H R → ℝ≥0∞} (hf : Me
 
 include hw hbound hbefore in
 private theorem weighted_survival :
-    (∫⁻ p, w p * (1 - hit dep la c hk r T b p) ∂unifiedMeasure) =
+    (∫⁻ p, w p * (1 - hit dep la c hk r T shift b p) ∂unifiedMeasure) =
     ∫⁻ p, w p * (1 - price dep la c hk r T b p) ∂unifiedMeasure := by
-  rw [integral_survival hw hbound (hit_meas dep la c hk r T b) (hit_le dep la c hk r T b),
+  rw [integral_survival hw hbound (hit_meas dep la c hk r T shift b) (hit_le dep la c hk r T shift b),
     integral_survival hw hbound (price_meas dep la c hk r T b) (price_le dep la c hk r T b),
-    weighted_hit dep la c hk r T hw hbound b hbefore]
+    weighted_hit dep la c hk r T shift hw hbound b hbefore]
 
 end Weighted
 
@@ -268,27 +273,27 @@ end Mass
 
 section Integrate
 
-private theorem integrate (hb : tightFreshAudioBudgetOk dep la c kn) (a : ℕ)
+private theorem integrate (hm : Monotone shift) (hb : tightFreshAudioBudgetOk dep la c kn) (a : ℕ)
     (xs : List ℕ) (hs : xs.Pairwise (· > ·)) (n : ℕ)
     (w : UnifiedSpace H R → ℝ≥0∞) (hw : Measurable w) (hle : ∀ p, w p ≤ 1)
     (hfix : Fixed dep r w) :
-    (∫⁻ p, w p * mass a (fun j => hit dep la c hk r T j p) xs n ∂unifiedMeasure) =
+    (∫⁻ p, w p * mass a (fun j => hit dep la c hk r T shift j p) xs n ∂unifiedMeasure) =
     ∫⁻ p, w p * mass a (fun j => price dep la c hk r T j p) xs n ∂unifiedMeasure := by
   induction xs generalizing n w with
   | nil => rfl
   | cons b bs ih =>
     obtain ⟨hlt,hbs⟩ := List.pairwise_cons.mp hs
-    let x m p := mass a (fun j => hit dep la c hk r T j p) bs m
+    let x m p := mass a (fun j => hit dep la c hk r T shift j p) bs m
     let y m p := mass a (fun j => price dep la c hk r T j p) bs m
-    have hx (m) : Measurable (x m) := mass_meas a (hit_meas dep la c hk r T) bs m
+    have hx (m) : Measurable (x m) := mass_meas a (hit_meas dep la c hk r T shift) bs m
     have hy (m) : Measurable (y m) := mass_meas a (price_meas dep la c hk r T) bs m
     have hxl (m p) : w p * x m p ≤ 1 :=
-      mul_le_one' (hle p) (mass_le a (fun j => hit_le dep la c hk r T j p) bs m)
+      mul_le_one' (hle p) (mass_le a (fun j => hit_le dep la c hk r T shift j p) bs m)
     have hprev (m q p) (h : originalSelected dep la c hk r b q T p) (u v) :
-        (w * x m) (redrawPacket p dep.sender (dep.host r) q u v) = (w * x m) p := by
-      simp only [Pi.mul_apply,hfix p q u v]
+        (w * x m) (redrawPacket p dep.sender (dep.host r) (q + shift b) u v) = (w * x m) p := by
+      simp only [Pi.mul_apply,hfix p (q + shift b) u v]
       exact congrArg (w p * ·) (mass_congr a bs m fun j hj =>
-        earlier_hit dep la c hk r T (hlt j hj) p h u v)
+        earlier_hit dep la c hk r T shift hm (hlt j hj) p h u v)
     have step (m) (f g : UnifiedSpace H R → ℝ≥0∞) (hg : Measurable g)
         (hg1 : ∀ p, g p ≤ 1) (hgf : Fixed dep r g)
         (he : (∫⁻ p, (w * x m) p * f p ∂unifiedMeasure) =
@@ -301,12 +306,12 @@ private theorem integrate (hb : tightFreshAudioBudgetOk dep la c kn) (a : ℕ)
         refine lintegral_congr fun p => ?_ <;> simp only [Pi.mul_apply,x,y] <;> ac_rfl
     have yes (m) := step m _ _ (price_meas dep la c hk r T b) (price_le dep la c hk r T b)
       (price_fixed dep la c hk r T hb b)
-      (weighted_hit dep la c hk r T (hw.mul (hx m)) (hxl m) b (hprev m))
-    have noLoss := step n (fun p => 1 - hit dep la c hk r T b p)
+      (weighted_hit dep la c hk r T shift (hw.mul (hx m)) (hxl m) b (hprev m))
+    have noLoss := step n (fun p => 1 - hit dep la c hk r T shift b p)
       (fun p => 1 - price dep la c hk r T b p)
       (measurable_const.sub (price_meas dep la c hk r T b)) (fun _ => tsub_le_self)
       (by intro p q u v; simp only [price_fixed dep la c hk r T hb b p q u v])
-      (weighted_survival dep la c hk r T (hw.mul (hx n)) (hxl n) b (hprev n))
+      (weighted_survival dep la c hk r T shift (hw.mul (hx n)) (hxl n) b (hprev n))
     by_cases he : b = a
     · simp only [mass,ite_eq_left he,zero_add]
       split
@@ -320,7 +325,7 @@ private theorem integrate (hb : tightFreshAudioBudgetOk dep la c kn) (a : ℕ)
       (f := fun p => w p * ((1 - price dep la c hk r T b p) * y n p))]
     · exact congrArg₂ (· + ·) noLoss (yes _)
     · exact hw.mul ((measurable_const.sub (price_meas dep la c hk r T b)).mul (hy n))
-    · exact hw.mul ((measurable_const.sub (hit_meas dep la c hk r T b)).mul (hx n))
+    · exact hw.mul ((measurable_const.sub (hit_meas dep la c hk r T shift b)).mul (hx n))
 
 end Integrate
 
@@ -359,12 +364,12 @@ theorem curve_entry (a limit : ℕ) (f : ℕ → ℝ) (hf : ∀ b, f b ∈ Set.I
       ENNReal.ofReal_one]
 
 omit pop support in
-theorem group_desc (k a : ℕ) : (erasureGroup k a).Pairwise (· > ·) :=
+theorem group_desc (k extra a : ℕ) : (protectedGroup k extra a).Pairwise (· > ·) :=
   List.pairwise_reverse.mpr (List.pairwise_lt_range' 1)
 
 omit pop support in
-theorem group_mem {k : ℕ} (hk : 0 < k) (a : ℕ) : a ∈ erasureGroup k a := by
-  rw [erasureGroup,List.mem_reverse,List.mem_range'_1]
+theorem group_mem {k : ℕ} (hk : 0 < k) (extra a : ℕ) : a ∈ protectedGroup k extra a := by
+  rw [protectedGroup,List.mem_reverse,List.mem_range'_1]
   have h := Nat.mod_lt a hk
   have he := Nat.div_add_mod a k
   rw [Nat.mul_comm] at he
@@ -423,51 +428,71 @@ private theorem mask_fixed (kn : TightKnobs ℝ) (xs : List ℕ) :
   exact iff_of_eq (congrArg (fun s : CaptureDevice => tightFreshAudioBudgetOk dep la c kn ∧ dep.host r ≠ dep.sender ∧
     ∀ j ∈ xs, s.handed j < T ∧ s.kept j) hs.symm)
 
-def members (kn : TightKnobs ℝ) (a : ℕ) :=
-  erasureGroup (tightParamsOfDeployment dep la c kn).fecK a
+omit pop support in
+theorem rowOffset_mono (k a : ℕ) : Monotone (rowOffset k a) := by
+  intro i j h
+  unfold rowOffset
+  split_ifs <;> omega
+
+omit pop support in
+theorem target_offset {k : ℕ} (hk : 0 < k) (a : ℕ) : rowOffset k a a = 0 := by
+  unfold rowOffset
+  rw [Nat.succ_mul,ite_eq_left]
+  have he := Nat.div_add_mod' a k
+  have hm := Nat.mod_lt a hk
+  omega
+
+-- Zero extra handovers recovers the original data-only curve. For the
+-- reserved curve, each extra handover contributes one potential repair ordinal.
+variable (extra : ℕ)
+
+def members (kn : TightKnobs ℝ) (extra a : ℕ) :=
+  protectedGroup (tightParamsOfDeployment dep la c kn).fecK extra a
 
 omit pop support [DecidableEq H] [Fintype H] in
-theorem mem_members (kn : TightKnobs ℝ) (a : ℕ) : a ∈ members dep la c kn a :=
-  group_mem (k := (tightParamsOfDeployment dep la c kn).fecK) (le_max_left 1 _) a
+theorem mem_members (kn : TightKnobs ℝ) (extra a : ℕ) : a ∈ members dep la c kn extra a :=
+  group_mem (k := (tightParamsOfDeployment dep la c kn).fecK) (le_max_left 1 _) extra a
 
 def losses (a : ℕ) (p : UnifiedSpace H R) : ℕ :=
-  (members dep la c kn a).countP (fun j => originalLost dep la c hk r j p)
+  (members dep la c kn extra a).countP (fun j =>
+    offsetLost dep la c hk r j (rowOffset (tightParamsOfDeployment dep la c kn).fecK a j) p)
 
 def eligible (a n : ℕ) (p : UnifiedSpace H R) : Prop :=
-  complete dep la c r T kn (members dep la c kn a) p ∧
-    originalLost dep la c hk r a p ∧ losses dep la c hk r a p ≤ n
+  complete dep la c r T kn (members dep la c kn extra a) p ∧
+    originalLost dep la c hk r a p ∧ losses dep la c hk r extra a p ≤ n
 
 def riskAt (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
   (lossInputsAt dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed j)).risk
 
 /-- One entry of the shared cumulative erasure curve, masked before integration. -/
-def prediction (kn : TightKnobs ℝ) (a limit n : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  let xs := members dep la c kn a
+def prediction (kn : TightKnobs ℝ) (extra a limit n : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  let xs := members dep la c kn extra a
   if complete dep la c r T kn xs p then
     ENNReal.ofReal (((erasureCurve a limit (riskAt dep r p) xs)[n]?).getD 0)
   else 0
 
 private theorem observed_eq (a n : ℕ) (p : UnifiedSpace H R) :
-    (if eligible dep la c hk r T a n p then (1 : ℝ≥0∞) else 0) =
-    mask dep la c r T kn (members dep la c kn a) p *
-      mass a (fun j => hit dep la c hk r T j p) (members dep la c kn a) n := by
+    (if eligible dep la c hk r T extra a n p then (1 : ℝ≥0∞) else 0) =
+    mask dep la c r T kn (members dep la c kn extra a) p *
+      mass a (fun j => hit dep la c hk r T (rowOffset (tightParamsOfDeployment dep la c kn).fecK a) j p) (members dep la c kn extra a) n := by
   unfold mask eligible
-  by_cases h : complete dep la c r T kn (members dep la c kn a) p
-  · have he (j) (hj : j ∈ members dep la c kn a) : hit dep la c hk r T j p =
-        ((originalLost dep la c hk r j p).toNat : ℝ≥0∞) := by
-      rw [hit,sum_slotLoss,ite_eq_left ((mem_handoversBefore dep p T j).mpr (h.2.2 j hj).1)]
+  by_cases h : complete dep la c r T kn (members dep la c kn extra a) p
+  · have he (j) (hj : j ∈ members dep la c kn extra a) : hit dep la c hk r T (rowOffset (tightParamsOfDeployment dep la c kn).fecK a) j p =
+        ((offsetLost dep la c hk r j (rowOffset (tightParamsOfDeployment dep la c kn).fecK a j) p).toNat : ℝ≥0∞) := by
+      rw [hit,sum_offsetLoss,ite_eq_left ((mem_handoversBefore dep p T j).mpr (h.2.2 j hj).1)]
     rw [ite_eq_left h,one_mul,mass_congr _ _ _ he,mass_bit]
-    simp only [h,mem_members,true_implies,true_and,losses]
+    have ht : 0 < (tightParamsOfDeployment dep la c kn).fecK := le_max_left 1 _
+    simp only [h,mem_members,true_implies,true_and,losses,target_offset ht,originalLost]
   · simp only [h,false_and,↓reduceIte,zero_mul]
 
 private theorem prediction_eq (a limit n : ℕ) (hn : n ≤ limit) (p : UnifiedSpace H R) :
-    prediction dep la c r T kn a limit n p =
-    mask dep la c r T kn (members dep la c kn a) p *
-      mass a (fun j => price dep la c hk r T j p) (members dep la c kn a) n := by
+    prediction dep la c r T kn extra a limit n p =
+    mask dep la c r T kn (members dep la c kn extra a) p *
+      mass a (fun j => price dep la c hk r T j p) (members dep la c kn extra a) n := by
   simp only [mask,prediction]
   split
   next h =>
-    have he (j) (hj : j ∈ members dep la c kn a) : price dep la c hk r T j p =
+    have he (j) (hj : j ∈ members dep la c kn extra a) : price dep la c hk r T j p =
         ENNReal.ofReal (riskAt dep r p j) := by
       obtain ⟨ht,hkpt⟩ := h.2.2 j hj
       rw [price,sum_slotRisk,ite_eq_left ((mem_handoversBefore dep p T j).mpr ht),
@@ -476,7 +501,7 @@ private theorem prediction_eq (a limit n : ℕ) (hn : n ≤ limit) (p : UnifiedS
     have hf (j) : riskAt dep r p j ∈ Set.Icc (0 : ℝ) 1 := by
       obtain ⟨hm,hd⟩ := inputs_valid dep p dep.sender (dep.host r) ((unifiedWorld dep p).source.handed j)
       exact risk_unit _ hm hd
-    obtain ⟨y,hy,_,hm⟩ := curve_entry a limit _ hf (members dep la c kn a) n hn
+    obtain ⟨y,hy,_,hm⟩ := curve_entry a limit _ hf (members dep la c kn extra a) n hn
     rw [hy,one_mul,mass_congr _ _ _ he]
     exact hm
   · exact (zero_mul _).symm
@@ -489,11 +514,11 @@ private theorem mask_meas (xs : List ℕ) : Measurable (mask dep la c r T kn xs)
 simulating any of the fresh packet uniforms. The rest of the link process
 remains random, shared by every member of the group. -/
 theorem lintegral_eligible (a limit n : ℕ) (hn : n ≤ limit) :
-    (∫⁻ p, if eligible dep la c hk r T a n p then (1 : ℝ≥0∞) else 0 ∂unifiedMeasure) =
-    ∫⁻ p, prediction dep la c r T kn a limit n p ∂unifiedMeasure := by
+    (∫⁻ p, if eligible dep la c hk r T extra a n p then (1 : ℝ≥0∞) else 0 ∂unifiedMeasure) =
+    ∫⁻ p, prediction dep la c r T kn extra a limit n p ∂unifiedMeasure := by
   by_cases hb : tightFreshAudioBudgetOk dep la c kn
-  · simp_rw [observed_eq dep la c hk r T a n,prediction_eq dep la c hk r T a limit n hn]
-    exact integrate dep la c hk r T hb a _ (group_desc _ _) n _
+  · simp_rw [observed_eq dep la c hk r T extra a n,prediction_eq dep la c hk r T extra a limit n hn]
+    exact integrate dep la c hk r T _ (rowOffset_mono _ _) hb a _ (group_desc _ _ _) n _
       (mask_meas dep la c hk r T _) (by intro p; unfold mask; split; exact le_rfl; exact zero_le)
       (mask_fixed dep la c r T kn _)
   · simp only [eligible,prediction,complete,hb,false_and,↓reduceIte]
@@ -501,59 +526,60 @@ theorem lintegral_eligible (a limit n : ℕ) (hn : n ≤ limit) :
 end Groups
 
 section Frames
+variable (extra : ℕ)
 
 def observedFrames (n : ℕ) (p : UnifiedSpace H R) : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑ a ∈ handoversBefore dep p T,
-    if eligible dep la c hk r T a n p then 1 else 0
+    if eligible dep la c hk r T extra a n p then 1 else 0
 
-def predictedFrames (kn : TightKnobs ℝ) (limit n : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  (AlgConfig.ofDeployment dep).capBlock * ∑' a, prediction dep la c r T kn a limit n p
+def predictedFrames (kn : TightKnobs ℝ) (extra limit n : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  (AlgConfig.ofDeployment dep).capBlock * ∑' a, prediction dep la c r T kn extra a limit n p
 
 private theorem observedFrames_eq (n : ℕ) (p : UnifiedSpace H R) :
-    (observedFrames dep la c hk r T n p : ℝ≥0∞) =
+    (observedFrames dep la c hk r T extra n p : ℝ≥0∞) =
     (AlgConfig.ofDeployment dep).capBlock * ∑' a,
-      if eligible dep la c hk r T a n p then (1 : ℝ≥0∞) else 0 := by
+      if eligible dep la c hk r T extra a n p then (1 : ℝ≥0∞) else 0 := by
   simp only [observedFrames,Nat.cast_mul,Nat.cast_sum,Nat.cast_ite,Nat.cast_one,Nat.cast_zero]
-  rw [sum_handed dep T (fun a p => if eligible dep la c hk r T a n p then 1 else 0)]
+  rw [sum_handed dep T (fun a p => if eligible dep la c hk r T extra a n p then 1 else 0)]
   refine congrArg (_ * ·) (tsum_congr fun a => ?_)
   split
   · rfl
   next h =>
-    have hn : ¬eligible dep la c hk r T a n p := fun he =>
-      h ((mem_handoversBefore dep p T a).mpr (he.1.2.2 a (mem_members dep la c kn a)).1)
+    have hn : ¬eligible dep la c hk r T extra a n p := fun he =>
+      h ((mem_handoversBefore dep p T a).mpr (he.1.2.2 a (mem_members dep la c kn extra a)).1)
     exact (ite_eq_right hn).symm
 
 private theorem observed_meas (n a : ℕ) :
-    Measurable fun p => if eligible dep la c hk r T a n p then (1 : ℝ≥0∞) else 0 := by
-  simp_rw [observed_eq dep la c hk r T a n]
-  exact (mask_meas dep la c hk r T _).mul (mass_meas a (hit_meas dep la c hk r T) _ n)
+    Measurable fun p => if eligible dep la c hk r T extra a n p then (1 : ℝ≥0∞) else 0 := by
+  simp_rw [observed_eq dep la c hk r T extra a n]
+  exact (mask_meas dep la c hk r T _).mul (mass_meas a (hit_meas dep la c hk r T (rowOffset _ a)) _ n)
 
 include hk in
 private theorem prediction_meas (limit n : ℕ) (hn : n ≤ limit) (a : ℕ) :
-    Measurable (prediction dep la c r T kn a limit n) := by
-  rw [funext (prediction_eq dep la c hk r T a limit n hn)]
+    Measurable (prediction dep la c r T kn extra a limit n) := by
+  rw [funext (prediction_eq dep la c hk r T extra a limit n hn)]
   exact (mask_meas dep la c hk r T _).mul (mass_meas a (price_meas dep la c hk r T) _ n)
 
 theorem measurable_observedFrames (n : ℕ) :
-    Measurable fun p => (observedFrames dep la c hk r T n p : ℝ≥0∞) := by
+    Measurable fun p => (observedFrames dep la c hk r T extra n p : ℝ≥0∞) := by
   simp_rw [observedFrames_eq]
-  exact measurable_const.mul (.tsum (observed_meas dep la c hk r T n))
+  exact measurable_const.mul (.tsum (observed_meas dep la c hk r T extra n))
 
 include hk in
 theorem measurable_predictedFrames (limit n : ℕ) (hn : n ≤ limit) :
-    Measurable (predictedFrames dep la c r T kn limit n) :=
-  measurable_const.mul (.tsum (prediction_meas dep la c hk r T limit n hn))
+    Measurable (predictedFrames dep la c r T kn extra limit n) :=
+  measurable_const.mul (.tsum (prediction_meas dep la c hk r T extra limit n hn))
 
 theorem lintegral_observedFrames (limit n : ℕ) (hn : n ≤ limit) :
-    (∫⁻ p, (observedFrames dep la c hk r T n p : ℝ≥0∞) ∂unifiedMeasure) =
-      ∫⁻ p, predictedFrames dep la c r T kn limit n p ∂unifiedMeasure := by
-  have hx := observed_meas dep la c hk r T n
-  have hy := prediction_meas dep la c hk r T limit n hn
+    (∫⁻ p, (observedFrames dep la c hk r T extra n p : ℝ≥0∞) ∂unifiedMeasure) =
+      ∫⁻ p, predictedFrames dep la c r T kn extra limit n p ∂unifiedMeasure := by
+  have hx := observed_meas dep la c hk r T extra n
+  have hy := prediction_meas dep la c hk r T extra limit n hn
   simp_rw [observedFrames_eq,predictedFrames]
   rw [lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) hx),
     lintegral_const_mul _ (Measurable.tsum (L := .unconditional ℕ) hy),
     lintegral_tsum (fun a => (hx a).aemeasurable),lintegral_tsum (fun a => (hy a).aemeasurable)]
-  exact congrArg (_ * ·) (tsum_congr fun a => lintegral_eligible dep la c hk r T a limit n hn)
+  exact congrArg (_ * ·) (tsum_congr fun a => lintegral_eligible dep la c hk r T extra a limit n hn)
 
 end Frames
 
@@ -591,41 +617,41 @@ theorem rank_deficit (a : ℕ) (p : UnifiedSpace H R) :
 The second requires additional missing data even after counting every
 erased original against the receiver. -/
 def parityShort (n a : ℕ) (p : UnifiedSpace H R) : Prop :=
-  eligible dep la c hk r T a n p ∧ ¬repaired dep la c hk r a p ∧
-    rows dep la c hk r a p < losses dep la c hk r a p
+  eligible dep la c hk r T 0 a n p ∧ ¬repaired dep la c hk r a p ∧
+    rows dep la c hk r a p < losses dep la c hk r 0 a p
 
 def lateData (n a : ℕ) (p : UnifiedSpace H R) : Prop :=
-  eligible dep la c hk r T a n p ∧ ¬repaired dep la c hk r a p ∧
-    losses dep la c hk r a p ≤ rows dep la c hk r a p
+  eligible dep la c hk r T 0 a n p ∧ ¬repaired dep la c hk r a p ∧
+    losses dep la c hk r 0 a p ≤ rows dep la c hk r a p
 
 theorem lateData_missing {n a : ℕ} {p : UnifiedSpace H R}
     (h : lateData dep la c hk r T n a p) :
-    losses dep la c hk r a p < missing dep la c hk r a p :=
+    losses dep la c hk r 0 a p < missing dep la c hk r a p :=
   h.2.2.trans_lt ((rank_deficit dep la c hk r a p).mp h.2.1).2
 
-def outside (n a : ℕ) (p : UnifiedSpace H R) : Prop :=
-  originalLost dep la c hk r a p ∧ ¬eligible dep la c hk r T a n p ∧ repaired dep la c hk r a p
+def outside (extra n a : ℕ) (p : UnifiedSpace H R) : Prop :=
+  originalLost dep la c hk r a p ∧ ¬eligible dep la c hk r T extra a n p ∧ repaired dep la c hk r a p
 
 def frames (event : ℕ → UnifiedSpace H R → Prop) (p : UnifiedSpace H R) : ℕ :=
   (AlgConfig.ofDeployment dep).capBlock *
     ∑ a ∈ handoversBefore dep p T, if event a p then 1 else 0
 
 private theorem block_balance (n a : ℕ) (p : UnifiedSpace H R) :
-    (if eligible dep la c hk r T a n p then 1 else 0) +
-      (if outside dep la c hk r T n a p then 1 else 0) =
+    (if eligible dep la c hk r T 0 a n p then 1 else 0) +
+      (if outside dep la c hk r T 0 n a p then 1 else 0) =
     (originalLost dep la c hk r a p && repaired dep la c hk r a p).toNat +
       ((if parityShort dep la c hk r T n a p then 1 else 0) +
        (if lateData dep la c hk r T n a p then 1 else 0)) := by
   unfold outside parityShort lateData
-  by_cases h : eligible dep la c hk r T a n p
+  by_cases h : eligible dep la c hk r T 0 a n p
   · cases hr : repaired dep la c hk r a p <;>
-      by_cases hl : rows dep la c hk r a p < losses dep la c hk r a p <;>
+      by_cases hl : rows dep la c hk r a p < losses dep la c hk r 0 a p <;>
       simp [h,h.2.1,← not_lt,hl]
   · cases hr : repaired dep la c hk r a p <;> simp [h]
     cases originalLost dep la c hk r a p <;> rfl
 
 theorem frame_balance (n : ℕ) (p : UnifiedSpace H R) :
-    observedFrames dep la c hk r T n p + frames dep T (outside dep la c hk r T n) p =
+    observedFrames dep la c hk r T 0 n p + frames dep T (outside dep la c hk r T 0 n) p =
     repairedLossFrames dep la c hk r T p + (frames dep T (parityShort dep la c hk r T n) p +
       frames dep T (lateData dep la c hk r T n) p) := by
   simp only [observedFrames,frames,repairedLossFrames,← Nat.mul_add,← sum_add_distrib]
@@ -650,41 +676,50 @@ private theorem rows_meas (a : ℕ) : Measurable (rows dep la c hk r a) := by
     exact .ite hm measurable_const measurable_const
   exact Finset.measurable_sum _ fun i _ => (Measurable.of_discrete (f := Bool.toNat)).comp (ha _)
 
+theorem eligible_meas (extra a m : ℕ) :
+    MeasurableSet {p | eligible dep la c hk r T extra a m p} := by
+  refine (measurableSet_eq_fun (observed_meas dep la c hk r T extra m a)
+    (measurable_const (a := 1))).congr ?_
+  ext p
+  simp only [Set.mem_ofPred_eq]
+  split <;> simp_all
+
 private theorem parityShort_meas (n a : ℕ) :
     MeasurableSet {p | parityShort dep la c hk r T n a p} := by
-  have he (m) : MeasurableSet {p | eligible dep la c hk r T a m p} := by
-    refine (measurableSet_eq_fun (observed_meas dep la c hk r T m a)
-      (measurable_const (a := 1))).congr ?_
-    ext p
-    simp only [Set.mem_ofPred_eq]
-    split <;> simp_all
+  have he := eligible_meas dep la c hk r T 0 a
   have hr : MeasurableSet {p | repaired dep la c hk r a p} := by
     simp only [repaired,← exists_recoveredThrough dep la c hk r a,Set.ofPred_exists]
     exact MeasurableSet.iUnion fun q => measurable_recoveredThrough dep la c hk r a q
-  have hm : MeasurableSet {p | eligible dep la c hk r T a (rows dep la c hk r a p) p} := by
+  have hm : MeasurableSet {p | eligible dep la c hk r T 0 a (rows dep la c hk r a p) p} := by
     refine (MeasurableSet.iUnion fun m => (he m).inter
       (measurableSet_eq_fun (rows_meas dep la c hk r a) (measurable_const (a := m)))).congr ?_
     ext p
     simp
   refine ((he n).inter (hr.compl.inter hm.compl)).congr ?_
   ext p
-  change (_ ∧ ¬repaired dep la c hk r a p ∧ ¬eligible dep la c hk r T a _ p) ↔ _
-  by_cases h : eligible dep la c hk r T a n p
-  · have e : eligible dep la c hk r T a (rows dep la c hk r a p) p ↔
-        losses dep la c hk r a p ≤ rows dep la c hk r a p :=
+  change (_ ∧ ¬repaired dep la c hk r a p ∧ ¬eligible dep la c hk r T 0 a _ p) ↔ _
+  by_cases h : eligible dep la c hk r T 0 a n p
+  · have e : eligible dep la c hk r T 0 a (rows dep la c hk r a p) p ↔
+        losses dep la c hk r 0 a p ≤ rows dep la c hk r a p :=
       ⟨fun he => he.2.2, fun hl => ⟨h.1,h.2.1,hl⟩⟩
     rw [e,not_le]
     rfl
   · simp only [Set.mem_ofPred_eq,parityShort,h,false_and]
 
-private theorem parityFrames_meas (n : ℕ) :
-    Measurable fun p => (frames dep T (parityShort dep la c hk r T n) p : ℝ≥0∞) := by
+omit [Fintype H] in
+theorem frames_meas (event : ℕ → UnifiedSpace H R → Prop)
+    (hm : ∀ a, MeasurableSet {p | event a p}) :
+    Measurable fun p => (frames dep T event p : ℝ≥0∞) := by
   simp only [frames,Nat.cast_mul,Nat.cast_sum,Nat.cast_ite,Nat.cast_one,Nat.cast_zero]
-  simp_rw [sum_handed dep T (fun a p => if parityShort dep la c hk r T n a p then 1 else 0)]
+  simp_rw [sum_handed dep T (fun a p => if event a p then 1 else 0)]
   refine measurable_const.mul (.tsum fun a => .ite ?_
-    (.ite (parityShort_meas dep la c hk r T n a) measurable_const measurable_const) measurable_const)
+    (.ite (hm a) measurable_const measurable_const) measurable_const)
   simp only [mem_handoversBefore]
   exact measurableSet_lt ((Adaptive.Unified.unifiedWorld_measurableWorld dep).handed a) measurable_const
+
+private theorem parityFrames_meas (n : ℕ) :
+    Measurable fun p => (frames dep T (parityShort dep la c hk r T n) p : ℝ≥0∞) :=
+  frames_meas dep T _ (parityShort_meas dep la c hk r T n)
 
 omit [Fintype H] in
 theorem frames_le (event : ℕ → UnifiedSpace H R → Prop) (p : UnifiedSpace H R) :
@@ -700,14 +735,14 @@ def expectedCount (f : Fin R → UnifiedSpace H R → ℕ) :=
   ∫⁻ p, roomMean (fun r p => (f r p : ℝ≥0∞)) p ∂unifiedMeasure
 
 omit pop support [DecidableEq H] [Fintype H] in
-private theorem expected_add {f : Fin R → UnifiedSpace H R → ℕ}
+theorem expected_add {f : Fin R → UnifiedSpace H R → ℕ}
     (hf : ∀ r, Measurable fun p => (f r p : ℝ≥0∞)) (g : Fin R → UnifiedSpace H R → ℕ) :
     expectedCount (fun r p => f r p + g r p) = expectedCount f + expectedCount g := by
   simp only [expectedCount,roomMean,Nat.cast_add,sum_add_distrib,mul_add]
   exact lintegral_add_left (measurable_const.mul (Finset.measurable_sum _ fun r _ => hf r)) _
 
-def potential (kn : TightKnobs ℝ) (n : ℕ) :=
-  ∫⁻ p, roomMean (fun r => predictedFrames dep la c r T kn
+def potential (kn : TightKnobs ℝ) (extra n : ℕ) :=
+  ∫⁻ p, roomMean (fun r => predictedFrames dep la c r T kn extra
     (tightParamsOfDeployment dep la c kn).fecParities n) p ∂unifiedMeasure
 
 def correction (event : Fin R → ℕ → UnifiedSpace H R → Prop) :=
@@ -717,19 +752,19 @@ def correction (event : Fin R → ℕ → UnifiedSpace H R → Prop) :=
 deadline penalties. The add-back covers partial groups, copies and
 successes beyond n. None of these terms assumes a delivery rate. -/
 def repairCredit (n : ℕ) : ℝ≥0∞ :=
-  potential dep la c T kn n + correction dep T (fun r => outside dep la c hk r T n) -
+  potential dep la c T kn 0 n + correction dep T (fun r => outside dep la c hk r T 0 n) -
     (correction dep T (fun r => parityShort dep la c hk r T n) +
      correction dep T (fun r => lateData dep la c hk r T n))
 
-theorem expected_observed_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    expectedCount (fun r => observedFrames dep la c hk r T n) = potential dep la c T kn n := by
+theorem expected_observed_eq (extra n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    expectedCount (fun r => observedFrames dep la c hk r T extra n) = potential dep la c T kn extra n := by
   unfold expectedCount potential
-  rw [lintegral_mean (fun r => measurable_observedFrames dep la c hk r T n),
-    lintegral_mean (fun r => measurable_predictedFrames dep la c hk r T _ n hn)]
-  simp_rw [lintegral_observedFrames dep la c hk _ T _ n hn]
+  rw [lintegral_mean (fun r => measurable_observedFrames dep la c hk r T extra n),
+    lintegral_mean (fun r => measurable_predictedFrames dep la c hk r T extra _ n hn)]
+  simp_rw [lintegral_observedFrames dep la c hk _ T extra _ n hn]
 
 omit [Fintype H] in
-private theorem correction_finite (event : Fin R → ℕ → UnifiedSpace H R → Prop) :
+theorem correction_finite (event : Fin R → ℕ → UnifiedSpace H R → Prop) :
     correction dep T event ≠ ⊤ :=
   roomMean_finite (fun r p => frames_le dep T (event r) p)
 
@@ -737,12 +772,12 @@ private theorem expected_balance (n : ℕ) (hn : n ≤ (tightParamsOfDeployment 
     expectedCount (fun r p => repairedLossFrames dep la c hk r T p) +
       (correction dep T (fun r => parityShort dep la c hk r T n) +
         correction dep T (fun r => lateData dep la c hk r T n)) =
-    potential dep la c T kn n + correction dep T (fun r => outside dep la c hk r T n) := by
-  rw [← expected_observed_eq dep la c hk T n hn]
+    potential dep la c T kn 0 n + correction dep T (fun r => outside dep la c hk r T 0 n) := by
+  rw [← expected_observed_eq dep la c hk T 0 n hn]
   unfold correction
   rw [← expected_add (fun r => parityFrames_meas dep la c hk r T n),
     ← expected_add (fun r => measurable_repairedLossFrames dep la c hk r T),
-    ← expected_add (fun r => measurable_observedFrames dep la c hk r T n)]
+    ← expected_add (fun r => measurable_observedFrames dep la c hk r T 0 n)]
   simp_rw [frame_balance]
 
 end Correction
@@ -766,7 +801,7 @@ theorem exposure_eq :
 
 /-- The price of partial groups or more than n erasures, before giving
 any credit for their repairs. -/
-def tailRisk (n : ℕ) := exposure dep la c hk T - potential dep la c T kn n
+def tailRisk (n : ℕ) := exposure dep la c hk T - potential dep la c T kn 0 n
 
 /-- The rank penalties are evaluated only on the eligible part. This
 bound drops all recovery outside it. -/
@@ -777,11 +812,11 @@ def wireCeiling (n : ℕ) := tailRisk dep la c hk T n +
 def residual (n : ℕ) := exposure dep la c hk T - repairCredit dep la c hk T n
 
 omit pop support [DecidableEq H] [Fintype H] in
-private theorem count_mono {f g : Fin R → UnifiedSpace H R → ℕ} (h : ∀ r p, f r p ≤ g r p) :
+theorem count_mono {f g : Fin R → UnifiedSpace H R → ℕ} (h : ∀ r p, f r p ≤ g r p) :
     expectedCount f ≤ expectedCount g :=
   lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ => Nat.cast_le.mpr (h r p)) _
 
-private theorem repair_le :
+theorem repair_le :
     expectedCount (fun r p => repairedLossFrames dep la c hk r T p) ≤ exposure dep la c hk T := by
   rw [exposure_eq]
   apply count_mono
@@ -804,9 +839,9 @@ theorem exposure_le_capture :
 theorem exposure_finite : exposure dep la c hk T ≠ ⊤ :=
   ne_top_of_le_ne_top (ENNReal.natCast_ne_top _) (exposure_le_capture dep la c hk T)
 
-theorem potential_le (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    potential dep la c T kn n ≤ exposure dep la c hk T := by
-  rw [← expected_observed_eq dep la c hk T n hn,exposure_eq]
+theorem potential_le (extra n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    potential dep la c T kn extra n ≤ exposure dep la c hk T := by
+  rw [← expected_observed_eq dep la c hk T extra n hn,exposure_eq]
   apply count_mono
   intro r p
   refine Nat.mul_le_mul_left _ (sum_le_sum fun a _ => ?_)
@@ -821,18 +856,18 @@ theorem tailRisk_antitone {m n : ℕ} (hmn : m ≤ n)
     tailRisk dep la c hk T n ≤ tailRisk dep la c hk T m := by
   unfold tailRisk
   apply tsub_le_tsub le_rfl
-  rw [← expected_observed_eq dep la c hk T n hn,← expected_observed_eq dep la c hk T m (hmn.trans hn)]
+  rw [← expected_observed_eq dep la c hk T 0 n hn,← expected_observed_eq dep la c hk T 0 m (hmn.trans hn)]
   apply count_mono
   intro r p
   refine Nat.mul_le_mul_left _ (sum_le_sum fun a _ => ?_)
   split
   next h =>
-    have he : eligible dep la c hk r T a n p := ⟨h.1,h.2.1,h.2.2.trans hmn⟩
+    have he : eligible dep la c hk r T 0 a n p := ⟨h.1,h.2.1,h.2.2.trans hmn⟩
     exact (ite_eq_left he).symm.le
   · exact Nat.zero_le _
 
 omit pop support in
-private theorem ceiling_algebra {l e r s o : ℝ≥0∞} (hl : l ≠ ⊤) (he : e ≤ l)
+theorem ceiling_algebra {l e r s o : ℝ≥0∞} (hl : l ≠ ⊤) (he : e ≤ l)
     (hr : r ≤ l) (h : r + s = e + o) : l - e + s = l - r + o := by
   apply (ENNReal.add_left_inj (ne_top_of_le_ne_top hl he)).mp
   rw [add_right_comm,tsub_add_cancel_of_le he,add_assoc,add_comm o e,← h,← add_assoc,
@@ -842,27 +877,27 @@ private theorem ceiling_algebra {l e r s o : ℝ≥0∞} (hl : l ≠ ⊤) (he : 
 Even in an outage, only lost originals without a timely repair remain. -/
 theorem wireCeiling_eq (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     wireCeiling dep la c hk T n = residual dep la c hk T n +
-      correction dep T (fun r => outside dep la c hk r T n) := by
+      correction dep T (fun r => outside dep la c hk r T 0 n) := by
   unfold residual
   rw [← expected_repaired_eq dep la c hk T n hn]
-  exact ceiling_algebra (exposure_finite dep la c hk T) (potential_le dep la c hk T n hn)
+  exact ceiling_algebra (exposure_finite dep la c hk T) (potential_le dep la c hk T 0 n hn)
     (repair_le dep la c hk T) (expected_balance dep la c hk T n hn)
 
 /-- A bound on the entire discarded recovery credit, even if every
 unpriced original is recovered. No timely-service hypothesis is used. -/
-theorem outside_le_tail (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
-    correction dep T (fun r => outside dep la c hk r T n) ≤ tailRisk dep la c hk T n := by
-  have hp := potential_le dep la c hk T n hn
+theorem outside_le_tail (extra n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
+    correction dep T (fun r => outside dep la c hk r T extra n) ≤ exposure dep la c hk T - potential dep la c T kn extra n := by
+  have hp := potential_le dep la c hk T extra n hn
   have hf := ne_top_of_le_ne_top (exposure_finite dep la c hk T) hp
-  rw [tailRisk,← ENNReal.add_le_add_iff_right hf,tsub_add_cancel_of_le hp,add_comm,
-    ← expected_observed_eq dep la c hk T n hn,exposure_eq,correction,
-    ← expected_add (fun r => measurable_observedFrames dep la c hk r T n)]
+  rw [← ENNReal.add_le_add_iff_right hf,tsub_add_cancel_of_le hp,add_comm,
+    ← expected_observed_eq dep la c hk T extra n hn,exposure_eq,correction,
+    ← expected_add (fun r => measurable_observedFrames dep la c hk r T extra n)]
   apply count_mono
   intro r p
   rw [observedFrames,frames,← Nat.mul_add,← sum_add_distrib]
   apply Nat.mul_le_mul_left
   refine sum_le_sum fun a _ => ?_
-  by_cases h : eligible dep la c hk r T a n p
+  by_cases h : eligible dep la c hk r T extra a n p
   · simp [outside,h,h.2.1]
   · cases hl : originalLost dep la c hk r a p <;> simp [outside,h,hl]
     split <;> decide
@@ -876,28 +911,28 @@ theorem residual_bounds (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c 
   have he := wireCeiling_eq dep la c hk T n hn
   constructor
   · apply (ENNReal.add_le_add_iff_right (correction_finite dep T
-      (fun r => outside dep la c hk r T n))).mp
+      (fun r => outside dep la c hk r T 0 n))).mp
     rw [← he,wireCeiling,add_comm]
-    exact add_le_add (outside_le_tail dep la c hk T n hn) le_rfl
+    exact add_le_add (outside_le_tail dep la c hk T 0 n hn) le_rfl
   · rw [he]
     exact le_self_add
 
 /-- This upper bound on interval width uses only capture, link history
 and the hardware budget. It never looks at a repair or playback outcome. -/
-def physicalTail (kn : TightKnobs ℝ) (n : ℕ) :=
+def physicalTail (kn : TightKnobs ℝ) (extra n : ℕ) :=
   (R : ℝ≥0∞)⁻¹ * (∑ r, ∫⁻ p, (AlgConfig.ofDeployment dep).capBlock *
     ∑ b ∈ handoversBefore dep p T, handoverRisk dep r b p ∂unifiedMeasure) -
-  potential dep la c T kn n
+  potential dep la c T kn extra n
 
-theorem tailRisk_le_physical (n : ℕ) :
-    tailRisk dep la c hk T n ≤ physicalTail dep la c T kn n := by
-  rw [tailRisk,exposure_eq,expectedCount,lintegral_mean (fun r => measurable_lostFrames dep la c hk r T)]
+theorem tailRisk_le_physical (extra n : ℕ) :
+    exposure dep la c hk T - potential dep la c T kn extra n ≤ physicalTail dep la c T kn extra n := by
+  rw [exposure_eq,expectedCount,lintegral_mean (fun r => measurable_lostFrames dep la c hk r T)]
   exact tsub_le_tsub (mul_le_mul_right
     (sum_le_sum fun r _ => lintegral_lostFrames_le_handoverRisk dep la c hk r T) _) le_rfl
 
-theorem tailRisk_eq_physical (n : ℕ) (hb : tightFreshAudioBudgetOk dep la c kn) :
-    tailRisk dep la c hk T n = physicalTail dep la c T kn n := by
-  rw [tailRisk,exposure_eq,expectedCount,lintegral_mean (fun r => measurable_lostFrames dep la c hk r T)]
+theorem tailRisk_eq_physical (extra n : ℕ) (hb : tightFreshAudioBudgetOk dep la c kn) :
+    exposure dep la c hk T - potential dep la c T kn extra n = physicalTail dep la c T kn extra n := by
+  rw [exposure_eq,expectedCount,lintegral_mean (fun r => measurable_lostFrames dep la c hk r T)]
   simp_rw [lintegral_lostFrames_of_budget dep la c hk _ T hb]
   rfl
 
@@ -941,15 +976,15 @@ def ceilingCharge (n : ℕ) :=
 
 theorem charge_bounds (n : ℕ) (hn : n ≤ (tightParamsOfDeployment dep la c kn).fecParities) :
     charge dep la c hk T n ≤ ceilingCharge dep la c hk T n ∧
-    ceilingCharge dep la c hk T n ≤ charge dep la c hk T n + physicalTail dep la c T kn n := by
+    ceilingCharge dep la c hk T n ≤ charge dep la c hk T n + physicalTail dep la c T kn 0 n := by
   unfold charge ceilingCharge
   constructor
   · exact tsub_le_tsub (add_le_add (residual_bounds dep la c hk T n hn).2 le_rfl) le_rfl
   rw [wireCeiling_eq dep la c hk T n hn,add_right_comm]
   apply tsub_le_iff_right.mpr
-  rw [add_right_comm _ (physicalTail dep la c T kn n)]
+  rw [add_right_comm _ (physicalTail dep la c T kn 0 n)]
   exact add_le_add le_tsub_add
-    ((outside_le_tail dep la c hk T n hn).trans (tailRisk_le_physical dep la c hk T n))
+    ((outside_le_tail dep la c hk T 0 n hn).trans (tailRisk_le_physical dep la c hk T 0 n))
 
 end Charge
 
