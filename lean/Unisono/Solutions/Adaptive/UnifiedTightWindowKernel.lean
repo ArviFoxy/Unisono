@@ -160,6 +160,15 @@ All subsequent revisions need a completed round or a changed target. -/
 def triggerRate (p : DerivedParams K) : K :=
   sAdd (sDiv s1 p.knobs.ermRoundDur) targetRevisionRate
 
+/-- A rise beyond the two gates consumes more than the bridge limit.
+On every other revision a speaker can earn back at most the descent
+budget. Count one break reserve per such rise, once per revision. -/
+def bridgeRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let d := descentBudget cfg p
+  let rate := sMin (sDiv cfg.rate (AlgScalar.ofNat (levelSwitchCooldown cfg p.knobs)))
+    (triggerRate p)
+  sMul (sMul p.weights.discontinuities (sDiv d (sAdd (bridgeLimit cfg p) d))) rate
+
 /-- Two simultaneous constraints on recurring unpaid nominal fill,
 in weighted frames per speaker per second. -/
 def triggeredResidualRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
@@ -592,6 +601,41 @@ def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     sAdd (evalBayesErmScoreList cfg p rows st.lastTarget ((List.finRange R).map x))
       (jumpThreshold cfg p old.levels x)
   sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
+
+/-- Upper prices per speaker of one additional interruption on each
+of the timer's two feasible commands. Identical commands have no
+relative price uncertainty. No timer comparison is made at startup. -/
+def bridgePair [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old issued proposed : List (Fin R × K)) : K × K :=
+  if old.isEmpty || issued == proposed then (s0,s0) else
+    let per (lv : List (Fin R × K)) := sDiv
+      (bridgePrice cfg p old (fun r => assocGet lv r s0)) (AlgScalar.ofNat (max 1 R))
+    (per issued, per proposed)
+
+/-- Worst forecast regrets of keeping the issued command and taking
+the alternative, in that order. The endpoints allow a common fraction
+of the pace credit and independent fractions of the two break prices.
+This comparison leaves changes in future playback in the Bellman residual. -/
+def timerRegrets (gain issuedPace proposedPace : K) (cuts : K × K) : K × K :=
+  let change := sSub proposedPace issuedPace
+  let hi := sAdd (sAdd gain (sMax s0 change)) cuts.1
+  let lo := sSub (sAdd gain (sMin s0 change)) cuts.2
+  (sMax s0 hi, sMax s0 (sNeg lo))
+
+/-- Minimize worst forecast regret among the two deterministic choices.
+Keep the actual command on a tie. -/
+def preferProposal (regrets : K × K) : Bool := AlgScalar.lt regrets.2 regrets.1
+
+/-- Extra worst-case forecast regret of the live choice over the
+better of these two pure choices. This is a decision diagnostic. -/
+def timerKeepGap (regrets : K × K) : K := sMax s0 (sSub regrets.1 regrets.2)
+
+/-- Uniform allowance for transferring the local comparison to the
+timer term. The remaining continuation price is separate. -/
+def timerGapAllowance (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let pace := refillCredit cfg p (drainStep p)
+  let cut := sMax s0 (sDiv p.weights.discontinuities p.knobs.ermRoundDur)
+  sDiv (sAdd pace cut) (sAdd s1 s1)
 
 /-- One reciprocal step in the empirical weight, priced at one
 deadline. Empty and local histograms have no renewal rounding. -/

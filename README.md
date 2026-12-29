@@ -616,6 +616,15 @@ proposal when the same fraction of each credit applies. These trace
 fields leave playback unchanged. The [refill comparison](docs/theorems.md#pricing-a-refill)
 separates this allowance from errors in predicting the actual continuation.
 
+`timerIssuedRisk` and `timerProposedRisk` price one possible interruption
+for each speaker whose delay increase exceeds the limit for adjacent
+plays in one callback. They are averaged over speakers. An existing gap
+can absorb the increase. `keepRegret` and `switchRegret` show the worst
+forecast regret of each choice over the [range of possible costs](docs/theorems.md#when-can-a-delay-increase-interrupt-playback).
+`keepGap` gives the excess of the issued command over the smaller regret.
+`preferProposal` reports a strict improvement on this test. It does
+not change the command. Use `--price-epoch` to check the effect on playback.
+
 `baseMs` shows the result of that first choice, `rawMs` includes the
 search over intermediate deadlines, and `chosenMs` includes the limit
 on how fast a buffer can drain. A zero `jumpPrice` can mean a proposed

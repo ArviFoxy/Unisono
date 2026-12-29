@@ -2631,6 +2631,121 @@ theorem cumulativeFill_le_revisions [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     rw [addedDelay_eq]
     exact h
 
+omit [DecidableEq H] in
+theorem bridge_den_pos [WorldPrior ℝ] :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    0 < bridgeLimit cfg p + descentBudget cfg p ∧ 0 ≤ descentBudget cfg p := by
+  intro cfg p
+  have hd := descent_nonneg dep la c hk
+  refine ⟨add_pos_of_pos_of_nonneg ?_ hd,hd⟩
+  let g := kn.lqrGateFrac * p.syncErrGate
+  have hg : 0 ≤ g := mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk)
+  change 0 < g + g + (((maxRelSkewK : ℝ) / (1 - maxRelSkewK)) + kn.speedBound) / dep.rate
+  rw [maxRelSkewK_real]
+  exact add_pos_of_nonneg_of_pos (add_nonneg hg hg) (div_pos
+    (add_pos_of_pos_of_nonneg (by norm_num) hk.speedBound_nonneg) dep.rate_pos)
+
+/-- Value one possible break for this change, even if the
+receiver is already in a gap. Remove the round normalization once. -/
+def committedBridge (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (a b : List (Fin R × ℝ)) : ℝ :=
+  if revised a b then p.knobs.ermRoundDur * bridgePrice cfg p a (fun r => assocGet b r 0) else 0
+
+omit hk [DecidableEq H] in
+private theorem bridge_move {b d x y D t : ℝ} {rev : Bool} (ht : 0 < t) (hD : 0 ≤ D)
+    (hp : 0 < b+d) (hdrop : x ≤ y + (rev.toNat : ℝ)*d) :
+    let price := D/(b+d)
+    (if rev then t * (if b < y-x then max 0 (D/t) else 0) else 0) -
+      price*d*rev.toNat ≤ price*y - price*x := by
+  intro price
+  have h0 : 0 ≤ price := div_nonneg hD hp.le
+  have hlow := mul_le_mul_of_nonneg_left hdrop h0
+  split
+  next hr =>
+    split
+    next h =>
+      rw [hr, Bool.toNat_true, Nat.cast_one, mul_one, max_eq_right (div_nonneg hD ht.le),
+        mul_div_cancel₀ _ ht.ne']
+      have he : price * (b+d) = D := div_mul_cancel₀ _ hp.ne'
+      linarith only [he,mul_le_mul_of_nonneg_left h.le h0]
+    linarith only [hlow]
+  linarith only [hlow]
+
+private theorem sender_bridge_move [WorldPrior ℝ] (n : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let d := descentBudget cfg p
+    let price := (c.discontinuities : ℝ) / (bridgeLimit cfg p + d)
+    let a := (senderAt dep la c kn w n).levels
+    let b := (senderAt dep la c kn w (n+1)).levels
+    committedBridge cfg p a b - R * (price*d) * (revised a b).toNat ≤
+      price * totalDelay b - price * totalDelay a := by
+  intro cfg p d price a b
+  have hs := Finset.sum_le_sum (s := Finset.univ) fun r _ =>
+    bridge_move hk.ermRoundDur_pos c.discontinuities.coe_nonneg
+      (bridge_den_pos dep la c hk).1 (sender_revision_drop_le dep la c hk w n r)
+  rw [Finset.sum_sub_distrib, Finset.sum_sub_distrib, Finset.sum_const,
+    Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← mul_assoc,
+    ← Finset.mul_sum, ← Finset.mul_sum] at hs
+  rw [totalDelay_eq, totalDelay_eq]
+  unfold committedBridge
+  rw [bridgePrice_eq, Finset.mul_sum]
+  unfold a b
+  by_cases h : revised (senderAt dep la c kn w n).levels (senderAt dep la c kn w (n+1)).levels = true
+  · simp only [h,↓reduceIte] at hs ⊢
+    exact hs
+  simp only [h, Bool.false_eq_true, ↓reduceIte, Finset.sum_const_zero] at hs ⊢
+  exact hs
+
+/-- One round's break reserve per committed change, up to a source frame.
+The opening schedule and repeated announcements cost zero here. -/
+def cumulativeBridge [WorldPrior ℝ] (kn : TightKnobs ℝ) (N F : ℕ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w
+  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ F then
+    committedBridge cfg p (s n).levels (s (n+1)).levels else 0
+
+/-- Each charged rise uses more than b of the finite delay range and
+forgoes a possible decline of d. Telescope the stored delays, including
+the initial rise in the potential but never in the charge. -/
+theorem cumulativeBridge_le_revisions [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    let d := descentBudget cfg p
+    let price := (c.discontinuities : ℝ) / (bridgeLimit cfg p + d)
+    cumulativeBridge dep la c w kn N F ≤ (R : ℝ) *
+      (price * kn.maxLat + price * d * revisionCount dep la c w kn N F) := by
+  intro cfg p d price
+  let s := senderAt dep la c kn w
+  have hite (q : Prop) [Decidable q] (a b : ℝ) :
+      (if q then a else 0) - (if q then b else 0) = if q then a-b else 0 := by
+    split
+    · rfl
+    exact sub_self _
+  rw [mul_add, ← mul_assoc (R : ℝ) (price*d), ← sub_le_iff_le_add]
+  dsimp only [cumulativeBridge, revisionCount]
+  rw [Nat.cast_sum, Finset.mul_sum, ← Finset.sum_sub_distrib]
+  simp only [Nat.cast_ite, Nat.cast_zero, mul_ite, mul_zero, hite]
+  refine sum_through_frame (fun n => (s n).switchFrame)
+    (fun n => committedBridge cfg p (s n).levels (s (n+1)).levels - R * (price*d) *
+      (revised (s n).levels (s (n+1)).levels).toNat)
+    (fun n => price * totalDelay (s n).levels) _ N F ?_ ?_ ?_
+  · have he : s 0 = AlgState.init kn.latGrid := sender_initial dep la c w kn
+    rw [he]
+    refine ⟨rfl,?_⟩
+    change 0 ≤ price * totalDelay ([] : List (Fin R × ℝ))
+    rw [totalDelay_eq]
+    simp [assocGet]
+  · intro n _
+    rw [totalDelay_eq, Finset.mul_sum]
+    have hp : 0 ≤ price := div_nonneg c.discontinuities.coe_nonneg (bridge_den_pos dep la c hk).1.le
+    refine (Finset.sum_le_sum (g := fun _ => price * kn.maxLat) fun r _ =>
+      mul_le_mul_of_nonneg_left ((stored_levels dep la c hk w hR n).2 r).2 hp).trans_eq ?_
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]
+  · exact fun n => ⟨(sender_addedDelay_le dep la c hk w hR n).1,sender_bridge_move dep la c hk w n⟩
+
 def cumulativeResidual [WorldPrior ℝ] (kn : TightKnobs ℝ) (N lastFrame : ℕ) : ℝ :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep la c kn

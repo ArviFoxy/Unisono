@@ -2564,6 +2564,22 @@ theorem bufferCost_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   ring
 
 omit [DecidableEq H] in
+theorem bridgePrice_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
+    bridgePrice cfg p prev next = ∑ r, if bridgeLimit cfg p < next r - assocGet prev r 0
+      then max 0 (p.weights.discontinuities / p.knobs.ermRoundDur) else 0 := by
+  unfold bridgePrice
+  rw [foldl_sum_finRange]
+  simp only [AlgScalar.lt, decide_eq_true_eq]
+  rfl
+
+omit [DecidableEq H] in
+theorem bridgePrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) : 0 ≤ bridgePrice cfg p prev next := by
+  rw [bridgePrice_eq]
+  exact Finset.sum_nonneg fun _ _ => ite_nonneg (le_max_left ..) le_rfl
+
+omit [DecidableEq H] in
 /-- The trigger compares the per-second price of a transition with
 the speed allowance. A decrease on another speaker earns no credit. -/
 theorem jumpThreshold_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

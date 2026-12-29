@@ -3206,6 +3206,8 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let fee := selectedFee credit incumbent (offerPrice cfg p renewal old.levels proposed forecast selected)
     let posted := largeStepPrice cfg p renewal old.levels selected
     let carry := retentionPrice cfg p old.levels (fun r => best.getD r.val 0)
+    let bridge := bridgePrice cfg p old.levels proposed
+    let actualBridge := bridgePrice cfg p old.levels (fun r => chosen.getD r.val 0)
     let chosenCarry := retentionPrice cfg p old.levels (fun r => chosen.getD r.val 0)
     let paid := paidRetention cfg p old.levels (fun r => raw.getD r.val 0)
     let reserve := retentionReserve cfg p old.levels (fun r => best.getD r.val 0)
@@ -3215,6 +3217,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let recovery := recoveryOffer cfg p old.levels proposed forecast
     let deferred := fillShortfall posted paid fee
     msg := msg ++ s!" {jump} netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
+      s!" proposedBridge={bridge} chosenBridge={actualBridge}" ++
       s!" proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
   -- This matches the sender interval charged in Bellman.Timer. A
@@ -3231,6 +3234,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let current := paceCredit cfg p old.levels st.levels
     let other := paceCredit cfg p old.levels alternative
     let benefit := paceOpportunity price predicted current other
+    let cuts := bridgePair cfg p old.levels st.levels alternative
+    let worst := timerRegrets predicted current other cuts
+    msg := msg ++ s!" timerIssuedRisk={cuts.1} timerProposedRisk={cuts.2}" ++
+      s!" keepRegret={worst.1} switchRegret={worst.2} keepGap={timerKeepGap worst} preferProposal={preferProposal worst}"
     msg := msg ++ s!" paceIssued={current} paceProposed={other} paceOpportunity={benefit}"
   for r in List.finRange R do
     let idx := gridFloorIdx p.knobs.latGrid p.knobs.maxLat (chosen.getD r.val 0)
@@ -5112,6 +5119,30 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
   let boundary : AlgState (Fin 3) 2 Float :=
     { AlgState.init slow.knobs.latGrid with capRef := some (0,0,0), levels := [(0,1)] }
   let timed := {slow with syncErrGate := 0.25}
+  let priced := {timed with weights := {timed.weights with discontinuities := 7}}
+  let atZero : List (Fin 2 × Float) := [(0,0),(1,0)]
+  let span := bridgeLimit cfg priced
+  let crossing := fun r : Fin 2 => if r == 0 then 0.5 else span
+  check (close span (0.25 + (1/999 + 0.25)/cfg.rate) &&
+      bridgePrice cfg priced atZero (fun _ => span) == 0 &&
+      bridgePrice cfg priced atZero crossing == 7 &&
+      bridgePrice cfg priced atZero (fun _ => 0.5) == 14 &&
+      bridgePrice cfg priced prior (fun _ => 0.125) == 0 &&
+      close (jumpThreshold cfg priced atZero crossing)
+        (jumpThreshold cfg {priced with weights := {priced.weights with discontinuities := 0}}
+          atZero crossing))
+    "separate the one-break exposure from the live fee, with no risk at contact or on descent"
+  let same : List (Fin 2 × Float) := [(0,0.5),(1,0.5)]
+  let cuts := bridgePair cfg priced atZero atZero same
+  let worst := timerRegrets 3 1 3 cuts
+  let tie := timerRegrets 3 0 1 cuts
+  check (cuts == (0,7) && bridgePair cfg priced atZero same same == (0,0) &&
+      bridgePair cfg priced [] same atZero == (0,0) &&
+      worst == (5,4) && preferProposal worst && timerKeepGap worst == 1 &&
+      tie == (4,4) && !preferProposal tie && timerKeepGap tie == 0 &&
+      timerRegrets (3 : Float) 3 1 (7,0) == (10,0) &&
+      !preferProposal (timerRegrets 3 1 1 cuts))
+    "one-sided exposure and pace can reverse the robust decision, with the incumbent winning ties"
   let gap (state : AlgState (Fin 3) 2 Float) (origin : Float) :=
     Unisono.Solutions.Tight.switchGuardGap cfg timed cfg.sender state 0 origin 0
   check (!gap boundary 0.125 && gap boundary 0.5 && !gap boundary 0.875 &&
@@ -9333,6 +9364,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"step ms {fmtF (1000 * drainStep params) 6} first omitted {i} " ++
         s!"residual ms {fmtF (1000 * z) 6} cap {fmtF cap 6} reserve {fmtF reserve 6} " ++
         s!"one revision {fmtF first 6} capped error at horizon at most {fmtF (min first (cap-reserve)) 6}")
+    IO.println (s!"{label} adjacent play limit {fmtF (1000*bridgeLimit cfg params) 7} ms, " ++
+      s!"break reserve /s per affected speaker {fmtF (weights.discontinuities/tkn.ermRoundDur) 7}, " ++
+      s!"recurring reserve /s {fmtF (bridgeRate cfg params) 7} (command changes only), " ++
+      s!"timer allowance per exposure {fmtF (timerGapAllowance cfg params) 7}")
     let drop := descentBudget cfg params
     let recurring := residualStep cfg params
     IO.println (s!"{label} refill bound per speaker, descent {fmtF (1000*drop) 5} ms, " ++

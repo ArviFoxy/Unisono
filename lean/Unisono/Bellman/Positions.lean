@@ -262,6 +262,65 @@ private theorem candidate_motion {u target x : ℝ} {ctrl : Playout ℝ}
       constructor <;> linarith only [hl,hr]
     next h => simpa only [add_assoc] using hp.2 h
 
+private theorem slope_le (cfg : AlgConfig H R ℝ) (h : H) (st : AlgState H R ℝ) (orig : ℝ) :
+    (stepAskedSyncPair cfg h st orig).2 ≤
+      1 + (maxRelSkewK : ℝ) / (1 - maxRelSkewK) := by
+  rw [maxRelSkewK_real]
+  unfold stepAskedSyncPair
+  split
+  · change (1 : ℝ) ≤ _
+    norm_num
+  cases st.sync with
+  | none =>
+    change (1 : ℝ) ≤ _
+    norm_num
+  | some info =>
+    change 1 / (1 + clampSkewK info.slope) ≤ _
+    refine (one_div_le_one_div_of_le (by norm_num : (0 : ℝ) < 999 / 1000)
+      (one_add_clampSkewK_ge info.slope)).trans ?_
+    norm_num
+
+/-- The implemented position search cannot bridge a larger rise between
+adjacent plays inside one callback. The two previous velocities, targets
+and remaining cache may be arbitrary. Across callbacks the affine clock
+estimate can change, so the same test need not force a break. -/
+theorem adjacent_play_le_bridgeLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ) (k : ℕ)
+    (hr : 0 < cfg.rate) (hu : 0 ≤ p.knobs.speedBound) (ctrl : Playout ℝ)
+    (last : Option (PlayMemory ℝ)) (a b x y v : ℝ) (i : ℕ)
+    (hx : availablePosition p.knobs.speedBound ctrl a last k
+      (guardedAt cfg p h st r orig ref read k last) = some x)
+    (hy : availablePosition p.knobs.speedBound ctrl b (some (k,x,v,i)) (k+1)
+      (guardedAt cfg p h st r orig ref read (k+1) (some (k,x,v,i))) = some y) :
+    Callback.selected p st r y - Callback.selected p st r x ≤ bridgeLimit cfg p := by
+  have gx : stepAskedGuard cfg p h st r orig ref read k x :=
+    (Bool.and_eq_true_iff.mp (playSampleStep_guard_true (u := p.knobs.speedBound)
+      (ctrl := ctrl) _ a last k hx)).1
+  have gy : stepAskedGuard cfg p h st r orig ref read (k+1) y :=
+    (Bool.and_eq_true_iff.mp (playSampleStep_guard_true (u := p.knobs.speedBound)
+      (ctrl := ctrl) _ b (some (k,x,v,i)) (k+1) hy)).1
+  have gl := ((Callback.guard_iff _ _ _ _ _ _ _ _ _ _).mp gx).2.1.2.trans (min_le_right ..)
+  have gr := (le_max_right ..).trans ((Callback.guard_iff _ _ _ _ _ _ _ _ _ _).mp gy).2.1.1
+  have hm := candidate_motion hu hy
+  simp only [motion,beq_self_eq_true,↓reduceIte] at hm
+  let sp := stepAskedSyncPair cfg h st orig
+  let age := Callback.age sp.1 sp.2 (1 / cfg.rate) ref read
+  have dh : age (k+1) y - age k x ≤
+      ((maxRelSkewK : ℝ) / (1 - maxRelSkewK) + p.knobs.speedBound) / cfg.rate := by
+    have he : age (k+1) y - age k x = (sp.2 - (y-x)) / cfg.rate := by
+      unfold age Callback.age
+      rw [Nat.cast_add,Nat.cast_one]
+      ring
+    rw [he]
+    refine div_le_div_of_nonneg_right ?_ hr.le
+    have hs : sp.2 ≤ 1 + (maxRelSkewK : ℝ) / (1 - maxRelSkewK) := slope_le cfg h st orig
+    linarith only [hs,hm.1]
+  let gate := p.knobs.lqrGateFrac * p.syncErrGate
+  change age k x ≤ Callback.selected p st r x + gate at gl
+  change Callback.selected p st r y - gate ≤ age (k+1) y at gr
+  change _ ≤ gate + gate + ((maxRelSkewK : ℝ) / (1 - maxRelSkewK) + p.knobs.speedBound) / cfg.rate
+  linarith only [gl,gr,dh]
+
 /-- Both an accepted candidate and an explicit deferral witness a
 feasible position. They need not use the same restart candidate. -/
 private theorem candidate {u target : ℝ} {ctrl : Playout ℝ}

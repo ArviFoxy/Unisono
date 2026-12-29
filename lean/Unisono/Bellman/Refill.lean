@@ -106,6 +106,97 @@ theorem fractional (m y i a ρ : ℝ) (hρ : ρ ∈ Set.Icc (0:ℝ) 1) :
     (mul_le_of_le_one_left h hρ.2))), (max_eq_right
       (max_le_max le_rfl (min_le_min le_rfl (le_add_of_nonneg_right h)))).symm⟩
 
+/-- Net benefit of the proposal over the issued command. The same
+fraction of pace applies to both commands. Either command's possible
+additional break can be partially or wholly absorbed. -/
+def gains (y i a : ℝ) (cuts : ℝ × ℝ) : Set ℝ :=
+  {z | ∃ ρ ∈ Set.Icc (0 : ℝ) 1, ∃ s ∈ Set.Icc 0 cuts.1, ∃ t ∈ Set.Icc 0 cuts.2,
+    z = y + ρ * (a-i) + s - t}
+
+/-- The two endpoints are attained, including when the alternative
+has less pace credit. The uncertainty set concerns the forecast only. -/
+theorem timerRegrets_spec (y i a : ℝ) (cuts : ℝ × ℝ)
+    (hi : 0 ≤ cuts.1) (ha : 0 ≤ cuts.2) :
+    let r := timerRegrets y i a cuts
+    IsGreatest ((fun z => max 0 z) '' gains y i a cuts) r.1 ∧
+    IsGreatest ((fun z => max 0 (-z)) '' gains y i a cuts) r.2 := by
+  let u := y + max 0 (a-i) + cuts.1
+  let l := y + min 0 (a-i) - cuts.2
+  have hb (z : ℝ) (hz : z ∈ gains y i a cuts) : z ∈ Set.Icc l u := by
+    obtain ⟨ρ,hρ,s,hs,t,ht,rfl⟩ := hz
+    unfold l u
+    rcases le_total 0 (a-i) with h|h
+    · rw [max_eq_right h,min_eq_left h,Set.mem_Icc]
+      constructor <;> linarith only [mul_nonneg hρ.1 h,mul_le_of_le_one_left h hρ.2,
+        hs.1,hs.2,ht.1,ht.2]
+    rw [max_eq_left h,min_eq_right h,Set.mem_Icc]
+    constructor <;> linarith only [mul_nonpos_of_nonneg_of_nonpos hρ.1 h,
+      mul_le_mul_of_nonpos_right hρ.2 h,hs.1,hs.2,ht.1,ht.2]
+  have hu : u ∈ gains y i a cuts := by
+    refine ⟨if 0 ≤ a-i then 1 else 0, ?_,cuts.1,⟨hi,le_rfl⟩,0,⟨le_rfl,ha⟩,?_⟩
+    · split <;> simp
+    unfold u
+    split
+    next h => rw [max_eq_right h,one_mul,sub_zero]
+    next h => rw [max_eq_left (le_of_not_ge h),zero_mul,sub_zero]
+  have hl : l ∈ gains y i a cuts := by
+    refine ⟨if a-i ≤ 0 then 1 else 0, ?_,0,⟨le_rfl,hi⟩,cuts.2,⟨ha,le_rfl⟩,?_⟩
+    · split <;> simp
+    unfold l
+    split
+    next h => rw [min_eq_right h,one_mul,add_zero]
+    next h => rw [min_eq_left (le_of_not_ge h),zero_mul,add_zero,add_zero]
+  refine ⟨⟨⟨u,hu,rfl⟩,?_⟩,⟨⟨l,hl,rfl⟩,?_⟩⟩
+  · rintro _ ⟨z,hz,rfl⟩
+    exact max_le_max le_rfl (hb z hz).2
+  rintro _ ⟨z,hz,rfl⟩
+  exact max_le_max le_rfl (neg_le_neg (hb z hz).1)
+
+/-- Exact minimax choice and excess worst regret of the issued
+command among these two deterministic choices. Ties keep the issue. -/
+theorem timerKeepGap_spec (r : ℝ × ℝ) :
+    (if preferProposal r then r.2 else r.1) = min r.1 r.2 ∧
+    r.1 = min r.1 r.2 + timerKeepGap r := by
+  change (if decide (r.2 < r.1) then r.2 else r.1) = _ ∧
+    r.1 = min r.1 r.2 + max 0 (r.1 - r.2)
+  by_cases h : r.2 < r.1
+  · rw [ite_eq_left (decide_eq_true h),min_eq_right h.le,max_eq_right (sub_nonneg.mpr h.le)]
+    exact ⟨rfl,by ring⟩
+  rw [ite_eq_right (mt of_decide_eq_true h),min_eq_left (le_of_not_gt h),
+    max_eq_left (sub_nonpos.mpr (le_of_not_gt h)),add_zero]
+  exact ⟨rfl,rfl⟩
+
+/-- Transfer only the *nominal* positive opportunity. The issued
+command's own break risk can only increase the reported gap. -/
+private theorem regret_transfer {C d : ℝ} (m y i a : ℝ) (cuts : ℝ × ℝ)
+    (hi : i ∈ Set.Icc 0 C) (ha : a ∈ Set.Icc 0 C)
+    (hx : 0 ≤ cuts.1) (hb : cuts.2 ∈ Set.Icc 0 d) :
+    paceOpportunity m y i a - timerKeepGap (timerRegrets y i a cuts) ≤ (C+d)/2 := by
+  let x := y + max 0 (a-i)
+  let z := y + min 0 (a-i)
+  have hwidth : x-z ≤ C := by
+    unfold x z
+    rcases le_total 0 (a-i) with h|h
+    · rw [max_eq_right h,min_eq_left h]
+      linarith only [ha.2,hi.1]
+    rw [max_eq_left h,min_eq_right h]
+    linarith only [hi.2,ha.1]
+  let k := max 0 (x+cuts.1)
+  let s := max 0 (-(z-cuts.2))
+  let gap := max 0 (k-s)
+  have hg : 0 ≤ gap := le_max_left ..
+  have hk : x+cuts.1 ≤ k := le_max_right ..
+  have hgap : k-s ≤ gap := le_max_right ..
+  have hC := hi.1.trans hi.2
+  have hd := hb.1.trans hb.2
+  change max 0 (min m x) - gap ≤ (C+d)/2
+  refine sub_le_iff_le_add.mpr (max_le (by linarith only [hg,hC,hd]) ((min_le_right ..).trans ?_))
+  rcases le_total (-(z-cuts.2)) 0 with h|h
+  · have hs : s = 0 := max_eq_left h
+    linarith only [hs,hgap,hk,hx,hC,hd]
+  have hs : s = -(z-cuts.2) := max_eq_right h
+  linarith only [hs,hgap,hk,hx,hwidth,hg,hb.2]
+
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -167,6 +258,104 @@ theorem forecast_bounds (p : UnifiedSpace H R) :
     exact max_le_max (le_add_of_nonneg_right (le_max_left ..))
       (min_le_min (le_add_of_nonneg_right (le_max_left ..)) le_rfl)
   simp only [min_eq_right hp,max_self,sub_zero,Set.mem_Icc,le_refl,and_self]
+
+omit pop [Fintype H] [DecidableEq H] in
+include hk in
+private theorem bridge_mem (old lv : List (Fin R × ℝ)) :
+    bridgePrice (cfg) (params) old (fun i => assocGet lv i 0) / (max 1 R : ℕ) ∈
+      Set.Icc 0 ((c.discontinuities : ℝ) / kn.ermRoundDur) := by
+  let fee := (c.discontinuities : ℝ) / kn.ermRoundDur
+  have hf : 0 ≤ fee := div_nonneg c.discontinuities.coe_nonneg hk.ermRoundDur_pos.le
+  let price := bridgePrice (cfg) (params) old (fun i => assocGet lv i 0)
+  have hp : 0 ≤ price / (max 1 R : ℕ) := div_nonneg (bridgePrice_nonneg ..) (Nat.cast_nonneg _)
+  refine ⟨hp,?_⟩
+  rw [div_le_iff₀ (by positivity : (0 : ℝ) < (max 1 R : ℕ))]
+  rw [bridgePrice_eq]
+  refine (sum_le_sum (g := fun _ => fee) fun i _ => ?_).trans ?_
+  · split
+    · exact max_le hf le_rfl
+    exact hf
+  rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_comm]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (le_max_right ..)) hf
+
+omit pop [Fintype H] [DecidableEq H] in
+include hk in
+private theorem pair_bounds (old a b : List (Fin R × ℝ)) :
+    let cuts := bridgePair (cfg) (params) old a b
+    0 ≤ cuts.1 ∧ cuts.2 ∈ Set.Icc 0 ((c.discontinuities : ℝ) / kn.ermRoundDur) := by
+  unfold bridgePair
+  split
+  · exact ⟨le_rfl,le_rfl,div_nonneg c.discontinuities.coe_nonneg hk.ermRoundDur_pos.le⟩
+  exact ⟨(bridge_mem dep la c hk old a).1,bridge_mem dep la c hk old b⟩
+
+/-- Extra worst forecast regret of the actual command on the sender's
+two retained states. No future receiver information is read here. -/
+def keepGap (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk j p then
+    let u := retained dep la c (kn := kn) (view dep la c hk j p)
+    let alt := timerProposal (cfg) (params) u.1 u.2
+    timerKeepGap (timerRegrets (prediction dep la c (kn := kn) u)
+      (paceCredit (cfg) (params) u.1.levels u.2.levels)
+      (paceCredit (cfg) (params) u.1.levels alt)
+      (bridgePair (cfg) (params) u.1.levels u.2.levels alt))
+  else 0
+
+/-- Both timing risks and the two refill credits are observable in
+the very same memory as the Bayesian benchmark. -/
+theorem keepGap_observable :
+    Measurable[memory dep la c hk j] (keepGap dep la c hk j) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let state := retained dep la c (kn := kn) ∘ view dep la c hk j
+  have hm : Measurable[memory dep la c hk j] state := comap_measurable _
+  have h := measurable_timerOffers (cfg) (params)
+  have hy := h.1.comp hm
+  have hd := (h.2.2.1.comp hm).sub (h.2.1.comp hm)
+  have hc := h.2.2.2.comp hm
+  have hu := (hy.add ((measurable_const (a := (0 : ℝ))).max hd)).add hc.fst
+  have hl := (hy.add ((measurable_const (a := (0 : ℝ))).min hd)).sub hc.snd
+  exact Measurable.ite (active_observable dep la c hk j)
+    (measurable_const.max ((measurable_const.max hu).sub (measurable_const.max hl.neg)))
+    measurable_const
+
+theorem keepGap_error (p : UnifiedSpace H R) :
+    forecast dep la c hk j p - keepGap dep la c hk j p ≤
+      if active dep la c hk j p then timerGapAllowance (cfg) (params) else 0 := by
+  unfold forecast keepGap
+  split
+  · let u := retained dep la c (kn := kn) (view dep la c hk j p)
+    let alt := timerProposal (cfg) (params) u.1 u.2
+    obtain ⟨hi,ha⟩ := pair_bounds dep la c hk u.1.levels u.2.levels alt
+    change _ ≤ ((C) + max 0 ((c.discontinuities : ℝ) / kn.ermRoundDur)) / (1+1)
+    rw [max_eq_right (div_nonneg c.discontinuities.coe_nonneg hk.ermRoundDur_pos.le),
+      one_add_one_eq_two]
+    exact regret_transfer _ _ _ _ _ (schedule_bounds (cfg) (params) _ _)
+      (schedule_bounds (cfg) (params) _ _) hi ha
+  exact (sub_self _).le
+
+/-- Only the part of the excess needed to explain the positive
+forecast enters the Bellman estimate. In particular, an arbitrarily
+large negative alternative score cannot create an unbounded term. -/
+def explained (p : UnifiedSpace H R) : ℝ :=
+  min (forecast dep la c hk j p) (keepGap dep la c hk j p)
+
+theorem explained_bounds (p : UnifiedSpace H R) :
+    explained dep la c hk j p ∈ Set.Icc 0 (forecast dep la c hk j p) ∧
+    forecast dep la c hk j p - explained dep la c hk j p ≤
+      if active dep la c hk j p then timerGapAllowance (cfg) (params) else 0 := by
+  have hn : 0 ≤ keepGap dep la c hk j p := by
+    unfold keepGap
+    split
+    · exact le_max_left ..
+    exact le_rfl
+  refine ⟨⟨le_min (forecast_bounds dep la c hk j p).1.1 hn,min_le_left ..⟩,?_⟩
+  unfold explained
+  rw [sub_le_comm]
+  refine le_min (sub_le_self _ ?_) (sub_le_comm.mp (keepGap_error dep la c hk j p))
+  split
+  · exact div_nonneg (add_nonneg (credit_bounds (cfg) (params) _).1 (le_max_left ..))
+      (add_nonneg zero_le_one zero_le_one)
+  exact le_rfl
 
 def scaled (e : ℝ≥0) (p : UnifiedSpace H R) := (e : ℝ) * forecast dep la c hk j p
 
@@ -396,7 +585,79 @@ theorem residual_le_posted :
   exact (residual_bounds dep la c hk L n α).2.trans
     (add_le_add le_rfl (predicted_le_posted dep la c hk (B) α))
 
+/-- The part assigned to controller choice has a finite mean. It
+cannot exceed the original predicted part on any trajectory. -/
+def choicePrice : ℝ≥0∞ :=
+  ENNReal.ofReal (∫ p, ∑ j ∈ range (B), ((e) : ℝ) * explained dep la c hk j p ∂unifiedMeasure)
+
+private theorem choice_integrable (j : ℕ) :
+    Integrable (fun p => ((e) : ℝ) * explained dep la c hk j p) unifiedMeasure := by
+  have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
+  have hm : Measurable (explained dep la c hk j) :=
+    ((forecast_observable dep la c hk j).min (keepGap_observable dep la c hk j)).mono hu le_rfl
+  refine (scaled_integrable dep la c hk j (e)).mono'
+    (measurable_const.mul hm).aestronglyMeasurable (Eventually.of_forall fun p => ?_)
+  obtain ⟨hn,hl⟩ := (explained_bounds dep la c hk j p).1
+  rw [Real.norm_eq_abs,abs_of_nonneg (mul_nonneg (e).coe_nonneg hn)]
+  exact mul_le_mul_of_nonneg_left hl (e).coe_nonneg
+
+theorem choicePrice_le :
+    choicePrice dep la c hk n α ≤ ∑ j ∈ range (B), predicted dep la c hk j (e) := by
+  rw [predicted_eq]
+  exact ENNReal.ofReal_le_ofReal (integral_mono
+    (integrable_finsetSum _ (fun j _ => choice_integrable dep la c hk n α j))
+    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk j (e)))
+    (fun p => sum_le_sum fun j _ =>
+      mul_le_mul_of_nonneg_left (explained_bounds dep la c hk j p).1.2 (e).coe_nonneg))
+
+def withKeepGap : ℝ≥0∞ :=
+  remaining dep la c hk L n α + choicePrice dep la c hk n α
+
+/-- In the between-handover term replace the positive pace forecast
+by the excess over the best of the two robust forecasts. The total
+exposure is at most α regardless of the number of handovers. The
+posterior continuation error still uses the original forecast. -/
+theorem residual_le_keepGap :
+    residualDecisions dep la c L n hk ≤ withKeepGap dep la c hk L n α +
+      ENNReal.ofReal ((α : ℝ) * timerGapAllowance (cfg) (params)) := by
+  unfold withKeepGap choicePrice
+  rw [add_assoc]
+  refine (residual_bounds dep la c hk L n α).2.trans (add_le_add le_rfl ?_)
+  rw [predicted_eq]
+  refine le_trans (ENNReal.ofReal_le_ofReal ?_) ENNReal.ofReal_add_le
+  rw [← sub_le_iff_le_add', ← integral_sub
+    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk j (e)))
+    (integrable_finsetSum _ (fun j _ => choice_integrable dep la c hk n α j))]
+  have h : 0 ≤ timerGapAllowance (cfg) (params) :=
+    div_nonneg (add_nonneg (credit_bounds (cfg) (params) _).1 (le_max_left ..))
+      (add_nonneg zero_le_one zero_le_one)
+  have hi := (integrable_finsetSum (range (B))
+    (fun j _ => scaled_integrable dep la c hk j (e))).sub
+    (integrable_finsetSum (range (B)) (fun j _ => choice_integrable dep la c hk n α j))
+  have hx := integral_mono hi
+    (integrable_const ((α : ℝ) * timerGapAllowance (cfg) (params))) (fun p => ?_)
+  · rwa [integral_const,probReal_univ,one_smul] at hx
+  simp only [Pi.sub_apply, ← sum_sub_distrib, scaled, ← mul_sub]
+  exact exposure_sum dep la c hk p (B) α h (fun j => (explained_bounds dep la c hk j p).2)
+
 end Horizon
+
+private theorem excess_transfer {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ)
+    (g : ℝ≥0 → ℕ → ℝ≥0∞) (d : ℝ≥0∞)
+    (hg : ∀ l j, residualDecisions dep la c l j hk ≤ g l j + d) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (g l) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Decision.rate dep la c hk)) atTop + d := by
+  refine (excess_le_receiver_decisions dep la c hk hτ).trans ?_
+  rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
+  rw [add_right_comm _ _ d]
+  refine add_le_add ?_ le_rfl
+  refine (limsup_le_limsup (Eventually.of_forall (hg l))).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
 
 /-- The pace allowance is outside both limits. The posted gains,
 unexplained conditional advantages and receiver terms remain inside.
@@ -407,14 +668,22 @@ theorem excess_le_refill {Msg : Type} {τ : CodedSolution H R Msg}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => withPosted dep la c hk l j α) atTop +
       (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-        Decision.rate dep la c hk)) atTop + ENNReal.ofReal ((α : ℝ) * (C)) := by
-  refine (excess_le_receiver_decisions dep la c hk hτ).trans ?_
-  rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
-  refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
-  rw [add_right_comm _ _ (ENNReal.ofReal ((α : ℝ) * (C)))]
-  refine add_le_add ?_ le_rfl
-  refine (limsup_le_limsup (Eventually.of_forall fun j =>
-    residual_le_posted dep la c hk l j α)).trans ?_
-  exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
+        Decision.rate dep la c hk)) atTop + ENNReal.ofReal ((α : ℝ) * (C)) :=
+  excess_transfer dep la c hk hτ (fun l j => withPosted dep la c hk l j α) _
+    (fun l j => residual_le_posted dep la c hk l j α)
+
+/-- Only the price of transferring the two-command comparison is
+outside the limits. This leaves all other decisions and errors of
+predicting the six-objective continuation in the comparison. -/
+theorem excess_le_keepGap {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) (α : ℝ≥0) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => withKeepGap dep la c hk l j α) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Decision.rate dep la c hk)) atTop +
+      ENNReal.ofReal ((α : ℝ) * timerGapAllowance (cfg) (params)) :=
+  excess_transfer dep la c hk hτ (fun l j => withKeepGap dep la c hk l j α) _
+    (fun l j => residual_le_keepGap dep la c hk l j α)
 
 end Unisono.Solutions.Tight.Bellman.Timer.Refill

@@ -1491,6 +1491,24 @@ def retentionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   sMul (retentionShare p) (retentionReserve cfg p prev next)
 
+/-- Upper limit on a rise between adjacent plays in one callback.
+Each endpoint has one timing gate. The slowest permitted advance and
+the fastest affine receiver clock give the remaining one-slot slack. -/
+def bridgeLimit (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
+  let drift := sDiv maxRelSkewK (sSub s1 maxRelSkewK)
+  sAdd (sAdd gate gate) (sDiv (sAdd drift p.knobs.speedBound) cfg.rate)
+
+/-- Price one interruption per speaker on a rise across disjoint timing
+gates. A gap already in progress or new callback information can absorb
+the change. This is a risk bound for comparing ongoing commands. -/
+def bridgePrice (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  let limit := bridgeLimit cfg p
+  let charge := sMax s0 (sDiv p.weights.discontinuities p.knobs.ermRoundDur)
+  (List.finRange R).foldl (fun a r =>
+    sAdd a (if AlgScalar.lt limit (sSub (next r) (assocGet prev r s0)) then charge else s0)) s0
+
 /-- When descent is rate limited, cap the speed charge at a full
 round's price for the proposed increases. A pure descent then pays
 zero and can progress even when one grid interval exceeds a smooth

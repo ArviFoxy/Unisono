@@ -1478,6 +1478,67 @@ outside both long-run limits. The remaining posterior error includes
 availability, interruptions and restarts. Neither its smallness nor
 positive net playback savings follow from the pace calculation.
 
+#### When can a delay increase interrupt playback?
+
+Let G be the timing tolerance `lqrGateFrac × syncErrGate`, ρ the
+sample rate, u the speed bound and s the maximum absolute skew
+used to clamp the clock estimate. At two adjacent plays **in the same
+callback**, the selected delay can increase by at most
+
+    b = 2G + (s/(1−s) + u)/ρ.
+
+[`adjacent_play_le_bridgeLimit`](../lean/Unisono/Bellman/Positions.lean)
+uses the actual position search. Each endpoint has G of slack. The
+estimated clock advances at most 1/(1−s) slots while playback advances
+at least 1−u source frames. A bigger jump precludes this pair of plays.
+It need not cause a new interruption. The receiver might already be
+silent, skip the transition or use a new estimate at the next callback.
+
+Value one possible break at D = c.discontinuities per affected speaker.
+If a revision can lower the delay by at most d, a rise above b consumes
+more than b + d of the available range relative to that decline.
+[`cumulativeBridge_le_revisions`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
+telescopes these changes. The initial delay range contributes at most
+D × maxLat / (b+d) per speaker, once. Over the full prior,
+[`unified_cumulativeBridge_longRun_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
+bounds the recurring price per speaker and nominal source second by
+
+    D × d/(b+d) × min(ρ / levelSwitchCooldown, 1/T + mean target switch rate).
+
+This prices exposure on committed changes. Actual interruptions and
+their duration still enter the playback costs.
+
+For the timer comparison, let I and A be the per-speaker prices on
+the issued and proposed commands, each divided by T. Use zero for
+identical commands. With y, i and a as in the refill comparison, let
+the fraction of pace credit range from zero to one, shared between
+commands. Allow independent break charges in [0,I] and [0,A].
+The extreme signed gains of switching are
+
+    lo = y + min(0, a−i) − A
+    hi = y + max(0, a−i) + I.
+
+[`timerRegrets_spec`](../lean/Unisono/Bellman/Refill.lean) proves both
+extrema are attained in this forecast calculation. The worst regrets
+are K = max(0,hi) for keeping the command and S = max(0,−lo) for
+switching. The smaller of these is the best deterministic choice
+among the two. Ties keep the command. The live command's excess
+worst regret is g = max(0,K−S).
+
+The Bellman comparison uses only min(f,g) of this excess.
+`keepGap_observable` proves the sender can compute g from its two
+retained states. Since |a−i| ≤ C and A ≤ D/T, `explained_bounds` gives
+
+    0 ≤ f − min(f,g) ≤ (C + D/T)/2
+
+at commitments and zero elsewhere. The issued break price I can only
+increase g. With the same exposure α/N as above, `choicePrice_le`
+bounds the total expected contribution by the original forecast term.
+`residual_le_keepGap` and `excess_le_keepGap` carry the transfer
+allowance α(C + D/T)/2 outside both long-run limits. The posterior
+continuation error still uses f. The two extremes do not bound the
+true return of the proposal when it changes future playback.
+
 #### Which delay decisions can missing pair reports change?
 
 An intervening receipt can hide the fact that two late blocks belonged
