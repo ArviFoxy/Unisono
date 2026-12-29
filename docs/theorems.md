@@ -2957,9 +2957,10 @@ losses have a small certified upper bound.
 adds the compulsory service cost back to that same excess. In the
 binary comparison the policy that plays every timely slot is feasible.
 After the first timely slot in a callback, all remaining slots are
-timely. Thus each block with a late first deadline can cost at most
-one interruption plus the block size in missed samples. Write Λ for
-the speaker mean of `(M × block size + D) × first deadline failure rate bound`.
+timely. Each late prefix can cost one break at its first slot and
+one miss per late slot. Write Λ for the speaker mean of
+`M × lateSlotLimit + D × firstLateLimit`. The [two rates](#from-issued-plays-to-earned-credit)
+come from the same request and use different deadlines.
 This comparison bounds just the compulsory device cost. The service
 excess still charges the receiver's network and buffer failures.
 
@@ -3123,7 +3124,7 @@ with the same B. An actual window is clear exactly when the commands
 and the device deadlines are both clear. Thus the extra credit in I
 is bounded by the binary price for compulsory device closures alone.
 Let A be [the existing rate bound](../lean/Unisono/Bellman/Starts.lean)
-that charges one block and one interruption per late first deadline.
+that charges each exposed slot and allows one break per late first deadline.
 For nonempty deployments, `margin_mem` gives
 `max(0, I − A) ≤ G ≤ I`. `excess_le_issued` also bounds the receiver
 service excess by the command scan plus actual short-run and skip
@@ -3143,24 +3144,33 @@ splits the issued credit on every trajectory into accepted credit and
 the price of play commands erased by late requests. The two pieces
 refer to the same output slots, including a partial final callback.
 
-For speaker i, write Bᵢ for the output block size and λᵢ for the
-[first deadline failure bound](../lean/Unisono/Bellman/FirstLate.lean)
-`Deadline.limit`. Let ρ be the rate, κ the physical log-rate limit,
-Q the callback jitter fourth moment bound and H the host pause load
-bound. Choose a host pause allowance aᵢ strictly between zero and the
-minimum true lead. In seconds, put g = Bᵢ exp(−κ)/ρ and
-δ = leadᵢ exp(−κ) − aᵢ. The [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
-uses
+For speaker i, let Bᵢ be its output block size, ρ the nominal rate,
+κ the physical log-rate limit and g = Bᵢ exp(−κ)/ρ. For a host pause
+allowance 0 < aᵢ < leadᵢ exp(−κ), define δⱼ = (leadᵢ + j/ρ) exp(−κ) − aᵢ.
+The [shared kernel](../lean/Unisono/Bellman/Kernel.lean) gives an upper rate
+for failures at each offset j from zero through Bᵢ − 1.
 
-    λᵢ = ρ exp(κ)/Bᵢ × min(1, Q/δ⁴ + Q/(3gδ³) + H Bᵢ exp(κ)/(ρ min(aᵢ,g))).
+    λᵢⱼ = ρ exp(κ)/Bᵢ × min(1, Q/δⱼ⁴ + Q/(3gδⱼ³) + H Bᵢ exp(κ)/(ρ min(aᵢ,g))).
 
-If any slot in a block is late then the first slot is late. At most
-Bᵢ plays can be lost there. The finite expected number of outputs
-before capture zero contributes zero to the long-run rate.
+At a fixed callback scale A the jitter tail is exp(−δ/A). Since
+x⁴ exp(−x) reaches its maximum at four, the [tail coefficient](../lean/Unisono/Solutions/Adaptive/UnifiedDeviceLaws.lean)
+Q equals `callbackFourth × 4⁴ exp(−4) / 24`. The factorial removes
+the fourth moment of the unit exponential already averaged out.
+The second term sums spill from earlier callbacks. The host work
+allowance H is `queueModulationRatio × fpHostPausedLoad`. Disjoint
+busy intervals pay for the host pauses. Initial backlog contributes
+zero to the long-run rate. The evaluator searches for a low first-slot
+bound by bisection on aᵢ. The proof accepts every interior split.
+
+The first deadline controls whether a block can introduce a break.
+A missed deadline at offset j also implies that the request was late
+by at least j exp(−κ)/ρ relative to the first output. The proof uses
+`Deadline.exposed_rate` with reserve −j/ρ, then sums the rates over the
+finite block. Outputs before capture zero have vanishing average cost.
 [`Callback.lostCredit_rate`](../lean/Unisono/Bellman/FirstLate.lean)
-therefore bounds the long-run expected loss of credit by
+bounds the long-run expected loss of credit by
 
-    L = c.missed × (∑ᵢ Bᵢ λᵢ) / R.
+    L = c.missed × (∑ᵢ ∑ⱼ λᵢⱼ) / R.
 
 This applies to any positive number R of speakers over the full prior.
 It allows the command, clock and queue history to be correlated.

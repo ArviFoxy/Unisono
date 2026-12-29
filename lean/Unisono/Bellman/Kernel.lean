@@ -1262,8 +1262,8 @@ def receiverRate (rate lead : K) (block : Nat) (tilt : K → K) : K :=
   sMul blocks misses
 
 /-- Late first outputs per second. Reserve part of the minimum true
-lead for host pauses. Bound the FIFO spill by the callback fourth
-moment, and charge disjoint intervals of busy time to host work.
+lead for host pauses. Integrate the exponential jitter tail at
+fixed scale, and charge disjoint busy intervals to modulated host work.
 Both terms apply to the whole population, before imposing any
 conditions on the receiver's commands. -/
 def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
@@ -1277,9 +1277,10 @@ def firstLateRates (rate lead : K) (block : Nat) (pause : K) : K × K :=
   let a := square tolerance
   -- Integrating the fourth-moment tail from earlier requests gives
   -- ∫[x,∞) t⁻⁴ dt = 1 / (3 x³).
-  let jitter := sAdd (sDiv callbackFourth (square a))
-    (sDiv callbackFourth (sMul (sMul (AlgScalar.ofNat 3) gap) (sMul a tolerance)))
-  let load := (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
+  let jitter := sAdd (sDiv callbackTailFourth (square a))
+    (sDiv callbackTailFourth (sMul (sMul (AlgScalar.ofNat 3) gap) (sMul a tolerance)))
+  let load := sMul queueModulationRatio
+    (queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause).1
   (sMul blocks jitter, sMul blocks (sDiv (sMul load (sMul fast duration)) busy))
 
 /-- A late first slot bounds every deadline failure of the block. -/
@@ -1325,14 +1326,23 @@ def leadRate (rate u : K) (c : EvalWeights K) (capture la output : Nat)
   let gross := sAdd base (sMul count (sMul unit extra))
   sMax s0 (sSub gross (leadDebit rate u c capture output z lead e pause))
 
+/-- A request late for the first sample can still serve later samples.
+Sum the exposure at each deadline. The same host allowance is valid
+throughout the block because the available lead only increases. -/
+def lateSlotLimit (rate lead : K) (block : Nat) (pause : K) : K :=
+  (List.range block).foldl (fun acc j =>
+    let slack := sAdd lead (sDiv (AlgScalar.ofNat j) rate)
+    sAdd acc (firstLateLimit rate slack block pause)) s0
+
 /-- Only the missed-frame credit on issued plays. -/
 def lostCreditLimit (m rate lead : K) (block : Nat) (pause : K) : K :=
-  sMul (sMul m (AlgScalar.ofNat block)) (firstLateLimit rate lead block pause)
+  sMul m (lateSlotLimit rate lead block pause)
 
-/-- Play at every timely slot. A late block can charge one break
-and at most the block size in misses, regardless of its duration. -/
+/-- Playing every timely slot can cost one break per late first
+deadline. A partially late block only loses the affected prefix. -/
 def lateBlockPrice (m d rate lead : K) (block : Nat) (pause : K) : K :=
-  sMul (sAdd (sMul m (AlgScalar.ofNat block)) d) (firstLateLimit rate lead block pause)
+  sAdd (lostCreditLimit m rate lead block pause)
+    (sMul d (firstLateLimit rate lead block pause))
 
 /-- Starts in the command stream and the first deadlines missed by
 the device are priced separately. Keep the direct break cap when the

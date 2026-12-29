@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+import Unisono.Solutions.Adaptive.ExponentialTail
 public import Unisono.Solutions.Adaptive.UnifiedMeasurable
 public import Mathlib.Analysis.Real.Pi.Bounds
 
@@ -202,7 +203,7 @@ private theorem dp_measurable_hyperRegimeEval {Z : ℤ → HyperSpace H R → �
 section CallbackLaw
 
 open Unisono.Spec.UnifiedWorldKernel
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (callbackFourth)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (callbackFourth callbackTailFourth)
 variable [population : WorldPrior ℝ] [support : TimingSupport population]
 
 /-- Fourth-moment envelope for the supplied callback scale distribution. -/
@@ -312,57 +313,35 @@ private theorem callback_envelope (dep : Deployment H R) (x : Option (Fin R)) (b
     (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.callbackScale m, θ₁ c = θ₂ c) →
       τ (θ₁, ω) = τ (θ₂, ω))
     (hτ_noExp : ∀ θ ω₁ ω₂, (∀ d ≠ .devCbExp x b, ω₁ d = ω₂ d) → τ (θ, ω₁) = τ (θ, ω₂)) :
-    ∃ F : UnifiedSpace H R → ℝ≥0∞, Measurable F ∧
-      (∀ p, ENNReal.ofReal
-        (PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b (τ p) ^ 4) ≤ F p) ∧
-      (∫⁻ p, F p ∂unifiedMeasure) = ENNReal.ofReal fpDevCbJitterPow4Mean := by
+    ∃ A : UnifiedSpace H R → ℝ, Measurable A ∧
+      IndepFun A (fun p => (p.2 (.devCbExp x b) : ℝ)) unifiedMeasure ∧
+      (∀ p, PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b (τ p) ≤
+        A p * max 0 (p.2 (.devCbExp x b))) ∧
+      (∫⁻ p, ENNReal.ofReal (A p ^ 4) ∂unifiedMeasure) * ENNReal.ofReal 24 =
+        ENNReal.ofReal fpDevCbJitterPow4Mean := by
   let h := PathSample.devHost dep x
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ p)
   have hM_m : Measurable M := fp_measurable_hostRegime h hτ_m
   let A : UnifiedSpace H R → ℝ := fun p => callbackPeak h x (M p) p
-  have hA4_m : Measurable fun p : UnifiedSpace H R => ENNReal.ofReal (A p ^ 4) := by
+  have hA : Measurable A := by
     have hos : Measurable fun p : UnifiedSpace H R => p.1 (.xiHostOs h) :=
       (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)).comp measurable_fst
     have hg := dp_measurable_hyperRegimeEval (Z := fun m θ => θ (.devRegimeParam x DeviceDraw.callbackScale m))
       (fun m => measurable_pi_apply (HyperCoord.devRegimeParam x DeviceDraw.callbackScale m : HyperCoord H R)) hM_m
-    exact ENNReal.measurable_ofReal.comp
-      ((((((hos.const_mul population.callback.slope).const_add (1 : ℝ)).add
-        (hg.const_mul population.callback.logSd)).exp).const_mul population.callback.median).pow_const 4)
-  have hE4_m : Measurable fun p : UnifiedSpace H R =>
-      ENNReal.ofReal ((max 0 (p.2 (.devCbExp x b))) ^ 4) :=
-    (by fun_prop : Measurable fun z : ℝ => ENNReal.ofReal ((max 0 z) ^ 4)).comp
-      ((measurable_pi_apply (DynCoord.devCbExp x b : DynCoord H R)).comp measurable_snd)
-  have hindE : IndepFun (fun p => ENNReal.ofReal (A p ^ 4))
-      (fun p : UnifiedSpace H R => ENNReal.ofReal ((max 0 (p.2 (.devCbExp x b))) ^ 4))
-      unifiedMeasure :=
-    (indepFun_unified_dynCoord (.devCbExp x b) ⟨0⟩ hA4_m fun θ ω₁ ω₂ hne' => by
-      dsimp only [A, M, callbackPeak]; rw [hτ_noExp θ ω₁ ω₂ hne']).comp
-      measurable_id (by fun_prop : Measurable fun z : ℝ => ENNReal.ofReal ((max 0 z) ^ 4))
-  refine ⟨fun p => ENNReal.ofReal (A p ^ 4) * ENNReal.ofReal ((max 0 (p.2 (.devCbExp x b))) ^ 4),
-    hA4_m.mul hE4_m, fun p => ?_, ?_⟩
-  · dsimp only
-    rw [← ENNReal.ofReal_mul (by positivity), ← mul_pow]
-    refine ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (PathSample.devCbJitter_nonneg ..) ?_ 4)
+    exact ((((hos.const_mul population.callback.slope).const_add (1 : ℝ)).add
+      (hg.const_mul population.callback.logSd)).exp).const_mul population.callback.median
+  refine ⟨A, hA, ?_, ?_, callback_peak_moment dep x hτ_m hτ_noG⟩
+  · refine indepFun_unified_dynCoord (.devCbExp x b) ⟨0⟩ hA ?_
+    intro θ ω₁ ω₂ he
+    dsimp only [A, M, callbackPeak]
+    rw [hτ_noExp θ ω₁ ω₂ he]
+  · intro p
     exact mul_le_mul_of_nonneg_right
       (callback_scale_le (p.1 (.xiHostOs h)) (p.1 (.devRegimeParam x DeviceDraw.callbackScale (M p)))
         (population.volatilityCenter + population.volatilityWidth *
           p.1 (.devRegimeParam x DeviceDraw.callbackVolatility (M p)))
         (PathSample.devGP (extractHyper p.1) x DeviceGP.callback (τ p)))
       (le_max_left 0 (p.2 (.devCbExp x b)))
-  calc
-    (∫⁻ p, ENNReal.ofReal (A p ^ 4) * ENNReal.ofReal ((max 0 (p.2 (.devCbExp x b))) ^ 4)
-      ∂unifiedMeasure)
-      = (∫⁻ p, ENNReal.ofReal (A p ^ 4) ∂unifiedMeasure) * ENNReal.ofReal 24 := by
-        rw [lintegral_mul_of_indepFun hA4_m hE4_m hindE]
-        have hlaw := hasLaw_unified_dynCoord (H := H) (R := R) (.devCbExp x b)
-        have hmD : Measurable fun p : UnifiedSpace H R => p.2 (.devCbExp x b) :=
-          (measurable_pi_apply (DynCoord.devCbExp x b : DynCoord H R)).comp measurable_snd
-        rw [← lintegral_map
-          (by fun_prop : Measurable fun z : ℝ => ENNReal.ofReal ((max 0 z) ^ 4)) hmD, hlaw.map_eq]
-        change (∫⁻ p, ENNReal.ofReal (A p ^ 4) ∂unifiedMeasure)
-          * (∫⁻ z : ℝ, ENNReal.ofReal ((max 0 z) ^ 4) ∂unitExp) = _
-        rw [unitExp_lintegral_pow 4]; norm_num [Nat.factorial]
-    _ = ENNReal.ofReal fpDevCbJitterPow4Mean := callback_peak_moment dep x hτ_m hτ_noG
 
 /-- **Full-prior 4th-moment bound for `devCbJitter`** at any measurable random time `τ`
 independent of `devRegimeParam x DeviceDraw.callbackScale _` and `devCbExp x b`. -/
@@ -375,8 +354,23 @@ theorem unified_devCbJitter_pow4_lintegral_le (dep : Deployment H R) (x : Option
         (PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b (τ p) ^ 4)
         ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevCbJitterPow4Mean := by
-  obtain ⟨_, _, hpt, hmean⟩ := callback_envelope dep x b hτ_m hτ_noG hτ_noExp
-  exact (lintegral_mono hpt).trans_eq hmean
+  obtain ⟨A,hA,hi,hpt,hmean⟩ := callback_envelope dep x b hτ_m hτ_noG hτ_noExp
+  let z := fun p : UnifiedSpace H R => (p.2 (.devCbExp x b) : ℝ)
+  have hz : Measurable z := (measurable_pi_apply _).comp measurable_snd
+  have hf : Measurable fun a : ℝ => ENNReal.ofReal (a ^ 4) := by fun_prop
+  have hg : Measurable fun y : ℝ => ENNReal.ofReal ((max 0 y) ^ 4) := by fun_prop
+  refine le_trans (b := ∫⁻ p, ENNReal.ofReal (A p ^ 4) * ENNReal.ofReal ((max 0 (z p)) ^ 4)
+    ∂unifiedMeasure) (lintegral_mono fun p => ?_) ?_
+  · rw [← ENNReal.ofReal_mul (by positivity), ← mul_pow]
+    exact ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (PathSample.devCbJitter_nonneg ..) (hpt p) 4)
+  have he := lintegral_mul_of_indepFun (hf.comp hA) (hg.comp hz) (hi.comp hf hg)
+  simp only [Function.comp_apply] at he
+  rw [he]
+  have hz' : unifiedMeasure.map z = unitExp :=
+    (hasLaw_unified_dynCoord (H := H) (R := R) (.devCbExp x b)).map_eq
+  rw [← lintegral_map hg hz,hz',unitExp_lintegral_pow 4]
+  norm_num [Nat.factorial] at hmean ⊢
+  exact hmean.le
 
 /-- The capture clock reads neither the callback scale marks nor the
 current exponential draw. This discharges both independence conditions. -/
@@ -395,8 +389,57 @@ theorem callbackFourth_capture (dep : Deployment H R) (b n : ℕ) :
     intro c hc
     exact he c (by rintro rfl; exact hc)
 
-/-- Markov 4th-moment tail for `devCbJitter` at any independent random time `τ`. -/
-private theorem unified_devCbJitter_pow4_prob_le (dep : Deployment H R) (x : Option (Fin R))
+omit support in
+theorem callbackTailFourth_real : (callbackTailFourth : ℝ) =
+    fpDevCbJitterPow4Mean * (4^4 * Real.exp (-4) / 24) := by
+  change fpDevCbJitterPow4Mean * ((((4:ℕ):ℝ) * 4 * (4 * 4)) * Real.exp (-4) / 24) = _
+  norm_num
+
+omit support in
+theorem callbackTailFourth_nonneg : 0 ≤ (callbackTailFourth : ℝ) := by
+  rw [callbackTailFourth_real]
+  exact mul_nonneg fpDevCbJitterPow4Mean_nonneg (by positivity)
+
+omit population support in
+private theorem exp_tail_fourth {x : ℝ} (hx : 0 ≤ x) :
+    Real.exp (-x) * x^4 ≤ 4^4 * Real.exp (-4) := by
+  have h := Real.add_one_le_exp (x / 4 - 1)
+  rw [sub_add_cancel] at h
+  calc
+    _ = 4^4 * (Real.exp (-x) * (x / 4)^4) := by ring
+    _ ≤ 4^4 * (Real.exp (-x) * Real.exp (x / 4 - 1)^4) := by
+      gcongr
+    _ = _ := by
+      rw [← Real.exp_natCast_mul, ← Real.exp_add]
+      norm_num
+      ring_nf
+
+omit population support in
+private theorem callback_section {t : ℝ} (ht : 0 < t) (a : ℝ) :
+    unitExp {y : ℝ | t < a * max 0 y} ≤ ENNReal.ofReal (a^4) * ENNReal.ofReal 24 *
+      ENNReal.ofReal (4^4 * Real.exp (-4) / 24 / t^4) := by
+  by_cases ha : 0 < a
+  · have hx := div_pos ht ha
+    have he : {y : ℝ | t < a * max 0 y} = Set.Ioi (t / a) := by
+      ext y
+      simp only [Set.mem_ofPred, Set.mem_Ioi, ← div_lt_iff₀' ha, lt_max_iff,
+        not_lt.mpr hx.le, false_or]
+    rw [he, unitExp_Ioi_eq hx.le, ← ENNReal.ofReal_mul (by positivity),
+      ← ENNReal.ofReal_mul (by positivity)]
+    refine ENNReal.ofReal_le_ofReal ?_
+    have h := exp_tail_fourth hx.le
+    rw [div_pow, ← mul_div_assoc, div_le_iff₀ (by positivity)] at h
+    field_simp
+    linarith only [h]
+  · have he : {y : ℝ | t < a * max 0 y} = ∅ :=
+      Set.eq_empty_of_forall_notMem fun y hy => not_lt.mpr
+        ((mul_nonpos_of_nonpos_of_nonneg (le_of_not_gt ha) (le_max_left 0 y)).trans ht.le) hy
+    rw [he,measure_empty]
+    exact zero_le
+
+/-- Integrate out the independent exponential before bounding the fourth
+power of the random scale. No independence across requests is needed. -/
+theorem unified_devCbJitter_tail_le (dep : Deployment H R) (x : Option (Fin R))
     (b : ℕ) {τ : UnifiedSpace H R → Time} {thr : ℝ} (hthr : 0 < thr)
     (hτ_m : Measurable τ)
     (hτ_noG : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.callbackScale m, θ₁ c = θ₂ c) →
@@ -404,17 +447,26 @@ private theorem unified_devCbJitter_pow4_prob_le (dep : Deployment H R) (x : Opt
     (hτ_noExp : ∀ θ ω₁ ω₂, (∀ d ≠ .devCbExp x b, ω₁ d = ω₂ d) →
       τ (θ, ω₁) = τ (θ, ω₂)) :
     unifiedMeasure {p : UnifiedSpace H R |
-        thr ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b (τ p) ^ 4}
-      ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / thr) := by
-  obtain ⟨F, hm, hpt, hmean⟩ := callback_envelope dep x b hτ_m hτ_noG hτ_noExp
-  rw [ENNReal.ofReal_div_of_pos hthr]
-  calc
-    _ ≤ unifiedMeasure {p | ENNReal.ofReal thr ≤ F p} :=
-      measure_mono fun p hp => (ENNReal.ofReal_le_ofReal hp).trans (hpt p)
-    _ ≤ (∫⁻ p, F p ∂unifiedMeasure) / ENNReal.ofReal thr :=
-      meas_ge_le_lintegral_div hm.aemeasurable (ENNReal.ofReal_pos.mpr hthr).ne'
-        ENNReal.ofReal_ne_top
-    _ = _ := by rw [hmean]
+        thr < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b (τ p)}
+      ≤ ENNReal.ofReal (callbackTailFourth / thr^4) := by
+  obtain ⟨A,hA,hi,hpt,hmean⟩ := callback_envelope dep x b hτ_m hτ_noG hτ_noExp
+  let z := fun p : UnifiedSpace H R => (p.2 (.devCbExp x b) : ℝ)
+  have hz : Measurable z := (measurable_pi_apply _).comp measurable_snd
+  have hmap := (indepFun_iff_map_prod_eq_prod_map_map hA.aemeasurable hz.aemeasurable).mp hi
+  have hz' : unifiedMeasure.map z = unitExp :=
+    (hasLaw_unified_dynCoord (H := H) (R := R) (.devCbExp x b)).map_eq
+  rw [hz'] at hmap
+  let S := {u : ℝ × ℝ | thr < u.1 * max 0 u.2}
+  have hs : MeasurableSet S := measurableSet_lt measurable_const (by fun_prop)
+  refine le_trans (b := unifiedMeasure ((fun p => (A p,z p)) ⁻¹' S))
+    (measure_mono fun p hp => lt_of_lt_of_le hp (hpt p)) ?_
+  rw [← Measure.map_apply (hA.prodMk hz) hs, hmap, Measure.prod_apply hs]
+  refine (lintegral_mono (fun a => callback_section hthr a)).trans ?_
+  have hf : Measurable fun a : ℝ => ENNReal.ofReal (a ^ 4) := by fun_prop
+  rw [lintegral_mul_const' _ _ ENNReal.ofReal_ne_top,
+    lintegral_mul_const' _ _ ENNReal.ofReal_ne_top, lintegral_map hf hA, hmean,
+    ← ENNReal.ofReal_mul fpDevCbJitterPow4Mean_nonneg, callbackTailFourth_real,
+    mul_div_assoc fpDevCbJitterPow4Mean _ (thr^4)]
 
 end CallbackLaw
 
@@ -497,21 +549,12 @@ theorem pathwise_disjoint_busy_sum_le {X : ℝ → ℝ} (hmono : Monotone X)
       have hX_le : X (b m) ≤ X U := hmono (hhi m (by omega))
       linarith [hbl_nn (b m)]
 
-/-- The earlier constant-amplitude estimate follows by dropping the factor. -/
-theorem unified_hostPaused_inc_and_jump_le [population : WorldPrior ℝ] [TimingSupport population] (h : H) {s t : Time} (hst : s ≤ t) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
-          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpHostPausedLoad * (t - s)))
-    ∧ (unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
-          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (fpHostPausedRate * (t - s))) := by
-  have hq := unified_hostPaused_inc_and_jump_le_modulated (R := R) h hst
-  exact ⟨hq.1.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
-    (mul_le_of_le_one_left fpHostPausedLoad_nonneg QueueModulation.ratio_mem.2.le) (sub_nonneg.mpr hst))),
-    hq.2.trans (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
-    (mul_le_of_le_one_left fpHostPausedRate_nonneg QueueModulation.ratio_mem.2.le) (sub_nonneg.mpr hst)))⟩
+/-- Work per second after averaging over the host modulation process. -/
+def modulatedHostLoad [WorldPrior ℝ] : ℝ := QueueModulation.ratio * fpHostPausedLoad
+
+theorem modulatedHostLoad_nonneg [population : WorldPrior ℝ] [TimingSupport population] :
+    0 ≤ modulatedHostLoad :=
+  mul_nonneg QueueModulation.ratio_mem.1.le fpHostPausedLoad_nonneg
 
 /-- Product-of-products commutation equivalence `(α × β) × (γ × δ) ≃ᵐ (α × γ) × (β × δ)`. -/
 def prodProdProdCommEquiv {α β γ δ : Type*}
@@ -839,11 +882,11 @@ theorem unified_hostPaused_clockDev_inc_and_jump_le [population : WorldPrior ℝ
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₁ p)
           - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₀ p)) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpHostPausedLoad * L))
+      ≤ ENNReal.ofReal (modulatedHostLoad * L))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₀ p)
           < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₁ p)}
-      ≤ ENNReal.ofReal (fpHostPausedRate * L)) := by
+      ≤ ENNReal.ofReal ((QueueModulation.ratio * fpHostPausedRate) * L)) := by
   classical
   constructor
   · have hmono : ∀ p, PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₁ p)
@@ -863,13 +906,13 @@ theorem unified_hostPaused_clockDev_inc_and_jump_le [population : WorldPrior ℝ
       ht₀_cd
       (fun p₁ p₂ s hH hD => by rw [hostPaused_clockDev_comp h hH hD])
       (fun s => by
-        have hb := (unified_hostPaused_inc_and_jump_le (R := R) h (by linarith : s ≤ s + L)).1
+        have hb := (unified_hostPaused_inc_and_jump_le_modulated (R := R) h (by linarith : s ≤ s + L)).1
         rw [add_sub_cancel_left] at hb; exact hb)
   · have heps : ∀ ε : ℝ, 0 < ε →
         unifiedMeasure {p : UnifiedSpace H R |
           PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₀ p)
             < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (t₁ p)}
-          ≤ ENNReal.ofReal (fpHostPausedRate * (L + ε)) := fun ε hε => by
+          ≤ ENNReal.ofReal ((QueueModulation.ratio * fpHostPausedRate) * (L + ε)) := fun ε hε => by
       let m : UnifiedSpace H R → ℤ := fun p => Int.floor (t₀ p / ε)
       let Q : ℤ → Set (UnifiedSpace H R) := fun k =>
         {p | PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h ((k : ℝ) * ε)
@@ -904,20 +947,17 @@ theorem unified_hostPaused_clockDev_inc_and_jump_le [population : WorldPrior ℝ
           rw [hostPaused_clockDev_comp h hH hD])
         (fun k => by
           have hle : (k : ℝ) * ε ≤ ((k : ℝ) + 1) * ε + L := by linarith
-          have hb := (unified_hostPaused_inc_and_jump_le (R := R) h hle).2
+          have hb := (unified_hostPaused_inc_and_jump_le_modulated (R := R) h hle).2
           have hdiff : ((k : ℝ) + 1) * ε + L - (k : ℝ) * ε = L + ε := by ring
           rw [hdiff] at hb; exact hb)
-    have hnn : 0 ≤ fpHostPausedRate * L := mul_nonneg fpHostPausedRate_nonneg hL
-    by_cases hr0 : fpHostPausedRate = 0
-    · have h0 := heps 1 zero_lt_one; rw [hr0, zero_mul] at h0 ⊢; exact h0
-    · have hrpos : 0 < fpHostPausedRate := lt_of_le_of_ne fpHostPausedRate_nonneg (Ne.symm hr0)
-      refine ENNReal.le_of_forall_pos_le_add fun δ hδ _ => ?_
-      have hδr : 0 < (δ : ℝ) := NNReal.coe_pos.mpr hδ
-      have h1 := heps ((δ : ℝ) / fpHostPausedRate) (div_pos hδr hrpos)
-      refine h1.trans ?_
-      have hmul : fpHostPausedRate * (L + (δ : ℝ) / fpHostPausedRate)
-          = fpHostPausedRate * L + (δ : ℝ) := by field_simp [hrpos.ne']
-      rw [hmul, ENNReal.ofReal_add hnn hδr.le, ENNReal.ofReal_coe_nnreal]
+    let rate := QueueModulation.ratio * fpHostPausedRate
+    have hr : 0 < rate := mul_pos QueueModulation.ratio_mem.1 fpHostPaused_pos.2
+    refine ENNReal.le_of_forall_pos_le_add fun δ hδ _ => ?_
+    have hδr : 0 < (δ : ℝ) := NNReal.coe_pos.mpr hδ
+    refine (heps ((δ : ℝ) / rate) (div_pos hδr hr)).trans ?_
+    change ENNReal.ofReal (rate * (L + (δ : ℝ) / rate)) ≤ ENNReal.ofReal (rate * L) + δ
+    rw [mul_add, mul_div_cancel₀ _ hr.ne', ENNReal.ofReal_add (mul_nonneg hr.le hL) hδr.le,
+      ENNReal.ofReal_coe_nnreal]
 
 /-- Elementary telescoping bound `∑_{d = 1}^{n} 1 / (δ + d * s)^4 ≤ 1 / (3 * s * δ^3)`. -/
 private theorem sum_inv_pow4_le {δ s : ℝ} (hδ : 0 < δ) (hs : 0 < s) (n : ℕ) :
@@ -960,6 +1000,8 @@ private theorem sum_inv_pow4_le {δ s : ℝ} (hδ : 0 < δ) (hs : 0 < s) (n : �
         linarith
     _ = 1 / (3 * s * δ ^ 3) := by ring
 
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (callbackTailFourth)
+
 /-- **Telescoping FIFO spill-in probability bound (`unified_fifoMax_spill_prob_le`).** -/
 theorem unified_fifoMax_spill_prob_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (x : Option (Fin R))
     {tBase : UnifiedSpace H R → ℕ → Time} {D δ : ℝ} (hD : 0 < D) (hδ : 0 < δ)
@@ -975,7 +1017,7 @@ theorem unified_fifoMax_spill_prob_le [population : WorldPrior ℝ] [TimingSuppo
         ∃ b' < b₀, tBase p b₀ + δ
           < tBase p b' + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
               dep x b' (tBase p b')}
-      ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3))
+      ≤ ENNReal.ofReal (callbackTailFourth / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3))
       := by
   set s := D * Real.exp (-maxClockLogRate)
   have hs : 0 < s := mul_pos hD (Real.exp_pos _)
@@ -983,9 +1025,9 @@ theorem unified_fifoMax_spill_prob_le [population : WorldPrior ℝ] [TimingSuppo
         < tBase p b' + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
             dep x b' (tBase p b')}
       ⊆ ⋃ d ∈ Finset.range b₀, {p : UnifiedSpace H R |
-          (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4
-            ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
-                dep x (b₀ - 1 - d) (tBase p (b₀ - 1 - d)) ^ 4} := by
+          (δ + ((d + 1 : ℕ) : ℝ) * s)
+            < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
+                dep x (b₀ - 1 - d) (tBase p (b₀ - 1 - d))} := by
     intro p ⟨b', hb', hgt⟩
     rw [Set.mem_iUnion₂]; refine ⟨b₀ - 1 - b', Finset.mem_range.mpr (by omega), ?_⟩
     have hbe : b₀ - 1 - (b₀ - 1 - b') = b' := by omega
@@ -995,37 +1037,38 @@ theorem unified_fifoMax_spill_prob_le [population : WorldPrior ℝ] [TimingSuppo
       have : b' + (b₀ - 1 - b' + 1) = b₀ := by omega
       have hr : (b' : ℝ) + ((b₀ - 1 - b' + 1 : ℕ) : ℝ) = (b₀ : ℝ) := by exact_mod_cast this
       linarith
-    have hge : δ + ((b₀ - 1 - b' + 1 : ℕ) : ℝ) * s
-        ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b' (tBase p b') := by
-      rw [hdiff] at hst; dsimp only [s]; nlinarith
-    exact pow_le_pow_left₀ (by positivity) hge 4
+    show δ + ((b₀ - 1 - b' + 1 : ℕ) : ℝ) * s
+        < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b' (tBase p b')
+    rw [hdiff] at hst
+    dsimp only [s]
+    linarith only [hst,hgt]
   have hterm : ∀ d ∈ Finset.range b₀,
-      unifiedMeasure {p : UnifiedSpace H R | (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4
-          ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
-              dep x (b₀ - 1 - d) (tBase p (b₀ - 1 - d)) ^ 4}
-        ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean * (1 / (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4)) := by
+      unifiedMeasure {p : UnifiedSpace H R | (δ + ((d + 1 : ℕ) : ℝ) * s)
+          < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
+              dep x (b₀ - 1 - d) (tBase p (b₀ - 1 - d))}
+        ≤ ENNReal.ofReal (callbackTailFourth * (1 / (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4)) := by
     intro d _
-    have hthr : 0 < (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4 := by positivity
+    have hthr : 0 < (δ + ((d + 1 : ℕ) : ℝ) * s) := by positivity
     rw [mul_one_div]
-    exact unified_devCbJitter_pow4_prob_le dep x (b₀ - 1 - d) hthr
+    exact unified_devCbJitter_tail_le dep x (b₀ - 1 - d) hthr
       (htBase_m (b₀ - 1 - d)) (htBase_noG (b₀ - 1 - d)) (htBase_noExp (b₀ - 1 - d) (b₀ - 1 - d))
-  have h4nn := fpDevCbJitterPow4Mean_nonneg
+  have h4nn := callbackTailFourth_nonneg
   calc unifiedMeasure _
-      ≤ ∑ d ∈ Finset.range b₀, unifiedMeasure {p | (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4 ≤ _} :=
+      ≤ ∑ d ∈ Finset.range b₀, unifiedMeasure {p | (δ + ((d + 1 : ℕ) : ℝ) * s) < _} :=
         (measure_mono hcov).trans (measure_biUnion_finset_le _ _)
     _ ≤ ∑ d ∈ Finset.range b₀,
-          ENNReal.ofReal (fpDevCbJitterPow4Mean * (1 / (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4)) :=
+          ENNReal.ofReal (callbackTailFourth * (1 / (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4)) :=
         Finset.sum_le_sum hterm
-    _ = ENNReal.ofReal (fpDevCbJitterPow4Mean
+    _ = ENNReal.ofReal (callbackTailFourth
           * ∑ d ∈ Finset.range b₀, (1 / (δ + ((d + 1 : ℕ) : ℝ) * s) ^ 4)) := by
         rw [← ENNReal.ofReal_sum_of_nonneg (fun d _ => mul_nonneg h4nn (by positivity)),
           ← Finset.mul_sum]
-    _ ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / (3 * s * δ ^ 3)) := by
+    _ ≤ ENNReal.ofReal (callbackTailFourth / (3 * s * δ ^ 3)) := by
         refine ENNReal.ofReal_le_ofReal ?_
-        calc fpDevCbJitterPow4Mean * ∑ d ∈ Finset.range b₀, _
-            ≤ fpDevCbJitterPow4Mean * (1 / (3 * s * δ ^ 3)) :=
+        calc callbackTailFourth * ∑ d ∈ Finset.range b₀, _
+            ≤ callbackTailFourth * (1 / (3 * s * δ ^ 3)) :=
               mul_le_mul_of_nonneg_left (sum_inv_pow4_le hδ hs b₀) h4nn
-          _ = fpDevCbJitterPow4Mean / (3 * s * δ ^ 3) := by ring
+          _ = callbackTailFourth / (3 * s * δ ^ 3) := by ring
 
 /-- Single-block FIFO pre-pause tail (`prePause b > tBase b + δ`): `d = 0` + spill-in `b' < b`. -/
 theorem unified_fifoMax_gt_prob_le [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (x : Option (Fin R))
@@ -1041,13 +1084,13 @@ theorem unified_fifoMax_gt_prob_le [population : WorldPrior ℝ] [TimingSupport 
     unifiedMeasure {p : UnifiedSpace H R |
         tBase p b + δ < Streaming.fifoMax (fun b' => tBase p b'
           + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b' (tBase p b')) b}
-      ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / δ ^ 4
-          + fpDevCbJitterPow4Mean / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3)) := by
+      ≤ ENNReal.ofReal (callbackTailFourth / δ ^ 4
+          + callbackTailFourth / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3)) := by
   have hcov : {p : UnifiedSpace H R |
         tBase p b + δ < Streaming.fifoMax (fun b' => tBase p b'
           + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b' (tBase p b')) b}
-      ⊆ {p | δ ^ 4 ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b
-              (tBase p b) ^ 4}
+      ⊆ {p | δ < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b
+              (tBase p b)}
         ∪ {p | ∃ b' < b, tBase p b + δ < tBase p b'
             + PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2)
                 dep x b' (tBase p b')} := by
@@ -1063,20 +1106,21 @@ theorem unified_fifoMax_gt_prob_le [population : WorldPrior ℝ] [TimingSupport 
     obtain ⟨b', hb', hgt'⟩ := hex
     rcases lt_or_eq_of_le hb' with hlt | rfl
     · exact Or.inr ⟨b', hlt, hgt'⟩
-    · left; exact pow_le_pow_left₀ hδ.le (by linarith) 4
+    · left
+      exact (add_lt_add_iff_left _).mp hgt'
   have h0 : unifiedMeasure {p : UnifiedSpace H R |
-        δ ^ 4 ≤ PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b
-            (tBase p b) ^ 4}
-      ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / δ ^ 4) :=
-    unified_devCbJitter_pow4_prob_le dep x b (by positivity) (htBase_m b) (htBase_noG b)
+        δ < PathSample.devCbJitter (extractHyper p.1) (extractDyn p.2) dep x b
+            (tBase p b)}
+      ≤ ENNReal.ofReal (callbackTailFourth / δ ^ 4) :=
+    unified_devCbJitter_tail_le dep x b hδ (htBase_m b) (htBase_noG b)
       (htBase_noExp b b)
   have hsp := unified_fifoMax_spill_prob_le dep x hD hδ htBase_m htBase_step htBase_noG
     htBase_noExp b
-  have h4nn := fpDevCbJitterPow4Mean_nonneg
+  have h4nn := callbackTailFourth_nonneg
   calc unifiedMeasure _
       ≤ unifiedMeasure _ + unifiedMeasure _ := (measure_mono hcov).trans (measure_union_le _ _)
-    _ ≤ ENNReal.ofReal (fpDevCbJitterPow4Mean / δ ^ 4)
-        + ENNReal.ofReal (fpDevCbJitterPow4Mean / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3))
+    _ ≤ ENNReal.ofReal (callbackTailFourth / δ ^ 4)
+        + ENNReal.ofReal (callbackTailFourth / (3 * (D * Real.exp (-maxClockLogRate)) * δ ^ 3))
         := add_le_add h0 hsp
     _ = ENNReal.ofReal _ :=
         (ENNReal.ofReal_add (div_nonneg h4nn (by positivity))
@@ -1190,7 +1234,7 @@ theorem unified_hostPaused_busy_blocks_lintegral_le [population : WorldPrior ℝ
             P_tol ≤ backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h)
               (tBase p j + δ)).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure
       ≤ (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (min (K : ℝ) (f₀ p / s)) ∂unifiedMeasure)
-        + ENNReal.ofReal (fpHostPausedLoad * (Real.exp maxClockLogRate * ((K : ℝ) * D) + δ + s)
+        + ENNReal.ofReal (modulatedHostLoad * (Real.exp maxClockLogRate * ((K : ℝ) * D) + δ + s)
             / s) := by
   intro s
   have hs : 0 < s := lt_min hP (mul_pos hD (Real.exp_pos _))
@@ -1250,7 +1294,7 @@ theorem unified_hostPaused_busy_blocks_lintegral_le [population : WorldPrior ℝ
         ((PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (tBase p K + δ + s)
           - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (tBase p 0)) / s)
         ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpHostPausedLoad * (Real.exp maxClockLogRate * ((K : ℝ) * D) + δ + s)
+      ≤ ENNReal.ofReal (modulatedHostLoad * (Real.exp maxClockLogRate * ((K : ℝ) * D) + δ + s)
           / s) := by
     have hrew : ∀ p : UnifiedSpace H R, ENNReal.ofReal
           ((PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h (tBase p K + δ + s)
@@ -1263,7 +1307,7 @@ theorem unified_hostPaused_busy_blocks_lintegral_le [population : WorldPrior ℝ
     simp_rw [hrew]
     rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
     calc ENNReal.ofReal s⁻¹ * _
-        ≤ ENNReal.ofReal s⁻¹ * ENNReal.ofReal (fpHostPausedLoad
+        ≤ ENNReal.ofReal s⁻¹ * ENNReal.ofReal (modulatedHostLoad
             * (Real.exp maxClockLogRate * ((K : ℝ) * D) + δ + s)) :=
           mul_le_mul_of_nonneg_left hinc zero_le
       _ = ENNReal.ofReal _ := by
@@ -1300,9 +1344,9 @@ theorem unified_source_unkept_count_lintegral_le [population : WorldPrior ℝ] [
         ((((Finset.range N_b).filter fun b => (unifiedWorld dep p).source.kept b = false).card : ℕ)
           : ℝ≥0∞) ∂unifiedMeasure
       ≤ (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (min (N_b : ℝ) (f₀ p / s_buf)) ∂unifiedMeasure)
-        + ENNReal.ofReal ((N_b : ℝ) * (fpDevCbJitterPow4Mean / δ_buf ^ 4
-            + fpDevCbJitterPow4Mean / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3))
-          + fpHostPausedLoad * (Real.exp maxClockLogRate * ((N_b : ℝ) * D_c) + δ_buf + s_buf)
+        + ENNReal.ofReal ((N_b : ℝ) * (callbackTailFourth / δ_buf ^ 4
+            + callbackTailFourth / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3))
+          + modulatedHostLoad * (Real.exp maxClockLogRate * ((N_b : ℝ) * D_c) + δ_buf + s_buf)
             / s_buf) := by
   intro B_c D_c L_buf P_buf δ_buf s_buf f₀
   have hBc : 0 < B_c := dep.devBlockSize_pos none
@@ -1409,8 +1453,8 @@ theorem unified_source_unkept_count_lintegral_le [population : WorldPrior ℝ] [
       _ ≤ _ := add_le_add hcb_le le_rfl
   have hcb_sum : ∫⁻ p : UnifiedSpace H R, (∑ b ∈ Finset.range N_b, Set.indicator (Cbm b) 1 p)
         ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((N_b : ℝ) * (fpDevCbJitterPow4Mean / δ_buf ^ 4
-          + fpDevCbJitterPow4Mean / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3))) := by
+      ≤ ENNReal.ofReal ((N_b : ℝ) * (callbackTailFourth / δ_buf ^ 4
+          + callbackTailFourth / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3))) := by
     rw [lintegral_finsetSum (Finset.range N_b) (f := fun b => Set.indicator (Cbm b) 1) fun b _ =>
       (measurable_const : Measurable (1 : UnifiedSpace H R → ℝ≥0∞)).indicator
         (measurableSet_toMeasurable unifiedMeasure (Cb b))]
@@ -1419,8 +1463,8 @@ theorem unified_source_unkept_count_lintegral_le [population : WorldPrior ℝ] [
           refine Finset.sum_congr rfl fun b _ => ?_
           rw [lintegral_indicator_one (measurableSet_toMeasurable unifiedMeasure (Cb b)),
             measure_toMeasurable]
-      _ ≤ ∑ b ∈ Finset.range N_b, ENNReal.ofReal (fpDevCbJitterPow4Mean / δ_buf ^ 4
-            + fpDevCbJitterPow4Mean / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3)) := by
+      _ ≤ ∑ b ∈ Finset.range N_b, ENNReal.ofReal (callbackTailFourth / δ_buf ^ 4
+            + callbackTailFourth / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3)) := by
           refine Finset.sum_le_sum fun b _ => ?_
           exact unified_fifoMax_gt_prob_le dep none hDc hδbuf
             (fun b' => measurable_captureAt dep ((b' + 1) * B_c - 1))
@@ -1464,14 +1508,14 @@ theorem unified_source_unkept_count_lintegral_le [population : WorldPrior ℝ] [
     _ = (∫⁻ p, (∑ b ∈ Finset.range N_b, Set.indicator (Cbm b) 1 p) ∂unifiedMeasure)
         + ∫⁻ p, ((((Finset.range N_b).filter _).card : ℕ) : ℝ≥0∞) ∂unifiedMeasure :=
         lintegral_add_left hm_cb _
-    _ ≤ ENNReal.ofReal ((N_b : ℝ) * (fpDevCbJitterPow4Mean / δ_buf ^ 4
-          + fpDevCbJitterPow4Mean / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3)))
+    _ ≤ ENNReal.ofReal ((N_b : ℝ) * (callbackTailFourth / δ_buf ^ 4
+          + callbackTailFourth / (3 * (D_c * Real.exp (-maxClockLogRate)) * δ_buf ^ 3)))
         + ((∫⁻ p, ENNReal.ofReal (min (N_b : ℝ) (f₀ p / s_buf)) ∂unifiedMeasure)
-          + ENNReal.ofReal (fpHostPausedLoad
+          + ENNReal.ofReal (modulatedHostLoad
               * (Real.exp maxClockLogRate * ((N_b : ℝ) * D_c) + δ_buf + s_buf) / s_buf)) :=
         add_le_add hcb_sum hhp
     _ = _ := by
-        have h1 := fpDevCbJitterPow4Mean_nonneg; have h2 := fpHostPausedLoad_nonneg
+        have h1 := callbackTailFourth_nonneg; have h2 := modulatedHostLoad_nonneg
         rw [add_left_comm, ← ENNReal.ofReal_add (by positivity) (by positivity)]
 
 end CoordSplitAndHostPaused

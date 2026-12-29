@@ -474,6 +474,14 @@ def callbackFourth : K :=
   sMul (sMul (sQ 24 1) (squared (squared prior.callback.median)))
     (sExp (sAdd power (sDiv (sMul (squared power) v) (sQ 2 1))))
 
+/-- Fourth-power tail coefficient after integrating the unit exponential
+at fixed callback scale. The maximum of x⁴ exp(-x) is at x = 4. The
+factorial removes the exponential moment already in callbackFourth. -/
+def callbackTailFourth : K :=
+  let four := AlgScalar.ofNat 4
+  sMul callbackFourth
+    (sDiv (sMul (squared (squared four)) (sExp (sNeg four))) (AlgScalar.ofNat 24))
+
 def disruptionMoments : K × K × K :=
   let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
   let link := queueMoments prior.linkLoadCap (sQ 2 1) networkVariance prior.linkLoad prior.linkPause

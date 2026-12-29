@@ -263,8 +263,11 @@ only late slots for which the receiver issued play. Low and high values
 allow for requests still unseen at the drain. The net values deduct the
 physical playback costs, including restart skips. The [long-run bound
 on lost credit](docs/theorems.md#from-issued-plays-to-earned-credit)
-uses the hardware contract and the population law. It covers one source
-of missed audio and leaves the rate of commanded mutes open.
+uses the hardware contract and the population law. A request can be
+late for the first sample and still serve the rest of the block.
+`issued credit loss` sums the allowances for individual deadlines and
+shows the whole-block charge for comparison. The rate of commanded
+mutes remains open.
 
 The [uninterrupted window comparison](docs/theorems.md#uninterrupted-windows)
 also prices the interruptions those commands imply. With `--windows`,

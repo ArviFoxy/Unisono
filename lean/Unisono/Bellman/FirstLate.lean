@@ -22,6 +22,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Processes
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.Unified
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (callbackTailFourth queueModulationRatio)
 
 set_option linter.concreteInstances false
 
@@ -133,7 +134,7 @@ private theorem busy {e : ℝ} {p : UnifiedSpace H R} {δ : ℝ} {b : ℕ} (h : 
   linarith only [lead dep r p b,hc,hm]
 
 private def tail (δ : ℝ) :=
-  fpDevCbJitterPow4Mean / δ^4 + fpDevCbJitterPow4Mean / (3 * gap * δ^3)
+  callbackTailFourth / δ^4 + callbackTailFourth / (3 * gap * δ^3)
 
 omit [DecidableEq H] in
 private theorem spill_bound {δ : ℝ} (hδ : 0 < δ) (b : ℕ) :
@@ -152,7 +153,7 @@ private theorem count_work {e a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
     let s := min a gap
     (∑ b ∈ range K, unifiedMeasure (work dep r e δ b)) ≤
       (∫⁻ p, ENNReal.ofReal (min (K : ℝ) (initial dep r p / s)) ∂unifiedMeasure) +
-      ENNReal.ofReal (fpHostPausedLoad * (fast * ((K : ℝ) * D) + δ + s) / s) := by
+      ENNReal.ofReal (modulatedHostLoad * (fast * ((K : ℝ) * D) + δ + s) / s) := by
   intro s
   let f b := (work dep r e δ b).indicator (1 : UnifiedSpace H R → ℝ≥0∞)
   have hf (b : ℕ) : Measurable (f b) :=
@@ -230,7 +231,7 @@ private theorem startup_zero (s : ℝ) : longRun (startup dep r s) = 0 := by
 
 omit [DecidableEq H] [TimingSupport pop] in
 private theorem tail_nonneg {δ : ℝ} (hδ : 0 < δ) : 0 ≤ tail dep r δ := by
-  have h := fpDevCbJitterPow4Mean_nonneg (population := pop)
+  have h := callbackTailFourth_nonneg (population := pop)
   have := dep.rate_pos
   have := dep.devBlockSize_pos (some (dep.device r))
   unfold tail
@@ -242,8 +243,8 @@ private theorem count_exposed {e a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
     let K := horizon dep r t
     (∑ b ∈ range K, unifiedMeasure (exposed dep r e b)) ≤ startup dep r s t +
       ENNReal.ofReal ((K : ℝ)*tail dep r δ) +
-      ENNReal.ofReal ((K : ℝ)*(fpHostPausedLoad * (fast * D) / s) +
-        fpHostPausedLoad * (δ + s) / s) := by
+      ENNReal.ofReal ((K : ℝ)*(modulatedHostLoad * (fast * D) / s) +
+        modulatedHostLoad * (δ + s) / s) := by
   intro s K
   have hc (b : ℕ) : unifiedMeasure (exposed dep r e b) ≤
       ENNReal.ofReal (tail dep r δ) + unifiedMeasure (work dep r e δ b) := by
@@ -259,8 +260,8 @@ private theorem count_exposed {e a δ : ℝ} (ha : 0 < a) (hδ : 0 < δ)
     ← ENNReal.ofReal_mul (Nat.cast_nonneg _)]
   rw [add_assoc (startup dep r s t),add_left_comm (startup dep r s t)]
   refine add_le_add le_rfl ?_
-  rw [show (K : ℝ)*(fpHostPausedLoad * (fast * D) / s) + fpHostPausedLoad * (δ+s)/s =
-      fpHostPausedLoad * (fast * (K * D) + δ + s) / s by ring]
+  rw [show (K : ℝ)*(modulatedHostLoad * (fast * D) / s) + modulatedHostLoad * (δ+s)/s =
+      modulatedHostLoad * (fast * (K * D) + δ + s) / s by ring]
   exact count_work dep r ha hδ hs K
 
 /-- The nominal device rate is always available as a ceiling. This
@@ -272,16 +273,18 @@ omit [DecidableEq H] [TimingSupport pop] in
 private theorem firstLate_eq (l a : ℝ) :
     let s := min a gap
     firstLateLimit dep.rate l B a = min tick (tick * tail dep r (slow * l - a) +
-      tick * (fpHostPausedLoad * (fast * D) / s)) := by
+      tick * (modulatedHostLoad * (fast * D) / s)) := by
   intro s
   have three : (AlgScalar.ofNat 3 : ℝ) = 3 := by
     change ((3 : ℕ) : ℝ) = 3
     norm_num
   unfold firstLateLimit firstLateRates
-  rw [maxClockLogRateK_eq,three]
+  have hratio : (queueModulationRatio : ℝ) = QueueModulation.ratio :=
+    QueueModulation.ratioAt_real _
+  rw [maxClockLogRateK_eq,three,hratio]
   let δ := slow * l - a
-  change min tick (tick * (fpDevCbJitterPow4Mean / (δ*δ*(δ*δ)) +
-    fpDevCbJitterPow4Mean / (3 * gap * (δ*δ*δ))) + tick * (fpHostPausedLoad * (fast * D) / s)) = _
+  change min tick (tick * (callbackTailFourth / (δ*δ*(δ*δ)) +
+    callbackTailFourth / (3 * gap * (δ*δ*δ))) + tick * (modulatedHostLoad * (fast * D) / s)) = _
   rw [show δ*δ*(δ*δ) = δ^4 by ring,show δ*δ*δ = δ^3 by ring]
   rfl
 
@@ -291,7 +294,7 @@ theorem firstLate_nonneg {l a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * l)) :
   rw [firstLate_eq]
   have hB := dep.devBlockSize_pos (some (dep.device r))
   have ht := tail_nonneg dep r (sub_pos.mpr ha.2)
-  have h := fpHostPausedLoad_nonneg (p := pop)
+  have h := modulatedHostLoad_nonneg (population := pop)
   have hh := ha.1
   have hz := dep.rate_pos
   positivity
@@ -315,12 +318,12 @@ theorem exposed_rate {e a : ℝ} (ha : a ∈ Set.Ioo 0 (slow * (dep.speakerLead 
         fun b _ => (show unifiedMeasure (exposed dep r e b) ≤ 1 from prob_le_one))
   have hs : 0 < s := lt_min ha.1 (mul_pos (div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos _))
     dep.rate_pos) (Real.exp_pos _))
-  have hw : 0 ≤ fpHostPausedLoad * (fast * D) / s :=
-    div_nonneg (mul_nonneg fpHostPausedLoad_nonneg (mul_nonneg (Real.exp_pos _).le
+  have hw : 0 ≤ modulatedHostLoad * (fast * D) / s :=
+    div_nonneg (mul_nonneg modulatedHostLoad_nonneg (mul_nonneg (Real.exp_pos _).le
       (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))) hs.le
   have hc := affine dep r (tail_nonneg dep r hδ) 0
   simp only [add_zero] at hc
-  have hp := affine dep r hw (fpHostPausedLoad * (δ+s) / s)
+  have hp := affine dep r hw (modulatedHostLoad * (δ+s) / s)
   have ht : 0 ≤ tick := div_nonneg (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le)
     (Nat.cast_nonneg _)
   rw [ENNReal.ofReal_add (mul_nonneg ht (tail_nonneg dep r hδ)) (mul_nonneg ht hw)]
@@ -599,16 +602,20 @@ theorem meanInterruptions_nonneg : 0 ≤ meanInterruptions dep c a := by
   exact div_nonneg (sum_nonneg fun i _ => (limit_bounds dep i c (ha i)).2) (Nat.cast_nonneg _)
 
 omit [Fintype H] [DecidableEq H] pop in
+private theorem longRun_sum_bound {ι : Type} {f : ι → Time → ℝ≥0∞} {g : ι → ℝ}
+    (hf : ∀ i, longRun (f i) ≤ ENNReal.ofReal (g i)) (s : Finset ι) :
+    longRun (fun t => ∑ i ∈ s, f i t) ≤ ∑ i ∈ s, ENNReal.ofReal (g i) := by
+  classical
+  induction s using Finset.induction_on with
+  | empty => simp [longRun]
+  | @insert i s hi ih =>
+    simp only [sum_insert hi]
+    exact (longRun_add_le _ _).trans (add_le_add (hf i) ih)
+
+omit [Fintype H] [DecidableEq H] pop in
 theorem longRun_speakerMean {f : Fin R → Time → ℝ≥0∞} {g : Fin R → ℝ} (hR : 0 < R)
     (hg : ∀ i, 0 ≤ g i) (hf : ∀ i, longRun (f i) ≤ ENNReal.ofReal (g i)) :
     longRun (fun t => invR * ∑ i, f i t) ≤ ENNReal.ofReal (speakerMean g) := by
-  have h (s : Finset (Fin R)) : longRun (fun t => ∑ i ∈ s, f i t) ≤
-      ∑ i ∈ s, ENNReal.ofReal (g i) := by
-    induction s using Finset.induction_on with
-    | empty => simp [longRun]
-    | @insert i s hi ih =>
-      simp only [sum_insert hi]
-      exact (longRun_add_le _ _).trans (add_le_add (hf i) ih)
   unfold speakerMean
   rw [foldl_sum_finRange]
   change _ ≤ ENNReal.ofReal ((∑ i, g i) / (R : ℝ))
@@ -616,7 +623,7 @@ theorem longRun_speakerMean {f : Fin R → Time → ℝ≥0∞} {g : Fin R → �
     ENNReal.ofReal_inv_of_pos (Nat.cast_pos.mpr hR), ENNReal.ofReal_natCast,
     ENNReal.ofReal_sum_of_nonneg (fun i _ => hg i)]
   exact (longRun_const_mul_le (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne' :
-    (R : ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (h univ) _)
+    (R : ℝ≥0∞) ≠ 0)) _).trans (mul_le_mul_right (longRun_sum_bound hf univ) _)
 
 include hk ha in
 /-- Full-prior cost driver. Average over devices after charging the
@@ -710,27 +717,42 @@ theorem issuedCredit_eq (t : Time) (p : UnifiedSpace H R) :
   congr 2
   exact sum_congr rfl fun i _ => sum_congr rfl fun k _ => slot_credit dep i la c hk p k
 
-private theorem first_of_erased (p : UnifiedSpace H R) (b j : ℕ) (hj : j < B)
-    (h : erased dep r la c hk p (b*B+j)) : p ∈ Deadline.closed dep r b := by
-  let d := device p
+omit [Fintype H] in
+theorem block_index (p : UnifiedSpace H R) (b j : ℕ) (hj : j < B) :
+    (device p).blockOf (b*B+j) = b := by
   have hm := block_mem dep p r b j hj
-  have hb : d.blockOf (b*B+j) = b :=
-    le_antisymm (Adaptive.block_le (d.mem_blockOf _) hm le_rfl)
-      (Adaptive.block_le hm (d.mem_blockOf _) le_rfl)
-  have ht : callbackClosed d (b*B+j) = true := h.2
-  rw [callbackClosed,hb,decide_eq_true_eq] at ht
-  have hu := (d.out_strictMono.monotone (Nat.le_add_right (b*B) j)).trans ht
+  have hh := (device p).mem_blockOf (b*B+j)
+  exact le_antisymm (Adaptive.block_le hh hm le_rfl) (Adaptive.block_le hm hh le_rfl)
+
+/-- Offset j has at least j/rate additional device seconds of slack.
+A negative reserve in exposed represents that extra time. -/
+def slotExposure (b j : ℕ) := Deadline.exposed dep r (-((j : ℝ) / dep.rate)) b
+
+omit [Fintype H] in
+theorem closed_slot_exposed (p : UnifiedSpace H R) (b j : ℕ) (hj : j < B)
+    (h : callbackClosed (device p) (b*B+j) = true) : p ∈ slotExposure dep r b j := by
+  rw [callbackClosed,block_index dep r p b j hj,decide_eq_true_eq] at h
+  have ht := (devTimeOf_sub_bounds (extractHyper p.1) (extractDyn p.2) (extractRegular p.1 p.2)
+    dep (some (dep.device r)) (PathSample.devStartTime (extractDyn p.2) (dep.device r))
+    (div_le_div_of_nonneg_right (Nat.cast_le.mpr (Nat.le_add_right (b*B) j)) dep.rate_pos.le)).1
+  conv_lhs at ht => rw [Nat.cast_add,add_div,add_sub_cancel_left]
+  change Real.exp (-maxClockLogRate) * (j / dep.rate) ≤
+    (device p).out (b*B+j) - (device p).out (b*B) at ht
+  have hu : (device p).out (b*B) ≤ (device p).asked b +
+      Real.exp (-maxClockLogRate) * (-(j / dep.rate)) := by linarith only [h,ht]
   rw [outBlock_eq] at hu
   exact hu
 
-private def erasedSlots (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
-  (B : ℝ≥0∞) * ∑ b ∈ range (horiz r t),
-    (Deadline.closed dep r b).indicator (fun _ => (1 : ℝ≥0∞)) p
+/-- Hardware deadline exposures before the end of the callback horizon.
+This also bounds omissions in the policy that plays every timely slot. -/
+def erasedSlots (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  ∑ b ∈ range (horiz r t), ∑ j ∈ range B,
+    (slotExposure dep r b j).indicator (fun _ => (1 : ℝ≥0∞)) p
 
 omit [Fintype H] in
-private theorem measurable_erasedSlots (t : Time) : Measurable (erasedSlots dep r t) :=
-  measurable_const.mul (Finset.measurable_sum _ fun b _ =>
-    measurable_const.indicator (Deadline.measurable_closed dep r b))
+theorem measurable_erasedSlots (t : Time) : Measurable (erasedSlots dep r t) :=
+  Finset.measurable_sum _ fun b _ => Finset.measurable_sum _ fun j _ =>
+    measurable_const.indicator (Deadline.measurable_exposed dep r (-(j / dep.rate)) b)
 
 private theorem erased_prefix (t : Time) (p : UnifiedSpace H R) :
     (∑ k ∈ range (speakerSampleCount dep p r t),
@@ -745,41 +767,84 @@ private theorem erased_prefix (t : Time) (p : UnifiedSpace H R) :
   have hK : speakerSampleCount dep p r t ≤ n*B+I :=
     (speaker_count_le_budget dep p r t).trans ((Nat.add_comm ..).le.trans (Nat.add_le_add_right hn _))
   refine (sum_le_sum_of_subset (f := x) (range_mono hK)).trans ?_
-  rw [sum_range_add,sum_blocks,erasedSlots,mul_sum]
+  rw [sum_range_add,sum_blocks,erasedSlots]
   refine add_le_add (sum_le_sum fun b _ => ?_) ?_
-  · refine (sum_le_sum (g := fun _ => (Deadline.closed dep r b).indicator
-      (fun _ => (1 : ℝ≥0∞)) p) fun j hj => ?_).trans_eq (by simp [nsmul_eq_mul])
+  · refine sum_le_sum fun j hj => ?_
     unfold x
     split
-    next h => rw [Set.indicator_of_mem (first_of_erased dep r la c hk p b j (mem_range.mp hj) h)]
+    next h =>
+      rw [Set.indicator_of_mem (closed_slot_exposed dep r p b j (mem_range.mp hj) h.2)]
     · exact zero_le
   · exact (sum_le_sum (g := fun _ => (1 : ℝ≥0∞)) fun i _ => by
       unfold x; split <;> simp).trans_eq (by simp [I])
 
+local notation "slotRate" j:max a:max =>
+  firstLateLimit dep.rate (dep.speakerLead r + (j : ℝ) / dep.rate) B a
+
+omit [Fintype H] [DecidableEq H] [TimingSupport pop] in
+private theorem slotLimit_eq (a : ℝ) :
+    lateSlotLimit dep.rate (dep.speakerLead r) B a =
+      ∑ j ∈ range B, slotRate j a := by
+  let f (j : ℕ) := slotRate j a
+  suffices ∀ n, (List.range n).foldl (fun x j => x + f j) 0 = ∑ j ∈ range n, f j from this B
+  intro n
+  induction n with
+  | zero => simp
+  | succ n ih => rw [List.range_succ,List.foldl_append,ih,sum_range_succ]; rfl
+
+omit [Fintype H] [DecidableEq H] pop in
+private theorem longer_lead {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) (j : ℕ) :
+    a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * (dep.speakerLead r + j / dep.rate)) :=
+  ⟨ha.1,ha.2.trans_le (mul_le_mul_of_nonneg_left (le_add_of_nonneg_right
+    (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) (Real.exp_pos _).le)⟩
+
+omit [Fintype H] [DecidableEq H] in
+private theorem slotRate_nonneg {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) (j : ℕ) :
+    0 ≤ slotRate j a := by
+  rw [outBlock_eq]
+  exact Deadline.firstLate_nonneg dep r (longer_lead dep r ha j)
+
+omit [Fintype H] [DecidableEq H] in
+theorem lostCreditLimit_nonneg {a : ℝ}
+    (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
+    0 ≤ lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a := by
+  unfold lostCreditLimit
+  rw [slotLimit_eq]
+  exact mul_nonneg c.missed.coe_nonneg (sum_nonneg fun j _ => slotRate_nonneg dep r ha j)
+
 omit [Fintype H] in
-private theorem erasedSlots_rate {a : ℝ}
+theorem erasedSlots_rate {a : ℝ}
     (ha : a ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r)) :
     longRun (fun t => ∫⁻ p, (c.missed : ℝ≥0∞) * erasedSlots dep r t p ∂unifiedMeasure) ≤
       ENNReal.ofReal (lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a) := by
-  have he : lostCreditLimit (c.missed : ℝ) dep.rate (dep.speakerLead r) B a =
-      ((c.missed : ℝ) * B) * Deadline.limit dep r a := by
-    unfold lostCreditLimit firstLateLimit
-    rw [maxClockLogRateK_eq,outBlock_eq]
-    rfl
-  rw [he,ENNReal.ofReal_mul (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))]
+  let f (j : ℕ) (t : Time) := ∑ b ∈ range (horiz r t), unifiedMeasure (slotExposure dep r b j)
+  have hf (j : ℕ) : longRun (f j) ≤ ENNReal.ofReal (slotRate j a) := by
+    have h := Deadline.exposed_rate dep r (e := -(j / dep.rate)) (a := a)
+      (by rw [sub_neg_eq_add]; exact longer_lead dep r ha j)
+    rw [sub_neg_eq_add] at h
+    rw [outBlock_eq]
+    exact h
+  change _ ≤ ENNReal.ofReal ((c.missed : ℝ) * lateSlotLimit dep.rate (dep.speakerLead r) B a)
+  rw [slotLimit_eq,ENNReal.ofReal_mul c.missed.coe_nonneg,
+    ENNReal.ofReal_sum_of_nonneg (fun j _ => slotRate_nonneg dep r ha j)]
   refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
-    (mul_le_mul_right (Deadline.closed_rate dep r ha) _))
+    (mul_le_mul_right (longRun_sum_bound hf (range B)) _))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   dsimp only
-  rw [lintegral_const_mul _ (measurable_erasedSlots dep r t),
-    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast,
-    mul_assoc]
+  rw [lintegral_const_mul _ (measurable_erasedSlots dep r t),ENNReal.ofReal_coe_nnreal]
   unfold erasedSlots
-  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun b _ =>
-    measurable_const.indicator (Deadline.measurable_closed dep r b))]
-  rw [lintegral_finsetSum _ fun b _ => measurable_const.indicator (Deadline.measurable_closed dep r b)]
-  refine le_of_eq (congrArg (_ * ·) (congrArg (_ * ·) (sum_congr rfl fun b _ => ?_)))
-  rw [lintegral_indicator (Deadline.measurable_closed dep r b),setLIntegral_const,one_mul]
+  have hm (b j : ℕ) : MeasurableSet (slotExposure dep r b j) :=
+    Deadline.measurable_exposed dep r _ b
+  rw [lintegral_finsetSum _ fun b _ => Finset.measurable_sum _ fun j _ =>
+    measurable_const.indicator (hm b j)]
+  refine le_of_eq (congrArg (_ * ·) ?_)
+  unfold f
+  rw [sum_comm (s := range B)]
+  refine sum_congr rfl fun b _ => ?_
+  rw [lintegral_finsetSum _ fun j _ => measurable_const.indicator (hm b j)]
+  exact sum_congr rfl fun j _ => by rw [lintegral_indicator (hm b j),setLIntegral_const,one_mul]
 
 /-- Per speaker-second. For each device its own request lead, block
 length, clock bound, FIFO and pause law determine the allowance. -/
@@ -816,11 +881,8 @@ private theorem price_erasures (w : Weights) (hR : 0 < R) :
       lintegral_finsetSum _ fun i _ => hm i]
     rfl
   · unfold creditLimit
-    refine longRun_speakerMean hR (fun i => ?_) (fun i => erasedSlots_rate dep i w (ha i))
-    unfold lostCreditLimit firstLateLimit
-    rw [maxClockLogRateK_eq,outBlock_eq]
-    exact mul_nonneg (mul_nonneg w.missed.coe_nonneg (Nat.cast_nonneg _))
-      (Deadline.limit_nonneg dep i (ha i))
+    exact longRun_speakerMean hR (fun i => lostCreditLimit_nonneg dep i w (ha i))
+      (fun i => erasedSlots_rate dep i w (ha i))
 
 include ha in
 /-- No assumptions on the rate of play, packet delivery, or the

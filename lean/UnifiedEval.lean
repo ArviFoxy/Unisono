@@ -8613,6 +8613,30 @@ private def reportPropagation (cfg : AlgConfig (Fin H) R Float) (o : Options)
       s!"drift envelope exceeds RTT per million {showMillionths risk}")
   return integrated
 
+/-- Allocate the device lead between host work and callback jitter.
+With tolerance t = slow * lead - a and block gap g, the uncapped
+charges are J ∝ (3g + t)/t⁴ and W ∝ 1/a up to a = g. Their sum is
+convex there. Compare a J (12g + 3t) with W t (3g + t) to locate the
+minimum. Any interior allocation is a valid witness for the bound. -/
+private def pauseSplit (rate lead : Float) (block : Nat) : Float := Id.run do
+  let slow := Float.exp (-(maxClockLogRateK : Float))
+  let budget := slow * lead
+  let gap := slow * (block.toFloat / rate)
+  let mut lo := 0.0
+  let mut hi := min gap budget
+  let mut best := min gap (budget / 2)
+  let mut cost := firstLateLimit rate lead block best
+  while lo < hi do
+    let a := lo + (hi-lo)/2
+    if !(lo < a && a < hi) then break
+    let t := budget - a
+    let (j,w) := firstLateRates rate lead block a
+    if j+w < cost then
+      best := a
+      cost := j+w
+    if a*j*(12*gap+3*t) < w*t*(3*gap+t) then lo := a else hi := a
+  return best
+
 /-- Minimize exp(rhs − v·a) + v·a²/2 for this one sample.
 The derivative changes sign where log a + v·a = rhs. Stop when no
 Float separates the endpoints. Any returned tilt gives a real bound. -/
@@ -8638,9 +8662,6 @@ private def captureOffer (rate latency : Float) (block la : Nat) (limit deficit 
 
 private def fmtCharge (x : Float) (digits : Nat) : String :=
   if x == 0 then "0" else fmtTail x digits
-
-private def pauseSplit (rate lead : Float) (block : Nat) : Float :=
-  Float.exp (-(maxClockLogRateK : Float)) * min (lead / 2) (block.toFloat / rate)
 
 /-- Search only over allocations of the known hardware lead in the
 lower bound. No simulated arrival or receiver action enters this search. -/
@@ -8771,8 +8792,6 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let lower := receiverRate cfg.rate (cfg.speakerLead r) (cfg.outBlock r) callbackTilt
     unless 0 ≤ lower && lower.isFinite && lower ≤ cfg.rate do
       throw (IO.userError s!"Invalid receiver lower bound on speaker {r.val}")
-    -- Split the lead equally, giving any pause allowance beyond a
-    -- whole block back to jitter. The theorem accepts any interior split.
     let lead := cfg.speakerLead r
     let block := cfg.outBlock r
     let residual := positionTailRate cfg.rate c.missed c.discontinuities block
@@ -8790,15 +8809,19 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     let (jitter,busy) := firstLateRates cfg.rate lead block pause
     let physical := cfg.rate * Float.exp maxClockLogRateK / block.toFloat
     let rate := firstLateLimit cfg.rate lead block pause
-    let closure := lateBlockPrice c.missed c.discontinuities cfg.rate lead block pause
-    unless rate == min physical (jitter + busy) && closure.isFinite &&
-        closure == (c.missed * block.toFloat + c.discontinuities) * rate do
-      throw (IO.userError s!"Invalid callback service price on speaker {r.val}")
+    let slots := lateSlotLimit cfg.rate lead block pause
     let lost := lostCreditLimit c.missed cfg.rate lead block pause
-    unless lost.isFinite && 0 ≤ lost && lost == c.missed * block.toFloat * rate do
+    let closure := lateBlockPrice c.missed c.discontinuities cfg.rate lead block pause
+    let whole := block.toFloat * rate
+    unless rate == min physical (jitter + busy) && closure.isFinite &&
+        closure == lost + c.discontinuities * rate do
+      throw (IO.userError s!"Invalid callback service price on speaker {r.val}")
+    unless slots.isFinite && rate ≤ slots && slots ≤ whole + 1e-9*(1+whole) &&
+        lost.isFinite && lost == c.missed * slots do
       throw (IO.userError s!"Invalid issued credit loss on speaker {r.val}")
-    IO.println (s!"{label} issued credit loss r{r.val} slots /s {fmtF (block.toFloat * rate) 9} " ++
-      s!"weighted /s {fmtF lost 9}, long-run upper bound for late requests only")
+    IO.println (s!"{label} issued credit loss r{r.val} slots /s {fmtF slots 9} " ++
+      s!"weighted /s {fmtF lost 9}, whole block /s {fmtF whole 9}, " ++
+      s!"misses and breaks /s {fmtF closure 9}, long-run upper bound for late requests only")
     let localRate := physical * (commandStartCapacity c.missed c.discontinuities block).toFloat
     let oldRate := physical * (refreshCapacity c.missed c.discontinuities block).toFloat
     let before := startLimit c.missed c.discontinuities cfg.rate lead block pause 0
@@ -11135,6 +11158,20 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     throw (IO.userError "Large finite moments and costs must survive fixed-point overflow")
   let base ← IO.ofExcept (decodePrior fixture)
   testSignedPropagation base
+  -- A two-sample block with one second between outputs. Dropping
+  -- the second deadline overcharges misses. Charging a second break
+  -- overprices the same prefix even when both samples are late.
+  let _deadline : WorldPrior Float := base
+  let pause := pauseSplit 1 1 2
+  let slow := Float.exp (-maxClockLogRateK)
+  let first := firstLateLimit 1 1 2 pause
+  let last := firstLateLimit 1 2 2 pause
+  unless 0 < pause && pause < slow && first ≤ firstLateLimit 1 1 2 (slow/2) &&
+      0 < last && last < first && lateSlotLimit 1 1 2 pause == first + last &&
+      lostCreditLimit 1 1 1 2 pause < 2 * first &&
+      lateBlockPrice 0 1 1 1 2 pause == first &&
+      lateBlockPrice 2 3 1 1 2 pause == 2 * (first+last) + 3 * first do
+    throw (IO.userError "Callback pricing ignored partial blocks or charged extra breaks")
   -- With log variance v and median exp(1-v/2), t=1 has optimal
   -- tilt one. The two-sample block has more slack on its last sample.
   for slope in [(-1 : Float), 0, 1] do
@@ -11299,7 +11336,8 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let (work, starts) := queueMoments (0.5 : Float) 1 1 ⟨-1,1,1⟩ ⟨1,1,1,1⟩
   unless close work (Float.exp 1 / 2) && close starts (Float.exp 1) &&
       close rttLogVariance (3^2 * (1 + 4 + 1) + 4^2) && close (rttZ (2 : Float)) 0 &&
-      close callbackFourth (24 * 2^4 * Float.exp 12) do
+      close callbackFourth (24 * 2^4 * Float.exp 12) &&
+      close callbackTailFourth ((4 * 2)^4 * Float.exp 8) do
     throw (IO.userError "The analytical moments ignored a change of population")
   for n in [0, 1, 3, 6] do
     let _q : WorldPrior Float := { distinct with
