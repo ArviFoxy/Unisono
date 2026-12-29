@@ -20,6 +20,49 @@ The optional terminal break outside the window is accounted separately. -/
 def gapStep (miss stop : K) (closed : Bool) (next : K) : K × K :=
   if closed then (miss, stop) else (sMin miss next, sMax s0 (sSub next miss))
 
+/-- A stop costs h full misses and a remainder r. A zero miss price
+makes every service credit zero, even at the terminal boundary. -/
+def serviceSpan (m d : K) : Nat × K :=
+  if AlgScalar.lt s0 m then
+    let h := AlgScalar.floorNat (sDiv d m)
+    (h, sMin m (sMax s0 (sSub d (sMul (AlgScalar.ofNat h) m))))
+  else (0, s0)
+
+/-- The distance to the next closure includes the current slot when it
+is open. No closure before the scoring boundary leaves all tests clear. -/
+def clearThrough (h : Nat) (distance : Option Nat) : Bool :=
+  distance.all fun n => decide (h < n)
+
+/-- Credit relative to silence. With h whole misses in a break price,
+test h+1 and h+2 slots, including the slot under consideration. -/
+def cleanCredit (m : K) (span : Nat × K) (distance : Option Nat) : K :=
+  let a := if clearThrough span.1 distance then sSub m span.2 else s0
+  let b := if clearThrough (span.1+1) distance then span.2 else s0
+  sAdd a b
+
+/-- Pick the closer of the two full-price tests. Keep the shorter test
+on a tie. No rounding of the objective or of the decision is required. -/
+def singleSpan (m : K) (span : Nat × K) : Nat :=
+  if AlgScalar.lt (sSub m span.2) span.2 then span.1 + 1 else span.1
+
+/-- A discrepancy needs a unique closing slot after h+1 open slots.
+Successive occurrences are separated by at least h+2 slots. -/
+def windowError (m : K) (span : Nat × K) : K :=
+  sDiv (sMin span.2 (sSub m span.2)) (AlgScalar.ofNat (span.1+2))
+
+/-- Reverse sweep over a finite receipt sequence. Saturate the distance
+once both tests are clear. The two returned amounts are service bills. -/
+def windowBills (m d : K) (closed : Nat → Bool) (n : Nat) : K × K :=
+  let span := serviceSpan m d
+  let h := singleSpan m span
+  let step := fun (k : Nat) (s : Option Nat × K × K) =>
+    let dist := if closed k then some 0 else s.1.bind fun j =>
+      if j ≤ span.1 then some (j+1) else none
+    let x := sSub m (cleanCredit m span dist)
+    let y := if clearThrough h dist then s0 else m
+    (dist, sAdd x s.2.1, sAdd y s.2.2)
+  ((List.range n).foldr step (none,s0,s0)).2
+
 /-- Unpaid break price after n guaranteed plays, including the first. -/
 def runShortfall (m d : K) (n : Nat) : K :=
   sMax s0 (sSub d (sMul (AlgScalar.ofNat n) m))

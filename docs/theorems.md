@@ -2991,6 +2991,71 @@ silence comparator. Proving positive savings for a nonempty region of
 networked inputs remains open. The prediction identity leaves open
 how often the controller commands silence.
 
+#### Uninterrupted windows
+
+[`CleanWindows.optimum_eq`](../lean/Unisono/Bellman/CleanWindows.lean)
+gives a second way to compute the binary play/mute price C. Let M be
+the miss price and D the interruption price. For M positive write
+`D = h M + r` with h a whole number and `0 ≤ r < M`. In a prefix of N
+slots let W(j) count starts of j consecutive open slots. Clip each
+test to the end of the prefix. Count overlapping windows separately.
+
+`C = M N − (M − r) W(h+1) − r W(h+2)`.
+
+An open run of length L ending in a closure earns `max(0, M L − D)`.
+The last open run earns M per slot because this comparison starts
+muted and ends without a compulsory break. When M is zero the price
+and both credits vanish. `receipt_eq` identifies the same price in
+the forward scan that carries a single outstanding credit.
+
+`opportunity_eq` counts newly clear windows after removing only
+delivery rejections, optionally together with buffer refill
+rejections. All other decisions stay fixed. To keep just one test,
+use the shorter length for `r ≤ M − r` and the longer length otherwise.
+`difference_bound` bounds the absolute pricing error on a difference
+of two masks by `N min(r, M − r) / (h+2)`. Only the slot exactly h+1
+places before a closure can have a rounding error. Such slots are
+separated by at least h+2, and all errors have the same sign for the
+same prices. `fixed_length_lower` shows that h+1 open slots followed
+by one closure force at least this much error for every single fixed
+length with full or zero credit. Two tests suffice for zero error.
+`rate_bounds` converts the one-test error to a long-run rate by
+replacing N with the maximum physical output rate. `excess_le` uses
+this in the receiver component removed from `betweenLoss`. The
+remaining sender and continuation costs stay in the bound.
+
+At each receiver request, `posterior` predicts whether the slot
+is scored and its window is clear. The information is the receiver's
+local request history. The random number of outputs before the
+physical cutoff is part of the outcome. `prediction_mse` separates
+conditional variation from the squared error of a local predictor.
+`expected_eq` sums the two priced probabilities to recover expected
+credit for either issued commands or actual playback. This defines
+a Bayesian target. The runtime receiver does not compute the posterior.
+
+Let E be expected credit on rendered playback and B the expected
+sum of short-run excess, actual integer skips, the exit break,
+synchronization, latency, tracking and speed-change roughness.
+`spent_add` proves `expected cost + E = S(T) + B` on the same horizon.
+`cost_eq` passes this balance to the long-run rate. For the sustained
+margin G take the liminf of `max(0, E − B) / T`. `savingsMargin_le`
+proves G is at least the earlier margin using the restart cap.
+
+Let I use credit on issued commands before erasing late requests,
+with the same B. An actual window is clear exactly when the commands
+and the device deadlines are both clear. Thus the extra credit in I
+is bounded by the binary price for compulsory device closures alone.
+Let A be [the existing rate bound](../lean/Unisono/Bellman/Starts.lean)
+that charges one block and one interruption per late first deadline.
+For nonempty deployments, `margin_mem` gives
+`max(0, I − A) ≤ G ≤ I`. `excess_le_issued` also bounds the receiver
+service excess by the command scan plus actual short-run and skip
+costs. The comparator already pays the compulsory floor, so this
+upper bound needs no additional A. `issuedRate_le` limits the
+overestimate to A. Neither result assumes independent command and
+device failures. Proving I exceeds A over a nonempty region of
+networked inputs remains open.
+
 #### From issued plays to earned credit
 
 Let I(T) be the expected miss price of the slots for which the actual

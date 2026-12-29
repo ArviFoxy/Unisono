@@ -3304,9 +3304,11 @@ private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
 counts from the cost of predicting those counts at decision time. -/
 private def pairTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (st : AlgState (Fin H) R Float) (prop : List (Fin R × Float))
-    (closed : Fin R → Nat → Nat → Bool) (n : Nat) : Float × Float := Id.run do
+    (closed : Fin R → Nat → Nat → Bool) (n : Nat) : Except String (Float × Float × Float × Float) := do
   let mut delta := 0.0
   let mut limit := 0.0
+  let mut shift := 0.0
+  let mut width := 0.0
   for r in List.finRange R do
     let i := timerBin p r st.levels
     let j := timerBin p r prop
@@ -3315,19 +3317,28 @@ private def pairTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
         let price := receiptPrices cfg p st.lastTarget k
         let v := receiptScan price.1 price.2 (closed r k) n
         let pair := pairBill price.1 price.2 (closed r k) n
-        (pair.1 - v.1 / n.toFloat, pair.2)
-      let x := cost i
-      let y := cost j
+        let bill := windowBills price.1 price.2 (closed r k) n
+        let cap := windowError price.1 (serviceSpan price.1 price.2)
+        let err := (bill.2 - v.1) / n.toFloat
+        let tol := 1e-8*(1+v.1.abs+bill.1.abs)
+        if (bill.1-v.1).abs ≤ tol && err.abs ≤ cap + tol/n.toFloat then
+          some (pair.1 - v.1 / n.toFloat, pair.2, err, cap)
+        else none
+      let some x := cost i | throw s!"Window test disagrees at issued deadline {i}"
+      let some y := cost j | throw s!"Window test disagrees at proposed deadline {j}"
       delta := delta + (x.1 - y.1)
-      limit := limit + max x.2 y.2
-  return (delta / (max 1 R).toFloat, limit / (max 1 R).toFloat)
+      limit := limit + max x.2.1 y.2.1
+      shift := shift + (x.2.2.1 - y.2.2.1)
+      width := width + (x.2.2.2 + y.2.2.2)
+  let denom := (max 1 R).toFloat
+  return (delta/denom, limit/denom, shift/denom, width/denom)
 
 /-- Replay only. The receipt table is filled by the transport, including
 coded repairs. An unobserved receipt counts as late only after the
 later test has expired. The event loop stops strictly before limit. -/
 private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
-    (first : FirstReceipts) : String := Id.run do
+    (first : FirstReceipts) : Except String String := do
   let next := st.capCount
   if next ≥ cap.starts.size then return " nextDelivery=unresolved"
   let prop := timerProposal cfg p old st
@@ -3362,10 +3373,10 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   let gain := receiptGain cfg p old st closed n
   let signal := receiptSignal (p.weights.missed * cfg.rate) gain
   let terminal := p.weights.discontinuities * (cfg.rate/cfg.capBlock.toFloat) / n.toFloat
-  let pair := pairTrace cfg p st prop closed n
+  let (delta,cap,shift,width) ← pairTrace cfg p st prop closed n
   return detail ++ s!" receiptBlocks={n} receiptGain={gain} receiptSignal={signal}" ++
     s!" receiptOpportunity={max 0 signal} receiptTerminal={terminal}" ++
-    s!" pairDelta={pair.1} pairLimit={pair.2}"
+    s!" pairDelta={delta} pairLimit={cap} singleWindowChange={shift} singleWindowLimit={width}"
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -3571,6 +3582,8 @@ structure GapAudit where
   other : Float := 0
   deliveryLower : Float := 0
   deliveryUpper : Float := 0
+  clearShort : Float := 0
+  clearLong : Float := 0
   beforeRefund : Float := 0
   afterFeedback : Float := 0
   feedbackTail : Float := 0
@@ -3604,6 +3617,7 @@ def GapAudit.add (x y : GapAudit) : GapAudit :=
   ⟨x.callback+y.callback,x.restricted+y.restricted,x.reopened+y.reopened,
     x.started+y.started,x.waited+y.waited,x.waitBound+y.waitBound,x.other+y.other,
     x.deliveryLower+y.deliveryLower,x.deliveryUpper+y.deliveryUpper,
+    x.clearShort+y.clearShort,x.clearLong+y.clearLong,
     x.beforeRefund+y.beforeRefund,x.afterFeedback+y.afterFeedback,x.feedbackTail+y.feedbackTail,
     x.entries+y.entries,
     x.refund+y.refund,x.shortfall+y.shortfall,x.unused+y.unused,x.allowance+y.allowance,
@@ -3614,7 +3628,7 @@ def GapAudit.add (x y : GapAudit) : GapAudit :=
 
 def GapAudit.scale (x : GapAudit) (f : Float) : GapAudit :=
   ⟨x.callback*f,x.restricted*f,x.reopened*f,x.started*f,x.waited*f,x.waitBound*f,
-    x.other*f,x.deliveryLower*f,x.deliveryUpper*f,
+    x.other*f,x.deliveryLower*f,x.deliveryUpper*f,x.clearShort*f,x.clearLong*f,
     x.beforeRefund*f,x.afterFeedback*f,x.feedbackTail*f,x.entries*f,
     x.refund*f,x.shortfall*f,x.unused*f,x.allowance*f,
     x.gridValue*f,x.earlyCost*f,x.slackCost*f,x.scheduledValue*f,x.errorCap*f,x.priceSlack*f,
@@ -3782,6 +3796,10 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
   let mut waitBound := 0.0
   let mut nextClosed := stop
   let mut nextOther := stop
+  let mut nextMute := stop
+  let span := serviceSpan c.missed c.discontinuities
+  let mut clearShort := 0
+  let mut clearLong := 0
   let mut beforeRefund := 0.0
   let mut afterFeedback := 0.0
   let mut incremental := 0.0
@@ -3799,7 +3817,8 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
     let k := stop-1-i
     let mute := ys[k]! < 0
     -- All scans can skip a play once every continuation premium is zero.
-    if !mute && a == 0 && b == 0 && g == 0 && premium == 0 && delta == 0 then continue
+    if !mute && a == 0 && b == 0 && g == 0 && premium == 0 && delta == 0 &&
+        (nextMute == nextOther || k+span.1+1 < nextMute) then continue
     let closed := mute && d.line.time k ≤ d.callbacks[k/d.line.block]!.atT
     if closed then count := count+1
     let mut missing := false
@@ -3833,6 +3852,14 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
       feedbackTail := feedbackTail+allowance
     else if mute then
       nextOther := k
+    if mute then nextMute := k
+    -- The next non-delivery closure can be the same one as the next
+    -- mute. Only clean windows restored by the relaxation earn credit.
+    if nextMute != nextOther then
+      let fullDist := if nextMute == stop then none else some (nextMute-k)
+      let openDist := if nextOther == stop then none else some (nextOther-k)
+      if clearThrough span.1 openDist && !clearThrough span.1 fullDist then clearShort := clearShort+1
+      if clearThrough (span.1+1) openDist && !clearThrough (span.1+1) fullDist then clearLong := clearLong+1
     if priorPlay && mute then
       let block := (k-1)/d.line.block
       if block != breakBlock then
@@ -3895,6 +3922,11 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
   unless holes.isEmpty && n == expected && failures == n && high.isFinite && other.isFinite &&
       low ≤ restricted-other+tol && restricted-other ≤ high+tol do
     throw "Delivery price disagrees with the receiver mask or run boundaries"
+  let valueByRuns := (c.missed-span.2)*clearShort.toFloat + span.2*clearLong.toFloat
+  let single := if singleSpan c.missed span == span.1 then clearShort else clearLong
+  unless (valueByRuns-(restricted-other)).abs ≤ tol &&
+      (c.missed*single.toFloat-valueByRuns).abs ≤ slots.toFloat*windowError c.missed span+tol do
+    throw "Restored clean windows disagree with delivery value"
   unless (incremental-(restricted-other)).abs ≤ tol && beforeRefund ≤ high+tol &&
       incremental ≤ afterFeedback+tol && afterFeedback ≤ incremental+feedbackTail+tol do
     throw "Marginal closure prices disagree with full play/mute values"
@@ -3908,6 +3940,7 @@ private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : Fl
   return ({
     callback := common, restricted, reopened := opened, started, waited, waitBound, other,
     deliveryLower := low, deliveryUpper := high, beforeRefund, afterFeedback, feedbackTail,
+    clearShort := clearShort.toFloat, clearLong := clearLong.toFloat,
     entries := (s.breaks-s.exitBreak.toNat).toFloat}, ⟨value,stopLoss,waitLoss,startLoss⟩)
 
 private def auditGaps (c : EvalWeights Float) (d : Device) (ys : FloatArray)
@@ -3931,6 +3964,8 @@ structure CommandAudit where
   persistence : Float := 0
   disagreement : Float := 0
   unseen : Float := 0
+  commandFloor : Float := 0
+  commandCeiling : Float := 0
   deriving Inhabited
 
 /-- Only commands seen by the drain get definite credit. Any missing
@@ -3944,7 +3979,8 @@ private def CommandAudit.accumulate (x y : CommandAudit) (f : Float) : CommandAu
     x.predictedMuted+f*y.predictedMuted, x.predictedEntries+f*y.predictedEntries,
     x.price+f*y.price, x.callbackPrice+f*y.callbackPrice,
     x.refund+f*y.refund, x.squared+f*y.squared,
-    x.persistence+f*y.persistence, x.disagreement+f*y.disagreement, x.unseen+f*y.unseen⟩
+    x.persistence+f*y.persistence, x.disagreement+f*y.disagreement, x.unseen+f*y.unseen,
+    x.commandFloor+f*y.commandFloor, x.commandCeiling+f*y.commandCeiling⟩
 
 /-- Read the prediction before the command. True device times are used
 only to audit the separate compulsory callback mask. A scoring suffix
@@ -3953,6 +3989,8 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
     (slots : Nat) (late : Nat → Bool) (paid : Float) : Except String CommandAudit := do
   unless commands.size ≤ slots do throw "Too many receiver commands"
   let mut q : CommandRisk Float := .init
+  let mut issued := 0.0
+  let mut credit := 0.0
   let mut playing := false
   let mut timely := false
   let mut missing := 0
@@ -3974,6 +4012,9 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
       if playing then predictedStarts := predictedStarts + risk
       price := price + q.price c.missed c.discontinuities playing
       let mute := commands[i] == 0
+      let (charge,carry) := gapAdvance c.missed c.discontinuities mute credit
+      issued := issued + charge
+      credit := carry
       let err := risk - (if mute then 1 else 0)
       squared := squared + err*err
       if playing == mute then persistence := persistence+1
@@ -4023,8 +4064,12 @@ private def auditCommands (c : EvalWeights Float) (mass : Nat) (commands : ByteA
       (bill-price-correction).abs ≤ tol &&
       (price - (m*predicted+d*predictedStarts)).abs ≤ tol do
     throw "Command forecast or callback overlap disagrees with receiver service"
+  -- Both completions of an unseen suffix yield the same physical mutes.
+  -- Only the all-mute completion pays for ending the open command run.
+  let unseen := slots-commands.size
+  let upper := if unseen == 0 then issued else issued + credit + m*unseen.toFloat
   return ⟨missing.toFloat,starts.toFloat,predicted,predictedStarts,price,callback,refund,
-    squared,persistence.toFloat,disagreement,(slots-commands.size).toFloat⟩
+    squared,persistence.toFloat,disagreement,unseen.toFloat,issued,upper⟩
 
 /-- Most recent sender prediction at each request. The receiver may still
 be using an older command. Before the first commitment there is no
@@ -4359,7 +4404,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let stop := d.line.before w.stop
     (stop-outputSlots d.line w,stop)
   let mut decisions := #[]
-  let mut checks : Array (Nat × (FirstReceipts → String)) := #[]
+  let mut checks : Array (Nat × (FirstReceipts → Except String String)) := #[]
   let mut commandSeconds := 0.0
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
@@ -4897,6 +4942,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let lateAt (i : Nat) := decide (d.line.time (start+i) ≤ d.callbacks[(start+i)/d.line.block]!.atT)
       let mass := cfg.capBlock * params.knobs.priorBlocks
       let audit ← auditCommands params.weights mass p.commands slots lateAt paid
+      let eps := 1e-7*(1+paid+values.callback+audit.commandCeiling)
+      unless audit.commandFloor ≤ audit.commandCeiling && audit.commandCeiling.isFinite &&
+          audit.commandCeiling ≤ values.restricted + eps &&
+          values.restricted ≤ audit.commandFloor + values.callback + eps do
+        throw "Late callbacks changed command service by more than their own binary cost"
       commandPrices := commandPrices.accumulate audit 1
       let slack := transferCap c.missed c.discontinuities block * slots.toFloat
       let tol := 1e-8 * (1+paid+c.missed*pred.missing+pred.breaks)
@@ -4940,7 +4990,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     duringRise := duringRise + p.duringRise
     scores := scores.push score
   for (i,check) in checks do
-    decisions := decisions.set! i (decisions[i]! ++ check first)
+    decisions := decisions.set! i (decisions[i]! ++ (← check first))
   let result := scoreTrace world.cap.line world.target scores w offsets
   let (spread, delay, tracking) := result.readout
   if timingAudit then
@@ -6147,6 +6197,22 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
       receiptSignal (3 : Float) (-7) == -3 && receiptSignal (3 : Float) 2 == 2 &&
       receiptSignal (3 : Float) 7 == 3)
     "ordered receipt prices preserve runs, terminal credit, clipping and free service terms"
+  -- A run of exactly two available blocks earns 6-5. With a stop
+  -- costing 4 the same run earns 2. The nearest test rounds differently.
+  check (windowBills (3 : Float) 5 burst 4 == (11,12) &&
+      windowBills (3 : Float) 4 burst 4 == (10,9) &&
+      windowBills (3 : Float) 5 split 4 == (12,12) &&
+      windowBills (3 : Float) 5 burst 2 == (0,0) &&
+      windowBills (3 : Float) 6 burst 4 == (12,12) &&
+      windowBills (3 : Float) 0 split 4 == (6,6) &&
+      windowBills (0 : Float) 5 split 4 == (0,0) &&
+      windowBills (3 : Float) 5 split 0 == (0,0))
+    "window lengths must distinguish short runs, integral prices and a free terminal tail"
+  let packed := fun i : Nat => i % 3 == 2
+  let bill := windowBills (3 : Float) 5 packed 6
+  let cap := 6 * windowError (3 : Float) (serviceSpan 3 5)
+  check (bill == (16,18) && close (bill.2-bill.1) cap && !close (bill.2-bill.1) (cap/2))
+    "periodic failures attain the single-window error limit"
   let prices : EvalWeights Float := ⟨0,0,0,0,2,5⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3) &&
@@ -6160,6 +6226,7 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   let .ok issued := run (fun _ => false) 9 | throw (IO.userError "Command prices")
   let .ok clipped := run (· == 0) 6 | throw (IO.userError "Late command prices")
   check (issued.issuedCredit 2 5 == (6,6) && clipped.issuedCredit 2 5 == (6,6) &&
+      issued.commandFloor == 6 && clipped.commandCeiling == 6 &&
       issued.predictedMuted == 2.75 && issued.predictedEntries == 0.5 &&
       issued.price == 8 && issued.entries == 1 && issued.muted == 2 &&
       issued.squared == 3.0625 && issued.disagreement == 0.5625 && issued.persistence == 3 &&
@@ -6181,8 +6248,13 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
             "callback refund must account for every adjacent pair of commands"
   let .ok suffix := auditCommands prices 1 (ByteArray.mk #[1,0]) 4 (· ≥ 2) 11
     | throw (IO.userError "Unrequested suffix prices")
-  check (suffix.refund == 5 && suffix.unseen == 2 && suffix.issuedCredit 2 4 == (2,6))
+  check (suffix.refund == 5 && suffix.unseen == 2 && suffix.issuedCredit 2 4 == (2,6) &&
+      suffix.commandFloor == 4 && suffix.commandCeiling == 8)
     "a late suffix after silence cannot create another interruption"
+  let .ok tail := auditCommands prices 1 (ByteArray.mk #[1,1]) 3 (· == 2) 7
+    | throw (IO.userError "Unobserved terminal break")
+  check (tail.commandFloor == 0 && tail.commandCeiling == 6 && tail.commandCeiling > prices.missed)
+    "a missing final command may end a run and cost more than the missing slot alone"
   check ((run (fun _ => false) 10).isOk == false &&
       (run (· == 0) 11).isOk == false &&
       (auditCommands prices 0 cmds 6 (fun _ => false) 9).isOk == false &&
@@ -9606,6 +9678,11 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   let share := mass.toFloat / denom
   let rounding := n.toFloat / (denom * (denom+1))
   let priced := reportRounding cfg p r n
+  let span := serviceSpan p.weights.missed p.weights.discontinuities
+  let err := windowError p.weights.missed span
+  IO.println (s!"{label} delivery windows {span.1+1} slots at {fmtF (p.weights.missed-span.2) 9} " ++
+    s!"and {span.1+2} slots at {fmtF span.2 9}, one test {singleSpan p.weights.missed span+1} " ++
+    s!"error /s ≤ {fmtF (cfg.rate * Float.exp maxClockLogRateK * err) 9}")
   let cap := timerRoundingCap cfg p
   unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
       k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && 2*priced ≤ cap && cap.isFinite do
@@ -9758,6 +9835,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"value {mean fun t => t.gapRates.restricted-t.gapRates.other} " ++
       s!"upper {mean (·.gapRates.deliveryUpper)} " ++
       s!"other rejections {mean fun t => t.gapRates.other-t.gapRates.callback}")
+    let span := serviceSpan weights.missed weights.discontinuities
+    let n := singleSpan weights.missed span
+    IO.println (s!"{label} delivery windows restored /s {span.1+1} slots {mean (·.gapRates.clearShort)} " ++
+      s!"{span.1+2} slots {mean (·.gapRates.clearLong)} single test /s {mean fun t =>
+        weights.missed * (if n == span.1 then t.gapRates.clearShort else t.gapRates.clearLong)}")
     let feedback (x : Trial → GapAudit) :=
       s!"before refund {mean fun t => (x t).beforeRefund} " ++
       s!"one block {mean fun t => (x t).afterFeedback} " ++
@@ -9802,6 +9884,16 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"error cap {mean (·.gapRates.issuedCap)} " ++
         s!"saved vs deadlines {mean fun t => t.gapRates.priceSlack-t.gapRates.issuedSlack}")
       let issued (t : Trial) := t.commands.issuedCredit weights.missed t.silenceRate
+      let rendered (t : Trial) := weights.missed*t.silenceRate - t.gapRates.restricted
+      let charged (t : Trial) := (chargedCosts t).weightedSum weights - t.gapRates.restricted
+      let loss (t : Trial) := t.gapRates.restricted - t.commands.commandCeiling
+      IO.println (s!"{label} clean playback credit /s rendered {mean rendered} " ++
+        s!"remaining charges {mean charged} net {mean fun t => rendered t - charged t} " ++
+        s!"issued net low {mean fun t => rendered t - charged t + loss t} high {mean fun t =>
+          weights.missed*t.silenceRate - t.commands.commandFloor - charged t}")
+      IO.println (s!"{label} command windows /s cost low {mean (·.commands.commandFloor)} " ++
+        s!"high {mean (·.commands.commandCeiling)} erased low {mean loss} high {mean fun t =>
+          t.gapRates.restricted-t.commands.commandFloor} callback ceiling {mean (·.gapRates.callback)}")
       for t in trials do
         let (lo,hi) := issued t
         let tol := 1e-8 * (1+hi)

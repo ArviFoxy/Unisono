@@ -266,6 +266,23 @@ on lost credit](docs/theorems.md#from-issued-plays-to-earned-credit)
 uses the hardware contract and the population law. It covers one source
 of missed audio and leaves the rate of commanded mutes open.
 
+The [uninterrupted window comparison](docs/theorems.md#uninterrupted-windows)
+also prices the interruptions those commands imply. With `--windows`,
+`clean playback credit` reports savings after charging actual skips,
+brief starts, the exit break and the four timing and speed-change
+costs. `command windows` shows how much of that credit disappears
+when callbacks are late. The `closures` amount in the command budget
+bounds this loss in the long-run prior average. It does not bound
+each draw. The expected command credit remains unknown.
+
+`delivery windows restored` counts uninterrupted stretches restored
+by lifting delivery rejections while retaining the other rejections
+on the recorded path. Every output slot can start a stretch. For
+example, with an interruption priced at 240 misses, each newly clear
+241-slot window earns one miss price. Windows end at the scoring
+boundary. Changing a deadline could change later decisions, so these
+credits alone cannot predict the gain from changing the controller.
+
 `skipped` counts extra source samples skipped on resumption. The
 objective's `missed` rate includes both muted slots and these skips.
 `breaks` charges a discontinuity to the preceding played sample. A
@@ -571,6 +588,12 @@ on a single deadline. Actual counts vary. In `--windows`, compare
 missing audio and entering silence. Those two checks use later
 arrivals to score the requests the receiver made. The sender cannot
 use that hindsight when it chooses a delay.
+
+On completed timer replays, `singleWindowChange` measures the effect
+on the signed gain of using one length of uninterrupted receipts at
+each tested deadline. `singleWindowLimit` adds the two error allowances
+for each changed speaker and averages over the deployment. These tests
+count source blocks. The receiver tests above count output samples.
 
 To see why the sender kept a deadline, add `--trace-levels` to a
 replay. After startup, `gridGain` is the reduction in forecast cost
