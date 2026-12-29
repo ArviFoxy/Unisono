@@ -20,7 +20,7 @@ open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
-open Unisono.Solutions.Adaptive.Unified (longRun_const_mul_le)
+open Unisono.Solutions.Adaptive.Unified (longRun_const_mul_le lintegral_unified_fst)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H]
@@ -58,8 +58,8 @@ theorem admissionOffer_eq (tp : DerivedParams ℝ) (st : AlgState H R ℝ)
 
 omit [DecidableEq H] in
 private theorem overlapPrice_eq (risk t x : ℝ) (w : EvalWeights ℝ) :
-    overlapPrice R risk t x w = peerPrice R w * (Real.sqrt risk * x + t)^2 := by
-  rw [sq]
+    overlapPrice R risk t x w = peerPrice R w * (risk * (x^2 + t^2)) := by
+  rw [sq,sq]
   rfl
 
 omit [DecidableEq H] in
@@ -68,8 +68,7 @@ private theorem admissionMargin_self (rate risk x : ℝ) (w : EvalWeights ℝ) :
       w.missed * rate - x * (w.latency + admissionPrice R risk w * x) := by
   change w.missed * rate - x * (w.latency + risk * w.tracking * x) -
     overlapPrice R risk x x w / (1 + 1) = w.missed * rate - x *
-      (w.latency + (risk * w.tracking +
-        peerPrice R w * ((Real.sqrt risk + 1) * (Real.sqrt risk + 1)) / (1 + 1)) * x)
+      (w.latency + risk * (w.tracking + peerPrice R w) * x)
   rw [overlapPrice_eq]
   ring
 
@@ -94,14 +93,14 @@ private theorem saving_anti (hk : TightKnobsValid kn) {x y : ℝ}
     (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hx)) (hx.trans hxy)) _
 
 omit [DecidableEq H] in
-private theorem overlap_mono {t u x y risk : ℝ} (ht : 0 ≤ t) (htu : t ≤ u)
+private theorem overlap_mono {t u x y risk : ℝ} (hr : 0 ≤ risk) (ht : 0 ≤ t) (htu : t ≤ u)
     (hx : 0 ≤ x) (hxy : x ≤ y) :
     overlapPrice R risk t x (EvalWeights.ofWeights c) ≤
       overlapPrice R risk u y (EvalWeights.ofWeights c) := by
   rw [overlapPrice_eq,overlapPrice_eq]
-  have hr := Real.sqrt_nonneg risk
-  exact mul_le_mul_of_nonneg_left (pow_le_pow_left₀ (add_nonneg (mul_nonneg hr hx) ht)
-    (add_le_add (mul_le_mul_of_nonneg_left hxy hr) htu) _) (peerPrice_nonneg R c)
+  exact mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left
+    (add_le_add (pow_le_pow_left₀ hx hxy _) (pow_le_pow_left₀ ht htu _)) hr)
+      (peerPrice_nonneg R c)
 
 omit [DecidableEq H] in
 private theorem margin_anti (hk : TightKnobsValid kn) {t u x y : ℝ}
@@ -109,7 +108,7 @@ private theorem margin_anti (hk : TightKnobsValid kn) {t u x y : ℝ}
     admissionMargin R dep.rate kn.syncRisk u y (EvalWeights.ofWeights c) ≤
       admissionMargin R dep.rate kn.syncRisk t x (EvalWeights.ofWeights c) :=
   sub_le_sub (saving_anti dep c hk hx hxy)
-    (div_le_div_of_nonneg_right (overlap_mono c ht htu hx hxy) (add_nonneg zero_le_one zero_le_one))
+    (div_le_div_of_nonneg_right (overlap_mono c hk.syncRisk_nonneg ht htu hx hxy) (add_nonneg zero_le_one zero_le_one))
 
 omit [DecidableEq H] in
 /-- If any candidate is declined within the latency horizon, the
@@ -260,13 +259,13 @@ timing revisions, host drift and device errors can make it positive.
 No assertion about their magnitude is needed. -/
 def separationExcess (risk t x : ℝ) : ℝ :=
   (c.sync : ℝ) / R * ∑ j ∈ univ.erase r,
-    max 0 ((w.pairCost f r j i).toReal - (Real.sqrt risk * x + t)^2)
+    max 0 ((w.pairCost f r j i).toReal - risk * (x^2 + t^2))
 
 omit [DecidableEq H] in
 theorem marginalSync_le (risk t x : ℝ) :
     marginalSync c w f r i ≤ overlapPrice R risk t x (EvalWeights.ofWeights c) +
       separationExcess c w f r i risk t x := by
-  let a := (Real.sqrt risk * x + t)^2
+  let a := risk * (x^2 + t^2)
   have hR : 1 ≤ R := Nat.succ_le_of_lt (Nat.zero_le r.val |>.trans_lt r.isLt)
   have hc : (c.sync : ℝ) / R * ∑ _j ∈ univ.erase r, a =
       overlapPrice R risk t x (EvalWeights.ofWeights c) := by
@@ -306,7 +305,7 @@ omit [DecidableEq H] in
 /-- Restore the group normalization. Even if the offered speaker
 and radius are chosen after seeing the frame, the excess consumes
 at most the realized sync charge. -/
-theorem separationExcess_le (risk t x : ℝ) :
+theorem separationExcess_le (risk t x : ℝ) (hrisk : 0 ≤ risk) :
     ENNReal.ofReal (separationExcess c w f r i risk t x) / R ≤
       c.sync * w.syncCost f i := by
   have hr : 0 < (R : ℝ) := Nat.cast_pos.mpr (lt_of_le_of_lt (Nat.zero_le _) r.isLt)
@@ -317,7 +316,8 @@ theorem separationExcess_le (risk t x : ℝ) :
       ENNReal.ofReal_sum_of_nonneg (fun _ _ => le_max_left ..)]
     refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
     exact (ENNReal.ofReal_le_ofReal (max_le ENNReal.toReal_nonneg
-      (sub_le_self _ (sq_nonneg _)))).trans ENNReal.ofReal_toReal_le
+      (sub_le_self _ (mul_nonneg hrisk (add_nonneg (sq_nonneg _) (sq_nonneg _)))))).trans
+        ENNReal.ofReal_toReal_le
   refine (ENNReal.div_le_div_right h _).trans ?_
   rw [syncCost_without_speaker w f r i]
   refine le_trans ?_ (mul_le_mul_right (le_add_left le_rfl) _)
@@ -367,7 +367,46 @@ theorem admissionOffer_le_peak (hk : TightKnobsValid kn) (hm : 0 < c.missed)
       simp
     exact (saving_anti dep c hk ht h.le).trans_eq tie
   · have h := hbit.mp rfl
-    exact sub_le_sub (overlap_mono c ht le_rfl hx h) (saving_anti dep c hk hx h)
+    exact sub_le_sub (overlap_mono c hk.syncRisk_nonneg ht le_rfl hx h) (saving_anti dep c hk hx h)
+
+/-- The proxy regret is at most the offered clock's own variance price.
+On an acceptance, the savings already cover the peer's share at the
+cutoff. Above the cutoff the regret cannot exceed its value there. -/
+theorem admissionOffer_le_radius (hk : TightKnobsValid kn) (hm : 0 < c.missed)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
+    (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
+    (hx : 0 ≤ x) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    let w := EvalWeights.ofWeights c
+    max 0 (admissionSwitchUpper R a dep.rate kn.syncRisk t x w) ≤
+      peerPrice R w * kn.syncRisk * min (x^2) (t^2) := by
+  intro t w
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  have hu := ((tightParams_syncBudget_iff dep la c hk hm ht).mp le_rfl).1
+  have hsave : peerPrice R w * kn.syncRisk * t^2 ≤
+      admissionSaving dep.rate kn.syncRisk t w := by
+    have h := (admissionMargin_iff dep la c hk hm ht hu).mp le_rfl
+    change 0 ≤ admissionSaving dep.rate kn.syncRisk t w -
+      overlapPrice R kn.syncRisk t t w / (1 + 1) at h
+    rw [overlapPrice_eq] at h
+    refine le_trans ?_ (sub_nonneg.mp h)
+    exact le_of_eq (by ring)
+  have hsmall (y : ℝ) (hy : 0 ≤ y) (hyt : y ≤ t) :
+      max 0 (admissionSwitchUpper R true dep.rate kn.syncRisk t y w) ≤
+        peerPrice R w * kn.syncRisk * y^2 := by
+    refine max_le (mul_nonneg (mul_nonneg (peerPrice_nonneg R c)
+      hk.syncRisk_nonneg) (sq_nonneg _)) ?_
+    change overlapPrice R kn.syncRisk t y w - admissionSaving dep.rate kn.syncRisk y w ≤ _
+    rw [overlapPrice_eq, mul_add, mul_add, ← mul_assoc, ← mul_assoc]
+    exact sub_le_iff_le_add.mpr (add_le_add le_rfl
+      (hsave.trans (saving_anti dep c hk hy hyt)))
+  by_cases h : x ≤ t
+  · have ha : a = true := (admissionOffer_eq _ _ _ _ ho).2.2.1.mpr h
+    rw [ha, min_eq_left (pow_le_pow_left₀ hx h 2)]
+    exact hsmall x hx h
+  rw [min_eq_right (pow_le_pow_left₀ ht (le_of_not_ge h) 2)]
+  exact (max_le (le_max_left ..)
+    (admissionOffer_le_peak dep la c hk hm st dst now ho hx)).trans (hsmall t ht le_rfl)
 
 variable [pop : WorldPrior ℝ]
 
@@ -451,7 +490,7 @@ theorem separationExcess_rate (pairs : ℕ) (hR : 0 < R)
   have he := w.accruedFrames_weighted c.sync 0 (w.syncCost f) (w.syncCost f) T
   simp only [zero_mul,add_zero] at he
   exact (w.accruedFrames_mono (fun i => separationExcess_le c w f (pick p i) i
-    kn.syncRisk tp.syncBudget (radius p i)) T).trans_eq he.symm
+    kn.syncRisk tp.syncBudget (radius p i) hk.syncRisk_nonneg) T).trans_eq he.symm
 
 
 local notation "livePolicy" => live dep la c hk
@@ -665,22 +704,20 @@ private theorem measurable_switchUpper (k t : ℝ) (bit : Bool) :
   · exact hs
   have hp : Measurable fun x : ℝ => overlapPrice R k t x (EvalWeights.ofWeights c) := by
     simp_rw [overlapPrice_eq]
-    exact measurable_const.mul (((measurable_const.mul measurable_id).add_const t).pow_const 2)
+    exact measurable_const.mul (measurable_const.mul
+      ((measurable_id.pow_const 2).add_const (t^2)))
   exact hp.sub hs
 
 omit pop [Fintype H] in
 private theorem measurable_offerValue [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
     {Ω : Type} [MeasurableSpace Ω] (tp : DerivedParams ℝ) (dst : H)
+    (gain : Bool → ℝ → ℝ) (hg : ∀ bit, Measurable (gain bit))
     {st : Ω → AlgState H R ℝ} {now : Ω → ℝ} (hs : Measurable st) (hn : Measurable now) :
     Measurable fun x => (admissionOffer tp (st x) dst (now x)).elim 0 fun u =>
-      admissionSwitchUpper R u.1 dep.rate tp.knobs.syncRisk tp.syncBudget u.2
-        (EvalWeights.ofWeights c) := by
-  let gain (bit : Bool) (x : ℝ) := admissionSwitchUpper R bit dep.rate tp.knobs.syncRisk
-    tp.syncBudget x (EvalWeights.ofWeights c)
+      gain u.1 u.2 := by
   let value (z : Bool × ℝ) := if z.1 = true ∧ z.2 ≤ tp.knobs.maxLat then
       if z.2 ≤ tp.syncBudget then gain true z.2 else gain false z.2
     else 0
-  have hg (bit : Bool) : Measurable (gain bit) := measurable_switchUpper dep c _ _ _
   have hv : Measurable value := Measurable.ite
     (((measurableSet_singleton true).preimage measurable_fst).inter
       (measurableSet_le measurable_snd measurable_const))
@@ -702,9 +739,13 @@ private theorem measurable_offerValue [MeasurableSpace H] [DiscreteMeasurableSpa
     rfl
 
 omit [TimingSupport pop] [Fintype H] in
-private theorem measurable_alternative [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
-    (kn : TightKnobs ℝ) (r : Fin R) :
-    Measurable fun v => (admissionAlternative dep la c kn r v).2 := by
+private theorem measurable_handoverOffer [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+    (kn : TightKnobs ℝ) (r : Fin R) (f : Bool → ℝ → ℝ) (hf : ∀ bit, Measurable (f bit)) :
+    Measurable fun v : List (Event H R (AlgMsg H R ℝ × CodedSend)) =>
+      let tp := tightParamsOfDeployment dep la c kn
+      let st := runTightHost (AlgConfig.ofDeployment dep) tp dep.sender (v.map toAlgEvent)
+      let offer := v.getLast?.bind fun e => admissionOffer tp st (dep.host r) e.reading
+      offer.elim 0 fun u => f u.1 u.2 := by
   let E := Event H R (AlgMsg H R ℝ × CodedSend)
   let tp := tightParamsOfDeployment dep la c kn
   let cfg := AlgConfig.ofDeployment dep
@@ -716,22 +757,28 @@ private theorem measurable_alternative [MeasurableSpace H] [DiscreteMeasurableSp
     exact measurable_list_getElem? measurable_id
       ((measurable_list_length measurable_id).sub_const 1)
   let gain (v : List E) (e : E) :=
-    (admissionOffer tp (st v) (dep.host r) e.reading).elim 0 fun u =>
-      admissionSwitchUpper R u.1 dep.rate kn.syncRisk tp.syncBudget u.2 (EvalWeights.ofWeights c)
-  have hg : Measurable (Function.uncurry gain) := measurable_offerValue dep c tp (dep.host r)
+    (admissionOffer tp (st v) (dep.host r) e.reading).elim 0 fun u => f u.1 u.2
+  have hg : Measurable (Function.uncurry gain) := measurable_offerValue tp (dep.host r) f hf
     (hs.comp measurable_fst) (hr.comp measurable_snd)
   convert measurable_option_elim (g := fun _ => (0 : ℝ)) measurable_const hg hl using 1
   funext v
+  cases v.getLast? <;> rfl
+
+omit [TimingSupport pop] [Fintype H] in
+private theorem measurable_alternative [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+    (kn : TightKnobs ℝ) (r : Fin R) :
+    Measurable fun v => (admissionAlternative dep la c kn r v).2 := by
+  let tp := tightParamsOfDeployment dep la c kn
+  let gain := fun bit x => admissionSwitchUpper R bit dep.rate kn.syncRisk tp.syncBudget x
+    (EvalWeights.ofWeights c)
+  convert measurable_handoverOffer dep la c kn r gain
+    (fun _ => measurable_switchUpper dep c _ _ _) using 1
+  funext v
   unfold admissionAlternative
-  dsimp only
-  cases he : v.getLast? with
-  | none => rfl
-  | some e =>
-    simp only [Option.bind_some, Option.elim_some]
-    unfold gain st runTightHost cfg tp
-    cases admissionOffer (tightParamsOfDeployment dep la c kn)
-      (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
-        dep.sender (v.map toAlgEvent)).1 (dep.host r) e.reading <;> rfl
+  dsimp only [runTightHost]
+  cases v.getLast?.bind (fun e => admissionOffer (tightParamsOfDeployment dep la c kn)
+    (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+      dep.sender (v.map toAlgEvent)).1 (dep.host r) e.reading) <;> rfl
 
 /-- Worst loss from this particular clock offer inside the timing model.
 The value is zero when the estimate is absent or changing the bit
@@ -755,6 +802,25 @@ estimate can be counted even if no packet needs changing. -/
 def admissionAllowance : ℝ≥0∞ :=
   ∫⁻ p, ENNReal.ofReal (offerRegret dep la c hk r b p) ∂unifiedMeasure
 
+/-- Squared observed radius for the live handover, clipped at the common
+cutoff. Ineligible offers contribute zero, including expired probes. -/
+def offerRadiusSq (p : UnifiedSpace H R) : ℝ :=
+  let tp := tightParamsOfDeployment dep la c kn
+  let v := viewAt p
+  let st := runTightHost (AlgConfig.ofDeployment dep) tp dep.sender (v.map toAlgEvent)
+  let offer := v.getLast?.bind fun e => admissionOffer tp st (dep.host r) e.reading
+  offer.elim 0 fun u => min (u.2^2) (tp.syncBudget^2)
+
+/-- The second moment uses only the sender's available observations.
+The physical propagation floor enters later, when bounding the mean. -/
+theorem offerRadiusSq_observable :
+    Measurable[information dep la c hk b] (offerRadiusSq dep la c hk r b) := by
+  let _ : MeasurableSpace H := ⊤
+  let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  exact (measurable_handoverOffer dep la c kn r (fun _ x => min (x^2) (t^2))
+    (fun _ => (measurable_id.pow_const 2).min measurable_const)).comp (comap_measurable viewAt)
+
 /-- At every actual handover the implemented bit minimizes the larger
 possible loss in the local clock comparison. This is precisely the
 quantity integrated by admissionAllowance. Nonnegative radii follow
@@ -767,17 +833,21 @@ theorem offerRegret_min (hm : 0 < c.missed) (p : UnifiedSpace H R) :
     let loss := fun bit => offer.elim 0 fun u => max 0 (admissionSwitchUpper R bit
       dep.rate kn.syncRisk tp.syncBudget u.2 (EvalWeights.ofWeights c))
     offerRegret dep la c hk r b p = min (loss false) (loss true) ∧
-      offerRegret dep la c hk r b p ≤ admissionPeak dep la c kn := by
+      offerRegret dep la c hk r b p ≤ admissionPeak dep la c kn ∧
+      offerRegret dep la c hk r b p ≤
+        peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk * offerRadiusSq dep la c hk r b p := by
   intro tp v st offer loss
   have hpeak : 0 ≤ admissionPeak dep la c kn := le_max_left ..
-  unfold offerRegret admissionAlternative loss
+  unfold offerRegret admissionAlternative loss offerRadiusSq runTightHost
   dsimp only
   rw [show ((viewAt p).getLast?.bind fun e =>
       admissionOffer (tightParamsOfDeployment dep la c kn)
         (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
           dep.sender ((viewAt p).map toAlgEvent)).1 (dep.host r) e.reading) = offer from rfl]
   cases ho : offer with
-  | none => simp only [Option.elim_none, max_self, min_self, true_and]; exact hpeak
+  | none =>
+    simp only [Option.elim_none, max_self, min_self, true_and, mul_zero, le_refl, and_true]
+    exact hpeak
   | some u =>
     obtain ⟨a,x⟩ := u
     obtain ⟨ev,_,he⟩ := Option.bind_eq_some_iff.mp ho
@@ -791,10 +861,23 @@ theorem offerRegret_min (hm : 0 < c.missed) (p : UnifiedSpace H R) :
         norm_num) hn) (abs_nonneg _)
     have h := (admissionOffer_regret dep la c hk hm st (dep.host r) ev.reading he hx).2
     refine ⟨le_antisymm (le_min (h false) (h true)) ?_, max_le hpeak
-      (admissionOffer_le_peak dep la c hk hm st (dep.host r) ev.reading he hx)⟩
+      (admissionOffer_le_peak dep la c hk hm st (dep.host r) ev.reading he hx),
+      admissionOffer_le_radius dep la c hk hm st (dep.host r) ev.reading he hx⟩
     cases a
     · exact min_le_left ..
     exact min_le_right ..
+
+/-- The live handover's second moment converts directly to a price.
+The inequality holds under the joint law, including selection by the
+actual sender, receiver traffic and stale observations. -/
+theorem admissionAllowance_le_moment (hm : 0 < c.missed) :
+    admissionAllowance dep la c hk r b ≤
+      ENNReal.ofReal (peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk) *
+        ∫⁻ p, ENNReal.ofReal (offerRadiusSq dep la c hk r b p) ∂unifiedMeasure := by
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun p => ?_
+  rw [← ENNReal.ofReal_mul (mul_nonneg (peerPrice_nonneg R c) hk.syncRisk_nonneg)]
+  exact ENNReal.ofReal_le_ofReal (offerRegret_min dep la c hk r b hm p).2.2
 
 /-- At a positive price of missed audio this costs at most the cutoff
 regret times the probability that switching could have a positive gain. -/
@@ -809,7 +892,7 @@ theorem admissionAllowance_le_probability (hm : 0 < c.missed) :
     fun p => ?_).trans_eq ?_
   · by_cases h : p ∈ D
     · rw [Set.indicator_of_mem h]
-      exact ENNReal.ofReal_le_ofReal (offerRegret_min dep la c hk r b hm p).2
+      exact ENNReal.ofReal_le_ofReal (offerRegret_min dep la c hk r b hm p).2.1
     rw [ENNReal.ofReal_of_nonpos (le_of_not_gt h)]
     exact zero_le
   rw [lintegral_indicator hd, setLIntegral_const]
@@ -818,6 +901,86 @@ theorem admissionAllowance_le (hm : 0 < c.missed) :
     admissionAllowance dep la c hk r b ≤ ENNReal.ofReal (admissionPeak dep la c kn) :=
   (admissionAllowance_le_probability dep la c hk r b hm).trans
     (mul_le_of_le_one_right zero_le prob_le_one)
+
+/-- Split the sender's second moment at the propagation ceiling. On
+shorter paths use half the true round trip. On the remaining paths the
+observed radius is already capped by t. The same expression works for
+a local host, whose propagation time is zero. -/
+def propagationMoment (kn : TightKnobs ℝ) (pairs : ℕ) : ℝ≥0∞ :=
+  let g := syncBaseRttGate dep la c kn
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  ENNReal.ofReal (1 / 4) * ENNReal.ofReal (truncatedRttSqUpper Real.pi g pairs) +
+    ENNReal.ofReal (t^2) * ENNReal.ofReal (forcedMuteProbUpper Real.pi g pairs)
+
+/-- The excess squared radius is evaluated on exactly the sender's
+offers. The latent propagation time is used only for the analysis. -/
+def radiusInflation : ℝ≥0∞ :=
+  ∫⁻ p, ENNReal.ofReal (offerRadiusSq dep la c hk r b p) -
+    ENNReal.ofReal (1 / 4) * ENNReal.ofReal
+      ((PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r))^2) ∂unifiedMeasure
+
+private theorem offerRadiusSq_le (p : UnifiedSpace H R) :
+    offerRadiusSq dep la c hk r b p ≤ (tightParamsOfDeployment dep la c kn).syncBudget^2 := by
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  suffices ∀ o : Option (Bool × ℝ), o.elim 0 (fun u => min (u.2^2) (t^2)) ≤ t^2 from this _
+  rintro (_ | u)
+  · exact sq_nonneg _
+  exact min_le_right ..
+
+private theorem radiusMoment_le (pairs : ℕ) :
+    (∫⁻ p, ENNReal.ofReal (offerRadiusSq dep la c hk r b p) ∂unifiedMeasure) ≤
+      propagationMoment dep la c kn pairs + radiusInflation dep la c hk r b := by
+  by_cases hj : dep.sender = dep.host r
+  · unfold radiusInflation
+    simp [PathSample.baseRtt, hj]
+  let T := fun θ : HyperSpace H R => PathSample.baseRtt (extractHyper θ) dep.sender (dep.host r)
+  let g := syncBaseRttGate dep la c kn
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  let D := {θ | T θ ≤ g}
+  let E := {θ | g < T θ}
+  let Y := fun θ => ENNReal.ofReal (T θ ^ 2)
+  let A := fun θ => ENNReal.ofReal (1 / 4) * D.indicator Y θ
+  let B := E.indicator (fun _ => ENNReal.ofReal (t^2))
+  have hg := syncBaseRttGate_pos dep la c hk
+  have hT : Measurable T := measurable_baseRtt_hyper _ _
+  have hD : MeasurableSet D := measurableSet_le hT measurable_const
+  have hE : MeasurableSet E := measurableSet_lt measurable_const hT
+  have hA : Measurable A := measurable_const.mul (((hT.pow_const 2).ennreal_ofReal).indicator hD)
+  have hB : Measurable B := measurable_const.indicator hE
+  have hs : (∫⁻ p : UnifiedSpace H R, (A + B) p.1 ∂unifiedMeasure) ≤
+      propagationMoment dep la c kn pairs := by
+    rw [lintegral_unified_fst (hA.add hB)]
+    simp only [Pi.add_apply]
+    rw [lintegral_add_right _ hB]
+    refine add_le_add ?_ ?_
+    · unfold A
+      rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+      exact mul_le_mul_right ((unified_baseRtt_sq_trunc_lintegral_le (R := R) hj g).trans
+        (ENNReal.ofReal_le_ofReal (truncatedRttSqUpper_real g hg pairs))) _
+    · unfold B
+      rw [lintegral_indicator hE, setLIntegral_const]
+      exact mul_le_mul_right (baseRtt_gt_prob_le (R := R) hj hg pairs) _
+  refine le_trans ?_ (add_le_add hs le_rfl)
+  unfold radiusInflation
+  have hAB : Measurable (fun p : UnifiedSpace H R => (A + B) p.1) :=
+    (hA.add hB).comp measurable_fst
+  rw [← lintegral_add_left hAB]
+  refine lintegral_mono fun p => ?_
+  simp only [Pi.add_apply, A, B]
+  by_cases h : T p.1 ≤ g
+  · rw [Set.indicator_of_mem (show p.1 ∈ D from h),
+      Set.indicator_of_notMem (show p.1 ∉ E from not_lt.mpr h), add_zero]
+    exact le_add_tsub ..
+  rw [Set.indicator_of_mem (show p.1 ∈ E from lt_of_not_ge h)]
+  exact (ENNReal.ofReal_le_ofReal (offerRadiusSq_le dep la c hk r b p)).trans
+    ((le_add_self).trans (le_self_add))
+
+theorem admissionAllowance_le_propagation (hm : 0 < c.missed) (pairs : ℕ) :
+    admissionAllowance dep la c hk r b ≤
+      ENNReal.ofReal (peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk) *
+        (propagationMoment dep la c kn pairs + radiusInflation dep la c hk r b) :=
+  (admissionAllowance_le_moment dep la c hk r b hm).trans
+    (mul_le_mul_right (radiusMoment_le dep la c hk r b pairs) _)
 
 /-- Uniform over competing policies while retaining the actual radius. -/
 theorem admissionProxyGain_le (exposure : ℝ≥0)
@@ -1113,6 +1276,30 @@ departures from the timing proxy is left inside the posterior sum. -/
 def overlapCharge (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
   limsup (fun j => admissionPrefix dep la c hk (pick j)
     (handoversThrough (AlgConfig.ofDeployment dep) j) α) atTop
+
+/-- At any horizon, the propagation contribution is paid only once.
+The remaining sum depends on excess squared radii from actual probes. -/
+theorem overlapCharge_le_propagation (hm : 0 < c.missed) (pairs : ℕ)
+    (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
+    let price := ENNReal.ofReal (peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk)
+    overlapCharge dep la c hk pick α ≤
+      α * (price * propagationMoment dep la c kn pairs) +
+        limsup (fun j : ℕ =>
+          let B := handoversThrough (AlgConfig.ofDeployment dep) j
+          ∑ i ∈ range B, (admissionExposure B α i : ℝ≥0∞) *
+            (price * radiusInflation dep la c hk (pick j i) i)) atTop := by
+  intro price
+  rw [← limsup_const_add _ _ _ (by isBoundedDefault) (by isBoundedDefault)]
+  refine limsup_le_limsup (Eventually.of_forall fun j => ?_)
+  let B := handoversThrough (AlgConfig.ofDeployment dep) j
+  unfold admissionPrefix
+  refine le_trans (sum_le_sum fun i _ => mul_le_mul_right
+    (admissionAllowance_le_propagation dep la c hk (pick j i) i hm pairs)
+    (admissionExposure B α i : ℝ≥0∞)) ?_
+  simp only [mul_add, sum_add_distrib]
+  refine add_le_add ?_ le_rfl
+  rw [← sum_mul]
+  exact mul_le_mul_left (admissionExposure_sum B α) _
 
 theorem overlapCharge_le_peak (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
     overlapCharge dep la c hk pick α ≤ α * ENNReal.ofReal (admissionPeak dep la c kn) :=

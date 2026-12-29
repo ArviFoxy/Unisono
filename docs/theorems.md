@@ -319,13 +319,22 @@ pairs. Dividing by R² in the group cost gives a coefficient of
 `p = c.sync × (R − 1)/R` per offered speaker before the outer average.
 
 Let x be the offered radius, k be `syncRisk` and B be `c.missed × rate`.
-The clock proxy models the offered error at RMS √k × x. It allows peer
-clock error up to t in the opposite direction, even if x is smaller.
-For each speaker-second the predicted savings range from lo to hi.
+For two distinct remote hosts, [reflection of one static path split](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
+gives an exact identity before conditioning on playback. The mean
+square of the difference of the two signed propagation offsets is
+the sum of their mean squares (`staticOffset_pair_integral_eq`).
+Shared hosts have identical static offsets. Selection by the sender,
+queueing, clock extrapolation and later playback can change this
+calculation.
+
+The sender uses this sum as a forecast. It assigns k × x² to its
+offered estimate and k × t² to a peer that may still have a valid
+command. The forecast ranges from no overlapping peer to full
+overlap. The predicted savings per speaker-second range from lo to hi.
 
 ```text
 hi = B − c.latency × x − k × c.tracking × x²
-lo = hi − p × (√k × x + t)²
+lo = hi − p × k × (x² + t²)
 ```
 
 Admitting risks losing `max(0, −lo)`. Declining risks losing
@@ -334,7 +343,7 @@ miss price, t is the largest x in [0, maxLat] that passes this midpoint
 test when x itself is the common cutoff.
 
 ```text
-q = k × c.tracking + p × (√k + 1)² / 2
+q = k × (c.tracking + p)
 t × (c.latency + q × t) ≤ B
 ```
 
@@ -354,7 +363,7 @@ admitted radius and allows overlap on every played frame.
 [`syncCost_without_speaker`](../lean/Unisono/Bellman/Admission.lean)
 identifies the exact synchronization increment at fixed peer crossings.
 For a pair with measured separation d the excess over the proxy is
-`max(0, d² − (√k × x + t)²)`. An absent crossing contributes zero.
+`max(0, d² − k × (x² + t²))`. An absent crossing contributes zero.
 `admissionSwitch_frame_le` adds the weighted excess only on admission.
 `separationExcess_rate` bounds its accumulated group contribution for
 one selected speaker per frame by the analytic synchronization allowance.
@@ -383,8 +392,9 @@ offerRegret = max(0, G)
 admissionAllowance(r, j) = E[offerRegret] under the full prior
 ```
 
-`offerRegret_observable` shows that the sender's history suffices to
-compute this charge. For positive miss price, `offerRegret_min` proves
+`offerRegret_observable` and `offerRadiusSq_observable` show that the
+sender's history suffices to compute the local regret and its squared
+radius allowance. For positive miss price, `offerRegret_min` proves
 that the implemented decision attains the smaller of the two worst
 regrets on every draw, using the actual radius x. Every candidate
 that keeps the same action has zero gain from changing the bit. The
@@ -392,32 +402,51 @@ allowance can overcount if no packet to this host leaves the sender.
 
 For positive missed-audio price, the regret of acceptance increases up
 to t and that of a decline decreases above t. If a decline is possible
-inside the horizon, continuity gives a tie at t. The earlier uniform
-bound P therefore still gives
+inside the horizon, continuity gives a tie at t. Since hi(x) ≥ hi(t)
+on acceptance and hi(t) ≥ p × k × t², savings cover the peer's
+forecast contribution even with full overlap. On a decline the
+regret is at most hi(t) = p × k × t². This yields two bounds.
 
 ```text
-P = max(0, p × (√k + 1)² × t² − hi(t)) ≤ B
+P = max(0, 2 × p × k × t² − hi(t)) ≤ B
 admissionAllowance(r, j) ≤ P × Pr(offerRegret > 0) ≤ P
+admissionAllowance(r, j) ≤ p × k × E[X],   X = min(x², t²) on offers and 0 otherwise
 ```
 
-For N possible handovers the proof adds the N allowances for the
-selected speakers, each multiplied by α/N, with zero charge for N = 0.
-`overlapCharge` takes the limsup of these sums as the horizon grows.
-`overlapCharge_le_peak` bounds it by α × P independently of the
-clipping level. The simulator reports `meanRegret` over all speaker
-and handover pairs in a finite window. Those samples do not certify
-the full-prior expectation or its long-run value. `outsideResidual`
-still includes posterior gains beyond the proxy, all other sender
-choices and the unsettled receiver comparison. These can dominate
-the result.
+For the second bound let T be the physical propagation round trip,
+g the [propagation ceiling](#misses-from-the-propagation-gate), and
+D the expected excess squared radius. The sender never observes T.
+The proof uses the whole prior, including paths above g.
+
+```text
+V = truncatedRttSqUpper(g)/4 + t² × forcedMuteProbUpper(g)
+D(r, j) = E[max(0, X − T²/4)]
+E[X] ≤ V + D(r, j)
+```
+
+Below g, X costs at most T²/4 plus the excess. Above g, X costs
+at most t². For N possible handovers the proof weights the selected
+speakers' allowances by α/N, with zero charge at N = 0.
+`overlapCharge_le_propagation` bounds the term in `excess_le_overlap`
+by α × p × k times V plus the same factor times the limsup of
+the averages of D. This holds even when the observations select
+which paths get offers. `overlapCharge_le_peak` also bounds the
+whole term by α × P.
+
+The evaluator displays p × k × V as `admission propagation`.
+`AdmissionOffers` reports finite-window averages of the local regret,
+p × k × X and p × k × max(0, X − T²/4). The sample averages give
+no certificate for the remaining full-prior cost of excess radii.
+`outsideResidual` still includes posterior gains beyond the proxy,
+all other sender choices and the unsettled receiver comparison.
 
 Separately, `admissionResidual_rate` bounds the overhead of using the
 confidence approximation by α × B relative to the original decision
 loss. Setting α to zero leaves the posterior problem unsolved.
 
 The nonnegative multiplier `syncRisk` is a controller input. At one
-the offered error is priced at the full radius. At zero the peer
-uncertainty and the latency charge still apply.
+each error is priced at its full squared radius. At zero only
+latency remains in the timing forecast for admission.
 With zero missed-audio price the sender retains `maxLat` as its
 synchronization radius.
 

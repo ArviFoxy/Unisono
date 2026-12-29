@@ -545,11 +545,12 @@ def callbackOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
 def admissionSaving (rate risk x : K) (w : EvalWeights K) : K :=
   sSub (sMul w.missed rate) (sMul x (sAdd w.latency (sMul (sMul risk w.tracking) x)))
 
-/-- Width of the pair price interval. The peer may be following a
-previous announcement anywhere inside the common radius, including
-when the incoming offer has a much better clock. -/
+/-- The static offset variances add for distinct remote paths before
+conditioning on playback. Use the observed radius for this offer and
+the common cutoff for any peer still following an older announcement.
+The forecast uses only the supplied scale. -/
 def overlapPrice (R : Nat) (risk limit x : K) (w : EvalWeights K) : K :=
-  sMul (peerPrice R w) (squared (sAdd (sMul (AlgScalar.sqrt risk) x) limit))
+  sMul (peerPrice R w) (sMul risk (sAdd (squared x) (squared limit)))
 
 def admissionMargin (R : Nat) (rate risk limit x : K) (w : EvalWeights K) : K :=
   sSub (admissionSaving rate risk x w) (sDiv (overlapPrice R risk limit x w) (sAdd s1 s1))

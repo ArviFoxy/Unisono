@@ -93,8 +93,8 @@ structure TightKnobs (K : Type) where
   maxLat : K
   /-- Sliding two-half-window duration (s) for one-way-minimum + slope clock sync (`> 0`). -/
   syncWin : K
-  /-- Modeled own mean square clock error per squared probe radius.
-  Overlap uses the entire admitted peer radius. -/
+  /-- Modeled mean square clock error per squared probe radius, applied
+  to each endpoint. Actual pair errors are accounted for separately. -/
   syncRisk : K
   /-- Continuous sync update acceptance period (s) at receivers (`> 0`). -/
   syncUpdatePeriod : K
@@ -387,13 +387,12 @@ at most R-1 pairs can appear when it joins. -/
 def peerPrice (R : Nat) (w : EvalWeights K) : K :=
   sMul w.sync (sDiv (AlgScalar.ofNat (R - 1)) (AlgScalar.ofNat (max 1 R)))
 
-/-- At the common cutoff t the offered clock has modeled RMS sqrt(risk)*t.
-Any earlier peer offer can contribute up to t in the opposite direction.
-The two endpoints of the incremental pair price are zero and the full
-squared separation. The midpoint balances worst regrets at the cutoff. -/
+/-- At the cutoff both endpoints contribute risk times the squared
+radius to the pair model. The midpoint between no overlap and full
+overlap charges one such contribution. The actual timing loss can
+exceed this forecast, especially after conditioning on playback. -/
 def admissionPrice (R : Nat) (risk : K) (w : EvalWeights K) : K :=
-  let spread := sAdd (AlgScalar.sqrt risk) s1
-  sAdd (sMul risk w.tracking) (sDiv (sMul (peerPrice R w) (squared spread)) (sAdd s1 s1))
+  sMul risk (sAdd w.tracking (peerPrice R w))
 
 /-- Largest common radius at which admission minimizes worst regret in
 the clock comparison. A zero miss price keeps the finite horizon. -/

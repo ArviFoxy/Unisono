@@ -228,7 +228,9 @@ in milliseconds. The same cutoff applies to all remote speakers.
 A peer can still play an older command even if its latest offer is
 declined. The overlap row shows the resulting range of predicted
 savings and the worst regret at the cutoff. `--sync-risk NUM DEN`
-sets the offered speaker's modeled mean square per squared radius.
+sets the modeled mean square per squared radius for both clocks.
+The forecast adds their variances. The proof separately charges
+actual separation beyond that forecast.
 The evaluator uses the historical multiplier when the option is omitted.
 Read the propagation miss bound alongside the timing bound. A smaller
 radius limits clock error but can also prevent useful playback.
@@ -241,9 +243,15 @@ opportunities where reversing the decision could help at some price in
 the timing model. `meanRegret` averages this potential gain over **all**
 opportunities, including zero for missing estimates. Compare `largest`
 with the uniform `peak` at the cutoff when the miss price is positive.
-An offer can be counted even when there is no packet to change. The
-[proof](docs/theorems.md#clock-correction-on-played-frames) keeps this
-local calculation separate from the effect on future playback.
+An offer can be counted even when there is no packet to change.
+
+With a positive miss price, `moment` bounds `meanRegret` using the
+observed clock radii capped at the cutoff. `inflation` shows the part
+of that allowance above the cost of half the propagation round trip.
+Only the evaluator sees propagation times. The [proof](docs/theorems.md#clock-correction-on-played-frames)
+bounds the propagation contribution under the full prior. The
+`admission propagation` row reports this part alone. The excess
+radius and the effect on future playback remain open.
 
 The `Bellman frames` row compares two ways to bound the cost of the
 same playback. The separate calculation adds bounds for sync, latency,

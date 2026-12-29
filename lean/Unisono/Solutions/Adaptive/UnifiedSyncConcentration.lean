@@ -1962,9 +1962,7 @@ theorem peerPrice_nonneg (R : ℕ) (c : Weights) :
 omit [DecidableEq H] in
 theorem admissionPrice_nonneg (R : ℕ) {risk : ℝ} (hr : 0 ≤ risk) (c : Weights) :
     0 ≤ admissionPrice R risk (EvalWeights.ofWeights c) :=
-  add_nonneg (mul_nonneg hr c.tracking.coe_nonneg)
-    (div_nonneg (mul_nonneg (peerPrice_nonneg R c) (mul_self_nonneg _))
-      (add_nonneg zero_le_one zero_le_one))
+  mul_nonneg hr (add_nonneg c.tracking.coe_nonneg (peerPrice_nonneg R c))
 
 omit [DecidableEq H] in
 theorem tightParams_syncBudget_pos (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
