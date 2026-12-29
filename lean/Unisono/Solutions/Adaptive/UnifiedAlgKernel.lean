@@ -2289,6 +2289,11 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
       capRef := if lost then st.capRef else some (first, capRead, tgtLat)
       curRoundStats := stats1 }, [], audio, []⟩
 
+/-- Estimated playback delay using the current capture reference.
+The rate reciprocal and synchronized output time are shared across candidates. -/
+@[inline] abbrev positionDelay (syncedOut ref stamp invRate x : K) : K :=
+  sSub syncedOut (sAdd stamp (sMul (sSub x ref) invRate))
+
 /-- Check synchronization before the block and enforce both latency
 checks on every candidate sample, including restarts. -/
 def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
@@ -2341,8 +2346,7 @@ def stepAsked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h :
             let syncedOut := sAdd syncBase (sMul syncSlope (sMul (AlgScalar.ofNat k) invRate))
             let guard (x : K) : Bool :=
               candPlayableK p.lookahead st.held x &&
-              let capTimeX := sAdd refRead (sMul (sSub x refF) invRate)
-              let latX := sSub syncedOut capTimeX
+              let latX := positionDelay syncedOut refF refRead invRate x
               let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
               AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
                 && AlgScalar.le (AlgScalar.abs (sSub latX lvlX))

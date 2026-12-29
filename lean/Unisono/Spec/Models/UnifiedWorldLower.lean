@@ -873,17 +873,18 @@ theorem unified_silence_cost_le [DecidableEq H] (dep : Deployment H R) (p : Unif
     simp only [ρ, mul_assoc]] at hlim
   exact (Filter.limsup_le_limsup hle).trans hlim.limsup_eq.le
 
-/-- Deterministic lower bound on `CodedSolution.silence.cost` for every outcome `p` (`0 < R`). -/
-theorem unified_silence_cost_ge [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+/-- Even the lower limit of the silence price pays for every
+speaker's minimum output rate. Device start times vanish after division. -/
+theorem unified_silence_path_liminf_ge [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
     (lookahead : ℕ+) (c : Weights) (hR : 0 < R) :
-    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
-      ≤ (CodedSolution.silence : CodedSolution H R Unit).cost (unifiedWorld dep p) lookahead c := by
-  have hpeq : (CodedSolution.silence : CodedSolution H R Unit).plays (unifiedWorld dep p) lookahead
-      = fun _ _ => none :=
-    funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k
-  rw [CodedSolution.cost, World.cost_eq_longRun_accruedCost, hpeq]
-  unfold longRun
-  simp_rw [world_accruedCost_none_eq]
+    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) ≤
+      liminf (fun t => (unifiedWorld dep p).accruedCost
+        ((CodedSolution.silence : CodedSolution H R Unit).plays (unifiedWorld dep p) lookahead)
+        c t / ENNReal.ofReal t) atTop := by
+  simp_rw [show (CodedSolution.silence : CodedSolution H R Unit).plays
+    (unifiedWorld dep p) lookahead = fun _ _ => none from
+      funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k,
+    world_accruedCost_none_eq]
   set ρ := dep.rate * Real.exp (-maxClockLogRate)
   set M₀ : ℝ := Finset.univ.sup' ⟨⟨0, hR⟩, Finset.mem_univ _⟩
     fun r => max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r))
@@ -916,7 +917,16 @@ theorem unified_silence_cost_ge [DecidableEq H] (dep : Deployment H R) (p : Unif
   have hlim := tendsto_ofReal_mul_shift (c.missed : ℝ) ρ (-(ρ * M₀ + 1))
   rw [show (c.missed : ℝ) * ρ = (c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate) by
     simp only [ρ, mul_assoc]] at hlim
-  exact hlim.limsup_eq.symm.le.trans (Filter.limsup_le_limsup hle)
+  exact hlim.liminf_eq.symm.le.trans (Filter.liminf_le_liminf hle)
+
+/-- Deterministic lower bound on `CodedSolution.silence.cost` for every outcome `p` (`0 < R`). -/
+theorem unified_silence_cost_ge [DecidableEq H] (dep : Deployment H R) (p : UnifiedSpace H R)
+    (lookahead : ℕ+) (c : Weights) (hR : 0 < R) :
+    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
+      ≤ (CodedSolution.silence : CodedSolution H R Unit).cost (unifiedWorld dep p) lookahead c := by
+  rw [CodedSolution.cost, World.cost_eq_longRun_accruedCost]
+  exact (unified_silence_path_liminf_ge dep p lookahead c hR).trans
+    (liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault))
 
 /-- **Two-sided deterministic cost bounds for `CodedSolution.silence` on `UnifiedWorld`**
 (speaker-averaged, matching `World.accruedOutputs`). -/
@@ -1043,133 +1053,6 @@ theorem unified_silence_avgExpectedCost_lt_top [DecidableEq H] (dep : Deployment
         (unifiedWorld dep) lookahead c < ⊤ :=
   lt_of_le_of_lt (unified_silence_avgExpectedCost_le dep lookahead c) ENNReal.ofReal_lt_top
 
-/-- **Lower bound on `CodedSolution.silence.leastExpectedCost`** on `UnifiedWorld` (`0 < R`),
-holding simultaneously under both `expectedCost` and `avgExpectedCost`. -/
-theorem unified_silence_leastExpectedCost_ge [DecidableEq H] (dep : Deployment H R)
-    (lookahead : ℕ+) (c : Weights) (hR : 0 < R) :
-    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
-      ≤ (CodedSolution.silence : CodedSolution H R Unit).leastExpectedCost unifiedMeasure
-          (unifiedWorld dep) lookahead c := by
-  set ρ := dep.rate * Real.exp (-maxClockLogRate)
-  have hρpos : 0 < ρ := mul_pos dep.rate_pos (Real.exp_pos _)
-  let T : ℕ → ℝ := fun n => (n : ℝ) + 1
-  have hT_pos : ∀ n, 0 < T n := fun n => by positivity
-  have hT_top : Tendsto T atTop atTop :=
-    tendsto_atTop_add_const_right _ 1 tendsto_natCast_atTop_atTop
-  let M_p : UnifiedSpace H R → ℝ := fun p =>
-    Finset.univ.sup' ⟨⟨0, hR⟩, Finset.mem_univ _⟩
-      fun r => max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r))
-  have hM_nn : ∀ p, 0 ≤ M_p p := fun p =>
-    (le_max_left 0 _).trans (Finset.le_sup'
-      (f := fun r => max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r)))
-      (Finset.mem_univ ⟨0, hR⟩))
-  let obs : ℕ → UnifiedSpace H R → ℝ≥0∞ := fun n p =>
-    ENNReal.ofReal ((c.missed : ℝ) * ((ρ * (T n - M_p p) - 1) / T n))
-  have hobs_bdd : ∀ n p, obs n p ≤ ENNReal.ofReal ((c.missed : ℝ) * ρ) := fun n p => by
-    refine ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left ?_ c.missed.coe_nonneg)
-    rw [div_le_iff₀ (hT_pos n)]
-    nlinarith [hM_nn p, hρpos]
-  have hpath : ∀ᵐ p ∂unifiedMeasure, ∀ n, obs n p
-      ≤ (unifiedWorld dep p).accruedCost
-          ((CodedSolution.silence : CodedSolution H R Unit).plays (unifiedWorld dep p) lookahead)
-          c (T n) / ENNReal.ofReal (T n) + 0 := by
-    refine Eventually.of_forall fun p n => ?_
-    rw [add_zero]
-    have hpeq : (CodedSolution.silence : CodedSolution H R Unit).plays
-        (unifiedWorld dep p) lookahead = fun _ _ => none :=
-      funext fun r => funext fun k => CodedSolution.silence_plays_eq_none _ _ r k
-    rw [hpeq, world_accruedCost_none_eq]
-    have hacc : ENNReal.ofReal (ρ * (T n - M_p p) - 1)
-        ≤ (unifiedWorld dep p).accruedOutputs (fun _ _ => (1 : ℝ≥0∞)) (T n) := by
-      unfold World.accruedOutputs
-      rw [← avg_fin_const hR (ENNReal.ofReal (ρ * (T n - M_p p) - 1))]
-      refine mul_le_mul_right (Finset.sum_le_sum fun r _ => ?_) _
-      rw [← speakerSampleCount_eq_tsum, ← ENNReal.ofReal_natCast]
-      refine ENNReal.ofReal_le_ofReal ?_
-      have hb := (speakerSampleCount_bounds dep p r (hT_pos n)).1
-      have hsup : max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r)) ≤ M_p p :=
-        Finset.le_sup' (f := fun r => max 0 (PathSample.devStartTime (extractDyn p.2)
-          (dep.device r))) (Finset.mem_univ r)
-      have : ρ * (T n - M_p p) ≤ Real.exp (-maxClockLogRate) * dep.rate
-          * (T n - max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r))) := by
-        simp only [ρ]; nlinarith
-      linarith
-    dsimp only [obs]
-    rw [ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_coe_nnreal,
-      ENNReal.ofReal_div_of_pos (hT_pos n), mul_div_assoc]
-    exact mul_le_mul_right (ENNReal.div_le_div_right hacc _) _
-  have hobs_meas : ∀ n, Measurable (obs n) := by
-    intro n
-    have hMm : Measurable M_p := by
-      let f_r : Fin R → UnifiedSpace H R → ℝ := fun r p =>
-        max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device r))
-      have hfm : ∀ r, Measurable (f_r r) := fun r =>
-        measurable_const.max (measurable_const.mul
-          ((measurable_pi_apply (DynCoord.devStartG (dep.device r))).comp measurable_snd))
-      have hfold_eq : ∀ p, M_p p = Finset.univ.fold max 0 (fun r => f_r r p) := by
-        intro p
-        have hge : ∀ (s : Finset (Fin R)) (r : Fin R), r ∈ s →
-            f_r r p ≤ s.fold max 0 (fun j => f_r j p) := by
-          intro s
-          induction s using Finset.induction_on with
-          | empty => intro r hr; exact absurd hr (Finset.notMem_empty r)
-          | insert a s ha ih =>
-            intro r hr
-            rw [Finset.fold_insert ha]
-            rcases Finset.mem_insert.mp hr with rfl | hrs
-            · exact le_max_left _ _
-            · exact (ih r hrs).trans (le_max_right _ _)
-        have hle : ∀ s : Finset (Fin R),
-            s.fold max 0 (fun j => f_r j p) ≤ M_p p := by
-          intro s
-          induction s using Finset.induction_on with
-          | empty => simp only [Finset.fold_empty]; exact hM_nn p
-          | insert a s ha ih =>
-            rw [Finset.fold_insert ha]
-            exact max_le (Finset.le_sup' (f := fun j => f_r j p) (Finset.mem_univ a)) ih
-        exact le_antisymm (Finset.sup'_le _ _ fun r hr => hge Finset.univ r hr) (hle Finset.univ)
-      have hfold_m : ∀ s : Finset (Fin R),
-          Measurable fun p : UnifiedSpace H R => s.fold max 0 (fun j => f_r j p) := by
-        intro s
-        induction s using Finset.induction_on with
-        | empty => simp only [Finset.fold_empty]; exact measurable_const
-        | insert a s ha ih =>
-          have hstep : (fun p : UnifiedSpace H R =>
-              (insert a s).fold max 0 (fun j => f_r j p))
-              = fun p => max (f_r a p) (s.fold max 0 (fun j => f_r j p)) :=
-            funext fun _ => Finset.fold_insert ha
-          rw [hstep]
-          exact (hfm a).max ih
-      rw [show M_p = fun p => Finset.univ.fold max 0 (fun j => f_r j p) from funext hfold_eq]
-      exact hfold_m Finset.univ
-    exact ENNReal.measurable_ofReal.comp (measurable_const.mul
-      (((measurable_const.mul (measurable_const.sub hMm)).sub measurable_const).div_const _))
-  have hlim_pt : ∀ p, Tendsto (fun n => obs n p) atTop
-      (𝓝 (ENNReal.ofReal ((c.missed : ℝ) * ρ))) := by
-    intro p
-    have h1 := (tendsto_ofReal_mul_shift (c.missed : ℝ) ρ (-(ρ * M_p p + 1))).comp hT_top
-    refine h1.congr fun n => ?_
-    dsimp only [obs, Function.comp_apply]
-    congr 2
-    field_simp [(hT_pos n).ne']; ring
-  have hfatou : ENNReal.ofReal ((c.missed : ℝ) * ρ)
-      ≤ liminf (fun n => ∫⁻ p, obs n p ∂unifiedMeasure) atTop := by
-    calc ENNReal.ofReal ((c.missed : ℝ) * ρ)
-        = ∫⁻ _p : UnifiedSpace H R, ENNReal.ofReal ((c.missed : ℝ) * ρ) ∂unifiedMeasure := by
-          rw [lintegral_const, measure_univ, mul_one]
-      _ = ∫⁻ p, liminf (fun n => obs n p) atTop ∂unifiedMeasure := by
-          refine lintegral_congr fun p => (hlim_pt p).liminf_eq.symm
-      _ ≤ liminf (fun n => ∫⁻ p, obs n p ∂unifiedMeasure) atTop :=
-          lintegral_liminf_le hobs_meas
-  have hls := (CodedSolution.silence : CodedSolution H R Unit).limsup_lintegral_le_leastExpectedCost
-    (P := unifiedMeasure) (world := unifiedWorld dep) (lookahead := lookahead) (c := c)
-    hT_top ENNReal.ofReal_ne_top hobs_bdd hpath
-  rw [limsup_const, add_zero] at hls
-  have hgoal : (c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate) = (c.missed : ℝ) * ρ := by
-    simp only [ρ, mul_assoc]
-  rw [hgoal]
-  exact hfatou.trans ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans hls)
-
 /-- **`CodedSolution.silence` belongs to `UnifiedCompared` unconditionally** (for any `u : ℝ`,
 proving the comparison class of `UnifiedOptimalWithin` is non-empty with finite cost). -/
 theorem unified_silence_unifiedCompared [DecidableEq H] (dep : Deployment H R)
@@ -1217,6 +1100,37 @@ theorem unified_silence_unifiedCompared [DecidableEq H] (dep : Deployment H R)
       withinBudget := Eventually.of_forall fun p n i j t => by
         simp [(silence_states_inv (unifiedWorld dep p) lookahead n).2]
       carriesFrames := fun _ _ _ _ _ hm => by cases hm }
+
+/-- A sustained lower bound on expected silence charges. Fatou applies
+to the actual measured prefixes even when their rates do not converge. -/
+theorem unified_silence_liminf_ge [DecidableEq H] (dep : Deployment H R)
+    (lookahead : ℕ+) (c : Weights) (hR : 0 < R) :
+    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) ≤
+      liminf (fun t => (∫⁻ p, (unifiedWorld dep p).accruedCost
+        ((CodedSolution.silence : CodedSolution H R Unit).plays (unifiedWorld dep p) lookahead)
+        c t ∂unifiedMeasure) / ENNReal.ofReal t) atTop := by
+  have hm := (unified_silence_unifiedCompared dep lookahead c 0).measurableAccrued
+  have hf := lintegral_liminf_le (μ := unifiedMeasure) (u := atTop)
+    (fun t => (hm t).div_const (ENNReal.ofReal t))
+  simp only [div_eq_mul_inv, lintegral_mul_const _ (hm _)] at hf ⊢
+  refine le_trans ?_ hf
+  exact (show _ = ∫⁻ _ : UnifiedSpace H R, ENNReal.ofReal
+    ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) ∂unifiedMeasure by
+      rw [lintegral_const,measure_univ,mul_one]).le.trans (lintegral_mono fun p => by
+        simpa only [div_eq_mul_inv] using unified_silence_path_liminf_ge dep p lookahead c hR)
+
+/-- **Lower bound on `CodedSolution.silence.leastExpectedCost`** on `UnifiedWorld` (`0 < R`),
+holding simultaneously under both `expectedCost` and `avgExpectedCost`. -/
+theorem unified_silence_leastExpectedCost_ge [DecidableEq H] (dep : Deployment H R)
+    (lookahead : ℕ+) (c : Weights) (hR : 0 < R) :
+    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))
+      ≤ (CodedSolution.silence : CodedSolution H R Unit).leastExpectedCost unifiedMeasure
+          (unifiedWorld dep) lookahead c := by
+  refine le_min ?_ ((unified_silence_liminf_ge dep lookahead c hR).trans
+    (liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)))
+  have h := lintegral_mono (μ := unifiedMeasure) (fun p =>
+    unified_silence_cost_ge dep p lookahead c hR)
+  rwa [lintegral_const,measure_univ,mul_one] at h
 
 end SilenceCost
 

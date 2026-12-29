@@ -878,12 +878,13 @@ theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
 
 /-- A clip on the joint debit cannot cost more than the original
 clipped output debit plus the timing price. No independence is used. -/
-theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
+private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
+    (hx : TimingBound dep la c kn budget) :
     limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
-      probeTimingRate dep la c kn pairs +
+      budget +
         (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
           serviceExcessRate dep la c (kn := kn)) := by
-  obtain ⟨f, hm, hf, hr⟩ := probeTiming_bounds dep la c hk pairs hR
+  obtain ⟨f, hm, hf, hr⟩ := hx
   let rate (j : ℕ) (p : UnifiedSpace H R) := f j p / ENNReal.ofReal (j : ℝ)
   have he := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
     (fun p t => f t p) tendsto_natCast_atTop_atTop (obs := rate) (e := fun _ => 0)
@@ -906,10 +907,35 @@ theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
   exact le_min ((min_le_left ..).trans (le_add_left le_rfl)) ((min_le_right ..).trans
     (add_le_add (ENNReal.div_le_div_right hb _) le_rfl))
 
+theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
+    limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
+      probeTimingRate dep la c kn pairs +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          serviceExcessRate dep la c (kn := kn)) :=
+  settledDebit_of_timing dep la c L hk B (probeTiming_bounds dep la c hk pairs hR)
+
 /-- Remove the actual settled part of all three frame costs together
 with smooth roughness and excess service. The continuation can still
 change future crossings, the next speed across a gap, and the callback
 reserve. The cost of those choices remains in the reoptimized residual. -/
+private theorem excess_of_settled_rates {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
+    {timing service : ℝ≥0∞} (ht : TimingBound dep la c kn timing)
+    (hs : serviceExcessRate dep la c (kn := kn) ≤ service) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (timing +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          service))) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_settled dep la c l j hk true)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    ((settledDebit_of_timing dep la c l hk _ ht).trans
+      (add_le_add le_rfl (add_le_add le_rfl hs))))
+
 theorem excess_le_settled_prediction {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {a : Fin R → ℝ}
     (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
@@ -919,14 +945,23 @@ theorem excess_le_settled_prediction {M : Type} {τ : CodedSolution H R M}
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (probeTimingRate dep la c kn pairs +
         (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
-          Starts.forecastBudget dep la c hk a depth))) atTop := by
-  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
-    (Eventually.of_forall fun l => ?_))
-  refine (limsup_le_limsup (Eventually.of_forall fun j =>
-    decisionLosses_le_settled dep la c l j hk true)).trans ?_
-  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
-    ((settledDebit_limsup_le dep la c l hk _ hR pairs).trans (add_le_add le_rfl
-      (add_le_add le_rfl (Starts.service_prediction_bounds dep la c hk hR ha depth).2))))
+          Starts.forecastBudget dep la c hk a depth))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (probeTiming_bounds dep la c hk pairs hR)
+    (Starts.service_prediction_bounds dep la c hk hR ha depth).2
+
+/-- Price settled crossings at their first covering receiver estimates.
+The increments in betweenLoss telescope once per prefix. The remaining
+decisions retain sender actions and the reoptimized continuation. -/
+theorem excess_le_settled_readout {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (Readout.timingRate dep la c hk +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          Reserved.rate dep la c hk))) atTop :=
+  excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
+    (Reserved.serviceExcessRate_le dep la c hk)
 
 section Callback
 

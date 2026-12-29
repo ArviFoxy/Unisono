@@ -630,6 +630,12 @@ def Window.firstScoredBlock (w : Window) (cap : Timeline) : Nat := Id.run do
   while start+1 < cap.starts.size && cap.starts[start]! < w.warm do start := start+1
   return start
 
+/-- Local input to the guard on one callback. Stored only for auditing. -/
+private structure LatencyInput where
+  sp : Float × Float
+  ref : Option (Nat × Float × Float)
+  deriving Inhabited
+
 /-- Playback is stored by output index. Negative values denote silence.
 First-cover times are stored by source index, with NaN denoting no cover. -/
 structure SpeakerScore where
@@ -644,6 +650,8 @@ structure SpeakerScore where
   pendingRough : Bool := false
   coveredSeconds : Float := 0
   probeEnergy : Float := 0
+  delay : FloatArray := FloatArray.empty
+  uncertainty : FloatArray := FloatArray.empty
   resumeClock : Float := 0
   resumeLatency : Float := 0
   resumeLimit : Nat := 0
@@ -662,10 +670,13 @@ def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
   n < s.ground.size && s.ground[n]! != 0
 
 def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window)
-    (radii : FloatArray := FloatArray.empty) : SpeakerScore := Id.run do
+    (radii : FloatArray := FloatArray.empty)
+    (inputs : Array LatencyInput := #[]) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
   let mut coveredSeconds := 0.0
   let mut probeEnergy := 0.0
+  let mut delay := FloatArray.empty
+  let mut uncertainty := FloatArray.empty
   let mut rough := 0.0
   let mut muted := 0
   let mut muteRuns := 0
@@ -761,6 +772,17 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
       while first.size ≤ n do first := first.push (0/0)
       if first[n]!.isNaN then
         first := first.set! n (interpolate y z t u n)
+        if !inputs.isEmpty then
+          let b := (k+1)/out.block
+          let arg := inputs[b]!
+          let lat := match arg.ref with
+            | some (ref, stamp, _) => Readout.delay rate arg.sp ref stamp (k+1) z
+            | none => 0/0
+          while delay.size ≤ n do
+            delay := delay.push (0/0)
+            uncertainty := uncertainty.push (0/0)
+          delay := delay.set! n lat
+          uncertainty := uncertainty.set! n (Readout.uncertainty rate lat radii[b]!)
         -- Charge the same capture interval once as in World.accruedFrames.
         let start := cap.time n
         if w.inside start then
@@ -771,7 +793,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
               radii[k/out.block]! radii[(k+1)/out.block]!
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
-  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,clock,drop,capSum,carry,
+  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,
+    delay,uncertainty,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,prefixBreaks,ground,frameFrontier last⟩
 
 /-- Whole-frame check of the source advance inequality, including
@@ -815,6 +838,7 @@ structure Measured where
   coverage : Float
   pairSeconds : Float
   maxSeparation : Float
+  readout : Float × Float × Float
 
 /-- Undo the objective's R² normalization and divide by the duration
 of pairs actually playing the same source frames. Silence has no RMS. -/
@@ -832,6 +856,10 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut trk := 0.0
   let mut pairSeconds := 0.0
   let mut maxSeparation := 0.0
+  let mut spread := 0.0
+  let mut delay := 0.0
+  let mut tracking := 0.0
+  let audit := speakers.any fun s => 0 < s.delay.size
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
   for n in [:endFrame] do
     let t := cap.time n
@@ -840,7 +868,17 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     let times := speakers.map fun s =>
       if n < s.first.size && !s.first[n]!.isNaN then some s.first[n]! else none
     let duration := cap.time (n+1) - t
-    let (s,l,e) := frameCosts times t (target t) duration
+    let goal := target t
+    let (s,l,e) := frameCosts times t goal duration
+    if audit then
+      let samples := times.mapIdx fun i x =>
+        x.map fun _ => (speakers[i]!.delay[n]!, speakers[i]!.uncertainty[n]!)
+      let mid := Readout.center samples.toList
+      for x in samples do
+        let (ds,dl,de) := Readout.widths mid goal x
+        spread := spread + duration * square ds
+        delay := delay + duration * dl
+        tracking := tracking + duration * square de
     if speakers.size > 1 then
       let mut count := 0
       let mut first := 0.0
@@ -869,7 +907,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   return ⟨costs,mute,skip,avg (·.resumeClock),avg (·.resumeLatency),
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
-    avg (·.coveredSeconds), pairSeconds, maxSeparation⟩
+    avg (·.coveredSeconds), pairSeconds, maxSeparation,
+    spread/denom, delay/denom, tracking/denom⟩
 
 variable {H R : Nat}
 
@@ -4108,8 +4147,10 @@ set_option maxHeartbeats 400000 in
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (world : Sample H R) (w : Window) (traceLevels windows : Bool) (account : Bool := false)
-    (request : Option PriceRequest := none) (takeProposal : Bool := false) :
+    (request : Option PriceRequest := none) (takeProposal : Bool := false)
+    (replayTiming : Bool := false) :
     Except String (Trial × Array FloatArray) := do
+  let timingAudit := windows || replayTiming
   let mut visit : Option DecisionVisit := none
   let mut first : FirstReceipts := ∅
   let mut prices : SenderPrices R := ∅
@@ -4135,6 +4176,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut checked := Array.replicate R ({} : CallbackAudit)
   let mut bands := Vector.replicate H (none : Option (Float × Float))
   let mut radii := Array.replicate R FloatArray.empty
+  let mut latencyInputs : Array (Array LatencyInput) := Array.replicate R #[]
   let mut symbols : Std.HashMap (Nat × Nat) (List Nat) := ∅
   let mut held : Held := ∅
   let mut serial := 0
@@ -4200,7 +4242,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
     let clk := world.hosts[h].clk
     let now := clk.read t
-    if windows then
+    if timingAudit then
       bands := bands.set h (ProbeBand.update cfg.sender bands[h] ⟨now,obs⟩)
     let (issued,action) := stepHost cfg params h states[h] ⟨now,obs⟩
     let mut st := issued
@@ -4343,12 +4385,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let last := act.plays.getLast?.any (fun q => q.1 + 1 == (b+1)*bs)
       let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
         (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
-      if windows then
+      if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
         let width := ProbeBand.radius cfg params r b now orig sp bands[h]
         unless radii[r.val]!.size == b && width.isFinite && 0 ≤ width do
           throw "Invalid probe interval or callback order"
         radii := radii.modify r.val (·.push width)
+        latencyInputs := latencyInputs.modify r.val (·.push ⟨sp, rx.capRef⟩)
         -- Only this audit sees the true clocks. Neither the interval
         -- nor the controller observes an output time or a true offset.
         for (k,_) in act.plays do
@@ -4568,7 +4611,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     while ys.size < capacity && d.line.time ys.size < limit do
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
-    let score := scoreSpeaker cfg.rate world.cap.line d.line ys w radii[r.val]!
+    let score := scoreSpeaker cfg.rate world.cap.line d.line ys w radii[r.val]! latencyInputs[r.val]!
     if account then
       accounts := speakerAccount world.cap.line world.target d.line score w :: accounts
     outputs := outputs.push ys
@@ -4683,6 +4726,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     duringRise := duringRise + p.duringRise
     scores := scores.push score
   let result := scoreTrace world.cap.line world.target scores w offsets
+  let (spread, delay, tracking) := result.readout
+  unless spread.isFinite && delay.isFinite && tracking.isFinite do
+    throw "Covered frame without a finite receiver delay and clock interval"
   -- All unordered pairs, including unplayed ones. The prior moment
   -- integrates this exact quantity before selection by playback.
   let envelope := (frameCosts (offsets.map some) 0 0 1).1
@@ -6737,6 +6783,18 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   let missing := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩ (floats [1,1])
   check (close joined.probeEnergy expected && !close missing.probeEnergy expected)
     "price both endpoints across a callback boundary and ignore later covers"
+  let xs := floats [-1,-1,-1,0,1,-1,0,1]
+  let args : Array LatencyInput := #[⟨(0,1), none⟩, ⟨(2,1), some (1,1,0)⟩]
+  let w : Window := ⟨0,8,1⟩
+  let measured (width : Float) :=
+    let s := scoreSpeaker 1 line line xs w (floats [2,width]) args
+    (scoreTrace line (.constant 2) #[s,default] w #[0,0]).readout
+  let e : Float := Float.exp maxClockLogRateK
+  let u := e * (1 + (e-1)*5) + e
+  let (ds, dl, dt) := measured 1
+  check (close ds (u*u/8) && close dl ((5+u)/8) && close dt (square (3+u)/8) &&
+    !close dl (measured 2).2.1 && close (Readout.center [none,some (1,5),some (3,4)]) 2)
+    "use the first cover's right callback, ignore missing peers in the center and retain room normalization"
 
 private def testParitySlots (check : Bool → String → IO Unit)
     (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
@@ -7949,7 +8007,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
   let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false account
-    o.priceRequest takeProposal)
+    o.priceRequest takeProposal (o.windows && !takeProposal))
   for r in List.finRange R do
     unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before (w.stop+w.drain)) do
       throw (IO.userError s!"Frame replay changed playback at seed {o.seed+i}, speaker {r.val}")
@@ -7962,9 +8020,11 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   let accounts := trial.accounts.zipWith SpeakerAccount.replay extra.accounts
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
-    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation}
+    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
-  return ({trial with result, addedFrameCost, accounts, visit := extra.visit},replayed)
+  return ({trial with
+    result, addedFrameCost, accounts, visit := extra.visit,
+    probeMoment := extra.probeMoment},replayed)
 
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
@@ -9848,6 +9908,23 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"timing and smooth excluding sync {fmtF fixed 6} sync {fmtF sync 6} total {fmtF combined 6} " ++
         s!"silence lower {fmtF floor 6} margin {fmtF (floor-combined) 6} " ++
         "(window estimate of long-run expression, no certificate)")
+      let pool (f : Trial → Float) := (trials.map fun t => t.weight * f t).sum / o.runs.toFloat
+      let device := Readout.deviceSq cfg tkn
+      let spread := pool (·.result.readout.1)
+      let delay := pool (·.result.readout.2.1)
+      let track := pool (·.result.readout.2.2)
+      let (s,l,t) := Readout.charges weights device spread delay track
+      let smooth := weights.roughness * smoothRoughRate cfg params
+      let readoutService := pool reservedCharge
+      let total := s + l + t + smooth + readoutService
+      unless total.isFinite && 0 ≤ s && 0 ≤ l && 0 ≤ t do
+        throw (IO.userError "Invalid timing charge on the receiver estimates")
+      IO.println (s!"  receiver estimates ms, device RMS {fmtF (1000*Float.sqrt device) 9} " ++
+        s!"sync RMS {fmtF (1000*Float.sqrt spread) 9} delay {fmtF (1000*delay) 9} " ++
+        s!"tracking RMS {fmtF (1000*Float.sqrt track) 9} (includes probe uncertainty)")
+      IO.println (s!"  receiver estimate /s sync {fmtF s 9} latency {fmtF l 9} tracking {fmtF t 9} " ++
+        s!"smooth {fmtF smooth 9} service {fmtF readoutService 9} total {fmtF total 9} " ++
+        s!"margin {fmtF (floor-total) 9} (window estimate of long-run expression, no certificate)")
     for n in [0:params.fecParities+1] do
       let row (t : Trial) := t.physical.groups[n]?.getD {}
       let covered (t : Trial) := (row t).observed - (row t).parityShort - (row t).dataLate +

@@ -134,7 +134,7 @@ private theorem measurable_first {Ω : Type} [MeasurableSpace Ω]
 /-- The index selected for the read is random. On the measurable set
 of covered frames take the least covering sample, then read the two
 corresponding playback blocks. -/
-private theorem selected_measurable [Fintype H] (n : ℕ) :
+theorem selected_measurable [Fintype H] (n : ℕ) :
     Measurable fun ω => speakerOutDevErrFrame dep la c kn r ω n := by
   let _ : MeasurableSpace H := ⊤
   let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -322,7 +322,7 @@ section Charges
 
 /-- A measurable price for each frame, with a bound per second.
 The integration includes the random duration of the frame. -/
-private structure Charge (f : UnifiedSpace H R → ℕ → ℝ≥0∞) (x : ℝ) : Prop where
+structure Charge (f : UnifiedSpace H R → ℕ → ℝ≥0∞) (x : ℝ) : Prop where
   nonneg : 0 ≤ x
   meas : ∀ n, Measurable fun ω => f ω n
   bound : longRun (fun T => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames (f ω) T ∂unifiedMeasure)
@@ -338,7 +338,7 @@ private theorem measurable_fixed_frames {Ω : Type} [MeasurableSpace Ω]
   have h : Measurable (fun ω : Ω => (T, ω)) := measurable_const.prodMk measurable_id
   exact (measurable_accruedFrames_of_world hw (cost := bill) hm).comp h
 
-private theorem Charge.meas_acc (hf : Charge dep f x) (T : Time) :
+theorem Charge.meas_acc (hf : Charge dep f x) (T : Time) :
     Measurable fun ω => (unifiedWorld dep ω).accruedFrames (f ω) T :=
   measurable_fixed_frames (unifiedWorld_measurableWorld dep) hf.meas T
 
@@ -356,7 +356,8 @@ private theorem Charge.min (hf : Charge dep f x) (hg : Charge dep g y) :
     exact hf.mono hm (fun _ _ => min_le_left ..)
   rw [min_eq_right h]
   exact hg.mono hm (fun _ _ => min_le_right ..)
-private theorem Charge.const (hx : 0 ≤ x) :
+
+theorem Charge.const (hx : 0 ≤ x) :
     Charge dep (fun _ _ => ENNReal.ofReal x) x := by
   refine ⟨hx, fun _ => measurable_const, ?_⟩
   have he : (∫⁻ _ω : UnifiedSpace H R, ENNReal.ofReal x ∂unifiedMeasure) = ENNReal.ofReal x := by
@@ -364,7 +365,7 @@ private theorem Charge.const (hx : 0 ≤ x) :
   exact (longRun_accruedFrames_const_le dep (Z := fun _ => ENNReal.ofReal x)
     (by rw [he]; exact ENNReal.ofReal_ne_top)).trans_eq he
 
-private theorem Charge.add (hf : Charge dep f x) (hg : Charge dep g y) :
+theorem Charge.add (hf : Charge dep f x) (hg : Charge dep g y) :
     Charge dep (fun ω n => f ω n + g ω n) (x+y) := by
   refine ⟨add_nonneg hf.nonneg hg.nonneg, fun n => (hf.meas n).add (hg.meas n), ?_⟩
   have he (ω : UnifiedSpace H R) (T : Time) :
@@ -376,7 +377,7 @@ private theorem Charge.add (hf : Charge dep f x) (hg : Charge dep g y) :
   rw [ENNReal.ofReal_add hf.nonneg hg.nonneg]
   exact (longRun_add_le _ _).trans (add_le_add hf.bound hg.bound)
 
-private theorem Charge.scale (hf : Charge dep f x) (hy : 0 ≤ y) :
+theorem Charge.scale (hf : Charge dep f x) (hy : 0 ≤ y) :
     Charge dep (fun ω n => ENNReal.ofReal y * f ω n) (y*x) := by
   refine ⟨mul_nonneg hy hf.nonneg, fun n => measurable_const.mul (hf.meas n), ?_⟩
   rw [ENNReal.ofReal_mul hy]
@@ -393,7 +394,7 @@ private theorem Charge.scale (hf : Charge dep f x) (hy : 0 ≤ y) :
   · rw [mul_assoc]
   exact zero_le
 
-private theorem Charge.mean (hR : 0 < R)
+theorem Charge.mean (hR : 0 < R)
     {b : Fin R → UnifiedSpace H R → ℕ → ℝ≥0∞} {a : Fin R → ℝ}
     (hb : ∀ j, Charge dep (b j) (a j)) :
     Charge dep (fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, b j ω n) (speakerMean a) := by
@@ -415,13 +416,13 @@ private theorem Charge.mean (hR : 0 < R)
   rw [div_eq_inv_mul]
   exact h
 
-private theorem Charge.of_sq {u : UnifiedSpace H R → ℕ → ℝ}
+theorem Charge.of_sq {u : UnifiedSpace H R → ℕ → ℝ}
     (hf : FrameBound dep u x) (hm : ∀ n, Measurable fun ω => u ω n) :
     Charge dep (fun ω n => ENNReal.ofReal (u ω n ^ 2)) (x^2) :=
   ⟨sq_nonneg _, fun n => ((hm n).pow_const 2).ennreal_ofReal, hf.2⟩
 
 /-- A tangent to the square turns the RMS allowance into a mean allowance. -/
-private theorem Charge.of_rms {u : UnifiedSpace H R → ℕ → ℝ}
+theorem Charge.of_rms {u : UnifiedSpace H R → ℕ → ℝ}
     (hf : FrameBound dep u x) (hm : ∀ n, Measurable fun ω => u ω n) (hx : 0 < x) :
     Charge dep (fun ω n => ENNReal.ofReal (u ω n)) x := by
   have hi : 0 < (2*x)⁻¹ := by positivity
@@ -542,7 +543,7 @@ private theorem initial_bound : FrameBound dep (fun _ n => offset n) 0 := by
   have h := longRun_accruedFrames_le_of_tail_uniform dep
     (f := fun _ n => ENNReal.ofReal ((offset n)^2)) (fun _ => measurable_const)
     (C_cap := ENNReal.ofReal (fallback^2)) (q := 0) ENNReal.ofReal_ne_top
-    (fun _ n => by unfold initial; split <;> simp) startFrame
+    startFrame (fun _ n hn => by rw [initial, ite_eq_left hn])
     (fun n hn => by simp [initial, not_lt.mpr hn])
   simpa using h
 
@@ -614,14 +615,11 @@ private theorem centered_bound (x a : ℝ) (ha : 0 ≤ a) :
   refine ⟨mul_nonneg (Real.exp_pos _).le (Real.sqrt_nonneg _), ?_⟩
   refine (longRun_accruedFrames_le_of_tail_uniform dep
     (f := fun ω n => ENNReal.ofReal ((min a |x - (unifiedWorld dep ω).target n|)^2))
-    (C_cap := ENNReal.ofReal (a^2)) (q := ENNReal.ofReal (targetCenteredSq x))
-    ?_ ENNReal.ofReal_ne_top ?_ 0 ?_).trans ?_
+    (C_cap := 0) (q := ENNReal.ofReal (targetCenteredSq x))
+    ?_ ENNReal.zero_ne_top 0 (fun _ _ h => False.elim (Nat.not_lt_zero _ h)) ?_).trans ?_
   · intro n
     exact (measurable_const.min (measurable_const.sub
       ((unifiedWorld_measurableWorld dep).target n)).abs).pow_const 2 |>.ennreal_ofReal
-  · intro ω n
-    exact ENNReal.ofReal_le_ofReal
-      (pow_le_pow_left₀ (le_min ha (abs_nonneg _)) (min_le_left ..) 2)
   · intro n _
     rw [← targetCenteredSq_capture dep n x]
     refine lintegral_mono fun ω => ENNReal.ofReal_le_ofReal ?_
@@ -934,7 +932,7 @@ section ProbePrice
 open ProbeBand (rms rms_sq_eq rms_add)
 
 variable (kn) in
-private def deviceRead (n : ℕ) : ℝ :=
+def deviceRead (n : ℕ) : ℝ :=
   Real.exp maxClockLogRate *
     |capDevErrSup dep kn p n + speakerOutDevErrFrame dep la c kn r p n|
 
@@ -957,7 +955,7 @@ private theorem baseWidth_meas [Fintype H] (n : ℕ) :
     ((measurable_capDevErrSup dep kn n).add (selected_measurable dep la c r n)).abs))
 
 include hk in
-private theorem baseWidth_bound : FrameBound dep (initialWidth r) (chosen + readLimit r) := by
+theorem deviceRead_bound : FrameBound dep (reads r) (readLimit r) := by
   have cap : FrameBound dep (capDevErrSup dep kn) (Real.sqrt (fpCapDevL2Sq dep kn)) := by
     refine ⟨Real.sqrt_nonneg _, ?_⟩
     rw [Real.sq_sqrt (fpCapDevL2Sq_nonneg dep kn)]
@@ -968,10 +966,13 @@ private theorem baseWidth_bound : FrameBound dep (initialWidth r) (chosen + read
     rw [Real.sq_sqrt (fpOutDevL2Sq_nonneg dep hk r)]
     exact unifiedTightSolution_outDev_longRun_sq_le dep la c hk r
   have h := cap.add play (measurable_capDevErrSup dep kn)
-  have hdev : FrameBound dep (reads r) (readLimit r) := by
-    refine FrameBound.scale (f := fun ω n => |capDevErrSup dep kn ω n +
-      speakerOutDevErrFrame dep la c kn r ω n|) ?_ (Real.exp_pos _).le
-    exact ⟨h.1, by simp only [sq_abs]; exact h.2⟩
+  refine FrameBound.scale (f := fun ω n => |capDevErrSup dep kn ω n +
+    speakerOutDevErrFrame dep la c kn r ω n|) ?_ (Real.exp_pos _).le
+  exact ⟨h.1, by simp only [sq_abs]; exact h.2⟩
+
+include hk in
+private theorem baseWidth_bound : FrameBound dep (initialWidth r) (chosen + readLimit r) := by
+  have hdev := deviceRead_bound dep la c hk r
   have hc : FrameBound dep (fun _ _ => chosen) (chosen) :=
     FrameBound.static (add_nonneg (commandRadius_nonneg cfg tp (commandLimit_valid dep la c hk).1)
       (slack_pos dep la c hk).le) (by rw [lintegral_const, measure_univ, mul_one])
@@ -2207,8 +2208,10 @@ variable (kn) in
 def probeTimingRate : ℝ≥0∞ :=
   ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (probeFrames dep la c kn pairs)
 
-include hk in
-theorem probeTiming_bounds (hR : 0 < R) :
+variable (kn) in
+/-- A measurable prefix price for the three frame objectives, with its
+joint long-run rate under the full prior. -/
+def TimingBound (budget : ℝ≥0∞) : Prop :=
     ∃ billFn : Time → UnifiedSpace H R → ℝ≥0∞,
     (∀ T, Measurable (billFn T)) ∧
     (∀ (ω : UnifiedSpace H R) (T : Time),
@@ -2217,8 +2220,11 @@ theorem probeTiming_bounds (hR : 0 < R) :
       c.sync * w.accruedFrames (w.syncCost f) T +
         c.latency * w.accruedFrames (w.latencyCost f) T +
         c.tracking * w.accruedFrames (w.trackingCost f) T ≤ billFn T ω) ∧
-    longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤
-      probeTimingRate dep la c kn pairs := by
+    longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤ budget
+
+include hk in
+theorem probeTiming_bounds (hR : 0 < R) :
+    TimingBound dep la c kn (probeTimingRate dep la c kn pairs) := by
   have h : Charge dep (timingOnlyBill dep la c kn) (probeFrames dep la c kn pairs) :=
     timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR)
   have hm (T : Time) : Measurable (fun ω => targetSum dep ω T) :=

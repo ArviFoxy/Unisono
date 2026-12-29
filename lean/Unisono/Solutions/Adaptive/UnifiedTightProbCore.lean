@@ -126,14 +126,14 @@ theorem longRun_unifiedMeasure_le_of_cond_nat_bound
 set_option linter.concreteInstances false
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
 
-/-- **Tail-uniform `longRun` `accruedFrames` lemma (`longRun_accruedFrames_le_of_tail_uniform`):**
-any per-frame cost `f p n ≤ C_cap < ⊤` with uniform expectation `∫⁻ p, f p n ≤ q` for all `n ≥ N₀`
+/-- A finite cap is only needed on the startup frames. A uniform
+expectation bound `∫⁻ p, f p n ≤ q` for all `n ≥ N₀`
 has unconditional `longRun` accrued expectation `≤ q * ofReal (exp (2 * maxClockLogRate))`,
 eliminating all startup frames `n < N₀` automatically! -/
 theorem longRun_accruedFrames_le_of_tail_uniform [DecidableEq H] (dep : Deployment H R)
     {f : UnifiedSpace H R → ℕ → ℝ≥0∞} (hf_m : ∀ n, Measurable fun p => f p n)
-    {C_cap q : ℝ≥0∞} (hC : C_cap ≠ ⊤) (hcap : ∀ p n, f p n ≤ C_cap)
-    (N₀ : ℕ) (htail : ∀ n, N₀ ≤ n → ∫⁻ p, f p n ∂unifiedMeasure ≤ q) :
+    {C_cap q : ℝ≥0∞} (hC : C_cap ≠ ⊤) (N₀ : ℕ) (hcap : ∀ p n, n < N₀ → f p n ≤ C_cap)
+    (htail : ∀ n, N₀ ≤ n → ∫⁻ p, f p n ∂unifiedMeasure ≤ q) :
     longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames (f p) T ∂unifiedMeasure)
       ≤ q * ENNReal.ofReal (Real.exp (2 * maxClockLogRate)) := by
   by_cases hq_top : q = ⊤
@@ -207,7 +207,7 @@ theorem longRun_accruedFrames_le_of_tail_uniform [DecidableEq H] (dep : Deployme
       linarith
     split_ifs with hlt hsmall
     · rw [mul_comm]
-      exact mul_le_mul' (ENNReal.ofReal_le_ofReal hstep) (hcap p n)
+      exact mul_le_mul' (ENNReal.ofReal_le_ofReal hstep) (hcap p n hsmall)
     · rw [mul_comm]
       gcongr
     · exact zero_le

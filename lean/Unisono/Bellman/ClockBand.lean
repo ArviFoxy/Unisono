@@ -440,26 +440,28 @@ variable [Fintype H]
 There is no test for actual device success in the readout. -/
 def atSlot (k : ℕ) : ℝ := fromView dep la c kn (requestView dep la c hk r k p)
 
-theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
-    atSlot dep la c hk p r a.k = endpoint dep la c p r a := by
-  let b := a.b
-  have he := Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
-  have hm : requestStep dep la c hk p r a.b = a.m :=
-    asked_step_eq (S) (W) la he.1 he.2 a.next a.requested
-  have hb : ((W).speaker r).blockOf a.k = a.b :=
-    le_antisymm (block_le (((W).speaker r).mem_blockOf a.k) a.inBlock le_rfl)
-      (block_le a.inBlock (((W).speaker r).mem_blockOf a.k) le_rfl)
-  have hv : requestView dep la c hk r a.k p =
+theorem requestView_eq {n : ℕ} (a : Endpoint n) :
+    requestView dep la c hk r a.k p =
       ((S).states (W) la a.m).views (dep.host r) ++
         [⟨((W).clock (dep.host r)).read (((W).speaker r).asked a.b),
           .asked r (((W).speaker r).block a.b) (((W).speaker r).reported a.b)⟩] := by
-    unfold requestView
-    dsimp only
-    rw [hb, hm, asked_step_views (S) (W) la a.requested]
-    exact Function.update_self ..
+  obtain ⟨hs,he⟩ := Classical.choose_spec
+    (unifiedTightSolution_exists_asked_step dep la c hk p la r a.b)
+  have hm : requestStep dep la c hk p r a.b = a.m :=
+    asked_step_eq (S) (W) la hs he a.next a.requested
+  have hb : ((W).speaker r).blockOf a.k = a.b :=
+    le_antisymm (block_le (((W).speaker r).mem_blockOf a.k) a.inBlock le_rfl)
+      (block_le a.inBlock (((W).speaker r).mem_blockOf a.k) le_rfl)
+  unfold requestView
+  dsimp only
+  rw [hb, hm, asked_step_views (S) (W) la a.requested]
+  exact Function.update_self ..
+
+theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
+    atSlot dep la c hk p r a.k = endpoint dep la c p r a := by
   have hcnt := ((tightSyncInv_run dep la c hk p la a.m).outRing_good r).1.trans a.next
   unfold atSlot
-  rw [hv, fromView, List.getLast?_concat, List.dropLast_concat]
+  rw [requestView_eq dep la c hk p r a, fromView, List.getLast?_concat, List.dropLast_concat]
   unfold endpoint
   rw [← hcnt]
   rfl

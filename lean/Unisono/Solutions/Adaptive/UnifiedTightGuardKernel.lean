@@ -78,8 +78,7 @@ def stepAskedGuard (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H) (st : A
   let maxLatGuard := sAdd p.knobs.maxLat p.knobs.lqrClampDur
   let syncedOut := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) invRate))
   candPlayableK p.lookahead st.held x &&
-  let capTimeX := sAdd refRead (sMul (sSub x (AlgScalar.ofNat ref)) invRate)
-  let latX := sSub syncedOut capTimeX
+  let latX := positionDelay syncedOut (AlgScalar.ofNat ref) refRead invRate x
   let lvlX := if AlgScalar.lt x swF then lvlOld else lvlNew
   AlgScalar.le s0 latX && AlgScalar.le latX maxLatGuard
     && AlgScalar.le (AlgScalar.abs (sSub latX lvlX)) (sMul p.knobs.lqrGateFrac p.syncErrGate)

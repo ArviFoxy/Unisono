@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Timing
+public import Unisono.Bellman.Readout
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 import Unisono.Solutions.Adaptive.LongRunBounds
 import Unisono.Solutions.Adaptive.MeasurableOutputCost
@@ -685,9 +685,17 @@ def probeBill (pairs : ℕ) : ℝ≥0∞ :=
   probeTimingRate dep la c kn pairs + c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
     longRun (servicePayment dep la c hk)
 
-theorem payment_rate_le (pairs : ℕ) (hR : 0 < R) :
-    longRun (payment dep la c hk) ≤ probeBill dep la c hk pairs := by
-  obtain ⟨f,hm,ht,hf⟩ := probeTiming_bounds dep la c hk pairs hR
+/-- Price the three frame objectives at the receiver's request histories.
+All six weights enter both this charge and the decisions it evaluates. -/
+def readoutBill : ℝ≥0∞ :=
+  Readout.timingRate dep la c hk + c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+    longRun (servicePayment dep la c hk)
+
+private theorem payment_of_timing {x : ℝ≥0∞} (hx : TimingBound dep la c kn x) :
+    longRun (payment dep la c hk) ≤
+      x + c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        longRun (servicePayment dep la c hk) := by
+  obtain ⟨f,hm,ht,hf⟩ := hx
   have hzero : longRun (fun _ => fee) ≤ 0 := by
     simpa only [zero_mul,zero_add,ENNReal.ofReal_zero] using
       (longRun_ofReal_linear_add_const_le 0 (J / 3))
@@ -701,14 +709,52 @@ theorem payment_rate_le (pairs : ℕ) (hR : 0 < R) :
   exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
     (payment_le dep la c hk t (f t) (hm t) (fun p => ht p t)) _)
 
+theorem payment_rate_le (pairs : ℕ) (hR : 0 < R) :
+    longRun (payment dep la c hk) ≤ probeBill dep la c hk pairs :=
+  payment_of_timing dep la c hk (probeTiming_bounds dep la c hk pairs hR)
+
+theorem payment_rate_le_readout (hR : 0 < R) :
+    longRun (payment dep la c hk) ≤ readoutBill dep la c hk :=
+  payment_of_timing dep la c hk (Readout.timing_bounds dep la c hk hR)
+
+private theorem controller_le_payment :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ longRun (payment dep la c hk) := by
+  refine (controller_le_jointRate dep la c hk).trans ?_
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (tsub_le_iff_right.mpr (payment_bounds dep la c hk t).1) _)
+
 /-- A networked upper bound for all six prices. The sign of the
 difference from silence is an open expectation problem. -/
 theorem controller_le_probeBill (pairs : ℕ) (hR : 0 < R) :
-    (S).avgExpectedCost unifiedMeasure (W) la c ≤ probeBill dep la c hk pairs := by
-  refine (controller_le_jointRate dep la c hk).trans (le_trans ?_
-    (payment_rate_le dep la c hk pairs hR))
-  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-    (tsub_le_iff_right.mpr (payment_bounds dep la c hk t).1) _)
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ probeBill dep la c hk pairs :=
+  (controller_le_payment dep la c hk).trans (payment_rate_le dep la c hk pairs hR)
+
+theorem controller_le_readoutBill (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ readoutBill dep la c hk :=
+  (controller_le_payment dep la c hk).trans (payment_rate_le_readout dep la c hk hR)
+
+/-- A lower bound on sustained net playback credit. It is informative
+only if the *prior* price is strictly less than the silence floor.
+The two prefix rates need not have a common limiting subsequence. -/
+theorem readout_savings_le (hR : 0 < R) :
+    ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate)) -
+      readoutBill dep la c hk ≤ savingsMargin dep la c hk := by
+  let u (t : Time) := payment dep la c hk t / ENNReal.ofReal t
+  let v (t : Time) := (silencePrefix dep la c t - payment dep la c hk t) / ENNReal.ofReal t
+  refine tsub_le_iff_left.mpr ((unified_silence_liminf_ge dep la c hR).trans ?_)
+  obtain ⟨t,ht,h⟩ := exists_seq_tendsto_liminf (u := v) (f := atTop)
+  have hsum : liminf (u + v) atTop ≤ limsup u atTop + liminf v atTop :=
+    (h.liminf_le_liminf_comp (u := u + v)).trans
+      ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans
+        ((limsup_add_le_of_nat (u ∘ t) (v ∘ t)).trans
+          (add_le_add h.limsup_comp_le_limsup ht.limsup_eq.le)))
+  refine le_trans ?_ (hsum.trans
+    (add_le_add (payment_rate_le_readout dep la c hk hR) (margin_le dep la c hk)))
+  refine liminf_le_liminf (Eventually.of_forall fun t => ?_)
+  change silencePrefix dep la c t / ENNReal.ofReal t ≤ u t + v t
+  unfold u v
+  rw [← ENNReal.add_div]
+  exact ENNReal.div_le_div_right le_add_tsub _
 
 /-- Subtract the clipped Bellman floor at any threshold. The floor
 is positive for a nonempty room with positive miss price by rootLimit_pos.
@@ -718,6 +764,15 @@ theorem excess_le_probeBill (pairs : ℕ) (L : ℝ≥0) (hR : 0 < R)
     (S).avgExpectedCost unifiedMeasure (W) la c - τ.leastExpectedCost unifiedMeasure (W) la c ≤
       probeBill dep la c hk pairs - rootLimit dep la c kn.speedBound L :=
   tsub_le_tsub (controller_le_probeBill dep la c hk pairs hR)
+    (rootLimit_le_leastExpectedCost dep la c kn.speedBound L hτ)
+
+/-- Direct comparison, independent of the remaining Bellman decisions.
+Both the readout moments and service still require numerical bounds. -/
+theorem excess_le_readoutBill (L : ℝ≥0) (hR : 0 < R)
+    {M : Type} {τ : CodedSolution H R M} (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c - τ.leastExpectedCost unifiedMeasure (W) la c ≤
+      readoutBill dep la c hk - rootLimit dep la c kn.speedBound L :=
+  tsub_le_tsub (controller_le_readoutBill dep la c hk hR)
     (rootLimit_le_leastExpectedCost dep la c kn.speedBound L hτ)
 
 end Comparison

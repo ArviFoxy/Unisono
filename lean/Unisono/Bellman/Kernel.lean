@@ -1228,6 +1228,53 @@ def sync (fixed moment : K) : K :=
 
 end ProbeBand
 
+namespace Readout
+
+/-- The latency tested by stepAskedGuard at the rendered position x.
+Both timestamps and the affine correction are local to this request. -/
+@[inline] def delay (rate : K) (sp : K × K) (ref : Nat) (stamp : K) (k : Nat) (x : K) : K :=
+  let inv := sDiv s1 rate
+  let out := sAdd sp.1 (sMul sp.2 (sMul (AlgScalar.ofNat k) inv))
+  positionDelay out (AlgScalar.ofNat ref) stamp inv x
+
+/-- Convert the probe interval and the sender's rate uncertainty to
+seconds. The final sample covers the interpolation to the right endpoint.
+Device timestamp errors have a separate mean-square allowance. -/
+@[inline] def uncertainty (rate z width : K) : K :=
+  let e := sExp maxClockLogRateK
+  sAdd (sMul e (sAdd width (sMul (sSub e s1) (AlgScalar.abs z)))) (sDiv e rate)
+
+/-- Reference for auditing simultaneous playback. The controller
+never observes the other receivers' estimates. -/
+def center (xs : List (Option (K × K))) : K :=
+  let total := xs.foldl (fun (a : K × Nat) x => match x with
+    | none => a
+    | some (z, _) => (sAdd a.1 z, a.2 + 1)) (s0, 0)
+  sDiv total.1 (AlgScalar.ofNat (max 1 total.2))
+
+/-- Three timing allowances before the device error. A frame
+that was never covered earns no timing charge. -/
+@[inline] def widths (mid target : K) : Option (K × K) → K × K × K
+  | none => (s0, s0, s0)
+  | some (z, u) =>
+    (sAdd (AlgScalar.abs (sSub z mid)) u, sAdd (sMax s0 z) u,
+      sAdd (AlgScalar.abs (sSub z target)) u)
+
+/-- Combined capture and playback timestamp allowance in seconds. -/
+def deviceSq (cfg : AlgConfig H R K) (kn : TightKnobs K) : K :=
+  speakerMean fun r =>
+    square (sMul (sExp maxClockLogRateK) (sAdd (AlgScalar.sqrt (captureFrameSq cfg kn))
+      (AlgScalar.sqrt (playbackFrameSq cfg kn r))))
+
+/-- First moment for latency, second moments for the two quadratic costs.
+Pool over the prior and elapsed time before applying this function. -/
+def charges (c : EvalWeights K) (device sync latency tracking : K) : K × K × K :=
+  (sMul c.sync (ProbeBand.sync device sync),
+    sMul c.latency (sAdd (AlgScalar.sqrt device) latency),
+    sMul c.tracking (ProbeBand.sync device tracking))
+
+end Readout
+
 /-- Charge only the excess of a break over a slot's existing allowance.
 Each receiver uses its own block size, lead and analysis split. -/
 def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
