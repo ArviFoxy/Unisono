@@ -292,6 +292,15 @@ counts issued play commands and silent slots up to the same physical
 time. Proving savings requires a lower bound on the long-run value
 of issued play commands under the full prior that exceeds the fixed cost.
 
+`Bellman uncovered frames` uses the fact that a speaker incurs no timing
+cost on a source frame it never plays. The [combined bound](docs/theorems.md#sharing-the-timing-allowance)
+uses that fact to reduce the allowance for misses and extra skips.
+The `shared timing and misses` row shows how much credit remains per
+issued play and the play rate sufficient to beat silence. A result of
+`none` means this comparison cannot certify savings at those settings.
+The calculation changes the bound only. The score still charges for
+missed samples regardless of how they are grouped into gaps.
+
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
 steps contribute zero in exact arithmetic. A late callback can erase

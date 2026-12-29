@@ -1130,6 +1130,22 @@ def missedRate : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, serviceCost c (W p) (F p) t ∂unifiedMeasure
 
 include hk in
+/-- Combine any measurable frame allowance with the receiver's
+physical speed changes and a separate charge for service. -/
+theorem bill_add_le {a : ℝ≥0∞} {f : Time → UnifiedSpace H R → ℝ≥0∞}
+    (hm : ∀ t, Measurable (f t)) (hr : longRun (fun t => ∫⁻ p, f t p ∂unifiedMeasure) ≤ a)
+    (charge : Time → UnifiedSpace H R → ℝ≥0∞) :
+    longRun (fun t => ∫⁻ p, f t p +
+      (c.roughness * (W p).accruedOutputs ((W p).roughnessCost (F p)) t + charge t p)
+        ∂unifiedMeasure) ≤
+      a + (c.roughness * ENNReal.ofReal A + longRun fun t => ∫⁻ p, charge t p ∂unifiedMeasure) := by
+  simp only [lintegral_add_left (hm _),lintegral_add_left (measurable_rough dep la c (kn := kn) _),
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  exact (longRun_add_le _ _).trans (add_le_add hr ((longRun_add_le _ _).trans
+    (add_le_add ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+      (mul_le_mul_right (longRun_roughness_le dep la c hk) _)) le_rfl)))
+
+include hk in
 /-- Use the same four physical rates for both absolute cost and
 savings. Absolute cost adds all misses. Savings already credits
 played outputs against silence, so it adds only the extra skips. -/
@@ -1150,12 +1166,7 @@ theorem physical_add_le {a : ℝ≥0∞} (ht : TimingBound dep la c kn a)
       ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
     rw [add_assoc]
     exact add_le_add (hf p t) le_rfl
-  unfold rough
-  simp only [lintegral_add_left (hm _),lintegral_add_left (measurable_rough dep la c (kn := kn) _),
-    lintegral_const_mul' _ _ ENNReal.coe_ne_top]
-  exact (longRun_add_le _ _).trans (add_le_add hr ((longRun_add_le _ _).trans
-    (add_le_add ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
-      (mul_le_mul_right (longRun_roughness_le dep la c hk) _)) le_rfl)))
+  exact bill_add_le dep la c hk hm hr charge
 
 include hk in
 /-- Apply the all-step speed bound once, leaving the true miss bill
@@ -1192,24 +1203,23 @@ theorem controller_le_upper (pairs : ℕ) (hR : 0 < R) :
 local notation "C" => EvalWeights.ofWeights c
 
 variable (kn) in
-/-- The evaluator takes the least of three analytic bounds on the
-same controller. Each allows a fully silent output. -/
-def evaluated (pairs : ℕ) (x : ℝ) : ℝ≥0∞ :=
+/-- Three separate analytic bounds on the same controller. Each allows a fully silent output. -/
+def separateUpper (pairs : ℕ) (x : ℝ) : ℝ≥0∞ :=
   min (ENNReal.ofReal (min (coarseRate dep.rate u (frameDrain cfg tp) C x)
     (timingRate cfg tp C Real.pi pairs))) (upper dep la c kn pairs)
 
 include hk in
-theorem controller_le_evaluated (pairs : ℕ) (hR : 0 < R) {x : ℝ} (hx : 0 < x) :
-    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ evaluated dep la c kn pairs x := by
-  rw [evaluated,ENNReal.ofReal_min]
+theorem controller_le_separateUpper (pairs : ℕ) (hR : 0 < R) {x : ℝ} (hx : 0 < x) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤ separateUpper dep la c kn pairs x := by
+  rw [separateUpper,ENNReal.ofReal_min]
   exact le_min (le_min (controller_le_coarseRate dep la c hk hx)
     (controller_le_timingRate dep la c hk pairs hR)) (controller_le_upper dep la c hk pairs hR)
 
 include hk in
-theorem scaled_silence_le_evaluated (pairs : ℕ) (hR : 0 < R) (x : ℝ) :
+theorem scaled_silence_le_separateUpper (pairs : ℕ) (hR : 0 < R) (x : ℝ) :
     (1 + ENNReal.ofReal J) *
       (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
-        (unifiedWorld dep) la c ≤ evaluated dep la c kn pairs x := by
+        (unifiedWorld dep) la c ≤ separateUpper dep la c kn pairs x := by
   have hj : ENNReal.ofReal J ≤ 1 := ENNReal.ofReal_le_one.mpr (min_le_left ..)
   have hf : 1 + ENNReal.ofReal J ≤ 2 := by rw [one_add_one_eq_two.symm]; gcongr
   refine le_min ((mul_le_mul_left hf _).trans (twice_silence_le_upper dep la c hk pairs hR x))
@@ -1218,19 +1228,6 @@ theorem scaled_silence_le_evaluated (pairs : ℕ) (hR : 0 < R) (x : ℝ) :
   rw [mul_assoc,ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal] at h
   rw [add_mul,one_mul,jumpRate,mul_left_comm (c.missed : ℝ≥0∞) (ENNReal.ofReal J)]
   exact add_le_add h (mul_le_mul_right h _)
-
-include hk in
-/-- Bound the full Bellman loss at every clipping level. The floor
-comes from the network and the devices and is subtracted only once. -/
-theorem allLosses_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) {x z : ℝ} (hx : 0 < x)
-    (hz : z ∈ Set.Icc (0 : ℝ) (captureCap u C)) :
-    limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
-      evaluated dep la c kn pairs x - deviceFloor dep la c u z pairs := by
-  have h := (deviceFloor_add_allLosses_le dep la c hk clip hR hz pairs).trans
-    (controller_le_evaluated dep la c hk pairs hR hx)
-  exact ENNReal.le_sub_of_add_le_left
-    (ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-      (((le_add_right le_rfl).trans h).trans (min_le_left ..))) h
 
 end Average
 

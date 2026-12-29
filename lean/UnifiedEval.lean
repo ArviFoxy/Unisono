@@ -4720,6 +4720,13 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
 private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (old : List (Fin 2 × Float)) (full : Fin 2 → Float) : IO Float := do
+  let a := splitUnplayed (0.25 : Float) 0.5 1.25
+  let b := splitUnplayed (0.25 : Float) 1 1.25
+  check (close a.1 0.8 && close a.2 0.45 && close b.1 0.25 && close b.2 1 &&
+      splitUnplayed (0.25 : Float) 0.5 0 == (0,0) &&
+      splitUnplayed (0 : Float) 0 2 == (1,1) &&
+      unplayedShares cfg p {p.weights with missed := 0} == (0,0))
+    "uncovered timing cannot pay twice for the same sample, and the higher rate has priority"
   let kn := p.knobs
   let stopped := {p with knobs := {kn with speedBound := 0}}
   let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
@@ -8298,13 +8305,19 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let carried := c.roughness * carriedRoughRate cfg p
   let jump := full * jumpShare p
   let carriedUpper := targetTail + (sync + latency + tracking) + (carried + (full + jump))
-  let upper := if usable then min (min replay timed) carriedUpper else replay
+  let (q,b) := unplayedShares cfg p c
+  let retained := max 0 (1 - (1+u)*q)
+  let refund := q * c.missed * (rate / Float.exp maxClockLogRateK)
+  let net := targetTail + (sync + latency + tracking) + (carried + (1-b)*jump)
+  let shared := full + max 0 (net - refund)
+  let previous := min (min replay timed) carriedUpper
+  let upper := if usable then min previous shared else replay
   if usable then
     unless 0 ≤ carried && carried.isFinite && carriedUpper.isFinite && full ≤ carriedUpper && 0 ≤ jump && jump ≤ full do
       throw (IO.userError s!"Invalid carried pace allowance for {label}")
     IO.println (s!"{label} Bellman carried pace /s roughness {fmtF carried 9} " ++
       s!"misses {fmtF (full+jump) 6} timing {fmtF (targetTail+sync+latency+tracking) 6} " ++
-      s!"upper {fmtF carriedUpper 6} saved {fmtF (min replay timed - upper) 6}")
+      s!"upper {fmtF carriedUpper 6} saved {fmtF (min replay timed - previous) 6}")
     IO.println (s!"{label} Bellman forward jumps reserve {fmtF p.playout.jumpCap 3} frames, " ++
       s!"refill {fmtF p.playout.jumpRefill 9} frames/slot, extra skips ≤ {fmtF (jumpShare p * rate * Float.exp maxClockLogRateK) 6} /s, weighted {fmtF jump 6} /s")
     let skipRate := restartSkipRate rate u c.missed
@@ -8321,6 +8334,18 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"miss, skip and roughness bound per mute {fmtF price 9} " ++
       s!"sufficient mute rate {room} (actual prior rate open)")
     let (erased, closure) := serviceLimits cfg c
+    unless 0 ≤ q && 0 ≤ b && b ≤ 1 && (1+u)*q ≤ 1+1e-12 &&
+        q+b ≤ unplayedRoom cfg p c + 1e-12 && net.isFinite && shared.isFinite &&
+        full ≤ shared && shared ≤ carriedUpper + 1e-12 * (1+carriedUpper) do
+      throw (IO.userError s!"Invalid shared timing and miss allowances for {label}")
+    let fixedShared := net + retained*closure - refund
+    let needs := if retained*c.missed > 0 && fixedShared < retained*full then
+        s!"> {fmtF (fixedShared / (retained*c.missed)) 6} slots/s" else "none"
+    IO.println (s!"{label} Bellman uncovered frames shares {fmtF q 9} {fmtF b 9} " ++
+      s!"timing refund /s {fmtF refund 6} skip refund /s {fmtF (b*jump) 6} " ++
+      s!"upper {fmtF shared 6} saved {fmtF (previous-upper) 6}")
+    IO.println (s!"{label} shared timing and misses /s fixed {fmtF fixedShared 6} " ++
+      s!"per issued play {fmtF (retained*c.missed) 9} sufficient issued rate {needs} (prior rate open)")
     let extra := forecastExtra rate u c
     -- Use the actual regulator's pace bound across gaps. The skip
     -- allowance has its own mute slope, independent of roughness.

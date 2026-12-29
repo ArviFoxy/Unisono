@@ -797,6 +797,31 @@ def trackingFloor (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights
 def timingBase (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=
   timingAtRadius cfg p c r (trackingFloor cfg p c r)
 
+/-- Split the allowance on each uncovered frame, in units of a miss.
+The first share pays for crossings at speed 1+u. The second absorbs
+actual skipped frames. Spend on the larger rate reduction first. -/
+def splitUnplayed (u jumps room : K) : K × K :=
+  let cap := sDiv s1 (sAdd s1 u)
+  if AlgScalar.le jumps (slotDiscount s1) then
+    let q := sMin cap room
+    (q, sMin s1 (sSub room q))
+  else
+    let b := sMin s1 room
+    (sMin cap (sSub room b), b)
+
+/-- Minimum unused timing price across speakers. Two miss prices
+already cover both shares, even at zero speed deviation. -/
+def unplayedRoom (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K :=
+  let full := playbackRateCap c.missed cfg.rate
+  if AlgScalar.lt s0 full then
+    let least := (List.finRange R).foldr (fun i x => sMin (timingBase cfg p c i) x)
+      (sAdd full full)
+    sDiv (sMax s0 least) full
+  else s0
+
+def unplayedShares (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) : K × K :=
+  splitUnplayed p.knobs.speedBound (jumpShare p) (unplayedRoom cfg p c)
+
 /-- A skipped source frame has no timing cost at the skipping speaker.
 Only pay the positive shortfall in that speaker's timing allowance. -/
 def skipRemainder (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K) (r : Fin R) : K :=

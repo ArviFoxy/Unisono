@@ -770,6 +770,97 @@ private theorem old_frames_le (T : Time) {N : ℕ}
     exact ⟨ha.2.1,by linarith only [ha.2.2,hk.speedBound_lt_one]⟩)
   exact_mod_cast hc
 
+/-! Count covered frames against the plays that can actually cross them.
+Only the last pair can use an output beyond the physical cutoff. -/
+
+private def endpointCredit (x y : Option ℝ) : ℝ :=
+  match x, y with
+  | some t, some _ => 1 - ((⌈t⌉₊ : ℝ) - t)
+  | _, _ => 0
+
+omit pop in
+private theorem endpointCredit_bounds (x y : Option ℝ) (hx : ∀ t, x = some t → 0 ≤ t) :
+    0 ≤ endpointCredit x y ∧ endpointCredit x y ≤ if x.isSome then 1 else 0 := by
+  cases x with
+  | none => exact ⟨le_rfl,le_rfl⟩
+  | some t =>
+    cases y with
+    | none => exact ⟨le_rfl,zero_le_one⟩
+    | some =>
+      change 0 ≤ 1 - ((⌈t⌉₊ : ℝ) - t) ∧ 1 - ((⌈t⌉₊ : ℝ) - t) ≤ 1
+      exact ⟨sub_nonneg.mpr (sub_le_iff_le_add'.mpr (Nat.ceil_lt_add_one (hx t rfl)).le),
+        sub_le_self _ (sub_nonneg.mpr (Nat.le_ceil _))⟩
+
+include hk in
+private theorem crossing_play (k : ℕ) :
+    ((assigned (F r k) (F r (k+1)) (F r (k+2)).isSome).card : ℝ) +
+        endpointCredit (F r (k+1)) (F r (k+2)) ≤
+      (1+kn.speedBound) * (if (F r (k+1)).isSome then 1 else 0) +
+        endpointCredit (F r k) (F r (k+1)) := by
+  have hu := hk.speedBound_nonneg
+  cases hx : F r k with
+  | none =>
+    have h := (endpointCredit_bounds (F r (k+1)) (F r (k+2))
+      (fun _ hy => (S).nonneg_of_plays (W) la hy)).2
+    simp only [assigned,card_empty,Nat.cast_zero,zero_add,endpointCredit,add_zero] at *
+    exact h.trans (le_mul_of_one_le_left (by split <;> norm_num) (le_add_of_nonneg_right hu))
+  | some x =>
+    cases hy : F r (k+1) with
+    | none => simp [assigned,endpointCredit]
+    | some y =>
+      obtain ⟨hn,hxy,hs⟩ := adjacent dep la c hk p r hx hy
+      have h := (count_step hn hxy hs hk.speedBound_lt_one (F r (k+2)).isSome).2
+      cases hz : F r (k+2) <;>
+        simp only [hz,endpointCredit,Option.isSome_some,Option.isSome_none,Bool.false_eq_true,
+          ite_false,ite_true,mul_one] at h ⊢ <;> linarith only [h]
+
+include hk in
+private theorem crossings_le_plays (K : ℕ) :
+    (crossings (F r) K : ℝ) ≤
+      (1+kn.speedBound) * ((∑ k ∈ range K, if (F r k).isSome then (1:ℝ) else 0) + 1) := by
+  let active := fun k => if (F r k).isSome then (1:ℝ) else 0
+  let v := 1+kn.speedBound
+  have hv : 1 ≤ v := le_add_of_nonneg_right hk.speedBound_nonneg
+  have he (k) := endpointCredit_bounds (F r k) (F r (k+1))
+    (fun _ hy => (S).nonneg_of_plays (W) la hy)
+  have aux (n : ℕ) : (crossings (F r) n : ℝ) + endpointCredit (F r n) (F r (n+1)) ≤
+      v * (∑ k ∈ range n, active k) + v * active n := by
+    induction n with
+    | zero =>
+      simp only [crossings,range_zero,sum_empty,Nat.cast_zero,mul_zero,zero_add]
+      exact (he 0).2.trans (le_mul_of_one_le_left (by split <;> norm_num) hv)
+    | succ n ih =>
+      unfold crossings at ih ⊢
+      rw [sum_range_succ,Nat.cast_add,sum_range_succ,mul_add]
+      have h := crossing_play dep la c hk p r n
+      unfold v active at ih ⊢
+      linarith only [ih,h]
+  refine (le_add_of_nonneg_right (he K).1).trans ((aux K).trans ?_)
+  rw [← mul_add]
+  exact mul_le_mul_of_nonneg_left (add_le_add le_rfl
+    (show active K ≤ 1 by unfold active; split <;> norm_num)) (zero_le_one.trans hv)
+
+include hk in
+/-- Two simultaneous lower bounds on the number of source frames never
+covered. A silent slot need not itself correspond to an unplayed frame.
+Use the total possible progress of actual plays, including restarts. -/
+theorem unplayed_bounds (T : Time) {N : ℕ}
+    (hn : ∀ n, (W).source.capture n < T → n < N) :
+    let K := speakerSampleCount dep p r T
+    let played := ∑ k ∈ range K, if (F r k).isSome then (1:ℝ) else 0
+    let missing := (neverPlayed (F r) N : ℝ)
+    slow * (T - drain) ≤ missing + (1+kn.speedBound)*(played+1) ∧
+      Gap.skips K (F r) ≤ missing := by
+  refine ⟨(old_frames_le dep la c hk p r T hn).trans
+    (add_le_add le_rfl (crossings_le_plays dep la c hk p r _)), ?_⟩
+  refine le_trans ?_ (cursor_le dep la c (kn := kn) p r T hn)
+  generalize speakerSampleCount dep p r T = n
+  induction n with
+  | zero => simp only [Gap.skips,range_zero,sum_empty]; exact Nat.cast_nonneg _
+  | succ n ih =>
+    rw [Gap.skips,sum_range_succ,add_comm]
+    exact (add_le_add le_rfl ih).trans (skipped_step dep la c hk p r n)
+
 omit pop in
 private theorem early_intersection {b e u δ q p a : ℝ}
     (hu : 0 ≤ u) (hd : δ ∈ Set.Icc (0 : ℝ) 1) (hr : 3*δ < 2+u)

@@ -297,7 +297,7 @@ def margin : ℝ≥0∞ :=
   liminf (fun t => (expected dep la c hk false t - debitMean dep la c (kn := kn) t) /
     ENNReal.ofReal t) atTop
 
-private theorem net_eq :
+theorem net_eq :
     expected dep la c hk false T - debitMean dep la c (kn := kn) T =
       silencePrefix dep la c T - spent dep la c (kn := kn) T := by
   have h := spent_add dep la c hk T
@@ -440,7 +440,7 @@ variable (hR : 0 < R) {pause : Fin R → ℝ}
 omit pop in
 /-- Transfer a sustained margin through a prefix error with bounded
 long-run rate. The two margins need no common limiting subsequence. -/
-private theorem transfer_margin {f g e : Time → ℝ≥0∞} {δ : ℝ≥0∞} (hd : δ ≠ ⊤)
+theorem transfer_margin {f g e : Time → ℝ≥0∞} {δ : ℝ≥0∞} (hd : δ ≠ ⊤)
     (he : longRun e ≤ δ) (h : ∀ t, f t ≤ g t + e t) :
     liminf (fun t => f t / ENNReal.ofReal t) atTop ≤
       liminf (fun t => g t / ENNReal.ofReal t) atTop + δ := by

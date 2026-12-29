@@ -825,12 +825,13 @@ the long-run rate. [`settledRoughness_eq_of_before`](../lean/Unisono/Bellman/Rec
 lets the Bellman comparison deduct the actual charge once the later
 step has been observed, including when the two steps span a gap.
 
-`Pace.controller_le_evaluated` takes the smallest of the replay,
+`Pace.controller_le_separateUpper` takes the smallest of the replay,
 timing and carried-pace bounds. These are **coarse finiteness bounds**.
-`Pace.scaled_silence_le_evaluated` proves that their minimum is at
+`Pace.scaled_silence_le_separateUpper` proves that their minimum is at
 least `1 + min(1, u + β)` times the cost of silence, where β is the
-[forward jump allowance per slot](#limiting-forward-jumps). A bound on
-playback coverage is still needed.
+[forward jump allowance per slot](#limiting-forward-jumps).
+[Sharing the timing allowance](#sharing-the-timing-allowance) can
+reduce this minimum. A bound on playback coverage is still needed.
 
 ### Packet risk at release
 
@@ -2044,7 +2045,7 @@ the controller.
 prefix rates under the full prior at **every** clipping threshold.
 This permits a deduction on the same horizons that realize the largest
 accumulated losses. For each threshold, `deviceFloor_add_allLosses_le`
-and `allLosses_le_timing` give
+and [`Coverage.allLosses_le`](../lean/Unisono/Bellman/Coverage.lean) give
 
 ```text
 deviceFloor + limsupₙ [initialLossₙ + Σⱼ (senderLossₙⱼ + betweenLossₙⱼ)
@@ -2834,6 +2835,54 @@ The missing result is a full-prior lower bound on C. When D already
 exceeds the maximum value of all slots, the timing or other fixed
 allowances must also improve. No listening-weight region has yet
 been certified.
+
+### Sharing the timing allowance
+
+A speaker incurs no sync, latency or tracking cost on a source frame
+it never plays. [`unplayed_bounds`](../lean/Unisono/Bellman/Output.lean)
+relates the number N of such frames captured before time t to the
+number P of played outputs and the number S of additional skips up to t.
+For the slowest clock rate v and the hard latency cap H it gives
+
+    v(t − H) ≤ N + (1 + u)(P + 1)
+    S ≤ N.
+
+The extra play covers a crossing that straddles t. Fractional progress
+cancels between adjacent steps, so the proof needs this allowance only
+once per speaker. H and the extra play vanish in the long-run rate.
+
+[`unplayed_timing_bound`](../lean/Unisono/Bellman/Timing.lean) uses
+one sync reference across the group. It allows a payment of M(q + b)
+per uncovered frame within the timing bound Tₐ. Both shares must be
+nonnegative, with `(1 + u)q ≤ 1`, `b ≤ 1` and `M V (q + b)` no larger
+than any speaker's `timingBase`, where V is the fastest clock rate.
+The q share uses the first inequality and the b share uses the second.
+The sum restriction prevents spending the same allowance twice.
+
+Write α = 1 − (1 + u)q for the fraction of each play's credit left
+after allowing for source crossings. With L the cost limit on extra
+skips and E the erasure rate bound from the previous section, set
+
+    B = Tₐ + c.roughness × A + (1 − b)L
+    Uₛ = M V + max(0, B − q M v).
+
+[`Coverage.controller_le_evaluated`](../lean/Unisono/Bellman/Coverage.lean)
+takes the minimum of Uₛ and the three earlier bounds. For positive
+M, `splitUnplayed_spec` maximizes the deduction q M v + b L within
+these share constraints. With M = 0 the evaluator uses zero shares.
+`Coverage.silence_le_evaluated` proves that the result remains a
+**coarse finiteness bound** for every weight vector.
+
+Keeping the play credit gives a different test.
+`Coverage.margin_of_issued_credit` bounds the sustained savings in
+the positive-part convention by at least
+
+    max(0, q M v + α C − (B + α M E)).
+
+This holds for every feasible split. The split minimizing the absolute
+bound may leave α = 0 and lose all sensitivity to the issued play rate.
+Setting both shares to zero recovers the earlier test C > D.
+The full-prior lower bound on C remains open.
 
 ### Pricing the receiver's clock correction
 
