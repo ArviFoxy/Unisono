@@ -70,9 +70,8 @@ of missed audio at that rate as the unit. This leaves five ratios.
 The positive reference magnitudes `ℓ, e, s, a` are preference parameters.
 The [example profiles](#which-playback-tradeoffs-does-the-sweep-test)
 do not determine them. At full coverage, tracking includes both the
-group’s error relative to
-the target and the spread across speakers. For two speakers, `s` is half
-their RMS separation.
+group’s error relative to the target and the spread across speakers.
+For two speakers, `s` is half their RMS separation.
 
 Consider a gap of `g > 0` seconds with one interruption and no extra
 skips. Repeating it every `H` seconds costs `(g + B) / H` relative to
@@ -104,6 +103,14 @@ five-dimensional interior is to choose `0 < B_min < B_max`,
 comes from the three lower bounds on `L + T`, `S` and `W`. The gap
 intervals express tradeoffs. They set no acceptable interruption rate
 and make no guarantee about the controller’s performance.
+
+**Example of partial coverage.** For a callback of `n > 2` samples, the
+[receiver proof](lean/Unisono/Bellman/Preferences.lean) allows at most
+one new run of playback commands when `f × B ≥ n − 1`. If this boundary
+cuts through the target, keep both sides. Below it the proof allows
+more starts, each at a lower break price. We can [combine the two
+bounds](docs/theorems.md#interruption-cost-across-weight-ratios) to
+cover the interruption cost across the target. The overall gap remains open.
 
 ## Run the Rust system
 

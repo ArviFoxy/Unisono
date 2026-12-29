@@ -2047,6 +2047,37 @@ little. Neither bound controls the fraction of played samples or the
 value of a different buffering decision. A Bayesian filter with the
 receiver's full packet and clock history has more information.
 
+#### Interruption cost across weight ratios
+
+Use the [README notation](../README.md#admissible-weight-ratios-initial-proposal)
+here. The break price B is in seconds of missed audio, f is the sample
+rate and n is the callback size. For each price B in the proposed range,
+[`ListeningReferences.realize`](../lean/Unisono/Bellman/Preferences.lean)
+constructs weights in the target with any requested split between
+latency and tracking. In particular the lower endpoint is attainable.
+`start_coverage_iff` proves that the command allowance is at most j
+throughout the target exactly when n ≤ 2j or f × B_min ≥ n + 1 − 2j,
+for any integer j ≥ 1.
+
+Write R(b) for `Callback.regionLimit`, the interruption limit at a break
+price of b seconds. It averages over speakers and includes the first
+deadline allowance for each device. `interruption_rate_of_break_floor`
+bounds the long-run expected rate of actual interruptions by R(b) whenever
+B ≥ b. Increasing b can only lower this ceiling. The actual playback
+can change in either direction.
+
+For a cut x between B_min and B_max, `interruption_charge_on_target`
+bounds the long-run expected **discontinuity term** by
+
+```text
+M × max(x × R(B_min), B_max × R(x)).
+```
+
+Both intervals include x. This avoids charging the most expensive breaks
+at a frequency allowed only for cheaper breaks. The split uses known
+prices, so both proofs use the full prior. They use the same receiver.
+No bound on the fraction of audio delivered follows from this calculation.
+
 #### Pricing the commands after a late callback
 
 The device plays exactly the commands that propose play and have a
