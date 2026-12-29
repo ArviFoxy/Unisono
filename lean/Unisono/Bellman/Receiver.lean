@@ -93,8 +93,8 @@ private theorem regulatedPace_eq (u g v e : ℝ) :
   rfl
 
 private theorem accepted_change {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y) :
+    {x y v target saved : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,saved)) (k+1)).2 = some y) :
     y-(x+1)-v = regulatedPace u ctrl.gain v (target-(x+1)) - v := by
   simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hstep
   split at hstep
@@ -178,8 +178,8 @@ nominal one-step Bellman comparison. The alternative may use the true
 position. It must obey the same speed and change limits. This statement
 does not price a rejection, a restart or a revision to the continuation. -/
 theorem receiver_step_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    {x y v target saved : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,saved)) (k+1)).2 = some y)
     (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired w : ℝ)
     (hw : |v+w| ≤ u) (hd : |w| ≤ ctrl.gain * (u+u)) :
     let g := ctrl.gain
@@ -206,8 +206,8 @@ optimum. The price separates error in the decentralized target from
 violations of the pace and change limits. A rejected step is covered
 by the playback accounting instead. -/
 theorem receiver_step_limit_le {u : ℝ} {ctrl : Playout ℝ} {guard : ℝ → Bool}
-    {x y v target : ℝ} {k : ℕ}
-    (hstep : (playSampleStep u ctrl guard target (some (k,x,v)) (k+1)).2 = some y)
+    {x y v target saved : ℝ} {k : ℕ}
+    (hstep : (playSampleStep u ctrl guard target (some (k,x,v,saved)) (k+1)).2 = some y)
     (hg : 0 < ctrl.gain) (hg' : ctrl.gain < 1) (desired : ℝ) :
     let g := ctrl.gain
     let state := (desired-(x+1),v)
@@ -241,7 +241,7 @@ theorem receiver_offset {u rate target y offset : ℝ} {ctrl : Playout ℝ} {gat
     (price : offset = |delta + (target-y)/rate|) :
     match prev with
     | none => offset = |delta|
-    | some (i,x,v) =>
+    | some (i,x,v,saved) =>
       if k = i+1 then
         let e := target-(x+1)
         let a := law ctrl.gain (e,v)
@@ -251,7 +251,7 @@ theorem receiver_offset {u rate target y offset : ℝ} {ctrl : Playout ℝ} {gat
         let lo := x+(1+u)
         let hi := x+((k-i : ℕ):ℝ)*(1+u)
         let lock := max lo (min hi target)
-        let retry := resumeFallback ctrl.lagFrames lo hi target
+        let retry := resumeFallback ctrl.lagFrames lo hi target (jumpRoom ctrl saved (k-i))
         (gate lock = true ∧ offset = |delta+(target-lock)/rate|) ∨
           (gate lock = false ∧ gate retry = true ∧ offset = |delta+(target-retry)/rate| ∧
             lock-retry ≤ ctrl.lagFrames) := by
@@ -263,7 +263,7 @@ theorem receiver_offset {u rate target y offset : ℝ} {ctrl : Playout ℝ} {gat
     subst y
     simpa only [sub_self,zero_div,add_zero] using price
   | some q =>
-    obtain ⟨i,x,v⟩ := q
+    obtain ⟨i,x,v,saved⟩ := q
     dsimp only
     split
     next h =>
@@ -279,7 +279,7 @@ theorem receiver_offset {u rate target y offset : ℝ} {ctrl : Playout ℝ} {gat
       convert hp using 2
       ring
     next h =>
-      have hl := playSampleStep_retry_lag u ctrl target gate i k x v h
+      have hl := playSampleStep_retry_lag u ctrl target gate i k x (v,saved) h
       dsimp only at hl
       rw [step,Option.getD_some] at hl
       simp only [playSampleStep,beq_iff_eq,h,↓reduceIte] at step

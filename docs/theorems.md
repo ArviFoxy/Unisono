@@ -721,7 +721,9 @@ the common and differential modes. It leaves the cross terms unresolved.
 Let q be the roughness weight, r the sample rate and u the speed bound.
 For p and q positive the [controller](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
 uses the quadratic regulator with dimensionless weight `p/(q r⁴)`.
-Its state contains the last position x and the last advance minus one v.
+Its state contains the last issued slot and position x, the last
+continuous advance minus one v, and the [unused forward jump
+allowance](#limiting-forward-jumps).
 The gain g damps v. For an estimated target position t the requested
 change is `g²/(2−g) × (t−x−1) − g v`.
 
@@ -825,10 +827,10 @@ step has been observed, including when the two steps span a gap.
 
 `Pace.controller_le_evaluated` takes the smallest of the replay,
 timing and carried-pace bounds. These are **coarse finiteness bounds**.
-`Pace.twice_silence_le_evaluated` proves that even their minimum
-allows at least twice the cost of silence. The new roughness estimate
-does not resolve the extreme assumption that a silent output and a
-skipped source frame may both be charged at every clock tick.
+`Pace.scaled_silence_le_evaluated` proves that their minimum is at
+least `1 + min(1, u + β)` times the cost of silence, where β is the
+[forward jump allowance per slot](#limiting-forward-jumps). A bound on
+playback coverage is still needed.
 
 ### Packet risk at release
 
@@ -1251,16 +1253,18 @@ fence passes, and the capture reference and buffered target meet the
 conditions above. Also assume there is no previous command, or there
 is a gap and the target is at least `1 + u` frames ahead of the last
 command, where `u` is the speed bound.
-Under these conditions a restart that remains closed lies in the
-rejection interval above. Outside the forced interval it must be
-within `g` of either endpoint. The timing test is exact at every
+Under these conditions, if the receiver still fails to play, either the
+target exceeds the speed ceiling plus the available jump allowance,
+or it lies in the rejection interval above. In the second case it is
+inside the forced interval or within `g` of either endpoint. The timing test is exact at every
 horizon. The frequency of these opportunities remains to be bounded.
 
 #### What the receiver can play
 
-The receiver searches for a position compatible with the current
+The feasibility test searches for a position compatible with the current
 request's cache, lookahead, timing guard, previous proposal and speed
-limit. [`Position.receiver_eq`](../lean/Unisono/Bellman/Positions.lean)
+limit. It includes positions that a depleted jump allowance can prevent
+the receiver from reaching. Such losses enter the disagreement term. [`Position.receiver_eq`](../lean/Unisono/Bellman/Positions.lean)
 splits the service loss above the callback floor into the cost of
 position restrictions, disagreement with the feasible play mask and
 extra source skips. The comparison is on the current trajectory.
@@ -2685,9 +2689,53 @@ of missing each output and the allowances for source skips and changes
 of speed. The mean number of commanded mutes under the full prior
 remains open.
 
+### Limiting forward jumps
+
+Let u be the fractional speed limit, β the nonnegative part of
+`jumpRefill` and B the sample rate times `maxLat`. The receiver starts
+with B frames of reserve at its first command. This allows an immediate
+reduction by a full latency horizon. The configured refill rate controls
+how quickly the receiver can repeat such a jump. The replay uses the
+maximum relative drift of two clocks for β. The proof allows any β.
+
+At the last commanded position x, let b be the remaining reserve.
+After n elapsed output slots the usual ceiling is H = x + (1+u)n.
+The first candidate is unchanged. A retry toward a target beyond H
+can reach at most H + b + βn. A retry toward an earlier position keeps
+the existing lag limit. After issuing y the receiver stores
+
+    b′ = min(B, b + βn − max(0, y − H)).
+
+If it issues nothing, it keeps the last index and balance. The next
+decision counts the elapsed interval once. Exhausting the reserve may
+leave the only playable position out of reach. This is a constraint
+on the decision. Every resulting silent output still costs one miss.
+
+[`Pace.skips_le`](../lean/Unisono/Bellman/Pace.lean) proves the following
+bounds for the implemented receiver. Let K count output slots and S the
+additional skipped frames on outputs that play.
+
+    max(0, y − x − n) + b′ ≤ b + (u + β)n
+    S ≤ B + (u + β)K
+
+The first inequality composes across any sequence of commands
+erased by the device because the positive part of a sum is at most
+the sum of the positive parts. The integer skip on the resulting
+audible edge is bounded by that positive part. The balances cancel on
+successive edges. B is paid once per speaker over the entire prefix.
+
+`Pace.skipRate_le` takes the mean over the full prior and the
+long-run rate. The initial reserve drops out. The independent limit
+from total source advance gives an additional ceiling of one stream.
+With V the fastest sample rate and M the miss price, extra skips
+cost at most `L = M V min(1, u + β)` per second. At the replay settings
+of 48 kHz, u = 1/1200 and β = exp(2κ) − 1, the Float evaluation is
+88.07 extra frames per second. This theoretical ceiling covers extra
+skips alone. Observed miss rates also include silent slots.
+
 ### Skips from requested positions
 
-The receiver may jump to a fresh target after a gap if the first
+The receiver may jump toward a fresh target after a gap if the first
 candidate fails its guard. Bounding every such jump by the normal
 speed limit would miss these skips. [`commandPosition_played`](../lean/Unisono/Bellman/Commands.lean)
 proves that the delivered trace is exactly the local command trace
@@ -2723,11 +2771,12 @@ Use E for the device erasure limit above. Under the full prior
 uses the following upper bound on the settled service term of the
 Bellman comparison against every admissible competitor.
 
-    M N̂ + min(Mδ + M(1−u)μ, Q + 2uME)
+    M N̂ + min(Mδ + M(1−u)μ, Q + 2uME, L)
 
 The compulsory device cost is common to the competitors. The other
 decisions, timing errors and roughness retain their own terms.
-The mean costs of issued mutes and advances still need prior bounds.
+The third term L removes the need for an estimate of Q when using
+the forward jump allowance. The expected mute rate remains open.
 
 ### Combining coverage with the change of playback speed
 
@@ -2739,12 +2788,12 @@ bound. Here δ concerns skipped frames. The regulator's pace limit
 is already included in A.
 
 [`CleanWindows.controller_le_predictions`](../lean/Unisono/Bellman/CleanWindows.lean)
-proves the following per-second bound under the full prior. The two
+proves the following per-second bound under the full prior. All three
 terms inside the minimum bound the same extra skipped samples.
 
 ```text
 J ≤ T + c.roughness × A + M N̂ + M E
-     + min(Mδ + M(1−u)(N̂ + E), Q + 2uME)
+     + min(Mδ + M(1−u)(N̂ + E), Q + 2uME, L)
 ```
 
 The proof uses the receiver's actual history of proposed mutes and
@@ -2761,7 +2810,30 @@ output slot, and M(1−u) covers the possible loss of source advance.
 The physical speed-change cost is independent of the number of gaps
 in this bound. The sufficient condition in
 `below_silence_of_carried_forecast` still requires an upper bound
-on the prediction rate. Neither calculation establishes the condition.
+on the prediction rate.
+
+`controller_le_jump_forecast` uses L in place of the clock estimate.
+The coefficient of N̂ falls to M. With the analytic timing bound Tₐ
+the fixed cost in the evaluator's `jump-limited command budget` is
+
+    D = Tₐ + c.roughness × A + L + M E.
+
+For a direct comparison with silence, let C be the liminf of expected
+issued play credit per second, averaged over speakers. Each issued play
+earns M before device erasures. `issuedCreditRate_eq_predicted` proves
+that subtracting the two-state predictor's expected mute bill from
+the silence bill at each horizon yields the same limiting credit.
+This identity concerns totals. It gives no per-slot calibration guarantee.
+
+`margin_of_issued_credit` bounds sustained savings from below by
+`max(0, C − D)` in the positive-part convention of `margin`. It uses
+the same physical cutoff on both sides, so the difference between the
+fast and slow clock rates does not enter as another charge.
+`below_silence_of_issued_credit` would exclude silence if C > D.
+The missing result is a full-prior lower bound on C. When D already
+exceeds the maximum value of all slots, the timing or other fixed
+allowances must also improve. No listening-weight region has yet
+been certified.
 
 ### Pricing the receiver's clock correction
 

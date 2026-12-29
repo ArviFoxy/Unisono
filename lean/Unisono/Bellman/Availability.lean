@@ -569,16 +569,27 @@ theorem switchWindow_closed (p : UnifiedSpace H R) (r : Fin R) (k : ℕ)
 omit [Fintype H] [DecidableEq H] pop in
 private theorem reachable_start {u x : ℝ} {ctrl : Playout ℝ} {k : ℕ}
     {last : Option (PlayMemory ℝ)} {raw : ℝ → Bool}
-    (hn : 0 ≤ x) (hr : ∀ a, last = some a → k ≠ a.1+1 ∧ a.2.1 + (1+u) ≤ x)
+    (hn : 0 ≤ x) (hr : ∀ a, last = some a → k ≠ a.1+1 ∧ a.2.1 + (1+u) ≤ x ∧
+      x ≤ a.2.1 + ((k-a.1 : ℕ) : ℝ) * (1+u) + jumpRoom ctrl a.2.2.2 (k-a.1))
     (hg : raw x) : (playSampleStep u ctrl raw x last k).2.isSome := by
   cases last with
   | none =>
     have ht : ¬AlgScalar.lt x s0 = true := fun h => (not_lt_of_ge hn) (of_decide_eq_true h)
     simp only [playSampleStep,ite_eq_right ht,ite_eq_left hg,Option.isSome_some]
   | some a =>
-    obtain ⟨hgap,hlo⟩ := hr a rfl
-    exact (playSampleStep_resume_iff u ctrl x raw a.1 k a.2.1 a.2.2 hgap).mpr
-      (Or.inr (Or.inl (by rw [max_eq_right hn,max_eq_right hlo]; exact hg)))
+    obtain ⟨hgap,hlo,hhi⟩ := hr a rfl
+    apply (playSampleStep_resume_iff u ctrl x raw a.1 k a.2.1 a.2.2 hgap).mpr
+    let hi := a.2.1 + ((k-a.1 : ℕ) : ℝ) * (1+u)
+    rcases le_or_gt x hi with ht | ht
+    · left
+      rw [min_eq_right ht,max_eq_right hlo]
+      exact hg
+    · right
+      change raw (max (a.2.1 + (1+u)) (max 0 (if AlgScalar.lt hi x then
+        min x (hi + jumpRoom ctrl a.2.2.2 (k-a.1)) else x - ctrl.lagFrames))) = true
+      rw [ite_eq_left (show AlgScalar.lt hi x = true from decide_eq_true ht),
+        min_eq_left hhi,max_eq_right hn,max_eq_right hlo]
+      exact hg
 
 omit [Fintype H] [DecidableEq H] pop in
 private theorem ready {u target : ℝ} {ctrl : Playout ℝ} {k : ℕ}
@@ -590,8 +601,9 @@ private theorem ready {u target : ℝ} {ctrl : Playout ℝ} {k : ℕ}
   change (availablePosition u ctrl target last k raw).isSome = true at h
   simp only [candidateFailure,hx,h,Bool.or_true,ite_true]
 
-/-- A reachable buffered restart can be closed only during a rise
-larger than the gate. -/
+/-- A buffered target after a gap can still be rejected if it
+exceeds the available forward advance. Otherwise the timing gate
+must reject the change to a larger latency. -/
 theorem scheduledEntry_closed (p : UnifiedSpace H R) (r : Fin R) (k ref : ℕ) (read tgt : ℝ) :
     let w := W p
     let d := w.speaker r
@@ -617,9 +629,12 @@ theorem scheduledEntry_closed (p : UnifiedSpace H R) (r : Fin R) (k ref : ℕ) (
     |(ref : ℝ) - x| ≤ (kn.maxLat + kn.lqrClampDur + cfg.capBufDur) * cfg.rate →
     (∀ a, last = some a → k ≠ a.1+1 ∧ a.2.1 + (1+kn.speedBound) ≤ x) →
     receiverClosed dep la c hk p r k →
+    (∃ a, last = some a ∧
+      a.2.1 + ((k-a.1 : ℕ) : ℝ) * (1+kn.speedBound) + jumpRoom tp.playout a.2.2.2 (k-a.1) < x) ∨
     gate < new - old ∧ age ∈ Set.Ico old new ∧
       (switchWindow dep la c hk p r k ∨ age ≤ old + gate ∨ new - gate ≤ age) := by
   intro w d b n cfg tp h st now orig last sp out old new x age gate ht hs hf hc hx hw hd hr hclosed
+  refine or_iff_not_imp_left.mpr fun affordable => ?_
   have hbad : ¬(age < old ∨ new ≤ age ∨ new - old ≤ gate) := by
     intro hg
     have hraw := (stepAskedGuard_target_iff cfg tp h st r orig ref read k dep.rate_pos
@@ -630,8 +645,9 @@ theorem scheduledEntry_closed (p : UnifiedSpace H R) (r : Fin R) (k ref : ℕ) (
       by_contra! hneg
       have hh : AlgScalar.lt x s0 = true := decide_eq_true hneg
       simp only [candPlayableK,hh,ite_true,Bool.false_eq_true] at hw
-    have hentry := reachable_start (ctrl := tp.playout)
-      hn hr hraw
+    have hentry := reachable_start (k := k) (last := last) (u := kn.speedBound)
+      (ctrl := tp.playout) hn (fun a ha => ⟨(hr a ha).1,(hr a ha).2,
+        le_of_not_gt (fun h => affordable ⟨a,ha,h⟩)⟩) hraw
     have ho : outputCheck dep la c hk p r k = .fresh none := by
       unfold outputCheck checkRequested
       dsimp only

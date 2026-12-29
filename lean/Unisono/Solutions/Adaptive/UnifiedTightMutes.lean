@@ -982,7 +982,7 @@ section PlaySampleBallAndAlgebra
 /-- After a gap, bounded reference increments and errors on both
 endpoints place the first restart candidate inside the tracking ball.
 Playback also requires the guard to accept every point in the ball. -/
-theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast : ℝ} {v : ℝ} {f : ℕ → ℝ}
+theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B target xLast : ℝ} {v : ℝ × ℝ} {f : ℕ → ℝ}
     {guard : ℝ → Bool} {kLast k : ℕ}
     (hu0 : 0 ≤ u) (hu_half : u ≤ 1 / 2)
     (hgap : kLast + 2 ≤ k)
@@ -992,7 +992,7 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
     (hf_step : ∀ j, kLast ≤ j → j < k → |f (j + 1) - f j - 1| ≤ u / 2)
     (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
     ∃ x : ℝ,
-      playSampleStep u ctrl guard target (some (kLast, xLast, v)) k = (some (k, x, v), some x)
+      playSampleStep u ctrl guard target (some (kLast, xLast, v)) k = (some (k, x, v.1, jumpBalance ctrl u xLast v.2 (k-kLast) x), some x)
       ∧ |x - f k| ≤ R_B := by
   have hne : (k == kLast + 1) = false := beq_false_of_ne (by omega)
   -- Telescope `f k - f kLast ∈ [gap * (1 - u / 2), gap * (1 + u / 2)]`
@@ -1031,7 +1031,7 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
   refine ⟨lockCand, ?_, hlc_ball⟩
   unfold playSampleStep
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  change (if guard lockCand = true then (some (k, lockCand, v), some lockCand) else _) = _
+  change (if guard lockCand = true then (some (k, lockCand, v.1, jumpBalance ctrl u xLast v.2 (k-kLast) lockCand), some lockCand) else _) = _
   simp only [hgd, ↓reduceIte]
 
 /-- **Deterministic ratio bound for the raw observed miss fraction (`empProb_le_linear_split`):**

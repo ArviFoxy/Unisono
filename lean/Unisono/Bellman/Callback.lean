@@ -220,7 +220,7 @@ private theorem run {u x : ℝ} (hu : 0 ≤ u) (ctrl : Playout ℝ)
   | succ i ih =>
     obtain ⟨y,v,_,hl,hy⟩ := ih (by omega)
     have he : runPlayStep u ctrl g t k init (i+1) = some (k+i,y,v) := hl
-    let a := regulatedPace u ctrl.gain v (t (k+(i+1)) - (y+1))
+    let a := regulatedPace u ctrl.gain v.1 (t (k+(i+1)) - (y+1))
     let z := y+1+a
     have low : -u ≤ a := le_max_left _ _
     have high : a ≤ u := max_le (neg_le_self hu) (min_le_left _ _)

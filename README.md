@@ -251,10 +251,20 @@ line uses the smallest resulting charge.
 
 `Bellman carried pace` bounds the [change of playback speed](docs/theorems.md#speed-changes-across-gaps)
 on the whole trace using the regulator and the two device clocks.
-Its fallback miss bound still allows a silent output and a skipped
-frame on every tick. Lean proves that the smallest of the replay,
-timing and carried-pace bounds is at least twice the cost of silence.
-These bounds establish finiteness only.
+`Bellman forward jumps` reports a separate [limit on extra skips](docs/theorems.md#limiting-forward-jumps).
+The receiver keeps one number per speaker for the remaining allowance.
+After a gap it tries the ordinary speed-limited position first. If
+that fails, a jump toward a later target can spend up to one buffer
+of saved advance plus the allowance earned since the last command.
+The same audio and timing checks apply to both attempts. Exhausting
+the allowance can delay recovery when only a later position would pass.
+
+`--jump-refill NUM DEN` sets the extra frames earned per output slot.
+The replay default uses the worst relative clock slip `exp(2κ) − 1`,
+where κ bounds the absolute log clock rate. This is a design choice.
+The proofs keep the refill rate, buffer horizon, speed limit and
+all five prices symbolic. The bound on misses still allows every
+output slot to be silent.
 
 `Bellman coverage` prices [actual muted outputs](docs/theorems.md#pricing-muted-outputs)
 and limits restart skips using the source advance left after playback.
@@ -274,7 +284,15 @@ number of gaps. Its cost per predicted mute covers one silent output
 and an allowance for skipped frames. The displayed rate is a sufficient
 condition on a full-prior expectation that remains unknown.
 
-`PrefixSkips` checks a [second bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
+`jump-limited command budget` uses the forward jump limit instead.
+The fixed cost covers timing, roughness, extra skips and device
+erasures. Each predicted mute costs one miss. The
+[direct savings test](docs/theorems.md#combining-coverage-with-the-change-of-playback-speed)
+counts issued play commands and silent slots up to the same physical
+time. Proving savings requires a lower bound on the long-run value
+of issued play commands under the full prior that exceeds the fixed cost.
+
+`PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
 steps contribute zero in exact arithmetic. A late callback can erase
 an intermediate position and join two advances. The bound reserves
@@ -330,7 +348,9 @@ The count alone cannot identify packet loss.
 
 `PrefixSkips` includes warm-up and excludes the drain. For each speaker,
 compare `actual` with `issued + allowance` in frames. `erased` counts
-play commands that arrived too late. `unseen` counts output slots whose
+play commands that arrived too late. `peakDraw` is the largest
+depletion of the forward jump reserve, in frames, after any command
+in the prefix. `unseen` counts output slots whose
 callbacks the simulation never reached. With `--windows --warm 0` and
 all requests observed, `position estimate` reports savings relative to
 silence per speaker-second. It keeps the four physical costs on the
@@ -339,8 +359,8 @@ The expected savings under the full prior remain open.
 
 `carried receiver` combines the receiver's timing estimates with the
 full speed-change allowance, predicted mutes and device deadlines.
-For extra source skips it uses the smaller of the allowances based on
-clock limits and on issued positions. This row mixes analytical bounds
+For extra source skips it takes the least of the allowances from clock
+limits, issued positions and the forward jump limit. This row mixes analytical bounds
 with finite-window estimates of unknown rates. A positive margin here
 does not certify savings over silence.
 
@@ -500,11 +520,10 @@ Always read it alongside coverage and missed samples.
 
 ### Did the prices favor silence?
 
-Start with the replay. The current upper bound allows both a muted
-output and a skipped source frame at every tick. For any prices and
-at least one speaker, Lean proves that the bound is at least twice
-the long-run cost of silence. That limitation of the proof tells us
-nothing about what the listener prefers or what the controller did.
+Start with the replay. For any prices and at least one speaker,
+Lean proves that the current analytic upper bound still covers
+the cost of silence. This limitation of the proof tells us nothing
+about what the listener prefers or what the controller did.
 
 First check whether the preferences make sense for the application.
 At 48 kHz with nominal clocks and unit miss price, one second of

@@ -599,12 +599,14 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.carriedRoughRate,
     ``Unisono.Solutions.Tight.Bellman.Pace.roughRate,
     ``Unisono.Solutions.Tight.Bellman.Pace.longRun_roughness_le,
+    ``Unisono.Solutions.Tight.Bellman.Pace.skips_le,
+    ``Unisono.Solutions.Tight.Bellman.Pace.skipRate_le,
     ``Unisono.Solutions.Tight.Bellman.Pace.longRun_missed_le,
     ``Unisono.Solutions.Tight.Bellman.Pace.controller_le,
     ``Unisono.Solutions.Tight.Bellman.Pace.missedRate_le,
     ``Unisono.Solutions.Tight.Bellman.Pace.controller_le_upper,
     ``Unisono.Solutions.Tight.Bellman.Pace.controller_le_evaluated,
-    ``Unisono.Solutions.Tight.Bellman.Pace.twice_silence_le_evaluated,
+    ``Unisono.Solutions.Tight.Bellman.Pace.scaled_silence_le_evaluated,
     ``Unisono.Solutions.Tight.Bellman.Pace.allLosses_le,
     ``Unisono.Solutions.Tight.Bellman.betweenLoss_le_receiver,
     ``Unisono.Solutions.Tight.Bellman.settledDebit_eq_of_before,
@@ -652,6 +654,13 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.CleanWindows.fixedAllowance,
     ``Unisono.Solutions.Tight.Bellman.CleanWindows.controller_le_carried_forecast,
     ``Unisono.Solutions.Tight.Bellman.CleanWindows.below_silence_of_carried_forecast,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.jumpAllowance,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.controller_le_jump_forecast,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.below_silence_of_jump_forecast,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.issuedCreditRate,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.issuedCreditRate_eq_predicted,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.margin_of_issued_credit,
+    ``Unisono.Solutions.Tight.Bellman.CleanWindows.below_silence_of_issued_credit,
     ``Unisono.Solutions.Tight.Bellman.CleanWindows.excess_le_budget,
     ``Unisono.Solutions.Tight.Bellman.Switch.increment_mem,
     ``Unisono.Solutions.Tight.Bellman.Switch.quote_sum_le,
@@ -1235,6 +1244,8 @@ run_cmd do
   let inputs ← checkPopulationDeps env params params {}
   unless inputs.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.TightKnobs.syncRisk do
     throwError "{params} ignores the supplied synchronization risk multiplier"
+  unless inputs.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.TightKnobs.jumpRefill do
+    throwError "{params} ignores the supplied forward jump allowance"
   if inputs.contains ``Unisono.Spec.WorldPrior.splitCap ||
       inputs.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.splitVarianceCap then
     throwError "{params} mixes the directional split distribution into admission"
@@ -1249,6 +1260,8 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.jumpShare,
+    ``Unisono.Solutions.Tight.Bellman.Pace.jumpRate,
     ``Unisono.Solutions.Tight.Bellman.settledRoughness,
     ``Unisono.Solutions.Tight.Bellman.settledRoughness_eq_of_before,
     ``Unisono.Solutions.Tight.Bellman.receiverRunDebit,

@@ -271,13 +271,15 @@ theorem requests_served (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Op
     let lo := z + (1+u)
     let a := max lo (min (z + ((k-i : ℕ) : ℝ) * (1+u)) target)
     let b := resumeFallback ctrl.lagFrames lo (z + ((k-i : ℕ) : ℝ) * (1+u)) target
+      (jumpRoom ctrl v.2 (k-i))
+    let balance := jumpBalance ctrl u z v.2 (k-i)
     have hrefl : AlgScalar.lt a a = false := decide_eq_false (lt_irrefl a)
     simp only [requests, availablePosition, playSampleStep, hi, ↓reduceIte]
     change served (window a, (if (AlgScalar.lt a a || AlgScalar.lt a a) then
-        (some (k,a,v), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
-        (some (k,b,v), some b) else (some (i,z,v), none)).2.bind window) ok =
-      (if g a then (some (k,a,v), some a) else if g b then
-        (some (k,b,v), some b) else (some (i,z,v), none)).2.isSome
+        (some (k,a,v.1,balance a), some a) else if (AlgScalar.lt a b || AlgScalar.lt b a) then
+        (some (k,b,v.1,balance b), some b) else (some (i,z,v), none)).2.bind window) ok =
+      (if g a then (some (k,a,v.1,balance a), some a) else if g b then
+        (some (k,b,v.1,balance b), some b) else (some (i,z,v), none)).2.isSome
     rw [hrefl]
     by_cases hab : a = b
     · rw [← hab, hrefl]

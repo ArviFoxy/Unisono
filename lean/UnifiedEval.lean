@@ -1900,6 +1900,7 @@ structure Playback where
   commands : ByteArray := ByteArray.empty
   -- From device startup to the score cutoff, including warm-up.
   issuedAdvance : Float := 0
+  peakDraw : Float := 0
   erasedPlays : Nat := 0
   -- Timely callbacks with an on-air predecessor and a missing frame
   -- that even the slowest continuous path must reach.
@@ -1922,7 +1923,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (speed : Option Float := none) (fullRun : Bool := false)
     (room : Option (PlayMemory Float) → Nat → Bool := fun _ _ => false)
     (certificate : Option (Nat → Float → Nat) := none)
-    (checkMemory : Option (PlayMemory Float) → Bool := fun _ => true) : Playback := Id.run do
+    (checkMemory : Option (PlayMemory Float) → Bool := fun _ => true)
+    (ctrl : Playout Float := ⟨0,0,0,0⟩) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -1939,6 +1941,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let mut extra := p.extraBlocked
   let mut commands := p.commands
   let mut advance := p.issuedAdvance
+  let mut peak := p.peakDraw
   let mut erased := p.erasedPlays
   let mut consistent := p.consistent
   let start := line.time trace.size
@@ -1979,10 +1982,13 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           consistent := consistent && (reason last k).isNone
         -- Reconstruct the issued pace before the device deadline check.
         -- A jump across a gap supplies no new speed observation.
-        let pace := match last with
-          | some (i,x,v) => if idx == i+1 then pos-(x+1) else v
-          | none => 0
-        last := some (idx,pos,pace)
+        let state := match last with
+          | some (i,x,v,saved) =>
+            (if idx == i+1 then pos-(x+1) else v,
+              jumpBalance ctrl (speed.getD 0) x saved (idx-i) pos)
+          | none => (0, max 0 ctrl.jumpCap)
+        if out < w.stop then peak := max peak (ctrl.jumpCap - state.2)
+        last := some (idx,pos,state)
     if inside && probe.isSome then commands := commands.push (if 0 ≤ y then 1 else 0)
     let mut accepted := false
     if t >= out then
@@ -2046,7 +2052,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
     policy,duringRise,causes,consistent,runs,holes,offers,counters,blocked,extra,commands,
-    advance,erased,barriers,coverage⟩
+    advance,peak,erased,barriers,coverage⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -3890,6 +3896,7 @@ structure OutputGaps where
   -- Unlike the window above these fields include preceding output slots.
   prefixSkipped : Nat
   issuedAdvance : Float
+  peakDraw : Float
   erasedPlays : Nat
   unseenPrefix : Nat
 
@@ -3902,7 +3909,7 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
     (playback : Playback := {}) (unseen : Nat := 0) : OutputGaps :=
   ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,
     serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
-    playback.erasedPlays,unseen⟩
+    playback.peakDraw,playback.erasedPlays,unseen⟩
 
 /-- Fraction of the scoring window covered by subsequent nominal
 rounds, with the survival probability applied at each transition. -/
@@ -4302,7 +4309,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         (some params.knobs.speedBound) fullRun
         (positionAllowed cfg params h rx now r (assocGet st.outOrigin r 0))
         (some (fun k x => callbackReach cfg params h rx r orig k ((b+1)*bs) x))
-        (· == assocGet st.lastPlayed r none))
+        (· == assocGet st.lastPlayed r none) params.playout)
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -4479,6 +4486,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
     let prefixSlots := d.line.before w.stop
+    let jumpLimit := max 0 params.playout.jumpCap +
+      (params.knobs.speedBound + max 0 params.playout.jumpRefill) * prefixSlots.toFloat
+    unless jumpLimit.isFinite && score.prefixSkipped.toFloat ≤ jumpLimit + 1e-8 * (1 + jumpLimit) do
+      throw s!"Excess forward jumps on speaker {r.val}, skipped={score.prefixSkipped} > {jumpLimit}"
     unless score.restartFits params.knobs.speedBound prefixSlots do
       throw s!"Excess restart skips on speaker {r.val}, skipped={score.prefixSkipped}"
     -- A request beyond the drain can only erase its own trailing positions.
@@ -5617,41 +5628,60 @@ private def testResumeFallback (check : Bool → String → IO Unit)
     (line : Timeline) (w : Window) (hole : Held) : IO Unit := do
   let allPositions : Float → Bool := fun _ => true
   let no : Float → Bool := fun _ => false
-  let ctrl : Playout Float := ⟨1,1⟩
+  let ctrl : Playout Float := ⟨1,1,8,0⟩
   let guarded : Float → Bool := fun x => 5 ≤ x && x < 6
-  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0,0)) 5
+  let recovered := playSampleStep 0.25 ctrl guarded 6 (some (0,0,0,8)) 5
   check (recovered.2 == some 5 &&
-    candidateFailure 0.25 ctrl 6 (some (0,0,0)) 5 guarded guarded guarded == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0,0)) 5).2 == none &&
-    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0,0)) 5).2 == none)
+    candidateFailure 0.25 ctrl 6 (some (0,0,0,8)) 5 guarded guarded guarded == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 0 } guarded 6 (some (0,0,0,8)) 5).2 == none &&
+    (playSampleStep 0.25 { ctrl with lagFrames := 2 } guarded 6 (some (0,0,0,8)) 5).2 == none)
     "a retry must land inside both the cached audio and the timing gate"
   check (quadraticRadius (8 : Float) 1 2 10 == 2 && quadraticRadius (8 : Float) 2 0 6 == 3 &&
     quadraticRadius (8 : Float) 0 0 6 == 8 && quadraticRadius (8 : Float) 0 0 0 == 0 &&
     quadraticRadius (1 : Float) 1 2 10 == 1)
     "price marginal delay, with a binding timing gate and zero-price cases"
   let earlierOnly : Float → Bool := fun x => x == 1.25
-  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0,0)) 2
-  check (resumed == (some (2,1.25,0),some 1.25) &&
-      candidateFailure (0.25 : Float) ctrl 2 (some (0,0,0)) 2 allPositions allPositions earlierOnly == none &&
-      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0,0)) 1).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0,0)) 2).2 == none &&
-      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0,0)) 2).2 == some 2)
+  let resumed := playSampleStep (0.25 : Float) ctrl earlierOnly 2 (some (0,0,0,8)) 2
+  check (resumed == (some (2,1.25,0,8),some 1.25) &&
+      candidateFailure (0.25 : Float) ctrl 2 (some (0,0,0,8)) 2 allPositions allPositions earlierOnly == none &&
+      (playSampleStep (0.25 : Float) ctrl (fun x => x == 1.25) 1 (some (0,0,0,8)) 1).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl no 2 (some (0,0,0,8)) 2).2 == none &&
+      (playSampleStep (0.25 : Float) ctrl allPositions 2 (some (0,0,0,8)) 2).2 == some 2)
     "resume from a buffered sample only after a gap and a failed guarded target"
-  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0,0)) 2
+  let why := candidateFailure (0.25 : Float) ctrl 8 (some (0,0,0,8)) 2
   let recoveredOnly : Float → Bool := fun x => x == 8
   check (why no no no == some .delivery && why no recoveredOnly no == some .cache &&
     why recoveredOnly recoveredOnly no == some .timing &&
     why recoveredOnly recoveredOnly recoveredOnly == none) "check both resume candidates before charging delivery"
-  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0,0)) 2 no recoveredOnly no == some .delivery)
+  check (candidateFailure (0.25 : Float) ctrl 8 (some (1,0,0,8)) 2 no recoveredOnly no == some .delivery)
     "continuous playback cannot jump to a buffered but unreachable target"
   check (candidateFailure (0.25 : Float) ctrl (-1) none 2 no no no == some .startup)
     "a target before capture is not a missing network packet"
-  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0,0)) 2
+  let rescue := playSampleStep (0.25 : Float) ctrl recoveredOnly 8 (some (0,0,0,8)) 2
   check (why allPositions allPositions recoveredOnly == none && rescue.2 == some 8 &&
       why allPositions allPositions no == some .catchup)
     "a failed timing check can be rescued by the second position"
-  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0,0)) 2 allPositions allPositions no ==
+  check (candidateFailure (0.25 : Float) ctrl 2.5 (some (0,0,0,8)) 2 allPositions allPositions no ==
     some .timing) "reject both positions when the timing guard fails at the speed ceiling"
+  -- At zero slew, two slots earn half a frame. Restore the credit
+  -- exactly once through a failed attempt. Neither a muted slot nor
+  -- a switch of candidates can reset the allowance to a full buffer.
+  let budget : Playout Float := ⟨1,0,2,0.25⟩
+  let first := playSampleStep 0 budget allPositions 0 none 0
+  let miss := playSampleStep 0 budget no 8 first.1 1
+  let jump := playSampleStep 0 budget (fun y => 2 < y) 8 miss.1 2
+  let next := playSampleStep 0 budget (fun y => 6.5 < y) 10 jump.1 4
+  let limited := playSampleStep 0 budget (fun y => y == 8) 8 miss.1 2
+  check (first.1 == some (0,0,0,2) && miss == (first.1,none) &&
+      jump == (some (2,4.5,0,0),some 4.5) && next == (some (4,7,0,0),some 7) &&
+      limited == (first.1,none) &&
+      (playSampleStep 0 {budget with jumpCap := 0} (fun y => y == 8) 8 (some (0,0,0,0)) 2).2 == none)
+    "clip successive fallback jumps, count elapsed slots once and still enforce the audio guard"
+  let auditJump := recordBlock line (-1) 0 4 1 (hole.insert (0,1)) [(0,0),(2,4.5),(3,5.5)] w true w.stop (0,0)
+    none (fun _ k => if k == 1 then some .delivery else none) {}
+    (checkMemory := (· == some (3,5.5,0,0.25))) (ctrl := budget)
+  check (auditJump.consistent && auditJump.peakDraw == 2)
+    "retain the peak draw when the next command replenishes the reserve"
   let rescued := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
     none (fun _ k => if k == 2 then none else some .timing) {}
   let chargedTwice := recordBlock line (-1) 0 4 1 hole [(0,0),(2,8)] w true w.stop (0,0)
@@ -5662,15 +5692,15 @@ private def testResumeFallback (check : Bool → String → IO Unit)
   -- leaves that pace in force on the last command of the callback.
   let replay := fun v => recordBlock line (-1) 0 4 1 hole [(0,0),(1,1.25),(3,8)]
     w true w.stop (0,0) none (fun _ k => if k == 3 then none else some .delivery) {}
-    (checkMemory := (· == some (3,8,v)))
+    (checkMemory := (· == some (3,8,v,0)))
   check ((replay 0.25).consistent && !(replay 0).consistent)
     "the callback audit must retain the previous pace on a restart"
 
 private def testShortPlayback (check : Bool → String → IO Unit) : IO Unit := do
   -- The cache covers exactly one more sample with this lookahead.
   let valid := candPlayableK (K := Float) 2 [(0,8)]
-  let ctrl : Playout Float := ⟨1,1⟩
-  let last : Option (PlayMemory Float) := some (4,3,0)
+  let ctrl : Playout Float := ⟨1,1,8,0⟩
+  let last : Option (PlayMemory Float) := some (4,3,0,8)
   check (valid 6 && !valid 7 &&
       (playSampleStep 0 ctrl valid 6 none 0).2 == some 6 &&
       (playSampleStep 0 ctrl valid 6 last 7).2 == some 6 &&
@@ -6032,7 +6062,7 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let controller (x y : Float) :=
     (deriveParams cfg p.lookahead ⟨x,x,x,y,x⟩ kn).playout
   let step (ctrl : Playout Float) :=
-    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0,0)) 1).2
+    (playSampleStep kn.speedBound ctrl (fun _ => true) 2 (some (0,0,0,8)) 1).2
   let a := controller 1 1
   let b := controller (1/4) (1/4)
   let changed := controller (1/4) 1
@@ -6051,17 +6081,17 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (regulatedPace (1 : Float) 1 (-1) 2) 1 &&
       close (regulatedPace (1 : Float) 0 0.25 100) 0.25)
     "feedback, change and speed projections, and both limiting prices"
-  let carried : Playout Float := ⟨0.5,0⟩
-  let first := playSampleStep 1 carried (fun _ => true) 2.5 (some (0,0,0)) 1
+  let carried : Playout Float := ⟨0.5,0,8,0⟩
+  let first := playSampleStep 1 carried (fun _ => true) 2.5 (some (0,0,0,8)) 1
   let second := playSampleStep 1 carried (fun _ => true) 2.25 first.1 2
   let blocked := playSampleStep 1 carried (fun _ => false) 2.25 first.1 2
   let restart := playSampleStep 1 carried (fun _ => true) 3.5 blocked.1 3
-  check (first.1 == some (1,1.25,0.25) && second.1 == some (2,2.375,0.125) &&
-      blocked == (first.1, none) && restart.1 == some (3,3.5,0.25) &&
+  check (first.1 == some (1,1.25,0.25,8) && second.1 == some (2,2.375,0.125,8) &&
+      blocked == (first.1, none) && restart.1 == some (3,3.5,0.25,8) &&
       (playSampleStep 1 carried (fun _ => true) 4.5 restart.1 4).2 == some 4.625)
     "preserve the last pace across a gap and use it on the next continuous sample"
   let retry := playSampleStep 1 carried (fun x => x == 6) 6 blocked.1 3
-  check (retry.1 == some (3,6,0.25) &&
+  check (retry.1 == some (3,6,0.25,7.25) &&
       (playSampleStep 1 carried (fun _ => true) 7 retry.1 4).2 == some 7.125)
     "a fallback jump must neither reset the pace nor infer a new pace from the jump"
   check (close (regulationGain (1 : Float)) (1 - ((1 + Float.sqrt 17 -
@@ -6843,7 +6873,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- actual receiver must suppress even a proposed play in the missing block.
   let hole := held.insert (0,2)
   let gated := recordBlock line (-1) 0 4 1 hole [(0,5)] w true w.stop (1,3)
-    none (fun last _ => some (if last == some (0,5,0) then .delivery else .startup)) {}
+    none (fun last _ => some (if last == some (0,5,0,0) then .delivery else .startup)) {}
   check (gated.unavailable == 1 && gated.samples[0]! < 0 && gated.policy == 3 && gated.duringRise == 2)
     "transport rejects a hole in the receiver's history"
   check (gated.causes.delivery == 3) "classification uses proposals even when authorization fails"
@@ -7199,9 +7229,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let absent : FirstReceipts := ∅
   let receipts := absent.insert (1,0) 0.1
   let demand := demandAt 4 1 4 (0 : Float) kn.maxLat
-  let pair := requests 0.25 ⟨1,1⟩ 8 (some (0,0,0)) 2 demand
+  let pair := requests 0.25 ⟨1,1,8,0⟩ 8 (some (0,0,0,8)) 2 demand
   let q : Requests Float := (some ⟨(0,0),0⟩,some ⟨(2,2),kn.maxLat⟩)
-  check (pair == some q && requests 0.25 ⟨1,1⟩ 8 (some (1,0,0)) 2 demand == some (q.1,none))
+  check (pair == some q && requests 0.25 ⟨1,1,8,0⟩ 8 (some (1,0,0,8)) 2 demand == some (q.1,none))
     "a gap allows a second request at the new command"
   let got (b : Nat) := if b == 2 then some (0.1 : Float) else none
   let onTime := service cfg p 0 (fun _ => 0) got 0.2 q
@@ -7481,6 +7511,8 @@ structure Options where
   syncRisk : Float := 4 * splitVarianceCap (1 : Float)
   -- Preserve the historical split for the default numerical probes.
   jitterShare : Float := 1/4
+  -- Default to the maximum relative capture/output clock slip.
+  jumpRefill : Float := Float.exp (2 * maxClockLogRateK) - 1
   -- Historical regression window, shared by the evaluator and the controller.
   devWinHalf : Nat := 40
   traceLevels : Bool := false
@@ -7527,6 +7559,13 @@ def parseOptions (o : Options) : List String → Except String Options
         .error "Expected a finite nonnegative numerator and finite positive denominator"
       else parseOptions {o with syncRisk := a.toFloat / b.toFloat} xs
     | _, _ => .error "Use --sync-risk NUM DEN with natural numbers"
+  | "--jump-refill" :: num :: den :: xs =>
+    match num.toNat?, den.toNat? with
+    | some a, some b =>
+      if b == 0 || !a.toFloat.isFinite || !b.toFloat.isFinite then
+        .error "Expected a finite nonnegative numerator and finite positive denominator"
+      else parseOptions {o with jumpRefill := a.toFloat / b.toFloat} xs
+    | _, _ => .error "Use --jump-refill NUM DEN with natural numbers"
   | "--jitter-share" :: num :: den :: xs =>
     match num.toNat?, den.toNat? with
     | some a, some b =>
@@ -8257,14 +8296,17 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && slots ≤ timed &&
     0 ≤ skips && skips ≤ full
   let carried := c.roughness * carriedRoughRate cfg p
-  let carriedUpper := targetTail + (sync + latency + tracking) + (carried + (full + full))
+  let jump := full * jumpShare p
+  let carriedUpper := targetTail + (sync + latency + tracking) + (carried + (full + jump))
   let upper := if usable then min (min replay timed) carriedUpper else replay
   if usable then
-    unless 0 ≤ carried && carried.isFinite && carriedUpper.isFinite && 2 * full ≤ carriedUpper do
+    unless 0 ≤ carried && carried.isFinite && carriedUpper.isFinite && full ≤ carriedUpper && 0 ≤ jump && jump ≤ full do
       throw (IO.userError s!"Invalid carried pace allowance for {label}")
     IO.println (s!"{label} Bellman carried pace /s roughness {fmtF carried 9} " ++
-      s!"misses {fmtF (full+full) 6} timing {fmtF (targetTail+sync+latency+tracking) 6} " ++
+      s!"misses {fmtF (full+jump) 6} timing {fmtF (targetTail+sync+latency+tracking) 6} " ++
       s!"upper {fmtF carriedUpper 6} saved {fmtF (min replay timed - upper) 6}")
+    IO.println (s!"{label} Bellman forward jumps reserve {fmtF p.playout.jumpCap 3} frames, " ++
+      s!"refill {fmtF p.playout.jumpRefill 9} frames/slot, extra skips ≤ {fmtF (jumpShare p * rate * Float.exp maxClockLogRateK) 6} /s, weighted {fmtF jump 6} /s")
     let skipRate := restartSkipRate rate u c.missed
     let fixed := coverageFixed cfg p c pi pairs
     let price := mutePrice rate u c
@@ -8290,6 +8332,13 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
         s!"< {fmtF (remaining / carriedPrice) 6} slots/s" else "none"
     IO.println (s!"{label} carried command budget /s fixed {fmtF carriedFixed 6} " ++
       s!"per predicted mute {fmtF carriedPrice 9} sufficient prediction rate {allowed} " ++
+      "(prior prediction rate open)")
+    let jumpFixed := targetTail + (sync + latency + tracking) + carried + jump + closure
+    let balanceLeft := c.missed * rate * Float.exp (-maxClockLogRateK) - jumpFixed
+    let jumpAllowed := if balanceLeft > 0 && c.missed > 0 then
+        s!"< {fmtF (balanceLeft / c.missed) 6} slots/s" else "none"
+    IO.println (s!"{label} jump-limited command budget /s fixed {fmtF jumpFixed 6} " ++
+      s!"per predicted mute {fmtF c.missed 9} sufficient prediction rate {jumpAllowed} " ++
       "(prior prediction rate open)")
     let erasedPrice := erasedSkipPrice u c.missed
     IO.println (s!"{label} skip allowance per erased play {fmtF erasedPrice 9} " ++
@@ -8700,7 +8749,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
       IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++
         s!"actual={g.prefixSkipped} issued={fmtF g.issuedAdvance 9} erased={g.erasedPlays} " ++
-        s!"allowance={fmtF extra 9} unseen={g.unseenPrefix} cutoff={fmtF w.stop 6}")
+        s!"allowance={fmtF extra 9} peakDraw={fmtF g.peakDraw 6} unseen={g.unseenPrefix} cutoff={fmtF w.stop 6}")
       IO.println (s!"CallbackCredit {label} seed={o.seed+i} speaker={r} blocks={g.callbacks} " ++
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
@@ -9808,12 +9857,14 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
           skipPerMute tkn.speedBound m * (predicted + erased)
         let byCommand := pool advances + erasedSkipPrice tkn.speedBound m * erased
         let pace := weights.roughness * carriedRoughRate cfg params
-        let charge := s + l + t + (pace + (m * predicted + min byClock byCommand + closure))
-        unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand do
+        let byJump := playbackRateCap m cfg.rate * jumpShare params
+        let skips := min (min byClock byCommand) byJump
+        let charge := s + l + t + (pace + (m * predicted + skips + closure))
+        unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand && 0 ≤ byJump do
           throw (IO.userError "Invalid playback estimate from issued positions and pace")
         IO.println (s!"  carried receiver /s timing {fmtF (s+l+t) 9} roughness {fmtF pace 9} " ++
           s!"predictions {fmtF (m * predicted) 9} callbacks {fmtF closure 9} " ++
-          s!"skips by clock {fmtF byClock 9} by position {fmtF byCommand 9} " ++
+          s!"skips by clock {fmtF byClock 9} by position {fmtF byCommand 9} by jump {fmtF byJump 9} " ++
           s!"total {fmtF charge 9} margin {fmtF (floor-charge) 9} " ++
           "(finite-window estimates of open terms, no certificate)")
     for n in [0:params.fecParities+1] do
@@ -10686,7 +10737,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -10705,6 +10756,7 @@ def main (args : List String) : IO Unit := do
       IO.println s!"  {entry.name}  {w.sync}  {w.latency}  {w.tracking}  {w.roughness}  {w.missed}"
     IO.println "--sync-risk NUM DEN multiplies the squared uncertainty price at admission (default historical benchmark)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
+    IO.println "--jump-refill NUM DEN allows NUM/DEN extra source frames per elapsed slot beyond the speed limit on restarts."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
     IO.println "--windows scores sender decisions, request deadlines and covered clock error from timestamp exchanges."
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
@@ -10754,7 +10806,8 @@ def main (args : List String) : IO Unit := do
       bayesMinZ := -2.5, bayesMaxZ := 3.5, jitCap := 0.2, rttFloor := 5e-5
       fecK := groupSize, fecHighNacks := 4, fecLowNackInv := 100
       retxCooldown := 0.1, retxPace := 0.02, retxRttMult := 2.5, jitterShare := o.jitterShare
-      delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := exampleSpeedBound }
+      delayPad := 0.002, lqrClampDur := 0.05, lqrGateFrac := 1.0 / 3.0, speedBound := exampleSpeedBound
+      jumpRefill := o.jumpRefill }
   let cfg : AlgConfig (Fin 3) 2 Float :=
     { rate := dep.rate, sender := 0, host := fun r => if r.val == 0 then 1 else 2
       device := id, messages := 2000, frames := 500000
@@ -10835,6 +10888,9 @@ def main (args : List String) : IO Unit := do
         (parseOptions {} ["--sync-risk", "1", "0"]).toOption.isNone &&
         (parseOptions {} ["--sync-risk", "-1", "1"]).toOption.isNone do
       throw (IO.userError "Sync risk must be a nonnegative multiplier with positive denominator")
+    let refill ← IO.ofExcept (parseOptions {} ["--jump-refill", "1", "8"])
+    unless refill.jumpRefill == 1/8 && (parseOptions {} ["--jump-refill", "1", "0"]).toOption.isNone do
+      throw (IO.userError "Jump allowance must be nonnegative with a positive denominator")
     let share ← IO.ofExcept (parseOptions {} ["--jitter-share", "3", "8"])
     unless share.jitterShare == 3/8 &&
         (parseOptions {} ["--jitter-share", "1", "0"]).toOption.isNone &&

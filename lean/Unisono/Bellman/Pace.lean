@@ -201,6 +201,196 @@ private theorem energy {x a d b : ℝ} (hx : x ≤ d) (hn : 0 ≤ x)
     (show x+a ≤ 2*d by linarith only [hax,hx]) (add_nonneg hn ha) hb
   linarith only [hprod]
 
+section Allowance
+variable {u : ℝ} {q : Playout ℝ} {mem : ℕ → Option (PlayMemory ℝ)}
+local notation "refill" => max 0 (Playout.jumpRefill q)
+local notation "cap" => max 0 (Playout.jumpCap q)
+
+private def saved (m : ℕ → Option (PlayMemory ℝ)) (i : ℕ) :=
+  match m (i+1) with
+  | none => (0 : ℝ)
+  | some a => max 0 a.2.2.2
+
+private theorem saved_at {i : ℕ} {g : ℝ → Bool} {x t : ℝ}
+    (he : playSampleStep u q g t (mem i) i = (mem (i+1), some x)) :
+    ∃ v, mem (i+1) = some (i,x,v,saved mem i) ∧ saved mem i ∈ Set.Icc 0 cap := by
+  have aux (b v : ℝ) (hn : 0 ≤ b) (hb : b ≤ cap)
+      (hm : some (i,x,v,b) = mem (i+1)) :
+      ∃ w, mem (i+1) = some (i,x,w,saved mem i) ∧ saved mem i ∈ Set.Icc 0 cap := by
+    refine ⟨v,?_⟩
+    simp only [saved,← hm,max_eq_right hn]
+    exact ⟨trivial,hn,hb⟩
+  cases hp : mem i with
+  | none =>
+    simp only [hp,playSampleStep] at he
+    split_ifs at he <;> obtain ⟨hm,hy⟩ := Prod.mk.inj he <;> cases hy
+    exact aux _ _ (le_max_left ..) le_rfl hm
+  | some a =>
+    rcases a with ⟨j,y,v,b⟩
+    simp only [hp,playSampleStep] at he
+    split_ifs at he <;> obtain ⟨hm,hy⟩ := Prod.mk.inj he <;> cases hy <;>
+      exact aux _ _ (le_min (le_max_left ..) (le_max_left ..)) (min_le_left ..) hm
+
+/-- Moving farther than the speed ceiling debits exactly that excess.
+Motion below the ceiling cannot refund frames already discarded. -/
+private theorem pay_jump {x y v b t : ℝ} {g : ℝ → Bool} {i k : ℕ}
+    {out : Option (PlayMemory ℝ)} (hu : 0 ≤ u) (hu' : u < 1)
+    (hi : i < k) (hx : 0 ≤ x) (hb : 0 ≤ b)
+    (he : playSampleStep u q g t (some (i,x,v,b)) k = (out,some y)) :
+    ∃ w d, out = some (k,y,w,d) ∧ 0 ≤ y ∧ 0 ≤ d ∧
+      max 0 (y-x-(k-i : ℝ)) + d ≤ b + (u+refill)*(k-i : ℝ) := by
+  let room := jumpRoom q b (k-i)
+  let high := x + ((k-i : ℕ) : ℝ)*(1+u)
+  have hr : room = b + refill * (k-i : ℝ) := by
+    change max 0 b + refill * ((k-i : ℕ) : ℝ) = _
+    rw [max_eq_right hb,Nat.cast_sub hi.le]
+  have hk : (1 : ℝ) ≤ ((k-i : ℕ) : ℝ) := by exact_mod_cast (show 1 ≤ k-i by omega)
+  have hlow : x+(1+u) ≤ high := add_le_add le_rfl (le_mul_of_one_le_left (by positivity) hk)
+  have hr0 : 0 ≤ room := by rw [hr,← Nat.cast_sub hi.le]; positivity
+  have hh := le_add_of_nonneg_right (a := high) hr0
+  have hy := (playSampleStep_props (ctrl := q) hu g t (some (i,x,v,b)) k).2
+    i x (v,b) y rfl (congrArg Prod.snd he)
+  have hn : 0 ≤ y := by
+    by_cases ha : k = i+1
+    · linarith only [hx,hu',(abs_le.mp (hy.1 ha)).1]
+    · linarith only [hx,hu,hy.2 ha]
+  let d := jumpBalance q u x b (k-i) y
+  have hw : (∃ w, out = some (k,y,w,d)) ∧ y ≤ high + room := by
+    simp only [playSampleStep] at he
+    split_ifs at he with ha hl hf <;> cases he
+    · refine ⟨⟨_,rfl⟩,le_trans ?_ (hlow.trans hh)⟩
+      linarith only [(abs_le.mp (hy.1 (beq_iff_eq.mp ha))).2]
+    · exact ⟨⟨_,rfl⟩, (max_le hlow (min_le_left ..)).trans hh⟩
+    · refine ⟨⟨_,rfl⟩,max_le (hlow.trans hh) (max_le (by change (0:ℝ) ≤ _; linarith only [hlow,hx,hu,hh]) ?_)⟩
+      change (if AlgScalar.lt high t then min t (high+room) else t-q.lagFrames) ≤ _
+      split
+      · exact min_le_right ..
+      next h =>
+        exact (sub_le_self _ (Nat.cast_nonneg _)).trans
+          ((le_of_not_gt (fun ht => h (decide_eq_true ht))).trans hh)
+  obtain ⟨⟨w,hw⟩,hle⟩ := hw
+  have hd : d ≤ room - max 0 (y-high) :=
+    (min_le_right ..).trans (max_le (sub_nonneg.mpr
+      (max_le hr0 (sub_le_iff_le_add'.mpr hle))) le_rfl)
+  have hd₀ : 0 ≤ d := le_min (le_max_left ..) (le_max_left ..)
+  refine ⟨w,d,hw,hn,hd₀,?_⟩
+  have hz := mul_nonneg hu (sub_nonneg.mpr (Nat.cast_le.mpr hi.le : (i : ℝ) ≤ k))
+  have heq : high = x + (k-i : ℝ)*(1+u) := by unfold high; rw [Nat.cast_sub hi.le]
+  rw [← max_add_add_right]
+  apply max_le
+  · linarith only [hd,hr,hz,le_max_left (0:ℝ) (y-high)]
+  · linarith only [hd,hr,heq,le_max_right (0:ℝ) (y-high)]
+
+/-- A late callback may hide any number of positions. Positive
+excess on the entire interval is at most the sum over its parts. -/
+private theorem pay_span {g : ℕ → Option ℝ} (hu : 0 ≤ u) (hu' : u < 1)
+    (run : ∀ k, ∃ guard t, playSampleStep u q guard t (mem k) k = (mem (k+1), g k))
+    {i k : ℕ} {x y : ℝ} (hi : i ≤ k) (hx : 0 ≤ x) (h₁ : g i = some x) (h₂ : g k = some y) :
+    max 0 (y-x-((k : ℝ)-i)) + saved mem k ≤ saved mem i + (u+refill)*((k : ℝ)-i) := by
+  have aux (n : ℕ) (hn : i ≤ n) :
+      ∃ j z v b, j ≤ n ∧ mem (n+1) = some (j,z,v,b) ∧ 0 ≤ z ∧ 0 ≤ b ∧
+        max 0 (z-x-((j : ℝ)-i)) + b ≤ saved mem i + (u+refill)*((j : ℝ)-i) := by
+    induction n, hn using Nat.le_induction with
+    | base =>
+      obtain ⟨guard,t,he⟩ := run i
+      rw [h₁] at he
+      obtain ⟨v,hv,hb,_⟩ := saved_at he
+      exact ⟨i,x,v,_,le_rfl,hv,hx,hb,by simp⟩
+    | succ n _ ih =>
+      obtain ⟨j,z,v,b,hj,hm,hz,hb,hprev⟩ := ih
+      obtain ⟨guard,t,he⟩ := run (n+1)
+      rw [hm] at he
+      cases hy : g (n+1) with
+      | none =>
+        have hs := (playSampleStep_props (ctrl := q) hu guard t (some (j,z,v,b)) (n+1)).1
+        rw [he,hy] at hs
+        exact ⟨j,z,v,b,by omega,hs,hz,hb,hprev⟩
+      | some w =>
+        rw [hy] at he
+        obtain ⟨a,d,hd,hw,hn,hpay⟩ := pay_jump hu hu' (by omega) hz hb he
+        refine ⟨n+1,w,a,d,le_rfl,hd,hw,hn,?_⟩
+        have hadd : max 0 (w-x-((↑(n+1) : ℝ)-i)) ≤
+            max 0 (z-x-((j : ℝ)-i)) + max 0 (w-z-((↑(n+1) : ℝ)-j)) := by
+          refine max_le (add_nonneg (le_max_left ..) (le_max_left ..)) ?_
+          exact le_trans (le_of_eq (by ring)) (add_le_add (le_max_right ..) (le_max_right ..))
+        linarith only [hprev,hpay,hadd]
+  obtain ⟨j,z,v,b,_,hm,_,_,h⟩ := aux k hi
+  obtain ⟨guard,t,he⟩ := run k
+  rw [h₂] at he
+  obtain ⟨_,hk,_⟩ := saved_at he
+  rw [hk] at hm
+  cases hm
+  exact h
+
+private theorem skipped {f : ℕ → Option ℝ} {k : ℕ} {x y : ℝ}
+    (hx : lastPlayed f k = some x) (hy : f k = some y) (h : x < y) :
+    (missedAt f k : ℝ) ≤ max 0 (y-x-(1+(trailing f k : ℝ))) := by
+  have hz : ⌊1-(y-x)⌋.toNat = 0 := by
+    have hlt : ⌊1-(y-x)⌋ < 1 := Int.floor_lt.mpr (by norm_num; linarith only [h])
+    omega
+  rw [missedAt_of_lastPlayed hy hx,hz,add_zero]
+  let m := (⌊y-x-1⌋ - (trailing f k : ℤ)).toNat
+  change (m : ℝ) ≤ _
+  by_cases hm : m = 0
+  · rw [hm,Nat.cast_zero]
+    exact le_max_left ..
+  have hc : (m : ℤ) + trailing f k ≤ ⌊y-x-1⌋ := by unfold m at *; omega
+  have hr : (m : ℝ) + trailing f k ≤ y-x-1 :=
+    le_trans (by exact_mod_cast hc) (Int.floor_le _)
+  exact le_max_of_le_right (by linarith only [hr])
+
+private theorem sum_skips {f : ℕ → Option ℝ} {B D : ℝ} (b : ℕ → ℝ) (hB : 0 ≤ B) (hD : 0 ≤ D)
+    (hfirst : ∀ i x, f i = some x → b i ∈ Set.Icc 0 B)
+    (hspan : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y →
+      x < y ∧ max 0 (y-x-((k : ℝ)-i)) + b k ≤ b i + D*((k : ℝ)-i)) (n : ℕ) :
+    Gap.skips n f ≤ B + D*n := by
+  have aux (k : ℕ) (x : ℝ) (hx : lastPlayed f k = some x) :
+      let i := k - 1 - trailing f k
+      Gap.skips k f + b i ≤ B + D*i := by
+    induction k generalizing x with
+    | zero => cases hx
+    | succ k ih =>
+      cases hy : f k with
+      | none =>
+        rw [lastPlayed_succ_none hy] at hx
+        rw [trailing_succ_none hy]
+        simp only [Gap.skips,sum_range_succ,hy,Option.isSome_none,Bool.false_eq_true,
+          ↓reduceIte,add_zero,show k+1-1-(trailing f k+1) = k-1-trailing f k by omega]
+        exact ih x hx
+      | some y =>
+        rw [trailing_succ_some hy]
+        simp only [Nat.sub_zero,Nat.add_sub_cancel,Gap.skips,sum_range_succ,hy,Option.isSome_some,↓reduceIte]
+        cases hp : lastPlayed f k with
+        | none =>
+          have hn : ¬∃ j < k, (f j).isSome := by
+            rintro ⟨j,hj,hs⟩
+            simp [eq_none_of_lastPlayed_none hp j hj] at hs
+          rw [sum_eq_zero (fun j hj => ite_eq_right (fun h => hn ⟨j,mem_range.mp hj,h⟩))]
+          simpa only [missedAt,hy,ite_eq_right hn,Nat.cast_zero,zero_add] using
+            (hfirst k y hy).2.trans (le_add_of_nonneg_right (mul_nonneg hD (Nat.cast_nonneg k)))
+        | some z =>
+          obtain ⟨ht,hz⟩ := lastPlayed_some hp
+          obtain ⟨hzy,hs⟩ := hspan (by omega) hz hy
+          have he : (k : ℝ)-↑(k-1-trailing f k) = 1 + (trailing f k : ℝ) := by
+            rw [sub_eq_iff_eq_add]
+            exact_mod_cast (show k = 1 + trailing f k + (k-1-trailing f k) by omega)
+          have hprev := ih z hp
+          dsimp only [Gap.skips] at hprev
+          have hskip := skipped hp hy hzy
+          rw [← he] at hskip
+          linarith only [hs,hprev,hskip]
+  cases hx : lastPlayed f n with
+  | none =>
+    unfold Gap.skips
+    rw [sum_eq_zero fun i hi => by simp [eq_none_of_lastPlayed_none hx i (mem_range.mp hi)]]
+    exact add_nonneg hB (mul_nonneg hD (Nat.cast_nonneg _))
+  | some x =>
+    obtain ⟨_,hy⟩ := lastPlayed_some hx
+    exact (le_add_of_nonneg_right (hfirst _ _ hy).1).trans ((aux n x hx).trans
+      (add_le_add le_rfl (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (by omega)) hD)))
+
+end Allowance
+
 section Memory
 
 variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] [Fintype H]
@@ -285,10 +475,10 @@ theorem command_run :
 
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] pop in
 private theorem next_pace {z : ℝ} {q : Playout ℝ} (hz : 0 ≤ z) (hg : 0 ≤ q.gain)
-    (g : ℝ → Bool) (t : ℝ) (k : ℕ) (a : PlayMemory ℝ) (ha : |a.2.2| ≤ z) :
+    (g : ℝ → Bool) (t : ℝ) (k : ℕ) (a : PlayMemory ℝ) (ha : |a.2.2.1| ≤ z) :
     ∃ b : PlayMemory ℝ, (playSampleStep z q g t (some a) k).1 = some b ∧
-      |b.2.2| ≤ z ∧ |b.2.2-a.2.2| ≤ min (2*z) (q.gain*(2*z)) := by
-  rcases a with ⟨i,x,v⟩
+      |b.2.2.1| ≤ z ∧ |b.2.2.1-a.2.2.1| ≤ min (2*z) (q.gain*(2*z)) := by
+  rcases a with ⟨i,x,v,saved⟩
   have hv : |v| ≤ z := ha
   have h0 : 0 ≤ min (2*z) (q.gain*(2*z)) := by positivity
   simp only [playSampleStep]
@@ -306,7 +496,7 @@ private theorem next_pace {z : ℝ} {q : Playout ℝ} (hz : 0 ≤ z) (hg : 0 ≤
 private theorem written {mem : ℕ → Option (PlayMemory ℝ)}
     (run : ∀ k, ∃ g t, playSampleStep u controllerPace g t (mem k) k = (mem (k+1), cmd k))
     {i : ℕ} {x y : ℝ} (hx : F i = some x) (hy : F (i+1) = some y) :
-    ∃ b : PlayMemory ℝ, mem (i+2) = some b ∧ b.2.2 = y-x-1 := by
+    ∃ b : PlayMemory ℝ, mem (i+2) = some b ∧ b.2.2.1 = y-x-1 := by
   have toCmd (k : ℕ) (z : ℝ) (h : F k = some z) : cmd k = some z := by
     rw [commandPosition_played dep la c hk p r k] at h
     split at h
@@ -338,8 +528,8 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
   obtain ⟨mem,run⟩ := command_run dep la c hk p r
   have h0 := unifiedTightSolution_adj_step dep la c kn hk.speedBound_nonneg (W) la r hx hy
   have aux (n : ℕ) (hn : i ≤ n) :
-      ∃ b : PlayMemory ℝ, mem (n+2) = some b ∧ |b.2.2| ≤ u ∧
-        |b.2.2-(y-x-1)| ≤ δ * ((n : ℝ)-i) := by
+      ∃ b : PlayMemory ℝ, mem (n+2) = some b ∧ |b.2.2.1| ≤ u ∧
+        |b.2.2.1-(y-x-1)| ≤ δ * ((n : ℝ)-i) := by
     induction n, hn using Nat.le_induction with
     | base =>
       obtain ⟨a,ha,hv⟩ := written dep la c hk p r run hx hy
@@ -351,7 +541,7 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
       obtain ⟨b,hb,hw,hchange⟩ := next_pace hk.speedBound_nonneg
         (tightParams_lqrGain_nonneg dep la c kn) g d (n+2) a hv
       rw [he] at hb
-      refine ⟨b,hb,hw,(abs_sub_le _ a.2.2 _).trans ((add_le_add hchange h).trans_eq ?_)⟩
+      refine ⟨b,hb,hw,(abs_sub_le _ a.2.2.1 _).trans ((add_le_add hchange h).trans_eq ?_)⟩
       change δ + δ * (↑n-↑i) = δ * (↑(n+1)-↑i)
       push_cast
       ring
@@ -360,6 +550,32 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
   rw [ha] at hb
   cases hb
   rwa [hv,sub_sub_sub_cancel_right] at h
+
+include hk in
+/-- Cumulative additional skips, including when late callbacks erased
+intermediate commands. The allowance is per speaker and per prefix.
+The initial reserve occurs once, independently of the number of gaps. -/
+theorem skips_le (n : ℕ) :
+    Gap.skips n F ≤ max 0 (controllerPace).jumpCap +
+      (u + max 0 (controllerPace).jumpRefill) * n := by
+  obtain ⟨mem,run⟩ := command_run dep la c hk p r
+  have toCmd (i : ℕ) (z : ℝ) (h : F i = some z) : cmd i = some z := by
+    rw [commandPosition_played dep la c hk p r i] at h
+    split at h
+    · contradiction
+    · exact h
+  refine sum_skips (saved mem) (le_max_left ..)
+    (add_nonneg hk.speedBound_nonneg (le_max_left ..)) ?_ ?_ n
+  · intro i x hx
+    obtain ⟨g,t,he⟩ := run i
+    rw [toCmd _ _ hx] at he
+    exact (saved_at he).choose_spec.2
+  · intro i k x y hi hx hy
+    have ha := unifiedTightSolution_plays_advance dep la c kn
+      hk.speedBound_nonneg hk.speedBound_lt_one (W) la r hi hx hy
+    exact ⟨lt_of_lt_of_le (lt_add_of_pos_right _ (sub_pos.mpr hk.speedBound_lt_one)) ha,
+      pay_span hk.speedBound_nonneg hk.speedBound_lt_one run hi.le
+        ((S).nonneg_of_plays (W) la hx) (toCmd i x hx) (toCmd k y hy)⟩
 
 end Memory
 
@@ -625,31 +841,59 @@ private theorem rough_prefix {t : Time} (ht : 0 < t) :
         hk.speedBound_nonneg (W) la i hx hy)
       (fun _ _ _ hx => (S).nonneg_of_plays (W) la hx) r
 
-omit [Fintype H] in
+local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "J" => jumpShare tp
+local notation "B" => max 0 (Playout.jumpCap (DerivedParams.playout tp)) + 1
+
+omit pop [TimingSupport pop] [DecidableEq H] [Fintype H] in
+include hk in
+private theorem share_nonneg : 0 ≤ J :=
+  le_min zero_le_one (add_nonneg hk.speedBound_nonneg (le_max_left ..))
+
+include hk in
+private theorem skip_prefix {t : Time} (ht : 0 < t) :
+    Gap.skips (K t) (F r) ≤ J * envelope dep p r t + B := by
+  have hn := count_le dep p r ht
+  have he : 0 ≤ envelope dep p r t := (Nat.cast_nonneg _).trans hn
+  let slope := u + max 0 (tp).playout.jumpRefill
+  change _ ≤ min 1 slope * _ + _
+  rw [min_mul_of_nonneg _ _ he,one_mul,← min_add_add_right]
+  refine le_min ?_ ?_
+  · have hm : Gap.mutes (K t) (F r) ≤ (K t : ℝ) := by
+      refine le_trans (sum_le_sum (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
+      unfold Gap.mute
+      split <;> norm_num
+    have hl : (lastPlayed (F r) (K t)).getD 0 ≤ envelope dep p r t := by
+      cases hx : lastPlayed (F r) (K t) with
+      | none => exact he
+      | some x =>
+        obtain ⟨h,hx'⟩ := lastPlayed_some hx
+        exact position_le dep la c p r (by omega) hx'
+    have hs := (Restart.advance_le dep la c hk p r (K t)).trans hl
+    linarith only [hs,hk.speedBound_nonneg,le_max_left (0:ℝ) (tp).playout.jumpCap,
+      mul_nonneg (sub_pos.mpr hk.speedBound_lt_one).le (sub_nonneg.mpr hm)]
+  · have hd : 0 ≤ slope := add_nonneg hk.speedBound_nonneg (le_max_left ..)
+    have hs : Gap.skips (K t) (F r) ≤ max 0 (tp).playout.jumpCap + slope * (K t : ℝ) :=
+      skips_le dep la c hk p r _
+    linarith only [hs,mul_le_mul_of_nonneg_left hn hd]
+
 include hk in
 private theorem missed_prefix {t : Time} (ht : 0 < t) :
     ∑ k ∈ range (K t), (missedAt (F r) k : ℝ≥0∞) ≤
-      ENNReal.ofReal 2 * ENNReal.ofReal (envelope dep p r t) + ENNReal.ofReal 1 := by
+      ENNReal.ofReal (1+J) * ENNReal.ofReal (envelope dep p r t) + ENNReal.ofReal B := by
   have hn := count_le dep p r ht
   have he : 0 ≤ envelope dep p r t := (Nat.cast_nonneg _).trans hn
   have hm : Gap.mutes (K t) (F r) ≤ (K t : ℝ) := by
     refine le_trans (sum_le_sum (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
     unfold Gap.mute
     split <;> norm_num
-  have hl : (lastPlayed (F r) (K t)).getD 0 ≤ envelope dep p r t := by
-    cases hx : lastPlayed (F r) (K t) with
-    | none => exact he
-    | some x =>
-      obtain ⟨h,hx'⟩ := lastPlayed_some hx
-      exact position_le dep la c p r (by omega) hx'
-  have hs := (Restart.advance_le dep la c hk p r (K t)).trans hl
-  have h : ∑ k ∈ range (K t), (missedAt (F r) k : ℝ) ≤ 2 * envelope dep p r t + 1 := by
-    rw [Gap.missed_eq]
-    linarith only [hs,hn,hm,hk.speedBound_nonneg,
-      mul_nonneg (sub_pos.mpr hk.speedBound_lt_one).le (sub_nonneg.mpr hm)]
+  have h : ∑ k ∈ range (K t), (missedAt (F r) k : ℝ) ≤ (1+J) * envelope dep p r t + B := by
+    rw [Gap.missed_eq,add_mul,one_mul,add_assoc]
+    exact add_le_add (hm.trans hn) (skip_prefix dep la c hk p r ht)
   have h' := ENNReal.ofReal_le_ofReal h
+  have hj := share_nonneg dep la c hk
   rw [ENNReal.ofReal_sum_of_nonneg (fun _ _ => Nat.cast_nonneg _),
-    ENNReal.ofReal_add (by positivity) zero_le_one, ENNReal.ofReal_mul (by norm_num)] at h'
+    ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_mul (by positivity)] at h'
   simpa only [ENNReal.ofReal_natCast] using h'
 
 end Step
@@ -814,7 +1058,9 @@ theorem longRun_roughness_le :
     rw [ENNReal.ofReal_add ha (mul_nonneg hb (Real.sqrt_nonneg _)),ENNReal.ofReal_mul hb]
     exact add_le_add le_rfl (mul_le_mul_right (mean_wander dep r) _)
 
-omit [Fintype H] in
+local notation "J" => jumpShare tp
+local notation "B" => max 0 (Playout.jumpCap (DerivedParams.playout tp)) + 1
+
 include hk in
 /-- A fallback ceiling for actual misses, counting silent outputs and
 additional skipped source frames. This alone cannot exclude silence. -/
@@ -822,22 +1068,60 @@ theorem longRun_missed_le :
     longRun (fun T => ∫⁻ p : UnifiedSpace H R,
       let w := unifiedWorld dep p
       w.accruedOutputs (fun r k => (missedAt ((S).plays w la r) k : ℝ≥0∞)) T ∂unifiedMeasure) ≤
-      ENNReal.ofReal V + ENNReal.ofReal V := by
-  refine (rate dep _ (fun _ _ => 2) 2 1 (fun _ => measurable_const)
+      ENNReal.ofReal V + ENNReal.ofReal J * ENNReal.ofReal V := by
+  refine (rate dep _ (fun _ _ => 1+J) (1+J) B (fun _ => measurable_const)
     (fun _ => by simp) (fun p r => missed_prefix dep la c hk p r)).trans_eq ?_
-  rw [ENNReal.ofReal_ofNat,two_mul]
+  rw [ENNReal.ofReal_add zero_le_one (share_nonneg dep la c hk),ENNReal.ofReal_one,add_mul,one_mul]
+
+variable (kn) in
+/-- Miss price of additional skips under the full prior. -/
+def jumpRate : ℝ≥0∞ :=
+  c.missed * (ENNReal.ofReal J * ENNReal.ofReal V)
+
+include hk in
+/-- The actual amount skipped by playback after callback erasures.
+The initial reserve at each speaker disappears in the average. -/
+theorem skipRate_le :
+    longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
+      jumpRate dep la c kn := by
+  let z (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) :=
+    let f := (S).plays (unifiedWorld dep p) la r
+    if (f k).isSome then (missedAt f k : ℝ) else 0
+  have hn (p r k) : 0 ≤ z p r k := by unfold z; dsimp only; split <;> positivity
+  let cost := fun p r k => ENNReal.ofReal (z p r k)
+  have he (t : Time) (p : UnifiedSpace H R) :
+      skipPrefix dep la c (kn := kn) t p =
+        c.missed * (unifiedWorld dep p).accruedOutputs (cost p) t := by
+    rw [skipPrefix,World.accruedOutputs_eq_sum _ _ (unifiedWorld_output_exists dep p t),
+      mul_left_comm (c.missed : ℝ≥0∞),mul_sum _ _ (c.missed : ℝ≥0∞)]
+    refine congrArg ((R : ℝ≥0∞)⁻¹ * ·) (sum_congr rfl fun r _ => ?_)
+    rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,Gap.skips,
+      ENNReal.ofReal_sum_of_nonneg (fun k _ => hn p r k)]
+    rfl
+  simp_rw [he,lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  refine (longRun_const_mul_le ENNReal.coe_ne_top _).trans
+    (mul_le_mul_right (rate dep cost (fun _ _ => J) J B (fun _ => measurable_const)
+      (fun _ => by simp) ?_) _)
+  intro p r t ht
+  have hj := share_nonneg dep la c hk
+  have hz : 0 ≤ envelope dep p r t := (Nat.cast_nonneg _).trans (count_le dep p r ht)
+  have h := ENNReal.ofReal_le_ofReal (skip_prefix dep la c hk p r ht)
+  rw [Gap.skips,ENNReal.ofReal_sum_of_nonneg (fun k _ => hn p r k),
+    ENNReal.ofReal_add (mul_nonneg hj hz) (by positivity), ENNReal.ofReal_mul hj] at h
+  exact h
 
 local notation "W" p:max => unifiedWorld dep p
 local notation "F" p:max => CodedSolution.plays (S) (unifiedWorld dep p) la
 local notation "A" => roughRate dep la c kn
 
-private theorem measurable_missed (t : Time) :
-    Measurable (fun p => serviceCost c (W p) (F p) t) := by
-  have h := (serviceExcess_measurable dep la c (kn := kn) t).add (measurable_callbackValue dep c t)
-  have he : serviceExcess dep la c (kn := kn) t + callbackValue dep c t =
-      fun p => serviceCost c (W p) (F p) t :=
-    funext fun p => tsub_add_cancel_of_le (callbackValue_le dep la c (S) t p)
-  exact he ▸ h
+private theorem measurable_rough (t : Time) :
+    Measurable (fun p => c.roughness * (W p).accruedOutputs ((W p).roughnessCost (F p)) t) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have h := measurable_accruedCost_of_world (unifiedWorld_measurableWorld dep)
+    (unifiedTightSolution_codedMeasurable dep la c kn) la
+    { c with sync := 0, latency := 0, tracking := 0, missed := 0 } t
+  simpa only [World.accruedCost,ENNReal.coe_zero,zero_mul,zero_add,add_zero] using h
 
 variable (kn) in
 /-- Long-run weighted cost of the receiver's missed samples, including
@@ -846,43 +1130,57 @@ def missedRate : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, serviceCost c (W p) (F p) t ∂unifiedMeasure
 
 include hk in
+/-- Use the same four physical rates for both absolute cost and
+savings. Absolute cost adds all misses. Savings already credits
+played outputs against silence, so it adds only the extra skips. -/
+theorem physical_add_le {a : ℝ≥0∞} (ht : TimingBound dep la c kn a)
+    (charge : Time → UnifiedSpace H R → ℝ≥0∞) :
+    (longRun fun t => ∫⁻ p,
+      c.sync * (W p).accruedFrames ((W p).syncCost (F p)) t +
+      c.latency * (W p).accruedFrames ((W p).latencyCost (F p)) t +
+      c.tracking * (W p).accruedFrames ((W p).trackingCost (F p)) t +
+      c.roughness * (W p).accruedOutputs ((W p).roughnessCost (F p)) t +
+      charge t p ∂unifiedMeasure) ≤
+    a + (c.roughness * ENNReal.ofReal A + longRun fun t => ∫⁻ p, charge t p ∂unifiedMeasure) := by
+  obtain ⟨f,hm,hf,hr⟩ := ht
+  let rough := fun t p => (W p).accruedOutputs ((W p).roughnessCost (F p)) t
+  refine le_trans (b := longRun (fun t => ∫⁻ p, f t p + (c.roughness * rough t p + charge t p)
+    ∂unifiedMeasure)) ?_ ?_
+  · refine limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+    rw [add_assoc]
+    exact add_le_add (hf p t) le_rfl
+  unfold rough
+  simp only [lintegral_add_left (hm _),lintegral_add_left (measurable_rough dep la c (kn := kn) _),
+    lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  exact (longRun_add_le _ _).trans (add_le_add hr ((longRun_add_le _ _).trans
+    (add_le_add ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
+      (mul_le_mul_right (longRun_roughness_le dep la c hk) _)) le_rfl)))
+
+include hk in
 /-- Apply the all-step speed bound once, leaving the true miss bill
 available for an independent coverage or prediction estimate. -/
 theorem controller_le {a : ℝ≥0∞} (ht : TimingBound dep la c kn a) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-    a + (c.roughness * ENNReal.ofReal A + missedRate dep la c kn) := by
-  obtain ⟨f,hm,hf,hr⟩ := ht
-  let rough := fun t p => (W p).accruedOutputs ((W p).roughnessCost (F p)) t
-  have h : (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      longRun (fun t => ∫⁻ p, f t p + (c.roughness * rough t p + serviceCost c (W p) (F p) t)
-        ∂unifiedMeasure) := by
-    refine limsup_le_limsup (Eventually.of_forall fun t =>
-      ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
-    rw [World.accruedCost,add_assoc]
-    exact add_le_add (hf p t) le_rfl
-  simp only [lintegral_add_left (hm _),lintegral_add_right _ (measurable_missed dep la c (kn := kn) _),
-    lintegral_const_mul' _ _ ENNReal.coe_ne_top] at h
-  exact h.trans ((longRun_add_le _ _).trans (add_le_add hr ((longRun_add_le _ _).trans
-    (add_le_add ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
-      (mul_le_mul_right (longRun_roughness_le dep la c hk) _)) le_rfl))))
+    a + (c.roughness * ENNReal.ofReal A + missedRate dep la c kn) :=
+  physical_add_le dep la c hk ht (fun t p => serviceCost c (W p) (F p) t)
 
-omit [Fintype H] in
 include hk in
 theorem missedRate_le :
-    missedRate dep la c kn ≤ c.missed * ENNReal.ofReal V + c.missed * ENNReal.ofReal V := by
+    missedRate dep la c kn ≤ c.missed * ENNReal.ofReal V + jumpRate dep la c kn := by
   unfold missedRate serviceCost
   simp_rw [lintegral_const_mul' _ _ ENNReal.coe_ne_top]
-  rw [← mul_add]
+  rw [jumpRate,← mul_add]
   exact (longRun_const_mul_le ENNReal.coe_ne_top _).trans
     (mul_le_mul_right (longRun_missed_le dep la c hk) _)
 
 variable (kn) in
-/-- A coarse finiteness bound using the full clock envelope for both
-output slots and skipped frames. -/
+/-- A coarse finiteness bound. All output slots can be silent,
+but the additional skips obey the receiver’s jump allowance. -/
 def upper (pairs : ℕ) : ℝ≥0∞ :=
   admittedTimingRate dep la c kn pairs +
     (c.roughness * ENNReal.ofReal A +
-      (c.missed * ENNReal.ofReal V + c.missed * ENNReal.ofReal V))
+      (c.missed * ENNReal.ofReal V + jumpRate dep la c kn))
 
 include hk in
 theorem controller_le_upper (pairs : ℕ) (hR : 0 < R) :
@@ -895,8 +1193,7 @@ local notation "C" => EvalWeights.ofWeights c
 
 variable (kn) in
 /-- The evaluator takes the least of three analytic bounds on the
-same controller. Even the new one still allows both a silent output
-and a full source skip on every clock tick. -/
+same controller. Each allows a fully silent output. -/
 def evaluated (pairs : ℕ) (x : ℝ) : ℝ≥0∞ :=
   min (ENNReal.ofReal (min (coarseRate dep.rate u (frameDrain cfg tp) C x)
     (timingRate cfg tp C Real.pi pairs))) (upper dep la c kn pairs)
@@ -909,14 +1206,18 @@ theorem controller_le_evaluated (pairs : ℕ) (hR : 0 < R) {x : ℝ} (hx : 0 < x
     (controller_le_timingRate dep la c hk pairs hR)) (controller_le_upper dep la c hk pairs hR)
 
 include hk in
-theorem twice_silence_le_evaluated (pairs : ℕ) (hR : 0 < R) (x : ℝ) :
-    2 * (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
-      (unifiedWorld dep) la c ≤ evaluated dep la c kn pairs x := by
-  refine le_min (twice_silence_le_upper dep la c hk pairs hR x) (le_add_left (le_add_left ?_))
+theorem scaled_silence_le_evaluated (pairs : ℕ) (hR : 0 < R) (x : ℝ) :
+    (1 + ENNReal.ofReal J) *
+      (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure
+        (unifiedWorld dep) la c ≤ evaluated dep la c kn pairs x := by
+  have hj : ENNReal.ofReal J ≤ 1 := ENNReal.ofReal_le_one.mpr (min_le_left ..)
+  have hf : 1 + ENNReal.ofReal J ≤ 2 := by rw [one_add_one_eq_two.symm]; gcongr
+  refine le_min ((mul_le_mul_left hf _).trans (twice_silence_le_upper dep la c hk pairs hR x))
+    (le_add_left (le_add_left ?_))
   have h := unified_silence_avgExpectedCost_le dep la c
   rw [mul_assoc,ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal] at h
-  rw [two_mul]
-  exact add_le_add h h
+  rw [add_mul,one_mul,jumpRate,mul_left_comm (c.missed : ℝ≥0∞) (ENNReal.ofReal J)]
+  exact add_le_add h (mul_le_mul_right h _)
 
 include hk in
 /-- Bound the full Bellman loss at every clipping level. The floor

@@ -10,8 +10,8 @@ import Unisono.Solutions.Adaptive.MeasurableOutputCost
 
 A later play consumes at least 1 − u frames even after a device erasure.
 Subtract this progress before pricing skipped frames. A silent output
-can release at most that much progress. No restriction on jump length,
-synchronization or packet delivery enters the receiver.
+can release at most that much progress. This estimate needs no restriction
+on jump length, synchronization or packet delivery.
 
 Alternatively, price the jumps in the receiver's actual commands.
 Allow up to two residual fractions per command erased by the device.
@@ -360,8 +360,7 @@ theorem measurable_advancePrefix (t : Time) : Measurable (advancePrefix dep la c
     (fun p => exists_out_ge dep p i t)
   exact fun n => Finset.measurable_sum _ fun k _ => measurable_advanceAt dep la c hk i k
 
-/-- Use the *actual* receiver, including the unconstrained fallback
-jump. No independence between callbacks and commands is required. -/
+/-- Use the *actual* receiver, including the fallback jump. No independence between callbacks and commands is required. -/
 theorem skipPrefix_le_advances (t : Time) (p : UnifiedSpace H R) :
     skipPrefix dep la c (kn := kn) t p ≤
       advancePrefix dep la c hk t p + B * Callback.erasures dep la c hk t p := by
@@ -512,7 +511,7 @@ theorem skipPrefix_le (t : Time) (p : UnifiedSpace H R) :
     (fun r => skip_charge dep la c hk p r t)
 
 include hk in
-/-- No maximum restart distance is imposed on the algorithm. -/
+/-- This estimate also holds independently of the jump allowance. -/
 theorem skipRate_le :
     longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) ≤
       skipBudget dep la c kn := by

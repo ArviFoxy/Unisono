@@ -581,6 +581,11 @@ def smoothRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     (stretch (1 + 2 + 2))) (sMul (AlgScalar.ofNat R) wanderPairSq)
   sMul (sAdd pace (sDiv wander cfg.rate)) (sMul cfg.rate (sExp maxClockLogRateK))
 
+/-- Forward skips per output slot over a long run. The finite initial
+reserve vanishes. A full capture stream gives an independent ceiling. -/
+def jumpShare (p : DerivedParams K) : K :=
+  sMin s1 (sAdd p.knobs.speedBound (sMax s0 p.playout.jumpRefill))
+
 /-- Bound the squared speed derivative across all consecutive measured
 speeds, including gaps. The receiver preserves its pace between runs.
 The clock term uses the total advancement on both timelines. -/

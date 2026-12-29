@@ -357,7 +357,7 @@ variable [DecidableEq H]
 /-- Core step properties of `playSampleStep` at `K = ℝ`:
 - adjacent steps satisfy `|y - x - 1| ≤ u`,
 - gap resumptions advance strictly (`x + 1 + u ≤ y`),
-- `last` stores the position and incoming pace iff `some y` is played. -/
+- `last` stores the position, pace and reserve when `some y` is played. -/
 theorem playSampleStep_props {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool) (target : ℝ)
     (last : Option (PlayMemory ℝ)) (k : ℕ) :
     let res := playSampleStep u ctrl guard target last k
@@ -381,9 +381,9 @@ theorem playSampleStep_props {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guar
         · refine ⟨⟨_, rfl⟩, fun k' x' v' y h1 h2 => ?_⟩
           cases h1; cases h2
           refine ⟨fun _ => ?_, fun hne => absurd hkeq hne⟩
-          show |xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1| ≤ u
-          have hsimp : xLast + 1 + regulatedPace u ctrl.gain v (target - (xLast + 1)) - xLast - 1
-              = regulatedPace u ctrl.gain v (target - (xLast + 1)) := by ring
+          show |xLast + 1 + regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) - xLast - 1| ≤ u
+          have hsimp : xLast + 1 + regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) - xLast - 1
+              = regulatedPace u ctrl.gain v.1 (target - (xLast + 1)) := by ring
           rw [hsimp, abs_le]
           exact ⟨le_max_left _ _, max_le (neg_le_self hu) (min_le_left _ _)⟩
         · exact ⟨rfl, fun _ _ _ _ _ h2 => by cases h2⟩

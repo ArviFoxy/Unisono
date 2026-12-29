@@ -287,7 +287,7 @@ estimate can change, so the same test need not force a break. -/
 theorem adjacent_play_le_bridgeLimit (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (r : Fin R) (orig : ℝ) (ref : ℕ) (read : ℝ) (k : ℕ)
     (hr : 0 < cfg.rate) (hu : 0 ≤ p.knobs.speedBound) (ctrl : Playout ℝ)
-    (last : Option (PlayMemory ℝ)) (a b x y v : ℝ)
+    (last : Option (PlayMemory ℝ)) (a b x y : ℝ) (v : ℝ × ℝ)
     (hx : availablePosition p.knobs.speedBound ctrl a last k
       (stepAskedGuard cfg p h st r orig ref read k) = some x)
     (hy : availablePosition p.knobs.speedBound ctrl b (some (k,x,v)) (k+1)

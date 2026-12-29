@@ -151,16 +151,22 @@ structure TightKnobs (K : Type) where
   lqrGateFrac : K
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
+  /-- Extra forward jump allowance earned per elapsed output sample.
+  Negative inputs give zero. -/
+  jumpRefill : K
 
 /-- Last issued index, requested source position and last continuous advance
-in excess of one frame. A restart carries the previous pace until the
+in excess of one frame, and remaining forward jump allowance (frames).
+A restart carries the previous pace until the
 next continuous step. A jump across a gap is never a pace reading. -/
-abbrev PlayMemory (K : Type) := Nat × K × K
+abbrev PlayMemory (K : Type) := Nat × K × K × K
 
 /-- Per-sample regulator settings. The lag is in whole capture frames. -/
 structure Playout (K : Type) where
   gain : K
   lagFrames : Nat
+  jumpCap : K
+  jumpRefill : K
 
 /-- Derived lane budgets, timer period, and LQR regulator gains computed solely from `AlgConfig`,
 `lookahead`, all 5 objective weights `w`, and `knobs : TightKnobs K`. -/
@@ -461,7 +467,8 @@ def deriveParams (cfg : AlgConfig H R K) (lookahead : Nat) (w : EvalWeights K)
   -- Marginal catch-up charge for lag d at speed u is d * (linear + quadratic * d) / u.
   let lag := quadraticRadius (sMul knobs.lqrGateFrac syncErrGate) w.latency
     (staticPrice R w) (sMul knobs.speedBound (sMul w.missed cfg.rate))
-  let playout : Playout K := ⟨lqrGain, AlgScalar.floorNat (sMul cfg.rate lag)⟩
+  let playout : Playout K := ⟨lqrGain, AlgScalar.floorNat (sMul cfg.rate lag),
+    sMul cfg.rate knobs.maxLat, knobs.jumpRefill⟩
   -- Tight derived fence age and pong RTT cap (100% derived from `TightKnobs`, zero magic constants!):
   let fenceAge : K := sMin knobs.syncWin
     (sAdd (sMul (sQ 2 1) knobs.syncUpdatePeriod) (sMul (sQ 2 1) knobs.maxLat))
@@ -1843,12 +1850,25 @@ theorem chooseLevelsHystList_getD_eq [DecidableEq H] (cfg : AlgConfig H R K) (p 
 
 /-! ### Component 4: Speed-bounded LQR playout regulator with synced-clock hard deadline -/
 
-/-- After a gap, the target itself is useful as a second attempt only
-if it exceeds the speed-limited position. Otherwise back off by at most
-the priced lag. Both attempts must pass the same playout guard. -/
-def resumeFallback (lag : Nat) (lo hi target : K) : K :=
+/-- Extra frames that can be discarded beyond the ordinary speed ceiling.
+Accrue once for the entire elapsed interval, even through missed outputs. -/
+def jumpRoom (ctrl : Playout K) (saved : K) (elapsed : Nat) : K :=
+  sAdd (sMax s0 saved) (sMul (sMax s0 ctrl.jumpRefill) (AlgScalar.ofNat elapsed))
+
+/-- Keep at most one latency horizon for a future catch-up. A failed
+request leaves both the last index and the balance untouched. -/
+def jumpBalance (ctrl : Playout K) (u x saved : K) (elapsed : Nat) (y : K) : K :=
+  let hi := sAdd x (sMul (AlgScalar.ofNat elapsed) (sAdd s1 u))
+  let spent := sMax s0 (sSub y hi)
+  sMin (sMax s0 ctrl.jumpCap) (sMax s0 (sSub (jumpRoom ctrl saved elapsed) spent))
+
+/-- On a second attempt, move toward a later target as far as the
+remaining jump allowance permits. Otherwise back off by at most the
+priced lag. Both attempts must pass the same playout guard. -/
+def resumeFallback (lag : Nat) (lo hi target room : K) : K :=
   let earlier := sSub target (AlgScalar.ofNat lag)
-  sMax lo (sMax s0 (if AlgScalar.lt hi target then target else earlier))
+  let later := sMin target (sAdd hi room)
+  sMax lo (sMax s0 (if AlgScalar.lt hi target then later else earlier))
 
 /-- Project the Riccati change onto the allowed change in pace and
 then onto the speed interval. The extra limit uses the fraction g of
@@ -1867,25 +1887,26 @@ to the speed ceiling across the gap, then try the alternate position. -/
 def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
     (last : Option (PlayMemory K)) (k : Nat) : Option (PlayMemory K) × Option K :=
   match last with
-  | some (kLast, xLast, v) =>
+  | some (kLast, xLast, v, saved) =>
+      let balance := jumpBalance ctrl u xLast saved (k - kLast)
       if k == kLast + 1 then
         let pred := sAdd xLast s1
         let cand := sAdd pred (regulatedPace u ctrl.gain v (sSub target pred))
-        if guard cand then (some (k, cand, sSub cand pred), some cand)
+        if guard cand then (some (k, cand, sSub cand pred, balance cand), some cand)
         else (last, none)
       else
         let gapF := AlgScalar.ofNat (k - kLast)
         let minMono := sAdd xLast (sAdd s1 u)
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
         let lockCand := sMax minMono (sMin lockHi target)
-        if guard lockCand then (some (k, lockCand, v), some lockCand)
+        if guard lockCand then (some (k, lockCand, v, balance lockCand), some lockCand)
         else
-          let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
-          if guard fresh then (some (k, fresh, v), some fresh)
+          let fresh := resumeFallback ctrl.lagFrames minMono lockHi target (jumpRoom ctrl saved (k-kLast))
+          if guard fresh then (some (k, fresh, v, balance fresh), some fresh)
           else (last, none)
   | none =>
       if AlgScalar.lt target s0 then (none, none)
-      else if guard target then (some (k, target, s0), some target)
+      else if guard target then (some (k, target, s0, sMax s0 ctrl.jumpCap), some target)
       else (none, none)
 
 /-! ### Component 5: Event handlers & deterministic 6-lane budget gating -/

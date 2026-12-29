@@ -83,7 +83,7 @@ theorem tightParams_lagFrames_iff (dep : Deployment H R) (la : ℕ+) (c : Weight
 If neither attempt plays, there is no position change to charge here.
 The missed frame is counted separately by the input check. -/
 theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ × ℝ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     let a := max lo (min hi target)
@@ -91,23 +91,25 @@ theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (
     max 0 (a - y) ≤ (ctrl.lagFrames : ℝ) := by
   intro lo hi a y
   have hn : (0 : ℝ) ≤ ctrl.lagFrames := Nat.cast_nonneg _
-  let b := resumeFallback ctrl.lagFrames lo hi target
+  let room := jumpRoom ctrl v.2 (k-i)
+  let b := resumeFallback ctrl.lagFrames lo hi target room
+  have hr : 0 ≤ room := add_nonneg (le_max_left ..)
+    (mul_nonneg (le_max_left ..) (Nat.cast_nonneg _))
   have hab : a - b ≤ (ctrl.lagFrames : ℝ) := by
     have hb : lo ≤ b := le_max_left _ _
-    have ht : target - ctrl.lagFrames ≤ b := by
-      change target - ctrl.lagFrames ≤ max lo (max 0
-        (if AlgScalar.lt hi target then target else target - ctrl.lagFrames))
+    have ht : min hi target - ctrl.lagFrames ≤ b := by
+      change _ ≤ max lo (max 0 (if AlgScalar.lt hi target then
+        min target (hi + room) else target - ctrl.lagFrames))
       refine le_max_of_le_right (le_max_of_le_right ?_)
       split
-      · exact sub_le_self target hn
-      · exact le_rfl
+      · exact (sub_le_self _ hn).trans (le_min (min_le_right ..)
+          ((min_le_left ..).trans (le_add_of_nonneg_right hr)))
+      · exact sub_le_sub_right (min_le_right ..) _
     exact sub_le_iff_le_add'.mpr (max_le (hb.trans (le_add_of_nonneg_right hn))
-      ((min_le_right hi target).trans (sub_le_iff_le_add.mp ht)))
+      (sub_le_iff_le_add.mp ht))
   refine max_le hn ?_
   unfold y
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
-  change a - (if guard a then (some (k,a,v), some a) else
-    if guard b then (some (k,b,v), some b) else (some (i,z,v), none)).2.getD a ≤ _
   split_ifs
   · exact (sub_self a).le.trans hn
   · exact hab
@@ -118,7 +120,7 @@ inside both the timing gate and the marginal price budget. This bounds
 the immediate command, without predicting how long the delay will last. -/
 theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
     {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
-    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
+    (target : ℝ) (guard : ℝ → Bool) (i k : ℕ) (z : ℝ) (v : ℝ × ℝ) (h : k ≠ i + 1) :
     let p := tightParamsOfDeployment dep la c kn
     let a := max (z + (1 + kn.speedBound))
       (min (z + ((k - i : ℕ) : ℝ) * (1 + kn.speedBound)) target)
@@ -138,38 +140,21 @@ theorem tightParams_retry_price (dep : Deployment H R) (la : ℕ+) (c : Weights)
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left hdx hq))
     (add_nonneg c.latency.coe_nonneg (mul_nonneg hq hd)) (hd.trans hdx)).trans hx.2.1⟩
 
-/-- At a gap, the clipped and full target are still possible. When
-the target is within the ceiling, a retry can also use the priced lag,
-subject to monotonicity, nonnegativity and the same guard. -/
+/-- The first attempt uses the speed ceiling. Only the retry
+can use the remaining jump allowance or the priced lag. -/
 theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (guard : ℝ → Bool)
-    (i k : ℕ) (z : ℝ) (v : ℝ) (h : k ≠ i + 1) :
+    (i k : ℕ) (z : ℝ) (v : ℝ × ℝ) (h : k ≠ i + 1) :
     let lo := z + (1 + u)
     let hi := z + ((k - i : ℕ) : ℝ) * (1 + u)
     (playSampleStep u ctrl guard target (some (i,z,v)) k).2.isSome ↔
-      guard (max lo (min hi target)) ∨ guard (max lo (max 0 target)) ∨
-        target ≤ hi ∧ guard (max lo (max 0 (target - ctrl.lagFrames))) := by
+      guard (max lo (min hi target)) ∨
+      guard (resumeFallback ctrl.lagFrames lo hi target (jumpRoom ctrl v.2 (k-i))) := by
   intro lo hi
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
-  let a := max lo (min hi target)
-  let b := resumeFallback ctrl.lagFrames lo hi target
-  have eq : (if guard a then (some (k,a,v), some a) else
-        if guard b then (some (k,b,v), some b) else (some (i,z,v), none)).2.isSome ↔
-      guard a ∨ guard b := by
-    split_ifs <;> simp_all
-  refine eq.trans ?_
-  change guard a ∨ guard (max lo (max 0
-    (if AlgScalar.lt hi target then target else target - ctrl.lagFrames))) ↔ _
-  rcases lt_or_ge hi target with ht | ht
-  · rw [ite_eq_left (show AlgScalar.lt hi target = true from decide_eq_true ht)]
-    simp only [not_le.mpr ht, false_and, or_false, a]
-  rw [ite_eq_right (show AlgScalar.lt hi target ≠ true from
-    fun hx => (not_lt.mpr ht) (of_decide_eq_true hx))]
-  simp only [a, min_eq_right ht, ht, true_and]
-  rcases le_total target 0 with hn | hn
-  · have he : target - ctrl.lagFrames ≤ 0 :=
-      (sub_le_self target (Nat.cast_nonneg _)).trans hn
-    rw [max_eq_left he, max_eq_left hn, or_self]
-  · rw [max_eq_right hn, ← or_assoc, or_self]
+  split_ifs with h₁ h₂
+  · exact iff_of_true rfl (Or.inl h₁)
+  · exact iff_of_true rfl (Or.inr h₂)
+  · exact iff_of_false Bool.false_ne_true (not_or.mpr ⟨h₁,h₂⟩)
 
 private theorem candidateFailure_agrees (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ)
     (cache delivered guard : ℝ → Bool) (hs : ∀ x, guard x → cache x) :

@@ -804,18 +804,20 @@ private theorem issuedRate_split :
   exact ENNReal.ofReal_add_le.trans (add_le_add (by
     rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]) le_rfl)
 
-/-- The two skip estimates can be chosen separately for every set of
-parameters. The position estimate uses no post-deadline positions. -/
+/-- Choose the smallest of three bounds on the same skips. The jump
+allowance uses neither timing forecasts nor empirical position changes. -/
 def serviceBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
   c.missed * Restart.predictionRate dep la c hk +
-    min (Restart.skipBudget dep la c kn) (Restart.positionBudget dep la c hk a)
+    min (min (Restart.skipBudget dep la c kn) (Restart.positionBudget dep la c hk a))
+      (Pace.jumpRate dep la c kn)
 
 include hR hp in
 theorem serviceExcessRate_le_budget :
     serviceExcessRate dep la c (kn := kn) ≤ serviceBudget dep la c hk pause :=
   (serviceExcessRate_le_issued dep la c hk).trans
     ((issuedRate_split dep la c hk).trans (add_le_add le_rfl
-      (le_min (Restart.skipRate_le dep la c hk) (Restart.skipRate_le_positions dep la c hk hR hp))))
+      (le_min (le_min (Restart.skipRate_le dep la c hk)
+        (Restart.skipRate_le_positions dep la c hk hR hp)) (Pace.skipRate_le dep la c hk))))
 
 include hR hp in
 /-- Replace the settled missed-sample component of the Bellman
@@ -844,7 +846,8 @@ local notation "base" => ENNReal.ofReal (restartSkipRate dep.rate kn.speedBound 
 bounds the missing advance at a restart. The other estimate uses
 the advances in actual commands. Choose after taking expectations. -/
 def predictedSkips (a : Fin R → ℝ) : ℝ≥0∞ :=
-  min (base + q * (P + E a)) (Restart.positionBudget dep la c hk a)
+  min (min (base + q * (P + E a)) (Restart.positionBudget dep la c hk a))
+    (Pace.jumpRate dep la c kn)
 
 include hR hp in
 theorem missedRate_le_predictions :
@@ -852,7 +855,7 @@ theorem missedRate_le_predictions :
       (c.missed * P + predictedSkips dep la c hk pause) + C pause := by
   have h₁ : serviceBudget dep la c hk pause ≤
       c.missed * P + predictedSkips dep la c hk pause := by
-    refine add_le_add le_rfl (min_le_min ?_ le_rfl)
+    refine add_le_add le_rfl (min_le_min (min_le_min ?_ le_rfl) le_rfl)
     exact add_le_add le_rfl (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR hp).2 _)
   have h₂ := (serviceExcessRate_le_budget dep la c hk hR hp).trans h₁
   refine le_trans ?_ ((Adaptive.Unified.longRun_add_le _ _).trans
@@ -895,7 +898,7 @@ theorem controller_le_carried_forecast (pairs : ℕ) :
   refine (Pace.controller_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)).trans ?_
   refine (add_le_add (probeTimingRate_le dep la c kn pairs)
     (add_le_add le_rfl ((missedRate_le_predictions dep la c hk hR hp).trans
-      (add_le_add (add_le_add le_rfl (min_le_left ..)) le_rfl)))).trans_eq ?_
+      (add_le_add (add_le_add le_rfl ((min_le_left ..).trans (min_le_left ..))) le_rfl)))).trans_eq ?_
   rw [fixedAllowance,mul_add q,add_mul]
   ac_rfl
 
@@ -910,6 +913,95 @@ theorem below_silence_of_carried_forecast (pairs : ℕ)
       (Z).leastExpectedCost unifiedMeasure (W) la c :=
   (controller_le_carried_forecast dep la c hk hR hp pairs).trans_lt
     (h.trans_le (unified_silence_leastExpectedCost_ge dep la c hR))
+
+/-- The maximum expense independent of command coverage. The actual
+receiver limits forward jumps even if a very long silence precedes a
+catch-up, so a predicted mute now costs just the missed sample. -/
+def jumpAllowance (pairs : ℕ) (a : Fin R → ℝ) : ℝ≥0∞ :=
+  admittedTimingRate dep la c kn pairs + c.roughness * paceCost + Pace.jumpRate dep la c kn + C a
+
+include hR hp in
+theorem controller_le_jump_forecast (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      jumpAllowance dep la c (kn := kn) pairs pause + c.missed * P := by
+  refine (Pace.controller_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)).trans ?_
+  refine (add_le_add (probeTimingRate_le dep la c kn pairs)
+    (add_le_add le_rfl ((missedRate_le_predictions dep la c hk hR hp).trans
+      (add_le_add (add_le_add le_rfl (min_le_right ..)) le_rfl)))).trans_eq ?_
+  unfold jumpAllowance
+  ac_rfl
+
+include hR hp in
+/-- A sufficient condition, still open on the full prior. -/
+theorem below_silence_of_jump_forecast (pairs : ℕ)
+    (h : jumpAllowance dep la c (kn := kn) pairs pause + c.missed * P <
+      ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  (controller_le_jump_forecast dep la c hk hR hp pairs).trans_lt
+    (h.trans_le (unified_silence_leastExpectedCost_ge dep la c hR))
+
+/-- The liminf of issued play credit. Each issued sample earns its
+miss price before the device erasure check. The conditional means in
+`expected` refer to actual receiver commands at the physical cutoff. -/
+def issuedCreditRate : ℝ≥0∞ :=
+  liminf (fun t => expected dep la c hk true t / ENNReal.ofReal t) atTop
+
+/-- Replace the ideal conditional means in the savings comparison by
+the bounded-memory command predictions used in the evaluator. Only
+the total credit agrees in the limit. This does not bound the error
+of a prediction at a particular slot. -/
+theorem issuedCreditRate_eq_predicted :
+    issuedCreditRate dep la c hk =
+      liminf (fun t => predictedCredit dep la c hk t / ENNReal.ofReal t) atTop := by
+  have hzero : longRun (fun _ => reserve) ≤ 0 := by
+    have hf : reserve ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top
+    exact le_of_eq (by simpa only [longRun,ENNReal.div_top] using
+      (ENNReal.Tendsto.const_div ENNReal.tendsto_ofReal_atTop (Or.inr hf)).limsup_eq)
+  unfold issuedCreditRate
+  apply le_antisymm
+  · refine le_trans (transfer_margin ENNReal.zero_ne_top hzero ?_) (add_zero _).le
+    intro t
+    exact tsub_le_iff_left.mp (predictedCredit_error dep la c hk t)
+  · refine le_trans (transfer_margin ENNReal.zero_ne_top hzero ?_) (add_zero _).le
+    intro t
+    unfold predictedCredit
+    rw [tsub_le_iff_right,← issued_add_withheld dep la c hk t,add_assoc,add_comm reserve,← mul_add]
+    refine add_le_add le_rfl (mul_le_mul_right ?_ _)
+    refine (lintegral_mono (fun p => (Restart.prediction_prefix dep la c hk t p).1)).trans_eq ?_
+    rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
+
+include hR hp in
+/-- Direct savings comparison. Cancel silent samples at each physical
+cutoff before bounding the costs, avoiding any difference between upper
+and lower output clock rates. No coverage hypothesis is used here. -/
+theorem margin_of_issued_credit (pairs : ℕ) :
+    issuedCreditRate dep la c hk - jumpAllowance dep la c (kn := kn) pairs pause ≤
+      margin dep la c hk := by
+  let D := admittedTimingRate dep la c kn pairs + c.roughness * paceCost + Pace.jumpRate dep la c kn
+  have hd : D ≠ ⊤ := by unfold D admittedTimingRate Pace.jumpRate; finiteness
+  have hdebit : longRun (debitMean dep la c (kn := kn)) ≤ D := by
+    refine (Pace.physical_add_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)
+      (skipPrefix dep la c (kn := kn))).trans ?_
+    unfold D
+    rw [add_assoc]
+    exact add_le_add (probeTimingRate_le dep la c kn pairs)
+      (add_le_add le_rfl (Pace.skipRate_le dep la c hk))
+  have hcredit : issuedCreditRate dep la c hk ≤ issuedMargin dep la c hk + D :=
+    transfer_margin hd hdebit (fun _ => tsub_le_iff_right.mp le_rfl)
+  have hcallback := tsub_le_iff_right.mp (margin_mem dep la c hk hR hp).1
+  rw [tsub_le_iff_right,jumpAllowance,add_comm _ (C pause),← add_assoc]
+  exact hcredit.trans (add_le_add hcallback le_rfl)
+
+include hR hp in
+/-- The coverage comparison is open. Positive savings would follow
+from a lower bound on issued play credit alone. -/
+theorem below_silence_of_issued_credit (pairs : ℕ)
+    (h : jumpAllowance dep la c (kn := kn) pairs pause < issuedCreditRate dep la c hk) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  below_silence dep la c hk
+    ((tsub_pos_of_lt h).trans_le (margin_of_issued_credit dep la c hk hR hp pairs))
 
 end Savings
 

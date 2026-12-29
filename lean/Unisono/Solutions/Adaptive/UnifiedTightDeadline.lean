@@ -725,7 +725,7 @@ when resuming after a gap (`k ≠ kLast + 1`) from `last = some (kLast, xLast, v
   already-counted muted samples is at most `(k - kLast) * u` (ZERO `L_hard * rate` jump!).
 - Otherwise it falls back to `fresh` (still satisfying `guard fresh = true`). -/
 theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u) (guard : ℝ → Bool)
-    (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} {v : ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
+    (target : ℝ) {kLast k : ℕ} {xLast y : ℝ} {v : ℝ × ℝ} (hkne : k ≠ kLast + 1) (hkgt : kLast < k)
     (hy : (playSampleStep u ctrl guard target (some (kLast, xLast, v)) k).2 = some y) :
     guard y = true
       ∧ (y ≤ xLast + ((k - kLast : ℕ) : ℝ) * (1 + u)
@@ -745,7 +745,7 @@ theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 
     dsimp only [minMono, lockHi]; nlinarith
   by_cases hg : guard lockCand = true
   · left
-    change (if guard lockCand = true then (some (k, lockCand, v), some lockCand) else _).2 = some y
+    change (if guard lockCand = true then (some (k, lockCand, v.1, jumpBalance ctrl u xLast v.2 (k-kLast) lockCand), some lockCand) else _).2 = some y
       at hy
     rw [ite_eq_left hg] at hy
     simp only [Option.some.injEq] at hy
@@ -802,13 +802,13 @@ theorem regulatedPace_change {u g v : ℝ} (hu : 0 ≤ u) (hg : 0 ≤ g) (hv : |
 This bound includes target switches and callbacks on different blocks. -/
 theorem playSampleStep_cont_pace_change {u : ℝ} {ctrl : Playout ℝ} (hu : 0 ≤ u)
     (hgain : 0 ≤ ctrl.gain) (g₁ g₂ : ℝ → Bool) (t₁ t₂ : ℝ) (k : ℕ)
-    {x y z : ℝ} {v : ℝ} {last : Option (PlayMemory ℝ)}
+    {x y z : ℝ} {v : ℝ × ℝ} {last : Option (PlayMemory ℝ)}
     (hy : playSampleStep u ctrl g₁ t₁ (some (k, x, v)) (k + 1) = (last, some y))
     (hz : (playSampleStep u ctrl g₂ t₂ last (k + 2)).2 = some z) :
     |(z - y) - (y - x)| ≤ min (2*u) (ctrl.gain * (2*u)) := by
   have hv := ((playSampleStep_props (ctrl := ctrl) hu g₁ t₁ (some (k,x,v)) (k+1)).2
     k x v y rfl (congrArg Prod.snd hy)).1 rfl
-  have hl : last = some (k+1, y, y - (x+1)) := by
+  have hl : last = some (k+1, y, y - (x+1), jumpBalance ctrl u x v.2 (k+1-k) y) := by
     simp only [playSampleStep, beq_self_eq_true, ↓reduceIte] at hy
     split at hy
     · cases hy; rfl
