@@ -9,6 +9,24 @@ controller**. The Rust system runs today with virtual devices and optional
 Linux audio backends. The research controller runs in Lean. Porting it to
 Rust and proving a tight end-to-end optimality gap are open work.
 
+## Control and estimation
+
+The fundamental tradeoff is that **latency buys resilience, synchronization
+constrains how that resilience is distributed, and roughness constrains how
+quickly it can be adjusted.**
+
+**Control** chooses when each speaker plays and how to adjust playback
+speed. A larger buffer gives late packets more time to arrive, reducing
+the risk of missed samples and interruptions. Slowing one speaker to
+build up its buffer can put it out of sync. Slowing all speakers together
+adds delay for everyone and can move playback away from the target
+latency. Roughness penalizes how rapidly playback speed changes.
+
+**Estimation** gives the controller the information it needs to make
+those tradeoffs. Each host uses local timestamps and received messages
+to estimate clock offset and drift, when the audio device will play a
+sample, and the likelihood that a packet will arrive in time.
+
 ## Run the Rust system
 
 Build the command-line program with `cargo build --release -p unisono`.
