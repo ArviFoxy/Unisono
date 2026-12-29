@@ -500,7 +500,7 @@ def paceCredit (cfg : AlgConfig H R K) (p : DerivedParams K)
     let x := fun r => assocGet lv r s0
     let total := (List.finRange R).foldl (fun acc r =>
       sAdd acc (refillCredit cfg p (sSub (x r) (assocGet old r s0)))) s0
-    let paid := sSub (jumpThreshold cfg p old x) (retentionPrice cfg p old x)
+    let paid := sSub (motionPrice cfg p old x) (retentionPrice cfg p old x)
     let discount := sMax s0 (sSub (bufferCost cfg p old x) paid)
     sDiv (sMax s0 (sSub total discount)) (AlgScalar.ofNat (max 1 R))
 
@@ -589,17 +589,17 @@ def timerProposal [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r, if old.levels.isEmpty || allowDownwardJump cfg p then x
         else sMax x (drainFloor p old.levels r))
 
-/-- Predict a *difference* per speaker-second on the two feasible
-commands, including the downward limiter. Use the same forecast and
-switching price for both. Positive favors changing the issued command.
-The subsequent playback, including roughness, is scored separately. -/
+/-- Difference per speaker-second on the two feasible commands, with
+the downward limiter and motion costs. The two extra break prices are
+separate so their uncertainty can be charged once. Positive favors the
+alternative. Subsequent playback, including roughness, is scored separately. -/
 def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
   let rows := timerRows cfg p old st
   let price (lv : List (Fin R × K)) :=
     let x := fun r => assocGet lv r s0
     sAdd (evalBayesErmScoreList cfg p rows st.lastTarget ((List.finRange R).map x))
-      (jumpThreshold cfg p old.levels x)
+      (motionPrice cfg p old.levels x)
   sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
 
 /-- Relative cost of staying on two commanded buffers during a
@@ -685,6 +685,35 @@ def bridgePair [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
     let per (lv : List (Fin R × K)) := sDiv
       (bridgePrice cfg p old (fun r => assocGet lv r s0)) (AlgScalar.ofNat (max 1 R))
     (per issued, per proposed)
+
+/-- Reinsert the reserve on each side of the motion comparison. -/
+def reservedGain (gain : K) (cuts : K × K) : K :=
+  sAdd gain (sDiv (sSub cuts.1 cuts.2) (sAdd s1 s1))
+
+/-- Prices per speaker-second for the raw offer and the command that
+can actually be issued. The same full price is used on each side of
+the limiter. A discounted fee affects only the raw menu. -/
+structure CapPrices (K : Type) where
+  menu : K
+  full : K
+  applied : K
+
+def capPrices (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (score : (Fin R → K) → K) (raw applied : Fin R → K) (fee : K) : CapPrices K :=
+  let n := AlgScalar.ofNat (max 1 R)
+  let full := fun x => sDiv (sAdd (score x) (jumpThreshold cfg p prev x)) n
+  ⟨sDiv (sAdd (score raw) fee) n, full raw, full applied⟩
+
+/-- Signed effect of the limiter and of restoring the full price.
+Both are differences between the same two commands. -/
+def CapPrices.limiter (a b : CapPrices K) : K :=
+  sSub (sSub a.applied a.full) (sSub b.applied b.full)
+
+def CapPrices.repricing (a b : CapPrices K) : K :=
+  sSub (sSub a.full a.menu) (sSub b.full b.menu)
+
+def CapPrices.allowance (a b : CapPrices K) (limit : K) : K :=
+  sMax s0 (sMin limit (sAdd (a.limiter b) (a.repricing b)))
 
 /-- Worst forecast regrets of keeping the issued command and taking
 the alternative, in that order. The endpoints allow a common fraction

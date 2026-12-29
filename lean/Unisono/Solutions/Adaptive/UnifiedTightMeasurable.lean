@@ -2272,11 +2272,32 @@ private theorem measurable_jumpPriceAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ
     exact measurable_const.min hb
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_bridgePrice (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => bridgePrice cfg p (prev x) (lv x) := by
+  unfold bridgePrice
+  refine measurable_list_foldl_const (List.finRange R)
+    (fun r => measurable_snd.add ?_) measurable_const
+  have h := (hlv r).sub (measurable_assocGet hpl (measurable_const (a := r))
+    (measurable_const (a := (0 : ℝ))))
+  exact measurable_cond' (measurable_sLt measurable_const (h.comp measurable_fst))
+    measurable_const measurable_const
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_motionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => motionPrice cfg p (prev x) (lv x) :=
+  measurable_jumpPriceAt cfg p hpl hlv (measurable_transitionPrice cfg p hpl hlv)
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_jumpThreshold [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => jumpThreshold cfg p (prev x) (lv x) :=
-  measurable_jumpPriceAt cfg p hpl hlv (measurable_transitionPrice cfg p hpl hlv)
+  (measurable_motionPrice cfg p hpl hlv).add
+    (measurable_const.mul (measurable_bridgePrice cfg p hpl hlv))
 
 private theorem measurable_prevEmpty {prev : β → List (Fin R × ℝ)} (hpl : Measurable prev) :
     Measurable fun x => (prev x).isEmpty := by
@@ -2310,9 +2331,11 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
     (hb q).min ((ho q).max measurable_const)
   have hold := measurable_evalBayesErmScore cfg p hprob ht ho
   have hg := hold.sub (measurable_evalBayesErmScore cfg p hprob ht hb)
-  have hfeeBest : Measurable fun x => recoveryFee cfg p (prev x) (best x) :=
+  have hmotion : Measurable fun x => recoveryMotion cfg p (prev x) (best x) :=
     measurable_const.max (measurable_jumpPriceAt cfg p hpl hb
       (measurable_const.mul (measurable_transitionPrice cfg p hpl hb)))
+  have hfeeBest : Measurable fun x => recoveryFee cfg p (prev x) (best x) :=
+    hmotion.add (measurable_const.mul (measurable_bridgePrice cfg p hpl hb))
   have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) := by
     simp only [recoveryOffer, recoveryPlan, apply_ite Prod.fst]
     exact measurable_cond' hemp measurable_const
@@ -2320,7 +2343,7 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
         (measurable_bool_or (measurable_sLe measurable_const hold)
           (measurable_bool_and (measurable_bool_and measurable_const
             (measurable_bool_or measurable_const
-              (measurable_sLe (measurable_transitionPrice cfg p hpl hb) hfeeBest)))
+              (measurable_sLe (measurable_transitionPrice cfg p hpl hb) hmotion)))
             (measurable_sLt hfeeBest hg)))
         (measurable_sLt measurable_const hg)) (measurable_sLe hg (measurable_jumpThreshold cfg p hpl hb)))
   have hstalled : Measurable fun x => (recoveryPlan cfg p (prev x) (best x) (score x)).2 := by
@@ -2331,13 +2354,16 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
     have hfee : Measurable fun x =>
         offerPrice cfg p (renewal x) (prev x) (best x) (score x)
           (cappedLevels p (prev x) (best x) j) := by
-      have hdis : Measurable fun x =>
-          recoveryFee cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
+      have hmove : Measurable fun x =>
+          recoveryMotion cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
         measurable_const.max (measurable_jumpPriceAt cfg p hpl (hc j)
           (measurable_const.mul (measurable_transitionPrice cfg p hpl (hc j))))
+      have hdis : Measurable fun x =>
+          recoveryFee cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
+        hmove.add (measurable_const.mul (measurable_bridgePrice cfg p hpl (hc j)))
       have hscore := measurable_evalBayesErmScore cfg p hprob ht (hc j)
       have hfund := measurable_bool_or hstalled
-        (measurable_sLe (measurable_transitionPrice cfg p hpl (hc j)) hdis)
+        (measurable_sLe (measurable_transitionPrice cfg p hpl (hc j)) hmove)
       exact measurable_cond' (measurable_bool_and (measurable_bool_and htest hfund)
         (measurable_sLt (hscore.add hdis) measurable_const)) hdis
         (measurable_cond' hemp (hinit _ (hc j))
@@ -2671,7 +2697,7 @@ private theorem measurable_paceCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
     exact measurable_refillCredit cfg p (hx r)
   unfold paceCredit
   refine measurable_cond' (measurable_prevEmpty ho) measurable_const ?_
-  have paid := (measurable_jumpThreshold cfg p ho hy).sub (measurable_retentionPrice cfg p ho hy)
+  have paid := (measurable_motionPrice cfg p ho hy).sub (measurable_retentionPrice cfg p ho hy)
   have discount := (measurable_const (a := (0 : ℝ))).max ((measurable_bufferCost cfg p ho hy).sub paid)
   refine (measurable_const.max (Measurable.sub ?_ discount)).div_const _
   exact measurable_list_foldl_const (List.finRange R)
@@ -2683,15 +2709,8 @@ private theorem measurable_bridgePair (cfg : AlgConfig H R ℝ) (p : DerivedPara
     Measurable fun x => bridgePair cfg p (old x) (a x) (b x) := by
   have hm {lv : β → List (Fin R × ℝ)} (hl : Measurable lv) : Measurable fun x =>
       bridgePrice cfg p (old x) (fun r => assocGet (lv x) r 0) / (max 1 R : ℕ) := by
-    have hx (r : Fin R) : Measurable fun x =>
-        assocGet (lv x) r (0 : ℝ) - assocGet (old x) r 0 :=
-      (measurable_assocGet hl measurable_const measurable_const).sub
-        (measurable_assocGet ho measurable_const measurable_const)
-    unfold bridgePrice
-    refine Measurable.div_const (measurable_list_foldl_const (List.finRange R)
-      (fun r => measurable_snd.add ?_) measurable_const) _
-    exact measurable_cond' (measurable_sLt measurable_const ((hx r).comp measurable_fst))
-      measurable_const measurable_const
+    exact (measurable_bridgePrice cfg p ho (fun r =>
+      measurable_assocGet hl (measurable_const (a := r)) measurable_const)).div_const _
   have he : Measurable fun x => a x == b x := by
     simp only [show ∀ x, (a x == b x) = decide (a x = b x) from fun x =>
       Bool.eq_iff_iff.mpr (by rw [beq_iff_eq,decide_eq_true_eq])]
@@ -2743,12 +2762,12 @@ private theorem measurable_timerCommands [WorldPrior ℝ] (cfg : AlgConfig H R �
   let score := fun x : AlgState H R ℝ × AlgState H R ℝ => fun l : List (Fin R × ℝ) =>
     let y := fun r => assocGet l r (0 : ℝ)
     evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p x.2.edges x.2.lastTarget r
-      (decisionStats p x.1 x.2 r)) x.2.lastTarget y + jumpThreshold cfg p x.1.levels y
+      (decisionStats p x.1 x.2 r)) x.2.lastTarget y + motionPrice cfg p x.1.levels y
   have hs {l : AlgState H R ℝ × AlgState H R ℝ → List (Fin R × ℝ)} (hm : Measurable l) :
       Measurable fun x => score x (l x) := by
     have hy (r : Fin R) : Measurable fun x => assocGet (l x) r (0 : ℝ) :=
       measurable_assocGet hm measurable_const measurable_const
-    exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_jumpThreshold cfg p hl hy)
+    exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_motionPrice cfg p hl hy)
   refine ⟨hp,?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp,
     measurable_bridgePair cfg p hl h₂.snd.snd.fst hp⟩
   simp only [proposed,timerGain, timerRows, evalBayesErmScoreList_eq]

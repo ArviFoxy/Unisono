@@ -3347,9 +3347,16 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let recovery := recoveryOffer cfg p old.levels proposed forecast
     let deferred := fillShortfall posted paid fee
     msg := msg ++ s!" {jump} netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
-      s!" proposedBridge={bridge} chosenBridge={actualBridge}" ++
+      s!" proposedBridge={bridge} chosenBridge={actualBridge} rawReserve={bridgeReserve cfg p old.levels selected}" ++
       s!" proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
+    if timerCommitted old st then
+      let alt := timerProposal cfg p old st
+      let altFee := offerPrice cfg p renewal old.levels proposed forecast proposed
+      let a := capPrices cfg p old.levels forecast selected (fun r => chosen.getD r.val 0) fee
+      let b := capPrices cfg p old.levels forecast proposed (fun r => assocGet alt r 0) altFee
+      msg := msg ++ s!" capMargin={b.menu-a.menu} limiterEffect={a.limiter b}" ++
+        s!" feeEffect={a.repricing b} capAllowance={a.allowance b price}"
   -- This matches the sender interval charged in Bellman.Timer. A
   -- target update or clock reply outside a rollover incurs no margin.
   if timerCommitted old st then
@@ -3368,6 +3375,8 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let other := paceCredit cfg p old.levels alternative
     let benefit := paceOpportunity price predicted current other
     let cuts := bridgePair cfg p old.levels st.levels alternative
+    let adjusted := reservedGain predicted cuts
+    msg := msg ++ s!" reservedGain={adjusted} reservedOpportunity={timerMargin price (-adjusted)}"
     let review := bufferReview cfg p old st alternative
     msg := msg ++ s!" reviewService={review.service} reviewExit={review.exit} " ++
       s!"toProposal={review.toProposal.1} proposalCost={review.toProposal.2} " ++
@@ -5297,8 +5306,31 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       bridgePrice cfg priced prior (fun _ => 0.125) == 0 &&
       close (jumpThreshold cfg priced atZero crossing)
         (jumpThreshold cfg {priced with weights := {priced.weights with discontinuities := 0}}
-          atZero crossing))
-    "separate the one-break exposure from the live fee, with no risk at contact or on descent"
+          atZero crossing + 7/2) &&
+      close (recoveryFee cfg priced atZero crossing)
+        (recoveryMotion cfg priced atZero crossing + 7/2) &&
+      close (jumpThreshold cfg priced atZero crossing) (motionPrice cfg priced atZero crossing + 7/2))
+    "price exposed rises halfway between zero and one extra stop, preserving the contact boundary"
+  let higher := fun _ : Fin 2 => 0.5
+  let fee := motionPrice cfg priced atZero higher
+  let tightScore := fun lv : Fin 2 → Float => if lv 0 < 0.5 then fee + 7/2 else 0
+  let hold := refineLevels cfg priced 0 atZero higher (fun _ => 0) tightScore
+  let free := {priced with weights := {priced.weights with discontinuities := 0}}
+  let move := refineLevels cfg free 0 atZero higher higher tightScore
+  check (hold.1 0 == 0 && hold.2 == 0 && move.1 0 == 0.5 &&
+      bridgeReserve cfg priced atZero higher == 7 &&
+      bridgeReserve cfg free atZero higher == 0 &&
+      tightScore (fun _ => 0) < jumpThreshold cfg priced atZero higher &&
+      jumpThreshold cfg free atZero higher < tightScore (fun _ => 0))
+    "two exposed speakers can reverse an otherwise profitable cap"
+  let heldPrice := capPrices cfg priced atZero tightScore (fun _ => 0) (fun _ => 0) 0
+  let risePrice := capPrices cfg priced atZero tightScore higher higher
+    (jumpThreshold cfg priced atZero higher)
+  let heldGain := reservedGain (7/4 : Float) (0,7)
+  check (close heldGain (-7/4) && close heldGain (heldPrice.applied - risePrice.applied) &&
+      close (risePrice.menu - heldPrice.menu) (7/4) &&
+      heldPrice.allowance risePrice cfg.rate == 0)
+    "a fully priced decision with no limiter has no positive forecast gap"
   let same : List (Fin 2 × Float) := [(0,0.5),(1,0.5)]
   let cuts := bridgePair cfg priced atZero atZero same
   let worst := timerRegrets 3 1 3 cuts
@@ -6407,16 +6439,22 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (commandLimit cfg common) common.knobs.maxLat &&
     latencySeconds cfg priced < guardSeconds priced)
     "command bounds must respect the group budget, anchor cost, and unbounded target"
+  let noMiss := {steep with weights := {steep.weights with missed := 0}}
+  let noBreak := {steep with weights := {steep.weights with discontinuities := 0}}
+  let stops := steep.weights.discontinuities / steep.knobs.ermRoundDur
   check (close (commandRadius cfg free) (free.knobs.maxLat / 2) &&
     close (commandLimit cfg pair) 0 && close (commandRadius cfg pair) 0 &&
     close (missSpreadBudget cfg steep) (pair.weights.sync/2) &&
-    close (commandRadius cfg steep)
-      (commandRadius cfg {steep with weights := {steep.weights with discontinuities := 0}}) &&
-    close (commandRadius cfg {steep with weights := {steep.weights with missed := 0}}) 0 &&
+    close (missSpreadBudget cfg steep) (missSpreadBudget cfg noBreak) &&
+    close (missSpreadBudget cfg noMiss) 0 &&
+    close (holdBudget cfg steep) (holdBudget cfg noBreak + stops) &&
+    close (commandRadius cfg steep) (Float.sqrt
+      ((missSpreadBudget cfg steep + holdBudget cfg noBreak + stops) / (2 * steep.weights.sync))) &&
+    close (commandRadius cfg noMiss) (Float.sqrt (stops / (2 * steep.weights.sync))) &&
     close (commandRadius cfg common) 0 &&
     close (syncRadius cfg free) ((guardSeconds free + Float.exp maxClockLogRateK / cfg.rate) / 2) &&
     syncRadius cfg common > syncRadius cfg pair)
-    "the silence cap must apply even when a break is expensive and misses are free"
+    "cap stationary misses by silence and reserve half a stop on each exposed speaker separately"
   let mixed := {cfg with host := fun r => if r == 0 then cfg.sender else cfg.host r}
   let early := Float.exp maxClockLogRateK / cfg.rate
   let width := latencySeconds cfg narrow + early
@@ -9694,8 +9732,10 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"discount after history window {fmtF (Float.pow beta (max 1 tkn.ermWindow).toFloat) 9} " ++
       s!"credit cap /s {fmtF (weights.missed*cfg.rate) 6} (forecast only)")
     IO.println (s!"{label} adjacent play limit {fmtF (1000*bridgeLimit cfg params) 7} ms, " ++
-      s!"break reserve /s per affected speaker {fmtF (weights.discontinuities/tkn.ermRoundDur) 7}, " ++
-      s!"recurring reserve /s {fmtF (bridgeRate cfg params) 7} (command changes only), " ++
+      s!"break exposure /s per affected speaker {fmtF (weights.discontinuities/tkn.ermRoundDur) 7}, " ++
+      s!"midpoint /s {fmtF (weights.discontinuities/tkn.ermRoundDur/2) 7}, " ++
+      s!"recurring exposure /s {fmtF (bridgeRate cfg params) 7}, " ++
+      s!"midpoint error /s {fmtF (bridgeRate cfg params/2) 7} (command changes only), " ++
       s!"timer allowance per exposure {fmtF (timerGapAllowance cfg params) 7}")
     let drop := descentBudget cfg params
     let recurring := residualStep cfg params

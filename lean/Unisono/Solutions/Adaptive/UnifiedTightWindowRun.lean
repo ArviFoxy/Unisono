@@ -487,6 +487,7 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
     obtain ⟨_, hi⟩ := previousGrid_mem p prev
     exact sub_nonneg.mpr (forecast_min_le cfg p edges tgt win _ hi hk.maxLat_pos c.sync.coe_nonneg)
   have ht : 0 ≤ jumpThreshold cfg p prev best := by
+    refine add_nonneg ?_ (bridgeReserve_nonneg ..)
     exact add_nonneg (le_max_of_le_right (transitionPrice_nonneg cfg p prev best (div_nonneg
       (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le)))
       (retentionPrice_nonneg ..)
@@ -533,7 +534,8 @@ private theorem base_price_spec [WorldPrior ℝ] (dep : Deployment H R) (la : �
     unfold acceptedPrice
     rw [ite_eq_left (show AlgScalar.lt (jumpThreshold cfg p prev best) gain = true from
       decide_eq_true hj')]
-    exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
+    exact le_max_of_le_right ((add_le_add (le_max_right ..) le_rfl).trans
+      (le_add_of_nonneg_right (bridgeReserve_nonneg ..)))
 
 /-- The part of the forecast gain that survives the full switching price. -/
 def refinementCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -748,7 +750,20 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
       intro e
       simp only [recoveryOffer, recoveryPlan, e, ↓reduceIte, Bool.false_eq_true] at ha
     rw [ite_eq_left (And.intro ha hs), capPrice, ite_eq_right ho, sub_mul, one_mul]
-    exact jump_gap _ _ _ _ (mul_le_of_le_one_left ht hq)
+    have hm : 0 ≤ motionPrice cfg p prev lv :=
+      add_nonneg (le_max_of_le_right ht) (retentionPrice_nonneg ..)
+    have hb := bridgeReserve_nonneg cfg p prev lv
+    have he : recoveryMotion cfg p prev lv ≤ motionPrice cfg p prev lv ∧
+        motionPrice cfg p prev lv ≤ recoveryMotion cfg p prev lv +
+          (transitionPrice cfg p prev lv - retentionShare p * transitionPrice cfg p prev lv) := by
+      rw [← max_eq_right hm]
+      exact jump_gap _ _ _ _ (mul_le_of_le_one_left ht hq)
+    change recoveryMotion cfg p prev lv + bridgeReserve cfg p prev lv ≤
+        max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ∧
+      max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ≤
+        recoveryMotion cfg p prev lv + bridgeReserve cfg p prev lv + _
+    rw [max_eq_right (add_nonneg hm hb), add_right_comm (recoveryMotion cfg p prev lv)]
+    exact ⟨add_le_add he.1 le_rfl,add_le_add he.2 le_rfl⟩
   refine ⟨le_rfl, le_add_of_nonneg_right ?_⟩
   split
   · exact mul_nonneg (sub_nonneg.mpr hq) ht
@@ -765,7 +780,8 @@ private theorem cap_covers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
   unfold largeStepPrice paidRetention capPrice
   rw [ite_eq_right hf]
   split
-  · exact le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)
+  · exact le_max_of_le_right ((add_le_add (le_max_right ..) le_rfl).trans
+      (le_add_of_nonneg_right (bridgeReserve_nonneg ..)))
   rw [show (s0 : ℝ) = 0 from rfl, add_zero]
   unfold initialPrice
   rw [ite_eq_right hf]
@@ -901,9 +917,10 @@ private theorem working_fee [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deri
     simp only [recoveryPlan, ite_eq_right he, ho, fundedCap, Bool.false_or] at hf
     unfold largeStepPrice
     split
-    · exact of_decide_eq_true hf
+    · exact (of_decide_eq_true hf : transitionPrice cfg p prev lv ≤ recoveryMotion cfg p prev lv).trans
+        (le_add_of_nonneg_right (bridgeReserve_nonneg ..))
     rw [initialPrice, ite_eq_right he]
-    exact le_max_left ..
+    exact add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)
   have hn : 0 ≤ paidRetention cfg p prev lv := by
     unfold paidRetention
     split
@@ -2632,19 +2649,24 @@ theorem cumulativeFill_le_revisions [WorldPrior ℝ] (hR : 0 < R) (N F : ℕ) :
     exact h
 
 omit [DecidableEq H] in
-theorem bridge_den_pos [WorldPrior ℝ] :
-    let cfg := AlgConfig.ofDeployment dep
+theorem bridgeLimit_pos [WorldPrior ℝ] :
     let p := tightParamsOfDeployment dep la c kn
-    0 < bridgeLimit cfg p + descentBudget cfg p ∧ 0 ≤ descentBudget cfg p := by
-  intro cfg p
-  have hd := descent_nonneg dep la c hk
-  refine ⟨add_pos_of_pos_of_nonneg ?_ hd,hd⟩
+    0 < bridgeLimit (AlgConfig.ofDeployment dep) p := by
+  intro p
   let g := kn.lqrGateFrac * p.syncErrGate
   have hg : 0 ≤ g := mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk)
   change 0 < g + g + (((maxRelSkewK : ℝ) / (1 - maxRelSkewK)) + kn.speedBound) / dep.rate
   rw [maxRelSkewK_real]
   exact add_pos_of_nonneg_of_pos (add_nonneg hg hg) (div_pos
     (add_pos_of_pos_of_nonneg (by norm_num) hk.speedBound_nonneg) dep.rate_pos)
+
+omit [DecidableEq H] in
+theorem bridge_den_pos [WorldPrior ℝ] :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    0 < bridgeLimit cfg p + descentBudget cfg p ∧ 0 ≤ descentBudget cfg p := by
+  have hd := descent_nonneg dep la c hk
+  exact ⟨add_pos_of_pos_of_nonneg (bridgeLimit_pos dep la c hk) hd,hd⟩
 
 /-- Value one possible break for this change, even if the
 receiver is already in a gap. Remove the round normalization once. -/

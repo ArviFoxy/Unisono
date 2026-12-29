@@ -2580,14 +2580,41 @@ theorem bridgePrice_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
   exact Finset.sum_nonneg fun _ _ => ite_nonneg (le_max_left ..) le_rfl
 
 omit [DecidableEq H] in
-/-- The trigger compares the per-second price of a transition with
-the speed allowance. A decrease on another speaker earns no credit. -/
+theorem bridgeReserve_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    bridgeReserve cfg p prev x = bridgePrice cfg p prev x / 2 := by
+  change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * bridgePrice cfg p prev x = _
+  push_cast
+  ring
+
+omit [DecidableEq H] in
+theorem bridgeReserve_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    0 ≤ bridgeReserve cfg p prev x := by
+  rw [bridgeReserve_eq]
+  exact div_nonneg (bridgePrice_nonneg ..) zero_le_two
+
+omit [DecidableEq H] in
+theorem bridgeReserve_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) {x y : Fin R → ℝ} (h : ∀ r, x r ≤ y r) :
+    bridgeReserve cfg p prev x ≤ bridgeReserve cfg p prev y := by
+  rw [bridgeReserve_eq, bridgeReserve_eq, bridgePrice_eq, bridgePrice_eq]
+  refine div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ => ?_) zero_le_two
+  split
+  next hr => rw [ite_eq_left (hr.trans_le (sub_le_sub (h r) le_rfl))]
+  exact ite_nonneg (le_max_left ..) le_rfl
+
+omit [DecidableEq H] in
+/-- The trigger takes the larger of transition and speed charges,
+then adds retention and interruption reserves. A decrease on another
+speaker earns no credit. -/
 theorem jumpThreshold_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (next : Fin R → ℝ) :
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     jumpThreshold cfg p prev next =
       max (if allowDownwardJump cfg p then speed else min speed (bufferCost cfg p prev next))
-        (transitionPrice cfg p prev next) + retentionPrice cfg p prev next := by
+        (transitionPrice cfg p prev next) + retentionPrice cfg p prev next +
+          bridgeReserve cfg p prev next := by
   have he : (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound =
       ((max 1 R : ℕ) : ℝ) * (p.weights.missed * (cfg.rate * p.knobs.speedBound)) := by
     push_cast
@@ -2769,7 +2796,8 @@ theorem jumpThreshold_le_fill [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     let speed := (max 1 R : ℝ) * p.weights.missed * cfg.rate * p.knobs.speedBound
     let fill := bufferCost cfg p prev x
     jumpThreshold cfg p prev x ≤
-      (if allowDownwardJump cfg p then max speed fill else fill) + retentionPrice cfg p prev x := by
+      (if allowDownwardJump cfg p then max speed fill else fill) + retentionPrice cfg p prev x +
+        bridgeReserve cfg p prev x := by
   have hle : transitionPrice cfg p prev x ≤ bufferCost cfg p prev x := by
     rw [transitionPrice_mix]
     have h := bufferCost_mono cfg p prev hp (x := fun r => x r - discountRoom p)
@@ -2778,7 +2806,7 @@ theorem jumpThreshold_le_fill [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
       (sub_nonneg.mpr (initialShare_bounds cfg p).2))).trans_eq ?_
     ring
   rw [jumpThreshold_eq]
-  refine add_le_add ?_ le_rfl
+  refine add_le_add (add_le_add ?_ le_rfl) le_rfl
   split
   · exact max_le_max le_rfl hle
   · exact max_le (min_le_right ..) hle
@@ -2861,7 +2889,7 @@ theorem offerPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     0 ≤ offerPrice cfg p renewal prev best score lv := by
   unfold offerPrice capFee
   split
-  · exact le_max_left _ _
+  · exact add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)
   unfold capPrice
   split
   · exact initialPrice_nonneg ..
@@ -2936,23 +2964,24 @@ theorem first_cap_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPara
   have heq : charge x.1 = charge best - x.2 := eq_sub_of_add_eq hx
   exact heq.le.trans (hl (Or.inl rfl) j hj)
 
-/-- A strict forecast improvement with no buffer debit reaches the
-continuous descent limiter, even if no intermediate grid point lies
-within one step. The test is entirely on the sender's inputs. -/
+/-- A strict forecast improvement with no buffer debit or interruption
+reserve reaches the continuous descent limiter, even if no intermediate
+grid point lies within one step. With free misses the two charges can
+still differ. The test uses only the sender's inputs. -/
 theorem chooseLevelsHyst_gradual [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hp : 0 ≤ p.weights.missed * cfg.rate / p.knobs.ermRoundDur) :
     let best := chooseBayesErm cfg p edges tgt win
     let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
     prev.isEmpty = false → allowDownwardJump cfg p = false → bufferCost cfg p prev best = 0 →
-    score best < score (previousGrid p prev) →
+    bridgeReserve cfg p prev best = 0 → score best < score (previousGrid p prev) →
     chooseLevelsHyst cfg p edges tgt win prev = fun r => max (best r) (drainFloor p prev r) := by
-  intro best score hn hd hf hg
+  intro best score hn hd hf hrisk hg
   have ht := jumpThreshold_le_fill cfg p prev best hp
   dsimp only at ht
   have hz : retentionPrice cfg p prev best = 0 := by
     rw [retentionPrice_eq, retentionReserve_eq, ite_eq_left (Or.inr hf.le), mul_zero]
-  rw [hd, ite_eq_right Bool.false_ne_true, hf, hz, add_zero] at ht
+  rw [hd, ite_eq_right Bool.false_ne_true, hf, hz, hrisk, add_zero, add_zero] at ht
   have hlt : AlgScalar.lt (jumpThreshold cfg p prev best)
       (sSub (score (previousGrid p prev)) (score best)) = true :=
     decide_eq_true (lt_of_le_of_lt ht (sub_pos.mpr hg))
@@ -3188,7 +3217,8 @@ theorem decisionHoldCharge_le_cap [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   have htop : jumpThreshold cfg p prev (chooseBayesErm cfg p edges tgtLat winStats) ≤
       jumpThreshold cfg p prev top := by
     rw [jumpThreshold_eq, jumpThreshold_eq]
-    refine add_le_add ?_ (retentionPrice_mono cfg p prev hp hlevels)
+    refine add_le_add (add_le_add ?_ (retentionPrice_mono cfg p prev hp hlevels))
+      (bridgeReserve_mono cfg p prev hlevels)
     refine max_le_max ?_ (transitionPrice_mono cfg p prev hp hlevels)
     split
     · exact le_rfl

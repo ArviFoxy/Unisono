@@ -1377,6 +1377,75 @@ theorem unified_cumulativeBridge_longRun_le [population : WorldPrior ℝ] [Timin
   rfl
 
 omit [DecidableEq H] in
+/-- Worst absolute error over every fraction of the one-stop exposure.
+Both endpoints matter, including a switch during an existing mute. -/
+theorem bridgeReserve_minimax (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (old : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    let b := bridgePrice cfg p old x
+    let a := bridgeReserve cfg p old x
+    (∀ z ∈ Set.Icc 0 b, |z-a| ≤ b/2) ∧
+      ∀ y : ℝ, b/2 ≤ max |0-y| |b-y| := by
+  intro b a
+  have ha : a = b/2 := bridgeReserve_eq ..
+  constructor
+  · rintro z ⟨hl,hu⟩
+    exact abs_le.mpr ⟨by linarith only [hl,ha], by linarith only [hu,ha]⟩
+  intro y
+  have hl := (neg_le_abs (0-y)).trans (le_max_left |0-y| |b-y|)
+  have hu := (le_abs_self (b-y)).trans (le_max_right |0-y| |b-y|)
+  linarith only [hl,hu]
+
+/-- Absolute pricing error on the exposed portion of any stop bill.
+Counts in excess of one per exposed speaker stay in the service cost.
+The allocation can depend on the whole world and the horizon. -/
+def bridgeError [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+    (kn : TightKnobs ℝ) (w : World H R) (N F : ℕ) (bill : ℕ → ℝ) : ℝ :=
+  let cfg := AlgConfig.ofDeployment dep
+  let p := tightParamsOfDeployment dep la c kn
+  let s := senderAt dep la c kn w
+  ∑ n ∈ Finset.range N, if (s (n+1)).switchFrame ≤ F then
+    let a := (s n).levels
+    let b := (s (n+1)).levels
+    let x := fun r => assocGet b r 0
+    if revised a b then
+      kn.ermRoundDur * |max 0 (min (bill n) (bridgePrice cfg p a x)) - bridgeReserve cfg p a x|
+    else 0
+  else 0
+
+/-- A half-exposure error budget on actual revisions. This controls
+the error of the reserve only. It does not upper bound all stops. -/
+theorem unified_bridgeError_longRun_le [population : WorldPrior ℝ] [TimingSupport population]
+    (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+    (hk : TightKnobsValid kn) (hR : 0 < R) (N : Time → UnifiedSpace H R → ℕ)
+    (bill : Time → UnifiedSpace H R → ℕ → ℝ) :
+    let cfg := AlgConfig.ofDeployment dep
+    let p := tightParamsOfDeployment dep la c kn
+    longRun (fun T => ∫⁻ ω, ENNReal.ofReal (bridgeError dep la c kn (unifiedWorld dep ω)
+      (N T ω) ⌊T * dep.rate⌋₊ (bill T ω) / R) ∂unifiedMeasure) ≤
+      ENNReal.ofReal (bridgeRate cfg p / 2) := by
+  intro cfg p
+  let k := Real.toNNReal (1/2)
+  have he : (↑k : ℝ≥0∞) = ENNReal.ofReal (1/2) := rfl
+  rw [show bridgeRate cfg p / 2 = 1/2 * bridgeRate cfg p by ring,
+    ENNReal.ofReal_mul (by norm_num : (0:ℝ) ≤ 1/2), ← he]
+  refine le_trans ?_ (mul_le_mul_right (unified_cumulativeBridge_longRun_le dep la c hk hR N) _)
+  refine longRun_le_mul_add (C := 0) ENNReal.zero_ne_top k fun T => ?_
+  rw [zero_add,he,← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun ω => ?_
+  rw [← ENNReal.ofReal_mul (by norm_num : (0:ℝ) ≤ 1/2), ← mul_div_assoc]
+  apply ENNReal.ofReal_le_ofReal
+  refine div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _)
+  unfold bridgeError cumulativeBridge
+  rw [Finset.mul_sum]
+  refine Finset.sum_le_sum fun n _ => ?_
+  simp only [committedBridge, mul_ite, mul_zero]
+  split_ifs
+  · rw [mul_left_comm,one_div,inv_mul_eq_div]
+    exact mul_le_mul_of_nonneg_left ((bridgeReserve_minimax cfg p _ _).1 _
+      ⟨le_max_left ..,max_le (bridgePrice_nonneg ..) (min_le_right ..)⟩) hk.ermRoundDur_pos.le
+  all_goals exact le_rfl
+
+omit [DecidableEq H] in
 /-- The improved prefix allowance never exceeds the full cooldown
 allowance, for all valid knobs and all weight choices. -/
 theorem prefixFillLimit_le_cooldown [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -1571,13 +1640,15 @@ theorem working_recovery_prior_price [population : WorldPrior ℝ] [TimingSuppor
   let gain := old - score best
   have hfee : recoveryFee cfg p prev best < gain :=
     lt_sub_iff_add_lt'.mpr (working_recovery_le dep la c hk edges tgt win prev hl ha).2
-  have hg : 0 < gain := (le_max_left ..).trans_lt hfee
+  have hmove : recoveryMotion cfg p prev best < gain :=
+    (le_add_of_nonneg_right (bridgeReserve_nonneg ..)).trans_lt hfee
+  have hg : 0 < gain := (le_max_left ..).trans_lt hmove
   have h := Renewal.price_horizon_le (R := R) p hk.ermRoundDur_pos hr.symm
   have hp := h.1.1
   have hs : retentionShare p * (transitionPrice cfg p prev best + retentionReserve cfg p prev best) <
       gain := by
     rw [mul_add]
-    exact lt_of_le_of_lt (le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)) hfee
+    exact lt_of_le_of_lt (le_max_of_le_right (add_le_add (le_max_right ..) le_rfl)) hmove
   have hh : transitionPrice cfg p prev best + retentionReserve cfg p prev best <
       gain * (1 / retentionShare p) := by
     rw [mul_one_div, lt_div_iff₀ hp, mul_comm]

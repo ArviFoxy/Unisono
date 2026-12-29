@@ -1520,9 +1520,22 @@ def jumpPriceAt (cfg : AlgConfig H R K) (p : DerivedParams K)
   let guard := if allowDownwardJump cfg p then speed else sMin speed (bufferCost cfg p prev next)
   sAdd (sMax guard fill) (retentionPrice cfg p prev next)
 
-def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- The interval from no additional stop to one stop per exposed speaker
+has this minimax center. It is a reserve for comparing commands. The
+receiver still pays for actual interruptions, including unrelated ones. -/
+def bridgeReserve (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  sMul (sQ 1 2) (bridgePrice cfg p prev next)
+
+/-- Keep the motion cost separate for comparisons which already vary
+the interruption cost over its entire interval. -/
+def motionPrice (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
   jumpPriceAt cfg p prev next (transitionPrice cfg p prev next)
+
+def jumpThreshold (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : K :=
+  sAdd (motionPrice cfg p prev next) (bridgeReserve cfg p prev next)
 
 /-- Charge at most the positive improvement forgone by holding the old
 grid levels. Above the threshold the first stage proposes the forecast
@@ -1635,17 +1648,23 @@ def groupSilence (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
 
 /-- Spread a one-time fill over the same horizon as the retained
 rise. Neither the speed guard nor the carry charge is discounted. -/
-def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
+def recoveryMotion (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
   let fill := sMul (retentionShare p) (transitionPrice cfg p prev lv)
   sMax s0 (jumpPriceAt cfg p prev lv fill)
+
+/-- A discounted refill has the same two timing gates as an ordinary
+one. Its interruption reserve cannot fund the audio needed to refill. -/
+def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
+  sAdd (recoveryMotion cfg p prev lv) (bridgeReserve cfg p prev lv)
 
 /-- In a working group, the fee on a rise must cover the complete
 first-round audio debit even if the forecast expires immediately.
 A stalled group can still compare a discounted rise with silence. -/
 def fundedCap (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
     (stalled : Bool) (lv : Fin R → K) : Bool :=
-  stalled || AlgScalar.le (transitionPrice cfg p prev lv) (recoveryFee cfg p prev lv)
+  stalled || AlgScalar.le (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv)
 
 /-- Compute both eligibility and the silence comparison once, before
 the cap scan. During gradual descent the joint proposal must cover its

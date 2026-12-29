@@ -33,7 +33,7 @@ set_option linter.concreteInstances false
 
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ]
 
-/-- All three terms of the jump price depend only on changes, including
+/-- All terms of the jump price depend only on changes, including
 the free portion of a transition and the reserve beyond the window. -/
 private theorem jump_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
@@ -41,7 +41,7 @@ private theorem jump_shift (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
       jumpThreshold cfg p [] (fun r => x r - assocGet prev r 0) := by
   have he (r : Fin R) : assocGet ([] : List (Fin R × ℝ)) r 0 = 0 := rfl
   simp only [jumpThreshold_eq, transitionPrice_eq, retentionPrice_eq,
-    retentionReserve_eq, bufferCost_eq, he, sub_zero]
+    retentionReserve_eq, bufferCost_eq, bridgeReserve_eq, bridgePrice_eq, he, sub_zero]
 
 private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (hn : ∀ r, 0 ≤ assocGet prev r 0)
@@ -58,8 +58,8 @@ private theorem hold_le (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     refine le_max_of_le_right (max_le_max le_rfl ?_)
     rw [jump_shift, jumpThreshold_eq, jumpThreshold_eq]
     have h (r : Fin R) : top r - assocGet (a :: l) r 0 ≤ top r := sub_le_self _ (hn r)
-    refine add_le_add (max_le_max ?_ (transitionPrice_mono cfg p [] hp h))
-      (retentionPrice_mono cfg p [] hp h)
+    refine add_le_add (add_le_add (max_le_max ?_ (transitionPrice_mono cfg p [] hp h))
+      (retentionPrice_mono cfg p [] hp h)) (bridgeReserve_mono cfg p [] h)
     split
     · exact le_rfl
     · exact min_le_min le_rfl (bufferCost_mono cfg p [] hp h)

@@ -1203,7 +1203,7 @@ delivery table, including their different transition costs. -/
 def gainAtRows (rows : Fin R → List ℝ) : ℝ :=
   let price (lv : List (Fin R × ℝ)) :=
     let x := fun r => assocGet lv r (0 : ℝ)
-    evalBayesErmScore cfg p rows st.lastTarget x + jumpThreshold cfg p old.levels x
+    evalBayesErmScore cfg p rows st.lastTarget x + motionPrice cfg p old.levels x
   (price st.levels - price proposal) / (max 1 R : ℕ)
 
 /-- Reprice precisely the same two commands, including both switching
@@ -1231,7 +1231,7 @@ theorem timerGain_error (ideal : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync)
   let raw := fun r => speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
   let bill (q : Fin R → List ℝ) (lv : List (Fin R × ℝ)) :=
     let x := fun r => assocGet lv r (0 : ℝ)
-    evalBayesErmScore cfg p q st.lastTarget x + jumpThreshold cfg p old.levels x
+    evalBayesErmScore cfg p q st.lastTarget x + motionPrice cfg p old.levels x
   let err (r : Fin R) (j : ℕ) := gridPenalty cfg p * ((raw r).getD j 1 - (ideal r).getD j 1)
   let bin (lv : List (Fin R × ℝ)) (r : Fin R) :=
     gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r 0)

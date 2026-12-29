@@ -914,15 +914,17 @@ capped by both x and the available fraction 1 − x. Continued silence has
 no interruptions. Early tracking or synchronization can still push the
 forecast above N.
 
-For a cap proposal let F denote the transition price, G the speed guard
-and P the retained delay price. The ordinary cap fee is
-max(0, max(G, F) + P). In recovery the sender considers a second price
+For a cap proposal let F denote the transition price, G the speed guard,
+P the retained delay price and J the [interruption reserve](#when-can-a-delay-increase-interrupt-playback).
+The ordinary cap fee is max(0, max(G, F) + P + J).
+In recovery the sender considers a second price
 with q = `retentionShare` as above.
 
 ```text
-discounted fee f = max(0, max(G, q F) + P)
+discounted motion cost m = max(0, max(G, q F) + P)
+discounted fee f = m + J
 O ≥ N     require forecast(cap) + f < N
-O < N     require gradual descent, f ≥ F and forecast(cap) + f < N
+O < N     require gradual descent, m ≥ F and forecast(cap) + f < N
 ```
 
 This spreads a one-time fill over the same discounted duration as the
@@ -1572,8 +1574,38 @@ bounds the recurring price per speaker and nominal source second by
 
     D × d/(b+d) × min(ρ / levelSwitchCooldown, 1/T + mean target switch rate).
 
-This prices exposure on committed changes. Actual interruptions and
-their duration still enter the playback costs.
+The sender uses J = D/(2T) per exposed speaker in the prices for
+noninitial increases. [`bridgeReserve_minimax`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRevisions.lean)
+shows that this midpoint minimizes the worst absolute pricing error
+between zero and one extra interruption. `unified_bridgeError_longRun_le`
+bounds the accumulated absolute error on that interval by half the
+recurring exposure above. Any charge beyond the interval remains
+outside this estimate. Playback accounting prices all actual stops.
+
+[`Timer.Refill.prices_order`](../lean/Unisono/Bellman/Refill.lean)
+compares the actual menu winner with the unrestricted grid proposal
+offered at the largest cap. Let S ≥ 0 be the difference between their
+menu prices, alternative minus winner. For each offer let F be the
+price on its raw levels after restoring the full jump threshold and
+A the same price after applying the descent limiter. For any quantity
+X write ΔX for winner minus alternative, per speaker-second.
+`pricedGain_eq` gives the identity
+
+    reservedGain = Δ(A − F) + Δ(F − menu price) − S.
+
+The two adjustments can have opposite signs. If their sum is
+nonpositive, `no_cap_opportunity` rules out a positive predicted gain.
+`nonrise_control` specializes the charge when no raw level increases.
+With gradual descent, only the positive limiter effect remains. With
+abrupt descent, the limiter does nothing and the charge is at most
+c.missed × ρ × u. This is the speed guard restored in the comparison
+even on a hold that paid no fee in the search.
+`between_le_caps` bounds the actual between-handover loss using the
+positive part of that sum clipped to the nominal silence price.
+`capBudget_bounds` normalizes the accumulated charge by the possible
+number of commitments. `excess_le_caps` keeps the receiver costs, other
+decisions and the conditional continuation discrepancy. A zero forecast
+gap gives no guarantee that the continuation discrepancy is small.
 
 For the timer comparison, let I and A be the per-speaker prices on
 the issued and proposed commands, each divided by T. Use zero for

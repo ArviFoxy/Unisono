@@ -571,6 +571,13 @@ over speakers. When `largeProposal=true`, the first stage accepts a full switch 
 sender tries a limited step and can keep the previous grid levels.
 Small proposals go straight to the next comparison.
 
+An increase beyond the receiver's two timing gates can force a break.
+The sender reserves half the price of one break per exposed speaker
+in the jump threshold and in both ordinary and discounted caps.
+This minimizes the largest pricing error between zero and one extra
+break. A gap already in progress can absorb the change. The opening
+buffer has no ongoing playback to interrupt.
+
 When `recovery=true`, the best forecast improvement is positive but
 at most the full switching threshold. The sender considers spreading
 a one-time buffer increase over the forecast holding time. It keeps
@@ -580,7 +587,8 @@ deadline must **beat silence after these charges**.
 If the previous grid command already beats silence, recovery requires
 gradual descent. The joint proposal must beat the previous command
 after fees. Each proposal that gets the discount, including the
-joint proposal, must pay at least its posted transition price.
+joint proposal, must pay at least its posted transition price before
+counting the interruption reserve.
 That price already spreads part of a gradual increase across rounds.
 The incumbent keeps its usual fee. A lower forecast cost does
 not guarantee fewer interruptions on the network.
@@ -601,12 +609,23 @@ ordinary switching charge. A positive value favors the proposal.
 The forecast and realized average can cover different lengths of time.
 Include unchanged and absent decisions with zero gain in averages.
 With `--trace-levels`, each noninitial timer commitment reports
-`timerGain` and `timerMargin` on the issued run. The margin is the
+`timerGain` and `timerMargin` on the issued run. These isolate the
+comparison before reserving for additional breaks. The margin is the
 forecast advantage of keeping the command, clipped between zero
 and the price of a second of missing audio. A zero margin still
 allows a costly decision if the forecast was wrong.
 The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
 explains what a paired replay can tell us about the Bellman comparison.
+
+`reservedGain` includes the two break reserves. It equals
+`limiterEffect + feeEffect − capMargin` per speaker-second, up to
+rounding. The first term measures applying the descent limit, the second
+restores full switching prices on both offers, and the third is the
+advantage the selected offer already earned in the search.
+`reservedOpportunity` clips this gain to the interval from zero to the
+nominal price of silence. `capAllowance` bounds it using only the first
+two terms. These prices describe the sender's forecast. The paired
+replay measures how much audio actually played.
 
 `reviewGain` asks how the comparison changes if the sender can reconsider
 the same two buffers every round. It holds the evidence fixed. The

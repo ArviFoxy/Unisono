@@ -834,6 +834,16 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Timer.Refill.residual_le_keepGap,
     ``Unisono.Solutions.Tight.Bellman.Timer.Refill.excess_le_keepGap,
     ``Unisono.Solutions.Tight.Bellman.Timer.Refill.excess_le_refill,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.prices_order,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.pricedGain_eq,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.capPrediction_le,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.no_cap_opportunity,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.between_le_caps,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.paced_transfer,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.capBudget_bounds,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.excess_le_caps,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.nonrise_repricing,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.nonrise_control,
     ``Unisono.Solutions.Tight.Bellman.Timer.Rise.feasible,
     ``Unisono.Solutions.Tight.Bellman.Timer.Rise.actions,
     ``Unisono.Solutions.Tight.Bellman.Timer.Rise.gain_eq,
@@ -973,6 +983,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.cumulativeDeferred_joint_le,
     ``Unisono.Solutions.Tight.unified_outstandingFill_longRun_le,
     ``Unisono.Solutions.Tight.unified_cumulativeBridge_longRun_le,
+    ``Unisono.Solutions.Tight.unified_bridgeError_longRun_le,
     ``Unisono.Solutions.Tight.Erasure.charge_bounds,
     ``Unisono.Solutions.Tight.slotRisk_offset,
     ``Unisono.Solutions.Tight.pacedRows_offer,
@@ -1214,6 +1225,8 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.bridgeReserve_minimax,
+    ``Unisono.Solutions.Tight.Bellman.Timer.Refill.reserve_error,
     ``Unisono.Solutions.Tight.Bellman.restartSkipRate,
     ``Unisono.Solutions.Tight.Bellman.skipPerMute,
     ``Unisono.Solutions.Tight.Bellman.mutePrice,

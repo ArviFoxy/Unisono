@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Timer
+public import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 
 /-!
 # Positive value of an alternative timer command
@@ -78,7 +79,7 @@ theorem schedule_bounds (old lv : List (Fin R × ℝ)) : paceCredit cfg p old lv
   rw [foldl_sum_finRange]
   let z := fun r => assocGet lv r 0 - assocGet old r 0
   let x := fun r => assocGet lv r (0 : ℝ)
-  let d := max 0 (bufferCost cfg p old x - (jumpThreshold cfg p old x - retentionPrice cfg p old x))
+  let d := max 0 (bufferCost cfg p old x - (motionPrice cfg p old x - retentionPrice cfg p old x))
   change max 0 ((∑ r, refillCredit cfg p (z r)) - d) / ((max 1 R : ℕ) : ℝ) ∈ _
   have hr : (0:ℝ) < ((max 1 R : ℕ) : ℝ) := by positivity
   refine ⟨div_nonneg (le_max_left ..) hr.le,(div_le_iff₀ hr).mpr ?_⟩
@@ -690,4 +691,437 @@ theorem excess_le_keepGap {Msg : Type} {τ : CodedSolution H R Msg}
   excess_transfer dep la c hk hτ (fun l j => withKeepGap dep la c hk l j α) _
     (fun l j => residual_le_keepGap dep la c hk l j α)
 
+/-! ## From the actual cap search to the timer comparison -/
+
+section Caps
+
+omit pop [TimingSupport pop] in
+/-- The reserve on a pair of commands is the center of their signed
+price interval. This holds for simultaneous exposures too. -/
+theorem reserve_error (y : ℝ) (cuts : ℝ × ℝ) {i a : ℝ}
+    (hi : i ∈ Set.Icc 0 cuts.1) (ha : a ∈ Set.Icc 0 cuts.2) :
+    |y + i - a - reservedGain y cuts| ≤ (cuts.1 + cuts.2)/2 := by
+  change |y + i - a - (y + (cuts.1 - cuts.2)/(1+1))| ≤ _
+  exact abs_le.mpr ⟨by linarith only [hi.1, ha.2], by linarith only [hi.2,ha.1]⟩
+
+omit [Fintype H] [TimingSupport pop] [DecidableEq H] in
+private theorem reserve_price (config : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (old a b : List (Fin R × ℝ)) (h : old.isEmpty = false)
+    (score : (Fin R → ℝ) → ℝ) :
+    let x := fun r => assocGet a r (0 : ℝ)
+    let y := fun r => assocGet b r (0 : ℝ)
+    let n := ((max 1 R : ℕ) : ℝ)
+    let cost := fun z => score z + motionPrice config p old z
+    reservedGain ((cost x - cost y)/n) (bridgePair config p old a b) =
+      (score x + jumpThreshold config p old x)/n -
+      (score y + jumpThreshold config p old y)/n := by
+  intro x y n cost
+  have hc : (bridgePair config p old a b).1 - (bridgePair config p old a b).2 =
+      bridgePrice config p old x / n - bridgePrice config p old y / n := by
+    unfold bridgePair
+    rw [h,Bool.false_or]
+    split
+    next he =>
+      have hxy : x = y := by unfold x y; rw [beq_iff_eq.mp he]
+      change (0:ℝ) - 0 = _
+      simp only [hxy,sub_self]
+    rfl
+  change (cost x - cost y)/n +
+    ((bridgePair config p old a b).1 - (bridgePair config p old a b).2)/(1+1) = _
+  rw [hc]
+  change (cost x - cost y)/n + _ =
+    (score x + (motionPrice config p old x + bridgeReserve config p old x))/n -
+    (score y + (motionPrice config p old y + bridgeReserve config p old y))/n
+  rw [bridgeReserve_eq,bridgeReserve_eq]
+  unfold cost
+  ring
+
+local notation "states" => AlgState H R ℝ × AlgState H R ℝ
+
+/-- Reconstruct the two paid offers, including the incumbent's fee on
+a tie. Keep the actual continuous commands for the second comparison. -/
+def prices (u : states) : CapPrices ℝ × CapPrices ℝ :=
+  let s := u.1
+  let t := u.2
+  let win := decisionStats (params) s t
+  let prev := s.levels
+  let best := chooseBayesErm (cfg) (params) t.edges t.lastTarget win
+  let base := chooseLevelsHystBase (cfg) (params) t.edges t.lastTarget win prev
+  let raw := chooseLevelsHystRaw (cfg) (params) t.edges t.lastTarget win prev
+  let renew := probeRenewal (cfg) (params) t.edges
+  let score := evalBayesErmScore (cfg) (params)
+    (fun r => speakerMissFactor (cfg) (params) t.edges t.lastTarget r (win r)) t.lastTarget
+  let credit := refinementCredit (cfg) (params) t.edges t.lastTarget win prev
+  let inc := proposalPrice (cfg) (params) renew prev best base score
+  let fee := offerPrice (cfg) (params) renew prev best score
+  let alt := timerProposal (cfg) (params) s t
+  let price := capPrices (cfg) (params) prev score
+  (price raw (fun r => assocGet t.levels r 0) (selectedFee credit inc (fee raw)),
+    price best (fun r => assocGet alt r 0) (fee best))
+
+omit [Fintype H] [TimingSupport pop] in
+include hk in
+/-- The largest cap offers the unrestricted optimum. The actual
+implementation attains a weakly lower price, including when the
+early exit skips the entire cap scan. -/
+theorem prices_order (u : states) :
+    (prices dep la c (kn := kn) u).1.menu ≤ (prices dep la c (kn := kn) u).2.menu := by
+  let edges := u.2.edges
+  let tgt := u.2.lastTarget
+  let win := decisionStats (params) u.1 u.2
+  let prev := u.1.levels
+  let best := chooseBayesErm (cfg) (params) edges tgt win
+  let base := chooseLevelsHystBase (cfg) (params) edges tgt win prev
+  let score := evalBayesErmScore (cfg) (params)
+    (fun r => speakerMissFactor (cfg) (params) edges tgt r (win r)) tgt
+  let g := max 1 (params).knobs.latGrid
+  let renew := probeRenewal (cfg) (params) edges
+  obtain ⟨_,_,hj,_⟩ := chooseBayesErm_total_le (cfg) (params) edges tgt win
+    (j₀ := 0) (Nat.zero_le _) c.sync.coe_nonneg
+  have he : cappedLevels (params) prev best g = best := by
+    funext r
+    exact min_eq_left (le_max_of_le_right
+      ((hj r).1.le.trans (gridPoint_mono_real hk.maxLat_pos (hj r).2)))
+  have h := (minimumOffer_isLeast (cfg) (params) renew prev best base score).2
+    (Set.mem_insert_of_mem _ ⟨g,Set.mem_Iic.mpr (le_refl g),rfl⟩)
+  change _ ≤ score (cappedLevels (params) prev best g) +
+    offerPrice (cfg) (params) renew prev best score (cappedLevels (params) prev best g) at h
+  rw [he] at h
+  have hx := (chooseLevelsHystRaw_minimum (cfg) (params) edges tgt win prev hk.maxLat_pos
+    c.sync.coe_nonneg).1
+  exact div_le_div_of_nonneg_right (hx.le.trans h) (Nat.cast_nonneg (max 1 R))
+
+/-- Use the same prices on the issued levels and the feasible
+alternative. This equality includes the continuous descent limiter. -/
+def pricedGain (u : states) : ℝ :=
+  let alt := timerProposal (cfg) (params) u.1 u.2
+  reservedGain (prediction dep la c (kn := kn) u)
+    (bridgePair (cfg) (params) u.1.levels u.2.levels alt)
+
+omit [Fintype H] [TimingSupport pop] in
+theorem pricedGain_eq (u : states) (ho : u.1.levels.isEmpty = false) :
+    let a := (prices dep la c (kn := kn) u).1
+    let b := (prices dep la c (kn := kn) u).2
+    pricedGain dep la c (kn := kn) u = a.limiter b + a.repricing b - (b.menu - a.menu) := by
+  intro a b
+  have he : pricedGain dep la c (kn := kn) u = a.applied - b.applied := by
+    let win := decisionStats (params) u.1 u.2
+    let score := evalBayesErmScore (cfg) (params)
+      (fun r => speakerMissFactor (cfg) (params) u.2.edges u.2.lastTarget r (win r)) u.2.lastTarget
+    unfold pricedGain prediction timerGain
+    simp only [timerRows, evalBayesErmScoreList_eq]
+    exact reserve_price (cfg) (params) u.1.levels u.2.levels _ ho score
+  rw [he]
+  change _ = (a.applied - a.full - (b.applied - b.full)) +
+    (a.full - a.menu - (b.full - b.menu)) - _
+  ring
+
+local notation "stateAt" j:max p:max =>
+  retained dep la c (kn := kn) (view dep la c hk j p)
+
+/-- The midpoint comparison uses exactly the retained sender information.
+A target change outside the timer menu contributes nothing. -/
+def capPrediction : Estimate dep la c hk where
+  read j p := if active dep la c hk j p then
+    max 0 (min (M) (pricedGain dep la c (kn := kn) (stateAt j p))) else 0
+  observable j := by
+    let : MeasurableSpace H := ⊤
+    let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+    let state := retained dep la c (kn := kn) ∘ view dep la c hk j
+    have hm : Measurable[memory dep la c hk j] state := comap_measurable _
+    have hs := measurable_timerOffers (cfg) (params)
+    have hd := hs.2.2.2.comp hm
+    have hz := (hs.1.comp hm).add ((hd.fst.sub hd.snd).div_const (1+1))
+    exact Measurable.ite (active_observable dep la c hk j)
+      (measurable_const.max (measurable_const.min hz)) measurable_const
+  bounds j p := by
+    split
+    · exact ⟨le_max_left ..,max_le (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (min_le_left ..)⟩
+    exact ⟨le_rfl,le_rfl⟩
+
+/-- Only restoring a different fee or applying the descent limiter can
+undo the selected offer's advantage. Negative effects offset positive ones.
+The cost still belongs to the forecast, before repricing the continuation. -/
+def capError (j : ℕ) (p : UnifiedSpace H R) : ℝ :=
+  if active dep la c hk j p then
+    let t := prices dep la c (kn := kn) (stateAt j p)
+    t.1.allowance t.2 (M)
+  else 0
+
+theorem capPrediction_le (j : ℕ) (p : UnifiedSpace H R) :
+    capError dep la c hk j p ∈ Set.Icc ((capPrediction dep la c hk).read j p)
+      (if active dep la c hk j p then (M) else 0) := by
+  simp only [capError,capPrediction]
+  split
+  next ha =>
+    let u := stateAt j p
+    have ho : u.1.levels.isEmpty = false := by
+      unfold u
+      rw [retained_eq dep la c hk j ha]
+      simpa only [Bool.not_eq_true'] using
+        (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (cut_committed dep la c hk ha)).1).2
+    rw [pricedGain_eq dep la c u ho]
+    exact ⟨max_le_max le_rfl (min_le_min le_rfl (sub_le_self _
+        (sub_nonneg.mpr (prices_order dep la c hk u)))),
+      max_le (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (min_le_left ..)⟩
+  exact ⟨le_rfl,le_rfl⟩
+
+/-- When neither adjustment favors switching, all positive advantage
+must come from the error of the forecast or from future decisions. -/
+theorem no_cap_opportunity (j : ℕ) (p : UnifiedSpace H R) :
+    let t := prices dep la c (kn := kn) (stateAt j p)
+    t.1.limiter t.2 + t.1.repricing t.2 ≤ 0 →
+      (capPrediction dep la c hk).read j p = 0 := by
+  intro t h
+  refine le_antisymm ((capPrediction_le dep la c hk j p).1.trans ?_)
+    ((capPrediction dep la c hk).bounds j p).1
+  unfold capError
+  split
+  · exact max_le le_rfl ((min_le_right ..).trans h)
+  exact le_rfl
+
+local notation "Q" => capPrediction dep la c hk
+
+/-- Only the positive, clipped gain remaining after the two adjustments
+is charged. No regularity of a minimizing continuation is assumed. -/
+def capCharge (e : ℝ≥0) (j : ℕ) : ℝ≥0∞ :=
+  ∫⁻ p, ENNReal.ofReal ((e : ℝ) * capError dep la c hk j p) ∂unifiedMeasure
+
+private theorem prediction_le_charge (j : ℕ) (e : ℝ≥0) :
+    predicted dep la c hk (Q) j e ≤ capCharge dep la c hk e j := by
+  rw [predicted,ofReal_integral_eq_lintegral_ofReal (scaled_integrable dep la c hk (Q) j e)
+    (Eventually.of_forall (scaled_nonneg dep la c hk (Q) j e))]
+  exact lintegral_mono fun p => ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (capPrediction_le dep la c hk j p).1 e.coe_nonneg)
+
+/-- Remove the two-command component from the actual between-handover
+loss. Keep the settled receiver debit, all off-menu decisions and the
+posterior excess of the true six-objective continuation explicitly. -/
+theorem between_le_caps (L : ℝ≥0) (n j : ℕ) (e : ℝ≥0) :
+    let D := fun i => receiverDebit dep la c L n i (live dep la c hk)
+    betweenLoss dep la c L n hk j ≤
+      parts dep la c hk j L n (posteriorTail dep la c hk (Q) j L n e) +
+      capCharge dep la c hk e j + (D (j+1) - D j) := by
+  exact (betweenLoss_le_receiver dep la c L n hk j).trans (add_le_add
+    ((parts_bounds dep la c hk (Q) j L n e).2.trans
+      (add_le_add le_rfl (prediction_le_charge dep la c hk j e))) le_rfl)
+
+/-- Keep the same posterior remainder as the pace comparison. An
+alternative can recover at most its extra nominal pace credit and
+the reserve on its own exposure. Identical schedules pay neither. -/
+theorem paced_transfer (j : ℕ) (p : UnifiedSpace H R) :
+    forecast dep la c hk j p - capError dep la c hk j p ≤
+      if active dep la c hk j p then (C) + (c.discontinuities : ℝ) / kn.ermRoundDur / 2 else 0 := by
+  refine (sub_le_sub le_rfl (capPrediction_le dep la c hk j p).1).trans ?_
+  simp only [forecast,capPrediction,pricedGain]
+  split
+  next ha =>
+    let u := stateAt j p
+    let a := timerProposal (cfg) (params) u.1 u.2
+    let x := prediction dep la c (kn := kn) u
+    let i := paceCredit (cfg) (params) u.1.levels u.2.levels
+    let y := paceCredit (cfg) (params) u.1.levels a
+    let cuts := bridgePair (cfg) (params) u.1.levels u.2.levels a
+    let d := (c.discontinuities : ℝ) / kn.ermRoundDur
+    have hi : 0 ≤ i := (schedule_bounds (cfg) (params) _ _).1
+    have h : y ≤ (C) := (schedule_bounds (cfg) (params) _ _).2
+    have hy : 0 ≤ y := (schedule_bounds (cfg) (params) _ _).1
+    have hb : 0 ≤ cuts.1 ∧ cuts.2 ∈ Set.Icc 0 d :=
+      pair_bounds dep la c hk u.1.levels u.2.levels a
+    have hd : 0 ≤ (C) + d/2 := add_nonneg (hy.trans h)
+      (div_nonneg (hb.2.1.trans hb.2.2) zero_le_two)
+    change max 0 (min (M) (x + max 0 (y-i))) -
+      max 0 (min (M) (x + (cuts.1-cuts.2)/(1+1))) ≤ (C) + d/2
+    rw [sub_le_iff_le_add',← max_add_add_right,← min_add_add_right]
+    refine max_le_max (le_add_of_nonneg_right hd)
+      (min_le_min (le_add_of_nonneg_right hd) ?_)
+    have hp : max 0 (y-i) ≤ (C) := max_le (hy.trans h) ((sub_le_self _ hi).trans h)
+    linarith only [hp,hb.1,hb.2.2]
+  exact (sub_self _).le
+
+/-- The cap allowance is bounded jointly across commitments. Its
+horizon-independent ceiling is a finiteness check only. -/
+def capBudget (B : ℕ) (α : ℝ≥0) : ℝ≥0∞ :=
+  ∫⁻ p, ENNReal.ofReal (∑ j ∈ range B,
+    (exposure dep kn B α : ℝ) * capError dep la c hk j p) ∂unifiedMeasure
+
+theorem capBudget_bounds (B : ℕ) (α : ℝ≥0) :
+    capBudget dep la c hk B α ∈ Set.Icc
+      (∑ j ∈ range B, predicted dep la c hk (Q) j (exposure dep kn B α))
+      (ENNReal.ofReal ((α : ℝ) * (M))) := by
+  let e := exposure dep kn B α
+  constructor
+  · have hi := integrable_finsetSum (range B)
+      (fun j _ => scaled_integrable dep la c hk (Q) j e)
+    rw [predicted_eq,ofReal_integral_eq_lintegral_ofReal hi (Eventually.of_forall fun p =>
+      sum_nonneg (fun j _ => scaled_nonneg dep la c hk (Q) j e p))]
+    exact lintegral_mono fun p => ENNReal.ofReal_le_ofReal (sum_le_sum fun j _ =>
+      mul_le_mul_of_nonneg_left (capPrediction_le dep la c hk j p).1 e.coe_nonneg)
+  refine (lintegral_mono (g := fun _ => ENNReal.ofReal ((α : ℝ) * (M))) fun p =>
+    ENNReal.ofReal_le_ofReal (exposure_sum dep la c hk p B α
+      (err := fun j => capError dep la c hk j p) (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+      (fun j => (capPrediction_le dep la c hk j p).2))).trans_eq ?_
+  rw [lintegral_const,measure_univ,mul_one]
+
+local notation "through" n:max => handoversThrough (cfg) n
+
+/-- The clipping remainder, the off-menu comparisons and the full
+conditional continuation discrepancy are retained. The only control
+charge here is for the two changes of price after the grid search. -/
+theorem excess_le_caps {Msg : Type} {τ : CodedSolution H R Msg}
+    (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) (α : ℝ≥0) :
+    (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun n => remaining dep la c hk (Q) l n α +
+        capBudget dep la c hk (through n) α) atTop +
+      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        Decision.rate dep la c hk)) atTop := by
+  rw [← add_zero (liminf _ _)]
+  refine excess_transfer dep la c hk hτ (fun l n => remaining dep la c hk (Q) l n α +
+    capBudget dep la c hk (through n) α) 0 ?_
+  intro l n
+  rw [add_zero]
+  exact (residual_bounds dep la c hk (Q) l n α).2.trans
+    (add_le_add le_rfl (capBudget_bounds dep la c hk (through n) α).1)
+
+/-- Repriced raw command. A hold can incur the nominal abrupt-descent
+speed guard even though the selected menu charged no switching fee. -/
+def rawCap (u : states) : Fin R → ℝ :=
+  chooseLevelsHystRaw (cfg) (params) u.2.edges u.2.lastTarget
+    (decisionStats (params) u.1 u.2) u.1.levels
+
+omit [DecidableEq H] [TimingSupport pop] [Fintype H] in
+include hk in
+private theorem nonrise_price (prev : List (Fin R × ℝ)) (x : Fin R → ℝ)
+    (hx : ∀ r, x r ≤ assocGet prev r 0) :
+    jumpThreshold (cfg) (params) prev x / (max 1 R : ℕ) ≤
+      if allowDownwardJump (cfg) (params) then (M)*kn.speedBound else 0 := by
+  have h := jumpThreshold_le_fill (cfg) (params) prev x (div_nonneg
+    (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le)
+  have hf : bufferCost (cfg) (params) prev x = 0 := by
+    rw [bufferCost_eq, sum_eq_zero (fun r _ => max_eq_left (sub_nonpos.mpr (hx r))),mul_zero]
+  have hc : retentionPrice (cfg) (params) prev x = 0 := by
+    rw [retentionPrice_eq,retentionReserve_eq,ite_eq_left (Or.inr hf.le),mul_zero]
+  have hb : bridgeReserve (cfg) (params) prev x = 0 := by
+    rw [bridgeReserve_eq,bridgePrice_eq,sum_eq_zero,zero_div]
+    exact fun r _ => ite_eq_right (not_lt_of_ge
+      ((sub_nonpos.mpr (hx r)).trans (bridgeLimit_pos dep la c hk).le))
+  dsimp only at h
+  rw [hf,hc,hb,add_zero,add_zero] at h
+  rw [div_le_iff₀ (by positivity : (0:ℝ) < (max 1 R : ℕ))]
+  refine h.trans ?_
+  split
+  · change max ((max 1 (R : ℝ)) * c.missed * dep.rate * kn.speedBound) 0 ≤ _
+    have hm := c.missed.coe_nonneg
+    have hr := dep.rate_pos
+    have hu := hk.speedBound_nonneg
+    push_cast
+    exact max_le (by apply le_of_eq; ring) (by positivity)
+  rw [zero_mul]
+
+omit [TimingSupport pop] [Fintype H] in
+include hk in
+theorem nonrise_repricing (u : states) (ho : u.1.levels.isEmpty = false)
+    (hx : ∀ r, rawCap dep la c (kn := kn) u r ≤ assocGet u.1.levels r 0) :
+    let t := prices dep la c (kn := kn) u
+    t.1.repricing t.2 ≤ if allowDownwardJump (cfg) (params) then (M)*kn.speedBound else 0 := by
+  let prev := u.1.levels
+  let win := decisionStats (params) u.1 u.2
+  let raw := rawCap dep la c (kn := kn) u
+  let best := chooseBayesErm (cfg) (params) u.2.edges u.2.lastTarget win
+  let base := chooseLevelsHystBase (cfg) (params) u.2.edges u.2.lastTarget win prev
+  let score := evalBayesErmScore (cfg) (params)
+    (fun r => speakerMissFactor (cfg) (params) u.2.edges u.2.lastTarget r (win r)) u.2.lastTarget
+  let renew := probeRenewal (cfg) (params) u.2.edges
+  let inc := proposalPrice (cfg) (params) renew prev best base score
+  let fee := offerPrice (cfg) (params) renew prev best score
+  let credit := refinementCredit (cfg) (params) u.2.edges u.2.lastTarget win prev
+  let n := ((max 1 R : ℕ) : ℝ)
+  have hp : 0 ≤ (params).weights.missed * (cfg).rate / (params).knobs.ermRoundDur :=
+    div_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) hk.ermRoundDur_pos.le
+  have hi : 0 ≤ inc := by
+    unfold inc proposalPrice
+    rw [ite_eq_right (show ¬prev.isEmpty = true from by unfold prev; rw [ho]; decide)]
+    unfold acceptedPrice
+    split
+    · exact le_max_left ..
+    exact le_rfl
+  have hf : 0 ≤ selectedFee credit inc (fee raw) := by
+    unfold selectedFee
+    split
+    · exact offerPrice_nonneg ..
+    exact hi
+  have hb : fee best ≤ jumpThreshold (cfg) (params) prev best := by
+    refine (offerPrice_bounds (cfg) (params) renew prev best score best hp).1.trans ?_
+    unfold capPrice prev
+    rw [ho,ite_eq_right Bool.false_ne_true]
+    exact max_le (add_nonneg (add_nonneg
+        (le_max_of_le_right (transitionPrice_nonneg _ _ _ _ hp)) (retentionPrice_nonneg ..))
+      (bridgeReserve_nonneg ..)) le_rfl
+  intro t
+  change (score raw + jumpThreshold (cfg) (params) prev raw)/n -
+    (score raw + selectedFee credit inc (fee raw))/n -
+    ((score best + jumpThreshold (cfg) (params) prev best)/n - (score best + fee best)/n) ≤ _
+  rw [← sub_div,← sub_div,← sub_div,add_sub_add_left_eq_sub,add_sub_add_left_eq_sub]
+  refine le_trans (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
+    (nonrise_price dep la c hk prev raw hx)
+  exact (sub_le_self _ (sub_nonneg.mpr hb)).trans (sub_le_self _ hf)
+
+private theorem abrupt_limiter (j : ℕ) (p : UnifiedSpace H R) (ha : active dep la c hk j p)
+    (hd : allowDownwardJump (cfg) (params) = true) :
+    let t := prices dep la c (kn := kn) (stateAt j p)
+    t.1.limiter t.2 = 0 := by
+  let u := stateAt j p
+  let best := chooseBayesErm (cfg) (params) u.2.edges u.2.lastTarget (decisionStats (params) u.1 u.2)
+  have hi : (fun r => assocGet u.2.levels r (0:ℝ)) = rawCap dep la c (kn := kn) u := by
+    unfold u
+    rw [retained_eq dep la c hk j ha]
+    have hc := (Bool.and_eq_true_iff.mp (cut_committed dep la c hk ha)).2
+    have h := sender_commit_eq dep la c kn (unifiedWorld dep p) (cut dep la c hk j p) hc
+    simp only [chooseLevelsHyst,hd,Bool.or_true,↓reduceIte] at h
+    exact h
+  have hb : (fun r => assocGet (timerProposal (cfg) (params) u.1 u.2) r (0:ℝ)) = best := by
+    funext r
+    simp only [timerProposal,timerRows,chooseBayesErmList_eq,finRange_map_getD,
+      hd,Bool.or_true,↓reduceIte,assocGet_map_finRange]
+    rfl
+  change (prices dep la c (kn := kn) u).1.limiter (prices dep la c (kn := kn) u).2 = _
+  unfold CapPrices.limiter prices
+  dsimp only
+  rw [hi,hb]
+  change (_ - _ : ℝ) - (_ - _ : ℝ) = 0
+  unfold capPrices
+  dsimp only [rawCap,best]
+  rw [sub_self,sub_self,sub_self]
+
+/-- On the actual sender path a hold or descent needs no allowance
+for a refill. The remaining control term comes from the speed guard
+when dropping frames is allowed, and otherwise from the limiter alone. -/
+theorem nonrise_control (j : ℕ) (p : UnifiedSpace H R) (ha : active dep la c hk j p) :
+    let u := stateAt j p
+    let t := prices dep la c (kn := kn) u
+    (∀ r, rawCap dep la c (kn := kn) u r ≤ assocGet u.1.levels r 0) →
+      capError dep la c hk j p ≤ if allowDownwardJump (cfg) (params) then (M)*kn.speedBound
+        else max 0 (t.1.limiter t.2) := by
+  intro u t hx
+  have ho : u.1.levels.isEmpty = false := by
+    unfold u
+    rw [retained_eq dep la c hk j ha]
+    simpa only [Bool.not_eq_true'] using
+      (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp (cut_committed dep la c hk ha)).1).2
+  have h := nonrise_repricing dep la c hk u ho hx
+  rw [capError,ite_eq_left ha]
+  change max 0 (min (M) (t.1.limiter t.2 + t.1.repricing t.2)) ≤ _
+  split
+  next hd =>
+    rw [ite_eq_left hd] at h
+    have he : t.1.limiter t.2 = 0 := abrupt_limiter dep la c hk j p ha hd
+    rw [he,zero_add]
+    exact max_le (mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+      hk.speedBound_nonneg) ((min_le_right ..).trans h)
+  next hd =>
+    rw [ite_eq_right hd] at h
+    exact max_le_max le_rfl ((min_le_right ..).trans (add_le_of_nonpos_right h))
+
+end Caps
 end Unisono.Solutions.Tight.Bellman.Timer.Refill
