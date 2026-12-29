@@ -27,6 +27,84 @@ those tradeoffs. Each host uses local timestamps and received messages
 to estimate clock offset and drift, when the audio device will play a
 sample, and the likelihood that a packet will arrive in time.
 
+### Admissible weight ratios (initial proposal)
+
+**Target region.** Aim to cover the full range of reasonable listening
+preferences, with uninterrupted playback as the priority. The inequalities
+below are a first proposal. Revise them, or even the shape of the region,
+when the listening tradeoffs warrant it. A difficult proof is no reason
+to exclude a reasonable preference.
+
+**Proved coverage.** For each guarantee, record where the proof applies.
+A useful result on a smaller region is progress. Keep the rest of the
+target visible as open work. If different control rules work best in
+different regions, one controller can select a rule using the known
+weights and deployment. To combine guarantees, specify the choice on
+overlaps and boundaries and prove the same claim for every selected
+rule under the full world prior. Coverage is then the union of those
+regions. Track each component guarantee separately from the end-to-end gap.
+
+**Use gaps to revisit both sides.** A reasonable preference that falls
+outside proved coverage can motivate a better controller or a tighter
+proof. Conversely, a proof boundary can expose a tradeoff we overlooked.
+Check what playback would sound like on either side. If that changes
+our understanding of the preferences, record why the target changed
+and reassess coverage against it.
+
+The [six objective weights](lean/Unisono/Spec/Objectives.lean) remain
+symbolic. The simulator also accepts weights outside the target.
+
+Multiplying all six prices by the same positive factor preserves the
+ranking of playbacks. At nominal sample rate `f`, take nonnegative
+weights `c` with `M = f × c.missed > 0`. Use the cost of one second
+of missed audio at that rate as the unit. This leaves five ratios.
+
+| Ratio | Definition | Listening tradeoff |
+|---|---|---|
+| B | `c.discontinuities / M` | Extra seconds of missed audio equivalent to one interruption, beyond its duration |
+| L | `c.latency × ℓ / M` | Cost of `ℓ` seconds of extra mean delay |
+| T | `c.tracking × e² / M` | Cost of `e` seconds RMS error relative to the target latency |
+| S | `c.sync × s² / M` | Cost of `s` seconds RMS spread of playback times across speakers |
+| W | `c.roughness × a² / M` | Cost of an RMS playback speed derivative of `a` per second |
+
+The positive reference magnitudes `ℓ, e, s, a` are preference parameters.
+The [example profiles](#which-playback-tradeoffs-does-the-sweep-test)
+do not determine them. At full coverage, tracking includes both the
+group’s error relative to
+the target and the spread across speakers. For two speakers, `s` is half
+their RMS separation.
+
+Consider a gap of `g > 0` seconds with one interruption and no extra
+skips. Repeating it every `H` seconds costs `(g + B) / H` relative to
+continuous silence at the nominal rate, counting only misses and breaks.
+Use two reference intervals, one for rare gaps and one for frequent gaps.
+
+```text
+p_low  = (g + B) / H_long
+p_high = (g + B) / H_short
+
+0 < B_min ≤ B ≤ B_max
+p_low ≤ L + T
+max(p_low, L) ≤ S
+max(p_low, L) ≤ W
+L + T + S + W ≤ p_high
+```
+
+The upper bound makes all four reference costs together no more expensive
+than frequent gaps. At the chosen magnitudes, desynchronization and rapid
+speed changes each cost at least as much as extra delay. The lower bounds
+keep those costs and the combined timing price meaningful even against
+rare gaps. Low-latency playback can set `T = 0`, lip-sync playback can set
+`L = 0`, and a mix can price both.
+
+For fixed references these are linear inequalities in weight ratios.
+They define a **projective polytope**. One way to leave room for a
+five-dimensional interior is to choose `0 < B_min < B_max`,
+`H_short > g + B_max` and `H_long > 3 × H_short`. The factor three
+comes from the three lower bounds on `L + T`, `S` and `W`. The gap
+intervals express tradeoffs. They set no acceptable interruption rate
+and make no guarantee about the controller’s performance.
+
 ## Run the Rust system
 
 Build the command-line program with `cargo build --release -p unisono`.
@@ -335,6 +413,8 @@ The nine profiles run the **same controller on the same sampled worlds**.
 Each row changes the prices used for decisions and scoring. All six weights
 remain symbolic in the proofs. These are example preferences for the
 48 kHz experiment, with no claim that they describe listener preferences.
+The [initial proposal for admissible weight ratios](#admissible-weight-ratios-initial-proposal)
+describes how to compare prices independently of this sweep.
 
 Use `--weights` with a complete JSON object to set all six prices for
 the controller, the scorer and the bound evaluator. It replaces the
