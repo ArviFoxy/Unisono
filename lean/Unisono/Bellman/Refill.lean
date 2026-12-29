@@ -375,7 +375,7 @@ def paced : Estimate dep la c hk where
 
 def scaled (e : ℝ≥0) (p : UnifiedSpace H R) := (e : ℝ) * q.read j p
 
-private theorem scaled_nonneg (e : ℝ≥0) (p : UnifiedSpace H R) : 0 ≤ scaled dep la c hk q j e p :=
+theorem scaled_nonneg (e : ℝ≥0) (p : UnifiedSpace H R) : 0 ≤ scaled dep la c hk q j e p :=
   mul_nonneg e.coe_nonneg (q.bounds j p).1
 
 theorem scaled_integrable (e : ℝ≥0) : Integrable (scaled dep la c hk q j e) unifiedMeasure := by
@@ -421,7 +421,7 @@ theorem speed_cap : (C) ≤ (M) * (kn.speedBound / 2) := by
 section Accumulation
 variable (B : ℕ) (α : ℝ≥0)
 
-private theorem predicted_eq (e : ℝ≥0) :
+theorem predicted_eq (e : ℝ≥0) :
     ∑ j ∈ range B, predicted dep la c hk q j e =
     ENNReal.ofReal (∫ p, ∑ j ∈ range B, scaled dep la c hk q j e p ∂unifiedMeasure) := by
   unfold predicted
@@ -647,7 +647,7 @@ theorem residual_le_keepGap :
 
 end Horizon
 
-private theorem excess_transfer {Msg : Type} {τ : CodedSolution H R Msg}
+theorem excess_transfer {Msg : Type} {τ : CodedSolution H R Msg}
     (hτ : UnifiedCompared dep la c kn.speedBound Msg τ)
     (g : ℝ≥0 → ℕ → ℝ≥0∞) (d : ℝ≥0∞)
     (hg : ∀ l j, residualDecisions dep la c l j hk ≤ g l j + d) :

@@ -3042,8 +3042,8 @@ def auditWindows (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (w 
         (current + relief - fullCharge).abs ≤ 1e-8 * (1 + reserve + current.abs) do
       throw s!"Incorrect retention credit at {d.start}, charge={current}, relief={relief}, full={fullCharge}"
     let paid := paidRetention cfg p d.previous raw
-    let tail := if 0 < paid then retentionShare p * ((List.finRange R).map fun r =>
-      beyondWindow cfg p (raw r - assocGet d.previous r 0)).sum else 0
+    let tail := if 0 < paid then retentionShare p * retentionCenter (((List.finRange R).map fun r =>
+      beyondWindow cfg p (raw r - assocGet d.previous r 0)).sum) else 0
     unless tail.isFinite && 0 ≤ tail && tail ≤ paid + epsilon do
       throw s!"Unfunded price beyond the history window at {d.start}, tail={tail}, price={paid}"
     let stepPrice := offerPrice cfg p d.renewal d.previous proposed forecast raw
@@ -3436,7 +3436,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let reserve := retentionReserve cfg p old.levels (fun r => best.getD r.val 0)
     let relief := retentionCredit cfg p old.levels (fun r => best.getD r.val 0) gain
     let tail := fun (lv : List Float) => if allowDownwardJump cfg p then 0 else
-      retentionShare p * ((List.finRange R).map fun r => beyondWindow cfg p (lv.getD r.val 0 - assocGet old.levels r 0)).sum
+      retentionShare p * retentionCenter (((List.finRange R).map fun r => beyondWindow cfg p (lv.getD r.val 0 - assocGet old.levels r 0)).sum)
     let recovery := recoveryOffer cfg p old.levels proposed forecast
     let deferred := fillShortfall posted paid fee
     msg := msg ++ s!" {jump} jumpMargin={jumpMargin} jumpPairRoom={jumpRoom} jumpPairRegret={jumpError} " ++
@@ -3461,6 +3461,11 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let scale := timerForecastScale cfg p old st alternative
     let stable := if scale > 0 then min 1 (predicted.abs / scale) else 1
     msg := msg ++ s!" forecastScale={scale} forecastRadius={stable}"
+    let radius := timerCarryRadius cfg p old st alternative
+    let opportunity := timerMargin price (-(predicted + radius))
+    let increment := opportunity - timerMargin price (-predicted)
+    msg := msg ++ s!" carryRadius={radius} carryRegret={timerDecisionRounding predicted radius}" ++
+      s!" carryOpportunity={opportunity} carryIncrement={increment}"
     let issued := timerPairSide cfg p old st alternative true
     let proposed := timerPairSide cfg p old st alternative false
     let residual := timerDecisionRounding predicted (if 0 < predicted then issued else proposed)
@@ -5490,7 +5495,17 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
     "charge from the first omitted decision and cap a stalled or expensive descent"
   let smooth := fun r : Fin 2 => if r == 0 then 0.5 else 0.75
   let q := Float.exp (-(decisionRenewalRate : Float) * slow.knobs.ermRoundDur)
-  let total := 2.0625 + extra
+  let total := (2.0625 + extra)/2
+  check (close (drainBill cfg slow 0.5) (2*total) &&
+      close (retentionCenter (2*total)) total && retentionCenter (0 : Float) == 0)
+    "a full drain and immediate absorption give equal and opposite midpoint errors"
+  let stored := {boundary with levels := prior}
+  let higher := {boundary with levels := levels}
+  check (close (timerCarryRadius cfg slow stored higher prior) (price/2) &&
+      close (timerCarryRadius cfg slow stored stored levels) (price/2) &&
+      timerCarryRadius cfg slow stored higher levels == 0 &&
+      timerCarryRadius cfg p stored stored levels == 0)
+    "identical changes cancel and reversing the commands preserves the per-speaker radius"
   let reduced := cfg.rate / 2 + price
   let half := (total - price)/2
   check (0 < price && price < total && close price ((1-q)*total) &&
@@ -5584,7 +5599,7 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       retentionPrice cfg slow prior (fun _ => 0.375) == 0 &&
       retentionPrice cfg slow prior (fun _ => 0) == 0 &&
       close (retentionPrice cfg {slow with knobs := {slow.knobs with speedBound := 0}} prior rise)
-        ((1-q)*(4 + cfg.rate)) &&
+        ((1-q)*(4 + cfg.rate)/2) &&
       retentionPrice cfg p prior rise == 0 &&
       jumpThreshold cfg slow prior rise == cfg.rate / 2 + price &&
       acceptedPrice (jumpThreshold cfg slow prior rise) (cfg.rate / 2 + price/2) == 0 &&
@@ -5635,6 +5650,12 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       slowFee < gain && gain < transitionPrice cfg slow old best &&
       !recoveryOffer cfg slow old best live && livePick.1 0 == 0 && livePick.2 == 0)
     "keep playing when the proposed fee cannot cover the immediate audio fill"
+  let covered := fundedFee cfg slow old false best
+  let large := stalled (3*silence/4) (capPrice cfg slow 0 old best + unit)
+  check (close covered (transitionPrice cfg slow old best) &&
+      recoveryOffer cfg slow old best large &&
+      close (offerPrice cfg slow 0 old best large best) covered)
+    "keep fully funded offers available after the full jump also becomes affordable"
   let lasting := {slow with knobs := {slow.knobs with
     speedBound := 0, ermRoundDur := 1 / (decisionRenewalRate : Float)}}
   let retained := recoveryFee cfg lasting old best
@@ -9899,7 +9920,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     unless share.isFinite && 0 ≤ share && share ≤ 1 &&
         (share + survive - 1).abs ≤ 1e-10 do
       throw (IO.userError "Invalid renewal share")
-    IO.println (s!"{label} retention reserve, mean intensity/s {fmtF decisionRenewalRate 9}, " ++
+    IO.println (s!"{label} midpoint retention reserve, mean intensity/s {fmtF decisionRenewalRate 9}, " ++
       s!"round fraction {fmtF share 9}, remaining after window {fmtF balance 9}")
     IO.println (s!"{label} smooth range {fmtF (1000*smoothRoom params)} ms, " ++
       s!"eligible for later discount {fmtF (1000*discountRoom params)} ms per speaker")
@@ -9915,6 +9936,12 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       let z := retainedRise params (tkn.maxLat - discountRoom params) i
       let cap := max 0 (weights.missed * cfg.rate)
       let enabled := !allowDownwardJump cfg params && 0 < cap
+      let radius := if allowDownwardJump cfg params then 0
+        else share * retentionCenter (drainBill cfg params tkn.maxLat)
+      unless radius.isFinite && 0 ≤ radius do
+        throw (IO.userError "Invalid retention error bound")
+      IO.println (s!"{label} retention price error /s at most {fmtF radius 6}, " ++
+        s!"capped increment /s at most {fmtF (min cap radius) 6} per unit exposure")
       let reserve := if enabled then beyondWindow cfg params tkn.maxLat else 0
       let first := if enabled then z * (max 0 weights.latency + max 0 weights.tracking * z) else 0
       unless reserve.isFinite && first.isFinite && 0 ≤ reserve && reserve ≤ cap && 0 ≤ first do

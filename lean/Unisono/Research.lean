@@ -3,6 +3,7 @@ module
 public import Unisono.Bellman.Timing
 public import Unisono.Bellman.RunEstimate
 public import Unisono.Bellman.Jump
+public import Unisono.Bellman.Retention
 public import Unisono.Bellman.ExperienceBound
 public import Unisono.Solutions.Adaptive.UnifiedTightRevisions
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncCoxTail

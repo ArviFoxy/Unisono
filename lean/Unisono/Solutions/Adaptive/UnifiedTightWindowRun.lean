@@ -743,9 +743,11 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
   have hq := (retentionShare_bounds p).2
   split
   next h =>
-    obtain ⟨hfund,hb⟩ := Bool.and_eq_true_iff.mp h
-    have ha : recoveryOffer cfg p prev best score = true := (Bool.and_eq_true_iff.mp hfund).1
-    have hs : score lv + recoveryFee cfg p prev lv < groupSilence cfg p := of_decide_eq_true hb
+    obtain ⟨ha,hb⟩ := Bool.and_eq_true_iff.mp h
+    change recoveryOffer cfg p prev best score = true at ha
+    let stalled := (recoveryPlan cfg p prev best score).2
+    have hs : score lv + fundedFee cfg p prev stalled lv < groupSilence cfg p :=
+      of_decide_eq_true hb
     have ho : ¬prev.isEmpty = true := by
       intro e
       simp only [recoveryOffer, recoveryPlan, e, ↓reduceIte, Bool.false_eq_true] at ha
@@ -758,12 +760,21 @@ theorem offerPrice_bounds [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
           (transitionPrice cfg p prev lv - retentionShare p * transitionPrice cfg p prev lv) := by
       rw [← max_eq_right hm]
       exact jump_gap _ _ _ _ (mul_le_of_le_one_left ht hq)
-    change recoveryMotion cfg p prev lv + bridgeReserve cfg p prev lv ≤
+    let paid := if stalled then recoveryMotion cfg p prev lv
+      else max (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv)
+    have hpaid : paid ∈ Set.Icc (recoveryMotion cfg p prev lv) (motionPrice cfg p prev lv) := by
+      unfold paid
+      split
+      · exact ⟨le_rfl,he.1⟩
+      exact ⟨le_max_right ..,max_le ((le_max_right ..).trans
+        (le_add_of_nonneg_right (retentionPrice_nonneg ..))) he.1⟩
+    change paid + bridgeReserve cfg p prev lv ≤
         max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ∧
       max 0 (motionPrice cfg p prev lv + bridgeReserve cfg p prev lv) ≤
-        recoveryMotion cfg p prev lv + bridgeReserve cfg p prev lv + _
-    rw [max_eq_right (add_nonneg hm hb), add_right_comm (recoveryMotion cfg p prev lv)]
-    exact ⟨add_le_add he.1 le_rfl,add_le_add he.2 le_rfl⟩
+        paid + bridgeReserve cfg p prev lv + _
+    rw [max_eq_right (add_nonneg hm hb), add_right_comm paid]
+    exact ⟨add_le_add hpaid.2 le_rfl,
+      add_le_add (he.2.trans (add_le_add hpaid.1 le_rfl)) le_rfl⟩
   refine ⟨le_rfl, le_add_of_nonneg_right ?_⟩
   split
   · exact mul_nonneg (sub_nonneg.mpr hq) ht
@@ -907,20 +918,21 @@ private theorem working_fee [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deri
     largeStepPrice cfg p renewal prev lv ≤ offerPrice cfg p renewal prev best score lv := by
   have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
     decide_eq_false hl.not_ge
-  unfold offerPrice capFee
+  dsimp only [offerPrice,capFee]
   split
   next h =>
-    obtain ⟨ha,hf⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).1
+    have ha := (Bool.and_eq_true_iff.mp h).1
     have he : ¬prev.isEmpty = true := by
       intro h0
       simp only [recoveryPlan, h0, ↓reduceIte, Bool.false_eq_true] at ha
-    simp only [recoveryPlan, ite_eq_right he, ho, fundedCap, Bool.false_or] at hf
+    have hf : (recoveryPlan cfg p prev best score).2 = false := by
+      simp only [recoveryPlan, ite_eq_right he, ho]
+    rw [hf]
     unfold largeStepPrice
     split
-    · exact (of_decide_eq_true hf : transitionPrice cfg p prev lv ≤ recoveryMotion cfg p prev lv).trans
-        (le_add_of_nonneg_right (bridgeReserve_nonneg ..))
+    · exact (le_max_left ..).trans (le_add_of_nonneg_right (bridgeReserve_nonneg ..))
     rw [initialPrice, ite_eq_right he]
-    exact add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)
+    exact add_nonneg (le_max_of_le_right (le_max_left ..)) (bridgeReserve_nonneg ..)
   have hn : 0 ≤ paidRetention cfg p prev lv := by
     unfold paidRetention
     split
@@ -970,29 +982,63 @@ theorem working_shortfall_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+)
   exact working_fee cfg p renewal prev best score raw hl
 
 omit [DecidableEq H] in
+/-- Smallest fee covering both the immediate fill with its own bridge
+reserve and the amortized motion quote. Neither can fund the bridge. -/
+theorem fundedFee_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (lv : Fin R → ℝ) :
+    fundedFee cfg p prev false lv =
+      max (transitionPrice cfg p prev lv + bridgeReserve cfg p prev lv)
+        (recoveryFee cfg p prev lv) := by
+  exact (max_add_add_right (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv)
+    (bridgeReserve cfg p prev lv)).symm
+
+omit [DecidableEq H] in
+/-- Eligibility in a playing group has two lower tests on the
+forecast gain and no upper test. Once the prices are covered, a larger
+gain or a lower quote cannot revoke the offer while the group plays. -/
+theorem working_offer_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (best : Fin R → ℝ) (score : (Fin R → ℝ) → ℝ)
+    (he : ¬prev.isEmpty = true)
+    (hl : score (previousGrid p prev) < groupSilence cfg p) :
+    let gain := score (previousGrid p prev) - score best
+    recoveryOffer cfg p prev best score = true ↔ allowDownwardJump cfg p = false ∧
+      transitionPrice cfg p prev best + bridgeReserve cfg p prev best < gain ∧
+      recoveryFee cfg p prev best < gain := by
+  intro gain
+  have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
+    decide_eq_false hl.not_ge
+  simp only [recoveryOffer, recoveryPlan, ite_eq_right he, ho, Bool.false_eq_true, ↓reduceIte,
+    Bool.and_eq_true_iff, Bool.not_eq_true']
+  change ((allowDownwardJump cfg p = false ∧ decide (fundedFee cfg p prev false best < gain) = true) ∧
+    decide ((0 : ℝ) < gain) = true) ↔ _
+  rw [decide_eq_true_eq,decide_eq_true_eq,fundedFee_eq,max_lt_iff]
+  exact and_iff_left_of_imp fun h =>
+    lt_of_le_of_lt (add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)) h.2.2
+
+omit [DecidableEq H] in
 private theorem working_best [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
     (score : (Fin R → ℝ) → ℝ)
     (hl : score (previousGrid p prev) < groupSilence cfg p)
     (ha : recoveryOffer cfg p prev best score = true) :
-    offerPrice cfg p renewal prev best score best = recoveryFee cfg p prev best ∧
-    score best + recoveryFee cfg p prev best < score (previousGrid p prev) := by
+    offerPrice cfg p renewal prev best score best = fundedFee cfg p prev false best ∧
+    score best + fundedFee cfg p prev false best < score (previousGrid p prev) := by
   have ho : AlgScalar.le (groupSilence cfg p) (score (previousGrid p prev)) = false :=
     decide_eq_false hl.not_ge
   have he : ¬prev.isEmpty = true := by
     intro h0
     simp only [recoveryOffer, recoveryPlan, h0, ↓reduceIte, Bool.false_eq_true] at ha
-  have hr := ha
-  simp only [recoveryOffer, recoveryPlan, ite_eq_right he, ho, Bool.false_or,
-    Bool.and_eq_true_iff] at hr
-  have hg : recoveryFee cfg p prev best < score (previousGrid p prev) - score best :=
-    of_decide_eq_true hr.1.1.2
+  have hr := (working_offer_iff cfg p prev best score he hl).mp ha
+  have hg : fundedFee cfg p prev false best < score (previousGrid p prev) - score best := by
+    rw [fundedFee_eq, max_lt_iff]
+    exact hr.2
   have ht := add_lt_of_lt_sub_left hg
   refine ⟨?_,ht⟩
-  unfold offerPrice capFee
-  refine ite_eq_left (Bool.and_eq_true_iff.mpr
-    ⟨Bool.and_eq_true_iff.mpr ⟨ha,?_⟩,decide_eq_true (ht.trans hl)⟩)
-  simpa only [recoveryPlan, ite_eq_right he, ho] using hr.1.1.1.2
+  dsimp only [offerPrice,capFee]
+  have hf : (recoveryPlan cfg p prev best score).2 = false := by
+    simp only [recoveryPlan, ite_eq_right he, ho]
+  rw [hf]
+  exact ite_eq_left (Bool.and_eq_true_iff.mpr ⟨ha,decide_eq_true (ht.trans hl)⟩)
 
 /-- Guaranteed gain in the sender's pre-descent forecast after paying
 for the full immediate rise. The right side is a feasible cap at the
@@ -1005,7 +1051,7 @@ theorem working_recovery_le [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+) 
     let raw := chooseLevelsHystRaw cfg p edges tgt win prev
     let best := chooseBayesErm cfg p edges tgt win
     let score := evalBayesErmScore cfg p (fun r => speakerMissFactor cfg p edges tgt r (win r)) tgt
-    let full := score best + recoveryFee cfg p prev best
+    let full := score best + fundedFee cfg p prev false best
     score (previousGrid p prev) < groupSilence cfg p →
       recoveryOffer cfg p prev best score = true →
       score raw + largeStepPrice cfg p (probeRenewal cfg p edges) prev raw ≤ full ∧
@@ -1705,7 +1751,7 @@ private theorem descent_nonneg [WorldPrior ℝ] :
   · exact hk.maxLat_pos.le
   · exact drain_nonneg dep la c hk
 
-private theorem stored_levels [WorldPrior ℝ] (hR : 0 < R) (n : ℕ) :
+theorem stored_levels [WorldPrior ℝ] (hR : 0 < R) (n : ℕ) :
     let s := senderAt dep la c kn w n
     (s.levels.isEmpty = true → s.switchFrame = 0) ∧
       ∀ r, 0 ≤ assocGet s.levels r 0 ∧ assocGet s.levels r 0 ≤ kn.maxLat := by

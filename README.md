@@ -587,20 +587,32 @@ This minimizes the largest pricing error between zero and one extra
 break. A gap already in progress can absorb the change. The opening
 buffer has no ongoing playback to interrupt.
 
-When `recovery=true`, the best forecast improvement is positive but
-at most the full switching threshold. The sender considers spreading
-a one-time buffer increase over the forecast holding time. It keeps
-the speed guard and the charge for carrying delay. Each discounted
-deadline must **beat silence after these charges**.
+The sender prices a delay increase halfway between two cases. Later
+demand might absorb the increase immediately, or the sender might have
+to drain all of it at the allowed pace. The [retention proof](docs/theorems.md#future-demand-for-the-same-buffer)
+explains why this midpoint minimizes the worst pricing error for a fixed
+pair. The cases need no assigned probabilities.
+
+`carryRadius` measures the uncertainty in `timerGain` from this source.
+`carryRegret` measures what can be lost by following the sign of that
+gain. The sender can keep a command even when the alternative scores
+better. `carryOpportunity` includes this possible gain too, capped at
+the per-speaker price of missing the stream. `carryIncrement` gives the
+part added by uncertainty. A zero leaves open errors in predicting
+actual delivery, timing and playback.
+
+When `recovery=true`, the sender considers spreading the cost of an
+increase over the forecast holding time. Each discounted deadline
+must **beat silence after fees**. If the previous command is forecast
+to cost at least as much as silence, the proposal must improve that
+forecast by a positive amount within the full switch threshold.
 
 If the previous grid command already beats silence, recovery requires
-gradual descent. The joint proposal must beat the previous command
-after fees. Each proposal that gets the discount, including the
-joint proposal, must pay at least its posted transition price before
-counting the interruption reserve.
-That price already spreads part of a gradual increase across rounds.
-The incumbent keeps its usual fee. A lower forecast cost does
-not guarantee fewer interruptions on the network.
+gradual descent. The sender charges the larger of the posted transition
+price and the discounted motion price, then adds the interruption
+reserve. The joint proposal must strictly beat the previous command
+at this fee. Passing the ordinary switch threshold leaves the shorter
+offers available. The incumbent keeps its usual fee.
 
 Compare `rawScore + fee` with `groupSilence` for the whole group.
 The earlier `nominalSilence` field is per speaker. `deferredFill`

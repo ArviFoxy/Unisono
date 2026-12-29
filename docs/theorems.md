@@ -903,7 +903,7 @@ At each decision, let B be the minimum forecast loss on the grid and
 O the forecast loss at the previous grid levels. Both are sums over R
 speakers. Let T be the full jump threshold for the minimizer.
 After startup, [the sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
-considers recovery only when 0 < O − B ≤ T.
+considers recovery only for a positive gain O − B.
 Write N = R × c.missed × rate for the nominal group price of silence.
 O uses the previous levels rounded down to the grid. Timing cost or
 rounding can trigger the test while the receivers still play. Conversely,
@@ -922,17 +922,20 @@ with q = `retentionShare` as above.
 
 ```text
 discounted motion cost m = max(0, max(G, q F) + P)
-discounted fee f = m + J
-O ≥ N     require forecast(cap) + f < N
-O < N     require gradual descent, m ≥ F and forecast(cap) + f < N
+O ≥ N     require O − B ≤ T and use f = m + J
+O < N     require gradual descent and use f = max(F, m) + J
 ```
 
-This spreads a one-time fill over the same discounted duration as the
-retention reserve. A tie, a cap that fails the test and any decision
-outside recovery keep their ordinary fees. The incumbent and the
-opening decision keep their existing fees. For O < N, the full proposal
-must itself cover F and strictly beat O after the discounted fee
-before any cap can receive a discount.
+In either case the cap must satisfy `forecast(cap) + f < N`. A tie
+keeps its ordinary fee. So do the incumbent and the opening decision.
+For O < N, the joint proposal must itself beat O at the funded fee
+before any cap receives a discount.
+
+[`fundedFee_eq` and `working_offer_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
+show that this is the smallest fee covering both F + J and m + J.
+Eligibility in a working group depends on beating both prices. A
+smaller m can no longer make an offer ineligible by falling below F.
+The upper test against T applies only when O ≥ N.
 
 [`chooseLevelsHystRaw_minimum`](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowRun.lean)
 compares the incumbent with all common caps, including a possible tie
@@ -1479,6 +1482,56 @@ the causal policy searches and the receiver settlement.
 outside both long-run limits. The remaining posterior error includes
 availability, interruptions and restarts. Neither its smallness nor
 positive net playback savings follow from the pace calculation.
+
+#### Future demand for the same buffer
+
+[`Timer.Retention`](../lean/Unisono/Bellman/Retention.lean) compares the
+issued and alternative commands at one actual commitment. Let Aᵣ and Bᵣ
+be their full drain prices at speaker r, or zero when the charge is
+disabled. [`drainBill`](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+adds the first W = max(1, ermWindow) explicit prices to the capped
+`beyondWindow` approximation. For a rise x, revision i = 1,…,W costs
+`latency × z + tracking × z²` with `z = max(0, x − i × max(0, drainStep))`.
+These prices measure excess above the former buffer. Playback can differ
+from the forecast and the capped tail can differ from the discrete sum.
+
+At each speaker the same later demand can absorb some of either bill.
+With credit d the remaining bill is max(0, Aᵣ − d), and likewise for Bᵣ.
+Larger rises have larger or equal charges at each revision. This lets
+`equivalent_credit` represent even a different shared credit at each
+revision and for the terminal reserve by a single credit per speaker.
+Different future observations or demands caused by the choice of action
+belong to the continuation error.
+
+With q = `retentionShare`, n = max(1, R) and Y = `timerGain`, the sender
+charges q times half each bill. The resulting interval is
+
+    E = q × Σᵣ |Aᵣ − Bᵣ| / (2n)
+    Y − E ≤ gain with the shared credits ≤ Y + E.
+
+Both endpoints are attainable by choosing credits per speaker.
+`minimax` proves that shifting the center by h increases the worst
+absolute error to E + |h|. `decision_endpoints` gives worst regret
+max(0, Y + E) for keeping and max(0, E − Y) for switching. The smaller
+one is max(0, E − |Y|). The accounting charges the former, clipped to
+the stream miss price M. `estimate_split` includes the cost of departing
+from the sign rule. The algorithm never observes the future credits.
+
+`between_le_retention` substitutes this clipped price f into the same
+posterior shortfall and receiver settlement as the refill comparison.
+`bayes_error` splits squared error on the paired six-cost difference
+into future uncertainty given the local history, information lost in
+the retained state, and error predicting its conditional mean. Only the
+last RMS error enters the shortfall bound, with credit for harmful
+switches. Its full-prior size remains open.
+
+For the clipped price above the nominal opportunity max(0, min(M,Y)),
+`uncertainty_sum` bounds the total at **every horizon** by
+`α × min(M, q × drainBill(maxLat) / 2)`, or zero with abrupt descent.
+`excess_le_retention` carries this term outside the two limits. This
+ceiling can reach the full price of silence. It is a finiteness bound.
+The proof leaves the posterior shortfall and all off-menu alternatives
+in the comparison.
 
 #### Reconsidering a buffer command
 

@@ -1638,10 +1638,10 @@ theorem working_recovery_prior_price [population : WorldPrior ℝ] [TimingSuppor
           (Renewal.priorRounds kn.ermRoundDur dep.sender (dep.host r) ω) ∂unifiedMeasure := by
   intro cfg p best score old hl ha
   let gain := old - score best
-  have hfee : recoveryFee cfg p prev best < gain :=
+  have hfee : fundedFee cfg p prev false best < gain :=
     lt_sub_iff_add_lt'.mpr (working_recovery_le dep la c hk edges tgt win prev hl ha).2
   have hmove : recoveryMotion cfg p prev best < gain :=
-    (le_add_of_nonneg_right (bridgeReserve_nonneg ..)).trans_lt hfee
+    (le_max_right ..).trans_lt ((le_add_of_nonneg_right (bridgeReserve_nonneg ..)).trans_lt hfee)
   have hg : 0 < gain := (le_max_left ..).trans_lt hmove
   have h := Renewal.price_horizon_le (R := R) p hk.ermRoundDur_pos hr.symm
   have hp := h.1.1

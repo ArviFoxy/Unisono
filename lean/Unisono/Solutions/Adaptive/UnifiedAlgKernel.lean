@@ -1468,21 +1468,31 @@ where q = exp(-rate × round duration). Their sum is 1/(1-q). -/
 def retentionShare (p : DerivedParams K) : K :=
   sMax s0 (sSub s1 (sExp (sNeg (sMul decisionRenewalRate p.knobs.ermRoundDur))))
 
-/-- Price the next history window exactly and the remaining descent with
-a capped integral. The current forecast pays for the first round. Use
-the old command as the tracking reference in case the burst ends. This
-is a price on commands, independent of actual delivery or playback. -/
+/-- Cost for one speaker if all of the new delay becomes unnecessary.
+Price the first history window at each decision and use the capped
+integral only beyond it. The current round is already in the score. -/
+def drainBill (cfg : AlgConfig H R K) (p : DerivedParams K) (rise : K) : K :=
+  let cost := (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
+    let x := retainedRise p rise (i+1)
+    sAdd acc (sMul x (sAdd (sMax s0 p.weights.latency)
+      (sMul (sMax s0 p.weights.tracking) x)))) s0
+  sAdd cost (beyondWindow cfg p rise)
+
+/-- Price the midpoint between immediate absorption by later demand
+and draining the entire surplus. This centers the error in the price
+difference for any two rises subject to the same future demand. -/
+def retentionCenter (full : K) : K := sDiv full (sAdd s1 s1)
+
+def drainEnabled (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (prev : List (Fin R × K)) (next : Fin R → K) : Bool :=
+  !(allowDownwardJump cfg p || !AlgScalar.lt s0 (bufferCost cfg p prev next))
+
 def retentionReserve (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (next : Fin R → K) : K :=
-  if allowDownwardJump cfg p || !AlgScalar.lt s0 (bufferCost cfg p prev next) then s0
-  else
-    (List.finRange R).foldl (fun total r =>
-      let rise := sSub (next r) (assocGet prev r s0)
-      let cost := (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
-        let x := retainedRise p rise (i+1)
-        sAdd acc (sMul x (sAdd (sMax s0 p.weights.latency)
-          (sMul (sMax s0 p.weights.tracking) x)))) s0
-      sAdd total (sAdd cost (beyondWindow cfg p rise))) s0
+  if drainEnabled cfg p prev next then
+    retentionCenter ((List.finRange R).foldl (fun total r =>
+      sAdd total (drainBill cfg p (sSub (next r) (assocGet prev r s0)))) s0)
+  else s0
 
 /-- Amortize the cost of retained delay over the same rounds in
 which the current forecast would earn its delivery gain. Payment for
@@ -1659,25 +1669,28 @@ def recoveryFee (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (lv : Fin R → K) : K :=
   sAdd (recoveryMotion cfg p prev lv) (bridgeReserve cfg p prev lv)
 
-/-- In a working group, the fee on a rise must cover the complete
-first-round audio debit even if the forecast expires immediately.
-A stalled group can still compare a discounted rise with silence. -/
-def fundedCap (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
-    (stalled : Bool) (lv : Fin R → K) : Bool :=
-  stalled || AlgScalar.le (transitionPrice cfg p prev lv) (recoveryMotion cfg p prev lv)
+/-- During playback the first round must be fully funded. Top up
+a smaller discounted motion price to the immediate transition price.
+The bridge reserve is additional and never pays for the fill. A stalled
+group can still compare a discounted rise with silence. -/
+def fundedFee (cfg : AlgConfig H R K) (p : DerivedParams K) (prev : List (Fin R × K))
+    (stalled : Bool) (lv : Fin R → K) : K :=
+  let motion := recoveryMotion cfg p prev lv
+  let paid := if stalled then motion else sMax (transitionPrice cfg p prev lv) motion
+  sAdd paid (bridgeReserve cfg p prev lv)
 
-/-- Compute both eligibility and the silence comparison once, before
-the cap scan. During gradual descent the joint proposal must cover its
-own fill and strictly repay the fee before shorter caps can compete. -/
+/-- A profitable funded proposal opens the cap search in a working
+group even if it also passes the ordinary jump test. Making a rise
+cheaper must not revoke the discount on a shorter feasible cap. -/
 def recoveryPlan (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool × Bool :=
   if prev.isEmpty then (false, false) else
     let old := score (previousGrid p prev)
     let gain := sSub old (score best)
     let stalled := AlgScalar.le (groupSilence cfg p) old
-    let eligible := stalled || (!allowDownwardJump cfg p &&
-      fundedCap cfg p prev false best && AlgScalar.lt (recoveryFee cfg p prev best) gain)
-    (eligible && AlgScalar.lt s0 gain && AlgScalar.le gain (jumpThreshold cfg p prev best), stalled)
+    let eligible := if stalled then AlgScalar.le gain (jumpThreshold cfg p prev best)
+      else !allowDownwardJump cfg p && AlgScalar.lt (fundedFee cfg p prev false best) gain
+    (eligible && AlgScalar.lt s0 gain, stalled)
 
 def recoveryOffer (cfg : AlgConfig H R K) (p : DerivedParams K)
     (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) : Bool :=
@@ -1688,9 +1701,9 @@ silence does not incur. Require the priced cap to beat silence itself,
 even when the old forecast is worse. A tie pays the ordinary price. -/
 def capFee (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (recover : Bool × Bool) (forecast : K) (lv : Fin R → K) : K :=
-  if recover.1 && fundedCap cfg p prev recover.2 lv &&
-      AlgScalar.lt (sAdd forecast (recoveryFee cfg p prev lv)) (groupSilence cfg p)
-  then recoveryFee cfg p prev lv else capPrice cfg p renewal prev lv
+  let fee := fundedFee cfg p prev recover.2 lv
+  if recover.1 && AlgScalar.lt (sAdd forecast fee) (groupSilence cfg p)
+  then fee else capPrice cfg p renewal prev lv
 
 def offerPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal : K)
     (prev : List (Fin R × K)) (best : Fin R → K) (score : (Fin R → K) → K) (lv : Fin R → K) : K :=

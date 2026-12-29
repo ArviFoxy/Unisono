@@ -2224,31 +2224,43 @@ private theorem measurable_bufferCost (cfg : AlgConfig H R ℝ) (p : DerivedPara
       measurable_const)).comp measurable_fst))
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_drainBill (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {f : β → ℝ} (hr : Measurable f) : Measurable fun x => drainBill cfg p (f x) := by
+  have hc : Measurable fun x : β =>
+      (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
+        let z := retainedRise p (f x) (i+1)
+        acc + z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) 0 := by
+    refine measurable_list_foldl_const (List.range (max 1 p.knobs.ermWindow))
+      (fun i => ?_) measurable_const
+    have hx : Measurable fun x : β => retainedRise p (f x) (i+1) :=
+      measurable_const.max (hr.sub measurable_const)
+    exact measurable_snd.add ((hx.mul (measurable_const.add (measurable_const.mul hx))).comp
+      measurable_fst)
+  have ht := (beyondWindow_mono cfg p).measurable.comp hr
+  exact hc.add ht
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_drainEnabled [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
+    (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
+    Measurable fun x => drainEnabled cfg p (prev x) (lv x) :=
+  measurable_bool_not (measurable_bool_or measurable_const
+    (measurable_bool_not (measurable_sLt measurable_const (measurable_bufferCost cfg p hpl hlv))))
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_retentionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {prev : β → List (Fin R × ℝ)} {lv : β → Fin R → ℝ}
     (hpl : Measurable prev) (hlv : ∀ r, Measurable fun x => lv x r) :
     Measurable fun x => retentionPrice cfg p (prev x) (lv x) := by
   change Measurable fun x => retentionShare p * retentionReserve cfg p (prev x) (lv x)
   refine measurable_const.mul ?_
-  unfold retentionReserve
-  have hb := measurable_bufferCost cfg p hpl hlv
-  refine measurable_cond' (measurable_bool_or measurable_const
-    (measurable_bool_not (measurable_sLt measurable_const hb))) measurable_const ?_
+  unfold retentionReserve retentionCenter
+  refine measurable_cond' (measurable_drainEnabled cfg p hpl hlv) ?_ measurable_const
+  refine Measurable.div_const ?_ (1 + 1 : ℝ)
   refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
   have hr := (hlv r).sub (measurable_assocGet hpl (measurable_const (a := r))
     (measurable_const (a := (0 : ℝ))))
-  have hc : Measurable fun x : β =>
-      (List.range (max 1 p.knobs.ermWindow)).foldl (fun acc i =>
-        let z := retainedRise p (lv x r - assocGet (prev x) r 0) (i+1)
-        acc + z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) 0 := by
-    refine measurable_list_foldl_const (List.range (max 1 p.knobs.ermWindow))
-      (fun i => ?_) measurable_const
-    have hx : Measurable fun x : β => retainedRise p (lv x r - assocGet (prev x) r 0) (i+1) :=
-      measurable_const.max (hr.sub measurable_const)
-    exact measurable_snd.add ((hx.mul (measurable_const.add (measurable_const.mul hx))).comp
-      measurable_fst)
-  have ht := (beyondWindow_mono cfg p).measurable.comp hr
-  exact measurable_snd.add ((hc.add ht).comp measurable_fst)
+  exact measurable_snd.add ((measurable_drainBill cfg p hr).comp measurable_fst)
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_transitionPrice [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -2337,21 +2349,22 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
     (hb q).min ((ho q).max measurable_const)
   have hold := measurable_evalBayesErmScore cfg p hprob ht ho
   have hg := hold.sub (measurable_evalBayesErmScore cfg p hprob ht hb)
-  have hmotion : Measurable fun x => recoveryMotion cfg p (prev x) (best x) :=
-    measurable_const.max (measurable_jumpPriceAt cfg p hpl hb
-      (measurable_const.mul (measurable_transitionPrice cfg p hpl hb)))
-  have hfeeBest : Measurable fun x => recoveryFee cfg p (prev x) (best x) :=
-    hmotion.add (measurable_const.mul (measurable_bridgePrice cfg p hpl hb))
+  have funded {lv : β → Fin R → ℝ} (hl : ∀ q, Measurable fun x => lv x q)
+      {stalled : β → Bool} (hs : Measurable stalled) :
+      Measurable fun x => fundedFee cfg p (prev x) (stalled x) (lv x) := by
+    have ht' := measurable_transitionPrice cfg p hpl hl
+    have hm : Measurable fun x => recoveryMotion cfg p (prev x) (lv x) :=
+      measurable_const.max (measurable_jumpPriceAt cfg p hpl hl (measurable_const.mul ht'))
+    exact (measurable_cond' hs hm (ht'.max hm)).add
+      (measurable_const.mul (measurable_bridgePrice cfg p hpl hl))
   have htest : Measurable fun x => recoveryOffer cfg p (prev x) (best x) (score x) := by
     simp only [recoveryOffer, recoveryPlan, apply_ite Prod.fst]
-    exact measurable_cond' hemp measurable_const
-      (measurable_bool_and (measurable_bool_and
-        (measurable_bool_or (measurable_sLe measurable_const hold)
-          (measurable_bool_and (measurable_bool_and measurable_const
-            (measurable_bool_or measurable_const
-              (measurable_sLe (measurable_transitionPrice cfg p hpl hb) hmotion)))
-            (measurable_sLt hfeeBest hg)))
-        (measurable_sLt measurable_const hg)) (measurable_sLe hg (measurable_jumpThreshold cfg p hpl hb)))
+    exact measurable_cond' hemp measurable_const (measurable_bool_and
+      (measurable_cond' (measurable_sLe measurable_const hold)
+        (measurable_sLe hg (measurable_jumpThreshold cfg p hpl hb))
+        (measurable_bool_and measurable_const
+          (measurable_sLt (funded hb (measurable_const (a := false))) hg)))
+      (measurable_sLt measurable_const hg))
   have hstalled : Measurable fun x => (recoveryPlan cfg p (prev x) (best x) (score x)).2 := by
     simp only [recoveryPlan, apply_ite Prod.snd]
     exact measurable_cond' hemp measurable_const (measurable_sLe measurable_const hold)
@@ -2360,17 +2373,9 @@ private theorem measurable_refineLevels [WorldPrior ℝ] (cfg : AlgConfig H R �
     have hfee : Measurable fun x =>
         offerPrice cfg p (renewal x) (prev x) (best x) (score x)
           (cappedLevels p (prev x) (best x) j) := by
-      have hmove : Measurable fun x =>
-          recoveryMotion cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
-        measurable_const.max (measurable_jumpPriceAt cfg p hpl (hc j)
-          (measurable_const.mul (measurable_transitionPrice cfg p hpl (hc j))))
-      have hdis : Measurable fun x =>
-          recoveryFee cfg p (prev x) (cappedLevels p (prev x) (best x) j) :=
-        hmove.add (measurable_const.mul (measurable_bridgePrice cfg p hpl (hc j)))
+      have hdis := funded (hc j) hstalled
       have hscore := measurable_evalBayesErmScore cfg p hprob ht (hc j)
-      have hfund := measurable_bool_or hstalled
-        (measurable_sLe (measurable_transitionPrice cfg p hpl (hc j)) hmove)
-      exact measurable_cond' (measurable_bool_and (measurable_bool_and htest hfund)
+      exact measurable_cond' (measurable_bool_and htest
         (measurable_sLt (hscore.add hdis) measurable_const)) hdis
         (measurable_cond' hemp (hinit _ (hc j))
           (measurable_const.max (measurable_jumpThreshold cfg p hpl (hc j))))
@@ -2572,7 +2577,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
         chooseLevelsHyst cfg p (edges q.1) (tgt q.1) (winS q.1) (prevLevels q.1) q.2) hfn)
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
-  (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice
+  (decisionHistory decisionStats timerProposal timerGain timerCarryRadius timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice
    pacedFill refillCredit paceCredit bridgePair bufferMove bufferReview BufferReview holdRounds)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
@@ -2850,6 +2855,28 @@ theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
       timerGain cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) :=
   (measurable_timerPrices cfg p).1
+
+theorem measurable_timerCarryRadius [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      timerCarryRadius cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) := by
+  have hl : Measurable fun x : AlgState H R ℝ => x.levels := measurable_algState_g5.snd.snd.fst
+  have ho : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.1.levels :=
+    hl.comp measurable_fst
+  have cost {l : AlgState H R ℝ × AlgState H R ℝ → List (Fin R × ℝ)} (hm : Measurable l)
+      (r : Fin R) : Measurable fun x =>
+        if drainEnabled cfg p x.1.levels (fun i => assocGet (l x) i 0) then
+          drainBill cfg p (assocGet (l x) r 0 - assocGet x.1.levels r 0) else (0:ℝ) := by
+    have hy (i : Fin R) : Measurable fun x => assocGet (l x) i (0 : ℝ) :=
+      measurable_assocGet hm measurable_const measurable_const
+    exact measurable_cond' (measurable_drainEnabled cfg p ho hy)
+      (measurable_drainBill cfg p ((hy r).sub
+        (measurable_assocGet ho measurable_const measurable_const))) measurable_const
+  refine Measurable.div_const (measurable_const.mul (Measurable.div_const ?_ _)) _
+  refine measurable_list_foldl_const (List.finRange R) (fun r => ?_) measurable_const
+  have hi : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.levels :=
+    hl.comp measurable_snd
+  exact measurable_snd.add (((cost hi r).sub
+    (cost (measurable_timerCommands cfg p).1 r)).abs.comp measurable_fst)
 
 /-- Observing only the states immediately before and after the sender timer suffices
 to evaluate the continuation forecast, including both directed feasibility tests. -/

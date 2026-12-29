@@ -2713,26 +2713,57 @@ private theorem sum_retention_range (f : ℕ → ℝ) (n : ℕ) :
     rfl
 
 omit [DecidableEq H] in
-/-- Reserve for the next window of revisions exactly, followed by the capped
-descent price. No cost here is an observed playback cost. -/
+theorem drainBill_eq (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (x : ℝ) :
+    drainBill cfg p x =
+      (∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
+        let z := retainedRise p x (i+1)
+        z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) +
+          beyondWindow cfg p x := by
+  exact congrArg (fun a => a + beyondWindow cfg p x) (sum_retention_range _ _)
+
+omit [DecidableEq H] in
+theorem drainBill_nonneg (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (x : ℝ) :
+    0 ≤ drainBill cfg p x := by
+  rw [drainBill_eq]
+  refine add_nonneg (Finset.sum_nonneg fun _ _ => ?_) (beyondWindow_nonneg cfg p _)
+  exact mul_nonneg (le_max_left ..)
+    (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..)))
+
+omit [DecidableEq H] in
+theorem drainBill_mono (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    Monotone (drainBill cfg p) := by
+  intro x y h
+  rw [drainBill_eq, drainBill_eq]
+  refine add_le_add (Finset.sum_le_sum fun i _ => ?_) (beyondWindow_mono cfg p h)
+  have hz : retainedRise p x (i+1) ≤ retainedRise p y (i+1) :=
+    max_le_max le_rfl (sub_le_sub h le_rfl)
+  exact mul_le_mul hz (add_le_add le_rfl (mul_le_mul_of_nonneg_left hz (le_max_left ..)))
+    (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..))) (le_max_left ..)
+
+omit [DecidableEq H] in
+theorem drainEnabled_iff [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
+    drainEnabled cfg p prev x = true ↔
+      ¬ (allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0) := by
+  have he : AlgScalar.lt s0 (bufferCost cfg p prev x) = false ↔
+      bufferCost cfg p prev x ≤ 0 := decide_eq_false_iff_not.trans not_lt
+  unfold drainEnabled
+  rw [Bool.not_eq_true', ← Bool.not_eq_true, Bool.or_eq_true, Bool.not_eq_true', he]
+
+omit [DecidableEq H] in
+/-- Midpoint of the interval from complete absorption to full descent. -/
 theorem retentionReserve_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (x : Fin R → ℝ) :
     retentionReserve cfg p prev x =
       if allowDownwardJump cfg p ∨ bufferCost cfg p prev x ≤ 0 then 0
-      else ∑ r, ((∑ i ∈ Finset.range (max 1 p.knobs.ermWindow),
-        let z := retainedRise p (x r - assocGet prev r 0) (i+1)
-        z * (max 0 p.weights.latency + max 0 p.weights.tracking * z)) +
-          beyondWindow cfg p (x r - assocGet prev r 0)) := by
-  have he : AlgScalar.lt s0 (bufferCost cfg p prev x) = false ↔
-      bufferCost cfg p prev x ≤ 0 := decide_eq_false_iff_not.trans not_lt
-  unfold retentionReserve
-  simp only [Bool.or_eq_true, Bool.not_eq_true', he]
+      else (∑ r, drainBill cfg p (x r - assocGet prev r 0)) / 2 := by
+  simp only [retentionReserve, drainEnabled_iff, ite_not]
   split
   · rfl
   rw [foldl_sum_finRange]
-  refine Finset.sum_congr rfl fun r _ => ?_
-  exact congrArg (fun a => a + beyondWindow cfg p (x r - assocGet prev r 0))
-    (sum_retention_range _ _)
+  change _ / ((1 : ℝ) + 1) = _
+  norm_num
+  rfl
 
 omit [DecidableEq H] in
 theorem retentionReserve_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -2740,9 +2771,7 @@ theorem retentionReserve_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : 
   rw [retentionReserve_eq]
   split
   · exact le_rfl
-  refine Finset.sum_nonneg fun r _ => add_nonneg ?_ (beyondWindow_nonneg cfg p _)
-  exact Finset.sum_nonneg fun _ _ => mul_nonneg (le_max_left ..)
-    (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..)))
+  exact div_nonneg (Finset.sum_nonneg fun _ _ => drainBill_nonneg ..) (by norm_num)
 
 omit [DecidableEq H] in
 theorem retentionReserve_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
@@ -2756,13 +2785,8 @@ theorem retentionReserve_mono [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     have hy : ¬ (allowDownwardJump cfg p ∨ bufferCost cfg p prev y ≤ 0) :=
       fun h' => hc (h'.imp_right ((bufferCost_mono cfg p prev hp h).trans ·))
     rw [retentionReserve_eq, ite_eq_right hy]
-    refine Finset.sum_le_sum fun r _ => add_le_add (Finset.sum_le_sum fun i _ => ?_)
-      (beyondWindow_mono cfg p (sub_le_sub (h r) le_rfl))
-    have hz : retainedRise p (x r - assocGet prev r 0) (i+1) ≤
-        retainedRise p (y r - assocGet prev r 0) (i+1) :=
-      max_le_max le_rfl (sub_le_sub (sub_le_sub (h r) le_rfl) le_rfl)
-    exact mul_le_mul hz (add_le_add le_rfl (mul_le_mul_of_nonneg_left hz (le_max_left ..)))
-      (add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (le_max_left ..))) (le_max_left ..)
+    exact div_le_div_of_nonneg_right (Finset.sum_le_sum fun r _ =>
+      drainBill_mono cfg p (sub_le_sub (h r) le_rfl)) (by norm_num)
 
 omit [DecidableEq H] in
 theorem retentionShare_bounds [WorldPrior ℝ] (p : DerivedParams ℝ) :
@@ -2887,9 +2911,13 @@ theorem offerPrice_nonneg [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derive
     (renewal : ℝ) (prev : List (Fin R × ℝ)) (best : Fin R → ℝ)
     (score : (Fin R → ℝ) → ℝ) (lv : Fin R → ℝ) :
     0 ≤ offerPrice cfg p renewal prev best score lv := by
-  unfold offerPrice capFee
+  dsimp only [offerPrice,capFee]
   split
-  · exact add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)
+  · unfold fundedFee
+    dsimp only
+    split
+    · exact add_nonneg (le_max_left ..) (bridgeReserve_nonneg ..)
+    exact add_nonneg (le_max_of_le_right (le_max_left ..)) (bridgeReserve_nonneg ..)
   unfold capPrice
   split
   · exact initialPrice_nonneg ..

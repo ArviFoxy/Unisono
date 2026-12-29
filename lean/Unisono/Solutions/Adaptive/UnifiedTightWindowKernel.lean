@@ -602,6 +602,21 @@ def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
       (motionPrice cfg p old.levels x)
   sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
 
+/-- Worst error from uncertain absorption of excess delay in a
+fixed comparison. Use the same demand at each speaker on both sides,
+so identical rises cancel. Prices are per speaker-second. -/
+def timerCarryRadius (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
+  let bill := fun (lv : List (Fin R × K)) =>
+    let x := fun r => assocGet lv r s0
+    let enabled := drainEnabled cfg p old.levels x
+    fun r => if enabled then drainBill cfg p (sSub (x r) (assocGet old.levels r s0)) else s0
+  let issued := bill st.levels
+  let other := bill proposal
+  let span := (List.finRange R).foldl (fun acc r =>
+    sAdd acc (AlgScalar.abs (sSub (issued r) (other r)))) s0
+  sDiv (sMul (retentionShare p) (retentionCenter span)) (AlgScalar.ofNat (max 1 R))
+
 /-- Relative cost of staying on two commanded buffers during a
 surviving round. Only the difference of the two values is needed.
 Each directed move has a feasibility bit and a one-time cost. -/
