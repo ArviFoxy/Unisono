@@ -221,7 +221,7 @@ theorem balance (p : U) (r : Fin R) :
   ring
 
 omit [Fintype H] in
-private theorem silence_by_speaker (p : U) :
+theorem silence_by_speaker (p : U) :
     (W p).accruedCost ((Z).plays (W p) la) c T =
       (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal ((M)*((K) p r)) := by
   rw [silence_eq,World.accruedOutputs,mul_left_comm,mul_sum]

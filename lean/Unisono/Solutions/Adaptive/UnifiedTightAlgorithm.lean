@@ -723,7 +723,7 @@ theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+) (c : We
         ih fun j hj hjn => hno j hj (by omega)]
 
 omit pop in
-private theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option (PlayMemory ℝ)) (ks : List ℕ) :
+theorem foldPlayStep_false (u : ℝ) (ctrl : Playout ℝ) (init : Option (PlayMemory ℝ)) (ks : List ℕ) :
     foldPlayStep u ctrl (fun _ _ => false) (fun _ => 0) (init, []) ks = (init, []) := by
   induction ks with
   | nil => rfl

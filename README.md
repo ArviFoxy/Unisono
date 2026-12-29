@@ -427,6 +427,15 @@ late for the first sample and still serve the rest of the block.
 shows the whole-block charge for comparison. The rate of commanded
 mutes remains open.
 
+The [`ServiceIntervals` check](docs/theorems.md#counting-service-from-request-inputs)
+uses the cache, clock readings and schedule at each request. Each
+credited interval must contain at least one issued play, whatever the
+previous position, speed and saved jump balance allowed by those inputs.
+With `--windows`, the evaluator checks each interval against the commands
+and reports `service intervals /s`. Only intervals wholly inside the
+scored window count. This is a conservative way to count issued plays.
+The long-run rate under the prior remains unknown.
+
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
 diagnostics. Neither adds a term to the score.

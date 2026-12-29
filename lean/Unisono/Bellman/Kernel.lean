@@ -334,6 +334,84 @@ def positionOpen (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     st.held.any fun iv => (positionIn p.lookahead st.switchFrame old band iv).isSome
   side true || side false
 
+/-- One closed interval of candidates for an output request. The old
+schedule has a strict upper cut at the switch frame. Keep the endpoint
+when enclosing the past, but exclude it when guaranteeing service. -/
+structure ServiceBand (K : Type) where
+  left : K
+  right : K
+  cut : Option K
+
+structure ServiceOffer (K : Type) where
+  target : K
+  bands : List (ServiceBand K)
+
+def serviceBand (la sw : Nat) (old : Bool) (timing : K × K) (iv : Nat × Nat) :
+    ServiceBand K :=
+  let span := positionSpan la iv
+  let right := sMin timing.2 span.2
+  let cut := AlgScalar.ofNat sw
+  ⟨sMax timing.1 span.1, if old then sMin right cut else right,
+    if old then some cut else none⟩
+
+/-- Invert both timing guards and intersect with the buffered intervals.
+This reads no previous playout position, velocity or jump balance. -/
+def serviceOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (k : Nat) : ServiceOffer K :=
+  if syncIsFresh cfg p.knobs h st now && stepAskedFenceOk cfg p h st now then
+    match st.capRef with
+    | some (ref,read,_) =>
+        let side (old : Bool) := st.held.map (serviceBand p.lookahead st.switchFrame old
+          (positionBand cfg p h st r orig ref read k none old))
+        ⟨stepAskedTarget cfg p h st r orig ref read k, side true ++ side false⟩
+    | none => ⟨s0,[]⟩
+  else ⟨s0,[]⟩
+
+/-- The first coordinate bounds x − v i from below for all feasible past
+positions x at slots i. The second bounds x from above. Here v includes
+the ordinary speed ceiling and the refill earned during a gap. -/
+def ServiceBand.includePast (v : K) (k : Nat) (a : Option (K × K)) (b : ServiceBand K) :
+    Option (K × K) :=
+  if AlgScalar.le b.left b.right then
+    let y := sSub b.left (sMul v (AlgScalar.ofNat k))
+    some (match a with
+      | none => (y,b.right)
+      | some (l,r) => (sMin l y,sMax r b.right))
+  else a
+
+/-- Test every possible last position before a run of silent commands.
+If the first restart falls short, the retry can use at least the refill
+since that position. No credit is assumed for the saved balance. -/
+def ServiceOffer.covers (o : ServiceOffer K) (fast v : K) (k : Nat)
+    (past : Option (K × K)) : Bool :=
+  let (lo,hi) := match past with
+    | none => (o.target,o.target)
+    | some (l,r) => (sMin o.target (sAdd l (sMul v (AlgScalar.ofNat k))),
+        sMax o.target (sAdd r fast))
+  AlgScalar.le s0 lo && o.bands.any fun b =>
+    AlgScalar.le b.left lo && AlgScalar.le hi b.right &&
+      b.cut.elim true (fun x => AlgScalar.lt hi x)
+
+/-- Freeze the bounds at the start of each uncredited interval. The
+running bounds continue to include every feasible position. Completing
+an interval certifies one command somewhere inside it, even when the
+last slot itself stays silent. -/
+structure ServiceScan (K : Type) where
+  seen : Option (K × K) := none
+  past : Option (K × K) := none
+  start : Nat := 0
+  count : Nat := 0
+  deriving Inhabited
+
+def ServiceScan.step (a : ServiceScan K) (u refill : K) (k : Nat) (o : ServiceOffer K) :
+    ServiceScan K :=
+  let fast := sAdd s1 u
+  let v := sAdd fast (sMax s0 refill)
+  let seen := o.bands.foldl (ServiceBand.includePast v k) a.seen
+  if a.start < k && o.covers fast v k a.past then
+    ⟨seen,seen,k+1,a.count+1⟩
+  else {a with seen}
+
 /-- Receiver-local eligibility for the position search. The device's
 physical deadline is checked separately on the realized trajectory. -/
 def positionAllowed (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)

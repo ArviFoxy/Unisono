@@ -244,6 +244,105 @@ theorem positionOpen_iff (hr : 0 < cfg.rate) (ha : 0 < p.lookahead)
     · exact Or.inl ⟨x,(hside true x).mpr ⟨hm,hg,iff_of_true rfl hx⟩⟩
     · exact Or.inr ⟨x,(hside false x).mpr ⟨hm,hg,iff_of_false Bool.false_ne_true hx⟩⟩
 
+/-- The right edge of an old-schedule interval can be open. The
+resampler edges and the other timing checks are inclusive. -/
+def contains (b : ServiceBand ℝ) (x : ℝ) : Prop :=
+  b.left ≤ x ∧ x ≤ b.right ∧ ∀ y, b.cut = some y → x < y
+
+def permits (o : ServiceOffer ℝ) (x : ℝ) : Bool :=
+  decide (∃ b ∈ o.bands, contains b x)
+
+theorem permits_iff (o : ServiceOffer ℝ) (x : ℝ) :
+    permits o x ↔ ∃ b ∈ o.bands, contains b x := decide_eq_true_iff
+
+omit [DecidableEq H] in
+private theorem band_iff (la boundary : ℕ) (old : Bool) (bounds : ℝ × ℝ)
+    (iv : ℕ × ℕ) (x : ℝ) :
+    contains (serviceBand la boundary old bounds iv) x ↔
+      x ∈ Set.Icc (positionSpan (K := ℝ) la iv).1 (positionSpan (K := ℝ) la iv).2 ∧
+        x ∈ Set.Icc bounds.1 bounds.2 ∧ (old → x < boundary) := by
+  cases old
+  · change (max _ _ ≤ x ∧ x ≤ min _ _ ∧ ∀ y : ℝ, none = some y → x < y) ↔ _
+    simp only [max_le_iff,le_min_iff,Set.mem_Icc,Bool.false_eq_true]
+    tauto
+  · change (max _ _ ≤ x ∧ x ≤ min (min _ _) (boundary : ℝ) ∧ ∀ y : ℝ, some (boundary : ℝ) = some y → x < y) ↔ _
+    simp only [max_le_iff,le_min_iff,Set.mem_Icc,Option.some.injEq,forall_eq',true_implies]
+    exact ⟨fun ⟨⟨a,b⟩,⟨⟨c,d⟩,_⟩,e⟩ => ⟨⟨b,d⟩,⟨a,c⟩,e⟩,
+      fun ⟨⟨b,d⟩,⟨a,c⟩,e⟩ => ⟨⟨a,b⟩,⟨⟨c,d⟩,e.le⟩,e⟩⟩
+
+private theorem service_side (hr : 0 < cfg.rate) (ha : 0 < p.lookahead)
+    (hb : 0 < cfg.capBlock) (hs : AlignedSepHeld cfg.capBlock st.held)
+    (old : Bool) (x : ℝ) :
+    (∃ b ∈ st.held.map (serviceBand p.lookahead st.switchFrame old
+      (positionBand cfg p h st r orig ref read k none old)), contains b x) ↔
+      raw x ∧ (old ↔ x < sw) := by
+  have he := side_iff cfg p h st r orig ref read k none hr old x
+  rw [span_iff hb hs ha,motion,true_and] at he
+  rw [← he]
+  constructor
+  · rintro ⟨b,hb',hx⟩
+    obtain ⟨iv,hiv,rfl⟩ := List.mem_map.mp hb'
+    obtain ⟨hs',ht⟩ := (band_iff ..).mp hx
+    exact ⟨⟨iv,hiv,hs'⟩,ht⟩
+  · rintro ⟨⟨iv,hiv,hi⟩,ht⟩
+    exact ⟨_, List.mem_map.mpr ⟨iv,hiv,rfl⟩, (band_iff ..).mpr ⟨hi,ht⟩⟩
+
+/-- The union of the offered intervals is exactly the guard used by
+the receiver before it looks at motion constraints. -/
+theorem service_guard (hr : 0 < cfg.rate) (ha : 0 < p.lookahead)
+    (hb : 0 < cfg.capBlock) (hs : AlignedSepHeld cfg.capBlock st.held)
+    {now tgt : ℝ} (fresh : syncIsFresh cfg p.knobs h st now)
+    (fence : stepAskedFenceOk cfg p h st now) (hc : st.capRef = some (ref,read,tgt)) :
+    permits (serviceOffer cfg p h st now r orig k) = raw := by
+  funext x
+  apply Bool.eq_iff_iff.mpr
+  rw [permits_iff]
+  simp only [serviceOffer,fresh,fence,hc,Bool.true_and,↓reduceIte,List.mem_append,
+    or_and_right,exists_or,service_side cfg p h st r orig ref read k hr ha hb hs]
+  by_cases hx : x < sw <;> simp [hx]
+
+/-- On an inactive request every slot has an empty offer. Otherwise
+the offers recover the very same guard and target as the sample loop. -/
+theorem service_fold [WorldPrior ℝ] (hr : 0 < cfg.rate) (ha : 0 < p.lookahead)
+    (hb : 0 < cfg.capBlock) (hs : AlignedSepHeld cfg.capBlock st.held)
+    (now : ℝ) (outs : List ℕ) (rep : ℝ) :
+    let o := serviceOffer cfg p h st now r (stepAskedOrig1 cfg p st now r outs rep)
+    let ys := foldPlayStep p.knobs.speedBound p.playout (fun j => permits (o j))
+      (fun j => (o j).target) (assocGet st.lastPlayed r none, []) outs
+    let out := stepAsked cfg p h st now r outs rep
+    assocGet out.state.lastPlayed r none = ys.1 ∧ out.plays = ys.2.reverse := by
+  let base := stepAskedOrig1 cfg p st now r outs rep
+  have hstep := stepAsked_eq_foldPlayStep cfg p h st now r outs rep
+  dsimp only at hstep ⊢
+  split at hstep
+  next n a t hf he hc =>
+    have hg := funext fun j => service_guard cfg p h st r base n a j hr ha hb hs hf he hc
+    have ht : (fun j => (serviceOffer cfg p h st now r base j).target) =
+        stepAskedTarget cfg p h st r base n a := by
+      funext j
+      simp only [serviceOffer,hf,he,hc,Bool.true_and,↓reduceIte]
+    unfold base at hg ht
+    rw [hg,ht]
+    exact hstep
+  next hinactive =>
+    have he (j : ℕ) : serviceOffer cfg p h st now r base j = ⟨0,[]⟩ := by
+      unfold serviceOffer
+      split
+      next hyes =>
+        cases hc : st.capRef with
+        | none => rfl
+        | some a =>
+          obtain ⟨n,x,t⟩ := a
+          obtain ⟨hf,he⟩ := Bool.and_eq_true_iff.mp hyes
+          exact False.elim (hinactive n x t hf he hc)
+      · rfl
+    have hn : permits ⟨0,[]⟩ = fun _ => false := by
+      funext x
+      simp [permits]
+    unfold base at he
+    simp only [he,hn,foldPlayStep_false,List.reverse_nil]
+    exact hstep
+
 end Timing
 
 private theorem candidate_motion {u target x : ℝ} {ctrl : Playout ℝ}
@@ -367,6 +466,21 @@ variable [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H]
 
 local notation "W" => unifiedWorld dep
 local notation "S" => unifiedTightSolution dep la c kn
+
+/-- Only the schedule, synchronization state, timestamp inputs and
+buffer at the actual request enter the offer at a slot. -/
+def offers (p : UnifiedSpace H R) (r : Fin R) (b : ℕ) : ℕ → ServiceOffer ℝ :=
+  let w := W p
+  let d := w.speaker r
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn w la h (requestStep dep la c hk p r b)
+  let now := (w.clock h).read (d.asked b)
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  serviceOffer cfg tp h st now r (stepAskedOrig1 cfg tp st now r (d.block b) (d.reported b))
+
+def offerAt (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : ServiceOffer ℝ :=
+  offers dep la c hk p r (((W p).speaker r).blockOf k) k
 
 /-- Reconstruct the local test at the actual request. The last
 proposal may differ from physical playback after a late callback. -/

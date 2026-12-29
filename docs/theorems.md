@@ -2902,7 +2902,66 @@ the positive-part convention by at least
 This holds for every feasible split. The split minimizing the absolute
 bound may leave α = 0 and lose all sensitivity to the issued play rate.
 Setting both shares to zero recovers the earlier test C > D.
-The full-prior lower bound on C remains open.
+A positive full-prior lower bound on C remains open.
+
+### Counting service from request inputs
+
+The receiver can carry its last position through many silent callbacks.
+The [scan](../lean/Unisono/Bellman/Service.lean) bounds what it can do
+without looking at the positions or speeds it chose. At each slot it uses
+the actual local timestamps, synchronization checks, schedule and cache.
+[`Position.service_guard`](../lean/Unisono/Bellman/Positions.lean) proves
+that the union of the resulting intervals is exactly the set of positions
+that pass the guard, before imposing motion constraints. The old schedule
+ends strictly before the switch frame.
+
+Write f = 1 + u, v = f + max(0, jumpRefill), in frames per output slot.
+At the start of an uncredited interval, freeze two numbers from all
+earlier slots i and all their allowed positions x.
+
+    l = min(x − v i)
+    h = max x
+
+At slot k, after at least one earlier slot in the uncredited interval,
+let y be the requested target. Test whether one current band contains
+
+    [min(y, l + v k), max(y, h + f)]
+
+with a nonnegative lower endpoint. With no earlier allowed position,
+test just the target. The bounds for the next interval continue to
+accumulate in the background.
+
+If no command has played in this interval, the previous position
+predates the interval. The minimum monotone restart is at most h + f.
+If the first candidate falls below the tested band, the retry can reach
+at least min(y, l + v k) using only the refill earned since that position.
+With no previous command the receiver tries y directly. Thus a successful
+test implies the receiver issued at least one play somewhere in the
+interval. It need not have issued it at k. Close the interval and begin
+the next one at k + 1. [`Pace.offer_run`](../lean/Unisono/Bellman/Pace.lean)
+links this argument to the receiver's state across callbacks.
+
+`Service.intervals_le` bounds the count by actual issued plays on every
+prefix. Let I be the liminf per second of the lower integral of the
+count times M, averaged over speakers under the full prior. The cutoff
+is the same physical time on every speaker. For every feasible split
+in the previous section, `Service.controller_add_credit_le` proves
+
+    J + q M v_slow + α I ≤ J_silence + B + α M E.
+
+Here v_slow is the minimum clock rate in samples per second. The same
+inequality holds with the device floor plus accumulated Bellman losses
+in place of J. In the service component of `betweenLoss`, both policies
+already pay the compulsory callback cost. `Service.service_add_credit_le`
+therefore gives
+
+    serviceExcessRate + I ≤ J_silence + L.
+
+`Service.settledBetween_le` adds timing and roughness once across all
+handovers. The controller's remaining decisions still carry their own
+Bellman losses. These inequalities do not establish a positive I.
+Doing so requires a probability bound on the request intervals,
+including dependence across requests. Finite runs cannot supply it.
 
 ### Pricing the receiver's clock correction
 

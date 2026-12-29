@@ -3844,9 +3844,39 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- The count uses request information alone. Keep the actual commands
+only to check the claim on every disjoint interval in the native run. -/
+structure ServiceAudit where
+  scan : ServiceScan Float := {}
+  witnessed : Bool := false
+  credited : Nat := 0
+  issued : Nat := 0
+  deriving Inhabited
+
+def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
+    (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float)) :
+    Except String ServiceAudit := do
+  let bs := cfg.outBlock r
+  let mut rest := commands
+  let mut out := a
+  for k in [b*bs:min hi ((b+1)*bs)] do
+    let played := rest.head?.any (fun q => q.1 == k)
+    if played then rest := rest.tail
+    let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k
+      (serviceOffer cfg p h st now r orig k)
+    let hit := next.count != out.scan.count
+    let witness := out.witnessed || played
+    if hit && !witness then
+      throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
+    out := ⟨next, !hit && witness,
+      out.credited + (hit && lo ≤ out.scan.start).toNat, out.issued + (played && lo ≤ k).toNat⟩
+  return out
+
 /-- A separate check from the trace of actual mutes. Each counted block
 intersects the score window, but only slots in the window earn credit. -/
 structure CallbackAudit where
+  service : ServiceAudit := {}
   positions : PositionCounts := {}
   price : PositionPrice := {}
   coveredSlots : Nat := 0
@@ -4290,6 +4320,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let last := act.plays.getLast?.any (fun q => q.1 + 1 == (b+1)*bs)
       let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
         (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
+      if windows && b*bs < hi then
+        let service ← checked[r.val]!.service.block cfg params h rx now r orig b lo hi act.plays
+        checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
         let width := ProbeBand.radius cfg params r b now orig sp bands[h]
@@ -4562,7 +4595,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       positions := p.positions, coveredSlots := p.coveredSlots, price }
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
-    unless a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
+    unless a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
+        a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a
@@ -5429,6 +5463,24 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     (line : Timeline) (hole : Held) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let missing := fun n : Nat => n != 8
+  let band (x y : Float) : ServiceBand Float := ⟨x,y,none⟩
+  let test : ServiceOffer Float := ⟨5,[band 4 6]⟩
+  let past := some ((1,4) : Float × Float)
+  -- At slot 2, refilling half a frame per slot gives exactly the
+  -- required left endpoint. Raising the old position can block entry.
+  check (test.covers 1 1.5 2 past && !test.covers 1 1.25 2 past &&
+      test.covers 1 1.5 2 (some (1,5)) && !test.covers 1 1.5 2 (some (1,5.25)) &&
+      !({test with bands := [band 4 4,band 5 6]}).covers 1 1.5 2 past &&
+      !({test with bands := [⟨4,5,some 5⟩]}).covers 1 1.5 2 past)
+    "a restart needs both reachable endpoints, no cache hole and the correct switch side"
+  let first : ServiceScan Float := {}
+  let a := first.step 0 0 0 ⟨0,[band 0 0]⟩
+  let b := a.step 0 0 1 ⟨1,[band 1 1]⟩
+  let c := b.step 0 0 2 ⟨2,[band 2 2]⟩
+  let e := c.step 0 0 3 ⟨3,[band 3 3]⟩
+  check (a.count == 0 && b.count == 1 && c.count == 1 && e.count == 2 &&
+      e.start == 4 && c.past == some (0,1) && c.seen == some (0,2))
+    "service credits cannot overlap and the previous bounds stay fixed until the next credit"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -8835,6 +8887,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"ready={a.ready} late={g.callbacks-a.timely} inactive={a.inactive} entry={a.entry} " ++
         s!"gap={a.gap} switch={a.switch} timing={a.timing} slots={a.credit} " ++
         s!"extra={g.slots-g.muted-a.credit} empty={a.empty}")
+      if o.windows then
+        IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
+          s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -9315,6 +9370,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"muted {mean (·.forecast)} actual {mean (·.result.muted)} " ++
         s!"price {mean fun t => weights.missed*t.forecast} " ++
         s!"coverage error {mean fun t => weights.missed*(t.result.muted-t.forecast)}")
+      let intervals (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
+        g.checked.service.credited)).sum.toFloat / scale
+      IO.println (s!"{label} service intervals /s {mean intervals} " ++
+        s!"issued credit lower estimate {mean fun t => weights.missed * intervals t} " ++
+        "(finite window only, prior rate open)")
       let issued (t : Trial) := t.commands.issuedCredit weights.missed t.silenceRate
       let rendered (t : Trial) := weights.missed*t.silenceRate - t.gapRates.restricted
       let charged (t : Trial) := (chargedCosts t).weightedSum weights - t.gapRates.restricted

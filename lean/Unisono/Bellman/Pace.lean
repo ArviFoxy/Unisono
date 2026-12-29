@@ -22,8 +22,7 @@ open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified
-open Unisono.Solutions.Adaptive (playAt block_succ askedNext_monotone
-  askedNext_succ_of_asked asked_step_eq asked_step_views)
+open Unisono.Solutions.Adaptive (playAt block_succ askedNext_succ_of_asked)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}
@@ -404,31 +403,83 @@ local notation "controllerPace" => DerivedParams.playout (tightParamsOfDeploymen
 local notation "δ" => tightPaceCap dep la c kn
 local notation "u" => TightKnobs.speedBound kn
 
-/-- Every command goes through the same state sequence, even commands
-erased by the device. This is stronger than adjacency of rendered plays. -/
-theorem command_run :
-    ∃ mem : ℕ → Option (PlayMemory ℝ), ∀ k, ∃ guard target,
-      playSampleStep u controllerPace guard target (mem k) k = (mem (k+1), cmd k) := by
+local notation "offer" => Position.offerAt dep la c hk p r
+local notation "offers" => Position.offers dep la c hk p r
+local notation "N" => requestStep dep la c hk p r
+local notation "D" => World.speaker (W) r
+local notation "lastAt" => tLastAt dep la c kn (W) la r
+
+private theorem offer_block (b : ℕ) :
+    let out := foldPlayStep u controllerPace (fun k => Position.permits (offers b k))
+      (fun k => (offers b k).target) (lastAt (N b), []) ((D).block b)
+    lastAt (N (b+1)) = out.1 ∧ ∀ k ∈ (D).block b, cmd k = playAt out.2.reverse k := by
+  let cfg := AlgConfig.ofDeployment dep
+  let tp := tightParamsOfDeployment dep la c kn
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la h (N b)
+  let now := ((W).clock h).read ((D).asked b)
+  have ha (j : ℕ) := Classical.choose_spec
+    (unifiedTightSolution_exists_asked_step dep la c hk p la r j)
+  have hb : 0 < cfg.capBlock := Nat.lt_of_lt_of_le Nat.zero_lt_one (le_max_left ..)
+  have hs : AlignedSepHeld cfg.capBlock st.held :=
+    (tightHeldInv_run dep la c hk p la (Nat.zero_lt_of_lt r.isLt) (N b)).held_aligned h
+  have hf := Position.service_fold cfg tp h st r dep.rate_pos
+    (la.pos.trans_le (le_max_right ..)) hb hs now ((D).block b) ((D).reported b)
+  dsimp only at hf ⊢
+  constructor
+  · have he : lastAt (N (b+1)) = lastAt (N b+1) :=
+      tightHostStateAt_lastPlayed_eq_of_askedNext dep la c kn p la r
+        (n₁ := N (b+1)) (n₂ := N b+1)
+        ((ha (b+1)).1.trans (askedNext_succ_of_asked (S) (W) la (ha b).2).symm)
+    have ht := tightHostStateAt_lastPlayed_step dep la c kn p la r (N b)
+    dsimp only at ht
+    have hn : ((S).states (W) la (N b)).askedNext r = b := (ha b).1
+    rw [hn] at ht
+    split at ht
+    · exact he.trans (ht.trans hf.1)
+    next hno => exact False.elim (hno (ha b).2)
+  · intro k hm
+    exact (commandPosition_at_request dep la c hk p r hm).trans
+      (congrArg (fun xs => playAt xs k) hf.2)
+
+/-- The command trace starts with empty memory. Every step uses the
+guard and target recovered from that request's offered intervals.
+The memory carries over even if the device erases a command. -/
+theorem offer_run :
+    ∃ mem : ℕ → Option (PlayMemory ℝ), mem 0 = none ∧ ∀ k,
+      playSampleStep u controllerPace (Position.permits (offer k)) (offer k).target (mem k) k =
+        (mem (k+1), cmd k) := by
   let d := (W).speaker r
-  let N := requestStep dep la c hk p r
-  let last := tLastAt dep la c kn (W) la r
-  have asked (b : ℕ) := Classical.choose_spec
-    (unifiedTightSolution_exists_asked_step dep la c hk p la r b)
-  have callback (b : ℕ) :=
-    tLastAt_asked dep la c kn (W) la (r := r) (n := N b) (b := b) (asked b).2
-  dsimp only at callback
-  choose g t hlast hplay using callback
-  let run (b : ℕ) := runPlayStep u controllerPace (g b) (t b) (d.first b) (last (N b))
+  let g := fun b k => Position.permits (offers b k)
+  let t := fun b k => (offers b k).target
+  let run (b : ℕ) := runPlayStep u controllerPace (g b) (t b) (d.first b) (lastAt (N b))
   let mem (k : ℕ) := run (d.blockOf k) (k - d.first (d.blockOf k))
-  refine ⟨mem,fun k => ?_⟩
+  refine ⟨mem,?_,fun k => ?_⟩
+  · have h : d.first (d.blockOf 0) = 0 := Nat.eq_zero_of_le_zero
+      ((Unisono.Solutions.Adaptive.mem_block_iff ..).mp (d.mem_blockOf 0)).1
+    unfold mem
+    rw [h,Nat.sub_self]
+    change lastAt (N (d.blockOf 0)) = none
+    cases hx : lastAt (N (d.blockOf 0)) with
+    | none => rfl
+    | some z =>
+      have hb : ((S).states (W) la (N (d.blockOf 0))).askedNext r = d.blockOf 0 :=
+        (Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r _)).1
+      have hl : z.1 < d.first (((S).states (W) la (N (d.blockOf 0))).askedNext r) :=
+        unifiedTightSolution_lastPlayed_lt_first dep la c kn hk.speedBound_nonneg
+          hk.speedBound_lt_one (W) la r _ hx
+      rw [hb,h] at hl
+      omega
   let b := d.blockOf k
+  have hblock := offer_block dep la c hk p r b
   have hm := d.mem_blockOf k
   have hl : d.first b ≤ k ∧ k < d.first (b+1) :=
     (Unisono.Solutions.Adaptive.mem_block_iff ..).mp hm
   obtain ⟨hr,ys,hrev,_,hp⟩ := foldPlayStep_range' u controllerPace (g b) (t b) (d.first b)
-    (d.first (b+1) - d.first b) (last (N b)) []
+    (d.first (b+1) - d.first b) (lastAt (N b)) []
   have hk' : d.first b + (k - d.first b) = k := Nat.add_sub_of_le hl.1
-  refine ⟨g b k, t b k, Prod.ext ?_ ?_⟩
+  change playSampleStep u controllerPace (g b k) (t b k) (mem k) k = _
+  refine Prod.ext ?_ ?_
   · have he : (playSampleStep u controllerPace (g b k) (t b k) (mem k) k).1 =
         run b (k - d.first b + 1) := by
       dsimp only [run,runPlayStep]
@@ -438,40 +489,24 @@ theorem command_run :
     rcases block_succ hm (d.mem_blockOf (k+1)) with hb | ⟨hb,hf⟩
     · rw [hb,show k+1 - d.first b = k - d.first b + 1 by omega]
     · rw [hf,Nat.sub_self,hb]
-      change run b _ = last (N (b+1))
+      change run b _ = lastAt (N (b+1))
       rw [show k - d.first b + 1 = d.first (b+1) - d.first b by
         rw [hb] at hf
         change d.first (b+1) = k+1 at hf
         omega]
-      have h₁ := (asked b).1
-      have h₂ := (asked (b+1)).1
-      change ((S).states (W) la (N b)).askedNext r = b at h₁
-      change ((S).states (W) la (N (b+1))).askedNext r = b+1 at h₂
-      have hn : N b + 1 ≤ N (b+1) := by
-        by_contra! hn
-        have h := askedNext_monotone (S) (W) la r (show N (b+1) ≤ N b by omega)
-        dsimp only at h
-        rw [h₁,h₂] at h
-        omega
-      refine (Eq.trans (tLastAt_eq_of_no_asked dep la c kn (W) la r hn ?_)
-        ((hlast b).trans hr)).symm
-      intro n hlow hhigh he
-      have hlo := askedNext_monotone (S) (W) la r hlow
-      have hup := askedNext_monotone (S) (W) la r hhigh.le
-      dsimp only at hlo hup
-      rw [askedNext_succ_of_asked (S) (W) la (n := N b) (asked b).2] at hlo
-      rw [h₂] at hup
-      have heq := le_antisymm hup hlo
-      rw [heq] at he
-      exact hhigh.ne (asked_step_eq (S) (W) la heq he h₂ (asked (b+1)).2)
+      exact (hblock.1.trans hr).symm
   · have hs := hp (k - d.first b) (by omega)
     rw [hk'] at hs
-    change _ = ((S) ((W).host r) (((S).states (W) la (N b+1)).views ((W).host r))).plays k
-    rw [asked_step_views (S) (W) la (n := N b) (b := b) (r := r) (asked b).2,
-      Function.update_self, hplay b]
-    change _ = playAt (foldPlayStep u controllerPace (g b) (t b) (last (N b), [])
+    rw [hblock.2 k hm]
+    change _ = playAt (foldPlayStep u controllerPace (g b) (t b) (lastAt (N b), [])
       (List.range' (d.first b) (d.first (b+1) - d.first b))).2.reverse k
     rw [hrev,List.reverse_nil,List.nil_append,hs]
+
+theorem command_run :
+    ∃ mem : ℕ → Option (PlayMemory ℝ), ∀ k, ∃ guard target,
+      playSampleStep u controllerPace guard target (mem k) k = (mem (k+1), cmd k) := by
+  obtain ⟨mem,_,hr⟩ := offer_run dep la c hk p r
+  exact ⟨mem,fun k => ⟨_,_,hr k⟩⟩
 
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] pop in
 private theorem next_pace {z : ℝ} {q : Playout ℝ} (hz : 0 ≤ z) (hg : 0 ≤ q.gain)
