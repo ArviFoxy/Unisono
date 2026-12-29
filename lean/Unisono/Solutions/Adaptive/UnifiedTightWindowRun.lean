@@ -436,7 +436,7 @@ def baseSwitchAllowance [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedP
   switchBudget prev.isEmpty (initialPrice cfg p renewal prev best) (jumpThreshold cfg p prev best)
     (score (previousGrid p prev) - score best)
 
-private theorem isLargeStep_iff (p : DerivedParams ℝ)
+theorem isLargeStep_iff (p : DerivedParams ℝ)
     (prev : List (Fin R × ℝ)) (raw : Fin R → ℝ) :
     let gate := sMul (sQ 1 2) (sMul p.knobs.lqrGateFrac p.syncErrGate)
     isLargeStep p prev raw = true ↔

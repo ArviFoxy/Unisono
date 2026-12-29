@@ -571,6 +571,15 @@ over speakers. When `largeProposal=true`, the first stage accepts a full switch 
 sender tries a limited step and can keep the previous grid levels.
 Small proposals go straight to the next comparison.
 
+For a large proposal, `jumpMargin` is the gain minus the threshold
+per speaker. `jumpPairRoom` bounds how far restoring missing pairs of
+adjacent reports could move that comparison against the selected side.
+`jumpPairRegret` is the positive part left after subtracting the
+absolute margin. Small proposals bypass the test and show zeros.
+These fields hold the proposal fixed. The later `pairDecisionError`
+compares the actual issued command with the feasible alternative. It
+can vanish even when the earlier decision is sensitive to missing reports.
+
 An increase beyond the receiver's two timing gates can force a break.
 The sender reserves half the price of one break per exposed speaker
 in the jump threshold and in both ordinary and discounted caps.
@@ -607,6 +616,11 @@ compares the feasible commands using the sender's forecast plus the
 ordinary switching charge. A positive value favors the proposal.
 `gainPerSec` uses all six realized costs over the scored window.
 The forecast and realized average can cover different lengths of time.
+For a visited decision, `altMissedPct` counts muted and skipped
+samples against output slots across speakers. `altBreaks` counts
+interruptions and `altLongestSlots` is the longest mute on any speaker.
+Read `altPairRmsMs` together with `altPairSeconds` since synchronization
+is scored only where speakers play together.
 Include unchanged and absent decisions with zero gain in averages.
 With `--trace-levels`, each noninitial timer commitment reports
 `timerGain` and `timerMargin` on the issued run. These isolate the

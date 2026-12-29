@@ -421,7 +421,7 @@ def switchCharge (m z : UnifiedSpace H R → ℝ) : ℝ≥0∞ :=
     ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem signed_mean {z : UnifiedSpace H R → ℝ} (hi : Integrable z unifiedMeasure) :
+theorem signed_mean {z : UnifiedSpace H R → ℝ} (hi : Integrable z unifiedMeasure) :
     ENNReal.ofReal (∫ p, z p ∂unifiedMeasure) =
       (∫⁻ p, ENNReal.ofReal (max 0 (z p)) ∂unifiedMeasure) -
         ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure := by

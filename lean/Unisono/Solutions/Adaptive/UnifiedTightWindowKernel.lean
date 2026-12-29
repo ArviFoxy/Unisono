@@ -796,6 +796,23 @@ itself still has the larger error reported by `timerRounding`. -/
 def timerDecisionRounding (gain error : K) : K :=
   sMax s0 (sSub error (AlgScalar.abs gain))
 
+/-- Price uncertainty at the earlier test of a large rise or fall.
+The alternatives here are the previous grid point and the unrestricted
+proposal, before capping or limiting descent. Reuse the timer's one-sided
+pair budget with those two level lists. The gain and fee are group totals.
+Return the signed margin, adverse change and possible regret per speaker.
+An initial or smooth proposal bypasses this comparison. -/
+def jumpPairRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (best : Fin R → K) (gain : K) : K × K × K :=
+  if isLargeStep p old.levels best then
+    let levels := fun f : Fin R → K => (List.finRange R).map fun r => (r, f r)
+    let fee := jumpThreshold cfg p old.levels best
+    let margin := sDiv (sSub gain fee) (AlgScalar.ofNat (max 1 R))
+    let holding := { st with levels := levels (previousGrid p old.levels) }
+    let room := timerPairSide cfg p old holding (levels best) (AlgScalar.lt fee gain)
+    (margin, room, timerDecisionRounding margin room)
+  else (s0, s0, s0)
+
 /-- Only predicted disadvantages support retaining the issued action.
 Bound confidence by the price of a full second of missed outputs. -/
 def timerMargin (missRate gain : K) : K :=

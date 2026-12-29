@@ -1684,6 +1684,56 @@ the sum of e δ never exceeds α J on any path, independently of the
 horizon. This uniform ceiling is coarse. The posterior error, history
 compression loss and remaining continuation values are still open.
 
+#### Can missing reports change the earlier jump test?
+
+[Timer.Jump](../lean/Unisono/Bellman/Jump.lean) follows the unrestricted
+grid proposal before the sender tries smaller steps, caps increases or
+limits descent. `trace_eq` identifies the shared trace calculation on
+real scalars. On a large proposal, `large_base` proves the first stage
+returns that proposal exactly when the score improvement exceeds the
+fee. A rejected proposal can still lead to a smaller move.
+
+Fix the original proposal and restore any list of missing pairs.
+Use prices per speaker-second. Let O be the restored price of the
+previous grid levels and T the restored proposal price with the jump
+fee, including its bridge reserve. Let P be the price selected by the
+original comparison and V = min(O,T). For the signed `jumpMargin` y
+and the adverse `jumpPairRoom` δ, `gate_bound` proves
+
+    0 ≤ P − V ≤ max(0, δ − |y|) = jumpPairRegret.
+
+The original test uses a strict inequality, so a tie uses the side
+that can make the proposal cheaper. For the final issued and alternative
+prices I and A, both with motion costs, decompose the restored gain as
+
+    X = I − A = (I − P) + (P − V) + (V − A).
+
+The first term prices all subsequent changes and the last compares
+the two original prices with the feasible alternative. Both are signed.
+For a bypass use X as the first term and zero for the rest. When the
+alternative leaves the transport state unchanged the review charges zero
+and any difference in later decisions stays in the posterior error.
+
+Let z be the conditional mean saving of changing policies given sender
+memory. For z > 0 and exposure e, `pair_bounds` uses
+
+    max(0, z − e X) + e ((I − P) + (V − A)) + e jumpPairRegret.
+
+The positive part of this sum bounds z. The comparison subtracts the
+expected negative part of z before optimizing over admissible policies.
+All six costs, including interruptions and changes in playback speed,
+enter z. The forecast error still includes the effect of the decision on
+future observations. A completed table need never be known to the sender.
+
+`residual_bounds` keeps the smaller of this bound and the previous
+timer bound at each handover. With the same normalized exposure,
+`gate_sum` bounds the accumulated missing-pair term on every path by
+α times the interruption price times the capture block rate. The same
+ceiling holds after policy optimization, uniformly in the clip and
+horizon. `excess_le_jump` carries the result into the full-prior
+comparison. A small gate term alone gives no numerical bound on the
+other terms or on the cost of changing the proposal itself.
+
 #### What the receiver can predict
 
 [`excess_le_admission`](../lean/Unisono/Bellman/Admission.lean) replaces

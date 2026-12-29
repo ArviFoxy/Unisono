@@ -3423,6 +3423,7 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     msg := msg ++ s!" openingLimitMs={1000*lim/(max 1 R).toFloat}"
   else
     let jump := jumpTrace cfg p old.levels proposed gain
+    let (jumpMargin, jumpRoom, jumpError) := jumpPairRisk cfg p old st proposed gain
     let (_,credit) := refineLevelsList cfg p renewal factors st.lastTarget old.levels best base
     let selected := fun r : Fin R => raw.getD r.val 0
     let fee := selectedFee credit incumbent (offerPrice cfg p renewal old.levels proposed forecast selected)
@@ -3438,7 +3439,8 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       retentionShare p * ((List.finRange R).map fun r => beyondWindow cfg p (lv.getD r.val 0 - assocGet old.levels r 0)).sum
     let recovery := recoveryOffer cfg p old.levels proposed forecast
     let deferred := fillShortfall posted paid fee
-    msg := msg ++ s!" {jump} netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
+    msg := msg ++ s!" {jump} jumpMargin={jumpMargin} jumpPairRoom={jumpRoom} jumpPairRegret={jumpError} " ++
+      s!"netSaving={credit} recovery={recovery} fee={fee} deferredFill={deferred} groupSilence={groupSilence cfg p}" ++
       s!" proposedBridge={bridge} chosenBridge={actualBridge} rawReserve={bridgeReserve cfg p old.levels selected}" ++
       s!" proposedCarry={carry} chosenCarry={chosenCarry} paidCarry={paid}" ++
       s!" fullReserve={reserve} renewalCredit={relief} proposedTail={tail best} chosenTail={tail chosen} drainMs={1000*drainStep p}"
@@ -6751,7 +6753,7 @@ private def testAdjacentReports (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPa
       close (linked splitRun 0) (1 / (3 + forecastBlocks cfg params 0 3).toFloat))
     "a deadline that splits a burst must raise the ceiling on shorter deadlines too"
   let b := cfg.capBlock.toFloat
-  let music := {params with weights :=
+  let music := {params with syncErrGate := 0, weights :=
     {params.weights with missed := 1, discontinuities := b, latency := 0, tracking := 0}}
   let factors := fun (a : Float) => priceEntries cfg music 0 (fun _ => a) [1/2,1/2,0]
   let fee := fun (a : Float) => issuedBreaks cfg music 0 0 (1/2) a / cfg.rate
@@ -6759,6 +6761,18 @@ private def testAdjacentReports (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPa
       close ((factors (1/4)).getD 0 1) (3/8) && close ((factors 0).getD 0 1) (1/2) &&
       close (fee 1) 0)
     "one linked pair removes one entry without reducing the price of missing audio"
+  -- With late blocks at the incumbent only, completing a pair can
+  -- defeat a marginal jump. At a tie the sender keeps the old level.
+  let idle : AlgState (Fin 3) 2 Float := AlgState.init 2
+  let old := {idle with levels := [(0,0),(1,0)], curRoundStats := [(0,separate),(1,separate)]}
+  let best := fun _ : Fin 2 => (1 : Float)
+  let threshold := jumpThreshold cfg music old.levels best
+  let (margin, room, regret) := jumpPairRisk cfg music old idle best (threshold + 2*q)
+  let tie := jumpPairRisk cfg music old idle best threshold
+  let smooth := jumpPairRisk cfg music old idle (fun _ => 0) threshold
+  check (close margin q && room > q && close regret (room - q) &&
+    tie == (0,0,0) && smooth == (0,0,0) && jumpPairRisk cfg music idle idle best 0 == (0,0,0))
+    "price the pre-cap jump separately, testing the adverse side at a tie and both bypasses"
   -- Only the model at startup receives credit for provisioned copies.
   -- The reports already reflect the packets that arrived.
   let slots := p.arqReserve + p.cacheCap + freshSpan cfg + 1
@@ -9029,12 +9043,24 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     let info := match t.visit with
       | none => "commit=false"
       | some v =>
+        let duration := score.stop - score.warm
+        let gaps : List OutputGaps := if t.continuation.isSome then t.continuationGaps else t.gaps
+        let alt := t.continuation.getD t.result
+        let rms := ((alt.pairRms gaps.length duration).map (fun x => fmtF (1000*x) 9)).getD "n/a"
+        let misses := (gaps.map fun g : OutputGaps => g.muted + g.skipped).sum
+        let slots := (gaps.map OutputGaps.slots).sum
+        let pct := if slots == 0 then "n/a" else fmtF (100 * misses.toFloat / slots.toFloat) 8
+        let alternative :=
+          s!"altClean={gaps.all OutputGaps.uninterrupted} altBreaks={(gaps.map OutputGaps.breaks).sum} " ++
+            s!"altMissed={misses} altMissedPct={pct} altLongestSlots={(gaps.map OutputGaps.longest).foldl max 0} " ++
+            s!"altUndelivered={(gaps.map fun g : OutputGaps => g.causes.delivery).sum} altLate={(gaps.map OutputGaps.late).sum} " ++
+            s!"altTiming={(gaps.map fun g : OutputGaps => g.causes.timing).sum} altSkipped={(gaps.map OutputGaps.skipped).sum} " ++
+            s!"altPairSeconds={alt.pairSeconds} altPairRmsMs={rms}"
         let choice := match v.decision with
           | .rise issued proposed room step linear quadratic pred audit =>
             -- The solver prices the renewal tail to infinity. Also
             -- intersect each predicted round with the actual score
             -- window so the discarded tail is visible separately.
-            let duration := score.stop - score.warm
             let overlap := max 0 (min score.stop (v.atT+roundDuration) - max score.warm v.atT)
             let billed := min (rate*w.missed) pred
             let q := audit.additional / (1+audit.additional)
@@ -9043,27 +9069,19 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
             let finite := exposure*audit.move + later*audit.held
             let first := exposure*audit.firstMove + later*audit.firstHeld
             let extra := (exposure/2+later)*step
-            let gaps : List OutputGaps := if t.continuation.isSome then t.continuationGaps else t.gaps
-            let alt := t.continuation.getD t.result
-            let rms := ((alt.pairRms gaps.length duration).map (fun x => fmtF (1000*x) 9)).getD "n/a"
-            let misses := (gaps.map fun g : OutputGaps => g.muted + g.skipped).sum
             s!"exposure={overlap/duration} estimatedGainPerSec={billed*overlap/duration} " ++
               s!"laterExposure={later} extraRounds={audit.additional} finiteGain={finite} " ++
               s!"moveGain={audit.move} heldGain={audit.held} firstMs={1000*audit.firstStep} " ++
               s!"firstFiniteGain={first} firstLatency={w.latency*(exposure/2+later)*audit.firstStep} " ++
               s!"forecastExtraMs={1000*extra} commandExtraMs={1000*t.extraCommandSeconds} " ++
-              s!"altClean={gaps.all OutputGaps.uninterrupted} altBreaks={(gaps.map OutputGaps.breaks).sum} " ++
-              s!"altMissed={misses} altLongestSlots={(gaps.map OutputGaps.longest).foldl max 0} " ++
-              s!"altUndelivered={(gaps.map fun g : OutputGaps => g.causes.delivery).sum} altLate={(gaps.map OutputGaps.late).sum} " ++
-              s!"altTiming={(gaps.map fun g : OutputGaps => g.causes.timing).sum} altSkipped={(gaps.map OutputGaps.skipped).sum} " ++
-              s!"altPairSeconds={alt.pairSeconds} altPairRmsMs={rms} issued={issued} proposed={proposed} roomMs={1000*room} riseMs={1000*step} " ++
+              s!"{alternative} issued={issued} proposed={proposed} roomMs={1000*room} riseMs={1000*step} " ++
               s!"linear={linear} quadratic={quadratic} predictedPerSpeakerSec={pred}"
           | .levels issued proposed pred margin review =>
             let (credit, signed) := reviewPayment t
             let upper := max 0 (clipped t - credit)
             let selected := if 0 < review.gain pred then clipped t else 0
             let regret := max 0 (clipped t) - selected
-            s!"issued={issued} proposed={proposed} predictedPerSpeakerSec={pred} " ++
+            s!"{alternative} issued={issued} proposed={proposed} predictedPerSpeakerSec={pred} " ++
               s!"marginPerSpeakerSec={margin} reviewFlow={review.flow} reviewSurvival={review.survive} " ++
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
               s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
