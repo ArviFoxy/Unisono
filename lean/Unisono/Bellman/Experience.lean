@@ -82,21 +82,58 @@ private theorem total_variance (h : MemLp X 2 μ) :
     funext w; exact (Finset.sum_apply w univ (fun i w => X (w i))).symm, draws, ht]
   simp
 
-private theorem mean_abs (Y : Ω → ℝ) (h : MemLp Y 2 μ) :
-    (∫ p, |Y p - ∫ x, Y x ∂μ| ∂μ) ≤ Real.sqrt (variance Y μ) := by
-  let z := fun p => |Y p - ∫ x, Y x ∂μ|
-  have hz : MemLp z 2 μ := (h.sub (memLp_const _)).abs
-  have hb := variance_nonneg z μ
-  rw [variance_eq_sub hz] at hb
-  rw [variance_eq_integral h.aemeasurable]
-  apply Real.le_sqrt_of_sq_le
-  simpa only [Pi.pow_apply,z,sq_abs] using (sub_nonneg.mp hb)
+theorem signPrice_eq (m v : ℝ) (hv : 0 ≤ v) :
+    signPrice m v N = |m| * (v / (v + N * m ^ 2)) := by
+  change (if decide (0 < v + N * (m*m)) then |m| * (v / (v + N * (m*m))) else 0) = _
+  simp only [← sq,decide_eq_true_eq]
+  split
+  · rfl
+  · next h =>
+    have hz := le_antisymm (not_lt.mp h) (add_nonneg hv (mul_nonneg (Nat.cast_nonneg N) (sq_nonneg m)))
+    rw [hz, div_zero, mul_zero]
+
+/-- The square on the right is large enough to pay the entire margin
+whenever the fitted sign is wrong. -/
+private theorem regret_square (m t r : ℝ) (hr : 0 ≤ r) :
+    r^2 * (max 0 m - selected t m) ≤ |m| * (m*t-r)^2 := by
+  have hn := mul_nonneg (abs_nonneg m) (sq_nonneg (m*t-r))
+  have he (h : m*t ≤ 0) : r^2 * |m| ≤ |m| * (m*t-r)^2 := by
+    rw [mul_comm, ← neg_sq (m*t-r)]
+    exact mul_le_mul_of_nonneg_left
+      (pow_le_pow_left₀ hr (by linarith only [h]) 2) (abs_nonneg _)
+  change r^2 * (max 0 m - (if decide (0 < t) then m else 0)) ≤ _
+  simp only [decide_eq_true_eq]
+  by_cases hm : 0 ≤ m
+  · rw [max_eq_right hm]
+    split
+    · rwa [sub_self,mul_zero]
+    · next ht =>
+      rw [sub_zero]; nth_rw 1 [← abs_of_nonneg hm]
+      exact he (mul_nonpos_of_nonneg_of_nonpos hm (not_lt.mp ht))
+  · have h := (not_le.mp hm).le
+    rw [max_eq_left h]
+    split
+    · next ht =>
+      rw [zero_sub,← abs_of_nonpos h]
+      exact he (mul_nonpos_of_nonpos_of_nonneg h ht.le)
+    · rwa [sub_zero,mul_zero]
+
+private theorem shifted_square (Y : Ω → ℝ) (h : MemLp Y 2 μ) (m r : ℝ) :
+    (∫ p, (m*Y p-r)^2 ∂μ) = m^2 * variance Y μ + (m*(∫ p, Y p ∂μ)-r)^2 := by
+  have hm := h.const_mul m
+  have hg : MemLp (fun p => m*Y p-r) 2 μ := hm.sub (memLp_const r)
+  have he := variance_eq_sub hg
+  rw [variance_sub_const hm.aestronglyMeasurable,variance_const_mul] at he
+  simp only [Pi.pow_apply] at he
+  rw [integral_sub (hm.integrable (by norm_num)) (integrable_const _),integral_const_mul,
+    integral_const,probReal_univ,one_smul] at he
+  exact (eq_sub_iff_add_eq.mp he).symm
 
 /-- Cost of learning the best sign in one cell. No lower bound on the
 probability of visiting that cell or separation from a tie is needed. -/
 theorem cell_bound (h : MemLp X 2 μ) (hN : 0 < N) :
     max 0 (∫ p, X p ∂μ) - earned μ X N ∈
-      Set.Icc (0 : ℝ) (Real.sqrt (variance X μ / N)) := by
+      Set.Icc (0 : ℝ) (signPrice (∫ p, X p ∂μ) (variance X μ) N) := by
   let m := ∫ p, X p ∂μ
   let T := total X N
   let ν := draws μ N
@@ -119,29 +156,48 @@ theorem cell_bound (h : MemLp X 2 μ) (hN : 0 < N) :
   change max 0 m - earned μ X N ∈ _
   rw [he]
   refine ⟨integral_nonneg (fun w => (sign_regret (T w) m).1), ?_⟩
-  have hz : Integrable (fun w => |T w - ∫ u, T u ∂ν|) ν :=
-    ((hT.sub (memLp_const _)).abs).integrable (by norm_num)
-  have hu : (N : ℝ) * (∫ w, f w ∂ν) ≤ Real.sqrt (variance T ν) := by
-    rw [← integral_const_mul]
-    refine (integral_mono (hf.const_mul _) hz ?_).trans (mean_abs ν T hT)
-    intro w
-    change (N : ℝ) * (max 0 m - selected (T w) m) ≤ |T w - ∫ u, T u ∂ν|
-    rw [show (∫ u, T u ∂ν) = N * m from total_mean μ X N h]
-    have eq : selected (T w) m = selected (T w / N) m := by
-      change (if decide (0 < T w) then m else 0) = (if decide (0 < T w / N) then m else 0)
-      simp only [decide_eq_true_eq, div_pos_iff_of_pos_right hpos]
-    rw [eq]
-    refine (mul_le_mul_of_nonneg_left (sign_regret (T w / N) m).2 hpos.le).trans ?_
-    rw [← abs_of_pos hpos, ← abs_mul]
-    simp only [abs_of_pos hpos, mul_sub, mul_div_cancel₀ _ hpos.ne']
-    exact le_rfl
-  rw [show variance T ν = N * variance X μ from total_variance μ X N h] at hu
-  rw [Real.sqrt_mul hpos.le] at hu
-  rw [Real.sqrt_div (variance_nonneg _ _)]
-  apply (le_div_iff₀ (Real.sqrt_pos.mpr hpos)).mpr
-  apply le_of_mul_le_mul_left _ (Real.sqrt_pos.mpr hpos)
-  rw [mul_left_comm, ← sq, Real.sq_sqrt hpos.le, mul_comm]
-  exact hu
+  let v := variance X μ
+  let r := v + N * m^2
+  have hv : 0 ≤ v := variance_nonneg _ _
+  rw [signPrice_eq N m v hv]
+  by_cases hm : m = 0
+  · simp [f,hm,selected]
+  have hr : 0 < r := add_pos_of_nonneg_of_pos hv (mul_pos hpos (sq_pos_of_ne_zero hm))
+  have hi : Integrable (fun w => (m*T w-r)^2) ν :=
+    ((hT.const_mul m).sub (memLp_const r)).integrable_sq
+  have hsquare : (∫ w, (m*T w-r)^2 ∂ν) = v*r := by
+    rw [shifted_square ν T hT m r, show variance T ν = N * v from total_variance μ X N h,
+      show (∫ w, T w ∂ν) = N * m from total_mean μ X N h]
+    unfold r
+    ring
+  apply le_of_mul_le_mul_left _ (sq_pos_of_pos hr)
+  rw [← integral_const_mul]
+  refine (integral_mono (hf.const_mul _) (hi.const_mul |m|)
+    (fun w => regret_square m (T w) r hr.le)).trans ?_
+  rw [integral_const_mul,hsquare]
+  change |m| * (v*r) ≤ r^2 * (|m| * (v/r))
+  exact le_of_eq (by field_simp)
+
+/-- Even without knowing the margin, the one-sided price is at most
+half the standard deviation of the sample mean. -/
+theorem signPrice_uniform (m v : ℝ) (hv : 0 ≤ v) (hN : 0 < N) :
+    signPrice m v N ≤ Real.sqrt (v / N) / 2 := by
+  rw [signPrice_eq N m v hv]
+  have hp : (0 : ℝ) < N := by exact_mod_cast hN
+  let z := Real.sqrt (v / N)
+  have hz : 0 ≤ z := Real.sqrt_nonneg _
+  have he : v = N * z^2 := by
+    rw [show z^2 = v / N from Real.sq_sqrt (div_nonneg hv hp.le), mul_div_cancel₀ _ hp.ne']
+  rcases hv.eq_or_lt with h | h
+  · rw [← h,zero_div,mul_zero]
+    exact div_nonneg (Real.sqrt_nonneg _) (by norm_num)
+  have hd := add_pos_of_pos_of_nonneg h (mul_nonneg hp.le (sq_nonneg m))
+  rw [← mul_div_assoc,div_le_div_iff₀ hd (by norm_num : (0 : ℝ) < 2)]
+  change |m| * v * 2 ≤ z * (v + N * m^2)
+  rw [he]
+  have hsq := mul_nonneg (mul_nonneg hp.le hz) (sq_nonneg (|m| - z))
+  rw [sub_sq,sq_abs] at hsq
+  linarith only [hsq]
 
 variable (D : Cell → Ω → ℝ)
 
@@ -151,7 +207,7 @@ def value := ∑ k, max 0 (∫ p, D k p ∂μ)
 
 def trained := ∑ k, earned μ (D k) N
 
-def sampling := ∑ k, Real.sqrt (variance (D k) μ / N)
+def sampling := ∑ k, signPrice (∫ p, D k p ∂μ) (variance (D k) μ) N
 
 theorem table_bound (hD : ∀ k, MemLp (D k) 2 μ) (hN : 0 < N) :
     value μ D - trained μ N D ∈ Set.Icc (0 : ℝ) (sampling μ N D) := by
@@ -162,9 +218,12 @@ theorem table_bound (hD : ∀ k, MemLp (D k) 2 μ) (hN : 0 < N) :
 
 /-- Bounding the total absolute price on a path controls the sum of the
 variances. The rate has no factor for the length of the playback. -/
-theorem sampling_bound (hD : ∀ k, MemLp (D k) 2 μ)
+theorem sampling_bound (hD : ∀ k, MemLp (D k) 2 μ) (hN : 0 < N)
     {M : ℝ} (hm : ∀ p, ∑ k, |D k p| ≤ M) :
-    sampling μ N D ≤ Real.sqrt (Fintype.card Cell * (M ^ 2 / N)) := by
+    sampling μ N D ≤ Real.sqrt (Fintype.card Cell * (M ^ 2 / N)) / 2 := by
+  refine (sum_le_sum fun k _ => signPrice_uniform N _ _ (variance_nonneg (D k) μ) hN).trans ?_
+  rw [← sum_div]
+  apply div_le_div_of_nonneg_right _ (by norm_num : (0 : ℝ) ≤ 2)
   have hvar : ∑ k, variance (D k) μ ≤ M ^ 2 := by
     refine (sum_le_sum fun k _ => variance_le_expectation_sq (hD k).aestronglyMeasurable).trans ?_
     simp only [Pi.pow_apply]

@@ -6862,6 +6862,9 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (table.read a == 1 && table.choose a && table.read b == 0 && !table.choose b &&
     !table.choose (false,false) && !table.choose (false,true))
     "paired buffer labels must saturate symmetrically and keep the issued command on ties"
+  check (close (Experience.signPrice (-2) 8 2) 1 &&
+    close (Experience.signPrice 0 0 1) 0 && close (Experience.signPrice 1 0 3) 0)
+    "one-sided sign price must vanish at a tie or on identical training draws"
   testOU check
   testCox check
   testRegimeTiming check close
@@ -8717,18 +8720,29 @@ def reportEpochFit (label : String) (train test : List EpochSample) : IO Unit :=
   let table := Experience.fit (train.map fun x => (x.cell, x.weight * x.mark))
   let selected (x : EpochSample) := table.choose x.cell
   let avg (f : EpochSample → Float) := summarizeSamples (test.map fun x => x.weight * f x) 0
+  let mut empiricalPrice := 0.0
   for k in [(false,false),(false,true),(true,false),(true,true)] do
     let count := fun (xs : List EpochSample) => (xs.filter fun x => x.cell == k).length
     unless (table.read k).isFinite do throw (IO.userError "Nonfinite buffer training price")
+    -- Evaluate the formula on the finite training distribution.
+    -- Keep zero contributions from all worlds outside this cell.
+    let m := table.read k / train.length.toFloat
+    let v := (train.map fun x =>
+      square ((if x.cell == k then x.weight*x.mark else 0) - m)).sum / train.length.toFloat
+    let price := Experience.signPrice m v train.length
+    empiricalPrice := empiricalPrice + price
+    unless v.isFinite && empiricalPrice.isFinite do throw (IO.userError "Nonfinite sign price")
     IO.println (s!"EpochCell {label} flow={k.1} review={k.2} train={count train} test={count test} " ++
       s!"sum={table.read k} take={table.choose k} " ++
+      s!"empiricalMean={m} empiricalVariance={v} empiricalSignPrice={price} " ++
       s!"heldContribution={avg fun x => if x.cell == k then x.mark else 0}")
   IO.println (s!"EpochFit {label} train={train.length} test={test.length} " ++
     s!"changed={(test.filter fun x => x.changed && selected x).length} " ++
     s!"marked={avg fun x => if selected x then x.mark else 0} " ++
     s!"gain={avg fun x => if selected x then x.gain else 0} " ++
     s!"review={avg fun x => if x.cell.2 then x.gain else 0} " ++
-    s!"positivePart={avg fun x => max 0 x.gain}")
+    s!"positivePart={avg fun x => max 0 x.gain} empiricalSignPrice={empiricalPrice}")
+  IO.println "  Empirical sign prices use the training distribution. They do not certify population error."
 
 /-- Signed paired differences. A missed commitment and an identical
 proposal each contribute zero. Keep all draws and use the controller's

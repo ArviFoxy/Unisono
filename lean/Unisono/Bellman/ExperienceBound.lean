@@ -66,67 +66,142 @@ theorem choose_observable (t : Table ℝ) :
   (measurableSet_singleton true).preimage ((measurable_of_countable t.choose).comp
     (key_observable dep la c hk j))
 
-variable (L : ℝ≥0) (n : ℕ) (e : ℝ≥0) (π τ : ℕ → Policy dep la c kn)
+/-- Replay all epochs, or the numbered commitment requested in
+`--price-epoch`. The reference consists of two admitted policies per
+handover, with no assumption that either optimizes the continuation. -/
+structure Replay (kn : TightKnobs ℝ) where
+  issued : ℕ → Policy dep la c kn
+  proposed : ℕ → Policy dep la c kn
+  epoch : Option ℕ
 
-/-- The reference is the actual six-price difference between a pair of
-admitted continuations. It is not assumed to be an optimizing pair. -/
+def number (p : UnifiedSpace H R) : ℕ :=
+  (retained dep la c (kn := kn) (view dep la c hk j p)).2.epochId
+
+theorem number_observable : Measurable[memory dep la c hk j] (number dep la c hk j) := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let st := retained dep la c (kn := kn) ∘ view dep la c hk j
+  have hm : Measurable[memory dep la c hk j] st := comap_measurable _
+  exact measurable_epochId.comp hm.snd
+
+theorem number_eq {p : UnifiedSpace H R} (ha : active dep la c hk j p) :
+    number dep la c hk j p =
+      (senderAt dep la c kn (unifiedWorld dep p) (cut dep la c hk j p + 1)).epochId := by
+  rw [number,retained_eq dep la c hk j ha]
+
+variable (L : ℝ≥0) (n : ℕ) (e : ℝ≥0) (ref : Replay dep la c kn)
+
+/-- Use the signed difference of all six prices. Unrequested epochs
+give zero on the same world and remain fully charged to transfer. -/
 def label (p : UnifiedSpace H R) : ℝ :=
   if active dep la c hk j p then
-    mark e (M) (difference dep la c L n (π j) (τ j) p)
+    if ref.epoch = none ∨ ref.epoch = some (number dep la c hk j p) then
+      mark e (M) (difference dep la c L n (ref.issued j) (ref.proposed j) p)
+    else 0
   else 0
 
 theorem label_bound (p : UnifiedSpace H R) :
-    |label dep la c hk j L n e π τ p| ≤
+    |label dep la c hk j L n e ref p| ≤
       if active dep la c hk j p then (e : ℝ) * (M) else 0 := by
   have hn := mul_nonneg e.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
   unfold label
   split
-  · exact abs_le.mpr ⟨le_max_left .., max_le ((neg_nonpos.mpr hn).trans hn) (min_le_left ..)⟩
+  · split
+    · exact abs_le.mpr ⟨le_max_left .., max_le ((neg_nonpos.mpr hn).trans hn) (min_le_left ..)⟩
+    exact abs_zero.le.trans hn
   exact abs_zero.le
 
-theorem label_mem : MemLp (label dep la c hk j L n e π τ) 2 unifiedMeasure := by
-  have hd := (difference_memLp dep la c L n (π j) (τ j)).aemeasurable
-  have ha := ((memory_le dep la c hk j).trans (history_le dep la c hk j)) _
-    (active_observable dep la c hk j)
-  have hm : AEMeasurable (label dep la c hk j L n e π τ) unifiedMeasure := by
-    have hm' : AEMeasurable (fun p => mark (e : ℝ) (M) (difference dep la c L n (π j) (τ j) p))
-        unifiedMeasure := aemeasurable_const.max (aemeasurable_const.min hd)
-    have he : label dep la c hk j L n e π τ = {p | active dep la c hk j p}.indicator
-        (fun p => mark (e : ℝ) (M) (difference dep la c L n (π j) (τ j) p)) := by
-      funext p
-      simp only [label,Set.indicator,Set.mem_ofPred_eq]
-    rw [he]
-    exact hm'.indicator ha
+theorem label_measurable : Measurable (label dep la c hk j L n e ref) := by
+  have hd := (measurable_clipped dep la c _ L n (ref.issued j).property).ennreal_toReal.sub
+    (measurable_clipped dep la c _ L n (ref.proposed j).property).ennreal_toReal
+  have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
+  have hb := (Set.to_countable {k : ℕ | ref.epoch = none ∨ ref.epoch = some k}).measurableSet
+  exact Measurable.ite (hu _ (active_observable dep la c hk j))
+    (Measurable.ite (hu _ (hb.preimage (number_observable dep la c hk j)))
+      (measurable_const.max (measurable_const.min hd)) measurable_const) measurable_const
+
+theorem label_mem : MemLp (label dep la c hk j L n e ref) 2 unifiedMeasure := by
+  have hm := label_measurable dep la c hk j L n e ref
   refine MemLp.of_bound hm.aestronglyMeasurable (e * (M)) (Eventually.of_forall fun p => ?_)
   rw [Real.norm_eq_abs]
-  refine (label_bound dep la c hk j L n e π τ p).trans ?_
+  refine (label_bound dep la c hk j L n e ref p).trans ?_
   split
   · exact le_rfl
   exact mul_nonneg e.coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
 
 end Sender
 
+/-- A single epoch consumes at most one round's exposure, even when
+there are many handovers in the window. -/
+def budget (kn : TightKnobs ℝ) (n : ℕ) (α : ℝ≥0) (wanted : Option ℕ) : ℝ≥0 :=
+  match wanted with
+  | none => α
+  | some _ => min α (exposure dep kn (handoversThrough (cfg) n) α)
+
 section Training
-variable (L : ℝ≥0) (n : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn)
+variable (L : ℝ≥0) (n : ℕ) (α : ℝ≥0) (ref : Replay dep la c kn)
 local notation "B" => handoversThrough (cfg) n
 local notation "e" => exposure dep kn (B) α
-local notation "Y" => fun j => label dep la c hk j L n (e) π τ
+local notation "E" => budget dep kn n α ref.epoch
+local notation "Y" => fun j => label dep la c hk j L n (e) ref
 
 def mass (k : Cell) (p : UnifiedSpace H R) : ℝ :=
   ∑ j ∈ range (B), if key dep la c hk j p = k then (Y) j p else 0
 
-local notation "D" => mass dep la c hk L n α π τ
+local notation "D" => mass dep la c hk L n α ref
+
+private theorem label_unique {k : ℕ} (he : ref.epoch = some k) (p : UnifiedSpace H R)
+    {i j : ℕ} (hi : (Y) i p ≠ 0) (hj : (Y) j p ≠ 0) : i = j := by
+  have heq (b : ℕ) (hb : (Y) b p ≠ 0) :
+      active dep la c hk b p ∧ number dep la c hk b p = k := by
+    simp only [label,he,Option.some.injEq,reduceCtorEq,false_or] at hb
+    split at hb
+    · next ha =>
+      split at hb
+      · next h => exact ⟨ha,h.symm⟩
+      exact False.elim (hb rfl)
+    exact False.elim (hb rfl)
+  obtain ⟨ha,hx⟩ := heq i hi
+  obtain ⟨hb,hy⟩ := heq j hj
+  rw [number_eq dep la c hk i ha] at hx
+  rw [number_eq dep la c hk j hb] at hy
+  rcases lt_trichotomy i j with h|h|h
+  · exact False.elim ((epochId_strict dep la c hk p h hb).ne (hx.trans hy.symm))
+  · exact h
+  exact False.elim ((epochId_strict dep la c hk p h ha).ne (hy.trans hx.symm))
+
+theorem total_bound (p : UnifiedSpace H R) : ∑ j ∈ range (B), |(Y) j p| ≤ (E) * (M) := by
+  have hm := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  have ht := exposed_sum dep la c hk p (B) α hm
+    (err := fun j => |(Y) j p|) (fun j => label_bound dep la c hk j L n (e) ref p)
+  unfold budget
+  cases he : ref.epoch with
+  | none => exact ht
+  | some k =>
+    rw [NNReal.coe_min, min_mul_of_nonneg _ _ hm]
+    refine le_min ht ?_
+    by_cases hx : ∃ j ∈ range (B), (Y) j p ≠ 0
+    · obtain ⟨j,hj,h⟩ := hx
+      rw [sum_eq_single_of_mem j hj]
+      · refine (label_bound dep la c hk j L n (e) ref p).trans ?_
+        split
+        · exact le_rfl
+        exact mul_nonneg (e).coe_nonneg hm
+      intro i _ hne
+      rw [show (Y) i p = 0 from Classical.byContradiction fun hi =>
+        hne (label_unique dep la c hk L n α ref he p hi h), abs_zero]
+    push Not at hx
+    rw [sum_eq_zero fun j hj => abs_eq_zero.mpr (hx j hj)]
+    exact mul_nonneg (e).coe_nonneg hm
 
 /-- The pathwise exposure budget applies once for the whole table, not
 once per cell. No independence among timers is needed. -/
-theorem mass_bound (p : UnifiedSpace H R) : ∑ k, |(D) k p| ≤ α * (M) := by
+theorem mass_bound (p : UnifiedSpace H R) : ∑ k, |(D) k p| ≤ (E) * (M) := by
   unfold mass
   refine (sum_le_sum fun k _ => abs_sum_le_sum_abs _ _).trans ?_
   rw [sum_comm]
-  refine exposed_sum dep la c hk p (B) α (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) ?_
-  intro j
   simp only [abs_ite, abs_zero, sum_ite_eq, mem_univ, ite_true]
-  exact label_bound dep la c hk j L n (e) π τ p
+  exact total_bound dep la c hk L n α ref p
 
 theorem mass_mem (k : Cell) : MemLp ((D) k) 2 unifiedMeasure := by
   unfold mass
@@ -138,7 +213,7 @@ theorem mass_mem (k : Cell) : MemLp ((D) k) 2 unifiedMeasure := by
     funext p
     simp only [Set.indicator, Set.mem_preimage, Set.mem_singleton_iff]
   rw [he]
-  exact (label_mem dep la c hk j L n (e) π τ).indicator ha.nullMeasurableSet
+  exact (label_mem dep la c hk j L n (e) ref).indicator ha.nullMeasurableSet
 
 /-- Stream all the draws through the four registers of the executable. -/
 def table {N : ℕ} (w : Fin N → UnifiedSpace H R) : Table ℝ :=
@@ -146,14 +221,14 @@ def table {N : ℕ} (w : Fin N → UnifiedSpace H R) : Table ℝ :=
     (key dep la c hk j (w i), (Y) j (w i))).flatten
 
 theorem table_read {N : ℕ} (w : Fin N → UnifiedSpace H R) (k : Cell) :
-    (table dep la c hk L n α π τ w).read k = total ((D) k) N w := by
+    (table dep la c hk L n α ref w).read k = total ((D) k) N w := by
   simp only [table,fit_read,List.map_flatten,List.map_ofFn,List.sum_flatten,List.sum_ofFn,
     Function.comp_def,total,mass,sum_range]
 
-theorem sampling_uniform (N : ℕ) :
-    sampling unifiedMeasure N (D) ≤ Real.sqrt (Fintype.card Cell * ((α * (M)) ^ 2 / N)) :=
-  sampling_bound unifiedMeasure N (D) (mass_mem dep la c hk L n α π τ)
-    (mass_bound dep la c hk L n α π τ)
+theorem sampling_uniform (N : ℕ) (hN : 0 < N) :
+    sampling unifiedMeasure N (D) ≤ Real.sqrt (Fintype.card Cell * (((E) * (M)) ^ 2 / N)) / 2 :=
+  sampling_bound unifiedMeasure N (D) (mass_mem dep la c hk L n α ref) hN
+    (mass_bound dep la c hk L n α ref)
 
 local notation "μ" => (unifiedMeasure (H := H) (R := R))
 local notation "mean" => fun k => ∫ p, (D) k p ∂(μ)
@@ -184,12 +259,12 @@ theorem table_value (s : Cell → ℝ) :
   have ha (j) := (history_le dep la c hk j) _
     (prefer_measurable (score_measurable dep la c hk s j))
   have hf (j) : Integrable (f j) (μ) :=
-    ((label_mem dep la c hk j L n (e) π τ).integrable (by norm_num)).indicator (ha j)
+    ((label_mem dep la c hk j L n (e) ref).integrable (by norm_num)).indicator (ha j)
   have hg (k) : Integrable (g k) (μ) := by
     unfold g
     by_cases h : 0 < s k
     · simp only [h,ite_true]
-      exact (mass_mem dep la c hk L n α π τ k).integrable (by norm_num)
+      exact (mass_mem dep la c hk L n α ref k).integrable (by norm_num)
     simp only [h,ite_false]
     exact integrable_const _
   have he (k) : selected (s k) ((mean) k) = ∫ p, g k p ∂(μ) := by
@@ -216,58 +291,103 @@ theorem table_value (s : Cell → ℝ) :
 theorem table_best (s : Cell → ℝ) :
     (∑ j ∈ range (B), ∫ p in prefer (s ∘ key dep la c hk j), (Y) j p ∂(μ)) ≤
       Experience.value (μ) (D) := by
-  rw [table_value dep la c hk L n α π τ s]
+  rw [table_value dep la c hk L n α ref s]
   exact sum_le_sum fun k _ => sub_nonneg.mp (sign_regret _ _).1
 
 theorem compression_eq :
-    historyValue dep la c hk L n α π τ - Experience.value (μ) (D) =
-      compression dep la c hk L n α π τ := by
+    historyValue dep la c hk L n α ref - Experience.value (μ) (D) =
+      compression dep la c hk L n α ref := by
   have he : (∑ j ∈ range (B), ∫ p in prefer ((mean) ∘ key dep la c hk j), (Y) j p ∂(μ)) =
       Experience.value (μ) (D) := by
-    rw [table_value dep la c hk L n α π τ (mean)]
+    rw [table_value dep la c hk L n α ref (mean)]
     refine sum_congr rfl fun k _ => ?_
     have h := sign_regret ((mean) k) ((mean) k)
     rw [sub_self,abs_zero] at h
     exact (sub_eq_zero.mp (le_antisymm h.2 h.1)).symm
   rw [← he,historyValue,← sum_sub_distrib]
   exact sum_congr rfl fun j _ => selection_error (history_le dep la c hk j)
-    ((label_mem dep la c hk j L n (e) π τ).integrable (by norm_num))
+    ((label_mem dep la c hk j L n (e) ref).integrable (by norm_num))
     (score_measurable dep la c hk (mean) j)
 
 theorem trained_eq (N : ℕ) :
-    trained (μ) N (D) = ∑ k, ∫ w, (if (table dep la c hk L n α π τ w).choose k then
+    trained (μ) N (D) = ∑ k, ∫ w, (if (table dep la c hk L n α ref w).choose k then
       (mean) k else 0) ∂draws (μ) N := by
   simp only [trained,Experience.earned,Table.choose,table_read,Experience.selected]
 
 theorem history_bound (N : ℕ) (hN : 0 < N) :
-    let h := historyValue dep la c hk L n α π τ
-    let r := compression dep la c hk L n α π τ + trained (μ) N (D)
+    let h := historyValue dep la c hk L n α ref
+    let r := compression dep la c hk L n α ref + trained (μ) N (D)
     h ∈ Set.Icc r (r + sampling (μ) N (D)) := by
-  have ht := table_bound (μ) N (D) (mass_mem dep la c hk L n α π τ) hN
+  have ht := table_bound (μ) N (D) (mass_mem dep la c hk L n α ref) hN
   rw [← compression_eq]
   exact ⟨by linarith only [ht.1], by linarith only [ht.2]⟩
 
-theorem history_uniform :
-    historyValue dep la c hk L n α π τ ∈ Set.Icc (0 : ℝ) (α * (M)) := by
-  have hi (j) := (label_mem dep la c hk j L n (e) π τ).integrable (by norm_num)
-  refine ⟨sum_nonneg fun _ _ => integral_nonneg fun _ => le_max_left .., ?_⟩
-  refine (sum_le_sum fun j _ => opportunity_le (history_le dep la c hk j) (hi j)).trans ?_
-  unfold opportunity
-  rw [← integral_finsetSum _ (fun j _ => opportunity_integrable (hi j))]
-  refine (integral_mono (integrable_finsetSum _ (fun j _ => opportunity_integrable (hi j)))
-    (integrable_const ((α : ℝ) * (M))) ?_).trans ?_
-  · intro p
-    refine exposed_sum dep la c hk p (B) α (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
-      (fun j => le_trans (max_le (abs_nonneg _) (le_abs_self _)) ?_)
-    exact label_bound dep la c hk j L n (e) π τ p
+/-- Total favorable price with hindsight. A missing timer contributes
+zero. Wins are counted before averaging, unlike the fitted table. -/
+def favorable (p : UnifiedSpace H R) : ℝ := ∑ j ∈ range (B), max 0 ((Y) j p)
+
+local notation "win" => favorable dep la c hk L n α ref
+
+theorem favorable_mem (p : UnifiedSpace H R) : (win) p ∈ Set.Icc (0 : ℝ) ((E) * (M)) := by
+  refine ⟨sum_nonneg fun _ _ => le_max_left .., ?_⟩
+  exact (sum_le_sum fun _ _ => max_le (abs_nonneg _) (le_abs_self _)).trans
+    (total_bound dep la c hk L n α ref p)
+
+theorem favorable_measurable : Measurable (win) := by
+  unfold favorable
+  exact measurable_fun_sum _ fun j _ => measurable_const.max
+    (label_measurable dep la c hk j L n (e) ref)
+
+private theorem favorable_integrable : Integrable (win) (μ) :=
+  integrable_finsetSum _ fun j _ =>
+    opportunity_integrable ((label_mem dep la c hk j L n (e) ref).integrable (by norm_num))
+
+theorem history_le_favorable :
+    historyValue dep la c hk L n α ref ≤ ∫ p, (win) p ∂(μ) := by
+  have hi (j) := (label_mem dep la c hk j L n (e) ref).integrable (by norm_num)
+  unfold favorable
+  rw [integral_finsetSum _ (fun j _ => opportunity_integrable (hi j))]
+  exact sum_le_sum fun j _ => opportunity_le (history_le dep la c hk j) (hi j)
+
+theorem favorable_ceiling : (∫ p, (win) p ∂(μ)) ≤ (E) * (M) := by
+  refine (integral_mono (favorable_integrable dep la c hk L n α ref)
+    (integrable_const (((E) : ℝ) * (M))) (fun p =>
+      (favorable_mem dep la c hk L n α ref p).2)).trans ?_
   rw [integral_const,probReal_univ,one_smul]
+
+theorem history_uniform :
+    historyValue dep la c hk L n α ref ∈ Set.Icc (0 : ℝ) ((E) * (M)) :=
+  ⟨sum_nonneg fun _ _ => integral_nonneg fun _ => le_max_left ..,
+    (history_le_favorable dep la c hk L n α ref).trans
+      (favorable_ceiling dep la c hk L n α ref)⟩
+
+/-- Hindsight collects a positive price only on worlds where some
+reference timer has a positive mark. This bound also covers pooling. -/
+theorem history_le_frequency :
+    let S := {p | (win) p = 0}
+    historyValue dep la c hk L n α ref ≤ (1 - (μ).real S) * ((E) * (M)) := by
+  intro S
+  have hs : MeasurableSet S := (measurableSet_singleton (0 : ℝ)).preimage
+    (favorable_measurable dep la c hk L n α ref)
+  have hl : (win) ≤ Sᶜ.indicator (fun _ => ((E) : ℝ) * (M)) := by
+    intro p
+    by_cases h : p ∈ S
+    · rw [Set.indicator_of_notMem (show p ∉ Sᶜ from fun hn => hn h)]
+      exact le_of_eq h
+    rw [Set.indicator_of_mem (show p ∈ Sᶜ from h)]
+    exact (favorable_mem dep la c hk L n α ref p).2
+  refine (history_le_favorable dep la c hk L n α ref).trans ?_
+  refine (integral_mono (favorable_integrable dep la c hk L n α ref)
+    ((integrable_const _).indicator hs.compl) hl).trans ?_
+  rw [integral_indicator hs.compl,setIntegral_const,measureReal_compl hs,probReal_univ,
+    smul_eq_mul]
 
 end Training
 
 section Transfer
-variable (j : ℕ) (L : ℝ≥0) (n : ℕ) (e : ℝ≥0) (π τ : ℕ → Policy dep la c kn)
+variable (j : ℕ) (L : ℝ≥0) (n : ℕ) (e : ℝ≥0) (ref : Replay dep la c kn)
 
-local notation "Y" => label dep la c hk j L n e π τ
+local notation "Y" => label dep la c hk j L n e ref
 local notation "I" => history dep la c hk j
 local notation "Hval" => opportunity (unifiedMeasure[(Y) | (I)])
 
@@ -281,13 +401,13 @@ def mismatch (a b : Policy dep la c kn) : ℝ≥0∞ :=
   ENNReal.ofReal (min x (x - ∫ p in A, (Y) p ∂unifiedMeasure))
 
 theorem mismatch_bounds (a b : Policy dep la c kn) :
-    let m := mismatch dep la c hk j L n e π τ a b
+    let m := mismatch dep la c hk j L n e ref a b
     price dep la c L n a.val - price dep la c L n b.val ∈
       Set.Icc m (m + ENNReal.ofReal (Hval)) := by
   let d := difference dep la c L n a b
   let A := prefer (unifiedMeasure[d | (I)])
   have hm : MeasurableSet[(I)] A := prefer_measurable stronglyMeasurable_condExp
-  have hy := (label_mem dep la c hk j L n e π τ).integrable (by norm_num)
+  have hy := (label_mem dep la c hk j L n e ref).integrable (by norm_num)
   have h := (best_selection (history_le dep la c hk j) hy).2 A hm
   have hn : 0 ≤ (Hval) := integral_nonneg fun _ => le_max_left ..
   rw [price_sub]
@@ -302,14 +422,14 @@ the difference *between* continuations. In particular, if their signed
 gains agree with the reference mark, there is no transfer charge. -/
 theorem mismatch_le (a b : Policy dep la c kn) :
     let d := difference dep la c L n a b
-    mismatch dep la c hk j L n e π τ a b ≤
+    mismatch dep la c hk j L n e ref a b ≤
       ENNReal.ofReal (opportunity (unifiedMeasure[d - (Y) | (I)])) := by
   intro d
   let A := prefer (unifiedMeasure[d | (I)])
   have hm : MeasurableSet[(I)] A := prefer_measurable stronglyMeasurable_condExp
   have hu := history_le dep la c hk j
   have hd : Integrable d unifiedMeasure := (difference_memLp dep la c L n a b).integrable (by norm_num)
-  have hy := (label_mem dep la c hk j L n e π τ).integrable (by norm_num)
+  have hy := (label_mem dep la c hk j L n e ref).integrable (by norm_num)
   have h := best_selection hu hd
   have hf : (∫ p, d p ∂unifiedMeasure) ≤ ∫ p in A, d p ∂unifiedMeasure := by
     rw [show (∫ p in A, d p ∂unifiedMeasure) = _ from h.1]
@@ -321,32 +441,33 @@ theorem mismatch_le (a b : Policy dep la c kn) :
 
 def transfer : ℝ≥0∞ :=
   ⨆ b, ⨆ _ : menu dep la c hk j b, ⨅ a, ⨅ _ : fixed dep la c hk j a,
-    mismatch dep la c hk j L n e π τ a b
+    mismatch dep la c hk j L n e ref a b
 
 /-- Retain the actual menu and both optimizations of future behavior. -/
 theorem loss_bounds :
-    let t := transfer dep la c hk j L n e π τ
+    let t := transfer dep la c hk j L n e ref
     loss dep la c hk j L n ∈ Set.Icc t (t + ENNReal.ofReal (Hval)) :=
-  menu_envelope dep la c hk j L n (mismatch dep la c hk j L n e π τ)
-    (ENNReal.ofReal (Hval)) (mismatch_bounds dep la c hk j L n e π τ)
+  menu_envelope dep la c hk j L n (mismatch dep la c hk j L n e ref)
+    (ENNReal.ofReal (Hval)) (mismatch_bounds dep la c hk j L n e ref)
 
 end Transfer
 
 section Horizon
-variable (L : ℝ≥0) (n : ℕ) (α : ℝ≥0) (π τ : ℕ → Policy dep la c kn)
+variable (L : ℝ≥0) (n : ℕ) (α : ℝ≥0) (ref : Replay dep la c kn)
 local notation "B" => handoversThrough (cfg) n
 local notation "e" => exposure dep kn (B) α
-local notation "D" => mass dep la c hk L n α π τ
-local notation "hval" => historyValue dep la c hk L n α π τ
-local notation "rest" => fun j => transfer dep la c hk j L n (e) π τ
+local notation "E" => budget dep kn n α ref.epoch
+local notation "D" => mass dep la c hk L n α ref
+local notation "hval" => historyValue dep la c hk L n α ref
+local notation "rest" => fun j => transfer dep la c hk j L n (e) ref
 local notation "inc" => fun j => opportunity
-  (unifiedMeasure[label dep la c hk j L n (e) π τ | history dep la c hk j])
+  (unifiedMeasure[label dep la c hk j L n (e) ref | history dep la c hk j])
 
 /-- The remaining mismatch cannot accumulate a separate cap at every
 timer, even when the continuations are very different. -/
 theorem transfer_sum :
     ∑ j ∈ range (B), (rest) j ≤ cap dep c L :=
-  (sum_le_sum fun j _ => (loss_bounds dep la c hk j L n (e) π τ).1).trans
+  (sum_le_sum fun j _ => (loss_bounds dep la c hk j L n (e) ref).1).trans
     (loss_sum_le dep la c hk L n (B))
 
 /-- Settle the receiver's own first-crossing timing and service charges
@@ -356,13 +477,13 @@ def other : ℝ≥0∞ :=
     (senderLoss dep la c L n hk j + settledParts dep la c hk j L n true ((rest) j))
 
 theorem decisions_mem :
-    let x := other dep la c hk L n α π τ
+    let x := other dep la c hk L n α ref
     remainingDecisions dep la c L n hk true ∈ Set.Icc x (x + ENNReal.ofReal (hval)) := by
   have h (j) :
       let p := settledParts dep la c hk j L n true ((rest) j)
       remainingBetween dep la c L n hk true j ∈ Set.Icc p (p + ENNReal.ofReal ((inc) j)) := by
     rw [← settledParts_loss]
-    exact parts_ineq (loss_bounds dep la c hk j L n (e) π τ) _ _ _ _
+    exact parts_ineq (loss_bounds dep la c hk j L n (e) ref) _ _ _ _
   dsimp only [remainingDecisions,other,historyValue]
   constructor
   · exact add_le_add le_rfl (sum_le_sum fun j _ => add_le_add le_rfl (h j).1)
@@ -372,29 +493,63 @@ theorem decisions_mem :
   rw [add_assoc]
   exact add_le_add le_rfl (h j).2
 
+/-- Exact finite-sample test for missed opportunities. If the remaining
+decision loss exceeds the other terms by more than a fraction δ of
+the exposure budget, the probability of seeing no favorable timer in
+N independent whole worlds is at most (1-δ)^N. No inference about the
+size of the other terms is made. -/
+theorem no_wins (N : ℕ) {δ : ℝ} (hδ : δ ≤ 1) :
+    let d := remainingDecisions dep la c L n hk true
+    let t := other dep la c hk L n α ref
+    (draws unifiedMeasure N).real {w | t + ENNReal.ofReal (δ * ((E) * (M))) < d ∧
+      ∀ i, favorable dep la c hk L n α ref (w i) = 0} ≤ (1-δ)^N := by
+  intro d t
+  let ν := unifiedMeasure (H := H) (R := R)
+  let S := {p | favorable dep la c hk L n α ref p = 0}
+  have hn : 0 ≤ 1-δ := sub_nonneg.mpr hδ
+  by_cases he : t + ENNReal.ofReal (δ * ((E) * (M))) < d
+  · have hp : ν.real S ≤ 1-δ := by
+      by_contra! h
+      have hw : 1 - ν.real S ≤ δ := by linarith only [h]
+      have hm := (history_le_frequency dep la c hk L n α ref).trans
+        (mul_le_mul_of_nonneg_right hw
+          (mul_nonneg (E).coe_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)))
+      exact he.not_ge ((decisions_mem dep la c hk L n α ref).2.trans
+        (add_le_add le_rfl (ENNReal.ofReal_le_ofReal hm)))
+    have heq : {w : Fin N → UnifiedSpace H R | t + ENNReal.ofReal (δ * ((E) * (M))) < d ∧
+        ∀ i, favorable dep la c hk L n α ref (w i) = 0} = Set.univ.pi (fun _ => S) := by
+      ext w
+      simp [he,S,Set.mem_pi]
+    rw [heq,draws,Measure.real_def,Measure.pi_pi,prod_const,card_univ,Fintype.card_fin,
+      ENNReal.toReal_pow]
+    exact pow_le_pow_left₀ ENNReal.toReal_nonneg hp N
+  simp only [he,false_and,Set.ofPred_false,measureReal_empty]
+  exact pow_nonneg hn _
+
 /-- A learned opportunity price for the *issued* algorithm. Clipping
-at the pathwise exposure budget can only reduce the sampling allowance. -/
+at the full-prior favorable price can only reduce the sampling allowance. -/
 def quote (N : ℕ) : ℝ :=
-  min (α * (M)) (compression dep la c hk L n α π τ +
+  min (∫ p, favorable dep la c hk L n α ref p ∂unifiedMeasure) (compression dep la c hk L n α ref +
     trained unifiedMeasure N (D) + sampling unifiedMeasure N (D))
 
 theorem quote_bounds {N : ℕ} (hN : 0 < N) :
-    quote dep la c hk L n α π τ N ∈ Set.Icc (hval)
-      ((hval) + Real.sqrt (Fintype.card Cell * ((α * (M)) ^ 2 / N))) := by
-  have h := history_bound dep la c hk L n α π τ N hN
-  exact ⟨le_min (history_uniform dep la c hk L n α π τ).2 h.2,
-    (min_le_right ..).trans (add_le_add h.1 (sampling_uniform dep la c hk L n α π τ N))⟩
+    quote dep la c hk L n α ref N ∈ Set.Icc (hval)
+      ((hval) + Real.sqrt (Fintype.card Cell * (((E) * (M)) ^ 2 / N)) / 2) := by
+  have h := history_bound dep la c hk L n α ref N hN
+  exact ⟨le_min (history_le_favorable dep la c hk L n α ref) h.2,
+    (min_le_right ..).trans (add_le_add h.1 (sampling_uniform dep la c hk L n α ref N hN))⟩
 
 def bound (N : ℕ) : ℝ≥0∞ :=
-  other dep la c hk L n α π τ + ENNReal.ofReal (quote dep la c hk L n α π τ N)
+  other dep la c hk L n α ref + ENNReal.ofReal (quote dep la c hk L n α ref N)
 
 theorem bound_mem {N : ℕ} (hN : 0 < N) :
     let d := remainingDecisions dep la c L n hk true
-    bound dep la c hk L n α π τ N ∈ Set.Icc d (d + ENNReal.ofReal (α * (M))) := by
-  have h := decisions_mem dep la c hk L n α π τ
+    bound dep la c hk L n α ref N ∈ Set.Icc d (d + ENNReal.ofReal ((E) * (M))) := by
+  have h := decisions_mem dep la c hk L n α ref
   exact ⟨h.2.trans (add_le_add le_rfl (ENNReal.ofReal_le_ofReal
-    (quote_bounds dep la c hk L n α π τ hN).1)),
-    add_le_add h.1 (ENNReal.ofReal_le_ofReal (min_le_left ..))⟩
+    (quote_bounds dep la c hk L n α ref hN).1)),
+    add_le_add h.1 (ENNReal.ofReal_le_ofReal ((min_le_left ..).trans
+      (favorable_ceiling dep la c hk L n α ref)))⟩
 
 /-- Long-run comparison with any admissible coded solution. The
 reference pairs may vary with horizon and clipping level. Their mismatch
@@ -402,18 +557,18 @@ is charged inside the bound, with no hypothesis on their performance. -/
 theorem excess_le_learning {Msg : Type} {σ : CodedSolution H R Msg}
     (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) (hR : 0 < R)
     (a : ℝ≥0) {N : ℕ} (hN : 0 < N)
-    (base alt : ℝ≥0 → ℕ → ℕ → Policy dep la c kn) :
+    (replay : ℝ≥0 → ℕ → Replay dep la c kn) :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       σ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun i =>
-      bound dep la c hk l i a (base l i) (alt l i) N) atTop +
+      bound dep la c hk l i a (replay l i) N) atTop +
       (Readout.timingRate dep la c hk +
         (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
           Reserved.rate dep la c hk))) atTop := by
   refine (excess_le_settled_readout dep la c hk hσ hR).trans ?_
   exact liminf_le_liminf (Eventually.of_forall fun l => add_le_add
     (limsup_le_limsup (Eventually.of_forall fun i =>
-      (bound_mem dep la c hk l i a (base l i) (alt l i) hN).1)) le_rfl)
+      (bound_mem dep la c hk l i a (replay l i) hN).1)) le_rfl)
 
 end Horizon
 end Unisono.Solutions.Tight.Bellman.Timer.Learning

@@ -49,25 +49,26 @@ uses at least one handover even for very short configured rounds. -/
 private theorem step_epoch (g : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (s : AlgState H R ℝ) (e : AlgEvent H R ℝ) :
     let t := (stepHost g tp g.sender s e).1
-    t.epochCap = s.epochCap ∨
+    (t.epochCap = s.epochCap ∧ t.epochId = s.epochId) ∨
       e.obs = .timer ∧ s.epochCap < s.capCount ∧ t.epochCap = s.capCount ∧
-      tp.knobs.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * g.blockDur := by
+      tp.knobs.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * g.blockDur ∧
+      t.epochId = s.epochId + 1 := by
   obtain ⟨now,ev⟩ := e
   cases ev with
-  | asked | handed => exact Or.inl rfl
+  | asked | handed => exact Or.inl ⟨rfl,rfl⟩
   | received h msg frames stamp =>
     left
     cases msg with
-    | ping => dsimp only [stepHost,stepReceived]; split_ifs <;> rfl
+    | ping => dsimp only [stepHost,stepReceived]; split_ifs <;> exact ⟨rfl,rfl⟩
     | pong =>
       dsimp only [stepHost,stepReceived]
       simp only [↓reduceIte]
-      split <;> rfl
+      split <;> exact ⟨rfl,rfl⟩
     | audio | sync =>
-      simp only [stepHost,stepReceived, ↓reduceIte, decide_true, Bool.true_or]
+      simp only [stepHost,stepReceived, ↓reduceIte, decide_true, Bool.true_or, and_self]
     | feedback =>
       simp only [stepHost,stepReceived, ↓reduceIte]
-      rfl
+      exact ⟨rfl,rfl⟩
   | timer =>
     dsimp only [stepHost,stepTimer]
     simp only [↓reduceIte]
@@ -75,18 +76,19 @@ private theorem step_epoch (g : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     · right
       obtain ⟨hc,hd⟩ := Bool.and_eq_true_iff.mp h
       have hp : 0 < s.capCount - s.epochCap := of_decide_eq_true hc
-      exact ⟨trivial, by omega, rfl, of_decide_eq_true hd⟩
+      exact ⟨trivial, by omega, rfl, of_decide_eq_true hd,rfl⟩
     · left
-      rfl
+      exact ⟨rfl,rfl⟩
 
 private theorem epoch (p : UnifiedSpace H R) (i : ℕ) :
     let s := (sender) p i
     let t := (sender) p (i+1)
     let v := fun j => ((S).states ((W) p) la j).views dep.sender
-    t.epochCap = s.epochCap ∨
+    (t.epochCap = s.epochCap ∧ t.epochId = s.epochId) ∨
       (∃ x, v (i+1) = v i ++ [⟨x,.timer⟩]) ∧
       s.epochCap < s.capCount ∧ t.epochCap = s.capCount ∧
-      kn.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * (cfg).blockDur := by
+      kn.ermRoundDur ≤ ((s.capCount - s.epochCap : ℕ) : ℝ) * (cfg).blockDur ∧
+      t.epochId = s.epochId + 1 := by
   dsimp only
   obtain ⟨h,obs,hv,_⟩ := states_succ_cases (S) ((W) p) la i
   unfold senderAt tightHostStateAt
@@ -102,12 +104,12 @@ private theorem epoch (p : UnifiedSpace H R) (i : ℕ) :
     refine ⟨⟨now,?_⟩,hs⟩
     cases obs <;> first | rfl | cases he
   rw [Function.update_of_ne hh]
-  exact Or.inl rfl
+  exact Or.inl ⟨rfl,rfl⟩
 
 private theorem epoch_mono (p : UnifiedSpace H R) :
     Monotone fun i => ((sender) p i).epochCap := by
   refine monotone_nat_of_le_succ fun i => ?_
-  rcases epoch dep la c (kn := kn) p i with he | ⟨_,hl,he,_⟩
+  rcases epoch dep la c (kn := kn) p i with ⟨he,_⟩ | ⟨_,hl,he,_⟩
   · exact he.ge
   · exact hl.le.trans he.ge
 
@@ -172,7 +174,7 @@ theorem cut_unique {b i : ℕ} {p : UnifiedSpace H R}
   by_contra hne
   have hlt := lt_of_le_of_ne hle hne
   have hr := cap_rise (cut_committed dep la c hk (b := b) (p := p) (hlt.trans hu))
-  rcases epoch dep la c (kn := kn) p ((J) b p) with h | ⟨_,_,he,_⟩
+  rcases epoch dep la c (kn := kn) p ((J) b p) with ⟨h,_⟩ | ⟨_,_,he,_⟩
   · exact hr.ne h.symm
   have hcap : ((sender) p ((Handover) p b + 1)).capCount = b+1 :=
     (freshAudioLogInv_run dep la c kn p la _).1.trans (handover_facts dep la c hk p b).2.1
@@ -180,7 +182,7 @@ theorem cut_unique {b i : ℕ} {p : UnifiedSpace H R}
     (he.ge.trans (epoch_mono dep la c (kn := kn) p hlt))
   have hi := (capture_mono dep la c (kn := kn) p hu.le).trans
     (capture_at dep la c hk p (b+1)).le
-  rcases epoch dep la c (kn := kn) p i with h | ⟨_,hh,_⟩
+  rcases epoch dep la c (kn := kn) p i with ⟨h,_⟩ | ⟨_,hh,_⟩
   · exact (cap_rise hc).ne h.symm
   exact hh.not_ge (hi.trans (hcap.ge.trans lo))
 
@@ -208,7 +210,7 @@ private theorem elapsed_step (b : ℕ) (p : UnifiedSpace H R) :
     have hc := cap_rise (cut_committed dep la c hk ha)
     have hj : (J) b p + 1 ≤ (Handover) p (b+1) := ha
     refine le_trans ?_ (sub_le_sub (hm hj) (hm (cut_mem dep la c hk b p).1.le))
-    rcases epoch dep la c (kn := kn) p ((J) b p) with he | ⟨_,hl,he,hd⟩
+    rcases epoch dep la c (kn := kn) p ((J) b p) with ⟨he,_⟩ | ⟨_,hl,he,hd,_⟩
     · exact (hc.ne he.symm).elim
     refine le_trans hd (le_of_eq ?_)
     dsimp only [elapsed]
@@ -228,6 +230,24 @@ theorem active_time (p : UnifiedSpace H R) (B : ℕ) :
   refine (sub_le_self _ (mul_nonneg (Nat.cast_nonneg _) (block_nonneg dep))).trans ?_
   exact mul_le_mul_of_nonneg_right (Nat.cast_le.mpr
     ((min_le_right ..).trans (capture_at dep la c hk p B).le)) (block_nonneg dep)
+
+/-- A numbered epoch can be selected at most once, even though the
+corresponding handover depends on the realized trajectory. -/
+theorem epochId_strict (p : UnifiedSpace H R) {b d : ℕ} (h : b < d)
+    (hd : active dep la c hk d p) :
+    ((sender) p ((J) b p + 1)).epochId < ((sender) p ((J) d p + 1)).epochId := by
+  have mono : Monotone fun i => ((sender) p i).epochId := by
+    refine monotone_nat_of_le_succ fun i => ?_
+    rcases epoch dep la c (kn := kn) p i with ⟨_,he⟩ | ⟨_,_,_,_,he⟩
+    · exact he.ge
+    exact (Nat.le_succ _).trans he.ge
+  have hj : (J) b p < (J) d p :=
+    lt_of_le_of_lt (((cut_mem dep la c hk b p).2).trans
+      ((handover_strict dep la c hk p).monotone h)) (cut_mem dep la c hk d p).1
+  refine lt_of_le_of_lt (mono (Nat.succ_le_of_lt hj)) ?_
+  rcases epoch dep la c (kn := kn) p ((J) d p) with ⟨he,_⟩ | ⟨_,_,_,_,he⟩
+  · exact ((cap_rise (cut_committed dep la c hk hd)).ne he.symm).elim
+  exact (Nat.lt_succ_self _).trans_eq he.symm
 
 end Counting
 
@@ -301,7 +321,7 @@ theorem view_timer {b : ℕ} {p : UnifiedSpace H R} (h : active dep la c hk b p)
     ∃ x, v.2 = v.1 ++ [⟨x,.timer⟩] := by
   dsimp only [view,senderViews]
   rw [ite_eq_left h]
-  rcases epoch dep la c (kn := kn) p ((J) b p) with he | ⟨hv,_⟩
+  rcases epoch dep la c (kn := kn) p ((J) b p) with ⟨he,_⟩ | ⟨hv,_⟩
   · exact ((cap_rise (cut_committed dep la c hk h)).ne he.symm).elim
   exact hv
 
@@ -904,6 +924,7 @@ theorem menu_envelope (bill : Policy dep la c kn → Policy dep la c kn → ℝ�
   refine le_trans ?_ (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
   simp_rw [← iInf_sub_finite _ (ht τ),ENNReal.iInf_add]
   exact iInf_mono fun π => iInf_mono fun _ => (h π τ).2
+
 private theorem optimize (off : Policy dep la c kn → Prop)
     (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞) (slack : ℝ≥0∞)
     (bounds : ∀ π τ, off τ → bill π τ ∈ Set.Icc

@@ -764,6 +764,11 @@ private theorem measurable_algState_g4 :
   Measurable.mono (comap_measurable _) (le_trans (le_trans le_sup_right le_sup_left) le_sup_left)
     le_rfl
 
+/-- Identifies a requested replay epoch from the sender's own state. -/
+theorem measurable_epochId :
+    Measurable fun s : AlgState H R ℝ => s.epochId :=
+  measurable_algState_g4.snd.snd.snd.snd.fst
+
 private theorem measurable_algState_g5 :
     Measurable fun s : AlgState H R ℝ =>
       (s.curRoundStats, s.roundHist, s.levels, s.lastPlayed, s.pend, s.fecPar, s.dstNacks) :=
@@ -2541,8 +2546,7 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_decisionHistory :
     Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => decisionHistory x.1 x.2 := by
-  have hi : Measurable fun x : AlgState H R ℝ => x.epochId :=
-    measurable_algState_g4.snd.snd.snd.snd.fst
+  have hi := measurable_epochId (H := H) (R := R)
   have h₁ := measurable_algState_g5 (H := H) (R := R)
   exact measurable_cond' ((Measurable.of_discrete (f := fun i : ℕ × ℕ => i.1 != i.2)).comp
     ((hi.comp measurable_fst).prodMk (hi.comp measurable_snd))) (h₁.snd.fst.comp measurable_snd)

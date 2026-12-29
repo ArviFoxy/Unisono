@@ -29,6 +29,13 @@ def mark (exposure miss gain : K) : K :=
   let m := sMul exposure miss
   sMax (sNeg m) (sMin m gain)
 
+/-- Expected loss from getting a sign wrong, bounded using the
+population mean and variance of one world's total. At a tie both
+decisions have zero regret, including when the variance is zero. -/
+def signPrice (mean variance : K) (worlds : Nat) : K :=
+  let den := sAdd variance (sMul (AlgScalar.ofNat worlds) (sMul mean mean))
+  if AlgScalar.lt s0 den then sMul (AlgScalar.abs mean) (sDiv variance den) else s0
+
 /-- Four signed sums, with no list of worlds or chain of function updates. -/
 structure Table (K : Type) where
   neither : K
