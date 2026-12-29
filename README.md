@@ -675,6 +675,12 @@ The Bellman clock line shows how much of the fixed allowance is
 reserved for skipped frames and how much can be deducted using the
 population distribution of one-way propagation delays. The receiver
 has no access to either realized delay.
+The [probe budget](docs/theorems.md#pricing-the-receivers-clock-correction)
+shows how much clock uncertainty the silence comparison can tolerate
+if the command forecast costs zero. With `--windows`, the probe cost
+uses actual returned timestamps and the estimated command cost. Its
+clock RMS measures uncertainty on covered frames. The pair RMS in the
+playback report measures the desynchronization that actually occurred.
 The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.
 It uses the target moments at capture only when the radius decreases

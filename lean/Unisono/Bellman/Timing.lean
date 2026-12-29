@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Capture
+public import Unisono.Bellman.ClockBand
 public import Unisono.Bellman.Coordination
 public import Unisono.Bellman.FirstLate
 public import Unisono.Bellman.Starts
@@ -282,9 +283,16 @@ private theorem endpoint_reading (n : ℕ) (a : PlayedEndpoint (S) (W) la r n) :
   rw [one_mul] at h
   exact mul_le_mul_of_nonneg_left (h.trans (le_abs_self _)) (Real.exp_pos _).le
 
+variable (kn) in
+private def coversRead (i : ℕ) (x : ℝ) : Prop :=
+  ∀ a : PlayedEndpoint (S) (W) la r i,
+    Real.exp maxClockLogRate * (endpointClockError dep la c kn r p i a +
+      endpointTimestampError dep la c kn r p i a) ≤ x
+
 include hk in
-private theorem delay_le {i : ℕ} {t : Time} (ht : (W).playTime F r i = some t) :
-    t - (W).source.capture i ≤ G + X r p i := by
+private theorem delay_of_read {i : ℕ} {t : Time} {x : ℝ} (hread : coversRead dep la c kn r p i x)
+    (ht : (W).playTime F r i = some t) :
+    t - (W).source.capture i ≤ G + x := by
   unfold World.playTime playTime at ht
   split_ifs at ht with h
   · obtain ⟨a,ha⟩ := playedEndpoint_exists dep la c kn r p (Nat.find_spec h)
@@ -296,7 +304,7 @@ private theorem delay_le {i : ℕ} {t : Time} (ht : (W).playTime F r i = some t)
     rw [mul_add] at he
     rw [seconds_eq]
     refine le_trans (b := ((W).speaker r).out a.k - (W).source.capture i) (sub_le_sub ?_ le_rfl)
-      (he.trans (add_le_add le_rfl (endpoint_reading dep la c hk r p i a)))
+      (he.trans (add_le_add le_rfl (hread a)))
     rw [ha]
     have ho := ((W).speaker r).out_strictMono.monotone (Nat.le_succ (Nat.find h))
     have hf : ((i : ℝ) - x) / (y - x) ≤ 1 := by
@@ -304,6 +312,11 @@ private theorem delay_le {i : ℕ} {t : Time} (ht : (W).playTime F r i = some t)
       exact sub_le_sub hny le_rfl
     exact (add_le_add_right (mul_le_of_le_one_left (sub_nonneg.mpr ho) hf) _).trans_eq
       (add_sub_cancel ..)
+
+include hk in
+private theorem delay_le {i : ℕ} {t : Time} (ht : (W).playTime F r i = some t) :
+    t - (W).source.capture i ≤ G + X r p i :=
+  delay_of_read dep la c hk r p (endpoint_reading dep la c hk r p i) ht
 
 section Charges
 
@@ -686,10 +699,15 @@ private theorem targetWidth_cases (i : ℕ) :
   exact Or.inl rfl
 
 variable (kn) in
-private def timingOnly (cross : Bool) (n : ℕ) : ℝ≥0∞ :=
-  c.sync * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((dist j cross p n)^2)) +
+private def timingAtSync (n : ℕ) (value : ℝ≥0∞) : ℝ≥0∞ :=
+  c.sync * value +
   c.latency * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal (offset n + offset n + (LG + X j p n))) +
   c.tracking * ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((Z j p n + X j p n)^2))
+
+variable (kn) in
+private def timingOnly (cross : Bool) (n : ℕ) : ℝ≥0∞ :=
+  timingAtSync dep la c kn p n
+    ((R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((dist j cross p n)^2))
 
 variable (kn) in
 private def timingBillWith (cross : Bool) (n : ℕ) : ℝ≥0∞ :=
@@ -761,9 +779,10 @@ private theorem tracking_charge [Fintype H] (hR : 0 < R) :
         (fun i => (targetWidth_measurable dep la c j i).add (reading_measurable dep la c j i))
 
 include hk in
-private theorem timingOnly_charge [Fintype H] (hR : 0 < R) (cross : Bool) :
-    Charge dep (fun ω => timingOnly dep la c kn ω cross)
-      ((c.sync : ℝ) * syncPrice cross + (scores).2.1 + (scores).2.2) := by
+private theorem timingAtSync_charge [Fintype H] (hR : 0 < R)
+    {f : UnifiedSpace H R → ℕ → ℝ≥0∞} {v : ℝ} (hc : Charge dep f v) :
+    Charge dep (fun ω n => timingAtSync dep la c kn ω n (f ω n))
+      ((c.sync : ℝ) * v + (scores).2.1 + (scores).2.2) := by
   have hg := latency_pos dep la c hk
   have hl : Charge dep (fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R,
       ENNReal.ofReal (offset n + offset n + (LG + X j ω n)))
@@ -773,16 +792,21 @@ private theorem timingOnly_charge [Fintype H] (hR : 0 < R) (cross : Bool) :
         (fun i => measurable_const.add (measurable_const.add (reading_measurable dep la c j i)))
         (add_pos_of_pos_of_nonneg hg (reading_bound dep la c hk j pairs).1)
   have hs := tracking_charge dep la c hk pairs hR
-  have hc := sync_charge dep la c hk pairs hR cross
   have h := ((hc.scale c.sync.coe_nonneg).add
     (hl.scale c.latency.coe_nonneg)).add (hs.scale c.tracking.coe_nonneg)
   simp only [ENNReal.ofReal_coe_nnreal, sq] at h
-  change Charge dep _ ((c.sync : ℝ) * syncPrice cross +
+  change Charge dep _ ((c.sync : ℝ) * v +
     (c.latency : ℝ) * speakerMean (fun j => LG + E j) +
     (c.tracking : ℝ) * speakerMean (fun j => square (TR j + E j)))
-  unfold timingOnly
+  unfold timingAtSync
   simp only [sq]
   exact h
+
+include hk in
+private theorem timingOnly_charge [Fintype H] (hR : 0 < R) (cross : Bool) :
+    Charge dep (fun ω => timingOnly dep la c kn ω cross)
+      ((c.sync : ℝ) * syncPrice cross + (scores).2.1 + (scores).2.2) :=
+  timingAtSync_charge dep la c hk pairs hR (sync_charge dep la c hk pairs hR cross)
 
 include hk in
 private theorem timing_charge_with [Fintype H] (hR : 0 < R) (cross : Bool) :
@@ -798,16 +822,7 @@ local notation "netFrames" => (scores).1 + (scores).2.1 + (scores).2.2
 
 variable (kn) in
 private def timingOnlyBill (n : ℕ) : ℝ≥0∞ :=
-  min (timingOnly dep la c kn p false n) (timingOnly dep la c kn p true n)
-
-include hk in
-private theorem timingOnlyBill_charge [Fintype H] (hR : 0 < R) :
-    Charge dep (timingOnlyBill dep la c kn) (netFrames) := by
-  change Charge dep _ ((c.sync : ℝ) * min (syncPrice false) (syncPrice true) +
-    (scores).2.1 + (scores).2.2)
-  rw [mul_min_of_nonneg _ _ c.sync.coe_nonneg, ← min_add_add_right, ← min_add_add_right]
-  exact (timingOnly_charge dep la c hk pairs hR false).min
-    (timingOnly_charge dep la c hk pairs hR true)
+  timingAtSync dep la c kn p n ((W).syncCost F n)
 
 include hk in
 /-- Either center covers the full frame cost. Compare the two bills
@@ -855,9 +870,9 @@ include hk in
 /-- A crossing after startup uses one actual command. Account for its
 clock drift before projecting the same comparison onto sync and delay. -/
 private theorem delay_from_command {i : ℕ} {t : Time} (hi : startFrame ≤ i)
-    (ht : (W).playTime F r i = some t) :
+    {x : ℝ} (hread : coversRead dep la c kn r p i x) (ht : (W).playTime F r i = some t) :
     ∃ e : TightEpoch R, canonicalEpochAt dep la c kn (W) la i = some e ∧
-      |t - ((W).source.capture i + e.lv r)| ≤ slack + X r p i := by
+      |t - ((W).source.capture i + e.lv r)| ≤ slack + x := by
   have ready : tightStartupBlocks dep kn * (cfg).capBlock ≤ i - 2 := by omega
   obtain ⟨e, b, he, _, hb⟩ :=
     unifiedTightSolution_playTime_error_split dep la c r hk p ht (.inr ready)
@@ -866,39 +881,41 @@ private theorem delay_from_command {i : ℕ} {t : Time} (hi : startFrame ≤ i)
     (mul_le_mul_of_nonneg_left hl drift_nonneg) (Real.exp_pos maxClockLogRate).le
   refine ⟨e, he, ?_⟩
   rw [slack_eq]
-  linarith only [hb, hdrift, endpoint_reading dep la c hk r p i b]
+  linarith only [hb, hdrift, hread b]
 
 include hk in
-private theorem coordinated_center (i : ℕ) (hR : 0 < R) (hi : startFrame ≤ i) :
+private theorem coordinated_center (i : ℕ) (hR : 0 < R) (hi : startFrame ≤ i)
+    {d : Fin R → ℝ} (hd : ∀ j, coversRead dep la c kn j p i (d j)) :
     ∃ a : ℝ, ∀ j t, (W).playTime F j i = some t →
-      |t - a| ≤ chosen + X j p i := by
+      |t - a| ≤ chosen + d j := by
   cases he : canonicalEpochAt dep la c kn (W) la i with
   | none =>
     refine ⟨0, fun j t ht => ?_⟩
-    obtain ⟨e, h, _⟩ := delay_from_command dep la c hk j p hi ht
+    obtain ⟨e, h, _⟩ := delay_from_command dep la c hk j p hi (hd j) ht
     rw [he] at h
     contradiction
   | some e =>
     obtain ⟨a, ha⟩ := (canonical_levels_le dep la c hk p hR he).2
     refine ⟨(W).source.capture i + a, fun j t ht => ?_⟩
-    obtain ⟨e', he', hb⟩ := delay_from_command dep la c hk j p hi ht
+    obtain ⟨e', he', hb⟩ := delay_from_command dep la c hk j p hi (hd j) ht
     obtain rfl := Option.some.inj (he'.symm.trans he)
     refine (abs_sub_le _ ((W).source.capture i + e'.lv j) _).trans ?_
     rw [add_sub_add_left_eq_sub]
-    change _ ≤ width + slack + X j p i
+    change _ ≤ width + slack + d j
     linarith only [hb, ha j]
 
 include hk in
-private theorem sync_center (i : ℕ) (hR : 0 < R) :
+private theorem sync_center (i : ℕ) (hR : 0 < R)
+    {d : Fin R → ℝ} (hn : ∀ j, 0 ≤ d j) (hd : ∀ j, coversRead dep la c kn j p i (d j)) :
     ∃ a : ℝ, ∀ j t, (W).playTime F j i = some t →
-      |t - a| ≤ offset i + (radius + X j p i) := by
+      |t - a| ≤ offset i + (radius + d j) := by
   by_cases h : fallback ≤ offset i + radius
   · refine ⟨(W).source.capture i + (G-P)/2, fun j t ht => ?_⟩
     have hl := (unifiedTightSolution_playTime_bounds dep la c hk p j ht).1
     rw [neg_div] at hl
     refine abs_le.mpr ⟨?_, ?_⟩
-    · linarith only [h, hl, reading_nonneg dep la c (kn := kn) j p i]
-    · linarith only [h, delay_le dep la c hk j p ht]
+    · linarith only [h, hl, hn j]
+    · linarith only [h, delay_of_read dep la c hk j p (hd j) ht]
   have hi : startFrame ≤ i := by
     by_contra! hi
     apply h
@@ -911,7 +928,133 @@ private theorem sync_center (i : ℕ) (hR : 0 < R) :
     by_contra! hh
     exact h (le_min le_rfl hh.le)
   simp only [hz, zero_add, radius_eq, min_eq_right hle]
-  exact coordinated_center dep la c hk p i hR hi
+  exact coordinated_center dep la c hk p i hR hi hd
+
+section ProbePrice
+open ProbeBand (rms rms_sq_eq rms_add)
+
+variable (kn) in
+private def deviceRead (n : ℕ) : ℝ :=
+  Real.exp maxClockLogRate *
+    |capDevErrSup dep kn p n + speakerOutDevErrFrame dep la c kn r p n|
+
+local notation "reads" => deviceRead dep la c kn
+local notation "readLimit" j:max => Real.exp maxClockLogRate *
+  (Real.sqrt (fpCapDevL2Sq dep kn) + Real.sqrt (fpOutDevL2Sq dep kn j))
+
+variable (kn) in
+private def baseWidth (n : ℕ) : ℝ := offset n + (chosen + reads r p n)
+
+local notation "initialWidth" => baseWidth dep la c kn
+local notation "baseRms" => ProbeBand.base cfg tp
+local notation "clockRms" => ProbeBand.risk dep la c kn
+local notation "clockPart" => ProbeBand.moment dep la c kn
+local notation "clockCharge" => ProbeBand.sync baseRms (ENNReal.toReal (clockPart))
+
+private theorem baseWidth_meas [Fintype H] (n : ℕ) :
+    Measurable fun ω => initialWidth r ω n :=
+  measurable_const.add (measurable_const.add (measurable_const.mul
+    ((measurable_capDevErrSup dep kn n).add (selected_measurable dep la c r n)).abs))
+
+include hk in
+private theorem baseWidth_bound : FrameBound dep (initialWidth r) (chosen + readLimit r) := by
+  have cap : FrameBound dep (capDevErrSup dep kn) (Real.sqrt (fpCapDevL2Sq dep kn)) := by
+    refine ⟨Real.sqrt_nonneg _, ?_⟩
+    rw [Real.sq_sqrt (fpCapDevL2Sq_nonneg dep kn)]
+    exact unified_capDevErrSup_longRun_sq_le dep hk
+  have play : FrameBound dep (speakerOutDevErrFrame dep la c kn r)
+      (Real.sqrt (fpOutDevL2Sq dep kn r)) := by
+    refine ⟨Real.sqrt_nonneg _, ?_⟩
+    rw [Real.sq_sqrt (fpOutDevL2Sq_nonneg dep hk r)]
+    exact unifiedTightSolution_outDev_longRun_sq_le dep la c hk r
+  have h := cap.add play (measurable_capDevErrSup dep kn)
+  have hdev : FrameBound dep (reads r) (readLimit r) := by
+    refine FrameBound.scale (f := fun ω n => |capDevErrSup dep kn ω n +
+      speakerOutDevErrFrame dep la c kn r ω n|) ?_ (Real.exp_pos _).le
+    exact ⟨h.1, by simp only [sq_abs]; exact h.2⟩
+  have hc : FrameBound dep (fun _ _ => chosen) (chosen) :=
+    FrameBound.static (add_nonneg (commandRadius_nonneg cfg tp (commandLimit_valid dep la c hk).1)
+      (slack_pos dep la c hk).le) (by rw [lintegral_const, measure_univ, mul_one])
+  have total := (initial_bound dep la c (kn := kn)).add
+    (hc.add hdev (fun _ => measurable_const)) (fun _ => measurable_const)
+  rwa [zero_add] at total
+
+variable (kn) in
+private def baseNorm (n : ℕ) : ℝ := rms fun j => initialWidth j p n
+
+include hk in
+private theorem baseNorm_bound [Fintype H] (hR : 0 < R) :
+    FrameBound dep (baseNorm dep la c kn) (Real.sqrt baseRms) := by
+  have h := Charge.mean (dep := dep) hR
+    (b := fun j ω n => ENNReal.ofReal ((initialWidth j ω n)^2))
+    (a := fun j => (chosen + readLimit j)^2)
+    (fun j => Charge.of_sq (baseWidth_bound dep la c hk j) (baseWidth_meas dep la c j))
+  have he : baseRms = speakerMean (fun j => (chosen + readLimit j)^2) := by
+    unfold ProbeBand.base
+    congr 1
+    funext j
+    rw [maxClockLogRateK_eq, captureFrameSq_real, playbackFrameSq_real, sq]
+    rfl
+  refine ⟨Real.sqrt_nonneg _, ?_⟩
+  rw [he, Real.sq_sqrt h.nonneg]
+  simp only [baseNorm, rms_sq_eq hR]
+  exact h.bound
+
+include hk in
+private theorem probe_sync_le (hR : 0 < R) (i : ℕ) :
+    (W).syncCost F i ≤
+      ENNReal.ofReal ((baseNorm dep la c kn p i + clockRms p i)^2) := by
+  let z := fun j => Real.exp maxClockLogRate * ProbeBand.width dep la c kn p j i
+  let d := fun j => reads j p i + z j
+  have hn (j) : 0 ≤ d j := add_nonneg (mul_nonneg (Real.exp_pos _).le (abs_nonneg _))
+    (mul_nonneg (Real.exp_pos _).le (ProbeBand.width_nonneg dep la c hk p j i))
+  have hd (j) : coversRead dep la c kn j p i (d j) := by
+    intro a
+    unfold d deviceRead z
+    rw [mul_add,add_comm _ (Real.exp maxClockLogRate * ProbeBand.width dep la c kn p j i)]
+    exact add_le_add
+      (mul_le_mul_of_nonneg_left (ProbeBand.error_le_width dep la c hk p j a) (Real.exp_pos _).le)
+      (mul_le_mul_of_nonneg_left ((endpointTimestampError_le dep la c j hk p i a).2.trans
+        (le_abs_self _)) (Real.exp_pos _).le)
+  obtain ⟨a,ha⟩ := sync_center dep la c hk p i hR hn hd
+  have hr : radius ≤ chosen := by rw [radius_eq]; exact min_le_right ..
+  refine le_trans ?_ (ENNReal.ofReal_le_ofReal (rms_add (fun j => initialWidth j p i) z))
+  rw [rms_sq_eq hR]
+  refine syncCost_le_avg_sq_dev (W) F i a _ (fun _ => sq_nonneg _) fun j t ht => ?_
+  rw [← sq_abs]
+  refine pow_le_pow_left₀ (abs_nonneg _) ((ha j t ht).trans ?_) 2
+  unfold baseWidth d
+  linarith only [hr]
+
+private theorem sync_meas [Fintype H] (n : ℕ) :
+    Measurable fun ω => (unifiedWorld dep ω).syncCost
+      ((S).plays (unifiedWorld dep ω) la) n := by
+  let _ : MeasurableSpace H := ⊤
+  let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  obtain ⟨s, x, hs, hx, he⟩ := measurable_codedPlays_of_world
+    (unifiedWorld_measurableWorld dep) (unifiedTightSolution_codedMeasurable dep la c kn) la
+  have h (ω) : (S).plays (unifiedWorld dep ω) la = playsSG s x ω :=
+    funext fun j => funext (he ω j)
+  simp_rw [h]
+  exact measurable_syncCost_gen (unifiedWorld_measurableWorld dep) hs hx n
+
+include hk in
+private theorem probe_charge [Fintype H] (hR : 0 < R) :
+    Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
+      clockCharge := by
+  have hm (i : ℕ) : Measurable fun ω => baseNorm dep la c kn ω i :=
+    (measurable_const.mul (Finset.measurable_sum _
+      (fun j _ => (baseWidth_meas dep la c (kn := kn) j i).pow_const 2))).sqrt
+  have h := (baseNorm_bound dep la c hk hR).add (ProbeBand.risk_bound dep la c hk) hm
+  change Charge dep _ ((Real.sqrt baseRms + Real.sqrt (clockPart).toReal) *
+    (Real.sqrt baseRms + Real.sqrt (clockPart).toReal))
+  rw [← sq]
+  refine ⟨sq_nonneg _, sync_meas dep la c, le_trans ?_ h.2⟩
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  exact lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono
+    (probe_sync_le dep la c hk ω hR) T
+
+end ProbePrice
 
 private theorem played_of_some {i : ℕ} {t : ℝ} (ht : (W).playTime F r i = some t) :
     PlaysFrame (F r) i := by
@@ -937,7 +1080,8 @@ private theorem charged_delay {i : ℕ} {t : Time} (ht : (W).playTime F r i = so
     change _ ≤ min G (LC + slack) + X r p i
     rw [← min_add_add_right]
     refine le_min hg ?_
-    obtain ⟨e, he, hb⟩ := delay_from_command dep la c hk r p (not_lt.mp hi) ht
+    obtain ⟨e, he, hb⟩ := delay_from_command dep la c hk r p (not_lt.mp hi)
+      (endpoint_reading dep la c hk r p i) ht
     have hl := ((canonical_levels_le dep la c hk p (Fin.pos r) he).1 r).2
     linarith only [hl, (abs_le.mp hb).2]
 
@@ -972,12 +1116,33 @@ private theorem sync_le (i : ℕ) (hR : 0 < R) (cross : Bool) :
   have center : ∃ a, ∀ j t, (W).playTime F j i = some t → |t-a| ≤ dist j cross p i := by
     cases cross
     · exact sync_center dep la c hk p i hR
+        (fun j => reading_nonneg dep la c (kn := kn) j p i)
+        (fun j => endpoint_reading dep la c hk j p i)
     exact ⟨(W).source.capture i + mid - P, fun j _ ht => crossing_center dep la c hk j p ht⟩
   obtain ⟨a, ha⟩ := center
   refine syncCost_le_avg_sq_dev (W) F i a _ (fun _ => ite_nonneg (sq_nonneg _) le_rfl)
     fun j t ht => ?_
   rw [covered, ite_eq_left (played_of_some dep la c j p ht), ← sq_abs]
   exact pow_le_pow_left₀ (abs_nonneg _) (ha j t ht) 2
+
+include hk in
+private theorem timingOnlyBill_charge [Fintype H] (hR : 0 < R) :
+    Charge dep (timingOnlyBill dep la c kn) (netFrames) := by
+  have hc := (sync_charge dep la c hk pairs hR false).min
+    (sync_charge dep la c hk pairs hR true)
+  refine timingAtSync_charge dep la c hk pairs hR
+    (f := fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
+    (v := min (syncPrice false) (syncPrice true)) (hc.mono (sync_meas dep la c) ?_)
+  intro ω i
+  have hb (cross : Bool) : (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la) i ≤
+      (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal ((dist j cross ω i)^2) := by
+    refine (sync_le dep la c hk ω i hR cross).trans
+      (mul_le_mul_right (sum_le_sum fun j _ => ?_) _)
+    unfold covered
+    split
+    · exact le_rfl
+    · rw [ENNReal.ofReal_zero]; exact zero_le
+  exact le_min (hb false) (hb true)
 
 include hk in
 private theorem latency_le (i : ℕ) :
@@ -1391,16 +1556,16 @@ private theorem unplayed_le (T : Time) (hex : ∃ n, T ≤ (W).source.capture n)
     (by ac_rfl)
 
 include hk in
-private theorem timingOnly_le (hR : 0 < R) (i : ℕ) (cross : Bool) :
+private theorem timingOnly_le (hR : 0 < R) (i : ℕ) :
     c.sync * (W).syncCost F i + c.latency * (W).latencyCost F i + c.tracking * (W).trackingCost F i ≤
-    timingOnly dep la c kn p cross i +
+    timingOnlyBill dep la c kn p i +
       c.tracking * ENNReal.ofReal (targetRemainder dep G ((W).target i)) := by
-  refine (add_le_add (add_le_add (mul_le_mul_right (sync_le dep la c hk p i hR cross) _)
+  refine (add_le_add (add_le_add le_rfl
     (mul_le_mul_right (latency_le dep la c hk p i) _))
     (mul_le_mul_right (tracking_le dep la c hk p i hR) _)).trans ?_
   rw [mul_add, ← add_assoc]
-  unfold timingOnly
-  refine add_le_add (add_le_add (add_le_add ?_ ?_) ?_) le_rfl
+  unfold timingOnlyBill timingAtSync
+  refine add_le_add (add_le_add (add_le_add le_rfl ?_) ?_) le_rfl
   all_goals
     refine mul_le_mul_right (mul_le_mul_right (sum_le_sum fun j _ => ?_) _) _
     unfold covered
@@ -1420,7 +1585,7 @@ private theorem frame_price_le (hR : 0 < R) (i : ℕ) (cross : Bool) :
     (mul_le_mul_right (tracking_le dep la c hk p i hR) _)) le_rfl).trans ?_
   rw [mul_add, ← add_assoc, add_right_comm]
   refine add_le_add ?_ le_rfl
-  unfold timingBillWith timingOnly
+  unfold timingBillWith timingOnly timingAtSync
   simp only [mul_sum, ← sum_add_distrib]
   refine sum_le_sum fun j _ => ?_
   simp only [mul_left_comm (c.sync : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,
@@ -1469,8 +1634,8 @@ private theorem timingOnlyBill_le (hR : 0 < R) (T : Time) (hex : ∃ n, T ≤ (W
       c.tracking * ENNReal.ofReal (targetRemainder dep G ((W).target n))) T),
     World.accruedFrames_weighted]
   refine (W).accruedFrames_mono (fun i => ?_) T
-  simp only [one_mul,timingOnlyBill,← min_add_add_right]
-  exact le_min (timingOnly_le dep la c hk p hR i false) (timingOnly_le dep la c hk p hR i true)
+  simp only [one_mul]
+  exact timingOnly_le dep la c hk p hR i
 
 include hk in
 private theorem frame_bill_le (hR : 0 < R) (T : Time) (hex : ∃ n, T ≤ (W).source.capture n) :
@@ -2012,13 +2177,79 @@ local notation "changeFee" => ENNReal.ofReal (J/3)
 local notation "drainFee" => ENNReal.ofReal (skipPerMute kn.speedBound (c.missed : ℝ))
 local notation "compulsory" a:max => ENNReal.ofReal (Starts.closureLimit dep c a)
 
+/-- The service comparison is shared by all timing envelopes. -/
+def withService (fixedBill : ℝ≥0∞) (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ≥0∞ :=
+  fixedBill + Starts.forecastRate dep la c hk +
+    ENNReal.ofReal (forecastExtra dep.rate kn.speedBound C) * (supply a) +
+    ENNReal.ofReal (Starts.meanLimit dep c a n) + compulsory a
+
 /-- Price the start of an interruption separately from its duration.
 Only the predicted number of mutes and the predicted command price
 need estimates under the closed-loop law. -/
 def predictedCost (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ≥0∞ :=
-  ENNReal.ofReal fixedCoverage + Starts.forecastRate dep la c hk +
-    ENNReal.ofReal (forecastExtra dep.rate kn.speedBound C) * (supply a) +
-    ENNReal.ofReal (Starts.meanLimit dep c a n) + compulsory a
+  withService dep la c hk (ENNReal.ofReal fixedCoverage) a n
+
+variable (kn) in
+/-- Clock uncertainty is weighted by covered seconds. The remaining
+two frame prices are the same latency and tracking charges as before. -/
+def probeFrames : ℝ :=
+  (c.sync : ℝ) * ProbeBand.sync (ProbeBand.base cfg tp)
+    (ProbeBand.moment dep la c kn).toReal + (scores).2.1 + (scores).2.2
+
+variable (kn) in
+/-- Measurable bill for the three timing objectives on the actual
+trajectory. The target tail is shared with the full cost comparison. -/
+private def probeTiming (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  ENNReal.ofReal Y * targetSum dep ω T +
+    (unifiedWorld dep ω).accruedFrames (timingOnlyBill dep la c kn ω) T
+
+variable (kn) in
+def probeTimingRate : ℝ≥0∞ :=
+  ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (probeFrames dep la c kn pairs)
+
+include hk in
+theorem probeTiming_bounds (hR : 0 < R) :
+    ∃ billFn : Time → UnifiedSpace H R → ℝ≥0∞,
+    (∀ T, Measurable (billFn T)) ∧
+    (∀ (ω : UnifiedSpace H R) (T : Time),
+      let w := unifiedWorld dep ω
+      let f := (S).plays w la
+      c.sync * w.accruedFrames (w.syncCost f) T +
+        c.latency * w.accruedFrames (w.latencyCost f) T +
+        c.tracking * w.accruedFrames (w.trackingCost f) T ≤ billFn T ω) ∧
+    longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤
+      probeTimingRate dep la c kn pairs := by
+  have h : Charge dep (timingOnlyBill dep la c kn) (probeFrames dep la c kn pairs) :=
+    timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR)
+  have hm (T : Time) : Measurable (fun ω => targetSum dep ω T) :=
+    Finset.measurable_sum _ fun i _ =>
+      ((unifiedWorld_measurableWorld dep).target i |>.pow_const 4).ennreal_ofReal
+  refine ⟨probeTiming dep la c kn, fun T => (measurable_const.mul (hm T)).add (h.meas_acc T), ?_, ?_⟩
+  · intro ω T
+    have hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n := by
+      refine ⟨sampleBudget dep T, le_of_not_gt fun ht => ?_⟩
+      exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
+        ((unifiedWorld_capture_lt_bound dep ω ht).trans_le (Nat.le_ceil _)))
+    have ht := timingOnlyBill_le dep la c hk ω hR T hex
+    simp only [ENNReal.ofReal_zero,zero_mul,sum_const_zero,mul_zero,add_zero] at ht
+    unfold probeTiming
+    exact ht.trans_eq (add_comm ..)
+  · have hb := budget_rate dep ENNReal.zero_ne_top
+      (ENNReal.mul_ne_top (ENNReal.ofReal_ne_top (r := Y)) (ENNReal.ofReal_ne_top (r := targetFourth)))
+    simp only [probeTiming, lintegral_add_right _ (h.meas_acc _),
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, targetSum_mean, probeTimingRate,
+      ENNReal.ofReal_zero, zero_add, mul_comm (sampleBudget dep _ : ℝ≥0∞) (ENNReal.ofReal targetFourth),
+      ← mul_assoc]
+    simp only [zero_add, ← mul_assoc] at hb
+    exact (longRun_add_le _ _).trans (add_le_add hb h.bound)
+
+/-- Substitute a single observable clock moment for the fixed network
+allowance. Keep the prediction, erasure, start, skip and speed-change
+costs of the implemented receiver. -/
+def probeCost (a : Fin R → ℝ) (n : Fin R → ℕ) : ℝ≥0∞ :=
+  withService dep la c hk
+    (probeTimingRate dep la c kn pairs +
+      (ENNReal.ofReal skipBase + c.roughness * ENNReal.ofReal L)) a n
 
 variable (kn) in
 private def serviceBill (t : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
@@ -2069,12 +2300,13 @@ private theorem service_rate (hR : 0 < R) (n : Fin R → ℕ) :
       (Starts.callbackValue_rate dep c hR hpa))
 
 include hk hpa in
-/-- Add the compulsory service value back to the very same service
-excess bounded in the Bellman comparison. The skip base is paid once. -/
-theorem controller_le_predictedCost (hR : 0 < R) (n : Fin R → ℕ) :
+private theorem service_with_timing (hR : 0 < R) (n : Fin R → ℕ) {billRate : ℝ}
+    (hf : Charge dep (timingOnlyBill dep la c kn) billRate) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
-      predictedCost dep la c hk pairs pause n := by
-  have h := controller_from_budgets dep la c .restart (timingOnlyBill_charge dep la c hk pairs hR)
+      withService dep la c hk
+        ((ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal billRate) +
+          (ENNReal.ofReal skipBase + c.roughness * ENNReal.ofReal L)) pause n := by
+  have h := controller_from_budgets dep la c .restart hf
     (rep := 0) (fun ω => timingOnlyBill_le dep la c hk ω hR)
     c (J/3 * 2) 0 (serviceBill dep la c kn) (service_budget dep la c hk)
   refine (h.trans (add_le_add le_rfl (service_rate dep la c hk hpa hR n))).trans_eq ?_
@@ -2084,9 +2316,27 @@ theorem controller_le_predictedCost (hR : 0 < R) (n : Fin R → ℕ) :
     change ENNReal.ofReal (skipPerMute kn.speedBound (c.missed : ℝ) + J / (1+1+1)) = _
     rw [show (1+1+1 : ℝ) = 3 by norm_num, ENNReal.ofReal_add hq
       (div_nonneg (step_nonneg dep c _) (by norm_num))]
-  rw [predictedCost,hex,fixedCoverage_eq dep la c hk pairs hR,Starts.forecastBudget,
-    add_mul drainFee]
+  rw [withService,hex,Starts.forecastBudget,add_mul drainFee]
   ac_rfl
+
+include hk hpa in
+/-- Add the compulsory service value back to the very same service
+excess bounded in the Bellman comparison. The skip base is paid once. -/
+theorem controller_le_predictedCost (hR : 0 < R) (n : Fin R → ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      predictedCost dep la c hk pairs pause n := by
+  rw [predictedCost, fixedCoverage_eq dep la c hk pairs hR]
+  exact service_with_timing dep la c hk hpa hR n (timingOnlyBill_charge dep la c hk pairs hR)
+
+include hk hpa in
+/-- Full-prior comparison. No bound on a delivery rate, command error
+or clock moment is assumed. Their numerical evaluation under the full
+law remains open, so this alone gives no strict savings certificate. -/
+theorem controller_le_probeCost (hR : 0 < R) (n : Fin R → ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      probeCost dep la c hk pairs pause n :=
+  service_with_timing dep la c hk hpa hR n
+    (timingAtSync_charge dep la c hk pairs hR (probe_charge dep la c hk hR))
 
 include hk in
 /-- Sufficient test only. The inequality on the actual full-prior
@@ -2204,7 +2454,9 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
       min (min (jointRate dep la c hk) (entryRate dep la c hk))
         (min (ENNReal.ofReal (min (coarseRate dep.rate kn.speedBound D C x)
           (min U (min refresh (starts pause)))))
-          (min (coverageRate dep la c kn pairs) (⨅ n, predictedCost dep la c hk pairs pause n))) -
+          (min (coverageRate dep la c kn pairs)
+            (min (⨅ n, predictedCost dep la c hk pairs pause n)
+              (⨅ n, probeCost dep la c hk pairs pause n)))) -
         comparisonLower dep la c kn.speedBound a z v w tilt pairs := by
   simp only [ENNReal.ofReal_min]
   exact tsub_le_tsub (le_min (le_min (controller_le_jointRate dep la c hk)
@@ -2214,7 +2466,8 @@ theorem controller_excess_le_timing {M : Type} {τ : CodedSolution H R M}
         (le_min (controller_le_refreshTimingRate dep la c hk pairs hR)
           (controller_le_startTimingRate dep la c hk pairs hpa hR))))
       (le_min (controller_le_coverageRate dep la c hk pairs hR)
-        (le_iInf (controller_le_predictedCost dep la c hk pairs hpa hR)))))
+        (le_min (le_iInf (controller_le_predictedCost dep la c hk pairs hpa hR))
+          (le_iInf (controller_le_probeCost dep la c hk pairs hpa hR))))))
     (comparisonLower_le dep la c _ hτ hR hk.speedBound_nonneg hk.speedBound_lt_one
       ha hv hw hs hz hm tilt pairs)
 

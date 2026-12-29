@@ -2577,6 +2577,40 @@ allowance for device failures. The native window prediction uses
 the same two numbers in `CommandRisk` as the proof. The two required
 full-prior mean rates remain open.
 
+### Pricing the receiver's clock correction
+
+[`ProbeBand.atSlot_eq`](../lean/Unisono/Bellman/ClockBand.lean)
+recovers a clock error radius from the receiver's observations at the
+request. The two directions of each returned probe bound the sender
+clock offset from opposite sides. Two running extrema suffice after
+allowing for drift. The radius covers the implemented affine correction
+through the block and is capped by the existing admission bound.
+
+Use the larger radius at the two endpoints of the first step covering
+a frame, multiplied by the clock stretch. Use zero for uncovered frames.
+Let Z be the long-run rate of the full-prior integral of these squared
+radii, averaged over speakers and weighted by capture duration. Write
+H for `ProbeBand.base`, the mean squared allowance for command spread,
+controller slack and device reads. [`controller_le_probeCost`](../lean/Unisono/Bellman/Timing.lean)
+uses the following synchronization charge in the command comparison
+above, keeping the other five charges.
+
+    c.sync × (√H + √Z)²
+
+Coverage and clock uncertainty can be dependent. The proof bounds Z
+by a finite cap. A useful bound on Z and the mean command charges
+under the full prior remains open.
+
+[`betweenLoss_le_settled`](../lean/Unisono/Bellman/Receiver.lean)
+with timing enabled charges latency and tracking once a speaker's first
+crossing is fixed, and synchronization once both crossings are fixed.
+It clips these costs together with settled continuous roughness and
+excess service cost once per path. Both continuation searches deduct
+each candidate's own new charge before reoptimizing. The increments
+telescope, so `excess_le_settled_prediction` pays the timing rate once
+over the horizon. The initial decision, sender choices and effects on
+future playback remain in the residual comparison.
+
 ### Crediting actual playback
 
 [`controller_le_jointRate`](../lean/Unisono/Bellman/Savings.lean)
@@ -2591,7 +2625,7 @@ joint upper rate is
 The proof credits a slot only after the receiver accepts it, including
 timing and availability checks. It charges extra skips at the ends
 of gaps. `controller_excess_le_timing` takes the minimum of this rate,
-the restart rate, both bounds on muted outputs and the four analytic
+the restart, coverage, command and probe bounds and the four analytic
 rates before subtracting the comparator floor. Separately,
 `commandRate_eq` keeps the other four
 costs on the original playback and charges restarts at their actual

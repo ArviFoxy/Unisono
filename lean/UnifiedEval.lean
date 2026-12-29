@@ -643,6 +643,7 @@ structure SpeakerScore where
   exitBreak : Bool := false
   pendingRough : Bool := false
   coveredSeconds : Float := 0
+  probeEnergy : Float := 0
   resumeClock : Float := 0
   resumeLatency : Float := 0
   resumeLimit : Nat := 0
@@ -660,9 +661,11 @@ structure SpeakerScore where
 def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
   n < s.ground.size && s.ground[n]! != 0
 
-def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window) : SpeakerScore := Id.run do
+def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window)
+    (radii : FloatArray := FloatArray.empty) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
   let mut coveredSeconds := 0.0
+  let mut probeEnergy := 0.0
   let mut rough := 0.0
   let mut muted := 0
   let mut muteRuns := 0
@@ -760,10 +763,15 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
         first := first.set! n (interpolate y z t u n)
         -- Charge the same capture interval once as in World.accruedFrames.
         let start := cap.time n
-        if w.inside start then coveredSeconds := coveredSeconds + (cap.time (n+1) - start)
+        if w.inside start then
+          let dt := cap.time (n+1) - start
+          coveredSeconds := coveredSeconds + dt
+          if 0 < radii.size then
+            probeEnergy := probeEnergy + dt * ProbeBand.energy
+              radii[k/out.block]! radii[(k+1)/out.block]!
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
-  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,clock,drop,capSum,carry,
+  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,prefixBreaks,ground,frameFrontier last⟩
 
 /-- Whole-frame check of the source advance inequality, including
@@ -3991,6 +3999,7 @@ structure Trial where
   forcedMute : Float
   inGateStale : Float
   staticSq : Float
+  probeMoment : Float
   staticEnvelope : Float
   wait : SyncWaitCounts Float
   policy : Float
@@ -4016,6 +4025,7 @@ private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Floa
   sent ≤ deadline && cfg.remotes.all (fun dst => act.sends.any (fun x =>
     x.1 == dst && match x.2.1 with | .ping _ => true | _ => false))
 
+set_option maxHeartbeats 400000 in
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
@@ -4045,6 +4055,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     Vector.replicate H (AlgState.init params.knobs.latGrid)
   let mut traces := Array.replicate R ({} : Playback)
   let mut checked := Array.replicate R ({} : CallbackAudit)
+  let mut bands := Vector.replicate H (none : Option (Float × Float))
+  let mut radii := Array.replicate R FloatArray.empty
   let mut symbols : Std.HashMap (Nat × Nat) (List Nat) := ∅
   let mut held : Held := ∅
   let mut serial := 0
@@ -4110,6 +4122,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
     let clk := world.hosts[h].clk
     let now := clk.read t
+    if windows then
+      bands := bands.set h (ProbeBand.update cfg.sender bands[h] ⟨now,obs⟩)
     let (issued,action) := stepHost cfg params h states[h] ⟨now,obs⟩
     let mut st := issued
     let mut act := action
@@ -4242,9 +4256,24 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let rx := states[h]
       let mut fullRun := false
       let last := act.plays.getLast?.any (fun q => q.1 + 1 == (b+1)*bs)
+      let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
+        (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
+      if windows then
+        let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
+        let width := ProbeBand.radius cfg params r b now orig sp bands[h]
+        unless radii[r.val]!.size == b && width.isFinite && 0 ≤ width do
+          throw "Invalid probe interval or callback order"
+        radii := radii.modify r.val (·.push width)
+        -- Only this audit sees the true clocks. Neither the interval
+        -- nor the controller observes an output time or a true offset.
+        for (k,_) in act.plays do
+          let atK := world.outs[r].line.time k
+          if t < atK then
+            let correction := sp.1 + sp.2 * (k.toFloat / cfg.rate) - (orig + k.toFloat / cfg.rate)
+            let truth := world.hosts[cfg.sender].clk.read atK - clk.read atK
+            unless (correction-truth).abs ≤ width + 1e-9*(1+now.abs+orig.abs) do
+              throw s!"Clock correction outside probe bound on speaker {r} at slot {k}"
       if 0 < n then
-        let orig := Unisono.Solutions.Tight.stepAskedOrig1 cfg params rx now r
-          (List.range' (b*bs) bs) world.outs[r].callbacks[b]!.report
         let test := callbackCheck cfg params h rx now r orig (b*bs) bs
         let onTime := decide (t < world.outs[r].line.time (b*bs))
         if onTime then
@@ -4446,7 +4475,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     while ys.size < capacity && d.line.time ys.size < limit do
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
-    let score := scoreSpeaker cfg.rate world.cap.line d.line ys w
+    let score := scoreSpeaker cfg.rate world.cap.line d.line ys w radii[r.val]!
     if account then
       accounts := speakerAccount world.cap.line world.target d.line score w :: accounts
     outputs := outputs.push ys
@@ -4595,7 +4624,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     world.switches,outliers,states[cfg.sender].epochId,world.maxNet,world.weight,sent,lost,
     retries, copies, skippedCopies, largestBatch,
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
-    rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,envelope,
+    rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,
+    (scores.foldl (fun x s => x+s.probeEnergy) 0) / ((w.stop-w.warm)*R.toFloat),envelope,
     wait.rates rate,rate policy,rate duringRise,causes,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
@@ -6545,6 +6575,29 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
       close (gain true bound.syncBudget) (gain false bound.syncBudget))
     "the preferred action must switch where worst regrets cross"
 
+private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
+    (line : Timeline) : IO Unit := do
+  let pong (h : Nat) (x y z stamp : Float) : AlgEvent Nat 1 Float :=
+    ⟨stamp, .received h (.pong x y z) [] stamp⟩
+  let firstPong := ProbeBand.update 0 none (pong 0 1 4 5 5)
+  let nextPong := ProbeBand.update 0 firstPong (pong 0 6 8 10 9)
+  check (nextPong.any (fun pair => close pair.1 (1+ProbeBand.drift*9) &&
+      close pair.2 (2-ProbeBand.drift*6)) &&
+      ProbeBand.update 0 nextPong (pong 1 10 11 12 10) == nextPong)
+    "tighten both drift-adjusted intercepts and ignore foreign pongs"
+  let contains (q : Option (Float × Float)) (d : Float) :=
+    q.any fun pair => pair.1 - ProbeBand.drift*9 ≤ d && d ≤ pair.2 + ProbeBand.drift*9
+  -- An offset admitted by the first exchange violates the tighter
+  -- forward bound of the second. A wrong source must not narrow it.
+  let wrong := ProbeBand.update 0 firstPong (pong 1 6 8 10 9)
+  check (contains nextPong 1.5 && contains firstPong 2.5 && contains wrong 2.5 &&
+      !contains nextPong 2.5) "reject an impossible offset only after a causal observation"
+  let joined := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩ (floats [2,1])
+  let expected := 2 * square (2 * Float.exp maxClockLogRateK)
+  let missing := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩ (floats [1,1])
+  check (close joined.probeEnergy expected && !close missing.probeEnergy expected)
+    "price both endpoints across a callback boundary and ignore later covers"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -6559,6 +6612,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     handoversThrough cfg block == 2 && handoversThrough cfg (2 * block) == 3)
     "the handover cutoff must round up and include clock drift"
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
+  testClockBand check close line
   let warmPrefix := scoreSpeaker 1 line line (floats [0,1,-1,5,6,7,8,9]) ⟨4,4,2⟩
   check (warmPrefix.skipped == 0 && warmPrefix.prefixSkipped == 2 && warmPrefix.prefixLast == 5 &&
       warmPrefix.restartFits 0 4 && !({warmPrefix with prefixLast := 3}).restartFits 0 4)
@@ -8069,6 +8123,31 @@ private def reportReceiver (cfg : AlgConfig (Fin H) R Float) (label : String)
     s!"{fmtTail avg 12} forced misses/s per speaker, weighted {cost} /s")
   return c.missed * avg
 
+private def serviceLimits (cfg : AlgConfig (Fin H) R Float) (c : EvalWeights Float) :
+    Float × Float × Float :=
+  let rate := cfg.rate
+  let pause (r : Fin R) := pauseSplit rate (cfg.speakerLead r) (cfg.outBlock r)
+  let erased := speakerMean fun r =>
+    lostCreditLimit 1 rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+  let starts := speakerMean fun r =>
+    startLimit c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r)
+      (pause r) (startDepth c (cfg.outBlock r))
+  let closure := speakerMean fun r =>
+    lateBlockPrice c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
+  (erased, starts, closure)
+
+/-- Sum the remaining charges directly. Subtracting the old sync cap
+from a total can lose all the smaller terms at large sync weights. -/
+private def probeOther (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (pairs : Nat) : Float :=
+  let (_, latency, tracking) := timingCharges cfg p c (Float.acos (-1)) pairs
+  let (erased, starts, closure) := serviceLimits cfg c
+  let skip := restartSkipRate cfg.rate p.knobs.speedBound c.missed
+  let extra := forecastExtra cfg.rate p.knobs.speedBound c
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  skip + tail + latency + tracking + c.roughness * smoothRoughRate cfg p +
+    extra * erased + starts + closure
+
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   let rate := cfg.rate
@@ -8150,16 +8229,18 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       else "none"
     IO.println (s!"{label} Bellman coverage skip base /s {fmtF skipRate 6} fixed /s {fmtF fixed 6} price per mute {fmtF price 9} " ++
       s!"sufficient mute rate {room} (actual prior rate open)")
+    let (erased, starts, closure) := serviceLimits cfg c
     let extra := forecastExtra rate u c
-    let erased := speakerMean fun r =>
-      lostCreditLimit 1 rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
-    let starts := speakerMean fun r =>
-      startLimit c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r)
-        (pause r) (startDepth c (cfg.outBlock r))
-    let closure := speakerMean fun r =>
-      lateBlockPrice c.missed c.discontinuities rate (cfg.speakerLead r) (cfg.outBlock r) (pause r)
     let base := fixed + extra * erased + starts + closure
     let balance := c.missed * rate * Float.exp (-maxClockLogRateK) - base
+    let clockBase := ProbeBand.base cfg p
+    let fixedOther := probeOther cfg p c pairs
+    let available := c.missed * rate * Float.exp (-maxClockLogRateK) - fixedOther
+    let room := if available ≤ c.sync*clockBase then "none" else if c.sync == 0 then "unlimited"
+      else s!"< {fmtF (1000*(Float.sqrt (available/c.sync) - Float.sqrt clockBase)) 6} ms"
+    IO.println (s!"{label} probe budget /s excluding sync {fmtF fixedOther 6} " ++
+      s!"command and device RMS {fmtF (1000*Float.sqrt clockBase) 6} ms, " ++
+      s!"covered clock RMS {room} at zero forecast charge (prior moments open)")
     unless extra == c.missed * (1-u) + step / 3 && base.isFinite && fixed ≤ base do
       throw (IO.userError s!"Invalid forecast budget for {label}")
     let region := if balance > 0 then s!"< {fmtF balance 6} /s" else "none"
@@ -9048,8 +9129,25 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"lost low {mean fun t => (issued t).1 - earned t} high {mean fun t => (issued t).2 - earned t} " ++
         s!"net low {mean fun t => (issued t).1 - debit t} high {mean fun t => (issued t).2 - debit t}")
       let extra := forecastExtra cfg.rate tkn.speedBound weights
+      let moment := (trials.map (fun t => t.weight*t.probeMoment)).sum / o.runs.toFloat
+      let base := ProbeBand.base cfg params
+      let probe := weights.sync * ProbeBand.sync base moment
+      let variablePrice (t : Trial) := t.commands.price + extra * t.commands.predictedMuted
+      let command := (trials.map (fun t => t.weight * variablePrice t)).sum / o.runs.toFloat
+      let other := probeOther cfg params weights o.cdfPairs
+      let estimate := other + probe + command
+      let silence := weights.missed * cfg.rate * Float.exp (-maxClockLogRateK)
+      unless 0 ≤ moment && 0 ≤ command && estimate.isFinite do
+        throw (IO.userError "Invalid probe and service price")
+      IO.println (s!"{label} covered clock ms² {mean fun t => 1e6*t.probeMoment} " ++
+        s!"RMS {fmtF (1000*Float.sqrt moment) 6} ms, sync charge /s {fmtF probe 6} " ++
+        "(finite-window estimate only)")
+      IO.println (s!"{label} probe cost /s fixed excluding sync {fmtF other 6} " ++
+        s!"sync {fmtF probe 6} commands {fmtF command 6} total {fmtF estimate 6} " ++
+        s!"silence lower {fmtF silence 6} margin {fmtF (silence-estimate) 6} " ++
+        "(finite-window estimates of open terms, no certificate)")
       IO.println (s!"{label} variable command charge /s " ++
-        s!"{mean fun t => t.commands.price + extra * t.commands.predictedMuted} " ++
+        s!"{mean variablePrice} " ++
         "(window estimate only, excludes the fixed charge)")
       IO.println (s!"{label} receiver command prediction /s " ++
         s!"mutes {mean (·.commands.predictedMuted)} observed {mean (·.commands.muted)} " ++
@@ -10383,7 +10481,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--sync-risk NUM DEN multiplies the squared uncertainty price at admission (default historical benchmark)."
     IO.println "--jitter-share NUM DEN reserves NUM/DEN of deadline slack for jitter and retries."
     IO.println "--dev-win-half H sets the median window to 2H+1 reports for both the controller and the bounds."
-    IO.println "--windows scores sender decisions and compares grid deadlines with actual playback requests."
+    IO.println "--windows scores sender decisions, request deadlines and covered clock error from timestamp exchanges."
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
     IO.println "  finiteGain clips the nominal continuation to the score window. commandExtraMs measures stored deadlines."
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."

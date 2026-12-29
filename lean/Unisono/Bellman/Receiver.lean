@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Bellman.Starts
+public import Unisono.Bellman.Timing
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 public import Unisono.Model.Regulation
@@ -11,8 +11,9 @@ public import Unisono.Model.Regulation
 
 One nominal step uses a quadratic continuation. Actual incurred roughness
 uses the two device clocks. The comparison with all causal policies needs
-a single charge for settled speed changes, missed samples and interruptions
-above the common play/mute floor, plus the residual continuation loss.
+a joint charge for settled crossings, speed changes, missed samples and
+interruptions above the common play/mute floor. The comparison keeps a
+separate continuation loss after removing that charge.
 -/
 
 @[expose] public noncomputable section
@@ -587,15 +588,53 @@ private theorem settledService_mono (w : World H R) (f : Fin R → ℕ → Optio
       rw [ite_eq_left (h.trans (w.source.handed_mono hb))]
     · exact zero_le
 
+/-- Time prices accrue at capture, but only a first crossing irrevocably
+sets a speaker's latency and tracking. A pair enters once both speakers
+have crossed. Further crossings can only add new terms. -/
+def frameBill (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time) : ℝ≥0∞ :=
+  c.sync * w.accruedFrames (w.syncCost f) T +
+    c.latency * w.accruedFrames (w.latencyCost f) T +
+    c.tracking * w.accruedFrames (w.trackingCost f) T
+
+omit [DecidableEq H] pop in
+private theorem frameBill_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (t T : Time) :
+    frameBill c w (observedPlays w f t) T ≤ frameBill c w f T := by
+  have h := fun i => frameCosts_le_of_partial w f i (observedPlays w f t)
+    (fun r => observed_partial w f t r i)
+  exact add_le_add (add_le_add
+    (mul_le_mul_right (w.accruedFrames_mono (fun i => (h i).1) T) _)
+    (mul_le_mul_right (w.accruedFrames_mono (fun i => (h i).2.1) T) _))
+    (mul_le_mul_right (w.accruedFrames_mono (fun i => (h i).2.2) T) _)
+
+omit [DecidableEq H] pop in
+private theorem frameBill_mono (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time)
+    {s t : Time} (hst : s ≤ t) :
+    frameBill c w (observedPlays w f s) T ≤ frameBill c w (observedPlays w f t) T := by
+  have h : observedPlays w (observedPlays w f t) s = observedPlays w f s := by
+    funext r k
+    unfold observedPlays
+    split
+    · rename_i h
+      rw [ite_eq_left (h.trans_le hst)]
+    · rfl
+  exact h ▸ frameBill_le c w (observedPlays w f t) s T
+
+/-- The two comparisons differ only in which settled prices are
+withdrawn before reoptimizing. Clip their sum once per path. -/
+def settledDebit (timing : Bool) (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+  ∫⁻ p, let w := unifiedWorld dep p
+        let f := τ.val.plays w la
+        let rough := c.roughness * w.accruedOutputs (settledSmooth w f b) n
+        let prefixCost := if timing then frameBill c w (observedPlays w f (w.source.handed b)) n +
+          rough else rough
+        min (cap dep c L) ((prefixCost + (settledService c w f b n - callbackValue dep c n p)) /
+          ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
+
 /-- Reserve the entire prefix's unavoidable callback bill before
 charging any excess. The same reserve is used at every handover.
 It is computed only by the proof, with no lookahead in the policy. -/
 def receiverDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
-  ∫⁻ p, let w := unifiedWorld dep p
-        let f := τ.val.plays w la
-        min (cap dep c L) ((c.roughness * w.accruedOutputs (settledSmooth w f b) n +
-          (settledService c w f b n - callbackValue dep c n p)) /
-            ENNReal.ofReal (n : ℝ)) ∂unifiedMeasure
+  settledDebit dep la c L n false b τ
 
 omit [DecidableEq H] pop in
 private theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
@@ -606,36 +645,52 @@ private theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option �
   · exact le_rfl
   · exact zero_le
 
-theorem receiverDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
-    receiverDebit dep la c L n b τ ≤ price dep la c L n τ.val := by
+theorem settledDebit_le_price (timing : Bool) (b : ℕ) (τ : Policy dep la c kn) :
+    settledDebit dep la c L n timing b τ ≤ price dep la c L n τ.val := by
   refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right ?_ _)
   let w := unifiedWorld dep p
   let f := τ.val.plays w la
   have h := settled_rough_le w f b n
   change _ ≤ w.accruedCost f c n
   rw [World.accruedCost,add_assoc (_ + _ + _ + _)]
-  exact add_le_add (le_add_left (mul_le_mul_right h _)) ((tsub_le_self ..).trans
-    (settledService_le c w f b n))
+  refine add_le_add ?_ ((tsub_le_self ..).trans (settledService_le c w f b n))
+  cases timing
+  · exact le_add_left (mul_le_mul_right h _)
+  · exact add_le_add (frameBill_le c w f _ _) (mul_le_mul_right h _)
 
-theorem receiverDebit_mono (τ : Policy dep la c kn) :
-    Monotone fun b => receiverDebit dep la c L n b τ := by
+theorem receiverDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
+    receiverDebit dep la c L n b τ ≤ price dep la c L n τ.val :=
+  settledDebit_le_price dep la c L n false b τ
+
+theorem settledDebit_mono (timing : Bool) (τ : Policy dep la c kn) :
+    Monotone fun b => settledDebit dep la c L n timing b τ := by
   intro b b' hb
   refine lintegral_mono fun p => min_le_min le_rfl (ENNReal.div_le_div_right (add_le_add
-    (mul_le_mul_right (output_mono (unifiedWorld dep p) (fun r k => ?_) _) _)
-    (tsub_le_tsub_right (settledService_mono c _ _ _ hb) _)) _)
-  unfold settledSmooth
-  split
-  · rename_i h
-    rw [ite_eq_left ⟨h.1.trans ((unifiedWorld dep p).source.handed_mono hb), h.2⟩]
-  · exact zero_le
+    ?_ (tsub_le_tsub_right (settledService_mono c _ _ _ hb) _)) _)
+  let w := unifiedWorld dep p
+  let f := τ.val.plays w la
+  have hr : w.accruedOutputs (settledSmooth w f b) n ≤ w.accruedOutputs (settledSmooth w f b') n := by
+    refine output_mono w (fun r k => ?_) _
+    unfold settledSmooth
+    split
+    · rename_i h
+      rw [ite_eq_left ⟨h.1.trans ((unifiedWorld dep p).source.handed_mono hb), h.2⟩]
+    · exact zero_le
+  cases timing
+  · exact mul_le_mul_right hr _
+  · exact add_le_add (frameBill_mono c w f n (w.source.handed_mono hb)) (mul_le_mul_right hr _)
+
+theorem receiverDebit_mono (τ : Policy dep la c kn) :
+    Monotone fun b => receiverDebit dep la c L n b τ :=
+  settledDebit_mono dep la c L n false τ
 
 variable [Fintype H]
 
 /-- Although the continuation can change the next speed across a
 break, it cannot change any settled charge. -/
-theorem receiverDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
+theorem settledDebit_eq_of_before (timing : Bool) {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
     (hτ : before dep la c hk B τ) :
-    receiverDebit dep la c L n b τ = receiverDebit dep la c L n b (live dep la c hk) := by
+    settledDebit dep la c L n timing b τ = settledDebit dep la c L n timing b (live dep la c hk) := by
   refine lintegral_congr fun p => ?_
   let w := unifiedWorld dep p
   let x := (S).plays w la
@@ -674,41 +729,53 @@ theorem receiverDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep l
       unfold discontinuityAt PlaysContinuously
       rw [hs r (k+1) ht k k.le_succ, hs r (k+1) ht (k+1) le_rfl]
     · rfl
-  change min _ ((c.roughness * w.accruedOutputs (settledSmooth w y b) n +
-    (settledService c w y b n - _)) / _) =
-      min _ ((c.roughness * w.accruedOutputs (settledSmooth w x b) n +
-        (settledService c w x b n - _)) / _)
-  rw [he,hf]
+  have ht : observedPlays w y (w.source.handed b) = observedPlays w x (w.source.handed b) := by
+    funext r k
+    unfold observedPlays
+    split
+    · rename_i h
+      exact CodedSolution.plays_eq_of_states (hτ.1 p) r k
+        (h.le.trans ((w.source.handed_mono hb).trans (handover_facts dep la c hk p B).1.ge))
+    · rfl
+  dsimp only
+  rw [he,hf,ht]
+  rfl
 
-/-- Remove only this interval's new receiver charge from each
-candidate's own price. Both continuation searches optimize the new price.
-The callback reserve, clipping, speeds across gaps, clock alignment,
-tracking, latency and the effect on future decisions remain in the comparison. -/
-def residualPrice (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+theorem receiverDebit_eq_of_before {b B : ℕ} (hb : b ≤ B) {τ : Policy dep la c kn}
+    (hτ : before dep la c hk B τ) :
+    receiverDebit dep la c L n b τ = receiverDebit dep la c L n b (live dep la c hk) :=
+  settledDebit_eq_of_before dep la c L n hk false hb hτ
+
+/-- Remove exactly this interval's new debit before reoptimizing both
+continuations. With timing enabled this includes all first crossings
+fixed before handover. Future crossings remain in the continuation. -/
+def remainingPrice (timing : Bool) (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
   price dep la c L n τ.val -
-    (receiverDebit dep la c L n (b+1) τ - receiverDebit dep la c L n b τ)
+    (settledDebit dep la c L n timing (b+1) τ - settledDebit dep la c L n timing b τ)
 
-def residualBetween (b : ℕ) : ℝ≥0∞ :=
-  (⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, residualPrice dep la c L n b τ) -
-  (⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, residualPrice dep la c L n b τ)
+def remainingBetween (timing : Bool) (b : ℕ) : ℝ≥0∞ :=
+  (⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, remainingPrice dep la c L n timing b τ) -
+  (⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, remainingPrice dep la c L n timing b τ)
 
-local notation "D" => fun j => receiverDebit dep la c L n j (live dep la c hk)
+section Settlement
+variable (timing : Bool)
+local notation "D" => fun j => settledDebit dep la c L n timing j (live dep la c hk)
 
 /-- Re-optimizing may change the minimizing policy. This inequality
 does not assume the existence of a minimizer or splice on hidden data. -/
-theorem betweenLoss_le_receiver (b : ℕ) :
-    betweenLoss dep la c L n hk b ≤ residualBetween dep la c L n hk b + ((D) (b+1) - (D) b) := by
-  let next := ⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, residualPrice dep la c L n b τ
-  let now := ⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, residualPrice dep la c L n b τ
+theorem betweenLoss_le_settled (b : ℕ) :
+    betweenLoss dep la c L n hk b ≤ remainingBetween dep la c L n hk timing b + ((D) (b+1) - (D) b) := by
+  let next := ⨅ τ, ⨅ _ : before dep la c hk (b+1) τ, remainingPrice dep la c L n timing b τ
+  let now := ⨅ τ, ⨅ _ : afterAction dep la c hk b (live dep la c hk) τ, remainingPrice dep la c L n timing b τ
   have hv : value dep la c L n hk (b+1) ≤ next + ((D) (b+1) - (D) b) := by
     unfold next
     simp only [ENNReal.iInf_add]
     refine le_iInf fun τ => le_iInf fun h => iInf_le_of_le τ (iInf_le_of_le h ?_)
-    unfold residualPrice
-    rw [← receiverDebit_eq_of_before dep la c L n hk le_rfl h,
-      ← receiverDebit_eq_of_before dep la c L n hk (Nat.le_succ b) h]
+    unfold remainingPrice
+    rw [← settledDebit_eq_of_before dep la c L n hk timing le_rfl h,
+      ← settledDebit_eq_of_before dep la c L n hk timing (Nat.le_succ b) h]
     exact (tsub_add_cancel_of_le ((tsub_le_self ..).trans
-      (receiverDebit_le_price dep la c L n _ τ))).ge
+      (settledDebit_le_price dep la c L n timing _ τ))).ge
   have hq : now ≤ chosenValue dep la c L n hk b :=
     le_iInf fun τ => le_iInf fun h =>
       iInf_le_of_le τ (iInf_le_of_le h (tsub_le_self ..))
@@ -718,29 +785,63 @@ theorem betweenLoss_le_receiver (b : ℕ) :
 
 /-- Only the continuation comparisons remaining after the receiver
 charge has been removed. The initial and sender terms are unchanged. -/
-def residualDecisions : ℝ≥0∞ :=
+def remainingDecisions : ℝ≥0∞ :=
   initialLoss dep la c L n hk +
     ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
-      (senderLoss dep la c L n hk b + residualBetween dep la c L n hk b)
+      (senderLoss dep la c L n hk b + remainingBetween dep la c L n hk timing b)
 
-/-- A long sequence of handovers pays one prefix charge, not a
-worst-case allowance times the number of decisions. -/
-theorem decisionLosses_le_receiver :
+/-- The increments telescope to at most one prefix charge for the
+whole sequence of handovers. -/
+theorem decisionLosses_le_settled :
     decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
-      residualDecisions dep la c L n hk + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) := by
+      remainingDecisions dep la c L n hk timing + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) := by
   have hsum (B : ℕ) : (∑ j ∈ range B, ((D) (j+1) - (D) j)) ≤ (D) B := by
     induction B with
     | zero => simp
     | succ B ih =>
       rw [sum_range_succ]
       exact (add_le_add ih le_rfl).trans_eq (add_tsub_cancel_of_le
-        (receiverDebit_mono dep la c L n (live dep la c hk) B.le_succ))
-  unfold decisionLosses residualDecisions
+        (settledDebit_mono dep la c L n timing (live dep la c hk) B.le_succ))
+  unfold decisionLosses remainingDecisions
   refine le_trans (add_le_add le_rfl (sum_le_sum fun j _ =>
-    add_le_add le_rfl (betweenLoss_le_receiver dep la c L n hk j))) ?_
+    add_le_add le_rfl (betweenLoss_le_settled dep la c L n hk timing j))) ?_
   simp only [← add_assoc]
   rw [sum_add_distrib, ← add_assoc]
   exact add_le_add le_rfl (hsum _)
+
+end Settlement
+
+/-- Remove only this interval's new receiver charge from each
+candidate's own price. Both continuation searches optimize the new price.
+The callback reserve, clipping, speeds across gaps, clock alignment,
+tracking, latency and the effect on future decisions remain in the comparison. -/
+def residualPrice (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
+  remainingPrice dep la c L n false b τ
+
+def residualBetween (b : ℕ) : ℝ≥0∞ :=
+  remainingBetween dep la c L n hk false b
+
+local notation "D" => fun j => receiverDebit dep la c L n j (live dep la c hk)
+
+/-- Re-optimizing may change the minimizing policy. This inequality
+does not assume the existence of a minimizer or splice on hidden data. -/
+theorem betweenLoss_le_receiver (b : ℕ) :
+    betweenLoss dep la c L n hk b ≤ residualBetween dep la c L n hk b + ((D) (b+1) - (D) b) :=
+  betweenLoss_le_settled dep la c L n hk false b
+
+/-- Only the continuation comparisons remaining after the receiver
+charge has been removed. The initial and sender terms are unchanged. -/
+def residualDecisions : ℝ≥0∞ :=
+  initialLoss dep la c L n hk +
+    ∑ b ∈ range (handoversThrough (AlgConfig.ofDeployment dep) n),
+      (senderLoss dep la c L n hk b + residualBetween dep la c L n hk b)
+
+/-- The increments telescope to at most one prefix charge for the
+whole sequence of handovers. -/
+theorem decisionLosses_le_receiver :
+    decisionLosses dep la c L n hk (senderLoss dep la c L n hk) ≤
+      residualDecisions dep la c L n hk + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) :=
+  decisionLosses_le_settled dep la c L n hk false
 
 /-- Charge the whole prefix once. The service rate is the expectation of
 the actual play/mute excess, including skips. Its split into opportunity
@@ -773,6 +874,58 @@ theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
   exact h.trans ((longRun_add_le _ _).trans (add_le_add
     ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
       (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)) le_rfl))
+
+/-- A clip on the joint debit cannot cost more than the original
+clipped output debit plus the timing price. No independence is used. -/
+theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
+    limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
+      probeTimingRate dep la c kn pairs +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          serviceExcessRate dep la c (kn := kn)) := by
+  obtain ⟨f, hm, hf, hr⟩ := probeTiming_bounds dep la c hk pairs hR
+  let rate (j : ℕ) (p : UnifiedSpace H R) := f j p / ENNReal.ofReal (j : ℝ)
+  have he := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
+    (fun p t => f t p) tendsto_natCast_atTop_atTop (obs := rate) (e := fun _ => 0)
+    (Eventually.of_forall fun _ _ => le_add_right le_rfl)
+  simp only [limsup_const, add_zero] at he
+  refine le_trans ?_ ((limsup_add_le_of_nat _ _).trans
+    (add_le_add (he.trans hr) (receiverDebit_limsup_le dep la c L hk B)))
+  refine limsup_le_limsup (Eventually.of_forall fun j => ?_)
+  change settledDebit dep la c L j true (B j) _ ≤
+    (∫⁻ p, rate j p ∂unifiedMeasure) + settledDebit dep la c L j false (B j) _
+  unfold settledDebit
+  rw [← lintegral_add_left (show Measurable (rate j) from (hm j).div_const _)]
+  refine lintegral_mono fun p => ?_
+  let w := unifiedWorld dep p
+  let x := (S).plays w la
+  have hb : frameBill c w (observedPlays w x (w.source.handed (B j))) j ≤ f j p :=
+    (frameBill_le c w x _ _).trans (hf p j)
+  simp only [rate, Bool.false_eq_true, ↓reduceIte]
+  rw [add_assoc, ENNReal.add_div, ← min_add_add_left]
+  exact le_min ((min_le_left ..).trans (le_add_left le_rfl)) ((min_le_right ..).trans
+    (add_le_add (ENNReal.div_le_div_right hb _) le_rfl))
+
+/-- Remove the actual settled part of all three frame costs together
+with smooth roughness and excess service. The continuation can still
+change future crossings, the next speed across a gap, and the callback
+reserve. The cost of those choices remains in the reoptimized residual. -/
+theorem excess_le_settled_prediction {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ i, a i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))
+    (depth : Fin R → ℕ) (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (probeTimingRate dep la c kn pairs +
+        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+          Starts.forecastBudget dep la c hk a depth))) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_settled dep la c l j hk true)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    ((settledDebit_limsup_le dep la c l hk _ hR pairs).trans (add_le_add le_rfl
+      (add_le_add le_rfl (Starts.service_prediction_bounds dep la c hk hR ha depth).2))))
 
 section Callback
 

@@ -1228,7 +1228,7 @@ private theorem measurable_roughness_gen {dep : Deployment H R} {world : Ω → 
         (hw.out r (k + 1))).div_const 2)))
     measurable_const
 
-private theorem measurable_syncCost_gen {dep : Deployment H R} {world : Ω → World H R}
+theorem measurable_syncCost_gen {dep : Deployment H R} {world : Ω → World H R}
     (hw : MeasurableWorld dep world) {S : Fin R → ℕ → Set Ω} {G : Fin R → ℕ → Ω → ℝ}
     (hS : ∀ r k, MeasurableSet (S r k)) (hG : ∀ r k, Measurable (G r k)) (n : ℕ) :
     Measurable fun p : Ω => (world p).syncCost (playsSG S G p) n := by

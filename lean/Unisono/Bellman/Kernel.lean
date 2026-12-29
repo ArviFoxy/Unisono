@@ -1170,6 +1170,64 @@ section RunTiming
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 variable {H : Type} {R : Nat} [DecidableEq H]
 
+/-! Bound the sender-minus-receiver clock offset from a receiver's own
+pong observations. The state stores intercepts only. Expanding both
+sides at the current local time accounts for drift since each probe. -/
+namespace ProbeBand
+
+/-- The two clocks can drift in opposite directions. -/
+def stretch : K := sExp (sAdd maxClockLogRateK maxClockLogRateK)
+
+def drift : K := sSub stretch s1
+
+def update (sender : H) (old : Option (K × K)) (ev : AlgEvent H R K) : Option (K × K) :=
+  match ev.obs with
+  | .received src (.pong t₁ t₂ t₃) _ stamp =>
+    if src = sender then
+      let lo := sAdd (sSub t₃ stamp) (sMul drift stamp)
+      let hi := sSub (sSub t₂ t₁) (sMul drift t₁)
+      match old with
+      | none => some (lo, hi)
+      | some (l, u) => some (sMax l lo, sMin u hi)
+    else old
+  | _ => old
+
+/-- Distance from the actual affine correction to the more distant
+edge of the interval. Include its variation across the callback. The
+existing admission bound is the fallback even before the first pong. -/
+def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (b : Nat) (now orig : K) (sp : K × K) (band : Option (K × K)) : K :=
+  if cfg.host r = cfg.sender then s0 else
+  let cap := sMax s0 (startupClockError cfg p r)
+  match band with
+  | none => cap
+  | some (l, u) =>
+    let endRead := sAdd now (sMul stretch (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
+    let pad := sMul drift endRead
+    let slope := sSub sp.2 s1
+    let start := sDiv (AlgScalar.ofNat (b * cfg.outBlock r)) cfg.rate
+    let delta := sAdd (sSub sp.1 orig) (sMul slope start)
+    let err := sMax (sSub delta (sSub l pad)) (sSub (sAdd u pad) delta)
+    sMin cap (sAdd (sMax s0 err) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
+
+/-- Charge the worse of the two endpoints of the first covering step. -/
+def energy (left right : K) : K := square (sMul (sExp maxClockLogRateK) (sMax left right))
+
+/-- The command, controller slack and device timestamps retain their
+own prices. This part does not depend on network delay. -/
+def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  speakerMean fun r =>
+    let reads := sAdd (AlgScalar.sqrt (captureFrameSq cfg p.knobs))
+      (AlgScalar.sqrt (playbackFrameSq cfg p.knobs r))
+    square (sAdd (coordinatedRadius cfg p) (sMul (sExp maxClockLogRateK) reads))
+
+/-- RMS triangle inequality after averaging over all speakers and
+capture times. The second moment is weighted by covered duration. -/
+def sync (fixed moment : K) : K :=
+  square (sAdd (AlgScalar.sqrt fixed) (AlgScalar.sqrt moment))
+
+end ProbeBand
+
 /-- Charge only the excess of a break over a slot's existing allowance.
 Each receiver uses its own block size, lead and analysis split. -/
 def startOutputRate (cfg : AlgConfig H R K) (u : K) (c : EvalWeights K)
