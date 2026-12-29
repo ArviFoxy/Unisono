@@ -2047,12 +2047,12 @@ theorem residual_bounds (pick : ℕ → Fin R) (α β : ℝ≥0) :
   rw [add_assoc]
   exact add_le_add le_rfl (remainder_bounds dep la c hk j L n _).2
 
-private theorem transfer (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
+private theorem transfer (pick : ℕ → ℕ → Fin R)
     (α β : ℝ≥0) (receiver : ℝ≥0∞) :
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop + receiver) atTop ≤
       liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
-        receiver) atTop + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  exact (residual_rate_le_outside dep la c hk hm pick α receiver).trans (add_le_add
+        receiver) atTop + overlapCharge dep la c hk pick α := by
+  exact (residual_rate_le_outside dep la c hk pick α receiver).trans (add_le_add
     (liminf_le_liminf (Eventually.of_forall fun l => add_le_add (limsup_le_limsup
       (Eventually.of_forall fun j => (residual_bounds dep la c hk l j (pick j) α β).1))
       le_rfl)) le_rfl)
@@ -2061,30 +2061,30 @@ private theorem transfer (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
 receiver's conditional mute costs. The posterior
 shortfalls and the other continuation decisions still need bounds. -/
 theorem excess_le_rise {M : Type} {τ : CodedSolution H R M}
-    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     (pick : ℕ → ℕ → Fin R) (α β : ℝ≥0) :
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
       (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
-        α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+        overlapCharge dep la c hk pick α := by
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
-  exact (excess_le_receiver dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)
+  exact (excess_le_receiver dep la c hk hτ).trans (transfer dep la c hk pick α β _)
 
 /-- Combine the sender comparison with the smaller of the receiver's
 service and smoothness estimate and the uniform per-output bound.
 The remaining choices and actual coverage are open. -/
 theorem excess_le_rise_devices {M : Type} {τ : CodedSolution H R M}
-    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     (pick : ℕ → ℕ → Fin R) (α β : ℝ≥0) :
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
       min (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn)) (receiverRunDebit dep c kn)) atTop +
-        α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  exact (excess_le_receiver_outputs dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)
+        overlapCharge dep la c hk pick α := by
+  exact (excess_le_receiver_outputs dep la c hk hτ).trans (transfer dep la c hk pick α β _)
 
 end Rise
 

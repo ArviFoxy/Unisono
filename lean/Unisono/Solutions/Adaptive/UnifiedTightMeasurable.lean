@@ -1267,6 +1267,32 @@ private theorem measurable_applySync (kn : TightKnobs ℝ) {now : β → ℝ} {s
   rcases Option.eq_none_or_eq_some (st x).sync with hs | ⟨prev, hs⟩ <;>
     simp only [hs, Option.elim, decide_eq_true_eq]
 
+omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
+private theorem measurable_levelEmpty {levels : β → List (Fin R × ℝ)}
+    (hl : Measurable levels) : Measurable fun x => (levels x).isEmpty := by
+  have hm : Measurable fun x => (levels x).length == 0 :=
+    (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hl)
+  convert hm using 1; funext x; cases levels x <;> rfl
+
+/-- The sender can price the radius of a fresh probe from its local
+state and clock, including the case with no estimate for this host. -/
+theorem measurable_clockEstimate (p : DerivedParams ℝ) (dst : H)
+    {st : β → AlgState H R ℝ} {now : β → ℝ} (hs : Measurable st) (hn : Measurable now) :
+    Measurable fun x => (lookupEdge (st x).edges dst).map fun e =>
+      (!(st x).levels.isEmpty && AlgScalar.le (sSub (now x) e.refTime) p.fenceAge,
+        edgeRadius p e (now x)) := by
+  have hl := measurable_levelEmpty (measurable_algState_g5.snd.snd.fst.comp hs)
+  have he : Measurable fun z : β × AlgEdgeEst ℝ => z.2 := measurable_snd
+  have hf := (comap_measurable algEdgeEstEmbed).comp he
+  have ha : Measurable fun z : β × AlgEdgeEst ℝ => (now z.1) - z.2.refTime :=
+    (hn.comp measurable_fst).sub hf.snd.snd.fst
+  have hm := (measurable_clampSymK p.syncSlopeCap hf.snd.fst).mul ha
+  have hx := ((measurable_const (a := (sQ 1 2 : ℝ))).mul hf.snd.snd.snd).add hm.abs
+  exact measurable_option_map ((measurable_bool_and (measurable_bool_not (hl.comp measurable_fst))
+    (measurable_sLe ha (measurable_const (a := p.fenceAge)))).prodMk hx)
+      (measurable_lookupEdge (measurable_algState_g1.snd.snd.snd.fst.comp hs)
+        (measurable_const (a := dst)))
+
 private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {dst : β → H} {now : β → ℝ}
     (hst : Measurable st) (hd : Measurable dst) (hn : Measurable now) :
@@ -1276,15 +1302,8 @@ private theorem measurable_syncInfoFor (p : DerivedParams ℝ)
   have hg4 := measurable_algState_g4.comp hst
   have hg5 := measurable_algState_g5.comp hst
   have hg6 := measurable_algState_g6.comp hst
-  have hplvEmp : Measurable fun x => (st x).prevLevels.isEmpty := by
-    have h1 : Measurable fun x => (st x).prevLevels.length == 0 :=
-      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hg6.fst)
-    convert h1 using 1; funext x; cases (st x).prevLevels <;> rfl
-  have hlvEmp : Measurable fun x => (st x).levels.isEmpty := by
-    have h1 : Measurable fun x => (st x).levels.length == 0 :=
-      (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp
-        (measurable_list_length hg5.snd.snd.fst)
-    convert h1 using 1; funext x; cases (st x).levels <;> rfl
+  have hplvEmp := measurable_levelEmpty hg6.fst
+  have hlvEmp := measurable_levelEmpty hg5.snd.snd.fst
   let prevLvlsFn : β → List (Fin R × ℝ) := fun x =>
     if (st x).prevLevels.isEmpty then []
     else (List.finRange R).map fun r => (r, assocGet (st x).prevLevels r s0)
@@ -2916,13 +2935,6 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
       exact measurable_cond' (hg.comp (hb.prodMk hfr))
         ((measurable_some.comp (hk'.prodMk (hfr.prodMk (hv.prodMk (bal hfr))))).prodMk (measurable_some.comp hfr))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
-
-omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in
-private theorem measurable_levelEmpty {levels : β → List (Fin R × ℝ)}
-    (hl : Measurable levels) : Measurable fun x => (levels x).isEmpty := by
-  have hm : Measurable fun x => (levels x).length == 0 :=
-    (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp (measurable_list_length hl)
-  convert hm using 1; funext x; cases levels x <;> rfl
 
 private theorem measurable_repairSlots {Host : Type} (cfg : AlgConfig Host R ℝ) (p : DerivedParams ℝ)
     {now : β → ℝ} {log : β → List (ℝ × ℕ)} (hn : Measurable now) (hl : Measurable log) :

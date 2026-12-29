@@ -653,42 +653,183 @@ def admissionProxyGain (exposure : ℝ≥0) (τ : Policy dep la c kn)
   if τ.val dep.sender (viewAt p) = (livePolicy).val dep.sender (viewAt p) then 0
   else exposure * (admissionAlternative dep la c kn r (viewAt p)).2
 
-/-- The sender history is taken just after the handover. The edge
-invariant at this state supplies the nonnegative radius, even on
-branches which do not transmit a ready clock. -/
-private theorem liveAlternative_le_peak (hm : 0 < c.missed) (p : UnifiedSpace H R) :
-    (admissionAlternative dep la c kn r (viewAt p)).2 ≤ admissionPeak dep la c kn := by
-  let cfg := AlgConfig.ofDeployment dep
+open Unisono.Spec.Streaming.RunMeasurable
+
+omit pop [Fintype H] [DecidableEq H] in
+private theorem measurable_switchUpper (k t : ℝ) (bit : Bool) :
+    Measurable fun x : ℝ =>
+      admissionSwitchUpper R bit dep.rate k t x (EvalWeights.ofWeights c) := by
+  have hs : Measurable fun x : ℝ => admissionSaving dep.rate k x (EvalWeights.ofWeights c) :=
+    measurable_const.sub (measurable_id.mul (measurable_const.add (measurable_const.mul measurable_id)))
+  cases bit
+  · exact hs
+  have hp : Measurable fun x : ℝ => overlapPrice R k t x (EvalWeights.ofWeights c) := by
+    simp_rw [overlapPrice_eq]
+    exact measurable_const.mul (((measurable_const.mul measurable_id).add_const t).pow_const 2)
+  exact hp.sub hs
+
+omit pop [Fintype H] in
+private theorem measurable_offerValue [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+    {Ω : Type} [MeasurableSpace Ω] (tp : DerivedParams ℝ) (dst : H)
+    {st : Ω → AlgState H R ℝ} {now : Ω → ℝ} (hs : Measurable st) (hn : Measurable now) :
+    Measurable fun x => (admissionOffer tp (st x) dst (now x)).elim 0 fun u =>
+      admissionSwitchUpper R u.1 dep.rate tp.knobs.syncRisk tp.syncBudget u.2
+        (EvalWeights.ofWeights c) := by
+  let gain (bit : Bool) (x : ℝ) := admissionSwitchUpper R bit dep.rate tp.knobs.syncRisk
+    tp.syncBudget x (EvalWeights.ofWeights c)
+  let value (z : Bool × ℝ) := if z.1 = true ∧ z.2 ≤ tp.knobs.maxLat then
+      if z.2 ≤ tp.syncBudget then gain true z.2 else gain false z.2
+    else 0
+  have hg (bit : Bool) : Measurable (gain bit) := measurable_switchUpper dep c _ _ _
+  have hv : Measurable value := Measurable.ite
+    (((measurableSet_singleton true).preimage measurable_fst).inter
+      (measurableSet_le measurable_snd measurable_const))
+    (Measurable.ite (measurableSet_le measurable_snd measurable_const)
+      ((hg true).comp measurable_snd) ((hg false).comp measurable_snd)) measurable_const
+  have hm := measurable_option_elim (g := fun _ => (0 : ℝ)) (h := fun _ => value)
+    measurable_const (hv.comp measurable_snd) (measurable_clockEstimate tp dst hs hn)
+  convert hm using 1
+  funext x
+  unfold admissionOffer
+  cases he : lookupEdge (st x).edges dst with
+  | none => rfl
+  | some e =>
+    have hle (a b : ℝ) : AlgScalar.le a b = decide (a ≤ b) := rfl
+    simp only [Option.bind_eq_bind, Option.bind_some, Option.map_some, Option.elim_some, guard,
+      value, hle, Bool.and_eq_true, decide_eq_true_eq]
+    split
+    · by_cases h : edgeRadius tp e (now x) ≤ tp.syncBudget <;> simp only [h, ↓reduceIte] <;> rfl
+    rfl
+
+omit [TimingSupport pop] [Fintype H] in
+private theorem measurable_alternative [MeasurableSpace H] [DiscreteMeasurableSpace H] [Countable H]
+    (kn : TightKnobs ℝ) (r : Fin R) :
+    Measurable fun v => (admissionAlternative dep la c kn r v).2 := by
+  let E := Event H R (AlgMsg H R ℝ × CodedSend)
   let tp := tightParamsOfDeployment dep la c kn
-  let st := (runHostStep cfg tp dep.sender ((viewAt p).map toAlgEvent)).1
+  let cfg := AlgConfig.ofDeployment dep
+  let st (v : List E) := runTightHost cfg tp dep.sender (v.map toAlgEvent)
+  have hs : Measurable st := measurable_tightState cfg tp dep.sender
+  have hr : Measurable fun e : E => e.reading := (comap_measurable _).fst
+  have hl : Measurable fun v : List E => v.getLast? := by
+    simp_rw [List.getLast?_eq_getElem?]
+    exact measurable_list_getElem? measurable_id
+      ((measurable_list_length measurable_id).sub_const 1)
+  let gain (v : List E) (e : E) :=
+    (admissionOffer tp (st v) (dep.host r) e.reading).elim 0 fun u =>
+      admissionSwitchUpper R u.1 dep.rate kn.syncRisk tp.syncBudget u.2 (EvalWeights.ofWeights c)
+  have hg : Measurable (Function.uncurry gain) := measurable_offerValue dep c tp (dep.host r)
+    (hs.comp measurable_fst) (hr.comp measurable_snd)
+  convert measurable_option_elim (g := fun _ => (0 : ℝ)) measurable_const hg hl using 1
+  funext v
   unfold admissionAlternative
   dsimp only
-  split
-  · exact le_max_left ..
-  next a x ho =>
+  cases he : v.getLast? with
+  | none => rfl
+  | some e =>
+    simp only [Option.bind_some, Option.elim_some]
+    unfold gain st runTightHost cfg tp
+    cases admissionOffer (tightParamsOfDeployment dep la c kn)
+      (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+        dep.sender (v.map toAlgEvent)).1 (dep.host r) e.reading <;> rfl
+
+/-- Worst loss from this particular clock offer inside the timing model.
+The value is zero when the estimate is absent or changing the bit
+cannot help at any price in the interval. -/
+def offerRegret (p : UnifiedSpace H R) : ℝ :=
+  max 0 (admissionAlternative dep la c kn r (viewAt p)).2
+
+/-- Only events already available to the sender enter this allowance. -/
+theorem offerRegret_observable :
+    Measurable[information dep la c hk b] (offerRegret dep la c hk r b) := by
+  let _ : MeasurableSpace H := ⊤
+  let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  exact measurable_const.max ((measurable_alternative dep la c kn r).comp
+    (comap_measurable (viewAt)))
+
+private theorem offerRegret_measurable : Measurable (offerRegret dep la c hk r b) :=
+  (offerRegret_observable dep la c hk r b).mono (information_le dep la c hk b) le_rfl
+
+/-- The local regret averaged over the full prior. An eligible
+estimate can be counted even if no packet needs changing. -/
+def admissionAllowance : ℝ≥0∞ :=
+  ∫⁻ p, ENNReal.ofReal (offerRegret dep la c hk r b p) ∂unifiedMeasure
+
+/-- At every actual handover the implemented bit minimizes the larger
+possible loss in the local clock comparison. This is precisely the
+quantity integrated by admissionAllowance. Nonnegative radii follow
+from the live sender's invariants, with no condition on the network. -/
+theorem offerRegret_min (hm : 0 < c.missed) (p : UnifiedSpace H R) :
+    let tp := tightParamsOfDeployment dep la c kn
+    let v := viewAt p
+    let st := runTightHost (AlgConfig.ofDeployment dep) tp dep.sender (v.map toAlgEvent)
+    let offer := v.getLast?.bind fun e => admissionOffer tp st (dep.host r) e.reading
+    let loss := fun bit => offer.elim 0 fun u => max 0 (admissionSwitchUpper R bit
+      dep.rate kn.syncRisk tp.syncBudget u.2 (EvalWeights.ofWeights c))
+    offerRegret dep la c hk r b p = min (loss false) (loss true) ∧
+      offerRegret dep la c hk r b p ≤ admissionPeak dep la c kn := by
+  intro tp v st offer loss
+  have hpeak : 0 ≤ admissionPeak dep la c kn := le_max_left ..
+  unfold offerRegret admissionAlternative loss
+  dsimp only
+  rw [show ((viewAt p).getLast?.bind fun e =>
+      admissionOffer (tightParamsOfDeployment dep la c kn)
+        (runHostStep (AlgConfig.ofDeployment dep) (tightParamsOfDeployment dep la c kn)
+          dep.sender ((viewAt p).map toAlgEvent)).1 (dep.host r) e.reading) = offer from rfl]
+  cases ho : offer with
+  | none => simp only [Option.elim_none, max_self, min_self, true_and]; exact hpeak
+  | some u =>
+    obtain ⟨a,x⟩ := u
     obtain ⟨ev,_,he⟩ := Option.bind_eq_some_iff.mp ho
     obtain ⟨e,hl,hr⟩ := (admissionOffer_eq tp st (dep.host r) ev.reading he).2.2.2
     have hinv := tightSyncInv_run dep la c hk p la (handoverStep dep la c hk p b + 1)
     have hn : 0 ≤ e.minRtt := (hinv.edges_good _ e hl).1.2.1
-    apply admissionOffer_le_peak dep la c hk hm st (dep.host r) ev.reading he
-    rw [hr]
-    exact add_nonneg (mul_nonneg (by
-      change 0 ≤ ((1:ℤ):ℝ) / ((2:ℕ):ℝ)
-      norm_num) hn) (abs_nonneg _)
+    have hx : 0 ≤ x := by
+      rw [hr]
+      exact add_nonneg (mul_nonneg (by
+        change 0 ≤ ((1:ℤ):ℝ) / ((2:ℕ):ℝ)
+        norm_num) hn) (abs_nonneg _)
+    have h := (admissionOffer_regret dep la c hk hm st (dep.host r) ev.reading he hx).2
+    refine ⟨le_antisymm (le_min (h false) (h true)) ?_, max_le hpeak
+      (admissionOffer_le_peak dep la c hk hm st (dep.host r) ev.reading he hx)⟩
+    cases a
+    · exact min_le_left ..
+    exact min_le_right ..
 
-/-- Same cutoff for every handover and every competing continuation.
-No assumptions on mute rates, clocks, delivery or overlap are needed. -/
-theorem admissionProxyGain_le (hm : 0 < c.missed) (exposure : ℝ≥0)
+/-- At a positive price of missed audio this costs at most the cutoff
+regret times the probability that switching could have a positive gain. -/
+theorem admissionAllowance_le_probability (hm : 0 < c.missed) :
+    admissionAllowance dep la c hk r b ≤ ENNReal.ofReal (admissionPeak dep la c kn) *
+      unifiedMeasure {p | 0 < offerRegret dep la c hk r b p} := by
+  let D := {p | 0 < offerRegret dep la c hk r b p}
+  have hd : MeasurableSet D :=
+    measurableSet_lt measurable_const (offerRegret_measurable dep la c hk r b)
+  unfold admissionAllowance
+  refine (lintegral_mono (g := D.indicator (fun _ => ENNReal.ofReal (admissionPeak dep la c kn)))
+    fun p => ?_).trans_eq ?_
+  · by_cases h : p ∈ D
+    · rw [Set.indicator_of_mem h]
+      exact ENNReal.ofReal_le_ofReal (offerRegret_min dep la c hk r b hm p).2
+    rw [ENNReal.ofReal_of_nonpos (le_of_not_gt h)]
+    exact zero_le
+  rw [lintegral_indicator hd, setLIntegral_const]
+
+theorem admissionAllowance_le (hm : 0 < c.missed) :
+    admissionAllowance dep la c hk r b ≤ ENNReal.ofReal (admissionPeak dep la c kn) :=
+  (admissionAllowance_le_probability dep la c hk r b hm).trans
+    (mul_le_of_le_one_right zero_le prob_le_one)
+
+/-- Uniform over competing policies while retaining the actual radius. -/
+theorem admissionProxyGain_le (exposure : ℝ≥0)
     (τ : Policy dep la c kn) (p : UnifiedSpace H R) :
     max 0 (admissionProxyGain dep la c hk r b exposure τ p) ≤
-      exposure * admissionPeak dep la c kn := by
-  have h : 0 ≤ (exposure : ℝ) * admissionPeak dep la c kn :=
-    mul_nonneg exposure.coe_nonneg (le_max_left ..)
-  refine max_le h ?_
+      exposure * offerRegret dep la c hk r b p := by
+  unfold offerRegret
+  rw [mul_max_of_nonneg _ _ exposure.coe_nonneg, mul_zero]
   unfold admissionProxyGain
   split
-  · exact h
-  exact mul_le_mul_of_nonneg_left (liveAlternative_le_peak dep la c hk r b hm p) exposure.coe_nonneg
+  · exact max_le (le_max_left ..) (le_max_left ..)
+  exact le_rfl
 
 /-- Only a disadvantage common to both endpoints earns credit. -/
 private theorem prediction_common (exposure : ℝ≥0) (τ : Policy dep la c kn)
@@ -747,23 +888,28 @@ def outsideCharge (exposure : ℝ≥0) (τ : Policy dep la c kn) (z : UnifiedSpa
   (∫⁻ p, ENNReal.ofReal (outsideGain (g p) (z p)) ∂unifiedMeasure) -
     ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
 
-private theorem switch_le_peak (hm : 0 < c.missed) (exposure : ℝ≥0)
+private theorem switch_le_allowance (exposure : ℝ≥0)
     (τ : Policy dep la c kn) (z : UnifiedSpace H R → ℝ) :
     switchCharge (admissionPrediction dep la c hk r b exposure τ) z ≤
       outsideCharge dep la c hk r b exposure τ z +
-        exposure * ENNReal.ofReal (admissionPeak dep la c kn) := by
+        exposure * admissionAllowance dep la c hk r b := by
   let g := admissionProxyGain dep la c hk r b exposure τ
   let e := fun p => ENNReal.ofReal (outsideGain (g p) (z p))
   let d := (∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure)
-  let a := (exposure : ℝ≥0∞) * ENNReal.ofReal (admissionPeak dep la c kn)
+  let a := (exposure : ℝ≥0∞) * admissionAllowance dep la c hk r b
   have h : (∫⁻ p, ENNReal.ofReal (max 0 (g p) + outsideGain (g p) (z p)) ∂unifiedMeasure) ≤
       a + ∫⁻ p, e p ∂unifiedMeasure := by
-    refine (lintegral_mono (g := fun p => a + e p) fun p => ?_).trans ?_
+    refine (lintegral_mono (g := fun p => (exposure : ℝ≥0∞) *
+      ENNReal.ofReal (offerRegret dep la c hk r b p) + e p) fun p => ?_).trans ?_
     · refine ENNReal.ofReal_add_le.trans (add_le_add ?_ le_rfl)
-      have hp := ENNReal.ofReal_le_ofReal (admissionProxyGain_le dep la c hk r b hm exposure τ p)
+      have hp := ENNReal.ofReal_le_ofReal (admissionProxyGain_le dep la c hk r b exposure τ p)
       rw [ENNReal.ofReal_mul exposure.coe_nonneg, ENNReal.ofReal_coe_nnreal] at hp
       exact hp
-    · rw [lintegral_add_left measurable_const,lintegral_const,measure_univ,mul_one]
+    · have hd := (offerRegret_measurable dep la c hk r b).ennreal_ofReal
+      have hg : Measurable (fun p => (exposure : ℝ≥0∞) *
+          ENNReal.ofReal (offerRegret dep la c hk r b p)) := measurable_const.mul hd
+      rw [lintegral_add_left hg,lintegral_const_mul _ hd]
+      exact le_rfl
   refine (admissionSwitch_le dep la c hk r b exposure τ z).trans (tsub_le_iff_right.mpr
     (h.trans ?_))
   change a + _ ≤ ((∫⁻ p, e p ∂unifiedMeasure) - d + a) + d
@@ -799,18 +945,18 @@ def admissionOutside (exposure : ℝ≥0) : ℝ≥0∞ :=
       min (cost (bayes dep la c L n hk b π τ).readout)
         (cost (stateBayes dep la c L n hk b π τ).readout)
 
-theorem admissionCharge_le_peak (hm : 0 < c.missed) (exposure : ℝ≥0) :
+theorem admissionCharge_le_allowance (exposure : ℝ≥0) :
     admissionCharge dep la c hk r b L n exposure ≤
       admissionOutside dep la c hk r b L n exposure +
-        exposure * ENNReal.ofReal (admissionPeak dep la c kn) := by
+        exposure * admissionAllowance dep la c hk r b := by
   unfold admissionCharge admissionOutside
   refine iSup_le fun τ => iSup_le fun ha => le_trans ?_
     (add_le_add (le_iSup_of_le τ (le_iSup_of_le ha le_rfl)) le_rfl)
   simp_rw [ENNReal.iInf_add]
   refine iInf_mono fun π => iInf_mono fun _ => ?_
   rw [← min_add_add_right]
-  exact min_le_min (switch_le_peak dep la c hk r b hm exposure τ _)
-    (switch_le_peak dep la c hk r b hm exposure τ _)
+  exact min_le_min (switch_le_allowance dep la c hk r b exposure τ _)
+    (switch_le_allowance dep la c hk r b exposure τ _)
 
 /-- For an arbitrary pair, even a wrong confidence forecast introduces
 at most one missed-stream charge times the forecast exposure. The
@@ -941,16 +1087,44 @@ private theorem admissionExposure_sum (count : ℕ) (α : ℝ≥0) :
   · simp [h]
   rw [mul_div_cancel₀ _ (Nat.cast_ne_zero.mpr h)]
 
-/-- A single symbolic overlap allowance per horizon. Only posterior
-gains beyond the timing model can add up across handovers. -/
-theorem admissionBudget_le_peak (hm : 0 < c.missed) (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) :
+/-- Price each handover for the chosen destination at its observed radius. -/
+def admissionPrefix (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) : ℝ≥0∞ :=
+  ∑ j ∈ range B, (admissionExposure B α j : ℝ≥0∞) * admissionAllowance dep la c hk (pick j) j
+
+theorem admissionBudget_le_prefix (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) :
     admissionBudget dep la c hk L n pick B (admissionExposure B α) ≤
       (∑ j ∈ range B, admissionOutside dep la c hk (pick j) j L n (admissionExposure B α j)) +
-        α * ENNReal.ofReal (admissionPeak dep la c kn) := by
-  refine (min_le_right ..).trans ((sum_le_sum fun j _ =>
-    admissionCharge_le_peak dep la c hk (pick j) j L n hm _).trans ?_)
-  rw [sum_add_distrib, ← sum_mul]
-  exact add_le_add le_rfl (mul_le_mul_left (admissionExposure_sum B α) _)
+        admissionPrefix dep la c hk pick B α := by
+  refine (min_le_right ..).trans ?_
+  unfold admissionPrefix
+  rw [← sum_add_distrib]
+  exact sum_le_sum fun j _ => admissionCharge_le_allowance dep la c hk (pick j) j L n _
+
+theorem admissionPrefix_le_peak (hm : 0 < c.missed) (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) :
+    admissionPrefix dep la c hk pick B α ≤ α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+  unfold admissionPrefix
+  refine (sum_le_sum fun j _ => mul_le_mul_right
+    (admissionAllowance_le dep la c hk (pick j) j hm) (admissionExposure B α j : ℝ≥0∞)).trans ?_
+  rw [← sum_mul]
+  exact mul_le_mul_left (admissionExposure_sum B α) _
+
+/-- A single allowance across the infinite horizon. Only the cost of
+departures from the timing proxy is left inside the posterior sum. -/
+def overlapCharge (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
+  limsup (fun j => admissionPrefix dep la c hk (pick j)
+    (handoversThrough (AlgConfig.ofDeployment dep) j) α) atTop
+
+theorem overlapCharge_le_peak (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
+    overlapCharge dep la c hk pick α ≤ α * ENNReal.ofReal (admissionPeak dep la c kn) :=
+  limsup_le_of_le (by isBoundedDefault)
+    (Eventually.of_forall fun j => admissionPrefix_le_peak dep la c hk hm (pick j) _ α)
+
+theorem overlapCharge_le (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
+    overlapCharge dep la c hk pick α ≤ α * c.missed * ENNReal.ofReal dep.rate := by
+  have hp := ENNReal.ofReal_le_ofReal (admissionPeak_le dep la c hk hm)
+  rw [ENNReal.ofReal_mul c.missed.coe_nonneg, ENNReal.ofReal_coe_nnreal] at hp
+  rw [mul_assoc]
+  exact (overlapCharge_le_peak dep la c hk hm pick α).trans (mul_le_mul_right hp _)
 
 /-- The approximation to the sender's admission loss has bounded
 overhead even as the number of handovers tends to infinity. This
@@ -1004,50 +1178,50 @@ def outsideWith (pick : ℕ → Fin R) (α : ℝ≥0) (between : ℕ → ℝ≥0
 def outsideResidual (pick : ℕ → Fin R) (α : ℝ≥0) : ℝ≥0∞ :=
   outsideWith dep la c hk L n pick α (residualBetween dep la c L n hk)
 
-private theorem residual_le_outside (hm : 0 < c.missed) (pick : ℕ → Fin R) (α : ℝ≥0) :
+private theorem residual_le_outside (pick : ℕ → Fin R) (α : ℝ≥0) :
     let B := handoversThrough (AlgConfig.ofDeployment dep) n
     admissionResidual dep la c hk L n pick (admissionExposure B α) ≤
-      outsideResidual dep la c hk L n pick α + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+      outsideResidual dep la c hk L n pick α + admissionPrefix dep la c hk pick B α := by
   intro B
   unfold admissionResidual outsideResidual outsideWith
   dsimp only
-  rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]
+  rw [add_right_comm _ _ (admissionPrefix dep la c hk pick B α)]
   refine add_le_add ?_ le_rfl
   rw [← min_add_add_right]
   exact le_min ((min_le_left ..).trans (le_add_of_nonneg_right zero_le))
-    (admissionBudget_le_peak dep la c hk L n hm pick B α)
+    (admissionBudget_le_prefix dep la c hk L n pick B α)
 
 /-- Charge the admission decision without changing the receiver
 term. This lets both the posterior and the physical device comparison
 use the same horizon and the same overlap allowance. -/
-theorem residual_rate_le_outside (hm : 0 < c.missed) (pick : ℕ → ℕ → Fin R)
+theorem residual_rate_le_outside (pick : ℕ → ℕ → Fin R)
     (α : ℝ≥0) (receiver : ℝ≥0∞) :
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop + receiver) atTop ≤
       liminf (fun l => limsup (fun j => outsideResidual dep la c hk l j (pick j) α) atTop +
-        receiver) atTop + α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+        receiver) atTop + overlapCharge dep la c hk pick α := by
   rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
   refine liminf_le_liminf (Eventually.of_forall fun l => ?_)
-  rw [add_right_comm _ _ (α * ENNReal.ofReal (admissionPeak dep la c kn))]
+  rw [add_right_comm _ _ (overlapCharge dep la c hk pick α)]
   refine add_le_add ?_ le_rfl
   refine (limsup_le_limsup (Eventually.of_forall fun j =>
     (residual_le_admission dep la c hk l j (pick j) _).trans
-      (residual_le_outside dep la c hk l j hm (pick j) α))).trans ?_
-  exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
+      (residual_le_outside dep la c hk l j (pick j) α))).trans ?_
+  exact limsup_add_le_of_nat _ _
 
 /-- One explicit overlap term in the full-prior comparison, uniform in
 the horizon and clipping level. The remaining posterior and service
 terms need independent control before the gap is numerically useful. -/
 theorem excess_le_overlap {M : Type} {τ : CodedSolution H R M}
-    (hτ : UnifiedCompared dep la c kn.speedBound M τ) (hm : 0 < c.missed)
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ)
     (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => outsideResidual dep la c hk l j (pick j) α) atTop +
       (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
-        α * ENNReal.ofReal (admissionPeak dep la c kn) := by
+        overlapCharge dep la c hk pick α := by
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
   exact (excess_le_receiver dep la c hk hτ).trans
-    (residual_rate_le_outside dep la c hk hm pick α _)
+    (residual_rate_le_outside dep la c hk pick α _)
 
 end Unisono.Solutions.Tight.Bellman

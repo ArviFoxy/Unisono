@@ -3958,6 +3958,35 @@ structure DecisionVisit where
   decision : SenderChoice
   deriving BEq
 
+/-- One opportunity per speaker per handover. An offer can be priced
+even when the sender has no packet to that destination. -/
+structure AdmissionAudit where
+  total : Nat := 0
+  eligible : Nat := 0
+  declined : Nat := 0
+  positive : Nat := 0
+  regret : Float := 0
+  largest : Float := 0
+  excess : Float := 0
+  deriving Inhabited
+
+private def AdmissionAudit.addOffer (a : AdmissionAudit) (count : Nat) (rate : Float)
+    (p : DerivedParams Float) (offer : Option (Bool × Float)) : AdmissionAudit :=
+  let next := {a with total := a.total + 1}
+  match offer with
+  | none => next
+  | some (ready,x) =>
+    let loss (bit : Bool) := max 0 (admissionSwitchUpper count bit rate p.knobs.syncRisk
+      p.syncBudget x p.weights)
+    let cost := loss ready
+    {next with
+      eligible := a.eligible + 1
+      declined := a.declined + (!ready).toNat
+      positive := a.positive + (decide (0 < cost)).toNat
+      regret := a.regret + cost
+      largest := max a.largest cost
+      excess := max a.excess (cost - loss (!ready))}
+
 structure Trial where
   gaps : List OutputGaps
   gapRates : GapAudit
@@ -3990,6 +4019,7 @@ structure Trial where
   probeMoment : Float
   staticEnvelope : Float
   wait : SyncWaitCounts Float
+  offers : AdmissionAudit
   policy : Float
   duringRise : Float
   causes : FreshCounts Float
@@ -4067,6 +4097,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let probeBy := handover + probeWaitSeconds (initialTick cfg params)
   let mut probed := false
   let mut wait : SyncWaitCounts Nat := default
+  let mut offers : AdmissionAudit := {}
   let mut prev := -(1.0/0)
   while let some (key,ev) := queue.minEntry? do
     let t := key.1
@@ -4188,6 +4219,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       -- Audit the finite sum in pacedFrames against the gated traffic.
       -- Use physical capture retention, independently of the sender cache.
       if let .cap b := ev then
+        if w.inside t then
+          offers := (List.finRange R).foldl (fun a r => a.addOffer R cfg.rate params
+            (admissionOffer params issued (cfg.host r) now)) offers
         let k := params.fecK
         let prevGroup := b / k - 1
         for dst in cfg.remotes do
@@ -4624,7 +4658,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     (scores.foldl (fun x s => x+s.probeEnergy) 0) / ((w.stop-w.warm)*R.toFloat),envelope,
-    wait.rates rate,rate policy,rate duringRise,causes,
+    wait.rates rate,offers,rate policy,rate duringRise,causes,
     decisions,audit,⟨rate supply.grid, rate supply.early, rate supply.slack,
       rate supply.lower, rate supply.upper, rate supply.floorEarly, rate supply.floorSlack,
       rate supply.scheduled,
@@ -6572,6 +6606,14 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
       close (overlapPrice 2 1 0.5 0.25 paid / cfg.rate) 0.5625 &&
       close (overlapPrice 3 4 0.5 0.25 paid / cfg.rate) (4/3))
     "price the full peer radius off the boundary and switch where worst regrets cross"
+  let audit (bit : Bool) := ([none, some (true,0), some (bit,0.375), some (false,0.625)] :
+      List (Option (Bool × Float))).foldl (fun a x => a.addOffer 2 cfg.rate bound x)
+        ({} : AdmissionAudit)
+  let a := audit true
+  check (a.total == 4 && a.eligible == 3 && a.positive == 2 && a.declined == 1 &&
+    close (a.regret / cfg.rate) (0.140625 + 0.375) && close (a.largest / cfg.rate) 0.375 &&
+    a.excess == 0 && close ((audit false).excess / cfg.rate) (0.625 - 0.140625))
+    "price actual offers once, give absent offers zero and detect a reversed ready bit"
 
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
@@ -8761,6 +8803,20 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       s!"loss={t.lost}/{t.sent} pendingRough={t.result.pending} pendingFrames={t.result.pendingFrames} " ++
       s!"late={fmtF t.late} unauthorized={fmtF t.unavailable} " ++
       s!"noSync={fmtF t.stale} ofWhichRiskBlocked={fmtF t.wait.budget} otherMute={fmtF t.policy} duringRise={fmtF t.duringRise}")
+    if o.windows then
+      let a := t.offers
+      let peak := max 0 (admissionSwitchUpper R true cfg.rate params.knobs.syncRisk
+        params.syncBudget params.syncBudget weights)
+      let scale := (max 1 a.total).toFloat
+      let tol := 1e-8 * (1 + peak)
+      unless a.declined ≤ a.eligible && a.positive ≤ a.eligible && a.eligible ≤ a.total &&
+          a.regret.isFinite && a.largest.isFinite && a.excess.isFinite && peak.isFinite &&
+          (weights.missed == 0 || (a.largest ≤ peak + tol && a.excess ≤ tol &&
+            a.regret ≤ a.positive.toFloat * (peak + tol))) do
+        throw (IO.userError "Clock admission exceeded the proxy regret bound")
+      IO.println (s!"AdmissionOffers {label} seed={o.seed+i} total={a.total} eligible={a.eligible} " ++
+        s!"declined={a.declined} positive={a.positive} meanRegret={fmtF (a.regret/scale) 9} " ++
+        s!"largest={fmtF a.largest 9} peak={fmtF peak 9}")
     for (g,r) in t.gaps.zipIdx do
       let pct := if g.slots == 0 then "n/a" else fmtF (100*g.muted.toFloat/g.slots.toFloat) 8
       IO.println (s!"OutputGaps {label} seed={o.seed+i} speaker={r} slots={g.slots} " ++

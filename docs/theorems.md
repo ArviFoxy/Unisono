@@ -373,24 +373,44 @@ this charge and preserves credit for harmful changes. The same bound
 applies with the full sender history or the retained state.
 
 [`excess_le_overlap`](../lean/Unisono/Bellman/Admission.lean) carries
-one explicit allowance into the infinite-horizon networked comparison.
-For positive missed-audio price, the allowance is α times the worst
-play regret at t.
+the local allowance into the infinite-horizon networked comparison.
+At handover j for speaker r, write G for the largest gain from reversing
+the bit in the timing proxy, before multiplying by the exposure.
+
+```text
+G = −lo(x) on acceptance, hi(x) on a decline, 0 without an eligible estimate
+offerRegret = max(0, G)
+admissionAllowance(r, j) = E[offerRegret] under the full prior
+```
+
+`offerRegret_observable` shows that the sender's history suffices to
+compute this charge. For positive miss price, `offerRegret_min` proves
+that the implemented decision attains the smaller of the two worst
+regrets on every draw, using the actual radius x. Every candidate
+that keeps the same action has zero gain from changing the bit. The
+allowance can overcount if no packet to this host leaves the sender.
+
+For positive missed-audio price, the regret of acceptance increases up
+to t and that of a decline decreases above t. If a decline is possible
+inside the horizon, continuity gives a tie at t. The earlier uniform
+bound P therefore still gives
 
 ```text
 P = max(0, p × (√k + 1)² × t² − hi(t)) ≤ B
+admissionAllowance(r, j) ≤ P × Pr(offerRegret > 0) ≤ P
 ```
 
-The worst regret of admission increases up to t. The worst regret
-of declining decreases above t. If an offer can be declined within
-the horizon, continuity gives a tie at t. `admissionProxyGain_le`
-obtains the nonnegative radius from the sender's stored edge.
+For N possible handovers the proof adds the N allowances for the
+selected speakers, each multiplied by α/N, with zero charge for N = 0.
+`overlapCharge` takes the limsup of these sums as the horizon grows.
+`overlapCharge_le_peak` bounds it by α × P independently of the
+clipping level. The simulator reports `meanRegret` over all speaker
+and handover pairs in a finite window. Those samples do not certify
+the full-prior expectation or its long-run value. `outsideResidual`
+still includes posterior gains beyond the proxy, all other sender
+choices and the unsettled receiver comparison. These can dominate
+the result.
 
-The symbolic total exposure α is distributed over all possible
-handovers. The resulting allowance α × P is independent of the
-horizon and the clipping level. `outsideResidual` still includes the
-posterior gains beyond the proxy, all other sender choices and the
-unsettled receiver comparison. These terms can dominate the result.
 Separately, `admissionResidual_rate` bounds the overhead of using the
 confidence approximation by α × B relative to the original decision
 loss. Setting α to zero leaves the posterior problem unsolved.

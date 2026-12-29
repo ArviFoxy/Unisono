@@ -233,6 +233,18 @@ The evaluator uses the historical multiplier when the option is omitted.
 Read the propagation miss bound alongside the timing bound. A smaller
 radius limits clock error but can also prevent useful playback.
 
+With `--windows`, `AdmissionOffers` counts one clock decision opportunity
+per speaker per sender handover in the scoring window. `eligible` counts
+current estimates with a schedule and a radius inside the latency horizon.
+`declined` counts rejected eligible estimates. `positive` counts those
+opportunities where reversing the decision could help at some price in
+the timing model. `meanRegret` averages this potential gain over **all**
+opportunities, including zero for missing estimates. Compare `largest`
+with the uniform `peak` at the cutoff when the miss price is positive.
+An offer can be counted even when there is no packet to change. The
+[proof](docs/theorems.md#clock-correction-on-played-frames) keeps this
+local calculation separate from the effect on future playback.
+
 The `Bellman frames` row compares two ways to bound the cost of the
 same playback. The separate calculation adds bounds for sync, latency,
 tracking and skipped frames. The [joint calculation](docs/theorems.md#pricing-sync-and-latency-together)
