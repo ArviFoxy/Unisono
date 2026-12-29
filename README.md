@@ -249,8 +249,12 @@ an entire uninterrupted run. All three calculations reserve enough
 to repay the deduction on skipped frames. The `Bellman timing guard`
 line uses the smallest resulting charge.
 
-The smaller of the replay and timing upper bounds still exceeds
-the cost of silence. These bounds establish finiteness only.
+`Bellman carried pace` bounds the [change of playback speed](docs/theorems.md#speed-changes-across-gaps)
+on the whole trace using the regulator and the two device clocks.
+Its fallback miss bound still allows a silent output and a skipped
+frame on every tick. Lean proves that the smallest of the replay,
+timing and carried-pace bounds is at least twice the cost of silence.
+These bounds establish finiteness only.
 
 `Bellman coverage` prices [actual muted outputs](docs/theorems.md#pricing-muted-outputs)
 and limits restart skips using the source advance left after playback.
@@ -264,6 +268,11 @@ with an allowance for play commands erased by device deadlines.
 The cost of a muted output in this **bound** includes allowances
 for skipped source frames and changes of speed across a gap.
 The playback score uses the actual misses and changes of speed.
+
+`carried command budget` charges speed changes independently of the
+number of gaps. Its cost per predicted mute covers one silent output
+and an allowance for skipped frames. The displayed rate is a sufficient
+condition on a full-prior expectation that remains unknown.
 
 `PrefixSkips` checks a [second bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
@@ -327,6 +336,13 @@ all requests observed, `position estimate` reports savings relative to
 silence per speaker-second. It keeps the four physical costs on the
 rendered trace. The long-run transfer limit covers deadline effects.
 The expected savings under the full prior remain open.
+
+`carried receiver` combines the receiver's timing estimates with the
+full speed-change allowance, predicted mutes and device deadlines.
+For extra source skips it uses the smaller of the allowances based on
+clock limits and on issued positions. This row mixes analytical bounds
+with finite-window estimates of unknown rates. A positive margin here
+does not certify savings over silence.
 
 `barriers` counts timely callbacks where every continuous playback path
 from the last rendered position would need a frame absent at the request.
@@ -737,8 +753,8 @@ The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.
 It uses the target moments at capture only when the radius decreases
 and the minimum allowance still pays for a skip.
-The long-run numeric comparison uses the smaller of the replay and
-timing upper rates. It covers silence for every weight profile, so
+The long-run numeric comparison uses the least of the replay, timing
+and carried-pace upper rates. It covers silence for every weight profile, so
 the ratio only quantifies how loose these formulas are. The
 [joint playback comparison](docs/theorems.md#crediting-actual-playback)
 also credits accepted output slots and pays for skips at restarts.
@@ -765,12 +781,13 @@ long-run excess cost using a finite sum of decision losses at each horizon,
 an initial policy restriction, and the cost above a comparison cap.
 [Overflow](lean/Unisono/Bellman/Overflow.lean) bounds that last term and
 proves that it vanishes as the cap rises after the horizon limit.
-The [receiver](lean/Unisono/Bellman/Receiver.lean) keeps the previous
-pace across callback boundaries and limits each change using the
+The [receiver](lean/Unisono/Bellman/Receiver.lean) keeps the last
+commanded pace across callback boundaries and gaps. It limits each change using the
 [quadratic regulator](docs/theorems.md#wander-and-playback-roughness).
-Lean bounds the long-run cost of settled continuous changes within the
-Bellman comparison. Decisions about gaps and the remaining continuation
-costs still need bounds. The
+[Lean bounds physical speed changes](lean/Unisono/Bellman/Pace.lean)
+over the full prior, including late device callbacks. The Bellman
+comparison accounts for a change once both speeds are known. It still
+needs bounds on the consequences of the decision for future playback. The
 [forecast bound](lean/Unisono/Bellman/Forecast.lean) prices sender decisions
 using the difference between two continuations. Its mean-square benchmark
 is the conditional expectation given the sender's history. A

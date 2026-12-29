@@ -670,7 +670,7 @@ private theorem stepHost_lastPlayed_eq_of_ne (cfg : AlgConfig H R ℝ) (p : Deri
       rw [(stepReceived_keeps_lastPlayed cfg p h st now origin contents brought stamp).1]
   | timer => simp only [stepTimer]; split_ifs <;> rfl
 
-private def tLastAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
+def tLastAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (w : World H R) (la : ℕ+) (r : Fin R) (n : ℕ) : Option (PlayMemory ℝ) :=
   let cfg := AlgConfig.ofDeployment dep
   let p := tightParamsOfDeployment dep lookahead c knobs
@@ -707,7 +707,7 @@ private theorem tLastAt_succ_of_ne (dep : Deployment H R) (lookahead : ℕ+) (c 
         exact hne (hobs r' outs' rep' rfl).2
   · rw [Function.update_of_ne (Ne.symm hh)]
 
-private theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tLastAt_eq_of_no_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) (r : Fin R) {n₁ n₂ : ℕ} (h : n₁ ≤ n₂)
     (hno : ∀ n, n₁ ≤ n → n < n₂ →
       earliest
@@ -757,7 +757,7 @@ private theorem stepHost_asked_playout (cfg : AlgConfig H R ℝ) (p : DerivedPar
     rw [foldPlayStep_false]
     exact hp
 
-private theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
+theorem tLastAt_asked (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
     (knobs : TightKnobs ℝ) (w : World H R) (la : ℕ+) {r : Fin R} {b n : ℕ}
     (he : earliest
       (((unifiedTightSolution dep lookahead c knobs).states w la n).toState.key w)

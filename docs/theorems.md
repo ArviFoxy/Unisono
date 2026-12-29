@@ -729,8 +729,11 @@ Limit the change to ±2gu, then the new pace to ±u. The change limit is
 a design choice. It applies across block boundaries and target changes.
 When p is zero the receiver holds pace. For positive p and zero q the
 gain is one. The buffer and timing checks can still reject the candidate.
-A restart initializes v to zero. The objective still charges the physical
-change of speed across the gap.
+The initial pace is zero. When playback resumes, both the first choice
+and the fallback position keep the last commanded v. The jump to that
+position gives no speed reading. The next pair of consecutive outputs
+does. The objective uses the elapsed time between measured speeds,
+including any gap.
 
 For 0 < g < 1, [`receiver_step_le`](../lean/Unisono/Bellman/Receiver.lean)
 compares an accepted step to any change satisfying both limits. In the
@@ -784,8 +787,48 @@ for the change in clock ratio. Dividing by the minimum step duration
 adds one further factor of exp(κ).
 
 `unifiedTightSolution_longRun_smooth_le` integrates this estimate over
-the supplied law. The timing bound below accounts for speed changes
-across mutes.
+the supplied law. It remains useful in comparisons that account for
+changes across gaps separately.
+
+#### Speed changes across gaps
+
+[`Pace.longRun_roughness_le`](../lean/Unisono/Bellman/Pace.lean)
+bounds the whole roughness objective over the same prior. It uses
+the regulator's change limit δ, the fastest sample rate V and the
+width D of the possible physical playback speeds.
+
+```text
+D = (1+u) exp(2κ) − (1−u) exp(−2κ)
+carriedRoughRate = V × [r exp(5κ) δ²
+                        + 20 D (1+u) exp(4κ) √wanderPairSq]
+```
+
+Suppose successive measured steps start n output slots apart and
+their starting positions differ by x source frames. The receiver
+can change its commanded pace by at most nδ, including updates
+erased by late callbacks. The two physical clock averages use at
+most x + 4n frame intervals on either clock, including interpolation.
+For a speed change of magnitude d, let A bound the contribution of
+commanded pace and B bound the contribution of clock drift. Then
+`d ≤ min(D, A+B)` implies `d² ≤ A² + 2 D B`. Dividing by the elapsed
+time leaves a charge linear in n and x. These distances telescope.
+The coefficient 20 combines the two factors of two for the clock
+range and difference of squares with the five spans from x + 4n.
+The proof averages over the speakers after bounding each oscillator
+pair, so the drift term has no factor R.
+
+Only the last measured step can have its successor outside the
+horizon. One finite speed-change allowance covers it and vanishes in
+the long-run rate. [`settledRoughness_eq_of_before`](../lean/Unisono/Bellman/Receiver.lean)
+lets the Bellman comparison deduct the actual charge once the later
+step has been observed, including when the two steps span a gap.
+
+`Pace.controller_le_evaluated` takes the smallest of the replay,
+timing and carried-pace bounds. These are **coarse finiteness bounds**.
+`Pace.twice_silence_le_evaluated` proves that even their minimum
+allows at least twice the cost of silence. The new roughness estimate
+does not resolve the extreme assumption that a silent output and a
+skipped source frame may both be charged at every clock tick.
 
 ### Packet risk at release
 
@@ -1832,7 +1875,7 @@ one speaker and a positive miss price. The decision losses still use
 | [Policy](../lean/Unisono/Bellman/Policy.lean) · `price_balance` | Splits the cost exactly into the best capped price, the initial policy restriction, sender and intervening decisions, remaining loss and cost above the cap. |
 | [Forecast](../lean/Unisono/Bellman/Forecast.lean) · `bayes_mse` and `memory_mse` | The conditional mean of a pair of policies' capped cost difference minimizes squared error given sender information. For a readout of retained state, the excess MSE splits into discarded information and readout error. |
 | [Settlement](../lean/Unisono/Bellman/Settlement.lean) · `remainingLoss_le_drain` and `allLosses_balance` | Bounds the remaining loss at a deterministic cutoff. Summing all decisions for a fixed horizon recovers the exact cost. |
-| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver` | At each handover, deduct newly settled continuous roughness and the service cost above the compulsory callback floor from each policy's own capped price. Reoptimize both continuations. The deductions telescope. The initial, sender and residual continuation losses remain open. |
+| [Receiver](../lean/Unisono/Bellman/Receiver.lean) · `betweenLoss_le_receiver` and `excess_le_receiver` | At each handover, deduct newly settled speed changes and the service cost above the compulsory callback floor from each policy's own capped price. Reoptimize both continuations. The deductions telescope. The initial, sender and residual continuation losses remain open. |
 | `Bellman.avg_eq_prefix` and `Bellman.excess_le_prefix_forecasts` | The long-run comparison under `unifiedMeasure` needs only a finite sum of sender forecast charges and intervening decisions at each horizon. |
 
 The infimum ranges over complete admissible policies before expectation.
@@ -2676,6 +2719,40 @@ The compulsory device cost is common to the competitors. The other
 decisions, timing errors and roughness retain their own terms.
 The mean costs of issued mutes and advances still need prior bounds.
 
+### Combining coverage with the change of playback speed
+
+For absolute cost, restore the compulsory callback charge once.
+Write T for the [first-cover timing bound](#pricing-the-receivers-clock-correction),
+A for `carriedRoughRate`, M for the price of one missed sample and
+δ for the capture deficit in frames per second used in the skip
+bound. Here δ concerns skipped frames. The regulator's pace limit
+is already included in A.
+
+[`CleanWindows.controller_le_predictions`](../lean/Unisono/Bellman/CleanWindows.lean)
+proves the following per-second bound under the full prior. The two
+terms inside the minimum bound the same extra skipped samples.
+
+```text
+J ≤ T + c.roughness × A + M N̂ + M E
+     + min(Mδ + M(1−u)(N̂ + E), Q + 2uME)
+```
+
+The proof uses the receiver's actual history of proposed mutes and
+issued positions. It allows correlation with device erasures.
+`controller_le_receiver_estimates` replaces T with the larger bound
+from timing estimates and clock uncertainty. The evaluator's
+`carried receiver` row substitutes finite runs for the unknown means.
+It includes only runs with the full prefix available.
+
+`controller_le_carried_forecast` instead uses the analytic timing
+allowance and the clock-based skip allowance. Then only N̂ remains
+unknown. The coefficient of N̂ is M(2−u). The first M pays for an
+output slot, and M(1−u) covers the possible loss of source advance.
+The physical speed-change cost is independent of the number of gaps
+in this bound. The sufficient condition in
+`below_silence_of_carried_forecast` still requires an upper bound
+on the prediction rate. Neither calculation establishes the condition.
+
 ### Pricing the receiver's clock correction
 
 [`ProbeBand.atSlot_eq`](../lean/Unisono/Bellman/ClockBand.lean)
@@ -2703,7 +2780,7 @@ under the full prior remains open.
 [`betweenLoss_le_settled`](../lean/Unisono/Bellman/Receiver.lean)
 with timing enabled charges latency and tracking once a speaker's first
 crossing is fixed, and synchronization once both crossings are fixed.
-It clips these costs together with settled continuous roughness and
+It clips these costs together with settled speed changes and
 excess service cost once per path. Both continuation searches deduct
 each candidate's own new charge before reoptimizing. The increments
 telescope, so `excess_le_settledRate` pays the timing rate once
@@ -2716,7 +2793,7 @@ reoptimized remainder. It bounds the sum uniformly in the number of
 handovers and the clipping level. For timing it takes the smaller
 of the probe and first-crossing estimates. For service and roughness
 it takes the smaller of the uniform output allowance and the actual
-excess with the smoothness bound. `settledRate_le` gives an analytic
+excess with the carried-pace bound. `settledRate_le` gives an analytic
 ceiling from admission and output prices. `excess_le_settledRate` retains the
 reoptimized remainder in the full comparison. The analytic ceiling
 is a coarse finiteness bound.

@@ -614,7 +614,7 @@ theorem excess_transfer {Msg : Type} {τ : CodedSolution H R Msg}
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (g l) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop + d := by
   refine (excess_le_receiver_decisions dep la c hk hτ).trans ?_
   rw [← liminf_add_const atTop _ _ (by isBoundedDefault) (by isBoundedDefault)]
@@ -632,7 +632,7 @@ theorem excess_le_refill {Msg : Type} {τ : CodedSolution H R Msg}
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => withPosted dep la c hk l j α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop + ENNReal.ofReal ((α : ℝ) * (C)) :=
   excess_transfer dep la c hk hτ (fun l j => withPosted dep la c hk l j α) _
     (fun l j => residual_le_posted dep la c hk l j α)
@@ -645,7 +645,7 @@ theorem excess_le_keepGap {Msg : Type} {τ : CodedSolution H R Msg}
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => withKeepGap dep la c hk l j α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop +
       ENNReal.ofReal ((α : ℝ) * timerGapAllowance (cfg) (params)) :=
   excess_transfer dep la c hk hτ (fun l j => withKeepGap dep la c hk l j α) _
@@ -874,7 +874,7 @@ theorem excess_le_caps {Msg : Type} {τ : CodedSolution H R Msg}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun n => remaining dep la c hk (Q) l n α +
         capBudget dep la c hk (through n) α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop := by
   rw [← add_zero (liminf _ _)]
   refine excess_transfer dep la c hk hτ (fun l n => remaining dep la c hk (Q) l n α +

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Bellman.Timing
+public import Unisono.Bellman.Pace
 public import Unisono.Bellman.Reserved
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
@@ -304,21 +304,48 @@ variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
 
 local notation "S" => unifiedTightSolution dep la c kn
 
-/-- The next continuous step already ends by this handover. Every
-endpoint needed to evaluate this part of the score is fixed.
-The last step before a gap remains in the continuation account. -/
-def settledSmooth (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
+/-- Settle a speed change as soon as a later measured speed is known.
+It need not be adjacent. By then the first such speed is fixed, so
+the comparison can use the objective itself even across a gap. -/
+def settledRoughness (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
     (r : Fin R) (k : ℕ) : ℝ≥0∞ :=
-  if (w.speaker r).out (k+2) ≤ w.source.handed b ∧ PlaysContinuously (f r) (k+1)
-  then smoothRoughness w f r k else 0
+  if ∃ j, k < j ∧ PlaysContinuously (f r) j ∧ (w.speaker r).out (j+1) ≤ w.source.handed b
+  then w.roughnessCost f r k else 0
 
 omit [DecidableEq H] pop in
-private theorem settledSmooth_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
-    (r : Fin R) (k : ℕ) : settledSmooth w f b r k ≤ smoothRoughness w f r k := by
-  unfold settledSmooth
+private theorem settledRoughness_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ)
+    (r : Fin R) (k : ℕ) : settledRoughness w f b r k ≤ w.roughnessCost f r k := by
+  unfold settledRoughness
   split
   · exact le_rfl
   · exact zero_le
+
+omit [DecidableEq H] pop in
+theorem settledRoughness_eq_of_before (w : World H R)
+    {x y : Fin R → ℕ → Option ℝ} (b : ℕ)
+    (hs : ∀ r k, (w.speaker r).out k ≤ w.source.handed b → y r k = x r k) :
+    settledRoughness w y b = settledRoughness w x b := by
+  funext r k
+  let known := fun j => (w.speaker r).out (j+1) ≤ w.source.handed b
+  have he (j : ℕ) (ht : known j) (i : ℕ) (hi : i ≤ j+1) : y r i = x r i :=
+    hs r i (((w.speaker r).out_strictMono.monotone hi).trans ht)
+  have hc (j : ℕ) (ht : known j) : PlaysContinuously (y r) j ↔ PlaysContinuously (x r) j := by
+    unfold PlaysContinuously
+    rw [he j ht j (Nat.le_succ j), he j ht (j+1) le_rfl]
+  have h : (∃ j, k < j ∧ PlaysContinuously (y r) j ∧ known j) ↔
+      (∃ j, k < j ∧ PlaysContinuously (x r) j ∧ known j) := by
+    constructor
+    · rintro ⟨j,hj,hc',ht⟩
+      exact ⟨j,hj,(hc j ht).mp hc',ht⟩
+    · rintro ⟨j,hj,hc',ht⟩
+      exact ⟨j,hj,(hc j ht).mpr hc',ht⟩
+  unfold settledRoughness
+  rw [propext h]
+  split
+  · next h' =>
+      obtain ⟨j,hj,hc',ht⟩ := h'
+      exact w.roughnessCost_eq_of_prefix (he j ht) hj hc'
+  · rfl
 
 omit [DecidableEq H] pop in
 private theorem output_mono (w : World H R) {x y : Fin R → ℕ → ℝ≥0∞}
@@ -386,7 +413,7 @@ withdrawn before reoptimizing. Clip their sum once per path. -/
 def settledDebit (timing : Bool) (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
   ∫⁻ p, let w := unifiedWorld dep p
         let f := τ.val.plays w la
-        let rough := c.roughness * w.accruedOutputs (settledSmooth w f b) n
+        let rough := c.roughness * w.accruedOutputs (settledRoughness w f b) n
         let prefixCost := if timing then frameBill c w (observedPlays w f (w.source.handed b)) n +
           rough else rough
         min (cap dep c L) ((prefixCost + (settledService c w f b n - callbackValue dep c n p)) /
@@ -400,12 +427,8 @@ def receiverDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
 
 omit [DecidableEq H] pop in
 private theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
-    w.accruedOutputs (settledSmooth w f b) T ≤ w.accruedOutputs (w.roughnessCost f) T := by
-  refine output_mono w (fun r k => (settledSmooth_le w f b r k).trans ?_) _
-  unfold smoothRoughness
-  split
-  · exact le_rfl
-  · exact zero_le
+    w.accruedOutputs (settledRoughness w f b) T ≤ w.accruedOutputs (w.roughnessCost f) T :=
+  output_mono w (settledRoughness_le w f b) T
 
 theorem settledDebit_le_price (timing : Bool) (b : ℕ) (τ : Policy dep la c kn) :
     settledDebit dep la c L n timing b τ ≤ price dep la c L n τ.val := by
@@ -431,12 +454,13 @@ theorem settledDebit_mono (timing : Bool) (τ : Policy dep la c kn) :
     ?_ (tsub_le_tsub_right (settledService_mono c _ _ _ hb) _)) _)
   let w := unifiedWorld dep p
   let f := τ.val.plays w la
-  have hr : w.accruedOutputs (settledSmooth w f b) n ≤ w.accruedOutputs (settledSmooth w f b') n := by
+  have hr : w.accruedOutputs (settledRoughness w f b) n ≤ w.accruedOutputs (settledRoughness w f b') n := by
     refine output_mono w (fun r k => ?_) _
-    unfold settledSmooth
+    unfold settledRoughness
     split
     · rename_i h
-      rw [ite_eq_left ⟨h.1.trans ((unifiedWorld dep p).source.handed_mono hb), h.2⟩]
+      obtain ⟨j,hkj,hj,ht⟩ := h
+      rw [ite_eq_left ⟨j,hkj,hj,ht.trans (w.source.handed_mono hb)⟩]
     · exact zero_le
   cases timing
   · exact mul_le_mul_right hr _
@@ -457,25 +481,10 @@ theorem settledDebit_eq_of_before (timing : Bool) {b B : ℕ} (hb : b ≤ B) {τ
   let w := unifiedWorld dep p
   let x := (S).plays w la
   let y := τ.val.plays w la
-  have he : settledSmooth w y b = settledSmooth w x b := by
-    funext r k
-    unfold settledSmooth
-    by_cases ht : (w.speaker r).out (k+2) ≤ w.source.handed b
-    · have hs (i) (hi : i ≤ k+2) : y r i = x r i :=
-        CodedSolution.plays_eq_of_states (hτ.1 p) r i
-          (((w.speaker r).out_strictMono.monotone hi).trans (ht.trans
-            ((w.source.handed_mono hb).trans (handover_facts dep la c hk p B).1.ge)))
-      have hc : PlaysContinuously (y r) (k+1) ↔ PlaysContinuously (x r) (k+1) := by
-        unfold PlaysContinuously
-        rw [hs _ (by omega), hs _ le_rfl]
-      simp only [ht, true_and, hc]
-      split
-      · rename_i hj
-        unfold smoothRoughness
-        rw [hs k (by omega), hs (k+1) (by omega), hs (k+2) le_rfl,
-          w.roughnessCost_eq_of_prefix hs (Nat.lt_succ_self k) hj]
-      · rfl
-    · simp only [ht,false_and,↓reduceIte]
+  have he : settledRoughness w y b = settledRoughness w x b := by
+    refine settledRoughness_eq_of_before w b fun r i ht => ?_
+    exact CodedSolution.plays_eq_of_states (hτ.1 p) r i (ht.trans
+      ((w.source.handed_mono hb).trans (handover_facts dep la c hk p B).1.ge))
   have hf : settledService c w y b n = settledService c w x b n := by
     have hs (r : Fin R) (k : ℕ) (ht : (w.speaker r).out k ≤ w.source.handed b)
         (i : ℕ) (hi : i ≤ k) : y r i = x r i :=
@@ -592,7 +601,7 @@ end Settlement
 
 /-- Remove only this interval's new receiver charge from each
 candidate's own price. Both continuation searches optimize the new price.
-The callback reserve, clipping, speeds across gaps, clock alignment,
+The callback reserve, clipping, pending speed changes, clock alignment,
 tracking, latency and the effect on future decisions remain in the comparison. -/
 def residualPrice (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
   remainingPrice dep la c L n false b τ
@@ -627,31 +636,31 @@ the actual play/mute excess, including skips. A small analytic bound on
 the remaining opportunity loss is still needed. -/
 theorem receiverDebit_limsup_le (B : ℕ → ℕ) :
     limsup (fun j => receiverDebit dep la c L j (B j) (live dep la c hk)) atTop ≤
-      c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn) := by
   let a (p : UnifiedSpace H R) (T : Time) :=
     let w := unifiedWorld dep p
-    w.accruedOutputs (smoothRoughness w ((S).plays w la)) T
+    w.accruedOutputs (w.roughnessCost ((S).plays w la)) T
   let e := serviceExcess dep la c (kn := kn)
   have h := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
     (fun p t => (c.roughness : ℝ≥0∞) * a p t + e t p) tendsto_natCast_atTop_atTop
     (obs := fun j p => let w := unifiedWorld dep p
                        let f := (S).plays w la
                        min (cap dep c L) ((c.roughness * w.accruedOutputs
-                         (settledSmooth w f (B j)) j +
+                         (settledRoughness w f (B j)) j +
                          (settledService c w f (B j) j - callbackValue dep c j p)) /
                            ENNReal.ofReal (j : ℝ)))
     (e := fun _ => 0) (Eventually.of_forall fun p j => by
       rw [add_zero]
       exact (min_le_right ..).trans (ENNReal.div_le_div_right (add_le_add
-        (mul_le_mul_right (output_mono _ (settledSmooth_le _ _ _) _) _)
+        (mul_le_mul_right (output_mono _ (settledRoughness_le _ _ _) _) _)
         (tsub_le_tsub_right (settledService_le c _ _ _ _) _)) _))
   have he (T : Time) : Measurable (e T) := serviceExcess_measurable dep la c T
   simp only [limsup_const,add_zero,lintegral_add_right _ (he _),
     lintegral_const_mul' _ _ ENNReal.coe_ne_top] at h
   exact h.trans ((longRun_add_le _ _).trans (add_le_add
     ((longRun_const_mul_le ENNReal.coe_ne_top _).trans
-      (mul_le_mul_right (unifiedTightSolution_longRun_smooth_le dep la c hk) _)) le_rfl))
+      (mul_le_mul_right (Pace.longRun_roughness_le dep la c hk) _)) le_rfl))
 
 /-- A clip on the joint debit cannot cost more than the original
 clipped output debit plus the timing price. No independence is used. -/
@@ -686,7 +695,7 @@ private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
     (hx : TimingBound dep la c kn budget) :
     limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
       budget +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           serviceExcessRate dep la c (kn := kn)) :=
   (settledDebit_joint dep la c L hk B hx).trans
     (add_le_add le_rfl (receiverDebit_limsup_le dep la c L hk B))
@@ -694,13 +703,13 @@ private theorem settledDebit_of_timing (B : ℕ → ℕ) {budget : ℝ≥0∞}
 theorem settledDebit_limsup_le (B : ℕ → ℕ) (hR : 0 < R) (pairs : ℕ) :
     limsup (fun j => settledDebit dep la c L j true (B j) (live dep la c hk)) atTop ≤
       probeTimingRate dep la c kn pairs +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           serviceExcessRate dep la c (kn := kn)) :=
   settledDebit_of_timing dep la c L hk B (probeTiming_bounds dep la c hk pairs hR)
 
 /-- Remove the actual settled part of all three frame costs together
-with smooth roughness and excess service. The continuation can still
-change future crossings, the next speed across a gap, and the callback
+with measured speed changes and excess service. The continuation can
+still change future crossings, the next unmeasured speed and the callback
 reserve. The cost of those choices remains in the reoptimized residual. -/
 theorem excess_of_settled_rates {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ)
@@ -710,7 +719,7 @@ theorem excess_of_settled_rates {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (timing +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           service))) atTop := by
   refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => ?_))
@@ -729,7 +738,7 @@ theorem excess_le_settled_readout {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           Reserved.rate dep la c hk))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
     (Reserved.serviceExcessRate_le dep la c hk)
@@ -755,7 +764,7 @@ theorem receiverDebit_limsup_outputs_le (B : ℕ → ℕ) :
     (obs := fun j p => let w := unifiedWorld dep p
                        let f := (S).plays w la
                        min (cap dep c L) ((c.roughness * w.accruedOutputs
-                         (settledSmooth w f (B j)) j +
+                         (settledRoughness w f (B j)) j +
                          (settledService c w f (B j) j - callbackValue dep c j p)) /
                            ENNReal.ofReal (j : ℝ)))
     (e := fun _ => 0) (Eventually.of_forall fun p j => by
@@ -776,7 +785,7 @@ include skipped samples and the change of speed. -/
 def settledRate (pairs : ℕ) : ℝ≥0∞ :=
   min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
     min (receiverRunDebit dep c kn)
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn))
 
 /-- The analytic fallback contains no unestimated trajectory moments.
@@ -828,7 +837,7 @@ private theorem excess_le_receiver_limit {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      min (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn)) limit) atTop := by
   refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => ?_))
@@ -844,7 +853,7 @@ theorem excess_le_receiver_outputs {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      min (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn)) (receiverRunDebit dep c kn)) atTop :=
   excess_le_receiver_limit dep la c hk hτ _ (fun l => receiverDebit_limsup_outputs_le dep la c l hk)
 
@@ -858,7 +867,7 @@ theorem excess_le_receiver {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn))) atTop := by
   exact (excess_le_receiver_outputs dep la c hk hτ).trans
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (min_le_left ..)))
@@ -872,7 +881,7 @@ theorem excess_le_receiver_reserved {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Reserved.rate dep la c hk)) atTop :=
   (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add le_rfl
@@ -886,7 +895,7 @@ theorem excess_le_receiver_decisions {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop := by
   rw [← Decision.serviceExcessRate_eq dep la c hk]
   exact excess_le_receiver dep la c hk hτ
@@ -935,7 +944,7 @@ theorem excess_le_receiver_forecasts {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => forecastResidual dep la c l j hk (f l j)) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn))) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_ le_rfl))
@@ -1162,7 +1171,7 @@ theorem excess_le_receiver_positions {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         servicePriceRate dep (Position.recurring dep la c hk))) atTop := by
   rw [← serviceExcessRate_positions dep la c hk]
   exact excess_le_receiver dep la c hk hτ

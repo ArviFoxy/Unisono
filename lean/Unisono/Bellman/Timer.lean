@@ -1254,7 +1254,7 @@ theorem excess_le_timer {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (α l j)) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         commandServiceRate dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
@@ -2066,7 +2066,7 @@ theorem excess_le_rise {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]
@@ -2081,7 +2081,7 @@ theorem excess_le_rise_devices {M : Type} {τ : CodedSolution H R M}
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => residual dep la c hk l j (pick j) α β) atTop +
-      min (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      min (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn)) (receiverRunDebit dep c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
   exact (excess_le_receiver_outputs dep la c hk hτ).trans (transfer dep la c hk hm pick α β _)

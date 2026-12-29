@@ -581,6 +581,22 @@ def smoothRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     (stretch (1 + 2 + 2))) (sMul (AlgScalar.ofNat R) wanderPairSq)
   sMul (sAdd pace (sDiv wander cfg.rate)) (sMul cfg.rate (sExp maxClockLogRateK))
 
+/-- Bound the squared speed derivative across all consecutive measured
+speeds, including gaps. The receiver preserves its pace between runs.
+The clock term uses the total advancement on both timelines. -/
+def carriedRoughRate (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  let u := p.knobs.speedBound
+  let delta := sMin (sAdd u u) (sMul p.playout.gain (sAdd u u))
+  let stretch (n : Nat) := sExp (sMul (AlgScalar.ofNat n) maxClockLogRateK)
+  let pace := sMul (sMul cfg.rate (stretch 5)) (square delta)
+  -- Bound the change in clock ratio using its local log-rate range.
+  -- Two for the range and two for the difference of squares.
+  let width := AlgScalar.sqrt (speedChangeSq u)
+  let drift := sMul (sMul (sMul (AlgScalar.ofNat 4) width) (sAdd s1 u)) (stretch 4)
+  -- One capture span plus four output spans cover interpolation.
+  sMul (sAdd pace (sMul (sMul (AlgScalar.ofNat 5) drift) (AlgScalar.sqrt wanderPairSq)))
+    (sMul cfg.rate (sExp maxClockLogRateK))
+
 def muteAndRoughnessRate (rate u : K) (c : EvalWeights K) : K :=
   sMul (sMul rate (sExp maxClockLogRateK))
     (runPrice c.missed (stepPrice rate u c))

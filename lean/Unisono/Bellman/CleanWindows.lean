@@ -687,7 +687,7 @@ theorem excess_le_issued {Msg : Type} {τ : CodedSolution H R Msg}
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           issuedRate dep la c hk))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
     (serviceExcessRate_le_issued dep la c hk)
@@ -820,17 +820,96 @@ theorem serviceExcessRate_le_budget :
 include hR hp in
 /-- Replace the settled missed-sample component of the Bellman
 comparison with local predictions, source advances and a device limit.
-Timing, smooth regulation and the other decisions retain their prices. -/
+Speed changes include those across gaps. Timing and the other decisions
+retain their prices. -/
 theorem excess_le_budget {Msg : Type} {τ : CodedSolution H R Msg}
     (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
     (S).avgExpectedCost unifiedMeasure (W) la c -
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           serviceBudget dep la c hk pause))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)
     (serviceExcessRate_le_budget dep la c hk hR hp)
+
+local notation "paceCost" => ENNReal.ofReal (Pace.roughRate dep la c kn)
+local notation "P" => Restart.predictionRate dep la c hk
+local notation "E" a:max => ENNReal.ofReal (Callback.erasureLimit dep a)
+local notation "C" a:max => ENNReal.ofReal (Callback.creditLimit dep c a)
+local notation "q" => ENNReal.ofReal (skipPerMute kn.speedBound (M))
+local notation "base" => ENNReal.ofReal (restartSkipRate dep.rate kn.speedBound (M))
+
+/-- The predicted mute rate plus the device erasure envelope also
+bounds the missing advance at a restart. The other estimate uses
+the advances in actual commands. Choose after taking expectations. -/
+def predictedSkips (a : Fin R → ℝ) : ℝ≥0∞ :=
+  min (base + q * (P + E a)) (Restart.positionBudget dep la c hk a)
+
+include hR hp in
+theorem missedRate_le_predictions :
+    Pace.missedRate dep la c kn ≤
+      (c.missed * P + predictedSkips dep la c hk pause) + C pause := by
+  have h₁ : serviceBudget dep la c hk pause ≤
+      c.missed * P + predictedSkips dep la c hk pause := by
+    refine add_le_add le_rfl (min_le_min ?_ le_rfl)
+    exact add_le_add le_rfl (mul_le_mul_right (Restart.muteRate_bounds dep la c hk hR hp).2 _)
+  have h₂ := (serviceExcessRate_le_budget dep la c hk hR hp).trans h₁
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le _ _).trans
+    (add_le_add h₂ (Callback.callbackValue_rate dep c hR hp)))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_right _ (measurable_callbackValue dep c t)]
+  exact lintegral_mono fun p => (tsub_add_cancel_of_le (callbackValue_le dep la c (S) t p)).ge
+
+/-- Absolute cost adds the callback price once. The comparison of
+settled decision losses above has already removed that common floor. -/
+def receiverBudget (a : Fin R → ℝ) : ℝ≥0∞ :=
+  c.roughness * paceCost + (c.missed * P + predictedSkips dep la c hk a + C a)
+
+include hR hp in
+theorem controller_le_predictions :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      Readout.timingRate dep la c hk + receiverBudget dep la c hk pause :=
+  (Pace.controller_le dep la c hk (Readout.timing_bounds dep la c hk hR)).trans
+    (add_le_add le_rfl (add_le_add le_rfl (missedRate_le_predictions dep la c hk hR hp)))
+
+include hR hp in
+/-- This is the estimate using the receiver's first-cover readings
+with a clock error allowance. Its inputs are full-prior moments. -/
+theorem controller_le_receiver_estimates :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      Readout.probeRate dep la c hk + receiverBudget dep la c hk pause :=
+  (controller_le_predictions dep la c hk hR hp).trans
+    (add_le_add (Readout.timingRate_le_probe dep la c hk hR) le_rfl)
+
+/-- An analytic timing and device allowance independent of the unknown
+command frequency. The coefficient of that frequency is M + M(1-u). -/
+def fixedAllowance (pairs : ℕ) (a : Fin R → ℝ) : ℝ≥0∞ :=
+  admittedTimingRate dep la c kn pairs + c.roughness * paceCost + base + (q * E a + C a)
+
+include hR hp in
+theorem controller_le_carried_forecast (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤
+      fixedAllowance dep la c (kn := kn) pairs pause + ((c.missed : ℝ≥0∞) + q) * P := by
+  refine (Pace.controller_le dep la c hk (probeTiming_bounds dep la c hk pairs hR)).trans ?_
+  refine (add_le_add (probeTimingRate_le dep la c kn pairs)
+    (add_le_add le_rfl ((missedRate_le_predictions dep la c hk hR hp).trans
+      (add_le_add (add_le_add le_rfl (min_le_left ..)) le_rfl)))).trans_eq ?_
+  rw [fixedAllowance,mul_add q,add_mul]
+  ac_rfl
+
+include hR hp in
+/-- A sufficient condition on the one outstanding prediction rate.
+No assumption on a successful delivery or a particular trajectory
+enters the comparison. The strict inequality remains to be proved. -/
+theorem below_silence_of_carried_forecast (pairs : ℕ)
+    (h : fixedAllowance dep la c (kn := kn) pairs pause + ((c.missed : ℝ≥0∞) + q) * P <
+      ENNReal.ofReal ((c.missed : ℝ) * dep.rate * Real.exp (-maxClockLogRate))) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c :=
+  (controller_le_carried_forecast dep la c hk hR hp pairs).trans_lt
+    (h.trans_le (unified_silence_leastExpectedCost_ge dep la c hR))
 
 end Savings
 

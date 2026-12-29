@@ -6046,8 +6046,13 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let blocked := playSampleStep 1 carried (fun _ => false) 2.25 first.1 2
   let restart := playSampleStep 1 carried (fun _ => true) 3.5 blocked.1 3
   check (first.1 == some (1,1.25,0.25,0) && second.1 == some (2,2.375,0.125,0) &&
-      blocked == (first.1, none) && restart.1 == some (3,3.5,0,3))
-    "carry the incoming advance across callbacks, reset only on restart"
+      blocked == (first.1, none) && restart.1 == some (3,3.5,0.25,3) &&
+      (playSampleStep 1 carried (fun _ => true) 4.5 restart.1 4).2 == some 4.625)
+    "preserve the last pace across a gap and use it on the next continuous sample"
+  let retry := playSampleStep 1 carried (fun x => x == 6) 6 blocked.1 3
+  check (retry.1 == some (3,6,0.25,3) &&
+      (playSampleStep 1 carried (fun _ => true) 7 retry.1 4).2 == some 7.125)
+    "a fallback jump must neither reset the pace nor infer a new pace from the jump"
   check (close (regulationGain (1 : Float)) (1 - ((1 + Float.sqrt 17 -
       2 * Float.sqrt ((1 + Float.sqrt 17) / 2)) / 4)^2) &&
       regulationGain (1e-24 : Float) > 0)
@@ -8240,8 +8245,15 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let replay := coarseRate rate u drain c z
   let usable := R > 0 && g > 0 && g.isFinite && timed.isFinite && slots ≤ timed &&
     0 ≤ skips && skips ≤ full
-  let upper := if usable then min replay timed else replay
+  let carried := c.roughness * carriedRoughRate cfg p
+  let carriedUpper := targetTail + (sync + latency + tracking) + (carried + (full + full))
+  let upper := if usable then min (min replay timed) carriedUpper else replay
   if usable then
+    unless 0 ≤ carried && carried.isFinite && carriedUpper.isFinite && 2 * full ≤ carriedUpper do
+      throw (IO.userError s!"Invalid carried pace allowance for {label}")
+    IO.println (s!"{label} Bellman carried pace /s roughness {fmtF carried 9} " ++
+      s!"misses {fmtF (full+full) 6} timing {fmtF (targetTail+sync+latency+tracking) 6} " ++
+      s!"upper {fmtF carriedUpper 6} saved {fmtF (min replay timed - upper) 6}")
     let skipRate := restartSkipRate rate u c.missed
     let fixed := coverageFixed cfg p c pi pairs
     let price := mutePrice rate u c
@@ -8257,6 +8269,17 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"sufficient mute rate {room} (actual prior rate open)")
     let (erased, closure) := serviceLimits cfg c
     let extra := forecastExtra rate u c
+    -- Use the actual regulator's pace bound across gaps. The skip
+    -- allowance has its own mute slope, independent of roughness.
+    let carriedPrice := c.missed + skipPerMute u c.missed
+    let carriedFixed := targetTail + (sync + latency + tracking) + carried + skipRate +
+      (skipPerMute u c.missed * erased + closure)
+    let remaining := c.missed * rate * Float.exp (-maxClockLogRateK) - carriedFixed
+    let allowed := if remaining > 0 && carriedPrice > 0 then
+        s!"< {fmtF (remaining / carriedPrice) 6} slots/s" else "none"
+    IO.println (s!"{label} carried command budget /s fixed {fmtF carriedFixed 6} " ++
+      s!"per predicted mute {fmtF carriedPrice 9} sufficient prediction rate {allowed} " ++
+      "(prior prediction rate open)")
     let erasedPrice := erasedSkipPrice u c.missed
     IO.println (s!"{label} skip allowance per erased play {fmtF erasedPrice 9} " ++
       s!"weighted /s {fmtF (erasedPrice * erased) 9} in addition to issued advances " ++
@@ -9038,6 +9061,8 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   unless w.drain > Float.exp maxClockLogRateK / cfg.rate do
     throw (IO.userError "Drain must exceed the maximum output period")
   let params := deriveParams cfg la weights tkn
+  let scale := (max 1 R).toFloat * o.seconds.toFloat
+  let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
   reportRenewalForecast cfg params label
   let frames := params.playout.lagFrames
   let gate := tkn.lqrGateFrac * params.syncErrGate
@@ -9112,7 +9137,6 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     IO.println (s!"{label} joint playback estimate /s credit {mean earned} debit {mean debit} " ++
       s!"signed saving {mean (fun t => earned t - debit t)} charged {mean billed} " ++
       s!"silence {mean (fun t => weights.missed * t.silenceRate)}")
-    let scale := (max 1 R).toFloat * o.seconds.toFloat
     let credit (t : Trial) := weights.missed *
       (t.gaps.map (fun g : OutputGaps => g.checked.credit)).sum.toFloat / scale
     IO.println (s!"{label} callback coverage /s credit {mean credit} " ++
@@ -9222,7 +9246,6 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       -- contain commands whose advances the simulation cannot yet price.
       if trials.all (fun t => t.gaps.all (·.unseenPrefix == 0)) then
         let b := erasedSkipPrice tkn.speedBound weights.missed
-        let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
         let erased (t : Trial) := (t.gaps.map OutputGaps.erasedPlays).sum.toFloat / scale
         let net (t : Trial) := weights.missed * (t.silenceRate - t.commands.muted) -
           (({chargedCosts t with missed := 0}).weightedSum weights + advances t)
@@ -9764,6 +9787,24 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"  receiver estimate /s sync {fmtF s 9} latency {fmtF l 9} tracking {fmtF t 9} " ++
         s!"smooth {fmtF smooth 9} service {fmtF readoutService 9} total {fmtF total 9} " ++
         s!"margin {fmtF (floor-total) 9} (window estimate of long-run expression, no certificate)")
+      -- Issued advances use the complete prefix, including any pre-capture slots.
+      if o.windows && o.warm == 0 && trials.all (fun x =>
+          x.commands.unseen == 0 && x.gaps.all (·.unseenPrefix == 0)) then
+        let (erased, closure) := serviceLimits cfg weights
+        let m := weights.missed
+        let predicted := pool (·.commands.predictedMuted)
+        let byClock := restartSkipRate cfg.rate tkn.speedBound m +
+          skipPerMute tkn.speedBound m * (predicted + erased)
+        let byCommand := pool advances + erasedSkipPrice tkn.speedBound m * erased
+        let pace := weights.roughness * carriedRoughRate cfg params
+        let charge := s + l + t + (pace + (m * predicted + min byClock byCommand + closure))
+        unless charge.isFinite && 0 ≤ charge && 0 ≤ byClock && 0 ≤ byCommand do
+          throw (IO.userError "Invalid playback estimate from issued positions and pace")
+        IO.println (s!"  carried receiver /s timing {fmtF (s+l+t) 9} roughness {fmtF pace 9} " ++
+          s!"predictions {fmtF (m * predicted) 9} callbacks {fmtF closure 9} " ++
+          s!"skips by clock {fmtF byClock 9} by position {fmtF byCommand 9} " ++
+          s!"total {fmtF charge 9} margin {fmtF (floor-charge) 9} " ++
+          "(finite-window estimates of open terms, no certificate)")
     for n in [0:params.fecParities+1] do
       let row (t : Trial) := t.physical.groups[n]?.getD {}
       let covered (t : Trial) := (row t).observed - (row t).parityShort - (row t).dataLate +

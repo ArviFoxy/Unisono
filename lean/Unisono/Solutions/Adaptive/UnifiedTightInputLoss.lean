@@ -106,8 +106,8 @@ theorem playSampleStep_retry_lag (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) (
   refine max_le hn ?_
   unfold y
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
-  change a - (if guard a then (some (k,a,(0 : ℝ),k), some a) else
-    if guard b then (some (k,b,(0 : ℝ),k), some b) else (some (i,z,v), none)).2.getD a ≤ _
+  change a - (if guard a then (some (k,a,v.1,k), some a) else
+    if guard b then (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.getD a ≤ _
   split_ifs
   · exact (sub_self a).le.trans hn
   · exact hab
@@ -152,8 +152,8 @@ theorem playSampleStep_resume_iff (u : ℝ) (ctrl : Playout ℝ) (target : ℝ) 
   simp only [playSampleStep, beq_false_of_ne h, Bool.false_eq_true, ↓reduceIte]
   let a := max lo (min hi target)
   let b := resumeFallback ctrl.lagFrames lo hi target
-  have eq : (if guard a then (some (k,a,(0 : ℝ),k), some a) else
-        if guard b then (some (k,b,(0 : ℝ),k), some b) else (some (i,z,v), none)).2.isSome ↔
+  have eq : (if guard a then (some (k,a,v.1,k), some a) else
+        if guard b then (some (k,b,v.1,k), some b) else (some (i,z,v), none)).2.isSome ↔
       guard a ∨ guard b := by
     split_ifs <;> simp_all
   refine eq.trans ?_

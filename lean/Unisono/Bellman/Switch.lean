@@ -542,7 +542,7 @@ theorem excess_le {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           min (Reserved.rate dep la c hk)
             (residualRate dep la c hk h + ENNReal.ofReal (switchRate cfg params h))))) atTop :=
   excess_of_settled_rates dep la c hk hτ (Readout.timing_bounds dep la c hk hR)

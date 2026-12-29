@@ -152,9 +152,10 @@ structure TightKnobs (K : Type) where
   /-- Resampler speed bound `u ∈ [0, 1)`. -/
   speedBound : K
 
-/-- Last output index, rendered source position and last continuous advance
+/-- Last issued index, requested source position and last continuous advance
 in excess of one frame, followed by the index where this run began. A
-restart has no continuous incoming step and resets the run index. -/
+restart resets the run index and keeps the previous pace until the next
+continuous step. A jump across a gap is never used as a pace reading. -/
 abbrev PlayMemory (K : Type) := Nat × K × K × Nat
 
 /-- Per-sample regulator settings. The lag is in whole capture frames. -/
@@ -1878,10 +1879,10 @@ def playSampleStep (u : K) (ctrl : Playout K) (guard : K → Bool) (target : K)
         let minMono := sAdd xLast (sAdd s1 u)
         let lockHi := sAdd xLast (sMul gapF (sAdd s1 u))
         let lockCand := sMax minMono (sMin lockHi target)
-        if guard lockCand then (some (k, lockCand, s0, k), some lockCand)
+        if guard lockCand then (some (k, lockCand, v, k), some lockCand)
         else
           let fresh := resumeFallback ctrl.lagFrames minMono lockHi target
-          if guard fresh then (some (k, fresh, s0, k), some fresh)
+          if guard fresh then (some (k, fresh, v, k), some fresh)
           else (last, none)
   | none =>
       if AlgScalar.lt target s0 then (none, none)

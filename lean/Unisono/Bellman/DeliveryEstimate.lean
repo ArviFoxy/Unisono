@@ -1091,7 +1091,7 @@ theorem excess_le_delivery {Msg : Type} {τ : CodedSolution H R Msg}
     liminf (fun l => limsup (fun j => deliveryResidual dep la c hk l j α d +
       deliveryBill dep (kn := kn) (handoversThrough (cfg) j) α
         (fun t => observedExcess dep la c hk t d)) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         commandServiceRate dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_

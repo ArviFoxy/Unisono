@@ -2864,10 +2864,10 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
               let minMono := sAdd q.2.1 (sAdd s1 u)
               let lockHi := sAdd q.2.1 (sMul gapF (sAdd s1 u))
               let lockCand := sMax minMono (sMin lockHi (tgt b))
-              if guard b lockCand then (some (k b, lockCand, s0, k b), some lockCand)
+              if guard b lockCand then (some (k b, lockCand, q.2.2.1, k b), some lockCand)
               else
                 let fresh := resumeFallback ctrl.lagFrames minMono lockHi (tgt b)
-                if guard b fresh then (some (k b, fresh, s0, k b), some fresh) else (some q, none)) := by
+                if guard b fresh then (some (k b, fresh, q.2.2.1, k b), some fresh) else (some q, none)) := by
     funext b; cases last b <;> rfl
   rw [heq]
   refine measurable_opt_elim ?_ ?_ hl
@@ -2904,9 +2904,9 @@ private theorem measurable_playSampleStep (u : ℝ) (ctrl : Playout ℝ)
         (ht'.sub_const (ctrl.lagFrames : ℝ))
       have hfr := hminM.max ((measurable_const (a := (0 : ℝ))).max halt)
       refine measurable_cond' (hg.comp (hb.prodMk hlc))
-        ((measurable_some.comp (hk'.prodMk (hlc.prodMk ((measurable_const (a := (0 : ℝ))).prodMk hk')))).prodMk (measurable_some.comp hlc)) ?_
+        ((measurable_some.comp (hk'.prodMk (hlc.prodMk (hv.prodMk hk')))).prodMk (measurable_some.comp hlc)) ?_
       exact measurable_cond' (hg.comp (hb.prodMk hfr))
-        ((measurable_some.comp (hk'.prodMk (hfr.prodMk ((measurable_const (a := (0 : ℝ))).prodMk hk')))).prodMk (measurable_some.comp hfr))
+        ((measurable_some.comp (hk'.prodMk (hfr.prodMk (hv.prodMk hk')))).prodMk (measurable_some.comp hfr))
         ((measurable_some.comp measurable_snd).prodMk measurable_const)
 
 omit [DecidableEq H] [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] in

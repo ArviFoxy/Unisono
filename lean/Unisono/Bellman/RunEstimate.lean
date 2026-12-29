@@ -447,7 +447,7 @@ theorem excess_le_receipts {Msg : Type} {τ : CodedSolution H R Msg}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun N => Refill.remaining dep la c hk (Q) l N α +
         budget dep la c hk n (handoversThrough (cfg) N) α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop := by
   refine (excess_le_receiver_decisions dep la c hk hτ).trans ?_
   refine liminf_le_liminf (Eventually.of_forall fun l => add_le_add ?_ le_rfl)

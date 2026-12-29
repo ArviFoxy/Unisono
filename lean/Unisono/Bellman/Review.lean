@@ -501,7 +501,7 @@ theorem excess_le_review {Msg : Type} {τ : CodedSolution H R Msg}
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun i => reviewBound dep la c hk l i a) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop := by
   refine (excess_le_receiver_decisions dep la c hk hτ).trans ?_
   exact liminf_le_liminf (Eventually.of_forall fun l => add_le_add

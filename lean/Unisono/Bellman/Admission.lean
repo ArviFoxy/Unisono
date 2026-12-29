@@ -973,7 +973,7 @@ theorem admissionResidual_rate (pick : ℕ → ℕ → Fin R) (α : ℝ≥0) :
   · exact (limsup_add_le_of_nat _ _).trans_eq (by rw [limsup_const])
 
 /-- All five prices accrue on complete networked continuations. The
-receiver's missed samples and smooth roughness enter once. The
+receiver's missed samples and measured speed changes enter once. The
 command forecast accounts for the receiver's service cost.
 The remaining optimizations and posterior errors still need bounds. -/
 theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
@@ -983,7 +983,7 @@ theorem excess_le_admission {M : Type} {τ : CodedSolution H R M}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j =>
       admissionResidual dep la c hk l j (pick j) (exposure l j)) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         commandServiceRate dep la c hk)) atTop := by
   refine (excess_le_receiver dep la c hk hτ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => add_le_add ?_
@@ -1043,7 +1043,7 @@ theorem excess_le_overlap {M : Type} {τ : CodedSolution H R M}
     (unifiedTightSolution dep la c kn).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun j => outsideResidual dep la c hk l j (pick j) α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Playback.posteriorExcessRate dep la c kn)) atTop +
         α * ENNReal.ofReal (admissionPeak dep la c kn) := by
   rw [← Playback.serviceExcessRate_eq_posterior dep la c hk]

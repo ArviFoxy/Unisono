@@ -563,7 +563,7 @@ theorem excess_le_learning {Msg : Type} {σ : CodedSolution H R Msg}
     liminf (fun l => limsup (fun i =>
       bound dep la c hk l i a (replay l i) N) atTop +
       (Readout.timingRate dep la c hk +
-        (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           Reserved.rate dep la c hk))) atTop := by
   refine (excess_le_settled_readout dep la c hk hσ hR).trans ?_
   exact liminf_le_liminf (Eventually.of_forall fun l => add_le_add

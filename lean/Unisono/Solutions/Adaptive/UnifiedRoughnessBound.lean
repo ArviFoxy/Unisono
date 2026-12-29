@@ -153,7 +153,7 @@ omit pop in
 /-- Unconditional ratio-to-difference inequality: if `0 < a, b ≤ B` and `b ≤ exp (2δ) * a`,
 `a ≤ exp (2δ) * b` with `0 ≤ δ`, then `|b - a| ≤ 2 * B * δ` (valid for ALL `δ ≥ 0` with no
 exponential blow-up!). -/
-private theorem abs_sub_le_of_exp_ratio {a b B δ : ℝ} (ha : 0 < a) (hb : 0 < b)
+theorem abs_sub_le_of_exp_ratio {a b B δ : ℝ} (ha : 0 < a) (hb : 0 < b)
     (haB : a ≤ B) (hbB : b ≤ B) (hba : b ≤ Real.exp (2 * δ) * a)
     (hab : a ≤ Real.exp (2 * δ) * b) :
     |b - a| ≤ 2 * B * δ := by
@@ -188,7 +188,7 @@ private theorem abs_sub_le_of_exp_ratio {a b B δ : ℝ} (ha : 0 < a) (hb : 0 < 
 omit [DecidableEq H] in
 /-- Local interval-slope bounds for `devTimeOf` when `devLogRateAt` stays within `δ` of a
 reference value `f₀` on `[t_a, t_b]`. -/
-private theorem devTimeOf_sub_local_bounds [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
+theorem devTimeOf_sub_local_bounds [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (x : Option (Fin R)) (tStart : Time) {a b f₀ δ : ℝ} (hab : a ≤ b)
     (hlocal : ∀ t ∈ Set.Icc
       (PathSample.devTimeOf (extractHyper p.1) (extractDyn p.2) dep x tStart a)
@@ -254,7 +254,7 @@ omit [DecidableEq H] pop in
 /-- Piecewise-linear interpolated capture-time local bounds on `[nLo, nHi]`: if every integer step
 `m ∈ [nLo, nHi)` satisfies `lo ≤ capture (m + 1) - capture m ≤ hi`, then every chord on
 `[nLo, nHi]` satisfies `lo * (b - a) ≤ captured b - captured a ≤ hi * (b - a)`. -/
-private theorem captured_sub_local_bounds {w : World H R} {nLo nHi : ℕ} {lo hi a b : ℝ}
+theorem captured_sub_local_bounds {w : World H R} {nLo nHi : ℕ} {lo hi a b : ℝ}
     (hstep : ∀ m : ℕ, nLo ≤ m → m < nHi →
       lo ≤ w.source.capture (m + 1) - w.source.capture m
       ∧ w.source.capture (m + 1) - w.source.capture m ≤ hi)
@@ -949,7 +949,7 @@ private theorem measurable_ownLip (x : Option (Fin R)) :
   dsimp only
   fun_prop
 
-private theorem measurable_deviceLip (dep : Deployment H R) (x : Option (Fin R)) :
+theorem measurable_deviceLip (dep : Deployment H R) (x : Option (Fin R)) :
     Measurable fun θ : HyperSpace H R => devWanderLip (extractHyper θ) dep x :=
   (measurable_hostLip _).add (measurable_ownLip _)
 

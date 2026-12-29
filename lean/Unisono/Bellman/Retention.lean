@@ -624,7 +624,7 @@ theorem excess_le_retention {Msg : Type} {τ : CodedSolution H R Msg}
       τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
     liminf (fun l => limsup (fun n => remaining dep la c hk (Q) l n α +
         nominal dep la c hk (handoversThrough (cfg) n) α) atTop +
-      (c.roughness * ENNReal.ofReal (tightSmoothRoughRate dep la c kn) +
+      (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         Decision.rate dep la c hk)) atTop + ENNReal.ofReal (α * min (M) (cap dep la c kn)) := by
   refine Refill.excess_transfer dep la c hk hτ (fun l n => remaining dep la c hk (Q) l n α +
     nominal dep la c hk (handoversThrough (cfg) n) α) _ ?_

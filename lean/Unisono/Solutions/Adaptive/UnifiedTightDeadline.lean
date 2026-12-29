@@ -745,7 +745,7 @@ theorem playSampleStep_lockstep_or_fresh {u : ℝ} {ctrl : Playout ℝ} (hu : 0 
     dsimp only [minMono, lockHi]; nlinarith
   by_cases hg : guard lockCand = true
   · left
-    change (if guard lockCand = true then (some (k, lockCand, (0 : ℝ), k), some lockCand) else _).2 = some y
+    change (if guard lockCand = true then (some (k, lockCand, v.1, k), some lockCand) else _).2 = some y
       at hy
     rw [ite_eq_left hg] at hy
     simp only [Option.some.injEq] at hy

@@ -992,7 +992,7 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
     (hf_step : ∀ j, kLast ≤ j → j < k → |f (j + 1) - f j - 1| ≤ u / 2)
     (hguard : ∀ x, |x - f k| ≤ R_B → guard x = true) :
     ∃ x : ℝ,
-      playSampleStep u ctrl guard target (some (kLast, xLast, v)) k = (some (k, x, 0, k), some x)
+      playSampleStep u ctrl guard target (some (kLast, xLast, v)) k = (some (k, x, v.1, k), some x)
       ∧ |x - f k| ≤ R_B := by
   have hne : (k == kLast + 1) = false := beq_false_of_ne (by omega)
   -- Telescope `f k - f kLast ∈ [gap * (1 - u / 2), gap * (1 + u / 2)]`
@@ -1031,7 +1031,7 @@ theorem playSampleStep_resume_ball {u : ℝ} {ctrl : Playout ℝ} {R_ball R_B ta
   refine ⟨lockCand, ?_, hlc_ball⟩
   unfold playSampleStep
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
-  change (if guard lockCand = true then (some (k, lockCand, (0 : ℝ), k), some lockCand) else _) = _
+  change (if guard lockCand = true then (some (k, lockCand, v.1, k), some lockCand) else _) = _
   simp only [hgd, ↓reduceIte]
 
 /-- **Deterministic ratio bound for the raw observed miss fraction (`empProb_le_linear_split`):**
