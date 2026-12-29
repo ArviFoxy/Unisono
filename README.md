@@ -608,6 +608,34 @@ allows a costly decision if the forecast was wrong.
 The [timer proof](docs/theorems.md#selecting-a-delay-at-a-sender-timer)
 explains what a paired replay can tell us about the Bellman comparison.
 
+`reviewGain` asks how the comparison changes if the sender can reconsider
+the same two buffers every round. It holds the evidence fixed. The
+[continuation calculation](docs/theorems.md#reconsidering-a-buffer-command)
+uses a separate feasibility test and movement cost in each direction.
+This diagnostic leaves the issued command unchanged. In `EpochPrice`,
+`reviewSelectedPerSec` is the actual clipped saving from following a
+positive recommendation once, and zero on a hold. `reviewRegretPerSec`
+is the saving missed relative to choosing the better replay in hindsight.
+For the bound, `reviewCreditPerSec` scales the forecast to the score
+window. `reviewSignedPerSec` keeps the signed effect of trying the
+proposal on holds and the positive excess over credit on change
+recommendations. Average over all draws before taking a positive part.
+
+For an example of forecast error, replay the same timer with both
+`--seconds 30` and `--seconds 60`.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile Continuity \
+  --seed 82485439069748 --runs 1 --history 20 --warm 20 --seconds 60 --drain 3 \
+  --trace-levels --price-epoch 4
+```
+
+The sender compares 304.2 and 369.8 ms near 40 seconds. The forecast
+favors holding. Moving to 369.8 ms increases loss by 132.58/s over
+the shorter score and saves 192.18/s over the longer one. Future
+delivery and changes to the issued schedule can reverse the comparison.
+This single draw illustrates why the forecast stays diagnostic.
+
 `paceIssued` and `paceProposed` price how much of each buffer increase
 could be covered by slowing playback for half a round and returning to
 normal speed. They deduct discounts already in the switching price.

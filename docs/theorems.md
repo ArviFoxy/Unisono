@@ -1478,6 +1478,73 @@ outside both long-run limits. The remaining posterior error includes
 availability, interruptions and restarts. Neither its smallness nor
 positive net playback savings follow from the pace calculation.
 
+#### Reconsidering a buffer command
+
+The [sender calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowKernel.lean)
+compares the issued schedule with one feasible proposal. Positive savings
+favor the proposal. Both branches can reconsider at the next timer.
+The evidence, offers and renewal hazard stay fixed **in the forecast**.
+The actual policies in the comparison continue to see new observations.
+
+Let T be the round duration, M the price of a second of missed samples
+and β the exponential survival forecast from the public mean switch rate.
+The mean number of additional rounds is a = β/(1−β). Let f be the
+difference in recurring delivery and timing prices plus the difference
+in exit reserves multiplied by 1−β. The delivery estimate uses the
+retained late counts and neighboring misses. The predicted cost of a
+move is the speaker average of M times absolute buffer displacement
+divided by T, less the credit for a feasible change of pace and return.
+Each direction must pass the sender's descent test.
+
+For a continuation difference x put z = f + βx. Write P and I for the
+nonnegative costs of moving to the proposal and to the issued schedule.
+Omit each move from its minimum when infeasible. After subtracting a
+common continuation cost, the Bellman update is
+
+    B(x) = min(z, P) − min(0, z + I).
+
+In [Review](../lean/Unisono/Bellman/Review.lean), `bellman`, `fixedPoint`
+and `contraction` prove that the unique fixed point v is (1+a)f clipped
+above at P and below at −I whenever the corresponding moves are feasible.
+`exit_once` proves that before clipping this sum pays the terminal reserve
+once. The current decision is fixed on each side. Its signed forecast y
+is `timerGain` + βv. `iterate_credit` bounds the error from using n updates
+starting at x by βⁿ⁺¹ |x−v|. The evaluator uses the closed form. These
+are exact arithmetic claims for the frozen calculation. They leave
+forecast error, floating-point error and the effect of further commands open.
+
+For one pair of admissible continuations let d be the realized difference
+of their capped average costs across all six objectives. Let r be its
+conditional mean given the retained sender states. `selection` splits
+the value lost by the sign of y into the cost of discarding observations
+and the cost of disagreeing with the sign of r. The evaluator reports
+regret against the better realized replay, which also includes the value
+of seeing the future.
+
+Set Y = e max(0, min(M, y)) at an active commitment and zero otherwise.
+The evaluator uses e = T divided by the scored duration. For the long-run
+bound use the symbolic e = α/N above. The [shared scalar function](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowKernel.lean)
+`reviewResidual` returns
+
+    h = max(0, d−Y) if y > 0, and d otherwise.
+
+This preserves harmful outcomes on holds. `replay_eq`, `replay_bounds`
+and `replay_le_positive` prove
+
+    s = max(0, E[max(0, r−Y)] − E[max(0, −r)])
+    t = max(0, min(E[d], E[h]))
+    s ≤ t ≤ max(0, E[d]) ≤ t + E[Y]     and     t ≤ E[max(0, d−Y)].
+
+The expectations precede the policy searches. `loss_mem` optimizes t
+over the same causal continuations as the two-command part of
+`betweenLoss`. `parts_mem` restores E[Y] before settling the receiver
+debit. `reviewBound_mem` bounds the total extra charge by αM at every
+horizon. `excess_le_review` carries this replacement through the
+long-run comparison under the full prior. If the forecast always says
+hold, Y vanishes and t recovers the original positive mean gain. In that
+case the estimate explains none of the gain. Bounding the optimized
+replays and proving sustained savings over silence remain open.
+
 #### When can a delay increase interrupt playback?
 
 Let G be the timing tolerance `lqrGateFrac × syncErrGate`, ρ the

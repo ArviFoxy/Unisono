@@ -3235,6 +3235,11 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let other := paceCredit cfg p old.levels alternative
     let benefit := paceOpportunity price predicted current other
     let cuts := bridgePair cfg p old.levels st.levels alternative
+    let review := bufferReview cfg p old st alternative
+    msg := msg ++ s!" reviewService={review.service} reviewExit={review.exit} " ++
+      s!"toProposal={review.toProposal.1} proposalCost={review.toProposal.2} " ++
+      s!"toIssued={review.toIssued.1} issuedCost={review.toIssued.2} reviewValue={review.value} " ++
+      s!"reviewGain={review.gain predicted} reviewCredit={review.credit price predicted}"
     let worst := timerRegrets predicted current other cuts
     msg := msg ++ s!" timerIssuedRisk={cuts.1} timerProposedRisk={cuts.2}" ++
       s!" keepRegret={worst.1} switchRegret={worst.2} keepGap={timerKeepGap worst} preferProposal={preferProposal worst}"
@@ -3960,7 +3965,7 @@ structure RiseAudit where
   deriving BEq
 
 inductive SenderChoice where
-  | levels (issued proposed : List Float) (gain margin : Float)
+  | levels (issued proposed : List Float) (gain margin : Float) (review : BufferReview Float)
   | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
   | admission (sole ready : Bool) (radius margin switchUpper : Float)
   deriving BEq
@@ -4163,9 +4168,16 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           let levels := timerProposal cfg params states[h] issued
           let predicted := timerGain cfg params states[h] issued levels
           let margin := timerMargin (params.weights.missed*cfg.rate) predicted
+          let review := bufferReview cfg params states[h] issued levels
+          let value := review.value
+          let again := review.step value
           unless predicted.isFinite && 0 ≤ margin && margin ≤ params.weights.missed*cfg.rate &&
-              (issued.levels != levels || predicted == 0) do throw "Invalid timer forecast"
-          pure (levels,SenderChoice.levels (issued.levels.map Prod.snd) (levels.map Prod.snd) predicted margin)
+              value.isFinite && 0 ≤ review.additional && 0 ≤ review.survive && review.survive ≤ 1 &&
+              (review.gain predicted).isFinite && (again-value).abs ≤ 1e-8*(1+value.abs) &&
+              (issued.levels != levels || (predicted == 0 && value == 0)) do
+            throw "Invalid timer forecast or buffer continuation value"
+          pure (levels,SenderChoice.levels (issued.levels.map Prod.snd) (levels.map Prod.snd)
+            predicted margin review)
       visit := some ⟨t,issued.capCount,choice⟩
       if takeProposal then
         (st,act) := useTimerProposal levels issued action
@@ -5540,6 +5552,28 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
   check (holdExposure ⟨0,5,0⟩ 0 2 0.5 == 0.25 &&
       holdExposure ⟨3,5,0⟩ 0 2 0.5 == 0.375 && holdExposure ⟨0,1,0⟩ 0 2 1 == 0)
     "exclude the move, clip both window boundaries and discount each surviving round once"
+  let recourse : BufferReview Float := ⟨3,-1,3,(true,3),(true,4)⟩
+  let stuck := {recourse with toProposal := (false,3)}
+  let worse := {recourse with service := -1}
+  check (recourse.survive == 0.75 && recourse.value == 3 && recourse.gain (-2) == 0.25 &&
+      recourse.credit 0.125 (-2) == 0.125 && recourse.step recourse.value == recourse.value &&
+      stuck.value == 8.0 && stuck.gain (-2) == 4.0 && worse.value == -4.0 &&
+      {worse with toIssued := (false,4)}.value == -8.0 && worse.credit 10 1 == 0.0 &&
+      {recourse with additional := 0}.gain (-2) == -2.0)
+    "rejoining caps both relative values, except when descent forbids the move"
+  check (reviewResidual (-1.0 : Float) 0 (-3) == -3.0 &&
+      reviewResidual (0 : Float) 0 (-3) == -3.0 &&
+      reviewResidual (1 : Float) 2 (-3) == 0.0 && reviewResidual (1 : Float) 2 5 == 3.0)
+    "preserve the signed effect on holds and only excess benefit on switches"
+  let top : List (Fin 2 × Float) := [(0,short.knobs.maxLat),(1,short.knobs.maxLat)]
+  let zero : List (Fin 2 × Float) := [(0,0),(1,0)]
+  let slow := {short with
+    knobs := {short.knobs with speedBound := 0}
+    weights := {short.weights with missed := 1, latency := 0, tracking := 0}}
+  let up := bufferMove cfg slow zero top
+  check (up.1 && up.2 > 0 && !(bufferMove cfg slow top zero).1 &&
+      bufferMove cfg slow top top == (true,0))
+    "zero speed room must forbid the reverse move without forbidding an increase or a hold"
   let steady := {ready with levels := rolled.levels}
   let raised := timerRise cfg short steady rolled
   let moved := raisedLevels rolled.levels raised.step
@@ -8510,6 +8544,14 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
   let clipped (t : Trial) := match t.continuation with
     | none => 0
     | some alt => clippedDifference cap (t.result.costs.weightedSum w) (alt.costs.weightedSum w)
+  let reviewPayment (t : Trial) : Float × Float :=
+    match t.visit with
+    | some ⟨_, _, .levels _ _ pred _ review⟩ =>
+      -- Both terms use the units of the entire scored window.
+      let exposure := roundDuration / (score.stop - score.warm)
+      let credit := exposure * review.credit (w.missed*rate) pred
+      (credit, reviewResidual (review.gain pred) credit (clipped t))
+    | _ => (0,0)
   let lo (t : Trial) := match t.continuation with
     | none => 0
     | some alt => gain t - w.roughness * pending {t with result := alt}
@@ -8551,8 +8593,16 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
               s!"altTiming={(gaps.map fun g : OutputGaps => g.causes.timing).sum} altSkipped={(gaps.map OutputGaps.skipped).sum} " ++
               s!"altPairSeconds={alt.pairSeconds} altPairRmsMs={rms} issued={issued} proposed={proposed} roomMs={1000*room} riseMs={1000*step} " ++
               s!"linear={linear} quadratic={quadratic} predictedPerSpeakerSec={pred}"
-          | .levels issued proposed pred margin => s!"issued={issued} proposed={proposed} " ++
-              s!"predictedPerSpeakerSec={pred} marginPerSpeakerSec={margin}"
+          | .levels issued proposed pred margin review =>
+            let (credit, signed) := reviewPayment t
+            let upper := max 0 (clipped t - credit)
+            let selected := if 0 < review.gain pred then clipped t else 0
+            let regret := max 0 (clipped t) - selected
+            s!"issued={issued} proposed={proposed} predictedPerSpeakerSec={pred} " ++
+              s!"marginPerSpeakerSec={margin} reviewFlow={review.flow} reviewSurvival={review.survive} " ++
+              s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
+              s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
+              s!"reviewSignedPerSec={signed}"
           | .admission sole ready radius margin upper =>
             s!"sole={sole} ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
               s!"proxySwitchUpperPerSpeakerSec={upper}"
@@ -8568,6 +8618,9 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     s!"{(ts.filter (·.continuation.isSome)).length}/{ts.length}. Positive favors the proposal. " ++
     s!"Paired gain /s {mean gain}, allowing for pending roughness {mean lo} to {mean hi}.")
   IO.println s!"  observed paired gain /s after clipping each cost at {cap} is {mean clipped}"
+  if let .epoch _ := request then
+    IO.println (s!"  review credit /s {mean fun t => (reviewPayment t).1}, " ++
+      s!"signed residual /s {mean fun t => (reviewPayment t).2} before clipping the mean")
   IO.println (s!"  weighted gain /s sync {mean fun t => w.sync * (diff t).sync} " ++
     s!"latency {mean fun t => w.latency * (diff t).latency} tracking {mean fun t => w.tracking * (diff t).tracking} " ++
     s!"roughness {mean fun t => w.roughness * (diff t).roughness} missed {mean fun t => w.missed * (diff t).missed} " ++
@@ -9364,6 +9417,11 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"step ms {fmtF (1000 * drainStep params) 6} first omitted {i} " ++
         s!"residual ms {fmtF (1000 * z) 6} cap {fmtF cap 6} reserve {fmtF reserve 6} " ++
         s!"one revision {fmtF first 6} capped error at horizon at most {fmtF (min first (cap-reserve)) 6}")
+    let more := holdRounds params
+    let beta := more/(1+more)
+    IO.println (s!"{label} buffer review survival {fmtF beta 9} additional rounds {fmtF more 9}, " ++
+      s!"discount after history window {fmtF (Float.pow beta (max 1 tkn.ermWindow).toFloat) 9} " ++
+      s!"credit cap /s {fmtF (weights.missed*cfg.rate) 6} (forecast only)")
     IO.println (s!"{label} adjacent play limit {fmtF (1000*bridgeLimit cfg params) 7} ms, " ++
       s!"break reserve /s per affected speaker {fmtF (weights.discontinuities/tkn.ermRoundDur) 7}, " ++
       s!"recurring reserve /s {fmtF (bridgeRate cfg params) 7} (command changes only), " ++

@@ -602,6 +602,80 @@ def timerGain [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
       (jumpThreshold cfg p old.levels x)
   sDiv (sSub (price st.levels) (price proposal)) (AlgScalar.ofNat (max 1 R))
 
+/-- Relative cost of staying on two commanded buffers during a
+surviving round. Only the difference of the two values is needed.
+Each directed move has a feasibility bit and a one-time cost. -/
+structure BufferReview (K : Type) where
+  service : K
+  exit : K
+  additional : K
+  toProposal : Bool × K
+  toIssued : Bool × K
+  deriving BEq
+
+namespace BufferReview
+
+/-- A surviving cycle earns the delivery difference. The exit charge
+is already weighted by the probability of renewal in that cycle. -/
+def flow (v : BufferReview K) : K := sAdd v.service v.exit
+
+def survive (v : BufferReview K) : K :=
+  sDiv v.additional (sAdd s1 v.additional)
+
+/-- Either side can pay to move to the other command. An infeasible
+descent cannot be used to bound the relative value. -/
+def clip (v : BufferReview K) (z : K) : K :=
+  let hi := if v.toProposal.1 then sMin z (sMax s0 v.toProposal.2) else z
+  if v.toIssued.1 then sMax hi (sNeg (sMax s0 v.toIssued.2)) else hi
+
+def step (v : BufferReview K) (z : K) : K :=
+  v.clip (sAdd v.flow (sMul v.survive z))
+
+/-- Closed form for the difference between the two continuation
+values at the next review. Repricing an unchanged buffer incurs no
+new transition charge. -/
+def value (v : BufferReview K) : K :=
+  v.clip (sMul (sAdd s1 v.additional) v.flow)
+
+/-- The initial action is fixed on each side. Reoptimization starts
+at the next review, and only on survival. -/
+def gain (v : BufferReview K) (now : K) : K := sAdd now (sMul v.survive v.value)
+
+end BufferReview
+
+/-- A nominal change of delay can be paid for with pace, or by missing
+audio on increases and skipping it on decreases. The symmetric pace
+plan returns to normal speed, so it pays twice for changing speed.
+The lower deadline must also pass the sender's actual descent test. -/
+def bufferMove (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (src dst : List (Fin R × K)) : Bool × K :=
+  let rs := List.finRange R
+  let canMove := allowDownwardJump cfg p || rs.all fun r =>
+    AlgScalar.le (drainFloor p src r) (assocGet dst r s0)
+  let full := sDiv (sMul p.weights.missed cfg.rate) p.knobs.ermRoundDur
+  let total := rs.foldl (fun acc r =>
+    let d := AlgScalar.abs (sSub (assocGet dst r s0) (assocGet src r s0))
+    sAdd acc (sSub (sMul full d) (refillCredit cfg p d))) s0
+  (canMove, sDiv total (AlgScalar.ofNat (max 1 R)))
+
+/-- Re-evaluate the actual two offers under the sender's surviving
+delivery estimate. The charge for carrying excess delay out of this
+regime uses the same old levels and renewal weight as timerGain.
+No realized future deliveries or realized switch rates enter here. -/
+def bufferReview [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) : BufferReview K :=
+  let rows := (List.finRange R).map fun r =>
+    let stats := decisionStats p old st r
+    retainedFactors cfg p r st.lastTarget stats (speakerMissRisk cfg p st.edges r stats)
+  let point := fun (lv : List (Fin R × K)) (r : Fin R) => assocGet lv r s0
+  let price := fun lv => evalBayesErmScoreList cfg p rows st.lastTarget
+    ((List.finRange R).map (point lv))
+  let exit := fun lv => retentionPrice cfg p old.levels (point lv)
+  let n := AlgScalar.ofNat (max 1 R)
+  ⟨sDiv (sSub (price st.levels) (price proposal)) n,
+    sDiv (sSub (exit st.levels) (exit proposal)) n, holdRounds p,
+    bufferMove cfg p st.levels proposal, bufferMove cfg p proposal st.levels⟩
+
 /-- Upper prices per speaker of one additional interruption on each
 of the timer's two feasible commands. Identical commands have no
 relative price uncertainty. No timer comparison is made at startup. -/
@@ -696,6 +770,18 @@ def timerDecisionRounding (gain error : K) : K :=
 Bound confidence by the price of a full second of missed outputs. -/
 def timerMargin (missRate gain : K) : K :=
   sMax s0 (sMin missRate (sNeg gain))
+
+/-- Predicted opportunity on this pair. Capping at the nominal
+miss rate limits the part assigned to the estimate. Excess actual
+gain remains in the conditional continuation error. -/
+def BufferReview.credit (v : BufferReview K) (missRate now : K) : K :=
+  timerMargin missRate (sNeg (v.gain now))
+
+/-- Signed contribution of a paired replay to the unexplained cost.
+On a change recommendation pay only the gain above the assigned
+credit. Otherwise keep both signs. Average before clipping. -/
+def reviewResidual (forecast credit gain : K) : K :=
+  if AlgScalar.lt s0 forecast then sMax s0 (sSub gain credit) else gain
 
 /-- At a noninitial timer commitment the only messages carrying the new
 levels are the already gated sync packets. Keep the previous schedule,

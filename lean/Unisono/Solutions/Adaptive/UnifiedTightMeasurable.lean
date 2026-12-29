@@ -2536,7 +2536,7 @@ private theorem measurable_computeLevelList [WorldPrior ℝ] (cfg : AlgConfig H 
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
   (decisionHistory decisionStats timerProposal timerGain timerRows riseCell risePrice riseParts holdPrice timerRise RisePrice
-   pacedFill refillCredit paceCredit bridgePair)
+   pacedFill refillCredit paceCredit bridgePair bufferMove bufferReview BufferReview holdRounds)
 
 omit [DecidableEq H] [Countable H] [DiscreteMeasurableSpace H] in
 private theorem measurable_decisionHistory :
@@ -2617,6 +2617,43 @@ theorem measurable_timerRise [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
       (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const⟩
 
 omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_refillCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {z : β → ℝ} (hz : Measurable z) : Measurable fun x => refillCredit cfg p (z x) := by
+  let q := fun x => pacedFill cfg p (z x)
+  have hr : Measurable fun x => (q x).room :=
+    measurable_cond' measurable_const measurable_const (measurable_const.max
+      (hz.min measurable_const))
+  have ha : Measurable fun x => (q x).linear := by
+    simp only [q,pacedFill]
+    exact measurable_const
+  have hq : Measurable fun x => (q x).quadratic := by
+    simp only [q,pacedFill]
+    exact measurable_const
+  have hs : Measurable fun x => (q x).step :=
+    measurable_cond' (measurable_sLt ha measurable_const)
+      (measurable_cond' (measurable_sLt measurable_const hq)
+        (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const
+  exact (hs.mul (ha.add (hs.mul hq))).neg
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
+private theorem measurable_bufferMove [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {src dst : β → List (Fin R × ℝ)} (hs : Measurable src) (hd : Measurable dst) :
+    Measurable fun x => bufferMove cfg p (src x) (dst x) := by
+  have hy (r : Fin R) : Measurable fun x => assocGet (dst x) r (0 : ℝ) :=
+    measurable_assocGet hd measurable_const measurable_const
+  have hx (r : Fin R) : Measurable fun x =>
+      |assocGet (dst x) r (0 : ℝ) - assocGet (src x) r 0| :=
+    ((hy r).sub (measurable_assocGet hs measurable_const measurable_const)).abs
+  unfold bufferMove
+  refine Measurable.prodMk (measurable_bool_or measurable_const ?_) ?_
+  · exact measurable_list_all' (measurable_from_prod_countable_left fun r =>
+      measurable_sLe (measurable_drainFloor p hs r) (hy r)) measurable_const
+  refine Measurable.div_const (measurable_list_foldl_const (List.finRange R)
+    (fun r => measurable_snd.add ?_) measurable_const) _
+  exact ((measurable_const.mul (hx r)).sub
+    (measurable_refillCredit cfg p (hx r))).comp measurable_fst
+
+omit [Countable H] [MeasurableSpace H] [DiscreteMeasurableSpace H] [DecidableEq H] in
 private theorem measurable_paceCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {old lv : β → List (Fin R × ℝ)} (ho : Measurable old) (hl : Measurable lv) :
     Measurable fun x => paceCredit cfg p (old x) (lv x) := by
@@ -2627,21 +2664,7 @@ private theorem measurable_paceCredit [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
     (hy r).sub (measurable_assocGet ho measurable_const measurable_const)
   have hc (r : Fin R) : Measurable fun x =>
       refillCredit cfg p (assocGet (lv x) r 0 - assocGet (old x) r 0) := by
-    let q := fun x => pacedFill cfg p (assocGet (lv x) r 0 - assocGet (old x) r 0)
-    have hr : Measurable fun x => (q x).room :=
-      measurable_cond' measurable_const measurable_const (measurable_const.max
-        ((hx r).min measurable_const))
-    have ha : Measurable fun x => (q x).linear := by
-      simp only [q,pacedFill]
-      exact measurable_const
-    have hq : Measurable fun x => (q x).quadratic := by
-      simp only [q,pacedFill]
-      exact measurable_const
-    have hs : Measurable fun x => (q x).step :=
-      measurable_cond' (measurable_sLt ha measurable_const)
-        (measurable_cond' (measurable_sLt measurable_const hq)
-          (hr.min (ha.neg.div (hq.add hq))) hr) measurable_const
-    exact (hs.mul (ha.add (hs.mul hq))).neg
+    exact measurable_refillCredit cfg p (hx r)
   unfold paceCredit
   refine measurable_cond' (measurable_prevEmpty ho) measurable_const ?_
   have paid := (measurable_jumpThreshold cfg p ho hy).sub (measurable_retentionPrice cfg p ho hy)
@@ -2690,11 +2713,9 @@ private theorem measurable_bridgePair (cfg : AlgConfig H R ℝ) (p : DerivedPara
   exact measurable_cond' (measurable_bool_or (measurable_prevEmpty ho) he)
     measurable_const ((hm ha).prodMk (hm hb))
 
-/-- Both costs and the exposure to new breaks can be computed from the same two retained
-states. Neither side has advance notice of delivery or a switch. -/
-theorem measurable_timerOffers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+private theorem measurable_timerCommands [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
     let proposed := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
-    Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
+    Measurable proposed ∧ Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
       Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
       Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) ∧
       Measurable (fun x => bridgePair cfg p x.1.levels x.2.levels (proposed x)) := by
@@ -2724,10 +2745,20 @@ theorem measurable_timerOffers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : D
     have hy (r : Fin R) : Measurable fun x => assocGet (l x) r (0 : ℝ) :=
       measurable_assocGet hm measurable_const measurable_const
     exact (measurable_evalBayesErmScore cfg p hprob ht hy).add (measurable_jumpThreshold cfg p hl hy)
-  refine ⟨?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp,
+  refine ⟨hp,?_,measurable_paceCredit cfg p hl h₂.snd.snd.fst,measurable_paceCredit cfg p hl hp,
     measurable_bridgePair cfg p hl h₂.snd.snd.fst hp⟩
   simp only [proposed,timerGain, timerRows, evalBayesErmScoreList_eq]
   exact ((hs h₂.snd.snd.fst).sub (hs hp)).div_const _
+
+/-- Both costs and the exposure to new breaks can be computed from the same two retained
+states. Neither side has advance notice of delivery or a switch. -/
+theorem measurable_timerOffers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let proposed := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
+    Measurable (fun x => timerGain cfg p x.1 x.2 (proposed x)) ∧
+      Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => paceCredit cfg p x.1.levels x.2.levels) ∧
+      Measurable (fun x => paceCredit cfg p x.1.levels (proposed x)) ∧
+      Measurable (fun x => bridgePair cfg p x.1.levels x.2.levels (proposed x)) :=
+  (measurable_timerCommands cfg p).2
 
 /-- All three values can be computed from the same two retained
 states. Neither side has advance notice of delivery or a switch. -/
@@ -2743,6 +2774,56 @@ theorem measurable_timerGain [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Der
     Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
       timerGain cfg p x.1 x.2 (timerProposal cfg p x.1 x.2) :=
   (measurable_timerPrices cfg p).1
+
+/-- Observing only the states immediately before and after the sender timer suffices
+to evaluate the continuation forecast, including both directed feasibility tests. -/
+theorem measurable_bufferReview [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :
+    let alt := fun x : AlgState H R ℝ × AlgState H R ℝ => timerProposal cfg p x.1 x.2
+    Measurable fun x => (bufferReview cfg p x.1 x.2 (alt x)).gain
+      (timerGain cfg p x.1 x.2 (alt x)) := by
+  intro alt
+  have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
+  have ht : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.lastTarget :=
+    measurable_algState_g2.snd.snd.snd.snd.comp measurable_snd
+  have hl : Measurable fun x : AlgState H R ℝ => x.levels := measurable_algState_g5.snd.snd.fst
+  have hd (r : Fin R) : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      decisionStats p x.1 x.2 r := measurable_sumWindowStats p.knobs.latGrid
+    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+  let rows := fun x : AlgState H R ℝ × AlgState H R ℝ => fun r =>
+    let d := decisionStats p x.1 x.2 r
+    retainedFactors cfg p r x.2.lastTarget d (speakerMissRisk cfg p x.2.edges r d)
+  have hr (r : Fin R) : Measurable fun x => rows x r :=
+    measurable_retainedFactors cfg p r he ht (hd r)
+  have price {l : AlgState H R ℝ × AlgState H R ℝ → List (Fin R × ℝ)} (hm : Measurable l) :
+      let y := fun x r => assocGet (l x) r (0 : ℝ)
+      Measurable (fun x => evalBayesErmScore cfg p (rows x) x.2.lastTarget (y x)) ∧
+      Measurable (fun x => retentionPrice cfg p x.1.levels (y x)) := by
+    intro y
+    have hy (r : Fin R) : Measurable fun x => y x r :=
+      measurable_assocGet hm measurable_const measurable_const
+    exact ⟨measurable_evalBayesErmScore cfg p hr ht hy,
+      measurable_retentionPrice cfg p (hl.comp measurable_fst) hy⟩
+  have ha : Measurable alt := (measurable_timerCommands cfg p).1
+  have hi : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.levels :=
+    hl.comp measurable_snd
+  have hf := measurable_bufferMove cfg p hi ha
+  have hb := measurable_bufferMove cfg p ha hi
+  have gi := price hi
+  have ga := price ha
+  let v := fun x => bufferReview cfg p x.1 x.2 (alt x)
+  have hflow : Measurable fun x => (v x).flow := by
+    simp only [v, BufferReview.flow, bufferReview, evalBayesErmScoreList_eq]
+    exact ((gi.1.sub ga.1).div_const _).add ((gi.2.sub ga.2).div_const _)
+  have hz := (measurable_const (a := 1 + holdRounds p)).mul hflow
+  have hp : Measurable (fun _ : AlgState H R ℝ × AlgState H R ℝ => (0 : ℝ)) := measurable_const
+  have hu := measurable_cond' hf.fst (hz.min (hp.max hf.snd)) hz
+  have hv : Measurable fun x => (v x).value :=
+    measurable_cond' hb.fst (hu.max (hp.max hb.snd).neg) hu
+  have hs : Measurable fun x => (v x).survive :=
+    measurable_const (a := holdRounds p / (1 + holdRounds p))
+  exact (measurable_timerGain cfg p).add (hs.mul hv)
 
 private theorem measurable_updateSenderLevels [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     {st : β → AlgState H R ℝ} {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}

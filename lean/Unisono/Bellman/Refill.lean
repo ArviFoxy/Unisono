@@ -207,6 +207,16 @@ local notation "params" => tightParamsOfDeployment dep la c kn
 local notation "M" => (c.missed : ℝ) * dep.rate
 local notation "C" => refillCredit (cfg) (params) (drainStep (params))
 
+/-- Part of the gain assigned to the retained sender state. Only an actual
+commitment can earn credit. No hypothesis on forecast accuracy is required. -/
+structure Estimate where
+  read : ℕ → UnifiedSpace H R → ℝ
+  observable (j : ℕ) : Measurable[memory dep la c hk j] (read j)
+  bounds (j : ℕ) (p : UnifiedSpace H R) :
+    read j p ∈ Set.Icc 0 (if active dep la c hk j p then (M) else 0)
+
+variable (q : Estimate dep la c hk)
+
 section Sender
 variable (j : ℕ)
 
@@ -357,25 +367,30 @@ theorem explained_bounds (p : UnifiedSpace H R) :
       (add_nonneg zero_le_one zero_le_one)
   exact le_rfl
 
-def scaled (e : ℝ≥0) (p : UnifiedSpace H R) := (e : ℝ) * forecast dep la c hk j p
+def paced : Estimate dep la c hk where
+  read := forecast dep la c hk
+  observable := forecast_observable dep la c hk
+  bounds j p := (forecast_bounds dep la c hk j p).1
 
-private theorem scaled_nonneg (e : ℝ≥0) (p : UnifiedSpace H R) : 0 ≤ scaled dep la c hk j e p :=
-  mul_nonneg e.coe_nonneg (forecast_bounds dep la c hk j p).1.1
+def scaled (e : ℝ≥0) (p : UnifiedSpace H R) := (e : ℝ) * q.read j p
 
-private theorem scaled_integrable (e : ℝ≥0) : Integrable (scaled dep la c hk j e) unifiedMeasure := by
+private theorem scaled_nonneg (e : ℝ≥0) (p : UnifiedSpace H R) : 0 ≤ scaled dep la c hk q j e p :=
+  mul_nonneg e.coe_nonneg (q.bounds j p).1
+
+theorem scaled_integrable (e : ℝ≥0) : Integrable (scaled dep la c hk q j e) unifiedMeasure := by
   have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
-  have h : Measurable (scaled dep la c hk j e) :=
-    measurable_const.mul ((forecast_observable dep la c hk j).mono hu le_rfl)
+  have h : Measurable (scaled dep la c hk q j e) :=
+    measurable_const.mul ((q.observable j).mono hu le_rfl)
   refine (integrable_const ((e : ℝ) * (M))).mono' h.aestronglyMeasurable
     (Eventually.of_forall fun p => ?_)
-  rw [Real.norm_eq_abs,abs_of_nonneg (scaled_nonneg dep la c hk j e p)]
+  rw [Real.norm_eq_abs,abs_of_nonneg (scaled_nonneg dep la c hk q j e p)]
   apply mul_le_mul_of_nonneg_left _ e.coe_nonneg
-  refine (forecast_bounds dep la c hk j p).1.2.trans ?_
+  refine (q.bounds j p).2.trans ?_
   split
   · exact le_rfl
   exact mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
 
-def predicted (e : ℝ≥0) := ENNReal.ofReal (∫ p, scaled dep la c hk j e p ∂unifiedMeasure)
+def predicted (e : ℝ≥0) := ENNReal.ofReal (∫ p, scaled dep la c hk q j e p ∂unifiedMeasure)
 end Sender
 
 omit [Fintype H] [TimingSupport pop] [DecidableEq H] in
@@ -406,29 +421,29 @@ section Accumulation
 variable (B : ℕ) (α : ℝ≥0)
 
 private theorem predicted_eq (e : ℝ≥0) :
-    ∑ j ∈ range B, predicted dep la c hk j e =
-    ENNReal.ofReal (∫ p, ∑ j ∈ range B, scaled dep la c hk j e p ∂unifiedMeasure) := by
+    ∑ j ∈ range B, predicted dep la c hk q j e =
+    ENNReal.ofReal (∫ p, ∑ j ∈ range B, scaled dep la c hk q j e p ∂unifiedMeasure) := by
   unfold predicted
-  rw [integral_finsetSum _ (fun j _ => scaled_integrable dep la c hk j e),
-    ENNReal.ofReal_sum_of_nonneg (fun j _ => integral_nonneg (scaled_nonneg dep la c hk j e))]
+  rw [integral_finsetSum _ (fun j _ => scaled_integrable dep la c hk q j e),
+    ENNReal.ofReal_sum_of_nonneg (fun j _ => integral_nonneg (scaled_nonneg dep la c hk q j e))]
 
 theorem predicted_uniform :
-    ∑ j ∈ range B, predicted dep la c hk j (exposure dep kn B α) ≤
+    ∑ j ∈ range B, predicted dep la c hk q j (exposure dep kn B α) ≤
     ENNReal.ofReal ((α : ℝ) * (M)) := by
   rw [predicted_eq]
   refine ENNReal.ofReal_le_ofReal ?_
   have h := integral_mono
-    (integrable_finsetSum (range B) (fun j _ => scaled_integrable dep la c hk j
+    (integrable_finsetSum (range B) (fun j _ => scaled_integrable dep la c hk q j
       (exposure dep kn B α))) (integrable_const ((α : ℝ) * (M)))
-    (fun p => exposure_sum dep la c hk p B α (err := fun j => forecast dep la c hk j p)
-      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (fun j => (forecast_bounds dep la c hk j p).1.2))
+    (fun p => exposure_sum dep la c hk p B α (err := fun j => q.read j p)
+      (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le) (fun j => (q.bounds j p).2))
   rwa [integral_const,probReal_univ,one_smul] at h
 
 /-- Integrate the positive posted margins exactly, including ties and
 absent commitments. The additional allowance has no horizon factor. -/
 theorem predicted_le_posted :
     let e := exposure dep kn B α
-    ∑ j ∈ range B, predicted dep la c hk j e ≤
+    ∑ j ∈ range B, predicted dep la c hk (paced dep la c hk) j e ≤
     ENNReal.ofReal (∫ p, ∑ j ∈ range B, (e : ℝ) * posted dep la c hk j p ∂unifiedMeasure) +
       ENNReal.ofReal ((α : ℝ) * (C)) := by
   intro e
@@ -438,7 +453,7 @@ theorem predicted_le_posted :
       ((memory_le dep la c hk j).trans (history_le dep la c hk j))).measurable
     have h : Measurable (y j) := measurable_const.mul
       (measurable_const.max (measurable_const.min hm))
-    refine (scaled_integrable dep la c hk j e).mono' h.aestronglyMeasurable
+    refine (scaled_integrable dep la c hk (paced dep la c hk) j e).mono' h.aestronglyMeasurable
       (Eventually.of_forall fun p => ?_)
     rw [Real.norm_eq_abs,abs_of_nonneg (show 0 ≤ y j p from mul_nonneg e.coe_nonneg (le_max_left ..))]
     exact mul_le_mul_of_nonneg_left (sub_nonneg.mp (forecast_bounds dep la c hk j p).2.1) e.coe_nonneg
@@ -447,7 +462,7 @@ theorem predicted_le_posted :
   refine le_trans ?_ ENNReal.ofReal_add_le
   apply ENNReal.ofReal_le_ofReal
   have h := integral_mono (integrable_finsetSum (range B)
-    (fun j _ => scaled_integrable dep la c hk j e))
+    (fun j _ => scaled_integrable dep la c hk (paced dep la c hk) j e))
     (hi.add (integrable_const ((α : ℝ) * (C)))) (fun p => ?_)
   · simp only [Pi.add_apply] at h
     rw [integral_add hi (integrable_const _),integral_const,probReal_univ,one_smul] at h
@@ -466,8 +481,8 @@ section Continuations
 variable (j : ℕ) (L : ℝ≥0) (n : ℕ) (e : ℝ≥0)
 
 local notation "Mem" => memory dep la c hk j
-local notation "Y" => scaled dep la c hk j e
-local notation "P" => predicted dep la c hk j e
+local notation "Y" => scaled dep la c hk q j e
+local notation "P" => predicted dep la c hk q j e
 local notation "F" => fixed dep la c hk j
 local notation "A" => menu dep la c hk j
 
@@ -483,14 +498,14 @@ def shortfall (π τ : Policy dep la c kn) : ℝ≥0∞ :=
 Restoring the predicted part covers that gain. A bad continuation may
 be arbitrarily expensive, without causing a positive error charge. -/
 theorem shortfall_bounds (π τ : Policy dep la c kn) :
-    let s := shortfall dep la c hk j L n e π τ
+    let s := shortfall dep la c hk q j L n e π τ
     price dep la c L n π.val - price dep la c L n τ.val ∈ Set.Icc s (s + (P)) := by
   let d := difference dep la c L n π τ
   let r := unifiedMeasure[d | (Mem)]
   have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
   have hi : Integrable r unifiedMeasure := integrable_condExp
-  have h := Rise.adjusted_bounds hi (scaled_integrable dep la c hk j e)
-    (scaled_nonneg dep la c hk j e)
+  have h := Rise.adjusted_bounds hi (scaled_integrable dep la c hk q j e)
+    (scaled_nonneg dep la c hk q j e)
   intro s
   rw [price_sub, ← integral_condExp hu]
   unfold Rise.adjusted at h
@@ -504,26 +519,26 @@ theorem shortfall_bounds (π τ : Policy dep la c kn) :
 one. The cost difference runs to the original horizon and includes
 every receiver's response to the new schedule. -/
 theorem shortfall_le_replay (π τ : Policy dep la c kn) :
-    shortfall dep la c hk j L n e π τ ≤
+    shortfall dep la c hk q j L n e π τ ≤
       ENNReal.ofReal (opportunity (difference dep la c L n π τ - (Y))) := by
   have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
-  have hm : Measurable[Mem] (Y) := measurable_const.mul (forecast_observable dep la c hk j)
+  have hm : Measurable[Mem] (Y) := measurable_const.mul (q.observable j)
   have hn (z : UnifiedSpace H R → ℝ) : 0 ≤ opportunity z :=
     integral_nonneg fun _ => le_max_left ..
   exact ENNReal.ofReal_le_ofReal ((sub_le_self _ (hn _)).trans
     (Rise.paired_shortfall hu ((difference_memLp dep la c L n π τ).integrable (by norm_num))
-      (scaled_integrable dep la c hk j e) hm))
+      (scaled_integrable dep la c hk q j e) hm))
 
 /-- Optimize only after averaging the paired residual. No policy can
 select which world to use or switch to a different past. -/
 def posteriorTail : ℝ≥0∞ :=
-  ⨆ τ, ⨆ _ : (A) τ, ⨅ π, ⨅ _ : (F) π, shortfall dep la c hk j L n e π τ
+  ⨆ τ, ⨆ _ : (A) τ, ⨅ π, ⨅ _ : (F) π, shortfall dep la c hk q j L n e π τ
 
 /-- This is the actual menu component of betweenLoss. Its unexplained
 part is bounded by the component itself even when many continuation
 pairs differ on histories with no timer. -/
 theorem loss_bounds :
-    let t := posteriorTail dep la c hk j L n e
+    let t := posteriorTail dep la c hk q j L n e
     loss dep la c hk j L n ∈ Set.Icc t (t + (P)) := by
   dsimp only [loss,posteriorTail,fullValue]
   rw [Set.mem_Icc]
@@ -533,17 +548,17 @@ theorem loss_bounds :
   constructor
   · refine iSup_mono fun τ => iSup_mono fun _ => ?_
     simp_rw [← iInf_sub_finite _ (ht τ)]
-    exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk j L n e π τ).1
+    exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk q j L n e π τ).1
   refine iSup_le fun τ => iSup_le fun h => ?_
   refine le_trans ?_ (add_le_add (le_iSup_of_le τ (le_iSup_of_le h le_rfl)) le_rfl)
   simp_rw [← iInf_sub_finite _ (ht τ),ENNReal.iInf_add]
-  exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk j L n e π τ).2
+  exact iInf_mono fun π => iInf_mono fun _ => (shortfall_bounds dep la c hk q j L n e π τ).2
 
 theorem parts_bounds :
-    let t := parts dep la c hk j L n (posteriorTail dep la c hk j L n e)
+    let t := parts dep la c hk j L n (posteriorTail dep la c hk q j L n e)
     residualBetween dep la c L n hk j ∈ Set.Icc t (t + (P)) := by
   rw [← parts_loss]
-  exact parts_ineq (loss_bounds dep la c hk j L n e) _ _ _ _
+  exact parts_ineq (loss_bounds dep la c hk q j L n e) _ _ _ _
 
 end Continuations
 
@@ -558,23 +573,23 @@ posterior advantage, with the two policies optimized in causal order. -/
 def remaining : ℝ≥0∞ :=
   initialLoss dep la c L n hk + ∑ j ∈ range (B),
     (senderLoss dep la c L n hk j +
-      parts dep la c hk j L n (posteriorTail dep la c hk j L n (e)))
+      parts dep la c hk j L n (posteriorTail dep la c hk q j L n (e)))
 
 theorem residual_bounds :
-    let t := remaining dep la c hk L n α
+    let t := remaining dep la c hk q L n α
     residualDecisions dep la c L n hk ∈
-      Set.Icc t (t + ∑ j ∈ range (B), predicted dep la c hk j (e)) := by
+      Set.Icc t (t + ∑ j ∈ range (B), predicted dep la c hk q j (e)) := by
   dsimp only [remaining,residualDecisions]
   constructor
   · exact add_le_add le_rfl (sum_le_sum fun j _ => add_le_add le_rfl
-      (parts_bounds dep la c hk j L n (e)).1)
+      (parts_bounds dep la c hk q j L n (e)).1)
   rw [add_assoc, ← sum_add_distrib]
   refine add_le_add le_rfl (sum_le_sum fun j _ => ?_)
   rw [add_assoc]
-  exact add_le_add le_rfl (parts_bounds dep la c hk j L n (e)).2
+  exact add_le_add le_rfl (parts_bounds dep la c hk q j L n (e)).2
 
 def withPosted : ℝ≥0∞ :=
-  remaining dep la c hk L n α +
+  remaining dep la c hk (paced dep la c hk) L n α +
     ENNReal.ofReal (∫ p, ∑ j ∈ range (B), ((e) : ℝ) * posted dep la c hk j p ∂unifiedMeasure)
 
 theorem residual_le_posted :
@@ -582,7 +597,7 @@ theorem residual_le_posted :
       withPosted dep la c hk L n α + ENNReal.ofReal ((α : ℝ) * (C)) := by
   unfold withPosted
   rw [add_assoc]
-  exact (residual_bounds dep la c hk L n α).2.trans
+  exact (residual_bounds dep la c hk (paced dep la c hk) L n α).2.trans
     (add_le_add le_rfl (predicted_le_posted dep la c hk (B) α))
 
 /-- The part assigned to controller choice has a finite mean. It
@@ -595,23 +610,23 @@ private theorem choice_integrable (j : ℕ) :
   have hu := (memory_le dep la c hk j).trans (history_le dep la c hk j)
   have hm : Measurable (explained dep la c hk j) :=
     ((forecast_observable dep la c hk j).min (keepGap_observable dep la c hk j)).mono hu le_rfl
-  refine (scaled_integrable dep la c hk j (e)).mono'
+  refine (scaled_integrable dep la c hk (paced dep la c hk) j (e)).mono'
     (measurable_const.mul hm).aestronglyMeasurable (Eventually.of_forall fun p => ?_)
   obtain ⟨hn,hl⟩ := (explained_bounds dep la c hk j p).1
   rw [Real.norm_eq_abs,abs_of_nonneg (mul_nonneg (e).coe_nonneg hn)]
   exact mul_le_mul_of_nonneg_left hl (e).coe_nonneg
 
 theorem choicePrice_le :
-    choicePrice dep la c hk n α ≤ ∑ j ∈ range (B), predicted dep la c hk j (e) := by
+    choicePrice dep la c hk n α ≤ ∑ j ∈ range (B), predicted dep la c hk (paced dep la c hk) j (e) := by
   rw [predicted_eq]
   exact ENNReal.ofReal_le_ofReal (integral_mono
     (integrable_finsetSum _ (fun j _ => choice_integrable dep la c hk n α j))
-    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk j (e)))
+    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk (paced dep la c hk) j (e)))
     (fun p => sum_le_sum fun j _ =>
       mul_le_mul_of_nonneg_left (explained_bounds dep la c hk j p).1.2 (e).coe_nonneg))
 
 def withKeepGap : ℝ≥0∞ :=
-  remaining dep la c hk L n α + choicePrice dep la c hk n α
+  remaining dep la c hk (paced dep la c hk) L n α + choicePrice dep la c hk n α
 
 /-- In the between-handover term replace the positive pace forecast
 by the excess over the best of the two robust forecasts. The total
@@ -622,22 +637,22 @@ theorem residual_le_keepGap :
       ENNReal.ofReal ((α : ℝ) * timerGapAllowance (cfg) (params)) := by
   unfold withKeepGap choicePrice
   rw [add_assoc]
-  refine (residual_bounds dep la c hk L n α).2.trans (add_le_add le_rfl ?_)
+  refine (residual_bounds dep la c hk (paced dep la c hk) L n α).2.trans (add_le_add le_rfl ?_)
   rw [predicted_eq]
   refine le_trans (ENNReal.ofReal_le_ofReal ?_) ENNReal.ofReal_add_le
   rw [← sub_le_iff_le_add', ← integral_sub
-    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk j (e)))
+    (integrable_finsetSum _ (fun j _ => scaled_integrable dep la c hk (paced dep la c hk) j (e)))
     (integrable_finsetSum _ (fun j _ => choice_integrable dep la c hk n α j))]
   have h : 0 ≤ timerGapAllowance (cfg) (params) :=
     div_nonneg (add_nonneg (credit_bounds (cfg) (params) _).1 (le_max_left ..))
       (add_nonneg zero_le_one zero_le_one)
   have hi := (integrable_finsetSum (range (B))
-    (fun j _ => scaled_integrable dep la c hk j (e))).sub
+    (fun j _ => scaled_integrable dep la c hk (paced dep la c hk) j (e))).sub
     (integrable_finsetSum (range (B)) (fun j _ => choice_integrable dep la c hk n α j))
   have hx := integral_mono hi
     (integrable_const ((α : ℝ) * timerGapAllowance (cfg) (params))) (fun p => ?_)
   · rwa [integral_const,probReal_univ,one_smul] at hx
-  simp only [Pi.sub_apply, ← sum_sub_distrib, scaled, ← mul_sub]
+  simp only [Pi.sub_apply, ← sum_sub_distrib, scaled, paced, ← mul_sub]
   exact exposure_sum dep la c hk p (B) α h (fun j => (explained_bounds dep la c hk j p).2)
 
 end Horizon
