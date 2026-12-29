@@ -2754,6 +2754,37 @@ private theorem measurable_timerCommands [WorldPrior ℝ] (cfg : AlgConfig H R �
   simp only [proposed,timerGain, timerRows, evalBayesErmScoreList_eq]
   exact ((hs h₂.snd.snd.fst).sub (hs hp)).div_const _
 
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (timerBin forecastLate forecastShare)
+
+/-- The deadlines and the model probabilities used to assess a timer
+decision depend only on the two retained states. No receipts from the
+next handover are included. -/
+theorem measurable_timerTests [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (r : Fin R) :
+    let d := fun x : AlgState H R ℝ × AlgState H R ℝ => decisionStats p x.1 x.2 r
+    Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ => timerBin p r x.2.levels) ∧
+    Measurable (fun x : AlgState H R ℝ × AlgState H R ℝ =>
+      timerBin p r (timerProposal cfg p x.1 x.2)) ∧
+    Measurable (fun x => forecastShare cfg p r (d x)) ∧
+    ∀ j, Measurable (fun x => forecastLate cfg p x.2.edges r (d x) j) := by
+  intro d
+  have hd : Measurable d := measurable_sumWindowStats p.knobs.latGrid
+    (measurable_list_map' (measurable_assocGet measurable_snd (measurable_const (a := r))
+      (measurable_const (a := AlgSpeakerStats.empty p.knobs.latGrid))) measurable_decisionHistory)
+  have he : Measurable fun x : AlgState H R ℝ × AlgState H R ℝ => x.2.edges :=
+    measurable_algState_g1.snd.snd.snd.fst.comp measurable_snd
+  have hs : Measurable fun x => forecastShare cfg p r (d x) := by
+    have hn := ((comap_measurable algSpeakerStatsEmbed).comp hd).snd.snd.fst
+    let k := fun n => max 1 (forecastBlocks cfg p r n)
+    exact (Measurable.of_discrete (f := fun n => (k n : ℝ) / ((n + k n : ℕ) : ℝ))).comp hn
+  have bin {l : AlgState H R ℝ × AlgState H R ℝ → List (Fin R × ℝ)} (hl : Measurable l) :
+      Measurable fun x => timerBin p r (l x) :=
+    measurable_gridFloorIdx _ _ (measurable_assocGet hl measurable_const measurable_const)
+  refine ⟨bin (measurable_algState_g5.snd.snd.fst.comp measurable_snd),
+    bin (measurable_timerCommands cfg p).1, hs, fun j => ?_⟩
+  exact (measurable_cond' (measurable_coldSyncBlocked cfg p r he hd)
+    (measurable_const (a := (1 : ℝ))) (measurable_projectedDelivery none cfg p r he hd j)).div hs
+
 /-- Both costs and the exposure to new breaks can be computed from the same two retained
 states. Neither side has advance notice of delivery or a switch. -/
 theorem measurable_timerOffers [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) :

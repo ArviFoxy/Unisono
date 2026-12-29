@@ -3251,6 +3251,30 @@ private def jumpTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float
   s!"largeProposal={isLargeStep p prev best} gridGain={gain} jumpThreshold={threshold} " ++
     s!"holdCharge={holdCharge threshold gain} jumpPrice={acceptedPrice threshold gain}"
 
+/-- Replay only. The receipt table is filled by the transport, including
+coded repairs. An unobserved receipt counts as late only after the
+later test has expired. The event loop stops strictly before limit. -/
+private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (old st : AlgState (Fin H) R Float) (limit : Float) (cap : Timeline)
+    (first : FirstReceipts) : String := Id.run do
+  let next := st.capCount
+  if next ≥ cap.starts.size then return " nextDelivery=unresolved"
+  let prop := timerProposal cfg p old st
+  let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat
+  let receipt := fun (r : Fin R) b => first[((cfg.host r).val,b)]?
+  for r in List.finRange R do
+    let i := timerBin p r st.levels
+    let j := timerBin p r prop
+    if i != j && (receipt r next).isNone &&
+        physicalDelay cfg p r cap.starts[next]! limit ≤ level (max i j) then
+      return " nextDelivery=unresolved"
+  let late := fun r j =>
+    if meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) next (level j) then 0.0 else 1.0
+  let err := timerDiscrepancy cfg p old st prop late
+  let paid := timerForecastScale cfg p old st prop * err
+  let excess := timerDecisionRounding (timerGain cfg p old st prop) paid
+  return s!" nextDelivery={next} observedVariation={err} observedCharge={paid} observedExcess={excess}"
+
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
 def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -3333,6 +3357,9 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     let predicted := timerGain cfg p old st alternative
     let rounding := timerRounding cfg p old st alternative
     msg := msg ++ s!" timerGain={predicted} timerMargin={timerMargin price predicted} timerRounding={rounding} timerDecisionRounding={timerDecisionRounding predicted rounding}"
+    let scale := timerForecastScale cfg p old st alternative
+    let stable := if scale > 0 then min 1 (predicted.abs / scale) else 1
+    msg := msg ++ s!" forecastScale={scale} forecastRadius={stable}"
     let issued := timerPairSide cfg p old st alternative true
     let proposed := timerPairSide cfg p old st alternative false
     let residual := timerDecisionRounding predicted (if 0 < predicted then issued else proposed)
@@ -4165,6 +4192,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let stop := d.line.before w.stop
     (stop-outputSlots d.line w,stop)
   let mut decisions := #[]
+  let mut checks : Array (Nat × (FirstReceipts → String)) := #[]
   let mut commandSeconds := 0.0
   let limit := w.stop + w.drain
   let mut queue : Calendar H R := ∅
@@ -4483,6 +4511,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if kept && st.lastTarget != target then
           throw s!"Sender used a stale target after kept block {latest}"
         if traceLevels then
+          if windows && timerCommitted states[h] st then
+            checks := checks.push (decisions.size,
+              scoreTimerDelivery cfg params states[h] st limit world.cap.line)
           decisions := decisions.push (levelTrace cfg params t states[h] st ++
             s!" latestBlock={latest} kept={kept} targetErrorMs={1000 * (st.lastTarget - target)}")
         if windows then
@@ -4726,6 +4757,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     policy := policy + p.policy
     duringRise := duringRise + p.duringRise
     scores := scores.push score
+  for (i,check) in checks do
+    decisions := decisions.set! i (decisions[i]! ++ check first)
   let result := scoreTrace world.cap.line world.target scores w offsets
   let (spread, delay, tracking) := result.readout
   unless spread.isFinite && delay.isFinite && tracking.isFinite do
@@ -5726,6 +5759,20 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       timerRounding cfg short ready distinct replacement == charged &&
       timerRounding cfg short ready distinct [(0,halfBin),(1,kn.maxLat/2)] == 0)
     "one changed bin pays two endpoints averaged over both speakers, and equal bins cancel"
+  let response := timerForecastScale cfg short ready distinct
+  let one := priorCharge cfg short 0 (decisionStats short ready distinct 0) / 2
+  check (0 < one && close (response replacement) one &&
+      response [(0,halfBin),(1,kn.maxLat/2)] == 0 &&
+      timerForecastScale cfg short ready rolled rolled.levels == 0)
+    "only distinct deadlines pay for uncertainty in the model component of a forecast"
+  let stats := decisionStats short ready distinct 0
+  let prob := forecastLate cfg short distinct.edges 0 stats
+  let harm := timerDiscrepancy cfg short ready distinct replacement
+  check (cellVariation (0.25 : Float) (-0.5) == 0.75 &&
+      close (harm (fun _ _ => 1)) (1 - prob (max 1 kn.latGrid)) &&
+      close (harm (fun _ _ => 0)) (prob 0) &&
+      harm (fun _ j => prob j) == 0)
+    "the middle cell pays opposite endpoint errors once, same-bin speakers cancel"
   -- One isolated late arrival at zero, on time at the proposal.
   -- A correction on the wrong side must not weaken a negative score.
   let prm := {short with weights := {short.weights with discontinuities := cfg.capBlock.toFloat}}

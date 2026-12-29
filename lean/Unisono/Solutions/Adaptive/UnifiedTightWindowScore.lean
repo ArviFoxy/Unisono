@@ -1221,7 +1221,7 @@ private theorem bin_error {f : ℕ → ℝ} {a b : ℕ} {e : ℝ} (ha : |f a| �
   exact (abs_sub ..).trans (add_le_add ha hb)
 
 omit [TimingSupport pop] in
-private theorem timerGain_error (ideal : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync) :
+theorem timerGain_error (ideal : Fin R → List ℝ) (hs : 0 ≤ p.weights.sync) :
     timerGain cfg p old st proposal - gainAtRows cfg p old st proposal ideal =
       (∑ r, let raw := speakerMissFactor cfg p st.edges st.lastTarget r (decisionStats p old st r)
             let f (lv : List (Fin R × ℝ)) :=

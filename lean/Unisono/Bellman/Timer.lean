@@ -536,7 +536,7 @@ def countError (p : UnifiedSpace H R) : ℝ :=
   else 0
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem penalty_nonneg : 0 ≤ gridPenalty (cfg) (params) :=
+theorem penalty_nonneg : 0 ≤ gridPenalty (cfg) (params) :=
   add_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
     (mul_nonneg c.discontinuities.coe_nonneg (div_nonneg dep.rate_pos.le (Nat.cast_nonneg _)))
 
@@ -621,7 +621,7 @@ theorem pairLimit_bounds (p : UnifiedSpace H R) :
   simp [pairLimit,ha]
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem prediction_regret (z y : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
+theorem prediction_regret (z y : UnifiedSpace H R → ℝ) (e : ℝ≥0) (p : UnifiedSpace H R)
     {x δ : ℝ} (h : (if 0 < y p then y p - x else -(y p - x)) ≤ δ) :
     wrongSign z y p ≤ |z p - e * x| + e * timerDecisionRounding (y p) δ := by
   have he := e.coe_nonneg
@@ -1230,7 +1230,7 @@ private theorem integrate_slack (f g : UnifiedSpace H R → ℝ) (s : ℝ)
   · exact lintegral_mono fun p => (ENNReal.ofReal_le_ofReal (h p)).trans ENNReal.ofReal_add_le
   rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
 
-private theorem selection_cost (L : ℝ≥0) (n B : ℕ) (π τ : ℕ → Policy dep la c kn) :
+theorem selection_cost (L : ℝ≥0) (n B : ℕ) (π τ : ℕ → Policy dep la c kn) :
     let d := fun j => difference dep la c L n (π j) (τ j)
     let z := fun j => unifiedMeasure[d j | memory dep la c hk j]
     let y := fun j => readout dep la c hk j

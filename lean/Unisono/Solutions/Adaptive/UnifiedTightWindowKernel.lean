@@ -719,14 +719,15 @@ def reportRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     let d := AlgScalar.ofNat (n + max 1 (forecastBlocks cfg p r n))
     sMul (forecastMissPrice cfg p) (sDiv (AlgScalar.ofNat n) (sMul d (sAdd d s1)))
 
+abbrev timerBin (p : DerivedParams K) (r : Fin R) (lv : List (Fin R × K)) : Nat :=
+  gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
+
 /-- Rounding cancels when the two feasible commands use the same
 delivery bin, even if their timing and transition costs differ. -/
 def timerRounding [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
-  let bin := fun (lv : List (Fin R × K)) r =>
-    gridFloorIdx (max 1 p.knobs.latGrid) p.knobs.maxLat (assocGet lv r s0)
   let total := (List.finRange R).foldl (fun acc r =>
-    sAdd acc (if bin st.levels r == bin proposal r then s0
+    sAdd acc (if timerBin p r st.levels == timerBin p r proposal then s0
       else sMul (sQ 2 1) (reportRounding cfg p r (decisionStats p old st r).total))) s0
   sDiv total (AlgScalar.ofNat (max 1 R))
 
@@ -832,13 +833,51 @@ def openingRefund (cfg : AlgConfig H R K) (p : DerivedParams K) (limit : K) : K 
     let weight := sMax s0 (sSub (sSub s1 (startupShare cfg p)) (refillShare p))
     sMul weight (sSub (sMul (AlgScalar.ofNat R) p.knobs.maxLat) limit)
 
+/-- Distribution before mixing in the empirical counts. This is the
+same effective sample size as in the sender's risk table. -/
+def forecastShare [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (r : Fin R) (st : AlgSpeakerStats K) : K :=
+  let k := max 1 (forecastBlocks cfg p r st.total)
+  sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k))
+
+def forecastLate [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) (j : Nat) : K :=
+  let risk := if coldSyncBlocked cfg p edges r st then s1 else deliveryPrediction cfg p edges r st j
+  sDiv risk (forecastShare cfg p r st)
+
+/-- Two arrival deadlines give three cells. Their masses change by
+the two endpoint errors (up to sign) and their difference. -/
+def cellVariation (a b : K) : K :=
+  sMax (sMax (AlgScalar.abs a) (AlgScalar.abs b)) (AlgScalar.abs (sSub a b))
+
+/-- Compare two distributions at the actual deadline tests. On a
+replay the second distribution puts all its mass on the observed cell. -/
+def timerDiscrepancy [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) (late : Fin R → Nat → K) : K :=
+  (List.finRange R).foldl (fun acc r =>
+    let i := timerBin p r st.levels
+    let j := timerBin p r proposal
+    let err := fun n =>
+      sSub (forecastLate cfg p st.edges r (decisionStats p old st r) n) (late r n)
+    sMax acc (if i == j then s0 else cellVariation (err i) (err j))) s0
+
 /-- Upper bound on the prior contribution in objective units for one speaker. -/
 def priorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (r : Fin R) (st : AlgSpeakerStats K) : K :=
   let pen := sAdd (sMul p.weights.missed cfg.rate)
     (sMul p.weights.discontinuities (sDiv cfg.rate (AlgScalar.ofNat cfg.capBlock)))
-  let k := max 1 (forecastBlocks cfg p r st.total)
-  sMul pen (sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (st.total + k)))
+  sMul pen (forecastShare cfg p r st)
+
+/-- Price of a unit change in the delivery distribution at a timer.
+The two deadlines partition time into three bins. A change of total
+variation δ on these bins costs at most δ times this price. Reports,
+paired counts, and the two commands are held fixed in this comparison. -/
+def timerForecastScale [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) : K :=
+  let total := (List.finRange R).foldl (fun acc r =>
+    sAdd acc (if timerBin p r st.levels == timerBin p r proposal then s0
+      else priorCharge cfg p r (decisionStats p old st r))) s0
+  sDiv total (AlgScalar.ofNat (max 1 R))
 
 /-- The blocked row has no reports. Only the range of the timing credit
 can move its ranking, even though its miss risk is constant. -/
