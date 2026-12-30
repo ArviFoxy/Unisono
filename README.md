@@ -530,6 +530,14 @@ All three numbers are bounds in frames per second. The controller
 never sees the true direction split.
 
 Each directed link uses the larger of the two host network scores.
+The `shared RTT` line shows how the common network and route draws
+affect the [chance of exceeding a round trip cutoff](docs/theorems.md#misses-from-the-propagation-gate).
+When the route is good, both hosts are more likely to pass together.
+The line compares the tail bounds before and after accounting for this
+effect at the same fallback cutoff. The `directional` calculation uses
+the refined bound at each cutoff. Its result enters `transit debit`
+once. The reduction can differ from the one at the fallback cutoff.
+
 The `transit endpoint factors` line shows the multiplier on a single
 host's mean for each delay term. For an increasing round trip, a
 host with a larger private score is more likely to set the link score

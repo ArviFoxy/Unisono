@@ -244,26 +244,211 @@ private theorem endpointLower_bounds (x : ℝ) (pairs : ℕ) :
     endpointLower x pairs ∈ Set.Icc (0 : ℝ) (standardNormalMass (rttZ x)) :=
   ⟨le_max_left .., max_le (standardNormalMass_nonneg _) (cdf_lower _ _)⟩
 
-private theorem bothRttLower_eq (x : ℝ) (pairs : ℕ) :
-    bothRttLower Real.pi x pairs =
-      if x ≤ 0 then 0 else endpointLower x pairs * endpointLower x pairs := by
-  unfold bothRttLower
-  simp only [le_real]
-  rfl
-
-private theorem bothRttLower_bounds (x : ℝ) (pairs : ℕ) :
-    bothRttLower Real.pi x pairs ∈ Set.Icc (0 : ℝ) 1 := by
-  rw [bothRttLower_eq]
-  split
-  · exact ⟨le_rfl, zero_le_one⟩
-  have h := endpointLower_bounds x pairs
-  have hu : endpointLower x pairs ≤ 1 := h.2.trans measureReal_le_one
-  exact ⟨mul_nonneg h.1 h.1, (mul_le_of_le_one_right h.1 hu).trans hu⟩
+private theorem endpointLower_eq (x : ℝ) (pairs : ℕ) : endpointLower x pairs = 1 - endpointRttTail Real.pi x pairs := by
+  change max 0 (1 - centralCdfUpper Real.pi (-(rttZ x)) pairs) =
+    1 - min 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs)
+  rcases le_total 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs) with h | h
+  · rw [min_eq_left h, max_eq_left (sub_nonpos.mpr h), sub_self]
+  · rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h)]
 
 private def shortEndpoint (x w u : ℝ) : ℝ≥0∞ :=
   if w + pop.rtt.slope * pop.privateNetwork * u ≤ Real.log (inverseRttMedian * x) then 1 else 0
 
 variable [support : TimingSupport pop]
+
+open ProbabilityTheory (gaussianReal gaussianReal_map_const_mul gaussianReal_map_neg)
+local notation "γ" => (gaussianReal 0 1)
+
+omit support in
+/-- The kernel computes this sum of squares directly, avoiding cancellation
+between total log variance and private variance. -/
+private theorem sharedSd_eq : (sharedRttSd : ℝ) = Real.sqrt rttSharedVar := by
+  unfold rttSharedVar
+  rw [sq, sq, sq]
+  rfl
+
+private theorem sharedSd_pos : 0 < (sharedRttSd : ℝ) := by
+  have hs := support.positive pop.rtt.logSd (by simp [WorldPrior.positiveInputs])
+  rw [sharedSd_eq]
+  unfold rttSharedVar
+  positivity
+
+omit pop support in
+private theorem normal_mono : Monotone standardNormalMass :=
+  fun _ _ h => measureReal_mono (Set.Iic_subset_Iic.mpr h)
+
+omit pop support in
+private theorem normal_neg (x : ℝ) : standardNormalMass (-x) = 1 - standardNormalMass x := by
+  unfold standardNormalMass
+  rw [← probReal_compl_eq_one_sub measurableSet_Iic, Set.compl_Iic]
+  exact congrArg ENNReal.toReal (by rw [gaussianReal_Iic_eq_Ioi_neg, neg_neg])
+
+omit pop support in
+private theorem layer_step {b x : ℝ} (hx : 0 ≤ x)
+    (prev : ℝ) (hp : 0 ≤ prev) (h : b ≤ x) :
+    ENNReal.ofReal (min prev x) + ENNReal.ofReal (max prev b - prev) ≤
+      ENNReal.ofReal (min (max prev b) x) := by
+  rw [← ENNReal.ofReal_add (le_min hp hx) (sub_nonneg.mpr (le_max_left ..))]
+  apply ENNReal.ofReal_le_ofReal
+  rcases le_total b prev with hl | hl
+  · rw [max_eq_left hl, sub_self, add_zero]
+  rw [max_eq_right hl, min_eq_left h, min_eq_left (hl.trans h)]
+  linarith only
+
+private def departure (t a w : ℝ) :=
+  max 0 (a - standardNormalMass ((t - sharedRttSd * w) / rttPrivateLoad)) ^ 2
+
+omit support in
+private theorem departure_meas (t a : ℝ) : Measurable fun w => ENNReal.ofReal (departure t a w) :=
+  ((measurable_const.max (measurable_const.sub
+    (normal_mono.measurable.comp (show Measurable fun w : ℝ =>
+      (t - sharedRttSd * w) / rttPrivateLoad by fun_prop)))).pow_const (2:ℕ)).ennreal_ofReal
+
+private theorem departure_bound (t a : ℝ) (hk : 0 < (rttPrivateLoad : ℝ)) (pairs n : ℕ) :
+    let r := rttDeviationSum Real.pi t a pairs n
+    0 ≤ r.1 ∧ 0 ≤ r.2 ∧ ENNReal.ofReal r.2 ≤
+      ∫⁻ w, ENNReal.ofReal (min r.1 (departure t a w)) ∂γ := by
+  induction n with
+  | zero =>
+    refine ⟨le_rfl, le_rfl, ?_⟩
+    exact ENNReal.ofReal_zero.le.trans zero_le
+  | succ n ih =>
+    let r := rttDeviationSum Real.pi t a pairs n
+    let v : ℝ := rttNode pairs n
+    let y := (t - rttPrivateLoad * v) / sharedRttSd
+    let m := max 0 (1 - centralCdfUpper Real.pi y pairs)
+    let e := max 0 (a - centralCdfUpper Real.pi v pairs)
+    let d := e * e
+    let inc := max r.1 d - r.1
+    have hinc : 0 ≤ inc := sub_nonneg.mpr (le_max_left ..)
+    have hm : 0 ≤ m := le_max_left ..
+    refine ⟨ih.1.trans (le_max_left r.1 d), add_nonneg ih.2.1 (mul_nonneg hinc hm), ?_⟩
+    have hm' : ENNReal.ofReal m ≤ ∫⁻ w, (if y < w then (1 : ℝ≥0∞) else 0) ∂γ := by
+      have hl : m ≤ standardNormalMass (-y) := by
+        rw [normal_neg]
+        exact max_le (sub_nonneg.mpr measureReal_le_one) (sub_le_sub_left (centralCdfUpper_bounds _ _).1 _)
+      refine (ENNReal.ofReal_le_ofReal hl).trans_eq ?_
+      rw [standardNormalMass, ofReal_measureReal, gaussianReal_Iic_eq_Ioi_neg, neg_neg,
+        ← lintegral_indicator_one measurableSet_Ioi]
+      rfl
+    change ENNReal.ofReal (r.2 + inc * m) ≤
+      ∫⁻ w, ENNReal.ofReal (min (max r.1 d) (departure t a w)) ∂γ
+    rw [ENNReal.ofReal_add ih.2.1 (mul_nonneg hinc hm), ENNReal.ofReal_mul hinc]
+    refine (add_le_add ih.2.2 (mul_le_mul_right hm' _)).trans ?_
+    have hi : Measurable fun w => if y < w then (1 : ℝ≥0∞) else 0 :=
+      Measurable.ite measurableSet_Ioi measurable_const measurable_const
+    rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+      ← lintegral_add_right _ (hi.const_mul (ENNReal.ofReal inc))]
+    refine lintegral_mono fun w => ?_
+    by_cases hw : y < w
+    · rw [ite_eq_left hw, mul_one]
+      refine layer_step (sq_nonneg _) r.1 ih.1 ?_
+      have h : (t - sharedRttSd*w) / rttPrivateLoad ≤ v := by
+        rw [div_le_iff₀ hk]
+        linarith only [(div_lt_iff₀ sharedSd_pos).mp hw]
+      rw [show d = e^2 from (sq e).symm]
+      exact pow_le_pow_left₀ (le_max_left ..) (max_le_max le_rfl
+        (sub_le_sub_left ((normal_mono h).trans (centralCdfUpper_bounds _ _).1) _)) 2
+    rw [ite_eq_right hw, mul_zero, add_zero]
+    exact ENNReal.ofReal_le_ofReal (min_le_min (le_max_left ..) le_rfl)
+
+omit support in
+private theorem deviationSum_nonneg (t a : ℝ) (pairs n : ℕ) :
+    0 ≤ (rttDeviationSum Real.pi t a pairs n).2 := by
+  induction n with
+  | zero => exact le_rfl
+  | succ n ih =>
+    exact add_nonneg ih (mul_nonneg (sub_nonneg.mpr (le_max_left ..)) (le_max_left ..))
+
+omit support in
+private theorem deviation_nonneg (b a : ℝ) (pairs : ℕ) : 0 ≤ rttDeviation Real.pi b a pairs := by
+  unfold rttDeviation
+  split
+  · exact le_rfl
+  exact add_nonneg (deviationSum_nonneg ..) (deviationSum_nonneg ..)
+
+private theorem two_sides (t a : ℝ) (hk : 0 < (rttPrivateLoad : ℝ)) (pairs n : ℕ) :
+    ENNReal.ofReal ((rttDeviationSum Real.pi t a pairs n).2 +
+      (rttDeviationSum Real.pi (-t) (1-a) pairs n).2) ≤
+        ∫⁻ w, ENNReal.ofReal ((a -
+          standardNormalMass ((t - sharedRttSd * w) / rttPrivateLoad))^2) ∂γ := by
+  have side (l p : ℝ) : ENNReal.ofReal (rttDeviationSum Real.pi l p pairs n).2 ≤
+      ∫⁻ w, ENNReal.ofReal (departure l p w) ∂γ :=
+    (departure_bound l p hk pairs n).2.2.trans
+      (lintegral_mono fun _ => ENNReal.ofReal_le_ofReal (min_le_right ..))
+  refine (ENNReal.ofReal_add_le ..).trans ((add_le_add (side t a) (side (-t) (1-a))).trans ?_)
+  have he := lintegral_map (μ := γ) (departure_meas (-t) (1-a)) measurable_neg
+  rw [gaussianReal_map_neg, neg_zero] at he
+  rw [he, ← lintegral_add_left (departure_meas t a)]
+  refine lintegral_mono fun w => ?_
+  unfold departure
+  rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _)]
+  apply ENNReal.ofReal_le_ofReal
+  rw [mul_neg, neg_sub_neg, ← neg_sub t (sharedRttSd * w), neg_div, normal_neg, sub_sub_sub_cancel_left]
+  generalize standardNormalMass ((t - sharedRttSd*w)/rttPrivateLoad) = u
+  rcases le_total a u with h | h
+  · rw [max_eq_left (sub_nonpos.mpr h), max_eq_right (sub_nonneg.mpr h), sub_sq_comm u a]
+    simp
+  rw [max_eq_right (sub_nonneg.mpr h), max_eq_left (sub_nonpos.mpr h)]
+  simp
+
+omit support in
+private theorem shared_map (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    (hyperMeasure (H := H) (R := R)).map (sharedRttLog z) =
+      (γ).map (fun w : ℝ => sharedRttSd * w) := by
+  rw [(sharedRttLog_law z).map_eq, gaussianReal_map_const_mul, mul_zero, mul_one]
+  congr 1
+  ext
+  change rttSharedVar = (sharedRttSd : ℝ)^2
+  rw [sharedSd_eq, Real.sq_sqrt (by unfold rttSharedVar; positivity)]
+
+omit support in
+private theorem shortEndpoint_cdf (x w : ℝ) (hk : 0 < (rttPrivateLoad : ℝ)) :
+    (∫⁻ u, shortEndpoint x w u ∂γ).toReal =
+      standardNormalMass ((Real.log (inverseRttMedian * x) - w) / rttPrivateLoad) := by
+  unfold standardNormalMass
+  rw [measureReal_def, ← lintegral_indicator_one measurableSet_Iic]
+  refine congrArg ENNReal.toReal (lintegral_congr fun u => ?_)
+  simp only [Set.indicator, Set.mem_Iic, Pi.one_apply, le_div_iff₀ hk, shortEndpoint,
+    le_sub_iff_add_le']
+  rw [mul_comm u, rttPrivateLoad_eq]
+
+private theorem deviation_lower (z : {p : Sym2 H // ¬ p.IsDiag}) (x a : ℝ) (pairs : ℕ) :
+    ENNReal.ofReal (rttDeviation Real.pi x a pairs) ≤
+      ∫⁻ w, ENNReal.ofReal ((a - (∫⁻ u, shortEndpoint x w u ∂γ).toReal)^2)
+        ∂(hyperMeasure (H := H) (R := R)).map (sharedRttLog z) := by
+  unfold rttDeviation
+  split
+  · exact ENNReal.ofReal_zero.le.trans zero_le
+  next h =>
+    have hk : 0 < (rttPrivateLoad : ℝ) := lt_of_not_ge (fun hh => h ((le_real ..).mpr hh))
+    let t := Real.log (inverseRttMedian * x)
+    have hm : Measurable fun w : ℝ =>
+        ENNReal.ofReal ((a - standardNormalMass ((t - w) / rttPrivateLoad))^2) :=
+      ((measurable_const.sub (normal_mono.measurable.comp
+        (show Measurable fun w : ℝ => (t - w) / rttPrivateLoad by fun_prop))).pow_const (2:ℕ)).ennreal_ofReal
+    simp_rw [fun w => shortEndpoint_cdf x w hk]
+    rw [shared_map, lintegral_map hm (measurable_const_mul _)]
+    exact two_sides t a hk pairs (2 * pairs + 1)
+
+omit support in
+private theorem bothRttLower_eq (x : ℝ) (pairs : ℕ) :
+    bothRttLower Real.pi x pairs =
+      if x ≤ 0 then 0 else min 1 (endpointLower x pairs * endpointLower x pairs +
+        rttDeviation Real.pi x (endpointLower x pairs) pairs) := by
+  rw [endpointLower_eq]
+  unfold bothRttLower
+  simp only [le_real]
+  rfl
+
+omit support in
+private theorem bothRttLower_bounds (x : ℝ) (pairs : ℕ) :
+    bothRttLower Real.pi x pairs ∈ Set.Icc (0 : ℝ) 1 := by
+  rw [bothRttLower_eq]
+  split
+  · exact ⟨le_rfl, zero_le_one⟩
+  have h := (endpointLower_bounds x pairs).1
+  exact ⟨le_min zero_le_one (add_nonneg (mul_nonneg h h) (deviation_nonneg ..)), min_le_left ..⟩
 
 private theorem shortEndpoint_mass [DecidableEq H] {i j : H} (hij : i ≠ j)
     (x : ℝ) (pairs : ℕ) :
@@ -297,8 +482,8 @@ private theorem shortRoute [DecidableEq H] {i j : H} (hij : i ≠ j) {x : ℝ} (
   exact (Real.le_log_iff_exp_le (div_pos hx hp)).mp h
 
 /-- Given the shared innovations, the two hosts use independent private
-scores. Averaging the square of the conditional pass probability gives
-at least the square of its mean. This works for either slope sign. -/
+scores. Integrate the conditional square with both deviation terms.
+A nonpositive private loading falls back to the marginal square. -/
 theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
     (x : ℝ) (pairs : ℕ) :
     ENNReal.ofReal (bothRttLower Real.pi x pairs) ≤
@@ -313,9 +498,11 @@ theorem bothRttLower_real [DecidableEq H] {i j : H} (hij : i ≠ j)
       unfold shortEndpoint
       exact Measurable.ite (measurableSet_le (by fun_prop) measurable_const)
         measurable_const measurable_const
+    refine (ENNReal.ofReal_le_ofReal (min_le_right ..)).trans ?_
     refine (rtt_both_lower hij z (shortEndpoint x) hf (fun w u => by
       unfold shortEndpoint; split <;> simp) (endpointLower_bounds x pairs).1
-      (shortEndpoint_mass (R := R) hij x pairs)).trans ?_
+      (shortEndpoint_mass (R := R) hij x pairs)
+      (deviation_lower z x (endpointLower x pairs) pairs)).trans ?_
     refine lintegral_mono fun θ => ?_
     unfold shortEndpoint
     split
@@ -351,20 +538,20 @@ omit support in
 private theorem forcedMuteProbUpper_eq {x : ℝ} (hx : 0 < x) (pairs : ℕ) :
     1 - forcedMuteProbUpper Real.pi x pairs =
       if pop.rtt.slope ≤ 0 then endpointLower x pairs else bothRttLower Real.pi x pairs := by
-  have hq : endpointLower x pairs = 1 - endpointRttTail Real.pi x pairs := by
-    change max 0 (1 - centralCdfUpper Real.pi (-(rttZ x)) pairs) =
-      1 - min 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs)
-    rcases le_total 1 (centralCdfUpper Real.pi (-(rttZ x)) pairs) with h | h
-    · rw [min_eq_left h, max_eq_left (sub_nonpos.mpr h), sub_self]
-    · rw [min_eq_right h, max_eq_right (sub_nonneg.mpr h)]
-  rw [bothRttLower_eq, hq, ite_eq_right (not_le.mpr hx)]
+  rw [bothRttLower_eq, endpointLower_eq, ite_eq_right (not_le.mpr hx)]
   unfold forcedMuteProbUpper
   simp only [le_real, show (s0 : ℝ) = 0 from rfl, ite_eq_right (not_le.mpr hx),
     show (sQ 2 1 : ℝ) = 2 by norm_num [fraction_real]]
   split
   · rfl
-  · change 1 - endpointRttTail Real.pi x pairs * (2 - endpointRttTail Real.pi x pairs) = _
-    ring
+  · let q := endpointRttTail Real.pi x pairs
+    let d := rttDeviation Real.pi x (1-q) pairs
+    change 1 - max 0 (q * (2 - q) - d) = min 1 ((1-q) * (1-q) + d)
+    have he : (1-q) * (1-q) + d = 1 - (q*(2-q)-d) := by ring
+    rw [he]
+    rcases le_total 0 (q*(2-q)-d) with h | h
+    · rw [max_eq_right h, min_eq_right (sub_le_self _ h)]
+    rw [max_eq_left h, sub_zero, min_eq_left (show 1 ≤ 1 - (q*(2-q)-d) by linarith only [h])]
 
 /-- Unconditional mass of remote links whose propagation alone
 precludes synchronization. No assumption about the self RTT is needed. -/

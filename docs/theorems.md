@@ -537,12 +537,34 @@ Let `q` be the evaluator's upper bound on the standard normal upper tail
 at `z`, capped at one. The `--cdf-pairs` argument controls the order of
 the polynomial estimate near the center. The result holds for every order.
 
-* For `a > 0`, both scores must pass. Conditional on the common network,
-  route and pair draws, the two private scores pass independently with
-  the same probability `p`. Thus the joint pass probability is
-  `E[p²] ≥ E[p]² ≥ (1 − q)²`. The failure allowance is `q × (2 − q)`.
-* For `a ≤ 0`, a larger score only shortens the delay. One passing
-  endpoint suffices, so the failure allowance is `q`.
+For `a ≤ 0`, a larger score can only shorten the delay. One passing
+endpoint suffices, so the failure allowance is `q`. For `a > 0` both
+scores must pass. Given the common network, route and pair draws,
+the two private scores pass independently with the same probability
+`p`. Averaging the joint probability keeps the effect of a shared
+good or bad route. With `A = 1 − q ≤ E[p]`,
+
+```text
+Pr[both pass] = E[p²] = A² + 2A(E[p] − A) + E[(p − A)²]
+                     ≥ A² + δ
+Pr[gate fails] ≤ max(0, q × (2 − q) − δ).
+```
+
+[`rttDeviation`](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
+computes a lower bound δ on the last expectation. Write the shared
+log delay as σW for a standard normal W, and put `t = log(b / m)` and
+`k = a × privateNetwork`. Then `p = Φ((t − σW) / k)`. At any threshold
+v, the event `W > (t − kv) / σ` implies `p ≤ Φ(v)`. This gives a lower
+bound on the squared positive part of `A − p` on that event.
+
+For a positive value n of `--cdf-pairs`, the thresholds run from √n to
+−√n in steps of 1/√n. At zero order the only threshold is zero. Multiply each
+increase over the largest previous squared bound by a lower bound
+on the event probability. This counts nested events only for the
+increment. Reflecting the normals and replacing `(t, A)` with
+`(−t, 1 − A)` covers the positive part of `p − A`.
+[`rtt_both_lower`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
+combines the two contributions after integration over the shared draws.
 
 [`longRun_forcedMiss_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
 multiplies this probability allowance by `rate × exp(κ)` to bound the
@@ -3532,7 +3554,9 @@ spill or stall charge, the remaining delays must exceed τⱼ − s b for
 a delivered original to be late. A local handover needs only the host
 checks.
 
-Let Tⱼ(b) bound the probability of Rⱼ > b. Let Mⱼ(b) bound the mean of
+Let Tⱼ(b) be the [propagation gate bound](#misses-from-the-propagation-gate)
+on the probability of Rⱼ > b, including the shared route correction at
+each b. Let Mⱼ(b) bound the mean of
 the remaining delays multiplied by the indicator of Rⱼ ≤ b. For any
 positive b with s b < τⱼ, [`Transit.leg_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 gives the following bound at each fixed direction draw with share at most s.
@@ -4046,8 +4070,10 @@ every possible cell gives aᵢ. Otherwise pay Δᵢ and test the next
 budget. Increasing budgets make the increments telescope. An empty
 list starts at the admission cap.
 
-For each deadline, let tᵢ bound the probability that the base round
-trip exceeds δᵢ. Let ρᵢ bound clock failure at the shorter budget.
+For each deadline, let tᵢ be the [propagation gate bound](#misses-from-the-propagation-gate)
+on the probability that the base round trip exceeds δᵢ. A tighter
+bound on the two hosts passing together reduces the clock charge by
+Δᵢ times the reduction in tᵢ. Let ρᵢ bound clock failure at the shorter budget.
 If the longer clock check fails, a timely reply within the shorter
 budget still suffices. On routes with base round trip at most δᵢ,
 `remainingFailure` therefore counts an outage at δᵢ when its clock

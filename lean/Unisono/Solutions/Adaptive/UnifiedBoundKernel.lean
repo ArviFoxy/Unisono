@@ -310,14 +310,49 @@ def rttZ (b : K) : K :=
 def endpointRttTail (pi b : K) (pairs : Nat) : K :=
   sMin s1 (centralCdfUpper pi (sNeg (rttZ b)) pairs)
 
-/-- Upper probability of exceeding the propagation gate at a remote.
-For increasing RTT, both private scores clear the gate with probability
-at least (1-q)². Evaluate its complement without subtracting near-equals.
-For a nonpositive slope, one passing endpoint suffices. -/
+/-- Standard deviation of the common part of the two log round trips.
+Keep the three contributions separate to avoid subtracting variances. -/
+def sharedRttSd : K :=
+  AlgScalar.sqrt (sAdd (sAdd (squared (sMul prior.rtt.slope prior.sharedNetwork))
+    (squared (sMul prior.rtt.slope prior.routeRtt))) (squared prior.rtt.logSd))
+
+/-- Private normal thresholds run from √n to −√n in steps of 1/√n.
+At zero resolution only the central threshold is used. -/
+def rttNode (pairs i : Nat) : K :=
+  sDiv (sSub (AlgScalar.ofNat pairs) (AlgScalar.ofNat i))
+    (AlgScalar.sqrt (AlgScalar.ofNat (max 1 pairs)))
+
+/-- Lower sum for the expected squared positive part of a minus the
+conditional pass probability. At a private threshold v, a common log
+delay above t − load × v implies conditional probability at most Φ(v).
+Charge only the increase over the greatest previous squared deviation. -/
+def rttDeviationSum (pi t a : K) (pairs : Nat) : Nat → K × K
+  | 0 => (s0, s0)
+  | i+1 =>
+    let (prev, paid) := rttDeviationSum pi t a pairs i
+    let v := rttNode pairs i
+    let limit := sDiv (sSub t (sMul rttPrivateLoad v)) sharedRttSd
+    let mass := sMax s0 (sSub s1 (centralCdfUpper pi limit pairs))
+    let next := sMax prev (squared (sMax s0 (sSub a (centralCdfUpper pi v pairs))))
+    (next, sAdd paid (sMul (sSub next prev) mass))
+
+/-- Both sides of the squared deviation. Reflect the common and
+private normals to price a conditional pass probability above a. -/
+def rttDeviation (pi b a : K) (pairs : Nat) : K :=
+  if AlgScalar.le (rttPrivateLoad : K) s0 then s0 else
+    let t := sLog (sMul inverseRttMedian b)
+    let n := 2 * pairs + 1
+    sAdd (rttDeviationSum pi t a pairs n).2 (rttDeviationSum pi (sNeg t) (sSub s1 a) pairs n).2
+
+/-- Given the shared network and route innovations, the two private
+scores are independent. Use the square of the marginal pass bound
+plus the conditional deviation. A nonpositive slope needs only one
+endpoint. Keep the small tail in factored form. -/
 def forcedMuteProbUpper (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s1 else
     let q := endpointRttTail pi b pairs
-    if AlgScalar.le prior.rtt.slope s0 then q else sMul q (sSub (sQ 2 1) q)
+    if AlgScalar.le prior.rtt.slope s0 then q else
+      sMax s0 (sSub (sMul q (sSub (sQ 2 1) q)) (rttDeviation pi b (sSub s1 q) pairs))
 
 /-- Weight admission by exp(α × one host score). Exponential tilting
 shifts this endpoint by its variance and its peer only by the shared
@@ -829,13 +864,12 @@ def splitOrderZ : K :=
 def splitOddsBudget (pi : K) (pairs : Nat) : K :=
   sAdd s1 (sMul (sExp splitOddsExponent) (centralCdfUpper pi splitOrderZ pairs))
 
-/-- Both host scores must be small. Given the common network and route
-innovations the private host scores are independent with identical laws.
-The square of the marginal probability is therefore a lower bound. -/
+/-- Lower bound on both endpoint log delays passing the cutoff.
+The conditional squared deviation supplements the marginal square. -/
 def bothRttLower (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0 else
-    let p := sMax s0 (sSub s1 (centralCdfUpper pi (sNeg (rttZ b)) pairs))
-    sMul p p
+    let a := sSub s1 (endpointRttTail pi b pairs)
+    sMin s1 (sAdd (squared a) (rttDeviation pi b a pairs))
 
 /-- A lower sum for E[(1 - RTT / k)₊²]. Each successive increment
 of the squared fraction requires a smaller RTT. The existing precision

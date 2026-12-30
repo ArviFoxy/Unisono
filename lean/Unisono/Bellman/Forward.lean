@@ -110,8 +110,10 @@ theorem longRttMass_le {i j : H} (hi : i ≠ j) {b : ℝ} (hb : 0 < b) (pairs : 
     Measurable.ite (measurableSet_lt measurable_const (measurable_fst.add
       (measurable_const.mul measurable_snd))) measurable_const measurable_const
   have h1 (w x) : longEndpoint b w x ≤ 1 := by unfold longEndpoint; split <;> simp
-  refine (rtt_both_lower hi z (longEndpoint b) hf h1 (endpointTailLower_bounds _ _).1 hm).trans
-    (lintegral_mono fun θ => ?_)
+  have hboth := rtt_both_lower hi z (longEndpoint b) hf h1 (endpointTailLower_bounds _ _).1 hm
+    (d := 0) (by rw [ENNReal.ofReal_zero]; exact zero_le)
+  rw [add_zero] at hboth
+  refine hboth.trans (lintegral_mono fun θ => ?_)
   unfold longEndpoint
   split
   next h =>
@@ -651,16 +653,13 @@ theorem rttTail_nonneg (d : ℝ) (pairs : ℕ) :
     0 ≤ forcedMuteProbUpper Real.pi d pairs := by
   have he : 0 ≤ endpointRttTail Real.pi d pairs :=
     le_min zero_le_one ((standardNormalMass_nonneg _).trans (centralCdfUpper_bounds _ pairs).1)
-  have hu : endpointRttTail Real.pi d pairs ≤ 1 := min_le_left ..
   unfold forcedMuteProbUpper
   dsimp only
   split
   · exact zero_le_one
   split
   · exact he
-  refine mul_nonneg he (sub_nonneg.mpr (hu.trans ?_))
-  change (1 : ℝ) ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
-  norm_num
+  exact le_max_left ..
 
 omit [DecidableEq H] pop in
 private theorem split_mass {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :

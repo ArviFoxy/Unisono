@@ -326,14 +326,16 @@ private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p
   exact pair_decompose hij hw (shared_private_indep j i z) hf
 
 /-- For a given shared score the two endpoints have identical independent
-private innovations. A common cutoff therefore has joint mass at least
-the square of the marginal mass even after averaging over the route. -/
+private innovations. Retain a lower bound on the squared deviation
+of the conditional probability from a marginal lower bound a. -/
 theorem rtt_both_lower {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
     (f : ℝ → ℝ → ℝ≥0∞) (hf : Measurable fun p : ℝ × ℝ => f p.1 p.2)
     (hf1 : ∀ w x, f w x ≤ 1) {a : ℝ} (ha : 0 ≤ a)
     (hm : ENNReal.ofReal a ≤ ∫⁻ θ : HyperSpace H R,
-      f (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure) :
-    ENNReal.ofReal (a * a) ≤ ∫⁻ θ : HyperSpace H R,
+      f (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure)
+    {d : ℝ} (hd : ENNReal.ofReal d ≤ ∫⁻ w, ENNReal.ofReal
+      ((a - (∫⁻ x, f w x ∂(gaussianReal 0 1)).toReal)^2) ∂(hyperMeasure (H := H) (R := R)).map (sharedRttLog z)) :
+    ENNReal.ofReal (a * a + d) ≤ ∫⁻ θ : HyperSpace H R,
       f (sharedRttLog z θ) (θ (.xiHostNet i)) *
         f (sharedRttLog z θ) (θ (.xiHostNet j)) ∂hyperMeasure := by
   let μ := (hyperMeasure (H := H) (R := R)).map (sharedRttLog z)
@@ -356,20 +358,22 @@ theorem rtt_both_lower {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag
     simp_rw [lintegral_mul_const _ hfw]
     rw [lintegral_const_mul _ hfw]
   simp_rw [hprod]
-  have hpt (w : ℝ) : ENNReal.ofReal (2*a) * q w ≤
+  have hpt (w : ℝ) : ENNReal.ofReal (2*a) * q w + ENNReal.ofReal ((a - (q w).toReal)^2) =
       ENNReal.ofReal (a*a) + q w * q w := by
     have ht := ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.one_ne_top (hq w))
-    have h := ENNReal.ofReal_le_ofReal (show 2*a*(q w).toReal ≤ a*a + (q w).toReal*(q w).toReal by
-      nlinarith only [sq_nonneg (a - (q w).toReal)])
-    rw [ENNReal.ofReal_mul (by positivity), ENNReal.ofReal_add (by positivity) (by positivity),
-      ENNReal.ofReal_mul ENNReal.toReal_nonneg, ht] at h
+    have h := congrArg ENNReal.ofReal (show 2*a*(q w).toReal + (a - (q w).toReal)^2 =
+        a*a + (q w).toReal*(q w).toReal by ring)
+    rw [ENNReal.ofReal_add (by positivity) (sq_nonneg _), ENNReal.ofReal_mul (by positivity),
+      ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_mul ENNReal.toReal_nonneg, ht] at h
     exact h
-  have h := lintegral_mono (μ := μ) hpt
-  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left measurable_const,
-    lintegral_const, measure_univ, mul_one] at h
+  have hmq : Measurable q := hf.lintegral_prod_right'
+  have h := lintegral_mono (μ := μ) (fun w => (hpt w).le)
+  rw [lintegral_add_left (hmq.const_mul _), lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one] at h
+  refine (ENNReal.ofReal_add_le ..).trans ?_
   refine ENNReal.le_of_add_le_add_left ENNReal.ofReal_ne_top (le_trans ?_
-    ((mul_le_mul_right hm (ENNReal.ofReal (2*a))).trans h))
-  rw [← ENNReal.ofReal_add (by positivity) (by positivity),
+    ((add_le_add (mul_le_mul_right hm (ENNReal.ofReal (2*a))) hd).trans h))
+  rw [← add_assoc, ← ENNReal.ofReal_add (by positivity) (by positivity),
     ← ENNReal.ofReal_mul (by positivity), two_mul, add_mul]
 
 /-- Hold the global score and the other shared RTT marks together.
@@ -504,7 +508,7 @@ def rttMid (w x y : ℝ) : ℝ := w + ((rttPrivateLoad : ℝ) / 2) * (x + y)
 
 def rttContrast (x y : ℝ) : ℝ := (Real.sqrt 2)⁻¹ * (x - y)
 
-private theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
+theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
     HasLaw (sharedRttLog (R := R) z)
       (gaussianReal 0 (NNReal.mk rttSharedVar (by unfold rttSharedVar; positivity))) hyperMeasure := by
   have ha := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) .xiGlobalNet)

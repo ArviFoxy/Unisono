@@ -6055,9 +6055,9 @@ private def testSplitCredit (check : Bool → String → IO Unit) (close : Float
   let a := shortRttRefund pi bMax pairs
   -- At the single-endpoint median the marginal probability is 1/2.
   -- With one subdivision the first squared increment is 1/4.
-  check (close (bothRttLower pi 0.001 pairs) 0.25 &&
-      close (shortRttSum pi 0.002 1 1) (1/16) &&
-      !close (shortRttSum pi 0.002 1 1) (1/8) &&
+  check (0.25 < bothRttLower pi 0.001 pairs && bothRttLower pi 0.001 pairs < 0.5 &&
+      close (shortRttSum pi 0.002 1 1) (bothRttLower pi 0.001 1 / 4) &&
+      1/16 < shortRttSum pi 0.002 1 1 && shortRttSum pi 0.002 1 1 < 1/8 &&
       shortRttRefund pi bMax 0 == 0 && shortRttRefund pi 0 pairs == 0 &&
       0 < a && a < 1 && close adjusted (budget-a) &&
       0 < adjusted && credit > meanSplitCredit pi bMax pairs &&
@@ -10361,6 +10361,14 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"with failure odds {fmtF (1e6*adjusted) 4} used {fmtF (1e6*v.retry) 4} " ++
         s!"reduction at same RTT gate frames/s {fmtF (slow*(worst-v.retry)/(τ-b)) 6}")
       let tail := forcedMuteProbUpper pi b pairs
+      let marginal := endpointRttTail pi b pairs
+      let previous := if population.rtt.slope ≤ 0 then marginal else marginal * (2-marginal)
+      unless 0 ≤ previous && tail ≤ previous && (population.rtt.slope ≤ 0 ||
+          agrees (tail + bothRttLower pi b pairs) 1) do
+        throw (IO.userError "Inconsistent shared propagation probability")
+      IO.println (s!"{label} shared RTT r{j.val} at fallback gate ms {fmtF (1000*b) 6} " ++
+        s!"tail before {fmtF previous 12} after {fmtF tail 12} " ++
+        s!"frame reduction/s at fixed gate {fmtF (slow*(previous-tail)) 6}")
       let q := Transit.late pi τ b pairs
       unless 0 < b && b < τ && q.isFinite && 0 ≤ tail && tail ≤ q do
         throw (IO.userError "Invalid transit estimate")
@@ -11939,10 +11947,26 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let mute (slope cutoff : Float) :=
     let _p : WorldPrior Float := {base with rtt := ⟨1,slope,1⟩}
     forcedMuteProbUpper (Float.acos (-1)) cutoff 2
-  unless mute 1 1 == 0.75 && mute 0 1 == 0.5 && mute (-1) 1 == 0.5 &&
+  unless 0.5 < mute 1 1 && mute 1 1 < 0.75 && mute 0 1 == 0.5 && mute (-1) 1 == 0.5 &&
       mute 1 0 == 1 && 0 < mute 0 (Float.exp 10) && mute 0 (Float.exp 10) < 1e-20 &&
       (fmtTail (mute 0 (Float.exp 10)) 12).startsWith "10^(" && fmtTail 0 12 == "underflow" do
     throw (IO.userError "RTT gate must respect the slope, shared scores and small upper tails")
+  -- Equal common and private variances give endpoint correlation 1/2.
+  -- The two half-planes at the median intersect in a 120 degree sector.
+  -- Its standard Gaussian mass is exactly 1/3. Doubling the deduction
+  -- must break that bound at sufficiently fine resolution.
+  do
+    let _p : WorldPrior Float := {base with
+      sharedNetwork := 3, routeRtt := 4,
+      privateNetwork := 13, rtt := ⟨1,1,12⟩}
+    let pi := Float.acos (-1)
+    let v := rttDeviation pi 1 0.5 16
+    let pass := bothRttLower pi 1 16
+    let fail := forcedMuteProbUpper pi 1 16
+    unless sharedRttSd == (13 : Float) && pass ≤ 1/3 && 1/3 < 0.25 + 2*v &&
+        2/3 ≤ fail && fail < 0.75 && (pass+fail-1).abs < 1e-12 &&
+        rttDeviation pi 1 0.5 0 == 0 do
+      throw (IO.userError "Shared route variance must be counted exactly once at the median")
   let originalFields ← IO.ofExcept fixture.getObj?
   -- Test the expanded representation before introducing any explicit
   -- shared laws or physical ranges. No scalar or distribution field
