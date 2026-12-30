@@ -466,7 +466,7 @@ theorem controller_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : F
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
       deliveryAllowance dep la c kn pairs a δ + bill pairs h :=
   controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
-    (ProbeGrid.moment_le_delivery dep la c hk hR hf pairs)
+    (ProbeGrid.moment_le_delivery dep la c hk hR hf)
 
 /-- With the same capture cap for every policy, the floor and the
 accumulated decision losses share the joint budget, including the
@@ -480,27 +480,27 @@ theorem allLosses_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : Fi
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_rise_probes dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
 
-variable {reserve : Fin R → ℝ} {ds : Fin R → List ℝ}
+variable {ds : Fin R → List ℝ}
 
 /-- Price the sender clock at successive feasible deadlines. The two
 open rates count remaining probe failures and receiver requests. -/
 theorem controller_le_deadlines (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r)) :
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
       clockAllowance dep la c kn pairs a
-        (ProbeGrid.deadlineMoment dep la c kn reserve ds pairs) + bill pairs h :=
+        (ProbeGrid.deadlineMoment dep la c kn ds pairs) + bill pairs h :=
   controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
     (ProbeGrid.moment_le_deadlines dep la c hk hR hf pairs)
 
 /-- The same deadline prices bound the floor plus accumulated Bellman
 losses, including sender actions, over the full network prior. -/
 theorem allLosses_le_deadlines (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r)) (clip : ℝ≥0) {x : ℝ}
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) (clip : ℝ≥0) {x : ℝ}
     (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
     deviceFloor dep la c kn.speedBound x pairs +
         limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
       clockAllowance dep la c kn pairs a
-        (ProbeGrid.deadlineMoment dep la c kn reserve ds pairs) + bill pairs h :=
+        (ProbeGrid.deadlineMoment dep la c kn ds pairs) + bill pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_deadlines dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
 
@@ -509,24 +509,24 @@ variable {threshold : Fin R → ℝ → ℝ}
 /-- Charge streaks of extreme private draws at the actual adaptive
 sends. All other packet failures retain their full joint law. -/
 theorem controller_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
       clockAllowance dep la c kn pairs a
-        (ProbeGrid.attemptMoment dep la c kn reserve ds threshold pairs) + bill pairs h :=
+        (ProbeGrid.attemptMoment dep la c kn ds threshold pairs) + bill pairs h :=
   controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
-    (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs)
+    (ProbeGrid.moment_le_attempts dep la c kn hk ds threshold hR hf hz pairs)
 
 /-- The same charge enters the bound on the floor plus accumulated
 Bellman losses. Receiver requests and filtered outages remain open. -/
 theorem allLosses_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
     (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
     deviceFloor dep la c kn.speedBound x pairs +
         limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
       clockAllowance dep la c kn pairs a
-        (ProbeGrid.attemptMoment dep la c kn reserve ds threshold pairs) + bill pairs h :=
+        (ProbeGrid.attemptMoment dep la c kn ds threshold pairs) + bill pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_attempts dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
@@ -595,13 +595,13 @@ theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (cli
   exact add_le_add (Service.settledBetween_le dep la c hk pairs clip hR n) le_rfl
 
 local notation "clockCost" => clockAllowance dep la c kn
-local notation "moment" => ProbeGrid.overlapMoment dep la c kn reserve ds threshold
+local notation "moment" => ProbeGrid.overlapMoment dep la c kn ds threshold
 
 omit hp in
 /-- Cap the price of the settled part of `betweenLoss` using both
 histories. The comparison of future decisions is left explicit. -/
 theorem excess_le_probe_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) {Msg : Type} {σ : CodedSolution H R Msg}
     (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
     (P).avgExpectedCost unifiedMeasure (W) la c -
@@ -610,14 +610,14 @@ theorem excess_le_probe_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
       (senderTimingRate dep la c kn pairs (moment pairs) + (rough + (outputs pairs h + jump)))) atTop := by
   have ht : settledTiming dep la c hk pairs ≤ senderTimingRate dep la c kn pairs (moment pairs) :=
     (min_le_left ..).trans (probeTimingRate_le_sender dep la c pairs
-      (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))
+      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
   exact (excess_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh hσ).trans
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add ht le_rfl)))
 
 /-- Full joint law including the adaptive probe schedule. No analytic
 estimate of the two remaining rates is assumed here. -/
 theorem controller_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
       clockCost pairs a (moment pairs) + outputs pairs h := by
@@ -625,10 +625,10 @@ theorem controller_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (prediction_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
   exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
     (probeAllowance_le_clock dep la c pairs
-      (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))) le_rfl
+      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))) le_rfl
 
 theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
     (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
     deviceFloor dep la c kn.speedBound x pairs +
@@ -640,7 +640,7 @@ theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
 /-- Comparison to silence with the slow clock used only for source
 credit. The service debit uses the supply shortfall on the same law. -/
 theorem controller_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c + gross ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
@@ -651,12 +651,12 @@ theorem controller_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
   refine (Service.controller_add_issued_with dep la c hk hp hR
     (probeTiming_bounds dep la c hk pairs hR)).trans ?_
   exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
-    (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))
+    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
 
 /-- Sufficient test only. The full-prior supply and joint clock
 shortfalls still need quantitative bounds to certify a region. -/
 theorem below_silence_of_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
-    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold)
     (hs : clockCost pairs a (moment pairs) + supply pairs h < gross) :
     (P).avgExpectedCost unifiedMeasure (W) la c <
@@ -791,7 +791,7 @@ variable (start : ℕ) (δ : Fin R → ℝ)
 
 local notation "probeCost" => jointAllowance dep τs cuts la c hk
   (RequestBuffer.freshTarget dep la c hk τs)
-local notation "probeBill" n:max => (c.missed : ℝ≥0∞) * RequestBuffer.probeDebit dep la c δ kn n
+local notation "probeBill" => (c.missed : ℝ≥0∞) * RequestBuffer.probeDebit dep la c δ kn
 
 /-- Each unconfirmed opportunity is charged to a distinct capture
 frame. The remaining probe outage rate involves only the paths of the
@@ -800,21 +800,21 @@ theorem probe_buffer_rate
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) :
     frac * ENNReal.ofReal slow -
-      (RequestBuffer.probeDebit dep la c δ kn pairs +
+      (RequestBuffer.probeDebit dep la c δ kn +
         (debit dep τs cuts pairs + ENNReal.ofReal (Callback.erasureLimit dep a))) ≤
     frameRate (RequestBuffer.freshAvailable dep la c hk τs) :=
   (tsub_le_tsub_left (add_le_add (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ
-    hcells hR hδ pairs) le_rfl) _).trans
+    hcells hR hδ) le_rfl) _).trans
       (fresh_buffer_rate dep τs cuts hcut hc hR la c hk hb hp hfit pairs)
 
 omit hcut hc hp hfit in
 private theorem bufferCost_le_probes
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (ratio h : ℝ) :
-    bufferCost pairs ratio h ≤ probeCost pairs ratio h + probeBill pairs := by
+    bufferCost pairs ratio h ≤ probeCost pairs ratio h + probeBill := by
   have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts ratio h).trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left
-      (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ hcells hR hδ pairs) zero_le))
+      (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ hcells hR hδ) zero_le))
   unfold jointAllowance
   rw [add_assoc,add_assoc,add_right_comm _ (ENNReal.ofReal (switchRate cfg tp h))]
   exact add_le_add le_rfl (add_le_add le_rfl (add_le_add hj le_rfl))
@@ -830,7 +830,7 @@ theorem settledBetween_add_probes_le
     (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
-      (probeCost pairs ratio h + probeBill pairs) :=
+      (probeCost pairs ratio h + probeBill) :=
   (settledBetween_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh clip n).trans
     (add_le_add le_rfl
       (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h))
@@ -843,7 +843,7 @@ theorem controller_add_probes_le
     (hr : 0 < ratio) (hh : 0 ≤ h) :
     (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
-      (probeCost pairs ratio h + probeBill pairs + late) :=
+      (probeCost pairs ratio h + probeBill + late) :=
   (controller_add_buffer_le dep τs cuts hcut hc hR la c hk hb hp hfit pairs hr hh).trans
     (add_le_add le_rfl (add_le_add
       (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h) le_rfl))

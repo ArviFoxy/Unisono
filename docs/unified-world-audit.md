@@ -259,12 +259,15 @@ using `nic`, `nicShare` and `nicSplitWidth`. Each link's forward and reverse
 delays are averaged before taking either moment. The standard error uses
 one observation per population draw, averaged across remote speakers.
 
-The [reply clock guard](theorems.md#clock-drift-during-a-reply) uses all
+The [reply drift diagnostic](theorems.md#clock-drift-during-a-reply) uses all
 remote draws, including paths above the propagation ceiling. It weights
 the same propagation law by the inverse squared round trip. Each host
 contributes its persistent skew and both wander amplitudes. The sampled
 frequency measures how often this envelope can exceed propagation,
 without simulating the clock paths or assuming a ping was delivered.
+The research estimator derives its lower cutoff from the observed
+peer wait and the physical rate bounds. It never sees the sampled
+drift envelope. The diagnostic adds no cost to the delivery bound.
 
 The [beacon window](theorems.md#beacon-buffering-and-jitter) uses
 `beaconPeriod` for the persistent period, `beaconLoad` for a new load

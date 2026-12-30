@@ -516,7 +516,7 @@ then averages over the scales. The skew difference is zero for a shared
 host. The four wander amplitudes add in RMS without an independence
 assumption. [`pairRate_sq_lintegral_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
 uses P for both the long-run timing bound and the
-[reply guard](#clock-drift-during-a-reply).
+[reply drift diagnostic](#clock-drift-during-a-reply).
 
 [`unifiedTightSolution_timing_longRun_sq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
 bounds the long-run nonnegative integral of the squared endpoint charge
@@ -660,36 +660,37 @@ Queueing, clock drift and the choice of probes still affect playback.
 
 ### Clock drift during a reply
 
-The [probe proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncLive.lean)
-checks that a peer clock advancing faster than the sender's cannot
-make a round trip appear negative. The interval starts at the receive
-timestamp used in the reply, which can change if a later ping arrives.
-`ProbeClockSafe` covers every interval for which the peer clock
-advances by at most a supplied limit L. The general diagnostic takes
-L = `maxReplyLag`. The [delivery calculation](#from-packet-delivery-to-clock-error)
-uses a shorter limit when both packets arrive promptly.
+A four-timestamp exchange subtracts the peer's measured wait
+`w = t₃ − t₂` from the sender's elapsed time `t₄ − t₁`. A faster
+peer clock can make this difference negative even though both packets
+traveled forward in time. Write κ for the absolute log rate bound and
+b for the base round trip. The [probe proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncLive.lean)
+uses `singlePong_baseRtt_le` at the actual wait to show
 
-Let `Δ = exp(κ) × L` be an upper bound on the physical duration.
-Write `P` for the RMS cap on the relative rate envelope
-from the [clock correction](#clock-correction-on-played-frames).
-Using the propagation notation above, the [drift calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
-gives
+    measured RTT ≥ exp(−κ) b + (1 − exp(2κ)) w ≥ (1 − exp(2κ)) w.
 
-```text
-E[1 / RTT²] = 2 exp(2v) Φ(−2p / √2) / m²
-Pr[guard fails] ≤ min(1, (P exp(2κ) Δ)² × E[1 / RTT²])
-```
+The [shared estimator](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses the rightmost expression as its lower cutoff. It needs only the
+two peer timestamps and the physical rate bound. The two directional
+observations and the window minimum stay signed. The published RTT
+uses `rttFloor`. Reversed timestamps, excessive waits, old exchanges and
+large round trips still fail their respective checks. The lower cutoff
+costs zero on every modeled exchange. Clock drift still affects the
+upper cutoff and the uncertainty in the offset.
 
-The sign in the CDF reverses because the inverse moment weights
-short propagation times more heavily. The evaluator uses an upper
-bound on this CDF. The oscillator and propagation marks are independent.
-The same rate envelope applies throughout a draw, so the probability
-is charged once per remote host, with no multiplier for the number
-of probes. `unified_probeClock_failure_le` bounds the probability that
-even one eligible interval violates the guard. The native sample counts
-when the envelope can exceed the propagation floor. The actual clocks
-may stay much closer. Packet arrival and the other admission checks
-remain separate.
+The static diagnostic reports how often a drift envelope can exceed
+base propagation over a physical interval of length Δ. With P from
+the [clock correction](#clock-correction-on-played-frames), the
+[drift calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
+uses the inverse moment of the base round trip,
+
+    E[1 / b²] = 2 exp(2v) Φ(−2p / √2) / m²
+    Pr[envelope > b] ≤ min(1, (P exp(2κ) Δ)² × E[1 / b²]).
+
+The inverse moment weights short propagation times more heavily.
+The evaluator uses an upper bound on the CDF. Oscillator and
+propagation marks are independent. This diagnostic has no separate
+cost in the delivery bound.
 
 ### Beacon buffering and jitter
 
@@ -4098,9 +4099,8 @@ For the prior calculation, let O be the limsup rate of
 over speakers. The event requires a cell in the search interval where
 every feasible starting point encounters a failed exchange. Either a
 leg is lost or the combined delivery delay exceeds τₚ. Local speakers
-contribute zero. Let K be the speaker mean of the clock risk from
-`ProbeGrid.admissionRisk`, also zero locally. The clock test applies
-once across all cells for a remote speaker. The initial schedule and
+contribute zero. The [signed RTT check](#clock-drift-during-a-reply)
+passes on every eligible exchange. The initial schedule and
 first probe window have zero long-run charge. The proof makes no
 extra independence assumptions about packet deliveries, device times
 or clock updates.
@@ -4112,7 +4112,7 @@ The quota is at most b, and each frame lasts at least 1/(f E).
 Consequently, `Transit.probe_buffer_rate` can replace H in the lower
 bound by
 
-    H ≤ f × E × (K + O).
+    H ≤ f × E × O.
 
 The value of O under the full prior is open. Passing the freshness
 check alone does not guarantee a valid timing fence or a reachable
@@ -4147,10 +4147,9 @@ only the first group in N_idle, with the same clock error and credits.
 `Transit.controller_add_probes_le` allow the following substitution
 in both comparisons.
 
-    J_cache ≤ J_fresh + c.missed × f × E × (K + O).
+    J_cache ≤ J_fresh + c.missed × f × E × O.
 
-The evaluator subtracts the known clock charge from the previous
-margin and reports the budget for `J_fresh + c.missed × f × E × O`.
+The evaluator reports the available budget for `J_fresh + c.missed × f × E × O`.
 Both terms are still open. This decomposition can overestimate the
 cost when an older update protects many later requests or when delivery
 credits would have absorbed stale slots in J_cache. A small unused
@@ -4364,7 +4363,7 @@ d = Q/2 + sF                       ordinary cell price
 
 A later ping can replace the pending one. Its receive timestamp is
 still after the original send. The peer replies within one tick of
-the original delivery, so L suffices for the clock guard. The measured
+the original delivery, so L bounds the measured peer wait. The measured
 round trip subtracts the wait on the peer clock. At most (E² − 1)τ
 of disagreement remains from that wait. `ProbeGrid.Fits` requires
 the sender's ping budget to exceed two messages, L ≤ `maxReplyLag`,
@@ -4374,20 +4373,19 @@ for both timers and both deliveries in a cell.
 For a given source frame, take every possible cell in the sender
 history allowed by the capture time, clock drift and playback deadline.
 [`ProbeGrid.outage_of_slow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
-shows that, after startup and within the clock guard, an empty or slow
-cell implies failed exchanges throughout its usable part. At every
-starting instant in that part, a ping in the next tick is lost, loses
-its reply, or takes more than δ for the two deliveries. The proof uses
+shows that after startup an empty or slow cell implies failed
+exchanges throughout its usable part. At every starting instant in
+that part, a ping in the next tick is lost, loses its reply, or
+takes more than δ for the two deliveries. The proof uses
 the actual message indices after the rate gate. It counts a speaker
 at most once per source frame. It allows arbitrary dependence between
 failures and needs no bound on the mean time to the first callback.
 
 Let A(d) be the squared sender allowance at d in physical seconds,
-and P = max(0, A(B) − A(d)). Local speakers have A = 0. With ρ equal
-to the [clock risk bound](#clock-drift-during-a-reply) at L, Lean proves
+and P = max(0, A(B) − A(d)). Local speakers have A = 0. Lean proves
 
 ```text
-Zₛ ≤ speakerMean(A(d)) + speakerMean(P × ρ) + packetRate
+Zₛ ≤ speakerMean(A(d)) + packetRate
 0 ≤ packetRate ≤ speakerMean(P)
 ```
 
@@ -4409,8 +4407,8 @@ samples missed. Both the actual share and the issue rate remain open.
 #### Successive probe deadlines
 
 A short budget can fail on every exchange along an otherwise reliable
-route. Choose a finite list of positive budgets δᵢ per speaker and
-a reserve r. Both δᵢ and min(δᵢ,r) must pass `Fits`. Write aᵢ for
+route. Choose a finite list of positive budgets δᵢ per speaker.
+Each δᵢ must pass `Fits`. Write aᵢ for
 min(A(B), A(dᵢ)), with dᵢ computed from δᵢ as above. Append a final
 price A(B) and let Δᵢ = max(0, aᵢ₊₁ − aᵢ). A successful exchange in
 every possible cell gives aᵢ. Otherwise pay Δᵢ and test the next
@@ -4420,12 +4418,9 @@ list starts at the admission cap.
 For each deadline, let tᵢ be the [propagation gate bound](#misses-from-the-propagation-gate)
 on the probability that the base round trip exceeds δᵢ. In the sum
 over deadlines, each reduction in tᵢ has weight Δᵢ.
-Let ρᵢ bound clock failure at the shorter budget.
-If the longer clock check fails, a timely reply within the shorter
-budget still suffices. On routes with base round trip at most δᵢ,
-`remainingFailure` therefore counts an outage at δᵢ when its clock
-check holds and at min(δᵢ,r) otherwise. This includes routes where the
-base round trip fits only the longer budget.
+On routes with base round trip at most δᵢ, `remainingFailure`
+counts an outage at that same deadline. Longer routes are already
+covered by the propagation term.
 
 For a remote speaker, let L be the slope extrapolation allowance at
 d = 0 and T = min(2B, b). The path pays at least the squared price of
@@ -4495,7 +4490,7 @@ proves the following inequalities over the full prior.
 
     pathEnergy = a₁ + Σᵢ Δᵢ tᵢ − S
     directionalEnergy = (β + (α − 1/2) R + D)²    for a remote speaker
-    knownEnergy = min(pathEnergy, directionalEnergy) + Σᵢ Δᵢ ρᵢ
+    knownEnergy = min(pathEnergy, directionalEnergy)
     Zₛ ≤ speakerMean(knownEnergy) + remainingRate
     0 ≤ remainingRate ≤ speakerMean(Σᵢ Δᵢ)
 
@@ -4505,9 +4500,8 @@ bound applies over the whole horizon, so the proof needs no rate of
 convergence of the observed round trips to their prior mean.
 The finite startup prefix again contributes zero in the limit.
 No independence of packet failures, path lengths and clock events
-is required. The evaluator's one-block reserve can lower the explicit
-clock charge while increasing the unresolved outage rate. Its packet
-room in ms² assumes zero remaining receiver cost.
+is required. The evaluator's packet allowance in ms² assumes zero
+remaining receiver cost.
 
 #### Repeated probe attempts
 

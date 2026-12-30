@@ -2383,17 +2383,6 @@ def isPongMsg : AlgMsg H R ℝ → Bool
   | .pong _ _ _ => true
   | _ => false
 
-/-- Guard against negative inferred round trips. The reply-lag check
-uses elapsed time on the peer's clock, including after a pending
-request has been overwritten. -/
-def ProbeClockSafe [pop : WorldPrior ℝ] [TimingSupport pop]
-    (dep : Deployment H R) (p : UnifiedSpace H R) (peer : H) (lag : ℝ) : Prop :=
-  let rs := ((unifiedWorld dep p).clock dep.sender).read
-  let rh := ((unifiedWorld dep p).clock peer).read
-  ∀ t₁ t₂, t₁ ≤ t₂ → rh t₂ - rh t₁ ≤ lag →
-    (rh t₂ - rh t₁) - (rs t₂ - rs t₁)
-      ≤ Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer
-
 /-- **Master deterministic ping-pong round-trip liveness theorem (`ping_pong_roundTrip_validPongAt`):**
 when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step `k_f` (`tm_f.time`):
 1. The exact predictable ping index `q_f = sentCount k_f + d_f` (via `firstSendOffset peer isPingMsg`)
@@ -2402,8 +2391,7 @@ when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step 
    at `tm_b.time ∈ [a₂_arr, a₂_arr + exp κ * tp.tick]` with `rh tm_b.time ≤ rh a₂_arr + tp.tick`,
    sending a `.pong` at exact predictable index `q_b = sentCount k_b + d_b` (via
    `firstSendOffset dep.sender isPongMsg`).
-3. The clock guard need only cover the forward delivery time at maximum
-   clock speed plus one peer tick. If it holds and the pong meets the lag, window and RTT bounds,
+3. If the pong meets the lag, window and RTT bounds,
    then some step `k_arr` satisfies `ValidPongAt` at `t_ev` with exact zero-penalty overwrite
    cancellation `rh a₂* - rs s₁* ≤ rh a₂_arr - rs tm_f.time`! -/
 theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
@@ -2457,8 +2445,6 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
                     + (rs (w.network.reach peer dep.sender tm_b.time
                         ((σ.states w la k_b).sentCount peer dep.sender + d_b)) - rh tm_b.time)
                     ≤ 2 * knobs.maxLat →
-                ProbeClockSafe dep p peer
-                  (Real.exp maxClockLogRate * (a₂_arr - tm_f.time) + tp.tick) →
                 ∃ k_arr s₁' a₂',
                   ValidPongAt dep lookahead c knobs p la peer k_arr t_ev s₁' a₂' tm_b.time
                     (w.network.reach peer dep.sender tm_b.time
@@ -2622,7 +2608,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     rw [hnext_b]; rfl
   rw [hsc_b_eq, ← hsc_b1_eq] at hlt_b
   refine ⟨k_b, idx_b, tm_b, d_b, by omega, he_b, hget_b, hhost_b, htb_ge, htb_rd, htb_tm,
-    hfo_b, hlt_b, fun t_ev hdel_b hlag_b hwin_b hrtt_b hrtt0 => ?_⟩
+    hfo_b, hlt_b, fun t_ev hdel_b hlag_b hwin_b hrtt_b => ?_⟩
   set q_b := st_b.sentCount peer dep.sender + d_b
   set a₄ := w.network.reach peer dep.sender tm_b.time q_b
   set m_b : InFlight H (AlgMsg H R ℝ × CodedSend) :=
@@ -2635,22 +2621,22 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
   obtain ⟨k_arr, _, idx_arr, he_arr, hget_arr⟩ :=
     exists_step_arrival_of_mem_inFlight dep lookahead c hupd p la (k_b + 1) hmb_mem
   have hreach_b := w.network.reach_mem peer dep.sender tm_b.time q_b t_ev hdel_b
+  have hback : tm_b.time + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
+        * PathSample.baseRtt (extractHyper p.1) peer dep.sender ≤ a₄ := by
+    have h1 := s_add_baseFwd_le_reaches (extractHyper p.1) (extractDyn p.2) dep peer dep.sender tm_b.time q_b
+    have htx := (PathSample.txNicBase_pos (extractHyper p.1) (extractDyn p.2) peer).le
+    have hrx := (PathSample.rxNicBase_pos (extractHyper p.1) (extractDyn p.2) dep.sender).le
+    change tm_b.time + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
+        * PathSample.baseRtt (extractHyper p.1) peer dep.sender
+      ≤ PathSample.reaches (extractHyper p.1) (extractDyn p.2) dep peer dep.sender tm_b.time q_b
+    linarith
   have h34_b : tm_b.time + (1 - PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer)
       * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₄ := by
     have hsp := baseSplit_add_symm_sc (extractHyper p.1) (extractDyn p.2) dep.sender peer
     have hbr := baseRtt_symm_sc (extractHyper p.1) peer dep.sender
-    have h1 := s_add_baseFwd_le_reaches (extractHyper p.1) (extractDyn p.2) dep peer dep.sender tm_b.time q_b
-    have htx := (PathSample.txNicBase_pos (extractHyper p.1) (extractDyn p.2) peer).le
-    have hrx := (PathSample.rxNicBase_pos (extractHyper p.1) (extractDyn p.2) dep.sender).le
-    have h1' : tm_b.time + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
-        * PathSample.baseRtt (extractHyper p.1) peer dep.sender ≤ a₄ := by
-      change tm_b.time + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
-          * PathSample.baseRtt (extractHyper p.1) peer dep.sender
-        ≤ PathSample.reaches (extractHyper p.1) (extractDyn p.2) dep peer dep.sender tm_b.time q_b
-      linarith
     have hsp' : PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender
         = 1 - PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer := by linarith
-    rw [hbr, hsp'] at h1'; exact h1'
+    rwa [hbr, hsp'] at hback
   have ha2_ge_s1 : tm_f.time ≤ a₂' := by
     have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
     have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
@@ -2678,28 +2664,24 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     have hdt : t_ev - s₁' ≤ t_ev - tm_f.time := by linarith
     have h1 := mul_le_mul_of_nonneg_left hdt (Real.exp_pos maxClockLogRate).le
     linarith
-  have hrtt_nonneg : 0 ≤ (rh a₂' - rs s₁') + (rs a₄ - rh tm_b.time) := by
-    have hs1_le_a2 : s₁' ≤ a₂' := by
-      have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
-      have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
-      nlinarith
-    have htb_le_a4 : tm_b.time ≤ a₄ := hreach_b.1.le
-    have hbl1 := (unifiedWorld_clock_sub_bounds dep p dep.sender hs1_le_a2).1
-    have hbl2 := (unifiedWorld_clock_sub_bounds dep p dep.sender htb_le_a4).1
-    have hclk_diff := hrtt0 a₂' tm_b.time ha2_le hlag_real
-    have hsum_dt : PathSample.baseRtt (extractHyper p.1) dep.sender peer
-        ≤ (a₂' - s₁') + (a₄ - tm_b.time) := by linarith
-    have hexp_pos : 0 ≤ Real.exp (-maxClockLogRate) := (Real.exp_pos _).le
-    have hmul : Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer
-        ≤ Real.exp (-maxClockLogRate) * (a₂' - s₁') + Real.exp (-maxClockLogRate) * (a₄ - tm_b.time) := by
-      nlinarith
-    linarith
+  have hrtt_min : minPongRtt (rh tm_b.time - rh a₂') ≤
+      (rh a₂' - rs s₁') + (rs a₄ - rh tm_b.time) := by
+    have hlo := singlePong_baseRtt_le dep p
+      {knobs with maxReplyLag := rh tm_b.time - rh a₂'} peer h12' ha2_le hback le_rfl
+    refine le_trans ?_ hlo
+    rw [minPongRtt, maxClockLogRateK_eq]
+    change (1 - Real.exp (maxClockLogRate + maxClockLogRate)) * (rh tm_b.time - rh a₂') ≤
+      Real.exp (-maxClockLogRate) * PathSample.baseRtt (extractHyper p.1) dep.sender peer -
+        (Real.exp (2 * maxClockLogRate) - 1) * (rh tm_b.time - rh a₂')
+    rw [two_mul]
+    linarith only [mul_nonneg (Real.exp_pos (-maxClockLogRate)).le
+      (PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer)]
   refine ⟨k_arr, s₁', a₂', ?_, hs1_le, hfwd_cancel⟩
   refine ⟨idx_arr, m_b, he_arr, hget_arr, rfl, rfl, rfl, rfl, hmsg_b_eq, h12', ha2_le, h34_b,
     hreach_b.2, sub_nonneg.mpr ((w.clock peer).strictMono.monotone ha2_le),
     hlag_real.trans hlag_b,
     (w.clock dep.sender).strictMono.monotone hs1_le_a4,
-    (w.clock dep.sender).strictMono.monotone hreach_b.2, hwin_real, hrtt_nonneg, by linarith⟩
+    (w.clock dep.sender).strictMono.monotone hreach_b.2, hwin_real, hrtt_min, by linarith⟩
 
 end PingPongGateAndOverwrite
 

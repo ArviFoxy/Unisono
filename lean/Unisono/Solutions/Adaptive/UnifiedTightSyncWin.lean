@@ -216,7 +216,7 @@ def ValidPongAt (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
     ∧ 0 ≤ rh s₃ - rh a₂ ∧ rh s₃ - rh a₂ ≤ knobs.maxReplyLag
     ∧ rs s₁ ≤ rs a₄ ∧ rs a₄ ≤ rs t_ev
     ∧ rs t_ev - rs s₁ ≤ (1 / 4) * knobs.syncWin
-    ∧ 0 ≤ (rh a₂ - rs s₁) + (rs a₄ - rh s₃)
+    ∧ minPongRtt (rh s₃ - rh a₂) ≤ (rh a₂ - rs s₁) + (rs a₄ - rh s₃)
     ∧ (rh a₂ - rs s₁) + (rs a₄ - rh s₃) ≤ 2 * knobs.maxLat
 
 /-- Helper: `ValidPongAt` implies `t_ev = σ.eventTime w la k`. -/
@@ -727,7 +727,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
   by_cases hbad : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
       || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
       || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-      || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = true
+      || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = true
   · -- Invalid pong at step `n`: `ValidPongAt` cannot hold at step `n`, so `k < n + 1 → k < n`!
     rw [ite_eq_left hbad]
     have hnot_val : ∀ t_ev' s₁' a₂' s₃' a₄',
@@ -751,7 +751,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
       have hf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
           || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
           || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-          || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = false := by
+          || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = false := by
         simp only [Bool.or_eq_false_iff]
         dsimp only [replyLag, fwd, bwd, rtt, maxRtt]
         refine ⟨⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
@@ -762,7 +762,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         · exact decide_eq_false (not_lt.mpr (by
             change now - t1 ≤ ((1 : ℤ) : ℝ) / ((4 : ℕ) : ℝ) * knobs.syncWin
             norm_num; linarith only [hnt1']))
-        · exact decide_eq_false (not_lt.mpr (by change (0 : ℝ) ≤ (t2 - t1) + (t4 - t3); linarith only [hr0']))
+        · exact decide_eq_false (not_lt.mpr hr0')
         · exact decide_eq_false (not_lt.mpr (by
             change (t2 - t1) + (t4 - t3) ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat
             norm_num; linarith only [hrm']))
@@ -806,10 +806,10 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
     have hbf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
         || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
         || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-        || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = false := Bool.eq_false_iff.mpr hbad
+        || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = false := Bool.eq_false_iff.mpr hbad
     rw [ite_eq_right hbad]
     simp only [Bool.or_eq_false_iff] at hbf
-    obtain ⟨⟨⟨⟨⟨⟨hl0', hlm'⟩, ht14'⟩, ht4n'⟩, hnt1'⟩, hr0'⟩, hrm'⟩ := hbf
+    obtain ⟨⟨⟨⟨⟨⟨hl0', hlm'⟩, ht14'⟩, ht4n'⟩, hnt1'⟩, _⟩, hrm'⟩ := hbf
     have hlm : t3 - t2 ≤ knobs.maxReplyLag := not_lt.mp fun h => by
       have : AlgScalar.lt knobs.maxReplyLag replyLag = true := decide_eq_true h
       rw [this] at hlm'; cases hlm'
@@ -822,8 +822,6 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         have : AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1) = true := decide_eq_true h
         rw [this] at hnt1'; cases hnt1'
       norm_num at h1; linarith
-    have hr0 : 0 ≤ rtt := not_lt.mp fun h => by
-      have : AlgScalar.lt rtt (s0 : ℝ) = true := decide_eq_true h; rw [this] at hr0'; cases hr0'
     have hrm : rtt ≤ 2 * knobs.maxLat := by
       have h1 : rtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat := not_lt.mp fun h => by
         have : AlgScalar.lt maxRtt rtt = true := decide_eq_true h; rw [this] at hrm'; cases hrm'
@@ -850,7 +848,7 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
       { hasObs := true, winStart := now, minF := fwd, tMinF := t1,
         minB := bwd, tMinB := t4, minRtt := rtt }
     have hfresh_good : GoodHalfWin dep p knobs peer freshW := fun _ =>
-      ⟨le_rfl, hr0, hrttLimit, ⟨s₁, a₂, h12, rfl, rfl⟩, ⟨s₃, m0.reached, h34, rfl, rfl⟩⟩
+      ⟨le_rfl, hrttLimit, ⟨s₁, a₂, h12, rfl, rfl⟩, ⟨s₃, m0.reached, h34, rfl, rfl⟩⟩
     have hfresh_cov : HalfWinCov dep lookahead c knobs p la peer (n + 1) freshW := fun _ =>
       ⟨hbr_this, by dsimp only [freshW]; linarith, by dsimp only [freshW]; linarith,
         by dsimp only [freshW]; linarith, by dsimp only [freshW]; linarith,
@@ -973,14 +971,13 @@ private theorem updatePeerSync_winCov (dep : Deployment H R) (lookahead : ℕ+) 
         · exact ⟨(of_decide_eq_true h).le, le_rfl⟩
         · exact ⟨le_rfl, not_lt.mp fun hlt => h (decide_eq_true hlt)⟩
       have hc1_good : GoodHalfWin dep p knobs peer c1 := fun _ => by
-        obtain ⟨hsum, hr0', hrM', hF, hB⟩ := hgood.2.2 hcur_obs
+        obtain ⟨hsum, hrM', hF, hB⟩ := hgood.2.2 hcur_obs
         have hnr_eq : nr = min c0.minRtt rtt := rfl
         have hrtt_eq : rtt = fwd + bwd := rfl
         dsimp only [c1]
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨?_, ?_, ?_, ?_⟩
         · rw [hnr_eq]; exact le_min (by linarith only [hnf_le.1, hnb_le.1, hsum])
             (by linarith only [hnf_le.2, hnb_le.2, hrtt_eq])
-        · rw [hnr_eq]; exact le_min hr0' hr0
         · rw [hnr_eq]; exact (min_le_right _ _).trans hrttLimit
         · dsimp only [fp]; split_ifs
           · exact ⟨s₁, a₂, h12, rfl, rfl⟩
@@ -1664,7 +1661,7 @@ private theorem tightSyncWinInv_step_arrival (dep : Deployment H R) (lookahead :
                         subst hd'; subst hm'
                         have heNew_cov := hupd.2 eNew hres2
                         have heNew_ref : eNew.refTime = (w.clock dep.sender).read t_ev := by
-                          have h1 := (updatePeerSync_good dep p tp.syncSlopeCap
+                          have h1 := (updatePeerSync_good dep p hk.rttFloor_pos.le tp.syncSlopeCap
                             (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin h12' h34'
                             rfl rfl rfl rfl (tNow := m0.arrival) rfl
                             (hsync_inv.peerSync_good m0.origin).1 (hsync_inv.peerSync_good m0.origin).2.1

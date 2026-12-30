@@ -1993,21 +1993,6 @@ def energy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K
 def premium (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (delay : K) : K :=
   sMax s0 (sSub (energy cfg p r p.syncBudget) (energy cfg p r (exchangePrice p delay)))
 
-/-- One clock event per remote host covers every probe, regardless
-of which exchanges the sender selects. -/
-def clockRisk (p : DerivedParams K) (delay pi : K) (pairs : Nat) : K :=
-  sMax s0 (driftRttRisk pi pairRateRms (sMul (sExp maxClockLogRateK) (replyLag p delay)) pairs)
-
-/-- Fraction of captured time paid for the probe clock test. Local
-speakers always pass. Packet outages are accounted for separately. -/
-def admissionRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
-    (pi : K) (pairs : Nat) : K :=
-  speakerMean fun r => if cfg.host r = cfg.sender then s0 else clockRisk p (delay r) pi pairs
-
-def clockCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
-    (pi : K) (pairs : Nat) : K :=
-  speakerMean fun r => sMul (premium cfg p r (delay r)) (clockRisk p (delay r) pi pairs)
-
 /-- Squared clock radius if the first budget succeeds. The receiver's
 admission cap also applies when no further budget is available. -/
 def initialEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : List K → K
@@ -2108,13 +2093,11 @@ def directionalEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     square (sAdd (sAdd (gridIntercept cfg p r pairs ds) (gridRounding p pi pairs))
       (AlgScalar.sqrt (staticOffsetSqUpper pi (exclusionThreshold p) pairs)))
 
-/-- Take the better path estimate separately for each speaker.
-On a clock failure at the full budget, try the shorter reserve.
-The packet term must then cover failure at that shorter deadline. -/
+/-- Use the smaller of the two path estimates for each speaker.
+The signed round-trip test accepts all physically possible clock drift. -/
 def knownEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (pi reserve : K) (pairs : Nat) (ds : List K) : K :=
-  sAdd (sMin (pathEnergy cfg p r pi pairs ds) (directionalEnergy cfg p r pi pairs ds))
-    (charges cfg p r (fun d => clockRisk p (sMin d reserve) pi pairs) ds)
+    (pi : K) (pairs : Nat) (ds : List K) : K :=
+  sMin (pathEnergy cfg p r pi pairs ds) (directionalEnergy cfg p r pi pairs ds)
 
 /-- Sender-clock length covering the next ping, both network legs and
 the peer's reply timer. The endpoint is included only on the right. -/

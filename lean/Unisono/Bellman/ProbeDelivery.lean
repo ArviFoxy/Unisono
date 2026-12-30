@@ -3,7 +3,7 @@ module
 public import Unisono.Bellman.Timing
 public import Unisono.Bellman.ProbePropagation
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
-import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
+import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 import Unisono.Solutions.Adaptive.UnifiedTightMoments
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -11,10 +11,10 @@ import Unisono.Solutions.Adaptive.UnifiedMeasurable
 # From probe delivery to the synchronization cost
 
 A long stretch without a short valid reply requires delayed or lost
-packets throughout the stretch, a clock discrepancy or startup. Price
-shared propagation with the base delay before adding clock failures. Startup costs
-zero in the long run. The remaining term concerns packet deliveries at
-the indices actually used by the sender and peer.
+packets throughout the stretch once startup is over. Price shared
+propagation with the base delay. Startup costs zero in the long run.
+The remaining term concerns packet deliveries at the indices
+actually used by the sender and peer.
 -/
 
 @[expose] public noncomputable section
@@ -147,7 +147,7 @@ include hk in
 /-- Test at any sender-clock instant with enough remaining room. A
 shortage of valid pongs implies a failure at a real gated packet index. -/
 theorem failed_of_no_short [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l : ℝ}
-    (hf : Fits tp δ) (hs : ProbeClockSafe dep p (dep.host r) (replyLag tp δ))
+    (hf : Fits tp δ)
     (hstart : rs ((W).source.handed 0) < x)
     (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + step tp)
     (hn : ¬ short dep la c kn p r (exchangePrice tp δ) l) :
@@ -177,7 +177,6 @@ theorem failed_of_no_short [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l 
   have htick := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
   obtain ⟨m,s,v,hvalid,_,hcancel⟩ := hreturn z hz (hlag.trans hf.wait)
     (hd.trans (quarter tp hf htick hk.syncWin_pos)) (hrt.trans hf.rtt)
-    (fun u v huv hw => hs u v huv (hw.trans hlag))
   have htz := hta.trans (hab.trans hbz)
   have hz' := (unifiedWorld_clock_sub_bounds dep p dep.sender htz).2.trans hd
   apply hn
@@ -196,13 +195,12 @@ def prefixEnd : Time :=
   (W).source.handed 0 + E * max 0 (E * (E / dep.rate) + A + span tp)
 
 include hk in
-theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hf : Fits tp δ)
-    (hs : ProbeClockSafe dep p (dep.host r) (replyLag tp δ)) {n : ℕ}
+theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hf : Fits tp δ) {n : ℕ}
     (hn : prefixEnd dep la c kn p r < (W).source.capture n)
     (hfew : TooSlow dep la c kn p r (exchangePrice tp δ) n) :
     outage dep la c kn p r δ n := by
   obtain ⟨l,hl,hu,hshort⟩ := hfew
-  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_short dep la c hk p r hr hf hs ?_ hx hx' hshort⟩
+  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_short dep la c hk p r hr hf ?_ hx hx' hshort⟩
   unfold prefixEnd at hn
   have h := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (le_max_left 0 (E * (E / dep.rate) + A + span tp))
@@ -259,31 +257,19 @@ private theorem prefix_free {stop : U → Time} (hm : Measurable stop) :
   exact zero_le
 
 variable (kn) in
-private def unsafeSet (δ : ℝ) : Set U :=
-  toMeasurable μ {ω | ¬ ProbeClockSafe dep ω (dep.host r) (replyLag tp δ)}
+private def startup (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if (world ω).source.capture n ≤ prefixEnd dep la c kn ω r then 1 else 0
 
 variable (kn) in
-private def badClock (δ : ℝ) (ω : U) (_ : ℕ) : ℝ≥0∞ :=
-  (unsafeSet dep la c kn r δ).indicator (fun _ => 1) ω
+private theorem startup_rate : Charge dep (startup dep la c kn r) 0 :=
+  prefix_free dep (stop := fun ω => prefixEnd dep la c kn ω r)
+    (((unifiedWorld_measurableWorld dep).handed 0).add_const _)
 
-include hk in
-private theorem badClock_rate (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hd : 0 ≤ δ) (pairs : ℕ) :
-    Charge dep (badClock dep la c kn r δ) (clockRisk tp δ Real.pi pairs) := by
-  have hm : MeasurableSet (unsafeSet dep la c kn r δ) := measurableSet_toMeasurable ..
-  have hl : 0 ≤ replyLag tp δ := by
-    rw [lag_eq]
-    exact add_nonneg (mul_nonneg (Real.exp_pos _).le hd)
-      (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).le
-  have hz : (∫⁻ ω, badClock dep la c kn r δ ω 0 ∂μ) ≤
-      ENNReal.ofReal (clockRisk tp δ Real.pi pairs) := by
-    unfold badClock
-    rw [lintegral_indicator hm, setLIntegral_one, unsafeSet, measure_toMeasurable,
-      clockRisk, maxClockLogRateK_eq]
-    exact (unified_probeClock_failure_le dep hr hl pairs).trans
-      (ENNReal.ofReal_le_ofReal (le_max_right ..))
-  refine ⟨le_max_left ..,fun _ => measurable_const.indicator hm,?_⟩
-  exact (longRun_accruedFrames_const_le dep (Z := fun ω => badClock dep la c kn r δ ω 0)
-    (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hz)).trans hz
+omit pop support in
+private theorem mean_zero : speakerMean (fun _ : Fin R => (0 : ℝ)) = 0 := by
+  rw [speakerMean,foldl_sum_finRange]
+  change (∑ _j : Fin R, (0 : ℝ)) / (R : ℝ) = 0
+  rw [sum_const_zero,zero_div]
 
 omit pop support in
 private theorem energy_eq (q : DerivedParams ℝ) (a : ℝ) :
@@ -307,23 +293,14 @@ private theorem premium_local (hr : dep.host r = dep.sender) (δ : ℝ) :
 
 variable (kn) in
 private def background (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  ENNReal.ofReal (premium cfg tp r δ) *
-    (badClock dep la c kn r δ ω n +
-      if (world ω).source.capture n ≤ prefixEnd dep la c kn ω r then 1 else 0)
+  ENNReal.ofReal (premium cfg tp r δ) * startup dep la c kn r ω n
 
-include hk in
-private theorem background_rate {δ : ℝ} (hd : 0 ≤ δ) (pairs : ℕ) :
-    Charge dep (background dep la c kn r δ)
-      (premium cfg tp r δ * clockRisk tp δ Real.pi pairs) := by
-  by_cases hr : dep.host r = dep.sender
-  · unfold background
-    simp only [premium_local dep la c r hr,ENNReal.ofReal_zero,zero_mul]
-    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
-  have hm : Measurable fun ω => prefixEnd dep la c kn ω r :=
-    ((unifiedWorld_measurableWorld dep).handed 0).add_const _
-  have h := (badClock_rate dep la c hk r hr hd pairs).add (prefix_free dep hm)
-  rw [add_zero] at h
-  exact h.scale (show 0 ≤ premium cfg tp r δ from le_max_left ..)
+variable (kn) in
+private theorem background_rate (δ : ℝ) : Charge dep (background dep la c kn r δ) 0 := by
+  have h := (startup_rate dep la c kn r).scale
+    (show 0 ≤ premium cfg tp r δ from le_max_left ..)
+  rw [mul_zero] at h
+  exact h
 
 variable (kn) in
 def packetCost (δ : ℝ) (n : ℕ) : ℝ≥0∞ :=
@@ -346,29 +323,25 @@ private theorem premium_paid [Fintype H] {δ : ℝ} (hf : Fits tp δ) (n : ℕ)
     exact zero_le
   by_cases hn : (W).source.capture n ≤ prefixEnd dep la c kn p r
   · refine le_add_right ?_
-    rw [background,ite_eq_left hn]
-    exact le_mul_of_one_le_right zero_le (le_add_left le_rfl)
-  by_cases hs : ProbeClockSafe dep p (dep.host r) (replyLag tp δ)
-  · exact le_add_left (le_of_eq (ite_eq_left
-      (outage_of_slow dep la c hk p r hr hf hs (lt_of_not_ge hn) h)).symm)
-  have hm : p ∈ unsafeSet dep la c kn r δ :=
-    subset_toMeasurable μ {ω | ¬ ProbeClockSafe dep ω (dep.host r) (replyLag tp δ)} hs
-  refine le_add_right ?_
-  rw [background,badClock,Set.indicator_of_mem hm]
-  exact le_mul_of_one_le_right zero_le (le_add_right le_rfl)
+    rw [background,startup,ite_eq_left hn,mul_one]
+  exact le_add_left (le_of_eq (ite_eq_left
+    (outage_of_slow dep la c hk p r hr hf (lt_of_not_ge hn) h)).symm)
 
 include hk in
-/-- No union over probes or cells for the oscillator term. No assumption
-on the probability of the packet event, even conditional on the clocks. -/
+/-- Once the finite startup prefix is averaged away, only packet failures
+can contribute to the excess over the cost of a timely exchange. -/
 theorem shortfall_le_delivery [Fintype H] (hR : 0 < R) {δ : Fin R → ℝ}
-    (hf : ∀ j, Fits tp (δ j)) (pairs : ℕ) :
+    (hf : ∀ j, Fits tp (δ j)) :
     shortfall dep la c kn (fun j => exchangePrice tp (δ j)) ≤
-      ENNReal.ofReal (clockCharge cfg tp δ Real.pi pairs) + packetRate dep la c kn δ := by
-  have hb := Charge.mean hR (fun j => background_rate dep la c hk j (hf j).nonneg pairs)
-  refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
+      packetRate dep la c kn δ := by
+  have hb := Charge.mean hR (fun j => background_rate dep la c kn j (δ j))
+  refine (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
     ∑ j, packetCost dep la c kn ω j (δ j) n)
     (y := fun ω n => ENNReal.ofReal (excess dep la c kn ω (fun j => exchangePrice tp (δ j)) n))
-    hb ?_
+    hb ?_).trans_eq ?_
+  swap
+  · rw [mean_zero,ENNReal.ofReal_zero,zero_add]
+    rfl
   intro ω n
   have hr : 0 < (R : ℝ) := by exact_mod_cast hR
   rw [excess,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
@@ -408,20 +381,16 @@ private theorem ordinary_eq (d : Fin R → ℝ) :
 variable (kn) in
 /-- All quantities are explicit except the duration-weighted rate of
 packet failures at indexed sends. None depend on the chosen playbacks. -/
-def deliveryMoment (δ : Fin R → ℝ) (pairs : ℕ) : ℝ :=
+def deliveryMoment (δ : Fin R → ℝ) : ℝ :=
   (speakerMean fun j => energy cfg tp j (exchangePrice tp (δ j))) +
-    (clockCharge cfg tp δ Real.pi pairs + (packetRate dep la c kn δ).toReal)
+    (packetRate dep la c kn δ).toReal
 
 include hk in
 theorem moment_le_delivery [Fintype H] (hR : 0 < R) {δ : Fin R → ℝ}
-    (hf : ∀ j, Fits tp (δ j)) (pairs : ℕ) :
-    (moment dep la c kn).toReal ≤ deliveryMoment dep la c kn δ pairs := by
+    (hf : ∀ j, Fits tp (δ j)) :
+    (moment dep la c kn).toReal ≤ deliveryMoment dep la c kn δ := by
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top (packetRate_le dep la c (kn := kn) hR δ)
-  have h := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩)
-    (shortfall_le_delivery dep la c hk hR hf pairs)
-  have hc := (Charge.mean hR (fun j => background_rate dep la c hk j (hf j).nonneg pairs)).nonneg
-  rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal
-    (show 0 ≤ clockCharge cfg tp δ Real.pi pairs from hc)] at h
+  have h := ENNReal.toReal_mono hp (shortfall_le_delivery dep la c hk hR hf)
   refine (moment_toReal_le dep la c hk (fun j => exchangePrice tp (δ j))
     (fun j => price_nonnegative dep la c hk (hf j).nonneg)).trans ?_
   rw [ordinary_eq]
@@ -433,8 +402,8 @@ open Unisono.Spec.UnifiedWorld.PathSample (baseRtt)
 
 /-- Any finite list per speaker is allowed. Ordered deadlines avoid
 paying for a rise in price more than once. -/
-def FitsAll (q : DerivedParams ℝ) (reserve : ℝ) (ds : List ℝ) : Prop :=
-  ∀ d ∈ ds, 0 < d ∧ Fits q d ∧ Fits q (min d reserve)
+def FitsAll (q : DerivedParams ℝ) (ds : List ℝ) : Prop :=
+  ∀ d ∈ ds, 0 < d ∧ Fits q d
 
 private def baseTail (d : ℝ) (ω : U) (_ : ℕ) : ℝ≥0∞ :=
   if d < baseRtt (extractHyper ω.1) dep.sender (dep.host r) then 1 else 0
@@ -449,51 +418,25 @@ private theorem baseTail_integral (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd
   exact baseRtt_gt_prob_le (Ne.symm hr) hd pairs
 
 variable (kn) in
-private def clockFailure (reserve d : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  badClock dep la c kn r (min d reserve) ω n +
-    (if (world ω).source.capture n ≤ prefixEnd dep la c kn ω r then 1 else 0)
-
-variable (kn) in
-/-- A packet outage on a route that can meet the original deadline.
-If the longer clock check fails we need a reply within the reserve.
-This branch retains the joint event, with no independence assumption. -/
-def remainingFailure (reserve d : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+/-- A packet outage on a route whose base propagation fits the deadline.
+The event is joint, with no independence assumption. -/
+def remainingFailure (d : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ d ∧
-      outage dep la c kn ω r
-        (if ProbeClockSafe dep ω (dep.host r) (replyLag tp d) then d else min d reserve) n
-    then 1 else 0
-
-private theorem cheaper_slow {d reserve : ℝ} {n : ℕ}
-    (h : TooSlow dep la c kn p r (exchangePrice tp d) n) :
-    TooSlow dep la c kn p r (exchangePrice tp (min d reserve)) n := by
-  obtain ⟨l,hl,hu,hs⟩ := h
-  refine ⟨l,hl,hu,fun ⟨x,hx,ha,hb,hc⟩ => hs ⟨x,hx,ha,hb,hc.trans ?_⟩⟩
-  rw [price_eq,price_eq,rtt_eq,rtt_eq]
-  exact add_le_add (div_le_div_of_nonneg_right
-    (add_le_add (mul_le_mul_of_nonneg_left (min_le_left ..) (Real.exp_pos _).le) le_rfl)
-    (by norm_num)) le_rfl
+      outage dep la c kn ω r d n then 1 else 0
 
 include hk in
-private theorem failure_paid [Fintype H] (hr : dep.host r ≠ dep.sender) {d reserve : ℝ}
-    (hf : Fits tp d) (hb : Fits tp (min d reserve)) {n : ℕ}
-    (h : TooSlow dep la c kn p r (exchangePrice tp d) n) :
-    1 ≤ clockFailure dep la c kn r reserve d p n + baseTail dep r d p 0 +
-      remainingFailure dep la c kn r reserve d p n := by
+private theorem failure_paid [Fintype H] (hr : dep.host r ≠ dep.sender) {d : ℝ}
+    (hf : Fits tp d) {n : ℕ} (h : TooSlow dep la c kn p r (exchangePrice tp d) n) :
+    1 ≤ startup dep la c kn r p n + baseTail dep r d p 0 +
+      remainingFailure dep la c kn r d p n := by
   by_cases ht : d < baseRtt (extractHyper p.1) dep.sender (dep.host r)
   · refine le_add_right (le_add_left ?_)
     rw [baseTail,ite_eq_left ht]
   by_cases hn : (W).source.capture n ≤ prefixEnd dep la c kn p r
-  · refine le_add_right (le_add_right (le_add_left ?_))
-    rw [ite_eq_left hn]
-  by_cases hs : ProbeClockSafe dep p (dep.host r) (replyLag tp (min d reserve))
-  · refine le_add_left (le_of_eq (ite_eq_left ⟨le_of_not_gt ht,?_⟩).symm)
-    split
-    · next hfull => exact outage_of_slow dep la c hk p r hr hf hfull (lt_of_not_ge hn) h
-    exact outage_of_slow dep la c hk p r hr hb hs (lt_of_not_ge hn) (cheaper_slow dep la c p r h)
-  have hm : p ∈ unsafeSet dep la c kn r (min d reserve) :=
-    subset_toMeasurable μ {ω | ¬ ProbeClockSafe dep ω (dep.host r) (replyLag tp (min d reserve))} hs
-  refine le_add_right (le_add_right (le_add_right ?_))
-  rw [badClock,Set.indicator_of_mem hm]
+  · refine le_add_right (le_add_right ?_)
+    rw [startup,ite_eq_left hn]
+  exact le_add_left (le_of_eq (ite_eq_left
+    ⟨le_of_not_gt ht,outage_of_slow dep la c hk p r hr hf (lt_of_not_ge hn) h⟩).symm)
 
 def paid (a : AlgConfig H R ℝ) (q : DerivedParams ℝ) (j : Fin R)
     (mark : ℝ → ℝ≥0∞) : List ℝ → ℝ≥0∞
@@ -506,12 +449,12 @@ private def pathPaid (ds : List ℝ) (ω : U) : ℝ≥0∞ :=
     paid cfg tp r (fun d => baseTail dep r d ω 0) ds
 
 variable (kn) in
-private def clockPaid (reserve : ℝ) (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => clockFailure dep la c kn r reserve d ω n) ds
+private def startupPaid (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  paid cfg tp r (fun _ => startup dep la c kn r ω n) ds
 
 variable (kn) in
-def remainingPaid (reserve : ℝ) (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => remainingFailure dep la c kn r reserve d ω n) ds
+def remainingPaid (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  paid cfg tp r (fun d => remainingFailure dep la c kn r d ω n) ds
 
 omit pop support in
 private theorem initial_local (hr : dep.host r = dep.sender) (ds : List ℝ) :
@@ -670,34 +613,32 @@ private theorem pathPaid_rate {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs 
     pathPaid dep la c kn r ds ω - rebate dep la c kn r ω)
     (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hi')).trans hi'
 
-include hk in
-private theorem increment_rate {reserve d : ℝ} (ds : List ℝ)
-    (hf : Fits tp (min d reserve)) (pairs : ℕ) :
-    Charge dep (fun ω n => ENNReal.ofReal (increment cfg tp r d ds) *
-      clockFailure dep la c kn r reserve d ω n)
-      (increment cfg tp r d ds * clockRisk tp (min d reserve) Real.pi pairs) := by
-  by_cases hr : dep.host r = dep.sender
-  · have hz : increment cfg tp r d ds = 0 := by
-      rw [increment,initial_local dep la c r hr,initial_local dep la c r hr]
-      exact max_eq_left (sub_self (0 : ℝ)).le
-    simp only [hz,ENNReal.ofReal_zero,zero_mul]
+variable (kn) in
+private theorem startupPaid_rate (ds : List ℝ) :
+    Charge dep (startupPaid dep la c kn r ds) 0 := by
+  unfold startupPaid
+  induction ds with
+  | nil =>
+    change Charge dep (fun _ _ => 0) 0
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
-  have hm : Measurable fun ω => prefixEnd dep la c kn ω r :=
-    ((unifiedWorld_measurableWorld dep).handed 0).add_const _
-  have h := (badClock_rate dep la c hk r hr hf.nonneg pairs).add (prefix_free dep hm)
-  rw [add_zero] at h
-  exact h.scale (show 0 ≤ increment cfg tp r d ds from le_max_left ..)
+  | cons d ds ih =>
+    have h := (startup_rate dep la c kn r).scale
+      (show 0 ≤ increment cfg tp r d ds from le_max_left ..)
+    rw [mul_zero] at h
+    have ha := h.add ih
+    rw [zero_add] at ha
+    exact ha
 
 variable (kn) in
-private def knownPaid (reserve : ℝ) (ds : List ℝ) (pairs : ℕ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+private def knownPaid (ds : List ℝ) (pairs : ℕ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   min (pathPaid dep la c kn r ds ω - rebate dep la c kn r ω)
     (ENNReal.ofReal (directionalRadius dep la c kn r pairs ds ω ^ 2)) +
-    clockPaid dep la c kn r reserve ds ω n
+    startupPaid dep la c kn r ds ω n
 
 include hk in
-private theorem known_rate {reserve : ℝ} {ds : List ℝ}
-    (hf : FitsAll tp reserve ds) (pairs : ℕ) :
-    Charge dep (knownPaid dep la c kn r reserve ds pairs) (knownEnergy cfg tp r Real.pi reserve pairs ds) := by
+private theorem known_rate {ds : List ℝ}
+    (hf : FitsAll tp ds) (pairs : ℕ) :
+    Charge dep (knownPaid dep la c kn r ds pairs) (knownEnergy cfg tp r Real.pi pairs ds) := by
   have hd := Charge.of_sq (directional_bound dep la c hk r pairs ds)
     (fun _ => directional_measurable dep la c r pairs ds)
   have h₀ : 0 ≤ directionalEnergy cfg tp r Real.pi pairs ds := by
@@ -706,19 +647,10 @@ private theorem known_rate {reserve : ℝ} {ds : List ℝ}
     · exact le_rfl
     · exact mul_self_nonneg _
   rw [Real.sq_sqrt h₀] at hd
-  refine ((pathPaid_rate dep la c hk r (fun d h => (hf d h).1) pairs).min hd).add
-    (g := clockPaid dep la c kn r reserve ds)
-    (y := charges cfg tp r (fun d => clockRisk tp (min d reserve) Real.pi pairs) ds) ?_
-  clear hd h₀
-  unfold clockPaid
-  induction ds with
-  | nil =>
-    simp only [paid,charges]
-    change Charge dep (fun _ _ => 0) 0
-    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
-  | cons d ds ih =>
-    have hb := (hf d List.mem_cons_self).2.2
-    exact (increment_rate dep la c hk r ds hb pairs).add (ih (fun x hx => hf x (List.mem_cons_of_mem d hx)))
+  have h := (pathPaid_rate dep la c hk r (fun d h => (hf d h).1) pairs).min hd
+  have ha := h.add (startupPaid_rate dep la c kn r ds)
+  rw [add_zero] at ha
+  exact ha
 
 omit pop support in
 private theorem pay_step {x a b v w p₀ g k : ℝ≥0∞}
@@ -734,14 +666,14 @@ include hk in
 /-- Either path estimate covers the first radius and can pay a failed
 deadline out of the same two failure events. A deadline below the base
 round trip must already be covered by the path estimate alone. -/
-private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
-    (hf : FitsAll tp reserve ds) (n : ℕ) (bill : List ℝ → ℝ≥0∞)
+private theorem rawWidth_billed [Fintype H] {ds : List ℝ}
+    (hf : FitsAll tp ds) (n : ℕ) (bill : List ℝ → ℝ≥0∞)
     (first : ∀ xs, ENNReal.ofReal (initialEnergy cfg tp r xs) ≤ bill xs)
     (next : ∀ d xs, bill xs ≤ bill (d::xs) + ENNReal.ofReal (increment cfg tp r d xs))
     (shorter : ∀ d xs, d::xs <:+ ds → d < baseRtt (extractHyper p.1) dep.sender (dep.host r) →
       bill xs ≤ bill (d::xs)) :
     ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
-      bill ds + clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
+      bill ds + startupPaid dep la c kn r ds p n + remainingPaid dep la c kn r ds p n := by
   obtain ⟨hn,hc⟩ := rawWidth_mem dep la c hk p r n
   have h (x : ℝ) (hx : rawWidth dep la c kn p r n ≤ radius cfg tp r x) :
       (E * rawWidth dep la c kn p r n)^2 ≤ energy cfg tp r x := by
@@ -749,7 +681,7 @@ private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
     exact pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hn)
       (mul_le_mul_of_nonneg_left hx (Real.exp_pos _).le) 2
   have hl := h _ hc
-  unfold clockPaid remainingPaid
+  unfold startupPaid remainingPaid
   by_cases hr : dep.host r = dep.sender
   · refine le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal ?_).trans (first ds)))
     rw [initial_local dep la c r hr]
@@ -757,7 +689,7 @@ private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
   induction ds with
   | nil => exact le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal hl).trans (first [])))
   | cons d ds ih =>
-    obtain ⟨_,hd,hb⟩ := hf d List.mem_cons_self
+    obtain ⟨_,hd⟩ := hf d List.mem_cons_self
     by_cases hs : TooSlow dep la c kn p r (exchangePrice tp d) n
     · have prev := ih (fun x hx => hf x (List.mem_cons_of_mem d hx))
         (fun x xs hx => shorter x xs (hx.trans (List.suffix_cons d ds)))
@@ -765,7 +697,7 @@ private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
       by_cases ht : d < baseRtt (extractHyper p.1) dep.sender (dep.host r)
       · exact prev.trans (add_le_add (add_le_add (shorter d ds ⟨[],rfl⟩ ht)
           (le_add_left le_rfl)) (le_add_left le_rfl))
-      have hp := failure_paid dep la c hk p r hr hd hb hs
+      have hp := failure_paid dep la c hk p r hr hd hs
       rw [baseTail,ite_eq_right ht,add_zero] at hp
       exact pay_step prev (next d ds) hp
     refine le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal ?_).trans (first (d::ds))))
@@ -773,11 +705,11 @@ private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
       (price_nonnegative dep la c hk hd.nonneg) hs))
 
 include hk in
-private theorem rawWidth_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : FitsAll tp reserve ds)
+private theorem rawWidth_paid [Fintype H] {ds : List ℝ} (hf : FitsAll tp ds)
     (n : ℕ) :
     ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
-      pathPaid dep la c kn r ds p + clockPaid dep la c kn r reserve ds p n +
-        remainingPaid dep la c kn r reserve ds p n := by
+      pathPaid dep la c kn r ds p + startupPaid dep la c kn r ds p n +
+        remainingPaid dep la c kn r ds p n := by
   refine rawWidth_billed dep la c hk p r hf n (fun xs => pathPaid dep la c kn r xs p)
     (fun _ => le_add_right le_rfl) ?_ ?_
   · intro d xs
@@ -814,12 +746,12 @@ private theorem tail_intercept_le {d : ℝ} {xs ds : List ℝ} (hs : d::xs <:+ d
   | cons y ys ih => exact fun _ => (ih y).trans (le_max_right ..)
 
 include hk in
-private theorem rawWidth_grid [Fintype H] {reserve : ℝ} {ds : List ℝ}
-    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+private theorem rawWidth_grid [Fintype H] {ds : List ℝ}
+    (hf : FitsAll tp ds) (pairs n : ℕ) :
     ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
       ENNReal.ofReal ((gridIntercept cfg tp r pairs ds + gridSlope pairs *
         baseRtt (extractHyper p.1) dep.sender (dep.host r))^2) +
-        clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
+        startupPaid dep la c kn r ds p n + remainingPaid dep la c kn r ds p n := by
   let b := baseRtt (extractHyper p.1) dep.sender (dep.host r)
   let z := ENNReal.ofReal ((gridIntercept cfg tp r pairs ds + gridSlope pairs * b)^2)
   let bill := fun xs => max z (ENNReal.ofReal (initialEnergy cfg tp r xs))
@@ -836,13 +768,13 @@ private theorem rawWidth_grid [Fintype H] {reserve : ℝ} {ds : List ℝ}
       (tail_intercept_le dep la c r hs pairs)).trans (le_max_left ..))
 
 include hk in
-private theorem width_paid_layered [Fintype H] {reserve : ℝ} {ds : List ℝ}
+private theorem width_paid_layered [Fintype H] {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (n : ℕ) :
+    (hf : FitsAll tp ds) (n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
       pathPaid dep la c kn r ds p - rebate dep la c kn r p +
-        clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
+        startupPaid dep la c kn r ds p n + remainingPaid dep la c kn r ds p n := by
   have hd : ∀ d ∈ ds, 0 < d := fun d h => (hf d h).1
   have hp := rebate_paid dep la c hk p r hd
   have hn : rebate dep la c kn r p ≠ ⊤ := by
@@ -885,12 +817,12 @@ private theorem deduct_common {x z q : ℝ} {v : ℝ≥0∞} (hz : 0 ≤ z) (hq 
   ac_rfl
 
 include hk in
-private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
+private theorem width_paid [Fintype H] {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+    (hf : FitsAll tp ds) (pairs n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
-      knownPaid dep la c kn r reserve ds pairs p n + remainingPaid dep la c kn r reserve ds p n := by
+      knownPaid dep la c kn r ds pairs p n + remainingPaid dep la c kn r ds p n := by
   rw [knownPaid,← min_add_add_right,← min_add_add_right]
   refine le_min (width_paid_layered dep la c hk p r hg hf n) ?_
   obtain ⟨hn,hc⟩ := width_mem dep la c hk p r n
@@ -981,12 +913,12 @@ theorem jointExcess_le (ω : U) (n : ℕ) :
 end Pool
 
 include hk in
-private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
+private theorem coveredPath_paid {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+    (hf : FitsAll tp ds) (pairs n : ℕ) :
     ENNReal.ofReal (coveredPath cfg tp r (ProbeBand.oneWay p dep.sender (dep.host r))
-      (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r reserve ds pairs p n := by
+      (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r ds pairs p n := by
   by_cases hr : dep.host r = dep.sender
   · rw [coveredPath, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
     exact (ENNReal.ofReal_zero.le).trans zero_le
@@ -1016,12 +948,12 @@ private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
 include hk in
 /-- The receiver timestamps bound the same error even if all sender
 deadlines are missed. Only excess over the paid path can remain. -/
-private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
+private theorem width_paid_receiver {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+    (hf : FitsAll tp ds) (pairs n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
-      knownPaid dep la c kn r reserve ds pairs p n + receiverExcess dep la c kn r p n := by
+      knownPaid dep la c kn r ds pairs p n + receiverExcess dep la c kn r p n := by
   have hw : width dep la c kn p r n ≤ ProbeBand.directedWidth dep la c kn p r n := min_le_right ..
   refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
     (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
@@ -1031,15 +963,15 @@ private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
     (ENNReal.ofReal_add_le ..)
 
 include hk in
-private theorem shared_paid {reserve : Fin R → ℝ} {ds : Fin R → List ℝ}
-    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs n : ℕ) :
+private theorem shared_paid {ds : Fin R → List ℝ}
+    (hf : ∀ j, FitsAll tp (ds j)) (pairs n : ℕ) :
     ∑ j, ENNReal.ofReal ((E * sharedWidth dep la c kn p j n)^2) ≤
-      (∑ j, knownPaid dep la c kn j (reserve j) (ds j) pairs p n) +
+      (∑ j, knownPaid dep la c kn j (ds j) pairs p n) +
         jointExcess dep la c kn p n := by
   let live := active dep la c kn p n
   let V := fun j => receiverEnergy dep la c kn j p n
   let P := fun j => pathCredit dep la c kn j p
-  have hP : ENNReal.ofReal (∑ j ∈ live, P j) ≤ ∑ j, knownPaid dep la c kn j (reserve j) (ds j) pairs p n := by
+  have hP : ENNReal.ofReal (∑ j ∈ live, P j) ≤ ∑ j, knownPaid dep la c kn j (ds j) pairs p n := by
     refine (ofReal_sum_le _ _).trans ((sum_le_sum fun j hj => ?_).trans
       (sum_le_univ_sum_of_nonneg (fun _ => zero_le)))
     refine coveredPath_paid dep la c hk p j (fun hr => le_of_not_gt fun h => ?_) (hf j) pairs n
@@ -1095,26 +1027,15 @@ private def admissionPrefix (start : ℕ) (ω : U) :=
   max (prefixEnd dep la c kn ω r) ((world ω).source.capture (start * dep.devBlockSize none))
 
 variable (kn) in
-private def admissionClock (start : ℕ) (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  if dep.host r = dep.sender then 0 else
-    badClock dep la c kn r δ ω n +
-      if (world ω).source.capture n ≤ admissionPrefix dep la c kn r start ω then 1 else 0
+private def admissionStartup (start : ℕ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if (world ω).source.capture n ≤ admissionPrefix dep la c kn r start ω then 1 else 0
 
-include hk in
-private theorem admissionClock_rate (start : ℕ) {δ : ℝ} (hd : 0 ≤ δ) (pairs : ℕ) :
-    Charge dep (admissionClock dep la c kn r start δ)
-      (if (cfg).host r = (cfg).sender then 0 else clockRisk tp δ Real.pi pairs) := by
-  change Charge dep _ (if dep.host r = dep.sender then 0 else _)
-  unfold admissionClock
-  by_cases hr : dep.host r = dep.sender
-  · simp only [hr,↓reduceIte]
-    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+variable (kn) in
+private theorem admissionStartup_rate (start : ℕ) :
+    Charge dep (admissionStartup dep la c kn r start) 0 := by
   have hw := unifiedWorld_measurableWorld dep
-  have hm : Measurable (admissionPrefix dep la c kn r start) :=
-    ((hw.handed 0).add_const _).max (hw.capture _)
-  simp only [hr,↓reduceIte]
-  simpa only [add_zero] using
-    (badClock_rate dep la c hk r hr hd pairs).add (prefix_free dep hm)
+  exact prefix_free dep (stop := admissionPrefix dep la c kn r start)
+    (((hw.handed 0).add_const _).max (hw.capture _))
 
 variable (kn) in
 /-- Duration-weighted share of frames with a failed exchange at every
@@ -1124,42 +1045,40 @@ def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
 
 include hk in
 private theorem admission_paid [Fintype H] (start : ℕ) {δ : ℝ} (hf : Fits tp δ) (n : ℕ) :
-    admissionFault dep la c kn r start δ p n ≤ admissionClock dep la c kn r start δ p n +
+    admissionFault dep la c kn r start δ p n ≤ admissionStartup dep la c kn r start p n +
       admissionOutage dep la c kn r δ p n := by
   unfold admissionFault
   split
   · next h =>
     obtain ⟨hr,h⟩ := h
-    rw [admissionClock,ite_eq_right hr]
+    unfold admissionStartup
     split
-    · exact le_add_right (le_add_left le_rfl)
+    · exact le_add_right le_rfl
     next he =>
       have ht := lt_of_not_ge he
       have hlate := (le_max_left ..).trans_lt ht
       have hstart := (le_max_right ..).trans_lt ht
       have hs := h.resolve_left fun h₁ => hstart.not_ge
         ((W).source.capture_strictMono.monotone h₁.le)
-      by_cases hc : ProbeClockSafe dep p (dep.host r) (replyLag tp δ)
-      · have ho := outage_of_slow dep la c hk p r hr hf hc hlate hs
-        rw [admissionOutage,ite_eq_left ⟨hr,ho⟩]
-        exact le_add_left le_rfl
-      have hm : p ∈ unsafeSet dep la c kn r δ := subset_toMeasurable μ _ hc
-      rw [badClock,Set.indicator_of_mem hm]
-      exact le_add_right (le_add_right le_rfl)
+      have ho := outage_of_slow dep la c hk p r hr hf hlate hs
+      rw [admissionOutage,ite_eq_left ⟨hr,ho⟩]
+      exact le_add_left le_rfl
   exact zero_le
 
 include hk in
-/-- Charge a clock failure once per remote regardless of the number of
-cells. The startup prefix vanishes even for unbounded initial delays. -/
+/-- The startup prefix vanishes even for unbounded initial delays.
+An eligible exchange clears the signed RTT test on every trajectory. -/
 theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) {δ : Fin R → ℝ}
-    (hf : ∀ j, Fits tp (δ j)) (pairs : ℕ) :
+    (hf : ∀ j, Fits tp (δ j)) :
     frameRate dep (fun j => admissionFault dep la c kn j start (δ j)) ≤
-      ENNReal.ofReal (admissionRisk cfg tp δ Real.pi pairs) +
       frameRate dep (fun j => admissionOutage dep la c kn j (δ j)) := by
-  have hb := Charge.mean hR (fun j => admissionClock_rate dep la c hk j start (hf j).nonneg pairs)
-  refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
+  have hb := Charge.mean hR (fun j => admissionStartup_rate dep la c kn j start)
+  refine (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
     ∑ j, admissionOutage dep la c kn j (δ j) ω n)
-    (y := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, admissionFault dep la c kn j start (δ j) ω n) hb ?_
+    (y := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, admissionFault dep la c kn j start (δ j) ω n) hb ?_).trans_eq ?_
+  swap
+  · rw [mean_zero,ENNReal.ofReal_zero,zero_add]
+    rfl
   intro ω n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
@@ -1179,12 +1098,12 @@ theorem cappedTotal_le (g : Fin R → U → ℕ → ℝ≥0∞) :
 variable (kn) in
 /-- Duration-weighted excess for packet failures. Repeated failures
 in one cell never incur multiple payments at the same deadline. -/
-def remainingRate (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) : ℝ≥0∞ :=
-  frameRate dep fun j => remainingPaid dep la c kn j (reserve j) (ds j)
+def remainingRate (ds : Fin R → List ℝ) : ℝ≥0∞ :=
+  frameRate dep fun j => remainingPaid dep la c kn j (ds j)
 
 variable (kn) in
-def cappedPaid (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  min (remainingPaid dep la c kn r (reserve r) (ds r) ω n) (receiverExcess dep la c kn r ω n)
+def cappedPaid (ds : Fin R → List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  min (remainingPaid dep la c kn r (ds r) ω n) (receiverExcess dep la c kn r ω n)
 
 omit pop support in
 private theorem all_paid (ds : List ℝ) (mark : ℝ → ℝ≥0∞) (h : ∀ d, mark d ≤ 1) :
@@ -1200,8 +1119,8 @@ private theorem all_paid (ds : List ℝ) (mark : ℝ → ℝ≥0∞) (h : ∀ d,
     exact ⟨add_nonneg hd ih.1,add_le_add (mul_le_of_le_one_right zero_le (h d)) ih.2⟩
 
 variable (kn) in
-theorem remainingRate_le (hR : 0 < R) (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) :
-    remainingRate dep la c kn reserve ds ≤
+theorem remainingRate_le (hR : 0 < R) (ds : Fin R → List ℝ) :
+    remainingRate dep la c kn ds ≤
       ENNReal.ofReal (speakerMean fun j => charges cfg tp j (fun _ => 1) (ds j)) := by
   have hd (j) := (all_paid dep la c (kn := kn) j (ds j) (fun _ => 1) (fun _ => le_rfl)).1
   have h := Charge.mean hR (fun j => Charge.const (dep := dep) (hd j))
@@ -1210,7 +1129,7 @@ theorem remainingRate_le (hR : 0 < R) (reserve : Fin R → ℝ) (ds : Fin R → 
   refine lintegral_mono fun ω => (world ω).accruedFrames_mono (fun n => ?_) T
   refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
   refine (all_paid dep la c (kn := kn) j (ds j)
-    (fun d => remainingFailure dep la c kn j (reserve j) d ω n) ?_).2
+    (fun d => remainingFailure dep la c kn j d ω n) ?_).2
   intro d
   unfold remainingFailure
   split_ifs <;> first | exact le_rfl | exact zero_le
@@ -1218,30 +1137,30 @@ theorem remainingRate_le (hR : 0 < R) (reserve : Fin R → ℝ) (ds : Fin R → 
 variable (kn) in
 /-- Only the final packet term is unresolved. The receiver still uses
 the same observed exchanges regardless of the proof deadlines. -/
-def deadlineMoment (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (pairs : ℕ) : ℝ :=
-  (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-    (remainingRate dep la c kn reserve ds).toReal
+def deadlineMoment (ds : Fin R → List ℝ) (pairs : ℕ) : ℝ :=
+  (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
+    (remainingRate dep la c kn ds).toReal
 
 variable (kn) in
-theorem capped_le (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) :
-    totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds)) ≤
-      remainingRate dep la c kn reserve ds :=
+theorem capped_le (ds : Fin R → List ℝ) :
+    totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j ds)) ≤
+      remainingRate dep la c kn ds :=
   (cappedTotal_le dep la c kn _).trans (frameRate_mono dep fun _ _ _ => min_le_left ..)
 
 include hk in
-theorem moment_le_capped [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
-    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs : ℕ) :
+theorem moment_le_capped [Fintype H] (hR : 0 < R)
+    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (ds j)) (pairs : ℕ) :
     (moment dep la c kn).toReal ≤
-      (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-      (totalRate dep (cappedTotal dep la c kn fun j => cappedPaid dep la c kn j reserve ds)).toReal := by
+      (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
+      (totalRate dep (cappedTotal dep la c kn fun j => cappedPaid dep la c kn j ds)).toReal := by
   have hb := Charge.mean hR (fun j => known_rate dep la c hk j (hf j) pairs)
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-    ((capped_le dep la c kn reserve ds).trans (remainingRate_le dep la c kn hR reserve ds))
+    ((capped_le dep la c kn ds).trans (remainingRate_le dep la c kn hR ds))
   have h : moment dep la c kn ≤ ENNReal.ofReal
-      (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-      totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds)) := by
+      (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
+      totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j ds)) := by
     refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds) ω n)
+      cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j ds) ω n)
       (y := fun ω n => ENNReal.ofReal (risk dep la c kn ω n ^ 2)) hb ?_
     intro ω n
     have hr : 0 < (R : ℝ) := by exact_mod_cast hR
@@ -1271,12 +1190,12 @@ include hk in
 /-- The full-prior clock term in the playback bound, using the first
 successful deadline in each frame window. The inequalities hold for
 any finite list, including an empty list or a local speaker. -/
-theorem moment_le_deadlines [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
-    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs : ℕ) :
-    (moment dep la c kn).toReal ≤ deadlineMoment dep la c kn reserve ds pairs := by
+theorem moment_le_deadlines [Fintype H] (hR : 0 < R)
+    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (ds j)) (pairs : ℕ) :
+    (moment dep la c kn).toReal ≤ deadlineMoment dep la c kn ds pairs := by
   exact (moment_le_capped dep la c hk hR hf pairs).trans (add_le_add le_rfl
     (ENNReal.toReal_mono (ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-      (remainingRate_le dep la c (kn := kn) hR reserve ds)) (capped_le dep la c kn reserve ds)))
+      (remainingRate_le dep la c (kn := kn) hR ds)) (capped_le dep la c kn ds)))
 
 end Deadlines
 

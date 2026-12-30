@@ -611,6 +611,13 @@ def HalfSyncWin.empty : HalfSyncWin K :=
 def PeerSyncState.empty : PeerSyncState K :=
   ⟨HalfSyncWin.empty, HalfSyncWin.empty, HalfSyncWin.empty⟩
 
+/-- A faster peer can overstate its time spent waiting before a reply.
+Charge at most the worst relative clock drift over that measured wait.
+The two one-way observations stay signed. Only the published RTT is
+floored, after taking the window minimum. -/
+@[inline] def minPongRtt (replyLag : K) : K :=
+  sMul (sSub s1 (sExp (sAdd maxClockLogRateK maxClockLogRateK))) replyLag
+
 /-- Update the two-completed-half-window one-way-minimum state with one valid 4-timestamp pong
 exchange `(t1, t2, t3, t4)` and compute the continuous `(offNow, slope, now, minRtt)` estimate.
 Using completed half-windows `(prev2, prev1)` eliminates 1-probe rotation noise while bounding
@@ -625,7 +632,7 @@ def updatePeerSync (kn : TightKnobs K) (slopeCap now t1 t2 t3 t4 : K)
   if AlgScalar.lt replyLag s0 || AlgScalar.lt kn.maxReplyLag replyLag
       || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
       || AlgScalar.lt (sMul (sQ 1 4) kn.syncWin) (sSub now t1)
-      || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt then
+      || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt then
     (ps, none)
   else
     let halfDur := sMul (sQ 1 2) kn.syncWin

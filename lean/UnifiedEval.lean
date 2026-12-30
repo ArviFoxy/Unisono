@@ -5492,6 +5492,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       !ProbeGrid.admits source {admission with fenceAge := 1} 1 proof &&
       !ProbeGrid.admits source {admission with knobs := {admission.knobs with rttFloor := 12}} 1 proof)
     "clock coverage needs a committed schedule, every probe cell, sufficient lifetime and an affordable RTT floor"
+  -- The same half-second reply can appear to outrun the sender.
+  -- Keep the directional readings intact and floor the published RTT.
+  let observe (stamp : Float) := updatePeerSync admission.knobs admission.syncSlopeCap
+    stamp 0 0.00005 0.50005 stamp PeerSyncState.empty
+  let signed := observe 0.4999
+  check (signed.1.cur.minRtt < 0 && close signed.1.cur.minRtt (-0.0001) &&
+      signed.2.any (fun e => e.minRtt == admission.knobs.rttFloor && close e.off 0.0001) &&
+      (observe 0.499).2.isNone && (observe 0.501).2.isSome &&
+      (updatePeerSync admission.knobs admission.syncSlopeCap
+        0.4999 0 0.50005 0.00005 0.4999 PeerSyncState.empty).2.isNone)
+    "accept clock drift within its physical range and reject impossible or reversed replies"
   let wait := {probe with tick := 0.25}
   let fast := Float.exp maxClockLogRateK
   let rtt := ProbeGrid.roundTrip wait 1
@@ -5528,7 +5539,7 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (intercept [2,1]) (max (Float.sqrt middle) fallback) &&
       ProbeGrid.directionalEnergy {cfg with host := fun _ => cfg.sender} wait 0 pi 6 steps == 0)
     "the grid must cover the cap beyond its last deadline, including after repeated or decreasing cutoffs"
-  let reservePrice := ProbeGrid.knownEnergy cfg wait 0 pi 1 6 [2]
+  let known := ProbeGrid.knownEnergy cfg wait 0 pi 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
   let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
   let threshold := baseRttCeiling wait.syncBudget wait.knobs.maxReplyLag
@@ -5544,12 +5555,9 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       0 < saved && ProbeGrid.propagationSaving {cfg with host := fun _ => cfg.sender}
         wait 0 pi 6 [2] == 0)
     "count disjoint RTT layers through the cap, with no refund on a local clock"
-  check (close (reservePrice + saved + excluded) (middle + (cap-middle) *
-      (ProbeGrid.clockRisk wait 1 pi 6 + forcedMuteProbUpper pi 2 6)) &&
-      reservePrice < ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2] &&
-      close (ProbeGrid.knownEnergy cfg wait 0 pi 3 6 [2])
-        (ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2]))
-    "only the clock guard uses the shorter reserve, which cannot extend the deadline"
+  check (close (known + saved + excluded)
+      (middle + (cap-middle) * forcedMuteProbUpper pi 2 6))
+    "a single deadline pays the propagation tail with both clock credits"
   let test := {wait with tick := 1/16}
   let limit := Float.log 1024
   let mass := ProbeGrid.noiseRisk cfg test 0 test.tick limit
@@ -9562,13 +9570,11 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let normal := speakerMean fun r => ProbeGrid.initialEnergy cfg p r ds
   let sum := fun f => speakerMean fun r => ProbeGrid.charges cfg p r f ds
   let propagation := sum (fun d => forcedMuteProbUpper pi d pairs)
-  let fullClock := sum (fun d => ProbeGrid.clockRisk p d pi pairs)
-  let clock := sum (fun d => ProbeGrid.clockRisk p (min d cfg.blockDur) pi pairs)
-  let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi cfg.blockDur pairs ds
+  let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi pairs ds
   let path r := ProbeGrid.pathEnergy cfg p r pi pairs ds
   let directional r := ProbeGrid.directionalEnergy cfg p r pi pairs ds
-  let layered := speakerMean path + clock
-  let affine := speakerMean directional + clock
+  let layered := speakerMean path
+  let affine := speakerMean directional
   let intercept := Float.sqrt (speakerMean fun r => (ProbeGrid.gridIntercept cfg p r pairs ds)^2)
   let rounding := ProbeGrid.gridRounding p pi pairs
   let asymmetry := Float.sqrt (staticOffsetSqUpper pi (ProbeGrid.exclusionThreshold p) pairs)
@@ -9580,12 +9586,11 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
-  unless [normal,propagation,clock,fullClock,known,saved,excluded,cap,total,charge,layered,
+  unless [normal,propagation,known,saved,excluded,cap,total,charge,layered,
       affine,intercept,rounding,asymmetry].all (fun x => x.isFinite && 0 ≤ x) &&
-      (clock ≤ fullClock || agrees clock fullClock) &&
       agrees (normal + total) cap && saved + excluded ≤ normal + propagation &&
-      agrees (normal + propagation + clock) (layered + saved + excluded) &&
-      agrees known (speakerMean (fun r => min (path r) (directional r)) + clock) do
+      agrees (normal + propagation) (layered + saved + excluded) &&
+      agrees known (speakerMean (fun r => min (path r) (directional r))) do
     throw (IO.userError "Invalid probe deadline accounting")
   let clipped := ProbeGrid.squareLayers pi (p.syncBudget + p.syncBudget) pairs 0 ds
   let beforeGate := c.sync * ProbeBand.sync base (layered + excluded)
@@ -9603,10 +9608,9 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
     s!"sync reduction /s at zero remaining energy {fmtF (beforeGrid-charge) 6}")
   IO.println (s!"{label} probe deadlines {ds.length} ms {fmtF (1000*(ds.headD 0)) 6} " ++
     s!"to {fmtF (1000*(ds.getLast?.getD 0)) 6} energy ms² first {fmtF (1e6*normal) 6} " ++
-    s!"propagation {fmtF (1e6*propagation) 6} clock {fmtF (1e6*fullClock) 6} " ++
-    s!"with one-block fallback {fmtF (1e6*clock) 6} known {fmtF (1e6*known) 6} " ++
+    s!"propagation {fmtF (1e6*propagation) 6} known {fmtF (1e6*known) 6} " ++
     s!"sync cost {fmtF charge 6} margin {fmtF (left-charge) 6} " ++
-    s!"packet room ms² {room} (zero remaining requests and packet excess including fallback, both rates open)")
+    s!"packet room ms² {room} (zero remaining requests and packet excess, both rates open)")
   if let some last := ds.getLast? then
     -- One tail event per timer stream per history window, then tighten
     -- the threshold where few disjoint attempts fit. Analysis only.
@@ -9642,20 +9646,17 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
     IO.println s!"{label} one-block probe budget outside timer or reply limits"
     return
   let pi := Float.acos (-1)
-  let risk := ProbeGrid.clockRisk p delay pi pairs
   let price := ProbeGrid.exchangePrice p delay
   let normal := speakerMean fun r => ProbeGrid.energy cfg p r price
-  let clock := ProbeGrid.clockCharge cfg p (fun _ => delay) pi pairs
   let extra := speakerMean fun r => ProbeGrid.premium cfg p r delay
   let base := ProbeGrid.base cfg p
-  let residual := if left ≤ c.sync * ProbeBand.sync base (normal + clock) then "none"
-    else if c.sync * ProbeBand.sync base (normal + clock + extra) < left then "any"
-    else s!"< {fmtF (100*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - normal - clock)/extra) 6}%"
-  unless [delay,lag,rtt,risk,price,normal,clock,extra].all (fun x => x.isFinite && 0 ≤ x) &&
-      risk ≤ 1 && clock ≤ extra do
+  let residual := if left ≤ c.sync * ProbeBand.sync base normal then "none"
+    else if c.sync * ProbeBand.sync base (normal + extra) < left then "any"
+    else s!"< {fmtF (100*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - normal)/extra) 6}%"
+  unless [delay,lag,rtt,price,normal,extra].all (fun x => x.isFinite && 0 ≤ x) do
     throw (IO.userError s!"Invalid probe exchange budget for {label}")
   if withTransit then
-    let roomAtZero := left - c.sync * ProbeBand.sync base (normal + clock)
+    let roomAtZero := left - c.sync * ProbeBand.sync base normal
     unless roomAtZero.isFinite do throw (IO.userError "Invalid residual budget")
     IO.println (s!"{label} after rises with probes /s remaining budget at zero packet premium " ++
       s!"{fmtF roomAtZero 6}, packet share {residual} at zero remaining cost " ++
@@ -9667,8 +9668,8 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
     return
   IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable cell ms {fmtF (1000*room) 6} " ++
     s!"reply lag ms {fmtF (1000*lag) 6} measured RTT ms {fmtF (1000*rtt) 6} " ++
-    s!"clock risk {fmtTail risk 10} ordinary ms² {fmtF (1e6*normal) 6} " ++
-    s!"clock ms² {fmtF (1e6*clock) 6} packet premium ms² {fmtF (1e6*extra) 6} " ++
+    s!"ordinary ms² {fmtF (1e6*normal) 6} " ++
+    s!"packet premium ms² {fmtF (1e6*extra) 6} " ++
     s!"packet share {residual} at the slow clock issue rate (packet and service rates open)")
 
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
@@ -10864,19 +10865,17 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     for d in ([cfg.blockDur] ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then
-        let risk := ProbeGrid.admissionRisk cfg params (fun _ => d) pi pairs
-        let room := available / fast - risk
-        let remaining := margin - missed*fast*risk
+        let room := (gross-price-erased) / fast
         let outageCost := missed * fast
-        unless risk.isFinite && 0 ≤ risk && risk ≤ 1 && room.isFinite &&
-            remaining.isFinite && outageCost.isFinite do
+        let lower := minPongRtt (ProbeGrid.replyLag params d)
+        unless lower.isFinite && lower ≤ 0 && room.isFinite && outageCost.isFinite do
           throw (IO.userError "Invalid probe coverage allowance")
         IO.println (s!"{label} request probes delay ms {fmtF (1000*d) 6} price ms {fmtF (1000*exchange) 6} " ++
-          s!"first block {start} clock risk {fmtTail risk 10} frames/s {fmtF (fast*risk) 6} " ++
-          s!"fresh cached slots/s before outages {fmtF (max 0 (available-fast*risk)) 6} " ++
+          s!"first block {start} signed RTT lower bound ms {fmtF (1000*lower) 6} " ++
+          s!"fresh cached slots/s before outages {fmtF available 6} " ++
           s!"outage share for positive rate < {fmtF (100*room) 6}%")
         IO.println (s!"{label} request savings test at {fmtF (1000*d) 6} ms, cost/s " ++
-          s!"fresh idle and clock shortfall + {fmtF outageCost 6} * outage share < {fmtF remaining 6} " ++
+          s!"fresh idle and clock shortfall + {fmtF outageCost 6} * outage share < {fmtF margin 6} " ++
           "(both prior terms open)")
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"

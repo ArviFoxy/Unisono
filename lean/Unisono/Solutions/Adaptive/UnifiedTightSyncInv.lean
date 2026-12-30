@@ -989,7 +989,7 @@ private theorem tightSyncInv_step_arrival (dep : Deployment H R) (lookahead : �
                 * PathSample.baseRtt (extractHyper p.1) dep.sender m0.origin ≤ a₂ := by rwa [← hs]
             have h3r_s : s₃ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) m0.origin dep.sender
                 * PathSample.baseRtt (extractHyper p.1) m0.origin dep.sender ≤ m0.reached := by rwa [← hs]
-            have hupd := updatePeerSync_good dep p (knobs := knobs) tp.syncSlopeCap
+            have hupd := updatePeerSync_good dep p (knobs := knobs) hk.rttFloor_pos.le tp.syncSlopeCap
               (tightParams_syncSlopeCap_nonneg dep lookahead c hk) m0.origin (tNow := t_ev) h12_s h3r_s
               hr1_s hr2 hr3 rfl rfl
               (ih.peerSync_good m0.origin).1 (ih.peerSync_good m0.origin).2.1

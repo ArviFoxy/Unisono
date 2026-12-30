@@ -335,13 +335,14 @@ With `--prior FILE`, add `--static-runs N` to compare the bound with
 `N` propagation draws, with or without playback. These draws also
 estimate the outage contribution to the comparison at the same network
 scores. A receiver overrun and an outage can affect the same sample.
-The report gives these two costs separately. It also gives
+The report gives these two costs separately. It lists
 [interface delay](docs/theorems.md#interface-delay-at-the-propagation-gate)
-in microseconds and its second moment in squared milliseconds. It also
-compares the [clock guard](docs/theorems.md#clock-drift-during-a-reply)
-bound with the fraction of draws where the oscillator envelope can
-exceed propagation during the allowed reply interval. Over a fixed window
-of that duration it [bounds beacon buffering](docs/theorems.md#beacon-buffering-and-jitter)
+in microseconds and its second moment in squared milliseconds. The
+[clock drift diagnostic](docs/theorems.md#clock-drift-during-a-reply)
+compares the probability bound with the fraction of draws where the
+drift envelope exceeds base propagation during the allowed reply interval.
+Over a fixed window of that duration it
+[bounds beacon buffering](docs/theorems.md#beacon-buffering-and-jitter)
 on each admitted forward link, including redraws within the window.
 
 Use `--static-tilt N` to sample either tail of the global network score.
@@ -654,11 +655,12 @@ repair or a standalone update can also keep the clock fresh.
 `byProbes` counts selected slots where the local clock or the probe
 history of the current original suffices to prove freshness. This test
 can miss an older header that still works. The `request probes` lines
-show the slot rate left after accounting for clock drift, before
-subtracting failed probe exchanges. The `request savings test` shows
-how much those failures and the remaining timing and playback errors
-can cost together while still beating silence. Both costs need bounds
-under the full prior.
+give the lower cutoff for the measured round trip at the longest peer
+wait allowed by each deadline. They also show the slot rate before
+deducting failed exchanges. The `request savings test` shows how much
+those failures and the remaining timing and playback errors can cost
+together while still beating silence. Both costs need bounds under
+the full prior.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
@@ -1181,7 +1183,12 @@ The other speaker's missed samples still count in full.
   Check `OutputGaps` alongside them since a silent room has no pairs.
 
 The [delivery bound](docs/theorems.md#from-packet-delivery-to-clock-error)
-separates clock drift during a reply from lost and late packets.
+uses a signed round-trip reading. A fast peer can report a wait
+slightly longer than the sender's elapsed time. Lean proves that the
+research estimator accepts every such reading consistent with the
+clock bounds when the other checks pass. It applies a floor only to
+the published round trip. The current Rust estimator still rejects
+negative readings.
 The `probe delivery sum` row uses one capture block as an example budget
 for the two deliveries. Its packet share is the fraction of the extra
 clock allowance that the comparison can afford at the stated issue rate.
@@ -1213,9 +1220,9 @@ the first bound and cannot be taken again.
 
 The `probe deadlines` row prices a sequence of longer waits. A reply
 that misses the first deadline can still meet the next one. The
-known cost combines the selected path bound with the clock checks.
-If the clock check fails for a long wait, the example uses a shorter
-exchange of at most one block. Failure of that exchange stays in the packet term.
+known cost uses the smaller of the two path bounds for each speaker.
+If the base round trip fits a deadline, the cost of failed exchanges
+at that deadline stays in the packet term.
 The reported margin sets this term and the remaining receiver costs
 to zero. A positive margin shows how much room the proof has left.
 Actual savings still require bounds on both costs. These deadlines

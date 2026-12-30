@@ -776,14 +776,14 @@ variable (kn) in
 /-- Price timing from actual packet failures. In the comparison against
 silence the other open rate is the receiver's gross service credit. -/
 def deliveryAllowance (pairs : ℕ) (pauses δ : Fin R → ℝ) : ℝ≥0∞ :=
-  clockAllowance dep la c kn pairs pauses (ProbeGrid.deliveryMoment dep la c kn δ pairs)
+  clockAllowance dep la c kn pairs pauses (ProbeGrid.deliveryMoment dep la c kn δ)
 
 variable {δ : Fin R → ℝ}
 
 include hk in
 theorem probeAllowance_le_delivery (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :
     probeAllowance dep la c kn pairs a ≤ deliveryAllowance dep la c kn pairs a δ :=
-  probeAllowance_le_clock dep la c pairs (ProbeGrid.moment_le_delivery dep la c hk hR hf pairs)
+  probeAllowance_le_clock dep la c pairs (ProbeGrid.moment_le_delivery dep la c hk hR hf)
 
 include hp in
 theorem controller_add_delivery_le (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :

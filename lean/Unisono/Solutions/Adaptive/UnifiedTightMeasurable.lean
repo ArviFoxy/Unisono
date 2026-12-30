@@ -919,11 +919,12 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
   have hfwd : Measurable fwd := h2.sub h1
   have hbwd : Measurable bwd := h4.sub h3
   have hrtt : Measurable rtt := hfwd.add hbwd
+  have hmin : Measurable fun x => minPongRtt (rep x) := measurable_const.mul hrep
   have hbad : Measurable fun x =>
       AlgScalar.lt (rep x) s0 || AlgScalar.lt kn.maxReplyLag (rep x)
         || AlgScalar.lt (t4 x) (t1 x) || AlgScalar.lt (now x) (t4 x)
         || AlgScalar.lt (sMul (sQ 1 4) kn.syncWin) (sSub (now x) (t1 x))
-        || AlgScalar.lt (rtt x) s0 || AlgScalar.lt (sMul (sQ 2 1) kn.maxLat) (rtt x) :=
+        || AlgScalar.lt (rtt x) (minPongRtt (rep x)) || AlgScalar.lt (sMul (sQ 2 1) kn.maxLat) (rtt x) :=
     measurable_bool_or
       (measurable_bool_or
         (measurable_bool_or
@@ -934,7 +935,7 @@ private theorem measurable_updatePeerSync (kn : TightKnobs ℝ) (slopeCap : ℝ)
               (measurable_sLt h4 h1))
             (measurable_sLt hn h4))
           (measurable_sLt measurable_const (hn.sub h1)))
-        (measurable_sLt hrtt measurable_const))
+        (measurable_sLt hrtt hmin))
       (measurable_sLt measurable_const hrtt)
   refine measurable_cond' hbad (hps.prodMk measurable_const) ?_
   have hprev2 : Measurable fun x => (ps x).prev2 :=

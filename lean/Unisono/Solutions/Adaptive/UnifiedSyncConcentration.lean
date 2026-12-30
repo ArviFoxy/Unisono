@@ -1777,7 +1777,7 @@ def GoodHalfWin [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R
     (peer : H) (hw : HalfSyncWin ℝ) : Prop :=
   hw.hasObs = true →
     hw.minF + hw.minB ≤ hw.minRtt
-    ∧ 0 ≤ hw.minRtt ∧ hw.minRtt ≤ probeRttLimit knobs
+    ∧ hw.minRtt ≤ probeRttLimit knobs
     ∧ (∃ s₁ a₂ : Time,
         s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
             * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₂
@@ -1824,7 +1824,7 @@ theorem goodHalfWin_off_err_le [pop : WorldPrior ℝ] [TimingSupport pop] (dep :
   intro rs rh
   let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
   let bRtt := PathSample.baseRtt (extractHyper p.1) dep.sender peer
-  obtain ⟨_, _, _, ⟨s₁, a₂, h12, ht1, hminF⟩, ⟨s₃, a₄, h34, ht4, hminB⟩⟩ := hg hobs
+  obtain ⟨_, _, ⟨s₁, a₂, h12, ht1, hminF⟩, ⟨s₃, a₄, h34, ht4, hminB⟩⟩ := hg hobs
   refine ⟨s₁, a₄, ht1, ht4, ?_⟩
   set DF := rh a₂ - rh s₁
   set DB := rh a₄ - rh s₃
@@ -1988,7 +1988,7 @@ theorem edgeOff_le_of_active_sumFB [pop : WorldPrior ℝ] [TimingSupport pop] (d
         ≤ (act.minF + act.minB) / 2 - propagationCredit dep p peer
           + (3 / 2) * hostPairClockRate dep p peer * knobs.syncWin
           + (3 / 2) * slopeCap * knobs.syncWin := by
-  obtain ⟨hsum, _, _, _, _⟩ := hga haobs
+  have hsum := (hga haobs).1
   obtain ⟨s1', a4', hs1', ha4', hF, hB⟩ := goodHalfWin_off_err_le dep p knobs peer hga haobs
   refine ⟨hsum.trans (le_max_right _ _), ?_⟩
   set rs := ((unifiedWorld dep p).clock dep.sender).read
@@ -2026,7 +2026,7 @@ theorem edgeOff_le_of_active_sumFB [pop : WorldPrior ℝ] [TimingSupport pop] (d
   · linarith only [hF, (abs_le.mp hf).2, (abs_le.mp hsl_mul).1]
 
 private theorem goodEdgeEst_of_triple [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
-    (knobs : TightKnobs ℝ) (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
+    (knobs : TightKnobs ℝ) (hfloor : 0 ≤ knobs.rttFloor) (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
     {now : ℝ} {tNow : Time}
     (hnow : ((unifiedWorld dep p).clock dep.sender).read tNow = now)
     (p2 p1 c1 freshW : HalfSyncWin ℝ)
@@ -2115,15 +2115,15 @@ private theorem goodEdgeEst_of_triple [pop : WorldPrior ℝ] [TimingSupport pop]
   rw [hoff_eq, hmax_eq]
   obtain ⟨hsum, hoff⟩ := edgeOff_le_of_active_sumFB dep p knobs slopeCap hcap peer hnow
     active slope hga haobs hf1 hf2 hb1 hb2 hsl
-  obtain ⟨_, hr0, hrmax, _, _⟩ := hga haobs
-  refine ⟨hsl, hr0.trans (le_max_right _ _), max_le_max le_rfl hrmax, tNow, hnow, ?_⟩
+  have hrmax := (hga haobs).2.1
+  refine ⟨hsl, hfloor.trans (le_max_left _ _), max_le_max le_rfl hrmax, tNow, hnow, ?_⟩
   dsimp only
   linarith only [hsum, hoff]
 
 /-- Helper: `updatePeerSync` preserves `GoodHalfWin` and emits a `GoodEdgeEst` whenever given a
 causally valid 4-timestamp pong exchange `(s₁ < a₂, s₃ < a₄, a₄ ≤ t_now)`. -/
 theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
-    {knobs : TightKnobs ℝ} (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
+    {knobs : TightKnobs ℝ} (hfloor : 0 ≤ knobs.rttFloor) (slopeCap : ℝ) (hcap : 0 ≤ slopeCap) (peer : H)
     {now t1 t2 t3 t4 : ℝ} {s₁ a₂ s₃ a₄ tNow : Time}
     (h12 : s₁ + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender peer
         * PathSample.baseRtt (extractHyper p.1) dep.sender peer ≤ a₂)
@@ -2156,16 +2156,16 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
   by_cases hbad : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
       || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
       || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-      || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = true
+      || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = true
   · simp only [hbad, ↓reduceIte]
     exact ⟨hp2, hp1, hc, fun _ h => by cases h⟩
   · have hbf : (AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
         || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
         || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-        || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt) = false := Bool.eq_false_iff.mpr hbad
+        || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt) = false := Bool.eq_false_iff.mpr hbad
     simp only [hbf, Bool.false_eq_true, ↓reduceIte]
     simp only [Bool.or_eq_false_iff] at hbf
-    obtain ⟨⟨⟨⟨⟨⟨hl0', _⟩, ht14'⟩, ht4now'⟩, hnow_t1'⟩, hrtt0'⟩, hrttMax'⟩ := hbf
+    obtain ⟨⟨⟨⟨⟨⟨hl0', _⟩, ht14'⟩, ht4now'⟩, hnow_t1'⟩, _⟩, hrttMax'⟩ := hbf
     have ht14 : t1 ≤ t4 := not_lt.mp fun h => by
       have : AlgScalar.lt t4 t1 = true := decide_eq_true h; rw [this] at ht14'; cases ht14'
     have ht4now : t4 ≤ now := not_lt.mp fun h => by
@@ -2175,9 +2175,6 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
         have : AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1) = true := decide_eq_true h
         rw [this] at hnow_t1'; cases hnow_t1'
       norm_num at h1; linarith
-    have hrtt0 : 0 ≤ rtt := not_lt.mp fun h => by
-      have : AlgScalar.lt rtt (s0 : ℝ) = true := decide_eq_true h
-      rw [this] at hrtt0'; cases hrtt0'
     have hrttMax : rtt ≤ 2 * knobs.maxLat := by
       have h1 : rtt ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) * knobs.maxLat := not_lt.mp fun h => by
         have : AlgScalar.lt maxRtt rtt = true := decide_eq_true h
@@ -2189,7 +2186,7 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
       { hasObs := true, winStart := now, minF := fwd, tMinF := t1,
         minB := bwd, tMinB := t4, minRtt := rtt }
     have hfresh_good : GoodHalfWin dep p knobs peer freshW := fun _ =>
-      ⟨hrtt_eq.symm.le, hrtt0, hrttLimit,
+      ⟨hrtt_eq.symm.le, hrttLimit,
         ⟨s₁, a₂, h12, ht1, by dsimp only [freshW]; rw [hfwd_eq, ht2, ht1]⟩,
         ⟨s₃, a₄, h34, ht4, by dsimp only [freshW]; rw [hbwd_eq, ht4, ht3]⟩⟩
     have hff1 : freshW.tMinF ≤ now := ht14.trans ht4now
@@ -2203,7 +2200,7 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
     · simp only [hrot, ↓reduceIte]
       refine ⟨hp1, hc, hfresh_good, fun e he => ?_⟩
       injection he with heq; subst heq
-      exact ⟨goodEdgeEst_of_triple dep p knobs slopeCap hcap peer hnow ps.prev1 ps.cur freshW freshW
+      exact ⟨goodEdgeEst_of_triple dep p knobs hfloor slopeCap hcap peer hnow ps.prev1 ps.cur freshW freshW
         hc hfresh_good hfresh_good rfl hff1 hff2 hfb1 hfb2, rfl⟩
     · have hrf : (!ps.cur.hasObs
           || AlgScalar.le (sAdd ps.cur.winStart (sMul (sQ 1 2) knobs.syncWin)) now) = false :=
@@ -2218,7 +2215,7 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
       set c1 : HalfSyncWin ℝ :=
         { c with minF := fp.1, tMinF := fp.2, minB := bp.1, tMinB := bp.2, minRtt := nr }
       have hc1_good : GoodHalfWin dep p knobs peer c1 := fun _ => by
-        obtain ⟨hsum, hr0, hrM, hF, hB⟩ := hc hcur_obs
+        obtain ⟨hsum, hrM, hF, hB⟩ := hc hcur_obs
         have hnf_le : fp.1 ≤ c.minF ∧ fp.1 ≤ fwd := by
           dsimp only [fp]; split_ifs with h
           · exact ⟨(of_decide_eq_true h).le, le_rfl⟩
@@ -2229,9 +2226,8 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
           · exact ⟨le_rfl, not_lt.mp fun hlt => h (decide_eq_true hlt)⟩
         have hnr_eq : nr = min c.minRtt rtt := rfl
         dsimp only [c1]
-        refine ⟨?_, ?_, ?_, ?_, ?_⟩
+        refine ⟨?_, ?_, ?_, ?_⟩
         · rw [hnr_eq]; exact le_min (by linarith) (by linarith)
-        · rw [hnr_eq]; exact le_min hr0 hrtt0
         · rw [hnr_eq]; exact (min_le_right _ _).trans hrttLimit
         · dsimp only [fp]; split_ifs
           · exact ⟨s₁, a₂, h12, ht1, by rw [hfwd_eq, ht2, ht1]⟩
@@ -2241,7 +2237,7 @@ theorem updatePeerSync_good [pop : WorldPrior ℝ] [TimingSupport pop] (dep : De
           · exact hB
       refine ⟨hp2, hp1, hc1_good, fun e he => ?_⟩
       injection he with heq; subst heq
-      exact ⟨goodEdgeEst_of_triple dep p knobs slopeCap hcap peer hnow ps.prev2 ps.prev1 c1 freshW
+      exact ⟨goodEdgeEst_of_triple dep p knobs hfloor slopeCap hcap peer hnow ps.prev2 ps.prev1 c1 freshW
         hp1 hc1_good hfresh_good rfl hff1 hff2 hfb1 hfb2, rfl⟩
 
 end DeterministicSyncGateInv

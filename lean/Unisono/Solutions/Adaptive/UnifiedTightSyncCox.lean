@@ -504,46 +504,6 @@ theorem unified_clockDrift_gt_baseRtt_prob_le (dep : Deployment H R)
   unfold D
   ring
 
-/-- All intervals satisfying the peer-clock reply-lag check, including
-those selected after overwrites, satisfy the clock guard except on this
-one event. No union bound over timestamps or probes is needed. -/
-theorem unified_probeClock_failure_le (dep : Deployment H R)
-    {peer : H} (hpeer : peer ≠ dep.sender) {lag : ℝ} (hlag : 0 ≤ lag) (pairs : ℕ) :
-    unifiedMeasure {p : UnifiedSpace H R | ¬ ProbeClockSafe dep p peer lag}
-      ≤ ENNReal.ofReal (driftRttRisk Real.pi pairRateRms
-        (Real.exp maxClockLogRate * lag) pairs) := by
-  refine (measure_mono ?_).trans (unified_clockDrift_gt_baseRtt_prob_le dep hpeer
-    (mul_nonneg (Real.exp_pos _).le hlag) pairs)
-  intro p hp
-  by_contra hn
-  apply hp
-  intro t₁ t₂ ht hwin
-  let rs := ((unifiedWorld dep p).clock dep.sender).read
-  let rh := ((unifiedWorld dep p).clock peer).read
-  have hdt : t₂ - t₁ ≤ Real.exp maxClockLogRate * lag := by
-    have h := mul_le_mul_of_nonneg_left
-      ((unifiedWorld_clock_sub_bounds dep p peer ht).1.trans hwin) (Real.exp_pos maxClockLogRate).le
-    rwa [← mul_assoc, ← Real.exp_add, add_neg_cancel, Real.exp_zero, one_mul] at h
-  have hd := (unifiedWorld_clock_sub_bounds dep p dep.sender ht).2.trans
-    (mul_le_mul_of_nonneg_left hdt (Real.exp_pos _).le)
-  have hs : 0 ≤ rs t₂ - rs t₁ :=
-    sub_nonneg.mpr (((unifiedWorld dep p).clock dep.sender).strictMono.monotone ht)
-  have h := unifiedWorld_clockOffset_sub_abs_le_pair dep p peer t₁ t₂
-  change |(rh t₂ - rs t₂) - (rh t₁ - rs t₁)| ≤ hostPairClockRate dep p peer * |rs t₂ - rs t₁| at h
-  rw [abs_of_nonneg hs] at h
-  have hb := (le_abs_self _).trans (h.trans
-    (mul_le_mul_of_nonneg_left hd (hostPairClockRate_nonneg dep p peer)))
-  have hdiff : (rh t₂ - rh t₁) - (rs t₂ - rs t₁) = (rh t₂ - rs t₂) - (rh t₁ - rs t₁) := by ring
-  change (rh t₂ - rh t₁) - (rs t₂ - rs t₁) ≤ _
-  rw [hdiff]
-  refine hb.trans (le_trans (le_of_eq ?_) (mul_le_mul_of_nonneg_left (le_of_not_gt hn)
-    (Real.exp_pos (-maxClockLogRate)).le))
-  have hx : Real.exp (-maxClockLogRate) * Real.exp (2 * maxClockLogRate) = Real.exp maxClockLogRate := by
-    rw [← Real.exp_add]
-    congr 1
-    ring
-  linear_combination -(hostPairClockRate dep p peer * (Real.exp maxClockLogRate * lag)) * hx
-
 end ProbeDrift
 
 end TruncatedMacroAndVolHelpers

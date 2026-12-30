@@ -192,10 +192,10 @@ def boundedFailure (δ x z : ℝ) : Prop :=
         ¬extreme (dep.host r) dep.sender v z p ∧
         ∀ u, (W).network.deliver (dep.host r) dep.sender b v = some u → δ < (a-t) + (u-b)
 
-private theorem bounded_of_quiet {d δ x z : ℝ} {n : ℕ} (hd : δ ≤ d)
+private theorem bounded_of_quiet {d x z : ℝ} {n : ℕ}
     (hq : ¬noisy dep la c kn p r n x (attemptSpan tp d) z)
-    (hf : failed dep la c kn p r δ (rs ((W).source.capture n) + x)) :
-    boundedFailure dep la c kn p r δ (rs ((W).source.capture n) + x) z := by
+    (hf : failed dep la c kn p r d (rs ((W).source.capture n) + x)) :
+    boundedFailure dep la c kn p r d (rs ((W).source.capture n) + x) z := by
   obtain ⟨k,t,q,ht,hu,hs,hf⟩ := hf
   refine ⟨k,t,q,ht,hu,hs,?_,?_⟩
   · exact fun he => hq (.inl ⟨k,t,q,by linarith only [ht],by linarith only [hu],hs,he⟩)
@@ -212,19 +212,19 @@ private theorem bounded_of_quiet {d δ x z : ℝ} {n : ℕ} (hd : δ ≤ d)
     rw [← mul_assoc,← Real.exp_add,add_neg_cancel,Real.exp_zero,one_mul] at h'
     linarith only [h']
   have hl := (unifiedWorld_clock_sub_bounds dep p dep.sender htb).2.trans
-    (duration tp (t := t) (z := b) (δ := d) hab' (by rw [sub_self,add_zero]; exact hδ.trans hd))
+    (duration tp (t := t) (z := b) (δ := d) hab' (by rw [sub_self,add_zero]; exact hδ))
   refine hq (.inr ⟨j,b,v,?_,?_,hs',he⟩)
   · linarith only [ht,((W).clock dep.sender).strictMono.monotone htb]
   · change rs b - _ ≤ x + ((tp).tick + (roundTrip tp d + (tp).tick))
     linarith only [hu,hl]
 
 include hk in
-theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d δ z : ℝ} {n : ℕ}
-    (hf : Fits tp d) (hd : δ ≤ d) (ho : outage dep la c kn p r δ n)
+theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n : ℕ}
+    (hf : Fits tp d) (ho : outage dep la c kn p r d n)
     (hn : ¬extremeRun dep la c kn p r d z n) :
     ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
       x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
-      boundedFailure dep la c kn p r δ x z := by
+      boundedFailure dep la c kn p r d x z := by
   let now := rs ((W).source.capture n)
   let L := attemptSpan tp d
   let a := anchor dep la c kn r
@@ -247,27 +247,22 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d δ z : ℝ} 
   let x := a + j*L + m*L
   have hx : l ≤ now + x := by dsimp only [x,L]; linarith only [hlo]
   have hx' : now + x + L < l + step tp := by dsimp only [x,L]; linarith only [hhi]
-  have hδ : roundTrip tp δ ≤ roundTrip tp d := by
-    rw [rtt_eq,rtt_eq]
-    exact add_le_add (mul_le_mul_of_nonneg_left hd (Real.exp_pos _).le) le_rfl
-  refine ⟨now+x,?_,hx'.le.trans hu,bounded_of_quiet dep la c kn p r hd hq (ho _ hx ?_)⟩
+  refine ⟨now+x,?_,hx'.le.trans hu,bounded_of_quiet dep la c kn p r hq (ho _ hx ?_)⟩
   · exact (show now + a ≤ l by linarith only [h₁]).trans hx
   · change now + x + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hx'
-    linarith only [hx',hδ]
+    simpa only [add_assoc] using hx'
 
-/-- The unpriced event still requires the whole outage, even when
-the reserve deadline applies. -/
-def filteredFailure (reserve d z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  if extremeRun dep la c kn ω r d z n then 0 else remainingFailure dep la c kn r reserve d ω n
+/-- The unpriced event still requires the whole outage at this deadline. -/
+def filteredFailure (d z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if extremeRun dep la c kn ω r d z n then 0 else remainingFailure dep la c kn r d ω n
 
 include hk in
-theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {reserve d z : ℝ} {n : ℕ}
-    (hf : Fits tp d) (hp : filteredFailure dep la c kn r reserve d z p n ≠ 0) :
-    let δ := if ProbeClockSafe dep p (dep.host r) (replyLag tp d) then d else min d reserve
+theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n : ℕ}
+    (hf : Fits tp d) (hp : filteredFailure dep la c kn r d z p n ≠ 0) :
     baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ d ∧
     ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
       x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
-      boundedFailure dep la c kn p r δ x z := by
+      boundedFailure dep la c kn p r d x z := by
   unfold filteredFailure remainingFailure at hp
   split at hp
   · exact (hp rfl).elim
@@ -276,10 +271,7 @@ theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {reserve d z : 
       by_contra hh
       exact h (ite_eq_right hh)
     have h := extract hp
-    refine ⟨h.1,outage_without_extremes dep la c kn hk p r hr hf ?_ h.2 hn⟩
-    split
-    · exact le_rfl
-    · exact min_le_left ..
+    exact ⟨h.1,outage_without_extremes dep la c kn hk p r hr hf h.2 hn⟩
 
 end Failure
 
@@ -288,42 +280,42 @@ section Budget
 def Thresholds (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ) : Prop :=
   ∀ j, ∀ d ∈ ds j, 0 ≤ z j d
 
-variable (kn) (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ)
+variable (kn) (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ)
 
 def filteredPaid (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => filteredFailure dep la c kn r (reserve r) d (z r d) ω n) (ds r)
+  paid cfg tp r (fun d => filteredFailure dep la c kn r d (z r d) ω n) (ds r)
 
 /-- Only the joint event with an actual bounded-draw failure remains.
 An empty deadline list leaves the original fallback cost unchanged. -/
 def filteredRate : ℝ≥0∞ :=
-  frameRate dep fun j => filteredPaid dep la c kn j reserve ds z
+  frameRate dep fun j => filteredPaid dep la c kn j ds z
 
 /-- A frame can require an additional allowance only when the sender
 failed and the receiver interval exceeds the path allowance. -/
 def overlapPaid (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  min (filteredPaid dep la c kn r reserve ds z ω n) (receiverExcess dep la c kn r ω n)
+  min (filteredPaid dep la c kn r ds z ω n) (receiverExcess dep la c kn r ω n)
 
 /-- Apply the individual outage caps and the common frame cap before
 integrating. The latter is zero if the frame has no listening pair. -/
 def overlapRate : ℝ≥0∞ :=
-  totalRate dep (cappedTotal dep la c kn fun j => overlapPaid dep la c kn j reserve ds z)
+  totalRate dep (cappedTotal dep la c kn fun j => overlapPaid dep la c kn j ds z)
 
-theorem overlapRate_le_individual : overlapRate dep la c kn reserve ds z ≤
-    frameRate dep (fun j => overlapPaid dep la c kn j reserve ds z) :=
+theorem overlapRate_le_individual : overlapRate dep la c kn ds z ≤
+    frameRate dep (fun j => overlapPaid dep la c kn j ds z) :=
   cappedTotal_le dep la c kn _
 
-theorem overlapRate_le : overlapRate dep la c kn reserve ds z ≤
-    filteredRate dep la c kn reserve ds z :=
-  (overlapRate_le_individual dep la c kn reserve ds z).trans
+theorem overlapRate_le : overlapRate dep la c kn ds z ≤
+    filteredRate dep la c kn ds z :=
+  (overlapRate_le_individual dep la c kn ds z).trans
     (frameRate_mono dep fun _ _ _ => min_le_left ..)
 
-theorem overlapRate_le_joint : overlapRate dep la c kn reserve ds z ≤
+theorem overlapRate_le_joint : overlapRate dep la c kn ds z ≤
     totalRate dep (jointExcess dep la c kn) :=
   totalRate_mono dep fun _ _ => min_le_right ..
 
-theorem overlapRate_le_receiver : overlapRate dep la c kn reserve ds z ≤
+theorem overlapRate_le_receiver : overlapRate dep la c kn ds z ≤
     frameRate dep (receiverExcess dep la c kn) :=
-  (overlapRate_le_joint dep la c kn reserve ds z).trans
+  (overlapRate_le_joint dep la c kn ds z).trans
     (totalRate_mono dep (jointExcess_le dep la c kn))
 
 private def noisePaid (cut : ℝ → ℝ) (xs : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
@@ -331,7 +323,7 @@ private def noisePaid (cut : ℝ → ℝ) (xs : List ℝ) (ω : U) (n : ℕ) : �
 
 include hk in
 private theorem noise_paid_rate [Fintype H] (cut : ℝ → ℝ) (xs : List ℝ)
-    (hf : FitsAll tp (reserve r) xs) (hz : ∀ d ∈ xs, 0 ≤ cut d) :
+    (hf : FitsAll tp xs) (hz : ∀ d ∈ xs, 0 ≤ cut d) :
     Charge dep (noisePaid dep la c kn r cut xs) (noiseEnergy cfg tp r cut xs) := by
   induction xs with
   | nil =>
@@ -346,18 +338,18 @@ private theorem noise_paid_rate [Fintype H] (cut : ℝ → ℝ) (xs : List ℝ)
     exact (ht.scale hi).add ha
 
 private theorem paid_split (ω : U) (n : ℕ) :
-    filteredPaid dep la c kn r reserve ds z ω n ≤
-      remainingPaid dep la c kn r (reserve r) (ds r) ω n ∧
-    remainingPaid dep la c kn r (reserve r) (ds r) ω n ≤
-      noisePaid dep la c kn r (z r) (ds r) ω n + filteredPaid dep la c kn r reserve ds z ω n := by
+    filteredPaid dep la c kn r ds z ω n ≤
+      remainingPaid dep la c kn r (ds r) ω n ∧
+    remainingPaid dep la c kn r (ds r) ω n ≤
+      noisePaid dep la c kn r (z r) (ds r) ω n + filteredPaid dep la c kn r ds z ω n := by
   unfold remainingPaid noisePaid filteredPaid
   induction ds r with
   | nil => simp only [paid,zero_add,le_refl,and_self]
   | cons d xs ih =>
-    have h : filteredFailure dep la c kn r (reserve r) d (z r d) ω n ≤
-        remainingFailure dep la c kn r (reserve r) d ω n ∧
-        remainingFailure dep la c kn r (reserve r) d ω n ≤
-        extremeCharge dep la c kn r d (z r d) ω n + filteredFailure dep la c kn r (reserve r) d (z r d) ω n := by
+    have h : filteredFailure dep la c kn r d (z r d) ω n ≤
+        remainingFailure dep la c kn r d ω n ∧
+        remainingFailure dep la c kn r d ω n ≤
+        extremeCharge dep la c kn r d (z r d) ω n + filteredFailure dep la c kn r d (z r d) ω n := by
       unfold filteredFailure extremeCharge
       by_cases hh : extremeRun dep la c kn ω r d (z r d) n
       · rw [ite_eq_left hh,ite_eq_left hh,add_zero]
@@ -372,22 +364,22 @@ private theorem paid_split (ω : U) (n : ℕ) :
     exact add_le_add (mul_le_mul_of_nonneg_left h.2 zero_le) ih.2
 
 theorem filteredRate_le :
-    filteredRate dep la c kn reserve ds z ≤ remainingRate dep la c kn reserve ds :=
-  frameRate_mono dep fun j ω n => (paid_split dep la c kn j reserve ds z ω n).1
+    filteredRate dep la c kn ds z ≤ remainingRate dep la c kn ds :=
+  frameRate_mono dep fun j ω n => (paid_split dep la c kn j ds z ω n).1
 
 include hk in
 private theorem split_noise [Fintype H] (hR : 0 < R)
-    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (hz : Thresholds ds z)
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z)
     {a b : U → ℕ → ℝ≥0∞}
     (h : ∀ ω n, a ω n ≤ (∑ j, noisePaid dep la c kn j (z j) (ds j) ω n) + b ω n)
-    (hle : totalRate dep b ≤ filteredRate dep la c kn reserve ds z) :
+    (hle : totalRate dep b ≤ filteredRate dep la c kn ds z) :
     (totalRate dep a).toReal ≤
       (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + (totalRate dep b).toReal := by
-  have hb := Charge.mean hR (fun j => noise_paid_rate dep la c kn hk j reserve
+  have hb := Charge.mean hR (fun j => noise_paid_rate dep la c kn hk j
     (z j) (ds j) (hf j) (hz j))
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-    (hle.trans ((filteredRate_le dep la c kn reserve ds z).trans
-      (remainingRate_le dep la c kn hR reserve ds)))
+    (hle.trans ((filteredRate_le dep la c kn ds z).trans
+      (remainingRate_le dep la c kn hR ds)))
   have he : totalRate dep a ≤
       ENNReal.ofReal (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + totalRate dep b := by
     refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ * b ω n)
@@ -401,63 +393,63 @@ private theorem split_noise [Fintype H] (hR : 0 < R)
 
 include hk in
 theorem remainingRate_split [Fintype H] (hR : 0 < R)
-    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (hz : Thresholds ds z) :
-    (remainingRate dep la c kn reserve ds).toReal ≤
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) :
+    (remainingRate dep la c kn ds).toReal ≤
       (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
-      (filteredRate dep la c kn reserve ds z).toReal := by
-  refine split_noise dep la c kn hk reserve ds z hR hf hz
-    (a := fun ω n => ∑ j, remainingPaid dep la c kn j (reserve j) (ds j) ω n)
-    (b := fun ω n => ∑ j, filteredPaid dep la c kn j reserve ds z ω n) ?_ le_rfl
+      (filteredRate dep la c kn ds z).toReal := by
+  refine split_noise dep la c kn hk ds z hR hf hz
+    (a := fun ω n => ∑ j, remainingPaid dep la c kn j (ds j) ω n)
+    (b := fun ω n => ∑ j, filteredPaid dep la c kn j ds z ω n) ?_ le_rfl
   intro ω n
   rw [← sum_add_distrib]
-  exact sum_le_sum fun j _ => (paid_split dep la c kn j reserve ds z ω n).2
+  exact sum_le_sum fun j _ => (paid_split dep la c kn j ds z ω n).2
 
 /-- All threshold choices are analysis parameters. Increasing z
 reduces the private tail charge and broadens the remaining event. -/
 def attemptMoment (pairs : ℕ) : ℝ :=
-  (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
+  (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
     ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
-      (filteredRate dep la c kn reserve ds z).toReal)
+      (filteredRate dep la c kn ds z).toReal)
 
 include hk in
 theorem moment_le_attempts [Fintype H] (hR : 0 < R)
-    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
-    (moment dep la c kn).toReal ≤ attemptMoment dep la c kn reserve ds z pairs :=
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
+    (moment dep la c kn).toReal ≤ attemptMoment dep la c kn ds z pairs :=
   (moment_le_deadlines dep la c hk hR hf pairs).trans
-    (add_le_add le_rfl (remainingRate_split dep la c kn hk reserve ds z hR hf hz))
+    (add_le_add le_rfl (remainingRate_split dep la c kn hk ds z hR hf hz))
 
 /-- Only simultaneous failures of the two histories are unresolved.
 The same propagation, drift and private noise budgets still apply. -/
 def overlapMoment (pairs : ℕ) : ℝ :=
-  (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
+  (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
     ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
-      (overlapRate dep la c kn reserve ds z).toReal)
+      (overlapRate dep la c kn ds z).toReal)
 
 theorem overlapMoment_le (hR : 0 < R) (pairs : ℕ) :
-    overlapMoment dep la c kn reserve ds z pairs ≤ attemptMoment dep la c kn reserve ds z pairs := by
+    overlapMoment dep la c kn ds z pairs ≤ attemptMoment dep la c kn ds z pairs := by
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-    ((filteredRate_le dep la c kn reserve ds z).trans (remainingRate_le dep la c kn hR reserve ds))
+    ((filteredRate_le dep la c kn ds z).trans (remainingRate_le dep la c kn hR ds))
   exact add_le_add le_rfl (add_le_add le_rfl
-    (ENNReal.toReal_mono hp (overlapRate_le dep la c kn reserve ds z)))
+    (ENNReal.toReal_mono hp (overlapRate_le dep la c kn ds z)))
 
 include hk in
 /-- Bound the joint moment under the full prior, with no assumption on
 how often either history succeeds. -/
 theorem moment_le_overlap [Fintype H] (hR : 0 < R)
-    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
-    (moment dep la c kn).toReal ≤ overlapMoment dep la c kn reserve ds z pairs := by
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
+    (moment dep la c kn).toReal ≤ overlapMoment dep la c kn ds z pairs := by
   refine (moment_le_capped dep la c hk hR hf pairs).trans (add_le_add le_rfl ?_)
-  refine split_noise dep la c kn hk reserve ds z hR hf hz
-    (a := cappedTotal dep la c kn fun j => cappedPaid dep la c kn j reserve ds)
-    (b := cappedTotal dep la c kn fun j => overlapPaid dep la c kn j reserve ds z) ?_
-    (overlapRate_le dep la c kn reserve ds z)
+  refine split_noise dep la c kn hk ds z hR hf hz
+    (a := cappedTotal dep la c kn fun j => cappedPaid dep la c kn j ds)
+    (b := cappedTotal dep la c kn fun j => overlapPaid dep la c kn j ds z) ?_
+    (overlapRate_le dep la c kn ds z)
   intro ω n
   rw [cappedTotal, cappedTotal, ← min_add_add_left]
   refine le_min ((min_le_left ..).trans ?_) (le_add_left (min_le_right ..))
   rw [← sum_add_distrib]
   refine sum_le_sum fun j _ => ?_
   rw [overlapPaid, ← min_add_add_left]
-  exact le_min ((min_le_left ..).trans (paid_split dep la c kn j reserve ds z ω n).2)
+  exact le_min ((min_le_left ..).trans (paid_split dep la c kn j ds z ω n).2)
     (le_add_left (min_le_right ..))
 
 end Budget

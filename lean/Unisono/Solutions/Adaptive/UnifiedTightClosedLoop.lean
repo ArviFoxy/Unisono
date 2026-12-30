@@ -1286,7 +1286,7 @@ private theorem updatePeerSync_rtt_floor (dep : Deployment H R) (p : UnifiedSpac
   set bad : Bool := AlgScalar.lt replyLag s0 || AlgScalar.lt knobs.maxReplyLag replyLag
     || AlgScalar.lt t4 t1 || AlgScalar.lt now t4
     || AlgScalar.lt (sMul (sQ 1 4) knobs.syncWin) (sSub now t1)
-    || AlgScalar.lt rtt s0 || AlgScalar.lt maxRtt rtt
+    || AlgScalar.lt rtt (minPongRtt replyLag) || AlgScalar.lt maxRtt rtt
   change (if bad = true then (ps, none) else _) = (ps1, est?) at hupd
   by_cases hbad : bad = true
   · rw [ite_eq_left hbad] at hupd

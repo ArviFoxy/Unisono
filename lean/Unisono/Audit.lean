@@ -482,8 +482,6 @@ run_cmd do
     ``Unisono.Solutions.Tight.pairRateEnvelope_real,
     ``Unisono.Solutions.Tight.inverseRttSq_lintegral_le,
     ``Unisono.Solutions.Tight.unified_clockDrift_gt_baseRtt_prob_le,
-    ``Unisono.Solutions.Tight.ProbeClockSafe,
-    ``Unisono.Solutions.Tight.unified_probeClock_failure_le,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.beaconTilt,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.beaconWindowMoment,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.volatilityUpper,

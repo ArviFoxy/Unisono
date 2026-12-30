@@ -45,7 +45,7 @@ private theorem update_time (slope now a b d z : ℝ) (ps : PeerSyncState ℝ)
 omit pop support [DecidableEq H] in
 private theorem update_valid (slope now a b d z : ℝ) (ps : PeerSyncState ℝ)
     (hl : 0 ≤ d-b) (hu : d-b ≤ kn.maxReplyLag) (ha : a ≤ z) (hz : z ≤ now)
-    (hw : now-a ≤ 1/4 * kn.syncWin) (hn : 0 ≤ (b-a)+(z-d))
+    (hw : now-a ≤ 1/4 * kn.syncWin) (hn : minPongRtt (d-b) ≤ (b-a)+(z-d))
     (hc : (b-a)+(z-d) ≤ 2 * kn.maxLat) :
     ∃ e, (updatePeerSync kn slope now a b d z ps).2 = some e ∧ e.refTime = now := by
   unfold updatePeerSync
@@ -454,17 +454,15 @@ private theorem unconfirmed_le_fault :
 
 /-- The unresolved rate concerns delivery of probes only. No estimate,
 header bit or playback success appears in the charge. -/
-def probeDebit (kn : TightKnobs ℝ) (pairs : ℕ) :=
-  fast * (ENNReal.ofReal (ProbeGrid.admissionRisk cfg (tightParamsOfDeployment dep la c kn)
-    δ Real.pi pairs) + ProbeGrid.frameRate dep
-      (fun j => ProbeGrid.admissionOutage dep la c kn j (δ j)))
+def probeDebit (kn : TightKnobs ℝ) :=
+  fast * ProbeGrid.frameRate dep (fun j => ProbeGrid.admissionOutage dep la c kn j (δ j))
 
 /-- Bound the cost of a missing clock over the complete prior by the
-rate of probe outages and an explicit clock-risk term. -/
-theorem unconfirmedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) :
-    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c δ kn pairs :=
+rate of probe outages. -/
+theorem unconfirmedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) :
+    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c δ kn :=
   (unconfirmed_le_fault dep la c hk τs start δ hc).trans
-    (mul_le_mul_of_nonneg_left (ProbeGrid.admissionFault_rate dep la c hk hR start hf pairs) zero_le)
+    (mul_le_mul_of_nonneg_left (ProbeGrid.admissionFault_rate dep la c hk hR start hf) zero_le)
 
 end Rates
 
