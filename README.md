@@ -385,6 +385,26 @@ counts sum to `muted`. For `undelivered` the requested candidate positions
 lacked audio. A short buffer or a late capture can also cause this.
 The count alone cannot identify packet loss.
 
+With `--windows`, read `Position` and `SlotChoice` together. The
+`open` count uses a broad speed, timing and cache test on muted slots.
+The second row partitions it into three counts.
+
+* `limited` counts slots ruled out by the limit on speed changes, the
+  allowed lag or the remaining jump allowance.
+* `skipOnly` counts slots where every remaining play would skip at
+  least one extra frame. Silence already costs one miss.
+* `saveMute` counts slots with a choice that would cost zero misses.
+
+On slots that played, `skipFloor` gives the minimum miss count when
+silence is also allowed. `saveSkip` gives the excess over that minimum.
+`weightedPerSec` prices `saveMute + saveSkip` per second for this speaker.
+`information` counts the extra misses the same one-step comparison
+would incur using the last issued position in place of the last
+rendered one. It can overlap the other counts. Each comparison keeps
+the incoming buffer and previous commands fixed. Changing the action
+can affect future playback, timing and roughness, so these numbers
+cannot predict the savings from switching policies.
+
 `PrefixSkips` includes warm-up and excludes the drain. For each speaker,
 compare `actual` with `issued + allowance` in frames. `erased` counts
 play commands that arrived too late. `peakDraw` is the largest

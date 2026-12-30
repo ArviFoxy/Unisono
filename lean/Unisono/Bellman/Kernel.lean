@@ -405,6 +405,51 @@ def serviceOffer (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     | none => ⟨s0,[]⟩
   else ⟨s0,[]⟩
 
+/-- The actuator interval at the current request. Consecutive samples
+obey both the speed limit and the regulator's change limit. On resumption
+the lower edge allows the priced lag relative to the primary attempt.
+The upper edge includes the jump credit earned through this slot. -/
+def motionRange (u : K) (ctrl : Playout K) (target : K) (k : Nat)
+    (mem : PlayMemory K) : K × K :=
+  let (i,x,v,saved) := mem
+  if k == i+1 then
+    let radius := sMul ctrl.gain (sAdd u u)
+    let edge := fun w => sAdd (sAdd x s1) (clampSymK u w)
+    (edge (sSub v radius), edge (sAdd v radius))
+  else
+    let lo := sAdd x (sAdd s1 u)
+    let hi := sAdd x (sMul (AlgScalar.ofNat (k-i)) (sAdd s1 u))
+    (sMax lo (sSub (sMin hi target) (AlgScalar.ofNat ctrl.lagFrames)),
+      sMax lo (sAdd hi (jumpRoom ctrl saved (k-i))))
+
+/-- Intersect a cache and timing band with the actuator range. An open
+schedule edge remains open, even for a singleton intersection. -/
+def ServiceBand.firstIn (b : ServiceBand K) (bounds : Option (K × K)) : Option K :=
+  let (x,y) := match bounds with
+    | none => (b.left,b.right)
+    | some (l,r) => (sMax b.left l,sMin b.right r)
+  if AlgScalar.le x y && b.cut.elim true (AlgScalar.lt x) then some x else none
+
+/-- Earliest feasible source position in one pass over the held ranges.
+Only the information at the receiver is needed. -/
+def ServiceOffer.firstIn (o : ServiceOffer K) (u : K) (ctrl : Playout K)
+    (mem : Option (PlayMemory K)) (k : Nat) : Option K :=
+  let bounds := mem.map (motionRange u ctrl o.target k)
+  o.bands.foldl (fun best b => match b.firstIn bounds with
+    | none => best
+    | some x => some (best.elim x (sMin x))) none
+
+/-- Misses for one candidate with a supplied previous output. For the
+physical score that output can differ from the previous command. -/
+def slotMisses (prev : Option (Nat × K)) (k : Nat) (y : Option K) : Nat :=
+  match y with
+  | none => 1
+  | some x => prev.elim 0 fun (i,z) => extraMissed z x (k-1-i)
+
+/-- Compare the earliest play with silence. A tie keeps the play. -/
+def serviceChoice (prev : Option (Nat × K)) (k : Nat) (first : Option K) : Option K :=
+  if slotMisses prev k first ≤ 1 then first else none
+
 /-- The first coordinate bounds x − v i from below for all feasible past
 positions x at slots i. The second bounds x from above. Use the speed
 ceiling for first attempts and add the available refill for retries. -/

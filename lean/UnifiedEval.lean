@@ -1932,7 +1932,36 @@ structure PositionCounts where
   first : Nat := 0
   firstLocked : Nat := 0
   firstClosed : Nat := 0
+  lastOutput : Option (Nat × Float) := none
+  limited : Nat := 0
+  skipOnly : Nat := 0
+  saveMute : Nat := 0
+  saveSkip : Nat := 0
+  skipFloor : Nat := 0
+  information : Nat := 0
   deriving Inhabited
+
+/-- Compare choices at the same incoming state. A prior command that
+missed the device deadline cannot replace the last physical output in
+the score. A timely play with zero misses and matching histories is
+already minimal and needs no cache scan. -/
+private def PositionCounts.compareSlot (q : PositionCounts) (getOffer : Nat → ServiceOffer Float)
+    (u : Float) (ctrl : Playout Float) (prev : Option (PlayMemory Float))
+    (k : Nat) (played : Option Float) : PositionCounts × Bool := Id.run do
+  let actual := slotMisses q.lastOutput k played
+  let issued := prev.map fun (i,x,_) => (i,x)
+  if actual == 0 && issued == q.lastOutput then return (q,true)
+  let firstFit := (getOffer k).firstIn u ctrl prev k
+  let floor := min 1 (slotMisses q.lastOutput k firstFit)
+  let estimated := slotMisses q.lastOutput k (serviceChoice issued k firstFit)
+  return ({ q with
+    limited := q.limited + (played.isNone && firstFit.isNone).toNat
+    skipOnly := q.skipOnly + (played.isNone && firstFit.isSome && floor == 1).toNat
+    saveMute := q.saveMute + (if played.isNone then actual-floor else 0)
+    saveSkip := q.saveSkip + (if played.isSome then actual-floor else 0)
+    skipFloor := q.skipFloor + (if played.isSome then floor else 0)
+    information := q.information + (estimated-floor) },
+    floor ≤ actual && floor ≤ estimated)
 
 /-- Disjoint accounting of muted samples in the scored interval. Priority is
 deadline, failed transport authorization, missing sync and remaining policy.
@@ -1985,7 +2014,8 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     (room : Option (PlayMemory Float) → Nat → Bool := fun _ _ => false)
     (certificate : Option (Nat → Float → Nat) := none)
     (checkMemory : Option (PlayMemory Float) → Bool := fun _ => true)
-    (ctrl : Playout Float := ⟨0,0,0,0⟩) : Playback := Id.run do
+    (ctrl : Playout Float := ⟨0,0,0,0⟩)
+    (offer : Option (Nat → ServiceOffer Float) := none) : Playback := Id.run do
   let mut rem := plays
   let mut trace := p.samples
   let mut late := p.late
@@ -2027,6 +2057,7 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
     let inside := w.inside out
     let prev := last
     let before := causes.delivery
+    let mut broad := false
     let mut y := -1.0
     if let (idx,pos) :: rest := rem then
       if k == idx then
@@ -2066,9 +2097,10 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
           causes := causes.bump why
           if why == .delivery then holes := extendRun holes k
           let ok := room prev k
+          broad := ok
           let locked := !ok && prev.isSome && room none k
           if ok then offers := extendRun offers k
-          counters := {
+          counters := { counters with
             offered := counters.offered + ok.toNat
             delivery := counters.delivery + (ok && why == .delivery).toNat
             locked := counters.locked + locked.toNat
@@ -2080,6 +2112,13 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
       else
         stale := stale+1
         if awaitingProbe.any (fun handover => handover ≤ out) then preProbe := preProbe+1
+    if let some getOffer := offer then
+      if inside && (accepted || broad) then
+        let (next,valid) := counters.compareSlot getOffer (speed.getD 0) ctrl prev k
+          (if accepted then some y else none)
+        consistent := consistent && valid
+        counters := next
+      if accepted then counters := { counters with lastOutput := some (k,y) }
     if let some query := probe then
       if inside && fresh && t < out then
         let miss := causes.delivery != before
@@ -4802,7 +4841,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         (some params.knobs.speedBound) fullRun
         (positionAllowed cfg params h rx now r (assocGet st.outOrigin r 0))
         (some (fun k x => callbackReach cfg params h rx r orig k ((b+1)*bs) x))
-        (· == assocGet st.lastPlayed r none) params.playout)
+        (· == assocGet st.lastPlayed r none) params.playout
+        (if windows then some (serviceOffer cfg params h rx now r (assocGet st.outOrigin r 0))
+          else none))
       if !fresh then
         let n := traces[r.val]!.stale - beforeStale
         let atSender := world.hosts[cfg.sender].clk.read t
@@ -5880,6 +5921,24 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
       fit true (6,8) (4,9) == none && fit false (6,6) (5,8) == some 6 &&
       fit false (6,6) (6,8) == none && fit true (0,10) (0,1) == none)
     "resampler endpoints, fractional intersections, empty spans and schedule ownership"
+  let ctrl : Playout Float := ⟨0.25,1,4,0.25⟩
+  let choose (bs : List (ServiceBand Float)) (k : Nat) :=
+    (ServiceOffer.mk 6 bs).firstIn 0.25 ctrl (some (0,0,0,0)) k
+  check (choose [⟨0,10,none⟩] 1 == some 0.875 &&
+      choose [⟨1.125,2,none⟩] 1 == some 1.125 && choose [⟨1.25,2,none⟩] 1 == none &&
+      choose [⟨1.25,3.99,none⟩,⟨4,5,some 4⟩,⟨6.1,7,none⟩] 4 == none &&
+      choose [⟨6,6,none⟩] 4 == some 6 &&
+      choose [⟨6,6,none⟩,⟨4,4,none⟩] 4 == some 4 && choose [] 4 == none)
+    "pace change, lag, exclusive switch, jump balance and unordered cache intervals"
+  let lastOut : Option (Nat × Float) := some (0,0)
+  check (slotMisses lastOut 4 (some 4.999) == 0 && slotMisses lastOut 4 (some 5) == 1 &&
+      serviceChoice lastOut 4 (some 5) == some 5 && serviceChoice lastOut 4 (some 6) == none &&
+      serviceChoice none 4 (some (6 : Float)) == some 6)
+    "only skips beyond the three silent slots count, and a tie keeps the play"
+  let (counter,valid) := PositionCounts.compareSlot {lastOutput := lastOut}
+    (fun _ => ⟨6,[⟨6,6,none⟩]⟩) 0.25 ctrl (some (2,4,0,0)) 4 none
+  check (valid && counter.information == 1 && counter.skipOnly == 1 && counter.saveMute == 0)
+    "an erased command at slot two can hide the extra cost of a jump from slot zero"
   let rise := fun r : Fin 2 => if r == 0 then 0.75 else 0.25
   -- Over a one-second round, roughness weight rate/2 gives q = 8*rate.
   -- Marginal refill and pace costs agree at 1/16 second, inside 1/8.
@@ -10067,6 +10126,14 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"deliveryOpen={q.delivery} locked={q.locked} firstChoice={q.first} " ++
         s!"firstLocked={q.firstLocked} firstClosed={q.firstClosed} " ++
         s!"minimum={fmtF v.minimum 9} missedOpportunity={fmtF v.missedOpportunity 9}")
+      if o.windows then
+        unless q.limited + q.skipOnly + q.saveMute == q.offered &&
+            q.skipFloor + q.saveSkip == g.skipped do
+          throw (IO.userError "Feasible slot costs disagree with the scored misses")
+        let saving := prices.missed * (q.saveMute + q.saveSkip).toFloat / (w.stop-w.warm)
+        IO.println (s!"SlotChoice {label} seed={o.seed+i} speaker={r} limited={q.limited} " ++
+          s!"skipOnly={q.skipOnly} saveMute={q.saveMute} saveSkip={q.saveSkip} " ++
+          s!"skipFloor={q.skipFloor} information={q.information} weightedPerSec={fmtF saving 9}")
     if o.windows && freshCapacity cfg params then
       reportDeadlineBalance label (o.seed+i) cfg.capBlock t w weights.missed
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result

@@ -1360,10 +1360,11 @@ horizon. The frequency of these opportunities remains to be bounded.
 
 #### What the receiver can play
 
-The feasibility test searches for a position compatible with the current
+The broad feasibility test searches for a position compatible with the current
 request's cache, lookahead, timing guard, previous proposal and speed
 limit. It includes positions that a depleted jump allowance can prevent
-the receiver from reaching. Such losses enter the disagreement term. [`Position.receiver_eq`](../lean/Unisono/Bellman/Positions.lean)
+the receiver from reaching. Such losses enter the disagreement term.
+[`Position.receiver_eq`](../lean/Unisono/Bellman/Positions.lean)
 splits the service loss above the callback floor into the cost of
 position restrictions, disagreement with the feasible play mask and
 extra source skips. The comparison is on the current trajectory.
@@ -1372,6 +1373,48 @@ errors to the price of the startup misses. `serviceExcessRate_positions`
 passes the recurring account to the long-run rate. The controller
 must still trade off future availability against timing and changes
 in speed.
+
+[`SlotChoice`](../lean/Unisono/Bellman/SlotChoice.lean) also enforces
+the regulator's limit on changes of speed. After a gap it enforces
+the allowed lag behind the primary proposal and the available jump
+balance. This comparison allows any position within those limits
+and the request's actual guard. The implementation tries at most
+two positions. `command_legal` proves it stays within the comparison
+set. `firstIn_correct` proves that a scan of the held intervals finds
+the earliest feasible position or certifies that none exists.
+
+Every feasible position is strictly ahead of the last rendered sample
+if there was one. The repeated-frame count is therefore zero and the
+extra skip count is nondecreasing with position. The earliest position
+minimizes immediate misses among plays for **every** compatible history
+of device erasures. Only its comparison with silence needs the previous
+rendered position. Silence costs one miss. A tie keeps the play.
+
+For one slot, let `m` be the implemented miss count, `b` the least
+possible count on this state and `a` the actual count for the local
+comparison that uses the last issued command as its estimate. Let
+`d = 1` when the device deadline has passed and zero otherwise.
+
+```text
+m − d = (b − d) + max(0, m − a) + (min(m, a) − b)
+```
+
+All three terms are nonnegative. The first is forced by the current
+state. The second is the improvement available from the local choice.
+The third is the remaining information cost. `information_requires_erasure`
+shows that `a − b` can be positive only if the last command was erased
+and the current request is timely. `information_le` bounds it by the
+absolute error in estimating the earliest play's miss count.
+
+`serviceExcessRate_eq_bill` averages the sum under the full prior.
+[`excess_le_receiver_choices`](../lean/Unisono/Bellman/Receiver.lean)
+uses it for the service part of `betweenLoss`. `regretRate_le` bounds
+the long-run price of `m − b` by the price of silent slots with a
+zero-miss alternative plus `Pace.jumpRate`. The initial jump reserve
+is paid at most once per speaker in the prefix bound. The rate of those
+silent slots, the effect on later decisions and a proof of positive
+networked savings over silence remain open. The one-slot minima
+need not be jointly attainable on a different trajectory.
 
 #### When the callback cannot stay in play
 

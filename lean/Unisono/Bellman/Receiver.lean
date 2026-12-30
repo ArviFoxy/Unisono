@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
-public import Unisono.Bellman.Pace
+public import Unisono.Bellman.SlotChoice
 public import Unisono.Bellman.Reserved
 import Unisono.Solutions.Adaptive.UnifiedTightStartup
 public import Unisono.Solutions.Adaptive.UnifiedTightProbCore
@@ -1184,6 +1184,20 @@ theorem excess_le_receiver_positions {M : Type} {τ : CodedSolution H R M}
         servicePriceRate dep (Position.recurring dep la c hk))) atTop := by
   rw [← serviceExcessRate_positions dep la c hk]
   exact excess_le_receiver dep la c hk hτ
+
+/-- Price the service part of betweenLoss by the actual actuator
+constraints, the comparison with a feasible local decision, and the
+portion of the erasure error that remains. The run bound is also
+available. Timing and future consequences stay in residualDecisions. -/
+theorem excess_le_receiver_choices {M : Type} {τ : CodedSolution H R M}
+    (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -
+      τ.leastExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+    liminf (fun l => limsup (fun j => residualDecisions dep la c l j hk) atTop +
+      min (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+        servicePriceRate dep (SlotChoice.bill dep la c hk)) (receiverRunDebit dep c kn)) atTop := by
+  rw [← SlotChoice.serviceExcessRate_eq_bill dep la c hk]
+  exact excess_le_receiver_outputs dep la c hk hτ
 
 private theorem servicePriceRate_bounds (f e : UnifiedSpace H R → Fin R → ℕ → ℝ)
     (h : ∀ p r K, f p r K - receiverLossAt dep la c hk p r K ∈ Set.Icc 0 (e p r K)) :
