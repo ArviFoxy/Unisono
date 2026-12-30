@@ -5437,6 +5437,11 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close retry expected && !close retry (expected + 4*cap^3) &&
       (Transit.retryMean cap 0).2 == 0 && (Transit.retryMean cap 1).2 == cap)
     "retry windows replace the previous delay rather than accumulating whole backoffs"
+  let scaled := (Transit.retryFactor cap 4).2
+  let analytic := cap/2 + cap^2/(2*Float.sqrt 2) + cap^3/Float.sqrt 3 + cap^4
+  check (close scaled analytic && (Transit.retryFactor cap 0).2 == 0 &&
+      close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry)
+    "the odds bound discounts each retry increment at its own depth"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -9946,6 +9951,13 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (label : String)
       for k in [1:pairs+1] do
         if Transit.late pi τ (cut k) pairs < Transit.late pi τ b pairs then b := cut k
       let v := Transit.means pi b
+      let worst := Transit.retryWorst pi b
+      let adjusted := Transit.retryAdjusted pi b
+      unless 0 ≤ v.retry && v.retry == min worst adjusted && v.retry.isFinite do
+        throw (IO.userError "Invalid retry bound at the transmission cutoff")
+      IO.println (s!"{label} retry r{j.val} mean bounds µs worst {fmtF (1e6*worst) 4} " ++
+        s!"with failure odds {fmtF (1e6*adjusted) 4} used {fmtF (1e6*v.retry) 4} " ++
+        s!"reduction at same RTT gate frames/s {fmtF (slow*(worst-v.retry)/(τ-b)) 6}")
       let tail := forcedMuteProbUpper pi b pairs
       let q := Transit.late pi τ b pairs
       unless 0 < b && b < τ && q.isFinite && 0 ≤ tail && tail ≤ q do

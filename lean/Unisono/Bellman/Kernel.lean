@@ -1398,18 +1398,48 @@ namespace Transit
 /-- Probability thresholds for consecutive failed attempts, and an
 upper bound for expected retry backoff in slots. A retransmission sets
 the backoff to 2^n, so pay only the increment over the previous one. -/
-def retryMean (cap : K) : Nat → K × K
+def retrySeriesBy (cap : K) (weight : Nat → K → K) : Nat → K × K
   | 0 => (s1,s0)
   | n+1 =>
-    let (u,paid) := retryMean cap n
+    let (u,paid) := retrySeriesBy cap weight n
     let v := sMul u cap
-    (v,sAdd paid (sMul (AlgScalar.ofNat (2^(n-1))) v))
+    (v,sAdd paid (sMul (AlgScalar.ofNat (2^(n-1))) (weight (n+1) v)))
+
+def retryMean (cap : K) := retrySeriesBy cap (fun _ v => v)
+
+/-- For retry n ≥ 1, sigmoid(x)^n ≤ exp(x/2) / (2√n).
+The second component multiplies exp(x/2) in the bound on mean backoff. -/
+def retryFactor (cap : K) :=
+  retrySeriesBy cap (fun n v => sDiv v (sMul (sAdd s1 s1) (AlgScalar.sqrt (AlgScalar.ofNat n))))
 
 /-- Bounds on *unnormalized* means on paths with round trip at most b.
 A host uses one endpoint. Link draws use the maximum of two. -/
 def amplitude (pi b endpoints : K) (law : Unisono.Spec.Exposure K) : K :=
   let noise := sExp (sDiv (squared law.logSd) (sAdd s1 s1))
   sMul (sMul law.median (sMul endpoints (admittedNetExpUpper pi law.slope b))) noise
+
+/-- Keep the shared network score inside the RTT gate. The slot scale
+and the failure odds respond to that same score. -/
+def retryExposure : Unisono.Spec.Exposure K :=
+  let law := prior.retrySlot
+  {law with slope := sAdd law.slope (sDiv prior.failure.slope (sAdd s1 s1))}
+
+def retryIntercept : K :=
+  sAdd (sAdd prior.failure.intercept (AlgScalar.abs prior.linkFailureMod))
+    (AlgScalar.abs prior.channelFailureMod)
+
+def retryWorst (pi b : K) : K :=
+  sMul (retryMean prior.failureCap prior.retryLimit).2
+    (amplitude pi b (sAdd s1 s1) prior.retrySlot)
+
+/-- Average the independent failure innovation at the actual handover.
+The two bounded time-varying modulations use their full amplitudes. -/
+def retryAdjusted (pi b : K) : K :=
+  let two := sAdd s1 s1
+  let sigma := sDiv prior.failure.sd two
+  let gain := sMul (sExp (sDiv retryIntercept two)) (sExp (sDiv (squared sigma) two))
+  sMul (retryFactor prior.failureCap prior.retryLimit).2
+    (sMul (amplitude pi b two retryExposure) gain)
 
 /-- The route mark also affects admission. Drop that gate for this
 small component before integrating the route and endpoint scores. -/
@@ -1444,7 +1474,7 @@ def means (pi b : K) : Means K :=
   let route := sAdd (sAdd (link prior.pairWander) direction) (link prior.routeJump)
   let host := sMul (sExp s1) (amplitude pi b s1 prior.hostJitter)
   let jitter := sMul (sExp s1) (sAdd (link prior.linkJitter) (link prior.packetJitter))
-  let retry := sMul (retryMean prior.failureCap prior.retryLimit).2 (link prior.retrySlot)
+  let retry := sMin (retryWorst pi b) (retryAdjusted pi b)
   ⟨sMul two (admittedNicMoments pi b).1, beacon pi b, route, sAdd host host, jitter, retry⟩
 
 def Means.total (m : Means K) : K :=

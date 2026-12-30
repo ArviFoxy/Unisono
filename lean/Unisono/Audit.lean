@@ -723,6 +723,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.controller_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.allLosses_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.below_silence,
+    ``Unisono.Solutions.Tight.Bellman.Transit.retry_mean,
     ``Unisono.Solutions.Tight.Bellman.Transit.extra_mean,
     ``Unisono.Solutions.Tight.Bellman.Transit.excess_mean,
     ``Unisono.Solutions.Tight.Bellman.Transit.fixedDebit_le,

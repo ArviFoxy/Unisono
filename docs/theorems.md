@@ -3529,17 +3529,33 @@ selected scale or level leaves its index fixed. In particular, the
 receive jitter uses the actual arrival at the interface, which already
 includes transmission jitter, routing, retries and packet jitter.
 [`Bound.gauss` and `Bound.mark`](../lean/Unisono/Bellman/TransitMoments.lean)
-then integrate one selected innovation at a time. For a per-attempt
-failure ceiling p and retry limit N, the expected backoff in slots is
-bounded by
+then integrate one selected innovation at a time.
 
-    sum from k = 1 to N of 2^max(0,k−2) p^k.
+[`Transit.retry_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
+bounds the retry contribution to Mⱼ in two ways. Let p be the failure
+ceiling, x the failure logit before scaling, and N the retry limit.
+The backoff grows by aₖ = 2^max(0,k−2) slots on failure k. A single
+uniform draw determines the retry count and exhaustion. With the
+other marks fixed, the expected number of slots is at most
 
-The coefficient is the increase over the previous backoff. A single
-uniform draw determines retry count and exhaustion. The proof allows
-their effects to overlap. Summing the per-block bounds over the
-deterministic prefix costs at most v times the speaker average, even
-for dependent failures.
+    ∑ (k = 1 … N) aₖ (p sigmoid(x))^k.
+
+Replacing sigmoid(x) by one gives the first bound. For the second,
+write t = sigmoid(x). Since k t^(k−1) (1−t) ≤ 1−t^k, we obtain
+k t^(2k) exp(−x) ≤ t^k (1−t^k) ≤ 1/4. The slot count is therefore
+bounded in expectation by
+
+    exp(x/2) ∑ (k = 1 … N) aₖ p^k / (2 √k).
+
+The slot duration and x depend on the same network score as the
+round trip. Multiplying by the duration before integration adds half
+the failure slope to the slot slope inside the round trip cutoff.
+The independent Gaussian failure draw at handover contributes
+exp(sd²/8). The two time-varying modulations use their absolute
+amplitudes. Take the smaller of the two resulting mean delays at
+each cutoff. Summing the per-block bounds over the deterministic
+prefix costs at most v times the speaker average, even for dependent
+failures.
 
 With capacity for fresh originals, `Transit.service` gives at least
 max(0, v − D_transit) frames per second authorized by the application

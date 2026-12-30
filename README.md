@@ -514,6 +514,13 @@ shorter paths. This replaces the earlier forward propagation and
 `quietLate` charges. With only one capture block the
 [separate bound](docs/theorems.md#delivery-by-a-finite-deadline) still applies.
 
+For each remote speaker, the `retry` line compares two bounds on mean
+retry delay in microseconds. Both count zero on paths above the round
+trip cutoff. One uses the failure ceiling on every attempt. The other
+averages over the failure odds while keeping the dependence between
+slot lengths, failure probabilities and the round trip. The smaller
+bound enters `transit`. The reported reduction holds the cutoff fixed.
+
 `prefix less debit` estimates the lower bound on frames available to
 the application by their deadlines, per second averaged over speakers.
 A zero means the calculation guarantees no positive rate. A positive
