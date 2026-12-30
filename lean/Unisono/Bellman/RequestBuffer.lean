@@ -708,6 +708,29 @@ def freshIdle (t : Time) (r : Fin R) (p : U) : ℕ :=
     (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
       fresh dep la c hk p r k ∧ receiverClosed dep la c hk p r k then 1 else 0
 
+/-- Fresh selected slots where the input history alone has yet to
+certify a command. This can overcount actual unused slots. -/
+def unconfirmedFresh (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      fresh dep la c hk p r k ∧ ¬ Service.forcedAt dep la c hk p r k then 1 else 0
+
+theorem freshIdle_le (t : Time) (r : Fin R) (p : U) :
+    freshIdle dep la c hk τs t r p ≤ unconfirmedFresh dep la c hk τs t r p := by
+  unfold freshIdle unconfirmedFresh
+  refine sum_le_sum fun k _ => ?_
+  split
+  next h =>
+    have hn := (receiverClosed_iff dep la c hk p r k).mp h.2.2.2
+    rw [commandPosition_played dep la c hk p r k,ite_eq_right h.1] at hn
+    have hu : ¬ Service.forcedAt dep la c hk p r k := by
+      intro hf
+      have he := Service.forcedAt_command dep la c hk p r k hf
+      rw [hn] at he
+      contradiction
+    exact le_of_eq (ite_eq_left ⟨h.1,h.2.1,h.2.2.1,hu⟩).symm
+  · exact Nat.zero_le _
+
 local notation "stale" => staleSlots dep la c hk τs
 local notation "rest" => freshIdle dep la c hk τs
 
@@ -941,6 +964,20 @@ theorem freshRate_le (h : Time) :
   have hu := freshBefore_le dep la c hk τs hb cuts (fun _ _ => 0) t p
   rw [add_zero] at hu
   exact iInf_le_of_le 0 ((tsub_le_self ..).trans hu)
+
+include hb in
+/-- On routes with outstanding delivery credit, only requests whose
+guards fail the feedback test can still cost a fresh opportunity. -/
+theorem freshRate_le_unconfirmed (h : Time) :
+    Balance.rate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) h ≤
+      longRun fun t => ∫⁻ p, unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p
+        then 0 else (unconfirmedFresh dep la c hk τs t j p : ℝ≥0∞)) ∂unifiedMeasure := by
+  refine (freshRate_le dep la c hk τs hb cuts h).trans ?_
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun j _ => ?_) _
+  split
+  · exact le_rfl
+  · exact Nat.cast_le.mpr (freshIdle_le dep la c hk τs t j p)
 
 private theorem cap_le (t : Time) (p : U) :
     ref t p ≤ issued t p + L t p + idleK t p := by

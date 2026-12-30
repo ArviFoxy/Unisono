@@ -365,6 +365,397 @@ private theorem scan_le (hu : 0 ≤ u) (o : ℕ → ServiceOffer ℝ) (pos : ℕ
     exact advance ih hu rfl (run n)
 
 end Scan
+
+/-! The pace feedback rules out long excursions that a speed bound alone
+would permit. Enclose the actual regulator coordinate using just the
+sequence of offers, without looking at issued or rendered positions. -/
+namespace Feedback
+variable {g u v : ℝ}
+
+private def q (g : ℝ) := (1-g)/g
+
+private theorem q_nonneg (hg : g ∈ Set.Ioc (0 : ℝ) 1) : 0 ≤ q g :=
+  div_nonneg (sub_nonneg.mpr hg.2) hg.1.le
+
+private theorem radius_eq (hg : g ∈ Set.Ioc (0 : ℝ) 1) :
+    PaceEnvelope.radius u g = q g * u := by
+  exact ite_eq_left (show AlgScalar.lt (0 : ℝ) g = true from decide_eq_true hg.1)
+
+
+/-- With z = x + q v, the unrestricted update is a convex combination
+of z + 1 and the target shifted by q v. Allowing for one step at
+either speed extreme costs two more radii. -/
+private theorem free (x t : ℝ) (hg : g ∈ Set.Ioc (0 : ℝ) 1) (hv : v ∈ Set.Icc (-u) u) :
+    let z := x + q g * v
+    let d := q g * u
+    let change := g*g/(2-g) * (t-(x+1)) - g*v
+    x+1 + (1+q g)*(v+change) ∈
+      Set.Icc (min (t-3*d) (z+(1+u))) (max (t+3*d) (z+(1-u))) := by
+  intro z d change
+  let w := g / (2-g)
+  have h₂ : 0 < 2-g := by linarith only [hg.2]
+  have hw : 0 ≤ w := div_nonneg hg.1.le h₂.le
+  have hw' : 0 ≤ 1-w := sub_nonneg.mpr ((div_le_one h₂).mpr (by linarith only [hg.2]))
+  have hq := q_nonneg hg
+  have he : (1+q g)*g = 1 := by
+    rw [add_mul,one_mul,q,div_mul_cancel₀ _ hg.1.ne']
+    ring
+  have he' : (1+q g)*(g*g/(2-g)) = w := by
+    rw [← mul_div_assoc,← mul_assoc,he,one_mul]
+  have hfit : (1-w)*u = 2*w*d := by
+    unfold d w q
+    have h₁ := hg.1
+    field_simp
+    ring
+  have hz : x+1+(1+q g)*(v+change) = (1-w)*(z+1) + w*(t+q g*v) := by
+    unfold z change
+    rw [mul_add,mul_sub,← mul_assoc,he',← mul_assoc (1+q g) g,he]
+    ring
+  rw [hz]
+  constructor
+  · let l := min (t-3*d) (z+(1+u))
+    have hl : l ≤ z+(1+u) := min_le_right ..
+    have ht : l ≤ t-3*d := min_le_left ..
+    have hp : -d ≤ q g*v := by simpa only [mul_neg] using mul_le_mul_of_nonneg_left hv.1 hq
+    linarith only [hfit,mul_le_mul_of_nonneg_left hl hw',mul_le_mul_of_nonneg_left ht hw,
+      mul_le_mul_of_nonneg_left hp hw]
+  · let h := max (t+3*d) (z+(1-u))
+    have hl : z+(1-u) ≤ h := le_max_right ..
+    have ht : t+3*d ≤ h := le_max_left ..
+    have hp : q g*v ≤ d := mul_le_mul_of_nonneg_left hv.2 hq
+    linarith only [hfit,mul_le_mul_of_nonneg_left hl hw',mul_le_mul_of_nonneg_left ht hw,
+      mul_le_mul_of_nonneg_left hp hw]
+
+/-- Both saturations preserve the enclosure. At either acceleration
+limit the projected coordinate moves by at least the corresponding
+speed extreme in the direction of the correction. -/
+private theorem regulated (x t : ℝ) (hg : g ∈ Set.Ioc (0 : ℝ) 1) (hv : v ∈ Set.Icc (-u) u) :
+    let z := x + q g * v
+    let d := q g * u
+    let p := regulatedPace u g v (t-(x+1))
+    x+1+p + q g*p ∈ Set.Icc (min (t-3*d) (z+(1+u))) (max (t+3*d) (z+(1-u))) := by
+  intro z d p
+  let f (a : ℝ) := x+1 + (1+q g)*a
+  let r := g*(u+u)
+  let c := g*g/(2-g) * (t-(x+1)) - g*v
+  have eq : x+1+p+q g*p = f (max (-u) (min u (v+max (-r) (min r c)))) := by
+    rw [show max (-u) (min u (v+max (-r) (min r c))) = p by
+      unfold p regulatedPace
+      rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / (1 : ℕ) = 2; norm_num]
+      rfl]
+    unfold f
+    ring
+  have hf : Monotone f := fun _ _ h => add_le_add le_rfl (mul_le_mul_of_nonneg_left h
+    (add_nonneg zero_le_one (q_nonneg hg)))
+  have he : (1+q g)*r = u+u := by
+    rw [show r = g*(u+u) from rfl,← mul_assoc,add_mul,one_mul,q,div_mul_cancel₀ _ hg.1.ne']
+    ring
+  have pos : z+(1+u) ≤ f (v+r) := by
+    unfold f z
+    rw [mul_add,he]
+    linarith only [hv.1]
+  have neg : f (v + -r) ≤ z+(1-u) := by
+    unfold f z
+    rw [mul_add,mul_neg,he]
+    linarith only [hv.2]
+  have hi : z+(1+u) ≤ f u := by
+    unfold f z
+    linarith only [mul_le_mul_of_nonneg_left hv.2 (q_nonneg hg)]
+  have lo : f (-u) ≤ z+(1-u) := by
+    unfold f z
+    linarith only [mul_le_mul_of_nonneg_left hv.1 (q_nonneg hg)]
+  rw [eq,hf.map_max,hf.map_min,← max_add_add_left,← min_add_add_left,
+    hf.map_max,hf.map_min]
+  exact ⟨le_max_of_le_right (le_min ((min_le_right ..).trans hi)
+      (le_max_of_le_right (le_min ((min_le_right ..).trans pos) (free x t hg hv).1))),
+    max_le (lo.trans (le_max_right ..)) (min_le_of_right_le
+      (max_le (neg.trans (le_max_right ..)) (min_le_of_right_le (free x t hg hv).2)))⟩
+
+
+variable {a : PaceEnvelope ℝ} {o : ServiceOffer ℝ} {i k : ℕ} {x : ℝ}
+  {ctrl : Playout ℝ}
+
+private def contains (past : Option (ℝ × ℝ)) (below above : ℝ) : Prop :=
+  ∃ l h, past = some (l,h) ∧ l ≤ below ∧ above ≤ h
+
+private def located (u g : ℝ) (a : PaceEnvelope ℝ) (k i : ℕ) (x v : ℝ) : Prop :=
+  let z := x + q g*v
+  i < k ∧ v ∈ Set.Icc (-u) u ∧
+    contains a.past (z + ((k : ℝ)-i-1)*(1+u)) z ∧
+    (i+1 < k → ∃ h, a.older = some h ∧ z ≤ h)
+
+private def fits (u g : ℝ) (a : PaceEnvelope ℝ) (k : ℕ)
+    (mem : Option (PlayMemory ℝ)) : Prop :=
+  ∀ i x v s, mem = some (i,x,v,s) → located u g a k i x v
+
+private theorem merge_left {b c : Option (ℝ × ℝ)} {l h : ℝ} (hb : contains b l h) :
+    contains (PaceEnvelope.merge b c) l h := by
+  obtain ⟨m,n,rfl,hm,hn⟩ := hb
+  rcases c with _ | ⟨i,j⟩
+  · exact ⟨m,n,rfl,hm,hn⟩
+  · exact ⟨_,_,rfl,(min_le_left ..).trans hm,hn.trans (le_max_left ..)⟩
+
+private theorem merge_right {b c : Option (ℝ × ℝ)} {l h : ℝ} (hc : contains c l h) :
+    contains (PaceEnvelope.merge b c) l h := by
+  obtain ⟨m,n,rfl,hm,hn⟩ := hc
+  rcases b with _ | ⟨i,j⟩
+  · exact ⟨m,n,rfl,hm,hn⟩
+  · exact ⟨_,_,rfl,(min_le_right ..).trans hm,hn.trans (le_max_right ..)⟩
+
+private theorem mute (h : located u g a k i x v) :
+    located u g (a.advance u g o) (k+1) i x v := by
+  obtain ⟨hi,hv,⟨l,r,he,hl,hr⟩,_⟩ := h
+  refine ⟨hi.trans (Nat.lt_succ_self _),hv,?_,fun _ => ⟨r,?_,hr⟩⟩
+  · unfold PaceEnvelope.advance
+    apply merge_left
+    rw [he]
+    refine ⟨l+(1+u),r,rfl,?_,hr⟩
+    rw [Nat.cast_add,Nat.cast_one]
+    linarith only [hl]
+  · change a.past.map Prod.snd = _
+    rw [he]
+    rfl
+
+local notation "good" => o.containsRange (o.target,o.target)
+local notation "boxAt" u:max g:max => a.predict u (PaceEnvelope.radius u g) o.target
+private def inBox (u g : ℝ) (a : PaceEnvelope ℝ) (o : ServiceOffer ℝ) (y w : ℝ) : Prop :=
+  let b := a.predict u (PaceEnvelope.radius u g) o.target
+  y + q g*w ∈ Set.Icc b.1 b.2
+
+private theorem target_ok {y : ℝ} (hy : 0 ≤ y) (hm : Position.permits o y) :
+    o.containsRange (y,y) := by
+  obtain ⟨b,hb,hl,hr,hc⟩ := (Position.permits_iff ..).mp hm
+  refine Bool.and_eq_true_iff.mpr ⟨decide_eq_true hy,List.any_eq_true.mpr
+    ⟨b,hb,Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+      ⟨decide_eq_true hl,decide_eq_true hr⟩,?_⟩⟩⟩
+  cases he : b.cut with
+  | none => rfl
+  | some t => exact decide_eq_true (hc t he)
+
+private theorem within {w y : ℝ} (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hw : w ∈ Set.Icc (-u) u) (hy : inBox u g a o y w) (hf : a.forces u g o) :
+    0 ≤ y ∧ Position.permits o y := by
+  obtain ⟨_,hb⟩ := Bool.and_eq_true_iff.mp hf
+  obtain ⟨hn,hp⟩ := guarded hb
+  have hl : -(PaceEnvelope.radius u g) ≤ q g*w :=
+    by rw [radius_eq hg,← mul_neg]; exact mul_le_mul_of_nonneg_left hw.1 (q_nonneg hg)
+  have hh : q g*w ≤ PaceEnvelope.radius u g :=
+    by rw [radius_eq hg]; exact mul_le_mul_of_nonneg_left hw.2 (q_nonneg hg)
+  have l : (boxAt u g).1 - PaceEnvelope.radius u g ≤ y := by linarith only [hy.1,hh]
+  exact ⟨hn.trans l,hp y l (by change y ≤ (boxAt u g).2 + PaceEnvelope.radius u g
+                               linarith only [hy.2,hl])⟩
+
+private theorem play {y w : ℝ} (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
+    (ht : a.past = none → good) (hy : good → inBox u g a o y w) :
+    located u g (a.advance u g o) (k+1) k y w := by
+  refine ⟨Nat.lt_succ_self _,hw,?_,fun h => (lt_irrefl _ h).elim⟩
+  rw [Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero]
+  unfold PaceEnvelope.advance
+  apply merge_right
+  split
+  next h => exact ⟨_,_,rfl,(hy h).1,(hy h).2⟩
+  next bad =>
+    have hn : a.past.isNone ≠ true := fun e => bad (ht (Option.isNone_iff_eq_none.mp e))
+    rw [ite_eq_right hn]
+    obtain ⟨b,hb,hx⟩ := (Position.permits_iff ..).mp hp
+    obtain ⟨l,r,he,hl,hr⟩ := remember (v := 0) (k := 0) hb hx none
+    rw [show (s0 : ℝ) = 0 from rfl,he,radius_eq hg]
+    simp only [zero_mul,sub_zero] at hl
+    refine ⟨l-q g*u,r+q g*u,rfl,?_,add_le_add hr (mul_le_mul_of_nonneg_left hw.2 (q_nonneg hg))⟩
+    rw [sub_eq_add_neg, ← mul_neg]
+    exact add_le_add hl (mul_le_mul_of_nonneg_left hw.1 (q_nonneg hg))
+
+
+private theorem start_box (hg : g ∈ Set.Ioc (0 : ℝ) 1) (hu : 0 ≤ u) :
+    inBox u g a o o.target 0 := by
+  unfold inBox PaceEnvelope.predict
+  rw [radius_eq hg,mul_zero,add_zero]
+  have hd := mul_nonneg (q_nonneg hg) hu
+  rcases a.past with _ | ⟨l,h⟩
+  · exact ⟨le_rfl,le_rfl⟩
+  refine ⟨(min_le_left ..).trans ?_, le_trans ?_ (le_max_left ..)⟩
+  · exact sub_le_self _ (add_nonneg hd (add_nonneg hd hd))
+  · exact le_add_of_nonneg_right (add_nonneg hd (add_nonneg hd hd))
+
+private theorem adjacent_box (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hp : located u g a (i+1) i x v) :
+    let p := regulatedPace u g v (o.target-(x+1))
+    inBox u g a o (x+1+p) p := by
+  intro p
+  obtain ⟨_,hv,⟨l,h,ha,hl,hh⟩,_⟩ := hp
+  rw [Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero] at hl
+  have hupper : x+q g*v+(1-u) ≤ a.older.elim (sAdd h (sSub s1 u)) (fun y =>
+      sMax (sAdd h (sSub s1 u)) (sAdd y (sAdd s1 u))) := by
+    cases a.older
+    · exact add_le_add hh le_rfl
+    · exact (add_le_add hh le_rfl).trans (le_max_left ..)
+  unfold inBox PaceEnvelope.predict
+  rw [ha,radius_eq hg]
+  have he : sAdd (q g*u) (sAdd (q g*u) (q g*u)) = 3*(q g*u) := by
+    change q g*u+(q g*u+q g*u) = _
+    ring
+  rw [he]
+  have hy := regulated x o.target hg hv
+  exact ⟨(min_le_min le_rfl (add_le_add hl le_rfl)).trans hy.1,
+    hy.2.trans (max_le_max le_rfl hupper)⟩
+
+/-- Across a gap the incoming pace is preserved. The lower position
+limit uses elapsed slots and the high position limit uses one monotone
+step from the old command, irrespective of the length of the gap. -/
+private theorem gap_edges (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hp : located u g a k i x v) (hi : i+1 < k) :
+    let b := boxAt u g
+    (b.1-q g*v ≤ o.target ∧ o.target ≤ b.2-q g*v) ∧
+    b.1-q g*v ≤ x+((k-i : ℕ) : ℝ)*(1+u) ∧ x+(1+u) ≤ b.2-q g*v := by
+  obtain ⟨_,hv,⟨l,h,ha,hl,_⟩,hold⟩ := hp
+  obtain ⟨r,hr,hr'⟩ := hold hi
+  unfold PaceEnvelope.predict
+  rw [ha,radius_eq hg]
+  let d := q g*u
+  have hq := q_nonneg hg
+  have hu : 0 ≤ u := by linarith only [hv.1,hv.2]
+  have hd : 0 ≤ d := mul_nonneg hq hu
+  have h₁ : -d ≤ q g*v := by
+    rw [show -d = q g*(-u) from (mul_neg ..).symm]
+    exact mul_le_mul_of_nonneg_left hv.1 hq
+  have h₂ : q g*v ≤ d := mul_le_mul_of_nonneg_left hv.2 hq
+  rw [hr]
+  change (min (o.target-(d+(d+d))) (l+(1+u)) - q g*v ≤ o.target ∧
+      o.target ≤ max (o.target+(d+(d+d))) (max (h+(1-u)) (r+(1+u))) - q g*v) ∧
+    min (o.target-(d+(d+d))) (l+(1+u)) - q g*v ≤ _ ∧
+    _ ≤ max (o.target+(d+(d+d))) (max (h+(1-u)) (r+(1+u))) - q g*v
+  refine ⟨⟨sub_le_iff_le_add.mpr ((min_le_left ..).trans ?_),
+    le_sub_iff_add_le.mpr (le_trans ?_ (le_max_left ..))⟩,
+    sub_le_iff_le_add.mpr ((min_le_right ..).trans ?_),
+    le_sub_iff_add_le.mpr (le_trans ?_ ((le_max_right ..).trans (le_max_right ..)))⟩
+  · linarith only [hd,h₁]
+  · linarith only [hd,h₂]
+  · rw [Nat.cast_sub (by omega : i ≤ k)]
+    linarith only [hl]
+  · linarith only [hr']
+
+private theorem gap_box (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hp : located u g a k i x v) (hi : i+1 < k) :
+    inBox u g a o (max (x+(1+u)) (min (x+((k-i : ℕ) : ℝ)*(1+u)) o.target)) v := by
+  obtain ⟨⟨hl,hr⟩,hf,hm⟩ := gap_edges (o := o) hg hp hi
+  exact ⟨sub_le_iff_le_add.mp ((le_min hf hl).trans (le_max_right ..)),
+    le_sub_iff_add_le.mp (max_le hm ((min_le_right ..).trans hr))⟩
+
+
+private def stepOK (u g : ℝ) (a : PaceEnvelope ℝ) (o : ServiceOffer ℝ) (k : ℕ)
+    (result : Option (PlayMemory ℝ) × Option ℝ) : Prop :=
+  fits u g (a.advance u g o) (k+1) result.1 ∧ (a.forces u g o → result.2.isSome)
+
+private theorem issued {y w : ℝ} (s : ℝ) (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
+    (ht : a.past = none → good) (hy : good → inBox u g a o y w) :
+    stepOK u g a o k (some (k,y,w,s),some y) := by
+  refine ⟨?_,fun _ => rfl⟩
+  rintro i x v b h
+  change some (k,y,w,s) = some (i,x,v,b) at h
+  cases h
+  exact play hg hw hp ht hy
+
+private theorem retained {mem : Option (PlayMemory ℝ)} (h : fits u g a k mem)
+    (hn : a.forces u g o ≠ true) : stepOK u g a o k (mem,none) :=
+  ⟨fun _ _ _ _ he => mute (h _ _ _ _ he),fun hf => (hn hf).elim⟩
+
+private theorem has_past (h : located u g a k i x v) : a.past ≠ none := by
+  obtain ⟨l,r,he,_⟩ := h.2.2.1
+  rw [he]
+  exact Option.some_ne_none _
+
+private theorem consecutive (s : ℝ) (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (h : fits u ctrl.gain a (i+1) (some (i,x,v,s))) :
+    stepOK u ctrl.gain a o (i+1) (playSampleStep u ctrl (Position.permits o)
+      o.target (some (i,x,v,s)) (i+1)) := by
+  have hp := h i x v s rfl
+  let p := regulatedPace u ctrl.gain v (sSub o.target (sAdd x s1))
+  have hw : p ∈ Set.Icc (-u) u :=
+    ⟨le_max_left ..,max_le (neg_le_self hu) (min_le_left ..)⟩
+  have hy := adjacent_box (o := o) hg hp
+  simp only [playSampleStep,beq_self_eq_true,↓reduceIte]
+  split
+  next hx =>
+    have he : sSub (sAdd (sAdd x s1) p) (sAdd x s1) = p := add_sub_cancel_left ..
+    rw [he]
+    exact issued _ hg hw hx (fun he => (has_past hp he).elim) (fun _ => hy)
+  next hn => exact retained h (fun he => hn (within hg hw hy he).2)
+
+private theorem resume (s : ℝ) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hi : i+1 < k) (h : fits u ctrl.gain a k (some (i,x,v,s))) :
+    stepOK u ctrl.gain a o k (playSampleStep u ctrl (Position.permits o)
+      o.target (some (i,x,v,s)) k) := by
+  have hp := h i x v s rfl
+  have ht : a.past = none → good := fun he => (has_past hp he).elim
+  have hy := gap_box (o := o) hg hp hi
+  simp only [playSampleStep,beq_false_of_ne hi.ne',Bool.false_eq_true,↓reduceIte]
+  split
+  next hx => exact issued _ hg hp.2.1 hx ht (fun _ => hy)
+  next hf =>
+    split
+    next hx =>
+      refine issued _ hg hp.2.1 hx ht fun hok => ?_
+      obtain ⟨⟨hl,hr⟩,hfast,hm⟩ := gap_edges (o := o) hg hp hi
+      have hroom : 0 ≤ jumpRoom ctrl s (k-i) :=
+        add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (Nat.cast_nonneg _))
+      have hw := retry_range ctrl.lagFrames hok hl hfast hr hm hroom hf
+      exact ⟨sub_le_iff_le_add.mp hw.1,le_sub_iff_add_le.mp hw.2⟩
+    · exact retained h fun he => hf (within hg hp.2.1 hy he).2
+
+private theorem next {mem : Option (PlayMemory ℝ)} (hu : 0 ≤ u)
+    (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1) (h : fits u ctrl.gain a k mem) :
+    stepOK u ctrl.gain a o k (playSampleStep u ctrl (Position.permits o) o.target mem k) := by
+  rcases mem with _ | ⟨i,x,v,s⟩
+  · have hv : (0 : ℝ) ∈ Set.Icc (-u) u := ⟨neg_nonpos.mpr hu,hu⟩
+    have hy := start_box (a := a) (o := o) hg hu
+    simp only [playSampleStep]
+    split
+    next hn =>
+      have ht : o.target < 0 := of_decide_eq_true hn
+      exact retained h fun hf => ht.not_ge (within hg hv hy hf).1
+    next hn =>
+      split
+      next hp =>
+        have ht : 0 ≤ o.target := le_of_not_gt fun he => hn (decide_eq_true he)
+        exact issued _ hg hv hp (fun _ => target_ok ht hp) (fun _ => hy)
+      next hp => exact retained h fun hf => hp (within hg hv hy hf).2
+  · rcases (Nat.succ_le_of_lt (h i x v s rfl).1).eq_or_lt with h' | h'
+    · subst k
+      exact consecutive s hu hg h
+    · exact resume s hg h' h
+
+/-- Compute only from the offered guards and targets at earlier requests. -/
+def envelope (u g : ℝ) (offers : ℕ → ServiceOffer ℝ) : ℕ → PaceEnvelope ℝ
+  | 0 => {}
+  | k+1 => (envelope u g offers k).advance u g (offers k)
+
+/-- The current guard covers every possible first candidate for this
+regulator. This concerns a command, before checking the device deadline. -/
+theorem forced (hu : 0 ≤ u) (offers : ℕ → ServiceOffer ℝ) (pos : ℕ → Option ℝ)
+    (mem : ℕ → Option (PlayMemory ℝ)) (hz : mem 0 = none)
+    (run : ∀ i, playSampleStep u ctrl (Position.permits (offers i)) (offers i).target (mem i) i =
+      (mem (i+1),pos i)) (n : ℕ)
+    (hf : (envelope u ctrl.gain offers n).forces u ctrl.gain (offers n)) :
+    (pos n).isSome := by
+  obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hf).1
+  have hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := ⟨of_decide_eq_true h₁,of_decide_eq_true h₂⟩
+  have hs (k : ℕ) : fits u ctrl.gain (envelope u ctrl.gain offers k) k (mem k) := by
+    induction k with
+    | zero =>
+      rw [hz]
+      exact fun _ _ _ _ he => by contradiction
+    | succ k ih =>
+      have h := next (o := offers k) hu hg ih
+      rw [run k] at h
+      exact h.1
+  have h := next (o := offers n) hu hg (hs n)
+  rw [run n] at h
+  exact h.2 hf
+
+end Feedback
+
 section Prior
 
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -379,20 +770,40 @@ local notation "W" => unifiedWorld dep
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
 
-/-- Count completed disjoint intervals. The count uses only positions
-allowed by request inputs, independently of the receiver's past choices
-among those positions. -/
-def intervals (p : U) (r : Fin R) (n : ℕ) : ℕ :=
-  (scan u (tp).playout.jumpRefill (Position.offerAt dep la c hk p r) n).count
+/-- At this request, the guard has room for every first candidate
+consistent with the feedback dynamics and preceding offers. -/
+def forcedAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+  let o := Position.offerAt dep la c hk p r
+  let g := (tp).playout.gain
+  (Feedback.envelope u g o k).forces u g (o k)
 
-/-- Each interval earns one issued play. The time cutoff can fall
-inside a block. The device might still erase the selected command. -/
+theorem forcedAt_command (p : U) (r : Fin R) (k : ℕ)
+    (hf : forcedAt dep la c hk p r k) :
+    (commandPosition dep la c hk p r k).isSome := by
+  obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
+  exact Feedback.forced hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
+    (commandPosition dep la c hk p r) mem hz hr k hf
+
+/-- Take the larger count per speaker. A play forced at a particular
+slot can also witness a completed interval, so the counts can overlap. -/
+def intervals (p : U) (r : Fin R) (n : ℕ) : ℕ :=
+  max (scan u (tp).playout.jumpRefill (Position.offerAt dep la c hk p r) n).count
+    (∑ k ∈ range n, (forcedAt dep la c hk p r k).toNat)
+
+/-- Both tests certify issued plays before the device deadline check.
+The time cutoff can fall inside a block. -/
 theorem intervals_le (p : U) (r : Fin R) (n : ℕ) :
     intervals dep la c hk p r n ≤
       ∑ i ∈ range n, (commandState dep la c hk p r (i+1)).toNat := by
-  obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
-  exact scan_le hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
-    (commandPosition dep la c hk p r) mem hz hr n
+  refine max_le ?_ (sum_le_sum fun k _ => ?_)
+  · obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
+    exact scan_le hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
+      (commandPosition dep la c hk p r) mem hz hr n
+  · cases h : forcedAt dep la c hk p r k with
+    | false => exact Nat.zero_le _
+    | true =>
+      change Bool.toNat true ≤ (commandPosition dep la c hk p r k).isSome.toNat
+      rw [forcedAt_command dep la c hk p r k h]
 
 def credit (t : Time) (p : U) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
@@ -623,6 +1034,13 @@ theorem service_add_credit_le :
   rw [issuedService,issuedBill_eq,earnedAt,← ENNReal.ofReal_add hn hc,
     add_right_comm,optimum_eq,sub_add_cancel]
   exact ENNReal.ofReal_add_le
+
+theorem rate_ne_top : rate dep la c hk ≠ ⊤ := by
+  have h := (rate_le dep la c hk).trans (le_add_self.trans (service_add_credit_le dep la c hk))
+  exact ne_top_of_le_ne_top (ENNReal.add_ne_top.mpr
+    ⟨(unified_silence_avgExpectedCost_lt_top dep la c).ne,
+      ENNReal.mul_ne_top ENNReal.coe_ne_top
+        (ENNReal.mul_ne_top ENNReal.ofReal_ne_top ENNReal.ofReal_ne_top)⟩) h
 
 /-- Bound the part of the cost between sender decisions that is already
 settled. The credit pays for issued samples. The cost of future decisions

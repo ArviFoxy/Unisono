@@ -3343,11 +3343,47 @@ Either success earns just one credit. Close the interval and start
 again at k + 1. [`Pace.offer_run`](../lean/Unisono/Bellman/Pace.lean)
 links this argument to the receiver's state across callbacks.
 
-`Service.intervals_le` bounds the count by actual issued plays on every
-prefix. Let I be the liminf per second of the lower integral of the
-count times M, averaged over speakers under the full prior. The cutoff
-is the same physical time on every speaker. For every feasible split
-in the previous section, `Service.controller_add_credit_le` proves
+**Using the feedback law.** The speed limit alone allows the position
+to drift by u every slot forever. For gain 0 < g ≤ 1, let v be the last
+speed offset from nominal and put
+
+    q = (1 − g) / g,     z = x + q v,     d = q u,     w = g / (2 − g).
+
+Then |z − x| ≤ d. Without clipping, a consecutive play at target y
+updates this coordinate to (1 − w)(z + 1) + w(y + q v).
+Since (1 − w)u = 2wd, the next coordinate lies between
+min(y − 3d, z + 1 + u) and max(y + 3d, z + 1 − u). The proof of
+`Feedback.regulated` shows that both the change limit and the speed
+limit preserve these bounds.
+
+At slot k, [`PaceEnvelope`](../lean/Unisono/Bellman/Kernel.lean) keeps
+a lower bound l on z + (k − i − 1)f and an upper bound h on z for
+any last command at slot i. Save the preceding upper bound r as well.
+The interval for the first candidate in the z coordinate is
+
+    [min(y − 3d, l + f), max(y + 3d, h + 1 − u, r + f)].
+
+Omit r + f if no older play is possible. It covers the minimum forward
+step after a gap. Before any possible play use [y, y]. Expand by d on
+each side to enclose positions. If one guard band contains this entire
+nonnegative interval, `Service.forcedAt_command` guarantees an issued
+play at k. For a target advancing one frame per slot from startup with
+enough guard room, the required margin stays within 4d on each side.
+Past motion can require more room after a change of target.
+
+A silent command keeps the old memory. For a play, use the predicted
+coordinate interval if the target passed, including on retry. Otherwise
+use the entire guard expanded by d. The update encloses both outcomes
+without consulting the chosen position. Outside 0 < g ≤ 1 this test
+earns no credit.
+
+**Combining the counts.** A forced play can also witness an interval.
+Take the larger count per speaker before averaging. `Service.intervals_le`
+bounds this count by actual issued plays on every prefix. Let I be the
+liminf per second of the lower integral of the count times M, averaged
+over speakers under the full prior. Every speaker uses the same physical
+cutoff. For every feasible split in the previous section,
+`Service.controller_add_credit_le` proves
 
     J + q M v_slow + α I ≤ J_silence + B + α M E.
 
@@ -3361,7 +3397,7 @@ therefore gives
     serviceExcessRate + C ≤ J_silence + L.
 
 `Service.controller_add_issued_share_le` also allows C in place of I
-in the controller comparison. The interval count gives I ≤ C.
+in the controller comparison. The combined count gives I ≤ C.
 
 **Timing from the receiver.** Let T be `Readout.probeRate`, which uses
 the receiver's estimated spread, delay and tracking error at the first
@@ -3383,7 +3419,24 @@ device floor plus accumulated Bellman losses in place of J.
 bound and the matched timing rate, and adds roughness once across all
 handovers. The remaining decisions still carry their own Bellman losses.
 
-The interval test beats silence if I exceeds T + c.roughness × A + L + M E.
+**Timing from both probe histories.** Let T′ be `senderTimingRate`
+using [the overlap moment](#when-both-probe-histories-leave-uncertainty).
+[`Transit.settledBetween_add_feedback_le` and `controller_add_feedback_le`](../lean/Unisono/Bellman/Transit.lean)
+give
+
+    settled between-decision loss + I ≤ J_silence + T′ + c.roughness × A + L
+    J + I ≤ J_silence + T′ + c.roughness × A + L + M E.
+
+`Transit.excess_le_feedback` deducts I in the first inequality and
+keeps the smaller of this cap and the previous settled rate. The initial,
+sender and continuation losses remain in the comparison against every
+admissible policy. `Transit.allLosses_add_feedback_le` applies the second
+inequality to the device floor plus all accumulated decision losses.
+The `pace envelope gain` row evaluates the required play rate with
+the unresolved overlap term in T′ set to zero. This is the most
+favorable threshold for this bound.
+
+The receiver test beats silence if I exceeds T + c.roughness × A + L + M E.
 This condition on prior moments remains open. The evaluator's
 `service comparison /s` substitutes finite-window estimates of I and T.
 A proof needs to control their expectations with the actual dependence
@@ -4535,6 +4588,12 @@ identifies it with the service deficit for `RequestBuffer.freshTarget`.
 of unused fresh slots on routes that the wire bound has yet to
 pay in full. The actual deficit also deducts surplus commands,
 timely delivery credit and slots released by buffer adjustments.
+On those same routes, `RequestBuffer.freshIdle_le` bounds unused
+fresh slots by fresh slots where the [feedback test](#counting-service-from-request-inputs)
+fails. A forced command on an open callback must play.
+`RequestBuffer.freshRate_le_unconfirmed` carries the resulting upper
+bound through the joint prior and the long-run limit. At each finite
+cutoff, the extra slots counted are plays the test could not certify.
 
 Write K for `ProbeGrid.scheduledMoment` with zero residual and Z
 for `overlapRate`, both in s². Let B be `ProbeGrid.base`, and let

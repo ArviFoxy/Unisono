@@ -4270,6 +4270,9 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
+  envelope : PaceEnvelope Float := {}
+  forced : Nat := 0
+  selectedForced : Nat := 0
   claims : BlockClaims := {}
   receipts : ReceiptAudit := {}
   buffer : BufferAudit := {}
@@ -4301,6 +4304,10 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let played := rest.head?.any (fun q => q.1 == k)
     let o := serviceOffer cfg p h st now r orig k
     let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
+    let forced := out.envelope.forces p.knobs.speedBound p.playout.gain o
+    if forced && !played then
+      throw s!"Regulator envelope claimed a withheld command on speaker {r.val}, slot {k}"
+    let envelope := out.envelope.advance p.knobs.speedBound p.playout.gain o
     let mut claims := out.claims
     if let some (j,x) := firstSourceRequest p cfg.capBlock k o.target last then
       if lo ≤ k && j < cutoff && serviceFromBlock cfg p h st now r orig k handed j x then
@@ -4316,7 +4323,8 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     if lo ≤ k then
       let buffer ← out.buffer.record cfg p h st handed cap packets lag τ asked (line.time k) fits played
         r line k (syncIsFresh cfg p.knobs h st now)
-      out := {out with buffer}
+      let selected := buffer.selected > out.buffer.selected
+      out := {out with buffer, selectedForced := out.selectedForced + (selected && forced).toNat}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         supplyDeadline cfg.rate cfg.capBlock stamp τ < asked
@@ -4345,8 +4353,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let witness := out.witnessed || played
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
-    out := ⟨next, claims, out.receipts, out.buffer, !hit && witness,
-      out.credited + (hit && lo ≤ out.scan.start).toNat, out.issued + (played && lo ≤ k).toNat⟩
+    out := {out with
+      scan := next, envelope, claims, witnessed := !hit && witness
+      forced := out.forced + (forced && lo ≤ k).toNat
+      credited := out.credited + (hit && lo ≤ out.scan.start).toNat
+      issued := out.issued + (played && lo ≤ k).toNat}
   return out
 
 /-- A separate check from the trace of actual mutes. Each counted block
@@ -5267,7 +5278,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         throw s!"Incomplete window partition for speaker {r.val}, observed={observed}, unseen={unseen}, slots={slots}"
     unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered && claims.mature ≤ claims.offered &&
         claims.offered ≤ slots && claims.visible ≤ a.service.issued &&
-        a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
+        max a.service.credited a.service.forced ≤ a.service.issued && a.service.issued ≤ slots &&
         a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
@@ -6451,6 +6462,24 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (init.reach == some (5,5) && next.count == 2 && narrow.count == 1 &&
       narrow.past == init.seen && retry.count == 2 && retry.start == 3)
     "a narrow band can miss the slowest adjacent step but admit a later restart"
+  -- At unit gain the target is reached unless clipped. With a gap,
+  -- a previous high position can still force the full monotone step.
+  let past : PaceEnvelope Float := ⟨some (3,10),some 10⟩
+  let blocked : ServiceOffer Float := ⟨6,[band 4 11]⟩
+  let permits := fun x : Float => blocked.containsRange (x,x)
+  let ctrl : Playout Float := ⟨1,0,0,0⟩
+  check (!past.forces 0.25 1 blocked && ({past with older := none}).forces 0.25 1 blocked &&
+      (playSampleStep 0.25 ctrl permits 6 (some (0,10,0,0)) 2).2 == none &&
+      past.forces 0.25 1 ⟨6,[band 4 11.25]⟩)
+    "discarding an older command can falsely certify an impossible restart"
+  let mut env : PaceEnvelope Float := {}
+  for i in [:32] do
+    let x := 5 + i.toFloat
+    let candidate : ServiceOffer Float := ⟨x,[band (x-1) (x+1)]⟩
+    check (env.forces 0.25 0.5 candidate && !env.forces 0.25 0 candidate &&
+        PaceEnvelope.radius (0.25 : Float) 0 == 0)
+      "nominal targets with four radii of slack must admit every regulated step"
+    env := env.advance 0.25 0.5 candidate
   let late := (({} : BlockClaims).add 1 0 false false).add 1 0 false true
   let lost := (late.add 1 1 true false).add 1 1 true false
   let repaired := lost.add 1 1 true true
@@ -10509,6 +10538,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
         let buf := a.service.buffer
+        unless buf.freshIdle + buf.stale + a.service.selectedForced ≤ buf.selected do
+          throw (IO.userError "Guarded plays and unused slots exceed the selected quota")
+        IO.println (s!"PaceEnvelope {label} seed={o.seed+i} speaker={r} " ++
+          s!"forced={a.service.forced} credited={max a.service.forced a.service.credited} " ++
+          s!"selected={a.service.selectedForced} freshUnpriced={buf.selected-buf.stale-a.service.selectedForced}")
         unless buf.byProbes ≤ buf.confirmed do throw (IO.userError "Probe coverage exceeds clock confirmations")
         IO.println (s!"RequestBuffer {label} seed={o.seed+i} speaker={r} " ++
           s!"available={buf.available} idle={buf.idle} closed={buf.closed} selected={buf.selected} " ++
@@ -11105,6 +11139,19 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   let (sync,_,_) := timingCharges cfg params weights pi pairs
   let rises := switchRate cfg params 0
   let fixed := serviceFixedCost cfg params weights pairs
+  let gain := params.playout.gain
+  let ds := probeDeadlines params cfg.blockDur pairs
+  let knownClock := ProbeGrid.scheduledMoment cfg params pi pairs (fun _ => ds)
+    (probeThreshold cfg params) 0
+  let timing := min sync (weights.sync * ProbeBand.sync (ProbeGrid.base cfg params) knownClock)
+  let width := PaceEnvelope.radius params.knobs.speedBound gain
+  unless [knownClock,timing,width].all (fun x => x.isFinite && 0 ≤ x) do
+    throw (IO.userError "Invalid pace envelope or probe clock second moment")
+  let need := if 0 < missed then fmtCharge ((fixed+timing)/missed) 6 else "none"
+  IO.println (s!"{label} pace envelope gain {fmtF gain 9} pace radius frames {fmtF width 6} " ++
+    s!"steady allowance frames {fmtF (4*width) 6} ms {fmtF (4000*width/cfg.rate) 9} " ++
+    s!"cost/s {fmtF (fixed+timing) 6} required plays/s {need} " ++
+    "(zero overlap intercept, both prior rates open)")
   let left := missed*slow - (fixed + missed*price + rises)
   unless [rises,fixed,sync].all (fun x => x.isFinite && 0 ≤ x) && left.isFinite do
     throw (IO.userError "Invalid charge for delivery and buffer increases")
@@ -11149,11 +11196,6 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         Float.exp maxClockLogRateK * (Float.exp maxClockLogRateK * cfg.blockDur +
           supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
         Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
-    let ds := probeDeadlines params cfg.blockDur pairs
-    let knownClock := ProbeGrid.scheduledMoment cfg params pi pairs (fun _ => ds)
-      (probeThreshold cfg params) 0
-    unless 0 ≤ knownClock && knownClock.isFinite do
-      throw (IO.userError "Invalid probe clock second moment")
     let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
     -- The first grid point covering the wire cutoff avoids paying the
     -- propagation band while leaving room for more attempts.
@@ -11210,7 +11252,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   let params := deriveParams cfg la weights tkn
   let scale := (max 1 R).toFloat * o.seconds.toFloat
   let intervals (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
-    g.checked.service.credited)).sum.toFloat / scale
+    max g.checked.service.credited g.checked.service.forced)).sum.toFloat / scale
   let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
   reportRenewalForecast cfg params label
   let frames := params.playout.lagFrames

@@ -597,6 +597,73 @@ theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (cli
 local notation "clockCost" => clockAllowance dep la c kn
 local notation "moment" => ProbeGrid.overlapMoment dep la c kn ds threshold
 
+local notation "certified" => Service.rate dep la c hk
+
+omit hcut hc hb hp in
+/-- Credit the input histories that force the implemented regulator to
+issue commands. This directly reduces the settled part of `betweenLoss`
+before pricing the remaining sender and receiver decisions. -/
+theorem settledBetween_add_feedback_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + certified ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) := by
+  have ht : settledTiming dep la c hk pairs ≤ senderTimingRate dep la c kn pairs (moment pairs) :=
+    (min_le_left ..).trans (probeTimingRate_le_sender dep la c pairs
+      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+  refine (add_le_add le_rfl (Service.rate_le dep la c hk)).trans
+    ((Service.settledBetween_le dep la c hk pairs clip hR n).trans ?_)
+  exact (add_le_add ht le_rfl).trans_eq (by ac_rfl)
+
+omit hcut hc hb hp in
+/-- Keep the smaller of the original settled rate and the rate after
+subtracting the regulator's guaranteed command credit. -/
+theorem excess_le_feedback (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) - certified)) atTop := by
+  refine (excess_le_decisions dep la c hk hσ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_remaining dep la c l j hk true)).trans ?_
+  refine (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (le_min (settledBetween_rate dep la c l hk _ hR pairs) ?_))
+  exact ENNReal.le_sub_of_add_le_right (Service.rate_ne_top dep la c hk)
+    (settledBetween_add_feedback_le dep hR la c hk pairs hf hz l _)
+
+omit hcut hc hb in
+/-- Compare the controller with silence under the joint law. The two
+open rates are service forced by the offers and probe overlap. The
+device erasure allowance is restored once outside the settled loss. -/
+theorem controller_add_feedback_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + certified ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) := by
+  refine (add_le_add le_rfl (Service.rate_le dep la c hk)).trans
+    ((Service.controller_add_issued_with dep la c hk hp hR
+      (probeTiming_bounds dep la c hk pairs hR)).trans ?_)
+  exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
+    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+
+omit hcut hc hb in
+theorem allLosses_add_feedback_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        certified ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) :=
+  (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs) le_rfl).trans
+    (controller_add_feedback_le dep hR la c hk hp pairs hf hz)
+
 omit hp in
 /-- Cap the price of the settled part of `betweenLoss` using both
 histories. The comparison of future decisions is left explicit. -/

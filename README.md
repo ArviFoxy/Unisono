@@ -473,21 +473,30 @@ late for the first sample and still serve the rest of the block.
 shows the whole-block charge for comparison. The rate of commanded
 mutes remains open.
 
-The [`ServiceIntervals` check](docs/theorems.md#counting-service-from-request-inputs)
-uses the cache, clock readings and schedule at each request. When the
-guard accepts every position the receiver could try first, that slot
-earns credit immediately. Consecutive slots can each earn credit.
-Otherwise a restart check can guarantee one play somewhere in a longer
-interval. The evaluator checks each credited interval against the issued
-commands. Only intervals wholly inside the scored window count.
+With `--windows`, two [service checks](docs/theorems.md#counting-service-from-request-inputs)
+use the history of local clocks, schedules and available audio. They
+predict which requests must produce play commands. The evaluator checks
+each prediction against the actual commands before device erasures.
 
-With `--windows`, `service intervals /s` reports the count per speaker
-per second. For complete prefixes, `service comparison /s` prices these
-plays against silence and deducts timing uncertainty, speed changes,
-extra skipped frames and late callbacks. The timing estimate uses the
-receiver's positions and clock observations on played frames. A positive
-net figure in a finite run does not establish positive savings under
-the full prior. The long-run credit and timing estimates remain open.
+* `ServiceIntervals` guarantees a play in a single slot or somewhere
+  in a longer interval using the restart rule. It counts only complete,
+  disjoint intervals inside the scoring window.
+* `PaceEnvelope` uses the regulator's response to the target, including
+  its limits on speed and speed changes. `forced` counts individual slots
+  where the test guarantees a play. A zero gain disables this test.
+  `credited` takes the larger of the two counts per speaker because
+  they can cover the same plays.
+
+`service intervals /s` reports that combined count per speaker per second.
+For complete prefixes, `service comparison /s` prices the credit against
+timing estimated on played frames, speed changes, extra skipped frames
+and late callbacks. The `pace envelope gain` row uses the probe bound
+for timing instead. With positive gain, its steady allowance is the
+margin on each side of a target advancing one frame per slot from
+startup. Its required play rate assumes
+zero unresolved overlap between the two clock histories. A positive
+margin in a replay leaves both the full-prior service rate and the
+clock overlap to prove.
 
 The [single-block service bound](docs/theorems.md#from-source-blocks-to-issued-commands)
 starts with the regulator's first proposed position at each slot.
@@ -725,6 +734,10 @@ the clock check but still does not play. `removed` counts previously
 charged slots outside the quota or associated with late originals.
 The joint cost combines the narrower count with clock error, delivery
 credit and buffer adjustments.
+
+On the same quota, `PaceEnvelope.selected` counts forced plays.
+`freshUnpriced` counts the fresh slots left over, including every
+`freshIdle` slot and any plays the feedback test could not guarantee.
 
 `QuotaBalance` caps each speaker's share of that calculation at the
 number of slots credited to it. `capRemoved` counts the excess.

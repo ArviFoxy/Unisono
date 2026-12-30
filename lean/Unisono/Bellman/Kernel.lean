@@ -486,6 +486,62 @@ def ServiceOffer.covers (o : ServiceOffer K) (fast v : K) (k : Nat)
         sMax o.target (sAdd r fast))
   o.containsRange (lo,hi)
 
+/-- Enclose the regulator coordinate x + (1-g)/g · v, where v is the
+offset from nominal pace. At slot k, the lower endpoint includes forward
+motion at the speed ceiling through k-1. The upper endpoint bounds all
+previous plays. Keep the preceding upper endpoint separately for gaps. -/
+structure PaceEnvelope (K : Type) where
+  past : Option (K × K) := none
+  older : Option K := none
+  deriving Inhabited
+
+namespace PaceEnvelope
+
+/-- Maximum difference between the coordinate and the source position. -/
+def radius (u g : K) : K :=
+  if AlgScalar.lt s0 g then sMul (sDiv (sSub s1 g) g) u else s0
+
+/-- The unclipped feedback contracts toward the target. Allow three
+radii for its lag at the maximum speed, including the previous pace.
+A restart can only take its minimum forward step from an older play. -/
+def predict (a : PaceEnvelope K) (u d t : K) : K × K :=
+  match a.past with
+  | none => (t,t)
+  | some (l,h) =>
+    let fast := sAdd s1 u
+    let lag := sAdd d (sAdd d d)
+    let adjacent := sAdd h (sSub s1 u)
+    let high := a.older.elim adjacent fun x => sMax adjacent (sAdd x fast)
+    (sMin (sSub t lag) (sAdd l fast), sMax (sAdd t lag) high)
+
+/-- Every first candidate must pass the same timing, cache and
+switch guards. When position has zero price, use the interval count
+without this additional test. -/
+def forces (a : PaceEnvelope K) (u g : K) (o : ServiceOffer K) : Bool :=
+  let d := radius u g
+  let b := a.predict u d o.target
+  AlgScalar.lt s0 g && AlgScalar.le g s1 &&
+    o.containsRange (sSub b.1 d, sAdd b.2 d)
+
+def merge (x y : Option (K × K)) : Option (K × K) :=
+  match x, y with
+  | none, z | z, none => z
+  | some (l,h), some (l',h') => some (sMin l l', sMax h h')
+
+/-- A successful attempt when the target passes stays within the
+predicted envelope, even on retry. Otherwise use the full guard.
+A withheld command preserves its incoming coordinate. -/
+def advance (a : PaceEnvelope K) (u g : K) (o : ServiceOffer K) : PaceEnvelope K :=
+  let d := radius u g
+  let old := a.past.map fun (l,h) => (sAdd l (sAdd s1 u),h)
+  let play := if o.containsRange (o.target,o.target) then some (a.predict u d o.target)
+    else if a.past.isNone then none
+    else (o.bands.foldl (ServiceBand.includePast s0 0) none).map fun (l,h) =>
+      (sSub l d,sAdd h d)
+  ⟨merge old play, a.past.map Prod.snd⟩
+
+end PaceEnvelope
+
 /-- The speed interval limits the next step from every preceding play.
 For older positions the first restart can reach x + (k-i) (1+u).
 If it cannot reach the target, the retry can only advance farther.
