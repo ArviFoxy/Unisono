@@ -576,7 +576,24 @@ theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (cli
   exact add_le_add (Service.settledBetween_le dep la c hk pairs clip hR n) le_rfl
 
 local notation "clockCost" => clockAllowance dep la c kn
-local notation "moment" => ProbeGrid.attemptMoment dep la c kn reserve ds threshold
+local notation "moment" => ProbeGrid.overlapMoment dep la c kn reserve ds threshold
+
+omit hp in
+/-- Cap the price of the settled part of `betweenLoss` using both
+histories. The comparison of future decisions is left explicit. -/
+theorem excess_le_probe_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (senderTimingRate dep la c kn pairs (moment pairs) + (rough + (outputs pairs h + jump)))) atTop := by
+  have ht : settledTiming dep la c hk pairs ≤ senderTimingRate dep la c kn pairs (moment pairs) :=
+    (min_le_left ..).trans (probeTimingRate_le_sender dep la c pairs
+      (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))
+  exact (excess_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh hσ).trans
+    (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add ht le_rfl)))
 
 /-- Full joint law including the adaptive probe schedule. No analytic
 estimate of the two remaining rates is assumed here. -/
@@ -589,7 +606,7 @@ theorem controller_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (prediction_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
   exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
     (probeAllowance_le_clock dep la c pairs
-      (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs))) le_rfl
+      (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))) le_rfl
 
 theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
@@ -615,9 +632,9 @@ theorem controller_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
   refine (Service.controller_add_issued_with dep la c hk hp hR
     (probeTiming_bounds dep la c hk pairs hR)).trans ?_
   exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
-    (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs))
+    (ProbeGrid.moment_le_overlap dep la c kn hk reserve ds threshold hR hf hz pairs))
 
-/-- Sufficient test only. The full-prior supply and filtered probe
+/-- Sufficient test only. The full-prior supply and joint clock
 shortfalls still need quantitative bounds to certify a region. -/
 theorem below_silence_of_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))

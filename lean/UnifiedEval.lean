@@ -658,6 +658,8 @@ structure SpeakerScore where
   pendingRough : Bool := false
   coveredSeconds : Float := 0
   probeEnergy : Float := 0
+  receiverEnergy : Float := 0
+  excessEnergy : Float := 0
   senderEnergy : Float := 0
   atCeiling : Float := 0
   delay : FloatArray := FloatArray.empty
@@ -681,10 +683,13 @@ def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
 def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Window)
     (radii : FloatArray := FloatArray.empty)
     (inputs : Array LatencyInput := #[]) (senderRadii : FloatArray := FloatArray.empty)
-    (ceiling : Float := 0) : SpeakerScore := Id.run do
+    (ceiling : Float := 0) (directed : FloatArray := FloatArray.empty)
+    (path : Float := 0) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
   let mut coveredSeconds := 0.0
   let mut probeEnergy := 0.0
+  let mut receiverEnergy := 0.0
+  let mut excessEnergy := 0.0
   let mut senderEnergy := 0.0
   let mut atCeiling := 0.0
   let mut delay := FloatArray.empty
@@ -800,6 +805,10 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
           if 0 < radii.size then
             probeEnergy := probeEnergy + dt * ProbeBand.energy
               radii[k/out.block]! radii[(k+1)/out.block]!
+          if 0 < directed.size then
+            let energy := ProbeBand.energy directed[k/out.block]! directed[(k+1)/out.block]!
+            receiverEnergy := receiverEnergy + dt * energy
+            excessEnergy := excessEnergy + dt * ProbeGrid.uncoveredEnergy energy path
           if 0 < senderRadii.size then
             let l := senderRadii[k/out.block]!
             let h := senderRadii[(k+1)/out.block]!
@@ -808,7 +817,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,
-    senderEnergy,atCeiling,delay,uncertainty,clock,drop,capSum,carry,
+    receiverEnergy,excessEnergy,senderEnergy,atCeiling,delay,uncertainty,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,ground,frameFrontier last⟩
 
 /-- Whole-frame check of the source advance inequality, including
@@ -4355,6 +4364,8 @@ structure Trial where
   inGateStale : Float
   staticSq : Float
   probeMoment : Float
+  receiverMoment : Float
+  excessMoment : Float
   senderMoment : Float
   atCeiling : Float
   staticEnvelope : Float
@@ -4423,6 +4434,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut bands := Vector.replicate H (none : Option (Float × Float))
   -- Evaluation only. Probe arrivals use sender time and never enter the receiver.
   let mut history := Vector.replicate H ([] : List (Float × Float))
+  -- Hidden path data enter only the post-hoc timing check.
+  let travel := fun h : Fin H =>
+    ((world.links[cfg.sender][h].map (·.base)).getD 0,
+      (world.links[h][cfg.sender].map (·.base)).getD 0)
+  let mut directed := Array.replicate R FloatArray.empty
   let mut senderRadii := Array.replicate R FloatArray.empty
   let mut radii := Array.replicate R FloatArray.empty
   let mut latencyInputs : Array (Array LatencyInput) := Array.replicate R #[]
@@ -4662,6 +4678,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         unless radii[r.val]!.size == b && width.isFinite && 0 ≤ width do
           throw "Invalid probe interval or callback order"
         radii := radii.modify r.val (·.push width)
+        let (fwd,rev) := travel h
+        let narrow := ProbeBand.directed cfg params r b now orig sp bands[h] fwd rev
+        unless narrow.isFinite && 0 ≤ narrow && narrow ≤ width do
+          throw "Invalid propagation correction to the receiver interval"
+        directed := directed.modify r.val (·.push narrow)
         let a := match rx.sync with
           | some info =>
             let xs := history[h].takeWhile (fun x => info.refTime - ProbeGrid.span params ≤ x.1)
@@ -4679,7 +4700,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           if t < atK then
             let correction := sp.1 + sp.2 * (k.toFloat / cfg.rate) - (orig + k.toFloat / cfg.rate)
             let truth := world.hosts[cfg.sender].clk.read atK - clk.read atK
-            unless (correction-truth).abs ≤ width + 1e-9*(1+now.abs+orig.abs) do
+            unless (correction-truth).abs ≤ narrow + 1e-9*(1+now.abs+orig.abs) do
               throw s!"Clock correction outside probe bound on speaker {r} at slot {k}"
             -- A forced change of the admission bit can violate the original gate.
             if !(takeProposal && (request matches some (.admission ..))) then
@@ -4972,7 +4993,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if w.inside (d.line.time ys.size) then missedDeadline := missedDeadline+1
       ys := ys.push (-1)
     let score := scoreSpeaker cfg.rate world.cap.line d.line ys w radii[r.val]! latencyInputs[r.val]!
-      senderRadii[r.val]! (ProbeGrid.radius cfg params r params.syncBudget)
+      senderRadii[r.val]! (ProbeGrid.radius cfg params r params.syncBudget) directed[r.val]!
+      (ProbeGrid.coveredPath cfg params r (travel (cfg.host r)).1 (travel (cfg.host r)).2)
     if account then
       accounts := speakerAccount world.cap.line world.target d.line score w :: accounts
     outputs := outputs.push ys
@@ -5142,6 +5164,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     rate late,rate unavailable,rate stale,rate (traces.map (·.beforeSync)).toList.sum,
     rate (traces.map (·.preProbe)).toList.sum,rate forced,rate residual,staticSq / (max 1 R).toFloat,
     (scores.foldl (fun x s => x+s.probeEnergy) 0) / ((w.stop-w.warm)*R.toFloat),
+    (scores.foldl (fun x s => x+s.receiverEnergy) 0) / ((w.stop-w.warm)*R.toFloat),
+    (scores.foldl (fun x s => x+s.excessEnergy) 0) / ((w.stop-w.warm)*R.toFloat),
     (scores.foldl (fun x s => x+s.senderEnergy) 0) / ((w.stop-w.warm)*R.toFloat),
     (scores.foldl (fun x s => x+s.atCeiling) 0) / ((w.stop-w.warm)*R.toFloat),envelope,
     wait.rates rate,offers,rate policy,rate duringRise,causes,
@@ -5244,6 +5268,11 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   -- longer round trip, with a faster observation in the previous cell.
   let probe := { p with
     knobs := { p.knobs with syncWin := 8 }, fenceAge := 4, syncSlopeCap := 0.125, syncBudget := 6 }
+  let reduced := ProbeBand.tighten (0.002 : Float) 0.005 (some (1,2))
+  let slow := Float.exp (-maxClockLogRateK)
+  check (reduced.any fun x => close x.1 (1+slow*0.002) && close x.2 (2-slow*0.005) &&
+      !close x.1 (1+slow*0.005) && (ProbeBand.tighten (0.002 : Float) 0.005 none).isNone)
+    "the sender reply raises the lower edge and the receiver ping lowers the upper edge"
   let replies := (List.range 19).map fun j => (j.toFloat, 1.0)
   let last := (19.0, 3.0)
   check (ProbeGrid.cells probe == 20 && ProbeGrid.step probe == 1 &&
@@ -7383,6 +7412,11 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     FloatArray.empty #[] (floats [2,1]) 2
   check (close priced.senderEnergy expected && close priced.atCeiling 2)
     "only the first crossing charges the sender history, using the worse endpoint"
+  let corrected := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩
+    (directed := floats [1,2]) (path := expected / 4)
+  check (close corrected.receiverEnergy expected && close corrected.excessEnergy (expected / 2) &&
+      ProbeGrid.uncoveredEnergy (expected / 4) expected == 0)
+    "both endpoints contribute to the first cover and the path allowance applies once per frame"
   let xs := floats [-1,-1,-1,0,1,-1,0,1]
   let args : Array LatencyInput := #[⟨(0,1), none⟩, ⟨(2,1), some (1,1,0)⟩]
   let w : Window := ⟨0,8,1⟩
@@ -8706,7 +8740,8 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
     result, addedFrameCost, accounts, visit := extra.visit,
-    probeMoment := extra.probeMoment, senderMoment := extra.senderMoment, atCeiling := extra.atCeiling},replayed)
+    probeMoment := extra.probeMoment, receiverMoment := extra.receiverMoment,
+    excessMoment := extra.excessMoment, senderMoment := extra.senderMoment, atCeiling := extra.atCeiling},replayed)
 
 -- Keep world generation and scoring inside the task, even after optimization.
 @[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
@@ -9801,6 +9836,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"SenderProbes {label} seed={o.seed+i} rmsMs={fmtF (1000*Float.sqrt t.senderMoment) 6} " ++
         s!"ceilingSecondsPerSecond={fmtF t.atCeiling 8} sync={fmtF (weights.sync *
           ProbeBand.sync (ProbeGrid.base cfg params) t.senderMoment) 6}")
+      unless 0 ≤ t.excessMoment && t.excessMoment ≤ t.receiverMoment && t.receiverMoment ≤ t.probeMoment do
+        throw (IO.userError "Clock interval costs out of order")
+      IO.println (s!"ReceiverProbes {label} seed={o.seed+i} rawMs2={fmtF (1e6*t.probeMoment) 9} " ++
+        s!"directedMs2={fmtF (1e6*t.receiverMoment) 9} excessMs2={fmtF (1e6*t.excessMoment) 9} " ++
+        s!"sync={fmtF (weights.sync * ProbeBand.sync (ProbeBand.base cfg params) t.receiverMoment) 6}")
       let peak := max 0 (admissionSwitchUpper R true cfg.rate params.knobs.syncRisk
         params.syncBudget params.syncBudget weights)
       let scale := (max 1 a.total).toFloat

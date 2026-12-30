@@ -1670,6 +1670,25 @@ def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     let err := sMax (sSub delta (sSub l pad)) (sSub (sAdd u pad) delta)
     sMin cap (sAdd (sMax s0 err) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
 
+/-- Convert a physical one-way propagation time to a lower bound
+on elapsed clock time. These path values are for analysis only. -/
+def travel (seconds : K) := sMul (sExp (sNeg maxClockLogRateK)) seconds
+
+/-- The reply must have travelled from the sender before its timestamp
+can give a lower bound. The earlier ping travelled the other way.
+Keep their distinct delays inside the two one-sided inequalities. -/
+def tighten (forward reverse : K) (band : Option (K × K)) : Option (K × K) :=
+  band.map fun x => (sAdd x.1 (travel forward),sSub x.2 (travel reverse))
+
+/-- The observer can deduct the shorter trip even from the admission
+fallback. The running receiver never sees either propagation time. -/
+def directed (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (b : Nat) (now orig : K) (sp : K × K) (band : Option (K × K))
+    (forward reverse : K) : K :=
+  let cap := sSub (startupClockError cfg p r) (travel (sMin forward reverse))
+  sMin (radius cfg p r b now orig sp band)
+    (sMin (sMax s0 cap) (radius cfg p r b now orig sp (tighten forward reverse band)))
+
 /-- Charge the worse of the two endpoints of the first covering step. -/
 def energy (left right : K) : K := square (sMul (sExp maxClockLogRateK) (sMax left right))
 
@@ -1725,6 +1744,21 @@ def allowance (p : DerivedParams K) (ref : K) (xs : List (K × K)) : K :=
 def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
   if cfg.host r = cfg.sender then s0
   else sAdd (sDiv a (sSub s1 p.syncSlopeCap)) (clockTerms cfg p r).slope
+
+/-- Part of the clock energy paid even if all probes fail. The path
+term in the deadline proof already pays at least this much. -/
+def coveredPath (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (forward reverse : K) : K :=
+  if cfg.host r = cfg.sender then s0 else
+  let b := p.syncBudget
+  let half := sDiv (sMin (sAdd b b) (sAdd forward reverse)) (sAdd s1 s1)
+  let width := sMax s0 (sSub (sAdd (radius cfg p r s0) half)
+    (ProbeBand.travel (sMin forward reverse)))
+  ProbeBand.energy width width
+
+/-- A simultaneous failure can cost at most the part of the receiver
+interval still unpaid on the same source frame. -/
+def uncoveredEnergy (receiver path : K) := sMax s0 (sSub receiver path)
 
 /-- Bound the peer's wait from the timestamp of the ping it answers.
 A later ping may replace the original. The next timer is at most one

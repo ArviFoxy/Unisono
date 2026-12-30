@@ -634,7 +634,9 @@ The bound still pays for the late originals. Read `OutputGaps` and
 `Playback` for the actual misses. With a warm-up the row compares
 increments during the scored interval, so requests for earlier blocks
 can cross its boundary. The proofs use prefixes from time zero.
-The long-run shortfall and probe outage rates are still open.
+The long-run supply shortfall and the [remaining cost of probe
+failures](docs/theorems.md#when-both-probe-histories-leave-uncertainty)
+still need full-prior estimates.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
@@ -1029,6 +1031,23 @@ at startup can fill that allowance. A silent speaker contributes zero
 here, so read `OutputGaps` and `Quality` alongside it. The proof uses the
 cheapest valid timing bound and credits issued playback separately.
 The reported limit on sender RMS assumes a specified issue rate.
+
+[`ReceiverProbes`](docs/theorems.md#when-both-probe-histories-leave-uncertainty)
+checks the same playback from the receiver's timestamps. A missing
+sender probe can be harmless when the receiver already has a narrow
+interval for the clock offset. Each field averages over speakers and
+weights source frames by duration. Unplayed frames contribute zero.
+
+* `rawMs2` uses the receiver's local clock interval.
+* `directedMs2` tightens each edge using the minimum travel time in
+  its direction. Only the offline check sees these travel times.
+* `excessMs2` deducts the path allowance already in the bound, with a
+  minimum of zero on **each frame**. It caps the extra squared error
+  that failed probes can cost in this window.
+* `sync` prices the tightened interval with the capture, device and
+  controller allowances. The realized synchronization score is in
+  `Playback`.
+
 The [delivery bound](docs/theorems.md#from-packet-delivery-to-clock-error)
 separates clock drift during a reply from lost and late packets.
 The `probe delivery sum` row uses one capture block as an example budget

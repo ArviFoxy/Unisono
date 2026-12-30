@@ -1069,7 +1069,7 @@ private theorem history_charge [Fintype H] (hR : 0 < R)
 include hk in
 private theorem probe_charge [Fintype H] (hR : 0 < R) :
     Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
-      (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.moment dep la c kn).toReal) := by
+      (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.directedMoment dep la c kn).toReal) := by
   have he : ProbeBand.base cfg tp = speakerMean (fun j => (chosen + readLimit j)^2) := by
     unfold ProbeBand.base
     congr 1
@@ -1078,16 +1078,16 @@ private theorem probe_charge [Fintype H] (hR : 0 < R) :
     rfl
   rw [he]
   refine history_charge dep la c hk hR (chosen) (by rw [radius_eq]; exact min_le_right ..)
-    (reads) (fun j => readLimit j) (ProbeBand.width dep la c kn)
-    (deviceRead_bound dep la c hk) ?_ ?_ ?_ (ProbeBand.risk_bound dep la c hk)
+    (reads) (fun j => readLimit j) (ProbeBand.directedWidth dep la c kn)
+    (deviceRead_bound dep la c hk) ?_ ?_ ?_ (ProbeBand.directedRisk_bound dep la c hk)
   · exact fun j i => measurable_const.mul
       ((measurable_capDevErrSup dep kn i).add (selected_measurable dep la c j i)).abs
   · exact fun ω j i => add_nonneg (mul_nonneg (Real.exp_pos _).le (abs_nonneg _))
-      (mul_nonneg (Real.exp_pos _).le (ProbeBand.width_nonneg dep la c hk ω j i))
+      (mul_nonneg (Real.exp_pos _).le (ProbeBand.directedWidth_nonneg dep la c hk ω j i))
   · intro ω j i a
     rw [mul_add, add_comm (reads j ω i)]
     exact add_le_add
-      (mul_le_mul_of_nonneg_left (ProbeBand.error_le_width dep la c hk ω j a) (Real.exp_pos _).le)
+      (mul_le_mul_of_nonneg_left (ProbeBand.error_le_directedWidth dep la c hk ω j a) (Real.exp_pos _).le)
       (mul_le_mul_of_nonneg_left ((endpointTimestampError_le dep la c j hk ω i a).2.trans
         (le_abs_self _)) (Real.exp_pos _).le)
 
@@ -2236,7 +2236,7 @@ variable (kn) in
 two frame prices are the same latency and tracking charges as before. -/
 def probeFrames : ℝ :=
   (c.sync : ℝ) * min
-    (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.moment dep la c kn).toReal)
+    (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.directedMoment dep la c kn).toReal)
     (ProbeBand.sync (ProbeGrid.base cfg tp) (ProbeGrid.moment dep la c kn).toReal) +
       (scores).2.1 + (scores).2.2
 
@@ -2269,7 +2269,7 @@ theorem probeTimingRate_le :
   add_le_add le_rfl (ENNReal.ofReal_le_ofReal (min_le_right ..))
 
 variable (kn) in
-/-- Replace both selected clock histories by a bound on the sender
+/-- Replace the joint clock history by a bound on its second
 moment. Keep the admission cap if the supplied bound is loose. -/
 def senderTimingRate (m : ℝ) : ℝ≥0∞ :=
   let frames := (c.sync : ℝ) * ProbeBand.sync (ProbeGrid.base cfg tp) m +

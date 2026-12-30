@@ -344,25 +344,48 @@ theorem rawWidth_mem (n : ℕ) : rawWidth dep la c kn p r n ∈ Set.Icc 0 (radiu
     exact (endpoint_mem dep la c hk p r a).2
 
 variable (kn) in
-/-- Remove the common part of the two directional delays from the
-radius. The empty set of covers still receives zero. -/
+/-- Choose the tighter clock bound on the same speaker and frame,
+before taking either the mean over speakers or the time average. -/
 def width (n : ℕ) : ℝ :=
-  max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r))
+  min (max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r)))
+    (ProbeBand.directedWidth dep la c kn p r n)
 
 include hk in
 theorem width_le_raw (n : ℕ) :
     width dep la c kn p r n ≤ rawWidth dep la c kn p r n :=
-  max_le (rawWidth_mem dep la c hk p r n).1
-    (sub_le_self _ (propagationCredit_nonneg ..))
+  (min_le_left ..).trans (max_le (rawWidth_mem dep la c hk p r n).1
+    (sub_le_self _ (propagationCredit_nonneg ..)))
 
 include hk in
 theorem width_mem (n : ℕ) : width dep la c kn p r n ∈ Set.Icc 0 (radius cfg tp r B) :=
-  ⟨le_max_left .., (width_le_raw dep la c hk p r n).trans (rawWidth_mem dep la c hk p r n).2⟩
+  ⟨le_min (le_max_left ..) (ProbeBand.directedWidth_nonneg dep la c hk p r n),
+    (width_le_raw dep la c hk p r n).trans (rawWidth_mem dep la c hk p r n).2⟩
+
+include hk in
+private theorem receiver_error {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a + endpointTimestampError dep la c kn r p n a ≤
+      ProbeBand.directedWidth dep la c kn p r n + timingEnvelope dep la c kn r 1 (fun _ => 0) p n := by
+  have ht : ((W).speaker r).asked a.b < ((W).speaker r).out a.k :=
+    ((S).toUncoded la).asked_lt_out_of_plays (W) la a.inBlock (by
+      rw [CodedSolution.toUncoded_plays_eq]
+      exact a.played)
+  have hd := (abs_nonneg _).trans (abs_outOrigin_sub_out_le_speakerOutDevErrFrame
+    dep la c hk p r a.covers a.minimal a.pair a.inBlock ht)
+  obtain ⟨_,ha,hf⟩ := clockTerms_nonneg dep la c r hk
+  refine add_le_add (ProbeBand.error_le_directedWidth dep la c hk p r a)
+    ((endpointTimestampError_le dep la c r hk p n a).2.trans ?_)
+  unfold timingEnvelope
+  dsimp only
+  rw [zero_add, one_mul, add_mul, one_mul]
+  exact le_add_of_nonneg_of_le (mul_nonneg ha (hostPairClockRate_nonneg ..))
+    (add_le_add le_rfl (le_add_of_nonneg_left (mul_nonneg hf hd)))
 
 include hk in
 theorem error_le_width {n : ℕ} (a : Endpoint n) :
     endpointClockError dep la c kn r p n a + endpointTimestampError dep la c kn r p n a ≤
       width dep la c kn p r n + timingEnvelope dep la c kn r 1 (fun _ => 0) p n := by
+  rw [width, ← min_add_add_right]
+  refine le_min ?_ (receiver_error dep la c hk p r a)
   have hu : endpoint dep la c p r a ≤ rawWidth dep la c kn p r n := by
     apply le_csSup _ (Set.mem_range_self a)
     exact ⟨radius cfg tp r B, by rintro x ⟨e,rfl⟩; exact (endpoint_mem dep la c hk p r e).2⟩
@@ -371,7 +394,7 @@ theorem error_le_width {n : ℕ} (a : Endpoint n) :
   unfold timingEnvelope
   dsimp only
   have hw : rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r) ≤
-      width dep la c kn p r n := le_max_right ..
+      max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r)) := le_max_right ..
   linarith only [hu,he,ht,hw]
 
 variable (kn) in
@@ -578,7 +601,8 @@ theorem uncovered_width {n : ℕ} (hm : ¬ PlaysFrame ((S).plays (W) la r) n) :
     width dep la c kn p r n = 0 := by
   have h : Set.range (endpoint dep la c (kn := kn) p r (n := n)) = ∅ := by
     exact Set.eq_empty_of_forall_notMem (by rintro x ⟨a,_⟩; exact hm ⟨a.first,a.covers⟩)
-  rw [width, rawWidth, h, Real.sSup_empty, max_eq_left (sub_nonpos.mpr (propagationCredit_nonneg ..))]
+  rw [width, rawWidth, h, Real.sSup_empty, max_eq_left (sub_nonpos.mpr (propagationCredit_nonneg ..)),
+    ProbeBand.uncovered_directedWidth dep la c p r hm, min_self]
 
 end Replay
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

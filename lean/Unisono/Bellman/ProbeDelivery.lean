@@ -771,17 +771,89 @@ private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : Fit
     exact le_trans (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
       (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
       (mul_le_mul_of_nonneg_left (width_le_raw dep la c hk p r n) (Real.exp_pos _).le) 2)) hu
+  have hw : width dep la c kn p r n ≤
+      max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r)) := min_le_left ..
+  refine le_trans (add_le_add (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
+    (mul_le_mul_of_nonneg_left hw (Real.exp_pos _).le) 2)) le_rfl) ?_
   rcases le_total (pathRadius dep la c kn r p) (rawWidth dep la c kn p r n) with hw | hw
   · exact (rebate_le_difference dep la c hk p r hr le_rfl hw).trans hu
   exact (rebate_le_difference dep la c hk p r hr hw le_rfl).trans
     (le_add_right (le_add_right (pathRadius_paid dep la c hk p r hr hd)))
 
 variable (kn) in
+/-- Deduct the part already covered by the path term on this draw.
+A missing cover incurs no residual even if every probe failed. -/
+def receiverExcess (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  let fwd := ProbeBand.oneWay ω dep.sender (dep.host r)
+  let rev := ProbeBand.oneWay ω (dep.host r) dep.sender
+  ENNReal.ofReal (uncoveredEnergy ((E * ProbeBand.directedWidth dep la c kn ω r n)^2)
+    (coveredPath cfg tp r fwd rev))
+
+include hk in
+private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
+    (hf : FitsAll tp reserve ds) (n : ℕ) :
+    ENNReal.ofReal (coveredPath cfg tp r (ProbeBand.oneWay p dep.sender (dep.host r))
+      (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r reserve ds p n := by
+  by_cases hr : dep.host r = dep.sender
+  · rw [coveredPath, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    exact (ENNReal.ofReal_zero.le).trans zero_le
+  have hd : ∀ d ∈ ds, 0 < d := fun d h => (hf d h).1
+  have hp := (rebate_le_difference dep la c hk p r hr
+    (le_refl (pathRadius dep la c kn r p)) le_rfl).trans (pathRadius_paid dep la c hk p r hr hd)
+  have hn : rebate dep la c kn r p ≠ ⊤ := by
+    rw [rebate,ite_eq_right hr]
+    exact ENNReal.ofReal_ne_top
+  refine le_add_right (ENNReal.le_of_add_le_add_right hn ?_)
+  rw [tsub_add_cancel_of_le (rebate_paid dep la c hk p r hd)]
+  rw [coveredPath, ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+  let f := ProbeBand.oneWay p dep.sender (dep.host r)
+  let b := ProbeBand.oneWay p (dep.host r) dep.sender
+  let x := max 0 (radius cfg tp r 0 + min ((tp).syncBudget+(tp).syncBudget) (f+b) / (1+1) -
+    ProbeBand.travel (min f b))
+  change ENNReal.ofReal (ProbeBand.energy x x) + _ ≤ _
+  rw [ProbeBand.energy, maxClockLogRateK_eq]
+  change ENNReal.ofReal ((E * max x x) * (E * max x x)) + _ ≤ _
+  rw [max_self, ← sq]
+  unfold x f b
+  rw [ProbeBand.oneWay_add, ProbeBand.min_travel, one_add_one_eq_two]
+  exact hp
+
+include hk in
+/-- The receiver timestamps bound the same error even if all sender
+deadlines are missed. Only excess over the paid path can remain. -/
+private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
+    (hf : FitsAll tp reserve ds) (n : ℕ) :
+    ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
+      knownPaid dep la c kn r reserve ds p n + receiverExcess dep la c kn r p n := by
+  have hw : width dep la c kn p r n ≤ ProbeBand.directedWidth dep la c kn p r n := min_le_right ..
+  refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
+    (mul_le_mul_of_nonneg_left hw (Real.exp_pos _).le) 2)).trans ?_
+  refine le_trans ?_ (add_le_add (coveredPath_paid dep la c hk p r hf n) le_rfl)
+  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right _ _))).trans
+    (ENNReal.ofReal_add_le ..)
+
+/-- Average after combining charges within one speaker and source frame. -/
+def frameRate (g : Fin R → U → ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ ω, (world ω).accruedFrames
+    (fun n => (R : ℝ≥0∞)⁻¹ * ∑ j, g j ω n) T ∂μ
+
+theorem frameRate_mono {g h : Fin R → U → ℕ → ℝ≥0∞}
+    (hle : ∀ j ω n, g j ω n ≤ h j ω n) : frameRate dep g ≤ frameRate dep h := by
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun ω => (world ω).accruedFrames_mono (fun n => ?_) T
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => hle j ω n) zero_le
+
+variable (kn) in
 /-- Duration-weighted excess for packet failures. Repeated failures
 in one cell never incur multiple payments at the same deadline. -/
 def remainingRate (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) : ℝ≥0∞ :=
-  longRun fun T => ∫⁻ ω, (world ω).accruedFrames
-    (fun n => (R : ℝ≥0∞)⁻¹ * ∑ j, remainingPaid dep la c kn j (reserve j) (ds j) ω n) T ∂μ
+  frameRate dep fun j => remainingPaid dep la c kn j (reserve j) (ds j)
+
+variable (kn) in
+def cappedPaid (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  min (remainingPaid dep la c kn r (reserve r) (ds r) ω n) (receiverExcess dep la c kn r ω n)
 
 omit pop support in
 private theorem all_paid (ds : List ℝ) (mark : ℝ → ℝ≥0∞) (h : ∀ d, mark d ≤ 1) :
@@ -819,6 +891,40 @@ def deadlineMoment (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (pairs : 
   (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
     (remainingRate dep la c kn reserve ds).toReal
 
+variable (kn) in
+theorem capped_le (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) :
+    frameRate dep (fun j => cappedPaid dep la c kn j reserve ds) ≤
+      remainingRate dep la c kn reserve ds :=
+  frameRate_mono dep fun _ _ _ => min_le_left ..
+
+include hk in
+theorem moment_le_capped [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
+    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs : ℕ) :
+    (moment dep la c kn).toReal ≤
+      (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
+      (frameRate dep fun j => cappedPaid dep la c kn j reserve ds).toReal := by
+  have hb := Charge.mean hR (fun j => known_rate dep la c hk j (hf j) pairs)
+  have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+    ((capped_le dep la c kn reserve ds).trans (remainingRate_le dep la c kn hR reserve ds))
+  have h : moment dep la c kn ≤ ENNReal.ofReal
+      (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
+      frameRate dep (fun j => cappedPaid dep la c kn j reserve ds) := by
+    refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, cappedPaid dep la c kn j reserve ds ω n)
+      (y := fun ω n => ENNReal.ofReal (risk dep la c kn ω n ^ 2)) hb ?_
+    intro ω n
+    have hr : 0 < (R : ℝ) := by exact_mod_cast hR
+    rw [risk,ProbeBand.rms_sq,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
+      ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
+      ← mul_add,← sum_add_distrib]
+    refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+    rw [cappedPaid, ← min_add_add_left]
+    exact le_min (width_paid dep la c hk ω j (hf j) n)
+      (width_paid_receiver dep la c hk ω j (hf j) n)
+  have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) h
+  rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
+  exact hm
+
 include hk in
 /-- The full-prior clock term in the playback bound, using the first
 successful deadline in each frame window. The inequalities hold for
@@ -826,24 +932,9 @@ any finite list, including an empty list or a local speaker. -/
 theorem moment_le_deadlines [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
     {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs : ℕ) :
     (moment dep la c kn).toReal ≤ deadlineMoment dep la c kn reserve ds pairs := by
-  have hb := Charge.mean hR (fun j => known_rate dep la c hk j (hf j) pairs)
-  have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
-    (remainingRate_le dep la c (kn := kn) hR reserve ds)
-  have h : moment dep la c kn ≤ ENNReal.ofReal
-      (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-      remainingRate dep la c kn reserve ds := by
-    refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, remainingPaid dep la c kn j (reserve j) (ds j) ω n)
-      (y := fun ω n => ENNReal.ofReal (risk dep la c kn ω n ^ 2)) hb ?_
-    intro ω n
-    have hr : 0 < (R : ℝ) := by exact_mod_cast hR
-    rw [risk,ProbeBand.rms_sq,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
-      ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
-      ← mul_add,← sum_add_distrib]
-    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => width_paid dep la c hk ω j (hf j) n) zero_le
-  have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) h
-  rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
-  exact hm
+  exact (moment_le_capped dep la c hk hR hf pairs).trans (add_le_add le_rfl
+    (ENNReal.toReal_mono (ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+      (remainingRate_le dep la c (kn := kn) hR reserve ds)) (capped_le dep la c kn reserve ds)))
 
 end Deadlines
 

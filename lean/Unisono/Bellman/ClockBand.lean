@@ -75,25 +75,89 @@ private theorem offset_drift (h : H) {s t : Time} (ht : s ≤ t) :
       linarith only [hm, b]
   · linarith only [a]
 
+/-- Physical propagation on the directed link. This is used only by
+the error analysis, never by the estimator. -/
+def oneWay (i j : H) : ℝ :=
+  PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) i j *
+    PathSample.baseRtt (extractHyper p.1) i j
+
+omit support in
+theorem oneWay_add (i j : H) :
+    oneWay p i j + oneWay p j i = PathSample.baseRtt (extractHyper p.1) i j := by
+  unfold oneWay
+  rw [baseRtt_symm_sc _ j i, ← add_mul, baseSplit_add_symm_sc, one_mul]
+
+omit pop support in
+theorem travel_eq (d : ℝ) : travel d = Real.exp (-maxClockLogRate) * d := by
+  rw [travel, maxClockLogRateK_eq]
+  rfl
+
+omit support in
+theorem min_travel (h : H) :
+    travel (min (oneWay p dep.sender h) (oneWay p h dep.sender)) =
+      propagationCredit dep p h := by
+  rw [travel_eq, propagationCredit]
+  dsimp only
+  have he := oneWay_add p dep.sender h
+  rw [show (PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender h - 1 / 2) *
+        PathSample.baseRtt (extractHyper p.1) dep.sender h =
+      oneWay p dep.sender h - PathSample.baseRtt (extractHyper p.1) dep.sender h / 2 by
+        unfold oneWay; ring]
+  congr 1
+  rcases le_total (oneWay p dep.sender h) (oneWay p h dep.sender) with ha | ha
+  · rw [min_eq_left ha, abs_of_nonpos (by linarith only [he, ha])]
+    linarith only [he, ha]
+  rw [min_eq_right ha, abs_of_nonneg (by linarith only [he, ha])]
+  linarith only [he, ha]
+
+omit support in
+private theorem oneWay_nonneg (i j : H) : 0 ≤ oneWay p i j :=
+  mul_nonneg (PathSample.baseSplit_pos ..).le (PathSample.baseRtt_nonneg ..)
+
+private theorem flight (i j : H) {s t : Time} (ht : s + oneWay p i j ≤ t) :
+    s ≤ t ∧ travel (oneWay p i j) ≤ (readAt) dep.sender t - (readAt) dep.sender s := by
+  have h := (le_add_of_nonneg_right (oneWay_nonneg p i j)).trans ht
+  rw [travel_eq]
+  exact ⟨h, (mul_le_mul_of_nonneg_left (le_sub_iff_add_le'.mpr ht) (Real.exp_pos _).le).trans
+    (unifiedWorld_clock_sub_bounds dep p dep.sender h).1⟩
+
 /-- Intercepts must contain the true offset at the evaluation time,
 after widening by the physical relative clock rate. -/
 private def contains (localTime offset : ℝ) : Option (ℝ × ℝ) → Prop
   | none => True
   | some (l, u) => l ≤ offset + drift * localTime ∧ offset - drift * localTime ≤ u
 
+private def encloses (h : H) (t : Time) (band : Option (ℝ × ℝ)) :=
+  contains ((readAt) h t) ((readAt) dep.sender t - (readAt) h t)
+    (tighten (oneWay p dep.sender h) (oneWay p h dep.sender) band)
+
+private theorem weakens {h : H} {t : Time} {band : Option (ℝ × ℝ)}
+    (he : encloses dep p h t band) :
+    contains ((readAt) h t) ((readAt) dep.sender t - (readAt) h t) band := by
+  cases band with
+  | none => trivial
+  | some x =>
+    have hn (i j : H) : 0 ≤ travel (oneWay p i j) := by
+      rw [travel_eq]
+      exact mul_nonneg (Real.exp_pos _).le (oneWay_nonneg p i j)
+    exact ⟨(le_add_of_nonneg_right (hn dep.sender h)).trans he.1,
+      he.2.trans (sub_le_self _ (hn h dep.sender))⟩
+
 private theorem pong (h : H) {s v z y t : Time}
-    (h₁ : s ≤ v) (h₂ : v ≤ z) (h₃ : z ≤ y) (h₄ : y ≤ t) :
+    (h₁ : s + oneWay p h dep.sender ≤ v) (h₂ : v ≤ z)
+    (h₃ : z + oneWay p dep.sender h ≤ y) (h₄ : y ≤ t) :
     let rh := (readAt) h
     let rs := (readAt) dep.sender
     let off := rs t - rh t
-    rs z - rh y + drift * rh y ≤ off + drift * rh t ∧
-      off - drift * rh t ≤ rs v - rh s - drift * rh s := by
+    rs z - rh y + drift * rh y + travel (oneWay p dep.sender h) ≤ off + drift * rh t ∧
+      off - drift * rh t ≤ rs v - rh s - drift * rh s - travel (oneWay p h dep.sender) := by
+  obtain ⟨sv, hping⟩ := flight dep p _ _ h₁
+  obtain ⟨zy, hpong⟩ := flight dep p _ _ h₃
   have lo := (abs_le.mp (offset_drift dep p h h₄)).1
   have hi := (abs_le.mp (offset_drift dep p h
-    (h₁.trans (h₂.trans (h₃.trans h₄))))).2
-  have hm := ((W).clock dep.sender).strictMono.monotone
+    (sv.trans (h₂.trans (zy.trans h₄))))).2
   dsimp only
-  exact ⟨by linarith only [lo, hm h₃], by linarith only [hi, hm h₁]⟩
+  exact ⟨by linarith only [lo, hpong], by linarith only [hi, hping]⟩
 
 variable (kn) in
 /-- Two scalar accumulators. The fold runs over this host's observations
@@ -103,39 +167,34 @@ def observed (h : H) (n : ℕ) : Option (ℝ × ℝ) :=
 
 include hk in
 private theorem receive {n : ℕ} {m} (hm : m ∈ ((S).states (W) la n).inFlight)
-    (hr : m.destination ≠ dep.sender) {t : Time} (ht : m.arrival ≤ t)
+    (_hr : m.destination ≠ dep.sender) {t : Time} (ht : m.arrival ≤ t)
     {old : Option (ℝ × ℝ)}
-    (hi : contains ((readAt) m.destination t) ((readAt) dep.sender t - (readAt) m.destination t) old)
+    (hi : encloses dep p m.destination t old)
     (now : ℝ) (brought : List ℕ) :
-    contains ((readAt) m.destination t) ((readAt) dep.sender t - (readAt) m.destination t)
+    encloses dep p m.destination t
       (update dep.sender old (R := R) ⟨now, .received m.origin m.contents.1 brought
         ((readAt) m.destination m.reached)⟩) := by
   cases he : m.contents.1 with
   | pong a b d =>
     by_cases hs : m.origin = dep.sender
-    · have hne : m.destination ≠ m.origin := hs.symm ▸ hr
-      obtain ⟨s, v, z, h₁, h₂, h₃, h₄, ha, hb, hd⟩ :=
+    · obtain ⟨s, v, z, h₁, h₂, h₃, h₄, ha, hb, hd⟩ :=
         (tightSyncInv_run dep la c hk p la n).inFlight_pong_good m hm _ _ _ he
-      have forward := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
-        m.destination m.origin) (PathSample.baseRtt_pos (extractHyper p.1) hne)
-      have backward := mul_pos (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2)
-        m.origin m.destination) (PathSample.baseRtt_pos (extractHyper p.1) hne.symm)
-      have hp := pong dep p m.destination ((le_add_of_nonneg_right forward.le).trans h₁)
-        h₂ ((le_add_of_nonneg_right backward.le).trans h₃) (h₄.trans ht)
-      rw [hs] at hb hd
+      rw [hs] at h₁ h₃ hb hd
+      have hp := pong dep p m.destination h₁ h₂ h₃ (h₄.trans ht)
       simp only [update, ite_eq_left hs, ← ha, ← hb, ← hd]
       cases old with
       | none => exact hp
       | some q =>
-        exact ⟨max_le hi.1 hp.1, le_min hi.2 hp.2⟩
+        exact ⟨le_sub_iff_add_le.mp (max_le (le_sub_iff_add_le.mpr hi.1)
+            (le_sub_iff_add_le.mpr hp.1)),
+          le_sub_iff_add_le.mpr (le_min (le_sub_iff_add_le.mp hi.2) (le_sub_iff_add_le.mp hp.2))⟩
     · simpa only [update, ite_eq_right hs] using hi
   | _ => exact hi
 
 include hk in
 private theorem history (h : H) (hr : h ≠ dep.sender) (t : Time) (n : ℕ)
     (ht : (S).eventTime (W) la n ≤ t) :
-    contains ((readAt) h t) ((readAt) dep.sender t - (readAt) h t)
-      (observed dep la c kn p h n) := by
+    encloses dep p h t (observed dep la c kn p h n) := by
   unfold observed
   induction n with
   | zero => trivial
@@ -196,7 +255,8 @@ private theorem timely {n : ℕ} (a : Endpoint n) :
 
 include hk in
 private theorem fallback {n : ℕ} (a : Endpoint n) :
-    endpointClockError dep la c kn r p n a ≤ cap := by
+    endpointClockError dep la c kn r p n a ≤
+      max 0 (startupClockError cfg tp r - propagationCredit dep p (dep.host r)) := by
   obtain ⟨b, m, he, hb, hn, hfresh, _, _, _, _, hfen, _⟩ :=
     unifiedTightSolution_plays_guard dep la c kn (w := W) rfl r a.played
   have hbeq : b = a.b := le_antisymm (block_le hb a.inBlock le_rfl) (block_le a.inBlock hb le_rfl)
@@ -211,10 +271,11 @@ private theorem fallback {n : ℕ} (a : Endpoint n) :
   have hd := unifiedTightSolution_outEst_err_det dep la c hk p r a.next a.inBlock ht
   obtain ⟨_, hr, he⟩ := clockTerms_nonneg dep la c r hk
   apply le_max_of_le_right
+  rw [le_sub_iff_add_le]
   unfold endpointClockError
   dsimp only
   rw [← mul_one_div]
-  refine hc.trans ?_
+  refine (add_le_add hc le_rfl).trans ?_
   unfold startupClockError
   rw [startupDeviceError_real, show sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) (s1 : ℝ)
     = tightSkewSlope by
@@ -222,9 +283,10 @@ private theorem fallback {n : ℕ} (a : Endpoint n) :
         change ((2 : ℤ) : ℝ) / (↑(1 : ℕ)) = 2
         norm_num]
       rfl]
-  exact add_le_add (add_le_add (sub_le_self _ (propagationCredit_nonneg dep p (dep.host r)))
-    (mul_le_mul_of_nonneg_left (hostPairClockRate_le_tightSkewSlope dep p (dep.host r)) hr))
-    (mul_le_mul (le_add_of_nonneg_right zero_le_one) hd (abs_nonneg _) (add_nonneg he zero_le_one))
+  have h₁ := mul_le_mul_of_nonneg_left (hostPairClockRate_le_tightSkewSlope dep p (dep.host r)) hr
+  have h₂ := mul_le_mul (le_add_of_nonneg_right zero_le_one) hd (abs_nonneg _) (add_nonneg he zero_le_one)
+  rw [add_right_comm, add_right_comm (_ - _), sub_add_cancel]
+  exact add_le_add (add_le_add le_rfl h₁) h₂
 
 omit pop support in
 private theorem affine_error {δ slope start x length off l u pad : ℝ}
@@ -272,24 +334,35 @@ private theorem end_read {n : ℕ} (a : Endpoint n) :
   exact sub_le_iff_le_add'.mp (unifiedWorld_clock_sub_le_of_time_le dep p (dep.host r)
     (mul_nonneg (Real.exp_pos _).le hd) (unifiedWorld_out_sub_asked_le dep p r a.inBlock))
 
-/-- The inputs at the request are exactly the arguments to the shared
-callback kernel. The point of playback is only used to test the bound. -/
-def endpoint {n : ℕ} (a : Endpoint n) : ℝ :=
+/-- Evaluate a bound on the actual inputs to the receiver's callback. -/
+def atRequest {n : ℕ} (a : Endpoint n)
+    (bound : ℕ → ℝ → ℝ → ℝ × ℝ → ℝ) : ℝ :=
   let h := dep.host r
   let st := tightHostStateAt dep la c kn (W) la h a.m
   let now := (readAt) h (((W).speaker r).asked a.b)
   let orig := stepAskedOrig1 cfg tp st now r (((W).speaker r).block a.b)
     (((W).speaker r).reported a.b)
-  radius cfg tp r a.b now orig (stepAskedSyncPair cfg h st orig)
-    (observed dep la c kn p h a.m)
+  bound a.b now orig (stepAskedSyncPair cfg h st orig)
+
+def endpoint {n : ℕ} (a : Endpoint n) : ℝ :=
+  atRequest dep la c p r a fun b now orig sp =>
+    radius cfg tp r b now orig sp (observed dep la c kn p (dep.host r) a.m)
+
+/-- A post-hoc bound on exactly the same request. -/
+def directedEndpoint {n : ℕ} (a : Endpoint n) : ℝ :=
+  atRequest dep la c p r a fun b now orig sp =>
+    directed cfg tp r b now orig sp (observed dep la c kn p (dep.host r) a.m)
+      (oneWay p dep.sender (dep.host r)) (oneWay p (dep.host r) dep.sender)
 
 include hk in
-/-- The affine prediction is the one already used in the receiver's
-playback guard. All pongs can be delayed, reordered or absent. -/
-theorem endpoint_le {n : ℕ} (a : Endpoint n) :
-    endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a := by
+private theorem radius_bound {n : ℕ} (a : Endpoint n) (band : Option (ℝ × ℝ))
+    (hv : ∀ _ : dep.host r ≠ dep.sender,
+      let x := ((W).speaker r).out a.k
+      contains ((readAt) (dep.host r) x) ((readAt) dep.sender x - (readAt) (dep.host r) x) band) :
+    endpointClockError dep la c kn r p n a ≤
+      atRequest dep la c p r a (fun b now orig sp => radius cfg tp r b now orig sp band) := by
   have eq : (cfg).host r = (cfg).sender ↔ dep.host r = dep.sender := Iff.rfl
-  unfold endpoint radius
+  unfold atRequest radius
   dsimp only
   by_cases hr : dep.host r = dep.sender
   · rw [ite_eq_left (eq.mpr hr)]
@@ -300,18 +373,15 @@ theorem endpoint_le {n : ℕ} (a : Endpoint n) :
     change |(_ + (1 : ℝ) * (↑a.k * (1 / dep.rate)) - (_ + ↑a.k / dep.rate)) - 0| ≤ 0
     rw [one_mul, mul_one_div, sub_self, sub_self, abs_zero]
   rw [ite_eq_right (mt eq.mp hr)]
-  have hb := fallback dep la c hk p r a
-  cases hq : observed dep la c kn p (dep.host r) a.m with
+  have hb : endpointClockError dep la c kn r p n a ≤ cap :=
+    (fallback dep la c hk p r a).trans
+      (max_le_max le_rfl (sub_le_self _ (propagationCredit_nonneg ..)))
+  specialize hv hr
+  cases band with
   | none => exact hb
   | some q =>
     obtain ⟨l,u⟩ := q
     refine le_min hb ?_
-    have hm : (S).eventTime (W) la a.m = ((W).speaker r).asked a.b := by
-      unfold CodedSolution.eventTime
-      rw [a.requested]
-      rfl
-    have hv := history dep la c hk p _ hr _ a.m (hm.trans_le (timely dep la c p r a).le)
-    rw [hq] at hv
     have hp := mul_le_mul_of_nonneg_left (end_read dep la c p r a) drift_nonneg
     have hl := hv.1.trans (add_le_add le_rfl hp)
     have hu := (sub_le_sub_left hp _).trans hv.2
@@ -325,6 +395,35 @@ theorem endpoint_le {n : ℕ} (a : Endpoint n) :
       _ - _ + (_ - 1) * (↑a.k / dep.rate) - _
     ring
 
+include hk in
+private theorem encloses_at_play {n : ℕ} (a : Endpoint n) (hr : dep.host r ≠ dep.sender) :
+    encloses dep p (dep.host r) (((W).speaker r).out a.k)
+      (observed dep la c kn p (dep.host r) a.m) := by
+  have hm : (S).eventTime (W) la a.m = ((W).speaker r).asked a.b := by
+    unfold CodedSolution.eventTime
+    rw [a.requested]
+    rfl
+  exact history dep la c hk p _ hr _ a.m (hm.trans_le (timely dep la c p r a).le)
+
+include hk in
+/-- The affine prediction is the one already used in the receiver's
+playback guard. All pongs can be delayed, reordered or absent. -/
+theorem endpoint_le {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a :=
+  radius_bound dep la c hk p r a _ fun hr =>
+    weakens dep p (encloses_at_play dep la c hk p r a hr)
+
+include hk in
+theorem directedEndpoint_le {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a ≤ directedEndpoint dep la c p r a := by
+  unfold directedEndpoint atRequest directed
+  dsimp only
+  refine le_min (endpoint_le dep la c hk p r a) (le_min ?_ ?_)
+  · have ht := fallback dep la c hk p r a
+    rw [← min_travel] at ht
+    exact ht
+  exact radius_bound dep la c hk p r a _ (encloses_at_play dep la c hk p r a)
+
 variable (kn) in
 /-- Range over exactly the two endpoints of the first covering step.
 Repeats do not count. The supremum of an empty set of reals is zero. -/
@@ -332,7 +431,7 @@ def width (n : ℕ) : ℝ := sSup (Set.range (endpoint dep la c (kn := kn) p r (
 
 private theorem endpoint_cap {n : ℕ} (a : Endpoint n) :
     endpoint dep la c p r a ≤ cap := by
-  unfold endpoint radius
+  unfold endpoint atRequest radius
   dsimp only
   split
   · exact le_max_left ..
@@ -355,6 +454,37 @@ theorem error_le_width {n : ℕ} (a : Endpoint n) :
   refine (endpoint_le dep la c hk p r a).trans (le_csSup ⟨cap, ?_⟩ ⟨a, rfl⟩)
   rintro x ⟨b,rfl⟩
   exact endpoint_cap dep la c p r b
+
+variable (kn) in
+/-- Maximum error allowed by the receiver history on the two ends of
+this frame's first cover. No cover means no clock charge. -/
+def directedWidth (n : ℕ) : ℝ :=
+  sSup (Set.range (directedEndpoint dep la c (kn := kn) p r (n := n)))
+
+private theorem directedEndpoint_cap {n : ℕ} (a : Endpoint n) :
+    directedEndpoint dep la c p r a ≤ cap :=
+  le_trans (min_le_left _ _) (endpoint_cap dep la c p r a)
+
+include hk in
+theorem directedWidth_nonneg (n : ℕ) : 0 ≤ directedWidth dep la c kn p r n :=
+  Real.sSup_nonneg (by
+    rintro x ⟨a,rfl⟩
+    exact (abs_nonneg _).trans (directedEndpoint_le dep la c hk p r a))
+
+include hk in
+theorem directedWidth_le (n : ℕ) : directedWidth dep la c kn p r n ≤ width dep la c kn p r n := by
+  refine Real.sSup_le ?_ (width_nonneg dep la c hk p r n)
+  rintro x ⟨a,rfl⟩
+  have h : endpoint dep la c p r a ≤ width dep la c kn p r n :=
+    le_csSup ⟨cap, by rintro x ⟨b,rfl⟩; exact endpoint_cap dep la c p r b⟩ (Set.mem_range_self a)
+  exact le_trans (min_le_left _ _) h
+
+include hk in
+theorem error_le_directedWidth {n : ℕ} (a : Endpoint n) :
+    endpointClockError dep la c kn r p n a ≤ directedWidth dep la c kn p r n := by
+  refine (directedEndpoint_le dep la c hk p r a).trans (le_csSup ⟨cap, ?_⟩ ⟨a,rfl⟩)
+  rintro x ⟨b,rfl⟩
+  exact directedEndpoint_cap dep la c p r b
 
 section Mean
 omit pop support
@@ -431,24 +561,46 @@ theorem risk_bound :
   rms_bound dep (w := width dep la c kn) (ceiling := fun j => max 0 (startupClockError cfg tp j))
     fun ω j n => ⟨width_nonneg dep la c hk ω j n, width_le dep la c ω j n⟩
 
+variable (kn) in
+def directedMoment : ℝ≥0∞ := widthMoment dep (directedWidth dep la c kn)
+
+include hk in
+theorem directedRisk_bound :
+    FrameBound dep (fun ω n => rms fun j => Real.exp maxClockLogRate * directedWidth dep la c kn ω j n)
+      (Real.sqrt (directedMoment dep la c kn).toReal) :=
+  rms_bound dep (w := directedWidth dep la c kn) (ceiling := fun j => max 0 (startupClockError cfg tp j))
+    fun ω j n => ⟨directedWidth_nonneg dep la c hk ω j n,
+      (directedWidth_le dep la c hk ω j n).trans (width_le dep la c ω j n)⟩
+
 section Local
 
 variable (kn) in
 /-- A readout of local events only. The request itself supplies the
 device report and local time. The preceding events supply both the
 receiver state and the two probe intercepts. -/
-def fromView (v : List (Event H R (AlgMsg H R ℝ × CodedSend))) : ℝ :=
+def readView (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → Option (ℝ × ℝ) → ℝ)
+    (v : List (Event H R (AlgMsg H R ℝ × CodedSend))) : ℝ :=
   match v.getLast? with
   | some ⟨now, .asked j outputs rep⟩ =>
     let events := v.dropLast.map toAlgEvent
     let h := dep.host j
     let st := runTightHost cfg tp h events
     let orig := stepAskedOrig1 cfg tp st now j outputs rep
-    radius cfg tp j (assocGet st.outCount j 0) now orig (stepAskedSyncPair cfg h st orig)
+    bound j (assocGet st.outCount j 0) now orig (stepAskedSyncPair cfg h st orig)
       (events.foldl (update dep.sender) none)
   | _ => 0
 
+variable (kn) in
+def fromView := readView dep la c kn (radius cfg tp)
+
 variable [Fintype H]
+
+/-- The same events and correction with physical propagation supplied
+only to the offline checker. -/
+def directedSlot (k : ℕ) : ℝ :=
+  readView dep la c kn (fun j b now orig sp band =>
+    directed cfg tp j b now orig sp band (oneWay p dep.sender (dep.host j))
+      (oneWay p (dep.host j) dep.sender)) (requestView dep la c hk r k p)
 
 /-- Evaluate the same readout at the request for a particular output.
 There is no test for actual device success in the readout. -/
@@ -475,31 +627,54 @@ theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
     atSlot dep la c hk p r a.k = endpoint dep la c p r a := by
   have hcnt := ((tightSyncInv_run dep la c hk p la a.m).outRing_good r).1.trans a.next
   unfold atSlot
-  rw [requestView_eq dep la c hk p r a, fromView, List.getLast?_concat, List.dropLast_concat]
-  unfold endpoint
+  rw [requestView_eq dep la c hk p r a, fromView, readView, List.getLast?_concat, List.dropLast_concat]
+  unfold endpoint atRequest
   rw [← hcnt]
   rfl
 
-theorem width_eq {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
-    (hm : ∀ j < k, ¬ Covers ((S).plays (W) la r) j n) :
-    width dep la c kn p r n = max (atSlot dep la c hk p r k) (atSlot dep la c hk p r (k+1)) := by
+theorem directedSlot_eq {n : ℕ} (a : Endpoint n) :
+    directedSlot dep la c hk p r a.k = directedEndpoint dep la c p r a := by
+  have hcnt := ((tightSyncInv_run dep la c hk p la a.m).outRing_good r).1.trans a.next
+  unfold directedSlot
+  rw [requestView_eq dep la c hk p r a, readView, List.getLast?_concat, List.dropLast_concat]
+  unfold directedEndpoint atRequest
+  rw [← hcnt]
+  rfl
+
+omit [Fintype H] in
+private theorem first_pair {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
+    (hm : ∀ j < k, ¬ Covers ((S).plays (W) la r) j n)
+    {f : Endpoint n → ℝ} {g : ℕ → ℝ} (heq : ∀ a, g a.k = f a) (hcap : ∀ a, f a ≤ cap) :
+    sSup (Set.range f) = max (g k) (g (k+1)) := by
   obtain ⟨a,ha⟩ := playedEndpoint_exists dep la c kn r p hc hm (.inl rfl)
   obtain ⟨b,hb⟩ := playedEndpoint_exists dep la c kn r p hc hm (.inr rfl)
-  have hx := atSlot_eq dep la c hk p r a
-  have hy := atSlot_eq dep la c hk p r b
+  have hx := heq a
+  have hy := heq b
   rw [ha] at hx
   rw [hb] at hy
-  have hu : BddAbove (Set.range (endpoint dep la c (kn := kn) p r (n := n))) :=
-    ⟨cap, by rintro x ⟨e,rfl⟩; exact endpoint_cap dep la c p r e⟩
+  have hu : BddAbove (Set.range f) := ⟨cap, by rintro x ⟨e,rfl⟩; exact hcap e⟩
   refine le_antisymm (csSup_le (Set.range_nonempty_iff_nonempty.mpr ⟨a⟩) ?_)
     (max_le (hx.trans_le (le_csSup hu ⟨a,rfl⟩)) (hy.trans_le (le_csSup hu ⟨b,rfl⟩)))
   rintro x ⟨e,rfl⟩
   have he : e.first = k := le_antisymm (le_of_not_gt fun h => e.minimal _ h hc)
     (le_of_not_gt fun h => hm _ h e.covers)
-  rw [← atSlot_eq dep la c hk p r e]
+  rw [← heq e]
   rcases e.pair with h|h
   · rw [h,he]; exact le_max_left ..
   · rw [h,he]; exact le_max_right ..
+
+theorem width_eq {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
+    (hm : ∀ j < k, ¬ Covers ((S).plays (W) la r) j n) :
+    width dep la c kn p r n = max (atSlot dep la c hk p r k) (atSlot dep la c hk p r (k+1)) :=
+  first_pair dep la c p r hc hm (atSlot_eq dep la c hk p r) (endpoint_cap dep la c p r)
+
+theorem directed_energy {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
+    (hm : ∀ j < k, ¬ Covers ((S).plays (W) la r) j n) :
+    (Real.exp maxClockLogRate * directedWidth dep la c kn p r n)^2 =
+      energy (directedSlot dep la c hk p r k) (directedSlot dep la c hk p r (k+1)) := by
+  rw [directedWidth, first_pair dep la c p r hc hm (directedSlot_eq dep la c hk p r)
+    (directedEndpoint_cap dep la c p r), energy, maxClockLogRateK_eq, sq]
+  rfl
 
 /-- The evaluator charges exactly the two callbacks of this first
 cover, even across a block boundary. -/
@@ -516,6 +691,13 @@ theorem uncovered_width {n : ℕ} (hm : ¬ PlaysFrame ((S).plays (W) la r) n) :
   have h : Set.range (endpoint dep la c (kn := kn) p r (n := n)) = ∅ := by
     exact Set.eq_empty_of_forall_notMem (by rintro x ⟨a,_⟩; exact hm ⟨a.first,a.covers⟩)
   rw [width, h, Real.sSup_empty]
+
+omit [Fintype H] in
+theorem uncovered_directedWidth {n : ℕ} (hm : ¬ PlaysFrame ((S).plays (W) la r) n) :
+    directedWidth dep la c kn p r n = 0 := by
+  have h : Set.range (directedEndpoint dep la c (kn := kn) p r (n := n)) = ∅ := by
+    exact Set.eq_empty_of_forall_notMem (by rintro x ⟨a,_⟩; exact hm ⟨a.first,a.covers⟩)
+  rw [directedWidth, h, Real.sSup_empty]
 
 end Local
 end Unisono.Solutions.Tight.Bellman.ProbeBand

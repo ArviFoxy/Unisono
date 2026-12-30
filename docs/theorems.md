@@ -3796,7 +3796,7 @@ causal mute forecasts replaces N − J. The bounded forecast error still
 vanishes after subtracting the same allowances and taking the positive
 part. The allowances are only used in the analysis.
 
-Let C be `clockAllowance` with the moment from the actual probe attempts.
+Let C be `clockAllowance` with the [joint probe moment](#when-both-probe-histories-leave-uncertainty).
 It includes synchronization, latency, tracking, roughness, extra source
 skips and device erasures. Write D for `c.missed × D_transit + switchRate(h)`
 and v for the minimum source clock rate. [`Transit`](../lean/Unisono/Bellman/Transit.lean)
@@ -3812,7 +3812,7 @@ continuation losses remain. `settledBetween_add_source_le` transfers
 the second shortfall to the settled loss between sender decisions.
 `below_silence_of_balance` gives the sufficient test
 `C + D + Eₛ < c.missed × v`. Quantitative bounds on Eₛ and the
-filtered probe outage rate in C are still needed. No weight region
+residual probe charge in C are still needed. No weight region
 has passed this test under the full prior.
 
 #### Synchronization from two local readings
@@ -3871,8 +3871,10 @@ clock offset from opposite sides. Two running extrema suffice after
 allowing for drift. The radius covers the implemented affine correction
 through the block and is capped by the existing admission bound.
 
-Use the larger radius at the two endpoints of the first step covering
-a frame, multiplied by the clock stretch. Use zero for uncovered frames.
+For the offline bound, tighten the two edges by the [physical travel
+times](#when-both-probe-histories-leave-uncertainty). Use the larger
+of the two resulting endpoint radii on a frame's first cover,
+multiplied by the clock stretch. Use zero for uncovered frames.
 Let Z be the long-run rate of the full-prior integral of these squared
 radii, averaged over speakers and weighted by capture duration. Write
 H for `ProbeBand.base`, the mean squared allowance for command spread,
@@ -3933,8 +3935,10 @@ Local speakers pay zero for this term.
 `ProbeGrid.covered_energy_le` shows how the finite histories at the
 two callbacks bound the squared allowance on a frame's first crossing.
 Deleting replies can only weaken this bound. A frame without a crossing
-contributes zero. Write Zₛ for the resulting full-prior moment with
-all valid replies, weighted by capture duration. Hₛ is the residual
+contributes zero. `ProbeGrid.error_le_width` takes the smaller of
+this radius and the tightened receiver radius on the same frame
+and speaker. Write Zₛ for the resulting full-prior second moment
+weighted by capture duration. Hₛ is the residual
 mean squared allowance for command spread, drift and device reads.
 The sender calculation charges c.sync × (√Hₛ + √Zₛ)². The receiver,
 sender and admission calculations each bound the same timing bill.
@@ -4120,6 +4124,45 @@ an actual ping with bounded draws. If it arrives in time, a reply with
 bounded draws also fails to meet the combined budget. The probability
 of that event remains open. A larger q moves cost into this unresolved
 term. Comparing the explicit charges alone cannot establish savings.
+
+#### When both probe histories leave uncertainty
+
+A receiver sends a ping to the sender and gets a reply. Let f be
+the base delay from sender to receiver, r the reverse delay, and
+a = exp(−κ) the slowest clock rate. The sender's clock advances by
+at least a × r during the ping and a × f during the reply. On a
+receiver interval [l, u], [`ProbeBand.directedEndpoint_le`](../lean/Unisono/Bellman/ClockBand.lean)
+therefore uses [l + a × f, u − a × r] before allowing for drift.
+It also deducts a × min(f, r) from the admission cap. This works for
+asymmetric paths and reordered replies. The algorithm still sees
+only its local events.
+
+For each speaker and source frame, `directed_energy` gives the
+squared allowance V from the two endpoints of the first covering
+step. Without a cover V is zero. Let P be the squared allowance
+from `pathRadius` after deducting the common travel time and clipping
+the radius at zero. The known path term covers P even if the
+sender has no usable reply. A local speaker has P = 0.
+
+Write F for the charge from `filteredPaid` on that same frame.
+[`ProbeGrid.moment_le_overlap`](../lean/Unisono/Bellman/ProbeAttempts.lean)
+uses the following bounds over the full prior.
+
+    overlapPaid = min(F, max(0, V − P))
+    Zₛ ≤ speakerMean(knownEnergy) + speakerMean(noiseEnergy) + overlapRate
+    0 ≤ overlapRate ≤ filteredRate ≤ remainingRate.
+
+The minimum comes before averaging over speakers, capture durations
+and draws, and before the long-run limit. This keeps the dependence
+on actual playback. `overlapRate_le_receiver` also bounds the rate
+by the long-run average of max(0, V − P). The evaluator reports
+that last quantity for a finite window in `ReceiverProbes.excessMs2`.
+
+[`Transit.excess_le_probe_balance`](../lean/Unisono/Bellman/Transit.lean)
+uses the resulting timing price for the settled part of `betweenLoss`.
+The same price enters the controller, accumulated Bellman losses and
+the comparison to silence. The remaining decisions, the full-prior
+supply shortfall and the size of the residual probe charge are open.
 
 ### Crediting actual playback
 
