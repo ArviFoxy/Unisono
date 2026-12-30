@@ -1340,6 +1340,13 @@ def supplyPrefix (rate t : K) (block buffer : Nat) : Nat :=
   let perBlock := sDiv (sDiv rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
   AlgScalar.floorNat (sMul perBlock t) - buffer
 
+/-- Total all speakers on one path before taking the positive part.
+Use output slots to price missed commands, or source frames to bound
+the shortfall in play credit. Each late original contributes its own
+frame count once. This comparison does not change any playback. -/
+def deadlineDeficit (target issued opened late : Nat) : Nat :=
+  target - (issued + opened + late)
+
 /-- Analysis deadline from the final capture sample. Allow one minimum
 block interval for the capture callback and τ seconds for transit.
 The receiver never sees this true time. -/

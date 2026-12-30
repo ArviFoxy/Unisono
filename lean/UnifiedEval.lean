@@ -6068,6 +6068,13 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (both.original == 1 && both.fixed == 1 && both.blocks == 3 && both.overwritten == 1 &&
       both.fixedOnly == 1 && both.originalOnly == 1 && !directBy true 3 2 (some (2 : Float)))
     "arrival ties count, late handovers and overwritten data never earn direct delivery credit"
+  -- Two speakers with five slots each. One has a spare frame and the
+  -- other lacks two. The source prefix may have a different length.
+  check (deadlineDeficit 10 (4+2) 1 2 == 1 &&
+      deadlineDeficit 8 (4+2) 1 2 == 0 &&
+      deadlineDeficit 10 (4+2) 1 2 < deadlineDeficit 5 4 0 2 + deadlineDeficit 5 2 1 0 &&
+      deadlineDeficit 10 (4+2) 0 2 == 2 && deadlineDeficit 10 (4+2) 1 4 == 0)
+    "each late frame and each released slot offset at most one missing command across the room"
   let a := ({} : ReceiptAudit).record 1 2 0 1 0.5 (some (.delivered 1 2)) (some 2)
   let tie := a.record 1 2 0 1 0.5 (some (.delivered 2 3)) (some 3)
   check (tie.kernelLate == 0 && tie.usedSlack == 1 && tie.timely == 1)
@@ -9735,6 +9742,35 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     s!"latency {mean fun t => w.latency * (diff t).latency} tracking {mean fun t => w.tracking * (diff t).tracking} " ++
     s!"roughness {mean fun t => w.roughness * (diff t).roughness} missed {mean fun t => w.missed * (diff t).missed}")
 
+/-- Measure the room total on a single draw. Take the positive part
+before any average across draws. A warm window counts only its own
+source prefix increment, even for requests for older audio. -/
+private def reportDeadlineBalance (label : String) (seed size : Nat) (t : Trial)
+    (w : Window) (missed : Float) : IO Unit := do
+  let slots := (t.gaps.map OutputGaps.slots).sum
+  let issued := (t.gaps.map fun g => g.checked.service.issued).sum
+  let frames := size * (t.gaps.map fun g => g.checked.service.receipts.direct.blocks).sum
+  let timely := size * (t.gaps.map fun g => g.checked.service.receipts.direct.original).sum
+  let late := frames - timely
+  let unseen := (t.gaps.map fun g => min g.slots g.unseenPrefix).sum
+  let charged := (t.gaps.map fun g => g.checked.service.claims.remaining.charged).sum
+  let previous := unseen + (t.gaps.map fun g =>
+    let left := g.checked.service.claims.remaining
+    left.excess + left.outside).sum
+  let opened := slots - (issued + charged + previous)
+  let output := deadlineDeficit slots issued opened late
+  let supply := deadlineDeficit frames issued opened late
+  let scale := (max 1 t.gaps.length).toFloat * (w.stop-w.warm)
+  let price (n : Nat) := missed * n.toFloat / scale
+  unless issued + opened + charged + previous == slots && timely ≤ frames &&
+      output == previous + charged - late && supply == timely - (issued + opened) &&
+      (w.warm != 0 || charged ≤ late) && (price output).isFinite && (price supply).isFinite do
+    throw (IO.userError "Inconsistent command, rise and original deadline counts")
+  IO.println (s!"DeadlineBalance {label} seed={seed} slots={slots} issued={issued} opened={opened} " ++
+    s!"frames={frames} late={late} charged={charged} previous={previous} unseen={unseen} " ++
+    s!"output={output} supply={supply} outputCostPerSec={fmtF (price output) 9} " ++
+    s!"supplyCostPerSec={fmtF (price supply) 9}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
@@ -9836,6 +9872,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"deliveryOpen={q.delivery} locked={q.locked} firstChoice={q.first} " ++
         s!"firstLocked={q.firstLocked} firstClosed={q.firstClosed} " ++
         s!"minimum={fmtF v.minimum 9} missedOpportunity={fmtF v.missedOpportunity 9}")
+    if o.windows && freshCapacity cfg params then
+      reportDeadlineBalance label (o.seed+i) cfg.capBlock t w weights.missed
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)

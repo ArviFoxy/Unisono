@@ -595,7 +595,7 @@ first, then overdue blocks in fully handed-over windows, then blocks
 still waiting for handover. An `outside` slot cannot have a first
 proposal that passes the clock and timing checks with its full window
 inside the deadline prefix, past all its deadlines and within cache
-lifetime. The rate of `excess + outside` still needs a bound. The `full window /s`
+lifetime. The `full window /s`
 row estimates the additional credit over the single-block calculation
 for the same playback. Actual misses also include device erasures and
 additional skips.
@@ -615,7 +615,26 @@ adjustments. `outside rises /s` estimates the remaining cost in a replay.
 that cost at zero probe outage cost, and separately for probe outages
 if the remaining cost vanishes. A probe outage requires an interval
 without a timely exchange. One lost ping alone need not cause one.
-Both costs draw on the same budget. Both long-run rates are open.
+Both costs draw on the same budget.
+
+`DeadlineBalance` reports how much of that budget the receiver still
+needs after using the [full allowance for late originals](docs/theorems.md#using-the-full-allowance-for-late-originals).
+It adds up all speakers on **one draw**. Each original that missed its
+deadline already costs a full block in the bound, even if a repair
+arrived. The row compares two counts with the total of issued commands,
+slots explained by delay increases and frames in those late blocks.
+
+* `output` counts the remaining shortfall against output slots. Compare
+  it with `previous`, the cost in slots left after `RiseClaims`.
+* `supply` counts the shortfall against the conservative source frame
+  count. It enters the bound on savings over silence.
+
+Both counts can be zero even during silence if every original was late.
+The bound still pays for the late originals. Read `OutputGaps` and
+`Playback` for the actual misses. With a warm-up the row compares
+increments during the scored interval, so requests for earlier blocks
+can cross its boundary. The proofs use prefixes from time zero.
+The long-run shortfall and probe outage rates are still open.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are

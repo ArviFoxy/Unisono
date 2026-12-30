@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Direct
+public import Unisono.Bellman.DeadlineBalance
 public import Unisono.Bellman.ProbeAttempts
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -348,16 +348,26 @@ theorem missed_le (pairs : ℕ) :
       (mul_le_mul_right (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _) (min_le_right ..))
       le_rfl)
 
+omit hcut hc hb in
+private theorem controller_le_withheld (pairs : ℕ) {q : ℝ≥0∞}
+    (hq : c.missed * Restart.predictionRate dep la c hk ≤ q) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      networkAllowance dep la c hk pairs a + q := by
+  have hm : Pace.missedRate dep la c kn ≤ q + jump + late :=
+    (missedRate_le_predictions dep la c hk hR hp).trans
+      (add_le_add (add_le_add hq (min_le_right ..)) le_rfl)
+  refine (Pace.controller_le dep la c hk (settledTiming_bounds dep la c hk pairs hR)).trans ?_
+  refine (add_le_add le_rfl (add_le_add le_rfl hm)).trans_eq ?_
+  unfold networkAllowance
+  ac_rfl
+
 /-- Price missed samples directly. There is no gap between slow and
 fast clock envelopes from subtracting separate output rates. -/
 theorem controller_le_windows (pairs : ℕ) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
-      networkAllowance dep la c hk pairs a + c.missed * withheld pairs := by
-  refine (Pace.controller_le dep la c hk (settledTiming_bounds dep la c hk pairs hR)).trans ?_
-  refine (add_le_add le_rfl (add_le_add le_rfl
-    (missed_le dep τs cuts hcut hc hR la c hk hb hp pairs))).trans_eq ?_
-  unfold networkAllowance
-  ac_rfl
+      networkAllowance dep la c hk pairs a + c.missed * withheld pairs :=
+  controller_le_withheld dep hR la c hk hp pairs (mul_le_mul_right
+    (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _)
 
 /-- Using the analytic timing allowance leaves just one full-prior
 count to estimate. This comparison may still exceed silence. -/
@@ -500,6 +510,126 @@ theorem allLosses_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
         (ProbeGrid.attemptMoment dep la c kn reserve ds threshold pairs) + bill pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_attempts dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
+
+/-- Use the entire already priced block for each late original. Take
+the positive part only after totalling all receiver counts on a draw. -/
+def balanceAllowance (target : Time → UnifiedSpace H R → ℕ) (pairs : ℕ) (h : ℝ) :=
+  c.missed * debit dep τs cuts pairs +
+    (Balance.rate dep la c hk τs target h + ENNReal.ofReal (switchRate cfg tp h))
+
+local notation "outputs" => balanceAllowance dep τs cuts la c hk (Balance.slots dep)
+local notation "supply" => balanceAllowance dep τs cuts la c hk (Balance.source dep)
+local notation "gross" => (c.missed : ℝ≥0∞) * ENNReal.ofReal slow
+
+omit hcut hc hb hp in
+/-- Both balances are bounded by the previous allowance. Startup can
+affect their ordering on a short prefix, but has zero asymptotic cost. -/
+theorem balance_le_rises (pairs : ℕ) (h : ℝ) :
+    supply pairs h ≤ outputs pairs h ∧ outputs pairs h ≤ bill pairs h :=
+  ⟨add_le_add le_rfl (add_le_add (Balance.source_rate_le dep la c hk τs hR h) le_rfl),
+    add_le_add le_rfl (add_le_add (Balance.rate_le dep la c hk τs h) le_rfl)⟩
+
+omit hp in
+theorem prediction_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    c.missed * Restart.predictionRate dep la c hk ≤ outputs pairs h :=
+  (Balance.prediction_le dep la c hk τs hR hb hh).trans
+    (add_le_add (mul_le_mul_right (fixedDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl)
+
+omit hp in
+/-- The source prefix earns the price of the slow-clock supply,
+less late originals, delay increases and the supply shortfall. -/
+theorem source_le_issued_add (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    gross ≤ issuedCreditRate dep la c hk + supply pairs h :=
+  (Balance.source_le_issued_add dep la c hk τs hR hb hh).trans
+    (add_le_add le_rfl
+      (add_le_add (mul_le_mul_right (fixedDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl))
+
+omit hp in
+/-- Apply the output balance to the service part of the loss between
+sender decisions. Device closures are also paid by the comparator. -/
+theorem serviceExcess_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    serviceExcessRate dep la c (kn := kn) ≤ outputs pairs h + jump :=
+  (serviceExcessRate_le_issued dep la c hk).trans
+    ((issuedRate_split dep la c hk).trans
+      (add_le_add (prediction_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)
+        (Pace.skipRate_le dep la c hk)))
+
+omit hp in
+theorem excess_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (settledTiming dep la c hk pairs + (rough + (outputs pairs h + jump)))) atTop :=
+  excess_of_settled_rates dep la c hk hσ (settledTiming_bounds dep la c hk pairs hR)
+    (serviceExcess_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)
+
+omit hp in
+/-- Keep the supply debit and the costs of skips and speed changes
+beside the same silence comparator in the settled loss. -/
+theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + gross ≤
+      settledTiming dep la c hk pairs + (rough +
+        ((Z).avgExpectedCost unifiedMeasure (W) la c + jump)) + supply pairs h := by
+  refine (add_le_add le_rfl (source_le_issued_add dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
+  rw [← add_assoc]
+  exact add_le_add (Service.settledBetween_le dep la c hk pairs clip hR n) le_rfl
+
+local notation "clockCost" => clockAllowance dep la c kn
+local notation "moment" => ProbeGrid.attemptMoment dep la c kn reserve ds threshold
+
+/-- Full joint law including the adaptive probe schedule. No analytic
+estimate of the two remaining rates is assumed here. -/
+theorem controller_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      clockCost pairs a (moment pairs) + outputs pairs h := by
+  refine (controller_le_withheld dep hR la c hk hp pairs
+    (prediction_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
+  exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
+    (probeAllowance_le_clock dep la c pairs
+      (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs))) le_rfl
+
+theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
+      clockCost pairs a (moment pairs) + outputs pairs h :=
+  (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
+    (controller_le_balance dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
+
+/-- Comparison to silence with the slow clock used only for source
+credit. The service debit uses the supply shortfall on the same law. -/
+theorem controller_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + gross ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        (clockCost pairs a (moment pairs) + supply pairs h) := by
+  refine (add_le_add le_rfl (source_le_issued_add dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
+  rw [← add_assoc,← add_assoc]
+  refine add_le_add ?_ le_rfl
+  refine (Service.controller_add_issued_with dep la c hk hp hR
+    (probeTiming_bounds dep la c hk pairs hR)).trans ?_
+  exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
+    (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs))
+
+/-- Sufficient test only. The full-prior supply and filtered probe
+shortfalls still need quantitative bounds to certify a region. -/
+theorem below_silence_of_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold)
+    (hs : clockCost pairs a (moment pairs) + supply pairs h < gross) :
+    (P).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt
+    (unified_silence_avgExpectedCost_lt_top dep la c).ne hle hs).not_ge
+      (controller_add_source_le dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
 end Rises
 

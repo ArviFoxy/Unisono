@@ -318,6 +318,42 @@ theorem prediction :
     (fun _ j k => measurable_actual dep la c hk j (τs j) k)
     (sent_rate dep la c hk τs hb).le (fun _ j p k _ => timely_of_sent dep la c hk τs hb j p k)
 
+/-- Frames on original packets missing the deadline, with the actual
+packet ordinal on this run. Repairs never enlarge this count. -/
+def lateFrames (t : Time) (j : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (blocks dep t),
+    if originalBy dep la c hk j (τs j) p k then 0 else dep.devBlockSize none
+
+private theorem late_price (t : Time) (j : Fin R) (p : U) :
+    (lateFrames dep la c hk τs t j p : ℝ≥0∞) = blockPrice dep (sent dep la c hk τs) t j p := by
+  rw [lateFrames,blockPrice,Nat.cast_sum,mul_sum]
+  refine sum_congr rfl fun k _ => ?_
+  rw [sent,actual_eq dep la c hk j (τs j) k hb]
+  split <;> simp
+
+theorem late_measurable (t : Time) :
+    Measurable (roomMean fun j p => (lateFrames dep la c hk τs t j p : ℝ≥0∞)) := by
+  simp_rw [late_price dep la c hk τs hb]
+  exact measurable_const.mul (Finset.measurable_sum _ fun j _ =>
+    measurable_prefix dep (fun j k => measurable_actual dep la c hk j (τs j) k) t j)
+
+theorem late_rate :
+    longRun (fun t => Erasure.expectedCount (lateFrames dep la c hk τs t)) = fixedDebit dep τs := by
+  simp only [Erasure.expectedCount,late_price dep la c hk τs hb]
+  exact sent_rate dep la c hk τs hb
+
+omit hb in
+theorem charged_le_late (t : Time) (j : Fin R) (p : U) (I : Finset ℕ) :
+    WindowService.chargedIn dep la c hk τs t j p I ≤ lateFrames dep la c hk τs t j p := by
+  refine sum_le_sum fun k _ => ?_
+  split
+  · rename_i ho
+    refine (min_le_right ..).trans (Nat.le_zero.mpr (card_eq_zero.mpr ?_))
+    exact filter_eq_empty_iff.mpr fun _ _ hc =>
+      (WindowService.missed_deadline dep la c hk τs t j p hc).2
+        (timely_of_originalBy dep la c hk j (τs j) p k ho)
+  · exact min_le_left ..
+
 include hR
 
 /-- On-time originals authorize their blocks. A failure can remove

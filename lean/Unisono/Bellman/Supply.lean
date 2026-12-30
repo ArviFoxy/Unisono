@@ -381,7 +381,7 @@ private theorem prefix_frames (t : Time) :
   linarith only [hn]
 
 omit pop [DecidableEq H] [Fintype H] in
-private theorem prefix_rate (hR : 0 < R) :
+theorem prefix_rate (hR : 0 < R) :
     ENNReal.ofReal (dep.rate / fast) ≤ frameRate (H := H) (R := R)
       (fun t _ _ => blocks dep t * B) := by
   let a := ENNReal.ofReal (dep.rate / fast)

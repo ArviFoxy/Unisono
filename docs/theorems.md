@@ -3758,6 +3758,63 @@ replaces `packetRate`. The same E′ covers the remaining requests.
 `Transit.controller_le_attempts` and `Transit.allLosses_le_attempts`
 further split `remainingRate` using the [actual probe attempts](#repeated-probe-attempts).
 
+#### Using the full allowance for late originals
+
+An original that misses its deadline contributes its entire block to
+the transit bound. Earlier accounting used only the part assigned to
+particular withheld requests. [`DeadlineBalance`](../lean/Unisono/Bellman/DeadlineBalance.lean)
+uses the spare allowance when bounding the total cost across the room.
+It makes no claim about which packet caused a particular miss.
+
+For a single draw up to time T let N count output slots, J count
+commands issued before device erasures, and B count source frames in
+the deterministic prefix, once per speaker. Let L count frames in
+originals that failed their deadlines in that prefix. Use the packet
+ordinal chosen by the sender. [`Direct.late_rate`](../lean/Unisono/Bellman/Direct.lean)
+permits replacing the expected late rate by the fixed-ordinal rate.
+That replacement need not preserve correlations inside a positive part.
+Let A count the union of withheld slots explained by buffer increases
+up to the chosen sender event. The [shared calculation](../lean/Unisono/Bellman/Kernel.lean)
+is
+
+    output = max(0, N − J − A − L)
+    supply = max(0, B − J − A − L).
+
+For each count take the infimum over sender prefixes, multiply by
+`c.missed / R`, integrate over the joint prior, divide by T and take
+the limsup. Write Eₒ and Eₛ for these two rates. They satisfy
+
+    Eₛ ≤ Eₒ ≤ E′.
+
+`Balance.unserved_le` proves the second inequality on every prefix.
+The late frames already allocated to individual requests are a subset
+of the available allowance. `Balance.source_rate_le` proves the first
+inequality after taking rates. Delayed speaker startup can leave B
+larger than N, but the excess has a time-independent integrable bound.
+`Balance.forecast_rate` also gives Eₒ when the sum of the receiver's
+causal mute forecasts replaces N − J. The bounded forecast error still
+vanishes after subtracting the same allowances and taking the positive
+part. The allowances are only used in the analysis.
+
+Let C be `clockAllowance` with the moment from the actual probe attempts.
+It includes synchronization, latency, tracking, roughness, extra source
+skips and device erasures. Write D for `c.missed × D_transit + switchRate(h)`
+and v for the minimum source clock rate. [`Transit`](../lean/Unisono/Bellman/Transit.lean)
+proves
+
+    controller cost ≤ C + D + Eₒ
+    device floor + accumulated Bellman losses ≤ C + D + Eₒ
+    controller cost + c.missed × v ≤ silence cost + C + D + Eₛ.
+
+`excess_le_balance` uses the first shortfall in the service component
+of the comparison with any admissible competitor. The sender and
+continuation losses remain. `settledBetween_add_source_le` transfers
+the second shortfall to the settled loss between sender decisions.
+`below_silence_of_balance` gives the sufficient test
+`C + D + Eₛ < c.missed × v`. Quantitative bounds on Eₛ and the
+filtered probe outage rate in C are still needed. No weight region
+has passed this test under the full prior.
+
 #### Synchronization from two local readings
 
 For a source frame and two speakers let Y be the difference between
