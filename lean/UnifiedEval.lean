@@ -429,6 +429,8 @@ structure LinkPath where
   base : Float
   earliest : Float → Float → Float
   reach : Float → Float → Nat → PacketDraw
+  /-- Offline queue check at an unpaused sender's capture callback. -/
+  busyAtSender : Float → Bool
 
 private structure Propagation where
   rtt : Float
@@ -542,7 +544,9 @@ def linkPath (m : Mesh) (src dst : HostPath) (ch : Channel) (pair seed : Rng)
       (stormRelease loss src.storm ch.storm channelBase) pause outage hol
       (beaconRelease (fun x => Int.ofNat (sw.get x)) beaconWait) dst.pause storm base src.txNic dst.rxNic t
     max (bound 0) (bound m.steps)
-  ⟨sw,base,earliest,reach⟩
+  -- At the sender, channel time equals release from the host queue.
+  let busyAtSender t := pause t > 0 || outage t > 0 || src.storm t > 0 || ch.storm t > 0
+  ⟨sw,base,earliest,reach,busyAtSender⟩
 
 /-- Device timeline with a linear interpolant per hardware block. -/
 structure Timeline where
@@ -559,6 +563,8 @@ structure Callback where
   atT : Float
   report : Float
   outlier : Bool
+  /-- Offline only. A callback that waited for the host is already charged. -/
+  paused : Bool
   deriving Inhabited
 
 structure Device where
@@ -608,7 +614,7 @@ def devicePath (m : Mesh) (resolution : Nat) (seed : Rng) (host : HostPath)
       (if bad then devOutAmpK (p t DeviceDraw.outlierSize) * r.nextNormal.1 else 0) +
       devPBiasK host.os (p t DeviceDraw.pauseBiasScale) (p t DeviceDraw.pauseBiasSign) * wait +
       (if episode t > 0 then (if bias t BiasDraw.sign ≥ 0 then 1 else -1) * devBiasAmpK (bias t BiasDraw.magnitude) else 0)
-    calls := calls.push (⟨delivery,report,bad⟩ : Callback)
+    calls := calls.push (⟨delivery,report,bad,decide (0 < wait)⟩ : Callback)
   starts := starts.push (time (count*block))
   return ⟨⟨block,starts⟩, calls⟩
 
@@ -3970,10 +3976,11 @@ structure ReceiptAudit where
   kernelLate : Nat := 0
   shortLate : Nat := 0
   forwardFitsLate : Nat := 0
+  quietLate : Nat := 0
   deriving Inhabited
 
 def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt forward : Float)
-    (packet : Option (Original Float)) (first : Option Float) : ReceiptAudit :=
+    (packet : Option (Original Float)) (first : Option Float) (charged : Bool := false) : ReceiptAudit :=
   let late := match packet with
     | some (.delivered reach _) => decide (handover + τ < reach)
     | _ => false
@@ -3981,7 +3988,8 @@ def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt forward :
     timely := a.timely + (first.any (fun t => decide (t ≤ stampLimit))).toNat
     kernelLate := a.kernelLate + late.toNat
     shortLate := a.shortLate + (late && rtt ≤ τ).toNat
-    forwardFitsLate := a.forwardFitsLate + (late && forward ≤ τ).toNat }
+    forwardFitsLate := a.forwardFitsLate + (late && forward ≤ τ).toNat
+    quietLate := a.quietLate + (late && forward ≤ τ && !charged).toNat }
 
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
@@ -4745,7 +4753,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if w.inside handed then
           let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
           let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
-          receipts := receipts.record τ ddl handed rtt forward (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]?
+          -- With no spill or host pause the FIFO input, clipped time
+          -- and handover agree. Only then inspect the other queues.
+          let charged := world.cap.callbacks[j]!.paused ||
+            supplyDeadline cfg.rate cfg.capBlock stamp 0 < handed ||
+            world.links[cfg.sender][h].any (fun path => path.busyAtSender handed) ||
+            world.hosts[h].pause (handed + τ) > 0
+          receipts := receipts.record τ ddl handed rtt forward
+            (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]? charged
       checked := checked.modify r.val fun a => {a with service := {a.service with receipts}}
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
@@ -4994,20 +5009,20 @@ def fmtF (x : Float) (dec : Nat := 3) : String :=
 private def floats (xs : List Float) := xs.foldl FloatArray.push FloatArray.empty
 
 private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit := do
-  let arrivals : Device := ⟨⟨1,floats [1,2,3]⟩,#[⟨0.5,0,false⟩,⟨1.5,0,false⟩]⟩
+  let arrivals : Device := ⟨⟨1,floats [1,2,3]⟩,#[⟨0.5,0,false,false⟩,⟨1.5,0,false,false⟩]⟩
   check (firstPossible arrivals 0.5 3 == 1 && firstPossible arrivals 0.6 3 == 2 &&
     firstPossible arrivals 1.6 3 == 3 && arrivals.line.before 2 == 1)
     "an arrival after the request must wait for another block"
-  let stalled := {arrivals with callbacks := #[⟨1,0,false⟩,⟨2.5,0,false⟩]}
+  let stalled := {arrivals with callbacks := #[⟨1,0,false,false⟩,⟨2.5,0,false,false⟩]}
   check (forcedOutputs arrivals 2 1 == (0,0,0) && forcedOutputs stalled 1 0 == (1,0,0) &&
     forcedOutputs stalled 2 2 == (2,1,1) && forcedOutputs arrivals 2 2 == (1,1,0))
     "callback equality forces a miss, first-use equality allows playback, overlap counts once"
-  let gaps : Device := ⟨⟨2,floats [0,2,4,6]⟩,#[⟨0,0,false⟩,⟨2,0,false⟩,⟨5,0,false⟩]⟩
+  let gaps : Device := ⟨⟨2,floats [0,2,4,6]⟩,#[⟨0,0,false,false⟩,⟨2,0,false,false⟩,⟨5,0,false,false⟩]⟩
   check (forcedOutputs gaps 6 1 == (4,1,1) && forcedOutputs gaps 5 3 == (4,3,2) &&
     forcedPrice (5 : Float) 2 4 3 == 18 && forcedPrice (5 : Float) 2 4 0 == 12)
     "separate runs cannot share the restart credit, only pre-source mutes refund the advance price"
-  let openLine := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨3,0,false⟩]}
-  let suffix := {gaps with callbacks := #[⟨-1,0,false⟩,⟨1,0,false⟩,⟨5,0,false⟩]}
+  let openLine := {gaps with callbacks := #[⟨-1,0,false,false⟩,⟨1,0,false,false⟩,⟨3,0,false,false⟩]}
+  let suffix := {gaps with callbacks := #[⟨-1,0,false,false⟩,⟨1,0,false,false⟩,⟨5,0,false,false⟩]}
   let (_,low) := arrivalMisses openLine 6 6 2 2 1 0 (#[0,1,3].map openLine.line.before)
   let (_,high) := arrivalMisses openLine 6 6 2 2 1 0 (#[0,6,6].map openLine.line.before)
   let (forced,extra) := arrivalMisses suffix 6 6 2 2 1 0 (#[0,4,6].map suffix.line.before)
@@ -5772,6 +5787,9 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let far := d.record 1 2 0 2 1.5 (some (.delivered 2 3)) none
   check (d.forwardFitsLate == 2 && far.forwardFitsLate == 2 && far.kernelLate == 3)
     "a slow return path cannot explain a late forward packet, including at the cutoff"
+  let busy := far.record 1 2 0 2 1 (some (.delivered 2 3)) none true
+  check (far.quietLate == 2 && busy.quietLate == 2 && busy.forwardFitsLate == 3)
+    "only queue exposure can remove a late original whose forward propagation fits"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -6149,7 +6167,7 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
     "reject overcharging, undercharging and unobserved timely commands"
   let line : Timeline := ⟨4,floats [0,4,8,12,16]⟩
   let w : Window := ⟨0,6,2⟩
-  let dev : Device := ⟨line,#[⟨-1,0,false⟩,⟨4,0,false⟩]⟩
+  let dev : Device := ⟨line,#[⟨-1,0,false,false⟩,⟨4,0,false,false⟩]⟩
   let island := floats [-1,1,2,-1,-1,5,-1,7]
   let c : EvalWeights Float := ⟨0,0,0,0,1⟩
   let run := fun price window =>
@@ -7733,7 +7751,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
     "directed offsets, symbol identity and competing packet losses"
   testParitySlots check cfg p
   let shortBuffer := {cfg with capBuffer := 1}
-  let cap : Device := ⟨line,#[⟨0.05,0,false⟩]⟩
+  let cap : Device := ⟨line,#[⟨0.05,0,false,false⟩]⟩
   checkArrivalMisses check
   let adjusted := crossingGap (1 : Float) 100 105 4
   check (adjusted == -11 && coverageOk 1 adjusted 100 96 5 && !coverageOk 1 adjusted 100 95 5)
@@ -9317,6 +9335,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"ForwardDeadline {label} seed={o.seed+i} speaker={r} " ++
           s!"baseExceeds={u.kernelLate-u.forwardFitsLate} residualLate={u.forwardFitsLate} " ++
           s!"residualOnLongRTT={u.forwardFitsLate-u.shortLate}")
+        IO.println (s!"QueueDeadline {label} seed={o.seed+i} speaker={r} " ++
+          s!"queueExposed={u.forwardFitsLate-u.quietLate} quietLate={u.quietLate}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -10028,6 +10048,15 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"{label} deadline rates frames/s FIFO {fmtF spill 6} per host {fmtF host 6} " ++
         s!"total incl overwrite and loss {fmtF total 6} weighted {fmtF (weights.missed * total) 6} " ++
         s!"prefix less known charges {fmtF (max 0 (slow-total)) 6} before kernel delay and service tests")
+      if 1 < cfg.capBuffer then
+        let queues := ((List.finRange R).foldl (fun y r =>
+          y + supplyQueueRate cfg.rate cfg.capBlock (cfg.host r == cfg.sender)) 0.0) / R.toFloat
+        let quiet := share * (pDrop + pRetry) * slow
+        let joint := queues + quiet
+        unless joint.isFinite && 0 ≤ queues && 0 ≤ quiet do throw (IO.userError "Invalid joint deadline rates")
+        IO.println (s!"{label} joint deadline frames/s queues {fmtF queues 6} quiet losses {fmtF quiet 6} " ++
+          s!"total {fmtF joint 6} weighted {fmtF (weights.missed * joint) 6} " ++
+          s!"prefix less joint charges {fmtF (max 0 (slow-joint)) 6} before propagation and quiet lateness")
       for r in List.finRange R do
         let τ := cfg.speakerLead r
         let ddl := supplyDeadline cfg.rate cfg.capBlock 0 τ

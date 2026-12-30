@@ -1318,6 +1318,15 @@ def supplyHostRates (rate : K) (block : Nat) : K × K :=
   let scale := sMul n (sExp (sMul two maxClockLogRateK))
   ((disruptionRates rate block).2.2, sMul scale (sAdd (sDiv load gap) (sMul two jumps)))
 
+/-- Deadline exposure in frames per second. A remote's queue allowance
+already covers capture FIFO spill and sender pauses. Sample only the
+destination host again. Local playback uses the two-host guard. -/
+def supplyQueueRate (rate : K) (block : Nat) (sameHost : Bool) : K :=
+  let (fifo,host) := supplyHostRates rate block
+  let (work,jumps,spill) := disruptionRates rate block
+  let capture := if sameHost then sAdd fifo host else sAdd (sAdd work jumps) spill
+  sAdd capture host
+
 /-- Capture overwrites per second, in frames. Use the time from
 the last sample of a block to its overwrite as the callback lead.
 The pause allowance fits one slow block and half the minimum lead. -/

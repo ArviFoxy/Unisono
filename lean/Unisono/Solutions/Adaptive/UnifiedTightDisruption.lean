@@ -893,6 +893,75 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
   unfold hostRate queueRate load jumps
   ring
 
+/-- Queue exposure through handover and the receiver deadline. For a
+remote, the wire allowance includes the sender and the FIFO already. -/
+def deadlineQueues (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) :=
+  if dep.host r = dep.sender then hostGuard dep r s b p
+  else allowance dep r b p + busy dep (atHost (dep.host r)) s b p
+
+def deadlineQueueRate :=
+  if dep.host r = dep.sender then guardRate dep else perRemote dep + hostRate dep
+
+private theorem deadline_rated {s : ℝ} (hs : 0 ≤ s) :
+    Rated dep (deadlineQueues dep r s) (deadlineQueueRate dep r) := by
+  unfold deadlineQueues deadlineQueueRate
+  by_cases he : dep.host r = dep.sender
+  · simp only [ite_eq_left he]
+    exact guard_rated dep r hs
+  simp only [ite_eq_right he]
+  exact Rated.add dep (allowance_rated dep r) (host_rated dep (dep.host r) hs)
+
+theorem measurable_deadlineQueues {s : ℝ} (hs : 0 ≤ s) (b : ℕ) :
+    Measurable (deadlineQueues dep r s b) := (deadline_rated dep r hs).meas b
+
+theorem deadlineQueues_rate {s : ℝ} (hs : 0 ≤ s) :
+    longRun (bill dep (deadlineQueues dep r s)) ≤ ENNReal.ofReal (deadlineQueueRate dep r) :=
+  (deadline_rated dep r hs).bound
+
+theorem hostGuard_le_deadlineQueues (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) :
+    hostGuard dep r s b p ≤ deadlineQueues dep r s b p := by
+  unfold deadlineQueues
+  split
+  · exact le_rfl
+  refine add_le_add ?_ le_rfl
+  rw [add_comm]
+  exact add_le_add (le_self_add.trans (le_self_add.trans (le_self_add.trans le_self_add))) le_rfl
+
+/-- Select blocks outside the wire queue charge. This weight cannot
+depend on the selected packet's independent retry and drop draws. -/
+def clearWire (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  if allowance dep r b p < 1 then 1 else 0
+
+theorem measurable_clearWire (b : ℕ) : Measurable (clearWire dep r b) :=
+  Measurable.ite (measurableSet_lt ((allowance_rated dep r).meas b) measurable_const)
+    measurable_const measurable_const
+
+private theorem allowance_unchanged (b q : ℕ) (θ : HyperSpace H R) {ω ω' : DynSpace H R}
+    (he : ∀ d, ¬ isLinkPktCoordGe dep.sender (dep.host r) q d → ω d = ω' d) :
+    allowance dep r b (θ,ω) = allowance dep r b (θ,ω') := by
+  have hs := (unifiedWorld_eq_off_pktGe dep θ dep.sender (dep.host r) q he).2.1
+  have hc : captureAt (extractHyper θ) (extractDyn ω) dep =
+      captureAt (extractHyper θ) (extractDyn ω') dep := congrArg (·.capture) hs
+  have h (d : DynCoord H R) (hd : ¬ isLinkPktCoordGe dep.sender (dep.host r) q d) :
+      extractDyn ω d = extractDyn ω' d := by unfold extractDyn; rw [he d hd]
+  have hp : pre dep (θ,ω) b = pre dep (θ,ω') b := by
+    simp only [pre,capturePrePause,hc]
+    simp only [devCbJitter,h (.devCbExp none _) id]
+  have ht : stamp dep (θ,ω) b = stamp dep (θ,ω') b := by rw [stamp,stamp,hs]
+  have hl : clipped dep (θ,ω) b = clipped dep (θ,ω') b := by rw [clipped,clipped,hp,ht]
+  simp only [allowance,busy,spill,hl,hp,ht,hostQ,linkQ,outageQ,mediumQ,channelQ,
+    hostPaused,linkPaused,outage,mediumStorm,channelStorm,
+    h (.hostPauseCells _ _ _) id,h (.linkPauseCells _ _ _ _) id,
+    h (.outageCells _ _ _ _) id,h (.hostStormCells _ _ _) id,h (.chStormCells _ _) id]
+  rfl
+
+theorem clearWire_fixed (b : ℕ) : Erasure.Fixed dep r (clearWire dep r b) := by
+  intro p q u v
+  unfold clearWire
+  have he := redraw_off p dep.sender (dep.host r) q u v le_rfl
+  rw [show allowance dep r b p = allowance dep r b
+    (redrawPacket p dep.sender (dep.host r) q u v) from allowance_unchanged dep r b q p.1 he]
+
 /-- Expected number of frames charged to a busy queue at a clipped
 capture callback or to callback spill. Each block may pay for more
 than one source. This covers all blocks before testing admission. -/
@@ -958,10 +1027,9 @@ private theorem parts (a b c d e f : ℝ≥0∞) :
   exact ⟨le_self_add.trans h2, le_add_self.trans h2, le_add_self.trans h3,
     le_add_self.trans h4,le_add_self.trans h5,le_add_self⟩
 
-private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
-    ENNReal.ofReal (packet dep r b p).disruption ≤ allowance dep r b p := by
-  by_cases hu : 1 ≤ allowance dep r b p
-  · exact (disruption_unit dep r p b).trans hu
+theorem disruption_eq_zero (p : UnifiedSpace H R) (b : ℕ)
+    (h : allowance dep r b p < 1) : (packet dep r b p).disruption = 0 := by
+  have hu := h.not_ge
   have hs : ¬ stamp dep p b + gap dep < pre dep p b := by
     intro h
     exact hu (le_trans (show 1 ≤ spill dep b p by simp [spill,h]) le_add_self)
@@ -978,13 +1046,18 @@ private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
   obtain ⟨h,l,o,m,c,_⟩ := parts (busy dep (hostQ dep) 0 b p) (busy dep (linkQ dep r) 0 b p)
     (busy dep (outageQ dep r) 0 b p) (busy dep (mediumQ dep) 0 b p)
     (busy dep channelQ 0 b p) (spill dep b p)
-  have hz := quiet dep r p b
+  exact quiet dep r p b
     (c0 (hostQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) h)
     (c0 (linkQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) l)
     (c0 (outageQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) o)
     (c0 (mediumQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) m)
     (c0 channelQ (switchedCox_tame ..) (switchedCox_monotone ..) c)
-  rw [hz, ENNReal.ofReal_zero]
+
+private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
+    ENNReal.ofReal (packet dep r b p).disruption ≤ allowance dep r b p := by
+  by_cases hu : 1 ≤ allowance dep r b p
+  · exact (disruption_unit dep r p b).trans hu
+  rw [disruption_eq_zero dep r p b (lt_of_not_ge hu), ENNReal.ofReal_zero]
   exact zero_le
 
 /-- Unadjusted fourth-moment allowance for all delayed capture callbacks. -/

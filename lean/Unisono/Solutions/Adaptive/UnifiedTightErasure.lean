@@ -178,7 +178,9 @@ private theorem slot_integral (q : ℕ) :
   simp only [f, offsetLoss,hn,↓reduceIte,mul_zero]
 
 include hw hbound hbefore in
-private theorem weighted_hit :
+/-- Average a selected packet's loss under a bounded measurable weight
+that stays fixed when its own MAC and drop uniforms are refreshed. -/
+theorem weighted_hit :
     (∫⁻ p, w p * hit dep la c hk r T shift b p ∂unifiedMeasure) =
     ∫⁻ p, w p * price dep la c hk r T b p ∂unifiedMeasure := by
   simp only [hit,price,← ENNReal.tsum_mul_left]

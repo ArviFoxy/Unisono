@@ -3245,10 +3245,57 @@ dependence of the round trip and split spread on shared conditions.
 The evaluator shows the sign bound at z = 0 and uses the mean absolute
 standard normal innovation √(2/π) for the intermediate threshold.
 
-`networkDebit` adds D and H to the minimum of v and the two **complete**
+`separateDebit` adds D and H to the minimum of v and the two **complete**
 bounds on K. Their residuals differ by late packets with a short forward
 path and a long round trip. A smaller static charge alone cannot establish
 a smaller total.
+
+#### Charging queues and delivery together
+
+For a capture buffer holding at least two blocks,
+[`kept_of_clear`](../lean/Unisono/Bellman/Supply.lean) rules out
+overwrite when the capture FIFO and sender pause queue are clear.
+The handover then occurs within g of the last captured sample.
+Overwrite is at least one block **plus one sample** after that sample,
+so even the fastest admissible capture clock leaves a strict margin.
+With a single block of capacity, overwrite can follow after one sample.
+
+The joint comparison uses three charges per speaker, in frames per
+second, averaged over the deployment.
+
+* For a remote speaker, Q pays for FIFO spill, the five queues used by
+  the wire loss bound and the receiver host queue at offset τⱼ.
+  The five queues include the sender host, link pauses, outages,
+  sender storms and shared channel storms. `deadlineQueueRate_eq`
+  identifies this sum with `supplyQueueRate`. A local speaker uses H.
+* For remote speakers, L pays v times `Exposure.background`. The
+  [weighted packet identity](../lean/Unisono/Solutions/Adaptive/UnifiedTightErasure.lean)
+  integrates the original loss on blocks outside the wire queue charge.
+  Redrawing a packet's MAC and drop uniforms leaves those queues and
+  the capture time unchanged. On those blocks the disruption term is
+  zero. `quietLoss_rate` therefore needs only the background envelope
+  on the deterministic source prefix. The packet index can still
+  depend on earlier losses.
+* F pays the one-way propagation allowance for remote speakers.
+
+Let K₀ be the limsup expected rate of late delivered originals
+with forward propagation within budget **and** no queue or spill charge.
+The resulting `jointDebit` is Q + L + F + K₀. A busy queue can still
+overlap another busy queue. The bound does remove the separate overwrite
+charge, the second charge for the sender and FIFO, and late arrivals
+already covered by the queue test. `quietLag_rate_le` bounds K₀ by the
+previous forward residual. The evaluator's `QueueDeadline` reports
+block counts over a window. Multiplying by the block size and dividing
+by the duration gives frames per second for that speaker on the draw.
+
+`networkDebit` uses the smaller of `jointDebit` and `separateDebit`
+when the device holds at least two capture blocks. Otherwise it uses
+`separateDebit`. Under the fresh-audio bandwidth condition, for any
+positive transit budgets, `authorized_network_rate` gives at least
+max(0, v − networkDebit) frames per second at the application by
+the deadline. This includes blocks the receiver may never request.
+
+#### From delivered blocks to commands
 
 Now let P be the liminf rate of first proposals passing the same
 receiver tests as G, replacing the visibility test with a request
@@ -3270,8 +3317,14 @@ timing, motion, skipped-frame and callback allowance in
     A + c.missed × (D + H + K) < c.missed × P.
 
 The alternative `networkCredit` uses `networkDebit` in place of D + H + K.
-`settledBetween_network_le` applies it between decisions. For the expected
-cost and the sum of Bellman losses, `controller_network_le` and
+For the joint comparison, `offersAfter_le_commands` charges each failed
+block at most n times. Otherwise the original reaches the receiver by
+the cutoff and every counted proposal forces its own play command.
+`networkCredit_le` bounds this credit by the implemented receiver's
+issued-play credit. `settledBetween_network_le` applies it between
+decisions and `controller_network_probe_le` uses the timing estimate
+from the sender's probes. For the expected cost and the sum of
+Bellman losses, `controller_network_le` and
 `allLosses_network_le` use the explicit admission limit on timing.
 This replaces A by J = `CleanWindows.jumpAllowance`, the fixed charge on
 the evaluator's `jump-limited command budget` line. J needs no estimate

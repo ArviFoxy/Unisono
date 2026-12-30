@@ -119,7 +119,7 @@ def packet (p : UnifiedSpace H R) :=
 /-- Integrate over both endpoint impairments and the active regime
 marks, at the actual release time. Only the extra disruption term is
 left on the path. -/
-private theorem block_envelope :
+theorem block_envelope :
     ∃ f : UnifiedSpace H R → ℝ≥0∞, Measurable f ∧
       (∫⁻ p, f p ∂unifiedMeasure) ≤ background ∧
       ∀ p, ENNReal.ofReal (packet dep r b p).risk ≤
@@ -218,7 +218,7 @@ def backgroundShare : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r : Fin R, if dep.host r = dep.sender then 0 else background
 
 omit support in
-private theorem backgroundShare_ne_top : backgroundShare dep ≠ ⊤ := by
+theorem backgroundShare_ne_top : backgroundShare dep ≠ ⊤ := by
   by_cases h : R = 0
   · subst R
     simp [backgroundShare]

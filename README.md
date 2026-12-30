@@ -487,12 +487,24 @@ whose forward propagation alone exceeds the budget. `residualLate` counts
 the rest. Of those, `residualOnLongRTT` counts the ones whose round trip
 exceeds the budget.
 
-The [deadline proof](docs/theorems.md#delivery-by-a-finite-deadline)
-uses these two ways to account for late packets when converting proposals
-into guaranteed commands. Each propagation allowance must include its
-own remaining late arrivals. The long-run rates of proposals and these
-remaining arrivals are open. All counters are diagnostics and leave
-the five objective weights unchanged.
+A packet can be late because of a queue the proof already accounts
+for. `QueueDeadline` splits `residualLate` into two counts. `queueExposed`
+means a capture callback spilled past one minimum block duration or a
+checked queue was busy. The checks cover both hosts, link pauses,
+outages and the two storm processes. `quietLate` counts the remaining
+late originals. Other delays, including retries and jitter, still
+apply. Queue exposure alone cannot tell us what caused a delay.
+
+For a capture buffer of at least two blocks, the `joint deadline` line
+charges the sender pause queue and capture FIFO once. It includes the
+remaining original losses. Add the forward propagation allowance and
+the long-run rate corresponding to `quietLate` to get a complete
+deadline bound. The [proof](docs/theorems.md#delivery-by-a-finite-deadline)
+uses the smaller of this bound and the separate charges when converting
+proposals into guaranteed commands. With a single capture block, only
+the separate charges apply. The long-run rates of proposals and the
+remaining late arrivals are open. The counters are diagnostics and
+leave the five objective weights unchanged.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
