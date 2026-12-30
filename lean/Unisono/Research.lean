@@ -4,6 +4,7 @@ public import Unisono.Bellman.Timing
 public import Unisono.Bellman.Preferences
 public import Unisono.Bellman.Opening
 public import Unisono.Bellman.RttEstimate
+public import Unisono.Bellman.HostPause
 public import Unisono.Bellman.Switch
 public import Unisono.Bellman.Transit
 public import Unisono.Bellman.Retention

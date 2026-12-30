@@ -43,7 +43,7 @@ private theorem lintegral_mul_of_indepFun_sh {Ω : Type*} [MeasurableSpace Ω] {
     lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hf,
     lintegral_map' (f := fun x : ℝ≥0∞ => x) aemeasurable_id hg]
 
-private theorem hyper_exp2_lintegral {c1 c2 : HyperCoord H R}
+theorem hyper_exp2_lintegral {c1 c2 : HyperCoord H R}
     (ev1 : c1.Val → ℝ) (ev2 : c2.Val → ℝ)
     (hm1 : Measurable ev1) (hm2 : Measurable ev2)
     (hl1 : HasLaw (fun θ : HyperSpace H R => ev1 (θ c1)) (gaussianReal 0 1) hyperMeasure)
@@ -82,7 +82,7 @@ private theorem hyper_exp2_lintegral {c1 c2 : HyperCoord H R}
     ← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (mul_nonneg hk0 (Real.exp_pos _).le)]
   congr 1; rw [mul_assoc, ← Real.exp_add, ← Real.exp_add]; congr 2; ring
 
-private theorem hyper_exp3_lintegral {c1 c2 c3 : HyperCoord H R}
+theorem hyper_exp3_lintegral {c1 c2 c3 : HyperCoord H R}
     (ev1 : c1.Val → ℝ) (ev2 : c2.Val → ℝ) (ev3 : c3.Val → ℝ)
     (hm1 : Measurable ev1) (hm2 : Measurable ev2) (hm3 : Measurable ev3)
     (hl1 : HasLaw (fun θ : HyperSpace H R => ev1 (θ c1)) (gaussianReal 0 1) hyperMeasure)

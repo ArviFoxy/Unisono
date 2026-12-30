@@ -1053,42 +1053,69 @@ structure LinkForecast (K : Type) where
   devRepStd : K
   devQuantStep : K
 
-/-- Predict the link statistics from estimated macro coordinates. -/
-def medianLinkForecast (xiNetS xiNetR xiOsS xiOsR xiCh : K) (gpVal : K) : LinkForecast K :=
-  let wn := sMax xiNetS xiNetR
-  let bRtt := baseRttK wn s0 s0
-  let sp := splitSpreadK wn s0 s0
-  let nicS := hostNicScaleK xiNetS s0
-  let nicR := hostNicScaleK xiNetR s0
+/-- Log of the mean unnormalized OS pause odds before the GP modulation.
+The host score and the regime's load innovation are independent. -/
+def pauseLogOdds : K :=
+  let a := prior.osLoad
+  sAdd a.intercept (sDiv (sAdd (squared a.slope) (squared a.sd)) (sQ 2 1))
+
+/-- Weight the durations by the same odds. The host score drives both
+load and duration, hence the covariance term in the exponent. -/
+def pausePhaseMean (median : K) : K :=
+  let d := prior.osPause
+  let shift := sMul prior.osLoad.slope d.slope
+  let variance := sAdd (squared d.slope) (squared d.logSd)
+  logNormK (sAdd (sLog median) shift) variance (sQ 1 2)
+
+/-- Normalize the mean OS odds together with the medium forecast.
+This approximates the normalized load, whose denominator is random. -/
+def forecastHostLoad (network : K) (storm : Bool) : K :=
+  let medium := prior.mediumLoad
+  let other := sAdd medium.intercept (sMul medium.slope network)
+  sMul prior.hostLoadCap (softmaxLoad2K pauseLogOdds other storm)
+
+/-- Without any medium activity the predicted host load is largest.
+Two such hosts bound the contribution to any remote deadline. -/
+def pauseRiskLimit : K :=
+  let host := sMul prior.hostLoadCap (sigmoidK pauseLogOdds)
+  sMin s1 (sAdd host host)
+
+/-- Use observed network evidence for both endpoints and the shared
+channel. The hidden OS scores are independent of this network prior. -/
+def linkForecast (network : K) : LinkForecast K :=
+  let bRtt := baseRttK network s0 s0
+  let sp := splitSpreadK network s0 s0
+  let nicS := hostNicScaleK network s0
+  let nicR := hostNicScaleK network s0
   { baseRtt := bRtt, splitSpread := sp, baseSplit := sigmoidK s0, nicScaleS := nicS
     nicScaleR := nicR, txNicS := txNicBaseK nicS s0, rxNicR := rxNicBaseK nicR s0
     hostWanderAmp := wanderAmpK s0
-    hostPauseRhoS := hostBlockLoadK xiOsS xiNetS s0 s0 s0 s0 gpVal gpVal false
-    hostPauseM1S := hostPauseMean1K xiOsS s0, hostPauseM2S := hostPauseMean2K xiOsS s0
+    hostPauseRhoS := forecastHostLoad network false
+    hostPauseM1S := pausePhaseMean prior.osPause.first, hostPauseM2S := pausePhaseMean prior.osPause.second
     hostPauseWS := hostPauseWeightK s0
-    hostPauseRhoR := hostBlockLoadK xiOsR xiNetR s0 s0 s0 s0 gpVal gpVal false
-    hostPauseM1R := hostPauseMean1K xiOsR s0, hostPauseM2R := hostPauseMean2K xiOsR s0
+    hostPauseRhoR := forecastHostLoad network false
+    hostPauseM1R := pausePhaseMean prior.osPause.first, hostPauseM2R := pausePhaseMean prior.osPause.second
     hostPauseWR := hostPauseWeightK s0
-    medStormRhoS := hostBlockLoadK xiOsS xiNetS s0 s0 s0 s0 gpVal gpVal true
-    medStormM1S := hostStormMean1K xiNetS s0, medStormM2S := hostStormMean2K xiNetS s0
-    medStormWS := hostStormWeightK xiNetS s0, stormCoupS := stormCouplingK xiNetS s0 gpVal
-    linkPauseRho := linkBlockLoadK wn s0 s0 s0 s0 gpVal gpVal false
-    linkPauseM1 := linkPauseMean1K wn s0, linkPauseM2 := linkPauseMean2K wn s0
+    medStormRhoS := forecastHostLoad network true
+    medStormM1S := hostStormMean1K network s0, medStormM2S := hostStormMean2K network s0
+    medStormWS := hostStormWeightK network s0, stormCoupS := stormCouplingK network s0 s0
+    linkPauseRho := linkBlockLoadK network s0 s0 s0 s0 s0 s0 false
+    linkPauseM1 := linkPauseMean1K network s0, linkPauseM2 := linkPauseMean2K network s0
     linkPauseW := linkPauseWeightK s0
-    outageRho := linkBlockLoadK wn s0 s0 s0 s0 gpVal gpVal true, outageM1 := outageMean1K wn s0
-    outageM2 := outageMean2K wn s0, outageW := outageWeightK wn s0
-    stormLossRho := stormLossLoadK wn s0 s0 gpVal, stormLossM1 := stormLossMean1K s0
+    outageRho := linkBlockLoadK network s0 s0 s0 s0 s0 s0 true, outageM1 := outageMean1K network s0
+    outageM2 := outageMean2K network s0, outageW := outageWeightK network s0
+    stormLossRho := stormLossLoadK network s0 s0 s0, stormLossM1 := stormLossMean1K s0
     stormLossM2 := stormLossMean2K s0, stormLossW := stormLossWeightK s0
-    chStormRho := channelStormLoadK xiCh s0 s0 gpVal, chStormM1 := channelStormMean1K xiCh s0
-    chStormM2 := channelStormMean2K xiCh s0, chStormW := channelStormWeightK xiCh s0
-    chCoup := channelCouplingK wn s0 gpVal, macHolRho := macHolLoadK wn s0
-    macHolM := macHolMeanK s0, beaconPer := beaconPeriodK s0, beaconAmp := beaconAmpK wn s0
-    dynPairAmp := dynBasePairAmpK wn s0, dynDirAmp := dynBaseDirAmpK wn s0 s0
-    dynJmpScale := dynBaseJmpScaleK wn s0, txJitScaleS := txJitScaleK xiNetS s0
-    rxJitScaleR := txJitScaleK xiNetR s0, ownJitScale := ownJitScaleK wn s0
-    pktJitScale := pktJitScaleK wn s0, txJitRateS := txJitRateK xiNetS s0
-    ownJitRate := ownJitRateK wn s0, macFailQuiet := macFailProbK wn s0 gpVal gpVal s0
-    macRetrySlot := macRetrySlotK wn s0, dropProb := dropProbK wn s0 s0 gpVal
+    chStormRho := channelStormLoadK network s0 s0 s0, chStormM1 := channelStormMean1K network s0
+    chStormM2 := channelStormMean2K network s0, chStormW := channelStormWeightK network s0
+    chCoup := channelCouplingK network s0 s0, macHolRho := macHolLoadK network s0
+    macHolM := macHolMeanK s0, beaconPer := beaconPeriodK s0, beaconAmp := beaconAmpK network s0
+    dynPairAmp := dynBasePairAmpK network s0, dynDirAmp := dynBaseDirAmpK network s0 s0
+    dynJmpScale := dynBaseJmpScaleK network s0, txJitScaleS := txJitScaleK network s0
+    rxJitScaleR := txJitScaleK network s0, ownJitScale := ownJitScaleK network s0
+    pktJitScale := pktJitScaleK network s0, txJitRateS := txJitRateK network s0
+    ownJitRate := ownJitRateK network s0, macFailQuiet := macFailProbK network s0 s0 s0 s0
+    macRetrySlot := macRetrySlotK network s0, dropProb := dropProbK network s0 s0 s0
     devRepStd := devRepStdK s0, devQuantStep := devQuantStepK s0 }
 
 /-- Irreducible gauge asymmetry RMS on link `(s, h)`:

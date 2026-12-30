@@ -4027,7 +4027,7 @@ Once any reports are available the contribution is unchanged. This
 is a bound on the sender's price, without any delivery assumption. -/
 theorem forecastWithReports_credit [pop : WorldPrior ℝ] [TimingSupport pop] (dep : EvalDep ℝ) (k : EvalKnobs ℝ)
     (prior total : ℕ) (z rttObs startup L eSync : ℝ) :
-    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
+    let rc := { linkForecast z with baseRtt := rttObs }
     let price := fun kn => forecastContribution prior total startup L
       (lateDeliveryProb dep kn rc L eSync)
     let delta := price {k with immediateCopy := false} - price (forecastWithReports k total)
@@ -4067,9 +4067,9 @@ theorem forecastWithReports_credit [pop : WorldPrior ℝ] [TimingSupport pop] (d
     rw [ite_eq_right ha, he, sub_self]
     exact ⟨le_rfl, le_rfl⟩
 
-private theorem deliveryAt_nonneg_median [pop : WorldPrior ℝ] [TimingSupport pop] (span : Option ℝ) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+private theorem deliveryAt_nonneg_forecast [pop : WorldPrior ℝ] [TimingSupport pop] (span : Option ℝ) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z rttObs L eSync queue jitter : ℝ) :
-    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
+    let rc := { linkForecast z with baseRtt := rttObs }
     0 ≤ deliveryAt span evalDep evalKn rc L eSync queue jitter := by
   intro rc
   unfold deliveryAt packetMissForecast
@@ -4077,8 +4077,8 @@ private theorem deliveryAt_nonneg_median [pop : WorldPrior ℝ] [TimingSupport p
   by_cases hle0 : AlgScalar.le (sSub (sSub L (deliveryBaseDelay evalDep rc)) eSync) s0 = true
   · rw [ite_eq_left hle0]; exact zero_le_one
   · rw [ite_eq_right hle0]
-    have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x := fun x a b => by
-      unfold hostBlockLoadK
+    have hbl : ∀ (x : Bool) (b : ℝ), 0 ≤ forecastHostLoad b x := fun x b => by
+      unfold forecastHostLoad
       exact (scaledFraction pop.hostLoadCap (by simp [WorldPrior.fractions])
         (softmaxLoad2K_bounds_real _ _ x)).1
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x := fun x a => by
@@ -4086,36 +4086,36 @@ private theorem deliveryAt_nonneg_median [pop : WorldPrior ℝ] [TimingSupport p
       exact (scaledFraction pop.linkLoadCap (by simp [WorldPrior.fractions])
         (softmaxLoad2K_bounds_real _ _ x)).1
     have hst : 0 ≤ rc.stormLossRho := by
-      dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
+      dsimp only [rc, linkForecast]; unfold stormLossLoadK
       exact (scaledFraction pop.lossLoadCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)).1
     have hch : 0 ≤ rc.chStormRho := by
-      dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
+      dsimp only [rc, linkForecast]; unfold channelStormLoadK
       exact (scaledFraction pop.channelLoadCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)).1
     have hhol : 0 ≤ rc.macHolRho := by
-      dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
+      dsimp only [rc, linkForecast]; unfold macHolLoadK
       exact (scaledFraction pop.stallCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)).1
     have hmf : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianLinkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
+      dsimp only [rc, linkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
     have hdp : 0 ≤ rc.dropProb := by
-      dsimp only [rc, medianLinkForecast]; unfold dropProbK
+      dsimp only [rc, linkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     set dBase := deliveryBaseDelay evalDep rc
     set hQ := sMul queue (sSub (sSub L dBase) eSync)
     set hJ := sMul jitter (sSub (sSub L dBase) eSync)
     have h1 : 0 ≤ queueWindow span rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S hQ :=
-      queueWindow_nonneg span (hbl false s0 z)
+      queueWindow_nonneg span (hbl false z)
     have h2 : 0 ≤ queueWindow span rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R hQ :=
-      queueWindow_nonneg span (hbl false s0 z)
+      queueWindow_nonneg span (hbl false z)
     have h3 : 0 ≤ queueWindow span rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 hQ :=
       queueWindow_nonneg span (hll false _)
     have h4 : 0 ≤ queueWindow span rc.outageRho rc.outageW rc.outageM1 rc.outageM2 hQ :=
       queueWindow_nonneg span (hll true _)
     have h5 : 0 ≤ queueWindow span rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
         (sDiv hQ rc.stormCoupS) :=
-      queueWindow_nonneg span (hbl true s0 z)
+      queueWindow_nonneg span (hbl true z)
     have h6 : 0 ≤ queueWindow span rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
         (sDiv hQ rc.chCoup) :=
       queueWindow_nonneg span hch
@@ -4123,7 +4123,7 @@ private theorem deliveryAt_nonneg_median [pop : WorldPrior ℝ] [TimingSupport p
       mh2Tail_nonneg hhol
     have h8 : 0 ≤ sMul (sMin s1 (sAdd rc.medStormRhoS rc.chStormRho))
         (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 hQ) :=
-      mul_nonneg (le_min zero_le_one (add_nonneg (hbl true s0 z) hch)) (queueForecast_nonneg hst)
+      mul_nonneg (le_min zero_le_one (add_nonneg (hbl true z) hch)) (queueForecast_nonneg hst)
     have hexhaust := macExhaustion_nonneg hmf
     set jScale := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
     have hmu : rc.macFailQuiet ≤ 1 := (macFailProbK_bounds _ _ _ _ _).2
@@ -4240,7 +4240,7 @@ theorem projectedDelivery_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (spa
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     0 ≤ projectedDelivery span cfg p edges r st j := by
-  unfold projectedDelivery; dsimp only
+  unfold projectedDelivery projectForecast; dsimp only
   unfold forecastContribution
   split
   · exact le_max_of_le_left (coldMiss_nonneg _ _)
@@ -4248,7 +4248,7 @@ theorem projectedDelivery_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (spa
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact deliveryAt_nonneg_median span _ _ _ _ _ _ _ _
+    exact deliveryAt_nonneg_forecast span _ _ _ _ _ _ _ _
 
 theorem modelMissRisk_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
@@ -4295,7 +4295,7 @@ theorem modelMissRisk_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derived
     have h₀ := coldSyncBlocked_empty cfg p edges r st hb
     rw [h₀] at hk ⊢
     rw [zero_add, div_self hk.ne']
-  unfold deliveryPredProbAt deliveryPrediction projectedDelivery
+  unfold deliveryPredProbAt deliveryPrediction projectedDelivery projectForecast
   dsimp only
   refine forecastContribution_le _ _ _ _ _ ?_
   by_cases hloc : cfg.host r = cfg.sender
@@ -4346,9 +4346,9 @@ theorem speakerMissRisk_bounds [pop : WorldPrior ℝ] [TimingSupport pop] (cfg :
     (modelMissRisk_nonneg cfg p edges r st j)
     (modelMissRisk_le cfg p edges r st j)
 
-private theorem deliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport pop] (span : Option ℝ) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
+private theorem deliveryAt_antitone_forecast [pop : WorldPrior ℝ] [TimingSupport pop] (span : Option ℝ) (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ)
     (z rttObs L₁ L₂ eSync queue jitter : ℝ) (hq : 0 ≤ queue) (hj : 0 ≤ jitter) (hL : L₁ ≤ L₂) :
-    let rc := { medianLinkForecast z z s0 s0 z s0 with baseRtt := rttObs }
+    let rc := { linkForecast z with baseRtt := rttObs }
     deliveryAt span evalDep evalKn rc L₂ eSync queue jitter ≤ deliveryAt span evalDep evalKn rc L₁ eSync queue jitter := by
   intro rc
   unfold deliveryAt packetMissForecast
@@ -4369,9 +4369,9 @@ private theorem deliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport
     rw [ite_eq_right hc1, ite_eq_right (by rw [hc2]; decide)]
     have hhQ : sMul queue h1 ≤ sMul queue h2 := mul_le_mul_of_nonneg_left hh12 hq
     have hhJ : sMul jitter h1 ≤ sMul jitter h2 := mul_le_mul_of_nonneg_left hh12 hj
-    have hbl : ∀ (x : Bool) (a b : ℝ), 0 ≤ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x
-        ∧ hostBlockLoadK a b s0 s0 s0 s0 s0 s0 x ≤ 1 := fun x a b => by
-      unfold hostBlockLoadK
+    have hbl : ∀ (x : Bool) (b : ℝ), 0 ≤ forecastHostLoad b x
+        ∧ forecastHostLoad b x ≤ 1 := fun x b => by
+      unfold forecastHostLoad
       exact scaledFraction pop.hostLoadCap (by simp [WorldPrior.fractions])
         (softmaxLoad2K_bounds_real _ _ x)
     have hll : ∀ (x : Bool) (a : ℝ), 0 ≤ linkBlockLoadK a s0 s0 s0 s0 s0 s0 x
@@ -4380,29 +4380,29 @@ private theorem deliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport
       exact scaledFraction pop.linkLoadCap (by simp [WorldPrior.fractions])
         (softmaxLoad2K_bounds_real _ _ x)
     have hst : 0 ≤ rc.stormLossRho ∧ rc.stormLossRho ≤ 1 := by
-      dsimp only [rc, medianLinkForecast]; unfold stormLossLoadK
+      dsimp only [rc, linkForecast]; unfold stormLossLoadK
       exact scaledFraction pop.lossLoadCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)
     have hch : 0 ≤ rc.chStormRho ∧ rc.chStormRho ≤ 1 := by
-      dsimp only [rc, medianLinkForecast]; unfold channelStormLoadK
+      dsimp only [rc, linkForecast]; unfold channelStormLoadK
       exact scaledFraction pop.channelLoadCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)
     have hhol : 0 ≤ rc.macHolRho ∧ rc.macHolRho ≤ 1 := by
-      dsimp only [rc, medianLinkForecast]; unfold macHolLoadK
+      dsimp only [rc, linkForecast]; unfold macHolLoadK
       exact scaledFraction pop.stallCap (by simp [WorldPrior.fractions])
         (sigmoidK_bounds_real _)
     have hmf_nn : 0 ≤ rc.macFailQuiet := by
-      dsimp only [rc, medianLinkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
+      dsimp only [rc, linkForecast]; exact (macFailProbK_bounds _ _ _ _ _).1
     have hdp_nn : 0 ≤ rc.dropProb := by
-      dsimp only [rc, medianLinkForecast]; unfold dropProbK
+      dsimp only [rc, linkForecast]; unfold dropProbK
       exact (sigmoidK_bounds_real _).1.le
     have hln_pos : ∀ μ σ g : ℝ, 0 < (logNormK μ σ g : ℝ) := fun μ σ g => Real.exp_pos _
     have hpHS : queueWindow span rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul queue h2)
         ≤ queueWindow span rc.hostPauseRhoS rc.hostPauseWS rc.hostPauseM1S rc.hostPauseM2S (sMul queue h1) :=
-      queueWindow_antitone span (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
+      queueWindow_antitone span (hbl false z).1 (hbl false z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
     have hpHR : queueWindow span rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul queue h2)
         ≤ queueWindow span rc.hostPauseRhoR rc.hostPauseWR rc.hostPauseM1R rc.hostPauseM2R (sMul queue h1) :=
-      queueWindow_antitone span (hbl false s0 z).1 (hbl false s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
+      queueWindow_antitone span (hbl false z).1 (hbl false z).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
     have hpLP : queueWindow span rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul queue h2)
         ≤ queueWindow span rc.linkPauseRho rc.linkPauseW rc.linkPauseM1 rc.linkPauseM2 (sMul queue h1) :=
       queueWindow_antitone span (hll false _).1 (hll false _).2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ
@@ -4417,7 +4417,7 @@ private theorem deliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport
           (sDiv (sMul queue h2) rc.stormCoupS)
         ≤ queueWindow span rc.medStormRhoS rc.medStormWS rc.medStormM1S rc.medStormM2S
           (sDiv (sMul queue h1) rc.stormCoupS) :=
-      queueWindow_antitone span (hbl true s0 z).1 (hbl true s0 z).2 (hln_pos _ _ _) (hln_pos _ _ _)
+      queueWindow_antitone span (hbl true z).1 (hbl true z).2 (hln_pos _ _ _) (hln_pos _ _ _)
         (div_le_div_of_nonneg_right hhQ hsc_pos.le)
     have hpCh : queueWindow span rc.chStormRho rc.chStormW rc.chStormM1 rc.chStormM2
           (sDiv (sMul queue h2) rc.chCoup)
@@ -4434,7 +4434,7 @@ private theorem deliveryAt_antitone_median [pop : WorldPrior ℝ] [TimingSupport
           (queueForecast rc.stormLossRho rc.stormLossW rc.stormLossM1 rc.stormLossM2 (sMul queue h1)) :=
       mul_le_mul_of_nonneg_left
         (queueForecast_antitone hst.1 hst.2 (hln_pos _ _ _) (hln_pos _ _ _) hhQ)
-        (le_min zero_le_one (add_nonneg (hbl true s0 z).1 hch.1))
+        (le_min zero_le_one (add_nonneg (hbl true z).1 hch.1))
     set jScale : ℝ := sAdd (sAdd rc.txJitScaleS rc.rxJitScaleR) (sAdd rc.ownJitScale rc.pktJitScale)
     have hjSc_pos : 0 < jScale :=
       add_pos (add_pos (Real.exp_pos _) (Real.exp_pos _))
@@ -4463,13 +4463,13 @@ theorem projectedDelivery_antitone [pop : WorldPrior ℝ] [TimingSupport pop] (s
     (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
     projectedDelivery span cfg p edges r st j₂ ≤ projectedDelivery span cfg p edges r st j₁ := by
   have hlevel := drain_grid_mono p hmax.le h
-  unfold projectedDelivery
+  unfold projectedDelivery projectForecast
   dsimp only
   refine forecastContribution_mono _ _ _ hlevel ?_
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact le_rfl
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
-    exact deliveryAt_antitone_median span _ _ _ _ _ _ _ _ _
+    exact deliveryAt_antitone_forecast span _ _ _ _ _ _ _ _ _
       (sub_nonneg.mpr (max_le zero_le_one (min_le_left ..))) (le_max_left ..) hlevel
 
 theorem modelMissRisk_antitone [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

@@ -1558,11 +1558,11 @@ private theorem measurable_softmaxLoad2K {a0 a1 : β → ℝ} (ha0 : Measurable 
 private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
     (evalDep : EvalDep ℝ) (evalKn : EvalKnobs ℝ) (L queue jitter : ℝ) :
     Measurable fun q : ℝ × ℝ =>
-      let rc := { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 }
+      let rc := { linkForecast q.1 with baseRtt := q.2 }
       deliveryAt span evalDep evalKn rc L (syncRmsUpper evalKn rc) queue jitter := by
-  let wn : ℝ × ℝ → ℝ := fun q => sMax q.1 q.1
+  let wn : ℝ × ℝ → ℝ := Prod.fst
   have hw : Measurable fun q : ℝ × ℝ => q.1 := measurable_fst
-  have hwn : Measurable wn := hw.max hw
+  have hwn : Measurable wn := hw
   have hbrtt : Measurable fun q : ℝ × ℝ => q.2 := measurable_snd
   have hsp : Measurable fun q : ℝ × ℝ => splitSpreadK (wn q) s0 s0 := by
     unfold splitSpreadK
@@ -1578,12 +1578,10 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
   have hrx : Measurable fun q : ℝ × ℝ => rxNicBaseK (hostNicScaleK q.1 s0) s0 := by
     unfold rxNicBaseK; exact (measurable_const.mul hnic).mul measurable_const
   have hHLoad : ∀ isSt : Bool,
-      Measurable fun q : ℝ × ℝ => hostBlockLoadK s0 q.1 s0 s0 s0 s0 s0 s0 isSt := by
+      Measurable fun q : ℝ × ℝ => forecastHostLoad q.1 isSt := by
     intro isSt
-    unfold hostBlockLoadK
     exact measurable_const.mul (measurable_softmaxLoad2K measurable_const
-      (((measurable_const.add (measurable_const.mul hw)).add measurable_const).add
-        measurable_const) isSt)
+      (measurable_const.add (measurable_const.mul hw)) isSt)
   have hLLoad : ∀ isOut : Bool,
       Measurable fun q : ℝ × ℝ => linkBlockLoadK (wn q) s0 s0 s0 s0 s0 s0 isOut := by
     intro isOut
@@ -1696,8 +1694,8 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
     exact measurable_sigmoidK
       (((measurable_const.add (measurable_const.mul hwn)).add measurable_const).add measurable_const)
   have heSync : Measurable fun q : ℝ × ℝ =>
-      syncRmsUpper evalKn { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
-    unfold syncRmsUpper gaugeAsymRms medianLinkForecast
+      syncRmsUpper evalKn { linkForecast q.1 with baseRtt := q.2 } := by
+    unfold syncRmsUpper gaugeAsymRms linkForecast
     dsimp only
     have hbusy := ((((hHLoad false).add (hHLoad false)).add (hLLoad false)).add
         (hLLoad true)).add ((hHLoad true).add hChLoad)
@@ -1721,12 +1719,12 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
       (sAdd (sDiv (devQuantStepK s0) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 evalKn.devWin))))
         (devRepStdK s0)))
   have hdBase : Measurable fun q : ℝ × ℝ =>
-      deliveryBaseDelay evalDep { medianLinkForecast q.1 q.1 s0 s0 q.1 s0 with baseRtt := q.2 } := by
-    unfold deliveryBaseDelay medianLinkForecast
+      deliveryBaseDelay evalDep { linkForecast q.1 with baseRtt := q.2 } := by
+    unfold deliveryBaseDelay linkForecast
     dsimp only
     exact (measurable_const.add ((hbrtt.const_mul (sigmoidK s0)).add (htx.add hrx))).add
       (((hDP.add hDD).add hDJ).add (hBcnA.mul_const (beaconPeriodK s0)))
-  unfold deliveryAt packetMissForecast medianLinkForecast
+  unfold deliveryAt packetMissForecast linkForecast
   dsimp only
   have hh := ((measurable_const (a := L)).sub hdBase).sub heSync
   refine measurable_cond' (measurable_sLe hh (measurable_const (a := (s0 : ℝ))))
@@ -1737,8 +1735,8 @@ private theorem measurable_predLateAt [WorldPrior ℝ] (span : Option ℝ)
       Measurable fun q => outageWeightK (z q) s0 :=
     measurable_sigmoidK ((measurable_const.sub (measurable_const.mul hz)).add measurable_const)
   have hp1 := measurable_queueWindow span (hHLoad false)
-    (measurable_const (a := hostPauseWeightK s0)) (measurable_const (a := hostPauseMean1K s0 s0))
-    (measurable_const (a := hostPauseMean2K s0 s0)) hhQ
+    (measurable_const (a := hostPauseWeightK s0)) (measurable_const (a := pausePhaseMean (WorldPrior.osPause (K := ℝ)).first))
+    (measurable_const (a := pausePhaseMean (WorldPrior.osPause (K := ℝ)).second)) hhQ
   have hp2 := measurable_queueWindow span (hLLoad false)
     (measurable_const (a := linkPauseWeightK s0)) hLPM1 hLPM2 hhQ
   have hp3 := measurable_queueWindow span (hLLoad true) (hphase hwn) hOM1 hOM2 hhQ
@@ -1861,7 +1859,7 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
   have hc : Measurable fun x => (st x).total == 0 := (Measurable.of_discrete (f := fun n : ℕ => n == 0)).comp ht
   let L := gridPoint gN p.knobs.maxLat j
   let pred (kn : EvalKnobs ℝ) (x : β) :=
-    let rc := { medianLinkForecast (wnHat x) (wnHat x) s0 s0 (wnHat x) s0 with baseRtt := rttObs x }
+    let rc := { linkForecast (wnHat x) with baseRtt := rttObs x }
     let d := forecastJitterShare kn
     if isLocal then s0 else deliveryAt span evalDep kn rc L (syncRmsUpper kn rc) (sSub s1 d) d
   have hp (kn : EvalKnobs ℝ) : Measurable (pred kn) := by
@@ -1889,7 +1887,7 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
       ((hk.div hd).mul hp')
   convert hf using 1
   funext x
-  unfold projectedDelivery pred start
+  unfold projectedDelivery projectForecast pred start
   by_cases hloc : cfg.host r = cfg.sender
   · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
     rfl

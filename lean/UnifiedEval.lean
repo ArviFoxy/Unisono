@@ -5701,7 +5701,7 @@ private def testDeliverySlack (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPara
   let dep : EvalDep Float :=
     ⟨cfg.rate, cfg.capBlock, cfg.outBlock 0, cfg.capBuffer,
       cfg.speakerLead 0, p.lookahead⟩
-  let cell := {medianLinkForecast (0 : Float) 0 0 0 0 0 with
+  let cell := {linkForecast (0 : Float) with
     baseRtt := 1, hostPauseRhoS := 0, hostPauseRhoR := 0, outageRho := 0
     medStormRhoS := 0, chStormRho := 0, macHolRho := 0, linkPauseRho := 0.5
     linkPauseM1 := 0.5, linkPauseM2 := 0.5, dropProb := 0, macFailQuiet := 0
@@ -7991,6 +7991,27 @@ private def testMissedSlots (line : Timeline) (w : Window) (a : SpeakerScore)
 
 private def testRttSignal (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
     IO Unit := do
+  let d := population.osPause
+  let a := population.osLoad
+  let odds := Float.exp a.intercept * Float.exp ((a.slope^2 + a.sd^2)/2)
+  let joint (m : Float) := Float.exp a.intercept * m *
+    Float.exp (((a.slope+d.slope)^2 + a.sd^2 + d.logSd^2)/2)
+  let profile := linkForecast (0 : Float)
+  check (close (Float.exp pauseLogOdds) odds &&
+      close (odds * profile.hostPauseM1S) (joint d.first) &&
+      close (odds * profile.hostPauseM2R) (joint d.second) &&
+      close profile.hostPauseRhoS (population.hostLoadCap * odds /
+        (1 + odds + Float.exp population.mediumLoad.intercept)) &&
+      close (pauseRiskLimit : Float) (min 1 (2*population.hostLoadCap*odds/(1+odds))))
+    "the busy host contributes the covariance of its load and both duration scales"
+  let both (rho : Float) := 2 * queueForecast rho profile.hostPauseWS
+    profile.hostPauseM1S profile.hostPauseM2S 0
+  check (both profile.hostPauseRhoS ≤ pauseRiskLimit &&
+      pauseRiskLimit < both population.hostLoadCap)
+    "charging the entire host load cap as OS work must violate the two-host forecast limit"
+  let independent := odds * d.second * Float.exp ((d.slope^2 + d.logSd^2)/2)
+  check (!close independent (joint d.second))
+    "treating duration and load as independent must fail on the shared host score"
   let med := population.rtt.median
   let slope := population.rtt.slope
   let var := population.sharedNetwork^2 + population.privateNetwork^2
@@ -10866,6 +10887,19 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
       k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && 2*priced ≤ cap && cap.isFinite do
     throw (IO.userError "Invalid forecast exposure, block count or rounding bound")
+  let d := population.osPause
+  let hostPrice := forecastMissPrice cfg p * pauseRiskLimit
+  let short := pausePhaseMean d.first
+  let long := pausePhaseMean d.second
+  let odds := Float.exp pauseLogOdds
+  unless short.isFinite && long.isFinite && 0 < short && 0 < long &&
+      0 < odds && odds.isFinite && hostPrice.isFinite &&
+      0 ≤ hostPrice && hostPrice ≤ forecastMissPrice cfg p do
+    throw (IO.userError "Invalid host pause forecast")
+  IO.println (s!"{label} host pause prior odds {fmtF odds 9} " ++
+    s!"weighted means ms {fmtF (1000*short) 6} and {fmtF (1000*long) 6} " ++
+    s!"both hosts risk cap {fmtF pauseRiskLimit 9} per speaker cost/s {fmtF hostPrice 6} " ++
+    s!"after {n} reports {fmtF (hostPrice*share) 6} (forecast contribution only)")
   let risk := rttScoreRisk (rttScoreGain : Float)
   let noSignal := rttScoreRisk (0 : Float)
   unless risk.isFinite && 0 ≤ risk && (risk ≤ noSignal || agrees risk noSignal) do

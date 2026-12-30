@@ -1099,9 +1099,12 @@ def forecastRtt [DecidableEq H] (kn : TightKnobs K) (edges : List (H × AlgEdgeE
   | some e => sMax kn.rttFloor e.minRtt
   | none => prior.rtt.median
 
-/-- Forecast contribution for each deadline. Construct the link
-estimate once per speaker, before accumulating the empirical counts. -/
-def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) (p : DerivedParams K)
+/-- Form the link estimate and the report mixture once per speaker.
+Passing the deadline calculation separately lets the analysis isolate a
+queue contribution while keeping all observations and margins fixed. -/
+def projectForecast [DecidableEq H]
+    (deadline : EvalDep K → EvalKnobs K → LinkForecast K → K → K → K → K → K)
+    (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) :
     Nat → K :=
   let kn := p.knobs
@@ -1127,7 +1130,7 @@ def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) 
   -- The observed RTT sets transit and the recovery interval directly.
   -- It need not identify the hidden disturbance or outage regime.
   let rcPred :=
-    { medianLinkForecast wnHat wnHat s0 s0 wnHat s0 with baseRtt := rttObs }
+    { linkForecast wnHat with baseRtt := rttObs }
   let eSyncPred := if isLocal then s0 else syncRmsUpper evalKn rcPred
   let startup := startupDelay evalDep kn isLocal rttObs
   let mass := forecastBlocks cfg p r st.total
@@ -1135,8 +1138,13 @@ def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) 
     let L := gridPoint gN kn.maxLat j
     let pPred := if isLocal then s0 else
       let f := forecastJitterShare evalKn
-      deliveryAt span evalDep evalKn rcPred L eSyncPred (sSub s1 f) f
+      deadline evalDep evalKn rcPred L eSyncPred (sSub s1 f) f
     forecastContribution mass st.total startup L pPred
+
+/-- Forecast contribution for each deadline before adding the empirical counts. -/
+def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=
+  projectForecast (deliveryAt span) cfg p edges r st
 
 def deliveryPrediction [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : Nat → K :=

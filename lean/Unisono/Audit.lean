@@ -445,6 +445,11 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorldKernel.devBiasK_eq,
     ``Unisono.Spec.UnifiedWorldKernel.modulation_eq,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.rttLogVariance,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseLogOdds,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pausePhaseMean,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.forecastHostLoad,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseRiskLimit,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.linkForecast,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreGain,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreRisk,
@@ -1090,6 +1095,14 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.ever_uncovered,
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.risk_bounds,
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.residual_le,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.mean_odds,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.phase_moments,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.deadline_bounds,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.model_bounds,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.pair_bound,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.excess_bound,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.bill_bounds,
+    ``Unisono.Solutions.Tight.Bellman.HostPause.excess_le,
     ``Unisono.Solutions.Tight.Bellman.Timer.residual_bounds_margins,
     ``Unisono.Solutions.Tight.Bellman.Timer.residual_fractional,
     ``Unisono.Solutions.Tight.Bellman.Timer.posterior_eq,
@@ -1672,6 +1685,9 @@ run_cmd do
   unless forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastRtt &&
       forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore do
     throwError "{projection} bypasses the measured RTT estimator"
+  unless forecast.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseLogOdds &&
+      forecast.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pausePhaseMean do
+    throwError "{projection} bypasses the host pause moments"
   let mut checked := pathDeps
   for decl in parametric do
     let some info := env.find? decl | throwError "Missing declaration {decl}"

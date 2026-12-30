@@ -1270,6 +1270,42 @@ only illustrates the bound. The measurement term, jitter combination,
 forecast error and value of future decisions still need bounds to
 turn this into a guarantee on playback cost.
 
+### Host pauses in the delivery forecast
+
+The [host pause proof](../lean/Unisono/Bellman/HostPause.lean) uses a
+fixed host and regime index under the full prior. Before GP modulation,
+write the OS pause odds relative to idle as A and either phase's
+duration scale as D. With independent standard normals X, Z, U,
+
+```text
+A = exp(i + l X + s Z)
+D = m exp(b X + t U)
+E[A] = exp(i + (l² + s²)/2)
+E[A D] / E[A] = m exp(l b + (b² + t²)/2).
+```
+
+The shared host score X contributes the covariance term l b. The
+sender normalizes the mean odds against idle and its medium estimate.
+The true denominator is random. Neither these marginal identities nor
+the queue approximation determines the posterior after a timer fires.
+
+For host load cap C, the two predicted host tails contribute at most
+δ = min(1, 2 C E[A] / (1 + E[A])) to a deadline probability. Removing
+only those tails changes both endpoint probabilities in the same
+direction. The error on the middle arrival interval can therefore
+change by at most δ too. The comparison fixes the synchronization
+margin, reports, commands and observed arrivals.
+
+`excess_bound` prices this change at the actual prior share, after
+the decision margin. `bill_bounds` keeps the smaller replay charge
+with and without those tails at each decision. The positive difference
+accumulated across all decisions costs at most
+α × missed weight × sample rate × δ for the normalized exposure α.
+`excess_le` carries this through the long-run comparator bound.
+The remaining replay charge includes actual late arrivals, even
+those caused by a host pause. Estimating that charge and the other
+continuation terms remains open.
+
 ### Weight of delivery reports
 
 Let n be the number of observed blocks and k the larger of one and

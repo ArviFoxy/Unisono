@@ -1064,6 +1064,13 @@ channel. The sender cannot see the sampled switch rates. A switch
 can leave propagation, queued work and shared conditions intact, so
 this is an approximation to the prediction problem.
 
+The `host pause prior` row describes the two host queues. Hosts with
+higher pause odds contribute more to the duration forecast. Both
+quantities depend on the same hidden host score. The [host pause bound](docs/theorems.md#host-pauses-in-the-delivery-forecast)
+limits their direct contribution to a deadline decision. It leaves
+errors in the synchronization margin and the rest of the delivery
+forecast open. The reported cap is **not a bound on missed samples**.
+
 The `remote forecast` row gives the effective count for one nominal
 round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)
 on a single deadline. Actual counts vary. In `--windows`, compare
