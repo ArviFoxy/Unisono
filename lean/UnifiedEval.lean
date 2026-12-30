@@ -3969,9 +3969,10 @@ structure ReceiptAudit where
   timely : Nat := 0
   kernelLate : Nat := 0
   shortLate : Nat := 0
+  forwardFitsLate : Nat := 0
   deriving Inhabited
 
-def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt : Float)
+def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt forward : Float)
     (packet : Option (Original Float)) (first : Option Float) : ReceiptAudit :=
   let late := match packet with
     | some (.delivered reach _) => decide (handover + τ < reach)
@@ -3979,7 +3980,8 @@ def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt : Float)
   { blocks := a.blocks+1
     timely := a.timely + (first.any (fun t => decide (t ≤ stampLimit))).toNat
     kernelLate := a.kernelLate + late.toNat
-    shortLate := a.shortLate + (late && rtt ≤ τ).toNat }
+    shortLate := a.shortLate + (late && rtt ≤ τ).toNat
+    forwardFitsLate := a.forwardFitsLate + (late && forward ≤ τ).toNat }
 
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
@@ -4734,7 +4736,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw "Too many outputs committed by the first probe deadline"
       let h := cfg.host r
       let τ := cfg.speakerLead r
-      let rtt := world.channelBase h cfg.sender + world.channelBase cfg.sender h
+      let forward := world.channelBase cfg.sender h
+      let rtt := world.channelBase h cfg.sender + forward
       let mut receipts : ReceiptAudit := {}
       let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
       for j in [:cutoff] do
@@ -4742,7 +4745,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         if w.inside handed then
           let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
           let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
-          receipts := receipts.record τ ddl handed rtt (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]?
+          receipts := receipts.record τ ddl handed rtt forward (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]?
       checked := checked.modify r.val fun a => {a with service := {a.service with receipts}}
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
@@ -5687,6 +5690,12 @@ private def testPaidJump (check : Bool → String → IO Unit) (close : Float �
 
 private def testSplitCredit (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (pi bMax hostTilt : Float) (pairs : Nat) : IO Unit := do
+  let z := Float.sqrt (2 / pi)
+  let signOnly := (forcedMuteProbUpper pi bMax pairs + forcedMuteProbUpper pi (2*bMax) pairs)/2
+  check (close (forwardTailUpper pi 0 z pairs) 1 &&
+      close (forwardTailUpper pi bMax 0 pairs) signOnly &&
+      forwardTailUpper pi bMax z pairs < signOnly && signOnly < forcedMuteProbUpper pi bMax pairs)
+    "forward propagation uses split symmetry and a separate Gaussian tail on short round trips"
   let firstZ := hostTilt / (2 * Float.sqrt 2)
   let v := (7/5 : Float)^2 + (14/25 : Float)^2 + (3/10 : Float)^2
   let budget := splitOddsBudget pi pairs
@@ -5753,13 +5762,16 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let m := (late.add 1 0 false false true).add 1 0 false false true
   check (m.mature == 1 && m.gross == 1 && late.mature == 0)
     "mature offers have their own per-block cap independent of visibility"
-  let a := ({} : ReceiptAudit).record 1 2 0 1 (some (.delivered 1 2)) (some 2)
-  let b := a.record 1 2 0 1 (some (.delivered 2 3)) (some 3)
-  let c := b.record 1 2 0 2 (some (.delivered 2 3)) (some 1)
-  let d := c.record 1 2 0 0 (some (.lost .drop)) none
+  let a := ({} : ReceiptAudit).record 1 2 0 1 0.5 (some (.delivered 1 2)) (some 2)
+  let b := a.record 1 2 0 1 0.5 (some (.delivered 2 3)) (some 3)
+  let c := b.record 1 2 0 2 1 (some (.delivered 2 3)) (some 1)
+  let d := c.record 1 2 0 0 0 (some (.lost .drop)) none
   check (a.kernelLate == 0 && a.timely == 1 && b.shortLate == 1 && b.timely == 1 &&
       d.blocks == 4 && d.timely == 2 && d.kernelLate == 2 && d.shortLate == 1)
     "deadline ties count as timely, kernel delays exclude losses and allow early repairs"
+  let far := d.record 1 2 0 2 1.5 (some (.delivered 2 3)) none
+  check (d.forwardFitsLate == 2 && far.forwardFitsLate == 2 && far.kernelLate == 3)
+    "a slow return path cannot explain a late forward packet, including at the cutoff"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -9302,6 +9314,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"ReceiptDeadline {label} seed={o.seed+i} speaker={r} " ++
           s!"sourceBlocks={u.blocks} timely={u.timely} kernelLate={u.kernelLate} " ++
           s!"shortLate={u.shortLate} matureSlots={m.mature}")
+        IO.println (s!"ForwardDeadline {label} seed={o.seed+i} speaker={r} " ++
+          s!"baseExceeds={u.kernelLate-u.forwardFitsLate} residualLate={u.forwardFitsLate} " ++
+          s!"residualOnLongRTT={u.forwardFitsLate-u.shortLate}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -10016,10 +10031,20 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       for r in List.finRange R do
         let τ := cfg.speakerLead r
         let ddl := supplyDeadline cfg.rate cfg.capBlock 0 τ
-        let tail := if cfg.host r == cfg.sender then 0 else sourceRate * forcedMuteProbUpper pi τ o.cdfPairs
+        let rate := if cfg.host r == cfg.sender then 0 else slow
+        let tail := rate * forcedMuteProbUpper pi τ o.cdfPairs
         IO.println (s!"{label} receipt deadline r{r.val} ms from last capture {fmtF (1000*ddl) 6} " ++
           s!"kernel budget ms {fmtF (1000*τ) 6} RTT tail frames/s {fmtF tail 6} " ++
           "plus late kernel arrivals on shorter links (open)")
+        -- Use the mean absolute standard Gaussian innovation as a reference cut.
+        let z := Float.sqrt (2/pi)
+        let forward := rate * forwardTailUpper pi τ z o.cdfPairs
+        let signOnly := rate * forwardTailUpper pi τ 0 o.cdfPairs
+        unless forward.isFinite && 0 ≤ forward do throw (IO.userError "Invalid propagation allowance")
+        IO.println (s!"{label} forward propagation r{r.val} z {fmtF z 8} " ++
+          s!"split cutoff ms {fmtF (1000 * splitRttLimit τ z) 6} sign only frames/s {fmtF signOnly 6} " ++
+          s!"layered frames/s {fmtF forward 6} weighted {fmtF (weights.missed*forward) 6} " ++
+          "plus late arrivals where forward propagation fits (open)")
     IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
       s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     for i in [0:params.fecParities+1] do

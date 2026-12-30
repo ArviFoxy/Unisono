@@ -3210,12 +3210,45 @@ by the deadline is at least
     max(0, v − D − H − K).
 
 D includes capture overwrites and all original losses. The allowances
-can overlap, including when a repair meets the deadline. For τⱼ > 0,
-`kernelRate_le_split` bounds K by the sum of two full-prior charges.
-The first is f exp κ times the average upper bound on the probability
-of a base round trip above τⱼ, with zero for local speakers. The
-second counts late kernel arrivals on links whose base round trip
-fits τⱼ. A long round trip alone need not force a late arrival.
+can overlap, including when a repair meets the deadline. The source
+prefix contains at most v t frames, where v = f exp(−κ). A persistent
+path event of probability p therefore costs at most v p frames per
+second, even when it influences which packets the controller sends.
+
+For positive transit budgets, Lean gives two ways to bound K. Each
+charges a static propagation allowance per remote speaker, averaged
+over all speakers, plus a long-run rate of late delivered originals.
+Local speakers have zero propagation allowance.
+
+* `kernelRate_le_split` charges v times the upper probability of a
+  base round trip above τⱼ. Add late originals on links whose base
+  round trip fits τⱼ.
+* `kernelRate_le_forward` charges v times the upper probability that
+  base propagation from sender to speaker exceeds τⱼ. Add late originals
+  whose forward propagation fits τⱼ, even on links with a long round trip.
+
+[`forward_gt_prob_le`](../lean/Unisono/Bellman/Forward.lean) uses the same
+propagation law as the comparator floor. Let T(x) bound the probability
+of a base round trip above x. For any z ≥ 0 let q be the smaller of ½
+and the Gaussian upper tail bound at z. With a equal to the population
+cap on the split's log-odds spread, put b = τ(1 + exp(−a z)).
+The bound on the forward probability is
+
+    q T(τ) + (½ − q) T(b) + ½ T(2τ).
+
+At a fixed draw of the hyperparameters, the signed split innovation
+is standard normal. Up to τ neither direction can exceed the budget.
+Up to b the forward direction can exceed it only when the innovation
+is above z. Up to 2τ it requires a positive innovation. Above 2τ the
+bound charges the whole mass. Integrating these bounds preserves the
+dependence of the round trip and split spread on shared conditions.
+The evaluator shows the sign bound at z = 0 and uses the mean absolute
+standard normal innovation √(2/π) for the intermediate threshold.
+
+`networkDebit` adds D and H to the minimum of v and the two **complete**
+bounds on K. Their residuals differ by late packets with a short forward
+path and a long round trip. A smaller static charge alone cannot establish
+a smaller total.
 
 Now let P be the liminf rate of first proposals passing the same
 receiver tests as G, replacing the visibility test with a request
@@ -3236,11 +3269,22 @@ timing, motion, skipped-frame and callback allowance in
 
     A + c.missed × (D + H + K) < c.missed × P.
 
+The alternative `networkCredit` uses `networkDebit` in place of D + H + K.
+`settledBetween_network_le` applies it between decisions. For the expected
+cost and the sum of Bellman losses, `controller_network_le` and
+`allLosses_network_le` use the explicit admission limit on timing.
+This replaces A by J = `CleanWindows.jumpAllowance`, the fixed charge on
+the evaluator's `jump-limited command budget` line. J needs no estimate
+of probe failures. The sufficient test in `below_silence_of_network` is
+
+    J < c.missed × max(0, P − networkDebit).
+
 **Open terms.** The proof integrates over the full network prior.
-P depends on the receiver's command history. K includes the actual
-packet indices selected by the sender. A still contains the probe
-failure rate. The finite replay counts do not establish the test for
-any region of weights.
+P depends on the receiver's command history. The residuals in K include
+the actual packet indices selected by the sender. The probe-based test
+also uses a failure rate and may be useful where J is too large. The
+finite replay counts do not establish either test for any region of
+weights.
 
 ### Pricing the receiver's clock correction
 

@@ -6,12 +6,14 @@ import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
 
 /-!
-# Forward propagation in the arrival floor
+# Forward propagation in the arrival floor and receipt deadline
 
 Reflect the split innovation at fixed RTT. The sum of the two clipped
 forward delays dominates the clipped RTT. At least one reflected path
 has a forward delay above d whenever the RTT exceeds 2d. These are
 statements about the whole law before a policy selects its crossings.
+For an upper bound on late audio, integrate the Gaussian split to
+limit how often a long round trip also means a long forward delay.
 -/
 
 @[expose] public noncomputable section
@@ -566,5 +568,176 @@ theorem longLow_law (i : H) (d : ℝ) (n : ℕ) :
       ∑' m, unifiedMeasure (F m) * gaussianReal 0 1 (Set.Iic 0) from tsum_congr hterm,
     ENNReal.tsum_mul_right, ← measure_iUnion hdisj hF, hull, ENNReal.toReal_mul]
   rw [show (gaussianReal 0 1 (Set.Iic 0)).toReal = 1/2 from half_normal, mul_one_div]
+
+/-! ## Forward propagation in the receipt deadline
+
+Condition only inside the calculation. With every hyperparameter fixed,
+the signed Gaussian used to split this link remains standard normal.
+The resulting allowance is integrated over the entire hyperprior. -/
+section ForwardTail
+
+private def signedSplit {i : H} (hi : dep.sender ≠ i) (ω : DynSpace H R) : ℝ :=
+  let pair := pairOf dep.sender i hi
+  let x : ℝ := ω (.pairSplitG pair)
+  if (Processes.refOrientation H pair).1 = (dep.sender, i) then x else -x
+
+omit pop in
+private theorem signedSplit_tail {i : H} (hi : dep.sender ≠ i) (z : ℝ) :
+    dynMeasure.real {ω | z < signedSplit dep hi ω} = standardNormalMass (-z) := by
+  let c : DynCoord H R := .pairSplitG (pairOf dep.sender i hi)
+  let x (ω : DynSpace H R) : ℝ := ω c
+  have hx : Measurable x := measurable_pi_apply c
+  have law : Measure.map x dynMeasure = gaussianReal 0 1 := (hasLaw_dynCoord_fp c).map_eq
+  have hs : Measurable (signedSplit dep hi) ∧
+      Measure.map (signedSplit dep hi) dynMeasure = gaussianReal 0 1 := by
+    unfold signedSplit
+    dsimp only
+    split
+    · exact ⟨hx, law⟩
+    refine ⟨hx.neg, ?_⟩
+    change Measure.map (Neg.neg ∘ x) dynMeasure = _
+    rw [← Measure.map_map measurable_neg hx, law, gaussianReal_map_neg, neg_zero]
+  change (dynMeasure (signedSplit dep hi ⁻¹' Set.Ioi z)).toReal =
+    (gaussianReal 0 1 (Set.Iic (-z))).toReal
+  rw [← Measure.map_apply hs.1 measurableSet_Ioi, hs.2, gaussianReal_Iic_eq_Ioi_neg, neg_neg]
+
+private theorem forward_cut {i : H} (hi : dep.sender ≠ i) {τ z : ℝ} (hz : 0 ≤ z)
+    (θ : HyperSpace H R)
+    (hb : PathSample.baseRtt (extractHyper θ) dep.sender i ≤ splitRttLimit τ z) :
+    dynMeasure.real {ω | τ < forwardDelay dep (θ,ω) i} ≤ standardNormalMass (-z) := by
+  rw [← signedSplit_tail dep hi]
+  refine measureReal_mono fun ω h => ?_
+  change τ < forwardDelay dep (θ,ω) i at h
+  change z < signedSplit dep hi ω
+  contrapose! h
+  let a := PathSample.splitSpread (extractHyper θ) dep.sender i
+  have he : PathSample.baseSplit (extractHyper θ) (extractDyn ω) dep.sender i =
+      sigmoid (a * signedSplit dep hi ω) := by
+    simp only [PathSample.baseSplit, hi, ↓reduceDIte, signedSplit, a, extractDyn,
+      extractDynCoord, id_eq]
+    split <;> simp only [mul_neg]
+  have hm : a * signedSplit dep hi ω ≤ pop.splitCap * z :=
+    (mul_le_mul_of_nonneg_left h (PathSample.splitSpread_pos _ hi).le).trans
+      (mul_le_mul_of_nonneg_right (PathSample.splitSpread_lt_cap _ _ _).le hz)
+  change PathSample.baseSplit (extractHyper θ) (extractDyn ω) dep.sender i *
+      PathSample.baseRtt (extractHyper θ) dep.sender i ≤ τ
+  rw [he]
+  have hu : sigmoid (a * signedSplit dep hi ω) ≤ sigmoid (pop.splitCap * z) :=
+    Real.sigmoid_monotone hm
+  refine (mul_le_mul_of_nonneg_right hu (PathSample.baseRtt_nonneg ..)).trans ?_
+  rw [sigmoid, inv_mul_le_iff₀' (by positivity)]
+  exact hb
+
+private def rttLayer (i : H) (d a : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+  if d < PathSample.baseRtt (extractHyper θ) dep.sender i then ENNReal.ofReal a else 0
+
+omit support in
+private theorem measurable_layer (i : H) (d a : ℝ) : Measurable (rttLayer dep i d a) :=
+  Measurable.ite (measurableSet_lt measurable_const (measurable_baseRtt_hyper dep.sender i))
+    measurable_const measurable_const
+
+private theorem layer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
+    (hd : 0 < d) (ha : 0 ≤ a) (pairs : ℕ) :
+    (∫⁻ θ, rttLayer dep i d a θ ∂hyperMeasure) ≤
+      ENNReal.ofReal (a * forcedMuteProbUpper Real.pi d pairs) := by
+  let A := {θ : HyperSpace H R | d < PathSample.baseRtt (extractHyper θ) dep.sender i}
+  have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
+  change (∫⁻ θ, A.indicator (fun _ => ENNReal.ofReal a) θ ∂hyperMeasure) ≤ _
+  rw [lintegral_indicator hm, setLIntegral_const, ENNReal.ofReal_mul ha]
+  exact mul_le_mul_right (baseRtt_gt_prob_le hi hd pairs) _
+
+omit [DecidableEq H] support in
+private theorem tail_nonneg (d : ℝ) (pairs : ℕ) :
+    0 ≤ forcedMuteProbUpper Real.pi d pairs := by
+  have he : 0 ≤ endpointRttTail Real.pi d pairs :=
+    le_min zero_le_one ((standardNormalMass_nonneg _).trans (centralCdfUpper_bounds _ pairs).1)
+  have hu : endpointRttTail Real.pi d pairs ≤ 1 := min_le_left ..
+  unfold forcedMuteProbUpper
+  dsimp only
+  split
+  · exact zero_le_one
+  split
+  · exact he
+  refine mul_nonneg he (sub_nonneg.mpr (hu.trans ?_))
+  change (1 : ℝ) ≤ ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ)
+  norm_num
+
+omit [DecidableEq H] pop in
+private theorem split_mass {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    standardNormalMass (-z) ≤ min (1/2) (centralCdfUpper Real.pi (-z) pairs) :=
+  le_min ((measureReal_mono (μ := gaussianReal 0 1)
+    (Set.Iic_subset_Iic.mpr (neg_nonpos.mpr hz))).trans_eq half_normal)
+    (centralCdfUpper_bounds _ _).1
+
+private theorem forward_layers {i : H} (hi : dep.sender ≠ i) {τ z q : ℝ}
+    (hz : 0 ≤ z) (hl : standardNormalMass (-z) ≤ q) (hu : q ≤ 1/2) (θ : HyperSpace H R) :
+    dynMeasure {ω | τ < forwardDelay dep (θ,ω) i} ≤
+      rttLayer dep i τ q θ + rttLayer dep i (splitRttLimit τ z) (1/2-q) θ +
+        rttLayer dep i (τ+τ) (1/2) θ := by
+  let A := {ω | τ < forwardDelay dep (θ,ω) i}
+  let b := PathSample.baseRtt (extractHyper θ) dep.sender i
+  rcases le_or_gt b τ with h|h
+  · have he : A = ∅ := Set.eq_empty_of_forall_notMem fun ω hω => by
+      have hs := PathSample.baseSplit_lt_one (extractHyper θ) (extractDyn ω) dep.sender i
+      exact not_lt.mpr ((mul_le_of_le_one_left (PathSample.baseRtt_nonneg ..) hs.le).trans h) hω
+    change dynMeasure A ≤ _
+    rw [he, measure_empty]
+    exact zero_le
+  unfold rttLayer
+  rw [ite_eq_left h, ← ofReal_measureReal (μ := dynMeasure) (s := A)]
+  rcases le_or_gt b (splitRttLimit τ z) with hb|hb
+  · exact le_add_right (le_add_right (ENNReal.ofReal_le_ofReal
+      ((forward_cut dep hi hz θ hb).trans hl)))
+  have hq := (standardNormalMass_nonneg _).trans hl
+  rw [ite_eq_left hb, ← ENNReal.ofReal_add hq (sub_nonneg.mpr hu), add_sub_cancel]
+  rcases le_or_gt b (τ+τ) with h2|h2
+  · have hlimit : splitRttLimit τ 0 = τ+τ := by
+      change τ * (1 + Real.exp (-(pop.splitCap * 0))) = _
+      rw [mul_zero,neg_zero,Real.exp_zero,mul_add,mul_one]
+    rw [← hlimit] at h2
+    have hs := forward_cut dep hi le_rfl θ h2
+    rw [neg_zero, standardNormalMass, half_normal] at hs
+    exact le_add_right (ENNReal.ofReal_le_ofReal hs)
+  rw [ite_eq_left h2, ← ENNReal.ofReal_add (by norm_num : (0:ℝ) ≤ 1/2) (by norm_num),
+    show (1:ℝ)/2+1/2 = 1 by norm_num]
+  exact ENNReal.ofReal_le_ofReal measureReal_le_one
+
+/-- Full-prior probability that one-way base propagation exceeds the
+packet budget. It precedes any selection by transmission or playback. -/
+theorem forward_gt_prob_le {i : H} (hi : dep.sender ≠ i) {τ z : ℝ} (hτ : 0 < τ)
+    (hz : 0 ≤ z) (pairs : ℕ) :
+    unifiedMeasure {p | τ < forwardDelay dep p i} ≤
+      ENNReal.ofReal (forwardTailUpper Real.pi τ z pairs) := by
+  let q := min (1/2) (centralCdfUpper Real.pi (-z) pairs)
+  let b := splitRttLimit τ z
+  have hb : 0 < b := by
+    change 0 < τ * (1 + Real.exp (-(pop.splitCap * z)))
+    positivity
+  have hq : 0 ≤ q := (standardNormalMass_nonneg _).trans (split_mass hz pairs)
+  have hr : 0 ≤ 1/2-q := sub_nonneg.mpr (min_le_left ..)
+  have hh : (0:ℝ) ≤ 1/2 := by norm_num
+  have ht : forwardTailUpper Real.pi τ z pairs =
+      q * forcedMuteProbUpper Real.pi τ pairs +
+        (1/2-q) * forcedMuteProbUpper Real.pi b pairs +
+        1/2 * forcedMuteProbUpper Real.pi (τ+τ) pairs := by
+    unfold forwardTailUpper
+    rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+    rfl
+  rw [unifiedMeasure, Measure.prod_apply
+    (measurableSet_lt measurable_const (forwardDelay_measurable dep i))]
+  refine (lintegral_mono (fun θ => forward_layers dep hi hz (split_mass hz pairs)
+    (min_le_left ..) θ)).trans ?_
+  have ha := mul_nonneg hq (tail_nonneg τ pairs)
+  have hc := mul_nonneg hr (tail_nonneg b pairs)
+  have hd := mul_nonneg hh (tail_nonneg (τ+τ) pairs)
+  have hm : Measurable (fun θ => rttLayer dep i τ q θ + rttLayer dep i b (1/2-q) θ) :=
+    (measurable_layer dep i τ q).add (measurable_layer dep i b (1/2-q))
+  rw [lintegral_add_left hm, lintegral_add_left (measurable_layer dep i τ q), ht,
+    ENNReal.ofReal_add (add_nonneg ha hc) hd,
+    ENNReal.ofReal_add ha hc]
+  exact add_le_add (add_le_add (layer_mass dep hi hτ hq pairs) (layer_mass dep hi hb hr pairs))
+    (layer_mass dep hi (add_pos hτ hτ) hh pairs)
+
+end ForwardTail
 
 end Unisono.Solutions.Tight.Bellman

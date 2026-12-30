@@ -480,10 +480,18 @@ lead. Lean allows any nonnegative budget per speaker.
   checking arrival. Each source block can contribute at most its
   frame count. This counts slots, while the preceding fields count blocks.
 
+A slow return path can make the round trip long even when the audio
+can arrive in time. `ForwardDeadline` splits the same `kernelLate` blocks
+by the base delay from sender to receiver. `baseExceeds` counts those
+whose forward propagation alone exceeds the budget. `residualLate` counts
+the rest. Of those, `residualOnLongRTT` counts the ones whose round trip
+exceeds the budget.
+
 The [deadline proof](docs/theorems.md#delivery-by-a-finite-deadline)
-charges for host pauses and late packets when converting proposals
-into guaranteed commands. The long-run rates of proposals and late
-packets remain open. All of these counters are diagnostics and leave
+uses these two ways to account for late packets when converting proposals
+into guaranteed commands. Each propagation allowance must include its
+own remaining late arrivals. The long-run rates of proposals and these
+remaining arrivals are open. All counters are diagnostics and leave
 the five objective weights unchanged.
 
 The `Output continuity` report summarizes how often an entire scored

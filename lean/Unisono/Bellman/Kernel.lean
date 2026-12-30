@@ -1288,6 +1288,23 @@ def supplyDeadline (rate : K) (block : Nat) (stamp τ : K) : K :=
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv (AlgScalar.ofNat block) rate)
   sAdd (sAdd stamp gap) τ
 
+/-- If the signed split innovation is at most z ≥ 0, even the largest
+allowed spread fits a forward budget τ up to this round trip. -/
+def splitRttLimit (τ z : K) : K :=
+  sMul τ (sAdd s1 (sExp (sNeg (sMul prior.splitCap z))))
+
+/-- Upper probability that forward propagation alone exceeds τ.
+Integrate the split innovation first. For round trips up to τ, the
+intermediate cutoff and 2τ the respective charges are zero, a Gaussian
+tail and one half. Beyond 2τ allow the whole mass. The cutoff z and
+the CDF precision only affect this bound. -/
+def forwardTailUpper (pi τ z : K) (pairs : Nat) : K :=
+  let half := sDiv s1 (sAdd s1 s1)
+  let q := sMin half (centralCdfUpper pi (sNeg z) pairs)
+  let tail := fun a => forcedMuteProbUpper pi a pairs
+  sAdd (sAdd (sMul q (tail τ))
+    (sMul (sSub half q) (tail (splitRttLimit τ z)))) (sMul half (tail (sAdd τ τ)))
+
 /-- Per speaker, in frames per second. The first term pays for capture
 FIFO spill. The second pays for sampling one host pause queue at a
 fixed offset from the clipped callback. Use it at both endpoints. -/

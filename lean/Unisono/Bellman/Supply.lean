@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.Forward
 public import Unisono.Bellman.Service
 public import Unisono.Bellman.ProbeDelivery
 public import Unisono.Solutions.Adaptive.UnifiedTightDisruption
@@ -1012,109 +1013,151 @@ private theorem measurable_lag (j : Fin R) (b : ℕ) :
 
 def kernelRate := longRun (price dep (lag dep la c hk τs))
 
-theorem kernelRate_le_capture (hR : 0 < R) :
-    kernelRate dep la c hk τs ≤ ENNReal.ofReal (dep.rate * fast) := by
-  refine le_trans ?_ (Exposure.captureRate_le dep)
+/-- A persistent path event is charged on the deterministic source
+prefix. Use its actual limiting frame rate, even when the capture clock
+is faster. The event and all playback decisions can be dependent. -/
+private def persistent (A : Fin R → Set U) (j : Fin R) (_ : ℕ) : U → ℝ≥0∞ :=
+  (A j).indicator 1
+
+variable {A : Fin R → Set (UnifiedSpace H R)}
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem measurable_persistent (hm : ∀ j, MeasurableSet (A j)) (j : Fin R) (b : ℕ) :
+    Measurable (persistent A j b) :=
+  measurable_one.indicator (hm j)
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem prefix_upper {t : Time} (ht : 0 ≤ t) :
+    (B : ℝ≥0∞) * (blocks dep t : ℝ≥0∞) ≤ ENNReal.ofReal (dep.rate / fast * t + 0) := by
+  have hp := dep.rate_pos
+  have hb : (0:ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
+  have hn : (blocks dep t : ℝ) ≤ dep.rate / fast / (B : ℝ) * t := by
+    rw [blocks_eq]
+    exact (Nat.cast_le.mpr (Nat.sub_le _ _)).trans (Nat.floor_le (by positivity))
+  have h := mul_le_mul_of_nonneg_right hn hb.le
+  rw [div_mul_eq_mul_div, div_mul_cancel₀ _ hb.ne'] at h
+  rw [mul_comm, ← Nat.cast_mul, ← ENNReal.ofReal_natCast, add_zero]
+  exact ENNReal.ofReal_le_ofReal (by rwa [Nat.cast_mul])
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem persistent_rate (hR : 0 < R) (hm : ∀ j, MeasurableSet (A j)) :
+    longRun (price dep (persistent A)) ≤
+      (R : ℝ≥0∞)⁻¹ * ∑ j, unifiedMeasure (A j) * ENNReal.ofReal (dep.rate / fast) := by
+  have hn : (R : ℝ≥0∞)⁻¹ ≠ ⊤ := ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hR.ne')
+  have hq : (R : ℝ≥0∞)⁻¹ * ∑ j, unifiedMeasure (A j) ≠ ⊤ :=
+    ENNReal.mul_ne_top hn (ENNReal.sum_ne_top.mpr fun _ _ => measure_ne_top _ _)
+  rw [← sum_mul, ← mul_assoc]
+  refine le_trans ?_ ((longRun_const_mul_le hq _).trans (mul_le_mul_right
+    (longRun_ofReal_linear_add_const_le (dep.rate / fast) 0) _))
   refine limsup_le_limsup ?_
-  filter_upwards [eventually_ge_atTop (0 : ℝ)] with t ht
+  filter_upwards [eventually_ge_atTop (0:ℝ)] with t ht
   apply ENNReal.div_le_div_right
-  let n := Exposure.Queue.frames dep t
-  have h (j : Fin R) (p : U) : blockPrice dep (lag dep la c hk τs) t j p ≤ n := by
-    have hn : B * blocks dep t ≤ n := by
-      rw [mul_comm]
-      exact (Nat.mul_le_mul_right B (Finset.range_subset_range.mp (subrange dep ht))).trans
-        (Nat.div_mul_le_self n B)
-    have hl (b : ℕ) : lag dep la c hk τs j b p ≤ 1 := by
-      unfold lag
-      split <;> first | exact zero_le | exact le_rfl
-    refine le_trans (mul_le_mul_right (sum_le_sum fun b _ => hl b) (B : ℝ≥0∞)) ?_
-    simpa only [sum_const,card_range,nsmul_eq_mul,mul_one,Nat.cast_mul] using
-      (Nat.cast_le (α := ℝ≥0∞)).mpr hn
-  refine le_trans (lintegral_mono (g := fun _ : U => (n : ℝ≥0∞)) ?_) ?_
-  · intro p
-    refine le_trans (mul_le_mul_right (sum_le_sum fun j _ => h j p) (R : ℝ≥0∞)⁻¹) ?_
-    rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,
-      ENNReal.inv_mul_cancel_left (Nat.cast_ne_zero.mpr hR.ne') (ENNReal.natCast_ne_top _)]
-  rw [lintegral_const,measure_univ,mul_one]
-  exact le_rfl
+  rw [price, lintegral_mean (measurable_prefix dep (measurable_persistent hm) t), mul_assoc, sum_mul]
+  refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
+  simp only [blockPrice, persistent, sum_const, card_range, nsmul_eq_mul, ← mul_assoc]
+  rw [lintegral_const_mul' _ _ (by finiteness), lintegral_indicator_one (hm j), mul_comm]
+  exact mul_le_mul_right (prefix_upper dep ht) _
 
-/-- The RTT is a persistent link property. Count its tail on the full
-source prefix, without conditioning the packet process on the link. -/
-def far (j : Fin R) := {θ : HyperSpace H R |
-  τs j < PathSample.baseRtt (extractHyper θ) dep.sender (dep.host j)}
+private theorem lag_le (j : Fin R) (b : ℕ) (p : U) : lag dep la c hk τs j b p ≤ 1 := by
+  unfold lag
+  split <;> first | exact zero_le | exact le_rfl
 
-omit [TimingSupport pop] [Fintype H] in
-private theorem measurable_far (j : Fin R) : MeasurableSet (far dep τs j) :=
-  measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
+theorem kernelRate_le_capture (hR : 0 < R) :
+    kernelRate dep la c hk τs ≤ ENNReal.ofReal (dep.rate / fast) := by
+  let all := fun _ : Fin R => (Set.univ : Set U)
+  refine le_trans ?_ ((persistent_rate dep (A := all) hR (fun _ => MeasurableSet.univ)).trans_eq ?_)
+  · refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (price_mono dep (fun j b p => ?_) t) _)
+    rw [persistent,Set.indicator_of_mem (Set.mem_univ _)]
+    exact lag_le dep la c hk τs j b p
+  simp only [all, measure_univ, one_mul, sum_const, card_univ, Fintype.card_fin, nsmul_eq_mul]
+  rw [ENNReal.inv_mul_cancel_left (Nat.cast_ne_zero.mpr hR.ne') (ENNReal.natCast_ne_top _)]
 
-def tail (j : Fin R) (_ : ℕ) (p : U) : ℝ≥0∞ :=
-  (far dep τs j).indicator (fun _ => 1) p.1
+/-- Keep every late original on paths outside the static allowance. -/
+def residual (events : Fin R → Set U) (j : Fin R) (b : ℕ) (p : U) : ℝ≥0∞ :=
+  if p ∈ events j then 0 else lag dep la c hk τs j b p
 
-omit [TimingSupport pop] [Fintype H] in
-private theorem measurable_tail (j : Fin R) (b : ℕ) :
-    Measurable (tail dep τs j b) :=
-  (measurable_const.indicator (measurable_far dep τs j)).comp measurable_fst
+private theorem split_by_path (hR : 0 < R) (hm : ∀ j, MeasurableSet (A j)) (cap : Fin R → ℝ≥0∞)
+    (h : ∀ j, unifiedMeasure (A j) * ENNReal.ofReal (dep.rate / fast) ≤ cap j) :
+    kernelRate dep la c hk τs ≤ (R : ℝ≥0∞)⁻¹ * (∑ j, cap j) +
+      longRun (price dep (residual dep la c hk τs A)) := by
+  let rem := residual dep la c hk τs A
+  have hp (t : Time) : price dep (lag dep la c hk τs) t ≤
+      price dep (persistent A) t + price dep rem t := by
+    refine le_trans ?_ (congrFun (price_add dep (measurable_persistent hm) rem) t).le
+    refine price_mono dep (fun j b p => ?_) t
+    by_cases he : p ∈ A j
+    · rw [persistent,Set.indicator_of_mem he]
+      exact le_add_right (lag_le dep la c hk τs j b p)
+    rw [show rem j b p = lag dep la c hk τs j b p from ite_eq_right he]
+    exact le_add_self
+  refine le_trans (limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (hp t) _)) ?_
+  exact (longRun_add_le _ _).trans (add_le_add ((persistent_rate dep hR hm).trans
+    (mul_le_mul_right (sum_le_sum fun j _ => h j) _)) le_rfl)
 
+/-- A local speaker has no network propagation charge. -/
 def tailCap (pairs : ℕ) (j : Fin R) :=
   if dep.host j = dep.sender then 0 else
-    ENNReal.ofReal (forcedMuteProbUpper Real.pi (τs j) pairs) * ENNReal.ofReal (dep.rate * fast)
+    ENNReal.ofReal (forcedMuteProbUpper Real.pi (τs j) pairs) * ENNReal.ofReal (dep.rate / fast)
 
-omit [Fintype H] in
-private theorem tail_le (j : Fin R) (hτ : 0 < τs j) (pairs : ℕ) :
-    longRun (Exposure.Queue.bill dep (tail dep τs j)) ≤ tailCap dep τs pairs j := by
-  let q := (hyperMeasure (far dep τs j) : ℝ≥0∞)
-  have hh : q * ENNReal.ofReal (dep.rate * fast) ≤ tailCap dep τs pairs j := by
-    by_cases he : dep.sender = dep.host j
-    · have h0 : far dep τs j = ∅ := Set.eq_empty_of_forall_notMem fun θ h => by
-        change τs j < PathSample.baseRtt _ _ _ at h
-        rw [he,PathSample.baseRtt_self] at h
-        exact hτ.not_gt h
-      rw [show q = 0 by unfold q; rw [h0, measure_empty], zero_mul]
-      exact zero_le
-    rw [tailCap, ite_eq_right (Ne.symm he)]
-    exact mul_le_mul_left (baseRtt_gt_prob_le he hτ pairs) _
-  have hq : q ≠ ⊤ := measure_ne_top _ _
-  refine le_trans ?_ (((longRun_const_mul_le hq _).trans
-    (mul_le_mul_right (Exposure.captureRate_le dep) _)).trans hh)
-  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-  have hm := measurable_tail dep τs j 0
-  have ht : (∫⁻ p, tail dep τs j 0 p ∂unifiedMeasure) = q :=
-    (lintegral_unified_fst (measurable_const.indicator (measurable_far dep τs j))).trans
-      (lintegral_indicator_one (measurable_far dep τs j))
-  let n := Exposure.Queue.blocks dep t
-  change (B : ℝ≥0∞) * (∫⁻ p, ∑ _b ∈ range n, tail dep τs j 0 p ∂unifiedMeasure) ≤ _
-  simp only [sum_const,card_range,nsmul_eq_mul,lintegral_const_mul _ hm,ht]
-  rw [← mul_assoc,← Nat.cast_mul,mul_comm]
-  exact mul_le_mul_right (Nat.cast_le.mpr (Nat.mul_div_le _ _)) _
+def far (j : Fin R) := {p : U |
+  τs j < PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host j)}
 
-def shortLag (j : Fin R) (b : ℕ) (p : U) : ℝ≥0∞ :=
-  if p.1 ∈ far dep τs j then 0 else lag dep la c hk τs j b p
+def shortLag := residual dep la c hk τs (far dep τs)
 
-/-- All terms are unconditional. The residual counts only late
-delivered originals on links with base RTT within the transit budget. -/
+/-- The residual counts only late delivered originals on links with
+base round trip within the budget. -/
 def splitRate (pairs : ℕ) :=
   (R : ℝ≥0∞)⁻¹ * (∑ j, tailCap dep τs pairs j) +
     longRun (price dep (shortLag dep la c hk τs))
 
 theorem kernelRate_le_split (hR : 0 < R) (hτ : ∀ j, 0 < τs j) (pairs : ℕ) :
     kernelRate dep la c hk τs ≤ splitRate dep la c hk τs pairs := by
-  have hp : ∀ t, price dep (lag dep la c hk τs) t ≤
-      price dep (tail dep τs) t + price dep (shortLag dep la c hk τs) t := by
-    intro t
-    refine le_trans ?_ (congrFun
-      (price_add dep (measurable_tail dep τs) (shortLag dep la c hk τs)) t).le
-    refine price_mono dep (fun j b p => ?_) t
-    by_cases h : p.1 ∈ far dep τs j
-    · rw [tail,Set.indicator_of_mem h]
-      apply le_add_right
-      unfold lag
-      split <;> first | exact zero_le | exact le_rfl
-    rw [shortLag,ite_eq_right h]
-    exact le_add_self
-  refine le_trans (limsup_le_limsup (Eventually.of_forall fun t =>
-    ENNReal.div_le_div_right (hp t) _)) ?_
-  exact (longRun_add_le _ _).trans (add_le_add
-    (price_le dep hR (measurable_tail dep τs) _ fun j => tail_le dep τs j (hτ j) pairs) le_rfl)
+  have hm (j : Fin R) : MeasurableSet (far dep τs j) :=
+    measurableSet_lt measurable_const ((measurable_baseRtt_hyper ..).comp measurable_fst)
+  refine split_by_path dep la c hk τs hR hm _ fun j => ?_
+  by_cases he : dep.sender = dep.host j
+  · have h0 : far dep τs j = ∅ := Set.eq_empty_of_forall_notMem fun p h => by
+      change τs j < PathSample.baseRtt _ _ _ at h
+      rw [he,PathSample.baseRtt_self] at h
+      exact (hτ j).not_gt h
+    rw [h0,measure_empty,zero_mul]
+    exact zero_le
+  rw [tailCap, ite_eq_right (Ne.symm he)]
+  refine mul_le_mul_left (le_trans ?_ (baseRtt_gt_prob_le (R := R) he (hτ j) pairs)) _
+  have ha : MeasurableSet {θ : HyperSpace H R |
+      τs j < PathSample.baseRtt (extractHyper θ) dep.sender (dep.host j)} :=
+    measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
+  rw [← lintegral_indicator_one (hm j), ← lintegral_indicator_one ha]
+  exact (lintegral_unified_fst (measurable_one.indicator ha)).le
+
+def forwardCap (z : ℝ) (pairs : ℕ) (j : Fin R) :=
+  if dep.host j = dep.sender then 0 else
+    ENNReal.ofReal (forwardTailUpper Real.pi (τs j) z pairs) * ENNReal.ofReal (dep.rate / fast)
+
+def exceeds (j : Fin R) := {p : U | τs j < forwardDelay dep p (dep.host j)}
+
+/-- The return path does not deliver audio. Late packets with a short
+forward path still count here even when the round trip is long. -/
+def forwardRate (z : ℝ) (pairs : ℕ) :=
+  (R : ℝ≥0∞)⁻¹ * (∑ j, forwardCap dep τs z pairs j) +
+    longRun (price dep (residual dep la c hk τs (exceeds dep τs)))
+
+theorem kernelRate_le_forward (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    kernelRate dep la c hk τs ≤ forwardRate dep la c hk τs z pairs := by
+  have hm (j : Fin R) : MeasurableSet (exceeds dep τs j) :=
+    measurableSet_lt measurable_const (forwardDelay_measurable dep _)
+  refine split_by_path dep la c hk τs hR hm _ fun j => ?_
+  by_cases he : dep.sender = dep.host j
+  · have h0 : exceeds dep τs j = ∅ := Set.eq_empty_of_forall_notMem fun p h => by
+      change τs j < forwardDelay dep p (dep.host j) at h
+      rw [forwardDelay,he,PathSample.baseRtt_self,mul_zero] at h
+      exact (hτ j).not_gt h
+    rw [h0,measure_empty,zero_mul]
+    exact zero_le
+  rw [forwardCap, ite_eq_right (Ne.symm he)]
+  exact mul_le_mul_left (forward_gt_prob_le dep he (hτ j) hz pairs) _
 
 /-- The extra price beyond eventual transport supply. -/
 def surcharge := ENNReal.ofReal (guardRate dep) + kernelRate dep la c hk τs
@@ -1193,6 +1236,18 @@ private theorem exceptLoss_le (hR : 0 < R) :
 
 def totalDebit := surcharge dep la c hk τs + debitCap dep
 
+/-- Each static allowance must pay its own residual before comparing
+the two bounds. The prefix cap also applies when both sums exceed it. -/
+def networkDebit (z : ℝ) (pairs : ℕ) :=
+  ENNReal.ofReal (guardRate dep) + min (ENNReal.ofReal (dep.rate / fast))
+    (min (splitRate dep la c hk τs pairs) (forwardRate dep la c hk τs z pairs)) + debitCap dep
+
+theorem totalDebit_le (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    totalDebit dep la c hk τs ≤ networkDebit dep la c hk τs z pairs :=
+  add_le_add (add_le_add le_rfl (le_min (kernelRate_le_capture dep la c hk τs hR)
+    (le_min (kernelRate_le_split dep la c hk τs hR hτ pairs)
+      (kernelRate_le_forward dep la c hk τs hR hτ hz pairs)))) le_rfl
+
 include hk in
 /-- Lower bound for actual authorization by a finite deadline, indexed
 by source time. The remaining transit risk is a full-prior integral on
@@ -1243,6 +1298,13 @@ theorem credit_le (hb : tightFreshAudioBudgetOk dep la c kn) (hR : 0 < R)
   rw [credit,netCredit,totalDebit,tsub_add_eq_tsub_tsub]
   exact mul_le_mul_right (tsub_le_tsub_right
     (tsub_le_iff_right.mpr (offersAfter_le dep la c hk τs hb hR hτ)) _) _
+
+def networkCredit (z : ℝ) (pairs : ℕ) :=
+  M * (frameRate (offersAfter dep la c hk τs) - networkDebit dep la c hk τs z pairs)
+
+theorem networkCredit_le (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    networkCredit dep la c hk τs z pairs ≤ credit dep la c hk τs :=
+  mul_le_mul_right (tsub_le_tsub_left (totalDebit_le dep la c hk τs hR hτ hz pairs) _) _
 
 end Rates
 
@@ -1303,6 +1365,65 @@ theorem below_silence (pairs : ℕ)
   exact h.not_ge (hr.trans (add_le_add hsmall le_rfl))
 
 end Comparison
+
+section Network
+
+variable (τs : Fin R → ℝ)
+  (hb : tightFreshAudioBudgetOk dep la c kn) (hR : 0 < R) (hτ : ∀ j, 0 < τs j)
+  {z : ℝ} (hz : 0 ≤ z)
+local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
+include hb hR hτ hz
+
+/-- Charge the actual receiver's settled loss between updates for
+late audio using the smaller complete packet bound. -/
+theorem settledBetween_network_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop +
+        networkCredit dep la c hk τs z pairs ≤
+      min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+          ((Z).avgExpectedCost unifiedMeasure (W) la c + Pace.jumpRate dep la c kn)) :=
+  (add_le_add le_rfl (networkCredit_le dep la c hk τs hR hτ hz pairs)).trans
+    (settledBetween_le dep la c hk τs hb hR (fun j => (hτ j).le) pairs clip n)
+
+variable {a : Fin R → ℝ} (hp : ∀ i, a i ∈ Set.Ioo 0 (slow * dep.speakerLead i))
+include hp
+
+/-- Use the explicit admission ceiling when there is no useful estimate
+of the clock probe failure rate. Only the receiver offers and residual
+packet delays enter the comparison through unknown long-run rates. -/
+theorem controller_network_le (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + networkCredit dep la c hk τs z pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + jumpAllowance dep la c (kn := kn) pairs a := by
+  have hs := (networkCredit_le dep la c hk τs hR hτ hz pairs).trans
+    (credit_le dep la c hk τs hb hR (fun j => (hτ j).le))
+  refine (add_le_add le_rfl hs).trans ((controller_add_probe_le dep la c hk hp pairs hR).trans ?_)
+  unfold probeAllowance jumpAllowance
+  rw [← add_assoc (probeTimingRate ..)]
+  exact add_le_add le_rfl (add_le_add (add_le_add (add_le_add
+    (probeTimingRate_le dep la c kn pairs) le_rfl) le_rfl) le_rfl)
+
+theorem allLosses_network_le (pairs : ℕ) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        networkCredit dep la c hk τs z pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + jumpAllowance dep la c (kn := kn) pairs a :=
+  (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs) le_rfl).trans
+    (controller_network_le dep la c hk τs hb hR hτ hz hp pairs)
+
+/-- Sufficient service test using only an explicit allowance on the
+cost side. The positive lower bound on net service remains open. -/
+theorem below_silence_of_network (pairs : ℕ)
+    (h : jumpAllowance dep la c (kn := kn) pairs a < networkCredit dep la c hk τs z pairs) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt
+    (unified_silence_avgExpectedCost_lt_top dep la c).ne hle h).not_ge
+      (controller_network_le dep la c hk τs hb hR hτ hz hp pairs)
+
+end Network
 
 end Deadline
 
