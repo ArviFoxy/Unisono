@@ -559,8 +559,11 @@ The first four counts partition observed requests for that speaker.
   counts here, even when the first attempt failed.
 * `charged` counts withheld slots for which a required block was still
   absent after its deadline. Each slot uses one block. Each block pays
-  for at most its frame count.
+  for at most its frame count across all requests.
 * `excess` counts further requests against a block at that limit.
+  The diagnostic `pending` counts requests within `charged` and `excess`
+  assigned to an overdue block still waiting for capture handover.
+  It adds nothing to the score or the slot total.
 * `outside` counts the other withheld slots, including requests that
   fail the clock or timing checks.
 * `unseen` counts output slots whose callbacks are still pending when
@@ -568,8 +571,12 @@ The first four counts partition observed requests for that speaker.
   total to the number of scored output slots.
 
 The [full-window bound](docs/theorems.md#whole-resampling-windows)
-uses the network allowance for `charged`. Over complete prefixes the
-rate of `excess + outside` still needs a bound. The `full window /s`
+uses the network allowance for `charged`. It checks cached playback
+first, then overdue blocks in fully handed-over windows, then blocks
+still waiting for handover. An `outside` slot cannot have a first
+proposal that passes the clock and timing checks with its full window
+inside the deadline prefix, past all its deadlines and within cache
+lifetime. The rate of `excess + outside` still needs a bound. The `full window /s`
 row estimates the additional credit over the single-block calculation
 for the same playback. Actual misses also include device erasures and
 additional skips.

@@ -3455,12 +3455,36 @@ required frame indices are
 
     max(0, floor(x) − (a − 1)),    ceil(x) + a − 1.
 
-Retain the actual clock, timing, handover and cache lifetime checks.
-For the first candidate that passes those checks and has a missing
-block strictly past its deadline in the source prefix, select the first
-such block. This identifies a real deadline failure even if several
-packets were missing. The proof makes no claim that fixing that one
-failure would have been sufficient for playback.
+Retain the actual clock, timing and cache lifetime checks. Search both
+attempts for a window already handed over with a missing block strictly
+past its deadline in the source prefix. Use the first such block of the
+first qualifying attempt. Only if neither attempt qualifies, search
+both windows for an overdue block still waiting for capture handover.
+A delay before the sender receives the block can itself miss a deadline.
+[`WindowService.pending_deadline`](../lean/Unisono/Bellman/WindowService.lean)
+checks the sender's handover count at the actual request. An assignment
+identifies a real deadline failure. Fixing that one failure alone might
+still leave the window incomplete.
+
+`WindowService.prepared_covered` gives a sufficient test for a command
+or a deadline assignment. Take the first position the regulator would
+propose with an open guard, using its actual memory. Let i through j be
+the inclusive block range that position needs. All of the following
+must hold for this test.
+
+* The proposed position passes the clock, fence and timing checks if
+  the receiver has all of blocks i through j.
+* The sender's handover count is at most i plus twice the cache capacity.
+* Block j is in the source prefix and the request comes strictly after
+  every deadline in the window.
+
+If capture has yet to hand over j, the transport cannot have authorized
+it. Otherwise a missing block in the window is an overdue witness. If
+every block is authorized, the cache invariant keeps them all. Adjacent
+blocks merge into a single interval by [`Supply.full_window`](../lean/Unisono/Bellman/Supply.lean),
+so the receiver accepts the position. The test needs no hypothesis
+about delivery success. Requests that pass can still exceed a block's
+allowance when several slots depend on the same missing data.
 
 Let dᵢ be the number of slots assigned to block i, n its frame count,
 and A the number of cached successes. The two remaining counts are
@@ -3635,6 +3659,27 @@ trajectory before integration. E′ includes the miss price, while E is
 in slots per second. `WindowService.residualRate_mem` gives
 
     E′ ≤ c.missed × E ≤ E′ + switchRate(h).
+
+The same block can be requested before and after handover. Write d
+for its requests assigned after handover and p for the new requests
+assigned before handover, both counted on the retained slots. With n
+frames in the block, [`WindowService.pending_credit_eq`](../lean/Unisono/Bellman/WindowService.lean)
+uses the exact additional credit
+
+    min(n, d + p) − min(n, d) = min(max(0, n − d), p).
+
+Earlier assignments retain priority. Let Eₕ be E′ computed using only
+the assignments after handover. For each trajectory take the infimum
+of the weighted additional credit over the same possible sender
+prefixes. Let G be the liminf of its expected rate. Then
+`WindowService.afterRate_add_pending` proves
+
+    E′ + G ≤ Eₕ.
+
+[`Transit.riseAllowance_add_pending`](../lean/Unisono/Bellman/Transit.lean)
+preserves this inequality in the common controller and Bellman budget.
+The infimum and liminf ensure the credit survives the choice of prefix
+and horizon. No positive lower bound on G is assumed or claimed.
 
 The [initial stored delay](#service-cost-during-a-buffer-increase)
 contributes a bounded cost per trajectory. It vanishes after division

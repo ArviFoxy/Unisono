@@ -508,6 +508,20 @@ def windowOwner (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
   then (List.range' i (j+1-i)).find? overdue
   else none
 
+/-- A missing block still waiting for capture handover can already be
+overdue. Only the part of the requested window at or beyond the handover
+counter is eligible. Keep the timing and cache lifetime checks. -/
+def pendingOwner (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (k handed : Nat)
+    (overdue : Nat → Bool) (x : K) : Option Nat :=
+  let (i,j) := blockRange cfg.capBlock p.lookahead x
+  let first := max i handed
+  let span := (i*cfg.capBlock,(j+1)*cfg.capBlock)
+  if first ≤ j && handed ≤ i + 2*p.cacheCap &&
+      (serviceOffer cfg p h {st with held := [span]} now r orig k).containsRange (x,x)
+  then (List.range' first (j+1-first)).find? overdue
+  else none
+
 inductive WindowClaim where
   | ready
   | missing (block : Nat)
@@ -525,6 +539,18 @@ def windowClaim (p : DerivedParams K) (target : K) (k : Nat)
   else match (test (fun x => (owner x).isSome)).bind owner with
     | some b => .missing b
     | none => .outside
+
+/-- Only a request left unassigned by both receiver attempts may use
+a pre-handover deadline failure. Preserve all previous block assignments. -/
+def pendingClaim (p : DerivedParams K) (target : K) (k : Nat)
+    (last : Option (PlayMemory K)) (claim : WindowClaim) (owner : K → Option Nat) : WindowClaim :=
+  match claim with
+  | .outside =>
+    let test := availablePosition p.knobs.speedBound p.playout target last k
+    match (test (fun x => (owner x).isSome)).bind owner with
+    | some b => .missing b
+    | none => .outside
+  | hit => hit
 
 /-- Receiver-local eligibility for the position search. The device's
 physical deadline is checked separately on the realized trajectory. -/

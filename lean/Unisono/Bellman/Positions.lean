@@ -27,7 +27,7 @@ set_option linter.concreteInstances false
 section Cache
 variable {cb la : ℕ} {held : List (ℕ × ℕ)}
 
-private theorem separated (hb : 0 < cb) (hs : AlignedSepHeld cb held)
+theorem separated (hb : 0 < cb) (hs : AlignedSepHeld cb held)
     {i j : ℕ × ℕ} (hi : i ∈ held) (hj : j ∈ held) :
     i = j ∨ i.2 < j.1 ∨ j.2 < i.1 := by
   induction held with

@@ -433,6 +433,26 @@ private theorem full_block {xs : List (ℕ × ℕ)} {b n : ℕ}
   rw [hj,mul_comm n j]
   exact Nat.mul_le_mul_right n (Nat.lt_of_mul_lt_mul_right hr)
 
+omit pop in
+/-- Consecutive visible blocks occupy one interval because the
+controller merges adjacent intervals and stores whole blocks. -/
+theorem full_window {xs : List (ℕ × ℕ)} {i j n : ℕ}
+    (hn : 0 < n) (ha : AlignedSepHeld n xs) (hij : i ≤ j)
+    (hf : ∀ b, i ≤ b → b ≤ j → frameHeld xs (b*n)) :
+    ∃ iv ∈ xs, iv.1 ≤ i*n ∧ (j+1)*n ≤ iv.2 := by
+  induction j, hij using Nat.le_induction with
+  | base => exact full_block ha (hf i le_rfl le_rfl)
+  | succ j hij ih =>
+    obtain ⟨iv,hiv,hl,hr⟩ := ih (fun b hb hb' => hf b hb (Nat.le_succ_of_le hb'))
+    obtain ⟨w,hw,hwl,hwr⟩ := full_block ha (hf (j+1) (Nat.le_succ_of_le hij) le_rfl)
+    have he : iv = w := by
+      have hi := Nat.mul_le_mul_right n (show i ≤ j+1+1 by omega)
+      rcases Position.separated hn ha hiv hw with he | hgap | hgap
+      · exact he
+      · exact False.elim (by omega)
+      exact False.elim (by omega)
+    exact ⟨iv,hiv,hl,he.symm ▸ hwr⟩
+
 private def wider (a b : ServiceBand ℝ) : Prop :=
   b.left ≤ a.left ∧ a.right ≤ b.right ∧ a.cut = b.cut
 
@@ -468,7 +488,7 @@ private theorem range_mono {a b : ServiceOffer ℝ} {x : ℝ × ℝ}
      decide_eq_true ((of_decide_eq_true hr').trans hr)⟩,hz⟩
 
 omit pop [Fintype H] in
-private theorem widen_cache (a : AlgConfig H R ℝ) (params : DerivedParams ℝ)
+theorem widen_cache (a : AlgConfig H R ℝ) (params : DerivedParams ℝ)
     (h : H) (st : AlgState H R ℝ) (now : ℝ) (r : Fin R) (orig : ℝ) (k : ℕ)
     {i : ℕ × ℕ} (hi : ∃ j ∈ st.held, j.1 ≤ i.1 ∧ i.2 ≤ j.2)
     {x : ℝ × ℝ} (hx : (serviceOffer a params h {st with held := [i]} now r orig k).containsRange x) :

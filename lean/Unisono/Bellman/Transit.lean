@@ -378,6 +378,18 @@ def riseAllowance (pairs : ℕ) (h : ℝ) :=
 
 local notation "bill" => riseAllowance dep τs cuts la c hk
 
+omit hcut hc hR hb hp in
+/-- Both the controller and the Bellman budget use this same allowance.
+Earlier assignments, network prices and the charge for delay increases
+are unchanged. Only unused capacity on the actual late blocks can help. -/
+theorem riseAllowance_add_pending (pairs : ℕ) (h : ℝ) :
+    bill pairs h + WindowService.pendingRate dep la c hk τs h ≤
+      c.missed * debit dep τs cuts pairs +
+        (WindowService.handedRate dep la c hk τs h + ENNReal.ofReal (switchRate cfg tp h)) := by
+  rw [riseAllowance,add_assoc,add_right_comm (WindowService.afterRate dep la c hk τs h)]
+  exact add_le_add le_rfl
+    (add_le_add (WindowService.afterRate_add_pending dep la c hk τs h) le_rfl)
+
 omit hcut hc hb hp in
 theorem reprice_windows (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
     c.missed * withheld pairs ≤ bill pairs h := by

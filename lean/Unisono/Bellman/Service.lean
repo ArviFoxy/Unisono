@@ -444,7 +444,7 @@ theorem margin_le (pairs : ℕ) (hR : 0 < R) (hx : Coverage.Feasible u room x) :
 omit pop in
 /-- A sustained credit can be subtracted even along the subsequence
 on which the expected cost rate is largest. -/
-private theorem sustain {f g h : Time → ℝ≥0∞} {q a : ℝ≥0∞}
+theorem sustain {f g h : Time → ℝ≥0∞} {q a : ℝ≥0∞}
     (hpref : ∀ t, f t + (q * ENNReal.ofReal t + a * g t) ≤ h t) :
     longRun f + (q + a * liminf (fun t => g t / ENNReal.ofReal t) atTop) ≤ longRun h := by
   have hl : liminf (fun t => g t / ENNReal.ofReal t) atTop =

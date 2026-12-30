@@ -2,6 +2,8 @@
 module
 public import Unisono.Bellman.Supply
 public import Unisono.Bellman.Switch
+import Unisono.Solutions.Adaptive.UnifiedTightMutes
+import Unisono.Solutions.Adaptive.UnifiedTightCausal
 
 /-!
 # Playback credit for a whole resampling window
@@ -64,6 +66,38 @@ private theorem owner_spec (handed : ℕ) (due : ℕ → Bool) {x : ℝ} {b : �
   split at he
   · exact List.find?_some he
   contradiction
+
+private theorem pending_spec (handed : ℕ) (due : ℕ → Bool) {x : ℝ} {b : ℕ}
+    (he : pendingOwner a q h st now r orig k handed due x = some b) :
+    handed ≤ b ∧ due b := by
+  unfold pendingOwner at he
+  obtain ⟨i,j,hij⟩ : ∃ i j, blockRange a.capBlock q.lookahead x = (i,j) := ⟨_,_,rfl⟩
+  rw [hij] at he
+  dsimp only at he
+  split at he
+  · obtain ⟨m,_,hm⟩ := List.mem_range'.mp (List.mem_of_find?_eq_some he)
+    exact ⟨by omega, List.find?_some he⟩
+  contradiction
+
+/-- If neither search found a witness, no overdue block can lie in
+the checked part of the requested interval. For an incomplete handover
+we need only the last block. -/
+private theorem no_witness {handed i j : ℕ} {x : ℝ} {due : ℕ → Bool}
+    (hr : blockRange a.capBlock q.lookahead x = (i,j))
+    (he : handed ≤ i + 2*q.cacheCap)
+    (hs : (serviceOffer a q h {st with held := [(i*a.capBlock,(j+1)*a.capBlock)]}
+      now r orig k).containsRange (x,x))
+    (hf : windowOwner a q h st now r orig k handed due x = none)
+    (hg : pendingOwner a q h st now r orig k handed due x = none)
+    (b : ℕ) (hl : i ≤ b) (hu : b ≤ j) (hp : j < handed ∨ handed ≤ b) : ¬due b := by
+  rcases hp with hh | hh
+  · simp only [windowOwner,hr,decide_eq_true hh,decide_eq_true he,hs,
+      Bool.and_self,↓reduceIte] at hf
+    exact List.find?_eq_none.mp hf b (List.mem_range'_1.mpr ⟨hl,by omega⟩)
+  have hj : max i handed ≤ j := by omega
+  simp only [pendingOwner,hr,decide_eq_true hj,decide_eq_true he,hs,
+    Bool.and_self,↓reduceIte] at hg
+  exact List.find?_eq_none.mp hg b (List.mem_range'_1.mpr ⟨by omega,by omega⟩)
 
 private theorem single_blocks {m la b : ℕ} {x : ℝ} (ha : 0 < la)
     (hs : x ∈ Set.Icc (positionSpan (K := ℝ) la (b*m,(b+1)*m)).1
@@ -130,6 +164,30 @@ private theorem missing_owner {b : ℕ} (h : windowClaim q target k m guard f = 
     exact ⟨x,hx⟩
   contradiction
 
+private theorem pending_ready (c : WindowClaim) :
+    pendingClaim q target k m c f = .ready ↔ c = .ready := by
+  cases c with
+  | outside =>
+    unfold pendingClaim
+    dsimp only
+    split <;> simp only [reduceCtorEq]
+  | _ => rfl
+
+private theorem pending_missing {c : WindowClaim} {b : ℕ}
+    (he : pendingClaim q target k m c f = .missing b) :
+    c = .missing b ∨ (c = .outside ∧ ∃ x, f x = some b) := by
+  cases c with
+  | outside =>
+    unfold pendingClaim at he
+    dsimp only at he
+    split at he
+    · next a ha =>
+      obtain rfl := WindowClaim.missing.inj he
+      obtain ⟨x,_,hx⟩ := Option.bind_eq_some_iff.mp ha
+      exact Or.inr ⟨rfl,x,hx⟩
+    contradiction
+  | _ => exact Or.inl he
+
 private theorem first_covered {x : ℝ} {b : ℕ}
     (ha : availablePosition q.knobs.speedBound q.playout target m k (fun _ => true) = some x)
     (hx : f x = some b) :
@@ -140,6 +198,32 @@ private theorem first_covered {x : ℝ} {b : ℕ}
   split
   · exact Or.inl rfl
   exact Or.inr (by rw [availablePosition,h,Option.bind_some,hx])
+
+private theorem outside_first {x : ℝ} {g : ℝ → Option ℕ}
+    (ha : availablePosition q.knobs.speedBound q.playout target m k (fun _ => true) = some x)
+    (ho : pendingClaim q target k m (windowClaim q target k m guard f) g = .outside) :
+    ¬guard x ∧ f x = none ∧ g x = none := by
+  have hw : windowClaim q target k m guard f = .outside := by
+    cases hw : windowClaim q target k m guard f with
+    | outside => rfl
+    | _ => rw [hw] at ho; contradiction
+  rw [hw] at ho
+  refine ⟨fun hx => ?_,?_,?_⟩
+  · have hr := first_accepted _ _ guard _ _ _ ha hx
+    have hy : windowClaim q target k m guard f = .ready := ready_iff.mpr (by
+      rw [availablePosition,hr]; rfl)
+    exact absurd hy (by rw [hw]; nofun)
+  · cases hf : f x with
+    | none => rfl
+    | some b =>
+      have h := first_covered (guard := guard) ha hf
+      rw [hw] at h
+      simp only [reduceCtorEq,or_self] at h
+  cases hg : g x with
+  | none => rfl
+  | some b =>
+    have hr := first_accepted _ _ (fun y => (g y).isSome) _ _ _ ha (by rw [hg]; rfl)
+    simp only [pendingClaim,availablePosition,hr,Option.bind_some,hg,reduceCtorEq] at ho
 
 end Slot
 
@@ -162,7 +246,7 @@ def overdue (t : Time) (r : Fin R) (p : U) (k b : ℕ) : Bool :=
   decide (b < blocks dep t ∧ ¬visible dep la c hk p r b k ∧
     cutoff dep (τs r) p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k))
 
-def owner (t : Time) (r : Fin R) (p : U) (k : ℕ) : ℝ → Option ℕ :=
+def owner (t : Time) (r : Fin R) (p : U) (k : ℕ) (pending : Bool) : ℝ → Option ℕ :=
   let w := W p
   let d := w.speaker r
   let q := d.blockOf k
@@ -171,11 +255,18 @@ def owner (t : Time) (r : Fin R) (p : U) (k : ℕ) : ℝ → Option ℕ :=
   let st := tightHostStateAt dep la c kn w la h n
   let now := (w.clock h).read (d.asked q)
   let orig := stepAskedOrig1 cfg tp st now r (d.block q) (d.reported q)
-  windowOwner cfg tp h st now r orig k ((S).states w la n).handedNext (overdue dep la c hk τs t r p k)
+  let witness := if pending then pendingOwner else windowOwner
+  witness cfg tp h st now r orig k ((S).states w la n).handedNext (overdue dep la c hk τs t r p k)
+
+def handedClaim (t : Time) (r : Fin R) (p : U) (k : ℕ) : WindowClaim :=
+  windowClaim tp (offer p r k).target k (mem p r k) (Position.permits (offer p r k))
+    (owner dep la c hk τs t r p k false)
+
+local notation "priorClaim" => handedClaim dep la c hk τs
 
 def classify (t : Time) (r : Fin R) (p : U) (k : ℕ) : WindowClaim :=
-  windowClaim tp (offer p r k).target k (mem p r k) (Position.permits (offer p r k))
-    (owner dep la c hk τs t r p k)
+  pendingClaim tp (offer p r k).target k (mem p r k) (priorClaim t r p k)
+    (owner dep la c hk τs t r p k true)
 
 local notation "claim" => classify dep la c hk τs
 
@@ -184,19 +275,85 @@ corresponds exactly to commands before callback erasures. -/
 theorem ready (t : Time) (r : Fin R) (p : U) (k : ℕ) :
     claim t r p k = .ready ↔ commandState dep la c hk p r (k+1) := by
   have hr := (Classical.choose_spec (Pace.offer_run dep la c hk p r)).2 k
-  rw [classify,ready_iff,commandState,← show (playSampleStep kn.speedBound (tp).playout
+  rw [classify,pending_ready,handedClaim,ready_iff,commandState,← show (playSampleStep kn.speedBound (tp).playout
       (Position.permits (offer p r k)) (offer p r k).target (mem p r k) k).2 =
         commandPosition dep la c hk p r k from congrArg Prod.snd hr]
   rfl
 
+/-- Any new assignment has missed its actual deadline even though
+capture has yet to hand over the original. -/
+theorem pending_deadline (t : Time) (r : Fin R) (p : U) {k b : ℕ}
+    (hc : claim t r p k = .missing b) (ho : priorClaim t r p k = .outside) :
+    ((S).states (W p) la (req p r k)).handedNext ≤ b ∧ overdue dep la c hk τs t r p k b := by
+  obtain ⟨_,x,hx⟩ := (pending_missing hc).resolve_left (by rw [ho]; nofun)
+  exact pending_spec _ _ _ _ _ _ _ _ _ _ hx
+
 theorem missed_deadline (t : Time) (r : Fin R) (p : U) {k b : ℕ}
     (hc : claim t r p k = .missing b) :
     b < blocks dep t ∧ ¬timely dep la c r (τs r) kn p b := by
-  obtain ⟨x,hx⟩ := missing_owner hc
-  unfold owner at hx
-  have h := owner_spec _ _ _ _ _ _ _ _ _ _ hx
+  have h : overdue dep la c hk τs t r p k b := by
+    rcases pending_missing hc with hb | ⟨ho,_⟩
+    · obtain ⟨x,hx⟩ := missing_owner hb
+      exact owner_spec _ _ _ _ _ _ _ _ _ _ hx
+    exact (pending_deadline dep la c hk τs t r p hc ho).2
   obtain ⟨hb,hv,hd⟩ := of_decide_eq_true h
   exact ⟨hb,fun ht => hv (visible_of_timely dep la c hk r (τs r) p b k ht hd)⟩
+
+section Complete
+variable (t : Time) (r : Fin R) (p : UnifiedSpace H R) (k : ℕ)
+/-- The first proposal would pass the controller's timing checks with
+all required blocks. Each of those blocks is old enough to have a
+deadline, yet recent enough to fit the retention guarantee. There is
+no premise about what the network delivered or the device played. -/
+def prepared : Prop :=
+  let w := W p
+  let d := w.speaker r
+  let q := d.blockOf k
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn w la h (req p r k)
+  let now := (w.clock h).read (d.asked q)
+  let orig := stepAskedOrig1 cfg tp st now r (d.block q) (d.reported q)
+  ∃ x i j, availablePosition (tp).knobs.speedBound (tp).playout
+      (offer p r k).target (mem p r k) k (fun _ => true) = some x ∧
+    blockRange (cfg).capBlock (tp).lookahead x = (i,j) ∧
+    ((S).states w la (req p r k)).handedNext ≤ i + 2*(tp).cacheCap ∧
+    (serviceOffer cfg tp h {st with held := [(i*(cfg).capBlock,(j+1)*(cfg).capBlock)]}
+      now r orig k).containsRange (x,x) ∧
+    j < blocks dep t ∧ ∀ b, i ≤ b → b ≤ j → cutoff dep (τs r) p b < d.asked q
+
+/-- The receiver either issues a command or can charge a genuine late
+original. This includes a held retry, a window spanning any number of
+blocks, and a last block that capture has not handed over yet. -/
+theorem prepared_covered (hp : prepared dep la c hk τs t r p k) :
+    claim t r p k ≠ .outside := by
+  intro ho
+  let handed := ((S).states (W p) la (req p r k)).handedNext
+  obtain ⟨x,i,j,ha,hr,he,hs,hj,hd⟩ := hp
+  obtain ⟨hn,hf,hg⟩ := outside_first ha ho
+  have hij : i ≤ j := by
+    unfold blockRange at hr
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj hr
+    exact Nat.div_le_div_right ((Nat.sub_le ..).trans (Nat.le_add_right ..))
+  have no := no_witness _ _ _ _ _ _ _ _ hr he hs hf hg
+  have inv := tightHeldInv_run dep la c hk p la (Nat.zero_lt_of_lt r.isLt) (req p r k)
+  have hb : 0 < (cfg).capBlock := by rw [capBlock_eq]; exact dep.devBlockSize_pos _
+  have held (b : ℕ) (hl : i ≤ b) (hu : b ≤ j) (hh : j < handed ∨ handed ≤ b) :
+      frameHeld (tightHostStateAt dep la c kn (W p) la (dep.host r) (req p r k)).held
+        (b*(cfg).capBlock) := by
+    have hv : visible dep la c hk p r b k := by
+      by_contra hv
+      exact no b hl hu hh (decide_eq_true ⟨lt_of_le_of_lt hu hj,hv,hd b hl hu⟩)
+    exact inv.held_nonEvict (dep.host r) (b*(cfg).capBlock) hv (by
+      rw [Nat.mul_div_cancel _ hb]; exact he.trans (Nat.add_le_add_right hl _))
+  have hhand : j < handed := by
+    obtain ⟨iv,hiv,hmem⟩ := List.any_eq_true.mp (held j hij le_rfl (lt_or_ge j handed))
+    exact Nat.lt_of_mul_lt_mul_right
+      ((of_decide_eq_true hmem).2.trans_le (inv.held_ub _ _ hiv))
+  have hspan := full_window hb (inv.held_aligned (dep.host r)) hij
+    (fun b hl hu => held b hl hu (.inl hhand))
+  exact hn (permits_point (widen_cache _ _ _ _ _ _ _ _ hspan hs))
+
+end Complete
 
 private theorem single_slot (t : Time) (r : Fin R) (p : U) {b k : ℕ}
     (hb : b < blocks dep t) (ha : proposal dep la c hk p r b k)
@@ -210,12 +367,15 @@ private theorem single_slot (t : Time) (r : Fin R) (p : U) {b k : ℕ}
     rfl
   have ht : overdue dep la c hk τs t r p k b :=
     decide_eq_true ⟨hb,hv,hs.resolve_left hv⟩
-  have hm : owner dep la c hk τs t r p k x = some b :=
+  have hm : owner dep la c hk τs t r p k false x = some b :=
     owner_single _ _ _ _ _ _ _ _ (show 0 < (tp).lookahead from lt_of_lt_of_le
       Nat.zero_lt_one (le_max_left 1 (la : ℕ))) ho ht
   obtain ⟨y,hy,heq⟩ := Option.map_eq_some_iff.mp hx
   obtain ⟨_,rfl⟩ := Prod.mk.inj heq
-  exact first_covered hy hm
+  have hor : priorClaim t r p k = .ready ∨ priorClaim t r p k = .missing b := first_covered hy hm
+  rcases hor with hr | hr <;> rw [classify,hr]
+  · exact Or.inl rfl
+  exact Or.inr rfl
 
 section Prefix
 variable (t : Time) (r : Fin R) (p : UnifiedSpace H R)
@@ -280,6 +440,52 @@ private theorem partition_on (I : Finset ℕ) :
   refine Eq.trans (sum_congr rfl (g := fun _ => 1) fun k _ => ?_) (by simp)
   rw [count_owner]
   cases claim t r p k <;> simp
+
+/-- Requests already assigned to block b after its capture handover. -/
+def handedDemand (I : Finset ℕ) (b : ℕ) :=
+  (I.filter fun k => priorClaim t r p k = .missing b).card
+
+/-- Additional demands for b before handover. Every such assignment is
+justified by the same strict deadline, by `pending_deadline`. -/
+def pendingDemand (I : Finset ℕ) (b : ℕ) :=
+  (I.filter fun k => priorClaim t r p k = .outside ∧ claim t r p k = .missing b).card
+
+local notation "post" => handedDemand dep la c hk τs t r p
+local notation "pre" => pendingDemand dep la c hk τs t r p
+
+private theorem split_demand (I : Finset ℕ) (b : ℕ) :
+    (I.filter fun k => claim t r p k = .missing b).card = post I b + pre I b := by
+  rw [handedDemand,pendingDemand,card_filter,card_filter,card_filter,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  cases he : priorClaim t r p k with
+  | ready | missing => simp only [classify,he,pendingClaim,reduceCtorEq,false_and,ite_false,add_zero]
+  | outside => simp only [reduceCtorEq,ite_false,true_and,zero_add]
+
+/-- A pre-handover claim can use only the unused part of this block's
+allowance. Recompute both counts on the same set of retained slots. -/
+def pendingCredit (I : Finset ℕ) :=
+  ∑ b ∈ range J, min (B - post I b) (pre I b)
+
+def handedResidual (I : Finset ℕ) :=
+  I.card - ((I.filter fun k => priorClaim t r p k = .ready).card +
+    ∑ b ∈ range J, min B (post I b))
+
+theorem pending_credit_eq (I : Finset ℕ) :
+    residualIn dep la c hk τs t r p I + pendingCredit dep la c hk τs t r p I =
+      handedResidual dep la c hk τs t r p I := by
+  have hs : chargedIn dep la c hk τs t r p I =
+      (∑ b ∈ range J, min B (post I b)) + pendingCredit dep la c hk τs t r p I := by
+    rw [chargedIn,pendingCredit,← sum_add_distrib]
+    refine sum_congr rfl fun b _ => ?_
+    rw [split_demand dep la c hk τs t r p]
+    omega
+  have he := partition_on dep la c hk τs t r p I
+  have hr : (I.filter fun k => claim t r p k = .ready) =
+      (I.filter fun k => priorClaim t r p k = .ready) :=
+    filter_congr fun _ _ => pending_ready _
+  rw [hr,hs] at he
+  unfold handedResidual
+  omega
 
 /-- Exact error decomposition for every horizon and speaker. Outside
 slots lack a cached success and a usable overdue witness. Excess slots
@@ -401,9 +607,14 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (switchRate)
 def originalBill (t : Time) (p : U) :=
   (c.missed : ℝ≥0∞) * roomMean (fun r p => (residual dep la c hk τs t r p : ℝ≥0∞)) p
 
-def remainingBill (h t : Time) (p : U) (n : ℕ) :=
+/-- Apply a count to exactly the slots left after the same finite
+sender prefix. Each result is a weighted speaker average. -/
+def countedBill (h t : Time) (p : U) (n : ℕ) (count : Fin R → U → Finset ℕ → ℕ) :=
   (c.missed : ℝ≥0∞) * roomMean (fun r p =>
-    (residualIn dep la c hk τs t r p (remaining dep la c hk h t p n r) : ℝ≥0∞)) p
+    (count r p (remaining dep la c hk h t p n r) : ℝ≥0∞)) p
+
+def remainingBill (h t : Time) (p : U) (n : ℕ) :=
+  countedBill dep la c hk h t p n (residualIn dep la c hk τs t)
 
 /-- Remove any number of sender events before averaging over the prior.
 The number may depend on the trajectory. It is only a proof index. -/
@@ -421,7 +632,7 @@ theorem afterRises_mem (h t : Time) (p : U) :
   rw [← tsub_le_iff_right]
   refine le_iInf fun n => tsub_le_iff_right.mpr ?_
   refine le_trans ?_ (add_le_add le_rfl (le_iSup _ n))
-  rw [originalBill,remainingBill,roomMean,roomMean,
+  rw [originalBill,remainingBill,countedBill,roomMean,roomMean,
     mul_left_comm (c.missed : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,
     mul_left_comm (c.missed : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,← mul_add]
   simp only [mul_sum (a := (c.missed : ℝ≥0∞)),← sum_add_distrib]
@@ -434,6 +645,46 @@ theorem afterRises_mem (h t : Time) (p : U) :
 increases. Keep the intersection at the same slot, before any limit. -/
 def afterRate (h : ℝ) :=
   longRun fun t => ∫⁻ p, Y h t p ∂unifiedMeasure
+
+/-- Residual when only requests made after handover can spend a
+deadline allowance. Keep the identical buffer increase intervals. -/
+def handedOnly (h t : Time) (p : U) :=
+  ⨅ n, countedBill dep la c hk h t p n (handedResidual dep la c hk τs t)
+
+/-- Improvement guaranteed for every choice of sender prefix. -/
+def pendingSaving (h t : Time) (p : U) :=
+  ⨅ n, countedBill dep la c hk h t p n (pendingCredit dep la c hk τs t)
+
+theorem afterRises_add_pending (h t : Time) (p : U) :
+    Y h t p + pendingSaving dep la c hk τs h t p ≤ handedOnly dep la c hk τs h t p := by
+  refine le_iInf fun n => (add_le_add (iInf_le _ n) (iInf_le _ n)).trans ?_
+  rw [remainingBill,countedBill,countedBill,countedBill,← mul_add,roomMean,roomMean,roomMean,
+    ← mul_add,← sum_add_distrib]
+  apply le_of_eq
+  refine congrArg (_ * ·) (congrArg (_ * ·) (sum_congr rfl fun r _ => ?_))
+  rw [← Nat.cast_add,pending_credit_eq dep la c hk τs t r p]
+
+def handedRate (h : ℝ) :=
+  longRun fun t => ∫⁻ p, handedOnly dep la c hk τs h t p ∂unifiedMeasure
+
+def pendingRate (h : ℝ) :=
+  liminf (fun t => (∫⁻ p, pendingSaving dep la c hk τs h t p ∂unifiedMeasure) /
+    ENNReal.ofReal t) atTop
+
+/-- Only a sustained saving can be deducted from the old upper rate.
+No independence between deadline failures and buffer increases is used. -/
+theorem afterRate_add_pending (h : ℝ) :
+    afterRate dep la c hk τs h + pendingRate dep la c hk τs h ≤ handedRate dep la c hk τs h := by
+  unfold afterRate pendingRate handedRate
+  have hs (t : Time) : (∫⁻ p, Y h t p ∂unifiedMeasure) +
+      (∫⁻ p, pendingSaving dep la c hk τs h t p ∂unifiedMeasure) ≤
+      ∫⁻ p, handedOnly dep la c hk τs h t p ∂unifiedMeasure :=
+    (le_lintegral_add ..).trans (lintegral_mono fun p => afterRises_add_pending dep la c hk τs h t p)
+  simpa only [zero_add,one_mul] using Service.sustain (q := 0) (a := 1)
+    (f := fun t => ∫⁻ p, Y h t p ∂unifiedMeasure)
+    (g := fun t => ∫⁻ p, pendingSaving dep la c hk τs h t p ∂unifiedMeasure)
+    (h := fun t => ∫⁻ p, handedOnly dep la c hk τs h t p ∂unifiedMeasure)
+    (fun t => by rw [zero_mul,zero_add,one_mul]; exact hs t)
 
 /-- A horizon-independent price for removing delay increases from the
 unexplained rate. The signed buffer balance telescopes, leaving only

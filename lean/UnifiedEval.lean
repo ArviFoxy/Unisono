@@ -4005,6 +4005,7 @@ The gross count includes lost and overwritten blocks as if available.
 Subtract their full-prior ceilings before using it as play credit. -/
 structure BlockClaims where
   windows : WindowCredits := {}
+  pendingClaims : Nat := 0
   denials : Denials := []
   remaining : WindowCredits := {}
   counts : Std.HashMap Nat (Nat × Nat × Nat) := ∅
@@ -4142,10 +4143,15 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         supplyDeadline cfg.rate cfg.capBlock stamp τ < asked
       let owner := windowOwner cfg p h st now r orig k handed overdue
-      let hit := windowClaim p o.target k last (guard k) owner
+      let prior := windowClaim p o.target k last (guard k) owner
+      let hit := pendingClaim p o.target k last prior (pendingOwner cfg p h st now r orig k handed overdue)
+      if let .missing j := hit then
+        unless overdue j && decide (handed ≤ j) == (prior == .outside) do
+          throw s!"Invalid deadline assignment at speaker {r.val}, slot {k}, source block {j}"
       unless (hit == .ready) == played do
         throw s!"Buffered window and play disagree at speaker {r.val}, slot {k}, claim={repr hit}, played={played}"
       claims := {claims with
+        pendingClaims := claims.pendingClaims + (prior == .outside && hit != .outside).toNat
         windows := claims.windows.add cfg.capBlock hit
         denials := recordDenial claims.denials k hit}
     -- Carry the actual command into the following slot, including
@@ -6071,6 +6077,15 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       owner (fun _ => false) boundary == none &&
       windowOwner cfg fixed cfg.sender edge 0 0 0 0 1 (fun _ => true) boundary == none)
     "one absent block pays for the boundary only after both have been handed over"
+  let pending := pendingOwner cfg fixed cfg.sender edge 0 0 0 0 1
+  check (pending (fun _ => true) boundary == some 1 &&
+      pending (· == 0) boundary == none && pending (fun _ => false) boundary == none &&
+      pendingOwner cfg fixed cfg.sender edge 0 0 0 0 2 (fun _ => true) boundary == none)
+    "a pending window can only charge a strictly overdue block still awaiting handover"
+  let retry (x : WindowClaim) :=
+    pendingClaim fixed 4 2 (some (0,0,0,3)) x (fun y => if y == 2 then some 1 else none)
+  check (retry .outside == .missing 1 && retry (.missing 0) == .missing 0 && retry .ready == .ready)
+    "checking handover stalls must preserve issued plays and previous deadline claims"
   let checkRetry (guard : Float → Bool) :=
     windowClaim fixed 4 2 (some (0,0,0,3)) guard (fun x => if x == 2 then some 0 else none)
   check (checkRetry (· == 4) == .ready && checkRetry (fun _ => false) == .missing 0 &&
@@ -9631,7 +9646,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         let wc := m.windows
         IO.println (s!"WindowClaims {label} seed={o.seed+i} speaker={r} ready={wc.ready} " ++
           s!"charged={wc.charged} excess={wc.excess} outside={wc.outside} " ++
-          s!"unseen={min g.slots g.unseenPrefix} total={wc.ready+wc.charged}")
+          s!"unseen={min g.slots g.unseenPrefix} total={wc.ready+wc.charged} pending={m.pendingClaims}")
         let left := m.remaining
         IO.println (s!"RiseClaims {label} seed={o.seed+i} speaker={r} charged={left.charged} " ++
           s!"excess={left.excess} outside={left.outside} overlap={wc.charged-left.charged} " ++
