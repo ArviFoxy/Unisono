@@ -847,7 +847,7 @@ theorem controller_add_probes_le
     (add_le_add le_rfl (add_le_add
       (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h) le_rfl))
 
-variable (z : Fin R → ℝ)
+variable (z : Fin R → ProbeGrid.MarkBudget ℝ)
 
 local notation "attemptBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
@@ -855,7 +855,7 @@ local notation "attemptBill" pairs:max => (c.missed : ℝ≥0∞) *
 
 omit hcut hc hb hp hfit in
 include hk in
-private theorem probeBill_le (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) :
+private theorem probeBill_le (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ (z j).limit) (pairs : ℕ) :
     probeBill ≤ attemptBill pairs :=
   mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le dep la c kn hk δ
     (fun j => (cuts j).longest) z hR hd hz pairs) _) _
@@ -865,7 +865,7 @@ omit hp in
 attempt under bounded private draws still require a packet estimate. -/
 theorem settledBetween_add_attempts_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
-    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j)
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ (z j).limit)
     (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
     (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
@@ -879,7 +879,7 @@ theorem settledBetween_add_attempts_le
 failed attempts to the full long-run cost of the implemented controller. -/
 theorem controller_add_attempts_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
-    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j)
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ (z j).limit)
     (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
     (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +

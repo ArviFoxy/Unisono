@@ -671,10 +671,17 @@ remaining playback and timing errors can cost together while still
 beating silence. A route above the largest delivery cutoff already
 costs a full block for every original. The proof can therefore omit
 that route from the charge for stale clocks. The `request attempts`
-line prices two causes of failure on the remaining routes. It reports
-the allowance for base round trips above the probe deadline and the
-allowance for extreme packet noise, both in slots per second. The
-[remaining outage and playback costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+lines report two allowances in output slots per second. One covers
+base round trips above the probe deadline. The other covers a run
+of extreme packet draws.
+
+The line marked `including retry exhaustion` pays enough to rule out
+exhausted link-layer retries as the sole cause of a remaining probe
+failure. A short deadline can charge many routes for propagation.
+A long deadline leaves fewer attempts in the same clock window.
+The evaluator also checks the first deadline on its grid that covers
+all remote delivery cutoffs. These deadlines only affect the proof.
+The [remaining outage and playback costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
 still need bounds under the full prior.
 
 `BufferBalance` splits the silent selected slots into `stale` and

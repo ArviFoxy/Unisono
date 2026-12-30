@@ -5569,14 +5569,23 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (ProbeGrid.pathBand pi 0.001 0.001 6 == 0 && ProbeGrid.pathBand pi 0.01 0.001 6 == 0 &&
       0 < band && band < forcedMuteProbUpper pi 0.001 6 &&
       close (band + longRttMass pi 0.01 6) (forcedMuteProbUpper pi 0.001 6) &&
-      ProbeGrid.admissionShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.001 0.01 0 6 == 0)
+      ProbeGrid.admissionShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.001 0.01 (.retry 0) 6 == 0)
     "do not pay for base propagation twice or price a probe on the local host"
-  let mass := ProbeGrid.noiseRisk cfg test 0 test.tick limit
+  let mass := ProbeGrid.noiseRisk cfg test 0 test.tick (.ordinary limit)
+  let exhausted := (List.range (population.retryLimit + 1)).foldl (fun p _ =>
+    p * population.failureCap) (1 : Float)
+  let budget := ProbeGrid.MarkBudget.retry limit
+  check (close (ProbeGrid.macCut budget) (max (1/1024) exhausted) &&
+      close (ProbeGrid.markTail budget) (max (1/1024) exhausted + 3/1024) &&
+      close (ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float)) 4 &&
+      ProbeGrid.macCut ⟨limit, 2⟩ == 1 && ProbeGrid.macCut ⟨limit, -1⟩ < 1 &&
+      ProbeGrid.markTail ⟨limit, 1/2⟩ > ProbeGrid.markTail (.ordinary limit))
+    "charge one original transmission and all retries without weakening the other mark thresholds"
   let count := ProbeGrid.starts cfg test 0 test.tick
   check (ProbeGrid.attempts test test.tick == 4 && ProbeGrid.packetSlots test test.tick == 5 &&
       close mass (count.toFloat * (5 * 4 / 1024 : Float)^4) && 0 < mass && mass < 1 &&
-      ProbeGrid.noiseRisk cfg test 0 test.tick 0 == 1 &&
-      ProbeGrid.noiseRisk cfg test 0 1 limit == 1 &&
+      ProbeGrid.noiseRisk cfg test 0 test.tick (.ordinary 0) == 1 &&
+      ProbeGrid.noiseRisk cfg test 0 1 (.ordinary limit) == 1 &&
       ProbeGrid.noiseEnergy cfg test 0 (fun _ => limit) [] == 0)
     "one ping and four reply bins per attempt, no gain if the tail saturates or no attempts fit"
   let a := splitUnplayed (0.25 : Float) 0.5 1.25
@@ -10924,7 +10933,12 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
         Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
     let ds := probeDeadlines params cfg.blockDur pairs
-    for d in ([cfg.blockDur] ++ ds.getLast?.toList).eraseDups do
+    let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
+    -- The first grid point covering the wire cutoff avoids paying the
+    -- propagation band while leaving room for more attempts.
+    let covered := ds.find? fun d => (List.finRange R).all fun r =>
+      cfg.host r == cfg.sender || cut r ≤ d
+    for d in ([cfg.blockDur] ++ covered.toList ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then
         let room := (gross-price-erased) / fast
@@ -10939,22 +10953,26 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"{label} request savings test at {fmtF (1000*d) 6} ms, cost/s " ++
           s!"fresh idle and clock shortfall + {fmtF outageCost 6} * outage share < {fmtF margin 6} " ++
           "(both prior terms open)")
-        let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
         let band := speakerMean fun r => if cfg.host r == cfg.sender then 0
           else ProbeGrid.pathBand pi d (cut r) pairs
-        let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
-          else ProbeGrid.noiseRate cfg params r d (probeThreshold cfg params r d)
-        let explicit := speakerMean fun r => ProbeGrid.admissionShare cfg params r pi d (cut r)
-          (probeThreshold cfg params r d) pairs
-        let residual := margin - outageCost * explicit
-        unless [band,privateRate,explicit].all (fun x => x.isFinite && 0 ≤ x) &&
-            agrees explicit (band + privateRate) && residual.isFinite do
-          throw (IO.userError "Invalid cost of outstanding probe attempts")
-        IO.println (s!"{label} request attempts at {fmtF (1000*d) 6} ms, " ++
-          s!"base RTT band slots/s {fmtF (fast*band) 6} " ++
-          s!"private extremes slots/s {fmtF (fast*privateRate) 9} " ++
-          s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
-          "(both prior terms open)")
+        for retry in [false, true] do
+          let budget (r : Fin R) :=
+            let z := probeThreshold cfg params r d
+            if retry then ProbeGrid.MarkBudget.retry z else .ordinary z
+          let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
+            else ProbeGrid.noiseRate cfg params r d (budget r)
+          let explicit := speakerMean fun r =>
+            ProbeGrid.admissionShare cfg params r pi d (cut r) (budget r) pairs
+          let residual := margin - outageCost * explicit
+          unless [band,privateRate,explicit].all (fun x => x.isFinite && 0 ≤ x) &&
+              agrees explicit (band + privateRate) && residual.isFinite do
+            throw (IO.userError "Invalid cost of outstanding probe attempts")
+          let name := if retry then "attempts including retry exhaustion" else "attempts"
+          IO.println (s!"{label} request {name} at {fmtF (1000*d) 6} ms, " ++
+            s!"base RTT band slots/s {fmtF (fast*band) 6} " ++
+            s!"private extremes slots/s {fmtF (fast*privateRate) 9} " ++
+            s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
+            "(both prior terms open)")
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

@@ -33,23 +33,27 @@ variable {H : Type} {R : ℕ}
 local notation "U" => UnifiedSpace H R
 local notation "μ" => (unifiedMeasure : Measure U)
 
-theorem trial_nonneg (J : ℕ) (z : ℝ) : 0 ≤ trialRisk J z := by
-  change 0 ≤ min (1 : ℝ) ((J : ℝ) * ((4 : ℝ) * Real.exp (-z)))
-  exact le_min zero_le_one (by positivity)
+private theorem macCut_nonneg (z : MarkBudget ℝ) : 0 ≤ macCut z :=
+  (Real.exp_pos (-z.limit)).le.trans (le_max_left _ (min 1 z.macFloor))
+
+theorem trial_nonneg (J : ℕ) (z : MarkBudget ℝ) : 0 ≤ trialRisk J z := by
+  change 0 ≤ min (1 : ℝ) ((J : ℝ) * (macCut z + 3 * Real.exp (-z.limit)))
+  exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _)
+    (add_nonneg (macCut_nonneg z) (by positivity)))
 
 section Marks
 variable {i j : H} {q : ℕ}
 
 /-- Either a small uniform draw or a large exponential draw. -/
-def extreme (src dst : H) (idx : ℕ) (z : ℝ) (p : U) : Prop :=
-  p.2 (.pktMacU src dst idx) < Real.exp (-z) ∨
-  p.2 (.pktDropU src dst idx) < Real.exp (-z) ∨
-  z < p.2 (.pktJitExp src dst idx) ∨ z < p.2 (.pktMacExp src dst idx)
+def extreme (src dst : H) (idx : ℕ) (z : MarkBudget ℝ) (p : U) : Prop :=
+  p.2 (.pktMacU src dst idx) < macCut z ∨
+  p.2 (.pktDropU src dst idx) < Real.exp (-z.limit) ∨
+  z.limit < p.2 (.pktJitExp src dst idx) ∨ z.limit < p.2 (.pktMacExp src dst idx)
 
 private def agrees (i j : H) (q : ℕ) (p p' : U) : Prop :=
   p.1 = p'.1 ∧ ∀ v, ¬isLinkPktCoordGe i j q v → p.2 v = p'.2 v
 
-private theorem measurable_extreme (src dst : H) (idx : ℕ) (z : ℝ) :
+private theorem measurable_extreme (src dst : H) (idx : ℕ) (z : MarkBudget ℝ) :
     MeasurableSet {p : U | extreme src dst idx z p} := by
   have h (v : DynCoord H R) := (measurable_pi_apply v).comp
     (measurable_snd : Measurable fun p : U => p.2)
@@ -86,26 +90,29 @@ private theorem intersect_mark {B : Set U} (hb : MeasurableSet B)
 
 private theorem intersect_extreme {B : Set U} (hb : MeasurableSet B)
     (hi : ∀ p p', agrees i j q p p' → p ∈ B → p' ∈ B)
-    {z : ℝ} (hz : 0 ≤ z) :
+    {z : MarkBudget ℝ} (hz : 0 ≤ z.limit) :
     μ (B ∩ {p | extreme i j q z p}) ≤ μ B * ENNReal.ofReal (markTail z) := by
   have hu := uniform_Iio (Real.exp_le_one_iff.mpr (neg_nonpos.mpr hz))
+  have hm := uniform_Iio (m := macCut z)
+    (max_le (Real.exp_le_one_iff.mpr (neg_nonpos.mpr hz)) (min_le_left 1 z.macFloor))
   have he := unitExp_Ioi_eq hz
   have h₁ := intersect_mark hb hi (.pktMacU i j q) ⟨rfl,rfl,le_rfl⟩
-    (measurableSet_Iio (a := Real.exp (-z)))
+    (measurableSet_Iio (a := macCut z))
   have h₂ := intersect_mark hb hi (.pktDropU i j q) ⟨rfl,rfl,le_rfl⟩
-    (measurableSet_Iio (a := Real.exp (-z)))
-  have h₃ := intersect_mark hb hi (.pktJitExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z))
-  have h₄ := intersect_mark hb hi (.pktMacExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z))
+    (measurableSet_Iio (a := Real.exp (-z.limit)))
+  have h₃ := intersect_mark hb hi (.pktJitExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z.limit))
+  have h₄ := intersect_mark hb hi (.pktMacExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z.limit))
   unfold extreme
   simp only [Set.ofPred_or,Set.inter_union_distrib_left]
   refine le_trans (measure_union_le _ _) (le_trans (add_le_add h₁
     (le_trans (measure_union_le _ _) (add_le_add h₂
       (le_trans (measure_union_le _ _) (add_le_add h₃ h₄))))) ?_)
-  change μ B * unitUniform (Set.Iio (Real.exp (-z))) +
-    (μ B * unitUniform (Set.Iio (Real.exp (-z))) +
-      (μ B * unitExp (Set.Ioi z) + μ B * unitExp (Set.Ioi z))) ≤
-        μ B * ENNReal.ofReal ((4 : ℝ) * Real.exp (-z))
-  rw [hu,he,ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_ofNat]
+  change μ B * unitUniform (Set.Iio (macCut z)) +
+    (μ B * unitUniform (Set.Iio (Real.exp (-z.limit))) +
+      (μ B * unitExp (Set.Ioi z.limit) + μ B * unitExp (Set.Ioi z.limit))) ≤
+        μ B * ENNReal.ofReal (macCut z + 3 * Real.exp (-z.limit))
+  rw [hm,hu,he,ENNReal.ofReal_add (macCut_nonneg z) (by positivity),
+    ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_ofNat]
   exact le_of_eq (by ring)
 end Marks
 
@@ -321,7 +328,7 @@ private theorem timer_sep {k l q v : ℕ} (h : k < l)
 end Sends
 
 section Intervals
-variable (i j : H) (test : AlgMsg H R ℝ → Bool) (n : ℕ) (x y z : ℝ)
+variable (i j : H) (test : AlgMsg H R ℝ → Bool) (n : ℕ) (x y : ℝ) (z : MarkBudget ℝ)
 
 private def selected (v : ℕ × ℕ) : Prop :=
   x < shift dep la c kn p v.1 n ∧ shift dep la c kn p v.1 n ≤ y ∧
@@ -418,7 +425,7 @@ private def past : Prop :=
     ((S).states (unifiedWorld dep ω) la k).sentCount a b ≤ Q →
     t < shift dep la c kn ω k n → ω ∈ B → ω' ∈ B
 
-private theorem past_hit (i j : H) (test : AlgMsg H R ℝ → Bool) (x y z : ℝ) (hy : y ≤ t) :
+private theorem past_hit (i j : H) (test : AlgMsg H R ℝ → Bool) (x y : ℝ) (z : MarkBudget ℝ) (hy : y ≤ t) :
     past dep la c kn n t {ω | hit dep la c kn ω i j test n x y z} := by
   intro ω ω' a b Q k ha hc ht hh
   obtain ⟨v,hv,he⟩ := (hit_iff dep la c kn ω i j test n x y z).mp hh
@@ -446,9 +453,9 @@ private theorem past_hit (i j : H) (test : AlgMsg H R ℝ → Bool) (x y z : ℝ
 
 include hk in
 private theorem hit_bound [Fintype H] (hb : MeasurableSet B) (hp : past dep la c kn n t B)
-    (i j : H) (test : AlgMsg H R ℝ → Bool) (ht : Measurable test) {x y z : ℝ}
+    (i j : H) (test : AlgMsg H R ℝ → Bool) (ht : Measurable test) {x y : ℝ} {z : MarkBudget ℝ}
     (hx : t ≤ x) (hw : (i = dep.sender ∧ y - x ≤ (tp).tick) ∨ y - x ≤ peerTick tp)
-    (hz : 0 ≤ z) :
+    (hz : 0 ≤ z.limit) :
     μ (B ∩ {ω | hit dep la c kn ω i j test n x y z}) ≤ μ B * ENNReal.ofReal (markTail z) := by
   let F (v : ℕ × ℕ) := B ∩ {ω | selected dep la c kn ω i j test n x y v}
   have hm (v) : MeasurableSet (F v) :=
@@ -479,7 +486,7 @@ private theorem hit_bound [Fintype H] (hb : MeasurableSet B) (hp : past dep la c
 
 end History
 
-variable (r : Fin R) (n : ℕ) (x L z : ℝ)
+variable (r : Fin R) (n : ℕ) (x L : ℝ) (z : MarkBudget ℝ)
 
 /-- A private extreme in a possible ping or a possible reply. Counting
 all replies allows both overwrites and selection after delivery. -/
@@ -521,7 +528,7 @@ variable [Fintype H] (B : Set (UnifiedSpace H R))
 include hk
 
 private theorem pong_bins (hb : MeasurableSet B) (hp : past dep la c kn n x B)
-    (hz : 0 ≤ z) (J : ℕ) :
+    (hz : 0 ≤ z.limit) (J : ℕ) :
     μ (B ∩ {ω | hit dep la c kn ω (dep.host r) dep.sender isPongMsg n x
       (x+J*peerTick tp) z}) ≤ J * (μ B * ENNReal.ofReal (markTail z)) := by
   induction J with
@@ -549,7 +556,7 @@ private theorem pong_bins (hb : MeasurableSet B) (hp : past dep la c kn n x B)
     · exact .inr ⟨hw,k,t,q,h,hy,hs,he⟩
 
 private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
-    (hz : 0 ≤ z) :
+    (hz : 0 ≤ z.limit) :
     μ (B ∩ {ω | noisy dep la c kn ω r n x L z}) ≤ μ B *
       ENNReal.ofReal (trialRisk (1 + (⌊L / peerTick tp⌋₊ + 1)) z) := by
   let J := ⌊L / peerTick tp⌋₊ + 1
@@ -576,7 +583,7 @@ private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
 
 /-- The private draws alone can support a whole streak with probability
 at most a power, even though every send may depend on previous draws. -/
-theorem streak_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z) (N : ℕ) :
+theorem streak_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
     μ {ω | streak dep la c kn ω r n x L z N} ≤
       ENNReal.ofReal ((trialRisk (1 + (⌊L / peerTick tp⌋₊ + 1)) z)^N) := by
   rw [ENNReal.ofReal_pow (trial_nonneg _ _)]

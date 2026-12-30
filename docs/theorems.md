@@ -4229,6 +4229,18 @@ failed exchange with bounded private draws in the actual schedule.
 This split requires no independence between the outage and the
 receiver's commands. It uses the full prior throughout.
 
+With `MarkBudget.retry`, the private allowance covers a run of
+exhausted link-layer retries even during a storm.
+`ProbeGrid.admissionResidual_retry_witness` locates a ping or its
+reply that encountered an outage, a storm loss, an ordinary packet
+drop above the uniform cutoff, or a late delivery. If the ping
+arrived in time, its delay is subtracted from the reply's budget.
+The peer timer wait is already in the attempt length. Retries that
+eventually succeed can still make a packet late.
+`ProbeGrid.residualRate_retry_le` proves that this change can only
+reduce O_remaining at fixed deadlines and zⱼ. The explicit allowance
+Nⱼ can increase, so the total need not decrease.
+
 The `request attempts` line deducts the explicit allowances from
 the savings budget. J_fresh and O_remaining are still open. A small
 idle count alone cannot establish useful playback. For example,
@@ -4583,9 +4595,18 @@ remaining receiver cost.
 #### Repeated probe attempts
 
 Each packet has two private uniform draws for loss and contention
-and two private exponential draws for timing. For any threshold q ≥ 0,
-count a uniform below exp(−q) or an exponential above q as extreme.
-Each of the four events has probability exp(−q).
+and two private exponential draws for timing. Write p = exp(−q) for
+q ≥ 0. A draw is extreme if either exponential exceeds q, the drop
+uniform is below p or the MAC uniform is below m. The clock estimate
+uses m = p. For admission the proof allows any floor b, setting
+m = max(p, min(1, b)). With `MarkBudget.retry` it uses
+
+    b = failureCap ^ (retryLimit + 1).
+
+The exponent counts the original try and each permitted retry.
+`ProbeGrid.exhaustion_le_macCut` bounds the MAC exhaustion threshold
+by m for every send, including those affected by shared congestion.
+The model uses the same uniform for backoff and exhaustion.
 
 [`ProbeGrid.streak_bound`](../lean/Unisono/Bellman/ProbeNoise.lean)
 uses the packet indices selected by the actual timer events. Redrawing
@@ -4605,12 +4626,20 @@ frame's capture. At each deadline Lean uses the following bounds.
 
     attempts = floor(S / L) − 1
     slots = 1 + floor(L exp(2κ) / T) + 1
-    trialRisk = min(1, 4 slots exp(−q))
+    trialRisk = min(1, slots × (m + 3p))
     noiseRisk = min(1, J × trialRisk^attempts)
     noiseRate = min(1, exp(2κ) × noiseRisk)
 
 If no attempts fit, the probability bound is one. The last factor
 covers both frame duration and frame count in the long-run average.
+The evaluator also tests the first grid deadline covering the wire
+cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
+that deadline is 15.714286 ms. The propagation band is empty and the
+private allowance including retry exhaustion is 7.442398 slots/s.
+At 182.857143 ms the same calculation charges the whole output rate.
+These are Float evaluations of allowances. Actual missed samples and
+the rate of the remaining outages require separate accounting.
+
 For any nonnegative threshold per speaker and deadline,
 [`ProbeGrid.moment_le_attempts`](../lean/Unisono/Bellman/ProbeAttempts.lean)
 gives

@@ -2167,23 +2167,40 @@ def searchSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
 def starts (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d : K) : Nat :=
   AlgScalar.floorNat (sDiv (searchSpan cfg p r) (attemptSpan p d)) + 1
 
-/-- Either uniform falls below exp(-z) or either exponential exceeds
-z. Each of the four events has probability exp(-z) for z ≥ 0. -/
-def markTail (z : K) : K :=
-  sMul (AlgScalar.ofNat 4) (sExp (sNeg z))
+/-- Analysis thresholds on private packet draws. A larger MAC cutoff
+can cover retry exhaustion even when the delay tails are small. -/
+structure MarkBudget (K : Type) where
+  limit : K
+  macFloor : K
 
-def trialRisk (slots : Nat) (z : K) : K :=
+def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0⟩
+
+/-- One original attempt followed by up to the configured retry limit. -/
+def MarkBudget.retry (z : K) : MarkBudget K :=
+  ⟨z, macExhaustionK prior.failureCap⟩
+
+def macCut (z : MarkBudget K) : K :=
+  sMax (sExp (sNeg z.limit)) (sMin s1 z.macFloor)
+
+/-- Union bound for the MAC uniform, drop uniform and two exponential
+draws. With no extra MAC allowance all four tails are equal. -/
+def markTail (z : MarkBudget K) : K :=
+  sAdd (macCut z) (sMul (AlgScalar.ofNat 3) (sExp (sNeg z.limit)))
+
+def trialRisk (slots : Nat) (z : MarkBudget K) : K :=
   sMin s1 (sMul (AlgScalar.ofNat slots) (markTail z))
 
 /-- A union over possible cell starts. Only fresh packet coordinates
 receive a power. An empty sequence of trials gives the bound one. -/
-def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K) : K :=
+def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (d : K) (z : MarkBudget K) : K :=
   let x := trialRisk (packetSlots p d) z
   sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) (Nat.repeat (sMul x) (attempts p d) s1))
 
 /-- A uniform probability per source index pays for both the fastest
 possible clock and the longest possible duration of each frame. -/
-def noiseRate (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K) : K :=
+def noiseRate (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (d : K) (z : MarkBudget K) : K :=
   sMin s1 (sMul (noiseRisk cfg p r d z) ProbeBand.stretch)
 
 /-- A probe may fail from base propagation alone only in (delay, cut].
@@ -2196,13 +2213,13 @@ def pathBand (pi delay cut : K) (pairs : Nat) : K :=
 /-- Explicit part of admission failures after charging the wire. The
 remaining event requires an outage with bounded private packet draws. -/
 def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (pi delay cut z : K) (pairs : Nat) : K :=
+    (pi delay cut : K) (z : MarkBudget K) (pairs : Nat) : K :=
   if cfg.host r = cfg.sender then s0
   else sAdd (pathBand pi delay cut pairs) (noiseRate cfg p r delay z)
 
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=
-  charges cfg p r (fun d => noiseRate cfg p r d (z d)) ds
+  charges cfg p r (fun d => noiseRate cfg p r d (.ordinary (z d))) ds
 
 /-- The residual includes the oscillator drift and both device readings.
 Its prior allowance requires no arrival or coverage estimate. -/

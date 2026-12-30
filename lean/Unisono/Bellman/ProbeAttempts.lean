@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeNoise
+public import Unisono.Solutions.Adaptive.UnifiedTightPhysical
 import Unisono.Bellman.Forward
 import Unisono.Solutions.Adaptive.UnifiedTightMoments
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -92,11 +93,11 @@ private theorem search_eq (hr : dep.host r ≠ dep.sender) :
   ring
 
 /-- A run at any possible grid start for this frame. -/
-def extremeRun (d z : ℝ) (n : ℕ) : Prop :=
+def extremeRun (d : ℝ) (z : MarkBudget ℝ) (n : ℕ) : Prop :=
   ∃ j < starts cfg tp r d, streak dep la c kn p r n
     (anchor dep la c kn r + j * attemptSpan tp d) (attemptSpan tp d) z (attempts tp d)
 
-private theorem meas_run [Fintype H] (d z : ℝ) (n : ℕ) :
+private theorem meas_run [Fintype H] (d : ℝ) (z : MarkBudget ℝ) (n : ℕ) :
     MeasurableSet {ω | extremeRun dep la c kn ω r d z n} := by
   simp only [extremeRun,Set.ofPred_exists,Set.ofPred_and]
   exact .iUnion fun j => (MeasurableSet.const _).inter
@@ -113,7 +114,7 @@ private theorem span_ge {d : ℝ} (hd : 0 ≤ d) : (tp).tick ≤ attemptSpan tp 
   exact le_add_of_nonneg_right (by positivity)
 
 omit [DecidableEq H] pop support in
-private theorem noise_eq (d z : ℝ) :
+private theorem noise_eq (d : ℝ) (z : MarkBudget ℝ) :
     noiseRisk cfg tp r d z = min 1 ((starts cfg tp r d : ℝ) *
       (trialRisk (packetSlots tp d) z)^(attempts tp d)) := by
   unfold noiseRisk
@@ -122,7 +123,7 @@ private theorem noise_eq (d z : ℝ) :
   rfl
 
 include hk in
-theorem extremeRun_bound [Fintype H] {d z : ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z) (n : ℕ) :
+theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) (n : ℕ) :
     μ {ω | extremeRun dep la c kn ω r d z n} ≤ ENNReal.ofReal (noiseRisk cfg tp r d z) := by
   let J := starts cfg tp r d
   let F (j : ℕ) := {ω | streak dep la c kn ω r n
@@ -147,11 +148,11 @@ end Grid
 section Rate
 variable (kn)
 
-def extremeCharge (d z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+def extremeCharge (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if extremeRun dep la c kn ω r d z n then 1 else 0
 
 include hk in
-theorem extremeCharge_rate [Fintype H] {d z : ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z) :
+theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) :
     Charge dep (extremeCharge dep la c kn r d z) (noiseRate cfg tp r d z) := by
   have ht : 0 ≤ noiseRisk cfg tp r d z := by
     rw [noise_eq]
@@ -185,7 +186,7 @@ variable (kn)
 /-- A real ping fails despite bounded draws. If it arrives within
 budget, its reply also has bounded draws and fails to make the
 remaining deadline. There is no assumption on unrelated traffic. -/
-def boundedFailure (δ x z : ℝ) : Prop :=
+def boundedFailure (δ x : ℝ) (z : MarkBudget ℝ) : Prop :=
   ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
     sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
     ¬extreme dep.sender (dep.host r) q z p ∧
@@ -195,7 +196,7 @@ def boundedFailure (δ x z : ℝ) : Prop :=
         ¬extreme (dep.host r) dep.sender v z p ∧
         ∀ u, (W).network.deliver (dep.host r) dep.sender b v = some u → δ < (a-t) + (u-b)
 
-private theorem bounded_of_quiet {d x z : ℝ} {n : ℕ}
+private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hq : ¬noisy dep la c kn p r n x (attemptSpan tp d) z)
     (hf : failed dep la c kn p r d (rs ((W).source.capture n) + x)) :
     boundedFailure dep la c kn p r d (rs ((W).source.capture n) + x) z := by
@@ -222,7 +223,7 @@ private theorem bounded_of_quiet {d x z : ℝ} {n : ℕ}
     linarith only [hu,hl]
 
 include hk in
-theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n : ℕ}
+theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hf : Fits tp d) (ho : outage dep la c kn p r d n)
     (hn : ¬extremeRun dep la c kn p r d z n) :
     ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
@@ -256,11 +257,11 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n 
     simpa only [add_assoc] using hx'
 
 /-- The unpriced event still requires the whole outage at this deadline. -/
-def filteredFailure (d z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+def filteredFailure (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if extremeRun dep la c kn ω r d z n then 0 else remainingFailure dep la c kn r d ω n
 
 include hk in
-theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n : ℕ}
+theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hf : Fits tp d) (hp : filteredFailure dep la c kn r d z p n ≠ 0) :
     baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ d ∧
     ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
@@ -327,13 +328,13 @@ private theorem band_rate (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d
 
 variable (kn)
 
-private def admissionPaid (d cut z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+private def admissionPaid (d cut : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r = dep.sender then 0
   else baseTail dep r d ω 0 - baseTail dep r cut ω 0 + extremeCharge dep la c kn r d z ω n
 
 include hk in
-private theorem admissionPaid_rate [Fintype H] {d z : ℝ} (hd : 0 < d) (cut : ℝ)
-    (hz : 0 ≤ z) (pairs : ℕ) :
+private theorem admissionPaid_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 < d) (cut : ℝ)
+    (hz : 0 ≤ z.limit) (pairs : ℕ) :
     Charge dep (admissionPaid dep la c kn r d cut z)
       (admissionShare cfg tp r Real.pi d cut z pairs) := by
   unfold admissionPaid
@@ -346,12 +347,12 @@ private theorem admissionPaid_rate [Fintype H] {d z : ℝ} (hd : 0 < d) (cut : �
 
 /-- Outage with a bounded failed attempt and base propagation inside
 both the probe deadline and the wire cutoff. -/
-def admissionResidual (d cut z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+def admissionResidual (d cut : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ cut then
     filteredFailure dep la c kn r d z ω n else 0
 
 include hk in
-theorem admissionResidual_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp d)
+theorem admissionResidual_witness {d cut : ℝ} {z : MarkBudget ℝ} {n : ℕ} (hf : Fits tp d)
     (hp : admissionResidual dep la c kn r d cut z p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
     ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
@@ -364,7 +365,112 @@ theorem admissionResidual_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp d)
     exact ⟨h.1,le_min hd h.2,hw⟩
   exact (hp rfl).elim
 
-private theorem admission_split (d cut z : ℝ) (ω : U) (n : ℕ) :
+/-- An outstanding probe leg needs a real outage, storm loss, ordinary
+drop above the uniform cutoff, or a delivery after its budget. The
+last case includes delays from retries that ultimately succeeded. -/
+def serviceObstacle (i j : H) (t : Time) (q : ℕ) (z δ : ℝ) : Prop :=
+  let x := lossInputsAt dep p i j t
+  x.outage = true ∨ x.storm = true ∨
+    (Real.exp (-z) ≤ p.2 (.pktDropU i j q) ∧ p.2 (.pktDropU i j q) < x.drop) ∨
+    ∃ a, (W).network.deliver i j t q = some a ∧ δ < a-t
+
+/-- The cap applies even in a storm. No independence between the two
+directions or the time of transmission and the link state is needed. -/
+theorem exhaustion_le_macCut (i j : H) (t : Time) (z : ℝ) :
+    (lossInputsAt dep p i j t).mac ≤ macCut (.retry z) := by
+  have hc : pop.failureCap ∈ Set.Ioo (0 : ℝ) 1 :=
+    support.fractions _ (by simp [WorldPrior.fractions])
+  have bound (v : ℝ) : (pop.failureCap * sigmoid v) ^ (pop.retryLimit + 1) ≤
+      pop.failureCap ^ (pop.retryLimit + 1) :=
+    pow_le_pow_left₀ (mul_nonneg hc.1.le (sigmoid_pos v).le)
+      (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one v).le) _
+  change _ ≤ max (Real.exp (-z)) (min 1 (macExhaustionK pop.failureCap))
+  rw [macExhaustionK_eq]
+  exact (bound _).trans (le_max_of_le_right (le_min (pow_le_one₀ hc.1.le hc.2.le) le_rfl))
+
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel in
+private theorem obstacle_of_late {i j : H} {t : Time} {q : ℕ} {z δ : ℝ}
+    (he : ¬extreme i j q (.retry z) p)
+    (hl : ∀ a, (W).network.deliver i j t q = some a → δ < a-t) :
+    serviceObstacle dep p i j t q z δ := by
+  let x := lossInputsAt dep p i j t
+  have hm : ¬p.2 (.pktMacU i j q) < x.mac :=
+    fun h => he (.inl (h.trans_le (exhaustion_le_macCut dep p i j t z)))
+  have hd : Real.exp (-z) ≤ p.2 (.pktDropU i j q) :=
+    le_of_not_gt fun h => he (.inr (.inl h))
+  by_cases ho : x.outage = true
+  · exact .inl ho
+  by_cases hs : x.storm = true
+  · exact .inr (.inl hs)
+  by_cases hp : p.2 (.pktDropU i j q) < x.drop
+  · exact .inr (.inr (.inl ⟨hd,hp⟩))
+  have hn : lossAtSend dep p i j t q = none := by
+    change packetLoss x.outage x.storm (decide (p.2 (.pktMacU i j q) < x.mac))
+      (decide (p.2 (.pktDropU i j q) < x.drop)) = none
+    simp only [packetLoss,ho,hs,decide_eq_false hm,decide_eq_false hp,ite_false,Bool.false_eq_true]
+  have ha : (W).network.deliver i j t q =
+      some (PathSample.observed (extractHyper p.1) (extractDyn p.2) dep i j t q) := by
+    change PathSample.delivery _ _ _ _ _ _ _ = _
+    exact ite_eq_right ((lossAtSend_none dep p i j t q).mp hn)
+  exact .inr (.inr (.inr ⟨_,ha,hl _ ha⟩))
+
+include hk in
+/-- Support of the actual residual in both Transit comparisons. A timely
+ping leaves exactly the unused part of d for its reply. The peer timer
+wait has already been included in the length of the attempt. -/
+theorem admissionResidual_retry_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp d)
+    (hp : admissionResidual dep la c kn r d cut (.retry z) p n ≠ 0) :
+    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
+    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
+      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
+      ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
+        sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
+        ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
+        (serviceObstacle dep p dep.sender (dep.host r) t q z d ∨
+          ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
+          ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+            sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
+            ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
+            serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t))) := by
+  obtain ⟨hr,hc,x,hl,hu,k,t,q,ht,ht',hs,he,reply⟩ :=
+    admissionResidual_witness dep la c kn hk p r hf hp
+  refine ⟨hr,hc,x,hl,hu,k,t,q,ht,ht',hs,he,?_⟩
+  by_cases timely : ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d
+  · obtain ⟨a,ha,hd⟩ := timely
+    obtain ⟨j,b,v,hj,hb,hb',hpong,hv,late⟩ := reply a ha hd
+    refine .inr ⟨a,ha,hd,j,b,v,hj,hb,hb',hpong,hv,obstacle_of_late dep p hv ?_⟩
+    exact fun u h => sub_lt_iff_lt_add'.mpr (late u h)
+  exact .inl (obstacle_of_late dep p he fun a ha => lt_of_not_ge fun h => timely ⟨a,ha,h⟩)
+
+/-- Paying for retry exhaustion can only reduce the unknown part of
+the long-run charge at the same deadlines and delay thresholds. It can
+increase the explicit private-draw price. -/
+theorem residualRate_retry_le (δ cut z : Fin R → ℝ) :
+    frameRate dep (fun j => admissionResidual dep la c kn j (δ j) (cut j) (.retry (z j))) ≤
+    frameRate dep (fun j => admissionResidual dep la c kn j (δ j) (cut j) (.ordinary (z j))) := by
+  refine frameRate_mono dep fun j ω n => ?_
+  unfold admissionResidual filteredFailure
+  split
+  · by_cases h : extremeRun dep la c kn ω j (δ j) (.ordinary (z j)) n
+    · have hm : macCut (.ordinary (z j)) ≤ macCut (.retry (z j)) := by
+        change max (Real.exp (-(z j))) (min 1 0) ≤ max (Real.exp (-(z j))) _
+        exact max_le (le_max_left ..)
+          ((min_le_right ..).trans ((Real.exp_pos _).le.trans (le_max_left ..)))
+      have liftHit (i k : H) (test : AlgMsg H R ℝ → Bool) (x y : ℝ) :
+          hit dep la c kn ω i k test n x y (.ordinary (z j)) →
+          hit dep la c kn ω i k test n x y (.retry (z j)) := by
+        rintro ⟨l,t,q,hl,hu,hs,he⟩
+        exact ⟨l,t,q,hl,hu,hs,he.imp_left (fun hq => hq.trans_le hm)⟩
+      obtain ⟨l,hl,hs⟩ := h
+      have hr : extremeRun dep la c kn ω j (δ j) (.retry (z j)) n :=
+        ⟨l,hl,fun m h' => (hs m h').imp (liftHit _ _ _ _ _) (liftHit _ _ _ _ _)⟩
+      rw [ite_eq_left hr]
+      exact zero_le
+    rw [ite_eq_right h]
+    split <;> first | exact le_rfl | exact zero_le
+  exact le_rfl
+
+private theorem admission_split (d cut : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) :
     (if covered dep r cut ω then 0 else admissionOutage dep la c kn r d ω n) ≤
       admissionPaid dep la c kn r d cut z ω n + admissionResidual dep la c kn r d cut z ω n := by
   split
@@ -386,7 +492,7 @@ private theorem admission_split (d cut z : ℝ) (ω : U) (n : ℕ) :
       exact le_add_left le_rfl
     exact zero_le
 
-variable (δ cut z : Fin R → ℝ)
+variable (δ cut : Fin R → ℝ) (z : Fin R → MarkBudget ℝ)
 
 /-- Explicit propagation band and private-draw allowance plus one
 joint residual. All three refer to the sender's actual schedule. -/
@@ -396,7 +502,7 @@ def attemptShare (pairs : ℕ) :=
 
 include hk in
 theorem admissionOutage_le [Fintype H] (hR : 0 < R) (hd : ∀ j, 0 < δ j)
-    (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) :
+    (hz : ∀ j, 0 ≤ (z j).limit) (pairs : ℕ) :
     frameRate dep (fun j ω n => if covered dep j (cut j) ω then 0 else
       admissionOutage dep la c kn j (δ j) ω n) ≤ attemptShare dep la c kn δ cut z pairs := by
   have hb := Charge.mean hR fun j => admissionPaid_rate dep la c kn hk j (hd j) (cut j) (hz j) pairs
@@ -419,7 +525,7 @@ def Thresholds (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ) : Prop :=
 variable (kn) (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ)
 
 def filteredPaid (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => filteredFailure dep la c kn r d (z r d) ω n) (ds r)
+  paid cfg tp r (fun d => filteredFailure dep la c kn r d (.ordinary (z r d)) ω n) (ds r)
 
 /-- Only the joint event with an actual bounded-draw failure remains.
 An empty deadline list leaves the original fallback cost unchanged. -/
@@ -455,7 +561,7 @@ theorem overlapRate_le_receiver : overlapRate dep la c kn ds z ≤
     (totalRate_mono dep (jointExcess_le dep la c kn))
 
 private def noisePaid (cut : ℝ → ℝ) (xs : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => extremeCharge dep la c kn r d (cut d) ω n) xs
+  paid cfg tp r (fun d => extremeCharge dep la c kn r d (.ordinary (cut d)) ω n) xs
 
 include hk in
 private theorem noise_paid_rate [Fintype H] (cut : ℝ → ℝ) (xs : List ℝ)
@@ -466,7 +572,8 @@ private theorem noise_paid_rate [Fintype H] (cut : ℝ → ℝ) (xs : List ℝ)
     change Charge dep (fun _ _ => 0) (0 : ℝ)
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
   | cons d xs ih =>
-    have ht := extremeCharge_rate dep la c kn hk r (hf d List.mem_cons_self).1.le
+    have ht := extremeCharge_rate dep la c kn hk r (z := .ordinary (cut d))
+      (hf d List.mem_cons_self).1.le
       (hz d List.mem_cons_self)
     have ha := ih (fun a h => hf a (List.mem_cons_of_mem _ h))
       (fun a h => hz a (List.mem_cons_of_mem _ h))
@@ -482,12 +589,12 @@ private theorem paid_split (ω : U) (n : ℕ) :
   induction ds r with
   | nil => simp only [paid,zero_add,le_refl,and_self]
   | cons d xs ih =>
-    have h : filteredFailure dep la c kn r d (z r d) ω n ≤
+    have h : filteredFailure dep la c kn r d (.ordinary (z r d)) ω n ≤
         remainingFailure dep la c kn r d ω n ∧
         remainingFailure dep la c kn r d ω n ≤
-        extremeCharge dep la c kn r d (z r d) ω n + filteredFailure dep la c kn r d (z r d) ω n := by
+        extremeCharge dep la c kn r d (.ordinary (z r d)) ω n + filteredFailure dep la c kn r d (.ordinary (z r d)) ω n := by
       unfold filteredFailure extremeCharge
-      by_cases hh : extremeRun dep la c kn ω r d (z r d) n
+      by_cases hh : extremeRun dep la c kn ω r d (.ordinary (z r d)) n
       · rw [ite_eq_left hh,ite_eq_left hh,add_zero]
         refine ⟨zero_le,?_⟩
         unfold remainingFailure
