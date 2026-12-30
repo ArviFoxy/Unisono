@@ -6,12 +6,15 @@ import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 /-!
 # Service guaranteed by receiver inputs
 
-Enclose the positions reachable through the previous guards. When the
-next guard admits every candidate for the first attempt, the receiver
-must play now. Otherwise, if an interval has been completely silent,
-its incoming last position is unchanged. A request that can restart
-from that enclosure certifies one play somewhere in the interval.
-Count disjoint intervals before checking the physical deadlines.
+Enclose the positions reachable through previous guards. A slot earns
+credit if the guard admits every first attempt or if each possible
+receiver state can issue a command on one of the two attempts. Track
+the remaining jump allowance to check the second attempt.
+
+A separate scan counts disjoint intervals. If all earlier requests
+in an interval were silent, the incoming position is unchanged.
+A request that can restart from that enclosure certifies one play
+somewhere in the interval. Use the larger count before deadlines.
 -/
 
 @[expose] public noncomputable section
@@ -82,6 +85,23 @@ private theorem guarded {lo hi : ℝ}
   rw [hz] at hc
   exact lt_of_le_of_lt h₂ (of_decide_eq_true hc)
 
+/-- Either the first position or the retry fits if the guard includes
+the region reachable with the remaining jump allowance. -/
+private theorem retry_ok {l r a z room : ℝ}
+    (h : o.containsRange (a,z)) (ht : a ≤ o.target) (hr : a ≤ r + room)
+    (ht' : o.target ≤ z) (hl : l ≤ z) (lag : ℕ) :
+    Position.permits o (max l (min r o.target)) ∨
+      Position.permits o (resumeFallback lag l r o.target room) := by
+  obtain ⟨ha,hg⟩ := guarded h
+  rcases le_or_gt a r with hm|hm
+  · exact .inl (hg _ ((le_min hm ht).trans (le_max_right ..))
+      (max_le hl ((min_le_right ..).trans ht')))
+  have hs : AlgScalar.lt r o.target = true := decide_eq_true (hm.trans_le ht)
+  right
+  simp only [resumeFallback, hs, ↓reduceIte]
+  exact hg _ ((le_min ht hr).trans ((le_max_right ..).trans (le_max_right ..)))
+    (max_le hl (max_le (ha.trans (ht.trans ht')) ((min_le_left ..).trans ht')))
+
 /-- When the ordinary ceiling is too low, the second candidate can
 advance by the refill earned since the last play. This also covers a
 zero starting balance and a clipped or negative refill parameter. -/
@@ -92,30 +112,18 @@ private theorem restart {i : ℕ} {x l h : ℝ} (w : ℝ × ℝ)
     (playSampleStep u ctrl (Position.permits o) o.target (some (i,x,w)) k).2.isSome := by
   let lower := min o.target (l+v*k)
   let upper := max o.target (h+(1+u))
-  let fast := x+((k-i : ℕ) : ℝ)*(1+u)
   let low := x+(1+u)
   have hl₁ : lower ≤ o.target := min_le_left ..
   have ht : o.target ≤ upper := le_max_left ..
   have hm : low ≤ upper := (add_le_add hh le_rfl).trans (le_max_right ..)
-  obtain ⟨hz,hg⟩ := guarded (o := o) (lo := lower) (hi := upper) hc
   apply (playSampleStep_resume_iff _ _ _ _ _ _ _ _ hi.ne').mpr
-  rcases le_or_gt lower fast with h₁|h₁
-  · exact Or.inl (hg _ ((le_min h₁ hl₁).trans (le_max_right ..))
-      (max_le hm ((min_le_right ..).trans ht)))
-  · right
-    have hs : AlgScalar.lt fast o.target = true := decide_eq_true (h₁.trans_le hl₁)
-    have hj : lower ≤ fast + jumpRoom ctrl w.2 (k-i) := by
-      change lower ≤ x+((k-i : ℕ) : ℝ)*(1+u) +
-        (max 0 w.2 + max 0 ctrl.jumpRefill * ((k-i : ℕ) : ℝ))
-      rw [Nat.cast_sub (by omega : i ≤ k)]
-      refine le_trans (min_le_right ..) ?_
-      rw [hv] at hl ⊢
-      linarith only [hl,le_max_left (0 : ℝ) w.2]
-    change Position.permits o (max low (max 0 (if AlgScalar.lt fast o.target then
-      min o.target (fast+jumpRoom ctrl w.2 (k-i)) else o.target - ctrl.lagFrames))) = true
-    rw [ite_eq_left hs]
-    exact hg _ ((le_min hl₁ hj).trans ((le_max_right ..).trans (le_max_right ..)))
-      (max_le hm (max_le (hz.trans (hl₁.trans ht)) ((min_le_left ..).trans ht)))
+  refine retry_ok (o := o) (a := lower) (z := upper) hc hl₁ ?_ ht hm ctrl.lagFrames
+  change lower ≤ x+((k-i : ℕ) : ℝ)*(1+u) +
+    (max 0 w.2 + max 0 ctrl.jumpRefill * ((k-i : ℕ) : ℝ))
+  rw [Nat.cast_sub (by omega : i ≤ k)]
+  refine le_trans (min_le_right ..) ?_
+  rw [hv] at hl ⊢
+  linarith only [hl,le_max_left (0 : ℝ) w.2]
 
 private theorem forced {n : ℕ} {a : Option (ℝ × ℝ)} {mem : Option (PlayMemory ℝ)}
     (h : fits v n a mem) (hn : n < k) (hv : v = 1+u + max 0 ctrl.jumpRefill)
@@ -726,33 +734,402 @@ private theorem next {mem : Option (PlayMemory ℝ)} (hu : 0 ≤ u)
       exact consecutive s hu hg h
     · exact resume s hg h' h
 
-/-- Compute only from the offered guards and targets at earlier requests. -/
-def envelope (u g : ℝ) (offers : ℕ → ServiceOffer ℝ) : ℕ → PaceEnvelope ℝ
-  | 0 => {}
-  | k+1 => (envelope u g offers k).advance u g (offers k)
+namespace Retry
 
-/-- The current guard covers every possible first candidate for this
-regulator. This concerns a command, before checking the device deadline. -/
-theorem forced (hu : 0 ≤ u) (offers : ℕ → ServiceOffer ℝ) (pos : ℕ → Option ℝ)
-    (mem : ℕ → Option (PlayMemory ℝ)) (hz : mem 0 = none)
+variable {b : RestartReach ℝ} {s : ℝ}
+local notation "d" => PaceEnvelope.radius u ctrl.gain
+local notation "cap" => max 0 ctrl.jumpCap
+local notation "adj" => b.adjacentOK u d o
+local notation "gap" => b.gapOK u d ctrl o
+local notation "fast" => (1+u)
+local notation "top" => b.high u d o.target
+local notation "low" => b.priorLow u d o.target
+local notation "bound" => b.nextFunded u d ctrl o (o.bands.foldl (ServiceBand.includePast s0 0) none)
+local notation "box" => b.pace.predict u d o.target
+
+private def above (lo : Option ℝ) (y : ℝ) : Prop :=
+  ∃ l, lo = some l ∧ l ≤ y
+
+private theorem lower_left {a b : Option ℝ} {t : ℝ} (ha : above a t) :
+    above (RestartReach.lower a b) t := by
+  obtain ⟨l,rfl,hl⟩ := ha
+  cases b with
+  | none => exact ⟨_,rfl,hl⟩
+  | some z => exact ⟨_,rfl,(min_le_left ..).trans hl⟩
+
+private theorem lower_right {a b : Option ℝ} {t : ℝ} (hb : above b t) :
+    above (RestartReach.lower a b) t := by
+  obtain ⟨l,rfl,hl⟩ := hb
+  cases a with
+  | none => exact ⟨_,rfl,hl⟩
+  | some z => exact ⟨_,rfl,(min_le_right ..).trans hl⟩
+
+/-- The split concerns the age of the *command*, including when a
+late device erases it. Refill through k-1 is available on either branch. -/
+private def valid (b : RestartReach ℝ) (u : ℝ) (ctrl : Playout ℝ) (k : ℕ)
+    (mem : Option (PlayMemory ℝ)) : Prop :=
+  ∀ i x v s, mem = some (i,x,v,s) →
+    b.funded ≤ x + max 0 s + ((k : ℝ)-i-1)*max 0 ctrl.jumpRefill ∧
+    if k = i+1 then above b.adjacent (x+q ctrl.gain*v)
+    else above b.older (x+q ctrl.gain*v + ((k : ℝ)-i-1)*(1+u))
+
+private theorem paceBounds (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hv : v ∈ Set.Icc (-u) u) :
+    q ctrl.gain*v ∈ Set.Icc (-d) d := by
+  rw [radius_eq hg,← mul_neg]
+  exact ⟨mul_le_mul_of_nonneg_left hv.1 (q_nonneg hg),
+    mul_le_mul_of_nonneg_left hv.2 (q_nonneg hg)⟩
+
+private theorem prior_le :
+    (low) ≤ b.adjacentLow u d o.target := by
+  unfold RestartReach.priorLow
+  cases b.older with
+  | none => exact le_rfl
+  | some l => exact min_le_left ..
+
+private theorem low_le :
+    (low) ≤ o.target - 3*d := by
+  refine prior_le.trans ?_
+  have e : sSub o.target (sAdd d (sAdd d d)) = o.target - 3*d := by
+    change o.target - (d + (d + d)) = _
+    ring
+  unfold RestartReach.adjacentLow
+  rw [e]
+  cases b.adjacent with
+  | none => exact le_rfl
+  | some l => exact min_le_left ..
+
+private theorem available (h : valid b u ctrl k (some (i,x,v,s))) (hi : i < k) :
+    b.funds ctrl ≤ x + jumpRoom ctrl s (k-i) := by
+  change b.funded + max 0 ctrl.jumpRefill ≤
+    x + (max 0 s + max 0 ctrl.jumpRefill*((k-i : ℕ) : ℝ))
+  rw [Nat.cast_sub hi.le]
+  linarith only [(h i x v s rfl).1]
+
+private theorem possible (h : valid b u ctrl k (some (i,x,v,s))) :
+    ¬ (b.adjacent.isNone && b.older.isNone) := by
+  have h' := (h i x v s rfl).2
+  split at h'
+  · obtain ⟨l,he,_⟩ := h'
+    rw [he]
+    exact Bool.false_ne_true
+  · obtain ⟨l,he,_⟩ := h'
+    simp only [he,Option.isNone_some,Bool.and_false,Bool.false_eq_true,not_false_eq_true]
+
+private theorem carried (h : valid b u ctrl k (some (i,x,v,s))) :
+    (bound) ≤ b.funds ctrl + (if adj && gap then 1-u else 0) := by
+  dsimp only [RestartReach.nextFunded]
+  cases o.bands.foldl (ServiceBand.includePast s0 0) none with
+  | none => exact le_rfl
+  | some p =>
+    rcases p with ⟨l,r⟩
+    dsimp only
+    rw [ite_eq_right (possible h)]
+    exact min_le_right ..
+
+/-- Moving past the ordinary ceiling spends at most the excess.
+The sum of the position and the untruncated balance advances by at
+least the smaller of the actual and ordinary steps. -/
+private theorem paid {y : ℝ} (hu : u < 1) (h : valid b u ctrl k (some (i,x,v,s)))
+    (hi : i < k) (hy : x+(1-u) ≤ y) (hc : x+(1-u) ≤ x+((k-i : ℕ) : ℝ)*fast)
+    (hcap : (bound) ≤ y + cap) :
+    (bound) ≤ y + jumpBalance ctrl u x s (k-i) y := by
+  have hs : (if adj && gap then (1:ℝ)-u else 0) ≤ 1-u := by
+    split
+    · exact le_rfl
+    · exact sub_nonneg.mpr hu.le
+  have hr := (carried (o := o) h).trans (add_le_add (available h hi) hs)
+  let spent := max 0 (y-(x+((k-i : ℕ) : ℝ)*fast))
+  have he : spent ≤ y - (x+(1-u)) := max_le (sub_nonneg.mpr hy) (sub_le_sub_left hc _)
+  let r := jumpRoom ctrl s (k-i)
+  change bound ≤ y + min cap (max 0 (r-spent))
+  rcases le_total cap (max 0 (r-spent)) with hc'|hc'
+  · rw [min_eq_left hc']
+    exact hcap
+  rw [min_eq_right hc']
+  refine le_trans ?_ (add_le_add le_rfl (le_max_right ..))
+  unfold r
+  linarith only [hr,he]
+
+private def check (b : RestartReach ℝ) (u : ℝ) (ctrl : Playout ℝ) (o : ServiceOffer ℝ) (k : ℕ)
+    (result : Option (PlayMemory ℝ) × Option ℝ) : Prop :=
+  valid (b.advance u ctrl o) u ctrl (k+1) result.1 ∧ (b.forces u ctrl o → result.2.isSome)
+
+private theorem issue {y w balance : ℝ} (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
+    (hb : (bound) ≤ y + cap → (bound) ≤ y + balance)
+    (hl : good → (low) ≤ y + q ctrl.gain*w) :
+    check b u ctrl o k (some (k,y,w,balance),some y) := by
+  refine ⟨?_,fun _ => rfl⟩
+  rintro j z v s he
+  change some (k,y,w,balance) = some (j,z,v,s) at he
+  cases he
+  obtain ⟨band,hm,hx⟩ := (Position.permits_iff ..).mp hp
+  obtain ⟨l,r,he,hle,_⟩ := remember (v := 0) (k := 0) hm hx none
+  rw [zero_mul,sub_zero] at hle
+  constructor
+  · rw [Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero]
+    refine le_trans (hb ?_) (add_le_add le_rfl (le_max_right ..))
+    dsimp only [RestartReach.nextFunded]
+    rw [show (s0 : ℝ) = 0 from rfl,he]
+    dsimp only
+    have hh : l + cap ≤ y + cap := add_le_add hle le_rfl
+    split
+    · exact hh
+    · exact (min_le_left ..).trans hh
+  rw [ite_eq_left rfl]
+  have hu : sSub l d ≤ y + q ctrl.gain*w := by
+    change l-d ≤ _
+    rw [sub_eq_add_neg]
+    exact add_le_add hle (paceBounds hg hw).1
+  unfold RestartReach.advance
+  rw [show (s0 : ℝ) = 0 from rfl,he]
+  refine ⟨_,rfl,?_⟩
+  change (if good then sMax (sSub l d) (low) else sSub l d) ≤ _
+  split
+  next h => exact max_le hu (hl h)
+  · exact hu
+
+private theorem hold (h : valid b u ctrl k (some (i,x,v,s))) (hi : i < k)
+    (hn : if k = i+1 then ¬ adj else ¬ gap) :
+    check b u ctrl o k (some (i,x,v,s),none) := by
+  constructor
+  · rintro j y w a hq
+    change some (i,x,v,s) = some (j,y,w,a) at hq
+    cases hq
+    obtain ⟨_,he⟩ := h i x v s rfl
+    constructor
+    · have hno : ¬ (adj && gap) := by
+        intro ht
+        obtain ⟨ha,hg⟩ := Bool.and_eq_true_iff.mp ht
+        split at hn
+        · exact hn ha
+        · exact hn hg
+      have hr := carried (o := o) h
+      rw [ite_eq_right hno,add_zero] at hr
+      change bound ≤ x + max 0 s + _ * max 0 ctrl.jumpRefill
+      rw [Nat.cast_add,Nat.cast_one,add_sub_right_comm,add_sub_cancel_right,
+        ← Nat.cast_sub hi.le,mul_comm,add_assoc]
+      exact hr.trans (available h hi)
+    rw [ite_eq_right (by omega : ¬ k+1 = i+1)]
+    by_cases hki : k = i+1
+    · rw [ite_eq_left hki] at he hn
+      obtain ⟨l,hl,hle⟩ := he
+      refine lower_left ?_
+      change above (if adj then none else b.adjacent.map fun l => sAdd l (sAdd s1 u)) _
+      rw [ite_eq_right hn,hl]
+      refine ⟨_,rfl,?_⟩
+      rw [hki,Nat.cast_add,Nat.cast_add,Nat.cast_one]
+      change l+fast ≤ _
+      linarith only [hle]
+    · rw [ite_eq_right hki] at he hn
+      obtain ⟨l,hl,hle⟩ := he
+      refine lower_right ?_
+      change above (if gap then none else b.older.map fun l => sAdd l (sAdd s1 u)) _
+      rw [ite_eq_right hn,hl]
+      refine ⟨_,rfl,?_⟩
+      rw [Nat.cast_add,Nat.cast_one]
+      change l+fast ≤ _
+      linarith only [hle]
+  · intro hf
+    obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp hf
+    have h₃ := (Bool.and_eq_true_iff.mp h₁).2
+    split at hn
+    · exact (hn h₃).elim
+    · exact (hn h₂).elim
+
+private theorem immediate (hu : 0 ≤ u) (hu' : u < 1) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hp : located u ctrl.gain b.pace (i+1) i x v)
+    (h : valid b u ctrl (i+1) (some (i,x,v,s))) :
+    check b u ctrl o (i+1)
+      (playSampleStep u ctrl (Position.permits o) o.target (some (i,x,v,s)) (i+1)) := by
+  let w := regulatedPace u ctrl.gain v (sSub o.target (sAdd x s1))
+  let y := x+1+w
+  have hw : w ∈ Set.Icc (-u) u :=
+    ⟨le_max_left ..,max_le (neg_le_self hu) (min_le_left ..)⟩
+  obtain ⟨_,he⟩ := h i x v s rfl
+  rw [ite_eq_left rfl] at he
+  obtain ⟨l,hl,hle⟩ := he
+  have ha : b.adjacentLow u d o.target ≤ y+q ctrl.gain*w := by
+    unfold RestartReach.adjacentLow
+    rw [hl]
+    have heq : sSub o.target (sAdd d (sAdd d d)) = o.target - 3*(q ctrl.gain*u) := by
+      rw [radius_eq hg]
+      change o.target - (q ctrl.gain*u+(q ctrl.gain*u+q ctrl.gain*u)) = _
+      ring
+    rw [heq]
+    exact (min_le_min le_rfl (add_le_add hle le_rfl)).trans
+      (regulated x o.target hg hp.2.1).1
+  simp only [playSampleStep,beq_self_eq_true,↓reduceIte]
+  split
+  next hh =>
+    have heq : sSub (sAdd (sAdd x s1) w) (sAdd x s1) = w := add_sub_cancel_left ..
+    rw [heq]
+    refine issue hg hw hh (paid hu' h (Nat.lt_succ_self _) ?_ ?_) (fun _ => prior_le.trans ha)
+    · change x+(1-u) ≤ x+1+w
+      linarith only [hw.1]
+    · rw [Nat.add_sub_cancel_left,Nat.cast_one,one_mul]
+      linarith only [hu]
+  next hh =>
+    refine hold h (Nat.lt_succ_self _) ?_
+    rw [ite_eq_left rfl]
+    intro hm
+    unfold RestartReach.adjacentOK at hm
+    rw [hl,Option.isNone_some,Bool.false_or] at hm
+    have hc := paceBounds hg hw
+    have hy : y+q ctrl.gain*w ≤ (box).2 := (adjacent_box (o := o) hg hp).2
+    exact hh ((guarded hm).2 y
+      (by change b.adjacentLow u d o.target - d ≤ y; linarith only [ha,hc.2])
+      (by change y ≤ (box).2 + d; linarith only [hy,hc.1]))
+
+private theorem after_gap (hu : 0 ≤ u) (hu' : u < 1) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hi : i+1 < k) (hp : located u ctrl.gain b.pace k i x v)
+    (h : valid b u ctrl k (some (i,x,v,s))) :
+    check b u ctrl o k
+      (playSampleStep u ctrl (Position.permits o) o.target (some (i,x,v,s)) k) := by
+  let ceiling := x+((k-i : ℕ) : ℝ)*fast
+  let lo := x+fast
+  have hj := hp.1
+  have hv := hp.2.1
+  obtain ⟨_,he⟩ := h i x v s rfl
+  rw [ite_eq_right hi.ne'] at he
+  obtain ⟨l,hl,hle⟩ := he
+  have hceil : l+fast ≤ ceiling+q ctrl.gain*v := by
+    unfold ceiling
+    rw [Nat.cast_sub hj.le]
+    linarith only [hle]
+  have hw := paceBounds hg hv
+  have hb : l+fast-d ≤ ceiling := by linarith only [hw.2,hceil]
+  have hleft : low-q ctrl.gain*v ≤ ceiling := by
+    refine sub_le_iff_le_add.mpr (le_trans ?_ hceil)
+    unfold RestartReach.priorLow
+    rw [hl]
+    exact min_le_right ..
+  have ht : low-q ctrl.gain*v ≤ o.target := by
+    have hh : low ≤ o.target - 3*d := low_le
+    linarith only [hh,hw.1,hw.2]
+  obtain ⟨⟨_,hr⟩,_,hm⟩ := gap_edges (o := o) hg hp hi
+  have hfast : 0 ≤ fast := add_nonneg zero_le_one hu
+  have hmin : lo ≤ ceiling := add_le_add le_rfl (le_mul_of_one_le_left hfast
+    (by exact_mod_cast (show 1 ≤ k-i by omega)))
+  have hslow : x+(1-u) ≤ lo := by unfold lo; linarith only [hu]
+  have hroom : 0 ≤ jumpRoom ctrl s (k-i) :=
+    add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (Nat.cast_nonneg _))
+  simp only [playSampleStep,beq_false_of_ne hi.ne',Bool.false_eq_true,↓reduceIte]
+  split
+  next hh =>
+    refine issue hg hv hh
+      (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) (fun _ => ?_)
+    exact sub_le_iff_le_add.mp ((le_min hleft ht).trans (le_max_right ..))
+  next hf =>
+    split
+    next hh =>
+      refine issue hg hv hh
+        (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) fun hok => ?_
+      exact sub_le_iff_le_add.mp
+        (retry_range ctrl.lagFrames hok ht hleft hr hm hroom hf).1
+    next hh =>
+      refine hold h hj ?_
+      rw [ite_eq_right hi.ne']
+      intro hok
+      unfold RestartReach.gapOK at hok
+      rw [hl] at hok
+      have hge : (box).2 - q ctrl.gain*v ≤ top := by
+        change _ ≤ (box).2 + d
+        linarith only [hw.1]
+      have ha : b.funds ctrl + (fast+fast) ≤ ceiling + jumpRoom ctrl s (k-i) := by
+        have hn : (2:ℝ) ≤ ((k-i : ℕ) : ℝ) := by exact_mod_cast (show 2 ≤ k-i by omega)
+        unfold ceiling
+        linarith only [available h hj,mul_le_mul_of_nonneg_right hn hfast]
+      have hrm := max_le (hb.trans (le_add_of_nonneg_right hroom)) ha
+      have hcov := retry_ok (o := o)
+        (a := min o.target (max (l+fast-d) (b.funds ctrl + (fast+fast))))
+        (z := top) hok (min_le_left ..) ((min_le_right ..).trans hrm)
+        (hr.trans hge) (hm.trans hge) ctrl.lagFrames
+      exact hh (hcov.resolve_left hf)
+
+
+private theorem first (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1) :
+    check b u ctrl o k (playSampleStep u ctrl (Position.permits o) o.target none k) := by
+  have noPlay (hn : ¬ good) : check b u ctrl o k (none,none) := by
+    refine ⟨fun _ _ _ _ he => by contradiction,fun hf => ?_⟩
+    obtain ⟨hf,_⟩ := Bool.and_eq_true_iff.mp hf
+    obtain ⟨hf,_⟩ := Bool.and_eq_true_iff.mp hf
+    exact (hn (Bool.and_eq_true_iff.mp hf).2).elim
+  simp only [playSampleStep]
+  split
+  next hn =>
+    have ht : o.target < 0 := of_decide_eq_true hn
+    exact noPlay fun he => ht.not_ge (guarded he).1
+  · split
+    next hp =>
+      have hv : (0 : ℝ) ∈ Set.Icc (-u) u := ⟨neg_nonpos.mpr hu,hu⟩
+      refine issue hg hv hp id fun _ => ?_
+      have hd : 0 ≤ d := by rw [radius_eq hg]; exact mul_nonneg (q_nonneg hg) hu
+      rw [show (s0 : ℝ) = 0 from rfl,mul_zero,add_zero]
+      exact low_le.trans (sub_le_self _ (by positivity))
+    next hp => exact noPlay fun he => hp ((guarded he).2 _ le_rfl le_rfl)
+
+private theorem nextStep {mem : Option (PlayMemory ℝ)} (hu : 0 ≤ u) (hu' : u < 1)
+    (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hp : fits u ctrl.gain b.pace k mem) (h : valid b u ctrl k mem) :
+    check b u ctrl o k (playSampleStep u ctrl (Position.permits o) o.target mem k) := by
+  rcases mem with _ | ⟨i,x,v,s⟩
+  · exact first hu hg
+  · have hl := hp i x v s rfl
+    rcases (Nat.succ_le_of_lt hl.1).eq_or_lt with he | hi
+    · subst k
+      exact immediate hu hu' hg hl h
+    · exact after_gap hu hu' hg hi hl h
+
+end Retry
+
+/-- Replay just the offers. The receiver's command positions and
+its actual saved balance are not inputs to this computation. -/
+def envelope (u : ℝ) (ctrl : Playout ℝ) (offers : ℕ → ServiceOffer ℝ) :
+    ℕ → RestartReach ℝ
+  | 0 => .empty
+  | k+1 => (envelope u ctrl offers k).advance u ctrl (offers k)
+
+/-- Either test suffices. The first covers every primary candidate.
+The second can also certify a retry using the available jump allowance.
+Both concern commands, before checking the device deadline. -/
+theorem forced (hu : 0 ≤ u) (hu' : u < 1) (offers : ℕ → ServiceOffer ℝ)
+    (pos : ℕ → Option ℝ) (mem : ℕ → Option (PlayMemory ℝ)) (hz : mem 0 = none)
     (run : ∀ i, playSampleStep u ctrl (Position.permits (offers i)) (offers i).target (mem i) i =
       (mem (i+1),pos i)) (n : ℕ)
-    (hf : (envelope u ctrl.gain offers n).forces u ctrl.gain (offers n)) :
+    (hf : (envelope u ctrl offers n).pace.forces u ctrl.gain (offers n) ||
+      (envelope u ctrl offers n).forces u ctrl (offers n)) :
     (pos n).isSome := by
-  obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hf).1
-  have hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := ⟨of_decide_eq_true h₁,of_decide_eq_true h₂⟩
-  have hs (k : ℕ) : fits u ctrl.gain (envelope u ctrl.gain offers k) k (mem k) := by
+  have hc := Bool.or_eq_true_iff.mp hf
+  have hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := by
+    have hh : (AlgScalar.lt (0 : ℝ) ctrl.gain && AlgScalar.le ctrl.gain 1) := by
+      rcases hc with ha|ha
+      · exact (Bool.and_eq_true_iff.mp ha).1
+      · obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
+        obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
+        exact (Bool.and_eq_true_iff.mp ha).1
+    obtain ⟨hl,hr⟩ := Bool.and_eq_true_iff.mp hh
+    exact ⟨of_decide_eq_true hl,of_decide_eq_true hr⟩
+  have hs (k : ℕ) : fits u ctrl.gain (envelope u ctrl offers k).pace k (mem k) ∧
+      Retry.valid (envelope u ctrl offers k) u ctrl k (mem k) := by
     induction k with
     | zero =>
       rw [hz]
-      exact fun _ _ _ _ he => by contradiction
+      exact ⟨fun _ _ _ _ he => by contradiction,fun _ _ _ _ he => by contradiction⟩
     | succ k ih =>
-      have h := next (o := offers k) hu hg ih
-      rw [run k] at h
-      exact h.1
-  have h := next (o := offers n) hu hg (hs n)
-  rw [run n] at h
-  exact h.2 hf
+      have ha := next (o := offers k) hu hg ih.1
+      have hb := Retry.nextStep (o := offers k) hu hu' hg ih.1 ih.2
+      rw [run k] at ha hb
+      exact ⟨ha.1,hb.1⟩
+  obtain ⟨ha,hb⟩ := hs n
+  rcases hc with he|he
+  · have h := next (o := offers n) hu hg ha
+    rw [run n] at h
+    exact h.2 he
+  · have h := Retry.nextStep (o := offers n) hu hu' hg ha hb
+    rw [run n] at h
+    exact h.2 he
 
 end Feedback
 
@@ -770,18 +1147,19 @@ local notation "W" => unifiedWorld dep
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
 
-/-- At this request, the guard has room for every first candidate
-consistent with the feedback dynamics and preceding offers. -/
+/-- At this request, either the first candidate or a retry is
+guaranteed to fit the guard using only the offer history. -/
 def forcedAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
   let o := Position.offerAt dep la c hk p r
-  let g := (tp).playout.gain
-  (Feedback.envelope u g o k).forces u g (o k)
+  let ctrl := (tp).playout
+  let b := Feedback.envelope u ctrl o k
+  b.pace.forces u ctrl.gain (o k) || b.forces u ctrl (o k)
 
 theorem forcedAt_command (p : U) (r : Fin R) (k : ℕ)
     (hf : forcedAt dep la c hk p r k) :
     (commandPosition dep la c hk p r k).isSome := by
   obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
-  exact Feedback.forced hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
+  exact Feedback.forced hk.speedBound_nonneg hk.speedBound_lt_one (Position.offerAt dep la c hk p r)
     (commandPosition dep la c hk p r) mem hz hr k hf
 
 /-- Take the larger count per speaker. A play forced at a particular

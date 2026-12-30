@@ -542,6 +542,89 @@ def advance (a : PaceEnvelope K) (u g : K) (o : ServiceOffer K) : PaceEnvelope K
 
 end PaceEnvelope
 
+/-- Lower bounds for the feedback coordinate, split by the branch of
+the next call. The older bound includes unused steps at speed 1+u.
+The funded position includes saved jump balance and refill through
+the preceding slot. The original envelope supplies the upper bound. -/
+structure RestartReach (K : Type) where
+  pace : PaceEnvelope K := {}
+  adjacent : Option K := none
+  older : Option K := none
+  funded : K
+  deriving Inhabited
+
+namespace RestartReach
+
+def empty : RestartReach K := { funded := s0 }
+
+/-- A lower bound can only come from a possible history. -/
+def lower (a b : Option K) : Option K :=
+  match a,b with
+  | none,x | x,none => x
+  | some x,some y => some (sMin x y)
+
+def adjacentLow (a : RestartReach K) (u d t : K) : K :=
+  let limit := sSub t (sAdd d (sAdd d d))
+  a.adjacent.elim limit fun l => sMin limit (sAdd l (sAdd s1 u))
+
+def priorLow (a : RestartReach K) (u d t : K) : K :=
+  let l := a.adjacentLow u d t
+  a.older.elim l fun b => sMin l (sAdd b (sAdd s1 u))
+
+def high (a : RestartReach K) (u d t : K) : K :=
+  sAdd (a.pace.predict u d t).2 d
+
+def adjacentOK (a : RestartReach K) (u d : K) (o : ServiceOffer K) : Bool :=
+  a.adjacent.isNone ||
+    o.containsRange (sSub (a.adjacentLow u d o.target) d, a.high u d o.target)
+
+def funds (a : RestartReach K) (c : Playout K) : K :=
+  sAdd a.funded (sMax s0 c.jumpRefill)
+
+/-- If the ordinary ceiling is too low, the retry can reach at least
+the funded position plus two steps at the speed ceiling, up to the
+target. Use the ordinary ceiling as well when it gives more. -/
+def gapOK (a : RestartReach K) (u d : K) (c : Playout K) (o : ServiceOffer K) : Bool :=
+  a.older.elim true fun l =>
+    let ceiling := sSub (sAdd l (sAdd s1 u)) d
+    let step := sAdd s1 u
+    let reach := sAdd (a.funds c) (sAdd step step)
+    o.containsRange (sMin o.target (sMax ceiling reach), a.high u d o.target)
+
+def forces (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) : Bool :=
+  let d := PaceEnvelope.radius u c.gain
+  AlgScalar.lt s0 c.gain && AlgScalar.le c.gain s1 &&
+    o.containsRange (o.target,o.target) && a.adjacentOK u d o && a.gapOK u d c o
+
+/-- Spending a frame of balance advances the source by that frame.
+Bound their sum so the same potential jump cannot drain the reserve
+on every slot. Credit at least 1-u when neither branch can stay put.
+A cap on the new balance requires a separate bound from the guard. -/
+def nextFunded (a : RestartReach K) (u d : K) (c : Playout K) (o : ServiceOffer K)
+    (guard : Option (K × K)) : K :=
+  let progress := if a.adjacentOK u d o && a.gapOK u d c o then sSub s1 u else s0
+  let carry := sAdd (a.funds c) progress
+  match guard with
+  | none => carry
+  | some (l,_) =>
+    let start := sAdd l (sMax s0 c.jumpCap)
+    if a.adjacent.isNone && a.older.isNone then start else sMin start carry
+
+/-- A play must lie in the current guard. A withheld command can
+only come from a branch that wasn't guaranteed to issue a play. -/
+def advance (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) : RestartReach K :=
+  let d := PaceEnvelope.radius u c.gain
+  let possible := o.bands.foldl (ServiceBand.includePast s0 0) none
+  let current := possible.map fun b =>
+    let l := sSub b.1 d
+    if o.containsRange (o.target,o.target) then sMax l (a.priorLow u d o.target) else l
+  let hold (ok : Bool) (x : Option K) :=
+    if ok then none else x.map fun l => sAdd l (sAdd s1 u)
+  let past := lower (hold (a.adjacentOK u d o) a.adjacent) (hold (a.gapOK u d c o) a.older)
+  ⟨a.pace.advance u c.gain o, current, past, a.nextFunded u d c o possible⟩
+
+end RestartReach
+
 /-- The speed interval limits the next step from every preceding play.
 For older positions the first restart can reach x + (k-i) (1+u).
 If it cannot reach the target, the retry can only advance farther.

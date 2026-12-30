@@ -483,9 +483,11 @@ each prediction against the actual commands before device erasures.
   disjoint intervals inside the scoring window.
 * `PaceEnvelope` uses the regulator's response to the target, including
   its limits on speed and speed changes. `forced` counts individual slots
-  where the test guarantees a play. A zero gain disables this test.
-  `credited` takes the larger of the two counts per speaker because
-  they can cover the same plays.
+  guaranteed to issue a command. `additional` is the subset gained by
+  tracking the remaining jump allowance and checking continuous playback
+  and resumption separately. A zero gain disables both feedback tests.
+  `credited` takes the larger of `forced` and the interval count per
+  speaker because they can cover the same plays.
 
 `service intervals /s` reports that combined count per speaker per second.
 For complete prefixes, `service comparison /s` prices the credit against

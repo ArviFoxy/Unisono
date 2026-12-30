@@ -3377,6 +3377,49 @@ use the entire guard expanded by d. The update encloses both outcomes
 without consulting the chosen position. Outside 0 < g ≤ 1 this test
 earns no credit.
 
+**Using saved jump allowance.** A target can move forward far enough
+that the first attempt fails even though a retry must pass.
+[`RestartReach`](../lean/Unisono/Bellman/Kernel.lean) keeps the same
+upper position H from the first test. It tracks separate lower bounds
+for possible last commands at i = k − 1 and at i < k − 1. Let a and b be lower
+bounds on z in the first case and z + (k − i − 1)f in the second.
+The receiver can spend saved balance to move forward. A frame spent
+also advances the position by a frame. With saved balance s and
+nonnegative refill ρ per slot, keep a lower bound P on their sum
+including refill through the preceding slot.
+
+    P ≤ x + max(0, s) + (k − i − 1)ρ.
+
+Test the target itself for a first play. For each possible case,
+require one guard band to cover the corresponding interval with a
+nonnegative left endpoint. The two cases may use different bands.
+
+    Consecutive    [min(y − 3d, a + f) − d, H]
+    After a gap    [min(y, max(b + f − d, P + ρ + 2f)), H]
+
+The ordinary ceiling after a gap is at least b + f − d. If it falls
+short of the band it also falls short of y. The second attempt can
+reach at least min(y, P + ρ + 2f), because the elapsed time covers
+at least two steps.
+
+For a command at position Y, the debit is the positive part of
+Y − x − (k − i)f. Before capping the new balance, the sum of position
+and balance therefore increases by at least min(Y − x, (k − i)f)
+plus refill. Both steps are at least 1 − u. Advance P by ρ and add
+1 − u when neither case can withhold a command. To account for the
+cap, take the minimum with the lowest guard position plus the cap
+when the guard has any positions. Use just this latter bound for a
+first play. This avoids deducting a possible jump again after each
+failed request.
+
+Only a case that failed its test can keep the old command through a
+silent slot. Its lower bound advances by f. A new command uses the
+lowest guard position less d. When the target passes, raise that
+bound to at least min(y − 3d, a + f, b + f), omitting unavailable
+terms. `Service.Feedback.forced` proves these checks from the actual
+receiver update, including when a previous command was later erased
+by the device. Count a slot once if either test succeeds.
+
 **Combining the counts.** A forced play can also witness an interval.
 Take the larger count per speaker before averaging. `Service.intervals_le`
 bounds this count by actual issued plays on every prefix. Let I be the

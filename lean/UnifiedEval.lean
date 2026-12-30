@@ -4270,8 +4270,9 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
-  envelope : PaceEnvelope Float := {}
+  envelope : RestartReach Float := .empty
   forced : Nat := 0
+  additional : Nat := 0
   selectedForced : Nat := 0
   claims : BlockClaims := {}
   receipts : ReceiptAudit := {}
@@ -4304,10 +4305,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let played := rest.head?.any (fun q => q.1 == k)
     let o := serviceOffer cfg p h st now r orig k
     let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
-    let forced := out.envelope.forces p.knobs.speedBound p.playout.gain o
+    let direct := out.envelope.pace.forces p.knobs.speedBound p.playout.gain o
+    let forced := direct || out.envelope.forces p.knobs.speedBound p.playout o
     if forced && !played then
       throw s!"Regulator envelope claimed a withheld command on speaker {r.val}, slot {k}"
-    let envelope := out.envelope.advance p.knobs.speedBound p.playout.gain o
+    let envelope := out.envelope.advance p.knobs.speedBound p.playout o
     let mut claims := out.claims
     if let some (j,x) := firstSourceRequest p cfg.capBlock k o.target last then
       if lo ≤ k && j < cutoff && serviceFromBlock cfg p h st now r orig k handed j x then
@@ -4356,6 +4358,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     out := {out with
       scan := next, envelope, claims, witnessed := !hit && witness
       forced := out.forced + (forced && lo ≤ k).toNat
+      additional := out.additional + (forced && !direct && lo ≤ k).toNat
       credited := out.credited + (hit && lo ≤ out.scan.start).toNat
       issued := out.issued + (played && lo ≤ k).toNat}
   return out
@@ -6480,6 +6483,39 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
         PaceEnvelope.radius (0.25 : Float) 0 == 0)
       "nominal targets with four radii of slack must admit every regulated step"
     env := env.advance 0.25 0.5 candidate
+  -- At unit gain with zero speed freedom, reducing the buffer by
+  -- three frames first blocks the adjacent step. Only the second
+  -- attempt after the gap can reach the new guard. Spend the reserve
+  -- once, then repeat with the same target change and an empty reserve.
+  let point (t : Float) : ServiceOffer Float := ⟨t,[band t t]⟩
+  let jump : Playout Float := ⟨1,0,3,0⟩
+  let e0 := RestartReach.empty.advance 0 jump (point 10)
+  let e1 := e0.advance 0 jump (point 14)
+  let e2 := e1.advance 0 jump (point 15)
+  let e3 := e2.advance 0 jump (point 19)
+  let issue (t : Float) (k : Nat) (last : Option (PlayMemory Float)) :=
+    playSampleStep 0 jump (fun x => x == t) t last k
+  let start := issue 10 0 none
+  let gap := issue 14 1 start.1
+  let resumed := issue 15 2 gap.1
+  let second := issue 20 4 (issue 19 3 resumed.1).1
+  check (!e0.forces 0 jump (point 14) && gap.2 == none &&
+      !e1.pace.forces 0 1 (point 15) && e1.forces 0 jump (point 15) &&
+      resumed.2 == some 15 && resumed.1.any (fun m => m.2.2.2 == 0) &&
+      !e3.forces 0 jump (point 20) && second.2 == none &&
+      ({e3 with funded := 18}).forces 0 jump (point 20))
+    "a restart needs enough jump room and cannot reuse the spent reserve"
+
+  -- Two requests with no buffered frames cannot spend any jump room.
+  -- The last position is still 10. A retry reaches 15 after the gap.
+  let wait1 := e0.advance 0 jump ⟨14,[]⟩
+  let wait2 := wait1.advance 0 jump ⟨15,[]⟩
+  let missed1 := playSampleStep 0 jump (fun _ => false) 14 start.1 1
+  let missed2 := playSampleStep 0 jump (fun _ => false) 15 missed1.1 2
+  check (missed2.1 == start.1 && (issue 15 3 missed2.1).2 == some 15 &&
+      !wait2.pace.forces 0 1 (point 15) && wait2.forces 0 jump (point 15) &&
+      !({wait2 with funded := 10}).forces 0 jump (point 15))
+    "withheld commands preserve the saved balance through a sequence of empty guards"
   let late := (({} : BlockClaims).add 1 0 false false).add 1 0 false true
   let lost := (late.add 1 1 true false).add 1 1 true false
   let repaired := lost.add 1 1 true true
@@ -10541,7 +10577,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         unless buf.freshIdle + buf.stale + a.service.selectedForced ≤ buf.selected do
           throw (IO.userError "Guarded plays and unused slots exceed the selected quota")
         IO.println (s!"PaceEnvelope {label} seed={o.seed+i} speaker={r} " ++
-          s!"forced={a.service.forced} credited={max a.service.forced a.service.credited} " ++
+          s!"forced={a.service.forced} additional={a.service.additional} " ++
+          s!"credited={max a.service.forced a.service.credited} " ++
           s!"selected={a.service.selectedForced} freshUnpriced={buf.selected-buf.stale-a.service.selectedForced}")
         unless buf.byProbes ≤ buf.confirmed do throw (IO.userError "Probe coverage exceeds clock confirmations")
         IO.println (s!"RequestBuffer {label} seed={o.seed+i} speaker={r} " ++
