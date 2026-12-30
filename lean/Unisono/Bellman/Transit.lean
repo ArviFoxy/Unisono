@@ -365,6 +365,72 @@ theorem controller_le_residual (pairs : ℕ) :
     (add_le_add le_rfl (mul_le_mul_right
       (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _))
 
+section Rises
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (switchRate)
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "tp" => tightParamsOfDeployment dep la c kn
+
+/-- A weighted command bound with the buffer increases taken out of
+the remaining count. The exclusion width h is a proof parameter. -/
+def riseAllowance (pairs : ℕ) (h : ℝ) :=
+  c.missed * debit dep τs cuts pairs +
+    (WindowService.afterRate dep la c hk τs h + ENNReal.ofReal (switchRate cfg tp h))
+
+local notation "bill" => riseAllowance dep τs cuts la c hk
+
+omit hcut hc hb hp in
+theorem reprice_windows (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    c.missed * withheld pairs ≤ bill pairs h := by
+  rw [muteAllowance,mul_add]
+  exact add_le_add le_rfl (WindowService.residualRate_mem dep la c hk τs hR hh).2
+
+omit hp in
+/-- Replace the withheld-command term inside the very same comparison
+with arbitrary admissible competitors. Device closures cancel as before. -/
+theorem excess_le_rises (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (settledTiming dep la c hk pairs + (rough + (bill pairs h + jump)))) atTop :=
+  excess_of_settled_rates dep la c hk hσ (settledTiming_bounds dep la c hk pairs hR)
+    ((serviceExcess_le dep τs cuts hcut hc hR la c hk hb pairs).trans
+      (add_le_add (reprice_windows dep τs cuts hR la c hk pairs hh) le_rfl))
+
+/-- Only the remaining requests outside the paid rise intervals
+require a full-prior estimate. The fixed timing allowance can be coarse. -/
+theorem controller_le_rises (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      jumpAllowance dep la c (kn := kn) pairs a + bill pairs h :=
+  (controller_le_residual dep τs cuts hcut hc hR la c hk hb hp pairs).trans
+    (add_le_add le_rfl (reprice_windows dep τs cuts hR la c hk pairs hh))
+
+/-- The clock and audio deadlines are independent analysis parameters.
+Only the remaining requests and the duration-weighted probe outages
+need rates. Neither is supplied as a performance hypothesis. -/
+theorem controller_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : Fin R → ℝ}
+    (hf : ∀ r, ProbeGrid.Fits tp (δ r)) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      deliveryAllowance dep la c kn pairs a δ + bill pairs h := by
+  refine (controller_le_windows dep τs cuts hcut hc hR la c hk hb hp pairs).trans ?_
+  exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
+    (probeAllowance_le_delivery dep la c hk hf pairs hR))
+    (reprice_windows dep τs cuts hR la c hk pairs hh)
+
+/-- With the same capture cap for every policy, the floor and the
+accumulated decision losses share the joint budget, including the
+sender decisions left open in the settled comparison. -/
+theorem allLosses_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : Fin R → ℝ}
+    (hf : ∀ r, ProbeGrid.Fits tp (δ r)) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
+      deliveryAllowance dep la c kn pairs a δ + bill pairs h :=
+  (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
+    (controller_le_rise_probes dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
+
+end Rises
+
 theorem controller_le (pairs : ℕ) :
     (P).avgExpectedCost unifiedMeasure (W) la c + credit dep τs cuts la c hk pairs ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c + networkAllowance dep la c hk pairs a :=

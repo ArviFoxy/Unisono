@@ -3667,6 +3667,9 @@ structure PositionPrice where
   missedOpportunity : Float := 0
   deriving Inhabited
 
+private def inRise (d : Device) (bands : List (Nat × Nat)) (k : Nat) : Bool :=
+  d.callbacks[k/d.line.block]!.atT < d.line.time k && bands.any (fun (a,b) => a ≤ k && k < b)
+
 /-- Recompute the binary service value after opening only the union
 of the specified slot intervals. Preserve compulsory callback mutes.
 This is an offline pass over the scored slots. -/
@@ -3678,9 +3681,7 @@ private def relaxedValue (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     let k := stop-1-i
     let mute := ys[k]! < 0
     if !mute then continue
-    let closed := mute && (d.line.time k ≤ d.callbacks[k/d.line.block]!.atT ||
-      !bands.any (fun (a,b) => a ≤ k && k < b))
-    if closed then cost := cost+c.missed
+    if !inRise d bands k then cost := cost+c.missed
   return cost
 
 /-- Compare the realized change in the binary value with the sum of
@@ -3688,7 +3689,7 @@ physical interval prices and its affine bound. Include every command
 through the source cutoff, even if lost or outside the scored window. -/
 private def auditRises (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r : Fin R)
     (w : Window) (cap : Timeline) (d : Device) (ys : FloatArray) (ds : Array (Decision R))
-    (g : GapAudit) (h : Float) : Except String (Float × Float) := do
+    (g : GapAudit) (h : Float) : Except String (Float × Float × List (Nat × Nat)) := do
   let last := natFloor (Float.exp maxClockLogRateK * w.stop * cfg.rate)
   let density := p.weights.missed * (Float.exp maxClockLogRateK * cfg.rate)
   let mut bands := []
@@ -3714,7 +3715,7 @@ private def auditRises (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Floa
   unless value.isFinite && charge.isFinite && g.callback ≤ value+tol &&
       value ≤ g.restricted+tol && g.restricted-value ≤ charge+tol && charge ≤ limit+tol do
     throw s!"Inconsistent rise costs on speaker {r.val}, width {h}, value {value}, charge {charge}"
-  return (g.restricted-value,charge)
+  return (g.restricted-value,charge,bands)
 
 private def auditGapsWithPositions (c : EvalWeights Float) (d : Device) (ys : FloatArray)
     (w : Window) (s : SpeakerScore) (late : Nat)
@@ -3977,12 +3978,35 @@ def WindowCredits.add (a : WindowCredits) (size : Nat) : WindowClaim → WindowC
     if n < size then {a with missing := a.missing.insert b (n+1), charged := a.charged + 1}
     else {a with excess := a.excess + 1}
 
+/-- Consecutive denials with the same witness share a run in this offline
+audit. The event history is available only after all requests are scored. -/
+private abbrev Denials := List (Nat × Nat × WindowClaim)
+
+private def recordDenial (xs : Denials) (k : Nat) (w : WindowClaim) : Denials :=
+  if w == .ready then xs else
+    match xs with
+    | (i,j,old) :: rest =>
+      if j == k && old == w then (i,k+1,w) :: rest else (k,k+1,w) :: xs
+    | [] => [(k,k+1,w)]
+
+/-- Remove the union of on-time rise intervals *before* applying the
+per-original cap. A removed request can free a charge for another slot. -/
+private def afterRises (size : Nat) (xs : Denials) (released : Nat → Bool) : WindowCredits :=
+    Id.run do
+  let mut out : WindowCredits := {}
+  for (i,j,w) in xs do
+    for k in [i:j] do
+      if !released k then out := out.add size w
+  return out
+
 /-- Cap claims on each original at its frame count. A packet that
 arrives late can contribute visible slots later in the same block.
 The gross count includes lost and overwritten blocks as if available.
 Subtract their full-prior ceilings before using it as play credit. -/
 structure BlockClaims where
   windows : WindowCredits := {}
+  denials : Denials := []
+  remaining : WindowCredits := {}
   counts : Std.HashMap Nat (Nat × Nat × Nat) := ∅
   mature : Nat := 0
   offered : Nat := 0
@@ -4083,7 +4107,7 @@ structure ServiceAudit where
 def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
     (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float))
-    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) (asked : Float) :
+    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) (asked τ : Float) :
     Except String ServiceAudit := do
   let bs := cfg.outBlock r
   let mut rest := commands
@@ -4111,17 +4135,19 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
           | some (.lost _,_) => h != cfg.sender
           | _ => false
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
-        let ready := supplyDeadline cfg.rate cfg.capBlock stamp (cfg.speakerLead r)
+        let ready := supplyDeadline cfg.rate cfg.capBlock stamp τ
         claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
     if lo ≤ k then
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
-        supplyDeadline cfg.rate cfg.capBlock stamp (cfg.speakerLead r) < asked
+        supplyDeadline cfg.rate cfg.capBlock stamp τ < asked
       let owner := windowOwner cfg p h st now r orig k handed overdue
       let hit := windowClaim p o.target k last (guard k) owner
       unless (hit == .ready) == played do
         throw s!"Buffered window and play disagree at speaker {r.val}, slot {k}, claim={repr hit}, played={played}"
-      claims := {claims with windows := claims.windows.add cfg.capBlock hit}
+      claims := {claims with
+        windows := claims.windows.add cfg.capBlock hit
+        denials := recordDenial claims.denials k hit}
     -- Carry the actual command into the following slot, including
     -- retry balance and pace. A muted slot leaves memory unchanged.
     if played then
@@ -4356,7 +4382,7 @@ set_option maxHeartbeats 400000 in
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (traceLevels windows : Bool) (account : Bool := false)
+    (world : Sample H R) (w : Window) (budgets : Fin R → Float) (traceLevels windows : Bool) (account : Bool := false)
     (request : Option PriceRequest := none) (takeProposal : Bool := false)
     (replayTiming : Bool := false) :
     Except String (Trial × Array FloatArray) := do
@@ -4622,7 +4648,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if windows && b*bs < hi then
         let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
         let service ← checked[r.val]!.service.block cfg params h rx now r orig b lo hi act.plays
-          states[cfg.sender].capCount cutoff held world.cap packets t
+          states[cfg.sender].capCount cutoff held world.cap packets t (budgets r)
         checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
@@ -4843,7 +4869,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         unless p.preProbe ≤ committed && committed.toFloat ≤ probeCommittedFrames cfg r (initialTick cfg params) do
           throw "Too many outputs committed by the first probe deadline"
       let h := cfg.host r
-      let τ := cfg.speakerLead r
+      let τ := budgets r
       let forward := world.channelBase cfg.sender h
       let rtt := world.channelBase h cfg.sender + forward
       let mut receipts : ReceiptAudit := {}
@@ -4972,24 +4998,34 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let (values,price) ← auditGapsWithPositions params.weights d ys w score missedDeadline
       p.deliveryRuns p.causes.delivery
       p.positionRuns p.positions.offered
-    let values ← if windows then do
-      let (riseValue,riseBill) ← auditRises cfg params r w world.cap.line d ys snapshots values 0
-      let (coreValue,coreBill) ← auditRises cfg params r w world.cap.line d ys snapshots values
+    let (values,claims) ← if windows then do
+      let (riseValue,riseBill,riseBands) ← auditRises cfg params r w world.cap.line d ys snapshots values 0
+      let (coreValue,coreBill,_) ← auditRises cfg params r w world.cap.line d ys snapshots values
         (gateSpan params)
       unless coreValue ≤ riseValue + 1e-8*(1+values.restricted) do
         throw "Opening a larger interval reduced service credit"
-      pure {values with riseValue,riseBill,coreValue,coreBill}
-    else pure values
+      let claims := checked[r.val]!.service.claims
+      let before := claims.windows
+      let left := afterRises cfg.capBlock claims.denials (inRise d riseBands)
+      let removed := before.charged + before.excess + before.outside -
+        (left.charged + left.excess + left.outside)
+      let paid := params.weights.missed * removed.toFloat
+      unless left.charged ≤ before.charged && left.excess ≤ before.excess &&
+          left.outside ≤ before.outside && paid ≤ riseValue + 1e-8*(1+values.restricted) do
+        throw s!"Inconsistent deadline and buffer rise charges on speaker {r.val}"
+      pure ({values with riseValue,riseBill,coreValue,coreBill},
+        {claims with denials := [], remaining := {left with missing := ∅}})
+    else pure (values,checked[r.val]!.service.claims)
     let c := params.weights
     let reserve := bufferBill c.missed missedDeadline p.barriers
     let bill := c.missed * (score.muted+score.skipped).toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
     let a := { checked[r.val]! with
+      service := {checked[r.val]!.service with claims}
       positions := p.positions, coveredSlots := p.coveredSlots, price }
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
-    let claims := a.service.claims
     if windows then
       let wc := claims.windows
       let observed := wc.ready + wc.charged + wc.excess + wc.outside
@@ -6044,6 +6080,14 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let paid := (((({} : WindowCredits).add 1 (.missing 0)).add 1 (.missing 0)).add 1 .ready).add 1 .ready
   check (paid.charged == 1 && paid.excess == 1 && paid.ready == 2)
     "the block cap applies only to requests relying on missing data"
+  let xs := [WindowClaim.missing 0,.missing 0,.ready,.outside,.missing 1,.missing 1]
+  let denied := xs.zipIdx.foldl (fun d (x,k) => recordDenial d k x) []
+  let left := afterRises 1 denied (fun k => k == 0 || k == 3)
+  let all := afterRises 1 denied (fun _ => false)
+  check (denied.length == 3 && all.excess == 2 && all.outside == 1 && all.charged == 2 &&
+      left.charged == 2 && left.excess == 1 && left.outside == 0 &&
+      (afterRises 1 denied (fun _ => true)).charged == 0)
+    "removing a rise must free the original block allowance before counting excess slots"
   let cross (old next : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with
       held := [(0,8)]
@@ -8213,6 +8257,14 @@ structure Options where
   scoreWeights : Option (EvalWeights Float) := none
   blockFrames : Option Nat := none
   leadUs : Option Nat := none
+  transitUs : Option Nat := none
+
+/-- A proof deadline measured from the earliest capture handover.
+It never changes the hardware contract, sampled path or controller. -/
+private def Options.transit (o : Options) (cfg : AlgConfig (Fin H) R Float) : Fin R → Float :=
+  match o.transitUs with
+  | some n => fun _ => n.toFloat / 1000000
+  | none => cfg.speakerLead
 
 /-- Keep the five prices explicit. Missing or unknown keys must fail before
 any decisions are made. A zero weight deliberately disables a price. -/
@@ -8281,7 +8333,7 @@ def parseOptions (o : Options) : List String → Except String Options
       return ← parseOptions (if k == "--net-tilt" then { o with netTilt := z }
         else { o with staticTilt := some z }) xs
     let some n := arg.toNat? | throw s!"Expected a natural number after {k}"
-    if (k == "--block-frames" || k == "--lead-us") && (n == 0 || !n.toFloat.isFinite) then
+    if (k == "--block-frames" || k == "--lead-us" || k == "--transit-us") && (n == 0 || !n.toFloat.isFinite) then
       throw s!"Expected a finite positive integer after {k}"
     let next ← match k with
       | "--price-epoch" | "--price-rise" =>
@@ -8289,6 +8341,7 @@ def parseOptions (o : Options) : List String → Except String Options
         pure { o with priceRequest := some (if k == "--price-rise" then .rise n else .epoch n) }
       | "--block-frames" => pure { o with blockFrames := some n }
       | "--lead-us" => pure { o with leadUs := some n }
+      | "--transit-us" => pure { o with transitUs := some n, windows := true }
       | "--dev-win-half" => pure { o with devWinHalf := n }
       | "--seed" => pure { o with seed := n }
       | "--warm" => pure { o with warm := n }
@@ -8523,12 +8576,14 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   -- The window audit checks identities for the original minimizer.
   -- The intervention is scored on the resulting playback only.
   let account := o.scoreAs.isSome && !takeProposal
-  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w (o.traceLevels && !takeProposal)
+  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w (o.transit cfg)
+    (o.traceLevels && !takeProposal)
     (o.windows && !takeProposal) account o.priceRequest takeProposal)
   if trial.result.pendingFrames == 0 || drain ≤ w.drain then return (trial,outputs)
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
-  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended false false account
+  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended (o.transit cfg)
+    false false account
     o.priceRequest takeProposal (o.windows && !takeProposal))
   for r in List.finRange R do
     unless samePlayback outputs[r.val]! replayed[r.val]! (world.outs[r].line.before (w.stop+w.drain)) do
@@ -8955,10 +9010,20 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} admission propagation /s short {fmtF short 9} tail {fmtF tail 9} " ++
     s!"sum {fmtF (short + tail) 9}, plus excess squared radius (requires positive miss price)")
 
+/-- Joint non-sync cost with all jumps charged at the controller's cap.
+Used for both the probe comparison and the delivery deadline test. -/
+private def serviceFixedCost (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (pairs : Nat) : Float :=
+  let (_, latency, tracking) := timingCharges cfg p c (Float.acos (-1)) pairs
+  let tail := overflowTail cfg.rate c (square (guardSeconds p))
+  let jump := playbackRateCap c.missed cfg.rate * jumpShare p
+  tail + latency + tracking + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
+
 -- Use one capture block as a physical reference for this diagnostic.
 -- The proof takes a separate delivery budget for each speaker.
 private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Float)
-    (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float) : IO Unit := do
+    (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float)
+    (withTransit : Bool := false) : IO Unit := do
   let delay := cfg.blockDur
   let lag := ProbeGrid.replyLag p delay
   let rtt := ProbeGrid.roundTrip p delay
@@ -8979,6 +9044,13 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
   unless [delay,lag,rtt,risk,price,normal,clock,extra].all (fun x => x.isFinite && 0 ≤ x) &&
       risk ≤ 1 && clock ≤ extra do
     throw (IO.userError s!"Invalid probe exchange budget for {label}")
+  if withTransit then
+    let roomAtZero := left - c.sync * ProbeBand.sync base (normal + clock)
+    unless roomAtZero.isFinite do throw (IO.userError "Invalid residual budget")
+    IO.println (s!"{label} after rises with probes /s remaining budget at zero packet premium " ++
+      s!"{fmtF roomAtZero 6}, packet share {residual} at zero remaining cost " ++
+      "(separate intercepts, both prior rates open)")
+    return
   IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable cell ms {fmtF (1000*room) 6} " ++
     s!"reply lag ms {fmtF (1000*lag) 6} measured RTT ms {fmtF (1000*rtt) 6} " ++
     s!"clock risk {fmtTail risk 10} ordinary ms² {fmtF (1e6*normal) 6} " ++
@@ -9106,7 +9178,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"command and device RMS {fmtF (1000*Float.sqrt clockBase) 6} ms, " ++
       s!"covered clock RMS {room} at zero forecast charge (prior moments open)")
     let senderBase := ProbeGrid.base cfg p
-    let serviceFixed := targetTail + latency + tracking + carried + jump + closure
+    let serviceFixed := serviceFixedCost cfg p c pairs
     let left := c.missed * (rate / Float.exp maxClockLogRateK) - serviceFixed
     let senderRoom := if left ≤ c.sync*senderBase then "none" else if c.sync == 0 then "unlimited"
       else s!"< {fmtF (1000*(Float.sqrt (left/c.sync) - Float.sqrt senderBase)) 6} ms"
@@ -9560,6 +9632,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"WindowClaims {label} seed={o.seed+i} speaker={r} ready={wc.ready} " ++
           s!"charged={wc.charged} excess={wc.excess} outside={wc.outside} " ++
           s!"unseen={min g.slots g.unseenPrefix} total={wc.ready+wc.charged}")
+        let left := m.remaining
+        IO.println (s!"RiseClaims {label} seed={o.seed+i} speaker={r} charged={left.charged} " ++
+          s!"excess={left.excess} outside={left.outside} overlap={wc.charged-left.charged} " ++
+          s!"removed={wc.excess+wc.outside-(left.excess+left.outside)}")
         let u := a.service.receipts
         let x := u.direct
         IO.println (s!"DirectDeadline {label} seed={o.seed+i} speaker={r} blocks={x.blocks} " ++
@@ -9939,13 +10015,35 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
 
 /-- Check a grid of analytical RTT cutoffs, using the requested CDF
 resolution. The grid is only for reporting. No cut enters the policy. -/
-private def reportTransit (cfg : AlgConfig (Fin H) R Float) (label : String)
-    (pairs : Nat) (slow base missed : Float) : IO Unit := do
+private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (label : String) (o : Options) : IO Unit := do
   let pi := Float.acos (-1)
-  let mut price := base
+  let pairs := o.cdfPairs
+  let weights := params.weights
+  let missed := weights.missed
+  let (pDrop,pRetry) : Float × Float := densityLossCaps pi
+  let slow := cfg.rate / Float.exp maxClockLogRateK
+  let share := ((List.finRange R).filter fun r => cfg.host r != cfg.sender).length.toFloat / R.toFloat
+  let queues := ((List.finRange R).foldl (fun y r =>
+    y + supplyQueueRate cfg.rate cfg.capBlock (cfg.host r == cfg.sender)) 0.0) / R.toFloat
+  let quiet := share * (pDrop + pRetry) * slow
+  let joint := queues + quiet
+  unless joint.isFinite && 0 ≤ queues && 0 ≤ quiet do throw (IO.userError "Invalid joint deadline rates")
+  IO.println (s!"{label} jitter mean multiplier bound {fmtF (jitterVolatility (1 : Float)) 9} " ++
+    s!"peak {fmtF (Float.exp 1) 9}")
+  IO.println (s!"{label} joint deadline frames/s queues {fmtF queues 6} quiet losses {fmtF quiet 6} " ++
+    s!"total {fmtF joint 6} weighted {fmtF (weights.missed * joint) 6} " ++
+    s!"prefix less joint charges {fmtF (max 0 (slow-joint)) 6} before propagation and quiet lateness")
+  let (stallWork,stallStarts) : Float × Float := stallMoments
+  let exposed := share * stallRate cfg.rate cfg.capBlock
+  unless exposed.isFinite && 0 ≤ exposed do throw (IO.userError "Invalid MAC stall allowance")
+  IO.println (s!"{label} MAC stall load {fmtF stallWork 9} starts/s {fmtF stallStarts 9} " ++
+    s!"quiet lateness exposed ≤ {fmtF exposed 6} frames/s weighted {fmtF (weights.missed*exposed) 6} " ++
+    "(excludes other sources of lateness)")
+  let mut price := joint + exposed
   for j in List.finRange R do
     if cfg.host j != cfg.sender then
-      let τ := cfg.speakerLead j
+      let τ := o.transit cfg j
       let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat
       let mut b := cut 0
       for k in [1:pairs+1] do
@@ -9971,6 +10069,17 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (label : String)
   IO.println (s!"{label} transit debit frames/s {fmtF price 6} weighted {fmtF (missed * price) 6} " ++
     s!"prefix less debit {fmtF (max 0 (slow-price)) 6} " ++
     "(Float bound on original delivery, receiver service still open)")
+  let (sync,_,_) := timingCharges cfg params weights pi pairs
+  let rises := switchRate cfg params 0
+  let fixed := serviceFixedCost cfg params weights pairs
+  let left := missed*slow - (fixed + missed*price + rises)
+  unless [rises,fixed,sync].all (fun x => x.isFinite && 0 ≤ x) && left.isFinite do
+    throw (IO.userError "Invalid charge for delivery and buffer increases")
+  IO.println (s!"{label} after rises /s fixed excluding sync {fmtF fixed 6} " ++
+    s!"transit {fmtF (missed*price) 6} rises {fmtF rises 6} " ++
+    s!"budget for sync and remaining cost {fmtF left 6} " ++
+    s!"after admission sync cap {fmtF (left-sync) 6} (prior remaining cost open)")
+  reportProbeExchanges label cfg params weights pairs left true
 
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List PlaybackSample) := do
@@ -10241,6 +10350,8 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     return trials
   -- The remaining historical comparisons are separate from the supplied-law report.
   if !replayReports then
+    if o.windows && 1 < cfg.capBuffer && freshCapacity cfg params then
+      reportTransit cfg params label o
     if 0 < o.staticRuns then
       let b := baseRttCeiling params.syncBudget tkn.maxReplyLag
       let _ ← reportStatic cfg o label b room tkn weights
@@ -10325,23 +10436,9 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"total incl overwrite and loss {fmtF total 6} weighted {fmtF (weights.missed * total) 6} " ++
         s!"prefix less known charges {fmtF (max 0 (slow-total)) 6} before kernel delay and service tests")
       if 1 < cfg.capBuffer then
-        let queues := ((List.finRange R).foldl (fun y r =>
-          y + supplyQueueRate cfg.rate cfg.capBlock (cfg.host r == cfg.sender)) 0.0) / R.toFloat
-        let quiet := share * (pDrop + pRetry) * slow
-        let joint := queues + quiet
-        unless joint.isFinite && 0 ≤ queues && 0 ≤ quiet do throw (IO.userError "Invalid joint deadline rates")
-        IO.println (s!"{label} joint deadline frames/s queues {fmtF queues 6} quiet losses {fmtF quiet 6} " ++
-          s!"total {fmtF joint 6} weighted {fmtF (weights.missed * joint) 6} " ++
-          s!"prefix less joint charges {fmtF (max 0 (slow-joint)) 6} before propagation and quiet lateness")
-        let (stallWork,stallStarts) : Float × Float := stallMoments
-        let exposed := share * stallRate cfg.rate cfg.capBlock
-        unless exposed.isFinite && 0 ≤ exposed do throw (IO.userError "Invalid MAC stall allowance")
-        IO.println (s!"{label} MAC stall load {fmtF stallWork 9} starts/s {fmtF stallStarts 9} " ++
-          s!"quiet lateness exposed ≤ {fmtF exposed 6} frames/s weighted {fmtF (weights.missed*exposed) 6} " ++
-          "(excludes other sources of lateness)")
-        reportTransit cfg label o.cdfPairs slow (joint + exposed) weights.missed
+        reportTransit cfg params label o
       for r in List.finRange R do
-        let τ := cfg.speakerLead r
+        let τ := o.transit cfg r
         let ddl := supplyDeadline cfg.rate cfg.capBlock 0 τ
         let rate := if cfg.host r == cfg.sender then 0 else slow
         let tail := rate * forcedMuteProbUpper pi τ o.cdfPairs
@@ -10817,13 +10914,22 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
           s!"excess {fmtF (windowRate (·.excess)) 6} outside {fmtF (windowRate (·.outside)) 6} " ++
           s!"unseen {fmtF unseen 6} credit {fmtF windowCredit 6} gain {fmtF (windowCredit-credit) 6} " ++
           s!"pair margin {fmtF windowMargin 6} (window estimates only)")
+        let leftRate (f : WindowCredits → Nat) := pool (fun t =>
+          (t.gaps.map (fun g : OutputGaps => f g.checked.service.claims.remaining)).sum.toFloat / scale)
+        let before := weights.missed * windowRate (fun x => x.excess + x.outside)
+        let remaining := weights.missed * leftRate (fun x => x.excess + x.outside)
+        let recurring := switchRate cfg params 0
+        IO.println (s!"  outside rises /s excess {fmtF (leftRate (·.excess)) 6} " ++
+          s!"outside {fmtF (leftRate (·.outside)) 6} overlap {fmtF (charged-leftRate (·.charged)) 6} " ++
+          s!"weighted residual {fmtF before 6} remaining {fmtF remaining 6} " ++
+          s!"(window estimates only), long-run rise allowance {fmtF recurring 6}")
       if 1 < cfg.capBuffer && freshCapacity cfg params then
         let count (t : Trial) := (t.gaps.map fun g => g.checked.service.receipts.atRequest).sum
         let offers := pool fun t => (count t).toFloat / scale
         let slow := cfg.rate / Float.exp maxClockLogRateK
         let z := Float.sqrt (2/pi)
         let paths := speakerMean fun j =>
-          if cfg.host j == cfg.sender then 0 else slow*forwardTailUpper pi (cfg.speakerLead j) z o.cdfPairs
+          if cfg.host j == cfg.sender then 0 else slow*forwardTailUpper pi (o.transit cfg j) z o.cdfPairs
         let queues := speakerMean fun j => supplyQueueRate cfg.rate cfg.capBlock (cfg.host j == cfg.sender)
         let physical := queues + share*(pDrop+pRetry)*slow + paths
         let credit := weights.missed * max 0 (offers - physical)
@@ -11734,7 +11840,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -11747,6 +11853,8 @@ def main (args : List String) : IO Unit := do
     IO.println "to the sweep and compares all results at the supplied prices. Choose one scoring objective."
     IO.println "--block-frames N sets both device block sizes. --lead-us N sets the request lead in microseconds."
     IO.println "The example uses 240 frames and 15000 us. Hardware changes keep the prices below fixed."
+    IO.println "--transit-us N sets only the proof's transit budget in microseconds and enables --windows."
+    IO.println "The default is the hardware request lead. The budget never reaches the controller."
     IO.println "  Name  sync  latency  tracking  roughness  missed"
     for entry in profiles do
       let w := entry.weights
@@ -11814,7 +11922,11 @@ def main (args : List String) : IO Unit := do
     testPopulation cfg.rate cfg.capBlock
     let fast ← IO.ofExcept (parseOptions {} ["--block-frames", "48", "--lead-us", "1000",
       "--profile", "Stage", "--score-as", "Video"])
-    unless fast.deployment.capBlock == 48 && fast.deployment.outBlock == 48 &&
+    let audit ← IO.ofExcept (parseOptions {} ["--lead-us","1000","--transit-us","25000"])
+    unless audit.windows && audit.transit cfg 0 == 25/1000 &&
+        audit.deployment.speakerLead == 1/1000 && fast.transit cfg 0 == cfg.speakerLead 0 &&
+        (parseOptions {} ["--transit-us","0"]).toOption.isNone &&
+        fast.deployment.capBlock == 48 && fast.deployment.outBlock == 48 &&
         fast.deployment.speakerLead == 1/1000 && fast.scoreAs == some "Video" &&
         (parseOptions {} ["--block-frames","0"]).toOption.isNone &&
         (parseOptions {} ["--lead-us","0"]).toOption.isNone &&
@@ -11908,6 +12020,8 @@ def main (args : List String) : IO Unit := do
   IO.println s!"Controller sync risk multiplier {fmtF tkn.syncRisk 12}"
   IO.println (s!"Hardware rate={dep.rate} blockFrames={cfg.capBlock} " ++
     s!"speakerLeadUs={fmtF (1e6*dep.speakerLead)} lookahead={dep.lookahead}")
+  if let some n := o.transitUs then
+    IO.println s!"Analysis transit budget {n} us from the earliest capture handover."
   if replayReports then
     IO.println "Prior: unmeasured historical inputs selected explicitly for replay."
   else if o.limitsOnly then
@@ -11924,6 +12038,7 @@ def main (args : List String) : IO Unit := do
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b room tkn weights
       printClockBounds cfg p label
+      if 1 < cfg.capBuffer && freshCapacity cfg p then reportTransit cfg p label o
     return ← reportPopulationLimits cfg.rate cfg.capBlock
   else
     IO.println s!"Prior: supplied law. Target median {fmtF (1000 * targetLatencyK (0 : Float)) 6} ms, expected decision renewal rate {fmtF (decisionRenewalRate : Float) 9} /s."

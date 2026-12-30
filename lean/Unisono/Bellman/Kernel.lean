@@ -1472,8 +1472,9 @@ def means (pi b : K) : Means K :=
   let two := sAdd s1 s1
   let link := amplitude pi b two
   let route := sAdd (sAdd (link prior.pairWander) direction) (link prior.routeJump)
-  let host := sMul (sExp s1) (amplitude pi b s1 prior.hostJitter)
-  let jitter := sMul (sExp s1) (sAdd (link prior.linkJitter) (link prior.packetJitter))
+  let factor := jitterVolatility (s1 : K)
+  let host := sMul factor (amplitude pi b s1 prior.hostJitter)
+  let jitter := sMul factor (sAdd (link prior.linkJitter) (link prior.packetJitter))
   let retry := sMin (retryWorst pi b) (retryAdjusted pi b)
   ⟨sMul two (admittedNicMoments pi b).1, beacon pi b, route, sAdd host host, jitter, retry⟩
 

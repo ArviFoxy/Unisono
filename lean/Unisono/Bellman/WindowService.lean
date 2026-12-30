@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Supply
+public import Unisono.Bellman.Switch
 
 /-!
 # Playback credit for a whole resampling window
@@ -259,20 +260,35 @@ private theorem count_owner (k : ℕ) :
     have hb := (missed_deadline dep la c hk τs t r p h).1
     simp [hb]
 
+/-- Assign the deadline allowance only to the supplied output slots.
+A removed demand cannot consume a unit needed by a remaining slot. -/
+def chargedIn (I : Finset ℕ) :=
+  ∑ b ∈ range J, min B ((I.filter fun k => claim t r p k = .missing b).card)
+
+def residualIn (I : Finset ℕ) :=
+  (∑ b ∈ range J, ((I.filter fun k => claim t r p k = .missing b).card - B)) +
+    (I.filter fun k => claim t r p k = .outside).card
+
+private theorem partition_on (I : Finset ℕ) :
+    (I.filter fun k => claim t r p k = .ready).card +
+      (chargedIn dep la c hk τs t r p I + residualIn dep la c hk τs t r p I) = I.card := by
+  rw [chargedIn,residualIn,← add_assoc (∑ _ ∈ _, _),← sum_add_distrib]
+  have hs (n : ℕ) : min B n + (n - B) = n := by omega
+  simp_rw [hs]
+  simp only [card_filter]
+  rw [sum_comm (s := range J),← sum_add_distrib,← sum_add_distrib]
+  refine Eq.trans (sum_congr rfl (g := fun _ => 1) fun k _ => ?_) (by simp)
+  rw [count_owner]
+  cases claim t r p k <;> simp
+
 /-- Exact error decomposition for every horizon and speaker. Outside
 slots lack a cached success and a usable overdue witness. Excess slots
 rely on blocks already charged at their full size. -/
 theorem partition :
     offers dep la c hk τs t r p + excess dep la c hk τs t r p +
       outside dep la c hk τs t r p = N := by
-  rw [offers,excess,add_assoc (buffered ..),← sum_add_distrib]
-  have hs (b : ℕ) : min B (hits b) + (hits b - B) = hits b := by omega
-  simp_rw [hs]
-  simp only [buffered,outside,demand,card_filter]
-  rw [sum_comm (s := range J),← sum_add_distrib,← sum_add_distrib]
-  refine Eq.trans (sum_congr rfl (g := fun _ => 1) fun k _ => ?_) (by simp)
-  rw [count_owner]
-  cases claim t r p k <;> simp
+  rw [offers,add_assoc,add_assoc]
+  exact (partition_on dep la c hk τs t r p (range N)).trans (card_range _)
 
 private theorem one_block (b : ℕ) (hb : b < J) (s : ℕ → Prop) [DecidablePred s]
     (hs : ∀ k, s k → proposal dep la c hk p r b k ∧
@@ -320,6 +336,125 @@ def residual (t : Time) (r : Fin R) (p : U) :=
 Keep both causes together before taking any limit or expectation. -/
 def residualRate :=
   longRun fun t => Erasure.expectedCount (residual dep la c hk τs t)
+
+section Rises
+variable (h t : Time) (p : UnifiedSpace H R) (n : ℕ) (r : Fin R)
+local notation "K" => speakerSampleCount dep p r t
+local notation "F" => ⌊Real.exp maxClockLogRate * t * dep.rate⌋₊
+local notation "opened" => Switch.opened dep la c hk p r h F n
+
+/-- Keep all requests except those covered by the first n sender events'
+physical rise intervals. The device must still have been on time. -/
+def remaining : Finset ℕ := (range K).filter fun k => ¬opened k
+
+private theorem kept_ready :
+    ((remaining dep la c hk h t p n r).filter fun k => claim t r p k = .ready) =
+      (range K).filter fun k => claim t r p k = .ready := by
+  rw [remaining,filter_filter]
+  refine filter_congr fun k _ => and_iff_right_of_imp fun hr ho => ?_
+  obtain ⟨hc,hl⟩ := Switch.opened_closed dep la c hk p r h F n k ho
+  change mask dep la c hk false p r k = true at hc
+  rw [mask_eq] at hc
+  have hn := (Bool.or_eq_true_iff.mp hc).resolve_right hl
+  change (!commandState dep la c hk p r (k+1)) = true at hn
+  rw [(ready dep la c hk τs t r p k).mp hr] at hn
+  contradiction
+
+local notation "paid" => chargedIn dep la c hk τs t r p
+local notation "owed" => residualIn dep la c hk τs t r p
+local notation "kept" => remaining dep la c hk h t p n r
+
+/-- Price each withheld slot once. Removing a rise can reduce both the
+deadline bill and the residual. Their reductions sum to the exact number
+of opened slots, with each original capped again on the remaining set. -/
+theorem rise_partition :
+    paid (range K) + residual dep la c hk τs t r p =
+      paid kept + owed kept + ((range K).filter fun k => opened k).card := by
+  have ha := partition_on dep la c hk τs t r p kept
+  rw [kept_ready] at ha
+  have hb := partition_on dep la c hk τs t r p (range K)
+  apply add_left_cancel (a := ((range K).filter fun k => claim t r p k = .ready).card)
+  change _ + (paid (range K) + owed (range K)) = _
+  rw [hb,← add_assoc,ha,add_comm]
+  exact (card_filter_add_card_filter_not (fun k => opened k)).symm
+
+theorem residual_mem :
+    residual dep la c hk τs t r p ∈
+      Set.Icc (owed kept) (owed kept + ((range K).filter fun k => opened k).card) := by
+  have hs : kept ⊆ range K := filter_subset _ _
+  have hsub (q : ℕ → Prop) [DecidablePred q] :
+      ((kept).filter q).card ≤ ((range K).filter q).card :=
+    card_le_card (filter_subset_filter q hs)
+  constructor
+  · change owed kept ≤ owed (range K)
+    exact add_le_add (sum_le_sum fun _ _ => Nat.sub_le_sub_right (hsub _) _) (hsub _)
+  have hc : paid kept ≤ paid (range K) :=
+    sum_le_sum fun _ _ => min_le_min le_rfl (hsub _)
+  have ha := rise_partition dep la c hk τs h t p n r
+  omega
+
+end Rises
+
+section Prices
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (switchRate)
+
+def originalBill (t : Time) (p : U) :=
+  (c.missed : ℝ≥0∞) * roomMean (fun r p => (residual dep la c hk τs t r p : ℝ≥0∞)) p
+
+def remainingBill (h t : Time) (p : U) (n : ℕ) :=
+  (c.missed : ℝ≥0∞) * roomMean (fun r p =>
+    (residualIn dep la c hk τs t r p (remaining dep la c hk h t p n r) : ℝ≥0∞)) p
+
+/-- Remove any number of sender events before averaging over the prior.
+The number may depend on the trajectory. It is only a proof index. -/
+def afterRises (h t : Time) (p : U) :=
+  ⨅ n, remainingBill dep la c hk τs h t p n
+
+local notation "X" => originalBill dep la c hk τs
+local notation "Y" => afterRises dep la c hk τs
+
+theorem afterRises_mem (h t : Time) (p : U) :
+    X t p ∈ Set.Icc (Y h t p) (Y h t p + Switch.credit dep la c hk h t p) := by
+  constructor
+  · refine iInf_le_of_le 0 (mul_le_mul_right (mul_le_mul_right (sum_le_sum fun r _ => ?_) _) _)
+    exact Nat.cast_le.mpr (residual_mem dep la c hk τs h t p 0 r).1
+  rw [← tsub_le_iff_right]
+  refine le_iInf fun n => tsub_le_iff_right.mpr ?_
+  refine le_trans ?_ (add_le_add le_rfl (le_iSup _ n))
+  rw [originalBill,remainingBill,roomMean,roomMean,
+    mul_left_comm (c.missed : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,
+    mul_left_comm (c.missed : ℝ≥0∞) (R : ℝ≥0∞)⁻¹,← mul_add]
+  simp only [mul_sum (a := (c.missed : ℝ≥0∞)),← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  rw [Switch.released_eq,ENNReal.ofReal_mul c.missed.coe_nonneg,
+    ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast,← mul_add,← Nat.cast_add]
+  exact mul_le_mul_right (Nat.cast_le.mpr (residual_mem dep la c hk τs h t p n r).2) _
+
+/-- The only requests left to explain after deadline failures and delay
+increases. Keep the intersection at the same slot, before any limit. -/
+def afterRate (h : ℝ) :=
+  longRun fun t => ∫⁻ p, Y h t p ∂unifiedMeasure
+
+/-- A horizon-independent price for removing delay increases from the
+unexplained rate. The signed buffer balance telescopes, leaving only
+the revision fee in the infinite-horizon inequality. -/
+theorem residualRate_mem (hR : 0 < R) {h : ℝ} (hh : 0 ≤ h) :
+    (c.missed : ℝ≥0∞) * residualRate dep la c hk τs ∈
+      Set.Icc (afterRate dep la c hk τs h)
+        (afterRate dep la c hk τs h + ENNReal.ofReal (switchRate cfg tp h)) := by
+  have he : (longRun fun t => ∫⁻ p, X t p ∂unifiedMeasure) =
+      (c.missed : ℝ≥0∞) * residualRate dep la c hk τs := by
+    simp only [originalBill,lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+    exact limsup_weighted c.missed (fun t => Erasure.expectedCount (residual dep la c hk τs t))
+  rw [← he]
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+      (lintegral_mono fun p => (afterRises_mem dep la c hk τs h t p).1) _)
+  refine (Switch.rate_le dep la c hk hR hh X).trans (add_le_add ?_ le_rfl)
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => tsub_le_iff_right.mpr (afterRises_mem dep la c hk τs h t p).2) _)
+
+end Prices
 
 private theorem withheld_eq (t : Time) (p : U) :
     Restart.withheld dep la c hk t p =

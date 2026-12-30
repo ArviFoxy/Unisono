@@ -380,24 +380,54 @@ theorem released_le (ω : UnifiedSpace H R) (r : Fin R) {h : ℝ} (hh : 0 ≤ h)
       p.1 * kn.maxLat + p.2 * revisionCount dep la c (W ω) kn N F := by
   exact (released_le_sum dep la c hk ω r h F N K).trans (quote_sum_le dep la c hk ω r hh F N)
 
-/-- Credit can never include compulsory silence, short-run penalties,
-restart skips, or costs on played samples. -/
+private theorem relaxed_bounds (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N k : ℕ) :
+    (callbackClosed ((W ω).speaker r) k → relaxed dep la c hk ω r h F N k) ∧
+    (relaxed dep la c hk ω r h F N k → receiverClosed dep la c hk ω r k) := by
+  induction N with
+  | zero =>
+    exact ⟨fun he => (receiverClosed_iff dep la c hk ω r k).mpr
+      (callbackClosed_none la (S) (W ω) r k he),id⟩
+  | succ n ih =>
+    rw [relaxed]
+    dsimp only
+    split
+    · exact ⟨fun he => Bool.and_eq_true _ _ |>.mpr
+        ⟨ih.1 he,by rw [he]; rfl⟩,fun he => ih.2 ((Bool.and_eq_true _ _).mp he).1⟩
+    · exact ih
+
+/-- A slot leaves the binary closure set at most once, even when several
+rises cover it. A compulsory device closure stays in the set. -/
+def opened (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N k : ℕ) : Bool :=
+  receiverClosed dep la c hk ω r k && !relaxed dep la c hk ω r h F N k
+
+theorem opened_closed (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N k : ℕ)
+    (ho : opened dep la c hk ω r h F N k) :
+    receiverClosed dep la c hk ω r k ∧ ¬callbackClosed ((W ω).speaker r) k := by
+  obtain ⟨hx,hy⟩ := Bool.and_eq_true_iff.mp ho
+  refine ⟨hx,fun hz => ?_⟩
+  rw [(relaxed_bounds dep la c hk ω r h F N k).1 hz] at hy
+  contradiction
+
+theorem released_eq (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N K : ℕ) :
+    released dep la c hk ω r h F N K =
+      c.missed * (((range K).filter fun k => opened dep la c hk ω r h F N k).card : ℝ) := by
+  let x := receiverClosed dep la c hk ω r
+  let y := opened dep la c hk ω r h F N
+  have he : Gap.withoutDelivery x y = relaxed dep la c hk ω r h F N := by
+    funext k
+    have hs := (relaxed_bounds dep la c hk ω r h F N k).2
+    simp only [Gap.withoutDelivery,x,y,opened]
+    cases ha : relaxed dep la c hk ω r h F N k
+    · simp
+    · rw [hs ha]
+      rfl
+  rw [released,← he,Gap.delivery_eq x K y (fun _ hy => (Bool.and_eq_true_iff.mp hy).1),occ]
+
+/-- Only the missed samples released inside rises enter this credit.
+Device closures, source skips and played samples contribute nothing. -/
 theorem released_mem (ω : UnifiedSpace H R) (r : Fin R) (h : ℝ) (F N K : ℕ) :
     released dep la c hk ω r h F N K ∈ Set.Icc 0 (opportunityLoss dep la c hk ω r K) := by
-  have hz (k) :
-      (callbackClosed ((W ω).speaker r) k → relaxed dep la c hk ω r h F N k) ∧
-      (relaxed dep la c hk ω r h F N k → receiverClosed dep la c hk ω r k) := by
-    induction N with
-    | zero =>
-      exact ⟨fun he => (receiverClosed_iff dep la c hk ω r k).mpr
-        (callbackClosed_none la (S) (W ω) r k he),id⟩
-    | succ n ih =>
-      rw [relaxed]
-      dsimp only
-      split
-      · exact ⟨fun he => Bool.and_eq_true _ _ |>.mpr
-          ⟨ih.1 he,by rw [he]; rfl⟩,fun he => ih.2 ((Bool.and_eq_true _ _).mp he).1⟩
-      · exact ih
+  have hz := relaxed_bounds dep la c hk ω r h F N
   exact ⟨sub_nonneg.mpr (Gap.optimum_mono K c.missed.coe_nonneg
       fun k => (hz k).2), sub_le_sub_left (Gap.optimum_mono K c.missed.coe_nonneg
         fun k => (hz k).1) _⟩

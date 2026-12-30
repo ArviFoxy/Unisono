@@ -3528,8 +3528,22 @@ evaluates the regime and redraw indices at random times. Changing the
 selected scale or level leaves its index fixed. In particular, the
 receive jitter uses the actual arrival at the interface, which already
 includes transmission jitter, routing, retries and packet jitter.
-[`Bound.gauss` and `Bound.mark`](../lean/Unisono/Bellman/TransitMoments.lean)
+[`Bound.gauss`, `Bound.volatility` and `Bound.mark`](../lean/Unisono/Bellman/TransitMoments.lean)
 then integrate one selected innovation at a time.
+
+For send, receive, link and packet jitter, the selected volatility
+is sigmoid(μ + σ Z) with Z standard normal. Replacing the continuous
+tanh modulation by its upper bound of one leaves an exponential of
+this volatility. With a = σ/4 the expected multiplier is at most
+
+    min(exp(1), exp(sigmoid(μ)) × (exp(a²/2) + a/2)).
+
+The sigmoid has slope at most 1/4. For Z ≤ 0 use its value at μ,
+and for Z > 0 integrate the exponential of the linear upper bound.
+`host_jitter_scale` and `link_jitter_scale` preserve the round trip
+indicator while integrating the draw. At the receiver the proof
+checks that changing the receive volatility leaves the preceding
+arrival time unchanged, even when a regime switches in transit.
 
 [`Transit.retry_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 bounds the retry contribution to Mⱼ in two ways. Let p be the failure
@@ -3594,6 +3608,59 @@ for savings at positive miss price and slow clock rate v is
 The right-hand side can be negative, particularly with the coarse
 synchronization allowance. The full-prior bound on E is open. A replay
 of `excess` and `outside` alone cannot establish this condition.
+
+#### Requests during buffer increases
+
+When the target buffer grows by x seconds, the interval between the
+old and new playout times can account for some withheld commands.
+Trim h/2 seconds from each end, for any h ≥ 0. Take the union over
+the first n sender events. Only withheld slots with timely callbacks
+can leave the count. Write B for the number of such slots in the
+union, and D₀ = Σᵢ min(nᵢ, dᵢ) for the original capped count with
+block lengths nᵢ. Recompute the caps on the remaining slots, denoting
+the new counts by primes. [`WindowService.rise_partition`](../lean/Unisono/Bellman/WindowService.lean)
+gives the exact identity
+
+    D₀ + X + O = B + D₀′ + X′ + O′.
+
+For example, three requests against a late two-frame block give two
+charged slots and one excess slot. If two requests fall inside a buffer
+increase, the remaining request fits under the cap. The increase
+therefore accounts for one charged slot and one excess slot. Subtracting
+both from the excess would count one slot twice.
+
+Define E′ as the limsup expected rate of c.missed × (X′ + O′). Average
+over speakers and take the infimum over finite sender prefixes on each
+trajectory before integration. E′ includes the miss price, while E is
+in slots per second. `WindowService.residualRate_mem` gives
+
+    E′ ≤ c.missed × E ≤ E′ + switchRate(h).
+
+The [initial stored delay](#service-cost-during-a-buffer-increase)
+contributes a bounded cost per trajectory. It vanishes after division
+by elapsed time. The cap on the rate of revisions and the limit on
+downward adjustments bound the recurring cost of upward adjustments. This requires no independence assumption
+between buffer changes and late packets.
+
+[`Transit.excess_le_rises`](../lean/Unisono/Bellman/Transit.lean) substitutes
+this estimate into the comparison with any admissible policy.
+`Transit.controller_le_rise_probes` and `Transit.allLosses_le_rise_probes`
+bound the controller cost and the device floor plus accumulated decision
+losses by the same sum
+
+    deliveryAllowance + c.missed × D_transit + E′ + switchRate(h).
+
+Here `deliveryAllowance` includes the synchronization charge from the
+[probe exchanges](#from-packet-delivery-to-clock-error) described below. Let F₀ be its
+non-sync costs, b the base squared radius, and z the ordinary probe
+energy plus the clock allowance. A sufficient test for savings is
+
+    E′ + c.sync × (√b + √(z + packetRate))²
+        < c.missed × (v − D_transit) − F₀ − switchRate(h).
+
+The evaluator reports each intercept with the other unknown set to
+zero, using h = 0. These are separate limits on the same budget.
+The full-prior values of E′ and packetRate remain open.
 
 #### Synchronization from two local readings
 

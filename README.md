@@ -506,8 +506,11 @@ the packet can still incur retries and jitter.
 When capture holds at least two blocks and the sender can send every
 fresh block, the `transit` lines give a [full-prior delivery
 bound](docs/theorems.md#delivery-without-an-assumed-late-packet-rate).
-The evaluator uses the speaker lead as the transit budget. The theorem
-allows any positive budget. The `joint deadline` line covers queues,
+The transit budget defaults to the speaker lead. `--transit-us N`
+uses a positive budget in microseconds for the analysis and enables
+`--windows`. It leaves the hardware lead, receiver and score unchanged.
+A later deadline makes delivery easier to prove and leaves more early
+requests for the receiver analysis. The `joint deadline` line covers queues,
 capture spill and losses. Add the MAC stall allowance, then charge the
 probability of a long base round trip and the remaining delays on
 shorter paths. This replaces the earlier forward propagation and
@@ -570,6 +573,23 @@ rate of `excess + outside` still needs a bound. The `full window /s`
 row estimates the additional credit over the single-block calculation
 for the same playback. Actual misses also include device erasures and
 additional skips.
+
+A buffer increase can leave a speaker waiting for its new playback time.
+`RiseClaims` takes out withheld requests inside those intervals when the
+device was on time, then reapplies each block's cap. `overlap` counts
+the reduction in `charged` and `removed` counts the reduction in
+`excess + outside`. Their sum counts each such request once, including
+when two intervals overlap. This changes only how the proof accounts
+for a miss. The score still charges the missed sample.
+
+The [joint bound](docs/theorems.md#requests-during-buffer-increases)
+pays for these intervals using the controller's limits on buffer
+adjustments. `outside rises /s` estimates the remaining cost in a replay.
+`after rises with probes /s` shows how much room the bound leaves for
+that cost at zero probe outage cost, and separately for probe outages
+if the remaining cost vanishes. A probe outage requires an interval
+without a timely exchange. One lost ping alone need not cause one.
+Both costs draw on the same budget. Both long-run rates are open.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
