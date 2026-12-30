@@ -1568,6 +1568,21 @@ structure Gates (K : Type) where
   fallback : K
   steps : List (K × K)
 
+/-- Every directional estimate covers the full cost on routes whose
+round trip exceeds all the cutoffs, including the fallback. -/
+def Gates.longest (g : Gates K) : K :=
+  g.steps.foldr (fun e b => sMax e.2 b) g.fallback
+
+/-- Fraction of a block already covered by the delay estimate. On
+a short route, charge only the part of the remaining transit budget
+consumed before kernel arrival. This is a proof allowance, evaluated
+after playback. The receiver cannot observe these physical delays. -/
+def wireFraction (cut τ rtt forward extra : K) : K :=
+  if AlgScalar.lt cut rtt then s1
+  else if AlgScalar.lt forward τ then
+    sMax s0 (sMin s1 (sDiv extra (sSub τ forward)))
+  else s1
+
 /-- The first component is the cheapest price so far. A cheaper gate
 can lose at most the difference on draws beyond its threshold. -/
 def refineLeg (pi τ fallback : K) (pairs : Nat) : List (K × K) → K × K

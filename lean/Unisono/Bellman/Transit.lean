@@ -129,15 +129,15 @@ variable (τs : Fin R → ℝ) (cuts : Fin R → Gates ℝ)
 
 private def residual (r : Fin R) (b : ℕ) (p : U) :=
   if dep.host r = dep.sender then 0 else
-    wire dep r b p + overrun dep b (dep.host r) (τs r) p
+    wire dep r b p + useAt dep b (dep.host r) (cuts r).longest (τs r) p
 
 private theorem residual_meas (pairs : ℕ) (r : Fin R) (b : ℕ) :
-    Measurable (residual dep τs r b) := by
+    Measurable (residual dep τs cuts r b) := by
   unfold residual
   by_cases h : dep.host r = dep.sender
   · simp only [ite_eq_left h, measurable_const]
   simp only [ite_eq_right h]
-  exact (wire_meas ..).add (overrun_meas dep (Ne.symm h) b (τs r) pairs)
+  exact (wire_meas ..).add (measurable_useAt dep (Ne.symm h) b (cuts r).longest (τs r) pairs)
 
 /-- The proof can use a different list of directional cutoffs
 for every remote. Local handovers have no wire. -/
@@ -160,21 +160,21 @@ variable (hcut : ∀ r, (cuts r).Valid (τs r))
 include hcut
 
 private theorem residual_mean (pairs : ℕ) (r : Fin R) (b : ℕ) :
-    (∫⁻ p, residual dep τs r b p ∂unifiedMeasure) ≤ share dep τs cuts pairs r := by
+    (∫⁻ p, residual dep τs cuts r b p ∂unifiedMeasure) ≤ share dep τs cuts pairs r := by
   unfold residual share
   by_cases h : dep.host r = dep.sender
   · simp only [ite_eq_left h, lintegral_zero, le_refl]
   simp only [ite_eq_right h]
   rw [lintegral_add_left (wire_meas ..)]
   exact add_le_add (wire_mean ..)
-    (overrun_mean dep (Ne.symm h) b (hcut r) pairs).1
+    (use_mean dep (Ne.symm h) b (hcut r) pairs).1
 
 variable (hc : 1 < dep.captureBuffer)
 include hc
 
 private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
     (hq : deadlineQueues dep r (τs r) b p < 1) (hs : Exposure.Queue.stall dep r b p < 1)
-    (he : residual dep τs r b p < 1) :
+    (he : residual dep τs cuts r b p < 1) :
     Direct.failure dep r (τs r) b b p = 0 := by
   have hh := Exposure.Queue.hostGuard_clear dep r
     (lt_of_le_of_lt (Exposure.Queue.hostGuard_le_deadlineQueues dep r _ _ _) hq)
@@ -210,23 +210,37 @@ private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
   refine ⟨rfl, hh.2 _ ?_⟩
   rw [free_reach dep r b p hr ha hs]
   refine add_le_add hh.1 (le_of_not_gt fun ht' => ?_)
-  rw [overrun, ite_eq_left ht'] at he
-  exact he.not_ge le_add_self
+  have hlate := overrun_le dep b (dep.host r) (cuts r).longest (τs r) p
+  rw [overrun, ite_eq_left ht'] at hlate
+  exact he.not_ge (hlate.trans le_add_self)
 
-private theorem failure_bound (r : Fin R) (b : ℕ) (p : U) :
-    Direct.failure dep r (τs r) b b p ≤ deadlineQueues dep r (τs r) b p +
-      (Exposure.Queue.stall dep r b p + residual dep τs r b p) := by
-  have hu : Direct.failure dep r (τs r) b b p ≤ 1 := by
-    unfold Direct.failure
-    split <;> first | exact zero_le | exact le_rfl
+/-- Outside the queue, stall and loss charges, the kernel arrival
+gives exactly the wire fraction bounded at the directional cutoffs. -/
+private theorem wireCharge_bound (r : Fin R) (b : ℕ) (p : U) :
+    Direct.wireCharge dep r (τs r) b (cuts r).longest b p ≤ deadlineQueues dep r (τs r) b p +
+      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) := by
   by_cases h : deadlineQueues dep r (τs r) b p +
-      (Exposure.Queue.stall dep r b p + residual dep τs r b p) < 1
-  · rw [failure_zero dep τs cuts hcut hc r b p (lt_of_le_of_lt le_self_add h)
-      (lt_of_le_of_lt (le_self_add.trans le_add_self) h)
-      (lt_of_le_of_lt (le_add_self.trans le_add_self) h)]
-    exact zero_le
-  exact hu.trans (le_of_not_gt h)
-
+      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) < 1
+  · have hq := lt_of_le_of_lt le_self_add h
+    have hs := lt_of_le_of_lt (le_self_add.trans le_add_self) h
+    have hz := failure_zero dep τs cuts hcut hc r b p hq hs
+      (lt_of_le_of_lt (le_add_self.trans le_add_self) h)
+    rw [Direct.wireCharge]
+    dsimp only
+    rw [hz, max_eq_right zero_le]
+    split
+    · exact zero_le
+    next hr =>
+      have ha : allowance dep r b p < 1 := by
+        rw [deadlineQueues,ite_eq_right hr] at hq
+        exact lt_of_le_of_lt le_self_add hq
+      have hu : (W p).network.reach dep.sender (dep.host r) ((W p).source.handed b) b -
+          (W p).source.handed b - forwardDelay dep p (dep.host r) = extra dep b (dep.host r) p := by
+        change reaches _ _ dep _ _ _ _ - _ - _ = _
+        rw [free_reach dep r b p hr ha hs,add_sub_cancel_left,forwardDelay,add_sub_cancel_left]
+      rw [hu, residual,ite_eq_right hr]
+      exact (le_add_self.trans le_add_self).trans le_add_self
+  exact (Direct.wireCharge_le_one ..).trans (le_of_not_gt h)
 
 /-- Missing frame capacity per second. Only the remote part of the
 speaker average pays for drops, MAC stalls and wire delays. -/
@@ -238,14 +252,14 @@ def debit (pairs : ℕ) :=
 variable (hR : 0 < R)
 include hR
 
-/-- Full-prior upper bound for the cost of the failed original deadlines.
-No rate of successful transmissions or joined playback is assumed. -/
-theorem fixedDebit_le (pairs : ℕ) :
-    Direct.fixedDebit dep τs ≤ debit dep τs cuts pairs := by
+/-- The same full-prior debit covers both failed original deadlines
+and the spent fraction of each on-time remote block. -/
+theorem wireDebit_le (pairs : ℕ) :
+    Direct.wireDebit dep τs cuts ≤ debit dep τs cuts pairs := by
   let q := fun r => deadlineQueues dep r (τs r)
   have hq : ∀ r b, Measurable (q r b) :=
     fun r => Exposure.Queue.measurable_deadlineQueues dep r ((hcut r).1.1.trans (hcut r).1.2).le
-  have h := price_mono dep (failure_bound dep τs cuts hcut hc)
+  have h := price_mono dep (wireCharge_bound dep τs cuts hcut hc)
   rw [price_add dep hq, price_add dep (fun r b => Exposure.Queue.measurable_stall dep r b)] at h
   refine le_trans (limsup_le_limsup (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (h t) _)) ?_
@@ -254,9 +268,14 @@ theorem fixedDebit_le (pairs : ℕ) :
   · intro r
     rw [← deadlineQueueRate_eq]
     exact Exposure.Queue.deadlineQueues_rate dep r ((hcut r).1.1.trans (hcut r).1.2).le
-  exact price_per_block dep (pay := fun _ => residual dep τs)
-    (fun _ => residual_meas dep τs pairs) _ (share_finite dep τs cuts hR pairs)
+  exact price_per_block dep (pay := fun _ => residual dep τs cuts)
+    (fun _ => residual_meas dep τs cuts pairs) _ (share_finite dep τs cuts hR pairs)
     (fun _ => residual_mean dep τs cuts hcut pairs)
+
+/-- The physical delivery bound still counts only actual failures. -/
+theorem fixedDebit_le (pairs : ℕ) :
+    Direct.fixedDebit dep τs ≤ debit dep τs cuts pairs :=
+  (Direct.fixedDebit_le_wire dep τs cuts).trans (wireDebit_le dep τs cuts hcut hc hR pairs)
 
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
   (hb : tightFreshAudioBudgetOk dep la c kn)
@@ -511,38 +530,38 @@ theorem allLosses_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_attempts dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
-/-- Use the entire already priced block for each late original. Take
-the positive part only after totalling all receiver counts on a draw. -/
+/-- Count the full charge on late originals and the wire fraction on
+timely originals. Take the positive part only after totalling the room. -/
 def balanceAllowance (target : Time → UnifiedSpace H R → ℕ) (pairs : ℕ) (h : ℝ) :=
   c.missed * debit dep τs cuts pairs +
-    (Balance.rate dep la c hk τs target h + ENNReal.ofReal (switchRate cfg tp h))
+    (Balance.rate dep la c hk τs cuts target h + ENNReal.ofReal (switchRate cfg tp h))
 
 local notation "outputs" => balanceAllowance dep τs cuts la c hk (Balance.slots dep)
 local notation "supply" => balanceAllowance dep τs cuts la c hk (Balance.source dep)
 local notation "gross" => (c.missed : ℝ≥0∞) * ENNReal.ofReal slow
 
-omit hcut hc hb hp in
+omit hcut hc hp in
 /-- Both balances are bounded by the previous allowance. Startup can
 affect their ordering on a short prefix, but has zero asymptotic cost. -/
 theorem balance_le_rises (pairs : ℕ) (h : ℝ) :
     supply pairs h ≤ outputs pairs h ∧ outputs pairs h ≤ bill pairs h :=
-  ⟨add_le_add le_rfl (add_le_add (Balance.source_rate_le dep la c hk τs hR h) le_rfl),
-    add_le_add le_rfl (add_le_add (Balance.rate_le dep la c hk τs h) le_rfl)⟩
+  ⟨add_le_add le_rfl (add_le_add (Balance.source_rate_le dep la c hk τs cuts hR h) le_rfl),
+    add_le_add le_rfl (add_le_add (Balance.rate_le dep la c hk τs cuts hR hb h) le_rfl)⟩
 
 omit hp in
 theorem prediction_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
     c.missed * Restart.predictionRate dep la c hk ≤ outputs pairs h :=
-  (Balance.prediction_le dep la c hk τs hR hb hh).trans
-    (add_le_add (mul_le_mul_right (fixedDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl)
+  (Balance.prediction_le dep la c hk τs cuts hR hb hh).trans
+    (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl)
 
 omit hp in
 /-- The source prefix earns the price of the slow-clock supply,
-less late originals, delay increases and the supply shortfall. -/
+less the wire price, delay increases and the supply shortfall. -/
 theorem source_le_issued_add (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
     gross ≤ issuedCreditRate dep la c hk + supply pairs h :=
-  (Balance.source_le_issued_add dep la c hk τs hR hb hh).trans
+  (Balance.source_le_issued_add dep la c hk τs cuts hR hb hh).trans
     (add_le_add le_rfl
-      (add_le_add (mul_le_mul_right (fixedDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl))
+      (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl))
 
 omit hp in
 /-- Apply the output balance to the service part of the loss between

@@ -14,7 +14,7 @@ The equality applies to the expected charge, never to individual runs.
 -/
 @[expose] public noncomputable section
 namespace Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct
-open MeasureTheory Finset
+open MeasureTheory Finset Filter
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming.RunMeasurable
@@ -129,6 +129,38 @@ def failure (q : ℕ) (p : U) : ℝ≥0∞ :=
   if directBy ((W p).source.kept b) ((W p).source.handed b) (cutoff dep τ p b)
     (arrival dep r b q p) then 0 else 1
 
+/-- Charge one block for an actual deadline failure. An on-time
+remote original can use the fraction already priced by the wire
+estimate. Use the kernel arrival here, before the receiver pause. -/
+def wireCharge (cut : ℝ) (q : ℕ) (p : U) : ℝ≥0∞ :=
+  let j := dep.host r
+  let elapsed := (W p).network.reach dep.sender j ((W p).source.handed b) q -
+    (W p).source.handed b
+  let f := forwardDelay dep p j
+  max (failure dep r τ b q p) (if j = dep.sender then 0 else
+    ENNReal.ofReal (Transit.wireFraction cut τ
+      (PathSample.baseRtt (extractHyper p.1) dep.sender j) f (elapsed - f)))
+
+omit [Fintype H] in
+theorem wireCharge_le_one (cut : ℝ) (q : ℕ) (p : U) :
+    wireCharge dep r τ b cut q p ≤ 1 := by
+  refine max_le ?_ ?_
+  · unfold failure
+    split <;> first | exact zero_le | exact le_rfl
+  split
+  · exact zero_le
+  exact ENNReal.ofReal_le_one.mpr (Transit.wireFraction_mem ..).2
+
+omit [Fintype H] in
+theorem wireCharge_full (cut : ℝ) (q : ℕ) (p : U) (hr : dep.host r ≠ dep.sender)
+    (hl : cut < PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r)) :
+    wireCharge dep r τ b cut q p = 1 := by
+  refine le_antisymm (wireCharge_le_one ..) (le_max_of_le_right ?_)
+  have he : AlgScalar.lt cut (PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r)) =
+      true := decide_eq_true hl
+  rw [ite_eq_right hr,Transit.wireFraction,ite_eq_left he]
+  exact ENNReal.ofReal_one.ge
+
 /-- For a local or overwritten block the packet ordinal has no effect.
 The fresh budget ensures a retained remote original has an ordinal. -/
 def pick (p : U) : ℕ :=
@@ -156,6 +188,18 @@ theorem measurable_failure (q : ℕ) : Measurable (failure dep r τ b q) := by
   exact (measurableSet_eq_fun (hw.source_kept b) measurable_const).inter
     ((measurableSet_le (hw.handed b) hd).inter ((measurableSet_option_isSome ha).inter
       (measurableSet_le (measurable_option_getD measurable_const ha) hd)))
+
+omit [Fintype H] in
+private theorem measurable_wireCharge (cut : ℝ) (q : ℕ) :
+    Measurable (wireCharge dep r τ b cut q) := by
+  have hw := unifiedWorld_measurableWorld dep
+  have ha := (hw.reach dep.sender (dep.host r)).comp
+    ((measurable_id.prodMk (hw.handed b)).prodMk (measurable_const (a := q)))
+  have hf := forwardDelay_measurable dep (dep.host r)
+  exact (measurable_failure dep r τ b q).max (Measurable.ite (MeasurableSet.const _)
+    measurable_const (Transit.wireFraction_meas cut τ
+      ((measurable_baseRtt_hyper dep.sender (dep.host r)).comp measurable_fst) hf
+      ((ha.sub (hw.handed b)).sub hf)).ennreal_ofReal)
 
 private theorem measurable_pick : Measurable (pick dep la c hk r b) := by
   have hw := unifiedWorld_measurableWorld dep
@@ -193,8 +237,10 @@ private theorem stable (hb : tightFreshAudioBudgetOk dep la c kn)
 
 omit [Fintype H] in
 private theorem same (n q : ℕ) (p : U) (u v x y : ℝ) :
-    failure dep r τ b q (replace dep.sender (dep.host r) q p u v x y) =
-      failure dep r τ b n (replace dep.sender (dep.host r) n p u v x y) := by
+    let a := replace dep.sender (dep.host r) q p u v x y
+    let d := replace dep.sender (dep.host r) n p u v x y
+    failure dep r τ b q a = failure dep r τ b n d ∧
+      ∀ cut, wireCharge dep r τ b cut q a = wireCharge dep r τ b cut n d := by
   let i := dep.sender
   let j := dep.host r
   let p₁ := replace i j q p u v x y
@@ -206,12 +252,26 @@ private theorem same (n q : ℕ) (p : U) (u v x y : ℝ) :
   have hs : (W p₁).source = (W p₂).source := hw.2.1
   obtain ⟨a₁,b₁,c₁,d₁⟩ := marks i j q p u v x y
   obtain ⟨a₂,b₂,c₂,d₂⟩ := marks i j n p u v x y
-  have hd (s : Time) : (W p₁).network.deliver i j s q = (W p₂).network.deliver i j s n :=
-    (hw.2.2.2.2 i j s q n (a₁.trans a₂.symm) (b₁.trans b₂.symm)
-      (c₁.trans c₂.symm) (d₁.trans d₂.symm)).1
-  change failure dep r τ b q p₁ = failure dep r τ b n p₂
-  unfold failure arrival cutoff Exposure.Queue.stamp
-  simp only [hs, hd, i, j]
+  have hp (s : Time) := hw.2.2.2.2 i j s q n (a₁.trans a₂.symm) (b₁.trans b₂.symm)
+    (c₁.trans c₂.symm) (d₁.trans d₂.symm)
+  have hd (s : Time) : (W p₁).network.deliver i j s q = (W p₂).network.deliver i j s n := (hp s).1
+  have hr (s : Time) : (W p₁).network.reach i j s q = (W p₂).network.reach i j s n := (hp s).2
+  have hf : failure dep r τ b q p₁ = failure dep r τ b n p₂ := by
+    unfold failure arrival cutoff Exposure.Queue.stamp
+    simp only [hs, hd, i, j]
+  refine ⟨hf, fun cut => ?_⟩
+  have hsplit : forwardDelay dep p₁ j = forwardDelay dep p₂ j := by
+    have hg (a : HostPair H) :
+        extractDyn p₁.2 (.pairSplitG a) = extractDyn p₂.2 (.pairSplitG a) :=
+      congrArg (extractDynCoord _) (he _ (by nofun))
+    unfold forwardDelay PathSample.baseSplit
+    split
+    · rfl
+    · simp only [hg]
+      rfl
+  change wireCharge dep r τ b cut q p₁ = wireCharge dep r τ b cut n p₂
+  simp only [wireCharge, hf, hs, hr, hsplit, i, j]
+  rfl
 
 /-- The actual fresh send and any fixed ordinal have the same probability
 of missing this deadline, even when previous packets affected scheduling. -/
@@ -219,7 +279,17 @@ theorem integral_failure_eq (hb : tightFreshAudioBudgetOk dep la c kn) (n : ℕ)
     ∫⁻ p, failure dep r τ b (pick dep la c hk r b p) p ∂unifiedMeasure =
       ∫⁻ p, failure dep r τ b n p ∂unifiedMeasure :=
   sample_at_index dep.sender (dep.host r) n _ (measurable_pick dep la c hk r b)
-    _ (measurable_failure dep r τ b) (stable dep la c hk r b hb) (same dep r τ b n)
+    _ (measurable_failure dep r τ b) (stable dep la c hk r b hb)
+    (fun q p u v x y => (same dep r τ b n q p u v x y).1)
+
+/-- Selection using past packet outcomes does not bias the fractional
+charge. The bound uses both application delivery and kernel arrival. -/
+theorem integral_wireCharge_eq (hb : tightFreshAudioBudgetOk dep la c kn) (cut : ℝ) (n : ℕ) :
+    ∫⁻ p, wireCharge dep r τ b cut (pick dep la c hk r b p) p ∂unifiedMeasure =
+      ∫⁻ p, wireCharge dep r τ b cut n p ∂unifiedMeasure :=
+  sample_at_index dep.sender (dep.host r) n _ (measurable_pick dep la c hk r b)
+    _ (measurable_wireCharge dep r τ b cut) (stable dep la c hk r b hb)
+    (fun q p u v x y => (same dep r τ b n q p u v x y).2 cut)
 
 private def actual (p : U) : ℝ≥0∞ :=
   failure dep r τ b (pick dep la c hk r b p) p
@@ -341,6 +411,49 @@ theorem late_rate :
     longRun (fun t => Erasure.expectedCount (lateFrames dep la c hk τs t)) = fixedDebit dep τs := by
   simp only [Erasure.expectedCount,late_price dep la c hk τs hb]
   exact sent_rate dep la c hk τs hb
+
+section Wire
+variable (cuts : Fin R → Transit.Gates ℝ)
+
+/-- The wire price is evaluated on the packet ordinal chosen by the
+sender. Its expectation can use a fixed ordinal, even on shared links. -/
+def chosen (j : Fin R) (k : ℕ) (p : U) :=
+  wireCharge dep j (τs j) k (cuts j).longest (pick dep la c hk j k p) p
+
+def wireDebit :=
+  longRun (price dep fun j k => wireCharge dep j (τs j) k (cuts j).longest k)
+
+omit hb in
+private theorem measurable_chosen (j : Fin R) (k : ℕ) :
+    Measurable (chosen dep la c hk τs cuts j k) :=
+  measurable_selected _ (measurable_pick dep la c hk j k) _
+    (measurable_wireCharge dep j (τs j) k (cuts j).longest)
+
+omit hb in
+theorem measurable_wireBill (t : Time) :
+    Measurable (roomMean (blockPrice dep (chosen dep la c hk τs cuts) t)) :=
+  measurable_const.mul (Finset.measurable_sum _ fun j _ =>
+    measurable_prefix dep (measurable_chosen dep la c hk τs cuts) t j)
+
+theorem wire_rate :
+    longRun (price dep (chosen dep la c hk τs cuts)) = wireDebit dep τs cuts :=
+  congrArg longRun (rate_eq dep (measurable_chosen dep la c hk τs cuts)
+    (fun j k => measurable_wireCharge dep j (τs j) k (cuts j).longest k)
+    (fun j k => integral_wireCharge_eq dep la c hk j (τs j) k hb (cuts j).longest k))
+
+theorem late_le_wire (t : Time) (j : Fin R) (p : U) :
+    (lateFrames dep la c hk τs t j p : ℝ≥0∞) ≤
+      blockPrice dep (chosen dep la c hk τs cuts) t j p := by
+  rw [late_price dep la c hk τs hb]
+  exact mul_le_mul_right (sum_le_sum fun _ _ => le_max_left ..) _
+
+omit hb [Fintype H] in
+theorem fixedDebit_le_wire :
+    fixedDebit dep τs ≤ wireDebit dep τs cuts :=
+  limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (price_mono dep (fun _ _ _ => le_max_left ..) t) _)
+
+end Wire
 
 omit hb in
 theorem charged_le_late (t : Time) (j : Fin R) (p : U) (I : Finset ℕ) :

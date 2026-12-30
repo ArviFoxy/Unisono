@@ -690,7 +690,7 @@ private theorem legCost_step {τ s a b : ℝ} (hs : 0 ≤ s) (hab : a ≤ b) (ha
 omit hj support in
 private theorem cost_covers {τ s a : ℝ} (hs : 0 ≤ s) (ht : s*a < τ)
     {Y : U → ℝ} {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
-    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p)
+    (hl : ∀ p ∈ S, F p ≠ 0 → (τ - s * baseRtt (Θ p) i j) * (F p).toReal ≤ Y p)
     {q : ℝ} (hx : (∫⁻ p, cost τ s a Y p ∂law) ≤ ENNReal.ofReal ((τ-s*a)*q)) :
     (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal q := by
   have hd := sub_pos.mpr ht
@@ -700,13 +700,21 @@ private theorem cost_covers {τ s a : ℝ} (hs : 0 ≤ s) (ht : s*a < τ)
   by_cases hp : F p = 0
   · rw [hp,mul_zero]
     exact zero_le
-  refine (mul_le_of_le_one_right zero_le (h p)).trans ?_
   unfold legCost
   split
-  · refine ENNReal.ofReal_le_ofReal ?_
-    have hh := mul_le_mul_of_nonneg_left (le_max_right 0 (baseRtt (Θ p) i j - a)) hs
-    linarith only [hl p hp, hh]
-  exact le_rfl
+  · next hm =>
+    have hu := ENNReal.toReal_mono ENNReal.one_ne_top (h p)
+    rw [ENNReal.toReal_one] at hu
+    have hn := ne_top_of_le_ne_top ENNReal.one_ne_top (h p)
+    have he : s * (baseRtt (Θ p) i j - a) * (F p).toReal ≤
+        s * max 0 (baseRtt (Θ p) i j - a) :=
+      (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (le_max_right ..) hs)
+        ENNReal.toReal_nonneg).trans (mul_le_of_le_one_right (mul_nonneg hs (le_max_left ..)) hu)
+    nth_rw 1 [← ENNReal.ofReal_toReal hn]
+    rw [← ENNReal.ofReal_mul hd.le]
+    apply ENNReal.ofReal_le_ofReal
+    linarith only [hl p hm hp, he]
+  exact mul_le_of_le_one_right zero_le (h p)
 
 /-- The charge at a shorter reference needs one more RTT tail but
 the same unnormalized moment for Y. -/
@@ -729,7 +737,7 @@ private theorem lower_reference {τ s a δ q : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ 
 
 private theorem layer_mean {τ s δ : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ) (pairs : ℕ)
     {Y : U → ℝ} {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
-    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p)
+    (hl : ∀ p ∈ S, F p ≠ 0 → (τ - s * baseRtt (Θ p) i j) * (F p).toReal ≤ Y p)
     (n : ℕ) {a q : ℝ} (ha : a ≤ B) (ht : s*a < τ) (hq : 0 ≤ q)
     (hx : (∫⁻ p, cost τ s a Y p ∂law) ≤ ENNReal.ofReal ((τ-s*a)*q)) :
     let v := layerLeg Real.pi τ s δ pairs n a q
@@ -757,12 +765,14 @@ private theorem layer_mean {τ s δ : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ) (pair
     · exact ⟨⟨hq,le_rfl⟩, cost_covers dep B hs ht h hl hx⟩
 
 /-- Bound one forward direction for an arbitrary nonnegative delay
-allowance at the original RTT cutoff. All propagation layers use the
-same packet and the same joint law. -/
+allowance at the original RTT cutoff. A charge up to one is free
+outside the gate. Inside, its share of the remaining budget must be
+covered by the actual extra wire time. The same charge works at every
+lower reference because the price of the extra time scales by at most one. -/
 theorem leg_mean {τ s : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ) (pairs : ℕ)
     {Y : U → ℝ} (hy : Bound S Y (means Real.pi B pairs).total)
     {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
-    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p) :
+    (hl : ∀ p ∈ S, F p ≠ 0 → (τ - s * baseRtt (Θ p) i j) * (F p).toReal ≤ Y p) :
     (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
     leg Real.pi τ s B pairs ∈ Set.Icc (0 : ℝ) (min 1 (singleLeg Real.pi τ s B pairs)) := by
   have hq : 0 ≤ singleLeg Real.pi τ s B pairs :=

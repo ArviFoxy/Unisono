@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.TransitMarks
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
-import Unisono.Bellman.Forward
+public import Unisono.Bellman.Forward
 
 /-!
 # Forward transit at a receiver deadline
@@ -116,6 +116,48 @@ private theorem directed_bound {g : Gates ℝ} (hB : 0 ≤ late Real.pi τ g.fal
 
 end Refinement
 
+theorem Gates.le_longest (g : Gates ℝ) :
+    g.fallback ≤ g.longest ∧ ∀ e ∈ g.steps, e.2 ≤ g.longest := by
+  rcases g with ⟨b,xs⟩
+  induction xs with
+  | nil => exact ⟨le_rfl, by simp⟩
+  | cons e xs ih =>
+    refine ⟨ih.1.trans (le_max_right ..),fun d hd => ?_⟩
+    rcases List.mem_cons.mp hd with rfl | hx
+    · exact le_max_left ..
+    exact (ih.2 d hx).trans (le_max_right ..)
+
+theorem wireFraction_full {cut τ rtt f y : ℝ} (ht : τ ≤ f + y) :
+    wireFraction cut τ rtt f y = 1 := by
+  unfold wireFraction
+  split
+  · rfl
+  split
+  · next h =>
+    have hd : f < τ := of_decide_eq_true h
+    change max (0:ℝ) (min 1 (y / (τ - f))) = 1
+    rw [min_eq_left ((one_le_div (sub_pos.mpr hd)).mpr (by linarith only [ht])),
+      max_eq_right zero_le_one]
+  rfl
+
+/-- Inside the gate, a larger forward share can only reduce the
+budget left for the same charged fraction. -/
+private theorem wireFraction_fits {cut τ rtt f y z : ℝ} (hc : rtt ≤ cut)
+    (hf : f ≤ z) (hz : z < τ) (hx : ENNReal.ofReal (wireFraction cut τ rtt f y) ≠ 0) :
+    (τ - z) * (ENNReal.ofReal (wireFraction cut τ rtt f y)).toReal ≤ y := by
+  have hu := (wireFraction_mem cut τ rtt f y).1
+  rw [ENNReal.toReal_ofReal hu]
+  have hd := sub_pos.mpr (hf.trans_lt hz)
+  have he : wireFraction cut τ rtt f y ≤ y / (τ-f) := by
+    have h₀ := ENNReal.ofReal_pos.mp (pos_iff_ne_zero.mpr hx)
+    have h₁ : AlgScalar.lt cut rtt ≠ true := fun h => hc.not_gt (of_decide_eq_true h)
+    have h₂ : AlgScalar.lt f τ = true := decide_eq_true (hf.trans_lt hz)
+    rw [wireFraction,ite_eq_right h₁,ite_eq_left h₂] at h₀ ⊢
+    exact le_trans (max_eq_right ((lt_max_iff.mp h₀).resolve_left (lt_irrefl _)).le).le
+      (min_le_right ..)
+  rw [mul_comm]
+  exact (mul_le_mul_of_nonneg_left (sub_le_sub_left hf τ) hu).trans ((le_div_iff₀ hd).mp he)
+
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [DecidableEq H] [support : TimingSupport pop]
   (dep : Deployment H R) {j : H} (hj : dep.sender ≠ j) (b : ℕ)
 local notation "U" => UnifiedSpace H R
@@ -130,12 +172,26 @@ Arrival exactly at the deadline succeeds. -/
 def overrun (j : H) (τ : ℝ) (p : U) : ℝ≥0∞ :=
   if τ < baseSplit (Θ p) (Ω p) i j * baseRtt (Θ p) i j + extra dep b j p then 1 else 0
 
+/-- Pathwise share of the transit estimate. This also covers the
+entire free-wire overrun indicator, with the same expected allowance. -/
+def useAt (j : H) (cut τ : ℝ) (p : U) :=
+  ENNReal.ofReal (wireFraction cut τ (baseRtt (Θ p) i j)
+    (forwardDelay dep p j) (extra dep b j p))
+
+omit support in
+theorem overrun_le (j : H) (cut τ : ℝ) (p : U) :
+    overrun dep b j τ p ≤ useAt dep b j cut τ p := by
+  unfold overrun useAt
+  split
+  · next h =>
+    rw [forwardDelay,wireFraction_full h.le,ENNReal.ofReal_one]
+  exact zero_le
+
 include hj
 
-theorem overrun_meas (τ : ℝ) (pairs : ℕ) : Measurable (overrun dep b j τ) :=
-  Measurable.ite (measurableSet_lt measurable_const
-    (((measurable_baseSplit i j).mul ((measurable_baseRtt_hyper i j).comp measurable_fst)).add
-      (extra_mean dep hj b 0 pairs).meas)) measurable_const measurable_const
+theorem measurable_useAt (cut τ : ℝ) (pairs : ℕ) : Measurable (useAt dep b j cut τ) :=
+  (wireFraction_meas cut τ ((measurable_baseRtt_hyper i j).comp measurable_fst)
+    (forwardDelay_measurable dep j) (extra_mean dep hj b 0 pairs).meas).ennreal_ofReal
 
 /-- The pair coordinate is shared by the path and its reverse.
 Orient it so that positive draws increase the forward delay. -/
@@ -189,14 +245,14 @@ private theorem update_meas (c : DynCoord H R) :
   simp only [Function.update_of_ne h]
   exact (measurable_pi_apply _).comp measurable_fst
 
-private def atSplit (τ : ℝ) (x : ℝ) :=
-  ∫⁻ p, overrun dep b j τ (redrawCoordinate v p (orient dep hj x)) ∂law
+private def atSplit (cut τ : ℝ) (x : ℝ) :=
+  ∫⁻ p, useAt dep b j cut τ (redrawCoordinate v p (orient dep hj x)) ∂law
 
-private theorem atSplit_le {τ s B : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ)
+private theorem atSplit_le {cut τ s B : ℝ} (hc : B ≤ cut) (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ)
     (pairs : ℕ) (x : ℝ) (hle : ∀ p : U,
       let q := redrawCoordinate v p (orient dep hj x)
       baseSplit (Θ q) (Ω q) i j ≤ s) :
-    atSplit dep hj b τ x ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
+    atSplit dep hj b cut τ x ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
     leg Real.pi τ s B pairs ∈ Set.Icc (0 : ℝ) (min 1 (singleLeg Real.pi τ s B pairs)) := by
   let g (ω : DynSpace H R) := Function.update ω v (orient dep hj x)
   have hg : Measurable g := (update_meas v).comp (measurable_id.prodMk measurable_const)
@@ -208,25 +264,21 @@ private theorem atSplit_le {τ s B : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * 
     simp only [g, Function.update_of_ne he, h l hl])
   unfold atSplit
   refine leg_mean dep hj B hb hs ht pairs hm (fun p => ?_) ?_
-  · unfold overrun
-    split <;> first | exact le_rfl | exact zero_le
-  intro p hp
-  let q := redrawCoordinate v p (orient dep hj x)
-  have hq : τ < baseSplit (Θ q) (Ω q) i j * baseRtt (Θ q) i j + extra dep b j q := by
-    by_contra he
-    exact hp (ite_eq_right he)
+  · exact ENNReal.ofReal_le_one.mpr (wireFraction_mem ..).2
+  intro p hp hv
   have hr := mul_le_mul_of_nonneg_right (hle p) (baseRtt_nonneg (Θ p) i j)
-  exact hq.trans_le (add_le_add hr (extra_redraw dep hj b p _).le)
+  refine (wireFraction_fits (hp.trans hc) hr ((mul_le_mul_of_nonneg_left hp hs).trans_lt ht)
+    hv).trans_eq (extra_redraw dep hj b p _)
 
 /-- Fubini on the full joint law. Negating the pair draw for the
 opposite orientation preserves its standard normal distribution. -/
-private theorem integral_atSplit (τ : ℝ) (pairs : ℕ) :
-    (∫⁻ p, overrun dep b j τ p ∂law) = ∫⁻ x, atSplit dep hj b τ x ∂γ := by
-  have hf := overrun_meas dep hj b τ pairs
+private theorem integral_atSplit (cut τ : ℝ) (pairs : ℕ) :
+    (∫⁻ p, useAt dep b j cut τ p ∂law) = ∫⁻ x, atSplit dep hj b cut τ x ∂γ := by
+  have hf := measurable_useAt dep hj b cut τ pairs
   have ho : Measurable (orient dep hj) := by
     unfold orient
     split <;> first | exact measurable_id | exact measurable_neg
-  let F (p : U) (x : ℝ) := overrun dep b j τ (redrawCoordinate v p (orient dep hj x))
+  let F (p : U) (x : ℝ) := useAt dep b j cut τ (redrawCoordinate v p (orient dep hj x))
   have hF : Measurable (Function.uncurry F) := hf.comp
     ((measurable_fst.comp measurable_fst).prodMk ((update_meas v).comp
       ((measurable_snd.comp measurable_fst).prodMk (ho.comp measurable_snd))))
@@ -234,7 +286,7 @@ private theorem integral_atSplit (τ : ℝ) (pairs : ℕ) :
   change _ = ∫⁻ x, ∫⁻ p, F p x ∂law ∂γ
   rw [← lintegral_lintegral_swap (f := F) hF.aemeasurable]
   refine lintegral_congr fun p => ?_
-  let f (x : ℝ) := overrun dep b j τ (redrawCoordinate v p x)
+  let f (x : ℝ) := useAt dep b j cut τ (redrawCoordinate v p x)
   change (∫⁻ x, f x ∂γ) = ∫⁻ x, f (orient dep hj x) ∂γ
   by_cases h : (refOrientation H (pairOf i j hj)).1 = (i,j)
   · simp only [orient, ite_eq_left h]
@@ -247,13 +299,13 @@ private theorem integral_atSplit (τ : ℝ) (pairs : ℕ) :
 /-- A full-prior bound for each ordinal on a remote path. The same
 result compares it with both the layered and original RTT charges,
 for any list of valid cutoffs, even with repeated thresholds. -/
-theorem overrun_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) :
-    (∫⁻ p, overrun dep b j τ p ∂law) ≤ ENNReal.ofReal (directedLate Real.pi τ g pairs) ∧
+theorem use_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) :
+    (∫⁻ p, useAt dep b j g.longest τ p ∂law) ≤ ENNReal.ofReal (directedLate Real.pi τ g pairs) ∧
       directedLate Real.pi τ g pairs ≤ late Real.pi τ g.fallback pairs ∧
       late Real.pi τ g.fallback pairs ≤ min 1 (singleLeg Real.pi τ 1 g.fallback pairs) := by
-  rw [integral_atSplit dep hj b τ pairs]
+  rw [integral_atSplit dep hj b g.longest τ pairs]
   have ht : 1 * g.fallback < τ := by rw [one_mul]; exact hg.1.2
-  have full (x : ℝ) := atSplit_le dep hj b hg.1.1 zero_le_one ht pairs x
+  have full (x : ℝ) := atSplit_le dep hj b g.le_longest.1 hg.1.1 zero_le_one ht pairs x
     (fun _ => (baseSplit_lt_one ..).le)
   rw [← and_assoc]
   refine ⟨directed_bound (full 0).2.1 (fun x => (full x).1) ?_,(full 0).2.2⟩
@@ -262,8 +314,15 @@ theorem overrun_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) 
   have hp : 0 ≤ forwardShare e.1 := by
     change (0:ℝ) ≤ 1 / (1 + Real.exp (-(pop.splitCap * max 0 e.1)))
     exact div_nonneg zero_le_one (add_nonneg zero_le_one (Real.exp_pos _).le)
-  have cut (x : ℝ) (hx : x ≤ e.1) := atSplit_le dep hj b hb hp hs pairs x
+  have cut (x : ℝ) (hx : x ≤ e.1) := atSplit_le dep hj b (g.le_longest.2 e he) hb hp hs pairs x
     (fun p => split_le dep hj p hx)
   exact ⟨(cut e.1 le_rfl).2.1, fun x hx => (cut x hx).1⟩
+
+theorem overrun_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) :
+    (∫⁻ p, overrun dep b j τ p ∂law) ≤ ENNReal.ofReal (directedLate Real.pi τ g pairs) ∧
+      directedLate Real.pi τ g pairs ≤ late Real.pi τ g.fallback pairs ∧
+      late Real.pi τ g.fallback pairs ≤ min 1 (singleLeg Real.pi τ 1 g.fallback pairs) := by
+  obtain ⟨h,hu⟩ := use_mean dep hj b hg pairs
+  exact ⟨(lintegral_mono (overrun_le dep b j g.longest τ)).trans h,hu⟩
 
 end Unisono.Solutions.Tight.Bellman.Transit

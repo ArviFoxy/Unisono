@@ -165,6 +165,27 @@ theorem forwardDelay_measurable (i : H) : Measurable (fun ω => forwardDelay dep
   (measurable_baseSplit dep.sender i).mul
     ((measurable_baseRtt_hyper dep.sender i).comp measurable_fst)
 
+omit pop [DecidableEq H] support in
+theorem Transit.wireFraction_mem (cut τ rtt f y : ℝ) :
+    wireFraction cut τ rtt f y ∈ Set.Icc (0 : ℝ) 1 := by
+  unfold wireFraction
+  split
+  · exact ⟨zero_le_one,le_rfl⟩
+  split
+  · exact ⟨le_max_left ..,max_le zero_le_one (min_le_left ..)⟩
+  exact ⟨zero_le_one,le_rfl⟩
+
+omit pop [DecidableEq H] support in
+theorem Transit.wireFraction_meas {Ω : Type} [MeasurableSpace Ω]
+    (cut τ : ℝ) {a f y : Ω → ℝ} (ha : Measurable a) (hf : Measurable f) (hy : Measurable y) :
+    Measurable fun p => wireFraction cut τ (a p) (f p) (y p) := by
+  have he (x z : ℝ) : AlgScalar.lt x z = true ↔ x < z := decide_eq_true_iff
+  simp only [wireFraction,he]
+  exact Measurable.ite (measurableSet_lt measurable_const ha) measurable_const
+    (Measurable.ite (measurableSet_lt hf measurable_const)
+      (measurable_const.max (measurable_const.min (hy.div (measurable_const.sub hf))))
+      measurable_const)
+
 private def complementDelay (i : H) : ℝ :=
   PathSample.baseRtt (extractHyper p.1) dep.sender i - forwardDelay dep p i
 

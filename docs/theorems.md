@@ -3805,31 +3805,60 @@ replaces `packetRate`. The same E′ covers the remaining requests.
 `Transit.controller_le_attempts` and `Transit.allLosses_le_attempts`
 further split `remainingRate` using the [actual probe attempts](#repeated-probe-attempts).
 
-#### Using the full allowance for late originals
+#### How much of the delivery bound covers withheld commands?
 
 An original that misses its deadline contributes its entire block to
-the transit bound. Earlier accounting used only the part assigned to
-particular withheld requests. [`DeadlineBalance`](../lean/Unisono/Bellman/DeadlineBalance.lean)
-uses the spare allowance when bounding the total cost across the room.
-It makes no claim about which packet caused a particular miss.
+the transit bound. The same bound covers a fraction of a timely remote
+block too. Let g be the largest round-trip cutoff for its speaker,
+including the fallback. Let f be forward propagation, and let Y be the
+additional delay between handover and kernel arrival, before the
+receiving host queue. The [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
+computes the fraction
+
+    q = 1                               if Rⱼ > g or f ≥ τⱼ
+    q = min(1, max(0, Y / (τⱼ − f)))    otherwise.
+
+To see why this fits the bound, consider any directional estimate with
+cutoff b ≤ g, reference a ≤ b and f ≤ s Rⱼ. When Rⱼ > b that estimate
+already pays a full block. Otherwise f ≤ s Rⱼ ≤ s b < τⱼ and for q > 0
+
+    (τⱼ − s Rⱼ) q ≤ Y
+    (τⱼ − s a) q ≤ Y + s max(0, Rⱼ − a).
+
+Thus every step of the propagation calculation bounds the same fraction.
+[`Transit.use_mean`](../lean/Unisono/Bellman/TransitDirection.lean)
+integrates it over the direction draw. [`Transit.wireDebit_le`](../lean/Unisono/Bellman/Transit.lean)
+includes queues, stalls and losses. It bounds the maximum of the
+failure indicator and q, counting a late block once. Timely local
+blocks use zero. The total still costs at most D_transit.
 
 For a single draw up to time T let N count output slots, J count
 commands issued before device erasures, and B count source frames in
 the deterministic prefix, once per speaker. Let L count frames in
-originals that failed their deadlines in that prefix. Use the packet
-ordinal chosen by the sender. [`Direct.late_rate`](../lean/Unisono/Bellman/Direct.lean)
-permits replacing the expected late rate by the fixed-ordinal rate.
-That replacement need not preserve correlations inside a positive part.
-Let A count the union of withheld slots explained by buffer increases
-up to the chosen sender event. The [shared calculation](../lean/Unisono/Bellman/Kernel.lean)
-is
+originals that failed their deadlines in that prefix. Let Q sum the
+block size times q over timely remote originals. Let A count the union
+of withheld slots explained by buffer increases up to the chosen sender
+event. [`DeadlineBalance`](../lean/Unisono/Bellman/DeadlineBalance.lean)
+uses the packet ordinal chosen by the sender for every term on the draw.
 
-    output = max(0, N − J − A − L)
-    supply = max(0, B − J − A − L).
+    output = max(0, N − J − A − L − Q)
+    supply = max(0, B − J − A − L − Q).
+
+[`Direct.wire_rate`](../lean/Unisono/Bellman/Direct.lean) permits using
+a fixed packet ordinal when integrating L + Q by itself under the
+fresh audio budget. This replacement need not preserve the correlation
+with J or A inside the positive part. `Balance.source_atPrefix` writes
+B − L − Q as the sum of the remaining fractions of timely blocks.
+In particular a route above every cutoff contributes zero to that
+demand. The analysis still pays the full transit allowance. This
+does not imply that the receiver played anything.
 
 For each count take the infimum over sender prefixes, multiply by
 `c.missed / R`, integrate over the joint prior, divide by T and take
-the limsup. Write Eₒ and Eₛ for these two rates. They satisfy
+the limsup. Write Eₒ and Eₛ for these two rates.
+`Balance.rate_le_deadlines` bounds each by its counterpart with Q
+omitted. The evaluator reports both versions in `WireBalance` and
+`DeadlineBalance` respectively. They also satisfy
 
     Eₛ ≤ Eₒ ≤ E′.
 

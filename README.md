@@ -636,21 +636,29 @@ if the remaining cost vanishes. A probe outage requires an interval
 without a timely exchange. One lost ping alone need not cause one.
 Both costs draw on the same budget.
 
-`DeadlineBalance` reports how much of that budget the receiver still
-needs after using the [full allowance for late originals](docs/theorems.md#using-the-full-allowance-for-late-originals).
-It adds up all speakers on **one draw**. Each original that missed its
-deadline already costs a full block in the bound, even if a repair
-arrived. The row compares two counts with the total of issued commands,
-slots explained by delay increases and frames in those late blocks.
+`DeadlineBalance` adds up all speakers on **one draw**. Each original
+that missed its deadline already costs a full block in the bound, even
+if a repair arrived. The row compares two counts with the total of
+issued commands, slots explained by delay increases and frames in
+those late blocks.
 
 * `output` counts the remaining shortfall against output slots. Compare
   it with `previous`, the cost in slots left after `RiseClaims`.
 * `supply` counts the shortfall against the conservative source frame
-  count. It enters the bound on savings over silence.
+  count.
 
-Both counts can be zero even during silence if every original was late.
-The bound still pays for the late originals. Read `OutputGaps` and
-`Playback` for the actual misses. With a warm-up the row compares
+`WireBalance` uses the [same delivery bound](docs/theorems.md#how-much-of-the-delivery-bound-covers-withheld-commands)
+to cover part of the shortfall even when an original arrived on time.
+For example, if forward propagation leaves 4 ms and the other wire
+delays use 1 ms, the bound already allows a quarter of the block on a
+short route. `onTimeAllowance` sums these fractions in frames across
+the room. The remaining `output` enters the controller bound and
+`supply` enters the comparison with silence. The receiver never gets
+these measurements.
+
+Both shortfalls can be zero even during silence if every original was
+late. The bound still pays for those blocks. Read `OutputGaps` and
+`Playback` for the actual misses. With a warm-up the rows compare
 increments during the scored interval, so requests for earlier blocks
 can cross its boundary. The proofs use prefixes from time zero.
 The long-run supply shortfall and the [remaining cost of probe

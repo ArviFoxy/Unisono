@@ -4057,6 +4057,26 @@ def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool)
     gross := a.gross + (if absent then i else j)
     visible := a.visible + j }
 
+/-- Divide the possible upper bounds on forward share evenly from
+one half to one. The fallback covers the open end of the range.
+For each share, vary the RTT gate across the usable time budget. -/
+private def transitGates (pi τ : Float) (pairs : Nat) : Transit.Gates Float :=
+  let best (s : Float) := Id.run do
+    let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat / s
+    let mut b := cut 0
+    let mut best := Transit.leg pi τ s b pairs
+    for k in [1:pairs+1] do
+      let price := Transit.leg pi τ s (cut k) pairs
+      if price < best then
+        b := cut k
+        best := price
+    return b
+  let n := (pairs+1).toFloat
+  let steps := (List.range (pairs+1)).map fun k =>
+    let z := Float.log ((n+k.toFloat)/(n-k.toFloat)) / population.splitCap
+    (z, best (Transit.forwardShare z))
+  ⟨best 1, steps⟩
+
 /-- The same physical handover under two packet indices. The fixed
 index is the block number. No state or messages are changed. -/
 structure DirectAudit where
@@ -4066,10 +4086,11 @@ structure DirectAudit where
   original : Nat := 0
   fixedOnly : Nat := 0
   originalOnly : Nat := 0
+  onTimeShare : Float := 0
   deriving Inhabited
 
 def DirectAudit.record (a : DirectAudit) (kept : Bool) (handed deadline : Float)
-    (fixed actual : Option Float) : DirectAudit :=
+    (fixed actual : Option Float) (share : Float := 0) : DirectAudit :=
   let x := directBy kept handed deadline fixed
   let y := directBy kept handed deadline actual
   { blocks := a.blocks+1
@@ -4077,7 +4098,8 @@ def DirectAudit.record (a : DirectAudit) (kept : Bool) (handed deadline : Float)
     fixed := a.fixed + x.toNat
     original := a.original + y.toNat
     fixedOnly := a.fixedOnly + (x && !y).toNat
-    originalOnly := a.originalOnly + (y && !x).toNat }
+    originalOnly := a.originalOnly + (y && !x).toNat
+    onTimeShare := a.onTimeShare + (if y then share else 0) }
 
 private def directArrival (p : Option (Original Float)) : Option Float :=
   match p with
@@ -4419,7 +4441,8 @@ set_option maxHeartbeats 600000 in
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (world : Sample H R) (w : Window) (budgets : Fin R → Float) (traceLevels windows : Bool) (account : Bool := false)
+    (world : Sample H R) (w : Window) (budgets : Fin R → Float) (pairs : Nat)
+    (traceLevels windows : Bool) (account : Bool := false)
     (request : Option PriceRequest := none) (takeProposal : Bool := false)
     (replayTiming : Bool := false) :
     Except String (Trial × Array FloatArray) := do
@@ -4930,6 +4953,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           throw "Too many outputs committed by the first probe deadline"
       let h := cfg.host r
       let τ := budgets r
+      let maxRtt := (transitGates (Float.acos (-1)) τ pairs).longest
       let forward := world.channelBase cfg.sender h
       let rtt := world.channelBase h cfg.sender + forward
       let mut receipts : ReceiptAudit := {}
@@ -4964,7 +4988,13 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             throw "An on-time original was charged for an absent window"
           unless mature ≤ visible do
             throw "A mature proposal missed audio from an on-time original"
-        direct := direct.record kept handed ddl fixed actual
+        let share := match packet with
+          | some (.delivered reach _) =>
+            if h == cfg.sender then 0 else
+              Transit.wireFraction maxRtt τ rtt forward (reach - handed - forward)
+          | _ => 0
+        unless 0 ≤ share && share ≤ 1 do throw "Invalid share of the wire budget"
+        direct := direct.record kept handed ddl fixed actual share
       unless direct.blocks == cutoff - fromBlock &&
           direct.fixed + direct.originalOnly == direct.original + direct.fixedOnly &&
           max direct.fixed direct.original + direct.overwritten ≤ direct.blocks do
@@ -6167,6 +6197,16 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       deadlineDeficit 10 (4+2) 1 2 < deadlineDeficit 5 4 0 2 + deadlineDeficit 5 2 1 0 &&
       deadlineDeficit 10 (4+2) 0 2 == 2 && deadlineDeficit 10 (4+2) 1 4 == 0)
     "each late frame and each released slot offset at most one missing command across the room"
+  let gates : Transit.Gates Float := ⟨3,[(0,8),(2,5)]⟩
+  let frac := Transit.wireFraction gates.longest 6
+  check (gates.longest == 8 && (Transit.Gates.mk (9 : Float) gates.steps).longest == 9 &&
+      frac 8 2 1 == 0.25 && frac 8 2 (-1) == 0 && frac 8 2 7 == 1 &&
+      frac 9 2 0 == 1 && frac 8 6 0 == 1 && frac 8 7 0 == 1)
+    "wire share uses the slack after forward travel, including zero slack and the last RTT cutoff"
+  let late := ({} : DirectAudit).record true 1 2 (some 2) (some 3) 1
+  let good := late.record true 1 2 none (some 2) (frac 8 2 1)
+  check (late.onTimeShare == 0 && good.onTimeShare == 0.25 && good.original == 1)
+    "only the actual on-time packet can use a fractional allowance, a late packet is paid once"
   let a := ({} : ReceiptAudit).record 1 2 0 1 0.5 (some (.delivered 1 2)) (some 2)
   let tie := a.record 1 2 0 1 0.5 (some (.delivered 2 3)) (some 3)
   check (tie.kernelLate == 0 && tie.usedSlack == 1 && tie.timely == 1)
@@ -8788,13 +8828,13 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   -- The window audit checks identities for the original minimizer.
   -- The intervention is scored on the resulting playback only.
   let account := o.scoreAs.isSome && !takeProposal
-  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w (o.transit cfg)
+  let (trial,outputs) ← IO.ofExcept (simulateCell cfg params world w (o.transit cfg) o.cdfPairs
     (o.traceLevels && !takeProposal)
     (o.windows && !takeProposal) account o.priceRequest takeProposal)
   if trial.result.pendingFrames == 0 || drain ≤ w.drain then return (trial,outputs)
   -- Replay just the unresolved draws on the same sampled world. Preserve
   -- the original output window, requests, receipts and decision audit.
-  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended (o.transit cfg)
+  let (extra,replayed) ← IO.ofExcept (simulateCell cfg params world extended (o.transit cfg) o.cdfPairs
     false false account
     o.priceRequest takeProposal (o.windows && !takeProposal))
   for r in List.finRange R do
@@ -9904,6 +9944,15 @@ private def reportDeadlineBalance (label : String) (seed size : Nat) (t : Trial)
     s!"frames={frames} late={late} charged={charged} previous={previous} unseen={unseen} " ++
     s!"output={output} supply={supply} outputCostPerSec={fmtF (price output) 9} " ++
     s!"supplyCostPerSec={fmtF (price supply) 9}")
+  let used := size.toFloat * (t.gaps.map fun g => g.checked.service.receipts.direct.onTimeShare).sum
+  let left (n : Nat) := max 0 (n.toFloat - used)
+  let cost (n : Nat) := missed * left n / scale
+  unless used.isFinite && 0 ≤ used && used ≤ timely.toFloat &&
+      cost supply ≤ price supply && cost output ≤ price output do
+    throw (IO.userError "Fractional allowance exceeded the on-time block count")
+  IO.println (s!"WireBalance {label} seed={seed} onTimeAllowance={fmtF used 6} " ++
+    s!"output={fmtF (left output) 6} supply={fmtF (left supply) 6} " ++
+    s!"outputCostPerSec={fmtF (cost output) 9} supplyCostPerSec={fmtF (cost supply) 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -10373,26 +10422,6 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
     s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
-/-- Divide the possible upper bounds on forward share evenly from
-one half to one. The fallback covers the open end of the range.
-For each share, vary the RTT gate across the usable time budget. -/
-private def transitGates (pi τ : Float) (pairs : Nat) : Transit.Gates Float :=
-  let best (s : Float) := Id.run do
-    let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat / s
-    let mut b := cut 0
-    let mut best := Transit.leg pi τ s b pairs
-    for k in [1:pairs+1] do
-      let price := Transit.leg pi τ s (cut k) pairs
-      if price < best then
-        b := cut k
-        best := price
-    return b
-  let n := (pairs+1).toFloat
-  let steps := (List.range (pairs+1)).map fun k =>
-    let z := Float.log ((n+k.toFloat)/(n-k.toFloat)) / population.splitCap
-    (z, best (Transit.forwardShare z))
-  ⟨best 1, steps⟩
-
 /-- The grid is only for reporting. No cut enters the policy. -/
 private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (label : String) (o : Options) : IO Unit := do
@@ -10467,6 +10496,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"{label} propagation layers r{j.val} steps {pairs} frames/s " ++
         s!"initial {fmtF (slow*initial) 6} capped {fmtF (slow*min 1 initial) 6} " ++
         s!"layered {fmtF (slow*q) 6} reduction {fmtF (slow*(min 1 initial-q)) 6}")
+      IO.println (s!"{label} full wire allowance r{j.val} above RTT ms {fmtF (1000*gates.longest) 6}")
       IO.println (s!"{label} directional r{j.val} frames/s full RTT {fmtF (slow*q) 6} " ++
         s!"central {fmtF (slow*central) 6} gates {gates.steps.length} directed {fmtF (slow*directed) 6} " ++
         s!"reduction {fmtF (slow*(q-directed)) 6}")
