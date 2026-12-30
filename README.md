@@ -499,12 +499,20 @@ For a capture buffer of at least two blocks, the `joint deadline` line
 charges the sender pause queue and capture FIFO once. It includes the
 remaining original losses. Add the forward propagation allowance and
 the long-run rate corresponding to `quietLate` to get a complete
-deadline bound. The [proof](docs/theorems.md#delivery-by-a-finite-deadline)
-uses the smaller of this bound and the separate charges when converting
-proposals into guaranteed commands. With a single capture block, only
-the separate charges apply. The long-run rates of proposals and the
-remaining late arrivals are open. The counters are diagnostics and
-leave the five objective weights unchanged.
+deadline bound. With only one block the [proof](docs/theorems.md#delivery-by-a-finite-deadline)
+uses separate charges.
+
+A late packet may still be available by the time the receiver asks for
+it. `RequestClaims` checks this at every scored output slot, including
+requests for blocks handed over during warm-up. For a `quietLate` block,
+`atRequest` counts visible proposals, including repairs. For other blocks
+it takes the larger of the mature and visible counts. Both counts have
+the same per-block cap. `shortfall` and `early` report decreases and
+increases relative to the mature count. A zero shortfall can coexist
+with many misses from queued or dropped packets. For actual silence
+use `OutputGaps.muted`. The [request comparison](docs/theorems.md#credit-at-the-request)
+deducts queue, loss and propagation allowances before crediting play
+commands. Device callbacks can still erase issued audio.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
@@ -923,6 +931,21 @@ state to the delay estimate, and error in that estimate given its value
 and slot. All three conditional means benchmark the same selected slot
 offline. The simulator measures the total error. A positive margin on a
 sampled window does not establish savings over the full prior.
+
+The `paired timing /s` line measures synchronization on frames heard by
+both speakers of each pair. An equal clock error at both cancels. The
+signed interaction between the predicted difference and its error can
+either raise or lower the score. The [pairwise proof](docs/theorems.md#synchronization-from-two-local-readings)
+bounds this interaction using the part of the error predictable from the
+readings. The simulator uses the whole error for its conservative estimate.
+Neither receiver sees the other speaker's readings.
+
+The `request comparison /s` margins subtract timing, roughness, skipped
+frames and callback losses from the same estimated credit. They use
+different timing estimates for the same controller. The margins combine
+finite observations with long-run charges, so they can exceed the
+savings actually observed on a particular window. The rate of eligible
+requests over the full prior remains open.
 
 The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.

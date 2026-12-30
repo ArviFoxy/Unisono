@@ -856,6 +856,8 @@ structure Measured where
   matched : Float × Float × Float
   errorSq : Float
   estimateSpreadSq : Float
+  -- Squared differences of local estimates, relative error and signed interaction.
+  pairParts : Float × Float × Float
 
 /-- Undo the objective's R² normalization and divide by the duration
 of pairs actually playing the same source frames. Silence has no RMS. -/
@@ -881,6 +883,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut matchedTracking := 0.0
   let mut errorSq := 0.0
   let mut estimateSpreadSq := 0.0
+  let mut pairControl := 0.0
+  let mut pairError := 0.0
+  let mut interaction := 0.0
   let audit := speakers.any fun s => 0 < s.delay.size
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
   for n in [:endFrame] do
@@ -895,6 +900,14 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     if audit then
       let samples := times.mapIdx fun i x =>
         x.map fun _ => (speakers[i]!.delay[n]!, speakers[i]!.uncertainty[n]!)
+      for i in [:times.size] do
+        if let some x := times[i]! then
+          for j in [:i] do
+            if let some y := times[j]! then
+              let (a,b,c) := Readout.pairParts (x-y) (speakers[i]!.delay[n]! - speakers[j]!.delay[n]!)
+              pairControl := pairControl + duration*a
+              pairError := pairError + duration*b
+              interaction := interaction + duration*c
       let mid := Readout.center samples.toList
       for x in samples, time in times do
         if let (some (z,_), some arrival) := (x,time) then
@@ -940,7 +953,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
     (spread/denom, delay/denom, tracking/denom),
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
-    errorSq/denom, estimateSpreadSq/denom⟩
+    errorSq/denom, estimateSpreadSq/denom,
+    (pairControl/denom/speakers.size.toFloat,pairError/denom/speakers.size.toFloat,
+      interaction/denom/speakers.size.toFloat)⟩
 
 variable {H R : Nat}
 
@@ -3977,14 +3992,23 @@ structure ReceiptAudit where
   shortLate : Nat := 0
   forwardFitsLate : Nat := 0
   quietLate : Nat := 0
+  -- Request counts cover the scored output slots, including requests
+  -- against packets sent before warm-up ended.
+  atRequest : Nat := 0
+  shortfall : Nat := 0
+  early : Nat := 0
   deriving Inhabited
+
+private def lateOriginal (τ handover : Float) (packet : Option (Original Float)) : Bool :=
+  match packet with
+  | some (.delivered reach _) => decide (handover + τ < reach)
+  | _ => false
 
 def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt forward : Float)
     (packet : Option (Original Float)) (first : Option Float) (charged : Bool := false) : ReceiptAudit :=
-  let late := match packet with
-    | some (.delivered reach _) => decide (handover + τ < reach)
-    | _ => false
-  { blocks := a.blocks+1
+  let late := lateOriginal τ handover packet
+  { a with
+    blocks := a.blocks+1
     timely := a.timely + (first.any (fun t => decide (t ≤ stampLimit))).toNat
     kernelLate := a.kernelLate + late.toNat
     shortLate := a.shortLate + (late && rtt ≤ τ).toNat
@@ -4748,9 +4772,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let rtt := world.channelBase h cfg.sender + forward
       let mut receipts : ReceiptAudit := {}
       let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
+      let claims := checked[r.val]!.service.claims
       for j in [:cutoff] do
         let handed := world.cap.callbacks[j]!.atT
-        if w.inside handed then
+        let (_,visible,mature) := claims.counts.getD j (0,0,0)
+        if w.inside handed || visible + mature > 0 then
           let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
           let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
           -- With no spill or host pause the FIFO input, clipped time
@@ -4759,8 +4785,18 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             supplyDeadline cfg.rate cfg.capBlock stamp 0 < handed ||
             world.links[cfg.sender][h].any (fun path => path.busyAtSender handed) ||
             world.hosts[h].pause (handed + τ) > 0
-          receipts := receipts.record τ ddl handed rtt forward
-            (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]? charged
+          let packet := packets[(h.val,j)]?.map Prod.fst
+          if w.inside handed then
+            receipts := receipts.record τ ddl handed rtt forward packet first[(h.val,j)]? charged
+          let quiet := h != cfg.sender && lateOriginal τ handed packet && forward ≤ τ && !charged
+          let count := requestClaims quiet mature visible
+          receipts := {receipts with
+            atRequest := receipts.atRequest + count
+            shortfall := receipts.shortfall + (mature - count)
+            early := receipts.early + (count - mature)}
+      unless claims.visible ≤ receipts.atRequest && receipts.atRequest ≤ claims.offered &&
+          receipts.atRequest + receipts.shortfall == claims.mature + receipts.early do
+        throw "Receiver credits disagree with capped proposals at the actual requests"
       checked := checked.modify r.val fun a => {a with service := {a.service with receipts}}
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
@@ -4904,6 +4940,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless covers result.costs.sync s && covers result.costs.latency l &&
         covers result.costs.tracking t && covers result.errorSq s && covers result.estimateSpreadSq s do
       throw "First-cover estimates failed to bound the timing terms"
+    let (a,b,c) := result.pairParts
+    unless covers a result.estimateSpreadSq && covers b result.errorSq &&
+        (a+b+c-result.costs.sync).abs ≤ 1e-10*(1+a+b) &&
+        covers result.costs.sync (Readout.pairCeiling a b b) do
+      throw "Relative timing and receiver estimates disagree on jointly played frames"
   unless spread.isFinite && delay.isFinite && tracking.isFinite do
     throw "Covered frame without a finite receiver delay and clock interval"
   -- All unordered pairs, including unplayed ones. The prior moment
@@ -5790,6 +5831,9 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let busy := far.record 1 2 0 2 1 (some (.delivered 2 3)) none true
   check (far.quietLate == 2 && busy.quietLate == 2 && busy.forwardFitsLate == 3)
     "only queue exposure can remove a late original whose forward propagation fits"
+  check (requestClaims true 4 3 == 3 && requestClaims false 4 3 == 4 &&
+      requestClaims true 1 3 == 3 && requestClaims false 1 3 == 3)
+    "only lost opportunities count on a late block and overlapping claims cannot be added"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -7065,6 +7109,15 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     close m.errorSq (4/8) && close m.estimateSpreadSq 0 && m.matched == (measured 2).matched &&
     bad.costs.latency > 2/8 && bad.costs.latency ≤ bad.matched.2.1)
     "charge the local clock error once per first cover, independently of probe width"
+  let x := scoreSpeaker 1 line line xs w (floats [2,1]) args
+  let peers y := scoreTrace line (.constant 2) #[x,y,default] w #[0,0,0]
+  let opposed := peers {x with delay := floats [3,3]}
+  let (control,err,cross) := opposed.pairParts
+  check (m.pairParts == (0,0,0) && (peers x).pairParts == (0,0,0) &&
+      close control (2*4/(8*9)) && close err control && close cross (-2*control) &&
+      close opposed.costs.sync 0 && !close (control+err) opposed.costs.sync &&
+      close (Readout.pairCeiling 1 4 0 : Float) 5 && close (Readout.pairCeiling 1 4 4 : Float) 9)
+    "clock errors common to both speakers cancel and the signed interaction can erase a predicted offset"
 
 private def testParitySlots (check : Bool → String → IO Unit)
     (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float) : IO Unit := do
@@ -8316,7 +8369,8 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
-    matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq}
+    matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
+    pairParts := new.pairParts}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
     result, addedFrameCost, accounts, visit := extra.visit,
@@ -9337,6 +9391,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"residualOnLongRTT={u.forwardFitsLate-u.shortLate}")
         IO.println (s!"QueueDeadline {label} seed={o.seed+i} speaker={r} " ++
           s!"queueExposed={u.forwardFitsLate-u.quietLate} quietLate={u.quietLate}")
+        IO.println (s!"RequestClaims {label} seed={o.seed+i} speaker={r} " ++
+          s!"atRequest={u.atRequest} shortfall={u.shortfall} early={u.early}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -10490,6 +10546,37 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       IO.println (s!"  receiver estimate /s sync {fmtF s 9} latency {fmtF l 9} tracking {fmtF t 9} " ++
         s!"smooth {fmtF smooth 9} service {fmtF readoutService 9} total {fmtF total 9} " ++
         s!"margin {fmtF (floor-total) 9} (window estimate of long-run expression, no certificate)")
+      let pc := pool (·.result.pairParts.1)
+      let pe := pool (·.result.pairParts.2.1)
+      let cross := pool (·.result.pairParts.2.2)
+      let grossSync := weights.sync * Readout.pairCeiling pc pe pe
+      let pairedSync := weights.sync * (pc+pe+cross)
+      IO.println (s!"  paired timing /s control {fmtF (weights.sync*pc) 9} " ++
+        s!"relative error {fmtF (weights.sync*pe) 9} interaction {fmtF (weights.sync*cross) 9} " ++
+        s!"sync {fmtF pairedSync 9} envelope {fmtF grossSync 9} " ++
+        "(observed first covers, posterior calibration unknown)")
+      if 1 < cfg.capBuffer && freshCapacity cfg params then
+        let count (t : Trial) := (t.gaps.map fun g => g.checked.service.receipts.atRequest).sum
+        let offers := pool fun t => (count t).toFloat / scale
+        let slow := cfg.rate / Float.exp maxClockLogRateK
+        let z := Float.sqrt (2/pi)
+        let paths := speakerMean fun j =>
+          if cfg.host j == cfg.sender then 0 else slow*forwardTailUpper pi (cfg.speakerLead j) z o.cdfPairs
+        let queues := speakerMean fun j => supplyQueueRate cfg.rate cfg.capBlock (cfg.host j == cfg.sender)
+        let physical := queues + share*(pDrop+pRetry)*slow + paths
+        let credit := weights.missed * max 0 (offers - physical)
+        let motion := weights.roughness * carriedRoughRate cfg params
+        let skips := weights.missed * sourceRate * jumpShare params
+        let callbacks := (serviceLimits cfg weights).2
+        let rest := motion + skips + callbacks
+        let byProbes := credit - (s + l + t + rest)
+        let byPairs := credit - (grossSync + ml + mt + rest)
+        unless byProbes.isFinite && byPairs.isFinite && pairedSync ≤ grossSync + 1e-8*(1+grossSync) do
+          throw (IO.userError "Invalid comparison of receiver proposals with timing costs")
+        IO.println (s!"  request comparison /s offers {fmtF offers 6} physical {fmtF physical 6} " ++
+          s!"credit {fmtF credit 6} motion {fmtF motion 6} skips {fmtF skips 6} " ++
+          s!"callbacks {fmtF callbacks 6} probe margin {fmtF byProbes 6} pair margin {fmtF byPairs 6} " ++
+          "(window estimates of open rates, no certificate)")
       -- Issued advances use the complete prefix, including any pre-capture slots.
       if o.windows && o.warm == 0 && trials.all (fun x =>
           x.commands.unseen == 0 && x.gaps.all (·.unseenPrefix == 0)) then

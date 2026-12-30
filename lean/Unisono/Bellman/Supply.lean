@@ -699,7 +699,7 @@ theorem service_add_net_le (hR : 0 < R) :
 
 theorem settledBetween_add_net_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) (n : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + credit ≤
-      min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+      settledTiming dep la c hk pairs +
         (motion + ((Z).avgExpectedCost unifiedMeasure (W) la c + jump)) :=
   (add_le_add le_rfl (netCredit_le dep la c hk hR)).trans
     (Service.settledBetween_le dep la c hk pairs clip hR n)
@@ -1438,48 +1438,69 @@ theorem quietLag_rate_le :
   unfold quietLag
   split <;> first | exact le_rfl | exact zero_le
 
-def jointDebit (z : ℝ) (pairs : ℕ) :=
+def requestDebit (z : ℝ) (pairs : ℕ) :=
   (R : ℝ≥0∞)⁻¹ * (∑ j, ENNReal.ofReal (supplyQueueRate dep.rate B (decide (dep.host j = dep.sender)))) +
     (Exposure.backgroundShare dep * ENNReal.ofReal (dep.rate / fast) +
-    ((R : ℝ≥0∞)⁻¹ * (∑ j, forwardCap dep τs z pairs j) + longRun (price dep (quietLag dep la c hk τs))))
+    (R : ℝ≥0∞)⁻¹ * ∑ j, forwardCap dep τs z pairs j)
 
-private def jointCharge (t : Time) (j : Fin R) (b : ℕ) (p : U) :=
+def jointDebit (z : ℝ) (pairs : ℕ) :=
+  requestDebit dep τs z pairs + longRun (price dep (quietLag dep la c hk τs))
+
+private def physicalCharge (t : Time) (j : Fin R) (b : ℕ) (p : U) :=
   deadlineQueues dep j (τs j) b p + (quietLoss dep la c hk t j b p +
-    (persistent (exceeds dep τs) j b p + quietLag dep la c hk τs j b p))
+    persistent (exceeds dep τs) j b p)
 
-private theorem measurable_joint (hτ : ∀ j, 0 < τs j) (t : Time) (j : Fin R) (b : ℕ) :
-    Measurable (jointCharge dep la c hk τs t j b) := by
-  have hm := Exposure.Queue.measurable_deadlineQueues dep j (hτ j).le b
-  refine hm.add ((measurable_quietLoss dep la c hk t j b).add
-    ((measurable_persistent (measurable_exceeds dep τs) j b).add ?_))
-  exact Measurable.ite (measurableSet_lt hm measurable_const)
+private theorem measurable_physical (hτ : ∀ j, 0 < τs j) (t : Time) (j : Fin R) (b : ℕ) :
+    Measurable (physicalCharge dep la c hk τs t j b) :=
+  (Exposure.Queue.measurable_deadlineQueues dep j (hτ j).le b).add
+    ((measurable_quietLoss dep la c hk t j b).add
+      (measurable_persistent (measurable_exceeds dep τs) j b))
+
+private theorem measurable_quietLag (hτ : ∀ j, 0 < τs j) (j : Fin R) (b : ℕ) :
+    Measurable (quietLag dep la c hk τs j b) :=
+  Measurable.ite
+    (measurableSet_lt (Exposure.Queue.measurable_deadlineQueues dep j (hτ j).le b) measurable_const)
     (Measurable.ite (measurable_exceeds dep τs j) measurable_const (measurable_lag dep la c hk τs j b))
     measurable_const
 
-private theorem jointCharge_rate (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ}
+private theorem physicalCharge_rate (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ}
     (hz : 0 ≤ z) (pairs : ℕ) :
-    longRun (fun t => price dep (jointCharge dep la c hk τs t) t) ≤ jointDebit dep la c hk τs z pairs := by
+    longRun (fun t => price dep (physicalCharge dep la c hk τs t) t) ≤ requestDebit dep τs z pairs := by
   let q := fun j => deadlineQueues dep j (τs j)
   have hq : ∀ j b, Measurable (q j b) :=
     fun j => Exposure.Queue.measurable_deadlineQueues dep j (hτ j).le
   let wire := quietLoss dep la c hk
   let path := persistent (exceeds dep τs)
-  let late := quietLag dep la c hk τs
-  have ha (t : Time) : price dep (jointCharge dep la c hk τs t) t =
-      price dep q t + (price dep (wire t) t + (price dep path t + price dep late t)) := by
-    rw [← congrFun (price_add dep (measurable_persistent (measurable_exceeds dep τs)) late) t,
-      ← congrFun (price_add dep (measurable_quietLoss dep la c hk t) _) t,
+  have ha (t : Time) : price dep (physicalCharge dep la c hk τs t) t =
+      price dep q t + (price dep (wire t) t + price dep path t) := by
+    rw [← congrFun (price_add dep (measurable_quietLoss dep la c hk t) path) t,
       ← congrFun (price_add dep hq _) t]
     rfl
   simp_rw [ha]
   refine (longRun_add_le _ _).trans (add_le_add (price_le dep hR hq _ ?_)
-    ((longRun_add_le _ _).trans (add_le_add (quietLoss_rate dep la c hk)
-      ((longRun_add_le _ _).trans (add_le_add ?_ le_rfl)))))
+    ((longRun_add_le _ _).trans (add_le_add (quietLoss_rate dep la c hk) ?_)))
   · intro j
     rw [← deadlineQueueRate_eq]
     exact Exposure.Queue.deadlineQueues_rate dep j (hτ j).le
   exact (persistent_rate dep hR (measurable_exceeds dep τs)).trans
     (mul_le_mul_right (sum_le_sum fun j _ => forward_cap dep τs hτ hz pairs j) _)
+
+private def jointCharge (t : Time) (j : Fin R) (b : ℕ) (p : U) :=
+  physicalCharge dep la c hk τs t j b p + quietLag dep la c hk τs j b p
+
+private theorem measurable_joint (hτ : ∀ j, 0 < τs j) (t : Time) (j : Fin R) (b : ℕ) :
+    Measurable (jointCharge dep la c hk τs t j b) :=
+  (measurable_physical dep la c hk τs hτ t j b).add (measurable_quietLag dep la c hk τs hτ j b)
+
+private theorem jointCharge_rate (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ}
+    (hz : 0 ≤ z) (pairs : ℕ) :
+    longRun (fun t => price dep (jointCharge dep la c hk τs t) t) ≤ jointDebit dep la c hk τs z pairs := by
+  have ha (t : Time) : price dep (jointCharge dep la c hk τs t) t =
+      price dep (physicalCharge dep la c hk τs t) t + price dep (quietLag dep la c hk τs) t :=
+    congrFun (price_add dep (measurable_physical dep la c hk τs hτ t) _) t
+  simp_rw [ha]
+  exact (longRun_add_le _ _).trans (add_le_add
+    (physicalCharge_rate dep la c hk τs hR hτ hz pairs) le_rfl)
 
 /-- A charge below one guarantees the original was retained, sent,
 delivered and processed by the cutoff. All events use the same block. -/
@@ -1487,6 +1508,7 @@ private theorem joint_clear (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBu
     (hτ : ∀ j, 0 < τs j) {t : Time} {b : ℕ} (hr : b < blocks dep t) (j : Fin R) (p : U)
     (h : jointCharge dep la c hk τs t j b p < 1) :
     (W p).source.kept b ∧ originalLost dep la c hk j b p = false ∧ timely dep la c j (τs j) kn p b := by
+  simp only [jointCharge,physicalCharge,add_assoc] at h
   have hq : deadlineQueues dep j (τs j) b p < 1 := lt_of_le_of_lt le_self_add h
   have kept := kept_of_clear dep τs hc hq
   have hw : originalLost dep la c hk j b p = false := by
@@ -1513,6 +1535,122 @@ private theorem joint_clear (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBu
   rw [quietLag,ite_eq_left hq,residual,ite_eq_right he,lag,ite_eq_left hl]
   exact le_add_self
 
+section Requests
+
+/-- Count proposals whose source block the transport had actually
+authorized when the receiver asked. This includes repaired originals. -/
+def visibleClaims (t : Time) (j : Fin R) (p : U) (b : ℕ) : ℕ :=
+  min B ((range (speakerSampleCount dep p j t)).filter fun k =>
+    proposal dep la c hk p j b k ∧ visible dep la c hk p j b k).card
+
+/-- Outside the physical debit, take the better count unless the kernel
+was late. Then use the slots that actually had the block. Never add two
+credits for the same slot. -/
+def atRequest (t : Time) (j : Fin R) (p : U) (b : ℕ) : ℕ :=
+  requestClaims (decide (quietLag dep la c hk τs j b p ≠ 0))
+    (offersByBlock dep la c hk τs t j p b) (visibleClaims dep la c hk t j p b)
+
+def opportunities (t : Time) (j : Fin R) (p : U) :=
+  ∑ b ∈ range (blocks dep t), atRequest dep la c hk τs t j p b
+
+private theorem request_cap (t : Time) (j : Fin R) (p : U) (b : ℕ) :
+    atRequest dep la c hk τs t j p b ≤ B := by
+  unfold atRequest requestClaims
+  split
+  · exact min_le_left ..
+  exact max_le (min_le_left ..) (min_le_left ..)
+
+private theorem visibleClaims_le (t : Time) (j : Fin R) (p : U) (b : ℕ) :
+    visibleClaims dep la c hk t j p b ≤
+      assigned dep la c hk p j (speakerSampleCount dep p j t) b := by
+  refine (min_le_right _ _).trans ?_
+  rw [← Nat.cast_id (Finset.card _),← sum_boole]
+  refine sum_le_sum fun k _ => ?_
+  split
+  · next h =>
+    obtain ⟨⟨x,ha,ho⟩,hv⟩ := h
+    rw [ha,commandState,visible_forces dep la c hk p j b k ha ho hv]
+    simp
+  exact Nat.zero_le _
+
+/-- Only an actual shortfall in visible proposals on a quiet late
+block can reduce the old proposal count. This bound is valid even if
+the receiver keeps retrying the same unavailable block. -/
+theorem mature_le_requests (t : Time) (j : Fin R) (p : U) (b : ℕ) :
+    offersByBlock dep la c hk τs t j p b ≤ atRequest dep la c hk τs t j p b +
+      if quietLag dep la c hk τs j b p = 0 then 0 else B := by
+  unfold atRequest requestClaims
+  by_cases h : quietLag dep la c hk τs j b p = 0
+  · simp only [h, ne_eq, not_true_eq_false, decide_false, Bool.false_eq_true,
+      ↓reduceIte, add_zero, le_max_iff, true_or, le_refl]
+  rw [ite_eq_right h]
+  exact le_add_left (min_le_left ..)
+
+private theorem quietLag_zero (j : Fin R) (b : ℕ) (p : U)
+    (h : quietLag dep la c hk τs j b p < 1) : quietLag dep la c hk τs j b p = 0 := by
+  unfold quietLag residual lag at h ⊢
+  split_ifs at h ⊢ <;> first | rfl | exact (lt_irrefl _ h).elim
+
+theorem offersAfter_le_opportunities (hτ : ∀ j, 0 < τs j) :
+    frameRate (offersAfter dep la c hk τs) ≤ frameRate (opportunities dep la c hk τs) +
+      longRun (price dep (quietLag dep la c hk τs)) := by
+  refine move_charged dep (fun _ => quietLag dep la c hk τs) _
+    (fun _ => measurable_quietLag dep la c hk τs hτ) le_rfl
+    (offersByBlock dep la c hk τs) (atRequest dep la c hk τs) (fun _ _ _ _ => min_le_left ..) ?_
+  intro t j p b _ h
+  simpa only [ite_eq_left (quietLag_zero dep la c hk τs j b p h),add_zero] using
+    mature_le_requests dep la c hk τs t j p b
+
+/-- No separate late-packet rate enters this comparison. The open
+receiver term counts capped proposals at the actual request times. -/
+def requestCredit (z : ℝ) (pairs : ℕ) :=
+  M * (frameRate (opportunities dep la c hk τs) - requestDebit dep τs z pairs)
+
+theorem joint_le_requestCredit (hτ : ∀ j, 0 < τs j) (z : ℝ) (pairs : ℕ) :
+    M * (frameRate (offersAfter dep la c hk τs) - jointDebit dep la c hk τs z pairs) ≤
+      requestCredit dep la c hk τs z pairs := by
+  rw [jointDebit,add_comm,tsub_add_eq_tsub_tsub]
+  exact mul_le_mul_right (tsub_le_tsub_right
+    (tsub_le_iff_right.mpr (offersAfter_le_opportunities dep la c hk τs hτ)) _) _
+
+/-- An uncharged block was either visible when requested, or the
+original reached the application before every mature proposal. -/
+private theorem request_assigned (hc : 1 < dep.captureBuffer)
+    (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : ∀ j, 0 < τs j)
+    (t : Time) (j : Fin R) (p : U) (b : ℕ) (hr : b < blocks dep t)
+    (h : physicalCharge dep la c hk τs t j b p < 1) :
+    atRequest dep la c hk τs t j p b ≤
+      assigned dep la c hk p j (speakerSampleCount dep p j t) b := by
+  have hv := visibleClaims_le dep la c hk t j p b
+  unfold atRequest requestClaims
+  split
+  · exact hv
+  next hn =>
+    have hz : quietLag dep la c hk τs j b p = 0 := by simpa only [decide_eq_true_eq, ne_eq, not_not] using hn
+    have hj : jointCharge dep la c hk τs t j b p < 1 := by
+      rw [jointCharge,hz,add_zero]
+      exact h
+    have ht := (joint_clear dep la c hk τs hc hb hτ hr j p hj).2.2
+    refine max_le (le_trans ?_ hv) hv
+    refine min_le_min le_rfl (card_le_card fun k hmem => ?_)
+    obtain ⟨hi,ha,hm⟩ := mem_filter.mp hmem
+    exact mem_filter.mpr ⟨hi,ha,visible_of_timely dep la c hk j (τs j) p b k ht hm⟩
+
+theorem requestCredit_le (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBudgetOk dep la c kn)
+    (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    requestCredit dep la c hk τs z pairs ≤ issuedCreditRate dep la c hk := by
+  rw [requestCredit,← command_credit]
+  refine mul_le_mul_right (tsub_le_iff_right.mpr ?_) _
+  refine (move_charged dep (physicalCharge dep la c hk τs) _
+    (measurable_physical dep la c hk τs hτ) (physicalCharge_rate dep la c hk τs hR hτ hz pairs)
+    (atRequest dep la c hk τs)
+    (fun t j p b => assigned dep la c hk p j (speakerSampleCount dep p j t) b)
+    (request_cap dep la c hk τs) (request_assigned dep la c hk τs hc hb hτ)).trans (add_le_add ?_ le_rfl)
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact Erasure.count_mono fun j p => assigned_le dep la c hk t p j _
+
+end Requests
+
 /-- Choose between complete charges. For one capture block, an
 overwrite is possible even when the callback delay is below one block. -/
 def networkDebit (z : ℝ) (pairs : ℕ) :=
@@ -1528,8 +1666,30 @@ private theorem networkDebit_cases (z : ℝ) (pairs : ℕ) :
     exact (min_choice _ _).imp_right fun h => ⟨hc,h⟩
   exact Or.inl rfl
 
+/-- Preserve the deadline comparison where the capture ring has only
+one block. For larger rings the request count dominates the joint
+deadline credit and can also take advantage of repairs. -/
 def networkCredit (z : ℝ) (pairs : ℕ) :=
-  M * (frameRate (offersAfter dep la c hk τs) - networkDebit dep la c hk τs z pairs)
+  let separate := M * (frameRate (offersAfter dep la c hk τs) - separateDebit dep la c hk τs z pairs)
+  if 1 < dep.captureBuffer then max separate (requestCredit dep la c hk τs z pairs) else separate
+
+theorem deadline_le_networkCredit (hτ : ∀ j, 0 < τs j) (z : ℝ) (pairs : ℕ) :
+    M * (frameRate (offersAfter dep la c hk τs) - networkDebit dep la c hk τs z pairs) ≤
+      networkCredit dep la c hk τs z pairs := by
+  unfold networkCredit
+  rcases networkDebit_cases dep la c hk τs z pairs with he | ⟨hc,he⟩
+  · rw [he]
+    split
+    · exact le_max_left ..
+    exact le_rfl
+  rw [he, ite_eq_left hc]
+  exact (joint_le_requestCredit dep la c hk τs hτ z pairs).trans (le_max_right ..)
+
+theorem requestCredit_le_networkCredit (hc : 1 < dep.captureBuffer) (z : ℝ) (pairs : ℕ) :
+    requestCredit dep la c hk τs z pairs ≤ networkCredit dep la c hk τs z pairs := by
+  unfold networkCredit
+  rw [ite_eq_left hc]
+  exact le_max_right ..
 
 variable (hb : tightFreshAudioBudgetOk dep la c kn) (hR : 0 < R) (hτ : ∀ j, 0 < τs j)
   {z : ℝ} (hz : 0 ≤ z)
@@ -1581,14 +1741,14 @@ theorem offersAfter_le_commands (pairs : ℕ) (hc : 1 < dep.captureBuffer) :
 
 theorem networkCredit_le (pairs : ℕ) :
     networkCredit dep la c hk τs z pairs ≤ issuedCreditRate dep la c hk := by
-  unfold networkCredit
-  rcases networkDebit_cases dep la c hk τs z pairs with he | ⟨hc,he⟩
-  · rw [he]
-    exact (mul_le_mul_right (tsub_le_tsub_left (totalDebit_le dep la c hk τs hR hτ hz pairs) _) _).trans
+  have hs : M * (frameRate (offersAfter dep la c hk τs) - separateDebit dep la c hk τs z pairs) ≤
+      issuedCreditRate dep la c hk :=
+    (mul_le_mul_right (tsub_le_tsub_left (totalDebit_le dep la c hk τs hR hτ hz pairs) _) _).trans
       ((credit_le dep la c hk τs hb hR (fun j => (hτ j).le)).trans (netCredit_le dep la c hk hR))
-  rw [he,← command_credit]
-  exact mul_le_mul_right (tsub_le_iff_right.mpr
-    (offersAfter_le_commands dep la c hk τs hb hR hτ hz pairs hc)) _
+  unfold networkCredit
+  split
+  · next hc => exact max_le hs (requestCredit_le dep la c hk τs hc hb hR hτ hz pairs)
+  exact hs
 
 end Joint
 
@@ -1606,7 +1766,7 @@ include hb hR hτ
 
 theorem settledBetween_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + payment ≤
-      min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+      settledTiming dep la c hk pairs +
         (motion + ((Z).avgExpectedCost unifiedMeasure (W) la c + jump)) :=
   (add_le_add le_rfl (credit_le dep la c hk τs hb hR hτ)).trans
     (settledBetween_add_net_le dep la c hk pairs clip hR n)
@@ -1654,6 +1814,18 @@ end Comparison
 
 section Network
 
+/-- Timing is the better of the probe bound and the pair-aware
+first-cover comparison. The remaining terms pay for speed changes,
+source jumps and erased commands. -/
+def networkAllowance (pairs : ℕ) (pauses : Fin R → ℝ) : ℝ≥0∞ :=
+  settledTiming dep la c hk pairs +
+    (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn) +
+    ENNReal.ofReal (Callback.creditLimit dep c pauses)
+
+theorem networkAllowance_le_probe (pairs : ℕ) (pauses : Fin R → ℝ) :
+    networkAllowance dep la c hk pairs pauses ≤ probeAllowance dep la c kn pairs pauses :=
+  add_le_add (add_le_add (min_le_left ..) le_rfl) le_rfl
+
 variable (τs : Fin R → ℝ)
   (hb : tightFreshAudioBudgetOk dep la c kn) (hR : 0 < R) (hτ : ∀ j, 0 < τs j)
   {z : ℝ} (hz : 0 ≤ z)
@@ -1665,7 +1837,7 @@ late audio using the smaller complete packet bound. -/
 theorem settledBetween_network_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop +
         networkCredit dep la c hk τs z pairs ≤
-      min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+      settledTiming dep la c hk pairs +
         (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
           ((Z).avgExpectedCost unifiedMeasure (W) la c + Pace.jumpRate dep la c kn)) :=
   (add_le_add le_rfl (networkCredit_le dep la c hk τs hb hR hτ hz pairs)).trans
@@ -1674,13 +1846,21 @@ theorem settledBetween_network_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → �
 variable {a : Fin R → ℝ} (hp : ∀ i, a i ∈ Set.Ioo 0 (slow * dep.speakerLead i))
 include hp
 
+/-- Joint comparison for the implemented policy. Both the timing price
+and the earned credit are over the original prior. -/
+theorem controller_network_timing_le (pairs : ℕ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + networkCredit dep la c hk τs z pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + networkAllowance dep la c hk pairs a :=
+  (add_le_add le_rfl (networkCredit_le dep la c hk τs hb hR hτ hz pairs)).trans
+    (Service.controller_add_issued_with dep la c hk hp hR (settledTiming_bounds dep la c hk pairs hR))
+
 /-- Combine the better packet charge with the sender's clock history.
 The two physical budgets for probes and audio need not agree. -/
 theorem controller_network_probe_le (pairs : ℕ) :
     (S).avgExpectedCost unifiedMeasure (W) la c + networkCredit dep la c hk τs z pairs ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c + probeAllowance dep la c kn pairs a :=
-  (add_le_add le_rfl (networkCredit_le dep la c hk τs hb hR hτ hz pairs)).trans
-    (Service.controller_add_issued_with dep la c hk hp hR (probeTiming_bounds dep la c hk pairs hR))
+  (controller_network_timing_le dep la c hk τs hb hR hτ hz hp pairs).trans
+    (add_le_add le_rfl (networkAllowance_le_probe dep la c hk pairs a))
 
 /-- Use the explicit admission ceiling when there is no useful estimate
 of the clock probe failure rate. Only the receiver offers and residual
@@ -1702,6 +1882,30 @@ theorem allLosses_network_le (pairs : ℕ) (clip : ℝ≥0) {x : ℝ}
       (Z).avgExpectedCost unifiedMeasure (W) la c + jumpAllowance dep la c (kn := kn) pairs a :=
   (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs) le_rfl).trans
     (controller_network_le dep la c hk τs hb hR hτ hz hp pairs)
+
+/-- Direct test for a receiver with room for two capture blocks. The
+opportunity rate already accounts for late originals and repairs. -/
+theorem allLosses_request_le (hc : 1 < dep.captureBuffer) (pairs : ℕ) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        requestCredit dep la c hk τs z pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + networkAllowance dep la c hk pairs a :=
+  (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs)
+    (requestCredit_le_networkCredit dep la c hk τs hc z pairs)).trans
+      (controller_network_timing_le dep la c hk τs hb hR hτ hz hp pairs)
+
+/-- The hypothesis on the long-run rate of actual receiver proposals
+is still open. A finite trace cannot discharge it. -/
+theorem below_silence_of_requests (hc : 1 < dep.captureBuffer) (pairs : ℕ)
+    (h : networkAllowance dep la c hk pairs a < requestCredit dep la c hk τs z pairs) :
+    (S).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt (unified_silence_avgExpectedCost_lt_top dep la c).ne
+    hle (h.trans_le (requestCredit_le_networkCredit dep la c hk τs hc z pairs))).not_ge
+      (controller_network_timing_le dep la c hk τs hb hR hτ hz hp pairs)
 
 /-- Sufficient service test using only an explicit allowance on the
 cost side. The positive lower bound on net service remains open. -/

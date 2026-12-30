@@ -646,9 +646,21 @@ private theorem from_accrual {f : UnifiedSpace H R → ℕ → ℝ≥0∞}
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   exact lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (hf ω) T
 
+variable (kn) in
+/-- Synchronization of the actual first crossings with their random
+durations. The pair analysis below supplies its expected price. -/
+def syncRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames
+    ((unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la)) t ∂unifiedMeasure
+
+theorem syncRate_le (hR : 0 < R) : syncRate dep la c kn ≤ syncM := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono
+    (spread_le dep la c hk ω hR) t
+
 private theorem bill_bound (hR : 0 < R) :
     Charge dep (bill dep la c kn)
-      ((c.sync : ℝ) * (syncM).toReal + (c.latency : ℝ) * (delayM).toReal +
+      ((c.sync : ℝ) * (syncRate dep la c kn).toReal + (c.latency : ℝ) * (delayM).toReal +
         (c.tracking : ℝ) * (trackM).toReal) := by
   let _ : MeasurableSpace H := ⊤
   let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -658,8 +670,12 @@ private theorem bill_bound (hR : 0 < R) :
   have h (ω) : (S).plays (unifiedWorld dep ω) la = playsSG s x ω :=
     funext fun j => funext (he ω j)
   obtain ⟨fs,fl,ft⟩ := caps dep la c hk hR
-  have hs' := from_accrual dep fs (by simp_rw [h]; exact measurable_syncCost_gen hw hs hx)
-    (fun ω => spread_le dep la c hk ω hR)
+  have hs' : Charge dep (fun ω => (unifiedWorld dep ω).syncCost
+      ((S).plays (unifiedWorld dep ω) la)) (syncRate dep la c kn).toReal := by
+    refine ⟨ENNReal.toReal_nonneg,by simp_rw [h]; exact measurable_syncCost_gen hw hs hx,?_⟩
+    rw [ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+      ((syncRate_le dep la c hk hR).trans fs))]
+    exact le_rfl
   have hl := from_accrual dep fl (by simp_rw [h]; exact measurable_latencyCost_gen hw hs hx)
     (fun ω => latency_le dep la c hk ω hR)
   have ht := from_accrual dep ft (by simp_rw [h]; exact measurable_trackingCost_gen hw hs hx)
@@ -669,28 +685,36 @@ private theorem bill_bound (hR : 0 < R) :
   simp only [ENNReal.ofReal_coe_nnreal] at total
   exact total
 
-/-- The same timing price enters the settled Bellman debit and the
-joint savings bound. No error is charged for unplayed frames. -/
-theorem timing_bounds (hR : 0 < R) :
-    TimingBound dep la c kn (timingRate dep la c hk) := by
+/-- Substitute a synchronization allowance without changing the latency
+or tracking analysis. Both still refer to the same first crossings. -/
+theorem timing_of_sync (hR : 0 < R) {s : ℝ≥0∞} (hsync : syncRate dep la c kn ≤ s) :
+    TimingBound dep la c kn (c.sync * s + c.latency * delayM + c.tracking * trackM) := by
   have h := bill_bound dep la c hk hR
   refine ⟨fun t ω => (unifiedWorld dep ω).accruedFrames (bill dep la c kn ω) t,
-    h.meas_acc, ?_, h.bound.trans_eq ?_⟩
+    h.meas_acc, ?_, h.bound.trans ?_⟩
   · intro ω T w f
     rw [World.accruedFrames_weighted, ← one_mul (w.accruedFrames _ T), World.accruedFrames_weighted]
     simp only [one_mul]
     exact le_rfl
   · obtain ⟨hs,hl,ht⟩ := caps dep la c hk hR
-    have h₁ := mul_nonneg c.sync.coe_nonneg (ENNReal.toReal_nonneg (a := syncM))
+    have h₁ := mul_nonneg c.sync.coe_nonneg (ENNReal.toReal_nonneg (a := syncRate dep la c kn))
     have h₂ := mul_nonneg c.latency.coe_nonneg (ENNReal.toReal_nonneg (a := delayM))
     have h₃ := mul_nonneg c.tracking.coe_nonneg (ENNReal.toReal_nonneg (a := trackM))
     rw [ENNReal.ofReal_add (add_nonneg h₁ h₂) h₃, ENNReal.ofReal_add h₁ h₂,
       ENNReal.ofReal_mul c.sync.coe_nonneg, ENNReal.ofReal_mul c.latency.coe_nonneg,
       ENNReal.ofReal_mul c.tracking.coe_nonneg,
-      ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hs),
+      ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+        ((syncRate_le dep la c hk hR).trans hs)),
       ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hl),
       ENNReal.ofReal_toReal (ne_top_of_le_ne_top ENNReal.ofReal_ne_top ht)]
-    simp only [timingRate, ENNReal.ofReal_coe_nnreal]
+    simp only [ENNReal.ofReal_coe_nnreal]
+    exact add_le_add (add_le_add (mul_le_mul_right hsync _) le_rfl) le_rfl
+
+/-- The same timing price enters the settled Bellman debit and the
+joint savings bound. No error is charged for unplayed frames. -/
+theorem timing_bounds (hR : 0 < R) :
+    TimingBound dep la c kn (timingRate dep la c hk) :=
+  timing_of_sync dep la c hk hR (syncRate_le dep la c hk hR)
 
 end Moments
 
@@ -1192,5 +1216,408 @@ theorem correction_bounds (start : ℕ) (hR : 0 < R) :
   exact ⟨f, hm, ht, hb.trans (timingRate_le_correction dep la c hk start hR)⟩
 
 end Correction
+
+
+namespace Relative
+
+section Projection
+omit [DecidableEq H] [Fintype H] pop
+variable {Ω : Type} {m : MeasurableSpace Ω} [m₀ : MeasurableSpace Ω]
+  {μ : Measure Ω} {y z : Ω → ℝ}
+
+private theorem loss_nonneg (x v : Ω → ℝ) : 0 ≤ squaredLoss μ x v :=
+  integral_nonneg fun _ => sq_nonneg _
+
+private theorem loss_eq (hy : MemLp y 2 μ) (hz : MemLp z 2 μ) :
+    ENNReal.ofReal (squaredLoss μ y z) = ∫⁻ p, ENNReal.ofReal ((y p-z p)^2) ∂μ :=
+  ofReal_integral_eq_lintegral_ofReal (hy.sub hz).integrable_sq (Eventually.of_forall fun _ => sq_nonneg _)
+
+private theorem triangle (hy : MemLp y 2 μ) (hz : MemLp z 2 μ) (hm : Measurable z) :
+    squaredLoss μ y 0 ≤ squaredLoss μ z 0 + squaredLoss μ y z +
+      2 * Real.sqrt (squaredLoss μ z 0 * squaredLoss μ y z) := by
+  have h₀ : MemLp (0 : Ω → ℝ) 2 μ := MemLp.zero
+  have p := loss_nonneg (μ := μ) z 0
+  have q := loss_nonneg (μ := μ) y z
+  have h := lintegral_sq_add_le_sqrt_add (μ := μ) (f := z) (g := y-z) hm p q
+    (by simpa only [Pi.zero_apply,sub_zero] using (loss_eq hz h₀).ge) (loss_eq hy hz).ge
+  simp only [Pi.sub_apply, add_sub_cancel] at h
+  have he := loss_eq hy h₀
+  simp only [Pi.zero_apply, sub_zero] at he
+  rw [← he] at h
+  refine ((ENNReal.ofReal_le_ofReal_iff (sq_nonneg _)).mp h).trans_eq ?_
+  rw [Real.sqrt_mul p,add_sq,Real.sq_sqrt p,Real.sq_sqrt q]
+  ring
+
+/-- Compare the true difference y with the difference z between the two
+local estimates. The residual about the conditional mean is orthogonal
+to z. Thus only the predictable error enters the cross term. -/
+theorem projection_bound [IsFiniteMeasure μ] (hm : m ≤ m₀) (hy : MemLp y 2 μ)
+    (hz : MemLp z 2 μ) (ho : StronglyMeasurable[m] z) :
+    let posterior := μ[y | m]
+    let control := squaredLoss μ z 0
+    let error := squaredLoss μ y z
+    let calibration := squaredLoss μ posterior z
+    squaredLoss μ y 0 ≤ pairCeiling control error calibration ∧
+      pairCeiling control error calibration ≤ pairCeiling control error error := by
+  intro posterior control error calibration
+  have h₀ : MemLp (0 : Ω → ℝ) 2 μ := MemLp.zero
+  have h₁ : squaredLoss μ y 0 = squaredLoss μ y posterior + squaredLoss μ posterior 0 :=
+    projection_squaredLoss hm hy stronglyMeasurable_zero h₀
+  have h₂ : error = squaredLoss μ y posterior + calibration :=
+    projection_squaredLoss hm hy ho hz
+  have h₃ := triangle (hy.condExp (m := m) (by norm_num)) hz (ho.mono hm).measurable
+  change squaredLoss μ posterior 0 ≤ control + calibration + 2 * Real.sqrt (control * calibration) at h₃
+  change squaredLoss μ y 0 ≤ control + error + (1+1) * Real.sqrt (control * calibration) ∧
+    control + error + (1+1) * Real.sqrt (control * calibration) ≤
+    control + error + (1+1) * Real.sqrt (control * error)
+  refine ⟨by linarith only [h₁,h₂,h₃], ?_⟩
+  have hc : calibration ≤ error := h₂.symm ▸ le_add_of_nonneg_left (loss_nonneg _ _)
+  exact add_le_add le_rfl (mul_le_mul_of_nonneg_left
+    (Real.sqrt_le_sqrt (mul_le_mul_of_nonneg_left hc (loss_nonneg _ _))) (by norm_num))
+
+/-- Pooling the two moments before taking a square root also gives
+an upper bound. Include infinite inputs explicitly since `toReal`
+alone would send an infinite charge to zero. -/
+def pooled (control error : ℝ≥0∞) : ℝ≥0∞ :=
+  if control = ⊤ ∨ error = ⊤ then ⊤ else
+    ENNReal.ofReal (pairCeiling control.toReal error.toReal error.toReal)
+
+private theorem gross_eq {a b : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    pairCeiling a b b = (Real.sqrt a + Real.sqrt b)^2 := by
+  change a + b + (1+1) * Real.sqrt (a*b) = _
+  rw [Real.sqrt_mul ha,add_sq,Real.sq_sqrt ha,Real.sq_sqrt hb]
+  ring
+
+private theorem pool_le {ι : Type} [Countable ι] (f g : ι → ℝ)
+    (hf : ∀ i, 0 ≤ f i) (hg : ∀ i, 0 ≤ g i) :
+    (∑' i, ENNReal.ofReal (pairCeiling (f i) (g i) (g i))) ≤
+      pooled (∑' i, ENNReal.ofReal (f i)) (∑' i, ENNReal.ofReal (g i)) := by
+  let _ : MeasurableSpace ι := ⊤
+  let _ : MeasurableSingletonClass ι := ⟨fun _ => trivial⟩
+  unfold pooled
+  split
+  · exact le_top
+  next h =>
+    obtain ⟨h₁,h₂⟩ := not_or.mp h
+    rw [gross_eq ENNReal.toReal_nonneg ENNReal.toReal_nonneg]
+    simp_rw [gross_eq (hf _) (hg _)]
+    rw [← lintegral_count]
+    refine lintegral_sq_add_le_sqrt_add (f := fun i => Real.sqrt (f i))
+      (g := fun i => Real.sqrt (g i)) (measurable_of_countable _)
+      ENNReal.toReal_nonneg ENNReal.toReal_nonneg ?_ ?_
+    · rw [lintegral_count, ENNReal.ofReal_toReal h₁]
+      exact tsum_le_tsum fun i => (congrArg ENNReal.ofReal (Real.sq_sqrt (hf i))).le
+    · rw [lintegral_count, ENNReal.ofReal_toReal h₂]
+      exact tsum_le_tsum fun i => (congrArg ENNReal.ofReal (Real.sq_sqrt (hg i))).le
+
+end Projection
+
+section Frames
+local notation "U" => UnifiedSpace H R
+variable (T : Time) (n : ℕ)
+
+/-- The objective weights each frame by its actual capture duration
+and includes the entire frame when its capture starts before T.
+These are integration weights only. No receiver sees the density. -/
+def duration (ω : U) :=
+  let f := (unifiedWorld dep ω).source.capture
+  if f n < T then ENNReal.ofReal (f (n+1) - f n) else 0
+
+omit [Fintype H] in
+private theorem duration_meas : Measurable (duration dep T n) := by
+  have h := (unifiedWorld_measurableWorld dep).capture
+  exact Measurable.ite (measurableSet_lt (h n) measurable_const)
+    ((h (n+1)).sub (h n)).ennreal_ofReal measurable_const
+
+def frameMeasure : Measure U := unifiedMeasure.withDensity (duration dep T n)
+
+omit [Fintype H] in
+instance frameMeasure_finite : IsFiniteMeasure (frameMeasure dep T n) := by
+  refine isFiniteMeasure_withDensity (ne_top_of_le_ne_top (ENNReal.ofReal_ne_top (r := P)) ?_)
+  refine (lintegral_mono (g := fun _ => ENNReal.ofReal P) fun ω => ?_).trans_eq
+    (by rw [lintegral_const,measure_univ,mul_one])
+  simp only [duration]
+  split
+  · apply ENNReal.ofReal_le_ofReal
+    simpa only [Nat.cast_succ,add_sub_cancel_left,mul_one_div] using
+      (unifiedWorld_capture_sub_bounds dep ω (Nat.le_succ n)).2
+  exact zero_le
+
+variable (i j : Fin R)
+local notation "μ" => frameMeasure dep T n
+local notation "idx" j:max => fun ω => Prod.fst (selectedRequest dep la c hk j n ω)
+
+/-- Both right endpoints must exist, even when an individual delay
+estimate is zero. A lone speaker contributes zero to synchronization. -/
+def both (ω : U) := (idx i) ω ≠ 0 ∧ (idx j) ω ≠ 0
+
+def actual (ω : U) :=
+  if both dep la c hk n i j ω then measured dep la c kn i n ω - measured dep la c kn j n ω else 0
+
+def predicted (ω : U) :=
+  if both dep la c hk n i j ω then estimate dep la c hk i n ω - estimate dep la c hk j n ω else 0
+
+local notation "Yp" => actual dep la c hk n i j
+local notation "Zp" => predicted dep la c hk n i j
+
+private theorem covered_iff (ω : U) :
+    (idx i) ω ≠ 0 ↔
+      ((unifiedWorld dep ω).playTime ((S).plays (unifiedWorld dep ω) la) i n).isSome := by
+  simp only [selectedRequest,World.playTime,playTime]
+  split
+  next h =>
+    obtain ⟨x,y,hx,hy,_⟩ := Nat.find_spec h
+    simp only [hx,hy,Nat.succ_ne_zero,ne_eq,not_false_eq_true,Option.isSome_some]
+  simp
+
+theorem pairCost_eq (ω : U) :
+    (unifiedWorld dep ω).pairCost ((S).plays (unifiedWorld dep ω) la) i j n =
+      ENNReal.ofReal ((Yp ω)^2) := by
+  rw [actual,both,covered_iff dep la c hk n i,covered_iff dep la c hk n j]
+  simp only [measured,World.latency,World.pairCost]
+  cases (unifiedWorld dep ω).playTime ((S).plays (unifiedWorld dep ω) la) i n <;>
+    cases (unifiedWorld dep ω).playTime ((S).plays (unifiedWorld dep ω) la) j n <;>
+    simp [sub_sub_sub_cancel_right]
+
+/-- Joint information for analysis of the pair. Its inputs are the
+two selected slot indices and their individual delay estimates. -/
+@[instance_reducible] def readings : MeasurableSpace U :=
+  information dep la c hk i n ⊔ information dep la c hk j n
+
+local notation "obs" => readings dep la c hk n i j
+
+private theorem readings_le : obs ≤ Prod.instMeasurableSpace := by
+  have e (k : Fin R) := nested dep la c hk k n
+  have h (k : Fin R) := (e k).1.trans ((e k).2.1.trans (e k).2.2)
+  exact sup_le (h i) (h j)
+
+private theorem inputs (k : Fin R) (h : information dep la c hk k n ≤ obs) :
+    Measurable[obs] (idx k) ∧ Measurable[obs] (estimate dep la c hk k n) := by
+  have hm : Measurable[information dep la c hk k n]
+      (fun ω => ((idx k) ω,estimate dep la c hk k n ω)) := comap_measurable _
+  exact ⟨hm.fst.mono h le_rfl,hm.snd.mono h le_rfl⟩
+
+private theorem observable : MeasurableSet[obs] {ω | both dep la c hk n i j ω} ∧
+    Measurable[obs] Zp := by
+  obtain ⟨hi,hx⟩ := inputs dep la c hk n i j i le_sup_left
+  obtain ⟨hj,hy⟩ := inputs dep la c hk n i j j le_sup_right
+  have ho : MeasurableSet[obs] {ω | both dep la c hk n i j ω} :=
+    (measurableSet_eq_fun hi (measurable_const (a := 0))).compl.inter
+      (measurableSet_eq_fun hj (measurable_const (a := 0))).compl
+  exact ⟨ho,Measurable.ite ho (hx.sub hy) measurable_const⟩
+
+private theorem actual_meas : Measurable Yp := by
+  have he := (observable dep la c hk n i j).1
+  refine Measurable.ite (readings_le dep la c hk n i j _ he) ?_ measurable_const
+  exact (measurable_pair dep la c hk i n).1.sub (measurable_pair dep la c hk j n).1
+
+private theorem square_pair : MemLp Yp 2 μ ∧ MemLp Zp 2 μ := by
+  let cap (r : Fin R) := max (E / dep.rate) (tightSpeakerHardLatencyCap dep r kn)
+  have hm := (observable dep la c hk n i j).2.mono (readings_le dep la c hk n i j) le_rfl
+  constructor
+  · refine MemLp.of_bound (actual_meas dep la c hk n i j).aestronglyMeasurable
+      (cap i + cap j) (Eventually.of_forall fun ω => ?_)
+    rw [Real.norm_eq_abs,actual]
+    have h := (abs_sub ..).trans (add_le_add (measured_le dep la c hk i ω n)
+      (measured_le dep la c hk j ω n))
+    split
+    · exact h
+    exact abs_zero.le.trans ((abs_nonneg _).trans h)
+  refine MemLp.of_bound hm.aestronglyMeasurable
+    (kn.maxLat + kn.lqrClampDur + (kn.maxLat + kn.lqrClampDur)) (Eventually.of_forall fun ω => ?_)
+  rw [Real.norm_eq_abs,predicted]
+  have h := (abs_sub ..).trans (add_le_add (estimate_le dep la c hk i ω n)
+    (estimate_le dep la c hk j ω n))
+  split
+  · exact h
+  exact abs_zero.le.trans ((abs_nonneg _).trans h)
+
+/-- The two selected histories are joined only in this analysis. Neither
+speaker receives the other speaker's state or observations. -/
+def historyMean : U → ℝ :=
+  μ[Yp | history dep la c hk i n ⊔ history dep la c hk j n]
+
+def stateMean : U → ℝ :=
+  μ[Yp | retained dep la c hk i n ⊔ retained dep la c hk j n]
+
+def pairMean : U → ℝ := μ[Yp | obs]
+
+local notation "Hf" => historyMean dep la c hk T n i j
+local notation "Mf" => stateMean dep la c hk T n i j
+local notation "Pf" => pairMean dep la c hk T n i j
+
+/-- The conditional mean is the least-squares benchmark for relative
+clock correction. The four terms are the residual for both histories,
+state compression, scalar compression and calibration. None is a
+lower bound for a policy with a different coverage pattern. -/
+theorem estimation_error :
+    squaredLoss μ Yp Zp =
+      squaredLoss μ Yp Hf + squaredLoss μ Hf Mf +
+        squaredLoss μ Mf Pf + squaredLoss μ Pf Zp := by
+  obtain ⟨a,b,d⟩ := nested dep la c hk i n
+  obtain ⟨e,f,g⟩ := nested dep la c hk j n
+  have hs := sup_le_sup a e
+  have hh := sup_le_sup b f
+  have hw := sup_le d g
+  obtain ⟨hy,hz⟩ := square_pair dep la c hk T n i j
+  have ho := (observable dep la c hk n i j).2.stronglyMeasurable
+  have h₀ : StronglyMeasurable[obs] Pf := stronglyMeasurable_condExp
+  have h₁ : StronglyMeasurable[retained dep la c hk i n ⊔ retained dep la c hk j n] Mf :=
+    stronglyMeasurable_condExp
+  have hp := projection_squaredLoss (hs.trans (hh.trans hw)) hy ho hz
+  have hq := projection_squaredLoss (hh.trans hw) hy (h₀.mono hs) (hy.condExp (by norm_num))
+  have hr := projection_squaredLoss hw hy (h₁.mono hh) (hy.condExp (by norm_num))
+  change squaredLoss μ Yp Zp = squaredLoss μ Yp Pf + _ at hp
+  change squaredLoss μ Yp Pf = squaredLoss μ Yp Mf + _ at hq
+  rw [hp,hq,hr]
+  rfl
+
+/-- After projection the squared synchronization loss separates
+exactly. There is no cross term with the unpredictable error. -/
+theorem sync_split :
+    squaredLoss μ Yp 0 = squaredLoss μ Yp Pf + squaredLoss μ Pf 0 :=
+  projection_squaredLoss (readings_le dep la c hk n i j)
+    (square_pair dep la c hk T n i j).1 stronglyMeasurable_zero MemLp.zero
+
+/-- Select the calibrated or the conservative price per pair and
+frame. The latter needs only the two local estimates and the error
+in their difference. -/
+def price (usePosterior : Bool) : ℝ :=
+  let error := squaredLoss μ Yp Zp
+  pairCeiling (squaredLoss μ Zp 0) error (if usePosterior then squaredLoss μ Pf Zp else error)
+
+theorem price_bounds :
+    squaredLoss μ Yp 0 ≤ price dep la c hk T n i j true ∧
+      price dep la c hk T n i j true ≤ price dep la c hk T n i j false := by
+  obtain ⟨hy,hz⟩ := square_pair dep la c hk T n i j
+  exact projection_bound (readings_le dep la c hk n i j) hy hz
+    (observable dep la c hk n i j).2.stronglyMeasurable
+
+private theorem duration_pair :
+    (∫⁻ ω, duration dep T n ω *
+        (unifiedWorld dep ω).pairCost ((S).plays (unifiedWorld dep ω) la) i j n ∂unifiedMeasure) =
+      ENNReal.ofReal (squaredLoss μ Yp 0) := by
+  rw [loss_eq (square_pair dep la c hk T n i j).1 MemLp.zero]
+  simp_rw [pairCost_eq dep la c hk n i j,Pi.zero_apply,sub_zero]
+  exact (lintegral_withDensity_eq_lintegral_mul _ (duration_meas dep T n)
+    (((actual_meas dep la c hk n i j).pow_const 2).ennreal_ofReal)).symm
+
+local notation "pairs" => Finset.filter (fun x : Fin R × Fin R => Prod.fst x < Prod.snd x) univ
+local notation "weight" => ((R : ℝ≥0∞)^2)⁻¹
+local notation "sync" ω:max => World.syncCost (unifiedWorld dep ω) (CodedSolution.plays (S) (unifiedWorld dep ω) la)
+
+include hk in
+private theorem meas_pair : Measurable fun ω =>
+    (unifiedWorld dep ω).pairCost ((S).plays (unifiedWorld dep ω) la) i j n := by
+  simp_rw [pairCost_eq dep la c hk n i j]
+  exact ((actual_meas dep la c hk n i j).pow_const 2).ennreal_ofReal
+
+private theorem duration_room (hR : 0 < R) :
+    (∫⁻ ω, duration dep T n ω * (sync ω) n ∂unifiedMeasure) =
+      weight * ∑ x ∈ pairs, ENNReal.ofReal
+        (squaredLoss μ (actual dep la c hk n x.1 x.2) 0) := by
+  have expand (ω : U) : duration dep T n ω * (sync ω) n =
+      weight * ∑ x ∈ pairs, duration dep T n ω *
+        (unifiedWorld dep ω).pairCost ((S).plays (unifiedWorld dep ω) la) x.1 x.2 n := by
+    rw [World.syncCost,mul_left_comm,Finset.mul_sum]
+  simp_rw [expand]
+  have hi : weight ≠ ⊤ := ENNReal.inv_ne_top.mpr (pow_ne_zero _ (Nat.cast_ne_zero.mpr hR.ne'))
+  rw [lintegral_const_mul' _ _ hi,lintegral_finsetSum pairs
+    (f := fun x ω => duration dep T n ω *
+      (unifiedWorld dep ω).pairCost ((S).plays (unifiedWorld dep ω) la) x.1 x.2 n) (fun x _ =>
+    (duration_meas dep T n).mul (meas_pair dep la c hk n x.1 x.2))]
+  exact congrArg (weight * ·) (sum_congr rfl fun x _ => duration_pair dep la c hk T n x.1 x.2)
+
+/-- An exact full-prior identity, including random truncation of the
+source prefix and the normalization by all deployed speakers. -/
+theorem expected_sync (hR : 0 < R) :
+    (∫⁻ ω, (unifiedWorld dep ω).accruedFrames (sync ω) T ∂unifiedMeasure) =
+      ∑' k, weight * ∑ x ∈ pairs, ENNReal.ofReal
+        (squaredLoss (frameMeasure dep T k) (actual dep la c hk k x.1 x.2) 0) := by
+  have he (ω) : (unifiedWorld dep ω).accruedFrames (sync ω) T =
+      ∑' k, duration dep T k ω * (sync ω) k := by
+    unfold World.accruedFrames
+    refine tsum_congr fun k => ?_
+    simp only [duration]
+    split
+    · exact mul_comm ..
+    exact (zero_mul _).symm
+  simp_rw [he]
+  have hm (k : ℕ) : Measurable fun ω => duration dep T k ω * (sync ω) k :=
+    (duration_meas dep T k).mul (measurable_const.mul
+      (Finset.measurable_sum _ fun x _ => meas_pair dep la c hk k x.1 x.2))
+  rw [lintegral_tsum (fun k => (hm k).aemeasurable)]
+  exact tsum_congr fun k => duration_room dep la c hk T k hR
+
+/-- Sum the duration-weighted pair prices over the whole prior before
+taking the long-run limit. No independence across frames is needed. -/
+def rate (usePosterior : Bool) : ℝ≥0∞ :=
+  longRun fun t => ∑' k, weight * ∑ x ∈ pairs,
+    ENNReal.ofReal (price dep la c hk t k x.1 x.2 usePosterior)
+
+theorem syncRate_le_rate (hR : 0 < R) : syncRate dep la c kn ≤ rate dep la c hk true := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine (expected_sync dep la c hk t hR).le.trans ?_
+  exact tsum_le_tsum fun k => mul_le_mul_right (sum_le_sum fun x _ =>
+    ENNReal.ofReal_le_ofReal (price_bounds dep la c hk t k x.1 x.2).1) _
+
+theorem rate_le : rate dep la c hk true ≤ rate dep la c hk false := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact tsum_le_tsum fun k => mul_le_mul_right (sum_le_sum fun x _ =>
+    ENNReal.ofReal_le_ofReal (price_bounds dep la c hk t k x.1 x.2).2) _
+
+omit pop in
+private theorem fold_pairs (f : ℕ → Fin R × Fin R → ℝ) :
+    (∑' k, weight * ∑ x ∈ pairs, ENNReal.ofReal (f k x)) =
+      weight * ∑' p : ℕ × ↥pairs, ENNReal.ofReal (f p.1 p.2.1) := by
+  rw [ENNReal.tsum_mul_left,tsum_prod']
+  refine congrArg (weight * ·) (tsum_congr fun k => ?_)
+  rw [tsum_fintype]
+  exact (sum_attach pairs (fun x => ENNReal.ofReal (f k x))).symm
+
+/-- The two moments can be accumulated independently, without
+estimating the posterior or storing any previous pair readings. -/
+def energy (error : Bool) : ℝ≥0∞ :=
+  ∑' p : ℕ × ↥pairs,
+    let z := predicted dep la c hk p.1 p.2.1.1 p.2.1.2
+    let y := actual dep la c hk p.1 p.2.1.1 p.2.1.2
+    ENNReal.ofReal (if error then squaredLoss (frameMeasure dep T p.1) y z
+      else squaredLoss (frameMeasure dep T p.1) z 0)
+
+/-- This is the full-prior counterpart of the evaluator's pooled
+envelope. Pool before the long-run limit, with the same normalization
+by the total number of speakers including those without a crossing. -/
+def pooledRate : ℝ≥0∞ :=
+  longRun fun t => weight * pooled (energy dep la c hk t false) (energy dep la c hk t true)
+
+theorem rate_le_pooled : rate dep la c hk false ≤ pooledRate dep la c hk := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  let y (p : ℕ × ↥pairs) := actual dep la c hk p.1 p.2.1.1 p.2.1.2
+  let z (p : ℕ × ↥pairs) := predicted dep la c hk p.1 p.2.1.1 p.2.1.2
+  refine (fold_pairs (fun k x => price dep la c hk t k x.1 x.2 false)).le.trans ?_
+  refine mul_le_mul_right ?_ weight
+  simp only [price,energy,Bool.false_eq_true,↓reduceIte]
+  exact pool_le (ι := ℕ × ↥pairs)
+    (fun p => squaredLoss (frameMeasure dep t p.1) (z p) 0)
+    (fun p => squaredLoss (frameMeasure dep t p.1) (y p) (z p))
+    (fun _ => loss_nonneg _ _) (fun _ => loss_nonneg _ _)
+
+/-- Retain the marginal bound when it is cheaper. Only the synchronization
+term changes. The same covered frames pay latency and target tracking. -/
+def timingRate : ℝ≥0∞ :=
+  c.sync * min (accrual dep (matchedSpread dep la c hk)) (rate dep la c hk true) +
+    c.latency * accrual dep (matchedDelay dep la c hk) +
+    c.tracking * accrual dep (matchedTracking dep la c hk)
+
+theorem timing_bounds (hR : 0 < R) : TimingBound dep la c kn (timingRate dep la c hk) :=
+  timing_of_sync dep la c hk hR
+    (le_min (syncRate_le dep la c hk hR) (syncRate_le_rate dep la c hk hR))
+
+theorem timingRate_le : timingRate dep la c hk ≤ Readout.timingRate dep la c hk :=
+  add_le_add (add_le_add (mul_le_mul_right (min_le_left _ _) _) le_rfl) le_rfl
+
+end Frames
+
+end Relative
 
 end Unisono.Solutions.Tight.Bellman.Readout

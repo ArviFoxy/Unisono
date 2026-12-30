@@ -3316,28 +3316,109 @@ timing, motion, skipped-frame and callback allowance in
 
     A + c.missed × (D + H + K) < c.missed × P.
 
-The alternative `networkCredit` uses `networkDebit` in place of D + H + K.
+The deadline calculation can replace D + H + K by `networkDebit`.
 For the joint comparison, `offersAfter_le_commands` charges each failed
 block at most n times. Otherwise the original reaches the receiver by
 the cutoff and every counted proposal forces its own play command.
-`networkCredit_le` bounds this credit by the implemented receiver's
-issued-play credit. `settledBetween_network_le` applies it between
-decisions and `controller_network_probe_le` uses the timing estimate
-from the sender's probes. For the expected cost and the sum of
-Bellman losses, `controller_network_le` and
-`allLosses_network_le` use the explicit admission limit on timing.
-This replaces A by J = `CleanWindows.jumpAllowance`, the fixed charge on
-the evaluator's `jump-limited command budget` line. J needs no estimate
-of probe failures. The sufficient test in `below_silence_of_network` is
 
-    J < c.missed × max(0, P − networkDebit).
+#### Credit at the request
 
-**Open terms.** The proof integrates over the full network prior.
-P depends on the receiver's command history. The residuals in K include
-the actual packet indices selected by the sender. The probe-based test
-also uses a failure rate and may be useful where J is too large. The
-finite replay counts do not establish either test for any region of
-weights.
+With room for two capture blocks, a late original can still reach the
+receiver before the slot that needs it. A repair can also make the
+block available. For each speaker and source block count two sets of
+first proposals over the same prefix of output slots, capping each at n.
+
+* The mature count m uses the strict deadline test in P.
+* The visible count b includes proposals for which the receiver already
+  has the block at the request.
+
+On the blocks in K₀, use b. On all other blocks, take max(m, b).
+Adding the two would count some slots twice. Let O be the liminf of
+the resulting expected rate, averaged over speakers. `request_assigned`
+shows that outside the physical charges every counted slot has an
+issued command for its block. The same slot cannot claim a second block.
+The physical charges cover all n slots when necessary. Thus
+`requestCredit_le` gives issued credit of at least
+
+    C_request = c.missed × max(0, O − Q − L − F).
+
+`offersAfter_le_opportunities` proves P ≤ O + K₀. Consequently this
+credit is at least the former joint deadline credit, even if no repair
+ever helps. `networkCredit` takes the larger of C_request and the
+separate deadline credit. A single-block capture buffer keeps only
+the separate credit. `deadline_le_networkCredit` and `networkCredit_le`
+place the result between the earlier deadline guarantee and the
+implemented receiver's issued-play credit.
+
+`settledBetween_network_le` applies this credit between decisions.
+`controller_network_timing_le` bounds the expected cost after adding
+the credit by the cost of silence plus `networkAllowance`. This
+allowance combines the smaller timing charge in `settledTiming` with
+carried speed changes, skipped frames and late device callbacks.
+For a buffer holding at least two blocks, `allLosses_request_le` gives
+
+    device floor + limsup of all Bellman losses + C_request
+        ≤ cost of silence + networkAllowance.
+
+`below_silence_of_requests` therefore needs
+`networkAllowance < C_request`. The analytic alternative
+`below_silence_of_network` uses the stronger sufficient test
+`CleanWindows.jumpAllowance < networkCredit`. Its timing charge uses
+only the admission ceiling. `controller_network_le` and
+`allLosses_network_le` give the corresponding cost and Bellman bounds.
+
+**Open terms.** O depends on the receiver's actual history. The pair
+and probe timing estimates also involve long-run expectations. Finite
+window counts cannot establish either strict inequality for any region
+of weights. In particular, the expected callback charge need not cover
+the losses in any single window.
+
+#### Synchronization from two local readings
+
+For a source frame and two speakers let Y be the difference between
+their actual first playback times. Let Z be the difference between the
+two local delay estimates at the selected requests. Set both to zero
+unless both speakers play the frame. The capture time cancels from Y,
+as does any common offset in Z. A missing crossing still incurs the
+ordinary miss accounting where appropriate.
+
+For a prefix ending at T, integrate with the full prior weighted by
+the frame's capture duration if its capture starts before T, or zero
+otherwise. Write ‖·‖² for this unnormalized second moment and P for
+the conditional mean of Y given the selected slot indices and delay
+estimates of both speakers. P is an offline benchmark. Neither receiver
+can observe both sets of inputs. With H and M the corresponding means
+given both selected histories and both retained states,
+[`Readout.Relative.estimation_error`](../lean/Unisono/Bellman/Readout.lean)
+and `sync_split` give
+
+    ‖Y − Z‖² = ‖Y − H‖² + ‖H − M‖² + ‖M − P‖² + ‖P − Z‖²,
+    ‖Y‖²     = ‖Y − P‖² + ‖P‖².
+
+The terms in the first line measure uncertainty, state compression,
+compression to the two estimates, and calibration. This decomposition
+fixes the implemented policy's coverage. It gives no lower bound for
+a different policy that changes which frames play.
+
+Let A = ‖Z‖², E = ‖Y − Z‖² and K = ‖P − Z‖². Only P − Z can correlate
+with Z. Orthogonality and Cauchy–Schwarz give
+
+    ‖Y‖² ≤ A + E + 2√(A K) ≤ A + E + 2√(A E).
+
+`expected_sync` sums the left side over source frames and unordered
+pairs, dividing by the square of the full speaker count.
+`syncRate_le_rate` carries the first bound to the long-run cost.
+`rate_le` and `rate_le_pooled` allow the last bound and then pooling A
+and E before the square root. The evaluator reports this pooled
+expression on sampled windows along with the observed signed cross
+term. The prior integral and sum over each prefix precede the time
+limit. No independence across frames or speakers is required.
+
+`Readout.Relative.timing_bounds` takes the smaller of the calibrated
+pair charge and the previous marginal synchronization bound, keeping
+latency and tracking unchanged. `settledTiming_bounds` also retains the
+probe alternative. This timing charge enters both the settled part of
+`betweenLoss` and the network comparison above.
 
 ### Pricing the receiver's clock correction
 

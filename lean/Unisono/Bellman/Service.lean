@@ -629,7 +629,7 @@ settled. The credit pays for issued samples. The cost of future decisions
 remains in the continuation comparison. -/
 theorem settledBetween_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) (B : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (B j)) atTop + issuedCreditRate dep la c hk ≤
-      min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+      settledTiming dep la c hk pairs +
         (motion + ((Z).avgExpectedCost unifiedMeasure (W) la c + jump)) := by
   refine (add_le_add (settledBetween_rate dep la c clip hk B hR pairs) le_rfl).trans ?_
   rw [settledRate,add_assoc]

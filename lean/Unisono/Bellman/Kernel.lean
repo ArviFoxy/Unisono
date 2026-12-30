@@ -1288,6 +1288,12 @@ def supplyDeadline (rate : K) (block : Nat) (stamp τ : K) : K :=
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv (AlgScalar.ofNat block) rate)
   sAdd (sAdd stamp gap) τ
 
+/-- Capped proposals per source block. Visible and mature proposals may
+be the same slots. If a late original falls outside the physical charges,
+only proposals with a block already authorized at the request count. -/
+def requestClaims (quietLate : Bool) (mature visible : Nat) : Nat :=
+  if quietLate then visible else max mature visible
+
 /-- If the signed split innovation is at most z ≥ 0, even the largest
 allowed spread fits a forward budget τ up to this round trip. -/
 def splitRttLimit (τ z : K) : K :=
@@ -1571,6 +1577,20 @@ def charges (c : EvalWeights K) (device sync latency tracking : K) : K × K × K
   (sMul c.sync (ProbeBand.sync device sync),
     sMul c.latency (sAdd (AlgScalar.sqrt device) latency),
     sMul c.tracking (ProbeBand.sync device tracking))
+
+/-- For two speakers playing the same frame, separate the squared
+difference between estimated delays from the squared error in that
+difference. The signed cross term can cancel either charge. -/
+def pairParts (observed predicted : K) : K × K × K :=
+  let err := sSub observed predicted
+  let cross := sMul predicted err
+  (square predicted, square err, sAdd cross cross)
+
+/-- Only the predictable part of the error can interact with the
+difference between the receivers' estimates. The last argument is
+the squared calibration error, bounded by the total squared error. -/
+def pairCeiling (control error calibration : K) : K :=
+  sAdd (sAdd control error) (sMul (sAdd s1 s1) (AlgScalar.sqrt (sMul control calibration)))
 
 end Readout
 

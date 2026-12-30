@@ -121,32 +121,38 @@ def bayes (π τ : Policy dep la c kn) : Prediction dep la c hk b where
 def mse (x y : UnifiedSpace H R → ℝ) : ℝ :=
   ∫ p, (x p - y p)^2 ∂unifiedMeasure
 
-section Projection
+section WeightedProjection
+/-- The projection also applies with the capture durations of a finite
+prefix as integration weights. No independence from the observations
+is needed. -/
+def squaredLoss {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω) (x y : Ω → ℝ) : ℝ :=
+  ∫ p, (x p - y p)^2 ∂μ
+
 omit [DecidableEq H] [Fintype H] pop
-variable {m : MeasurableSpace (UnifiedSpace H R)}
-  (hm₀ : m ≤ Prod.instMeasurableSpace)
-  {d y : UnifiedSpace H R → ℝ} (hd : MemLp d 2 unifiedMeasure)
-  (hobs : StronglyMeasurable[m] y) (hy : MemLp y 2 unifiedMeasure)
+variable {Ω : Type} {m : MeasurableSpace Ω} [m₀ : MeasurableSpace Ω] {μ : Measure Ω} [IsFiniteMeasure μ]
+  (hm₀ : m ≤ m₀)
+  {d y : Ω → ℝ} (hd : MemLp d 2 μ)
+  (hobs : StronglyMeasurable[m] y) (hy : MemLp y 2 μ)
 
 include hm₀ hd hobs hy in
 private theorem projection :
-    let z := unifiedMeasure[d | m]
+    let z := μ[d | m]
     let g := z - y
-    (∫ p, g p * d p ∂unifiedMeasure) = ∫ p, g p * z p ∂unifiedMeasure := by
+    (∫ p, g p * d p ∂μ) = ∫ p, g p * z p ∂μ := by
   intro z g
   have hg : StronglyMeasurable[m] g := stronglyMeasurable_condExp.sub hobs
-  have h₂ : MemLp g 2 unifiedMeasure := (hd.condExp (by norm_num)).sub hy
+  have h₂ : MemLp g 2 μ := (hd.condExp (by norm_num)).sub hy
   have he := condExp_mul_of_stronglyMeasurable_left hg (h₂.integrable_mul hd)
     (hd.integrable (by norm_num))
-  exact (integral_condExp hm₀ (f := g * d) (μ := unifiedMeasure)).symm.trans (integral_congr_ae he)
+  exact (integral_condExp hm₀ (f := g * d) (μ := μ)).symm.trans (integral_congr_ae he)
 
 include hm₀ hd hobs hy in
-theorem projection_mse :
-    let z := unifiedMeasure[d | m]
-    mse d y = mse d z + mse z y := by
+theorem projection_squaredLoss :
+    let z := μ[d | m]
+    squaredLoss μ d y = squaredLoss μ d z + squaredLoss μ z y := by
   intro z
   let g := z - y
-  have hz : MemLp z 2 unifiedMeasure := hd.condExp (by norm_num)
+  have hz : MemLp z 2 μ := hd.condExp (by norm_num)
   have hg := hz.sub hy
   have hm := hg.integrable_mul hd
   have hm' := hg.integrable_mul hz
@@ -155,18 +161,33 @@ theorem projection_mse :
         2 * ((g*d) p - (g*z) p) := by
     simp only [g,Pi.mul_apply,Pi.sub_apply]
     ring
-  have cross : (∫ p, (g*d) p ∂unifiedMeasure) = ∫ p, (g*z) p ∂unifiedMeasure :=
+  have cross : (∫ p, (g*d) p ∂μ) = ∫ p, (g*z) p ∂μ :=
     projection hm₀ hd hobs hy
-  unfold mse
+  unfold squaredLoss
   simp_rw [e]
-  have h₁ : Integrable (fun p => (d p - z p)^2 + (z p - y p)^2) unifiedMeasure :=
+  have h₁ : Integrable (fun p => (d p - z p)^2 + (z p - y p)^2) μ :=
     (hd.sub hz).integrable_sq.add hg.integrable_sq
-  have h₂ : Integrable (fun p => 2 * ((g*d) p - (g*z) p)) unifiedMeasure :=
+  have h₂ : Integrable (fun p => 2 * ((g*d) p - (g*z) p)) μ :=
     (hm.sub hm').const_mul 2
   rw [integral_add h₁ h₂,
     integral_add (f := fun p => (d p - z p)^2) (g := fun p => (z p - y p)^2)
       (hd.sub hz).integrable_sq hg.integrable_sq,integral_const_mul,
     integral_sub hm hm',cross,sub_self,mul_zero,add_zero]
+
+end WeightedProjection
+
+section Projection
+omit [DecidableEq H] [Fintype H] pop
+variable {m : MeasurableSpace (UnifiedSpace H R)}
+  (hm₀ : m ≤ Prod.instMeasurableSpace)
+  {d y : UnifiedSpace H R → ℝ} (hd : MemLp d 2 unifiedMeasure)
+  (hobs : StronglyMeasurable[m] y) (hy : MemLp y 2 unifiedMeasure)
+
+include hm₀ hd hobs hy in
+theorem projection_mse :
+    let z := unifiedMeasure[d | m]
+    mse d y = mse d z + mse z y :=
+  projection_squaredLoss (m₀ := Prod.instMeasurableSpace) (μ := unifiedMeasure) hm₀ hd hobs hy
 
 end Projection
 

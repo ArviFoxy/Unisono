@@ -779,11 +779,26 @@ theorem receiverDebit_limsup_outputs_le (B : ℕ → ℕ) :
     lintegral_const,measure_univ,mul_one] at h
   exact h.trans (budget_rate dep (preCaptureMean_ne_top dep _) ENNReal.ofReal_ne_top)
 
+/-- The first-cover estimate includes the pairwise timing comparison.
+The analytic cap on probes still applies to the entire timing cost. -/
+def settledTiming (pairs : ℕ) : ℝ≥0∞ :=
+  min (probeTimingRate dep la c kn pairs) (Readout.Relative.timingRate dep la c hk)
+
+theorem settledTiming_bounds (pairs : ℕ) (hR : 0 < R) :
+    TimingBound dep la c kn (settledTiming dep la c hk pairs) := by
+  unfold settledTiming
+  rcases min_choice (probeTimingRate dep la c kn pairs)
+      (Readout.Relative.timingRate dep la c hk) with h | h
+  · rw [h]
+    exact probeTiming_bounds dep la c hk pairs hR
+  · rw [h]
+    exact Readout.Relative.timing_bounds dep la c hk hR
+
 /-- Joint price of the settled part of betweenLoss. Both estimates of
 timing include the actual first covering steps. Both service accounts
 include skipped samples and the change of speed. -/
 def settledRate (pairs : ℕ) : ℝ≥0∞ :=
-  min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) +
+  settledTiming dep la c hk pairs +
     min (receiverRunDebit dep c kn)
       (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
         serviceExcessRate dep la c (kn := kn))
@@ -804,13 +819,7 @@ theorem settledBetween_rate (B : ℕ → ℕ) (hR : 0 < R)
       settledRate dep la c hk pairs := by
   refine (limsup_le_limsup (Eventually.of_forall fun j =>
     settledBetween_le dep la c L j hk true (B j))).trans ?_
-  have hx : TimingBound dep la c kn
-      (min (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk)) := by
-    rcases min_choice (probeTimingRate dep la c kn pairs) (Readout.timingRate dep la c hk) with h | h
-    · rw [h]
-      exact probeTiming_bounds dep la c hk pairs hR
-    · rw [h]
-      exact Readout.timing_bounds dep la c hk hR
+  have hx := settledTiming_bounds dep la c hk pairs hR
   exact (settledDebit_joint dep la c L hk B hx).trans (add_le_add le_rfl
     (le_min (receiverDebit_limsup_outputs_le dep la c L hk B)
       (receiverDebit_limsup_le dep la c L hk B)))
