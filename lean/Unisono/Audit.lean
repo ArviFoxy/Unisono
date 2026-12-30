@@ -805,6 +805,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.controller_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.allLosses_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.below_silence,
+    ``Unisono.Solutions.Tight.Bellman.Transit.orderedMoment_bound,
+    ``Unisono.Solutions.Tight.Bellman.Transit.host_score,
     ``Unisono.Solutions.Tight.Bellman.Transit.pair_score,
     ``Unisono.Solutions.Tight.Bellman.Transit.ungated_pair,
     ``Unisono.Solutions.Tight.Bellman.Transit.retryDrivers,

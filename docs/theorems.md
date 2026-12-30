@@ -3968,12 +3968,49 @@ the shared draws gives the multiplier
 on the single-host moment with the cutoff. At zero tilt this is one.
 [`lintegral_orderedCut_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
 allows different coefficients in the delay and the cutoff.
-[`Transit.pair_score`](../lean/Unisono/Bellman/TransitMoments.lean)
-uses an upper bound for Φ at the requested precision. With decreasing
-RTT it retains both marginal bounds, since the two tests can favor
-the same direction. Directional wander uses the order probability
-for either sign because its calculation has no cutoff. Transmit and
-receive jitter each use their own host.
+With decreasing RTT the proof retains both marginal bounds, since
+the two tests can favor the same direction. Directional wander uses
+the order probability for either sign because it has no cutoff.
+
+For nonnegative RTT slope β, [`Transit.orderedMoment_bound`](../lean/Unisono/Bellman/TransitOrder.lean)
+also integrates the two tests together. Write b for the log cutoff
+relative to the RTT median and ρ for the shared network loading.
+The midpoint of the two endpoint log delays has standard deviation s.
+It is independent of the normalized difference D = (X − Y)/√2.
+Weighting the first host by its exponential shifts the midpoint by
+βα(ρ² + σ²/2) and the difference by ασ/√2. With the original centered
+coordinates, define
+
+    t = b − βα(ρ² + σ²/2)
+    z = −ασ/√2
+    k = βσ/√2
+    P(t,z) = ∫ over d ≥ z of Φ((t − k(d − z))/s) dΦ(d).
+
+Here P(t,z) covers the first host winning and meeting the cutoff.
+Exchanging the host labels gives the same integral for the other
+winner in a link term. For a cost attached to the first host, keep
+the first host's weight even when its peer wins. Reflecting D then
+gives P(t,−z). The common exponential moment is E = exp(α²(ρ²+σ²)/2).
+
+    link contribution ≤ 2 E P(t,z)
+    host contribution ≤ E (P(t,z) + P(t,−z))
+
+[`contrastSum`](../lean/Unisono/Bellman/Kernel.lean) starts with an upper
+bound on Φ(t/s) over the entire winning side. At each positive distance
+x from z, the midpoint pass probability beyond z+x is at most
+Φ((t − kx)/s). Each decrease in the running cap earns that decrease
+times a lower bound on the mass beyond z+x. The proof charges each
+decrease once, even though the tails overlap. For `--cdf-pairs n`
+with n positive, the 2n steps are spaced 1/√n apart. The remaining
+tail keeps the last cap. At zero resolution the sum takes no credit.
+The normal CDF bounds can still have slack outside the central range.
+
+[`Transit.pair_score` and `Transit.host_score`](../lean/Unisono/Bellman/TransitMoments.lean)
+use the smaller of this upper sum and the marginal bound. The
+result enters Mⱼ before integrating the forward shares, so the
+delivery debit D and the settled part of `betweenLoss` use the same
+cutoffs and resolution. This calculation says nothing about whether
+the receiver issues a command for an available frame.
 
 [`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 evaluates the regime and redraw indices at random times. Changing the

@@ -464,11 +464,11 @@ theorem route_mean (pairs : ℕ) :
   simp only [dynBaseDelay, pairGP, dite_eq_right hj]
   exact (hp'.add hd).add he
 
-theorem tx_mean :
+theorem tx_mean (pairs : ℕ) :
     Bound S (fun p => txJitter (Θ p) (Ω p) i (T p))
-      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
+      (jitterMeanGain * amplitude Real.pi B pairs false pop.hostJitter) := by
   have ht := start_meas dep b
-  have ha := host_jitter_scale hj (Or.inl rfl) B HostDraw.txScale HostDraw.txVolatility
+  have ha := host_jitter_scale hj (Or.inl rfl) B pairs HostDraw.txScale HostDraw.txVolatility
     .txJitter (by decide) ht (fun _ _ θ θ' ω h => capture_scale (by trivial) dep b θ θ' ω h)
     (fun θ θ' ω h => capture_scale (by trivial) dep b θ θ' ω h)
   have he := ha.exponential (c := fun n => .txJitExp i n)
@@ -638,18 +638,18 @@ private theorem inbound_mark (n : ℤ) (θ : HyperSpace H R) (ω ω' : DynSpace 
 /-- A transformation of the private network draws can move the arrival.
 The selected RX mark still has its original mean if that mark cannot
 affect the transformed arrival. -/
-theorem rx_mean (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
+theorem rx_mean (pairs : ℕ) (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
     (hoff : ∀ (n : ℤ) (ω ω' : DynSpace H R), (∀ l ≠ DynCoord.rxJitExp j n, ω l = ω' l) →
       ∀ l ≠ DynCoord.rxJitExp j n, g ω l = g ω' l) :
     Bound S (fun p => rxJitter (Θ p) (Ω p) j (inbound dep j b (p.1,g p.2)))
-      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
+      (jitterMeanGain * amplitude Real.pi B pairs false pop.hostJitter) := by
   have ht : Measurable fun p : U => inbound dep j b (p.1,g p.2) := by
     have hm := (measurable_arrivesAtRx_fixed dep i j b).comp
       (measurable_id.prodMk (start_meas dep b))
     simp only [Function.comp_def, id_eq] at hm
     have hin : Measurable (inbound dep j b) := hm
     exact hin.comp (measurable_fst.prodMk (hg.comp measurable_snd))
-  have ha := host_jitter_scale hj (Or.inr rfl) B HostDraw.rxScale HostDraw.rxVolatility
+  have ha := host_jitter_scale hj (Or.inr rfl) B pairs HostDraw.rxScale HostDraw.rxVolatility
     .rxJitter (by decide) ht
     (fun _ _ θ θ' ω he => inbound_scale dep hj b (by rfl) θ θ' (g ω) he)
     (fun θ θ' ω he => inbound_scale dep hj b (by rfl) θ θ' (g ω) he)
@@ -681,7 +681,8 @@ theorem extraAt_mean (pairs : ℕ) (g : DynSpace H R → DynSpace H R) (hg : Mea
       ∀ l ≠ DynCoord.rxJitExp j n, g ω l = g ω' l) :
     Bound S (extraAt dep b j g) (means Real.pi B pairs).total := by
   have h := (((((interfaces (R := R) hj B).add (beacon_mean dep hj b B pairs)).add
-    (route_mean dep hj b B pairs)).add ((tx_mean dep hj b B).add (rx_mean dep hj b B g hg hoff))).add
+    (route_mean dep hj b B pairs)).add ((tx_mean dep hj b B pairs).add
+      (rx_mean dep hj b B pairs g hg hoff))).add
     (link_mean dep hj b B pairs)).add (retry_mean dep hj b B pairs)
   unfold means
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]

@@ -5937,6 +5937,24 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       (letI : WorldPrior Float := decreasing
        Transit.cutFactor pi tilt 6 == 2 && Transit.orderFactor pi tilt 6 < 2))
     "the selected endpoint has one unit of mass at zero tilt and a reversed RTT slope removes only the cutoff discount"
+  -- At zero tilt and the median, the admitted region of the independent
+  -- midpoint and difference normals is a wedge about the negative midpoint axis.
+  let wedge := 0.5 - Float.atan (firstOrderZ / Float.sqrt midpointRttLogVariance) / pi
+  let cap := Transit.gatedMoment pi 0 b 6 true
+  check (wedge ≤ cap && cap < 0.5 && 0.5 - 2*(0.5-cap) < wedge &&
+      close (Transit.gatedMoment pi 0 b 6 false) cap &&
+      close (Transit.gatedMoment pi 0 b 0 true) 0.5 &&
+      Transit.gatedMoment pi tilt 0 6 true == 0 &&
+      (letI : WorldPrior Float := decreasing
+       close (Transit.gatedMoment pi tilt b 6 true) (2 * admittedNetExpUpper pi tilt b)))
+    "the joint RTT gate covers the Gaussian wedge, doubling its reduction would undercount it"
+  let flat := {population with rtt := {population.rtt with slope := 0}}
+  let independent := 0.5 * Float.exp (tilt^2 * networkVariance / 2)
+  check (letI : WorldPrior Float := flat
+    close (Transit.gatedMoment pi tilt b 6 true) (independent * order tilt) &&
+      close (Transit.gatedMoment pi tilt b 6 false) independent &&
+      !close (Transit.gatedMoment pi tilt b 6 false) (independent * order tilt))
+    "a host contributes on either side of the order, a link selects the larger score"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -11117,7 +11135,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     "(excludes other sources of lateness)")
   let mut price := joint + exposed
   let factor := fun α => fmtF (Transit.cutFactor pi α pairs) 6
-  IO.println (s!"{label} transit endpoint factors beacon {factor population.beaconLoad.slope} " ++
+  IO.println (s!"{label} transit marginal factors beacon {factor population.beaconLoad.slope} " ++
     s!"pair {factor population.pairWander.slope} direction {fmtF (Transit.orderFactor pi population.directionWander.slope pairs) 6} " ++
     s!"jump {factor population.routeJump.slope} link {factor population.linkJitter.slope} " ++
     s!"packet {factor population.packetJitter.slope} slot {factor population.retrySlot.slope} " ++
@@ -11131,6 +11149,18 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       let gates := transitGates pi τ pairs
       let b := gates.fallback
       let v := Transit.means pi b pairs
+      let linkSlope := population.linkJitter.slope
+      let hostSlope := population.hostJitter.slope
+      let marginalLink := Transit.cutFactor pi linkSlope pairs * admittedNetExpUpper pi linkSlope b
+      let marginalHost := admittedNetExpUpper pi hostSlope b
+      let jointLink := Transit.gatedMoment pi linkSlope b pairs true
+      let jointHost := Transit.gatedMoment pi hostSlope b pairs false
+      unless [jointLink,jointHost].all (fun x => x.isFinite && 0 ≤ x) &&
+          jointLink ≤ marginalLink && jointHost ≤ marginalHost do
+        throw (IO.userError "Invalid ordered RTT moment")
+      IO.println (s!"{label} transit jitter moments r{j.val} at fallback gate " ++
+        s!"link marginal {fmtF marginalLink 8} selected {fmtF jointLink 8} " ++
+        s!"host marginal {fmtF marginalHost 8} selected {fmtF jointHost 8}")
       let worst := Transit.retryWorst pi b pairs
       let adjusted := Transit.retryAdjusted pi b pairs
       unless 0 ≤ v.retry && v.retry == min worst adjusted && v.retry.isFinite do

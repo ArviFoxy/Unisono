@@ -1733,13 +1733,60 @@ RTT decreases, keep both marginal bounds without an order discount. -/
 def cutFactor (pi α : K) (pairs : Nat) : K :=
   if AlgScalar.le s0 prior.rtt.slope then orderFactor pi α pairs else sAdd s1 s1
 
+/-- Once the ordering is fixed, the private score difference in standard
+deviations adds a nonnegative amount to the midpoint log round trip.
+Here t is the remaining log allowance at equality after the tilt. -/
+def midpointPass (pi t distance : K) (pairs : Nat) : K :=
+  let extra := sMul firstOrderZ distance
+  centralCdfUpper pi (sDiv (sSub t extra) (AlgScalar.sqrt midpointRttLogVariance)) pairs
+
+/-- On the side D ≥ z, integrate the decreasing midpoint pass probability.
+Each drop in its upper bound is saved on the tail beyond that step.
+Use a lower bound on tail mass so overlapping tails are safe. -/
+def contrastSum (pi t z : K) (pairs : Nat) : Nat → K × K
+  | 0 => (midpointPass pi t s0 pairs, s0)
+  | i+1 =>
+    let (cap, saved) := contrastSum pi t z pairs i
+    let distance := sDiv (AlgScalar.ofNat (i+1)) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 pairs)))
+    let next := sMin cap (midpointPass pi t distance pairs)
+    let tail := sMax s0 (sSub s1 (centralCdfUpper pi (sAdd z distance) pairs))
+    (next, sAdd saved (sMul (sSub cap next) tail))
+
+def orderedPass (pi t z : K) (pairs : Nat) : K :=
+  let mass := sMin s1 (centralCdfUpper pi (sNeg z) pairs)
+  let base := sMul (midpointPass pi t s0 pairs) mass
+  sMax s0 (sSub base (contrastSum pi t z pairs (2*pairs)).2)
+
+/-- Tilting the weight of one host shifts the midpoint by the shared
+variance plus half the private variance. A link uses the winning host
+in either order. A host's own delay also counts when its peer wins. -/
+def orderedMoment (pi α b : K) (pairs : Nat) (link : Bool) : K :=
+  let two := sAdd s1 s1
+  let variance := sAdd (squared prior.sharedNetwork) (sDiv (squared prior.privateNetwork) two)
+  let shift := sMul prior.rtt.slope (sMul α variance)
+  let t := sSub (sLog (sMul inverseRttMedian b)) shift
+  let z := sDiv (sMul α prior.privateNetwork) (AlgScalar.sqrt two)
+  let win := orderedPass pi t (sNeg z) pairs
+  let other := if link then win else orderedPass pi t z pairs
+  let moment := sExp (sDiv (sMul (squared α) networkVariance) two)
+  sMul moment (sAdd win other)
+
+/-- Keep the marginal bound at every resolution, including when a
+decreasing round trip makes the midpoint pass probability increase. -/
+def gatedMoment (pi α b : K) (pairs : Nat) (link : Bool) : K :=
+  let marginal := admittedNetExpUpper pi α b
+  let previous := if link then sMul (cutFactor pi α pairs) marginal else marginal
+  if AlgScalar.lt s0 b && AlgScalar.le s0 prior.rtt.slope then
+    sMin previous (orderedMoment pi α b pairs link)
+  else previous
+
 /-- Unnormalized means on paths with round trip at most b. -/
-def amplitude (pi b endpoints : K) (law : Unisono.Spec.Exposure K) : K :=
+def amplitude (pi b : K) (pairs : Nat) (link : Bool) (law : Unisono.Spec.Exposure K) : K :=
   let noise := sExp (sDiv (squared law.logSd) (sAdd s1 s1))
-  sMul (sMul law.median (sMul endpoints (admittedNetExpUpper pi law.slope b))) noise
+  sMul (sMul law.median (gatedMoment pi law.slope b pairs link)) noise
 
 def linkAmplitude (pi b : K) (pairs : Nat) (law : Unisono.Spec.Exposure K) : K :=
-  amplitude pi b (cutFactor pi law.slope pairs) law
+  amplitude pi b pairs true law
 
 /-- Keep the shared network score inside the RTT gate. The slot scale
 and the failure odds respond to that same score. -/
@@ -1787,7 +1834,7 @@ def beacon (pi b : K) (pairs : Nat) : K :=
   let l := prior.beaconLoad
   let d := prior.beaconPeriod
   let base := sMul (sMul prior.beaconCap (sExp l.intercept)) d.median
-  let score := sMul (cutFactor pi l.slope pairs) (admittedNetExpUpper pi l.slope b)
+  let score := gatedMoment pi l.slope b pairs true
   sMul (sMul (sMul base score) (sExp (sDiv (squared d.logSd) two))) (sExp (sDiv (squared l.sd) two))
 
 structure Means (K : Type) where
@@ -1814,7 +1861,7 @@ def means (pi b : K) (pairs : Nat) : Means K :=
   let route := sAdd (sAdd (sMul half (link prior.pairWander))
     (sMul half (direction pi pairs))) (link prior.routeJump)
   let factor : K := jitterMeanGain
-  let host := sMul factor (amplitude pi b s1 prior.hostJitter)
+  let host := sMul factor (amplitude pi b pairs false prior.hostJitter)
   let jitter := sMul factor (sAdd (link prior.linkJitter) (link prior.packetJitter))
   let retry := sMin (retryWorst pi b pairs) (retryAdjusted pi b pairs)
   ⟨sMul two (admittedNicMoments pi b).1, beacon pi b pairs, route, sAdd host host, jitter, retry⟩

@@ -2,6 +2,7 @@
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
 public import Unisono.Bellman.TransitModulation
+public import Unisono.Bellman.TransitOrder
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -328,12 +329,49 @@ private theorem pair_meas (i j : H) :
 
 variable [support : TimingSupport pop]
 
-theorem host_score (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (α B : ℝ) :
-    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiNet (extractHyper p.1) h))
-      (admittedNetExpUpper Real.pi α B) := by
+private theorem score_with_order (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) (link : Bool)
+    (a : Bound (gate (R := R) i j B) (fun p => Real.exp (α * (if link then
+      xiPairNet (extractHyper p.1) i j else xiNet (extractHyper p.1) i)))
+      (if link then cutFactor Real.pi α pairs * admittedNetExpUpper Real.pi α B
+       else admittedNetExpUpper Real.pi α B)) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * (if link then
+      xiPairNet (extractHyper p.1) i j else xiNet (extractHyper p.1) i)))
+      (gatedMoment Real.pi α B pairs link) := by
+  dsimp only [gatedMoment]
+  by_cases h : (AlgScalar.lt s0 B && AlgScalar.le s0 pop.rtt.slope) = true
+  · rw [ite_eq_left h]
+    have hr : 0 ≤ pop.rtt.slope := of_decide_eq_true ((Bool.and_eq_true _ _).mp h).2
+    obtain ⟨hp,ho⟩ := orderedMoment_bound (R := R) hij α B hr pairs link
+    have hf : Measurable fun θ : HyperSpace H R => Real.exp (α * (if link then
+        xiPairNet (extractHyper θ) i j else xiNet (extractHyper θ) i)) := by
+      refine Real.measurable_exp.comp (measurable_const.mul ?_)
+      cases link
+      · exact host_meas i
+      exact pair_meas i j
+    have c := gated hf hp ho
+    refine ⟨a.ms, a.meas, le_min a.pos c.pos, ?_⟩
+    rw [show ∀ x y : ℝ, sMin x y = min x y from fun _ _ => rfl, ENNReal.ofReal_min]
+    exact le_min a.avg c.avg
+  rw [ite_eq_right h]
+  exact a
+
+private theorem first_score (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiNet (extractHyper p.1) i))
+      (gatedMoment Real.pi α B pairs false) := by
+  refine score_with_order hij α B pairs false ?_
   rw [admittedNetExpUpper_real]
-  exact gated (Real.measurable_exp.comp (measurable_const.mul (host_meas h)))
-    (fpTruncXiNetExp_nonneg ..) (unified_baseRtt_trunc_xiNet_exp_le hij hh α B)
+  exact gated (Real.measurable_exp.comp (measurable_const.mul (host_meas i)))
+    (fpTruncXiNetExp_nonneg ..) (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inl rfl) α B)
+
+theorem host_score (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (α B : ℝ) (pairs : ℕ) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiNet (extractHyper p.1) h))
+      (gatedMoment Real.pi α B pairs false) := by
+  rcases hh with rfl | rfl
+  · exact first_score hij α B pairs
+  rw [show gate (R := R) i h B = gate h i B by
+    ext p
+    exact congrArg (· ≤ B) (baseRtt_symm (extractHyper p.1) i h) |>.to_iff]
+  exact first_score hij.symm α B pairs
 
 omit support [DecidableEq H] in
 /-- The two possible endpoints together cost at most two marginal
@@ -405,7 +443,10 @@ private theorem admitted_max (hij : i ≠ j) (α B : ℝ) (hr : 0 ≤ pop.rtt.sl
 
 theorem pair_score (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
     Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
-      (cutFactor Real.pi α pairs * admittedNetExpUpper Real.pi α B) := by
+      (gatedMoment Real.pi α B pairs true) := by
+  refine score_with_order hij α B pairs true ?_
+  change Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
+    (cutFactor Real.pi α pairs * admittedNetExpUpper Real.pi α B)
   rw [admittedNetExpUpper_real]
   have hm := Real.measurable_exp.comp ((measurable_const (a := α)).mul (pair_meas (R := R) i j))
   unfold cutFactor
@@ -531,9 +572,9 @@ theorem stable_gate {c : HyperCoord H R} (hc : scaleKey c)
   exact ⟨trivial, trivial, fun _ => trivial⟩
 
 omit support [DecidableEq H] in
-theorem real_amplitude (B count : ℝ) (d : Unisono.Spec.Exposure ℝ) :
-    amplitude Real.pi B count d =
-    d.median * (count * admittedNetExpUpper Real.pi d.slope B) * Real.exp (d.logSd^2 / 2) := by
+theorem real_amplitude (B : ℝ) (pairs : ℕ) (link : Bool) (d : Unisono.Spec.Exposure ℝ) :
+    amplitude Real.pi B pairs link d =
+    d.median * gatedMoment Real.pi d.slope B pairs link * Real.exp (d.logSd^2 / 2) := by
   unfold amplitude
   rw [sq, show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   rfl
@@ -601,12 +642,12 @@ def hostScale (h : H) (t : U → ℝ) (k : HostDraw) (p : U) :=
     pop.hostJitter.logSd (θ (.hostRegimeParam h k (hostRegime θ h (t p))))
 
 theorem host_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
-    (k : HostDraw) {t : U → ℝ} (ht : Measurable t)
+    (pairs : ℕ) (k : HostDraw) {t : U → ℝ} (ht : Measurable t)
     (off : ∀ n (θ θ' : HyperSpace H R) ω,
       (∀ c ≠ HyperCoord.hostRegimeParam h k n, θ c = θ' c) → t (θ,ω) = t (θ',ω)) :
-    Bound (gate i j B) (hostScale h t k) (amplitude Real.pi B 1 pop.hostJitter) := by
+    Bound (gate i j B) (hostScale h t k) (amplitude Real.pi B pairs false pop.hostJitter) := by
   have hd : 0 < pop.hostJitter.median := support.positive _ (by simp [WorldPrior.positiveInputs])
-  have a := ((host_score (R := R) hij hh pop.hostJitter.slope B).scale hd.le).gauss
+  have a := ((host_score (R := R) hij hh pop.hostJitter.slope B pairs).scale hd.le).gauss
     (c := fun n => .hostRegimeParam h k n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     (fp_measurable_hostRegime h ht) (by
@@ -615,7 +656,7 @@ theorem host_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
       refine ⟨hs, by rw [hx h], ?_⟩
       rw [off n θ θ' ω he, host_regime h (by trivial) θ θ' he])
     pop.hostJitter.logSd
-  rw [real_amplitude, one_mul]
+  rw [real_amplitude]
   unfold hostScale
   simp only [logNorm, Real.exp_add, Real.exp_log hd]
   exact a
@@ -667,7 +708,7 @@ theorem link_jitter_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : �
   simp only [extractHyper, he (.linkRegimeParam dep.sender j k _) (by simp [hne])]
 
 theorem host_jitter_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
-    (k v : HostDraw) (driver : HostGP) (hne : k ≠ v) {t : U → ℝ} (ht : Measurable t)
+    (pairs : ℕ) (k v : HostDraw) (driver : HostGP) (hne : k ≠ v) {t : U → ℝ} (ht : Measurable t)
     (off : ∀ w n (θ θ' : HyperSpace H R) ω,
       (∀ c ≠ HyperCoord.hostRegimeParam h w n, θ c = θ' c) → t (θ,ω) = t (θ',ω))
     (path : ∀ (θ θ' : HyperSpace H R) ω,
@@ -676,8 +717,8 @@ theorem host_jitter_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : �
       let θ := extractHyper p.1
       let z := θ (.hostRegimeParam h v (hostRegime θ h (t p)))
       hostScale h t k p * Real.exp (volatilityAt z * Real.tanh (hostGP θ h driver (t p))))
-      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
-  have a := host_scale hij hh B k ht (off k)
+      (jitterMeanGain * amplitude Real.pi B pairs false pop.hostJitter) := by
+  have a := host_scale hij hh B pairs k ht (off k)
   have hr := fp_measurable_hostRegime h ht
   have hz := measurable_int_lookup (f := fun (p : U) n => p.1 (.hostRegimeParam h v n))
     (fun _ => (measurable_pi_apply _).comp measurable_fst) hr

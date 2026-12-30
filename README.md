@@ -592,11 +592,19 @@ effect at the same fallback cutoff. The `directional` calculation uses
 the refined bound at each cutoff. Its result enters `transit debit`
 once. The reduction can differ from the one at the fallback cutoff.
 
-The `transit endpoint factors` line shows the multiplier on a single
-host's mean for each delay term. For an increasing round trip, a
-host with a larger private score is more likely to set the link score
-and less likely to meet the cutoff. The bound uses both effects.
-The slot factor changes when the proof also accounts for failure odds.
+The `transit marginal factors` line shows the multipliers used in
+the first bound on each delay term. The `transit jitter moments` line
+compares that bound with the selected one at the fallback cutoff.
+Both numbers are dimensionless exponential moments including the
+probability of meeting the cutoff.
+
+A large difference between host scores makes the higher score more
+likely to push the round trip over its cutoff. The
+[joint bound](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
+accounts for this effect when round trip increases with network
+score. Link jitter uses the higher score. Each host's own jitter
+contributes in either order. At every cutoff the calculation keeps
+the smaller valid bound for each term.
 
 The `transit` row bounds the mean delay of one original packet.
 The [packet calculation](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
