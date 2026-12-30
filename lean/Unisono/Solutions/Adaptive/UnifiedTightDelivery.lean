@@ -2004,7 +2004,8 @@ private theorem requested_age {age : ℝ → ℝ} {sw a b old new cap gate : ℝ
     exact iff_of_true hg (Or.inl (hn.ge.trans (ha.antitone (le_of_not_gt hb))))
 
 /-- Exact timing, cache and depth test at the position requested by
-the receiver. Velocity and the price of a restart are checked separately. -/
+the receiver. The playback step checks speed and the allowable source
+position after a gap separately. -/
 theorem stepAskedGuard_target_iff (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H)
     (st : AlgState H R ℝ) (r : Fin R) (orig1 : ℝ) (ref : ℕ) (refRead : ℝ) (k : ℕ)
     (hrate : 0 < cfg.rate) (hmax : 0 ≤ p.knobs.maxLat) (hcl : 0 ≤ p.knobs.lqrClampDur)

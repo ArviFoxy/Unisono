@@ -651,7 +651,7 @@ theorem gross_rate_le (hR : 0 < R) :
     frameRate (gross dep la c hk) ≤ frameRate (commands dep la c hk) + debitCap dep :=
   transfer dep la c hk hR (gross_le dep la c hk)
 
-private theorem command_credit :
+theorem command_credit :
     M * frameRate (commands dep la c hk) = issuedCreditRate dep la c hk := by
   have he (t : Time) :
       expected dep la c hk true t = M * Erasure.expectedCount (commands dep la c hk t) := by
@@ -868,12 +868,21 @@ theorem measurableSet_kernelLate (b : ℕ) :
   exact (MeasurableSet.const _).inter ((measurableSet_option_isSome hi).inter
     ((measurableSet_option_isSome hd).inter (measurableSet_lt ((hw.handed b).add_const τ) hr)))
 
-/-- A timely kernel arrival forces application authorization by the
-cutoff unless the capture FIFO or one of the host queues is charged. -/
-theorem timely_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : 0 ≤ τ)
+/-- The original itself reaches the application by the cutoff.
+A successful repair alone can justify `timely` but cannot justify this. -/
+def originalBy (p : U) (b : ℕ) : Prop :=
+  (W p).source.kept b ∧ (W p).source.handed b ≤ cutoff dep τ p b ∧
+  ∃ x y, originalPath dep la c hk p r b = .delivered x y ∧ y ≤ cutoff dep τ p b
+
+theorem timely_of_originalBy (p : U) (b : ℕ) (ho : originalBy dep la c hk r τ p b) :
+    timely dep la c r τ kn p b := by
+  obtain ⟨hc,hu,_,_,hd,hy⟩ := ho
+  exact receipt_by dep la c hk p r b hc hd hu hy
+
+private theorem originalBy_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : 0 ≤ τ)
     (b : ℕ) (p : U) (hc : (W p).source.kept b) (hw : originalLost dep la c hk r b p = false)
     (hg : hostGuard dep r τ b p < 1) (hl : ¬ kernelLate dep la c hk r τ b p) :
-    timely dep la c r τ kn p b := by
+    originalBy dep la c hk r τ p b := by
   have h := Exposure.Queue.hostGuard_clear dep r hg
   let u := (W p).source.handed b
   have hcut : u + τ ≤ cutoff dep τ p b := by
@@ -881,7 +890,7 @@ theorem timely_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : 0 ≤ 
     exact add_le_add h.1 le_rfl
   have hu : u ≤ cutoff dep τ p b := (le_add_of_nonneg_right hτ).trans hcut
   obtain ⟨x,y,hd⟩ := delivered dep la c hk hb p r b hc hw
-  refine receipt_by dep la c hk p r b hc hd hu ?_
+  refine ⟨hc,hu,x,y,hd,?_⟩
   by_cases hr : dep.host r = dep.sender
   · simp only [originalPath,hr,↓reduceIte] at hd
     cases hd
@@ -899,6 +908,15 @@ theorem timely_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : 0 ≤ 
   · contradiction
   cases hd
   exact (h.2 _ hs).trans hcut
+
+/-- A timely kernel arrival forces application authorization by the
+cutoff unless the capture FIFO or one of the host queues is charged. -/
+theorem timely_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (hτ : 0 ≤ τ)
+    (b : ℕ) (p : U) (hc : (W p).source.kept b) (hw : originalLost dep la c hk r b p = false)
+    (hg : hostGuard dep r τ b p < 1) (hl : ¬ kernelLate dep la c hk r τ b p) :
+    timely dep la c r τ kn p b :=
+  timely_of_originalBy dep la c hk r τ p b
+    (originalBy_of_clear dep la c hk r τ hb hτ b p hc hw hg hl)
 
 theorem visible_of_timely (p : U) (b k : ℕ) (ht : timely dep la c r τ kn p b)
     (hm : cutoff dep τ p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k)) :
@@ -932,7 +950,7 @@ def price (f : Charge) (t : Time) : ℝ≥0∞ :=
 variable {f g : Fin R → ℕ → UnifiedSpace H R → ℝ≥0∞}
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem measurable_prefix (hf : ∀ j b, Measurable (f j b)) (t : Time) (j : Fin R) :
+theorem measurable_prefix (hf : ∀ j b, Measurable (f j b)) (t : Time) (j : Fin R) :
     Measurable (blockPrice dep f t j) :=
   measurable_const.mul (Finset.measurable_sum _ fun b _ => hf j b)
 
@@ -1507,7 +1525,7 @@ delivered and processed by the cutoff. All events use the same block. -/
 private theorem joint_clear (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBudgetOk dep la c kn)
     (hτ : ∀ j, 0 < τs j) {t : Time} {b : ℕ} (hr : b < blocks dep t) (j : Fin R) (p : U)
     (h : jointCharge dep la c hk τs t j b p < 1) :
-    (W p).source.kept b ∧ originalLost dep la c hk j b p = false ∧ timely dep la c j (τs j) kn p b := by
+    originalBy dep la c hk j (τs j) p b := by
   simp only [jointCharge,physicalCharge,add_assoc] at h
   have hq : deadlineQueues dep j (τs j) b p < 1 := lt_of_le_of_lt le_self_add h
   have kept := kept_of_clear dep τs hc hq
@@ -1524,8 +1542,8 @@ private theorem joint_clear (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBu
     · rfl
     rw [hw,Bool.toNat_true,Nat.cast_one] at hl
     exact (lt_irrefl _ hl).elim
-  refine ⟨kept,hw,timely_of_clear dep la c hk j (τs j) hb (hτ j).le b p kept hw
-    (lt_of_le_of_lt (Exposure.Queue.hostGuard_le_deadlineQueues dep j _ _ _) hq) ?_⟩
+  refine originalBy_of_clear dep la c hk j (τs j) hb (hτ j).le b p kept hw
+    (lt_of_le_of_lt (Exposure.Queue.hostGuard_le_deadlineQueues dep j _ _ _) hq) ?_
   intro hl
   apply h.not_ge
   refine le_add_left (le_add_left ?_)
@@ -1534,6 +1552,23 @@ private theorem joint_clear (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBu
     exact le_self_add
   rw [quietLag,ite_eq_left hq,residual,ite_eq_right he,lag,ite_eq_left hl]
   exact le_add_self
+
+/-- The joint charges cover any unit debit that vanishes when the
+original arrives by the cutoff. In particular, a failure is paid once
+even if several physical causes apply to the same original. -/
+theorem debit_le_joint (hc : 1 < dep.captureBuffer) (hb : tightFreshAudioBudgetOk dep la c kn)
+    (hR : 0 < R) (hτ : ∀ j, 0 < τs j) {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) (pay : Charge)
+    (h₁ : ∀ j b p, pay j b p ≤ 1)
+    (h₀ : ∀ j b p, originalBy dep la c hk j (τs j) p b → pay j b p = 0) :
+    longRun (price dep pay) ≤ jointDebit dep la c hk τs z pairs := by
+  refine le_trans ?_ (jointCharge_rate dep la c hk τs hR hτ hz pairs)
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun j _ => mul_le_mul_right
+      (sum_le_sum fun b hm => ?_) _) _) _)
+  rcases lt_or_ge (jointCharge dep la c hk τs t j b p) 1 with h|h
+  · rw [h₀ j b p (joint_clear dep la c hk τs hc hb hτ (mem_range.mp hm) j p h)]
+    exact zero_le
+  exact (h₁ j b p).trans h
 
 section Requests
 
@@ -1630,7 +1665,8 @@ private theorem request_assigned (hc : 1 < dep.captureBuffer)
     have hj : jointCharge dep la c hk τs t j b p < 1 := by
       rw [jointCharge,hz,add_zero]
       exact h
-    have ht := (joint_clear dep la c hk τs hc hb hτ hr j p hj).2.2
+    have ht := timely_of_originalBy dep la c hk j (τs j) p b
+      (joint_clear dep la c hk τs hc hb hτ hr j p hj)
     refine max_le (le_trans ?_ hv) hv
     refine min_le_min le_rfl (card_le_card fun k hmem => ?_)
     obtain ⟨hi,ha,hm⟩ := mem_filter.mp hmem
@@ -1691,22 +1727,71 @@ theorem requestCredit_le_networkCredit (hc : 1 < dep.captureBuffer) (z : ℝ) (p
   rw [ite_eq_left hc]
   exact le_max_right ..
 
+/-- A timely original supplies every mature proposal. Also retain any
+larger count already visible to the receiver, for example on a link
+where playout often precedes the analysis deadline. -/
+def deadlineClaims (t : Time) (j : Fin R) (p : U) (b : ℕ) : ℕ :=
+  max (offersByBlock dep la c hk τs t j p b) (visibleClaims dep la c hk t j p b)
+
+def deadlineOffers (t : Time) (j : Fin R) (p : U) : ℕ :=
+  ∑ b ∈ range (blocks dep t), deadlineClaims dep la c hk τs t j p b
+
+theorem offersAfter_le_deadlineOffers :
+    frameRate (offersAfter dep la c hk τs) ≤ frameRate (deadlineOffers dep la c hk τs) := by
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact Erasure.count_mono fun _ _ => sum_le_sum fun _ _ => le_max_left ..
+
+theorem opportunities_le_deadlineOffers :
+    frameRate (opportunities dep la c hk τs) ≤ frameRate (deadlineOffers dep la c hk τs) := by
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine Erasure.count_mono fun j p => sum_le_sum fun b _ => ?_
+  unfold atRequest requestClaims
+  split
+  · exact le_max_right ..
+  exact le_rfl
+
+/-- Convert an upper bound on the cost of failed deadlines into both
+a guarantee at the application and a credit for issued playback. The
+packet charge can depend on the whole prefix. Once the deadline holds,
+every mature proposal also passes the request visibility test. -/
+theorem service_of_deadlines (hR : 0 < R) (pay : Time → Charge) (upper : ℝ≥0∞)
+    (hm : ∀ t j b, Measurable (pay t j b))
+    (hr : longRun (fun t => price dep (pay t) t) ≤ upper)
+    (hgood : ∀ t j p b, b < blocks dep t → pay t j b p < 1 → timely dep la c j (τs j) kn p b) :
+    ENNReal.ofReal (dep.rate / fast) - upper ≤ frameRate (authorized dep la c τs kn) ∧
+    frameRate (deadlineOffers dep la c hk τs) ≤ frameRate (commands dep la c hk) + upper := by
+  constructor
+  · have h := move_charged dep pay upper hm hr (fun _ _ _ _ => B)
+      (fun _ j p b => if timely dep la c j (τs j) kn p b then B else 0)
+      (fun _ _ _ _ => le_rfl) (fun t j p b hb hp => (ite_eq_left (hgood t j p b hb hp)).ge)
+    simp only [sum_const,card_range,smul_eq_mul] at h
+    exact tsub_le_iff_right.mpr ((prefix_rate dep hR).trans h)
+  refine le_trans (move_charged dep pay upper hm hr (deadlineClaims dep la c hk τs)
+    (fun t j p => assigned dep la c hk p j (speakerSampleCount dep p j t))
+    (fun _ _ _ _ => max_le (min_le_left ..) (min_le_left ..)) ?_) (add_le_add ?_ le_rfl)
+  · intro t j p b hb hp
+    refine le_trans (max_le ?_ le_rfl) (visibleClaims_le dep la c hk t j p b)
+    refine min_le_min le_rfl (card_le_card fun k h => ?_)
+    obtain ⟨hk',ha,hd⟩ := mem_filter.mp h
+    exact mem_filter.mpr ⟨hk',ha,visible_of_timely dep la c hk j (τs j) p b k
+      (hgood t j p b hb hp) hd⟩
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact Erasure.count_mono fun j p => assigned_le dep la c hk t p j _
+
 variable (hb : tightFreshAudioBudgetOk dep la c kn) (hR : 0 < R) (hτ : ∀ j, 0 < τs j)
   {z : ℝ} (hz : 0 ≤ z)
 include hb hR hτ hz
 
-private theorem joint_move (pairs : ℕ) (hc : 1 < dep.captureBuffer)
-    (x y : Time → Fin R → U → ℕ → ℕ)
-    (hcap : ∀ t j p b, x t j p b ≤ B)
-    (hgood : ∀ t j p b, (W p).source.kept b → originalLost dep la c hk j b p = false →
-      timely dep la c j (τs j) kn p b → x t j p b ≤ y t j p b) :
-    frameRate (fun t j p => ∑ b ∈ range (blocks dep t), x t j p b) ≤
-      frameRate (fun t j p => ∑ b ∈ range (blocks dep t), y t j p b) + jointDebit dep la c hk τs z pairs := by
-  refine move_charged dep _ _ (measurable_joint dep la c hk τs hτ)
-    (jointCharge_rate dep la c hk τs hR hτ hz pairs) x y hcap ?_
-  intro t j p b hr h
-  obtain ⟨hc',hw,ht⟩ := joint_clear dep la c hk τs hc hb hτ hr j p h
-  exact hgood t j p b hc' hw ht
+private theorem joint_service (pairs : ℕ) (hc : 1 < dep.captureBuffer) :
+    ENNReal.ofReal (dep.rate / fast) - jointDebit dep la c hk τs z pairs ≤
+      frameRate (authorized dep la c τs kn) ∧
+    frameRate (offersAfter dep la c hk τs) ≤
+      frameRate (commands dep la c hk) + jointDebit dep la c hk τs z pairs :=
+  (service_of_deadlines dep la c hk τs hR _ _ (measurable_joint dep la c hk τs hτ)
+    (jointCharge_rate dep la c hk τs hR hτ hz pairs)
+    (fun _ j p b hr h => timely_of_originalBy dep la c hk j (τs j) p b
+      (joint_clear dep la c hk τs hc hb hτ hr j p h))).imp_right
+      ((offersAfter_le_deadlineOffers dep la c hk τs).trans ·)
 
 /-- Service at the application, before pricing playback decisions. -/
 theorem authorized_network_rate (pairs : ℕ) :
@@ -1717,27 +1802,14 @@ theorem authorized_network_rate (pairs : ℕ) :
     exact (tsub_le_tsub_left (totalDebit_le dep la c hk τs hR hτ hz pairs) _).trans
       (authorized_rate dep la c hk τs hb hR (fun j => (hτ j).le))
   rw [he]
-  have h := joint_move dep la c hk τs hb hR hτ hz pairs hc (fun _ _ _ _ => B)
-    (fun _ j p b => if timely dep la c j (τs j) kn p b then B else 0)
-    (fun _ _ _ _ => le_rfl) (fun _ _ _ _ _ _ ht => (ite_eq_left ht).ge)
-  simp only [sum_const,card_range,smul_eq_mul] at h
-  exact tsub_le_iff_right.mpr ((prefix_rate dep hR).trans h)
+  exact (joint_service dep la c hk τs hb hR hτ hz pairs hc).1
 
 /-- After a clear deadline, every eligible first proposal forces a
 command. A slot belongs to at most one source block. -/
 theorem offersAfter_le_commands (pairs : ℕ) (hc : 1 < dep.captureBuffer) :
     frameRate (offersAfter dep la c hk τs) ≤
       frameRate (commands dep la c hk) + jointDebit dep la c hk τs z pairs := by
-  refine le_trans (joint_move dep la c hk τs hb hR hτ hz pairs hc (offersByBlock dep la c hk τs)
-    (fun t j p => assigned dep la c hk p j (speakerSampleCount dep p j t))
-    (fun _ _ _ _ => min_le_left ..) ?_) (add_le_add ?_ le_rfl)
-  · intro t j p b hkeep hw ht
-    refine le_trans ?_ (intact dep la c hk p j _ b hkeep hw)
-    refine min_le_min le_rfl (card_le_card fun k h => ?_)
-    obtain ⟨hk',ha,hd⟩ := mem_filter.mp h
-    exact mem_filter.mpr ⟨hk',ha,fun _ _ => visible_of_timely dep la c hk j (τs j) p b k ht hd⟩
-  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-  exact Erasure.count_mono fun j p => assigned_le dep la c hk t p j _
+  exact (joint_service dep la c hk τs hb hR hτ hz pairs hc).2
 
 theorem networkCredit_le (pairs : ℕ) :
     networkCredit dep la c hk τs z pairs ≤ issuedCreditRate dep la c hk := by

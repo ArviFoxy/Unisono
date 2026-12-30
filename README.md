@@ -514,9 +514,20 @@ use `OutputGaps.muted`. The [request comparison](docs/theorems.md#credit-at-the-
 deducts queue, loss and propagation allowances before crediting play
 commands. Device callbacks can still erase issued audio.
 
+`DirectDeadline` counts source blocks that meet the same deadline
+without repairs. `original` uses the packet index chosen by the sender.
+`fixed` evaluates the same handover using the source block number as
+the packet index. The two counts can differ on a trace. With capacity
+for fresh audio, Lean proves their expectations agree under the full
+prior. The [direct deadline bound](docs/theorems.md#one-failure-per-original)
+can deduct at most one block of playback credit per failure, even if
+several queues were busy. Its window estimate cannot certify savings.
+
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are
-diagnostics. Neither adds a term to the score.
+diagnostics. Two silent samples cost two misses, whether adjacent or
+separated. There is no charge for starting or ending a gap. Additional
+source skips and repeats still count as misses.
 
 ### How well does the music play?
 

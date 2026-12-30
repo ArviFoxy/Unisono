@@ -3373,6 +3373,56 @@ window counts cannot establish either strict inequality for any region
 of weights. In particular, the expected callback charge need not cover
 the losses in any single window.
 
+#### One failure per original
+
+[`Direct.integral_failure_eq`](../lean/Unisono/Bellman/Direct.lean)
+removes the sender's choice of packet index from the delivery probability.
+Assume the bandwidth budget covers fresh originals. Count one failure if
+the source overwrites a block or if handover and delivery to the receiver
+application have not both happened by the cutoff. For a local speaker,
+handover suffices. A repair can help the receiver even when the original
+fails this test.
+
+The sender can react to earlier packets. For a fixed original, partition
+the integral by its selected packet index. Redrawing that packet's two
+uniform and two exponential marks preserves the event that the sender
+selected this index. Keep the clocks, queues, regime paths and handover
+fixed. Integrating those four marks gives the same failure probability
+at any fixed index, so the selection events sum out. This argument
+neither assumes independent block failures nor gives equality on a trace.
+
+Let D be the limsup of the expected failed frames per second, averaged
+over speakers. Use the deterministic source prefix and count the block's
+full size once per failed original, with the block number as packet index.
+D depends only on the deployment, the population law and the deadlines.
+Let P be the liminf of the expected proposal rate using max(m, b) on
+every block, with the same per-block caps as above. When the original
+succeeds, every mature proposal is visible. When it fails, the block cap
+covers the entire possible shortfall. Thus `Direct.service` and
+`Direct.earned_le` give
+
+    issued credit ≥ C_direct = c.missed × max(0, P − D).
+
+For a capture buffer of at least two blocks and positive transit budgets,
+`Direct.fixedDebit_le_joint` gives D ≤ jointDebit. `Direct.joint_le_earned`
+shows that C_direct covers at least the earlier joint deadline credit.
+The request comparison can still do better when repairs or late arrivals
+supply the missing blocks. The two credits cannot be added.
+
+`Direct.settledBetween_le` applies the credit between decisions.
+`Direct.controller_le` and `Direct.allLosses_le` give
+
+    controller cost + C_direct ≤ silence cost + networkAllowance,
+    device floor + limsup of all Bellman losses + C_direct
+        ≤ silence cost + networkAllowance.
+
+`Direct.below_silence` requires networkAllowance < C_direct. The
+proposal, deadline and timing rates still need quantitative bounds.
+In a finite replay, `DirectDeadline` counts the difference between the
+source prefixes at the window endpoints. The proposal counts include
+requests in the window for blocks handed over before it began. The
+reported margin is an estimate, with no guarantee for that window.
+
 #### Synchronization from two local readings
 
 For a source frame and two speakers let Y be the difference between

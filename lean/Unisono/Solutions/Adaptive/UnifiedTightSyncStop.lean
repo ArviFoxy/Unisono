@@ -55,9 +55,10 @@ def isLinkPktCoordGe (i j : H) (Q : ℕ) : DynCoord H R → Prop
   | .pktMacExp i' j' q' => i' = i ∧ j' = j ∧ Q ≤ q'
   | _ => False
 
-/-- Helper: agreeing off `isLinkPktCoordGe i j Q` preserves clocks, source, speakers, targets, and
-all network deliveries/reaches except possibly `(i, j, q)` with `q ≥ Q`. -/
-theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (θ : HyperSpace H R)
+/-- With the physical fields held fixed, a packet number affects
+delivery only through its four private draws. The two numbers need
+not coincide, and no independence between queue fields is assumed. -/
+theorem unifiedWorld_match_packet [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (θ : HyperSpace H R)
     (i j : H) (Q : ℕ) {ω₁ ω₂ : DynSpace H R}
     (heq : ∀ c : DynCoord H R, ¬ isLinkPktCoordGe i j Q c → ω₁ c = ω₂ c) :
     let w₁ := unifiedWorld dep (θ, ω₁)
@@ -66,9 +67,13 @@ theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport p
     ∧ w₁.source = w₂.source
     ∧ w₁.speaker = w₂.speaker
     ∧ w₁.target = w₂.target
-    ∧ ∀ i' j' s q, (i' ≠ i ∨ j' ≠ j ∨ q < Q) →
-        w₁.network.deliver i' j' s q = w₂.network.deliver i' j' s q
-        ∧ w₁.network.reach i' j' s q = w₂.network.reach i' j' s q := by
+    ∧ ∀ i' j' s q n,
+        extractDyn ω₁ (.pktMacU i' j' q) = extractDyn ω₂ (.pktMacU i' j' n) →
+        extractDyn ω₁ (.pktDropU i' j' q) = extractDyn ω₂ (.pktDropU i' j' n) →
+        extractDyn ω₁ (.pktJitExp i' j' q) = extractDyn ω₂ (.pktJitExp i' j' n) →
+        extractDyn ω₁ (.pktMacExp i' j' q) = extractDyn ω₂ (.pktMacExp i' j' n) →
+        w₁.network.deliver i' j' s q = w₂.network.deliver i' j' s n
+        ∧ w₁.network.reach i' j' s q = w₂.network.reach i' j' s n := by
   intro w₁ w₂
   have hnot_pkt : ∀ c : DynCoord H R,
       (∀ i' j' q', c ≠ .pktMacU i' j' q' ∧ c ≠ .pktDropU i' j' q'
@@ -180,21 +185,7 @@ theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport p
     change PathSample.targetLatencyAt (extractHyper θ) (PathSample.captureAt (extractHyper θ) (extractDyn ω₁) dep n)
       = PathSample.targetLatencyAt (extractHyper θ) (PathSample.captureAt (extractHyper θ) (extractDyn ω₂) dep n)
     rw [hcap]
-  refine ⟨hclk, hsrc, hspk, htgt, fun i' j' s q hcond => ?_⟩
-  have hnot_ge : ¬ (i' = i ∧ j' = j ∧ Q ≤ q) := by
-    intro ⟨h1, h2, h3⟩
-    rcases hcond with h | h | h
-    · exact h h1
-    · exact h h2
-    · omega
-  have hpm : extractDyn ω₁ (.pktMacU i' j' q) = extractDyn ω₂ (.pktMacU i' j' q) :=
-    hsame_c (.pktMacU i' j' q) hnot_ge
-  have hpd : extractDyn ω₁ (.pktDropU i' j' q) = extractDyn ω₂ (.pktDropU i' j' q) :=
-    hsame_c (.pktDropU i' j' q) hnot_ge
-  have hpj : extractDyn ω₁ (.pktJitExp i' j' q) = extractDyn ω₂ (.pktJitExp i' j' q) :=
-    hsame_c (.pktJitExp i' j' q) hnot_ge
-  have hpme : extractDyn ω₁ (.pktMacExp i' j' q) = extractDyn ω₂ (.pktMacExp i' j' q) :=
-    hsame_c (.pktMacExp i' j' q) hnot_ge
+  refine ⟨hclk, hsrc, hspk, htgt, fun i' j' s q n hpm hpd hpj hpme => ?_⟩
   have hlv : PathSample.leaves (extractHyper θ) (extractDyn ω₁) i' s
       = PathSample.leaves (extractHyper θ) (extractDyn ω₂) i' s := by
     unfold PathSample.leaves; rw [hhp]
@@ -255,24 +246,24 @@ theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport p
     rw [hsame_c (.routeJumpCount i' j') id]
     simp only [hsame_c (.routeJumpExp i' j' _) id]
   have hpj_eq : ∀ t, PathSample.pktJitter (extractHyper θ) (extractDyn ω₁) i' j' t q
-      = PathSample.pktJitter (extractHyper θ) (extractDyn ω₂) i' j' t q := fun t => by
+      = PathSample.pktJitter (extractHyper θ) (extractDyn ω₂) i' j' t n := fun t => by
     unfold PathSample.pktJitter; rw [hpj]
   have hmr_eq : ∀ rel ct sb chb,
       PathSample.macRetryDelay (extractHyper θ) (extractDyn ω₁) i' j' rel ct sb chb q
-      = PathSample.macRetryDelay (extractHyper θ) (extractDyn ω₂) i' j' rel ct sb chb q := fun _ _ _ _ => by
+      = PathSample.macRetryDelay (extractHyper θ) (extractDyn ω₂) i' j' rel ct sb chb n := fun _ _ _ _ => by
     unfold PathSample.macRetryDelay; rw [hpm, hpme]
   have harr : PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω₁) dep i' j' s q
-      = PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω₂) dep i' j' s q := by
+      = PathSample.arrivesAtRx (extractHyper θ) (extractDyn ω₂) dep i' j' s n := by
     unfold PathSample.arrivesAtRx
     simp only [hlv, hrel, hmh, hbw, hct, hms, hcs, htxN, htxJ, hsp, hdynB, hownJ, hmr_eq, hpj_eq]
   have hreach : PathSample.reaches (extractHyper θ) (extractDyn ω₁) dep i' j' s q
-      = PathSample.reaches (extractHyper θ) (extractDyn ω₂) dep i' j' s q := by
+      = PathSample.reaches (extractHyper θ) (extractDyn ω₂) dep i' j' s n := by
     unfold PathSample.reaches; rw [harr, hrxN, hrxJ]
   have hobs : PathSample.observed (extractHyper θ) (extractDyn ω₁) dep i' j' s q
-      = PathSample.observed (extractHyper θ) (extractDyn ω₂) dep i' j' s q := by
+      = PathSample.observed (extractHyper θ) (extractDyn ω₂) dep i' j' s n := by
     unfold PathSample.observed; rw [hreach, hhp]
   have hlost : PathSample.lost (extractHyper θ) (extractDyn ω₁) dep i' j' s q
-      ↔ PathSample.lost (extractHyper θ) (extractDyn ω₂) dep i' j' s q := by
+      ↔ PathSample.lost (extractHyper θ) (extractDyn ω₂) dep i' j' s n := by
     unfold PathSample.lost; simp only [hlv, hrel, hct, hms, hcs, hout_p, hsl_p, hpm, hpd]
   refine ⟨?_, hreach⟩
   change PathSample.delivery _ _ _ _ _ _ _ = PathSample.delivery _ _ _ _ _ _ _
@@ -280,6 +271,34 @@ theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport p
   by_cases hl : PathSample.lost (extractHyper θ) (extractDyn ω₁) dep i' j' s q
   · rw [ite_eq_left hl, ite_eq_left (hlost.mp hl)]
   · rw [ite_eq_right hl, ite_eq_right (fun h => hl (hlost.mpr h)), hobs]
+
+/-- Helper: agreeing off `isLinkPktCoordGe i j Q` preserves clocks, source, speakers, targets, and
+all network deliveries/reaches except possibly `(i, j, q)` with `q ≥ Q`. -/
+theorem unifiedWorld_eq_off_pktGe [population : WorldPrior ℝ] [TimingSupport population] (dep : Deployment H R) (θ : HyperSpace H R)
+    (i j : H) (Q : ℕ) {ω₁ ω₂ : DynSpace H R}
+    (heq : ∀ c : DynCoord H R, ¬ isLinkPktCoordGe i j Q c → ω₁ c = ω₂ c) :
+    let w₁ := unifiedWorld dep (θ, ω₁)
+    let w₂ := unifiedWorld dep (θ, ω₂)
+    w₁.clock = w₂.clock
+    ∧ w₁.source = w₂.source
+    ∧ w₁.speaker = w₂.speaker
+    ∧ w₁.target = w₂.target
+    ∧ ∀ i' j' s q, (i' ≠ i ∨ j' ≠ j ∨ q < Q) →
+        w₁.network.deliver i' j' s q = w₂.network.deliver i' j' s q
+        ∧ w₁.network.reach i' j' s q = w₂.network.reach i' j' s q := by
+  obtain ⟨hclk,hsrc,hspk,htgt,net⟩ := unifiedWorld_match_packet dep θ i j Q heq
+  refine ⟨hclk,hsrc,hspk,htgt,fun i' j' s q hcond => ?_⟩
+  have hnot_ge : ¬ (i' = i ∧ j' = j ∧ Q ≤ q) := by
+    intro ⟨h1, h2, h3⟩
+    rcases hcond with h | h | h
+    · exact h h1
+    · exact h h2
+    · omega
+  have same (c : DynCoord H R) (hc : ¬ isLinkPktCoordGe i j Q c) :
+      extractDyn ω₁ c = extractDyn ω₂ c := by
+    unfold extractDyn
+    rw [heq c hc]
+  exact net i' j' s q q (same _ hnot_ge) (same _ hnot_ge) (same _ hnot_ge) (same _ hnot_ge)
 
 /-- Abstract causal world indifference helper (avoids unfolding `unifiedWorld` during induction). -/
 private theorem states_eq_of_world_eq_lt {Msg : Type} (σ : CodedSolution H R Msg)

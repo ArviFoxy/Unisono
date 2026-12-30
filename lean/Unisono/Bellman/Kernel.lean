@@ -1288,6 +1288,12 @@ def supplyDeadline (rate : K) (block : Nat) (stamp τ : K) : K :=
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv (AlgScalar.ofNat block) rate)
   sAdd (sAdd stamp gap) τ
 
+/-- A retained original reaches the application by the deadline.
+The reception time includes any receiver pause. Repairs can only
+bring the first authorization forward. -/
+def directBy (kept : Bool) (handed deadline : K) (arrival : Option K) : Bool :=
+  kept && AlgScalar.le handed deadline && arrival.any (fun t => AlgScalar.le t deadline)
+
 /-- Capped proposals per source block. Visible and mature proposals may
 be the same slots. If a late original falls outside the physical charges,
 only proposals with a block already authorized at the request count. -/

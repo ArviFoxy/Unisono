@@ -3982,10 +3982,38 @@ def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool)
     gross := a.gross + (if absent then i else j)
     visible := a.visible + j }
 
+/-- The same physical handover under two packet indices. The fixed
+index is the block number. No state or messages are changed. -/
+structure DirectAudit where
+  blocks : Nat := 0
+  overwritten : Nat := 0
+  fixed : Nat := 0
+  original : Nat := 0
+  fixedOnly : Nat := 0
+  originalOnly : Nat := 0
+  deriving Inhabited
+
+def DirectAudit.record (a : DirectAudit) (kept : Bool) (handed deadline : Float)
+    (fixed actual : Option Float) : DirectAudit :=
+  let x := directBy kept handed deadline fixed
+  let y := directBy kept handed deadline actual
+  { blocks := a.blocks+1
+    overwritten := a.overwritten + (!kept).toNat
+    fixed := a.fixed + x.toNat
+    original := a.original + y.toNat
+    fixedOnly := a.fixedOnly + (x && !y).toNat
+    originalOnly := a.originalOnly + (y && !x).toNat }
+
+private def directArrival (p : Option (Original Float)) : Option Float :=
+  match p with
+  | some (.delivered _ t) => some t
+  | _ => none
+
 /-- Source blocks with handovers inside the scored interval. Measure
 arrival at the kernel separately from first authorization, which may
 include repairs. The example uses the known request lead as τ. -/
 structure ReceiptAudit where
+  direct : DirectAudit := {}
   blocks : Nat := 0
   timely : Nat := 0
   kernelLate : Nat := 0
@@ -4677,7 +4705,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         serial := serial + 1
         queue := queue.insert (fire,1+R+(R+2),serial) (.timer h)
     let mut wanted : List (Fin H × Nat) := []
-    if windows && w.inside t then
+    -- An output request or a source prefix in the scored window can
+    -- refer to an original sent during warm-up. Keep its packet too.
+    if windows then
       if let .cap b := ev then
         for dst in cfg.remotes do
           let start := counts[h.val*H + dst.val]!
@@ -4753,6 +4783,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut demand : DemandCounts Nat := default
   let mut physical : PhysicalCounts Nat := default
   let mut duringRise := 0
+  -- The repair comparison requires every member of a group to have
+  -- a scored handover. Only the request and deadline checks need history.
+  let scoredPackets := packets.filter fun key _ => prices.contains key.2
   for r in List.finRange R do
     let d := world.outs[r]
     let p := traces[r.val]!
@@ -4773,6 +4806,39 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let mut receipts : ReceiptAudit := {}
       let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
       let claims := checked[r.val]!.service.claims
+      let fromBlock := supplyPrefix cfg.rate w.warm cfg.capBlock cfg.capBuffer
+      let mut direct : DirectAudit := {}
+      for j in [fromBlock:cutoff] do
+        let handed := world.cap.callbacks[j]!.atT
+        let kept := world.cap.kept cfg.capBuffer j
+        let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
+        let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
+        let packet := packets[(h.val,j)]?.map Prod.fst
+        if h != cfg.sender && freshCapacity cfg params && kept && packet.isNone then
+          if handed < limit then
+            throw s!"Missing fresh original at speaker {r.val}, block {j}, handover {handed}"
+          if handed ≤ ddl then
+            throw "Increase the drain to observe the original for this deadline"
+        let actual := if h == cfg.sender then some handed else directArrival packet
+        let fixed ← if h == cfg.sender then pure (some handed) else do
+          let some path := world.links[cfg.sender][h] | throw "Missing physical audio link"
+          let draw := path.reach handed (world.channelBase cfg.sender cfg.sender) j
+          match draw.outcome with
+          | .ok t => pure (some (released world.hosts[h].pauseFinish t))
+          | .error _ => pure none
+        if directBy kept handed ddl actual then
+          if ddl < limit then
+            unless first[(h.val,j)]?.any (fun t => t ≤ ddl) do
+              throw "On-time original did not authorize the block by its deadline"
+          let (_,visible,mature) := claims.counts.getD j (0,0,0)
+          unless mature ≤ visible do
+            throw "A mature proposal missed audio from an on-time original"
+        direct := direct.record kept handed ddl fixed actual
+      unless direct.blocks == cutoff - fromBlock &&
+          direct.fixed + direct.originalOnly == direct.original + direct.fixedOnly &&
+          max direct.fixed direct.original + direct.overwritten ≤ direct.blocks do
+        throw "Inconsistent direct delivery totals"
+      receipts := {receipts with direct}
       for j in [:cutoff] do
         let handed := world.cap.callbacks[j]!.atT
         let (_,visible,mature) := claims.counts.getD j (0,0,0)
@@ -4813,7 +4879,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         match (path.reach sentAt (world.channelBase cfg.sender cfg.sender) q).outcome with
         | .error _ => return none
         | .ok t => return some (released world.hosts[dst].pauseFinish t)
-      physical ← auditPhysical cfg params r world.cap prices first packets wire demand.nominal physical
+      physical ← auditPhysical cfg params r world.cap prices first scoredPackets wire demand.nominal physical
         earliest unused
     let mut ys := p.samples
     let mut missedDeadline := p.late
@@ -5818,6 +5884,12 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let m := (late.add 1 0 false false true).add 1 0 false false true
   check (m.mature == 1 && m.gross == 1 && late.mature == 0)
     "mature offers have their own per-block cap independent of visibility"
+  let first := ({} : DirectAudit).record true 1 2 (some 2) none
+  let second := first.record true 1 2 (some 3) (some 2)
+  let both := second.record false 1 2 (some 2) (some 2)
+  check (both.original == 1 && both.fixed == 1 && both.blocks == 3 && both.overwritten == 1 &&
+      both.fixedOnly == 1 && both.originalOnly == 1 && !directBy true 3 2 (some (2 : Float)))
+    "arrival ties count, late handovers and overwritten data never earn direct delivery credit"
   let a := ({} : ReceiptAudit).record 1 2 0 1 0.5 (some (.delivered 1 2)) (some 2)
   let b := a.record 1 2 0 1 0.5 (some (.delivered 2 3)) (some 3)
   let c := b.record 1 2 0 2 1 (some (.delivered 2 3)) (some 1)
@@ -9383,6 +9455,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
         let u := a.service.receipts
+        let x := u.direct
+        IO.println (s!"DirectDeadline {label} seed={o.seed+i} speaker={r} blocks={x.blocks} " ++
+          s!"overwritten={x.overwritten} fixed={x.fixed} original={x.original} " ++
+          s!"fixedOnly={x.fixedOnly} originalOnly={x.originalOnly}")
         IO.println (s!"ReceiptDeadline {label} seed={o.seed+i} speaker={r} " ++
           s!"sourceBlocks={u.blocks} timely={u.timely} kernelLate={u.kernelLate} " ++
           s!"shortLate={u.shortLate} matureSlots={m.mature}")
@@ -10555,6 +10631,27 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         s!"relative error {fmtF (weights.sync*pe) 9} interaction {fmtF (weights.sync*cross) 9} " ++
         s!"sync {fmtF pairedSync 9} envelope {fmtF grossSync 9} " ++
         "(observed first covers, posterior calibration unknown)")
+      if freshCapacity cfg params then
+        let rate (f : DirectAudit → Nat) := cfg.capBlock.toFloat *
+          pool (fun t => (t.gaps.map (fun g => f g.checked.service.receipts.direct)).sum.toFloat / scale)
+        let mature := pool (fun t =>
+          (t.gaps.map (fun g : OutputGaps => g.checked.service.claims.mature)).sum.toFloat / scale)
+        -- Per block, mature + (visible - mature) in natural numbers is max(mature,visible).
+        let early := pool (fun t =>
+          (t.gaps.map (fun g : OutputGaps => g.checked.service.receipts.early)).sum.toFloat / scale)
+        let fixed := rate (·.fixed)
+        let original := rate (·.original)
+        let debit := rate (fun a => a.blocks - a.fixed)
+        let credit := weights.missed * max 0 (mature + early - debit)
+        let callbacks := (serviceLimits cfg weights).2
+        let rest := weights.roughness * carriedRoughRate cfg params +
+          weights.missed * sourceRate * jumpShare params + callbacks
+        let margin := credit - (grossSync + ml + mt + rest)
+        unless margin.isFinite && debit ≥ 0 && fixed ≥ 0 && original ≥ 0 do
+          throw (IO.userError "Invalid fixed-index delivery rates")
+        IO.println (s!"  direct deadline /s fixed {fmtF fixed 6} original {fmtF original 6} " ++
+          s!"debit {fmtF debit 6} mature {fmtF mature 6} early {fmtF early 6} credit {fmtF credit 6} " ++
+          s!"pair margin {fmtF margin 6} (window estimates, packet indices agree in expectation only)")
       if 1 < cfg.capBuffer && freshCapacity cfg params then
         let count (t : Trial) := (t.gaps.map fun g => g.checked.service.receipts.atRequest).sum
         let offers := pool fun t => (count t).toFloat / scale

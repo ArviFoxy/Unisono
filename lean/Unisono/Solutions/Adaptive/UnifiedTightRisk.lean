@@ -700,7 +700,7 @@ theorem measurable_originalIndex [population : WorldPrior ℝ] [TimingSupport po
 
 /-- The batch, its starting count and the time of this handover are
 fixed before any unused packet coordinate on this link is inspected. -/
-private theorem index_unaffected [population : WorldPrior ℝ] [TimingSupport population] (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSpace H R}
+theorem index_unaffected [population : WorldPrior ℝ] [TimingSupport population] (θ : HyperSpace H R) (q : ℕ) {ω ω' : DynSpace H R}
     (heq : ∀ d : DynCoord H R, ¬ isLinkPktCoordGe dep.sender (dep.host r) q d → ω d = ω' d)
     (hi : originalIndex dep la c hk (θ,ω) r b = some q) :
     originalIndex dep la c hk (θ,ω') r b = some q ∧

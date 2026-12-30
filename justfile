@@ -91,6 +91,8 @@ unified-eval-check:
     tools/lean-build.sh unified-eval
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --self-test
     LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --runs 1 --warm 1 --seconds 1 --drain 1
+    # The scored prefix includes original packets sent during warm-up.
+    LEAN_ABORT_ON_PANIC=1 lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --seed 9 --runs 1 --warm 2 --history 0 --seconds 1 --drain 3 --windows
 
 # Evaluate the Lean translation on the inputs the Rust was run on, and compare.
 translation-check: translate
