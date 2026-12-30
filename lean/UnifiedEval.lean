@@ -5638,6 +5638,10 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (initialPrice cfg stopped (renewalShare kn.ermRoundDur) [] full) (2*cfg.rate*renewalShare kn.ermRoundDur/kn.ermRoundDur) &&
       initialShare cfg p < startupShare cfg p && initialPrice cfg p half old full == 0)
     "charge the empty buffer for forecast renewal and traversal without repricing later rises"
+  check (close (openingBudget cfg halved half kn.maxLat) (cfg.rate*kn.maxLat/2) &&
+      openingBudget cfg traversed 0 kn.maxLat == 0 && openingBudget cfg p half 0 == 0 &&
+      close (openingBudget cfg stopped 0 kn.maxLat) (cfg.rate*kn.maxLat))
+    "the initial discount is exposed only on the first fill, before any reuse"
   return half
 
 /-- One queue contributes exp(-x)/2 and jitter contributes exp(x-h).
@@ -11403,6 +11407,14 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
       s!"maximum with renewal {fmtF (openingShare cfg params (renewalShare tkn.ermRoundDur)) 7}, " ++
       s!"maximum nominal cost/s across speakers {fmtF (capPrice cfg params (renewalShare tkn.ermRoundDur) [] top) 5} " ++
       s!"for {fmtF (1000*tkn.maxLat)} ms each")
+    let once := openingBudget cfg params 0 tkn.maxLat
+    let full := forecastMissPrice cfg params*tkn.maxLat
+    unless once.isFinite && 0 ≤ once && once ≤ full &&
+        agrees (once + startupShare cfg params*full) full do
+      throw (IO.userError "Invalid initial fill exposure")
+    IO.println (s!"{label} opening fill comparison per speaker, one-time cost cap " ++
+      s!"{fmtF once 6}, full buffer cost {fmtF full 6} " ++
+      "(future delivery and continuation errors separate)")
     let share := retentionShare params
     let survive := Float.exp (-(decisionRenewalRate : Float) * tkn.ermRoundDur)
     let balance := Float.pow survive (max 1 tkn.ermWindow).toFloat

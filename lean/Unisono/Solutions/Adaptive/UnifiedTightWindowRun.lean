@@ -1707,6 +1707,22 @@ private theorem changed_committed [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p 
   · exact Or.inl h
   exact Or.inr ((Nat.lt_add_of_pos_right (Nat.succ_pos _)).trans_le h).ne'
 
+/-- Once a nonempty schedule exists, no later event can start the
+stream with an empty schedule again. This counts the opening once. -/
+theorem sender_levels_persist [WorldPrior ℝ] (dep : Deployment H R) (la : ℕ+)
+    (c : Weights) (kn : TightKnobs ℝ) (w : World H R) (hR : 0 < R)
+    {i j : ℕ} (hij : i ≤ j) (hi : (senderAt dep la c kn w i).levels ≠ []) :
+    (senderAt dep la c kn w j).levels ≠ [] := by
+  induction j, hij using Nat.le_induction with
+  | base => exact hi
+  | succ j _ ih =>
+    intro he
+    have hd : (senderAt dep la c kn w (j+1)).levels ≠ (senderAt dep la c kn w j).levels :=
+      fun h => ih (h.symm.trans he)
+    have hc := (changed_committed _ _ _ _ hR (sender_step dep la c kn w j) hd).1
+    simp [committed] at hc
+    exact hc.1 he
+
 variable (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
   (hk : TightKnobsValid kn) (w : World H R)
 

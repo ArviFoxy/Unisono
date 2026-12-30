@@ -1545,6 +1545,56 @@ reduce the existing timer charge, so the uniform accumulation bound
 below still holds. A replay cannot establish a numerical improvement
 after the policy search.
 
+#### Choosing the first buffer
+
+The sender chooses the first schedule by comparing caps on the joint
+delay proposal. [`Opening.gain_le_exposure`](../lean/Unisono/Bellman/Opening.lean)
+uses the levels actually stored by the sender. Let `a` be the share of
+the first fill charged by `openingShare`, `x` one speaker's level in
+seconds and `d` the amount of reusable audio. Giving credit only for
+audio that can be reused costs
+
+```text
+a x + (1 − a) max(0, x − d) = x − (1 − a) min(x, d)
+```
+
+for nonnegative x and d. Compare both caps at the same demand using
+the sender's full opening forecast. The chosen cap minimizes the posted
+score. The alternative's gain after the correction is at most
+`(1 − a) × c.missed × rate` times the mean unused delay of the chosen
+schedule. This holds for every demand. A different effect on future
+delivery or on later control belongs to the forecast error.
+
+`Opening.between_eq` splits `betweenLoss` at the first schedule if it
+occurs strictly between two capture handovers. A decision made on a
+handover stays in the sender term. Only whole admissible policies
+compete. A policy can keep the effective step or choose a grid cap
+from the sender's local history. `Opening.common` proves that all these
+continuations see the same incoming event. The alternative changes the two
+initial level fields in the sync packets that pass the send gate.
+The remaining decisions and schedules outside this menu retain their
+own cost. This split and the timer split each start from the same
+`betweenLoss`. Adding their two bounds would count some decisions twice.
+
+For each pair of continuations, `Opening.pair_bounds` conditions the
+clipped cost difference on that history. It subtracts the predicted
+positive gain from the positive posterior gain, down to zero, then
+credits the negative posterior gain before optimizing over policies.
+The resulting residual is at most the menu loss. With at least one
+speaker, the schedule stays nonempty, so the reverse inequality over
+**any number of handovers** needs at most the following extra cost
+per second for a positive horizon n.
+
+```text
+(1 − startupShare) × c.missed × rate × maxLat / n
+```
+
+`Opening.excess_le` removes this vanishing term in the full-prior
+comparison against every admissible competitor. The guarantee applies
+to symbolic weights, valid knobs and arbitrary finite deployments
+with speakers. Bounding the residual still requires controlling how
+the first decision affects later playback.
+
 #### Selecting a delay at a sender timer
 
 [`Timer.actions`](../lean/Unisono/Bellman/Timer.lean) recovers the

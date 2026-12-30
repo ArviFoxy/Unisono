@@ -302,7 +302,7 @@ def view (b : ℕ) (p : UnifiedSpace H R) :=
   else ([],[])
 
 omit [Fintype H] [DecidableEq H] pop in
-private theorem measurable_sample {α β : Type} [MeasurableSpace α] [MeasurableSpace β]
+theorem measurable_sample {α β : Type} [MeasurableSpace α] [MeasurableSpace β]
     {f : α → ℕ → β} {j : α → ℕ} (hf : ∀ i, Measurable fun x => f x i)
     (hj : Measurable j) :
     Measurable fun x => (f x (j x), f x (j x + 1)) := by
@@ -381,7 +381,7 @@ theorem fixed_menu (b : ℕ) {τ : Policy dep la c kn}
   ⟨h.1, fun p ha => Or.inl (h.2 p ha)⟩
 
 omit [Fintype H] pop in
-private theorem views_step (σ τ : CodedSolution H R (AlgMsg H R ℝ))
+theorem views_step (σ τ : CodedSolution H R (AlgMsg H R ℝ))
     (s : CodedState H R (AlgMsg H R ℝ)) (w : World H R) :
     (s.step σ w la).views = (s.step τ w la).views := by
   unfold CodedState.step

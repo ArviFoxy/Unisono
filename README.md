@@ -1020,6 +1020,14 @@ a downward jump, each decision reduces the delay by at most the smaller
 of `smoothRoom` from the synchronization gate and half the available
 speed correction over the round.
 
+The sender discounts the first fill because later rounds can reuse
+buffered audio. The `opening fill comparison` row reports the most
+that discount could cost per speaker if none of the fill is reused.
+The [first buffer comparison](docs/theorems.md#choosing-the-first-buffer)
+charges this amount at most once. A poor choice can still cause late
+audio or excessive latency for many rounds. Those consequences remain
+in the cost of later playback.
+
 The `log RTT` rows give the [error at the underlying propagation time](docs/theorems.md#estimating-network-conditions-from-round-trips)
 and the timer allowance for large errors in that estimate. Queueing and
 clock error can separate the measured minimum from that propagation

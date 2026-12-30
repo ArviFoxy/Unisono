@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Timing
 public import Unisono.Bellman.Preferences
+public import Unisono.Bellman.Opening
 public import Unisono.Bellman.RttEstimate
 public import Unisono.Bellman.Switch
 public import Unisono.Bellman.Transit

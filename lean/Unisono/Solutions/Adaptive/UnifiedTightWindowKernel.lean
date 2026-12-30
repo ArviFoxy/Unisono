@@ -68,6 +68,12 @@ def refillShare (p : DerivedParams K) : K :=
   let u := smoothRoom p
   if AlgScalar.lt s0 u then sDiv u (sAdd u (drainStep p)) else s0
 
+/-- One-time cost of the part of the initial fill which the sender
+discounted, for a speaker with the given delay in seconds. Later
+delivery and playback errors are accounted for separately. -/
+def openingBudget (cfg : AlgConfig H R K) (p : DerivedParams K) (renewal level : K) : K :=
+  sMul (sSub s1 (openingShare cfg p renewal)) (sMul (forecastMissPrice cfg p) level)
+
 /-- Only the first command may fill an empty buffer without a preceding
 switch. Reserve the part uncovered by both the initial payment and
 the final stored delay. -/
