@@ -1010,6 +1010,21 @@ misses, up to the miss price. Early tracking still counts. In `--trace-levels`,
 after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
 gives the remaining timing charge for any weights.
 
+The sender uses the minimum observed round trip to estimate the shared
+network conditions even before the first jitter report. It multiplies
+the log ratio to the population median by a gain derived from the
+population variances. Missing measurements give zero evidence. Longer
+round trips can lead to more buffering, including at startup. A delay
+that proves excessive can take time to drain. Unless the sender allows
+a downward jump, each decision reduces the delay by at most the smaller
+of `smoothRoom` from the synchronization gate and half the available
+speed correction over the round.
+
+The `log RTT` rows give the [error at the underlying propagation time](docs/theorems.md#estimating-network-conditions-from-round-trips)
+and the timer allowance for large errors in that estimate. Queueing and
+clock error can separate the measured minimum from that propagation
+time. The allowance leaves this difference explicit.
+
 For a remote speaker, the sender now accounts for the possibility
 that the path changes before a request in the next round. It reduces
 the weight of recent delivery reports by an estimate of how much of

@@ -1065,14 +1065,25 @@ def combineScores (rttSlope jitSlope weight rtt jitter : K) : K :=
     else rtt
   else jitter
 
-/-- Signed log distance to the interval from nominal propagation to
-one paced repair (or nominal propagation if pacing is faster). Waiting
-can inflate an exchange. The argument `median` is the propagation floor's
-conditional median at zero network and route scores. A faster reply
-lowers the estimate even before there are jitter samples. -/
-def coldImpairment (rtt median pace slope : K) : K :=
-  let anchor := sMax median (sMin rtt (sMax median pace))
-  scoreFromLog (sLog (sDiv rtt anchor)) slope
+/-- Linear projection of the pair network score on log propagation
+relative to the nominal RTT. Endpoint ordering preserves the second
+moment. Route and propagation innovations only increase the denominator.
+A constant log response gives no information. -/
+def rttScoreGain : K :=
+  let v := rttLogVariance
+  if AlgScalar.lt s0 v then sDiv (sMul prior.rtt.slope networkVariance) v else s0
+
+/-- Use the same RTT evidence before and after the first jitter report.
+The measured minimum still contains path delays and clock error. -/
+def rttNetworkScore (rtt : K) : K :=
+  sMul rttScoreGain (sSub (sLog rtt) (sLog prior.rtt.median))
+
+/-- Population squared error on the propagation floor, before observation
+error, jitter fusion and the configured forecast adjustment. -/
+def rttScoreRisk (gain : K) : K :=
+  let noise := sAdd (squared (sMul prior.rtt.slope prior.routeRtt)) (squared prior.rtt.logSd)
+  sAdd (sMul (squared (sSub s1 (sMul gain prior.rtt.slope))) networkVariance)
+    (sMul (squared gain) noise)
 
 /-- With an empty delivery window, use the provisioned copy in the
 hardware forecast. Once observations are available they already reflect
@@ -1080,6 +1091,13 @@ which copies actually arrived. Keep a single original and delayed repair
 as the conservative prior for the unobserved part of the mixture. -/
 def forecastWithReports (k : EvalKnobs K) (total : Nat) : EvalKnobs K :=
   if total == 0 then k else { k with immediateCopy := false }
+
+/-- Observable input to the RTT estimate in the sender's delivery forecast. -/
+def forecastRtt [DecidableEq H] (kn : TightKnobs K) (edges : List (H × AlgEdgeEst K))
+    (dst : H) : K :=
+  match lookupEdge edges dst with
+  | some e => sMax kn.rttFloor e.minRtt
+  | none => prior.rtt.median
 
 /-- Forecast contribution for each deadline. Construct the link
 estimate once per speaker, before accumulating the empirical counts. -/
@@ -1093,20 +1111,17 @@ def projectedDelivery [DecidableEq H] (span : Option K) (cfg : AlgConfig H R K) 
     { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
       capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
   let evalKn := forecastWithReports (p.toEvalKnobs cfg) st.total
-  let rttMed0 := prior.rtt.median
   let rttSlope := prior.rtt.slope
   let jitMed0 := jitterSignal.1
   let jitSlope := jitterSignal.2
-  let rttObs := match lookupEdge edges (cfg.host r) with
-    | some e => sMax kn.rttFloor e.minRtt
-    | none => rttMed0
-  let wnRtt := scoreFromLog (sLog (sDiv rttObs rttMed0)) rttSlope
+  let rttObs := forecastRtt kn edges (cfg.host r)
+  let wnRtt := rttNetworkScore rttObs
   let wnRaw :=
     if st.jitCnt > 0 then
       let jitObs := sMax kn.rttFloor (sDiv st.jitSum (AlgScalar.ofNat st.jitCnt))
       let wnJit := scoreFromLog (sLog (sDiv jitObs jitMed0)) jitSlope
       combineScores rttSlope jitSlope kn.bayesRttWeight wnRtt wnJit
-    else coldImpairment rttObs rttMed0 kn.retxPace rttSlope
+    else wnRtt
   let wnHat := sMax kn.bayesMinZ (sMin kn.bayesMaxZ
     (sAdd (sMul kn.bayesShrink wnRaw) kn.bayesMargin))
   -- The observed RTT sets transit and the recovery interval directly.

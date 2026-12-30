@@ -1785,6 +1785,25 @@ private theorem measurable_combineScores {f g : β → ℝ} (hf : Measurable f)
   · simp only [ha]
     exact hg
 
+private theorem measurable_forecastRtt_edges [law : WorldPrior ℝ] (kn : TightKnobs ℝ)
+    {edges : β → List (H × AlgEdgeEst ℝ)} (hed : Measurable edges) (dst : H) :
+    Measurable fun x => forecastRtt kn (edges x) dst := by
+  have h0 : Measurable fun x => (lookupEdge (edges x) dst).elim
+      law.rtt.median fun e => sMax kn.rttFloor e.minRtt :=
+    measurable_opt_elim (measurable_const (a := law.rtt.median))
+      ((measurable_const (a := kn.rttFloor)).max
+        ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd))
+      (measurable_lookupEdge hed measurable_const)
+  convert h0 using 1
+  funext x
+  unfold forecastRtt
+  cases lookupEdge (edges x) dst <;> rfl
+
+theorem measurable_forecastRtt [WorldPrior ℝ] (kn : TightKnobs ℝ)
+    {st : β → AlgState H R ℝ} (hs : Measurable st) (dst : H) :
+    Measurable fun x => forecastRtt kn (st x).edges dst :=
+  measurable_forecastRtt_edges kn (measurable_algState_g1.snd.snd.snd.fst.comp hs) dst
+
 private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ)
     (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
@@ -1792,24 +1811,14 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
     (hst : Measurable st) (j : ℕ) :
     Measurable fun x => projectedDelivery span cfg p (edges x) r (st x) j := by
   let law := (inferInstance : WorldPrior ℝ)
-  let rttMed0 := law.rtt.median
-  let rttObs : β → ℝ := fun x => match lookupEdge (edges x) (cfg.host r) with
-    | some e => sMax p.knobs.rttFloor e.minRtt | none => rttMed0
-  have hrttObs : Measurable rttObs := by
-    have h0 : Measurable fun x => (lookupEdge (edges x) (cfg.host r)).elim
-        (rttMed0) fun e => sMax p.knobs.rttFloor e.minRtt :=
-      measurable_opt_elim (measurable_const (a := rttMed0))
-        ((measurable_const (a := p.knobs.rttFloor)).max
-          ((comap_measurable algEdgeEstEmbed).snd.snd.snd.comp measurable_snd))
-        (measurable_lookupEdge hed measurable_const)
-    convert h0 using 1
-    funext x; dsimp only [rttObs]; cases lookupEdge (edges x) (cfg.host r) <;> rfl
+  let rttObs : β → ℝ := fun x => forecastRtt p.knobs (edges x) (cfg.host r)
+  have hrttObs : Measurable rttObs := measurable_forecastRtt_edges _ hed _
   let rttSlope := law.rtt.slope
   let jitMed0 : ℝ := jitterSignal.1
   let jitSlope : ℝ := jitterSignal.2
-  let wnRtt : β → ℝ := fun x => scoreFromLog (sLog (sDiv (rttObs x) rttMed0)) rttSlope
+  let wnRtt : β → ℝ := fun x => rttNetworkScore (rttObs x)
   have hwnRtt : Measurable wnRtt :=
-    measurable_scoreFromLog (Real.measurable_log.comp (hrttObs.div_const _)) _
+    measurable_const.mul ((Real.measurable_log.comp hrttObs).sub_const _)
   have hstEmb := (comap_measurable algSpeakerStatsEmbed).comp hst
   have hcnt := hstEmb.fst
   have htot := hstEmb.snd.snd.fst
@@ -1820,13 +1829,9 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
       let jitObs := sMax p.knobs.rttFloor (sDiv (st x).jitSum (AlgScalar.ofNat (st x).jitCnt))
       let wnJit := scoreFromLog (sLog (sDiv jitObs jitMed0)) jitSlope
       combineScores rttSlope jitSlope p.knobs.bayesRttWeight (wnRtt x) wnJit
-    else coldImpairment (rttObs x) (rttMed0) p.knobs.retxPace rttSlope
+    else wnRtt x
   have hwnRaw : Measurable wnRaw := by
-    have hc : Measurable fun x =>
-        coldImpairment (rttObs x) (rttMed0) p.knobs.retxPace rttSlope :=
-      measurable_scoreFromLog (Real.measurable_log.comp (hrttObs.div
-        (measurable_const.max (hrttObs.min measurable_const)))) _
-    refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ hc
+    refine Measurable.ite (measurableSet_lt measurable_const hjc) ?_ hwnRtt
     have hjitObs := (measurable_const (a := p.knobs.rttFloor)).max
       (hjs.div (measurable_natCast' hjc))
     have hwnJit := measurable_scoreFromLog (Real.measurable_log.comp (hjitObs.div_const jitMed0)) jitSlope
@@ -1889,8 +1894,7 @@ private theorem measurable_projectedDelivery [WorldPrior ℝ] (span : Option ℝ
   · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
     rfl
   · simp only [isLocal, decide_eq_true_eq, hloc, ↓reduceIte]
-    dsimp only [wnHat, wnRaw, wnRtt, rttObs, rttSlope, jitSlope, jitMed0, rttMed0, law]
-    cases lookupEdge (edges x) (cfg.host r) <;> rfl
+    rfl
 
 private theorem measurable_speakerDeliveryForecast [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}

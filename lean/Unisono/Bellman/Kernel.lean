@@ -13,6 +13,14 @@ open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 
 variable {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel in
+/-- Static error of the sender's linear RTT estimate on a remote path.
+The two-sided tail is evaluated once per route, across all decisions. -/
+def rttScoreTail (pi radius : K) : K :=
+  let σ := AlgScalar.sqrt (rttScoreRisk (rttScoreGain : K))
+  let left := normalCdfUpper pi (sDiv (sNeg radius) σ)
+  sMin s1 (sAdd left left)
+
 /-! ## A deadline evaluated on successive receipts
 
 Keep the forecast's timing, synchronization and transition prices.

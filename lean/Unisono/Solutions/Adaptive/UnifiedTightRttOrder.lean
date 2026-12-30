@@ -282,7 +282,7 @@ section SharedNetwork
 
 variable [p : WorldPrior ℝ]
 
-private theorem joint_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
+theorem joint_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
     IndepFun (fun θ : HyperSpace H R => (sharedRttLog z θ, p.sharedNetwork * θ .xiGlobalNet))
       (fun θ => (θ (.xiHostNet i), θ (.xiHostNet j))) hyperMeasure :=
     indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, .pairBaseRttG z})
@@ -508,31 +508,37 @@ def rttMid (w x y : ℝ) : ℝ := w + ((rttPrivateLoad : ℝ) / 2) * (x + y)
 
 def rttContrast (x y : ℝ) : ℝ := (Real.sqrt 2)⁻¹ * (x - y)
 
-theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
-    HasLaw (sharedRttLog (R := R) z)
-      (gaussianReal 0 (NNReal.mk rttSharedVar (by unfold rttSharedVar; positivity))) hyperMeasure := by
-  have ha := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) .xiGlobalNet)
-    (pop.rtt.slope * pop.sharedNetwork)
-  have hb := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.xiPairRoute z))
-    (pop.rtt.slope * pop.routeRtt)
-  have hc := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.pairBaseRttG z)) pop.rtt.logSd
+omit pop in
+/-- Any linear combination of the three Gaussian coordinates shared
+by both endpoints. This also covers the log RTT projection error. -/
+theorem sharedRoute_law (z : {p : Sym2 H // ¬ p.IsDiag}) (a b d : ℝ) :
+    HasLaw (fun θ : HyperSpace H R => a * θ .xiGlobalNet + b * θ (.xiPairRoute z) +
+      d * θ (.pairBaseRttG z))
+      (gaussianReal 0 (NNReal.mk (a^2 + b^2 + d^2) (by positivity))) hyperMeasure := by
+  have ha := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) .xiGlobalNet) a
+  have hb := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.xiPairRoute z)) b
+  have hc := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (H := H) (R := R) (.pairBaseRttG z)) d
   have hab := hasLaw_gaussian_add_indep ha hb
     (((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
       (show HyperCoord.xiGlobalNet ≠ .xiPairRoute z by simp)).comp
-      (measurable_const_mul (pop.rtt.slope * pop.sharedNetwork)) (measurable_const_mul (pop.rtt.slope * pop.routeRtt)))
+      (measurable_const_mul a) (measurable_const_mul b))
   have hi : IndepFun (fun θ : HyperSpace H R =>
-      (pop.rtt.slope * pop.sharedNetwork) * θ .xiGlobalNet + (pop.rtt.slope * pop.routeRtt) * θ (.xiPairRoute z))
-      (fun θ => pop.rtt.logSd * θ (.pairBaseRttG z)) hyperMeasure :=
+      a * θ .xiGlobalNet + b * θ (.xiPairRoute z))
+      (fun θ => d * θ (.pairBaseRttG z)) hyperMeasure :=
     indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z}) (T := {.pairBaseRttG z})
       (by simp)
-      (f' := fun g => (pop.rtt.slope * pop.sharedNetwork) * g ⟨.xiGlobalNet, by simp⟩ +
-        (pop.rtt.slope * pop.routeRtt) * g ⟨.xiPairRoute z, by simp⟩)
-      (g' := fun g => pop.rtt.logSd * g ⟨.pairBaseRttG z, by simp⟩)
+      (f' := fun g => a * g ⟨.xiGlobalNet, by simp⟩ +
+        b * g ⟨.xiPairRoute z, by simp⟩)
+      (g' := fun g => d * g ⟨.pairBaseRttG z, by simp⟩)
       (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
   convert hasLaw_gaussian_add_indep hab hc hi using 2
-  · rfl
   ext
-  simp [rttSharedVar]
+  simp
+
+theorem sharedRttLog_law (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    HasLaw (sharedRttLog (R := R) z)
+      (gaussianReal 0 (NNReal.mk rttSharedVar (by unfold rttSharedVar; positivity))) hyperMeasure :=
+  sharedRoute_law z _ _ _
 
 /-- A common independent Gaussian shift preserves independence of the mean
 and the contrast. The two private variances cancel in their covariance. -/

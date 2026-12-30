@@ -7936,6 +7936,30 @@ private def testMissedSlots (line : Timeline) (w : Window) (a : SpeakerScore)
   check (a.validResume && a.resumeLimit == 2 && a.resumeClock > 0 && a.resumeLatency ≥ 2)
     "the two extra frames are charged once at resumption"
 
+private def testRttSignal (check : Bool → String → IO Unit) (close : Float → Float → Bool) :
+    IO Unit := do
+  let med := population.rtt.median
+  let slope := population.rtt.slope
+  let var := population.sharedNetwork^2 + population.privateNetwork^2
+  let noise := (slope*population.routeRtt)^2 + population.rtt.logSd^2
+  let expected := slope*var/(slope^2*var+noise)
+  check (close rttScoreGain expected && close (rttNetworkScore med) 0 &&
+      close (rttNetworkScore (2*med)) (expected*Float.log 2) &&
+      close (rttNetworkScore (med/2)) (-expected*Float.log 2) &&
+      close (rttScoreRisk rttScoreGain) (var * noise / (slope^2*var + noise)) &&
+      rttScoreRisk rttScoreGain < rttScoreRisk (0 : Float) &&
+      rttScoreRisk rttScoreGain < rttScoreRisk (1/slope))
+    "the route and residual variance attenuate positive and negative log RTT evidence"
+  let sd := Float.sqrt (rttScoreRisk (rttScoreGain : Float))
+  let pi := Float.acos (-1)
+  check (rttScoreTail pi 0 == 1 && 0 < rttScoreTail pi sd &&
+      rttScoreTail pi (2*sd) < rttScoreTail pi sd)
+    "a wider static score interval reduces the two-sided tail"
+  let flat : WorldPrior Float := {population with rtt := {population.rtt with slope := 0}}
+  letI := flat
+  check (rttNetworkScore (2*med) == 0 && rttScoreGain == (0 : Float))
+    "a constant RTT response cannot reveal network impairment"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -8453,14 +8477,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   let empty := AlgSpeakerStats.empty kn.latGrid
   let edge : AlgEdgeEst Float := ⟨0,0,0,0.02⟩
   let measured (rtt : Float) := speakerDeliveryForecast cfg p [(1,{edge with minRtt := rtt})] 0 empty
-  check (close (coldImpairment (0.5 : Float) 1 0.25 2) (Float.log 0.5 / 2) &&
-      close (coldImpairment (0.5 : Float) 1 2 2) (Float.log 0.5 / 2) &&
-      coldImpairment (1 : Float) 1 2 2 == 0 &&
-      coldImpairment (1 : Float) 0.5 2 2 == 0 &&
-      coldImpairment (1 : Float) 0.5 1 2 == 0 &&
-      close (coldImpairment (2 : Float) 1 0.25 2) (Float.log 2 / 2) &&
-      close (coldImpairment (2 : Float) 0.5 1 2) (Float.log 2 / 2))
-    "fast probes lower the impairment estimate while ambiguous replies stay neutral"
+  testRttSignal check close
   testDeliverySlack cfg p check close
   testOpening cfg p check close
   let observedRtt := 0.18
@@ -10796,6 +10813,21 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   unless x.isFinite && 0 ≤ x && (renewalOdds x).isFinite && 0 < denom && denom.isFinite &&
       k ≤ mass && share ≤ 1 && rounding.isFinite && priced.isFinite && 2*priced ≤ cap && cap.isFinite do
     throw (IO.userError "Invalid forecast exposure, block count or rounding bound")
+  let risk := rttScoreRisk (rttScoreGain : Float)
+  let noSignal := rttScoreRisk (0 : Float)
+  unless risk.isFinite && 0 ≤ risk && (risk ≤ noSignal || agrees risk noSignal) do
+    throw (IO.userError "Invalid log RTT projection risk")
+  IO.println (s!"{label} log RTT gain {fmtF rttScoreGain 9} " ++
+    s!"pair score MSE at base RTT {fmtF risk 9} without observations {fmtF noSignal 9} " ++
+    "(measured RTT error and delivery forecast error separate)")
+  let paths := ((List.finRange R).filter fun j => cfg.host j != cfg.sender).length.toFloat
+  let radius := Float.sqrt (2*risk * Float.log (max 1 (2 * paths * cfg.rate * p.knobs.ermRoundDur)))
+  let outside := min 1 (paths * rttScoreTail (Float.acos (-1)) radius)
+  unless radius.isFinite && outside.isFinite && 0 ≤ outside && outside ≤ 1 do
+    throw (IO.userError "Invalid bound on static RTT errors")
+  IO.println (s!"{label} log RTT radius {fmtF radius 9} outside probability ≤ {fmtF outside 12} " ++
+    s!"timer margin / unit exposure ≤ {fmtF (outside * forecastMissPrice cfg p) 9} " ++
+    "(outside only, remaining margins open)")
   IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
     s!"base {k} effective {mass} prior share {fmtF share 9} " ++
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++

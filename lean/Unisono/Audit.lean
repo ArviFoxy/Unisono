@@ -445,6 +445,11 @@ run_cmd do
     ``Unisono.Spec.UnifiedWorldKernel.devBiasK_eq,
     ``Unisono.Spec.UnifiedWorldKernel.modulation_eq,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.rttLogVariance,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreGain,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreRisk,
+    ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastRtt,
+    ``Unisono.Solutions.Tight.Bellman.rttScoreTail,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.endpointRttTail,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.bothRttLower,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.forcedMuteProbUpper,
@@ -1055,6 +1060,17 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Timer.wrongSign_sum,
     ``Unisono.Solutions.Tight.Bellman.Timer.selection_fractional,
     ``Unisono.Solutions.Tight.Bellman.Timer.risk_fractional,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.risk_difference,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.error_even,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.mse,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.best_linear,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.error_tail,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.outside_le,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.observation_error,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.measurable_covered,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.ever_uncovered,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.risk_bounds,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.residual_le,
     ``Unisono.Solutions.Tight.Bellman.Timer.residual_bounds_margins,
     ``Unisono.Solutions.Tight.Bellman.Timer.residual_fractional,
     ``Unisono.Solutions.Tight.Bellman.Timer.posterior_eq,
@@ -1620,6 +1636,12 @@ run_cmd do
   if inputs.contains ``Unisono.Spec.WorldPrior.splitCap ||
       inputs.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.splitVarianceCap then
     throwError "{params} mixes the directional split distribution into admission"
+  -- Keep the sender's measurement and gain linked to the readout bounded below.
+  let projection := ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.projectedDelivery
+  let forecast ← checkPopulationDeps env projection projection {}
+  unless forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastRtt &&
+      forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore do
+    throwError "{projection} bypasses the measured RTT estimator"
   let mut checked := pathDeps
   for decl in parametric do
     let some info := env.find? decl | throwError "Missing declaration {decl}"
@@ -1631,6 +1653,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.sharedRoute_law,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.sync_le_shared,
     ``Unisono.Solutions.Tight.Bellman.Supply.prefix_rate,
     ``Unisono.Solutions.Tight.Bellman.jumpShare,

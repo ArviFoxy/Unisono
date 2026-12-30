@@ -1219,6 +1219,57 @@ The price difference, descent limit, forecast error, reporting error
 and change in delivery conditions remain. Minimizing the forecast menu
 does not prove that recovery improves realized playback or expected cost.
 
+### Estimating network conditions from round trips
+
+For a remote speaker let X be the larger of the two hosts' network
+scores. Let Y = log(base RTT / population median). With β the
+population RTT slope, the model gives Y = βX + ε. The route mark and
+the base-time innovation make up ε. Write
+
+```text
+V = E[X²] = sharedNetwork² + privateNetwork²
+N = E[ε²] = (β routeRtt)² + rtt.logSd²
+D = E[Y²] = β² V + N
+g = β V / D
+```
+
+The [RTT proof](../lean/Unisono/Bellman/RttEstimate.lean) uses reflection
+to exchange the larger and smaller private endpoint scores. Their
+even error statistics agree. Averaging the two selections recovers
+the corresponding statistic for a single Gaussian endpoint. In
+particular, with R(a) = E[(X − aY)²],
+
+```text
+R(a) = (1 − aβ)² V + a² N = R(g) + D (a − g)².
+```
+
+This proves the best coefficient among linear estimates through the
+origin at the base RTT. X generally has nonzero mean. The signed error
+can be skewed, and the conditional mean need not have this linear form.
+
+At each timer the sender uses the observable minimum m, floored by
+`rttFloor`, or the population median if no observation is available.
+Let b be the base RTT. For any radius r, `ever_uncovered` bounds the
+probability that **any** remote speaker at **any** timer violates
+
+```text
+|X − g log(m / median)| ≤ r + |g| |log m − log b|.
+```
+
+For nonnegative r the bound uses twice the standard normal upper
+tail at r / √R(g) per remote speaker. The evaluator uses the existing
+CDF upper bound, sums over remote speakers and caps the result at one.
+It makes no independence assumption across speakers or decisions.
+
+`risk_bounds` and `residual_le` carry this through the timer component
+of `betweenLoss`. For all horizons the extra allowance outside the
+displayed error bars is bounded by α × missed weight × sample rate
+times that probability. The remaining term keeps the actual clipped
+margins on decisions inside the bars. The choice of r in the evaluator
+only illustrates the bound. The measurement term, jitter combination,
+forecast error and value of future decisions still need bounds to
+turn this into a guarantee on playback cost.
+
 ### Weight of delivery reports
 
 Let n be the number of observed blocks and k the larger of one and
