@@ -2,7 +2,7 @@
 module
 public import Unisono.Bellman.Direct
 public import Unisono.Bellman.ProbeAttempts
-public import Unisono.Bellman.TransitMarks
+public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -118,32 +118,32 @@ private theorem free_reach (p : U) (hr : j ≠ i) (hq : allowance dep r b p < 1)
   dsimp only
   rw [channelTime_sender, lv, rel, hol, add_zero,
     show backlog (mediumStorm X Y i) u = 0 from hm, show backlog (channelStorm X Y) u = 0 from hc]
-  simp only [lt_self_iff_false, ite_false, mul_zero, add_zero, one_mul, extra]
+  simp only [lt_self_iff_false, ite_false, mul_zero, add_zero, one_mul, extra, extraAt, id_eq]
   unfold X Y u
   ring
 
 end Packet
 
 
-variable (τs cuts : Fin R → ℝ)
+variable (τs : Fin R → ℝ) (cuts : Fin R → Gates ℝ)
 
 private def residual (r : Fin R) (b : ℕ) (p : U) :=
   if dep.host r = dep.sender then 0 else
-    wire dep r b p + excess dep b (cuts r) (dep.host r) (τs r) p
+    wire dep r b p + overrun dep b (dep.host r) (τs r) p
 
 private theorem residual_meas (pairs : ℕ) (r : Fin R) (b : ℕ) :
-    Measurable (residual dep τs cuts r b) := by
+    Measurable (residual dep τs r b) := by
   unfold residual
   by_cases h : dep.host r = dep.sender
   · simp only [ite_eq_left h, measurable_const]
   simp only [ite_eq_right h]
-  exact (wire_meas ..).add (excess_meas dep (Ne.symm h) b (cuts r) (τs r) pairs)
+  exact (wire_meas ..).add (overrun_meas dep (Ne.symm h) b (τs r) pairs)
 
-/-- A base RTT partition is used only in the proof. Its value can be
-chosen independently for every remote. Local handovers have no wire. -/
+/-- The proof can use a different list of directional cutoffs
+for every remote. Local handovers have no wire. -/
 def share (pairs : ℕ) (r : Fin R) :=
   if dep.host r = dep.sender then 0 else
-    Exposure.background + ENNReal.ofReal (late Real.pi (τs r) (cuts r) pairs)
+    Exposure.background + ENNReal.ofReal (directedLate Real.pi (τs r) (cuts r) pairs)
 
 omit [TimingSupport pop] in
 private theorem share_finite (hR : 0 < R) (pairs : ℕ) :
@@ -156,24 +156,25 @@ private theorem share_finite (hR : 0 < R) (pairs : ℕ) :
   exact ENNReal.add_ne_top.mpr
     ⟨ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top, ENNReal.ofReal_ne_top⟩, ENNReal.ofReal_ne_top⟩
 
-variable (hcut : ∀ r, cuts r ∈ Set.Ioo 0 (τs r))
+variable (hcut : ∀ r, (cuts r).Valid (τs r))
 include hcut
 
 private theorem residual_mean (pairs : ℕ) (r : Fin R) (b : ℕ) :
-    (∫⁻ p, residual dep τs cuts r b p ∂unifiedMeasure) ≤ share dep τs cuts pairs r := by
+    (∫⁻ p, residual dep τs r b p ∂unifiedMeasure) ≤ share dep τs cuts pairs r := by
   unfold residual share
   by_cases h : dep.host r = dep.sender
   · simp only [ite_eq_left h, lintegral_zero, le_refl]
   simp only [ite_eq_right h]
   rw [lintegral_add_left (wire_meas ..)]
   exact add_le_add (wire_mean ..)
-    (excess_mean dep (Ne.symm h) b _ (hcut r).1 (hcut r).2 pairs)
+    (overrun_mean dep (Ne.symm h) b (hcut r) pairs).1
 
 variable (hc : 1 < dep.captureBuffer)
 include hc
 
 private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
-    (hq : deadlineQueues dep r (τs r) b p < 1) (hs : Exposure.Queue.stall dep r b p < 1) (he : residual dep τs cuts r b p < 1) :
+    (hq : deadlineQueues dep r (τs r) b p < 1) (hs : Exposure.Queue.stall dep r b p < 1)
+    (he : residual dep τs r b p < 1) :
     Direct.failure dep r (τs r) b b p = 0 := by
   have hh := Exposure.Queue.hostGuard_clear dep r
     (lt_of_le_of_lt (Exposure.Queue.hostGuard_le_deadlineQueues dep r _ _ _) hq)
@@ -181,7 +182,7 @@ private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
       Exposure.Queue.stamp dep p b + Exposure.Queue.gap dep + τs r := by
     rw [cutoff, supplyDeadline, maxClockLogRateK_eq]
     rfl
-  have ht := (hcut r).1.trans (hcut r).2
+  have ht := (hcut r).1.1.trans (hcut r).1.2
   have hu := hh.1.trans (le_add_of_nonneg_right ht.le)
   have hk := kept_of_clear dep τs hc hq
   unfold Direct.failure
@@ -209,16 +210,17 @@ private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
   refine ⟨rfl, hh.2 _ ?_⟩
   rw [free_reach dep r b p hr ha hs]
   refine add_le_add hh.1 (le_of_not_gt fun ht' => ?_)
-  exact he.not_ge (le_add_left (excess_full dep (Ne.symm hr) b _ (hcut r).2 p ht'))
+  rw [overrun, ite_eq_left ht'] at he
+  exact he.not_ge le_add_self
 
 private theorem failure_bound (r : Fin R) (b : ℕ) (p : U) :
     Direct.failure dep r (τs r) b b p ≤ deadlineQueues dep r (τs r) b p +
-      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) := by
+      (Exposure.Queue.stall dep r b p + residual dep τs r b p) := by
   have hu : Direct.failure dep r (τs r) b b p ≤ 1 := by
     unfold Direct.failure
     split <;> first | exact zero_le | exact le_rfl
   by_cases h : deadlineQueues dep r (τs r) b p +
-      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) < 1
+      (Exposure.Queue.stall dep r b p + residual dep τs r b p) < 1
   · rw [failure_zero dep τs cuts hcut hc r b p (lt_of_le_of_lt le_self_add h)
       (lt_of_le_of_lt (le_self_add.trans le_add_self) h)
       (lt_of_le_of_lt (le_add_self.trans le_add_self) h)]
@@ -242,7 +244,7 @@ theorem fixedDebit_le (pairs : ℕ) :
     Direct.fixedDebit dep τs ≤ debit dep τs cuts pairs := by
   let q := fun r => deadlineQueues dep r (τs r)
   have hq : ∀ r b, Measurable (q r b) :=
-    fun r => Exposure.Queue.measurable_deadlineQueues dep r ((hcut r).1.trans (hcut r).2).le
+    fun r => Exposure.Queue.measurable_deadlineQueues dep r ((hcut r).1.1.trans (hcut r).1.2).le
   have h := price_mono dep (failure_bound dep τs cuts hcut hc)
   rw [price_add dep hq, price_add dep (fun r b => Exposure.Queue.measurable_stall dep r b)] at h
   refine le_trans (limsup_le_limsup (Eventually.of_forall fun t =>
@@ -251,9 +253,9 @@ theorem fixedDebit_le (pairs : ℕ) :
     ((longRun_add_le _ _).trans (add_le_add (stall_price_le dep hR) ?_)))
   · intro r
     rw [← deadlineQueueRate_eq]
-    exact Exposure.Queue.deadlineQueues_rate dep r ((hcut r).1.trans (hcut r).2).le
-  exact price_per_block dep (pay := fun _ => residual dep τs cuts)
-    (fun _ => residual_meas dep τs cuts pairs) _ (share_finite dep τs cuts hR pairs)
+    exact Exposure.Queue.deadlineQueues_rate dep r ((hcut r).1.1.trans (hcut r).1.2).le
+  exact price_per_block dep (pay := fun _ => residual dep τs)
+    (fun _ => residual_meas dep τs pairs) _ (share_finite dep τs cuts hR pairs)
     (fun _ => residual_mean dep τs cuts hcut pairs)
 
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)

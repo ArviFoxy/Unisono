@@ -241,7 +241,6 @@ private theorem worst_mean (pairs : ℕ) :
     (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one _).le) hc.2.le _ _)
     (mul_nonneg (logNorm_pos _ _ _).le (le_max_left _ _))
 
-
 private def adjustedSlot (j : H) (p : U) :=
   linkScale dep j b LinkDraw.retrySlot retryExposure p *
     Real.exp (pop.failure.sd / 2 * (Θ p) (.linkRegimeParam i j LinkDraw.failure
@@ -459,7 +458,6 @@ theorem link_mean (pairs : ℕ) :
   intro p
   exact add_le_add (jitter_cap (logNorm_pos _ _ _).le _ _ _) (jitter_cap (logNorm_pos _ _ _).le _ _ _)
 
-
 /-- The receive-side jitter clock is evaluated at the actual arrival
 time. Its scale, volatility and level cannot change that time. -/
 def inbound (dep : Deployment H R) (j : H) (b : ℕ) (p : U) :=
@@ -574,22 +572,27 @@ private theorem inbound_mark (n : ℤ) (θ : HyperSpace H R) (ω ω' : DynSpace 
   rw [hh, hl, hm, hc, ha, eq, route, own]
   simp (disch := simp) only [beaconWait, txNicBase, macRetryDelay, pktJitter, baseSplit, e]
 
-
-theorem rx_mean :
-    Bound S (fun p => rxJitter (Θ p) (Ω p) j (inbound dep j b p))
+/-- A transformation of the private network draws can move the arrival.
+The selected RX mark still has its original mean if that mark cannot
+affect the transformed arrival. -/
+theorem rx_mean (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
+    (hoff : ∀ (n : ℤ) (ω ω' : DynSpace H R), (∀ l ≠ DynCoord.rxJitExp j n, ω l = ω' l) →
+      ∀ l ≠ DynCoord.rxJitExp j n, g ω l = g ω' l) :
+    Bound S (fun p => rxJitter (Θ p) (Ω p) j (inbound dep j b (p.1,g p.2)))
       (jitterVolatility 1 * amplitude Real.pi B 1 pop.hostJitter) := by
-  have ht : Measurable (inbound dep j b) := by
+  have ht : Measurable fun p : U => inbound dep j b (p.1,g p.2) := by
     have hm := (measurable_arrivesAtRx_fixed dep i j b).comp
       (measurable_id.prodMk (start_meas dep b))
     simp only [Function.comp_def, id_eq] at hm
-    exact hm
+    have hin : Measurable (inbound dep j b) := hm
+    exact hin.comp (measurable_fst.prodMk (hg.comp measurable_snd))
   have ha := host_jitter_scale hj (Or.inr rfl) B HostDraw.rxScale HostDraw.rxVolatility
-    (by decide) ht (inbound_scale dep hj b)
+    (by decide) ht (fun k n θ θ' ω he => inbound_scale dep hj b k n θ θ' (g ω) he)
   have he := ha.exponential (c := fun n => .rxJitExp j n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
     (measurable_rxJitIndex j measurable_id ht) (by
       intro n θ ω ω' h
-      have ht' := inbound_mark dep b n θ ω ω' h
+      have ht' := inbound_mark dep b n θ (g ω) (g ω') (hoff n ω ω' h)
       refine ⟨Iff.rfl, ?_, ?_⟩
       · dsimp only [hostScale]
         rw [ht']
@@ -601,70 +604,70 @@ theorem rx_mean :
 
 /-- Time on the wire in addition to the forward propagation floor
 when all queues are clear. The receive mark uses the actual arrival. -/
-def extra (j : H) (p : U) : ℝ :=
+def extraAt (j : H) (g : DynSpace H R → DynSpace H R) (p : U) : ℝ :=
   (txNicBase (Θ p) (Ω p) i + rxNicBase (Θ p) (Ω p) j)
   + beaconWait (Θ p) (Ω p) i j (T p)
   + dynBaseDelay (Θ p) (Ω p) i j (T p) (T p)
-  + (txJitter (Θ p) (Ω p) i (T p) + rxJitter (Θ p) (Ω p) j (inbound dep j b p))
+  + (txJitter (Θ p) (Ω p) i (T p) + rxJitter (Θ p) (Ω p) j (inbound dep j b (p.1,g p.2)))
   + (ownJitter (Θ p) (Ω p) i j (T p) + pktJitter (Θ p) (Ω p) i j (T p) b)
   + macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b
 
-theorem extra_mean (pairs : ℕ) :
-    Bound S (extra dep b j) (means Real.pi B pairs).total := by
+theorem extraAt_mean (pairs : ℕ) (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
+    (hoff : ∀ (n : ℤ) (ω ω' : DynSpace H R), (∀ l ≠ DynCoord.rxJitExp j n, ω l = ω' l) →
+      ∀ l ≠ DynCoord.rxJitExp j n, g ω l = g ω' l) :
+    Bound S (extraAt dep b j g) (means Real.pi B pairs).total := by
   have h := (((((interfaces (R := R) hj B).add (beacon_mean dep hj b B pairs)).add
-    (route_mean dep hj b B pairs)).add ((tx_mean dep hj b B).add (rx_mean dep hj b B))).add
+    (route_mean dep hj b B pairs)).add ((tx_mean dep hj b B).add (rx_mean dep hj b B g hg hoff))).add
     (link_mean dep hj b B pairs)).add (retry_mean dep hj b B pairs)
   unfold means
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   exact h
 
+def extra (j : H) : U → ℝ := extraAt dep b j id
 
-/-- Markov charge on the time left over after propagation. The tail and
-the truncated delay are disjoint even though their drivers are shared. -/
-def excess (j : H) (τ : ℝ) (p : U) : ℝ≥0∞ :=
-  (gate i j B)ᶜ.indicator (fun _ => (1:ℝ≥0∞)) p +
-    (gate i j B).indicator (fun q => ENNReal.ofReal ((τ-B)⁻¹ * extra dep b j q)) p
+theorem extra_mean (pairs : ℕ) :
+    Bound S (extra dep b j) (means Real.pi B pairs).total :=
+  extraAt_mean dep hj b B pairs id measurable_id fun _ _ _ h => h
 
-theorem excess_meas (τ : ℝ) (pairs : ℕ) : Measurable (excess dep b B j τ) :=
-  (measurable_const.indicator (gate_ms _ _ _).compl).add
-    ((measurable_const.mul (extra_mean dep hj b B pairs).meas).ennreal_ofReal.indicator (gate_ms ..))
-
-theorem excess_mean {τ : ℝ} (hb : 0 < B) (ht : B < τ) (pairs : ℕ) :
-    (∫⁻ p, excess dep b B j τ p ∂unifiedMeasure) ≤ ENNReal.ofReal (late Real.pi τ B pairs) := by
-  have ha := (extra_mean dep hj b B pairs).scale (inv_nonneg.mpr (sub_nonneg.mpr ht.le))
-  let A := {θ : HyperSpace H R | B < baseRtt (extractHyper θ) i j}
-  have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper _ _)
-  have hA : (gate (R := R) i j B)ᶜ = Prod.fst ⁻¹' A := by
-    ext p
-    simp only [gate, Set.mem_compl_iff, Set.mem_ofPred_eq, Set.mem_preimage, A, not_le]
-  have he : late Real.pi τ B pairs =
-      forcedMuteProbUpper Real.pi B pairs + (τ-B)⁻¹ * (means Real.pi B pairs).total := by
+/-- Charge a late event on a leg with forward share at most `s`. On the
+RTT gate the other delays must exceed the remaining budget. Their first
+moment already includes the gate, even for correlated delays. -/
+theorem leg_mean {τ s : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ) (pairs : ℕ)
+    {Y : U → ℝ} (hy : Bound S Y (means Real.pi B pairs).total)
+    {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
+    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p) :
+    (∫⁻ p, F p ∂unifiedMeasure) ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) := by
+  have ha := hy.scale (inv_nonneg.mpr (sub_nonneg.mpr ht.le))
+  have he : leg Real.pi τ s B pairs =
+      forcedMuteProbUpper Real.pi B pairs + (τ - s * B)⁻¹ * (means Real.pi B pairs).total := by
     rw [mul_comm, ← div_eq_mul_inv]
     rfl
   rw [he, ENNReal.ofReal_add (rttTail_nonneg B pairs) ha.pos]
-  unfold excess
-  rw [lintegral_add_left (measurable_const.indicator (gate_ms _ _ _).compl)]
-  refine add_le_add ?_ ha.avg
+  have hF : (∫⁻ p, F p ∂unifiedMeasure) ≤
+      (∫⁻ p, Sᶜ.indicator (fun _ => (1:ℝ≥0∞)) p ∂unifiedMeasure) +
+      ∫⁻ p, (S).indicator (fun q => ENNReal.ofReal ((τ - s * B)⁻¹ * Y q)) p ∂unifiedMeasure := by
+    rw [← lintegral_add_left (measurable_const.indicator hy.ms.compl)]
+    refine lintegral_mono fun p => ?_
+    by_cases h0 : F p = 0
+    · exact h0.le.trans bot_le
+    by_cases hx : p ∈ S
+    · rw [Set.indicator_of_mem hx]
+      refine (h p).trans (le_add_left (ENNReal.one_le_ofReal.mpr ?_))
+      rw [inv_mul_eq_div, le_div_iff₀ (sub_pos.mpr ht), one_mul]
+      have hp := mul_le_mul_of_nonneg_left (show baseRtt (Θ p) i j ≤ B from hx) hs
+      exact sub_le_iff_le_add'.mpr ((hl p h0).le.trans (add_le_add hp le_rfl))
+    rw [Set.indicator_of_mem (Set.mem_compl hx)]
+    exact le_add_right (h p)
+  refine hF.trans (add_le_add ?_ ha.avg)
+  let A := {θ : HyperSpace H R | B < baseRtt (extractHyper θ) i j}
+  have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper _ _)
+  have hA : Sᶜ = Prod.fst ⁻¹' A := by
+    ext p
+    simp only [gate, Set.mem_compl_iff, Set.mem_ofPred_eq, Set.mem_preimage, A, not_le]
   rw [hA]
   refine le_trans (le_of_eq (lintegral_unified_fst
     ((measurable_const (a := (1:ℝ≥0∞))).indicator hm))) ?_
   rw [lintegral_indicator hm, setLIntegral_const, one_mul]
   exact baseRtt_gt_prob_le hj hb pairs
-
-omit support in
-theorem excess_full {τ : ℝ} (ht : B < τ) (p : U)
-    (h : τ < baseSplit (Θ p) (Ω p) i j * baseRtt (Θ p) i j + extra dep b j p) :
-    1 ≤ excess dep b B j τ p := by
-  unfold excess
-  by_cases hs : p ∈ gate i j B
-  · rw [Set.indicator_of_mem hs]
-    have hp := (mul_le_of_le_one_left (baseRtt_pos (Θ p) hj).le
-      (baseSplit_lt_one (Θ p) (Ω p) i j).le).trans (show baseRtt (Θ p) i j ≤ B from hs)
-    apply le_add_left
-    apply ENNReal.one_le_ofReal.mpr
-    rw [inv_mul_eq_div, le_div_iff₀ (sub_pos.mpr ht), one_mul]
-    exact sub_le_iff_le_add'.mpr (h.le.trans (add_le_add hp le_rfl))
-  rw [Set.indicator_of_mem (Set.mem_compl hs)]
-  exact le_self_add
 
 end Unisono.Solutions.Tight.Bellman.Transit

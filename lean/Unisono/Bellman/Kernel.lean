@@ -1523,10 +1523,38 @@ def means (pi b : K) (pairs : Nat) : Means K :=
 def Means.total (m : Means K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd m.nic m.beacon) m.route) m.host) m.link) m.retry
 
-/-- Charge the RTT tail once. On its complement the forward path
-leaves at least τ-b seconds for the other delays. Requires 0 < b < τ. -/
-def late (pi τ b : K) (pairs : Nat) : K :=
-  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b pairs).total (sSub τ b))
+/-- Conditional on a directional innovation for which the forward
+share is at most s, an RTT below b leaves τ-sb for the other delays.
+The full RTT still sets the gate for their unnormalized means. -/
+def leg (pi τ s b : K) (pairs : Nat) : K :=
+  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b pairs).total (sSub τ (sMul s b)))
+
+/-- A fallback for all directions. Requires 0 < b < τ. -/
+def late (pi τ b : K) (pairs : Nat) : K := leg pi τ s1 b pairs
+
+/-- When the oriented standard normal draw is at most z, the unknown
+spread lies between zero and splitCap. -/
+def forwardShare (z : K) : K := sigmoidK (sMul prior.splitCap (sMax s0 z))
+
+/-- The fallback is a round-trip cutoff. Each refinement supplies an
+upper limit on the oriented normal draw and another round-trip cutoff. -/
+structure Gates (K : Type) where
+  fallback : K
+  steps : List (K × K)
+
+/-- The first component is the cheapest price so far. A cheaper gate
+can lose at most the difference on draws beyond its threshold. -/
+def refineLeg (pi τ fallback : K) (pairs : Nat) : List (K × K) → K × K
+  | [] => (late pi τ fallback pairs, s0)
+  | (z,b) :: xs =>
+    let (previous,paid) := refineLeg pi τ fallback pairs xs
+    let next := sMin previous (leg pi τ (forwardShare z) b pairs)
+    let tail := sMin s1 (centralCdfUpper pi (sNeg z) pairs)
+    (next, sAdd paid (sMul (sSub previous next) tail))
+
+def directedLate (pi τ : K) (g : Gates K) (pairs : Nat) : K :=
+  let (best,paid) := refineLeg pi τ g.fallback pairs g.steps
+  sAdd best paid
 
 end Transit
 
@@ -1784,7 +1812,7 @@ def searchSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
 def starts (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d : K) : Nat :=
   AlgScalar.floorNat (sDiv (searchSpan cfg p r) (attemptSpan p d)) + 1
 
-/-- The two uniforms fall below exp(-z) or either exponential exceeds
+/-- Either uniform falls below exp(-z) or either exponential exceeds
 z. Each of the four events has probability exp(-z) for z ≥ 0. -/
 def markTail (z : K) : K :=
   sMul (AlgScalar.ofNat 4) (sExp (sNeg z))

@@ -72,8 +72,9 @@ do not determine them. At full coverage, tracking includes both the
 group’s error relative to the target and the spread across speakers.
 For two speakers, `s` is half their RMS separation.
 
-Count each silent output sample once. Ten silent slots in a row and
-ten isolated silent slots have the [same miss cost](docs/theorems.md#pricing-muted-outputs).
+Count each silent output sample once. There is no fee for stopping or
+restarting. Ten silent slots in a row and ten isolated silent slots
+have the [same miss cost](docs/theorems.md#pricing-muted-outputs).
 Skipping additional source frames at resumption or replaying frames
 can add misses. The timing and roughness costs depend on how playback
 actually changes.
@@ -367,7 +368,10 @@ the actual number of slots on that device. `runs` counts contiguous
 stretches of silence and `longestSlots` gives the largest one. Only
 slots in the scoring window contribute, including the part of a gap
 that overlaps a boundary. At 48 kHz, 240 consecutive slots last about
-5 ms. Scattered gaps with the same total can interrupt playback many times.
+5 ms. The run count and longest gap describe what happened. Neither
+affects the score. The evaluator also uses a count of breaks to bound
+how much changes in speed across gaps could cost. The score uses the
+actual speed changes.
 
 `late` counts deadlines already lost when the device asked for audio.
 Among the remaining slots, `noSync` counts those without fresh
@@ -511,11 +515,19 @@ uses a positive budget in microseconds for the analysis and enables
 `--windows`. It leaves the hardware lead, receiver and score unchanged.
 A later deadline makes delivery easier to prove and leaves more early
 requests for the receiver analysis. The `joint deadline` line covers queues,
-capture spill and losses. Add the MAC stall allowance, then charge the
-probability of a long base round trip and the remaining delays on
-shorter paths. This replaces the earlier forward propagation and
-`quietLate` charges. With only one capture block the
+capture spill and losses. Add the MAC stall allowance and the chance
+that propagation, jitter and other wire delays exhaust the budget.
+With only one capture block the
 [separate bound](docs/theorems.md#delivery-by-a-finite-deadline) still applies.
+
+The `directional` line shows how much the bound improves when a slow
+return path accounts for part of the round trip. `full RTT` reserves
+the entire trip for forward propagation. `central` uses the fact that
+half the time, the forward path takes at most half the trip. `directed`
+integrates several such cutoffs over the model's distribution of
+forward shares. Only this last allowance enters `transit debit`.
+All three numbers are bounds in frames per second. The controller
+never sees the true direction split.
 
 Each directed link uses the larger of the two host network scores.
 The `transit endpoint factors` line shows the multiplier on a single

@@ -5516,6 +5516,15 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close scaled analytic && (Transit.retryFactor cap 0).2 == 0 &&
       close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry)
     "the odds bound discounts each retry increment at its own depth"
+  let b := population.rtt.median
+  let full := Transit.late pi (2*b) b 6
+  let half := forcedMuteProbUpper pi b 6 + (Transit.means pi b 6).total / (1.5*b)
+  let split := Transit.directedLate pi (2*b) ⟨b,[(0,b)]⟩ 6
+  check (Transit.forwardShare (0 : Float) == 0.5 && Transit.forwardShare (-1 : Float) == 0.5 &&
+      0.5 < Transit.forwardShare (1 : Float) && close (Transit.directedLate pi (2*b) ⟨b,[]⟩ 6) full &&
+      close split ((full+half)/2) && half < split && split < full &&
+      close (Transit.directedLate pi (2*b) ⟨b,[(0,b),(0,b)]⟩ 6) split)
+    "a central split earns half the reduction once, even when the gate is repeated"
   let decreasing := {population with rtt := {population.rtt with slope := -1}}
   let order := fun α => Transit.orderFactor pi α 6
   let tilt := 1 / population.privateNetwork
@@ -7448,6 +7457,32 @@ private def testReservedGroup (check : Bool → String → IO Unit) (lostPacket 
     (auditRank 1 0 1 1 true true false protectedPackets [send 3 1 none] (· ≤ 0.2) {} matches .error _))
     "the lost target needs a surviving row at its own ordinal, on time, including at equality"
 
+private def testMissedSlots (line : Timeline) (w : Window) (a : SpeakerScore)
+    (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  check (a.breaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
+  -- Enumerate every grouping of missing slots over two device blocks.
+  -- Keep source position on the nominal timeline, including the drain.
+  let slots := 2 * line.block
+  let cost (s : SpeakerScore) (win : Window) :=
+    (scoreTrace line (Field.path fun _ => 0) #[s] win #[0]).costs
+  for mask in [:2^slots] do
+    let mut ys := FloatArray.empty
+    let mut absent := 0
+    for k in [:slots+2] do
+      if k < slots && mask.testBit k then
+        ys := ys.push (-1)
+        absent := absent + 1
+      else ys := ys.push k.toFloat
+    let win : Window := ⟨0,slots.toFloat,2⟩
+    let v := cost (scoreSpeaker 1 line line ys win) win
+    check (close (v.missed * slots.toFloat) absent.toFloat && v.roughness == 0 &&
+        v.sync == 0 && v.latency == 0 && v.tracking == 0)
+      "only the total number of silent slots counts on a nominal timeline"
+  check (close ((cost a w).missed * (w.stop-w.warm)) 3)
+    "one silent slot and two additional skipped frames must count exactly three misses"
+  check (a.validResume && a.resumeLimit == 2 && a.resumeClock > 0 && a.resumeLatency ≥ 2)
+    "the two extra frames are charged once at resumption"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -7524,9 +7559,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   -- One break, one mute, two skipped frames. A speed change 1 -> 1.5
   -- spans midpoints 0.5 and 3.5, even though silence intervened.
   let a := scoreSpeaker 1 line line (floats [0,1,-1,5,6.5,8,9.5,11]) w
-  check (a.breaks == 1 && a.muted == 1 && a.skipped == 2) "gap and skip accounting"
-  check (a.validResume && a.resumeLimit == 2 && a.resumeClock > 0 && a.resumeLatency ≥ 2)
-    "the two extra frames are charged once at resumption"
+  testMissedSlots line w a check close
   let short := scoreSpeaker 1 line line (floats [0,-1,2.5,3.5]) w
   check (short.validResume && short.resumeLimit == 0 && short.resumeLatency > 0)
     "a fractional forward correction has no extra whole-frame charge"
@@ -9095,6 +9128,8 @@ private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Na
     hi := hi + hi
   return ds.toList
 
+private def agrees (x y : Float) : Bool := decide ((x-y).abs ≤ 1e-10 * max 1 (max x y))
+
 private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float) : IO Unit := do
   let pi := Float.acos (-1)
@@ -9111,7 +9146,6 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
-  let agrees := fun x y : Float => (x-y).abs ≤ 1e-10 * max 1 (max x y)
   unless [normal,propagation,clock,fullClock,known,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
       (clock ≤ fullClock || agrees clock fullClock) &&
       agrees (normal + total) cap && agrees (normal + propagation + clock) known do
@@ -10142,8 +10176,23 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
     s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
-/-- Check a grid of analytical RTT cutoffs, using the requested CDF
-resolution. The grid is only for reporting. No cut enters the policy. -/
+/-- Divide the possible upper bounds on forward share evenly from
+one half to one. The fallback covers the open end of the range.
+For each share, vary the RTT gate across the usable time budget. -/
+private def transitGates (pi τ : Float) (pairs : Nat) : Transit.Gates Float :=
+  let best (s : Float) := Id.run do
+    let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat / s
+    let mut b := cut 0
+    for k in [1:pairs+1] do
+      if Transit.leg pi τ s (cut k) pairs < Transit.leg pi τ s b pairs then b := cut k
+    return b
+  let n := (pairs+1).toFloat
+  let steps := (List.range (pairs+1)).map fun k =>
+    let z := Float.log ((n+k.toFloat)/(n-k.toFloat)) / population.splitCap
+    (z, best (Transit.forwardShare z))
+  ⟨best 1, steps⟩
+
+/-- The grid is only for reporting. No cut enters the policy. -/
 private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (label : String) (o : Options) : IO Unit := do
   let pi := Float.acos (-1)
@@ -10179,10 +10228,8 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   for j in List.finRange R do
     if cfg.host j != cfg.sender then
       let τ := o.transit cfg j
-      let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat
-      let mut b := cut 0
-      for k in [1:pairs+1] do
-        if Transit.late pi τ (cut k) pairs < Transit.late pi τ b pairs then b := cut k
+      let gates := transitGates pi τ pairs
+      let b := gates.fallback
       let v := Transit.means pi b pairs
       let worst := Transit.retryWorst pi b pairs
       let adjusted := Transit.retryAdjusted pi b pairs
@@ -10195,12 +10242,20 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       let q := Transit.late pi τ b pairs
       unless 0 < b && b < τ && q.isFinite && 0 ≤ tail && tail ≤ q do
         throw (IO.userError "Invalid transit estimate")
-      price := price + q * slow / R.toFloat
+      let directed := Transit.directedLate pi τ gates pairs
+      let central := Transit.directedLate pi τ ⟨b,gates.steps.take 1⟩ pairs
+      unless gates.steps.all (fun (x,g) => x.isFinite && 0 < g && Transit.forwardShare x * g < τ) &&
+          directed.isFinite && 0 ≤ directed && (directed ≤ q || agrees directed q) do
+        throw (IO.userError "Invalid directional transit bound")
+      price := price + directed * slow / R.toFloat
       IO.println (s!"{label} transit r{j.val} RTT gate ms {fmtF (1000*b) 6} " ++
         s!"remaining ms {fmtF (1000*(τ-b)) 6} mean caps µs NIC {fmtF (1e6*v.nic) 4} " ++
         s!"beacon {fmtF (1e6*v.beacon) 4} route {fmtF (1e6*v.route) 4} host {fmtF (1e6*v.host) 4} " ++
         s!"link {fmtF (1e6*v.link) 4} retry {fmtF (1e6*v.retry) 4} total {fmtF (1e6*v.total) 4} " ++
         s!"RTT tail frames/s {fmtF (slow*tail) 6} delay frames/s {fmtF (slow*(q-tail)) 6}")
+      IO.println (s!"{label} directional r{j.val} frames/s full RTT {fmtF (slow*q) 6} " ++
+        s!"central {fmtF (slow*central) 6} gates {gates.steps.length} directed {fmtF (slow*directed) 6} " ++
+        s!"reduction {fmtF (slow*(q-directed)) 6}")
   IO.println (s!"{label} transit debit frames/s {fmtF price 6} weighted {fmtF (missed * price) 6} " ++
     s!"prefix less debit {fmtF (max 0 (slow-price)) 6} " ++
     "(Float bound on original delivery, receiver service still open)")

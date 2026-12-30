@@ -3525,24 +3525,46 @@ reported margin is an estimate, with no guarantee for that window.
 #### Delivery without an assumed late packet rate
 
 For at least two capture blocks, [`Transit.fixedDebit_le`](../lean/Unisono/Bellman/Transit.lean)
-bounds D directly. Choose a cut bⱼ strictly between zero and the transit
-budget τⱼ. Write Rⱼ for the base round trip. A remote path with Rⱼ ≤ bⱼ
-spends at most bⱼ on forward propagation. On a block with no queue,
-spill or stall charge, its remaining delays must exceed τⱼ − bⱼ for a
-delivered original to be late. A local handover needs only the host
+bounds D directly. For remote speaker j write Rⱼ for the base round
+trip and τⱼ for the transit budget. When the forward share is at most
+s and Rⱼ ≤ b, propagation takes at most s b. On a block with no queue,
+spill or stall charge, the remaining delays must exceed τⱼ − s b for
+a delivered original to be late. A local handover needs only the host
 checks.
 
-Let Mⱼ bound the mean of those remaining delays multiplied by the
-indicator of Rⱼ ≤ bⱼ. This integral retains the probability of passing
-the cut. Let Tⱼ bound the probability of Rⱼ > bⱼ. Using the earlier
-speaker averages Q, L and A, the result in frames per second is
+Let Tⱼ(b) bound the probability of Rⱼ > b. Let Mⱼ(b) bound the mean of
+the remaining delays multiplied by the indicator of Rⱼ ≤ b. For any
+positive b with s b < τⱼ, [`Transit.leg_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
+gives the following bound at each fixed direction draw with share at most s.
+
+    Lⱼ(s,b) = Tⱼ(b) + Mⱼ(b) / (τⱼ − s b)
+
+Orient the pair's standard normal draw X toward the receiver. If X ≤ z,
+the forward share is at most s(z) = sigmoid(splitCap × max(0,z)).
+The random spread can depend on Rⱼ. Fixing X also changes the arrival
+time used to select receive jitter. `Transit.extraAt_mean` accounts
+for the new arrival and integrates the mark selected at that time.
+
+[`Transit.overrun_mean`](../lean/Unisono/Bellman/TransitDirection.lean)
+integrates over X. Start with p = Lⱼ(1,b₀) and a = 0. Process the
+list of cutoffs (z,b) from right to left. At each step set
+
+    q = min(p, Lⱼ(s(z),b))
+    a ← a + (p − q) × upper bound on Pr[X > z]
+    p ← q.
+
+Here a bounds the expected excess above p. The new bound q holds
+on X ≤ z whenever the step reduces p. Outside that set, the excess
+can grow by at most p − q. Thus dⱼ = p + a covers the entire prior
+and never exceeds the initial bound, even if cutoffs are repeated.
+Using the earlier speaker averages Q, L and A, the result in frames
+per second is
 
     D ≤ D_transit = Q + L + A
-        + v × (sum over remote j of [Tⱼ + Mⱼ / (τⱼ − bⱼ)]) / speaker count.
+        + v × (sum over remote j of dⱼ) / speaker count.
 
-The two terms inside the sum replace both the propagation and residual
-lateness allowances. They cover the entire prior. No separate one-way
-tail is needed. [`Transit.means`](../lean/Unisono/Bellman/Kernel.lean)
+No separate one-way tail is needed.
+[`Transit.means`](../lean/Unisono/Bellman/Kernel.lean)
 computes Mⱼ from the interface, beacon, route, host jitter, link jitter
 and retry terms. Directional wander shares a latent variable with the
 round trip, so its bound conservatively integrates over all routes.

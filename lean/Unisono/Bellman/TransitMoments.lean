@@ -329,7 +329,7 @@ def scaleKey : HyperCoord H R → Prop
   | _ => False
 
 def delayKey : DynCoord H R → Prop
-  | .txJitExp .. | .rxJitExp .. | .ownJitExp .. | .routeJumpExp ..
+  | .pairSplitG .. | .txJitExp .. | .rxJitExp .. | .ownJitExp .. | .routeJumpExp ..
   | .pktJitExp .. | .pktMacU .. | .pktMacExp .. => True
   | _ => False
 
