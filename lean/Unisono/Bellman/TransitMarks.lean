@@ -102,47 +102,57 @@ private theorem mean_slots {p : ℝ} (hp : 0 ≤ p) (n : ℕ) :
     · exact ENNReal.ofReal_add_le
     · simp only [add_zero, le_refl]
 
-/-- A run of n+1 failed attempts contributes a factor p^(n+1).
-The last quantity in the geometric sum is its smallest. -/
-private theorem geometric_last {p : ℝ} (hp : 0 ≤ p) (hu : p ≤ 1) (n : ℕ) :
-    ((n:ℝ)+1) * p^n * (1-p) ≤ 1-p^(n+1) := by
-  induction n with
-  | zero => simp
-  | succ n ih =>
-    rw [Nat.cast_succ, add_mul, one_mul, add_mul, pow_succ p (n+1)]
-    refine (add_le_add
-      (mul_le_mul_of_nonneg_right
-        (mul_le_mul_of_nonneg_left (pow_le_pow_of_le_one hp hu (Nat.le_succ n)) (by positivity))
-        (sub_nonneg.mpr hu)) le_rfl).trans ?_
-    linarith only [ih]
+/-- The tangent to x^(m+1) at p, evaluated at m/(m+1), gives the
+maximum of p^m (1−p). The result does not require p < 1. -/
+private theorem peak_power {p : ℝ} (hp : 0 ≤ p) {m : ℕ} (hm : 0 < m) :
+    p^m * (1-p) ≤ ((m:ℝ) / (m+1))^m / (m+1) := by
+  let x := (m:ℝ) / (m+1)
+  have hx : 0 ≤ x := by positivity
+  have he : ((m:ℝ)+1) * x = m := mul_div_cancel₀ _ (by positivity)
+  have h := pow_add_mul_le_add_pow hp (show 0 ≤ 2*p + (x-p) by linarith only [hp,hx]) (m+1)
+  rw [Nat.add_sub_cancel, Nat.cast_succ, show p + (x-p) = x by ring, pow_succ, pow_succ x] at h
+  apply (mul_le_mul_iff_of_pos_left (show (0:ℝ) < m by positivity)).mp
+  rw [← mul_div_assoc, mul_comm (m:ℝ) (_ ^ m), mul_div_assoc]
+  change _ ≤ x^m * x
+  linarith only [h, congrArg (fun y => p^m * y) he]
 
-/-- Squaring and removing the odds leaves a quantity bounded by
-p^(n+1) (1-p^(n+1)), which is at most a quarter. -/
-private theorem sigmoid_run (z : ℝ) (n : ℕ) :
-    Real.sigmoid z ^ (n+1) ≤ Real.exp (z/2) / (2 * Real.sqrt (n+1)) := by
+private theorem retryWeight_real (k : ℕ) :
+    let m := 2*k - 1
+    retryWeight k = Real.sqrt (((m:ℝ) / (m+1))^m / (m+1)) := by
+  have he (t : ℝ) (n : ℕ) : Nat.repeat (sMul t) n s1 = t^n := by
+    induction n with
+    | zero => rw [pow_zero]; rfl
+    | succ n ih =>
+      rw [Nat.repeat, ih, pow_succ']
+      rfl
+  unfold retryWeight
+  dsimp only
+  rw [he]
+  change Real.sqrt (((↑(2*k-1) : ℝ) / ↑(2*k-1+1))^(2*k-1) / ↑(2*k-1+1)) = _
+  rw [Nat.cast_succ]
+
+/-- Remove the half-logit exponential before maximizing the remaining
+power. This leaves the slot scale under one common Gaussian tilt. -/
+theorem sigmoid_run (z : ℝ) (n : ℕ) :
+    Real.sigmoid z ^ (n+1) ≤ retryWeight (n+1) * Real.exp (z/2) := by
   let p := Real.sigmoid z
-  have hp := Real.sigmoid_nonneg z
-  have h : ((n:ℝ)+1) * (p^(n+1))^2 * Real.exp (-z) ≤ 1/4 := by
-    calc
-      _ = p^(n+1) * (((n:ℝ)+1) * p^n * (1-p)) := by
-        have he : p * Real.exp (-z) = 1-p :=
-          (Real.sigmoid_mul_rexp_neg z).trans (Real.sigmoid_neg z)
-        rw [← he, pow_succ p]
-        ring
-      _ ≤ p^(n+1) * (1-p^(n+1)) := mul_le_mul_of_nonneg_left
-        (geometric_last hp (Real.sigmoid_le_one z) _) (pow_nonneg hp _)
-      _ ≤ _ := by nlinarith only [sq_nonneg (p^(n+1) - 1/2)]
-  rw [Real.exp_neg, ← div_eq_mul_inv, div_le_iff₀ (Real.exp_pos _)] at h
-  rw [le_div_iff₀ (by positivity : 0 < 2 * Real.sqrt ((n:ℝ)+1))]
-  apply le_of_sq_le_sq _ (Real.exp_pos _).le
-  rw [mul_pow, mul_pow, Real.sq_sqrt (by positivity), pow_two (Real.exp _),
-    ← Real.exp_add, add_halves]
-  change (p^(n+1))^2 * _ ≤ _
-  linarith only [h]
+  let m := 2*(n+1)-1
+  have h := peak_power (Real.sigmoid_nonneg z) (m := m) (by unfold m; omega)
+  have he : p * Real.exp (-z) = 1-p :=
+    (Real.sigmoid_mul_rexp_neg z).trans (Real.sigmoid_neg z)
+  have hs : (p^(n+1))^2 * Real.exp (-z) = p^m * (1-p) := by
+    rw [← he, ← mul_assoc, ← pow_succ, ← pow_mul,
+      show m+1 = (n+1)*2 by unfold m; omega]
+  have hh := hs.trans_le h
+  rw [Real.exp_neg, ← div_eq_mul_inv, div_le_iff₀ (Real.exp_pos _)] at hh
+  rw [retryWeight_real]
+  apply le_of_sq_le_sq _ (by positivity)
+  rw [mul_pow, Real.sq_sqrt (by positivity), pow_two (Real.exp _), ← Real.exp_add, add_halves]
+  exact hh
 
 private theorem factor_step (p : ℝ) (n : ℕ) :
     (retryFactor p (n+1)).2 = (retryFactor p n).2 +
-      2^(n-1) * (p^(n+1) / (2 * Real.sqrt ((n:ℝ)+1))) := by
+      2^(n-1) * (p^(n+1) * retryWeight (n+1)) := by
   have hp (k : ℕ) : (retryFactor p k).1 = p^k := by
     induction k with
     | zero => exact (pow_zero p).symm
@@ -150,14 +160,14 @@ private theorem factor_step (p : ℝ) (n : ℕ) :
       change (retryFactor p k).1 * p = _
       rw [ih,pow_succ]
   change (retryFactor p n).2 + (↑((2:ℕ)^(n-1)) : ℝ) *
-    (((retryFactor p n).1 * p) / ((1 + 1) * Real.sqrt ↑(n+1))) = _
-  rw [hp n, Nat.cast_pow, Nat.cast_ofNat, pow_succ p, Nat.cast_succ, one_add_one_eq_two]
+    (((retryFactor p n).1 * p) * retryWeight (n+1)) = _
+  rw [hp n, Nat.cast_pow, Nat.cast_ofNat, pow_succ p]
 
 private theorem factor_nonneg {p : ℝ} (hp : 0 ≤ p) (n : ℕ) : 0 ≤ (retryFactor p n).2 := by
   induction n with
   | zero => exact le_rfl
   | succ n ih =>
-    rw [factor_step]
+    rw [factor_step, retryWeight_real]
     exact add_nonneg ih (by positivity)
 
 private theorem mean_le_factor {p : ℝ} (hp : 0 ≤ p) (z : ℝ) (n : ℕ) :
@@ -167,7 +177,7 @@ private theorem mean_le_factor {p : ℝ} (hp : 0 ≤ p) (z : ℝ) (n : ℕ) :
   | succ n ih =>
     rw [(mean_step ..).2,factor_step,add_mul,mul_pow,mul_assoc (2^(n-1) : ℝ)]
     refine add_le_add ih (mul_le_mul_of_nonneg_left ?_ (by positivity))
-    rw [div_mul_eq_mul_div, mul_div_assoc]
+    rw [mul_assoc]
     exact mul_le_mul_of_nonneg_left (sigmoid_run z n) (pow_nonneg hp _)
 
 /-- Integrate the uniform retry mark with the slot and the attempt
@@ -181,20 +191,16 @@ private theorem retry_uniform [pop : WorldPrior ℝ] {p v : ℝ}
   exact mul_le_mul_left ((lintegral_mono fun u => ENNReal.ofReal_le_ofReal
     (slots_dominate hp le_rfl hu pop.retryLimit u)).trans (mean_slots hp _).2) _
 
-private theorem mod_cap (a x : ℝ) : a * Real.tanh x ≤ |a| := by
-  refine (le_abs_self _).trans ?_
-  rw [abs_mul]
-  exact mul_le_of_le_one_right (abs_nonneg _) (Streaming.abs_tanh_le_one _)
-
-/-- Use the same network score in the two exponentials, without
-assuming independence between the failure probability and slot length. -/
+/-- Keep the network score shared and both time-dependent terms
+inside the product with the active slot. -/
 private theorem slot_product (a b d x y u v w z t l m : ℝ) :
     Real.exp ((a + b*x + d*y + u*Real.tanh v + w*Real.tanh z)/2) *
-        Real.exp (l + t*x + m) ≤
-    Real.exp ((a + |u| + |w|)/2) *
-      (Real.exp (l + (t+b/2)*x + m) * Real.exp (d/2*y)) := by
-  simp only [← Real.exp_add, Real.exp_le_exp]
-  linarith only [mod_cap u v, mod_cap w z]
+        Real.exp (l + t*x + m) =
+    Real.exp (a/2) * (Real.exp (l + (t+b/2)*x + m) * Real.exp (d/2*y) *
+      Real.exp (w/2 * Real.tanh z) * Real.exp (u/2 * Real.tanh v)) := by
+  simp only [← Real.exp_add]
+  congr 1
+  ring
 
 end Backoff
 
@@ -266,44 +272,83 @@ private theorem adjusted_slot_mean (pairs : ℕ) :
   simp only [extractHyper, he (.linkRegimeParam i j LinkDraw.retrySlot _) (by
     simp [LinkDraw.retrySlot,LinkDraw.failure])]
 
+private def driverSlot (j : H) (p : U) :=
+  adjustedSlot dep b j p *
+    Real.exp (pop.channelFailureMod/2 * Real.tanh (chGP (Θ p) (T p))) *
+    Real.exp (pop.linkFailureMod/2 * Real.tanh (linkGP (Θ p) i j .failureAndDrop (T p)))
+
+/-- Both path evaluations use the capture callback before any pause.
+Resampling either path leaves that time, the active regime and the
+gate unchanged. The second calculation keeps the first path fixed. -/
+private theorem driver_slot_mean (pairs : ℕ) :
+    Bound S (driverSlot dep b j) (retryDrivers *
+      (linkAmplitude Real.pi B pairs retryExposure * Real.exp ((pop.failure.sd/2)^2/2))) := by
+  have ht := start_meas dep b
+  have h := adjusted_slot_mean dep hj b B pairs
+  have hc := h.tanh (c := .chModGP) id measurable_id ⟨fun _ => 0⟩ Measure.map_id
+    (modulation_time_meas ht pop.channelModulationTime (g := fun p => p.1 .chModTimeG)
+      ((measurable_pi_apply _).comp measurable_fst)) (pop.channelFailureMod/2) (by
+      intro θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := @stable_gate H R pop _ i j _ (by trivial) θ θ' ω he B
+      refine ⟨hs, ?_⟩
+      dsimp only [adjustedSlot,linkScale]
+      rw [start_regime dep j b (by trivial) θ θ' ω he, hx]
+      dsimp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω he]
+      simp (disch := simp) only [extractHyper, he, and_self])
+  have hl := hc.tanh (c := .linkModGP i j .failureAndDrop)
+    id measurable_id ⟨fun _ => 0⟩ Measure.map_id
+    (modulation_time_meas ht pop.linkModulationTime
+      (g := fun p => p.1 (.linkModTimeG i j .failureAndDrop))
+      ((measurable_pi_apply _).comp measurable_fst)) (pop.linkFailureMod/2) (by
+      intro θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := @stable_gate H R pop _ i j _ (by trivial) θ θ' ω he B
+      refine ⟨hs, ?_⟩
+      dsimp only [adjustedSlot,linkScale]
+      rw [start_regime dep j b (by trivial) θ θ' ω he, hx]
+      dsimp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω he]
+      simp (disch := simp) only [extractHyper, he, and_self])
+  rw [← mul_assoc (tanhMeanGain _)] at hl
+  unfold retryDrivers
+  rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  exact hl
+
 private def priceSlot (j : H) (p : U) :=
   (retryFactor pop.failureCap pop.retryLimit).2 *
-    (Real.exp (retryIntercept / 2) * (adjustedSlot dep b j p * max 0 (p.2 (.pktMacExp i j b))))
+    (Real.exp (pop.failure.intercept / 2) * (driverSlot dep b j p * max 0 (p.2 (.pktMacExp i j b))))
 
 private theorem price_mean (pairs : ℕ) :
     Bound S (priceSlot dep b j) (retryAdjusted Real.pi B pairs) := by
-  have he := (adjusted_slot_mean dep hj b B pairs).exponential (c := fun _ => .pktMacExp i j b)
+  have he := (driver_slot_mean dep hj b B pairs).exponential (c := fun _ => .pktMacExp i j b)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
     (measurable_const (a := (0:ℤ))) (by
       intro _ θ ω ω' h
       refine ⟨Iff.rfl, ?_, rfl⟩
-      dsimp only [adjustedSlot,linkScale,start]
+      dsimp only [driverSlot,adjustedSlot,linkScale,start]
       rw [capture_mark (by trivial) dep b θ ω ω' h])
     (fun _ => exponential_mean)
   have hc := support.fractions pop.failureCap (by simp [WorldPrior.fractions])
-  have h := (he.scale (Real.exp_pos (retryIntercept/2)).le).scale
+  have h := (he.scale (Real.exp_pos (pop.failure.intercept/2)).le).scale
     (factor_nonneg hc.1.le pop.retryLimit)
   unfold retryAdjusted
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   dsimp only
   rw [show squared (sDiv pop.failure.sd (2:ℝ)) = (pop.failure.sd/2)^2 from (sq _).symm]
-  change Bound _ _ ((retryFactor pop.failureCap pop.retryLimit).2 * (linkAmplitude Real.pi B pairs retryExposure *
-    (Real.exp (retryIntercept/2) * Real.exp ((pop.failure.sd/2)^2/2))))
-  rw [mul_left_comm (linkAmplitude ..)]
   exact h
 
 omit hj [DecidableEq H] in
 private theorem slot_at (p : U) :
     (retryMean (macFailProb (Θ p) i j (T p) (T p) 0 0) pop.retryLimit).2 *
         macRetrySlot (Θ p) i j (T p) ≤
-      (retryFactor pop.failureCap pop.retryLimit).2 * (Real.exp (retryIntercept / 2) * adjustedSlot dep b j p) := by
+      (retryFactor pop.failureCap pop.retryLimit).2 * (Real.exp (pop.failure.intercept / 2) * driverSlot dep b j p) := by
   have hc := (support.fractions pop.failureCap (by simp [WorldPrior.fractions])).1.le
   simp only [macFailProb, lt_self_iff_false, ↓reduceIte, add_zero, mul_zero]
   refine le_trans (mul_le_mul_of_nonneg_right (mean_le_factor hc _ _) (logNorm_pos ..).le) ?_
   rw [mul_assoc]
-  unfold adjustedSlot retryExposure
+  unfold driverSlot adjustedSlot retryExposure
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
-  exact mul_le_mul_of_nonneg_left (slot_product ..) (factor_nonneg hc _)
+  exact le_of_eq (congrArg ((retryFactor pop.failureCap pop.retryLimit).2 * ·) (slot_product ..))
 
 omit hj support [DecidableEq H] in
 /-- Refresh only the uniform draw. The packet time, all modulations,

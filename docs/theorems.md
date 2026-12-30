@@ -3757,21 +3757,46 @@ other marks fixed, the expected number of slots is at most
     ∑ (k = 1 … N) aₖ (p sigmoid(x))^k.
 
 Replacing sigmoid(x) by one gives the first bound. For the second,
-write t = sigmoid(x). Since k t^(k−1) (1−t) ≤ 1−t^k, we obtain
-k t^(2k) exp(−x) ≤ t^k (1−t^k) ≤ 1/4. The slot count is therefore
-bounded in expectation by
+let t = sigmoid(x) and m = 2k−1. Squaring the kth power and removing
+the odds gives
 
-    exp(x/2) ∑ (k = 1 … N) aₖ p^k / (2 √k).
+    t^(2k) exp(−x) = t^m (1−t).
+
+The maximum occurs at t = m/(m+1). The tangent inequality for
+t^(m+1) proves the upper bound at every t. Thus the expected
+number of slots at fixed x is at most
+
+    exp(x/2) ∑ (k = 1 … N) aₖ p^k √((m/(m+1))^m / (m+1)),   m = 2k−1.
 
 The slot duration and x depend on the same network score as the
 round trip. Multiplying by the duration before integration adds half
 the failure slope to the slot slope inside the round trip cutoff.
-The independent Gaussian failure draw at handover contributes
-exp(sd²/8). The two time-varying modulations use their absolute
-amplitudes. Take the smaller of the two resulting mean delays at
-each cutoff. Summing the per-block bounds over the deterministic
-prefix costs at most v times the speaker average, even for dependent
-failures.
+The independent Gaussian failure draw at the callback contributes
+exp(sd²/8).
+
+For each link or channel coefficient a, reflection of the Gaussian
+driver G changes the exponential in the mean to cosh((a/2) tanh G).
+Every even power of tanh G of order at least two is bounded by
+tanh² G. [`Transit.tanh_mean`](../lean/Unisono/Bellman/TransitModulation.lean)
+therefore gives the factor
+
+    1 + (cosh(a/2) − 1) (1 − 1/√3).
+
+The two factors multiply. Redrawing either path leaves the capture
+callback time before pauses, the active regime, the RTT gate and
+the other path unchanged. This calculation bounds the delay term
+where the queues are clear. The separate queue charges cover stalls
+and storms. It does not require independence between retries and loss,
+or between successive packets.
+
+Take the smaller of the two mean delays at each cutoff. Summing the
+per-block bounds over the deterministic prefix costs at most v times
+the speaker average. This delay enters D_transit in both the
+[cache availability bound](#which-delivered-blocks-survive-until-the-request)
+and the comparison with silence. If the evaluator chooses different RTT
+cutoffs, the allowance Q for timely blocks can change too. A smaller
+D_transit alone gives no bound on the joint cost of unused opportunities
+and clock error.
 
 With capacity for fresh originals, `Transit.service` gives at least
 max(0, v − D_transit) frames per second authorized by the application

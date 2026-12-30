@@ -5723,10 +5723,22 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       (Transit.retryMean cap 0).2 == 0 && (Transit.retryMean cap 1).2 == cap)
     "retry windows replace the previous delay rather than accumulating whole backoffs"
   let scaled := (Transit.retryFactor cap 4).2
-  let analytic := cap/2 + cap^2/(2*Float.sqrt 2) + cap^3/Float.sqrt 3 + cap^4
+  -- At log odds log(2k−1) the bound on the kth power must be attained.
+  let peak (k : Nat) :=
+    let x := Float.log (2*k.toFloat-1)
+    (sigmoidK x)^k.toFloat / Float.exp (x/2)
+  let analytic := cap/2 + cap^2*peak 2 + 2*cap^3*peak 3 + 4*cap^4*peak 4
   check (close scaled analytic && (Transit.retryFactor cap 0).2 == 0 &&
-      close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry)
-    "the odds bound discounts each retry increment at its own depth"
+      close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry &&
+      scaled < cap/2 + cap^2/(2*Float.sqrt 2) + cap^3/Float.sqrt 3 + cap^4)
+    "the odds bound must attain the maximum for each retry increment"
+  let driver (x : Float) := 1 + (1-1/Float.sqrt 3)*((Float.exp x + Float.exp (-x))/2-1)
+  let gain := (Transit.retryDrivers : Float)
+  check (close gain (driver (1/4)*driver (1/6)) &&
+      !close gain (driver (1/4)) && !close gain (driver (1/2)*driver (1/3)) &&
+      (Transit.tanhMeanGain (0 : Float)) == 1 &&
+      close (Transit.tanhMeanGain (-3 : Float)) (driver 3))
+    "retry odds must average both signed path couplings at half their logit slopes"
   let b := population.rtt.median
   let tail := forcedMuteProbUpper pi (b/2) 6
   let scan := Transit.layerLeg pi (2*b) 1 (b/2) 6
@@ -10667,6 +10679,9 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"jump {factor population.routeJump.slope} link {factor population.linkJitter.slope} " ++
     s!"packet {factor population.packetJitter.slope} slot {factor population.retrySlot.slope} " ++
     s!"slot with odds {factor (Transit.retryExposure : Unisono.Spec.Exposure Float).slope}")
+  IO.println (s!"{label} retry drivers mean factor {fmtF Transit.retryDrivers 9} " ++
+    s!"peak {fmtF (Float.exp ((population.linkFailureMod.abs+population.channelFailureMod.abs)/2)) 9} " ++
+    s!"backoff factor {fmtF (Transit.retryFactor population.failureCap population.retryLimit).2 9}")
   for j in List.finRange R do
     if cfg.host j != cfg.sender then
       let τ := o.transit cfg j

@@ -87,16 +87,52 @@ private theorem volatility_sq (b w : ℝ) :
   simpa only [mul_one] using hi.trans (affine_mean (sq_nonneg _) (by positivity)
     (fun z => sq_nonneg z) zero_le_one gaussian_second_le_one)
 
-private theorem cosh_quad (x : ℝ) (hx : |x| ≤ 1) :
-    Real.cosh x ≤ 1 + (Real.cosh 1 - 1) * x^2 := by
+private theorem cosh_quad (a x : ℝ) (hx : |x| ≤ 1) :
+    Real.cosh (a*x) ≤ 1 + (Real.cosh a - 1) * x^2 := by
   have tail (y : ℝ) := (hasSum_nat_add_iff' 1).mpr (Real.hasSum_cosh y)
   simp only [Finset.sum_range_one, mul_zero, pow_zero, Nat.factorial_zero, Nat.cast_one,
     div_one] at tail
   rw [mul_comm _ (x^2), add_comm, ← sub_le_iff_le_add]
-  refine hasSum_le (fun n => ?_) (tail x) ((tail 1).mul_left _)
-  rw [one_pow, ← mul_div_assoc, mul_one, pow_mul]
-  exact div_le_div_of_nonneg_right (pow_le_of_le_one (sq_nonneg _)
-    (by rw [← sq_abs]; exact pow_le_one₀ (abs_nonneg _) hx) (Nat.succ_ne_zero n)) (by positivity)
+  refine hasSum_le (fun n => ?_) (tail (a*x)) ((tail a).mul_left _)
+  rw [mul_pow, ← mul_div_assoc, mul_comm (x^2), pow_mul x]
+  refine div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_left ?_ ?_) (by positivity)
+  · exact pow_le_of_le_one (sq_nonneg _)
+      (by rw [← sq_abs]; exact pow_le_one₀ (abs_nonneg _) hx) (Nat.succ_ne_zero n)
+  · rw [pow_mul]
+    exact pow_nonneg (sq_nonneg _) _
+
+theorem tanhMeanGain_real (a : ℝ) :
+    tanhMeanGain a = 1 + (Real.cosh a - 1) * fpTanhSqBound := by
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  unfold tanhMeanGain reflectedModulation
+  rw [two, pauseSignSq_real, Real.cosh_eq]
+  rfl
+
+theorem tanhMeanGain_nonneg (a : ℝ) : 0 ≤ tanhMeanGain a := by
+  rw [tanhMeanGain_real]
+  exact add_nonneg zero_le_one (mul_nonneg (sub_nonneg.mpr (Real.one_le_cosh _))
+    fpTanhSqBound_pos.le)
+
+/-- The signed coefficient may have arbitrary size. Reflection removes
+the odd terms before we average the remaining squared modulation. -/
+theorem tanh_mean (a : ℝ) :
+    ∫⁻ g, ENNReal.ofReal (Real.exp (a * Real.tanh g)) ∂gaussianReal 0 1 ≤
+      ENNReal.ofReal (tanhMeanGain a) := by
+  rw [tanhMeanGain_real]
+  have hm := Streaming.continuous_tanh.measurable
+  have ha := sub_nonneg.mpr (Real.one_le_cosh a)
+  refine le_trans ?_ (affine_mean zero_le_one ha (fun _ => sq_nonneg _)
+    fpTanhSqBound_pos.le lintegral_tanh_sq_gaussian_le)
+  refine QueueModulation.reflect_le (hm.const_mul a).exp
+    (measurable_const.add (measurable_const.mul (hm.pow_const 2)))
+    (fun _ => (Real.exp_pos _).le) (fun _ => by positivity) ?_
+  intro g
+  have hc := cosh_quad a _ (Streaming.abs_tanh_le_one g)
+  rw [Real.cosh_eq (a * Real.tanh g)] at hc
+  rw [Real.tanh_neg, mul_neg]
+  linarith only [hc]
 
 def jitterExcess : ℝ := (Real.cosh 1 - 1) * fpTanhSqBound
 
@@ -131,29 +167,15 @@ theorem jitterGain_meas : Measurable jitterGain := by
 theorem jitter_path_mean (z : ℝ) :
     ∫⁻ g, ENNReal.ofReal (Real.exp (volatilityAt z * Real.tanh g)) ∂gaussianReal 0 1 ≤
       ENNReal.ofReal (jitterGain z) := by
-  let v := volatilityAt z
-  let a := (Real.cosh 1 - 1) * v^2
-  have hv : 0 ≤ v := (sigmoid_pos _).le
-  have ha : 0 ≤ a := mul_nonneg (sub_nonneg.mpr (Real.one_le_cosh _)) (sq_nonneg _)
-  have hm := Streaming.continuous_tanh.measurable
-  have hi := QueueModulation.reflect_le (f := fun g => Real.exp (v * Real.tanh g))
-    (g := fun g => 1 + a * Real.tanh g ^ 2) (hm.const_mul v).exp
-    (measurable_const.add (measurable_const.mul (hm.pow_const 2)))
-    (fun _ => (Real.exp_pos _).le) (fun _ => by positivity) (by
-      intro g
-      have hx : |v * Real.tanh g| ≤ 1 := by
-        rw [abs_mul, abs_of_nonneg hv]
-        exact (mul_le_of_le_one_right hv (Streaming.abs_tanh_le_one _)).trans (sigmoid_lt_one _).le
-      have hc := cosh_quad _ hx
-      rw [Real.cosh_eq (v * Real.tanh g)] at hc
-      rw [Real.tanh_neg, mul_neg]
-      unfold a
-      linarith only [hc])
-  refine (hi.trans (affine_mean zero_le_one ha (fun _ => sq_nonneg _)
-    fpTanhSqBound_pos.le lintegral_tanh_sq_gaussian_le)).trans_eq ?_
-  unfold jitterGain jitterExcess a v
-  congr 1
-  ring
+  refine (tanh_mean (volatilityAt z)).trans (ENNReal.ofReal_le_ofReal ?_)
+  rw [tanhMeanGain_real, jitterGain, jitterExcess, mul_right_comm _ fpTanhSqBound]
+  have hv : |volatilityAt z| ≤ 1 := by
+    rw [volatilityAt, abs_of_nonneg (sigmoid_pos _).le]
+    exact (sigmoid_lt_one _).le
+  have hc := cosh_quad 1 _ hv
+  rw [one_mul] at hc
+  exact add_le_add le_rfl (mul_le_mul_of_nonneg_right
+    (by linarith only [hc]) fpTanhSqBound_pos.le)
 
 theorem jitterMeanGain_real :
     (jitterMeanGain : ℝ) = 1 + jitterExcess * min 1

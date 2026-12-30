@@ -594,6 +594,14 @@ averages over the failure odds while keeping the dependence between
 slot lengths, failure probabilities and the round trip. The smaller
 bound enters `transit`. The reported reduction holds the cutoff fixed.
 
+The `retry drivers` line shows how the second bound accounts for link
+and channel congestion. `mean factor` bounds their average multiplier
+at the capture callback before pauses. `peak` assumes both signals
+are at their worst. `backoff factor` accounts for the chance and length
+of each successive retry. These factors are dimensionless. The
+[derivation](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
+also accounts separately for queue stalls and storms.
+
 `prefix less debit` estimates the lower bound on frames available to
 the application by their deadlines, per second averaged over speakers.
 A zero means the calculation guarantees no positive rate. A positive

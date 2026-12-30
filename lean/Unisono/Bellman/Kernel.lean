@@ -1514,10 +1514,18 @@ def retrySeriesBy (cap : K) (weight : Nat → K → K) : Nat → K × K
 
 def retryMean (cap : K) := retrySeriesBy cap (fun _ v => v)
 
-/-- For retry n ≥ 1, sigmoid(x)^n ≤ exp(x/2) / (2√n).
-The second component multiplies exp(x/2) in the bound on mean backoff. -/
+/-- Maximum of sigmoid(x)^n exp(−x/2) for the nth failure, n ≥ 1.
+In terms of the failure probability t, its square is t^(2n−1) (1−t).
+The maximum occurs at t = (2n−1)/(2n). -/
+def retryWeight (n : Nat) : K :=
+  let m := 2*n - 1
+  let d := AlgScalar.ofNat (m+1)
+  let t := sDiv (AlgScalar.ofNat m) d
+  AlgScalar.sqrt (sDiv (Nat.repeat (sMul t) m s1) d)
+
+/-- The second component multiplies exp(x/2) in the mean backoff. -/
 def retryFactor (cap : K) :=
-  retrySeriesBy cap (fun n v => sDiv v (sMul (sAdd s1 s1) (AlgScalar.sqrt (AlgScalar.ofNat n))))
+  retrySeriesBy cap (fun n v => sMul v (retryWeight n))
 
 /-- Under a tilt by exp(α X), the private score difference in units of
 its standard deviation shifts by α times the private loading over √2.
@@ -1546,22 +1554,28 @@ def retryExposure : Unisono.Spec.Exposure K :=
   let law := prior.retrySlot
   {law with slope := sAdd law.slope (sDiv prior.failure.slope (sAdd s1 s1))}
 
-def retryIntercept : K :=
-  sAdd (sAdd prior.failure.intercept (AlgScalar.abs prior.linkFailureMod))
-    (AlgScalar.abs prior.channelFailureMod)
+/-- Reflect the Gaussian path at the packet time. For |t| ≤ 1,
+cosh(a t) ≤ 1 + (cosh a − 1) t². -/
+def tanhMeanGain (a : K) : K :=
+  sAdd s1 (sMul (sSub (reflectedModulation a) s1) pauseSignSq)
+
+def retryDrivers : K :=
+  let two := sAdd s1 s1
+  sMul (tanhMeanGain (sDiv prior.linkFailureMod two))
+    (tanhMeanGain (sDiv prior.channelFailureMod two))
 
 def retryWorst (pi b : K) (pairs : Nat) : K :=
   sMul (retryMean prior.failureCap prior.retryLimit).2
     (linkAmplitude pi b pairs prior.retrySlot)
 
-/-- Average the independent failure innovation at the actual handover.
-The two bounded time-varying modulations use their full amplitudes. -/
+/-- Integrate the active failure innovation and both Gaussian paths at
+the quiet packet time, keeping the slot and odds under the same gate. -/
 def retryAdjusted (pi b : K) (pairs : Nat) : K :=
   let two := sAdd s1 s1
   let sigma := sDiv prior.failure.sd two
-  let gain := sMul (sExp (sDiv retryIntercept two)) (sExp (sDiv (squared sigma) two))
+  let slot := sMul (linkAmplitude pi b pairs retryExposure) (sExp (sDiv (squared sigma) two))
   sMul (retryFactor prior.failureCap prior.retryLimit).2
-    (sMul (linkAmplitude pi b pairs retryExposure) gain)
+    (sMul (sExp (sDiv prior.failure.intercept two)) (sMul retryDrivers slot))
 
 /-- The route mark also affects admission. Drop that gate for this
 small component before integrating the route and endpoint scores. -/

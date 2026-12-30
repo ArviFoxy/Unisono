@@ -186,6 +186,23 @@ theorem jitter [pop : WorldPrior ℝ] {z : U → ℝ} (hz : Measurable z)
     (((mv.comp measurable_snd).mul (Streaming.continuous_tanh.measurable.comp measurable_fst)).exp)
     jitterGain_meas (fun _ _ => (Real.exp_pos _).le) jitterGain_nonneg jitter_path_mean b
 
+/-- Average a fixed logit coupling while keeping the gate and the
+other factors, including any previously sampled paths, unchanged. -/
+theorem tanh (v : ℝ) (off : ∀ (θ θ' : HyperSpace H R) ω, (∀ l ≠ c, θ l = θ' l) →
+      ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧ t (θ,ω) = t (θ',ω)) :
+    Bound S (fun p => f p * Real.exp (v * Real.tanh
+      (stationaryPath 1 1 (ev (p.1 c)) (t p)))) (tanhMeanGain v * m) := by
+  refine a.modulate ev hm hv hl ht (z := fun _ => 0) measurable_const ?_
+    (w := fun g _ => Real.exp (v * Real.tanh g)) (gain := fun _ => tanhMeanGain v)
+    ((Streaming.continuous_tanh.measurable.comp measurable_fst).const_mul v).exp measurable_const
+    (fun _ _ => (Real.exp_pos _).le) (fun _ => tanhMeanGain_nonneg _) (fun _ => tanh_mean v) ?_
+  · intro θ θ' ω he
+    obtain ⟨hs,hf,hu⟩ := off θ θ' ω he
+    exact ⟨hs, hf, rfl, hu⟩
+  have h := a.scale (tanhMeanGain_nonneg v)
+  simp only [mul_comm (tanhMeanGain v)] at h ⊢
+  exact h
+
 theorem wander (off : ∀ (θ θ' : HyperSpace H R) ω, (∀ l ≠ c, θ l = θ' l) →
       ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧ t (θ,ω) = t (θ',ω)) :
     Bound S (fun p => f p * unitMod (stationaryPath 1 1 (ev (p.1 c)) (t p))) (1/2*m) := by
@@ -447,7 +464,7 @@ theorem interfaces (hij : i ≠ j) (B : ℝ) :
 /-- These innovations and paths cannot influence the capture time,
 the propagation gate or the switching clocks. -/
 def scaleKey : HyperCoord H R → Prop
-  | .hostModGP .. | .linkModGP .. | .pairModGP ..
+  | .hostModGP .. | .linkModGP .. | .pairModGP .. | .chModGP
   | .linkRegimeParam .. | .linkBeaconPerG .. | .linkBeaconAmpParam .. | .hostRegimeParam .. => True
   | _ => False
 
