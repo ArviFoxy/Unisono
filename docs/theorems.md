@@ -4710,24 +4710,31 @@ by m for every send, including those affected by shared congestion.
 The model uses the same uniform for backoff and exhaustion.
 
 [`ProbeGrid.streak_bound`](../lean/Unisono/Bellman/ProbeNoise.lean)
-uses the packet indices selected by the actual timer events. Redrawing
-the unused coordinates of one link leaves the current decision and
-earlier attempts unchanged. The reply can depend on the ping, and
-other traffic can consume packet indices in between. The argument sums
-over the possible reply times. It never multiplies the probabilities
-of two network outages.
+charges one ping and at most one reply per attempt. The
+[timer proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncLive.lean)
+identifies the first peer timer after the ping arrives. Arrivals take
+precedence over timers at equal times. A newer ping can replace the
+timestamp in the reply. Other traffic can use packet indices between
+the ping and the reply.
 
-Let κ be the clock log-rate bound, T the timer period, L the length
-of one attempt in sender-clock time and S the cell length. The first
-grid point at or after the cell start loses less than L. Each attempt
-includes one ping interval and covers the possible peer timers with
-intervals of length T exp(−2κ). Each such interval contains at most
-one firing. Let J = `starts` count possible grid starts relative to the
-frame's capture. At each deadline Lean uses the following bounds.
+For each selected send, changing the private draws of that packet
+and later packets on the link preserves the selection and all earlier
+attempts. Let a bound the probability of an extreme draw on one packet.
+Within any history of earlier attempts with positive probability, let x
+be the probability that the selected ping has an extreme draw. Then
+x ≤ a. Only the remaining fraction 1 − x can incur a reply charge.
+The total is at most x + (1 − x)a ≤ a + (1 − a)a. The Lean proof
+uses measures directly, so it covers histories of zero probability too.
+Shared congestion and delivery failures can remain correlated.
 
-    attempts = floor(S / L) − 1
-    slots = 1 + floor(L exp(2κ) / T) + 1
-    trialRisk = min(1, slots × (m + 3p))
+Let κ be the clock log-rate bound, L the length of one attempt in
+sender-clock time and S the cell length. The first grid point at or
+after the cell start loses less than L. Let J = `starts` count possible
+grid starts relative to the frame's capture. At each deadline Lean uses
+
+    attempts = max(0, floor(S / L) − 1)
+    a = min(1, m + 3p)
+    trialRisk = a + (1 − a)a
     noiseRisk = min(1, J × trialRisk^attempts)
     noiseRate = min(1, exp(2κ) × noiseRisk)
 
@@ -4736,8 +4743,10 @@ covers both frame duration and frame count in the long-run average.
 The evaluator also tests the first grid deadline covering the wire
 cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
 that deadline is 15.714286 ms. The propagation band is empty and the
-private allowance including retry exhaustion is 7.442398 slots/s.
-At 182.857143 ms the same calculation charges the whole output rate.
+private allowance including retry exhaustion is 0.000116 slots/s.
+At 182.857143 ms the allowance rises to 2,337.345011 slots/s as
+only five attempts fit. The evaluator chooses the analysis threshold
+for each deadline using the eight private draws in an exchange.
 These are Float evaluations of allowances. Actual missed samples and
 the rate of the remaining outages require separate accounting.
 
@@ -4750,8 +4759,8 @@ gives
 
 The filtered event requires the original outage and excludes runs of
 extreme draws. For remote speakers, `filteredFailure_witness` exhibits
-an actual ping with bounded draws. If it arrives in time, a reply with
-bounded draws also fails to meet the combined budget. The probability
+an actual ping with bounded draws. If it arrives in time, the first
+reply has bounded draws and fails to meet the combined budget. The probability
 of that event remains open. A larger q moves cost into this unresolved
 term. Comparing the explicit charges alone cannot establish savings.
 

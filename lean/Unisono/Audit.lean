@@ -1501,6 +1501,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.jointExcess_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.moment_le_capped,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.moment_le_deadlines,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.noisy_ping,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.noisy_reply,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.streak_bound,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.extremeRun_bound,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.extremeCharge_rate,

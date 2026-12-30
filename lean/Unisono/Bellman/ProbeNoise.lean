@@ -10,9 +10,10 @@ import Unisono.Solutions.Adaptive.UnifiedMeasurable
 # Fresh packet draws in the synchronization window
 
 The timer, message and send index are determined before that packet's
-private draws can affect the run. A reply can depend on the ping. Bound
-each possible reply time separately, and multiply only across disjoint
-intervals on the sender clock. No shared field is resampled.
+private draws can affect the run. A reply can depend on the ping. Charge
+only the first response after its receipt, even if a later ping
+has overwritten the timestamp. Multiply only across disjoint intervals
+on the sender clock. No shared field is resampled.
 -/
 
 @[expose] public noncomputable section
@@ -27,8 +28,6 @@ open Unisono.Solutions.Adaptive.Unified
 open Unisono.Solutions.Adaptive (sendsAt handle_views_eq coded_step isTimerEvent)
 
 set_option linter.concreteInstances false
-local notation "E" => Real.exp maxClockLogRate
-local notation "D" => Real.exp (-maxClockLogRate)
 variable {H : Type} {R : ℕ}
 local notation "U" => UnifiedSpace H R
 local notation "μ" => (unifiedMeasure : Measure U)
@@ -36,10 +35,13 @@ local notation "μ" => (unifiedMeasure : Measure U)
 private theorem macCut_nonneg (z : MarkBudget ℝ) : 0 ≤ macCut z :=
   (Real.exp_pos (-z.limit)).le.trans (le_max_left _ (min 1 z.macFloor))
 
-theorem trial_nonneg (J : ℕ) (z : MarkBudget ℝ) : 0 ≤ trialRisk J z := by
-  change 0 ≤ min (1 : ℝ) ((J : ℝ) * (macCut z + 3 * Real.exp (-z.limit)))
-  exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _)
-    (add_nonneg (macCut_nonneg z) (by positivity)))
+private theorem tail_nonneg (z : MarkBudget ℝ) : 0 ≤ markTail z :=
+  add_nonneg (macCut_nonneg z) (show 0 ≤ 3 * Real.exp (-z.limit) by positivity)
+
+theorem trial_nonneg (z : MarkBudget ℝ) : 0 ≤ trialRisk z := by
+  let a := min 1 (markTail z)
+  have hl : 0 ≤ a := le_min zero_le_one (tail_nonneg z)
+  exact add_nonneg hl (mul_nonneg (sub_nonneg.mpr (min_le_left ..)) hl)
 
 section Marks
 variable {i j : H} {q : ℕ}
@@ -127,14 +129,16 @@ local notation "rs" => Clock.read (World.clock (W) dep.sender)
 section Sends
 variable (i j : H) (test : AlgMsg H R ℝ → Bool) (k q n : ℕ)
 
-private def chosen : Prop :=
+/-- Timer event k sends the first matching message to j at link index q. -/
+def chosen : Prop :=
   let st := (S).states (W) la k
   (∃ idx, earliest (st.toState.key (W)) st.toState.due = some (.timer idx) ∧
     st.timers[idx]?.map Timer.host = some i) ∧
   (∃ d, firstSendOffset j test (sendsAt S W la k i) = some d ∧ st.sentCount i j + d = q) ∧
   q < ((S).states (W) la (k+1)).sentCount i j
 
-private def shift : ℝ :=
+/-- Sender-clock time relative to the capture of source frame n. -/
+def shift : ℝ :=
   rs ((S).eventTime (W) la k) - rs ((W).source.capture n)
 
 private theorem timer_at {idx : ℕ} {tm : Timer H}
@@ -280,7 +284,8 @@ private theorem measurable_shift [Fintype H] :
 private theorem transfer {i' j' : H} {Q : ℕ} {p' : U} (ha : agrees i' j' Q p p')
     (hc : ((S).states (W) la k).sentCount i' j' ≤ Q) :
     shift dep la c kn p k n = shift dep la c kn p' k n ∧
-    (chosen dep la c kn p i j test k q → chosen dep la c kn p' i j test k q) := by
+    (S).eventTime (W) la k = (S).eventTime (unifiedWorld dep p') la k ∧
+    (chosen dep la c kn p i j test k q ↔ chosen dep la c kn p' i j test k q) := by
   rcases p with ⟨θ,ω⟩
   rcases p' with ⟨θ',ω'⟩
   obtain ⟨he,ha⟩ := ha
@@ -300,10 +305,10 @@ private theorem transfer {i' j' : H} {Q : ℕ} {p' : U} (ha : agrees i' j' Q p p
   constructor
   · unfold shift
     rw [he,hv,hd]
-  · unfold chosen
+  · refine ⟨he,?_⟩
+    unfold chosen
     dsimp only
     rw [sent_step,sent_step S w' la i j k,h,hs,hk']
-    exact id
 
 private theorem chosen_view (h : chosen dep la c kn p i j test k q) :
     ((S).states (W) la (k+1)).views i = ((S).states (W) la k).views i ++
@@ -328,42 +333,18 @@ private theorem timer_sep {k l q v : ℕ} (h : k < l)
 end Sends
 
 section Intervals
-variable (i j : H) (test : AlgMsg H R ℝ → Bool) (n : ℕ) (x y : ℝ) (z : MarkBudget ℝ)
+variable (i j : H) (test : AlgMsg H R ℝ → Bool) (n : ℕ) (x y : ℝ)
 
-private def selected (v : ℕ × ℕ) : Prop :=
+/-- An event step and a packet index in the half-open interval (x, y]. -/
+def selected (v : ℕ × ℕ) : Prop :=
   x < shift dep la c kn p v.1 n ∧ shift dep la c kn p v.1 n ≤ y ∧
     chosen dep la c kn p i j test v.1 v.2
-
-/-- First message of the requested type sent to the destination at a
-timer in the half-open interval relative to the capture of frame n. -/
-def hit : Prop :=
-  ∃ k t q, x < rs t - rs ((W).source.capture n) ∧ rs t - rs ((W).source.capture n) ≤ y ∧
-    sent dep la c kn p i j test k t q ∧ extreme i j q z p
-
-private theorem hit_iff :
-    hit dep la c kn p i j test n x y z ↔
-      ∃ v, selected dep la c kn p i j test n x y v ∧ extreme i j v.2 z p := by
-  constructor
-  · rintro ⟨k,t,q,hx,hy,hs,he⟩
-    have ht : (S).eventTime (W) la k = t := by
-      obtain ⟨idx,tm,d,h₁,h₂,h₃,h₄,_⟩ := hs
-      exact (timer_at dep la c kn p i k h₁ h₂ h₃).1.trans h₄
-    subst t
-    exact ⟨(k,q),⟨hx,hy,(chosen_iff dep la c kn p i j test k q).mpr hs⟩,he⟩
-  · rintro ⟨⟨k,q⟩,⟨hx,hy,hs⟩,he⟩
-    exact ⟨k,_,q,hx,hy,(chosen_iff dep la c kn p i j test k q).mp hs,he⟩
 
 private theorem measurable_selected [Fintype H] (ht : Measurable test) (v : ℕ × ℕ) :
     MeasurableSet {ω | selected dep la c kn ω i j test n x y v} := by
   have hm := measurable_shift dep la c kn v.1 n
   exact (measurableSet_lt measurable_const hm).inter ((measurableSet_le hm measurable_const).inter
     (measurable_chosen dep la c kn i j test v.1 v.2 ht))
-
-private theorem measurable_hit [Fintype H] (ht : Measurable test) :
-    MeasurableSet {ω | hit dep la c kn ω i j test n x y z} := by
-  simp only [hit_iff,Set.ofPred_exists]
-  exact .iUnion fun v => (measurable_selected dep la c kn i j test n x y ht v).inter
-    (measurable_extreme i j v.2 z)
 
 private theorem counts {v : ℕ × ℕ} (hv : selected dep la c kn p i j test n x y v) :
     ((S).states (W) la v.1).sentCount i j ≤ v.2 ∧
@@ -375,45 +356,62 @@ private theorem selected_transfer {v : ℕ × ℕ} {a b : H} {Q : ℕ} {p' : U}
     (ha : agrees a b Q p p') (hc : ((S).states (W) la v.1).sentCount a b ≤ Q)
     (hv : selected dep la c kn p i j test n x y v) :
     selected dep la c kn p' i j test n x y v := by
-  obtain ⟨he,hs⟩ := transfer dep la c kn p i j test v.1 v.2 n ha hc
-  exact ⟨he ▸ hv.1,he ▸ hv.2.1,hs hv.2.2⟩
+  obtain ⟨he,_,hs⟩ := transfer dep la c kn p i j test v.1 v.2 n ha hc
+  exact ⟨he ▸ hv.1,he ▸ hv.2.1,hs.mp hv.2.2⟩
 
-include hk in
-private theorem no_second (hw : (i = dep.sender ∧ y - x ≤ (tp).tick) ∨ y - x ≤ peerTick tp)
-    {v u : ℕ × ℕ} (hv : selected dep la c kn p i j test n x y v)
-    (hu : selected dep la c kn p i j test n x y u) (h : v.1 < u.1) : False := by
-  have hs := timer_sep dep la c kn hk p i j test h hv.2.2 hu.2.2
-  have hd : rs ((S).eventTime (W) la u.1) - rs ((S).eventTime (W) la v.1) < y - x := by
-    have hx := hv.1
-    have hy := hu.2.1
-    unfold shift at hx hy
-    linarith only [hx,hy]
-  rcases hw with ⟨rfl,h⟩ | hw
-  · linarith only [hd,h,hs]
-  have ht := (S).eventTime_mono (W) la h.le
-  have hlo := (unifiedWorld_clock_sub_bounds dep p dep.sender ht).1.trans_lt hd
-  have hup := (unifiedWorld_clock_sub_bounds dep p i ht).2
-  rw [peerTick,ProbeBand.stretch,maxClockLogRateK_eq] at hw
-  change y - x ≤ (tp).tick / Real.exp (maxClockLogRate + maxClockLogRate) at hw
-  rw [Real.exp_add,le_div_iff₀ (by positivity)] at hw
-  have hh := mul_lt_mul_of_pos_right hlo (show 0 < E * E by positivity)
-  rw [mul_assoc,mul_comm (_ - _) _,← mul_assoc,← mul_assoc,← Real.exp_add,
-    neg_add_cancel,Real.exp_zero,one_mul] at hh
-  linarith only [hw,hh,hup,hs]
+private theorem same_slot {v u : ℕ × ℕ}
+    (hv : selected dep la c kn p i j test n x y v)
+    (hu : selected dep la c kn p i j test n x y u) (h : v.1 = u.1) : v = u := by
+  obtain ⟨d,hd,he⟩ := hv.2.2.2.1
+  obtain ⟨e,he',hf⟩ := hu.2.2.2.1
+  rw [h,he'] at hd
+  rw [h,← Option.some.inj hd,hf] at he
+  exact Prod.ext h he.symm
 
-include hk in
-private theorem unique_selected (hw : (i = dep.sender ∧ y - x ≤ (tp).tick) ∨ y - x ≤ peerTick tp)
-    {v u : ℕ × ℕ} (hv : selected dep la c kn p i j test n x y v)
-    (hu : selected dep la c kn p i j test n x y u) : v = u := by
-  rcases lt_trichotomy v.1 u.1 with h|h|h
-  · exact (no_second dep la c kn hk p i j test n x y hw hv hu h).elim
-  · obtain ⟨d,hd,he⟩ := hv.2.2.2.1
-    obtain ⟨e,he',hf⟩ := hu.2.2.2.1
-    rw [h,he'] at hd
-    rw [h,← Option.some.inj hd,hf] at he
-    exact Prod.ext h he.symm
-  · exact (no_second dep la c kn hk p i j test n x y hw hu hv h).elim
+private theorem selected_of_sent {k q : ℕ} {t : Time}
+    (hx : x < rs t - rs ((W).source.capture n))
+    (hy : rs t - rs ((W).source.capture n) ≤ y)
+    (hs : sent dep la c kn p i j test k t q) :
+    selected dep la c kn p i j test n x y (k,q) ∧ (S).eventTime (W) la k = t := by
+  have ht : (S).eventTime (W) la k = t := by
+    obtain ⟨idx,tm,d,h₁,h₂,h₃,h₄,_⟩ := hs
+    exact (timer_at dep la c kn p i k h₁ h₂ h₃).1.trans h₄
+  subst t
+  exact ⟨⟨hx,hy,(chosen_iff dep la c kn p i j test k q).mpr hs⟩,rfl⟩
+
 end Intervals
+
+section Causality
+variable (i j : H) (test : AlgMsg H R ℝ → Bool) (n : ℕ) (x y : ℝ)
+
+private theorem sent_mono (a b : H) :
+    Monotone fun k => ((S).states (W) la k).sentCount a b := by
+  refine monotone_nat_of_le_succ fun l => ?_
+  rw [sent_step]
+  exact Nat.le_add_right ..
+
+/-- The index is chosen before any draw for that packet. -/
+private def predictable (pick : U → ℕ × ℕ → Prop) : Prop :=
+  ∀ (ω ω' : U) (a b : H) (Q : ℕ) (v : ℕ × ℕ), agrees a b Q ω ω' →
+    ((S).states (unifiedWorld dep ω) la v.1).sentCount a b ≤ Q → pick ω v → pick ω' v
+
+private theorem before_cut {v : ℕ × ℕ} {a b : H} {Q k : ℕ}
+    (hv : selected dep la c kn p i j test n x y v) (hl : v.1 < k)
+    (hc : ((S).states (W) la k).sentCount a b ≤ Q) :
+    ¬ (i = a ∧ j = b ∧ Q ≤ v.2) := by
+  rintro ⟨rfl,rfl,h⟩
+  have hu := (counts dep la c kn p i j test n x y hv).2
+  exact (not_lt.mpr h) (hu.trans_le ((sent_mono dep la c kn p i j hl).trans hc))
+
+omit [DecidableEq H] pop support in
+private theorem extreme_iff {a b : H} {Q q : ℕ} {p' : U} (z : MarkBudget ℝ)
+    (ha : agrees a b Q p p') (hn : ¬ (i = a ∧ j = b ∧ Q ≤ q)) :
+    extreme i j q z p ↔ extreme i j q z p' := by
+  unfold extreme
+  rw [ha.2 (.pktMacU i j q) hn,ha.2 (.pktDropU i j q) hn,
+    ha.2 (.pktJitExp i j q) hn,ha.2 (.pktMacExp i j q) hn]
+
+end Causality
 
 section History
 variable (n : ℕ) (t : ℝ) (B : Set (UnifiedSpace H R))
@@ -425,60 +423,69 @@ private def past : Prop :=
     ((S).states (unifiedWorld dep ω) la k).sentCount a b ≤ Q →
     t < shift dep la c kn ω k n → ω ∈ B → ω' ∈ B
 
-private theorem past_hit (i j : H) (test : AlgMsg H R ℝ → Bool) (x y : ℝ) (z : MarkBudget ℝ) (hy : y ≤ t) :
-    past dep la c kn n t {ω | hit dep la c kn ω i j test n x y z} := by
+variable (i j : H) (test : AlgMsg H R ℝ → Bool) (x y : ℝ) (z : MarkBudget ℝ)
+  (pick : UnifiedSpace H R → ℕ × ℕ → Prop)
+  (hs : ∀ ω v, pick ω v → selected dep la c kn ω i j test n x y v)
+
+/-- A selected packet has a private draw outside the budget. -/
+def marked (i j : H) (pick : U → ℕ × ℕ → Prop) (z : MarkBudget ℝ) (ω : U) : Prop :=
+  ∃ v, pick ω v ∧ extreme i j v.2 z ω
+
+omit [DecidableEq H] pop support in
+private theorem measurable_marked (hm : ∀ v, MeasurableSet {ω | pick ω v}) :
+    MeasurableSet {ω : U | marked i j pick z ω} := by
+  simp only [marked,Set.ofPred_exists]
+  exact .iUnion fun v => (hm v).inter (measurable_extreme _ _ _ _)
+
+include hs in
+private theorem past_marked (hpick : predictable dep la c kn pick)
+    (hy : y ≤ t) :
+    past dep la c kn n t {ω | marked i j pick z ω} := by
   intro ω ω' a b Q k ha hc ht hh
-  obtain ⟨v,hv,he⟩ := (hit_iff dep la c kn ω i j test n x y z).mp hh
+  obtain ⟨v,hv,he⟩ := hh
+  have hsel := hs ω v hv
   have hm : Monotone fun l => shift dep la c kn ω l n := by
     intro l l' hl
     exact sub_le_sub (((unifiedWorld dep ω).clock dep.sender).strictMono.monotone
       ((S).eventTime_mono _ la hl)) le_rfl
   have hk' : v.1 < k := lt_of_not_ge fun h => (not_lt.mpr
-    (((hm h).trans hv.2.1).trans hy)) ht
-  have hcnt : Monotone fun l =>
-      ((S).states (unifiedWorld dep ω) la l).sentCount a b := by
-    refine monotone_nat_of_le_succ fun l => ?_
-    rw [sent_step]
-    exact Nat.le_add_right ..
-  have hn : ¬ (i = a ∧ j = b ∧ Q ≤ v.2) := by
-    rintro ⟨rfl,rfl,h⟩
-    have hu := (counts dep la c kn ω i j test n x y hv).2
-    exact (not_lt.mpr h) (hu.trans_le ((hcnt hk').trans hc))
-  refine (hit_iff dep la c kn ω' i j test n x y z).mpr ⟨v,
-    selected_transfer dep la c kn ω i j test n x y ha ((hcnt hk'.le).trans hc) hv,?_⟩
-  unfold extreme at he ⊢
-  rw [ha.2 (.pktMacU i j v.2) hn,ha.2 (.pktDropU i j v.2) hn,
-    ha.2 (.pktJitExp i j v.2) hn,ha.2 (.pktMacExp i j v.2) hn] at he
-  exact he
+    (((hm h).trans hsel.2.1).trans hy)) ht
+  have hn := before_cut dep la c kn ω i j test n x y hsel hk' hc
+  exact ⟨v,hpick ω ω' a b Q v ha ((sent_mono dep la c kn ω a b hk'.le).trans hc) hv,
+    (extreme_iff ω i j z ha hn).mp he⟩
 
-include hk in
-private theorem hit_bound [Fintype H] (hb : MeasurableSet B) (hp : past dep la c kn n t B)
-    (i j : H) (test : AlgMsg H R ℝ → Bool) (ht : Measurable test) {x y : ℝ} {z : MarkBudget ℝ}
-    (hx : t ≤ x) (hw : (i = dep.sender ∧ y - x ≤ (tp).tick) ∨ y - x ≤ peerTick tp)
-    (hz : 0 ≤ z.limit) :
-    μ (B ∩ {ω | hit dep la c kn ω i j test n x y z}) ≤ μ B * ENNReal.ofReal (markTail z) := by
-  let F (v : ℕ × ℕ) := B ∩ {ω | selected dep la c kn ω i j test n x y v}
-  have hm (v) : MeasurableSet (F v) :=
-    hb.inter (measurable_selected dep la c kn i j test n x y ht v)
+include hs in
+/-- A predictable choice of at most one packet costs one tail probability,
+weighted by the probability that a packet can be selected. -/
+private theorem marked_bound (hpick : predictable dep la c kn pick)
+    (hb : MeasurableSet B) (hp : past dep la c kn n t B)
+    (hmeas : ∀ v, MeasurableSet {ω | pick ω v})
+    (hu : ∀ ω {v w}, pick ω v → pick ω w → v = w) (hx : t ≤ x) (hz : 0 ≤ z.limit)
+    (A : Set U) (hd : ∀ ω v, ω ∈ B → pick ω v → ω ∈ A) :
+    μ (B ∩ {ω | marked i j pick z ω}) ≤ μ A * ENNReal.ofReal (min 1 (markTail z)) := by
+  let F (v : ℕ × ℕ) := B ∩ {ω | pick ω v}
+  have hm (v) : MeasurableSet (F v) := hb.inter (hmeas v)
   have hdis : Pairwise (Function.onFun Disjoint F) := by
     intro v u h
-    exact Set.disjoint_left.mpr fun ω hv hu =>
-      h (unique_selected dep la c kn hk ω i j test n x y hw hv.2 hu.2)
-  have hsub : (⋃ v, F v) ⊆ B :=
-    Set.iUnion_subset fun _ => Set.inter_subset_left
-  have hi (v) : μ (F v ∩ {ω | extreme i j v.2 z ω}) ≤ μ (F v) * ENNReal.ofReal (markTail z) := by
-    refine intersect_extreme (hm v) ?_ hz
+    exact Set.disjoint_left.mpr fun ω hv hw => h (hu ω hv.2 hw.2)
+  have hsub : (⋃ v, F v) ⊆ A :=
+    Set.iUnion_subset fun v ω h => hd ω v h.1 h.2
+  have hi (v) : μ (F v ∩ {ω | extreme i j v.2 z ω}) ≤
+      μ (F v) * ENNReal.ofReal (min 1 (markTail z)) := by
+    rw [ENNReal.ofReal_min,ENNReal.ofReal_one,mul_min_of_nonneg _ _ zero_le,mul_one]
+    refine le_min (measure_mono Set.inter_subset_left)
+      (intersect_extreme (i := i) (j := j) (q := v.2) (hm v) ?_ hz)
     rintro ω ω' ha ⟨h,hv⟩
-    have hc := (counts dep la c kn ω i j test n x y hv).1
-    exact ⟨hp ω ω' i j v.2 v.1 ha hc (hx.trans_lt hv.1) h,
-      selected_transfer dep la c kn ω i j test n x y ha hc hv⟩
+    have hsel := hs ω v hv
+    have hc := (counts dep la c kn ω i j test n x y hsel).1
+    exact ⟨hp ω ω' i j v.2 v.1 ha hc (hx.trans_lt hsel.1) h,
+      hpick ω ω' i j v.2 v ha hc hv⟩
   calc
     _ ≤ μ (⋃ v, F v ∩ {ω | extreme i j v.2 z ω}) := by
       apply measure_mono
-      rintro ω ⟨h,he⟩
-      obtain ⟨v,hv,he⟩ := (hit_iff dep la c kn ω i j test n x y z).mp he
+      rintro ω ⟨h,v,hv,he⟩
       exact Set.mem_iUnion.mpr ⟨v,⟨h,hv⟩,he⟩
-    _ ≤ ∑' v, μ (F v) * ENNReal.ofReal (markTail z) :=
+    _ ≤ ∑' v, μ (F v) * ENNReal.ofReal (min 1 (markTail z)) :=
       (measure_iUnion_le _).trans (tsum_le_tsum hi)
     _ ≤ _ := by
       rw [ENNReal.tsum_mul_right,← measure_iUnion hdis hm]
@@ -487,12 +494,151 @@ private theorem hit_bound [Fintype H] (hb : MeasurableSet B) (hp : past dep la c
 end History
 
 variable (r : Fin R) (n : ℕ) (x L : ℝ) (z : MarkBudget ℝ)
+local notation "peer" => dep.host r
+local notation "ping" => fun ω =>
+  selected dep la c kn ω dep.sender (peer) isPingMsg n x (x + DerivedParams.tick (tp))
+local notation "pong" => fun ω => selected dep la c kn ω (peer) dep.sender isPongMsg n x (x+L)
 
-/-- A private extreme in a possible ping or a possible reply. Counting
-all replies allows both overwrites and selection after delivery. -/
+include hk in
+private theorem ping_unique {v u : ℕ × ℕ} (hv : (ping) p v) (hu : (ping) p u) : v = u := by
+  have earlier {i j : ℕ × ℕ} (hi : (ping) p i) (hj : (ping) p j) (hl : i.1 < j.1) : False := by
+    have hs := timer_sep dep la c kn hk p dep.sender (peer) isPingMsg hl hi.2.2 hj.2.2
+    have hx := hi.1
+    have hy := hj.2.1
+    unfold shift at hx hy
+    linarith only [hx,hy,hs]
+  exact same_slot dep la c kn p _ _ _ _ _ _ hv hu
+    (le_antisymm (le_of_not_gt (earlier hu hv)) (le_of_not_gt (earlier hv hu)))
+
+/-- The ping has arrived at the peer by the current event. -/
+def arrived (u : ℕ × ℕ) (l : ℕ) : Prop :=
+  let a := (W).network.deliver dep.sender (peer) ((S).eventTime (W) la u.1) u.2
+  a.isSome = true ∧ a.getD 0 ≤ (S).eventTime (W) la l
+
+/-- Pick a response after a non-extreme ping. Exclude every later
+response even if it falls inside the same delay allowance. -/
+def reply (v : ℕ × ℕ) : Prop :=
+  (pong) p v ∧ ∃ u, (ping) p u ∧ ¬ extreme dep.sender (peer) u.2 z p ∧ u.1 < v.1 ∧
+    arrived dep la c kn p r u v.1 ∧
+    ¬ ∃ l q, u.1 < l ∧ l < v.1 ∧ chosen dep la c kn p (peer) dep.sender isPongMsg l q ∧
+      arrived dep la c kn p r u l
+
+local notation "answer" => fun ω => reply dep la c kn ω r n x L z
+
+private theorem measurable_arrived [Fintype H] (u : ℕ × ℕ) (l : ℕ) :
+    MeasurableSet {ω | arrived dep la c kn ω r u l} := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  have hw := unifiedWorld_measurableWorld dep
+  have ht := measurable_codedEventTime_of_world hw
+    (unifiedTightSolution_codedMeasurable dep la c kn) la
+  have ha := (hw.deliver dep.sender (peer)).comp
+    ((measurable_id.prodMk (ht u.1)).prodMk (measurable_const (a := u.2)))
+  exact (measurableSet_eq_fun (measurable_option_isSome ha) (measurable_const (a := true))).inter
+    (measurableSet_le (measurable_option_getD (g := fun _ => 0) measurable_const ha) (ht l))
+
+private theorem measurable_reply [Fintype H] (v : ℕ × ℕ) :
+    MeasurableSet {ω | (answer) ω v} := by
+  have hi := measurable_selected dep la c kn dep.sender (peer) isPingMsg n x
+    (x+(tp).tick) ping_test
+  have ho := measurable_selected dep la c kn (peer) dep.sender isPongMsg n x (x+L) pong_test
+  have compl (P : U → Prop) : {ω | ¬ P ω} = {ω | P ω}ᶜ := rfl
+  simp only [reply,Set.ofPred_and,Set.ofPred_exists,compl]
+  refine (ho v).inter (.iUnion fun u => (hi u).inter
+    ((measurable_extreme _ _ _ _).compl.inter ((MeasurableSet.const _).inter
+      ((measurable_arrived dep la c kn r u v.1).inter (MeasurableSet.compl ?_)))))
+  exact .iUnion fun l => .iUnion fun q => (MeasurableSet.const _).inter
+    ((MeasurableSet.const _).inter ((measurable_chosen dep la c kn (peer) dep.sender
+      isPongMsg l q pong_test).inter (measurable_arrived dep la c kn r u l)))
+
+include hk in
+private theorem reply_unique {v w : ℕ × ℕ} (hv : (answer) p v) (hw : (answer) p w) : v = w := by
+  obtain ⟨hv,u,hu,_,huv,ha,hf⟩ := hv
+  obtain ⟨hw,u',hu',_,huw,hb,hg⟩ := hw
+  obtain rfl := ping_unique dep la c kn hk p r n x hu hu'
+  rcases lt_trichotomy v.1 w.1 with hl|hl|hl
+  · exact (hg ⟨v.1,v.2,huv,hl,hv.2.2,ha⟩).elim
+  · exact same_slot dep la c kn p _ _ _ _ _ _ hv hw hl
+  exact (hf ⟨w.1,w.2,huw,hl,hw.2.2,hb⟩).elim
+
+private theorem delivery_eq {a b : H} {Q : ℕ} {p' : U} {u : ℕ × ℕ}
+    (ha : agrees a b Q p p') (hne : ¬ (dep.sender = a ∧ (peer) = b ∧ Q ≤ u.2))
+    (h : ((S).states (W) la u.1).sentCount a b ≤ Q) :
+    (W).network.deliver dep.sender (peer) ((S).eventTime (W) la u.1) u.2 =
+      (unifiedWorld dep p').network.deliver dep.sender (peer)
+        ((S).eventTime (unifiedWorld dep p') la u.1) u.2 := by
+  have hx : dep.sender ≠ a ∨ (peer) ≠ b ∨ u.2 < Q := by
+    by_cases he : dep.sender = a
+    · by_cases hf : (peer) = b
+      · exact .inr (.inr (lt_of_not_ge fun hq => hne ⟨he,hf,hq⟩))
+      exact .inr (.inl hf)
+    exact .inl he
+  rw [(transfer dep la c kn p dep.sender (peer) isPingMsg u.1 u.2 0 ha h).2.1]
+  rcases p with ⟨θ,ω⟩
+  rcases p' with ⟨θ',ω'⟩
+  obtain ⟨he,ha⟩ := ha
+  change θ = θ' at he
+  subst θ'
+  exact ((unifiedWorld_eq_off_pktGe dep θ a b Q ha).2.2.2.2 dep.sender (peer) _ u.2 hx).1
+
+private theorem reply_predictable : predictable dep la c kn (answer) := by
+  intro ω ω' a b Q v ha hc hv
+  obtain ⟨hs,u,hu,hclean,hl,ha',hfirst⟩ := hv
+  have hc' (i : ℕ) (hi : i ≤ v.1) :
+      ((S).states (unifiedWorld dep ω) la i).sentCount a b ≤ Q :=
+    (sent_mono dep la c kn ω a b hi).trans hc
+  have hn := before_cut dep la c kn ω _ _ _ _ _ _ hu hl hc
+  have he := delivery_eq dep la c kn ω r (u := u) ha hn (hc' _ hl.le)
+  have same (l : ℕ) (hi : l ≤ v.1) :
+      arrived dep la c kn ω r u l ↔ arrived dep la c kn ω' r u l := by
+    unfold arrived
+    rw [he,(transfer dep la c kn ω (peer) dep.sender isPongMsg l 0 n ha (hc' _ hi)).2.1]
+  refine ⟨selected_transfer dep la c kn ω _ _ _ _ _ _ ha hc hs,u,
+    selected_transfer dep la c kn ω _ _ _ _ _ _ ha (hc' _ hl.le) hu,
+    fun h => hclean ((extreme_iff ω _ _ z ha hn).mpr h),hl,(same _ le_rfl).mp ha',?_⟩
+  rintro ⟨l,q,h₁,h₂,h₃,h₄⟩
+  exact hfirst ⟨l,q,h₁,h₂,(transfer dep la c kn ω (peer) dep.sender isPongMsg l q n
+    ha (hc' _ h₂.le)).2.2.mpr h₃,(same _ h₂.le).mpr h₄⟩
+
+/-- Either the ping has an extreme draw or, after a non-extreme
+ping, the first eligible reply does. Other sends are irrelevant. -/
 def noisy : Prop :=
-  hit dep la c kn p dep.sender (dep.host r) isPingMsg n x (x+(tp).tick) z ∨
-  hit dep la c kn p (dep.host r) dep.sender isPongMsg n x (x+L) z
+  marked dep.sender (peer) (ping) z p ∨ marked (peer) dep.sender (answer) z p
+
+theorem noisy_ping {k q : ℕ} {t : Time}
+    (hx : x < rs t - rs ((W).source.capture n))
+    (hy : rs t - rs ((W).source.capture n) ≤ x + (tp).tick)
+    (hs : sent dep la c kn p dep.sender (peer) isPingMsg k t q)
+    (he : extreme dep.sender (peer) q z p) :
+    noisy dep la c kn p r n x L z :=
+  .inl ⟨(k,q),(selected_of_sent dep la c kn p _ _ _ n x _ hx hy hs).1,he⟩
+
+theorem noisy_reply {k q j v : ℕ} {t a b : Time}
+    (hx : x < rs t - rs ((W).source.capture n))
+    (hy : rs t - rs ((W).source.capture n) ≤ x + (tp).tick)
+    (hs : sent dep la c kn p dep.sender (peer) isPingMsg k t q)
+    (ha : (W).network.deliver dep.sender (peer) t q = some a)
+    (hk' : k < j) (hab : a ≤ b)
+    (hf : firstReplyTimer (S) (W) la (peer) k j a)
+    (hx' : x < rs b - rs ((W).source.capture n))
+    (hy' : rs b - rs ((W).source.capture n) ≤ x + L)
+    (hs' : sent dep la c kn p (peer) dep.sender isPongMsg j b v)
+    (he : extreme (peer) dep.sender v z p) :
+    noisy dep la c kn p r n x L z := by
+  by_cases hclean : extreme dep.sender (peer) q z p
+  · exact noisy_ping dep la c kn p r n x L z hx hy hs hclean
+  obtain ⟨hu,ht⟩ := selected_of_sent dep la c kn p _ _ _ n x _ hx hy hs
+  obtain ⟨hv,hb⟩ := selected_of_sent dep la c kn p _ _ _ n x _ hx' hy' hs'
+  refine .inr ⟨(j,v),⟨hv,(k,q),hu,hclean,hk',?_,?_⟩,he⟩
+  · simp only [arrived,ht,hb,ha,Option.isSome_some,Option.getD_some,true_and]
+    exact hab
+  rintro ⟨l,s,hl,hj,hc,ha'⟩
+  obtain ⟨i,he,hmap⟩ := hc.1
+  obtain ⟨tm,hg,hi⟩ := Option.map_eq_some_iff.mp hmap
+  have hlt := hf l hl hj i tm he hg hi
+  simp only [arrived,ht,ha,Option.isSome_some,Option.getD_some,true_and] at ha'
+  exact hlt.not_ge ha'
+
 
 /-- Every disjoint attempt interval encounters a private extreme. -/
 def streak (N : ℕ) : Prop :=
@@ -502,8 +648,12 @@ theorem measurable_streak [Fintype H] (N : ℕ) :
     MeasurableSet {ω | streak dep la c kn ω r n x L z N} := by
   simp only [streak,Set.ofPred_forall]
   exact .iInter fun m => .iInter fun _ =>
-    (measurable_hit dep la c kn dep.sender (dep.host r) isPingMsg n _ _ z ping_test).union
-      (measurable_hit dep la c kn (dep.host r) dep.sender isPongMsg n _ _ z pong_test)
+    (measurable_marked dep.sender (peer) z _
+      (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
+      (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n _ L z))
+
+private theorem ping_predictable : predictable dep la c kn (ping) :=
+  fun ω _ _ _ _ _ ha hc hv => selected_transfer dep la c kn ω _ _ _ _ _ _ ha hc hv
 
 private theorem past_streak (N : ℕ) (hl : (tp).tick ≤ L) (hL : 0 < L) :
     past dep la c kn n (x+N*L) {ω | streak dep la c kn ω r n x L z N} := by
@@ -512,81 +662,60 @@ private theorem past_streak (N : ℕ) (hl : (tp).tick ≤ L) (hL : 0 < L) :
     have hm' : (m : ℝ) + 1 ≤ N := by exact_mod_cast hm
     linarith only [mul_le_mul_of_nonneg_right hm' hL.le]
   rcases hh m hm with hp|hp
-  · exact Or.inl (past_hit dep la c kn n _ dep.sender (dep.host r) isPingMsg _ _ z
+  · exact Or.inl (past_marked dep la c kn n _ dep.sender (peer) isPingMsg _ _ z _
+      (fun _ _ h => h) (ping_predictable dep la c kn r n _)
       ((add_le_add le_rfl hl).trans h) ω ω' a b Q k ha hc ht hp)
-  · exact Or.inr (past_hit dep la c kn n _ (dep.host r) dep.sender isPongMsg _ _ z h
+  · exact Or.inr (past_marked dep la c kn n _ (peer) dep.sender isPongMsg _ _ z _
+      (fun _ _ h => h.1) (reply_predictable dep la c kn r n _ L z) h
       ω ω' a b Q k ha hc ht hp)
-
-omit pop support in
-include hk in
-theorem peerTick_pos : 0 < peerTick tp := by
-  rw [peerTick,ProbeBand.stretch,maxClockLogRateK_eq]
-  exact div_pos (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos) (Real.exp_pos _)
 
 section Probability
 variable [Fintype H] (B : Set (UnifiedSpace H R))
 include hk
 
-private theorem pong_bins (hb : MeasurableSet B) (hp : past dep la c kn n x B)
-    (hz : 0 ≤ z.limit) (J : ℕ) :
-    μ (B ∩ {ω | hit dep la c kn ω (dep.host r) dep.sender isPongMsg n x
-      (x+J*peerTick tp) z}) ≤ J * (μ B * ENNReal.ofReal (markTail z)) := by
-  induction J with
-  | zero =>
-    rw [Nat.cast_zero,zero_mul,add_zero]
-    have h : {ω | hit dep la c kn ω (dep.host r) dep.sender isPongMsg n x x z} = ∅ := by
-      refine Set.eq_empty_of_forall_notMem fun ω h => ?_
-      obtain ⟨_,_,_,h₁,h₂,_⟩ := h
-      exact h₁.not_ge h₂
-    rw [h,Set.inter_empty,measure_empty]
-    exact zero_le
-  | succ J ih =>
-    have h₁ : x ≤ x + J * peerTick tp :=
-      le_add_of_nonneg_right (mul_nonneg (Nat.cast_nonneg _) (peerTick_pos dep la c kn hk).le)
-    have h₂ : x + ((J+1 : ℕ) : ℝ)*peerTick tp - (x+J*peerTick tp) ≤ peerTick tp := by
-      rw [Nat.cast_succ]; linarith
-    have h := hit_bound dep la c kn hk n x B hb hp (dep.host r) dep.sender isPongMsg
-      pong_test h₁ (.inr h₂) hz
-    rw [Nat.cast_succ (R := ℝ≥0∞),add_mul,one_mul]
-    refine le_trans (measure_mono ?_) ((measure_union_le _ _).trans (add_le_add ih h))
-    rintro ω ⟨hw,k,t,q,hx,hy,hs,he⟩
-    rcases le_or_gt (((unifiedWorld dep ω).clock dep.sender).read t -
-        ((unifiedWorld dep ω).clock dep.sender).read ((unifiedWorld dep ω).source.capture n)) (x + J * peerTick tp) with h|h
-    · exact .inl ⟨hw,k,t,q,hx,h,hs,he⟩
-    · exact .inr ⟨hw,k,t,q,h,hy,hs,he⟩
-
 private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
     (hz : 0 ≤ z.limit) :
-    μ (B ∩ {ω | noisy dep la c kn ω r n x L z}) ≤ μ B *
-      ENNReal.ofReal (trialRisk (1 + (⌊L / peerTick tp⌋₊ + 1)) z) := by
-  let J := ⌊L / peerTick tp⌋₊ + 1
-  change _ ≤ μ B * ENNReal.ofReal (min 1 (((1 + J : ℕ) : ℝ) * markTail z))
-  rw [ENNReal.ofReal_min,ENNReal.ofReal_one,ENNReal.ofReal_mul (by positivity),
-    ENNReal.ofReal_natCast,mul_min_of_nonneg _ _ zero_le,mul_one]
-  refine le_min (measure_mono Set.inter_subset_left) ?_
-  have hping := hit_bound dep la c kn hk n x B hb hp dep.sender (dep.host r) isPingMsg ping_test
-    le_rfl (.inl ⟨rfl,le_of_eq (add_sub_cancel_left x (tp).tick)⟩) hz
-  have hpong := pong_bins dep la c kn hk r n x z B hb hp hz J
-  have hu : L ≤ J * peerTick tp := by
-    apply (div_le_iff₀ (peerTick_pos dep la c kn hk)).mp
-    unfold J
-    rw [Nat.cast_add,Nat.cast_one]
-    exact (Nat.lt_floor_add_one _).le
-  refine le_trans (measure_mono ?_) ((measure_union_le _ _).trans
-    ((add_le_add hping hpong).trans (le_of_eq ?_)))
-  · rintro ω ⟨hw,h|h⟩
-    · exact .inl ⟨hw,h⟩
-    obtain ⟨k,t,q,hx,hy,hs⟩ := h
-    exact .inr ⟨hw,k,t,q,hx,hy.trans (add_le_add le_rfl hu),hs⟩
-  · push_cast
-    ring
+    μ (B ∩ {ω | noisy dep la c kn ω r n x L z}) ≤ μ B * ENNReal.ofReal (trialRisk z) := by
+  let A := {ω | marked dep.sender (peer) (ping) z ω}
+  let C := {ω | marked (peer) dep.sender (answer) z ω}
+  let a := min 1 (markTail z)
+  have ha : 0 ≤ a := le_min zero_le_one (tail_nonneg z)
+  have hd : 0 ≤ 1 - a := sub_nonneg.mpr (min_le_left ..)
+  have hm := measurable_selected dep la c kn dep.sender (peer) isPingMsg n x (x+(tp).tick) ping_test
+  have he : μ (B ∩ A) + μ (B \ A) = μ B :=
+    measure_inter_add_sdiff B (measurable_marked _ _ z _ hm)
+  have hi : μ (B ∩ A) ≤ μ B * ENNReal.ofReal a :=
+    marked_bound dep la c kn n x B dep.sender (peer) isPingMsg _ _ z (ping)
+      (fun _ _ h => h) (ping_predictable dep la c kn r n x) hb hp hm
+      (fun ω => ping_unique dep la c kn hk ω r n x) le_rfl hz B (fun _ _ h _ => h)
+  have ho : μ (B ∩ C) ≤ μ (B \ A) * ENNReal.ofReal a := by
+    refine marked_bound dep la c kn n x B (peer) dep.sender isPongMsg x (x+L) z (answer)
+      (fun _ _ h => h.1) (reply_predictable dep la c kn r n x L z) hb hp
+      (measurable_reply dep la c kn r n x L z) (fun ω => reply_unique dep la c kn hk ω r n x L z)
+      le_rfl hz _ ?_
+    rintro ω v hw ⟨_,u,hu,hclean,_⟩
+    refine ⟨hw,?_⟩
+    rintro ⟨w,hw,he⟩
+    obtain rfl := ping_unique dep la c kn hk ω r n x hu hw
+    exact hclean he
+  change μ (B ∩ (A ∪ C)) ≤ μ B * ENNReal.ofReal (a + (1-a)*a)
+  rw [Set.inter_union_distrib_left,ENNReal.ofReal_add ha (mul_nonneg hd ha),ENNReal.ofReal_mul hd]
+  calc
+    _ ≤ μ (B ∩ A) + μ (B \ A) * ENNReal.ofReal a :=
+      (measure_union_le _ _).trans (add_le_add le_rfl ho)
+    _ = μ (B ∩ A) * ENNReal.ofReal (1-a) + μ B * ENNReal.ofReal a := by
+      rw [← he,add_mul,← add_assoc,← mul_add,← ENNReal.ofReal_add hd ha,
+        sub_add_cancel,ENNReal.ofReal_one,mul_one]
+    _ ≤ μ B * ENNReal.ofReal a * ENNReal.ofReal (1-a) + μ B * ENNReal.ofReal a :=
+      add_le_add (mul_le_mul_of_nonneg_right hi zero_le) le_rfl
+    _ = _ := by ring
 
 /-- The private draws alone can support a whole streak with probability
 at most a power, even though every send may depend on previous draws. -/
 theorem streak_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
     μ {ω | streak dep la c kn ω r n x L z N} ≤
-      ENNReal.ofReal ((trialRisk (1 + (⌊L / peerTick tp⌋₊ + 1)) z)^N) := by
-  rw [ENNReal.ofReal_pow (trial_nonneg _ _)]
+      ENNReal.ofReal ((trialRisk z)^N) := by
+  rw [ENNReal.ofReal_pow (trial_nonneg _)]
   induction N with
   | zero => rw [pow_zero]; exact prob_le_one
   | succ N ih =>

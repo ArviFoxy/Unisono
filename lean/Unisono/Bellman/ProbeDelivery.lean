@@ -125,12 +125,14 @@ def sent (src dst : H) (msg : AlgMsg H R ℝ → Bool) (k : ℕ) (t : Time) (q :
 variable (kn) in
 /-- A real ping in the next tick fails to return within the combined
 delivery budget. A missing delivery on either leg counts as a failure.
-The reply may have been overwritten with a fresher timestamp. -/
+Only the first timer after receipt can witness the failure. Its
+reply may carry a fresher timestamp. -/
 def failed (δ x : ℝ) : Prop :=
   ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
     sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
     ∀ a, (W).network.deliver dep.sender (dep.host r) t q = some a →
       ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+        firstReplyTimer (S) (W) la (dep.host r) k j a ∧
         sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
         ∀ z, (W).network.deliver (dep.host r) dep.sender b v = some z → δ < (a-t) + (z-b)
 
@@ -161,8 +163,8 @@ theorem failed_of_no_short [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l 
     (dep.host r) (host_mem_algConfig_hosts dep r) hr k i t he hg hh
   refine ⟨k,t.time,_,hxt,ht',⟨i,t,d,he,hg,hh,rfl,hoff,rfl,hsent⟩,?_⟩
   intro a ha
-  obtain ⟨j,i',b,d',hj,he',hg',hh',hab,hb,htb,hoff',hsent',hreturn⟩ := hforward a ha
-  refine ⟨j,b.time,_,hj,hab,hb,⟨i',b,d',he',hg',hh',rfl,hoff',rfl,hsent'⟩,?_⟩
+  obtain ⟨j,i',b,d',hj,he',hg',hh',hfirst,hab,hb,htb,hoff',hsent',hreturn⟩ := hforward a ha
+  refine ⟨j,b.time,_,hj,hab,hb,hfirst,⟨i',b,d',he',hg',hh',rfl,hoff',rfl,hsent'⟩,?_⟩
   intro z hz
   by_contra! hδ
   have h₁ := (W).network.reach_mem _ _ _ _ _ ha

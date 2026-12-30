@@ -1282,7 +1282,9 @@ only affect the analysis.
 
 The [`probe draws` row](docs/theorems.md#repeated-probe-attempts)
 counts how many exchanges fit at each deadline. It bounds the cost
-of seeing an extreme random draw in every attempt. The fixed and
+of seeing an extreme random draw in every attempt. An attempt counts
+the ping and, if its draws stay within budget, the first eligible
+reply. Other packets sent before the deadline add no charge. The fixed and
 adjusted columns use a common threshold and a threshold per deadline,
 respectively. Raising a threshold reduces this charge while leaving
 more failures in the unresolved term. A single shared delay can still

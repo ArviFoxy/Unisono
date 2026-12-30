@@ -3,6 +3,7 @@ module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 public import Unisono.Solutions.Adaptive.UnifiedTightMutes
+import Unisono.Spec.Topologies
 
 /-!
 # Ping-Pong Liveness, Zero-Drop Gate Admission & Overwrite Cancellation (`UnifiedTightSyncLive`)
@@ -225,13 +226,14 @@ private theorem step_timer_of_timers_drop {Msg : Type} (σ : CodedSolution H R M
                   simpa only [Nat.sub_add_cancel (by omega : 1 ≤ j)] using hmem_e
 
 /-- **In-flight delivery liveness (`exists_step_arrival_of_mem_inFlight`):** every message in
-`inFlight` at step `n` is eventually delivered at some step `k ≥ n`. -/
+`inFlight` at step `n` stays pending until delivery at a step `k ≥ n`. -/
 theorem exists_step_arrival_of_mem_inFlight [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
     (c : Weights) {knobs : TightKnobs ℝ} (hupd : 0 < knobs.syncUpdatePeriod)
     (p : UnifiedSpace H R) (la : ℕ+) (n : ℕ) {m : InFlight H (AlgMsg H R ℝ × CodedSend)}
     (hm : m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la n).inFlight) :
-    ∃ k, n ≤ k ∧ ∃ idx,
-      earliest
+    ∃ k, n ≤ k ∧ (∀ j, n ≤ j → j ≤ k →
+      m ∈ ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la j).inFlight) ∧
+      ∃ idx, earliest
           (((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la k).toState.key
             (unifiedWorld dep p))
           ((unifiedTightSolution dep lookahead c knobs).states (unifiedWorld dep p) la k).toState.due
@@ -265,7 +267,10 @@ theorem exists_step_arrival_of_mem_inFlight [pop : WorldPrior ℝ] [TimingSuppor
   have hsucc : n + (d - 1) + 1 = n + d := by omega
   rw [← hsucc] at hd_spec
   obtain ⟨idx, he, hget⟩ := step_arrival_of_inFlight_drop σ w la (n + (d - 1)) hprev hd_spec
-  exact ⟨n + (d - 1), Nat.le_add_right _ _, idx, he, hget⟩
+  refine ⟨n + (d - 1), Nat.le_add_right _ _, ?_, idx, he, hget⟩
+  intro j hlo hhi
+  have hmem := Classical.not_not.mp (Nat.find_min hex (show j - n < d by omega))
+  rwa [Nat.add_sub_of_le hlo] at hmem
 
 /-- **Timer firing liveness (`exists_step_timer_of_mem_timers`):** every pending timer `tm` at step
 `n` fires at some FIRST step `k ≥ n` (staying in `timers` at all intermediate steps `n ≤ j ≤ k`). -/
@@ -2383,6 +2388,40 @@ def isPongMsg : AlgMsg H R ℝ → Bool
   | .pong _ _ _ => true
   | _ => false
 
+/-- An arrival takes precedence over every timer at equal true time.
+Consequently any timer fired while this packet is pending must
+strictly precede its arrival, also when two event times coincide. -/
+private theorem timer_before_pending (σ : CodedSolution H R (AlgMsg H R ℝ)) (w : World H R)
+    (la : ℕ+) (j i : ℕ) (m : InFlight H (AlgMsg H R ℝ × CodedSend))
+    (hm : m ∈ (σ.states w la j).inFlight)
+    (he : earliest ((σ.states w la j).toState.key w) (σ.states w la j).toState.due =
+      some (.timer i)) : σ.eventTime w la j < m.arrival := by
+  let st := σ.states w la j
+  obtain ⟨a,ha,hm⟩ := List.mem_iff_getElem.mp hm
+  have hp : st.toState.inFlight[a]? = some m := (List.getElem?_eq_getElem ha).trans (congrArg some hm)
+  have hd : Due.arrival a ∈ st.toState.due := List.mem_append_left _
+    (List.mem_append_right _ (List.mem_map.mpr ⟨a,List.mem_range.mpr ha,rfl⟩))
+  have h := (earliest_spec_lex _ _ _ he).2 _ hd
+  rw [CodedSolution.eventTime,he]
+  change (st.toState.key w (.timer i)).1 < _
+  rcases h with ht | ⟨_,hr⟩
+  · suffices (st.toState.key w (.arrival a)).1 = m.arrival from ht.trans_eq this
+    simp only [State.key,hp,Option.map_some,Option.getD_some]
+  change 1 + R + (R + 2) + i ≤
+    1 + R + (st.toState.inFlight[a]?.map fun t => w.hostIndex t.origin).getD 0 at hr
+  rw [hp] at hr
+  have := w.hostIndex_le m.origin
+  simp only [Option.map_some, Option.getD_some] at hr
+  omega
+
+/-- All earlier firings on the responding host were before receipt.
+The ping itself may have been superseded by a more recent one. -/
+def firstReplyTimer (σ : CodedSolution H R (AlgMsg H R ℝ)) (w : World H R) (la : ℕ+)
+    (peer : H) (k j : ℕ) (a : Time) : Prop :=
+  ∀ l, k < l → l < j → ∀ i tm,
+    earliest ((σ.states w la l).toState.key w) (σ.states w la l).toState.due = some (.timer i) →
+    (σ.states w la l).timers[i]? = some tm → tm.host = peer → σ.eventTime w la l < a
+
 /-- **Master deterministic ping-pong round-trip liveness theorem (`ping_pong_roundTrip_validPongAt`):**
 when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step `k_f` (`tm_f.time`):
 1. The exact predictable ping index `q_f = sentCount k_f + d_f` (via `firstSendOffset peer isPingMsg`)
@@ -2428,6 +2467,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
                 = some (.timer idx_b)
             ∧ (σ.states w la k_b).timers[idx_b]? = some tm_b
             ∧ tm_b.host = peer
+            ∧ firstReplyTimer σ w la peer k_f k_b a₂_arr
             ∧ a₂_arr ≤ tm_b.time
             ∧ rh tm_b.time ≤ rh a₂_arr + tp.tick
             ∧ tm_b.time ≤ a₂_arr + Real.exp maxClockLogRate * tp.tick
@@ -2519,7 +2559,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
   have hmp_mem : m_p ∈ (σ.states w la (k_f + 1)).inFlight := by
     rw [hnext_f]; unfold CodedState.handle; dsimp only
     exact hinf_f a₂_arr hdel_f
-  obtain ⟨n_p, hnp_ge, idx_p, he_p, hget_p⟩ :=
+  obtain ⟨n_p, hnp_ge, hstay_p, idx_p, he_p, hget_p⟩ :=
     exists_step_arrival_of_mem_inFlight dep lookahead c hupd p la (k_f + 1) hmp_mem
   have hev_p : σ.eventTime w la n_p = a₂_arr := by
     unfold CodedSolution.eventTime; rw [he_p]; dsimp only [State.key, σ, w]
@@ -2533,7 +2573,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
       rw [hget_p]
     rw [hstep]; unfold CodedState.handle; dsimp only
     rw [sendAll_views_eq]; simp [CodedState.observe]
-  obtain ⟨k_b, idx_b, tm_b, hkb_ge, he_b, hget_b, hhost_b, htb_ge, htb_rd, htb_tm, _⟩ :=
+  obtain ⟨k_b, idx_b, tm_b, hkb_ge, he_b, hget_b, hhost_b, htb_ge, htb_rd, htb_tm, hfirst⟩ :=
     exists_next_host_timer_after_step dep lookahead c hupd p la n_p peer hviews_peer
   rw [hev_p] at htb_ge htb_rd htb_tm
   have hev_b : σ.eventTime w la k_b = tm_b.time := by
@@ -2607,7 +2647,12 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
           (st0_b.held peer ∪ obsT.frames) sends_b).sentCount peer dep.sender := by
     rw [hnext_b]; rfl
   rw [hsc_b_eq, ← hsc_b1_eq] at hlt_b
-  refine ⟨k_b, idx_b, tm_b, d_b, by omega, he_b, hget_b, hhost_b, htb_ge, htb_rd, htb_tm,
+  have hreply : firstReplyTimer σ w la peer k_f k_b a₂_arr := by
+    intro l hl hl' i tm he ht hh
+    rcases le_or_gt l n_p with hi|hi
+    · exact timer_before_pending σ w la l i m_p (hstay_p l hl hi) he
+    exact (hfirst l hi hl' i tm he ht hh).elim
+  refine ⟨k_b, idx_b, tm_b, d_b, by omega, he_b, hget_b, hhost_b, hreply, htb_ge, htb_rd, htb_tm,
     hfo_b, hlt_b, fun t_ev hdel_b hlag_b hwin_b hrtt_b => ?_⟩
   set q_b := st_b.sentCount peer dep.sender + d_b
   set a₄ := w.network.reach peer dep.sender tm_b.time q_b
@@ -2618,7 +2663,7 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
   have hmb_mem : m_b ∈ (σ.states w la (k_b + 1)).inFlight := by
     rw [hnext_b]; unfold CodedState.handle; dsimp only
     exact hinf_b t_ev hdel_b
-  obtain ⟨k_arr, _, idx_arr, he_arr, hget_arr⟩ :=
+  obtain ⟨k_arr, _, _, idx_arr, he_arr, hget_arr⟩ :=
     exists_step_arrival_of_mem_inFlight dep lookahead c hupd p la (k_b + 1) hmb_mem
   have hreach_b := w.network.reach_mem peer dep.sender tm_b.time q_b t_ev hdel_b
   have hback : tm_b.time + PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) peer dep.sender

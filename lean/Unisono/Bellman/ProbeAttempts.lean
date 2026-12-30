@@ -116,7 +116,7 @@ private theorem span_ge {d : ℝ} (hd : 0 ≤ d) : (tp).tick ≤ attemptSpan tp 
 omit [DecidableEq H] pop support in
 private theorem noise_eq (d : ℝ) (z : MarkBudget ℝ) :
     noiseRisk cfg tp r d z = min 1 ((starts cfg tp r d : ℝ) *
-      (trialRisk (packetSlots tp d) z)^(attempts tp d)) := by
+      (trialRisk z)^(attempts tp d)) := by
   unfold noiseRisk
   dsimp only
   rw [repeat_mul]
@@ -128,7 +128,7 @@ theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ 
   let J := starts cfg tp r d
   let F (j : ℕ) := {ω | streak dep la c kn ω r n
     (anchor dep la c kn r + j * attemptSpan tp d) (attemptSpan tp d) z (attempts tp d)}
-  have h (j) : μ (F j) ≤ ENNReal.ofReal ((trialRisk (packetSlots tp d) z)^(attempts tp d)) :=
+  have h (j) : μ (F j) ≤ ENNReal.ofReal ((trialRisk z)^(attempts tp d)) :=
     streak_bound dep la c kn hk r n _ _ _ (span_ge dep la c kn hk hd) hz _
   rw [noise_eq,ENNReal.ofReal_min,ENNReal.ofReal_one,ENNReal.ofReal_mul (Nat.cast_nonneg _),
     ENNReal.ofReal_natCast]
@@ -139,7 +139,7 @@ theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ 
       rintro ω ⟨j,hj,hs⟩
       exact Set.mem_iUnion₂.mpr ⟨j,mem_range.mpr hj,hs⟩
     _ ≤ ∑ j ∈ range J, μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ _j ∈ range J, ENNReal.ofReal ((trialRisk (packetSlots tp d) z)^(attempts tp d)) :=
+    _ ≤ ∑ _j ∈ range J, ENNReal.ofReal ((trialRisk z)^(attempts tp d)) :=
       sum_le_sum fun j _ => h j
     _ = _ := by rw [sum_const,card_range,nsmul_eq_mul]
 
@@ -156,7 +156,7 @@ theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 �
     Charge dep (extremeCharge dep la c kn r d z) (noiseRate cfg tp r d z) := by
   have ht : 0 ≤ noiseRisk cfg tp r d z := by
     rw [noise_eq]
-    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg (trial_nonneg _ _) _))
+    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg (trial_nonneg _) _))
   have hm (n) : Measurable fun ω => extremeCharge dep la c kn r d z ω n :=
     Measurable.ite (meas_run dep la c kn r d z n) measurable_const measurable_const
   have he (n) : (∫⁻ ω, extremeCharge dep la c kn r d z ω n ∂μ) ≤
@@ -184,7 +184,7 @@ section Failure
 variable (kn)
 
 /-- A real ping fails despite bounded draws. If it arrives within
-budget, its reply also has bounded draws and fails to make the
+budget, the first reply has bounded draws and fails to make the
 remaining deadline. There is no assumption on unrelated traffic. -/
 def boundedFailure (δ x : ℝ) (z : MarkBudget ℝ) : Prop :=
   ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
@@ -192,6 +192,7 @@ def boundedFailure (δ x : ℝ) (z : MarkBudget ℝ) : Prop :=
     ¬extreme dep.sender (dep.host r) q z p ∧
     ∀ a, (W).network.deliver dep.sender (dep.host r) t q = some a → a-t ≤ δ →
       ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+        firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
         sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
         ¬extreme (dep.host r) dep.sender v z p ∧
         ∀ u, (W).network.deliver (dep.host r) dep.sender b v = some u → δ < (a-t) + (u-b)
@@ -202,10 +203,11 @@ private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     boundedFailure dep la c kn p r d (rs ((W).source.capture n) + x) z := by
   obtain ⟨k,t,q,ht,hu,hs,hf⟩ := hf
   refine ⟨k,t,q,ht,hu,hs,?_,?_⟩
-  · exact fun he => hq (.inl ⟨k,t,q,by linarith only [ht],by linarith only [hu],hs,he⟩)
+  · exact fun he => hq (noisy_ping dep la c kn p r n x _ z
+      (by linarith only [ht]) (by linarith only [hu]) hs he)
   intro a ha hδ
-  obtain ⟨j,b,v,hj,hab,hb,hs',hr⟩ := hf a ha
-  refine ⟨j,b,v,hj,hab,hb,hs',?_,hr⟩
+  obtain ⟨j,b,v,hj,hab,hb,hfirst,hs',hr⟩ := hf a ha
+  refine ⟨j,b,v,hj,hab,hb,hfirst,hs',?_,hr⟩
   intro he
   have hta := (W).network.reach_mem _ _ _ _ _ ha
   have htb := (hta.1.le.trans hta.2).trans hab
@@ -217,7 +219,8 @@ private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     linarith only [h']
   have hl := (unifiedWorld_clock_sub_bounds dep p dep.sender htb).2.trans
     (duration tp (t := t) (z := b) (δ := d) hab' (by rw [sub_self,add_zero]; exact hδ))
-  refine hq (.inr ⟨j,b,v,?_,?_,hs',he⟩)
+  refine hq (noisy_reply dep la c kn p r n x _ z (by linarith only [ht])
+    (by linarith only [hu]) hs ha hj hab hfirst ?_ ?_ hs' he)
   · linarith only [ht,((W).clock dep.sender).strictMono.monotone htb]
   · change rs b - _ ≤ x + ((tp).tick + (roundTrip tp d + (tp).tick))
     linarith only [hu,hl]
@@ -429,6 +432,7 @@ theorem admissionResidual_retry_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp 
         (serviceObstacle dep p dep.sender (dep.host r) t q z d ∨
           ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
           ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+            firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
             sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
             ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
             serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t))) := by
@@ -437,8 +441,8 @@ theorem admissionResidual_retry_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp 
   refine ⟨hr,hc,x,hl,hu,k,t,q,ht,ht',hs,he,?_⟩
   by_cases timely : ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d
   · obtain ⟨a,ha,hd⟩ := timely
-    obtain ⟨j,b,v,hj,hb,hb',hpong,hv,late⟩ := reply a ha hd
-    refine .inr ⟨a,ha,hd,j,b,v,hj,hb,hb',hpong,hv,obstacle_of_late dep p hv ?_⟩
+    obtain ⟨j,b,v,hj,hb,hb',hfirst,hpong,hv,late⟩ := reply a ha hd
+    refine .inr ⟨a,ha,hd,j,b,v,hj,hb,hb',hfirst,hpong,hv,obstacle_of_late dep p hv ?_⟩
     exact fun u h => sub_lt_iff_lt_add'.mpr (late u h)
   exact .inl (obstacle_of_late dep p he fun a ha => lt_of_not_ge fun h => timely ⟨a,ha,h⟩)
 
@@ -456,14 +460,18 @@ theorem residualRate_retry_le (δ cut z : Fin R → ℝ) :
         change max (Real.exp (-(z j))) (min 1 0) ≤ max (Real.exp (-(z j))) _
         exact max_le (le_max_left ..)
           ((min_le_right ..).trans ((Real.exp_pos _).le.trans (le_max_left ..)))
-      have liftHit (i k : H) (test : AlgMsg H R ℝ → Bool) (x y : ℝ) :
-          hit dep la c kn ω i k test n x y (.ordinary (z j)) →
-          hit dep la c kn ω i k test n x y (.retry (z j)) := by
-        rintro ⟨l,t,q,hl,hu,hs,he⟩
-        exact ⟨l,t,q,hl,hu,hs,he.imp_left (fun hq => hq.trans_le hm)⟩
+      have liftDraw (i k : H) (q : ℕ) :
+          extreme i k q (.ordinary (z j)) ω → extreme i k q (.retry (z j)) ω :=
+        fun he => he.imp_left (fun hq => hq.trans_le hm)
       obtain ⟨l,hl,hs⟩ := h
-      have hr : extremeRun dep la c kn ω j (δ j) (.retry (z j)) n :=
-        ⟨l,hl,fun m h' => (hs m h').imp (liftHit _ _ _ _ _) (liftHit _ _ _ _ _)⟩
+      have hr : extremeRun dep la c kn ω j (δ j) (.retry (z j)) n := by
+        refine ⟨l,hl,?_⟩
+        intro m h'
+        rcases hs m h' with ⟨u,hu,he⟩|⟨v,⟨hv,u,hu,_,hf⟩,he⟩
+        · exact .inl ⟨u,hu,liftDraw _ _ _ he⟩
+        by_cases hq : extreme dep.sender (dep.host j) u.2 (.retry (z j)) ω
+        · exact .inl ⟨u,hu,hq⟩
+        exact .inr ⟨v,⟨hv,u,hu,hq,hf⟩,liftDraw _ _ _ he⟩
       rw [ite_eq_left hr]
       exact zero_le
     rw [ite_eq_right h]

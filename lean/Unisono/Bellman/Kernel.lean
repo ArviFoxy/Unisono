@@ -2149,13 +2149,6 @@ def attemptSpan (p : DerivedParams K) (d : K) : K :=
 def attempts (p : DerivedParams K) (d : K) : Nat :=
   AlgScalar.floorNat (sDiv (step p) (attemptSpan p d)) - 1
 
-/-- Each subinterval of this length has at most one peer timer. -/
-def peerTick (p : DerivedParams K) : K := sDiv p.tick ProbeBand.stretch
-
-/-- One forward ping and a cover of possible reverse pong times. -/
-def packetSlots (p : DerivedParams K) (d : K) : Nat :=
-  1 + (AlgScalar.floorNat (sDiv (attemptSpan p d) (peerTick p)) + 1)
-
 /-- Deterministic lag bound for a remote speaker. -/
 def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
   let two := sAdd s1 s1
@@ -2195,14 +2188,18 @@ draws. With no extra MAC allowance all four tails are equal. -/
 def markTail (z : MarkBudget K) : K :=
   sAdd (macCut z) (sMul (AlgScalar.ofNat 3) (sExp (sNeg z.limit)))
 
-def trialRisk (slots : Nat) (z : MarkBudget K) : K :=
-  sMin s1 (sMul (AlgScalar.ofNat slots) (markTail z))
+/-- A probe can use one ping and its first eligible response.
+Charge a response only on paths where the ping was not extreme.
+Neither delivery times nor exchange failures need be independent. -/
+def trialRisk (z : MarkBudget K) : K :=
+  let a := sMin s1 (markTail z)
+  sAdd a (sMul (sSub s1 a) a)
 
 /-- A union over possible cell starts. Only fresh packet coordinates
 receive a power. An empty sequence of trials gives the bound one. -/
 def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (d : K) (z : MarkBudget K) : K :=
-  let x := trialRisk (packetSlots p d) z
+  let x := trialRisk z
   sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) (Nat.repeat (sMul x) (attempts p d) s1))
 
 /-- A uniform probability per source index pays for both the fastest
