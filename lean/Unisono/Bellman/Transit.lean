@@ -745,6 +745,20 @@ theorem available_buffer_rate (pairs : ℕ) :
     ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb hp).trans ?_
   exact add_le_add le_rfl (add_le_add le_rfl (fixedDebit_le dep τs cuts hcut hc hR pairs))
 
+/-- A lower bound on the rate of simultaneously fresh and cached
+windows. The remaining admission debit is a function of sent headers
+and delivery alone, with no assumption on the receiver's success. -/
+theorem fresh_buffer_rate (pairs : ℕ) :
+    frac * ENNReal.ofReal slow -
+      (RequestBuffer.unconfirmedRate dep la c hk τs +
+        (debit dep τs cuts pairs + ENNReal.ofReal (Callback.erasureLimit dep a))) ≤
+    frameRate (RequestBuffer.freshAvailable dep la c hk τs) := by
+  rw [tsub_le_iff_right,← add_assoc,add_comm (debit dep τs cuts pairs)]
+  refine (RequestBuffer.selected_rate dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb hp).trans ?_
+  exact add_le_add (RequestBuffer.selected_rate_le_fresh dep la c hk τs)
+    (add_le_add le_rfl (fixedDebit_le dep τs cuts hcut hc hR pairs))
+
 omit hp in
 private theorem receiver_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
     receiverPrefixRate dep la c (kn := kn) + frac * gross ≤

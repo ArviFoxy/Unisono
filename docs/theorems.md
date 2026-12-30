@@ -4039,9 +4039,45 @@ The quota charges a whole late block at most once. Its rounding cost
 relative to the delivery comparison is `(1 − q/b) × f/E` slots per
 second. The evaluator uses the same scalar formulas as the proof.
 
-Let N_idle count silent slots among those open opportunities across the
-room. This includes positions rejected for synchronization, timing or
-motion. Write X for the receiver clock charge on the same prefix and
+For the service comparison, select only the first q slots in each
+interval where the original itself met the deadline. Retain only
+open slots with the reference block still cached. The same lower
+bound applies to this smaller set by `RequestBuffer.selected_rate`.
+This removes two possible overcharges. A late original can reach the
+cache through repair, and the interval may contain more than q slots.
+
+[`RequestClock`](../lean/Unisono/Bellman/RequestClock.lean) checks
+freshness at the request event. Suppose the sender admitted the clock
+header on an original d blocks earlier and the packet met its own
+deadline. Write δ for the sender's update period. The age of the
+receiver's current clock record in receiver seconds is at most
+
+    age(d) = E × (lag + E × (((d + 1) × b + 1) / f + δ)).
+
+Indeed, when the receiver accepts that header, it records its own
+receipt time. If the receiver declines it, the stored sender timestamp
+is within δ of the incoming stamp or ahead of it. The stored receipt
+cannot predate generation. Later updates can only advance the receipt
+time, even when packet order changes. The extra frame accounts for
+the last sample of the earlier capture block.
+
+A slot is confirmed if its speaker is local or any such packet has
+`age(d) ≤ syncWin`. Every confirmed open slot passes `syncIsFresh`.
+Let H be the limsup expected rate of selected open slots without
+confirmation. It depends on the sender, the direct network path and
+the device times. A standalone sync or a repair can also refresh
+the estimate, so H can exceed the actual stale rate.
+`Transit.fresh_buffer_rate` bounds the liminf expected rate of open
+slots with a complete window and a fresh clock from below by
+
+    max(0, (q / b) × f / E − D_transit − erasureLimit − H).
+
+The full-prior value of H is open. Passing the freshness check alone
+does not guarantee a valid timing fence or a reachable position.
+
+Let N_idle count selected slots withheld with a fresh clock plus
+unconfirmed selected slots with a stale clock. Write X for the
+receiver clock charge on the same prefix and
 p for `c.missed / R`. `RequestBuffer.joint_eq` cancels the full cost
 of late blocks. Applying the credit for A gives the following charge
 for each sender prefix.

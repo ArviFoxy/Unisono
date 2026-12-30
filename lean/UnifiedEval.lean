@@ -2256,7 +2256,14 @@ def auditRequests (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
 
 abbrev SenderPrices (R : Nat) := Std.HashMap Nat (List (Fin R × Float))
 
-abbrev Originals := Std.HashMap (Nat × Nat) (Original Float × LossInputs Float × Nat × RetryDraw)
+structure OriginalRecord where
+  packet : Original Float
+  inputs : LossInputs Float
+  number : Nat
+  retry : RetryDraw
+  ready : Bool
+
+abbrev Originals := Std.HashMap (Nat × Nat) OriginalRecord
 
 /-- Keep authorized attempts in reverse send order, including losses. -/
 structure WireAttempt where
@@ -2344,7 +2351,7 @@ def auditRank (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   let members := protectedGroup k rows b
   if !protectedLane || !members.all (fun m => packets.contains (dst,m)) then
     return {a with outside := a.outside + (lost && recovered).toNat.toFloat}
-  let risk m := (packets[(dst,m)]?.map (fun x => x.2.1.risk)).getD 0
+  let risk m := (packets[(dst,m)]?.map (fun x => x.inputs.risk)).getD 0
   let mass := ((erasureCurve b rows risk members)[rows]?).getD 0
   unless mass.isFinite && 0 ≤ mass && mass ≤ risk b + 1e-12 do
     throw "Invalid probability of recovery by the reserved rows"
@@ -2353,7 +2360,7 @@ def auditRank (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   let mut heldBack := 0
   if lost then
     for m in members do
-      let some (packet,_,q,_) := packets[(dst,m)]? | throw "Missing protected handover"
+      let some ⟨packet,_,q,_,_⟩ := packets[(dst,m)]? | throw "Missing protected handover"
       let offset := rowOffset k b m
       let (atReceiver,issued) ← if offset == 0 then
           pure ((match packet with | .delivered _ t => some t | _ => none),true)
@@ -2399,10 +2406,10 @@ def auditGroup (dst b k rows : Nat) (protectedLane lost recovered : Bool)
     (totals : Array GroupCounts) : Except String (Array GroupCounts) := do
   let members := erasureGroup k b
   let complete := protectedLane && members.all (fun m => packets.contains (dst,m))
-  let risk m := (packets[(dst,m)]?.map (fun x => x.2.1.risk)).getD 0
+  let risk m := (packets[(dst,m)]?.map (fun x => x.inputs.risk)).getD 0
   let count := if complete && lost then members.countP (fun m =>
     match packets[(dst,m)]? with
-    | some (.lost _,_,_) => true
+    | some ⟨.lost _,_,_,_,_⟩ => true
     | _ => false) else 0
   let received := if complete && lost && !recovered then
       (List.range rows).countP fun j =>
@@ -2543,7 +2550,7 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
     if protectedLane && original.isSome != cap.kept cfg.capBuffer b then
       throw s!"Fresh lane and capture disagree at speaker {r.val}, block {b}"
     let packet := if cfg.host r == cfg.sender then Original.delivered handed handed
-      else (original.map Prod.fst).getD .unsent
+      else (original.map OriginalRecord.packet).getD .unsent
     let level := gridSnap p (assocGet levels r 0)
     let actual := meetsGrid cfg p r (fun j => cap.line.starts[j]!) (fun j => first[(dst,j)]?) b level
     -- A missed sender deadline need not be a missed playback sample.
@@ -2559,7 +2566,7 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
                  openDelay := a.openDelay + cfg.capBlock * part.openDelay}
     -- Include every original sent, even when the handover itself was late.
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
-    if let some (sent,x,q,retry) := original then
+    if let some ⟨sent,x,q,retry,_⟩ := original then
       let union := (if x.outage || x.storm then 1.0 else 0.0) + x.mac + x.drop
       unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union &&
           x.quietMac ≤ x.mac + 1e-12 && x.disruption ≤ x.risk &&
@@ -4195,15 +4202,24 @@ private def dueBoundary (d : Timeline) (lag output : Float) (start : Nat) : Nat 
 
 structure BufferAudit where
   cursor : Nat := 0
+  firstSlot : Nat := 0
+  lastReady : Option Nat := none
   closed : Nat := 0
   available : Nat := 0
   idle : Nat := 0
+  selected : Nat := 0
+  confirmed : Nat := 0
+  stale : Nat := 0
+  freshIdle : Nat := 0
   deriving Inhabited
 
+/-- Process each capture boundary once, including the history preceding
+the scoring window. Later arrivals and repairs do not reset this clock. -/
 private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float)
     (handed : Nat) (cap : Device) (packets : Originals) (lag τ asked output : Float)
-    (fits played : Bool) : Except String BufferAudit := do
+    (fits played : Bool) (r : Fin R) (line : Timeline) (k : Nat) (fresh : Bool) :
+    Except String BufferAudit := do
   if output ≤ asked then return {a with closed := a.closed + 1}
   let i := dueBoundary cap.line lag output a.cursor
   if i == 0 then return a
@@ -4211,21 +4227,36 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
   let b := i-1
   let start := b*cfg.capBlock
   let cached := frameHeld st.held start
+  let deadline (j : Nat) := supplyDeadline cfg.rate cfg.capBlock (cap.line.time ((j+1)*cfg.capBlock-1)) τ
+  let timely (j : Nat) :=
+    let hand := cap.callbacks[j]!.atT
+    let arrival := if h == cfg.sender then some hand
+      else directArrival (packets[(h.val,j)]?.map OriginalRecord.packet)
+    directBy (cap.kept cfg.capBuffer j) hand (deadline j) arrival
+  let mut last := a.lastReady
+  for j in [a.cursor:i] do
+    if timely j && (h == cfg.sender || packets[(h.val,j)]?.any (·.ready)) then last := some j
+  let first := if i == a.cursor then a.firstSlot else line.before (cap.line.starts[i]! + lag)
+  let selected := cached && timely b && RequestBuffer.inQuota cfg.rate cfg.capBlock first k
+  let confirmed := h == cfg.sender || last.any fun j => decide (RequestBuffer.syncAge cfg p r τ (b-j) ≤ p.knobs.syncWin)
   if fits then
-    let hand := cap.callbacks[b]!.atT
-    let ddl := supplyDeadline cfg.rate cfg.capBlock (cap.line.time (i*cfg.capBlock-1)) τ
-    let arrival := if h == cfg.sender then some hand else directArrival (packets[(h.val,b)]?.map Prod.fst)
-    if directBy (cap.kept cfg.capBuffer b) hand ddl arrival then
-      unless ddl < asked && handed ≤ b+2*p.cacheCap && cached do
+    if timely b then
+      unless deadline b < asked && handed ≤ b+2*p.cacheCap && cached do
         throw s!"Missing timely block {b} in the receiver cache at {asked}"
     if cached then
       unless candPlayableK p.lookahead st.held (start+(p.lookahead-1)).toFloat &&
           candPlayableK p.lookahead st.held (i*cfg.capBlock-p.lookahead).toFloat do
         throw s!"Incomplete resampling interval in block {b}"
+  if confirmed && !fresh then throw s!"Stale clock despite a timely ready original at {asked}"
+  if !fresh && played then throw s!"Playback without a fresh clock at {asked}"
   return {a with
-    cursor := i
+    cursor := i, firstSlot := first, lastReady := last
     available := a.available + cached.toNat
-    idle := a.idle + (cached && !played).toNat}
+    idle := a.idle + (cached && !played).toNat
+    selected := a.selected + selected.toNat
+    confirmed := a.confirmed + (selected && confirmed).toNat
+    stale := a.stale + (selected && !fresh).toNat
+    freshIdle := a.freshIdle + (selected && fresh && !played).toNat}
 
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
@@ -4269,13 +4300,14 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         if seen && (!played || !rest.head?.any (fun q => q.2 == x)) then
           throw s!"Receiver lost a guaranteed play at speaker {r.val}, slot {k}, source block {j}"
         let lost := match packets[(h.val,j)]? with
-          | some (.lost _,_) => h != cfg.sender
+          | some ⟨.lost _,_,_,_,_⟩ => h != cfg.sender
           | _ => false
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         let ready := supplyDeadline cfg.rate cfg.capBlock stamp τ
         claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
     if lo ≤ k then
       let buffer ← out.buffer.record cfg p h st handed cap packets lag τ asked (line.time k) fits played
+        r line k (syncIsFresh cfg p.knobs h st now)
       out := {out with buffer}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
@@ -4997,7 +5029,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let .cap b := ev | throw "Systematic packet outside a capture handover"
         unless authorized == some (b / params.fecK,b % params.fecK) do
           throw "Wrong or unauthorized systematic symbol at predicted packet index"
-        packets := packets.insert (dst.val,b) (packet,draw.inputs,q,draw.retry)
+        let .audio _ _ _ _ _ info := msg | throw "Systematic symbol without a clock header"
+        packets := packets.insert (dst.val,b) ⟨packet,draw.inputs,q,draw.retry,info.ready⟩
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
@@ -5059,7 +5092,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let kept := world.cap.kept cfg.capBuffer j
         let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
         let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
-        let packet := packets[(h.val,j)]?.map Prod.fst
+        let packet := packets[(h.val,j)]?.map OriginalRecord.packet
         if h != cfg.sender && freshCapacity cfg params && kept && packet.isNone then
           if handed < limit then
             throw s!"Missing fresh original at speaker {r.val}, block {j}, handover {handed}"
@@ -5105,7 +5138,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             supplyDeadline cfg.rate cfg.capBlock stamp 0 < handed ||
             world.links[cfg.sender][h].any (fun path => path.busyAtSender handed) ||
             world.hosts[h].pause ddl > 0
-          let packet := packets[(h.val,j)]?.map Prod.fst
+          let packet := packets[(h.val,j)]?.map OriginalRecord.packet
           if w.inside handed then
             let stalled := world.links[cfg.sender][h].any (fun path => path.stallAtRelease handed)
             receipts := receipts.record τ ddl handed rtt forward packet first[(h.val,j)]? charged stalled
@@ -6334,11 +6367,32 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let lag := RequestBuffer.lag cfg 0 0
   let ask := (1 + lag + supplyDeadline cfg.rate cfg.capBlock stamp 0)/2
   let probe (xs : List (Nat × Nat)) := ({} : BufferAudit).record {cfg with capBuffer := 2}
-    p cfg.sender {AlgState.init 0 with held := xs} 1 cap ∅ lag 0 ask (1+lag) true false
+    p cfg.sender {AlgState.init 0 with held := xs} 1 cap ∅ lag 0 ask (1+lag) true false 0 d (d.before (1+lag)) true
   let goodBuffer ← IO.ofExcept (probe [(0,cfg.capBlock)])
   check (goodBuffer.available == 1 && goodBuffer.idle == 1 && (probe []).toOption.isNone &&
     (probe [(0,1)]).toOption.isNone)
     "a timely withheld block counts once and both eviction and a truncated window fail the audit"
+  let q := RequestBuffer.quota cfg.rate cfg.capBlock
+  let ref := RequestBuffer.syncAge cfg p 0 0 0
+  check (goodBuffer.freshIdle == 1 && goodBuffer.confirmed == 1 && goodBuffer.stale == 0 &&
+      RequestBuffer.inQuota cfg.rate cfg.capBlock 5 (4+q) &&
+      !RequestBuffer.inQuota cfg.rate cfg.capBlock 5 (5+q) &&
+      0 < ref && ref < RequestBuffer.syncAge cfg p 0 0 1)
+    "only the first quota of slots contributes, and the clock allowance grows with the gap"
+  let testPacket (ready : Bool) (t : Float) (win : Float) (fresh : Bool) :=
+    let original : OriginalRecord := ⟨.delivered t t,⟨false,false,0,0,0⟩,0,default,ready⟩
+    let packets : Originals := (∅ : Originals).insert (1,0) original
+    ({} : BufferAudit).record {cfg with capBuffer := 2, sender := 0}
+      {p with knobs := {p.knobs with syncWin := win}} 1 {AlgState.init 0 with held := [(0,cfg.capBlock)]}
+      1 cap packets lag 0 ask (1+lag) true false 0 d (d.before (1+lag)) fresh
+  let badClock := testPacket true stamp ref false
+  let silent ← IO.ofExcept (testPacket false stamp ref false)
+  let lateClock ← IO.ofExcept (testPacket true (1+lag) ref false)
+  let expired ← IO.ofExcept (testPacket true stamp (ref/2) false)
+  check (badClock.toOption.isNone && silent.stale == 1 && silent.confirmed == 0 &&
+      lateClock.idle == 1 && lateClock.stale == 0 && lateClock.selected == 0 &&
+      expired.confirmed == 0 && expired.stale == 1)
+    "reject stale state at the freshness boundary, allow unready or expired headers, exclude late blocks"
   -- Two speakers with five slots each. One has a spare frame and the
   -- other lacks two. The source prefix may have a different length.
   check (deadlineDeficit 10 (4+2) 1 2 == 1 &&
@@ -6515,7 +6569,7 @@ private def testRetryBands (check : Bool → String → IO Unit) (close : Float 
   check (close (d.risk x slack) (41/2048) && d.risk {x with storm := true} slack == 0 &&
       d.risk {x with outage := true} slack == 0 && d.risk {x with drop := 1} slack == 0)
     "retry risk excludes independent drops, outages and storm losses"
-  let fault := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩)
+  let fault := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩,false⟩
   let faultWire : WireGroups := (∅ : WireGroups).insert (1,0) [⟨0,0,some 0.1,some 0,fun _ => 1⟩]
   let badRetry := auditPhysical shortBuffer p 0 cap prices receipts fault faultWire 0 default
   check (badRetry matches .error "A retry overran its deadline but the original arrived on time")
@@ -7780,7 +7834,7 @@ private def testParitySlots (check : Bool → String → IO Unit)
 
 private def testReservedGroup (check : Bool → String → IO Unit) (lostPacket : Originals)
     (x : LossInputs Float) (send : Nat → Nat → Option Float → WireAttempt) : IO Unit := do
-  let protectedPackets := lostPacket.insert (1,1) (.delivered 0.1 0.15,x,1,default)
+  let protectedPackets := lostPacket.insert (1,1) ⟨.delivered 0.1 0.15,x,1,default,false⟩
   let parityAt (t : Option Float) := {send 2 1 t with handed := some 1}
   let oneRow (t : Option Float) (served : Bool) :=
     auditRank 1 0 1 1 true true served protectedPackets [parityAt t] (· ≤ 0.2) {}
@@ -8501,10 +8555,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
-  let timelyPacket : Originals := (∅ : Originals).insert (1,0) (.delivered 0.09 0.1,x,0,⟨0.5,1,0⟩)
+  let timelyPacket : Originals := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,0⟩,false⟩
   let missing := auditPhysical shortBuffer p 0 cap prices absent timelyPacket ∅ cfg.capBlock default
   check (missing matches .error _) "a timely systematic packet must have a transport receipt"
-  let lostPacket : Originals := (∅ : Originals).insert (1,0) (.lost .outage,{x with outage := true},0,default)
+  let lostPacket : Originals := (∅ : Originals).insert (1,0) ⟨.lost .outage,{x with outage := true},0,default,false⟩
   testRetryBands check close shortBuffer p cap prices receipts
   let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,none,fun _ => 0.75⟩
   let immediate := {send 1 0 none with handed := some 0}
@@ -8557,12 +8611,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (erasureGroup 3 4 == [5,4,3] && erasureCurve 2 0 risks [2] == [0])
     "a zero parity budget cannot price an erased target"
   testReservedGroup check lostPacket x send
-  let bothLost := lostPacket.insert (1,1) (.lost .storm,{x with storm := true},1,default)
+  let bothLost := lostPacket.insert (1,1) ⟨.lost .storm,{x with storm := true},1,default,false⟩
   let repeated := [send 2 2 (some 0.1), send 3 2 (some 0.2)]
   let shortRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false bothLost repeated (· ≤ 0.2) #[])
   check (shortRows[1]!.observed == 0 && shortRows[2]!.observed == 1 && shortRows[2]!.parityShort == 1 &&
     shortRows[2]!.dataLate == 0) "duplicate parity cannot cover two erased originals"
-  let delayedOriginals := lostPacket.insert (1,1) (.delivered 0.25 0.3,x,1,⟨0.5,1,0⟩)
+  let delayedOriginals := lostPacket.insert (1,1) ⟨.delivered 0.25 0.3,x,1,⟨0.5,1,0⟩,false⟩
   let lateRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false delayedOriginals
     (send 1 1 (some 0.3) :: repeated) (· ≤ 0.2) #[])
   check (lateRows[1]!.potential == 0.375 && lateRows[1]!.parityShort == 0 &&
@@ -10160,12 +10214,19 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let idle := (t.gaps.map fun g => g.checked.service.buffer.idle).sum
   let buffered := (t.gaps.map fun g => g.checked.service.buffer.available).sum
   let closed := (t.gaps.map fun g => g.checked.service.buffer.closed).sum
-  let remaining := ProbeBand.shortfall (price idle) clock (price opened + missed * used / scale)
+  let selected := (t.gaps.map fun g => g.checked.service.buffer.selected).sum
+  let confirmed := (t.gaps.map fun g => g.checked.service.buffer.confirmed).sum
+  let stale := (t.gaps.map fun g => g.checked.service.buffer.stale).sum
+  let freshIdle := (t.gaps.map fun g => g.checked.service.buffer.freshIdle).sum
+  let remaining := ProbeBand.shortfall (price (stale+freshIdle)) clock (price opened + missed * used / scale)
+  unless confirmed + stale ≤ selected && selected ≤ buffered && stale + freshIdle ≤ idle do
+    throw (IO.userError "Invalid receiver clock or quota balance")
   unless closed + buffered ≤ slots && idle ≤ buffered && buffered - idle ≤ issued &&
       remaining.isFinite && 0 ≤ remaining do
     throw (IO.userError "Invalid receiver cache balance")
   IO.println (s!"BufferBalance {label} seed={seed} available={buffered} idle={idle} " ++
-    s!"closed={closed} jointCostPerSec={fmtF remaining 9}")
+    s!"closed={closed} selected={selected} confirmed={confirmed} stale={stale} freshIdle={freshIdle} " ++
+    s!"removed={idle-(stale+freshIdle)} jointCostPerSec={fmtF remaining 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -10247,7 +10308,8 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
         let buf := a.service.buffer
         IO.println (s!"RequestBuffer {label} seed={o.seed+i} speaker={r} " ++
-          s!"available={buf.available} idle={buf.idle} closed={buf.closed}")
+          s!"available={buf.available} idle={buf.idle} closed={buf.closed} selected={buf.selected} " ++
+          s!"confirmed={buf.confirmed} stale={buf.stale} freshIdle={buf.freshIdle}")
         let m := a.service.claims
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
@@ -10749,6 +10811,16 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"fixed sync {fmtF baseCost 6} per ms² {fmtF perMsSq 6} " ++
     s!"margin {fmtF (left-baseCost) 6} (prior joint shortfall open)")
   let quota := RequestBuffer.quota cfg.rate cfg.capBlock
+  for j in List.finRange R do
+    if cfg.host j != cfg.sender then
+      let age := RequestBuffer.syncAge cfg params j (o.transit cfg j)
+      let limit := params.knobs.syncWin
+      let mut count := 0
+      unless (age 0).isFinite && limit.isFinite && age 0 < age 1 do
+        throw (IO.userError "Invalid receiver clock age")
+      while age count ≤ limit do count := count+1
+      IO.println (s!"{label} request clock r{j.val} age ms {fmtF (1000*age 0) 6} " ++
+        s!"window ms {fmtF (1000*limit) 6} protected intervals per ready original {count}")
   let gross := slow * RequestBuffer.fraction cfg.rate cfg.capBlock
   let erased := (serviceLimits cfg weights).1
   let fits := (List.finRange R).all fun j => RequestBuffer.fits cfg params j (o.transit cfg j)

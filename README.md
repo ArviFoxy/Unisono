@@ -642,9 +642,22 @@ counts slots whose device deadline had already passed. `available`
 counts open slots with the selected block in cache, and `idle` counts
 how many of those slots were silent. A cached position can still fail
 the timing or speed checks. A speaker can also play from another
-block. `BufferBalance` combines idle slots and clock error across
-speakers after applying the remaining delivery and buffer adjustment
-allowances. Its cost is a replay diagnostic.
+block.
+
+The proof charges only `selected` slots, the first quota of each
+interval whose original arrived on time, excluding closed slots.
+`confirmed` counts those with a local clock or a recent, timely
+sender update. The `request clock` line reports how many consecutive
+intervals one admitted original protects against clock expiry. A later
+repair or a standalone update can also keep the clock fresh.
+
+`BufferBalance` splits the silent selected slots into `stale` and
+`freshIdle`. The first group lacks a fresh clock. The second passes
+the clock check but still does not play. `removed` counts previously
+charged slots outside the quota or associated with late originals.
+The joint cost combines the narrower count with clock error, delivery
+credit and buffer adjustments. These are replay diagnostics. They
+leave every actual miss in the objective.
 
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.DeadlineBalance
+public import Unisono.Bellman.RequestClock
 import Unisono.Solutions.Adaptive.UnifiedTightMutes
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
@@ -46,7 +47,6 @@ local notation "shift" => lag cfg r τ
 local notation "req" => request dep la c hk p r
 local notation "held" k:max => AlgState.held (tightHostStateAt dep la c kn (W p) la (dep.host r) (req k))
 
-def boundary (b : ℕ) := (W p).source.capture ((b+1)*B) + shift
 local notation "atB" => boundary dep p r τ
 
 /-- A complete source block in the receiver's actual cache, with a
@@ -57,15 +57,6 @@ def stored (k : ℕ) : Prop :=
 omit pop [DecidableEq H] [Fintype H] in
 private theorem gap_pos : 0 < gap :=
   mul_pos (Real.exp_pos _) (div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos _)) dep.rate_pos)
-
-omit pop [DecidableEq H] [Fintype H] in
-private theorem lag_eq :
-    shift = gap + τ + E * (dep.speakerLead r + (cfg).outBlockDur r) := by
-  unfold lag supplyDeadline
-  rw [capBlock_eq,maxClockLogRateK_eq]
-  change (0 : ℝ) + gap + τ + _ = _
-  rw [zero_add]
-  rfl
 
 omit pop [DecidableEq H] [Fintype H] in
 private theorem lag_pos (hτ : 0 ≤ τ) : 0 < shift := by
@@ -138,14 +129,7 @@ private theorem stored_of_timely {b k : ℕ} (hτ : 0 ≤ τ) (hf : fits cfg tp 
     (hu : ((W p).speaker r).out k < atB (b+1)) (ho : ((W p).speaker r).asked (((W p).speaker r).blockOf k) < ((W p).speaker r).out k) :
     stored dep la c hk p r τ k := by
   have hB := dep.devBlockSize_pos none
-  have hv : cutoff dep τ p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k) := by
-    have ha := Tight.unifiedWorld_out_sub_asked_le dep p r (((W p).speaker r).mem_blockOf k)
-    have hs : Exposure.Queue.stamp dep p b < (W p).source.capture ((b+1)*B) :=
-      (W p).source.capture_strictMono (Nat.sub_lt (Nat.mul_pos (by omega) hB) Nat.one_pos)
-    rw [boundary,lag_eq] at hl
-    rw [cutoff,supplyDeadline,maxClockLogRateK_eq]
-    change Exposure.Queue.stamp dep p b + gap + τ < _
-    linarith only [ha,hs,hl]
+  have hv := cutoff_before dep p r τ hl
   have hv' := visible_of_timely dep la c hk r τ p b k
     (timely_of_originalBy dep la c hk r τ p b ht) hv
   have inv := tightHeldInv_run dep la c hk p la (Nat.zero_lt_of_lt r.isLt) (req k)
@@ -261,10 +245,28 @@ private theorem quota_count {x y : ℝ} (hs : (dev).out 0 ≤ x) (hy : x + gap �
     linarith only [hj',ht]
   exact ho.not_gt (h₁.trans_le ((add_le_add le_rfl (quota_span dep)).trans hy))
 
-/-- A closed slot is already charged by the device cost. Only open
-slots with a stored interval are actual buffer opportunities. -/
+/-- The selected block must itself have met the deadline. A repaired
+or late original cannot incur another debit. Stop at the same quota
+that supplies the long-run lower bound. -/
+def selected (k : ℕ) : Prop :=
+  ∃ b, atB b ≤ (dev).out k ∧ (dev).out k < atB (b+1) ∧
+    inQuota dep.rate B (K (atB b)) k ∧ originalBy dep la c hk r τ p b
+
+/-- No receiver state enters this test. A previous ready packet can
+protect the entire interval even if newer headers are unready. -/
+def confirmedAt (k : ℕ) : Prop :=
+  ∃ b, atB b ≤ (dev).out k ∧ (dev).out k < atB (b+1) ∧ confirmed dep la c hk p r τ b
+
+theorem confirmedAt_fresh {k : ℕ} (ho : ¬ closed k) (hc : confirmedAt dep la c hk p r τ k) :
+    fresh dep la c hk p r k = true := by
+  obtain ⟨_,hl,hu,hc⟩ := hc
+  exact fresh_of_confirmed dep la c hk p r τ hl hu
+    (lt_of_not_ge fun he => ho (decide_eq_true he)) hc
+
+local notation "chosen" => selected dep la c hk p r τ
+
 private def paid (n : ℕ) : ℕ :=
-  ∑ k ∈ range n, if closed k ∨ seen k then 1 else 0
+  ∑ k ∈ range n, if closed k ∨ seen k ∧ chosen k then 1 else 0
 local notation "paidK" => paid dep la c hk p r τ
 
 private theorem paid_mono : Monotone paidK :=
@@ -289,8 +291,9 @@ private theorem paid_step {b : ℕ} (hτ : 0 ≤ τ) (hf : fits cfg tp r τ)
   apply ite_eq_left
   apply or_iff_not_imp_left.mpr
   intro ho
-  exact stored_of_timely dep la c hk p r τ hτ hf ht hl hu
-    (lt_of_not_ge fun he => ho (decide_eq_true he))
+  refine ⟨stored_of_timely dep la c hk p r τ hτ hf ht hl hu
+    (lt_of_not_ge fun he => ho (decide_eq_true he)),b,hl,hu,?_,ht⟩
+  exact decide_eq_true (Nat.add_lt_add_left (mem_range.mp hi) _)
 
 private def lostBefore (n : ℕ) :=
   ∑ b ∈ range n, if originalBy dep la c hk r τ p b then 0 else B
@@ -449,7 +452,8 @@ def available (t : Time) (r : Fin R) (p : U) : ℕ :=
 
 local notation "avail" => available dep la c hk τs
 
-private theorem stored_set (r : Fin R) (k : ℕ) :
+private theorem inputs_measurable (r : Fin R) (k : ℕ) :
+    Measurable (fun p => fresh dep la c hk p r k) ∧
     MeasurableSet {p | stored dep la c hk p r (τs r) k} := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
@@ -468,8 +472,16 @@ private theorem stored_set (r : Fin R) (k : ℕ) :
   have hv : Measurable fun p => (st p (request dep la c hk p r k)).views host :=
     (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
       (hs.comp (measurable_id.prodMk hn))))
+  have ha : Measurable fun p : U => ((W p).speaker r).asked (((W p).speaker r).blockOf k) := by
+    refine Measurable.find (f := fun b p => ((W p).speaker r).asked b)
+      (p := fun b p => k ∈ ((W p).speaker r).block b) (hw.asked r) ?_
+      (fun p => ((W p).speaker r).exists_block k)
+    intro b
+    let bs := dep.devBlockSize (some (dep.device r))
+    exact MeasurableSet.const (k ∈ List.range' (b*bs) ((b+1)*bs-b*bs))
   have hi := measurable_requestInputs cfg tp host ((measurable_tightState cfg tp host).comp hv)
-    (measurable_const (a := (0 : ℝ)))
+    ((hw.clock_read host).comp (measurable_id.prodMk ha))
+  refine ⟨hi.fst,?_⟩
   have hm (b : ℕ) : Measurable fun p => boundary dep p r (τs r) b :=
     (hw.capture _).add_const _
   simp only [stored,Set.ofPred_exists,Set.ofPred_and]
@@ -480,33 +492,68 @@ private theorem stored_set (r : Fin R) (k : ℕ) :
     (MeasurableSet.const _)
   exact measurableSet_eq_fun (measurable_list_getElem?_const hi.snd.snd.snd i) measurable_const
 
-theorem available_measurable (t : Time) (r : Fin R) : Measurable (avail t r) := by
-  let f (n : ℕ) (p : U) := ∑ k ∈ range n, if ¬ callbackClosed ((W p).speaker r) k ∧
-    stored dep la c hk p r (τs r) k then 1 else (0 : ℕ)
+/-- Open slots with both the reference window and a fresh clock.
+The remaining fence, timing and motion checks are separate. -/
+def freshAvailable (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if (¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k) ∧ fresh dep la c hk p r k then 1 else 0
+
+omit [Fintype H] in
+private theorem count_measurable (t : Time) (r : Fin R) (test : ℕ → U → Prop)
+    [∀ k p, Decidable (test k p)] (hp : ∀ k, MeasurableSet {p | test k p}) :
+    Measurable fun p => ∑ k ∈ range (K p r t), if test k p then 1 else (0 : ℕ) := by
+  let f (n : ℕ) (p : U) := ∑ k ∈ range n, if test k p then 1 else (0 : ℕ)
   refine Measurable.find (f := f) (p := fun n p => t ≤ ((W p).speaker r).out n)
     (fun n => Finset.measurable_sum _ fun k _ => ?_) (fun n =>
       measurableSet_le measurable_const ((unifiedWorld_measurableWorld dep).out r n))
     (fun p => exists_out_ge dep p r t)
-  exact Measurable.ite ((callbackClosed_set dep r k).compl.inter (stored_set dep la c hk τs r k))
-    measurable_const measurable_const
+  exact Measurable.ite (hp k) measurable_const measurable_const
+
+theorem available_measurable (t : Time) (r : Fin R) : Measurable (avail t r) :=
+  count_measurable dep t r (fun k p => ¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k) fun k =>
+    (callbackClosed_set dep r k).compl.inter (inputs_measurable dep la c hk τs r k).2
+
+local notation "usable" => freshAvailable dep la c hk τs
+
+theorem freshAvailable_measurable (t : Time) (r : Fin R) : Measurable (usable t r) := by
+  refine count_measurable dep t r (fun k p => (¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k) ∧ fresh dep la c hk p r k) ?_
+  intro k
+  obtain ⟨hf,hs⟩ := inputs_measurable dep la c hk τs r k
+  exact ((callbackClosed_set dep r k).compl.inter hs).inter (measurableSet_eq_fun hf measurable_const)
+
+def selectedSlots (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k then 1 else 0
+
+/-- Upper bound on selected slots lost to stale synchronization,
+from the sender's readiness and the direct channel alone. -/
+def unconfirmed (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    selected dep la c hk p r (τs r) k ∧ ¬ confirmedAt dep la c hk p r (τs r) k then 1 else 0
+
+def unconfirmedRate := longRun fun t => Erasure.expectedCount (unconfirmed dep la c hk τs t)
+
+local notation "cohort" => selectedSlots dep la c hk τs
 
 private abbrev unitMiss (w : Weights) : Weights := {w with missed := 1}
 local notation "oneCost" => unitMiss c
 local notation "avg" => (R : ℝ≥0∞)⁻¹
 local notation "erased" => callbackValue dep oneCost
-local notation "opps" t:max p:max => roomMean (fun j x => (avail t j x : ℝ≥0∞)) p
+local notation "opps" t:max p:max => roomMean (fun j x => (cohort t j x : ℝ≥0∞)) p
 
 private theorem paid_split (t : Time) (p : U) :
     avg * (sumPaid t p : ℝ≥0∞) = opps t p + erased t p := by
   rw [roomPaid,roomMean,callbackValue,Nat.cast_sum,← mul_add,← sum_add_distrib]
   refine congrArg _ (sum_congr rfl fun j _ => ?_)
-  rw [paid,available,Gap.optimum,Gap.occurrences,show (oneCost).missed = 1 by rfl,NNReal.coe_one,one_mul,
+  rw [paid,selectedSlots,Gap.optimum,Gap.occurrences,show (oneCost).missed = 1 by rfl,NNReal.coe_one,one_mul,
     ENNReal.ofReal_sum_of_nonneg (by intro k _; split <;> norm_num),
     Nat.cast_sum,Nat.cast_sum,← sum_add_distrib]
   refine sum_congr rfl fun k _ => ?_
   by_cases hc : callbackClosed ((W p).speaker j) k
   · simp [hc]
-  by_cases hs : stored dep la c hk p j (τs j) k <;> simp [hc,hs]
+  simp [hc]
 
 variable (hR : 0 < R) (hb : tightFreshAudioBudgetOk dep la c kn)
 local notation "original" => Direct.lateFrames dep la c hk τs
@@ -516,9 +563,9 @@ local notation "slow" => ENNReal.ofReal (dep.rate / E)
 include ht hf hR hb in
 /-- Unconditional lower bound on open slots with a full resampling
 window, averaged over the room. No controller performance hypothesis. -/
-theorem available_rate {a : Fin R → ℝ}
+theorem selected_rate {a : Fin R → ℝ}
     (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
-    F * slow ≤ frameRate avail + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
+    F * slow ≤ frameRate cohort + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
   let e := fun p => avg * ENNReal.ofReal (edge dep τs p)
   have hi := integrable_edge dep τs
   have hm : AEMeasurable e unifiedMeasure := aemeasurable_const.mul
@@ -539,7 +586,7 @@ theorem available_rate {a : Fin R → ℝ}
     simpa only [δ,Callback.erasureLimit,Callback.creditLimit,NNReal.coe_one] using
       (longRun_add_le _ _).trans (add_le_add h₁ h₂.le)
   by_cases hd : δ = ⊤
-  · change _ ≤ frameRate avail + δ
+  · change _ ≤ frameRate cohort + δ
     rw [hd,add_top]
     exact le_top
   have hg := Balance.fraction_rate dep oneCost γ hR
@@ -555,6 +602,47 @@ theorem available_rate {a : Fin R → ℝ}
     Balance.lost,Nat.cast_sum] at hp
   exact hp
 
+include ht hf hR hb in
+theorem available_rate {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    F * slow ≤ frameRate avail + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
+  refine (selected_rate dep la c hk τs ht hf hR hb ha).trans (add_le_add ?_ le_rfl)
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (Erasure.count_mono fun r p => ?_) _)
+  unfold selectedSlots available
+  refine sum_le_sum fun k _ => ?_
+  split
+  · next h => rw [ite_eq_left ⟨h.1,h.2.1⟩]
+  · exact Nat.zero_le _
+
+/-- A stale clock can remove only a slot with no recent timely
+admission. The channel and the receiver can be arbitrarily dependent. -/
+theorem selected_le_fresh_add_unconfirmed (t : Time) (r : Fin R) (p : U) :
+    cohort t r p ≤ usable t r p + unconfirmed dep la c hk τs t r p := by
+  rw [selectedSlots,freshAvailable,unconfirmed,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  split
+  · next h =>
+      by_cases hx : confirmedAt dep la c hk p r (τs r) k
+      · rw [ite_eq_left ⟨⟨h.1,h.2.1⟩,confirmedAt_fresh dep la c hk p r (τs r) h.1 hx⟩]
+        exact Nat.le_add_right _ _
+      have hg := And.intro h.1 (And.intro h.2.2 hx)
+      rw [ite_eq_left hg]
+      exact Nat.le_add_left _ _
+  exact Nat.zero_le _
+
+theorem selected_rate_le_fresh :
+    frameRate cohort ≤ frameRate usable + unconfirmedRate dep la c hk τs := by
+  by_cases he : unconfirmedRate dep la c hk τs = ⊤
+  · rw [he,add_top]
+    exact le_top
+  apply transfer_margin he (le_refl (unconfirmedRate dep la c hk τs))
+  intro t
+  exact (Erasure.count_mono (selected_le_fresh_add_unconfirmed dep la c hk τs t)).trans_eq
+    (Erasure.expected_add (f := usable t)
+      (fun r => (measurable_of_countable (fun n : ℕ => (n : ℝ≥0∞))).comp
+        (freshAvailable_measurable dep la c hk τs t r)) (unconfirmed dep la c hk τs t))
+
 section Service
 
 local notation "skips" => skipPrefix dep la c (kn := kn)
@@ -568,7 +656,43 @@ audio played. An alternative position may violate a guard or speed limit.
 This is a residual to bound, not a claim that playback was possible. -/
 def unused (p : U) (r : Fin R) (n : ℕ) :=
   ∑ k ∈ range n, if ¬ callbackClosed ((W p).speaker r) k ∧
-    stored dep la c hk p r (τs r) k ∧ receiverClosed dep la c hk p r k then 1 else (0 : ℕ)
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+    (if fresh dep la c hk p r k then receiverClosed dep la c hk p r k = true
+      else ¬ confirmedAt dep la c hk p r (τs r) k) then 1 else (0 : ℕ)
+
+private theorem stale_closed (p : U) (r : Fin R) (k : ℕ)
+    (hf : ¬ fresh dep la c hk p r k) : receiverClosed dep la c hk p r k = true := by
+  rw [receiverClosed_iff]
+  cases hx : (S).plays (W p) la r k with
+  | none => rfl
+  | some x =>
+    obtain ⟨b,n,he,hb,hn,hfresh,_⟩ :=
+      unifiedTightSolution_plays_guard dep la c kn (w := W p) rfl r hx
+    have hm := ((W p).speaker r).mem_blockOf k
+    have heq : b = ((W p).speaker r).blockOf k := le_antisymm
+      (Adaptive.block_le hb hm le_rfl) (Adaptive.block_le hm hb le_rfl)
+    subst heq
+    have hq := Classical.choose_spec (unifiedTightSolution_exists_asked_step dep la c hk p la r
+      (((W p).speaker r).blockOf k))
+    have en : n = request dep la c hk p r k := Adaptive.asked_step_eq (S) (W p) la hn he hq.1 hq.2
+    subst n
+    exact (hf hfresh).elim
+
+/-- Both branches together count exactly the silent selected slots.
+Missing confirmation alone never charges a slot that still played. -/
+theorem unused_eq (p : U) (r : Fin R) (n : ℕ) :
+    unused dep la c hk τs p r n =
+      ∑ k ∈ range n, if ¬ callbackClosed ((W p).speaker r) k ∧
+        (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+        receiverClosed dep la c hk p r k then 1 else 0 := by
+  unfold unused
+  refine sum_congr rfl fun k _ => ?_
+  by_cases hc : callbackClosed ((W p).speaker r) k
+  · simp only [hc,not_true_eq_false,false_and]
+  by_cases hf : fresh dep la c hk p r k
+  · simp only [hf,↓reduceIte]
+  have hu := mt (confirmedAt_fresh dep la c hk p r (τs r) hc) hf
+  simp only [ite_eq_right hf,hu,not_false_eq_true,stale_closed dep la c hk p r k hf]
 
 /-- Total unused opportunities on this trajectory across all speakers. -/
 def idle (t : Time) (p : U) := ∑ r, unused dep la c hk τs p r (K p r t)
@@ -579,7 +703,7 @@ private theorem count_loss (p : U) (r : Fin R) (n : ℕ) :
       miss * n + miss * (unused dep la c hk τs p r n : ℝ) := by
   rw [opportunityLoss,Gap.optimum,Gap.optimum,← mul_sub,← mul_add,← mul_add]
   refine mul_le_mul_of_nonneg_left ?_ c.missed.coe_nonneg
-  rw [Gap.occurrences,Gap.occurrences,paid,unused,Nat.cast_sum,Nat.cast_sum,
+  rw [Gap.occurrences,Gap.occurrences,paid,unused_eq,Nat.cast_sum,Nat.cast_sum,
     ← sum_sub_distrib,← sum_add_distrib]
   have he : (n : ℝ) = ∑ _ ∈ range n, (1 : ℝ) := by simp
   conv_rhs => lhs; rw [he]
@@ -587,7 +711,7 @@ private theorem count_loss (p : U) (r : Fin R) (n : ℕ) :
   refine sum_le_sum fun k _ => ?_
   by_cases hc : callbackClosed ((W p).speaker r) k
   · cases receiverClosed dep la c hk p r k <;> norm_num [hc]
-  by_cases hs : stored dep la c hk p r (τs r) k <;>
+  by_cases hs : stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k <;>
     cases receiverClosed dep la c hk p r k <;> norm_num [hc,hs]
 
 private theorem loss_prefix (t : Time) (p : U) :

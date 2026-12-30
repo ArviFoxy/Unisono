@@ -1418,6 +1418,19 @@ def lag (cfg : AlgConfig H R K) (r : Fin R) (τ : K) : K :=
   sAdd (supplyDeadline cfg.rate cfg.capBlock s0 τ)
     (sMul (sExp maxClockLogRateK) (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
 
+/-- Receiver-clock age at the last request of an interval, using a
+ready original from `back` blocks earlier. The update period is in
+sender seconds. A rejected refresh leaves a newer timestamp in place. -/
+def syncAge (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (τ : K) (back : Nat) : K :=
+  let stretch := sExp maxClockLogRateK
+  let span := sDiv (AlgScalar.ofNat ((back+1)*cfg.capBlock+1)) cfg.rate
+  sMul stretch (sAdd (lag cfg r τ) (sMul stretch (sAdd span p.knobs.syncUpdatePeriod)))
+
+/-- Only the first quota of slots in a timely interval needs a
+playback charge. Later slots do not finance the guaranteed rate. -/
+def inQuota (rate : K) (block start k : Nat) : Bool :=
+  decide (k < start + quota rate block)
+
 /-- One block to reach the next capture boundary and one for the
 length of the output interval. The rest is guaranteed retention. -/
 def retention (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

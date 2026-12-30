@@ -153,7 +153,7 @@ theorem min_travel (h : H) :
   linarith only [he, ha]
 
 omit support in
-private theorem oneWay_nonneg (i j : H) : 0 ≤ oneWay p i j :=
+theorem oneWay_nonneg (i j : H) : 0 ≤ oneWay p i j :=
   mul_nonneg (PathSample.baseSplit_pos ..).le (PathSample.baseRtt_nonneg ..)
 
 private theorem flight (peer i j : H) {s t : Time} (ht : s + oneWay p i j ≤ t) :
@@ -297,6 +297,43 @@ theorem forwardTime_eq (config : AlgConfig H R ℝ) (params : DerivedParams ℝ)
         exact Option.some.inj ht
     · cases hc
 
+/-- Only the sender issues standalone clock updates. Audio headers
+are checked against their origin separately by the receiver. -/
+private theorem sync_sender (config : AlgConfig H R ℝ) (params : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (obs : AlgObs H R ℝ)
+    {dst : H} {info : AlgSyncInfo R ℝ} {sym : Option (ℕ × ℕ)}
+    (hs : (dst,.sync info,sym) ∈ (stepHost config params h st ⟨now,obs⟩).2.sends) :
+    h = config.sender := by
+  by_contra hn
+  cases obs with
+  | timer =>
+    have ht := (stepHost_timer_sends config params h st now hs).2
+    simp only [stepTimer,hn,↓reduceIte,List.mem_append] at ht
+    rcases ht with (hp | hc) | hp
+    · obtain ⟨_,_,he⟩ := List.mem_map.mp hp
+      cases he
+    · split at hc <;> simp at hc
+    · obtain ⟨_,_,he⟩ := List.mem_filterMap.mp hp
+      obtain ⟨_,_,he⟩ := Option.map_eq_some_iff.mp he
+      cases he
+  | asked r outs rep => exact stepHost_asked_sends config params h st now r outs rep hs
+  | received org cnt br stamp =>
+    rcases stepHost_received_sends config params h st now org cnt br stamp hs with
+      ⟨he,_⟩ | ⟨_,hc⟩
+    · exact hn he
+    cases cnt with
+    | audio seq first cap tgt _ _ =>
+      simp only [stepReceived] at hc
+      split at hc
+      · cases hc
+      · obtain ⟨_,_,_,hm⟩ := receiveAudio_snd_mem config params h _ now seq first cap tgt br hc
+        cases hm
+    | _ => simp only [stepReceived,hn,↓reduceIte] at hc; cases hc
+  | handed fs rep =>
+    rcases stepHost_handed_sends config params h st now fs rep hs with ⟨he,_⟩ | ⟨_,hc⟩
+    · exact hn he
+    · cases hc
+
 end Stamps
 
 /-- Every one-way timestamp used in the clock interval was issued by
@@ -304,7 +341,7 @@ the origin of this message, before traversal of this directed link. -/
 theorem inFlight_forwardTime {n : ℕ} {m} (hm : m ∈ ((S).states (W) la n).inFlight)
     {sent : ℝ} (ht : forwardTime m.contents.1 = some sent) :
     ∃ s : Time, s + oneWay p m.origin m.destination ≤ m.reached ∧ m.reached ≤ m.arrival ∧
-      (readAt) m.origin s = sent := by
+      (readAt) m.origin s = sent ∧ (∀ info, m.contents.1 = .sync info → m.origin = dep.sender) := by
   induction n with
   | zero => cases hm
   | succ n ih =>
@@ -313,15 +350,20 @@ theorem inFlight_forwardTime {n : ℕ} {m} (hm : m ∈ ((S).states (W) la n).inF
         (hv : st'.views = st.views) (sub : st'.inFlight ⊆ st.inFlight)
         (hm' : m ∈ (st'.handle (S) (W) la h t obs).inFlight) :
         ∃ s : Time, s + oneWay p m.origin m.destination ≤ m.reached ∧ m.reached ≤ m.arrival ∧
-          (readAt) m.origin s = sent := by
+          (readAt) m.origin s = sent ∧ (∀ info, m.contents.1 = .sync info → m.origin = dep.sender) := by
       rcases tightHostStateAt_step_sends_reached_eq dep la c kn (W) la n h t obs st' hv hm' with
         hold | ⟨dst,msg,sym,q,hs,ho,hd,hc,hr,_,ha⟩
       · exact ih (sub hold)
       rw [hc] at ht
       rw [ho,hd]
-      refine ⟨t,?_,ha,forwardTime_eq cfg tp h _ _ _ hs ht⟩
-      rw [hr]
-      exact s_add_baseSplit_mul_baseRtt_le_reaches _ _ dep h dst t q
+      refine ⟨t,?_,ha,forwardTime_eq cfg tp h _ _ _ hs ht,?_⟩
+      · rw [hr]
+        exact s_add_baseSplit_mul_baseRtt_le_reaches _ _ dep h dst t q
+      · intro info hi
+        rw [hc] at hi
+        change msg = .sync info at hi
+        subst msg
+        exact sync_sender cfg tp h _ _ _ hs
     rw [CodedSolution.states,CodedState.step] at hm
     cases he : earliest (st.toState.key (W)) st.toState.due <;> rw [he] at hm
     · exact ih hm
@@ -383,7 +425,7 @@ private theorem receive (peer : H) {n : ℕ} {m} (hm : m ∈ ((S).states (W) la 
       {l u : ℝ} (hb : old = some (l,u)) :
       encloses dep p rate m.destination peer t
         (some (max l (lower rate sent ((readAt) m.destination m.reached)),u)) := by
-    obtain ⟨s,hsent,ha,he⟩ := inFlight_forwardTime dep la c p hm hf
+    obtain ⟨s,hsent,ha,he,_⟩ := inFlight_forwardTime dep la c p hm hf
     rw [hs] at hsent he
     rw [hb] at hi
     rw [← he]
