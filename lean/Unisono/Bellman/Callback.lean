@@ -688,13 +688,8 @@ theorem count_cover {bs : ℕ} (hbs : 0 < bs) (K : ℕ) :
 
 omit pop in
 theorem drop_constant {a b : Time → ℝ≥0∞} {e : ℝ≥0∞} (he : e ≠ ⊤)
-    (h : ∀ t, a t ≤ b t + e) : longRun a ≤ longRun b := by
-  have h0 : longRun (fun _ => e) = 0 := by
-    unfold longRun
-    simpa only [ENNReal.div_top] using (ENNReal.Tendsto.const_div
-      ENNReal.tendsto_ofReal_atTop (Or.inr he)).limsup_eq
-  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le b (fun _ => e)).trans_eq (by rw [h0,add_zero]))
-  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)
+    (h : ∀ t, a t ≤ b t + e) : longRun a ≤ longRun b :=
+  longRun_le_of_boundary he fun t _ => h t
 
 end Counts
 end Unisono.Solutions.Tight.Bellman.Callback

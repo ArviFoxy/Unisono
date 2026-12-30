@@ -766,12 +766,34 @@ def endpointTailLower (pi x : K) (pairs : Nat) : K :=
     gaussianRatio pi (square two) x
   else sMax s0 (sSub s1 (centralCdfUpper pi x pairs))
 
+/-- The endpoint value and the orthogonal remainder of the private
+contrast are independent standard normals. At standardized delay x
+the first endpoint is larger if the remainder is below this slope
+times x. Shared route variation remains in the midpoint variance. -/
+def orderSlope : K :=
+  sDiv rttPrivateLoad (AlgScalar.sqrt (sMul (sAdd s1 s1) midpointRttLogVariance))
+
+/-- Integrate the chance that one endpoint clears z and wins the
+comparison. Each strip spends only the increase in the lower CDF
+of the independent coordinate. The grid refines with CDF precision. -/
+def orderStrips (pi z slope : K) (pairs : Nat) : Nat → K × K
+  | 0 => (s0, s0)
+  | n+1 =>
+    let (prev, mass) := orderStrips pi z slope pairs n
+    let x := sAdd z (sDiv (AlgScalar.ofNat n) (AlgScalar.sqrt (AlgScalar.ofNat (pairs+1))))
+    let hi := sMax prev (endpointTailLower pi (sNeg (sMul slope x)) pairs)
+    (hi, sAdd mass (sMul (sSub hi prev) (endpointTailLower pi x pairs)))
+
 /-- Lower probability that the round trip exceeds a positive threshold.
-One long endpoint suffices for increasing delay. For decreasing delay
-use the second moment of the conditional probability of a long endpoint. -/
+For increasing delay either endpoint can win, with disjoint strict
+comparisons. For decreasing delay both endpoints must be long. -/
 def longRttMass (pi threshold : K) (pairs : Nat) : K :=
-  let tail := endpointTailLower pi (rttZ threshold) pairs
-  if AlgScalar.le s0 (rttPrivateLoad : K) then tail else sMul tail tail
+  let z := rttZ threshold
+  let tail := endpointTailLower pi z pairs
+  if AlgScalar.lt s0 (rttPrivateLoad : K) then
+    let side := (orderStrips pi z orderSlope pairs (pairs+1)).2
+    sMax tail (sAdd side side)
+  else if AlgScalar.le s0 (rttPrivateLoad : K) then tail else sMul tail tail
 
 /-- A lower bound on E[min(b, RTT)]. Paths above the cap still contribute b. -/
 def clippedRttMeanLower (pi b : K) (pairs : Nat) : K :=

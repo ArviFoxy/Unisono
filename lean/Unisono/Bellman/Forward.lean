@@ -4,6 +4,7 @@ public import Unisono.Bellman.Kernel
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedDeviceLaws
+import Mathlib.Probability.Distributions.Gaussian.HasGaussianLaw.Independence
 
 /-!
 # Forward propagation in the arrival floor and receipt deadline
@@ -56,10 +57,214 @@ theorem endpointTailLower_bounds (x : ℝ) (pairs : ℕ) :
     positivity
   exact ⟨le_max_left .., max_le measureReal_nonneg ht⟩
 
+section Order
+
+local notation "γ" => gaussianReal 0 1
+
+private def win (z a x y : ℝ) : ℝ≥0∞ := if z < x ∧ y < a * x then 1 else 0
+
+/-- Every new strip purchases probability only above its own endpoint
+threshold. The remaining coordinate is independent of that endpoint. -/
+private theorem strips_lower (z : ℝ) {a : ℝ} (ha : 0 < a) (pairs n : ℕ) :
+    let q := orderStrips Real.pi z a pairs n
+    ENNReal.ofReal q.2 ≤
+      ∫⁻ x, min (ENNReal.ofReal q.1) (∫⁻ y, win z a x y ∂γ) ∂γ := by
+  induction n with
+  | zero =>
+    change ENNReal.ofReal 0 ≤ _
+    rw [ENNReal.ofReal_zero]
+    exact zero_le
+  | succ n ih =>
+    let t := z + (n : ℝ) / Real.sqrt (pairs+1 : ℕ)
+    let u := endpointTailLower Real.pi (-(a*t)) pairs
+    let v := (orderStrips Real.pi z a pairs n).1
+    let s := (orderStrips Real.pi z a pairs n).2
+    let d := max v u - v
+    have hd : 0 ≤ d := sub_nonneg.mpr (le_max_left ..)
+    have ht : z ≤ t := le_add_of_nonneg_right (by positivity)
+    change ENNReal.ofReal (s + d * endpointTailLower Real.pi t pairs) ≤
+      ∫⁻ x, min (ENNReal.ofReal (max v u)) (∫⁻ y, win z a x y ∂γ) ∂γ
+    have hmass : ENNReal.ofReal (endpointTailLower Real.pi t pairs) ≤ γ (Set.Ioi t) :=
+      (ENNReal.ofReal_le_ofReal (endpointTailLower_bounds t pairs).2).trans_eq ofReal_measureReal
+    refine ENNReal.ofReal_add_le.trans ?_
+    rw [ENNReal.ofReal_mul hd]
+    refine (add_le_add ih (mul_le_mul_right hmass _)).trans ?_
+    have hm : Measurable ((Set.Ioi t).indicator (fun _ => ENNReal.ofReal d)) :=
+      measurable_const.indicator measurableSet_Ioi
+    rw [← setLIntegral_const,← lintegral_indicator measurableSet_Ioi,← lintegral_add_right _ hm]
+    refine lintegral_mono fun x => ?_
+    have h := min_le_min (ENNReal.ofReal_le_ofReal (le_max_left v u))
+      (le_refl (∫⁻ y, win z a x y ∂γ))
+    by_cases hx : x ∈ Set.Ioi t
+    · rw [Set.indicator_of_mem hx]
+      by_cases hu : u ≤ v
+      · rw [show d = 0 by simp [d,hu],ENNReal.ofReal_zero,add_zero]
+        exact h
+      have hi : ENNReal.ofReal u ≤ γ (Set.Iic (a*t)) := by
+        rw [gaussianReal_Iic_eq_Ioi_neg]
+        exact (ENNReal.ofReal_le_ofReal (endpointTailLower_bounds _ pairs).2).trans_eq
+          ofReal_measureReal
+      have hv : 0 ≤ v := by
+        unfold v
+        cases n with
+        | zero => exact le_rfl
+        | succ n =>
+          rw [orderStrips]
+          exact (endpointTailLower_bounds _ _).1.trans (le_max_right ..)
+      have he : ENNReal.ofReal v + ENNReal.ofReal d = ENNReal.ofReal (max v u) := by
+        rw [← ENNReal.ofReal_add hv hd,show v + d = max v u from add_sub_cancel ..]
+      refine (add_le_add (min_le_left ..) le_rfl).trans (he.le.trans (le_min le_rfl ?_))
+      rw [max_eq_right (le_of_not_ge hu)]
+      refine hi.trans ?_
+      rw [← lintegral_indicator_one measurableSet_Iic]
+      refine lintegral_mono fun y => ?_
+      by_cases hy : y ∈ Set.Iic (a*t)
+      · rw [Set.indicator_of_mem hy,win,ite_eq_left ⟨ht.trans_lt hx,
+          lt_of_le_of_lt hy (mul_lt_mul_of_pos_left hx ha)⟩]
+        exact le_rfl
+      rw [Set.indicator_of_notMem hy]
+      exact zero_le
+    rw [Set.indicator_of_notMem hx,add_zero]
+    exact h
+
+private theorem win_measurable (z a : ℝ) : Measurable (fun p : ℝ × ℝ => win z a p.1 p.2) :=
+  Measurable.ite ((measurableSet_lt measurable_const measurable_fst).inter
+    (measurableSet_lt measurable_snd (measurable_const.mul measurable_fst)))
+    measurable_const measurable_const
+
+private theorem strips_ordered {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {X Y : Ω → ℝ} (hx : HasLaw X γ P) (hy : HasLaw Y γ P)
+    (hxy : IndepFun X Y P) {a : ℝ} (ha : 0 < a) (z : ℝ) (pairs : ℕ) :
+    ENNReal.ofReal (orderStrips Real.pi z a pairs (pairs+1)).2 ≤
+      ∫⁻ ω, win z a (X ω) (Y ω) ∂P := by
+  have h := (indepFun_iff_map_prod_eq_prod_map_map hx.aemeasurable hy.aemeasurable).mp hxy
+  rw [hx.map_eq,hy.map_eq] at h
+  have hm := win_measurable z a
+  rw [← lintegral_map' hm.aemeasurable (hx.aemeasurable.prodMk hy.aemeasurable),h,
+    lintegral_prod _ hm.aemeasurable]
+  exact (strips_lower z ha pairs (pairs+1)).trans (lintegral_mono fun _ => min_le_right ..)
+
+private theorem rotate_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {X Y : Ω → ℝ} (hx : HasLaw X γ P) (hy : HasLaw Y γ P)
+    (hxy : IndepFun X Y P) {a b : ℝ} (hab : a^2 + b^2 = 1) :
+    HasLaw (fun ω => a * X ω + b * Y ω) γ P := by
+  have h := hasLaw_gaussian_add_indep (hasLaw_gaussian_const_mul hx a)
+    (hasLaw_gaussian_const_mul hy b)
+    (hxy.comp (measurable_const_mul _) (measurable_const_mul _))
+  convert h using 2
+  ext
+  simp only [NNReal.coe_one,NNReal.coe_add,NNReal.coe_mk,mul_one]
+  exact hab.symm
+
+/-- Resolve the standardized log RTT of one endpoint along the
+midpoint and contrast axes, retaining an independent unit normal. -/
+private theorem rotate_indep {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
+    [IsProbabilityMeasure P] {X Y : Ω → ℝ} (hx : HasLaw X γ P) (hy : HasLaw Y γ P)
+    (hxy : IndepFun X Y P) (a b : ℝ) :
+    IndepFun (fun ω => a * X ω + b * Y ω) (fun ω => b * X ω + -a * Y ω) P := by
+  let x := ContinuousLinearMap.fst ℝ ℝ ℝ
+  let y := ContinuousLinearMap.snd ℝ ℝ ℝ
+  have h := hxy.hasGaussianLaw hx.hasGaussianLaw hy.hasGaussianLaw
+  have hj : HasGaussianLaw (fun ω =>
+      ((a • X + b • Y) ω, (b • X + (-a) • Y) ω)) P :=
+    h.map ((a • x + b • y).prod (b • x + (-a) • y))
+  have mx := hx.hasGaussianLaw.memLp_two
+  have my := hy.hasGaussianLaw.memLp_two
+  apply hj.indepFun_of_covariance_eq_zero
+  rw [covariance_add_left (mx.const_smul _) (my.const_smul _)
+    ((mx.const_smul _).add (my.const_smul _)),covariance_smul_left,covariance_smul_left,
+    covariance_add_right mx (mx.const_smul _) (my.const_smul _),
+    covariance_add_right my (mx.const_smul _) (my.const_smul _),
+    covariance_smul_right,covariance_smul_right,covariance_smul_right,covariance_smul_right,
+    covariance_self hx.aemeasurable,covariance_self hy.aemeasurable,
+    hxy.covariance_eq_zero mx my,hxy.symm.covariance_eq_zero my mx,
+    ← variance_id_map hx.aemeasurable,← variance_id_map hy.aemeasurable,hx.map_eq,hy.map_eq]
+  ring
+
+private theorem win_order {a b x y : ℝ} (ha : 0 < a) (hab : a^2+b^2 = 1)
+    (hy : b * x + -a * y < b/a * (a*x + b*y)) : 0 < y := by
+  rw [div_mul_eq_mul_div,lt_div_iff₀ ha] at hy
+  linarith only [hy,congrArg (· * y) hab]
+
+end Order
+
 variable [DecidableEq H] [pop : WorldPrior ℝ] [support : TimingSupport pop]
 
 private def longEndpoint (b w x : ℝ) : ℝ≥0∞ :=
   if Real.log (inverseRttMedian * b) < w + pop.rtt.slope * pop.privateNetwork * x then 1 else 0
+
+private def winner (b : ℝ) (z : {q : Sym2 H // ¬ q.IsDiag}) (i j : H) (θ : HyperSpace H R) :=
+  if θ (.xiHostNet j) < θ (.xiHostNet i) then
+    longEndpoint b (sharedRttLog z θ) (θ (.xiHostNet i)) else 0
+
+omit [DecidableEq H] support in
+private theorem winner_measurable (b : ℝ) (z : {q : Sym2 H // ¬ q.IsDiag}) (i j : H) :
+    Measurable (winner (R := R) b z i j) := by
+  have hw : Measurable (sharedRttLog (R := R) z) := by unfold sharedRttLog; fun_prop
+  exact Measurable.ite (measurableSet_lt (measurable_pi_apply _) (measurable_pi_apply _))
+    (Measurable.ite (measurableSet_lt measurable_const
+      (hw.add (measurable_const.mul (measurable_pi_apply _)))) measurable_const measurable_const)
+    measurable_const
+
+omit [DecidableEq H] in
+private theorem winner_lower {i j : H} (hi : i ≠ j) (z : {q : Sym2 H // ¬ q.IsDiag})
+    (ha : 0 < (rttPrivateLoad : ℝ)) (b : ℝ) (pairs : ℕ) :
+    ENNReal.ofReal (orderStrips Real.pi (rttZ b) orderSlope pairs (pairs+1)).2 ≤
+      ∫⁻ θ : HyperSpace H R, winner b z i j θ ∂hyperMeasure := by
+  let σ := Real.sqrt (rttLogVariance : ℝ)
+  let m := Real.sqrt (rttMidVar : ℝ)
+  let d := (rttPrivateLoad : ℝ) / Real.sqrt 2
+  let a := m / σ
+  let e := d / σ
+  have hσ : 0 < σ := Real.sqrt_pos.mpr rttLogVariance_pos
+  have hm : 0 < m := Real.sqrt_pos.mpr rttMidVar_pos
+  have h2 : 0 < Real.sqrt 2 := by positivity
+  have he : 0 < e := div_pos (div_pos ha h2) hσ
+  have hp : 0 < a := div_pos hm hσ
+  have hu : a^2 + e^2 = 1 := by
+    dsimp only [a,e,m,σ,d]
+    rw [div_pow,div_pow,div_pow,← add_div,Real.sq_sqrt rttMidVar_pos.le,
+      Real.sq_sqrt rttLogVariance_pos.le,Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 2),
+      div_eq_iff rttLogVariance_pos.ne',one_mul]
+    rw [← midpointRttLogVariance_real]
+    change (rttLogVariance : ℝ) - rttPrivateLoad * rttPrivateLoad / ((2:ℤ) / ((1:ℕ) : ℝ)) +
+        rttPrivateLoad ^ 2 / 2 = _
+    norm_num
+    ring
+  have hs : (orderSlope : ℝ) = e / a := by
+    change (rttPrivateLoad : ℝ) / Real.sqrt ((1+1) * midpointRttLogVariance) = _
+    rw [midpointRttLogVariance_real,one_add_one_eq_two,Real.sqrt_mul (by norm_num)]
+    change (rttPrivateLoad : ℝ) / (Real.sqrt 2 * m) = (rttPrivateLoad / Real.sqrt 2 / σ) / (m / σ)
+    field_simp
+  let M := fun θ : HyperSpace H R =>
+    rttMid (sharedRttLog z θ) (θ (.xiHostNet i)) (θ (.xiHostNet j))
+  let D := fun θ : HyperSpace H R => rttContrast (θ (.xiHostNet i)) (θ (.xiHostNet j))
+  let X := fun θ => m⁻¹ * M θ
+  obtain ⟨hx,hy,hxy⟩ := rtt_mid_contrast_laws (R := R) hi z
+  have hi' : IndepFun X D hyperMeasure := hxy.comp (measurable_const_mul _) measurable_id
+  have hu' : e^2 + (-a)^2 = 1 := by rw [neg_sq,add_comm,hu]
+  rw [hs]
+  refine (strips_ordered (rotate_law hx hy hi' hu) (rotate_law hx hy hi' hu')
+    (rotate_indep hx hy hi' a e) (div_pos he hp) (rttZ b) pairs).trans ?_
+  refine lintegral_mono fun θ => ?_
+  change win (rttZ b) (e / a) (a * X θ + e * D θ) (e * X θ + -a * D θ) ≤ _
+  unfold win
+  split
+  · next h =>
+    have hd := win_order hp hu h.2
+    have hgt : θ (.xiHostNet j) < θ (.xiHostNet i) :=
+      sub_pos.mp (pos_of_mul_pos_right hd (inv_pos.mpr h2).le)
+    rw [winner,ite_eq_left hgt,longEndpoint]
+    refine le_of_eq (ite_eq_left ?_).symm
+    have heq : a * X θ + e * D θ =
+        (sharedRttLog z θ + pop.rtt.slope * pop.privateNetwork * θ (.xiHostNet i)) / σ := by
+      dsimp only [a,X,e,M,D,d,rttMid,rttContrast]
+      rw [rttPrivateLoad_eq]
+      field_simp
+      rw [Real.sq_sqrt (by norm_num : (0:ℝ) ≤ 2)]
+      ring
+    exact (div_lt_div_iff_of_pos_right hσ).mp (h.1.trans_eq heq)
+  exact zero_le
 
 omit [DecidableEq H] in
 private theorem endpoint_mass {i j : H} (hi : i ≠ j) (b : ℝ) (pairs : ℕ) :
@@ -94,18 +299,41 @@ theorem longRttMass_le {i j : H} (hi : i ≠ j) {b : ℝ} (hb : 0 < b) (pairs : 
     rw [baseRtt_private hi, mul_comm, ← div_lt_iff₀ hp]
     exact (Real.log_lt_iff_lt_exp (div_pos hb hp)).mp h
   have hm := endpoint_mass (R := R) hi b pairs
-  unfold longRttMass
-  dsimp only
-  split
-  next ha =>
-    have ha' : 0 ≤ a := of_decide_eq_true ha
+  have one (ha : 0 ≤ a) :
+      ENNReal.ofReal (endpointTailLower Real.pi (rttZ b) pairs) ≤
+      ∫⁻ θ : HyperSpace H R, (if b < PathSample.baseRtt (extractHyper θ) i j
+        then (1 : ℝ≥0∞) else 0) ∂hyperMeasure := by
     refine hm.trans (lintegral_mono fun θ => ?_)
     unfold longEndpoint
     split
     next h =>
       rw [ite_eq_left (gt θ (h.trans_le (add_le_add le_rfl (mul_le_mul_of_nonneg_left
-        (le_max_left ..) ha'))))]
+        (le_max_left ..) ha))))]
     exact zero_le
+  unfold longRttMass
+  dsimp only
+  split
+  · next ha =>
+    have ha' : 0 < a := of_decide_eq_true ha
+    change ENNReal.ofReal (max _ (_ + _ : ℝ)) ≤ _
+    rw [ENNReal.ofReal_max]
+    refine max_le (one ha'.le) (ENNReal.ofReal_add_le.trans ?_)
+    refine (add_le_add (winner_lower (R := R) hi z ha' b pairs)
+      (winner_lower (R := R) hi.symm z ha' b pairs)).trans ?_
+    rw [← lintegral_add_left (winner_measurable (R := R) b z i j)]
+    refine lintegral_mono fun θ => ?_
+    rcases lt_trichotomy (θ (.xiHostNet i)) (θ (.xiHostNet j)) with h|h|h
+    · rw [winner,winner,ite_eq_right h.not_gt,ite_eq_left h,zero_add,longEndpoint]
+      split
+      · next hl => rw [ite_eq_left (gt θ (by rw [max_eq_right h.le]; exact hl))]
+      exact zero_le
+    · simp [winner,h]
+    rw [winner,winner,ite_eq_left h,ite_eq_right h.not_gt,add_zero,longEndpoint]
+    split
+    · next hl => rw [ite_eq_left (gt θ (by rw [max_eq_left h.le]; exact hl))]
+    exact zero_le
+  split
+  · next ha => exact one (of_decide_eq_true ha)
   have hf : Measurable fun p : ℝ × ℝ => longEndpoint b p.1 p.2 :=
     Measurable.ite (measurableSet_lt measurable_const (measurable_fst.add
       (measurable_const.mul measurable_snd))) measurable_const measurable_const

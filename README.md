@@ -222,7 +222,14 @@ and link regime counts, the five queues' work and episode rates, and
 the [packet risk at release](docs/theorems.md#packet-risk-at-release).
 It separates ordinary packet drops from exhausted retries and bounds
 [misses from the propagation gate](docs/theorems.md#misses-from-the-propagation-gate)
-for each weight profile. It also bounds [static propagation error](docs/theorems.md#static-propagation-error).
+for each weight profile. The `gate rejection per remote` row gives a
+probability interval for a remote speaker losing its entire stream
+because the base round trip exceeds the synchronization limit. The
+misses per second on this row average over all draws from the prior.
+On a rejected route every output is silent. Other routes contribute
+zero to this row and can still miss samples for other reasons.
+
+The evaluator also bounds [static propagation error](docs/theorems.md#static-propagation-error).
 The `splitCap` input limits the standard deviation of the log odds of
 the forward share of a round trip. Any positive value is valid. The
 sender uses the observed delay interval without reading this input.

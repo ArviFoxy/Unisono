@@ -10521,15 +10521,21 @@ private def reportForcedMiss (rate ceiling price : Float) (pairs : Nat) (label :
   let pi := Float.acos (-1)
   let q := endpointRttTail pi ceiling pairs
   let prob := forcedMuteProbUpper pi ceiling pairs
+  let lower := longRttMass pi ceiling pairs
+  let guaranteed := rate * Float.exp (-maxClockLogRateK) * lower
   let upper := rate * Float.exp maxClockLogRateK * prob
   unless ceiling.isFinite && 0 < ceiling && (rttLogVariance : Float).isFinite && 0 < (rttLogVariance : Float) &&
-      q.isFinite && 0 ≤ q && q ≤ 1 && upper.isFinite && 0 ≤ prob && prob ≤ 1 do
+      q.isFinite && 0 ≤ q && q ≤ 1 && upper.isFinite && guaranteed.isFinite && 0 ≤ lower &&
+      (lower ≤ prob || agrees lower prob) && 0 ≤ prob && prob ≤ 1 do
     throw (IO.userError "Invalid propagation tail bound")
   let cost := if price == 0 then "0" else fmtTail (price*upper) 9
   IO.println (s!"{label} propagation RTT ceiling {fmtF (1000*ceiling) 6} ms, " ++
     s!"log variance {fmtF rttLogVariance 8} endpoint tail cap {fmtTail q 12} " ++
     s!"forced mute probability cap {fmtTail prob 12}, per remote misses/s cap {fmtTail upper 9} " ++
     s!"weighted {cost}")
+  IO.println (s!"{label} gate rejection per remote, permanent silence probability " ++
+    s!"[{fmtTail lower 12}, {fmtTail prob 12}], missed slots/s " ++
+    s!"[{fmtTail guaranteed 9}, {fmtTail upper 9}] (gate only, full prior)")
   return upper
 
 private def printClockBounds (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -12512,6 +12518,11 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       mute 1 0 == 1 && 0 < mute 0 (Float.exp 10) && mute 0 (Float.exp 10) < 1e-20 &&
       (fmtTail (mute 0 (Float.exp 10)) 12).startsWith "10^(" && fmtTail 0 12 == "underflow" do
     throw (IO.userError "RTT gate must respect the slope, shared scores and small upper tails")
+  let reject (slope : Float) :=
+    let _p : WorldPrior Float := {base with rtt := ⟨1,slope,1⟩}
+    longRttMass (Float.acos (-1)) 1 6
+  unless reject 0 == 0.5 && reject (-1) == 0.25 && 0.5 < reject 1 && reject 1 < 0.75 do
+    throw (IO.userError "Long paths use the larger host score with the supplied loading sign")
   -- Equal common and private variances give endpoint correlation 1/2.
   -- The two half-planes at the median intersect in a 120 degree sector.
   -- Its standard Gaussian mass is exactly 1/3. Doubling the deduction
@@ -12524,7 +12535,11 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     let v := rttDeviation pi 1 0.5 16
     let pass := bothRttLower pi 1 16
     let fail := forcedMuteProbUpper pi 1 16
-    unless sharedRttSd == (13 : Float) && pass ≤ 1/3 && 1/3 < 0.25 + 2*v &&
+    let reject := longRttMass pi 1 16
+    let wrong := (orderStrips pi 0 (2 * orderSlope) 16 17).2
+    unless 0.5 < reject && reject ≤ 2/3 && 2/3 < 2*wrong &&
+        longRttMass pi 1 0 == 0.5 &&
+        sharedRttSd == (13 : Float) && pass ≤ 1/3 && 1/3 < 0.25 + 2*v &&
         2/3 ≤ fail && fail < 0.75 && (pass+fail-1).abs < 1e-12 &&
         rttDeviation pi 1 0.5 0 == 0 do
       throw (IO.userError "Shared route variance must be counted exactly once at the median")

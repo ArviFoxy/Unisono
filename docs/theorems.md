@@ -591,13 +591,50 @@ increment. Reflecting the normals and replacing `(t, A)` with
 [`rtt_both_lower`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
 combines the two contributions after integration over the shared draws.
 
-[`longRun_forcedMiss_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
-multiplies this probability allowance by `rate × exp(κ)` to bound the
-expected long-run missed outputs per second due to this gate. Local
-speakers always pass. The proof integrates over the full population.
-`unifiedTightSolution_longRun_missed_le_forced_add` adds a separate term
-for silence and resume losses on eligible links. That term still needs
-a numerical bound. The gate by itself gives no guarantee of playback.
+For the lower bound, write `L(x)` for `endpointTailLower` at x. It
+bounds the standard normal upper tail from below. With k positive,
+either endpoint can put a route over the ceiling. To avoid counting
+a route twice, charge each endpoint only when its score is strictly
+larger. If X is its standardized log delay, a rotation of the Gaussian
+midpoint and difference gives a standard normal Y independent of X.
+This endpoint contributes when `X > z` and `Y < s X`, where
+`s = k / √(2v − k²)`. This retains the shared part of both delays.
+
+[`orderStrips`](../lean/Unisono/Bellman/Kernel.lean) starts with
+`V₋₁ = 0`. For i from 0 through n it uses
+
+```text
+xᵢ = z + i / √(n + 1)
+Vᵢ = max(Vᵢ₋₁, L(−s xᵢ))
+Q = max(L(z), 2 × Σᵢ (Vᵢ − Vᵢ₋₁) L(xᵢ)).
+```
+
+On `X > xᵢ`, the conditional chance that this endpoint is larger
+is at least Vᵢ. Each increase contributes only once. The factor two
+adds the disjoint cases for the two endpoints. With k zero, use
+`Q = L(z)`. With k negative, both endpoints must clear the cutoff.
+Their conditional independence gives `Q = L(z)²` by the second
+moment inequality. [`longRttMass_le`](../lean/Unisono/Bellman/Forward.lean)
+proves the resulting lower bound for every positive cutoff.
+
+Let P be the upper probability bound above. On a rejected route the
+implemented receiver misses every output. On eligible routes this
+component is zero. [`Gate.remote_rate`](../lean/Unisono/Bellman/Savings.lean)
+bounds its long-run expected misses per second on a remote speaker by
+
+```text
+rate × exp(−κ) × Q  ≤  gate misses/s  ≤  rate × exp(κ) × P.
+```
+
+The random device start contributes a finite expected boundary term
+that vanishes after division by the horizon. `Gate.price_interval`
+sums over speakers before taking the limit. Local speakers always pass.
+`Gate.controller_lower` multiplies the lower rate by `c.missed` and
+the fraction of remote speakers to lower-bound the current controller's
+`avgExpectedCost`. Other policies can have different admission rules.
+[`unifiedTightSolution_longRun_missed_le_forced_add`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncAdmission.lean)
+keeps silence and extra skipped frames on eligible routes separate.
+That contribution still needs a numerical bound.
 
 ### Static propagation error
 
@@ -2208,11 +2245,9 @@ includes links rejected by the controller's synchronization gate.
 For a positive cutoff y, let Q(y) be `longRttMass`, a lower bound on
 Pr[τ > y]. A single endpoint has Gaussian log delay with variance
 `rttLogVariance`. The corresponding standardized cutoff is `rttZ y`.
-For a nonnegative private loading, one endpoint clearing the cutoff
-suffices. For a negative loading both endpoints must clear it. Given
-the shared draws the two endpoint events are independent with a common
-probability. Its second moment is at least its squared mean. Hence Q
-uses the single Gaussian tail bound or its square, respectively.
+The [propagation calculation](#misses-from-the-propagation-gate)
+uses the two possible endpoint orderings for positive private loading
+and the probability of both endpoints clearing y for negative loading.
 For large positive cutoffs `endpointTailLower` evaluates the tail
 directly to avoid subtracting a rounded CDF from one.
 

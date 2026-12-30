@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Overflow
+public import Unisono.Bellman.Forward
 public import Unisono.Solutions.Adaptive.UnifiedTightService
 public import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 
@@ -28,6 +29,249 @@ variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
 local notation "W" => unifiedWorld dep
+
+omit pop in
+/-- A finite additive bound on every positive horizon has zero long-run cost. -/
+theorem longRun_le_of_boundary {f g : Time → ℝ≥0∞} {b : ℝ≥0∞} (hb : b ≠ ⊤)
+    (h : ∀ t, 0 < t → f t ≤ g t + b) : longRun f ≤ longRun g := by
+  have h₀ : longRun (fun _ => b) = 0 := by
+    simpa only [longRun, ENNReal.div_top] using (ENNReal.Tendsto.const_div
+      ENNReal.tendsto_ofReal_atTop (Or.inr hb)).limsup_eq
+  refine le_trans ?_ ((Adaptive.Unified.longRun_add_le g (fun _ => b)).trans_eq (by rw [h₀, add_zero]))
+  exact limsup_le_limsup ((eventually_gt_atTop (0 : Time)).mono
+    fun t ht => ENNReal.div_le_div_right (h t ht) _)
+
+namespace Gate
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.Unified (lintegral_unified_fst)
+open ProbabilityTheory
+
+local notation "U" => UnifiedSpace H R
+local notation "low" => Real.exp (-maxClockLogRate) * dep.rate
+local notation "high" => Real.exp maxClockLogRate * dep.rate
+
+def rejected (kn : TightKnobs ℝ) (r : Fin R) : HyperSpace H R → ℝ≥0∞ :=
+  {θ | ¬ tightInGate dep la c kn r θ}.indicator (fun _ => 1)
+
+omit [Fintype H] [TimingSupport pop] in
+private theorem rejected_meas (kn : TightKnobs ℝ) (r : Fin R) :
+    Measurable (rejected dep la c kn r) :=
+  measurable_const.indicator (measurableSet_tightInGate dep la c kn r).compl
+
+omit [Fintype H] in
+include hk in
+/-- Each remote speaker can lose its entire stream to the propagation
+ceiling. Local speakers always pass this particular check. -/
+theorem rejection (pairs : ℕ) (r : Fin R) :
+    (∫⁻ p : U, rejected dep la c kn r p.1 ∂unifiedMeasure) ∈ Set.Icc
+      (if dep.host r = dep.sender then 0 else
+        ENNReal.ofReal (longRttMass Real.pi (syncBaseRttGate dep la c kn) pairs))
+      (if dep.host r = dep.sender then 0 else
+        ENNReal.ofReal (forcedMuteProbUpper Real.pi (syncBaseRttGate dep la c kn) pairs)) := by
+  rw [lintegral_unified_fst (rejected_meas dep la c kn r)]
+  by_cases he : dep.host r = dep.sender
+  · simp [rejected, tightInGate_iff_rtt, he]
+  have hg := syncBaseRttGate_pos dep la c hk
+  rw [ite_eq_right he, ite_eq_right he]
+  constructor
+  · refine (longRttMass_le (R := R) (Ne.symm he) hg pairs).trans_eq ?_
+    refine lintegral_congr fun θ => ?_
+    simp only [rejected, Set.indicator, Set.mem_ofPred_eq, tightInGate_iff_rtt, he,
+      false_or, not_le]
+  · refine le_trans (lintegral_indicator_one (μ := hyperMeasure)
+      (measurableSet_tightInGate dep la c kn r).compl).le ?_
+    refine (measure_mono ?_).trans (baseRtt_gt_prob_le (Ne.symm he) hg pairs)
+    intro θ h
+    exact lt_of_not_ge fun hle => h ((tightInGate_iff_rtt dep la c kn r θ).mpr (.inr hle))
+
+/-- The actual missed-sample charge on rejected paths through time T. -/
+def missPrefix (kn : TightKnobs ℝ) (r : Fin R) (T : Time) (p : U) : ℝ≥0∞ :=
+  ∑' k, if ((W p).speaker r).out k < T then forcedMiss dep la c kn p r k else 0
+
+omit [Fintype H] in
+private theorem missPrefix_eq (r : Fin R) (T : Time) (p : U) :
+    missPrefix dep la c kn r T p =
+      rejected dep la c kn r p.1 * (speakerSampleCount dep p r T : ℝ≥0∞) := by
+  by_cases hg : tightInGate dep la c kn r p.1
+  · simp [missPrefix, forcedMiss, rejected, Set.indicator, hg]
+  simp only [missPrefix, forcedMiss, rejected, Set.indicator, Set.mem_ofPred_eq, hg,
+    not_false_eq_true, ↓reduceIte, one_mul, speakerSampleCount_eq_tsum,
+    unifiedTightSolution_missedAt_eq_one_of_not_inGate dep la c kn p r hg, Nat.cast_one]
+
+private def boundary (r : Fin R) (p : U) : ℝ :=
+  (low + high) * |PathSample.devStartTime (extractDyn p.2) (dep.device r)| + 1
+
+omit [DecidableEq H] [Fintype H] [TimingSupport pop] in
+private theorem boundary_integrable (r : Fin R) :
+    Integrable (boundary dep r) unifiedMeasure := by
+  have hs : MeasurePreserving (Prod.snd : U → DynSpace H R)
+      unifiedMeasure dynMeasure := measurePreserving_snd
+  have hg : MeasurePreserving (fun ω : DynSpace H R => ω (.devStartG (dep.device r)))
+      dynMeasure (gaussianReal 0 1) := measurePreserving_eval_infinitePi dynCoordLaw _
+  have hi := (hg.comp hs).integrable_comp_of_integrable
+    ((memLp_id_gaussianReal 1).integrable (by simp))
+  exact ((hi.const_mul pop.startupStd).abs.const_mul (low + high)).add (integrable_const 1)
+
+omit [Fintype H] in
+private theorem missPrefix_bounds (r : Fin R) {T : Time} (hT : 0 < T) (p : U) :
+    let q := rejected dep la c kn r p.1
+    let e := ENNReal.ofReal (boundary dep r p)
+    q * ENNReal.ofReal low * ENNReal.ofReal T ≤ missPrefix dep la c kn r T p + e ∧
+      missPrefix dep la c kn r T p ≤ q * ENNReal.ofReal high * ENNReal.ofReal T + e := by
+  dsimp only
+  rw [missPrefix_eq]
+  by_cases hg : tightInGate dep la c kn r p.1
+  · simp [rejected, Set.indicator, hg]
+  have h₁ : 0 ≤ low := mul_nonneg (Real.exp_pos _).le dep.rate_pos.le
+  have h₂ : 0 ≤ high := mul_nonneg (Real.exp_pos _).le dep.rate_pos.le
+  let s := PathSample.devStartTime (extractDyn p.2) (dep.device r)
+  have he : 0 ≤ boundary dep r p :=
+    add_nonneg (mul_nonneg (add_nonneg h₁ h₂) (abs_nonneg s)) zero_le_one
+  simp only [rejected, Set.indicator, Set.mem_ofPred_eq, hg, not_false_eq_true, ↓reduceIte,
+    one_mul, ← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul h₁, ← ENNReal.ofReal_mul h₂,
+    ← ENNReal.ofReal_add (Nat.cast_nonneg _) he, ← ENNReal.ofReal_add (mul_nonneg h₂ hT.le) he]
+  obtain ⟨hl,hu⟩ := speakerSampleCount_bounds dep p r hT
+  unfold boundary
+  constructor
+  · apply ENNReal.ofReal_le_ofReal
+    linarith only [hl, mul_le_mul_of_nonneg_left
+      (max_le (abs_nonneg s) (le_abs_self s)) h₁, mul_nonneg h₂ (abs_nonneg s)]
+  · apply ENNReal.ofReal_le_ofReal
+    linarith only [hu, mul_le_mul_of_nonneg_left
+      (max_le (abs_nonneg s) (neg_le_abs s)) h₂, mul_nonneg h₁ (abs_nonneg s)]
+
+omit pop in
+private theorem linear_rate (a : ℝ≥0∞) : longRun (fun t => a * ENNReal.ofReal t) = a := by
+  unfold longRun
+  refine (limsup_congr (v := fun _ => a) ?_).trans (limsup_const a)
+  filter_upwards [eventually_gt_atTop (0 : Time)] with t ht
+  exact ENNReal.mul_div_cancel_right (ENNReal.ofReal_pos.mpr ht).ne' ENNReal.ofReal_ne_top
+
+omit [DecidableEq H] [Fintype H] [TimingSupport pop] in
+private theorem finite_edge {w : Fin R → ℝ≥0∞} (hw : ∀ r, w r ≠ ⊤) :
+    let e := fun p : U => ∑ r, w r * ENNReal.ofReal (boundary dep r p)
+    AEMeasurable e unifiedMeasure ∧ (∫⁻ p, e p ∂unifiedMeasure) ≠ ⊤ := by
+  have hm (r : Fin R) : AEMeasurable
+      (fun p => w r * ENNReal.ofReal (boundary dep r p)) unifiedMeasure :=
+    aemeasurable_const.mul (ENNReal.measurable_ofReal.comp_aemeasurable
+      (boundary_integrable dep r).aestronglyMeasurable.aemeasurable)
+  refine ⟨Finset.aemeasurable_fun_sum _ fun r _ => hm r, ?_⟩
+  dsimp only
+  rw [lintegral_finsetSum' _ (fun r _ => hm r)]
+  refine ENNReal.sum_ne_top.mpr fun r _ => ?_
+  rw [lintegral_const_mul' _ _ (hw r)]
+  exact ENNReal.mul_ne_top (hw r) (boundary_integrable dep r).lintegral_lt_top.ne
+
+omit [Fintype H] in
+private theorem weighted_rate {w : Fin R → ℝ≥0∞} (hw : ∀ r, w r ≠ ⊤) :
+    let m := ∑ r, w r * ∫⁻ p : U, rejected dep la c kn r p.1 ∂unifiedMeasure
+    longRun (fun t => ∫⁻ p, ∑ r, w r * missPrefix dep la c kn r t p ∂unifiedMeasure) ∈
+      Set.Icc (m * ENNReal.ofReal low) (m * ENNReal.ofReal high) := by
+  obtain ⟨hm, he⟩ := finite_edge dep hw
+  let m := ∑ r, w r * ∫⁻ p : U, rejected dep la c kn r p.1 ∂unifiedMeasure
+  have scale (a t : ℝ≥0∞) : m * a * t =
+      ∫⁻ p : U, ∑ r, w r * (rejected dep la c kn r p.1 * a * t) ∂unifiedMeasure := by
+    have hq (r : Fin R) : Measurable fun p : U => rejected dep la c kn r p.1 :=
+      (rejected_meas dep la c kn r).comp measurable_fst
+    have hm' (r : Fin R) : Measurable (fun p : U => w r * (rejected dep la c kn r p.1 * a * t)) :=
+      measurable_const.mul (((hq r).mul_const a).mul_const t)
+    rw [lintegral_finsetSum _ (fun r _ => hm' r)]
+    simp only [m, sum_mul]
+    refine sum_congr rfl fun r _ => ?_
+    rw [lintegral_const_mul' _ _ (hw r), lintegral_mul_const _ ((hq r).mul_const _),
+      lintegral_mul_const _ (hq r), mul_assoc, mul_assoc, mul_assoc]
+  constructor
+  · refine (linear_rate (m * ENNReal.ofReal low)).symm.le.trans (longRun_le_of_boundary he ?_)
+    intro t ht
+    rw [scale, ← lintegral_add_right' _ hm]
+    apply lintegral_mono
+    intro p
+    dsimp only
+    rw [← sum_add_distrib]
+    exact sum_le_sum fun r _ => by
+      rw [← mul_add]
+      exact mul_le_mul_right (missPrefix_bounds dep la c (kn := kn) r ht p).1 _
+  · refine (longRun_le_of_boundary he ?_).trans_eq (linear_rate (m * ENNReal.ofReal high))
+    intro t ht
+    rw [scale, ← lintegral_add_right' _ hm]
+    apply lintegral_mono
+    intro p
+    dsimp only
+    rw [← sum_add_distrib]
+    exact sum_le_sum fun r _ => by
+      rw [← mul_add]
+      exact mul_le_mul_right (missPrefix_bounds dep la c (kn := kn) r ht p).2 _
+
+omit [Fintype H] in
+include hk in
+/-- Sum simultaneous horizons before taking the long-run rate. This also
+allows dependent routes and speakers on the same host. -/
+theorem price_interval (pairs : ℕ) {w : Fin R → ℝ≥0∞} (hw : ∀ r, w r ≠ ⊤) :
+    let price := ∑ r, if dep.host r = dep.sender then 0 else w r
+    let g := syncBaseRttGate dep la c kn
+    longRun (fun t => ∫⁻ p, ∑ r, w r * missPrefix dep la c kn r t p ∂unifiedMeasure) ∈
+      Set.Icc (price * ENNReal.ofReal (longRttMass Real.pi g pairs) * ENNReal.ofReal low)
+        (price * ENNReal.ofReal (forcedMuteProbUpper Real.pi g pairs) * ENNReal.ofReal high) := by
+  have h := weighted_rate dep la c (kn := kn) hw
+  refine ⟨le_trans (mul_le_mul_left ?_ _) h.1, h.2.trans (mul_le_mul_left ?_ _)⟩
+  · rw [sum_mul]
+    refine sum_le_sum fun r _ => ?_
+    have hr := mul_le_mul_right (rejection dep la c hk pairs r).1 (w r)
+    simpa only [ite_mul, mul_ite, zero_mul, mul_zero] using hr
+  · rw [sum_mul]
+    refine sum_le_sum fun r _ => ?_
+    have hr := mul_le_mul_right (rejection dep la c hk pairs r).2 (w r)
+    simpa only [ite_mul, mul_ite, zero_mul, mul_zero] using hr
+
+omit [Fintype H] in
+include hk in
+/-- Rate on one remote speaker, counting only permanent rejection.
+The clock envelopes allow any dependence of output times on rejection. -/
+theorem remote_rate (pairs : ℕ) {r : Fin R} (hr : dep.host r ≠ dep.sender) :
+    let g := syncBaseRttGate dep la c kn
+    longRun (fun t => ∫⁻ p, missPrefix dep la c kn r t p ∂unifiedMeasure) ∈
+      Set.Icc (ENNReal.ofReal (longRttMass Real.pi g pairs) * ENNReal.ofReal low)
+        (ENNReal.ofReal (forcedMuteProbUpper Real.pi g pairs) * ENNReal.ofReal high) := by
+  let w := fun j : Fin R => if j = r then (1 : ℝ≥0∞) else 0
+  have hw (j) : w j ≠ ⊤ := by
+    by_cases hj : j = r <;> simp [w, hj]
+  have hs : (∑ j, if dep.host j = dep.sender then 0 else w j) = 1 := by
+    rw [sum_eq_single r]
+    · simp [hr, w]
+    · intro j _ hj
+      simp [w, hj]
+    · simp
+  have h := price_interval dep la c hk pairs hw
+  dsimp only at h
+  rw [hs] at h
+  simpa [w, ite_mul] using h
+
+/-- Missed-sample weight for the remote fraction of the room. Each
+speaker counts, including speakers sharing a host or device. -/
+def roomPrice : ℝ≥0∞ :=
+  ∑ r : Fin R, if dep.host r = dep.sender then 0 else (c.missed : ℝ≥0∞) * (R : ℝ≥0∞)⁻¹
+
+omit [Fintype H] in
+include hk in
+/-- This part of the implemented controller's cost is incurred even
+if every request inside the propagation ceiling succeeds. -/
+theorem controller_lower (pairs : ℕ) (hR : 0 < R) :
+    roomPrice dep c * ENNReal.ofReal (longRttMass Real.pi (syncBaseRttGate dep la c kn) pairs) *
+      ENNReal.ofReal low ≤ (S).avgExpectedCost unifiedMeasure (W) la c := by
+  let w := fun _ : Fin R => (c.missed : ℝ≥0∞) * (R : ℝ≥0∞)⁻¹
+  have hw (r) : w r ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
+    (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne'))
+  refine (price_interval dep la c hk pairs hw).1.trans ?_
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun p => ?_
+  dsimp only [w, World.accruedCost, World.accruedOutputs, missPrefix]
+  rw [← mul_sum, mul_assoc]
+  refine le_trans (mul_le_mul_right (mul_le_mul_right (sum_le_sum fun r _ =>
+    tsum_le_tsum fun k => ?_) _) _) le_add_self
+  unfold forcedMiss
+  split_ifs <;> first | exact le_rfl | exact zero_le
+
+end Gate
 
 /-- Only accepted requests earn credit, even following a gap. -/
 def acceptedCredit (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
