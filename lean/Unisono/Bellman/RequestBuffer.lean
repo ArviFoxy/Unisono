@@ -694,6 +694,71 @@ theorem unused_eq (p : U) (r : Fin R) (n : ℕ) :
   have hu := mt (confirmedAt_fresh dep la c hk p r (τs r) hc) hf
   simp only [ite_eq_right hf,hu,not_false_eq_true,stale_closed dep la c hk p r k hf]
 
+/-- Selected silent opportunities caused by an expired or missing
+clock, using the receiver's state at the request event. -/
+def staleSlots (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      ¬ fresh dep la c hk p r k then 1 else 0
+
+/-- Selected silent opportunities with a fresh clock. Timing fences,
+motion constraints and restart decisions are still charged here. -/
+def freshIdle (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      fresh dep la c hk p r k ∧ receiverClosed dep la c hk p r k then 1 else 0
+
+local notation "stale" => staleSlots dep la c hk τs
+local notation "rest" => freshIdle dep la c hk τs
+
+theorem unused_split (t : Time) (r : Fin R) (p : U) :
+    unused dep la c hk τs p r (K p r t) = rest t r p + stale t r p := by
+  rw [unused_eq,freshIdle,staleSlots,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  by_cases h : fresh dep la c hk p r k
+  · simp only [h,true_and,not_true_eq_false,and_false,↓reduceIte,add_zero]
+  simp only [h,Bool.false_eq_true,and_false,↓reduceIte,not_false_eq_true,and_true,zero_add,
+    stale_closed dep la c hk p r k h]
+
+include hb in
+private theorem selected_measurable (r : Fin R) (k : ℕ) :
+    MeasurableSet {p | selected dep la c hk p r (τs r) k} := by
+  have hw := unifiedWorld_measurableWorld dep
+  have hm (b : ℕ) : Measurable fun p => boundary dep p r (τs r) b :=
+    (hw.capture _).add_const _
+  simp only [selected,Set.ofPred_exists,Set.ofPred_and]
+  refine MeasurableSet.iUnion fun b => (measurableSet_le (hm b) (hw.out r k)).inter
+    ((measurableSet_lt (hw.out r k) (hm (b+1))).inter (MeasurableSet.inter ?_
+      (Direct.originalBy_measurable dep la c hk r (τs r) b hb)))
+  have hc : Measurable fun p => K p r (boundary dep p r (τs r) b) :=
+    Measurable.find (f := fun n (_ : U) => n)
+      (p := fun n p => boundary dep p r (τs r) b ≤ ((W p).speaker r).out n)
+      (fun _ => measurable_const) (fun n => measurableSet_le (hm b) (hw.out r n))
+      (fun p => exists_out_ge dep p r _)
+  exact measurableSet_eq_fun
+    ((measurable_of_countable (fun n => inQuota dep.rate B n k)).comp hc) measurable_const
+
+include hb in
+private theorem stale_measurable (t : Time) (r : Fin R) : Measurable (stale t r) := by
+  refine count_measurable dep t r (fun k p => ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      ¬ fresh dep la c hk p r k) ?_
+  intro k
+  obtain ⟨hf',hs⟩ := inputs_measurable dep la c hk τs r k
+  exact (callbackClosed_set dep r k).compl.inter
+    ((hs.inter (selected_measurable dep la c hk τs hb r k)).inter
+      (measurableSet_eq_fun hf' measurable_const).compl)
+
+private theorem stale_le_unconfirmed (t : Time) (r : Fin R) (p : U) :
+    stale t r p ≤ unconfirmed dep la c hk τs t r p := by
+  unfold staleSlots unconfirmed
+  refine sum_le_sum fun k _ => ?_
+  split
+  · next h =>
+    have hn := mt (confirmedAt_fresh dep la c hk p r (τs r) h.1) h.2.2
+    exact le_of_eq (ite_eq_left ⟨h.1,h.2.1.2,hn⟩).symm
+  exact Nat.zero_le _
+
 /-- Total unused opportunities on this trajectory across all speakers. -/
 def idle (t : Time) (p : U) := ∑ r, unused dep la c hk τs p r (K p r t)
 local notation "idleK" => idle dep la c hk τs
@@ -765,6 +830,21 @@ local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
 local notation "rise" h:max => ENNReal.ofReal
   (Unisono.Solutions.Adaptive.UnifiedTightWindowKernel.switchRate cfg tp h)
 local notation "joint" => Balance.jointRate dep la c hk τs cuts ref
+
+/-- The same target after moving stale clocks to the probe bill. -/
+def freshTarget (t : Time) (p : U) := issued t p + L t p + ∑ j, rest t j p
+
+include hb in
+theorem joint_le_fresh (ratio h : ℝ) :
+    joint ratio h ≤ Balance.jointRate dep la c hk τs cuts
+      (freshTarget dep la c hk τs) ratio h + c.missed * unconfirmedRate dep la c hk τs := by
+  refine (Balance.jointRate_split dep la c hk τs cuts ref ratio h
+    (freshTarget dep la c hk τs) stale (stale_measurable dep la c hk τs hb) ?_).trans ?_
+  · intro t p
+    simp only [target,idle,unused_split,freshTarget,sum_add_distrib,add_assoc]
+  refine add_le_add le_rfl (mul_le_mul_of_nonneg_left ?_ zero_le)
+  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (Erasure.count_mono (stale_le_unconfirmed dep la c hk τs t)) _)
 
 include hR hb in
 /-- Actual units of the shortfall before removing delay increases.

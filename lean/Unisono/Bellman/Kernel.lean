@@ -1927,6 +1927,19 @@ The choice of probes in the control path is unchanged. -/
 def allowance (p : DerivedParams K) (ref : K) (xs : List (K × K)) : K :=
   (List.range (cells p)).foldl (fun acc i => sMax acc (best p (left p ref i) xs)) s0
 
+/-- The edge estimate floors the measured RTT before adding slope error. -/
+def floorPrice (p : DerivedParams K) : K :=
+  sAdd (sDiv p.knobs.rttFloor (sAdd s1 s1)) (sMul p.syncSlopeCap p.fenceAge)
+
+/-- Sufficient evidence for admission of a new audio header. The
+schedule timeout uses the same capture count as the sender. A strict
+price test excludes an empty cell, whose allowance equals the budget. -/
+def admits (cfg : AlgConfig H R K) (p : DerivedParams K) (b : Nat) (price : K) : Bool :=
+  AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
+      (sMul (AlgScalar.ofNat b) cfg.blockDur) &&
+    AlgScalar.le (sAdd (step p) (step p)) p.fenceAge &&
+    AlgScalar.le (floorPrice p) p.syncBudget && AlgScalar.lt price p.syncBudget
+
 /-- Sender offset and extrapolation before oscillator and device errors. -/
 def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
   if cfg.host r = cfg.sender then s0
@@ -1984,6 +1997,12 @@ def premium (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (delay : K
 of which exchanges the sender selects. -/
 def clockRisk (p : DerivedParams K) (delay pi : K) (pairs : Nat) : K :=
   sMax s0 (driftRttRisk pi pairRateRms (sMul (sExp maxClockLogRateK) (replyLag p delay)) pairs)
+
+/-- Fraction of captured time paid for the probe clock test. Local
+speakers always pass. Packet outages are accounted for separately. -/
+def admissionRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
+    (pi : K) (pairs : Nat) : K :=
+  speakerMean fun r => if cfg.host r = cfg.sender then s0 else clockRisk p (delay r) pi pairs
 
 def clockCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
     (pi : K) (pairs : Nat) : K :=

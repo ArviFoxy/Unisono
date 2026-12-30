@@ -334,7 +334,8 @@ def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
                 ValidPongAt dep lookahead c knobs p la peer k₂ t₂ s₂₁ a₂₂ s₂₃ a₂₄ →
                 rs s_open < rs t₁ → rs t₁ < rs s_open + (1 / 2) * knobs.syncWin →
                 rs s_open < rs t₂ → rs t₂ < rs s_open + (1 / 2) * knobs.syncWin →
-                sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃))
+                sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃) ∧
+                e.minRtt ≤ max knobs.rttFloor ((rh a₁₂ - rs s₁₁) + (rs a₁₄ - rh s₁₃)))
          ∨ (∃ a_gap b_gap : ℝ,
               e.refTime - 2 * knobs.syncWin ≤ a_gap
               ∧ a_gap + (1 / 4) * knobs.syncWin ≤ b_gap
@@ -422,9 +423,14 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
         clampSymK_abs_le hcap_nn e.slope
       refine ⟨hbr_gate, hcl, tNow, t_e, hnow, by rw [hte_read, hnow]; exact hte_le,
         by rw [hte_read, hnow]; exact hage_le, sumFB, hsum_le.trans hrtt_le, ?_,
-        by simpa only [hte_read] using hbranch⟩
-      exact syncInfoFor_offset_le dep p dst tp e hnow hte_read hage_nn hage_le hcap_nn hgate
-        hsum_le hoff_e
+        ?_⟩
+      · exact syncInfoFor_offset_le dep p dst tp e hnow hte_read hage_nn hage_le hcap_nn hgate
+          hsum_le hoff_e
+      simp only [hte_read]
+      refine hbranch.imp_left ?_
+      rintro ⟨s,hl,hu,h⟩
+      exact ⟨s,hl,hu,fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
+        (h k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1⟩
 
 /-- `applySync` preserves `SyncInfoWinCov` on `st.sync`. -/
 theorem applySync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -593,9 +599,10 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
         rw [hev_n]; exact lt_of_lt_of_le h1hi (hp1_le hp1_obs)))
       have hk2_lt : k₂ < n + 1 := Nat.lt_succ_of_lt (hv2.step_lt_of_read_lt (by
         rw [hev_n]; exact lt_of_lt_of_le h2hi (hp1_le hp1_obs)))
-      have hF := (hp1_k k₁ hk1_lt t₁ s₁₁ a₁₂ s₁₃ a₁₄ hv1 h1lo h1hi).1
+      obtain ⟨hF,_,hRtt⟩ := hp1_k k₁ hk1_lt t₁ s₁₁ a₁₂ s₁₃ a₁₄ hv1 h1lo h1hi
       have hB := (hp1_k k₂ hk2_lt t₂ s₂₁ a₂₂ s₂₃ a₂₄ hv2 h2lo h2hi).2.1
-      rw [hact_eq]; linarith
+      rw [hact_eq]
+      exact ⟨add_le_add hF hB, max_le_max le_rfl hRtt⟩
     · right
       dsimp only [useP12] at hu
       rw [Bool.and_eq_true, not_and] at hu

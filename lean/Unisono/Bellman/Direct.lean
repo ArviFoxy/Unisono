@@ -338,6 +338,17 @@ private theorem actual_eq (hb : tightFreshAudioBudgetOk dep la c kn) (p : U) :
     rw [exists_comm]
   · simp only [hc, Bool.false_eq_true, false_and, ↓reduceIte]
 
+theorem originalBy_measurable (hb : tightFreshAudioBudgetOk dep la c kn) :
+    MeasurableSet {p | originalBy dep la c hk r τ p b} := by
+  have h := measurableSet_eq_fun (measurable_actual dep la c hk r τ b)
+    (measurable_const (a := 0))
+  refine Eq.mp (congrArg MeasurableSet ?_) h
+  ext p
+  simp only [Set.mem_ofPred_eq,actual_eq dep la c hk r τ b hb]
+  split
+  · next h => exact iff_of_true rfl h
+  · next h => exact iff_of_false one_ne_zero h
+
 section Rate
 variable (τs : Fin R → ℝ)
 

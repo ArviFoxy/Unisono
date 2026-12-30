@@ -651,6 +651,15 @@ sender update. The `request clock` line reports how many consecutive
 intervals one admitted original protects against clock expiry. A later
 repair or a standalone update can also keep the clock fresh.
 
+`byProbes` counts selected slots where the local clock or the probe
+history of the current original suffices to prove freshness. This test
+can miss an older header that still works. The `request probes` lines
+show the slot rate left after accounting for clock drift, before
+subtracting failed probe exchanges. The `request savings test` shows
+how much those failures and the remaining timing and playback errors
+can cost together while still beating silence. Both costs need bounds
+under the full prior.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

@@ -4072,8 +4072,51 @@ slots with a complete window and a fresh clock from below by
 
     max(0, (q / b) × f / E − D_transit − erasureLimit − H).
 
-The full-prior value of H is open. Passing the freshness check alone
-does not guarantee a valid timing fence or a reachable position.
+[SenderClock](../lean/Unisono/Bellman/SenderClock.lean) bounds H from
+the sender's probe exchanges. Choose a combined forward and return delay
+budget τₚ for each speaker. The analysis checks that a probe and its reply fit in
+one cell, including timer waits (`ProbeGrid.Fits`). It also checks the
+sender's schedule timeout, the minimum round-trip time used by its
+estimator, and the time available to keep the header fresh through the
+request (`RequestBuffer.ProbeContract`). These are inequalities on the
+known parameters.
+
+Each cell lasts `syncWin / 8` in the sender's clock. At handover,
+look back over two synchronization windows plus the maximum allowed
+age of an estimate. Suppose every whole cell contains a valid reply
+whose half round-trip time plus the allowed drift is below the
+admission budget. `ready_of_cells` shows that after the schedule
+timeout the actual sender marks the audio header ready. A newer
+reply may replace an earlier one. The proof tracks both the latest
+timestamp and the minimum round-trip time in the estimator's completed
+window. In a replay, `byProbes` uses the recorded valid replies for
+this sufficient test on the current original. Failure of the test
+alone does not imply a stale clock.
+
+For the prior calculation, let O be the limsup rate of
+`ProbeGrid.admissionOutage`, weighted by capture duration and averaged
+over speakers. The event requires a cell in the search interval where
+every feasible starting point encounters a failed exchange. Either a
+leg is lost or the combined delivery delay exceeds τₚ. Local speakers
+contribute zero. Let K be the speaker mean of the clock risk from
+`ProbeGrid.admissionRisk`, also zero locally. The clock test applies
+once across all cells for a remote speaker. The initial schedule and
+first probe window have zero long-run charge. The proof makes no
+extra independence assumptions about packet deliveries, device times
+or clock updates.
+
+`RequestBuffer.unconfirmedRate_le` pairs each unconfirmed selected
+slot with a distinct capture frame for that speaker. Its index is the
+block's first frame plus the slot offset within the shifted interval.
+The quota is at most b, and each frame lasts at least 1/(f E).
+Consequently, `Transit.probe_buffer_rate` can replace H in the lower
+bound by
+
+    H ≤ f × E × (K + O).
+
+The value of O under the full prior is open. Passing the freshness
+check alone does not guarantee a valid timing fence or a reachable
+position.
 
 Let N_idle count selected slots withheld with a fresh clock plus
 unconfirmed selected slots with a stale clock. Write X for the
@@ -4095,7 +4138,23 @@ two [transit comparisons](../lean/Unisono/Bellman/Transit.lean) give
 
 Closed slots enter the controller comparison once, through the final
 term. The first inequality bounds the settled receiver component of
-`betweenLoss`. A quantitative full-prior bound on J_cache is still needed.
+`betweenLoss`.
+
+`RequestBuffer.unused_split` separates silent selected slots with a
+fresh clock from those with a stale one. Define J_fresh by keeping
+only the first group in N_idle, with the same clock error and credits.
+`Transit.settledBetween_add_probes_le` and
+`Transit.controller_add_probes_le` allow the following substitution
+in both comparisons.
+
+    J_cache ≤ J_fresh + c.missed × f × E × (K + O).
+
+The evaluator subtracts the known clock charge from the previous
+margin and reports the budget for `J_fresh + c.missed × f × E × O`.
+Both terms are still open. This decomposition can overestimate the
+cost when an older update protects many later requests or when delivery
+credits would have absorbed stale slots in J_cache. A small unused
+count alone cannot prove useful playback.
 For instance, if every original missed the chosen deadline, the
 reference block might always be absent. The unused count could then
 vanish during silence while D still charges the late originals.

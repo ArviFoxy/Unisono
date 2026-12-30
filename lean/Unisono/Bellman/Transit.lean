@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.RequestBuffer
+public import Unisono.Bellman.SenderClock
 public import Unisono.Bellman.ProbeAttempts
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -786,6 +786,67 @@ theorem controller_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) 
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh) le_rfl
+
+variable (start : ℕ) (δ : Fin R → ℝ)
+
+local notation "probeCost" => jointAllowance dep τs cuts la c hk
+  (RequestBuffer.freshTarget dep la c hk τs)
+local notation "probeBill" n:max => (c.missed : ℝ≥0∞) * RequestBuffer.probeDebit dep la c δ kn n
+
+/-- Each unconfirmed opportunity is charged to a distinct capture
+frame. The remaining probe outage rate involves only the paths of the
+two packets and the schedule of attempts. -/
+theorem probe_buffer_rate
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) :
+    frac * ENNReal.ofReal slow -
+      (RequestBuffer.probeDebit dep la c δ kn pairs +
+        (debit dep τs cuts pairs + ENNReal.ofReal (Callback.erasureLimit dep a))) ≤
+    frameRate (RequestBuffer.freshAvailable dep la c hk τs) :=
+  (tsub_le_tsub_left (add_le_add (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ
+    hcells hR hδ pairs) le_rfl) _).trans
+      (fresh_buffer_rate dep τs cuts hcut hc hR la c hk hb hp hfit pairs)
+
+omit hcut hc hp hfit in
+private theorem bufferCost_le_probes
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (ratio h : ℝ) :
+    bufferCost pairs ratio h ≤ probeCost pairs ratio h + probeBill pairs := by
+  have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts ratio h).trans
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left
+      (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ hcells hR hδ pairs) zero_le))
+  unfold jointAllowance
+  rw [add_assoc,add_assoc,add_right_comm _ (ENNReal.ofReal (switchRate cfg tp h))]
+  exact add_le_add le_rfl (add_le_add le_rfl (add_le_add hj le_rfl))
+
+omit hp in
+/-- The settled part of betweenLoss pays a miss for each stale
+opportunity. Only decisions with a fresh clock remain in the joint
+timing and service term. -/
+theorem settledBetween_add_probes_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) {ratio h : ℝ}
+    (hr : 0 < ratio) (hh : 0 ≤ h)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + probeBill pairs) :=
+  (settledBetween_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh clip n).trans
+    (add_le_add le_rfl
+      (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h))
+
+/-- Apply the same charge to the implemented controller. Closed
+callbacks are excluded from both classes of unused opportunities. -/
+theorem controller_add_probes_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) {ratio h : ℝ}
+    (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + probeBill pairs + late) :=
+  (controller_add_buffer_le dep τs cuts hcut hc hR la c hk hb hp hfit pairs hr hh).trans
+    (add_le_add le_rfl (add_le_add
+      (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h) le_rfl))
 
 end Buffer
 

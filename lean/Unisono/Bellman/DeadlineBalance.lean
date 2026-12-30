@@ -475,6 +475,36 @@ service. No independence of requests, availability or clocks. -/
 def jointRate (h : Time) : ℝ≥0∞ :=
   longRun fun t => ∫⁻ p, jointShortfall dep la c hk τs cuts target a h t p ∂unifiedMeasure
 
+/-- Remove a measurable class of withheld slots from the joint
+shortfall. The other slots still share all the original clock, delivery
+and buffer credits before the positive part and the long-run average. -/
+theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
+    (removed : Time → Fin R → U → ℕ) (hm : ∀ t j, Measurable (removed t j))
+    (he : ∀ t p, target t p = smaller t p + ∑ j, removed t j p) :
+    jointRate dep la c hk τs cuts target a h ≤ jointRate dep la c hk τs cuts smaller a h +
+      M * longRun (fun t => Erasure.expectedCount (removed t)) := by
+  let e (t : Time) (p : U) := roomMean (fun j p => (removed t j p : ℝ≥0∞)) p
+  have hme (t : Time) : Measurable (e t) :=
+    measurable_const.mul (Finset.measurable_sum _ fun j _ =>
+      (measurable_of_countable (fun k : ℕ => (k : ℝ≥0∞))).comp (hm t j))
+  have hs (t : Time) (p : U) : jointShortfall dep la c hk τs cuts target a h t p ≤
+      jointShortfall dep la c hk τs cuts smaller a h t p + M * e t p := by
+    unfold jointShortfall
+    rw [ENNReal.iInf_add]
+    refine le_iInf fun n => iInf_le_of_le n ?_
+    unfold jointBefore
+    refine subtract_le (subtract_le (subtract_le ?_ _) _) _
+    rw [he,Nat.cast_add,Nat.cast_sum,mul_add,add_right_comm]
+    exact le_of_eq (by unfold e roomMean unitPrice; simp only [mul_assoc])
+  refine le_trans ?_ ((longRun_add_le _ _).trans
+    (add_le_add le_rfl (longRun_const_mul_le ENNReal.coe_ne_top _)))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  unfold Erasure.expectedCount
+  rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top]
+  have he' : Measurable fun p => M * e t p := measurable_const.mul (hme t)
+  exact (lintegral_mono (hs t)).trans_eq (lintegral_add_right _ he')
+
 include hR in
 theorem joint_source_le (h : Time) :
     jointRate dep la c hk τs cuts (source dep) a h ≤

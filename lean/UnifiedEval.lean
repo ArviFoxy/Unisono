@@ -2262,6 +2262,7 @@ structure OriginalRecord where
   number : Nat
   retry : RetryDraw
   ready : Bool
+  byProbes : Bool
 
 abbrev Originals := Std.HashMap (Nat × Nat) OriginalRecord
 
@@ -2360,7 +2361,7 @@ def auditRank (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   let mut heldBack := 0
   if lost then
     for m in members do
-      let some ⟨packet,_,q,_,_⟩ := packets[(dst,m)]? | throw "Missing protected handover"
+      let some ⟨packet,_,q,_,_,_⟩ := packets[(dst,m)]? | throw "Missing protected handover"
       let offset := rowOffset k b m
       let (atReceiver,issued) ← if offset == 0 then
           pure ((match packet with | .delivered _ t => some t | _ => none),true)
@@ -2409,7 +2410,7 @@ def auditGroup (dst b k rows : Nat) (protectedLane lost recovered : Bool)
   let risk m := (packets[(dst,m)]?.map (fun x => x.inputs.risk)).getD 0
   let count := if complete && lost then members.countP (fun m =>
     match packets[(dst,m)]? with
-    | some ⟨.lost _,_,_,_,_⟩ => true
+    | some ⟨.lost _,_,_,_,_,_⟩ => true
     | _ => false) else 0
   let received := if complete && lost && !recovered then
       (List.range rows).countP fun j =>
@@ -2566,7 +2567,7 @@ def auditPhysical (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) (r
                  openDelay := a.openDelay + cfg.capBlock * part.openDelay}
     -- Include every original sent, even when the handover itself was late.
     -- The send decision precedes both loss draws. A later repair can depend on the loss.
-    if let some ⟨sent,x,q,retry,_⟩ := original then
+    if let some ⟨sent,x,q,retry,_,_⟩ := original then
       let union := (if x.outage || x.storm then 1.0 else 0.0) + x.mac + x.drop
       unless x.risk ≥ 0 && x.risk ≤ 1 && x.risk ≤ union &&
           x.quietMac ≤ x.mac + 1e-12 && x.disruption ≤ x.risk &&
@@ -4209,6 +4210,7 @@ structure BufferAudit where
   idle : Nat := 0
   selected : Nat := 0
   confirmed : Nat := 0
+  byProbes : Nat := 0
   stale : Nat := 0
   freshIdle : Nat := 0
   deriving Inhabited
@@ -4238,6 +4240,8 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
     if timely j && (h == cfg.sender || packets[(h.val,j)]?.any (·.ready)) then last := some j
   let first := if i == a.cursor then a.firstSlot else line.before (cap.line.starts[i]! + lag)
   let selected := cached && timely b && RequestBuffer.inQuota cfg.rate cfg.capBlock first k
+  let byProbes := h == cfg.sender || (packets[(h.val,b)]?.any (·.byProbes) &&
+    decide (RequestBuffer.syncAge cfg p r τ 0 ≤ p.knobs.syncWin))
   let confirmed := h == cfg.sender || last.any fun j => decide (RequestBuffer.syncAge cfg p r τ (b-j) ≤ p.knobs.syncWin)
   if fits then
     if timely b then
@@ -4247,6 +4251,7 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
       unless candPlayableK p.lookahead st.held (start+(p.lookahead-1)).toFloat &&
           candPlayableK p.lookahead st.held (i*cfg.capBlock-p.lookahead).toFloat do
         throw s!"Incomplete resampling interval in block {b}"
+  if selected && byProbes && !confirmed then throw s!"Missing clock despite probe coverage at {asked}"
   if confirmed && !fresh then throw s!"Stale clock despite a timely ready original at {asked}"
   if !fresh && played then throw s!"Playback without a fresh clock at {asked}"
   return {a with
@@ -4255,6 +4260,7 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
     idle := a.idle + (cached && !played).toNat
     selected := a.selected + selected.toNat
     confirmed := a.confirmed + (selected && confirmed).toNat
+    byProbes := a.byProbes + (selected && byProbes).toNat
     stale := a.stale + (selected && !fresh).toNat
     freshIdle := a.freshIdle + (selected && fresh && !played).toNat}
 
@@ -4300,7 +4306,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         if seen && (!played || !rest.head?.any (fun q => q.2 == x)) then
           throw s!"Receiver lost a guaranteed play at speaker {r.val}, slot {k}, source block {j}"
         let lost := match packets[(h.val,j)]? with
-          | some ⟨.lost _,_,_,_,_⟩ => h != cfg.sender
+          | some ⟨.lost _,_,_,_,_,_⟩ => h != cfg.sender
           | _ => false
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         let ready := supplyDeadline cfg.rate cfg.capBlock stamp τ
@@ -5030,7 +5036,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         unless authorized == some (b / params.fecK,b % params.fecK) do
           throw "Wrong or unauthorized systematic symbol at predicted packet index"
         let .audio _ _ _ _ _ info := msg | throw "Systematic symbol without a clock header"
-        packets := packets.insert (dst.val,b) ⟨packet,draw.inputs,q,draw.retry,info.ready⟩
+        let xs := history[dst].takeWhile fun x => now - ProbeGrid.span params ≤ x.1
+        let byProbes := ProbeGrid.admits cfg params b (ProbeGrid.allowance params now xs)
+        let forced := takeProposal && (request matches some (.admission ..))
+        if byProbes && !info.ready && !forced then
+          throw s!"Probe coverage failed to open the clock header at block {b}, peer {dst.val}"
+        packets := packets.insert (dst.val,b) ⟨packet,draw.inputs,q,draw.retry,info.ready,byProbes && !forced⟩
         wanted := wanted.erase (dst,q)
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
@@ -5472,6 +5483,15 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (ProbeGrid.allowance probe 20 ((19,20) :: replies)) 6 &&
     ProbeGrid.radius {cfg with host := fun _ => cfg.sender} probe 0 6 == 0)
     "a late or absent pong leaves the cell uncovered and the slope uses the entire fence"
+  let admission := {probe with knobs := {probe.knobs with maxReplyLag := 1, maxLat := 2, rttFloor := 1}}
+  let source := {cfg with rate := cfg.capBlock.toFloat}
+  let proof := ProbeGrid.allowance admission 20 (last :: replies)
+  check (ProbeGrid.admits source admission 1 proof &&
+      !ProbeGrid.admits source admission 0 proof &&
+      !ProbeGrid.admits source admission 1 (ProbeGrid.allowance admission 20 replies) &&
+      !ProbeGrid.admits source {admission with fenceAge := 1} 1 proof &&
+      !ProbeGrid.admits source {admission with knobs := {admission.knobs with rttFloor := 12}} 1 proof)
+    "clock coverage needs a committed schedule, every probe cell, sufficient lifetime and an affordable RTT floor"
   let wait := {probe with tick := 0.25}
   let fast := Float.exp maxClockLogRateK
   let rtt := ProbeGrid.roundTrip wait 1
@@ -6380,7 +6400,7 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       0 < ref && ref < RequestBuffer.syncAge cfg p 0 0 1)
     "only the first quota of slots contributes, and the clock allowance grows with the gap"
   let testPacket (ready : Bool) (t : Float) (win : Float) (fresh : Bool) :=
-    let original : OriginalRecord := ⟨.delivered t t,⟨false,false,0,0,0⟩,0,default,ready⟩
+    let original : OriginalRecord := ⟨.delivered t t,⟨false,false,0,0,0⟩,0,default,ready,false⟩
     let packets : Originals := (∅ : Originals).insert (1,0) original
     ({} : BufferAudit).record {cfg with capBuffer := 2, sender := 0}
       {p with knobs := {p.knobs with syncWin := win}} 1 {AlgState.init 0 with held := [(0,cfg.capBlock)]}
@@ -6569,7 +6589,7 @@ private def testRetryBands (check : Bool → String → IO Unit) (close : Float 
   check (close (d.risk x slack) (41/2048) && d.risk {x with storm := true} slack == 0 &&
       d.risk {x with outage := true} slack == 0 && d.risk {x with drop := 1} slack == 0)
     "retry risk excludes independent drops, outages and storm losses"
-  let fault := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩,false⟩
+  let fault := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,10⟩,false,false⟩
   let faultWire : WireGroups := (∅ : WireGroups).insert (1,0) [⟨0,0,some 0.1,some 0,fun _ => 1⟩]
   let badRetry := auditPhysical shortBuffer p 0 cap prices receipts fault faultWire 0 default
   check (badRetry matches .error "A retry overran its deadline but the original arrived on time")
@@ -7834,7 +7854,7 @@ private def testParitySlots (check : Bool → String → IO Unit)
 
 private def testReservedGroup (check : Bool → String → IO Unit) (lostPacket : Originals)
     (x : LossInputs Float) (send : Nat → Nat → Option Float → WireAttempt) : IO Unit := do
-  let protectedPackets := lostPacket.insert (1,1) ⟨.delivered 0.1 0.15,x,1,default,false⟩
+  let protectedPackets := lostPacket.insert (1,1) ⟨.delivered 0.1 0.15,x,1,default,false,false⟩
   let parityAt (t : Option Float) := {send 2 1 t with handed := some 1}
   let oneRow (t : Option Float) (served : Bool) :=
     auditRank 1 0 1 1 true true served protectedPackets [parityAt t] (· ≤ 0.2) {}
@@ -8555,10 +8575,10 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (x.risk == 0.625 && {x with storm := true}.risk == 1.0 &&
     x.sample 0.25 0.5 == none && x.sample 0.1 0.1 == some .mac &&
     x.sample 0.25 0.1 == some .drop) "strict thresholds and disjoint MAC and drop probabilities"
-  let timelyPacket : Originals := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,0⟩,false⟩
+  let timelyPacket : Originals := (∅ : Originals).insert (1,0) ⟨.delivered 0.09 0.1,x,0,⟨0.5,1,0⟩,false,false⟩
   let missing := auditPhysical shortBuffer p 0 cap prices absent timelyPacket ∅ cfg.capBlock default
   check (missing matches .error _) "a timely systematic packet must have a transport receipt"
-  let lostPacket : Originals := (∅ : Originals).insert (1,0) ⟨.lost .outage,{x with outage := true},0,default,false⟩
+  let lostPacket : Originals := (∅ : Originals).insert (1,0) ⟨.lost .outage,{x with outage := true},0,default,false,false⟩
   testRetryBands check close shortBuffer p cap prices receipts
   let send (q i : Nat) (t : Option Float) : WireAttempt := ⟨q,i,t,none,fun _ => 0.75⟩
   let immediate := {send 1 0 none with handed := some 0}
@@ -8611,12 +8631,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (erasureGroup 3 4 == [5,4,3] && erasureCurve 2 0 risks [2] == [0])
     "a zero parity budget cannot price an erased target"
   testReservedGroup check lostPacket x send
-  let bothLost := lostPacket.insert (1,1) ⟨.lost .storm,{x with storm := true},1,default,false⟩
+  let bothLost := lostPacket.insert (1,1) ⟨.lost .storm,{x with storm := true},1,default,false,false⟩
   let repeated := [send 2 2 (some 0.1), send 3 2 (some 0.2)]
   let shortRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false bothLost repeated (· ≤ 0.2) #[])
   check (shortRows[1]!.observed == 0 && shortRows[2]!.observed == 1 && shortRows[2]!.parityShort == 1 &&
     shortRows[2]!.dataLate == 0) "duplicate parity cannot cover two erased originals"
-  let delayedOriginals := lostPacket.insert (1,1) ⟨.delivered 0.25 0.3,x,1,⟨0.5,1,0⟩,false⟩
+  let delayedOriginals := lostPacket.insert (1,1) ⟨.delivered 0.25 0.3,x,1,⟨0.5,1,0⟩,false,false⟩
   let lateRows ← IO.ofExcept (auditGroup 1 0 2 2 true true false delayedOriginals
     (send 1 1 (some 0.3) :: repeated) (· ≤ 0.2) #[])
   check (lateRows[1]!.potential == 0.375 && lateRows[1]!.parityShort == 0 &&
@@ -10307,9 +10327,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
         let buf := a.service.buffer
+        unless buf.byProbes ≤ buf.confirmed do throw (IO.userError "Probe coverage exceeds clock confirmations")
         IO.println (s!"RequestBuffer {label} seed={o.seed+i} speaker={r} " ++
           s!"available={buf.available} idle={buf.idle} closed={buf.closed} selected={buf.selected} " ++
-          s!"confirmed={buf.confirmed} stale={buf.stale} freshIdle={buf.freshIdle}")
+          s!"confirmed={buf.confirmed} stale={buf.stale} freshIdle={buf.freshIdle} byProbes={buf.byProbes}")
         let m := a.service.claims
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
@@ -10832,6 +10853,33 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     IO.println (s!"{label} request buffer quota {quota}/{cfg.capBlock} slots/s gross {fmtF gross 6} " ++
       s!"closed {fmtF erased 6} available {fmtF available 6} margin {fmtF margin 6} " ++
       "(Float evaluation, unused windows and clock error still open)")
+    let fast := cfg.rate * Float.exp maxClockLogRateK
+    let start := (min params.knobs.maxReplyLag params.knobs.maxLat / cfg.blockDur).ceil.toUInt64.toNat
+    let usable := (List.finRange R).all fun j => cfg.host j == cfg.sender ||
+      (RequestBuffer.syncAge cfg params j (o.transit cfg j) 0 ≤ params.knobs.syncWin &&
+        Float.exp maxClockLogRateK * (Float.exp maxClockLogRateK * cfg.blockDur +
+          supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
+        Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
+    let ds := probeDeadlines params cfg.blockDur pairs
+    for d in ([cfg.blockDur] ++ ds.getLast?.toList).eraseDups do
+      let exchange := ProbeGrid.exchangePrice params d
+      if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then
+        let risk := ProbeGrid.admissionRisk cfg params (fun _ => d) pi pairs
+        let room := available / fast - risk
+        let remaining := margin - missed*fast*risk
+        let outageCost := missed * fast
+        unless risk.isFinite && 0 ≤ risk && risk ≤ 1 && room.isFinite &&
+            remaining.isFinite && outageCost.isFinite do
+          throw (IO.userError "Invalid probe coverage allowance")
+        IO.println (s!"{label} request probes delay ms {fmtF (1000*d) 6} price ms {fmtF (1000*exchange) 6} " ++
+          s!"first block {start} clock risk {fmtTail risk 10} frames/s {fmtF (fast*risk) 6} " ++
+          s!"fresh cached slots/s before outages {fmtF (max 0 (available-fast*risk)) 6} " ++
+          s!"outage share for positive rate < {fmtF (100*room) 6}%")
+        IO.println (s!"{label} request savings test at {fmtF (1000*d) 6} ms, cost/s " ++
+          s!"fresh idle and clock shortfall + {fmtF outageCost 6} * outage share < {fmtF remaining 6} " ++
+          "(both prior terms open)")
+      else
+        IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else
     IO.println s!"{label} request buffer bound unavailable for this deployment or deadline"
   reportProbeExchanges label cfg params weights pairs left true

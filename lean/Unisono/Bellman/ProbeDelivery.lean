@@ -1081,6 +1081,92 @@ theorem frameRate_mono {g h : Fin R → U → ℕ → ℝ≥0∞}
     (hle : ∀ j ω n, g j ω n ≤ h j ω n) : frameRate dep g ≤ frameRate dep h :=
   totalRate_mono dep fun ω n => sum_le_sum fun j _ => hle j ω n
 
+section Admission
+
+variable (kn) in
+/-- A capture frame for which the sender's probe history may fail
+to support admission. The first `start` blocks are charged in full. -/
+def admissionFault (start : ℕ) (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r ≠ dep.sender ∧ (n < start * dep.devBlockSize none ∨
+      TooSlow dep la c kn ω r (exchangePrice tp δ) n) then 1 else 0
+
+variable (kn) in
+private def admissionPrefix (start : ℕ) (ω : U) :=
+  max (prefixEnd dep la c kn ω r) ((world ω).source.capture (start * dep.devBlockSize none))
+
+variable (kn) in
+private def admissionClock (start : ℕ) (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0 else
+    badClock dep la c kn r δ ω n +
+      if (world ω).source.capture n ≤ admissionPrefix dep la c kn r start ω then 1 else 0
+
+include hk in
+private theorem admissionClock_rate (start : ℕ) {δ : ℝ} (hd : 0 ≤ δ) (pairs : ℕ) :
+    Charge dep (admissionClock dep la c kn r start δ)
+      (if (cfg).host r = (cfg).sender then 0 else clockRisk tp δ Real.pi pairs) := by
+  change Charge dep _ (if dep.host r = dep.sender then 0 else _)
+  unfold admissionClock
+  by_cases hr : dep.host r = dep.sender
+  · simp only [hr,↓reduceIte]
+    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  have hw := unifiedWorld_measurableWorld dep
+  have hm : Measurable (admissionPrefix dep la c kn r start) :=
+    ((hw.handed 0).add_const _).max (hw.capture _)
+  simp only [hr,↓reduceIte]
+  simpa only [add_zero] using
+    (badClock_rate dep la c hk r hr hd pairs).add (prefix_free dep hm)
+
+variable (kn) in
+/-- Duration-weighted share of frames with a failed exchange at every
+possible start of one cell. This tests packet sends and deliveries only. -/
+def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r δ n then 1 else 0
+
+include hk in
+private theorem admission_paid [Fintype H] (start : ℕ) {δ : ℝ} (hf : Fits tp δ) (n : ℕ) :
+    admissionFault dep la c kn r start δ p n ≤ admissionClock dep la c kn r start δ p n +
+      admissionOutage dep la c kn r δ p n := by
+  unfold admissionFault
+  split
+  · next h =>
+    obtain ⟨hr,h⟩ := h
+    rw [admissionClock,ite_eq_right hr]
+    split
+    · exact le_add_right (le_add_left le_rfl)
+    next he =>
+      have ht := lt_of_not_ge he
+      have hlate := (le_max_left ..).trans_lt ht
+      have hstart := (le_max_right ..).trans_lt ht
+      have hs := h.resolve_left fun h₁ => hstart.not_ge
+        ((W).source.capture_strictMono.monotone h₁.le)
+      by_cases hc : ProbeClockSafe dep p (dep.host r) (replyLag tp δ)
+      · have ho := outage_of_slow dep la c hk p r hr hf hc hlate hs
+        rw [admissionOutage,ite_eq_left ⟨hr,ho⟩]
+        exact le_add_left le_rfl
+      have hm : p ∈ unsafeSet dep la c kn r δ := subset_toMeasurable μ _ hc
+      rw [badClock,Set.indicator_of_mem hm]
+      exact le_add_right (le_add_right le_rfl)
+  exact zero_le
+
+include hk in
+/-- Charge a clock failure once per remote regardless of the number of
+cells. The startup prefix vanishes even for unbounded initial delays. -/
+theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) {δ : Fin R → ℝ}
+    (hf : ∀ j, Fits tp (δ j)) (pairs : ℕ) :
+    frameRate dep (fun j => admissionFault dep la c kn j start (δ j)) ≤
+      ENNReal.ofReal (admissionRisk cfg tp δ Real.pi pairs) +
+      frameRate dep (fun j => admissionOutage dep la c kn j (δ j)) := by
+  have hb := Charge.mean hR (fun j => admissionClock_rate dep la c hk j start (hf j).nonneg pairs)
+  refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
+    ∑ j, admissionOutage dep la c kn j (δ j) ω n)
+    (y := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, admissionFault dep la c kn j start (δ j) ω n) hb ?_
+  intro ω n
+  rw [← mul_add,← sum_add_distrib]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+    admission_paid dep la c hk ω j start (hf j) n) zero_le
+
+end Admission
+
 variable (kn) in
 def cappedTotal (g : Fin R → U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) :=
   min (∑ j, g j ω n) (jointExcess dep la c kn ω n)

@@ -260,8 +260,18 @@ theorem price_le_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
   obtain ⟨x,hx,hl,hr,hu⟩ := winning (hm i hi) (lt_of_not_ge h)
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
+/-- A strict price below the cap supplies a real valid exchange
+in every cell, even if the replay log contains only some probes. -/
+theorem short_of_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
+    (hv : ∀ x ∈ xs, observed dep la c kn p r x)
+    (hd : allowance tp ref xs < B) :
+    ∀ i < cells tp, short dep la c kn p r (allowance tp ref xs) (left tp ref i) := by
+  intro i hi
+  obtain ⟨x,hx,hl,hr,hu⟩ := winning ((max_bounds tp ref xs).2 i hi) hd
+  exact ⟨x,hv x hx,hl,hr,hu⟩
+
 include hk in
-private theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
+theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
     (hw : a + 1/4 * kn.syncWin ≤ b) (hb : b ≤ ref)
     (hd : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
     ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
@@ -271,6 +281,38 @@ private theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
   rw [hx] at h₁ h₂
   rw [hr] at h₃
   exact ⟨k,t,u,v,y,z,hv,hl.trans_le h₁,h₂.trans_le hu,h₃⟩
+
+include hk in
+/-- Prior to admission, cover the minimum RTT actually used by the
+sender. An offset bound alone would only control the sum of directional
+minima, which can come from two different exchanges. -/
+theorem edgeRadius_le_of_short {ref d : ℝ} {e : AlgEdgeEst ℝ}
+    (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
+    (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
+    (hs : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
+    edgeRadius tp e ref ≤ B := by
+  have hw : ref - span tp ≤ e.refTime - 2 * kn.syncWin := by
+    change ref - (kn.syncWin + kn.syncWin + F) ≤ _
+    linarith only [ha]
+  obtain ⟨_,_,_,_,_,_,h⟩ := he
+  rcases h with ⟨a,hl,hu,h⟩ | ⟨a,b,hl,hm,hu,h⟩
+  · have hq : rs a + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
+      linarith only [hk.syncWin_pos]
+    obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
+      witness dep la c hk p r (hw.trans hl) hq (hu.trans ht) hs
+    have hm := (h k k t u v y z t u v y z hp hp h₁ h₂ h₁ h₂).2
+    have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
+    have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
+      rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
+      exact mul_le_mul (clampSymK_abs_le hcap _) ha (sub_nonneg.mpr ht) hcap
+    change ((1 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * e.minRtt + |clampSymK s e.slope * (ref-e.refTime)| ≤ B
+    change kn.rttFloor / (1+1) + s * F ≤ B at hf
+    norm_num at hf hmove ⊢
+    rcases le_max_iff.mp hm with hm | hm
+    · linarith only [hm,hmove,hf]
+    · linarith only [hm,hmove,hprice,hd]
+  obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c hk p r (hw.trans hl) hm (hu.trans ht) hs
+  exact (h k t u v y z hp h₁.le h₂).elim
 
 local notation "rate" => hostPairClockRate dep p (dep.host r)
 local notation "extra" => rate * ((3 / 2) * kn.syncWin + F) + (3 / 2) * s * kn.syncWin
@@ -572,7 +614,7 @@ def TooSlow (d : ℝ) (n : ℕ) : Prop :=
     ¬ short dep la c kn p r d l
 
 omit pop support [DecidableEq H] in
-private theorem cell_mem (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
+theorem cell_mem (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
     (ref : ℝ) {i : ℕ} (hi : i < cells q) :
     ref - span q ≤ left q ref i ∧ left q ref i + step q ≤ ref := by
   have hd : 0 < step q := (step_eq q).symm ▸ div_pos hw (by norm_num)
