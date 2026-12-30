@@ -531,24 +531,32 @@ private theorem jointBefore_rate {h : Time} (hh : 0 ≤ h) :
 
 local notation "slot" t:max p:max => P * (slots dep t p : ℝ≥0∞)
 local notation "skips" => skipPrefix dep la c (kn := kn)
+local notation "service" => serviceExcess dep la c (kn := kn)
+local notation "issuedCost" t:max p:max => P * (I t p : ℝ≥0∞)
+
+/-- The output and source comparisons can charge every withheld command.
+A receiver comparison may use the smaller cost after compulsory mutes. -/
+private theorem pay_withheld (t : Time) (p : U) {due base : ℝ≥0∞}
+    (h : slot t p + due ≤ base + tar t p) :
+    service t p + issuedCost t p + due ≤ base + tar t p + skips t p := by
+  rw [slots_eq dep la c hk t p] at h
+  refine (add_le_add (add_le_add (serviceExcess_le_withheld dep la c hk t p) le_rfl) le_rfl).trans ?_
+  exact le_trans (le_of_eq (by ac_rfl)) (add_le_add h (le_refl (skips t p)))
 
 include hR in
 /-- To use a supply target, add its value on the left and the cost
 of silence on the right. For an output target both additions vanish. -/
 private theorem service_clock (t : Time) (p : U) {due base : ℝ≥0∞}
-    (h : slot t p + due ≤ base + tar t p) :
+    (h : service t p + issuedCost t p + due ≤ base + tar t p + skips t p) :
     serviceExcess dep la c (kn := kn) t p + clock t p + due ≤
       base + (skips t p + (D t p + pending t p)) := by
   have hi : P * (I t p : ℝ≥0∞) ≠ ⊤ :=
     ENNReal.mul_ne_top (unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)
-  rw [slots_eq dep la c hk t p] at h
-  refine (add_le_add (add_le_add (serviceExcess_le_withheld dep la c hk t p) le_rfl) le_rfl).trans ?_
   apply (ENNReal.add_le_add_iff_left hi).mp
   calc
-    _ = (P * (I t p : ℝ≥0∞) + M * Restart.withheld dep la c hk t p + due) +
-          clock t p + skips t p := by ac_rfl
-    _ ≤ base + tar t p + clock t p + skips t p := add_le_add (add_le_add h le_rfl) le_rfl
-    _ = base + (tar t p + clock t p) + skips t p := by rw [add_assoc base]
+    _ = (service t p + issuedCost t p + due) + clock t p := by ac_rfl
+    _ ≤ base + tar t p + skips t p + clock t p := add_le_add h le_rfl
+    _ = base + (tar t p + clock t p) + skips t p := by ac_rfl
     _ ≤ base + (P * (I t p : ℝ≥0∞) + (D t p + pending t p)) + skips t p := by
       refine add_le_add (add_le_add le_rfl ?_) le_rfl
       exact le_add_tsub.trans (add_le_add le_rfl le_add_tsub)
@@ -581,7 +589,7 @@ local notation "mean" f:max => fun t => ∫⁻ p, f t p ∂unifiedMeasure
 
 include hR in
 private theorem prefix_cost {due base f : costFn}
-    (h : ∀ t p, slot t p + due t p ≤ base t p + tar t p)
+    (h : ∀ t p, service t p + issuedCost t p + due t p ≤ base t p + tar t p + skips t p)
     (ht : ∀ t p, frameBill c (W p) (F p) t ≤ f t p + clock t p)
     (t : Time) (p : U) :
     receiverPrefix dep la c (kn := kn) t p + due t p ≤
@@ -599,8 +607,8 @@ private theorem prefix_cost {due base f : costFn}
 
 include hR hb in
 private theorem charge_rate (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤ h)
-    (due base : costFn) (hm : ∀ t, Measurable (base t))
-    (hpay : ∀ t p, slot t p + due t p ≤ base t p + tar t p) :
+    (due base : costFn) (hm : ∀ t, AEMeasurable (base t) unifiedMeasure)
+    (hpay : ∀ t p, service t p + issuedCost t p + due t p ≤ base t p + tar t p + skips t p) :
     incurred + liminf (fun t => (mean due) t / ENNReal.ofReal t) atTop ≤
       longRun (mean base) + (fixed pairs a + (motion +
         (jump + (M * Direct.wireDebit dep τs cuts + (joint h + rise h))))) := by
@@ -614,7 +622,7 @@ private theorem charge_rate (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤ h)
       ∫⁻ p, f t p + (c.roughness * (W p).accruedOutputs ((W p).roughnessCost (F p)) t +
         extra t p) ∂unifiedMeasure) (fun t => by
           simp only [zero_mul,zero_add,one_mul]
-          rw [← lintegral_add_left (hm t)]
+          rw [← lintegral_add_left' (hm t)]
           exact (le_lintegral_add ..).trans
             (lintegral_mono (prefix_cost dep la c hk τs cuts target hR a (f := f) hpay ht t)))
   rwa [one_mul,zero_add] at hc
@@ -707,9 +715,50 @@ theorem receiver_le (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤ h) :
     incurred ≤ cost pairs a + (M * Direct.wireDebit dep τs cuts +
         (jointRate dep la c hk τs cuts (slots dep) a h + rise h)) := by
   have he := charge_rate dep la c hk τs cuts (slots dep) hR hb a pairs ha hh
-    (fun _ _ => 0) (fun _ _ => 0) (fun _ => measurable_const) (by simp)
+    (fun _ _ => 0) (fun _ _ => 0) (fun _ => aemeasurable_const)
+    (fun t p => pay_withheld dep la c hk (slots dep) t p (by simp))
   simp only [lintegral_zero,ENNReal.zero_div,liminf_const,add_zero,longRun,limsup_const,zero_add] at he
   simpa only [fixedCost,add_assoc] using he
+
+omit pop [DecidableEq H] [Fintype H] in
+/-- The common prefix may deliver a fraction of a block's worth of slots.
+The two endpoints of the observation period may lose an integrable
+number of slots, independent of its length. -/
+theorem fraction_rate (x : ℝ) (hr : 0 < R) :
+    ENNReal.ofReal x * gross ≤
+      liminf (fun t => (∫⁻ p, ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞))
+        ∂unifiedMeasure) / ENNReal.ofReal t) atTop := by
+  refine (mul_le_mul_right (mul_le_mul_right (prefix_rate dep hr) M) (ENNReal.ofReal x)).trans ?_
+  rw [← price_rate,← ENNReal.liminf_const_mul_of_ne_top ENNReal.ofReal_ne_top]
+  simp only [source,lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,mul_div_assoc,le_refl]
+
+include hb hR in
+theorem receiver_add_fraction_le (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤ h)
+    (x : ℝ) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
+    (hp : ∀ t p, service t p + issuedCost t p +
+      ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞)) ≤
+        slot t p + P * ENNReal.ofReal (edge p) + tar t p + skips t p) :
+    incurred + ENNReal.ofReal x * gross ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
+      (cost pairs a + (M * Direct.wireDebit dep τs cuts +
+        (joint h + rise h))) := by
+  let e := fun p => P * ENNReal.ofReal (edge p)
+  have hm : AEMeasurable e unifiedMeasure := aemeasurable_const.mul
+    (ENNReal.measurable_ofReal.comp_aemeasurable hi.aestronglyMeasurable.aemeasurable)
+  have hf : (∫⁻ p, e p ∂unifiedMeasure) ≠ ⊤ := by
+    unfold e
+    rw [lintegral_const_mul' _ _ (unitPrice_ne_top c hR)]
+    exact ENNReal.mul_ne_top (unitPrice_ne_top c hR) hi.lintegral_lt_top.ne
+  let base := fun t p => (W p).accruedCost ((Z).plays (W p) la) c t + e p
+  let due := fun t p => ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞))
+  have he := charge_rate dep la c hk τs cuts target hR hb a pairs ha hh due base
+    (fun t => ((unified_silence_unifiedCompared dep la c kn.speedBound).measurableAccrued t).aemeasurable.add hm)
+    (fun t p => by
+      have htp := hp t p
+      rw [slot_eq dep la c t p] at htp
+      exact htp)
+  refine (add_le_add le_rfl (fraction_rate dep c x hR)).trans (he.trans ?_)
+  rw [fixedCost,add_assoc (fixed pairs a),add_assoc motion]
+  exact add_le_add (Callback.drop_constant hf fun t => (lintegral_add_right' _ hm).le) le_rfl
 
 include hb hR in
 /-- Source credit survives the common horizon limit. It uses the
@@ -719,14 +768,12 @@ theorem receiver_add_source_le (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤
     incurred + gross ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
       (cost pairs a + (M * Direct.wireDebit dep τs cuts +
         (jointRate dep la c hk τs cuts (source dep) a h + rise h))) := by
-  let base := fun t p => (W p).accruedCost ((Z).plays (W p) la) c t
-  let due := fun t p => P * (source dep t p : ℝ≥0∞)
-  have he := charge_rate dep la c hk τs cuts (source dep) hR hb a pairs ha hh due base
-    ((unified_silence_unifiedCompared dep la c kn.speedBound).measurableAccrued)
-    (fun t p => add_le_add (slot_eq dep la c t p).le le_rfl)
-  refine (add_le_add le_rfl (mul_le_mul_right (prefix_rate dep hR) M)).trans ?_
-  rw [← price_rate]
-  exact he.trans_eq (by rw [fixedCost,add_assoc (fixed pairs a),add_assoc motion]; rfl)
+  rw [← one_mul gross,← ENNReal.ofReal_one]
+  apply receiver_add_fraction_le dep la c hk τs cuts (source dep) hR hb a pairs ha hh 1
+    (fun _ => 0) (integrable_const _)
+  intro t p
+  simp only [ENNReal.ofReal_one,one_mul,ENNReal.ofReal_zero,mul_zero,add_zero]
+  exact pay_withheld dep la c hk (source dep) t p le_rfl
 
 end Joint
 

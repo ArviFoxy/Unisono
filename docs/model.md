@@ -222,6 +222,13 @@ before the device plays it. The [bound from requested positions](theorems.md#ski
 covers the resulting change in skipped frames. The scorer always uses
 the positions that reached the device.
 
+The [receiver cache bound](theorems.md#which-delivered-blocks-survive-until-the-request)
+proves a lower rate of open slots with a complete interpolation window
+under explicit block size, lookahead and retention conditions. Whether
+the controller can use the cached audio while respecting the other
+constraints remains a separate question. The prior cost of unused
+windows together with clock error remains open.
+
 The Rust controllers approximate these costs using information available
 locally. A receiver regulates timing error against the common schedule
 (section 6.4). The sum of squared schedule errors includes both deviations

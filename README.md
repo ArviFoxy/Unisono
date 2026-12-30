@@ -621,6 +621,23 @@ prior. The [direct deadline bound](docs/theorems.md#one-failure-per-original)
 can deduct at most one block of playback credit per failure, even if
 several queues were busy. Its window estimate cannot certify savings.
 
+The [request buffer bound](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+counts open output slots with a complete resampling window still in
+the receiver's cache. It selects one source block by age at each slot.
+The `request buffer` line reports the full-prior formula in slots per
+speaker-second. Its `margin` is the budget left for unused windows and
+clock error in the comparison with silence. A positive budget alone
+doesn't certify savings.
+
+With `--windows`, `RequestBuffer` reports counts per speaker. `closed`
+counts slots whose device deadline had already passed. `available`
+counts open slots with the selected block in cache, and `idle` counts
+how many of those slots were silent. A cached position can still fail
+the timing or speed checks. A speaker can also play from another
+block. `BufferBalance` combines idle slots and clock error across
+speakers after applying the remaining delivery and buffer adjustment
+allowances. Its cost is a replay diagnostic.
+
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.
 The first four counts partition observed requests for that speaker.

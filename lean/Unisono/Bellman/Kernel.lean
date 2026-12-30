@@ -1399,6 +1399,35 @@ def supplyDeadline (rate : K) (block : Nat) (stamp τ : K) : K :=
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv (AlgScalar.ofNat block) rate)
   sAdd (sAdd stamp gap) τ
 
+namespace RequestBuffer
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+variable {H : Type} {R : Nat}
+
+/-- A block of the fastest source spans this many whole slots of
+the slowest speaker. The two clock factors are independent limits. -/
+def quota (rate : K) (block : Nat) : Nat :=
+  min block (AlgScalar.floorNat (sDiv (sMul (supplyDeadline rate block s0 s0) rate)
+    (sExp maxClockLogRateK)))
+
+def fraction (rate : K) (block : Nat) : K :=
+  sDiv (AlgScalar.ofNat (quota rate block)) (AlgScalar.ofNat block)
+
+/-- Shift the capture boundary by enough time for delivery and the
+earliest request for any sample in the speaker block. Analysis only. -/
+def lag (cfg : AlgConfig H R K) (r : Fin R) (τ : K) : K :=
+  sAdd (supplyDeadline cfg.rate cfg.capBlock s0 τ)
+    (sMul (sExp maxClockLogRateK) (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
+
+/-- One block to reach the next capture boundary and one for the
+length of the output interval. The rest is guaranteed retention. -/
+def retention (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (AlgScalar.ofNat (2*p.cacheCap - 2)) (supplyDeadline cfg.rate cfg.capBlock s0 s0)
+
+def fits (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (τ : K) : Bool :=
+  decide (2*p.lookahead ≤ cfg.capBlock+1) && AlgScalar.le (lag cfg r τ) (retention cfg p)
+
+end RequestBuffer
+
 /-- A retained original reaches the application by the deadline.
 The reception time includes any receiver pause. Repairs can only
 bring the first authorization forward. -/

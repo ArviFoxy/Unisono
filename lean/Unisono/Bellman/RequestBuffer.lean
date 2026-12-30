@@ -1,0 +1,676 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.DeadlineBalance
+import Unisono.Solutions.Adaptive.UnifiedTightMutes
+import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
+import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
+
+/-!
+# From delivered blocks to windows at the implemented receiver
+
+Shift consecutive capture boundaries by a common lag for each speaker.
+Every timely original supplies a complete interpolation interval to each
+open request in its interval, including requests near an eviction. Charge
+startup and the unfinished tail once. Only unused opportunities enter
+the remaining service term alongside the receiver's clock error.
+-/
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.RequestBuffer
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.Unified
+open Supply Supply.Deadline CleanWindows
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
+  [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
+  {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+
+local notation "B" => dep.devBlockSize none
+local notation "U" => UnifiedSpace H R
+local notation "W" => unifiedWorld dep
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "S" => unifiedTightSolution dep la c kn
+local notation "E" => Real.exp maxClockLogRate
+local notation "gap" => (Real.exp (-maxClockLogRate) * ((B : ℝ) / dep.rate))
+local notation "m" => quota dep.rate B
+local notation "γ" => fraction dep.rate B
+
+section Retention
+variable (p : UnifiedSpace H R) (r : Fin R) (τ : ℝ)
+local notation "shift" => lag cfg r τ
+local notation "req" => request dep la c hk p r
+local notation "held" k:max => AlgState.held (tightHostStateAt dep la c kn (W p) la (dep.host r) (req k))
+
+def boundary (b : ℕ) := (W p).source.capture ((b+1)*B) + shift
+local notation "atB" => boundary dep p r τ
+
+/-- A complete source block in the receiver's actual cache, with a
+known age at this output. No gate, pace or timing assumption. -/
+def stored (k : ℕ) : Prop :=
+  ∃ b, atB b ≤ ((W p).speaker r).out k ∧ ((W p).speaker r).out k < atB (b+1) ∧ frameHeld (held k) (b*B)
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem gap_pos : 0 < gap :=
+  mul_pos (Real.exp_pos _) (div_pos (Nat.cast_pos.mpr (dep.devBlockSize_pos _)) dep.rate_pos)
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem lag_eq :
+    shift = gap + τ + E * (dep.speakerLead r + (cfg).outBlockDur r) := by
+  unfold lag supplyDeadline
+  rw [capBlock_eq,maxClockLogRateK_eq]
+  change (0 : ℝ) + gap + τ + _ = _
+  rw [zero_add]
+  rfl
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem lag_pos (hτ : 0 ≤ τ) : 0 < shift := by
+  rw [lag_eq]
+  have ht : 0 ≤ (cfg).outBlockDur r :=
+    div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
+  exact add_pos (add_pos_of_pos_of_nonneg (gap_pos dep) hτ)
+    (mul_pos (Real.exp_pos _) (add_pos_of_pos_of_nonneg (dep.speakerLead_pos _) ht))
+
+omit [Fintype H] in
+private theorem span (i n : ℕ) :
+    (W p).source.capture i + n * gap ≤ (W p).source.capture (i+n*B) := by
+  have h := (Tight.unifiedWorld_capture_sub_bounds dep p (Nat.le_add_right i (n*B))).1
+  rw [Nat.cast_add,Nat.cast_mul,add_sub_cancel_left] at h
+  rw [show (n : ℝ) * gap = Real.exp (-maxClockLogRate) * (n * (B : ℝ) / dep.rate) by ring]
+  exact add_le_of_le_sub_left h
+
+omit pop [Fintype H] in
+private theorem handed_before {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
+    (n b : ℕ) (hb : b < (σ.states w la n).handedNext) :
+    w.source.handed b ≤ σ.eventTime w la n := by
+  induction n with
+  | zero => exact False.elim (Nat.not_lt_zero b hb)
+  | succ n ih =>
+    have he := σ.eventTime_mono w la (Nat.le_succ n)
+    by_cases h : b < (σ.states w la n).handedNext
+    · exact (ih h).trans he
+    rcases handedNext_succ σ w la n with h' | ⟨ht,h'⟩
+    · rw [h'] at hb
+      exact (h hb).elim
+    have heq : b = (σ.states w la n).handedNext := by omega
+    refine le_trans (le_of_eq ?_) he
+    unfold CodedSolution.eventTime
+    rw [ht,heq]
+    rfl
+
+private theorem retained {b k : ℕ} (hτ : 0 ≤ τ) (hf : fits cfg tp r τ)
+    (hu : ((W p).speaker r).out k < atB (b+1)) (ho : ((W p).speaker r).asked (((W p).speaker r).blockOf k) < ((W p).speaker r).out k) :
+    ((S).states (W p) la (req k)).handedNext ≤ b + 2*(tp).cacheCap := by
+  let n := 2*(tp).cacheCap - 2
+  have hs : shift ≤ (n : ℝ) * gap := by
+    have h := (Bool.and_eq_true _ _ |>.mp hf).2
+    unfold retention supplyDeadline at h
+    rw [capBlock_eq,maxClockLogRateK_eq] at h
+    change decide (shift ≤ (n : ℝ) * (0 + gap + 0)) = true at h
+    exact (by simpa only [zero_add,add_zero,decide_eq_true_eq] using h)
+  have hn : 0 < n := Nat.cast_pos (α := ℝ) |>.mp
+    (pos_of_mul_pos_left ((lag_pos dep r τ hτ).trans_le hs) (gap_pos dep).le)
+  let u := b + 2*(tp).cacheCap
+  have hi : (b+1+1)*B + n*B ≤ (u+1)*B-1 := by
+    rw [← add_mul,show b+1+1+n = u by unfold u; omega,Nat.add_mul u 1,one_mul]
+    have := dep.devBlockSize_pos none
+    omega
+  have hb : atB (b+1) ≤ (W p).source.handed u :=
+    (add_le_add le_rfl hs).trans ((span dep p _ n).trans
+      (((W p).source.capture_strictMono.monotone hi).trans ((W p).source.handed_after u)))
+  by_contra! h
+  have ha := handed_before la (S) (W p) (req k) u h
+  have hq := Classical.choose_spec
+    (unifiedTightSolution_exists_asked_step dep la c hk p la r (((W p).speaker r).blockOf k))
+  have he : (S).eventTime (W p) la (req k) = ((W p).speaker r).asked (((W p).speaker r).blockOf k) := by
+    unfold CodedSolution.eventTime
+    rw [show earliest (((S).states (W p) la (req k)).toState.key (W p))
+      ((S).states (W p) la (req k)).toState.due = some (.asked r (((W p).speaker r).blockOf k)) from hq.2]
+    rfl
+  exact (ho.trans hu).not_ge (hb.trans (ha.trans_eq he))
+
+private theorem stored_of_timely {b k : ℕ} (hτ : 0 ≤ τ) (hf : fits cfg tp r τ)
+    (ht : originalBy dep la c hk r τ p b) (hl : atB b ≤ ((W p).speaker r).out k)
+    (hu : ((W p).speaker r).out k < atB (b+1)) (ho : ((W p).speaker r).asked (((W p).speaker r).blockOf k) < ((W p).speaker r).out k) :
+    stored dep la c hk p r τ k := by
+  have hB := dep.devBlockSize_pos none
+  have hv : cutoff dep τ p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k) := by
+    have ha := Tight.unifiedWorld_out_sub_asked_le dep p r (((W p).speaker r).mem_blockOf k)
+    have hs : Exposure.Queue.stamp dep p b < (W p).source.capture ((b+1)*B) :=
+      (W p).source.capture_strictMono (Nat.sub_lt (Nat.mul_pos (by omega) hB) Nat.one_pos)
+    rw [boundary,lag_eq] at hl
+    rw [cutoff,supplyDeadline,maxClockLogRateK_eq]
+    change Exposure.Queue.stamp dep p b + gap + τ < _
+    linarith only [ha,hs,hl]
+  have hv' := visible_of_timely dep la c hk r τ p b k
+    (timely_of_originalBy dep la c hk r τ p b ht) hv
+  have inv := tightHeldInv_run dep la c hk p la (Nat.zero_lt_of_lt r.isLt) (req k)
+  refine ⟨b,hl,hu,inv.held_nonEvict (dep.host r) (b*B) ?_ ?_⟩
+  · unfold visible at hv'
+    rwa [capBlock_eq] at hv'
+  rw [capBlock_eq,Nat.mul_div_cancel _ hB]
+  exact retained dep la c hk p r τ hτ hf hu ho
+
+/-- All real positions in this nonempty interval pass the same cache
+test as the receiver. The interval lies inside a single source block. -/
+theorem resampling_window {k : ℕ} (hf : fits cfg tp r τ) (hs : stored dep la c hk p r τ k) :
+    ∃ b, atB b ≤ ((W p).speaker r).out k ∧ ((W p).speaker r).out k < atB (b+1) ∧
+      let lo := b*B+((tp).lookahead-1)
+      let hi := (b+1)*B-(tp).lookahead
+      lo ≤ hi ∧ ∀ x : ℝ, x ∈ Set.Icc (lo : ℝ) (hi : ℝ) → candPlayableK (tp).lookahead (held k) x := by
+  obtain ⟨b,hl,hu,hh⟩ := hs
+  have hB := dep.devBlockSize_pos none
+  have hp : 0 < (tp).lookahead := Nat.le_max_left 1 la.val
+  have hw := of_decide_eq_true (Bool.and_eq_true _ _ |>.mp hf).1
+  rw [capBlock_eq] at hw
+  have ha := (tightHeldInv_run dep la c hk p la (Nat.zero_lt_of_lt r.isLt) (req k)).held_aligned (dep.host r)
+  rw [capBlock_eq] at ha
+  obtain ⟨i,hi,hil,hiu⟩ := full_window hB ha (le_refl b) (fun j l u => Nat.le_antisymm u l ▸ hh)
+  refine ⟨b,hl,hu,?_⟩
+  dsimp only
+  refine ⟨by rw [Nat.add_mul,one_mul]; omega,?_⟩
+  intro x hx
+  refine (Position.span_iff hB ha hp x).mpr ⟨i,hi,?_,?_⟩
+  · change ((if i.1 == 0 then 0 else i.1+((tp).lookahead-1) : ℕ) : ℝ) ≤ x
+    exact le_trans (Nat.cast_le.mpr (by split <;> omega)) hx.1
+  change x ≤ (i.2 : ℝ) - (tp).lookahead
+  refine hx.2.trans ?_
+  rw [Nat.cast_sub (by rw [Nat.add_mul,one_mul]; omega : (tp).lookahead ≤ (b+1)*B)]
+  exact sub_le_sub (Nat.cast_le.mpr hiu) le_rfl
+
+end Retention
+
+section Counts
+
+local notation "period" => (E * ((B : ℝ) / dep.rate))
+local notation "fast" => (dep.rate * E)
+local notation "freq" => (dep.rate / E / (B : ℝ))
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem quota_le : m ≤ B := Nat.min_le_left ..
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem quota_span : E * ((m : ℝ) / dep.rate) ≤ gap := by
+  have hd := dep.rate_pos
+  have hg := gap_pos dep
+  have hx : (m : ℝ) ≤ gap * dep.rate / E := by
+    apply le_trans _ (Nat.floor_le (by positivity : 0 ≤ gap * dep.rate / E))
+    apply Nat.cast_le.mpr
+    unfold quota supplyDeadline
+    rw [maxClockLogRateK_eq]
+    change min B ⌊(0 + gap + 0) * dep.rate / E⌋₊ ≤ _
+    rw [zero_add,add_zero]
+    exact Nat.min_le_right ..
+  rw [← mul_div_assoc,div_le_iff₀ hd,mul_comm]
+  exact (le_div_iff₀ (Real.exp_pos _)).mp hx
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem gap_rate : fast * gap = (B : ℝ) := by
+  have hd := dep.rate_pos
+  rw [Real.exp_neg]
+  field_simp
+
+variable (p : UnifiedSpace H R) (r : Fin R) (τ : ℝ)
+local notation "dev" => World.speaker (W p) r
+local notation "atB" => boundary dep p r τ
+local notation "K" => speakerSampleCount dep p r
+local notation "closed" => callbackClosed (dev)
+local notation "seen" => stored dep la c hk p r τ
+
+omit [Fintype H] in
+private theorem boundary_step (b : ℕ) : atB b + gap ≤ atB (b+1) := by
+  have h := span dep p ((b+1)*B) 1
+  rw [Nat.cast_one,one_mul,← Nat.add_mul] at h
+  unfold boundary
+  rw [add_right_comm]
+  exact add_le_add h le_rfl
+
+omit [Fintype H] in
+private theorem count_mono {x y : ℝ} (h : x ≤ y) : K x ≤ K y :=
+  Nat.find_min' (exists_out_ge dep p r x) (h.trans (Nat.find_spec (exists_out_ge dep p r y)))
+
+omit [Fintype H] in
+private theorem quota_count {x y : ℝ} (hs : (dev).out 0 ≤ x) (hy : x + gap ≤ y) :
+    K x + m ≤ K y := by
+  have hn := count_mono dep p r ((le_add_of_nonneg_right (gap_pos dep).le).trans hy)
+  have hd := dep.rate_pos
+  have ho := Nat.find_spec (exists_out_ge dep p r y)
+  change y ≤ (dev).out (K y) at ho
+  by_contra! h
+  have h₁ : (dev).out (K y) < x + E * ((m : ℝ) / dep.rate) := by
+    by_cases hz : K x = 0
+    · rw [hz,zero_add] at h
+      have he := (Tight.unifiedWorld_out_sub_bounds dep p r (Nat.zero_le (K y))).2
+      rw [Nat.cast_zero,sub_zero] at he
+      have ht := mul_lt_mul_of_pos_left
+        (div_lt_div_of_pos_right (Nat.cast_lt.mpr h : (K y : ℝ) < m) hd) (Real.exp_pos maxClockLogRate)
+      linarith only [hs,he,ht]
+    let j := K x - 1
+    have hj : j < K x := by unfold j; omega
+    have hj' : (dev).out j < x := lt_of_not_ge (Nat.find_min (exists_out_ge dep p r x) hj)
+    have he := (Tight.unifiedWorld_out_sub_bounds dep p r (hj.le.trans hn)).2
+    have hle : (K y : ℝ) - j ≤ m := by
+      rw [sub_le_iff_le_add]
+      exact_mod_cast (show K y ≤ m+j by unfold j; omega)
+    have ht := he.trans (mul_le_mul_of_nonneg_left (div_le_div_of_nonneg_right hle hd.le)
+      (Real.exp_pos _).le)
+    linarith only [hj',ht]
+  exact ho.not_gt (h₁.trans_le ((add_le_add le_rfl (quota_span dep)).trans hy))
+
+/-- A closed slot is already charged by the device cost. Only open
+slots with a stored interval are actual buffer opportunities. -/
+private def paid (n : ℕ) : ℕ :=
+  ∑ k ∈ range n, if closed k ∨ seen k then 1 else 0
+local notation "paidK" => paid dep la c hk p r τ
+
+private theorem paid_mono : Monotone paidK :=
+  fun _ _ h => sum_le_sum_of_subset (range_mono h)
+
+private theorem paid_step {b : ℕ} (hτ : 0 ≤ τ) (hf : fits cfg tp r τ)
+    (hs : (dev).out 0 ≤ atB b) (ht : originalBy dep la c hk r τ p b) :
+    paidK (K (atB b)) + m ≤ paidK (K (atB (b+1))) := by
+  have hn := quota_count dep p r hs (boundary_step dep p r τ b)
+  refine le_trans ?_ (paid_mono dep la c hk p r τ hn)
+  rw [paid,paid,sum_range_add]
+  apply add_le_add le_rfl
+  refine le_trans (b := ∑ _ ∈ range m, (1 : ℕ)) (by simp) (sum_le_sum fun i hi => ?_)
+  have hl : atB b ≤ (dev).out (K (atB b)+i) :=
+    le_trans (Nat.find_spec (exists_out_ge dep p r _))
+      ((dev).out_strictMono.monotone (Nat.le_add_right _ _))
+  have hu : (dev).out (K (atB b)+i) < atB (b+1) :=
+    lt_of_not_ge (Nat.find_min (exists_out_ge dep p r _)
+      ((Nat.add_lt_add_left (mem_range.mp hi) _).trans_le hn))
+  apply le_of_eq
+  symm
+  apply ite_eq_left
+  apply or_iff_not_imp_left.mpr
+  intro ho
+  exact stored_of_timely dep la c hk p r τ hτ hf ht hl hu
+    (lt_of_not_ge fun he => ho (decide_eq_true he))
+
+private def lostBefore (n : ℕ) :=
+  ∑ b ∈ range n, if originalBy dep la c hk r τ p b then 0 else B
+local notation "late" => lostBefore dep la c hk p r τ
+
+omit [Fintype H] in
+private theorem start_loss {b : ℕ} (hτ : 0 ≤ τ) (hs : atB b < (dev).out 0) :
+    ((b+1 : ℕ) : ℝ) * m ≤ fast * lateStart dep p := by
+  have hi := span dep p 0 (b+1)
+  rw [zero_add,unifiedWorld_capture_zero,zero_add] at hi
+  have ht : ((b+1 : ℕ) : ℝ) * gap ≤ lateStart dep p := by
+    refine (hi.trans (le_add_of_nonneg_right (lag_pos dep r τ hτ).le)).trans (hs.le.trans ?_)
+    rw [unifiedWorld_out_zero]
+    exact (le_max_right (0 : ℝ) _).trans (single_le_sum
+      (f := fun j => max 0 (PathSample.devStartTime (extractDyn p.2) (dep.device j)))
+      (fun _ _ => le_max_left ..) (mem_univ r))
+  refine le_trans ?_ (mul_le_mul_of_nonneg_left ht (mul_nonneg dep.rate_pos.le (Real.exp_pos _).le))
+  rw [mul_left_comm,gap_rate]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (quota_le dep)) (Nat.cast_nonneg _)
+
+private theorem earned (hτ : 0 ≤ τ) (hf : fits cfg tp r τ) (n : ℕ) :
+    (n : ℝ) * m ≤ (paidK (K (atB n)) : ℝ) + late n + fast * lateStart dep p := by
+  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+  have hd := dep.rate_pos
+  induction n with
+  | zero => rw [Nat.cast_zero,zero_mul]; positivity
+  | succ b ih =>
+    by_cases hs : (dev).out 0 ≤ atB b
+    · have step : paidK (K (atB b)) + late b + m ≤ paidK (K (atB (b+1))) + late (b+1) := by
+        have hn := paid_mono dep la c hk p r τ (count_mono dep p r
+          ((le_add_of_nonneg_right (gap_pos dep).le).trans (boundary_step dep p r τ b)))
+        unfold lostBefore
+        rw [sum_range_succ]
+        split
+        · next ht => have := paid_step dep la c hk p r τ hτ hf hs ht; omega
+        · have := quota_le dep
+          omega
+      have ht := Nat.cast_le (α := ℝ) |>.mpr step
+      push_cast at ht ⊢
+      linarith only [ih,ht]
+    exact (start_loss dep p r τ hτ (lt_of_not_ge hs)).trans (le_add_of_nonneg_left (by positivity))
+
+/-- Discard enough trailing blocks to fit the last shifted boundary,
+including when the scoring horizon lands exactly on a capture. -/
+private def pad := ⌈lag cfg r τ / period⌉₊ + 1
+
+omit [Fintype H] in
+private theorem before_horizon (t : Time) (h : pad dep r τ ≤ blocks dep t) :
+    atB (blocks dep t - pad dep r τ) ≤ t := by
+  let n := blocks dep t - pad dep r τ
+  have hd := dep.rate_pos
+  have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
+  have he : 0 < period := by positivity
+  have hp : ((n+1 : ℕ) : ℝ) * period + lag cfg r τ ≤ (blocks dep t : ℝ) * period := by
+    let q := ⌈lag cfg r τ / period⌉₊
+    have hq := (div_le_iff₀ he).mp (Nat.le_ceil (lag cfg r τ / period))
+    have hsum : n+1+q = blocks dep t := by
+      change q+1 ≤ blocks dep t at h
+      change blocks dep t - (q+1) + 1 + q = _
+      omega
+    refine (add_le_add le_rfl hq).trans_eq ?_
+    rw [← add_mul,← Nat.cast_add,hsum]
+  have hb : (blocks dep t : ℝ) ≤ freq * t := by
+    have eq : blocks dep t = ⌊freq * t⌋₊ - dep.captureBuffer := by
+      unfold blocks supplyPrefix
+      rw [maxClockLogRateK_eq]
+      rfl
+    rw [eq] at h ⊢
+    have hx : 0 ≤ freq * t := by
+      by_contra! hv
+      rw [Nat.floor_of_nonpos hv.le,Nat.zero_sub,pad] at h
+      omega
+    exact (Nat.cast_le.mpr (Nat.sub_le ..)).trans (Nat.floor_le hx)
+  have ht := (Tight.unifiedWorld_capture_sub_bounds dep p (Nat.zero_le ((n+1)*B))).2
+  rw [unifiedWorld_capture_zero,sub_zero,Nat.cast_zero,sub_zero,Nat.cast_mul] at ht
+  rw [show E * (((n+1 : ℕ) : ℝ) * (B : ℝ) / dep.rate) = ((n+1 : ℕ) : ℝ) * period by ring] at ht
+  refine (add_le_add ht le_rfl).trans (hp.trans ((mul_le_mul_of_nonneg_right hb he.le).trans_eq ?_))
+  field_simp
+
+local notation "tail" => pad dep r τ
+
+private theorem earned_prefix (hτ : 0 ≤ τ) (hf : fits cfg tp r τ) (t : Time) :
+    (blocks dep t : ℝ) * m ≤ (paidK (K t) : ℝ) + late (blocks dep t) +
+      (fast * lateStart dep p + (tail : ℝ) * m) := by
+  let n := blocks dep t - tail
+  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+  have hd := dep.rate_pos
+  by_cases hp : tail ≤ blocks dep t
+  · have hn : paidK (K (atB n)) ≤ paidK (K t) :=
+      paid_mono dep la c hk p r τ (count_mono dep p r (before_horizon dep p r τ t hp))
+    have hk' : late n ≤ late (blocks dep t) := sum_le_sum_of_subset (range_mono (Nat.sub_le ..))
+    have he : blocks dep t = n + tail := (Nat.sub_add_cancel hp).symm
+    conv_lhs => rw [he,Nat.cast_add,add_mul]
+    rw [← add_assoc]
+    exact add_le_add (le_trans (earned dep la c hk p r τ hτ hf n)
+      (add_le_add (add_le_add (Nat.cast_le.mpr hn) (Nat.cast_le.mpr hk')) le_rfl)) le_rfl
+  refine le_trans (mul_le_mul_of_nonneg_right (Nat.cast_le.mpr (le_of_not_ge hp))
+    (Nat.cast_nonneg _)) ?_
+  exact le_trans (le_add_of_nonneg_left (by positivity)) (le_add_of_nonneg_left (by positivity))
+
+end Counts
+
+variable (τs : Fin R → ℝ)
+
+local notation "K" p:max r:max t:max => speakerSampleCount dep p r t
+local notation "A" => paid dep la c hk
+local notation "P" w:max => Balance.unitPrice R w
+local notation "L" => Balance.lost dep la c hk τs
+local notation "F" => ENNReal.ofReal γ
+local notation "fast" => (dep.rate * E)
+
+private def roomPaid (t : Time) (p : U) := ∑ j, A p j (τs j) (K p j t)
+private def edge (p : U) := ∑ j, (fast * lateStart dep p + (pad dep j (τs j) : ℝ) * m)
+
+omit [DecidableEq H] [Fintype H] [TimingSupport pop] in
+private theorem integrable_edge : Integrable (edge dep τs) unifiedMeasure := by
+  have := lateStart_integrable dep
+  unfold edge
+  refine integrable_finsetSum _ fun j _ => ?_
+  fun_prop
+
+variable (ht : ∀ j, 0 ≤ τs j) (hf : ∀ j, fits (AlgConfig.ofDeployment dep)
+  (tightParamsOfDeployment dep la c kn) j (τs j))
+
+local notation "sumPaid" => roomPaid dep la c hk τs
+
+include ht hf in
+private theorem room_prefix (w : Weights) (t : Time) (p : U) :
+    F * (P w * (Balance.source dep t p : ℝ≥0∞)) ≤
+      P w * (sumPaid t p : ℝ≥0∞) + P w * (L t p : ℝ≥0∞) + P w * ENNReal.ofReal (edge dep τs p) := by
+  have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
+  have he : γ * (Balance.source dep t p : ℝ) ≤ (sumPaid t p : ℝ) + (L t p : ℝ) + edge dep τs p := by
+    unfold Balance.source roomPaid Balance.lost edge
+    rw [Nat.cast_sum,Nat.cast_sum,Nat.cast_sum,mul_sum,← sum_add_distrib,← sum_add_distrib]
+    refine sum_le_sum fun j _ => ?_
+    rw [Nat.cast_mul,show γ = (m : ℝ) / (B : ℝ) by rfl,
+      show (m : ℝ) / (B : ℝ) * ((blocks dep t : ℝ) * B) = (blocks dep t : ℝ) * m by field_simp]
+    exact earned_prefix dep la c hk p j (τs j) (ht j) (hf j) t
+  rw [mul_left_comm,← mul_add,← mul_add]
+  refine mul_le_mul_right ?_ _
+  have hg : 0 ≤ γ := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
+  simpa only [ENNReal.ofReal_mul hg,ENNReal.ofReal_add (add_nonneg (Nat.cast_nonneg _)
+    (Nat.cast_nonneg _)) (show 0 ≤ edge dep τs p by
+      have hd := dep.rate_pos
+      have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+      exact sum_nonneg fun _ _ => by positivity),
+    ENNReal.ofReal_add (Nat.cast_nonneg _) (Nat.cast_nonneg _),ENNReal.ofReal_natCast] using
+      ENNReal.ofReal_le_ofReal he
+
+open Unisono.Spec.Streaming.RunMeasurable
+
+/-- Number of open slots with the age-qualified block still in memory. -/
+def available (t : Time) (r : Fin R) (p : U) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k then 1 else 0
+
+local notation "avail" => available dep la c hk τs
+
+private theorem stored_set (r : Fin R) (k : ℕ) :
+    MeasurableSet {p | stored dep la c hk p r (τs r) k} := by
+  let : MeasurableSpace H := ⊤
+  let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  let host := dep.host r
+  let st := fun p n => (S).states (W p) la n
+  have hw := unifiedWorld_measurableWorld dep
+  have hn : Measurable fun p => request dep la c hk p r k := by
+    refine Measurable.find (f := fun b p => requestStep dep la c hk p r b)
+      (p := fun b p => k ∈ ((W p).speaker r).block b)
+      (measurable_requestStep dep la c hk r) ?_ (fun p => ((W p).speaker r).exists_block k)
+    intro b
+    let bs := dep.devBlockSize (some (dep.device r))
+    exact MeasurableSet.const (k ∈ List.range' (b*bs) ((b+1)*bs-b*bs))
+  have hs : Measurable (Function.uncurry st) := measurable_from_prod_countable_left fun i =>
+    measurable_codedStates_of_world hw (unifiedTightSolution_codedMeasurable dep la c kn) la i
+  have hv : Measurable fun p => (st p (request dep la c hk p r k)).views host :=
+    (measurable_pi_apply _).comp ((comap_measurable _).fst.comp (measurable_codedState_toState.comp
+      (hs.comp (measurable_id.prodMk hn))))
+  have hi := measurable_requestInputs cfg tp host ((measurable_tightState cfg tp host).comp hv)
+    (measurable_const (a := (0 : ℝ)))
+  have hm (b : ℕ) : Measurable fun p => boundary dep p r (τs r) b :=
+    (hw.capture _).add_const _
+  simp only [stored,Set.ofPred_exists,Set.ofPred_and]
+  refine MeasurableSet.iUnion fun b => (measurableSet_le (hm b) (hw.out r k)).inter
+    ((measurableSet_lt (hw.out r k) (hm (b+1))).inter ?_)
+  simp only [frameHeld,List.any_eq_true,List.mem_iff_getElem?,Set.ofPred_exists,Set.ofPred_and]
+  refine MeasurableSet.iUnion fun iv => MeasurableSet.inter (MeasurableSet.iUnion fun i => ?_)
+    (MeasurableSet.const _)
+  exact measurableSet_eq_fun (measurable_list_getElem?_const hi.snd.snd.snd i) measurable_const
+
+theorem available_measurable (t : Time) (r : Fin R) : Measurable (avail t r) := by
+  let f (n : ℕ) (p : U) := ∑ k ∈ range n, if ¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k then 1 else (0 : ℕ)
+  refine Measurable.find (f := f) (p := fun n p => t ≤ ((W p).speaker r).out n)
+    (fun n => Finset.measurable_sum _ fun k _ => ?_) (fun n =>
+      measurableSet_le measurable_const ((unifiedWorld_measurableWorld dep).out r n))
+    (fun p => exists_out_ge dep p r t)
+  exact Measurable.ite ((callbackClosed_set dep r k).compl.inter (stored_set dep la c hk τs r k))
+    measurable_const measurable_const
+
+private abbrev unitMiss (w : Weights) : Weights := {w with missed := 1}
+local notation "oneCost" => unitMiss c
+local notation "avg" => (R : ℝ≥0∞)⁻¹
+local notation "erased" => callbackValue dep oneCost
+local notation "opps" t:max p:max => roomMean (fun j x => (avail t j x : ℝ≥0∞)) p
+
+private theorem paid_split (t : Time) (p : U) :
+    avg * (sumPaid t p : ℝ≥0∞) = opps t p + erased t p := by
+  rw [roomPaid,roomMean,callbackValue,Nat.cast_sum,← mul_add,← sum_add_distrib]
+  refine congrArg _ (sum_congr rfl fun j _ => ?_)
+  rw [paid,available,Gap.optimum,Gap.occurrences,show (oneCost).missed = 1 by rfl,NNReal.coe_one,one_mul,
+    ENNReal.ofReal_sum_of_nonneg (by intro k _; split <;> norm_num),
+    Nat.cast_sum,Nat.cast_sum,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  by_cases hc : callbackClosed ((W p).speaker j) k
+  · simp [hc]
+  by_cases hs : stored dep la c hk p j (τs j) k <;> simp [hc,hs]
+
+variable (hR : 0 < R) (hb : tightFreshAudioBudgetOk dep la c kn)
+local notation "original" => Direct.lateFrames dep la c hk τs
+local notation "wire" => Direct.fixedDebit dep τs
+local notation "slow" => ENNReal.ofReal (dep.rate / E)
+
+include ht hf hR hb in
+/-- Unconditional lower bound on open slots with a full resampling
+window, averaged over the room. No controller performance hypothesis. -/
+theorem available_rate {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    F * slow ≤ frameRate avail + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
+  let e := fun p => avg * ENNReal.ofReal (edge dep τs p)
+  have hi := integrable_edge dep τs
+  have hm : AEMeasurable e unifiedMeasure := aemeasurable_const.mul
+    (ENNReal.measurable_ofReal.comp_aemeasurable hi.aestronglyMeasurable.aemeasurable)
+  have hn : avg ≠ ⊤ := ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne')
+  have he : (∫⁻ p, e p ∂unifiedMeasure) ≠ ⊤ := by
+    unfold e
+    rw [lintegral_const_mul' _ _ hn]
+    exact ENNReal.mul_ne_top hn hi.lintegral_lt_top.ne
+  let err := fun t => (∫⁻ p, erased t p ∂unifiedMeasure) +
+    Erasure.expectedCount (original t) + ∫⁻ p, e p ∂unifiedMeasure
+  let δ := ENNReal.ofReal (Callback.erasureLimit dep a) + wire
+  have hx : longRun err ≤ δ := by
+    have h₁ := Callback.callbackValue_rate dep oneCost hR ha
+    have h₂ := Direct.late_rate dep la c hk τs hb
+    refine (Callback.drop_constant (b := fun t => (∫⁻ p, erased t p ∂unifiedMeasure) +
+      Erasure.expectedCount (original t)) he (fun _ => le_rfl)).trans ?_
+    simpa only [δ,Callback.erasureLimit,Callback.creditLimit,NNReal.coe_one] using
+      (longRun_add_le _ _).trans (add_le_add h₁ h₂.le)
+  by_cases hd : δ = ⊤
+  · change _ ≤ frameRate avail + δ
+    rw [hd,add_top]
+    exact le_top
+  have hg := Balance.fraction_rate dep oneCost γ hR
+  simp only [Balance.unitPrice,ENNReal.coe_one,one_mul] at hg
+  refine hg.trans (transfer_margin hd hx fun t => ?_)
+  unfold err Erasure.expectedCount
+  rw [← add_assoc,← add_assoc,← lintegral_add_right _ (measurable_callbackValue dep oneCost t),
+    ← lintegral_add_right _ (Direct.late_measurable dep la c hk τs hb t),
+    ← lintegral_add_right' _ hm]
+  refine lintegral_mono fun p => ?_
+  have hp := room_prefix dep la c hk τs ht hf oneCost t p
+  simp only [Balance.unitPrice,ENNReal.coe_one,one_mul,paid_split dep la c hk τs,
+    Balance.lost,Nat.cast_sum] at hp
+  exact hp
+
+section Service
+
+local notation "skips" => skipPrefix dep la c (kn := kn)
+local notation "miss" => (c.missed : ℝ)
+local notation "unitP" => Balance.unitPrice R c
+local notation "service" => serviceExcess dep la c (kn := kn)
+local notation "issued" => Balance.issued dep la c hk
+
+/-- An open slot for which the reference block was in cache but no
+audio played. An alternative position may violate a guard or speed limit.
+This is a residual to bound, not a claim that playback was possible. -/
+def unused (p : U) (r : Fin R) (n : ℕ) :=
+  ∑ k ∈ range n, if ¬ callbackClosed ((W p).speaker r) k ∧
+    stored dep la c hk p r (τs r) k ∧ receiverClosed dep la c hk p r k then 1 else (0 : ℕ)
+
+/-- Total unused opportunities on this trajectory across all speakers. -/
+def idle (t : Time) (p : U) := ∑ r, unused dep la c hk τs p r (K p r t)
+local notation "idleK" => idle dep la c hk τs
+
+private theorem count_loss (p : U) (r : Fin R) (n : ℕ) :
+    opportunityLoss dep la c hk p r n + miss * (A p r (τs r) n : ℝ) ≤
+      miss * n + miss * (unused dep la c hk τs p r n : ℝ) := by
+  rw [opportunityLoss,Gap.optimum,Gap.optimum,← mul_sub,← mul_add,← mul_add]
+  refine mul_le_mul_of_nonneg_left ?_ c.missed.coe_nonneg
+  rw [Gap.occurrences,Gap.occurrences,paid,unused,Nat.cast_sum,Nat.cast_sum,
+    ← sum_sub_distrib,← sum_add_distrib]
+  have he : (n : ℝ) = ∑ _ ∈ range n, (1 : ℝ) := by simp
+  conv_rhs => lhs; rw [he]
+  rw [← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  by_cases hc : callbackClosed ((W p).speaker r) k
+  · cases receiverClosed dep la c hk p r k <;> norm_num [hc]
+  by_cases hs : stored dep la c hk p r (τs r) k <;>
+    cases receiverClosed dep la c hk p r k <;> norm_num [hc,hs]
+
+private theorem loss_prefix (t : Time) (p : U) :
+    service t p + unitP * (sumPaid t p : ℝ≥0∞) ≤
+    unitP * (Balance.slots dep t p : ℝ≥0∞) + unitP * (idleK t p : ℝ≥0∞) + skips t p := by
+  rw [serviceExcess_eq dep la c hk,receiverLossPrefix,Balance.unitPrice,roomPaid,Balance.slots,
+    idle,skipPrefix,mul_comm (c.missed : ℝ≥0∞) avg]
+  simp only [Nat.cast_sum,mul_assoc,← mul_add,Finset.mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  let n := K p r t
+  let a := A p r (τs r) n
+  let u := unused dep la c hk τs p r n
+  let s := miss * Gap.skips n ((S).plays (W p) la r)
+  have hs : 0 ≤ s := mul_nonneg c.missed.coe_nonneg
+    (sum_nonneg fun _ _ => by split <;> positivity)
+  have hm (i : ℕ) : 0 ≤ miss * i := mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _)
+  have he : receiverLossAt dep la c hk p r n + miss * a ≤ miss * n + miss * u + s := by
+    rw [receiverLossAt,add_right_comm]
+    exact add_le_add (count_loss dep la c hk τs p r n) le_rfl
+  rw [mul_add]
+  have he' := ENNReal.ofReal_le_ofReal he
+  simp only [ENNReal.ofReal_add (receiverLossAt_nonneg dep la c hk p r n) (hm a),
+    ENNReal.ofReal_add (add_nonneg (hm n) (hm u)) hs,ENNReal.ofReal_add (hm n) (hm u),
+    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,
+    ENNReal.ofReal_natCast] at he'
+  exact he'
+
+/-- The two first summands cancel in the joint price against commands
+and the full late-original charge. Remaining wire allowance for timely
+originals and credits for rises are still on this same trajectory. -/
+def target (t : Time) (p : U) := issued t p + L t p + idleK t p
+local notation "ref" => target dep la c hk τs
+
+include ht hf in
+private theorem payment (t : Time) (p : U) :
+    service t p + unitP * (issued t p : ℝ≥0∞) + F * (unitP * (Balance.source dep t p : ℝ≥0∞)) ≤
+      unitP * (Balance.slots dep t p : ℝ≥0∞) + unitP * ENNReal.ofReal (edge dep τs p) +
+        unitP * (ref t p : ℝ≥0∞) + skips t p := by
+  refine (add_le_add le_rfl (room_prefix dep la c hk τs ht hf c t p)).trans ?_
+  rw [target,Nat.cast_add,Nat.cast_add,mul_add unitP _ (idleK t p : ℝ≥0∞),
+    mul_add unitP (issued t p : ℝ≥0∞)]
+  calc
+    _ = service t p + unitP * (sumPaid t p : ℝ≥0∞) +
+        (unitP * (issued t p : ℝ≥0∞) + unitP * (L t p : ℝ≥0∞) +
+          unitP * ENNReal.ofReal (edge dep τs p)) := by ac_rfl
+    _ ≤ _ := (add_le_add (loss_prefix dep la c hk τs t p) le_rfl).trans_eq (by ac_rfl)
+
+variable (cuts : Fin R → Transit.Gates ℝ)
+local notation "bill" => Balance.wireBill dep la c hk τs cuts
+local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
+local notation "rise" h:max => ENNReal.ofReal
+  (Unisono.Solutions.Adaptive.UnifiedTightWindowKernel.switchRate cfg tp h)
+local notation "joint" => Balance.jointRate dep la c hk τs cuts ref
+
+include hR hb in
+/-- Actual units of the shortfall before removing delay increases.
+A late block is already paid for and cannot pay twice. -/
+theorem joint_eq (ratio t : ℝ) (p : U) :
+    Balance.jointBefore dep la c hk τs cuts ref ratio t p =
+    unitP * (idleK t p : ℝ≥0∞) + ProbeBand.clockPrefix dep la c kn ratio t p -
+      (bill t p - unitP * (L t p : ℝ≥0∞)) := by
+  have hn : unitP ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
+    (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne'))
+  have hi := ENNReal.mul_ne_top hn (ENNReal.natCast_ne_top (issued t p))
+  have hl := ENNReal.mul_ne_top hn (ENNReal.natCast_ne_top (L t p))
+  have he := Balance.late_le_bill dep la c hk τs cuts hb t p
+  rw [Balance.jointBefore,target,Nat.cast_add,Nat.cast_add,mul_add,mul_add,
+    add_assoc,add_assoc,ENNReal.add_sub_cancel_left hi,
+    show bill t p = unitP * (L t p : ℝ≥0∞) + (bill t p - unitP * (L t p : ℝ≥0∞)) from
+      (add_tsub_cancel_of_le he).symm]
+  rw [ENNReal.add_sub_cancel_left hl,← tsub_tsub,ENNReal.add_sub_cancel_left hl]
+
+include ht hf hR hb in
+/-- The measured residual replaces the service term of the implemented
+receiver. The same clock term is retained inside the positive part. -/
+theorem receiver_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    receiverPrefixRate dep la c (kn := kn) + F * ((c.missed : ℝ≥0∞) * slow) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        (Balance.fixedCost dep la c kn pairs ratio + (c.missed * Direct.wireDebit dep τs cuts +
+          (joint ratio h + rise h))) :=
+  Balance.receiver_add_fraction_le dep la c hk τs cuts ref hR hb ratio pairs hr hh γ
+    (edge dep τs) (integrable_edge dep τs) (payment dep la c hk τs ht hf)
+
+end Service
+
+end Unisono.Solutions.Tight.Bellman.RequestBuffer

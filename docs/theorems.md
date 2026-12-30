@@ -3978,6 +3978,67 @@ the second shortfall to the settled loss between sender decisions.
 residual probe charge in C are still needed. No weight region
 has passed this test under the full prior.
 
+#### Which delivered blocks survive until the request?
+
+[`RequestBuffer`](../lean/Unisono/Bellman/RequestBuffer.lean) examines
+the receiver's cache just before the event that requests a slot.
+Write b for the capture block size in frames, f for the nominal rate,
+E for `exp(maxClockLogRate)`, g for b/(Ef), and τ for the speaker's
+transit allowance. Shift the capture time of the first frame **after**
+each block by
+
+    lag = g + τ + E × (speaker lead + nominal output block duration).
+
+Select that block from this boundary up to, but excluding, the next
+shifted boundary. The receiver itself never observes these true times.
+At every open slot in the interval the request falls strictly after
+the original's deadline. If the lag fits within
+`(2 × cacheCap − 2) × g`, too few subsequent handovers have occurred
+to evict a timely block. For lookahead L with 2L ≤ b + 1,
+`resampling_window` verifies the receiver's interpolation check at
+every real position from frame L − 1 to frame b − L relative to this
+block's start.
+
+The fastest source and the slowest speaker guarantee
+`q = min(b, floor(g × f / E))` whole output slots per interval once
+the device has started. Startup and truncating the final interval cost
+an integrable number of slots independent of horizon length.
+[`Transit.available_buffer_rate`](../lean/Unisono/Bellman/Transit.lean)
+gives the following lower bound on the liminf of the expected number
+of open slots with that window per speaker-second, under the same
+fresh audio and delivery assumptions as the transit bound.
+
+    max(0, (q / b) × f / E − D_transit − erasureLimit)
+
+The quota charges a whole late block at most once. Its rounding cost
+relative to the delivery comparison is `(1 − q/b) × f/E` slots per
+second. The evaluator uses the same scalar formulas as the proof.
+
+Let N_idle count silent slots among those open opportunities across the
+room. This includes positions rejected for synchronization, timing or
+motion. Write X for the receiver clock charge on the same prefix and
+p for `c.missed / R`. `RequestBuffer.joint_eq` cancels the full cost
+of late blocks. Applying the credit for A gives the following charge
+for each sender prefix.
+
+    max(0, p × N_idle + X − p × (Q + A)).
+
+Take the infimum, integrate and take the limsup per second to obtain J_cache.
+If C₀ is `Balance.fixedCost` (timing, roughness and extra skips), the
+two [transit comparisons](../lean/Unisono/Bellman/Transit.lean) give
+
+    settled between-decision loss + c.missed × (q / b) × f / E
+      ≤ silence cost + C₀ + D + J_cache
+    controller cost + c.missed × (q / b) × f / E
+      ≤ silence cost + C₀ + D + J_cache + callback cost bound.
+
+Closed slots enter the controller comparison once, through the final
+term. The first inequality bounds the settled receiver component of
+`betweenLoss`. A quantitative full-prior bound on J_cache is still needed.
+For instance, if every original missed the chosen deadline, the
+reference block might always be absent. The unused count could then
+vanish during silence while D still charges the late originals.
+
 #### Synchronization from two local readings
 
 For a source frame and two speakers let Y be the difference between

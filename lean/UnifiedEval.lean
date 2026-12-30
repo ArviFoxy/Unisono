@@ -4185,12 +4185,55 @@ def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt forward :
     stalledLate := a.stalledLate + (quiet && stalled).toNat
     usedSlack := a.usedSlack + (lateOriginal (handover+τ) packet && !late).toNat }
 
+/-- Offline check at the real request. The cursor is the capture boundary
+at or just before the shifted output time. Zero means no block is due. -/
+private def dueBoundary (d : Timeline) (lag output : Float) (start : Nat) : Nat := Id.run do
+  let mut i := start
+  while i+1 < d.starts.size && d.starts[i+1]! + lag ≤ output do
+    i := i+1
+  return i
+
+structure BufferAudit where
+  cursor : Nat := 0
+  closed : Nat := 0
+  available : Nat := 0
+  idle : Nat := 0
+  deriving Inhabited
+
+private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float)
+    (handed : Nat) (cap : Device) (packets : Originals) (lag τ asked output : Float)
+    (fits played : Bool) : Except String BufferAudit := do
+  if output ≤ asked then return {a with closed := a.closed + 1}
+  let i := dueBoundary cap.line lag output a.cursor
+  if i == 0 then return a
+  unless i+1 < cap.line.starts.size do throw "Missing end of capture interval in buffer audit"
+  let b := i-1
+  let start := b*cfg.capBlock
+  let cached := frameHeld st.held start
+  if fits then
+    let hand := cap.callbacks[b]!.atT
+    let ddl := supplyDeadline cfg.rate cfg.capBlock (cap.line.time (i*cfg.capBlock-1)) τ
+    let arrival := if h == cfg.sender then some hand else directArrival (packets[(h.val,b)]?.map Prod.fst)
+    if directBy (cap.kept cfg.capBuffer b) hand ddl arrival then
+      unless ddl < asked && handed ≤ b+2*p.cacheCap && cached do
+        throw s!"Missing timely block {b} in the receiver cache at {asked}"
+    if cached then
+      unless candPlayableK p.lookahead st.held (start+(p.lookahead-1)).toFloat &&
+          candPlayableK p.lookahead st.held (i*cfg.capBlock-p.lookahead).toFloat do
+        throw s!"Incomplete resampling interval in block {b}"
+  return {a with
+    cursor := i
+    available := a.available + cached.toNat
+    idle := a.idle + (cached && !played).toNat}
+
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
   claims : BlockClaims := {}
   receipts : ReceiptAudit := {}
+  buffer : BufferAudit := {}
   witnessed : Bool := false
   credited : Nat := 0
   issued : Nat := 0
@@ -4199,11 +4242,13 @@ structure ServiceAudit where
 def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
     (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float))
-    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) (asked τ : Float) :
+    (handed cutoff : Nat) (held : Held) (cap : Device) (line : Timeline) (packets : Originals) (asked τ : Float) :
     Except String ServiceAudit := do
   let bs := cfg.outBlock r
   let mut rest := commands
   let mut out := a
+  let lag := RequestBuffer.lag cfg r τ
+  let fits := RequestBuffer.fits cfg p r τ
   let mut last := assocGet st.lastPlayed r none
   -- Use the receiver's order of operations at Float boundaries. Solving
   -- the delay inequalities for x before testing x can round differently.
@@ -4230,6 +4275,8 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         let ready := supplyDeadline cfg.rate cfg.capBlock stamp τ
         claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
     if lo ≤ k then
+      let buffer ← out.buffer.record cfg p h st handed cap packets lag τ asked (line.time k) fits played
+      out := {out with buffer}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         supplyDeadline cfg.rate cfg.capBlock stamp τ < asked
@@ -4258,7 +4305,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let witness := out.witnessed || played
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
-    out := ⟨next, claims, out.receipts, !hit && witness,
+    out := ⟨next, claims, out.receipts, out.buffer, !hit && witness,
       out.credited + (hit && lo ≤ out.scan.start).toNat, out.issued + (played && lo ≤ k).toNat⟩
   return out
 
@@ -4770,7 +4817,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if windows && b*bs < hi then
         let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
         let service ← checked[r.val]!.service.block cfg params h rx now r orig b lo hi act.plays
-          states[cfg.sender].capCount cutoff held world.cap packets t (budgets r)
+          states[cfg.sender].capCount cutoff held world.cap world.outs[r].line packets t (budgets r)
         checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
@@ -6260,6 +6307,26 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (both.original == 1 && both.fixed == 1 && both.blocks == 3 && both.overwritten == 1 &&
       both.fixedOnly == 1 && both.originalOnly == 1 && !directBy true 3 2 (some (2 : Float)))
     "arrival ties count, late handovers and overwritten data never earn direct delivery credit"
+  let d : Timeline := ⟨cfg.capBlock,floats [0,1,2,3]⟩
+  check (dueBoundary d 1 1 0 == 0 && dueBoundary d 1 2 0 == 1 &&
+    dueBoundary d 1 2.99 1 == 1 && dueBoundary d 1 3 1 == 2)
+    "shifted capture intervals are disjoint and include their left endpoint"
+  check (RequestBuffer.fits cfg p 0 0 &&
+    !RequestBuffer.fits cfg {p with cacheCap := 1} 0 0 &&
+    !RequestBuffer.fits cfg {p with lookahead := cfg.capBlock+1} 0 0 &&
+    !RequestBuffer.fits cfg p 0 (RequestBuffer.retention cfg p) &&
+    0 < RequestBuffer.quota cfg.rate cfg.capBlock && RequestBuffer.quota cfg.rate cfg.capBlock < cfg.capBlock)
+    "the buffer guarantee requires both sufficient retention and room for resampling"
+  let stamp := d.time (cfg.capBlock-1)
+  let cap : Device := ⟨d,#[⟨stamp,stamp,false,false⟩]⟩
+  let lag := RequestBuffer.lag cfg 0 0
+  let ask := (1 + lag + supplyDeadline cfg.rate cfg.capBlock stamp 0)/2
+  let probe (xs : List (Nat × Nat)) := ({} : BufferAudit).record {cfg with capBuffer := 2}
+    p cfg.sender {AlgState.init 0 with held := xs} 1 cap ∅ lag 0 ask (1+lag) true false
+  let goodBuffer ← IO.ofExcept (probe [(0,cfg.capBlock)])
+  check (goodBuffer.available == 1 && goodBuffer.idle == 1 && (probe []).toOption.isNone &&
+    (probe [(0,1)]).toOption.isNone)
+    "a timely withheld block counts once and both eviction and a truncated window fail the audit"
   -- Two speakers with five slots each. One has a spare frame and the
   -- other lacks two. The source prefix may have a different length.
   check (deadlineDeficit 10 (4+2) 1 2 == 1 &&
@@ -10078,6 +10145,15 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   IO.println (s!"ClockBalance {label} seed={seed} clockPerSec={fmtF clock 9} " ++
     s!"creditPerSec={fmtF earned 9} outputCostPerSec={fmtF (joint slots) 9} " ++
     s!"supplyCostPerSec={fmtF (joint frames) 9}")
+  let idle := (t.gaps.map fun g => g.checked.service.buffer.idle).sum
+  let buffered := (t.gaps.map fun g => g.checked.service.buffer.available).sum
+  let closed := (t.gaps.map fun g => g.checked.service.buffer.closed).sum
+  let remaining := ProbeBand.shortfall (price idle) clock (price opened + missed * used / scale)
+  unless closed + buffered ≤ slots && idle ≤ buffered && buffered - idle ≤ issued &&
+      remaining.isFinite && 0 ≤ remaining do
+    throw (IO.userError "Invalid receiver cache balance")
+  IO.println (s!"BufferBalance {label} seed={seed} available={buffered} idle={idle} " ++
+    s!"closed={closed} jointCostPerSec={fmtF remaining 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -10157,6 +10233,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       if o.windows then
         IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
+        let buf := a.service.buffer
+        IO.println (s!"RequestBuffer {label} seed={o.seed+i} speaker={r} " ++
+          s!"available={buf.available} idle={buf.idle} closed={buf.closed}")
         let m := a.service.claims
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
@@ -10654,6 +10733,20 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   IO.println (s!"{label} joint clock and delivery /s ratio {fmtF ratio 9} " ++
     s!"fixed sync {fmtF baseCost 6} per ms² {fmtF perMsSq 6} " ++
     s!"margin {fmtF (left-baseCost) 6} (prior joint shortfall open)")
+  let quota := RequestBuffer.quota cfg.rate cfg.capBlock
+  let gross := slow * RequestBuffer.fraction cfg.rate cfg.capBlock
+  let erased := (serviceLimits cfg weights).1
+  let fits := (List.finRange R).all fun j => RequestBuffer.fits cfg params j (o.transit cfg j)
+  if fits && 0 < R then
+    let available := max 0 (gross-price-erased)
+    let margin := left-baseCost-missed*(slow-gross)
+    unless quota ≤ cfg.capBlock && available.isFinite && margin.isFinite do
+      throw (IO.userError "Invalid receiver cache rate")
+    IO.println (s!"{label} request buffer quota {quota}/{cfg.capBlock} slots/s gross {fmtF gross 6} " ++
+      s!"closed {fmtF erased 6} available {fmtF available 6} margin {fmtF margin 6} " ++
+      "(Float evaluation, unused windows and clock error still open)")
+  else
+    IO.println s!"{label} request buffer bound unavailable for this deployment or deadline"
   reportProbeExchanges label cfg params weights pairs left true
 
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)

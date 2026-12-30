@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.DeadlineBalance
+public import Unisono.Bellman.RequestBuffer
 public import Unisono.Bellman.ProbeAttempts
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -723,6 +723,57 @@ theorem below_silence_of_joint (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (h
   exact (ENNReal.add_lt_add_of_le_of_lt
     (unified_silence_avgExpectedCost_lt_top dep la c).ne hle hs).not_ge
       (controller_add_source_le_joint dep τs cuts hcut hc hR la c hk hb hp pairs hr hh)
+
+section Buffer
+
+variable (hfit : ∀ r, RequestBuffer.fits (AlgConfig.ofDeployment dep)
+  (tightParamsOfDeployment dep la c kn) r (τs r))
+include hfit
+
+local notation "frac" => ENNReal.ofReal (RequestBuffer.fraction dep.rate (dep.devBlockSize none))
+local notation "bufferCost" => jointAllowance dep τs cuts la c hk (RequestBuffer.target dep la c hk τs)
+
+/-- Full-prior rate of open slots with a complete interpolation interval
+in the actual cache. This requires neither command nor timing success.
+The quota is paid per source block and is uniform in the weights. -/
+theorem available_buffer_rate (pairs : ℕ) :
+    frac * ENNReal.ofReal slow -
+      (debit dep τs cuts pairs + ENNReal.ofReal (Callback.erasureLimit dep a)) ≤
+    frameRate (RequestBuffer.available dep la c hk τs) := by
+  rw [tsub_le_iff_right,add_comm (debit dep τs cuts pairs)]
+  refine (RequestBuffer.available_rate dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb hp).trans ?_
+  exact add_le_add le_rfl (add_le_add le_rfl (fixedDebit_le dep τs cuts hcut hc hR pairs))
+
+omit hp in
+private theorem receiver_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + bufferCost pairs ratio h := by
+  refine (RequestBuffer.receiver_add_buffer_le dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts pairs hr hh).trans ?_
+  exact add_le_add le_rfl (add_le_add le_rfl
+    (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl))
+
+omit hp in
+/-- The settled component of betweenLoss now has a bound using only
+unused buffer opportunities and clock loss as the unknown joint rate. -/
+theorem settledBetween_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + bufferCost pairs ratio h :=
+  (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
+    (receiver_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh)
+
+/-- Device closures are added once. The cache calculation already
+excludes closed slots from the count of unused opportunities. -/
+theorem controller_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (bufferCost pairs ratio h + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  exact add_le_add (receiver_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh) le_rfl
+
+end Buffer
 
 end Rises
 
