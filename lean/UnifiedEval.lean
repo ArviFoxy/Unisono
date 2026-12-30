@@ -5616,6 +5616,13 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
       release < fast * ProbeGrid.searchSpan cfg test 0 + fast/cfg.rate + test.tick)
     "ordinary drops cover the timely header history, sample period and delivery deadline"
+  let moment := ProbeGrid.scheduledMoment cfg test pi 6 (fun _ => [test.tick]) (fun _ _ => limit)
+  let knownOnly := speakerMean fun j => ProbeGrid.knownEnergy cfg test j pi 6 [test.tick]
+  let noiseOnly := speakerMean fun j => ProbeGrid.noiseEnergy cfg test j (fun _ => limit) [test.tick]
+  check (close (moment 0) (knownOnly + noiseOnly) && close (moment test.tick - moment 0) test.tick &&
+      ProbeBand.sync (ProbeGrid.base cfg test) (moment 0) <
+        ProbeBand.sync (ProbeGrid.base cfg test) (moment test.tick))
+    "joint reply failures must increase timing risk even when admission is already priced"
   let count := ProbeGrid.starts cfg test 0 test.tick
   let clean : Float := (1 - 1/1024)^4
   let trial := ProbeGrid.trialRisk (.ordinary limit)
@@ -10412,6 +10419,16 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   IO.println (s!"QuotaBalance {label} seed={seed} coveredRoutes={above} " ++
     s!"capRemoved={issued+late+stale+freshIdle-capped} staleOnShort={onShort} " ++
     s!"toProbes={capped-split} jointCostPerSec={fmtF before 9} afterSplitPerSec={fmtF after 9}")
+  -- The separate timing comparison retains exactly the same service
+  -- credits. Charge the remaining clock uncertainty outside this balance.
+  let service := ProbeBand.shortfall (price split) 0 earned
+  let maximum := price freshIdle
+  unless service.isFinite && 0 ≤ service && service ≤ after &&
+      (after ≤ service + clock || agrees after (service + clock)) &&
+      (service ≤ maximum || agrees service maximum) do
+    throw (IO.userError "Fresh service shortfall exceeded unused slots or the joint price")
+  IO.println (s!"FreshBalance {label} seed={seed} idleCostPerSec={fmtF maximum 9} " ++
+    s!"serviceCostPerSec={fmtF service 9} clockAbsorbedPerSec={fmtF (max 0 (service + clock - after)) 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -10933,7 +10950,7 @@ Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
 private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (cut : Fin R → Float) (pairs : Nat)
-    (fast band available margin outageCost : Float) : IO Unit := do
+    (fast band available margin outageCost withoutSync knownClock syncCap : Float) : IO Unit := do
   let z (r : Fin R) :=
     let base := probeThreshold cfg p r d
     let mac := ProbeGrid.macCut (.retry base)
@@ -10982,6 +10999,22 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     IO.println (s!"{label} request repeated failures at {fmtF (1000*d) 6} ms, attempts {n} " ++
       s!"required {k+1} span ms {fmtF (span*1000) 6} private slots/s {fmtCharge (fast*rate) 6} " ++
       s!"remaining cost/s {fmtF room 6} (joint shortfall and repeated failures open)")
+    let beforeSync := withoutSync - outageCost * (band + rate + drops)
+    let base := ProbeGrid.base cfg p
+    let scheduled := p.weights.sync * ProbeBand.sync base knownClock
+    let separate := beforeSync - min syncCap scheduled
+    unless [scheduled,beforeSync,separate].all (·.isFinite) && 0 ≤ scheduled do
+      throw (IO.userError "Invalid separate service and synchronization price")
+    -- Invert the same RMS price for the axis intercept. The other two
+    -- open costs are zero only when reading this intercept.
+    let overlap := if separate ≤ 0 then "none"
+      else if p.weights.sync == 0 || syncCap < beforeSync then "any"
+      else fmtCharge (1e6 * max 0 ((Float.sqrt (beforeSync / p.weights.sync) - Float.sqrt base)^2 -
+        knownClock)) 6
+    IO.println (s!"{label} request separate at {fmtF (1000*d) 6} ms, required {k+1} " ++
+      s!"before sync /s {fmtF beforeSync 6} known sync /s {fmtF (min syncCap scheduled) 6} " ++
+      s!"remaining cost/s {fmtF separate 6} overlap limit ms² {overlap} " ++
+      "(fresh service, physical failures and clock overlap open)")
     if rate == 1 || k == n then break
     last := rate
 
@@ -11117,6 +11150,10 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
         Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
     let ds := probeDeadlines params cfg.blockDur pairs
+    let knownClock := ProbeGrid.scheduledMoment cfg params pi pairs (fun _ => ds)
+      (probeThreshold cfg params) 0
+    unless 0 ≤ knownClock && knownClock.isFinite do
+      throw (IO.userError "Invalid probe clock second moment")
     let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
     -- The first grid point covering the wire cutoff avoids paying the
     -- propagation band while leaving room for more attempts.
@@ -11158,6 +11195,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
         reportOrdinaryDrops cfg params label pi d cut pairs fast band available margin outageCost
+          (left - missed*(slow-gross)) knownClock sync
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

@@ -673,7 +673,8 @@ parameter and never enters the receiver. -/
 def jointAllowance (target : Time → U → ℕ) (pairs : ℕ) (ratio h : ℝ) :=
   Balance.fixedCost dep la c kn pairs ratio +
     (c.missed * debit dep τs cuts pairs +
-      (Balance.jointRate dep la c hk τs cuts target ratio h + ENNReal.ofReal (switchRate cfg tp h)))
+      (Balance.jointRate dep la c hk τs cuts target (ProbeBand.clockPrefix dep la c kn ratio) h +
+        ENNReal.ofReal (switchRate cfg tp h)))
 
 local notation "jointOutput" => jointAllowance dep τs cuts la c hk (Balance.slots dep)
 local notation "jointSupply" => jointAllowance dep τs cuts la c hk (Balance.source dep)
@@ -812,7 +813,8 @@ private theorem bufferCost_le_probes
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (ratio h : ℝ) :
     bufferCost pairs ratio h ≤ probeCost pairs ratio h + probeBill := by
-  have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts ratio h).trans
+  have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts
+    (ProbeBand.clockPrefix dep la c kn ratio) h).trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left
       (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ) zero_le))
   unfold jointAllowance
@@ -935,6 +937,106 @@ theorem controller_add_drops_le
     (fun j => .repeated (limit j) (maxQuiet j)) hcells hδ hd hz pairs hr hh).trans
     (add_le_add le_rfl (add_le_add (add_le_add le_rfl
       (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)) le_rfl))
+
+/-- Apply the shared probe moment to frames played in pairs. The service
+deficit still receives the same delivery and delay-increase credits,
+with no clock price inside its positive part. -/
+def separateAllowance (pairs : ℕ) (h : ℝ) :=
+  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+    balanceAllowance dep τs cuts la c hk (RequestBuffer.freshTarget dep la c hk τs cuts) pairs h
+
+local notation "separateCost" => separateAllowance dep τs cuts la c hk
+  (ds := ds) (threshold := threshold)
+local notation "bufferMin" pairs:max ratio:max h:max =>
+  min (probeCost pairs ratio h) (separateCost pairs h)
+
+variable (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+  (hδ : ∀ j, ProbeGrid.Fits (tightParamsOfDeployment dep la c kn) (δ j))
+  (hf : ∀ r, ProbeGrid.FitsAll (tightParamsOfDeployment dep la c kn) (ds r))
+  (ht : ProbeGrid.Thresholds ds threshold)
+include hcells hδ hf ht
+
+omit hp in
+private theorem receiver_add_separate (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (separateCost pairs h + probeBill) := by
+  have hm := probeTimingRate_le_sender dep la c pairs
+    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf ht pairs)
+  have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts (fun _ _ => 0) h).trans
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left
+      (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ) zero_le))
+  rw [Balance.jointRate_zero, Balance.jointRate_zero] at hj
+  refine (RequestBuffer.receiver_add_buffer_separate dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts pairs hh).trans (add_le_add le_rfl ?_)
+  unfold separateAllowance balanceAllowance
+  rw [add_assoc _ _ (probeBill), add_assoc _ _ (probeBill),
+    add_right_comm _ (ENNReal.ofReal (switchRate cfg tp h))]
+  exact add_le_add (add_le_add hm le_rfl)
+    (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _)
+      (add_le_add hj le_rfl))
+
+variable (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
+include hd hz hβ
+
+omit hp in
+private theorem receiver_add_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (bufferMin pairs ratio h + physicalBill pairs) := by
+  have hb' : probeBill ≤ physicalBill pairs :=
+    (probeBill_le dep cuts hR la c hk δ (fun j => .repeated (limit j) (maxQuiet j))
+      hd hz pairs).trans (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)
+  refine le_trans ?_ (add_le_add le_rfl (add_le_add le_rfl hb'))
+  rw [← min_add_add_right, ← min_add_add_left]
+  refine le_min ?_
+    (receiver_add_separate dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs hh)
+  exact (receiver_add_buffer_le dep τs cuts hcut hc hR la c hk hb hfit pairs hr hh).trans
+    (add_le_add le_rfl (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h))
+
+omit hp in
+/-- The settled part of betweenLoss admits both prices. The minimum
+is over two prior bounds on the same decisions and charges stale
+opportunities once. It needs no choice of policy from hidden data. -/
+theorem settledBetween_add_buffer_min_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (bufferMin pairs ratio h + physicalBill pairs) :=
+  (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
+    (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht hd hz hβ pairs hr hh)
+
+omit hp in
+/-- Retain the unresolved decisions against each admissible comparator.
+Only the settled charge is capped using the cache and probe credits. -/
+theorem excess_le_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (bufferMin pairs ratio h + physicalBill pairs) - frac * gross)) atTop := by
+  refine (excess_le_decisions dep la c hk hσ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_remaining dep la c l j hk true)).trans ?_
+  refine (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (le_min (settledBetween_rate dep la c l hk _ hR pairs) ?_))
+  exact ENNReal.le_sub_of_add_le_right (ENNReal.mul_ne_top ENNReal.ofReal_ne_top
+    (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
+    (settledBetween_add_buffer_min_le dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht hd hz hβ pairs hr hh l _)
+
+/-- Both prices also bound the complete controller on the full prior.
+Restore device callback loss once, outside the shared comparison. -/
+theorem controller_add_buffer_min_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (bufferMin pairs ratio h + physicalBill pairs + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  exact add_le_add (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ hf ht hd hz hβ pairs hr hh) le_rfl
 
 end Buffer
 

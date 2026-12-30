@@ -687,9 +687,7 @@ theorem remainingRate_split [Fintype H] (hR : 0 < R)
 /-- All threshold choices are analysis parameters. Increasing z
 reduces the private tail charge and broadens the remaining event. -/
 def attemptMoment (pairs : ℕ) : ℝ :=
-  (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
-    ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
-      (filteredRate dep la c kn ds z).toReal)
+  scheduledMoment cfg tp Real.pi pairs ds z (filteredRate dep la c kn ds z).toReal
 
 include hk in
 theorem moment_le_attempts [Fintype H] (hR : 0 < R)
@@ -701,9 +699,7 @@ theorem moment_le_attempts [Fintype H] (hR : 0 < R)
 /-- Only simultaneous failures of the two histories are unresolved.
 The same propagation, drift and private noise budgets still apply. -/
 def overlapMoment (pairs : ℕ) : ℝ :=
-  (speakerMean fun j => knownEnergy cfg tp j Real.pi pairs (ds j)) +
-    ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
-      (overlapRate dep la c kn ds z).toReal)
+  scheduledMoment cfg tp Real.pi pairs ds z (overlapRate dep la c kn ds z).toReal
 
 theorem overlapMoment_le (hR : 0 < R) (pairs : ℕ) :
     overlapMoment dep la c kn ds z pairs ≤ attemptMoment dep la c kn ds z pairs := by

@@ -2325,6 +2325,13 @@ def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=
   charges cfg p r (fun d => noiseRate cfg p r d (.ordinary (z d))) ds
 
+/-- Second moment used to price the shared clock error. The last term
+covers failures of both histories on frames with a listening pair. -/
+def scheduledMoment (cfg : AlgConfig H R K) (p : DerivedParams K) (pi : K) (pairs : Nat)
+    (ds : Fin R → List K) (z : Fin R → K → K) (remaining : K) : K :=
+  sAdd (speakerMean fun j => knownEnergy cfg p j pi pairs (ds j))
+    (sAdd (speakerMean fun j => noiseEnergy cfg p j (z j) (ds j)) remaining)
+
 /-- The residual includes the oscillator drift and both device readings.
 Its prior allowance requires no arrival or coverage estimate. -/
 def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

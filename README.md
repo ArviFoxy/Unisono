@@ -707,10 +707,17 @@ between the earliest and latest physical obstructions. One prolonged
 outage can affect many exchanges.
 
 The remaining cost per second is the budget left for those windows
-and the joint cost of clock error and unused fresh audio. Even with
-a positive budget, the [comparison with silence](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
-still needs full-prior bounds on both costs. The threshold is a proof
-parameter and has no effect on playback.
+and the joint cost of clock error and unused fresh audio. The threshold
+is a proof parameter and has no effect on playback.
+
+The [`request separate` rows](docs/theorems.md#pricing-service-and-synchronization-separately)
+use both probe histories to price synchronization separately. The
+remaining budget must cover unused fresh audio after credits, repeated
+physical failures and the extra sync cost when both histories leave
+uncertainty. `overlap limit` gives the largest clock error budget in
+ms² if the first two costs vanish. Both calculations bound the same
+controller. A positive budget alone cannot establish savings over
+silence under the full prior.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
@@ -724,8 +731,13 @@ number of slots credited to it. `capRemoved` counts the excess.
 `coveredRoutes` counts paths above the last delivery cutoff.
 `staleOnShort` counts stale slots on the remaining paths, and
 `toProbes` counts how many of those slots the cap leaves to charge
-to failed probes. Both balance rows are replay diagnostics. Every
-silent output sample still costs one miss.
+to failed probes.
+
+`FreshBalance` prices the unused fresh slots before and after credit.
+`clockAbsorbedPerSec` shows how much of the clock price could also
+be paid from spare credit in the joint calculation. These balance
+rows are replay diagnostics. Every silent output sample still costs
+one miss, regardless of how those samples are grouped.
 
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.

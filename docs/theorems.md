@@ -4522,6 +4522,60 @@ cannot establish useful playback. For example, if every original
 misses its deadline, the selected count vanishes even in silence,
 and D still charges all late originals.
 
+#### Pricing service and synchronization separately
+
+Spare delivery credit can offset clock error in J_fresh. A different
+estimate of synchronization uses both the sender and receiver
+[probe histories](#when-both-probe-histories-leave-uncertainty).
+To use it without charging timing twice, set X to zero in the same
+positive part on every path. Call the resulting rate S_fresh.
+[`Balance.jointRate_zero`](../lean/Unisono/Bellman/DeadlineBalance.lean)
+identifies it with the service deficit for `RequestBuffer.freshTarget`.
+`RequestBuffer.freshRate_le` bounds S_fresh by the weighted rate
+of unused fresh slots on routes that the wire bound has yet to
+pay in full. The actual deficit also deducts surplus commands,
+timely delivery credit and slots released by buffer adjustments.
+
+Write K for `ProbeGrid.scheduledMoment` with zero residual and Z
+for `overlapRate`, both in s². Let B be `ProbeGrid.base`, and let
+C_admit be the weighted synchronization cap from admission. The
+separate synchronization charge is
+
+    C_sync(Z) = min(C_admit, c.sync × (√B + √(K + Z))²).
+
+Let C_common include the non-sync frame costs, roughness and extra
+skips. Write C_fixed for the fixed synchronization part of C₀,
+so C₀ = C_common + C_fixed. Define
+
+    H = c.missed × f × E × (meanⱼ(Bⱼ + Nⱼ + Pⱼ) + O_physical)
+    G = c.missed × (q / b) × f / E
+    M = min(C_fixed + J_fresh, C_sync(Z) + S_fresh).
+
+[`Transit.settledBetween_add_buffer_min_le` and `controller_add_buffer_min_le`](../lean/Unisono/Bellman/Transit.lean)
+give the following bounds under the full prior.
+
+    settled between-decision loss + G ≤ silence cost + C_common + D + H + M
+    controller cost + G ≤ silence cost + C_common + D + H + M + callback cost bound.
+
+Both estimates use the same decisions, deployment and weights. The
+minimum compares long-run bounds after integration. The controller
+never has to know which estimate wins on a particular draw.
+`Transit.excess_le_buffer_min` uses the first line to cap the settled
+part of the comparison against any admissible policy. The sender
+and continuation losses remain explicit.
+
+For the same HiFi example with nine required failures, the native
+`request separate` line leaves 31,244.94 cost units/s before sync.
+C_sync(0) uses 19,724.03. The separate estimate would certify savings
+if the following sum fell below about 11,520.91 cost units/s.
+
+    S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
+
+If the first two terms were zero, the limit on Z would be about
+77.166 ms². These Float values describe the boundary, with no
+assertion that the three rates meet it. A low `FreshBalance` value
+on a finite replay cannot discharge any full-prior rate.
+
 #### Synchronization from two local readings
 
 For a source frame and two speakers let Y be the difference between

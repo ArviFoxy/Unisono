@@ -882,11 +882,11 @@ def exposed (t : Time) (j : Fin R) (p : U) : ℕ :=
   if ProbeGrid.covered dep j (cuts j).longest p then 0 else stale t j p
 
 include hb in
-theorem joint_le_fresh (ratio h : ℝ) :
-    joint ratio h ≤ Balance.jointRate dep la c hk τs cuts
-      (freshTarget dep la c hk τs cuts) ratio h +
+theorem joint_le_fresh (clock : Time → U → ℝ≥0∞) (h : ℝ) :
+    joint clock h ≤ Balance.jointRate dep la c hk τs cuts
+      (freshTarget dep la c hk τs cuts) clock h +
         c.missed * longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) := by
-  refine Balance.jointRate_split dep la c hk τs cuts ref ratio h
+  refine Balance.jointRate_split dep la c hk τs cuts ref clock h
     (freshTarget dep la c hk τs cuts) (exposed dep la c hk τs cuts) ?_ ?_
   · exact fun t j => Measurable.ite (ProbeGrid.covered_measurable dep j _) measurable_const
       (stale_measurable dep la c hk τs hb t j)
@@ -903,12 +903,12 @@ include hb in
 /-- The price left in the joint term after the probe split is bounded
 by timing and fresh idle on the unpaid paths alone. The actual balance
 also retains all surplus credit, including from the fully paid paths. -/
-theorem freshBefore_le (ratio t : ℝ) (p : U) :
-    Balance.jointBefore dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ratio t p ≤
+theorem freshBefore_le (clock : Time → U → ℝ≥0∞) (t : ℝ) (p : U) :
+    Balance.jointBefore dep la c hk τs cuts (freshTarget dep la c hk τs cuts) clock t p ≤
       unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p then 0
-        else (rest t j p : ℝ≥0∞)) + ProbeBand.clockPrefix dep la c kn ratio t p := by
+        else (rest t j p : ℝ≥0∞)) + clock t p := by
   rw [Balance.jointBefore,tsub_le_iff_right,tsub_le_iff_right,
-    add_right_comm _ (ProbeBand.clockPrefix ..),add_right_comm _ (ProbeBand.clockPrefix ..)]
+    add_right_comm _ (clock t p),add_right_comm _ (clock t p)]
   refine add_le_add ?_ le_rfl
   rw [Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc,← mul_add,← mul_add]
   refine mul_le_mul_right ?_ _
@@ -927,6 +927,21 @@ theorem freshBefore_le (ratio t : ℝ) (p : U) :
   rw [Nat.cast_add,Nat.cast_add,add_comm,add_comm (commands dep la c hk t j p : ℝ≥0∞),← add_assoc]
   exact add_le_add (add_le_add le_rfl (Direct.late_le_wire dep la c hk τs hb cuts t j p)) le_rfl
 
+include hb in
+/-- With timing priced separately, service can only cost an unused
+fresh opportunity on a route that was not already paid in full. The
+actual shortfall retains surplus delivery and delay-increase credits. -/
+theorem freshRate_le (h : Time) :
+    Balance.rate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) h ≤
+      longRun fun t => ∫⁻ p, unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p
+        then 0 else (rest t j p : ℝ≥0∞)) ∂unifiedMeasure := by
+  rw [← Balance.jointRate_zero dep la c hk τs cuts]
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun p => ?_
+  have hu := freshBefore_le dep la c hk τs hb cuts (fun _ _ => 0) t p
+  rw [add_zero] at hu
+  exact iInf_le_of_le 0 ((tsub_le_self ..).trans hu)
+
 private theorem cap_le (t : Time) (p : U) :
     ref t p ≤ issued t p + L t p + idleK t p := by
   rw [target,Balance.issued,Balance.lost,idle,← sum_add_distrib,← sum_add_distrib]
@@ -939,9 +954,9 @@ def excessDemand (t : Time) (p : U) := issued t p + L t p + idleK t p - ref t p
 include hR hb in
 /-- Actual units of the shortfall before removing delay increases.
 A late block is already paid for and cannot pay twice. -/
-theorem joint_eq (ratio t : ℝ) (p : U) :
-    Balance.jointBefore dep la c hk τs cuts ref ratio t p =
-    unitP * (idleK t p : ℝ≥0∞) + ProbeBand.clockPrefix dep la c kn ratio t p -
+theorem joint_eq (clock : Time → U → ℝ≥0∞) (t : ℝ) (p : U) :
+    Balance.jointBefore dep la c hk τs cuts ref clock t p =
+    unitP * (idleK t p : ℝ≥0∞) + clock t p -
       (bill t p - unitP * (L t p : ℝ≥0∞)) -
       unitP * (excessDemand dep la c hk τs t p : ℝ≥0∞) := by
   have hn : unitP ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
@@ -973,8 +988,21 @@ theorem receiver_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (h
     receiverPrefixRate dep la c (kn := kn) + F * ((c.missed : ℝ≥0∞) * slow) ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
         (Balance.fixedCost dep la c kn pairs ratio + (c.missed * Direct.wireDebit dep τs cuts +
-          (joint ratio h + rise h))) :=
+          (joint (ProbeBand.clockPrefix dep la c kn ratio) h + rise h))) :=
   Balance.receiver_add_fraction_le dep la c hk τs cuts ref hR hb ratio pairs hr hh γ
+    (edge dep τs) (integrable_edge dep τs) (payment dep la c hk τs ht hf)
+
+include ht hf hR hb in
+/-- The same payment and finite endpoint loss apply when the clock
+moment is bounded separately from the cache credit. -/
+theorem receiver_add_buffer_separate (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+    receiverPrefixRate dep la c (kn := kn) + F * ((c.missed : ℝ≥0∞) * slow) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        ((probeTimingRate dep la c kn pairs +
+          (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
+          (c.missed * Direct.wireDebit dep τs cuts +
+            (Balance.rate dep la c hk τs cuts ref h + rise h))) :=
+  Balance.receiver_add_fraction_separate dep la c hk τs cuts ref hR hb pairs hh γ
     (edge dep τs) (integrable_edge dep τs) (payment dep la c hk τs ht hf)
 
 end Service
