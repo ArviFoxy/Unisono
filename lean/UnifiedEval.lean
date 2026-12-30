@@ -5321,6 +5321,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       !close (middle-short) (cap-short))
     "missing only the first budget pays the next radius, exhausting the list pays the cap"
   let pi := Float.acos (-1)
+  let slope := (fast + 1/7) / 2
+  let intercept := ProbeGrid.gridIntercept cfg wait 0 6
+  let fallback := Float.sqrt cap - slope
+  let wide := max (max (Float.sqrt short) (Float.sqrt middle - slope))
+    (max (Float.sqrt cap - 2*slope) (Float.sqrt cap - 12*slope))
+  check (close (intercept []) (Float.sqrt cap) &&
+      close (intercept [1]) fallback && Float.sqrt short + slope < Float.sqrt cap &&
+      close (intercept [1,2,12]) wide && close (intercept [1,2,2,12]) wide &&
+      close (intercept [2,1]) (max (Float.sqrt middle) fallback) &&
+      ProbeGrid.directionalEnergy {cfg with host := fun _ => cfg.sender} wait 0 pi 6 steps == 0)
+    "the grid must cover the cap beyond its last deadline, including after repeated or decreasing cutoffs"
   let reservePrice := ProbeGrid.knownEnergy cfg wait 0 pi 1 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
   let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
@@ -9210,6 +9221,13 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let fullClock := sum (fun d => ProbeGrid.clockRisk p d pi pairs)
   let clock := sum (fun d => ProbeGrid.clockRisk p (min d cfg.blockDur) pi pairs)
   let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi cfg.blockDur pairs ds
+  let path r := ProbeGrid.pathEnergy cfg p r pi pairs ds
+  let directional r := ProbeGrid.directionalEnergy cfg p r pi pairs ds
+  let layered := speakerMean path + clock
+  let affine := speakerMean directional + clock
+  let intercept := Float.sqrt (speakerMean fun r => (ProbeGrid.gridIntercept cfg p r pairs ds)^2)
+  let rounding := ProbeGrid.gridRounding p pi pairs
+  let asymmetry := Float.sqrt (staticOffsetSqUpper pi (ProbeGrid.exclusionThreshold p) pairs)
   let saved := speakerMean fun r => ProbeGrid.propagationSaving cfg p r pi pairs ds
   let excluded := speakerMean fun r => ProbeGrid.excludedSaving cfg p r pi pairs
   let cap := speakerMean fun r => ProbeGrid.energy cfg p r p.syncBudget
@@ -9218,20 +9236,27 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
-  unless [normal,propagation,clock,fullClock,known,saved,excluded,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
+  unless [normal,propagation,clock,fullClock,known,saved,excluded,cap,total,charge,layered,
+      affine,intercept,rounding,asymmetry].all (fun x => x.isFinite && 0 ≤ x) &&
       (clock ≤ fullClock || agrees clock fullClock) &&
       agrees (normal + total) cap && saved + excluded ≤ normal + propagation &&
-      agrees (normal + propagation + clock) (known + saved + excluded) do
+      agrees (normal + propagation + clock) (layered + saved + excluded) &&
+      agrees known (speakerMean (fun r => min (path r) (directional r)) + clock) do
     throw (IO.userError "Invalid probe deadline accounting")
   let clipped := ProbeGrid.squareLayers pi (p.syncBudget + p.syncBudget) pairs 0 ds
-  let beforeGate := c.sync * ProbeBand.sync base (known + excluded)
+  let beforeGate := c.sync * ProbeBand.sync base (layered + excluded)
+  let beforeGrid := c.sync * ProbeBand.sync base layered
   IO.println (s!"{label} excluded paths RTT threshold ms {fmtF (1000*ProbeGrid.exclusionThreshold p) 6} " ++
     s!"prior mass lower {fmtF (longRttMass pi (ProbeGrid.exclusionThreshold p) pairs) 12} " ++
     s!"clock reduction ms² {fmtF (1e6*excluded) 9} sync reduction /s at zero remaining energy " ++
-    s!"{fmtF (beforeGate - charge) 6}")
+    s!"{fmtF (beforeGate - beforeGrid) 6}")
   IO.println (s!"{label} shared propagation clipped RTT lower ms² {fmtF (1e6*clipped) 6} " ++
     s!"clock reduction ms² {fmtF (1e6*saved) 6} " ++
-    s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (known+saved+excluded) - beforeGate) 6}")
+    s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (layered+saved+excluded) - beforeGate) 6}")
+  IO.println (s!"{label} directional clock grid intercept RMS ms {fmtF (1e3*intercept) 6} " ++
+    s!"remote RTT rounding RMS ms {fmtF (1e3*rounding) 6} asymmetry RMS ms {fmtF (1e3*asymmetry) 6} " ++
+    s!"layered ms² {fmtF (1e6*layered) 6} directional ms² {fmtF (1e6*affine) 6} " ++
+    s!"sync reduction /s at zero remaining energy {fmtF (beforeGrid-charge) 6}")
   IO.println (s!"{label} probe deadlines {ds.length} ms {fmtF (1000*(ds.headD 0)) 6} " ++
     s!"to {fmtF (1000*(ds.getLast?.getD 0)) 6} energy ms² first {fmtF (1e6*normal) 6} " ++
     s!"propagation {fmtF (1e6*propagation) 6} clock {fmtF (1e6*fullClock) 6} " ++

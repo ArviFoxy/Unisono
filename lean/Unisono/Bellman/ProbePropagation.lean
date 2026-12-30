@@ -255,6 +255,135 @@ private theorem deductSquare {e s t w v z d m : ℝ}
   have h₄ := mul_le_mul_of_nonneg_right hv (mul_nonneg (sq_nonneg e) hd)
   nlinarith only [h₂,h₃,h₄,product_le he ht hm hdt hx]
 
+/-! A second bound for the same paths uses the directional split on
+each admissible draw. The grid is purely an analysis device. -/
+
+omit pop support in
+theorem gridSlope_ge (pairs : ℕ) : E / 2 ≤ (gridSlope pairs : ℝ) := by
+  rw [gridSlope, maxClockLogRateK_eq]
+  change _ ≤ (E + 1 / (↑(pairs + 1) : ℝ)) / (1+1)
+  rw [one_add_one_eq_two]
+  exact div_le_div_of_nonneg_right (le_add_of_nonneg_right (by positivity)) (by norm_num)
+
+omit pop support in
+theorem gridSlope_half (pairs : ℕ) : 1 / 2 ≤ (gridSlope pairs : ℝ) :=
+  le_trans (div_le_div_of_nonneg_right (Real.one_le_exp maxClockLogRate_pos.le)
+    (by norm_num)) (gridSlope_ge pairs)
+
+omit pop support in
+theorem gridIntercept_floor (pairs : ℕ) (ds : List ℝ) :
+    E * slope ≤ gridIntercept cfg tp r pairs ds := by
+  rw [gridIntercept,maxClockLogRateK_eq]
+  exact le_max_left ..
+
+def gatedRtt (i j : H) (g : ℝ) (ω : U) : ℝ :=
+  if baseRtt (extractHyper ω.1) i j ≤ g then baseRtt (extractHyper ω.1) i j else 0
+
+omit support in
+private theorem gatedRtt_measurable (i j : H) (g : ℝ) :
+    Measurable (gatedRtt (R := R) i j g) := by
+  have h : Measurable fun ω : U => baseRtt (extractHyper ω.1) i j :=
+    (measurable_baseRtt_hyper i j).comp measurable_fst
+  exact Measurable.ite (measurableSet_le h measurable_const) h measurable_const
+
+private theorem gatedRtt_bound {i j : H} (h : i ≠ j) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
+    FrameBound dep (fun ω _ => gatedRtt i j g ω)
+      (Real.sqrt (truncatedRttSqUpper Real.pi g pairs)) := by
+  have hu := truncatedRttSqUpper_real g hg pairs
+  refine FrameBound.static (Real.sqrt_nonneg _) ?_
+  rw [Real.sq_sqrt ((fpBaseRttTruncSq_nonneg g).trans hu)]
+  have hm := measurable_baseRtt_hyper (R := R) i j
+  have hd := measurableSet_le hm (measurable_const (a := g))
+  refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) h g).trans
+    (ENNReal.ofReal_le_ofReal hu))
+  rw [← lintegral_unified_fst (((hm.pow_const 2).ennreal_ofReal).indicator hd)]
+  refine lintegral_mono fun ω => ?_
+  simp only [gatedRtt, Set.indicator, Set.mem_ofPred_eq]
+  split
+  · exact le_rfl
+  · simp only [ne_eq, OfNat.ofNat_ne_zero, not_false_eq_true, zero_pow, ENNReal.ofReal_zero, le_refl]
+
+variable (kn) in
+def directionalRadius (pairs : ℕ) (ds : List ℝ) (ω : U) : ℝ :=
+  if dep.host r = dep.sender then 0 else
+  let g := exclusionThreshold tp
+  gridIntercept cfg tp r pairs ds +
+    (gridSlope pairs - 1/2) * gatedRtt dep.sender (dep.host r) g ω +
+    |staticOffset dep.sender (dep.host r) g ω|
+
+omit support in
+theorem directional_measurable (pairs : ℕ) (ds : List ℝ) :
+    Measurable (directionalRadius dep la c kn r pairs ds) := by
+  unfold directionalRadius
+  split
+  · exact measurable_const
+  exact (measurable_const.add (measurable_const.mul (gatedRtt_measurable ..))).add
+    (measurable_staticOffset ..).abs
+
+include hk in
+theorem directional_bound (pairs : ℕ) (ds : List ℝ) :
+    FrameBound dep (fun ω _ => directionalRadius dep la c kn r pairs ds ω)
+      (Real.sqrt (directionalEnergy cfg tp r Real.pi pairs ds)) := by
+  by_cases hr : dep.host r = dep.sender
+  · simp only [directionalRadius,ite_eq_left hr]
+    exact FrameBound.static (Real.sqrt_nonneg _) (by simp)
+  let g := exclusionThreshold tp
+  let a := gridIntercept cfg tp r pairs ds
+  have hg : 0 < g := lt_of_lt_of_le (add_pos (tightParams_syncBudget_pos dep la c hk)
+    (tightParams_syncBudget_pos dep la c hk)) (le_max_left ..)
+  have ha : 0 ≤ a := (mul_nonneg (Real.exp_pos _).le
+    (radius_nonneg dep la c hk r le_rfl)).trans (gridIntercept_floor dep la c r pairs ds)
+  have h₀ : FrameBound dep (fun _ _ => a) a :=
+    FrameBound.static ha (by rw [lintegral_const,measure_univ,mul_one])
+  have h₁ := (gatedRtt_bound dep (Ne.symm hr) hg pairs).scale (sub_nonneg.mpr (gridSlope_half pairs))
+  have h₂ : FrameBound dep (fun ω _ => |staticOffset dep.sender (dep.host r) g ω|)
+      (Real.sqrt (staticOffsetSqUpper Real.pi g pairs)) := by
+    refine FrameBound.static (Real.sqrt_nonneg _) ?_
+    simp only [sq_abs,Real.sq_sqrt (staticOffsetSqUpper_nonneg g pairs)]
+    exact staticOffsetSqUpper_real _ _ g hg pairs
+  have h := (h₀.add h₁ (fun _ => measurable_const)).add h₂
+    (fun _ => measurable_const.add (measurable_const.mul (gatedRtt_measurable ..)))
+  rw [directionalEnergy,ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+  simp only [directionalRadius,ite_eq_right hr]
+  let v := a + (gridSlope pairs - 1 / (1+1)) * Real.sqrt (truncatedRttSqUpper Real.pi g pairs) +
+    Real.sqrt (staticOffsetSqUpper Real.pi g pairs)
+  change FrameBound dep _ (Real.sqrt (v*v))
+  unfold v
+  rw [one_add_one_eq_two, ← sq, Real.sqrt_sq h.1]
+  exact h
+
+omit support in
+/-- The common part of the two legs cancels exactly on the same draw.
+The uncertainty left over depends on their difference. -/
+theorem directional_eq (hr : dep.host r ≠ dep.sender)
+    (hg : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
+    (pairs : ℕ) (ds : List ℝ) :
+    directionalRadius dep la c kn r pairs ds p + E * propagationCredit dep p (dep.host r) =
+      gridIntercept cfg tp r pairs ds +
+        gridSlope pairs * baseRtt (extractHyper p.1) dep.sender (dep.host r) := by
+  simp only [directionalRadius,ite_eq_right hr,gatedRtt,staticOffset,ite_eq_left hg]
+  let b := baseRtt (extractHyper p.1) dep.sender (dep.host r)
+  let f := baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)
+  change _ + E * (D * (b/2 - |(f-1/2)*b|)) = _
+  rw [← mul_assoc E, ← Real.exp_add, add_neg_cancel, Real.exp_zero]
+  dsimp only [f,b]
+  ring
+
+omit support in
+include hk in
+theorem directional_nonneg (pairs : ℕ) (ds : List ℝ) :
+    0 ≤ directionalRadius dep la c kn r pairs ds p := by
+  unfold directionalRadius
+  split
+  · exact le_rfl
+  refine add_nonneg (add_nonneg ((mul_nonneg (Real.exp_pos _).le
+    (radius_nonneg dep la c hk r le_rfl)).trans (gridIntercept_floor dep la c r pairs ds))
+    (mul_nonneg (sub_nonneg.mpr (gridSlope_half pairs)) ?_)) (abs_nonneg _)
+  unfold gatedRtt
+  split
+  · exact PathSample.baseRtt_nonneg ..
+  · exact le_rfl
+
 variable (kn) in
 /-- The capped half RTT plus the slope term is already covered by
 the initial price and the path delays. It supplies a minimum amount

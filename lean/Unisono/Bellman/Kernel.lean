@@ -1863,11 +1863,44 @@ def pathEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (charges cfg p r (fun d => forcedMuteProbUpper pi d pairs) ds))
     (sAdd (propagationSaving cfg p r pi pairs ds) (excludedSaving cfg p r pi pairs))
 
-/-- On a clock failure at the full budget, try the shorter reserve.
+/-- Each doubling of the evaluator's deadlines is divided into
+`pairs + 1` steps. Allow the corresponding relative rounding error
+on half the round trip. The intercept below also covers other lists. -/
+def gridSlope (pairs : Nat) : K :=
+  sDiv (sAdd (sExp maxClockLogRateK) (sDiv s1 (AlgScalar.ofNat (pairs+1)))) (sAdd s1 s1)
+
+/-- A deadline can be needed just above the preceding cutoff. Include
+the admission cap after the last deadline, even for an empty list. -/
+def interceptFrom (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pairs : Nat) (prev : K) : List K → K
+  | [] => sSub (AlgScalar.sqrt (initialEnergy cfg p r [])) (sMul (gridSlope pairs) prev)
+  | d :: ds =>
+    sMax (sSub (AlgScalar.sqrt (initialEnergy cfg p r (d :: ds))) (sMul (gridSlope pairs) prev))
+      (interceptFrom cfg p r pairs d ds)
+
+def gridIntercept (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pairs : Nat) (ds : List K) : K :=
+  sMax (sMul (sExp maxClockLogRateK) (radius cfg p r s0)) (interceptFrom cfg p r pairs s0 ds)
+
+/-- After deducting the smaller one-way delay, only asymmetry and
+the excess over half the round trip remain. Both moments use the
+same admission cutoff. No assumption of independence is needed. -/
+def gridRounding (p : DerivedParams K) (pi : K) (pairs : Nat) : K :=
+  sMul (sSub (gridSlope pairs) (sDiv s1 (sAdd s1 s1)))
+    (AlgScalar.sqrt (truncatedRttSqUpper pi (exclusionThreshold p) pairs))
+
+def directionalEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) (ds : List K) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    square (sAdd (sAdd (gridIntercept cfg p r pairs ds) (gridRounding p pi pairs))
+      (AlgScalar.sqrt (staticOffsetSqUpper pi (exclusionThreshold p) pairs)))
+
+/-- Take the better path estimate separately for each speaker.
+On a clock failure at the full budget, try the shorter reserve.
 The packet term must then cover failure at that shorter deadline. -/
 def knownEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi reserve : K) (pairs : Nat) (ds : List K) : K :=
-  sAdd (pathEnergy cfg p r pi pairs ds)
+  sAdd (sMin (pathEnergy cfg p r pi pairs ds) (directionalEnergy cfg p r pi pairs ds))
     (charges cfg p r (fun d => clockRisk p (sMin d reserve) pi pairs) ds)
 
 /-- Sender-clock length covering the next ping, both network legs and

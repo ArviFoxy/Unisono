@@ -1086,9 +1086,17 @@ the part of the clock allowance left after the shared propagation
 calculation. A single rejected handover does not imply that the path
 is excluded.
 
+The `directional clock` row compares that calculation with a second
+bound on the same error. The second bound uses the difference between
+the two directions, plus the uncertainty from testing a finite list
+of deadlines. The grid intercept includes the case where the base
+round trip exceeds the last deadline. For each speaker the proof keeps
+the smaller bound. The two deductions above are already included in
+the first bound and cannot be taken again.
+
 The `probe deadlines` row prices a sequence of longer waits. A reply
 that misses the first deadline can still meet the next one. The
-known cost includes both deductions.
+known cost combines the selected path bound with the clock checks.
 If the clock check fails for a long wait, the example uses a shorter
 exchange of at most one block. Failure of that exchange stays in the packet term.
 The reported margin sets this term and the remaining receiver costs

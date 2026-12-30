@@ -510,11 +510,6 @@ private def clockPaid (reserve : ℝ) (ds : List ℝ) (ω : U) (n : ℕ) : ℝ�
   paid cfg tp r (fun d => clockFailure dep la c kn r reserve d ω n) ds
 
 variable (kn) in
-private def knownPaid (reserve : ℝ) (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  pathPaid dep la c kn r ds ω - rebate dep la c kn r ω +
-    clockPaid dep la c kn r reserve ds ω n
-
-variable (kn) in
 def remainingPaid (reserve : ℝ) (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   paid cfg tp r (fun d => remainingFailure dep la c kn r reserve d ω n) ds
 
@@ -570,6 +565,13 @@ private theorem price_lower {d : ℝ} (hd : 0 ≤ d) : d/2 ≤ exchangePrice tp 
     (tightParams_fenceAge_pos dep la c hk).le
   linarith only [le_mul_of_one_le_left hd he,ha,hb]
 
+omit pop support in
+private theorem next_le_first_add_increment (d : ℝ) (ds : List ℝ) :
+    ENNReal.ofReal (initialEnergy cfg tp r ds) ≤
+      ENNReal.ofReal (initialEnergy cfg tp r (d::ds)) + ENNReal.ofReal (increment cfg tp r d ds) :=
+  (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right ..))).trans
+    (ENNReal.ofReal_add_le ..)
+
 omit support in
 include hk in
 private theorem pathRadius_paid (hr : dep.host r ≠ dep.sender) {ds : List ℝ}
@@ -583,10 +585,7 @@ private theorem pathRadius_paid (hr : dep.host r ≠ dep.sender) {ds : List ℝ}
   | nil => exact le_add_right (ENNReal.ofReal_le_ofReal hc)
   | cons d ds ih =>
     by_cases h : d < b
-    · have h₁ : ENNReal.ofReal (initialEnergy cfg tp r ds) ≤
-          ENNReal.ofReal (initialEnergy cfg tp r (d::ds)) + ENNReal.ofReal (increment cfg tp r d ds) :=
-        (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right ..))).trans
-          (ENNReal.ofReal_add_le ..)
+    · have h₁ := next_le_first_add_increment dep la c (kn := kn) r d ds
       rw [paid,show baseTail dep r d p 0 = 1 from ite_eq_left h, mul_one,← add_assoc]
       exact (ih (fun x hx => hd x (List.mem_cons_of_mem d hx))).trans (add_le_add h₁ le_rfl)
     have hx := (div_le_div_of_nonneg_right ((min_le_right ((tp).syncBudget+(tp).syncBudget) b).trans (le_of_not_gt h))
@@ -689,13 +688,28 @@ private theorem increment_rate {reserve d : ℝ} (ds : List ℝ)
   rw [add_zero] at h
   exact h.scale (show 0 ≤ increment cfg tp r d ds from le_max_left ..)
 
+variable (kn) in
+private def knownPaid (reserve : ℝ) (ds : List ℝ) (pairs : ℕ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  min (pathPaid dep la c kn r ds ω - rebate dep la c kn r ω)
+    (ENNReal.ofReal (directionalRadius dep la c kn r pairs ds ω ^ 2)) +
+    clockPaid dep la c kn r reserve ds ω n
+
 include hk in
 private theorem known_rate {reserve : ℝ} {ds : List ℝ}
     (hf : FitsAll tp reserve ds) (pairs : ℕ) :
-    Charge dep (knownPaid dep la c kn r reserve ds) (knownEnergy cfg tp r Real.pi reserve pairs ds) := by
-  refine (pathPaid_rate dep la c hk r (fun d h => (hf d h).1) pairs).add
+    Charge dep (knownPaid dep la c kn r reserve ds pairs) (knownEnergy cfg tp r Real.pi reserve pairs ds) := by
+  have hd := Charge.of_sq (directional_bound dep la c hk r pairs ds)
+    (fun _ => directional_measurable dep la c r pairs ds)
+  have h₀ : 0 ≤ directionalEnergy cfg tp r Real.pi pairs ds := by
+    unfold directionalEnergy
+    split
+    · exact le_rfl
+    · exact mul_self_nonneg _
+  rw [Real.sq_sqrt h₀] at hd
+  refine ((pathPaid_rate dep la c hk r (fun d h => (hf d h).1) pairs).min hd).add
     (g := clockPaid dep la c kn r reserve ds)
     (y := charges cfg tp r (fun d => clockRisk tp (min d reserve) Real.pi pairs) ds) ?_
+  clear hd h₀
   unfold clockPaid
   induction ds with
   | nil =>
@@ -707,22 +721,27 @@ private theorem known_rate {reserve : ℝ} {ds : List ℝ}
     exact (increment_rate dep la c hk r ds hb pairs).add (ih (fun x hx => hf x (List.mem_cons_of_mem d hx)))
 
 omit pop support in
-private theorem pay_step {x a b u v w p₀ f g k : ℝ≥0∞}
-    (h : x ≤ b + u + v + w) (hb : b ≤ a + p₀) (hf : 1 ≤ g + f + k) :
-    x ≤ a + (p₀ * f + u) + (p₀ * g + v) + (p₀ * k + w) := by
-  have hp : p₀ ≤ p₀ * g + p₀ * f + p₀ * k := by
-    rw [← mul_add,← mul_add]
+private theorem pay_step {x a b v w p₀ g k : ℝ≥0∞}
+    (h : x ≤ b + v + w) (hb : b ≤ a + p₀) (hf : 1 ≤ g + k) :
+    x ≤ a + (p₀ * g + v) + (p₀ * k + w) := by
+  have hp : p₀ ≤ p₀ * g + p₀ * k := by
+    rw [← mul_add]
     exact le_mul_of_one_le_right zero_le hf
-  have ht := hb.trans (add_le_add le_rfl hp)
-  refine h.trans ((add_le_add (add_le_add (add_le_add ht le_rfl) le_rfl) le_rfl).trans_eq ?_)
+  refine h.trans ((add_le_add (add_le_add (hb.trans (add_le_add le_rfl hp)) le_rfl) le_rfl).trans_eq ?_)
   ac_rfl
 
 include hk in
-private theorem rawWidth_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : FitsAll tp reserve ds)
-    (n : ℕ) :
+/-- Either path estimate covers the first radius and can pay a failed
+deadline out of the same two failure events. A deadline below the base
+round trip must already be covered by the path estimate alone. -/
+private theorem rawWidth_billed [Fintype H] {reserve : ℝ} {ds : List ℝ}
+    (hf : FitsAll tp reserve ds) (n : ℕ) (bill : List ℝ → ℝ≥0∞)
+    (first : ∀ xs, ENNReal.ofReal (initialEnergy cfg tp r xs) ≤ bill xs)
+    (next : ∀ d xs, bill xs ≤ bill (d::xs) + ENNReal.ofReal (increment cfg tp r d xs))
+    (shorter : ∀ d xs, d::xs <:+ ds → d < baseRtt (extractHyper p.1) dep.sender (dep.host r) →
+      bill xs ≤ bill (d::xs)) :
     ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
-      pathPaid dep la c kn r ds p + clockPaid dep la c kn r reserve ds p n +
-         remainingPaid dep la c kn r reserve ds p n := by
+      bill ds + clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
   obtain ⟨hn,hc⟩ := rawWidth_mem dep la c hk p r n
   have h (x : ℝ) (hx : rawWidth dep la c kn p r n ≤ radius cfg tp r x) :
       (E * rawWidth dep la c kn p r n)^2 ≤ energy cfg tp r x := by
@@ -730,32 +749,100 @@ private theorem rawWidth_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : 
     exact pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hn)
       (mul_le_mul_of_nonneg_left hx (Real.exp_pos _).le) 2
   have hl := h _ hc
-  unfold pathPaid clockPaid remainingPaid
+  unfold clockPaid remainingPaid
   by_cases hr : dep.host r = dep.sender
-  · refine le_add_right (le_add_right (le_add_right (ENNReal.ofReal_le_ofReal ?_)))
+  · refine le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal ?_).trans (first ds)))
     rw [initial_local dep la c r hr]
     exact hl.trans_eq (initial_local dep la c r hr [])
   induction ds with
-  | nil => exact le_add_right (le_add_right (le_add_right (ENNReal.ofReal_le_ofReal hl)))
+  | nil => exact le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal hl).trans (first [])))
   | cons d ds ih =>
     obtain ⟨_,hd,hb⟩ := hf d List.mem_cons_self
     by_cases hs : TooSlow dep la c kn p r (exchangePrice tp d) n
-    · rw [paid,paid,paid]
-      refine pay_step (ih (fun x hx => hf x (List.mem_cons_of_mem d hx))) ?_
-        (failure_paid dep la c hk p r hr hd hb hs)
-      exact (ENNReal.ofReal_le_ofReal
-        (sub_le_iff_le_add'.mp (le_max_right ..))).trans (ENNReal.ofReal_add_le ..)
-    exact le_add_right (le_add_right (le_add_right (ENNReal.ofReal_le_ofReal
-      (le_min hl (h _ (rawWidth_of_probes dep la c hk p r n
-        (price_nonnegative dep la c hk hd.nonneg) hs))))))
+    · have prev := ih (fun x hx => hf x (List.mem_cons_of_mem d hx))
+        (fun x xs hx => shorter x xs (hx.trans (List.suffix_cons d ds)))
+      rw [paid,paid]
+      by_cases ht : d < baseRtt (extractHyper p.1) dep.sender (dep.host r)
+      · exact prev.trans (add_le_add (add_le_add (shorter d ds ⟨[],rfl⟩ ht)
+          (le_add_left le_rfl)) (le_add_left le_rfl))
+      have hp := failure_paid dep la c hk p r hr hd hb hs
+      rw [baseTail,ite_eq_right ht,add_zero] at hp
+      exact pay_step prev (next d ds) hp
+    refine le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal ?_).trans (first (d::ds))))
+    exact le_min hl (h _ (rawWidth_of_probes dep la c hk p r n
+      (price_nonnegative dep la c hk hd.nonneg) hs))
 
 include hk in
-private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
+private theorem rawWidth_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : FitsAll tp reserve ds)
+    (n : ℕ) :
+    ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
+      pathPaid dep la c kn r ds p + clockPaid dep la c kn r reserve ds p n +
+        remainingPaid dep la c kn r reserve ds p n := by
+  refine rawWidth_billed dep la c hk p r hf n (fun xs => pathPaid dep la c kn r xs p)
+    (fun _ => le_add_right le_rfl) ?_ ?_
+  · intro d xs
+    unfold pathPaid
+    rw [paid,add_right_comm _ _ (ENNReal.ofReal (increment cfg tp r d xs))]
+    exact add_le_add (next_le_first_add_increment dep la c (kn := kn) r d xs) (le_add_left le_rfl)
+  · intro d xs _ ht
+    unfold pathPaid
+    rw [paid,baseTail,ite_eq_left ht,mul_one,← add_assoc]
+    exact add_le_add (next_le_first_add_increment dep la c (kn := kn) r d xs) le_rfl
+
+omit pop support in
+private theorem first_radius_le {prev b β : ℝ} {pairs : ℕ} {xs : List ℝ}
+    (hb : prev ≤ b) (hi : interceptFrom cfg tp r pairs prev xs ≤ β) :
+    ENNReal.ofReal (initialEnergy cfg tp r xs) ≤ ENNReal.ofReal ((β + gridSlope pairs * b)^2) := by
+  have he : Real.sqrt (initialEnergy cfg tp r xs) - gridSlope pairs * prev ≤ β := by
+    apply le_trans _ hi
+    cases xs with
+    | nil => exact le_rfl
+    | cons => exact le_max_left ..
+  have h := (sub_le_iff_le_add.mp he).trans (add_le_add le_rfl
+    (mul_le_mul_of_nonneg_left hb ((by norm_num : (0:ℝ) ≤ 1/2).trans (gridSlope_half pairs))))
+  exact ENNReal.ofReal_le_ofReal (Real.sqrt_le_iff.mp h).2
+
+omit pop support in
+private theorem tail_intercept_le {d : ℝ} {xs ds : List ℝ} (hs : d::xs <:+ ds) (pairs : ℕ) :
+    interceptFrom cfg tp r pairs d xs ≤ gridIntercept cfg tp r pairs ds := by
+  refine le_trans ?_ (show interceptFrom cfg tp r pairs 0 ds ≤ _ from le_max_right ..)
+  obtain ⟨ys,rfl⟩ := hs
+  suffices ∀ prev, interceptFrom cfg tp r pairs d xs ≤
+      interceptFrom cfg tp r pairs prev (ys ++ d :: xs) from this 0
+  induction ys with
+  | nil => exact fun _ => le_max_right ..
+  | cons y ys ih => exact fun _ => (ih y).trans (le_max_right ..)
+
+include hk in
+private theorem rawWidth_grid [Fintype H] {reserve : ℝ} {ds : List ℝ}
+    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+    ENNReal.ofReal ((E * rawWidth dep la c kn p r n)^2) ≤
+      ENNReal.ofReal ((gridIntercept cfg tp r pairs ds + gridSlope pairs *
+        baseRtt (extractHyper p.1) dep.sender (dep.host r))^2) +
+        clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
+  let b := baseRtt (extractHyper p.1) dep.sender (dep.host r)
+  let z := ENNReal.ofReal ((gridIntercept cfg tp r pairs ds + gridSlope pairs * b)^2)
+  let bill := fun xs => max z (ENNReal.ofReal (initialEnergy cfg tp r xs))
+  have he : bill ds = z := max_eq_left (first_radius_le dep la c r
+    (show 0 ≤ b from PathSample.baseRtt_nonneg ..)
+    (show interceptFrom cfg tp r pairs 0 ds ≤ gridIntercept cfg tp r pairs ds from le_max_right ..))
+  refine le_trans (rawWidth_billed dep la c hk p r hf n bill (fun _ => le_max_right ..) ?_ ?_)
+    (by rw [he])
+  · intro d xs
+    exact max_le (le_add_right (le_max_left ..)) ((next_le_first_add_increment dep la c (kn := kn) r d xs).trans
+      (add_le_add (le_max_right ..) le_rfl))
+  · intro d xs hs hd
+    exact max_le (le_max_left ..) ((first_radius_le dep la c r hd.le
+      (tail_intercept_le dep la c r hs pairs)).trans (le_max_left ..))
+
+include hk in
+private theorem width_paid_layered [Fintype H] {reserve : ℝ} {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
     (hf : FitsAll tp reserve ds) (n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
-      knownPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
+      pathPaid dep la c kn r ds p - rebate dep la c kn r p +
+        clockPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
   have hd : ∀ d ∈ ds, 0 < d := fun d h => (hf d h).1
   have hp := rebate_paid dep la c hk p r hd
   have hn : rebate dep la c kn r p ≠ ⊤ := by
@@ -764,7 +851,6 @@ private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
     · exact ENNReal.zero_ne_top
     exact ENNReal.ofReal_ne_top
   refine ENNReal.le_of_add_le_add_right hn ?_
-  unfold knownPaid
   rw [add_right_comm,add_right_comm (_ - _) _ (rebate dep la c kn r p),tsub_add_cancel_of_le hp]
   have hu := rawWidth_paid dep la c hk p r hf n
   by_cases hr : dep.host r = dep.sender
@@ -782,6 +868,65 @@ private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
   exact (rebate_le_difference dep la c hk p r hr (hg hr) hw le_rfl).trans
     (le_add_right (le_add_right (pathRadius_paid dep la c hk p r hr hd)))
 
+omit pop support in
+private theorem deduct_common {x z q : ℝ} {v : ℝ≥0∞} (hz : 0 ≤ z) (hq : 0 ≤ q)
+    (h : ENNReal.ofReal (x^2) ≤ ENNReal.ofReal ((q+z)^2) + v) :
+    ENNReal.ofReal ((max 0 (x-z))^2) ≤ ENNReal.ofReal (q^2) + v := by
+  rcases le_total x (q+z) with hx | hx
+  · exact le_add_right (ENNReal.ofReal_le_ofReal
+      (pow_le_pow_left₀ (le_max_left ..) (max_le hq (sub_le_iff_le_add.mpr hx)) 2))
+  rw [max_eq_right (hq.trans (le_sub_iff_add_le.mpr hx))]
+  have hs : (x-z)^2 + (q+z)^2 ≤ x^2 + q^2 := by
+    nlinarith only [mul_le_mul_of_nonneg_right hx hz]
+  refine ENNReal.le_of_add_le_add_right (ENNReal.ofReal_ne_top (r := (q+z)^2)) ?_
+  rw [← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _)]
+  refine (ENNReal.ofReal_le_ofReal hs).trans ((ENNReal.ofReal_add_le ..).trans
+    ((add_le_add h le_rfl).trans_eq ?_))
+  ac_rfl
+
+include hk in
+private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
+    (hg : dep.host r ≠ dep.sender →
+      baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
+    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
+    ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
+      knownPaid dep la c kn r reserve ds pairs p n + remainingPaid dep la c kn r reserve ds p n := by
+  rw [knownPaid,← min_add_add_right,← min_add_add_right]
+  refine le_min (width_paid_layered dep la c hk p r hg hf n) ?_
+  obtain ⟨hn,hc⟩ := width_mem dep la c hk p r n
+  by_cases hr : dep.host r = dep.sender
+  · rw [radius, ite_eq_left (show (cfg).host r = (cfg).sender from hr)] at hc
+    change width dep la c kn p r n ≤ 0 at hc
+    rw [le_antisymm hc hn,mul_zero,zero_pow (by decide : 2 ≠ 0),ENNReal.ofReal_zero]
+    exact zero_le
+  have h := rawWidth_grid dep la c hk p r hf pairs n
+  rw [← directional_eq dep la c p r hr (hg hr) pairs ds, add_assoc] at h
+  rw [add_assoc]
+  refine le_trans (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le hn) ?_ 2)) (deduct_common
+      (mul_nonneg (Real.exp_pos _).le (propagationCredit_nonneg ..))
+      (directional_nonneg dep la c hk p r pairs ds) h)
+  rw [← mul_sub, ← mul_zero E, ← mul_max_of_nonneg _ _ (Real.exp_pos _).le]
+  exact mul_le_mul_of_nonneg_left (min_le_left ..) (Real.exp_pos _).le
+
+omit support in
+include hk in
+private theorem pathRadius_grid (hr : dep.host r ≠ dep.sender)
+    (hg : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
+    (pairs : ℕ) (ds : List ℝ) :
+    E * max 0 (pathRadius dep la c kn r p - propagationCredit dep p (dep.host r)) ≤
+      directionalRadius dep la c kn r pairs ds p := by
+  rw [mul_max_of_nonneg _ _ (Real.exp_pos _).le, mul_zero,mul_sub]
+  refine max_le (directional_nonneg dep la c hk p r pairs ds) (sub_le_iff_le_add.mpr ?_)
+  rw [directional_eq dep la c p r hr hg, pathRadius, mul_add]
+  refine add_le_add (gridIntercept_floor dep la c r pairs ds) ?_
+  let b := baseRtt (extractHyper p.1) dep.sender (dep.host r)
+  refine le_trans (mul_le_mul_of_nonneg_left
+    (div_le_div_of_nonneg_right (min_le_right _ b) (by norm_num : (0:ℝ) ≤ 2))
+    (Real.exp_pos _).le) ?_
+  refine le_trans (le_of_eq (show E * (b/2) = E/2 * b by ring)) ?_
+  exact mul_le_mul_of_nonneg_right (gridSlope_ge pairs) (PathSample.baseRtt_nonneg ..)
+
 variable (kn) in
 /-- Deduct the part already covered by the path term on this draw.
 A missing cover incurs no residual even if every probe failed. -/
@@ -795,9 +940,9 @@ include hk in
 private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (n : ℕ) :
+    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
     ENNReal.ofReal (coveredPath cfg tp r (ProbeBand.oneWay p dep.sender (dep.host r))
-      (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r reserve ds p n := by
+      (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r reserve ds pairs p n := by
   by_cases hr : dep.host r = dep.sender
   · rw [coveredPath, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
     exact (ENNReal.ofReal_zero.le).trans zero_le
@@ -807,19 +952,21 @@ private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
   have hn : rebate dep la c kn r p ≠ ⊤ := by
     rw [rebate,ite_eq_right hr]
     exact ENNReal.ofReal_ne_top
-  refine le_add_right (ENNReal.le_of_add_le_add_right hn ?_)
-  rw [tsub_add_cancel_of_le (rebate_paid dep la c hk p r hd)]
   rw [coveredPath, ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
   let f := ProbeBand.oneWay p dep.sender (dep.host r)
   let b := ProbeBand.oneWay p (dep.host r) dep.sender
   let x := max 0 (radius cfg tp r 0 + min ((tp).syncBudget+(tp).syncBudget) (f+b) / (1+1) -
     ProbeBand.travel (min f b))
-  change ENNReal.ofReal (ProbeBand.energy x x) + _ ≤ _
+  change ENNReal.ofReal (ProbeBand.energy x x) ≤ _
   rw [ProbeBand.energy, maxClockLogRateK_eq]
-  change ENNReal.ofReal ((E * max x x) * (E * max x x)) + _ ≤ _
+  change ENNReal.ofReal ((E * max x x) * (E * max x x)) ≤ _
   rw [max_self, ← sq]
   unfold x f b
   rw [ProbeBand.oneWay_add, ProbeBand.min_travel, one_add_one_eq_two]
+  refine le_add_right (le_min (ENNReal.le_of_add_le_add_right hn ?_)
+    (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+      (mul_nonneg (Real.exp_pos _).le (le_max_left ..)) (pathRadius_grid dep la c hk p r hr (hg hr) pairs ds) 2)))
+  rw [tsub_add_cancel_of_le (rebate_paid dep la c hk p r hd)]
   exact hp
 
 include hk in
@@ -828,14 +975,14 @@ deadlines are missed. Only excess over the paid path can remain. -/
 private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
     (hg : dep.host r ≠ dep.sender →
       baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
-    (hf : FitsAll tp reserve ds) (n : ℕ) :
+    (hf : FitsAll tp reserve ds) (pairs n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
-      knownPaid dep la c kn r reserve ds p n + receiverExcess dep la c kn r p n := by
+      knownPaid dep la c kn r reserve ds pairs p n + receiverExcess dep la c kn r p n := by
   have hw : width dep la c kn p r n ≤ ProbeBand.directedWidth dep la c kn p r n := min_le_right ..
   refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
     (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
     (mul_le_mul_of_nonneg_left hw (Real.exp_pos _).le) 2)).trans ?_
-  refine le_trans ?_ (add_le_add (coveredPath_paid dep la c hk p r hg hf n) le_rfl)
+  refine le_trans ?_ (add_le_add (coveredPath_paid dep la c hk p r hg hf pairs n) le_rfl)
   exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right _ _))).trans
     (ENNReal.ofReal_add_le ..)
 
@@ -930,8 +1077,8 @@ theorem moment_le_capped [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
         baseRtt (extractHyper ω.1) dep.sender (dep.host j) ≤ exclusionThreshold tp :=
       fun hr => le_of_not_gt fun h => hw (width_eq_zero_of_excluded dep la c kn ω j hr h n)
     rw [cappedPaid, ← min_add_add_left]
-    exact le_min (width_paid dep la c hk ω j hg (hf j) n)
-      (width_paid_receiver dep la c hk ω j hg (hf j) n)
+    exact le_min (width_paid dep la c hk ω j hg (hf j) pairs n)
+      (width_paid_receiver dep la c hk ω j hg (hf j) pairs n)
   have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) h
   rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
   exact hm

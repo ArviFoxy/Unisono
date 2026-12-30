@@ -349,7 +349,7 @@ private theorem Charge.mono (hf : Charge dep f x) (hm : ∀ n, Measurable fun ω
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   exact lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (h ω) T
 
-private theorem Charge.min (hf : Charge dep f x) (hg : Charge dep g y) :
+theorem Charge.min (hf : Charge dep f x) (hg : Charge dep g y) :
     Charge dep (fun ω n => min (f ω n) (g ω n)) (min x y) := by
   have hm := fun n => (hf.meas n).min (hg.meas n)
   rcases le_total x y with h | h

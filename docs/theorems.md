@@ -4071,9 +4071,9 @@ budget. Increasing budgets make the increments telescope. An empty
 list starts at the admission cap.
 
 For each deadline, let tᵢ be the [propagation gate bound](#misses-from-the-propagation-gate)
-on the probability that the base round trip exceeds δᵢ. A tighter
-bound on the two hosts passing together reduces the clock charge by
-Δᵢ times the reduction in tᵢ. Let ρᵢ bound clock failure at the shorter budget.
+on the probability that the base round trip exceeds δᵢ. In the sum
+over deadlines, each reduction in tᵢ has weight Δᵢ.
+Let ρᵢ bound clock failure at the shorter budget.
 If the longer clock check fails, a timely reply within the shorter
 budget still suffices. On routes with base round trip at most δᵢ,
 `remainingFailure` therefore counts an outage at δᵢ when its clock
@@ -4116,10 +4116,39 @@ path parameters alone. No independence of the directional split and
 round trip is needed. Write S for the sum of all three deductions,
 with S = 0 for local speakers.
 
+There is a second way to price the same path. A large round trip
+can consist of two almost equal delays. On that path the clock
+estimate is sensitive to their difference. Write α = (E + 1/(pairs+1))/2.
+The second term allows for the evaluator's subdivision of each
+doubling of its deadlines. The proof works for any finite list.
+Set δ₀ = 0 and include the final admission price in
+
+    β = max(E L, maxᵢ (√aᵢ − α δᵢ₋₁)).
+
+For base round trip b, every deadline below b can be passed over
+without exceeding the radius β + α b. If the last deadline is below
+b, the same inequality covers the admission cap. At any deadline
+that could succeed, a failure still costs at most Δᵢ.
+On b ≤ G, [`directional_eq`](../lean/Unisono/Bellman/ProbePropagation.lean)
+subtracts the common travel time E C = b/2 − |(f − 1/2)b| from
+that radius. The result is
+
+    β + (α − 1/2)b + |(f − 1/2)b|.
+
+Write R and D for the square roots of `truncatedRttSqUpper` and
+`staticOffsetSqUpper` at G. They bound the RMS of b and (f − 1/2)b
+respectively, with both set to zero on excluded paths. The triangle
+inequality in [`directional_bound`](../lean/Unisono/Bellman/ProbePropagation.lean)
+allows these two quantities to be dependent. The choice between
+the two estimates is made separately for each speaker. Both path
+prices are zero for a speaker on the sender.
+
 [`ProbeGrid.moment_le_deadlines`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 proves the following inequalities over the full prior.
 
-    knownEnergy = a₁ + Σᵢ Δᵢ (tᵢ + ρᵢ) − S
+    pathEnergy = a₁ + Σᵢ Δᵢ tᵢ − S
+    directionalEnergy = (β + (α − 1/2) R + D)²    for a remote speaker
+    knownEnergy = min(pathEnergy, directionalEnergy) + Σᵢ Δᵢ ρᵢ
     Zₛ ≤ speakerMean(knownEnergy) + remainingRate
     0 ≤ remainingRate ≤ speakerMean(Σᵢ Δᵢ)
 
