@@ -3103,6 +3103,12 @@ theorem workMeasurable_linkPaused (i j : H) :
   ⟨(measurable_linkPaused i j).1, (measurable_linkPaused i j).2,
     fun ht => measurable_backlog_linkPaused i j measurable_id ht⟩
 
+theorem workMeasurable_macHolPaused (i j : H) :
+    WorkMeasurable (fun p : UnifiedSpace H R =>
+      PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j) :=
+  ⟨(measurable_macHolPaused i j).1, (measurable_macHolPaused i j).2,
+    fun ht => measurable_backlog_macHolPaused i j measurable_id ht⟩
+
 theorem workMeasurable_outage (i j : H) :
     WorkMeasurable (fun p : UnifiedSpace H R =>
       PathSample.outage (extractHyper p.1) (extractDyn p.2) i j) :=

@@ -812,18 +812,80 @@ private theorem host_rated (i : H) {s : ℝ} (hs : 0 ≤ s) :
     (mul_nonneg ratio_mem.1.le fpHostPausedRate_nonneg)
     (fun _ _ => unified_hostPaused_inc_and_jump_le_modulated i)
 
+/-- A cutoff is a fixed translate of the capture stamp. Unlike a
+clipped callback this sample cannot move across another work arrival. -/
+def receiverBusy (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  if 0 < backlog (atHost (dep.host r) p) (stamp dep p b + gap dep + s) then 1 else 0
+
+def receiverRate := (B dep:ℝ) * Real.exp (2*maxClockLogRate) *
+  (ratio * fpHostPausedLoad / gap dep + ratio * fpHostPausedRate)
+
+private theorem receiver_rated {s : ℝ} (hs : 0 ≤ s) :
+    Rated dep (receiverBusy dep r s) (receiverRate dep) := by
+  let X := atHost (dep.host r) (R := R)
+  have hx : WorkMeasurable X := workMeasurable_hostPaused _
+  have hm : ∀ p, Monotone (X p) := fun _ => switchedCox_monotone ..
+  have htime := add_nonneg (gap_pos dep).le hs
+  have hl := mul_nonneg ratio_mem.1.le fpHostPausedLoad_nonneg
+  have hj := mul_nonneg ratio_mem.1.le fpHostPausedRate_nonneg
+  have hg := gap_pos dep
+  have hjump := jump_bound dep X hm hx htime fun u v huv =>
+    (unified_hostPaused_inc_and_jump_le_modulated (dep.host r) huv).2
+  have hc := capture_bound dep X (fun _ => switchedCox_tame ..) hm hx htime hl hj
+    (fun u hu => by simpa only [sub_zero] using
+      (unified_hostPaused_inc_and_jump_le_modulated (R := R) (dep.host r) hu).1) hjump
+  refine ⟨fun b => Measurable.ite (measurableSet_lt measurable_const
+    (hx.busy (((stamp_meas dep b).add_const _).add_const _))) measurable_const measurable_const,
+    mul_nonneg (by positivity) (add_nonneg (div_nonneg hl hg.le) hj),?_⟩
+  have he : bill dep (receiverBusy dep r s) =
+      fun T => (B dep : ℝ≥0∞) * atCapture dep X (gap dep + s) T := by
+    funext T
+    simp only [bill,receiverBusy,atCapture,sample,X,add_assoc,← sum_filter,
+      sum_const,nsmul_eq_mul,mul_one]
+    rfl
+  rw [he]
+  refine (longRun_const_mul_le (ENNReal.natCast_ne_top _) _).trans
+    ((mul_le_mul_right hc _).trans_eq ?_)
+  rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_mul (Nat.cast_nonneg _),receiverRate,mul_assoc]
+
+/-- MAC blocking affects time to delivery, even for packets that
+cannot be dropped. Count only remote links. -/
+def stall (b : ℕ) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0 else
+    busy dep (fun q => macHolPaused (extractHyper q.1) (extractDyn q.2)
+      dep.sender (dep.host r)) 0 b p
+
+def stallCap := if dep.host r = dep.sender then 0 else queueRate dep fpStallLoad fpStallRate
+
+private theorem stall_rated : Rated dep (stall dep r) (stallCap dep r) := by
+  unfold stall stallCap
+  by_cases he : dep.host r = dep.sender
+  · simp only [ite_eq_left he]
+    refine ⟨fun _ => measurable_const,le_rfl,?_⟩
+    simp [bill,longRun]
+  simp only [ite_eq_right he]
+  exact busy_rated dep _ (fun _ => switchedCox_tame ..) (fun _ => switchedCox_monotone ..)
+    (workMeasurable_macHolPaused dep.sender (dep.host r)) le_rfl
+    fpStallLoad_nonneg fpStallRate_nonneg
+    (fun _ _ => unified_macHolPaused_inc_and_jump_le dep.sender (dep.host r))
+
+theorem measurable_stall (b : ℕ) : Measurable (stall dep r b) := (stall_rated dep r).meas b
+
+theorem stall_rate : longRun (bill dep (stall dep r)) ≤ ENNReal.ofReal (stallCap dep r) :=
+  (stall_rated dep r).bound
+
 /-- Pay for the sender at release and the destination at the cutoff.
 The latter covers every arrival up to that cutoff by FIFO order. -/
 def hostGuard (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) :=
-  spill dep b p + busy dep (hostQ dep) 0 b p + busy dep (atHost (dep.host r)) s b p
+  spill dep b p + busy dep (hostQ dep) 0 b p + receiverBusy dep r s b p
 
 def guardRate :=
   dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4) * callbackMomentRatio +
-    hostRate dep + hostRate dep
+    hostRate dep + receiverRate dep
 
 private theorem guard_rated {s : ℝ} (hs : 0 ≤ s) : Rated dep (hostGuard dep r s) (guardRate dep) :=
   Rated.add dep (Rated.add dep (spill_rated dep) (host_rated dep dep.sender le_rfl))
-    (host_rated dep (dep.host r) hs)
+    (receiver_rated dep r hs)
 
 theorem measurable_hostGuard {s : ℝ} (hs : 0 ≤ s) (b : ℕ) :
     Measurable (hostGuard dep r s b) := (guard_rated dep r hs).meas b
@@ -832,33 +894,32 @@ theorem hostGuard_rate {s : ℝ} (hs : 0 ≤ s) :
     longRun (bill dep (hostGuard dep r s)) ≤ ENNReal.ofReal (guardRate dep) :=
   (guard_rated dep r hs).bound
 
-/-- Every packet reaching the kernel by handover plus s has been
-processed by the deadline, unless a host or callback is charged. -/
+/-- The receiver processes all arrivals through the cutoff. Early
+handovers can use the entire remaining interval for transport. -/
 theorem hostGuard_clear {s : ℝ} {b : ℕ} {p : UnifiedSpace H R}
     (h : hostGuard dep r s b p < 1) :
     let u := (unifiedWorld dep p).source.handed b
     u ≤ stamp dep p b + gap dep ∧
-    ∀ t, t ≤ u + s → Processes.handledAt (atHost (dep.host r) p) t ≤ u + s := by
+    ∀ t, t ≤ stamp dep p b + gap dep + s →
+      Processes.handledAt (atHost (dep.host r) p) t ≤ stamp dep p b + gap dep + s := by
   intro u
   have hp : pre dep p b ≤ stamp dep p b + gap dep := by
     by_contra! ha
     exact h.not_ge ((show 1 ≤ spill dep b p by simp [spill,ha]).trans
       (le_self_add.trans le_self_add))
   have he : clipped dep p b = pre dep p b := min_eq_left hp
-  have free (i : H) (d : ℝ) (hd : busy dep (atHost i) d b p ≤ hostGuard dep r s b p) :
-      Processes.handledAt (atHost i p) (pre dep p b + d) ≤ pre dep p b + d := by
+  have hu : u ≤ pre dep p b := by
     apply add_le_of_nonpos_right
-    exact le_of_not_gt fun hbusy => h.not_ge ((show 1 ≤ busy dep (atHost i) d b p by
-      simp [busy,he,hbusy]).trans hd)
-  have hu : u = pre dep p b := by
-    refine le_antisymm ?_ (Processes.le_handledAt (switchedCox_tame ..)
-      (switchedCox_monotone ..) _)
-    have hf := free dep.sender 0 (le_add_self.trans le_self_add)
-    rw [add_zero] at hf
-    exact hf
-  rw [hu]
-  exact ⟨hp,fun _ ht => (Processes.handledAt_mono (switchedCox_tame ..)
-    (switchedCox_monotone ..) ht).trans (free _ s le_add_self)⟩
+    refine le_of_not_gt fun hb => h.not_ge ?_
+    change 0 < backlog (hostQ dep p) (pre dep p b) at hb
+    have hq : 1 ≤ busy dep (hostQ dep) 0 b p := by rw [busy,he,add_zero,ite_eq_left hb]
+    exact hq.trans (le_add_self.trans le_self_add)
+  refine ⟨hu.trans hp,fun t ht => ?_⟩
+  refine (Processes.handledAt_mono (switchedCox_tame ..)
+    (switchedCox_monotone ..) ht).trans (add_le_of_nonpos_right ?_)
+  refine le_of_not_gt fun hb => h.not_ge ?_
+  change 0 < backlog (atHost (dep.host r) p) (stamp dep p b + gap dep + s) at hb
+  exact (show 1 ≤ receiverBusy dep r s b p by rw [receiverBusy,ite_eq_left hb]).trans le_add_self
 
 private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
   have h := host_rated dep dep.sender le_rfl
@@ -897,10 +958,10 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
 remote, the wire allowance includes the sender and the FIFO already. -/
 def deadlineQueues (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) :=
   if dep.host r = dep.sender then hostGuard dep r s b p
-  else allowance dep r b p + busy dep (atHost (dep.host r)) s b p
+  else allowance dep r b p + receiverBusy dep r s b p
 
 def deadlineQueueRate :=
-  if dep.host r = dep.sender then guardRate dep else perRemote dep + hostRate dep
+  if dep.host r = dep.sender then guardRate dep else perRemote dep + receiverRate dep
 
 private theorem deadline_rated {s : ℝ} (hs : 0 ≤ s) :
     Rated dep (deadlineQueues dep r s) (deadlineQueueRate dep r) := by
@@ -909,7 +970,7 @@ private theorem deadline_rated {s : ℝ} (hs : 0 ≤ s) :
   · simp only [ite_eq_left he]
     exact guard_rated dep r hs
   simp only [ite_eq_right he]
-  exact Rated.add dep (allowance_rated dep r) (host_rated dep (dep.host r) hs)
+  exact Rated.add dep (allowance_rated dep r) (receiver_rated dep r hs)
 
 theorem measurable_deadlineQueues {s : ℝ} (hs : 0 ≤ s) (b : ℕ) :
     Measurable (deadlineQueues dep r s b) := (deadline_rated dep r hs).meas b
@@ -1027,8 +1088,12 @@ private theorem parts (a b c d e f : ℝ≥0∞) :
   exact ⟨le_self_add.trans h2, le_add_self.trans h2, le_add_self.trans h3,
     le_add_self.trans h4,le_add_self.trans h5,le_add_self⟩
 
-theorem disruption_eq_zero (p : UnifiedSpace H R) (b : ℕ)
-    (h : allowance dep r b p < 1) : (packet dep r b p).disruption = 0 := by
+private theorem clear_parts (p : UnifiedSpace H R) (b : ℕ)
+    (h : allowance dep r b p < 1) :
+    let u := pre dep p b
+    clipped dep p b = u ∧ backlog (hostQ dep p) u = 0 ∧
+      backlog (linkQ dep r p) u = 0 ∧ backlog (outageQ dep r p) u = 0 ∧
+      backlog (mediumQ dep p) u = 0 ∧ backlog (channelQ p) u = 0 := by
   have hu := h.not_ge
   have hs : ¬ stamp dep p b + gap dep < pre dep p b := by
     intro h
@@ -1046,12 +1111,32 @@ theorem disruption_eq_zero (p : UnifiedSpace H R) (b : ℕ)
   obtain ⟨h,l,o,m,c,_⟩ := parts (busy dep (hostQ dep) 0 b p) (busy dep (linkQ dep r) 0 b p)
     (busy dep (outageQ dep r) 0 b p) (busy dep (mediumQ dep) 0 b p)
     (busy dep channelQ 0 b p) (spill dep b p)
-  exact quiet dep r p b
-    (c0 (hostQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) h)
-    (c0 (linkQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) l)
-    (c0 (outageQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) o)
-    (c0 (mediumQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) m)
-    (c0 channelQ (switchedCox_tame ..) (switchedCox_monotone ..) c)
+  exact ⟨he,
+    c0 (hostQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) h,
+    c0 (linkQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) l,
+    c0 (outageQ dep r) (switchedCox_tame ..) (switchedCox_monotone ..) o,
+    c0 (mediumQ dep) (switchedCox_tame ..) (switchedCox_monotone ..) m,
+    c0 channelQ (switchedCox_tame ..) (switchedCox_monotone ..) c⟩
+
+theorem disruption_eq_zero (p : UnifiedSpace H R) (b : ℕ)
+    (h : allowance dep r b p < 1) : (packet dep r b p).disruption = 0 := by
+  obtain ⟨_,hh,hl,ho,hm,hc⟩ := clear_parts dep r p b h
+  exact quiet dep r p b hh hl ho hm hc
+
+/-- On the part of the trace still charged for kernel delay, the
+clipped callback used for the rate proof is the true MAC release time. -/
+theorem stall_at_release (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ dep.sender)
+    (h : allowance dep r b p < 1) :
+    let rel := released (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)
+      ((unifiedWorld dep p).source.handed b)
+    stall dep r b p = if 0 < backlog (macHolPaused (extractHyper p.1) (extractDyn p.2)
+      dep.sender (dep.host r)) rel then 1 else 0 := by
+  obtain ⟨he,hh,hl,_⟩ := clear_parts dep r p b h
+  have hu : (unifiedWorld dep p).source.handed b = pre dep p b := by
+    change pre dep p b + backlog (hostQ dep p) (pre dep p b) = _
+    rw [hh,add_zero]
+  dsimp only
+  rw [stall,ite_eq_right hr,busy,he,add_zero,hu,released,leaves,hh,add_zero,hl,add_zero]
 
 private theorem packet_le (p : UnifiedSpace H R) (b : ℕ) :
     ENNReal.ofReal (packet dep r b p).disruption ≤ allowance dep r b p := by

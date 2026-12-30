@@ -149,14 +149,7 @@ theorem measurable_failure (q : ℕ) : Measurable (failure dep r τ b q) := by
     have hv := (hw.deliver dep.sender (dep.host r)).comp
       ((measurable_id.prodMk (hw.handed b)).prodMk (measurable_const (a := q)))
     exact Measurable.ite (MeasurableSet.const _) (measurable_some.comp (hw.handed b)) hv
-  have hd : Measurable fun p => cutoff dep τ p b := by
-    let gap := Real.exp (-maxClockLogRate) * ((dep.devBlockSize none : ℝ) / dep.rate)
-    rw [show (fun p => cutoff dep τ p b) =
-        (fun p => Exposure.Queue.stamp dep p b + gap + τ) by
-      funext p
-      rw [cutoff, supplyDeadline, maxClockLogRateK_eq]
-      rfl]
-    exact ((hw.capture ((b+1) * dep.devBlockSize none - 1)).add_const gap).add_const τ
+  have hd := measurable_cutoff dep τ b
   unfold failure
   simp only [direct_iff]
   refine Measurable.ite ?_ measurable_const measurable_const
@@ -338,6 +331,15 @@ theorem fixedDebit_le_joint (hc : 1 < dep.captureBuffer) (hτ : ∀ j, 0 < τs j
   intro j k p
   unfold sent actual failure
   split <;> first | exact le_rfl | exact zero_le
+
+/-- Charge only the part of the open delay rate with a free MAC at
+release. Its complement is covered by the physical stall law. -/
+theorem fixedDebit_le_unblocked (hc : 1 < dep.captureBuffer) (hτ : ∀ j, 0 < τs j)
+    {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
+    fixedDebit dep τs ≤ requestDebit dep τs z pairs +
+      (stallAllowance dep + longRun (price dep (unblockedLag dep la c hk τs))) :=
+  (fixedDebit_le_joint dep la c hk τs hb hR hc hτ hz pairs).trans
+    (add_le_add le_rfl (quietLag_le_stall_add_unblocked dep la c hk τs hR))
 
 def earned :=
   M * (frameRate (deadlineOffers dep la c hk τs) - fixedDebit dep τs)

@@ -1317,27 +1317,48 @@ def forwardTailUpper (pi τ z : K) (pairs : Nat) : K :=
   sAdd (sAdd (sMul q (tail τ))
     (sMul (sSub half q) (tail (splitRttLimit τ z)))) (sMul half (tail (sAdd τ τ)))
 
-/-- Per speaker, in frames per second. The first term pays for capture
-FIFO spill. The second pays for sampling one host pause queue at a
-fixed offset from the clipped callback. Use it at both endpoints. -/
-def supplyHostRates (rate : K) (block : Nat) : K × K :=
+/-- A queue sampled once per capture block. A fixed offset from the
+capture stamp pays once per jump. A clipped callback may move across a
+new jump in its block, so it pays for that possibility separately. -/
+def sampledQueueRate (rate : K) (block : Nat) (work jumps : K) (clipped : Bool) : K :=
   let two := sAdd s1 s1
   let n := AlgScalar.ofNat block
   let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv n rate)
-  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
-  let load := sMul queueModulationRatio os.1
-  let jumps := sMul queueModulationRatio os.2
   let scale := sMul n (sExp (sMul two maxClockLogRateK))
-  ((disruptionRates rate block).2.2, sMul scale (sAdd (sDiv load gap) (sMul two jumps)))
+  sMul scale (sAdd (sDiv work gap) (if clipped then sMul two jumps else jumps))
 
-/-- Deadline exposure in frames per second. A remote's queue allowance
-already covers capture FIFO spill and sender pauses. Sample only the
-destination host again. Local playback uses the two-host guard. -/
+/-- Per speaker, in frames per second. Capture FIFO spill, sender
+pause at the clipped callback and receiver pause at the cutoff. -/
+def supplyHostRates (rate : K) (block : Nat) : K × K × K :=
+  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let host := sampledQueueRate rate block (sMul queueModulationRatio os.1) (sMul queueModulationRatio os.2)
+  ((disruptionRates rate block).2.2, host true, host false)
+
+/-- A remote's queue allowance already covers capture FIFO spill and
+sender pauses. Sample the destination once at the actual cutoff. -/
 def supplyQueueRate (rate : K) (block : Nat) (sameHost : Bool) : K :=
-  let (fifo,host) := supplyHostRates rate block
+  let (fifo,sender,receiver) := supplyHostRates rate block
   let (work,jumps,spill) := disruptionRates rate block
-  let capture := if sameHost then sAdd fifo host else sAdd (sAdd work jumps) spill
-  sAdd capture host
+  let capture := if sameHost then sAdd fifo sender else sAdd (sAdd work jumps) spill
+  sAdd capture receiver
+
+/-- MAC head-of-line stalls have one duration law, no GP multiplier,
+and a load driven by the larger endpoint score. The two equal phase
+intensities sum to load divided by mean duration. -/
+def stallMoments : K × K :=
+  let l := prior.stallLoad
+  let d := prior.stallDuration
+  let two := sAdd s1 s1
+  let scale := sMul prior.stallCap two
+  let base := sAdd l.intercept (sDiv (responseVariance l.slope networkVariance l.sd) two)
+  (sMul scale (sExp base),
+   sMul (sMul scale (sDiv s1 d.median)) (sExp (sAdd base (sDiv (squared d.logSd) two))))
+
+/-- Maximum remote block capacity exposed to a MAC stall at a clipped
+callback, in frames per second. This is a subset of the delay debit. -/
+def stallRate (rate : K) (block : Nat) : K :=
+  let (work,jumps) : K × K := stallMoments
+  sampledQueueRate rate block work jumps true
 
 /-- Capture overwrites per second, in frames. Use the time from
 the last sample of a block to its overwrite as the callback lead.

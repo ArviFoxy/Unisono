@@ -3193,17 +3193,24 @@ last sample in the block plus g + τⱼ. Only the analysis sees that time.
 Charge FIFO spill if the callback before host pauses takes more than g
 after capture. Otherwise the clipped callback time equals the true
 pre-pause time. Sample the sender's pause queue there and the receiver's
-pause queue τⱼ later. If neither is busy, the handover is immediate and
-the receiver has handled every arrival up to this second instant. This
-uses FIFO order even when a pause overlaps the packet's arrival.
-`Exposure.Queue.hostGuard_clear` proves the implication. The shift to
-the second sample is fixed before the run. The same workload and
-jump bounds therefore apply to both queues.
+pause queue at the deadline. If both are free, the receiver has
+processed every packet reaching the kernel by that deadline, including
+ties. This uses FIFO order even when a pause overlaps the packet's
+arrival. `Exposure.Queue.hostGuard_clear` proves the implication.
+An early handover leaves the unused part of g available for transport.
 
-Let H equal the FIFO rate plus twice the single-host rate in
+Let ℓ and j bound a host's mean work and starts per second. The receiver
+check is a fixed translate of the capture stamp. Its samples stay at
+least g apart, so `capture_bound` charges ℓ/g + j per unit of capture
+time. The sender's clipped callback can move across another arrival
+and uses ℓ/g + 2j. Multiplying by n exp(2κ) converts each allowance to
+frames per second. This argument allows dependence between the queues
+and the capture clock.
+
+Let H be the sum of the FIFO, sender and receiver rates in
 `supplyHostRates`. Let K be the limsup expected rate in frames per
-second of delivered originals reaching the receiver kernel more than
-τⱼ after handover. Average over speakers before taking the limit.
+second of delivered originals reaching the receiver kernel after the
+deadline. Average over speakers before taking the limit.
 With sufficient bandwidth for fresh audio, the authorization rate
 by the deadline is at least
 
@@ -3264,7 +3271,7 @@ The joint comparison uses three charges per speaker, in frames per
 second, averaged over the deployment.
 
 * For a remote speaker, Q pays for FIFO spill, the five queues used by
-  the wire loss bound and the receiver host queue at offset τⱼ.
+  the wire loss bound and the receiver host queue at the deadline.
   The five queues include the sender host, link pauses, outages,
   sender storms and shared channel storms. `deadlineQueueRate_eq`
   identifies this sum with `supplyQueueRate`. A local speaker uses H.
@@ -3287,6 +3294,38 @@ already covered by the queue test. `quietLag_rate_le` bounds K₀ by the
 previous forward residual. The evaluator's `QueueDeadline` reports
 block counts over a window. Multiplying by the block size and dividing
 by the duration gives frames per second for that speaker on the draw.
+
+#### MAC stalls within the late originals
+
+On blocks still counted by K₀, the true release time equals the clipped
+capture callback. `Exposure.Queue.stall_at_release` shows that the MAC
+queue can be tested there. Split these blocks according to whether that
+queue is busy. Even a packet that succeeds on its own first attempt
+can wait behind an earlier one.
+
+For stall load cap c, logit intercept a, slope b, innovation standard
+deviation σ and endpoint score variance V, `stallMoments` uses
+
+    W = 2 c exp(a + (b² V + σ²)/2)
+    J = W exp(d²/2) / m.
+
+Here m and d are the median and log standard deviation of the stall
+duration. The factor two covers the larger endpoint score. The two
+stall phases each have half the total intensity and share the same
+duration. The independent inverse duration contributes exp(d²/2)/m.
+The [work and jump proof](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+integrates the regime draws and switch process over the full prior.
+
+`stall_price_le` bounds exposed capacity by n exp(2κ) (W/g + 2J) per
+remote speaker and zero locally. Write A for the speaker average.
+`quietLag_le_stall_add_unblocked` gives K₀ ≤ A + K₁, where K₁ retains
+only late originals on a free MAC queue. `Direct.fixedDebit_le_unblocked`
+therefore bounds failed original capacity by Q + L + F + A + K₁.
+This substitutes for K₀. Adding A on top of K₀ would charge the same
+packets twice. K₁ includes retries, buffering and jitter and remains
+open.
+
+#### Combining delivery bounds
 
 `networkDebit` uses the smaller of `jointDebit` and `separateDebit`
 when the device holds at least two capture blocks. Otherwise it uses

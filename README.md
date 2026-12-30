@@ -472,9 +472,14 @@ lead. Lean allows any nonnegative budget per speaker.
 * `sourceBlocks` counts source blocks in the proof prefix handed over
   within the scored window. `timely` counts those authorized by the
   deadline, including repairs.
-* `kernelLate` counts delivered originals that took longer than the
-  transit budget to reach the destination kernel. `shortLate` counts
-  the subset whose base round trip fits the budget.
+* `kernelLate` counts delivered originals reaching the destination
+  kernel after that deadline. `shortLate` counts the subset whose
+  base round trip fits the transit budget.
+* `usedSlack` counts originals whose transit took longer than the
+  budget but reached the kernel by the deadline. An early capture
+  callback leaves extra time for delivery. A kernel arrival exactly
+  at the deadline qualifies. A receiver pause can still delay the
+  application past the deadline.
 * `matureSlots` counts receiver proposals in the scored window that
   pass the single-block test strictly after the deadline, before
   checking arrival. Each source block can contribute at most its
@@ -490,17 +495,21 @@ exceeds the budget.
 A packet can be late because of a queue the proof already accounts
 for. `QueueDeadline` splits `residualLate` into two counts. `queueExposed`
 means a capture callback spilled past one minimum block duration or a
-checked queue was busy. The checks cover both hosts, link pauses,
-outages and the two storm processes. `quietLate` counts the remaining
-late originals. Other delays, including retries and jitter, still
-apply. Queue exposure alone cannot tell us what caused a delay.
+checked queue was busy. The checks cover the sender at the clipped
+callback, the receiver at the deadline, link pauses, outages and the
+two storm processes. `quietLate` counts the remaining late originals.
+It splits into `stallExposed` and `noStall` according to whether the
+link's MAC queue held up the packet at release. Even on a free queue,
+the packet can still incur retries and jitter.
 
 For a capture buffer of at least two blocks, the `joint deadline` line
 charges the sender pause queue and capture FIFO once. It includes the
 remaining original losses. Add the forward propagation allowance and
 the long-run rate corresponding to `quietLate` to get a complete
-deadline bound. With only one block the [proof](docs/theorems.md#delivery-by-a-finite-deadline)
-uses separate charges.
+deadline bound. Alternatively, replace the `stallExposed` part of
+`quietLate` with the full-prior `MAC stall` allowance. The long-run
+`noStall` rate remains open. With only one block the
+[proof](docs/theorems.md#delivery-by-a-finite-deadline) uses separate charges.
 
 A late packet may still be available by the time the receiver asks for
 it. `RequestClaims` checks this at every scored output slot, including

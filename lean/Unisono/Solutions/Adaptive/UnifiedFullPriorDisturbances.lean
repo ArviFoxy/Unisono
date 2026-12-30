@@ -938,6 +938,138 @@ private theorem fp_symmPhase_inc_and_jump_le
     (fun m _ => hL_ind m) (fun m _ => hR_ind m)
     (fun m _ => hL_int m) (fun m _ => hR_int m) hst
 
+section MacStall
+
+set_option linter.concreteInstances false
+open QueueModulation (Reads)
+variable [p : WorldPrior ℝ]
+
+/-- Use the sum of the two endpoint moments to cover their maximum
+for either sign of the load slope. -/
+def fpStallLoad :=
+  p.stallCap * 2 * Real.exp (p.stallLoad.intercept +
+    (p.stallLoad.slope^2 * networkVariance + p.stallLoad.sd^2) / 2)
+
+/-- Both phases use the same inverse duration, each at half intensity. -/
+def fpStallRate := fpStallLoad * ((1 / p.stallDuration.median) *
+  Real.exp (p.stallDuration.logSd^2 / 2))
+
+private theorem stallLoad_reads (i j : H) (m : ℤ) :
+    Reads ({.xiGlobalNet, .xiHostNet i, .xiHostNet j} ∪
+      {(.linkMacHolParam i j StallDraw.load m : HyperCoord H R)})
+      (fun θ => PathSample.macHolLoad (extractHyper θ) i j m) := by
+  have h := (pair_score (R := R) i j).pair
+    (Reads.coord (.linkMacHolParam i j StallDraw.load m))
+  exact h.comp (v := fun z : ℝ × ℝ => p.stallCap * sigmoid (p.stallLoad.intercept +
+    p.stallLoad.slope * z.1 + p.stallLoad.sd * z.2))
+    (measurable_const.mul (measurable_sigmoid.comp (by fun_prop)))
+
+private theorem stallMean_reads (i j : H) (m : ℤ) :
+    Reads {(.linkMacHolParam i j StallDraw.duration m : HyperCoord H R)}
+      (fun θ => PathSample.macHolMean (extractHyper θ) i j m) :=
+  (Reads.coord (.linkMacHolParam i j StallDraw.duration m)).comp
+    (v := fun z : ℝ => PathSample.logNorm (Real.log p.stallDuration.median) p.stallDuration.logSd z)
+    (by unfold PathSample.logNorm; fun_prop)
+
+variable [hs : TimingSupport p]
+
+theorem fpStallLoad_nonneg : 0 ≤ fpStallLoad :=
+  mul_nonneg (mul_nonneg (hs.fractions _ (by simp [WorldPrior.fractions])).1.le
+    zero_le_two) (Real.exp_pos _).le
+
+theorem fpStallRate_nonneg : 0 ≤ fpStallRate :=
+  mul_nonneg fpStallLoad_nonneg (mul_nonneg
+    (one_div_pos.mpr (hs.positive _ (by simp [WorldPrior.positiveInputs]))).le (Real.exp_pos _).le)
+
+private theorem stall_load_le (i j : H) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.macHolLoad (extractHyper θ) i j m)
+      ∂hyperMeasure ≤ ENNReal.ofReal fpStallLoad := by
+  have hc := (hs.fractions p.stallCap (by simp [WorldPrior.fractions])).1
+  have hx := pair_score (R := R) i j
+  have hz := Reads.coord (HyperCoord.linkMacHolParam i j StallDraw.load m : HyperCoord H R)
+  refine le_trans (lintegral_mono fun θ => ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.le)) ?_
+  refine (fp_lintegral_const_exp_add hx.meas hz.meas (hx.indep hz (by simp))
+    (hasLaw_hyperCoord_fp _) (μ := p.stallLoad.intercept) (b := p.stallLoad.sd) hc.le
+    (mul_pos hx.positive (Real.exp_pos _)).le (hx.moment p.stallLoad.slope)).trans_eq
+      (congrArg ENNReal.ofReal ?_)
+  unfold fpStallLoad
+  rw [← mul_assoc, mul_assoc (p.stallCap * 2), ← Real.exp_add]
+  congr 2
+  ring
+
+private theorem stall_rate_le (i j : H) (m : ℤ) :
+    ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.macHolLoad (extractHyper θ) i j m *
+      (PathSample.macHolMean (extractHyper θ) i j m)⁻¹) ∂hyperMeasure ≤
+        ENNReal.ofReal fpStallRate := by
+  have hc := (hs.fractions p.stallCap (by simp [WorldPrior.fractions])).1
+  have hd := hs.positive p.stallDuration.median (by simp [WorldPrior.positiveInputs])
+  let x := fun θ : HyperSpace H R => PathSample.macHolLoad (extractHyper θ) i j m
+  let z := fun θ : HyperSpace H R => θ (.linkMacHolParam i j StallDraw.duration m)
+  let f := fun v : ℝ => ENNReal.ofReal (Real.exp (-p.stallDuration.logSd * v))
+  have hx := (stallLoad_reads (R := R) i j m).comp ENNReal.measurable_ofReal
+  have hz := (Reads.coord (HyperCoord.linkMacHolParam i j StallDraw.duration m : HyperCoord H R)).comp
+    (show Measurable f by unfold f; fun_prop)
+  have eq (θ : HyperSpace H R) : ENNReal.ofReal (x θ *
+      (PathSample.macHolMean (extractHyper θ) i j m)⁻¹) =
+      ENNReal.ofReal (x θ) * (ENNReal.ofReal (1 / p.stallDuration.median) * f (z θ)) := by
+    rw [ENNReal.ofReal_mul (show 0 ≤ x θ from mul_nonneg hc.le (sigmoid_pos _).le)]
+    unfold f
+    rw [← ENNReal.ofReal_mul (one_div_pos.mpr hd).le,PathSample.macHolMean,PathSample.logNorm,
+      Real.exp_add,Real.exp_log hd,mul_inv,one_div,neg_mul,Real.exp_neg]
+    rfl
+  rw [lintegral_congr (fun θ => (eq θ).trans (mul_left_comm _ _ _)),
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_mul_of_indepFun hx.meas hz.meas (hx.indep hz
+      (by simp [Set.disjoint_singleton_right, StallDraw.load, StallDraw.duration]))]
+  have hzint : ∫⁻ θ, f (z θ) ∂hyperMeasure = ENNReal.ofReal (Real.exp (p.stallDuration.logSd^2 / 2)) := by
+    unfold f
+    rw [lintegral_exp_of_hasLaw_gaussian (show HasLaw z (gaussianReal 0 1) hyperMeasure from
+      hasLaw_hyperCoord_fp _) _, neg_sq]
+  rw [hzint,fpStallRate,ENNReal.ofReal_mul fpStallLoad_nonneg,
+    ENNReal.ofReal_mul (one_div_pos.mpr hd).le,mul_left_comm (ENNReal.ofReal fpStallLoad)]
+  exact mul_le_mul_right (mul_le_mul_left (stall_load_le i j m) _) _
+
+/-- Work and start counts include every link regime under the full prior. -/
+theorem unified_macHolPaused_inc_and_jump_le (i j : H) {s t : Time} (hst : s ≤ t) :
+    let X := fun p : UnifiedSpace H R => PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j
+    (∫⁻ p, ENNReal.ofReal (X p t - X p s) ∂unifiedMeasure ≤ ENNReal.ofReal (fpStallLoad * (t-s))) ∧
+      unifiedMeasure {p | X p s < X p t} ≤ ENNReal.ofReal (fpStallRate * (t-s)) := by
+  let Ssw : Set (HyperCoord H R) := {.swLinkCells i j, .swLinkRateG i j}
+  have hc := (hs.fractions p.stallCap (by simp [WorldPrior.fractions])).1
+  let load := fun θ : HyperSpace H R => PathSample.macHolLoad (extractHyper θ) i j
+  let mean := fun θ : HyperSpace H R => PathSample.macHolMean (extractHyper θ) i j
+  have rateReads (m : ℤ) := ((stallLoad_reads (R := R) i j m).pair (stallMean_reads i j m)).comp
+    (measurable_fst.mul measurable_snd.inv)
+  exact fp_symmPhase_inc_and_jump_le (Ssw := Ssw)
+    (sw := fun θ => (extractHyper θ) (.swLinkCells i j))
+    (lamSw := fun θ => PathSample.linkSwRate (extractHyper θ) i j)
+    (sw' := fun v => pausedPath (v ⟨.swLinkCells i j, Or.inl rfl⟩))
+    (lamSw' := fun v => PathSample.logNorm (Real.log p.linkSwitchRate.median) p.linkSwitchRate.logSd
+      (v ⟨.swLinkRateG i j, Or.inr rfl⟩))
+    (fun _ => rfl) (fun _ => rfl) (fun _ => pausedPath_zero _)
+    (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
+    (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
+    (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (load := load) (mean := mean)
+    (fun m => (stallLoad_reads i j m).meas)
+    (fun _ _ => mul_nonneg hc.le (sigmoid_pos _).le)
+    (fun m => (stallMean_reads i j m).meas)
+    (fun _ _ => PathSample.logNorm_pos _ _ _)
+    (cell₁ := fun ω m => ω (.macHolCells i j 0 m)) (cell₂ := fun ω m => ω (.macHolCells i j 1 m))
+    (fun m => measurable_pi_apply (DynCoord.macHolCells i j 0 m : DynCoord H R))
+    (fun m => measurable_pi_apply (DynCoord.macHolCells i j 1 m : DynCoord H R))
+    (fun m => hasLaw_dynCoord_fp (.macHolCells i j 0 m))
+    (fun m => hasLaw_dynCoord_fp (.macHolCells i j 1 m))
+    (L_cap := load) (R_cap := fun θ m => load θ m * (mean θ m)⁻¹)
+    fpStallLoad_nonneg fpStallRate_nonneg (fun _ _ => le_rfl) (fun _ _ => le_rfl)
+    (fun m => (stallLoad_reads i j m).meas) (fun m => (rateReads m).meas)
+    (fun m => ((stallLoad_reads i j m).comp ENNReal.measurable_ofReal).indep_switch (by simp [Ssw]))
+    (fun m => ((rateReads m).comp ENNReal.measurable_ofReal).indep_switch (by simp [Ssw]))
+    (stall_load_le i j) (stall_rate_le i j) hst
+
+end MacStall
+
 section DeviceBias
 
 set_option linter.concreteInstances false

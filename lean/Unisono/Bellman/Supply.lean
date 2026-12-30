@@ -828,15 +828,15 @@ variable (r : Fin R) (τ : ℝ)
 
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] in
 theorem guardRate_eq :
-    guardRate dep = (supplyHostRates dep.rate B).1 + (supplyHostRates dep.rate B).2 +
-      (supplyHostRates dep.rate B).2 := by
+    guardRate dep = (supplyHostRates dep.rate B).1 + (supplyHostRates dep.rate B).2.1 +
+      (supplyHostRates dep.rate B).2.2 := by
   have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
-  unfold supplyHostRates disruptionRates disruptionRatesAt callbackMomentRate
+  unfold supplyHostRates sampledQueueRate disruptionRates disruptionRatesAt callbackMomentRate
   rw [Exposure.Queue.disruptionMoments_real, maxClockLogRateK_eq, two,
     Exposure.Queue.queueModulationRatio_real]
   let g := Exposure.Queue.gap dep
   change guardRate dep = dep.rate * fast * (fpDevCbJitterPow4Mean / (g*g*(g*g))) *
-    callbackMomentRatio + Exposure.Queue.hostRate dep + Exposure.Queue.hostRate dep
+    callbackMomentRatio + Exposure.Queue.hostRate dep + Exposure.Queue.receiverRate dep
   rw [show g*g*(g*g) = g^4 by ring]
   rfl
 
@@ -847,15 +847,25 @@ def cutoff (p : U) (b : ℕ) :=
 def timely (kn : TightKnobs ℝ) (p : U) (b : ℕ) : Prop :=
   ∃ t, blockReceipt dep la c kn (W p) r b = some t ∧ t ≤ cutoff dep τ p b
 
-/-- An emitted original reaches the destination kernel more than τ
-seconds after handover. Losses are already in the wire debit. -/
+omit [Fintype H] in
+theorem measurable_cutoff (b : ℕ) : Measurable fun p => cutoff dep τ p b := by
+  have he : (fun p => cutoff dep τ p b) =
+      fun p => Exposure.Queue.stamp dep p b + Exposure.Queue.gap dep + τ := by
+    funext p
+    rw [cutoff,supplyDeadline,maxClockLogRateK_eq]
+    rfl
+  rw [he]
+  exact (((unifiedWorld_measurableWorld dep).capture _).add_const _).add_const _
+
+/-- A delivered original reaches the destination kernel after the
+capture-based cutoff. Losses are already in the wire debit. -/
 def kernelLate (b : ℕ) (p : U) : Prop :=
   let w := W p
   let u := w.source.handed b
   let i := originalIndex dep la c hk p r b
   dep.host r ≠ dep.sender ∧ i.isSome ∧
     (w.network.deliver dep.sender (dep.host r) u (i.getD 0)).isSome ∧
-    u + τ < w.network.reach dep.sender (dep.host r) u (i.getD 0)
+    cutoff dep τ p b < w.network.reach dep.sender (dep.host r) u (i.getD 0)
 
 theorem measurableSet_kernelLate (b : ℕ) :
     MeasurableSet {p | kernelLate dep la c hk r τ b p} := by
@@ -866,7 +876,7 @@ theorem measurableSet_kernelLate (b : ℕ) :
   have hd := (hw.deliver dep.sender (dep.host r)).comp hx
   have hr := (hw.reach dep.sender (dep.host r)).comp hx
   exact (MeasurableSet.const _).inter ((measurableSet_option_isSome hi).inter
-    ((measurableSet_option_isSome hd).inter (measurableSet_lt ((hw.handed b).add_const τ) hr)))
+    ((measurableSet_option_isSome hd).inter (measurableSet_lt (measurable_cutoff dep τ b) hr)))
 
 /-- The original itself reaches the application by the cutoff.
 A successful repair alone can justify `timely` but cannot justify this. -/
@@ -899,7 +909,7 @@ private theorem originalBy_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (
     (originalIndex_of_budget dep la c hk p r b hb hr hc)
   simp only [originalPath,hr,↓reduceIte,hq] at hd
   have hv := channelPacket_delivered dep p dep.sender (dep.host r) u q hd
-  have hs : (W p).network.reach dep.sender (dep.host r) u q ≤ u + τ := by
+  have hs : (W p).network.reach dep.sender (dep.host r) u q ≤ cutoff dep τ p b := by
     refine le_of_not_gt fun he => hl ?_
     simp only [kernelLate,hq,Option.isSome_some,Option.getD_some,true_and]
     exact ⟨hr,Option.isSome_iff_exists.mpr ⟨y,hv⟩,he⟩
@@ -907,7 +917,8 @@ private theorem originalBy_of_clear (hb : tightFreshAudioBudgetOk dep la c kn) (
   split at hd
   · contradiction
   cases hd
-  exact (h.2 _ hs).trans hcut
+  rw [cutoff,supplyDeadline,maxClockLogRateK_eq] at hs ⊢
+  exact h.2 _ hs
 
 /-- A timely kernel arrival forces application authorization by the
 cutoff unless the capture FIFO or one of the host queues is charged. -/
@@ -1372,9 +1383,9 @@ theorem deadlineQueueRate_eq (j : Fin R) :
     exact guardRate_eq dep
   simp only [he, ↓reduceIte, decide_false, Bool.false_eq_true]
   have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
-  change Exposure.Queue.perRemote dep + Exposure.Queue.hostRate dep =
-    Exposure.Queue.perRemote dep + (supplyHostRates dep.rate B).2
-  unfold supplyHostRates
+  change Exposure.Queue.perRemote dep + Exposure.Queue.receiverRate dep =
+    Exposure.Queue.perRemote dep + (supplyHostRates dep.rate B).2.2
+  unfold supplyHostRates sampledQueueRate
   rw [maxClockLogRateK_eq,two,Exposure.Queue.queueModulationRatio_real]
   rfl
 
@@ -1455,6 +1466,84 @@ theorem quietLag_rate_le :
     (price_mono dep (fun j b p => ?_) t) _)
   unfold quietLag
   split <;> first | exact le_rfl | exact zero_le
+
+omit [Fintype H] [TimingSupport pop] in
+theorem stallCap_eq (j : Fin R) : Exposure.Queue.stallCap dep j =
+    if dep.host j = dep.sender then 0 else stallRate dep.rate B := by
+  unfold Exposure.Queue.stallCap
+  by_cases he : dep.host j = dep.sender
+  · rw [ite_eq_left he,ite_eq_left he]
+  rw [ite_eq_right he,ite_eq_right he]
+  have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
+  have hm : (stallMoments : ℝ × ℝ) = (fpStallLoad,fpStallRate) := by
+    unfold stallMoments responseVariance squared fpStallRate fpStallLoad
+    rw [two]
+    simp only [sq]
+    let l := pop.stallLoad
+    let d := pop.stallDuration
+    let x := l.intercept + (l.slope*l.slope*networkVariance + l.sd*l.sd) / 2
+    let y := d.logSd*d.logSd / 2
+    refine Prod.ext rfl ?_
+    change pop.stallCap * 2 * (1/d.median) * Real.exp (x+y) =
+      pop.stallCap * 2 * Real.exp x * ((1/d.median) * Real.exp y)
+    rw [Real.exp_add]
+    ring
+  unfold stallRate
+  rw [hm]
+  unfold sampledQueueRate
+  rw [two,maxClockLogRateK_eq]
+  rfl
+
+/-- Speaker average of the remote stall allowances. No local link is
+charged. Only packets still late on a free MAC queue remain open. -/
+def stallAllowance :=
+  (R : ℝ≥0∞)⁻¹ * ∑ j, ENNReal.ofReal (if dep.host j = dep.sender then 0 else stallRate dep.rate B)
+
+omit [Fintype H] in
+theorem stall_price_le (hR : 0 < R) :
+    longRun (price dep (fun j b => Exposure.Queue.stall dep j b)) ≤ stallAllowance dep := by
+  refine price_le dep hR (fun j b => Exposure.Queue.measurable_stall dep j b) _ fun j => ?_
+  rw [← stallCap_eq]
+  exact Exposure.Queue.stall_rate dep j
+
+/-- Residual delay only on packets whose actual MAC queue is free at
+release. The other queue and propagation exclusions are unchanged. -/
+def unblockedLag (j : Fin R) (b : ℕ) (p : U) : ℝ≥0∞ :=
+  let rel := PathSample.released (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host j)
+    ((W p).source.handed b)
+  if 0 < Processes.backlog (PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2)
+    dep.sender (dep.host j)) rel then 0 else quietLag dep la c hk τs j b p
+
+private theorem quietLag_le (j : Fin R) (b : ℕ) (p : U) :
+    quietLag dep la c hk τs j b p ≤
+      Exposure.Queue.stall dep j b p + unblockedLag dep la c hk τs j b p := by
+  unfold unblockedLag
+  dsimp only
+  split
+  · next hm =>
+    rw [add_zero]
+    unfold quietLag residual lag
+    split
+    · next hq =>
+      split
+      · exact zero_le
+      split
+      · next hl =>
+        have hr : dep.host j ≠ dep.sender := hl.1
+        rw [deadlineQueues,ite_eq_right hr] at hq
+        rw [Exposure.Queue.stall_at_release dep j p b hr (lt_of_le_of_lt le_self_add hq),
+          ite_eq_left hm]
+      exact zero_le
+    exact zero_le
+  exact le_add_self
+
+theorem quietLag_le_stall_add_unblocked (hR : 0 < R) :
+    longRun (price dep (quietLag dep la c hk τs)) ≤ stallAllowance dep +
+      longRun (price dep (unblockedLag dep la c hk τs)) := by
+  have h := price_mono dep (quietLag_le dep la c hk τs)
+  rw [price_add dep (fun j b => Exposure.Queue.measurable_stall dep j b)] at h
+  exact (limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right (h t) _)).trans
+    ((longRun_add_le _ _).trans (add_le_add (stall_price_le dep hR) le_rfl))
 
 def requestDebit (z : ℝ) (pairs : ℕ) :=
   (R : ℝ≥0∞)⁻¹ * (∑ j, ENNReal.ofReal (supplyQueueRate dep.rate B (decide (dep.host j = dep.sender)))) +
