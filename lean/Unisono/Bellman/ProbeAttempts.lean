@@ -303,16 +303,28 @@ failed and the receiver interval exceeds the path allowance. -/
 def overlapPaid (ω : U) (n : ℕ) : ℝ≥0∞ :=
   min (filteredPaid dep la c kn r reserve ds z ω n) (receiverExcess dep la c kn r ω n)
 
+/-- Apply the individual outage caps and the common frame cap before
+integrating. The latter is zero if the frame has no listening pair. -/
 def overlapRate : ℝ≥0∞ :=
-  frameRate dep fun j => overlapPaid dep la c kn j reserve ds z
+  totalRate dep (cappedTotal dep la c kn fun j => overlapPaid dep la c kn j reserve ds z)
+
+theorem overlapRate_le_individual : overlapRate dep la c kn reserve ds z ≤
+    frameRate dep (fun j => overlapPaid dep la c kn j reserve ds z) :=
+  cappedTotal_le dep la c kn _
 
 theorem overlapRate_le : overlapRate dep la c kn reserve ds z ≤
     filteredRate dep la c kn reserve ds z :=
-  frameRate_mono dep fun _ _ _ => min_le_left ..
+  (overlapRate_le_individual dep la c kn reserve ds z).trans
+    (frameRate_mono dep fun _ _ _ => min_le_left ..)
+
+theorem overlapRate_le_joint : overlapRate dep la c kn reserve ds z ≤
+    totalRate dep (jointExcess dep la c kn) :=
+  totalRate_mono dep fun _ _ => min_le_right ..
 
 theorem overlapRate_le_receiver : overlapRate dep la c kn reserve ds z ≤
     frameRate dep (receiverExcess dep la c kn) :=
-  frameRate_mono dep fun _ _ _ => min_le_right ..
+  (overlapRate_le_joint dep la c kn reserve ds z).trans
+    (totalRate_mono dep (jointExcess_le dep la c kn))
 
 private def noisePaid (cut : ℝ → ℝ) (xs : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   paid cfg tp r (fun d => extremeCharge dep la c kn r d (cut d) ω n) xs
@@ -366,23 +378,23 @@ theorem filteredRate_le :
 include hk in
 private theorem split_noise [Fintype H] (hR : 0 < R)
     (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (hz : Thresholds ds z)
-    {a b : Fin R → U → ℕ → ℝ≥0∞}
-    (h : ∀ j ω n, a j ω n ≤ noisePaid dep la c kn j (z j) (ds j) ω n + b j ω n)
-    (hle : frameRate dep b ≤ filteredRate dep la c kn reserve ds z) :
-    (frameRate dep a).toReal ≤
-      (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + (frameRate dep b).toReal := by
+    {a b : U → ℕ → ℝ≥0∞}
+    (h : ∀ ω n, a ω n ≤ (∑ j, noisePaid dep la c kn j (z j) (ds j) ω n) + b ω n)
+    (hle : totalRate dep b ≤ filteredRate dep la c kn reserve ds z) :
+    (totalRate dep a).toReal ≤
+      (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + (totalRate dep b).toReal := by
   have hb := Charge.mean hR (fun j => noise_paid_rate dep la c kn hk j reserve
     (z j) (ds j) (hf j) (hz j))
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
     (hle.trans ((filteredRate_le dep la c kn reserve ds z).trans
       (remainingRate_le dep la c kn hR reserve ds)))
-  have he : frameRate dep a ≤
-      ENNReal.ofReal (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + frameRate dep b := by
-    refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, b j ω n)
-      (y := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, a j ω n) hb ?_
+  have he : totalRate dep a ≤
+      ENNReal.ofReal (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) + totalRate dep b := by
+    refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ * b ω n)
+      (y := fun ω n => (R : ℝ≥0∞)⁻¹ * a ω n) hb ?_
     intro ω n
-    rw [← mul_add,← sum_add_distrib]
-    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => h j ω n) zero_le
+    rw [← mul_add]
+    exact mul_le_mul_of_nonneg_left (h ω n) zero_le
   have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) he
   rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
   exact hm
@@ -393,8 +405,12 @@ theorem remainingRate_split [Fintype H] (hR : 0 < R)
     (remainingRate dep la c kn reserve ds).toReal ≤
       (speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
       (filteredRate dep la c kn reserve ds z).toReal := by
-  exact split_noise dep la c kn hk reserve ds z hR hf hz
-    (fun j ω n => (paid_split dep la c kn j reserve ds z ω n).2) le_rfl
+  refine split_noise dep la c kn hk reserve ds z hR hf hz
+    (a := fun ω n => ∑ j, remainingPaid dep la c kn j (reserve j) (ds j) ω n)
+    (b := fun ω n => ∑ j, filteredPaid dep la c kn j reserve ds z ω n) ?_ le_rfl
+  intro ω n
+  rw [← sum_add_distrib]
+  exact sum_le_sum fun j _ => (paid_split dep la c kn j reserve ds z ω n).2
 
 /-- All threshold choices are analysis parameters. Increasing z
 reduces the private tail charge and broadens the remaining event. -/
@@ -432,10 +448,14 @@ theorem moment_le_overlap [Fintype H] (hR : 0 < R)
     (moment dep la c kn).toReal ≤ overlapMoment dep la c kn reserve ds z pairs := by
   refine (moment_le_capped dep la c hk hR hf pairs).trans (add_le_add le_rfl ?_)
   refine split_noise dep la c kn hk reserve ds z hR hf hz
-    (a := fun j => cappedPaid dep la c kn j reserve ds)
-    (b := fun j => overlapPaid dep la c kn j reserve ds z) ?_
+    (a := cappedTotal dep la c kn fun j => cappedPaid dep la c kn j reserve ds)
+    (b := cappedTotal dep la c kn fun j => overlapPaid dep la c kn j reserve ds z) ?_
     (overlapRate_le dep la c kn reserve ds z)
-  intro j ω n
+  intro ω n
+  rw [cappedTotal, cappedTotal, ← min_add_add_left]
+  refine le_min ((min_le_left ..).trans ?_) (le_add_left (min_le_right ..))
+  rw [← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
   rw [overlapPaid, ← min_add_add_left]
   exact le_min ((min_le_left ..).trans (paid_split dep la c kn j reserve ds z ω n).2)
     (le_add_left (min_le_right ..))

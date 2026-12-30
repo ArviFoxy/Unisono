@@ -1764,6 +1764,17 @@ def coveredPath (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
 interval still unpaid on the same source frame. -/
 def uncoveredEnergy (receiver path : K) := sMax s0 (sSub receiver path)
 
+/-- With k speakers playing the same frame, the sum over pairs is at
+most k times the sum of squared deviations from a common reference.
+The objective divides by R². The outer mean supplies one factor 1/R. -/
+def syncShare (R k : Nat) : K :=
+  if k < 2 then s0 else sDiv (AlgScalar.ofNat k) (AlgScalar.ofNat (max 1 R))
+
+/-- All playing speakers can use the path allowance on this frame.
+Pool before taking the positive part, keeping the allowance unscaled. -/
+def sharedExcess (R k : Nat) (receiver path : K) :=
+  uncoveredEnergy (sMul (syncShare R k) receiver) path
+
 /-- Bound the peer's wait from the timestamp of the ping it answers.
 A later ping may replace the original. The next timer is at most one
 tick after the original delivery in the peer's own clock. -/

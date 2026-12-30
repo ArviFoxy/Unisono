@@ -467,19 +467,29 @@ theorem rebate_le_pathRadius (hr : dep.host r ≠ dep.sender) :
     (min_le_left B (propagationCredit dep p (dep.host r))) (add_nonneg hs hs)]
 
 variable (kn) in
-/-- The sender never admits this remote. No continuous step can
-cover the frame, hence its clock contribution is zero. -/
-theorem width_eq_zero_of_excluded (hr : dep.host r ≠ dep.sender)
+/-- An excluded path cannot contribute a listener, even if its
+overestimate of the clock radius happens to be zero. -/
+theorem inactive_of_excluded (hr : dep.host r ≠ dep.sender)
     (hg : exclusionThreshold tp < baseRtt (extractHyper p.1) dep.sender (dep.host r)) (n : ℕ) :
-    width dep la c kn p r n = 0 := by
+    r ∉ active dep la c kn p n := by
   have hgate : syncBaseRttGate dep la c kn ≤ exclusionThreshold tp := by
     rw [← baseRttCeiling_real]
     exact le_max_right ..
   have hex : ¬ tightInGate dep la c kn r p.1 := fun h =>
     (not_le.mpr (hgate.trans_lt hg)) (((tightInGate_iff_rtt dep la c kn r p.1).mp h).resolve_left hr)
-  apply uncovered_width dep la c p r
+  rw [active, mem_listeners]
   rintro ⟨k, x, _, hpk, _⟩
   rw [unifiedTightSolution_plays_none_of_not_inGate dep la c kn p r hex k] at hpk
   cases hpk
+
+variable (kn) in
+/-- The sender never admits this remote. No continuous step can
+cover the frame, hence its clock contribution is zero. -/
+theorem width_eq_zero_of_excluded (hr : dep.host r ≠ dep.sender)
+    (hg : exclusionThreshold tp < baseRtt (extractHyper p.1) dep.sender (dep.host r)) (n : ℕ) :
+    width dep la c kn p r n = 0 := by
+  apply uncovered_width dep la c p r
+  rw [← mem_listeners (unifiedWorld dep p)]
+  exact inactive_of_excluded dep la c kn p r hr hg n
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

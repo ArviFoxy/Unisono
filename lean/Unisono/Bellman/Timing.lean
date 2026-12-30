@@ -1015,16 +1015,24 @@ private theorem sync_meas [Fintype H] (n : ℕ) :
   simp_rw [h]
   exact measurable_syncCost_gen (unifiedWorld_measurableWorld dep) hs hx n
 
+omit [DecidableEq H] pop support in
+include hk in
+private theorem initial_nonneg (i : ℕ) : 0 ≤ offset i := by
+  have hg := seconds_pos dep la c hk
+  have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
+  exact ite_nonneg (by positivity) le_rfl
+
 include hk in
 /-- Charge the causal clock error once, at the first crossing of each
 source frame. Both proofs can use this step even though they separate
 device and oscillator errors differently. -/
 private theorem history_charge [Fintype H] (hR : 0 < R)
     (b : ℝ) (hb : radius ≤ b) (u : Fin R → UnifiedSpace H R → ℕ → ℝ) (v : Fin R → ℝ)
-    (z : UnifiedSpace H R → Fin R → ℕ → ℝ)
+    (x z : UnifiedSpace H R → Fin R → ℕ → ℝ)
     (hu : ∀ j, FrameBound dep (u j) (v j)) (hm : ∀ j i, Measurable fun ω => u j ω i)
-    (hn : ∀ ω j i, 0 ≤ u j ω i + Real.exp maxClockLogRate * z ω j i)
-    (hd : ∀ ω j i, coversRead dep la c kn j ω i (u j ω i + Real.exp maxClockLogRate * z ω j i))
+    (hn : ∀ ω j i, 0 ≤ u j ω i ∧ 0 ≤ x ω j i)
+    (hw : ∀ ω j i, ProbeGrid.factor dep la c kn ω i * x ω j i ≤ z ω j i)
+    (hd : ∀ ω j i, coversRead dep la c kn j ω i (u j ω i + Real.exp maxClockLogRate * x ω j i))
     (hz : FrameBound dep (fun ω i => rms fun j => Real.exp maxClockLogRate * z ω j i)
       (Real.sqrt (ProbeBand.widthMoment dep z).toReal)) :
     Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
@@ -1056,15 +1064,18 @@ private theorem history_charge [Fintype H] (hR : 0 < R)
   refine ⟨sq_nonneg _, sync_meas dep la c, le_trans ?_ (hg'.add hz hg).2⟩
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   refine lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun i => ?_) T
-  obtain ⟨a,ha⟩ := sync_center dep la c hk ω i hR (fun j => hn ω j i) (fun j => hd ω j i)
+  obtain ⟨a,ha⟩ := sync_center dep la c hk ω i hR (fun j =>
+    add_nonneg (hn ω j i).1 (mul_nonneg (Real.exp_pos _).le (hn ω j i).2)) (fun j => hd ω j i)
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal (rms_add (fun j => f j ω i)
     (fun j => Real.exp maxClockLogRate * z ω j i)))
-  rw [rms_sq_eq hR]
-  refine syncCost_le_avg_sq_dev _ _ i a _ (fun _ => sq_nonneg _) fun j t ht => ?_
-  rw [← sq_abs]
-  refine pow_le_pow_left₀ (abs_nonneg _) ((ha j t ht).trans ?_) 2
-  unfold f
-  linarith only [hb]
+  refine ProbeGrid.sync_le_shared _ _ i hR a _ fun j t ht => ?_
+  refine le_trans (mul_le_mul_of_nonneg_left (ha j t ht) (Real.sqrt_nonneg _)) ?_
+  rw [← add_assoc, ← add_assoc, mul_add, mul_left_comm _ (Real.exp maxClockLogRate)]
+  refine add_le_add ?_ (mul_le_mul_of_nonneg_left (hw ω j i) (Real.exp_pos _).le)
+  have hf₀ : 0 ≤ offset i + radius + u j ω i :=
+    add_nonneg (add_nonneg (initial_nonneg dep la c hk i) (radius_nonneg dep la c hk)) (hn ω j i).1
+  exact (mul_le_of_le_one_left hf₀ (ProbeGrid.factor_le_one dep la c kn ω i)).trans
+    (by unfold f; linarith only [hb])
 
 include hk in
 private theorem probe_charge [Fintype H] (hR : 0 < R) :
@@ -1079,11 +1090,14 @@ private theorem probe_charge [Fintype H] (hR : 0 < R) :
   rw [he]
   refine history_charge dep la c hk hR (chosen) (by rw [radius_eq]; exact min_le_right ..)
     (reads) (fun j => readLimit j) (ProbeBand.directedWidth dep la c kn)
-    (deviceRead_bound dep la c hk) ?_ ?_ ?_ (ProbeBand.directedRisk_bound dep la c hk)
+    (ProbeBand.directedWidth dep la c kn)
+    (deviceRead_bound dep la c hk) ?_ ?_ ?_ ?_ (ProbeBand.directedRisk_bound dep la c hk)
   · exact fun j i => measurable_const.mul
       ((measurable_capDevErrSup dep kn i).add (selected_measurable dep la c j i)).abs
-  · exact fun ω j i => add_nonneg (mul_nonneg (Real.exp_pos _).le (abs_nonneg _))
-      (mul_nonneg (Real.exp_pos _).le (ProbeBand.directedWidth_nonneg dep la c hk ω j i))
+  · exact fun ω j i => ⟨mul_nonneg (Real.exp_pos _).le (abs_nonneg _),
+      ProbeBand.directedWidth_nonneg dep la c hk ω j i⟩
+  · exact fun ω j i => mul_le_of_le_one_left (ProbeBand.directedWidth_nonneg dep la c hk ω j i)
+      (ProbeGrid.factor_le_one dep la c kn ω i)
   · intro ω j i a
     rw [mul_add, add_comm (reads j ω i)]
     exact add_le_add
@@ -1105,12 +1119,13 @@ private theorem sender_charge [Fintype H] (hR : 0 < R) :
   rw [he]
   refine history_charge dep la c hk hR (radius) le_rfl
     (fun j => errorAt dep la c kn j (fun _ => 0)) v (ProbeGrid.width dep la c kn)
-    ?_ (fun j => errorAt_measurable dep la c j measurable_const) ?_ ?_
+    (ProbeGrid.sharedWidth dep la c kn)
+    ?_ (fun j => errorAt_measurable dep la c j measurable_const) ?_ (fun _ _ _ => le_rfl) ?_
     (ProbeGrid.risk_bound dep la c hk)
   · exact fun j => errorAt_bound dep la c hk j measurable_const
       (FrameBound.static le_rfl (by rw [lintegral_const, measure_univ, mul_one]))
-  · exact fun ω j i => add_nonneg (mul_nonneg (Real.exp_pos _).le (abs_nonneg _))
-      (mul_nonneg (Real.exp_pos _).le (ProbeGrid.width_mem dep la c hk ω j i).1)
+  · exact fun ω j i => ⟨mul_nonneg (Real.exp_pos _).le (abs_nonneg _),
+      (ProbeGrid.width_mem dep la c hk ω j i).1⟩
   · intro ω j i a
     unfold errorAt
     rw [← mul_add, add_comm (|_|)]
@@ -1147,13 +1162,6 @@ private theorem charged_delay {i : ℕ} {t : Time} (ht : (W).playTime F r i = so
       (endpoint_reading dep la c hk r p i) ht
     have hl := ((canonical_levels_le dep la c hk p (Fin.pos r) he).1 r).2
     linarith only [hl, (abs_le.mp hb).2]
-
-omit [DecidableEq H] pop support in
-include hk in
-private theorem initial_nonneg (i : ℕ) : 0 ≤ offset i := by
-  have hg := seconds_pos dep la c hk
-  have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
-  exact ite_nonneg (by positivity) le_rfl
 
 include hk in
 /-- The clock allowance extends only the late endpoint. Even if the

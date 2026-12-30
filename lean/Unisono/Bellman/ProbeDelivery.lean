@@ -927,14 +927,58 @@ private theorem pathRadius_grid (hr : dep.host r ≠ dep.sender)
   refine le_trans (le_of_eq (show E * (b/2) = E/2 * b by ring)) ?_
   exact mul_le_mul_of_nonneg_right (gridSlope_ge pairs) (PathSample.baseRtt_nonneg ..)
 
-variable (kn) in
+section Pool
+variable (kn)
+
+/-- One upper bound per speaker, calculated at the first crossing. -/
+def receiverEnergy (ω : U) (n : ℕ) : ℝ :=
+  (E * ProbeBand.directedWidth dep la c kn ω r n)^2
+
+def pathCredit (ω : U) : ℝ :=
+  coveredPath cfg tp r (ProbeBand.oneWay ω dep.sender (dep.host r))
+    (ProbeBand.oneWay ω (dep.host r) dep.sender)
+
 /-- Deduct the part already covered by the path term on this draw.
 A missing cover incurs no residual even if every probe failed. -/
 def receiverExcess (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  let fwd := ProbeBand.oneWay ω dep.sender (dep.host r)
-  let rev := ProbeBand.oneWay ω (dep.host r) dep.sender
-  ENNReal.ofReal (uncoveredEnergy ((E * ProbeBand.directedWidth dep la c kn ω r n)^2)
-    (coveredPath cfg tp r fwd rev))
+  ENNReal.ofReal (uncoveredEnergy (receiverEnergy dep la c kn r ω n) (pathCredit dep la c kn r ω))
+
+/-- Second cap for the whole frame. Only path credit from speakers
+playing that frame is used, with no transfer to other frames. -/
+def jointExcess (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  let live := active dep la c kn ω n
+  ENNReal.ofReal (sharedExcess R live.card (∑ j ∈ live, receiverEnergy dep la c kn j ω n)
+    (∑ j ∈ live, pathCredit dep la c kn j ω))
+
+/-- With fewer than two listeners the residual vanishes, even if
+all probes timed out and a lone speaker still played the frame. -/
+theorem jointExcess_eq_zero (ω : U) (n : ℕ) (h : (active dep la c kn ω n).card < 2) :
+    jointExcess dep la c kn ω n = 0 := by
+  have hp (j : Fin R) : 0 ≤ pathCredit dep la c kn j ω := by
+    unfold pathCredit coveredPath
+    split
+    · exact le_rfl
+    · exact mul_self_nonneg _
+  simp only [jointExcess,sharedExcess,syncShare,ite_eq_left h,uncoveredEnergy]
+  change ENNReal.ofReal (max 0 (0 * _ - ∑ j ∈ active dep la c kn ω n, pathCredit dep la c kn j ω)) = 0
+  rw [zero_mul, max_eq_left (sub_nonpos.mpr (sum_nonneg fun j _ => hp j)), ENNReal.ofReal_zero]
+
+theorem jointExcess_le (ω : U) (n : ℕ) :
+    jointExcess dep la c kn ω n ≤ ∑ j, receiverExcess dep la c kn j ω n := by
+  let live := active dep la c kn ω n
+  let V := fun j => receiverEnergy dep la c kn j ω n
+  let P := fun j => pathCredit dep la c kn j ω
+  change ENNReal.ofReal (max 0 (syncShare R live.card * ∑ j ∈ live, V j - ∑ j ∈ live, P j)) ≤ _
+  rw [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le]
+  have hv : 0 ≤ ∑ j ∈ live, V j := sum_nonneg fun _ _ => sq_nonneg _
+  refine le_trans (ENNReal.ofReal_le_ofReal (sub_le_sub_right
+    (mul_le_of_le_one_left hv (syncShare_mem live).2) _)) ?_
+  rw [← sum_sub_distrib]
+  refine (ofReal_sum_le _ _).trans ((sum_le_sum fun j _ => ?_).trans
+    (sum_le_univ_sum_of_nonneg (f := fun j => receiverExcess dep la c kn j ω n) (fun _ => zero_le)))
+  exact ENNReal.ofReal_le_ofReal (le_max_right ..)
+
+end Pool
 
 include hk in
 private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
@@ -986,16 +1030,65 @@ private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
   exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right _ _))).trans
     (ENNReal.ofReal_add_le ..)
 
-/-- Average after combining charges within one speaker and source frame. -/
-def frameRate (g : Fin R → U → ℕ → ℝ≥0∞) : ℝ≥0∞ :=
-  longRun fun T => ∫⁻ ω, (world ω).accruedFrames
-    (fun n => (R : ℝ≥0∞)⁻¹ * ∑ j, g j ω n) T ∂μ
+include hk in
+private theorem shared_paid {reserve : Fin R → ℝ} {ds : Fin R → List ℝ}
+    (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs n : ℕ) :
+    ∑ j, ENNReal.ofReal ((E * sharedWidth dep la c kn p j n)^2) ≤
+      (∑ j, knownPaid dep la c kn j (reserve j) (ds j) pairs p n) +
+        jointExcess dep la c kn p n := by
+  let live := active dep la c kn p n
+  let V := fun j => receiverEnergy dep la c kn j p n
+  let P := fun j => pathCredit dep la c kn j p
+  have hP : ENNReal.ofReal (∑ j ∈ live, P j) ≤ ∑ j, knownPaid dep la c kn j (reserve j) (ds j) pairs p n := by
+    refine (ofReal_sum_le _ _).trans ((sum_le_sum fun j hj => ?_).trans
+      (sum_le_univ_sum_of_nonneg (fun _ => zero_le)))
+    refine coveredPath_paid dep la c hk p j (fun hr => le_of_not_gt fun h => ?_) (hf j) pairs n
+    exact inactive_of_excluded dep la c kn p j hr h n hj
+  let Q := fun j => (E * sharedWidth dep la c kn p j n)^2
+  have h₀ : ∑ j, Q j = ∑ j ∈ live, Q j := by
+    refine (sum_subset (subset_univ live) fun j _ hj => ?_).symm
+    have hn : ¬ PlaysFrame ((S).plays (W) la j) n := fun h => hj ((mem_listeners ..).mpr h)
+    unfold Q sharedWidth
+    rw [uncovered_width dep la c p j hn,mul_zero,mul_zero,zero_pow (by decide : 2 ≠ 0)]
+  have hq : ∑ j ∈ live, Q j ≤ syncShare R live.card * ∑ j ∈ live, V j := by
+    rw [mul_sum]
+    refine sum_le_sum fun j _ => ?_
+    unfold Q sharedWidth factor
+    rw [mul_left_comm E, mul_pow, Real.sq_sqrt (syncShare_mem live).1]
+    exact mul_le_mul_of_nonneg_left (pow_le_pow_left₀
+      (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p j n).1)
+      (mul_le_mul_of_nonneg_left (min_le_right ..) (Real.exp_pos _).le) 2) (syncShare_mem live).1
+  rw [← ENNReal.ofReal_sum_of_nonneg (f := Q) (fun _ _ => sq_nonneg _), h₀]
+  refine le_trans (ENNReal.ofReal_le_ofReal hq) (le_trans ?_ (add_le_add hP le_rfl))
+  exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right ..))).trans
+    (ENNReal.ofReal_add_le ..)
 
-theorem frameRate_mono {g h : Fin R → U → ℕ → ℝ≥0∞}
-    (hle : ∀ j ω n, g j ω n ≤ h j ω n) : frameRate dep g ≤ frameRate dep h := by
+/-- Normalize a total across speakers after combining costs on each
+frame. Integrate over the joint law before taking the limit superior. -/
+def totalRate (g : U → ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  longRun fun T => ∫⁻ ω, (world ω).accruedFrames (fun n => (R : ℝ≥0∞)⁻¹ * g ω n) T ∂μ
+
+theorem totalRate_mono {g h : U → ℕ → ℝ≥0∞}
+    (hle : ∀ ω n, g ω n ≤ h ω n) : totalRate dep g ≤ totalRate dep h := by
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
   refine lintegral_mono fun ω => (world ω).accruedFrames_mono (fun n => ?_) T
-  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => hle j ω n) zero_le
+  exact mul_le_mul_of_nonneg_left (hle ω n) zero_le
+
+def frameRate (g : Fin R → U → ℕ → ℝ≥0∞) : ℝ≥0∞ :=
+  totalRate dep fun ω n => ∑ j, g j ω n
+
+theorem frameRate_mono {g h : Fin R → U → ℕ → ℝ≥0∞}
+    (hle : ∀ j ω n, g j ω n ≤ h j ω n) : frameRate dep g ≤ frameRate dep h :=
+  totalRate_mono dep fun ω n => sum_le_sum fun j _ => hle j ω n
+
+variable (kn) in
+def cappedTotal (g : Fin R → U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) :=
+  min (∑ j, g j ω n) (jointExcess dep la c kn ω n)
+
+variable (kn) in
+theorem cappedTotal_le (g : Fin R → U → ℕ → ℝ≥0∞) :
+    totalRate dep (cappedTotal dep la c kn g) ≤ frameRate dep g :=
+  totalRate_mono dep fun _ _ => min_le_left ..
 
 variable (kn) in
 /-- Duration-weighted excess for packet failures. Repeated failures
@@ -1045,31 +1138,36 @@ def deadlineMoment (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) (pairs : 
 
 variable (kn) in
 theorem capped_le (reserve : Fin R → ℝ) (ds : Fin R → List ℝ) :
-    frameRate dep (fun j => cappedPaid dep la c kn j reserve ds) ≤
+    totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds)) ≤
       remainingRate dep la c kn reserve ds :=
-  frameRate_mono dep fun _ _ _ => min_le_left ..
+  (cappedTotal_le dep la c kn _).trans (frameRate_mono dep fun _ _ _ => min_le_left ..)
 
 include hk in
 theorem moment_le_capped [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
     {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (reserve j) (ds j)) (pairs : ℕ) :
     (moment dep la c kn).toReal ≤
       (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-      (frameRate dep fun j => cappedPaid dep la c kn j reserve ds).toReal := by
+      (totalRate dep (cappedTotal dep la c kn fun j => cappedPaid dep la c kn j reserve ds)).toReal := by
   have hb := Charge.mean hR (fun j => known_rate dep la c hk j (hf j) pairs)
   have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
     ((capped_le dep la c kn reserve ds).trans (remainingRate_le dep la c kn hR reserve ds))
   have h : moment dep la c kn ≤ ENNReal.ofReal
       (speakerMean fun j => knownEnergy cfg tp j Real.pi (reserve j) pairs (ds j)) +
-      frameRate dep (fun j => cappedPaid dep la c kn j reserve ds) := by
+      totalRate dep (cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds)) := by
     refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, cappedPaid dep la c kn j reserve ds ω n)
+      cappedTotal dep la c kn (fun j => cappedPaid dep la c kn j reserve ds) ω n)
       (y := fun ω n => ENNReal.ofReal (risk dep la c kn ω n ^ 2)) hb ?_
     intro ω n
     have hr : 0 < (R : ℝ) := by exact_mod_cast hR
     rw [risk,ProbeBand.rms_sq,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
       ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
-      ← mul_add,← sum_add_distrib]
-    refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+      ← mul_add, cappedTotal, ← min_add_add_left]
+    refine mul_le_mul_of_nonneg_left (le_min ?_ (shared_paid dep la c hk ω hf pairs n)) zero_le
+    rw [← sum_add_distrib]
+    refine sum_le_sum fun j _ => ?_
+    refine le_trans (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+      (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk ω j n).1)
+      (mul_le_mul_of_nonneg_left (sharedWidth_mem dep la c hk ω j n).2 (Real.exp_pos _).le) 2)) ?_
     by_cases hw : width dep la c kn ω j n = 0
     · rw [hw, mul_zero, zero_pow (by decide : 2 ≠ 0), ENNReal.ofReal_zero]
       exact zero_le

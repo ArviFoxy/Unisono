@@ -675,6 +675,9 @@ structure SpeakerScore where
   -- A continuous step before stop set a new record and crossed this frame.
   ground : ByteArray := ByteArray.empty
   frontier : Nat := 0
+  -- Indexed by source frame, for the joint clock calculation only.
+  directedAt : FloatArray := FloatArray.empty
+  pathEnergy : Float := 0
   deriving Inhabited
 
 def SpeakerScore.crossed (s : SpeakerScore) (n : Nat) : Bool :=
@@ -690,6 +693,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   let mut probeEnergy := 0.0
   let mut receiverEnergy := 0.0
   let mut excessEnergy := 0.0
+  let mut directedAt := FloatArray.empty
   let mut senderEnergy := 0.0
   let mut atCeiling := 0.0
   let mut delay := FloatArray.empty
@@ -807,6 +811,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
               radii[k/out.block]! radii[(k+1)/out.block]!
           if 0 < directed.size then
             let energy := ProbeBand.energy directed[k/out.block]! directed[(k+1)/out.block]!
+            while directedAt.size ≤ n do directedAt := directedAt.push 0
+            directedAt := directedAt.set! n energy
             receiverEnergy := receiverEnergy + dt * energy
             excessEnergy := excessEnergy + dt * ProbeGrid.uncoveredEnergy energy path
           if 0 < senderRadii.size then
@@ -818,7 +824,8 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
   -- Each completed gap has at least one mute to pay for its last step.
   return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,
     receiverEnergy,excessEnergy,senderEnergy,atCeiling,delay,uncertainty,clock,drop,capSum,carry,
-    valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,ground,frameFrontier last⟩
+    valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,ground,frameFrontier last,
+    directedAt,path⟩
 
 /-- Whole-frame check of the source advance inequality, including
 warm-up and excluding the drain. A restart can use an arbitrarily
@@ -868,6 +875,8 @@ structure Measured where
   estimateSpreadSq : Float
   -- Squared differences of local estimates, relative error and signed interaction.
   pairParts : Float × Float × Float
+  -- Duration-weighted receiver energy and its excess over shared path credit.
+  sharedClock : Float × Float
 
 /-- Undo the objective's R² normalization and divide by the duration
 of pairs actually playing the same source frames. Silence has no RMS. -/
@@ -896,6 +905,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut pairControl := 0.0
   let mut pairError := 0.0
   let mut interaction := 0.0
+  let mut sharedEnergy := 0.0
+  let mut sharedExcess := 0.0
+  let clockAudit := speakers.any fun s => 0 < s.directedAt.size
   let audit := speakers.any fun s => 0 < s.delay.size
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
   for n in [:endFrame] do
@@ -936,13 +948,21 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
       let mut count := 0
       let mut first := 0.0
       let mut last := 0.0
-      for x in times do
+      let mut energy := 0.0
+      let mut path := 0.0
+      for x in times, speaker in speakers do
         if let some value := x then
+          if clockAudit then
+            energy := energy + speaker.directedAt[n]!
+            path := path + speaker.pathEnergy
           first := if count == 0 then value else min first value
           last := if count == 0 then value else max last value
           pairSeconds := pairSeconds + count.toFloat*duration
           count := count + 1
       if count > 1 then maxSeparation := max maxSeparation (last-first)
+      if clockAudit then
+        sharedEnergy := sharedEnergy + duration * (ProbeGrid.syncShare speakers.size count * energy)
+        sharedExcess := sharedExcess + duration * ProbeGrid.sharedExcess speakers.size count energy path
     -- Use exactly the same jointly played frames for all three measurements.
     let static := times.mapIdx fun i x => x.map fun _ => offsets[i]!
     let rest := times.mapIdx fun i x => x.map fun v => v - offsets[i]!
@@ -965,7 +985,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
     errorSq/denom, estimateSpreadSq/denom,
     (pairControl/denom/speakers.size.toFloat,pairError/denom/speakers.size.toFloat,
-      interaction/denom/speakers.size.toFloat)⟩
+      interaction/denom/speakers.size.toFloat),(sharedEnergy/denom,sharedExcess/denom)⟩
 
 variable {H R : Nat}
 
@@ -7449,6 +7469,18 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
   check (close corrected.receiverEnergy expected && close corrected.excessEnergy (expected / 2) &&
       ProbeGrid.uncoveredEnergy (expected / 4) expected == 0)
     "both endpoints contribute to the first cover and the path allowance applies once per frame"
+  let joint (xs : Array SpeakerScore) :=
+    (scoreTrace line (.constant 0) xs ⟨0,8,1⟩ (Array.replicate xs.size 0)).sharedClock
+  let single := joint #[corrected,default]
+  let both := joint #[corrected,corrected]
+  let partialRoom := joint #[corrected,corrected,default]
+  let spare := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩
+    (directed := floats [0,0]) (path := expected / 4)
+  check (single == (0,0) && close both.1 (expected/8) && close both.2 (expected/16) &&
+      close partialRoom.1 (expected/18) && close partialRoom.2 (expected/72) &&
+      !close partialRoom.1 (2*expected/24) && (joint #[spare,corrected]).2 == 0 &&
+      corrected.excessEnergy + spare.excessEnergy > 0)
+    "solo frames have no pair, two of three scale by two thirds, and surplus on a peer covers excess"
   let xs := floats [-1,-1,-1,0,1,-1,0,1]
   let args : Array LatencyInput := #[⟨(0,1), none⟩, ⟨(2,1), some (1,1,0)⟩]
   let w : Window := ⟨0,8,1⟩
@@ -8768,7 +8800,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
-    pairParts := new.pairParts}
+    pairParts := new.pairParts, sharedClock := new.sharedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
     result, addedFrameCost, accounts, visit := extra.visit,
@@ -9897,6 +9929,13 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"ReceiverProbes {label} seed={o.seed+i} rawMs2={fmtF (1e6*t.probeMoment) 9} " ++
         s!"directedMs2={fmtF (1e6*t.receiverMoment) 9} excessMs2={fmtF (1e6*t.excessMoment) 9} " ++
         s!"sync={fmtF (weights.sync * ProbeBand.sync (ProbeBand.base cfg params) t.receiverMoment) 6}")
+      let (joint,unpaid) := t.result.sharedClock
+      unless joint.isFinite && 0 ≤ unpaid && unpaid ≤ joint && joint ≤ t.receiverMoment + 1e-12 &&
+          unpaid ≤ t.excessMoment + 1e-12 && (t.result.pairSeconds > 0 || joint == 0) do
+        throw (IO.userError "Invalid clock allowance on jointly covered frames")
+      IO.println (s!"JointProbes {label} seed={o.seed+i} directedMs2={fmtF (1e6*joint) 9} " ++
+        s!"excessMs2={fmtF (1e6*unpaid) 9} " ++
+        s!"reductionMs2={fmtF (1e6*(t.excessMoment-unpaid)) 9}")
       let peak := max 0 (admissionSwitchUpper R true cfg.rate params.knobs.syncRisk
         params.syncBudget params.syncBudget weights)
       let scale := (max 1 a.total).toFloat

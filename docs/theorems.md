@@ -3971,8 +3971,22 @@ two callbacks bound the squared allowance on a frame's first crossing.
 Deleting replies can only weaken this bound. A frame without a crossing
 contributes zero. `ProbeGrid.error_le_width` takes the smaller of
 this radius and the tightened receiver radius on the same frame
-and speaker. Write Zₛ for the resulting full-prior second moment
-weighted by capture duration. Hₛ is the residual
+and speaker.
+
+Let A contain the speakers playing the frame, k = |A|, and R be the
+total number of speakers. For playback times tⱼ and any common
+reference a, the sum over listening pairs is
+
+    Σᵢ<ⱼ in A (tᵢ − tⱼ)² = k Σⱼ in A (tⱼ − a)² − (Σⱼ in A (tⱼ − a))².
+
+The objective divides by R², including when a speaker is silent.
+[`sync_le_shared`](../lean/Unisono/Bellman/ProbeGrid.lean) therefore
+allows a factor q = k/R on the mean squared deviations with zero
+for k < 2. The proof scales the clock radius by √q. It leaves the
+remaining nonnegative error allowances unchanged, so their existing
+moment bounds still apply without any independence assumption.
+Write Zₛ for the resulting full-prior clock second moment weighted
+by capture duration. Hₛ is the residual
 mean squared allowance for command spread, drift and device reads.
 The sender calculation charges c.sync × (√Hₛ + √Zₛ)². The receiver,
 sender and admission calculations each bound the same timing bill.
@@ -4227,18 +4241,33 @@ the radius at zero. The known path term covers P even if the
 sender has no usable reply. A local speaker has P = 0.
 
 Write F for the charge from `filteredPaid` on that same frame.
+Use A and q from the listening-pair calculation above. The known
+clock payment covers P on every listening speaker. Subtracting the
+sum of those credits after weighting the receiver energy by q gives
+a second cap on the whole frame. No allowance from a silent speaker
+enters this subtraction.
+
 [`ProbeGrid.moment_le_overlap`](../lean/Unisono/Bellman/ProbeAttempts.lean)
 uses the following bounds over the full prior.
 
-    overlapPaid = min(F, max(0, V − P))
+    overlapPaidⱼ = min(Fⱼ, max(0, Vⱼ − Pⱼ))
+    jointExcess = max(0, q Σⱼ in A Vⱼ − Σⱼ in A Pⱼ)
+    frame residual = min(Σⱼ overlapPaidⱼ, jointExcess) / R
     Zₛ ≤ speakerMean(knownEnergy) + speakerMean(noiseEnergy) + overlapRate
     0 ≤ overlapRate ≤ filteredRate ≤ remainingRate.
 
-The minimum comes before averaging over speakers, capture durations
-and draws, and before the long-run limit. This keeps the dependence
-on actual playback. `overlapRate_le_receiver` also bounds the rate
-by the long-run average of max(0, V − P). The evaluator reports
-that last quantity for a finite window in `ReceiverProbes.excessMs2`.
+The proof weights the frame residual by capture duration, integrates
+over the joint law and takes the limit superior of the resulting
+averages to obtain `overlapRate`. The per-speaker cap still matters
+when one receiver has a wide interval but its sender probes succeeded.
+[`jointExcess_eq_zero`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+rules out a residual on solo frames regardless of probe failures.
+`overlapRate_le_individual` retains the previous bound and
+`overlapRate_le_joint` bounds the same rate by the long-run average
+of jointExcess/R. The replay reports the latter calculation for a
+finite window in `JointProbes.excessMs2` and the average individual
+receiver cap in `ReceiverProbes.excessMs2`. Neither measurement
+includes the additional minimum with the filtered sender charge.
 
 [`Transit.excess_le_probe_balance`](../lean/Unisono/Bellman/Transit.lean)
 uses the resulting timing price for the settled part of `betweenLoss`.

@@ -106,6 +106,101 @@ private theorem max_bounds (q : DerivedParams ℝ) (ref : ℝ) (xs : List (ℝ �
 
 end Cells
 
+section Participation
+variable {H : Type} {R : ℕ}
+
+/-- The same membership test that determines which pairs enter syncCost. -/
+def listeners (w : World H R) (f : Fin R → ℕ → Option ℝ) (i : ℕ) : Finset (Fin R) :=
+  univ.filter fun j => (w.playTime f j i).isSome
+
+theorem mem_listeners (w : World H R) (f : Fin R → ℕ → Option ℝ) (i : ℕ) (j : Fin R) :
+    j ∈ listeners w f i ↔ PlaysFrame (f j) i := by
+  rw [listeners,mem_filter, and_iff_right (mem_univ _)]
+  exact playTime_isSome_iff _ _ _
+
+theorem syncShare_mem (A : Finset (Fin R)) : (syncShare R A.card : ℝ) ∈ Set.Icc (0:ℝ) 1 := by
+  have h : A.card ≤ R := by simpa only [Fintype.card_fin] using card_le_univ A
+  unfold syncShare
+  split
+  · exact ⟨le_rfl,zero_le_one⟩
+  next hk =>
+    rw [max_eq_right (show 1 ≤ R by omega)]
+    change (A.card:ℝ) / R ∈ Set.Icc (0:ℝ) 1
+    have hr : 0 < (R:ℝ) := Nat.cast_pos.mpr (by omega)
+    exact ⟨by positivity, (div_le_one hr).mpr (by exact_mod_cast h)⟩
+
+private def both (A : Finset (Fin R)) (d : Fin R → ℝ) (i j : Fin R) : ℝ :=
+  if i ∈ A then if j ∈ A then (d i - d j)^2 else 0 else 0
+
+private theorem pairs_le (A : Finset (Fin R)) (d : Fin R → ℝ) :
+    ∑ p ∈ univ.filter (fun p : Fin R × Fin R => p.1 < p.2), both A d p.1 p.2 ≤
+      (A.card:ℝ) * ∑ i ∈ A, (d i)^2 := by
+  have h := two_mul_sum_pairs (both A d) (by
+    intro i j
+    unfold both
+    split_ifs <;> ring) (by
+    intro i
+    simp only [both,sub_self,zero_pow (by decide : 2 ≠ 0),ite_self])
+  have hs : (∑ i, ∑ j, both A d i j) = ∑ i ∈ A, ∑ j ∈ A, (d i - d j)^2 := by
+    simp only [both, ← ite_sum_zero, sum_ite_mem, univ_inter]
+  have he : (∑ i ∈ A, ∑ j ∈ A, (d i - d j)^2) =
+      2 * ((A.card:ℝ) * ∑ i ∈ A, (d i)^2) - 2 * (∑ i ∈ A, d i)^2 := by
+    have hx (i j : Fin R) : (d i - d j)^2 = d i^2 + d j^2 - 2 * d i * d j := by ring
+    simp_rw [hx,sum_sub_distrib,sum_add_distrib,sum_const,nsmul_eq_mul,← mul_sum,← sum_mul]
+    rw [← mul_sum]
+    ring
+  rw [hs,he] at h
+  linarith only [h,sq_nonneg (∑ i ∈ A, d i)]
+
+/-- The error measured from the common center is scaled by √(k/R)
+for k ≥ 2. Solo playback incurs no synchronization cost. -/
+theorem sync_le_shared (w : World H R) (f : Fin R → ℕ → Option ℝ) (i : ℕ) (hR : 0 < R)
+    (center : ℝ) (e : Fin R → ℝ)
+    (hd : ∀ j t, w.playTime f j i = some t →
+      Real.sqrt (syncShare R (listeners w f i).card) * |t-center| ≤ e j) :
+    w.syncCost f i ≤ ENNReal.ofReal (ProbeBand.rms e ^ 2) := by
+  let A := listeners w f i
+  let d := fun j => (w.playTime f j i).getD center - center
+  let pairs := univ.filter (fun v : Fin R × Fin R => v.1 < v.2)
+  have he (j k : Fin R) : w.pairCost f j k i = ENNReal.ofReal (both A d j k) := by
+    simp only [World.pairCost,both,A,listeners,mem_filter,mem_univ,true_and,d]
+    cases w.playTime f j i <;> cases w.playTime f k i <;> simp
+  unfold World.syncCost
+  simp_rw [he]
+  have hn (v : Fin R × Fin R) (_ : v ∈ pairs) : 0 ≤ both A d v.1 v.2 :=
+    ite_nonneg (ite_nonneg (sq_nonneg _) le_rfl) le_rfl
+  rw [← ENNReal.ofReal_sum_of_nonneg hn]
+  by_cases hk : A.card < 2
+  · have h₀ (v : Fin R × Fin R) (hv : v ∈ pairs) : both A d v.1 v.2 = 0 := by
+      unfold both
+      split_ifs with hi hj
+      · exact False.elim ((ne_of_lt (mem_filter.mp hv).2)
+          (card_le_one.mp (by omega : A.card ≤ 1) _ hi _ hj))
+      all_goals rfl
+    rw [sum_eq_zero h₀, ENNReal.ofReal_zero,mul_zero]
+    exact zero_le
+  have hr : 0 < (R:ℝ) := Nat.cast_pos.mpr hR
+  have ha : (syncShare R A.card : ℝ) = (A.card:ℝ)/R := by
+    rw [syncShare,ite_eq_right hk,max_eq_right hR]
+    rfl
+  have hs : (A.card:ℝ) / R * (∑ j ∈ A, d j^2) ≤ ∑ j, e j^2 := by
+    rw [mul_sum]
+    refine le_trans (sum_le_sum fun j hj => ?_)
+      (sum_le_univ_sum_of_nonneg (s := A) (fun j => sq_nonneg (e j)))
+    obtain ⟨t,ht⟩ := Option.isSome_iff_exists.mp (mem_filter.mp hj).2
+    have hx := pow_le_pow_left₀ (mul_nonneg (Real.sqrt_nonneg _) (abs_nonneg _)) (hd j t ht) 2
+    rw [mul_pow,Real.sq_sqrt (syncShare_mem A).1,ha,sq_abs] at hx
+    simpa only [d, ht, Option.getD_some] using hx
+  have hu := (pairs_le A d).trans (le_trans
+    (le_of_eq (show (A.card:ℝ) * _ = (R:ℝ) * ((A.card:ℝ)/R * ∑ j ∈ A, d j^2) by field_simp))
+    (mul_le_mul_of_nonneg_left hs hr.le))
+  refine le_trans (mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal hu) zero_le) ?_
+  rw [← ENNReal.ofReal_natCast, ← ENNReal.ofReal_pow hr.le,
+    ← ENNReal.ofReal_inv_of_pos (pow_pos hr 2), ← ENNReal.ofReal_mul (by positivity),ProbeBand.rms_sq]
+  exact le_of_eq (congrArg ENNReal.ofReal (by field_simp))
+
+end Participation
+
 variable {H : Type} {R : ℕ} [DecidableEq H]
   [pop : WorldPrior ℝ] [support : TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -397,17 +492,40 @@ theorem error_le_width {n : ℕ} (a : Endpoint n) :
       max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r)) := le_max_right ..
   linarith only [hu,he,ht,hw]
 
-variable (kn) in
-def risk (n : ℕ) : ℝ :=
-  ProbeBand.rms fun j => Real.exp maxClockLogRate * width dep la c kn p j n
+section SharedFrames
+variable (kn)
+
+def active (n : ℕ) : Finset (Fin R) := listeners (W) ((S).plays (W) la) n
+
+def factor (n : ℕ) : ℝ := Real.sqrt (syncShare R (active dep la c kn p n).card)
+
+theorem factor_le_one (n : ℕ) : factor dep la c kn p n ≤ 1 :=
+  Real.sqrt_le_one.mpr (syncShare_mem _).2
+
+/-- Weight a clock radius only for the synchronization calculation.
+The same frame retains its full latency and tracking charges. -/
+def sharedWidth (n : ℕ) : ℝ := factor dep la c kn p n * width dep la c kn p r n
+
+end SharedFrames
+
+include hk in
+theorem sharedWidth_mem (n : ℕ) :
+    sharedWidth dep la c kn p r n ∈ Set.Icc 0 (width dep la c kn p r n) :=
+  let hn := (width_mem dep la c hk p r n).1
+  ⟨mul_nonneg (Real.sqrt_nonneg _) hn, mul_le_of_le_one_left hn (factor_le_one dep la c kn p n)⟩
 
 variable (kn) in
-def moment : ℝ≥0∞ := ProbeBand.widthMoment dep (width dep la c kn)
+def risk (n : ℕ) : ℝ :=
+  ProbeBand.rms fun j => Real.exp maxClockLogRate * sharedWidth dep la c kn p j n
+
+variable (kn) in
+def moment : ℝ≥0∞ := ProbeBand.widthMoment dep (sharedWidth dep la c kn)
 
 include hk in
 theorem risk_bound : FrameBound dep (risk dep la c kn) (Real.sqrt (moment dep la c kn).toReal) :=
-  ProbeBand.rms_bound dep (w := width dep la c kn) (ceiling := fun j => radius cfg tp j B)
-    (width_mem dep la c hk)
+  ProbeBand.rms_bound dep (w := sharedWidth dep la c kn) (ceiling := fun j => radius cfg tp j B)
+    (fun ω j n => ⟨(sharedWidth_mem dep la c hk ω j n).1,
+      (sharedWidth_mem dep la c hk ω j n).2.trans (width_mem dep la c hk ω j n).2⟩)
 
 section FrameWindow
 local notation "E" => Real.exp maxClockLogRate
@@ -532,6 +650,9 @@ theorem energy_le (d : Fin R → ℝ) (hd : ∀ j, 0 ≤ d j) (n : ℕ) :
   unfold risk ordinary excess
   rw [ProbeBand.rms_sq, ProbeBand.rms_sq, ← mul_add, ← sum_add_distrib]
   refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) (by positivity)
+  refine le_trans (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk p j n).1)
+    (mul_le_mul_of_nonneg_left (sharedWidth_mem dep la c hk p j n).2 (Real.exp_pos _).le) 2) ?_
   obtain ⟨hn,hc⟩ := width_mem dep la c hk p j n
   have h (x : ℝ) (hx : width dep la c kn p j n ≤ radius cfg tp j x) :
       (E * width dep la c kn p j n)^2 ≤ priceSq j x :=

@@ -1368,6 +1368,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.width_eq_zero_of_excluded,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.directional_eq,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.directional_bound,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.jointExcess_eq_zero,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.jointExcess_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.moment_le_capped,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.moment_le_deadlines,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.streak_bound,
@@ -1377,6 +1379,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.filteredRate_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.remainingRate_split,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.moment_le_attempts,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.overlapRate_le_individual,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.overlapRate_le_joint,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.overlapRate_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.overlapRate_le_receiver,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.overlapMoment_le,
@@ -1523,6 +1527,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.sync_le_shared,
     ``Unisono.Solutions.Tight.Bellman.Supply.prefix_rate,
     ``Unisono.Solutions.Tight.Bellman.jumpShare,
     ``Unisono.Solutions.Tight.Bellman.Pace.jumpRate,

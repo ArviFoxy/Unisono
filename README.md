@@ -1063,6 +1063,20 @@ weights source frames by duration. Unplayed frames contribute zero.
   controller allowances. The realized synchronization score is in
   `Playback`.
 
+`JointProbes` checks which speakers played **the same source frame**.
+For example, in a room with three speakers, a frame heard by only one
+has zero synchronization cost. If two play it, only their pair counts.
+The other speaker's missed samples still count in full.
+
+* `directedMs2` weights the clock energy by the fraction of speakers
+  playing each frame and uses zero when there is no pair.
+* `excessMs2` deducts the combined path allowance of those speakers
+  once per frame. Unused allowance on one speaker can cover another
+  on that frame. It cannot be carried over to the next frame.
+* `reductionMs2` is the decrease from `ReceiverProbes.excessMs2`.
+  Both are finite-window estimates of upper bounds on the residual.
+  Check `OutputGaps` alongside them since a silent room has no pairs.
+
 The [delivery bound](docs/theorems.md#from-packet-delivery-to-clock-error)
 separates clock drift during a reply from lost and late packets.
 The `probe delivery sum` row uses one capture block as an example budget
