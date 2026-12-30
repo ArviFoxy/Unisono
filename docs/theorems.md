@@ -4030,9 +4030,22 @@ probe alternative. This timing charge enters both the settled part of
 [`ProbeBand.atSlot_eq`](../lean/Unisono/Bellman/ClockBand.lean)
 recovers a clock error radius from the receiver's observations at the
 request. The two directions of each returned probe bound the sender
-clock offset from opposite sides. Two running extrema suffice after
-allowing for drift. The radius covers the implemented affine correction
-through the block and is capped by the existing admission bound.
+clock offset from opposite sides. Once a reply supplies both edges,
+the receiver can use any subsequent ping, sync or audio message from
+the sender. If s is its send stamp, y the local reading at network
+receipt and d the relative drift bound, then at local time x ≥ y
+
+    sender clock − receiver clock ≥ s − y − d (x − y).
+
+Two running extrema suffice for this interval. The receiver keeps the
+largest value of s − y + d y and the smallest reverse intercept from
+a reply. A delayed handler still uses y. A repair carries its own
+transmission time, even when the audio was captured much earlier.
+[`ProbeBand.forwardTime_eq`](../lean/Unisono/Bellman/ClockBand.lean)
+checks the actual sends from each controller event and
+`inFlight_forwardTime` follows those stamps through the network.
+The radius covers the implemented affine correction through the block
+and is capped by the existing admission bound.
 
 For the offline bound, tighten the two edges by the [physical travel
 times](#when-both-probe-histories-leave-uncertainty). Use the larger
@@ -4363,14 +4376,31 @@ term. Comparing the explicit charges alone cannot establish savings.
 #### When both probe histories leave uncertainty
 
 A receiver sends a ping to the sender and gets a reply. Let f be
-the base delay from sender to receiver, r the reverse delay, and
-a = exp(−κ) the slowest clock rate. The sender's clock advances by
+the base delay from sender to receiver, r the reverse delay, κ the
+limit on absolute log clock rate, and a = exp(−κ) the slowest clock
+rate. The sender's clock advances by
 at least a × r during the ping and a × f during the reply. On a
 receiver interval [l, u], [`ProbeBand.directedEndpoint_le`](../lean/Unisono/Bellman/ClockBand.lean)
 therefore uses [l + a × f, u − a × r] before allowing for drift.
-It also deducts a × min(f, r) from the admission cap. This works for
-asymmetric paths and reordered replies. The algorithm still sees
-only its local events.
+The same forward credit applies to each later one-way packet from
+the sender. The bound deducts a × min(f, r) from the admission cap.
+This works for asymmetric paths and reordered replies.
+
+The local interval uses d = exp(2κ) − 1. The offline calculation
+replays the same observations with a drift bound specific to these
+two clocks. With B = exp(2κ), let Δ be the absolute difference of
+their persistent log-rate offsets plus the wander amplitudes of both
+clocks. [`ProbeBand.receiver_drift`](../lean/Unisono/Bellman/ClockBand.lean)
+allows
+
+    d′ = min(d, B × min(d, B × Δ)).
+
+The inner bound is per second on the sender clock. The outer factor
+converts elapsed receiver seconds to an upper bound on elapsed sender
+seconds. Both the stored intercepts and the allowance at the end of the
+callback use d′. The physical delays and oscillator parameters stay
+outside the controller. The calculation retains the local radius as
+a cap.
 
 For each speaker and source frame, `directed_energy` gives the
 squared allowance V from the two endpoints of the first covering

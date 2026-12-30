@@ -328,6 +328,7 @@ structure HostPath where
   net : Float
   os : Float
   raw : Field
+  envelope : Float × Float
   clk : ClockPath
   sw : Jumps Nat
   pauseFinish : Jumps Float
@@ -383,7 +384,7 @@ def hostPath (m : Mesh) (resolution : Nat) (global : Float) (seed : Rng) : HostP
       scale row * z.get t * Float.exp (vol row * Float.tanh (gp modIdx t))
     (actual, persistent p z scale vol)
   let (tx,rx) := hostNic net seed
-  ⟨net,os,raw,clk,sw,pause,storm,
+  ⟨net,os,raw,oscillatorEnvelope (hostOscillatorSeed seed),clk,sw,pause,storm,
    (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) (gp HostGP.storm t))),
    (.path (fun t => stormCouplingK net (p t HostDraw.stormCoupling) 0)),
    (.path (fun t => stormJitterFactorK net (p t HostDraw.stormJitter) (gp HostGP.storm t))),
@@ -4519,7 +4520,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut peerBands := Vector.replicate H (none : Option (Float × Float))
   -- Evaluation only. Probe arrivals use sender time and never enter the receiver.
   let mut history := Vector.replicate H ([] : List (Float × Float))
-  -- Hidden path data enter only the post-hoc timing check.
+  -- Hidden oscillator and path data enter only the post-hoc timing check.
+  let rates := world.hosts.map fun host =>
+    ProbeBand.pairDrift world.hosts[cfg.sender].envelope host.envelope
+  let mut offline := Vector.replicate H (none : Option (Float × Float))
   let travel := fun h : Fin H =>
     ((world.links[cfg.sender][h].map (·.base)).getD 0,
       (world.links[h][cfg.sender].map (·.base)).getD 0)
@@ -4595,10 +4599,11 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let clk := world.hosts[h].clk
     let now := clk.read t
     if h == cfg.sender && (request matches some (.admission ..)) then
-      if let .received peer (.pong ..) _ _ := obs then
-        peerBands := peerBands.set peer (ProbeBand.update peer peerBands[peer] ⟨now,obs⟩)
+      if let .received peer _ _ _ := obs then
+        peerBands := peerBands.set peer (ProbeBand.update ProbeBand.drift peer peerBands[peer] ⟨now,obs⟩)
     if timingAudit then
-      bands := bands.set h (ProbeBand.update cfg.sender bands[h] ⟨now,obs⟩)
+      bands := bands.set h (ProbeBand.update ProbeBand.drift cfg.sender bands[h] ⟨now,obs⟩)
+      offline := offline.set h (ProbeBand.update rates[h] cfg.sender offline[h] ⟨now,obs⟩)
       if h == cfg.sender then
         if let .received peer (.pong t1 t2 t3) _ stamp := obs then
           let ps := assocGet states[h].peerSync peer PeerSyncState.empty
@@ -4670,7 +4675,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
                 throw "Non-finite sender admission price"
               let some (l,u) := peerBands[dst] | throw "Clock estimate without a returned probe"
               let offset := (syncInfoFor params issued dst now).off
-              let interval := ProbeBand.distance l u now offset
+              let interval := ProbeBand.distance ProbeBand.drift l u now offset
               -- Only this offline check reads the other clock.
               let error := (offset - (world.hosts[dst].clk.read t - now)).abs
               unless interval.isFinite && error ≤ interval + 1e-9*(1+now.abs+offset.abs) do
@@ -4769,12 +4774,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
-        let width := ProbeBand.radius cfg params r b now orig sp bands[h]
+        let width := ProbeBand.radius ProbeBand.drift cfg params r b now orig sp bands[h]
         unless radii[r.val]!.size == b && width.isFinite && 0 ≤ width do
           throw "Invalid probe interval or callback order"
         radii := radii.modify r.val (·.push width)
         let (fwd,rev) := travel h
-        let narrow := ProbeBand.directed cfg params r b now orig sp bands[h] fwd rev
+        let narrow := ProbeBand.directed cfg params r b now orig sp bands[h] fwd rev rates[h] offline[h]
         unless narrow.isFinite && 0 ≤ narrow && narrow ≤ width do
           throw "Invalid propagation correction to the receiver interval"
         directed := directed.modify r.val (·.push narrow)
@@ -7558,17 +7563,42 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     (line : Timeline) : IO Unit := do
   let pong (h : Nat) (x y z stamp : Float) : AlgEvent Nat 1 Float :=
     ⟨stamp, .received h (.pong x y z) [] stamp⟩
-  let firstPong := ProbeBand.update 0 none (pong 0 1 4 5 5)
-  let nextPong := ProbeBand.update 0 firstPong (pong 0 6 8 10 9)
+  let observe := ProbeBand.update (R := 1) (K := Float) ProbeBand.drift (0 : Nat)
+  let firstPong := observe none (pong 0 1 4 5 5)
+  let nextPong := observe firstPong (pong 0 6 8 10 9)
   check (nextPong.any (fun pair => close pair.1 (1+ProbeBand.drift*9) &&
       close pair.2 (2-ProbeBand.drift*6)) &&
-      ProbeBand.update 0 nextPong (pong 1 10 11 12 10) == nextPong)
+      observe nextPong (pong 1 10 11 12 10) == nextPong)
     "tighten both drift-adjusted intercepts and ignore foreign pongs"
+  let info : AlgSyncInfo 1 Float := ⟨0,0,11.5,[],[],0,0,false⟩
+  let arrival (msg : AlgMsg Nat 1 Float) (peer := 0) : AlgEvent Nat 1 Float :=
+    ⟨14, .received peer msg [] 10⟩
+  let fresh := arrival (.audio 7 0 3 0 true info)
+  let band := observe nextPong fresh
+  check (band.any (fun pair => close pair.1 (1.5+ProbeBand.drift*10) &&
+      close pair.2 (2-ProbeBand.drift*6)) &&
+      observe nextPong (arrival (.audio 1 0 2 0 false info)) == band &&
+      observe nextPong (arrival (.sync info)) == band &&
+      observe nextPong (arrival (.ping 11.5)) == band)
+    "use the send and receipt stamps even on repairs, ignoring capture and dispatch times"
+  check (observe none fresh == none &&
+      observe band (arrival (.ping 8)) == band &&
+      observe nextPong (arrival (.sync info) 1) == nextPong &&
+      observe band (arrival (.feedback 0 [] [])) == band)
+    "one-way evidence cannot invent a reverse bound, widen it or use a foreign clock"
+  let common := ProbeBand.pairDrift ((0.0001,0) : Float × Float) (0.0001,0)
+  let large := ProbeBand.pairDrift ((0,0) : Float × Float) (0,1)
+  let arm := ProbeBand.pairDrift ((0,0) : Float × Float) (0.0001,0)
+  check (common == 0 && close large ProbeBand.drift &&
+      close arm (0.0001 * square ProbeBand.stretch) &&
+      (ProbeBand.update common 0 (ProbeBand.update common 0 none (pong 0 1 4 5 5)) fresh).any
+        (fun pair => close pair.1 1.5 && close pair.2 3))
+    "cancel shared skew and convert the drift bound to receiver seconds before forming intercepts"
   let contains (q : Option (Float × Float)) (d : Float) :=
     q.any fun pair => pair.1 - ProbeBand.drift*9 ≤ d && d ≤ pair.2 + ProbeBand.drift*9
   -- An offset admitted by the first exchange violates the tighter
   -- forward bound of the second. A wrong source must not narrow it.
-  let wrong := ProbeBand.update 0 firstPong (pong 1 6 8 10 9)
+  let wrong := observe firstPong (pong 1 6 8 10 9)
   check (contains nextPong 1.5 && contains firstPong 2.5 && contains wrong 2.5 &&
       !contains nextPong 2.5) "reject an impossible offset only after a causal observation"
   let joined := scoreSpeaker 1 line line (floats [-1,-1,-1,0,1,-1,0,1]) ⟨0,8,1⟩ (floats [2,1])

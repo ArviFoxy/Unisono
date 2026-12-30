@@ -379,20 +379,13 @@ open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads)
 open Unisono.Solutions.Adaptive.Unified (lintegral_mul_of_indepFun)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel (pairRateRms)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (inverseRttSqUpper driftRttRisk
-  pairRateEnvelope rttPrivateLoad centralCdfUpper)
+  rttPrivateLoad centralCdfUpper)
 
 private theorem drift_two : (sQ 2 1 : ℝ) = 2 := by
   change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
   norm_num
 
 variable [pop : WorldPrior ℝ]
-
-theorem pairRateEnvelope_real (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
-    pairRateEnvelope (hostOscillator p dep.sender) (hostOscillator p h)
-      = hostPairClockRate dep p h := by
-  unfold pairRateEnvelope
-  rw [drift_two, maxClockLogRateK_eq]
-  rfl
 
 private theorem inverseRttSqUpper_real (pairs : ℕ) :
     inverseRttSqUpper Real.pi pairs =

@@ -1720,9 +1720,9 @@ section RunTiming
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 variable {H : Type} {R : Nat} [DecidableEq H]
 
-/-! Bound the sender-minus-receiver clock offset from a receiver's own
-pong observations. The state stores intercepts only. Expanding both
-sides at the current local time accounts for drift since each probe. -/
+/-! Bound the sender-minus-receiver clock offset from packets the
+receiver has seen. The state stores intercepts only. Expanding both
+sides at the current local time accounts for drift since each packet. -/
 namespace ProbeBand
 
 /-- The two clocks can drift in opposite directions. -/
@@ -1730,28 +1730,52 @@ def stretch : K := sExp (sAdd maxClockLogRateK maxClockLogRateK)
 
 def drift : K := sSub stretch s1
 
-def update (sender : H) (old : Option (K × K)) (ev : AlgEvent H R K) : Option (K × K) :=
+/-- Sync information, including on repairs, is prepared at transmission.
+The capture timestamp can belong to a much older block. -/
+def forwardTime : AlgMsg H R K → Option K
+  | .ping t => some t
+  | .sync info | .audio _ _ _ _ _ info => some info.refTime
+  | _ => none
+
+/-- The pair envelope is in sender seconds. Convert to receiver
+seconds and retain the physical cap. Only the offline bound uses the
+host oscillators. The causal interval uses `drift` throughout. -/
+def pairDrift (sender receiver : K × K) : K :=
+  sMin drift (sMul stretch (pairRateEnvelope sender receiver))
+
+def lower (rate sent stamp : K) := sAdd (sSub sent stamp) (sMul rate stamp)
+
+/-- A pong supplies both directions. Once such a pair exists, any
+timestamped packet from the peer can strengthen the lower endpoint.
+Use the network receipt stamp, even when dispatch happens later. -/
+def update (rate : K) (sender : H) (old : Option (K × K)) (ev : AlgEvent H R K) : Option (K × K) :=
   match ev.obs with
   | .received src (.pong t₁ t₂ t₃) _ stamp =>
     if src = sender then
-      let lo := sAdd (sSub t₃ stamp) (sMul drift stamp)
-      let hi := sSub (sSub t₂ t₁) (sMul drift t₁)
+      let lo := lower rate t₃ stamp
+      let hi := sSub (sSub t₂ t₁) (sMul rate t₁)
       match old with
       | none => some (lo, hi)
       | some (l, u) => some (sMax l lo, sMin u hi)
+    else old
+  | .received src msg _ stamp =>
+    if src = sender then
+      match forwardTime msg, old with
+      | some sent, some (l, u) => some (sMax l (lower rate sent stamp), u)
+      | _, _ => old
     else old
   | _ => old
 
 /-- Error allowed by the two extremal timestamp inequalities at a local
 reading. A sender can apply this to its peer offset at the handover. -/
-def distance (l u now estimate : K) : K :=
-  let pad := sMul drift now
+def distance (rate l u now estimate : K) : K :=
+  let pad := sMul rate now
   sMax s0 (sMax (sSub estimate (sSub l pad)) (sSub (sAdd u pad) estimate))
 
 /-- Distance from the actual affine correction to the more distant
 edge of the interval. Include its variation across the callback. The
 existing admission bound is the fallback even before the first pong. -/
-def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+def radius (rate : K) (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (b : Nat) (now orig : K) (sp : K × K) (band : Option (K × K)) : K :=
   if cfg.host r = cfg.sender then s0 else
   let cap := sMax s0 (startupClockError cfg p r)
@@ -1762,7 +1786,7 @@ def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     let slope := sSub sp.2 s1
     let start := sDiv (AlgScalar.ofNat (b * cfg.outBlock r)) cfg.rate
     let delta := sAdd (sSub sp.1 orig) (sMul slope start)
-    sMin cap (sAdd (distance l u endRead delta) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
+    sMin cap (sAdd (distance rate l u endRead delta) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
 
 /-- Convert a physical one-way propagation time to a lower bound
 on elapsed clock time. These path values are for analysis only. -/
@@ -1775,13 +1799,14 @@ def tighten (forward reverse : K) (band : Option (K × K)) : Option (K × K) :=
   band.map fun x => (sAdd x.1 (travel forward),sSub x.2 (travel reverse))
 
 /-- The observer can deduct the shorter trip even from the admission
-fallback. The running receiver never sees either propagation time. -/
+fallback. The running receiver never sees either propagation time or
+the oscillator envelopes used to recompute the interval. -/
 def directed (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (b : Nat) (now orig : K) (sp : K × K) (band : Option (K × K))
-    (forward reverse : K) : K :=
+    (forward reverse rate : K) (offline : Option (K × K)) : K :=
   let cap := sSub (startupClockError cfg p r) (travel (sMin forward reverse))
-  sMin (radius cfg p r b now orig sp band)
-    (sMin (sMax s0 cap) (radius cfg p r b now orig sp (tighten forward reverse band)))
+  sMin (radius drift cfg p r b now orig sp band)
+    (sMin (sMax s0 cap) (radius rate cfg p r b now orig sp (tighten forward reverse offline)))
 
 /-- Charge the worse of the two endpoints of the first covering step. -/
 def energy (left right : K) : K := square (sMul (sExp maxClockLogRateK) (sMax left right))

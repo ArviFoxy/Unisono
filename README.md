@@ -1023,8 +1023,9 @@ change in weighted cost per second over the whole scored window.
 Positive gains favor reversing the decision. `radiusMs` is the sender's
 admission estimate. `intervalMs` gives the distance from its estimated
 clock offset to the farther edge of the interval allowed by returned
-probes. Only the offline check uses both clocks to compute
-`offsetErrorMs`. These replays test individual choices on one draw.
+probes and later timestamped packets from that host. Only the offline
+check uses both clocks to compute `offsetErrorMs`. These replays test
+individual choices on one draw.
 
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all
@@ -1104,9 +1105,13 @@ sender probe can be harmless when the receiver already has a narrow
 interval for the clock offset. Each field averages over speakers and
 weights source frames by duration. Unplayed frames contribute zero.
 
-* `rawMs2` uses the receiver's local clock interval.
-* `directedMs2` tightens each edge using the minimum travel time in
-  its direction. Only the offline check sees these travel times.
+* `rawMs2` uses the receiver's local clock interval. The first reply
+  supplies both edges. Further replies can improve both. A ping, sync
+  message or audio packet from the sender can raise the lower edge.
+  Even a repair carries the time of transmission.
+* `directedMs2` accounts for the minimum travel time in each direction
+  and how fast the two clocks can drift apart on this draw. Only the
+  offline check sees those path and oscillator parameters.
 * `excessMs2` deducts the path allowance already in the bound, with a
   minimum of zero on **each frame**. It caps the extra squared error
   that failed probes can cost in this window.

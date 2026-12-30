@@ -9,7 +9,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightStartup
 # Pricing clock correction on the receiver's own history
 
 Bound the clock contribution to synchronization by the intersection of
-the causal inequalities from the two directions of every returned probe.
+the causal inequalities from probe replies and other timestamped packets.
 No symmetry of the paths, stationarity of the probes or independence from
 the playback decisions is required.
 -/
@@ -75,6 +75,48 @@ private theorem offset_drift (h peer : H) {s t : Time} (ht : s ≤ t) :
       linarith only [hm, b]
   · linarith only [a]
 
+/-- A clock comparison in units of the observing host's clock. -/
+private def RateBound (h peer : H) (rate : ℝ) : Prop :=
+  ∀ ⦃s t : Time⦄, s ≤ t →
+    |((readAt) peer t - (readAt) h t) - ((readAt) peer s - (readAt) h s)| ≤
+      rate * ((readAt) h t - (readAt) h s)
+
+private theorem global_rate (h peer : H) : RateBound dep p h peer drift :=
+  fun _ _ ht => offset_drift dep p h peer ht
+
+/-- The cap used only in the analysis of this path. -/
+def receiverRate (h : H) : ℝ :=
+  pairDrift (hostOscillator p dep.sender) (hostOscillator p h)
+
+omit [DecidableEq H] support in
+theorem receiverRate_eq (h : H) :
+    receiverRate dep p h = min drift (stretch * hostPairClockRate dep p h) := by
+  rw [receiverRate, pairDrift, pairRateEnvelope_real dep p h]
+  rfl
+
+omit [DecidableEq H] support in
+theorem receiverRate_mem (h : H) : receiverRate dep p h ∈ Set.Icc 0 drift := by
+  rw [receiverRate_eq]
+  have hs : (0 : ℝ) ≤ stretch := stretch_eq.symm ▸ (Real.exp_pos _).le
+  exact ⟨le_min drift_nonneg (mul_nonneg hs (hostPairClockRate_nonneg ..)), min_le_left ..⟩
+
+/-- The oscillator bound uses elapsed sender time. Convert that duration
+to local time before accumulating the intercepts on this receiver. -/
+theorem receiver_drift (h : H) {s t : Time} (ht : s ≤ t) :
+    |((readAt) dep.sender t - (readAt) h t) - ((readAt) dep.sender s - (readAt) h s)| ≤
+      receiverRate dep p h * ((readAt) h t - (readAt) h s) := by
+  have hn (j : H) := sub_nonneg.mpr (((W).clock j).strictMono.monotone ht)
+  rw [receiverRate_eq, min_mul_of_nonneg _ _ (hn h)]
+  refine le_min (offset_drift dep p _ _ ht) ?_
+  have hpair := unifiedWorld_clockOffset_sub_abs_le_pair dep p h s t
+  dsimp only at hpair
+  rw [abs_of_nonneg (hn dep.sender)] at hpair
+  rw [show (readAt) dep.sender t - (readAt) h t - ((readAt) dep.sender s - (readAt) h s) =
+    -((readAt) h t - (readAt) dep.sender t - ((readAt) h s - (readAt) dep.sender s)) by ring,
+    abs_neg, mul_assoc, mul_left_comm (stretch : ℝ)]
+  exact hpair.trans (mul_le_mul_of_nonneg_left (comparison dep p h dep.sender ht)
+    (hostPairClockRate_nonneg ..))
+
 /-- Physical propagation on the directed link. This is used only by
 the error analysis, never by the estimator. -/
 def oneWay (i j : H) : ℝ :=
@@ -123,17 +165,17 @@ private theorem flight (peer i j : H) {s t : Time} (ht : s + oneWay p i j ≤ t)
 
 /-- Intercepts must contain the true offset at the evaluation time,
 after widening by the physical relative clock rate. -/
-private def contains (localTime offset : ℝ) : Option (ℝ × ℝ) → Prop
+private def contains (rate localTime offset : ℝ) : Option (ℝ × ℝ) → Prop
   | none => True
-  | some (l, u) => l ≤ offset + drift * localTime ∧ offset - drift * localTime ≤ u
+  | some (l, u) => l ≤ offset + rate * localTime ∧ offset - rate * localTime ≤ u
 
-private def encloses (h peer : H) (t : Time) (band : Option (ℝ × ℝ)) :=
-  contains ((readAt) h t) ((readAt) peer t - (readAt) h t)
+private def encloses (rate : ℝ) (h peer : H) (t : Time) (band : Option (ℝ × ℝ)) :=
+  contains rate ((readAt) h t) ((readAt) peer t - (readAt) h t)
     (tighten (oneWay p peer h) (oneWay p h peer) band)
 
-private theorem weakens {h peer : H} {t : Time} {band : Option (ℝ × ℝ)}
-    (he : encloses dep p h peer t band) :
-    contains ((readAt) h t) ((readAt) peer t - (readAt) h t) band := by
+private theorem weakens {rate : ℝ} {h peer : H} {t : Time} {band : Option (ℝ × ℝ)}
+    (he : encloses dep p rate h peer t band) :
+    contains rate ((readAt) h t) ((readAt) peer t - (readAt) h t) band := by
   cases band with
   | none => trivial
   | some x =>
@@ -143,44 +185,217 @@ private theorem weakens {h peer : H} {t : Time} {band : Option (ℝ × ℝ)}
     exact ⟨(le_add_of_nonneg_right (hn peer h)).trans he.1,
       he.2.trans (sub_le_self _ (hn h peer))⟩
 
-private theorem pong (h peer : H) {s v z y t : Time}
+section Stamps
+omit support
+
+omit pop in
+private theorem send_time (params : DerivedParams ℝ) (st : AlgState H R ℝ)
+    (dst : H) (now : ℝ) : (syncInfoFor params st dst now).refTime = now := by
+  unfold syncInfoFor
+  dsimp only
+  split <;> rfl
+
+private theorem timer_stamp (config : AlgConfig H R ℝ) (params : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) {dst : H} {msg : AlgMsg H R ℝ} {sent : ℝ}
+    (hs : (dst,msg) ∈ (stepTimer config params h st now).ctrl)
+    (ht : forwardTime msg = some sent) : now = sent := by
+  unfold stepTimer at hs
+  dsimp only at hs
+  split at hs <;> simp only [List.mem_append] at hs
+  all_goals
+    rcases hs with (hp | hc) | hp
+    · obtain ⟨_,_,he⟩ := List.mem_map.mp hp
+      rw [← show AlgMsg.ping now = msg from congrArg Prod.snd he] at ht
+      exact Option.some.inj ht
+    · first
+      | obtain ⟨_,_,he⟩ := List.mem_map.mp hc
+        injection he with _ hm
+        rw [← hm,forwardTime,send_time] at ht
+        exact Option.some.inj ht
+      | split at hc
+        · cases hc
+        · have he := List.mem_singleton.mp hc
+          injection he with _ hm
+          rw [hm] at ht
+          cases ht
+    · obtain ⟨_,_,he⟩ := List.mem_filterMap.mp hp
+      obtain ⟨x,_,he⟩ := Option.map_eq_some_iff.mp he
+      rw [← show AlgMsg.pong x.1 x.2 now = msg from congrArg Prod.snd he] at ht
+      cases ht
+
+private theorem receive_stamp (config : AlgConfig H R ℝ) (params : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (org : H) (cnt : AlgMsg H R ℝ) (br : List ℕ) (stamp : ℝ)
+    {dst : H} {msg : AlgMsg H R ℝ} {sym : Option (ℕ × ℕ)} {sent : ℝ}
+    (hs : (dst,msg,sym) ∈ (stepHost config params h st ⟨now,.received org cnt br stamp⟩).2.sends)
+    (ht : forwardTime msg = some sent) : now = sent := by
+  rcases stepHost_received_sends config params h st now org cnt br stamp hs with
+    ⟨rfl,g,i,_,ha⟩ | ⟨_,hc⟩
+  · cases cnt with
+    | pong =>
+      simp only [stepReceived, ↓reduceIte] at ha
+      split at ha <;> cases ha
+    | feedback ep miss stats =>
+      simp only [stepReceived, ↓reduceIte] at ha
+      obtain ⟨_,_,_,hm,_⟩ := (receiveFeedback_batch config params org
+        { st with held := addHeldFrames config.capBlock params.cacheCap st.held br }
+        now ep miss stats).2 _ ha
+      dsimp only at hm
+      rw [hm,forwardTime,send_time] at ht
+      exact Option.some.inj ht
+    | audio => simp only [stepReceived, decide_true, Bool.true_or, ↓reduceIte] at ha; cases ha
+    | _ => cases ha
+  · cases cnt with
+    | pong =>
+      simp only [stepReceived] at hc
+      split at hc
+      · split at hc
+        · dsimp only at hc
+          split at hc
+          · obtain ⟨_,_,he⟩ := List.mem_map.mp hc
+            injection he with _ hm
+            rw [← hm,forwardTime,send_time] at ht
+            exact Option.some.inj ht
+          · have he := List.mem_singleton.mp hc
+            injection he with _ hm
+            rw [hm,forwardTime,send_time] at ht
+            exact Option.some.inj ht
+        · cases hc
+      · cases hc
+    | audio seq first cap tgt _ _ =>
+      simp only [stepReceived] at hc
+      split at hc
+      · cases hc
+      · obtain ⟨_,_,_,hm⟩ := receiveAudio_snd_mem config params h _ now seq first cap tgt br hc
+        rw [hm] at ht
+        cases ht
+    | feedback =>
+      simp only [stepReceived] at hc
+      split at hc <;> cases hc
+    | _ => cases hc
+
+/-- The actual send time, even for out-of-order redundancy or a
+repair requested long after capture. The bandwidth gate only drops sends. -/
+theorem forwardTime_eq (config : AlgConfig H R ℝ) (params : DerivedParams ℝ) (h : H)
+    (st : AlgState H R ℝ) (now : ℝ) (obs : AlgObs H R ℝ)
+    {dst : H} {msg : AlgMsg H R ℝ} {sym : Option (ℕ × ℕ)} {sent : ℝ}
+    (hs : (dst,msg,sym) ∈ (stepHost config params h st ⟨now,obs⟩).2.sends)
+    (ht : forwardTime msg = some sent) : now = sent := by
+  cases obs with
+  | timer => exact timer_stamp config params h st now (stepHost_timer_sends config params h st now hs).2 ht
+  | asked r outs rep => exact (stepHost_asked_sends config params h st now r outs rep hs).elim
+  | received org cnt br stamp => exact receive_stamp config params h st now org cnt br stamp hs ht
+  | handed fs rep =>
+    rcases stepHost_handed_sends config params h st now fs rep hs with ⟨_,_,_,_,ha⟩ | ⟨_,hc⟩
+    · simp only [stepHanded,List.mem_flatMap] at ha
+      obtain ⟨d,_,hd⟩ := ha
+      split at hd
+      · cases hd
+      · obtain ⟨_,_,_,he⟩ := capturePacket hd
+        have hm := congrArg (fun x => x.2.1) he
+        dsimp only at hm
+        rw [hm,forwardTime,send_time] at ht
+        exact Option.some.inj ht
+    · cases hc
+
+end Stamps
+
+/-- Every one-way timestamp used in the clock interval was issued by
+the origin of this message, before traversal of this directed link. -/
+theorem inFlight_forwardTime {n : ℕ} {m} (hm : m ∈ ((S).states (W) la n).inFlight)
+    {sent : ℝ} (ht : forwardTime m.contents.1 = some sent) :
+    ∃ s : Time, s + oneWay p m.origin m.destination ≤ m.reached ∧ m.reached ≤ m.arrival ∧
+      (readAt) m.origin s = sent := by
+  induction n with
+  | zero => cases hm
+  | succ n ih =>
+    let st := (S).states (W) la n
+    have handle (st' : CodedState H R (AlgMsg H R ℝ)) (h : H) (t : Time) (obs)
+        (hv : st'.views = st.views) (sub : st'.inFlight ⊆ st.inFlight)
+        (hm' : m ∈ (st'.handle (S) (W) la h t obs).inFlight) :
+        ∃ s : Time, s + oneWay p m.origin m.destination ≤ m.reached ∧ m.reached ≤ m.arrival ∧
+          (readAt) m.origin s = sent := by
+      rcases tightHostStateAt_step_sends_reached_eq dep la c kn (W) la n h t obs st' hv hm' with
+        hold | ⟨dst,msg,sym,q,hs,ho,hd,hc,hr,_,ha⟩
+      · exact ih (sub hold)
+      rw [hc] at ht
+      rw [ho,hd]
+      refine ⟨t,?_,ha,forwardTime_eq cfg tp h _ _ _ hs ht⟩
+      rw [hr]
+      exact s_add_baseSplit_mul_baseRtt_le_reaches _ _ dep h dst t q
+    rw [CodedSolution.states,CodedState.step] at hm
+    cases he : earliest (st.toState.key (W)) st.toState.due <;> rw [he] at hm
+    · exact ih hm
+    rename_i e
+    cases e with
+    | handed | asked => exact handle st _ _ _ rfl (fun _ h => h) hm
+    | timer i =>
+      dsimp only at hm
+      split at hm
+      · exact handle { st with timers := st.timers.eraseIdx i } _ _ _ rfl (fun _ h => h) hm
+      · exact ih hm
+    | arrival i =>
+      dsimp only at hm
+      split at hm
+      · exact handle { st with inFlight := st.inFlight.eraseIdx i } _ _ _ rfl List.eraseIdx_subset hm
+      · exact ih hm
+
+private theorem forward (h peer : H) {rate : ℝ} (hr : RateBound dep p h peer rate) {s y t : Time}
+    (hs : s + oneWay p peer h ≤ y) (hy : y ≤ t) :
+    lower rate ((readAt) peer s) ((readAt) h y) + travel (oneWay p peer h) ≤
+      (readAt) peer t - (readAt) h t + rate * (readAt) h t := by
+  have hf := (flight dep p peer _ _ hs).2
+  have hd := (abs_le.mp (hr hy)).1
+  change _ - _ + rate * _ + _ ≤ _
+  linarith only [hf, hd]
+
+private theorem pong (h peer : H) {rate : ℝ} (hr : RateBound dep p h peer rate) {s v z y t : Time}
     (h₁ : s + oneWay p h peer ≤ v) (h₂ : v ≤ z)
     (h₃ : z + oneWay p peer h ≤ y) (h₄ : y ≤ t) :
     let rh := (readAt) h
     let rs := (readAt) peer
     let off := rs t - rh t
-    rs z - rh y + drift * rh y + travel (oneWay p peer h) ≤ off + drift * rh t ∧
-      off - drift * rh t ≤ rs v - rh s - drift * rh s - travel (oneWay p h peer) := by
+    rs z - rh y + rate * rh y + travel (oneWay p peer h) ≤ off + rate * rh t ∧
+      off - rate * rh t ≤ rs v - rh s - rate * rh s - travel (oneWay p h peer) := by
   obtain ⟨sv, hping⟩ := flight dep p peer _ _ h₁
-  obtain ⟨zy, hpong⟩ := flight dep p peer _ _ h₃
-  have lo := (abs_le.mp (offset_drift dep p h peer h₄)).1
-  have hi := (abs_le.mp (offset_drift dep p h peer
+  have zy := (flight dep p peer _ _ h₃).1
+  have hi := (abs_le.mp (hr
     (sv.trans (h₂.trans (zy.trans h₄))))).2
   dsimp only
-  exact ⟨by linarith only [lo, hpong], by linarith only [hi, hping]⟩
+  exact ⟨forward dep p h peer hr h₃ h₄, by linarith only [hi, hping]⟩
 
 variable (kn) in
-/-- Two scalar accumulators for replies from one peer. Use only
+/-- Two scalar accumulators for packets from one peer. Use only
 the observations of host h strictly before event n. -/
-def observed (h peer : H) (n : ℕ) : Option (ℝ × ℝ) :=
-  ((((S).states (W) la n).views h).map toAlgEvent).foldl (update peer) none
+def observed (h peer : H) (n : ℕ) (rate : ℝ) : Option (ℝ × ℝ) :=
+  ((((S).states (W) la n).views h).map toAlgEvent).foldl (update rate peer) none
 
 include hk in
 private theorem receive (peer : H) {n : ℕ} {m} (hm : m ∈ ((S).states (W) la n).inFlight)
     {t : Time} (ht : m.arrival ≤ t)
+    {rate : ℝ} (hr : RateBound dep p m.destination peer rate)
     {old : Option (ℝ × ℝ)}
-    (hi : encloses dep p m.destination peer t old)
+    (hi : encloses dep p rate m.destination peer t old)
     (now : ℝ) (brought : List ℕ) :
-    encloses dep p m.destination peer t
-      (update peer old (R := R) ⟨now, .received m.origin m.contents.1 brought
+    encloses dep p rate m.destination peer t
+      (update rate peer old (R := R) ⟨now, .received m.origin m.contents.1 brought
         ((readAt) m.destination m.reached)⟩) := by
+  have extra {sent : ℝ} (hs : m.origin = peer) (hf : forwardTime m.contents.1 = some sent)
+      {l u : ℝ} (hb : old = some (l,u)) :
+      encloses dep p rate m.destination peer t
+        (some (max l (lower rate sent ((readAt) m.destination m.reached)),u)) := by
+    obtain ⟨s,hsent,ha,he⟩ := inFlight_forwardTime dep la c p hm hf
+    rw [hs] at hsent he
+    rw [hb] at hi
+    rw [← he]
+    exact ⟨le_sub_iff_add_le.mp (max_le (le_sub_iff_add_le.mpr hi.1)
+      (le_sub_iff_add_le.mpr (forward dep p _ _ hr hsent (ha.trans ht)))),hi.2⟩
   cases he : m.contents.1 with
   | pong a b d =>
     by_cases hs : m.origin = peer
     · obtain ⟨s, v, z, h₁, h₂, h₃, h₄, ha, hb, hd⟩ :=
         (tightSyncInv_run dep la c hk p la n).inFlight_pong_good m hm _ _ _ he
       rw [hs] at h₁ h₃ hb hd
-      have hp := pong dep p m.destination peer h₁ h₂ h₃ (h₄.trans ht)
+      have hp := pong dep p m.destination peer hr h₁ h₂ h₃ (h₄.trans ht)
       simp only [update, ite_eq_left hs, ← ha, ← hb, ← hd]
       cases old with
       | none => exact hp
@@ -189,12 +404,21 @@ private theorem receive (peer : H) {n : ℕ} {m} (hm : m ∈ ((S).states (W) la 
             (le_sub_iff_add_le.mpr hp.1)),
           le_sub_iff_add_le.mpr (le_min (le_sub_iff_add_le.mp hi.2) (le_sub_iff_add_le.mp hp.2))⟩
     · simpa only [update, ite_eq_right hs] using hi
-  | _ => exact hi
+  | ping | audio | sync =>
+    by_cases hs : m.origin = peer
+    · simp only [update, ite_eq_left hs, forwardTime]
+      cases hb : old with
+      | none => trivial
+      | some q => exact extra hs (by rw [he]; rfl) hb
+    · simpa only [update, ite_eq_right hs] using hi
+  | feedback =>
+    by_cases hs : m.origin = peer <;> simpa only [update, hs, ↓reduceIte, forwardTime] using hi
 
 include hk in
 private theorem history (h peer : H) (t : Time) (n : ℕ)
+    {rate : ℝ} (hr : RateBound dep p h peer rate)
     (ht : (S).eventTime (W) la n ≤ t) :
-    encloses dep p h peer t (observed dep la c kn p h peer n) := by
+    encloses dep p rate h peer t (observed dep la c kn p h peer n rate) := by
   unfold observed
   induction n with
   | zero => trivial
@@ -240,7 +464,7 @@ private theorem history (h peer : H) (t : Time) (n : ℕ)
             subst h
             rw [List.map_append, List.foldl_append]
             exact receive dep la c hk p peer (n := n) (List.mem_of_getElem? hm)
-              (ha ▸ hn) ih _ _
+              (ha ▸ hn) hr ih _ _
           · exact ih
 
 omit pop support in
@@ -252,13 +476,13 @@ private theorem offset_le {x off l u pad : ℝ} (hl : l ≤ off + pad) (hu : off
 
 include hk in
 /-- The sender can audit the offset in a ready or rejected packet
-using only its own clock and the replies from that peer. The same
+using only its own clock and timestamped packets from that peer. The same
 timestamp inequalities control the receiver's affine prediction. -/
 theorem error_le_distance (h peer : H) (t : Time) (n : ℕ)
     (ht : (S).eventTime (W) la n ≤ t) {l u : ℝ}
-    (hb : observed dep la c kn p h peer n = some (l, u)) (x : ℝ) :
-    |x - ((readAt) peer t - (readAt) h t)| ≤ distance l u ((readAt) h t) x := by
-  have hh := weakens dep p (history dep la c hk p h peer t n ht)
+    (hb : observed dep la c kn p h peer n drift = some (l, u)) (x : ℝ) :
+    |x - ((readAt) peer t - (readAt) h t)| ≤ distance drift l u ((readAt) h t) x := by
+  have hh := weakens dep p (history dep la c hk p h peer t n (global_rate dep p h peer) ht)
   rw [hb] at hh
   exact offset_le hh.1 hh.2
 
@@ -360,21 +584,24 @@ def atRequest {n : ℕ} (a : Endpoint n)
 
 def endpoint {n : ℕ} (a : Endpoint n) : ℝ :=
   atRequest dep la c p r a fun b now orig sp =>
-    radius cfg tp r b now orig sp (observed dep la c kn p (dep.host r) dep.sender a.m)
+    radius drift cfg tp r b now orig sp (observed dep la c kn p (dep.host r) dep.sender a.m drift)
 
 /-- A post-hoc bound on exactly the same request. -/
 def directedEndpoint {n : ℕ} (a : Endpoint n) : ℝ :=
   atRequest dep la c p r a fun b now orig sp =>
-    directed cfg tp r b now orig sp (observed dep la c kn p (dep.host r) dep.sender a.m)
+    directed cfg tp r b now orig sp (observed dep la c kn p (dep.host r) dep.sender a.m drift)
       (oneWay p dep.sender (dep.host r)) (oneWay p (dep.host r) dep.sender)
+      (receiverRate dep p (dep.host r))
+      (observed dep la c kn p (dep.host r) dep.sender a.m (receiverRate dep p (dep.host r)))
 
 include hk in
-private theorem radius_bound {n : ℕ} (a : Endpoint n) (band : Option (ℝ × ℝ))
+private theorem radius_bound {n : ℕ} (a : Endpoint n) {rate : ℝ} (hn : 0 ≤ rate)
+    (band : Option (ℝ × ℝ))
     (hv : ∀ _ : dep.host r ≠ dep.sender,
       let x := ((W).speaker r).out a.k
-      contains ((readAt) (dep.host r) x) ((readAt) dep.sender x - (readAt) (dep.host r) x) band) :
+      contains rate ((readAt) (dep.host r) x) ((readAt) dep.sender x - (readAt) (dep.host r) x) band) :
     endpointClockError dep la c kn r p n a ≤
-      atRequest dep la c p r a (fun b now orig sp => radius cfg tp r b now orig sp band) := by
+      atRequest dep la c p r a (fun b now orig sp => radius rate cfg tp r b now orig sp band) := by
   have eq : (cfg).host r = (cfg).sender ↔ dep.host r = dep.sender := Iff.rfl
   unfold atRequest radius
   dsimp only
@@ -396,7 +623,7 @@ private theorem radius_bound {n : ℕ} (a : Endpoint n) (band : Option (ℝ × �
   | some q =>
     obtain ⟨l,u⟩ := q
     refine le_min hb ?_
-    have hp := mul_le_mul_of_nonneg_left (end_read dep la c p r a) drift_nonneg
+    have hp := mul_le_mul_of_nonneg_left (end_read dep la c p r a) hn
     have hl := hv.1.trans (add_le_add le_rfl hp)
     have hu := (sub_le_sub_left hp _).trans hv.2
     obtain ⟨hx,hy⟩ := block_span dep la c p r a
@@ -410,22 +637,23 @@ private theorem radius_bound {n : ℕ} (a : Endpoint n) (band : Option (ℝ × �
     ring
 
 include hk in
-private theorem encloses_at_play {n : ℕ} (a : Endpoint n) :
-    encloses dep p (dep.host r) dep.sender (((W).speaker r).out a.k)
-      (observed dep la c kn p (dep.host r) dep.sender a.m) := by
+private theorem encloses_at_play {n : ℕ} (a : Endpoint n) {rate : ℝ}
+    (hr : RateBound dep p (dep.host r) dep.sender rate) :
+    encloses dep p rate (dep.host r) dep.sender (((W).speaker r).out a.k)
+      (observed dep la c kn p (dep.host r) dep.sender a.m rate) := by
   have hm : (S).eventTime (W) la a.m = ((W).speaker r).asked a.b := by
     unfold CodedSolution.eventTime
     rw [a.requested]
     rfl
-  exact history dep la c hk p _ dep.sender _ a.m (hm.trans_le (timely dep la c p r a).le)
+  exact history dep la c hk p _ dep.sender _ a.m hr (hm.trans_le (timely dep la c p r a).le)
 
 include hk in
 /-- The affine prediction is the one already used in the receiver's
 playback guard. All pongs can be delayed, reordered or absent. -/
 theorem endpoint_le {n : ℕ} (a : Endpoint n) :
     endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a :=
-  radius_bound dep la c hk p r a _ fun _ =>
-    weakens dep p (encloses_at_play dep la c hk p r a)
+  radius_bound dep la c hk p r a drift_nonneg _ fun _ =>
+    weakens dep p (encloses_at_play dep la c hk p r a (global_rate dep p _ _))
 
 include hk in
 theorem directedEndpoint_le {n : ℕ} (a : Endpoint n) :
@@ -436,7 +664,8 @@ theorem directedEndpoint_le {n : ℕ} (a : Endpoint n) :
   · have ht := fallback dep la c hk p r a
     rw [← min_travel] at ht
     exact ht
-  exact radius_bound dep la c hk p r a _ fun _ => encloses_at_play dep la c hk p r a
+  exact radius_bound dep la c hk p r a (receiverRate_mem dep p _).1 _ fun _ =>
+    encloses_at_play dep la c hk p r a (fun _ _ ht => receiver_drift dep p _ ht)
 
 variable (kn) in
 /-- Range over exactly the two endpoints of the first covering step.
@@ -592,7 +821,7 @@ variable (kn) in
 /-- A readout of local events only. The request itself supplies the
 device report and local time. The preceding events supply both the
 receiver state and the two probe intercepts. -/
-def readView (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → Option (ℝ × ℝ) → ℝ)
+def readView (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → List (AlgEvent H R ℝ) → ℝ)
     (v : List (Event H R (AlgMsg H R ℝ × CodedSend))) : ℝ :=
   match v.getLast? with
   | some ⟨now, .asked j outputs rep⟩ =>
@@ -601,20 +830,23 @@ def readView (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → Option (�
     let st := runTightHost cfg tp h events
     let orig := stepAskedOrig1 cfg tp st now j outputs rep
     bound j (assocGet st.outCount j 0) now orig (stepAskedSyncPair cfg h st orig)
-      (events.foldl (update dep.sender) none)
+      events
   | _ => 0
 
 variable (kn) in
-def fromView := readView dep la c kn (radius cfg tp)
+def fromView := readView dep la c kn fun j b now orig sp events =>
+  radius drift cfg tp j b now orig sp (events.foldl (update drift dep.sender) none)
 
 variable [Fintype H]
 
-/-- The same events and correction with physical propagation supplied
+/-- The same events and correction with oscillator and path data supplied
 only to the offline checker. -/
 def directedSlot (k : ℕ) : ℝ :=
-  readView dep la c kn (fun j b now orig sp band =>
-    directed cfg tp j b now orig sp band (oneWay p dep.sender (dep.host j))
-      (oneWay p (dep.host j) dep.sender)) (requestView dep la c hk r k p)
+  readView dep la c kn (fun j b now orig sp events =>
+    let rate := receiverRate dep p (dep.host j)
+    directed cfg tp j b now orig sp (events.foldl (update drift dep.sender) none)
+      (oneWay p dep.sender (dep.host j)) (oneWay p (dep.host j) dep.sender)
+      rate (events.foldl (update rate dep.sender) none)) (requestView dep la c hk r k p)
 
 /-- Evaluate the same readout at the request for a particular output.
 There is no test for actual device success in the readout. -/

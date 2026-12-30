@@ -22,10 +22,21 @@ open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
 open Unisono.Solutions.Adaptive (asked_step_eq block_le)
 open Unisono.Solutions.Adaptive.Unified (longRun_const_mul_le)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (pairRateEnvelope)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H] [pop : WorldPrior ℝ] [TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (r : Fin R)
+
+omit [DecidableEq H] [TimingSupport pop] in
+/-- The simulator and the pathwise bound cancel the same persistent skew. -/
+theorem pairRateEnvelope_real (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
+    pairRateEnvelope (hostOscillator p dep.sender) (hostOscillator p h)
+      = hostPairClockRate dep p h := by
+  unfold pairRateEnvelope
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num,
+    maxClockLogRateK_eq]
+  rfl
 
 /-- Both endpoints use a fresh estimate when remote. The selected
 callback can depend on the entire past, including device errors. -/
