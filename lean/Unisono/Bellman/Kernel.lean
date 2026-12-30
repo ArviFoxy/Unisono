@@ -1530,11 +1530,30 @@ def means (pi b : K) (pairs : Nat) : Means K :=
 def Means.total (m : Means K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd m.nic m.beacon) m.route) m.host) m.link) m.retry
 
-/-- Conditional on a directional innovation for which the forward
-share is at most s, an RTT below b leaves τ-sb for the other delays.
-The full RTT still sets the gate for their unnormalized means. -/
-def leg (pi τ s b : K) (pairs : Nat) : K :=
+/-- Charge every route below b as if propagation used the whole
+forward allowance s b. This is the initial bound for the scan. -/
+def singleLeg (pi τ s b : K) (pairs : Nat) : K :=
   sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b pairs).total (sSub τ (sMul s b)))
+
+/-- Lower the reference RTT from b to a. The time budget grows by
+s times the step. Only routes above a can need that extra allowance.
+Keep the best bound, including the original one at zero steps. -/
+def layerLeg (pi τ s step : K) (pairs : Nat) : Nat → K → K → K
+  | 0, _, price => price
+  | n+1, b, price =>
+    let a := sSub b step
+    if AlgScalar.lt s0 a then
+      let paid := sMul (sSub τ (sMul s b)) price
+      let extra := sMul (sMul s step) (forcedMuteProbUpper pi a pairs)
+      let next := sDiv (sAdd paid extra) (sSub τ (sMul s a))
+      sMin price (layerLeg pi τ s step pairs n a next)
+    else price
+
+/-- The extra delays keep the same RTT gate throughout. The CDF
+resolution also sets the number of interior propagation thresholds. -/
+def leg (pi τ s b : K) (pairs : Nat) : K :=
+  let step := sDiv b (AlgScalar.ofNat (pairs+1))
+  sMin s1 (layerLeg pi τ s step pairs pairs b (singleLeg pi τ s b pairs))
 
 /-- A fallback for all directions. Requires 0 < b < τ. -/
 def late (pi τ b : K) (pairs : Nat) : K := leg pi τ s1 b pairs

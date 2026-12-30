@@ -5605,8 +5605,19 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry)
     "the odds bound discounts each retry increment at its own depth"
   let b := population.rtt.median
+  let tail := forcedMuteProbUpper pi (b/2) 6
+  let scan := Transit.layerLeg pi (2*b) 1 (b/2) 6
+  let price := tail + 1
+  check (scan 0 b price == price && close (scan 1 b price) ((2*price+tail)/3) &&
+      scan 1 b (tail/2) == tail/2 && scan 1 (b/2) price == price &&
+      !close (scan 1 b price) ((price+tail)/2))
+    "only paths above the lower RTT threshold spend the added time, with the old price retained"
   let full := Transit.late pi (2*b) b 6
-  let half := forcedMuteProbUpper pi b 6 + (Transit.means pi b 6).total / (1.5*b)
+  let half := Transit.leg pi (2*b) 0.5 b 6
+  let raw := forcedMuteProbUpper pi b 6 + (Transit.means pi b 6).total / (1.5*b)
+  check (close (Transit.singleLeg pi (2*b) 0.5 b 6) raw && half ≤ min 1 raw &&
+      Transit.leg pi (2*b) 0.5 b 0 == min 1 (Transit.singleLeg pi (2*b) 0.5 b 0))
+    "the unnormalized delay moment keeps its original RTT gate at every resolution"
   let split := Transit.directedLate pi (2*b) ⟨b,[(0,b)]⟩ 6
   check (Transit.forwardShare (0 : Float) == 0.5 && Transit.forwardShare (-1 : Float) == 0.5 &&
       0.5 < Transit.forwardShare (1 : Float) && close (Transit.directedLate pi (2*b) ⟨b,[]⟩ 6) full &&
@@ -10369,8 +10380,12 @@ private def transitGates (pi τ : Float) (pairs : Nat) : Transit.Gates Float :=
   let best (s : Float) := Id.run do
     let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat / s
     let mut b := cut 0
+    let mut best := Transit.leg pi τ s b pairs
     for k in [1:pairs+1] do
-      if Transit.leg pi τ s (cut k) pairs < Transit.leg pi τ s b pairs then b := cut k
+      let price := Transit.leg pi τ s (cut k) pairs
+      if price < best then
+        b := cut k
+        best := price
     return b
   let n := (pairs+1).toFloat
   let steps := (List.range (pairs+1)).map fun k =>
@@ -10423,7 +10438,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         throw (IO.userError "Invalid retry bound at the transmission cutoff")
       IO.println (s!"{label} retry r{j.val} mean bounds µs worst {fmtF (1e6*worst) 4} " ++
         s!"with failure odds {fmtF (1e6*adjusted) 4} used {fmtF (1e6*v.retry) 4} " ++
-        s!"reduction at same RTT gate frames/s {fmtF (slow*(worst-v.retry)/(τ-b)) 6}")
+        s!"reduction before propagation layers frames/s {fmtF (slow*(worst-v.retry)/(τ-b)) 6}")
       let tail := forcedMuteProbUpper pi b pairs
       let marginal := endpointRttTail pi b pairs
       let previous := if population.rtt.slope ≤ 0 then marginal else marginal * (2-marginal)
@@ -10434,7 +10449,9 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"tail before {fmtF previous 12} after {fmtF tail 12} " ++
         s!"frame reduction/s at fixed gate {fmtF (slow*(previous-tail)) 6}")
       let q := Transit.late pi τ b pairs
-      unless 0 < b && b < τ && q.isFinite && 0 ≤ tail && tail ≤ q do
+      let initial := Transit.singleLeg pi τ 1 b pairs
+      unless 0 < b && b < τ && q.isFinite && initial.isFinite && 0 ≤ tail &&
+          0 ≤ q && q ≤ min 1 initial do
         throw (IO.userError "Invalid transit estimate")
       let directed := Transit.directedLate pi τ gates pairs
       let central := Transit.directedLate pi τ ⟨b,gates.steps.take 1⟩ pairs
@@ -10446,7 +10463,10 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"remaining ms {fmtF (1000*(τ-b)) 6} mean caps µs NIC {fmtF (1e6*v.nic) 4} " ++
         s!"beacon {fmtF (1e6*v.beacon) 4} route {fmtF (1e6*v.route) 4} host {fmtF (1e6*v.host) 4} " ++
         s!"link {fmtF (1e6*v.link) 4} retry {fmtF (1e6*v.retry) 4} total {fmtF (1e6*v.total) 4} " ++
-        s!"RTT tail frames/s {fmtF (slow*tail) 6} delay frames/s {fmtF (slow*(q-tail)) 6}")
+        s!"initial RTT tail frames/s {fmtF (slow*tail) 6} delay frames/s {fmtF (slow*(initial-tail)) 6}")
+      IO.println (s!"{label} propagation layers r{j.val} steps {pairs} frames/s " ++
+        s!"initial {fmtF (slow*initial) 6} capped {fmtF (slow*min 1 initial) 6} " ++
+        s!"layered {fmtF (slow*q) 6} reduction {fmtF (slow*(min 1 initial-q)) 6}")
       IO.println (s!"{label} directional r{j.val} frames/s full RTT {fmtF (slow*q) 6} " ++
         s!"central {fmtF (slow*central) 6} gates {gates.steps.length} directed {fmtF (slow*directed) 6} " ++
         s!"reduction {fmtF (slow*(q-directed)) 6}")

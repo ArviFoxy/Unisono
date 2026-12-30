@@ -520,6 +520,17 @@ that propagation, jitter and other wire delays exhaust the budget.
 With only one capture block the
 [separate bound](docs/theorems.md#delivery-by-a-finite-deadline) still applies.
 
+The `propagation layers` line shows how much time shorter routes leave
+for jitter and retries. The initial calculation reserves the whole
+round-trip cutoff for every route below it. Lowering that reference
+by one millisecond gives an extra millisecond to every shorter route.
+Only routes above the new reference can use up that extra time in
+propagation. The proof charges them using the round-trip tail probability.
+The evaluator tries `--cdf-pairs` interior thresholds, keeps the lowest
+bound and caps the probability at one. The line reports frames per
+second at the fallback cutoff. Its reduction is measured from the
+capped initial calculation at that same cutoff.
+
 The `directional` line shows how much the bound improves when a slow
 return path accounts for part of the round trip. `full RTT` reserves
 the entire trip for forward propagation. `central` uses the fact that

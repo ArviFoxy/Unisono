@@ -196,7 +196,8 @@ private theorem atSplit_le {τ s B : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * 
     (pairs : ℕ) (x : ℝ) (hle : ∀ p : U,
       let q := redrawCoordinate v p (orient dep hj x)
       baseSplit (Θ q) (Ω q) i j ≤ s) :
-    atSplit dep hj b τ x ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) := by
+    atSplit dep hj b τ x ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
+    leg Real.pi τ s B pairs ∈ Set.Icc (0 : ℝ) (min 1 (singleLeg Real.pi τ s B pairs)) := by
   let g (ω : DynSpace H R) := Function.update ω v (orient dep hj x)
   have hg : Measurable g := (update_meas v).comp (measurable_id.prodMk measurable_const)
   have hm := extraAt_mean dep hj b B pairs g hg (by
@@ -243,28 +244,26 @@ private theorem integral_atSplit (τ : ℝ) (pairs : ℕ) :
   rw [gaussianReal_map_neg, neg_zero] at he
   exact he
 
-private theorem leg_nonneg {τ s B : ℝ} (ht : s * B < τ) (pairs : ℕ) :
-    0 ≤ leg Real.pi τ s B pairs := by
-  have hm := (extra_mean dep hj 0 B pairs).pos
-  exact add_nonneg (rttTail_nonneg B pairs) (div_nonneg hm (sub_nonneg.mpr ht.le))
-
 /-- A full-prior bound for each ordinal on a remote path. The same
-result also bounds the refined charge by the original RTT charge,
+result compares it with both the layered and original RTT charges,
 for any list of valid cutoffs, even with repeated thresholds. -/
 theorem overrun_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) :
     (∫⁻ p, overrun dep b j τ p ∂law) ≤ ENNReal.ofReal (directedLate Real.pi τ g pairs) ∧
-      directedLate Real.pi τ g pairs ≤ late Real.pi τ g.fallback pairs := by
+      directedLate Real.pi τ g pairs ≤ late Real.pi τ g.fallback pairs ∧
+      late Real.pi τ g.fallback pairs ≤ min 1 (singleLeg Real.pi τ 1 g.fallback pairs) := by
   rw [integral_atSplit dep hj b τ pairs]
   have ht : 1 * g.fallback < τ := by rw [one_mul]; exact hg.1.2
-  refine directed_bound (leg_nonneg dep hj ht pairs) (fun x => ?_) ?_
-  · exact atSplit_le dep hj b hg.1.1 zero_le_one ht pairs x
-      fun _ => (baseSplit_lt_one ..).le
+  have full (x : ℝ) := atSplit_le dep hj b hg.1.1 zero_le_one ht pairs x
+    (fun _ => (baseSplit_lt_one ..).le)
+  rw [← and_assoc]
+  refine ⟨directed_bound (full 0).2.1 (fun x => (full x).1) ?_,(full 0).2.2⟩
   intro e he
   obtain ⟨hb,hs⟩ := hg.2 e he
-  refine ⟨leg_nonneg dep hj hs pairs, fun x hx => ?_⟩
   have hp : 0 ≤ forwardShare e.1 := by
     change (0:ℝ) ≤ 1 / (1 + Real.exp (-(pop.splitCap * max 0 e.1)))
     exact div_nonneg zero_le_one (add_nonneg zero_le_one (Real.exp_pos _).le)
-  exact atSplit_le dep hj b hb hp hs pairs x (fun p => split_le dep hj p hx)
+  have cut (x : ℝ) (hx : x ≤ e.1) := atSplit_le dep hj b hb hp hs pairs x
+    (fun p => split_le dep hj p hx)
+  exact ⟨(cut e.1 le_rfl).2.1, fun x hx => (cut x hx).1⟩
 
 end Unisono.Solutions.Tight.Bellman.Transit

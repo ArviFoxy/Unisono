@@ -629,45 +629,154 @@ theorem extra_mean (pairs : ℕ) :
     Bound S (extra dep b j) (means Real.pi B pairs).total :=
   extraAt_mean dep hj b B pairs id measurable_id fun _ _ _ h => h
 
-/-- Charge a late event on a leg with forward share at most `s`. On the
-RTT gate the other delays must exceed the remaining budget. Their first
-moment already includes the gate, even for correlated delays. -/
+section Propagation
+
+/-- Keep the original gate B for every other delay. With a reference a
+inside the gate, only the part of the propagation above a needs a bill.
+Outside the gate pay for the entire remaining budget. -/
+private def legCost (τ s a : ℝ) (Y : U → ℝ) (p : U) : ℝ≥0∞ :=
+  if p ∈ S then ENNReal.ofReal (Y p + s * max 0 (baseRtt (Θ p) i j - a))
+  else ENNReal.ofReal (τ - s*a)
+
+local notation "law" => (unifiedMeasure : Measure U)
+local notation "cost" => legCost dep (j := j) B
+local notation "tail" => forcedMuteProbUpper Real.pi
+
+private theorem initial_mean {τ s : ℝ} (hb : 0 < B) (ht : s*B < τ) (pairs : ℕ)
+    {Y : U → ℝ} (hy : Bound S Y (means Real.pi B pairs).total) :
+    (∫⁻ p, cost τ s B Y p ∂law) ≤
+      ENNReal.ofReal ((τ-s*B) * singleLeg Real.pi τ s B pairs) := by
+  have hd := sub_pos.mpr ht
+  have he : (τ-s*B) * singleLeg Real.pi τ s B pairs =
+      (τ-s*B) * tail B pairs + (means Real.pi B pairs).total := by
+    change (τ-s*B) * (tail B pairs + (means Real.pi B pairs).total / (τ-s*B)) = _
+    rw [mul_add,mul_div_cancel₀ _ hd.ne']
+  rw [he, ENNReal.ofReal_add (mul_nonneg hd.le (rttTail_nonneg B pairs)) hy.pos]
+  have h (p : U) : cost τ s B Y p =
+      rttLayer dep j B (τ-s*B) p.1 + (S).indicator (fun q => ENNReal.ofReal (Y q)) p := by
+    unfold legCost rttLayer
+    by_cases hp : p ∈ S
+    · have hr : baseRtt (Θ p) i j ≤ B := hp
+      rw [ite_eq_left hp, ite_eq_right (not_lt.mpr hr), Set.indicator_of_mem hp,
+        max_eq_left (sub_nonpos.mpr hr), mul_zero, add_zero, zero_add]
+    have hr : B < baseRtt (Θ p) i j := lt_of_not_ge hp
+    rw [ite_eq_right hp, ite_eq_left hr, Set.indicator_of_notMem hp,add_zero]
+  simp_rw [h]
+  have hm : Measurable fun p : U => rttLayer dep j B (τ-s*B) p.1 :=
+    (measurable_rttLayer dep j B (τ-s*B)).comp measurable_fst
+  rw [lintegral_add_left hm,
+    lintegral_unified_fst (measurable_rttLayer dep j B (τ-s*B))]
+  exact add_le_add (rttLayer_mass dep hj hb hd.le pairs) hy.avg
+
+omit hj support in
+private theorem legCost_step {τ s a b : ℝ} (hs : 0 ≤ s) (hab : a ≤ b) (ha : a ≤ B)
+    (Y : U → ℝ) (p : U) :
+    cost τ s a Y p ≤ rttLayer dep j a (s*(b-a)) p.1 + cost τ s b Y p := by
+  unfold legCost rttLayer
+  by_cases hx : a < baseRtt (Θ p) i j
+  · rw [ite_eq_left hx]
+    split
+    · refine le_trans (ENNReal.ofReal_le_ofReal ?_) ENNReal.ofReal_add_le
+      rw [max_eq_right (sub_nonneg.mpr hx.le)]
+      have hl := mul_le_mul_of_nonneg_left (le_max_right 0 (baseRtt (Θ p) i j - b)) hs
+      linarith only [hl]
+    refine le_trans (ENNReal.ofReal_le_ofReal ?_) ENNReal.ofReal_add_le
+    exact le_of_eq (by ring)
+  have hl := le_of_not_gt hx
+  have hp : p ∈ S := hl.trans ha
+  rw [ite_eq_left hp,ite_eq_left hp,ite_eq_right hx,zero_add,
+    max_eq_left (sub_nonpos.mpr hl),max_eq_left (sub_nonpos.mpr (hl.trans hab))]
+
+omit hj support in
+private theorem cost_covers {τ s a : ℝ} (hs : 0 ≤ s) (ht : s*a < τ)
+    {Y : U → ℝ} {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
+    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p)
+    {q : ℝ} (hx : (∫⁻ p, cost τ s a Y p ∂law) ≤ ENNReal.ofReal ((τ-s*a)*q)) :
+    (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal q := by
+  have hd := sub_pos.mpr ht
+  apply (ENNReal.mul_le_mul_iff_right (ENNReal.ofReal_pos.mpr hd).ne' ENNReal.ofReal_ne_top).mp
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← ENNReal.ofReal_mul hd.le]
+  refine le_trans (lintegral_mono fun p => ?_) hx
+  by_cases hp : F p = 0
+  · rw [hp,mul_zero]
+    exact zero_le
+  refine (mul_le_of_le_one_right zero_le (h p)).trans ?_
+  unfold legCost
+  split
+  · refine ENNReal.ofReal_le_ofReal ?_
+    have hh := mul_le_mul_of_nonneg_left (le_max_right 0 (baseRtt (Θ p) i j - a)) hs
+    linarith only [hl p hp, hh]
+  exact le_rfl
+
+/-- The charge at a shorter reference needs one more RTT tail but
+the same unnormalized moment for Y. -/
+private theorem lower_reference {τ s a δ q : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ)
+    (ht : s*a < τ) (ha : a ≤ B) (hd : 0 < a-δ) (hq : 0 ≤ q) (pairs : ℕ)
+    {Y : U → ℝ} (hx : (∫⁻ p, cost τ s a Y p ∂law) ≤ ENNReal.ofReal ((τ-s*a)*q)) :
+    (∫⁻ p, cost τ s (a-δ) Y p ∂law) ≤
+      ENNReal.ofReal ((τ-s*a)*q + s*δ*tail (a-δ) pairs) := by
+  have hu := mul_nonneg hs hδ
+  have he (p : U) := legCost_step dep (j := j) B (τ := τ) hs (sub_le_self a hδ)
+    ((sub_le_self a hδ).trans ha) Y p
+  simp only [sub_sub_cancel] at he
+  have hm : Measurable fun p : U => rttLayer dep j (a-δ) (s*δ) p.1 :=
+    (measurable_rttLayer dep j (a-δ) (s*δ)).comp measurable_fst
+  refine le_trans (lintegral_mono he) ?_
+  rw [lintegral_add_left hm, lintegral_unified_fst (measurable_rttLayer dep j (a-δ) (s*δ)),
+    add_comm, ENNReal.ofReal_add (mul_nonneg (sub_nonneg.mpr ht.le) hq)
+      (mul_nonneg hu (rttTail_nonneg _ _))]
+  exact add_le_add hx (rttLayer_mass dep hj hd hu pairs)
+
+private theorem layer_mean {τ s δ : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ) (pairs : ℕ)
+    {Y : U → ℝ} {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
+    (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p)
+    (n : ℕ) {a q : ℝ} (ha : a ≤ B) (ht : s*a < τ) (hq : 0 ≤ q)
+    (hx : (∫⁻ p, cost τ s a Y p ∂law) ≤ ENNReal.ofReal ((τ-s*a)*q)) :
+    let v := layerLeg Real.pi τ s δ pairs n a q
+    v ∈ Set.Icc (0 : ℝ) q ∧ (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal v := by
+  induction n generalizing a q with
+  | zero => exact ⟨⟨hq,le_rfl⟩, cost_covers dep B hs ht h hl hx⟩
+  | succ n ih =>
+    rw [layerLeg]
+    dsimp only
+    split
+    · next hd =>
+      have he : 0 < a-δ := of_decide_eq_true hd
+      have ha' := sub_le_self a hδ
+      have hp := sub_pos.mpr ((mul_le_mul_of_nonneg_left ha' hs).trans_lt ht)
+      let t := (τ - s*a)*q + s*δ*tail (a-δ) pairs
+      have hn : 0 ≤ t := add_nonneg (mul_nonneg (sub_nonneg.mpr ht.le) hq)
+        (mul_nonneg (mul_nonneg hs hδ) (rttTail_nonneg _ _))
+      have hq' := lower_reference dep hj B hs hδ ht ha he hq pairs hx
+      obtain ⟨hv,hv'⟩ := ih (ha'.trans ha) (sub_pos.mp hp) (div_nonneg hn hp.le)
+        (by rw [mul_div_cancel₀ _ hp.ne']; exact hq')
+      refine ⟨⟨le_min hq hv.1,min_le_left ..⟩,?_⟩
+      change _ ≤ ENNReal.ofReal (min q (layerLeg Real.pi τ s δ pairs n (a-δ) (t / (τ-s*(a-δ)))))
+      rw [ENNReal.ofReal_min]
+      exact le_min (cost_covers dep B hs ht h hl hx) hv'
+    · exact ⟨⟨hq,le_rfl⟩, cost_covers dep B hs ht h hl hx⟩
+
+/-- Bound one forward direction for an arbitrary nonnegative delay
+allowance at the original RTT cutoff. All propagation layers use the
+same packet and the same joint law. -/
 theorem leg_mean {τ s : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ) (pairs : ℕ)
     {Y : U → ℝ} (hy : Bound S Y (means Real.pi B pairs).total)
     {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
     (hl : ∀ p, F p ≠ 0 → τ < s * baseRtt (Θ p) i j + Y p) :
-    (∫⁻ p, F p ∂unifiedMeasure) ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) := by
-  have ha := hy.scale (inv_nonneg.mpr (sub_nonneg.mpr ht.le))
-  have he : leg Real.pi τ s B pairs =
-      forcedMuteProbUpper Real.pi B pairs + (τ - s * B)⁻¹ * (means Real.pi B pairs).total := by
-    rw [mul_comm, ← div_eq_mul_inv]
-    rfl
-  rw [he, ENNReal.ofReal_add (rttTail_nonneg B pairs) ha.pos]
-  have hF : (∫⁻ p, F p ∂unifiedMeasure) ≤
-      (∫⁻ p, Sᶜ.indicator (fun _ => (1:ℝ≥0∞)) p ∂unifiedMeasure) +
-      ∫⁻ p, (S).indicator (fun q => ENNReal.ofReal ((τ - s * B)⁻¹ * Y q)) p ∂unifiedMeasure := by
-    rw [← lintegral_add_left (measurable_const.indicator hy.ms.compl)]
-    refine lintegral_mono fun p => ?_
-    by_cases h0 : F p = 0
-    · exact h0.le.trans bot_le
-    by_cases hx : p ∈ S
-    · rw [Set.indicator_of_mem hx]
-      refine (h p).trans (le_add_left (ENNReal.one_le_ofReal.mpr ?_))
-      rw [inv_mul_eq_div, le_div_iff₀ (sub_pos.mpr ht), one_mul]
-      have hp := mul_le_mul_of_nonneg_left (show baseRtt (Θ p) i j ≤ B from hx) hs
-      exact sub_le_iff_le_add'.mpr ((hl p h0).le.trans (add_le_add hp le_rfl))
-    rw [Set.indicator_of_mem (Set.mem_compl hx)]
-    exact le_add_right (h p)
-  refine hF.trans (add_le_add ?_ ha.avg)
-  let A := {θ : HyperSpace H R | B < baseRtt (extractHyper θ) i j}
-  have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper _ _)
-  have hA : Sᶜ = Prod.fst ⁻¹' A := by
-    ext p
-    simp only [gate, Set.mem_compl_iff, Set.mem_ofPred_eq, Set.mem_preimage, A, not_le]
-  rw [hA]
-  refine le_trans (le_of_eq (lintegral_unified_fst
-    ((measurable_const (a := (1:ℝ≥0∞))).indicator hm))) ?_
-  rw [lintegral_indicator hm, setLIntegral_const, one_mul]
-  exact baseRtt_gt_prob_le hj hb pairs
+    (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
+    leg Real.pi τ s B pairs ∈ Set.Icc (0 : ℝ) (min 1 (singleLeg Real.pi τ s B pairs)) := by
+  have hq : 0 ≤ singleLeg Real.pi τ s B pairs :=
+    add_nonneg (rttTail_nonneg B pairs) (div_nonneg hy.pos (sub_nonneg.mpr ht.le))
+  have hδ := div_nonneg hb.le (Nat.cast_nonneg (α := ℝ) (pairs+1))
+  obtain ⟨hv,hw⟩ := layer_mean dep hj B hs hδ pairs h hl pairs le_rfl ht hq
+    (initial_mean dep hj B hb ht pairs hy)
+  refine ⟨?_,le_min zero_le_one hv.1,min_le_min le_rfl hv.2⟩
+  change _ ≤ ENNReal.ofReal (min 1 (layerLeg Real.pi τ s (B / ↑(pairs+1)) pairs pairs B
+    (singleLeg Real.pi τ s B pairs)))
+  rw [ENNReal.ofReal_min, ENNReal.ofReal_one]
+  refine le_min ?_ hw
+  exact (lintegral_mono h).trans (by rw [lintegral_const,measure_univ,mul_one])
+
+end Propagation
 
 end Unisono.Solutions.Tight.Bellman.Transit

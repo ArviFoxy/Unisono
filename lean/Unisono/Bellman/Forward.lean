@@ -630,15 +630,15 @@ private theorem forward_cut {i : H} (hi : dep.sender ≠ i) {τ z : ℝ} (hz : 0
   rw [sigmoid, inv_mul_le_iff₀' (by positivity)]
   exact hb
 
-private def rttLayer (i : H) (d a : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
+def rttLayer (i : H) (d a : ℝ) (θ : HyperSpace H R) : ℝ≥0∞ :=
   if d < PathSample.baseRtt (extractHyper θ) dep.sender i then ENNReal.ofReal a else 0
 
 omit support in
-private theorem measurable_layer (i : H) (d a : ℝ) : Measurable (rttLayer dep i d a) :=
+theorem measurable_rttLayer (i : H) (d a : ℝ) : Measurable (rttLayer dep i d a) :=
   Measurable.ite (measurableSet_lt measurable_const (measurable_baseRtt_hyper dep.sender i))
     measurable_const measurable_const
 
-private theorem layer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
+theorem rttLayer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
     (hd : 0 < d) (ha : 0 ≤ a) (pairs : ℕ) :
     (∫⁻ θ, rttLayer dep i d a θ ∂hyperMeasure) ≤
       ENNReal.ofReal (a * forcedMuteProbUpper Real.pi d pairs) := by
@@ -730,12 +730,12 @@ theorem forward_gt_prob_le {i : H} (hi : dep.sender ≠ i) {τ z : ℝ} (hτ : 0
   have hc := mul_nonneg hr (rttTail_nonneg b pairs)
   have hd := mul_nonneg hh (rttTail_nonneg (τ+τ) pairs)
   have hm : Measurable (fun θ => rttLayer dep i τ q θ + rttLayer dep i b (1/2-q) θ) :=
-    (measurable_layer dep i τ q).add (measurable_layer dep i b (1/2-q))
-  rw [lintegral_add_left hm, lintegral_add_left (measurable_layer dep i τ q), ht,
+    (measurable_rttLayer dep i τ q).add (measurable_rttLayer dep i b (1/2-q))
+  rw [lintegral_add_left hm, lintegral_add_left (measurable_rttLayer dep i τ q), ht,
     ENNReal.ofReal_add (add_nonneg ha hc) hd,
     ENNReal.ofReal_add ha hc]
-  exact add_le_add (add_le_add (layer_mass dep hi hτ hq pairs) (layer_mass dep hi hb hr pairs))
-    (layer_mass dep hi (add_pos hτ hτ) hh pairs)
+  exact add_le_add (add_le_add (rttLayer_mass dep hi hτ hq pairs) (rttLayer_mass dep hi hb hr pairs))
+    (rttLayer_mass dep hi (add_pos hτ hτ) hh pairs)
 
 end ForwardTail
 

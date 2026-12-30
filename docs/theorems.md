@@ -3556,12 +3556,35 @@ checks.
 
 Let Tⱼ(b) be the [propagation gate bound](#misses-from-the-propagation-gate)
 on the probability of Rⱼ > b, including the shared route correction at
-each b. Let Mⱼ(b) bound the mean of
-the remaining delays multiplied by the indicator of Rⱼ ≤ b. For any
-positive b with s b < τⱼ, [`Transit.leg_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
-gives the following bound at each fixed direction draw with share at most s.
+each b. Let Mⱼ(b) bound the mean of the remaining delays Y multiplied
+by the indicator of Rⱼ ≤ b. Fix a direction draw with forward share
+at most s and a positive cutoff b with s b < τⱼ. The initial bound
+on the probability of exceeding the deadline is
 
-    Lⱼ(s,b) = Tⱼ(b) + Mⱼ(b) / (τⱼ − s b)
+    p₀ = Tⱼ(b) + Mⱼ(b) / (τⱼ − s b).
+
+This reserves s b for propagation on *every* route below b.
+[`Transit.leg_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
+recovers the extra time on shorter routes. For a reference a ≤ b,
+the following charge covers τⱼ − s a whenever the packet is late.
+
+    Rⱼ ≤ b      Y + s max(0, Rⱼ − a)
+    Rⱼ > b      τⱼ − s a
+
+Start at a₀ = b. Lowering a by Δ raises the charge by at most s Δ,
+and only on routes with Rⱼ above the new reference. For N interior
+thresholds, [`Transit.layerLeg`](../lean/Unisono/Bellman/Kernel.lean)
+uses Δ = b / (N + 1) and the recurrence
+
+    aᵢ₊₁ = aᵢ − Δ
+    pᵢ₊₁ = ((τⱼ − s aᵢ) pᵢ + s Δ Tⱼ(aᵢ₊₁)) / (τⱼ − s aᵢ₊₁)
+    Lⱼ(s,b) = min(1, p₀, …, pₙ).
+
+The delay moment Mⱼ(b) enters once and always uses the original
+cutoff b. This keeps correlations between route length, jitter and
+retries. Each step bounds the same event, so taking the least price
+is valid. At N = 0 only the initial bound and the probability cap
+remain. The evaluator uses `--cdf-pairs` for N.
 
 Orient the pair's standard normal draw X toward the receiver. If X ≤ z,
 the forward share is at most s(z) = sigmoid(splitCap × max(0,z)).
