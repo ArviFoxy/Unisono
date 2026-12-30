@@ -226,8 +226,8 @@ private def bandAmplitude (seed : Rng) : Float := wanderAmpK (seed.g 0)
 
 /-- The same marks as the full oscillator. No path discretization is
 needed for an envelope that bounds all times in both bands. -/
-private def oscillatorEnvelope (seed : Rng) : Float :=
-  (oscillatorSkew seed).abs + bandAmplitude (seed.split 2) + bandAmplitude (seed.split 3)
+private def oscillatorEnvelope (seed : Rng) : Float × Float :=
+  (oscillatorSkew seed, bandAmplitude (seed.split 2) + bandAmplitude (seed.split 3))
 
 /-- Moving integral of tanh(OU) on the band's own timescale. The prehistory
 has one full window. Linear interpolation of the running trapezoid sum. -/
@@ -11979,8 +11979,15 @@ private def testSignedPropagation (base : WorldPrior Float) : IO Unit := do
   let expected := 2 * b * centralCdfUpper pi (1 / Float.sqrt 2) pairs
   unless (inv - expected).abs < 1e-10 && sel < inv &&
       driftRttRisk pi 0 1 pairs == 0 && driftRttRisk pi 1 1 pairs == 1 &&
-      pairRateEnvelope (0 : Float) 0 == 0 do
+      pairRateEnvelope ((0,0) : Float × Float) (0,0) == 0 do
     throw (IO.userError "Inverse propagation or clock-drift risk used an incorrect tilt")
+  let ppm := 1e-6
+  let stretch := Float.exp (2 * maxClockLogRateK)
+  let pair (x y a b : Float) := pairRateEnvelope (x * ppm,a * ppm) (y * ppm,b * ppm)
+  unless pair 7 7 0 0 == 0 && (pair 7 (-7) 0 0 - 14 * ppm * stretch).abs < 1e-16 &&
+      (pair 7 7 2 3 - 5 * ppm * stretch).abs < 1e-16 &&
+      pair 0 1e6 0 0 == stretch - 1 do
+    throw (IO.userError "Relative drift must cancel common skew and retain both wander bands")
   let _link : WorldPrior Float := {_p with
     beaconLoad := ⟨-3,0,1⟩,
     beaconCap := 0.5, beaconPeriod := ⟨0.2,0.1⟩, linkSwitchRate := ⟨0.01,0.1⟩}

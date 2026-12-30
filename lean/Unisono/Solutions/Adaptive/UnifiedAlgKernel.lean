@@ -868,12 +868,19 @@ def clockTerms [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r 
     let arm := sAdd (sMul (sQ 3 2) p.knobs.syncWin) (outputSyncAge cfg p r)
     ⟨sDiv radius den, sDiv (sMul s arm) den, sDiv (sAdd arm p.fenceAge) den, sDiv s den⟩
 
-/-- Use the tighter of the physical relative rate and the population
-second-moment estimate, including both oscillators. -/
+/-- Independent centered persistent skews add in variance. Each host
+also has two wander bands whose envelopes apply at all times, including
+probe times selected by the controller. -/
+def pairLogRateRms : K :=
+  let skew := skewScaleK prior.skew.logSd
+  let wander := wanderAmpK prior.wander.logSd
+  let host := sAdd wander wander
+  sAdd (sMul (AlgScalar.sqrt (sQ 2 1)) skew) (sAdd host host)
+
+/-- The physical oscillator bound also applies to the relative rate. -/
 def pairRateRms : K :=
-  sMin (sSub (sExp (sMul (sQ 2 1) maxClockLogRateK)) s1)
-    (AlgScalar.sqrt (sMul (sMul (sQ 4 1) (sExp (sMul (sQ 4 1) maxClockLogRateK)))
-      oscillatorEnvelopeSq))
+  let factor := sExp (sMul (sQ 2 1) maxClockLogRateK)
+  sMin (sSub factor s1) (sMul factor pairLogRateRms)
 
 /-- Add drift and both timestamp errors to the RMS allowance for the
 fixed part of the clock correction. -/

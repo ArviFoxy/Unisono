@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 import Mathlib.Analysis.SpecialFunctions.Gamma.BohrMollerup
+import Unisono.Solutions.Adaptive.UnifiedClockBounds
 public import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 public import Unisono.Solutions.Adaptive.UnifiedRenewalCox
 public import Unisono.Solutions.Adaptive.UnifiedTightCausal
@@ -1191,57 +1192,8 @@ theorem clampSkewK_eq_self_of_abs_le {s : ℝ} (hs : |s| ≤ 1 / 1000) : clampSk
   obtain ⟨hlo, hhi⟩ := abs_le.mp hs
   rw [min_eq_right hhi, max_eq_right hlo]
 
-/-- Helper: `|clampLogRate x| ≤ |x|` for every `x : ℝ`. -/
 theorem abs_clampLogRate_le_abs (x : ℝ) : |clampLogRate x| ≤ |x| := by
-  unfold clampLogRate
-  have hpos : 0 < maxClockLogRate := by unfold maxClockLogRate; norm_num
-  have htanh_nonneg : ∀ y : ℝ, 0 ≤ y → Real.tanh y ≤ y := fun y hy => by
-    rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq, Real.cosh_eq]
-    have hden : 0 < (Real.exp y + Real.exp (-y)) / 2 := by positivity
-    rw [div_le_iff₀ hden]
-    let f : ℝ → ℝ := fun z => z * (Real.exp z + Real.exp (-z)) - (Real.exp z - Real.exp (-z))
-    have hderiv : ∀ z : ℝ, HasDerivAt f (z * (Real.exp z - Real.exp (-z))) z := fun z => by
-      have he1 := Real.hasDerivAt_exp z
-      have he2 : HasDerivAt (fun u => Real.exp (-u)) (-Real.exp (-z)) z := by
-        have hcomp := (Real.hasDerivAt_exp (-z)).comp z (hasDerivAt_neg z)
-        simpa [Function.comp_def] using hcomp
-      have h1 := (hasDerivAt_id z).mul (he1.add he2)
-      have h2 := he1.sub he2
-      refine (h1.sub h2).congr_deriv ?_
-      dsimp only [Pi.add_apply, Pi.sub_apply, id_eq]; ring
-    have hmono : MonotoneOn f (Set.Ici 0) :=
-      monotoneOn_of_deriv_nonneg (convex_Ici 0)
-        (fun z _ => (hderiv z).continuousAt.continuousWithinAt)
-        (fun z _ => (hderiv z).differentiableAt.differentiableWithinAt)
-        (fun z hz => by
-          rw [interior_Ici] at hz
-          rw [(hderiv z).deriv]
-          have hge : Real.exp (-z) ≤ Real.exp z :=
-            Real.exp_le_exp.mpr (by linarith [Set.mem_Ioi.mp hz])
-          exact mul_nonneg (Set.mem_Ioi.mp hz).le (sub_nonneg.mpr hge))
-    have hf0 : f 0 = 0 := by simp [f]
-    have hfy : 0 ≤ f y := by
-      rw [← hf0]; exact hmono (Set.mem_Ici.mpr le_rfl) (Set.mem_Ici.mpr hy) hy
-    dsimp only [f] at hfy; linarith
-  have htanh : ∀ y : ℝ, |Real.tanh y| ≤ |y| := fun y => by
-    rcases le_total 0 y with hy | hy
-    · have h0 : 0 ≤ Real.tanh y := by
-        rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq, Real.cosh_eq]
-        exact div_nonneg (div_nonneg (sub_nonneg.mpr (Real.exp_le_exp.mpr (by linarith)))
-          (by norm_num)) (by positivity)
-      rw [abs_of_nonneg h0, abs_of_nonneg hy]
-      exact htanh_nonneg y hy
-    · have h0 : Real.tanh y ≤ 0 := by
-        rw [Real.tanh_eq_sinh_div_cosh, Real.sinh_eq, Real.cosh_eq]
-        exact div_nonpos_of_nonpos_of_nonneg
-          (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr (Real.exp_le_exp.mpr (by linarith)))
-            (by norm_num)) (by positivity)
-      rw [abs_of_nonpos h0, abs_of_nonpos hy, ← Real.tanh_neg]
-      exact htanh_nonneg (-y) (by linarith)
-  rw [abs_mul, abs_of_pos hpos]
-  calc maxClockLogRate * |Real.tanh (x / maxClockLogRate)|
-      ≤ maxClockLogRate * |x / maxClockLogRate| := mul_le_mul_of_nonneg_left (htanh _) hpos.le
-    _ = |x| := by rw [abs_div, abs_of_pos hpos, mul_div_cancel₀ _ hpos.ne']
+  simpa [clampLogRate] using abs_clampLogRate_sub_le x 0
 
 section ClockEnvelopes
 
@@ -1260,50 +1212,79 @@ theorem hostClockRateEnv_nonneg (p : UnifiedSpace H R) (h : H) : 0 ≤ hostClock
   have h1 : 0 < PathSample.hostWanderAmp (extractHyper p.1) h 1 := PathSample.logNorm_pos _ _ _
   linarith [abs_nonneg (PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h))]
 
-/-- The physical clamp also applies when the sampled amplitudes are large. -/
-def hostPairClockRate (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) : ℝ :=
-  min tightSkewSlope
-    (Real.exp (2 * maxClockLogRate) * (hostClockRateEnv p h + hostClockRateEnv p dep.sender))
+/-- Signed persistent skew and the envelope of both time-varying bands. -/
+def hostOscillator (p : UnifiedSpace H R) (h : H) : ℝ × ℝ :=
+  (PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h),
+   PathSample.hostWanderAmp (extractHyper p.1) h 0 + PathSample.hostWanderAmp (extractHyper p.1) h 1)
+
+/-- Only the difference of the persistent skews affects relative drift.
+The wander envelope covers both clocks at every possible read time. -/
+def hostLogRateGap (p : UnifiedSpace H R) (h k : H) : ℝ :=
+  |(hostOscillator p h).1 - (hostOscillator p k).1| +
+    ((hostOscillator p h).2 + (hostOscillator p k).2)
 
 omit [DecidableEq H] in
-theorem hostPairClockRate_nonneg (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
-    0 ≤ hostPairClockRate dep p h :=
-  le_min tightSkewSlope_pos.le
-    (mul_nonneg (Real.exp_pos _).le (add_nonneg (hostClockRateEnv_nonneg p h)
-      (hostClockRateEnv_nonneg p dep.sender)))
-
-omit [DecidableEq H] in
-theorem hostPairClockRate_le_tightSkewSlope (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
-    hostPairClockRate dep p h ≤ tightSkewSlope :=
-  min_le_left _ _
+private theorem hostWander_le (p : UnifiedSpace H R) (h : H) (t : Time) :
+    |PathSample.rawHostLogRateAt (extractHyper p.1) (extractDyn p.2) h t -
+      (hostOscillator p h).1| ≤ (hostOscillator p h).2 := by
+  have band (i : Fin 2) :=
+    abs_scaledBand_le
+      (show 0 ≤ PathSample.hostWanderAmp (extractHyper p.1) h i from (PathSample.logNorm_pos _ _ _).le)
+      (show 0 < PathSample.hostWanderTime (extractHyper p.1) h i from PathSample.logNorm_pos _ _ _)
+      ((extractDyn p.2) (.hostWanderGP h i)) t
+  unfold PathSample.rawHostLogRateAt hostOscillator
+  rw [Fin.sum_univ_two]
+  dsimp only
+  rw [add_sub_cancel_left]
+  exact (abs_add_le _ _).trans (add_le_add (band 0) (band 1))
 
 omit [DecidableEq H] in
 theorem abs_hostLogRateAt_le_env (p : UnifiedSpace H R) (h : H) (t : Time) :
     |PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h t|
       ≤ min maxClockLogRate (hostClockRateEnv p h) := by
-  refine le_min (PathSample.abs_hostLogRateAt_le _ _ h t) ?_
-  unfold PathSample.hostLogRateAt
-  refine (abs_clampLogRate_le_abs _).trans ?_
-  unfold PathSample.rawHostLogRateAt hostClockRateEnv
-  rw [Fin.sum_univ_two]
-  have hamp0 : 0 < PathSample.hostWanderAmp (extractHyper p.1) h 0 := PathSample.logNorm_pos _ _ _
-  have htime0 : 0 < PathSample.hostWanderTime (extractHyper p.1) h 0 := PathSample.logNorm_pos _ _ _
-  have hamp1 : 0 < PathSample.hostWanderAmp (extractHyper p.1) h 1 := PathSample.logNorm_pos _ _ _
-  have htime1 : 0 < PathSample.hostWanderTime (extractHyper p.1) h 1 := PathSample.logNorm_pos _ _ _
-  have hb0 := abs_scaledBand_le hamp0.le htime0 ((extractDyn p.2) (.hostWanderGP h 0)) t
-  have hb1 := abs_scaledBand_le hamp1.le htime1 ((extractDyn p.2) (.hostWanderGP h 1)) t
-  have h1 := abs_add_le
-    (PathSample.hostSkewScale (extractHyper p.1) h * (extractDyn p.2) (.hostLogRateG h))
-    (scaledBand (PathSample.hostWanderAmp (extractHyper p.1) h 0)
-        (PathSample.hostWanderTime (extractHyper p.1) h 0) ((extractDyn p.2) (.hostWanderGP h 0)) t
-      + scaledBand (PathSample.hostWanderAmp (extractHyper p.1) h 1)
-        (PathSample.hostWanderTime (extractHyper p.1) h 1) ((extractDyn p.2) (.hostWanderGP h 1)) t)
-  have h2 := abs_add_le
-    (scaledBand (PathSample.hostWanderAmp (extractHyper p.1) h 0)
-        (PathSample.hostWanderTime (extractHyper p.1) h 0) ((extractDyn p.2) (.hostWanderGP h 0)) t)
-    (scaledBand (PathSample.hostWanderAmp (extractHyper p.1) h 1)
-        (PathSample.hostWanderTime (extractHyper p.1) h 1) ((extractDyn p.2) (.hostWanderGP h 1)) t)
-  linarith
+  refine le_min (PathSample.abs_hostLogRateAt_le _ _ h t) ((abs_clampLogRate_le_abs _).trans ?_)
+  unfold hostClockRateEnv
+  rw [add_assoc]
+  rw [add_comm, ← sub_le_iff_le_add]
+  exact (abs_sub_abs_le_abs_sub _ _).trans (hostWander_le p h t)
+
+omit [DecidableEq H] in
+theorem abs_hostLogRateAt_sub_le (p : UnifiedSpace H R) (h k : H) (t : Time) :
+    |PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h t -
+      PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) k t| ≤ hostLogRateGap p h k := by
+  refine (abs_clampLogRate_sub_le _ _).trans ?_
+  let x := PathSample.rawHostLogRateAt (extractHyper p.1) (extractDyn p.2)
+  let s := fun j => (hostOscillator p j).1
+  rw [show x h t - x k t = (s h - s k) + ((x h t - s h) - (x k t - s k)) by ring]
+  exact (abs_add_le _ _).trans (add_le_add le_rfl
+    ((abs_sub _ _).trans (add_le_add (hostWander_le p h t) (hostWander_le p k t))))
+
+omit [DecidableEq H] in
+theorem hostLogRateGap_nonneg (p : UnifiedSpace H R) (h k : H) : 0 ≤ hostLogRateGap p h k :=
+  (abs_nonneg _).trans (abs_hostLogRateAt_sub_le p h k 0)
+
+omit [DecidableEq H] in
+theorem hostLogRateGap_le_sum (p : UnifiedSpace H R) (h k : H) :
+    hostLogRateGap p h k ≤ hostClockRateEnv p h + hostClockRateEnv p k := by
+  unfold hostClockRateEnv hostLogRateGap
+  rw [add_assoc _ (PathSample.hostWanderAmp _ h 0), add_assoc _ (PathSample.hostWanderAmp _ k 0),
+    add_add_add_comm]
+  exact add_le_add (abs_sub _ _) le_rfl
+
+/-- The physical clamp also applies when the sampled amplitudes are large. -/
+def hostPairClockRate (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) : ℝ :=
+  min tightSkewSlope (Real.exp (2 * maxClockLogRate) * hostLogRateGap p h dep.sender)
+
+omit [DecidableEq H] in
+theorem hostPairClockRate_nonneg (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
+    0 ≤ hostPairClockRate dep p h :=
+  le_min tightSkewSlope_pos.le
+    (mul_nonneg (Real.exp_pos _).le (hostLogRateGap_nonneg p h dep.sender))
+
+omit [DecidableEq H] in
+theorem hostPairClockRate_le_tightSkewSlope (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
+    hostPairClockRate dep p h ≤ tightSkewSlope :=
+  min_le_left _ _
 
 end ClockEnvelopes
 
@@ -1395,9 +1376,20 @@ theorem unifiedWorld_clockOffset_sub_abs_le [pop : WorldPrior ℝ] [TimingSuppor
     rw [habs1, habs2]
     exact hcase t₂ t₁ h21
 
-/-- Sharp time-independent pairwise clock-offset drift bound:
-`|(rh t₂ - rs t₂) - (rh t₁ - rs t₁)| ≤ hostPairClockRate dep p h * |rs t₂ - rs t₁|`
-for EVERY `t₁, t₂ : Time` (including random algorithm-chosen times!). -/
+private theorem exp_diff_bound {x y K : ℝ} (hx : x ≤ K) (hy : y ≤ K) :
+    |Real.exp x - Real.exp y| ≤ Real.exp K * |x - y| := by
+  have side (a b : ℝ) (ha : a ≤ K) : Real.exp a - Real.exp b ≤ Real.exp K * |a - b| := by
+    calc Real.exp a - Real.exp b = Real.exp a * (1 - Real.exp (b - a)) := by
+           rw [mul_sub, mul_one, ← Real.exp_add, add_sub_cancel]
+      _ ≤ Real.exp a * |a - b| := mul_le_mul_of_nonneg_left
+        ((show 1 - Real.exp (b - a) ≤ a - b by linarith only [Real.add_one_le_exp (b - a)]).trans
+          (le_abs_self _)) (Real.exp_pos _).le
+      _ ≤ _ := mul_le_mul_of_nonneg_right (Real.exp_le_exp.mpr ha) (abs_nonneg _)
+  exact abs_sub_le_iff.mpr ⟨side x y hx, by rw [abs_sub_comm x y]; exact side y x hy⟩
+
+/-- Relative clock drift for every pair of read times, including those
+selected by the controller. Integrating the difference at each instant
+preserves cancellation of the persistent skews. -/
 theorem unifiedWorld_clockOffset_sub_abs_le_pair [pop : WorldPrior ℝ] [TimingSupport pop] (dep : Deployment H R) (p : UnifiedSpace H R)
     (h : H) (t₁ t₂ : Time) :
     let rs := ((unifiedWorld dep p).clock dep.sender).read
@@ -1408,102 +1400,42 @@ theorem unifiedWorld_clockOffset_sub_abs_le_pair [pop : WorldPrior ℝ] [TimingS
   unfold hostPairClockRate
   rw [min_mul_of_nonneg _ _ (abs_nonneg _)]
   refine le_min hworst ?_
-  have hcase : ∀ a b : Time, a ≤ b →
-      |(rh b - rs b) - (rh a - rs a)|
-        ≤ Real.exp (2 * maxClockLogRate) * (hostClockRateEnv p h + hostClockRateEnv p dep.sender)
-            * (rs b - rs a) := by
-    intro a b hab
-    set ηh := min maxClockLogRate (hostClockRateEnv p h)
-    set ηs := min maxClockLogRate (hostClockRateEnv p dep.sender)
-    have hηh_nn : 0 ≤ ηh :=
-      le_min (by unfold maxClockLogRate; norm_num) (hostClockRateEnv_nonneg p h)
-    have hηs_nn : 0 ≤ ηs :=
-      le_min (by unfold maxClockLogRate; norm_num) (hostClockRateEnv_nonneg p dep.sender)
-    have hηh_le : ηh ≤ maxClockLogRate := min_le_left _ _
-    have hηs_le : ηs ≤ maxClockLogRate := min_le_left _ _
-    have hbh : Real.exp (-ηh) * (b - a) ≤ rh b - rh a ∧ rh b - rh a ≤ Real.exp ηh * (b - a) := by
-      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
-        (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) h)
-        (abs_hostLogRateAt_le_env p h) hab
-      have heq : rh b - rh a
-          = clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h) b
-            - clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) h) a := by
-        change (PathSample.hostOffsetScale (extractHyper p.1) h * (extractDyn p.2) (.hostOffsetG h)
-            + clockAdvance _ b)
-          - (PathSample.hostOffsetScale (extractHyper p.1) h * (extractDyn p.2) (.hostOffsetG h)
-            + clockAdvance _ a) = _
-        ring
-      rw [heq]; exact hsub
-    have hbs : Real.exp (-ηs) * (b - a) ≤ rs b - rs a ∧ rs b - rs a ≤ Real.exp ηs * (b - a) := by
-      have hsub := Unisono.Spec.Streaming.clockAdvance_sub_bounds
-        (PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) dep.sender)
-        (abs_hostLogRateAt_le_env p dep.sender) hab
-      have heq : rs b - rs a
-          = clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) dep.sender) b
-            - clockAdvance (PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2) dep.sender) a := by
-        change (PathSample.hostOffsetScale (extractHyper p.1) dep.sender
-              * (extractDyn p.2) (.hostOffsetG dep.sender) + clockAdvance _ b)
-          - (PathSample.hostOffsetScale (extractHyper p.1) dep.sender
-              * (extractDyn p.2) (.hostOffsetG dep.sender) + clockAdvance _ a) = _
-        ring
-      rw [heq]; exact hsub
-    have hexp_diff : ∀ x y : ℝ, 0 ≤ x → x ≤ maxClockLogRate → 0 ≤ y →
-        Real.exp x - Real.exp (-y) ≤ Real.exp maxClockLogRate * (x + y) := by
-      intro x y hx hxM hy
-      have h1 : 1 - Real.exp (-(x + y)) ≤ x + y := by
-        linarith [Real.add_one_le_exp (-(x + y))]
-      have h2 : Real.exp x - Real.exp (-y) = Real.exp x * (1 - Real.exp (-(x + y))) := by
-        rw [mul_sub, mul_one, ← Real.exp_add]; congr 2; ring
-      rw [h2]
-      calc Real.exp x * (1 - Real.exp (-(x + y)))
-          ≤ Real.exp x * (x + y) := mul_le_mul_of_nonneg_left h1 (Real.exp_pos _).le
-        _ ≤ Real.exp maxClockLogRate * (x + y) :=
-            mul_le_mul_of_nonneg_right (Real.exp_le_exp.mpr hxM) (add_nonneg hx hy)
-    have hdt_nn : 0 ≤ b - a := sub_nonneg.mpr hab
-    have hd1 := hexp_diff ηh ηs hηh_nn hηh_le hηs_nn
-    have hd2 := hexp_diff ηs ηh hηs_nn hηs_le hηh_nn
-    have hdt_le : b - a ≤ Real.exp maxClockLogRate * (rs b - rs a) := by
-      have h1 := (unifiedWorld_clock_sub_bounds dep p dep.sender hab).1
-      have h2 := mul_le_mul_of_nonneg_left h1 (Real.exp_pos maxClockLogRate).le
-      have he1 : Real.exp maxClockLogRate * Real.exp (-maxClockLogRate) = 1 := by
-        rw [← Real.exp_add]; simp
-      rw [← mul_assoc, he1, one_mul] at h2
-      exact h2
-    have habs_dt : |(rh b - rs b) - (rh a - rs a)|
-        ≤ Real.exp maxClockLogRate * (ηh + ηs) * (b - a) := by
-      rw [abs_le]
-      constructor
-      · have : -(Real.exp ηs - Real.exp (-ηh)) * (b - a) ≤ (rh b - rs b) - (rh a - rs a) := by
-          nlinarith [hbh.1, hbs.2]
-        nlinarith [hd2, hdt_nn]
-      · have : (rh b - rs b) - (rh a - rs a) ≤ (Real.exp ηh - Real.exp (-ηs)) * (b - a) := by
-          nlinarith [hbh.2, hbs.1]
-        nlinarith [hd1, hdt_nn]
-    have hsum_le : ηh + ηs ≤ hostClockRateEnv p h + hostClockRateEnv p dep.sender :=
-      add_le_add (min_le_right _ _) (min_le_right _ _)
-    have hrs_nn : 0 ≤ rs b - rs a :=
-      sub_nonneg.mpr (((unifiedWorld dep p).clock dep.sender).strictMono.monotone hab)
-    calc |(rh b - rs b) - (rh a - rs a)|
-        ≤ Real.exp maxClockLogRate * (ηh + ηs) * (b - a) := habs_dt
-      _ ≤ Real.exp maxClockLogRate * (ηh + ηs) * (Real.exp maxClockLogRate * (rs b - rs a)) :=
-          mul_le_mul_of_nonneg_left hdt_le (mul_nonneg (Real.exp_pos _).le (add_nonneg hηh_nn hηs_nn))
-      _ = Real.exp (2 * maxClockLogRate) * (ηh + ηs) * (rs b - rs a) := by
-          have hexp : Real.exp maxClockLogRate * Real.exp maxClockLogRate
-              = Real.exp (2 * maxClockLogRate) := by rw [← Real.exp_add, two_mul]
-          rw [← hexp]; ring
-      _ ≤ Real.exp (2 * maxClockLogRate) * (hostClockRateEnv p h + hostClockRateEnv p dep.sender)
-            * (rs b - rs a) :=
-          mul_le_mul_of_nonneg_right
-            (mul_le_mul_of_nonneg_left hsum_le (Real.exp_pos _).le) hrs_nn
-  rcases le_total t₁ t₂ with h12 | h21
-  · have hrs_nn : 0 ≤ rs t₂ - rs t₁ :=
-      sub_nonneg.mpr (((unifiedWorld dep p).clock dep.sender).strictMono.monotone h12)
-    rw [abs_of_nonneg hrs_nn]
-    exact hcase t₁ t₂ h12
-  · have hrs_nn : 0 ≤ rs t₁ - rs t₂ :=
-      sub_nonneg.mpr (((unifiedWorld dep p).clock dep.sender).strictMono.monotone h21)
-    rw [abs_sub_comm (rh t₂ - rs t₂), abs_sub_comm (rs t₂), abs_of_nonneg hrs_nn]
-    exact hcase t₂ t₁ h21
+  let ρ := PathSample.hostLogRateAt (extractHyper p.1) (extractDyn p.2)
+  have hc (j : H) : Continuous (ρ j) :=
+    PathSample.continuous_hostLogRateAt _ _ (extractRegular p.1 p.2) j
+  have read (j : H) :
+      ((unifiedWorld dep p).clock j).read t₂ - ((unifiedWorld dep p).clock j).read t₁ =
+        ∫ t in t₁..t₂, Real.exp (ρ j t) := by
+    change (PathSample.hostOffsetScale (extractHyper p.1) j * (extractDyn p.2) (.hostOffsetG j)
+        + clockAdvance (ρ j) t₂) - (_ + clockAdvance (ρ j) t₁) = _
+    rw [add_sub_add_left_eq_sub, clockAdvance_sub (hc j)]
+  have dur (a b : Time) (hab : a ≤ b) :
+      |b - a| ≤ Real.exp maxClockLogRate * |rs b - rs a| := by
+    have q := mul_le_mul_of_nonneg_left (unifiedWorld_clock_sub_bounds dep p dep.sender hab).1
+      (Real.exp_pos maxClockLogRate).le
+    rw [← mul_assoc, ← Real.exp_add, add_neg_cancel, Real.exp_zero, one_mul] at q
+    rw [abs_of_nonneg (sub_nonneg.mpr hab)]
+    exact q.trans (mul_le_mul_of_nonneg_left (le_abs_self _) (Real.exp_pos _).le)
+  have dt : |t₂ - t₁| ≤ Real.exp maxClockLogRate * |rs t₂ - rs t₁| := by
+    rcases le_total t₁ t₂ with h₁ | h₂
+    · exact dur _ _ h₁
+    · rw [abs_sub_comm, abs_sub_comm (rs t₂)]; exact dur _ _ h₂
+  let gap := hostLogRateGap p h dep.sender
+  have aux (j : H) (t : Time) : ρ j t ≤ maxClockLogRate :=
+    (le_abs_self _).trans (PathSample.abs_hostLogRateAt_le _ _ j t)
+  calc _ ≤ Real.exp maxClockLogRate * gap * |t₂ - t₁| := by
+             rw [sub_sub_sub_comm, read h, read dep.sender,
+               ← intervalIntegral.integral_sub ((hc h).rexp.intervalIntegrable _ _)
+                 ((hc dep.sender).rexp.intervalIntegrable _ _), ← Real.norm_eq_abs]
+             refine intervalIntegral.norm_integral_le_of_norm_le_const fun t _ => ?_
+             rw [Real.norm_eq_abs]
+             exact (exp_diff_bound (aux h t) (aux dep.sender t)).trans
+               (mul_le_mul_of_nonneg_left (abs_hostLogRateAt_sub_le p h dep.sender t)
+                 (Real.exp_pos _).le)
+       _ ≤ Real.exp maxClockLogRate * gap * (Real.exp maxClockLogRate * |rs t₂ - rs t₁|) :=
+             mul_le_mul_of_nonneg_left dt
+               (mul_nonneg (Real.exp_pos _).le (hostLogRateGap_nonneg p h dep.sender))
+       _ = _ := by rw [two_mul, Real.exp_add]; unfold gap; ring
 
 omit [DecidableEq H] in
 /-- **Key deterministic `syncErrGate` energy identity (`tightParams_syncErrGate_sq_mul_le`):**

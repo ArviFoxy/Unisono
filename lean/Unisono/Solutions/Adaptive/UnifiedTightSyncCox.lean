@@ -388,7 +388,7 @@ private theorem drift_two : (sQ 2 1 : ℝ) = 2 := by
 variable [pop : WorldPrior ℝ]
 
 theorem pairRateEnvelope_real (dep : Deployment H R) (p : UnifiedSpace H R) (h : H) :
-    pairRateEnvelope (hostClockRateEnv p dep.sender) (hostClockRateEnv p h)
+    pairRateEnvelope (hostOscillator p dep.sender) (hostOscillator p h)
       = hostPairClockRate dep p h := by
   unfold pairRateEnvelope
   rw [drift_two, maxClockLogRateK_eq]
@@ -460,7 +460,7 @@ private theorem rate_inverse_product (dep : Deployment H R) {peer : H} (hij : de
     have hf : Reads S (fun θ => f (θ, ω)) := by
       refine ⟨hm.comp (measurable_id.prodMk measurable_const), ?_⟩
       intro θ θ' he
-      unfold f hostPairClockRate hostClockRateEnv PathSample.hostSkewScale
+      unfold f hostPairClockRate hostLogRateGap hostOscillator PathSample.hostSkewScale
         PathSample.hostWanderAmp extractHyper extractHyperCoord
       dsimp only
       rw [he (.hostSkewScaleG peer) (by simp [S]), he (.hostSkewScaleG dep.sender) (by simp [S]),

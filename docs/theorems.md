@@ -489,9 +489,34 @@ timingFrameSq(d) = (clock RMS allowance + d (C + D))²
 
 The [affine correction proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockCorrection.lean)
 subtracts the raw playback error before bounding clock error. This
-leaves only `s D` in the numerator. The relative rate uses the smaller
-of the physical cap and the population moment for two hosts. A speaker
-on the sender pays zero for clock correction.
+leaves only `s D` in the numerator. A speaker on the sender pays zero
+for clock correction.
+
+For a remote host h and sender j let X denote persistent log-rate skew
+and A the sum of the two wander amplitudes on each host. With the
+[scale RMS](#combined-timestamp-window) r above, the relative rate
+envelope and its RMS bound are
+
+```text
+G = |Xₕ − Xⱼ| + Aₕ + Aⱼ
+relative rate envelope = min(exp(2κ) − 1, exp(2κ) G)
+P = min(exp(2κ) − 1, exp(2κ) (√2 r(skew) + 4 r(wander)))
+```
+
+The [clock proof](../lean/Unisono/Solutions/Adaptive/UnifiedSyncConcentration.lean)
+subtracts the two log rates at the same instant. The clamp can only
+shrink the difference. Converting to physical rates and then to elapsed
+sender time costs a factor of exp(κ) each. Integrating this bound gives
+`unifiedWorld_clockOffset_sub_abs_le_pair` for every pair of read times,
+including times the receiver selects from its history.
+
+For fixed scales, distinct hosts draw independent centered skew marks.
+Their cross term integrates to zero. The [moment proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevL2.lean)
+then averages over the scales. The skew difference is zero for a shared
+host. The four wander amplitudes add in RMS without an independence
+assumption. [`pairRate_sq_lintegral_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
+uses P for both the long-run timing bound and the
+[reply guard](#clock-drift-during-a-reply).
 
 [`unifiedTightSolution_timing_longRun_sq_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightClockRead.lean)
 bounds the long-run nonnegative integral of the squared endpoint charge

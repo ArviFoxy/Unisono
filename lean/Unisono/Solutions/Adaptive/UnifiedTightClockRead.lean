@@ -108,11 +108,10 @@ theorem FrameBound.static {z : UnifiedSpace H R → ℝ} (hx : 0 ≤ x)
 omit [TimingSupport pop] [DecidableEq H] in
 private theorem pairRateRms_real :
     (pairRateRms : ℝ) = min tightSkewSlope
-      (Real.sqrt (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq)) := by
+      (Real.exp (2 * maxClockLogRate) * pairLogRateRms) := by
   have hf (z : ℤ) (d : ℕ) : (sQ z d : ℝ) = (z : ℝ) / (d : ℝ) := rfl
   unfold pairRateRms
-  rw [maxClockLogRateK_eq, show (sQ 2 1 : ℝ) = 2 by norm_num [hf],
-    show (sQ 4 1 : ℝ) = 4 by norm_num [hf]]
+  rw [maxClockLogRateK_eq, show (sQ 2 1 : ℝ) = 2 by norm_num [hf]]
   rfl
 
 omit [DecidableEq H] [TimingSupport pop] in
@@ -122,27 +121,26 @@ theorem pairRate_sq_lintegral_le (h : H) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostPairClockRate dep p h)^2) ∂unifiedMeasure)
       ≤ ENNReal.ofReal ((pairRateRms : ℝ)^2) := by
   rw [pairRateRms_real]
-  rcases le_total tightSkewSlope (Real.sqrt (4 * Real.exp (4 * maxClockLogRate) * fpHostLogRateSq))
+  rcases le_total tightSkewSlope (Real.exp (2 * maxClockLogRate) * pairLogRateRms)
     with hs | hs
   · rw [min_eq_left hs]
     refine (lintegral_mono (g := fun _ => ENNReal.ofReal (tightSkewSlope ^ 2)) fun p =>
       ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (hostPairClockRate_nonneg dep p h)
         (hostPairClockRate_le_tightSkewSlope dep p h) 2)).trans_eq ?_
     rw [lintegral_const, measure_univ, mul_one]
-  · rw [min_eq_right hs, Real.sq_sqrt (mul_nonneg
-      (mul_nonneg (by norm_num) (Real.exp_pos _).le) fpHostLogRateSq_nonneg)]
+  · rw [min_eq_right hs]
     exact unified_hostPairClockRate_sq_lintegral_le dep h
 
 private theorem pairRate_frames (h : H) :
     FrameBound dep (fun p _ => hostPairClockRate dep p h) pairRateRms := by
   apply FrameBound.static _ (pairRate_sq_lintegral_le (dep := dep) h)
   rw [pairRateRms_real]
-  exact le_min tightSkewSlope_pos.le (Real.sqrt_nonneg _)
+  exact le_min tightSkewSlope_pos.le (mul_nonneg (Real.exp_pos _).le pairLogRateRms_nonneg)
 
 omit [TimingSupport pop] [DecidableEq H] in
 theorem measurable_pairRate (h : H) :
     Measurable fun p => hostPairClockRate dep p h := by
-  unfold hostPairClockRate hostClockRateEnv PathSample.hostSkewScale PathSample.hostWanderAmp
+  unfold hostPairClockRate hostLogRateGap hostOscillator PathSample.hostSkewScale PathSample.hostWanderAmp
     PathSample.logNorm extractHyper extractHyperCoord extractDyn extractDynCoord
   dsimp only
   fun_prop

@@ -778,10 +778,12 @@ def driftRttRisk (pi rateRms elapsed : K) (pairs : Nat) : K :=
   let factor := sExp (sMul (sQ 2 1) maxClockLogRateK)
   sMin s1 (sMul (squared (sMul (sMul rateRms factor) elapsed)) (inverseRttSqUpper pi pairs))
 
-/-- Per-draw analogue of the relative clock-rate envelope. -/
-def pairRateEnvelope (src dst : K) : K :=
+/-- Each host contributes a signed persistent skew and a nonnegative
+bound on its two wander bands. A common skew cancels before clamping. -/
+def pairRateEnvelope (src dst : K × K) : K :=
   let factor := sExp (sMul (sQ 2 1) maxClockLogRateK)
-  sMin (sSub factor s1) (sMul factor (sAdd dst src))
+  let relative := sAdd (AlgScalar.abs (sSub dst.1 src.1)) (sAdd dst.2 src.2)
+  sMin (sSub factor s1) (sMul factor relative)
 
 /-- With a nonnegative loading the cutoff and winning the comparison
 are oppositely ordered. With a negative loading bound the cutoff alone. -/

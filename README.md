@@ -356,8 +356,12 @@ shows five RMS terms, the outlier majority probability and the combined
 read-error cap. The evaluator also reports how capture and playback
 timestamp errors combine with the clock correction on played frames.
 For each speaker it separates network uncertainty, slope, drift and
-sensitivity to the playback read. The worst allowed probe delay makes
-the clock estimate a coarse finiteness bound. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
+sensitivity to the playback read. [Relative drift](docs/theorems.md#clock-correction-on-played-frames)
+depends on the difference between the two clocks' persistent skews.
+For example, if both run 7 ppm fast, the common skew cancels. The
+bound still allows for time-varying drift on both hosts. The worst
+allowed probe delay makes the clock estimate a coarse finiteness
+bound. The [wander calculation](docs/theorems.md#wander-and-playback-roughness)
 uses the amplitude and time distributions of both clock bands.
 
 ### Did playback stay uninterrupted?
