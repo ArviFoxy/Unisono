@@ -760,20 +760,30 @@ theorem allLosses_add_probe_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) {z : 
     (controller_add_probe_le dep la c hk hp pairs hR)
 
 variable (kn) in
+/-- Substitute an upper bound on the second moment of the probe
+width. The prices of motion, skips and device erasures stay fixed. -/
+def clockAllowance (pairs : ℕ) (pauses : Fin R → ℝ) (m : ℝ) : ℝ≥0∞ :=
+  senderTimingRate dep la c kn pairs m + (motion + jump) +
+    ENNReal.ofReal (Callback.creditLimit dep c pauses)
+
+omit [Fintype H] in
+theorem probeAllowance_le_clock (pairs : ℕ) {m : ℝ}
+    (hm : (ProbeGrid.moment dep la c kn).toReal ≤ m) :
+    probeAllowance dep la c kn pairs a ≤ clockAllowance dep la c kn pairs a m :=
+  add_le_add (add_le_add (probeTimingRate_le_sender dep la c pairs hm) le_rfl) le_rfl
+
+variable (kn) in
 /-- Price timing from actual packet failures. In the comparison against
 silence the other open rate is the receiver's gross service credit. -/
 def deliveryAllowance (pairs : ℕ) (pauses δ : Fin R → ℝ) : ℝ≥0∞ :=
-  senderTimingRate dep la c kn pairs (ProbeGrid.deliveryMoment dep la c kn δ pairs) +
-    (motion + jump) + ENNReal.ofReal (Callback.creditLimit dep c pauses)
+  clockAllowance dep la c kn pairs pauses (ProbeGrid.deliveryMoment dep la c kn δ pairs)
 
 variable {δ : Fin R → ℝ}
 
 include hk in
 theorem probeAllowance_le_delivery (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :
-    probeAllowance dep la c kn pairs a ≤ deliveryAllowance dep la c kn pairs a δ := by
-  have hm := ProbeGrid.moment_le_delivery dep la c hk hR hf pairs
-  unfold probeAllowance deliveryAllowance
-  exact add_le_add (add_le_add (probeTimingRate_le_sender dep la c pairs hm) le_rfl) le_rfl
+    probeAllowance dep la c kn pairs a ≤ deliveryAllowance dep la c kn pairs a δ :=
+  probeAllowance_le_clock dep la c pairs (ProbeGrid.moment_le_delivery dep la c hk hR hf pairs)
 
 include hp in
 theorem controller_add_delivery_le (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :

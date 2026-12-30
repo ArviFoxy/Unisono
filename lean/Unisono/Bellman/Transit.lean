@@ -130,13 +130,13 @@ private def residual (r : Fin R) (b : ℕ) (p : U) :=
   if dep.host r = dep.sender then 0 else
     wire dep r b p + excess dep b (cuts r) (dep.host r) (τs r) p
 
-private theorem residual_meas (r : Fin R) (b : ℕ) :
+private theorem residual_meas (pairs : ℕ) (r : Fin R) (b : ℕ) :
     Measurable (residual dep τs cuts r b) := by
   unfold residual
   by_cases h : dep.host r = dep.sender
   · simp only [ite_eq_left h, measurable_const]
   simp only [ite_eq_right h]
-  exact (wire_meas ..).add (excess_meas dep (Ne.symm h) b (cuts r) (τs r))
+  exact (wire_meas ..).add (excess_meas dep (Ne.symm h) b (cuts r) (τs r) pairs)
 
 /-- A base RTT partition is used only in the proof. Its value can be
 chosen independently for every remote. Local handovers have no wire. -/
@@ -252,7 +252,7 @@ theorem fixedDebit_le (pairs : ℕ) :
     rw [← deadlineQueueRate_eq]
     exact Exposure.Queue.deadlineQueues_rate dep r ((hcut r).1.trans (hcut r).2).le
   exact price_per_block dep (pay := fun _ => residual dep τs cuts)
-    (fun _ => residual_meas dep τs cuts) _ (share_finite dep τs cuts hR pairs)
+    (fun _ => residual_meas dep τs cuts pairs) _ (share_finite dep τs cuts hR pairs)
     (fun _ => residual_mean dep τs cuts hcut pairs)
 
 variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
@@ -417,17 +417,24 @@ theorem controller_le_rises (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
   (controller_le_residual dep τs cuts hcut hc hR la c hk hb hp pairs).trans
     (add_le_add le_rfl (reprice_windows dep τs cuts hR la c hk pairs hh))
 
+private theorem controller_le_rise_clock (pairs : ℕ) {h m : ℝ} (hh : 0 ≤ h)
+    (hm : (ProbeGrid.moment dep la c kn).toReal ≤ m) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      clockAllowance dep la c kn pairs a m + bill pairs h := by
+  refine (controller_le_windows dep τs cuts hcut hc hR la c hk hb hp pairs).trans ?_
+  exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
+    (probeAllowance_le_clock dep la c pairs hm))
+    (reprice_windows dep τs cuts hR la c hk pairs hh)
+
 /-- The clock and audio deadlines are independent analysis parameters.
 Only the remaining requests and the duration-weighted probe outages
 need rates. Neither is supplied as a performance hypothesis. -/
 theorem controller_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : Fin R → ℝ}
     (hf : ∀ r, ProbeGrid.Fits tp (δ r)) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
-      deliveryAllowance dep la c kn pairs a δ + bill pairs h := by
-  refine (controller_le_windows dep τs cuts hcut hc hR la c hk hb hp pairs).trans ?_
-  exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
-    (probeAllowance_le_delivery dep la c hk hf pairs hR))
-    (reprice_windows dep τs cuts hR la c hk pairs hh)
+      deliveryAllowance dep la c kn pairs a δ + bill pairs h :=
+  controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
+    (ProbeGrid.moment_le_delivery dep la c hk hR hf pairs)
 
 /-- With the same capture cap for every policy, the floor and the
 accumulated decision losses share the joint budget, including the
@@ -440,6 +447,30 @@ theorem allLosses_le_rise_probes (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) {δ : Fi
       deliveryAllowance dep la c kn pairs a δ + bill pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_rise_probes dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
+
+variable {reserve : Fin R → ℝ} {ds : Fin R → List ℝ}
+
+/-- Price the sender clock at successive feasible deadlines. The two
+open rates count remaining probe failures and receiver requests. -/
+theorem controller_le_deadlines (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r)) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      clockAllowance dep la c kn pairs a
+        (ProbeGrid.deadlineMoment dep la c kn reserve ds pairs) + bill pairs h :=
+  controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
+    (ProbeGrid.moment_le_deadlines dep la c hk hR hf pairs)
+
+/-- The same deadline prices bound the floor plus accumulated Bellman
+losses, including sender actions, over the full network prior. -/
+theorem allLosses_le_deadlines (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r)) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
+      clockAllowance dep la c kn pairs a
+        (ProbeGrid.deadlineMoment dep la c kn reserve ds pairs) + bill pairs h :=
+  (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
+    (controller_le_deadlines dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
 
 end Rises
 

@@ -3,6 +3,7 @@ module
 public import Unisono.Bellman.TransitMoments
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
+import Unisono.Bellman.Forward
 
 /-!
 # Wire delay before a block deadline
@@ -207,11 +208,11 @@ local notation "S" => gate (R := R) dep.sender j B
 
 include hj
 
-private theorem worst_mean :
+private theorem worst_mean (pairs : ℕ) :
     Bound S (fun p => macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b)
-      ((retryMean pop.failureCap pop.retryLimit).2 * amplitude Real.pi B 2 pop.retrySlot) := by
+      ((retryMean pop.failureCap pop.retryLimit).2 * linkAmplitude Real.pi B pairs pop.retrySlot) := by
   have hc := support.fractions pop.failureCap (by simp [WorldPrior.fractions])
-  have ha := link_scale dep hj b B LinkDraw.retrySlot pop.retrySlot
+  have ha := link_scale dep hj b B pairs LinkDraw.retrySlot pop.retrySlot
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have he := ha.exponential (c := fun _ => .pktMacExp i j b)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
@@ -249,10 +250,10 @@ private def adjustedSlot (j : H) (p : U) :=
 /-- Tilt the common network score just once. The draw for the failure
 logit is separate from the slot draw even after selecting the current
 regime at the sender's callback time. -/
-private theorem adjusted_slot_mean :
+private theorem adjusted_slot_mean (pairs : ℕ) :
     Bound S (adjustedSlot dep b j)
-      (amplitude Real.pi B 2 retryExposure * Real.exp ((pop.failure.sd/2)^2/2)) := by
-  have ha := link_scale dep hj b B LinkDraw.retrySlot retryExposure
+      (linkAmplitude Real.pi B pairs retryExposure * Real.exp ((pop.failure.sd/2)^2/2)) := by
+  have ha := link_scale dep hj b B pairs LinkDraw.retrySlot retryExposure
     (support.positive pop.retrySlot.median (by simp [WorldPrior.positiveInputs]))
   refine ha.gauss (c := fun m => .linkRegimeParam i j LinkDraw.failure m)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
@@ -276,9 +277,9 @@ private def priceSlot (j : H) (p : U) :=
   (retryFactor pop.failureCap pop.retryLimit).2 *
     (Real.exp (retryIntercept / 2) * (adjustedSlot dep b j p * max 0 (p.2 (.pktMacExp i j b))))
 
-private theorem price_mean :
-    Bound S (priceSlot dep b j) (retryAdjusted Real.pi B) := by
-  have he := (adjusted_slot_mean dep hj b B).exponential (c := fun _ => .pktMacExp i j b)
+private theorem price_mean (pairs : ℕ) :
+    Bound S (priceSlot dep b j) (retryAdjusted Real.pi B pairs) := by
+  have he := (adjusted_slot_mean dep hj b B pairs).exponential (c := fun _ => .pktMacExp i j b)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
     (measurable_const (a := (0:ℤ))) (by
       intro _ θ ω ω' h
@@ -293,9 +294,9 @@ private theorem price_mean :
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   dsimp only
   rw [show squared (sDiv pop.failure.sd (2:ℝ)) = (pop.failure.sd/2)^2 from (sq _).symm]
-  change Bound _ _ ((retryFactor pop.failureCap pop.retryLimit).2 * (amplitude Real.pi B 2 retryExposure *
+  change Bound _ _ ((retryFactor pop.failureCap pop.retryLimit).2 * (linkAmplitude Real.pi B pairs retryExposure *
     (Real.exp (retryIntercept/2) * Real.exp ((pop.failure.sd/2)^2/2))))
-  rw [mul_left_comm (amplitude ..)]
+  rw [mul_left_comm (linkAmplitude ..)]
   exact h
 
 omit hj [DecidableEq H] in
@@ -347,10 +348,10 @@ private theorem conditional_slot (p : U) :
   rw [mul_assoc (retryFactor pop.failureCap pop.retryLimit).2 (Real.exp _)]
   exact mul_le_mul_of_nonneg_right h hm
 
-private theorem adjusted_mean :
+private theorem adjusted_mean (pairs : ℕ) :
     Bound S (fun p => macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b)
-      (retryAdjusted Real.pi B) := by
-  have h := price_mean dep hj b B
+      (retryAdjusted Real.pi B pairs) := by
+  have h := price_mean dep hj b B pairs
   have ht := start_meas dep b
   have hm : Measurable fun p : U => macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b :=
     measurable_macRetryDelay i j b measurable_id ht ht measurable_const measurable_const
@@ -368,19 +369,19 @@ private theorem adjusted_mean :
 
 /-- Either upper bound applies to the same joint law and the same
 transmission cutoff, for arbitrary failure odds and retry limits. -/
-theorem retry_mean :
+theorem retry_mean (pairs : ℕ) :
     Bound S (fun p => macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b)
-      (min (retryWorst Real.pi B) (retryAdjusted Real.pi B)) := by
-  rcases min_choice (retryWorst Real.pi B) (retryAdjusted Real.pi B) with h|h
-  · rw [h, retryWorst, show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
-    exact worst_mean dep hj b B
+      (min (retryWorst Real.pi B pairs) (retryAdjusted Real.pi B pairs)) := by
+  rcases min_choice (retryWorst Real.pi B pairs) (retryAdjusted Real.pi B pairs) with h|h
+  · rw [h, retryWorst]
+    exact worst_mean dep hj b B pairs
   rw [h]
-  exact adjusted_mean dep hj b B
+  exact adjusted_mean dep hj b B pairs
 
-theorem route_mean :
+theorem route_mean (pairs : ℕ) :
     Bound S (fun p => dynBaseDelay (Θ p) (Ω p) i j (T p) (T p))
-      (amplitude Real.pi B 2 pop.pairWander + direction + amplitude Real.pi B 2 pop.routeJump) := by
-  have ha := link_scale dep hj b B LinkDraw.routeJump pop.routeJump
+      (linkAmplitude Real.pi B pairs pop.pairWander + direction Real.pi pairs + linkAmplitude Real.pi B pairs pop.routeJump) := by
+  have ha := link_scale dep hj b B pairs LinkDraw.routeJump pop.routeJump
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have ht := start_meas dep b
   have he := ha.exponential (c := fun n => .routeJumpExp i j n)
@@ -394,9 +395,9 @@ theorem route_mean :
       rw [capture_mark (by trivial) dep b θ ω ω' h]
       simp only [id_eq, extractDyn, h (.routeJumpCount i j) (by nofun)])
     (fun _ => exponential_mean)
-  have hp := link_scale dep hj b B LinkDraw.pairWander pop.pairWander
+  have hp := link_scale dep hj b B pairs LinkDraw.pairWander pop.pairWander
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
-  apply ((hp.add (direction_scale dep hj b B)).add he).weaken
+  apply ((hp.add (direction_scale dep hj b B pairs)).add he).weaken
     (measurable_dynBaseDelay _ _ measurable_id ht ht)
   intro p
   unfold dynBaseDelay
@@ -424,11 +425,11 @@ theorem tx_mean :
   exact he.weaken (measurable_txJitter _ measurable_id ht)
     (fun _ => jitter_cap (logNorm_pos _ _ _).le _ _ _)
 
-theorem link_mean :
+theorem link_mean (pairs : ℕ) :
     Bound S (fun p => ownJitter (Θ p) (Ω p) i j (T p) + pktJitter (Θ p) (Ω p) i j (T p) b)
-      (jitterVolatility 1 * (amplitude Real.pi B 2 pop.linkJitter + amplitude Real.pi B 2 pop.packetJitter)) := by
+      (jitterVolatility 1 * (linkAmplitude Real.pi B pairs pop.linkJitter + linkAmplitude Real.pi B pairs pop.packetJitter)) := by
   have ht := start_meas dep b
-  have ha := link_jitter_scale dep hj b B LinkDraw.jitterScale LinkDraw.jitterVolatility
+  have ha := link_jitter_scale dep hj b B pairs LinkDraw.jitterScale LinkDraw.jitterVolatility
     (by decide) pop.linkJitter
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have he := ha.exponential (c := fun n => .ownJitExp i j n)
@@ -442,7 +443,7 @@ theorem link_mean :
       rw [capture_mark (by trivial) dep b θ ω ω' h]
       simp only [id_eq, extractDyn, h (.ownJitCount i j) (by nofun)])
     (fun _ => exponential_mean)
-  have hp := link_jitter_scale dep hj b B LinkDraw.packetScale LinkDraw.packetVolatility
+  have hp := link_jitter_scale dep hj b B pairs LinkDraw.packetScale LinkDraw.packetVolatility
     (by decide) pop.packetJitter
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have hq := hp.exponential (c := fun _ => .pktJitExp i j b)
@@ -608,31 +609,15 @@ def extra (j : H) (p : U) : ℝ :=
   + (ownJitter (Θ p) (Ω p) i j (T p) + pktJitter (Θ p) (Ω p) i j (T p) b)
   + macRetryDelay (Θ p) (Ω p) i j (T p) (T p) 0 0 b
 
-theorem extra_mean :
-    Bound S (extra dep b j) (means Real.pi B).total := by
-  have h := (((((interfaces (R := R) hj B).add (beacon_mean dep hj b B)).add
-    (route_mean dep hj b B)).add ((tx_mean dep hj b B).add (rx_mean dep hj b B))).add
-    (link_mean dep hj b B)).add (retry_mean dep hj b B)
+theorem extra_mean (pairs : ℕ) :
+    Bound S (extra dep b j) (means Real.pi B pairs).total := by
+  have h := (((((interfaces (R := R) hj B).add (beacon_mean dep hj b B pairs)).add
+    (route_mean dep hj b B pairs)).add ((tx_mean dep hj b B).add (rx_mean dep hj b B))).add
+    (link_mean dep hj b B pairs)).add (retry_mean dep hj b B pairs)
   unfold means
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   exact h
 
-
-omit hj support [DecidableEq H] in
-private theorem tail_nonneg (pairs : ℕ) :
-    0 ≤ forcedMuteProbUpper Real.pi B pairs := by
-  let q := endpointRttTail Real.pi B pairs
-  have hq : 0 ≤ q := le_min zero_le_one
-    ((standardNormalMass_nonneg _).trans (centralCdfUpper_bounds _ pairs).1)
-  have hq' : q ≤ 1 := min_le_left _ _
-  unfold forcedMuteProbUpper
-  split
-  · exact zero_le_one
-  dsimp only
-  split
-  · exact hq
-  rw [show (sQ 2 1 : ℝ) = 2 by change ((2:ℤ) : ℝ) / ((1:ℕ) : ℝ) = 2; norm_num]
-  exact mul_nonneg hq (sub_nonneg.mpr (hq'.trans (by norm_num : (1:ℝ) ≤ 2)))
 
 /-- Markov charge on the time left over after propagation. The tail and
 the truncated delay are disjoint even though their drivers are shared. -/
@@ -640,23 +625,23 @@ def excess (j : H) (τ : ℝ) (p : U) : ℝ≥0∞ :=
   (gate i j B)ᶜ.indicator (fun _ => (1:ℝ≥0∞)) p +
     (gate i j B).indicator (fun q => ENNReal.ofReal ((τ-B)⁻¹ * extra dep b j q)) p
 
-theorem excess_meas (τ : ℝ) : Measurable (excess dep b B j τ) :=
+theorem excess_meas (τ : ℝ) (pairs : ℕ) : Measurable (excess dep b B j τ) :=
   (measurable_const.indicator (gate_ms _ _ _).compl).add
-    ((measurable_const.mul (extra_mean dep hj b B).meas).ennreal_ofReal.indicator (gate_ms ..))
+    ((measurable_const.mul (extra_mean dep hj b B pairs).meas).ennreal_ofReal.indicator (gate_ms ..))
 
 theorem excess_mean {τ : ℝ} (hb : 0 < B) (ht : B < τ) (pairs : ℕ) :
     (∫⁻ p, excess dep b B j τ p ∂unifiedMeasure) ≤ ENNReal.ofReal (late Real.pi τ B pairs) := by
-  have ha := (extra_mean dep hj b B).scale (inv_nonneg.mpr (sub_nonneg.mpr ht.le))
+  have ha := (extra_mean dep hj b B pairs).scale (inv_nonneg.mpr (sub_nonneg.mpr ht.le))
   let A := {θ : HyperSpace H R | B < baseRtt (extractHyper θ) i j}
   have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper _ _)
   have hA : (gate (R := R) i j B)ᶜ = Prod.fst ⁻¹' A := by
     ext p
     simp only [gate, Set.mem_compl_iff, Set.mem_ofPred_eq, Set.mem_preimage, A, not_le]
   have he : late Real.pi τ B pairs =
-      forcedMuteProbUpper Real.pi B pairs + (τ-B)⁻¹ * (means Real.pi B).total := by
+      forcedMuteProbUpper Real.pi B pairs + (τ-B)⁻¹ * (means Real.pi B pairs).total := by
     rw [mul_comm, ← div_eq_mul_inv]
     rfl
-  rw [he, ENNReal.ofReal_add (tail_nonneg B pairs) ha.pos]
+  rw [he, ENNReal.ofReal_add (rttTail_nonneg B pairs) ha.pos]
   unfold excess
   rw [lintegral_add_left (measurable_const.indicator (gate_ms _ _ _).compl)]
   refine add_le_add ?_ ha.avg

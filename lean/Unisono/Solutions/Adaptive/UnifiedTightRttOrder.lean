@@ -160,13 +160,18 @@ theorem measurable_orderedRttScore {Ω : Type*} [MeasurableSpace Ω] {w x y : Ω
     Measurable fun ω => orderedRttScore b (w ω) (x ω) (y ω) :=
   Measurable.ite (measurableSet_le hy hx) (measurable_rttScore b hw hx) measurable_const
 
-private theorem weighted_cutoff (w : ℝ) {s : Set ℝ} (hs : MeasurableSet s) :
-    ∫⁻ x, s.indicator (fun t => ENNReal.ofReal (Real.exp (2 * (w + (rttPrivateLoad : ℝ) * t)))) x ∂γ =
-      (ENNReal.ofReal (Real.exp (2 * w)) * ENNReal.ofReal (Real.exp ((2 * (rttPrivateLoad : ℝ)) ^ 2 / 2))) *
-        γ {x : ℝ | x + 2 * (rttPrivateLoad : ℝ) ∈ s} := by
-  let a : ℝ := 2 * (rttPrivateLoad : ℝ)
-  have he : ∀ x : ℝ, s.indicator (fun t => ENNReal.ofReal (Real.exp (2 * (w + (rttPrivateLoad : ℝ) * t)))) x =
-      ENNReal.ofReal (Real.exp (2 * w)) *
+/-- The exponential and the RTT cutoff can have different loadings. -/
+def cutWeight (b w α u v x : ℝ) : ℝ≥0∞ :=
+  if w + (rttPrivateLoad : ℝ) * x ≤ b then ENNReal.ofReal (Real.exp (α * (u + v * x))) else 0
+
+omit pop in
+private theorem weighted_cutoff (α u v : ℝ) {s : Set ℝ} (hs : MeasurableSet s) :
+    ∫⁻ x, s.indicator (fun t => ENNReal.ofReal (Real.exp (α * (u + v * t)))) x ∂γ =
+      (ENNReal.ofReal (Real.exp (α * u)) * ENNReal.ofReal (Real.exp ((α * v) ^ 2 / 2))) *
+        γ {x : ℝ | x + α * v ∈ s} := by
+  let a : ℝ := α * v
+  have he : ∀ x : ℝ, s.indicator (fun t => ENNReal.ofReal (Real.exp (α * (u + v * t)))) x =
+      ENNReal.ofReal (Real.exp (α * u)) *
         (ENNReal.ofReal (Real.exp (a * x)) * s.indicator (1 : ℝ → ℝ≥0∞) x) := by
     intro x
     by_cases hx : x ∈ s
@@ -183,39 +188,39 @@ private theorem weighted_cutoff (w : ℝ) {s : Set ℝ} (hs : MeasurableSet s) :
   refine lintegral_congr fun x => ?_
   by_cases hx : x + a ∈ s <;> simp [hx]
 
-private theorem fixed_competitor (hc : 0 ≤ (rttPrivateLoad : ℝ)) (b w y : ℝ) :
-    ∫⁻ x, orderedRttScore b w x y ∂γ ≤
-      γ {x : ℝ | y ≤ x + 2 * (rttPrivateLoad : ℝ)} * ∫⁻ x, rttScore b w x ∂γ := by
-  let a : ℝ := 2 * (rttPrivateLoad : ℝ)
+private theorem fixed_competitor (hc : 0 ≤ (rttPrivateLoad : ℝ)) (b w α u v y : ℝ) :
+    ∫⁻ x, (if y ≤ x then cutWeight b w α u v x else 0) ∂γ ≤
+      γ {x : ℝ | y ≤ x + α * v} * ∫⁻ x, cutWeight b w α u v x ∂γ := by
+  let a : ℝ := α * v
   let s := {x : ℝ | y ≤ x}
   let t := {x : ℝ | w + (rttPrivateLoad : ℝ) * x ≤ b}
   have ht : MeasurableSet t := measurableSet_le (by fun_prop) measurable_const
   have hs : MeasurableSet s := measurableSet_Ici
-  have ho : ∀ x, orderedRttScore b w x y = (s ∩ t).indicator
-      (fun z => ENNReal.ofReal (Real.exp (2 * (w + (rttPrivateLoad : ℝ) * z)))) x := by
+  have ho : ∀ x, (if y ≤ x then cutWeight b w α u v x else 0) = (s ∩ t).indicator
+      (fun z => ENNReal.ofReal (Real.exp (α * (u + v * z)))) x := by
     intro x
-    simp only [orderedRttScore, rttScore, Set.indicator, s, t, Set.mem_inter_iff,
+    simp only [cutWeight, Set.indicator, s, t, Set.mem_inter_iff,
       Set.mem_ofPred_eq, ite_and]
-  have hu : ∀ x, rttScore b w x = t.indicator
-      (fun z => ENNReal.ofReal (Real.exp (2 * (w + (rttPrivateLoad : ℝ) * z)))) x := fun x => by
-    simp only [rttScore, t, Set.indicator, Set.mem_ofPred_eq]
+  have hu : ∀ x, cutWeight b w α u v x = t.indicator
+      (fun z => ENNReal.ofReal (Real.exp (α * (u + v * z)))) x := fun x => by
+    simp only [cutWeight, t, Set.indicator, Set.mem_ofPred_eq]
   simp_rw [ho, hu]
-  rw [weighted_cutoff w (hs.inter ht), weighted_cutoff w ht, mul_left_comm (γ _)]
+  rw [weighted_cutoff α u v (hs.inter ht), weighted_cutoff α u v ht, mul_left_comm (γ _)]
   apply mul_le_mul_right
   refine opposite_events γ (s := {x : ℝ | y ≤ x + a}) (t := {x : ℝ | x + a ∈ t})
     (ht.preimage (measurable_id.add_const a)) ?_ ?_
   · exact fun _ _ h hx => le_trans hx (add_le_add_left h a)
-  · intro u v h hv
+  · intro x₁ x₂ h hv
     simp only [t, Set.mem_ofPred_eq] at hv ⊢
     linarith only [hv, mul_le_mul_of_nonneg_left h hc]
 
-private theorem private_pair (hc : 0 ≤ (rttPrivateLoad : ℝ)) (b w : ℝ) :
-    ∫⁻ y, ∫⁻ x, orderedRttScore b w x y ∂γ ∂γ ≤
-      ENNReal.ofReal (standardNormalMass (2 * (rttPrivateLoad : ℝ) / Real.sqrt 2)) *
-        ∫⁻ x, rttScore b w x ∂γ := by
-  have hp : Antitone (fun y : ℝ => γ {x : ℝ | y ≤ x + 2 * (rttPrivateLoad : ℝ)}) :=
+private theorem private_pair (hc : 0 ≤ (rttPrivateLoad : ℝ)) (b w α u v : ℝ) :
+    ∫⁻ y, ∫⁻ x, (if y ≤ x then cutWeight b w α u v x else 0) ∂γ ∂γ ≤
+      ENNReal.ofReal (standardNormalMass (α * v / Real.sqrt 2)) *
+        ∫⁻ x, cutWeight b w α u v x ∂γ := by
+  have hp : Antitone (fun y : ℝ => γ {x : ℝ | y ≤ x + α * v}) :=
     fun _ _ h => measure_mono fun _ hx => le_trans h hx
-  refine (lintegral_mono (μ := γ) (fixed_competitor hc b w)).trans ?_
+  refine (lintegral_mono (μ := γ) (fixed_competitor hc b w α u v)).trans ?_
   rw [lintegral_mul_const _ hp.measurable]
   exact mul_le_mul_left (normal_difference_eq _).le _
 
@@ -277,35 +282,48 @@ section SharedNetwork
 
 variable [p : WorldPrior ℝ]
 
-private theorem shared_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
-    IndepFun (sharedRttLog (R := R) z)
+private theorem joint_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    IndepFun (fun θ : HyperSpace H R => (sharedRttLog z θ, p.sharedNetwork * θ .xiGlobalNet))
       (fun θ => (θ (.xiHostNet i), θ (.xiHostNet j))) hyperMeasure :=
     indepFun_hyper_of_disjoint (S := {.xiGlobalNet, .xiPairRoute z, .pairBaseRttG z})
       (T := {.xiHostNet i, .xiHostNet j})
       (by rw [Set.disjoint_iff]; rintro c ⟨hc, ht⟩;
           simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at hc ht
           rcases hc with rfl | rfl | rfl <;> simp at ht)
-      (f' := fun g => p.rtt.slope * p.sharedNetwork * g ⟨.xiGlobalNet, by simp⟩ +
+      (f' := fun g => (p.rtt.slope * p.sharedNetwork * g ⟨.xiGlobalNet, by simp⟩ +
         p.rtt.slope * p.routeRtt * g ⟨.xiPairRoute z, by simp⟩ +
-        p.rtt.logSd * g ⟨.pairBaseRttG z, by simp⟩)
+        p.rtt.logSd * g ⟨.pairBaseRttG z, by simp⟩,
+        p.sharedNetwork * g ⟨.xiGlobalNet, by simp⟩))
       (g' := fun g => (g ⟨.xiHostNet i, by simp⟩, g ⟨.xiHostNet j, by simp⟩))
       (fun _ => rfl) (fun _ => rfl) (by fun_prop) (by fun_prop)
 
-private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
-    {f : ℝ × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
-    ∫⁻ θ : HyperSpace H R, f (sharedRttLog z θ, θ (.xiHostNet j), θ (.xiHostNet i)) ∂hyperMeasure =
-      ∫⁻ w, ∫⁻ y, ∫⁻ x, f (w, y, x) ∂γ ∂γ ∂(hyperMeasure (H := H) (R := R)).map (sharedRttLog z) := by
-  let W : HyperSpace H R → ℝ := sharedRttLog z
+private theorem shared_private_indep (i j : H) (z : {p : Sym2 H // ¬ p.IsDiag}) :
+    IndepFun (sharedRttLog (R := R) z)
+      (fun θ => (θ (.xiHostNet i), θ (.xiHostNet j))) hyperMeasure :=
+  (joint_private_indep (R := R) i j z).comp measurable_fst measurable_id
+
+omit p in
+private theorem pair_decompose {A : Type} [MeasurableSpace A] {i j : H} (hij : i ≠ j)
+    {W : HyperSpace H R → A} (hw : Measurable W)
+    (hi : IndepFun W (fun θ => (θ (.xiHostNet j), θ (.xiHostNet i))) hyperMeasure)
+    {f : A × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
+    ∫⁻ θ, f (W θ, θ (.xiHostNet j), θ (.xiHostNet i)) ∂hyperMeasure =
+      ∫⁻ w, ∫⁻ y, ∫⁻ x, f (w, y, x) ∂γ ∂γ ∂(hyperMeasure.map W) := by
   let V : HyperSpace H R → ℝ × ℝ := fun θ => (θ (.xiHostNet j), θ (.xiHostNet i))
-  have hw : Measurable W := by unfold W sharedRttLog; fun_prop
   have hv : Measurable V := by unfold V; fun_prop
-  have hi : IndepFun W V hyperMeasure := shared_private_indep j i z
   have hmap : Measure.map V hyperMeasure = γ.prod γ := host_pair_map hij
   have hd := (indepFun_iff_map_prod_eq_prod_map_map hw.aemeasurable hv.aemeasurable).mp hi
   rw [hmap] at hd
   refine (lintegral_map hf (hw.prodMk hv)).symm.trans ?_
   rw [hd, lintegral_prod _ hf.aemeasurable]
   exact lintegral_congr fun w => lintegral_prod _ (hf.comp measurable_prodMk_left).aemeasurable
+
+private theorem rtt_decompose {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag})
+    {f : ℝ × ℝ × ℝ → ℝ≥0∞} (hf : Measurable f) :
+    ∫⁻ θ : HyperSpace H R, f (sharedRttLog z θ, θ (.xiHostNet j), θ (.xiHostNet i)) ∂hyperMeasure =
+      ∫⁻ w, ∫⁻ y, ∫⁻ x, f (w, y, x) ∂γ ∂γ ∂(hyperMeasure (H := H) (R := R)).map (sharedRttLog z) := by
+  have hw : Measurable (sharedRttLog (R := R) z) := by unfold sharedRttLog; fun_prop
+  exact pair_decompose hij hw (shared_private_indep j i z) hf
 
 /-- For a given shared score the two endpoints have identical independent
 private innovations. A common cutoff therefore has joint mass at least
@@ -354,6 +372,40 @@ theorem rtt_both_lower {i j : H} (hij : i ≠ j) (z : {p : Sym2 H // ¬ p.IsDiag
   rw [← ENNReal.ofReal_add (by positivity) (by positivity),
     ← ENNReal.ofReal_mul (by positivity), two_mul, add_mul]
 
+/-- Hold the global score and the other shared RTT marks together.
+The private normals are independent of them. Under the exponential
+tilt the order test favors larger private draws and, for nonnegative
+RTT loading, the cutoff favors smaller ones. -/
+theorem lintegral_orderedCut_le {i j : H} (hij : i ≠ j)
+    (z : {p : Sym2 H // ¬ p.IsDiag}) (b α v : ℝ) {g : ℝ × ℝ → ℝ} (hg : Measurable g) :
+    let W := fun θ : HyperSpace H R => (sharedRttLog z θ, p.sharedNetwork * θ .xiGlobalNet)
+    let f := fun θ => cutWeight b (W θ).1 α (g (W θ)) v (θ (.xiHostNet i))
+    ∫⁻ θ, (if (θ (.xiHostNet j) : ℝ) ≤ θ (.xiHostNet i) then f θ else 0) ∂hyperMeasure ≤
+      ENNReal.ofReal (if 0 ≤ (rttPrivateLoad : ℝ) then
+        standardNormalMass (α * v / Real.sqrt 2) else 1) * ∫⁻ θ, f θ ∂hyperMeasure := by
+  intro W f
+  by_cases hc : 0 ≤ (rttPrivateLoad : ℝ)
+  case neg =>
+    rw [ite_eq_right hc, ENNReal.ofReal_one, one_mul]
+    exact lintegral_mono fun _ => by split <;> first | exact le_rfl | exact zero_le
+  rw [ite_eq_left hc]
+  have hw : Measurable W := by unfold W sharedRttLog; fun_prop
+  have hi := joint_private_indep (R := R) j i z
+  let F := fun d : (ℝ × ℝ) × ℝ × ℝ => cutWeight b d.1.1 α (g d.1) v d.2.2
+  have hm : Measurable F := by
+    unfold F cutWeight
+    exact Measurable.ite (measurableSet_le (by fun_prop) measurable_const) (by fun_prop) measurable_const
+  have ho : Measurable fun d : (ℝ × ℝ) × ℝ × ℝ =>
+      if d.2.1 ≤ d.2.2 then F d else 0 :=
+    Measurable.ite (measurableSet_le measurable_snd.fst measurable_snd.snd) hm measurable_const
+  refine (pair_decompose hij hw hi ho).le.trans ?_
+  refine le_trans ?_ (mul_le_mul_right (pair_decompose hij hw hi hm).symm.le _)
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun w => ?_
+  dsimp only [F]
+  rw [lintegral_const, measure_univ, mul_one]
+  exact private_pair hc b w.1 α (g w) v
+
 /-- All three shared coordinates are integrated with their original joint law.
 The sign of the loading determines which comparison bound applies. -/
 theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)
@@ -363,25 +415,7 @@ theorem lintegral_orderedRttScore_le {i j : H} (hij : i ≠ j)
       ENNReal.ofReal (if 0 ≤ (rttPrivateLoad : ℝ) then
         standardNormalMass (2 * (rttPrivateLoad : ℝ) / Real.sqrt 2) else 1) *
         ∫⁻ θ : HyperSpace H R, rttScore b (sharedRttLog z θ) (θ (.xiHostNet i)) ∂hyperMeasure := by
-  by_cases hc : 0 ≤ (rttPrivateLoad : ℝ)
-  case neg =>
-    rw [ite_eq_right hc, ENNReal.ofReal_one, one_mul]
-    refine lintegral_mono fun θ => ?_
-    unfold orderedRttScore
-    split
-    · exact le_rfl
-    · exact zero_le
-  rw [ite_eq_left hc]
-  have hf : Measurable fun p : ℝ × ℝ × ℝ => orderedRttScore b p.1 p.2.2 p.2.1 := by
-    apply measurable_orderedRttScore <;> fun_prop
-  have hg : Measurable fun p : ℝ × ℝ × ℝ => rttScore b p.1 p.2.2 := by
-    apply measurable_rttScore <;> fun_prop
-  refine (rtt_decompose (R := R) hij z hf).le.trans ?_
-  rw [rtt_decompose (R := R) hij z hg, ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  refine lintegral_mono fun w => ?_
-  dsimp only
-  rw [lintegral_const, measure_univ, mul_one]
-  exact private_pair hc b w
+  exact lintegral_orderedCut_le (R := R) hij z b 2 rttPrivateLoad measurable_fst
 
 end SharedNetwork
 

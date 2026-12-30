@@ -830,6 +830,26 @@ private theorem tilted_endpoint_le [DecidableEq H] (z : {p : Sym2 H // ¬ p.IsDi
   simp only [expCut, Set.indicator, Set.mem_Iic, div_le_div_iff_of_pos_right hs, Real.exp_zero,
     ENNReal.ofReal_one, le_refl]
 
+/-- Weight one endpoint at its own RTT cutoff, before comparing hosts. -/
+theorem lintegral_cutWeight_le [DecidableEq H] (z : {p : Sym2 H // ¬ p.IsDiag}) (h : H)
+    (α : ℝ) {B : ℝ} (hb : 0 < B) (hr : 0 ≤ pop.rtt.slope) :
+    ∫⁻ θ : HyperSpace H R, cutWeight (Real.log (B / pop.rtt.median)) (sharedRttLog z θ)
+        α (pop.sharedNetwork * θ .xiGlobalNet) pop.privateNetwork (θ (.xiHostNet h)) ∂hyperMeasure ≤
+      ENNReal.ofReal (fpTruncXiNetExp α B) := by
+  have own := tilted_endpoint_le (R := R) z h h α B
+  rw [ite_eq_left (rfl : h = h)] at own
+  simp only [fpTruncXiNetExp, ite_eq_right (not_le.mpr hb), ite_eq_left hr]
+  exact own
+
+theorem admitted_max_log [DecidableEq H] {i j : H} (hij : i ≠ j) {B : ℝ}
+    (θ : HyperSpace H R) (ha : PathSample.baseRtt (extractHyper θ) i j ≤ B) :
+    sharedRttLog (pairOf i j hij) θ +
+        rttPrivateLoad * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ Real.log (B / pop.rtt.median) := by
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  rw [baseRtt_private hij, ← rttPrivateLoad_eq] at ha
+  have hl := Real.log_le_log (Real.exp_pos _) ((le_div_iff₀ hp).mpr ((mul_comm _ _).trans_le ha))
+  rwa [Real.log_exp] at hl
+
 theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
     (hh : h = i ∨ h = j) (α B : ℝ) :
     ∫⁻ θ : HyperSpace H R,
@@ -841,12 +861,7 @@ theorem unified_baseRtt_trunc_xiNet_exp_le [DecidableEq H] {i j h : H} (hij : i 
   let b := Real.log (B / pop.rtt.median)
   let E := fun k (θ : HyperSpace H R) =>
     expCut (α * PathSample.xiNet (extractHyper θ) h) (endpointLog z k θ) b
-  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
-  have ht (θ : HyperSpace H R) (ha : PathSample.baseRtt (extractHyper θ) i j ≤ B) :
-      sharedRttLog z θ + rttPrivateLoad * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ b := by
-    rw [baseRtt_private hij, ← rttPrivateLoad_eq] at ha
-    have hl := Real.log_le_log (Real.exp_pos _) ((le_div_iff₀ hp).mpr ((mul_comm _ _).trans_le ha))
-    rwa [Real.log_exp] at hl
+  have ht := admitted_max_log (R := R) hij (B := B)
   unfold fpTruncXiNetExp
   split
   · next hB =>

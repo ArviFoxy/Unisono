@@ -197,23 +197,110 @@ theorem host_score (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (α B : ℝ) :
   exact gated (Real.measurable_exp.comp (measurable_const.mul (host_meas h)))
     (fpTruncXiNetExp_nonneg ..) (unified_baseRtt_trunc_xiNet_exp_le hij hh α B)
 
-theorem pair_score (hij : i ≠ j) (α B : ℝ) :
-    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
-      (2 * admittedNetExpUpper Real.pi α B) := by
-  rw [admittedNetExpUpper_real]
-  exact gated (Real.measurable_exp.comp (measurable_const.mul (pair_meas i j)))
-    (mul_nonneg (by norm_num) (fpTruncXiNetExp_nonneg ..))
-    (unified_baseRtt_trunc_xiPairNet_exp_le hij α B)
+omit support [DecidableEq H] in
+/-- The two possible endpoints together cost at most two marginal
+moments. At zero tilt their exact combined mass is one. -/
+theorem orderFactor_bounds (α : ℝ) (pairs : ℕ) :
+    2 * standardNormalMass (α * pop.privateNetwork / Real.sqrt 2) ≤ orderFactor Real.pi α pairs ∧
+      orderFactor Real.pi α pairs ≤ 2 := by
+  let x := α * pop.privateNetwork / Real.sqrt 2
+  unfold orderFactor
+  rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  change 2 * standardNormalMass x ≤ 2 * min 1 (centralCdfUpper Real.pi x pairs) ∧
+    2 * min 1 (centralCdfUpper Real.pi x pairs) ≤ 2
+  exact ⟨mul_le_mul_of_nonneg_left (le_min measureReal_le_one (centralCdfUpper_bounds ..).1)
+    (by norm_num), mul_le_of_le_one_right (by norm_num) (min_le_left ..)⟩
 
 omit support [DecidableEq H] in
-theorem ungated_pair (i j : H) (α : ℝ) :
+private theorem order_nonneg (α : ℝ) (pairs : ℕ) : 0 ≤ orderFactor Real.pi α pairs :=
+  (mul_nonneg (by norm_num) (standardNormalMass_nonneg _)).trans (orderFactor_bounds α pairs).1
+
+/-- For each host the other host must lose the comparison. Keep that
+event inside the RTT cutoff until both private normals are integrated. -/
+private theorem admitted_max (hij : i ≠ j) (α B : ℝ) (hr : 0 ≤ pop.rtt.slope) :
+    ∫⁻ θ : HyperSpace H R, {q | baseRtt (extractHyper q) i j ≤ B}.indicator
+      (fun q => ENNReal.ofReal (Real.exp (α * xiPairNet (extractHyper q) i j))) θ ∂hyperMeasure ≤
+    ENNReal.ofReal (2 * standardNormalMass (α * pop.privateNetwork / Real.sqrt 2) *
+      fpTruncXiNetExp α B) := by
+  by_cases hb : 0 < B
+  case neg =>
+    refine le_trans (b := 0) ?_ zero_le
+    rw [← lintegral_zero (μ := (hyperMeasure (H := H) (R := R)))]
+    exact lintegral_mono fun θ => le_of_eq (Set.indicator_of_notMem
+      (fun h => hb ((baseRtt_pos (extractHyper θ) hij).trans_le h)) _)
+  let z := Processes.pairOf i j hij
+  let b := Real.log (B / pop.rtt.median)
+  let m := standardNormalMass (α * pop.privateNetwork / Real.sqrt 2)
+  let F := fun (u v : H) (θ : HyperSpace H R) =>
+    if (θ (.xiHostNet v) : ℝ) ≤ θ (.xiHostNet u) then
+      cutWeight b (sharedRttLog z θ) α (pop.sharedNetwork * θ .xiGlobalNet)
+        pop.privateNetwork (θ (.xiHostNet u)) else 0
+  have hf : Measurable (F i j) := by
+    unfold F cutWeight sharedRttLog
+    refine Measurable.ite (measurableSet_le (by fun_prop) (by fun_prop)) ?_ measurable_const
+    exact Measurable.ite (measurableSet_le (by fun_prop) measurable_const) (by fun_prop) measurable_const
+  have hw (u v : H) (hne : u ≠ v) :
+      ∫⁻ θ, F u v θ ∂hyperMeasure ≤ ENNReal.ofReal (m * fpTruncXiNetExp α B) := by
+    have h := lintegral_orderedCut_le (R := R) hne z b α pop.privateNetwork measurable_snd
+    have hload : 0 ≤ (rttPrivateLoad : ℝ) := mul_nonneg hr
+      (support.positive pop.privateNetwork (by simp [WorldPrior.positiveInputs])).le
+    rw [ite_eq_left hload] at h
+    rw [ENNReal.ofReal_mul (show 0 ≤ m from standardNormalMass_nonneg _)]
+    exact h.trans (mul_le_mul_right (lintegral_cutWeight_le z u α hb hr) _)
+  refine le_trans (b := ∫⁻ θ, F i j θ + F j i θ ∂hyperMeasure) (lintegral_mono fun θ => ?_) ?_
+  · by_cases hg : baseRtt (extractHyper θ) i j ≤ B
+    · have hm := admitted_max_log hij θ hg
+      rw [Set.indicator_of_mem hg, network_max]
+      unfold F cutWeight
+      rcases le_total (θ (.xiHostNet j) : ℝ) (θ (.xiHostNet i)) with h|h
+      · rw [max_eq_left h] at hm ⊢
+        rw [ite_eq_left h,ite_eq_left hm]
+        exact le_self_add
+      rw [max_eq_right h] at hm ⊢
+      rw [ite_eq_left h,ite_eq_left hm]
+      exact le_add_self
+    rw [Set.indicator_of_notMem hg]
+    exact zero_le
+  have hn := mul_nonneg (show 0 ≤ m from standardNormalMass_nonneg _) (fpTruncXiNetExp_nonneg α B)
+  rw [lintegral_add_left hf, mul_assoc, two_mul, ENNReal.ofReal_add hn hn]
+  exact add_le_add (hw i j hij) (hw j i hij.symm)
+
+theorem pair_score (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
+      (cutFactor Real.pi α pairs * admittedNetExpUpper Real.pi α B) := by
+  rw [admittedNetExpUpper_real]
+  have hm := Real.measurable_exp.comp ((measurable_const (a := α)).mul (pair_meas (R := R) i j))
+  unfold cutFactor
+  split
+  · next hr =>
+    refine gated hm (mul_nonneg (order_nonneg ..) (fpTruncXiNetExp_nonneg ..)) ?_
+    exact (admitted_max hij α B (of_decide_eq_true hr)).trans (ENNReal.ofReal_le_ofReal
+      (mul_le_mul_of_nonneg_right (orderFactor_bounds ..).1 (fpTruncXiNetExp_nonneg ..)))
+  rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  exact gated hm (mul_nonneg (by norm_num) (fpTruncXiNetExp_nonneg ..))
+    (unified_baseRtt_trunc_xiPairNet_exp_le hij α B)
+
+omit [DecidableEq H] in
+/-- Directional wander drops the RTT gate, so the order probability
+applies for both signs of the RTT slope. -/
+theorem ungated_pair (hij : i ≠ j) (α : ℝ) (pairs : ℕ) :
     Bound (Set.univ : Set U) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
-      (2 * Real.exp (α^2 * scoreVariance / 2)) := by
+      (orderFactor Real.pi α pairs * Real.exp (α^2 * scoreVariance / 2)) := by
   have h := Real.measurable_exp.comp ((measurable_const (a := α)).mul (pair_meas (R := R) i j))
-  refine ⟨MeasurableSet.univ, h.comp measurable_fst, by positivity, ?_⟩
+  refine ⟨MeasurableSet.univ, h.comp measurable_fst, mul_nonneg (order_nonneg ..)
+    (Real.exp_pos _).le, ?_⟩
   simp only [Set.indicator_univ]
-  exact le_trans (le_of_eq (lintegral_unified_fst h.ennreal_ofReal))
-    (lintegral_exp_network_max_le i j α)
+  refine le_trans (le_of_eq (lintegral_unified_fst h.ennreal_ofReal)) ?_
+  let z := Processes.pairOf i j hij
+  have he := pairScore_exp (R := R) hij z (.pairBaseRttG z) (by simp) (by simp) (by simp)
+    id measurable_id (hasLaw_hyperCoord_fp _) (α * pop.sharedNetwork) (α * pop.privateNetwork) 0 0
+  simp only [zero_mul,add_zero,zero_pow (by decide : 2 ≠ 0)] at he
+  refine le_trans (le_of_eq ((lintegral_congr fun θ => ?_).trans he)) (ENNReal.ofReal_le_ofReal ?_)
+  · dsimp only [Function.comp_apply,Pi.mul_apply]
+    rw [network_max]
+    simp only [mul_add,← mul_assoc]
+  rw [mul_pow,mul_pow,← mul_add,mul_right_comm (2:ℝ)]
+  exact mul_le_mul_of_nonneg_right (orderFactor_bounds ..).1 (Real.exp_pos _).le
 
 
 theorem interfaces (hij : i ≠ j) (B : ℝ) :
@@ -328,9 +415,10 @@ def linkScale (dep : Deployment H R) (j : H) (b : ℕ) (k : LinkDraw)
     (θ (.linkRegimeParam dep.sender j k (linkRegime θ dep.sender j (start dep b p))))
 
 theorem link_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
+    (pairs : ℕ)
     (k : LinkDraw) (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median) :
-    Bound (gate dep.sender j B) (linkScale dep j b k d) (amplitude Real.pi B 2 d) := by
-  have h := ((pair_score (R := R) hj d.slope B).scale hd.le).gauss
+    Bound (gate dep.sender j B) (linkScale dep j b k d) (linkAmplitude Real.pi B pairs d) := by
+  have h := ((pair_score (R := R) hj d.slope B pairs).scale hd.le).gauss
     (c := fun n => .linkRegimeParam dep.sender j k n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     (fp_measurable_linkRegime dep.sender j (start_meas dep b)) (by
@@ -342,7 +430,7 @@ theorem link_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B :
       simp only [linkRegime, linkSwRate, extractHyper,
         he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
     d.logSd
-  rw [real_amplitude]
+  rw [linkAmplitude,real_amplitude]
   unfold linkScale
   simp only [logNorm, Real.exp_add, Real.exp_log hd]
   exact h
@@ -375,13 +463,14 @@ theorem host_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
   exact a
 
 theorem link_jitter_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
+    (pairs : ℕ)
     (k v : LinkDraw) (hne : k ≠ v) (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median) :
     Bound (gate dep.sender j B) (fun p : U =>
       let θ := extractHyper p.1
       linkScale dep j b k d p * Bound.jitterGain
         (θ (.linkRegimeParam dep.sender j v (linkRegime θ dep.sender j (start dep b p)))))
-      (jitterVolatility 1 * amplitude Real.pi B 2 d) := by
-  refine (link_scale dep hj b B k d hd).volatility
+      (jitterVolatility 1 * linkAmplitude Real.pi B pairs d) := by
+  refine (link_scale dep hj b B pairs k d hd).volatility
     (c := fun n => .linkRegimeParam dep.sender j v n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     (fp_measurable_linkRegime dep.sender j (start_meas dep b)) ?_
@@ -424,7 +513,8 @@ theorem host_jitter_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : �
 
 /-- The route latent variable contributes to the RTT and to directional
 wander. Remove the gate before taking its Gaussian moment. -/
-theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ) :
+theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
+    (pairs : ℕ) :
     Bound (gate dep.sender j B)
       (fun p : U =>
         let θ := extractHyper p.1
@@ -432,11 +522,11 @@ theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ)
         logNorm (Real.log d.median + d.slope * (xiPairNet θ dep.sender j +
           pop.routeDirection * xiPair θ dep.sender j)) d.logSd
           (θ (.linkRegimeParam dep.sender j LinkDraw.directionWander
-            (linkRegime θ dep.sender j (start dep b p))))) direction := by
+            (linkRegime θ dep.sender j (start dep b p))))) (direction Real.pi pairs) := by
   let d := pop.directionWander
   have hd : 0 < d.median := support.positive _ (by simp [d, WorldPrior.positiveInputs])
   let z := Processes.pairOf dep.sender j hj
-  have a := ((ungated_pair (R := R) dep.sender j d.slope).scale hd.le).gauss
+  have a := ((ungated_pair (R := R) hj d.slope pairs).scale hd.le).gauss
     (c := fun _ => .xiPairRoute z)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
     (measurable_const (a := (0:ℤ))) (by
@@ -465,13 +555,14 @@ theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ)
   exact a'
 
 
-theorem beacon_mean (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ) :
+theorem beacon_mean (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
+    (pairs : ℕ) :
     Bound (gate dep.sender j B) (fun p => beaconWait (extractHyper p.1) (extractDyn p.2)
-      dep.sender j (start dep b p)) (beacon Real.pi B) := by
+      dep.sender j (start dep b p)) (beacon Real.pi B pairs) := by
   let d := pop.beaconPeriod
   let l := pop.beaconLoad
   have hd : 0 < d.median := support.positive _ (by simp [d, WorldPrior.positiveInputs])
-  have ha := ((pair_score (R := R) hj l.slope B).scale
+  have ha := ((pair_score (R := R) hj l.slope B pairs).scale
     (mul_pos (mul_pos support.beacon (Real.exp_pos l.intercept)) hd).le).gauss
     (c := fun _ => .linkBeaconPerG dep.sender j)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)

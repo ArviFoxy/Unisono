@@ -1438,11 +1438,26 @@ The second component multiplies exp(x/2) in the bound on mean backoff. -/
 def retryFactor (cap : K) :=
   retrySeriesBy cap (fun n v => sDiv v (sMul (sAdd s1 s1) (AlgScalar.sqrt (AlgScalar.ofNat n))))
 
-/-- Bounds on *unnormalized* means on paths with round trip at most b.
-A host uses one endpoint. Link draws use the maximum of two. -/
+/-- Under a tilt by exp(α X), the private score difference in units of
+its standard deviation shifts by α times the private loading over √2.
+Sum the two possibilities for the host attaining the maximum. -/
+def orderFactor (pi α : K) (pairs : Nat) : K :=
+  let two := sAdd s1 s1
+  let z := sDiv (sMul α prior.privateNetwork) (AlgScalar.sqrt two)
+  sMul two (sMin s1 (centralCdfUpper pi z pairs))
+
+/-- With increasing RTT the cutoff disfavors the larger host. When
+RTT decreases, keep both marginal bounds without an order discount. -/
+def cutFactor (pi α : K) (pairs : Nat) : K :=
+  if AlgScalar.le s0 prior.rtt.slope then orderFactor pi α pairs else sAdd s1 s1
+
+/-- Unnormalized means on paths with round trip at most b. -/
 def amplitude (pi b endpoints : K) (law : Unisono.Spec.Exposure K) : K :=
   let noise := sExp (sDiv (squared law.logSd) (sAdd s1 s1))
   sMul (sMul law.median (sMul endpoints (admittedNetExpUpper pi law.slope b))) noise
+
+def linkAmplitude (pi b : K) (pairs : Nat) (law : Unisono.Spec.Exposure K) : K :=
+  amplitude pi b (cutFactor pi law.slope pairs) law
 
 /-- Keep the shared network score inside the RTT gate. The slot scale
 and the failure odds respond to that same score. -/
@@ -1454,36 +1469,37 @@ def retryIntercept : K :=
   sAdd (sAdd prior.failure.intercept (AlgScalar.abs prior.linkFailureMod))
     (AlgScalar.abs prior.channelFailureMod)
 
-def retryWorst (pi b : K) : K :=
+def retryWorst (pi b : K) (pairs : Nat) : K :=
   sMul (retryMean prior.failureCap prior.retryLimit).2
-    (amplitude pi b (sAdd s1 s1) prior.retrySlot)
+    (linkAmplitude pi b pairs prior.retrySlot)
 
 /-- Average the independent failure innovation at the actual handover.
 The two bounded time-varying modulations use their full amplitudes. -/
-def retryAdjusted (pi b : K) : K :=
+def retryAdjusted (pi b : K) (pairs : Nat) : K :=
   let two := sAdd s1 s1
   let sigma := sDiv prior.failure.sd two
   let gain := sMul (sExp (sDiv retryIntercept two)) (sExp (sDiv (squared sigma) two))
   sMul (retryFactor prior.failureCap prior.retryLimit).2
-    (sMul (amplitude pi b two retryExposure) gain)
+    (sMul (linkAmplitude pi b pairs retryExposure) gain)
 
 /-- The route mark also affects admission. Drop that gate for this
 small component before integrating the route and endpoint scores. -/
-def direction : K :=
+def direction (pi : K) (pairs : Nat) : K :=
   let two := sAdd s1 s1
   let d := prior.directionWander
-  let net := sMul two (sExp (sDiv (sMul (squared d.slope) networkVariance) two))
+  let net := sMul (orderFactor pi d.slope pairs)
+    (sExp (sDiv (sMul (squared d.slope) networkVariance) two))
   let route := sExp (sDiv (squared (sMul d.slope prior.routeDirection)) two)
   sMul (sMul (sMul d.median net) route) (sExp (sDiv (squared d.logSd) two))
 
 /-- The period and active amplitude innovation are independent of
 the RTT. Bound the sigmoid by its exponential on admitted paths. -/
-def beacon (pi b : K) : K :=
+def beacon (pi b : K) (pairs : Nat) : K :=
   let two := sAdd s1 s1
   let l := prior.beaconLoad
   let d := prior.beaconPeriod
   let base := sMul (sMul prior.beaconCap (sExp l.intercept)) d.median
-  let score := sMul two (admittedNetExpUpper pi l.slope b)
+  let score := sMul (cutFactor pi l.slope pairs) (admittedNetExpUpper pi l.slope b)
   sMul (sMul (sMul base score) (sExp (sDiv (squared d.logSd) two))) (sExp (sDiv (squared l.sd) two))
 
 structure Means (K : Type) where
@@ -1494,15 +1510,15 @@ structure Means (K : Type) where
   link : K
   retry : K
 
-def means (pi b : K) : Means K :=
+def means (pi b : K) (pairs : Nat) : Means K :=
   let two := sAdd s1 s1
-  let link := amplitude pi b two
-  let route := sAdd (sAdd (link prior.pairWander) direction) (link prior.routeJump)
+  let link := linkAmplitude pi b pairs
+  let route := sAdd (sAdd (link prior.pairWander) (direction pi pairs)) (link prior.routeJump)
   let factor := jitterVolatility (s1 : K)
   let host := sMul factor (amplitude pi b s1 prior.hostJitter)
   let jitter := sMul factor (sAdd (link prior.linkJitter) (link prior.packetJitter))
-  let retry := sMin (retryWorst pi b) (retryAdjusted pi b)
-  ⟨sMul two (admittedNicMoments pi b).1, beacon pi b, route, sAdd host host, jitter, retry⟩
+  let retry := sMin (retryWorst pi b pairs) (retryAdjusted pi b pairs)
+  ⟨sMul two (admittedNicMoments pi b).1, beacon pi b pairs, route, sAdd host host, jitter, retry⟩
 
 def Means.total (m : Means K) : K :=
   sAdd (sAdd (sAdd (sAdd (sAdd m.nic m.beacon) m.route) m.host) m.link) m.retry
@@ -1510,7 +1526,7 @@ def Means.total (m : Means K) : K :=
 /-- Charge the RTT tail once. On its complement the forward path
 leaves at least τ-b seconds for the other delays. Requires 0 < b < τ. -/
 def late (pi τ b : K) (pairs : Nat) : K :=
-  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b).total (sSub τ b))
+  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b pairs).total (sSub τ b))
 
 end Transit
 
@@ -1705,6 +1721,33 @@ def clockRisk (p : DerivedParams K) (delay pi : K) (pairs : Nat) : K :=
 def clockCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
     (pi : K) (pairs : Nat) : K :=
   speakerMean fun r => sMul (premium cfg p r (delay r)) (clockRisk p (delay r) pi pairs)
+
+/-- Squared clock radius if the first budget succeeds. The receiver's
+admission cap also applies when no further budget is available. -/
+def initialEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : List K → K
+  | [] => energy cfg p r p.syncBudget
+  | d :: _ => sMin (energy cfg p r p.syncBudget) (energy cfg p r (exchangePrice p d))
+
+/-- Extra squared error paid at this cutoff. A repeated or decreasing
+cutoff cannot refund an earlier charge. -/
+def increment (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (d : K) (ds : List K) : K :=
+  sMax s0 (sSub (initialEnergy cfg p r ds) (initialEnergy cfg p r (d :: ds)))
+
+/-- The cost of a list of probe deadlines at the supplied failure
+probabilities. All thresholds are in true seconds, for analysis only. -/
+def charges (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (risk : K → K) : List K → K
+  | [] => s0
+  | d :: ds => sAdd (sMul (increment cfg p r d ds) (risk d)) (charges cfg p r risk ds)
+
+/-- On a clock failure at the full budget, try the shorter reserve.
+The packet term must then cover failure at that shorter deadline. -/
+def knownEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi reserve : K) (pairs : Nat) (ds : List K) : K :=
+  sAdd (initialEnergy cfg p r ds)
+    (charges cfg p r (fun d => sAdd (clockRisk p (sMin d reserve) pi pairs)
+      (forcedMuteProbUpper pi d pairs)) ds)
 
 /-- The residual includes the oscillator drift and both device readings.
 Its prior allowance requires no arrival or coverage estimate. -/

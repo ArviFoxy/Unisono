@@ -3547,6 +3547,28 @@ computes Mⱼ from the interface, beacon, route, host jitter, link jitter
 and retry terms. Directional wander shares a latent variable with the
 round trip, so its bound conservatively integrates over all routes.
 
+For a link term with slope α, let X and Y be the independent standard
+normal draws for the two hosts, and let σ be their private loading.
+The link uses the larger host score. Weighting the first host by its
+exponential shifts X by ασ. Under this weighting the probability that
+the first host sets the score is Φ(ασ/√2), since X − Y has variance
+two. With nonnegative RTT slope, the cutoff favors smaller X while
+the comparison favors larger X. Holding the shared draws and Y fixed,
+the joint probability is at most the product. Integrating over Y and
+the shared draws gives the multiplier
+
+    2 Φ(ασ/√2)
+
+on the single-host moment with the cutoff. At zero tilt this is one.
+[`lintegral_orderedCut_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightRttOrder.lean)
+allows different coefficients in the delay and the cutoff.
+[`Transit.pair_score`](../lean/Unisono/Bellman/TransitMoments.lean)
+uses an upper bound for Φ at the requested precision. With decreasing
+RTT it retains both marginal bounds, since the two tests can favor
+the same direction. Directional wander uses the order probability
+for either sign because its calculation has no cutoff. Transmit and
+receive jitter each use their own host.
+
 [`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 evaluates the regime and redraw indices at random times. Changing the
 selected scale or level leaves its index fixed. In particular, the
@@ -3706,6 +3728,11 @@ energy plus the clock allowance. A sufficient test for savings is
 The evaluator reports each intercept with the other unknown set to
 zero, using h = 0. These are separate limits on the same budget.
 The full-prior values of E′ and packetRate remain open.
+
+`Transit.controller_le_deadlines` and `Transit.allLosses_le_deadlines`
+use the same test with successive probe deadlines. In this version z
+is the mean of `knownEnergy` across speakers and `remainingRate`
+replaces `packetRate`. The same E′ covers the remaining requests.
 
 #### Synchronization from two local readings
 
@@ -3907,6 +3934,40 @@ and `none` means that even zero packet cost fails this sufficient test.
 The share measures the extra price of affected capture time. It is
 different from the fraction of packets lost and the fraction of output
 samples missed. Both the actual share and the issue rate remain open.
+
+#### Successive probe deadlines
+
+A short budget can fail on every exchange along an otherwise reliable
+route. Choose a finite list of positive budgets δᵢ per speaker and
+a reserve r. Both δᵢ and min(δᵢ,r) must pass `Fits`. Write aᵢ for
+min(A(B), A(dᵢ)), with dᵢ computed from δᵢ as above. Append a final
+price A(B) and let Δᵢ = max(0, aᵢ₊₁ − aᵢ). A successful exchange in
+every possible cell gives aᵢ. Otherwise pay Δᵢ and test the next
+budget. Increasing budgets make the increments telescope. An empty
+list gives the admission cap.
+
+For each deadline, let tᵢ bound the probability that the base round
+trip exceeds δᵢ. Let ρᵢ bound clock failure at the shorter budget.
+If the longer clock check fails, a timely reply within the shorter
+budget still suffices. On routes with base round trip at most δᵢ,
+`remainingFailure` therefore counts an outage at δᵢ when its clock
+check holds and at min(δᵢ,r) otherwise. This includes routes where the
+base round trip fits only the longer budget.
+
+[`ProbeGrid.moment_le_deadlines`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+proves the following inequalities over the full prior.
+
+    knownEnergy = a₁ + Σᵢ Δᵢ (tᵢ + ρᵢ)
+    Zₛ ≤ speakerMean(knownEnergy) + remainingRate
+    0 ≤ remainingRate ≤ speakerMean(Σᵢ Δᵢ)
+
+The last rate weights each outage by Δᵢ and capture duration before
+averaging. The clock and propagation terms use measurable bounds.
+The finite startup prefix again contributes zero in the limit.
+No independence of packet failures, path lengths and clock events
+is required. The evaluator's one-block reserve can lower the explicit
+clock charge while increasing the unresolved outage rate. Its packet
+room in ms² assumes zero remaining receiver cost.
 
 ### Crediting actual playback
 

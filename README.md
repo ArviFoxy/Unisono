@@ -517,6 +517,13 @@ shorter paths. This replaces the earlier forward propagation and
 `quietLate` charges. With only one capture block the
 [separate bound](docs/theorems.md#delivery-by-a-finite-deadline) still applies.
 
+Each directed link uses the larger of the two host network scores.
+The `transit endpoint factors` line shows the multiplier on a single
+host's mean for each delay term. For an increasing round trip, a
+host with a larger private score is more likely to set the link score
+and less likely to meet the cutoff. The bound uses both effects.
+The slot factor changes when the proof also accounts for failure odds.
+
 For each remote speaker, the `retry` line compares two bounds on mean
 retry delay in microseconds. Both count zero on paths above the round
 trip cutoff. One uses the failure ceiling on every attempt. The other
@@ -997,6 +1004,16 @@ The `probe delivery sum` row uses one capture block as an example budget
 for the two deliveries. Its packet share is the fraction of the extra
 clock allowance that the comparison can afford at the stated issue rate.
 Both the actual share and the issue rate still need full-prior estimates.
+
+The `probe deadlines` row prices a sequence of longer waits. A reply
+that misses the first deadline can still meet the next one. The row
+separates the base round trip from clock uncertainty. If the clock
+check fails for a long wait, the example uses a shorter exchange of at
+most one block. Failure of that exchange stays in the packet term.
+The reported margin sets this term and the remaining receiver costs
+to zero. A positive margin shows how much room the proof has left.
+Actual savings still require bounds on both costs. These deadlines
+only affect the analysis.
 
 With `--windows`, the [first-cover calculation](lean/Unisono/Bellman/Readout.lean)
 uses the delay estimate at the accepted right endpoint of each source

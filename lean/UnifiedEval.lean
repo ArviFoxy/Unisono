@@ -5264,6 +5264,28 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.premium {cfg with host := fun _ => cfg.sender} wait 0 1 == 0 &&
       ProbeGrid.premium cfg wait 0 12 == 0)
     "subtract the peer's timer wait, keep its clock error and cap the incremental price"
+  let steps := [1,2,3,12]
+  let priced := ProbeGrid.charges cfg wait 0
+  let short := ProbeGrid.energy cfg wait 0 (ProbeGrid.exchangePrice wait 1)
+  let middle := ProbeGrid.energy cfg wait 0 (ProbeGrid.exchangePrice wait 2)
+  let cap := ProbeGrid.energy cfg wait 0 wait.syncBudget
+  check (close (ProbeGrid.initialEnergy cfg wait 0 steps) short &&
+      close (priced (fun _ => 1) steps) (cap-short) &&
+      close (priced (fun d => if d < 2 then 1 else 0) steps) (middle-short) &&
+      close (priced (fun _ => 1) [1]) (ProbeGrid.premium cfg wait 0 1) &&
+      close (priced (fun _ => 1) [1,2,2,3]) (cap-short) &&
+      ProbeGrid.increment cfg wait 0 2 [1] == 0 &&
+      ProbeGrid.increment cfg wait 0 12 [] == 0 && middle < cap &&
+      !close (middle-short) (cap-short))
+    "missing only the first budget pays the next radius, exhausting the list pays the cap"
+  let pi := Float.acos (-1)
+  let reservePrice := ProbeGrid.knownEnergy cfg wait 0 pi 1 6 [2]
+  check (close reservePrice (middle + (cap-middle) *
+      (ProbeGrid.clockRisk wait 1 pi 6 + forcedMuteProbUpper pi 2 6)) &&
+      reservePrice < ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2] &&
+      close (ProbeGrid.knownEnergy cfg wait 0 pi 3 6 [2])
+        (ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2]))
+    "only the clock guard uses the shorter reserve, which cannot extend the deadline"
   let a := splitUnplayed (0.25 : Float) 0.5 1.25
   let b := splitUnplayed (0.25 : Float) 1 1.25
   check (close a.1 0.8 && close a.2 0.45 && close b.1 0.25 && close b.2 1 &&
@@ -5484,6 +5506,15 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close scaled analytic && (Transit.retryFactor cap 0).2 == 0 &&
       close (Transit.retryFactor cap 1).2 (cap/2) && !close scaled retry)
     "the odds bound discounts each retry increment at its own depth"
+  let decreasing := {population with rtt := {population.rtt with slope := -1}}
+  let order := fun α => Transit.orderFactor pi α 6
+  let tilt := 1 / population.privateNetwork
+  check (close (order 0) 1 && 1 < order tilt && order tilt < 2 &&
+      close (order tilt + order (-tilt)) 2 && order (-tilt) < 1 &&
+      close (Transit.cutFactor pi tilt 6) (order tilt) &&
+      (letI : WorldPrior Float := decreasing
+       Transit.cutFactor pi tilt 6 == 2 && Transit.orderFactor pi tilt 6 < 2))
+    "the selected endpoint has one unit of mass at zero tilt and a reversed RTT slope removes only the cutoff discount"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -9034,6 +9065,54 @@ private def serviceFixedCost (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let jump := playbackRateCap c.missed cfg.rate * jumpShare p
   tail + latency + tracking + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
 
+/-- Subdivide the first block and each successive doubling at the
+requested CDF resolution. Stop at the admission price or the first
+infeasible exchange. The proof allows any finite list per speaker. -/
+private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Nat) : List Float := Id.run do
+  let mut ds := #[]
+  let mut lo := 0.0
+  let mut hi := block
+  while lo < hi && hi.isFinite && 2 < p.pingMsgs do
+    for i in [1:pairs+2] do
+      let d := lo + (hi-lo) * (i.toFloat / (pairs+1).toFloat)
+      let rtt := ProbeGrid.roundTrip p d
+      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.step p ||
+          ProbeGrid.replyLag p d > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat ||
+          ProbeGrid.exchangePrice p d ≥ p.syncBudget then
+        return ds.toList
+      ds := ds.push d
+    lo := hi
+    hi := hi + hi
+  return ds.toList
+
+private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float) : IO Unit := do
+  let pi := Float.acos (-1)
+  let ds := probeDeadlines p cfg.blockDur pairs
+  let normal := speakerMean fun r => ProbeGrid.initialEnergy cfg p r ds
+  let sum := fun f => speakerMean fun r => ProbeGrid.charges cfg p r f ds
+  let propagation := sum (fun d => forcedMuteProbUpper pi d pairs)
+  let fullClock := sum (fun d => ProbeGrid.clockRisk p d pi pairs)
+  let clock := sum (fun d => ProbeGrid.clockRisk p (min d cfg.blockDur) pi pairs)
+  let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi cfg.blockDur pairs ds
+  let cap := speakerMean fun r => ProbeGrid.energy cfg p r p.syncBudget
+  let total := sum (fun _ => 1)
+  let base := ProbeGrid.base cfg p
+  let charge := c.sync * ProbeBand.sync base known
+  let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
+    else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
+  let agrees := fun x y : Float => (x-y).abs ≤ 1e-10 * max 1 (max x y)
+  unless [normal,propagation,clock,fullClock,known,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
+      (clock ≤ fullClock || agrees clock fullClock) &&
+      agrees (normal + total) cap && agrees (normal + propagation + clock) known do
+    throw (IO.userError "Invalid probe deadline accounting")
+  IO.println (s!"{label} probe deadlines {ds.length} ms {fmtF (1000*(ds.headD 0)) 6} " ++
+    s!"to {fmtF (1000*(ds.getLast?.getD 0)) 6} energy ms² first {fmtF (1e6*normal) 6} " ++
+    s!"propagation {fmtF (1e6*propagation) 6} clock {fmtF (1e6*fullClock) 6} " ++
+    s!"with one-block fallback {fmtF (1e6*clock) 6} known {fmtF (1e6*known) 6} " ++
+    s!"sync cost {fmtF charge 6} margin {fmtF (left-charge) 6} " ++
+    s!"packet room ms² {room} (zero remaining requests and packet excess including fallback, both rates open)")
+
 -- Use one capture block as a physical reference for this diagnostic.
 -- The proof takes a separate delivery budget for each speaker.
 private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Float)
@@ -9065,6 +9144,10 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
     IO.println (s!"{label} after rises with probes /s remaining budget at zero packet premium " ++
       s!"{fmtF roomAtZero 6}, packet share {residual} at zero remaining cost " ++
       "(separate intercepts, both prior rates open)")
+    let mass := longRttMass pi delay pairs
+    IO.println (s!"{label} base RTT above {fmtF (1000*delay) 6} ms on ≥ {fmtF (100*mass) 6}% " ++
+      s!"of remote paths, single cutoff premium on that mass ms² {fmtF (1e6*mass*extra) 6}")
+    reportProbeDeadlines label cfg p c pairs left
     return
   IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable cell ms {fmtF (1000*room) 6} " ++
     s!"reply lag ms {fmtF (1000*lag) 6} measured RTT ms {fmtF (1000*rtt) 6} " ++
@@ -10056,6 +10139,12 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"quiet lateness exposed ≤ {fmtF exposed 6} frames/s weighted {fmtF (weights.missed*exposed) 6} " ++
     "(excludes other sources of lateness)")
   let mut price := joint + exposed
+  let factor := fun α => fmtF (Transit.cutFactor pi α pairs) 6
+  IO.println (s!"{label} transit endpoint factors beacon {factor population.beaconLoad.slope} " ++
+    s!"pair {factor population.pairWander.slope} direction {fmtF (Transit.orderFactor pi population.directionWander.slope pairs) 6} " ++
+    s!"jump {factor population.routeJump.slope} link {factor population.linkJitter.slope} " ++
+    s!"packet {factor population.packetJitter.slope} slot {factor population.retrySlot.slope} " ++
+    s!"slot with odds {factor (Transit.retryExposure : Unisono.Spec.Exposure Float).slope}")
   for j in List.finRange R do
     if cfg.host j != cfg.sender then
       let τ := o.transit cfg j
@@ -10063,9 +10152,9 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       let mut b := cut 0
       for k in [1:pairs+1] do
         if Transit.late pi τ (cut k) pairs < Transit.late pi τ b pairs then b := cut k
-      let v := Transit.means pi b
-      let worst := Transit.retryWorst pi b
-      let adjusted := Transit.retryAdjusted pi b
+      let v := Transit.means pi b pairs
+      let worst := Transit.retryWorst pi b pairs
+      let adjusted := Transit.retryAdjusted pi b pairs
       unless 0 ≤ v.retry && v.retry == min worst adjusted && v.retry.isFinite do
         throw (IO.userError "Invalid retry bound at the transmission cutoff")
       IO.println (s!"{label} retry r{j.val} mean bounds µs worst {fmtF (1e6*worst) 4} " ++

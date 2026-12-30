@@ -647,7 +647,7 @@ private theorem layer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
   exact mul_le_mul_right (baseRtt_gt_prob_le hi hd pairs) _
 
 omit [DecidableEq H] support in
-private theorem tail_nonneg (d : ℝ) (pairs : ℕ) :
+theorem rttTail_nonneg (d : ℝ) (pairs : ℕ) :
     0 ≤ forcedMuteProbUpper Real.pi d pairs := by
   have he : 0 ≤ endpointRttTail Real.pi d pairs :=
     le_min zero_le_one ((standardNormalMass_nonneg _).trans (centralCdfUpper_bounds _ pairs).1)
@@ -727,9 +727,9 @@ theorem forward_gt_prob_le {i : H} (hi : dep.sender ≠ i) {τ z : ℝ} (hτ : 0
     (measurableSet_lt measurable_const (forwardDelay_measurable dep i))]
   refine (lintegral_mono (fun θ => forward_layers dep hi hz (split_mass hz pairs)
     (min_le_left ..) θ)).trans ?_
-  have ha := mul_nonneg hq (tail_nonneg τ pairs)
-  have hc := mul_nonneg hr (tail_nonneg b pairs)
-  have hd := mul_nonneg hh (tail_nonneg (τ+τ) pairs)
+  have ha := mul_nonneg hq (rttTail_nonneg τ pairs)
+  have hc := mul_nonneg hr (rttTail_nonneg b pairs)
+  have hd := mul_nonneg hh (rttTail_nonneg (τ+τ) pairs)
   have hm : Measurable (fun θ => rttLayer dep i τ q θ + rttLayer dep i b (1/2-q) θ) :=
     (measurable_layer dep i τ q).add (measurable_layer dep i b (1/2-q))
   rw [lintegral_add_left hm, lintegral_add_left (measurable_layer dep i τ q), ht,
