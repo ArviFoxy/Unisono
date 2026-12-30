@@ -1022,21 +1022,27 @@ private theorem initial_nonneg (i : ℕ) : 0 ≤ offset i := by
   have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
   exact ite_nonneg (by positivity) le_rfl
 
+variable (kn) in
+/-- Keep the command and device radius separate from the receiver's
+clock interval until the playback and delivery charges can be combined. -/
+private def HistoryBound (v : ℝ) (z : UnifiedSpace H R → Fin R → ℕ → ℝ) : Prop :=
+  ∃ g : UnifiedSpace H R → ℕ → ℝ, (∀ n, Measurable fun ω => g ω n) ∧
+    FrameBound dep g (Real.sqrt v) ∧ 0 ≤ v ∧
+    ∀ ω i, (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la) i ≤
+      ENNReal.ofReal ((g ω i + rms fun j => Real.exp maxClockLogRate * z ω j i)^2)
+
 include hk in
 /-- Charge the causal clock error once, at the first crossing of each
 source frame. Both proofs can use this step even though they separate
 device and oscillator errors differently. -/
-private theorem history_charge [Fintype H] (hR : 0 < R)
+private theorem history_bound [Fintype H] (hR : 0 < R)
     (b : ℝ) (hb : radius ≤ b) (u : Fin R → UnifiedSpace H R → ℕ → ℝ) (v : Fin R → ℝ)
     (x z : UnifiedSpace H R → Fin R → ℕ → ℝ)
     (hu : ∀ j, FrameBound dep (u j) (v j)) (hm : ∀ j i, Measurable fun ω => u j ω i)
     (hn : ∀ ω j i, 0 ≤ u j ω i ∧ 0 ≤ x ω j i)
     (hw : ∀ ω j i, ProbeGrid.factor dep la c kn ω i * x ω j i ≤ z ω j i)
-    (hd : ∀ ω j i, coversRead dep la c kn j ω i (u j ω i + Real.exp maxClockLogRate * x ω j i))
-    (hz : FrameBound dep (fun ω i => rms fun j => Real.exp maxClockLogRate * z ω j i)
-      (Real.sqrt (ProbeBand.widthMoment dep z).toReal)) :
-    Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
-      (ProbeBand.sync (speakerMean fun j => (b + v j)^2) (ProbeBand.widthMoment dep z).toReal) := by
+    (hd : ∀ ω j i, coversRead dep la c kn j ω i (u j ω i + Real.exp maxClockLogRate * x ω j i)) :
+    HistoryBound dep la c kn (speakerMean fun j => (b + v j)^2) z := by
   let f := fun j ω i => offset i + (b + u j ω i)
   let g := fun ω i => rms fun j => f j ω i
   have hf (j i) : Measurable fun ω => f j ω i :=
@@ -1050,20 +1056,13 @@ private theorem history_charge [Fintype H] (hR : 0 < R)
     have h := (initial_bound dep la c (kn := kn)).add (hc.add (hu j) (fun _ => measurable_const))
       (fun _ => measurable_const)
     rwa [zero_add] at h
-  let baseMean := speakerMean fun j => (b + v j)^2
-  have hg' : FrameBound dep g (Real.sqrt baseMean) := by
-    have h := Charge.mean (dep := dep) hR (b := fun j ω i => ENNReal.ofReal ((f j ω i)^2))
-      (a := fun j => (b + v j)^2) (fun j => Charge.of_sq (hf' j) (hf j))
-    refine ⟨Real.sqrt_nonneg _, ?_⟩
-    rw [Real.sq_sqrt h.nonneg]
+  have h := Charge.mean (dep := dep) hR (b := fun j ω i => ENNReal.ofReal ((f j ω i)^2))
+    (a := fun j => (b + v j)^2) (fun j => Charge.of_sq (hf' j) (hf j))
+  refine ⟨g,hg,⟨Real.sqrt_nonneg _,?_⟩,h.nonneg,?_⟩
+  · rw [Real.sq_sqrt h.nonneg]
     simp only [g,rms_sq_eq hR]
     exact h.bound
-  let total := Real.sqrt baseMean + Real.sqrt (ProbeBand.widthMoment dep z).toReal
-  change Charge dep _ (total * total)
-  rw [← sq]
-  refine ⟨sq_nonneg _, sync_meas dep la c, le_trans ?_ (hg'.add hz hg).2⟩
-  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-  refine lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun i => ?_) T
+  intro ω i
   obtain ⟨a,ha⟩ := sync_center dep la c hk ω i hR (fun j =>
     add_nonneg (hn ω j i).1 (mul_nonneg (Real.exp_pos _).le (hn ω j i).2)) (fun j => hd ω j i)
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal (rms_add (fun j => f j ω i)
@@ -1077,10 +1076,25 @@ private theorem history_charge [Fintype H] (hR : 0 < R)
   exact (mul_le_of_le_one_left hf₀ (ProbeGrid.factor_le_one dep la c kn ω i)).trans
     (by unfold f; linarith only [hb])
 
-include hk in
-private theorem probe_charge [Fintype H] (hR : 0 < R) :
+private theorem history_charge [Fintype H] {v : ℝ} {z : UnifiedSpace H R → Fin R → ℕ → ℝ}
+    (hz : FrameBound dep (fun ω i => rms fun j => Real.exp maxClockLogRate * z ω j i)
+      (Real.sqrt (ProbeBand.widthMoment dep z).toReal))
+    (hb : HistoryBound dep la c kn v z) :
     Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
-      (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.directedMoment dep la c kn).toReal) := by
+      (ProbeBand.sync v (ProbeBand.widthMoment dep z).toReal) := by
+  obtain ⟨g,hm,hg,_,h⟩ := hb
+  let total := Real.sqrt v + Real.sqrt (ProbeBand.widthMoment dep z).toReal
+  change Charge dep _ (total * total)
+  rw [← sq]
+  refine ⟨sq_nonneg _, sync_meas dep la c, le_trans ?_ (hg.add hz hm).2⟩
+  exact limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right
+    (lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (h ω) T) _)
+
+include hk in
+private theorem receiver_history [Fintype H] (hR : 0 < R) (z : UnifiedSpace H R → Fin R → ℕ → ℝ)
+    (hz : ∀ ω j i, ProbeGrid.factor dep la c kn ω i *
+      ProbeBand.directedWidth dep la c kn ω j i ≤ z ω j i) :
+    HistoryBound dep la c kn (ProbeBand.base cfg tp) z := by
   have he : ProbeBand.base cfg tp = speakerMean (fun j => (chosen + readLimit j)^2) := by
     unfold ProbeBand.base
     congr 1
@@ -1088,22 +1102,27 @@ private theorem probe_charge [Fintype H] (hR : 0 < R) :
     rw [maxClockLogRateK_eq, captureFrameSq_real, playbackFrameSq_real, sq]
     rfl
   rw [he]
-  refine history_charge dep la c hk hR (chosen) (by rw [radius_eq]; exact min_le_right ..)
+  refine history_bound dep la c hk hR (chosen) (by rw [radius_eq]; exact min_le_right ..)
     (reads) (fun j => readLimit j) (ProbeBand.directedWidth dep la c kn)
-    (ProbeBand.directedWidth dep la c kn)
-    (deviceRead_bound dep la c hk) ?_ ?_ ?_ ?_ (ProbeBand.directedRisk_bound dep la c hk)
+    z (deviceRead_bound dep la c hk) ?_ ?_ hz ?_
   · exact fun j i => measurable_const.mul
       ((measurable_capDevErrSup dep kn i).add (selected_measurable dep la c j i)).abs
   · exact fun ω j i => ⟨mul_nonneg (Real.exp_pos _).le (abs_nonneg _),
       ProbeBand.directedWidth_nonneg dep la c hk ω j i⟩
-  · exact fun ω j i => mul_le_of_le_one_left (ProbeBand.directedWidth_nonneg dep la c hk ω j i)
-      (ProbeGrid.factor_le_one dep la c kn ω i)
   · intro ω j i a
     rw [mul_add, add_comm (reads j ω i)]
     exact add_le_add
       (mul_le_mul_of_nonneg_left (ProbeBand.error_le_directedWidth dep la c hk ω j a) (Real.exp_pos _).le)
       (mul_le_mul_of_nonneg_left ((endpointTimestampError_le dep la c j hk ω i a).2.trans
         (le_abs_self _)) (Real.exp_pos _).le)
+
+include hk in
+private theorem probe_charge [Fintype H] (hR : 0 < R) :
+    Charge dep (fun ω => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la))
+      (ProbeBand.sync (ProbeBand.base cfg tp) (ProbeBand.directedMoment dep la c kn).toReal) := by
+  exact history_charge dep la c (ProbeBand.directedRisk_bound dep la c hk)
+    (receiver_history dep la c hk hR _ fun ω j i => mul_le_of_le_one_left
+      (ProbeBand.directedWidth_nonneg dep la c hk ω j i) (ProbeGrid.factor_le_one dep la c kn ω i))
 
 include hk in
 private theorem sender_charge [Fintype H] (hR : 0 < R) :
@@ -1117,11 +1136,11 @@ private theorem sender_charge [Fintype H] (hR : 0 < R) :
     rw [maxClockLogRateK_eq, sq]
     rfl
   rw [he]
-  refine history_charge dep la c hk hR (radius) le_rfl
+  refine history_charge dep la c (ProbeGrid.risk_bound dep la c hk) ?_
+  refine history_bound dep la c hk hR (radius) le_rfl
     (fun j => errorAt dep la c kn j (fun _ => 0)) v (ProbeGrid.width dep la c kn)
     (ProbeGrid.sharedWidth dep la c kn)
     ?_ (fun j => errorAt_measurable dep la c j measurable_const) ?_ (fun _ _ _ => le_rfl) ?_
-    (ProbeGrid.risk_bound dep la c hk)
   · exact fun j => errorAt_bound dep la c hk j measurable_const
       (FrameBound.static le_rfl (by rw [lintegral_const, measure_univ, mul_one]))
   · exact fun ω j i => ⟨mul_nonneg (Real.exp_pos _).le (abs_nonneg _),
@@ -1131,6 +1150,78 @@ private theorem sender_charge [Fintype H] (hR : 0 < R) :
     rw [← mul_add, add_comm (|_|)]
     exact mul_le_mul_of_nonneg_left ((ProbeGrid.error_le_width dep la c hk ω j a).trans
       (add_le_add le_rfl (le_abs_self _))) (Real.exp_pos _).le
+
+variable (kn) in
+/-- Radius at the first covering step. A frame with no listening pair
+has zero synchronization cost even when a single clock is uncertain. -/
+def ProbeBand.shared (ω : UnifiedSpace H R) (j : Fin R) (n : ℕ) :=
+  ProbeGrid.factor dep la c kn ω n * ProbeBand.directedWidth dep la c kn ω j n
+
+variable (kn) in
+def ProbeBand.jointEnergy (ω : UnifiedSpace H R) (n : ℕ) :=
+  (rms fun j => Real.exp maxClockLogRate * ProbeBand.shared dep la c kn ω j n)^2
+
+/-- Same speaker average as the evaluator, with empty and singleton
+sets of listeners charged zero. The directed width of an absent
+listener is zero by definition of the first covering step. -/
+theorem ProbeBand.jointEnergy_eq (n : ℕ) :
+    ProbeBand.jointEnergy dep la c kn p n =
+      (R : ℝ)⁻¹ * (ProbeGrid.syncShare R (ProbeGrid.active dep la c kn p n).card *
+        ∑ j ∈ ProbeGrid.active dep la c kn p n,
+          (Real.exp maxClockLogRate * ProbeBand.directedWidth dep la c kn p j n)^2) := by
+  rw [ProbeBand.jointEnergy,ProbeBand.rms_sq,Finset.mul_sum _ _ (ProbeGrid.syncShare R _ : ℝ)]
+  refine congrArg ((R : ℝ)⁻¹ * ·) ?_
+  refine (sum_subset (s₁ := ProbeGrid.active dep la c kn p n) (subset_univ _) ?_).symm.trans ?_
+  · intro i _ hi
+    have h : ¬ PlaysFrame (F i) n := by
+      intro hy
+      exact hi (mem_filter.mpr ⟨mem_univ _, (playTime_isSome_iff ((W).speaker i).out (F i) n).mpr hy⟩)
+    rw [ProbeBand.shared, ProbeBand.uncovered_directedWidth dep la c p i h,mul_zero,mul_zero]
+    norm_num
+  refine sum_congr rfl fun j _ => ?_
+  rw [ProbeBand.shared,mul_left_comm, mul_pow,ProbeGrid.factor,
+    Real.sq_sqrt (ProbeGrid.syncShare_mem _).1]
+
+omit pop support in
+private theorem split_square {a : ℝ} (ha : 0 < a) (x y : ℝ) :
+    ENNReal.ofReal ((x+y)^2) ≤ ENNReal.ofReal (1+a) * ENNReal.ofReal (x^2) +
+      ENNReal.ofReal (ProbeBand.receiverPart a 1) * ENNReal.ofReal (y^2) := by
+  change _ ≤ _ + ENNReal.ofReal ((1+1/a)*1) * _
+  rw [mul_one,← ENNReal.ofReal_mul (by positivity : 0 ≤ 1+a),
+    ← ENNReal.ofReal_mul (by positivity : 0 ≤ 1+1/a),← ENNReal.ofReal_add (by positivity) (by positivity)]
+  refine ENNReal.ofReal_le_ofReal ((mul_le_mul_iff_right₀ ha).mp ?_)
+  have he : a*(1+1/a) = a+1 := by rw [mul_add,mul_one,mul_one_div,div_self ha.ne']
+  rw [mul_add,← mul_assoc a (1+1/a),he]
+  linarith only [sq_nonneg (a*x-y)]
+
+/-- The coefficient is constant across frames, so the evaluator can
+multiply the time integral by it just once. -/
+def ProbeBand.clockPrice (a : ℝ) : ℝ≥0∞ :=
+  c.sync * ENNReal.ofReal (ProbeBand.receiverPart a 1)
+
+variable (kn) in
+def ProbeBand.clockPrefix (a : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  ProbeBand.clockPrice c a * (unifiedWorld dep ω).accruedFrames
+    (fun i => ENNReal.ofReal (ProbeBand.jointEnergy dep la c kn ω i)) T
+
+include hk in
+private theorem split_history [Fintype H] (hR : 0 < R) {a : ℝ} (ha : 0 < a) :
+    ∃ f : UnifiedSpace H R → ℕ → ℝ≥0∞,
+      Charge dep f ((c.sync : ℝ) * ProbeBand.fixedPart a (ProbeBand.base cfg tp) +
+        (scores).2.1 + (scores).2.2) ∧
+      ∀ ω i, timingOnlyBill dep la c kn ω i ≤ f ω i +
+        ProbeBand.clockPrice c a * ENNReal.ofReal (ProbeBand.jointEnergy dep la c kn ω i) := by
+  obtain ⟨g,hm,hg,hv,hs⟩ := receiver_history dep la c hk hR
+    (ProbeBand.shared dep la c kn) (fun _ _ _ => le_rfl)
+  have hc := (Charge.of_sq hg hm).scale (by positivity : 0 ≤ 1+a)
+  rw [Real.sq_sqrt hv] at hc
+  refine ⟨_,timingAtSync_charge dep la c hk pairs hR hc,?_⟩
+  intro ω i
+  unfold timingOnlyBill timingAtSync ProbeBand.clockPrice
+  rw [add_right_comm _ _ (_ * ENNReal.ofReal _), add_right_comm _ _ (_ * ENNReal.ofReal _),
+    mul_assoc, ← mul_add]
+  exact add_le_add (add_le_add (mul_le_mul_right ((hs ω i).trans (split_square ha _ _)) _)
+    le_rfl) le_rfl
 
 end ProbePrice
 
@@ -2341,21 +2432,61 @@ private theorem frames_with_tail {f : UnifiedSpace H R → ℕ → ℝ≥0∞} {
   simp only [zero_add, ← mul_assoc] at hb
   exact (longRun_add_le _ _).trans (add_le_add hb h.bound)
 
+omit [Fintype H] in
+include hk in
+private theorem probeTiming_prefix (hR : 0 < R) (ω : UnifiedSpace H R) (T : Time) :
+    let w := unifiedWorld dep ω
+    let f := (S).plays w la
+    c.sync * w.accruedFrames (w.syncCost f) T +
+      c.latency * w.accruedFrames (w.latencyCost f) T +
+      c.tracking * w.accruedFrames (w.trackingCost f) T ≤ probeTiming dep la c kn T ω := by
+  have hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n := by
+    refine ⟨sampleBudget dep T, le_of_not_gt fun ht => ?_⟩
+    exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
+      ((unifiedWorld_capture_lt_bound dep ω ht).trans_le (Nat.le_ceil _)))
+  have ht := timingOnlyBill_le dep la c hk ω hR T hex
+  simp only [ENNReal.ofReal_zero,zero_mul,sum_const_zero,mul_zero,add_zero] at ht
+  exact ht.trans_eq (add_comm ..)
+
 include hk in
 theorem probeTiming_bounds (hR : 0 < R) :
     TimingBound dep la c kn (probeTimingRate dep la c kn pairs) := by
-  have h := admitted_probe_charge dep la c hk pairs hR
-  have hb := frames_with_tail dep la c (kn := kn) h
-  refine ⟨probeTiming dep la c kn, hb.1, ?_, hb.2⟩
-  · intro ω T
-    have hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n := by
-      refine ⟨sampleBudget dep T, le_of_not_gt fun ht => ?_⟩
-      exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
-        ((unifiedWorld_capture_lt_bound dep ω ht).trans_le (Nat.le_ceil _)))
-    have ht := timingOnlyBill_le dep la c hk ω hR T hex
-    simp only [ENNReal.ofReal_zero,zero_mul,sum_const_zero,mul_zero,add_zero] at ht
-    unfold probeTiming
-    exact ht.trans_eq (add_comm ..)
+  have hb := frames_with_tail dep la c (kn := kn) (admitted_probe_charge dep la c hk pairs hR)
+  exact ⟨probeTiming dep la c kn, hb.1, probeTiming_prefix dep la c hk hR, hb.2⟩
+
+variable (kn) in
+/-- All timing charges other than the receiver clock intervals.
+Any positive ratio is valid simultaneously for all network draws. -/
+def splitTimingRate (a : ℝ) : ℝ≥0∞ :=
+  ENNReal.ofReal V * slotCharge (0 : ℝ) +
+    ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.fixedPart a (ProbeBand.base cfg tp) +
+      (scores).2.1 + (scores).2.2)
+
+include hk in
+/-- Keep the receiver's uncertainty inside the playback prefix.
+Only the fixed part needs measurability to split the expectation. -/
+theorem splitTiming_bounds (hR : 0 < R) {a : ℝ} (ha : 0 < a) :
+    ∃ f : Time → UnifiedSpace H R → ℝ≥0∞, (∀ T, Measurable (f T)) ∧
+      (longRun (fun T => ∫⁻ ω, f T ω ∂unifiedMeasure) ≤ splitTimingRate dep la c kn pairs a) ∧
+      ∀ T ω, let w := unifiedWorld dep ω
+             let x := (S).plays w la
+             c.sync * w.accruedFrames (w.syncCost x) T +
+               c.latency * w.accruedFrames (w.latencyCost x) T +
+               c.tracking * w.accruedFrames (w.trackingCost x) T ≤
+               f T ω + ProbeBand.clockPrefix dep la c kn a T ω := by
+  obtain ⟨g,hg,hs⟩ := split_history dep la c hk pairs hR ha
+  have hb := frames_with_tail dep la c (kn := kn) hg
+  refine ⟨_,hb.1,hb.2,?_⟩
+  intro T ω
+  refine (probeTiming_prefix dep la c hk hR ω T).trans ?_
+  unfold probeTiming ProbeBand.clockPrefix
+  rw [add_assoc]
+  refine add_le_add le_rfl ?_
+  have he := (unifiedWorld dep ω).accruedFrames_weighted 1 (ProbeBand.clockPrice c a)
+    (g ω) (fun i => ENNReal.ofReal (ProbeBand.jointEnergy dep la c kn ω i)) T
+  simp only [one_mul] at he
+  rw [he]
+  exact (unifiedWorld dep ω).accruedFrames_mono (hs ω) T
 
 include hk in
 /-- At any common price below every speaker’s unused timing allowance,

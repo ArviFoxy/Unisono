@@ -7587,6 +7587,11 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
       observe band (arrival (.feedback 0 [] [])) == band)
     "one-way evidence cannot invent a reverse bound, widen it or use a foreign clock"
   let common := ProbeBand.pairDrift ((0.0001,0) : Float × Float) (0.0001,0)
+  let split (v : Float) := ProbeBand.fixedPart 2 4 + ProbeBand.receiverPart 2 v
+  check (close (split 16) (ProbeBand.sync 4 16) && ProbeBand.sync 4 1 < split 1 &&
+      ProbeBand.shortfall (10 : Float) 4 12 == 2 && ProbeBand.shortfall (10 : Float) 4 15 == 0 &&
+      ProbeBand.shortfall (10 : Float) 4 8 == 6 && ProbeBand.shortfall (10 : Float) 0 8 == 2)
+    "charge the clock and playback together before discarding unused delivery credit"
   let large := ProbeBand.pairDrift ((0,0) : Float × Float) (0,1)
   let arm := ProbeBand.pairDrift ((0,0) : Float × Float) (0.0001,0)
   check (common == 0 && close large ProbeBand.drift &&
@@ -9367,6 +9372,14 @@ private def serviceFixedCost (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let jump := playbackRateCap c.missed cfg.rate * jumpShare p
   tail + latency + tracking + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
 
+/-- Use one hardware block as the receiver radius for the tangent.
+Only the analysis uses this choice. The theorem permits any positive ratio. -/
+private def clockSplit (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) :
+    Float × Float :=
+  let base := ProbeBand.base cfg p
+  let ratio := cfg.blockDur / Float.sqrt base
+  (ratio, p.weights.sync * ProbeBand.fixedPart ratio base)
+
 /-- Subdivide the first block and each successive doubling at the
 requested CDF resolution. Stop at the admission price or the first
 infeasible exchange. The proof allows any finite list per speaker. -/
@@ -10014,8 +10027,10 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
 /-- Measure the room total on a single draw. Take the positive part
 before any average across draws. A warm window counts only its own
 source prefix increment, even for requests for older audio. -/
-private def reportDeadlineBalance (label : String) (seed size : Nat) (t : Trial)
-    (w : Window) (missed : Float) : IO Unit := do
+private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig (Fin H) R Float)
+    (params : DerivedParams Float) (t : Trial) (w : Window) : IO Unit := do
+  let size := cfg.capBlock
+  let missed := params.weights.missed
   let slots := (t.gaps.map OutputGaps.slots).sum
   let issued := (t.gaps.map fun g => g.checked.service.issued).sum
   let frames := size * (t.gaps.map fun g => g.checked.service.receipts.direct.blocks).sum
@@ -10048,6 +10063,21 @@ private def reportDeadlineBalance (label : String) (seed size : Nat) (t : Trial)
   IO.println (s!"WireBalance {label} seed={seed} onTimeAllowance={fmtF used 6} " ++
     s!"output={fmtF (left output) 6} supply={fmtF (left supply) 6} " ++
     s!"outputCostPerSec={fmtF (cost output) 9} supplyCostPerSec={fmtF (cost supply) 9}")
+  let ratio := (clockSplit cfg params).1
+  let clock := params.weights.sync * ProbeBand.receiverPart ratio t.result.sharedClock.1
+  let earned := price (issued + opened + late) + missed * used / scale
+  let joint (n : Nat) := ProbeBand.shortfall (price n) clock earned
+  let check (n deficit : Nat) :=
+    let q := joint n
+    let separate := clock + cost deficit
+    q.isFinite && 0 ≤ q && (q ≤ separate || agrees q separate) &&
+      (cost deficit ≤ q || agrees q (cost deficit)) &&
+      agrees (ProbeBand.shortfall (price n) 0 earned) (cost deficit)
+  unless clock.isFinite && 0 ≤ clock && check slots output && check frames supply do
+    throw (IO.userError "Inconsistent joint clock and delivery charges")
+  IO.println (s!"ClockBalance {label} seed={seed} clockPerSec={fmtF clock 9} " ++
+    s!"creditPerSec={fmtF earned 9} outputCostPerSec={fmtF (joint slots) 9} " ++
+    s!"supplyCostPerSec={fmtF (joint frames) 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -10171,7 +10201,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"skipOnly={q.skipOnly} saveMute={q.saveMute} saveSkip={q.saveSkip} " ++
           s!"skipFloor={q.skipFloor} information={q.information} weightedPerSec={fmtF saving 9}")
     if o.windows && freshCapacity cfg params then
-      reportDeadlineBalance label (o.seed+i) cfg.capBlock t w weights.missed
+      reportDeadlineBalance label (o.seed+i) cfg params t w
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
@@ -10616,6 +10646,14 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"transit {fmtF (missed*price) 6} rises {fmtF rises 6} " ++
     s!"budget for sync and remaining cost {fmtF left 6} " ++
     s!"after admission sync cap {fmtF (left-sync) 6} (prior remaining cost open)")
+  let (ratio,baseCost) := clockSplit cfg params
+  let perMsSq := weights.sync * ProbeBand.receiverPart ratio 1e-6
+  unless ratio.isFinite && 0 < ratio && baseCost.isFinite && 0 ≤ baseCost &&
+      perMsSq.isFinite && 0 ≤ perMsSq && (left-baseCost).isFinite do
+    throw (IO.userError "Invalid joint clock and delivery price")
+  IO.println (s!"{label} joint clock and delivery /s ratio {fmtF ratio 9} " ++
+    s!"fixed sync {fmtF baseCost 6} per ms² {fmtF perMsSq 6} " ++
+    s!"margin {fmtF (left-baseCost) 6} (prior joint shortfall open)")
   reportProbeExchanges label cfg params weights pairs left true
 
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)

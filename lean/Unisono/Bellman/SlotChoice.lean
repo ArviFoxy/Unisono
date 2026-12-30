@@ -682,7 +682,7 @@ local notation "W" p:max => unifiedWorld dep p
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "F" p:max => CodedSolution.plays (S) (W p) la
 
-private theorem measurable_skips (t : Time) :
+theorem measurable_skips (t : Time) :
     Measurable (skipPrefix dep la c (kn := kn) t) := by
   let : MeasurableSpace H := ⊤
   let : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩

@@ -667,6 +667,63 @@ theorem below_silence_of_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (unified_silence_avgExpectedCost_lt_top dep la c).ne hle hs).not_ge
       (controller_add_source_le dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
+/-- The only unevaluated quantity in this comparison is the joint
+shortfall. The coefficient of clock uncertainty is an analysis
+parameter and never enters the receiver. -/
+def jointAllowance (target : Time → U → ℕ) (pairs : ℕ) (ratio h : ℝ) :=
+  Balance.fixedCost dep la c kn pairs ratio +
+    (c.missed * debit dep τs cuts pairs +
+      (Balance.jointRate dep la c hk τs cuts target ratio h + ENNReal.ofReal (switchRate cfg tp h)))
+
+local notation "jointOutput" => jointAllowance dep τs cuts la c hk (Balance.slots dep)
+local notation "jointSupply" => jointAllowance dep τs cuts la c hk (Balance.source dep)
+
+omit hp in
+/-- Charge the part actually withdrawn from betweenLoss using
+coincident clock and service errors, or the earlier separate bounds
+when cheaper. All sender and continuation decisions stay visible. -/
+theorem excess_le_joint (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) (jointOutput pairs ratio h)) atTop := by
+  have ht : receiverPrefixRate dep la c (kn := kn) ≤ jointOutput pairs ratio h :=
+    (Balance.receiver_le dep la c hk τs cuts hR hb ratio pairs hr hh).trans
+      (add_le_add le_rfl (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _)
+        le_rfl))
+  refine (excess_le_decisions dep la c hk hσ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_remaining dep la c l j hk true)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (le_min (settledBetween_rate dep la c l hk _ hR pairs)
+      ((settledBetween_le_receiver dep la c l hk _).trans ht)))
+
+/-- Compare to silence under the complete prior. The only common
+callback cost to restore is the one lost on late device requests. -/
+theorem controller_add_source_le_joint (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + gross ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + (jointSupply pairs ratio h + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  refine add_le_add ((Balance.receiver_add_source_le dep la c hk τs cuts hR hb ratio
+    pairs hr hh).trans ?_) le_rfl
+  exact add_le_add le_rfl (add_le_add le_rfl
+    (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) le_rfl))
+
+/-- One sufficient inequality on the network prior. A positive
+margin with the residual set to zero is insufficient on its own. -/
+theorem below_silence_of_joint (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    (hs : jointSupply pairs ratio h + late < gross) :
+    (P).avgExpectedCost unifiedMeasure (W) la c <
+      (Z).leastExpectedCost unifiedMeasure (W) la c := by
+  rw [silence_least_eq_avg]
+  by_contra! hle
+  exact (ENNReal.add_lt_add_of_le_of_lt
+    (unified_silence_avgExpectedCost_lt_top dep la c).ne hle hs).not_ge
+      (controller_add_source_le_joint dep τs cuts hcut hc hR la c hk hb hp pairs hr hh)
+
 end Rises
 
 theorem controller_le (pairs : ℕ) :

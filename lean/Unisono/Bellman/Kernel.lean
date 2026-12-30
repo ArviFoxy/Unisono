@@ -1824,6 +1824,18 @@ capture times. The second moment is weighted by covered duration. -/
 def sync (fixed moment : K) : K :=
   square (sAdd (AlgScalar.sqrt fixed) (AlgScalar.sqrt moment))
 
+/-- Split the square of the sum of two radii. At a positive ratio
+of receiver to device radius the two charges sum to the exact square.
+Away from that ratio their sum is an upper bound. -/
+def fixedPart (ratio fixed : K) : K := sMul (sAdd s1 ratio) fixed
+
+def receiverPart (ratio moment : K) : K := sMul (sAdd s1 (sDiv s1 ratio)) moment
+
+/-- All arguments are in the same cost units. Subtract earned credit
+only once, after combining the clock charge with the playback target. -/
+def shortfall (target clock earned : K) : K :=
+  sMax s0 (sSub (sAdd target clock) earned)
+
 end ProbeBand
 
 namespace ProbeGrid

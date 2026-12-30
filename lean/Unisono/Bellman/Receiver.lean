@@ -631,6 +631,57 @@ theorem decisionLosses_le_receiver :
       residualDecisions dep la c L n hk + (D) (handoversThrough (AlgConfig.ofDeployment dep) n) :=
   decisionLosses_le_settled dep la c L n hk false
 
+/-- All five components above the compulsory callback cost on the
+same prefix. The controller cannot trade an error on one trajectory
+for unused credit on another trajectory inside this expression. -/
+def receiverPrefix (t : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+  let w := unifiedWorld dep p
+  let f := (S).plays w la
+  frameBill c w f t + c.roughness * w.accruedOutputs (w.roughnessCost f) t +
+    serviceExcess dep la c (kn := kn) t p
+
+def receiverPrefixRate : ℝ≥0∞ :=
+  longRun fun t => ∫⁻ p, receiverPrefix dep la c (kn := kn) t p ∂unifiedMeasure
+
+/-- Telescope the settled part of the Bellman comparison before
+taking the common horizon limit. No device closure is charged twice. -/
+theorem settledBetween_le_receiver (B : ℕ → ℕ) :
+    limsup (fun j => settledBetween dep la c L j hk true (B j)) atTop ≤
+      receiverPrefixRate dep la c (kn := kn) := by
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    settledBetween_le dep la c L j hk true (B j))).trans ?_
+  let obs := fun (j : ℕ) (p : UnifiedSpace H R) =>
+    let w := unifiedWorld dep p
+    let f := (S).plays w la
+    let frames := frameBill c w (observedPlays w f (w.source.handed (B j))) j
+    let rough := c.roughness * w.accruedOutputs (settledRoughness w f (B j)) j
+    min (cap dep c L) ((frames + rough +
+      (settledService c w f (B j) j - callbackValue dep c j p)) / ENNReal.ofReal (j : ℝ))
+  have h := limsup_lintegral_le_longRun_lintegral (P := unifiedMeasure)
+    (fun p t => receiverPrefix dep la c (kn := kn) t p) tendsto_natCast_atTop_atTop
+    (obs := obs) (e := fun _ => 0) (Eventually.of_forall fun p j => by
+      rw [add_zero]
+      exact (min_le_right ..).trans (ENNReal.div_le_div_right (add_le_add
+        (add_le_add (frameBill_le c _ _ _ _) (mul_le_mul_right (settled_rough_le _ _ _ _) _))
+        (tsub_le_tsub_right (settledService_le c _ _ _ _) _)) _))
+  rw [limsup_const,add_zero] at h
+  exact h
+
+omit [Fintype H] in
+/-- Restore the common device cost only in the absolute bound. -/
+theorem controller_le_receiver (hR : 0 < R) {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c ≤
+      receiverPrefixRate dep la c (kn := kn) + ENNReal.ofReal (Callback.creditLimit dep c a) := by
+  refine le_trans ?_ ((longRun_add_le _ _).trans
+    (add_le_add le_rfl (Callback.callbackValue_rate dep c hR ha)))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [← lintegral_add_right _ (measurable_callbackValue dep c t)]
+  refine lintegral_mono fun p => ?_
+  rw [receiverPrefix,add_assoc]
+  exact add_le_add le_rfl le_tsub_add
+
 /-- Charge the whole prefix once. The service rate is the expectation of
 the actual play/mute excess, including skips. A small analytic bound on
 the remaining opportunity loss is still needed. -/

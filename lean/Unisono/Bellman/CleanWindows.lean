@@ -783,6 +783,26 @@ theorem forecastMargin_prediction (rendered : Time → ℝ≥0∞) :
   rw [add_mul,one_mul,mul_add,add_assoc]
   exact add_le_add le_rfl (add_le_add le_rfl (mul_le_mul_right (predictedCredit_error dep la c hk t) _))
 
+private theorem issuedService_split (p : U) :
+    (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal (issuedService dep la c hk p r ((K) p r)) ≤
+      c.missed * Restart.withheld dep la c hk T p + skipPrefix dep la c (kn := kn) T p := by
+  rw [Restart.withheld,skipPrefix,mul_left_comm (c.missed : ℝ≥0∞),← mul_add,
+    mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
+  simp only [issuedService,issuedBill_paid dep la c hk]
+  exact ENNReal.ofReal_add_le.trans (add_le_add (by
+    rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]) le_rfl)
+
+/-- Keep service and the clock errors of the same prefix together.
+A device closure is already in the compulsory part of the price. -/
+theorem serviceExcess_le_withheld (p : U) :
+    serviceExcess dep la c (kn := kn) T p ≤
+      c.missed * Restart.withheld dep la c hk T p + skipPrefix dep la c (kn := kn) T p := by
+  rw [serviceExcess_eq dep la c hk]
+  refine le_trans ?_ (issuedService_split dep la c hk T p)
+  exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+    (sub_nonneg.mp (issuedService_bounds dep la c hk p r _).1)) _
+
 /-- The asymptotic forecast charge accounts for withheld commands.
 Actual skips enter separately, including after device erasures. -/
 theorem issuedRate_split :
@@ -799,12 +819,7 @@ theorem issuedRate_split :
   rw [← lintegral_const_mul _ (measurable_withheld dep la c hk t),
     ← lintegral_add_left hm]
   refine lintegral_mono fun p => ?_
-  rw [Restart.withheld,skipPrefix,mul_left_comm (c.missed : ℝ≥0∞),← mul_add,
-    mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
-  refine mul_le_mul_right (sum_le_sum fun i _ => ?_) _
-  simp only [issuedService,issuedBill_paid dep la c hk]
-  exact ENNReal.ofReal_add_le.trans (add_le_add (by
-    rw [ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal]) le_rfl)
+  exact issuedService_split dep la c hk t p
 
 /-- Choose the smallest of three bounds on the same skips. The jump
 allowance uses neither timing forecasts nor empirical position changes. -/
