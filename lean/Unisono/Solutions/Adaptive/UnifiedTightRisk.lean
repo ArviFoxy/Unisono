@@ -113,7 +113,7 @@ private theorem uniform_if {m : ℝ} (hm : m ≤ 1) (a b : ℝ≥0∞) :
   rw [lintegral_piecewise measurableSet_Iio.nullMeasurableSet, setLIntegral_const, setLIntegral_const,
     prob_compl_eq_one_sub measurableSet_Iio,h]
 
-private theorem sample_avg (x : LossInputs ℝ) (hm : x.mac ∈ Set.Icc (0 : ℝ) 1)
+theorem sample_avg (x : LossInputs ℝ) (hm : x.mac ∈ Set.Icc (0 : ℝ) 1)
     (hd : x.drop ∈ Set.Icc (0 : ℝ) 1) :
     (∫⁻ u, ∫⁻ v, if (x.sample u v).isSome then (1 : ℝ≥0∞) else 0
       ∂unitUniform ∂unitUniform) = ENNReal.ofReal x.risk := by
@@ -848,23 +848,26 @@ theorem measurable_originalSelected [population : WorldPrior ℝ] [TimingSupport
   exact (MeasurableSet.const _).inter ((measurableSet_lt (hw.handed b) measurable_const).inter
       (measurableSet_eq_fun (measurable_originalIndex dep la c hk r b) measurable_const))
 
+omit [Fintype H] in
+theorem measurable_lost_at_handover [population : WorldPrior ℝ] [TimingSupport population] :
+    MeasurableSet {p | (lossAtSend dep p dep.sender (dep.host r)
+        ((unifiedWorld dep p).source.handed b) q).isSome} := by
+  have he (p : UnifiedSpace H R) (s : Time) :
+      (lossAtSend dep p dep.sender (dep.host r) s q).isSome ↔
+      (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s q = none := by
+    rw [Option.isSome_iff_ne_none, ne_eq, lossAtSend_none, not_not]
+    change _ ↔ PathSample.delivery _ _ _ _ _ _ _ = _
+    rw [PathSample.delivery]
+    split
+    next h => exact iff_of_true h rfl
+    next h => exact iff_of_false h (by nofun)
+  simp_rw [he]
+  exact measurable_noDelivery dep r b q (unifiedWorld_measurableWorld dep)
+
 theorem measurable_offsetLoss [population : WorldPrior ℝ] [TimingSupport population] (off : ℕ) :
     Measurable (offsetLoss dep la c hk r b q T off) := by
-  have hw := unifiedWorld_measurableWorld dep
   have hsel := measurable_originalSelected dep la c hk r b q T
-  have hl : MeasurableSet {p | (lossAtSend dep p dep.sender (dep.host r)
-        ((unifiedWorld dep p).source.handed b) (q + off)).isSome} := by
-    have he (p : UnifiedSpace H R) (s : Time) :
-        (lossAtSend dep p dep.sender (dep.host r) s (q + off)).isSome ↔
-        (unifiedWorld dep p).network.deliver dep.sender (dep.host r) s (q + off) = none := by
-      rw [Option.isSome_iff_ne_none, ne_eq, lossAtSend_none, not_not]
-      change _ ↔ PathSample.delivery _ _ _ _ _ _ _ = _
-      rw [PathSample.delivery]
-      split
-      next h => exact iff_of_true h rfl
-      next h => exact iff_of_false h (by nofun)
-    simp_rw [he]
-    exact measurable_noDelivery dep r b (q + off) hw
+  have hl := measurable_lost_at_handover dep r b (q + off)
   exact Measurable.ite hsel (Measurable.ite hl measurable_const measurable_const) measurable_const
 
 
@@ -1819,7 +1822,7 @@ private theorem above_step {f : ℝ → Bool} {hi lo : ℝ}
 
 -- The first two coordinates of retrySteps give the next threshold and
 -- the scale of the next backoff. Neither depends on the packet uniform.
-private abbrev macSteps (p u : ℝ) :=
+abbrev macSteps (p u : ℝ) :=
   retrySteps (· * ·) (· + ·) (fun x y => decide (x < y)) 0 1 p u
 
 private theorem macSteps_data (p u : ℝ) (n : ℕ) :
@@ -1832,7 +1835,7 @@ private theorem macSteps_data (p u : ℝ) (n : ℕ) :
     rw [ih.1, ih.2, pow_succ p (n+1), pow_succ (2 : ℝ) n, mul_two]
     exact ⟨rfl,rfl⟩
 
-private theorem macSteps_next (p u : ℝ) (n : ℕ) :
+theorem macSteps_next (p u : ℝ) (n : ℕ) :
     (macSteps p u (n+1)).2.2 =
       if u < p ^ (n+1) then 2 ^ n else (macSteps p u n).2.2 := by
   change (if decide (u < (macSteps p u n).1) then (macSteps p u n).2.1

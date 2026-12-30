@@ -502,14 +502,22 @@ It splits into `stallExposed` and `noStall` according to whether the
 link's MAC queue held up the packet at release. Even on a free queue,
 the packet can still incur retries and jitter.
 
-For a capture buffer of at least two blocks, the `joint deadline` line
-charges the sender pause queue and capture FIFO once. It includes the
-remaining original losses. Add the forward propagation allowance and
-the long-run rate corresponding to `quietLate` to get a complete
-deadline bound. Alternatively, replace the `stallExposed` part of
-`quietLate` with the full-prior `MAC stall` allowance. The long-run
-`noStall` rate remains open. With only one block the
-[proof](docs/theorems.md#delivery-by-a-finite-deadline) uses separate charges.
+When capture holds at least two blocks and the sender can send every
+fresh block, the `transit` lines give a [full-prior delivery
+bound](docs/theorems.md#delivery-without-an-assumed-late-packet-rate).
+The evaluator uses the speaker lead as the transit budget. The theorem
+allows any positive budget. The `joint deadline` line covers queues,
+capture spill and losses. Add the MAC stall allowance, then charge the
+probability of a long base round trip and the remaining delays on
+shorter paths. This replaces the earlier forward propagation and
+`quietLate` charges. With only one capture block the
+[separate bound](docs/theorems.md#delivery-by-a-finite-deadline) still applies.
+
+`prefix less debit` estimates the lower bound on frames available to
+the application by their deadlines, per second averaged over speakers.
+A zero means the calculation guarantees no positive rate. A positive
+value still leaves the receiver's choice of what to play open. These
+are Float evaluations of the symbolic bound.
 
 A late packet may still be available by the time the receiver asks for
 it. `RequestClaims` checks this at every scored output slot, including

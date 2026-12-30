@@ -5383,6 +5383,12 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close stallWork workCap && close stallStarts startsCap && !close stallStarts (2*startsCap) &&
       close (stallRate rate block) (rate * speed^3 * workCap + 2 * block.toFloat * speed^2 * startsCap))
     "the two MAC stall phases split one rate and share a duration mark"
+  let cap := population.failureCap
+  let (_,retry) := Transit.retryMean cap 4
+  let expected := cap*(1-cap) + 2*cap^2*(1-cap) + 4*cap^3*(1-cap) + 8*cap^4
+  check (close retry expected && !close retry (expected + 4*cap^3) &&
+      (Transit.retryMean cap 0).2 == 0 && (Transit.retryMean cap 1).2 == cap)
+    "retry windows replace the previous delay rather than accumulating whole backoffs"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -9855,6 +9861,34 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
     s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
+/-- Check a grid of analytical RTT cutoffs, using the requested CDF
+resolution. The grid is only for reporting. No cut enters the policy. -/
+private def reportTransit (cfg : AlgConfig (Fin H) R Float) (label : String)
+    (pairs : Nat) (slow base missed : Float) : IO Unit := do
+  let pi := Float.acos (-1)
+  let mut price := base
+  for j in List.finRange R do
+    if cfg.host j != cfg.sender then
+      let τ := cfg.speakerLead j
+      let cut (k : Nat) := τ * (k+1).toFloat / (pairs+2).toFloat
+      let mut b := cut 0
+      for k in [1:pairs+1] do
+        if Transit.late pi τ (cut k) pairs < Transit.late pi τ b pairs then b := cut k
+      let v := Transit.means pi b
+      let tail := forcedMuteProbUpper pi b pairs
+      let q := Transit.late pi τ b pairs
+      unless 0 < b && b < τ && q.isFinite && 0 ≤ tail && tail ≤ q do
+        throw (IO.userError "Invalid transit estimate")
+      price := price + q * slow / R.toFloat
+      IO.println (s!"{label} transit r{j.val} RTT gate ms {fmtF (1000*b) 6} " ++
+        s!"remaining ms {fmtF (1000*(τ-b)) 6} mean caps µs NIC {fmtF (1e6*v.nic) 4} " ++
+        s!"beacon {fmtF (1e6*v.beacon) 4} route {fmtF (1e6*v.route) 4} host {fmtF (1e6*v.host) 4} " ++
+        s!"link {fmtF (1e6*v.link) 4} retry {fmtF (1e6*v.retry) 4} total {fmtF (1e6*v.total) 4} " ++
+        s!"RTT tail frames/s {fmtF (slow*tail) 6} delay frames/s {fmtF (slow*(q-tail)) 6}")
+  IO.println (s!"{label} transit debit frames/s {fmtF price 6} weighted {fmtF (missed * price) 6} " ++
+    s!"prefix less debit {fmtF (max 0 (slow-price)) 6} " ++
+    "(Float bound on original delivery, receiver service still open)")
+
 private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn : TightKnobs Float)
     (o : Options) (label : String) (weights : EvalWeights Float) (replayReports : Bool) : IO (List PlaybackSample) := do
   let w : Window := ⟨o.warm.toFloat,(o.warm+o.seconds).toFloat,o.drain.toFloat⟩
@@ -10221,7 +10255,8 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         unless exposed.isFinite && 0 ≤ exposed do throw (IO.userError "Invalid MAC stall allowance")
         IO.println (s!"{label} MAC stall load {fmtF stallWork 9} starts/s {fmtF stallStarts 9} " ++
           s!"quiet lateness exposed ≤ {fmtF exposed 6} frames/s weighted {fmtF (weights.missed*exposed) 6} " ++
-          "(remaining lateness open)")
+          "(excludes other sources of lateness)")
+        reportTransit cfg label o.cdfPairs slow (joint + exposed) weights.missed
       for r in List.finRange R do
         let τ := cfg.speakerLead r
         let ddl := supplyDeadline cfg.rate cfg.capBlock 0 τ

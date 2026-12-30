@@ -1827,7 +1827,7 @@ private theorem measurable_gp_eval {β : Type*} [MeasurableSpace β]
     Measurable fun x => stationaryPath 1 1 (c x) (t x) :=
   measurable_stationaryPath_uncurry.comp (hc.prodMk ht)
 
-private theorem measurable_int_lookup {β : Type*} [MeasurableSpace β]
+theorem measurable_int_lookup {β : Type*} [MeasurableSpace β]
     {f : β → ℤ → ℝ} {idx : β → ℤ}
     (hf : ∀ m : ℤ, Measurable fun x => f x m) (hidx : Measurable idx) :
     Measurable fun x => f x (idx x) :=
@@ -1918,13 +1918,13 @@ private theorem measurable_hostNicScale (h : H) :
   measurable_logNorm (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
     measurable_const (measurable_rawH (.hostNicScaleG h))
 
-private theorem measurable_txNicBase (h : H) :
-    Measurable fun p : UnifiedSpace H R => PathSample.txNicBase (hyp p) (dyn p) h :=
+theorem measurable_txNicBase (h : H) :
+    Measurable fun p : UnifiedSpace H R => PathSample.txNicBase (extractHyper p.1) (extractDyn p.2) h :=
   (measurable_const.mul (measurable_hostNicScale h)).mul
     (measurable_sigmoid.comp (measurable_const.mul (measurable_rawD (.hostNicSplitG h))))
 
-private theorem measurable_rxNicBase (h : H) :
-    Measurable fun p : UnifiedSpace H R => PathSample.rxNicBase (hyp p) (dyn p) h :=
+theorem measurable_rxNicBase (h : H) :
+    Measurable fun p : UnifiedSpace H R => PathSample.rxNicBase (extractHyper p.1) (extractDyn p.2) h :=
   (measurable_const.mul (measurable_hostNicScale h)).mul
     (measurable_sigmoid.comp (measurable_const.mul (measurable_rawD (.hostNicSplitG h))))
 
@@ -2461,9 +2461,9 @@ theorem measurable_backlog_devBiasEp {β : Type*} [MeasurableSpace β]
     (fun _ => switchedCox_monotone ..) hq hτ
 
 omit support in
-private theorem measurable_beaconWait {β : Type*} [MeasurableSpace β] (i j : H)
+theorem measurable_beaconWait {β : Type*} [MeasurableSpace β] (i j : H)
     {q : β → UnifiedSpace H R} {τ : β → Time} (hq : Measurable q) (hτ : Measurable τ) :
-    Measurable fun x => PathSample.beaconWait (hyp (q x)) (dyn (q x)) i j (τ x) := by
+    Measurable fun x => PathSample.beaconWait (extractHyper (q x).1) (extractDyn (q x).2) i j (τ x) := by
   unfold PathSample.beaconWait PathSample.beaconPeriod PathSample.beaconAmp
   have hT : Measurable fun x =>
       PathSample.beaconPeriod (hyp (q x)) i j :=
@@ -2540,10 +2540,28 @@ private theorem measurable_backlog_channelStorm {β : Type*} [MeasurableSpace β
 section PacketMarks
 omit support
 
-private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [DecidableEq H] (i j : H)
+theorem measurable_routeJumpIndex {β : Type*} [MeasurableSpace β] (i j : H)
+    {q : β → UnifiedSpace H R} {rel : β → Time}
+    (hq : Measurable q) (hrel : Measurable rel) :
+    Measurable fun x =>
+      ⌊extractDyn (q x).2 (.routeJumpCount i j) (cumIntensity (extractHyper (q x).1 (.swLinkCells i j))
+        (PathSample.linkSwRate (extractHyper (q x).1) i j)
+        (PathSample.routeJumpRate (extractHyper (q x).1) i j) (rel x))⌋ := by
+  have hjmpClk : Measurable fun x => cumIntensity (hyp (q x) (.swLinkCells i j))
+      (PathSample.linkSwRate (hyp (q x)) i j) (PathSample.routeJumpRate (hyp (q x)) i j) (rel x) :=
+    measurable_cumIntensity_comp
+      (measurable_paused_eval ((measurable_rawH (.swLinkCells i j)).comp (hq.comp measurable_fst))
+        measurable_snd)
+      ((measurable_linkSwRate i j).comp hq)
+      (fun m => (measurable_logNorm measurable_const measurable_const
+        (measurable_rawH (.linkRegimeParam i j LinkDraw.routeRate m))).comp hq) hrel
+  exact Int.measurable_floor.comp
+      (measurable_paused_eval ((measurable_rawD (.routeJumpCount i j)).comp hq) hjmpClk)
+
+theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [DecidableEq H] (i j : H)
     {q : β → UnifiedSpace H R} {rel ct : β → Time}
     (hq : Measurable q) (hrel : Measurable rel) (hct : Measurable ct) :
-    Measurable fun x => PathSample.dynBaseDelay (hyp (q x)) (dyn (q x)) i j (rel x) (ct x) := by
+    Measurable fun x => PathSample.dynBaseDelay (extractHyper (q x).1) (extractDyn (q x).2) i j (rel x) (ct x) := by
   unfold PathSample.dynBaseDelay
   have hm := measurable_linkRegime i j hq hrel
   have hp15 := measurable_int_lookup
@@ -2553,20 +2571,7 @@ private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [Decid
   have hp18 := measurable_int_lookup
     (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.routeJump m)).comp hq) hm
   have hwn := (measurable_xiPairNet i j).comp hq
-  have hjmpClk : Measurable fun x => cumIntensity (hyp (q x) (.swLinkCells i j))
-      (PathSample.linkSwRate (hyp (q x)) i j) (PathSample.routeJumpRate (hyp (q x)) i j) (rel x) :=
-    measurable_cumIntensity_comp
-      (measurable_paused_eval ((measurable_rawH (.swLinkCells i j)).comp (hq.comp measurable_fst))
-        measurable_snd)
-      ((measurable_linkSwRate i j).comp hq)
-      (fun m => (measurable_logNorm measurable_const measurable_const
-        (measurable_rawH (.linkRegimeParam i j LinkDraw.routeRate m))).comp hq) hrel
-  have hjmpIdx : Measurable fun x =>
-      ⌊dyn (q x) (.routeJumpCount i j) (cumIntensity (hyp (q x) (.swLinkCells i j))
-        (PathSample.linkSwRate (hyp (q x)) i j)
-        (PathSample.routeJumpRate (hyp (q x)) i j) (rel x))⌋ :=
-    Int.measurable_floor.comp
-      (measurable_paused_eval ((measurable_rawD (.routeJumpCount i j)).comp hq) hjmpClk)
+  have hjmpIdx := measurable_routeJumpIndex i j hq hrel
   have hjmpExp := measurable_int_lookup (fun n => (measurable_rawD (.routeJumpExp i j n)).comp hq)
     hjmpIdx
   refine (((measurable_logNorm (measurable_const.add (measurable_const.mul hwn)) measurable_const
@@ -2577,11 +2582,11 @@ private theorem measurable_dynBaseDelay {β : Type*} [MeasurableSpace β] [Decid
     ((measurable_logNorm (measurable_const.add (measurable_const.mul hwn)) measurable_const
       hp18).mul (measurable_const.max hjmpExp))
 
-private theorem measurable_txJitter {β : Type*} [MeasurableSpace β] (h : H)
+theorem measurable_txJitIndex {β : Type*} [MeasurableSpace β] (h : H)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
-    Measurable fun x => PathSample.txJitter (hyp (q x)) (dyn (q x)) h (t x) := by
-  unfold PathSample.txJitter
-  have hm := measurable_hostRegime h hq ht
+    Measurable fun x =>
+      ⌊extractDyn (q x).2 (.txJitCount h) (cumIntensity (extractHyper (q x).1 (.swHostCells h))
+      (PathSample.hostSwRate (extractHyper (q x).1) h) (PathSample.txJitRate (extractHyper (q x).1) h) (t x))⌋ := by
   have hclk : Measurable fun x => cumIntensity (hyp (q x) (.swHostCells h))
       (PathSample.hostSwRate (hyp (q x)) h) (PathSample.txJitRate (hyp (q x)) h) (t x) :=
     measurable_cumIntensity_comp
@@ -2591,6 +2596,14 @@ private theorem measurable_txJitter {β : Type*} [MeasurableSpace β] (h : H)
       (fun m => (measurable_logNorm
         (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
         measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.txRate m))).comp hq) ht
+  exact Int.measurable_floor.comp
+    (measurable_paused_eval ((measurable_rawD (.txJitCount h)).comp hq) hclk)
+
+theorem measurable_txJitter {β : Type*} [MeasurableSpace β] (h : H)
+    {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
+    Measurable fun x => PathSample.txJitter (extractHyper (q x).1) (extractDyn (q x).2) h (t x) := by
+  unfold PathSample.txJitter
+  have hm := measurable_hostRegime h hq ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiNet h).comp hq))) measurable_const
     (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.txScale m)).comp hq) hm)).mul
@@ -2600,14 +2613,13 @@ private theorem measurable_txJitter {β : Type*} [MeasurableSpace β] (h : H)
       (measurable_real_tanh.comp (measurable_hostGP h 2 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.txJitExp h n)).comp hq)
-      (Int.measurable_floor.comp
-        (measurable_paused_eval ((measurable_rawD (.txJitCount h)).comp hq) hclk))))
+      (measurable_txJitIndex h hq ht)))
 
-private theorem measurable_rxJitter {β : Type*} [MeasurableSpace β] (h : H)
+theorem measurable_rxJitIndex {β : Type*} [MeasurableSpace β] (h : H)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
-    Measurable fun x => PathSample.rxJitter (hyp (q x)) (dyn (q x)) h (t x) := by
-  unfold PathSample.rxJitter
-  have hm := measurable_hostRegime h hq ht
+    Measurable fun x =>
+      ⌊extractDyn (q x).2 (.rxJitCount h) (cumIntensity (extractHyper (q x).1 (.swHostCells h))
+      (PathSample.hostSwRate (extractHyper (q x).1) h) (PathSample.rxJitRate (extractHyper (q x).1) h) (t x))⌋ := by
   have hclk : Measurable fun x => cumIntensity (hyp (q x) (.swHostCells h))
       (PathSample.hostSwRate (hyp (q x)) h) (PathSample.rxJitRate (hyp (q x)) h) (t x) :=
     measurable_cumIntensity_comp
@@ -2617,6 +2629,14 @@ private theorem measurable_rxJitter {β : Type*} [MeasurableSpace β] (h : H)
       (fun m => (measurable_logNorm
         (measurable_const.add (measurable_const.mul (measurable_xiNet h)))
         measurable_const (measurable_rawH (.hostRegimeParam h HostDraw.rxRate m))).comp hq) ht
+  exact Int.measurable_floor.comp
+    (measurable_paused_eval ((measurable_rawD (.rxJitCount h)).comp hq) hclk)
+
+theorem measurable_rxJitter {β : Type*} [MeasurableSpace β] (h : H)
+    {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
+    Measurable fun x => PathSample.rxJitter (extractHyper (q x).1) (extractDyn (q x).2) h (t x) := by
+  unfold PathSample.rxJitter
+  have hm := measurable_hostRegime h hq ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiNet h).comp hq))) measurable_const
     (measurable_int_lookup (fun m => (measurable_rawH (.hostRegimeParam h HostDraw.rxScale m)).comp hq) hm)).mul
@@ -2626,14 +2646,13 @@ private theorem measurable_rxJitter {β : Type*} [MeasurableSpace β] (h : H)
       (measurable_real_tanh.comp (measurable_hostGP h 3 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.rxJitExp h n)).comp hq)
-      (Int.measurable_floor.comp
-        (measurable_paused_eval ((measurable_rawD (.rxJitCount h)).comp hq) hclk))))
+      (measurable_rxJitIndex h hq ht)))
 
-private theorem measurable_ownJitter {β : Type*} [MeasurableSpace β] (i j : H)
+theorem measurable_ownJitIndex {β : Type*} [MeasurableSpace β] (i j : H)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
-    Measurable fun x => PathSample.ownJitter (hyp (q x)) (dyn (q x)) i j (t x) := by
-  unfold PathSample.ownJitter
-  have hm := measurable_linkRegime i j hq ht
+    Measurable fun x =>
+      ⌊extractDyn (q x).2 (.ownJitCount i j) (cumIntensity (extractHyper (q x).1 (.swLinkCells i j))
+      (PathSample.linkSwRate (extractHyper (q x).1) i j) (PathSample.ownJitRate (extractHyper (q x).1) i j) (t x))⌋ := by
   have hclk : Measurable fun x => cumIntensity (hyp (q x) (.swLinkCells i j))
       (PathSample.linkSwRate (hyp (q x)) i j) (PathSample.ownJitRate (hyp (q x)) i j) (t x) :=
     measurable_cumIntensity_comp
@@ -2643,6 +2662,14 @@ private theorem measurable_ownJitter {β : Type*} [MeasurableSpace β] (i j : H)
       (fun m => (measurable_logNorm (measurable_const.add
         (measurable_const.mul (measurable_xiPairNet i j)))
         measurable_const (measurable_rawH (.linkRegimeParam i j LinkDraw.jitterRate m))).comp hq) ht
+  exact Int.measurable_floor.comp
+    (measurable_paused_eval ((measurable_rawD (.ownJitCount i j)).comp hq) hclk)
+
+theorem measurable_ownJitter {β : Type*} [MeasurableSpace β] (i j : H)
+    {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
+    Measurable fun x => PathSample.ownJitter (extractHyper (q x).1) (extractDyn (q x).2) i j (t x) := by
+  unfold PathSample.ownJitter
+  have hm := measurable_linkRegime i j hq ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
     ((measurable_xiPairNet i j).comp hq))) measurable_const
     (measurable_int_lookup (fun m => (measurable_rawH (.linkRegimeParam i j LinkDraw.jitterScale m)).comp hq) hm)).mul
@@ -2652,12 +2679,11 @@ private theorem measurable_ownJitter {β : Type*} [MeasurableSpace β] (i j : H)
       (measurable_real_tanh.comp (measurable_linkGP i j 4 hq ht))))).mul
     (measurable_const.max (measurable_int_lookup
       (fun n => (measurable_rawD (.ownJitExp i j n)).comp hq)
-      (Int.measurable_floor.comp
-        (measurable_paused_eval ((measurable_rawD (.ownJitCount i j)).comp hq) hclk))))
+      (measurable_ownJitIndex i j hq ht)))
 
-private theorem measurable_pktJitter {β : Type*} [MeasurableSpace β] (i j : H) (n : ℕ)
+theorem measurable_pktJitter {β : Type*} [MeasurableSpace β] (i j : H) (n : ℕ)
     {q : β → UnifiedSpace H R} {t : β → Time} (hq : Measurable q) (ht : Measurable t) :
-    Measurable fun x => PathSample.pktJitter (hyp (q x)) (dyn (q x)) i j (t x) n := by
+    Measurable fun x => PathSample.pktJitter (extractHyper (q x).1) (extractDyn (q x).2) i j (t x) n := by
   unfold PathSample.pktJitter
   have hm := measurable_linkRegime i j hq ht
   refine ((measurable_logNorm (measurable_const.add (measurable_const.mul
@@ -2704,12 +2730,12 @@ private theorem measurable_macRetryBackoff {β : Type*} [MeasurableSpace β]
       exact Measurable.ite (measurableSet_lt hu ih.1) ih.2.1 ih.2.2
   exact (hm population.retryLimit).2.2
 
-private theorem measurable_macRetryDelay {β : Type*} [MeasurableSpace β] (i j : H) (n : ℕ)
+theorem measurable_macRetryDelay {β : Type*} [MeasurableSpace β] (i j : H) (n : ℕ)
     {q : β → UnifiedSpace H R} {rel ct sb chb : β → Time}
     (hq : Measurable q) (hrel : Measurable rel) (hct : Measurable ct)
     (hsb : Measurable sb) (hchb : Measurable chb) :
     Measurable fun x =>
-      PathSample.macRetryDelay (hyp (q x)) (dyn (q x)) i j (rel x) (ct x) (sb x) (chb x) n := by
+      PathSample.macRetryDelay (extractHyper (q x).1) (extractDyn (q x).2) i j (rel x) (ct x) (sb x) (chb x) n := by
   unfold PathSample.macRetryDelay PathSample.macRetrySlot
   have hm := measurable_linkRegime i j hq hrel
   refine ((measurable_macRetryBackoff (measurable_macFailProb i j hq hrel hct hsb hchb)
@@ -2854,10 +2880,10 @@ private theorem measurableSet_lost_fixed [DecidableEq H] (dep : Deployment H R)
       (measurableSet_lt measurable_const (measurable_backlog_stormLoss i j measurable_fst hlv))
   exact h1.union (h2.union (h3.union h4))
 
-private theorem measurable_arrivesAtRx_fixed [DecidableEq H] (dep : Deployment H R)
+theorem measurable_arrivesAtRx_fixed [DecidableEq H] (dep : Deployment H R)
     (i j : H) (n : ℕ) :
     Measurable fun x : UnifiedSpace H R × Time =>
-      PathSample.arrivesAtRx (hyp x.1) (dyn x.1) dep i j x.2 n := by
+      PathSample.arrivesAtRx (extractHyper x.1.1) (extractDyn x.1.2) dep i j x.2 n := by
   unfold PathSample.arrivesAtRx
   have hlv := measurable_leaves (R := R) i
   have hrel := measurable_released (R := R) i j

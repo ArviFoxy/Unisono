@@ -3322,8 +3322,8 @@ remote speaker and zero locally. Write A for the speaker average.
 only late originals on a free MAC queue. `Direct.fixedDebit_le_unblocked`
 therefore bounds failed original capacity by Q + L + F + A + K₁.
 This substitutes for K₀. Adding A on top of K₀ would charge the same
-packets twice. K₁ includes retries, buffering and jitter and remains
-open.
+packets twice. The [direct calculation](#delivery-without-an-assumed-late-packet-rate)
+below bounds the full failure rate without requiring a value for K₁.
 
 #### Combining delivery bounds
 
@@ -3456,11 +3456,63 @@ supply the missing blocks. The two credits cannot be added.
         ≤ silence cost + networkAllowance.
 
 `Direct.below_silence` requires networkAllowance < C_direct. The
-proposal, deadline and timing rates still need quantitative bounds.
+proposal and timing rates still need quantitative bounds. The next
+calculation supplies a bound for the deadline term.
 In a finite replay, `DirectDeadline` counts the difference between the
 source prefixes at the window endpoints. The proposal counts include
 requests in the window for blocks handed over before it began. The
 reported margin is an estimate, with no guarantee for that window.
+
+#### Delivery without an assumed late packet rate
+
+For at least two capture blocks, [`Transit.fixedDebit_le`](../lean/Unisono/Bellman/Transit.lean)
+bounds D directly. Choose a cut bⱼ strictly between zero and the transit
+budget τⱼ. Write Rⱼ for the base round trip. A remote path with Rⱼ ≤ bⱼ
+spends at most bⱼ on forward propagation. On a block with no queue,
+spill or stall charge, its remaining delays must exceed τⱼ − bⱼ for a
+delivered original to be late. A local handover needs only the host
+checks.
+
+Let Mⱼ bound the mean of those remaining delays multiplied by the
+indicator of Rⱼ ≤ bⱼ. This integral retains the probability of passing
+the cut. Let Tⱼ bound the probability of Rⱼ > bⱼ. Using the earlier
+speaker averages Q, L and A, the result in frames per second is
+
+    D ≤ D_transit = Q + L + A
+        + v × (sum over remote j of [Tⱼ + Mⱼ / (τⱼ − bⱼ)]) / speaker count.
+
+The two terms inside the sum replace both the propagation and residual
+lateness allowances. They cover the entire prior. No separate one-way
+tail is needed. [`Transit.means`](../lean/Unisono/Bellman/Kernel.lean)
+computes Mⱼ from the interface, beacon, route, host jitter, link jitter
+and retry terms. Directional wander shares a latent variable with the
+round trip, so its bound conservatively integrates over all routes.
+
+[`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
+evaluates the regime and redraw indices at random times. Changing the
+selected scale or level leaves its index fixed. In particular, the
+receive jitter uses the actual arrival at the interface, which already
+includes transmission jitter, routing, retries and packet jitter.
+[`Bound.gauss` and `Bound.mark`](../lean/Unisono/Bellman/TransitMoments.lean)
+then integrate one selected innovation at a time. For a per-attempt
+failure ceiling p and retry limit N, the expected backoff in slots is
+bounded by
+
+    sum from k = 1 to N of 2^max(0,k−2) p^k.
+
+The coefficient is the increase over the previous backoff. A single
+uniform draw determines retry count and exhaustion. The proof allows
+their effects to overlap. Summing the per-block bounds over the
+deterministic prefix costs at most v times the speaker average, even
+for dependent failures.
+
+With capacity for fresh originals, `Transit.service` gives at least
+max(0, v − D_transit) frames per second authorized by the application
+deadlines. `Transit.controller_le`, `Transit.settledBetween_le` and
+`Transit.allLosses_le` substitute c.missed × max(0, P − D_transit)
+for C_direct in the comparisons above. Positive delivery alone cannot
+show savings over silence. That requires enough actual proposals P
+to cover both the debit and the other costs.
 
 #### Synchronization from two local readings
 

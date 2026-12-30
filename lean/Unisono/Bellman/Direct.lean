@@ -137,7 +137,7 @@ def pick (p : U) : ℕ :=
   else b
 
 omit pop in
-private theorem direct_iff (kept : Bool) (t d : ℝ) (a : Option ℝ) :
+theorem direct_iff (kept : Bool) (t d : ℝ) (a : Option ℝ) :
     directBy kept t d a = true ↔ kept = true ∧ t ≤ d ∧ a.isSome ∧ a.getD 0 ≤ d := by
   have he (s u : ℝ) : AlgScalar.le s u = true ↔ s ≤ u := decide_eq_true_iff
   cases a <;> simp [directBy, he, and_assoc]

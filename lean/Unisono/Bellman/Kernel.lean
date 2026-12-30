@@ -1360,6 +1360,70 @@ def stallRate (rate : K) (block : Nat) : K :=
   let (work,jumps) : K × K := stallMoments
   sampledQueueRate rate block work jumps true
 
+namespace Transit
+
+/-- Probability thresholds for consecutive failed attempts, and an
+upper bound for expected retry backoff in slots. A retransmission sets
+the backoff to 2^n, so pay only the increment over the previous one. -/
+def retryMean (cap : K) : Nat → K × K
+  | 0 => (s1,s0)
+  | n+1 =>
+    let (u,paid) := retryMean cap n
+    let v := sMul u cap
+    (v,sAdd paid (sMul (AlgScalar.ofNat (2^(n-1))) v))
+
+/-- Bounds on *unnormalized* means on paths with round trip at most b.
+A host uses one endpoint. Link draws use the maximum of two. -/
+def amplitude (pi b endpoints : K) (law : Unisono.Spec.Exposure K) : K :=
+  let noise := sExp (sDiv (squared law.logSd) (sAdd s1 s1))
+  sMul (sMul law.median (sMul endpoints (admittedNetExpUpper pi law.slope b))) noise
+
+/-- The route mark also affects admission. Drop that gate for this
+small component before integrating the route and endpoint scores. -/
+def direction : K :=
+  let two := sAdd s1 s1
+  let d := prior.directionWander
+  let net := sMul two (sExp (sDiv (sMul (squared d.slope) networkVariance) two))
+  let route := sExp (sDiv (squared (sMul d.slope prior.routeDirection)) two)
+  sMul (sMul (sMul d.median net) route) (sExp (sDiv (squared d.logSd) two))
+
+/-- The period and active amplitude innovation are independent of
+the RTT. Bound the sigmoid by its exponential on admitted paths. -/
+def beacon (pi b : K) : K :=
+  let two := sAdd s1 s1
+  let l := prior.beaconLoad
+  let d := prior.beaconPeriod
+  let base := sMul (sMul prior.beaconCap (sExp l.intercept)) d.median
+  let score := sMul two (admittedNetExpUpper pi l.slope b)
+  sMul (sMul (sMul base score) (sExp (sDiv (squared d.logSd) two))) (sExp (sDiv (squared l.sd) two))
+
+structure Means (K : Type) where
+  nic : K
+  beacon : K
+  route : K
+  host : K
+  link : K
+  retry : K
+
+def means (pi b : K) : Means K :=
+  let two := sAdd s1 s1
+  let link := amplitude pi b two
+  let route := sAdd (sAdd (link prior.pairWander) direction) (link prior.routeJump)
+  let host := sMul (sExp s1) (amplitude pi b s1 prior.hostJitter)
+  let jitter := sMul (sExp s1) (sAdd (link prior.linkJitter) (link prior.packetJitter))
+  let retry := sMul (retryMean prior.failureCap prior.retryLimit).2 (link prior.retrySlot)
+  ⟨sMul two (admittedNicMoments pi b).1, beacon pi b, route, sAdd host host, jitter, retry⟩
+
+def Means.total (m : Means K) : K :=
+  sAdd (sAdd (sAdd (sAdd (sAdd m.nic m.beacon) m.route) m.host) m.link) m.retry
+
+/-- Charge the RTT tail once. On its complement the forward path
+leaves at least τ-b seconds for the other delays. Requires 0 < b < τ. -/
+def late (pi τ b : K) (pairs : Nat) : K :=
+  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b).total (sSub τ b))
+
+end Transit
+
 /-- Capture overwrites per second, in frames. Use the time from
 the last sample of a block to its overwrite as the callback lead.
 The pause allowance fits one slow block and half the minimum lead. -/

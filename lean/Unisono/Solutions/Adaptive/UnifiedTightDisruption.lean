@@ -1088,7 +1088,7 @@ private theorem parts (a b c d e f : ℝ≥0∞) :
   exact ⟨le_self_add.trans h2, le_add_self.trans h2, le_add_self.trans h3,
     le_add_self.trans h4,le_add_self.trans h5,le_add_self⟩
 
-private theorem clear_parts (p : UnifiedSpace H R) (b : ℕ)
+theorem clear_parts (p : UnifiedSpace H R) (b : ℕ)
     (h : allowance dep r b p < 1) :
     let u := pre dep p b
     clipped dep p b = u ∧ backlog (hostQ dep p) u = 0 ∧

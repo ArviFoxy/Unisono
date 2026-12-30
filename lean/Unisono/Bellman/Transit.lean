@@ -1,0 +1,316 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.Direct
+public import Unisono.Bellman.TransitMarks
+import Unisono.Solutions.Adaptive.UnifiedMeasurable
+
+/-!
+# Delivery and playback credit at finite deadlines
+
+The original's fixed-ordinal debit is covered by queues, stalls, loss
+and transit time. Every expectation is for the joint prior. The only
+cutoffs are free analysis parameters. The controller does not see them.
+-/
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.Transit
+open MeasureTheory ProbabilityTheory
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorld.PathSample Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.Unified Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ}
+local notation "U" => UnifiedSpace H R
+
+open Finset Filter
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
+open Supply Supply.Deadline CleanWindows
+open Exposure.Queue (clearWire allowance deadlineQueues)
+open Unisono.Spec.Processes (backlog)
+
+variable [pop : WorldPrior ℝ] [DecidableEq H] [TimingSupport pop]
+  (dep : Deployment H R)
+local notation "W" => unifiedWorld dep
+local notation "slow" => (dep.rate / Real.exp maxClockLogRate)
+
+section Packet
+variable (r : Fin R) (b : ℕ)
+local notation "i" => dep.sender
+local notation "j" => dep.host r
+
+/-- Actual wire loss at the deterministic ordinal used by Direct.failure,
+outside the queue allowance. -/
+private def wire (p : U) :=
+  clearWire dep r b p * (if (lossAtSend dep p i j ((W p).source.handed b) b).isSome then 1 else 0)
+
+private theorem wire_meas : Measurable (wire dep r b) :=
+  (Exposure.Queue.measurable_clearWire dep r b).mul
+    (Measurable.ite (measurable_lost_at_handover dep r b b) measurable_const measurable_const)
+
+private theorem refreshed_wire (p : U) (u v : ℝ) :
+    wire dep r b (redrawPacket p i j b u v) = clearWire dep r b p *
+      (if ((Exposure.packet dep r b p).sample u v).isSome then 1 else 0) := by
+  let z := redrawPacket p i j b u v
+  have he := redraw_off p i j b u v le_rfl
+  have hs : (W p).source = (W z).source :=
+    (unifiedWorld_eq_off_pktGe dep p.1 i j b he).2.1
+  have hx : lossInputsAt dep z i j ((W z).source.handed b) = Exposure.packet dep r b p := by
+    rw [← hs]
+    exact (inputs_unaffected dep i j b p.1 he _).symm
+  have hu : z.2 (.pktMacU i j b) = u := by
+    simp only [z, redrawPacket, redrawCoordinate, Function.update_of_ne
+      (show DynCoord.pktMacU (R := R) i j b ≠ .pktDropU i j b by nofun), Function.update_self]
+  have hv : z.2 (.pktDropU i j b) = v := Function.update_self ..
+  unfold wire
+  rw [Exposure.Queue.clearWire_fixed dep r b p b u v]
+  change clearWire dep r b p * (if (lossAtSend dep z i j ((W z).source.handed b) b).isSome then 1 else 0) = _
+  rw [lossAtSend, hx, hu, hv]
+
+private theorem wire_mean :
+    (∫⁻ p, wire dep r b p ∂unifiedMeasure) ≤ Exposure.background := by
+  have hm := wire_meas dep r b
+  rw [← lintegral_avg (.pktDropU i j b) hm,
+    ← lintegral_avg (.pktMacU i j b) (measurable_avg _ hm)]
+  obtain ⟨f,_,hf,hx⟩ := Exposure.block_envelope dep r b
+  refine le_trans (lintegral_mono fun p => ?_) hf
+  change (∫⁻ u, ∫⁻ v, wire dep r b (redrawPacket p i j b u v) ∂unitUniform ∂unitUniform) ≤ f p
+  simp_rw [refreshed_wire]
+  unfold clearWire
+  split
+  · next ha =>
+    simp only [one_mul]
+    have h := hx p
+    rw [Exposure.Queue.disruption_eq_zero dep r p b ha, ENNReal.ofReal_zero, add_zero] at h
+    have hv := inputs_valid dep p i j ((W p).source.handed b)
+    exact (sample_avg (Exposure.packet dep r b p) hv.1 hv.2).le.trans h
+  simp only [zero_mul, lintegral_zero, zero_le]
+
+/-- For a free sender, link, medium and MAC, the wire clock runs
+from the callback. The receive-side jitter uses the actual arrival. -/
+private theorem free_reach (p : U) (hr : j ≠ i) (hq : allowance dep r b p < 1)
+    (hs : Exposure.Queue.stall dep r b p < 1) :
+    reaches (extractHyper p.1) (extractDyn p.2) dep i j ((W p).source.handed b) b =
+      ((W p).source.handed b) + (baseSplit (extractHyper p.1) (extractDyn p.2) i j *
+        baseRtt (extractHyper p.1) i j + extra dep b j p) := by
+  let X := extractHyper p.1
+  let Y := extractDyn p.2
+  let u := start dep b p
+  obtain ⟨_,hh,hl,_,hm,hc⟩ := Exposure.Queue.clear_parts dep r p b hq
+  have hu : ((W p).source.handed b) = u := by
+    change u + backlog (hostPaused X Y i) u = u
+    rw [show backlog (hostPaused X Y i) u = 0 from hh, add_zero]
+  have lv : leaves X Y i u = u := by
+    rw [leaves, show backlog (hostPaused X Y i) u = 0 from hh, add_zero]
+  have rel : released X Y i j u = u := by
+    rw [released, lv, show backlog (linkPaused X Y i j) u = 0 from hl, add_zero]
+  have hol : backlog (macHolPaused X Y i j) u = 0 := by
+    rw [Exposure.Queue.stall_at_release dep r p b hr hq] at hs
+    rw [hu, rel] at hs
+    refine le_antisymm (le_of_not_gt fun h => ?_) (Streaming.backlog_nonneg _ _)
+    rw [ite_eq_left h] at hs
+    exact lt_irrefl _ hs
+  rw [hu]
+  change arrivesAtRx X Y dep i j u b + rxNicBase X Y j + rxJitter X Y j (inbound dep j b p) = _
+  rw [arrivesAtRx]
+  dsimp only
+  rw [channelTime_sender, lv, rel, hol, add_zero,
+    show backlog (mediumStorm X Y i) u = 0 from hm, show backlog (channelStorm X Y) u = 0 from hc]
+  simp only [lt_self_iff_false, ite_false, mul_zero, add_zero, one_mul, extra]
+  unfold X Y u
+  ring
+
+end Packet
+
+
+variable (τs cuts : Fin R → ℝ)
+
+private def residual (r : Fin R) (b : ℕ) (p : U) :=
+  if dep.host r = dep.sender then 0 else
+    wire dep r b p + excess dep b (cuts r) (dep.host r) (τs r) p
+
+private theorem residual_meas (r : Fin R) (b : ℕ) :
+    Measurable (residual dep τs cuts r b) := by
+  unfold residual
+  by_cases h : dep.host r = dep.sender
+  · simp only [ite_eq_left h, measurable_const]
+  simp only [ite_eq_right h]
+  exact (wire_meas ..).add (excess_meas dep (Ne.symm h) b (cuts r) (τs r))
+
+/-- A base RTT partition is used only in the proof. Its value can be
+chosen independently for every remote. Local handovers have no wire. -/
+def share (pairs : ℕ) (r : Fin R) :=
+  if dep.host r = dep.sender then 0 else
+    Exposure.background + ENNReal.ofReal (late Real.pi (τs r) (cuts r) pairs)
+
+omit [TimingSupport pop] in
+private theorem share_finite (hR : 0 < R) (pairs : ℕ) :
+    (R : ℝ≥0∞)⁻¹ * ∑ r, share dep τs cuts pairs r ≠ ⊤ := by
+  refine ENNReal.mul_ne_top (ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hR.ne'))
+    (ENNReal.sum_ne_top.mpr fun r _ => ?_)
+  unfold share Exposure.background
+  split
+  · exact ENNReal.zero_ne_top
+  exact ENNReal.add_ne_top.mpr
+    ⟨ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top, ENNReal.ofReal_ne_top⟩, ENNReal.ofReal_ne_top⟩
+
+variable (hcut : ∀ r, cuts r ∈ Set.Ioo 0 (τs r))
+include hcut
+
+private theorem residual_mean (pairs : ℕ) (r : Fin R) (b : ℕ) :
+    (∫⁻ p, residual dep τs cuts r b p ∂unifiedMeasure) ≤ share dep τs cuts pairs r := by
+  unfold residual share
+  by_cases h : dep.host r = dep.sender
+  · simp only [ite_eq_left h, lintegral_zero, le_refl]
+  simp only [ite_eq_right h]
+  rw [lintegral_add_left (wire_meas ..)]
+  exact add_le_add (wire_mean ..)
+    (excess_mean dep (Ne.symm h) b _ (hcut r).1 (hcut r).2 pairs)
+
+variable (hc : 1 < dep.captureBuffer)
+include hc
+
+private theorem failure_zero (r : Fin R) (b : ℕ) (p : U)
+    (hq : deadlineQueues dep r (τs r) b p < 1) (hs : Exposure.Queue.stall dep r b p < 1) (he : residual dep τs cuts r b p < 1) :
+    Direct.failure dep r (τs r) b b p = 0 := by
+  have hh := Exposure.Queue.hostGuard_clear dep r
+    (lt_of_le_of_lt (Exposure.Queue.hostGuard_le_deadlineQueues dep r _ _ _) hq)
+  have hd : cutoff dep (τs r) p b =
+      Exposure.Queue.stamp dep p b + Exposure.Queue.gap dep + τs r := by
+    rw [cutoff, supplyDeadline, maxClockLogRateK_eq]
+    rfl
+  have ht := (hcut r).1.trans (hcut r).2
+  have hu := hh.1.trans (le_add_of_nonneg_right ht.le)
+  have hk := kept_of_clear dep τs hc hq
+  unfold Direct.failure
+  apply ite_eq_left
+  rw [Direct.direct_iff, hd]
+  refine ⟨hk, hu, ?_⟩
+  unfold Direct.arrival
+  by_cases hr : dep.host r = dep.sender
+  · simp only [ite_eq_left hr, Option.isSome_some, Option.getD_some, true_and, hu]
+  have ha : allowance dep r b p < 1 := by
+    rw [deadlineQueues, ite_eq_right hr] at hq
+    exact lt_of_le_of_lt le_self_add hq
+  rw [residual, ite_eq_right hr] at he
+  have hl : lossAtSend dep p dep.sender (dep.host r) ((W p).source.handed b) b = none := by
+    have hw := lt_of_le_of_lt le_self_add he
+    rw [wire, clearWire, ite_eq_left ha, one_mul] at hw
+    split at hw
+    · exact (lt_irrefl _ hw).elim
+    next hn => exact not_not.mp (mt Option.isSome_iff_ne_none.mpr hn)
+  have hdv := (lossAtSend_none ..).mp hl
+  dsimp only
+  rw [ite_eq_right hr]
+  change (delivery _ _ dep _ _ _ _).isSome ∧ (delivery _ _ dep _ _ _ _).getD _ ≤ _
+  rw [delivery, ite_eq_right hdv]
+  refine ⟨rfl, hh.2 _ ?_⟩
+  rw [free_reach dep r b p hr ha hs]
+  refine add_le_add hh.1 (le_of_not_gt fun ht' => ?_)
+  exact he.not_ge (le_add_left (excess_full dep (Ne.symm hr) b _ (hcut r).2 p ht'))
+
+private theorem failure_bound (r : Fin R) (b : ℕ) (p : U) :
+    Direct.failure dep r (τs r) b b p ≤ deadlineQueues dep r (τs r) b p +
+      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) := by
+  have hu : Direct.failure dep r (τs r) b b p ≤ 1 := by
+    unfold Direct.failure
+    split <;> first | exact zero_le | exact le_rfl
+  by_cases h : deadlineQueues dep r (τs r) b p +
+      (Exposure.Queue.stall dep r b p + residual dep τs cuts r b p) < 1
+  · rw [failure_zero dep τs cuts hcut hc r b p (lt_of_le_of_lt le_self_add h)
+      (lt_of_le_of_lt (le_self_add.trans le_add_self) h)
+      (lt_of_le_of_lt (le_add_self.trans le_add_self) h)]
+    exact zero_le
+  exact hu.trans (le_of_not_gt h)
+
+
+/-- Missing frame capacity per second. Only the remote part of the
+speaker average pays for drops, MAC stalls and wire delays. -/
+def debit (pairs : ℕ) :=
+  (R : ℝ≥0∞)⁻¹ * (∑ r, ENNReal.ofReal
+    (supplyQueueRate dep.rate (dep.devBlockSize none) (decide (dep.host r = dep.sender)))) +
+    (stallAllowance dep + ((R : ℝ≥0∞)⁻¹ * ∑ r, share dep τs cuts pairs r) * ENNReal.ofReal slow)
+
+variable (hR : 0 < R)
+include hR
+
+/-- Full-prior upper bound for the cost of the failed original deadlines.
+No rate of successful transmissions or joined playback is assumed. -/
+theorem fixedDebit_le (pairs : ℕ) :
+    Direct.fixedDebit dep τs ≤ debit dep τs cuts pairs := by
+  let q := fun r => deadlineQueues dep r (τs r)
+  have hq : ∀ r b, Measurable (q r b) :=
+    fun r => Exposure.Queue.measurable_deadlineQueues dep r ((hcut r).1.trans (hcut r).2).le
+  have h := price_mono dep (failure_bound dep τs cuts hcut hc)
+  rw [price_add dep hq, price_add dep (fun r b => Exposure.Queue.measurable_stall dep r b)] at h
+  refine le_trans (limsup_le_limsup (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (h t) _)) ?_
+  refine (longRun_add_le _ _).trans (add_le_add (price_le dep hR hq _ ?_)
+    ((longRun_add_le _ _).trans (add_le_add (stall_price_le dep hR) ?_)))
+  · intro r
+    rw [← deadlineQueueRate_eq]
+    exact Exposure.Queue.deadlineQueues_rate dep r ((hcut r).1.trans (hcut r).2).le
+  exact price_per_block dep (pay := fun _ => residual dep τs cuts)
+    (fun _ => residual_meas dep τs cuts) _ (share_finite dep τs cuts hR pairs)
+    (fun _ => residual_mean dep τs cuts hcut pairs)
+
+variable [Fintype H] (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ} (hk : TightKnobsValid kn)
+  (hb : tightFreshAudioBudgetOk dep la c kn)
+include hb
+
+/-- Transport service by a finite deadline. The first line is an
+application delivery guarantee, before the playout checks. The second
+line bounds the loss between receiver proposals and commands. -/
+theorem service (pairs : ℕ) :
+    ENNReal.ofReal slow - debit dep τs cuts pairs ≤ frameRate (authorized dep la c τs kn) ∧
+    frameRate (deadlineOffers dep la c hk τs) ≤
+      frameRate (commands dep la c hk) + debit dep τs cuts pairs := by
+  have hd := fixedDebit_le dep τs cuts hcut hc hR pairs
+  have hs := Direct.service dep la c hk τs hb hR
+  exact ⟨(tsub_le_tsub le_rfl hd).trans hs.1, hs.2.trans (add_le_add le_rfl hd)⟩
+
+/-- Issued playback credit after paying all transmission deadlines.
+Proposals still have to be lower bounded for a savings theorem. -/
+def credit (pairs : ℕ) :=
+  (c.missed : ℝ≥0∞) * (frameRate (deadlineOffers dep la c hk τs) - debit dep τs cuts pairs)
+
+omit hb in
+theorem credit_le (pairs : ℕ) :
+    credit dep τs cuts la c hk pairs ≤ Direct.earned dep la c hk τs :=
+  mul_le_mul_right (tsub_le_tsub le_rfl (fixedDebit_le dep τs cuts hcut hc hR pairs)) _
+
+local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
+local notation "P" => unifiedTightSolution dep la c kn
+
+/-- Replace the network debit in the Bellman comparison, keeping the
+same horizon limit and all five prices. -/
+theorem settledBetween_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop +
+        credit dep τs cuts la c hk pairs ≤
+      settledTiming dep la c hk pairs +
+        (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+          ((Z).avgExpectedCost unifiedMeasure (W) la c + Pace.jumpRate dep la c kn)) :=
+  (add_le_add le_rfl (credit_le dep τs cuts hcut hc hR la c hk pairs)).trans
+    (Direct.settledBetween_le dep la c hk τs hb hR pairs clip n)
+
+variable {a : Fin R → ℝ}
+  (hp : ∀ r, a r ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r))
+include hp
+
+theorem controller_le (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + credit dep τs cuts la c hk pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + networkAllowance dep la c hk pairs a :=
+  (add_le_add le_rfl (credit_le dep τs cuts hcut hc hR la c hk pairs)).trans
+    (Direct.controller_le dep la c hk τs hb hR hp pairs)
+
+theorem allLosses_le (pairs : ℕ) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        credit dep τs cuts la c hk pairs ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + networkAllowance dep la c hk pairs a :=
+  (add_le_add le_rfl (credit_le dep τs cuts hcut hc hR la c hk pairs)).trans
+    (Direct.allLosses_le dep la c hk τs hb hR hp pairs clip hx)
+
+end Unisono.Solutions.Tight.Bellman.Transit

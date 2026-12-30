@@ -1,0 +1,456 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
+public import Unisono.Bellman.Kernel
+import Unisono.Solutions.Adaptive.UnifiedMeasurable
+
+/-!
+# Mean delays at random packet times
+
+The same base RTT gate applies to all parts of a packet's journey.
+Integrals keep its probability mass. A switch may affect the time of
+interest, provided the index at that time does not look at the selected
+innovation. This avoids charging every redraw in the lifetime of the run.
+-/
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.Transit
+open MeasureTheory ProbabilityTheory
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorld.PathSample Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.Unified Unisono.Solutions.Adaptive.UnifiedBoundKernel
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ}
+local notation "U" => UnifiedSpace H R
+
+/-- First moment on an event, without dividing by its probability. -/
+structure Bound (S : Set U) (f : U → ℝ) (m : ℝ) : Prop where
+  ms : MeasurableSet S
+  meas : Measurable f
+  pos : 0 ≤ m
+  avg : (∫⁻ p, S.indicator (fun q => ENNReal.ofReal (f q)) p ∂unifiedMeasure) ≤ ENNReal.ofReal m
+
+namespace Bound
+variable {S : Set (UnifiedSpace H R)} {f g : UnifiedSpace H R → ℝ} {m n : ℝ}
+
+theorem add (a : Bound S f m) (b : Bound S g n) :
+    Bound S (fun p => f p + g p) (m+n) := by
+  refine ⟨a.ms, a.meas.add b.meas, add_nonneg a.pos b.pos, ?_⟩
+  rw [ENNReal.ofReal_add a.pos b.pos]
+  refine le_trans ?_ (add_le_add a.avg b.avg)
+  rw [← lintegral_add_left (a.meas.ennreal_ofReal.indicator a.ms)]
+  apply lintegral_mono
+  intro p
+  simp only [Set.indicator]
+  split
+  · exact ENNReal.ofReal_add_le
+  · simp only [add_zero, le_refl]
+
+theorem scale (a : Bound S f m) {x : ℝ} (hx : 0 ≤ x) :
+    Bound S (fun p => x * f p) (x*m) := by
+  refine ⟨a.ms, measurable_const.mul a.meas, mul_nonneg hx a.pos, ?_⟩
+  rw [ENNReal.ofReal_mul hx]
+  refine le_trans ?_ (mul_le_mul_right a.avg (ENNReal.ofReal x))
+  rw [← lintegral_const_mul _ (a.meas.ennreal_ofReal.indicator a.ms)]
+  exact le_of_eq (lintegral_congr fun p => by
+    simp only [Set.indicator, ENNReal.ofReal_mul hx]
+    split <;> simp only [mul_zero])
+
+theorem weaken (a : Bound S f m) (hg : Measurable g) (h : ∀ p, g p ≤ f p) :
+    Bound S g m := by
+  refine ⟨a.ms, hg, a.pos, le_trans (lintegral_mono ?_) a.avg⟩
+  intro p
+  simp only [Set.indicator]
+  split
+  · exact ENNReal.ofReal_le_ofReal (h p)
+  · exact le_rfl
+
+theorem restrict (a : Bound Set.univ f m) (hs : MeasurableSet S) : Bound S f m := by
+  have ha := a.avg
+  simp only [Set.indicator_univ] at ha
+  refine ⟨hs, a.meas, a.pos, ?_⟩
+  rw [lintegral_indicator hs]
+  exact (setLIntegral_le_lintegral ..).trans ha
+
+theorem gauss (a : Bound S f m) {c : ℤ → HyperCoord H R}
+    (ev : ∀ k, (c k).Val → ℝ) (hm : ∀ k, Measurable (ev k))
+    (hv : ∀ k, Nonempty (c k).Val)
+    (hl : ∀ k, Measure.map (ev k) (hyperCoordLaw (c k)) = gaussianReal 0 1)
+    {M : U → ℤ} (hM : Measurable M)
+    (ho : ∀ k (θ θ' : HyperSpace H R) ω, (∀ l ≠ c k, θ l = θ' l) →
+      ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧ M (θ,ω) = M (θ',ω))
+    (σ : ℝ) :
+    Bound S (fun p => f p * Real.exp (σ * ev (M p) (p.1 (c (M p))))) (m * Real.exp (σ^2/2)) := by
+  have hG : Measurable fun p : U => ev (M p) (p.1 (c (M p))) :=
+    measurable_int_lookup (f := fun (p : U) k => ev k (p.1 (c k)))
+      (fun k => (hm k).comp ((measurable_pi_apply (c k)).comp measurable_fst)) hM
+  refine ⟨a.ms, a.meas.mul (Real.measurable_exp.comp (measurable_const.mul hG)),
+    mul_nonneg a.pos (Real.exp_pos _).le, ?_⟩
+  have h := lintegral_unified_regimeExp_eq ev hm hv hl
+    (a.meas.ennreal_ofReal.indicator a.ms) hM (by
+      intro k θ θ' ω he
+      obtain ⟨hs,hf,hi⟩ := ho k θ θ' ω he
+      simp only [Set.indicator, hs, hf, hi]) σ
+  rw [ENNReal.ofReal_mul a.pos]
+  refine le_trans ?_ (mul_le_mul_left a.avg (ENNReal.ofReal (Real.exp (σ^2/2))))
+  rw [← h]
+  apply le_of_eq
+  apply lintegral_congr
+  intro p
+  simp only [Set.indicator, ENNReal.ofReal_mul' (Real.exp_pos _).le]
+  split <;> simp only [zero_mul]
+
+theorem mark (a : Bound S f m) {c : ℤ → DynCoord H R}
+    (ev : ∀ k, (c k).Val → ℝ) (hm : ∀ k, Measurable (ev k))
+    (hv : ∀ k, Nonempty (c k).Val)
+    {M : U → ℤ} (hM : Measurable M)
+    (ho : ∀ k θ (ω ω' : DynSpace H R), (∀ l ≠ c k, ω l = ω' l) →
+      ((θ,ω) ∈ S ↔ (θ,ω') ∈ S) ∧ f (θ,ω) = f (θ,ω') ∧ M (θ,ω) = M (θ,ω'))
+    {w : ℝ → ℝ} (hw : Measurable w) (hn : ∀ x, 0 ≤ w x) (hc : 0 ≤ n)
+    (hl : ∀ k, ∫⁻ x, ENNReal.ofReal (w (ev k x)) ∂dynCoordLaw (c k) ≤ ENNReal.ofReal n) :
+    Bound S (fun p => f p * w (ev (M p) (p.2 (c (M p))))) (n*m) := by
+  have hG : Measurable fun p : U => ev (M p) (p.2 (c (M p))) :=
+    measurable_int_lookup (f := fun (p : U) k => ev k (p.2 (c k)))
+      (fun k => (hm k).comp ((measurable_pi_apply (c k)).comp measurable_snd)) hM
+  refine ⟨a.ms, a.meas.mul (hw.comp hG), mul_nonneg hc a.pos, ?_⟩
+  have h := lintegral_unified_dynRegime_apply_le ev hm hv
+    (a.meas.ennreal_ofReal.indicator a.ms) hM (by
+      intro k θ ω ω' he
+      obtain ⟨hs,hf,hi⟩ := ho k θ ω ω' he
+      simp only [Set.indicator, hs, hf, hi]) hw.ennreal_ofReal hl
+  rw [ENNReal.ofReal_mul hc]
+  refine le_trans ?_ (h.trans (mul_le_mul_right a.avg _))
+  apply le_of_eq
+  apply lintegral_congr
+  intro p
+  simp only [Set.indicator, ENNReal.ofReal_mul' (hn _)]
+  split <;> simp only [zero_mul]
+
+end Bound
+
+
+variable [pop : WorldPrior ℝ] [DecidableEq H] {i j : H}
+
+/-- Retain both endpoints and their common route in the admission event. -/
+def gate (i j : H) (B : ℝ) : Set U := {p | baseRtt (extractHyper p.1) i j ≤ B}
+
+theorem gate_ms (i j : H) (B : ℝ) : MeasurableSet (gate (R := R) i j B) :=
+  measurableSet_le ((measurable_baseRtt_hyper i j).comp measurable_fst) measurable_const
+
+private theorem gated {B m : ℝ} {f : HyperSpace H R → ℝ} (hf : Measurable f)
+    (hm : 0 ≤ m)
+    (ha : (∫⁻ θ, {q : HyperSpace H R | baseRtt (extractHyper q) i j ≤ B}.indicator
+      (fun q => ENNReal.ofReal (f q)) θ ∂hyperMeasure) ≤ ENNReal.ofReal m) :
+    Bound (gate i j B) (fun p => f p.1) m := by
+  refine ⟨gate_ms .., hf.comp measurable_fst, hm, ?_⟩
+  exact le_trans (le_of_eq (lintegral_unified_fst (hf.ennreal_ofReal.indicator
+    (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := B)))))) ha
+
+omit [DecidableEq H] in
+private theorem host_meas (h : H) :
+    Measurable fun θ : HyperSpace H R => xiNet (extractHyper θ) h := by
+  simp only [xiNet, extractHyper, extractHyperCoord, id_eq]
+  fun_prop
+
+omit [DecidableEq H] in
+private theorem pair_meas (i j : H) :
+    Measurable fun θ : HyperSpace H R => xiPairNet (extractHyper θ) i j :=
+  (host_meas i).max (host_meas j)
+
+variable [support : TimingSupport pop]
+
+theorem host_score (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (α B : ℝ) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiNet (extractHyper p.1) h))
+      (admittedNetExpUpper Real.pi α B) := by
+  rw [admittedNetExpUpper_real]
+  exact gated (Real.measurable_exp.comp (measurable_const.mul (host_meas h)))
+    (fpTruncXiNetExp_nonneg ..) (unified_baseRtt_trunc_xiNet_exp_le hij hh α B)
+
+theorem pair_score (hij : i ≠ j) (α B : ℝ) :
+    Bound (gate (R := R) i j B) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
+      (2 * admittedNetExpUpper Real.pi α B) := by
+  rw [admittedNetExpUpper_real]
+  exact gated (Real.measurable_exp.comp (measurable_const.mul (pair_meas i j)))
+    (mul_nonneg (by norm_num) (fpTruncXiNetExp_nonneg ..))
+    (unified_baseRtt_trunc_xiPairNet_exp_le hij α B)
+
+omit support [DecidableEq H] in
+theorem ungated_pair (i j : H) (α : ℝ) :
+    Bound (Set.univ : Set U) (fun p => Real.exp (α * xiPairNet (extractHyper p.1) i j))
+      (2 * Real.exp (α^2 * scoreVariance / 2)) := by
+  have h := Real.measurable_exp.comp ((measurable_const (a := α)).mul (pair_meas (R := R) i j))
+  refine ⟨MeasurableSet.univ, h.comp measurable_fst, by positivity, ?_⟩
+  simp only [Set.indicator_univ]
+  exact le_trans (le_of_eq (lintegral_unified_fst h.ennreal_ofReal))
+    (lintegral_exp_network_max_le i j α)
+
+
+theorem interfaces (hij : i ≠ j) (B : ℝ) :
+    Bound (gate (R := R) i j B)
+      (fun p => txNicBase (extractHyper p.1) (extractDyn p.2) i +
+        rxNicBase (extractHyper p.1) (extractDyn p.2) j)
+      (2 * (admittedNicMoments Real.pi B).1) := by
+  rw [admittedNicMoments_real]
+  have hm : 0 ≤ fpNicBasePairTruncL1 B := by
+    have hm : 0 < pop.nic.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+    exact mul_nonneg (pow_nonneg (mul_pos support.nic hm).le _)
+      (mul_nonneg (Real.exp_pos _).le (fpTruncXiNetExp_nonneg ..))
+  let nic (i j : H) (p : U) :=
+    txNicBase (extractHyper p.1) (extractDyn p.2) i + rxNicBase (extractHyper p.1) (extractDyn p.2) j
+  have hn (i j : H) : Measurable (nic i j) := (measurable_txNicBase i).add (measurable_rxNicBase j)
+  have ha : Bound (gate i j B) (fun p => (nic i j p + nic j i p) / 2) (fpNicBasePairTruncL1 B) :=
+    ⟨gate_ms .., ((hn i j).add (hn j i)).div_const _, hm, unified_nicBasePair_trunc_L1_le hij B⟩
+  apply (ha.scale (show (0:ℝ) ≤ 2 by norm_num)).weaken (hn i j)
+  intro p
+  rw [mul_div_cancel₀ _ (by norm_num : (2:ℝ) ≠ 0)]
+  exact le_add_of_nonneg_right (add_nonneg (txNicBase_pos ..).le (rxNicBase_pos ..).le)
+
+/-- The unobserved draws that affect delays after capture. -/
+def scaleKey : HyperCoord H R → Prop
+  | .linkRegimeParam .. | .linkBeaconPerG .. | .linkBeaconAmpParam .. | .hostRegimeParam .. => True
+  | _ => False
+
+def delayKey : DynCoord H R → Prop
+  | .txJitExp .. | .rxJitExp .. | .ownJitExp .. | .routeJumpExp ..
+  | .pktJitExp .. | .pktMacU .. | .pktMacExp .. => True
+  | _ => False
+
+omit support [DecidableEq H] in
+theorem capture_scale {c : HyperCoord H R} (hc : scaleKey c)
+    (dep : Deployment H R) (b : ℕ) (θ θ' : HyperSpace H R) (ω : DynSpace H R)
+    (he : ∀ l ≠ c, θ l = θ' l) :
+    capturePrePause (extractHyper θ) (extractDyn ω) dep b =
+      capturePrePause (extractHyper θ') (extractDyn ω) dep b := by
+  have h (l : HyperCoord H R) (hl : ¬scaleKey l) :
+      extractHyper θ l = extractHyper θ' l :=
+    congrArg (extractHyperCoord l) (he l (fun eq => hl (eq.symm ▸ hc)))
+  have hr : devLogRateAt (extractHyper θ) (extractDyn ω) dep none =
+      devLogRateAt (extractHyper θ') (extractDyn ω) dep none := by
+    funext t
+    simp (disch := norm_num [scaleKey]) only [devLogRateAt, rawHostLogRateAt, ownDevLogRateAt,
+      hostSkewScale, hostWanderAmp, hostWanderTime, devSkewScale, devWanderAmp, devWanderTime, h]
+  have hj (n : ℕ) (t : Time) : devCbJitter (extractHyper θ) (extractDyn ω) dep none n t =
+      devCbJitter (extractHyper θ') (extractDyn ω) dep none n t := by
+    have hs : hostRegime (extractHyper θ) (devHost dep none) =
+        hostRegime (extractHyper θ') (devHost dep none) := by
+      funext u
+      simp (disch := norm_num [scaleKey]) only [hostRegime, hostSwRate, h]
+    unfold devCbJitter
+    dsimp only
+    rw [hs]
+    simp (disch := norm_num [scaleKey]) only [xiOs, devGP, h]
+  simp only [capturePrePause, captureAt, devTimeOf, hr, hj]
+
+omit support [DecidableEq H] in
+theorem capture_mark {c : DynCoord H R} (hc : delayKey c)
+    (dep : Deployment H R) (b : ℕ) (θ : HyperSpace H R) (ω ω' : DynSpace H R)
+    (he : ∀ l ≠ c, ω l = ω' l) :
+    capturePrePause (extractHyper θ) (extractDyn ω) dep b =
+      capturePrePause (extractHyper θ) (extractDyn ω') dep b := by
+  have h (l : DynCoord H R) (hl : ¬delayKey l) :
+      extractDyn ω l = extractDyn ω' l :=
+    congrArg (extractDynCoord l) (he l (fun eq => hl (eq.symm ▸ hc)))
+  have hr : devLogRateAt (extractHyper θ) (extractDyn ω) dep none =
+      devLogRateAt (extractHyper θ) (extractDyn ω') dep none := by
+    funext t
+    simp (disch := norm_num [delayKey]) only [devLogRateAt, rawHostLogRateAt, ownDevLogRateAt, h]
+  have hj (n : ℕ) (t : Time) : devCbJitter (extractHyper θ) (extractDyn ω) dep none n t =
+      devCbJitter (extractHyper θ) (extractDyn ω') dep none n t := by
+    simp (disch := norm_num [delayKey]) only [devCbJitter, h]
+  simp only [capturePrePause, captureAt, devTimeOf, hr, hj]
+
+omit support in
+theorem stable_gate {c : HyperCoord H R} (hc : scaleKey c)
+    (θ θ' : HyperSpace H R) (ω : DynSpace H R) (he : ∀ l ≠ c, θ l = θ' l) (B : ℝ) :
+    ((θ,ω) ∈ gate i j B ↔ (θ',ω) ∈ gate i j B) ∧
+    xiPairNet (extractHyper θ) i j = xiPairNet (extractHyper θ') i j ∧
+    (∀ h, xiNet (extractHyper θ) h = xiNet (extractHyper θ') h) := by
+  have h (l : HyperCoord H R) (hl : ¬scaleKey l) :
+      extractHyper θ l = extractHyper θ' l :=
+    congrArg (extractHyperCoord l) (he l (fun eq => hl (eq.symm ▸ hc)))
+  simp (disch := norm_num [scaleKey]) only [gate, Set.mem_ofPred_eq, baseRtt, xiPairNet, xiNet, h,
+    iff_self]
+  exact ⟨trivial, trivial, fun _ => trivial⟩
+
+omit support [DecidableEq H] in
+theorem real_amplitude (B count : ℝ) (d : Unisono.Spec.Exposure ℝ) :
+    amplitude Real.pi B count d =
+    d.median * (count * admittedNetExpUpper Real.pi d.slope B) * Real.exp (d.logSd^2 / 2) := by
+  unfold amplitude
+  rw [sq, show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  rfl
+
+
+/-- The sender observes its callback jitter before it puts the block
+on the network. This time contains no wire or network jitter mark. -/
+def start (dep : Deployment H R) (b : ℕ) (p : U) :=
+  capturePrePause (extractHyper p.1) (extractDyn p.2) dep b
+
+omit support [DecidableEq H] in
+theorem start_meas (dep : Deployment H R) (b : ℕ) : Measurable (start dep b) :=
+  (measurable_captureQueue dep b).1
+
+def linkScale (dep : Deployment H R) (j : H) (b : ℕ) (k : LinkDraw)
+    (d : Unisono.Spec.Exposure ℝ) (p : U) :=
+  let θ := extractHyper p.1
+  logNorm (Real.log d.median + d.slope * xiPairNet θ dep.sender j) d.logSd
+    (θ (.linkRegimeParam dep.sender j k (linkRegime θ dep.sender j (start dep b p))))
+
+theorem link_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
+    (k : LinkDraw) (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median) :
+    Bound (gate dep.sender j B) (linkScale dep j b k d) (amplitude Real.pi B 2 d) := by
+  have h := ((pair_score (R := R) hj d.slope B).scale hd.le).gauss
+    (c := fun n => .linkRegimeParam dep.sender j k n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_linkRegime dep.sender j (start_meas dep b)) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by rw [hx], ?_⟩
+      simp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω he]
+      simp only [linkRegime, linkSwRate, extractHyper,
+        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+    d.logSd
+  rw [real_amplitude]
+  unfold linkScale
+  simp only [logNorm, Real.exp_add, Real.exp_log hd]
+  exact h
+
+def hostScale (h : H) (t : U → ℝ) (k : HostDraw) (p : U) :=
+  let θ := extractHyper p.1
+  logNorm (Real.log pop.hostJitter.median + pop.hostJitter.slope * xiNet θ h)
+    pop.hostJitter.logSd (θ (.hostRegimeParam h k (hostRegime θ h (t p))))
+
+theorem host_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
+    (k : HostDraw) {t : U → ℝ} (ht : Measurable t)
+    (off : ∀ n (θ θ' : HyperSpace H R) ω,
+      (∀ c ≠ HyperCoord.hostRegimeParam h k n, θ c = θ' c) → t (θ,ω) = t (θ',ω)) :
+    Bound (gate i j B) (hostScale h t k) (amplitude Real.pi B 1 pop.hostJitter) := by
+  have hd : 0 < pop.hostJitter.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have a := ((host_score (R := R) hij hh pop.hostJitter.slope B).scale hd.le).gauss
+    (c := fun n => .hostRegimeParam h k n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_hostRegime h ht) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,_,hx⟩ := stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by rw [hx h], ?_⟩
+      rw [off n θ θ' ω he]
+      simp only [hostRegime, hostSwRate, extractHyper,
+        he (.swHostCells h) (by nofun), he (.swHostRateG h) (by nofun)])
+    pop.hostJitter.logSd
+  rw [real_amplitude, one_mul]
+  unfold hostScale
+  simp only [logNorm, Real.exp_add, Real.exp_log hd]
+  exact a
+
+/-- The route latent variable contributes to the RTT and to directional
+wander. Remove the gate before taking its Gaussian moment. -/
+theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ) :
+    Bound (gate dep.sender j B)
+      (fun p : U =>
+        let θ := extractHyper p.1
+        let d := pop.directionWander
+        logNorm (Real.log d.median + d.slope * (xiPairNet θ dep.sender j +
+          pop.routeDirection * xiPair θ dep.sender j)) d.logSd
+          (θ (.linkRegimeParam dep.sender j LinkDraw.directionWander
+            (linkRegime θ dep.sender j (start dep b p))))) direction := by
+  let d := pop.directionWander
+  have hd : 0 < d.median := support.positive _ (by simp [d, WorldPrior.positiveInputs])
+  let z := Processes.pairOf dep.sender j hj
+  have a := ((ungated_pair (R := R) dep.sender j d.slope).scale hd.le).gauss
+    (c := fun _ => .xiPairRoute z)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (measurable_const (a := (0:ℤ))) (by
+      intro _ θ θ' ω he
+      refine ⟨iff_of_true trivial trivial, ?_, rfl⟩
+      simp only [xiPairNet, xiNet, extractHyper, he .xiGlobalNet (by nofun),
+        he (.xiHostNet dep.sender) (by nofun), he (.xiHostNet j) (by nofun)])
+    (d.slope * pop.routeDirection)
+  have a' := (a.restrict (gate_ms dep.sender j B)).gauss
+    (c := fun n => .linkRegimeParam dep.sender j LinkDraw.directionWander n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_linkRegime dep.sender j (start_meas dep b)) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by simp only [hx, he (.xiPairRoute z) (by nofun)], ?_⟩
+      simp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω he]
+      simp only [linkRegime, linkSwRate, extractHyper,
+        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+    d.logSd
+  have hlog : 0 < pop.directionWander.median := hd
+  unfold direction
+  simp only [logNorm, xiPair, dite_eq_right hj, mul_add, ← mul_assoc, Real.exp_add,
+    Real.exp_log hlog, show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  simp only [scoreVariance, sq] at a'
+  exact a'
+
+
+theorem beacon_mean (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ) :
+    Bound (gate dep.sender j B) (fun p => beaconWait (extractHyper p.1) (extractDyn p.2)
+      dep.sender j (start dep b p)) (beacon Real.pi B) := by
+  let d := pop.beaconPeriod
+  let l := pop.beaconLoad
+  have hd : 0 < d.median := support.positive _ (by simp [d, WorldPrior.positiveInputs])
+  have ha := ((pair_score (R := R) hj l.slope B).scale
+    (mul_pos (mul_pos support.beacon (Real.exp_pos l.intercept)) hd).le).gauss
+    (c := fun _ => .linkBeaconPerG dep.sender j)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (measurable_const (a := (0:ℤ))) (by
+      intro _ θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
+      exact ⟨hs, by rw [hx], rfl⟩) d.logSd
+  have ha' := ha.gauss (c := fun n => .linkBeaconAmpParam dep.sender j n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_linkRegime dep.sender j (start_meas dep b)) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by simp only [hx, he (.linkBeaconPerG dep.sender j) (by nofun)], ?_⟩
+      simp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω he]
+      simp only [linkRegime, linkSwRate, extractHyper,
+        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+    l.sd
+  unfold beacon
+  rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  simp only [sq] at ha'
+  apply ha'.weaken (measurable_beaconWait _ _ measurable_id (start_meas dep b))
+  intro p
+  unfold beaconWait beaconAmp beaconPeriod
+  dsimp only
+  refine (mul_le_of_le_one_right (mul_nonneg (mul_pos support.beacon (sigmoid_pos _)).le
+    (logNorm_pos _ _ _).le) (sub_le_self _ (Int.fract_nonneg _))).trans ?_
+  refine (mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (sigmoid_le_exp _)
+    support.beacon.le) (logNorm_pos _ _ _).le).trans (le_of_eq ?_)
+  have hd' : 0 < pop.beaconPeriod.median := hd
+  simp only [logNorm, Real.exp_add, Real.exp_log hd', d, l, extractHyper, extractHyperCoord, id_eq]
+  ring
+
+omit support [DecidableEq H] pop in
+theorem Bound.exponential {S : Set U} {f : U → ℝ} {m : ℝ}
+    (a : Bound S f m) {c : ℤ → DynCoord H R}
+    (ev : ∀ k, (c k).Val → ℝ) (hm : ∀ k, Measurable (ev k))
+    (hv : ∀ k, Nonempty (c k).Val)
+    {M : U → ℤ} (hM : Measurable M)
+    (ho : ∀ k θ (ω ω' : DynSpace H R), (∀ l ≠ c k, ω l = ω' l) →
+      ((θ,ω) ∈ S ↔ (θ,ω') ∈ S) ∧ f (θ,ω) = f (θ,ω') ∧ M (θ,ω) = M (θ,ω'))
+    (hl : ∀ k, ∫⁻ x, ENNReal.ofReal (max 0 (ev k x)) ∂dynCoordLaw (c k) ≤ ENNReal.ofReal 1) :
+    Bound S (fun p => f p * max 0 (ev (M p) (p.2 (c (M p))))) m := by
+  simpa only [one_mul, id_eq] using a.mark ev hm hv hM ho
+    (measurable_const.max measurable_id) (fun _ => le_max_left _ _) zero_le_one hl
+
+omit support [DecidableEq H] pop in
+theorem exponential_mean :
+    ∫⁻ x, ENNReal.ofReal (max 0 x) ∂unitExp ≤ ENNReal.ofReal 1 := by
+  simpa only [pow_one, Nat.factorial_one, Nat.cast_one] using (unitExp_lintegral_pow 1).le
+
+omit support [DecidableEq H] pop in
+theorem jitter_cap {x : ℝ} (hx : 0 ≤ x) (v g u : ℝ) :
+    x * Real.exp (sigmoid v * Real.tanh g) * max 0 u ≤ Real.exp 1 * (x * max 0 u) := by
+  rw [mul_comm (Real.exp 1), mul_right_comm x (max 0 u)]
+  exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left
+    (Real.exp_le_exp.mpr (sigmoid_mul_tanh_le_one _ _)) hx) (le_max_left _ _)
+
+
+end Unisono.Solutions.Tight.Bellman.Transit

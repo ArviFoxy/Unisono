@@ -971,14 +971,14 @@ private theorem measurable_room (hf : ∀ j b, Measurable (f j b)) (t : Time) :
   measurable_const.mul (Finset.measurable_sum _ fun j _ => measurable_prefix dep hf t j)
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem price_add (hf : ∀ j b, Measurable (f j b)) (g : Charge) :
+theorem price_add (hf : ∀ j b, Measurable (f j b)) (g : Charge) :
     price dep (fun j b p => f j b p + g j b p) = fun t => price dep f t + price dep g t := by
   funext t
   rw [price,price,price,← lintegral_add_left (measurable_room dep hf t)]
   simp only [roomMean,blockPrice,sum_add_distrib,mul_add]
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem price_mono (h : ∀ j b p, f j b p ≤ g j b p) (t : Time) :
+theorem price_mono (h : ∀ j b p, f j b p ≤ g j b p) (t : Time) :
     price dep f t ≤ price dep g t := by
   exact lintegral_mono fun p => mul_le_mul_right
     (sum_le_sum fun j _ => mul_le_mul_right (sum_le_sum fun b _ => h j b p) _) _
@@ -996,7 +996,7 @@ private theorem subrange {t : Time} (ht : 0 ≤ t) :
   exact blocks_le dep ht
 
 omit pop [Fintype H] [DecidableEq H] in
-private theorem price_le (hR : 0 < R) (hf : ∀ j b, Measurable (f j b)) (d : Fin R → ℝ≥0∞)
+theorem price_le (hR : 0 < R) (hf : ∀ j b, Measurable (f j b)) (d : Fin R → ℝ≥0∞)
     (hd : ∀ j, longRun (Exposure.Queue.bill dep (f j)) ≤ d j) :
     longRun (price dep f) ≤ (R : ℝ≥0∞)⁻¹ * ∑ j, d j := by
   let F (j : Fin R) := Exposure.Queue.bill dep (f j)
@@ -1433,24 +1433,36 @@ theorem quietLoss_le (t : Time) (j : Fin R) (b : ℕ) :
   rw [zero_mul]
   exact zero_le
 
-theorem quietLoss_rate :
-    longRun (fun t => price dep (quietLoss dep la c hk t) t) ≤
-      Exposure.backgroundShare dep * ENNReal.ofReal (dep.rate / fast) := by
-  refine le_trans ?_ ((longRun_const_mul_le (Exposure.backgroundShare_ne_top dep) _).trans
+omit pop [Fintype H] [DecidableEq H] in
+/-- Any per-block mean bound applies at the slow source rate for this
+prefix. The charges may be dependent across blocks and speakers. -/
+theorem price_per_block {pay : Time → Fin R → ℕ → UnifiedSpace H R → ℝ≥0∞}
+    (hf : ∀ t j b, Measurable (pay t j b)) (d : Fin R → ℝ≥0∞)
+    (hd : (R : ℝ≥0∞)⁻¹ * ∑ j, d j ≠ ⊤)
+    (h : ∀ t j b, (∫⁻ p, pay t j b p ∂unifiedMeasure) ≤ d j) :
+    longRun (fun t => price dep (pay t) t) ≤
+      ((R : ℝ≥0∞)⁻¹ * ∑ j, d j) * ENNReal.ofReal (dep.rate / fast) := by
+  refine le_trans ?_ ((longRun_const_mul_le hd _).trans
     (mul_le_mul_right (longRun_ofReal_linear_add_const_le (dep.rate / fast) 0) _))
   refine limsup_le_limsup ?_
   filter_upwards [eventually_ge_atTop (0:ℝ)] with t ht
   apply ENNReal.div_le_div_right
-  rw [price,lintegral_mean (measurable_prefix dep (measurable_quietLoss dep la c hk t) t),
-    Exposure.backgroundShare,mul_assoc,sum_mul]
+  rw [price,lintegral_mean (measurable_prefix dep (hf t) t),
+    mul_assoc,sum_mul]
   refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
-  have hm := measurable_quietLoss dep la c hk t j
+  have hm := hf t j
   unfold blockPrice
   rw [lintegral_const_mul' _ _ (ENNReal.natCast_ne_top _),
     lintegral_finsetSum _ (fun b _ => hm b)]
-  refine (mul_le_mul_right (sum_le_sum fun b _ => quietLoss_le dep la c hk t j b) _).trans ?_
+  refine (mul_le_mul_right (sum_le_sum fun b _ => h t j b) _).trans ?_
   rw [sum_const,card_range,nsmul_eq_mul,← mul_assoc,mul_comm]
   exact mul_le_mul_right (prefix_upper dep ht) _
+
+theorem quietLoss_rate :
+    longRun (fun t => price dep (quietLoss dep la c hk t) t) ≤
+      Exposure.backgroundShare dep * ENNReal.ofReal (dep.rate / fast) := by
+  exact price_per_block dep (measurable_quietLoss dep la c hk) _
+    (Exposure.backgroundShare_ne_top dep) (quietLoss_le dep la c hk)
 
 /-- The remaining lateness is measured only on blocks whose queues
 are clear and whose forward propagation fits the chosen deadline. -/
