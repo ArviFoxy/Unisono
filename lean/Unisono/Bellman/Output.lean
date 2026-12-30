@@ -418,6 +418,40 @@ theorem Gap.missed_eq (N : ℕ) (f : ℕ → Option ℝ) :
   | none => simp [Gap.mute,hf,Spec.missedAt_of_none hf]
   | some => simp [Gap.mute,hf]
 
+/-- Any placement of silent slots costs exactly their count when
+every played sample stays on its original timeline. In particular
+there is no extra charge for the start or end of a gap. -/
+theorem Gap.missed_aligned (c : Weights) (N : ℕ) (f : ℕ → Option ℝ) (offset : ℝ)
+    (hf : ∀ k < N, ∀ x, f k = some x → x = offset + k) :
+    (c.missed : ℝ) * (∑ k ∈ range N, (missedAt f k : ℝ)) =
+      (c.missed : ℝ) * ((range N).filter fun k => f k = none).card := by
+  rw [← sum_boole]
+  refine congrArg _ (sum_congr rfl fun k h => ?_)
+  have hk := mem_range.mp h
+  cases hy : f k with
+  | none => simp [missedAt_of_none hy]
+  | some y =>
+    cases hx : lastPlayed f k with
+    | none =>
+      have he : ¬ ∃ i < k, (f i).isSome := by
+        rintro ⟨i,hi,hs⟩
+        simp [eq_none_of_lastPlayed_none hx i hi] at hs
+      simp [missedAt,hy,he]
+    | some x =>
+      obtain ⟨ht,hi⟩ := lastPlayed_some hx
+      let i := k - 1 - trailing f k
+      have he : i + 1 + trailing f k = k := by unfold i; omega
+      have hgap : ∀ j, i < j → j < i + 1 + trailing f k → f j = none := by
+        intro j hj hj'
+        exact eq_none_of_trailing (K := k) (by omega) (by omega)
+      have hstep : f (i + 1 + trailing f k) = some (x + 1 + trailing f k) := by
+        have hs : (k : ℝ) = i + 1 + (trailing f k : ℝ) := by exact_mod_cast he.symm
+        rw [he, hy, hf k hk y hy, hf i (by omega) x hi, hs]
+        simp only [add_assoc]
+      have hz := missedAt_after_gap f hi hgap hstep
+      rw [he] at hz
+      simp [hz]
+
 /-- The cursor counts uncovered source frames strictly below the last
 played position rounded down. It is only used for analysis. -/
 private def cursor (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=

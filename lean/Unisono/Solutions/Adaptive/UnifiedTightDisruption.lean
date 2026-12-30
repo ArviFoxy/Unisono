@@ -797,13 +797,71 @@ theorem perRemote_eq :
   change perRemoteAt dep queueModulationRatio = _
   rw [queueModulationRatio_real, perRemoteAt_eq]
 
-private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
-  have h := busy_rated dep (hostQ dep) (fun _ => switchedCox_tame ..)
-    (fun _ => switchedCox_monotone ..) (workMeasurable_hostPaused dep.sender)
-    (s := 0) le_rfl
+/-- Exposure to one host pause queue at a fixed offset from the
+clipped callback. No independence between the queue and callback. -/
+def hostRate := queueRate dep (ratio * fpHostPausedLoad) (ratio * fpHostPausedRate)
+
+abbrev atHost (i : H) (p : UnifiedSpace H R) :=
+  hostPaused (extractHyper p.1) (extractDyn p.2) i
+
+private theorem host_rated (i : H) {s : ℝ} (hs : 0 ≤ s) :
+    Rated dep (busy dep (atHost i) s) (hostRate dep) :=
+  busy_rated dep (atHost i) (fun _ => switchedCox_tame ..)
+    (fun _ => switchedCox_monotone ..) (workMeasurable_hostPaused i) hs
     (mul_nonneg ratio_mem.1.le fpHostPausedLoad_nonneg)
     (mul_nonneg ratio_mem.1.le fpHostPausedRate_nonneg)
-    (fun _ _ => unified_hostPaused_inc_and_jump_le_modulated dep.sender)
+    (fun _ _ => unified_hostPaused_inc_and_jump_le_modulated i)
+
+/-- Pay for the sender at release and the destination at the cutoff.
+The latter covers every arrival up to that cutoff by FIFO order. -/
+def hostGuard (s : ℝ) (b : ℕ) (p : UnifiedSpace H R) :=
+  spill dep b p + busy dep (hostQ dep) 0 b p + busy dep (atHost (dep.host r)) s b p
+
+def guardRate :=
+  dep.rate * speed * (fpDevCbJitterPow4Mean / gap dep ^ 4) * callbackMomentRatio +
+    hostRate dep + hostRate dep
+
+private theorem guard_rated {s : ℝ} (hs : 0 ≤ s) : Rated dep (hostGuard dep r s) (guardRate dep) :=
+  Rated.add dep (Rated.add dep (spill_rated dep) (host_rated dep dep.sender le_rfl))
+    (host_rated dep (dep.host r) hs)
+
+theorem measurable_hostGuard {s : ℝ} (hs : 0 ≤ s) (b : ℕ) :
+    Measurable (hostGuard dep r s b) := (guard_rated dep r hs).meas b
+
+theorem hostGuard_rate {s : ℝ} (hs : 0 ≤ s) :
+    longRun (bill dep (hostGuard dep r s)) ≤ ENNReal.ofReal (guardRate dep) :=
+  (guard_rated dep r hs).bound
+
+/-- Every packet reaching the kernel by handover plus s has been
+processed by the deadline, unless a host or callback is charged. -/
+theorem hostGuard_clear {s : ℝ} {b : ℕ} {p : UnifiedSpace H R}
+    (h : hostGuard dep r s b p < 1) :
+    let u := (unifiedWorld dep p).source.handed b
+    u ≤ stamp dep p b + gap dep ∧
+    ∀ t, t ≤ u + s → Processes.handledAt (atHost (dep.host r) p) t ≤ u + s := by
+  intro u
+  have hp : pre dep p b ≤ stamp dep p b + gap dep := by
+    by_contra! ha
+    exact h.not_ge ((show 1 ≤ spill dep b p by simp [spill,ha]).trans
+      (le_self_add.trans le_self_add))
+  have he : clipped dep p b = pre dep p b := min_eq_left hp
+  have free (i : H) (d : ℝ) (hd : busy dep (atHost i) d b p ≤ hostGuard dep r s b p) :
+      Processes.handledAt (atHost i p) (pre dep p b + d) ≤ pre dep p b + d := by
+    apply add_le_of_nonpos_right
+    exact le_of_not_gt fun hbusy => h.not_ge ((show 1 ≤ busy dep (atHost i) d b p by
+      simp [busy,he,hbusy]).trans hd)
+  have hu : u = pre dep p b := by
+    refine le_antisymm ?_ (Processes.le_handledAt (switchedCox_tame ..)
+      (switchedCox_monotone ..) _)
+    have hf := free dep.sender 0 (le_add_self.trans le_self_add)
+    rw [add_zero] at hf
+    exact hf
+  rw [hu]
+  exact ⟨hp,fun _ ht => (Processes.handledAt_mono (switchedCox_tame ..)
+    (switchedCox_monotone ..) ht).trans (free _ s le_add_self)⟩
+
+private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) := by
+  have h := host_rated dep dep.sender le_rfl
   have l := busy_rated dep (linkQ dep r) (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_linkPaused dep.sender (dep.host r))
     (s := 0) le_rfl
@@ -832,7 +890,7 @@ private theorem allowance_rated : Rated dep (allowance dep r) (perRemote dep) :=
   have hsum := Rated.add dep (Rated.add dep (Rated.add dep (Rated.add dep h l) o) m) c
   refine Rated.add dep ?_ (spill_rated dep)
   convert hsum using 1
-  unfold queueRate load jumps
+  unfold hostRate queueRate load jumps
   ring
 
 /-- Expected number of frames charged to a busy queue at a clipped

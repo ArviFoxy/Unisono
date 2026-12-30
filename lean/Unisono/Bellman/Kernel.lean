@@ -1281,6 +1281,26 @@ def supplyPrefix (rate t : K) (block buffer : Nat) : Nat :=
   let perBlock := sDiv (sDiv rate (sExp maxClockLogRateK)) (AlgScalar.ofNat block)
   AlgScalar.floorNat (sMul perBlock t) - buffer
 
+/-- Analysis deadline from the final capture sample. Allow one minimum
+block interval for the capture callback and τ seconds for transit.
+The receiver never sees this true time. -/
+def supplyDeadline (rate : K) (block : Nat) (stamp τ : K) : K :=
+  let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv (AlgScalar.ofNat block) rate)
+  sAdd (sAdd stamp gap) τ
+
+/-- Per speaker, in frames per second. The first term pays for capture
+FIFO spill. The second pays for sampling one host pause queue at a
+fixed offset from the clipped callback. Use it at both endpoints. -/
+def supplyHostRates (rate : K) (block : Nat) : K × K :=
+  let two := sAdd s1 s1
+  let n := AlgScalar.ofNat block
+  let gap := sMul (sExp (sNeg maxClockLogRateK)) (sDiv n rate)
+  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let load := sMul queueModulationRatio os.1
+  let jumps := sMul queueModulationRatio os.2
+  let scale := sMul n (sExp (sMul two maxClockLogRateK))
+  ((disruptionRates rate block).2.2, sMul scale (sAdd (sDiv load gap) (sMul two jumps)))
+
 /-- Capture overwrites per second, in frames. Use the time from
 the last sample of a block to its overwrite as the callback lead.
 The pause allowance fits one slow block and half the minimum lead. -/

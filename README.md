@@ -73,9 +73,10 @@ group’s error relative to the target and the spread across speakers.
 For two speakers, `s` is half their RMS separation.
 
 Count each silent output sample once. Ten silent slots in a row and
-ten isolated silent slots have the same miss cost. Skipping additional
-source frames at resumption or replaying frames can add misses. The
-timing and roughness costs depend on how playback actually changes.
+ten isolated silent slots have the [same miss cost](docs/theorems.md#pricing-muted-outputs).
+Skipping additional source frames at resumption or replaying frames
+can add misses. The timing and roughness costs depend on how playback
+actually changes.
 
 For a total of `g > 0` seconds of missing audio every `H` seconds, the
 miss cost alone is `g / H` relative to continuous silence at the nominal
@@ -463,9 +464,27 @@ issued-play credit. Each block contributes at most its frame count.
 
 The printed `eventual transport supply` bound applies when the hardware
 budget covers fresh audio. It counts frames by source time and allows
-arbitrarily late arrivals. A playback guarantee still needs the rate of
-usable requests under the full prior. All three counts are diagnostics
-and leave the five objective weights unchanged.
+arbitrarily late arrivals. For a time limit, `ReceiptDeadline` uses the
+last capture in the source block plus one minimum block duration plus
+a transit budget. The example sets that budget to the speaker's request
+lead. Lean allows any nonnegative budget per speaker.
+
+* `sourceBlocks` counts source blocks in the proof prefix handed over
+  within the scored window. `timely` counts those authorized by the
+  deadline, including repairs.
+* `kernelLate` counts delivered originals that took longer than the
+  transit budget to reach the destination kernel. `shortLate` counts
+  the subset whose base round trip fits the budget.
+* `matureSlots` counts receiver proposals in the scored window that
+  pass the single-block test strictly after the deadline, before
+  checking arrival. Each source block can contribute at most its
+  frame count. This counts slots, while the preceding fields count blocks.
+
+The [deadline proof](docs/theorems.md#delivery-by-a-finite-deadline)
+charges for host pauses and late packets when converting proposals
+into guaranteed commands. The long-run rates of proposals and late
+packets remain open. All of these counters are diagnostics and leave
+the five objective weights unchanged.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are

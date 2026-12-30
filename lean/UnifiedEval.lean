@@ -3942,26 +3942,51 @@ arrives late can contribute visible slots later in the same block.
 The gross count includes lost and overwritten blocks as if available.
 Subtract their full-prior ceilings before using it as play credit. -/
 structure BlockClaims where
-  counts : Std.HashMap Nat (Nat × Nat) := ∅
+  counts : Std.HashMap Nat (Nat × Nat × Nat) := ∅
+  mature : Nat := 0
   offered : Nat := 0
   gross : Nat := 0
   visible : Nat := 0
   deriving Inhabited
 
-def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool) : BlockClaims :=
-  let (n,m) := a.counts.getD b (0,0)
+def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool)
+    (pastDeadline : Bool := false) : BlockClaims :=
+  let (n,m,l) := a.counts.getD b (0,0,0)
   let i := (decide (n < size)).toNat
   let j := (seen && m < size).toNat
-  { counts := a.counts.insert b (n+i,m+j)
+  let k := (pastDeadline && l < size).toNat
+  { counts := a.counts.insert b (n+i,m+j,l+k)
+    mature := a.mature + k
     offered := a.offered + i
     gross := a.gross + (if absent then i else j)
     visible := a.visible + j }
+
+/-- Source blocks with handovers inside the scored interval. Measure
+arrival at the kernel separately from first authorization, which may
+include repairs. The example uses the known request lead as τ. -/
+structure ReceiptAudit where
+  blocks : Nat := 0
+  timely : Nat := 0
+  kernelLate : Nat := 0
+  shortLate : Nat := 0
+  deriving Inhabited
+
+def ReceiptAudit.record (a : ReceiptAudit) (τ stampLimit handover rtt : Float)
+    (packet : Option (Original Float)) (first : Option Float) : ReceiptAudit :=
+  let late := match packet with
+    | some (.delivered reach _) => decide (handover + τ < reach)
+    | _ => false
+  { blocks := a.blocks+1
+    timely := a.timely + (first.any (fun t => decide (t ≤ stampLimit))).toNat
+    kernelLate := a.kernelLate + late.toNat
+    shortLate := a.shortLate + (late && rtt ≤ τ).toNat }
 
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
   claims : BlockClaims := {}
+  receipts : ReceiptAudit := {}
   witnessed : Bool := false
   credited : Nat := 0
   issued : Nat := 0
@@ -3970,7 +3995,7 @@ structure ServiceAudit where
 def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
     (r : Fin R) (orig : Float) (b lo hi : Nat) (commands : List (Nat × Float))
-    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) :
+    (handed cutoff : Nat) (held : Held) (cap : Device) (packets : Originals) (asked : Float) :
     Except String ServiceAudit := do
   let bs := cfg.outBlock r
   let mut rest := commands
@@ -3989,7 +4014,9 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         let lost := match packets[(h.val,j)]? with
           | some (.lost _,_) => h != cfg.sender
           | _ => false
-        claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen
+        let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
+        let ready := supplyDeadline cfg.rate cfg.capBlock stamp (cfg.speakerLead r)
+        claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
     -- Carry the actual command into the following slot, including
     -- retry balance and pace. A muted slot leaves memory unchanged.
     if played then
@@ -4003,7 +4030,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let witness := out.witnessed || played
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
-    out := ⟨next, claims, !hit && witness,
+    out := ⟨next, claims, out.receipts, !hit && witness,
       out.credited + (hit && lo ≤ out.scan.start).toNat, out.issued + (played && lo ≤ k).toNat⟩
   return out
 
@@ -4490,7 +4517,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       if windows && b*bs < hi then
         let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
         let service ← checked[r.val]!.service.block cfg params h rx now r orig b lo hi act.plays
-          states[cfg.sender].capCount cutoff held world.cap packets
+          states[cfg.sender].capCount cutoff held world.cap packets t
         checked := checked.modify r.val (fun a => {a with service})
       if timingAudit then
         let sp := Unisono.Solutions.Tight.stepAskedSyncPair cfg h rx orig
@@ -4705,6 +4732,18 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             if handover ≤ d.line.time (b*d.line.block + i) then committed := committed+1
         unless p.preProbe ≤ committed && committed.toFloat ≤ probeCommittedFrames cfg r (initialTick cfg params) do
           throw "Too many outputs committed by the first probe deadline"
+      let h := cfg.host r
+      let τ := cfg.speakerLead r
+      let rtt := world.channelBase h cfg.sender + world.channelBase cfg.sender h
+      let mut receipts : ReceiptAudit := {}
+      let cutoff := supplyPrefix cfg.rate w.stop cfg.capBlock cfg.capBuffer
+      for j in [:cutoff] do
+        let handed := world.cap.callbacks[j]!.atT
+        if w.inside handed then
+          let stamp := world.cap.line.time ((j+1)*cfg.capBlock-1)
+          let ddl := supplyDeadline cfg.rate cfg.capBlock stamp τ
+          receipts := receipts.record τ ddl handed rtt (packets[(h.val,j)]?.map Prod.fst) first[(h.val,j)]?
+      checked := checked.modify r.val fun a => {a with service := {a.service with receipts}}
       let before := supply.grid
       let earliest := world.earliest cfg.sender (cfg.host r)
       let (updated,diff) ← auditRequests cfg params r limit world.cap.line first p.runs supply
@@ -4782,7 +4821,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
     let claims := a.service.claims
-    unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered &&
+    unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered && claims.mature ≤ claims.offered &&
         claims.offered ≤ slots && claims.visible ≤ a.service.issued &&
         a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
         a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
@@ -5711,6 +5750,16 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       repaired.gross == 2 && repaired.visible == 2 &&
       (late.add 1 1 false false).gross == 1)
     "repeated requests share one debit, late packets earn credit only on arrival"
+  let m := (late.add 1 0 false false true).add 1 0 false false true
+  check (m.mature == 1 && m.gross == 1 && late.mature == 0)
+    "mature offers have their own per-block cap independent of visibility"
+  let a := ({} : ReceiptAudit).record 1 2 0 1 (some (.delivered 1 2)) (some 2)
+  let b := a.record 1 2 0 1 (some (.delivered 2 3)) (some 3)
+  let c := b.record 1 2 0 2 (some (.delivered 2 3)) (some 1)
+  let d := c.record 1 2 0 0 (some (.lost .drop)) none
+  check (a.kernelLate == 0 && a.timely == 1 && b.shortLate == 1 && b.timely == 1 &&
+      d.blocks == 4 && d.timely == 2 && d.kernelLate == 2 && d.shortLate == 1)
+    "deadline ties count as timely, kernel delays exclude losses and allow early repairs"
   let run := sweepCheck (0.25 : Float) 2
   let yes := fun (_ : Nat) (_ : Float) => true
   check (sweptSteps (run 0 [(3,11)] yes 7 · 4) 0 == 0 &&
@@ -9249,6 +9298,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         let m := a.service.claims
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
+        let u := a.service.receipts
+        IO.println (s!"ReceiptDeadline {label} seed={o.seed+i} speaker={r} " ++
+          s!"sourceBlocks={u.blocks} timely={u.timely} kernelLate={u.kernelLate} " ++
+          s!"shortLate={u.shortLate} matureSlots={m.mature}")
       let q := a.positions
       let v := a.price
       IO.println (s!"RunCoverage {label} seed={o.seed+i} speaker={r} slots={a.coveredSlots} " ++
@@ -9954,6 +10007,19 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
     if freshCapacity cfg params then
       IO.println (s!"{label} eventual transport supply ≥ {fmtF (max 0 (slow-debit)) 6} frames/s " ++
         "per speaker by source time, before arrival deadlines and playout checks")
+      let (spill,host) := supplyHostRates cfg.rate cfg.capBlock
+      let total := debit + spill + host + host
+      unless total.isFinite && 0 ≤ host && 0 ≤ spill do throw (IO.userError "Invalid host deadline rates")
+      IO.println (s!"{label} deadline rates frames/s FIFO {fmtF spill 6} per host {fmtF host 6} " ++
+        s!"total incl overwrite and loss {fmtF total 6} weighted {fmtF (weights.missed * total) 6} " ++
+        s!"prefix less known charges {fmtF (max 0 (slow-total)) 6} before kernel delay and service tests")
+      for r in List.finRange R do
+        let τ := cfg.speakerLead r
+        let ddl := supplyDeadline cfg.rate cfg.capBlock 0 τ
+        let tail := if cfg.host r == cfg.sender then 0 else sourceRate * forcedMuteProbUpper pi τ o.cdfPairs
+        IO.println (s!"{label} receipt deadline r{r.val} ms from last capture {fmtF (1000*ddl) 6} " ++
+          s!"kernel budget ms {fmtF (1000*τ) 6} RTT tail frames/s {fmtF tail 6} " ++
+          "plus late kernel arrivals on shorter links (open)")
     IO.println (s!"  long-run background caps /s drop {fmtF (remoteRate*pDrop) 6} " ++
       s!"MAC {fmtF (remoteRate*pRetry) 6} total {fmtF background 6}")
     for i in [0:params.fecParities+1] do

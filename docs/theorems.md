@@ -2766,8 +2766,11 @@ certify savings over silence.
 Let K count outputs in a speaker's prefix and N count silent slots.
 [`Gap.missed_eq`](../lean/Unisono/Bellman/Output.lean) counts exactly
 N misses plus any additional skipped or repeated source frames on
-played outputs. The receiver moves strictly forward, so only skips
-can add misses. Write S for these extra skips and M for the miss price.
+played outputs. `Gap.missed_aligned` proves the weighted miss cost is
+exactly M × N for every placement of silent slots when every played
+position is its output index plus a common offset. Here M is the miss
+price. The receiver moves strictly forward, so only extra skips can
+add misses. Write S for these extra skips.
 [`Restart.serviceCost_eq_mutes_add_skips`](../lean/Unisono/Bellman/Restart.lean)
 gives the mean of `M(N + S)` over speakers at every cutoff. A gap
 already in progress at the cutoff needs no estimate of its duration.
@@ -3178,6 +3181,66 @@ arrival order and the controller's position history.
 A finite `BlockClaims` trace cannot establish that inequality. The
 visible and gross counts, and the separate service interval count,
 can describe the same commands. Their credits cannot be added.
+
+### Delivery by a finite deadline
+
+[`Supply.Deadline.authorized_rate`](../lean/Unisono/Bellman/Supply.lean)
+uses the same source prefix as `received_rate`. For speaker j choose
+a transit budget τⱼ ≥ 0. Let g = exp(−κ) n / f be the minimum spacing
+of capture blocks. Set the deadline to the true capture time of the
+last sample in the block plus g + τⱼ. Only the analysis sees that time.
+
+Charge FIFO spill if the callback before host pauses takes more than g
+after capture. Otherwise the clipped callback time equals the true
+pre-pause time. Sample the sender's pause queue there and the receiver's
+pause queue τⱼ later. If neither is busy, the handover is immediate and
+the receiver has handled every arrival up to this second instant. This
+uses FIFO order even when a pause overlaps the packet's arrival.
+`Exposure.Queue.hostGuard_clear` proves the implication. The shift to
+the second sample is fixed before the run. The same workload and
+jump bounds therefore apply to both queues.
+
+Let H equal the FIFO rate plus twice the single-host rate in
+`supplyHostRates`. Let K be the limsup expected rate in frames per
+second of delivered originals reaching the receiver kernel more than
+τⱼ after handover. Average over speakers before taking the limit.
+With sufficient bandwidth for fresh audio, the authorization rate
+by the deadline is at least
+
+    max(0, v − D − H − K).
+
+D includes capture overwrites and all original losses. The allowances
+can overlap, including when a repair meets the deadline. For τⱼ > 0,
+`kernelRate_le_split` bounds K by the sum of two full-prior charges.
+The first is f exp κ times the average upper bound on the probability
+of a base round trip above τⱼ, with zero for local speakers. The
+second counts late kernel arrivals on links whose base round trip
+fits τⱼ. A long round trip alone need not force a late arrival.
+
+Now let P be the liminf rate of first proposals passing the same
+receiver tests as G, replacing the visibility test with a request
+strictly after the deadline. A receipt at the deadline qualifies, but
+a request then could precede its arrival event. `visible_of_timely`
+places the block in the transport state at the request. Each block
+can pay for at most n such slots. `offersAfter_le` gives P ≤ G + H + K,
+so the credit available for the controller comparison is at least
+
+    c.missed × max(0, P − D − H − K).
+
+`settledBetween_le`, `controller_le` and `allLosses_le` apply that
+credit to the settled loss between updates, the expected cost and
+the device floor plus all Bellman losses. Write A for the probe,
+timing, motion, skipped-frame and callback allowance in
+`Supply.deliveryAllowance`. The sufficient test in
+`Supply.Deadline.below_silence` is
+
+    A + c.missed × (D + H + K) < c.missed × P.
+
+**Open terms.** The proof integrates over the full network prior.
+P depends on the receiver's command history. K includes the actual
+packet indices selected by the sender. A still contains the probe
+failure rate. The finite replay counts do not establish the test for
+any region of weights.
 
 ### Pricing the receiver's clock correction
 
