@@ -96,7 +96,7 @@ theorem lintegral_avg (c : DynCoord H R) {f : UnifiedSpace H R → ℝ≥0∞} (
       (hθ.comp h).aemeasurable]
   exact (redraw_dyn c).lintegral_comp hθ
 
-private theorem uniform_Iio {m : ℝ} (hm : m ≤ 1) :
+theorem uniform_Iio {m : ℝ} (hm : m ≤ 1) :
     unitUniform (Set.Iio m) = ENNReal.ofReal m := by
   unfold unitUniform
   rw [cond_apply measurableSet_Ioo, Real.volume_Ioo, sub_zero, ENNReal.ofReal_one, inv_one, one_mul]
@@ -2175,7 +2175,7 @@ private theorem issuedAt_eq {n l : ℕ} {msg : M} {cs : CodedSend}
   obtain ⟨he,hn⟩ := issuedStep_eq σ w la i j hs
   rw [issuedAt,dite_eq_left he,hn]
 
-private theorem same_decision (w' : World H R) (hc : w.clock = w'.clock)
+theorem same_decision (w' : World H R) (hc : w.clock = w'.clock)
     (hs : w.source = w'.source) (hd : w.speaker = w'.speaker) (ht : w.target = w'.target)
     (hi : w.sender = w'.sender) (hj : w.host = w'.host)
     (n : ℕ) (he : σ.states w la n = σ.states w' la n) :

@@ -204,7 +204,7 @@ private theorem measurable_obs_frames_gen :
     (Measurable.sumElim (measurable_fst.comp (measurable_snd.comp measurable_snd))
       measurable_const))).comp (comap_measurable _)
 
-private theorem measurable_cst_views :
+theorem measurable_cst_views :
     Measurable fun st : CodedState H R Msg => st.views :=
   ((comap_measurable _).fst).comp measurable_codedState_toState
 private theorem measurable_cst_handedNext :
@@ -216,10 +216,10 @@ private theorem measurable_cst_askedNext :
 private theorem measurable_cst_inFlight :
     Measurable fun st : CodedState H R Msg => st.inFlight :=
   ((comap_measurable _).snd.snd.snd.fst).comp measurable_codedState_toState
-private theorem measurable_cst_timers :
+theorem measurable_cst_timers :
     Measurable fun st : CodedState H R Msg => st.timers :=
   ((comap_measurable _).snd.snd.snd.snd.fst).comp measurable_codedState_toState
-private theorem measurable_cst_sentCount :
+theorem measurable_cst_sentCount :
     Measurable fun st : CodedState H R Msg => st.sentCount :=
   ((comap_measurable _).snd.snd.snd.snd.snd.fst).comp measurable_codedState_toState
 private theorem measurable_cst_held :
@@ -247,7 +247,7 @@ private theorem measurable_inFlight_contents_gen :
   (comap_measurable _).snd.snd.snd.snd.fst
 private theorem measurable_timer_time_gen : Measurable (Timer.time (H := H)) :=
   (comap_measurable _).fst
-private theorem measurable_timer_host_gen : Measurable (Timer.host (H := H)) :=
+theorem measurable_timer_host_gen : Measurable (Timer.host (H := H)) :=
   (comap_measurable _).snd
 
 end CodedAccessors
@@ -577,7 +577,7 @@ private theorem measurable_codedBrought_gen {β : Type*} [MeasurableSpace β]
   exact hby.comp (measurable_id.prodMk (hdst.prodMk hsd))
 
 omit [Countable H] in
-private theorem measurable_codedSchedule {dep : Deployment H R} {world : Ω → World H R}
+theorem measurable_codedSchedule {dep : Deployment H R} {world : Ω → World H R}
     (hw : MeasurableWorld dep world) {st : Ω → CodedState H R Msg} (hst : Measurable st) :
     (Measurable fun p => earliest ((st p).toState.key (world p)) (st p).toState.due) ∧
     Measurable fun q : Ω × Due R => (st q.1).toState.key (world q.1) q.2 := by

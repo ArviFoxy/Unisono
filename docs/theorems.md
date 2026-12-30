@@ -3733,6 +3733,8 @@ The full-prior values of E′ and packetRate remain open.
 use the same test with successive probe deadlines. In this version z
 is the mean of `knownEnergy` across speakers and `remainingRate`
 replaces `packetRate`. The same E′ covers the remaining requests.
+`Transit.controller_le_attempts` and `Transit.allLosses_le_attempts`
+further split `remainingRate` using the [actual probe attempts](#repeated-probe-attempts).
 
 #### Synchronization from two local readings
 
@@ -3968,6 +3970,51 @@ No independence of packet failures, path lengths and clock events
 is required. The evaluator's one-block reserve can lower the explicit
 clock charge while increasing the unresolved outage rate. Its packet
 room in ms² assumes zero remaining receiver cost.
+
+#### Repeated probe attempts
+
+Each packet has two private uniform draws for loss and contention
+and two private exponential draws for timing. For any threshold q ≥ 0,
+count a uniform below exp(−q) or an exponential above q as extreme.
+Each of the four events has probability exp(−q).
+
+[`ProbeGrid.streak_bound`](../lean/Unisono/Bellman/ProbeNoise.lean)
+uses the packet indices selected by the actual timer events. Redrawing
+the unused coordinates of one link leaves the current decision and
+earlier attempts unchanged. The reply can depend on the ping, and
+other traffic can consume packet indices in between. The argument sums
+over the possible reply times. It never multiplies the probabilities
+of two network outages.
+
+Let κ be the clock log-rate bound, T the timer period, L the length
+of one attempt in sender-clock time and S the cell length. The first
+grid point at or after the cell start loses less than L. Each attempt
+includes one ping interval and covers the possible peer timers with
+intervals of length T exp(−2κ). Each such interval contains at most
+one firing. Let J = `starts` count possible grid starts relative to the
+frame's capture. At each deadline Lean uses the following bounds.
+
+    attempts = floor(S / L) − 1
+    slots = 1 + floor(L exp(2κ) / T) + 1
+    trialRisk = min(1, 4 slots exp(−q))
+    noiseRisk = min(1, J × trialRisk^attempts)
+    noiseRate = min(1, exp(2κ) × noiseRisk)
+
+If no attempts fit, the probability bound is one. The last factor
+covers both frame duration and frame count in the long-run average.
+For any nonnegative threshold per speaker and deadline,
+[`ProbeGrid.moment_le_attempts`](../lean/Unisono/Bellman/ProbeAttempts.lean)
+gives
+
+    Zₛ ≤ speakerMean(knownEnergy) + speakerMean(Σᵢ Δᵢ noiseRateᵢ) + filteredRate
+    0 ≤ filteredRate ≤ remainingRate.
+
+The filtered event requires the original outage and excludes runs of
+extreme draws. For remote speakers, `filteredFailure_witness` exhibits
+an actual ping with bounded draws. If it arrives in time, a reply with
+bounded draws also fails to meet the combined budget. The probability
+of that event remains open. A larger q moves cost into this unresolved
+term. Comparing the explicit charges alone cannot establish savings.
 
 ### Crediting actual playback
 

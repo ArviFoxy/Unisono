@@ -44,7 +44,7 @@ private theorem lag_eq (q : DerivedParams ℝ) (δ : ℝ) :
   rw [replyLag, maxClockLogRateK_eq]
   rfl
 
-private theorem rtt_eq (q : DerivedParams ℝ) (δ : ℝ) :
+theorem rtt_eq (q : DerivedParams ℝ) (δ : ℝ) :
     roundTrip q δ = E * δ + (E * E - 1) * q.tick := by
   rw [roundTrip, ProbeBand.drift, ProbeBand.stretch, maxClockLogRateK_eq]
   change E * δ + (Real.exp (maxClockLogRate + maxClockLogRate) - 1) * q.tick = _
@@ -56,7 +56,7 @@ private theorem price_eq (q : DerivedParams ℝ) (δ : ℝ) :
   rw [one_add_one_eq_two]
   rfl
 
-private theorem duration (q : DerivedParams ℝ) {t a b z δ : ℝ}
+theorem duration (q : DerivedParams ℝ) {t a b z δ : ℝ}
     (ht : b ≤ a + E * q.tick) (hd : (a-t) + (z-b) ≤ δ) :
     E * (z-t) ≤ roundTrip q δ + q.tick := by
   rw [rtt_eq]

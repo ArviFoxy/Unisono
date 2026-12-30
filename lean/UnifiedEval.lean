@@ -5286,6 +5286,16 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.knownEnergy cfg wait 0 pi 3 6 [2])
         (ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2]))
     "only the clock guard uses the shorter reserve, which cannot extend the deadline"
+  let test := {wait with tick := 1/16}
+  let limit := Float.log 1024
+  let mass := ProbeGrid.noiseRisk cfg test 0 test.tick limit
+  let count := ProbeGrid.starts cfg test 0 test.tick
+  check (ProbeGrid.attempts test test.tick == 4 && ProbeGrid.packetSlots test test.tick == 5 &&
+      close mass (count.toFloat * (5 * 4 / 1024 : Float)^4) && 0 < mass && mass < 1 &&
+      ProbeGrid.noiseRisk cfg test 0 test.tick 0 == 1 &&
+      ProbeGrid.noiseRisk cfg test 0 1 limit == 1 &&
+      ProbeGrid.noiseEnergy cfg test 0 (fun _ => limit) [] == 0)
+    "one ping and four reply bins per attempt, no gain if the tail saturates or no attempts fit"
   let a := splitUnplayed (0.25 : Float) 0.5 1.25
   let b := splitUnplayed (0.25 : Float) 1 1.25
   check (close a.1 0.8 && close a.2 0.45 && close b.1 0.25 && close b.2 1 &&
@@ -9112,6 +9122,27 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
     s!"with one-block fallback {fmtF (1e6*clock) 6} known {fmtF (1e6*known) 6} " ++
     s!"sync cost {fmtF charge 6} margin {fmtF (left-charge) 6} " ++
     s!"packet room ms² {room} (zero remaining requests and packet excess including fallback, both rates open)")
+  if let some last := ds.getLast? then
+    -- One tail event per timer stream per history window, then tighten
+    -- the threshold where few disjoint attempts fit. Analysis only.
+    let ref := max 0 (Float.log (p.knobs.syncWin / p.tick))
+    let cutoff (r : Fin R) (d : Float) :=
+      let k := max 1 (ProbeGrid.attempts p d)
+      let slots := (ProbeGrid.packetSlots p d).toFloat
+      let windows := (ProbeGrid.starts cfg p r d).toFloat
+      max ref (Float.log (4*slots) + Float.log (windows * cfg.rate * p.knobs.syncWin) / k.toFloat)
+    let plain := speakerMean fun r => ProbeGrid.noiseEnergy cfg p r (fun _ => ref) ds
+    let noise := speakerMean fun r => ProbeGrid.noiseEnergy cfg p r (cutoff r) ds
+    let worst := (List.finRange R).foldl (fun a r => max a (cutoff r last)) ref
+    let withNoise := c.sync * ProbeBand.sync base (known+noise)
+    unless [ref,worst,plain,noise,withNoise].all (fun x => x.isFinite && 0 ≤ x) &&
+        (noise ≤ plain || agrees noise plain) && (plain ≤ total || agrees plain total) do
+      throw (IO.userError "Invalid fresh packet risk")
+    IO.println (s!"{label} probe draws attempts {ProbeGrid.attempts p (ds.headD last)} to " ++
+      s!"{ProbeGrid.attempts p last} packet slots {ProbeGrid.packetSlots p last} at last, " ++
+      s!"tail threshold {fmtF ref 6} to {fmtF worst 6} risk ms² fixed {fmtF (1e6*plain) 9} " ++
+      s!"adjusted {fmtF (1e6*noise) 9} margin {fmtF (left-withNoise) 6} " ++
+      "(zero remaining requests and outages with bounded packet draws, both rates open)")
 
 -- Use one capture block as a physical reference for this diagnostic.
 -- The proof takes a separate delivery budget for each speaker.

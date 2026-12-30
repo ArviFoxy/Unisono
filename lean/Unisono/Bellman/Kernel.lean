@@ -1749,6 +1749,64 @@ def knownEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (charges cfg p r (fun d => sAdd (clockRisk p (sMin d reserve) pi pairs)
       (forcedMuteProbUpper pi d pairs)) ds)
 
+/-- Sender-clock length covering the next ping, both network legs and
+the peer's reply timer. The endpoint is included only on the right. -/
+def attemptSpan (p : DerivedParams K) (d : K) : K :=
+  sAdd p.tick (sAdd (roundTrip p d) p.tick)
+
+/-- Align to a lattice relative to capture, losing at most one attempt. -/
+def attempts (p : DerivedParams K) (d : K) : Nat :=
+  AlgScalar.floorNat (sDiv (step p) (attemptSpan p d)) - 1
+
+/-- Each subinterval of this length has at most one peer timer. -/
+def peerTick (p : DerivedParams K) : K := sDiv p.tick ProbeBand.stretch
+
+/-- One forward ping and a cover of possible reverse pong times. -/
+def packetSlots (p : DerivedParams K) (d : K) : Nat :=
+  1 + (AlgScalar.floorNat (sDiv (attemptSpan p d) (peerTick p)) + 1)
+
+/-- Deterministic lag bound for a remote speaker. -/
+def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let two := sAdd s1 s1
+  let device := sAdd (cfg.speakerLead r) (cfg.outBlockDur r)
+  let target := sAdd (sMul two p.knobs.maxLat) p.knobs.lqrClampDur
+  let wait := sMul (sAdd two physRateBoundK) p.knobs.syncWin
+  let capture := sAdd (sMul two cfg.capBufDur) (sDiv s1 cfg.rate)
+  sMul (sExp maxClockLogRateK) (sAdd (sAdd device target) (sAdd wait capture))
+
+/-- All possible left edges of a bad cell for one captured frame. -/
+def searchSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+  let e := sExp maxClockLogRateK
+  let age := outputSyncAge cfg p r
+  sAdd (sAdd (sMul e (sDiv e cfg.rate)) (sAdd age (span p)))
+    (sAdd (sMul e (remoteLag cfg p r)) age)
+
+def starts (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d : K) : Nat :=
+  AlgScalar.floorNat (sDiv (searchSpan cfg p r) (attemptSpan p d)) + 1
+
+/-- The two uniforms fall below exp(-z) or either exponential exceeds
+z. Each of the four events has probability exp(-z) for z ≥ 0. -/
+def markTail (z : K) : K :=
+  sMul (AlgScalar.ofNat 4) (sExp (sNeg z))
+
+def trialRisk (slots : Nat) (z : K) : K :=
+  sMin s1 (sMul (AlgScalar.ofNat slots) (markTail z))
+
+/-- A union over possible cell starts. Only fresh packet coordinates
+receive a power. An empty sequence of trials gives the bound one. -/
+def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K) : K :=
+  let x := trialRisk (packetSlots p d) z
+  sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) (Nat.repeat (sMul x) (attempts p d) s1))
+
+/-- A uniform probability per source index pays for both the fastest
+possible clock and the longest possible duration of each frame. -/
+def noiseRate (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K) : K :=
+  sMin s1 (sMul (noiseRisk cfg p r d z) ProbeBand.stretch)
+
+def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (z : K → K) (ds : List K) : K :=
+  charges cfg p r (fun d => noiseRate cfg p r d (z d)) ds
+
 /-- The residual includes the oscillator drift and both device readings.
 Its prior allowance requires no arrival or coverage estimate. -/
 def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

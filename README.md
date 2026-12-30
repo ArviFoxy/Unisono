@@ -1015,6 +1015,15 @@ to zero. A positive margin shows how much room the proof has left.
 Actual savings still require bounds on both costs. These deadlines
 only affect the analysis.
 
+The [`probe draws` row](docs/theorems.md#repeated-probe-attempts)
+counts how many exchanges fit at each deadline. It bounds the cost
+of seeing an extreme random draw in every attempt. The fixed and
+adjusted columns use a common threshold and a threshold per deadline,
+respectively. Raising a threshold reduces this charge while leaving
+more failures in the unresolved term. A single shared delay can still
+spoil every exchange. The margin assumes zero cost for those remaining
+failures and for the outstanding receiver requests.
+
 With `--windows`, the [first-cover calculation](lean/Unisono/Bellman/Readout.lean)
 uses the delay estimate at the accepted right endpoint of each source
 frame's first crossing. Estimated spread measures how much those estimates

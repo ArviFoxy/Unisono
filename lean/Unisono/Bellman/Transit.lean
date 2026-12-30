@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Direct
+public import Unisono.Bellman.ProbeAttempts
 public import Unisono.Bellman.TransitMarks
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -471,6 +472,32 @@ theorem allLosses_le_deadlines (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
         (ProbeGrid.deadlineMoment dep la c kn reserve ds pairs) + bill pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_deadlines dep τs cuts hcut hc hR la c hk hb hp pairs hh hf)
+
+variable {threshold : Fin R → ℝ → ℝ}
+
+/-- Charge streaks of extreme private draws at the actual adaptive
+sends. All other packet failures retain their full joint law. -/
+theorem controller_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      clockAllowance dep la c kn pairs a
+        (ProbeGrid.attemptMoment dep la c kn reserve ds threshold pairs) + bill pairs h :=
+  controller_le_rise_clock dep τs cuts hcut hc hR la c hk hb hp pairs hh
+    (ProbeGrid.moment_le_attempts dep la c kn hk reserve ds threshold hR hf hz pairs)
+
+/-- The same charge enters the bound on the floor plus accumulated
+Bellman losses. Receiver requests and filtered outages remain open. -/
+theorem allLosses_le_attempts (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (reserve r) (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
+    (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c kn.speedBound x pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
+      clockAllowance dep la c kn pairs a
+        (ProbeGrid.attemptMoment dep la c kn reserve ds threshold pairs) + bill pairs h :=
+  (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
+    (controller_le_attempts dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
 end Rises
 
