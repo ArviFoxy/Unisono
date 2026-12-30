@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.SenderClock
-public import Unisono.Bellman.ProbeAttempts
+public import Unisono.Bellman.ProbeDrops
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -887,6 +887,52 @@ theorem controller_add_attempts_le
   (controller_add_probes_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ hcells hδ
     pairs hr hh).trans (add_le_add le_rfl (add_le_add (add_le_add le_rfl
       (probeBill_le dep cuts hR la c hk δ z hd hz pairs)) le_rfl))
+
+variable (limit β : Fin R → ℝ)
+local notation "physicalBill" pairs:max => (c.missed : ℝ≥0∞) *
+  (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+    ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β pairs)
+
+omit [Fintype H] hcut hc hb hp hfit in
+include hk in
+private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ β j) (pairs : ℕ) :
+    (c.missed : ℝ≥0∞) * (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+      ProbeGrid.attemptShare dep la c kn δ (fun j => Gates.longest (cuts j))
+        (fun j => .retry (limit j)) pairs) ≤ physicalBill pairs :=
+  mul_le_mul_right (mul_le_mul_right (ProbeGrid.attemptShare_le_physical dep la c kn hk δ
+    (fun j => (cuts j).longest) limit β hR hd hβ pairs) _) _
+
+omit hp in
+/-- Pay for ordinary packet drops on the admission probes in the
+settled part of betweenLoss. Delays and shared outages remain joint. -/
+theorem settledBetween_add_drops_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)
+    (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
+    (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + physicalBill pairs) :=
+  (settledBetween_add_attempts_le dep τs cuts hcut hc hR la c hk hb hfit start δ
+    (fun j => .retry (limit j)) hcells hδ hd hz pairs hr hh clip n).trans
+    (add_le_add le_rfl (add_le_add le_rfl
+      (attempts_le_physical dep cuts hR la c hk δ limit β hd hβ pairs)))
+
+/-- The same allowance applies to the actual controller, with the
+additional cost of late playback already present in the comparison. -/
+theorem controller_add_drops_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)
+    (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
+    (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + physicalBill pairs + late) :=
+  (controller_add_attempts_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ
+    (fun j => .retry (limit j)) hcells hδ hd hz pairs hr hh).trans
+    (add_le_add le_rfl (add_le_add (add_le_add le_rfl
+      (attempts_le_physical dep cuts hR la c hk δ limit β hd hβ pairs)) le_rfl))
 
 end Buffer
 

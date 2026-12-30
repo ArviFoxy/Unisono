@@ -75,7 +75,7 @@ variable (kn)
 def anchor : ℝ := -(E * (E / dep.rate)) - A - span tp
 
 omit pop support in
-private theorem search_eq (hr : dep.host r ≠ dep.sender) :
+theorem search_eq (hr : dep.host r ≠ dep.sender) :
     anchor dep la c kn r + searchSpan cfg tp r = E * lag + A := by
   have he : outputSyncAge cfg tp r = A := by
     rw [outputSyncAge,maxClockLogRateK_eq]
@@ -105,7 +105,7 @@ private theorem meas_run [Fintype H] (d : ℝ) (z : MarkBudget ℝ) (n : ℕ) :
 
 omit pop support in
 include hk in
-private theorem span_ge {d : ℝ} (hd : 0 ≤ d) : (tp).tick ≤ attemptSpan tp d := by
+theorem span_ge {d : ℝ} (hd : 0 ≤ d) : (tp).tick ≤ attemptSpan tp d := by
   change (tp).tick ≤ (tp).tick + (roundTrip tp d + (tp).tick)
   rw [rtt_eq]
   have ht := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
@@ -197,6 +197,26 @@ def boundedFailure (δ x : ℝ) (z : MarkBudget ℝ) : Prop :=
         ¬extreme (dep.host r) dep.sender v z p ∧
         ∀ u, (W).network.deliver (dep.host r) dep.sender b v = some u → δ < (a-t) + (u-b)
 
+/-- A timely ping and the peer's first response timer fit in the
+same sender-clock interval, including the wait at the peer. -/
+theorem reply_inside {d x t a b : ℝ} {q : ℕ} (hu : rs t ≤ x + (tp).tick)
+    (ha : (W).network.deliver dep.sender (dep.host r) t q = some a) (hδ : a-t ≤ d)
+    (hab : a ≤ b) (hb : rh b ≤ rh a + (tp).tick) :
+    t ≤ a ∧ rs t ≤ rs b ∧ rs b ≤ x + attemptSpan tp d := by
+  have hta := (W).network.reach_mem _ _ _ _ _ ha
+  have htb := (hta.1.le.trans hta.2).trans hab
+  have hab' : b ≤ a + E * (tp).tick := by
+    have h := (unifiedWorld_clock_sub_bounds dep p (dep.host r) hab).1
+    have h' := mul_le_mul_of_nonneg_left (show D * (b-a) ≤ (tp).tick by linarith only [h,hb])
+      (Real.exp_pos maxClockLogRate).le
+    rw [← mul_assoc,← Real.exp_add,add_neg_cancel,Real.exp_zero,one_mul] at h'
+    linarith only [h']
+  have hl := (unifiedWorld_clock_sub_bounds dep p dep.sender htb).2.trans
+    (duration tp (t := t) (z := b) (δ := d) hab' (by rw [sub_self,add_zero]; exact hδ))
+  refine ⟨hta.1.le.trans hta.2,((W).clock dep.sender).strictMono.monotone htb,?_⟩
+  change rs b ≤ x + ((tp).tick + (roundTrip tp d + (tp).tick))
+  linarith only [hu,hl]
+
 private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hq : ¬noisy dep la c kn p r n x (attemptSpan tp d) z)
     (hf : failed dep la c kn p r d (rs ((W).source.capture n) + x)) :
@@ -209,21 +229,11 @@ private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
   obtain ⟨j,b,v,hj,hab,hb,hfirst,hs',hr⟩ := hf a ha
   refine ⟨j,b,v,hj,hab,hb,hfirst,hs',?_,hr⟩
   intro he
-  have hta := (W).network.reach_mem _ _ _ _ _ ha
-  have htb := (hta.1.le.trans hta.2).trans hab
-  have hab' : b ≤ a + E * (tp).tick := by
-    have h := (unifiedWorld_clock_sub_bounds dep p (dep.host r) hab).1
-    have h' := mul_le_mul_of_nonneg_left (show D * (b-a) ≤ (tp).tick by linarith only [h,hb])
-      (Real.exp_pos maxClockLogRate).le
-    rw [← mul_assoc,← Real.exp_add,add_neg_cancel,Real.exp_zero,one_mul] at h'
-    linarith only [h']
-  have hl := (unifiedWorld_clock_sub_bounds dep p dep.sender htb).2.trans
-    (duration tp (t := t) (z := b) (δ := d) hab' (by rw [sub_self,add_zero]; exact hδ))
+  obtain ⟨_,htb,hl⟩ := reply_inside dep la c kn p r hu ha hδ hab hb
   refine hq (noisy_reply dep la c kn p r n x _ z (by linarith only [ht])
     (by linarith only [hu]) hs ha hj hab hfirst ?_ ?_ hs' he)
-  · linarith only [ht,((W).clock dep.sender).strictMono.monotone htb]
-  · change rs b - _ ≤ x + ((tp).tick + (roundTrip tp d + (tp).tick))
-    linarith only [hu,hl]
+  · linarith only [ht,htb]
+  · linarith only [hl]
 
 include hk in
 theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}

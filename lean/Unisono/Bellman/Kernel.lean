@@ -2222,6 +2222,34 @@ def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
   if cfg.host r = cfg.sender then s0
   else sAdd (pathBand pi delay cut pairs) (noiseRate cfg p r delay z)
 
+/-- True-time window needed to cover a probe associated with a source
+frame. Enlarge by one sample period for time averaging, and by the
+delivery budget to include the link release time. -/
+def releaseWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d : K) : K :=
+  let e := sExp maxClockLogRateK
+  sAdd (sAdd (sMul e (searchSpan cfg p r)) (sDiv e cfg.rate)) d
+
+/-- Exponential bound on the chance that any regime in the window
+allows an ordinary drop despite a private uniform of at least exp(-z).
+The modulation of the drop logit is at most one. The two directions
+have separate switch processes but share the network score. -/
+def dropWindowRisk (pi bound width z β : K) : K :=
+  let law := prior.drop
+  let two := sAdd s1 s1
+  let exposure := sExp (sMul β (sAdd (sAdd law.intercept s1) z))
+  let marks := sExp (sDiv (square (sMul β law.sd)) two)
+  let count := (regimeCountMoments prior.linkSwitchRate width).1
+  let mass := sMul two (admittedNetExpUpper pi (sMul β law.slope) bound)
+  let leg := sMul (sMul (sMul exposure marks) count) mass
+  sMin s1 (sAdd leg leg)
+
+/-- Cost of high drop probabilities on routes still needed for
+admission. The two RTT cutoffs are imposed on the same static path. -/
+def dropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi delay cut z β : K) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    dropWindowRisk pi (sMin delay cut) (releaseWindow cfg p r delay) z β
+
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=
   charges cfg p r (fun d => noiseRate cfg p r d (.ordinary (z d))) ds

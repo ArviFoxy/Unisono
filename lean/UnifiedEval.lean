@@ -5575,6 +5575,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let exhausted := (List.range (population.retryLimit + 1)).foldl (fun p _ =>
     p * population.failureCap) (1 : Float)
   let budget := ProbeGrid.MarkBudget.retry limit
+  let drop := population.drop
+  let switchLaw := population.linkSwitchRate
+  let oneChange := 1 / (switchLaw.median * Float.exp (switchLaw.logSd^2 / 2))
+  let pairRisk := 4 * Float.exp (drop.intercept + 1 + drop.sd^2 / 2) *
+    admittedNetExpUpper pi drop.slope 0.01
+  check (0 < pairRisk && 2*pairRisk < 1 &&
+      close (ProbeGrid.dropWindowRisk pi 0.01 0 0 1) pairRisk &&
+      close (ProbeGrid.dropWindowRisk pi 0.01 oneChange 0 1) (2*pairRisk) &&
+      ProbeGrid.dropWindowRisk pi 0 oneChange 0 1 == 0 &&
+      ProbeGrid.dropShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.01 0.01 0 1 == 0)
+    "count initial and redrawn drop logits in both directions only on admitted remote routes"
   check (close (ProbeGrid.macCut budget) (max (1/1024) exhausted) &&
       close (ProbeGrid.markTail budget) (max (1/1024) exhausted + 3/1024) &&
       close (ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float)) 4 &&
@@ -10840,6 +10851,36 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
     s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
+/-- Illustrative tail parameters for the symbolic ordinary loss bound.
+Balance the three remaining private tails against the MAC allowance,
+then minimize the ungated Gaussian moment. No controller uses these. -/
+private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) (pi d : Float) (cut : Fin R → Float) (pairs : Nat)
+    (fast band available margin outageCost : Float) : IO Unit := do
+  let z (r : Fin R) :=
+    let base := probeThreshold cfg p r d
+    let mac := ProbeGrid.macCut (.retry base)
+    if mac > 0 then min base (Float.log (3 / mac)) else base
+  let law := population.drop
+  let variance := responseVariance law.slope networkVariance law.sd
+  let tilt (r : Fin R) :=
+    if variance > 0 then max 0 (-(law.intercept + 1 + z r) / variance) else 0
+  let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
+    else ProbeGrid.noiseRate cfg p r d (.retry (z r))
+  let explicit := speakerMean fun r =>
+    ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
+  let drops := speakerMean fun r => ProbeGrid.dropShare cfg p r pi d (cut r) (z r) (tilt r)
+  let residual := margin - outageCost * (explicit + drops)
+  let remaining := available - fast * (explicit + drops)
+  unless [privateRate,explicit,drops].all (fun x => x.isFinite && 0 ≤ x) &&
+      drops ≤ 1 && agrees explicit (band + privateRate) && residual.isFinite && remaining.isFinite do
+    throw (IO.userError "Invalid ordinary loss allowance")
+  IO.println (s!"{label} request ordinary drops at {fmtF (1000*d) 6} ms, " ++
+    s!"base RTT band slots/s {fmtF (fast*band) 6} private extremes slots/s {fmtF (fast*privateRate) 9} " ++
+    s!"drop logits slots/s {fmtF (fast*drops) 6} fresh before other outages slots/s {fmtF remaining 6} " ++
+    s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
+    "(joint shortfall, outages, storms and late probes open)")
+
 /-- The grid is only for reporting. No cut enters the policy. -/
 private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (label : String) (o : Options) : IO Unit := do
@@ -11012,6 +11053,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"private extremes slots/s {fmtF (fast*privateRate) 9} " ++
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
+        reportOrdinaryDrops cfg params label pi d cut pairs fast band available margin outageCost
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

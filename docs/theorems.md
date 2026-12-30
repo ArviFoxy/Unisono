@@ -4342,11 +4342,53 @@ eventually succeed can still make a packet late.
 reduce O_remaining at fixed deadlines and zⱼ. The explicit allowance
 Nⱼ can increase, so the total need not decrease.
 
-The `request attempts` line deducts the explicit allowances from
-the savings budget. J_fresh and O_remaining are still open. A small
-idle count alone cannot establish useful playback. For example,
-if every original misses its deadline, the selected count vanishes
-even in silence, and D still charges all late originals.
+The [ordinary drop proof](../lean/Unisono/Bellman/ProbeDrops.lean)
+bounds one more part of O_remaining. If the packet's uniform draw
+is at least exp(−zⱼ), a drop requires the logit to exceed −zⱼ.
+The modulation contributes at most one. Write a, b and σ for the
+intercept, slope and standard deviation of the prior's drop logit.
+At least one regime in the release window must satisfy
+
+    a + 1 + zⱼ + b × ξ_pair + σ × G_regime ≥ 0.
+
+Here ξ_pair is the larger network score of the two endpoints and
+G_regime is that direction's Gaussian drop draw for the regime. Let
+Sⱼ be the length of the search interval on the sender clock.
+The true-time width Wⱼ = E × Sⱼ + E / f + τₚ covers the possible
+sends, one source period and the wait for release. For any βⱼ ≥ 0,
+the following bounds the contribution Pⱼ of this event on a remote path.
+
+    w = min(τₚ, gⱼ)
+    M = admittedNetExpUpper(π, βⱼ × b, w)
+    Pⱼ = min(1, 4 × M × (1 + Wⱼ × mean link switch rate)
+                    × exp(βⱼ × (a + 1 + zⱼ) + (βⱼ × σ)² / 2)).
+
+The factor four covers two endpoints and two directions. M retains
+the base round-trip cutoff in the exponential moment for one endpoint.
+The count includes the initial regime and subsequent switches.
+Local paths pay zero. `ProbeGrid.charge_of_trueTime` integrates over
+disjoint source intervals. At each deterministic time in an interval,
+the enlarged window contains the entire window for that frame. Only
+the last interval can extend beyond the horizon, by at most E / f.
+This argument allows the actual send and release times to depend on
+the link state.
+
+`Transit.settledBetween_add_drops_le` and
+`Transit.controller_add_drops_le` apply the resulting inequality
+
+    O_short ≤ meanⱼ (Bⱼ + Nⱼ + Pⱼ) + O_physical.
+
+`ProbeGrid.physicalResidual_witness` identifies a ping or first reply
+with a link outage, storm loss, release beyond budget or late arrival.
+The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
+used for Pⱼ and deducts all three allowances from the savings budget.
+The reported amounts are upper allowances in slots per speaker-second.
+They do not predict how many samples a listener will miss.
+
+J_fresh and O_physical still need bounds. A small idle count alone
+cannot establish useful playback. For example, if every original
+misses its deadline, the selected count vanishes even in silence,
+and D still charges all late originals.
 
 #### Synchronization from two local readings
 

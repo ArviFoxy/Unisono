@@ -681,8 +681,14 @@ failure. A short deadline can charge many routes for propagation.
 A long deadline leaves fewer attempts in the same clock window.
 The evaluator also checks the first deadline on its grid that covers
 all remote delivery cutoffs. These deadlines only affect the proof.
-The [remaining outage and playback costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
-still need bounds under the full prior.
+
+The `request ordinary drops` line adds an allowance for packet loss
+on either leg of a probe. It covers every link regime the packet
+could encounter before its deadline. Read the private and drop
+allowances from the same line because both depend on the cutoff
+for the packet's random draw. The [remaining costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+include outages, storm losses, late probes, and the joint cost of
+clock error and unused fresh audio. Their full-prior bounds remain open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
