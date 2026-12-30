@@ -995,6 +995,66 @@ private theorem count_mean (i j : H) {a b : Time} (hab : a ≤ b) :
   push_cast
   simp [add_comm, ENNReal.ofReal_add]
 
+/-- A link visits a contiguous integer interval, starting with the
+regime already active at the left endpoint. The sum of the visit
+probabilities is the expected number of regimes in this interval. -/
+private theorem sum_visit (i j : H) {a b : Time} (hab : a ≤ b) :
+    (∑' m : ℤ, hyperMeasure {θ : HyperSpace H R |
+      linkWindowRegime i j a θ ≤ m ∧ m ≤ linkWindowRegime i j b θ}) =
+      ENNReal.ofReal (fpLinkSwFactor1 (b-a)) := by
+  let A (m : ℤ) := {θ : HyperSpace H R | linkWindowRegime i j a θ ≤ m ∧
+    m ≤ linkWindowRegime i j b θ}
+  have hm (m) : MeasurableSet (A m) :=
+    (measurableSet_le (link_reads i j a).meas measurable_const).inter
+      (measurableSet_le measurable_const (link_reads i j b).meas)
+  let g (m : ℤ) := (A m).indicator (fun _ => (1 : ℝ≥0∞))
+  have hi (m) : hyperMeasure (A m) = ∫⁻ θ, g m θ ∂hyperMeasure := by
+    unfold g
+    rw [lintegral_indicator (hm m),setLIntegral_one]
+  change (∑' m, hyperMeasure (A m)) = _
+  simp_rw [hi]
+  rw [← lintegral_tsum fun m => (measurable_const.indicator (hm m)).aemeasurable,
+    ← count_mean (R := R) i j hab]
+  refine lintegral_congr fun θ => ?_
+  let I := Finset.Icc (linkWindowRegime i j a θ) (linkWindowRegime i j b θ)
+  have hmem (m) : θ ∈ A m ↔ m ∈ I := Finset.mem_Icc.symm
+  rw [tsum_eq_sum (s := I) (fun m h => Set.indicator_of_notMem (mt (hmem m).mp h) _)]
+  rw [Finset.sum_congr rfl fun m h => Set.indicator_of_mem ((hmem m).mpr h) _,
+    Finset.sum_const,nsmul_eq_mul,mul_one]
+  congr 1
+  unfold I linkWindowCount
+  rw [Int.card_Icc]
+  have h := linkAt_mono i j hab θ
+  omega
+
+/-- Bound a tail over all visited regimes. An individual mark can
+use the same static variables as all the others. Independence is only
+required from the two coordinates that choose the switching times. -/
+theorem linkWindow_hit_le (i j : H) {a b : Time} (hab : a ≤ b)
+    (f : ℤ → HyperSpace H R → ℝ) (hm : ∀ m, Measurable (f m))
+    (hind : ∀ m (θ θ' : HyperSpace H R), (∀ c : HyperCoord H R, c ≠ .swLinkCells i j →
+      c ≠ .swLinkRateG i j → θ c = θ' c) → f m θ = f m θ')
+    (t : ℝ) {ε : ℝ≥0∞} (ht : ∀ m, hyperMeasure {θ | f m θ ≤ t} ≤ ε) :
+    hyperMeasure {θ | ∃ m, linkWindowRegime i j a θ ≤ m ∧
+      m ≤ linkWindowRegime i j b θ ∧ f m θ ≤ t} ≤
+      ENNReal.ofReal (fpLinkSwFactor1 (b-a)) * ε := by
+  let A (m : ℤ) := {θ : HyperSpace H R | linkWindowRegime i j a θ ≤ m ∧
+    m ≤ linkWindowRegime i j b θ}
+  let B (m : ℤ) := {θ | f m θ ≤ t}
+  have h (m : ℤ) : hyperMeasure (A m ∩ B m) ≤ hyperMeasure (A m) * ε := by
+    have hf : Reads (switchCoords i j)ᶜ (f m) :=
+      ⟨hm m,fun θ θ' he => hind m θ θ' fun c h₁ h₂ => he c (by simp [switchCoords,h₁,h₂])⟩
+    have hp := (link_reads (R := R) i j a).pair (link_reads i j b)
+    rw [Set.union_self] at hp
+    have hi := (hp.indep hf disjoint_compl_right).measure_inter_preimage_eq_mul
+      (Set.Iic m ×ˢ Set.Ici m) (Set.Iic t) (measurableSet_Iic.prod measurableSet_Ici) measurableSet_Iic
+    exact hi.le.trans (mul_le_mul_right (ht m) _)
+  rw [← sum_visit (R := R) i j hab,← ENNReal.tsum_mul_right]
+  refine le_trans (measure_mono ?_)
+    ((measure_iUnion_le (fun m => A m ∩ B m)).trans (tsum_le_tsum h))
+  rintro θ ⟨m,hl,hu,hf⟩
+  exact Set.mem_iUnion.mpr ⟨m,⟨hl,hu⟩,hf⟩
+
 private def beaconCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
   routeCoords hij ∪ {.linkBeaconPerG i j}
 

@@ -3,6 +3,7 @@ module
 public import Unisono.Bellman.ProbeAttempts
 import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
 import Unisono.Solutions.Adaptive.UnifiedIntensity
+import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
 # Ordinary drops at the sender's admission probes
@@ -16,15 +17,16 @@ and release times to depend on the environment.
 
 @[expose] public noncomputable section
 namespace Unisono.Solutions.Tight.Bellman.ProbeGrid
-open MeasureTheory Filter Finset
+open MeasureTheory ProbabilityTheory Filter Finset
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
-open Unisono.Spec.Processes (pausedPath_monotone)
+open Unisono.Spec.Processes (pausedPath_monotone pairOf)
 open Unisono.Spec.UnifiedWorld.PathSample (baseRtt linkRegime)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified
+open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ} [DecidableEq H] [pop : WorldPrior ℝ]
@@ -122,6 +124,287 @@ private theorem highDrop_bound (hij : i ≠ j) {a b β : ℝ} (hab : a ≤ b) (h
 
 end Regimes
 
+section Projection
+private theorem dropVariance_eq (γ : ℝ) :
+    dropVariance γ =
+      ((γ*pop.rtt.slope - pop.drop.slope)*pop.sharedNetwork)^2 +
+      (γ*pop.rtt.slope*pop.routeRtt)^2 + (γ*pop.rtt.logSd)^2 +
+      (((γ*pop.rtt.slope - pop.drop.slope)*pop.privateNetwork)^2 + (-pop.drop.sd)^2) := by
+  let r := γ * pop.rtt.slope
+  let a := r - pop.drop.slope
+  change (a*a*(pop.sharedNetwork*pop.sharedNetwork + pop.privateNetwork*pop.privateNetwork) +
+    pop.drop.sd*pop.drop.sd) + (r*pop.routeRtt*(r*pop.routeRtt) +
+    γ*pop.rtt.logSd*(γ*pop.rtt.logSd)) = _
+  dsimp only [a,r]
+  ring
+
+private theorem dropDirection_eq (x y : ℝ) :
+    dropDirection x y =
+      let k := pop.drop.slope * pop.rtt.slope * networkVariance
+      let u := -(x*rttLogVariance + y*k)
+      let v := -(y*dropVariance 0 + x*k)
+      if 0 < u then max 0 (v/u) else 0 := by
+  dsimp only [dropDirection]
+  simp only [show ∀ a b : ℝ, AlgScalar.lt a b = true ↔ a < b from
+    fun _ _ => ⟨of_decide_eq_true,decide_eq_true⟩]
+  rfl
+
+private theorem direction_nonneg (x y : ℝ) : 0 ≤ dropDirection x y := by
+  rw [dropDirection_eq]
+  dsimp only
+  split
+  · exact le_max_left ..
+  exact le_rfl
+
+variable [support : TimingSupport pop]
+
+private theorem variance_pos (γ : ℝ) : 0 < dropVariance γ := by
+  rw [dropVariance_eq]
+  have h := support.positive pop.drop.sd (by simp [WorldPrior.positiveInputs])
+  rw [neg_sq]
+  positivity
+
+/-- Covariance of the unmodulated logit and log RTT for a specified
+endpoint. Only its network score occurs in both expressions. -/
+def dropCovariance : ℝ := pop.drop.slope * pop.rtt.slope * networkVariance
+
+omit support in
+private theorem variance_quad (t : ℝ) :
+    dropVariance t = dropVariance 0 - 2*dropCovariance*t + rttLogVariance*t^2 := by
+  rw [dropVariance_eq,dropVariance_eq,rttLogVariance_eq]
+  unfold dropCovariance
+  rw [show (networkVariance : ℝ) = pop.sharedNetwork^2 + pop.privateNetwork^2 by
+    simp only [sq]; rfl]
+  ring
+
+private theorem det_pos :
+    0 < dropVariance 0 * rttLogVariance - dropCovariance^2 := by
+  have hv := rttLogVariance_pos
+  have h := mul_pos (variance_pos (dropCovariance/rttLogVariance)) hv
+  rw [variance_quad] at h
+  convert h using 1
+  field_simp
+  ring
+
+omit pop support in
+private theorem ratio_le {p q a b : ℝ} (hp : p ≤ 0) (ha : 0 < a) (hb : 0 < b)
+    (h : q < 0 → q^2 * a ≤ p^2 * b) : p/Real.sqrt a ≤ q/Real.sqrt b := by
+  have ha' := Real.sqrt_pos.mpr ha
+  have hb' := Real.sqrt_pos.mpr hb
+  rw [div_le_div_iff₀ ha' hb']
+  have h₁ := mul_nonpos_of_nonpos_of_nonneg hp hb'.le
+  rcases le_or_gt 0 q with hq | hq
+  · exact h₁.trans (mul_nonneg hq ha'.le)
+  have hs : (q * Real.sqrt a)^2 ≤ (p * Real.sqrt b)^2 := by
+    rw [mul_pow,mul_pow,Real.sq_sqrt ha.le,Real.sq_sqrt hb.le]
+    exact h hq
+  have habs := sq_le_sq.mp hs
+  rwa [abs_of_neg (mul_neg_of_neg_of_pos hq ha'),abs_of_nonpos h₁,neg_le_neg_iff] at habs
+
+/-- The nonnegative projection minimizing the standardized Gaussian
+cutoff for a rare logit and nonnegative covariance. The probability
+bound itself does not require either restriction. -/
+theorem dropDirection_cutoff_le {x : ℝ} (hx : x < 0) (hc : 0 ≤ dropCovariance)
+    (y : ℝ) {t : ℝ} (ht : 0 ≤ t) :
+    let g := dropDirection x y
+    (x + g*y)/Real.sqrt (dropVariance g) ≤ (x+t*y)/Real.sqrt (dropVariance t) := by
+  let d := dropVariance (0 : ℝ)
+  let r := (rttLogVariance : ℝ)
+  let c := dropCovariance
+  let u := -(x*r + y*c)
+  let v := -(y*d + x*c)
+  let g := dropDirection x y
+  have hg : g = if 0 < u then max 0 (v/u) else 0 := dropDirection_eq x y
+  have hd : 0 < d := variance_pos _
+  have hquad : 0 ≤ x^2*r + 2*x*y*c + y^2*d := by
+    by_cases hy : y = 0
+    · simpa [hy] using mul_nonneg (sq_nonneg x) rttLogVariance_pos.le
+    have h := mul_nonneg (sq_nonneg y) (variance_pos (-x/y)).le
+    rw [variance_quad] at h
+    convert h using 1
+    change _ = y^2 * (d - 2*c*(-x/y) + r*(-x/y)^2)
+    field_simp
+    ring
+  have hchoice : x+g*y ≤ 0 ∧ (v-g*u ≤ 0 ∧ g*(v-g*u) = 0) := by
+    rcases le_or_gt v 0 with hv | hv
+    · have hg0 : g = 0 := by
+        rw [hg]
+        split
+        · exact max_eq_left (div_nonpos_of_nonpos_of_nonneg hv (by positivity))
+        rfl
+      rw [hg0,zero_mul,zero_mul,zero_mul,add_zero,sub_zero]
+      exact ⟨hx.le,hv,rfl⟩
+    have hu : 0 < u := by
+      apply pos_of_mul_pos_right _ hd.le
+      have he : d*u = (-x)*(d*r-c^2) + c*v := by unfold u v; ring
+      rw [he]
+      exact add_pos_of_pos_of_nonneg (mul_pos (neg_pos.mpr hx) det_pos) (mul_nonneg hc hv.le)
+    have he : g*u = v := by rw [hg,ite_eq_left hu,max_eq_right (div_pos hv hu).le,div_mul_cancel₀ _ hu.ne']
+    refine ⟨?_,by rw [he,sub_self,mul_zero]; exact ⟨le_rfl,rfl⟩⟩
+    apply nonpos_of_mul_nonpos_right _ hu
+    rw [mul_add,← mul_assoc u g,mul_comm u g,he]
+    dsimp only [u,v]
+    linarith only [hquad]
+  refine ratio_le hchoice.1 (variance_pos g) (variance_pos t) fun hq => ?_
+  have hres : t*(v-g*u) - g*(v-g*u) ≤ 0 := by
+    rw [hchoice.2.2,sub_zero]
+    exact mul_nonpos_of_nonneg_of_nonpos ht hchoice.2.1
+  rw [variance_quad g,variance_quad t]
+  have hrem := mul_nonneg_of_nonpos_of_nonpos (show x+t*y ≤ 0 from hq.le) hres
+  dsimp only [u,v] at hrem
+  change (x+t*y)^2 * (d-2*c*g+r*g^2) ≤ (x+g*y)^2 * (d-2*c*t+r*t^2)
+  linarith only [mul_nonneg hquad (sq_nonneg (t-g)),hrem]
+
+variable (i j k : H) (route : {s : Sym2 H // ¬ s.IsDiag}) (γ : ℝ)
+
+/-- The score for a specified endpoint is Gaussian. Selecting the
+endpoint with higher load comes later, by a union bound. -/
+private def projected (m : ℤ) (θ : Θ) : ℝ :=
+  let r := γ*pop.rtt.slope
+  let w := r - pop.drop.slope
+  (w*pop.sharedNetwork * θ .xiGlobalNet + r*pop.routeRtt * θ (.xiPairRoute route) +
+    γ*pop.rtt.logSd * θ (.pairBaseRttG route)) +
+  (w*pop.privateNetwork * θ (.xiHostNet k) +
+    (-pop.drop.sd) * θ (.linkRegimeParam i j .drop m))
+
+omit [DecidableEq H] in
+private theorem projection_law (m : ℤ) :
+    HasLaw (fun θ : Θ => projected i j k route γ m θ / Real.sqrt (dropVariance γ))
+      (gaussianReal 0 1) hyperMeasure := by
+  let r := γ*pop.rtt.slope
+  let w := r - pop.drop.slope
+  let s := Real.sqrt (dropVariance γ)
+  let A := w*pop.sharedNetwork
+  let B := r*pop.routeRtt
+  let C := γ*pop.rtt.logSd
+  let F := w*pop.privateNetwork
+  let G := -pop.drop.sd
+  have h₁ := sharedRoute_law (R := R) route A B C
+  have h₂ := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (R := R) (.xiHostNet k)) F
+  have h₃ := hasLaw_gaussian_const_mul
+    (hasLaw_hyperCoord_fp (R := R) (.linkRegimeParam i j .drop m)) G
+  have he := hasLaw_gaussian_add_indep h₂ h₃
+    (((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+      (show HyperCoord.xiHostNet k ≠ .linkRegimeParam i j .drop m by simp)).comp
+      (measurable_const_mul F) (measurable_const_mul G))
+  have hglobal : Reads {.xiGlobalNet,.xiPairRoute route,.pairBaseRttG route}
+      (fun θ : Θ => A * θ .xiGlobalNet + B * θ (.xiPairRoute route) +
+        C * θ (.pairBaseRttG route)) := by
+    refine ⟨by fun_prop,fun θ θ' h => ?_⟩
+    rw [h .xiGlobalNet (by simp),h (.xiPairRoute route) (by simp),
+      h (.pairBaseRttG route) (by simp)]
+  have hlocal : Reads {.xiHostNet k,.linkRegimeParam i j .drop m}
+      (fun θ : Θ => F * θ (.xiHostNet k) + G * θ (.linkRegimeParam i j .drop m)) := by
+    refine ⟨by fun_prop,fun θ θ' h => ?_⟩
+    rw [h (.xiHostNet k) (by simp),h (.linkRegimeParam i j .drop m) (by simp)]
+  have h := hasLaw_gaussian_const_mul
+    (hasLaw_gaussian_add_indep h₁ he (hglobal.indep hlocal (by simp))) s⁻¹
+  have hv : s⁻¹^2 * (A^2+B^2+C^2+(F^2*1+G^2*1)) = 1 := by
+    rw [mul_one,mul_one,show A^2+B^2+C^2+(F^2+G^2) = dropVariance γ from
+      (dropVariance_eq _).symm,inv_pow,Real.sq_sqrt (variance_pos γ).le,
+      inv_mul_cancel₀ (variance_pos γ).ne']
+  convert h using 1
+  · funext θ
+    rw [div_eq_inv_mul]
+    rfl
+  · congr 1
+    exact NNReal.eq hv.symm
+
+private def hit (a b x : ℝ) : Set Θ :=
+  {θ | ∃ m, linkWindowRegime i j a θ ≤ m ∧ m ≤ linkWindowRegime i j b θ ∧
+    projected i j k route γ m θ ≤ x}
+
+omit [DecidableEq H] in
+private theorem hit_le {a b : ℝ} (hab : a ≤ b) (x : ℝ) :
+    hyperMeasure (hit (R := R) i j k route γ a b x) ≤
+      ENNReal.ofReal (fpLinkSwFactor1 (b-a)) *
+        ENNReal.ofReal (komatsuCdfHi (x / Real.sqrt (dropVariance γ))) := by
+  refine linkWindow_hit_le i j hab (projected i j k route γ) ?_ ?_ x ?_
+  · intro m
+    unfold projected
+    fun_prop
+  · intro m θ θ' h
+    dsimp only [projected]
+    rw [h .xiGlobalNet (by simp) (by simp),h (.xiPairRoute route) (by simp) (by simp),
+      h (.pairBaseRttG route) (by simp) (by simp),h (.xiHostNet k) (by simp) (by simp),
+      h (.linkRegimeParam i j .drop m) (by simp) (by simp)]
+  intro m
+  have h := (projection_law (R := R) i j k route γ m).measure_eq
+    (p := fun t => t ≤ x/Real.sqrt (dropVariance γ)) measurableSet_Iic
+  refine le_trans (measure_mono ?_) (h.le.trans (gaussianReal_Iic_le_komatsuCdfHi _))
+  exact fun _ hθ => div_le_div_of_nonneg_right hθ (Real.sqrt_nonneg _)
+
+variable (gate z : ℝ)
+
+private theorem project_drop (hij : i ≠ j) (hγ : 0 ≤ γ) (m : ℤ) (θ : Θ)
+    (hk : PathSample.xiPairNet (extractHyper θ) i j = PathSample.xiNet (extractHyper θ) k)
+    (hg : baseRtt (extractHyper θ) i j ≤ gate)
+    (hd : 0 ≤ pop.drop.intercept + 1 + z + pop.drop.slope *
+      PathSample.xiPairNet (extractHyper θ) i j + pop.drop.sd * θ (.linkRegimeParam i j .drop m)) :
+    projected i j k (pairOf i j hij) γ m θ ≤
+      pop.drop.intercept + 1 + z + γ * Real.log (gate/pop.rtt.median) := by
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  have hr := Real.log_le_log (PathSample.baseRtt_pos (extractHyper θ) hij) hg
+  have ht := (PathSample.baseRtt_pos (extractHyper θ) hij).trans_le hg
+  rw [baseRtt,dite_eq_right hij,PathSample.logNorm,Real.log_exp,hk] at hr
+  rw [hk] at hd
+  rw [Real.log_div ht.ne' hp.ne']
+  dsimp only [projected,PathSample.xiNet,extractHyper,extractHyperCoord,id_eq] at hr hd ⊢
+  linarith only [hd,mul_le_mul_of_nonneg_left hr hγ]
+
+private def normalLeg (width : ℝ) :=
+  if gate ≤ 0 then 0 else
+    let x := pop.drop.intercept + 1 + z
+    let y := Real.log (gate/pop.rtt.median)
+    let g := dropDirection x y
+    let tail := komatsuCdfHi ((x+g*y) / Real.sqrt (dropVariance g))
+    fpLinkSwFactor1 width * (tail+tail)
+
+omit support in
+private theorem normalLeg_nonneg {w : ℝ} (hw : 0 ≤ w) :
+    0 ≤ normalLeg gate z w := by
+  unfold normalLeg
+  split
+  · exact le_rfl
+  exact mul_nonneg (fpLinkSwFactor1_nonneg hw)
+    (add_nonneg (komatsuCdfHi_nonneg _) (komatsuCdfHi_nonneg _))
+
+private theorem highDrop_normal (hij : i ≠ j) {a b : ℝ} (hab : a ≤ b) :
+    (∫⁻ θ : Θ, if highDrop i j gate z a b θ then 1 else 0 ∂hyperMeasure) ≤
+      ENNReal.ofReal (normalLeg gate z (b-a)) := by
+  have hm : MeasurableSet {θ : Θ | highDrop i j gate z a b θ} :=
+    highDrop_meas i j gate z measurable_id measurable_const measurable_const
+  have heq : (∫⁻ θ : Θ, if highDrop i j gate z a b θ then 1 else 0 ∂hyperMeasure) =
+      hyperMeasure {θ : Θ | highDrop i j gate z a b θ} := by
+    rw [← setLIntegral_one,← lintegral_indicator hm]
+    rfl
+  rw [heq]
+  unfold normalLeg
+  split
+  · next h =>
+    have hn : {θ : Θ | highDrop i j gate z a b θ} = ∅ := by
+      apply Set.eq_empty_of_forall_notMem
+      exact fun θ ht => h.not_gt ((PathSample.baseRtt_pos (extractHyper θ) hij).trans_le ht.1)
+    rw [hn,measure_empty]
+    exact zero_le
+  let x := pop.drop.intercept + 1 + z
+  let y := Real.log (gate/pop.rtt.median)
+  let g := dropDirection x y
+  let h (e : H) := hit_le (R := R) i j e (pairOf i j hij) g hab (x+g*y)
+  have hn := komatsuCdfHi_nonneg ((x+g*y)/Real.sqrt (dropVariance g))
+  dsimp only
+  rw [ENNReal.ofReal_mul (fpLinkSwFactor1_nonneg (sub_nonneg.mpr hab)),ENNReal.ofReal_add hn hn,
+    mul_add]
+  refine (measure_mono ?_).trans ((measure_union_le ..).trans (add_le_add (h i) (h j)))
+  rintro θ ⟨hg,m,hl,hu,hd⟩
+  have hs (e : H) := project_drop (R := R) i j e g gate z hij (direction_nonneg _ _) m θ
+  rcases le_total (PathSample.xiNet (extractHyper θ) i) (PathSample.xiNet (extractHyper θ) j)
+      with he|he
+  · exact .inr ⟨m,hl,hu,hs j (max_eq_right he) hg hd⟩
+  exact .inl ⟨m,hl,hu,hs i (max_eq_left he) hg hd⟩
+
+end Projection
+
 variable [support : TimingSupport pop] (dep : Deployment H R)
 section Averaging
 
@@ -201,10 +484,12 @@ def legCharge (p : U) (n : ℕ) : ℝ≥0∞ :=
 
 private theorem legCharge_rate (hij : i ≠ j) (hw : 0 ≤ l + E/dep.rate + u)
     {β : ℝ} (hβ : 0 ≤ β) :
-    Charge dep (legCharge dep i j gate z l u) (legRisk gate z (l + E/dep.rate + u) β) := by
+    Charge dep (legCharge dep i j gate z l u)
+      (min (legRisk gate z (l + E/dep.rate + u) β) (normalLeg gate z (l + E/dep.rate + u))) := by
   let g (θ : Θ) (s : Time) : ℝ≥0∞ :=
     if highDrop i j gate z (s-E/dep.rate-l) (s+u) θ then 1 else 0
-  refine charge_of_trueTime dep (legRisk_nonneg _ _ hw _) ?_ (fun p => g p.1) ?_ ?_ ?_
+  refine charge_of_trueTime dep (le_min (legRisk_nonneg _ _ hw _)
+    (normalLeg_nonneg _ _ hw)) ?_ (fun p => g p.1) ?_ ?_ ?_
   · intro n
     have hc := (unifiedWorld_measurableWorld dep).capture n
     exact Measurable.ite (highDrop_meas i j gate z measurable_fst
@@ -218,7 +503,9 @@ private theorem legCharge_rate (hij : i ≠ j) (hw : 0 ≤ l + E/dep.rate + u)
         measurable_const measurable_const
     rw [lintegral_unified_fst hm,
       show l + E/dep.rate + u = s+u - (s-E/dep.rate-l) by ring]
-    exact highDrop_bound i j gate z hij (by linarith only [hw]) hβ
+    have hab : s-E/dep.rate-l ≤ s+u := by linarith only [hw]
+    rw [ENNReal.ofReal_min]
+    exact le_min (highDrop_bound i j gate z hij hab hβ) (highDrop_normal i j gate z hij hab)
   intro p n s hs
   dsimp only [legCharge,g]
   split
@@ -236,6 +523,86 @@ private theorem dropWindowRisk_eq (w β : ℝ) :
   unfold legRisk fpLinkSwFactor1
   rw [sq,show (sAdd s1 s1 : ℝ) = 2 by change (1:ℝ) + 1 = 2; norm_num]
   rfl
+
+omit support in
+private theorem dropNormalRisk_eq (w : ℝ) :
+    dropNormalRisk Real.pi gate w z =
+      min 1 (normalLeg gate z w + normalLeg gate z w) := by
+  dsimp only [dropNormalRisk,normalLeg]
+  simp only [show (AlgScalar.le gate s0 = true) ↔ gate ≤ 0 from
+    ⟨of_decide_eq_true,decide_eq_true⟩]
+  split
+  · change (0 : ℝ) = min 1 (0 + 0)
+    norm_num
+  rw [regimeCountMoments_real,normalCdfUpper_real]
+  rfl
+
+omit pop support in
+private theorem combine_legs (m n : ℝ) :
+    sMin (min 1 (m+m)) (min 1 (n+n)) = min 1 (min m n + min m n) := by
+  change min _ _ = _
+  rcases le_total m n with h | h
+  · rw [min_eq_left h,min_eq_left (min_le_min le_rfl (add_le_add h h))]
+  rw [min_eq_right h,min_eq_right (min_le_min le_rfl (add_le_add h h))]
+
+omit pop support in
+private theorem tail_mono_negative {a b : ℝ} (h : a ≤ b) (hb : b < 0) :
+    komatsuCdfHi a ≤ komatsuCdfHi b := by
+  have ha := h.trans_lt hb
+  have hp := neg_pos.mpr hb
+  have hq := neg_pos.mpr ha
+  simp only [komatsuCdfHi,ite_eq_right ha.not_ge,ite_eq_right hb.not_ge,
+    komatsuTail,ite_eq_left hp.le,ite_eq_left hq.le]
+  have hs := pow_le_pow_left₀ hp.le (neg_le_neg h) 2
+  have ht := Real.exp_le_exp.mpr (neg_le_neg (div_le_div_of_nonneg_right hs zero_le_two))
+  exact div_le_div₀ (by positivity) (mul_le_mul_of_nonneg_left ht (Real.sqrt_nonneg _))
+    (by positivity) (add_le_add (neg_le_neg h) (Real.sqrt_le_sqrt (add_le_add_left hs _)))
+
+omit pop support in
+private theorem half_le_cdf {x : ℝ} (hx : 0 ≤ x) : 1/2 ≤ komatsuCdfHi x := by
+  have hr : Real.sqrt (2 / Real.pi) ≤ 1 :=
+    (Real.sqrt_le_sqrt ((div_le_one Real.pi_pos).mpr Real.two_le_pi)).trans_eq Real.sqrt_one
+  have hnum : Real.sqrt (2 / Real.pi) * Real.exp (-(x^2/2)) ≤ 1 :=
+    (mul_le_mul hr (Real.exp_le_one_iff.mpr (neg_nonpos.mpr (by positivity)))
+      (Real.exp_pos _).le zero_le_one).trans_eq (one_mul _)
+  have hroot : (2:ℝ) ≤ Real.sqrt (x^2 + 4) := by
+    rw [Real.le_sqrt (by norm_num) (by positivity)]
+    linarith only [sq_nonneg x]
+  rw [komatsuCdfHi,ite_eq_left hx]
+  apply le_sub_comm.mp
+  rw [div_le_iff₀ (by positivity)]
+  linarith only [hx,hroot,hnum]
+
+/-- Under the cutoff and covariance conditions, even after the
+numerical Gaussian envelope and the probability cap, no nonnegative
+projection γ gives a smaller two-leg allowance. The drop charge in
+both network bounds also takes the minimum with the earlier moment. -/
+theorem dropNormalRisk_le_projection {bound width z γ : ℝ} (hb : 0 < bound)
+    (hw : 0 ≤ width) (hx : pop.drop.intercept + 1 + z < 0)
+    (hc : 0 ≤ dropCovariance) (hγ : 0 ≤ γ) :
+    let x := pop.drop.intercept + 1 + z
+    let y := Real.log (bound/pop.rtt.median)
+    let count := (regimeCountMoments pop.linkSwitchRate width).1
+    dropNormalRisk Real.pi bound width z ≤
+      min 1 (4 * count * normalCdfUpper Real.pi ((x+γ*y)/Real.sqrt (dropVariance γ))) := by
+  let x := pop.drop.intercept + 1 + z
+  let y := Real.log (bound/pop.rtt.median)
+  let c (t : ℝ) := (x+t*y)/Real.sqrt (dropVariance t)
+  let g := dropDirection x y
+  let n := fpLinkSwFactor1 width
+  have hn : 1 ≤ n := le_add_of_nonneg_right (mul_nonneg (scaleMoment_pos _ _).le hw)
+  have hn' : 0 ≤ n := zero_le_one.trans hn
+  dsimp only
+  rw [dropNormalRisk_eq,normalLeg,ite_eq_right hb.not_ge,regimeCountMoments_real,normalCdfUpper_real]
+  change min 1 (n*(komatsuCdfHi (c g)+komatsuCdfHi (c g)) +
+    n*(komatsuCdfHi (c g)+komatsuCdfHi (c g))) ≤ min 1 (4*n*komatsuCdfHi (c γ))
+  rw [show ∀ w : ℝ, n*(w+w)+n*(w+w) = 4*n*w from fun w => by ring]
+  rcases lt_or_ge (c γ) 0 with ht | ht
+  · have h : c g ≤ c γ := dropDirection_cutoff_le hx hc y hγ
+    exact min_le_min le_rfl (mul_le_mul_of_nonneg_left (tail_mono_negative h ht) (by positivity))
+  have h1 : 1 ≤ 4*n*komatsuCdfHi (c γ) := by
+    linarith only [mul_le_mul_of_nonneg_left (half_le_cdf ht) hn',hn]
+  exact le_min (min_le_left ..) ((min_le_left ..).trans h1)
 
 end Window
 
@@ -290,7 +657,8 @@ theorem dropPaid_rate {d β : ℝ} (hd : 0 ≤ d) (cut z : ℝ) (hβ : 0 ≤ β)
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
   rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr),
     show sMin d cut = min d cut from rfl]
-  simp only [ite_eq_right hr,releaseWindow_eq dep la c kn r hr,dropWindowRisk_eq]
+  simp only [ite_eq_right hr,releaseWindow_eq dep la c kn r hr,
+    dropWindowRisk_eq,dropNormalRisk_eq,combine_legs]
   obtain ⟨hl,hu⟩ := ends_nonneg dep la c kn hk r
   have he := (Real.exp_pos maxClockLogRate).le
   have hw : 0 ≤ L + E/dep.rate + (V+d) := add_nonneg

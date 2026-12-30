@@ -5586,6 +5586,24 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.dropWindowRisk pi 0 oneChange 0 1 == 0 &&
       ProbeGrid.dropShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.01 0.01 0 1 == 0)
     "count initial and redrawn drop logits in both directions only on admitted remote routes"
+  -- For two independent network terms and unit loadings, the logit
+  -- variance is 3, the log RTT variance is 4 and the covariance is ±2.
+  let projected (slope : Float) :=
+    let _p : WorldPrior Float := {population with
+      sharedNetwork := 1, privateNetwork := 1, routeRtt := 1
+      rtt := ⟨1,1,1⟩, drop := ⟨-7,slope,1⟩}
+    (ProbeGrid.dropDirection (-6) 0, ProbeGrid.dropNormalRisk pi 1 0 0,
+      ProbeGrid.dropNormalRisk pi (Float.exp 1) 0 0, ProbeGrid.dropNormalRisk pi 1 oneChange 0)
+  let (γ,admitted,shifted,extended) := projected 1
+  let (other,opposite,_,_) := projected (-1)
+  let a : Float := 9/22
+  check (close γ 0.5 && other == 0 && admitted < opposite &&
+      close admitted (4 * normalCdfUpper pi (-6 / Float.sqrt 2)) &&
+      close opposite (4 * normalCdfUpper pi (-6 / Float.sqrt 3)) &&
+      close shifted (4 * normalCdfUpper pi ((-6+a) / Float.sqrt (3 - 4*a + 4*a^2))) &&
+      close extended (2*admitted) && ProbeGrid.dropNormalRisk pi 0 oneChange 0 == 0 &&
+      ProbeGrid.dropDirection (0 : Float) 0 == 0)
+    "retain the sign of the shared network response, the RTT gate and every redrawn drop mark"
   check (close (ProbeGrid.macCut budget) (max (1/1024) exhausted) &&
       close (ProbeGrid.markTail budget) (max (1/1024) exhausted + 3/1024) &&
       close (ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float)) 4 &&
@@ -10869,14 +10887,20 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     else ProbeGrid.noiseRate cfg p r d (.retry (z r))
   let explicit := speakerMean fun r =>
     ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
+  let price (risk : Fin R → Float → Float → Float) := speakerMean fun r =>
+    if cfg.host r == cfg.sender then 0
+    else risk r (min d (cut r)) (ProbeGrid.releaseWindow cfg p r d)
+  let moment := price fun r gate width => ProbeGrid.dropWindowRisk pi gate width (z r) (tilt r)
+  let projected := price fun r gate width => ProbeGrid.dropNormalRisk pi gate width (z r)
   let drops := speakerMean fun r => ProbeGrid.dropShare cfg p r pi d (cut r) (z r) (tilt r)
   let residual := margin - outageCost * (explicit + drops)
   let remaining := available - fast * (explicit + drops)
-  unless [privateRate,explicit,drops].all (fun x => x.isFinite && 0 ≤ x) &&
-      drops ≤ 1 && agrees explicit (band + privateRate) && residual.isFinite && remaining.isFinite do
+  unless [privateRate,explicit,drops,moment,projected].all (fun x => x.isFinite && 0 ≤ x) &&
+      drops ≤ min moment projected && drops ≤ 1 && agrees explicit (band + privateRate) && residual.isFinite && remaining.isFinite do
     throw (IO.userError "Invalid ordinary loss allowance")
   IO.println (s!"{label} request ordinary drops at {fmtF (1000*d) 6} ms, " ++
     s!"base RTT band slots/s {fmtF (fast*band) 6} private extremes slots/s {fmtF (fast*privateRate) 9} " ++
+    s!"moment slots/s {fmtF (fast*moment) 6} projected slots/s {fmtF (fast*projected) 6} " ++
     s!"drop logits slots/s {fmtF (fast*drops) 6} fresh before other outages slots/s {fmtF remaining 6} " ++
     s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
     "(joint shortfall, outages, storms and late probes open)")

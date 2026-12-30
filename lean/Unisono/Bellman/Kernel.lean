@@ -2243,12 +2243,48 @@ def dropWindowRisk (pi bound width z β : K) : K :=
   let leg := sMul (sMul (sMul exposure marks) count) mass
   sMin s1 (sAdd leg leg)
 
+/-- Variance of minus the drop logit plus γ times the log RTT,
+after removing the means and the bounded GP modulation. Combine
+the two coefficients of the network score before squaring. -/
+def dropVariance (γ : K) : K :=
+  let response := sMul γ prior.rtt.slope
+  let net := sSub response prior.drop.slope
+  let route := sMul response prior.routeRtt
+  let residual := sMul γ prior.rtt.logSd
+  sAdd (responseVariance net networkVariance prior.drop.sd)
+    (sAdd (square route) (square residual))
+
+/-- Direction for a joint Gaussian tail. Here x is the drop logit
+cutoff and y is the log RTT cutoff relative to its median. Use the
+interior stationary point when both coefficients are positive. -/
+def dropDirection (x y : K) : K :=
+  let covariance := sMul (sMul prior.drop.slope prior.rtt.slope) networkVariance
+  let u := sNeg (sAdd (sMul x rttLogVariance) (sMul y covariance))
+  let v := sNeg (sAdd (sMul y (dropVariance s0)) (sMul x covariance))
+  if AlgScalar.lt s0 u then sMax s0 (sDiv v u) else s0
+
+/-- A large drop logit and a short RTT at the same endpoint imply a
+single Gaussian tail event. Each link regime has two possible endpoints.
+A nonpositive gate excludes every remote route. -/
+def dropNormalRisk (pi bound width z : K) : K :=
+  if AlgScalar.le bound s0 then s0 else
+    let x := sAdd (sAdd prior.drop.intercept s1) z
+    let y := sLog (sDiv bound prior.rtt.median)
+    let γ := dropDirection x y
+    let cutoff := sDiv (sAdd x (sMul γ y)) (AlgScalar.sqrt (dropVariance γ))
+    let tail := normalCdfUpper pi cutoff
+    let count := (regimeCountMoments prior.linkSwitchRate width).1
+    let leg := sMul count (sAdd tail tail)
+    sMin s1 (sAdd leg leg)
+
 /-- Cost of high drop probabilities on routes still needed for
 admission. The two RTT cutoffs are imposed on the same static path. -/
 def dropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi delay cut z β : K) : K :=
   if cfg.host r = cfg.sender then s0 else
-    dropWindowRisk pi (sMin delay cut) (releaseWindow cfg p r delay) z β
+    let bound := sMin delay cut
+    let width := releaseWindow cfg p r delay
+    sMin (dropWindowRisk pi bound width z β) (dropNormalRisk pi bound width z)
 
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=

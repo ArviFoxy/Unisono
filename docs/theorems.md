@@ -4356,17 +4356,45 @@ G_regime is that direction's Gaussian drop draw for the regime. Let
 Sⱼ be the length of the search interval on the sender clock.
 The true-time width Wⱼ = E × Sⱼ + E / f + τₚ covers the possible
 sends, one source period and the wait for release. For any βⱼ ≥ 0,
-the following bounds the contribution Pⱼ of this event on a remote path.
+the exponential moment gives one upper bound on a remote path.
 
     w = min(τₚ, gⱼ)
+    n = 1 + Wⱼ × mean link switch rate
     M = admittedNetExpUpper(π, βⱼ × b, w)
-    Pⱼ = min(1, 4 × M × (1 + Wⱼ × mean link switch rate)
-                    × exp(βⱼ × (a + 1 + zⱼ) + (βⱼ × σ)² / 2)).
+    P_moment = min(1, 4 × n × M × exp(βⱼ × (a + 1 + zⱼ) + (βⱼ × σ)² / 2)).
 
-The factor four covers two endpoints and two directions. M retains
-the base round-trip cutoff in the exponential moment for one endpoint.
-The count includes the initial regime and subsequent switches.
-Local paths pay zero. `ProbeGrid.charge_of_trueTime` integrates over
+M retains the base round-trip cutoff in the exponential moment for
+one endpoint. A second bound uses the same cutoff directly. For a
+specified endpoint, let X be its centered drop logit before modulation,
+and Y its centered log base RTT. They share the endpoint's network
+score. Write D and V for their variances and C for their covariance.
+On a route still charged here with w > 0, one endpoint satisfies
+
+    −X ≤ x = a + 1 + zⱼ
+     Y ≤ y = log(w / median base RTT parameter).
+
+For any γ ≥ 0 this implies −X + γY ≤ x + γy. That linear combination
+is Gaussian, with variance D − 2γC + γ²V. `ProbeGrid.dropDirection`
+chooses γ from the prior and the two cutoffs.
+
+    u = −(xV + yC)
+    v = −(yD + xC)
+    γ = max(0, v / u) if u > 0, otherwise 0
+    P_projected = min(1, 4 × n × normalCdfUpper(π, (x + γy) / √(D − 2γC + γ²V)))
+    Pⱼ = min(P_moment, P_projected).
+
+For x < 0 and C ≥ 0, `ProbeGrid.dropNormalRisk_le_projection` proves
+that this γ gives the smallest allowance among all nonnegative linear
+combinations of this form. The allowance remains valid for other signs.
+This result concerns the proof's tail estimate. It gives the controller
+no information about the realized network. Local paths and nonpositive
+cutoffs have zero ordinary drop charge.
+
+The factor four covers two possible endpoints and two directions.
+`linkWindow_hit_le` sums over the regimes visited, counting the
+initial regime and all redraws. It uses independence of the switching
+times from each regime's score. Different scores may share static
+network variables. `ProbeGrid.charge_of_trueTime` integrates over
 disjoint source intervals. At each deterministic time in an interval,
 the enlarged window contains the entire window for that frame. Only
 the last interval can extend beyond the horizon, by at most E / f.

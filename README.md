@@ -684,9 +684,14 @@ all remote delivery cutoffs. These deadlines only affect the proof.
 
 The `request ordinary drops` line adds an allowance for packet loss
 on either leg of a probe. It covers every link regime the packet
-could encounter before its deadline. Read the private and drop
-allowances from the same line because both depend on the cutoff
-for the packet's random draw. The [remaining costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+could encounter before its deadline. A high drop probability and a
+short round trip can be unlikely together because they share the same
+network conditions. The evaluator shows an exponential moment bound
+(`moment`) and a Gaussian bound on that joint event (`projected`).
+The proof charges the smaller amount per speaker, then averages it
+under `drop logits`. Read the private and drop allowances from the same
+line because both depend on the cutoff for the packet's random draw.
+The [remaining costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
 include outages, storm losses, late probes, and the joint cost of
 clock error and unused fresh audio. Their full-prior bounds remain open.
 
