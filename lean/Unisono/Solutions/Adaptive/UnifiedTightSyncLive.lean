@@ -2402,7 +2402,8 @@ when `2 < tp.pingMsgs`, `peer ≠ dep.sender`, and a sender timer fires at step 
    at `tm_b.time ∈ [a₂_arr, a₂_arr + exp κ * tp.tick]` with `rh tm_b.time ≤ rh a₂_arr + tp.tick`,
    sending a `.pong` at exact predictable index `q_b = sentCount k_b + d_b` (via
    `firstSendOffset dep.sender isPongMsg`).
-3. If the clock guard holds and the pong arrives within the lag, window and RTT bounds,
+3. The clock guard need only cover the forward delivery time at maximum
+   clock speed plus one peer tick. If it holds and the pong meets the lag, window and RTT bounds,
    then some step `k_arr` satisfies `ValidPongAt` at `t_ev` with exact zero-penalty overwrite
    cancellation `rh a₂* - rs s₁* ≤ rh a₂_arr - rs tm_f.time`! -/
 theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport pop] [Fintype H] (dep : Deployment H R) (lookahead : ℕ+)
@@ -2450,14 +2451,14 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
             ∧ ∀ t_ev : Time,
                 w.network.deliver peer dep.sender tm_b.time
                   ((σ.states w la k_b).sentCount peer dep.sender + d_b) = some t_ev →
-                Real.exp maxClockLogRate * (a₂_arr - tm_f.time)
-                    + Real.exp (2 * maxClockLogRate) * tp.tick ≤ knobs.maxReplyLag →
+                Real.exp maxClockLogRate * (a₂_arr - tm_f.time) + tp.tick ≤ knobs.maxReplyLag →
                 Real.exp maxClockLogRate * (t_ev - tm_f.time) ≤ (1 / 4) * knobs.syncWin →
                 (rh a₂_arr - rs tm_f.time)
                     + (rs (w.network.reach peer dep.sender tm_b.time
                         ((σ.states w la k_b).sentCount peer dep.sender + d_b)) - rh tm_b.time)
                     ≤ 2 * knobs.maxLat →
-                ProbeClockSafe dep p peer knobs.maxReplyLag →
+                ProbeClockSafe dep p peer
+                  (Real.exp maxClockLogRate * (a₂_arr - tm_f.time) + tp.tick) →
                 ∃ k_arr s₁' a₂',
                   ValidPongAt dep lookahead c knobs p la peer k_arr t_ev s₁' a₂' tm_b.time
                     (w.network.reach peer dep.sender tm_b.time
@@ -2654,22 +2655,17 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
     have hbr := PathSample.baseRtt_nonneg (extractHyper p.1) dep.sender peer
     nlinarith
-  have hlag_real : rh tm_b.time - rh a₂' ≤ knobs.maxReplyLag := by
-    have hbl := (unifiedWorld_clock_sub_bounds dep p peer ha2_le).2
-    have hdt : tm_b.time - a₂' ≤ (a₂_arr - tm_f.time) + Real.exp maxClockLogRate * tp.tick := by
-      linarith
-    have hexp_mul : Real.exp maxClockLogRate * Real.exp maxClockLogRate
-        = Real.exp (2 * maxClockLogRate) := by rw [← Real.exp_add]; congr 1; ring
-    have h1 : Real.exp maxClockLogRate * (tm_b.time - a₂')
-        ≤ Real.exp maxClockLogRate * (a₂_arr - tm_f.time)
-          + Real.exp (2 * maxClockLogRate) * tp.tick := by
-      calc Real.exp maxClockLogRate * (tm_b.time - a₂')
-          ≤ Real.exp maxClockLogRate * ((a₂_arr - tm_f.time) + Real.exp maxClockLogRate * tp.tick) :=
-            mul_le_mul_of_nonneg_left hdt (Real.exp_pos maxClockLogRate).le
-        _ = Real.exp maxClockLogRate * (a₂_arr - tm_f.time)
-              + Real.exp (2 * maxClockLogRate) * tp.tick := by
-            rw [mul_add, ← mul_assoc, hexp_mul]
-    linarith
+  -- The timer guarantee is already in the peer clock. Even if the
+  -- original ping was replaced, the new timestamp is after its send.
+  have hlag_real : rh tm_b.time - rh a₂' ≤
+      Real.exp maxClockLogRate * (a₂_arr - tm_f.time) + tp.tick := by
+    have hge : rh tm_f.time ≤ rh a₂' := (w.clock peer).strictMono.monotone ha2_ge_s1
+    have hf := w.network.reach_mem _ _ _ _ _ hdel_f
+    have harr := hf.1.le.trans hf.2
+    have htick : rh tm_b.time ≤ rh a₂_arr + tp.tick := htb_rd
+    have hbl : rh a₂_arr - rh tm_f.time ≤ Real.exp maxClockLogRate * (a₂_arr - tm_f.time) :=
+      (unifiedWorld_clock_sub_bounds dep p peer harr).2
+    linarith only [hge, htick, hbl]
   have hs1_le_a4 : s₁' ≤ a₄ := by
     have h1 : s₁' ≤ a₂' := by
       have hsp := (PathSample.baseSplit_pos (extractHyper p.1) (extractDyn p.2) dep.sender peer).le
@@ -2700,7 +2696,8 @@ theorem ping_pong_roundTrip_validPongAt [pop : WorldPrior ℝ] [TimingSupport po
     linarith
   refine ⟨k_arr, s₁', a₂', ?_, hs1_le, hfwd_cancel⟩
   refine ⟨idx_arr, m_b, he_arr, hget_arr, rfl, rfl, rfl, rfl, hmsg_b_eq, h12', ha2_le, h34_b,
-    hreach_b.2, sub_nonneg.mpr ((w.clock peer).strictMono.monotone ha2_le), hlag_real,
+    hreach_b.2, sub_nonneg.mpr ((w.clock peer).strictMono.monotone ha2_le),
+    hlag_real.trans hlag_b,
     (w.clock dep.sender).strictMono.monotone hs1_le_a4,
     (w.clock dep.sender).strictMono.monotone hreach_b.2, hwin_real, hrtt_nonneg, by linarith⟩
 

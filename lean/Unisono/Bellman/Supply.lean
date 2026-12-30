@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Service
+public import Unisono.Bellman.ProbeDelivery
 public import Unisono.Solutions.Adaptive.UnifiedTightDisruption
 import Unisono.Solutions.Adaptive.UnifiedTightMutes
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -712,6 +713,40 @@ theorem allLosses_add_probe_le (pairs : ℕ) (clip : ℝ≥0) (hR : 0 < R) {z : 
       (Z).avgExpectedCost unifiedMeasure (W) la c + probeAllowance dep la c kn pairs a :=
   (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hz pairs) le_rfl).trans
     (controller_add_probe_le dep la c hk hp pairs hR)
+
+variable (kn) in
+/-- Price timing from actual packet failures. In the comparison against
+silence the other open rate is the receiver's gross service credit. -/
+def deliveryAllowance (pairs : ℕ) (pauses δ : Fin R → ℝ) : ℝ≥0∞ :=
+  senderTimingRate dep la c kn pairs (ProbeGrid.deliveryMoment dep la c kn δ pairs) +
+    (motion + jump) + ENNReal.ofReal (Callback.creditLimit dep c pauses)
+
+variable {δ : Fin R → ℝ}
+
+include hk in
+theorem probeAllowance_le_delivery (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :
+    probeAllowance dep la c kn pairs a ≤ deliveryAllowance dep la c kn pairs a δ := by
+  have hm := ProbeGrid.moment_le_delivery dep la c hk hR hf pairs
+  unfold probeAllowance deliveryAllowance
+  exact add_le_add (add_le_add (probeTimingRate_le_sender dep la c pairs hm) le_rfl) le_rfl
+
+include hp in
+theorem controller_add_delivery_le (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (W) la c + credit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + deliveryAllowance dep la c kn pairs a δ :=
+  (controller_add_probe_le dep la c hk hp pairs hR).trans
+    (add_le_add le_rfl (probeAllowance_le_delivery dep la c hk hf pairs hR))
+
+include hp in
+theorem allLosses_add_delivery_le (hf : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ)
+    (clip : ℝ≥0) (hR : 0 < R) {z : ℝ}
+    (hz : z ∈ Set.Icc (0 : ℝ) (captureCap u (EvalWeights.ofWeights c))) :
+    deviceFloor dep la c u z pairs +
+        limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
+        credit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + deliveryAllowance dep la c kn pairs a δ :=
+  (allLosses_add_probe_le dep la c hk hp pairs clip hR hz).trans
+    (add_le_add le_rfl (probeAllowance_le_delivery dep la c hk hf pairs hR))
 
 include hp in
 /-- Sufficient condition. A positive margin needs both probe coverage

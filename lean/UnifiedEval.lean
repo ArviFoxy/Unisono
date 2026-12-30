@@ -4993,6 +4993,16 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (ProbeGrid.allowance probe 20 ((19,20) :: replies)) 6 &&
     ProbeGrid.radius {cfg with host := fun _ => cfg.sender} probe 0 6 == 0)
     "a late or absent pong leaves the cell uncovered and the slope uses the entire fence"
+  let wait := {probe with tick := 0.25}
+  let fast := Float.exp maxClockLogRateK
+  let rtt := ProbeGrid.roundTrip wait 1
+  check (close (ProbeGrid.replyLag wait 1) (fast + 0.25) &&
+      close rtt (fast * (1 + fast * 0.25) - 0.25) &&
+      close (ProbeGrid.exchangePrice wait 1) (rtt/2 + 0.5) &&
+      !close rtt (fast * (1 + fast * 0.25)) &&
+      ProbeGrid.premium {cfg with host := fun _ => cfg.sender} wait 0 1 == 0 &&
+      ProbeGrid.premium cfg wait 0 12 == 0)
+    "subtract the peer's timer wait, keep its clock error and cap the incremental price"
   let a := splitUnplayed (0.25 : Float) 0.5 1.25
   let b := splitUnplayed (0.25 : Float) 1 1.25
   check (close a.1 0.8 && close a.2 0.45 && close b.1 0.25 && close b.2 1 &&
@@ -8638,6 +8648,36 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} admission propagation /s short {fmtF short 9} tail {fmtF tail 9} " ++
     s!"sum {fmtF (short + tail) 9}, plus excess squared radius (requires positive miss price)")
 
+-- Use one capture block as a physical reference for this diagnostic.
+-- The proof takes a separate delivery budget for each speaker.
+private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float) : IO Unit := do
+  let delay := cfg.blockDur
+  let lag := ProbeGrid.replyLag p delay
+  let rtt := ProbeGrid.roundTrip p delay
+  let room := ProbeGrid.step p - (p.tick + rtt + p.tick)
+  if p.pingMsgs ≤ 2 || room ≤ 0 || lag > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat then
+    IO.println s!"{label} one-block probe budget outside timer or reply limits"
+    return
+  let pi := Float.acos (-1)
+  let risk := ProbeGrid.clockRisk p delay pi pairs
+  let price := ProbeGrid.exchangePrice p delay
+  let normal := speakerMean fun r => ProbeGrid.energy cfg p r price
+  let clock := ProbeGrid.clockCharge cfg p (fun _ => delay) pi pairs
+  let extra := speakerMean fun r => ProbeGrid.premium cfg p r delay
+  let base := ProbeGrid.base cfg p
+  let residual := if left ≤ c.sync * ProbeBand.sync base (normal + clock) then "none"
+    else if c.sync * ProbeBand.sync base (normal + clock + extra) < left then "any"
+    else s!"< {fmtF (100*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - normal - clock)/extra) 6}%"
+  unless [delay,lag,rtt,risk,price,normal,clock,extra].all (fun x => x.isFinite && 0 ≤ x) &&
+      risk ≤ 1 && clock ≤ extra do
+    throw (IO.userError s!"Invalid probe exchange budget for {label}")
+  IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable cell ms {fmtF (1000*room) 6} " ++
+    s!"reply lag ms {fmtF (1000*lag) 6} measured RTT ms {fmtF (1000*rtt) 6} " ++
+    s!"clock risk {fmtTail risk 10} ordinary ms² {fmtF (1e6*normal) 6} " ++
+    s!"clock ms² {fmtF (1e6*clock) 6} packet premium ms² {fmtF (1e6*extra) 6} " ++
+    s!"packet share {residual} at the slow clock issue rate (packet and service rates open)")
+
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
   reportAdmission label cfg p c pairs
@@ -8766,6 +8806,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     IO.println (s!"{label} sender probes {ProbeGrid.cells p} cells of {fmtF (ProbeGrid.step p) 6} s, " ++
       s!"fixed /s {fmtF serviceFixed 6} base RMS {fmtF (1000*Float.sqrt senderBase) 6} ms, " ++
       s!"sender RMS {senderRoom} at the slow clock issue rate (both prior rates open)")
+    reportProbeExchanges label cfg p c pairs left
     unless extra == c.missed * (1-u) + step / 3 && base.isFinite && fixed ≤ base do
       throw (IO.userError s!"Invalid forecast budget for {label}")
     let region := if balance > 0 then s!"< {fmtF balance 6} /s" else "none"

@@ -1442,6 +1442,37 @@ def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K
   if cfg.host r = cfg.sender then s0
   else sAdd (sDiv a (sSub s1 p.syncSlopeCap)) (clockTerms cfg p r).slope
 
+/-- Bound the peer's wait from the timestamp of the ping it answers.
+A later ping may replace the original. The next timer is at most one
+tick after the original delivery in the peer's own clock. -/
+def replyLag (p : DerivedParams K) (delay : K) : K :=
+  sAdd (sMul (sExp maxClockLogRateK) delay) p.tick
+
+/-- For a budget on the sum of the two delivery delays, the measured
+round trip charges only clock disagreement during the timer wait. -/
+def roundTrip (p : DerivedParams K) (delay : K) : K :=
+  sAdd (sMul (sExp maxClockLogRateK) delay) (sMul ProbeBand.drift p.tick)
+
+def exchangePrice (p : DerivedParams K) (delay : K) : K :=
+  sAdd (sDiv (roundTrip p delay) (sAdd s1 s1)) (sMul p.syncSlopeCap p.fenceAge)
+
+/-- Sender clock energy per captured second. A local speaker contributes zero. -/
+def energy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
+  square (sMul (sExp maxClockLogRateK) (radius cfg p r a))
+
+/-- Additional energy if a cell lacks a short reply. -/
+def premium (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (delay : K) : K :=
+  sMax s0 (sSub (energy cfg p r p.syncBudget) (energy cfg p r (exchangePrice p delay)))
+
+/-- One clock event per remote host covers every probe, regardless
+of which exchanges the sender selects. -/
+def clockRisk (p : DerivedParams K) (delay pi : K) (pairs : Nat) : K :=
+  sMax s0 (driftRttRisk pi pairRateRms (sMul (sExp maxClockLogRateK) (replyLag p delay)) pairs)
+
+def clockCharge (cfg : AlgConfig H R K) (p : DerivedParams K) (delay : Fin R → K)
+    (pi : K) (pairs : Nat) : K :=
+  speakerMean fun r => sMul (premium cfg p r (delay r)) (clockRisk p (delay r) pi pairs)
+
 /-- The residual includes the oscillator drift and both device readings.
 Its prior allowance requires no arrival or coverage estimate. -/
 def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=

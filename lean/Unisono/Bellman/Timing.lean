@@ -368,7 +368,7 @@ theorem Charge.const (hx : 0 ≤ x) :
 
 /-- A measurable background charge plus an excess that may depend
 on nonmeasurable selections. Only the background needs to be measurable. -/
-private theorem split_rate (hf : Charge dep f x)
+theorem Charge.split_rate (hf : Charge dep f x)
     {y : UnifiedSpace H R → ℕ → ℝ≥0∞} (h : ∀ ω n, y ω n ≤ f ω n + g ω n) :
     longRun (fun T => ∫⁻ ω, (unifiedWorld dep ω).accruedFrames (y ω) T ∂unifiedMeasure) ≤
       ENNReal.ofReal x +
@@ -389,7 +389,7 @@ theorem Charge.add (hf : Charge dep f x) (hg : Charge dep g y) :
     Charge dep (fun ω n => f ω n + g ω n) (x+y) := by
   refine ⟨add_nonneg hf.nonneg hg.nonneg, fun n => (hf.meas n).add (hg.meas n), ?_⟩
   rw [ENNReal.ofReal_add hf.nonneg hg.nonneg]
-  exact (split_rate (g := g) hf (fun _ _ => le_rfl)).trans (add_le_add le_rfl hg.bound)
+  exact (Charge.split_rate (g := g) hf (fun _ _ => le_rfl)).trans (add_le_add le_rfl hg.bound)
 
 theorem Charge.scale (hf : Charge dep f x) (hy : 0 ≤ y) :
     Charge dep (fun ω n => ENNReal.ofReal y * f ω n) (y*x) := by
@@ -457,7 +457,7 @@ cell relative to capture. It requires no independence assumptions. -/
 theorem ProbeGrid.moment_le (d : Fin R → ℝ) (hd : ∀ j, 0 ≤ d j) :
     ProbeGrid.moment dep la c kn ≤ ENNReal.ofReal (ProbeGrid.ordinary dep la c kn d) +
       ProbeGrid.shortfall dep la c kn d :=
-  split_rate (dep := dep) (g := fun ω n => ENNReal.ofReal (ProbeGrid.excess dep la c kn ω d n))
+  Charge.split_rate (dep := dep) (g := fun ω n => ENNReal.ofReal (ProbeGrid.excess dep la c kn ω d n))
     (y := fun ω n => ENNReal.ofReal (ProbeGrid.risk dep la c kn ω n ^ 2))
     (Charge.const (x := ProbeGrid.ordinary dep la c kn d) (sq_nonneg _))
     (fun ω => ProbeGrid.energy_le dep la c hk ω d hd)
@@ -2267,6 +2267,25 @@ omit [Fintype H] in
 theorem probeTimingRate_le :
     probeTimingRate dep la c kn pairs ≤ admittedTimingRate dep la c kn pairs :=
   add_le_add le_rfl (ENNReal.ofReal_le_ofReal (min_le_right ..))
+
+variable (kn) in
+/-- Replace both selected clock histories by a bound on the sender
+moment. Keep the admission cap if the supplied bound is loose. -/
+def senderTimingRate (m : ℝ) : ℝ≥0∞ :=
+  let frames := (c.sync : ℝ) * ProbeBand.sync (ProbeGrid.base cfg tp) m +
+    (scores).2.1 + (scores).2.2
+  ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal (min frames (netFrames))
+
+omit [Fintype H] in
+theorem probeTimingRate_le_sender {m : ℝ} (hm : (ProbeGrid.moment dep la c kn).toReal ≤ m) :
+    probeTimingRate dep la c kn pairs ≤ senderTimingRate dep la c kn pairs m := by
+  have mono (a x y : ℝ) (h : x ≤ y) : ProbeBand.sync a x ≤ ProbeBand.sync a y := by
+    change (Real.sqrt a + Real.sqrt x) * _ ≤ (Real.sqrt a + Real.sqrt y) * _
+    have hxy := add_le_add (le_refl (Real.sqrt a)) (Real.sqrt_le_sqrt h)
+    exact mul_self_le_mul_self (add_nonneg (Real.sqrt_nonneg _) (Real.sqrt_nonneg _)) hxy
+  refine add_le_add le_rfl (ENNReal.ofReal_le_ofReal (min_le_min ?_ le_rfl))
+  exact add_le_add (add_le_add (mul_le_mul_of_nonneg_left
+    ((min_le_right ..).trans (mono _ _ _ hm)) c.sync.coe_nonneg) le_rfl) le_rfl
 
 variable (kn) in
 /-- A measurable prefix price for the three frame objectives, with its

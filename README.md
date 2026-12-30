@@ -858,7 +858,12 @@ at startup can fill that allowance. A silent speaker contributes zero
 here, so read `OutputGaps` and `Quality` alongside it. The proof uses the
 cheapest valid timing bound and credits issued playback separately.
 The reported limit on sender RMS assumes a specified issue rate.
-Both quantities still need full-prior estimates.
+The [delivery bound](docs/theorems.md#from-packet-delivery-to-clock-error)
+separates clock drift during a reply from lost and late packets.
+The `probe delivery sum` row uses one capture block as an example budget
+for the two deliveries. Its packet share is the fraction of the extra
+clock allowance that the comparison can afford at the stated issue rate.
+Both the actual share and the issue rate still need full-prior estimates.
 
 With `--windows`, the [first-cover calculation](lean/Unisono/Bellman/Readout.lean)
 uses the delay estimate at the accepted right endpoint of each source

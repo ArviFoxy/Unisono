@@ -29,7 +29,7 @@ set_option linter.concreteInstances false
 
 section Cells
 
-private theorem step_eq (q : DerivedParams ℝ) : step q = q.knobs.syncWin / 8 := by
+theorem step_eq (q : DerivedParams ℝ) : step q = q.knobs.syncWin / 8 := by
   change q.knobs.syncWin / (1+1) / (1+1) / (1+1) = _
   ring
 

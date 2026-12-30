@@ -618,10 +618,12 @@ checks that a peer clock advancing faster than the sender's cannot
 make a round trip appear negative. The interval starts at the receive
 timestamp used in the reply, which can change if a later ping arrives.
 `ProbeClockSafe` covers every interval for which the peer clock
-advances by at most `maxReplyLag`.
+advances by at most a supplied limit L. The general diagnostic takes
+L = `maxReplyLag`. The [delivery calculation](#from-packet-delivery-to-clock-error)
+uses a shorter limit when both packets arrive promptly.
 
-Let `Δ = exp(κ) × maxReplyLag` be an upper bound on the physical
-duration. Write `P` for the RMS cap on the relative rate envelope
+Let `Δ = exp(κ) × L` be an upper bound on the physical duration.
+Write `P` for the RMS cap on the relative rate envelope
 from the [clock correction](#clock-correction-on-played-frames).
 Using the propagation notation above, the [drift calculation](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
 gives
@@ -3273,6 +3275,63 @@ calculation. That rate is a lower bound on clock ticks, and the
 algorithm can issue fewer plays. `SenderProbes` reports each raw draw
 before importance weighting. The aggregate estimate uses the replay
 weights. A low price can also result from a lack of covered audio.
+
+### From packet delivery to clock error
+
+Choose a nonnegative budget δ for each speaker on the sum of the two
+packet delivery times. This is an analysis parameter. The controller
+continues to see only its own timestamps and received messages.
+Write E = exp(κ) and τ for the probe timer period in local clock seconds.
+
+```text
+L = Eδ + τ                        peer time from ping timestamp to reply
+Q = Eδ + (E² − 1)τ                 measured round-trip ceiling
+d = Q/2 + sF                       ordinary cell price
+```
+
+A later ping can replace the pending one. Its receive timestamp is
+still after the original send. The peer replies within one tick of
+the original delivery, so L suffices for the clock guard. The measured
+round trip subtracts the wait on the peer clock. At most (E² − 1)τ
+of disagreement remains from that wait. `ProbeGrid.Fits` requires
+the sender's ping budget to exceed two messages, L ≤ `maxReplyLag`,
+Q ≤ 2 × `maxLat` and Q + 2τ < W/8. The last inequality leaves time
+for both timers and both deliveries in a cell.
+
+For a given source frame, take every possible cell in the sender
+history allowed by the capture time, clock drift and playback deadline.
+[`ProbeGrid.outage_of_slow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+shows that, after startup and within the clock guard, an empty or slow
+cell implies failed exchanges throughout its usable part. At every
+starting instant in that part, a ping in the next tick is lost, loses
+its reply, or takes more than δ for the two deliveries. The proof uses
+the actual message indices after the rate gate. It counts a speaker
+at most once per source frame. It allows arbitrary dependence between
+failures and needs no bound on the mean time to the first callback.
+
+Let A(d) be the squared sender allowance at d in physical seconds,
+and P = max(0, A(B) − A(d)). Local speakers have A = 0. With ρ equal
+to the [clock risk bound](#clock-drift-during-a-reply) at L, Lean proves
+
+```text
+Zₛ ≤ speakerMean(A(d)) + speakerMean(P × ρ) + packetRate
+0 ≤ packetRate ≤ speakerMean(P)
+```
+
+`packetRate` is the long-run expected charge P on frames with such
+a failed cell, weighted by capture duration and averaged over speakers.
+The initial finite prefix vanishes by dominated convergence.
+[`Supply.controller_add_delivery_le`](../lean/Unisono/Bellman/Supply.lean)
+and `Supply.allLosses_add_delivery_le` substitute this price into the
+same comparison against silence, retaining the admission cap.
+
+The evaluator's `probe delivery sum` line uses one capture block for δ.
+It gives the sufficient limit on `packetRate / speakerMean(P)` for the
+stated issue rate. `any` means that the entire packet allowance fits,
+and `none` means that even zero packet cost fails this sufficient test.
+The share measures the extra price of affected capture time. It is
+different from the fraction of packets lost and the fraction of output
+samples missed. Both the actual share and the issue rate remain open.
 
 ### Crediting actual playback
 
