@@ -186,7 +186,8 @@ other branch there is a quarter-window with no valid observation, so
 only the admission price is available. -/
 theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p la (dep.host r) info)
     (hr : info.ready = true) {t : ℝ} (ht : rs t = info.refTime) :
-    |(rh t - rs t) - info.off| ≤ price dep la c kn p r info.refTime + (extra) := by
+    |(rh t - rs t) - info.off| ≤ price dep la c kn p r info.refTime -
+      propagationCredit dep p (dep.host r) + (extra) := by
   obtain ⟨_,_,ti,te,hi,he,ha,x,hx,hoff,hcase⟩ := h hr
   have ht' : ti = t := ((W).clock dep.sender).strictMono.injective (hi.trans ht.symm)
   subst ti
@@ -195,11 +196,11 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
     rw [hspan,← ht]
     linarith only [ha]
   have he' := he.trans_eq ht
-  rw [← sub_le_iff_le_add]
+  rw [← sub_le_iff_le_add, le_sub_iff_add_le]
   refine le_csInf ⟨B,(tightParams_syncBudget_pos dep la c hk).le,Or.inl le_rfl⟩ ?_
   intro d hd
   suffices hmin : min B (x / 2 + s * F) ≤ d by
-    linarith only [hoff,hmin,propagationCredit_nonneg dep p (dep.host r)]
+    linarith only [hoff,hmin]
   rcases hd.2 with hd | hd
   · exact (min_le_left ..).trans hd
   rcases hcase with ⟨t₀,hlo,hhi,h⟩ | ⟨a,b,hlo,hw,hhi,h⟩
@@ -234,7 +235,7 @@ private theorem ready {n : ℕ} (a : Endpoint n) (hr : dep.host r ≠ dep.sender
     hfresh ⟨t₁,t₃,t₄,info,hp,hs,ht₄,ha,hf⟩, ht⟩
 
 omit pop support in
-private theorem remote_radius (hr : dep.host r ≠ dep.sender) (d : ℝ) :
+theorem remote_radius (hr : dep.host r ≠ dep.sender) (d : ℝ) :
     radius cfg tp r d = d / (1 - s) + (Q).slope := by
   unfold radius
   rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
@@ -251,7 +252,7 @@ private theorem radius_mono : Monotone (radius cfg tp r) := by
 
 omit pop support in
 include hk in
-private theorem radius_nonneg {d : ℝ} (hd : 0 ≤ d) : 0 ≤ radius cfg tp r d := by
+theorem radius_nonneg {d : ℝ} (hd : 0 ≤ d) : 0 ≤ radius cfg tp r d := by
   by_cases hr : dep.host r = dep.sender
   · unfold radius
     rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
@@ -287,12 +288,12 @@ private theorem endpoint_mem {n : ℕ} (a : Endpoint n) :
 
 include hk in
 theorem endpoint_clock {n : ℕ} (a : Endpoint n) :
-    endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a +
-      (Q).driftArm * rate + (Q).readFactor * speakerOutDevErrFrame dep la c kn r p n := by
+    endpointClockError dep la c kn r p n a ≤ endpoint dep la c p r a -
+      propagationCredit dep p (dep.host r) + (Q).driftArm * rate + (Q).readFactor * speakerOutDevErrFrame dep la c kn r p n := by
   by_cases hr : dep.host r = dep.sender
   · refine (endpointClockError_le dep la c r hk p n a).2.trans
       (add_le_add (add_le_add ?_ le_rfl) le_rfl)
-    refine (sub_le_self _ (propagationCredit_nonneg dep p _)).trans ?_
+    apply sub_le_sub_right
     unfold endpoint radius clockTerms
     rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr),
       ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
@@ -318,17 +319,23 @@ theorem endpoint_clock {n : ℕ} (a : Endpoint n) :
   unfold endpoint
   rw [hsy, Option.elim_some, remote_radius dep la c r hr, clockTerms_remote dep la c r kn hr]
   dsimp only
-  simp only [div_mul_eq_mul_div, ← add_div]
+  let C := propagationCredit dep p (dep.host r)
+  have hc : C ≤ C / (1 - s) := (le_div_iff₀ hden).mpr
+    (mul_le_of_le_one_right (propagationCredit_nonneg ..)
+      (sub_le_self _ (tightParams_syncSlopeCap_nonneg dep la c hk)))
+  refine le_trans ?_ (add_le_add (add_le_add (sub_le_sub_left hc _) le_rfl) le_rfl)
+  simp only [div_mul_eq_mul_div, ← add_div, ← sub_div]
   apply div_le_div_of_nonneg_right _ hden.le
+  unfold C
   linarith only [ho,hsl]
 
 
 variable (kn) in
-/-- A single price per speaker and source frame, zero without a cover. -/
-def width (n : ℕ) : ℝ := sSup (Set.range (endpoint dep la c (kn := kn) p r (n := n)))
+/-- The probe radius before removing common propagation. -/
+def rawWidth (n : ℕ) : ℝ := sSup (Set.range (endpoint dep la c (kn := kn) p r (n := n)))
 
 include hk in
-theorem width_mem (n : ℕ) : width dep la c kn p r n ∈ Set.Icc 0 (radius cfg tp r B) := by
+theorem rawWidth_mem (n : ℕ) : rawWidth dep la c kn p r n ∈ Set.Icc 0 (radius cfg tp r B) := by
   refine ⟨Real.sSup_nonneg ?_, Real.sSup_le ?_
     (radius_nonneg dep la c hk r (tightParams_syncBudget_pos dep la c hk).le)⟩
   · rintro x ⟨a,rfl⟩
@@ -336,18 +343,36 @@ theorem width_mem (n : ℕ) : width dep la c kn p r n ∈ Set.Icc 0 (radius cfg 
   · rintro x ⟨a,rfl⟩
     exact (endpoint_mem dep la c hk p r a).2
 
+variable (kn) in
+/-- Remove the common part of the two directional delays from the
+radius. The empty set of covers still receives zero. -/
+def width (n : ℕ) : ℝ :=
+  max 0 (rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r))
+
+include hk in
+theorem width_le_raw (n : ℕ) :
+    width dep la c kn p r n ≤ rawWidth dep la c kn p r n :=
+  max_le (rawWidth_mem dep la c hk p r n).1
+    (sub_le_self _ (propagationCredit_nonneg ..))
+
+include hk in
+theorem width_mem (n : ℕ) : width dep la c kn p r n ∈ Set.Icc 0 (radius cfg tp r B) :=
+  ⟨le_max_left .., (width_le_raw dep la c hk p r n).trans (rawWidth_mem dep la c hk p r n).2⟩
+
 include hk in
 theorem error_le_width {n : ℕ} (a : Endpoint n) :
     endpointClockError dep la c kn r p n a + endpointTimestampError dep la c kn r p n a ≤
       width dep la c kn p r n + timingEnvelope dep la c kn r 1 (fun _ => 0) p n := by
-  have hu : endpoint dep la c p r a ≤ width dep la c kn p r n := by
+  have hu : endpoint dep la c p r a ≤ rawWidth dep la c kn p r n := by
     apply le_csSup _ (Set.mem_range_self a)
     exact ⟨radius cfg tp r B, by rintro x ⟨e,rfl⟩; exact (endpoint_mem dep la c hk p r e).2⟩
   have he := endpoint_clock dep la c hk p r a
   have ht := (endpointTimestampError_le dep la c r hk p n a).2
   unfold timingEnvelope
   dsimp only
-  linarith only [hu,he,ht]
+  have hw : rawWidth dep la c kn p r n - propagationCredit dep p (dep.host r) ≤
+      width dep la c kn p r n := le_max_right ..
+  linarith only [hu,he,ht,hw]
 
 variable (kn) in
 def risk (n : ℕ) : ℝ :=
@@ -421,9 +446,9 @@ private theorem cell_mem (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
 include hk in
 /-- Selection of a favorable or unfavorable request by the controller
 cannot increase the price beyond this bound on the probe history. -/
-theorem width_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
+theorem rawWidth_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
     (hf : ¬ TooSlow dep la c kn p r d n) :
-    width dep la c kn p r n ≤ radius cfg tp r d := by
+    rawWidth dep la c kn p r n ≤ radius cfg tp r d := by
   refine Real.sSup_le ?_ (radius_nonneg dep la c hk r hd)
   rintro x ⟨a,rfl⟩
   by_cases hr : dep.host r = dep.sender
@@ -440,6 +465,12 @@ theorem width_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
   by_contra hn
   exact hf ⟨left tp info.refTime i,by linarith only [hl,he,(abs_le.mp hage).2],
     by linarith only [hu,he',(abs_le.mp hage).1],hn⟩
+
+include hk in
+theorem width_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
+    (hf : ¬ TooSlow dep la c kn p r d n) :
+    width dep la c kn p r n ≤ radius cfg tp r d :=
+  (width_le_raw dep la c hk p r n).trans (rawWidth_of_probes dep la c hk p r n hd hf)
 
 local notation "priceSq" j:max x:max => (E * radius cfg tp j x)^2
 
@@ -529,6 +560,7 @@ theorem covered_energy_le {n k : ℕ} (hc : Covers ((S).plays (W) la r) k n)
   rw [ProbeBand.energy, maxClockLogRateK_eq, sq]
   apply mul_self_le_mul_self (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
   apply mul_le_mul_of_nonneg_left _ (Real.exp_pos _).le
+  refine (width_le_raw dep la c hk p r n).trans ?_
   refine csSup_le (Set.range_nonempty_iff_nonempty.mpr ⟨a⟩) ?_
   rintro x ⟨e,rfl⟩
   have he : e.first = k := le_antisymm (le_of_not_gt fun h => e.minimal _ h hc)
@@ -546,7 +578,7 @@ theorem uncovered_width {n : ℕ} (hm : ¬ PlaysFrame ((S).plays (W) la r) n) :
     width dep la c kn p r n = 0 := by
   have h : Set.range (endpoint dep la c (kn := kn) p r (n := n)) = ∅ := by
     exact Set.eq_empty_of_forall_notMem (by rintro x ⟨a,_⟩; exact hm ⟨a.first,a.covers⟩)
-  rw [width, h, Real.sSup_empty]
+  rw [width, rawWidth, h, Real.sSup_empty, max_eq_left (sub_nonpos.mpr (propagationCredit_nonneg ..))]
 
 end Replay
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

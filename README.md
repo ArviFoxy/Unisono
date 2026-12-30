@@ -1017,11 +1017,19 @@ for the two deliveries. Its packet share is the fraction of the extra
 clock allowance that the comparison can afford at the stated issue rate.
 Both the actual share and the issue rate still need full-prior estimates.
 
+The [`shared propagation` row](docs/theorems.md#successive-probe-deadlines)
+shows how much the clock bound improves when both directions take
+time. For example, a 6 ms outward trip and a 4 ms return trip put the
+midpoint 1 ms from the true offset, assuming perfect clocks and no
+other delays. Half the round trip alone would allow 5 ms. The proof
+averages this effect over the full prior. The receiver still sees only
+local readings and messages.
+
 The `probe deadlines` row prices a sequence of longer waits. A reply
-that misses the first deadline can still meet the next one. The row
-separates the base round trip from clock uncertainty. If the clock
-check fails for a long wait, the example uses a shorter exchange of at
-most one block. Failure of that exchange stays in the packet term.
+that misses the first deadline can still meet the next one. The
+known cost already includes the shared propagation deduction.
+If the clock check fails for a long wait, the example uses a shorter
+exchange of at most one block. Failure of that exchange stays in the packet term.
 The reported margin sets this term and the remaining receiver costs
 to zero. A positive margin shows how much room the proof has left.
 Actual savings still require bounds on both costs. These deadlines

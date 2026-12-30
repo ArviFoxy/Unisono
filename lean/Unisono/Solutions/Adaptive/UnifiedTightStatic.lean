@@ -639,6 +639,38 @@ private theorem dyn_split_integral {s i : H} (hi : s ≠ i) {g : ℝ → ℝ}
     (measurable_pi_apply (DynCoord.pairSplitG z : DynCoord H R))).symm
 
 omit support in
+/-- Conditional on all path scores the directional spread can still
+depend on the round trip. The fraction of the squared round trip
+shared by the forward and reverse legs has a uniform mean lower bound. -/
+theorem splitProduct_lower {s i : H} (hi : s ≠ i) (θ : HyperSpace H R) :
+    ENNReal.ofReal (max 0 (1/4 - splitMomentCap pop.splitCap)) ≤
+      ∫⁻ ω : DynSpace H R, ENNReal.ofReal
+        (1/4 - (PathSample.baseSplit (extractHyper θ) (extractDyn ω) s i - 1/2)^2)
+        ∂dynMeasure := by
+  let f (ω : DynSpace H R) := splitEnvelope pop.splitCap (ω (.pairSplitG (pairOf s i hi)))
+  have hm : Measurable (splitEnvelope pop.splitCap) := by
+    unfold splitEnvelope splitSecond splitKernel
+    fun_prop
+  have hf : Measurable f := hm.comp (measurable_pi_apply _)
+  have h : (∫⁻ ω, ENNReal.ofReal (f ω) ∂dynMeasure) = ENNReal.ofReal (splitMomentCap pop.splitCap) :=
+    (dyn_split_integral hi hm).trans (lintegral_splitEnvelope _)
+  rw [ENNReal.ofReal_max, ENNReal.ofReal_zero, max_eq_right zero_le,
+    ENNReal.ofReal_sub _ (splitMomentCap_nonneg _), tsub_le_iff_right, ← h,
+    ← lintegral_add_right _ hf.ennreal_ofReal]
+  have hq : ENNReal.ofReal (1/4) = ∫⁻ _ : DynSpace H R, ENNReal.ofReal (1/4) ∂dynMeasure := by
+    rw [lintegral_const, measure_univ, mul_one]
+  rw [hq]
+  refine lintegral_mono fun ω => ?_
+  have hs := baseSplit_sq_gain hi (θ,ω)
+  have hg := mul_nonneg (sub_nonneg.mpr (pow_le_one₀
+    (sigmoid_pos (splitLogOdds hi θ)).le (sigmoid_lt_one _).le (n := 2)))
+      (splitGain_nonneg pop.splitCap (ω (.pairSplitG (pairOf s i hi))))
+  have hx := (le_add_of_nonneg_right hg).trans hs
+  refine le_trans (ENNReal.ofReal_le_ofReal ?_) ENNReal.ofReal_add_le
+  dsimp only [f]
+  linarith only [hx]
+
+omit support in
 private theorem smallerShare_le {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) :
     let x := p.2 (.pairSplitG (pairOf s i hi))
     let sp := PathSample.baseSplit (extractHyper p.1) (extractDyn p.2) s i

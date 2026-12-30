@@ -1769,13 +1769,43 @@ def charges (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
   | [] => s0
   | d :: ds => sAdd (sMul (increment cfg p r d ds) (risk d)) (charges cfg p r risk ds)
 
+/-- Integrate a lower bound on the squared round trip capped at twice
+the admission budget. Between cutoffs use only paths longer than the
+right endpoint. A repeated or decreasing cutoff contributes zero. -/
+def squareLayers (pi cap : K) (pairs : Nat) (lo : K) : List K → K
+  | [] => sMul (sSub (square cap) (square lo)) (longRttMass pi cap pairs)
+  | d :: ds =>
+    let hi := sMax lo (sMin d cap)
+    sAdd (sMul (sSub (square hi) (square lo)) (longRttMass pi hi pairs))
+      (squareLayers pi cap pairs hi ds)
+
+/-- The clock estimate subtracts the propagation common to both
+directions. The linear term pays back part of the interaction with
+the slope allowance. The quadratic term keeps the directional variance. -/
+def propagationSaving (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) (ds : List K) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    let b := p.syncBudget
+    let slope := radius cfg p r s0
+    let half := sDiv s1 (sAdd s1 s1)
+    let part := sMax s0 (sSub (square half) (splitMomentCap prior.splitCap))
+    sAdd (sMul (sAdd slope slope) (propagationMeanLower pi b pairs))
+      (sMul part (squareLayers pi (sAdd b b) pairs s0 ds))
+
+/-- The shared path is priced once per frame before adding clock
+failures and the unresolved delivery events. -/
+def pathEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) (ds : List K) : K :=
+  sSub (sAdd (initialEnergy cfg p r ds)
+    (charges cfg p r (fun d => forcedMuteProbUpper pi d pairs) ds))
+    (propagationSaving cfg p r pi pairs ds)
+
 /-- On a clock failure at the full budget, try the shorter reserve.
 The packet term must then cover failure at that shorter deadline. -/
 def knownEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi reserve : K) (pairs : Nat) (ds : List K) : K :=
-  sAdd (initialEnergy cfg p r ds)
-    (charges cfg p r (fun d => sAdd (clockRisk p (sMin d reserve) pi pairs)
-      (forcedMuteProbUpper pi d pairs)) ds)
+  sAdd (pathEnergy cfg p r pi pairs ds)
+    (charges cfg p r (fun d => clockRisk p (sMin d reserve) pi pairs) ds)
 
 /-- Sender-clock length covering the next ping, both network legs and
 the peer's reply timer. The endpoint is included only on the right. -/

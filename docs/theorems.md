@@ -3866,8 +3866,12 @@ history contains a quarter-window without a valid reply. In the first
 case the two directional minima cost at most the round trip in that
 cell. In the second case a complete empty cell forces the fallback.
 This argument permits history-dependent choices of window and endpoint.
-The remote clock allowance includes d/(1−s) and bounded slope
-extrapolation. Local speakers pay zero for this term.
+The remote clock allowance starts at d/(1−s) plus bounded slope
+extrapolation. The two directions of the exchange share at least
+the smaller base delay. With base round trip b, forward fraction f
+and clock log-rate bound κ, the proof subtracts
+C = exp(−κ) b min(f, 1−f) from the radius and clips at zero.
+Local speakers pay zero for this term.
 
 `ProbeGrid.covered_energy_le` shows how the finite histories at the
 two callbacks bound the squared allowance on a frame's first crossing.
@@ -3899,8 +3903,9 @@ In the evaluator, `sender probes` reports the RMS limit assuming an
 issued rate of f exp(−κ) slots per second. This is a sensitivity
 calculation. That rate is a lower bound on clock ticks, and the
 algorithm can issue fewer plays. `SenderProbes` reports each raw draw
-before importance weighting. The aggregate estimate uses the replay
-weights. A low price can also result from a lack of covered audio.
+before importance weighting and before the deduction for common
+propagation. The aggregate estimate uses the replay weights. A low
+price can also result from a lack of covered audio.
 
 ### From packet delivery to clock error
 
@@ -3968,7 +3973,7 @@ min(A(B), A(dᵢ)), with dᵢ computed from δᵢ as above. Append a final
 price A(B) and let Δᵢ = max(0, aᵢ₊₁ − aᵢ). A successful exchange in
 every possible cell gives aᵢ. Otherwise pay Δᵢ and test the next
 budget. Increasing budgets make the increments telescope. An empty
-list gives the admission cap.
+list starts at the admission cap.
 
 For each deadline, let tᵢ bound the probability that the base round
 trip exceeds δᵢ. Let ρᵢ bound clock failure at the shorter budget.
@@ -3978,15 +3983,36 @@ budget still suffices. On routes with base round trip at most δᵢ,
 check holds and at min(δᵢ,r) otherwise. This includes routes where the
 base round trip fits only the longer budget.
 
+For a remote speaker, let L be the slope extrapolation allowance at
+d = 0 and T = min(2B, b). The path pays at least the squared price of
+L + T/2 from a₁ and the increments for deadlines below b. This remains
+true when there is no covering endpoint. For the actual probe radius,
+[`ProbeGrid.rebate_le_difference`](../lean/Unisono/Bellman/ProbePropagation.lean)
+shows that the gross price covers the corrected squared radius plus
+
+    2 L min(B, C) + f (1−f) T².
+
+The linear term uses `propagationMeanLower` for the mean of min(B, C).
+For the quadratic term, `splitProduct_lower` bounds the conditional
+mean of f (1−f) from below by max(0, 1/4 − splitMomentCap) for every
+draw of the path parameters. This allows the split to depend on b.
+`squareLayers_lower` bounds the mean of T² by summing the differences
+of squared deadlines times lower bounds on the probability that b
+exceeds the right endpoint. The sum starts at zero, clips at 2B and
+ignores repeated or decreasing endpoints. Write S for the sum of
+the two lower bounds on savings, with S = 0 for local speakers.
+
 [`ProbeGrid.moment_le_deadlines`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 proves the following inequalities over the full prior.
 
-    knownEnergy = a₁ + Σᵢ Δᵢ (tᵢ + ρᵢ)
+    knownEnergy = a₁ + Σᵢ Δᵢ (tᵢ + ρᵢ) − S
     Zₛ ≤ speakerMean(knownEnergy) + remainingRate
     0 ≤ remainingRate ≤ speakerMean(Σᵢ Δᵢ)
 
 The last rate weights each outage by Δᵢ and capture duration before
-averaging. The clock and propagation terms use measurable bounds.
+averaging. The deduction is taken once per frame. The same path
+bound applies over the whole horizon, so the proof needs no rate of
+convergence of the observed round trips to their prior mean.
 The finite startup prefix again contributes zero in the limit.
 No independence of packet failures, path lengths and clock events
 is required. The evaluator's one-block reserve can lower the explicit

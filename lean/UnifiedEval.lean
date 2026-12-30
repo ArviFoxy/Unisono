@@ -5280,7 +5280,14 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "missing only the first budget pays the next radius, exhausting the list pays the cap"
   let pi := Float.acos (-1)
   let reservePrice := ProbeGrid.knownEnergy cfg wait 0 pi 1 6 [2]
-  check (close reservePrice (middle + (cap-middle) *
+  let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
+  let layers := ProbeGrid.squareLayers pi 3 6 0
+  check (close (layers [1,2]) (longRttMass pi 1 6 + 3 * longRttMass pi 2 6 +
+      5 * longRttMass pi 3 6) && close (layers [1,2]) (layers [1,1,2,1,4]) &&
+      0 < saved && ProbeGrid.propagationSaving {cfg with host := fun _ => cfg.sender}
+        wait 0 pi 6 [2] == 0)
+    "count disjoint RTT layers through the cap, with no refund on a local clock"
+  check (close (reservePrice + saved) (middle + (cap-middle) *
       (ProbeGrid.clockRisk wait 1 pi 6 + forcedMuteProbUpper pi 2 6)) &&
       reservePrice < ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2] &&
       close (ProbeGrid.knownEnergy cfg wait 0 pi 3 6 [2])
@@ -9140,16 +9147,22 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let fullClock := sum (fun d => ProbeGrid.clockRisk p d pi pairs)
   let clock := sum (fun d => ProbeGrid.clockRisk p (min d cfg.blockDur) pi pairs)
   let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi cfg.blockDur pairs ds
+  let saved := speakerMean fun r => ProbeGrid.propagationSaving cfg p r pi pairs ds
   let cap := speakerMean fun r => ProbeGrid.energy cfg p r p.syncBudget
   let total := sum (fun _ => 1)
   let base := ProbeGrid.base cfg p
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
-  unless [normal,propagation,clock,fullClock,known,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
+  unless [normal,propagation,clock,fullClock,known,saved,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
       (clock ≤ fullClock || agrees clock fullClock) &&
-      agrees (normal + total) cap && agrees (normal + propagation + clock) known do
+      agrees (normal + total) cap && saved ≤ normal + propagation &&
+      agrees (normal + propagation + clock) (known + saved) do
     throw (IO.userError "Invalid probe deadline accounting")
+  let clipped := ProbeGrid.squareLayers pi (p.syncBudget + p.syncBudget) pairs 0 ds
+  IO.println (s!"{label} shared propagation clipped RTT lower ms² {fmtF (1e6*clipped) 6} " ++
+    s!"clock reduction ms² {fmtF (1e6*saved) 6} " ++
+    s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (known+saved) - charge) 6}")
   IO.println (s!"{label} probe deadlines {ds.length} ms {fmtF (1000*(ds.headD 0)) 6} " ++
     s!"to {fmtF (1000*(ds.getLast?.getD 0)) 6} energy ms² first {fmtF (1e6*normal) 6} " ++
     s!"propagation {fmtF (1e6*propagation) 6} clock {fmtF (1e6*fullClock) 6} " ++
@@ -12027,6 +12040,33 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       draws 1 ChannelDraw.firstDuration != draws 1 ChannelDraw.secondDuration do
     throw (IO.userError "Channel duration marks must persist until the next switch and then refresh")
 
+@[noinline] private def testExperimentInputs (cfg : AlgConfig (Fin 3) 2 Float) : IO Unit := do
+  let fast ← IO.ofExcept (parseOptions {} ["--block-frames", "48", "--lead-us", "1000",
+    "--profile", "Stage", "--score-as", "Video"])
+  let audit ← IO.ofExcept (parseOptions {} ["--lead-us","1000","--transit-us","25000"])
+  unless audit.windows && audit.transit cfg 0 == 25/1000 &&
+      audit.deployment.speakerLead == 1/1000 && fast.transit cfg 0 == cfg.speakerLead 0 &&
+      (parseOptions {} ["--transit-us","0"]).toOption.isNone &&
+      fast.deployment.capBlock == 48 && fast.deployment.outBlock == 48 &&
+      fast.deployment.speakerLead == 1/1000 && fast.scoreAs == some "Video" &&
+      (parseOptions {} ["--block-frames","0"]).toOption.isNone &&
+      (parseOptions {} ["--lead-us","0"]).toOption.isNone &&
+      (parseOptions {} ["--score-as","Video","--score-as","Live"]).toOption.isNone do
+    throw (IO.userError "Invalid hardware or duplicate objective accepted")
+  let line : Timeline := ⟨2,floats [-1,1,3,5]⟩
+  let packets := wireSample #[3,1,2] 1
+  unless outputSlots line ⟨0,3,1⟩ == 4 && outputSlots line ⟨1,3,1⟩ == 2 &&
+      packets.median == some 2 && packets.p95 == some 3 && packets.lost == 1 &&
+      (wireSample #[] 2).p95.isNone do
+    throw (IO.userError "Silence must include negative startup only at zero and transit must exclude losses")
+  let objective ← IO.ofExcept (selectedPrices "Video")
+  let v := { CostVec.zero (K := Float) with tracking := 2, missed := 3 }
+  let some tie := trackingTie v objective 7 | throw (IO.userError "Missing tracking crossover")
+  let price (x : Float) := v.weightedSum { objective with tracking := x }
+  unless price tie == 7 && price (tie+1) > 7 && price (tie/2) < 7 &&
+      (trackingTie {v with tracking := 0} objective 7).isNone do
+    throw (IO.userError "The tracking crossover must reverse the ranking against silence")
+
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
@@ -12110,31 +12150,7 @@ def main (args : List String) : IO Unit := do
       capBuffer := dep.capBuffer, speakerLead := fun _ => dep.speakerLead }
   if args == ["--self-test"] then
     testPopulation cfg.rate cfg.capBlock
-    let fast ← IO.ofExcept (parseOptions {} ["--block-frames", "48", "--lead-us", "1000",
-      "--profile", "Stage", "--score-as", "Video"])
-    let audit ← IO.ofExcept (parseOptions {} ["--lead-us","1000","--transit-us","25000"])
-    unless audit.windows && audit.transit cfg 0 == 25/1000 &&
-        audit.deployment.speakerLead == 1/1000 && fast.transit cfg 0 == cfg.speakerLead 0 &&
-        (parseOptions {} ["--transit-us","0"]).toOption.isNone &&
-        fast.deployment.capBlock == 48 && fast.deployment.outBlock == 48 &&
-        fast.deployment.speakerLead == 1/1000 && fast.scoreAs == some "Video" &&
-        (parseOptions {} ["--block-frames","0"]).toOption.isNone &&
-        (parseOptions {} ["--lead-us","0"]).toOption.isNone &&
-        (parseOptions {} ["--score-as","Video","--score-as","Live"]).toOption.isNone do
-      throw (IO.userError "Invalid hardware or duplicate objective accepted")
-    let line : Timeline := ⟨2,floats [-1,1,3,5]⟩
-    let packets := wireSample #[3,1,2] 1
-    unless outputSlots line ⟨0,3,1⟩ == 4 && outputSlots line ⟨1,3,1⟩ == 2 &&
-        packets.median == some 2 && packets.p95 == some 3 && packets.lost == 1 &&
-        (wireSample #[] 2).p95.isNone do
-      throw (IO.userError "Silence must include negative startup only at zero and transit must exclude losses")
-    let objective ← IO.ofExcept (selectedPrices "Video")
-    let v := { CostVec.zero (K := Float) with tracking := 2, missed := 3 }
-    let some tie := trackingTie v objective 7 | throw (IO.userError "Missing tracking crossover")
-    let price (x : Float) := v.weightedSum { objective with tracking := x }
-    unless price tie == 7 && price (tie+1) > 7 && price (tie/2) < 7 &&
-        (trackingTie {v with tracking := 0} objective 7).isNone do
-      throw (IO.userError "The tracking crossover must reverse the ranking against silence")
+    testExperimentInputs cfg
     let all ← IO.ofExcept (selectedProfiles {})
     testProfilePrices
     -- At d = 112/48000, d * (1000 + 51e6*d) is exactly 280 in ℝ.
