@@ -161,41 +161,6 @@ variable {H : Type} {R : ℕ}
 
 private abbrev normal := gaussianReal 0 1
 
-/-- Evaluating a stationary path at an independent random time preserves
-its marginal jointly with any other observations made without that path.
-The observations can determine the time. -/
-private theorem sampled {Ω β : Type} [MeasurableSpace Ω] [MeasurableSpace β]
-    {P : Measure Ω} [IsProbabilityMeasure P] {μ : Measure β} [IsProbabilityMeasure μ]
-    {X : Ω → β} {T : Ω → ℝ} {Y : Ω → ℝ≥0 → ℝ}
-    (mx : Measurable X) (mt : Measurable T)
-    (hx : HasLaw X μ P) (hy : HasLaw Y (stationaryLaw 1 1) P)
-    (hi : IndepFun (fun p => (X p,T p)) Y P) :
-    HasLaw (fun p => (stationaryPath 1 1 (Y p) (T p), X p)) (normal.prod μ) P := by
-  let U := fun p => (X p,T p)
-  have hu : Measurable U := mx.prodMk mt
-  have hl : HasLaw U (P.map U) P := ⟨hu.aemeasurable,rfl⟩
-  have hp := hi.symm.hasLaw_prod hy hl
-  let eval (q : (ℝ≥0 → ℝ) × (β × ℝ)) := (stationaryPath 1 1 q.1 q.2.2, q.2.1)
-  have hm : Measurable eval := ((measurable_stationaryPath_uncurry 1 1).comp
-    (measurable_fst.prodMk measurable_snd.snd)).prodMk measurable_snd.fst
-  refine ⟨hm.comp_aemeasurable hp.aemeasurable, ?_⟩
-  change P.map (eval ∘ fun p => (Y p,U p)) = _
-  rw [← AEMeasurable.map_map_of_aemeasurable hm.aemeasurable hp.aemeasurable, hp.map_eq]
-  have : IsProbabilityMeasure (P.map U) := (Measure.isProbabilityMeasure_map_iff hu.aemeasurable).mpr inferInstance
-  ext s hs
-  rw [Measure.map_apply hm hs, Measure.prod_apply_symm (hm hs), Measure.prod_apply_symm hs]
-  let mass (x : β) := normal ((fun z => (z,x)) ⁻¹' s)
-  have mm : Measurable mass := measurable_measure_prodMk_right hs
-  have he (u : β × ℝ) :
-      stationaryLaw 1 1 ((fun y => (y,u)) ⁻¹' (eval ⁻¹' s)) = mass u.1 := by
-    unfold mass normal
-    rw [← (QueueModulation.stationary_evaluation u.2).map_eq, Measure.map_apply
-      (measurable_stationaryPath_apply 1 1 u.2) ((show Measurable (fun z : ℝ => (z,u.1)) from measurable_id.prodMk measurable_const) hs)]
-    rfl
-  simp_rw [he]
-  exact hl.lintegral_comp (mm.comp measurable_fst).aemeasurable |>.symm.trans
-    (hx.lintegral_comp mm.aemeasurable)
-
 def Ignores {α : Type} (f : UnifiedSpace H R → α) (k : HyperCoord H R) : Prop :=
   ∀ θ θ' ω, (∀ c ≠ k, θ c = θ' c) → f (θ,ω) = f (θ',ω)
 
@@ -299,7 +264,7 @@ private theorem score_law (ht : ReleaseTimes i j rel ct) (h : H) (l : Logit ℝ)
   have mg : Measurable (driver i j rel) := (measurable_stationaryPath_uncurry 1 1).comp
     (((measurable_pi_apply (HyperCoord.linkModGP i j LinkGP.failureAndDrop :
       HyperCoord H R)).comp measurable_fst).prodMk mu)
-  refine ⟨mg.prodMk ms, sampled ms mu hs (hasLaw_unified_hyperCoord
+  refine ⟨mg.prodMk ms, QueueModulation.sampled ms mu hs (hasLaw_unified_hyperCoord
     (.linkModGP i j LinkGP.failureAndDrop)) ?_⟩
   refine indepFun_unified_hyperCoord (.linkModGP i j LinkGP.failureAndDrop) ⟨fun _ => 0⟩
     (ms.prodMk mu) ?_
@@ -344,7 +309,7 @@ private theorem quiet_law (ht : ReleaseTimes i j rel ct) (h : H) :
   have mg : Measurable (fun p : UnifiedSpace H R => PathSample.chGP (extractHyper p.1) (ct p)) :=
     (measurable_stationaryPath_uncurry 1 1).comp
       (((measurable_pi_apply (HyperCoord.chModGP : HyperCoord H R)).comp measurable_fst).prodMk mu)
-  refine ⟨mg.prodMk mx, sampled mx mu hx (hasLaw_unified_hyperCoord .chModGP) ?_⟩
+  refine ⟨mg.prodMk mx, QueueModulation.sampled mx mu hx (hasLaw_unified_hyperCoord .chModGP) ?_⟩
   refine indepFun_unified_hyperCoord .chModGP ⟨fun _ => 0⟩ (mx.prodMk mu) ?_
   intro θ θ' ω he
   refine Prod.ext (Prod.ext ?_ (score_ignores h .failure law.failure ht.channelPath (by simp)

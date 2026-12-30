@@ -5685,6 +5685,12 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     "only paths above the lower RTT threshold spend the added time, with the old price retained"
   let full := Transit.late pi (2*b) b 6
   let half := Transit.leg pi (2*b) 0.5 b 6
+  let wander := Transit.linkAmplitude pi b 6 population.pairWander + Transit.direction pi 6
+  let routeJump := Transit.linkAmplitude pi b 6 population.routeJump
+  let route := (Transit.means pi b 6).route
+  check (close route (wander/2 + routeJump) && !close route (wander + routeJump) &&
+      !close route ((wander + routeJump)/2))
+    "reflection halves both route modulations while charging the full jump"
   let raw := forcedMuteProbUpper pi b 6 + (Transit.means pi b 6).total / (1.5*b)
   check (close (Transit.singleLeg pi (2*b) 0.5 b 6) raw && half ≤ min 1 raw &&
       Transit.leg pi (2*b) 0.5 b 0 == min 1 (Transit.singleLeg pi (2*b) 0.5 b 0))
@@ -12329,8 +12335,13 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       close b2 (9 * Float.exp 2.5) && close g6 (960 * Float.exp 2 * factor) &&
       !close q2 g2 && !close g6 (15 * g2^3) do
     throw (IO.userError "The device report moments must use the respective population spreads")
+  let excess := ((Float.exp 1 + Float.exp (-1)) / 2 - 1) * (1 - 1 / Float.sqrt 3)
+  unless close Transit.jitterMeanGain (1 + excess * (1/4 + (2/3)^2/12)) &&
+      !close Transit.jitterMeanGain (jitterVolatility (1 : Float)) do
+    throw (IO.userError "Packet jitter must average both the path and its active volatility")
   let _wide : WorldPrior Float := {_reports with volatilityWidth := 4}
-  unless close reportVolatilitySixth ((Float.exp 6 + Float.exp (-6)) / 2) do
+  unless close reportVolatilitySixth ((Float.exp 6 + Float.exp (-6)) / 2) &&
+      close Transit.jitterMeanGain (1 + excess) do
     throw (IO.userError "Wide volatility must still respect the sigmoid range")
   -- The episode amplitude is independent of the active duty fraction.
   -- Increasing the mean duration changes arrivals and load times duration in opposite directions.

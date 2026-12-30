@@ -579,6 +579,14 @@ host with a larger private score is more likely to set the link score
 and less likely to meet the cutoff. The bound uses both effects.
 The slot factor changes when the proof also accounts for failure odds.
 
+The `transit` row bounds the mean delay of one original packet.
+The [packet calculation](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
+averages jitter at the time the packet encounters it. For example,
+the receiver samples jitter at an arrival time that already includes
+transmission delays and retries. Each smooth route fluctuation contributes
+half its amplitude on average. Route jumps keep their full mean.
+The separate probe calculation still bounds the peak over a time window.
+
 For each remote speaker, the `retry` line compares two bounds on mean
 retry delay in microseconds. Both count zero on paths above the round
 trip cutoff. One uses the failure ceiling on every attempt. The other

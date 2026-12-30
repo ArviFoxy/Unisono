@@ -1562,11 +1562,22 @@ structure Means (K : Type) where
   link : K
   retry : K
 
+/-- At a time chosen independently of the jitter path, reflection gives
+cosh(v tanh G). Its excess over one is at most (cosh 1 − 1) v² tanh² G.
+The second derivative of sigmoid² is at most 1/6, hence the variance
+term for the active volatility draw has coefficient 1/12. -/
+def jitterMeanGain : K :=
+  let spread := sDiv (squared prior.volatilityWidth) (AlgScalar.ofNat 12)
+  let vol := sMin s1 (sAdd (squared (sigmoidK prior.volatilityCenter)) spread)
+  sAdd s1 (sMul (sMul (sSub (reflectedModulation s1) s1) pauseSignSq) vol)
+
 def means (pi b : K) (pairs : Nat) : Means K :=
   let two := sAdd s1 s1
   let link := linkAmplitude pi b pairs
-  let route := sAdd (sAdd (link prior.pairWander) (direction pi pairs)) (link prior.routeJump)
-  let factor := jitterVolatility (s1 : K)
+  let half := sDiv s1 two
+  let route := sAdd (sAdd (sMul half (link prior.pairWander))
+    (sMul half (direction pi pairs))) (link prior.routeJump)
+  let factor : K := jitterMeanGain
   let host := sMul factor (amplitude pi b s1 prior.hostJitter)
   let jitter := sMul factor (sAdd (link prior.linkJitter) (link prior.packetJitter))
   let retry := sMin (retryWorst pi b pairs) (retryAdjusted pi b pairs)

@@ -259,13 +259,7 @@ private theorem adjusted_slot_mean (pairs : ℕ) :
     (fp_measurable_linkRegime i j (start_meas dep b)) ?_ (pop.failure.sd/2)
   intro m θ θ' ω he
   obtain ⟨hs,hx,_⟩ := @stable_gate H R pop _ i j _ (by trivial) θ θ' ω he B
-  have ht : start dep b (θ,ω) = start dep b (θ',ω) :=
-    capture_scale (by trivial) dep b θ θ' ω he
-  have hr : linkRegime (extractHyper θ) i j (start dep b (θ,ω)) =
-      linkRegime (extractHyper θ') i j (start dep b (θ',ω)) := by
-    rw [ht]
-    simp only [linkRegime,linkSwRate,extractHyper,
-      he (.swLinkCells i j) (by nofun),he (.swLinkRateG i j) (by nofun)]
+  have hr := start_regime dep j b (by trivial) θ θ' ω he
   refine ⟨hs,?_,hr⟩
   dsimp only [linkScale]
   rw [hx,hr]
@@ -379,7 +373,8 @@ theorem retry_mean (pairs : ℕ) :
 
 theorem route_mean (pairs : ℕ) :
     Bound S (fun p => dynBaseDelay (Θ p) (Ω p) i j (T p) (T p))
-      (linkAmplitude Real.pi B pairs pop.pairWander + direction Real.pi pairs + linkAmplitude Real.pi B pairs pop.routeJump) := by
+      (1/2 * linkAmplitude Real.pi B pairs pop.pairWander + 1/2 * direction Real.pi pairs +
+        linkAmplitude Real.pi B pairs pop.routeJump) := by
   have ha := link_scale dep hj b B pairs LinkDraw.routeJump pop.routeJump
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have ht := start_meas dep b
@@ -396,20 +391,41 @@ theorem route_mean (pairs : ℕ) :
     (fun _ => exponential_mean)
   have hp := link_scale dep hj b B pairs LinkDraw.pairWander pop.pairWander
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
-  apply ((hp.add (direction_scale dep hj b B pairs)).add he).weaken
-    (measurable_dynBaseDelay _ _ measurable_id ht ht)
-  intro p
-  unfold dynBaseDelay
-  exact add_le_add (add_le_add
-    (mul_le_of_le_one_right (logNorm_pos _ _ _).le (unitMod_lt_one _).le)
-    (mul_le_of_le_one_right (logNorm_pos _ _ _).le (unitMod_lt_one _).le)) le_rfl
+  let z := Processes.pairOf i j hj
+  have hp' := hp.wander (c := .pairModGP z) id measurable_id ⟨fun _ => 0⟩ Measure.map_id
+    (modulation_time_meas ht pop.pairTime (g := fun p => p.1 (.pairModTimeG z))
+      ((measurable_pi_apply _).comp measurable_fst)) (by
+      intro θ θ' ω h
+      obtain ⟨hs,hx,_⟩ := @stable_gate H R pop _ i j _ (by trivial) θ θ' ω h B
+      refine ⟨hs, ?_⟩
+      dsimp only [linkScale]
+      rw [start_regime dep j b (by trivial) θ θ' ω h, hx]
+      dsimp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω h]
+      simp (disch := simp) only [extractHyper, h, and_self])
+  have hd := (direction_scale dep hj b B pairs).wander
+    (c := .linkModGP i j .direction) id measurable_id ⟨fun _ => 0⟩ Measure.map_id
+    (modulation_time_meas ht pop.linkModulationTime
+      (g := fun p => p.1 (.linkModTimeG i j .direction))
+      ((measurable_pi_apply _).comp measurable_fst)) (by
+      intro θ θ' ω h
+      obtain ⟨hs,hx,_⟩ := @stable_gate H R pop _ i j _ (by trivial) θ θ' ω h B
+      refine ⟨hs, ?_⟩
+      dsimp only
+      rw [start_regime dep j b (by trivial) θ θ' ω h, hx]
+      dsimp only [start]
+      rw [capture_scale (by trivial) dep b θ θ' ω h]
+      simp (disch := simp) only [xiPair, dite_eq_right hj, extractHyper, h, and_self])
+  simp only [dynBaseDelay, pairGP, dite_eq_right hj]
+  exact (hp'.add hd).add he
 
 theorem tx_mean :
     Bound S (fun p => txJitter (Θ p) (Ω p) i (T p))
-      (jitterVolatility 1 * amplitude Real.pi B 1 pop.hostJitter) := by
+      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
   have ht := start_meas dep b
   have ha := host_jitter_scale hj (Or.inl rfl) B HostDraw.txScale HostDraw.txVolatility
-    (by decide) ht (fun _ _ θ θ' ω h => capture_scale (by trivial) dep b θ θ' ω h)
+    .txJitter (by decide) ht (fun _ _ θ θ' ω h => capture_scale (by trivial) dep b θ θ' ω h)
+    (fun θ θ' ω h => capture_scale (by trivial) dep b θ θ' ω h)
   have he := ha.exponential (c := fun n => .txJitExp i n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
     (measurable_txJitIndex i measurable_id ht) (by
@@ -421,15 +437,14 @@ theorem tx_mean :
       rw [capture_mark (by trivial) dep b θ ω ω' h]
       simp only [id_eq, extractDyn, h (.txJitCount i) (by nofun)])
     (fun _ => exponential_mean)
-  exact he.weaken (measurable_txJitter _ measurable_id ht)
-    (fun _ => jitter_cap (logNorm_pos _ _ _).le _ _ _)
+  exact he
 
 theorem link_mean (pairs : ℕ) :
     Bound S (fun p => ownJitter (Θ p) (Ω p) i j (T p) + pktJitter (Θ p) (Ω p) i j (T p) b)
-      (jitterVolatility 1 * (linkAmplitude Real.pi B pairs pop.linkJitter + linkAmplitude Real.pi B pairs pop.packetJitter)) := by
+      (jitterMeanGain * (linkAmplitude Real.pi B pairs pop.linkJitter + linkAmplitude Real.pi B pairs pop.packetJitter)) := by
   have ht := start_meas dep b
   have ha := link_jitter_scale dep hj b B pairs LinkDraw.jitterScale LinkDraw.jitterVolatility
-    (by decide) pop.linkJitter
+    .jitter (by decide) pop.linkJitter
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have he := ha.exponential (c := fun n => .ownJitExp i j n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
@@ -443,7 +458,7 @@ theorem link_mean (pairs : ℕ) :
       simp only [id_eq, extractDyn, h (.ownJitCount i j) (by nofun)])
     (fun _ => exponential_mean)
   have hp := link_jitter_scale dep hj b B pairs LinkDraw.packetScale LinkDraw.packetVolatility
-    (by decide) pop.packetJitter
+    .packet (by decide) pop.packetJitter
     (support.positive _ (by simp [WorldPrior.positiveInputs]))
   have hq := hp.exponential (c := fun _ => .pktJitExp i j b)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
@@ -453,60 +468,63 @@ theorem link_mean (pairs : ℕ) :
       dsimp only [linkScale, start]
       rw [capture_mark (by trivial) dep b θ ω ω' h]) (fun _ => exponential_mean)
   rw [mul_add]
-  apply (he.add hq).weaken
-    ((measurable_ownJitter _ _ measurable_id ht).add (measurable_pktJitter _ _ b measurable_id ht))
-  intro p
-  exact add_le_add (jitter_cap (logNorm_pos _ _ _).le _ _ _) (jitter_cap (logNorm_pos _ _ _).le _ _ _)
+  exact he.add hq
 
 /-- The receive-side jitter clock is evaluated at the actual arrival
-time. Its scale, volatility and level cannot change that time. -/
+time. Its scale, volatility, path and level cannot change that time. -/
 def inbound (dep : Deployment H R) (j : H) (b : ℕ) (p : U) :=
   arrivesAtRx (Θ p) (Ω p) dep dep.sender j (start dep b p) b
 
+private def receiveKey (j : H) : HyperCoord H R → Prop
+  | .hostRegimeParam h .. | .hostModGP h _ => h = j
+  | _ => False
+
 omit support in
-private theorem inbound_scale (k : HostDraw) (n : ℤ) (θ θ' : HyperSpace H R) (ω : DynSpace H R)
-    (he : ∀ l ≠ HyperCoord.hostRegimeParam j k n, θ l = θ' l) :
+private theorem inbound_scale {c : HyperCoord H R} (key : receiveKey j c)
+    (θ θ' : HyperSpace H R) (ω : DynSpace H R) (he : ∀ l ≠ c, θ l = θ' l) :
     inbound dep j b (θ,ω) = inbound dep j b (θ',ω) := by
-  have e (l : HyperCoord H R) (hl : l ≠ .hostRegimeParam j k n) :
-      extractHyper θ l = extractHyper θ' l := congrArg (extractHyperCoord l) (he l hl)
+  have hs : scaleKey c := by cases c <;> simp only [receiveKey, scaleKey] at key ⊢
+  have e (l : HyperCoord H R) (hl : ¬receiveKey j l) :
+      extractHyper θ l = extractHyper θ' l :=
+    congrArg (extractHyperCoord l) (he l (fun eq => hl (eq.symm ▸ key)))
   let X := extractHyper θ
   let Y := extractHyper θ'
   let w := extractDyn ω
   have hh : hostPaused X w i = hostPaused Y w i := by
     unfold hostPaused hostPauseMean₁ hostPauseMean₂
-    simp (disch := simp [hj]) only [X, Y, hostSwRate, hostBlockLoad, hostPauseWeight,
+    simp (disch := norm_num [receiveKey, hj]) only [X, Y, hostSwRate, hostBlockLoad, hostPauseWeight,
       xiNet, xiOs, hostGP, e]
   have hm : mediumStorm X w i = mediumStorm Y w i := by
     unfold mediumStorm hostStormMean₁ hostStormMean₂
-    simp (disch := simp [hj]) only [X, Y, hostSwRate, hostBlockLoad, hostStormWeight,
+    simp (disch := norm_num [receiveKey, hj]) only [X, Y, hostSwRate, hostBlockLoad, hostStormWeight,
       xiNet, xiOs, hostGP, e]
   have hl : linkPaused X w i j = linkPaused Y w i j := by
     unfold linkPaused linkPauseMean₁ linkPauseMean₂
-    simp (disch := simp) only [X, Y, linkSwRate, linkBlockLoad, linkPauseWeight,
+    simp (disch := norm_num [receiveKey]) only [X, Y, linkSwRate, linkBlockLoad, linkPauseWeight,
       xiPairNet, xiNet, linkGP, e]
   have hc : channelStorm X w = channelStorm Y w := by
     unfold channelStorm channelLoadAt channelMean₁ channelMean₂ channelWeight
-    simp (disch := simp) only [X, Y, chSwRate, xiCh, chGP, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, chSwRate, xiCh, chGP, e]
   have ha : macHolPaused X w i j = macHolPaused Y w i j := by
     unfold macHolPaused macHolMean
-    simp (disch := simp) only [X, Y, linkSwRate, macHolLoad, xiPairNet, xiNet, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, linkSwRate, macHolLoad, xiPairNet, xiNet, e]
   have hr : hostRegime X i = hostRegime Y i := by
     funext s
-    simp (disch := simp) only [X, Y, hostRegime, hostSwRate, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, hostRegime, hostSwRate, e]
   have hk : linkRegime X i j = linkRegime Y i j := by
     funext s
-    simp (disch := simp) only [X, Y, linkRegime, linkSwRate, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, linkRegime, linkSwRate, e]
   have hd : routeJumpRate X i j = routeJumpRate Y i j := by
     funext m
-    simp (disch := simp) only [X, Y, routeJumpRate, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, routeJumpRate, e]
   have ht : txJitRate X i = txJitRate Y i := by
     funext m
-    simp (disch := simp [hj]) only [X, Y, txJitRate, xiNet, e]
+    simp (disch := norm_num [receiveKey, hj]) only [X, Y, txJitRate, xiNet, e]
   have ho : ownJitRate X i j = ownJitRate Y i j := by
     funext m
-    simp (disch := simp) only [X, Y, ownJitRate, xiPairNet, xiNet, e]
+    simp (disch := norm_num [receiveKey]) only [X, Y, ownJitRate, xiPairNet, xiNet, e]
   dsimp only [inbound, start]
-  rw [capture_scale (by trivial) dep b θ θ' ω he]
+  rw [capture_scale hs dep b θ θ' ω he]
   unfold X Y w at *
   dsimp only [arrivesAtRx]
   rw [channelTime_sender, channelTime_sender]
@@ -516,11 +534,11 @@ private theorem inbound_scale (k : HostDraw) (n : ℤ) (θ θ' : HyperSpace H R)
     macRetryDelay, macRetrySlot, macFailProb, ownJitter, pktJitter, stormJitterFactorAt,
     channelJitterFactorAt]
   have hs : hostSwRate (extractHyper θ) i = hostSwRate (extractHyper θ') i := by
-    simp (disch := simp) only [hostSwRate, e]
+    simp (disch := norm_num [receiveKey]) only [hostSwRate, e]
   have hlr : linkSwRate (extractHyper θ) i j = linkSwRate (extractHyper θ') i j := by
-    simp (disch := simp) only [linkSwRate, e]
-  rw [hr, hk, hd, ht, ho, hs, hlr, e (.swHostCells i) (by nofun), e (.swLinkCells i j) (by nofun)]
-  simp (disch := simp [hj]) only [beaconPeriod, beaconAmp, hostNicScale, baseSplit, baseRtt,
+    simp (disch := norm_num [receiveKey]) only [linkSwRate, e]
+  rw [hr, hk, hd, ht, ho, hs, hlr, e (.swHostCells i) (by simp [receiveKey]), e (.swLinkCells i j) (by simp [receiveKey])]
+  simp (disch := norm_num [receiveKey, hj]) only [beaconPeriod, beaconAmp, hostNicScale, baseSplit, baseRtt,
     splitSpread, xiPair, xiPairNet, xiNet, hostGP, linkGP, pairGP, chGP, dite_eq_right hj, e]
 
 omit hj support in
@@ -579,7 +597,7 @@ theorem rx_mean (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
     (hoff : ∀ (n : ℤ) (ω ω' : DynSpace H R), (∀ l ≠ DynCoord.rxJitExp j n, ω l = ω' l) →
       ∀ l ≠ DynCoord.rxJitExp j n, g ω l = g ω' l) :
     Bound S (fun p => rxJitter (Θ p) (Ω p) j (inbound dep j b (p.1,g p.2)))
-      (jitterVolatility 1 * amplitude Real.pi B 1 pop.hostJitter) := by
+      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
   have ht : Measurable fun p : U => inbound dep j b (p.1,g p.2) := by
     have hm := (measurable_arrivesAtRx_fixed dep i j b).comp
       (measurable_id.prodMk (start_meas dep b))
@@ -587,7 +605,9 @@ theorem rx_mean (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
     have hin : Measurable (inbound dep j b) := hm
     exact hin.comp (measurable_fst.prodMk (hg.comp measurable_snd))
   have ha := host_jitter_scale hj (Or.inr rfl) B HostDraw.rxScale HostDraw.rxVolatility
-    (by decide) ht (fun k n θ θ' ω he => inbound_scale dep hj b k n θ θ' (g ω) he)
+    .rxJitter (by decide) ht
+    (fun _ _ θ θ' ω he => inbound_scale dep hj b (by rfl) θ θ' (g ω) he)
+    (fun θ θ' ω he => inbound_scale dep hj b (by rfl) θ θ' (g ω) he)
   have he := ha.exponential (c := fun n => .rxJitExp j n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩)
     (measurable_rxJitIndex j measurable_id ht) (by
@@ -599,8 +619,7 @@ theorem rx_mean (g : DynSpace H R → DynSpace H R) (hg : Measurable g)
       rw [ht']
       simp only [id_eq, extractDyn, h (.rxJitCount j) (by nofun)])
     (fun _ => exponential_mean)
-  exact he.weaken (measurable_rxJitter _ measurable_id ht)
-    (fun _ => jitter_cap (logNorm_pos _ _ _).le _ _ _)
+  exact he
 
 /-- Time on the wire in addition to the forward propagation floor
 when all queues are clear. The receive mark uses the actual arrival. -/

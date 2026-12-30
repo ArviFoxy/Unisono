@@ -111,10 +111,10 @@ private abbrev normal := gaussianReal 0 1
 
 -- Reflection at one fixed time. No independence across times is used.
 omit p in
-private theorem reflect_le {f g : ℝ → ℝ} (hf : Measurable f) (hg : Measurable g)
+theorem reflect_le {f g : ℝ → ℝ} (hf : Measurable f) (hg : Measurable g)
     (hnf : ∀ z, 0 ≤ f z) (hng : ∀ z, 0 ≤ g z)
     (h : ∀ z, f z + f (-z) ≤ g z + g (-z)) :
-    ∫⁻ z, ENNReal.ofReal (f z) ∂normal ≤ ∫⁻ z, ENNReal.ofReal (g z) ∂normal := by
+    ∫⁻ z, ENNReal.ofReal (f z) ∂gaussianReal 0 1 ≤ ∫⁻ z, ENNReal.ofReal (g z) ∂gaussianReal 0 1 := by
   have hn : HasLaw (fun z : ℝ => -z) normal normal := by
     simpa only [neg_zero, Pi.neg_def, id_eq, normal] using gaussianReal_neg (show HasLaw id (gaussianReal 0 1) normal from
       ⟨measurable_id.aemeasurable, Measure.map_id⟩)
@@ -279,6 +279,41 @@ theorem stationary_evaluation (t : ℝ) :
       simpa using hv
     rw [hG.map_eq_gaussianReal, integral_stationaryPath (1 : ℝ) zero_lt_one t, hv', Real.toNNReal_one]
 
+/-- Evaluating a stationary path at an independent random time preserves
+its marginal jointly with any other observations made without that path.
+The observations can determine the time. -/
+theorem sampled {Ω β : Type*} [MeasurableSpace Ω] [MeasurableSpace β]
+    {P : Measure Ω} [IsProbabilityMeasure P] {μ : Measure β} [IsProbabilityMeasure μ]
+    {X : Ω → β} {T : Ω → ℝ} {Y : Ω → ℝ≥0 → ℝ}
+    (mx : Measurable X) (mt : Measurable T)
+    (hx : HasLaw X μ P) (hy : HasLaw Y (stationaryLaw 1 1) P)
+    (hi : IndepFun (fun p => (X p,T p)) Y P) :
+    HasLaw (fun p => (stationaryPath 1 1 (Y p) (T p), X p)) ((gaussianReal 0 1).prod μ) P := by
+  let U := fun p => (X p,T p)
+  have hu : Measurable U := mx.prodMk mt
+  have hl : HasLaw U (P.map U) P := ⟨hu.aemeasurable,rfl⟩
+  have hp := hi.symm.hasLaw_prod hy hl
+  let eval (q : (ℝ≥0 → ℝ) × (β × ℝ)) := (stationaryPath 1 1 q.1 q.2.2, q.2.1)
+  have hm : Measurable eval := ((measurable_stationaryPath_uncurry 1 1).comp
+    (measurable_fst.prodMk measurable_snd.snd)).prodMk measurable_snd.fst
+  refine ⟨hm.comp_aemeasurable hp.aemeasurable, ?_⟩
+  change P.map (eval ∘ fun p => (Y p,U p)) = _
+  rw [← AEMeasurable.map_map_of_aemeasurable hm.aemeasurable hp.aemeasurable, hp.map_eq]
+  have : IsProbabilityMeasure (P.map U) := (Measure.isProbabilityMeasure_map_iff hu.aemeasurable).mpr inferInstance
+  ext s hs
+  rw [Measure.map_apply hm hs, Measure.prod_apply_symm (hm hs), Measure.prod_apply_symm hs]
+  let mass (x : β) := normal ((fun z => (z,x)) ⁻¹' s)
+  have mm : Measurable mass := measurable_measure_prodMk_right hs
+  have he (u : β × ℝ) :
+      stationaryLaw 1 1 ((fun y => (y,u)) ⁻¹' (eval ⁻¹' s)) = mass u.1 := by
+    unfold mass normal
+    rw [← (QueueModulation.stationary_evaluation u.2).map_eq, Measure.map_apply
+      (measurable_stationaryPath_apply 1 1 u.2) ((show Measurable (fun z : ℝ => (z,u.1)) from measurable_id.prodMk measurable_const) hs)]
+    rfl
+  simp_rw [he]
+  exact hl.lintegral_comp (mm.comp measurable_fst).aemeasurable |>.symm.trans
+    (hx.lintegral_comp mm.aemeasurable)
+
 /-- A random time scale preserves the stationary marginal at every
 deterministic time if the scale is independent of the path. -/
 theorem stationary_eval_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
@@ -287,22 +322,12 @@ theorem stationary_eval_law {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     (hind : IndepFun U Y P) :
     HasLaw (fun θ => stationaryPath 1 1 (Y θ) (U θ)) (gaussianReal 0 1) P := by
   have hfn : HasLaw U (P.map U) P := ⟨hu.aemeasurable, rfl⟩
-  have h := hind.hasLaw_prod hfn hy
-  let eval (q : Time × (ℝ≥0 → ℝ)) := stationaryPath 1 1 q.2 q.1
-  have hm : Measurable eval := (measurable_stationaryPath_uncurry 1 1).comp measurable_swap
-  refine ⟨hm.comp_aemeasurable h.aemeasurable, ?_⟩
-  change P.map (eval ∘ fun θ => (U θ, Y θ)) = _
-  rw [← AEMeasurable.map_map_of_aemeasurable hm.aemeasurable h.aemeasurable, h.map_eq]
   have : IsProbabilityMeasure (P.map U) :=
     (Measure.isProbabilityMeasure_map_iff hu.aemeasurable).mpr inferInstance
-  ext s hs
-  rw [Measure.map_apply hm hs, Measure.prod_apply (hm hs)]
-  have he (t : ℝ) :
-      stationaryLaw 1 1 (Prod.mk t ⁻¹' (eval ⁻¹' s)) = gaussianReal 0 1 s := by
-    change stationaryLaw 1 1 ((fun y => stationaryPath 1 1 y t) ⁻¹' s) = _
-    rw [← Measure.map_apply (measurable_stationaryPath_apply 1 1 t) hs, (stationary_evaluation t).map_eq]
-  simp_rw [he]
-  rw [lintegral_const, measure_univ, mul_one]
+  have h := sampled hu hu hfn hy (hind.comp (measurable_id.prodMk measurable_id) measurable_id)
+  have first : HasLaw Prod.fst (gaussianReal 0 1) ((gaussianReal 0 1).prod (P.map U)) :=
+    ⟨measurable_fst.aemeasurable, by rw [Measure.map_fst_prod, measure_univ, one_smul]⟩
+  exact first.comp h
 
 structure Driver (S : Set (HyperCoord H R)) (G : HyperSpace H R → Time → ℝ) : Prop where
   joint : Measurable (Function.uncurry G)

@@ -3714,19 +3714,38 @@ includes transmission jitter, routing, retries and packet jitter.
 [`Bound.gauss`, `Bound.volatility` and `Bound.mark`](../lean/Unisono/Bellman/TransitMoments.lean)
 then integrate one selected innovation at a time.
 
-For send, receive, link and packet jitter, the selected volatility
-is sigmoid(μ + σ Z) with Z standard normal. Replacing the continuous
-tanh modulation by its upper bound of one leaves an exponential of
-this volatility. With a = σ/4 the expected multiplier is at most
+For a single packet, the delay multiplier depends on the path at
+one time. [`Bound.modulate`](../lean/Unisono/Bellman/TransitMoments.lean)
+checks that changing this path preserves the sampling time in units
+of its own time scale, the round trip test, the amplitude and the
+active volatility draw. At the receiver this includes proving that
+the receive jitter path cannot affect arrival at the interface, even
+if the regime switches in transit. [`QueueModulation.sampled`](../lean/Unisono/Solutions/Adaptive/UnifiedQueueModulation.lean)
+then gives a standard normal G independent of those observations.
+The same path can affect many packets. The proof sums expectations
+without assuming the packets are independent.
 
-    min(exp(1), exp(sigmoid(μ)) × (exp(a²/2) + a/2)).
+Both the shared and directional route fluctuations multiply their
+amplitudes by (1 + tanh G)/2. Each factor has mean 1/2 by symmetry.
+The route jump has a separate clock and keeps its full mean.
 
-The sigmoid has slope at most 1/4. For Z ≤ 0 use its value at μ,
-and for Z > 0 integrate the exponential of the linear upper bound.
-`host_jitter_scale` and `link_jitter_scale` preserve the round trip
-indicator while integrating the draw. At the receiver the proof
-checks that changing the receive volatility leaves the preceding
-arrival time unchanged, even when a regime switches in transit.
+For send, receive, link and packet jitter, let v = sigmoid(μ + σ Z)
+with Z the selected standard normal volatility draw. Averaging the
+exponential at G and −G gives cosh(v tanh G). For |x| ≤ 1 the power
+series bounds cosh(x) − 1 by (cosh(1) − 1)x². The bound on E[tanh² G]
+is 1 − 1/√3. The second derivative of sigmoid² is at most 1/6, so
+averaging at Z and −Z adds at most σ²/12 to sigmoid(μ)².
+[`jitter_gain_mean`](../lean/Unisono/Bellman/TransitModulation.lean)
+therefore bounds the expected multiplier by
+
+    1 + (cosh(1) − 1) (1 − 1/√3) min(1, sigmoid(μ)² + σ²/12).
+
+For every supported prior, [`jitterMeanGain_lt_peak`](../lean/Unisono/Bellman/TransitMoments.lean)
+proves this is strictly below the multiplier used for the supremum
+over a probe window. The deadline bound can still saturate at one.
+The resulting delivery allowance enters `Transit.balanceAllowance`
+with coefficient `c.missed`. The receiver and clock terms in
+`below_silence_of_balance` still require separate bounds.
 
 [`Transit.retry_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 bounds the retry contribution to Mⱼ in two ways. Let p be the failure

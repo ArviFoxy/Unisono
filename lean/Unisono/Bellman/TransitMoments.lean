@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncDelay
-public import Unisono.Bellman.Kernel
+public import Unisono.Bellman.TransitModulation
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
@@ -23,6 +23,44 @@ open Unisono.Solutions.Adaptive.Unified Unisono.Solutions.Adaptive.UnifiedBoundK
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}
 local notation "U" => UnifiedSpace H R
+
+/-- At a single packet time the mean multiplier is strictly smaller
+than the envelope used for a supremum over a probe window. Either
+term can disappear in the final cost if a later bound saturates. -/
+theorem jitterMeanGain_lt_peak [pop : WorldPrior ℝ] [support : TimingSupport pop] :
+    (jitterMeanGain : ℝ) < jitterVolatility 1 := by
+  have hc : Real.cosh 1 - 1 ≤ 1 := by
+    rw [Real.cosh_eq]
+    linarith only [Real.exp_one_lt_three, Real.exp_le_one_iff.mpr (neg_nonpos.mpr zero_le_one)]
+  have hp : fpTanhSqBound ≤ 1/2 := by
+    have hs : Real.sqrt 3 ≤ 2 := by
+      exact (Real.sqrt_le_iff).mpr ⟨by norm_num, by norm_num⟩
+    unfold fpTanhSqBound
+    linarith only [one_div_le_one_div_of_le (show (0:ℝ) < Real.sqrt 3 by positivity) hs]
+  have he : jitterExcess ≤ 1/2 :=
+    (mul_le_mul hc hp fpTanhSqBound_pos.le zero_le_one).trans_eq (one_mul _)
+  let s := sigmoid pop.volatilityCenter
+  let w := pop.volatilityWidth
+  have hw : 0 < w := support.positive _ (by simp [w, WorldPrior.positiveInputs])
+  have hs : 0 < s := sigmoid_pos _
+  have hm : jitterExcess * min 1 (s^2+w^2/12) ≤ 1/2 :=
+    (mul_le_mul he (min_le_left _ _) (by positivity) (by norm_num)).trans_eq (mul_one _)
+  rw [jitterMeanGain_real, jitterVolatility_real]
+  simp only [fpVolExpPow, one_mul]
+  refine lt_min ?_ ?_
+  · change 1 + jitterExcess * min 1 (s^2+w^2/12) < Real.exp 1
+    linarith only [hm, Real.add_one_le_exp 1]
+  have hv : jitterExcess * min 1 (s^2+w^2/12) < s + ((w/4)^2/2 + w/4/2) := by
+    rcases le_total 4 w with h|h
+    · linarith only [h, hm, hs, sq_nonneg (w/4)]
+    have hb := mul_le_mul he (min_le_right 1 (s^2+w^2/12)) (by positivity) (by norm_num)
+    have ht : s ≤ 1 := (sigmoid_lt_one _).le
+    nlinarith only [hb, hs, mul_le_of_le_one_right hs.le ht, hw, mul_le_mul_of_nonneg_left h hw.le]
+  have hu := mul_le_mul (Real.add_one_le_exp s)
+    (add_le_add_left (Real.add_one_le_exp ((w/4)^2/2)) (w/4/2)) (by positivity) (Real.exp_pos s).le
+  refine lt_of_lt_of_le ?_ hu
+  change 1 + jitterExcess * min 1 (s^2+w^2/12) < _
+  linarith only [hv, mul_nonneg hs.le (show 0 ≤ (w/4)^2/2 + w/4/2 by positivity)]
 
 /-- First moment on an event, without dividing by its probability. -/
 structure Bound (S : Set U) (f : U → ℝ) (m : ℝ) : Prop where
@@ -73,9 +111,96 @@ theorem restrict (a : Bound Set.univ f m) (hs : MeasurableSet S) : Bound S f m :
   rw [lintegral_indicator hs]
   exact (setLIntegral_le_lintegral ..).trans ha
 
-/-- Peak continuous modulation for one realized volatility draw. -/
-def jitterGain [pop : WorldPrior ℝ] (z : ℝ) : ℝ :=
-  Real.exp (sigmoid (pop.volatilityCenter + pop.volatilityWidth * z))
+/-- The time, scale, active draw and RTT gate may depend on each
+other. They must all be unchanged by replacing the sampled path.
+This ensures the Gaussian law even with the event and scale attached. -/
+theorem modulate (a : Bound S f m) {c : HyperCoord H R}
+    (ev : c.Val → ℝ≥0 → ℝ) (hm : Measurable ev) (hv : Nonempty c.Val)
+    (hl : Measure.map ev (hyperCoordLaw c) = stationaryLaw 1 1)
+    {t z : U → ℝ} (ht : Measurable t) (hz : Measurable z)
+    (off : ∀ (θ θ' : HyperSpace H R) ω, (∀ l ≠ c, θ l = θ' l) →
+      ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧
+        z (θ,ω) = z (θ',ω) ∧ t (θ,ω) = t (θ',ω))
+    {w : ℝ → ℝ → ℝ} {gain : ℝ → ℝ}
+    (mw : Measurable (Function.uncurry w)) (mg : Measurable gain)
+    (nw : ∀ g x, 0 ≤ w g x) (ng : ∀ x, 0 ≤ gain x)
+    (limit : ∀ x, ∫⁻ g, ENNReal.ofReal (w g x) ∂gaussianReal 0 1 ≤ ENNReal.ofReal (gain x))
+    (b : Bound S (fun p => f p * gain (z p)) n) :
+    Bound S (fun p => f p * w (stationaryPath 1 1 (ev (p.1 c)) (t p)) (z p)) n := by
+  let Y (p : U) := ev (p.1 c)
+  have my : Measurable Y := hm.comp ((measurable_pi_apply c).comp measurable_fst)
+  have hy : HasLaw Y (stationaryLaw 1 1) unifiedMeasure :=
+    (show HasLaw ev (stationaryLaw 1 1) (hyperCoordLaw c) from
+      ⟨hm.aemeasurable, hl⟩).comp (hasLaw_unified_hyperCoord c)
+  let X (p : U) := (S.indicator (fun q => ENNReal.ofReal (f q)) p, z p)
+  have mx : Measurable X := (a.meas.ennreal_ofReal.indicator a.ms).prodMk hz
+  have hx : HasLaw X (unifiedMeasure.map X) unifiedMeasure := ⟨mx.aemeasurable,rfl⟩
+  have := (Measure.isProbabilityMeasure_map_iff mx.aemeasurable).mpr
+    (inferInstance : IsProbabilityMeasure unifiedMeasure)
+  have hi : IndepFun (fun p => (X p,t p)) Y unifiedMeasure := by
+    refine (indepFun_unified_hyperCoord c hv (mx.prodMk ht) ?_).comp measurable_id hm
+    intro θ θ' ω he
+    obtain ⟨hs,hf,hz',ht'⟩ := off θ θ' ω he
+    simp only [X, Set.indicator, hs, hf, hz', ht']
+  have law := QueueModulation.sampled mx ht hx hy hi
+  have ms := (measurable_stationaryPath_uncurry 1 1).comp (my.prodMk ht)
+  refine ⟨a.ms, a.meas.mul (mw.comp (ms.prodMk hz)), b.pos, ?_⟩
+  let F (q : ℝ × ℝ≥0∞ × ℝ) := q.2.1 * ENNReal.ofReal (w q.1 q.2.2)
+  let G (q : ℝ≥0∞ × ℝ) := q.1 * ENNReal.ofReal (gain q.2)
+  have mf : Measurable F := measurable_snd.fst.mul
+    (mw.comp (measurable_fst.prodMk measurable_snd.snd)).ennreal_ofReal
+  have mg' : Measurable G := measurable_fst.mul (mg.comp measurable_snd).ennreal_ofReal
+  have h := law.lintegral_comp mf.aemeasurable
+  rw [lintegral_prod_symm _ mf.aemeasurable] at h
+  have step (q : ℝ≥0∞ × ℝ) : ∫⁻ g, F (g,q) ∂gaussianReal 0 1 ≤ G q := by
+    dsimp only [F, G]
+    have hw : Measurable (fun g => ENNReal.ofReal (w g q.2)) :=
+      (mw.comp (measurable_id.prodMk measurable_const)).ennreal_ofReal
+    rw [lintegral_const_mul _ hw]
+    exact mul_le_mul_right (limit _) _
+  have bound := h.trans_le ((lintegral_mono step).trans_eq
+    (hx.lintegral_comp mg'.aemeasurable).symm)
+  simp only [F, G, X, Y, Set.indicator, ite_mul, zero_mul] at bound
+  have debt := b.avg
+  simp only [Set.indicator, ENNReal.ofReal_mul' (nw _ _),
+    ENNReal.ofReal_mul' (ng _)] at debt ⊢
+  exact bound.trans debt
+
+section Path
+variable (a : Bound S f m) {c : HyperCoord H R}
+    (ev : c.Val → ℝ≥0 → ℝ) (hm : Measurable ev) (hv : Nonempty c.Val)
+    (hl : Measure.map ev (hyperCoordLaw c) = stationaryLaw 1 1)
+    {t : UnifiedSpace H R → ℝ} (ht : Measurable t)
+include a hm hv hl ht
+
+theorem jitter [pop : WorldPrior ℝ] {z : U → ℝ} (hz : Measurable z)
+    (off : ∀ (θ θ' : HyperSpace H R) ω, (∀ l ≠ c, θ l = θ' l) →
+      ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧
+        z (θ,ω) = z (θ',ω) ∧ t (θ,ω) = t (θ',ω))
+    (b : Bound S (fun p => f p * jitterGain (z p)) n) :
+    Bound S (fun p => f p * Real.exp (volatilityAt (z p) *
+      Real.tanh (stationaryPath 1 1 (ev (p.1 c)) (t p)))) n := by
+  have mv : Measurable volatilityAt :=
+    measurable_sigmoid.comp (measurable_const.add (measurable_const.mul measurable_id))
+  exact a.modulate ev hm hv hl ht hz off (w := fun g x => Real.exp (volatilityAt x * Real.tanh g))
+    (((mv.comp measurable_snd).mul (Streaming.continuous_tanh.measurable.comp measurable_fst)).exp)
+    jitterGain_meas (fun _ _ => (Real.exp_pos _).le) jitterGain_nonneg jitter_path_mean b
+
+theorem wander (off : ∀ (θ θ' : HyperSpace H R) ω, (∀ l ≠ c, θ l = θ' l) →
+      ((θ,ω) ∈ S ↔ (θ',ω) ∈ S) ∧ f (θ,ω) = f (θ',ω) ∧ t (θ,ω) = t (θ',ω)) :
+    Bound S (fun p => f p * unitMod (stationaryPath 1 1 (ev (p.1 c)) (t p))) (1/2*m) := by
+  refine a.modulate ev hm hv hl ht (z := fun _ => 0) measurable_const ?_
+    (w := fun g _ => unitMod g) (gain := fun _ => 1/2)
+    (continuous_unitMod.measurable.comp measurable_fst) measurable_const
+    (fun _ _ => (unitMod_pos _).le) (by intro; norm_num) (fun _ => unit_mean) ?_
+  · intro θ θ' ω he
+    obtain ⟨hs,hf,hu⟩ := off θ θ' ω he
+    exact ⟨hs, hf, rfl, hu⟩
+  have h := a.scale (show (0:ℝ) ≤ 1/2 by norm_num)
+  simp only [mul_comm (1/2:ℝ)] at h ⊢
+  exact h
+
+end Path
 
 section Gaussian
 variable (a : Bound S f m) {c : ℤ → HyperCoord H R}
@@ -120,14 +245,10 @@ theorem gauss (σ : ℝ) :
 /-- Integrate the volatility draw of the selected regime. The time and
 the amplitude can depend on other network marks. Only this innovation
 must leave the event, amplitude, and regime selection unchanged. -/
-theorem volatility [pop : WorldPrior ℝ] [TimingSupport pop] :
-    Bound S (fun p => f p * jitterGain (ev (M p) (p.1 (c (M p))))) (jitterVolatility 1 * m) := by
-  rw [jitterVolatility_real]
-  refine a.selected ev hm hv hl hM ho (w := jitterGain) ?_
-    (fun _ => (Real.exp_pos _).le) (fpVolExpPow_nonneg zero_le_one) ?_
-  · unfold jitterGain sigmoid
-    fun_prop
-  simpa only [jitterGain, one_mul] using lintegral_exp_mul_vol_gaussian_le zero_le_one
+theorem volatility [pop : WorldPrior ℝ] :
+    Bound S (fun p => f p * jitterGain (ev (M p) (p.1 (c (M p))))) (jitterMeanGain * m) :=
+  a.selected ev hm hv hl hM ho jitterGain_meas jitterGain_nonneg
+    jitterMeanGain_nonneg jitter_gain_mean
 
 end Gaussian
 
@@ -323,8 +444,10 @@ theorem interfaces (hij : i ≠ j) (B : ℝ) :
   rw [mul_div_cancel₀ _ (by norm_num : (2:ℝ) ≠ 0)]
   exact le_add_of_nonneg_right (add_nonneg (txNicBase_pos ..).le (rxNicBase_pos ..).le)
 
-/-- The unobserved draws that affect delays after capture. -/
+/-- These innovations and paths cannot influence the capture time,
+the propagation gate or the switching clocks. -/
 def scaleKey : HyperCoord H R → Prop
+  | .hostModGP .. | .linkModGP .. | .pairModGP ..
   | .linkRegimeParam .. | .linkBeaconPerG .. | .linkBeaconAmpParam .. | .hostRegimeParam .. => True
   | _ => False
 
@@ -408,6 +531,29 @@ omit support [DecidableEq H] in
 theorem start_meas (dep : Deployment H R) (b : ℕ) : Measurable (start dep b) :=
   (measurable_captureQueue dep b).1
 
+omit support [DecidableEq H] in
+theorem start_regime (dep : Deployment H R) (j : H) (b : ℕ)
+    {c : HyperCoord H R} (hc : scaleKey c) (θ θ' : HyperSpace H R) (ω : DynSpace H R)
+    (he : ∀ l ≠ c, θ l = θ' l) :
+    linkRegime (extractHyper θ) dep.sender j (start dep b (θ,ω)) =
+      linkRegime (extractHyper θ') dep.sender j (start dep b (θ',ω)) := by
+  have h (l : HyperCoord H R) (hl : ¬scaleKey l) :
+      extractHyper θ l = extractHyper θ' l :=
+    congrArg (extractHyperCoord l) (he l (fun eq => hl (eq.symm ▸ hc)))
+  unfold start
+  rw [capture_scale hc dep b θ θ' ω he]
+  simp (disch := norm_num [scaleKey]) only [linkRegime, linkSwRate, h]
+
+omit support [DecidableEq H] in
+private theorem host_regime (h : H) {c : HyperCoord H R} (hc : scaleKey c)
+    (θ θ' : HyperSpace H R) (he : ∀ l ≠ c, θ l = θ' l) :
+    hostRegime (extractHyper θ) h = hostRegime (extractHyper θ') h := by
+  have e (l : HyperCoord H R) (hl : ¬scaleKey l) :
+      extractHyper θ l = extractHyper θ' l :=
+    congrArg (extractHyperCoord l) (he l (fun eq => hl (eq.symm ▸ hc)))
+  funext u
+  simp (disch := norm_num [scaleKey]) only [hostRegime, hostSwRate, e]
+
 def linkScale (dep : Deployment H R) (j : H) (b : ℕ) (k : LinkDraw)
     (d : Unisono.Spec.Exposure ℝ) (p : U) :=
   let θ := extractHyper p.1
@@ -425,10 +571,7 @@ theorem link_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B :
       intro n θ θ' ω he
       obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
       refine ⟨hs, by rw [hx], ?_⟩
-      simp only [start]
-      rw [capture_scale (by trivial) dep b θ θ' ω he]
-      simp only [linkRegime, linkSwRate, extractHyper,
-        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+      exact start_regime dep j b (by trivial) θ θ' ω he)
     d.logSd
   rw [linkAmplitude,real_amplitude]
   unfold linkScale
@@ -453,59 +596,94 @@ theorem host_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
       intro n θ θ' ω he
       obtain ⟨hs,_,hx⟩ := stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
       refine ⟨hs, by rw [hx h], ?_⟩
-      rw [off n θ θ' ω he]
-      simp only [hostRegime, hostSwRate, extractHyper,
-        he (.swHostCells h) (by nofun), he (.swHostRateG h) (by nofun)])
+      rw [off n θ θ' ω he, host_regime h (by trivial) θ θ' he])
     pop.hostJitter.logSd
   rw [real_amplitude, one_mul]
   unfold hostScale
   simp only [logNorm, Real.exp_add, Real.exp_log hd]
   exact a
 
+omit support [DecidableEq H] pop in
+theorem modulation_time_meas {t : U → ℝ} (ht : Measurable t)
+    (d : Unisono.Spec.Scale ℝ) {g : U → ℝ} (hg : Measurable g) :
+    Measurable (fun p => t p / logNorm (Real.log d.median) d.logSd (g p)) :=
+  ht.div ((measurable_const.add (measurable_const.mul hg)).exp)
+
 theorem link_jitter_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B : ℝ)
-    (pairs : ℕ)
-    (k v : LinkDraw) (hne : k ≠ v) (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median) :
+    (pairs : ℕ) (k v : LinkDraw) (driver : LinkGP) (hne : k ≠ v)
+    (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median) :
     Bound (gate dep.sender j B) (fun p : U =>
       let θ := extractHyper p.1
-      linkScale dep j b k d p * Bound.jitterGain
-        (θ (.linkRegimeParam dep.sender j v (linkRegime θ dep.sender j (start dep b p)))))
-      (jitterVolatility 1 * linkAmplitude Real.pi B pairs d) := by
-  refine (link_scale dep hj b B pairs k d hd).volatility
+      let z := θ (.linkRegimeParam dep.sender j v (linkRegime θ dep.sender j (start dep b p)))
+      linkScale dep j b k d p * Real.exp (volatilityAt z *
+        Real.tanh (linkGP θ dep.sender j driver (start dep b p))))
+      (jitterMeanGain * linkAmplitude Real.pi B pairs d) := by
+  have a := link_scale dep hj b B pairs k d hd
+  have ht := start_meas dep b
+  have hr := fp_measurable_linkRegime dep.sender j ht
+  have hz := measurable_int_lookup (f := fun (p : U) n =>
+    p.1 (.linkRegimeParam dep.sender j v n)) (fun _ =>
+      (measurable_pi_apply _).comp measurable_fst) hr
+  have hu := modulation_time_meas ht pop.linkModulationTime
+    (g := fun p => p.1 (.linkModTimeG dep.sender j driver))
+    ((measurable_pi_apply _).comp measurable_fst)
+  refine a.jitter (c := .linkModGP dep.sender j driver) id measurable_id
+    ⟨fun _ => 0⟩ Measure.map_id hu hz ?_ ?_
+  · intro θ θ' ω he
+    obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
+    have et : start dep b (θ,ω) = start dep b (θ',ω) :=
+      capture_scale (by trivial) dep b θ θ' ω he
+    refine ⟨hs, ?_⟩
+    dsimp only [linkScale]
+    rw [start_regime dep j b (by trivial) θ θ' ω he, et, hx]
+    simp (disch := simp) only [extractHyper, he, and_self]
+  refine a.volatility
     (c := fun n => .linkRegimeParam dep.sender j v n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-    (fp_measurable_linkRegime dep.sender j (start_meas dep b)) ?_
+    hr ?_
   intro n θ θ' ω he
   obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
-  have hi : linkRegime (extractHyper θ) dep.sender j (start dep b (θ,ω)) =
-      linkRegime (extractHyper θ') dep.sender j (start dep b (θ',ω)) := by
-    unfold start
-    rw [capture_scale (by trivial) dep b θ θ' ω he]
-    simp only [linkRegime, linkSwRate, extractHyper,
-      he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)]
+  have hi := start_regime dep j b (by trivial) θ θ' ω he
   refine ⟨hs, ?_, hi⟩
   dsimp only [linkScale]
   rw [hx, hi]
   simp only [extractHyper, he (.linkRegimeParam dep.sender j k _) (by simp [hne])]
 
 theorem host_jitter_scale (hij : i ≠ j) {h : H} (hh : h = i ∨ h = j) (B : ℝ)
-    (k v : HostDraw) (hne : k ≠ v) {t : U → ℝ} (ht : Measurable t)
+    (k v : HostDraw) (driver : HostGP) (hne : k ≠ v) {t : U → ℝ} (ht : Measurable t)
     (off : ∀ w n (θ θ' : HyperSpace H R) ω,
-      (∀ c ≠ HyperCoord.hostRegimeParam h w n, θ c = θ' c) → t (θ,ω) = t (θ',ω)) :
+      (∀ c ≠ HyperCoord.hostRegimeParam h w n, θ c = θ' c) → t (θ,ω) = t (θ',ω))
+    (path : ∀ (θ θ' : HyperSpace H R) ω,
+      (∀ c ≠ HyperCoord.hostModGP h driver, θ c = θ' c) → t (θ,ω) = t (θ',ω)) :
     Bound (gate i j B) (fun p : U =>
       let θ := extractHyper p.1
-      hostScale h t k p * Bound.jitterGain (θ (.hostRegimeParam h v (hostRegime θ h (t p)))))
-      (jitterVolatility 1 * amplitude Real.pi B 1 pop.hostJitter) := by
-  refine (host_scale hij hh B k ht (off k)).volatility
+      let z := θ (.hostRegimeParam h v (hostRegime θ h (t p)))
+      hostScale h t k p * Real.exp (volatilityAt z * Real.tanh (hostGP θ h driver (t p))))
+      (jitterMeanGain * amplitude Real.pi B 1 pop.hostJitter) := by
+  have a := host_scale hij hh B k ht (off k)
+  have hr := fp_measurable_hostRegime h ht
+  have hz := measurable_int_lookup (f := fun (p : U) n => p.1 (.hostRegimeParam h v n))
+    (fun _ => (measurable_pi_apply _).comp measurable_fst) hr
+  have hu := modulation_time_meas ht pop.hostModulationTime
+    (g := fun p => p.1 (.hostModTimeG h driver))
+    ((measurable_pi_apply _).comp measurable_fst)
+  refine a.jitter (c := .hostModGP h driver) id measurable_id
+    ⟨fun _ => 0⟩ Measure.map_id hu hz ?_ ?_
+  · intro θ θ' ω he
+    obtain ⟨hs,_,hx⟩ := stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
+    refine ⟨hs, ?_⟩
+    dsimp only [hostScale]
+    rw [path θ θ' ω he, hx h, host_regime h (by trivial) θ θ' he]
+    simp (disch := simp) only [extractHyper, he, and_self]
+  refine a.volatility
     (c := fun n => .hostRegimeParam h v n)
     (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
-    (fp_measurable_hostRegime h ht) ?_
+    hr ?_
   intro n θ θ' ω he
   obtain ⟨hs,_,hx⟩ := stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
   have hi : hostRegime (extractHyper θ) h (t (θ,ω)) =
       hostRegime (extractHyper θ') h (t (θ',ω)) := by
-    rw [off v n θ θ' ω he]
-    simp only [hostRegime, hostSwRate, extractHyper,
-      he (.swHostCells h) (by nofun), he (.swHostRateG h) (by nofun)]
+    rw [off v n θ θ' ω he, host_regime h (by trivial) θ θ' he]
   refine ⟨hs, ?_, hi⟩
   dsimp only [hostScale]
   rw [hx h, hi]
@@ -542,10 +720,7 @@ theorem direction_scale (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ)
       intro n θ θ' ω he
       obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
       refine ⟨hs, by simp only [hx, he (.xiPairRoute z) (by nofun)], ?_⟩
-      simp only [start]
-      rw [capture_scale (by trivial) dep b θ θ' ω he]
-      simp only [linkRegime, linkSwRate, extractHyper,
-        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+      exact start_regime dep j b (by trivial) θ θ' ω he)
     d.logSd
   have hlog : 0 < pop.directionWander.median := hd
   unfold direction
@@ -576,10 +751,7 @@ theorem beacon_mean (dep : Deployment H R) (hj : dep.sender ≠ j) (b : ℕ) (B 
       intro n θ θ' ω he
       obtain ⟨hs,hx,_⟩ := stable_gate (i := dep.sender) (j := j) (by trivial) θ θ' ω he B
       refine ⟨hs, by simp only [hx, he (.linkBeaconPerG dep.sender j) (by nofun)], ?_⟩
-      simp only [start]
-      rw [capture_scale (by trivial) dep b θ θ' ω he]
-      simp only [linkRegime, linkSwRate, extractHyper,
-        he (.swLinkCells dep.sender j) (by nofun), he (.swLinkRateG dep.sender j) (by nofun)])
+      exact start_regime dep j b (by trivial) θ θ' ω he)
     l.sd
   unfold beacon
   rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
@@ -613,13 +785,5 @@ omit support [DecidableEq H] pop in
 theorem exponential_mean :
     ∫⁻ x, ENNReal.ofReal (max 0 x) ∂unitExp ≤ ENNReal.ofReal 1 := by
   simpa only [pow_one, Nat.factorial_one, Nat.cast_one] using (unitExp_lintegral_pow 1).le
-
-omit support [DecidableEq H] pop in
-theorem jitter_cap {x : ℝ} (hx : 0 ≤ x) (v g u : ℝ) :
-    x * Real.exp (sigmoid v * Real.tanh g) * max 0 u ≤ x * Real.exp (sigmoid v) * max 0 u := by
-  have hg := (le_abs_self (Real.tanh g)).trans (Streaming.abs_tanh_le_one g)
-  exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left
-    (Real.exp_le_exp.mpr (mul_le_of_le_one_right (sigmoid_pos v).le hg)) hx) (le_max_left _ _)
-
 
 end Unisono.Solutions.Tight.Bellman.Transit
