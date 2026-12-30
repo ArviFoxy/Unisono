@@ -888,23 +888,24 @@ theorem controller_add_attempts_le
     pairs hr hh).trans (add_le_add le_rfl (add_le_add (add_le_add le_rfl
       (probeBill_le dep cuts hR la c hk δ z hd hz pairs)) le_rfl))
 
-variable (limit β : Fin R → ℝ)
+variable (limit β : Fin R → ℝ) (maxQuiet : Fin R → ℕ)
 local notation "physicalBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β pairs)
+    ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β maxQuiet pairs)
 
 omit [Fintype H] hcut hc hb hp hfit in
 include hk in
 private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ β j) (pairs : ℕ) :
     (c.missed : ℝ≥0∞) * (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
       ProbeGrid.attemptShare dep la c kn δ (fun j => Gates.longest (cuts j))
-        (fun j => .retry (limit j)) pairs) ≤ physicalBill pairs :=
+        (fun j => .repeated (limit j) (maxQuiet j)) pairs) ≤ physicalBill pairs :=
   mul_le_mul_right (mul_le_mul_right (ProbeGrid.attemptShare_le_physical dep la c kn hk δ
-    (fun j => (cuts j).longest) limit β hR hd hβ pairs) _) _
+    (fun j => (cuts j).longest) limit β maxQuiet hR hd hβ pairs) _) _
 
 omit hp in
 /-- Pay for ordinary packet drops on the admission probes in the
-settled part of betweenLoss. Delays and shared outages remain joint. -/
+settled part of betweenLoss. The remaining probe event needs more
+than maxQuiet disjoint physical failures in a single search cell. -/
 theorem settledBetween_add_drops_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)
@@ -915,9 +916,9 @@ theorem settledBetween_add_drops_le
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (probeCost pairs ratio h + physicalBill pairs) :=
   (settledBetween_add_attempts_le dep τs cuts hcut hc hR la c hk hb hfit start δ
-    (fun j => .retry (limit j)) hcells hδ hd hz pairs hr hh clip n).trans
+    (fun j => .repeated (limit j) (maxQuiet j)) hcells hδ hd hz pairs hr hh clip n).trans
     (add_le_add le_rfl (add_le_add le_rfl
-      (attempts_le_physical dep cuts hR la c hk δ limit β hd hβ pairs)))
+      (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)))
 
 /-- The same allowance applies to the actual controller, with the
 additional cost of late playback already present in the comparison. -/
@@ -930,9 +931,9 @@ theorem controller_add_drops_le
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (probeCost pairs ratio h + physicalBill pairs + late) :=
   (controller_add_attempts_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ
-    (fun j => .retry (limit j)) hcells hδ hd hz pairs hr hh).trans
+    (fun j => .repeated (limit j) (maxQuiet j)) hcells hδ hd hz pairs hr hh).trans
     (add_le_add le_rfl (add_le_add (add_le_add le_rfl
-      (attempts_le_physical dep cuts hR la c hk δ limit β hd hβ pairs)) le_rfl))
+      (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)) le_rfl))
 
 end Buffer
 

@@ -35,13 +35,25 @@ local notation "μ" => (unifiedMeasure : Measure U)
 private theorem macCut_nonneg (z : MarkBudget ℝ) : 0 ≤ macCut z :=
   (Real.exp_pos (-z.limit)).le.trans (le_max_left _ (min 1 z.macFloor))
 
-private theorem tail_nonneg (z : MarkBudget ℝ) : 0 ≤ markTail z :=
-  add_nonneg (macCut_nonneg z) (show 0 ≤ 3 * Real.exp (-z.limit) by positivity)
+private theorem either_mem {a b : ℝ} (ha : a ∈ Set.Icc (0 : ℝ) 1) (hb : b ∈ Set.Icc (0 : ℝ) 1) :
+    eitherRisk a b ∈ Set.Icc (0 : ℝ) 1 := by
+  change 0 ≤ a + (1-a)*b ∧ a + (1-a)*b ≤ 1
+  have h := sub_nonneg.mpr ha.2
+  exact ⟨add_nonneg ha.1 (mul_nonneg h hb.1),
+    (add_le_add le_rfl (mul_le_of_le_one_right h hb.2)).trans (by linarith)⟩
 
-theorem trial_nonneg (z : MarkBudget ℝ) : 0 ≤ trialRisk z := by
-  let a := min 1 (markTail z)
-  have hl : 0 ≤ a := le_min zero_le_one (tail_nonneg z)
-  exact add_nonneg hl (mul_nonneg (sub_nonneg.mpr (min_le_left ..)) hl)
+private theorem tail_mem (z : MarkBudget ℝ) : markTail z ∈ Set.Icc (0 : ℝ) 1 := by
+  have hx : min 1 (Real.exp (-z.limit)) ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨le_min zero_le_one (Real.exp_pos _).le,min_le_left ..⟩
+  exact either_mem ⟨le_min zero_le_one (macCut_nonneg z),min_le_left ..⟩
+    (either_mem hx (either_mem hx hx))
+
+private theorem trial_mem (z : MarkBudget ℝ) : trialRisk z ∈ Set.Icc (0 : ℝ) 1 := by
+  have h : min 1 (markTail z) ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨le_min zero_le_one (tail_mem z).1,min_le_left ..⟩
+  exact either_mem h h
+
+theorem trial_nonneg (z : MarkBudget ℝ) : 0 ≤ trialRisk z := (trial_mem z).1
 
 section Marks
 variable {i j : H} {q : ℕ}
@@ -65,18 +77,15 @@ private theorem measurable_extreme (src dst : H) (idx : ℕ) (z : MarkBudget ℝ
         (measurableSet_lt measurable_const (h (.pktMacExp src dst idx)))))
 
 private theorem intersect_mark {B : Set U} (hb : MeasurableSet B)
-    (hi : ∀ p p', agrees i j q p p' → p ∈ B → p' ∈ B)
-    (v : DynCoord H R) (hv : isLinkPktCoordGe i j q v) {T : Set v.Val} (ht : MeasurableSet T) :
+    (v : DynCoord H R) (hi : ∀ p a, redrawCoordinate v p a ∈ B → p ∈ B)
+    {T : Set v.Val} (ht : MeasurableSet T) :
     μ (B ∩ {p | p.2 v ∈ T}) ≤ μ B * dynCoordLaw v T := by
   have hm : MeasurableSet (B ∩ {p | p.2 v ∈ T}) := hb.inter (ht.preimage ((measurable_pi_apply v).comp measurable_snd))
   rw [← setLIntegral_one, ← lintegral_indicator hm, ← lintegral_avg v (measurable_const.indicator hm),
     mul_comm, ← setLIntegral_const, ← lintegral_indicator hb]
   refine lintegral_mono fun p => ?_
   unfold averageCoordinate
-  have h : ∀ a, redrawCoordinate v p a ∈ B → p ∈ B := by
-    intro a
-    refine hi _ _ ⟨rfl,fun u hu => ?_⟩
-    exact Function.update_of_ne (show u ≠ v by rintro rfl; exact hu hv) _ _
+  have h := hi p
   by_cases hp : p ∈ B
   · rw [Set.indicator_of_mem hp, ← setLIntegral_one, ← lintegral_indicator ht]
     refine lintegral_mono fun a => ?_
@@ -90,32 +99,84 @@ private theorem intersect_mark {B : Set U} (hb : MeasurableSet B)
     rw [Set.indicator_of_notMem (show redrawCoordinate v p a ∉ B ∩ {p | p.2 v ∈ T} from fun h' => hp (h a h'.1))]
     rfl
 
+/-- A fresh coordinate can only add a new extreme if all the other
+coordinates avoided theirs. The selected history is fixed under redraw. -/
+private theorem add_mark {B : Set U} (hb : MeasurableSet B)
+    (hi : ∀ p p', agrees i j q p p' → p ∈ B → p' ∈ B)
+    (v : DynCoord H R) (hv : isLinkPktCoordGe i j q v)
+    {T : Set v.Val} (ht : MeasurableSet T) {a b : ℝ}
+    (hlaw : dynCoordLaw v T = ENNReal.ofReal a) (ha : a ∈ Set.Icc (0 : ℝ) 1)
+    (hb' : 0 ≤ b) {C : Set U} (hc : MeasurableSet C)
+    (hfix : ∀ p u, p ∈ C → redrawCoordinate v p u ∈ C)
+    (h : μ (B ∩ C) ≤ μ B * ENNReal.ofReal b) :
+    μ (B ∩ ({p | p.2 v ∈ T} ∪ C)) ≤ μ B * ENNReal.ofReal (eitherRisk a b) := by
+  have hnew := intersect_mark (hb.diff hc) v (fun p u h => And.intro
+    (hi (redrawCoordinate v p u) p ⟨rfl,fun w hw => Function.update_of_ne (show w ≠ v by rintro rfl; exact hw hv) _ _⟩ h.1)
+    (fun hp => h.2 (hfix p u hp))) ht
+  rw [hlaw] at hnew
+  have hd := sub_nonneg.mpr ha.2
+  have hs : B ∩ ({p | p.2 v ∈ T} ∪ C) ⊆ (B ∩ C) ∪ ((B \ C) ∩ {p | p.2 v ∈ T}) := by
+    intro p hp
+    by_cases h' : p ∈ C
+    · exact .inl ⟨hp.1,h'⟩
+    exact .inr ⟨⟨hp.1,h'⟩,hp.2.resolve_right h'⟩
+  calc
+    _ ≤ μ (B ∩ C) + μ (B \ C) * ENNReal.ofReal a :=
+      (measure_mono hs).trans ((measure_union_le ..).trans (add_le_add le_rfl hnew))
+    _ = μ (B ∩ C) * ENNReal.ofReal (1-a) + μ B * ENNReal.ofReal a := by
+      rw [← measure_inter_add_sdiff B hc,add_mul,← add_assoc,← mul_add,
+        ← ENNReal.ofReal_add hd ha.1,sub_add_cancel,ENNReal.ofReal_one,mul_one]
+    _ ≤ μ B * ENNReal.ofReal b * ENNReal.ofReal (1-a) + μ B * ENNReal.ofReal a :=
+      add_le_add (mul_le_mul_of_nonneg_right h zero_le) le_rfl
+    _ = μ B * ENNReal.ofReal (a + (1-a)*b) := by
+      rw [ENNReal.ofReal_add ha.1 (mul_nonneg hd hb'),ENNReal.ofReal_mul hd]
+      ring
+
 private theorem intersect_extreme {B : Set U} (hb : MeasurableSet B)
     (hi : ∀ p p', agrees i j q p p' → p ∈ B → p' ∈ B)
     {z : MarkBudget ℝ} (hz : 0 ≤ z.limit) :
     μ (B ∩ {p | extreme i j q z p}) ≤ μ B * ENNReal.ofReal (markTail z) := by
-  have hu := uniform_Iio (Real.exp_le_one_iff.mpr (neg_nonpos.mpr hz))
-  have hm := uniform_Iio (m := macCut z)
-    (max_le (Real.exp_le_one_iff.mpr (neg_nonpos.mpr hz)) (min_le_left 1 z.macFloor))
-  have he := unitExp_Ioi_eq hz
-  have h₁ := intersect_mark hb hi (.pktMacU i j q) ⟨rfl,rfl,le_rfl⟩
-    (measurableSet_Iio (a := macCut z))
-  have h₂ := intersect_mark hb hi (.pktDropU i j q) ⟨rfl,rfl,le_rfl⟩
-    (measurableSet_Iio (a := Real.exp (-z.limit)))
-  have h₃ := intersect_mark hb hi (.pktJitExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z.limit))
-  have h₄ := intersect_mark hb hi (.pktMacExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z.limit))
+  let x := Real.exp (-z.limit)
+  have hx : x ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨(Real.exp_pos _).le, Real.exp_le_one_iff.mpr (neg_nonpos.mpr hz)⟩
+  have hm : macCut z ∈ Set.Icc (0 : ℝ) 1 :=
+    ⟨macCut_nonneg z,max_le hx.2 (min_le_left 1 z.macFloor)⟩
+  have h₂ := either_mem hx hx
+  have h₃ := either_mem hx h₂
+  let h (v : DynCoord H R) := (measurable_pi_apply v).comp
+    (measurable_snd : Measurable fun p : U => p.2)
+  have he (v : DynCoord H R) (hv : isLinkPktCoordGe i j q v) (p : U) (u : v.Val) :
+      redrawCoordinate v p u ∈ B → p ∈ B := by
+    apply hi
+    exact ⟨rfl,fun w hw => Function.update_of_ne (show w ≠ v by rintro rfl; exact hw hv) _ _⟩
+  have h₄ := intersect_mark hb (.pktMacExp i j q) (he _ ⟨rfl,rfl,le_rfl⟩)
+    (measurableSet_Ioi (a := z.limit))
   unfold extreme
-  simp only [Set.ofPred_or,Set.inter_union_distrib_left]
-  refine le_trans (measure_union_le _ _) (le_trans (add_le_add h₁
-    (le_trans (measure_union_le _ _) (add_le_add h₂
-      (le_trans (measure_union_le _ _) (add_le_add h₃ h₄))))) ?_)
-  change μ B * unitUniform (Set.Iio (macCut z)) +
-    (μ B * unitUniform (Set.Iio (Real.exp (-z.limit))) +
-      (μ B * unitExp (Set.Ioi z.limit) + μ B * unitExp (Set.Ioi z.limit))) ≤
-        μ B * ENNReal.ofReal (macCut z + 3 * Real.exp (-z.limit))
-  rw [hm,hu,he,ENNReal.ofReal_add (macCut_nonneg z) (by positivity),
-    ENNReal.ofReal_mul (by norm_num), ENNReal.ofReal_ofNat]
-  exact le_of_eq (by ring)
+  simp only [Set.ofPred_or]
+  change _ ≤ μ B * ENNReal.ofReal
+    (eitherRisk (min 1 (macCut z)) (eitherRisk (min 1 x) (eitherRisk (min 1 x) (min 1 x))))
+  rw [min_eq_right hm.2,min_eq_right hx.2]
+  have hu := measurableSet_lt (h (.pktDropU i j q)) (measurable_const (a := x))
+  have hj := measurableSet_lt (measurable_const (a := z.limit)) (h (.pktJitExp i j q))
+  have hf := measurableSet_lt (measurable_const (a := z.limit)) (h (.pktMacExp i j q))
+  refine add_mark hb hi (.pktMacU i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Iio (a := macCut z))
+    (uniform_Iio hm.2) hm h₃.1 (hu.union (hj.union hf)) ?_ ?_
+  · intro p u
+    simp only [Set.mem_union,Set.mem_ofPred_eq,redrawCoordinate,Function.update_of_ne,
+      ne_eq,reduceCtorEq,not_false_eq_true,imp_self]
+  refine add_mark hb hi (.pktDropU i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Iio (a := x))
+    (uniform_Iio hx.2) hx h₂.1 (hj.union hf) ?_ ?_
+  · intro p u
+    simp only [Set.mem_union,Set.mem_ofPred_eq,redrawCoordinate,Function.update_of_ne,
+      ne_eq,reduceCtorEq,not_false_eq_true,imp_self]
+  refine add_mark hb hi (.pktJitExp i j q) ⟨rfl,rfl,le_rfl⟩ (measurableSet_Ioi (a := z.limit))
+    (unitExp_Ioi_eq hz) hx hx.1 hf ?_ ?_
+  · intro p u
+    simp only [Set.mem_ofPred_eq,redrawCoordinate,Function.update_of_ne,
+      ne_eq,reduceCtorEq,not_false_eq_true,imp_self]
+  change _ ≤ μ B * unitExp (Set.Ioi z.limit) at h₄
+  rw [unitExp_Ioi_eq hz] at h₄
+  exact h₄
 end Marks
 
 variable [DecidableEq H] [pop : WorldPrior ℝ] [support : TimingSupport pop]
@@ -640,34 +701,138 @@ theorem noisy_reply {k q j v : ℕ} {t a b : Time}
   exact hlt.not_ge ha'
 
 
-/-- Every disjoint attempt interval encounters a private extreme. -/
+/-- Indices whose selected ping and first eligible reply avoid extreme
+private draws. Failure of the exchange is tested separately. -/
+def quiet (N : ℕ) : Finset ℕ :=
+  (range N).filter fun m => ¬noisy dep la c kn p r n (x+m*L) L z
+
+/-- The number of attempts left for the physical failure test is small.
+With a zero allowance this is exactly a consecutive run of extremes. -/
 def streak (N : ℕ) : Prop :=
-  ∀ m < N, noisy dep la c kn p r n (x+m*L) L z
+  (quiet dep la c kn p r n x L z N).card ≤ z.maxQuiet
+
+theorem streak_zero {N : ℕ} (hz : z.maxQuiet = 0) :
+    streak dep la c kn p r n x L z N ↔ ∀ m < N, noisy dep la c kn p r n (x+m*L) L z := by
+  simp only [streak, hz, Nat.le_zero, card_eq_zero, quiet, filter_eq_empty_iff,
+    mem_range, not_not]
+
+private theorem quiet_succ (N : ℕ) :
+    (quiet dep la c kn p r n x L z (N+1)).card =
+      (quiet dep la c kn p r n x L z N).card +
+        if noisy dep la c kn p r n (x+N*L) L z then 0 else 1 := by
+  have hn : N ∉ quiet dep la c kn p r n x L z N :=
+    fun h => (Nat.lt_irrefl N) (mem_range.mp (mem_filter.mp h).1)
+  unfold quiet at *
+  rw [range_add_one,filter_insert]
+  split_ifs <;> first | exact card_insert_of_notMem hn | rfl
+
+private theorem measurable_quiet [Fintype H] (N : ℕ) :
+    Measurable fun ω => (quiet dep la c kn ω r n x L z N).card := by
+  induction N with
+  | zero => simp only [quiet,range_zero,filter_empty,card_empty]; exact measurable_const
+  | succ N ih =>
+    have hm : MeasurableSet {ω | noisy dep la c kn ω r n (x+N*L) L z} :=
+      (measurable_marked dep.sender (peer) z _
+        (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
+        (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n _ L z))
+    simp only [quiet_succ]
+    exact ih.add (Measurable.ite hm measurable_const measurable_const)
 
 theorem measurable_streak [Fintype H] (N : ℕ) :
-    MeasurableSet {ω | streak dep la c kn ω r n x L z N} := by
-  simp only [streak,Set.ofPred_forall]
-  exact .iInter fun m => .iInter fun _ =>
-    (measurable_marked dep.sender (peer) z _
-      (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
-      (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n _ L z))
+    MeasurableSet {ω | streak dep la c kn ω r n x L z N} :=
+  measurableSet_le (measurable_quiet dep la c kn r n x L z N) measurable_const
 
 private theorem ping_predictable : predictable dep la c kn (ping) :=
   fun ω _ _ _ _ _ ha hc hv => selected_transfer dep la c kn ω _ _ _ _ _ _ ha hc hv
 
-private theorem past_streak (N : ℕ) (hl : (tp).tick ≤ L) (hL : 0 < L) :
-    past dep la c kn n (x+N*L) {ω | streak dep la c kn ω r n x L z N} := by
-  intro ω ω' a b Q k ha hc ht hh m hm
+private theorem past_noisy (N m : ℕ) (hm : m < N) (hl : (tp).tick ≤ L) (hL : 0 < L) :
+    past dep la c kn n (x+N*L) {ω | noisy dep la c kn ω r n (x+m*L) L z} := by
+  intro ω ω' a b Q k ha hc ht hh
   have h : x + (m : ℝ)*L + L ≤ x + N*L := by
     have hm' : (m : ℝ) + 1 ≤ N := by exact_mod_cast hm
     linarith only [mul_le_mul_of_nonneg_right hm' hL.le]
-  rcases hh m hm with hp|hp
+  rcases hh with hp|hp
   · exact Or.inl (past_marked dep la c kn n _ dep.sender (peer) isPingMsg _ _ z _
       (fun _ _ h => h) (ping_predictable dep la c kn r n _)
       ((add_le_add le_rfl hl).trans h) ω ω' a b Q k ha hc ht hp)
   · exact Or.inr (past_marked dep la c kn n _ (peer) dep.sender isPongMsg _ _ z _
       (fun _ _ h => h.1) (reply_predictable dep la c kn r n _ L z) h
       ω ω' a b Q k ha hc ht hp)
+
+/-- At the next packet selection the exact earlier count is fixed,
+including attempts at which no packet was selected. -/
+private theorem past_quiet (N i : ℕ) (hl : (tp).tick ≤ L) (hL : 0 < L) :
+    past dep la c kn n (x+N*L) {ω | (quiet dep la c kn ω r n x L z N).card = i} := by
+  rintro ⟨θ,ω⟩ ⟨θ',ω'⟩ a b Q k ha hc ht hh
+  obtain ⟨he,hv⟩ := ha
+  change θ = θ' at he
+  subst θ'
+  have hs := states_eq_of_pktCoords_eq_lt S dep la θ a b Q hv k hc
+  have ht' := (transfer dep la c kn (θ,ω) a b isPingMsg k 0 n
+    (p' := (θ,ω')) ⟨rfl,hv⟩ hc).1
+  have heq : quiet dep la c kn (θ,ω) r n x L z N = quiet dep la c kn (θ,ω') r n x L z N := by
+    refine filter_congr fun m hm => not_congr ?_
+    have hp := past_noisy dep la c kn r n x L z N m (mem_range.mp hm) hl hL
+    exact ⟨hp _ _ a b Q k ⟨rfl,hv⟩ hc ht,
+      hp _ _ a b Q k ⟨rfl,fun u h => (hv u h).symm⟩ (hs ▸ hc) (ht' ▸ ht)⟩
+  exact (congrArg card heq).symm.trans hh
+
+section Rows
+omit [DecidableEq H] pop support
+
+private theorem row_length (q : ℝ) (k N : ℕ) : (quietRow q k N).length = k+1 := by
+  induction N with
+  | zero => exact List.length_replicate
+  | succ N ih =>
+    unfold quietRow at *
+    rw [Nat.repeat,List.length_zipWith,List.length_cons,ih,min_eq_left (Nat.le_succ _)]
+
+private theorem row_initial (q : ℝ) {i k : ℕ} (hi : i ≤ k) :
+    (quietRow q k 0).getD i 1 = 1 := by
+  rw [List.getD_eq_getElem?_getD,List.getElem?_eq_getElem (by rw [row_length]; omega)]
+  exact List.getElem_replicate _
+
+private theorem row_step (q : ℝ) {i k : ℕ} (hi : i ≤ k) (N : ℕ) :
+    let row := quietRow q k N
+    (quietRow q k (N+1)).getD i 1 = q * row.getD i 1 + (1-q) * (0 :: row).getD i 1 := by
+  have h (n) : i < (quietRow q k n).length := by rw [row_length]; omega
+  have h' : i < (0 :: quietRow q k N).length := by rw [List.length_cons,row_length]; omega
+  dsimp only
+  simp only [List.getD_eq_getElem?_getD,List.getElem?_eq_getElem (h _),
+    List.getElem?_eq_getElem h',Option.getD_some]
+  exact List.getElem_zipWith (f := fun a b : ℝ => q*a+(1-q)*b)
+    (l := quietRow q k N) (l' := 0 :: quietRow q k N) (h := h (N+1))
+
+private theorem row_mem {q : ℝ} (hq : q ∈ Set.Icc (0 : ℝ) 1) {i k : ℕ} (hi : i ≤ k)
+    (N : ℕ) : 0 ≤ (quietRow q k N).getD i 1 := by
+  induction N generalizing i with
+  | zero => rw [row_initial _ hi]; exact zero_le_one
+  | succ N ih =>
+    rw [row_step _ hi]
+    refine add_nonneg (mul_nonneg hq.1 (ih hi)) (mul_nonneg (sub_nonneg.mpr hq.2) ?_)
+    cases i with
+    | zero => rw [List.getD_cons_zero]
+    | succ i => rw [List.getD_cons_succ]; exact ih (by omega)
+
+theorem quietTail_nonneg (z : MarkBudget ℝ) (N : ℕ) :
+    0 ≤ quietTail (trialRisk z) N z.maxQuiet := by
+  unfold quietTail
+  split
+  · exact zero_le_one
+  exact row_mem (trial_mem z) le_rfl N
+
+/-- With no allowance for bounded attempts, this recovers the
+all-extreme probability used in the receiver's clock energy. -/
+theorem quietTail_zero (q : ℝ) (N : ℕ) : quietTail q N 0 = q^N := by
+  have h (m) : (quietRow q 0 m).getD 0 1 = q^m := by
+    induction m with
+    | zero => rw [row_initial _ le_rfl,pow_zero]
+    | succ m ih => rw [row_step _ le_rfl,ih,List.getD_cons_zero,mul_zero,add_zero,pow_succ']
+  unfold quietTail
+  split
+  · next hN => rw [Nat.eq_zero_of_le_zero hN,pow_zero]; rfl
+  exact h N
+end Rows
 
 section Probability
 variable [Fintype H] (B : Set (UnifiedSpace H R))
@@ -679,7 +844,7 @@ private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
   let A := {ω | marked dep.sender (peer) (ping) z ω}
   let C := {ω | marked (peer) dep.sender (answer) z ω}
   let a := min 1 (markTail z)
-  have ha : 0 ≤ a := le_min zero_le_one (tail_nonneg z)
+  have ha : 0 ≤ a := le_min zero_le_one (tail_mem z).1
   have hd : 0 ≤ 1 - a := sub_nonneg.mpr (min_le_left ..)
   have hm := measurable_selected dep la c kn dep.sender (peer) isPingMsg n x (x+(tp).tick) ping_test
   have he : μ (B ∩ A) + μ (B \ A) = μ B :=
@@ -710,21 +875,93 @@ private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
       add_le_add (mul_le_mul_of_nonneg_right hi zero_le) le_rfl
     _ = _ := by ring
 
-/-- The private draws alone can support a whole streak with probability
-at most a power, even though every send may depend on previous draws. -/
+omit [Fintype H] hk pop support [DecidableEq H] in
+private theorem advance_tail {A D C : Set U} (hd : MeasurableSet D) (hsub : D ⊆ A)
+    {a b q : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b) (hq : q ∈ Set.Icc (0 : ℝ) 1)
+    (hA : μ A ≤ ENNReal.ofReal a) (hD : μ D ≤ ENNReal.ofReal b)
+    (ht : μ ((A \ D) ∩ C) ≤ μ (A \ D) * ENNReal.ofReal q) :
+    μ (D ∪ ((A \ D) ∩ C)) ≤ ENNReal.ofReal (q*a + (1-q)*b) := by
+  have he : μ D + μ (A \ D) = μ A := by
+    have hs : μ (A ∩ D) + μ (A \ D) = μ A := measure_inter_add_sdiff A hd
+    rwa [Set.inter_eq_self_of_subset_right hsub] at hs
+  have hh := sub_nonneg.mpr hq.2
+  calc
+    _ ≤ μ D + μ (A \ D) * ENNReal.ofReal q := (measure_union_le ..).trans (add_le_add le_rfl ht)
+    _ = μ D * ENNReal.ofReal (1-q) + μ A * ENNReal.ofReal q := by
+      rw [← he,add_mul,← add_assoc,← mul_add,← ENNReal.ofReal_add hh hq.1,
+        sub_add_cancel,ENNReal.ofReal_one,mul_one]
+    _ ≤ ENNReal.ofReal b * ENNReal.ofReal (1-q) + ENNReal.ofReal a * ENNReal.ofReal q :=
+      add_le_add (mul_le_mul_of_nonneg_right hD zero_le) (mul_le_mul_of_nonneg_right hA zero_le)
+    _ = _ := by
+      rw [ENNReal.ofReal_add (mul_nonneg hq.1 ha) (mul_nonneg hh hb),
+        ENNReal.ofReal_mul hq.1,ENNReal.ofReal_mul hh,add_comm,mul_comm (ENNReal.ofReal a),
+        mul_comm (ENNReal.ofReal b)]
+
+/-- A first-order stochastic bound, with no independence assumption
+between exchanges. Given the earlier quiet count, a noisy exchange can
+keep the count at the threshold, but can never decrease it. -/
+private theorem quiet_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit)
+    {K i : ℕ} (hi : i ≤ K) (N : ℕ) :
+    μ {ω | (quiet dep la c kn ω r n x L z N).card ≤ i} ≤
+      ENNReal.ofReal ((quietRow (trialRisk z) K N).getD i 1) := by
+  induction N generalizing i with
+  | zero =>
+    rw [row_initial _ hi,ENNReal.ofReal_one]
+    exact prob_le_one
+  | succ N ih =>
+    rw [row_step _ hi]
+    let count (ω : U) := (quiet dep la c kn ω r n x L z N).card
+    let A := {ω | count ω ≤ i}
+    let D := {ω | count ω < i}
+    let C := {ω | noisy dep la c kn ω r n (x+N*L) L z}
+    have hm := measurable_quiet dep la c kn r n x L z N
+    have hd : MeasurableSet D := measurableSet_lt hm measurable_const
+    have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
+    have ht : μ ((A \ D) ∩ C) ≤ μ (A \ D) * ENNReal.ofReal (trialRisk z) := by
+      have he : A \ D = {ω | count ω = i} := by
+        ext ω
+        exact ⟨fun h => le_antisymm h.1 (le_of_not_gt h.2),
+          fun h => ⟨le_of_eq h,not_lt_of_ge (ge_of_eq h)⟩⟩
+      rw [he]
+      exact trial_bound dep la c kn hk r n (x+N*L) L z _
+        (measurableSet_eq_fun hm measurable_const) (past_quiet dep la c kn r n x L z N i hl hL) hz
+    have hs : {ω | (quiet dep la c kn ω r n x L z (N+1)).card ≤ i} ⊆
+        D ∪ ((A \ D) ∩ C) := by
+      intro ω h
+      by_cases hd' : count ω < i
+      · exact .inl hd'
+      change (quiet dep la c kn ω r n x L z (N+1)).card ≤ i at h
+      rw [quiet_succ] at h
+      unfold count at hd'
+      split at h
+      · next hc => exact .inr ⟨⟨Nat.le_trans (Nat.le_add_right _ _) h,hd'⟩,hc⟩
+      exact (hd' h).elim
+    have hq := trial_mem z
+    refine (measure_mono hs).trans (advance_tail hd (fun _ h => Nat.le_of_lt h)
+      (row_mem hq hi N) ?_ hq (ih hi) ?_ ht)
+    · cases i with
+      | zero => rw [List.getD_cons_zero]
+      | succ i => rw [List.getD_cons_succ]; exact row_mem hq (by omega) N
+    · cases i with
+      | zero =>
+        rw [show D = ∅ from Set.eq_empty_of_forall_notMem fun ω => Nat.not_lt_zero _,
+          measure_empty]
+        exact zero_le
+      | succ i =>
+        rw [List.getD_cons_succ,show D = {ω | count ω ≤ i} by
+          exact Set.ext fun _ => Nat.lt_succ_iff]
+        exact ih (Nat.le_of_succ_le hi)
+
+/-- Price the event leaving at most the prescribed number of bounded
+attempts in a whole run, even for adaptive choices of packet ordinals. -/
 theorem streak_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
     μ {ω | streak dep la c kn ω r n x L z N} ≤
-      ENNReal.ofReal ((trialRisk z)^N) := by
-  rw [ENNReal.ofReal_pow (trial_nonneg _)]
-  induction N with
-  | zero => rw [pow_zero]; exact prob_le_one
-  | succ N ih =>
-    have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
-    have h := trial_bound dep la c kn hk r n (x+N*L) L z _
-      (measurable_streak dep la c kn r n x L z N) (past_streak dep la c kn r n x L z N hl hL) hz
-    rw [pow_succ]
-    refine le_trans (measure_mono ?_) (h.trans (mul_le_mul_of_nonneg_right ih zero_le))
-    exact fun _ hh => ⟨fun m hm => hh m (Nat.lt_succ_of_lt hm),hh N (Nat.lt_succ_self N)⟩
+      ENNReal.ofReal (quietTail (trialRisk z) N z.maxQuiet) := by
+  unfold quietTail
+  split
+  · rw [show (s1 : ℝ) = 1 from rfl, ENNReal.ofReal_one]; exact prob_le_one
+  exact quiet_bound dep la c kn hk r n x L z hl hz le_rfl N
+
 end Probability
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

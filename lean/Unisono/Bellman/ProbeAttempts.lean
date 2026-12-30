@@ -11,9 +11,9 @@ import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 # Pricing repeated private extremes at the actual probe deadlines
 
 Align a grid to the capture of each frame. Every failed cell contains
-a whole run on that grid. Either each attempt encounters an extreme
-private draw, or an actual exchange fails despite bounded draws. Only
-the latter event still needs a rate. Each deadline pays its own
+a whole run on that grid. Charge runs with few bounded private draws
+to the binomial tail. The rest need multiple disjoint exchanges that
+fail despite bounded draws. Each deadline pays its own
 increment in the receiver's squared clock error.
 -/
 
@@ -48,13 +48,6 @@ private theorem aligned {a y w s L : ℝ} (hL : 0 < L) (hs : L < s)
   have hm'' := (le_div_iff₀ hL).mp (hm'.trans (Nat.floor_le (div_nonneg (hL.trans hs).le hL.le)))
   exact ⟨by linarith only [ht,mul_nonneg (Nat.cast_nonneg (α := ℝ) m) hL.le],
     by linarith only [hm'',hu]⟩
-
-private theorem repeat_mul (u : ℝ) (N : ℕ) : Nat.repeat (sMul u) N s1 = u^N := by
-  induction N with
-  | zero => rw [pow_zero]; rfl
-  | succ N ih =>
-    rw [Nat.repeat,ih,pow_succ']
-    rfl
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [pop : WorldPrior ℝ] [support : TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -116,11 +109,7 @@ theorem span_ge {d : ℝ} (hd : 0 ≤ d) : (tp).tick ≤ attemptSpan tp d := by
 omit [DecidableEq H] pop support in
 private theorem noise_eq (d : ℝ) (z : MarkBudget ℝ) :
     noiseRisk cfg tp r d z = min 1 ((starts cfg tp r d : ℝ) *
-      (trialRisk z)^(attempts tp d)) := by
-  unfold noiseRisk
-  dsimp only
-  rw [repeat_mul]
-  rfl
+      quietTail (trialRisk z) (attempts tp d) z.maxQuiet) := rfl
 
 include hk in
 theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) (n : ℕ) :
@@ -128,7 +117,7 @@ theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ 
   let J := starts cfg tp r d
   let F (j : ℕ) := {ω | streak dep la c kn ω r n
     (anchor dep la c kn r + j * attemptSpan tp d) (attemptSpan tp d) z (attempts tp d)}
-  have h (j) : μ (F j) ≤ ENNReal.ofReal ((trialRisk z)^(attempts tp d)) :=
+  have h (j) : μ (F j) ≤ ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
     streak_bound dep la c kn hk r n _ _ _ (span_ge dep la c kn hk hd) hz _
   rw [noise_eq,ENNReal.ofReal_min,ENNReal.ofReal_one,ENNReal.ofReal_mul (Nat.cast_nonneg _),
     ENNReal.ofReal_natCast]
@@ -139,7 +128,7 @@ theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ 
       rintro ω ⟨j,hj,hs⟩
       exact Set.mem_iUnion₂.mpr ⟨j,mem_range.mpr hj,hs⟩
     _ ≤ ∑ j ∈ range J, μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ _j ∈ range J, ENNReal.ofReal ((trialRisk z)^(attempts tp d)) :=
+    _ ≤ ∑ _j ∈ range J, ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
       sum_le_sum fun j _ => h j
     _ = _ := by rw [sum_const,card_range,nsmul_eq_mul]
 
@@ -156,7 +145,7 @@ theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 �
     Charge dep (extremeCharge dep la c kn r d z) (noiseRate cfg tp r d z) := by
   have ht : 0 ≤ noiseRisk cfg tp r d z := by
     rw [noise_eq]
-    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg (trial_nonneg _) _))
+    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (quietTail_nonneg z _))
   have hm (n) : Measurable fun ω => extremeCharge dep la c kn r d z ω n :=
     Measurable.ite (meas_run dep la c kn r d z n) measurable_const measurable_const
   have he (n) : (∫⁻ ω, extremeCharge dep la c kn r d z ω n ∂μ) ≤
@@ -235,13 +224,32 @@ private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
   · linarith only [ht,htb]
   · linarith only [hl]
 
+/-- More than k disjoint exchange intervals inside a single failed
+cell, each with the indicated obstruction. Intervals are open at the
+left endpoint, so one transmission cannot serve two witnesses. -/
+def failedCell (n : ℕ) (d : ℝ) (k : ℕ) (P : ℝ → Prop) : Prop :=
+  let now := rs ((W).source.capture n)
+  ∃ (l : ℝ) (xs : Finset ℝ), now + anchor dep la c kn r ≤ l ∧ l + step tp ≤ now + E * lag + A ∧
+    k < xs.card ∧
+    (∀ x ∈ xs, ∀ y ∈ xs, x < y → x + attemptSpan tp d ≤ y) ∧
+    ∀ x ∈ xs, l ≤ x ∧ x + attemptSpan tp d < l + step tp ∧ P x
+
+theorem failedCell_map {n k : ℕ} {d : ℝ} {P Q : ℝ → Prop}
+    (h : failedCell dep la c kn p r n d k P)
+    (hf : ∀ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x →
+      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A → P x → Q x) :
+    failedCell dep la c kn p r n d k Q := by
+  obtain ⟨l,xs,hl,hu,hk,hs,hp⟩ := h
+  refine ⟨l,xs,hl,hu,hk,hs,fun x hx => ?_⟩
+  obtain ⟨ha,hb,hx⟩ := hp x hx
+  exact ⟨ha,hb,hf x (hl.trans ha) (hb.le.trans hu) hx⟩
+
 include hk in
 theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hf : Fits tp d) (ho : outage dep la c kn p r d n)
     (hn : ¬extremeRun dep la c kn p r d z n) :
-    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
-      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
-      boundedFailure dep la c kn p r d x z := by
+    failedCell dep la c kn p r n d z.maxQuiet
+      (fun x => boundedFailure dep la c kn p r d x z) := by
   let now := rs ((W).source.capture n)
   let L := attemptSpan tp d
   let a := anchor dep la c kn r
@@ -257,17 +265,28 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
     linarith only [hu]
   obtain ⟨j,hj,hfit⟩ := aligned hL hf.room h₁ h₂
   have hh : ¬streak dep la c kn p r n (a+j*L) L z (attempts tp d) := fun h => hn ⟨j,hj,h⟩
-  unfold streak at hh
-  push Not at hh
-  obtain ⟨m,hm,hq⟩ := hh
-  obtain ⟨hlo,hhi⟩ := hfit m hm
-  let x := a + j*L + m*L
-  have hx : l ≤ now + x := by dsimp only [x,L]; linarith only [hlo]
-  have hx' : now + x + L < l + step tp := by dsimp only [x,L]; linarith only [hhi]
-  refine ⟨now+x,?_,hx'.le.trans hu,bounded_of_quiet dep la c kn p r hq (ho _ hx ?_)⟩
-  · exact (show now + a ≤ l by linarith only [h₁]).trans hx
-  · change now + x + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hx'
-    simpa only [add_assoc] using hx'
+  let slots := quiet dep la c kn p r n (a+j*L) L z (attempts tp d)
+  let atSlot (m : ℕ) := now + (a + j*L + m*L)
+  have mono : StrictMono atSlot := fun _ _ h =>
+    add_lt_add_right (add_lt_add_right (mul_lt_mul_of_pos_right (by exact_mod_cast h) hL) _) _
+  refine ⟨l,slots.image atSlot,show now + a ≤ l by linarith only [h₁],hu,?_,?_,?_⟩
+  · rw [card_image_of_injective _ mono.injective]
+    exact lt_of_not_ge hh
+  · intro x hx y hy hxy
+    obtain ⟨m,_,rfl⟩ := mem_image.mp hx
+    obtain ⟨i,_,rfl⟩ := mem_image.mp hy
+    have h : (m : ℝ) + 1 ≤ i := by exact_mod_cast (show m+1 ≤ i from mono.lt_iff_lt.mp hxy)
+    dsimp only [atSlot]
+    linarith only [mul_le_mul_of_nonneg_right h hL.le]
+  intro x hx
+  obtain ⟨m,hm,rfl⟩ := mem_image.mp hx
+  obtain ⟨hmt,hq⟩ := mem_filter.mp hm
+  obtain ⟨hlo,hhi⟩ := hfit m (mem_range.mp hmt)
+  have hx : l ≤ atSlot m := by dsimp only [atSlot,L]; linarith only [hlo]
+  have hx' : atSlot m + L < l + step tp := by dsimp only [atSlot,L]; linarith only [hhi]
+  refine ⟨hx,hx',bounded_of_quiet dep la c kn p r hq (ho _ hx ?_)⟩
+  change atSlot m + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hx'
+  simpa only [atSlot,now,add_assoc] using hx'
 
 /-- The unpriced event still requires the whole outage at this deadline. -/
 def filteredFailure (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
@@ -277,9 +296,8 @@ include hk in
 theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hf : Fits tp d) (hp : filteredFailure dep la c kn r d z p n ≠ 0) :
     baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ d ∧
-    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
-      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
-      boundedFailure dep la c kn p r d x z := by
+    failedCell dep la c kn p r n d z.maxQuiet
+      (fun x => boundedFailure dep la c kn p r d x z) := by
   unfold filteredFailure remainingFailure at hp
   split at hp
   · exact (hp rfl).elim
@@ -358,7 +376,7 @@ private theorem admissionPaid_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (h
   simp only [admissionShare,show (cfg).host r ≠ (cfg).sender from hr,hr,ite_false]
   exact (band_rate dep r hr hd cut pairs).add (extremeCharge_rate dep la c kn hk r hd.le hz)
 
-/-- Outage with a bounded failed attempt and base propagation inside
+/-- Outage with bounded failed attempts and base propagation inside
 both the probe deadline and the wire cutoff. -/
 def admissionResidual (d cut : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ cut then
@@ -368,9 +386,8 @@ include hk in
 theorem admissionResidual_witness {d cut : ℝ} {z : MarkBudget ℝ} {n : ℕ} (hf : Fits tp d)
     (hp : admissionResidual dep la c kn r d cut z p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
-      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
-      boundedFailure dep la c kn p r d x z := by
+    failedCell dep la c kn p r n d z.maxQuiet
+      (fun x => boundedFailure dep la c kn p r d x z) := by
   unfold admissionResidual at hp
   split at hp
   · next h =>
@@ -431,11 +448,10 @@ include hk in
 /-- Support of the actual residual in both Transit comparisons. A timely
 ping leaves exactly the unused part of d for its reply. The peer timer
 wait has already been included in the length of the attempt. -/
-theorem admissionResidual_retry_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp d)
-    (hp : admissionResidual dep la c kn r d cut (.retry z) p n ≠ 0) :
+theorem admissionResidual_retry_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
+    (hp : admissionResidual dep la c kn r d cut (.repeated z k) p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
-      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
+    failedCell dep la c kn p r n d k fun x =>
       ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
         sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
         ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
@@ -446,9 +462,10 @@ theorem admissionResidual_retry_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp 
             sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
             ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
             serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t))) := by
-  obtain ⟨hr,hc,x,hl,hu,k,t,q,ht,ht',hs,he,reply⟩ :=
-    admissionResidual_witness dep la c kn hk p r hf hp
-  refine ⟨hr,hc,x,hl,hu,k,t,q,ht,ht',hs,he,?_⟩
+  obtain ⟨hr,hc,hcell⟩ := admissionResidual_witness dep la c kn hk p r hf hp
+  refine ⟨hr,hc,failedCell_map dep la c kn p r hcell ?_⟩
+  rintro x _ _ ⟨k,t,q,ht,ht',hs,he,reply⟩
+  refine ⟨k,t,q,ht,ht',hs,he,?_⟩
   by_cases timely : ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d
   · obtain ⟨a,ha,hd⟩ := timely
     obtain ⟨j,b,v,hj,hb,hb',hfirst,hpong,hv,late⟩ := reply a ha hd
@@ -475,9 +492,10 @@ theorem residualRate_retry_le (δ cut z : Fin R → ℝ) :
         fun he => he.imp_left (fun hq => hq.trans_le hm)
       obtain ⟨l,hl,hs⟩ := h
       have hr : extremeRun dep la c kn ω j (δ j) (.retry (z j)) n := by
-        refine ⟨l,hl,?_⟩
+        refine ⟨l,hl,(streak_zero dep la c kn ω j n _ _ _ rfl).mpr ?_⟩
+        have hh := (streak_zero dep la c kn ω j n _ _ (.ordinary (z j)) rfl).mp hs
         intro m h'
-        rcases hs m h' with ⟨u,hu,he⟩|⟨v,⟨hv,u,hu,_,hf⟩,he⟩
+        rcases hh m h' with ⟨u,hu,he⟩|⟨v,⟨hv,u,hu,_,hf⟩,he⟩
         · exact .inl ⟨u,hu,liftDraw _ _ _ he⟩
         by_cases hq : extreme dep.sender (dep.host j) u.2 (.retry (z j)) ω
         · exact .inl ⟨u,hu,hq⟩

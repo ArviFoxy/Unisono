@@ -2145,6 +2145,12 @@ the peer's reply timer. The endpoint is included only on the right. -/
 def attemptSpan (p : DerivedParams K) (d : K) : K :=
   sAdd p.tick (sAdd (roundTrip p d) p.tick)
 
+/-- For k+1 disjoint failed attempts, the first and last physical
+obstructions must span at least this much true time. A point can
+land at either edge of an interval, leaving k-1 full lengths. -/
+def obstructionSpan (p : DerivedParams K) (d : K) (k : Nat) : K :=
+  sMul (sExp (sNeg maxClockLogRateK)) (sMul (AlgScalar.ofNat (k-1)) (attemptSpan p d))
+
 /-- Align to a lattice relative to capture, losing at most one attempt. -/
 def attempts (p : DerivedParams K) (d : K) : Nat :=
   AlgScalar.floorNat (sDiv (step p) (attemptSpan p d)) - 1
@@ -2173,34 +2179,57 @@ can cover retry exhaustion even when the delay tails are small. -/
 structure MarkBudget (K : Type) where
   limit : K
   macFloor : K
+  /-- Charge private draws when at most this many attempts avoid extremes. -/
+  maxQuiet : Nat
 
-def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0⟩
+def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0⟩
 
 /-- One original attempt followed by up to the configured retry limit. -/
 def MarkBudget.retry (z : K) : MarkBudget K :=
-  ⟨z, macExhaustionK prior.failureCap⟩
+  ⟨z, macExhaustionK prior.failureCap, 0⟩
+
+/-- A residual cell must contain at least k+1 disjoint attempts with
+bounded draws. This threshold is only used in the proof. -/
+def MarkBudget.repeated (z : K) (k : Nat) : MarkBudget K :=
+  { MarkBudget.retry z with maxQuiet := k }
 
 def macCut (z : MarkBudget K) : K :=
   sMax (sExp (sNeg z.limit)) (sMin s1 z.macFloor)
 
-/-- Union bound for the MAC uniform, drop uniform and two exponential
-draws. With no extra MAC allowance all four tails are equal. -/
+/-- Charge b only on the complement of the event priced at a.
+This form avoids subtracting two nearly equal numbers for rare events. -/
+def eitherRisk (a b : K) : K :=
+  sAdd a (sMul (sSub s1 a) b)
+
+/-- The two uniforms and two exponential draws belong to independent
+coordinates of one fresh packet. The MAC threshold may be larger. -/
 def markTail (z : MarkBudget K) : K :=
-  sAdd (macCut z) (sMul (AlgScalar.ofNat 3) (sExp (sNeg z.limit)))
+  let x := sMin s1 (sExp (sNeg z.limit))
+  eitherRisk (sMin s1 (macCut z)) (eitherRisk x (eitherRisk x x))
 
 /-- A probe can use one ping and its first eligible response.
 Charge a response only on paths where the ping was not extreme.
 Neither delivery times nor exchange failures need be independent. -/
 def trialRisk (z : MarkBudget K) : K :=
   let a := sMin s1 (markTail z)
-  sAdd a (sMul (sSub s1 a) a)
+  eitherRisk a a
 
-/-- A union over possible cell starts. Only fresh packet coordinates
-receive a power. An empty sequence of trials gives the bound one. -/
+/-- Entry j bounds the probability of at most j attempts without
+private extremes. Only the previous row is needed. -/
+def quietRow (q : K) (k n : Nat) : List K :=
+  Nat.repeat (fun row : List K =>
+    List.zipWith (fun a b => sAdd (sMul q a) (sMul (sSub s1 q) b)) row (s0 :: row))
+    n (List.replicate (k+1) s1)
+
+def quietTail (q : K) (n k : Nat) : K :=
+  if n ≤ k then s1 else (quietRow q k n).getD k s1
+
+/-- Union over possible starts. The binomial tail concerns private
+draws on the adaptive schedule. Network failures can be correlated. -/
 def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (d : K) (z : MarkBudget K) : K :=
-  let x := trialRisk z
-  sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) (Nat.repeat (sMul x) (attempts p d) s1))
+  let tail := quietTail (trialRisk z) (attempts p d) z.maxQuiet
+  sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) tail)
 
 /-- A uniform probability per source index pays for both the fastest
 possible clock and the longest possible duration of each frame. -/

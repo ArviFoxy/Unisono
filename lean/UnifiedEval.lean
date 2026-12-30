@@ -5605,13 +5605,14 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.dropDirection (0 : Float) 0 == 0)
     "retain the sign of the shared network response, the RTT gate and every redrawn drop mark"
   check (close (ProbeGrid.macCut budget) (max (1/1024) exhausted) &&
-      close (ProbeGrid.markTail budget) (max (1/1024) exhausted + 3/1024) &&
-      close (ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float)) 4 &&
-      ProbeGrid.macCut ⟨limit, 2⟩ == 1 && ProbeGrid.macCut ⟨limit, -1⟩ < 1 &&
-      ProbeGrid.markTail ⟨limit, 1/2⟩ > ProbeGrid.markTail (.ordinary limit))
+      close (ProbeGrid.markTail budget) (1 - (1 - max (1/1024) exhausted) * (1-1/1024)^3) &&
+      ProbeGrid.markTail budget < max (1/1024) exhausted + 3/1024 &&
+      ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float) == 1 &&
+      ProbeGrid.macCut ⟨limit, 2, 0⟩ == 1 && ProbeGrid.macCut ⟨limit, -1, 0⟩ < 1 &&
+      ProbeGrid.markTail ⟨limit, 1/2, 0⟩ > ProbeGrid.markTail (.ordinary limit))
     "charge one original transmission and all retries without weakening the other mark thresholds"
   let count := ProbeGrid.starts cfg test 0 test.tick
-  let clean : Float := 1 - 4 / 1024
+  let clean : Float := (1 - 1/1024)^4
   let trial := ProbeGrid.trialRisk (.ordinary limit)
   check (ProbeGrid.attempts test test.tick == 4 &&
       close trial (1 - clean^2) && 4/1024 < trial && trial < 2*4/1024 &&
@@ -5620,6 +5621,22 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.noiseRisk cfg test 0 1 (.ordinary limit) == 1 &&
       ProbeGrid.noiseEnergy cfg test 0 (fun _ => limit) [] == 0)
     "one ping alone understates risk, adding the full reply tail double counts extreme pings"
+  -- The four-attempt counts at probability 1/4 have binomial masses
+  -- 1, 12, 54, 108 and 81 in units of 1/256.
+  let q : Float := 1/4
+  let tails := (List.range 5).map fun j => ProbeGrid.quietTail q 4 j
+  check (tails == [1/256,13/256,67/256,175/256,1] &&
+      ProbeGrid.quietTail (0 : Float) 4 3 == 0 && ProbeGrid.quietTail (1 : Float) 4 0 == 1 &&
+      ProbeGrid.quietTail q 0 0 == 1 && ProbeGrid.quietTail q 4 5 == 1 &&
+      ProbeGrid.trialRisk (.repeated limit 1) == ProbeGrid.trialRisk budget &&
+      ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1) >
+        ProbeGrid.noiseRisk cfg test 0 test.tick budget)
+    "a single physical obstruction needs four possible locations and its own probability"
+  let span := ProbeGrid.obstructionSpan test test.tick
+  let width := (test.tick + test.tick) + ProbeGrid.roundTrip test test.tick
+  check (span 0 == 0 && span 1 == 0 && close (span 2) (slow*width) &&
+      close (span 3) (2*slow*width) && span 3 < 2*width)
+    "two adjacent attempts can share a boundary, with drift only whole inner intervals count"
   let a := splitUnplayed (0.25 : Float) 0.5 1.25
   let b := splitUnplayed (0.25 : Float) 1 1.25
   check (close a.1 0.8 && close a.2 0.45 && close b.1 0.25 && close b.2 1 &&
@@ -10904,6 +10921,26 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     s!"drop logits slots/s {fmtF (fast*drops) 6} fresh before other outages slots/s {fmtF remaining 6} " ++
     s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
     "(joint shortfall, outages, storms and late probes open)")
+  -- Sweep the proof threshold, keeping the path, deadline and packet
+  -- cutoffs fixed. Include thresholds whose margin is already negative.
+  let n := ProbeGrid.attempts p d
+  let mut last := privateRate
+  for k in [:n+1] do
+    let rate := speakerMean fun r =>
+      if cfg.host r == cfg.sender then 0
+      else ProbeGrid.noiseRate cfg p r d (.repeated (z r) k)
+    let room := margin - outageCost * (band + rate + drops)
+    unless rate.isFinite && (last ≤ rate || agrees last rate) && rate ≤ 1 && room.isFinite &&
+        (k != 0 || (agrees rate privateRate && agrees room residual)) do
+      throw (IO.userError "Invalid repeated failure allowance")
+    let span := ProbeGrid.obstructionSpan p d k
+    unless span.isFinite && 0 ≤ span do
+      throw (IO.userError "Invalid separation between probe obstructions")
+    IO.println (s!"{label} request repeated failures at {fmtF (1000*d) 6} ms, attempts {n} " ++
+      s!"required {k+1} span ms {fmtF (span*1000) 6} private slots/s {fmtF (fast*rate) 6} " ++
+      s!"remaining cost/s {fmtF room 6} (joint shortfall and repeated failures open)")
+    if rate == 1 || k == n then break
+    last := rate
 
 /-- The grid is only for reporting. No cut enters the policy. -/
 private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)

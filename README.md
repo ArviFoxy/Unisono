@@ -691,9 +691,20 @@ network conditions. The evaluator shows an exponential moment bound
 The proof charges the smaller amount per speaker, then averages it
 under `drop logits`. Read the private and drop allowances from the same
 line because both depend on the cutoff for the packet's random draw.
-The [remaining costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
-include outages, storm losses, late probes, and the joint cost of
-clock error and unused fresh audio. Their full-prior bounds remain open.
+
+The [`request repeated failures` rows](docs/theorems.md#repeated-probe-attempts)
+hold that deadline and the packet cutoffs fixed. Read `required` as
+the number of disjoint exchanges in one window that must fail despite
+bounded packet draws for the window to remain unpriced. Raising it
+charges more windows to private draws. The `span` is the minimum time
+between the earliest and latest physical obstructions. One prolonged
+outage can affect many exchanges.
+
+The remaining cost per second is the budget left for those windows
+and the joint cost of clock error and unused fresh audio. Even with
+a positive budget, the [comparison with silence](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+still needs full-prior bounds on both costs. The threshold is a proof
+parameter and has no effect on playback.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
@@ -1295,7 +1306,8 @@ The [`probe draws` row](docs/theorems.md#repeated-probe-attempts)
 counts how many exchanges fit at each deadline. It bounds the cost
 of seeing an extreme random draw in every attempt. An attempt counts
 the ping and, if its draws stay within budget, the first eligible
-reply. Other packets sent before the deadline add no charge. The fixed and
+reply. The calculation counts overlapping extreme draws on a single
+packet once. Other packets sent before the deadline add no charge. The fixed and
 adjusted columns use a common threshold and a threshold per deadline,
 respectively. Raising a threshold reduces this charge while leaving
 more failures in the unresolved term. A single shared delay can still
