@@ -4,6 +4,7 @@ public import Unisono.Bellman.ProbeGrid
 import Unisono.Bellman.Forward
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightStatic
+import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 
 /-!
 # Common propagation in the probe estimate
@@ -102,19 +103,67 @@ private theorem sharedSquare_measurable (i j : H) (cap : ℝ) :
   exact (measurable_const.sub ((hs.sub_const _).pow_const (2:ℕ))).mul
     ((measurable_const.min hb).pow_const (2:ℕ))
 
-private theorem sharedSquare_lower {i j : H} (hij : i ≠ j) {cap : ℝ} (hc : 0 < cap)
-    (pairs : ℕ) (ds : List ℝ) (hd : ∀ d ∈ ds, 0 < d) :
+/-- Once the admission test is impossible the receiver contributes
+zero clock error. Use the whole clipped square and the slope square
+on that event, replacing the directional share. -/
+def creditedSquare (i j : H) (cap gate s : ℝ) (ω : U) : ℝ :=
+  if gate < baseRtt (extractHyper ω.1) i j then 1/4 * cap^2 + s^2
+  else sharedSquare i j cap ω
+
+omit support in
+private theorem creditedSquare_nonneg (i j : H) (cap gate s : ℝ) (ω : U) :
+    0 ≤ creditedSquare i j cap gate s ω := by
+  unfold creditedSquare
+  split
+  · exact add_nonneg (mul_nonneg (by norm_num) (sq_nonneg _)) (sq_nonneg _)
+  exact sharedSquare_nonneg ..
+
+omit support in
+private theorem creditedSquare_measurable (i j : H) (cap gate s : ℝ) :
+    Measurable (creditedSquare (R := R) i j cap gate s) :=
+  Measurable.ite (measurableSet_lt measurable_const
+    ((measurable_baseRtt_hyper i j).comp measurable_fst))
+    measurable_const (sharedSquare_measurable ..)
+
+private theorem creditedSquare_lower {i j : H} (hij : i ≠ j) {cap gate : ℝ} (s : ℝ)
+    (hc : 0 < cap) (hg : cap ≤ gate) (pairs : ℕ) (ds : List ℝ) (hd : ∀ d ∈ ds, 0 < d) :
     ENNReal.ofReal (max 0 (1/4 - splitMomentCap pop.splitCap) *
-      squareLayers Real.pi cap pairs 0 ds) ≤
-      ∫⁻ ω : U, ENNReal.ofReal (sharedSquare i j cap ω) ∂unifiedMeasure := by
-  have hm := (sharedSquare_measurable (R := R) i j cap).ennreal_ofReal
+      squareLayers Real.pi cap pairs 0 ds +
+      (min (1/4) (splitMomentCap pop.splitCap) * cap^2 + s^2) * longRttMass Real.pi gate pairs) ≤
+      ∫⁻ ω : U, ENNReal.ofReal (creditedSquare i j cap gate s ω) ∂unifiedMeasure := by
+  have hm := (creditedSquare_measurable (R := R) i j cap gate s).ennreal_ofReal
   have h := squareLayers_lower (R := R) hij hc le_rfl hc.le pairs ds hd
   simp only [zero_pow (by decide : 2 ≠ 0),sub_zero] at h
-  rw [ENNReal.ofReal_mul (le_max_left ..),unifiedMeasure,lintegral_prod _ hm.aemeasurable]
-  refine (mul_le_mul_right h _).trans ?_
-  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  let q := splitMomentCap pop.splitCap
+  let extra := min (1/4) q * cap^2 + s^2
+  have hn : 0 ≤ extra := add_nonneg (mul_nonneg
+    (le_min (by norm_num) (splitMomentCap_nonneg _)) (sq_nonneg _)) (sq_nonneg _)
+  refine (ENNReal.ofReal_add_le ..).trans ?_
+  rw [ENNReal.ofReal_mul (le_max_left ..), ENNReal.ofReal_mul hn, unifiedMeasure,
+    lintegral_prod _ hm.aemeasurable]
+  refine (add_le_add (mul_le_mul_right h _)
+    (mul_le_mul_right (longRttMass_le (R := R) hij (hc.trans_le hg) pairs) _)).trans ?_
+  have ht : Measurable fun θ : HyperSpace H R =>
+      if gate < baseRtt (extractHyper θ) i j then (1 : ℝ≥0∞) else 0 :=
+    Measurable.ite (measurableSet_lt measurable_const (measurable_baseRtt_hyper ..))
+      measurable_const measurable_const
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← lintegral_add_right _ (ht.const_mul (ENNReal.ofReal extra))]
   refine lintegral_mono fun θ => ?_
-  simp only [sharedSquare,ENNReal.ofReal_mul' (sq_nonneg _)]
+  by_cases hb : gate < baseRtt (extractHyper θ) i j
+  · simp only [creditedSquare, hb, ↓reduceIte, min_eq_left (hg.trans hb.le),
+      lintegral_const, measure_univ, mul_one]
+    rw [← ENNReal.ofReal_mul (le_max_left ..),
+      ← ENNReal.ofReal_add (mul_nonneg (le_max_left ..) (sq_nonneg _)) hn]
+    apply ENNReal.ofReal_le_ofReal
+    have he : max 0 (1/4-q) + min (1/4) q = 1/4 := by
+      rcases le_total (1/4) q with ha | ha
+      · rw [max_eq_left (sub_nonpos.mpr ha), min_eq_left ha, zero_add]
+      rw [max_eq_right (sub_nonneg.mpr ha), min_eq_right ha, sub_add_cancel]
+    dsimp only [extra]
+    rw [← add_assoc, ← add_mul, he]
+  simp only [creditedSquare, hb, ↓reduceIte, mul_zero, add_zero,
+    sharedSquare, ENNReal.ofReal_mul' (sq_nonneg _)]
   rw [lintegral_mul_const' _ _ ENNReal.ofReal_ne_top]
   exact mul_le_mul_left (splitProduct_lower hij θ) _
 
@@ -132,7 +181,7 @@ will be applied to each accrued frame, including paths with no replies. -/
 def rebate (ω : U) : ℝ≥0∞ :=
   if dep.host r = dep.sender then 0 else
     ENNReal.ofReal ((slope + slope) * min B (propagationCredit dep ω (dep.host r)) +
-      sharedSquare dep.sender (dep.host r) (B+B) ω)
+      creditedSquare dep.sender (dep.host r) (B+B) (exclusionThreshold tp) slope ω)
 
 omit support in
 theorem rebate_measurable : Measurable (rebate dep la c kn r) := by
@@ -140,26 +189,33 @@ theorem rebate_measurable : Measurable (rebate dep la c kn r) := by
   split
   · exact measurable_const
   exact (((measurable_const.min (propagation_measurable dep (dep.host r))).const_mul _).add
-    (sharedSquare_measurable ..)).ennreal_ofReal
+    (creditedSquare_measurable ..)).ennreal_ofReal
 
 include hk in
 theorem propagationSaving_le (pairs : ℕ) (ds : List ℝ) (hd : ∀ d ∈ ds, 0 < d) :
-    ENNReal.ofReal (propagationSaving cfg tp r Real.pi pairs ds) ≤
+    ENNReal.ofReal (propagationSaving cfg tp r Real.pi pairs ds +
+      excludedSaving cfg tp r Real.pi pairs) ≤
       ∫⁻ ω : U, rebate dep la c kn r ω ∂unifiedMeasure := by
-  unfold propagationSaving
+  unfold propagationSaving excludedSaving
   by_cases hr : dep.host r = dep.sender
-  · rw [ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
-    exact ENNReal.ofReal_zero.le.trans zero_le
-  rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+  · simp only [ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    change ENNReal.ofReal (0+0) ≤ _
+    rw [zero_add, ENNReal.ofReal_zero]
+    exact zero_le
+  simp only [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
   have hB := tightParams_syncBudget_pos dep la c hk
   have hs := radius_nonneg dep la c hk r (le_refl (0 : ℝ))
   have hl := propagationMeanLower_le dep (dep.host r) hB.le (fun _ => Ne.symm hr) pairs
-  have hq := sharedSquare_lower (R := R) (Ne.symm hr) (add_pos hB hB) pairs ds hd
-  change ENNReal.ofReal ((slope+slope) * propagationMeanLower Real.pi B pairs +
-    max 0 (((1/(1+1)) * (1/(1+1)) : ℝ) - splitMomentCap pop.splitCap) * squareLayers Real.pi (B+B) pairs 0 ds) ≤ _
+  have hq := creditedSquare_lower (R := R) (Ne.symm hr) slope (add_pos hB hB)
+    (show B+B ≤ exclusionThreshold tp from le_max_left ..) pairs ds hd
+  change ENNReal.ofReal (((slope+slope) * propagationMeanLower Real.pi B pairs +
+    max 0 (((1/(1+1)) * (1/(1+1)) : ℝ) - splitMomentCap pop.splitCap) *
+      squareLayers Real.pi (B+B) pairs 0 ds) +
+    (min (((1/(1+1)) * (1/(1+1))) : ℝ) (splitMomentCap pop.splitCap) * ((B+B)*(B+B)) +
+      slope*slope) * longRttMass Real.pi (exclusionThreshold tp) pairs) ≤ _
   have h₄ : ((1/(1+1)) * (1/(1+1)) : ℝ) = 1/4 := by
     norm_num
-  rw [h₄]
+  rw [h₄, add_assoc, ← sq (B+B), ← sq slope]
   refine (ENNReal.ofReal_add_le ..).trans ?_
   rw [ENNReal.ofReal_mul (add_nonneg hs hs)]
   refine (add_le_add (mul_le_mul_right hl _) hq).trans ?_
@@ -169,7 +225,7 @@ theorem propagationSaving_le (pairs : ℕ) (ds : List ℝ) (hd : ∀ d ∈ ds, 0
   rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← lintegral_add_left hm]
   refine lintegral_mono fun ω => ?_
   rw [rebate,ite_eq_right hr, ENNReal.ofReal_add (mul_nonneg (add_nonneg hs hs)
-    (le_min hB.le (propagationCredit_nonneg ..))) (sharedSquare_nonneg ..),
+    (le_min hB.le (propagationCredit_nonneg ..))) (creditedSquare_nonneg ..),
     ENNReal.ofReal_mul (add_nonneg hs hs)]
 
 omit pop support in
@@ -207,7 +263,8 @@ def pathRadius (ω : U) : ℝ :=
   slope + min (B+B) (baseRtt (extractHyper ω.1) dep.sender (dep.host r)) / 2
 
 include hk in
-theorem rebate_le_difference (hr : dep.host r ≠ dep.sender) {w v : ℝ}
+theorem rebate_le_difference (hr : dep.host r ≠ dep.sender)
+    (hgate : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp) {w v : ℝ}
     (hw : w ≤ v) (hv : pathRadius dep la c kn r p ≤ v) :
     ENNReal.ofReal ((E * max 0 (w - propagationCredit dep p (dep.host r)))^2) +
       rebate dep la c kn r p ≤ ENNReal.ofReal ((E*v)^2) := by
@@ -252,11 +309,48 @@ theorem rebate_le_difference (hr : dep.host r ≠ dep.sender) {w v : ℝ}
   have hfm : 1/4 - (f-1/2)^2 = m*(1-m) := by
     dsimp only [m]
     nlinarith only [sq_abs (f-1/2)]
-  rw [rebate,ite_eq_right hr,← ENNReal.ofReal_add (sq_nonneg _)
+  rw [rebate,ite_eq_right hr,creditedSquare,ite_eq_right (not_lt.mpr hgate),
+    ← ENNReal.ofReal_add (sq_nonneg _)
     (add_nonneg (mul_nonneg (add_nonneg hs hs) hd) (sharedSquare_nonneg ..))]
   apply ENNReal.ofReal_le_ofReal
   change (E * max 0 (w-z))^2 + ((slope+slope)*d + (1/4 - (f-1/2)^2)*t^2) ≤ _
   rw [hfm]
   exact deductSquare he hs ht hm hd hdt hx (min_le_right ..) hw hv
+
+include hk in
+/-- Even when no plays are possible, the deduction fits in the
+price charged for propagation alone. -/
+theorem rebate_le_pathRadius (hr : dep.host r ≠ dep.sender) :
+    rebate dep la c kn r p ≤ ENNReal.ofReal ((E * pathRadius dep la c kn r p)^2) := by
+  by_cases h : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp
+  · exact (le_add_of_nonneg_left zero_le).trans
+      (rebate_le_difference dep la c hk p r hr h (le_refl (pathRadius dep la c kn r p)) le_rfl)
+  have hb : B+B ≤ baseRtt (extractHyper p.1) dep.sender (dep.host r) :=
+    (show B+B ≤ exclusionThreshold tp from le_max_left ..).trans (lt_of_not_ge h).le
+  rw [rebate, ite_eq_right hr, creditedSquare, ite_eq_left (lt_of_not_ge h), pathRadius, min_eq_left hb]
+  apply ENNReal.ofReal_le_ofReal
+  have hs := radius_nonneg dep la c hk r (le_refl (0 : ℝ))
+  have hB := (tightParams_syncBudget_pos dep la c hk).le
+  have hn : 0 ≤ slope + (B+B)/2 := add_nonneg hs (div_nonneg (add_nonneg hB hB) (by norm_num))
+  refine le_trans ?_ (pow_le_pow_left₀ hn
+    (le_mul_of_one_le_left hn (Real.one_le_exp maxClockLogRate_pos.le)) 2)
+  linarith only [mul_le_mul_of_nonneg_left
+    (min_le_left B (propagationCredit dep p (dep.host r))) (add_nonneg hs hs)]
+
+variable (kn) in
+/-- The sender never admits this remote. No continuous step can
+cover the frame, hence its clock contribution is zero. -/
+theorem width_eq_zero_of_excluded (hr : dep.host r ≠ dep.sender)
+    (hg : exclusionThreshold tp < baseRtt (extractHyper p.1) dep.sender (dep.host r)) (n : ℕ) :
+    width dep la c kn p r n = 0 := by
+  have hgate : syncBaseRttGate dep la c kn ≤ exclusionThreshold tp := by
+    rw [← baseRttCeiling_real]
+    exact le_max_right ..
+  have hex : ¬ tightInGate dep la c kn r p.1 := fun h =>
+    (not_le.mpr (hgate.trans_lt hg)) (((tightInGate_iff_rtt dep la c kn r p.1).mp h).resolve_left hr)
+  apply uncovered_width dep la c p r
+  rintro ⟨k, x, _, hpk, _⟩
+  rw [unifiedTightSolution_plays_none_of_not_inGate dep la c kn p r hex k] at hpk
+  cases hpk
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

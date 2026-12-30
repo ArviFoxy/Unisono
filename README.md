@@ -957,8 +957,15 @@ accounts for the opportunity to act later.
 
 Use `--price-rise N` to test a common delay increase, or
 `--price-admission B R` to reverse the admission decision for
-speaker `R` at capture block `B`. These replays test particular
-choices on a sampled trajectory.
+the host of speaker `R` at capture block `B`. Only that handover's
+ready bit changes. Later decisions use the observations they receive
+in each replay. The five `gain` fields on `AdmissionPrice` sum to the
+change in weighted cost per second over the whole scored window.
+Positive gains favor reversing the decision. `radiusMs` is the sender's
+admission estimate. `intervalMs` gives the distance from its estimated
+clock offset to the farther edge of the interval allowed by returned
+probes. Only the offline check uses both clocks to compute
+`offsetErrorMs`. These replays test individual choices on one draw.
 
 The window report compares the sender's preferred common deadline with
 the one it would choose if timing accrued only on delivery for all
@@ -1063,9 +1070,17 @@ other delays. Half the round trip alone would allow 5 ms. The proof
 averages this effect over the full prior. The receiver still sees only
 local readings and messages.
 
+The `excluded paths` row accounts for remote speakers whose base round
+trip is so long that the sender can never admit them. They contribute
+zero synchronization error and one miss per silent output. The row
+gives a lower bound on the probability of such paths and deducts only
+the part of the clock allowance left after the shared propagation
+calculation. A single rejected handover does not imply that the path
+is excluded.
+
 The `probe deadlines` row prices a sequence of longer waits. A reply
 that misses the first deadline can still meet the next one. The
-known cost already includes the shared propagation deduction.
+known cost includes both deductions.
 If the clock check fails for a long wait, the example uses a shorter
 exchange of at most one block. Failure of that exchange stays in the packet term.
 The reported margin sets this term and the remaining receiver costs

@@ -3911,6 +3911,16 @@ is a coarse finiteness bound.
 
 ### Pricing the sender's probe history
 
+[`ProbeBand.error_le_distance`](../lean/Unisono/Bellman/ClockBand.lean)
+applies the same two extrema in either direction. Suppose a host has
+seen at least one reply from a given peer. With stored intercepts l and
+u, local reading t and relative drift bound d, the peer's offset lies
+in [l − dt, u + dt]. For an estimate x, the sender can therefore bound
+its absolute error by max(0, x − l + dt, u + dt − x). This holds for
+every history of the implemented solution, including rejected offers.
+The evaluator checks this inequality at the chosen handover. It gives
+no probability for where the offset lies inside the interval.
+
 [`ProbeGrid.offset_le`](../lean/Unisono/Bellman/ProbeGrid.lean)
 uses the sender reference time in the clock estimate the receiver used.
 Let W be the synchronization window, F the allowed fence age, s the
@@ -4047,7 +4057,8 @@ base round trip fits only the longer budget.
 For a remote speaker, let L be the slope extrapolation allowance at
 d = 0 and T = min(2B, b). The path pays at least the squared price of
 L + T/2 from a₁ and the increments for deadlines below b. This remains
-true when there is no covering endpoint. For the actual probe radius,
+true when there is no covering endpoint. On paths where admission
+remains possible,
 [`ProbeGrid.rebate_le_difference`](../lean/Unisono/Bellman/ProbePropagation.lean)
 shows that the gross price covers the corrected squared radius plus
 
@@ -4060,8 +4071,24 @@ draw of the path parameters. This allows the split to depend on b.
 `squareLayers_lower` bounds the mean of T² by summing the differences
 of squared deadlines times lower bounds on the probability that b
 exceeds the right endpoint. The sum starts at zero, clips at 2B and
-ignores repeated or decreasing endpoints. Write S for the sum of
-the two lower bounds on savings, with S = 0 for local speakers.
+ignores repeated or decreasing endpoints.
+
+Let G = max(2B, baseRttCeiling(B, maxReplyLag)). If b > G, the sender
+can never admit the remote speaker. The implemented receiver plays no
+frames, so [`width_eq_zero_of_excluded`](../lean/Unisono/Bellman/ProbePropagation.lean)
+gives zero clock width for every frame. The miss cost still applies.
+On these paths T = 2B and we can replace f (1−f) T² by B² + L². The
+linear term is at most 2LB, so the total deduction fits within
+(L + B)². The earlier quadratic lower bound already uses
+max(0, 1/4 − splitMomentCap) of T². Thus the additional deduction is
+
+    (L² + min(1/4, splitMomentCap) (2B)²) × longRttMass(π, G, pairs).
+
+[`propagationSaving_le`](../lean/Unisono/Bellman/ProbePropagation.lean)
+integrates both cases over the full prior. The threshold depends on
+path parameters alone. No independence of the directional split and
+round trip is needed. Write S for the sum of all three deductions,
+with S = 0 for local speakers.
 
 [`ProbeGrid.moment_le_deadlines`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 proves the following inequalities over the full prior.

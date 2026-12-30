@@ -600,8 +600,7 @@ private theorem rebate_paid {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) :
   by_cases hr : dep.host r = dep.sender
   · rw [rebate,ite_eq_left hr]
     exact zero_le
-  have hh := rebate_le_difference dep la c hk p r hr (le_refl (pathRadius dep la c kn r p)) le_rfl
-  exact (le_add_of_nonneg_left zero_le).trans (hh.trans (pathRadius_paid dep la c hk p r hr hd))
+  exact (rebate_le_pathRadius dep la c hk p r hr).trans (pathRadius_paid dep la c hk p r hr hd)
 
 private theorem tail_integral {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs : ℕ) :
     let f := fun ω => paid cfg tp r (fun d => baseTail dep r d ω 0) ds
@@ -751,8 +750,10 @@ private theorem rawWidth_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : 
         (price_nonnegative dep la c hk hd.nonneg) hs))))))
 
 include hk in
-private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : FitsAll tp reserve ds)
-    (n : ℕ) :
+private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ}
+    (hg : dep.host r ≠ dep.sender →
+      baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
+    (hf : FitsAll tp reserve ds) (n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
       knownPaid dep la c kn r reserve ds p n + remainingPaid dep la c kn r reserve ds p n := by
   have hd : ∀ d ∈ ds, 0 < d := fun d h => (hf d h).1
@@ -777,8 +778,8 @@ private theorem width_paid [Fintype H] {reserve : ℝ} {ds : List ℝ} (hf : Fit
     (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
     (mul_le_mul_of_nonneg_left hw (Real.exp_pos _).le) 2)) le_rfl) ?_
   rcases le_total (pathRadius dep la c kn r p) (rawWidth dep la c kn p r n) with hw | hw
-  · exact (rebate_le_difference dep la c hk p r hr le_rfl hw).trans hu
-  exact (rebate_le_difference dep la c hk p r hr hw le_rfl).trans
+  · exact (rebate_le_difference dep la c hk p r hr (hg hr) le_rfl hw).trans hu
+  exact (rebate_le_difference dep la c hk p r hr (hg hr) hw le_rfl).trans
     (le_add_right (le_add_right (pathRadius_paid dep la c hk p r hr hd)))
 
 variable (kn) in
@@ -792,6 +793,8 @@ def receiverExcess (ω : U) (n : ℕ) : ℝ≥0∞ :=
 
 include hk in
 private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
+    (hg : dep.host r ≠ dep.sender →
+      baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
     (hf : FitsAll tp reserve ds) (n : ℕ) :
     ENNReal.ofReal (coveredPath cfg tp r (ProbeBand.oneWay p dep.sender (dep.host r))
       (ProbeBand.oneWay p (dep.host r) dep.sender)) ≤ knownPaid dep la c kn r reserve ds p n := by
@@ -799,7 +802,7 @@ private theorem coveredPath_paid {reserve : ℝ} {ds : List ℝ}
   · rw [coveredPath, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
     exact (ENNReal.ofReal_zero.le).trans zero_le
   have hd : ∀ d ∈ ds, 0 < d := fun d h => (hf d h).1
-  have hp := (rebate_le_difference dep la c hk p r hr
+  have hp := (rebate_le_difference dep la c hk p r hr (hg hr)
     (le_refl (pathRadius dep la c kn r p)) le_rfl).trans (pathRadius_paid dep la c hk p r hr hd)
   have hn : rebate dep la c kn r p ≠ ⊤ := by
     rw [rebate,ite_eq_right hr]
@@ -823,6 +826,8 @@ include hk in
 /-- The receiver timestamps bound the same error even if all sender
 deadlines are missed. Only excess over the paid path can remain. -/
 private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
+    (hg : dep.host r ≠ dep.sender →
+      baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp)
     (hf : FitsAll tp reserve ds) (n : ℕ) :
     ENNReal.ofReal ((E * width dep la c kn p r n)^2) ≤
       knownPaid dep la c kn r reserve ds p n + receiverExcess dep la c kn r p n := by
@@ -830,7 +835,7 @@ private theorem width_paid_receiver {reserve : ℝ} {ds : List ℝ}
   refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
     (mul_nonneg (Real.exp_pos _).le (width_mem dep la c hk p r n).1)
     (mul_le_mul_of_nonneg_left hw (Real.exp_pos _).le) 2)).trans ?_
-  refine le_trans ?_ (add_le_add (coveredPath_paid dep la c hk p r hf n) le_rfl)
+  refine le_trans ?_ (add_le_add (coveredPath_paid dep la c hk p r hg hf n) le_rfl)
   exact (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right _ _))).trans
     (ENNReal.ofReal_add_le ..)
 
@@ -918,9 +923,15 @@ theorem moment_le_capped [Fintype H] (hR : 0 < R) {reserve : Fin R → ℝ}
       ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
       ← mul_add,← sum_add_distrib]
     refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+    by_cases hw : width dep la c kn ω j n = 0
+    · rw [hw, mul_zero, zero_pow (by decide : 2 ≠ 0), ENNReal.ofReal_zero]
+      exact zero_le
+    have hg : dep.host j ≠ dep.sender →
+        baseRtt (extractHyper ω.1) dep.sender (dep.host j) ≤ exclusionThreshold tp :=
+      fun hr => le_of_not_gt fun h => hw (width_eq_zero_of_excluded dep la c kn ω j hr h n)
     rw [cappedPaid, ← min_add_add_left]
-    exact le_min (width_paid dep la c hk ω j (hf j) n)
-      (width_paid_receiver dep la c hk ω j (hf j) n)
+    exact le_min (width_paid dep la c hk ω j hg (hf j) n)
+      (width_paid_receiver dep la c hk ω j hg (hf j) n)
   have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) h
   rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
   exact hm

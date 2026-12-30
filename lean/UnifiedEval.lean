@@ -4280,7 +4280,7 @@ structure RiseAudit where
 inductive SenderChoice where
   | levels (issued proposed : List Float) (gain margin : Float) (review : BufferReview Float)
   | rise (issued proposed : List Float) (room step linear quadratic gain : Float) (audit : RiseAudit)
-  | admission (ready : Bool) (radius margin switchUpper : Float)
+  | admission (ready : Bool) (radius margin switchUpper interval error : Float)
   deriving BEq
 
 def SenderChoice.changed : SenderChoice → Bool
@@ -4395,7 +4395,7 @@ private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Floa
   sent ≤ deadline && cfg.remotes.all (fun dst => act.sends.any (fun x =>
     x.1 == dst && match x.2.1 with | .ping _ => true | _ => false))
 
-set_option maxHeartbeats 400000 in
+set_option maxHeartbeats 600000 in
 /-- Run the shared controller on a single chronologically ordered queue.
 Priorities match State.key. Serial numbers break equal-rank ties in send order. -/
 def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
@@ -4432,6 +4432,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
   let mut traces := Array.replicate R ({} : Playback)
   let mut checked := Array.replicate R ({} : CallbackAudit)
   let mut bands := Vector.replicate H (none : Option (Float × Float))
+  -- A separate view of the very same probes from the sending host.
+  -- Built for the paired decision audit even on the alternate replay.
+  let mut peerBands := Vector.replicate H (none : Option (Float × Float))
   -- Evaluation only. Probe arrivals use sender time and never enter the receiver.
   let mut history := Vector.replicate H ([] : List (Float × Float))
   -- Hidden path data enter only the post-hoc timing check.
@@ -4509,6 +4512,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         pure (dst,AlgObs.received src msg frames (world.hosts[dst].clk.read reach))
     let clk := world.hosts[h].clk
     let now := clk.read t
+    if h == cfg.sender && (request matches some (.admission ..)) then
+      if let .received peer (.pong ..) _ _ := obs then
+        peerBands := peerBands.set peer (ProbeBand.update peer peerBands[peer] ⟨now,obs⟩)
     if timingAudit then
       bands := bands.set h (ProbeBand.update cfg.sender bands[h] ⟨now,obs⟩)
       if h == cfg.sender then
@@ -4580,7 +4586,14 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
               let upper := admissionSwitchUpper R ready cfg.rate params.knobs.syncRisk params.syncBudget radius params.weights
               unless radius.isFinite && margin.isFinite && upper.isFinite do
                 throw "Non-finite sender admission price"
-              visit := some (⟨t,b,.admission ready radius margin upper⟩ : DecisionVisit)
+              let some (l,u) := peerBands[dst] | throw "Clock estimate without a returned probe"
+              let offset := (syncInfoFor params issued dst now).off
+              let interval := ProbeBand.distance l u now offset
+              -- Only this offline check reads the other clock.
+              let error := (offset - (world.hosts[dst].clk.read t - now)).abs
+              unless interval.isFinite && error ≤ interval + 1e-9*(1+now.abs+offset.abs) do
+                throw "Clock estimate outside sender timestamp interval"
+              visit := some ⟨t,b,.admission ready radius margin upper interval error⟩
               if takeProposal then act := setAdmission dst (!ready) action
     if windows && h == cfg.sender then
       if !probed && 2 < params.pingMsgs then
@@ -5310,13 +5323,21 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let pi := Float.acos (-1)
   let reservePrice := ProbeGrid.knownEnergy cfg wait 0 pi 1 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
+  let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
+  let threshold := baseRttCeiling wait.syncBudget wait.knobs.maxReplyLag
+  let squareCredit := (ProbeGrid.radius cfg wait 0 0)^2 +
+    (2 * wait.syncBudget)^2 * min 0.25 (splitMomentCap population.splitCap)
+  check (close (ProbeGrid.exclusionThreshold wait) threshold && 0 < excluded &&
+      close excluded (squareCredit * longRttMass pi threshold 6) &&
+      ProbeGrid.excludedSaving {cfg with host := fun _ => cfg.sender} wait 0 pi 6 == 0)
+    "a remote above the physical gate pays no additional clock error and a local earns no deduction"
   let layers := ProbeGrid.squareLayers pi 3 6 0
   check (close (layers [1,2]) (longRttMass pi 1 6 + 3 * longRttMass pi 2 6 +
       5 * longRttMass pi 3 6) && close (layers [1,2]) (layers [1,1,2,1,4]) &&
       0 < saved && ProbeGrid.propagationSaving {cfg with host := fun _ => cfg.sender}
         wait 0 pi 6 [2] == 0)
     "count disjoint RTT layers through the cap, with no refund on a local clock"
-  check (close (reservePrice + saved) (middle + (cap-middle) *
+  check (close (reservePrice + saved + excluded) (middle + (cap-middle) *
       (ProbeGrid.clockRisk wait 1 pi 6 + forcedMuteProbUpper pi 2 6)) &&
       reservePrice < ProbeGrid.knownEnergy cfg wait 0 pi 2 6 [2] &&
       close (ProbeGrid.knownEnergy cfg wait 0 pi 3 6 [2])
@@ -9190,21 +9211,27 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let clock := sum (fun d => ProbeGrid.clockRisk p (min d cfg.blockDur) pi pairs)
   let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi cfg.blockDur pairs ds
   let saved := speakerMean fun r => ProbeGrid.propagationSaving cfg p r pi pairs ds
+  let excluded := speakerMean fun r => ProbeGrid.excludedSaving cfg p r pi pairs
   let cap := speakerMean fun r => ProbeGrid.energy cfg p r p.syncBudget
   let total := sum (fun _ => 1)
   let base := ProbeGrid.base cfg p
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
-  unless [normal,propagation,clock,fullClock,known,saved,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
+  unless [normal,propagation,clock,fullClock,known,saved,excluded,cap,total,charge].all (fun x => x.isFinite && 0 ≤ x) &&
       (clock ≤ fullClock || agrees clock fullClock) &&
-      agrees (normal + total) cap && saved ≤ normal + propagation &&
-      agrees (normal + propagation + clock) (known + saved) do
+      agrees (normal + total) cap && saved + excluded ≤ normal + propagation &&
+      agrees (normal + propagation + clock) (known + saved + excluded) do
     throw (IO.userError "Invalid probe deadline accounting")
   let clipped := ProbeGrid.squareLayers pi (p.syncBudget + p.syncBudget) pairs 0 ds
+  let beforeGate := c.sync * ProbeBand.sync base (known + excluded)
+  IO.println (s!"{label} excluded paths RTT threshold ms {fmtF (1000*ProbeGrid.exclusionThreshold p) 6} " ++
+    s!"prior mass lower {fmtF (longRttMass pi (ProbeGrid.exclusionThreshold p) pairs) 12} " ++
+    s!"clock reduction ms² {fmtF (1e6*excluded) 9} sync reduction /s at zero remaining energy " ++
+    s!"{fmtF (beforeGate - charge) 6}")
   IO.println (s!"{label} shared propagation clipped RTT lower ms² {fmtF (1e6*clipped) 6} " ++
     s!"clock reduction ms² {fmtF (1e6*saved) 6} " ++
-    s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (known+saved) - charge) 6}")
+    s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (known+saved+excluded) - beforeGate) 6}")
   IO.println (s!"{label} probe deadlines {ds.length} ms {fmtF (1000*(ds.headD 0)) 6} " ++
     s!"to {fmtF (1000*(ds.getLast?.getD 0)) 6} energy ms² first {fmtF (1e6*normal) 6} " ++
     s!"propagation {fmtF (1e6*propagation) 6} clock {fmtF (1e6*fullClock) 6} " ++
@@ -9746,9 +9773,13 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
               s!"reviewGain={review.gain pred} reviewCreditPerSec={credit} " ++
               s!"reviewShortfallPerSec={upper} reviewSelectedPerSec={selected} reviewRegretPerSec={regret} " ++
               s!"reviewSignedPerSec={signed} forecastCeiling={ceiling} {receipt}"
-          | .admission ready radius margin upper =>
+          | .admission ready radius margin upper interval error =>
+            let d := diff t
             s!"ready={ready} radiusMs={1000*radius} marginPerSpeakerSec={margin} " ++
-              s!"proxySwitchUpperPerSpeakerSec={upper}"
+              s!"proxySwitchUpperPerSpeakerSec={upper} intervalMs={1000*interval} " ++
+              s!"offsetErrorMs={1000*error} gainSync={w.sync*d.sync} gainLatency={w.latency*d.latency} " ++
+              s!"gainTracking={w.tracking*d.tracking} gainRoughness={w.roughness*d.roughness} " ++
+              s!"gainMissed={w.missed*d.missed} {alternative}"
         s!"commit=true block={v.block} time={v.atT} {choice}"
     unless (lo t).isFinite && (hi t).isFinite && lo t ≤ gain t && gain t ≤ hi t &&
         cap.isFinite && (clipped t).abs ≤ cap do
@@ -12145,6 +12176,7 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       (trackingTie {v with tracking := 0} objective 7).isNone do
     throw (IO.userError "The tracking crossover must reverse the ranking against silence")
 
+set_option maxHeartbeats 400000 in
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"

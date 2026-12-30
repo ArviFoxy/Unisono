@@ -1652,6 +1652,12 @@ def update (sender : H) (old : Option (K × K)) (ev : AlgEvent H R K) : Option (
     else old
   | _ => old
 
+/-- Error allowed by the two extremal timestamp inequalities at a local
+reading. A sender can apply this to its peer offset at the handover. -/
+def distance (l u now estimate : K) : K :=
+  let pad := sMul drift now
+  sMax s0 (sMax (sSub estimate (sSub l pad)) (sSub (sAdd u pad) estimate))
+
 /-- Distance from the actual affine correction to the more distant
 edge of the interval. Include its variation across the callback. The
 existing admission bound is the fallback even before the first pong. -/
@@ -1663,12 +1669,10 @@ def radius (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
   | none => cap
   | some (l, u) =>
     let endRead := sAdd now (sMul stretch (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
-    let pad := sMul drift endRead
     let slope := sSub sp.2 s1
     let start := sDiv (AlgScalar.ofNat (b * cfg.outBlock r)) cfg.rate
     let delta := sAdd (sSub sp.1 orig) (sMul slope start)
-    let err := sMax (sSub delta (sSub l pad)) (sSub (sAdd u pad) delta)
-    sMin cap (sAdd (sMax s0 err) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
+    sMin cap (sAdd (distance l u endRead delta) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
 
 /-- Convert a physical one-way propagation time to a lower bound
 on elapsed clock time. These path values are for analysis only. -/
@@ -1833,13 +1837,31 @@ def propagationSaving (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     sAdd (sMul (sAdd slope slope) (propagationMeanLower pi b pairs))
       (sMul part (squareLayers pi (sAdd b b) pairs s0 ds))
 
+/-- On a path above this round trip the sender can never admit a
+remote speaker. The additional maximum ensures that the quadratic
+path allowance has reached its cap. -/
+def exclusionThreshold (p : DerivedParams K) : K :=
+  sMax (sAdd p.syncBudget p.syncBudget) (baseRttCeiling p.syncBudget p.knobs.maxReplyLag)
+
+/-- On excluded paths, the rest of the capped propagation square
+and the slope square can also be deducted. The two directions need
+not have the same delay. The missed output charge is unchanged. -/
+def excludedSaving (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    let half := sDiv s1 (sAdd s1 s1)
+    let share := sMin (square half) (splitMomentCap prior.splitCap)
+    let cap := sAdd p.syncBudget p.syncBudget
+    let extra := sAdd (sMul share (square cap)) (square (radius cfg p r s0))
+    sMul extra (longRttMass pi (exclusionThreshold p) pairs)
+
 /-- The shared path is priced once per frame before adding clock
 failures and the unresolved delivery events. -/
 def pathEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi : K) (pairs : Nat) (ds : List K) : K :=
   sSub (sAdd (initialEnergy cfg p r ds)
     (charges cfg p r (fun d => forcedMuteProbUpper pi d pairs) ds))
-    (propagationSaving cfg p r pi pairs ds)
+    (sAdd (propagationSaving cfg p r pi pairs ds) (excludedSaving cfg p r pi pairs))
 
 /-- On a clock failure at the full budget, try the shorter reserve.
 The packet term must then cover failure at that shorter deadline. -/
