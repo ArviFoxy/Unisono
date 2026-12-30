@@ -10,7 +10,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 /-!
 # Pricing repeated private extremes at the actual probe deadlines
 
-Align a grid to the capture of each frame. Every failed cell contains
+Align a grid to the capture of each frame. Every failed quarter contains
 a whole run on that grid. Charge runs with few bounded private draws
 to the binomial tail. The rest need multiple disjoint exchanges that
 fail despite bounded draws. Each deadline pays its own
@@ -31,7 +31,7 @@ set_option linter.concreteInstances false
 local notation "E" => Real.exp maxClockLogRate
 local notation "D" => Real.exp (-maxClockLogRate)
 
-/-- Left-align at the first grid point at or after the cell boundary.
+/-- Left-align at the first grid point at or after the quarter boundary.
 The last attempt must end strictly before the right boundary. -/
 private theorem aligned {a y w s L : ℝ} (hL : 0 < L) (hs : L < s)
     (ha : a ≤ y) (hy : y + s ≤ a + w) :
@@ -225,20 +225,21 @@ private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
   · linarith only [hl]
 
 /-- More than k disjoint exchange intervals inside a single failed
-cell, each with the indicated obstruction. Intervals are open at the
+quarter, each with the indicated obstruction. Intervals are open at the
 left endpoint, so one transmission cannot serve two witnesses. -/
-def failedCell (n : ℕ) (d : ℝ) (k : ℕ) (P : ℝ → Prop) : Prop :=
+def failedCell (purpose : ProbeUse) (n : ℕ) (d : ℝ) (k : ℕ) (P : ℝ → Prop) : Prop :=
   let now := rs ((W).source.capture n)
-  ∃ (l : ℝ) (xs : Finset ℝ), now + anchor dep la c kn r ≤ l ∧ l + step tp ≤ now + E * lag + A ∧
+  ∃ (l : ℝ) (xs : Finset ℝ), searchLeft dep la c kn r purpose now ≤ l ∧
+    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
     k < xs.card ∧
     (∀ x ∈ xs, ∀ y ∈ xs, x < y → x + attemptSpan tp d ≤ y) ∧
-    ∀ x ∈ xs, l ≤ x ∧ x + attemptSpan tp d < l + step tp ∧ P x
+    ∀ x ∈ xs, l ≤ x ∧ x + attemptSpan tp d < l + probeWindow tp ∧ P x
 
-theorem failedCell_map {n k : ℕ} {d : ℝ} {P Q : ℝ → Prop}
-    (h : failedCell dep la c kn p r n d k P)
-    (hf : ∀ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x →
-      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A → P x → Q x) :
-    failedCell dep la c kn p r n d k Q := by
+theorem failedCell_map {purpose : ProbeUse} {n k : ℕ} {d : ℝ} {P Q : ℝ → Prop}
+    (h : failedCell dep la c kn p r purpose n d k P)
+    (hf : ∀ x, searchLeft dep la c kn r purpose (rs ((W).source.capture n)) ≤ x →
+      x + attemptSpan tp d ≤ searchRight dep la c kn r purpose (rs ((W).source.capture n)) → P x → Q x) :
+    failedCell dep la c kn p r purpose n d k Q := by
   obtain ⟨l,xs,hl,hu,hk,hs,hp⟩ := h
   refine ⟨l,xs,hl,hu,hk,hs,fun x hx => ?_⟩
   obtain ⟨ha,hb,hx⟩ := hp x hx
@@ -246,9 +247,9 @@ theorem failedCell_map {n k : ℕ} {d : ℝ} {P Q : ℝ → Prop}
 
 include hk in
 theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
-    (hf : Fits tp d) (ho : outage dep la c kn p r d n)
+    {purpose : ProbeUse} (hf : Fits tp d) (ho : outage dep la c kn p r purpose d n)
     (hn : ¬extremeRun dep la c kn p r d z n) :
-    failedCell dep la c kn p r n d z.maxQuiet
+    failedCell dep la c kn p r purpose n d z.maxQuiet
       (fun x => boundedFailure dep la c kn p r d x z) := by
   let now := rs ((W).source.capture n)
   let L := attemptSpan tp d
@@ -256,20 +257,20 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
   have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le
     (span_ge dep la c kn hk hf.nonneg)
   obtain ⟨l,hl,hu,ho⟩ := ho
+  obtain ⟨hl',hu'⟩ := search_contains dep la c kn r purpose now
   have h₁ : a ≤ l - now := by
-    dsimp only [a,now,anchor]
-    linarith only [hl]
-  have h₂ : l - now + step tp ≤ a + searchSpan cfg tp r := by
+    dsimp only [a,anchor]
+    linarith only [hl'.trans hl]
+  have h₂ : l - now + probeWindow tp ≤ a + searchSpan cfg tp r := by
     rw [search_eq dep la c kn r hr]
-    dsimp only [now]
-    linarith only [hu]
+    linarith only [hu.trans hu']
   obtain ⟨j,hj,hfit⟩ := aligned hL hf.room h₁ h₂
   have hh : ¬streak dep la c kn p r n (a+j*L) L z (attempts tp d) := fun h => hn ⟨j,hj,h⟩
   let slots := quiet dep la c kn p r n (a+j*L) L z (attempts tp d)
   let atSlot (m : ℕ) := now + (a + j*L + m*L)
   have mono : StrictMono atSlot := fun _ _ h =>
     add_lt_add_right (add_lt_add_right (mul_lt_mul_of_pos_right (by exact_mod_cast h) hL) _) _
-  refine ⟨l,slots.image atSlot,show now + a ≤ l by linarith only [h₁],hu,?_,?_,?_⟩
+  refine ⟨l,slots.image atSlot,hl,hu,?_,?_,?_⟩
   · rw [card_image_of_injective _ mono.injective]
     exact lt_of_not_ge hh
   · intro x hx y hy hxy
@@ -283,20 +284,20 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
   obtain ⟨hmt,hq⟩ := mem_filter.mp hm
   obtain ⟨hlo,hhi⟩ := hfit m (mem_range.mp hmt)
   have hx : l ≤ atSlot m := by dsimp only [atSlot,L]; linarith only [hlo]
-  have hx' : atSlot m + L < l + step tp := by dsimp only [atSlot,L]; linarith only [hhi]
+  have hx' : atSlot m + L < l + probeWindow tp := by dsimp only [atSlot,L]; linarith only [hhi]
   refine ⟨hx,hx',bounded_of_quiet dep la c kn p r hq (ho _ hx ?_)⟩
   change atSlot m + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hx'
   simpa only [atSlot,now,add_assoc] using hx'
 
 /-- The unpriced event still requires the whole outage at this deadline. -/
-def filteredFailure (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  if extremeRun dep la c kn ω r d z n then 0 else remainingFailure dep la c kn r d ω n
+def filteredFailure (purpose : ProbeUse) (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if extremeRun dep la c kn ω r d z n then 0 else remainingFailure dep la c kn r purpose d ω n
 
 include hk in
 theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : MarkBudget ℝ} {n : ℕ}
-    (hf : Fits tp d) (hp : filteredFailure dep la c kn r d z p n ≠ 0) :
+    {purpose : ProbeUse} (hf : Fits tp d) (hp : filteredFailure dep la c kn r purpose d z p n ≠ 0) :
     baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ d ∧
-    failedCell dep la c kn p r n d z.maxQuiet
+    failedCell dep la c kn p r purpose n d z.maxQuiet
       (fun x => boundedFailure dep la c kn p r d x z) := by
   unfold filteredFailure remainingFailure at hp
   split at hp
@@ -380,13 +381,13 @@ private theorem admissionPaid_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (h
 both the probe deadline and the wire cutoff. -/
 def admissionResidual (d cut : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ cut then
-    filteredFailure dep la c kn r d z ω n else 0
+    filteredFailure dep la c kn r .admission d z ω n else 0
 
 include hk in
 theorem admissionResidual_witness {d cut : ℝ} {z : MarkBudget ℝ} {n : ℕ} (hf : Fits tp d)
     (hp : admissionResidual dep la c kn r d cut z p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r n d z.maxQuiet
+    failedCell dep la c kn p r .admission n d z.maxQuiet
       (fun x => boundedFailure dep la c kn p r d x z) := by
   unfold admissionResidual at hp
   split at hp
@@ -451,7 +452,7 @@ wait has already been included in the length of the attempt. -/
 theorem admissionResidual_retry_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
     (hp : admissionResidual dep la c kn r d cut (.repeated z k) p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r n d k fun x =>
+    failedCell dep la c kn p r .admission n d k fun x =>
       ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
         sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
         ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
@@ -561,7 +562,7 @@ def Thresholds (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ) : Prop :=
 variable (kn) (ds : Fin R → List ℝ) (z : Fin R → ℝ → ℝ)
 
 def filteredPaid (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => filteredFailure dep la c kn r d (.ordinary (z r d)) ω n) (ds r)
+  paid cfg tp r (fun d => filteredFailure dep la c kn r .timing d (.ordinary (z r d)) ω n) (ds r)
 
 /-- Only the joint event with an actual bounded-draw failure remains.
 An empty deadline list leaves the original fallback cost unchanged. -/
@@ -625,10 +626,10 @@ private theorem paid_split (ω : U) (n : ℕ) :
   induction ds r with
   | nil => simp only [paid,zero_add,le_refl,and_self]
   | cons d xs ih =>
-    have h : filteredFailure dep la c kn r d (.ordinary (z r d)) ω n ≤
-        remainingFailure dep la c kn r d ω n ∧
-        remainingFailure dep la c kn r d ω n ≤
-        extremeCharge dep la c kn r d (.ordinary (z r d)) ω n + filteredFailure dep la c kn r d (.ordinary (z r d)) ω n := by
+    have h : filteredFailure dep la c kn r .timing d (.ordinary (z r d)) ω n ≤
+        remainingFailure dep la c kn r .timing d ω n ∧
+        remainingFailure dep la c kn r .timing d ω n ≤
+        extremeCharge dep la c kn r d (.ordinary (z r d)) ω n + filteredFailure dep la c kn r .timing d (.ordinary (z r d)) ω n := by
       unfold filteredFailure extremeCharge
       by_cases hh : extremeRun dep la c kn ω r d (.ordinary (z r d)) n
       · rw [ite_eq_left hh,ite_eq_left hh,add_zero]

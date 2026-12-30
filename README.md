@@ -679,12 +679,18 @@ The line marked `including retry exhaustion` pays enough to rule out
 exhausted link-layer retries as the sole cause of a remaining probe
 failure. A short deadline can charge many routes for propagation.
 A long deadline leaves fewer attempts in the same clock window.
+The proof counts disjoint attempts in a sliding quarter of the
+synchronization window. The finite log uses cells half this long to
+certify coverage at any alignment. A gap in the log can therefore
+leave the replay inconclusive even when the sender has enough replies.
 The evaluator also checks the first deadline on its grid that covers
 all remote delivery cutoffs. These deadlines only affect the proof.
 
 The `request ordinary drops` line adds an allowance for packet loss
-on either leg of a probe. It covers every link regime the packet
-could encounter before its deadline. A high drop probability and a
+on either leg of a probe. The reported `release window` covers every
+link regime that could affect a timely original's clock header. It
+ends one synchronization window after capture plus allowances for
+clock drift, sampling and delivery. A high drop probability and a
 short round trip can be unlikely together because they share the same
 network conditions. The evaluator shows an exponential moment bound
 (`moment`) and a Gaussian bound on that joint event (`projected`).

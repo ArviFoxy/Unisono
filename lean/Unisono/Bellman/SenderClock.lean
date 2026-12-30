@@ -6,7 +6,7 @@ public import Unisono.Bellman.RequestBuffer
 # From failed probe exchanges to missed output samples
 
 A valid pong advances the sender's estimate timestamp even when
-completed windows rotate. A short reply in every analysis cell then
+completed windows rotate. A timely reply in every open quarter then
 controls the sender's actual RTT gate, and hence the header on a
 timely audio packet. Charge an unconfirmed request to its own capture
 frame. This avoids multiplying the probe failure probability by the
@@ -208,23 +208,20 @@ private theorem header_state (hR : 0 < R) (b : ℕ) (h : min kn.maxReplyLag kn.m
   exact h
 
 /-- The sender admits the actual clock header on block b whenever
-all price cells are covered. Both admission tests use the same edge,
-even if later pongs displaced the short exchange. -/
-theorem ready_of_cells (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
-    (hs : ∀ i < ProbeGrid.cells tp, ProbeGrid.short dep la c kn p r d
-      (ProbeGrid.left tp (now b) i)) :
+every open quarter of the history has a timely observation. Both
+admission tests use the same edge, even after a later update. -/
+theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
+    (hs : ProbeGrid.timelyThroughout dep la c kn p r (now b) d) :
     (header dep la c hk p r b).ready = true := by
   simp only [ProbeGrid.admits,Bool.and_eq_true] at had
   obtain ⟨⟨⟨hc,hw⟩,hf⟩,hd⟩ := had
-  have hw' : ProbeGrid.step tp + ProbeGrid.step tp ≤ (tp).fenceAge := of_decide_eq_true hw
-  rw [ProbeGrid.step_eq] at hw'
-  have hw'' : 1/4 * SWin ≤ (tp).fenceAge := by
-    change SWin/8 + SWin/8 ≤ _ at hw'
-    linarith only [hw']
+  have hw' : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true hw
+  rw [ProbeGrid.probeWindow_eq] at hw'
+  have hw'' : 1/4 * SWin ≤ (tp).fenceAge := hw'
   have hl : now b - ProbeGrid.span tp ≤ now b - (tp).fenceAge := by
     change now b - (SWin + SWin + (tp).fenceAge) ≤ _
     linarith only [hk.syncWin_pos]
-  obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c hk p r hl
+  obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r hl
     (by linarith only [hw''] : now b - (tp).fenceAge + 1/4 * SWin ≤ now b) le_rfl hs
   have htime := (handover_facts dep la c hk p b).1
   have hlt : k < bStep b := hv.step_lt_of_read_lt (by rw [htime]; exact h₂)
@@ -232,7 +229,7 @@ theorem ready_of_cells (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
   rw [htime] at he₂
   have hage : now b - e.refTime ≤ (tp).fenceAge := by linarith only [h₁,he₁]
   have hcov := (tightSyncWinInv_run dep la c hk p la (bStep b)).edges_cov _ _ he
-  have hr := ProbeGrid.edgeRadius_le_of_short dep la c hk p r hcov he₂ hage
+  have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r hcov he₂ hage
     (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hs
   obtain ⟨hs₁,hs₂⟩ := header_state dep la c hk p (Nat.zero_lt_of_lt r.isLt) b (of_decide_eq_true hc)
   unfold header syncInfoFor
@@ -247,8 +244,9 @@ theorem ready_of_replay (b : ℕ) (xs : List (ℝ × ℝ))
     (hv : ∀ x ∈ xs, ProbeGrid.observed dep la c kn p r x)
     (h : ProbeGrid.admits cfg tp b (ProbeGrid.allowance tp (now b) xs)) :
     (header dep la c hk p r b).ready = true :=
-  ready_of_cells dep la c hk p r b h (ProbeGrid.short_of_allowance dep la c p r (now b) xs hv
-    (of_decide_eq_true (Bool.and_eq_true_iff.mp h).2))
+  ready_of_timely dep la c hk p r b h (ProbeGrid.timely_of_cells dep la c hk p r
+    (ProbeGrid.short_of_allowance dep la c p r (now b) xs hv
+      (of_decide_eq_true (Bool.and_eq_true_iff.mp h).2)))
 
 end Admission
 
@@ -305,6 +303,24 @@ private theorem hand_span {b n : ℕ} (hl : b*B ≤ n) (hu : n < (b+1)*B)
   change hand b - cap n ≤ E * ((B : ℝ) / dep.rate) + (0 + gap + τ)
   linarith only [htime,ht']
 
+omit pop support [Fintype H] [DecidableEq H] in
+include hk in
+/-- The age test already pays for the entire delay to handover,
+including the wait to the end of the capture block. -/
+private theorem handover_le_age :
+    E * (E * (cfg).blockDur + supplyDeadline dep.rate B 0 τ) ≤ syncAge cfg tp r τ 0 := by
+  rw [syncAge,lag,AlgConfig.blockDur,capBlock_eq,maxClockLogRateK_eq]
+  change E * (E * ((B : ℝ) / dep.rate) + supplyDeadline dep.rate B 0 τ) ≤
+    E * (supplyDeadline dep.rate B 0 τ + E * (dep.speakerLead r + (cfg).outBlockDur r) +
+      E * (((((0+1)*B+1 : ℕ) : ℝ) / dep.rate) + kn.syncUpdatePeriod))
+  apply mul_le_mul_of_nonneg_left _ (Real.exp_pos _).le
+  rw [add_comm (E * _)]
+  refine add_le_add (le_add_of_nonneg_right ?_) (mul_le_mul_of_nonneg_left ?_ (Real.exp_pos _).le)
+  · exact mul_nonneg (Real.exp_pos _).le (add_nonneg (dep.speakerLead_pos r).le
+      (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le))
+  · exact (div_le_div_of_nonneg_right (Nat.cast_le.mpr (by omega)) dep.rate_pos.le).trans
+      (le_add_of_nonneg_right hk.syncUpdatePeriod_pos.le)
+
 /-- Every frame in an unconfirmed timely block lies in the probe
 failure set. We will use a different such frame for every selected slot. -/
 private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start δ)
@@ -319,13 +335,14 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
   have hb : start ≤ b := le_of_not_gt fun h =>
     hstart (hu.trans_le (Nat.mul_le_mul_right B h))
   have hready := admits_later dep la c start δ hb ha
-  refine hn (.inr ⟨b,le_rfl,ht,ready_of_cells dep la c hk p r b hready ?_,by simpa only [Nat.sub_self] using hw⟩)
-  intro i hi
-  obtain ⟨hl',hu'⟩ := ProbeGrid.cell_mem tp hk.syncWin_pos (rs (hand b)) hi
+  refine hn (.inr ⟨b,le_rfl,ht,ready_of_timely dep la c hk p r b hready ?_,by simpa only [Nat.sub_self] using hw⟩)
+  intro l hl' hu'
   obtain ⟨hc₁,hc₂⟩ := hand_span dep la c hk p r τ hl hu ht
   have hlo := ((W).clock dep.sender).strictMono.monotone hc₁
-  have hhi := ((unifiedWorld_clock_sub_bounds dep p dep.sender hc₁).2.trans
-    (mul_le_mul_of_nonneg_left hc₂ (Real.exp_pos _).le)).trans hm
+  have hhand := (unifiedWorld_clock_sub_bounds dep p dep.sender hc₁).2.trans
+    (mul_le_mul_of_nonneg_left hc₂ (Real.exp_pos _).le)
+  have hhi := hhand.trans hm
+  have hwin := hhand.trans ((handover_le_age dep la c hk r τ).trans hw)
   have hnA : 0 ≤ A := by
     have hf := tightParams_fenceAge_pos dep la c hk
     have hrt := tightParams_pongRttCap_pos dep la c hk
@@ -335,7 +352,11 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
   have hnE := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
   by_contra hq
-  exact hs ⟨_,by linarith only [hlo,hl',hnA,hnE],by linarith only [hhi,hu'],hq⟩
+  refine hs ⟨l,max_le ?_ ?_,le_min ?_ ?_,hq⟩
+  · linarith only [hlo,hl',hnA,hnE]
+  · exact (sub_le_sub_right hlo _).trans hl'
+  · linarith only [hhi,hu']
+  · exact hu'.trans (sub_le_iff_le_add'.mp hwin)
 
 omit [Fintype H] in
 private theorem frame_duration (i : ℕ) :

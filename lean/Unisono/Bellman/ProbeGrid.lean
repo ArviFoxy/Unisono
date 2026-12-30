@@ -6,12 +6,12 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 /-!
 # Bounding the sender's clock estimate by valid probe arrivals
 
-Any closed estimation window contains an entire analysis cell. A
-missing quarter-window also contains an entire cell. Thus the largest
-of the cell minima bounds the sender's clock error even when rotation
-of the active window depends on the probes. A missing cell restores
-the ordinary admission bound. No independence of the packet delays,
-host clocks, transport history or choice of playback times is needed.
+One timely observation in every open quarter of the estimation history
+suffices for the sender's actual clock update. The finite replay can
+certify this by covering cells half as long. The probability bound
+charges a missing quarter, so a single empty replay cell need not
+count as a probe outage. Neither bound assumes independence from
+window rotation or playback selection.
 -/
 
 @[expose] public noncomputable section
@@ -31,6 +31,11 @@ section Cells
 
 theorem step_eq (q : DerivedParams ℝ) : step q = q.knobs.syncWin / 8 := by
   change q.knobs.syncWin / (1+1) / (1+1) / (1+1) = _
+  ring
+
+theorem probeWindow_eq (q : DerivedParams ℝ) : probeWindow q = 1/4 * q.knobs.syncWin := by
+  change step q + step q = _
+  rw [step_eq]
   ring
 
 private theorem interior (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
@@ -231,8 +236,31 @@ def short (d lo : ℝ) : Prop :=
     x.2 / 2 + s * F ≤ d
 
 variable (kn) in
+/-- An exchange strictly inside a quarter-window, as required by the
+edge updater even at a rotation or a handover. -/
+def timely (d lo : ℝ) : Prop :=
+  ∃ x, observed dep la c kn p r x ∧ lo < x.1 ∧ x.1 < lo + probeWindow tp ∧
+    x.2 / 2 + s * F ≤ d
+
+variable (kn) in
+def timelyThroughout (ref d : ℝ) : Prop :=
+  ∀ a, ref - span tp ≤ a → a + probeWindow tp ≤ ref → timely dep la c kn p r d a
+
+include hk in
+/-- A half-open replay cell fits strictly inside every open quarter,
+including when the left endpoint is exactly on the replay grid. -/
+theorem timely_of_cells {ref d : ℝ}
+    (hs : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
+    timelyThroughout dep la c kn p r ref d := by
+  intro a ha hb
+  have hw : a + 1/4 * kn.syncWin ≤ a + probeWindow tp := by rw [probeWindow_eq]; exact le_rfl
+  obtain ⟨i,hi,hl,hu⟩ := interior tp hk.syncWin_pos ha hw hb
+  obtain ⟨x,hx,h₁,h₂,h₃⟩ := hs i hi
+  exact ⟨x,hx,hl.trans_le h₁,h₂.trans_le hu,h₃⟩
+
+variable (kn) in
 def supports (ref d : ℝ) : Prop :=
-  0 ≤ d ∧ (B ≤ d ∨ ∀ i < cells tp, short dep la c kn p r d (left tp ref i))
+  0 ≤ d ∧ (B ≤ d ∨ timelyThroughout dep la c kn p r ref d)
 
 variable (kn) in
 /-- The best price supported by the entire trace. Any subset of the
@@ -250,13 +278,15 @@ include hk in
 private theorem price_cap (ref : ℝ) : price dep la c kn p r ref ≤ B :=
   price_le dep la c p r ⟨(tightParams_syncBudget_pos dep la c hk).le,Or.inl le_rfl⟩
 
+include hk in
 /-- No completeness requirement on the finite log. Reordering, lost
 probes and cutting the replay short cannot invalidate this direction. -/
 theorem price_le_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
     (hv : ∀ x ∈ xs, observed dep la c kn p r x) :
     price dep la c kn p r ref ≤ allowance tp ref xs := by
   obtain ⟨hn,hm⟩ := max_bounds tp ref xs
-  refine price_le dep la c p r ⟨hn, or_iff_not_imp_left.mpr fun h i hi => ?_⟩
+  refine price_le dep la c p r ⟨hn, or_iff_not_imp_left.mpr fun h =>
+    timely_of_cells dep la c hk p r (fun i hi => ?_)⟩
   obtain ⟨x,hx,hl,hr,hu⟩ := winning (hm i hi) (lt_of_not_ge h)
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
@@ -270,26 +300,25 @@ theorem short_of_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
   obtain ⟨x,hx,hl,hr,hu⟩ := winning ((max_bounds tp ref xs).2 i hi) hd
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
-include hk in
 theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
     (hw : a + 1/4 * kn.syncWin ≤ b) (hb : b ≤ ref)
-    (hd : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
+    (hd : timelyThroughout dep la c kn p r ref d) :
     ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
       a < rs t ∧ rs t < b ∧ ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d := by
-  obtain ⟨i,hi,hl,hu⟩ := interior tp hk.syncWin_pos ha hw hb
-  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hr⟩,h₁,h₂,h₃⟩ := hd i hi
+  have hq : a + probeWindow tp ≤ b := by rw [probeWindow_eq]; exact hw
+  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hr⟩,h₁,h₂,h₃⟩ := hd a ha (hq.trans hb)
   rw [hx] at h₁ h₂
   rw [hr] at h₃
-  exact ⟨k,t,u,v,y,z,hv,hl.trans_le h₁,h₂.trans_le hu,h₃⟩
+  exact ⟨k,t,u,v,y,z,hv,h₁,h₂.trans_le hq,h₃⟩
 
 include hk in
 /-- Prior to admission, cover the minimum RTT actually used by the
 sender. An offset bound alone would only control the sum of directional
 minima, which can come from two different exchanges. -/
-theorem edgeRadius_le_of_short {ref d : ℝ} {e : AlgEdgeEst ℝ}
+theorem edgeRadius_le_of_timely {ref d : ℝ} {e : AlgEdgeEst ℝ}
     (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
     (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
-    (hs : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
+    (hs : timelyThroughout dep la c kn p r ref d) :
     edgeRadius tp e ref ≤ B := by
   have hw : ref - span tp ≤ e.refTime - 2 * kn.syncWin := by
     change ref - (kn.syncWin + kn.syncWin + F) ≤ _
@@ -299,7 +328,7 @@ theorem edgeRadius_le_of_short {ref d : ℝ} {e : AlgEdgeEst ℝ}
   · have hq : rs a + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
       linarith only [hk.syncWin_pos]
     obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
-      witness dep la c hk p r (hw.trans hl) hq (hu.trans ht) hs
+      witness dep la c p r (hw.trans hl) hq (hu.trans ht) hs
     have hm := (h k k t u v y z t u v y z hp hp h₁ h₂ h₁ h₂).2
     have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
     have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
@@ -311,7 +340,7 @@ theorem edgeRadius_le_of_short {ref d : ℝ} {e : AlgEdgeEst ℝ}
     rcases le_max_iff.mp hm with hm | hm
     · linarith only [hm,hmove,hf]
     · linarith only [hm,hmove,hprice,hd]
-  obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c hk p r (hw.trans hl) hm (hu.trans ht) hs
+  obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c p r (hw.trans hl) hm (hu.trans ht) hs
   exact (h k t u v y z hp h₁.le h₂).elim
 
 local notation "rate" => hostPairClockRate dep p (dep.host r)
@@ -344,11 +373,11 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
   · have hw : rs t₀ + 1/4 * kn.syncWin ≤ rs t₀ + 1/2 * kn.syncWin := by
       linarith only [hk.syncWin_pos]
     obtain ⟨k,tm,u,v,y,z,hp,hl,hu,hb⟩ :=
-      witness dep la c hk p r (aux.trans hlo) hw (hhi.trans he') hd
+      witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
     have hq := h k k tm u v y z tm u v y z hp hp hl hu hl hu
     exact (min_le_right ..).trans (by linarith only [hq,hb])
   · obtain ⟨k,tm,u,v,y,z,hp,hl,hu,_⟩ :=
-      witness dep la c hk p r (aux.trans hlo) hw (hhi.trans he') hd
+      witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
     exact (h k tm u v y z hp hl.le hu).elim
 
 local notation "stateAt" m:max => tightHostStateAt dep la c kn (W) la (dep.host r) m
@@ -604,33 +633,51 @@ private theorem span_of_cover {n : ℕ} (a : Endpoint n) :
       (tightSpeakerHardLatencyCap_pos dep r hk).le (by linarith only [hx',hu,hd]))
 
 
+/-- Timing refers to the clock actually used at playback. Admission
+refers to a timely original's header at handover. -/
+inductive ProbeUse
+  | timing
+  | admission
+
 variable (kn) in
-/-- Some complete probe cell in the possible time window of this source
+def searchLeft (purpose : ProbeUse) (now : ℝ) : ℝ :=
+  let lo := now - E * (E / dep.rate) - A - span tp
+  match purpose with
+  | .timing => lo
+  | .admission => max lo (now - span tp)
+
+variable (kn) in
+def searchRight (purpose : ProbeUse) (now : ℝ) : ℝ :=
+  let hi := now + E * lag + A
+  match purpose with
+  | .timing => hi
+  | .admission => min hi (now + kn.syncWin)
+
+variable (kn) in
+omit pop support in
+/-- A single capture-relative lattice covers both uses. -/
+theorem search_contains (purpose : ProbeUse) (now : ℝ) :
+    now - E * (E / dep.rate) - A - span tp ≤ searchLeft dep la c kn r purpose now ∧
+    searchRight dep la c kn r purpose now ≤ now + E * lag + A := by
+  cases purpose
+  · exact ⟨le_rfl,le_rfl⟩
+  · exact ⟨le_max_left .., min_le_left ..⟩
+
+variable (kn) in
+/-- Some open quarter-window in the possible time window of this source
 frame has no timely response. The event uses the sender's exchanges and
 the capture time. It does not test which request or frame was played. -/
-def TooSlow (d : ℝ) (n : ℕ) : Prop :=
+def TooSlow (purpose : ProbeUse) (d : ℝ) (n : ℕ) : Prop :=
   let now := rs ((W).source.capture n)
-  ∃ l, now - E * (E / dep.rate) - A - span tp ≤ l ∧ l + step tp ≤ now + E * lag + A ∧
-    ¬ short dep la c kn p r d l
-
-omit pop support [DecidableEq H] in
-theorem cell_mem (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
-    (ref : ℝ) {i : ℕ} (hi : i < cells q) :
-    ref - span q ≤ left q ref i ∧ left q ref i + step q ≤ ref := by
-  have hd : 0 < step q := (step_eq q).symm ▸ div_pos hw (by norm_num)
-  have hl : left q ref i = ref - span q + (i : ℝ) * step q := rfl
-  rw [hl]
-  refine ⟨le_add_of_nonneg_right (by positivity), ?_⟩
-  have h : ((i : ℝ)+1) * step q ≤ span q := by
-    rw [← Nat.cast_add_one, ← le_div_iff₀ hd]
-    exact (Nat.le_floor_iff' (Nat.succ_ne_zero i)).mp hi
-  linarith only [h]
+  ∃ l, searchLeft dep la c kn r purpose now ≤ l ∧
+    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
+    ¬ timely dep la c kn p r d l
 
 include hk in
 /-- Selection of a favorable or unfavorable request by the controller
 cannot increase the price beyond this bound on the probe history. -/
 theorem rawWidth_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
-    (hf : ¬ TooSlow dep la c kn p r d n) :
+    (hf : ¬ TooSlow dep la c kn p r .timing d n) :
     rawWidth dep la c kn p r n ≤ radius cfg tp r d := by
   refine Real.sSup_le ?_ (radius_nonneg dep la c hk r hd)
   rintro x ⟨a,rfl⟩
@@ -642,16 +689,18 @@ theorem rawWidth_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
   rw [hti] at hage
   unfold endpoint
   rw [hsy,Option.elim_some]
-  refine radius_mono dep la c r (price_le dep la c p r ⟨hd,Or.inr fun i hi => ?_⟩)
-  obtain ⟨hl,hu⟩ := cell_mem tp hk.syncWin_pos info.refTime hi
+  refine radius_mono dep la c r (price_le dep la c p r ⟨hd,Or.inr fun l hl hu => ?_⟩)
   obtain ⟨he,he'⟩ := span_of_cover dep la c hk p r a
   by_contra hn
-  exact hf ⟨left tp info.refTime i,by linarith only [hl,he,(abs_le.mp hage).2],
-    by linarith only [hu,he',(abs_le.mp hage).1],hn⟩
+  refine hf ⟨l,?_,?_,hn⟩
+  · simp only [searchLeft]
+    linarith only [hl,he,(abs_le.mp hage).2]
+  · simp only [searchRight]
+    linarith only [hu,he',(abs_le.mp hage).1]
 
 include hk in
 theorem width_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
-    (hf : ¬ TooSlow dep la c kn p r d n) :
+    (hf : ¬ TooSlow dep la c kn p r .timing d n) :
     width dep la c kn p r n ≤ radius cfg tp r d :=
   (width_le_raw dep la c hk p r n).trans (rawWidth_of_probes dep la c hk p r n hd hf)
 
@@ -661,7 +710,7 @@ variable (kn) in
 /-- Increment over the ordinary synchronization price, per unit
 of captured audio. The increase is zero for a local speaker. -/
 def excess (d : Fin R → ℝ) (n : ℕ) : ℝ :=
-  (R : ℝ)⁻¹ * ∑ j, if TooSlow dep la c kn p j (d j) n
+  (R : ℝ)⁻¹ * ∑ j, if TooSlow dep la c kn p j .timing (d j) n
     then max 0 (priceSq j B - priceSq j (d j)) else 0
 
 variable (kn) in
@@ -673,7 +722,7 @@ variable (kn) in
 def ordinary (d : Fin R → ℝ) : ℝ :=
   (ProbeBand.rms fun j => E * radius cfg tp j (d j))^2
 
-/-- Even if every cell fails, the excess can charge at most the
+/-- Even if every quarter fails, the excess can charge at most the
 squared admission radius, independent of the chosen threshold. -/
 theorem excess_le (d : Fin R → ℝ) (n : ℕ) :
     excess dep la c kn p d n ≤ ordinary dep la c kn (fun _ => B) := by
@@ -733,7 +782,7 @@ private theorem endpoint_le_replay {n : ℕ} (a : Endpoint n) (xs : List (ℝ ×
   apply radius_mono dep la c r
   cases (stateAt a.m).sync with
   | none => exact le_rfl
-  | some info => exact price_le_allowance dep la c p r info.refTime xs hx
+  | some info => exact price_le_allowance dep la c hk p r info.refTime xs hx
 
 /-- A finite log can omit observations. At a block boundary the two
 endpoints can have different histories. Repeated covers earn no charge. -/

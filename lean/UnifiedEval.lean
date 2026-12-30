@@ -5611,14 +5611,23 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.macCut ⟨limit, 2, 0⟩ == 1 && ProbeGrid.macCut ⟨limit, -1, 0⟩ < 1 &&
       ProbeGrid.markTail ⟨limit, 1/2, 0⟩ > ProbeGrid.markTail (.ordinary limit))
     "charge one original transmission and all retries without weakening the other mark thresholds"
+  let release := ProbeGrid.releaseWindow cfg test test.tick
+  check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
+      close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
+      release < fast * ProbeGrid.searchSpan cfg test 0 + fast/cfg.rate + test.tick)
+    "ordinary drops cover the timely header history, sample period and delivery deadline"
   let count := ProbeGrid.starts cfg test 0 test.tick
   let clean : Float := (1 - 1/1024)^4
   let trial := ProbeGrid.trialRisk (.ordinary limit)
-  check (ProbeGrid.attempts test test.tick == 4 &&
+  -- The replay has one-second cells. A failed open quarter lasts
+  -- two seconds. One slot is reserved for the unknown alignment.
+  let width := (test.tick + test.tick) + ProbeGrid.roundTrip test test.tick
+  check (ProbeGrid.probeWindow test == 2 && ProbeGrid.attempts test test.tick == 9 &&
+      10*width < 2 && 2 < 11*width && 9*width > ProbeGrid.step test &&
       close trial (1 - clean^2) && 4/1024 < trial && trial < 2*4/1024 &&
-      close mass (count.toFloat * (1 - clean^2)^4) && 0 < mass && mass < 1 &&
+      close (mass / (count.toFloat * (1 - clean^2)^9)) 1 && 0 < mass && mass < 1 &&
       ProbeGrid.noiseRisk cfg test 0 test.tick (.ordinary 0) == 1 &&
-      ProbeGrid.noiseRisk cfg test 0 1 (.ordinary limit) == 1 &&
+      ProbeGrid.noiseRisk cfg test 0 2 (.ordinary limit) == 1 &&
       ProbeGrid.noiseEnergy cfg test 0 (fun _ => limit) [] == 0)
     "one ping alone understates risk, adding the full reply tail double counts extreme pings"
   -- The four-attempt counts at probability 1/4 have binomial masses
@@ -5631,9 +5640,8 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.trialRisk (.repeated limit 1) == ProbeGrid.trialRisk budget &&
       ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1) >
         ProbeGrid.noiseRisk cfg test 0 test.tick budget)
-    "a single physical obstruction needs four possible locations and its own probability"
+    "allowing one physical obstruction must increase the private failure allowance"
   let span := ProbeGrid.obstructionSpan test test.tick
-  let width := (test.tick + test.tick) + ProbeGrid.roundTrip test test.tick
   check (span 0 == 0 && span 1 == 0 && close (span 2) (slow*width) &&
       close (span 3) (2*slow*width) && span 3 < 2*width)
     "two adjacent attempts can share a boundary, with drift only whole inner intervals count"
@@ -9672,7 +9680,7 @@ private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Na
     for i in [1:pairs+2] do
       let d := lo + (hi-lo) * (i.toFloat / (pairs+1).toFloat)
       let rtt := ProbeGrid.roundTrip p d
-      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.step p ||
+      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.probeWindow p ||
           ProbeGrid.replyLag p d > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat ||
           ProbeGrid.exchangePrice p d ≥ p.syncBudget then
         return ds.toList
@@ -9755,8 +9763,8 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
       throw (IO.userError "Invalid fresh packet risk")
     IO.println (s!"{label} probe draws attempts {ProbeGrid.attempts p (ds.headD last)} to " ++
       s!"{ProbeGrid.attempts p last} with one ping and its first reply, " ++
-      s!"tail threshold {fmtF ref 6} to {fmtF worst 6} risk ms² fixed {fmtF (1e6*plain) 9} " ++
-      s!"adjusted {fmtF (1e6*noise) 9} margin {fmtF (left-withNoise) 6} " ++
+      s!"tail threshold {fmtF ref 6} to {fmtF worst 6} risk ms² fixed {fmtCharge (1e6*plain) 9} " ++
+      s!"adjusted {fmtCharge (1e6*noise) 9} margin {fmtF (left-withNoise) 6} " ++
       "(zero remaining requests and outages with bounded packet draws, both rates open)")
 
 -- Use one capture block as a physical reference for this diagnostic.
@@ -9767,7 +9775,7 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
   let delay := cfg.blockDur
   let lag := ProbeGrid.replyLag p delay
   let rtt := ProbeGrid.roundTrip p delay
-  let room := ProbeGrid.step p - (p.tick + rtt + p.tick)
+  let room := ProbeGrid.probeWindow p - (p.tick + rtt + p.tick)
   if p.pingMsgs ≤ 2 || room ≤ 0 || lag > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat then
     IO.println s!"{label} one-block probe budget outside timer or reply limits"
     return
@@ -9792,7 +9800,7 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
       s!"of remote paths, single cutoff premium on that mass ms² {fmtF (1e6*mass*extra) 6}")
     reportProbeDeadlines label cfg p c pairs left
     return
-  IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable cell ms {fmtF (1000*room) 6} " ++
+  IO.println (s!"{label} probe delivery sum ms {fmtF (1000*delay) 6} usable probe window ms {fmtF (1000*room) 6} " ++
     s!"reply lag ms {fmtF (1000*lag) 6} measured RTT ms {fmtF (1000*rtt) 6} " ++
     s!"ordinary ms² {fmtF (1e6*normal) 6} " ++
     s!"packet premium ms² {fmtF (1e6*extra) 6} " ++
@@ -10938,20 +10946,21 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     else ProbeGrid.noiseRate cfg p r d (.retry (z r))
   let explicit := speakerMean fun r =>
     ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
+  let window := ProbeGrid.releaseWindow cfg p d
   let price (risk : Fin R → Float → Float → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0
-    else risk r (min d (cut r)) (ProbeGrid.releaseWindow cfg p r d)
+    else risk r (min d (cut r)) window
   let moment := price fun r gate width => ProbeGrid.dropWindowRisk pi gate width (z r) (tilt r)
   let projected := price fun r gate width => ProbeGrid.dropNormalRisk pi gate width (z r)
   let drops := speakerMean fun r => ProbeGrid.dropShare cfg p r pi d (cut r) (z r) (tilt r)
   let residual := margin - outageCost * (explicit + drops)
   let remaining := available - fast * (explicit + drops)
-  unless [privateRate,explicit,drops,moment,projected].all (fun x => x.isFinite && 0 ≤ x) &&
+  unless [window,privateRate,explicit,drops,moment,projected].all (fun x => x.isFinite && 0 ≤ x) &&
       drops ≤ min moment projected && drops ≤ 1 && agrees explicit (band + privateRate) && residual.isFinite && remaining.isFinite do
     throw (IO.userError "Invalid ordinary loss allowance")
   IO.println (s!"{label} request ordinary drops at {fmtF (1000*d) 6} ms, " ++
-    s!"base RTT band slots/s {fmtF (fast*band) 6} private extremes slots/s {fmtF (fast*privateRate) 9} " ++
-    s!"moment slots/s {fmtF (fast*moment) 6} projected slots/s {fmtF (fast*projected) 6} " ++
+    s!"base RTT band slots/s {fmtF (fast*band) 6} private extremes slots/s {fmtCharge (fast*privateRate) 9} " ++
+    s!"release window s {fmtF window 6} moment slots/s {fmtF (fast*moment) 6} projected slots/s {fmtF (fast*projected) 6} " ++
     s!"drop logits slots/s {fmtF (fast*drops) 6} fresh before other outages slots/s {fmtF remaining 6} " ++
     s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
     "(joint shortfall, outages, storms and late probes open)")
@@ -10971,7 +10980,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     unless span.isFinite && 0 ≤ span do
       throw (IO.userError "Invalid separation between probe obstructions")
     IO.println (s!"{label} request repeated failures at {fmtF (1000*d) 6} ms, attempts {n} " ++
-      s!"required {k+1} span ms {fmtF (span*1000) 6} private slots/s {fmtF (fast*rate) 6} " ++
+      s!"required {k+1} span ms {fmtF (span*1000) 6} private slots/s {fmtCharge (fast*rate) 6} " ++
       s!"remaining cost/s {fmtF room 6} (joint shortfall and repeated failures open)")
     if rate == 1 || k == n then break
     last := rate
@@ -11145,7 +11154,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           let name := if retry then "attempts including retry exhaustion" else "attempts"
           IO.println (s!"{label} request {name} at {fmtF (1000*d) 6} ms, " ++
             s!"base RTT band slots/s {fmtF (fast*band) 6} " ++
-            s!"private extremes slots/s {fmtF (fast*privateRate) 9} " ++
+            s!"private extremes slots/s {fmtCharge (fast*privateRate) 9} " ++
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
         reportOrdinaryDrops cfg params label pi d cut pairs fast band available margin outageCost

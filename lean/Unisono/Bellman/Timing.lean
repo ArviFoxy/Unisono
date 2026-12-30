@@ -453,7 +453,7 @@ end Charges
 include hk in
 /-- Remove the choice of playback time from the clock allowance. The
 remaining term prices the absence of a short probe in some possible
-cell relative to capture. It requires no independence assumptions. -/
+open quarter-window relative to capture. It requires no independence assumptions. -/
 theorem ProbeGrid.moment_le (d : Fin R → ℝ) (hd : ∀ j, 0 ≤ d j) :
     ProbeGrid.moment dep la c kn ≤ ENNReal.ofReal (ProbeGrid.ordinary dep la c kn d) +
       ProbeGrid.shortfall dep la c kn d :=

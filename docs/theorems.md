@@ -4248,27 +4248,31 @@ slots with a complete window and a fresh clock from below by
 [SenderClock](../lean/Unisono/Bellman/SenderClock.lean) bounds H from
 the sender's probe exchanges. Choose a combined forward and return delay
 budget τₚ for each speaker. The analysis checks that a probe and its reply fit in
-one cell, including timer waits (`ProbeGrid.Fits`). It also checks the
+a quarter-window, including timer waits (`ProbeGrid.Fits`). It also checks the
 sender's schedule timeout, the minimum round-trip time used by its
 estimator, and the time available to keep the header fresh through the
 request (`RequestBuffer.ProbeContract`). These are inequalities on the
 known parameters.
 
-Each cell lasts `syncWin / 8` in the sender's clock. At handover,
-look back over two synchronization windows plus the maximum allowed
-age of an estimate. Suppose every whole cell contains a valid reply
-whose half round-trip time plus the allowed drift is below the
-admission budget. `ready_of_cells` shows that after the schedule
-timeout the actual sender marks the audio header ready. A newer
-reply may replace an earlier one. The proof tracks both the latest
-timestamp and the minimum round-trip time in the estimator's completed
-window. In a replay, `byProbes` uses the recorded valid replies for
-this sufficient test on the current original. Failure of the test
-alone does not imply a stale clock.
+At handover, look back over two synchronization windows plus the
+maximum allowed age of an estimate. Suppose every open interval of
+length `syncWin / 4` in this history contains a valid reply whose
+half round-trip time plus the allowed drift is below the admission
+budget. `ready_of_timely` shows that after the schedule timeout the
+actual sender marks the audio header ready. A newer reply may replace
+an earlier one. The proof tracks both the latest timestamp and the
+minimum round-trip time in the estimator's completed window.
+
+In a replay, `byProbes` subdivides the history into half-open cells of
+length `syncWin / 8`. Every open quarter contains a complete cell,
+even when its left endpoint is on the grid. `ProbeGrid.timely_of_cells`
+therefore certifies the sliding condition from a finite log. An empty
+replay cell can lose this certificate even when every quarter still
+has a timely reply.
 
 For the prior calculation, let O be the limsup rate of
 `ProbeGrid.admissionOutage`, weighted by capture duration and averaged
-over speakers. The event requires a cell in the search interval where
+over speakers. The event requires a quarter-window in the search interval where
 every feasible starting point encounters a failed exchange. Either a
 leg is lost or the combined delivery delay exceeds τₚ. Local speakers
 contribute zero. The [signed RTT check](#clock-drift-during-a-reply)
@@ -4364,7 +4368,7 @@ base round trip at most min(τₚ, gⱼ), excluding the runs charged to
 Nⱼ. For each speaker, choose an integer kⱼ ≥ 0. Charge a run to private
 draws if at most kⱼ attempts avoid extreme draws. On the remaining
 event `ProbeGrid.admissionResidual_witness` exhibits at least kⱼ + 1
-failed exchanges with bounded private draws in a single search cell.
+failed exchanges with bounded private draws in one open quarter-window.
 Each uses a disjoint time interval on the actual schedule.
 This split requires no independence between the outage and the
 receiver's commands. It uses the full prior throughout.
@@ -4393,9 +4397,15 @@ At least one regime in the release window must satisfy
 
 Here ξ_pair is the larger network score of the two endpoints and
 G_regime is that direction's Gaussian drop draw for the regime. Let
-Sⱼ be the length of the search interval on the sender clock.
-The true-time width Wⱼ = E × Sⱼ + E / f + τₚ covers the possible
-sends, one source period and the wait for release. For any βⱼ ≥ 0,
+W be the synchronization window and F the maximum fence age.
+A timely original is handed over after capture and within W on the
+sender clock, by the existing header age check. Its history reaches
+back 2W + F from handover. Thus all sends for admission fall between
+2W + F before capture and W after capture. The clock error at actual
+playback still uses the longer search interval.
+
+The true-time width Wⱼ = E × (3W + F) + E / f + τₚ covers that
+history, one source period and the wait for release. For any βⱼ ≥ 0,
 the exponential moment gives one upper bound on a remote path.
 
     w = min(τₚ, gⱼ)
@@ -4455,7 +4465,7 @@ Nⱼ can rise.
 
 `ProbeGrid.physicalRate_le_obstructed` replaces O_physical by an
 upper bound that requires only the world path. For any split of τₚ
-between the two directions, look for a cell with kⱼ + 1 disjoint
+between the two directions, look for a quarter-window with kⱼ + 1 disjoint
 intervals, each containing a physical obstruction in either direction.
 This test can use any packet index with bounded draws. It need not
 reconstruct which packets were actually sent. If a ping consumes more
@@ -4472,7 +4482,7 @@ are at least kⱼ L apart. The first point can be at the right edge of
 its interval and the last can be arbitrarily near its left edge.
 `ProbeGrid.obstructed_span` bounds their separation in true seconds by
 
-    exp(−κ) × (kⱼ − 1) × L < separation ≤ exp(κ) × cell length.
+    exp(−κ) × (kⱼ − 1) × L < separation ≤ exp(κ) × syncWin / 4.
 
 This allows one long shared outage to account for multiple failures.
 No positive minimum separation is available for two adjacent attempts.
@@ -4480,22 +4490,32 @@ No positive minimum separation is available for two adjacent attempts.
 The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
 used for Pⱼ and deducts all three allowances from the savings budget.
 The `request repeated failures` rows sweep kⱼ holding zⱼ fixed.
-At the 15.714286 ms deadline in the 48 kHz HiFi example, 15 attempts
-fit. The native evaluator gives these values under the replay prior.
+At the 15.714286 ms deadline in the 48 kHz HiFi example, 31 attempts
+fit in an open quarter. The release window is 51.041242 s and the
+ordinary drop allowance is 832.268 slots/s per speaker. The native
+evaluator gives these values under the replay prior.
 
 | Required failures | Span lower bound (ms) | Private allowance (slots/s per speaker) | Remaining budget (cost/s) |
 |---:|---:|---:|---:|
-| 1 | 0 | 0.176 | 19,676.12 |
-| 2 | 0 | 7.173 | 19,669.12 |
-| 3 | 115.774 | 137.301 | 19,538.99 |
-| 4 | 231.549 | 1,635.418 | 18,040.88 |
-| 5 | 347.323 | 13,575.807 | 6,100.49 |
-| 6 | 463.097 | 48,024.006 | −28,347.71 |
+| 1 | 0 | 1.72 × 10⁻¹⁰ | 19,916.43 |
+| 3 | 115.774 | 5.78 × 10⁻⁷ | 19,916.43 |
+| 6 | 463.097 | 0.004 | 19,916.42 |
+| 9 | 810.420 | 3.834 | 19,912.59 |
+| 12 | 1,157.743 | 837.082 | 19,079.35 |
+| 14 | 1,389.292 | 15,473.548 | 4,442.88 |
+| 15 | 1,505.066 | 48,024.006 | −28,107.58 |
 
-For three required failures the proof needs
-J_fresh + 48,024.006 × O_physical below about 19,539 cost units
-per second. These are Float evaluations of the symbolic prices.
-They do not predict how many samples a listener will miss.
+For nine required failures the proof needs
+J_fresh + 48,024.006 × O_physical below about 19,913 cost units
+per second. The event in O_physical now needs obstructions spanning
+over 810 ms in one quarter. These are Float evaluations of symbolic
+prices. They do not predict how many samples a listener will miss.
+
+At that same deadline and threshold, Unit, Live and Smooth also leave
+a positive budget. LipSync, Monitor, Video and Stage exhaust it before
+the probe charges. Even perfect exchanges would leave the present
+bound inconclusive for those profiles. The objective weights remain
+symbolic in both comparisons.
 
 J_fresh and O_physical still need bounds. A small idle count alone
 cannot establish useful playback. For example, if every original
@@ -4624,17 +4644,18 @@ no probability for where the offset lies inside the interval.
 [`ProbeGrid.offset_le`](../lean/Unisono/Bellman/ProbeGrid.lean)
 uses the sender reference time in the clock estimate the receiver used.
 Let W be the synchronization window, F the allowed fence age, s the
-slope cap and B the admission budget. Partition the preceding 2W + F
-seconds of sender time into complete cells of length W/8, starting
-at the oldest end. In each cell take the minimum of B and every
-valid probe's half round trip plus sF. An empty cell costs B. Let d
-be the largest cell price.
+slope cap and B the admission budget. For every open interval of length
+W/4 in the preceding 2W + F seconds of sender time, require a valid
+probe with half round trip plus sF at most d. The analytic price is
+the infimum of nonnegative d satisfying this condition, capped at B.
 
-The sender's selected half-window contains a complete cell, or its
-history contains a quarter-window without a valid reply. In the first
-case the two directional minima cost at most the round trip in that
-cell. In the second case a complete empty cell forces the fallback.
-This argument permits history-dependent choices of window and endpoint.
+A completed half-window contains such a quarter. Its directional
+minima together cost at most the round trip of a qualifying probe.
+The other branch of the sender invariant has a quarter without a
+valid reply, which forces the cap. This argument permits the window
+and endpoint to depend on the probe history. The finite replay takes
+the maximum over complete W/8 cells of the best price in each cell,
+using B as the fallback. This bounds the analytic price from above.
 The remote clock allowance starts at d/(1−s) plus bounded slope
 extrapolation. The two directions of the exchange share at least
 the smaller base delay. With base round trip b, forward fraction f
@@ -4670,7 +4691,7 @@ sender and admission calculations each bound the same timing bill.
 [`ProbeGrid.moment_toReal_le`](../lean/Unisono/Bellman/Timing.lean)
 allows a separate nonnegative price threshold for each speaker.
 The ordinary term prices every frame at those thresholds. The excess
-charges only the increase to the squared cap when some possible cell
+charges only the increase to the squared cap when some possible quarter-window
 relative to capture lacks a qualifying reply. This event is defined
 before choosing a covering pair. The proof uses the whole prior and
 allows correlations between delivery, drift and playback.
@@ -4702,7 +4723,7 @@ Write E = exp(κ) and τ for the probe timer period in local clock seconds.
 ```text
 L = Eδ + τ                        peer time from ping timestamp to reply
 Q = Eδ + (E² − 1)τ                 measured round-trip ceiling
-d = Q/2 + sF                       ordinary cell price
+d = Q/2 + sF                       ordinary probe price
 ```
 
 A later ping can replace the pending one. Its receive timestamp is
@@ -4711,13 +4732,13 @@ the original delivery, so L bounds the measured peer wait. The measured
 round trip subtracts the wait on the peer clock. At most (E² − 1)τ
 of disagreement remains from that wait. `ProbeGrid.Fits` requires
 the sender's ping budget to exceed two messages, L ≤ `maxReplyLag`,
-Q ≤ 2 × `maxLat` and Q + 2τ < W/8. The last inequality leaves time
-for both timers and both deliveries in a cell.
+Q ≤ 2 × `maxLat` and Q + 2τ < W/4. The last inequality leaves time
+for both timers and both deliveries inside the open quarter.
 
-For a given source frame, take every possible cell in the sender
+For a given source frame, take every possible quarter-window in the sender
 history allowed by the capture time, clock drift and playback deadline.
 [`ProbeGrid.outage_of_slow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
-shows that after startup an empty or slow cell implies failed
+shows that after startup a quarter without a timely reply implies failed
 exchanges throughout its usable part. At every starting instant in
 that part, a ping in the next tick is lost, loses its reply, or
 takes more than δ for the two deliveries. The proof uses
@@ -4734,7 +4755,7 @@ Zₛ ≤ speakerMean(A(d)) + packetRate
 ```
 
 `packetRate` is the long-run expected charge P on frames with such
-a failed cell, weighted by capture duration and averaged over speakers.
+a failed quarter-window, weighted by capture duration and averaged over speakers.
 The initial finite prefix vanishes by dominated convergence.
 [`Supply.controller_add_delivery_le`](../lean/Unisono/Bellman/Supply.lean)
 and `Supply.allLosses_add_delivery_le` substitute this price into the
@@ -4755,7 +4776,7 @@ route. Choose a finite list of positive budgets δᵢ per speaker.
 Each δᵢ must pass `Fits`. Write aᵢ for
 min(A(B), A(dᵢ)), with dᵢ computed from δᵢ as above. Append a final
 price A(B) and let Δᵢ = max(0, aᵢ₊₁ − aᵢ). A successful exchange in
-every possible cell gives aᵢ. Otherwise pay Δᵢ and test the next
+every possible quarter-window gives aᵢ. Otherwise pay Δᵢ and test the next
 budget. Increasing budgets make the increments telescope. An empty
 list starts at the admission cap.
 
@@ -4885,8 +4906,8 @@ uses measures directly, so it covers histories of zero probability too.
 Shared congestion and delivery failures can remain correlated.
 
 Let κ be the clock log-rate bound, L the length of one attempt in
-sender-clock time and S the cell length. The first grid point at or
-after the cell start loses less than L. Let J = `starts` count possible
+sender-clock time and S = W/4. The first grid point at or after the
+start of a failed quarter loses less than L. Let J = `starts` count possible
 grid starts relative to the frame's capture. At each deadline Lean uses
 
     attempts = max(0, floor(S / L) − 1)
@@ -4913,8 +4934,8 @@ The evaluator also tests the first grid deadline covering the wire
 cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
 that deadline is 15.714286 ms. The propagation band is empty and the
 `request attempts including retry exhaustion` allowance is
-0.000101 slots/s. At 182.857143 ms it rises to 2,259.186263 slots/s
-as only five attempts fit. This calculation picks q using the eight
+about 3.49 × 10⁻¹⁷ slots/s with 31 attempts. At 182.857143 ms it rises
+to 0.009025 slots/s with 12 attempts. This calculation picks q using the eight
 private draws in an exchange. The joint calculation with ordinary
 drops uses a different q to account for how the drop price depends
 on the same cutoff.

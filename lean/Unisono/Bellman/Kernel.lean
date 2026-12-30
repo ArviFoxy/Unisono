@@ -1945,6 +1945,11 @@ def step (p : DerivedParams K) : K :=
   let quarterWindow := sDiv halfWindow two
   sDiv quarterWindow two
 
+/-- A missing sender observation is witnessed throughout an open
+quarter-window. Replay cells are half as long so that one fits strictly
+inside any such interval, regardless of its alignment. -/
+def probeWindow (p : DerivedParams K) : K := sAdd (step p) (step p)
+
 def span (p : DerivedParams K) : K :=
   sAdd (sAdd p.knobs.syncWin p.knobs.syncWin) p.fenceAge
 
@@ -1978,7 +1983,7 @@ price test excludes an empty cell, whose allowance equals the budget. -/
 def admits (cfg : AlgConfig H R K) (p : DerivedParams K) (b : Nat) (price : K) : Bool :=
   AlgScalar.le (sMin p.knobs.maxReplyLag p.knobs.maxLat)
       (sMul (AlgScalar.ofNat b) cfg.blockDur) &&
-    AlgScalar.le (sAdd (step p) (step p)) p.fenceAge &&
+    AlgScalar.le (probeWindow p) p.fenceAge &&
     AlgScalar.le (floorPrice p) p.syncBudget && AlgScalar.lt price p.syncBudget
 
 /-- Sender offset and extrapolation before oscillator and device errors. -/
@@ -2030,7 +2035,7 @@ def exchangePrice (p : DerivedParams K) (delay : K) : K :=
 def energy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
   square (sMul (sExp maxClockLogRateK) (radius cfg p r a))
 
-/-- Additional energy if a cell lacks a short reply. -/
+/-- Additional energy if an open quarter lacks a timely reply. -/
 def premium (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (delay : K) : K :=
   sMax s0 (sSub (energy cfg p r p.syncBudget) (energy cfg p r (exchangePrice p delay)))
 
@@ -2151,9 +2156,10 @@ land at either edge of an interval, leaving k-1 full lengths. -/
 def obstructionSpan (p : DerivedParams K) (d : K) (k : Nat) : K :=
   sMul (sExp (sNeg maxClockLogRateK)) (sMul (AlgScalar.ofNat (k-1)) (attemptSpan p d))
 
-/-- Align to a lattice relative to capture, losing at most one attempt. -/
+/-- Pack the whole open quarter-window. Alignment to a lattice fixed
+relative to capture loses at most one attempt. -/
 def attempts (p : DerivedParams K) (d : K) : Nat :=
-  AlgScalar.floorNat (sDiv (step p) (attemptSpan p d)) - 1
+  AlgScalar.floorNat (sDiv (probeWindow p) (attemptSpan p d)) - 1
 
 /-- Deterministic lag bound for a remote speaker. -/
 def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
@@ -2164,7 +2170,7 @@ def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
   let capture := sAdd (sMul two cfg.capBufDur) (sDiv s1 cfg.rate)
   sMul (sExp maxClockLogRateK) (sAdd (sAdd device target) (sAdd wait capture))
 
-/-- All possible left edges of a bad cell for one captured frame. -/
+/-- All possible left edges of a failed quarter-window for one captured frame. -/
 def searchSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
   let e := sExp maxClockLogRateK
   let age := outputSyncAge cfg p r
@@ -2188,7 +2194,7 @@ def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0⟩
 def MarkBudget.retry (z : K) : MarkBudget K :=
   ⟨z, macExhaustionK prior.failureCap, 0⟩
 
-/-- A residual cell must contain at least k+1 disjoint attempts with
+/-- A failed quarter must contain at least k+1 disjoint attempts with
 bounded draws. This threshold is only used in the proof. -/
 def MarkBudget.repeated (z : K) (k : Nat) : MarkBudget K :=
   { MarkBudget.retry z with maxQuiet := k }
@@ -2251,12 +2257,12 @@ def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
   if cfg.host r = cfg.sender then s0
   else sAdd (pathBand pi delay cut pairs) (noiseRate cfg p r delay z)
 
-/-- True-time window needed to cover a probe associated with a source
-frame. Enlarge by one sample period for time averaging, and by the
-delivery budget to include the link release time. -/
-def releaseWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d : K) : K :=
+/-- A timely original's handover is between capture and one sync
+window later on the sender clock. Include its probe history, one
+sample for time averaging and the delivery budget for link release. -/
+def releaseWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (d : K) : K :=
   let e := sExp maxClockLogRateK
-  sAdd (sAdd (sMul e (searchSpan cfg p r)) (sDiv e cfg.rate)) d
+  sAdd (sAdd (sMul e (sAdd (span p) p.knobs.syncWin)) (sDiv e cfg.rate)) d
 
 /-- Exponential bound on the chance that any regime in the window
 allows an ordinary drop despite a private uniform of at least exp(-z).
@@ -2312,7 +2318,7 @@ def dropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi delay cut z β : K) : K :=
   if cfg.host r = cfg.sender then s0 else
     let bound := sMin delay cut
-    let width := releaseWindow cfg p r delay
+    let width := releaseWindow cfg p delay
     sMin (dropWindowRisk pi bound width z β) (dropNormalRisk pi bound width z)
 
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)

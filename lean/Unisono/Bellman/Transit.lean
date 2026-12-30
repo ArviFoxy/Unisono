@@ -905,7 +905,8 @@ private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ 
 omit hp in
 /-- Pay for ordinary packet drops on the admission probes in the
 settled part of betweenLoss. The remaining probe event needs more
-than maxQuiet disjoint physical failures in a single search cell. -/
+than maxQuiet disjoint physical failures in one open quarter of the
+sender history for a timely original. -/
 theorem settledBetween_add_drops_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)

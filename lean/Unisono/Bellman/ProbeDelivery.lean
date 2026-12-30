@@ -32,13 +32,13 @@ local notation "E" => Real.exp maxClockLogRate
 local notation "D" => Real.exp (-maxClockLogRate)
 
 /-- The delay budget is on the sum of forward and reverse delivery
-times. Leave room in each cell for the sender and peer timers. -/
+times. Leave room in each open quarter for the sender and peer timers. -/
 structure Fits (q : DerivedParams ℝ) (δ : ℝ) : Prop where
   nonneg : 0 ≤ δ
   ping : 2 < q.pingMsgs
   wait : replyLag q δ ≤ q.knobs.maxReplyLag
   rtt : roundTrip q δ ≤ 2 * q.knobs.maxLat
-  room : q.tick + (roundTrip q δ + q.tick) < step q
+  room : q.tick + (roundTrip q δ + q.tick) < probeWindow q
 
 private theorem lag_eq (q : DerivedParams ℝ) (δ : ℝ) :
     replyLag q δ = E * δ + q.tick := by
@@ -66,9 +66,9 @@ theorem duration (q : DerivedParams ℝ) {t a b z δ : ℝ}
   linarith only [h]
 
 private theorem quarter (q : DerivedParams ℝ) {δ : ℝ} (hf : Fits q δ)
-    (ht : 0 < q.tick) (hw : 0 < q.knobs.syncWin) :
+    (ht : 0 < q.tick) :
     roundTrip q δ + q.tick ≤ 1 / 4 * q.knobs.syncWin := by
-  linarith only [ht,hw,hf.room,step_eq q]
+  linarith only [ht,hf.room,probeWindow_eq q]
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [pop : WorldPrior ℝ] [support : TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -81,7 +81,6 @@ local notation "tp" => tightParamsOfDeployment dep la c kn
 local notation "rs" => Clock.read (World.clock (W) dep.sender)
 local notation "rh" => Clock.read (World.clock (W) (dep.host r))
 local notation "A" => tightSyncAgeCap dep la c r kn
-local notation "lag" => tightSpeakerHardLatencyCap dep r kn
 
 omit pop support in
 include hk in
@@ -138,21 +137,22 @@ def failed (δ x : ℝ) : Prop :=
 
 variable (kn) in
 /-- Every possible starting point with room for both timers and both
-deliveries in some cell encounters an actual failed exchange. -/
-def outage (δ : ℝ) (n : ℕ) : Prop :=
+deliveries in some open quarter encounters an actual failed exchange. -/
+def outage (purpose : ProbeUse) (δ : ℝ) (n : ℕ) : Prop :=
   let now := rs ((W).source.capture n)
-  ∃ l, now - E * (E / dep.rate) - A - span tp ≤ l ∧ l + step tp ≤ now + E * lag + A ∧
-    ∀ x, l ≤ x → x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + step tp →
+  ∃ l, searchLeft dep la c kn r purpose now ≤ l ∧
+    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
+    ∀ x, l ≤ x → x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + probeWindow tp →
       failed dep la c kn p r δ x
 
 include hk in
 /-- Test at any sender-clock instant with enough remaining room. A
 shortage of valid pongs implies a failure at a real gated packet index. -/
-theorem failed_of_no_short [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l : ℝ}
+theorem failed_of_no_timely [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l : ℝ}
     (hf : Fits tp δ)
     (hstart : rs ((W).source.handed 0) < x)
-    (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + step tp)
-    (hn : ¬ short dep la c kn p r (exchangePrice tp δ) l) :
+    (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + probeWindow tp)
+    (hn : ¬ timely dep la c kn p r (exchangePrice tp δ) l) :
     failed dep la c kn p r δ x := by
   obtain ⟨u,_,hu'⟩ := unifiedWorld_clock_timeAt_some dep p dep.sender x
   have h0 := ((W).clock dep.sender).strictMono.lt_iff_lt.mp (hstart.trans_eq hu'.symm)
@@ -178,13 +178,13 @@ theorem failed_of_no_short [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l 
   have hrt := measured dep p r tp hta hab h₂.1.le h₂.2 htb hδ
   have htick := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
   obtain ⟨m,s,v,hvalid,_,hcancel⟩ := hreturn z hz (hlag.trans hf.wait)
-    (hd.trans (quarter tp hf htick hk.syncWin_pos)) (hrt.trans hf.rtt)
+    (hd.trans (quarter tp hf htick)) (hrt.trans hf.rtt)
   have htz := hta.trans (hab.trans hbz)
   have hz' := (unifiedWorld_clock_sub_bounds dep p dep.sender htz).2.trans hd
   apply hn
   refine ⟨(_, _),⟨m,z,s,v,b.time,_,hvalid,rfl,rfl⟩,
-    (hx.trans hxt.le).trans (((W).clock dep.sender).strictMono.monotone htz),?_,?_⟩
-  · change rs z < l + step tp
+    (hx.trans_lt hxt).trans_le (((W).clock dep.sender).strictMono.monotone htz),?_,?_⟩
+  · change rs z < l + probeWindow tp
     exact lt_of_le_of_lt ((sub_le_iff_le_add'.mp hz').trans (add_le_add ht' le_rfl)) hu
   · rw [price_eq]
     exact add_le_add (div_le_div_of_nonneg_right
@@ -199,10 +199,10 @@ def prefixEnd : Time :=
 include hk in
 theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hf : Fits tp δ) {n : ℕ}
     (hn : prefixEnd dep la c kn p r < (W).source.capture n)
-    (hfew : TooSlow dep la c kn p r (exchangePrice tp δ) n) :
-    outage dep la c kn p r δ n := by
+    {purpose : ProbeUse} (hfew : TooSlow dep la c kn p r purpose (exchangePrice tp δ) n) :
+    outage dep la c kn p r purpose δ n := by
   obtain ⟨l,hl,hu,hshort⟩ := hfew
-  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_short dep la c hk p r hr hf ?_ hx hx' hshort⟩
+  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_timely dep la c hk p r hr hf ?_ hx hx' hshort⟩
   unfold prefixEnd at hn
   have h := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (le_max_left 0 (E * (E / dep.rate) + A + span tp))
@@ -211,7 +211,8 @@ theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (
   have h₁ := mul_lt_mul_of_pos_left (lt_sub_iff_add_lt'.mpr hn) (Real.exp_pos (-maxClockLogRate))
   rw [← mul_assoc, ← Real.exp_add, neg_add_cancel, Real.exp_zero, one_mul] at h₁
   have h₂ := ((le_max_right ..).trans_lt h₁).trans_le hlower
-  linarith only [h₂,hl,hx]
+  have hl' := (search_contains dep la c kn r purpose _).1.trans hl
+  linarith only [h₂,hl',hx]
 
 section Rates
 local notation "U" => UnifiedSpace H R
@@ -306,18 +307,18 @@ private theorem background_rate (δ : ℝ) : Charge dep (background dep la c kn 
 
 variable (kn) in
 def packetCost (δ : ℝ) (n : ℕ) : ℝ≥0∞ :=
-  if outage dep la c kn p r δ n then ENNReal.ofReal (premium cfg tp r δ) else 0
+  if outage dep la c kn p r .timing δ n then ENNReal.ofReal (premium cfg tp r δ) else 0
 
 variable (kn) in
 /-- Full-prior excess from failed exchanges. It counts a speaker at
-most once per captured frame, even if many possible cells fail. -/
+most once per captured frame, even if many quarters fail. -/
 def packetRate (δ : Fin R → ℝ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ ω, (world ω).accruedFrames
     (fun n => (R : ℝ≥0∞)⁻¹ * ∑ j, packetCost dep la c kn ω j (δ j) n) T ∂μ
 
 include hk in
 private theorem premium_paid [Fintype H] {δ : ℝ} (hf : Fits tp δ) (n : ℕ)
-    (h : TooSlow dep la c kn p r (exchangePrice tp δ) n) :
+    (h : TooSlow dep la c kn p r .timing (exchangePrice tp δ) n) :
     ENNReal.ofReal (premium cfg tp r δ) ≤
       background dep la c kn r δ p n + packetCost dep la c kn p r δ n := by
   by_cases hr : dep.host r = dep.sender
@@ -422,15 +423,15 @@ theorem baseTail_integral (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d
 variable (kn) in
 /-- A packet outage on a route whose base propagation fits the deadline.
 The event is joint, with no independence assumption. -/
-def remainingFailure (d : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+def remainingFailure (purpose : ProbeUse) (d : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ d ∧
-      outage dep la c kn ω r d n then 1 else 0
+      outage dep la c kn ω r purpose d n then 1 else 0
 
 include hk in
 private theorem failure_paid [Fintype H] (hr : dep.host r ≠ dep.sender) {d : ℝ}
-    (hf : Fits tp d) {n : ℕ} (h : TooSlow dep la c kn p r (exchangePrice tp d) n) :
+    (hf : Fits tp d) {n : ℕ} (h : TooSlow dep la c kn p r .timing (exchangePrice tp d) n) :
     1 ≤ startup dep la c kn r p n + baseTail dep r d p 0 +
-      remainingFailure dep la c kn r d p n := by
+      remainingFailure dep la c kn r .timing d p n := by
   by_cases ht : d < baseRtt (extractHyper p.1) dep.sender (dep.host r)
   · refine le_add_right (le_add_left ?_)
     rw [baseTail,ite_eq_left ht]
@@ -456,7 +457,7 @@ private def startupPaid (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
 
 variable (kn) in
 def remainingPaid (ds : List ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  paid cfg tp r (fun d => remainingFailure dep la c kn r d ω n) ds
+  paid cfg tp r (fun d => remainingFailure dep la c kn r .timing d ω n) ds
 
 omit pop support in
 private theorem initial_local (hr : dep.host r = dep.sender) (ds : List ℝ) :
@@ -692,7 +693,7 @@ private theorem rawWidth_billed [Fintype H] {ds : List ℝ}
   | nil => exact le_add_right (le_add_right ((ENNReal.ofReal_le_ofReal hl).trans (first [])))
   | cons d ds ih =>
     obtain ⟨_,hd⟩ := hf d List.mem_cons_self
-    by_cases hs : TooSlow dep la c kn p r (exchangePrice tp d) n
+    by_cases hs : TooSlow dep la c kn p r .timing (exchangePrice tp d) n
     · have prev := ih (fun x hx => hf x (List.mem_cons_of_mem d hx))
         (fun x xs hx => shorter x xs (hx.trans (List.suffix_cons d ds)))
       rw [paid,paid]
@@ -1032,7 +1033,7 @@ variable (kn) in
 to support admission. The first `start` blocks are charged in full. -/
 def admissionFault (start : ℕ) (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ (n < start * dep.devBlockSize none ∨
-      TooSlow dep la c kn ω r (exchangePrice tp δ) n) then 1 else 0
+      TooSlow dep la c kn ω r .admission (exchangePrice tp δ) n) then 1 else 0
 
 variable (kn) in
 private def admissionPrefix (start : ℕ) (ω : U) :=
@@ -1051,9 +1052,9 @@ private theorem admissionStartup_rate (start : ℕ) :
 
 variable (kn) in
 /-- Duration-weighted share of frames with a failed exchange at every
-possible start of one cell. This tests packet sends and deliveries only. -/
+possible start of one quarter. This tests packet sends and deliveries only. -/
 def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r δ n then 1 else 0
+  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r .admission δ n then 1 else 0
 
 include hk in
 private theorem admission_paid [Fintype H] (start : ℕ) {δ : ℝ} (hf : Fits tp δ) (n : ℕ) :
@@ -1114,7 +1115,7 @@ theorem cappedTotal_le (g : Fin R → U → ℕ → ℝ≥0∞) :
 
 variable (kn) in
 /-- Duration-weighted excess for packet failures. Repeated failures
-in one cell never incur multiple payments at the same deadline. -/
+in one quarter never incur multiple payments at the same deadline. -/
 def remainingRate (ds : Fin R → List ℝ) : ℝ≥0∞ :=
   frameRate dep fun j => remainingPaid dep la c kn j (ds j)
 
@@ -1146,7 +1147,7 @@ theorem remainingRate_le (hR : 0 < R) (ds : Fin R → List ℝ) :
   refine lintegral_mono fun ω => (world ω).accruedFrames_mono (fun n => ?_) T
   refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
   refine (all_paid dep la c (kn := kn) j (ds j)
-    (fun d => remainingFailure dep la c kn j d ω n) ?_).2
+    (fun d => remainingFailure dep la c kn j .timing d ω n) ?_).2
   intro d
   unfold remainingFailure
   split_ifs <;> first | exact le_rfl | exact zero_le

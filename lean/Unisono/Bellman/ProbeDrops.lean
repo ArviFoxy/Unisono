@@ -610,33 +610,20 @@ variable (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ)
   (hk : TightKnobsValid kn) (r : Fin R)
 local notation "cfg" => AlgConfig.ofDeployment dep
 local notation "tp" => tightParamsOfDeployment dep la c kn
-local notation "A" => tightSyncAgeCap dep la c r kn
-local notation "lag" => tightSpeakerHardLatencyCap dep r kn
-local notation "L" => E * (-anchor dep la c kn r)
-local notation "V" => E * (E * lag + A)
+local notation "L" => E * span tp
+local notation "V" => E * kn.syncWin
 
-omit pop support in
+omit pop support [DecidableEq H] in
 include hk in
-private theorem ends_nonneg : 0 ≤ -anchor dep la c kn r ∧ 0 ≤ E * lag + A := by
-  have hf := tightParams_fenceAge_pos dep la c hk
-  have hrt := tightParams_pongRttCap_pos dep la c hk
-  have ha : 0 ≤ A := add_nonneg (mul_nonneg (Real.exp_pos _).le
-    (add_nonneg (add_nonneg (add_nonneg (dep.speakerLead_pos r).le
-      (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hf.le) hrt.le)) hf.le
-  have he := (Real.exp_pos maxClockLogRate).le
-  have hspan : 0 ≤ span tp :=
-    add_nonneg (add_nonneg hk.syncWin_pos.le hk.syncWin_pos.le) hf.le
-  have hp := mul_nonneg he (div_nonneg he dep.rate_pos.le)
-  unfold anchor
-  exact ⟨by linarith only [hp,ha,hspan],
-    add_nonneg (mul_nonneg he (tightSpeakerHardLatencyCap_pos dep r hk).le) ha⟩
+private theorem span_nonneg : 0 ≤ span tp :=
+  add_nonneg (add_nonneg hk.syncWin_pos.le hk.syncWin_pos.le)
+    (tightParams_fenceAge_pos dep la c hk).le
 
-omit pop support in
-private theorem releaseWindow_eq (hr : dep.host r ≠ dep.sender) (d : ℝ) :
-    releaseWindow cfg tp r d = L + E/dep.rate + (V+d) := by
+omit pop support [DecidableEq H] in
+private theorem releaseWindow_eq (d : ℝ) :
+    releaseWindow cfg tp d = L + E/dep.rate + (V+d) := by
   rw [releaseWindow,maxClockLogRateK_eq]
-  change E * searchSpan cfg tp r + E / dep.rate + d = _
-  rw [← search_eq dep la c kn r hr]
+  change E * (span tp + kn.syncWin) + E / dep.rate + d = _
   ring
 
 /-- The same underlying route must survive both cutoffs. A single
@@ -657,9 +644,10 @@ theorem dropPaid_rate {d β : ℝ} (hd : 0 ≤ d) (cut z : ℝ) (hβ : 0 ≤ β)
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
   rw [ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr),
     show sMin d cut = min d cut from rfl]
-  simp only [ite_eq_right hr,releaseWindow_eq dep la c kn r hr,
+  simp only [ite_eq_right hr,releaseWindow_eq dep la c kn,
     dropWindowRisk_eq,dropNormalRisk_eq,combine_legs]
-  obtain ⟨hl,hu⟩ := ends_nonneg dep la c kn hk r
+  have hl := span_nonneg dep la c kn hk
+  have hu := hk.syncWin_pos.le
   have he := (Real.exp_pos maxClockLogRate).le
   have hw : 0 ≤ L + E/dep.rate + (V+d) := add_nonneg
     (add_nonneg (mul_nonneg he hl) (div_nonneg he dep.rate_pos.le))
@@ -779,24 +767,25 @@ private theorem clock_duration (i : H) {a b y : ℝ} (hy : 0 ≤ y)
 
 include hk in
 private theorem send_bounds {n : ℕ} {t : Time}
-    (hl : rs ((W).source.capture n) + anchor dep la c kn r ≤ rs t)
-    (hu : rs t ≤ rs ((W).source.capture n) + E * lag + A) :
+    (hl : searchLeft dep la c kn r .admission (rs ((W).source.capture n)) ≤ rs t)
+    (hu : rs t ≤ searchRight dep la c kn r .admission (rs ((W).source.capture n))) :
     (W).source.capture n - L ≤ t ∧ t ≤ (W).source.capture n + V := by
-  obtain ⟨ha,hb⟩ := ends_nonneg dep la c kn hk r
-  have hl' := clock_duration dep p dep.sender (a := t) (b := (W).source.capture n) ha
-    (by linarith only [hl])
-  have hu' := clock_duration dep p dep.sender (a := (W).source.capture n) (b := t) hb
-    (by linarith only [hu])
+  have ha : rs ((W).source.capture n) - span tp ≤ rs t := (le_max_right ..).trans hl
+  have hb : rs t ≤ rs ((W).source.capture n) + kn.syncWin := hu.trans (min_le_right ..)
+  have hl' := clock_duration dep p dep.sender (a := t) (b := (W).source.capture n)
+    (span_nonneg dep la c kn hk) (by linarith only [ha])
+  have hu' := clock_duration dep p dep.sender (a := (W).source.capture n) (b := t)
+    hk.syncWin_pos.le (by linarith only [hb])
   exact ⟨by linarith only [hl'],by linarith only [hu']⟩
 
 include hk in
 /-- A nonzero residual identifies at least k+1 disjoint attempts in
-one cell. Each has a physical obstacle on a real ping or its first
+one open quarter. Each has a physical obstacle on a real ping or its first
 eligible reply, even after paying for private draws and ordinary drops. -/
 theorem physicalResidual_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
     (hp : physicalResidual dep la c kn r d cut z k p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r n d k fun x =>
+    failedCell dep la c kn p r .admission n d k fun x =>
       ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
         sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
         ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
@@ -823,14 +812,14 @@ theorem physicalResidual_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
   rcases hw with ho|⟨a,ha,hd,j,b,v,hj,hab,hb,hfirst,hpong,hv,ho⟩
   · have ht'' := ht'.trans ((add_le_add_right (span_ge dep la c kn hk hf.nonneg) x).trans hu)
     obtain ⟨hl',hu'⟩ := send_bounds dep la c kn hk r p (hl.trans ht.le) ht''
-    exact .inl (physical_of_service dep la c kn r p hg hl' hu'
+    exact .inl (physical_of_service dep la c kn p hg hl' hu'
       ((le_add_right le_rfl).trans_lt hsum) le_rfl ho)
   obtain ⟨hta,htb,hbu⟩ := reply_inside dep la c kn p r ht' ha hd hab hb
   obtain ⟨hl',hu'⟩ := send_bounds dep la c kn hk r p
     (hl.trans (ht.le.trans htb)) (hbu.trans hu)
   rw [baseRtt_symm] at hg
   exact .inr ⟨a,ha,hd,j,b,v,hj,hab,hb,hfirst,hpong,hv,
-    physical_of_service dep la c kn r p hg hl' hu'
+    physical_of_service dep la c kn p hg hl' hu'
       ((le_add_left le_rfl).trans_lt hsum) (sub_le_self d (sub_nonneg.mpr hta)) ho⟩
 
 /-- A physical obstruction at s, with no reference to the controller's
@@ -881,12 +870,12 @@ private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
   linarith only [hu,hb]
 
 include hk in
-/-- The residual in both comparisons requires a cell with more than
+/-- The residual in both comparisons requires a quarter-window with more than
 k disjoint intervals hit by the physical process. The conclusion
 does not use any sender or receiver decision. -/
 theorem physicalResidual_cell {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
     (hp : physicalResidual dep la c kn r d cut z k p n ≠ 0) {forward : ℝ} (hforward : forward ≤ d) :
-    failedCell dep la c kn p r n d k fun x =>
+    failedCell dep la c kn p r .admission n d k fun x =>
       ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s := by
   obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
   refine failedCell_map dep la c kn p r hc ?_
@@ -912,10 +901,10 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
 /-- A test on the world path. Only the clocks, capture times, route
 and physical packet fields are read. No policy, sent log or actual
 packet index is needed. Every split of the delivery budget between
-the legs must admit a cell with enough disjoint obstructions. -/
+the legs must admit a quarter with enough disjoint obstructions. -/
 def obstructed (d cut z : ℝ) (k n : ℕ) : Prop :=
   dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    ∀ forward ≤ d, failedCell dep la c kn p r n d k fun x =>
+    ∀ forward ≤ d, failedCell dep la c kn p r .admission n d k fun x =>
       ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s
 
 include hk in
@@ -969,12 +958,12 @@ include hk in
 /-- A residual requiring k+1 failed attempts, with k positive,
 requires two physical obstructions separated by more than k−1
 attempt lengths at the fastest possible clock rate. Both are in
-the same search cell and inside the frame's release window. -/
+the same quarter and inside the frame's release window. -/
 theorem obstructed_span {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
     (hp : obstructed dep la c kn r p d cut z k n) (hk' : 0 < k)
     {forward : ℝ} (hforward : forward ≤ d) :
     ∃ a b, (W).source.capture n - L ≤ a ∧ b ≤ (W).source.capture n + V ∧
-      obstructionSpan tp d k < b-a ∧ b-a ≤ E * step tp ∧
+      obstructionSpan tp d k < b-a ∧ b-a ≤ E * probeWindow tp ∧
       routeObstacle dep r p z d forward a ∧ routeObstacle dep r p z d forward b := by
   obtain ⟨l,xs,hl,hu,hn,hs,hp'⟩ := hp.2.2 forward hforward
   obtain ⟨x,hx,y,hy,hxy⟩ := spaced_ends hs hn
@@ -994,7 +983,7 @@ theorem obstructed_span {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
     (hr.trans (hhigh.trans hu))
   obtain ⟨_,hb'⟩ := send_bounds dep la c kn hk r p ((hl.trans hlow).trans hr)
     (hhigh.trans hu)
-  have ht' : rs b - rs a ≤ step tp := by linarith only [hlow,hhigh]
+  have ht' : rs b - rs a ≤ probeWindow tp := by linarith only [hlow,hhigh]
   refine ⟨a,b,ha',hb',?_,clock_duration dep p dep.sender
     ((sub_nonneg.mpr hr).trans ht') ht',ha,hb⟩
   have hclock := (unifiedWorld_clock_sub_bounds dep p dep.sender hab).2
