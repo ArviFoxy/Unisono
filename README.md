@@ -657,18 +657,33 @@ history of the current original suffices to prove freshness. This test
 can miss an older header that still works. The `request probes` lines
 give the lower cutoff for the measured round trip at the longest peer
 wait allowed by each deadline. They also show the slot rate before
-deducting failed exchanges. The `request savings test` shows how much
-those failures and the remaining timing and playback errors can cost
-together while still beating silence. Both costs need bounds under
-the full prior.
+deducting failed exchanges.
+
+The `request savings test` shows how much failed exchanges and the
+remaining playback and timing errors can cost together while still
+beating silence. A route above the largest delivery cutoff already
+costs a full block for every original. The proof can therefore omit
+that route from the charge for stale clocks. The `request attempts`
+line prices two causes of failure on the remaining routes. It reports
+the allowance for base round trips above the probe deadline and the
+allowance for extreme packet noise, both in slots per second. The
+[remaining outage and playback costs](docs/theorems.md#which-delivered-blocks-survive-until-the-request)
+still need bounds under the full prior.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously
 charged slots outside the quota or associated with late originals.
 The joint cost combines the narrower count with clock error, delivery
-credit and buffer adjustments. These are replay diagnostics. They
-leave every actual miss in the objective.
+credit and buffer adjustments.
+
+`QuotaBalance` caps each speaker's share of that calculation at the
+number of slots credited to it. `capRemoved` counts the excess.
+`coveredRoutes` counts paths above the last delivery cutoff.
+`staleOnShort` counts stale slots on the remaining paths, and
+`toProbes` counts how many of those slots the cap leaves to charge
+to failed probes. Both balance rows are replay diagnostics. Every
+silent output sample still costs one miss.
 
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.

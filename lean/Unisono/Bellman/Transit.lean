@@ -790,8 +790,8 @@ theorem controller_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) 
 variable (start : ℕ) (δ : Fin R → ℝ)
 
 local notation "probeCost" => jointAllowance dep τs cuts la c hk
-  (RequestBuffer.freshTarget dep la c hk τs)
-local notation "probeBill" => (c.missed : ℝ≥0∞) * RequestBuffer.probeDebit dep la c δ kn
+  (RequestBuffer.freshTarget dep la c hk τs cuts)
+local notation "probeBill" => (c.missed : ℝ≥0∞) * RequestBuffer.exposedDebit dep la c δ cuts kn
 
 /-- Each unconfirmed opportunity is charged to a distinct capture
 frame. The remaining probe outage rate involves only the paths of the
@@ -814,15 +814,14 @@ private theorem bufferCost_le_probes
     bufferCost pairs ratio h ≤ probeCost pairs ratio h + probeBill := by
   have hj := (RequestBuffer.joint_le_fresh dep la c hk τs hb cuts ratio h).trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left
-      (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ hcells hR hδ) zero_le))
+      (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ) zero_le))
   unfold jointAllowance
   rw [add_assoc,add_assoc,add_right_comm _ (ENNReal.ofReal (switchRate cfg tp h))]
   exact add_le_add le_rfl (add_le_add le_rfl (add_le_add hj le_rfl))
 
 omit hp in
-/-- The settled part of betweenLoss pays a miss for each stale
-opportunity. Only decisions with a fresh clock remain in the joint
-timing and service term. -/
+/-- The settled part of betweenLoss charges stale requests to the
+probe bill only on routes below or at the wire cutoff. -/
 theorem settledBetween_add_probes_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) {ratio h : ℝ}
@@ -847,6 +846,47 @@ theorem controller_add_probes_le
   (controller_add_buffer_le dep τs cuts hcut hc hR la c hk hb hp hfit pairs hr hh).trans
     (add_le_add le_rfl (add_le_add
       (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h) le_rfl))
+
+variable (z : Fin R → ℝ)
+
+local notation "attemptBill" pairs:max => (c.missed : ℝ≥0∞) *
+  (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+    ProbeGrid.attemptShare dep la c kn δ (fun j => Gates.longest (cuts j)) z pairs)
+
+omit hcut hc hb hp hfit in
+include hk in
+private theorem probeBill_le (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) :
+    probeBill ≤ attemptBill pairs :=
+  mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le dep la c kn hk δ
+    (fun j => (cuts j).longest) z hR hd hz pairs) _) _
+
+omit hp in
+/-- In the settled part of betweenLoss only short routes with a failed
+attempt under bounded private draws still require a packet estimate. -/
+theorem settledBetween_add_attempts_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j)
+    (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + attemptBill pairs) :=
+  (settledBetween_add_probes_le dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ
+    pairs hr hh clip n).trans (add_le_add le_rfl (add_le_add le_rfl
+      (probeBill_le dep cuts hR la c hk δ z hd hz pairs)))
+
+/-- Charge the same propagation band, private draws and remaining
+failed attempts to the full long-run cost of the implemented controller. -/
+theorem controller_add_attempts_le
+    (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
+    (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j)
+    (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (probeCost pairs ratio h + attemptBill pairs + late) :=
+  (controller_add_probes_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ hcells hδ
+    pairs hr hh).trans (add_le_add le_rfl (add_le_add (add_le_add le_rfl
+      (probeBill_le dep cuts hR la c hk δ z hd hz pairs)) le_rfl))
 
 end Buffer
 

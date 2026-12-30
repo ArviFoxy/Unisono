@@ -412,7 +412,6 @@ variable [Fintype H] (τs : Fin R → ℝ) (start : ℕ) (δ : Fin R → ℝ)
 local notation "U" => UnifiedSpace H R
 local notation "fast" => ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
 local notation "faults" => (fun j => ProbeGrid.admissionFault dep la c kn j start (δ j))
-local notation "failures" => ProbeGrid.frameRate dep faults
 local notation "noHeader" => unconfirmed dep la c hk τs
 local notation "avg" => (R : ℝ≥0∞)⁻¹
 
@@ -435,22 +434,34 @@ private theorem accrue_mean (w : World H R) (g : Fin R → ℕ → ℝ≥0∞) (
 variable (hc : ∀ j, ProbeContract dep la c kn j (τs j) start (δ j))
 include hc
 
-private theorem room_fault (t : Time) (ω : U) :
-    roomMean (fun j ω => (noHeader t j ω : ℝ≥0∞)) ω ≤
-    fast * (unifiedWorld dep ω).accruedFrames (fun n => avg * ∑ j, faults j ω n) t := by
-  change avg * ∑ j, (noHeader t j ω : ℝ≥0∞) ≤ _
-  rw [← accrue_mean (unifiedWorld dep ω) (fun j => faults j ω),mul_left_comm fast,mul_sum _ _ fast]
-  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    unconfirmed_prefix dep la c hk ω j (τs j) start (δ j) (hc j) t) zero_le
+private theorem room_fault (skip : Fin R → U → Prop) (t : Time) (ω : U) :
+    roomMean (fun j ω => ((if skip j ω then 0 else noHeader t j ω : ℕ) : ℝ≥0∞)) ω ≤
+      fast * (unifiedWorld dep ω).accruedFrames
+        (fun n => avg * ∑ j, if skip j ω then 0 else faults j ω n) t := by
+  change avg * ∑ j, ((if skip j ω then 0 else noHeader t j ω : ℕ) : ℝ≥0∞) ≤ _
+  rw [← accrue_mean (unifiedWorld dep ω) (fun j n => if skip j ω then 0 else faults j ω n),
+    mul_left_comm fast,mul_sum _ _ fast]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+  by_cases h : skip j ω
+  · rw [ite_eq_left h,Nat.cast_zero]
+    exact zero_le
+  simp only [ite_eq_right h]
+  exact unconfirmed_prefix dep la c hk ω j (τs j) start (δ j) (hc j) t
 
-private theorem unconfirmed_le_fault :
-    unconfirmedRate dep la c hk τs ≤ fast * failures := by
+private theorem unconfirmed_le_outage (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j))
+    (skip : Fin R → U → Prop) :
+    longRun (fun t => Erasure.expectedCount
+      (fun j ω => if skip j ω then 0 else noHeader t j ω)) ≤
+    fast * ProbeGrid.frameRate dep
+      (fun j ω n => if skip j ω then 0 else ProbeGrid.admissionOutage dep la c kn j (δ j) ω n) := by
+  refine le_trans ?_ (mul_le_mul_of_nonneg_left
+    (ProbeGrid.admissionFault_rate dep la c hk hR start hf skip) zero_le)
   unfold ProbeGrid.frameRate ProbeGrid.totalRate
   refine le_trans ?_ (longRun_const_mul_le ENNReal.ofReal_ne_top _)
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   dsimp only
   rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  exact lintegral_mono (room_fault dep la c hk τs start δ hc t)
+  exact lintegral_mono (room_fault dep la c hk τs start δ hc skip t)
 
 /-- The unresolved rate concerns delivery of probes only. No estimate,
 header bit or playback success appears in the charge. -/
@@ -460,9 +471,29 @@ def probeDebit (kn : TightKnobs ℝ) :=
 /-- Bound the cost of a missing clock over the complete prior by the
 rate of probe outages. -/
 theorem unconfirmedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) :
-    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c δ kn :=
-  (unconfirmed_le_fault dep la c hk τs start δ hc).trans
-    (mul_le_mul_of_nonneg_left (ProbeGrid.admissionFault_rate dep la c hk hR start hf) zero_le)
+    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c δ kn := by
+  simpa only [ite_false,unconfirmedRate,probeDebit] using
+    unconfirmed_le_outage dep la c hk τs start δ hc hR hf (fun _ _ => False)
+
+variable (cuts : Fin R → Transit.Gates ℝ)
+
+/-- Charge stale requests only on paths where the wire bound has
+not already paid the full quota. -/
+def exposedDebit (kn : TightKnobs ℝ) :=
+  fast * ProbeGrid.frameRate dep (fun j ω n => if ProbeGrid.covered dep j (cuts j).longest ω
+    then 0 else ProbeGrid.admissionOutage dep la c kn j (δ j) ω n)
+
+theorem exposedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) :
+    longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) ≤
+      exposedDebit dep la c δ cuts kn := by
+  refine le_trans ?_ (unconfirmed_le_outage dep la c hk τs start δ hc hR hf
+    (fun j ω => ProbeGrid.covered dep j (cuts j).longest ω))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine Erasure.count_mono fun j ω => ?_
+  unfold exposed
+  split
+  · exact le_rfl
+  exact stale_le_unconfirmed dep la c hk τs t j ω
 
 end Rates
 

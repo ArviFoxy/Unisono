@@ -480,7 +480,7 @@ shortfall. The other slots still share all the original clock, delivery
 and buffer credits before the positive part and the long-run average. -/
 theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
     (removed : Time → Fin R → U → ℕ) (hm : ∀ t j, Measurable (removed t j))
-    (he : ∀ t p, target t p = smaller t p + ∑ j, removed t j p) :
+    (he : ∀ t p, target t p ≤ smaller t p + ∑ j, removed t j p) :
     jointRate dep la c hk τs cuts target a h ≤ jointRate dep la c hk τs cuts smaller a h +
       M * longRun (fun t => Erasure.expectedCount (removed t)) := by
   let e (t : Time) (p : U) := roomMean (fun j p => (removed t j p : ℝ≥0∞)) p
@@ -494,8 +494,10 @@ theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
     refine le_iInf fun n => iInf_le_of_le n ?_
     unfold jointBefore
     refine subtract_le (subtract_le (subtract_le ?_ _) _) _
-    rw [he,Nat.cast_add,Nat.cast_sum,mul_add,add_right_comm]
-    exact le_of_eq (by unfold e roomMean unitPrice; simp only [mul_assoc])
+    refine (add_le_add (mul_le_mul_right (Nat.cast_le.mpr (he t p)) _) le_rfl).trans_eq ?_
+    rw [Nat.cast_add,Nat.cast_sum,mul_add,add_right_comm]
+    unfold e roomMean unitPrice
+    simp only [mul_assoc]
   refine le_trans ?_ ((longRun_add_le _ _).trans
     (add_le_add le_rfl (longRun_const_mul_le ENNReal.coe_ne_top _)))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)

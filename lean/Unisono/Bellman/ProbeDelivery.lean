@@ -405,10 +405,10 @@ paying for a rise in price more than once. -/
 def FitsAll (q : DerivedParams ℝ) (ds : List ℝ) : Prop :=
   ∀ d ∈ ds, 0 < d ∧ Fits q d
 
-private def baseTail (d : ℝ) (ω : U) (_ : ℕ) : ℝ≥0∞ :=
+def baseTail (d : ℝ) (ω : U) (_ : ℕ) : ℝ≥0∞ :=
   if d < baseRtt (extractHyper ω.1) dep.sender (dep.host r) then 1 else 0
 
-private theorem baseTail_integral (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d) (pairs : ℕ) :
+theorem baseTail_integral (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d) (pairs : ℕ) :
     (∫⁻ ω, baseTail dep r d ω 0 ∂μ) ≤ ENNReal.ofReal (forcedMuteProbUpper Real.pi d pairs) := by
   let tailSet := {θ : HyperSpace H R | d < baseRtt (extractHyper θ) dep.sender (dep.host r)}
   have hm : MeasurableSet tailSet := measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
@@ -578,7 +578,7 @@ private theorem tail_integral {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs 
 omit [DecidableEq H] pop support in
 /-- Subtract a lower bound on the mean saving only after checking
 that the path can pay it pointwise. -/
-private theorem deduct_integral {f g : U → ℝ≥0∞} {x y : ℝ} (hx : 0 ≤ x)
+theorem deduct_integral {f g : U → ℝ≥0∞} {x y : ℝ} (hx : 0 ≤ x)
     (hf : (∫⁻ ω, f ω ∂μ) ≤ ENNReal.ofReal x) (hg : ENNReal.ofReal y ≤ ∫⁻ ω, g ω ∂μ)
     (hm : Measurable g) (h : ∀ ω, g ω ≤ f ω) :
     0 ≤ x - y ∧ (∫⁻ ω, f ω - g ω ∂μ) ≤ ENNReal.ofReal (x - y) := by
@@ -1015,6 +1015,16 @@ theorem frameRate_mono {g h : Fin R → U → ℕ → ℝ≥0∞}
 
 section Admission
 
+/-- A remote route for which every source block is already fully
+charged by the delivery bound. Equality belongs to the short side. -/
+def covered (cut : ℝ) (ω : U) : Prop :=
+  dep.host r ≠ dep.sender ∧ cut < baseRtt (extractHyper ω.1) dep.sender (dep.host r)
+
+omit support in
+theorem covered_measurable (cut : ℝ) : MeasurableSet {ω | covered dep r cut ω} :=
+  (MeasurableSet.const _).inter (measurableSet_lt measurable_const
+    ((measurable_baseRtt_hyper dep.sender (dep.host r)).comp measurable_fst))
+
 variable (kn) in
 /-- A capture frame for which the sender's probe history may fail
 to support admission. The first `start` blocks are charged in full. -/
@@ -1069,20 +1079,25 @@ include hk in
 /-- The startup prefix vanishes even for unbounded initial delays.
 An eligible exchange clears the signed RTT test on every trajectory. -/
 theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) {δ : Fin R → ℝ}
-    (hf : ∀ j, Fits tp (δ j)) :
-    frameRate dep (fun j => admissionFault dep la c kn j start (δ j)) ≤
-      frameRate dep (fun j => admissionOutage dep la c kn j (δ j)) := by
+    (hf : ∀ j, Fits tp (δ j)) (skip : Fin R → U → Prop) :
+    frameRate dep (fun j ω n => if skip j ω then 0 else admissionFault dep la c kn j start (δ j) ω n) ≤
+      frameRate dep (fun j ω n => if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n) := by
   have hb := Charge.mean hR (fun j => admissionStartup_rate dep la c kn j start)
   refine (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-    ∑ j, admissionOutage dep la c kn j (δ j) ω n)
-    (y := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, admissionFault dep la c kn j start (δ j) ω n) hb ?_).trans_eq ?_
+    ∑ j, if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n)
+    (y := fun ω n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, if skip j ω then 0 else admissionFault dep la c kn j start (δ j) ω n) hb ?_).trans_eq ?_
   swap
   · rw [mean_zero,ENNReal.ofReal_zero,zero_add]
     rfl
   intro ω n
   rw [← mul_add,← sum_add_distrib]
-  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    admission_paid dep la c hk ω j start (hf j) n) zero_le
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+  by_cases h : skip j ω
+  · rw [ite_eq_left h]
+    exact zero_le
+  rw [ite_eq_right h,ite_eq_right h]
+  exact admission_paid dep la c hk ω j start (hf j) n
 
 end Admission
 

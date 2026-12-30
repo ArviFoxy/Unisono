@@ -4118,14 +4118,32 @@ The value of O under the full prior is open. Passing the freshness
 check alone does not guarantee a valid timing fence or a reachable
 position.
 
-Let N_idle count selected slots withheld with a fresh clock plus
-unconfirmed selected slots with a stale clock. Write X for the
-receiver clock charge on the same prefix and
-p for `c.missed / R`. `RequestBuffer.joint_eq` cancels the full cost
-of late blocks. Applying the credit for A gives the following charge
-for each sender prefix.
+For each speaker j, let Iⱼ count silent selected slots. Split these
+into fresh and stale clocks by `RequestBuffer.unused_split`. Let Jⱼ
+count issued commands, Lⱼ count frames in late originals and K count
+source blocks in the common prefix. No speaker contributes more than
+q K slots to the guaranteed supply. For the charge against that supply,
+`RequestBuffer.demandAt` uses
 
-    max(0, p × N_idle + X − p × (Q + A)).
+    Tⱼ = min(q K, Jⱼ + Lⱼ + Iⱼ).
+
+The first branch holds because every issued command uses up a slot
+that cannot be charged again for failure to issue. Device erasures
+are paid separately. The second branch follows from the selected
+window count, up to the same integrable endpoint cost as before.
+Applying the minimum per speaker prevents a speaker with a fast
+clock from using another speaker's quota. Write
+
+    Δ = ∑ⱼ (Jⱼ + Lⱼ + Iⱼ − Tⱼ).
+
+Let X be the receiver clock charge on the same prefix and p be
+`c.missed / R`. The delivery and buffer credits Q and A have the
+same meaning as in the [wire comparison](#one-failure-per-original).
+`RequestBuffer.joint_eq` cancels the cost of late blocks and deducts
+the excess Δ before taking the positive part. For each sender prefix
+the charge becomes
+
+    max(0, p × ∑ⱼ Iⱼ + X − p × (Q + A + Δ)).
 
 Take the infimum, integrate and take the limsup per second to obtain J_cache.
 If C₀ is `Balance.fixedCost` (timing, roughness and extra skips), the
@@ -4140,23 +4158,47 @@ Closed slots enter the controller comparison once, through the final
 term. The first inequality bounds the settled receiver component of
 `betweenLoss`.
 
-`RequestBuffer.unused_split` separates silent selected slots with a
-fresh clock from those with a stale one. Define J_fresh by keeping
-only the first group in N_idle, with the same clock error and credits.
+Now let gⱼ be the largest round-trip cutoff in the wire bound for
+speaker j. For a remote path with base round trip above gⱼ, Lⱼ and
+the timely allowance Qⱼ already sum to b K. This covers all of Tⱼ,
+including any stale clocks. For every other path, recompute Tⱼ with
+only fresh idle slots in Iⱼ. Keep the same commands, timing and
+delivery credits, then take the same positive part and long-run
+average to obtain J_fresh. `RequestBuffer.freshBefore_le` bounds
+the charge before buffer credits by X and fresh idle on these
+remaining paths. Extra delivery credit can still offset X.
+
+Write O_short for O with the fully charged routes set to zero **before**
+averaging. The cutoff itself belongs to the short side.
 `Transit.settledBetween_add_probes_le` and
-`Transit.controller_add_probes_le` allow the following substitution
+`Transit.controller_add_probes_le` apply the following substitution
 in both comparisons.
 
-    J_cache ≤ J_fresh + c.missed × f × E × O.
+    J_cache ≤ J_fresh + c.missed × f × E × O_short.
 
-The evaluator reports the available budget for `J_fresh + c.missed × f × E × O`.
-Both terms are still open. This decomposition can overestimate the
-cost when an older update protects many later requests or when delivery
-credits would have absorbed stale slots in J_cache. A small unused
-count alone cannot prove useful playback.
-For instance, if every original missed the chosen deadline, the
-reference block might always be absent. The unused count could then
-vanish during silence while D still charges the late originals.
+For probe deadline τₚ > 0, a route with base round trip above τₚ can
+contribute to O_short only in the interval (τₚ, gⱼ]. `ProbeGrid.pathBand`
+bounds its mass by the upper tail estimate at τₚ minus the lower tail
+estimate at gⱼ, or zero for an empty interval. Use any nonnegative
+threshold zⱼ for the private packet draws. Let Bⱼ be this band bound
+and Nⱼ the [private noise allowance](../lean/Unisono/Bellman/ProbeAttempts.lean)
+`noiseRate`, both zero on a local path. The two
+`Transit.*_add_attempts_le` theorems give
+
+    O_short ≤ meanⱼ(Bⱼ + Nⱼ) + O_remaining.
+
+The remaining event is the original outage on a remote path with
+base round trip at most min(τₚ, gⱼ), excluding the extreme runs
+charged to Nⱼ. `ProbeGrid.admissionResidual_witness` exhibits a
+failed exchange with bounded private draws in the actual schedule.
+This split requires no independence between the outage and the
+receiver's commands. It uses the full prior throughout.
+
+The `request attempts` line deducts the explicit allowances from
+the savings budget. J_fresh and O_remaining are still open. A small
+idle count alone cannot establish useful playback. For example,
+if every original misses its deadline, the selected count vanishes
+even in silence, and D still charges all late originals.
 
 #### Synchronization from two local readings
 

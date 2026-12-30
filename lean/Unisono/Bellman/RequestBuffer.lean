@@ -749,7 +749,7 @@ private theorem stale_measurable (t : Time) (r : Fin R) : Measurable (stale t r)
     ((hs.inter (selected_measurable dep la c hk τs hb r k)).inter
       (measurableSet_eq_fun hf' measurable_const).compl)
 
-private theorem stale_le_unconfirmed (t : Time) (r : Fin R) (p : U) :
+theorem stale_le_unconfirmed (t : Time) (r : Fin R) (p : U) :
     stale t r p ≤ unconfirmed dep la c hk τs t r p := by
   unfold staleSlots unconfirmed
   refine sum_le_sum fun k _ => ?_
@@ -779,50 +779,91 @@ private theorem count_loss (p : U) (r : Fin R) (n : ℕ) :
   by_cases hs : stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k <;>
     cases receiverClosed dep la c hk p r k <;> norm_num [hc,hs]
 
-private theorem loss_prefix (t : Time) (p : U) :
-    service t p + unitP * (sumPaid t p : ℝ≥0∞) ≤
-    unitP * (Balance.slots dep t p : ℝ≥0∞) + unitP * (idleK t p : ℝ≥0∞) + skips t p := by
-  rw [serviceExcess_eq dep la c hk,receiverLossPrefix,Balance.unitPrice,roomPaid,Balance.slots,
-    idle,skipPrefix,mul_comm (c.missed : ℝ≥0∞) avg]
-  simp only [Nat.cast_sum,mul_assoc,← mul_add,Finset.mul_sum _ _ (c.missed : ℝ≥0∞),← sum_add_distrib]
-  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
-  let n := K p r t
-  let a := A p r (τs r) n
-  let u := unused dep la c hk τs p r n
-  let s := miss * Gap.skips n ((S).plays (W p) la r)
-  have hs : 0 ≤ s := mul_nonneg c.missed.coe_nonneg
-    (sum_nonneg fun _ _ => by split <;> positivity)
-  have hm (i : ℕ) : 0 ≤ miss * i := mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _)
-  have he : receiverLossAt dep la c hk p r n + miss * a ≤ miss * n + miss * u + s := by
-    rw [receiverLossAt,add_right_comm]
-    exact add_le_add (count_loss dep la c hk τs p r n) le_rfl
-  rw [mul_add]
-  have he' := ENNReal.ofReal_le_ofReal he
-  simp only [ENNReal.ofReal_add (receiverLossAt_nonneg dep la c hk p r n) (hm a),
-    ENNReal.ofReal_add (add_nonneg (hm n) (hm u)) hs,ENNReal.ofReal_add (hm n) (hm u),
-    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,
-    ENNReal.ofReal_natCast] at he'
-  exact he'
+/-- A command on an erased slot is still a command. The forced part
+of a late callback has already been removed from opportunityLoss. -/
+private theorem loss_commands (t : Time) (p : U) (r : Fin R) :
+    opportunityLoss dep la c hk p r (K p r t) + miss * commands dep la c hk t r p ≤
+      miss * K p r t := by
+  refine (add_le_add (sub_nonneg.mp (issuedBill_bounds dep la c hk p r (K p r t)).1)
+    le_rfl).trans_eq ?_
+  rw [issuedBill_eq, Gap.optimum, ← mul_add, Gap.occurrences, commands, Nat.cast_sum,
+    ← sum_add_distrib]
+  refine congrArg (miss * ·) ?_
+  refine Eq.trans (sum_congr rfl (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
+  cases hs : commandState dep la c hk p r (k+1) <;> norm_num [mask,hs]
 
-/-- The two first summands cancel in the joint price against commands
-and the full late-original charge. Remaining wire allowance for timely
-originals and credits for rises are still on this same trajectory. -/
-def target (t : Time) (p : U) := issued t p + L t p + idleK t p
+/-- Each speaker finances at most its own quota on the common source
+prefix, even if its output clock runs faster than the capture clock. -/
+def demandAt (t : Time) (r : Fin R) (p : U) :=
+  demand m (blocks dep t) (commands dep la c hk t r p) (original t r p)
+    (unused dep la c hk τs p r (K p r t))
+
+def target (t : Time) (p : U) := ∑ r, demandAt dep la c hk τs t r p
 local notation "ref" => target dep la c hk τs
+local notation "padCost" r:max p:max =>
+  (fast * lateStart dep p + (pad dep r (τs r) : ℝ) * m)
+
+omit [TimingSupport pop] [DecidableEq H] [Fintype H] in
+private theorem padCost_nonneg (p : U) (r : Fin R) : 0 ≤ padCost r p := by
+  have hd := dep.rate_pos
+  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+  positivity
+
+include ht hf in
+private theorem demand_paid (t : Time) (p : U) (r : Fin R) :
+    opportunityLoss dep la c hk p r (K p r t) + miss * commands dep la c hk t r p +
+        miss * ((blocks dep t * m : ℕ) : ℝ) ≤
+      miss * K p r t + miss * padCost r p + miss * demandAt dep la c hk τs t r p := by
+  have hn := mul_nonneg c.missed.coe_nonneg (padCost_nonneg dep τs p r)
+  rw [demandAt,demand]
+  rcases le_total (blocks dep t*m)
+      (commands dep la c hk t r p + original t r p + unused dep la c hk τs p r (K p r t)) with h|h
+  · rw [min_eq_left h]
+    exact add_le_add ((loss_commands dep la c hk t p r).trans (le_add_of_nonneg_right hn)) le_rfl
+  rw [min_eq_right h,Nat.cast_add,Nat.cast_add,Nat.cast_mul]
+  have he := earned_prefix dep la c hk p r (τs r) (ht r) (hf r) t
+  change (blocks dep t : ℝ) * m ≤ (A p r (τs r) (K p r t) : ℝ) + original t r p +
+    padCost r p at he
+  linarith only [count_loss dep la c hk τs p r (K p r t),
+    mul_le_mul_of_nonneg_left he c.missed.coe_nonneg]
 
 include ht hf in
 private theorem payment (t : Time) (p : U) :
     service t p + unitP * (issued t p : ℝ≥0∞) + F * (unitP * (Balance.source dep t p : ℝ≥0∞)) ≤
       unitP * (Balance.slots dep t p : ℝ≥0∞) + unitP * ENNReal.ofReal (edge dep τs p) +
         unitP * (ref t p : ℝ≥0∞) + skips t p := by
-  refine (add_le_add le_rfl (room_prefix dep la c hk τs ht hf c t p)).trans ?_
-  rw [target,Nat.cast_add,Nat.cast_add,mul_add unitP _ (idleK t p : ℝ≥0∞),
-    mul_add unitP (issued t p : ℝ≥0∞)]
-  calc
-    _ = service t p + unitP * (sumPaid t p : ℝ≥0∞) +
-        (unitP * (issued t p : ℝ≥0∞) + unitP * (L t p : ℝ≥0∞) +
-          unitP * ENNReal.ofReal (edge dep τs p)) := by ac_rfl
-    _ ≤ _ := (add_le_add (loss_prefix dep la c hk τs t p) le_rfl).trans_eq (by ac_rfl)
+  have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
+  have hq : F * ((blocks dep t * B : ℕ) : ℝ≥0∞) = ((blocks dep t * m : ℕ) : ℝ≥0∞) := by
+    rw [← ENNReal.ofReal_natCast,← ENNReal.ofReal_natCast,← ENNReal.ofReal_mul
+      (show 0 ≤ γ from div_nonneg (Nat.cast_nonneg _) hB.le),Nat.cast_mul,Nat.cast_mul]
+    congr 1
+    change (m : ℝ) / (B : ℝ) * _ = _
+    field_simp
+  rw [mul_left_comm F,serviceExcess_eq dep la c hk,receiverLossPrefix,Balance.unitPrice,
+    Balance.issued,Balance.source,Balance.slots,target,edge,skipPrefix,mul_comm (c.missed : ℝ≥0∞) avg,
+    ENNReal.ofReal_sum_of_nonneg (fun r _ => padCost_nonneg dep τs p r)]
+  simp only [Nat.cast_sum,mul_assoc,← mul_add,Finset.mul_sum _ _ (c.missed : ℝ≥0∞),
+    Finset.mul_sum _ _ F,hq,← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
+  let n := K p r t
+  let s := miss * Gap.skips n ((S).plays (W p) la r)
+  have hs : 0 ≤ s := mul_nonneg c.missed.coe_nonneg
+    (sum_nonneg fun _ _ => by split <;> positivity)
+  have hm (i : ℕ) : 0 ≤ miss * i := mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _)
+  have hd := mul_nonneg c.missed.coe_nonneg (padCost_nonneg dep τs p r)
+  have he : receiverLossAt dep la c hk p r n + miss * commands dep la c hk t r p +
+      miss * ((blocks dep t * m : ℕ) : ℝ) ≤
+      miss * n + miss * padCost r p + miss * demandAt dep la c hk τs t r p + s := by
+    rw [receiverLossAt,add_right_comm _ s,add_right_comm _ s]
+    exact add_le_add (demand_paid dep la c hk τs ht hf t p r) le_rfl
+  have hx := ENNReal.ofReal_le_ofReal he
+  simp only [ENNReal.ofReal_add (receiverLossAt_nonneg dep la c hk p r n) (hm _),
+    ENNReal.ofReal_add (add_nonneg (receiverLossAt_nonneg dep la c hk p r n) (hm _)) (hm _),
+    ENNReal.ofReal_add (add_nonneg (add_nonneg (hm n) hd) (hm _)) hs,
+    ENNReal.ofReal_add (add_nonneg (hm n) hd) (hm _), ENNReal.ofReal_add (hm n) hd,
+    ENNReal.ofReal_mul c.missed.coe_nonneg,ENNReal.ofReal_coe_nnreal,ENNReal.ofReal_natCast] at hx
+  rw [mul_add (c.missed : ℝ≥0∞) _ (demandAt dep la c hk τs t r p : ℝ≥0∞),mul_add]
+  simpa only [mul_assoc] using hx
 
 variable (cuts : Fin R → Transit.Gates ℝ)
 local notation "bill" => Balance.wireBill dep la c hk τs cuts
@@ -831,20 +872,69 @@ local notation "rise" h:max => ENNReal.ofReal
   (Unisono.Solutions.Adaptive.UnifiedTightWindowKernel.switchRate cfg tp h)
 local notation "joint" => Balance.jointRate dep la c hk τs cuts ref
 
-/-- The same target after moving stale clocks to the probe bill. -/
-def freshTarget (t : Time) (p : U) := issued t p + L t p + ∑ j, rest t j p
+/-- The path is fully paid above the last wire cutoff. Its capped
+quota stays in the same room balance, with no additional probe bill. -/
+def freshTarget (t : Time) (p : U) : ℕ :=
+  ∑ j, afterProbes (decide (ProbeGrid.covered dep j (cuts j).longest p)) m (blocks dep t)
+    (commands dep la c hk t j p) (original t j p) (rest t j p) (stale t j p)
+
+def exposed (t : Time) (j : Fin R) (p : U) : ℕ :=
+  if ProbeGrid.covered dep j (cuts j).longest p then 0 else stale t j p
 
 include hb in
 theorem joint_le_fresh (ratio h : ℝ) :
     joint ratio h ≤ Balance.jointRate dep la c hk τs cuts
-      (freshTarget dep la c hk τs) ratio h + c.missed * unconfirmedRate dep la c hk τs := by
-  refine (Balance.jointRate_split dep la c hk τs cuts ref ratio h
-    (freshTarget dep la c hk τs) stale (stale_measurable dep la c hk τs hb) ?_).trans ?_
-  · intro t p
-    simp only [target,idle,unused_split,freshTarget,sum_add_distrib,add_assoc]
-  refine add_le_add le_rfl (mul_le_mul_of_nonneg_left ?_ zero_le)
-  exact limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-    (Erasure.count_mono (stale_le_unconfirmed dep la c hk τs t)) _)
+      (freshTarget dep la c hk τs cuts) ratio h +
+        c.missed * longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) := by
+  refine Balance.jointRate_split dep la c hk τs cuts ref ratio h
+    (freshTarget dep la c hk τs cuts) (exposed dep la c hk τs cuts) ?_ ?_
+  · exact fun t j => Measurable.ite (ProbeGrid.covered_measurable dep j _) measurable_const
+      (stale_measurable dep la c hk τs hb t j)
+  intro t p
+  rw [target,freshTarget,← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
+  rw [demandAt,unused_split,afterProbes,exposed,demand,demand]
+  by_cases hg : ProbeGrid.covered dep j (cuts j).longest p
+  · simp only [hg,decide_true,ite_true,add_zero,le_refl]
+  simp only [hg,decide_false,Bool.false_eq_true,ite_false]
+  omega
+
+include hb in
+/-- The price left in the joint term after the probe split is bounded
+by timing and fresh idle on the unpaid paths alone. The actual balance
+also retains all surplus credit, including from the fully paid paths. -/
+theorem freshBefore_le (ratio t : ℝ) (p : U) :
+    Balance.jointBefore dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ratio t p ≤
+      unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p then 0
+        else (rest t j p : ℝ≥0∞)) + ProbeBand.clockPrefix dep la c kn ratio t p := by
+  rw [Balance.jointBefore,tsub_le_iff_right,tsub_le_iff_right,
+    add_right_comm _ (ProbeBand.clockPrefix ..),add_right_comm _ (ProbeBand.clockPrefix ..)]
+  refine add_le_add ?_ le_rfl
+  rw [Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc,← mul_add,← mul_add]
+  refine mul_le_mul_right ?_ _
+  rw [freshTarget,Balance.issued,Nat.cast_sum,Nat.cast_sum,← sum_add_distrib,← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
+  rw [afterProbes,demand]
+  by_cases hg : ProbeGrid.covered dep j (cuts j).longest p
+  · refine le_trans (Nat.cast_le.mpr (min_le_left ..)) (le_add_right (le_add_left ?_))
+    rw [blockPrice]
+    have he (k : ℕ) : Direct.chosen dep la c hk τs cuts j k p = 1 :=
+      Direct.wireCharge_full dep j (τs j) k _ _ p hg.1 hg.2
+    simp only [he,sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_mul]
+    exact Nat.cast_le.mpr ((Nat.mul_le_mul_left _ (quota_le dep)).trans_eq (Nat.mul_comm ..))
+  simp only [hg,decide_false,Bool.false_eq_true,ite_false]
+  refine le_trans (Nat.cast_le.mpr (min_le_right ..)) ?_
+  rw [Nat.cast_add,Nat.cast_add,add_comm,add_comm (commands dep la c hk t j p : ℝ≥0∞),← add_assoc]
+  exact add_le_add (add_le_add le_rfl (Direct.late_le_wire dep la c hk τs hb cuts t j p)) le_rfl
+
+private theorem cap_le (t : Time) (p : U) :
+    ref t p ≤ issued t p + L t p + idleK t p := by
+  rw [target,Balance.issued,Balance.lost,idle,← sum_add_distrib,← sum_add_distrib]
+  exact sum_le_sum fun j _ => min_le_right ..
+
+/-- Unused credit for each speaker beyond the number of slots
+financed by its quota. This deduction is taken before clipping. -/
+def excessDemand (t : Time) (p : U) := issued t p + L t p + idleK t p - ref t p
 
 include hR hb in
 /-- Actual units of the shortfall before removing delay increases.
@@ -852,13 +942,25 @@ A late block is already paid for and cannot pay twice. -/
 theorem joint_eq (ratio t : ℝ) (p : U) :
     Balance.jointBefore dep la c hk τs cuts ref ratio t p =
     unitP * (idleK t p : ℝ≥0∞) + ProbeBand.clockPrefix dep la c kn ratio t p -
-      (bill t p - unitP * (L t p : ℝ≥0∞)) := by
+      (bill t p - unitP * (L t p : ℝ≥0∞)) -
+      unitP * (excessDemand dep la c hk τs t p : ℝ≥0∞) := by
   have hn : unitP ≠ ⊤ := ENNReal.mul_ne_top ENNReal.coe_ne_top
     (ENNReal.inv_ne_top.mpr (by exact_mod_cast hR.ne'))
   have hi := ENNReal.mul_ne_top hn (ENNReal.natCast_ne_top (issued t p))
   have hl := ENNReal.mul_ne_top hn (ENNReal.natCast_ne_top (L t p))
   have he := Balance.late_le_bill dep la c hk τs cuts hb t p
-  rw [Balance.jointBefore,target,Nat.cast_add,Nat.cast_add,mul_add,mul_add,
+  let e := unitP * (excessDemand dep la c hk τs t p : ℝ≥0∞)
+  have hsum : unitP * (ref t p : ℝ≥0∞) + e =
+      unitP * ((issued t p + L t p + idleK t p : ℕ) : ℝ≥0∞) := by
+    unfold e
+    rw [← mul_add,← Nat.cast_add,excessDemand,
+      Nat.add_sub_of_le (cap_le dep la c hk τs t p)]
+  have heq (a : ℝ≥0∞) : unitP * (ref t p : ℝ≥0∞) + a =
+      unitP * ((issued t p + L t p + idleK t p : ℕ) : ℝ≥0∞) + a - e := by
+    rw [← hsum,add_right_comm,ENNReal.add_sub_cancel_right
+      (show e ≠ ⊤ from ENNReal.mul_ne_top hn (ENNReal.natCast_ne_top _))]
+  rw [Balance.jointBefore,heq,tsub_right_comm (b := e),tsub_right_comm (b := e),
+    Nat.cast_add,Nat.cast_add,mul_add,mul_add,
     add_assoc,add_assoc,ENNReal.add_sub_cancel_left hi,
     show bill t p = unitP * (L t p : ℝ≥0∞) + (bill t p - unitP * (L t p : ℝ≥0∞)) from
       (add_tsub_cancel_of_le he).symm]

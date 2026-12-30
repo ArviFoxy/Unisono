@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeNoise
+import Unisono.Bellman.Forward
+import Unisono.Solutions.Adaptive.UnifiedTightMoments
+import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 
 /-!
@@ -274,6 +277,139 @@ theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d z : ℝ} {n 
     exact ⟨h.1,outage_without_extremes dep la c kn hk p r hr hf h.2 hn⟩
 
 end Failure
+
+section Admission
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (forcedMuteProbUpper)
+
+omit support in
+private theorem tail_measurable (d : ℝ) : Measurable fun ω => baseTail dep r d ω 0 :=
+  Measurable.ite (measurableSet_lt measurable_const
+    ((measurable_baseRtt_hyper dep.sender (dep.host r)).comp measurable_fst))
+    measurable_const measurable_const
+
+omit support in
+private theorem tail_mono (ω : U) {d cut : ℝ} (h : d ≤ cut) :
+    baseTail dep r cut ω 0 ≤ baseTail dep r d ω 0 := by
+  unfold baseTail
+  split
+  · next h' => rw [ite_eq_left (h.trans_lt h')]
+  exact zero_le
+
+private theorem band_rate (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d)
+    (cut : ℝ) (pairs : ℕ) :
+    Charge dep (fun ω _ => baseTail dep r d ω 0 - baseTail dep r cut ω 0)
+      (pathBand Real.pi d cut pairs) := by
+  by_cases h : d < cut
+  · have hl : ENNReal.ofReal (longRttMass Real.pi cut pairs) ≤
+        ∫⁻ ω, baseTail dep r cut ω 0 ∂μ := by
+      have hm : Measurable fun θ : HyperSpace H R =>
+          if cut < baseRtt (extractHyper θ) dep.sender (dep.host r)
+            then (1 : ℝ≥0∞) else 0 :=
+        Measurable.ite (measurableSet_lt measurable_const (measurable_baseRtt_hyper ..))
+          measurable_const measurable_const
+      exact (longRttMass_le (R := R) hr.symm (hd.trans h) pairs).trans_eq
+        (lintegral_unified_fst hm).symm
+    obtain ⟨hn,hi⟩ := deduct_integral (rttTail_nonneg d pairs)
+      (baseTail_integral dep r hr hd pairs) hl (tail_measurable dep r cut)
+      (fun ω => tail_mono dep r ω h.le)
+    rw [pathBand,ite_eq_left (show AlgScalar.lt d cut = true from decide_eq_true h)]
+    change Charge dep _ (max 0 (forcedMuteProbUpper Real.pi d pairs - longRttMass Real.pi cut pairs))
+    rw [max_eq_right hn]
+    refine ⟨hn,fun _ => (tail_measurable dep r d).sub (tail_measurable dep r cut),?_⟩
+    exact (longRun_accruedFrames_const_le dep (Z := fun ω =>
+      baseTail dep r d ω 0 - baseTail dep r cut ω 0)
+      (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hi)).trans hi
+  rw [pathBand,ite_eq_right (show ¬ AlgScalar.lt d cut = true from
+    Bool.eq_false_iff.mp (decide_eq_false h))]
+  simp only [tsub_eq_zero_of_le (tail_mono dep r _ (le_of_not_gt h))]
+  change Charge dep (fun _ _ => 0) (0 : ℝ)
+  simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+
+variable (kn)
+
+private def admissionPaid (d cut z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0
+  else baseTail dep r d ω 0 - baseTail dep r cut ω 0 + extremeCharge dep la c kn r d z ω n
+
+include hk in
+private theorem admissionPaid_rate [Fintype H] {d z : ℝ} (hd : 0 < d) (cut : ℝ)
+    (hz : 0 ≤ z) (pairs : ℕ) :
+    Charge dep (admissionPaid dep la c kn r d cut z)
+      (admissionShare cfg tp r Real.pi d cut z pairs) := by
+  unfold admissionPaid
+  by_cases hr : dep.host r = dep.sender
+  · simp only [admissionShare,show (cfg).host r = (cfg).sender from hr,hr,ite_true]
+    change Charge dep (fun _ _ => 0) (0 : ℝ)
+    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  simp only [admissionShare,show (cfg).host r ≠ (cfg).sender from hr,hr,ite_false]
+  exact (band_rate dep r hr hd cut pairs).add (extremeCharge_rate dep la c kn hk r hd.le hz)
+
+/-- Outage with a bounded failed attempt and base propagation inside
+both the probe deadline and the wire cutoff. -/
+def admissionResidual (d cut z : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r ≠ dep.sender ∧ baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ cut then
+    filteredFailure dep la c kn r d z ω n else 0
+
+include hk in
+theorem admissionResidual_witness {d cut z : ℝ} {n : ℕ} (hf : Fits tp d)
+    (hp : admissionResidual dep la c kn r d cut z p n ≠ 0) :
+    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
+    ∃ x, rs ((W).source.capture n) + anchor dep la c kn r ≤ x ∧
+      x + attemptSpan tp d ≤ rs ((W).source.capture n) + E * lag + A ∧
+      boundedFailure dep la c kn p r d x z := by
+  unfold admissionResidual at hp
+  split at hp
+  · next h =>
+    obtain ⟨hd,hw⟩ := filteredFailure_witness dep la c kn hk p r h.1 hf hp
+    exact ⟨h.1,le_min hd h.2,hw⟩
+  exact (hp rfl).elim
+
+private theorem admission_split (d cut z : ℝ) (ω : U) (n : ℕ) :
+    (if covered dep r cut ω then 0 else admissionOutage dep la c kn r d ω n) ≤
+      admissionPaid dep la c kn r d cut z ω n + admissionResidual dep la c kn r d cut z ω n := by
+  split
+  · exact zero_le
+  next hc =>
+    unfold admissionOutage
+    split
+    · next h =>
+      have hs : baseRtt (extractHyper ω.1) dep.sender (dep.host r) ≤ cut :=
+        le_of_not_gt fun he => hc ⟨h.1,he⟩
+      rw [admissionPaid,ite_eq_right h.1]
+      by_cases hd : d < baseRtt (extractHyper ω.1) dep.sender (dep.host r)
+      · rw [baseTail,baseTail,ite_eq_left hd,ite_eq_right hs.not_gt,tsub_zero]
+        exact le_add_right (le_add_right le_rfl)
+      rw [admissionResidual,ite_eq_left ⟨h.1,hs⟩,filteredFailure,extremeCharge]
+      split
+      · exact le_add_right (le_add_left le_rfl)
+      rw [remainingFailure,ite_eq_left ⟨le_of_not_gt hd,h.2⟩]
+      exact le_add_left le_rfl
+    exact zero_le
+
+variable (δ cut z : Fin R → ℝ)
+
+/-- Explicit propagation band and private-draw allowance plus one
+joint residual. All three refer to the sender's actual schedule. -/
+def attemptShare (pairs : ℕ) :=
+  ENNReal.ofReal (speakerMean fun j => admissionShare cfg tp j Real.pi (δ j) (cut j) (z j) pairs) +
+    frameRate dep (fun j => admissionResidual dep la c kn j (δ j) (cut j) (z j))
+
+include hk in
+theorem admissionOutage_le [Fintype H] (hR : 0 < R) (hd : ∀ j, 0 < δ j)
+    (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) :
+    frameRate dep (fun j ω n => if covered dep j (cut j) ω then 0 else
+      admissionOutage dep la c kn j (δ j) ω n) ≤ attemptShare dep la c kn δ cut z pairs := by
+  have hb := Charge.mean hR fun j => admissionPaid_rate dep la c kn hk j (hd j) (cut j) (hz j) pairs
+  refine Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, admissionResidual dep la c kn j (δ j) (cut j) (z j) ω n)
+    (y := fun ω n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, if covered dep j (cut j) ω then 0 else admissionOutage dep la c kn j (δ j) ω n) hb ?_
+  intro ω n
+  rw [← mul_add,← sum_add_distrib]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+    admission_split dep la c kn j (δ j) (cut j) (z j) ω n) zero_le
+
+end Admission
 
 section Budget
 

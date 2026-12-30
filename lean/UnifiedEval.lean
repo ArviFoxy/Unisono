@@ -4159,6 +4159,8 @@ arrival at the kernel separately from first authorization, which may
 include repairs. The example uses the known request lead as τ. -/
 structure ReceiptAudit where
   direct : DirectAudit := {}
+  -- True only for a remote beyond every cutoff in the wire calculation.
+  coveredRoute : Bool := false
   blocks : Nat := 0
   timely : Nat := 0
   kernelLate : Nat := 0
@@ -5136,7 +5138,10 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
           direct.fixed + direct.originalOnly == direct.original + direct.fixedOnly &&
           max direct.fixed direct.original + direct.overwritten ≤ direct.blocks do
         throw "Inconsistent direct delivery totals"
-      receipts := {receipts with direct}
+      let covered := h != cfg.sender && decide (maxRtt < rtt)
+      unless !covered || direct.onTimeShare == direct.original.toFloat do
+        throw "A path above the last cutoff lost its full wire credit"
+      receipts := {receipts with direct, coveredRoute := covered}
       for j in [:cutoff] do
         let handed := world.cap.callbacks[j]!.atT
         let (_,visible,mature) := claims.counts.getD j (0,0,0)
@@ -5560,6 +5565,12 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "a single deadline pays the propagation tail with both clock credits"
   let test := {wait with tick := 1/16}
   let limit := Float.log 1024
+  let band := ProbeGrid.pathBand pi 0.001 0.01 6
+  check (ProbeGrid.pathBand pi 0.001 0.001 6 == 0 && ProbeGrid.pathBand pi 0.01 0.001 6 == 0 &&
+      0 < band && band < forcedMuteProbUpper pi 0.001 6 &&
+      close (band + longRttMass pi 0.01 6) (forcedMuteProbUpper pi 0.001 6) &&
+      ProbeGrid.admissionShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.001 0.01 0 6 == 0)
+    "do not pay for base propagation twice or price a probe on the local host"
   let mass := ProbeGrid.noiseRisk cfg test 0 test.tick limit
   let count := ProbeGrid.starts cfg test 0 test.tick
   check (ProbeGrid.attempts test test.tick == 4 && ProbeGrid.packetSlots test test.tick == 5 &&
@@ -6428,6 +6439,15 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       deadlineDeficit 10 (4+2) 1 2 < deadlineDeficit 5 4 0 2 + deadlineDeficit 5 2 1 0 &&
       deadlineDeficit 10 (4+2) 0 2 == 2 && deadlineDeficit 10 (4+2) 1 4 == 0)
     "each late frame and each released slot offset at most one missing command across the room"
+  -- A room total could charge the first speaker for a fourth slot
+  -- even though each speaker supplied only three. Keep the caps local.
+  let charge := RequestBuffer.demand 3 1
+  let split := fun full => RequestBuffer.afterProbes full 3 1
+  check (charge 2 1 1 + charge 1 0 0 == 4 && min 6 (4+1) == 5 &&
+      charge 0 4 0 == 3 && RequestBuffer.demand 3 0 4 1 1 == 0 &&
+      split true 0 0 1 2 == 3 && split false 0 0 1 2 == 1 &&
+      split false 2 0 1 2 == 3 && split true 2 0 1 2 == 3)
+    "only a stale slot within the quota on an unpaid route needs a probe charge"
   let gates : Transit.Gates Float := ⟨3,[(0,8),(2,5)]⟩
   let frac := Transit.wireFraction gates.longest 6
   check (gates.longest == 8 && (Transit.Gates.mk (9 : Float) gates.steps).longest == 9 &&
@@ -9563,6 +9583,16 @@ private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Na
 
 private def agrees (x y : Float) : Bool := decide ((x-y).abs ≤ 1e-10 * max 1 (max x y))
 
+/-- Reuse the same threshold when a failed probe can cost timing
+accuracy, missed requests, or both. The theorems allow any z ≥ 0. -/
+private def probeThreshold (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (r : Fin R) (d : Float) : Float :=
+  let ref := max 0 (Float.log (p.knobs.syncWin / p.tick))
+  let k := max 1 (ProbeGrid.attempts p d)
+  let slots := (ProbeGrid.packetSlots p d).toFloat
+  let windows := (ProbeGrid.starts cfg p r d).toFloat
+  max ref (Float.log (4*slots) + Float.log (windows * cfg.rate * p.knobs.syncWin) / k.toFloat)
+
 private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (c : EvalWeights Float) (pairs : Nat) (left : Float) : IO Unit := do
   let pi := Float.acos (-1)
@@ -9615,11 +9645,7 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
     -- One tail event per timer stream per history window, then tighten
     -- the threshold where few disjoint attempts fit. Analysis only.
     let ref := max 0 (Float.log (p.knobs.syncWin / p.tick))
-    let cutoff (r : Fin R) (d : Float) :=
-      let k := max 1 (ProbeGrid.attempts p d)
-      let slots := (ProbeGrid.packetSlots p d).toFloat
-      let windows := (ProbeGrid.starts cfg p r d).toFloat
-      max ref (Float.log (4*slots) + Float.log (windows * cfg.rate * p.knobs.syncWin) / k.toFloat)
+    let cutoff := probeThreshold cfg p
     let plain := speakerMean fun r => ProbeGrid.noiseEnergy cfg p r (fun _ => ref) ds
     let noise := speakerMean fun r => ProbeGrid.noiseEnergy cfg p r (cutoff r) ds
     let worst := (List.finRange R).foldl (fun a r => max a (cutoff r last)) ref
@@ -10249,6 +10275,36 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     s!"closed={closed} selected={selected} confirmed={confirmed} stale={stale} freshIdle={freshIdle} " ++
     s!"removed={idle-(stale+freshIdle)} jointCostPerSec={fmtF remaining 9}")
 
+  -- Keep timing, commands and delivery credits on this same horizon.
+  let quota := RequestBuffer.quota cfg.rate size
+  let mut capped := 0
+  let mut split := 0
+  let mut above := 0
+  let mut onShort := 0
+  for g in t.gaps do
+    let a := g.checked.service
+    let b := a.buffer
+    let d := a.receipts.direct
+    let full := a.receipts.coveredRoute
+    let lost := size * (d.blocks - d.original)
+    let target := RequestBuffer.demand quota d.blocks a.issued lost (b.freshIdle + b.stale)
+    let reduced := RequestBuffer.afterProbes full quota d.blocks a.issued lost b.freshIdle b.stale
+    unless reduced ≤ target && target ≤ quota*d.blocks &&
+        (if full then reduced == target else target ≤ reduced + b.stale) do
+      throw (IO.userError "Inconsistent per-speaker demand or stale charge")
+    capped := capped + target
+    split := split + reduced
+    if full then above := above + 1 else onShort := onShort + b.stale
+  let before := joint capped
+  let after := joint split
+  unless before.isFinite && after.isFinite && (before ≤ remaining || agrees before remaining) &&
+      after ≤ before && capped - split ≤ onShort && onShort ≤ stale &&
+      (before ≤ after + price (capped-split) || agrees before (after + price (capped-split))) do
+    throw (IO.userError "Capped demand exceeded the original clock and service charge")
+  IO.println (s!"QuotaBalance {label} seed={seed} coveredRoutes={above} " ++
+    s!"capRemoved={issued+late+stale+freshIdle-capped} staleOnShort={onShort} " ++
+    s!"toProbes={capped-split} jointCostPerSec={fmtF before 9} afterSplitPerSec={fmtF after 9}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
@@ -10876,6 +10932,22 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"outage share for positive rate < {fmtF (100*room) 6}%")
         IO.println (s!"{label} request savings test at {fmtF (1000*d) 6} ms, cost/s " ++
           s!"fresh idle and clock shortfall + {fmtF outageCost 6} * outage share < {fmtF margin 6} " ++
+          "(both prior terms open)")
+        let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
+        let band := speakerMean fun r => if cfg.host r == cfg.sender then 0
+          else ProbeGrid.pathBand pi d (cut r) pairs
+        let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
+          else ProbeGrid.noiseRate cfg params r d (probeThreshold cfg params r d)
+        let explicit := speakerMean fun r => ProbeGrid.admissionShare cfg params r pi d (cut r)
+          (probeThreshold cfg params r d) pairs
+        let residual := margin - outageCost * explicit
+        unless [band,privateRate,explicit].all (fun x => x.isFinite && 0 ≤ x) &&
+            agrees explicit (band + privateRate) && residual.isFinite do
+          throw (IO.userError "Invalid cost of outstanding probe attempts")
+        IO.println (s!"{label} request attempts at {fmtF (1000*d) 6} ms, " ++
+          s!"base RTT band slots/s {fmtF (fast*band) 6} " ++
+          s!"private extremes slots/s {fmtF (fast*privateRate) 9} " ++
+          s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
           "(both prior terms open)")
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"

@@ -1412,6 +1412,17 @@ def quota (rate : K) (block : Nat) : Nat :=
 def fraction (rate : K) (block : Nat) : K :=
   sDiv (AlgScalar.ofNat (quota rate block)) (AlgScalar.ofNat block)
 
+/-- This speaker supplied at most one quota per credited block. Also
+counting its commands, late frames and unused slots gives a second
+bound on the same demand. Use the smaller before averaging speakers. -/
+def demand (quota blocks issued late idle : Nat) : Nat :=
+  min (blocks * quota) (issued + late + idle)
+
+/-- For routes fully paid by delivery, keep the capped demand together
+with its wire credit. Elsewhere split stale slots off for the probe proof. -/
+def afterProbes (covered : Bool) (quota blocks issued late idle stale : Nat) : Nat :=
+  demand quota blocks issued late (if covered then idle + stale else idle)
+
 /-- Shift the capture boundary by enough time for delivery and the
 earliest request for any sample in the speaker block. Analysis only. -/
 def lag (cfg : AlgConfig H R K) (r : Fin R) (τ : K) : K :=
@@ -2152,6 +2163,20 @@ def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K
 possible clock and the longest possible duration of each frame. -/
 def noiseRate (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (d z : K) : K :=
   sMin s1 (sMul (noiseRisk cfg p r d z) ProbeBand.stretch)
+
+/-- A probe may fail from base propagation alone only in (delay, cut].
+The wire price already covers paths above cut. -/
+def pathBand (pi delay cut : K) (pairs : Nat) : K :=
+  if AlgScalar.lt delay cut then
+    sMax s0 (sSub (forcedMuteProbUpper pi delay pairs) (longRttMass pi cut pairs))
+  else s0
+
+/-- Explicit part of admission failures after charging the wire. The
+remaining event requires an outage with bounded private packet draws. -/
+def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi delay cut z : K) (pairs : Nat) : K :=
+  if cfg.host r = cfg.sender then s0
+  else sAdd (pathBand pi delay cut pairs) (noiseRate cfg p r delay z)
 
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=
