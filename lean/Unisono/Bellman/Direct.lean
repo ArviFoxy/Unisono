@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Supply
+public import Unisono.Bellman.WindowService
 public import Unisono.Solutions.Adaptive.UnifiedTightRisk
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -302,23 +302,35 @@ private theorem sent_rate :
     (fun j k => measurable_failure dep j (τs j) k k)
     (fun j k => integral_failure_eq dep la c hk j (τs j) k hb k))
 
+private theorem timely_of_sent (j : Fin R) (p : U) (k : ℕ)
+    (h : sent dep la c hk τs j k p < 1) :
+    timely dep la c j (τs j) kn p k := by
+  apply timely_of_originalBy dep la c hk j (τs j)
+  by_contra hn
+  rw [sent,actual_eq dep la c hk j (τs j) k hb,ite_eq_right hn] at h
+  exact lt_irrefl _ h
+
+theorem prediction :
+    Restart.predictionRate dep la c hk ∈
+      Set.Icc (WindowService.residualRate dep la c hk τs)
+        (fixedDebit dep τs + WindowService.residualRate dep la c hk τs) :=
+  WindowService.prediction dep la c hk τs (fun _ => sent dep la c hk τs) _
+    (fun _ j k => measurable_actual dep la c hk j (τs j) k)
+    (sent_rate dep la c hk τs hb).le (fun _ j p k _ => timely_of_sent dep la c hk τs hb j p k)
+
 include hR
 
-/-- Every retained on-time original authorizes its block. A failed
-deadline can remove at most one block of capped proposals. -/
+/-- On-time originals authorize their blocks. A failure can remove
+at most one block of credit across all overlapping receiver windows. -/
 theorem service :
     ENNReal.ofReal (dep.rate / Real.exp maxClockLogRate) - fixedDebit dep τs ≤
       frameRate (authorized dep la c τs kn) ∧
-    frameRate (deadlineOffers dep la c hk τs) ≤
+    frameRate (WindowService.offers dep la c hk τs) ≤
       frameRate (commands dep la c hk) + fixedDebit dep τs :=
-  service_of_deadlines dep la c hk τs hR (fun _ => sent dep la c hk τs) _
+  WindowService.service dep la c hk τs hR (fun _ => sent dep la c hk τs) _
     (fun _ j k => measurable_actual dep la c hk j (τs j) k)
     (sent_rate dep la c hk τs hb).le
-    (fun _ j p k _ h => by
-      apply timely_of_originalBy dep la c hk j (τs j)
-      by_contra hn
-      rw [sent, actual_eq dep la c hk j (τs j) k hb, ite_eq_right hn] at h
-      exact lt_irrefl _ h)
+    (fun _ j p k _ => timely_of_sent dep la c hk τs hb j p k)
 
 /-- One failure per block never costs more than the sum of the earlier
 queue, wire, propagation and residual lateness charges. -/
@@ -342,7 +354,15 @@ theorem fixedDebit_le_unblocked (hc : 1 < dep.captureBuffer) (hτ : ∀ j, 0 < �
     (add_le_add le_rfl (quietLag_le_stall_add_unblocked dep la c hk τs hR))
 
 def earned :=
-  M * (frameRate (deadlineOffers dep la c hk τs) - fixedDebit dep τs)
+  M * (frameRate (WindowService.offers dep la c hk τs) - fixedDebit dep τs)
+
+omit hb hR in
+/-- The same fixed debit buys at least the single-block credit for
+every deployment and every choice of the five prices. -/
+theorem single_le_earned :
+    M * (frameRate (deadlineOffers dep la c hk τs) - fixedDebit dep τs) ≤
+      earned dep la c hk τs :=
+  mul_le_mul_right (tsub_le_tsub (WindowService.rate_mono dep la c hk τs) le_rfl) _
 
 theorem earned_le :
     earned dep la c hk τs ≤ issuedCreditRate dep la c hk := by
@@ -353,8 +373,9 @@ theorem joint_le_earned (hc : 1 < dep.captureBuffer) (hτ : ∀ j, 0 < τs j)
     {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :
     M * (frameRate (offersAfter dep la c hk τs) - jointDebit dep la c hk τs z pairs) ≤
       earned dep la c hk τs :=
-  mul_le_mul_right (tsub_le_tsub (offersAfter_le_deadlineOffers dep la c hk τs)
-    (fixedDebit_le_joint dep la c hk τs hb hR hc hτ hz pairs)) _
+  (mul_le_mul_right (tsub_le_tsub (offersAfter_le_deadlineOffers dep la c hk τs)
+    (fixedDebit_le_joint dep la c hk τs hb hR hc hτ hz pairs)) _).trans
+      (single_le_earned dep la c hk τs)
 
 open Filter Unisono.Solutions.Adaptive.UnifiedBoundKernel
 local notation "Z" => (CodedSolution.silence : CodedSolution H R Unit)
@@ -391,8 +412,8 @@ theorem allLosses_le (pairs : ℕ) (clip : ℝ≥0) {x : ℝ}
   (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs) le_rfl).trans
     (controller_le dep la c hk τs hb hR hp pairs)
 
-/-- Sufficient condition only. The expected proposal and delivery rates
-still need bounds for a nonempty region of prices. -/
+/-- Sufficient condition only. Window demand and timing remain open
+even with a proved upper bound for the packet debit. -/
 theorem below_silence (pairs : ℕ)
     (h : networkAllowance dep la c hk pairs a < earned dep la c hk τs) :
     (S).avgExpectedCost unifiedMeasure (W) la c <

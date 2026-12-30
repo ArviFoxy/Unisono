@@ -24,7 +24,7 @@ open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain
-  handoversThrough)
+  handoversThrough stepAskedGuard stepAskedFenceOk)
 open Unisono.Solutions.Tight.Bellman
 
 open Unisono.Spec (WorldPrior HostDraw LinkDraw ChannelDraw DeviceDraw BiasDraw StallDraw
@@ -3959,11 +3959,30 @@ private def wireSample (delays : Array Float) (lost : Nat) : WireSample :=
   let nearestRank (percent : Nat) := sorted[(percent * sorted.size + 99) / 100 - 1]?
   ⟨sorted.size, lost, nearestRank 50, nearestRank 95⟩
 
+/-- Count a buffered slot in full. Only a slot relying on an overdue
+original spends one unit of that block's allowance. -/
+structure WindowCredits where
+  missing : Std.HashMap Nat Nat := ∅
+  ready : Nat := 0
+  charged : Nat := 0
+  excess : Nat := 0
+  outside : Nat := 0
+  deriving Inhabited
+
+def WindowCredits.add (a : WindowCredits) (size : Nat) : WindowClaim → WindowCredits
+  | .ready => {a with ready := a.ready + 1}
+  | .outside => {a with outside := a.outside + 1}
+  | .missing b =>
+    let n := a.missing.getD b 0
+    if n < size then {a with missing := a.missing.insert b (n+1), charged := a.charged + 1}
+    else {a with excess := a.excess + 1}
+
 /-- Cap claims on each original at its frame count. A packet that
 arrives late can contribute visible slots later in the same block.
 The gross count includes lost and overwritten blocks as if available.
 Subtract their full-prior ceilings before using it as play credit. -/
 structure BlockClaims where
+  windows : WindowCredits := {}
   counts : Std.HashMap Nat (Nat × Nat × Nat) := ∅
   mature : Nat := 0
   offered : Nat := 0
@@ -3977,7 +3996,8 @@ def BlockClaims.add (a : BlockClaims) (size b : Nat) (absent seen : Bool)
   let i := (decide (n < size)).toNat
   let j := (seen && m < size).toNat
   let k := (pastDeadline && l < size).toNat
-  { counts := a.counts.insert b (n+i,m+j,l+k)
+  { a with
+    counts := a.counts.insert b (n+i,m+j,l+k)
     mature := a.mature + k
     offered := a.offered + i
     gross := a.gross + (if absent then i else j)
@@ -4069,6 +4089,14 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
   let mut rest := commands
   let mut out := a
   let mut last := assocGet st.lastPlayed r none
+  -- Use the receiver's order of operations at Float boundaries. Solving
+  -- the delay inequalities for x before testing x can round differently.
+  let guard : Nat → Float → Bool :=
+    if syncIsFresh cfg p.knobs h st now && stepAskedFenceOk cfg p h st now then
+      match st.capRef with
+      | some (ref,read,_) => stepAskedGuard cfg p h st r orig ref read
+      | none => fun _ _ => false
+    else fun _ _ => false
   for k in [b*bs:min hi ((b+1)*bs)] do
     let played := rest.head?.any (fun q => q.1 == k)
     let o := serviceOffer cfg p h st now r orig k
@@ -4085,6 +4113,15 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         let ready := supplyDeadline cfg.rate cfg.capBlock stamp (cfg.speakerLead r)
         claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
+    if lo ≤ k then
+      let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
+        let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
+        supplyDeadline cfg.rate cfg.capBlock stamp (cfg.speakerLead r) < asked
+      let owner := windowOwner cfg p h st now r orig k handed overdue
+      let hit := windowClaim p o.target k last (guard k) owner
+      unless (hit == .ready) == played do
+        throw s!"Buffered window and play disagree at speaker {r.val}, slot {k}, claim={repr hit}, played={played}"
+      claims := {claims with windows := claims.windows.add cfg.capBlock hit}
     -- Carry the actual command into the following slot, including
     -- retry balance and pace. A muted slot leaves memory unchanged.
     if played then
@@ -4837,6 +4874,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             unless first[(h.val,j)]?.any (fun t => t ≤ ddl) do
               throw "On-time original did not authorize the block by its deadline"
           let (_,visible,mature) := claims.counts.getD j (0,0,0)
+          unless !claims.windows.missing.contains j do
+            throw "An on-time original was charged for an absent window"
           unless mature ≤ visible do
             throw "A mature proposal missed audio from an on-time original"
         direct := direct.record kept handed ddl fixed actual
@@ -4867,6 +4906,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
             atRequest := receipts.atRequest + count
             shortfall := receipts.shortfall + (mature - count)
             early := receipts.early + (count - mature)}
+      let wc := claims.windows
+      unless claims.mature + receipts.early ≤ wc.ready + wc.charged do
+        throw "A previously credited request was lost in the full resampling window"
       unless claims.visible ≤ receipts.atRequest && receipts.atRequest ≤ claims.offered &&
           receipts.atRequest + receipts.shortfall == claims.mature + receipts.early do
         throw "Receiver credits disagree with capped proposals at the actual requests"
@@ -4948,6 +4990,12 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     let count := callbackCount spans[r].1 spans[r].2 (cfg.outBlock r)
     let rejected := count - a.ready
     let claims := a.service.claims
+    if windows then
+      let wc := claims.windows
+      let observed := wc.ready + wc.charged + wc.excess + wc.outside
+      let unseen := min slots (prefixSlots - p.samples.size)
+      unless wc.ready == a.service.issued && observed + unseen == slots do
+        throw s!"Incomplete window partition for speaker {r.val}, observed={observed}, unseen={unseen}, slots={slots}"
     unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered && claims.mature ≤ claims.offered &&
         claims.offered ≤ slots && claims.visible ≤ a.service.issued &&
         a.service.credited ≤ a.service.issued && a.service.issued ≤ slots &&
@@ -5972,6 +6020,25 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (checkBlock 1 2 && !checkBlock 0 2 && !checkBlock (2*fixed.cacheCap+1) 2 &&
       !checkBlock 1 cfg.capBlock.toFloat)
     "one-block service requires handover, cache retention and complete lookahead"
+  check (blockRange 4 2 (2 : Float) == (0,0) && blockRange 4 2 (2.125 : Float) == (0,1) &&
+      blockRange 4 2 (5 : Float) == (1,1) && blockRange 4 7 (7.5 : Float) == (0,3))
+    "integer edges, fractional positions and windows wider than two blocks"
+  let boundary := cfg.capBlock.toFloat
+  let edge := {splitCache with capRef := some (cfg.capBlock,0,0)}
+  let owner := windowOwner cfg fixed cfg.sender edge 0 0 0 0 2
+  check (owner (fun _ => true) boundary == some 0 && owner (· == 1) boundary == some 1 &&
+      owner (fun _ => false) boundary == none &&
+      windowOwner cfg fixed cfg.sender edge 0 0 0 0 1 (fun _ => true) boundary == none)
+    "one absent block pays for the boundary only after both have been handed over"
+  let checkRetry (guard : Float → Bool) :=
+    windowClaim fixed 4 2 (some (0,0,0,3)) guard (fun x => if x == 2 then some 0 else none)
+  check (checkRetry (· == 4) == .ready && checkRetry (fun _ => false) == .missing 0 &&
+      windowClaim fixed 4 2 (some (0,0,0,3)) (fun _ => false)
+        (fun x => if x == 4 then some 1 else none) == .missing 1)
+    "a cached retry takes priority and a blocked retry can witness the loss"
+  let paid := (((({} : WindowCredits).add 1 (.missing 0)).add 1 (.missing 0)).add 1 .ready).add 1 .ready
+  check (paid.charged == 1 && paid.excess == 1 && paid.ready == 2)
+    "the block cap applies only to requests relying on missing data"
   let cross (old next : Float) :=
     let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with
       held := [(0,8)]
@@ -9484,6 +9551,10 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         let m := a.service.claims
         IO.println (s!"BlockClaims {label} seed={o.seed+i} speaker={r} " ++
           s!"offered={m.offered} gross={m.gross} visible={m.visible}")
+        let wc := m.windows
+        IO.println (s!"WindowClaims {label} seed={o.seed+i} speaker={r} ready={wc.ready} " ++
+          s!"charged={wc.charged} excess={wc.excess} outside={wc.outside} " ++
+          s!"unseen={min g.slots g.unseenPrefix} total={wc.ready+wc.charged}")
         let u := a.service.receipts
         let x := u.direct
         IO.println (s!"DirectDeadline {label} seed={o.seed+i} speaker={r} blocks={x.blocks} " ++
@@ -10720,6 +10791,20 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
         IO.println (s!"  direct deadline /s fixed {fmtF fixed 6} original {fmtF original 6} " ++
           s!"debit {fmtF debit 6} mature {fmtF mature 6} early {fmtF early 6} credit {fmtF credit 6} " ++
           s!"pair margin {fmtF margin 6} (window estimates, packet indices agree in expectation only)")
+        let windowRate (f : WindowCredits → Nat) := pool (fun t =>
+          (t.gaps.map (fun g : OutputGaps => f g.checked.service.claims.windows)).sum.toFloat / scale)
+        let ready := windowRate (·.ready)
+        let charged := windowRate (·.charged)
+        let unseen := pool (fun t =>
+          (t.gaps.map (fun g : OutputGaps => min g.slots g.unseenPrefix)).sum.toFloat / scale)
+        let windowCredit := weights.missed * max 0 (ready + charged - debit)
+        let windowMargin := windowCredit - (grossSync + ml + mt + rest)
+        unless windowMargin.isFinite && credit ≤ windowCredit + 1e-8*(1+credit) do
+          throw (IO.userError "Invalid receiver window comparison")
+        IO.println (s!"  full window /s ready {fmtF ready 6} charged {fmtF charged 6} " ++
+          s!"excess {fmtF (windowRate (·.excess)) 6} outside {fmtF (windowRate (·.outside)) 6} " ++
+          s!"unseen {fmtF unseen 6} credit {fmtF windowCredit 6} gain {fmtF (windowCredit-credit) 6} " ++
+          s!"pair margin {fmtF windowMargin 6} (window estimates only)")
       if 1 < cfg.capBuffer && freshCapacity cfg params then
         let count (t : Trial) := (t.gaps.map fun g => g.checked.service.receipts.atRequest).sum
         let offers := pool fun t => (count t).toFloat / scale

@@ -1965,7 +1965,8 @@ spread s and speed derivative a. Their relative prices are
     S = c.sync × s² / M
     W = c.roughness × a² / M.
 
-For reference missed duration g, take `0 < g < shortInterval` and
+Let g be the total duration of silent slots, whether contiguous or
+scattered. Take `0 < g < shortInterval` and
 `3 × shortInterval ≤ longInterval`. The proposed region satisfies
 
     g / longInterval ≤ L + T
@@ -3434,19 +3435,53 @@ Let D be the limsup of the expected failed frames per second, averaged
 over speakers. Use the deterministic source prefix and count the block's
 full size once per failed original, with the block number as packet index.
 D depends only on the deployment, the population law and the deadlines.
-Let P be the liminf of the expected proposal rate using max(m, b) on
-every block, with the same per-block caps as above. When the original
+The earlier single-block comparison uses max(m, b) on every block,
+with m the mature count and b the visible count. When the original
 succeeds, every mature proposal is visible. When it fails, the block cap
-covers the entire possible shortfall. Thus `Direct.service` and
-`Direct.earned_le` give
+covers the entire possible shortfall.
+
+#### Whole resampling windows
+
+[`WindowService.ready`](../lean/Unisono/Bellman/WindowService.lean)
+uses the actual incoming regulator memory. At each output, check the
+ordinary candidate and any retry with the complete buffered intervals.
+A cached success is equivalent to an issued command before any
+device erasure. Count it once, even across block boundaries and even
+when the source block lies beyond the conservative analysis prefix.
+
+If neither attempt works, test each candidate x with all the blocks
+its open resampling window needs. For lookahead a the first and last
+required frame indices are
+
+    max(0, floor(x) − (a − 1)),    ceil(x) + a − 1.
+
+Retain the actual clock, timing, handover and cache lifetime checks.
+For the first candidate that passes those checks and has a missing
+block strictly past its deadline in the source prefix, select the first
+such block. This identifies a real deadline failure even if several
+packets were missing. The proof makes no claim that fixing that one
+failure would have been sufficient for playback.
+
+Let dᵢ be the number of slots assigned to block i, n its frame count,
+and A the number of cached successes. The two remaining counts are
+X = Σᵢ max(0, dᵢ − n) and O, the number of withheld slots with no such
+witness. [`WindowService.partition`](../lean/Unisono/Bellman/WindowService.lean)
+proves the identity for every prefix of N output slots
+
+    W = A + Σᵢ min(n, dᵢ)
+    N = W + X + O.
+
+`WindowService.deadlineOffers_le` proves that W includes at least the
+previous single-block count on every trace. For P the liminf expected
+rate of W, `Direct.service` and `Direct.earned_le` give
 
     issued credit ≥ C_direct = c.missed × max(0, P − D).
 
-For a capture buffer of at least two blocks and positive transit budgets,
-`Direct.fixedDebit_le_joint` gives D ≤ jointDebit. `Direct.joint_le_earned`
-shows that C_direct covers at least the earlier joint deadline credit.
-The request comparison can still do better when repairs or late arrivals
-supply the missing blocks. The two credits cannot be added.
+`Direct.single_le_earned` preserves the previous guarantee at the
+same D. `Direct.joint_le_earned` also covers the earlier joint deadline
+credit under its deployment conditions. The request comparison may
+do better when late arrivals or repairs supply missing blocks. The
+credits can overlap.
 
 `Direct.settledBetween_le` applies the credit between decisions.
 `Direct.controller_le` and `Direct.allLosses_le` give
@@ -3455,12 +3490,12 @@ supply the missing blocks. The two credits cannot be added.
     device floor + limsup of all Bellman losses + C_direct
         ≤ silence cost + networkAllowance.
 
-`Direct.below_silence` requires networkAllowance < C_direct. The
-proposal and timing rates still need quantitative bounds. The next
-calculation supplies a bound for the deadline term.
-In a finite replay, `DirectDeadline` counts the difference between the
-source prefixes at the window endpoints. The proposal counts include
-requests in the window for blocks handed over before it began. The
+`Direct.below_silence` requires networkAllowance < C_direct. In a
+finite replay, `DirectDeadline` takes the difference of the source
+prefixes at the window endpoints. `WindowClaims` also counts requests
+in the window for blocks handed over before it began. A replay can
+stop before some requests occur. Those slots appear as `unseen`
+and receive no credit. The proof counts complete prefixes. The
 reported margin is an estimate, with no guarantee for that window.
 
 #### Delivery without an assumed late packet rate
@@ -3511,8 +3546,38 @@ max(0, v − D_transit) frames per second authorized by the application
 deadlines. `Transit.controller_le`, `Transit.settledBetween_le` and
 `Transit.allLosses_le` substitute c.missed × max(0, P − D_transit)
 for C_direct in the comparisons above. Positive delivery alone cannot
-show savings over silence. That requires enough actual proposals P
-to cover both the debit and the other costs.
+show savings over silence. The receiver has to turn arrivals into
+commands and the device has to render them.
+
+There is also a direct estimate of misses. Let E be the limsup of
+the expected rate of X + O, averaging across speakers and keeping both
+counts together under the full prior. Because a packet’s deadline
+cost is measurable, it can be added to the lower integral for these
+remaining slots even when the receiver’s attempts depend on past losses.
+The bounded-memory prediction error vanishes in the long-run average.
+`Direct.prediction` and `Transit.prediction_le` yield
+
+    E ≤ rate of withheld commands ≤ D + E ≤ D_transit + E.
+
+For J the weighted skip allowance and C the late callback allowance,
+`Transit.missed_le` bounds the weighted missed-sample rate by
+
+    c.missed × (D_transit + E) + J + C.
+
+`Transit.excess_le_windows` uses this in the comparison against any
+admissible competitor. The compulsory callback cost is already paid by
+the comparator there. Sender and continuation decisions remain open.
+`Transit.controller_le_windows` bounds the absolute cost by
+networkAllowance + c.missed × (D_transit + E).
+`Transit.controller_le_residual` replaces networkAllowance with the
+analytic `jumpAllowance`, leaving only E unknown. A sufficient condition
+for savings at positive miss price and slow clock rate v is
+
+    E < v − D_transit − jumpAllowance / c.missed.
+
+The right-hand side can be negative, particularly with the coarse
+synchronization allowance. The full-prior bound on E is open. A replay
+of `excess` and `outside` alone cannot establish this condition.
 
 #### Synchronization from two local readings
 

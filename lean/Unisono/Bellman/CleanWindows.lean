@@ -783,7 +783,9 @@ theorem forecastMargin_prediction (rendered : Time → ℝ≥0∞) :
   rw [add_mul,one_mul,mul_add,add_assoc]
   exact add_le_add le_rfl (add_le_add le_rfl (mul_le_mul_right (predictedCredit_error dep la c hk t) _))
 
-private theorem issuedRate_split :
+/-- The asymptotic forecast charge accounts for withheld commands.
+Actual skips enter separately, including after device erasures. -/
+theorem issuedRate_split :
     issuedRate dep la c hk ≤ c.missed * Restart.predictionRate dep la c hk +
       longRun (fun t => ∫⁻ p, skipPrefix dep la c (kn := kn) t p ∂unifiedMeasure) := by
   have hw := Adaptive.Unified.longRun_const_mul_le (ENNReal.coe_ne_top (r := c.missed))

@@ -261,19 +261,19 @@ include hb
 
 /-- Transport service by a finite deadline. The first line is an
 application delivery guarantee, before the playout checks. The second
-line bounds the loss between receiver proposals and commands. -/
+line bounds the loss between credited receiver windows and commands. -/
 theorem service (pairs : ℕ) :
     ENNReal.ofReal slow - debit dep τs cuts pairs ≤ frameRate (authorized dep la c τs kn) ∧
-    frameRate (deadlineOffers dep la c hk τs) ≤
+    frameRate (WindowService.offers dep la c hk τs) ≤
       frameRate (commands dep la c hk) + debit dep τs cuts pairs := by
   have hd := fixedDebit_le dep τs cuts hcut hc hR pairs
   have hs := Direct.service dep la c hk τs hb hR
   exact ⟨(tsub_le_tsub le_rfl hd).trans hs.1, hs.2.trans (add_le_add le_rfl hd)⟩
 
 /-- Issued playback credit after paying all transmission deadlines.
-Proposals still have to be lower bounded for a savings theorem. -/
+A lower bound for the receiver's window rate is still needed. -/
 def credit (pairs : ℕ) :=
-  (c.missed : ℝ≥0∞) * (frameRate (deadlineOffers dep la c hk τs) - debit dep τs cuts pairs)
+  (c.missed : ℝ≥0∞) * (frameRate (WindowService.offers dep la c hk τs) - debit dep τs cuts pairs)
 
 omit hb in
 theorem credit_le (pairs : ℕ) :
@@ -297,6 +297,73 @@ theorem settledBetween_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
 variable {a : Fin R → ℝ}
   (hp : ∀ r, a r ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead r))
 include hp
+
+/-- Full-prior rate of withheld commands, before device erasures. The
+only unknown count is the joint excess and outside rate. -/
+def muteAllowance (pairs : ℕ) :=
+  debit dep τs cuts pairs + WindowService.residualRate dep la c hk τs
+
+omit hp in
+theorem prediction_le (pairs : ℕ) :
+    Restart.predictionRate dep la c hk ≤ muteAllowance dep τs cuts la c hk pairs :=
+  (Direct.prediction dep la c hk τs hb).2.trans
+    (add_le_add (fixedDebit_le dep τs cuts hcut hc hR pairs) le_rfl)
+
+local notation "withheld" => muteAllowance dep τs cuts la c hk
+local notation "jump" => Pace.jumpRate dep la c kn
+local notation "rough" => c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn)
+local notation "late" => ENNReal.ofReal (Callback.creditLimit dep c a)
+
+omit hp in
+/-- Replace the actual missed-sample component of settled betweenLoss.
+The comparator already pays for compulsory device closures. -/
+theorem serviceExcess_le (pairs : ℕ) :
+    serviceExcessRate dep la c (kn := kn) ≤ c.missed * withheld pairs + jump :=
+  (serviceExcessRate_le_issued dep la c hk).trans
+    ((issuedRate_split dep la c hk).trans
+      (add_le_add (mul_le_mul_right (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _)
+        (Pace.skipRate_le dep la c hk)))
+
+omit hp in
+/-- Apply the replacement to any admissible competitor. The sender
+and continuation decisions are still in remainingDecisions. -/
+theorem excess_le_windows (pairs : ℕ) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      (settledTiming dep la c hk pairs + (rough + (c.missed * withheld pairs + jump)))) atTop :=
+  excess_of_settled_rates dep la c hk hσ (settledTiming_bounds dep la c hk pairs hR)
+    (serviceExcess_le dep τs cuts hcut hc hR la c hk hb pairs)
+
+/-- Actual weighted misses include additional skips and the device
+erasures. Neither contribution is charged per gap. -/
+theorem missed_le (pairs : ℕ) :
+    Pace.missedRate dep la c kn ≤ c.missed * withheld pairs + jump + late :=
+  (missedRate_le_predictions dep la c hk hR hp).trans
+    (add_le_add (add_le_add
+      (mul_le_mul_right (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _) (min_le_right ..))
+      le_rfl)
+
+/-- Price missed samples directly. There is no gap between slow and
+fast clock envelopes from subtracting separate output rates. -/
+theorem controller_le_windows (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      networkAllowance dep la c hk pairs a + c.missed * withheld pairs := by
+  refine (Pace.controller_le dep la c hk (settledTiming_bounds dep la c hk pairs hR)).trans ?_
+  refine (add_le_add le_rfl (add_le_add le_rfl
+    (missed_le dep τs cuts hcut hc hR la c hk hb hp pairs))).trans_eq ?_
+  unfold networkAllowance
+  ac_rfl
+
+/-- Using the analytic timing allowance leaves just one full-prior
+count to estimate. This comparison may still exceed silence. -/
+theorem controller_le_residual (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c ≤
+      jumpAllowance dep la c (kn := kn) pairs a + c.missed * withheld pairs :=
+  (controller_le_jump_forecast dep la c hk hR hp pairs).trans
+    (add_le_add le_rfl (mul_le_mul_right
+      (prediction_le dep τs cuts hcut hc hR la c hk hb pairs) _))
 
 theorem controller_le (pairs : ℕ) :
     (P).avgExpectedCost unifiedMeasure (W) la c + credit dep τs cuts la c hk pairs ≤

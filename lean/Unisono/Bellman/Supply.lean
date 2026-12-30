@@ -534,7 +534,7 @@ def offered (p : U) (r : Fin R) (b k : ℕ) (x : ℝ) : Bool :=
   serviceFromBlock cfg tp h st now r orig k ((S).states w la n).handedNext b x
 
 omit pop in
-private theorem permits_point {o : ServiceOffer ℝ} {x : ℝ}
+theorem permits_point {o : ServiceOffer ℝ} {x : ℝ}
     (h : o.containsRange (x,x)) : Position.permits o x := by
   obtain ⟨b,hb,hx⟩ := List.any_eq_true.mp (Bool.and_eq_true_iff.mp h).2
   obtain ⟨h₁,h₂⟩ := Bool.and_eq_true_iff.mp hx
@@ -545,7 +545,7 @@ private theorem permits_point {o : ServiceOffer ℝ} {x : ℝ}
   exact of_decide_eq_true h₂
 
 omit pop in
-private theorem first_accepted (speed : ℝ) (playout : Playout ℝ)
+theorem first_accepted (speed : ℝ) (playout : Playout ℝ)
     (guard : ℝ → Bool) (target : ℝ) (last : Option (PlayMemory ℝ)) (k : ℕ) {x : ℝ}
     (ha : availablePosition speed playout target last k (fun _ => true) = some x)
     (hg : guard x) :
@@ -606,7 +606,7 @@ def claims (p : U) (r : Fin R) (n b : ℕ) : ℕ :=
 def gross (t : Time) (r : Fin R) (p : U) : ℕ :=
   ∑ b ∈ range (blocks dep t), claims dep la c hk p r (speakerSampleCount dep p r t) b
 
-private def assigned (p : U) (r : Fin R) (n b : ℕ) : ℕ :=
+def assigned (p : U) (r : Fin R) (n b : ℕ) : ℕ :=
   ∑ k ∈ range n, if b = ((attempt dep la c hk p r k).getD (0,0)).1 then
     (commandState dep la c hk p r (k+1)).toNat else 0
 
@@ -626,7 +626,7 @@ private theorem intact (p : U) (r : Fin R) (n b : ℕ) (hc : (W p).source.kept b
 def commands (t : Time) (r : Fin R) (p : U) : ℕ :=
   ∑ k ∈ range (speakerSampleCount dep p r t), (commandState dep la c hk p r (k+1)).toNat
 
-private theorem assigned_le (t : Time) (p : U) (r : Fin R) (N : ℕ) :
+theorem assigned_le (t : Time) (p : U) (r : Fin R) (N : ℕ) :
     ∑ b ∈ range N, assigned dep la c hk p r (speakerSampleCount dep p r t) b ≤
       commands dep la c hk t r p := by
   unfold assigned commands
@@ -1224,6 +1224,26 @@ private theorem intactBy_of_clear (hb : tightFreshAudioBudgetOk dep la c kn)
   exact h.not_ge (le_add_left (by rw [lag,ite_eq_left hl]))
 
 omit pop [Fintype H] [DecidableEq H] in
+/-- Move a prefix charge through the lower integral. Only the charge
+has to be measurable. The receiver counts may use the entire history. -/
+theorem transfer_charged (pay : Time → Charge) (upper : ℝ≥0∞)
+    (hm : ∀ t j b, Measurable (pay t j b))
+    (hr : longRun (fun t => price dep (pay t) t) ≤ upper)
+    {x y : Time → Fin R → U → ℕ}
+    (h : ∀ t j p, (x t j p : ℝ≥0∞) ≤ blockPrice dep (pay t) t j p + y t j p) :
+    frameRate x ≤ frameRate y + upper := by
+  by_cases hd : upper = ⊤
+  · rw [hd]
+    exact le_add_left le_top
+  apply transfer_margin hd hr
+  intro t
+  rw [add_comm,price,Erasure.expectedCount,Erasure.expectedCount,
+    ← lintegral_add_left (measurable_room dep (hm t) t)]
+  refine lintegral_mono fun p => ?_
+  simp only [roomMean,← mul_add,← sum_add_distrib]
+  exact mul_le_mul_right (sum_le_sum fun j _ => h t j p) _
+
+omit pop [Fintype H] [DecidableEq H] in
 /-- Each failed deadline can cost at most B proposals. The charge
 may depend on the prefix, including its transmission horizon. -/
 private theorem move_charged (pay : Time → Charge) (upper : ℝ≥0∞)
@@ -1234,16 +1254,7 @@ private theorem move_charged (pay : Time → Charge) (upper : ℝ≥0∞)
     (hgood : ∀ t j p b, b < blocks dep t → pay t j b p < 1 → x t j p b ≤ y t j p b) :
     frameRate (fun t j p => ∑ b ∈ range (blocks dep t), x t j p b) ≤
       frameRate (fun t j p => ∑ b ∈ range (blocks dep t), y t j p b) + upper := by
-  by_cases hd : upper = ⊤
-  · rw [hd]
-    exact le_add_left le_top
-  apply transfer_margin hd hr
-  intro t
-  rw [add_comm,price,Erasure.expectedCount,Erasure.expectedCount,
-    ← lintegral_add_left (measurable_room dep (hm t) t)]
-  refine lintegral_mono fun p => ?_
-  simp only [roomMean,← mul_add,← sum_add_distrib]
-  refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
+  refine transfer_charged dep pay upper hm hr fun t j p => ?_
   simp only [blockPrice,Nat.cast_sum,mul_sum,← sum_add_distrib]
   refine sum_le_sum fun b hb => ?_
   by_cases hl : pay t j b p < 1

@@ -78,9 +78,10 @@ Skipping additional source frames at resumption or replaying frames
 can add misses. The timing and roughness costs depend on how playback
 actually changes.
 
-For a total of `g > 0` seconds of missing audio every `H` seconds, the
-miss cost alone is `g / H` relative to continuous silence at the nominal
-rate. Use two intervals to compare rare and frequent gaps.
+If `g > 0` seconds of audio are missing in an interval of `H` seconds,
+the silent slots cost `g / H` relative to continuous silence at the
+nominal rate. Use two interval lengths to set a lower and an upper
+reference fraction. Only total missing time enters these fractions.
 
 ```text
 p_low  = g / H_long
@@ -92,12 +93,12 @@ max(p_low, L) ≤ W
 L + T + S + W ≤ p_high
 ```
 
-The upper bound makes all four reference costs together no more expensive
-than frequent gaps. At the chosen magnitudes, desynchronization and rapid
-speed changes each cost at least as much as extra delay. The lower bounds
-keep those costs and the combined timing price meaningful even against
-rare gaps. Low-latency playback can set `T = 0`, lip-sync playback can set
-`L = 0`, and a mix can price both.
+Together the four reference costs cannot exceed the cost of losing
+a fraction `p_high` of the audio. At the chosen magnitudes, desynchronization
+and rapid speed changes each cost at least as much as extra delay.
+Each of `S`, `W` and `L + T` also costs at least as much as losing a
+fraction `p_low`. Low-latency playback can set `T = 0`, lip-sync playback
+can set `L = 0`, and a mix can price both.
 
 For fixed references the inequalities are linear in the four weight
 ratios. They define a **projective polytope**. The [Lean definition
@@ -539,6 +540,29 @@ for fresh audio, Lean proves their expectations agree under the full
 prior. The [direct deadline bound](docs/theorems.md#one-failure-per-original)
 can deduct at most one block of playback credit per failure, even if
 several queues were busy. Its window estimate cannot certify savings.
+
+With `--windows`, `WindowClaims` checks both receiver attempts with the
+full resampling window, including positions that need neighboring blocks.
+The first four counts partition observed requests for that speaker.
+
+* `ready` counts issued commands. A retry that finds buffered audio
+  counts here, even when the first attempt failed.
+* `charged` counts withheld slots for which a required block was still
+  absent after its deadline. Each slot uses one block. Each block pays
+  for at most its frame count.
+* `excess` counts further requests against a block at that limit.
+* `outside` counts the other withheld slots, including requests that
+  fail the clock or timing checks.
+* `unseen` counts output slots whose callbacks are still pending when
+  the replay stops. They receive no credit. Including them brings the
+  total to the number of scored output slots.
+
+The [full-window bound](docs/theorems.md#whole-resampling-windows)
+uses the network allowance for `charged`. Over complete prefixes the
+rate of `excess + outside` still needs a bound. The `full window /s`
+row estimates the additional credit over the single-block calculation
+for the same playback. Actual misses also include device erasures and
+additional skips.
 
 The `Output continuity` report summarizes how often an entire scored
 window played without misses. Run counts and longest gaps are

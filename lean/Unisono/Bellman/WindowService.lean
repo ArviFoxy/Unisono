@@ -1,0 +1,409 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.Supply
+
+/-!
+# Playback credit for a whole resampling window
+
+Test the receiver's two attempts before charging a missing original.
+All cached successes count, including across packet boundaries. Only
+slots relying on late data share a cap. The count uses the actual
+incoming memory, without changing what later requests observe.
+-/
+
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.Supply.Deadline.WindowService
+open MeasureTheory Filter Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (blockRange)
+open Unisono.Solutions.Adaptive.Unified
+open CleanWindows
+
+set_option linter.concreteInstances false
+variable {H : Type} {R : ℕ}
+
+section Candidate
+variable (a : AlgConfig H R ℝ) (q : DerivedParams ℝ)
+  [DecidableEq H] (h : H) (st : AlgState H R ℝ) (now : ℝ)
+  (r : Fin R) (orig : ℝ) (k : ℕ)
+
+private theorem band_span {la sw : ℕ} {old : Bool} {timing : ℝ × ℝ}
+    {iv : ℕ × ℕ} {x : ℝ} (hx : Position.contains (serviceBand la sw old timing iv) x) :
+    x ∈ Set.Icc (positionSpan (K := ℝ) la iv).1 (positionSpan (K := ℝ) la iv).2 := by
+  refine ⟨(le_max_right ..).trans hx.1,hx.2.1.trans ?_⟩
+  change (if old then min (min timing.2 _) _ else min timing.2 _) ≤ _
+  split
+  · exact (min_le_left ..).trans (min_le_right ..)
+  exact min_le_right ..
+
+private theorem in_cache {x : ℝ}
+    (hp : Position.permits (serviceOffer a q h st now r orig k) x) :
+    ∃ i ∈ st.held,
+      x ∈ Set.Icc (positionSpan (K := ℝ) q.lookahead i).1 (positionSpan (K := ℝ) q.lookahead i).2 := by
+  obtain ⟨b,hb,hx⟩ := (Position.permits_iff ..).mp hp
+  unfold serviceOffer at hb
+  split at hb
+  · cases he : st.capRef with
+    | none => simp only [he,List.not_mem_nil] at hb
+    | some ref =>
+      obtain ⟨v,w,t⟩ := ref
+      simp only [he,List.mem_append,List.mem_map] at hb
+      rcases hb with ⟨i,hi,rfl⟩ | ⟨i,hi,rfl⟩ <;> exact ⟨i,hi,band_span hx⟩
+  · contradiction
+
+private theorem owner_spec (handed : ℕ) (due : ℕ → Bool) {x : ℝ} {b : ℕ}
+    (he : windowOwner a q h st now r orig k handed due x = some b) : due b := by
+  unfold windowOwner at he
+  obtain ⟨i,j,hij⟩ : ∃ i j, blockRange a.capBlock q.lookahead x = (i,j) := ⟨_,_,rfl⟩
+  rw [hij] at he
+  dsimp only at he
+  split at he
+  · exact List.find?_some he
+  contradiction
+
+private theorem single_blocks {m la b : ℕ} {x : ℝ} (ha : 0 < la)
+    (hs : x ∈ Set.Icc (positionSpan (K := ℝ) la (b*m,(b+1)*m)).1
+      (positionSpan (K := ℝ) la (b*m,(b+1)*m)).2) :
+    blockRange m la x = (b,b) := by
+  obtain ⟨hl,hr⟩ := hs
+  change ((if b*m == 0 then 0 else b*m + (la-1) : ℕ) : ℝ) ≤ x at hl
+  change x ≤ (↑((b+1)*m : ℕ) : ℝ) - la at hr
+  have hx := (Nat.cast_nonneg _).trans hl
+  have hf := (Nat.le_floor_iff hx).mpr hl
+  have hp : (la : ℝ) ≤ ↑((b+1)*m : ℕ) := by linarith only [hr,hx]
+  have hw : la ≤ (b+1)*m := by exact_mod_cast hp
+  have hc : ⌈x⌉₊ ≤ (b+1)*m - la := Nat.ceil_le.mpr (by rwa [Nat.cast_sub hw])
+  have hfc : ⌊x⌋₊ ≤ ⌈x⌉₊ := Nat.cast_le.mp ((Nat.floor_le hx).trans (Nat.le_ceil x))
+  have hright : ⌊x⌋₊ + (if AlgScalar.lt (AlgScalar.ofNat ⌊x⌋₊) x then la else la-1) =
+      ⌈x⌉₊ + la - 1 := by
+    rw [← ceilSlots_eq,ceilSlots,show AlgScalar.floorNat x = ⌊x⌋₊ from rfl]
+    dsimp only
+    split <;> omega
+  rw [blockRange,show AlgScalar.floorNat x = ⌊x⌋₊ from rfl]
+  dsimp only
+  rw [hright]
+  simp only [beq_iff_eq] at hf
+  congr 1 <;> apply Nat.div_eq_of_lt_le <;> split at hf <;> omega
+
+private theorem owner_single {handed b : ℕ} {x : ℝ} (ha : 0 < q.lookahead)
+    (hs : serviceFromBlock a q h st now r orig k handed b x) {due : ℕ → Bool} (hd : due b) :
+    windowOwner a q h st now r orig k handed due x = some b := by
+  let span := (b*a.capBlock,(b+1)*a.capBlock)
+  have hx := permits_point (Bool.and_eq_true_iff.mp hs).2
+  obtain ⟨i,hi,hx⟩ := in_cache a q h {st with held := [span]} now r orig k hx
+  have hi' : i = span := List.mem_singleton.mp hi
+  subst i
+  rw [windowOwner,single_blocks ha hx]
+  change (if serviceFromBlock a q h st now r orig k handed b x
+    then (List.range' b (b+1-b)).find? due else none) = _
+  rw [ite_eq_left hs,show b+1-b = 1 by omega]
+  simp [List.range',hd]
+
+end Candidate
+section Slot
+variable {q : DerivedParams ℝ} {target : ℝ} {k : ℕ} {guard : ℝ → Bool}
+  {m : Option (PlayMemory ℝ)} {f : ℝ → Option ℕ}
+
+private theorem ready_iff :
+    windowClaim q target k m guard f = .ready ↔
+      (availablePosition q.knobs.speedBound q.playout target m k guard).isSome := by
+  unfold windowClaim
+  dsimp only
+  split
+  · exact iff_of_true rfl ‹_›
+  split <;> simp_all only [reduceCtorEq]
+
+private theorem missing_owner {b : ℕ} (h : windowClaim q target k m guard f = .missing b) :
+    ∃ x, f x = some b := by
+  unfold windowClaim at h
+  dsimp only at h
+  split at h
+  · contradiction
+  split at h
+  · next a he =>
+    obtain rfl := WindowClaim.missing.inj h
+    obtain ⟨x,_,hx⟩ := Option.bind_eq_some_iff.mp he
+    exact ⟨x,hx⟩
+  contradiction
+
+private theorem first_covered {x : ℝ} {b : ℕ}
+    (ha : availablePosition q.knobs.speedBound q.playout target m k (fun _ => true) = some x)
+    (hx : f x = some b) :
+    windowClaim q target k m guard f = .ready ∨ windowClaim q target k m guard f = .missing b := by
+  have h := first_accepted _ _ (fun y => (f y).isSome) _ _ _ ha (by rw [hx]; rfl)
+  unfold windowClaim
+  dsimp only
+  split
+  · exact Or.inl rfl
+  exact Or.inr (by rw [availablePosition,h,Option.bind_some,hx])
+
+end Slot
+
+variable [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H] [Fintype H]
+  (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
+  (hk : TightKnobsValid kn) (τs : Fin R → ℝ)
+local notation "B" => dep.devBlockSize none
+local notation "U" => UnifiedSpace H R
+local notation "W" => unifiedWorld dep
+local notation "cfg" => AlgConfig.ofDeployment dep
+local notation "tp" => tightParamsOfDeployment dep la c kn
+local notation "S" => unifiedTightSolution dep la c kn
+local notation "req" => request dep la c hk
+local notation "mem" => memory dep la c hk
+local notation "offer" => Position.offerAt dep la c hk
+
+/-- The transport has still not authorized this block strictly after
+its deadline. A tie can never be used as evidence of failure. -/
+def overdue (t : Time) (r : Fin R) (p : U) (k b : ℕ) : Bool :=
+  decide (b < blocks dep t ∧ ¬visible dep la c hk p r b k ∧
+    cutoff dep (τs r) p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k))
+
+def owner (t : Time) (r : Fin R) (p : U) (k : ℕ) : ℝ → Option ℕ :=
+  let w := W p
+  let d := w.speaker r
+  let q := d.blockOf k
+  let n := req p r k
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn w la h n
+  let now := (w.clock h).read (d.asked q)
+  let orig := stepAskedOrig1 cfg tp st now r (d.block q) (d.reported q)
+  windowOwner cfg tp h st now r orig k ((S).states w la n).handedNext (overdue dep la c hk τs t r p k)
+
+def classify (t : Time) (r : Fin R) (p : U) (k : ℕ) : WindowClaim :=
+  windowClaim tp (offer p r k).target k (mem p r k) (Position.permits (offer p r k))
+    (owner dep la c hk τs t r p k)
+
+local notation "claim" => classify dep la c hk τs
+
+/-- The cached branch covers both initial and fallback candidates and
+corresponds exactly to commands before callback erasures. -/
+theorem ready (t : Time) (r : Fin R) (p : U) (k : ℕ) :
+    claim t r p k = .ready ↔ commandState dep la c hk p r (k+1) := by
+  have hr := (Classical.choose_spec (Pace.offer_run dep la c hk p r)).2 k
+  rw [classify,ready_iff,commandState,← show (playSampleStep kn.speedBound (tp).playout
+      (Position.permits (offer p r k)) (offer p r k).target (mem p r k) k).2 =
+        commandPosition dep la c hk p r k from congrArg Prod.snd hr]
+  rfl
+
+theorem missed_deadline (t : Time) (r : Fin R) (p : U) {k b : ℕ}
+    (hc : claim t r p k = .missing b) :
+    b < blocks dep t ∧ ¬timely dep la c r (τs r) kn p b := by
+  obtain ⟨x,hx⟩ := missing_owner hc
+  unfold owner at hx
+  have h := owner_spec _ _ _ _ _ _ _ _ _ _ hx
+  obtain ⟨hb,hv,hd⟩ := of_decide_eq_true h
+  exact ⟨hb,fun ht => hv (visible_of_timely dep la c hk r (τs r) p b k ht hd)⟩
+
+private theorem single_slot (t : Time) (r : Fin R) (p : U) {b k : ℕ}
+    (hb : b < blocks dep t) (ha : proposal dep la c hk p r b k)
+    (hs : visible dep la c hk p r b k ∨
+      cutoff dep (τs r) p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k)) :
+    claim t r p k = .ready ∨ claim t r p k = .missing b := by
+  obtain ⟨x,hx,ho⟩ := ha
+  by_cases hv : visible dep la c hk p r b k
+  · left
+    rw [ready,commandState,visible_forces dep la c hk p r b k hx ho hv]
+    rfl
+  have ht : overdue dep la c hk τs t r p k b :=
+    decide_eq_true ⟨hb,hv,hs.resolve_left hv⟩
+  have hm : owner dep la c hk τs t r p k x = some b :=
+    owner_single _ _ _ _ _ _ _ _ (show 0 < (tp).lookahead from lt_of_lt_of_le
+      Nat.zero_lt_one (le_max_left 1 (la : ℕ))) ho ht
+  obtain ⟨y,hy,heq⟩ := Option.map_eq_some_iff.mp hx
+  obtain ⟨_,rfl⟩ := Prod.mk.inj heq
+  exact first_covered hy hm
+
+section Prefix
+variable (t : Time) (r : Fin R) (p : UnifiedSpace H R)
+
+local notation "N" => speakerSampleCount dep p r t
+local notation "J" => blocks dep t
+
+/-- Slots in this output prefix attributed to each late source block,
+before applying the per-original cap. -/
+def demand (b : ℕ) :=
+  ((range N).filter fun k => claim t r p k = .missing b).card
+
+def buffered :=
+  ((range N).filter fun k => claim t r p k = .ready).card
+
+def outside :=
+  ((range N).filter fun k => claim t r p k = .outside).card
+
+local notation "hits" => demand dep la c hk τs t r p
+
+def excess :=
+  ∑ b ∈ range J, (hits b - B)
+
+/-- Give full credit to the cached branch at any source index. Limit
+only the additional credit that could be lost on a failed deadline. -/
+def offers :=
+  buffered dep la c hk τs t r p + ∑ b ∈ range J, min B (hits b)
+
+theorem buffered_eq :
+    buffered dep la c hk τs t r p = commands dep la c hk t r p := by
+  rw [buffered,← Nat.cast_id (Finset.card _),← sum_boole,commands]
+  refine sum_congr rfl fun k _ => ?_
+  simp only [ready]
+  cases commandState dep la c hk p r (k+1) <;> rfl
+
+private theorem count_owner (k : ℕ) :
+    (∑ b ∈ range J, if claim t r p k = .missing b then 1 else 0 : ℕ) =
+      if ∃ b, claim t r p k = .missing b then 1 else 0 := by
+  cases h : claim t r p k with
+  | ready | outside => simp
+  | missing b =>
+    have hb := (missed_deadline dep la c hk τs t r p h).1
+    simp [hb]
+
+/-- Exact error decomposition for every horizon and speaker. Outside
+slots lack a cached success and a usable overdue witness. Excess slots
+rely on blocks already charged at their full size. -/
+theorem partition :
+    offers dep la c hk τs t r p + excess dep la c hk τs t r p +
+      outside dep la c hk τs t r p = N := by
+  rw [offers,excess,add_assoc (buffered ..),← sum_add_distrib]
+  have hs (b : ℕ) : min B (hits b) + (hits b - B) = hits b := by omega
+  simp_rw [hs]
+  simp only [buffered,outside,demand,card_filter]
+  rw [sum_comm (s := range J),← sum_add_distrib,← sum_add_distrib]
+  refine Eq.trans (sum_congr rfl (g := fun _ => 1) fun k _ => ?_) (by simp)
+  rw [count_owner]
+  cases claim t r p k <;> simp
+
+private theorem one_block (b : ℕ) (hb : b < J) (s : ℕ → Prop) [DecidablePred s]
+    (hs : ∀ k, s k → proposal dep la c hk p r b k ∧
+      (visible dep la c hk p r b k ∨
+        cutoff dep (τs r) p b < ((W p).speaker r).asked (((W p).speaker r).blockOf k))) :
+    min B ((range N).filter s).card ≤ assigned dep la c hk p r N b + min B (hits b) := by
+  have h : ((range N).filter s).card ≤ assigned dep la c hk p r N b + hits b := by
+    simp only [assigned,demand,card_filter,← sum_add_distrib]
+    refine sum_le_sum fun k _ => ?_
+    by_cases hy : s k
+    · obtain ⟨ha,hv⟩ := hs k hy
+      rw [ite_eq_left hy]
+      rcases single_slot dep la c hk τs t r p hb ha hv with h|h
+      · obtain ⟨x,hx,_⟩ := ha
+        rw [hx,(ready dep la c hk τs t r p k).mp h]
+        simp
+      rw [ite_eq_left h]
+      exact Nat.le_add_left _ _
+    rw [ite_eq_right hy]
+    exact Nat.zero_le _
+  omega
+
+/-- The full-window estimate always includes the earlier capped
+single-block estimate, even for traces with repairs or retries. -/
+theorem deadlineOffers_le :
+    deadlineOffers dep la c hk τs t r p ≤ offers dep la c hk τs t r p := by
+  rw [offers,buffered_eq]
+  refine le_trans ?_ (add_le_add (assigned_le dep la c hk t p r J) le_rfl)
+  rw [deadlineOffers,← sum_add_distrib]
+  refine sum_le_sum fun b hb => max_le ?_ ?_
+  · exact one_block dep la c hk τs t r p b (mem_range.mp hb) _ fun _ h => ⟨h.1,Or.inr h.2⟩
+  exact one_block dep la c hk τs t r p b (mem_range.mp hb) _ fun _ h => ⟨h.1,Or.inl h.2⟩
+
+end Prefix
+
+theorem rate_mono :
+    frameRate (deadlineOffers dep la c hk τs) ≤ frameRate (offers dep la c hk τs) := by
+  refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  exact Erasure.count_mono (deadlineOffers_le dep la c hk τs t)
+
+def residual (t : Time) (r : Fin R) (p : U) :=
+  excess dep la c hk τs t r p + outside dep la c hk τs t r p
+
+/-- Slots not financed by the delivery bound, per speaker-second.
+Keep both causes together before taking any limit or expectation. -/
+def residualRate :=
+  longRun fun t => Erasure.expectedCount (residual dep la c hk τs t)
+
+private theorem withheld_eq (t : Time) (p : U) :
+    Restart.withheld dep la c hk t p =
+      roomMean (fun r p => ((∑ b ∈ range (blocks dep t),
+          min B (demand dep la c hk τs t r p b) : ℕ) : ℝ≥0∞) +
+        (residual dep la c hk τs t r p : ℝ≥0∞)) p := by
+  rw [Restart.withheld,roomMean]
+  refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
+  let n := speakerSampleCount dep p r t
+  have h : Gap.paid 1 n (commandState dep la c hk p r) + (commands dep la c hk t r p : ℝ) = n := by
+    unfold Gap.paid commands
+    rw [Nat.cast_sum,← sum_add_distrib]
+    refine Eq.trans (sum_congr rfl (g := fun _ => 1) fun k _ => ?_) (by simp)
+    cases commandState dep la c hk p r (k+1) <;> norm_num [Gap.charge]
+  have he := partition dep la c hk τs t r p
+  rw [offers,buffered_eq,add_assoc,add_assoc,← residual] at he
+  rw [← Nat.cast_add]
+  have hc : Gap.paid 1 n (commandState dep la c hk p r) =
+      ((∑ b ∈ range (blocks dep t), min B (demand dep la c hk τs t r p b)) +
+        residual dep la c hk τs t r p : ℕ) := by
+    apply add_left_cancel (a := (commands dep la c hk t r p : ℝ))
+    rw [← Nat.cast_add,he,add_comm,h]
+  rw [hc,ENNReal.ofReal_natCast]
+
+local notation "Price" => Time → Fin R → ℕ → U → ℝ≥0∞
+
+private theorem debit_bound (pay : Price)
+    (hgood : ∀ t j p b, b < blocks dep t → pay t j b p < 1 → timely dep la c j (τs j) kn p b)
+    (t : Time) (j : Fin R) (p : U) :
+    ((∑ b ∈ range (blocks dep t), min B (demand dep la c hk τs t j p b) : ℕ) : ℝ≥0∞) ≤
+      blockPrice dep (pay t) t j p := by
+  rw [blockPrice,Nat.cast_sum,mul_sum]
+  refine sum_le_sum fun b hb => ?_
+  by_cases h : pay t j b p < 1
+  · have ht := hgood t j p b (mem_range.mp hb) h
+    have hz : demand dep la c hk τs t j p b = 0 := by
+      apply card_eq_zero.mpr
+      exact filter_eq_empty_iff.mpr fun k _ hc =>
+        (missed_deadline dep la c hk τs t j p hc).2 ht
+    rw [hz,Nat.min_zero,Nat.cast_zero]
+    exact zero_le
+  exact (Nat.cast_le.mpr (min_le_left _ _)).trans
+    (le_mul_of_one_le_right zero_le (not_lt.mp h))
+
+/-- The new count uses the same deadline charge as the single-block
+comparison. A block already available at the request costs nothing,
+regardless of how often a window touches that block. -/
+theorem service (hR : 0 < R) (pay : Price) (upper : ℝ≥0∞)
+    (hm : ∀ t j b, Measurable (pay t j b))
+    (hr : longRun (fun t => price dep (pay t) t) ≤ upper)
+    (hgood : ∀ t j p b, b < blocks dep t → pay t j b p < 1 → timely dep la c j (τs j) kn p b) :
+    ENNReal.ofReal (dep.rate / Real.exp maxClockLogRate) - upper ≤
+        frameRate (authorized dep la c τs kn) ∧
+    frameRate (offers dep la c hk τs) ≤ frameRate (commands dep la c hk) + upper := by
+  refine ⟨(service_of_deadlines dep la c hk τs hR pay upper hm hr hgood).1,?_⟩
+  refine transfer_charged dep pay upper hm hr fun t j p => ?_
+  rw [offers,buffered_eq,Nat.cast_add,add_comm]
+  exact add_le_add (debit_bound dep la c hk τs pay hgood t j p) le_rfl
+
+/-- On the entire prior the commanded mute rate lies between the
+unfinanced rate and that rate plus a single deadline allowance. The
+predictor and the actual commands have the same asymptotic rate. -/
+theorem prediction (pay : Price) (upper : ℝ≥0∞)
+    (hm : ∀ t j b, Measurable (pay t j b))
+    (hr : longRun (fun t => price dep (pay t) t) ≤ upper)
+    (hgood : ∀ t j p b, b < blocks dep t → pay t j b p < 1 → timely dep la c j (τs j) kn p b) :
+    Restart.predictionRate dep la c hk ∈
+      Set.Icc (residualRate dep la c hk τs) (upper + residualRate dep la c hk τs) := by
+  rw [← Restart.withheld_rate dep la c hk]
+  constructor
+  · refine limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+    rw [withheld_eq dep la c hk τs t p]
+    exact mul_le_mul_right (sum_le_sum fun _ _ => le_add_left le_rfl) _
+  refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add hr (le_refl (residualRate dep la c hk τs))))
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  have hme : Measurable (roomMean (blockPrice dep (pay t) t)) :=
+    measurable_const.mul (Finset.measurable_sum _ fun j _ => measurable_prefix dep (hm t) t j)
+  dsimp only
+  rw [price,Erasure.expectedCount,← lintegral_add_left hme]
+  refine lintegral_mono fun p => ?_
+  rw [withheld_eq dep la c hk τs t p]
+  simp only [roomMean,← mul_add,← sum_add_distrib]
+  exact mul_le_mul_right (sum_le_sum fun j _ =>
+    add_le_add (debit_bound dep la c hk τs pay hgood t j p) le_rfl) _
+
+end Unisono.Solutions.Tight.Bellman.Supply.Deadline.WindowService

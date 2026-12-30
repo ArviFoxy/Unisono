@@ -21,6 +21,7 @@ structure ListeningReferences where
   targetError : ℝ
   spread : ℝ
   speedDerivative : ℝ
+  /-- Total missing seconds in the reference interval, however the silent slots are grouped. -/
   gap : ℝ
   shortInterval : ℝ
   longInterval : ℝ

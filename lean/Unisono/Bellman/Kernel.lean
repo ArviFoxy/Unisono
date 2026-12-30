@@ -493,6 +493,39 @@ def serviceFromBlock (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (serviceOffer cfg p h {st with held := [(b*cfg.capBlock,(b+1)*cfg.capBlock)]}
       now r orig k).containsRange (x,x)
 
+open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (blockRange)
+
+/-- Test the clock and retention rules with the entire required range.
+A late slot has one owner even if several originals are absent. The
+predicate on blocks is used only by the analysis. -/
+def windowOwner (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
+    (st : AlgState H R K) (now : K) (r : Fin R) (orig : K) (k handed : Nat)
+    (overdue : Nat → Bool) (x : K) : Option Nat :=
+  let (i,j) := blockRange cfg.capBlock p.lookahead x
+  let span := (i*cfg.capBlock,(j+1)*cfg.capBlock)
+  if j < handed && handed ≤ i + 2*p.cacheCap &&
+      (serviceOffer cfg p h {st with held := [span]} now r orig k).containsRange (x,x)
+  then (List.range' i (j+1-i)).find? overdue
+  else none
+
+inductive WindowClaim where
+  | ready
+  | missing (block : Nat)
+  | outside
+  deriving BEq, DecidableEq, Repr
+
+/-- Use the local request inputs and the actual incoming regulator
+memory. Check both candidates against the cache before spending any
+packet allowance. A successful retry needs no allowance even if the
+first candidate lacked a complete window. -/
+def windowClaim (p : DerivedParams K) (target : K) (k : Nat)
+    (last : Option (PlayMemory K)) (guard : K → Bool) (owner : K → Option Nat) : WindowClaim :=
+  let test := availablePosition p.knobs.speedBound p.playout target last k
+  if (test guard).isSome then .ready
+  else match (test (fun x => (owner x).isSome)).bind owner with
+    | some b => .missing b
+    | none => .outside
+
 /-- Receiver-local eligibility for the position search. The device's
 physical deadline is checked separately on the realized trajectory. -/
 def positionAllowed (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
