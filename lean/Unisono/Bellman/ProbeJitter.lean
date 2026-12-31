@@ -35,15 +35,15 @@ local notation "ω" p:max => extractDyn (Prod.snd p)
 section Leg
 
 /-- Sum of the retry scales for the link regimes intersecting the window. -/
-def retryWindow (i j : H) (a b : Time) (p : U) : ℝ :=
-  let lo := linkRegime (θ p) i j a
-  let hi := linkRegime (θ p) i j b
+def retryWindow (i j : H) (a b : Time) (p : HyperSpace H R) : ℝ :=
+  let lo := linkRegime (extractHyper p) i j a
+  let hi := linkRegime (extractHyper p) i j b
   ∑ k ∈ range ((hi-lo).toNat + 1), logNorm
-    (Real.log pop.retrySlot.median + pop.retrySlot.slope * xiPairNet (θ p) i j)
-    pop.retrySlot.logSd (p.1 (.linkRegimeParam i j .retrySlot (lo + k)))
+    (Real.log pop.retrySlot.median + pop.retrySlot.slope * xiPairNet (extractHyper p) i j)
+    pop.retrySlot.logSd (p (.linkRegimeParam i j .retrySlot (lo + k)))
 
 private theorem retry_le_window (i j : H) {a b s : Time} (hs : s ∈ Set.Icc a b) (p : U) :
-    macRetrySlot (θ p) i j s ≤ retryWindow i j a b p := by
+    macRetrySlot (θ p) i j s ≤ retryWindow i j a b p.1 := by
   let m := linkRegime (θ p) i j
   have hm : Monotone m := fun _ _ h => Int.floor_mono
     (pausedPath_monotone _ (mul_le_mul_of_nonneg_left h (logNorm_pos _ _ _).le))
@@ -87,7 +87,7 @@ variable [DecidableEq H]
 
 def delayEnvelope (i j : H) (a b : Time) (x z retry : ℝ) (p : U) : ℝ :=
   x * (txJitScaleWinSup i a b p.1 + rxJitScaleWinSup j a b p.1 + ownJitScaleWinSup i j a b p.1)
-    + dynBaseDelayWinSup i j a b p + z * (pktJitScaleWinSup i j a b p.1 + retry * retryWindow i j a b p)
+    + dynBaseDelayWinSup i j a b p + z * (pktJitScaleWinSup i j a b p.1 + retry * retryWindow i j a b p.1)
 
 private theorem envelope_nonneg (i j : H) (a b : Time) {x z : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z)
     (test : RetryScreen ℝ) (p : U) : 0 ≤ delayEnvelope i j a b x z (test.backoff z) p :=

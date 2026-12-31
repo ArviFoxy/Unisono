@@ -1,0 +1,244 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+module
+public import Unisono.Bellman.ProbeJitter
+import Unisono.Solutions.Adaptive.UnifiedMeasurable
+import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
+
+/-!
+# Mean delay of a probe and its reply
+
+Keep the base-round-trip event in the delay integrals. The endpoints
+share one propagation budget. The mark ceiling and the probe screen
+are proof variables throughout.
+-/
+
+@[expose] public noncomputable section
+namespace Unisono.Solutions.Tight.Bellman.ProbeGrid
+open MeasureTheory ProbabilityTheory Finset
+open scoped ENNReal NNReal Classical
+open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
+open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
+open Unisono.Spec.UnifiedWorld.PathSample
+open Unisono.Spec.Processes (pausedPath pausedPath_monotone)
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+open Unisono.Solutions.Adaptive.Unified
+open Transit (Bound gate gate_ms)
+
+set_option linter.concreteInstances false
+
+variable {H : Type} {R : ℕ}
+local notation "U" => UnifiedSpace H R
+local notation "Θ" => HyperSpace H R
+local notation "θ" p:max => extractHyper (Prod.fst p)
+
+section Measurability
+
+variable {Ω : Type} [MeasurableSpace Ω]
+
+/-- The start index and number of summands are countable observations. -/
+theorem measurable_interval_sum {E : Type} [AddCommMonoid E] [MeasurableSpace E]
+    [MeasurableAdd₂ E] {lo hi : Ω → ℤ} (hl : Measurable lo) (hu : Measurable hi)
+    {f : Ω → ℤ → E} (hf : ∀ m, Measurable fun v => f v m) :
+    Measurable fun v => ∑ k ∈ range ((hi v - lo v).toNat + 1), f v (lo v + k) := by
+  let g := fun q : Ω × (ℤ × ℤ) =>
+    ∑ k ∈ range ((q.2.2-q.2.1).toNat + 1), f q.1 (q.2.1+k)
+  have h : Measurable g := measurable_from_prod_countable_left fun e =>
+    Finset.measurable_sum (range ((e.2-e.1).toNat+1)) fun k _ => hf (e.1+k)
+  exact h.comp (measurable_id.prodMk (hl.prodMk hu))
+
+variable [pop : WorldPrior ℝ]
+
+theorem hostIndex_meas (i : H) {q : Ω → Θ} {t : Ω → Time} (hq : Measurable q)
+    (ht : Measurable t) : Measurable fun v => hostRegime (extractHyper (q v)) i (t v) := by
+  have hs := (measurable_pi_apply (.swHostCells i : HyperCoord H R)).comp hq
+  have hr : Measurable fun z : Θ => hostSwRate (extractHyper z) i := by
+    simp only [hostSwRate,logNorm,extractHyper,extractHyperCoord,id_eq]
+    fun_prop
+  exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp (hs.prodMk ((hr.comp hq).mul ht)))
+
+theorem linkIndex_meas (i j : H) {q : Ω → Θ} {t : Ω → Time} (hq : Measurable q)
+    (ht : Measurable t) : Measurable fun v => linkRegime (extractHyper (q v)) i j (t v) := by
+  have hs := (measurable_pi_apply (.swLinkCells i j : HyperCoord H R)).comp hq
+  have hr : Measurable fun z : Θ => linkSwRate (extractHyper z) i j := by
+    simp only [linkSwRate,logNorm,extractHyper,extractHyperCoord,id_eq]
+    fun_prop
+  exact Int.measurable_floor.comp (measurable_pausedPath_uncurry.comp (hs.prodMk ((hr.comp hq).mul ht)))
+
+theorem net_meas (i : H) :
+    Measurable fun t : Θ => xiNet (extractHyper t) i := by
+  simp only [xiNet,extractHyper,extractHyperCoord,id_eq]
+  fun_prop
+
+private theorem hostWin_meas (i : H) (k v : HostDraw) {q : Ω → Θ} {a b : Ω → Time}
+    (hq : Measurable q) (ha : Measurable a) (hb : Measurable b) :
+    Measurable fun t => hostJitScaleWinSup i k v (a t) (b t) (q t) := by
+  refine measurable_interval_sum (hostIndex_meas i hq ha) (hostIndex_meas i hq hb)
+    (f := fun t m => logNorm (Real.log pop.hostJitter.median + pop.hostJitter.slope *
+      xiNet (extractHyper (q t)) i) pop.hostJitter.logSd ((q t) (.hostRegimeParam i k m)) *
+       Real.exp (sigmoid (pop.volatilityCenter + pop.volatilityWidth * (q t) (.hostRegimeParam i v m)))) ?_
+  intro m
+  have hn := (net_meas i).comp hq
+  unfold logNorm sigmoid
+  fun_prop
+
+private theorem linkWin_meas (i j : H) (l : Unisono.Spec.Exposure ℝ) (k v : LinkDraw)
+    {q : Ω → Θ} {a b : Ω → Time} (hq : Measurable q) (ha : Measurable a) (hb : Measurable b) :
+    Measurable fun t => linkJitScaleWinSup l i j k v (a t) (b t) (q t) := by
+  refine measurable_interval_sum (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
+    (f := fun t m => logNorm (Real.log l.median + l.slope *
+      xiPairNet (extractHyper (q t)) i j) l.logSd ((q t) (.linkRegimeParam i j k m)) *
+       Real.exp (sigmoid (pop.volatilityCenter + pop.volatilityWidth * (q t) (.linkRegimeParam i j v m)))) ?_
+  intro m
+  have hn : Measurable fun t => xiPairNet (extractHyper (q t)) i j :=
+    ((net_meas i).max (net_meas j)).comp hq
+  unfold logNorm sigmoid
+  fun_prop
+
+private theorem slot_meas (i j : H) {q : Ω → Θ} {a b : Ω → Time} (hq : Measurable q)
+    (ha : Measurable a) (hb : Measurable b) :
+    Measurable fun t => retryWindow i j (a t) (b t) (q t) := by
+  refine measurable_interval_sum (linkIndex_meas i j hq ha) (linkIndex_meas i j hq hb)
+    (f := fun t m => logNorm (Real.log pop.retrySlot.median + pop.retrySlot.slope *
+      xiPairNet (extractHyper (q t)) i j) pop.retrySlot.logSd ((q t) (.linkRegimeParam i j .retrySlot m))) ?_
+  intro m
+  have hn : Measurable fun t => xiPairNet (extractHyper (q t)) i j :=
+    ((net_meas i).max (net_meas j)).comp hq
+  unfold logNorm
+  fun_prop
+
+variable [DecidableEq H]
+
+private theorem route_meas (i j : H) {q : Ω → U} {a b : Ω → Time} (hq : Measurable q)
+    (ha : Measurable a) (hb : Measurable b) :
+    Measurable fun t => dynBaseDelayWinSup i j (a t) (b t) (q t) := by
+  have hq' := measurable_fst.comp hq
+  have hl := linkIndex_meas i j hq' ha
+  have hu := linkIndex_meas i j hq' hb
+  have hn : Measurable fun t => xiPairNet (θ (q t)) i j := ((net_meas i).max (net_meas j)).comp hq'
+  have hp : Measurable fun t => xiPair (θ (q t)) i j := by
+    by_cases he : i = j
+    · simp only [xiPair,dite_eq_left he]
+      exact measurable_const
+    simp only [xiPair,dite_eq_right he,extractHyper,extractHyperCoord,id_eq]
+    exact (measurable_pi_apply _).comp hq'
+  let term := fun (l : Unisono.Spec.Exposure ℝ) (k : LinkDraw) (n : Ω → ℝ) t m =>
+    logNorm (Real.log l.median + l.slope * n t) l.logSd ((q t).1 (.linkRegimeParam i j k m))
+  have ht (l : Unisono.Spec.Exposure ℝ) (k : LinkDraw) (n : Ω → ℝ) (hm : Measurable n) :=
+    measurable_interval_sum hl hu (f := term l k n) (by
+      intro m
+      unfold term logNorm
+      fun_prop)
+  have hj := measurable_interval_sum (measurable_routeJumpIndex i j hq ha)
+    (measurable_routeJumpIndex i j hq hb)
+    (f := fun t m => max 0 ((q t).2 (.routeJumpExp i j m) : ℝ))
+    (fun m => measurable_const.max ((measurable_pi_apply _).comp (measurable_snd.comp hq)))
+  exact ((ht pop.pairWander .pairWander _ hn).add
+    (ht pop.directionWander .directionWander _ (hn.add (hp.const_mul pop.routeDirection)))).add
+      ((ht pop.routeJump .routeJump _ hn).mul hj)
+
+theorem envelope_meas (i j : H) (x z retry : ℝ) {q : Ω → U} {a b : Ω → Time}
+    (hq : Measurable q) (ha : Measurable a) (hb : Measurable b) :
+    Measurable fun t => delayEnvelope i j (a t) (b t) x z retry (q t) := by
+  have hv := measurable_fst.comp hq
+  exact (((((hostWin_meas i .txScale .txVolatility hv ha hb).add
+      (hostWin_meas j .rxScale .rxVolatility hv ha hb)).add
+      (linkWin_meas i j pop.linkJitter .jitterScale .jitterVolatility hv ha hb)).const_mul x).add
+    (route_meas i j hq ha hb)).add (((linkWin_meas i j pop.packetJitter .packetScale
+      .packetVolatility hv ha hb).add ((slot_meas i j hv ha hb).const_mul retry)).const_mul z)
+
+end Measurability
+
+section Price
+
+variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
+
+private def legMean (B w x z r : ℝ) :=
+  x * (fpHostJitScaleTruncL1 B w + fpHostJitScaleTruncL1 B w +
+    fpLinkJitScaleTruncL1 pop.linkJitter B w) +
+    fpDynBaseWinTruncL1 B w + z * (fpLinkJitScaleTruncL1 pop.packetJitter B w +
+      r * fpAmpWinTruncL1 pop.retrySlot B w)
+
+/-- The numerical price uses the same gated first moments as the
+physical delay envelopes. Regime sums include their left endpoint. -/
+private theorem mean_eq (B w x z r : ℝ) :
+    (delayWindow Real.pi B w).mean x z r = legMean B w x z r + legMean B w x z r := by
+  have he : regimeCountMean pop.routeRate w = fpRouteJumpFactor1 w := by
+    have h := support.positive pop.routeRate.median (by simp [WorldPrior.positiveInputs])
+    simp only [regimeCountMean,scaleMoment,fpRouteJumpFactor1,Nat.cast_one,one_mul,
+      Real.exp_add,Real.exp_log h]
+    ring
+  have hv : (networkVariance : ℝ) = scoreVariance := by
+    unfold scoreVariance
+    simp only [sq]
+    rfl
+  have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
+  have hs (u : ℝ) : TraceObjectives.square u = u ^ 2 := (sq u).symm
+  unfold DelayWindow.mean delayWindow
+  simp only [regimeCountMoments_real,he,hv,two,hs,admittedNetExpUpper_real,jitterVolatility_real]
+  change x * (2 * (fpHostJitScaleTruncL1 B w + fpHostJitScaleTruncL1 B w +
+    fpLinkJitScaleTruncL1 pop.linkJitter B w)) + 2 * fpDynBaseWinTruncL1 B w +
+      z * (2 * fpLinkJitScaleTruncL1 pop.packetJitter B w + r * (2 * fpAmpWinTruncL1 pop.retrySlot B w)) = _
+  unfold legMean
+  ring
+
+variable [DecidableEq H] {i j : H}
+
+private theorem envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
+    {x z r : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (hr : 0 ≤ r) :
+    Bound (gate (R := R) i j B) (delayEnvelope i j a b x z r) (legMean B (b-a) x z r) := by
+  have hw := sub_nonneg.mpr hab
+  have hn := fpHostJitScaleTruncL1_nonneg B hw
+  have htx := Transit.gated (i := i) (j := j) (f := txJitScaleWinSup (R := R) i a b)
+    (hostWin_meas i .txScale .txVolatility measurable_id measurable_const measurable_const)
+    hn (unified_txJitScaleWinSup_trunc_moments_le hij (.inl rfl) hab B).1
+  have hrx := Transit.gated (i := i) (j := j) (f := rxJitScaleWinSup (R := R) j a b)
+    (hostWin_meas j .rxScale .rxVolatility measurable_id measurable_const measurable_const)
+    hn (unified_rxJitScaleWinSup_trunc_moments_le hij (.inr rfl) hab B).1
+  have hl := (support.positive pop.linkJitter.median (by simp [WorldPrior.positiveInputs])).le
+  have hp := (support.positive pop.packetJitter.median (by simp [WorldPrior.positiveInputs])).le
+  have hs := support.positive pop.retrySlot.median (by simp [WorldPrior.positiveInputs])
+  have how := Transit.gated (i := i) (j := j) (f := ownJitScaleWinSup (R := R) i j a b)
+    (linkWin_meas i j pop.linkJitter .jitterScale .jitterVolatility
+      measurable_id measurable_const measurable_const)
+    (fpLinkJitScaleTruncL1_nonneg (noise := pop.linkJitter) hl B hw)
+    (unified_ownJitScaleWinSup_trunc_moments_le hij hab B).1
+  have hpkt := Transit.gated (i := i) (j := j) (f := pktJitScaleWinSup (R := R) i j a b)
+    (linkWin_meas i j pop.packetJitter .packetScale .packetVolatility
+      measurable_id measurable_const measurable_const)
+    (fpLinkJitScaleTruncL1_nonneg (noise := pop.packetJitter) hp B hw)
+    (unified_pktJitScaleWinSup_trunc_moments_le hij hab B).1
+  have hslot : Bound (gate i j B) (fun p : U => retryWindow i j a b p.1)
+      (fpAmpWinTruncL1 pop.retrySlot B (b-a)) := by
+    refine Transit.gated (f := retryWindow i j a b)
+      (slot_meas i j measurable_id measurable_const measurable_const) ?_
+      (unified_linkRegimeLogNormSum_trunc_moments_le hij hs pop.retrySlot.slope
+        pop.retrySlot.logSd .retrySlot hab B).1
+    exact mul_nonneg (mul_nonneg (mul_nonneg hs.le (Real.exp_pos _).le)
+      (fpLinkSwFactor1_nonneg hw)) (mul_nonneg zero_le_two (fpTruncXiNetExp_nonneg ..))
+  have hd : Bound (gate i j B) (dynBaseDelayWinSup (R := R) i j a b)
+      (fpDynBaseWinTruncL1 B (b-a)) :=
+    ⟨gate_ms ..,route_meas i j measurable_id measurable_const measurable_const,
+      fpDynBaseWinTruncL1_nonneg B hw,(unified_dynBaseDelayWinSup_trunc_moments_le hij hab B).1⟩
+  exact ((((htx.add hrx).add how).scale hx).add hd).add ((hpkt.add (hslot.scale hr)).scale hz)
+
+/-- A common gate for the ping and its reply, with no factor for
+conditioning and no independence assumption on the two directions. -/
+theorem joint_envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
+    {x z : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (test : RetryScreen ℝ) :
+    Bound (gate (R := R) i j B) (fun p => delayEnvelope i j a b x z (test.backoff z) p +
+      delayEnvelope j i a b x z (test.backoff z) p)
+      ((delayWindow Real.pi B (b-a)).mean x z (test.backoff z)) := by
+  have hr : 0 ≤ test.backoff z := macRetryBackoff_nonneg ..
+  have f := envelope_mean (R := R) hij hab B hx hz hr
+  have g := envelope_mean (R := R) hij.symm hab B hx hz hr
+  have eq : (gate j i B : Set U) = gate i j B := by
+    ext p
+    exact iff_of_eq (congrArg (· ≤ B) (baseRtt_symm (θ p) j i))
+  rw [eq] at g
+  rw [mean_eq]
+  exact f.add g
+
+end Price
+
+end Unisono.Solutions.Tight.Bellman.ProbeGrid

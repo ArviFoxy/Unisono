@@ -307,7 +307,7 @@ def gate (i j : H) (B : ℝ) : Set U := {p | baseRtt (extractHyper p.1) i j ≤ 
 theorem gate_ms (i j : H) (B : ℝ) : MeasurableSet (gate (R := R) i j B) :=
   measurableSet_le ((measurable_baseRtt_hyper i j).comp measurable_fst) measurable_const
 
-private theorem gated {B m : ℝ} {f : HyperSpace H R → ℝ} (hf : Measurable f)
+theorem gated {B m : ℝ} {f : HyperSpace H R → ℝ} (hf : Measurable f)
     (hm : 0 ≤ m)
     (ha : (∫⁻ θ, {q : HyperSpace H R | baseRtt (extractHyper q) i j ≤ B}.indicator
       (fun q => ENNReal.ofReal (f q)) θ ∂hyperMeasure) ≤ ENNReal.ofReal m) :

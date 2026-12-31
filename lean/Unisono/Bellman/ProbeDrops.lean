@@ -516,19 +516,28 @@ private theorem accrued_le_integral (p : U) (T : Time) (f : ℕ → ℝ≥0∞) 
 /-- Uniform bounds at deterministic times transfer to the actual
 random source intervals. The boundary costs at most one sample period
 in expectation, so the limit has no clock stretch factor. -/
+theorem rate_le_of_trueTime {f : UnifiedSpace H R → ℕ → ℝ≥0∞} {x : ℝ} (hx : 0 ≤ x)
+    (g : UnifiedSpace H R → Time → ℝ≥0∞) (hg : Measurable (Function.uncurry g))
+    (hcost : ∀ s, (∫⁻ p, g p s ∂unifiedMeasure) ≤ ENNReal.ofReal x)
+    (h : ∀ p n, ∀ s ∈ Set.Ioc ((unifiedWorld dep p).source.capture n)
+      ((unifiedWorld dep p).source.capture (n+1)), f p n ≤ g p s) :
+    longRun (fun T => ∫⁻ p, (unifiedWorld dep p).accruedFrames (f p) T ∂unifiedMeasure) ≤
+      ENNReal.ofReal x := by
+  refine le_trans ?_ (longRun_ofReal_linear_add_const_le x (x*(E/dep.rate)))
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  refine le_trans (lintegral_mono (fun p => accrued_le_integral dep p T _ _ (h p))) ?_
+  rw [lintegral_lintegral_swap (f := g) hg.aemeasurable]
+  refine le_trans (lintegral_mono hcost) ?_
+  rw [setLIntegral_const,Real.volume_Ioc,sub_zero,← ENNReal.ofReal_mul hx,mul_add]
+
 theorem charge_of_trueTime {f : UnifiedSpace H R → ℕ → ℝ≥0∞} {x : ℝ} (hx : 0 ≤ x)
     (hf : ∀ n, Measurable fun p => f p n)
     (g : UnifiedSpace H R → Time → ℝ≥0∞) (hg : Measurable (Function.uncurry g))
     (hcost : ∀ s, (∫⁻ p, g p s ∂unifiedMeasure) ≤ ENNReal.ofReal x)
     (h : ∀ p n, ∀ s ∈ Set.Ioc ((unifiedWorld dep p).source.capture n)
       ((unifiedWorld dep p).source.capture (n+1)), f p n ≤ g p s) :
-    Charge dep f x := by
-  refine ⟨hx,hf,le_trans ?_ (longRun_ofReal_linear_add_const_le x (x*(E/dep.rate)))⟩
-  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-  refine le_trans (lintegral_mono (fun p => accrued_le_integral dep p T _ _ (h p))) ?_
-  rw [lintegral_lintegral_swap (f := g) hg.aemeasurable]
-  refine le_trans (lintegral_mono hcost) ?_
-  rw [setLIntegral_const,Real.volume_Ioc,sub_zero,← ENNReal.ofReal_mul hx,mul_add]
+    Charge dep f x :=
+  ⟨hx,hf,rate_le_of_trueTime dep hx g hg hcost h⟩
 
 end Averaging
 
@@ -700,12 +709,12 @@ local notation "V" => E * kn.syncWin
 
 omit pop support [DecidableEq H] in
 include hk in
-private theorem span_nonneg : 0 ≤ span tp :=
+theorem span_nonneg : 0 ≤ span tp :=
   add_nonneg (add_nonneg hk.syncWin_pos.le (div_nonneg hk.syncWin_pos.le (add_nonneg zero_le_one zero_le_one)))
     (tightParams_fenceAge_pos dep la c hk).le
 
 omit pop support [DecidableEq H] in
-private theorem releaseWindow_eq (d : ℝ) :
+theorem releaseWindow_eq (d : ℝ) :
     releaseWindow cfg tp d = L + E/dep.rate + (V+d) := by
   rw [releaseWindow,maxClockLogRateK_eq]
   change E * (span tp + kn.syncWin) + E / dep.rate + d = _

@@ -919,12 +919,17 @@ The [`request delay` calculation](docs/theorems.md#shared-budget-for-a-clock-pro
 uses a common round-trip cutoff for original audio and clock probes.
 On a route already charged for an entire block, a stale clock cannot
 consume that quota a second time. Lean proves this accounting and
-allows a fast outbound probe to leave more time for its reply. The
-remaining term is the rate of excessive delay over the history the
-receiver can use. The evaluator prints a candidate estimate of that
-rate. Its average over the full prior is still open. Fresh cached
-slots can also go unused, so a positive candidate count alone cannot
-certify an improvement over silence.
+allows a fast outbound probe to leave more time for its reply.
+[`beaconShare_le_evaluated`](lean/Unisono/Bellman/ProbePrice.lean)
+bounds the remaining delay charge over the full prior, including
+every jitter redraw the receiver could encounter in its history.
+
+On the HiFi inputs, the Float evaluation of the resulting lower
+bound gives about **4,966 fresh cached slots/s**. A fresh clock and
+available samples still need to lead to an issued command. The
+calculation falls 3,274 cost units/s short of silence even before
+unused service, excess clock error and any spare delivery credit.
+The full comparison remains open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

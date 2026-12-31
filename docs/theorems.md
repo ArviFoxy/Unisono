@@ -4969,8 +4969,9 @@ position.
 The stronger [`Transit.beacon_buffer_rate`](../lean/Unisono/Bellman/Transit.lean)
 uses one set of wire cutoffs for audio and clock probes. Let D_wire be
 the full wire debit, including partial exposure on timely originals.
-Let B be `ProbeGrid.beaconShare`, the mean of the explicit probe
-allowances plus the rate of the remaining jitter event. Then
+Let B be [`ProbeGrid.evaluatedShare`](../lean/Unisono/Bellman/ProbePrice.lean),
+the mean of the probe allowances plus the mean of the
+[delay bounds](#shared-budget-for-a-clock-probe-and-its-reply). Then
 
     fresh cached slots/s ≥ max(0, (q / b) × f / E − erasureLimit − D_wire − f × E × B).
 
@@ -6643,9 +6644,9 @@ the same joint event across all choices of m and grouping. This event
 requires a failed interval and the original k + 1 delay obstructions
 for each split of the available time. Denote its rate for the clear
 retry test by O_common. The two witnesses can use different intervals.
-The bound enters [`settledBetween_add_beacons_le`, `excess_le_beacons`
-and `controller_add_beacons_le`](../lean/Unisono/Bellman/Transit.lean)
-through `beaconShare`. No playback rule or objective weight changes.
+The [joint delay proof](#shared-budget-for-a-clock-probe-and-its-reply)
+bounds this same share using physical window moments.
+No playback rule or objective weight changes.
 
 For k = 0 and 0 < q < 1 the sweep uses b = min(n, floor(q/(1 − q))).
 This minimizes q^(−b)/(b + 1), the factor in the zero-hit estimate
@@ -6772,33 +6773,59 @@ carries this inequality through the full-prior expectation and time
 limit. The residual is now the rate of windows with excessive marks
 or a large sum of delay envelopes on short remote routes. The proof
 works for every time inside each source frame, with a window enlarged
-by one slow sample period. The same share enters
-`Transit.beacon_buffer_rate`, `Transit.settledBetween_add_beacons_le`
-and `Transit.controller_add_beacons_le`.
+by one slow sample period.
 
-The **candidate** `request delay` calculation evaluates a further
-step. For r > 0 it uses
+[`beaconShare_le_evaluated`](../lean/Unisono/Bellman/ProbePrice.lean)
+bounds this residual under the full prior. The `request delay`
+calculation uses the same scalar kernel. For r > 0 the bound is
 
     min(1, N × exp(−x) + (x × S + D + z × (P + backoff × B)) / r).
 
-N estimates the expected number of marks, including the six initial
-marks and all redraws. S, D, P and B use the gated first moments of
-the continuous scales, propagation, packet scale and slot duration
-summed over both directions. For S > 0 the sweep uses
-x = max(0, log(N × r / S)). The connection from the window rate to
-this numerical expression still needs a proof. In particular, a
-bound for one packet does not suffice for an adaptively chosen
-exchange. A nonpositive r receives the full charge.
+[`Redraw.mark_mean`](../lean/Unisono/Bellman/ProbeRedraw.lean)
+bounds the first term. Each leg uses a transmitter process, a
+receiver process and a directed link process. Each contributes one
+mark at the start, plus any redraws. For width w the bound on their
+expected total count is
+
+    N = 2 × (2 × (1 + w × hostMean) + 1 + w × 2 × linkMean).
+
+Here hostMean and linkMean are the first moments of
+`hostRedraw` and `linkRedraw` at a single endpoint. For exposure
+parameters (median, slope, logSd) and network score variance V,
+each mean is median × exp((logSd² + slope² × V) / 2). The factor
+two on linkMean covers either endpoint of the link. The arrival
+times select the range of mark indices without reading those marks.
+A union bound over the range pays exp(−x) per index. This also
+covers a lookup selected using previous packets.
+
+[`joint_envelope_mean`](../lean/Unisono/Bellman/ProbeWindow.lean)
+bounds the numerator of the second term. S, D, P and B bound the
+first moments of the continuous scales, propagation, packet scale
+and slot duration summed over both directions. The indicator of the
+round-trip cutoff stays inside each integral. Markov's inequality
+then bounds the probability of exceeding r. The proof accepts any
+x ≥ 0. For S > 0 the sweep uses x = max(0, log(N × r / S)).
+A nonpositive r receives the full charge on remote routes.
+
+The deterministic interval around each time in a source frame covers
+the entire history. Integrating over these disjoint frame intervals
+adds at most one sample period at the horizon. That boundary cost
+vanishes after division by time. The resulting explicit charge
+enters [`beacon_buffer_rate`, `settledBetween_add_beacons_le`,
+`excess_le_beacons` and `controller_add_beacons_le`](../lean/Unisono/Bellman/Transit.lean).
+The service and clock excess terms in the cost comparison remain open.
 
 For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
 one permitted retry, charging the propagation band separately costs
 19,943.91 slots/s. Recomputing the wire price at the common cutoff
 adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
-inequality with the other terms fixed. Substituting the candidate
-window price would leave 4,966.21 fresh cached slots/s, still
-3,273.68 cost units/s short of silence before the remaining service
-and clock costs and any spare delivery credit. These Float figures
-are neither observed playback rates nor certified savings.
+inequality with the other terms fixed. The Float evaluation charges
+0.142270 for delay, including 0.005967 for large marks. It gives
+4,966.21 fresh cached slots/s in the lower bound. The cost calculation
+still falls 3,273.68 units/s short of silence before the remaining
+service and clock costs and any spare delivery credit. Lean proves
+the symbolic inequalities over the reals. The numerical substitution
+uses Float and does not certify savings or measure actual playback.
 
 #### Playback opportunities on the warmed HiFi draws
 

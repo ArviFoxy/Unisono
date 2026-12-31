@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.SenderClock
-public import Unisono.Bellman.ProbeJitter
+public import Unisono.Bellman.ProbePrice
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -1349,23 +1349,26 @@ end Interfaces
 
 section Beacons
 
-variable (b : ∀ j, ProbeGrid.BeaconBudget (δ j))
+variable (b : ∀ j, ProbeGrid.BeaconBudget (δ j)) (x : Fin R → ℝ) (hx : ∀ j, 0 ≤ x j)
+include hx
 local notation "beaconDebit" pairs:max => ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.beaconShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
-      limit β selected maxQuiet pairs b
+    ProbeGrid.evaluatedShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
+      limit β x selected maxQuiet pairs b
 local notation "beaconBill" pairs:max => (c.missed : ℝ≥0∞) * (beaconDebit pairs)
 
 omit hcut hc hb hp hfit hcells hf ht in
 include hk in
 private theorem exposed_le_beacons (pairs : ℕ) :
     RequestBuffer.exposedDebit dep la c τs δ cuts kn ≤ beaconDebit pairs :=
-  mul_le_mul_right (ProbeGrid.admissionOutage_le_beacons dep la c kn hk τs δ
-    (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs b) _
+  mul_le_mul_right ((ProbeGrid.admissionOutage_le_beacons dep la c kn hk τs δ
+    (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs b).trans
+      (ProbeGrid.beaconShare_le_evaluated dep la c kn hk τs δ
+        (fun j => (cuts j).longest) limit β x selected maxQuiet hR hd hx hz pairs b)) _
 
 omit hf ht in
 /-- The fresh-cache lower bound uses exactly the same wire and probe
-charges as the controller estimate. Only the residual jitter term in
-`beaconShare` still depends on the history of actual probe failures. -/
+charges as the controller estimate. All of these charges are explicit
+functions of the population law, deployment and symbolic budgets. -/
 theorem beacon_buffer_rate (pairs : ℕ) :
     frac * ENNReal.ofReal slow -
       (ENNReal.ofReal (Callback.erasureLimit dep a) +
@@ -1377,20 +1380,20 @@ theorem beacon_buffer_rate (pairs : ℕ) :
   exact add_le_add le_rfl (add_le_add le_rfl (add_le_add
     (wireDebit_le dep τs cuts hcut hc hR pairs)
     ((RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ).trans
-      (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b pairs))))
+      (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b x hx pairs))))
 
 omit hcut hc hb hp hfit hcells hf ht in
 include hk in
 private theorem probe_le_beacons (pairs : ℕ) : probeBill ≤ beaconBill pairs :=
   mul_le_mul_right
-    (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b pairs) _
+    (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b x hx pairs) _
 
 omit hp in
 private theorem receiver_add_beacons (pairs : ℕ) :
     receiverPrefixRate dep la c (kn := kn) + earned ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + beaconBill pairs) :=
   receiver_add_mask dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs
-    (probe_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b pairs)
+    (probe_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b x hx pairs)
     _ (Service.forcedAt_command dep la c hk)
 
 omit hp in
@@ -1401,7 +1404,7 @@ theorem settledBetween_add_beacons_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ �
     (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + beaconBill pairs) :=
   (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
     (receiver_add_beacons dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht selected hd hz hβ b pairs)
+      hcells hδ hf ht selected hd hz hβ b x hx pairs)
 
 omit hp in
 /-- Compare with every admissible policy using the same network
@@ -1417,18 +1420,17 @@ theorem excess_le_beacons (pairs : ℕ)
     ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
       RequestBuffer.sourceCredit_ne_top dep la c hk τs hR cuts⟩)
     (receiver_add_beacons dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht selected hd hz hβ b pairs) hσ
+      hcells hδ hf ht selected hd hz hβ b x hx pairs) hσ
 
-/-- Full-prior comparison with silence. With a clear retry screen, the
-residual probe charge only tests jitter and dynamic propagation.
-Service and clock excess still require bounds. -/
+/-- Full-prior comparison with silence. All probe charges use the
+population moments. Service and clock excess still require bounds. -/
 theorem controller_add_beacons_le (pairs : ℕ) :
     (P).avgExpectedCost unifiedMeasure (W) la c + earned ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + beaconBill pairs + late) := by
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_beacons dep τs cuts hcut hc hR la c hk hb hfit start δ
-    limit β maxQuiet hcells hδ hf ht selected hd hz hβ b pairs) le_rfl
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ b x hx pairs) le_rfl
 
 end Beacons
 
