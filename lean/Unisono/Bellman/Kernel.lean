@@ -2512,6 +2512,52 @@ def routeOutageLoad (pi bound : K) (pairs : Nat) : K :=
   let mean := sExp (sAdd (sAdd l.intercept s1) (sDiv (square l.sd) (sAdd s1 s1)))
   sMin outageLoad (sMul queueModulationRatio (sMul (sMul prior.linkLoadCap score) mean))
 
+/-- The mean number of outage starts per second in one direction.
+Use the dependence between the load and both durations through their
+shared network score. Keep the same RTT cutoff as for service. -/
+def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
+  let l := prior.outageLoad
+  let d := prior.outage
+  let score := Transit.gatedMoment pi (sSub l.slope d.slope) bound pairs true
+  let marks := sDiv (sAdd (square l.sd) (square d.logSd)) (sAdd s1 s1)
+  let rate := sMul (sMul prior.linkLoadCap score)
+    (sExp (sAdd (sAdd l.intercept s1) marks))
+  sMul queueModulationRatio (sMul rate (sAdd (sDiv s1 d.first) (sDiv s1 d.second)))
+
+/-- All possible probe slots between the left admission horizon
+and one sync window after capture, on the sender clock. -/
+def admissionSlots (p : DerivedParams K) (d : K) : Nat :=
+  AlgScalar.floorNat (sDiv (sAdd (span p) p.knobs.syncWin) (attemptSpan p d)) + 1
+
+/-- Maximum duration of one source interval transported by a fixed
+shift in sender readings. -/
+def shiftedPeriod (cfg : AlgConfig H R K) : K :=
+  let e := sExp maxClockLogRateK
+  sMul (sMul e e) (sDiv e cfg.rate)
+
+/-- If an outage catches an attempt, either the queue drains across
+the preceding interval or new work arrives. Moving the interval to a
+deterministic time costs one extra shifted period on each side. -/
+def slotExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+  let e := sExp maxClockLogRateK
+  let period := shiftedPeriod cfg
+  let length := sAdd (sMul e (attemptSpan p d)) (sAdd period period)
+  sMul (sMul e e) (sAdd load (sMul rate length))
+
+/-- Keep m attempts with no link outage. If fewer exist, at least
+N-m+1 slots are affected. The same slot may occur in many overlapping
+quarters, so charge it once in the entire admission history. -/
+def blockedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) (m : Nat) : K :=
+  let leg := slotExposure cfg p d load rate
+  let all := sMul (AlgScalar.ofNat (admissionSlots p d)) (sAdd leg leg)
+  sMin s1 (sDiv all (AlgScalar.ofNat (attempts p d - m + 1)))
+
+/-- On the remaining histories select slots before inspecting private
+packet draws. Only possible quarter starts need a union bound. -/
+def selectedRisk (p : DerivedParams K) (d z : K) (m k : Nat) : K :=
+  let tail := quietTail (trialRisk (.retry z)) m k
+  sMin s1 (sMul (AlgScalar.ofNat (admissionSlots p d)) tail)
+
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the
 whole charge, even if the affected direction changes during it. -/

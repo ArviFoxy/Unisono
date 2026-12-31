@@ -51,12 +51,12 @@ private theorem served_step {a b : Time} (hab : a ≤ b) :
   rw [min_eq_right hl]
   linarith only [h]
 
-private theorem served_mono : Monotone (served X) := by
+theorem served_mono : Monotone (served X) := by
   intro a b hab
   exact sub_nonneg.mp ((le_min (backlog_nonneg X a) (sub_nonneg.mpr hab)).trans
     (served_step ht hm hab))
 
-private theorem served_le {a b : Time} (hab : a ≤ b) :
+theorem served_le {a b : Time} (hab : a ≤ b) :
     served X b - served X a ≤ b-a := by
   have h : backlog X a ≤ backlog X b - (X b - X a) + (b-a) := by
     refine (isBacklog_backlog ht hm a).2 ?_
@@ -103,7 +103,7 @@ theorem served_pair_ge (hy : Tame Y) (hn : Monotone Y) {a b : Time} (hab : a ≤
 
 /-- With no arriving work and backlog left at the end, the whole
 interval has gone into service. -/
-private theorem drained {a b : Time} (hab : a ≤ b) (he : X a = X b)
+theorem drained {a b : Time} (hab : a ≤ b) (he : X a = X b)
     (hb : 0 < backlog X b) : b-a ≤ served X b - served X a := by
   have h := backlog_step_le ht hm hab
   rw [he,sub_self,add_zero] at h
@@ -331,7 +331,7 @@ private theorem history_prefix (X : U → Time → ℝ)
       exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left h hr)
 
 omit pop [DecidableEq H] support in
-private theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
+theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
     (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X) {a b l : ℝ}
     (A : Set U) (hab : a ≤ b) (hinc : ∀ s t, s ≤ t →
       ∫⁻ p, A.indicator (fun q => ENNReal.ofReal (X q t - X q s)) p ∂μ ≤ ENNReal.ofReal (l * (t-s))) :
@@ -477,7 +477,22 @@ private theorem route_load_eq (B : ℝ) (pairs : ℕ) :
     show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
   rfl
 
-private theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+private theorem route_moment {i j : H} (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
+    (∫⁻ θ, ENNReal.ofReal (({θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}).indicator (fun x =>
+      Real.exp (α * PathSample.xiPairNet (extractHyper x) i j)) θ)
+      ∂hyperMeasure) ≤ ENNReal.ofReal (Transit.gatedMoment Real.pi α B pairs true) := by
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have hs := gated_pair_reads (R := R) hij α B measurable_id
+  have a := Transit.pair_score (R := R) hij α B pairs
+  refine le_trans (lintegral_unified_fst hs.meas.ennreal_ofReal).symm.le ?_
+  refine le_trans (lintegral_mono fun p => ?_) a.avg
+  by_cases hp : p ∈ Transit.gate i j B
+  · rw [Set.indicator_of_mem (show p.1 ∈ event from hp),Set.indicator_of_mem hp]
+    exact le_rfl
+  rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
+  exact zero_le
+
+theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     0 ≤ routeOutageLoad Real.pi B pairs ∧ ∀ s t, s ≤ t →
     (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
       ENNReal.ofReal (linkWork i j q t - linkWork i j q s)) p ∂μ) ≤
@@ -486,16 +501,7 @@ private theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
   have hs := gated_pair_reads (R := R) hij pop.outageLoad.slope B measurable_id
   have a := Transit.pair_score (R := R) hij pop.outageLoad.slope B pairs
-  have hint : (∫⁻ θ, ENNReal.ofReal (event.indicator (fun x =>
-      Real.exp (pop.outageLoad.slope * PathSample.xiPairNet (extractHyper x) i j)) θ)
-      ∂hyperMeasure) ≤ ENNReal.ofReal (Transit.gatedMoment Real.pi pop.outageLoad.slope B pairs true) := by
-    refine le_trans (lintegral_unified_fst hs.meas.ennreal_ofReal).symm.le ?_
-    refine le_trans (lintegral_mono fun p => ?_) a.avg
-    by_cases hp : p ∈ Transit.gate i j B
-    · rw [Set.indicator_of_mem (show p.1 ∈ event from hp),Set.indicator_of_mem hp]
-      exact le_rfl
-    rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
-    exact zero_le
+  have hint := route_moment (R := R) hij pop.outageLoad.slope B pairs
   have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
   rw [route_load_eq]
   refine ⟨le_min (mul_nonneg QueueModulation.ratio_mem.1.le fpOutageLoad_nonneg)
@@ -505,6 +511,31 @@ private theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   refine le_min ?_ (unified_outage_inc_on_le hij event he hs a.pos hint h)
   exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p)
     (unified_outage_inc_and_jump_le_modulated i j h).1
+
+/-- The same path event that prices draining time limits the
+probability of any new work. Keep both phase lengths symbolic. -/
+theorem route_jump {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    0 ≤ routeOutageStarts Real.pi B pairs ∧ ∀ s t, s ≤ t →
+      μ {p | p ∈ Transit.gate i j B ∧ linkWork i j p s < linkWork i j p t} ≤
+        ENNReal.ofReal (routeOutageStarts Real.pi B pairs * (t-s)) := by
+  let α := pop.outageLoad.slope - pop.outage.slope
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hx := gated_pair_reads (R := R) hij α B measurable_id
+  have hm := (Transit.pair_score (R := R) hij α B pairs).pos
+  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  have h₁ : 0 < pop.outage.first := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have h₂ : 0 < pop.outage.second := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have heq : routeOutageStarts Real.pi B pairs =
+      QueueModulation.ratio * (pop.linkLoadCap * Transit.gatedMoment Real.pi α B pairs true *
+        Real.exp (pop.outageLoad.intercept + 1 + (pop.outageLoad.sd^2 + pop.outage.logSd^2)/2) *
+        (1/pop.outage.first + 1/pop.outage.second)) := by
+    rw [routeOutageStarts,queueModulationRatio,QueueModulation.ratioAt_real,
+      show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq,sq]
+    rfl
+  rw [heq]
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le (by positivity),fun s t h => ?_⟩
+  exact unified_outage_jump_on_le hij event he hx hm (route_moment hij α B pairs) h
 
 /-- Service in the admission history on a fixed set of routes. -/
 def routeWork (i j : H) (A : Set U) (p : U) (n : ℕ) : ℝ≥0∞ :=
@@ -883,15 +914,20 @@ private theorem riseScan_of_levels (p : U) {h B l : ℝ} {n j : ℕ} {levels : F
       (hmin w hw))).trans hs) hs
   exact ⟨t w,hlo.trans (hmin w hw),by linarith only [hhi,hw'],(ht w hw).2.2.2⟩
 
-/-- If fewer than j rises occur, a minimum number of disjoint
-attempts in a common quarter must have another physical obstruction. -/
-def otherRun (p : U) (d cut z : ℝ) (k steps j n : ℕ) : Prop :=
+/-- Disjoint failures witnessed while both directed link queues
+are empty, on a route inside both cutoffs. -/
+def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) : Prop :=
   j₀ ≠ i₀ ∧ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut ∧
   ∀ forward ≤ d, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r .admission ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
     l + probeWindow tp ≤ searchRight dep la c kn r .admission
       ((rs p) ((unifiedWorld dep p).source.capture n)) ∧
-    otherCount k steps j ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other
+    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other
+
+/-- If fewer than j rises occur, a minimum number of disjoint
+attempts in a common quarter must have another physical obstruction. -/
+def otherRun (p : U) (d cut z : ℝ) (k steps j n : ℕ) : Prop :=
+  otherFailures dep la c kn r p d cut z (otherCount k steps j) n
 
 include hk in
 private theorem recurrent_split (p : U) {h d cut z : ℝ} {k steps n : ℕ}

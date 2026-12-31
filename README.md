@@ -788,6 +788,24 @@ window the remaining budget could cover if all other open costs were
 zero. The actual probability is still unknown. These proof parameters
 change neither the receiver nor the five objective weights.
 
+The [`request exposure` rows](docs/theorems.md#probe-slots-exposed-to-link-outages)
+count the probe slots affected by either link outage across the whole
+admission history. Overlapping windows share these slots. In the HiFi
+example at 14.29 ms, 31 candidate exchanges fit in each quarter of
+the synchronization window. If fewer than nine avoid outages, at
+least 23 of the 446 slots in the history are affected. Otherwise
+the proof checks the packet draws on nine unaffected slots. Both
+charges are bounded over the full prior. The receiver never sees
+which slots the proof selects.
+
+The `other failures` count is how many separate obstructions still
+have to occur while both link queues are empty. Requiring more of
+these makes the event rarer but leaves less budget. With one required,
+the example leaves 4,571.59 cost units/s for those obstructions, unused
+fresh audio and the remaining clock error. Those costs are still open.
+The slot allowances bound lost opportunities. See `Playback` for the
+number of samples actually missed in a simulation.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

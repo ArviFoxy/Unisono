@@ -857,36 +857,31 @@ theorem send_bounds {n : ℕ} {t : Time}
     hk.syncWin_pos.le (by linarith only [hb])
   exact ⟨by linarith only [hl'],by linarith only [hu']⟩
 
+/-- A bounded exchange with a physical obstacle after ordinary
+drops have been accounted for. -/
+def physicalAttempt (d z x : ℝ) : Prop :=
+  ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
+    sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
+    ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
+    (physicalObstacle dep p dep.sender (dep.host r) t q d ∨
+      ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
+      ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+        firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
+        sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
+        ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
+        physicalObstacle dep p (dep.host r) dep.sender b v (d-(a-t)))
+
 include hk in
-/-- A nonzero residual identifies at least k+1 disjoint attempts in
-one open quarter. Each has a physical obstacle on a real ping or its first
-eligible reply, even after paying for private draws and ordinary drops. -/
-theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
-    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
-    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r .admission n d k width fun x =>
-      ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
-        sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
-        ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
-        (physicalObstacle dep p dep.sender (dep.host r) t q d ∨
-          ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
-          ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
-            firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
-            sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
-            ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
-            physicalObstacle dep p (dep.host r) dep.sender b v (d-(a-t))) := by
-  have hlt : dropPaid dep la c kn r d cut z p n <
-      admissionResidual dep la c kn r d cut (.repeated z k width) p n :=
-    tsub_pos_iff_lt.mp (pos_iff_ne_zero.mpr hp)
-  obtain ⟨hr,hg,hcell⟩ :=
-    admissionResidual_retry_witness dep la c kn hk p r hf (ne_of_gt (zero_le.trans_lt hlt))
-  have hpaid : dropPaid dep la c kn r d cut z p n < 1 := hlt.trans_le (by
-    unfold admissionResidual filteredFailure remainingFailure
-    split_ifs <;> first | exact le_rfl | exact zero_le)
+theorem physical_of_retry {d cut z x : ℝ} {n : ℕ} (hf : Fits tp d)
+    (hr : dep.host r ≠ dep.sender) (hg : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut)
+    (hpaid : dropPaid dep la c kn r d cut z p n < 1)
+    (hl : searchLeft dep la c kn r .admission (rs ((W).source.capture n)) ≤ x)
+    (hu : x + attemptSpan tp d ≤ searchRight dep la c kn r .admission (rs ((W).source.capture n)))
+    (h : retryObstacle dep la c kn p r d z x) :
+    physicalAttempt dep la c kn r p d z x := by
   rw [dropPaid,ite_eq_right hr,min_lt_iff] at hpaid
   have hsum := hpaid.resolve_left (lt_irrefl _)
-  refine ⟨hr,hg,failedCell_map dep la c kn p r hcell ?_⟩
-  rintro x hl hu ⟨k,t,q,ht,ht',hs,he,hw⟩
+  obtain ⟨k,t,q,ht,ht',hs,he,hw⟩ := h
   refine ⟨k,t,q,ht,ht',hs,he,?_⟩
   rcases hw with ho|⟨a,ha,hd,j,b,v,hj,hab,hb,hfirst,hpong,hv,ho⟩
   · have ht'' := ht'.trans ((add_le_add_right (span_ge dep la c kn hk hf.nonneg) x).trans hu)
@@ -900,6 +895,25 @@ theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp
   exact .inr ⟨a,ha,hd,j,b,v,hj,hab,hb,hfirst,hpong,hv,
     physical_of_service dep la c kn p hg hl' hu'
       ((le_add_left le_rfl).trans_lt hsum) (sub_le_self d (sub_nonneg.mpr hta)) ho⟩
+
+include hk in
+/-- A nonzero residual identifies at least k+1 disjoint attempts in
+one open quarter. Each has a physical obstacle on a real ping or its first
+eligible reply, even after paying for private draws and ordinary drops. -/
+theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
+    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
+    failedCell dep la c kn p r .admission n d k width (physicalAttempt dep la c kn r p d z) := by
+  have hlt : dropPaid dep la c kn r d cut z p n <
+      admissionResidual dep la c kn r d cut (.repeated z k width) p n :=
+    tsub_pos_iff_lt.mp (pos_iff_ne_zero.mpr hp)
+  obtain ⟨hr,hg,hcell⟩ :=
+    admissionResidual_retry_witness dep la c kn hk p r hf (ne_of_gt (zero_le.trans_lt hlt))
+  have hpaid : dropPaid dep la c kn r d cut z p n < 1 := hlt.trans_le (by
+    unfold admissionResidual filteredFailure remainingFailure
+    split_ifs <;> first | exact le_rfl | exact zero_le)
+  refine ⟨hr,hg,failedCell_map dep la c kn p r hcell ?_⟩
+  exact fun _ hl hu h => physical_of_retry dep la c kn hk r p hf hr hg hpaid hl hu h
 
 /-- A physical obstruction at s, with no reference to the controller's
 chosen send time or packet index. A queue is tested at the time it is
@@ -949,16 +963,10 @@ private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
   linarith only [hu,hb]
 
 include hk in
-/-- The residual in both comparisons requires a quarter-window with more than
-k disjoint intervals hit by the physical process. The conclusion
-does not use any sender or receiver decision. -/
-theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
-    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) {forward : ℝ} (hforward : forward ≤ d) :
-    failedCell dep la c kn p r .admission n d k width fun x =>
-      ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s := by
-  obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
-  refine failedCell_map dep la c kn p r hc ?_
-  rintro x _ _ ⟨_,t,q,hl,hu,_,he,ho⟩
+theorem obstacle_of_attempt {d z x forward : ℝ} (hf : Fits tp d)
+    (hforward : forward ≤ d) (h : physicalAttempt dep la c kn r p d z x) :
+    ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s := by
+  obtain ⟨_,t,q,hl,hu,_,he,ho⟩ := h
   have ht := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
   have hu' (s) (hs : t ≤ s) (hd : s-t ≤ d) : rs s ≤ x + attemptSpan tp d :=
     slot_end dep la c kn p hu hs (hd.trans (le_add_of_nonneg_right
@@ -976,6 +984,18 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
     (hl.trans_le htb) (y := x + attemptSpan tp d) (fun s hbs hu' =>
       slot_end dep la c kn p hu (hta.trans (hab.trans hbs)) (by linarith only [hwait,hu']))
   exact ⟨s,hs,hy,.inr hw⟩
+
+include hk in
+/-- The residual in both comparisons requires a quarter-window with more than
+k disjoint intervals hit by the physical process. The conclusion
+does not use any sender or receiver decision. -/
+theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) {forward : ℝ} (hforward : forward ≤ d) :
+    failedCell dep la c kn p r .admission n d k width fun x =>
+      ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s := by
+  obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
+  refine failedCell_map dep la c kn p r hc ?_
+  exact fun _ _ _ h => obstacle_of_attempt dep la c kn hk r p hf hforward h
 
 /-- A test on the world path. Only the clocks, capture times, route
 and physical packet fields are read. No policy, sent log or actual

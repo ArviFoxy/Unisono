@@ -784,15 +784,19 @@ theorem windowBad_mono {t : ℝ} {k l w v N : ℕ} (hkl : k ≤ l) (hwv : w ≤ 
   rw [he] at h
   exact (mem_filter.mp hb).2 h
 
-private theorem quiet_succ (N : ℕ) :
-    (quiet dep la c kn p r n x L z (N+1)).card =
-      (quiet dep la c kn p r n x L z N).card +
+/-- Count probes without extreme private draws on a fixed finite
+selection of slots. The selected indices need not be consecutive. -/
+def quietIn (slots : Finset ℕ) : Finset ℕ :=
+  slots.filter fun m => ¬noisy dep la c kn p r n (x+m*L) L z
+
+private theorem quiet_insert (N : ℕ) (s : Finset ℕ) (hn : N ∉ s) :
+    (quietIn dep la c kn p r n x L z (insert N s)).card =
+      (quietIn dep la c kn p r n x L z s).card +
         if noisy dep la c kn p r n (x+N*L) L z then 0 else 1 := by
-  have hn : N ∉ quiet dep la c kn p r n x L z N :=
-    fun h => (Nat.lt_irrefl N) (mem_range.mp (mem_filter.mp h).1)
-  unfold quiet at *
-  rw [range_add_one,filter_insert]
-  split_ifs <;> first | exact card_insert_of_notMem hn | rfl
+  have hn' : N ∉ quietIn dep la c kn p r n x L z s := fun h => hn (mem_filter.mp h).1
+  unfold quietIn at *
+  rw [filter_insert]
+  split_ifs <;> first | exact card_insert_of_notMem hn' | rfl
 
 private theorem measurable_noisy [Fintype H] :
     MeasurableSet {ω | noisy dep la c kn ω r n x L z} :=
@@ -800,18 +804,18 @@ private theorem measurable_noisy [Fintype H] :
     (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
     (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n x L z))
 
-private theorem measurable_quiet [Fintype H] (N : ℕ) :
-    Measurable fun ω => (quiet dep la c kn ω r n x L z N).card := by
-  induction N with
-  | zero => simp only [quiet,range_zero,filter_empty,card_empty]; exact measurable_const
-  | succ N ih =>
+theorem measurable_quietIn [Fintype H] (s : Finset ℕ) :
+    Measurable fun ω => (quietIn dep la c kn ω r n x L z s).card := by
+  induction s using Finset.induction_on with
+  | empty => simp only [quietIn,filter_empty,card_empty]; exact measurable_const
+  | @insert N s hn ih =>
     have hm := measurable_noisy dep la c kn r n (x+N*L) L z
-    simp only [quiet_succ]
+    simp only [quiet_insert dep la c kn _ r n x L z N s hn]
     exact ih.add (Measurable.ite hm measurable_const measurable_const)
 
 theorem measurable_streak [Fintype H] (N : ℕ) :
     MeasurableSet {ω | streak dep la c kn ω r n x L z N} :=
-  measurableSet_le (measurable_quiet dep la c kn r n x L z N) measurable_const
+  measurableSet_le (measurable_quietIn dep la c kn r n x L z (range N)) measurable_const
 
 private theorem measurable_allNoisy [Fintype H] (f : ℕ → ℕ) (N : ℕ) :
     MeasurableSet {ω | allNoisy dep la c kn ω r n x L z f N} := by
@@ -845,20 +849,21 @@ private theorem past_noisy (N m : ℕ) (hm : m < N) (hl : (tp).tick ≤ L) (hL :
 
 /-- At the next packet selection the exact earlier count is fixed,
 including attempts at which no packet was selected. -/
-private theorem past_quiet (N i : ℕ) (hl : (tp).tick ≤ L) (hL : 0 < L) :
-    past dep la c kn n (x+N*L) {ω | (quiet dep la c kn ω r n x L z N).card = i} := by
+private theorem past_quiet (N i : ℕ) (s : Finset ℕ) (hs : ∀ m ∈ s, m < N)
+    (hl : (tp).tick ≤ L) (hL : 0 < L) :
+    past dep la c kn n (x+N*L) {ω | (quietIn dep la c kn ω r n x L z s).card = i} := by
   rintro ⟨θ,ω⟩ ⟨θ',ω'⟩ a b Q k ha hc ht hh
   obtain ⟨he,hv⟩ := ha
   change θ = θ' at he
   subst θ'
-  have hs := states_eq_of_pktCoords_eq_lt S dep la θ a b Q hv k hc
+  have hstate := states_eq_of_pktCoords_eq_lt S dep la θ a b Q hv k hc
   have ht' := (transfer dep la c kn (θ,ω) a b isPingMsg k 0 n
     (p' := (θ,ω')) ⟨rfl,hv⟩ hc).1
-  have heq : quiet dep la c kn (θ,ω) r n x L z N = quiet dep la c kn (θ,ω') r n x L z N := by
+  have heq : quietIn dep la c kn (θ,ω) r n x L z s = quietIn dep la c kn (θ,ω') r n x L z s := by
     refine filter_congr fun m hm => not_congr ?_
-    have hp := past_noisy dep la c kn r n x L z N m (mem_range.mp hm) hl hL
+    have hp := past_noisy dep la c kn r n x L z N m (hs m hm) hl hL
     exact ⟨hp _ _ a b Q k ⟨rfl,hv⟩ hc ht,
-      hp _ _ a b Q k ⟨rfl,fun u h => (hv u h).symm⟩ (hs ▸ hc) (ht' ▸ ht)⟩
+      hp _ _ a b Q k ⟨rfl,fun u h => (hv u h).symm⟩ (hstate ▸ hc) (ht' ▸ ht)⟩
   exact (congrArg card heq).symm.trans hh
 
 section Rows
@@ -997,20 +1002,21 @@ between exchanges. Given the earlier quiet count, a noisy exchange can
 keep the count at the threshold, but can never decrease it. -/
 private theorem quiet_bound (hb : MeasurableSet B)
     (hp : ∀ t, past dep la c kn n t B) (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit)
-    {K i : ℕ} (hi : i ≤ K) (N : ℕ) :
-    μ (B ∩ {ω | (quiet dep la c kn ω r n x L z N).card ≤ i}) ≤
-      μ B * ENNReal.ofReal ((quietRow (trialRisk z) K N).getD i 1) := by
-  induction N generalizing i with
-  | zero =>
-    rw [row_initial _ hi,ENNReal.ofReal_one,mul_one]
+    {K i : ℕ} (hi : i ≤ K) (s : Finset ℕ) :
+    μ (B ∩ {ω | (quietIn dep la c kn ω r n x L z s).card ≤ i}) ≤
+      μ B * ENNReal.ofReal ((quietRow (trialRisk z) K s.card).getD i 1) := by
+  induction s using Finset.induction_on_max generalizing i with
+  | empty =>
+    rw [card_empty,row_initial _ hi,ENNReal.ofReal_one,mul_one]
     exact measure_mono Set.inter_subset_left
-  | succ N ih =>
-    rw [row_step _ hi]
-    let count (ω : U) := (quiet dep la c kn ω r n x L z N).card
+  | insert N s hlt ih =>
+    have hn : N ∉ s := fun h => (hlt N h).false
+    rw [card_insert_of_notMem hn,row_step _ hi]
+    let count (ω : U) := (quietIn dep la c kn ω r n x L z s).card
     let A := B ∩ {ω | count ω ≤ i}
     let D := B ∩ {ω | count ω < i}
     let C := {ω | noisy dep la c kn ω r n (x+N*L) L z}
-    have hm := measurable_quiet dep la c kn r n x L z N
+    have hm := measurable_quietIn dep la c kn r n x L z s
     have hd : MeasurableSet D := hb.inter (measurableSet_lt hm measurable_const)
     have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
     have ht : μ ((A \ D) ∩ C) ≤ μ (A \ D) * ENNReal.ofReal (trialRisk z) := by
@@ -1023,14 +1029,14 @@ private theorem quiet_bound (hb : MeasurableSet B)
         (hb.inter (measurableSet_eq_fun hm measurable_const)) ?_ hz
       intro ω ω' a b Q k ha hc hs h
       exact ⟨hp _ ω ω' a b Q k ha hc hs h.1,
-        past_quiet dep la c kn r n x L z N i hl hL ω ω' a b Q k ha hc hs h.2⟩
-    have hs : B ∩ {ω | (quiet dep la c kn ω r n x L z (N+1)).card ≤ i} ⊆
+        past_quiet dep la c kn r n x L z N i s hlt hl hL ω ω' a b Q k ha hc hs h.2⟩
+    have hs : B ∩ {ω | (quietIn dep la c kn ω r n x L z (insert N s)).card ≤ i} ⊆
         D ∪ ((A \ D) ∩ C) := by
       rintro ω ⟨hw,h⟩
       by_cases hd' : count ω < i
       · exact .inl ⟨hw,hd'⟩
-      change (quiet dep la c kn ω r n x L z (N+1)).card ≤ i at h
-      rw [quiet_succ] at h
+      change (quietIn dep la c kn ω r n x L z (insert N s)).card ≤ i at h
+      rw [quiet_insert _ _ _ _ _ _ _ _ _ _ _ _ hn] at h
       unfold count at hd'
       split at h
       · next hc =>
@@ -1039,10 +1045,10 @@ private theorem quiet_bound (hb : MeasurableSet B)
     have hq := trial_mem z
     refine (measure_mono hs).trans (advance_tail (A := A) (D := D) (C := C) hd
       (fun _ h => ⟨h.1,Nat.le_of_lt h.2⟩)
-      (row_mem hq hi N) ?_ hq (ih hi) ?_ ht)
+      (row_mem hq hi s.card) ?_ hq (ih hi) ?_ ht)
     · cases i with
       | zero => rw [List.getD_cons_zero]
-      | succ i => rw [List.getD_cons_succ]; exact row_mem hq (by omega) N
+      | succ i => rw [List.getD_cons_succ]; exact row_mem hq (by omega) s.card
     · cases i with
       | zero =>
         rw [show D = ∅ from Set.eq_empty_of_forall_notMem fun _ h => Nat.not_lt_zero _ h.2,
@@ -1052,6 +1058,22 @@ private theorem quiet_bound (hb : MeasurableSet B)
         rw [List.getD_cons_succ,show D = B ∩ {ω | count ω ≤ i} by
           exact Set.ext fun _ => and_congr_right' Nat.lt_succ_iff]
         exact ih (Nat.le_of_succ_le hi)
+
+/-- The slot selection can use both outage paths. Freeze it by
+intersecting with a measurable event invariant under replacing
+unseen private packet draws. This also permits the frame weight. -/
+theorem quietIn_bound (hb : MeasurableSet B)
+    (hp : ∀ (ω ω' : U) (a b : H) (Q : ℕ), ω.1 = ω'.1 →
+      (∀ v, ¬isLinkPktCoordGe a b Q v → ω.2 v = ω'.2 v) → ω ∈ B → ω' ∈ B)
+    (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (s : Finset ℕ) (i : ℕ) :
+    μ (B ∩ {ω | (quietIn dep la c kn ω r n x L z s).card ≤ i}) ≤
+      μ B * ENNReal.ofReal (quietTail (trialRisk z) s.card i) := by
+  unfold quietTail
+  split
+  · rw [show (s1 : ℝ) = 1 from rfl,ENNReal.ofReal_one,mul_one]
+    exact measure_mono Set.inter_subset_left
+  exact quiet_bound dep la c kn hk r n x L z B hb
+    (fun _ ω ω' a b Q _ ha _ _ => hp ω ω' a b Q ha.1 ha.2) hl hz (le_refl i) s
 
 omit hk [Fintype H] in
 private theorem past_source (hp : ∀ ω ω' : U, ω.1 = ω'.1 →
@@ -1102,7 +1124,10 @@ theorem streak_bound (hb : MeasurableSet B)
   split
   · rw [show (s1 : ℝ) = 1 from rfl,ENNReal.ofReal_one,mul_one]
     exact measure_mono Set.inter_subset_left
-  exact quiet_bound dep la c kn hk r n x L z B hb (past_source dep la c kn n B hp) hl hz le_rfl N
+  have h := quiet_bound dep la c kn hk r n x L z B hb (past_source dep la c kn n B hp)
+    hl hz (le_refl z.maxQuiet) (range N)
+  rw [card_range] at h
+  exact h
 
 /-- Charge the count test and the possible positions of one short
 cluster. The union bound allows arbitrary dependence across positions. -/

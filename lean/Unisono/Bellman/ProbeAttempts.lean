@@ -34,7 +34,7 @@ local notation "D" => Real.exp (-maxClockLogRate)
 
 /-- Left-align at the first grid point at or after the quarter boundary.
 The last attempt must end strictly before the right boundary. -/
-private theorem aligned {a y w s L : ℝ} (hL : 0 < L) (hs : L < s)
+theorem aligned {a y w s L : ℝ} (hL : 0 < L) (hs : L < s)
     (ha : a ≤ y) (hy : y + s ≤ a + w) :
     ∃ j : ℕ, j < ⌊w/L⌋₊ + 1 ∧ ∀ m : ℕ, m < ⌊s/L⌋₊ - 1 →
       y ≤ a + j*L + m*L ∧ a + j*L + m*L + L < y + s := by
@@ -139,22 +139,22 @@ theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ 
       sum_le_sum fun j _ => h j
     _ = _ := by rw [sum_const,card_range,nsmul_eq_mul,mul_left_comm]
 
-include hk in
 /-- Push forward by the frame weight itself. The event estimate for
 each preimage then integrates against the exact random duration. -/
-private theorem extreme_weighted [Fintype H] {d : ℝ} {z : MarkBudget ℝ}
-    (hd : 0 ≤ d) (hz : 0 ≤ z.limit) (n : ℕ) {f : U → ℝ≥0∞} (hm : Measurable f)
+private theorem source_weighted (bad : ℕ → Set U) {q : ℝ}
+    (hb : ∀ (n : ℕ) (B : Set U), MeasurableSet B →
+      (∀ ω ω' : U, ω.1 = ω'.1 →
+       (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B) →
+      μ (B ∩ bad n) ≤ μ B * ENNReal.ofReal q) (n : ℕ) {f : U → ℝ≥0∞} (hm : Measurable f)
     (hs : ∀ ω ω' : U, ω.1 = ω'.1 →
       (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → f ω = f ω') :
-    (∫⁻ ω in {ω | extremeRun dep la c kn ω r d z n}, f ω ∂μ) ≤
-      ENNReal.ofReal (noiseRisk cfg tp r d z) * ∫⁻ ω, f ω ∂μ := by
-  let bad := {ω | extremeRun dep la c kn ω r d z n}
-  let q := ENNReal.ofReal (noiseRisk cfg tp r d z)
-  have h : ((μ).restrict bad).map f ≤ q • (μ).map f := by
+    (∫⁻ ω in bad n, f ω ∂μ) ≤
+      ENNReal.ofReal (q) * ∫⁻ ω, f ω ∂μ := by
+  have h : ((μ).restrict (bad n)).map f ≤ ENNReal.ofReal q • (μ).map f := by
     refine Measure.le_iff.mpr fun s hms => ?_
     rw [Measure.map_apply hm hms,Measure.restrict_apply (hm hms),smul_apply,
       Measure.map_apply hm hms,smul_eq_mul,mul_comm]
-    refine extremeRun_bound dep la c kn hk r hd hz n (hm hms) ?_
+    refine hb n _ (hm hms) ?_
     intro ω ω' he hw hmem
     change f ω' ∈ s
     rw [← hs ω ω' he hw]
@@ -162,6 +162,52 @@ private theorem extreme_weighted [Fintype H] {d : ℝ} {z : MarkBudget ℝ}
   have hi := lintegral_mono' h (le_refl (id : ℝ≥0∞ → ℝ≥0∞))
   rw [lintegral_map measurable_id hm,lintegral_smul_measure,lintegral_map measurable_id hm] at hi
   exact hi
+
+/-- A probability bound uniform on events determined by the source and
+the hyperparameters can be charged at the actual frame durations. -/
+theorem sourceCharge_mul (bad : ℕ → Set U) {q : ℝ} (ht : 0 ≤ q)
+    (hm : ∀ n, MeasurableSet (bad n))
+    (hb : ∀ (n : ℕ) (B : Set U), MeasurableSet B →
+      (∀ ω ω' : U, ω.1 = ω'.1 →
+       (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B) →
+      μ (B ∩ bad n) ≤ μ B * ENNReal.ofReal q) {f : U → ℕ → ℝ≥0∞} {x : ℝ} (hf : Charge dep f x)
+    (hs : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → f ω = f ω') :
+    Charge dep (fun ω n => (if ω ∈ bad n then 1 else 0) * f ω n) (q * x) := by
+  refine ⟨mul_nonneg ht hf.nonneg,fun n =>
+    (Measurable.ite (hm n) measurable_const measurable_const).mul (hf.meas n),?_⟩
+  rw [ENNReal.ofReal_mul ht]
+  refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+    (mul_le_mul_of_nonneg_left hf.bound zero_le))
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  let g (n : ℕ) (ω : U) :=
+    let t := (unifiedWorld dep ω).source.capture
+    if t n < T then f ω n * ENNReal.ofReal (t (n+1) - t n) else 0
+  have hg (n) : Measurable (g n) := by
+    have hc := (unifiedWorld_measurableWorld dep).capture
+    exact Measurable.ite (measurableSet_lt (hc n) measurable_const)
+      ((hf.meas n).mul ((hc (n+1)).sub (hc n)).ennreal_ofReal) measurable_const
+  have he (ω : U) : (unifiedWorld dep ω).accruedFrames
+      (fun n => (if ω ∈ bad n then 1 else 0) * f ω n) T =
+        ∑' n, (bad n).indicator (g n) ω := by
+    unfold World.accruedFrames
+    refine tsum_congr fun n => ?_
+    by_cases hp : ω ∈ bad n
+    · rw [Set.indicator_of_mem hp]
+      simp only [hp,ite_true,one_mul,g]
+    rw [Set.indicator_of_notMem hp]
+    simp only [hp,ite_false,zero_mul,ite_self]
+  simp_rw [he]
+  change (∫⁻ ω, ∑' n, (bad n).indicator (g n) ω ∂μ) ≤
+    ENNReal.ofReal (q) * ∫⁻ ω, ∑' n, g n ω ∂μ
+  rw [lintegral_tsum (fun n => ((hg n).indicator (hm n)).aemeasurable),
+    lintegral_tsum (fun n => (hg n).aemeasurable),← ENNReal.tsum_mul_left]
+  refine tsum_le_tsum fun n => ?_
+  rw [lintegral_indicator (hm n)]
+  refine source_weighted dep bad hb n (hg n) ?_
+  intro ω ω' he hw
+  unfold g
+  rw [hs ω ω' he hw,hw]
 
 end Grid
 
@@ -186,42 +232,8 @@ theorem extremeCharge_mul [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤
     exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (windowRisk_nonneg z _))
   let bad (n : ℕ) := {ω | extremeRun dep la c kn ω r d z n}
   have hm (n) : MeasurableSet (bad n) := meas_run dep la c kn r d z n
-  refine ⟨mul_nonneg ht hf.nonneg,fun n =>
-    (Measurable.ite (hm n) measurable_const measurable_const).mul (hf.meas n),?_⟩
-  rw [ENNReal.ofReal_mul ht]
-  refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
-    (mul_le_mul_of_nonneg_left hf.bound zero_le))
-  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-  let g (n : ℕ) (ω : U) :=
-    let t := (unifiedWorld dep ω).source.capture
-    if t n < T then f ω n * ENNReal.ofReal (t (n+1) - t n) else 0
-  have hg (n) : Measurable (g n) := by
-    have hc := (unifiedWorld_measurableWorld dep).capture
-    exact Measurable.ite (measurableSet_lt (hc n) measurable_const)
-      ((hf.meas n).mul ((hc (n+1)).sub (hc n)).ennreal_ofReal) measurable_const
-  have he (ω : U) : (unifiedWorld dep ω).accruedFrames
-      (fun n => extremeCharge dep la c kn r d z ω n * f ω n) T =
-        ∑' n, (bad n).indicator (g n) ω := by
-    unfold World.accruedFrames extremeCharge
-    refine tsum_congr fun n => ?_
-    by_cases hp : ω ∈ bad n
-    · rw [Set.indicator_of_mem hp]
-      change extremeRun dep la c kn ω r d z n at hp
-      simp only [hp,ite_true,one_mul,g]
-    rw [Set.indicator_of_notMem hp]
-    change ¬extremeRun dep la c kn ω r d z n at hp
-    simp only [hp,ite_false,zero_mul,ite_self]
-  simp_rw [he]
-  change (∫⁻ ω, ∑' n, (bad n).indicator (g n) ω ∂μ) ≤
-    ENNReal.ofReal (noiseRisk cfg tp r d z) * ∫⁻ ω, ∑' n, g n ω ∂μ
-  rw [lintegral_tsum (fun n => ((hg n).indicator (hm n)).aemeasurable),
-    lintegral_tsum (fun n => (hg n).aemeasurable),← ENNReal.tsum_mul_left]
-  refine tsum_le_tsum fun n => ?_
-  rw [lintegral_indicator (hm n)]
-  refine extreme_weighted dep la c kn hk r hd hz n (hg n) ?_
-  intro ω ω' he hw
-  unfold g
-  rw [hs ω ω' he hw,hw]
+  exact sourceCharge_mul dep bad ht hm
+    (fun n _ => extremeRun_bound dep la c kn hk r hd hz n) hf hs
 
 include hk in
 theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) :
@@ -268,7 +280,7 @@ theorem reply_inside {d x t a b : ℝ} {q : ℕ} (hu : rs t ≤ x + (tp).tick)
   change rs b ≤ x + ((tp).tick + (roundTrip tp d + (tp).tick))
   linarith only [hu,hl]
 
-private theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
+theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
     (hq : ¬noisy dep la c kn p r n x (attemptSpan tp d) z)
     (hf : failed dep la c kn p r d (rs ((W).source.capture n) + x)) :
     boundedFailure dep la c kn p r d (rs ((W).source.capture n) + x) z := by
@@ -397,7 +409,7 @@ private theorem tail_mono (ω : U) {d cut : ℝ} (h : d ≤ cut) :
   · next h' => rw [ite_eq_left (h.trans_lt h')]
   exact zero_le
 
-private theorem band_rate (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d)
+theorem band_rate (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d)
     (cut : ℝ) (pairs : ℕ) :
     Charge dep (fun ω _ => baseTail dep r d ω 0 - baseTail dep r cut ω 0)
       (pathBand Real.pi d cut pairs) := by
@@ -514,27 +526,23 @@ private theorem obstacle_of_late {i j : H} {t : Time} {q : ℕ} {z δ : ℝ}
     exact ite_eq_right ((lossAtSend_none dep p i j t q).mp hn)
   exact .inr (.inr (.inr ⟨_,ha,hl _ ha⟩))
 
-include hk in
-/-- Support of the actual residual in both Transit comparisons. A timely
-ping leaves exactly the unused part of d for its reply. The peer timer
-wait has already been included in the length of the attempt. -/
-theorem admissionResidual_retry_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
-    (hp : admissionResidual dep la c kn r d cut (.repeated z k width) p n ≠ 0) :
-    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r .admission n d k width fun x =>
-      ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
-        sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
-        ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
-        (serviceObstacle dep p dep.sender (dep.host r) t q z d ∨
-          ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
-          ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
-            firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
-            sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
-            ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
-            serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t))) := by
-  obtain ⟨hr,hc,hcell⟩ := admissionResidual_witness dep la c kn hk p r hf hp
-  refine ⟨hr,hc,failedCell_map dep la c kn p r hcell ?_⟩
-  rintro x _ _ ⟨k,t,q,ht,ht',hs,he,reply⟩
+/-- One bounded exchange with a service obstacle on at least one leg. -/
+def retryObstacle (d z x : ℝ) : Prop :=
+  ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
+    sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
+    ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
+    (serviceObstacle dep p dep.sender (dep.host r) t q z d ∨
+      ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
+      ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
+        firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
+        sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
+        ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
+        serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t)))
+
+theorem retry_of_bounded {d z x : ℝ}
+    (h : boundedFailure dep la c kn p r d x (.retry z)) :
+    retryObstacle dep la c kn p r d z x := by
+  obtain ⟨k,t,q,ht,ht',hs,he,reply⟩ := h
   refine ⟨k,t,q,ht,ht',hs,he,?_⟩
   by_cases timely : ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d
   · obtain ⟨a,ha,hd⟩ := timely
@@ -542,6 +550,18 @@ theorem admissionResidual_retry_witness {d cut z : ℝ} {n k width : ℕ} (hf : 
     refine .inr ⟨a,ha,hd,j,b,v,hj,hb,hb',hfirst,hpong,hv,obstacle_of_late dep p hv ?_⟩
     exact fun u h => sub_lt_iff_lt_add'.mpr (late u h)
   exact .inl (obstacle_of_late dep p he fun a ha => lt_of_not_ge fun h => timely ⟨a,ha,h⟩)
+
+include hk in
+/-- Support of the actual residual in both Transit comparisons. A timely
+ping leaves exactly the unused part of d for its reply. The peer timer
+wait has already been included in the length of the attempt. -/
+theorem admissionResidual_retry_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : admissionResidual dep la c kn r d cut (.repeated z k width) p n ≠ 0) :
+    dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
+    failedCell dep la c kn p r .admission n d k width (retryObstacle dep la c kn p r d z) := by
+  obtain ⟨hr,hc,hcell⟩ := admissionResidual_witness dep la c kn hk p r hf hp
+  refine ⟨hr,hc,failedCell_map dep la c kn p r hcell ?_⟩
+  exact fun _ _ _ h => retry_of_bounded dep la c kn p r h
 
 /-- Paying for retry exhaustion can only reduce the unknown part of
 the long-run charge at the same deadlines and delay thresholds. It can

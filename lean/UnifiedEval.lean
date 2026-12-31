@@ -5663,6 +5663,25 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       load < independent && independent ≤ ProbeGrid.outageLoad &&
       close (ProbeGrid.sustainedShare cfg test 0 (8*legWork) load) (load/(4*ProbeGrid.outageLoad)))
     "retain the dependence of outage work and path selection on the same network score"
+  let inputs := ProbeGrid.routeOutageStarts pi gate 6
+  let doubled :=
+    let prior := population.outage
+    let _p : WorldPrior Float := {population with outage :=
+      {prior with first := 2 * prior.first, second := 2 * prior.second}}
+    ProbeGrid.routeOutageStarts pi gate 6
+  let slots := ProbeGrid.admissionSlots test 0
+  let width := ProbeGrid.attemptSpan test 0
+  let γ := fast * fast * fast / cfg.rate
+  let chance := ProbeGrid.slotExposure cfg test 0 load inputs
+  check (0 < inputs && close inputs (2*doubled) && ProbeGrid.routeOutageStarts pi 0 6 == 0 &&
+      close chance (fast^2 * (load + inputs * (fast*width + 2*γ))) &&
+      ProbeGrid.slotExposure cfg test 0 load 0 < chance &&
+      (slots-1).toFloat * width ≤ ProbeGrid.span test + test.knobs.syncWin &&
+      ProbeGrid.span test + test.knobs.syncWin < slots.toFloat * width &&
+      close (ProbeGrid.blockedShare cfg test 0 load inputs 0)
+        (min 1 (slots.toFloat * (2*chance) / (ProbeGrid.attempts test 0 + 1).toFloat)) &&
+      ProbeGrid.selectedRisk test 0 limit 1 1 == 1)
+    "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
@@ -11151,6 +11170,35 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   -- Sweep the proof threshold, keeping the path, deadline and packet
   -- cutoffs fixed. Include thresholds whose margin is already negative.
   let n := ProbeGrid.attempts p d
+  let starts (r : Fin R) := ProbeGrid.routeOutageStarts pi (min d (cut r)) pairs
+  let count := ProbeGrid.admissionSlots p d
+  let meanStarts := speakerMean fun r => if cfg.host r == cfg.sender then 0 else starts r
+  let leg := ProbeGrid.slotExposure cfg p d meanWork meanStarts
+  let baseRoom := withoutSync - min syncCap (p.weights.sync * ProbeBand.sync (ProbeGrid.base cfg p) knownClock)
+    - outageCost * (band + drops)
+  -- m and k are analysis parameters. For each requested number of
+  -- remaining obstacles, report the best allowance across m.
+  let blocked (m : Nat) := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
+    ProbeGrid.blockedShare cfg p d (work r) (starts r) m
+  for k in [:n] do
+    let mut choice : Option (Nat × Float × Float × Float) := none
+    for m in [k+1:n+1] do
+      let privateShare := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
+        ProbeGrid.selectedRisk p d (z r) m k
+      let affected := blocked m
+      let after := baseRoom - outageCost * (affected + privateShare)
+      unless 0 < count && 0 ≤ meanStarts && 0 ≤ leg && 0 ≤ affected && affected ≤ 1 &&
+          0 ≤ privateShare && privateShare ≤ 1 && after.isFinite && after ≤ baseRoom do
+        throw (IO.userError "Invalid outage and private-draw allowance")
+      if choice.all (fun v => v.2.2.2 < after) then choice := some (m,affected,privateShare,after)
+    if let some (m,a,b,v) := choice then
+      IO.println (s!"{label} request exposure at {fmtF (1000*d) 6} ms, history slots {count} " ++
+        s!"inputs/s per leg {fmtF meanStarts 9} exposure/slot {fmtF leg 9} " ++
+        s!"selected {m}/{n} other failures {k+1} link slots/s {fmtF (fast*a) 6} " ++
+        s!"private slots/s {fmtF (fast*b) 6} remaining cost/s {fmtF v 6} " ++
+        "(fresh service, other obstacles and clock overlap open)")
+      if a + b ≥ 1 then break
+
   let mut last := privateRate
   for k in [:n+1] do
     let rate := speakerMean fun r =>

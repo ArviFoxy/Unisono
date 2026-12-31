@@ -4953,6 +4953,103 @@ to be below 0.614113% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
+#### Probe slots exposed to link outages
+
+[`ProbeGrid.admissionOutage_le_exposure`](../lean/Unisono/Bellman/ProbeExposure.lean)
+covers both long and short outages without estimating the probability
+of several rises in one window. It replaces the whole stale admission
+charge H above. Adding it to the sustained or recurrent charge would
+count the same failures twice.
+
+Fix a remote speaker and suppress its index. Let w be the length of
+an attempt on the sender clock. Use the same lattice for every
+quarter in the admission history of one capture. Start at offset
+−(2 × syncWin + fenceAge) and advance by w. There are U possible
+starts, and every failed quarter contains N consecutive attempts.
+
+    U = floor((3 × syncWin + fenceAge) / w) + 1
+    N = max(0, floor((syncWin / 4) / w) − 1)
+
+For a given slot, let aₙ be the true time when the sender clock reads
+the capture reading plus the slot offset. Mark the slot if a link
+queue is busy at aₙ or its cumulative work increases by aₙ + E × w.
+This covers a busy observation anywhere within the attempt. Let
+γ = E³ / f. The intervals (aₙ − γ, aₙ₊₁ − γ] are disjoint and end
+by aₙ. The original frame duration is at most E² times the length
+of the corresponding interval.
+
+For a marked slot, either the queue drains throughout that interval,
+or for every time t in it, work increases in (t − γ, t + γ + E × w].
+The first case uses the long-run service estimate above. The second
+integrates a deterministic-time probability over the interval. This
+avoids treating a random clock reading as independent of the network.
+
+Let ρⱼ retain the same route cutoff Bⱼ as above.
+[`unified_outage_jump_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+and `ProbeGrid.route_jump` bound the probability of an increase on
+this route over a deterministic interval of length t by λⱼ × t.
+For duration slope b, log standard deviation τ and duration scales
+d₁ and d₂ from the outage prior, use
+
+    M′ⱼ = Transit.gatedMoment π (s − b) Bⱼ pairs true
+    λⱼ = queueModulationRatio × linkLoadCap × M′ⱼ
+         × exp(a + 1 + (σ² + τ²)/2) × (1/d₁ + 1/d₂)
+    Lⱼ = E² × (ρⱼ + λⱼ × (E × w + 2γ)).
+
+The difference of slopes accounts for the dependence of outage
+load and duration on the same network score. Lⱼ bounds one slot in
+one direction. Choose m ≤ N. A quarter with fewer than m clear slots
+requires at least N − m + 1 distinct affected slots. Summing over
+the full history charges each slot once per direction, even if many
+failed quarters contain it. Thus `blockedPaid_rate` gives
+
+    Aⱼ = min(1, 2 × U × Lⱼ / (N − m + 1)).
+
+For each remaining quarter, select m clear slots before inspecting
+the private packet draws. The selected indices may depend on both
+outage paths. Partitioning by these indices and applying
+[`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean)
+preserves the packet probability bound under the actual source frame
+weights. For the one-attempt bound qⱼ = trialRisk(retry zⱼ),
+`privatePaid_rate` gives
+
+    Pⱼ = min(1, U × quietTail(qⱼ, m, k)).
+
+The union bound counts possible quarter starts. It needs no
+independence across windows. `remaining_others` shows that any
+unpaid failed quarter requires k + 1 disjoint obstructions with both
+link queues empty, for every split of the deadline. These can still
+include a storm, late release or late delivery. Write O_other(k + 1)
+for the rate of `otherFailures` with this count. All counts and
+thresholds may vary by speaker.
+
+[`Transit.settledBetween_add_exposure_le`, `controller_add_exposure_le`
+and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean)
+use this replacement in the settled loss, controller cost and
+comparison against each admissible competitor.
+
+    H = c.missed × f × E ×
+        (meanⱼ(pathBandⱼ + dropShareⱼ + Aⱼ + Pⱼ) + O_other(k + 1)).
+
+Local speakers contribute zero. This expression uses the original
+ordinary drop allowance. It needs no second screening threshold.
+The initial backlog and fixed shifts at the endpoints vanish after
+division by elapsed time.
+
+For the HiFi replay prior at 14.285714 ms, the native Float evaluator
+reports U = 446, N = 31, λⱼ ≈ 0.0346084/s and Lⱼ ≈ 0.0053561.
+With m = 9 and k = 0 the link and private allowances are 9,975.71
+and 183.20 slots/s. After the other explicit costs the remaining
+test for savings over silence is approximately
+
+    S_fresh + 48,024.006 × O_other(1) + C_sync(Z) − C_sync(0) < 4,571.59.
+
+With m = 13 and k = 2 the test requires three other failures and
+leaves 2,054.14 cost units/s. The `request exposure` rows maximize
+the remaining budget over k < m ≤ N for each k. The proof leaves all
+three rates on the left open. Positive budget alone does not prove
+savings or bound the optimality gap by that amount.
+
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.
 For example, run `unified-eval --proof-prior --profile HiFi --warm 40
