@@ -5797,6 +5797,23 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.scanRisk 5 4 q 4 == 1 && ProbeGrid.scanRisk 5 4 (0 : Float) 1 == 0 &&
       ProbeGrid.scanRisk 5 4 (1 : Float) 1 == 1)
     "sliding probe windows must include the final window and keep a shared queue hit"
+  -- If the uniform reaches p², a second retry is impossible.
+  -- Just below the boundary it is possible. Exercise the packet
+  -- calculation as well as the analytic cutoff.
+  let limited : ProbeGrid.RetryScreen Float := .limited 1 none
+  let allTries : ProbeGrid.RetryScreen Float := .limited population.retryLimit none
+  let z := -Float.log (u*u/2)
+  check ((ProbeGrid.RetryScreen.limited 0 none : ProbeGrid.RetryScreen Float).floor == some u &&
+      allTries.floor == some exhausted && allTries.backoff limit == macRetryBackoffK u (ProbeGrid.macCut budget) &&
+      (population.retryLimit < 2 || (limited.floor == some (u*u) &&
+        limited.backoff z == 1 && macRetryBackoffK u (u*u/2) > limited.backoff z &&
+        close (ProbeGrid.packetExtra z u 2 5 limited.floor) ((2+5)*z))))
+    "limiting probes to one retry must price exactly the first backoff at the boundary"
+  let routes : Transit.Gates Float := ⟨3,[(1,2),(2,5)]⟩
+  check ((routes.clip 4).longest == 4 && (routes.clip 1).longest == 1 &&
+      (routes.clip 6).longest == routes.longest && ProbeGrid.pathBand pi 4 (routes.clip 4).longest 6 == 0 &&
+      routes.longest > 4)
+    "the shared cutoff must clip every directional price including the fallback"
   let screened := ProbeGrid.MarkBudget.screen limit (some u)
   check (u == population.failureCap && close (ProbeGrid.noRetryFloor (some (0 : Float))) (u/2) &&
       ProbeGrid.failureRisk pi 1 0 none == 0 && ProbeGrid.macCut screened ≥ u &&
@@ -11920,12 +11937,8 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
       "(service, jitter, dynamic propagation, retries and individual clock excess open)")
 
 
-/-- Illustrative tail parameters for the symbolic ordinary loss bound.
-Balance the three remaining private tails against the MAC allowance,
-then minimize the ungated Gaussian moment. No controller uses these. -/
-private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
-    (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
-    (fast band available margin outageCost withoutSync knownClock syncCap rounding guardSaving : Float) : IO Unit := do
+private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (d : Float) : (Fin R → Float) × (Float → Float) :=
   let z (r : Fin R) :=
     let base := probeThreshold cfg p r d
     let mac := ProbeGrid.macCut (.retry base)
@@ -11934,6 +11947,76 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let variance := responseVariance law.slope networkVariance law.sd
   let slope (x : Float) :=
     if variance > 0 then max 0 (-(law.intercept + 1 + x) / variance) else 0
+  (z,slope)
+
+/-- Check the residual round-trip delay after the two queues, interfaces
+and beacon waits. The grid only selects proof budgets. -/
+private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) (pi d : Float) (gates : Vector (Transit.Gates Float) R)
+    (transit : Fin R → Float) (pairs : Nat) (fast available margin : Float) : IO Unit := do
+  let (z,slope) := ordinaryCutoffs cfg p d
+  let tilt (r : Fin R) := slope (z r)
+  let width := ProbeGrid.releaseWindow cfg p d
+  let n := ProbeGrid.attempts p d
+  let steps := (pairs+1).toFloat
+  let avg (f : Fin R → Float) := speakerMean fun r =>
+    if cfg.host r == cfg.sender then 0 else f r
+  let slots (r : Fin R) := ProbeGrid.headerSlots cfg p d (transit r)
+  let slow := cfg.rate / Float.exp maxClockLogRateK
+  let old := avg fun r => Transit.directedLate pi (transit r) (gates.get r) pairs
+  let gated := Vector.ofFn fun i : Fin (pairs+1) =>
+    let g (r : Fin R) := min (gates.get r).longest (d * steps / (steps+1)) *
+      ((i.val+1).toFloat / steps)
+    let wire := avg fun r => Transit.directedLate pi (transit r) ((gates.get r).clip (g r)) pairs
+    let band := avg fun r => ProbeGrid.pathBand pi (g r) (gates.get r).longest pairs
+    let delta := slow * (wire-old)
+    (g,delta,band)
+  for j in [:population.retryLimit+1] do
+    let test : ProbeGrid.RetryScreen Float := .limited j none
+    let lines := Vector.ofFn fun r =>
+      let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
+      let b := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
+      ProbeGrid.exposureLine p d (z r) (slots r) n 0 test.floor (some b)
+    for i in List.finRange (pairs+1) do
+      let (g,delta,band) := gated.get i
+      let v (r : Fin R) := (d-g r)/(steps+1)^2
+      let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
+      let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
+      let queues := avg fun r =>
+        let exposure := ProbeGrid.fifoExposure cfg p pi d (g r) pairs +
+          ProbeGrid.survivingExposure cfg p pi d (g r) pairs
+        ProbeGrid.combinedShare (slots r) exposure (lines.get r)
+      let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
+      let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
+      let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width
+      let x (r : Fin R) := if (a.get r).level > 0 then
+          max 0 (Float.log ((a.get r).arrivals * room r / (a.get r).level)) else 0
+      let delay := avg fun r => (a.get r).risk (room r) (x r) (z r) (test.backoff (z r))
+      let share := drop + queues + nic + beacon + delay
+      let fresh := available - delta - fast*share
+      let left := margin - p.weights.missed*(delta + fast*share)
+      unless [band,drop,queues,nic,beacon,delay].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+          fresh.isFinite && left.isFinite && (List.finRange R).all (fun r =>
+            0 < g r && ((gates.get r).clip (g r)).longest ≤ g r && 0 < room r) do
+        throw (IO.userError "Invalid probe delay allowance")
+      IO.println (s!"{label} request delay at {fmtF (1000*d) 6} ms, retries {j} gate {i.val+1}/{pairs+1} " ++
+        s!"ms {fmtF (1000*avg g) 6} separate slots/s {fmtF (fast*band) 6} joint extra slots/s {fmtF delta 6} " ++
+        s!"drop {fmtF drop 6} queues {fmtF queues 6} NIC {fmtF nic 6} beacon {fmtF beacon 6} " ++
+        s!"room ms {fmtF (1000*avg room) 5} marks {fmtF (avg fun r => (a.get r).markRisk (x r)) 6} " ++
+        s!"jitter ms {fmtF (1000*avg fun r => x r * (a.get r).level) 6} " ++
+        s!"path ms {fmtF (1000*avg fun r => (a.get r).route) 6} " ++
+        s!"packet ms {fmtF (1000*avg fun r => z r * (a.get r).packet) 6} " ++
+        s!"MAC ms {fmtF (1000*avg fun r => z r * test.backoff (z r) * (a.get r).backoff) 6} " ++
+        s!"delay {fmtF delay 6} fresh slots/s {fmtF fresh 6} margin {fmtF left 6} " ++
+        "(candidate bound, service and clock shortfall open)")
+
+/-- Illustrative tail parameters for the symbolic ordinary loss bound.
+Balance the three remaining private tails against the MAC allowance,
+then minimize the ungated Gaussian moment. No controller uses these. -/
+private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
+    (fast band available margin outageCost withoutSync knownClock syncCap rounding guardSaving : Float) : IO Unit := do
+  let (z,slope) := ordinaryCutoffs cfg p d
   let tilt (r : Fin R) := slope (z r)
   let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
     else ProbeGrid.noiseRisk cfg p r d (.retry (z r))
@@ -12514,6 +12597,13 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     -- propagation band while leaving room for more attempts.
     let covered := ds.find? fun d => (List.finRange R).all fun r =>
       cfg.host r == cfg.sender || cut r ≤ d
+    -- Sample admissible proof deadlines near the top of the grid.
+    -- Using the same cutoff for the two paths removes the propagation band.
+    if let some top := ds.getLast? then
+      for d in ds.filter (fun d => top / 2 ≤ d) do
+        if usable && ProbeGrid.admits cfg params start (ProbeGrid.exchangePrice params d) then
+          reportProbeDelay cfg params label pi d gatesBySpeaker (o.transit cfg) pairs
+            fast (gross-price-erased) margin
     for d in ([cfg.blockDur] ++ covered.toList ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then

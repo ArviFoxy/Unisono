@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.SenderClock
-public import Unisono.Bellman.ProbeExposure
+public import Unisono.Bellman.ProbeJitter
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -1350,16 +1350,40 @@ end Interfaces
 section Beacons
 
 variable (b : ∀ j, ProbeGrid.BeaconBudget (δ j))
-local notation "beaconBill" pairs:max => (c.missed : ℝ≥0∞) *
-  (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+local notation "beaconDebit" pairs:max => ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
     ProbeGrid.beaconShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
-      limit β selected maxQuiet pairs b)
+      limit β selected maxQuiet pairs b
+local notation "beaconBill" pairs:max => (c.missed : ℝ≥0∞) * (beaconDebit pairs)
+
+omit hcut hc hb hp hfit hcells hf ht in
+include hk in
+private theorem exposed_le_beacons (pairs : ℕ) :
+    RequestBuffer.exposedDebit dep la c τs δ cuts kn ≤ beaconDebit pairs :=
+  mul_le_mul_right (ProbeGrid.admissionOutage_le_beacons dep la c kn hk τs δ
+    (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs b) _
+
+omit hf ht in
+/-- The fresh-cache lower bound uses exactly the same wire and probe
+charges as the controller estimate. Only the residual jitter term in
+`beaconShare` still depends on the history of actual probe failures. -/
+theorem beacon_buffer_rate (pairs : ℕ) :
+    frac * ENNReal.ofReal slow -
+      (ENNReal.ofReal (Callback.erasureLimit dep a) +
+        (debit dep τs cuts pairs + beaconDebit pairs)) ≤
+    frameRate (RequestBuffer.freshAvailable dep la c hk τs) := by
+  rw [tsub_le_iff_right]
+  refine (RequestBuffer.fresh_exposed_rate dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts hp).trans ?_
+  exact add_le_add le_rfl (add_le_add le_rfl (add_le_add
+    (wireDebit_le dep τs cuts hcut hc hR pairs)
+    ((RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ).trans
+      (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b pairs))))
 
 omit hcut hc hb hp hfit hcells hf ht in
 include hk in
 private theorem probe_le_beacons (pairs : ℕ) : probeBill ≤ beaconBill pairs :=
-  mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le_beacons dep la c kn hk τs δ
-      (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs b) _) _
+  mul_le_mul_right
+    (exposed_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b pairs) _
 
 omit hp in
 private theorem receiver_add_beacons (pairs : ℕ) :

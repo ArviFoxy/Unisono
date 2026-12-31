@@ -915,6 +915,17 @@ uses the same test for the remaining failures in both calculations.
 Seven of 147 HiFi rows leave room for these costs before spare credit,
 up from four. Proving that the costs fit is still open.
 
+The [`request delay` calculation](docs/theorems.md#shared-budget-for-a-clock-probe-and-its-reply)
+uses a common round-trip cutoff for original audio and clock probes.
+On a route already charged for an entire block, a stale clock cannot
+consume that quota a second time. Lean proves this accounting and
+allows a fast outbound probe to leave more time for its reply. The
+remaining term is the rate of excessive delay over the history the
+receiver can use. The evaluator prints a candidate estimate of that
+rate. Its average over the full prior is still open. Fresh cached
+slots can also go unused, so a positive candidate count alone cannot
+certify an improvement over silence.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

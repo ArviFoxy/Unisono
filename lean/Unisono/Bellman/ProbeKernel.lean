@@ -15,7 +15,7 @@ law once per route and window. Split the remaining time between
 the two legs. A failed slot with bounded packet draws must see
 excess jitter, propagation or retry delay for every such split.
 The optional retry test charges high failure logits on both legs.
-With that test, the remaining packet term only contains jitter.
+The same packet kernel covers zero, some or all retries.
 -/
 
 @[expose] public noncomputable section
@@ -43,52 +43,58 @@ local notation "ω" p:max => extractDyn (Prod.snd p)
 section PrivateDraws
 
 omit support in
-/-- The uniform threshold and binary weights are common to both
-runs. Smaller uniforms can only increase the selected backoff. -/
-private theorem retry_antitone (prob : ℝ) {u v : ℝ} (h : u ≤ v) :
-    macRetryBackoff prob v ≤ macRetryBackoff prob u := by
-  let steps := retrySteps (· * ·) (· + ·) (fun x y : ℝ => decide (x < y)) 0 1 prob
+/-- Increasing the probability and decreasing the MAC uniform can
+only increase the selected backoff. Both comparisons use the packet
+kernel's strict inequality, including at a retry boundary. -/
+theorem backoff_le {p q u v : ℝ} (hp : 0 ≤ p) (hpq : p ≤ q) (hu : u ≤ v) :
+    macRetryBackoff p v ≤ macRetryBackoff q u := by
+  let steps := retrySteps (· * ·) (· + ·) (fun x y : ℝ => decide (x < y)) 0 1
+  let a := steps p v
+  let b := steps q u
   have compare (n : ℕ) :
-      (steps v n).1 = (steps u n).1 ∧ (steps v n).2.1 = (steps u n).2.1 ∧
-      0 ≤ (steps u n).2.1 ∧ (steps u n).2.2 ≤ (steps u n).2.1 ∧
-      (steps v n).2.2 ≤ (steps u n).2.2 := by
+      0 ≤ (a n).1 ∧ (a n).1 ≤ (b n).1 ∧ (a n).2.1 = (b n).2.1 ∧
+      0 ≤ (b n).2.1 ∧ (b n).2.2 ≤ (b n).2.1 ∧ (a n).2.2 ≤ (b n).2.2 := by
     induction n with
-    | zero => exact ⟨rfl,rfl,zero_le_one,zero_le_one,le_rfl⟩
+    | zero => exact ⟨hp,hpq,rfl,zero_le_one,zero_le_one,le_rfl⟩
     | succ n ih =>
-      obtain ⟨hp,hw,hn,hb,hm⟩ := ih
-      refine ⟨congrArg (· * prob) hp,congrArg (fun x => x + x) hw,add_nonneg hn hn,?_,?_⟩
-      · change (if decide (u < (steps u n).1) then (steps u n).2.1 else (steps u n).2.2)
-          ≤ (steps u n).2.1 + (steps u n).2.1
+      obtain ⟨hn,hl,hw,hw₀,hb,hm⟩ := ih
+      refine ⟨mul_nonneg hn hp,mul_le_mul hl hpq hp (hn.trans hl),
+        congrArg (fun x => x + x) hw,add_nonneg hw₀ hw₀,?_,?_⟩
+      · change (if decide (u < (b n).1) then (b n).2.1 else (b n).2.2)
+          ≤ (b n).2.1 + (b n).2.1
         split
-        · exact le_add_of_nonneg_right hn
-        exact hb.trans (le_add_of_nonneg_right hn)
-      change (if decide (v < (steps v n).1) then (steps v n).2.1 else (steps v n).2.2)
-        ≤ (if decide (u < (steps u n).1) then (steps u n).2.1 else (steps u n).2.2)
-      rw [hp,hw]
+        · exact le_add_of_nonneg_right hw₀
+        exact hb.trans (le_add_of_nonneg_right hw₀)
+      change (if decide (v < (a n).1) then (a n).2.1 else (a n).2.2)
+        ≤ (if decide (u < (b n).1) then (b n).2.1 else (b n).2.2)
+      rw [hw]
       simp only [decide_eq_true_eq]
       split
-      · next hv => rw [ite_eq_left (h.trans_lt hv)]
+      · next hv => rw [ite_eq_left ((hu.trans_lt hv).trans_le hl)]
       split
       · exact hm.trans hb
       exact hm
-  exact (compare pop.retryLimit).2.2.2.2
+  exact (compare pop.retryLimit).2.2.2.2.2
 
-omit support [DecidableEq H] in
+omit [DecidableEq H] in
 /-- Both exponentials and the retry uniform come from the same
 non-extreme packet. No independence from its send time is needed. -/
-theorem packet_le_extra_of_quiet (i j : H) (p : U) (s ct : Time) {q : ℕ} {z : ℝ}
-    (hz : 0 ≤ z) (hq : ¬extreme i j q (.retry z) p) :
+theorem packet_le_of_screen (i j : H) (p : U) (s ct : Time) {q : ℕ} {z prob : ℝ}
+    {mac : Option ℝ} (hz : 0 ≤ z) (hq : ¬extreme i j q (.screen z mac) p)
+    (hs : macFailProb (θ p) i j s ct 0 0 ≤ prob) :
     pktJitter (θ p) (ω p) i j s q + macRetryDelay (θ p) (ω p) i j s ct 0 0 q ≤
-      packetExtra z (macFailProb (θ p) i j s ct 0 0) (pktJitterScale (θ p) i j s)
-        (macRetrySlot (θ p) i j s) := by
-  have hu : macCut (.retry z) ≤ (ω p) (.pktMacU i j q) := le_of_not_gt fun h => hq (.inl h)
+      packetExtra z prob (pktJitterScale (θ p) i j s) (macRetrySlot (θ p) i j s) mac := by
+  have hu : macCut (.screen z mac) ≤ (ω p) (.pktMacU i j q) := le_of_not_gt fun h => hq (.inl h)
   have hj : (ω p) (.pktJitExp i j q) ≤ z := le_of_not_gt fun h => hq (.inr (.inr (.inl h)))
   have hm : (ω p) (.pktMacExp i j q) ≤ z := le_of_not_gt fun h => hq (.inr (.inr (.inr h)))
+  have hp : 0 ≤ macFailProb (θ p) i j s ct 0 0 :=
+    mul_nonneg (support.fractions pop.failureCap (by simp [WorldPrior.fractions])).1.le
+      (sigmoid_pos _).le
   rw [pktJitter_eq_scale_mul]
-  have hs : 0 ≤ macRetrySlot (θ p) i j s := (logNorm_pos _ _ _).le
+  have hn : 0 ≤ macRetrySlot (θ p) i j s := (logNorm_pos _ _ _).le
   refine add_le_add (mul_le_mul_of_nonneg_left (max_le hz hj) (pktJitterScale_pos ..).le) ?_
-  exact mul_le_mul (mul_le_mul_of_nonneg_right (retry_antitone _ hu) hs)
-    (max_le hz hm) (le_max_left ..) (mul_nonneg (macRetryBackoff_nonneg ..) hs)
+  exact mul_le_mul (mul_le_mul_of_nonneg_right (backoff_le hp hs hu) hn)
+    (max_le hz hm) (le_max_left ..) (mul_nonneg (macRetryBackoff_nonneg ..) hn)
 
 omit support in
 /-- The test uses strict comparison at each retry. Equality with the
@@ -105,34 +111,6 @@ theorem backoff_zero {v u : ℝ} (hv : v ∈ Set.Icc (0 : ℝ) 1) (hu : v ≤ u)
       change (if decide (u < (steps n).1) then (steps n).2.1 else (steps n).2.2) = 0
       rw [decide_eq_false (ih.1.trans hu).not_gt,ite_eq_right Bool.false_ne_true,ih.2]
   exact (h pop.retryLimit).2
-
-/-- The stricter test leaves only packet jitter. With the original
-test the packet can still incur the full retry term. -/
-def packetBound (z prob scale slot : ℝ) : Option ℝ → ℝ
-  | none => packetExtra z prob scale slot
-  | some _ => scale * z
-
-omit [DecidableEq H] in
-theorem packet_le_of_screen (i j : H) (p : U) (s ct : Time) {q : ℕ} {z : ℝ}
-    {mac : Option ℝ} (hz : 0 ≤ z) (hq : ¬extreme i j q (.screen z mac) p)
-    (h : ∀ u ∈ mac, macFailProb (θ p) i j s ct 0 0 ≤ u) :
-    pktJitter (θ p) (ω p) i j s q + macRetryDelay (θ p) (ω p) i j s ct 0 0 q ≤
-      packetBound z (macFailProb (θ p) i j s ct 0 0) (pktJitterScale (θ p) i j s)
-        (macRetrySlot (θ p) i j s) mac := by
-  cases mac with
-  | none => exact packet_le_extra_of_quiet i j p s ct hz hq
-  | some u =>
-    have hc : pop.failureCap ∈ Set.Ioo (0 : ℝ) 1 :=
-      support.fractions _ (by simp [WorldPrior.fractions])
-    have hv : macFailProb (θ p) i j s ct 0 0 ∈ Set.Icc (0 : ℝ) 1 :=
-      ⟨mul_nonneg hc.1.le (sigmoid_pos _).le,
-        (mul_le_of_le_one_right hc.1.le (sigmoid_lt_one _).le).trans hc.2.le⟩
-    have hu : macFailProb (θ p) i j s ct 0 0 ≤ (ω p) (.pktMacU i j q) := by
-      refine le_trans (b := macCut (.screen z (some u))) ?_ (le_of_not_gt fun h => hq (.inl h))
-      exact le_max_of_le_right (le_min hv.2 (le_max_of_le_left (h u rfl)))
-    have hj : (ω p) (.pktJitExp i j q) ≤ z := le_of_not_gt fun e => hq (.inr (.inr (.inl e)))
-    rw [macRetryDelay,backoff_zero hv hu,zero_mul,zero_mul,add_zero,pktJitter_eq_scale_mul]
-    exact mul_le_mul_of_nonneg_left (max_le hz hj) (pktJitterScale_pos ..).le
 
 end PrivateDraws
 
@@ -161,14 +139,14 @@ private theorem fixed_sum (p : U) (i j : H) :
 
 /-- Variable delay after removing the beacon wait. The channel
 clock shifts on the reply. -/
-def jitterDelay (p : U) (i j : H) (s : Time) (z : ℝ) (mac : Option ℝ := none) : ℝ :=
+def jitterDelay (p : U) (i j : H) (s : Time) (z prob : ℝ) (mac : Option ℝ) : ℝ :=
   let ct := s + baseSplit (θ p) (ω p) i dep.sender * baseRtt (θ p) i dep.sender
   txJitter (θ p) (ω p) i s + dynBaseDelay (θ p) (ω p) i j s ct + ownJitter (θ p) (ω p) i j s +
-    packetBound z (macFailProb (θ p) i j s ct 0 0) (pktJitterScale (θ p) i j s)
+    packetExtra z prob (pktJitterScale (θ p) i j s)
       (macRetrySlot (θ p) i j s) mac
 
-def varyingDelay (p : U) (i j : H) (s : Time) (z : ℝ) (mac : Option ℝ := none) : ℝ :=
-  beaconWait (θ p) (ω p) i j s + jitterDelay dep p i j s z mac
+def varyingDelay (p : U) (i j : H) (s : Time) (z prob : ℝ) (mac : Option ℝ) : ℝ :=
+  beaconWait (θ p) (ω p) i j s + jitterDelay dep p i j s z prob mac
 
 /-- Charge receive jitter only over a bounded interval. Even a
 packet already late before reaching the receiver passes this test. -/
@@ -176,16 +154,16 @@ def delayLate (p : U) (i j : H) (s : Time) (d delay x : ℝ) : Prop :=
   ∃ t ∈ Set.Icc (s + baseSplit (θ p) (ω p) i j * baseRtt (θ p) i j) (s+d),
     x < delay + rxJitter (θ p) (ω p) j t
 
-/-- With a stricter test, this leg must be late unless the failure
-probability exceeds the chosen cutoff. The beacon comparison prices
-that exception over the whole observation window. -/
+/-- A quiet packet is late even if the logit is replaced by any
+upper bound valid at the selected send time. This lets the beacon
+argument choose one ceiling for the entire window. -/
 def varyingLate (p : U) (i j : H) (s : Time) (d z x : ℝ) (mac : Option ℝ := none) : Prop :=
   let ct := s + baseSplit (θ p) (ω p) i dep.sender * baseRtt (θ p) i dep.sender
-  (∀ u ∈ mac, macFailProb (θ p) i j s ct 0 0 ≤ u) →
-    delayLate p i j s d (varyingDelay dep p i j s z mac) x
+  ∀ prob, macFailProb (θ p) i j s ct 0 0 ≤ prob →
+    delayLate p i j s d (varyingDelay dep p i j s z prob mac) x
 
-def jitterLate (p : U) (i j : H) (s : Time) (d z x : ℝ) (mac : Option ℝ := none) : Prop :=
-  delayLate p i j s d (jitterDelay dep p i j s z mac) x
+def jitterLate (p : U) (i j : H) (s : Time) (d z x : ℝ) (test : RetryScreen ℝ) : Prop :=
+  delayLate p i j s d (jitterDelay dep p i j s z (noRetryFloor test.ceiling) test.floor) x
 
 section Clear
 
@@ -194,15 +172,15 @@ local notation "ct₀" => s + baseSplit (θ p) (ω p) i dep.sender * baseRtt (θ
 local notation "prop₀" => baseSplit (θ p) (ω p) i j * baseRtt (θ p) i j
 local notation "rx" q:max => arrivesAtRx (θ p) (ω p) dep i j s q
 
-private theorem arrival_bounds {mac : Option ℝ} {q : ℕ} {z : ℝ} (hz : 0 ≤ z)
+private theorem arrival_bounds {mac : Option ℝ} {q : ℕ} {z prob : ℝ} (hz : 0 ≤ z)
     (hl : leaves (θ p) (ω p) i s = s) (hr : released (θ p) (ω p) i j s = s)
     (hh : backlog (macHolPaused (θ p) (ω p) i j) s = 0)
     (hm : backlog (mediumStorm (θ p) (ω p) i) s = 0)
     (hc : backlog (channelStorm (θ p) (ω p)) (ct₀) = 0)
     (hq : ¬extreme i j q (.screen z mac) p)
-    (hs : ∀ u ∈ mac, macFailProb (θ p) i j s (ct₀) 0 0 ≤ u) :
+    (hs : macFailProb (θ p) i j s (ct₀) 0 0 ≤ prob) :
     s + prop₀ ≤ rx q ∧ rx q + rxNicBase (θ p) (ω p) j ≤
-      s + legFixed p i j + varyingDelay dep p i j s z mac := by
+      s + legFixed p i j + varyingDelay dep p i j s z prob mac := by
   constructor
   · have ha := beacon_add_jitter_le_arrival (θ p) (ω p) dep i j s q
     dsimp only at ha
@@ -225,7 +203,7 @@ theorem varyingLate_of_obstruction {mac : Option ℝ} (hleg : i = dep.sender ∨
     {d z δ x : ℝ} (hz : 0 ≤ z) (hx : 0 ≤ x) (hf : legFixed p i j + x ≤ δ) (hd : δ ≤ d)
     (ho : backlog (PathSample.outage (θ p) (ω p) i j) s = 0)
     (hw : obstructionAt dep p i j z δ s .storms mac) : varyingLate dep p i j s d z x mac := by
-  intro hs
+  intro prob hs
   have hb : prop₀ ≤ δ := (propagation_le_fixed p i j).trans
     ((le_add_of_nonneg_right hx).trans hf)
   have ht : ct₀ - s ≤ δ := by
@@ -301,7 +279,7 @@ def varyingFailures (p : U) (d cut z : ℝ) (b : InterfaceBudget d)
 def jitterFailures (p : U) (d cut z : ℝ) (b : BeaconBudget d)
     (count n : ℕ) (purpose : ProbeUse) : Prop :=
   delayFailures dep la c kn r p d cut b.gate (afterBeacons d (rt p) b.reserve b.allowance)
-    count n purpose (fun i j s x => jitterLate dep p i j s d z x b.retry.floor)
+    count n purpose (fun i j s x => jitterLate dep p i j s d z x b.retry)
 
 omit pop support in
 theorem room_nonneg {d t : ℝ} (budget : InterfaceBudget d) (ht : t ≤ budget.gate) :
@@ -510,29 +488,29 @@ theorem beacon_or_jitter (hk : TightKnobsValid kn) (p : U)
   have bound := high.trans (add_le_add le_rfl (le_add_of_nonneg_right hd))
   refine ⟨ha₁,ha₂,s,hs,hs',?_⟩
   rcases hw with hw|hw
-  · obtain ⟨t,ht,ht'⟩ := hw (failure_le_floor dep la c kn i₀ j₀ p _ b.retry ho.2.1 low bound
+  · obtain ⟨t,ht,ht'⟩ := hw _ (failure_le_ceiling dep la c kn i₀ j₀ p _ b.retry.ceiling ho.2.1 low bound
       ((le_add_right le_rfl).trans_lt hsum))
     have hf : beaconWait (θ p) (ω p) i₀ j₀ s ≤ y := by
       refine le_of_not_gt fun h => hp (le_min le_rfl (le_add_right ?_))
       have hh := highBeacon_of_wait i₀ j₀ p b.pos_wait ho.2.1 low bound h
       rw [beaconLeg,ite_eq_left hh]
     refine .inl ⟨t,ht,?_⟩
-    change x + y < beaconWait (θ p) (ω p) i₀ j₀ s + jitterDelay dep p i₀ j₀ s z b.retry.floor +
+    change x + y < beaconWait (θ p) (ω p) i₀ j₀ s + jitterDelay dep p i₀ j₀ s z (noRetryFloor b.retry.ceiling) b.retry.floor +
       rxJitter (θ p) (ω p) j₀ t at ht'
     linarith only [ht',hf]
   have hg : baseRtt (θ p) j₀ i₀ ≤ min b.gate (min d cut) := by
     rw [baseRtt_symm (θ p) j₀ i₀]
     exact ho.2.1
-  obtain ⟨t,ht,ht'⟩ := hw (failure_le_floor dep la c kn j₀ i₀ p _ b.retry hg low bound
+  obtain ⟨t,ht,ht'⟩ := hw _ (failure_le_ceiling dep la c kn j₀ i₀ p _ b.retry.ceiling hg low bound
     ((le_add_left le_rfl).trans_lt hsum))
   have hr : beaconWait (θ p) (ω p) j₀ i₀ s ≤ y := by
     refine le_of_not_gt fun h => hp (le_min le_rfl (le_add_left ?_))
     have hh := highBeacon_of_wait j₀ i₀ p b.pos_wait hg low bound h
     rw [beaconLeg,ite_eq_left hh]
   refine .inr ⟨t,ht,?_⟩
-  change full - (x+y) < beaconWait (θ p) (ω p) j₀ i₀ s + jitterDelay dep p j₀ i₀ s z b.retry.floor +
+  change full - (x+y) < beaconWait (θ p) (ω p) j₀ i₀ s + jitterDelay dep p j₀ i₀ s z (noRetryFloor b.retry.ceiling) b.retry.floor +
     rxJitter (θ p) (ω p) i₀ t at ht'
-  change room - x < jitterDelay dep p j₀ i₀ s z b.retry.floor + rxJitter (θ p) (ω p) i₀ t
+  change room - x < jitterDelay dep p j₀ i₀ s z (noRetryFloor b.retry.ceiling) b.retry.floor + rxJitter (θ p) (ω p) i₀ t
   linarith only [ht',hr,eq]
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

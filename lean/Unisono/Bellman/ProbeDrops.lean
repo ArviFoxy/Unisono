@@ -880,40 +880,35 @@ private theorem failure_logit_le (a b x y : ℝ) :
 
 /-- The logit ceiling only needs to hold on a leg for which both storm
 backlogs are zero. This implication works at an adaptive send time. -/
-theorem failure_le_floor (i j : H) (p : U) (ct : Time) {s gate d : ℝ} {n : ℕ}
-    (test : RetryScreen ℝ) (hg : baseRtt (extractHyper p.1) i j ≤ gate)
+theorem failure_le_ceiling (i j : H) (p : U) (ct : Time) {s gate d : ℝ} {n : ℕ}
+    (ceiling : Option ℝ) (hg : baseRtt (extractHyper p.1) i j ≤ gate)
     (hl : (unifiedWorld dep p).source.capture n - L ≤ s)
     (hu : s ≤ (unifiedWorld dep p).source.capture n + (V+d))
-    (hp : failureLeg dep la c kn i j gate d test.ceiling p n < 1) :
-    ∀ u ∈ test.floor, PathSample.macFailProb (extractHyper p.1) i j s ct 0 0 ≤ u := by
+    (hp : failureLeg dep la c kn i j gate d ceiling p n < 1) :
+    PathSample.macFailProb (extractHyper p.1) i j s ct 0 0 ≤ noRetryFloor ceiling := by
   have hc : 0 < pop.failureCap :=
     (support.fractions pop.failureCap (by simp [WorldPrior.fractions])).1
-  cases test with
-  | exhaustion => simp only [RetryScreen.floor,Option.not_mem_none,false_implies,implies_true]
-  | clear ceiling =>
-    intro u hu₀
-    obtain rfl : noRetryFloor ceiling = u := Option.mem_some_iff.mp hu₀
-    cases ceiling with
-    | none =>
-      exact mul_le_of_le_one_right hc.le (sigmoid_lt_one _).le
-    | some h =>
-      let θ := extractHyper p.1
-      let m := linkRegime θ i j s
-      have small : failureOffset h + pop.failure.slope * PathSample.xiPairNet θ i j +
-          pop.failure.sd * p.1 (.linkRegimeParam i j .failure m) < 0 := by
-        refine lt_of_not_ge fun hbad => hp.not_ge ?_
-        change 1 ≤ signalLeg dep la c kn i j gate d (failureOffset h) pop.failure.slope
-          (regimeMark .failure pop.failure.sd) p n
-        rw [signalLeg,ite_eq_left ⟨hg,m,regime_mono i j p.1 hl,regime_mono i j p.1 hu,hbad⟩]
-      have mono : Monotone sigmoid := fun a b hab =>
-        inv_anti₀ (add_pos zero_lt_one (Real.exp_pos _))
-          (add_le_add le_rfl (Real.exp_le_exp.mpr (neg_le_neg hab)))
-      rw [noRetryFloor,sigmoidK_eq]
-      refine mul_le_mul_of_nonneg_left (mono ?_) hc.le
-      simp only [lt_self_iff_false,ite_false,add_zero,mul_zero]
-      unfold failureOffset at small
-      linarith! only [small, failure_logit_le pop.linkFailureMod pop.channelFailureMod
-        (PathSample.linkGP θ i j .failureAndDrop s) (PathSample.chGP θ ct)]
+  cases ceiling with
+  | none =>
+    exact mul_le_of_le_one_right hc.le (sigmoid_lt_one _).le
+  | some h =>
+    let θ := extractHyper p.1
+    let m := linkRegime θ i j s
+    have small : failureOffset h + pop.failure.slope * PathSample.xiPairNet θ i j +
+        pop.failure.sd * p.1 (.linkRegimeParam i j .failure m) < 0 := by
+      refine lt_of_not_ge fun hbad => hp.not_ge ?_
+      change 1 ≤ signalLeg dep la c kn i j gate d (failureOffset h) pop.failure.slope
+        (regimeMark .failure pop.failure.sd) p n
+      rw [signalLeg,ite_eq_left ⟨hg,m,regime_mono i j p.1 hl,regime_mono i j p.1 hu,hbad⟩]
+    have mono : Monotone sigmoid := fun a b hab =>
+      inv_anti₀ (add_pos zero_lt_one (Real.exp_pos _))
+        (add_le_add le_rfl (Real.exp_le_exp.mpr (neg_le_neg hab)))
+    rw [noRetryFloor,sigmoidK_eq]
+    refine mul_le_mul_of_nonneg_left (mono ?_) hc.le
+    simp only [lt_self_iff_false,ite_false,add_zero,mul_zero]
+    unfold failureOffset at small
+    linarith! only [small, failure_logit_le pop.linkFailureMod pop.channelFailureMod
+      (PathSample.linkGP θ i j .failureAndDrop s) (PathSample.chGP θ ct)]
 
 /-- Retain the original outage on precisely those frames where neither
 direction needed the ordinary drop allowance. -/

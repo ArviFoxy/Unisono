@@ -401,12 +401,10 @@ variable (τs : Fin R → ℝ)
 
 local notation "K" p:max r:max t:max => speakerSampleCount dep p r t
 local notation "A" => paid dep la c hk
-local notation "P" w:max => Balance.unitPrice R w
 local notation "L" => Balance.lost dep la c hk τs
 local notation "F" => ENNReal.ofReal γ
 local notation "fast" => (dep.rate * E)
 
-private def roomPaid (t : Time) (p : U) := ∑ j, A p j (τs j) (K p j t)
 private def edge (p : U) := ∑ j, (fast * lateStart dep p + (pad dep j (τs j) : ℝ) * m)
 
 omit [DecidableEq H] [Fintype H] [TimingSupport pop] in
@@ -419,30 +417,24 @@ private theorem integrable_edge : Integrable (edge dep τs) unifiedMeasure := by
 variable (ht : ∀ j, 0 ≤ τs j) (hf : ∀ j, fits (AlgConfig.ofDeployment dep)
   (tightParamsOfDeployment dep la c kn) j (τs j))
 
-local notation "sumPaid" => roomPaid dep la c hk τs
+local notation "padCost" r:max p:max =>
+  (fast * lateStart dep p + (pad dep r (τs r) : ℝ) * m)
 
-include ht hf in
-private theorem room_prefix (w : Weights) (t : Time) (p : U) :
-    F * (P w * (Balance.source dep t p : ℝ≥0∞)) ≤
-      P w * (sumPaid t p : ℝ≥0∞) + P w * (L t p : ℝ≥0∞) + P w * ENNReal.ofReal (edge dep τs p) := by
+omit [TimingSupport pop] [DecidableEq H] [Fintype H] in
+private theorem padCost_nonneg (p : U) (r : Fin R) : 0 ≤ padCost r p := by
+  have hd := dep.rate_pos
+  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
+  positivity
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem quota_fraction (t : Time) :
+    F * ((blocks dep t * B : ℕ) : ℝ≥0∞) = ((blocks dep t * m : ℕ) : ℝ≥0∞) := by
   have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
-  have he : γ * (Balance.source dep t p : ℝ) ≤ (sumPaid t p : ℝ) + (L t p : ℝ) + edge dep τs p := by
-    unfold Balance.source roomPaid Balance.lost edge
-    rw [Nat.cast_sum,Nat.cast_sum,Nat.cast_sum,mul_sum,← sum_add_distrib,← sum_add_distrib]
-    refine sum_le_sum fun j _ => ?_
-    rw [Nat.cast_mul,show γ = (m : ℝ) / (B : ℝ) by rfl,
-      show (m : ℝ) / (B : ℝ) * ((blocks dep t : ℝ) * B) = (blocks dep t : ℝ) * m by field_simp]
-    exact earned_prefix dep la c hk p j (τs j) (ht j) (hf j) t
-  rw [mul_left_comm,← mul_add,← mul_add]
-  refine mul_le_mul_right ?_ _
-  have hg : 0 ≤ γ := div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)
-  simpa only [ENNReal.ofReal_mul hg,ENNReal.ofReal_add (add_nonneg (Nat.cast_nonneg _)
-    (Nat.cast_nonneg _)) (show 0 ≤ edge dep τs p by
-      have hd := dep.rate_pos
-      have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
-      exact sum_nonneg fun _ _ => by positivity),
-    ENNReal.ofReal_add (Nat.cast_nonneg _) (Nat.cast_nonneg _),ENNReal.ofReal_natCast] using
-      ENNReal.ofReal_le_ofReal he
+  rw [← ENNReal.ofReal_natCast,← ENNReal.ofReal_natCast,← ENNReal.ofReal_mul
+    (show 0 ≤ γ from div_nonneg (Nat.cast_nonneg _) hB.le),Nat.cast_mul,Nat.cast_mul]
+  congr 1
+  change (m : ℝ) / (B : ℝ) * _ = _
+  field_simp
 
 open Unisono.Spec.Streaming.RunMeasurable
 
@@ -542,12 +534,10 @@ private abbrev unitMiss (w : Weights) : Weights := {w with missed := 1}
 local notation "oneCost" => unitMiss c
 local notation "avg" => (R : ℝ≥0∞)⁻¹
 local notation "erased" => callbackValue dep oneCost
-local notation "opps" t:max p:max => roomMean (fun j x => (cohort t j x : ℝ≥0∞)) p
 
-private theorem paid_split (t : Time) (p : U) :
-    avg * (sumPaid t p : ℝ≥0∞) = opps t p + erased t p := by
-  rw [roomPaid,roomMean,callbackValue,Nat.cast_sum,← mul_add,← sum_add_distrib]
-  refine congrArg _ (sum_congr rfl fun j _ => ?_)
+private theorem paid_split (t : Time) (j : Fin R) (p : U) :
+    (A p j (τs j) (K p j t) : ℝ≥0∞) = (cohort t j p : ℝ≥0∞) +
+      ENNReal.ofReal (Gap.optimum (oneCost).missed (callbackClosed ((W p).speaker j)) (K p j t)) := by
   rw [paid,selectedSlots,Gap.optimum,Gap.occurrences,show (oneCost).missed = 1 by rfl,NNReal.coe_one,one_mul,
     ENNReal.ofReal_sum_of_nonneg (by intro k _; split <;> norm_num),
     Nat.cast_sum,Nat.cast_sum,← sum_add_distrib]
@@ -561,12 +551,35 @@ local notation "original" => Direct.lateFrames dep la c hk τs
 local notation "wire" => Direct.fixedDebit dep τs
 local notation "slow" => ENNReal.ofReal (dep.rate / E)
 
-include ht hf hR hb in
-/-- Unconditional lower bound on open slots with a full resampling
-window, averaged over the room. No controller performance hypothesis. -/
-theorem selected_rate {a : Fin R → ℝ}
-    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
-    F * slow ≤ frameRate cohort + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
+local notation "closedAt" t:max j:max p:max => ENNReal.ofReal
+  (Gap.optimum (Weights.missed oneCost) (callbackClosed (World.speaker (W p) j)) (K p j t))
+local notation "edgeAt" j:max p:max => ENNReal.ofReal (padCost j p)
+
+include ht hf in
+private theorem selected_quota (t : Time) (j : Fin R) (p : U) :
+    ((blocks dep t * m : ℕ) : ℝ≥0∞) ≤
+      (cohort t j p : ℝ≥0∞) + closedAt t j p + (original t j p : ℝ≥0∞) + edgeAt j p := by
+  have he := earned_prefix dep la c hk p j (τs j) (ht j) (hf j) t
+  change (blocks dep t : ℝ) * m ≤ (A p j (τs j) (K p j t) : ℝ) + original t j p +
+    padCost j p at he
+  have h := ENNReal.ofReal_le_ofReal he
+  rw [← Nat.cast_mul,ENNReal.ofReal_add (add_nonneg (Nat.cast_nonneg _)
+      (Nat.cast_nonneg _)) (padCost_nonneg dep τs p j),
+    ENNReal.ofReal_add (Nat.cast_nonneg _) (Nat.cast_nonneg _)] at h
+  simpa only [ENNReal.ofReal_natCast,paid_split dep la c hk τs] using h
+
+omit [Fintype H] in
+include hR in
+/-- Convert a per-speaker quota to a long-run room rate. The charge
+may combine wire delays and stale slots before taking expectations. -/
+private theorem rate_of_quota {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j))
+    (o : Time → Fin R → U → ℕ) (q : Time → Fin R → U → ℝ≥0∞) {x : ℝ≥0∞}
+    (hq : ∀ t, Measurable (roomMean (q t)))
+    (hcost : longRun (fun t => ∫⁻ p, roomMean (q t) p ∂unifiedMeasure) ≤ x)
+    (hpay : ∀ t j p, ((blocks dep t * m : ℕ) : ℝ≥0∞) ≤
+      (o t j p : ℝ≥0∞) + closedAt t j p + q t j p + edgeAt j p) :
+    F * slow ≤ frameRate o + (ENNReal.ofReal (Callback.erasureLimit dep a) + x) := by
   let e := fun p => avg * ENNReal.ofReal (edge dep τs p)
   have hi := integrable_edge dep τs
   have hm : AEMeasurable e unifiedMeasure := aemeasurable_const.mul
@@ -577,17 +590,16 @@ theorem selected_rate {a : Fin R → ℝ}
     rw [lintegral_const_mul' _ _ hn]
     exact ENNReal.mul_ne_top hn hi.lintegral_lt_top.ne
   let err := fun t => (∫⁻ p, erased t p ∂unifiedMeasure) +
-    Erasure.expectedCount (original t) + ∫⁻ p, e p ∂unifiedMeasure
-  let δ := ENNReal.ofReal (Callback.erasureLimit dep a) + wire
+    (∫⁻ p, roomMean (q t) p ∂unifiedMeasure) + ∫⁻ p, e p ∂unifiedMeasure
+  let δ := ENNReal.ofReal (Callback.erasureLimit dep a) + x
   have hx : longRun err ≤ δ := by
     have h₁ := Callback.callbackValue_rate dep oneCost hR ha
-    have h₂ := Direct.late_rate dep la c hk τs hb
     refine (Callback.drop_constant (b := fun t => (∫⁻ p, erased t p ∂unifiedMeasure) +
-      Erasure.expectedCount (original t)) he (fun _ => le_rfl)).trans ?_
+      (∫⁻ p, roomMean (q t) p ∂unifiedMeasure)) he (fun _ => le_rfl)).trans ?_
     simpa only [δ,Callback.erasureLimit,Callback.creditLimit,NNReal.coe_one] using
-      (longRun_add_le _ _).trans (add_le_add h₁ h₂.le)
+      (longRun_add_le _ _).trans (add_le_add h₁ hcost)
   by_cases hd : δ = ⊤
-  · change _ ≤ frameRate cohort + δ
+  · change _ ≤ frameRate o + δ
     rw [hd,add_top]
     exact le_top
   have hg := Balance.fraction_rate dep oneCost γ hR
@@ -595,13 +607,26 @@ theorem selected_rate {a : Fin R → ℝ}
   refine hg.trans (transfer_margin hd hx fun t => ?_)
   unfold err Erasure.expectedCount
   rw [← add_assoc,← add_assoc,← lintegral_add_right _ (measurable_callbackValue dep oneCost t),
-    ← lintegral_add_right _ (Direct.late_measurable dep la c hk τs hb t),
+    ← lintegral_add_right _ (hq t),
     ← lintegral_add_right' _ hm]
   refine lintegral_mono fun p => ?_
-  have hp := room_prefix dep la c hk τs ht hf oneCost t p
-  simp only [Balance.unitPrice,ENNReal.coe_one,one_mul,paid_split dep la c hk τs,
-    Balance.lost,Nat.cast_sum] at hp
-  exact hp
+  unfold roomMean callbackValue Balance.source e edge
+  rw [ENNReal.ofReal_sum_of_nonneg (fun j _ => padCost_nonneg dep τs p j),
+    Nat.cast_sum, mul_left_comm, ← mul_add, ← mul_add, ← mul_add, mul_sum,
+    ← sum_add_distrib, ← sum_add_distrib, ← sum_add_distrib]
+  refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
+  rw [quota_fraction]
+  exact hpay t j p
+
+include ht hf hR hb in
+/-- Unconditional lower bound on open slots with a full resampling
+window, averaged over the room. No controller performance hypothesis. -/
+theorem selected_rate {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    F * slow ≤ frameRate cohort + (ENNReal.ofReal (Callback.erasureLimit dep a) + wire) := by
+  exact rate_of_quota dep c τs hR ha cohort
+    (fun t j p => (original t j p : ℝ≥0∞)) (Direct.late_measurable dep la c hk τs hb)
+    (Direct.late_rate dep la c hk τs hb).le (selected_quota dep la c hk τs ht hf)
 
 include ht hf hR hb in
 theorem available_rate {a : Fin R → ℝ}
@@ -829,15 +854,6 @@ def demandAt (t : Time) (r : Fin R) (p : U) :=
 
 def target (t : Time) (p : U) := ∑ r, demandAt dep la c hk τs t r p
 local notation "ref" => target dep la c hk τs
-local notation "padCost" r:max p:max =>
-  (fast * lateStart dep p + (pad dep r (τs r) : ℝ) * m)
-
-omit [TimingSupport pop] [DecidableEq H] [Fintype H] in
-private theorem padCost_nonneg (p : U) (r : Fin R) : 0 ≤ padCost r p := by
-  have hd := dep.rate_pos
-  have hl : 0 ≤ lateStart dep p := sum_nonneg fun _ _ => le_max_left ..
-  positivity
-
 include ht hf in
 private theorem demand_paid (t : Time) (p : U) (r : Fin R) :
     opportunityLoss dep la c hk p r (K p r t) + miss * commands dep la c hk t r p +
@@ -855,16 +871,6 @@ private theorem demand_paid (t : Time) (p : U) (r : Fin R) :
     padCost r p at he
   linarith only [count_loss dep la c hk τs p r (K p r t),
     mul_le_mul_of_nonneg_left he c.missed.coe_nonneg]
-
-omit pop [DecidableEq H] [Fintype H] in
-private theorem quota_fraction (t : Time) :
-    F * ((blocks dep t * B : ℕ) : ℝ≥0∞) = ((blocks dep t * m : ℕ) : ℝ≥0∞) := by
-  have hB : (0 : ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)
-  rw [← ENNReal.ofReal_natCast,← ENNReal.ofReal_natCast,← ENNReal.ofReal_mul
-    (show 0 ≤ γ from div_nonneg (Nat.cast_nonneg _) hB.le),Nat.cast_mul,Nat.cast_mul]
-  congr 1
-  change (m : ℝ) / (B : ℝ) * _ = _
-  field_simp
 
 include ht hf in
 private theorem payment (t : Time) (p : U) :
@@ -920,6 +926,68 @@ private theorem exposed_measurable (t : Time) (j : Fin R) :
   Measurable.ite (ProbeGrid.covered_measurable dep j _) measurable_const
     (stale_measurable dep la c hk τs hb t j)
 
+local notation "wireAt" t:max => blockPrice dep (Direct.chosen dep la c hk τs cuts) t
+
+private theorem full_quota (t : Time) (j : Fin R) (p : U)
+    (hg : ProbeGrid.covered dep j (cuts j).longest p) :
+    ((blocks dep t * m : ℕ) : ℝ≥0∞) ≤ (wireAt t) j p := by
+  rw [blockPrice]
+  have he (k : ℕ) : Direct.chosen dep la c hk τs cuts j k p = 1 :=
+    Direct.wireCharge_full dep j (τs j) k _ _ p hg.1 hg.2
+  simp only [he,sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_mul]
+  exact Nat.cast_le.mpr ((Nat.mul_le_mul_left _ (quota_le dep)).trans_eq (Nat.mul_comm ..))
+
+private theorem selected_le_fresh_add_stale (t : Time) (j : Fin R) (p : U) :
+    cohort t j p ≤ usable t j p + stale t j p := by
+  rw [selectedSlots,freshAvailable,staleSlots,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  split
+  · next h =>
+    by_cases hx : fresh dep la c hk p j k
+    · rw [ite_eq_left ⟨⟨h.1,h.2.1⟩,hx⟩]
+      exact Nat.le_add_right _ _
+    have hg := And.intro h.1 (And.intro h.2 hx)
+    rw [ite_eq_left hg]
+    exact Nat.le_add_left _ _
+  exact Nat.zero_le _
+
+include ht hf hR hb in
+/-- Count fresh cache opportunities and charge wire exposure
+and stale slots together. A fully paid route has no further
+stale charge. No playback or service hypothesis enters this rate. -/
+theorem fresh_exposed_rate {a : Fin R → ℝ}
+    (ha : ∀ j, a j ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead j)) :
+    F * slow ≤ frameRate usable + (ENNReal.ofReal (Callback.erasureLimit dep a) +
+      (Direct.wireDebit dep τs cuts +
+        longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)))) := by
+  let q := fun t j p => (wireAt t) j p + (exposed dep la c hk τs cuts t j p : ℝ≥0∞)
+  have split (t : Time) : roomMean (q t) = fun p => roomMean (wireAt t) p +
+      roomMean (fun j v => (exposed dep la c hk τs cuts t j v : ℝ≥0∞)) p := by
+    funext p
+    rw [roomMean,roomMean,roomMean]
+    simp only [q,sum_add_distrib,mul_add]
+  refine rate_of_quota dep c τs hR ha usable q ?_ ?_ ?_
+  · intro t
+    rw [split]
+    exact (Direct.measurable_wireBill dep la c hk τs cuts t).add
+      (measurable_const.mul (Finset.measurable_sum _ fun j _ =>
+        (measurable_of_countable (fun n : ℕ => (n : ℝ≥0∞))).comp
+          (exposed_measurable dep la c hk τs hb cuts t j)))
+  · simp_rw [split,lintegral_add_left (Direct.measurable_wireBill dep la c hk τs cuts _)]
+    rw [← Direct.wire_rate dep la c hk τs hb cuts]
+    exact longRun_add_le _ _
+  intro t j p
+  dsimp only [q]
+  by_cases hg : ProbeGrid.covered dep j (cuts j).longest p
+  · exact (full_quota dep la c hk τs cuts t j p hg).trans
+      (le_add_right (le_add_left (le_add_right le_rfl)))
+  rw [exposed,ite_eq_right hg]
+  refine (selected_quota dep la c hk τs ht hf t j p).trans (add_le_add ?_ le_rfl)
+  rw [← add_assoc,add_right_comm _ ((wireAt t) j p),add_right_comm _ (closedAt t j p) (stale t j p : ℝ≥0∞)]
+  refine add_le_add (add_le_add ?_ le_rfl) (Direct.late_le_wire dep la c hk τs hb cuts t j p)
+  rw [← Nat.cast_add]
+  exact Nat.cast_le.mpr (selected_le_fresh_add_stale dep la c hk τs t j p)
+
 private theorem target_le_fresh (t : Time) (p : U) :
     ref t p ≤ freshTarget dep la c hk τs cuts t p + ∑ j, exposed dep la c hk τs cuts t j p := by
   rw [target,freshTarget,← sum_add_distrib]
@@ -964,11 +1032,7 @@ private theorem quota_cost_le (t : Time) (p : U) (ns vs : Fin R → ℕ) (x : �
   rw [afterProbes,demand]
   by_cases hg : ProbeGrid.covered dep j (cuts j).longest p
   · refine le_trans (Nat.cast_le.mpr (min_le_left ..)) (le_add_right (le_add_left ?_))
-    rw [blockPrice]
-    have he (k : ℕ) : Direct.chosen dep la c hk τs cuts j k p = 1 :=
-      Direct.wireCharge_full dep j (τs j) k _ _ p hg.1 hg.2
-    simp only [he,sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_mul]
-    exact Nat.cast_le.mpr ((Nat.mul_le_mul_left _ (quota_le dep)).trans_eq (Nat.mul_comm ..))
+    exact full_quota dep la c hk τs cuts t j p hg
   simp only [hg,decide_false,Bool.false_eq_true,ite_false]
   refine le_trans (Nat.cast_le.mpr (min_le_right ..)) ?_
   rw [Nat.cast_add,Nat.cast_add,add_comm,add_comm (ns j : ℝ≥0∞),← add_assoc]

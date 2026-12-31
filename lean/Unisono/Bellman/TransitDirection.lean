@@ -28,6 +28,36 @@ forward propagation, for each step and for the fallback. -/
 def Gates.Valid [WorldPrior ℝ] (g : Gates ℝ) (τ : ℝ) : Prop :=
   g.fallback ∈ Set.Ioo 0 τ ∧ ∀ e ∈ g.steps, 0 < e.2 ∧ forwardShare e.1 * e.2 < τ
 
+private theorem forwardShare_nonneg [pop : WorldPrior ℝ] (x : ℝ) : 0 ≤ forwardShare x := by
+  change (0:ℝ) ≤ 1 / (1 + Real.exp (-(pop.splitCap * max 0 x)))
+  exact div_nonneg zero_le_one (add_nonneg zero_le_one (Real.exp_pos _).le)
+
+/-- A common positive cutoff can only increase the time left for
+variable delay, including on the most asymmetric routes. -/
+theorem Gates.Valid.clip [WorldPrior ℝ] {g : Gates ℝ} {τ t : ℝ} (hg : g.Valid τ) (ht : 0 < t) :
+    (g.clip t).Valid τ := by
+  refine ⟨⟨lt_min hg.1.1 ht,(min_le_left ..).trans_lt hg.1.2⟩,?_⟩
+  intro e he
+  obtain ⟨v,hv,rfl⟩ := List.mem_map.mp he
+  obtain ⟨hb,hs⟩ := hg.2 v hv
+  exact ⟨lt_min hb ht, (mul_le_mul_of_nonneg_left (min_le_left ..)
+    (forwardShare_nonneg v.1)).trans_lt hs⟩
+
+/-- Beyond the common cutoff the wire charge pays for an entire
+block, so there is no second propagation band in the probe charge. -/
+theorem Gates.longest_clip (g : Gates ℝ) (t : ℝ) :
+    (g.clip t).longest = min g.longest t := by
+  obtain ⟨b,steps⟩ := g
+  induction steps with
+  | nil => rfl
+  | cons e es ih =>
+    change max (min e.2 t) ((Gates.clip ⟨b,es⟩ t).longest) =
+      min (max e.2 (Gates.longest ⟨b,es⟩)) t
+    rw [ih]
+    rcases le_total e.2 (Gates.longest ⟨b,es⟩) with h|h
+    · rw [max_eq_right h, max_eq_right (min_le_min_right t h)]
+    rw [max_eq_left h, max_eq_left (min_le_min_right t h)]
+
 private theorem tail_bound (z : ℝ) (pairs : ℕ) :
     γ (Set.Ioi z) ≤ ENNReal.ofReal (min 1 (centralCdfUpper Real.pi (-z) pairs)) := by
   rw [ENNReal.ofReal_min, ENNReal.ofReal_one]
@@ -311,9 +341,7 @@ theorem use_mean {τ : ℝ} {g : Gates ℝ} (hg : g.Valid τ) (pairs : ℕ) :
   refine ⟨directed_bound (full 0).2.1 (fun x => (full x).1) ?_,(full 0).2.2⟩
   intro e he
   obtain ⟨hb,hs⟩ := hg.2 e he
-  have hp : 0 ≤ forwardShare e.1 := by
-    change (0:ℝ) ≤ 1 / (1 + Real.exp (-(pop.splitCap * max 0 e.1)))
-    exact div_nonneg zero_le_one (add_nonneg zero_le_one (Real.exp_pos _).le)
+  have hp := forwardShare_nonneg e.1
   have cut (x : ℝ) (hx : x ≤ e.1) := atSplit_le dep hj b (g.le_longest.2 e he) hb hp hs pairs x
     (fun p => split_le dep hj p hx)
   exact ⟨(cut e.1 le_rfl).2.1, fun x hx => (cut x hx).1⟩

@@ -4966,6 +4966,33 @@ The value of O under the full prior is open. Passing the freshness
 check alone does not guarantee a valid timing fence or a reachable
 position.
 
+The stronger [`Transit.beacon_buffer_rate`](../lean/Unisono/Bellman/Transit.lean)
+uses one set of wire cutoffs for audio and clock probes. Let D_wire be
+the full wire debit, including partial exposure on timely originals.
+Let B be `ProbeGrid.beaconShare`, the mean of the explicit probe
+allowances plus the rate of the remaining jitter event. Then
+
+    fresh cached slots/s ≥ max(0, (q / b) × f / E − erasureLimit − D_wire − f × E × B).
+
+[`RequestBuffer.fresh_exposed_rate`](../lean/Unisono/Bellman/RequestBuffer.lean)
+proves this accounting path by path before averaging. On a remote
+route above all its wire cutoffs, each block pays for b frames, enough
+to cover its entire quota q. On other routes, each selected open slot
+either has a fresh cached window or contributes one stale slot. This
+is why B need only count failures on those other routes. The early
+boundary costs have finite expectation and disappear after division
+by the horizon. The proof compares a liminf on the left with limsup
+charges on the right.
+
+For a positive probe cutoff g, [`Gates.Valid.clip` and
+`Gates.longest_clip`](../lean/Unisono/Bellman/TransitDirection.lean)
+allow replacing every wire cutoff by its minimum with g. This
+eliminates the propagation band from the probe allowance. The entire
+directional wire estimate must be recomputed at the clipped cutoffs.
+The choice can increase the wire charge even while lowering the sum.
+All cutoffs are proof parameters. Neither sender nor receiver knows
+the path's true round trip.
+
 For each speaker j, let Iⱼ count silent selected slots. Split these
 into fresh and stale clocks by `RequestBuffer.unused_split`. Let Jⱼ
 count issued commands, Lⱼ count frames in late originals and K count
@@ -6500,6 +6527,23 @@ The same three comparison theorems above apply with this choice of
 so it enters the long-run expected cost without assuming independent
 probes or a bound on the receiver's success rate.
 
+The intermediate test `RetryScreen.limited j h` uses the MAC cutoff
+
+    max(exp(−z), f^(L+1), u^(min(j,L)+1)).
+
+At j = 0 this gives the clear test. At j ≥ L the added power
+cannot exceed the exhaustion cutoff. The proof evaluates exactly
+the packet kernel's backoff at probability u and this minimum
+uniform. [`backoff_le`](../lean/Unisono/Bellman/ProbeKernel.lean)
+proves monotonicity in both inputs. On an eligible leg the sum of
+packet jitter and backoff is bounded by
+
+    z × (packet scale + RetryScreen.backoff(z) × retry slot).
+
+This leaves the choice of j, the logit ceiling and z symbolic.
+The backoff is a delay charged against the probe deadline. No new
+objective or retry policy is involved.
+
 The `request retries` sweep uses all available attempts at zero
 exposure and starts with one required obstruction. For the 48 kHz
 HiFi example at d ≈ 12.857 ms and g = 5 ms, n = 52. The unaffected
@@ -6697,6 +6741,64 @@ confirmed test cannot use that fact. On the 12-second Monitor trace
 starting at time zero, replay instead added 652,390 candidates and
 cut the two-window unpaid charge from 17,363.40 to zero. Timing,
 actual misses and the other playback costs remain in the score.
+
+#### Shared budget for a clock probe and its reply
+
+[`ProbeGrid.unpaidJitter_le_joint`](../lean/Unisono/Bellman/ProbeJitter.lean)
+replaces the protocol-dependent part of a failed clock exchange by
+a test on the physical path. Let d be the deadline, g the shared
+round-trip cutoff, v the interface reserve per leg and y the beacon
+allowance per leg. The time left for the two legs is at least
+
+    r = d − g − 2v − 2y.
+
+Choose a nonnegative ceiling x for the continuous exponential marks.
+On a window covering the entire header history, each direction has
+an upper bound
+
+    A = x × (TX scale + RX scale + link scale) + dynamic propagation
+        + z × (packet scale + backoff × retry slot).
+
+The scales and dynamic propagation here are pathwise window bounds.
+The packet kernel sets the backoff at the screened MAC uniform and
+the ceiling on the failure probability. If all six continuous mark
+processes stay below x and A_forward + A_reverse ≤ r, allocate
+A_forward to the first leg. The return leg fits in the remaining
+time. This contradicts a failure witness for every split. The argument
+does not require the two legs to be independent or their delays equal.
+
+[`beaconShare_le_window`](../lean/Unisono/Bellman/ProbeJitter.lean)
+carries this inequality through the full-prior expectation and time
+limit. The residual is now the rate of windows with excessive marks
+or a large sum of delay envelopes on short remote routes. The proof
+works for every time inside each source frame, with a window enlarged
+by one slow sample period. The same share enters
+`Transit.beacon_buffer_rate`, `Transit.settledBetween_add_beacons_le`
+and `Transit.controller_add_beacons_le`.
+
+The **candidate** `request delay` calculation evaluates a further
+step. For r > 0 it uses
+
+    min(1, N × exp(−x) + (x × S + D + z × (P + backoff × B)) / r).
+
+N estimates the expected number of marks, including the six initial
+marks and all redraws. S, D, P and B use the gated first moments of
+the continuous scales, propagation, packet scale and slot duration
+summed over both directions. For S > 0 the sweep uses
+x = max(0, log(N × r / S)). The connection from the window rate to
+this numerical expression still needs a proof. In particular, a
+bound for one packet does not suffice for an adaptively chosen
+exchange. A nonpositive r receives the full charge.
+
+For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
+one permitted retry, charging the propagation band separately costs
+19,943.91 slots/s. Recomputing the wire price at the common cutoff
+adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
+inequality with the other terms fixed. Substituting the candidate
+window price would leave 4,966.21 fresh cached slots/s, still
+3,273.68 cost units/s short of silence before the remaining service
+and clock costs and any spare delivery credit. These Float figures
+are neither observed playback rates nor certified savings.
 
 #### Playback opportunities on the warmed HiFi draws
 

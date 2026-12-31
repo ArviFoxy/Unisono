@@ -2226,6 +2226,12 @@ round trip exceeds all the cutoffs, including the fallback. -/
 def Gates.longest (g : Gates K) : K :=
   g.steps.foldr (fun e b => sMax e.2 b) g.fallback
 
+/-- Use one propagation cutoff for original audio and clock probes.
+Clipping preserves every transit inequality and covers the full block
+on the paths excluded by the probes. -/
+def Gates.clip (g : Gates K) (cut : K) : Gates K :=
+  ⟨sMin g.fallback cut, g.steps.map fun e => (e.1, sMin e.2 cut)⟩
+
 /-- Fraction of a block already covered by the delay estimate. On
 a short route, charge only the part of the remaining transit budget
 consumed before kernel arrival. This is a proof allowance, evaluated
@@ -2818,8 +2824,8 @@ def interfaceRoom (d gate v : K) : K :=
 
 /-- A quiet draw can still cause a retry. The smallest allowed MAC
 uniform bounds its backoff at the actual failure probability. -/
-def packetExtra (z probability packetScale slot : K) : K :=
-  let backoff := macRetryBackoffK probability (macCut (.retry z))
+def packetExtra (z probability packetScale slot : K) (floor : Option K := none) : K :=
+  let backoff := macRetryBackoffK probability (macCut (.screen z floor))
   sAdd (sMul packetScale z) (sMul (sMul backoff slot) z)
 
 /-- Explicit part of admission failures after charging the wire. The
@@ -3258,20 +3264,28 @@ def noRetryFloor (ceiling : Option K) : K :=
   | none => prior.failureCap
   | some h => sMul prior.failureCap (sigmoidK h)
 
-/-- Only the proof chooses this test. The default admits all packets
-above the exhaustion cutoff. A stricter test screens out all retries,
-using either the physical cap or a separately charged logit ceiling. -/
+/-- Only the proof chooses this test. A limited test permits up to
+the specified number of retries. Its uniform cutoff is the same product
+of failure probabilities used in the packet kernel. -/
 inductive RetryScreen (K : Type) where
   | exhaustion
   | clear (ceiling : Option K)
+  | limited (retries : Nat) (ceiling : Option K)
 
 def RetryScreen.floor : RetryScreen K → Option K
   | .exhaustion => none
   | .clear h => some (noRetryFloor h)
+  | .limited j h => some (retrySteps sMul sAdd AlgScalar.lt s0 s1
+      (noRetryFloor h) s0 (min j prior.retryLimit)).1
 
 def RetryScreen.ceiling : RetryScreen K → Option K
   | .exhaustion => none
-  | .clear h => h
+  | .clear h | .limited _ h => h
+
+/-- Worst backoff on a clear leg after paying the private tail
+and any excess of the failure logit. -/
+def RetryScreen.backoff (test : RetryScreen K) (z : K) : K :=
+  macRetryBackoffK (noRetryFloor test.ceiling) (macCut (.screen z test.floor))
 
 /-- One charge for any link regime with a high failure probability
 on a clear path. Keep dependence on the round-trip gate. -/
@@ -3287,6 +3301,56 @@ def failureRisk (pi gate width : K) (ceiling : Option K) : K :=
 and both beacon waits. -/
 def afterBeacons (d t reserve allowance : K) : K :=
   sSub (interfaceRoom d t reserve) (sAdd allowance allowance)
+
+/-- The two positive charges for continuous jitter. `arrivals` includes
+the mark at the left endpoint and every redraw, on both directions.
+`level` prices a common ceiling on the exponential marks. -/
+structure DelayWindow (K : Type) where
+  arrivals : K
+  level : K
+  route : K
+  packet : K
+  backoff : K
+
+/-- First moment of an exposure at a single endpoint. -/
+def exposureMean (a : Unisono.Spec.Exposure K) : K :=
+  let v := sAdd (square a.logSd) (sMul (square a.slope) networkVariance)
+  sMul a.median (sExp (sDiv v (sAdd s1 s1)))
+
+def delayWindow (pi gate width : K) : DelayWindow K :=
+  let two := sAdd s1 s1
+  let link := (regimeCountMoments prior.linkSwitchRate width).1
+  let host := (regimeCountMoments prior.hostSwitchRate width).1
+  let hostN := sAdd s1 (sMul width (exposureMean prior.hostRedraw))
+  let linkN := sAdd s1 (sMul width (sMul two (exposureMean prior.linkRedraw)))
+  let base := fun (a : Unisono.Spec.Exposure K) =>
+    sMul a.median (sExp (sDiv (square a.logSd) two))
+  let net := fun (a : Unisono.Spec.Exposure K) => admittedNetExpUpper pi a.slope gate
+  let amp := fun a => sMul (sMul (base a) link) (sMul two (net a))
+  let d := prior.directionWander
+  let dir := sMul (sMul (sMul d.median (sExp
+    (sAdd (sAdd (sDiv (square d.logSd) two) (sDiv (square (sMul d.slope prior.routeDirection)) two))
+      (sDiv (sMul (square d.slope) networkVariance) two)))) link) two
+  let jumps := (regimeCountMoments prior.routeRate width).1
+  let route := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
+  let vol := jitterVolatility s1
+  let hostScale := sMul (sMul (sMul (base prior.hostJitter) vol) host) (net prior.hostJitter)
+  let variableScale := fun a => sMul (sMul (sMul (base a) vol) link) (sMul two (net a))
+  let perLeg := sAdd (sAdd hostScale hostScale) (variableScale prior.linkJitter)
+  ⟨sMul two (sAdd (sAdd hostN hostN) linkN), sMul two perLeg,
+    sMul two route, sMul two (variableScale prior.packetJitter), sMul two (amp prior.retrySlot)⟩
+
+def DelayWindow.markRisk (a : DelayWindow K) (x : K) : K :=
+  sMul a.arrivals (sExp (sNeg x))
+
+def DelayWindow.mean (a : DelayWindow K) (x z retry : K) : K :=
+  sAdd (sAdd (sMul x a.level) a.route)
+    (sMul z (sAdd a.packet (sMul retry a.backoff)))
+
+def DelayWindow.risk (a : DelayWindow K) (room x z retry : K) : K :=
+  if AlgScalar.lt s0 room then
+    sMin s1 (sAdd (a.markRisk x) (sDiv (a.mean x z retry) room))
+  else s1
 
 /-- Cost of high drop probabilities on routes still needed for
 admission. The two RTT cutoffs are imposed on the same static path. -/
