@@ -1331,7 +1331,18 @@ higher pause odds contribute more to the duration forecast. Both
 quantities depend on the same hidden host score. The [host pause bound](docs/theorems.md#host-pauses-in-the-delivery-forecast)
 limits their direct contribution to a deadline decision. It leaves
 errors in the synchronization margin and the rest of the delivery
-forecast open. The reported cap is **not a bound on missed samples**.
+forecast open.
+
+The `channel prior load` row compares the sender's forecast of radio
+congestion with a reference that averages over the channel's own
+prior. In the model the channel score is independent of propagation
+delays. Measured round trips also include queueing. The sender still
+uses the route estimate for both congestion and coupling. Substituting
+the reference in the controller made a severe underrun worse in replay.
+The [comparison](docs/theorems.md#shared-channel-in-the-delivery-forecast)
+limits the change in the deadline forecast while keeping the same
+margins, commands and arrivals. Neither row limits the actual number of
+missed samples.
 
 The `remote forecast` row gives the effective count for one nominal
 round of reports and the [rounding bound](docs/theorems.md#weight-of-delivery-reports)

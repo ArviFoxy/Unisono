@@ -6,6 +6,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 
 import Unisono.Bellman.Kernel
+import Unisono.Bellman.ChannelKernel
 import Unisono.Bellman.ExperienceKernel
 import Std.Data.HashMap
 import Std.Data.HashSet
@@ -26,6 +27,7 @@ open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Tight (FreshMute candidateFailure freshMuteAt startupCutoff frameDrain
   handoversThrough stepAskedGuard stepAskedFenceOk)
 open Unisono.Solutions.Tight.Bellman
+open Unisono.Solutions.Tight.Bellman.Channel
 
 open Unisono.Spec (WorldPrior HostDraw LinkDraw ChannelDraw DeviceDraw BiasDraw StallDraw
   HostGP LinkGP DeviceGP)
@@ -8118,6 +8120,16 @@ private def testPropagation (cfg : AlgConfig (Fin 3) 2 Float) (prefixPath : Samp
 
 private def testRenewalForecast (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool) : IO Unit := do
+  let lo := (linkForecast p.knobs.bayesMinZ).chStormRho
+  let hi := (linkForecast (max p.knobs.bayesMinZ p.knobs.bayesMaxZ)).chStormRho
+  let collapsed := {p.knobs with bayesMinZ := p.knobs.bayesMaxZ, bayesMaxZ := p.knobs.bayesMinZ}
+  let extreme := (linkForecast collapsed.bayesMinZ).chStormRho
+  check (peakLoad p.knobs == max lo hi && peakLoad collapsed == extreme &&
+      close (replacementLimit p.knobs) (min 1 ((1+population.lossLoadCap)*max lo hi) +
+        min 1 ((1+population.lossLoadCap)*forecastChannelLoad)) &&
+      peakLoad p.knobs > min lo hi)
+    "using only the low endpoint must fail and a reversed clamp must collapse to its lower limit"
+
   -- Half the paths survive to the end. Averaging over the whole
   -- round must retain more reports than pricing just its endpoint.
   let z := Float.log 2
@@ -8590,6 +8602,25 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
   let independent := odds * d.second * Float.exp ((d.slope^2 + d.logSd^2)/2)
   check (!close independent (joint d.second))
     "treating duration and load as independent must fail on the shared host score"
+  let c := population.channelLoad
+  let e := population.channelStorm
+  let busy := Float.exp c.intercept * Float.exp ((c.slope^2 + c.sd^2)/2)
+  let phase (m : Float) := Float.exp c.intercept * m *
+    Float.exp (((c.slope+e.slope)^2 + c.sd^2 + e.logSd^2)/2)
+  let radio := reference profile
+  let shifted := reference (linkForecast (1 : Float))
+  check (close (Float.exp channelLogOdds) busy &&
+      close radio.chStormRho (population.channelLoadCap * busy / (1 + busy)) &&
+      close (busy * radio.chStormM1) (phase e.first) &&
+      close (busy * radio.chStormM2) (phase e.second) &&
+      close radio.chStormW (channelStormWeightK c.slope 0) &&
+      radio.chStormRho == shifted.chStormRho && radio.chStormM1 == shifted.chStormM1 &&
+      radio.chStormM2 == shifted.chStormM2 && radio.chStormW == shifted.chStormW &&
+      !close radio.chCoup shifted.chCoup)
+    "the reference changes coupling with the route while averaging over the same channel law"
+  check (!close profile.chStormRho radio.chStormRho &&
+      !close (busy * e.second * Float.exp ((e.slope^2 + e.logSd^2)/2)) (phase e.second))
+    "substituting the actual route forecast or averaging durations independently must fail"
   let med := population.rtt.median
   let slope := population.rtt.slope
   let var := population.sharedNetwork^2 + population.privateNetwork^2
@@ -11651,6 +11682,19 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"weighted means ms {fmtF (1000*short) 6} and {fmtF (1000*long) 6} " ++
     s!"both hosts risk cap {fmtF pauseRiskLimit 9} per speaker cost/s {fmtF hostPrice 6} " ++
     s!"after {n} reports {fmtF (hostPrice*share) 6} (forecast contribution only)")
+  let ch := reference (linkForecast (0 : Float))
+  let peak := peakLoad p.knobs
+  let limit := replacementLimit p.knobs
+  let price := forecastMissPrice cfg p * limit
+  unless [ch.chStormRho,ch.chStormM1,ch.chStormM2,ch.chStormW,peak,limit,price].all
+      (fun x => x.isFinite && 0 ≤ x) && ch.chStormRho ≤ 1 && ch.chStormW ≤ 1 &&
+      peak ≤ population.channelLoadCap && limit ≤ 2 do
+    throw (IO.userError "Invalid channel comparison")
+  IO.println (s!"{label} channel prior load {fmtF ch.chStormRho 9} " ++
+    s!"weighted means ms {fmtF (1000*ch.chStormM1) 6} and {fmtF (1000*ch.chStormM2) 6} " ++
+    s!"mixture {fmtF ch.chStormW 9} sender peak {fmtF peak 9} " ++
+    s!"two-deadline change ≤ {fmtF limit 9} cost/s ≤ {fmtF price 6} " ++
+    s!"after {n} reports ≤ {fmtF (price*share) 6} (forecast replacement only)")
   let risk := rttScoreRisk (rttScoreGain : Float)
   let noSignal := rttScoreRisk (0 : Float)
   unless risk.isFinite && 0 ≤ risk && (risk ≤ noSignal || agrees risk noSignal) do

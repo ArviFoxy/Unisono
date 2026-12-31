@@ -1368,6 +1368,87 @@ The remaining replay charge includes actual late arrivals, even
 those caused by a host pause. Estimating that charge and the other
 continuation terms remains open.
 
+### Shared channel in the delivery forecast
+
+The shared radio channel has its own Gaussian score X. The propagation
+floors depend on host, route and pair draws. Under the full product law,
+even the complete matrix of those floors is independent of the channel
+score and its regime draws. For a fixed regime let A and D use the
+channel's load and duration parameters in the [moment formulas](#host-pauses-in-the-delivery-forecast)
+above. `HostPause.channel_projection` gives the conditional expectation
+of A given all propagation floors as E[A]. `channel_phase_moments`
+gives E[A D] for both durations. A measured round trip can contain
+queueing. These results leave inference from such measurements open.
+
+The [reference forecast](../lean/Unisono/Bellman/ChannelKernel.lean)
+uses ρ₀ = channelLoadCap × E[A] / (1 + E[A]) and the two duration
+scales E[A D] / E[A]. It evaluates the mixture at the odds-weighted
+mean of X and leaves the route estimate in the coupling. Normalizing
+the mean odds, substituting a mean in the mixture and predicting the
+queue tail are approximations. The identities concern the odds before
+time modulation.
+
+The actual sender uses the clamped route score z for both the channel
+and the coupling. Write ρ(z) for its predicted channel load. With
+a = `bayesMinZ` and b = max(a, `bayesMaxZ`), the largest load is
+ρₘ = max(ρ(a), ρ(b)). This covers either slope sign and a reversed
+clamp. `HostPause.Component.radio` compares the two forecasts on the
+same candidate deadlines, holding clock margins, route coupling,
+commands and observed arrivals fixed.
+
+Zeroing the shared queue in either forecast removes at most its
+predicted load from the direct queue tail. It can also lower the
+storm gate by at most that load. The gate multiplies a tail bounded
+by `lossLoadCap`. Both forecasts have the same value after this
+removal. Thus the sender's probability minus the reference probability
+lies between −C(ρ₀) and C(ρₘ), where
+
+```text
+C(x) = min(1, x + x × lossLoadCap).
+δ = C(ρₘ) + C(ρ₀).
+```
+
+The interval between two deadlines can change by at most δ. Clipping
+and the startup gate preserve these inequalities. The report mixture
+scales the charge by its remaining prior share. The contribution
+through `observedExcess` costs at most α × missed weight × sample
+rate × δ over any horizon. The host and channel comparisons each
+retain a different remainder, including the error on actual arrivals.
+This comparison holds the actions fixed. Replacing the controller
+can change those actions and all future buffers. The full-prior upper
+bound still allows silence.
+
+For the 48 kHz HiFi replay with the unmeasured example prior, the
+native `channel prior load` row gives ρ₀ ≈ 0.003347, ρₘ ≈ 0.143611
+and δ ≈ 0.220436. At unit exposure and unit missed weight that
+allows 10,580.93 cost units/s. With 2,000 reports the corresponding
+single-decision allowance is 1,116.77 units/s. These are Float
+evaluations of a worst-case forecast allowance. They do not count
+misses or bound the cost of switching to a different controller.
+
+#### Why the sender still uses the route estimate
+
+In a development replay, substituting the reference in `linkForecast`
+changed the controller's load, both phase means and the mixture.
+Coupling still used the route estimate. At 48 kHz with the unmeasured
+replay prior, the first two seconds of HiFi seed 0 had 54,460 silent
+slots across both speakers, down from 69,443. All 14,983 slots of
+improvement came from starting earlier.
+
+The same draw exposed the cost later. At 40.03 seconds, the proposed
+change left a chosen delay of 758.47 ms versus 914.47 ms. Across the
+12 seconds after warm-up, silent slots rose from 77,248 to 110,296.
+The longest gap at one speaker grew from 60,329 to 73,343 slots.
+The count of extra skips rose from 63 to 91. On the diagnostic set
+of HiFi seeds 0, 1, 3, 5, 6, 11, 14, 16, 25, 29, 46 and 55, average
+loss rose from 507.47 to 581.49 units/s even though nine draws
+improved. These selected draws illustrate a failure mode. They give
+no guarantee about average performance under the full prior.
+
+The sender therefore retains the earlier forecast. The conditional
+expectation for the propagation floors alone does not justify a smaller
+buffer given measured round trips, reports and future delivery risk.
+
 ### Weight of delivery reports
 
 Let n be the number of observed blocks and k the larger of one and
