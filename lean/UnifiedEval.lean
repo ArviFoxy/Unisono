@@ -5741,6 +5741,18 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1) >
         ProbeGrid.noiseRisk cfg test 0 test.tick budget)
     "allowing one physical obstruction must increase the private failure allowance"
+  -- For one start, the strictest row of the line through 1/16
+  -- occurs at four affected slots. A clean history admits one more
+  -- quiet draw, since 13/256 ≤ 1/16 but 67/256 > 1/16.
+  let row (a : Nat) := ProbeGrid.quietTail q (4-a) 0
+  let slope := ProbeGrid.coverSlope (1/16) row 4
+  check (slope == 15/64 && ProbeGrid.coverSlope (1/16) row 3 < slope &&
+      ProbeGrid.coverSlope (1/16) row 0 == 0 &&
+      ProbeGrid.raiseTest (1/16) (ProbeGrid.quietTail q 4) 0 4 == 1 &&
+      ProbeGrid.raiseTest (13/256) (ProbeGrid.quietTail q 4) 0 4 == 1 &&
+      ProbeGrid.raiseTest (1/256) (ProbeGrid.quietTail q 4) 0 4 == 0 &&
+      ProbeGrid.raiseTest (1 : Float) (ProbeGrid.quietTail q 4) 2 0 == 2)
+    "cover all exposure counts and raise the test only when its packet probability fits"
   let clustered := ProbeGrid.MarkBudget.repeated limit 1 2
   let riskPerTrial := ProbeGrid.trialRisk budget
   -- With four attempts there are three positions for two adjacent
@@ -11214,6 +11226,40 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"private slots/s {fmtF (fast*b) 6} remaining cost/s {fmtF v 6} " ++
         s!"mixture saved slots/s {fmtF (fast*(before-a)) 6} " ++
         "(fresh service, other obstacles and clock overlap open)")
+      -- Check the bound at every integer exposure count, before
+      -- averaging. A path whose price reaches one needs no further test.
+      let mut joint := 0.0
+      let mut profiles := #[]
+      for r in List.finRange R do
+        if cfg.host r == cfg.sender then continue
+        let line := ProbeGrid.exposureLine p d (z r) m k
+        let perSlot := ProbeGrid.slotExposure cfg p d (work r) (starts r)
+        let part := ProbeGrid.combinedShare p d perSlot line
+        unless [line.base,line.slope,part].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) do
+          throw (IO.userError "Invalid affine probe allowance")
+        joint := joint + part
+        let mut full := n+1
+        let mut clean := 0
+        for t in [:n+1] do
+          let price := line.cost t
+          let required := ProbeGrid.exposureTest p d (z r) line k t
+          let risk := ProbeGrid.selectedRisk p d (z r) (n-t) required
+          unless k ≤ required && risk.isFinite && price.isFinite &&
+              (risk ≤ price || agrees risk price) do
+            throw (IO.userError "Probe test exceeds its exposure allowance")
+          if price ≥ 1 || agrees price 1 then full := min full t
+          else if t == 0 then clean := required+1
+        unless full ≤ n do throw (IO.userError "All probe slots can be affected")
+        profiles := profiles.push s!"r{r.val} slope {fmtF line.slope 9} fully paid at {full} other on clear history {clean}"
+      joint := joint / R.toFloat
+      let room := baseRoom - outageCost * joint
+      unless room.isFinite && (v ≤ room || agrees v room) do
+        throw (IO.userError "Joint pricing increased the probe allowance")
+      IO.println (s!"{label} request combined at {fmtF (1000*d) 6} ms, " ++
+        s!"selected {m}/{n} other minimum {k+1} joint slots/s {fmtF (fast*joint) 6} " ++
+        s!"saved slots/s {fmtF (fast*(a+b-joint)) 6} remaining cost/s {fmtF room 6} " ++
+        String.intercalate ", " profiles.toList ++
+        " (fresh service, other obstacles and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate

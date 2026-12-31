@@ -2580,6 +2580,49 @@ def selectedRisk (p : DerivedParams K) (d z : K) (m k : Nat) : K :=
   let tail := quietTail (trialRisk (.retry z)) m k
   sMin s1 (sMul (AlgScalar.ofNat (admissionSlots p d)) tail)
 
+/-- The same lattice is used for all starts in one history. A row of
+the probability bound for every possible number of exposed slots
+allows one price per exposure, including on partially blocked paths. -/
+structure ExposureLine (K : Type) where
+  base : K
+  slope : K
+
+def ExposureLine.cost (line : ExposureLine K) (affected : Nat) : K :=
+  sAdd line.base (sMul line.slope (AlgScalar.ofNat affected))
+
+/-- Smallest nonnegative slope through a prescribed intercept that
+dominates all the rows from one through a. -/
+def coverSlope (base : K) (risk : Nat → K) : Nat → K
+  | 0 => s0
+  | a+1 => sMax (coverSlope base risk a)
+      (sDiv (sSub (risk (a+1)) base) (AlgScalar.ofNat (a+1)))
+
+/-- m sets the intercept at the old packet allowance. N is the
+number of attempts guaranteed in any failed quarter. The maximum
+at zero exposure avoids any reliance on numeric monotonicity. -/
+def exposureLine (p : DerivedParams K) (d z : K) (m k : Nat) : ExposureLine K :=
+  let n := attempts p d
+  let risk (a : Nat) := selectedRisk p d z (n-a) k
+  let base := sMax (selectedRisk p d z m k) (risk 0)
+  ⟨base, coverSlope base risk n⟩
+
+/-- Increase the required number of other failures when the same
+price covers a stronger test. The original k is always a candidate. -/
+def raiseTest (budget : K) (risk : Nat → K) (k : Nat) : Nat → Nat
+  | 0 => k
+  | j+1 => if AlgScalar.le (risk (k+j+1)) budget then k+j+1 else
+      raiseTest budget risk k j
+
+def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (k a : Nat) : Nat :=
+  let clear := attempts p d - a
+  raiseTest (line.cost a) (selectedRisk p d z clear) k (clear - k)
+
+/-- Bound on the mean combined payment for the link queues and the
+packet draws. The input is the per-direction exposure bound. -/
+def combinedShare (p : DerivedParams K) (d leg : K) (line : ExposureLine K) : K :=
+  let touches := sMul (AlgScalar.ofNat (admissionSlots p d)) (sAdd leg leg)
+  sMin s1 (sAdd line.base (sMul line.slope touches))
+
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the
 whole charge, even if the affected direction changes during it. -/

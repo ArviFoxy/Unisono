@@ -1096,8 +1096,7 @@ section Exposure
 
 variable (selected : Fin R → ℕ)
   (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
-  (hm : ∀ j, selected j ≤ ProbeGrid.attempts (tightParamsOfDeployment dep la c kn) (δ j))
-include hd hz hβ hm
+include hd hz hβ
 
 local notation "exposureBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
@@ -1111,12 +1110,13 @@ private theorem receiver_add_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ra
       (bufferMin pairs ratio h + exposureBill pairs) :=
   receiver_add_priced dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs hr hh
     (mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le_exposure dep la c kn hk δ
-      (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ hm pairs) _) _)
+      (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs) _) _)
 
 omit hp in
-/-- Charge link outages over a single admission history. Any residual
-in the settled Bellman term requires multiple failed attempts away
-from both outage queues when maxQuiet is positive. -/
+/-- Price link outages and private draws jointly in one admission
+history. Each remaining charge requires at least maxQuiet+1 failed
+attempts away from both link queues. The actual outage count can
+increase this threshold. -/
 theorem settledBetween_add_exposure_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
     (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
@@ -1124,7 +1124,7 @@ theorem settledBetween_add_exposure_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < r
       (bufferMin pairs ratio h + exposureBill pairs) :=
   (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
     (receiver_add_exposure dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht selected hd hz hβ hm pairs hr hh)
+      hcells hδ hf ht selected hd hz hβ pairs hr hh)
 
 omit hp in
 /-- The selected slots are proof witnesses. The comparison still uses
@@ -1138,7 +1138,7 @@ theorem excess_le_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 
         (bufferMin pairs ratio h + exposureBill pairs) - frac * gross)) atTop :=
   excess_le_priced dep τs cuts hR la c hk pairs
     (receiver_add_exposure dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht selected hd hz hβ hm pairs hr hh) hσ
+      hcells hδ hf ht selected hd hz hβ pairs hr hh) hσ
 
 /-- The implemented receiver pays once for late callbacks and once
 for stale admissions on routes still requiring a clock probe. -/
@@ -1149,7 +1149,7 @@ theorem controller_add_exposure_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_exposure dep τs cuts hcut hc hR la c hk hb hfit start δ
-    limit β maxQuiet hcells hδ hf ht selected hd hz hβ hm pairs hr hh) le_rfl
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs hr hh) le_rfl
 
 end Exposure
 

@@ -5020,66 +5020,101 @@ integrates these terms under the full prior, giving
 
 The reciprocal sum can still win for highly skewed mixtures. Both
 bounds retain the cutoff event inside the expectation. The minimum
-uses only known analysis inputs. Lⱼ bounds one slot in
-one direction. Choose m ≤ N. A quarter with fewer than m clear slots
-requires at least N − m + 1 distinct affected slots. Summing over
-the full history charges each slot once per direction, even if many
-failed quarters contain it. Thus `blockedPaid_rate` gives
+uses only known analysis inputs. Lⱼ bounds one slot in one direction.
+Let A count the distinct slots in the history affected by either link,
+capped at N. It is zero outside the route cutoff. `lattice_rate`
+and the pointwise count give a frame-weighted rate bound 2 U Lⱼ for A.
+A slot affected in both directions counts once in A. Bounding the rate
+charges each direction separately.
 
-    Aⱼ = min(1, 2 × U × Lⱼ / (N − m + 1)).
+For the private packet draws define
 
-For each remaining quarter, select m clear slots before inspecting
-the private packet draws. The selected indices may depend on both
-outage paths. Partitioning by these indices and applying
-[`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean)
-preserves the packet probability bound under the actual source frame
-weights. For the one-attempt bound qⱼ = trialRisk(retry zⱼ),
-`privatePaid_rate` gives
+    q = trialRisk(retry zⱼ)
+    P(v, k) = min(1, U × quietTail(q, v, k)).
 
-    Pⱼ = min(1, U × quietTail(qⱼ, m, k)).
+Here v counts selected slots and k is the largest number of attempts
+with bounded private draws allowed in the packet test. The union over
+possible starts costs U. In the `request exposure` calculation choose
+k < m ≤ N and try to select m clear slots. If fewer exist then at least
+N − m + 1 slots are affected. The separate allowances are therefore
 
-The union bound counts possible quarter starts. It needs no
-independence across windows. `remaining_others` shows that any
-unpaid failed quarter requires k + 1 disjoint obstructions with both
-link queues empty, for every split of the deadline. These can still
-include a storm, late release or late delivery. Write O_other(k + 1)
-for the rate of `otherFailures` with this count. All counts and
-thresholds may vary by speaker.
+    min(1, 2 U Lⱼ / (N − m + 1)) + P(m, k).
 
+#### Joint price for outages and packet draws
+
+The `request combined` calculation keeps m and k fixed for comparison.
+On the event A = a, every possible failed quarter has at least N − a
+clear slots. Select exactly that many before examining packet draws.
+Define the affine price w(a) from the finite table of packet risks.
+
+    b = max(P(m, k), P(N, k))
+    s = max({0} ∪ {(P(N − a, k) − b) / a | 1 ≤ a ≤ N})
+    w(a) = b + s a
+    Jⱼ = min(1, b + s × 2 U Lⱼ)
+
+For each a, take the largest t ≥ k up to N − a with
+P(N − a, t) ≤ w(a), keeping k if there is no larger candidate.
+[`exposureTest_spec`](../lean/Unisono/Bellman/ProbeExposure.lean)
+shows that this price covers the chosen packet test at every count.
+Where w(a) ≥ 1, pay one and leave no residual. Otherwise set
+
+    credit(a) = w(a) − P(N − a, t).
+
+Pay the credit plus the indicator that some selection has at most t
+attempts with bounded draws. The proof partitions any source event
+by A, then partitions each candidate quarter by its selection. Both
+partitions are invariant under replacing the private packet draws.
+[`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean) therefore
+applies on each piece, even though the packet ordinals can depend on
+earlier replies. The expected payment on that piece after summing
+over starts is bounded by its mass times w(a). The measure comparison
+also holds when multiplied by the actual frame duration, by pushing
+the weighted measures forward along that duration. Summing over
+frames and taking the long-run limit gives `combinedPaid_rate` with
+price Jⱼ. Fixed shifts at the endpoints vanish in the limit.
+
+In the remaining event, `remaining_others` requires at least t + 1
+disjoint attempts in a single quarter with both link queues empty,
+for every split of the deadline. Their obstructions can include a
+storm, late release or late delivery. Let O be the frame rate averaged
+over speakers of this event weighted by 1 − credit(A), with zero
+contribution where w(A) ≥ 1. `residual_le` bounds this payment by the
+old indicator at k + 1 on each frame.
+
+For m ≤ N, `quietTail_antitone` gives b = P(m, k). Up to N − m
+affected slots this already covers the packet risk. Beyond that
+count 1 / (N − m + 1) is a sufficient slope, so s is no larger.
+`exposureShare_le_separate` proves that the entire replacement,
+including O, never exceeds the separate calculation.
 [`Transit.settledBetween_add_exposure_le`, `controller_add_exposure_le`
-and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean)
-use this replacement in the settled loss, controller cost and
-comparison against each admissible competitor.
+and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean) use
 
     H = c.missed × f × E ×
-        (meanⱼ(pathBandⱼ + dropShareⱼ + Aⱼ + Pⱼ) + O_other(k + 1)).
+        (meanⱼ(pathBandⱼ + dropShareⱼ + Jⱼ) + O).
 
-Local speakers contribute zero. This expression uses the original
-ordinary drop allowance. It needs no second screening threshold.
-The initial backlog and fixed shifts at the endpoints vanish after
-division by elapsed time.
+Local speakers contribute zero. These formulas use the original
+ordinary drop allowance. The second screening threshold is unnecessary.
 
 For the HiFi replay prior at 14.285714 ms, the native Float evaluator
 reports U = 446 and N = 31. The mixture lowers the rate bound
 from 0.0346084/s to 0.0130074/s and Lⱼ from 0.0053561 to 0.0028803.
-At m = 9 and k = 0 the link allowance falls from 9,975.71 to
-5,364.49 slots/s. The private allowance stays at 183.20 slots/s.
-After the other explicit costs the remaining test for savings over
-silence is approximately
+At m = 9 and k = 0 the separate link allowance falls from 9,975.71
+to 5,364.49 slots/s. The private allowance is 183.20 slots/s.
+The joint price uses s ≈ 0.036896 and costs 4,735.52 slots/s.
+It requires eleven other failures at A = 0 and covers the whole
+failure by A = 27. The remaining test for savings over silence is
+approximately
 
-    S_fresh + 48,024.006 × O_other(1) + C_sync(Z) − C_sync(0) < 9,182.80.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 9,994.97.
 
-With m = 14 and k = 2 the test requires three other failures and
-leaves 7,685.19 cost units/s. At m = 17 and k = 4, five failures
-are required. Keeping these counts fixed, the mixture changes the
-remaining budget from −1,323.85 to +5,746.67 cost units/s. The
-corresponding test uses O_other(5) in place of O_other(1).
-
-The `request exposure` rows maximize the remaining budget over
-k < m ≤ N for each k. `mixture saved slots/s` compares the two
-allowances at that same m. All three rates on the left remain open.
-Positive budget alone does not prove savings or bound the optimality
-gap by that amount.
+At m = 17 and k = 4 the residual requires at least five other
+failures, rising to twelve at A = 0. The joint price leaves 7,580.90
+cost units/s, up from 5,746.67 at the same parameters. Each
+`request exposure` row chooses m by maximizing the remaining budget
+in the separate calculation for the displayed k. The `request combined`
+row reuses that m to isolate the change in the proof. All three costs
+on the left remain open. Positive budget alone does not prove savings
+or bound the optimality gap by that amount.
 
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.

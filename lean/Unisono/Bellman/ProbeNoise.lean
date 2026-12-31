@@ -910,6 +910,41 @@ theorem quietTail_nonneg (z : MarkBudget ℝ) (N : ℕ) :
   · exact zero_le_one
   exact row_mem (trial_mem z) le_rfl N
 
+private theorem row_decreases {q : ℝ} (hq : q ∈ Set.Icc (0 : ℝ) 1) {i k : ℕ} (hi : i ≤ k)
+    (N : ℕ) : (quietRow q k (N+1)).getD i 1 ≤ (quietRow q k N).getD i 1 := by
+  induction N generalizing i with
+  | zero =>
+    rw [row_step _ hi,row_initial _ hi]
+    cases i with
+    | zero => rw [List.getD_cons_zero,mul_zero,add_zero,mul_one]; exact hq.2
+    | succ i =>
+      rw [List.getD_cons_succ,row_initial _ (Nat.le_of_succ_le hi),mul_one,mul_one,
+        add_sub_cancel]
+  | succ N ih =>
+    conv_rhs => rw [row_step _ hi N]
+    rw [row_step _ hi (N+1)]
+    refine add_le_add (mul_le_mul_of_nonneg_left (ih hi) hq.1)
+      (mul_le_mul_of_nonneg_left ?_ (sub_nonneg.mpr hq.2))
+    cases i with
+    | zero => rw [List.getD_cons_zero,List.getD_cons_zero]
+    | succ i =>
+      rw [List.getD_cons_succ,List.getD_cons_succ]
+      exact ih (Nat.le_of_succ_le hi)
+
+/-- Extra selected slots can only lower the private packet allowance.
+This compares the joint charge with the fixed-size selection. -/
+theorem quietTail_antitone (z : MarkBudget ℝ) (k : ℕ) :
+    Antitone (fun n => quietTail (trialRisk z) n k) := by
+  have h : Antitone (fun n => (quietRow (trialRisk z) k n).getD k 1) :=
+    antitone_nat_of_succ_le (row_decreases (trial_mem z) le_rfl)
+  intro a b hab
+  dsimp only [quietTail]
+  split
+  · next hb => rw [ite_eq_left (hab.trans hb)]
+  split
+  · exact (h (Nat.zero_le b)).trans_eq (row_initial _ le_rfl)
+  exact h hab
+
 /-- With no allowance for bounded attempts, this recovers the
 all-extreme probability used in the receiver's clock energy. -/
 theorem quietTail_zero (q : ℝ) (N : ℕ) : quietTail q N 0 = q^N := by

@@ -788,30 +788,33 @@ window the remaining budget could cover if all other open costs were
 zero. The actual probability is still unknown. These proof parameters
 change neither the receiver nor the five objective weights.
 
-The [`request exposure` rows](docs/theorems.md#probe-slots-exposed-to-link-outages)
-count the probe slots affected by either link outage across the whole
-admission history. Overlapping windows share these slots. In the HiFi
-example at 14.29 ms, 31 candidate exchanges fit in each quarter of
-the synchronization window. If fewer than nine avoid outages, at
-least 23 of the 446 slots in the history are affected. Otherwise
-the proof checks the packet draws on nine unaffected slots. Both
-charges are bounded over the full prior. The receiver never sees
-which slots the proof selects.
+The [`request exposure` and `request combined` rows](docs/theorems.md#probe-slots-exposed-to-link-outages)
+price a failed clock check. In the HiFi example at 14.29 ms, each
+quarter of the synchronization window contains 31 opportunities
+for a probe and reply. Different quarters can overlap. The proof
+counts affected opportunities on one grid of 446 slots covering
+the entire history. The receiver never sees the grid or the outages.
 
-The short and long outage durations share the same incoming work.
-Accounting for their mixture lowers the HiFi allowance for lost probe
-opportunities from 9,975.71 to 5,364.49 slots/s. `mixture saved slots/s`
-reports that reduction at the same selection count. The calculation
-keeps the dependence of outage durations and their mixture on the
-network conditions that also determine the base round trip.
+The `exposure` calculation sets aside nine attempts clear of link
+outages. If fewer than nine are available, at least 23 slots were
+affected. It prices those outages and the packet draws on the nine
+attempts separately. Accounting for both short and long outage
+durations lowers the outage allowance from 9,975.71 to 5,364.49
+output slots/s. Packet draws add 183.20 slots/s.
 
-The `other failures` count is how many separate obstructions still
-have to occur while both link queues are empty. Requiring more of
-these makes the event rarer but leaves less budget. With one required,
-the example leaves 9,182.80 cost units/s for those obstructions, unused
-fresh audio and the remaining clock error. Those costs are still open.
-The slot allowances bound lost opportunities. See `Playback` for the
-number of samples actually missed in a simulation.
+The `combined` calculation uses the number of affected slots. When
+none were affected, all 31 attempts can be checked. In this example,
+a remaining failure then requires at least **11** separate obstructions
+such as late replies, up from one. With more outages, the proof has
+fewer clear attempts to check. At 27 affected slots the allowance
+covers the whole failure. The combined allowance is 4,735.52 slots/s,
+a reduction of 812.17 slots/s over the separate prices.
+
+These are proof allowances evaluated in Float. See `Playback` for
+actual simulated misses. The example leaves 9,994.97 cost units/s
+for the remaining obstructions, unused fresh audio and excess clock
+error. We still need bounds on those costs to prove savings over
+silence.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
