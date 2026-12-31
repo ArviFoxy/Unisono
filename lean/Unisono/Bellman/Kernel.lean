@@ -21,6 +21,42 @@ def rttScoreTail (pi radius : K) : K :=
   let left := normalCdfUpper pi (sDiv (sNeg radius) σ)
   sMin s1 (sAdd left left)
 
+/-- Decompose the larger endpoint score into its Gaussian average
+and the absolute half-difference. The two terms are independent. -/
+def rttAverageVar : K :=
+  sAdd (squared prior.sharedNetwork)
+    (sDiv (squared prior.privateNetwork) (sAdd s1 s1))
+
+def rttNoiseVar : K :=
+  sAdd (squared (sMul prior.rtt.slope prior.routeRtt)) (squared prior.rtt.logSd)
+
+def rttAverageLogVar : K :=
+  sAdd (sMul (squared prior.rtt.slope) rttAverageVar) rttNoiseVar
+
+/-- If the endpoint difference were also revealed, subtract its
+contribution before estimating the average from log propagation. -/
+def rttAverageGain : K :=
+  sDiv (sMul prior.rtt.slope rttAverageVar) rttAverageLogVar
+
+/-- Irreducible mean square even with this extra observation. -/
+def rttInformedRisk : K :=
+  sDiv (sMul rttAverageVar rttNoiseVar) rttAverageLogVar
+
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel in
+/-- Upper bound on the mean squared difference from the Bayes readout
+of the base round trip. Use a sum of squares to avoid cancellation. -/
+def rttPosteriorGap : K :=
+  let g := (rttScoreGain : K)
+  sAdd (sMul (squared (sSub rttAverageGain g)) rttAverageLogVar)
+    (sMul (squared (sSub s1 (sMul g prior.rtt.slope)))
+      (sDiv (squared prior.privateNetwork) (sAdd s1 s1)))
+
+/-- Two-sided exponential bound for the correction to the linear
+readout, using a nonnegative exponential tilt. -/
+def rttPosteriorTail (radius tilt : K) : K :=
+  let half := sDiv (sMul tilt rttPosteriorGap) (sAdd s1 s1)
+  sMin s1 (sMul (sAdd s1 s1) (sExp (sMul tilt (sSub half radius))))
+
 /-! ## A deadline evaluated on successive receipts
 
 Keep the forecast's timing, synchronization and transition prices.

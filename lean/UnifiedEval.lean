@@ -8719,6 +8719,22 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
       rttScoreRisk rttScoreGain < rttScoreRisk (0 : Float) &&
       rttScoreRisk rttScoreGain < rttScoreRisk (1/slope))
     "the route and residual variance attenuate positive and negative log RTT evidence"
+  -- Revealing the difference between the endpoint scores leaves the
+  -- full shared variance and half the private variance unobserved.
+  let left := population.sharedNetwork^2 + population.privateNetwork^2/2
+  let ideal := left*noise / (slope^2*left + noise)
+  let gap := rttScoreRisk expected - ideal
+  check (close rttInformedRisk ideal && close rttPosteriorGap gap && gap > 0 &&
+      ideal < rttScoreRisk expected &&
+      !close ideal (population.sharedNetwork^2*noise / (slope^2*population.sharedNetwork^2+noise)) &&
+      close (rttPosteriorTail 1 (1/gap)) (2*Float.exp (-1/(2*gap))) &&
+      close (rttPosteriorTail (2*Float.sqrt gap) (2/Float.sqrt gap)) (2*Float.exp (-2)))
+    "pricing the full endpoint difference must retain the variance of their average"
+  let shared : WorldPrior Float := {population with privateNetwork := 0}
+  do
+    letI := shared
+    check (close (rttPosteriorGap : Float) 0 && close rttInformedRisk (rttScoreRisk rttScoreGain))
+      "with identical endpoint scores the base log RTT has an exact linear posterior mean"
   let sd := Float.sqrt (rttScoreRisk (rttScoreGain : Float))
   let pi := Float.acos (-1)
   check (rttScoreTail pi 0 == 1 && 0 < rttScoreTail pi sd &&
@@ -11782,6 +11798,19 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
   IO.println (s!"{label} log RTT radius {fmtF radius 9} outside probability ≤ {fmtF outside 12} " ++
     s!"timer margin / unit exposure ≤ {fmtF (outside * forecastMissPrice cfg p) 9} " ++
     "(outside only, remaining margins open)")
+  let floor : Float := rttInformedRisk
+  let gap : Float := rttPosteriorGap
+  let width := Float.sqrt (2*gap * Float.log (max 1 (2 * paths * cfg.rate * p.knobs.ermRoundDur)))
+  let tilt := if gap > 0 then width/gap else 0
+  let tail := if gap > 0 then min 1 (paths * rttPosteriorTail width tilt) else 0
+  unless [floor,gap,width,tilt,tail].all (fun t => t.isFinite && 0 ≤ t) &&
+      agrees (floor+gap) risk && tail ≤ 1 do
+    throw (IO.userError "Invalid RTT posterior error bound")
+  IO.println (s!"{label} log RTT posterior MSE floor {fmtF floor 9} excess cap {fmtF gap 9} " ++
+    s!"RMS correction ≤ {fmtF (Float.sqrt gap) 9} radius {fmtF width 9} " ++
+    s!"outside probability ≤ {fmtF tail 12} timer margin / unit exposure ≤ " ++
+    s!"{fmtF (tail * forecastMissPrice cfg p) 9} " ++
+    "(base RTT information only, logged measurement and remaining margins open)")
   IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
     s!"base {k} effective {mass} prior share {fmtF share 9} " ++
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++

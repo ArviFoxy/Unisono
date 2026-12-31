@@ -1333,10 +1333,20 @@ charges this amount at most once. A poor choice can still cause late
 audio or excessive latency for many rounds. Those consequences remain
 in the cost of later playback.
 
-The `log RTT` rows give the [error at the underlying propagation time](docs/theorems.md#estimating-network-conditions-from-round-trips)
-and the timer allowance for large errors in that estimate. Queueing and
-clock error can separate the measured minimum from that propagation
-time. The allowance leaves this difference explicit.
+The [`log RTT` rows](docs/theorems.md#estimating-network-conditions-from-round-trips)
+separate what the sender can learn from one round trip from how well
+it uses that information. With the exact propagation round trip as
+the only observation, the linear estimate has mean squared error
+0.15612 on the network score under `--proof-prior`. Even the best
+nonlinear estimate has error at least 0.150945. The `log RTT posterior`
+row reports a bound of 0.005173 on the possible improvement. These
+are evaluations of symbolic bounds in squared network-score units.
+
+The sender actually sees a measured minimum or uses the prior median.
+The proof carries that difference into the timer allowance at every
+decision. It leaves the effects of queueing, clock error, other
+observations and the choice of buffer open. The comparison gives no
+percentage guarantee on playback loss.
 
 For a remote speaker, the sender now accounts for the possibility
 that the path changes before a request in the next round. It reduces

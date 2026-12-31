@@ -1357,6 +1357,73 @@ only illustrates the bound. The measurement term, jitter combination,
 forecast error and value of future decisions still need bounds to
 turn this into a guarantee on playback cost.
 
+#### How much can a nonlinear estimator gain from the same observation?
+
+Let P(Y) = E[X | Y]. For every square-integrable estimate y using
+only Y, `posterior_projection` proves
+
+```text
+E[(X − y)²] = E[(X − P(Y))²] + E[(P(Y) − y)²].
+```
+
+This is a comparison between estimates of the network score. A
+receiver with the whole packet history has different information.
+
+Write X = A + |C|, where A is the average of the two endpoint scores
+and C is half their signed difference. The shared network innovation
+cancels from C. The private innovations have identical variances, so
+the Gaussian pair A, C is independent. Both are independent of ε.
+Suppose we also reveal C. Then M = Y − β|C| = βA + ε is observable.
+The best estimate with this extra information is kM + |C|, with
+
+```text
+H = E[C²] = privateNetwork² / 2
+W = E[A²] = sharedNetwork² + H
+T = E[M²] = β² W + N
+k = β W / T
+L = W N / T
+Q = (k − g)² T + (1 − gβ)² H
+```
+
+The residual A − kM has mean zero and variance L. Joint Gaussianity
+and zero covariance make it independent of (M, C), hence of Y. This
+gives the `risk_floor` lower bound L for any estimate from Y alone.
+The kernel evaluates Q as a sum of squares to avoid subtracting nearby
+numbers. Under the full prior, `risk_split` and `posterior_gap` give
+
+```text
+R(g) = L + Q
+R(g) − E[(X − P(Y))²] = E[(P(Y) − gY)²] ≤ Q.
+```
+
+For the tail, the correction P(Y) − gY is the conditional mean of
+Z = (k − g)M + (1 − gβ)|C| given Y. Reflecting M when C is negative
+shows every even statistic of Z has the centered Gaussian integral
+with variance Q. Applying conditional Jensen to exp(tZ) + exp(−tZ)
+gives `posterior_tail` for any t ≥ 0,
+
+```text
+Pr(|P(Y) − gY| > r) ≤ min(1, 2 exp(t (t Q / 2 − r))).
+```
+
+For a positive radius and Q > 0, the evaluator uses t = r/Q.
+`posterior_ever_uncovered` bounds the probability of violating
+
+```text
+|P(Y) − g log(m / median)| ≤ r + |g| |log m − log b|
+```
+
+at any timer by the sum of these tails over remote speakers capped
+at one. The static correction is shared across time. The measured
+minimum m can change at every handover, including a fallback to the
+population median. `posterior_residual_le` applies the same exposure
+accounting to this band in the timer component of `betweenLoss`.
+Use this comparison to price departure from the posterior **or** the
+earlier comparison to price error against X. Adding both charges
+would count some of the same uncertainty twice. Neither comparison
+bounds the remaining in-band margin or the cost of choosing a buffer
+from a noisy delivery forecast.
+
 ### Host pauses in the delivery forecast
 
 The [host pause proof](../lean/Unisono/Bellman/HostPause.lean) uses a
