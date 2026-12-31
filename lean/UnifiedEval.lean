@@ -6091,7 +6091,24 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let speed := Float.exp maxClockLogRateK
   let spacing := block.toFloat / (rate * speed)
   let (_,sender,receiver) := supplyHostRates rate block
-  let os := queueMoments population.hostLoadCap 1 1 population.osLoad population.osPause
+  let l := population.osLoad
+  let d := population.osPause
+  let old := queueMoments population.hostLoadCap 1 1 l d
+  let os : Float × Float := hostPauseMoments
+  let half := population.mixtureCenter / 2
+  let mixed := population.hostLoadCap / Float.sqrt (d.first * d.second) *
+    Float.exp (l.intercept + 1 + ((l.slope - d.slope)^2 + l.sd^2)/2 +
+      d.logSd^2/4 + population.mixtureWidth^2/8) * (Float.exp half + Float.exp (-half)) / 2
+  let longer :=
+    let _p : WorldPrior Float := {population with osPause :=
+      {d with first := d.first * 2, second := d.second * 2}}
+    (hostPauseMoments : Float × Float).2
+  let skewed :=
+    let _p : WorldPrior Float := {population with mixtureCenter := 20}
+    (hostPauseMoments : Float × Float).2
+  check (close os.1 old.1 && close os.2 mixed && os.2 < old.2 &&
+      close os.2 (2*longer) && close skewed old.2 && !close mixed (2*os.2))
+    "host starts must use both duration marks and retain the reciprocal bound for a skewed mixture"
   let oneJump := block.toFloat * speed^2 * queueModulationRatio * os.2
   let workload := rate * speed^3 * queueModulationRatio * os.1
   check (close receiver (workload + oneJump) && close sender (workload + 2*oneJump) &&
@@ -11630,6 +11647,11 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut headerPrice := 0.0
       let mut headerStalls := 0.0
       let mut headerFifo := 0.0
+      let (hostWork,hostStarts) : Float × Float := hostPauseMoments
+      let raw := queueMoments population.hostLoadCap 1 1 population.osLoad population.osPause
+      let separateHost := ProbeGrid.slotExposure cfg p d (queueModulationRatio*raw.1) (queueModulationRatio*raw.2)
+      let mut headerHosts := 0.0
+      let mut headerRaw := 0.0
       let mut fullWidth := 0.0
       let mut headerInfo := #[]
       let mut profiles := #[]
@@ -11655,7 +11677,15 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         headerPrice := headerPrice + amount
         headerStalls := headerStalls + extended
         let (fifoLoad,fifoStarts) := ProbeGrid.routeFifoMoments pi gate pairs
-        let both := ProbeGrid.combinedShare slots (ProbeGrid.fifoExposure cfg p pi d gate pairs) row
+        let fifo := ProbeGrid.fifoExposure cfg p pi d gate pairs
+        let both := ProbeGrid.combinedShare slots fifo row
+        let hosts := ProbeGrid.combinedShare slots (fifo + ProbeGrid.hostExposure cfg p d) row
+        let beforeHosts := ProbeGrid.combinedShare slots (fifo + separateHost) row
+        unless hosts.isFinite && beforeHosts.isFinite && both ≤ hosts &&
+            (hosts ≤ beforeHosts || agrees hosts beforeHosts) && beforeHosts ≤ 1 do
+          throw (IO.userError "Invalid host pause exposure")
+        headerHosts := headerHosts + hosts
+        headerRaw := headerRaw + beforeHosts
         let wide := ProbeGrid.combinedShare slots (including + ProbeGrid.slotExposure cfg p d fifoLoad fifoStarts) row
         unless [fifoLoad,fifoStarts,both,wide].all (fun x => x.isFinite && 0 ≤ x) &&
             extended ≤ both && (both ≤ wide || agrees both wide) && wide ≤ 1 do
@@ -11730,6 +11760,14 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"extra slots/s {fmtF (fast*(headerFifo-headerStalls)) 6} total slots/s {fmtF (fast*headerFifo) 6} " ++
         s!"saved slots/s {fmtF (fast*(fullWidth-headerFifo)) 6} full source {fmtF balance 6} " ++
         "(service, obstacles without link pauses or MAC stalls and clock overlap open)")
+      headerHosts := headerHosts / R.toFloat
+      headerRaw := headerRaw / R.toFloat
+      IO.println (s!"{label} request hosts at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"work per host {fmtF (queueModulationRatio*hostWork) 9} starts/s {fmtF (queueModulationRatio*hostStarts) 9} " ++
+        s!"extra slots/s {fmtF (fast*(headerHosts-headerFifo)) 6} total slots/s {fmtF (fast*headerHosts) 6} " ++
+        s!"mixture saved slots/s {fmtF (fast*(headerRaw-headerHosts)) 6} " ++
+        s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerHosts) 6} " ++
+        "(service, storms, delays after release and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate

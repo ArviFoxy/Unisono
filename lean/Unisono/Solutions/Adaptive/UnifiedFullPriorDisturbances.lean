@@ -18,7 +18,8 @@ open Unisono.Solutions.Adaptive
 
 variable {H : Type} {R : ℕ}
 
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (queueMoments networkVariance)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel
+  (queueMoments networkVariance mixedQueueTerm hostMixTerm hostPauseMoments)
 
 section ConstantsAndHelpers
 
@@ -46,16 +47,45 @@ private theorem queueMoments_pos {c k : ℝ} (v : ℝ) (l : Logit ℝ) {d : Dura
     (add_pos (one_div_pos.mpr hd₁) (one_div_pos.mpr hd₂))) (Real.exp_pos _)⟩
 
 section PopulationQueues
-variable [p : WorldPrior ℝ] [hs : TimingSupport p]
+variable [p : WorldPrior ℝ]
 
-def fpHostPausedLoad : ℝ := (queueMoments p.hostLoadCap 1 1 p.osLoad p.osPause).1
-def fpHostPausedRate : ℝ := (queueMoments p.hostLoadCap 1 1 p.osLoad p.osPause).2
+open Unisono.Spec.UnifiedWorldKernel in
+theorem mixedQueueTerm_real (cap b a : ℝ) (l : Logit ℝ) (d : Durations ℝ) :
+    mixedQueueTerm cap b a l d = cap * b * Real.exp (l.intercept + 1 + a * p.mixtureCenter -
+      (Real.log d.first + Real.log d.second)/2 +
+      (l.sd^2 + (a * p.mixtureWidth)^2 + d.logSd^2/2)/2) := by
+  rw [mixedQueueTerm,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq,sq,sq]
+  rfl
 
-theorem fpHostPaused_pos : 0 < fpHostPausedLoad ∧ 0 < fpHostPausedRate :=
-  queueMoments_pos (d := p.osPause) 1 p.osLoad
-    (hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])).1 (k := 1) (by norm_num)
+open Unisono.Spec.UnifiedWorldKernel in
+private theorem hostMixTerm_real (a : ℝ) :
+    hostMixTerm a = mixedQueueTerm p.hostLoadCap
+      (Real.exp ((p.osLoad.slope - p.osPause.slope)^2/2)) a p.osLoad p.osPause := by
+  rw [hostMixTerm,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
+  rfl
+
+def fpHostPausedLoad : ℝ := (hostPauseMoments : ℝ × ℝ).1
+def fpHostPausedRate : ℝ := (hostPauseMoments : ℝ × ℝ).2
+
+open Unisono.Spec.UnifiedWorldKernel in
+theorem fpHostPausedRate_eq : fpHostPausedRate =
+    min (queueMoments p.hostLoadCap 1 1 p.osLoad p.osPause).2
+      ((hostMixTerm (1/2 : ℝ) + hostMixTerm (-(1/2) : ℝ))/2) := by
+  rw [fpHostPausedRate,hostPauseMoments,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  rfl
+
+variable [hs : TimingSupport p]
+
+theorem fpHostPaused_pos : 0 < fpHostPausedLoad ∧ 0 < fpHostPausedRate := by
+  have hc := (hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])).1
+  have h := queueMoments_pos (d := p.osPause) 1 p.osLoad hc (k := 1) (by norm_num)
     (hs.positive _ (by simp [WorldPrior.positiveInputs]))
     (hs.positive _ (by simp [WorldPrior.positiveInputs]))
+  have hp (a : ℝ) : 0 < hostMixTerm a := by
+    rw [hostMixTerm_real,mixedQueueTerm_real]
+    exact mul_pos (mul_pos hc (Real.exp_pos _)) (Real.exp_pos _)
+  rw [fpHostPausedRate_eq]
+  exact ⟨h.1,lt_min h.2 (div_pos (add_pos (hp _) (hp _)) (by norm_num))⟩
 
 theorem fpHostPausedLoad_nonneg : 0 ≤ fpHostPausedLoad := fpHostPaused_pos.1.le
 theorem fpHostPausedRate_nonneg : 0 ≤ fpHostPausedRate := fpHostPaused_pos.2.le
@@ -571,68 +601,6 @@ omit p in
 private theorem channel_score :
     Score {.xiChannel} (fun θ : HyperSpace H R => θ .xiChannel) 1 1 :=
   (Mark.mk (Reads.coord _) (hasLaw_hyperCoord_fp _)).score
-
-theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
-          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (ratio * fpHostPausedLoad * (t - s)))
-    ∧ (unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
-          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (ratio * fpHostPausedRate * (t - s))) := by
-  let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
-  have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
-  refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
-    (sw := fun θ => (extractHyper θ) (.swHostCells h))
-    (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
-    (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
-    (lamSw' := fun v => PathSample.logNorm (Real.log p.hostSwitchRate.median) p.hostSwitchRate.logSd
-      (v ⟨.swHostRateG h, Or.inr rfl⟩))
-    (fun _ => rfl) (fun _ => rfl) (fun _ => pausedPath_zero _)
-    (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
-    (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
-    (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := fun θ m u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
-    (w := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m)
-    (mean₁ := fun θ m => PathSample.hostPauseMean₁ (extractHyper θ) h m)
-    (mean₂ := fun θ m => PathSample.hostPauseMean₂ (extractHyper θ) h m)
-    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 0)
-    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 0)
-    (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 0).le)
-    (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 0).le hc.2.le).trans (softmaxLoad_lt_one _ 0).le)
-    (fun m => by
-      unfold PathSample.hostPauseWeight extractHyper extractHyperCoord; dsimp only
-      exact measurable_sigmoid.comp (measurable_const.add (measurable_const.mul
-        (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseMix m : HyperCoord H R)))))
-    (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
-    (fun m => by
-      unfold PathSample.hostPauseMean₁ PathSample.logNorm PathSample.xiOs
-        extractHyper extractHyperCoord; dsimp only; fun_prop)
-    (fun m => by
-      unfold PathSample.hostPauseMean₂ PathSample.logNorm PathSample.xiOs
-        extractHyper extractHyperCoord; dsimp only; fun_prop)
-    (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
-    (cell₁ := fun ω m => ω (.hostPauseCells h 0 m))
-    (cell₂ := fun ω m => ω (.hostPauseCells h 1 m))
-    (fun m => measurable_pi_apply (DynCoord.hostPauseCells h 0 m : DynCoord H R))
-    (fun m => measurable_pi_apply (DynCoord.hostPauseCells h 1 m : DynCoord H R))
-    (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 0 m))
-    (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 1 m))
-    fpHostPausedLoad_nonneg fpHostPausedRate_nonneg ?_ hst
-  intro m
-  refine covers_queue p.osLoad p.osPause hc.1.le
-    (hs.positive _ (by simp [WorldPrior.positiveInputs]))
-    (hs.positive _ (by simp [WorldPrior.positiveInputs]))
-    (os_score h) (host_mark h m .pauseLoad)
-    (host_mark h m .pauseFirst) (host_mark h m .pauseSecond)
-    (host_mark h m .pauseModulation) (host_driver h .pause)
-    (by simp) (by simp; decide)
-    (by simp) (by simp; decide)
-    (by simp [Ssw])
-    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
-  intro θ u
-  exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc.1.le
 
 theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
@@ -1338,6 +1306,170 @@ theorem unified_link_jump_mix_on_le (he : MeasurableSet event)
         (by simp) (by cases queue <;> simp <;> decide) (by simp) (both m).avg⟩
 
 end SelectedLinks
+
+section HostPauses
+
+/-- Tilting the OS load by the common duration slope cancels the host
+score in both phases before averaging the independent regime draws. -/
+private def hostPeak (h : H) (m : ℤ) (a : ℝ) (θ : HyperSpace H R) : ℝ :=
+  let l := {p.osLoad with slope := p.osLoad.slope - p.osPause.slope}
+  let c := a * p.mixtureCenter - (Real.log p.osPause.first + Real.log p.osPause.second)/2
+  let z := -p.osPause.logSd/2
+  let draw := fun k => θ (.hostRegimeParam h k m)
+  peakWork p.hostLoadCap l (θ (.xiHostOs h)) (draw .pauseLoad) *
+    (Real.exp c * Real.exp (a * p.mixtureWidth * draw .pauseMix)) *
+    Real.exp (z * draw .pauseFirst) * Real.exp (z * draw .pauseSecond)
+
+private theorem hostPeak_mean (h : H) (m : ℤ) (a : ℝ) :
+    MomentOn (((({.xiHostOs h} ∪ {.hostRegimeParam h .pauseLoad m}) ∪
+      {.hostRegimeParam h .pauseMix m}) ∪ {.hostRegimeParam h .pauseFirst m}) ∪
+      {.hostRegimeParam h .pauseSecond m}) (hostPeak (R := R) h m a) (hostMixTerm a) := by
+  have hc := (hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])).1.le
+  let l := {p.osLoad with slope := p.osLoad.slope - p.osPause.slope}
+  let L (θ : HyperSpace H R) := peakWork p.hostLoadCap l (θ (.xiHostOs h))
+    (θ (.hostRegimeParam h .pauseLoad m))
+  have hx := os_score (R := R) h
+  have hz := host_mark (R := R) h m .pauseLoad
+  have hL : MomentOn ({.xiHostOs h} ∪ {.hostRegimeParam h .pauseLoad m}) L
+      (queueMoments p.hostLoadCap 1 1 l p.osPause).1 :=
+    ⟨(hx.pair hz.toReads).comp (v := fun q => peakWork p.hostLoadCap l q.1 q.2)
+        (by unfold peakWork; fun_prop),
+      fun _ => mul_nonneg hc (Real.exp_pos _).le,
+      by rw [queueMoments_real]; exact mul_nonneg (mul_nonneg hc zero_le_one) (Real.exp_pos _).le,
+      work_mean l p.osPause hc hx hz (by simp)⟩
+  let c := a * p.mixtureCenter - (Real.log p.osPause.first + Real.log p.osPause.second)/2
+  have h₁ := hL.mulMark (host_mark h m .pauseMix) (by simp; decide)
+    (Real.exp_pos c).le (a * p.mixtureWidth)
+  have h₂ := h₁.mulMark (host_mark h m .pauseFirst) (by simp; decide) zero_le_one (-p.osPause.logSd/2)
+  have h₃ := h₂.mulMark (host_mark h m .pauseSecond) (by simp; decide) zero_le_one (-p.osPause.logSd/2)
+  simp only [queueMoments_real,one_mul,mul_one] at h₃
+  rw [hostMixTerm_real,mixedQueueTerm_real]
+  convert h₃ using 1
+  · rfl
+  simp only [l,c,mul_assoc,← Real.exp_add]
+  ring_nf
+
+local notation "hostMod" h:max m:max θ:max t:max =>
+  factor (θ (HyperCoord.hostRegimeParam h HostDraw.pauseModulation m))
+    (PathSample.hostGP (extractHyper θ) h HostGP.pause t)
+
+private theorem host_intensity_le (h : H) (m : ℤ) (θ : HyperSpace H R) (t : ℝ) :
+    let w := PathSample.hostPauseWeight (extractHyper θ) h m
+    let μ := w * PathSample.hostPauseMean₁ (extractHyper θ) h m +
+      (1-w) * PathSample.hostPauseMean₂ (extractHyper θ) h m
+    PathSample.hostBlockLoad (extractHyper θ) h m t 0 / μ ≤
+      hostMod h m θ t * ((hostPeak h m (1/2) θ + hostPeak h m (-(1/2)) θ)/2) := by
+  intro w μ
+  have hc := (hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])).1.le
+  let os := θ (.xiHostOs h)
+  let draw := fun k => θ (.hostRegimeParam h k m)
+  let x := Real.log p.osPause.first + p.osPause.slope * os + p.osPause.logSd * draw .pauseFirst
+  let y := Real.log p.osPause.second + p.osPause.slope * os + p.osPause.logSd * draw .pauseSecond
+  let u := p.mixtureCenter + p.mixtureWidth * draw .pauseMix
+  let l := p.osLoad.intercept + p.osLoad.slope * os + p.osLoad.sd * draw .pauseLoad +
+    sigmoid (p.loadModulationWidth * draw .pauseModulation) *
+      Real.tanh (PathSample.hostGP (extractHyper θ) h .pause t)
+  have hld : PathSample.hostBlockLoad (extractHyper θ) h m t 0 ≤ p.hostLoadCap * Real.exp l :=
+    mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc
+  have hp : 0 ≤ μ := add_nonneg
+    (mul_nonneg (sigmoid_pos u).le (Real.exp_pos x).le)
+    (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one u).le) (Real.exp_pos y).le)
+  have he (a : ℝ) : hostMod h m θ t * hostPeak h m a θ =
+      p.hostLoadCap * Real.exp l * Real.exp (a*u - (x+y)/2) := by
+    simp only [hostPeak,peakWork,factor,factorAt,draw,l,u,x,y,os]
+    rw [mul_left_comm]
+    simp only [mul_assoc,← Real.exp_add]
+    ring_nf
+  rw [div_eq_mul_inv]
+  refine (mul_le_mul hld (mixture_inverse x y u) (inv_nonneg.mpr hp)
+    (mul_nonneg hc (Real.exp_pos _).le)).trans_eq ?_
+  rw [← mul_div_assoc,← mul_div_assoc,mul_add (hostMod h m θ t),he,he,mul_add]
+
+private theorem host_caps (h : H) (m : ℤ) :
+    Covers {.swHostCells h, .swHostRateG h}
+      (fun θ : HyperSpace H R => fun u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
+      (fun θ => PathSample.hostPauseMean₁ (extractHyper θ) h m)
+      (fun θ => PathSample.hostPauseMean₂ (extractHyper θ) h m)
+      (fun θ => PathSample.hostPauseWeight (extractHyper θ) h m)
+      (fpHostPausedLoad,fpHostPausedRate) := by
+  have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
+  have plain : Covers {.swHostCells h, .swHostRateG h}
+      (fun θ : HyperSpace H R => fun u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
+      (fun θ => PathSample.hostPauseMean₁ (extractHyper θ) h m)
+      (fun θ => PathSample.hostPauseMean₂ (extractHyper θ) h m)
+      (fun θ => PathSample.hostPauseWeight (extractHyper θ) h m)
+      (queueMoments p.hostLoadCap 1 1 p.osLoad p.osPause) := by
+    refine covers_queue p.osLoad p.osPause hc.1.le
+      (hs.positive _ (by simp [WorldPrior.positiveInputs]))
+      (hs.positive _ (by simp [WorldPrior.positiveInputs]))
+      (os_score h) (host_mark h m .pauseLoad)
+      (host_mark h m .pauseFirst) (host_mark h m .pauseSecond)
+      (host_mark h m .pauseModulation) (host_driver h .pause)
+      (by simp) (by simp; decide)
+      (by simp) (by simp; decide)
+      (by simp)
+      (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
+    intro θ u
+    exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc.1.le
+  rw [fpHostPausedRate_eq,min_def]
+  split
+  · exact plain
+  have hz := host_mark (R := R) h m .pauseModulation
+  have both := (hostPeak_mean (R := R) h m (1/2)).halfSum (hostPeak_mean h m (-(1/2)))
+  exact ⟨plain.1,_,host_intensity_le h m,
+    modulated hz.toReads hz.law (host_driver h .pause) both.toReads
+      (by simp) (by simp; decide) (by simp) both.avg⟩
+
+theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
+          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (ratio * fpHostPausedLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
+          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
+      ≤ ENNReal.ofReal (ratio * fpHostPausedRate * (t - s))) := by
+  let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
+  have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
+  refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+    (sw := fun θ => (extractHyper θ) (.swHostCells h))
+    (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
+    (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
+    (lamSw' := fun v => PathSample.logNorm (Real.log p.hostSwitchRate.median) p.hostSwitchRate.logSd
+      (v ⟨.swHostRateG h, Or.inr rfl⟩))
+    (fun _ => rfl) (fun _ => rfl) (fun _ => pausedPath_zero _)
+    (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
+    (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
+    (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
+    (load := fun θ m u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
+    (w := fun θ m => PathSample.hostPauseWeight (extractHyper θ) h m)
+    (mean₁ := fun θ m => PathSample.hostPauseMean₁ (extractHyper θ) h m)
+    (mean₂ := fun θ m => PathSample.hostPauseMean₂ (extractHyper θ) h m)
+    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 0)
+    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 0)
+    (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 0).le)
+    (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 0).le hc.2.le).trans (softmaxLoad_lt_one _ 0).le)
+    (fun m => by
+      unfold PathSample.hostPauseWeight extractHyper extractHyperCoord; dsimp only
+      exact measurable_sigmoid.comp (measurable_const.add (measurable_const.mul
+        (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseMix m : HyperCoord H R)))))
+    (fun _ _ => sigmoid_pos _) (fun _ _ => sigmoid_lt_one _)
+    (fun m => by
+      unfold PathSample.hostPauseMean₁ PathSample.logNorm PathSample.xiOs
+        extractHyper extractHyperCoord; dsimp only; fun_prop)
+    (fun m => by
+      unfold PathSample.hostPauseMean₂ PathSample.logNorm PathSample.xiOs
+        extractHyper extractHyperCoord; dsimp only; fun_prop)
+    (fun _ _ => PathSample.logNorm_pos _ _ _) (fun _ _ => PathSample.logNorm_pos _ _ _)
+    (cell₁ := fun ω m => ω (.hostPauseCells h 0 m))
+    (cell₂ := fun ω m => ω (.hostPauseCells h 1 m))
+    (fun m => measurable_pi_apply (DynCoord.hostPauseCells h 0 m : DynCoord H R))
+    (fun m => measurable_pi_apply (DynCoord.hostPauseCells h 1 m : DynCoord H R))
+    (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 0 m))
+    (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 1 m))
+    fpHostPausedLoad_nonneg fpHostPausedRate_nonneg (host_caps h) hst
+
+end HostPauses
 
 theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal

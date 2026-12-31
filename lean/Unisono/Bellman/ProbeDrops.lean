@@ -921,11 +921,16 @@ inductive ProbeScreen where
   | outage
   | mac
   | fifo
+  | hosts
   deriving DecidableEq
 
 def ProbeScreen.stalls : ProbeScreen → Bool
   | .outage => false
   | _ => true
+
+def ProbeScreen.fifoPaid : ProbeScreen → Bool
+  | .fifo | .hosts => true
+  | _ => false
 
 /-- A physical obstruction at s, with no reference to the controller's
 chosen send time or packet index. For storm loss, s is the departure
@@ -933,7 +938,9 @@ from the host. The shared medium is sampled at the corresponding
 sender reference time, just as in lossInputsAt. For a slow packet,
 s is the time of transmission. With FIFO exposure paid, a late release
 requires a late host. A timely host passing through an empty FIFO has
-zero link wait, and its MAC queue must also be clear at release. -/
+zero link wait, and its MAC queue must also be clear at release.
+With both host queues paid, any nonnegative deadline missed by a
+delivered packet was already missed on arrival at the kernel. -/
 def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .outage) : Prop :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
@@ -944,10 +951,11 @@ def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .ou
     ((0 < Processes.backlog (PathSample.mediumStorm θ ω i) s ∨
       0 < Processes.backlog (PathSample.channelStorm θ ω) ct) ∧
       0 < Processes.backlog (PathSample.stormLoss θ ω i j) s) ∨
-    (δ < rel - s ∧ (screen = .fifo → δ < lv - s)) ∨
+    (δ < rel - s ∧ (screen.fifoPaid = true → δ < lv - s) ∧ (screen = .hosts → δ < 0)) ∨
     (rel - s ≤ δ ∧ ((screen.stalls = true → Processes.backlog (PathSample.macHolPaused θ ω i j) rel = 0) ∧
-        (screen = .fifo → rel = lv)) ∧
-      ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s)
+        (screen.fifoPaid = true → rel = lv)) ∧
+      ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
+        (screen = .hosts → rel = s ∧ δ < PathSample.reaches θ ω dep i j s q - s))
 
 /-- Look for one obstruction in either direction. The forward share
 is a free parameter of the analysis and can depend on the route. -/
@@ -955,18 +963,39 @@ def routeObstacle (z d forward : ℝ) (s : Time) (screen : ProbeScreen := .outag
   obstructionAt dep p dep.sender (dep.host r) z forward s screen ∨
     obstructionAt dep p (dep.host r) dep.sender z (d-forward) s screen
 
-/-- Use the whole slot for the MAC queue. A FIFO pause needs to be
-excluded only while the host could still meet its one-way deadline. -/
+/-- Each host can send on one leg and receive on the other. Test
+both hosts over the whole slot, just like the MAC queue. FIFO waits
+matter only while the host can meet its one-way deadline. -/
 def queuesClear (i j : H) (x y endFifo : ℝ) (screen : ProbeScreen) : Prop :=
   (∀ u, x < rs u → rs u ≤ y → screen.stalls = true →
     Processes.backlog (PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
-  (∀ u, x < rs u → rs u ≤ endFifo → screen = .fifo →
-    Processes.backlog (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0)
+  (∀ u, x < rs u → rs u ≤ endFifo → screen.fifoPaid = true →
+    Processes.backlog (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
+  (∀ u, x < rs u → rs u ≤ y → screen = .hosts →
+    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i) u = 0 ∧
+    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0)
 
 private theorem physical_mono {i j : H} {t d δ : ℝ} {q : ℕ}
     (ho : physicalObstacle dep p i j t q d) (hδ : δ ≤ d) : physicalObstacle dep p i j t q δ :=
   ho.imp_right fun h => h.imp_right fun h => h.imp (hδ.trans_lt ·) fun ⟨a,h,ha⟩ =>
     ⟨a,h,hδ.trans_lt ha⟩
+
+/-- A timely kernel arrival falls inside the attempt. On an interval
+clear of receiver backlog the userspace observation has the same time. -/
+private theorem late_at_kernel {i j : H} {t a δ : ℝ} {q : ℕ}
+    (ha : (W).network.deliver i j t q = some a) (hlate : δ < a-t)
+    (hc : ∀ u, t ≤ u → u-t ≤ δ →
+      Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0) :
+    δ < PathSample.reaches (extractHyper p.1) (extractDyn p.2) dep i j t q - t := by
+  by_contra! h
+  have he := hc _ (PathSample.s_lt_reaches (extractHyper p.1) (extractDyn p.2) dep i j t q).le h
+  change PathSample.delivery (extractHyper p.1) (extractDyn p.2) dep i j t q = some a at ha
+  unfold PathSample.delivery at ha
+  split at ha
+  · contradiction
+  rw [Option.some.injEq,PathSample.observed,he,add_zero] at ha
+  rw [← ha] at hlate
+  exact h.not_gt hlate
 
 private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {screen : ProbeScreen}
     (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.retry z) p)
@@ -980,14 +1009,20 @@ private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {sc
   have hlv : t ≤ lv := le_add_of_nonneg_right (backlog_nonneg _ _)
   have hrel : lv ≤ rel := le_add_of_nonneg_right (backlog_nonneg _ _)
   have h₁ := hl.trans_le (((W).clock dep.sender).strictMono.monotone hlv)
-  have free (htime : lv - t ≤ δ) (hs : screen = .fifo) : rel = lv := by
-    have hb := hc.2 lv h₁ (huF lv hlv (htime.trans hδ)) hs
+  have prompt (hs : screen = .hosts) : lv = t := by
+    change t + _ = t
+    rw [(hc.2.2 t hl ht hs).1,add_zero]
+  have free (htime : lv - t ≤ δ) (hs : screen.fifoPaid = true) : rel = lv := by
+    have hb := hc.2.1 lv h₁ (huF lv hlv (htime.trans hδ)) hs
     change lv + _ = lv
     rw [hb,add_zero]
   by_cases hr : δ < rel - t
-  · refine ⟨t,hl,ht,.inr (.inr (.inl ⟨hr,fun hs => ?_⟩))⟩
-    by_contra! h
-    exact hr.not_ge (by rw [free h hs]; exact h)
+  · have late (hs : screen.fifoPaid = true) : δ < lv - t := by
+      by_contra! h
+      exact hr.not_ge (by rw [free h hs]; exact h)
+    refine ⟨t,hl,ht,.inr (.inr (.inl ⟨hr,late,fun hs => ?_⟩))⟩
+    have h := late (congrArg ProbeScreen.fifoPaid hs)
+    rwa [prompt hs,sub_self] at h
   have h₂ := h₁.trans_le (((W).clock dep.sender).strictMono.monotone hrel)
   have h₃ := hu rel (hlv.trans hrel) ((le_of_not_gt hr).trans hδ)
   rcases ho with hout|hs|hr'|⟨a,ha,hlate⟩
@@ -995,8 +1030,13 @@ private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {sc
   · exact ⟨lv,h₁,(((W).clock dep.sender).strictMono.monotone hrel).trans h₃,
       .inr (.inl (of_decide_eq_true hs))⟩
   · exact (hr hr').elim
-  exact ⟨t,hl,ht,.inr (.inr (.inr ⟨le_of_not_gt hr,⟨hc.1 rel h₂ h₃,
-    free ((sub_le_sub_right hrel _).trans (le_of_not_gt hr))⟩,q,a,he,ha,hlate⟩))⟩
+  have noFifo := free ((sub_le_sub_right hrel _).trans (le_of_not_gt hr))
+  refine ⟨t,hl,ht,.inr (.inr (.inr ⟨le_of_not_gt hr,⟨hc.1 rel h₂ h₃,noFifo⟩,
+    q,a,he,ha,hlate,fun hs =>
+      ⟨(noFifo (congrArg ProbeScreen.fifoPaid hs)).trans (prompt hs),?_⟩⟩))⟩
+  exact late_at_kernel dep p ha hlate fun u htu htime =>
+    (hc.2.2 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
+      (hu u htu (htime.trans hδ)) hs).2
 
 private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
     (ht : t ≤ s) (hs : s-t ≤ d + E*(tp).tick) :
@@ -1053,8 +1093,8 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
   obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
   refine failedCell_map dep la c kn p r hc ?_
   exact fun _ _ _ h => obstacle_of_attempt dep la c kn hk r p hf hforward h
-    ⟨(fun _ _ _ h => by cases h),fun _ _ _ h => by cases h⟩
-    ⟨(fun _ _ _ h => by cases h),fun _ _ _ h => by cases h⟩
+    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid])
+    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid])
 
 /-- A test on the world path. Only the clocks, capture times, route
 and physical packet fields are read. No policy, sent log or actual

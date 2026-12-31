@@ -596,8 +596,7 @@ private theorem route_mixed_jump (queue : LinkQueue) {i j : H} (hij : i ≠ j) (
         (Real.log queue.duration.first + Real.log queue.duration.second)/2 +
         (queue.load.sd^2 + (a * pop.mixtureWidth)^2 + queue.duration.logSd^2/2)/2) := by
     unfold term
-    rw [routeMixTerm,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq,sq,sq]
-    rfl
+    exact mixedQueueTerm_real _ _ _ _ _
   have hn (a) : 0 ≤ term a := by
     rw [hm]
     exact mul_nonneg (mul_nonneg hc (hb a)) (Real.exp_pos _).le

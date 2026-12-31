@@ -1842,7 +1842,7 @@ def sampledQueueRate (rate : K) (block : Nat) (work jumps : K) (clipped : Bool) 
 /-- Per speaker, in frames per second. Capture FIFO spill, sender
 pause at the clipped callback and receiver pause at the cutoff. -/
 def supplyHostRates (rate : K) (block : Nat) : K × K × K :=
-  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let os : K × K := hostPauseMoments
   let host := sampledQueueRate rate block (sMul queueModulationRatio os.1) (sMul queueModulationRatio os.2)
   ((disruptionRates rate block).2.2, host true, host false)
 
@@ -2793,14 +2793,9 @@ def separateOutageStarts (pi bound : K) (pairs : Nat) : K :=
 The two log-duration innovations have coefficient minus one half. -/
 def routeMixTerm (pi bound : K) (pairs : Nat) (a : K)
     (l : Unisono.Spec.Logit K) (d : Unisono.Spec.Durations K) (sensitivity : K) : K :=
-  let two := sAdd s1 s1
   let slope := sSub (sSub l.slope d.slope) (sMul a sensitivity)
   let score := Transit.gatedMoment pi slope bound pairs true
-  let center := sSub (sAdd (sAdd l.intercept s1) (sMul a prior.mixtureCenter))
-    (sDiv (sAdd (sLog d.first) (sLog d.second)) two)
-  let variance := sAdd (sAdd (square l.sd) (square (sMul a prior.mixtureWidth)))
-    (sDiv (square d.logSd) two)
-  sMul (sMul prior.linkLoadCap score) (sExp (sAdd center (sDiv variance two)))
+  mixedQueueTerm prior.linkLoadCap score a l d
 
 def outageMixTerm (pi bound : K) (pairs : Nat) (a : K) : K :=
   routeMixTerm pi bound pairs a prior.outageLoad prior.outage prior.stormMixSensitivity
@@ -2900,6 +2895,12 @@ def fifoExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
   let front := exposureAt cfg (replyLag p d) load rate
   let back := slotExposure cfg p d load rate
   sAdd (legExposure cfg p pi d bound pairs true) (sDiv (sAdd front back) (sAdd s1 s1))
+
+/-- One host per leg, covering both sending and receiving at that
+host over the same attempt. No independence from link selection is needed. -/
+def hostExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d : K) : K :=
+  let (load,starts) : K × K := hostPauseMoments
+  slotExposure cfg p d (sMul queueModulationRatio load) (sMul queueModulationRatio starts)
 
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping

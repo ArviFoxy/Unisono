@@ -394,6 +394,34 @@ def queueMoments (cap endpoints variance : K) (load : Unisono.Spec.Logit K)
   (sMul scale (sExp (sAdd bound (sDiv workVar (sQ 2 1)))),
    sMul (sMul scale freq) (sExp (sAdd bound (sDiv rateVar (sQ 2 1)))))
 
+/-- One sign of the half-logit in the geometric mean bound on
+two-phase queue starts. The score moment accounts for the shared
+dependence of load, durations and mixture on the environment. -/
+def mixedQueueTerm (cap score a : K) (l : Unisono.Spec.Logit K)
+    (d : Unisono.Spec.Durations K) : K :=
+  let two := sAdd s1 s1
+  let center := sSub (sAdd (sAdd l.intercept s1) (sMul a prior.mixtureCenter))
+    (sDiv (sAdd (sLog d.first) (sLog d.second)) two)
+  let variance := sAdd (sAdd (squared l.sd) (squared (sMul a prior.mixtureWidth)))
+    (sDiv (squared d.logSd) two)
+  sMul (sMul cap score) (sExp (sAdd center (sDiv variance two)))
+
+/-- The OS score has unit variance. Only the load and durations
+depend on it, so the same score moment works for both signs. -/
+def hostMixTerm (a : K) : K :=
+  let diff := sSub prior.osLoad.slope prior.osPause.slope
+  let score := sExp (sDiv (squared diff) (sAdd s1 s1))
+  mixedQueueTerm prior.hostLoadCap score a prior.osLoad prior.osPause
+
+/-- Host work and start rate before time modulation. For skewed
+mixtures the sum of reciprocal durations can still be smaller. -/
+def hostPauseMoments : K × K :=
+  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let two := sAdd s1 s1
+  let half := sDiv s1 two
+  let mixed := sDiv (sAdd (hostMixTerm half) (hostMixTerm (sNeg half))) two
+  (os.1, sMin os.2 mixed)
+
 /-- Persistent timestamp bias. A regime draws an episode load, an
 independent duration mean, and an independent signed amplitude. The
 duration and its reciprocal have the same lognormal spread factor.
@@ -480,7 +508,7 @@ def callbackTailFourth : K :=
     (sDiv (sMul (squared (squared four)) (sExp (sNeg four))) (AlgScalar.ofNat 24))
 
 def disruptionMoments : K × K × K :=
-  let os := queueMoments prior.hostLoadCap s1 s1 prior.osLoad prior.osPause
+  let os : K × K := hostPauseMoments
   let link := queueMoments prior.linkLoadCap (sQ 2 1) networkVariance prior.linkLoad prior.linkPause
   let outage := queueMoments prior.linkLoadCap (sQ 2 1) networkVariance prior.outageLoad prior.outage
   let medium := queueMoments prior.hostLoadCap s1 networkVariance prior.mediumLoad prior.mediumStorm

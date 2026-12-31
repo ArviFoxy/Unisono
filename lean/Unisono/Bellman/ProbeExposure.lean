@@ -2,10 +2,11 @@
 module
 public import Unisono.Bellman.ProbeOutage
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
+import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 /-!
-# Probe slots exposed to link outages, FIFO pauses and MAC stalls
+# Probe slots exposed to host pauses, link outages, FIFO pauses and MAC stalls
 
 Align one lattice of possible attempts to each capture. Account for a
 slot touched by the selected queues once, across all failed quarters
@@ -114,11 +115,12 @@ end Shift
 section Exposure
 variable (i j : H)
 /-- The queues whose activity can be priced before revealing
-the packet draws. Both use the same capture and probe clocks. -/
+the packet draws. All use the same capture and probe clocks. -/
 inductive ProbeQueue where
   | outage
   | stall
   | fifo
+  | host
 
 variable (kind : ProbeQueue)
 
@@ -127,12 +129,14 @@ def queueWork (p : U) : Time → ℝ :=
   | .outage => linkWork i j p
   | .stall => stallWork i j p
   | .fifo => fifoWork i j p
+  | .host => PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i
 
 private def queueRates (B : ℝ) (pairs : ℕ) : ℝ × ℝ :=
   match kind with
   | .outage => (routeOutageLoad Real.pi B pairs, routeOutageStarts Real.pi B pairs)
   | .stall => routeStallMoments Real.pi B pairs
   | .fifo => routeFifoMoments Real.pi B pairs
+  | .host => (queueModulationRatio * fpHostPausedLoad, queueModulationRatio * fpHostPausedRate)
 
 local notation "X" => queueWork (R := R) i j kind
 local notation "gate" B:max => Transit.gate (R := R) i j B
@@ -142,7 +146,8 @@ private theorem queue_meas : WorkMeasurable X := by
   cases kind
   · exact workMeasurable_outage i j
   · exact workMeasurable_macHolPaused i j
-  exact workMeasurable_linkPaused i j
+  · exact workMeasurable_linkPaused i j
+  exact workMeasurable_hostPaused i
 
 omit support [DecidableEq H] in
 private theorem queue_tame (p : U) : Tame (X p) := by
@@ -161,8 +166,14 @@ private theorem queue_inc (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   · exact route_inc hij B pairs
   · have h := route_stalls (R := R) hij B pairs
     exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
-  have h := route_fifo (R := R) hij B pairs
-  exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
+  · have h := route_fifo (R := R) hij B pairs
+    exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
+  -- The host workload can depend on the path through the shared load cap.
+  -- Removing the route indicator only increases this nonnegative integral.
+  rw [queueRates,queueModulationRatio,QueueModulation.ratioAt_real]
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le fpHostPausedLoad_nonneg,fun s t hst => ?_⟩
+  exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p)
+    (unified_hostPaused_inc_and_jump_le_modulated i hst).1
 
 private theorem queue_jump (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     0 ≤ (queueRates kind B pairs).2 ∧ ∀ s t, s ≤ t →
@@ -172,8 +183,12 @@ private theorem queue_jump (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   · exact route_jump hij B pairs
   · have h := route_stalls (R := R) hij B pairs
     exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
-  have h := route_fifo (R := R) hij B pairs
-  exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
+  · have h := route_fifo (R := R) hij B pairs
+    exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
+  rw [queueRates,queueModulationRatio,QueueModulation.ratioAt_real]
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le fpHostPausedRate_nonneg,fun s t hst => ?_⟩
+  refine le_trans (measure_mono ?_) (unified_hostPaused_inc_and_jump_le_modulated i hst).2
+  exact fun _ h => h.2
 
 /-- The queue may already be busy at the start. Its work can also
 increase at any instant of the attempted exchange, including its end. -/
@@ -580,18 +595,21 @@ when the identity and number of unexposed attempts become known. -/
 def hitLeg (i j : H) (x width fifoWidth : ℝ) (p : U) (n : ℕ) : Prop :=
   touched dep i j .outage x width p n ∨
     (screen.stalls = true ∧ touched dep i j .stall x width p n) ∨
-    (screen = .fifo ∧ touched dep i j .fifo x fifoWidth p n)
+    (screen.fifoPaid = true ∧ touched dep i j .fifo x fifoWidth p n) ∨
+    (screen = .hosts ∧ touched dep i j .host x width p n)
 
 private theorem hitLeg_meas (i j : H) (x width fifoWidth : ℝ) (n : ℕ) :
     MeasurableSet {p | hitLeg dep screen i j x width fifoWidth p n} :=
   (touched_meas dep i j .outage x width n).union
     (((MeasurableSet.const _).inter (touched_meas dep i j .stall x width n)).union
-      ((MeasurableSet.const _).inter (touched_meas dep i j .fifo x fifoWidth n)))
+      (((MeasurableSet.const _).inter (touched_meas dep i j .fifo x fifoWidth n)).union
+        ((MeasurableSet.const _).inter (touched_meas dep i j .host x width n))))
 
 def legBill (i j : H) (B x width fifoWidth : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let loss := touchCharge dep i j .outage B x width p n
   let base := if screen.stalls then loss + touchCharge dep i j .stall B x width p n else loss
-  if screen = .fifo then base + touchCharge dep i j .fifo B x fifoWidth p n else base
+  let links := if screen.fifoPaid then base + touchCharge dep i j .fifo B x fifoWidth p n else base
+  if screen = .hosts then links + touchCharge dep i j .host B x width p n else links
 
 private theorem legBill_ge {i j : H} {p : U} {B x width f : ℝ} {n : ℕ}
     (hg : p ∈ Transit.gate i j B) (ha : hitLeg dep screen i j x width f p n) :
@@ -599,29 +617,36 @@ private theorem legBill_ge {i j : H} {p : U} {B x width f : ℝ} {n : ℕ}
   unfold legBill
   have covered (kind u) (h : touched dep i j kind x u p n) :
       touchCharge dep i j kind B x u p n = 1 := ite_eq_left ⟨hg,h⟩
-  rcases ha with h|⟨hs,h⟩|⟨hf,h⟩
-  · rw [covered _ _ h]
-    split_ifs <;> first
-      | exact le_rfl
-      | exact le_add_right le_rfl
-      | exact le_add_right (le_add_right le_rfl)
-  · simp only [hs,ite_true,covered _ _ h]
+  have extend (P : Prop) [Decidable P] {a b : ℝ≥0∞} (h : 1 ≤ a) :
+      1 ≤ if P then a + b else a := by
     split
-    · exact le_add_right (le_add_left le_rfl)
+    · exact le_add_right h
+    exact h
+  rcases ha with h|⟨hs,h⟩|⟨hf,h⟩|⟨hh,h⟩
+  · exact extend _ (extend _ (extend _ (covered _ _ h).ge))
+  · refine extend _ (extend _ ?_)
+    rw [ite_eq_left hs,covered _ _ h]
     exact le_add_left le_rfl
-  rw [ite_eq_left hf,covered _ _ h]
+  · refine extend _ ?_
+    rw [ite_eq_left hf,covered _ _ h]
+    exact le_add_left le_rfl
+  rw [ite_eq_left hh,covered _ _ h]
   exact le_add_left le_rfl
 
 /-- The outgoing and returning legs can have different FIFO windows.
-The slot count always pays for the sum of the two exposures. -/
+Charge each host once per attempt, on its outgoing leg, for the full
+window that contains both its send and any timely receipt. -/
 def sidePrice (d B f : ℝ) (pairs : ℕ) : ℝ :=
   let base := legExposure cfg tp Real.pi d B pairs screen.stalls
   let rate := routeFifoMoments Real.pi B pairs
-  if screen = .fifo then base + exposureAt cfg f rate.1 rate.2 else base
+  let links := if screen.fifoPaid then base + exposureAt cfg f rate.1 rate.2 else base
+  if screen = .hosts then links + hostExposure cfg tp d else links
 
 def meanPrice (d B : ℝ) (pairs : ℕ) : ℝ :=
-  if screen = .fifo then fifoExposure cfg tp Real.pi d B pairs
-  else legExposure cfg tp Real.pi d B pairs screen.stalls
+  match screen with
+  | .hosts => fifoExposure cfg tp Real.pi d B pairs + hostExposure cfg tp d
+  | .fifo => fifoExposure cfg tp Real.pi d B pairs
+  | _ => legExposure cfg tp Real.pi d B pairs screen.stalls
 
 omit pop support [DecidableEq H] in
 private theorem ping_nonneg (hk : TightKnobsValid kn) {d : ℝ} (hd : 0 ≤ d) :
@@ -635,15 +660,18 @@ private theorem meanPrice_sum (d B : ℝ) (pairs : ℕ) :
     let avg := meanPrice dep la c kn screen d B pairs
     avg + avg = sidePrice dep la c kn screen d B (replyLag tp d) pairs +
       sidePrice dep la c kn screen d B (w d) pairs := by
-  by_cases h : screen = .fifo
-  · subst screen
-    let a := legExposure cfg tp Real.pi d B pairs true
-    let rate := routeFifoMoments Real.pi B pairs
-    let x := exposureAt cfg (replyLag tp d) rate.1 rate.2
-    let y := slotExposure cfg tp d rate.1 rate.2
-    change a + (x+y)/(1+1) + (a + (x+y)/(1+1)) = a + x + (a+y)
+  let a := legExposure cfg tp Real.pi d B pairs true
+  let rate := routeFifoMoments Real.pi B pairs
+  let x := exposureAt cfg (replyLag tp d) rate.1 rate.2
+  let y := slotExposure cfg tp d rate.1 rate.2
+  let h := hostExposure cfg tp d
+  cases screen
+  · rfl
+  · rfl
+  · change a + (x+y)/(1+1) + (a + (x+y)/(1+1)) = a + x + (a+y)
     ring
-  simp only [meanPrice,sidePrice,ite_eq_right h]
+  change a + (x+y)/(1+1) + h + (a + (x+y)/(1+1) + h) = a + x + h + (a+y+h)
+  ring
 
 private theorem legBill_rate (i j : H) (hij : i ≠ j) {d f : ℝ}
     (B x : ℝ) (hw : 0 ≤ w d) (hf : 0 ≤ f) (pairs : ℕ) :
@@ -656,7 +684,8 @@ private theorem legBill_rate (i j : H) (hij : i ≠ j) {d f : ℝ}
   cases screen
   · exact h .outage hw
   · exact (h .outage hw).add (h .stall hw)
-  exact ((h .outage hw).add (h .stall hw)).add (h .fifo hf)
+  · exact ((h .outage hw).add (h .stall hw)).add (h .fifo hf)
+  exact (((h .outage hw).add (h .stall hw)).add (h .fifo hf)).add (h .host hw)
 
 def affected (d : ℝ) (p : U) (n l : ℕ) : Prop :=
   let x := offsetAt dep la c kn τ d l
@@ -703,7 +732,16 @@ private theorem affected_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
     unfold fifoWork PathSample.linkPaused
     dsimp only
     rw [h 0,h 1]
-  simp only [affected,hitLeg,touched,moved,hc,hs,queueWork,hw,hsw,hfw]
+  have hhost (i : H) : PathSample.hostPaused (extractHyper θ) (extractDyn ω) i =
+      PathSample.hostPaused (extractHyper θ) (extractDyn ω') i := by
+    have h (k : Fin 2) : (fun m => extractDyn ω (.hostPauseCells i k m)) =
+        (fun m => extractDyn ω' (.hostPauseCells i k m)) := by
+      funext m
+      unfold extractDyn
+      rw [ha (.hostPauseCells i k m) (by simp [isLinkPktCoordGe])]
+    unfold PathSample.hostPaused
+    rw [h 0,h 1]
+  simp only [affected,hitLeg,touched,moved,hc,hs,queueWork,hw,hsw,hfw,hhost]
 
 def slotBill (d B : ℝ) (l : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let x := offsetAt dep la c kn τ d l
@@ -989,9 +1027,10 @@ local notation "atIx" d:max j:max => offsetAt dep la c kn τ d j
 local notation "fwd" => linkWork (R := R) i₀ j₀
 local notation "rev" => linkWork (R := R) j₀ i₀
 
-private theorem clear_of_unhit (u v : H) {p : U} {d f : ℝ} {n j l : ℕ}
+private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n j l : ℕ}
     (hw : 0 ≤ w d) (hf : 0 ≤ f)
-    (hc : ¬hitLeg dep screen u v (atIx d (j+l)) (w d) f p n) :
+    (hc : ¬hitLeg dep screen u v (atIx d (j+l)) (w d) f p n)
+    (hr : ¬hitLeg dep screen v u (atIx d (j+l)) (w d) f' p n) :
     queuesClear dep p u v (now p n + (atIx d j + l*w d))
       (now p n + (atIx d j + l*w d) + w d) (now p n + (atIx d j + l*w d) + f) screen := by
   have h : atIx d j + l*w d = atIx d (j+l) := by
@@ -1002,9 +1041,15 @@ private theorem clear_of_unhit (u v : H) {p : U} {d f : ℝ} {n j l : ℕ}
   · intro t ha hb hs
     exact le_antisymm (le_of_not_gt fun h => hc
       (.inr (.inl ⟨hs,touched_of_busy dep u v .stall p n hw ha hb h⟩))) (backlog_nonneg _ _)
+  constructor
+  · intro t ha hb hs
+    exact le_antisymm (le_of_not_gt fun h => hc
+      (.inr (.inr (.inl ⟨hs,touched_of_busy dep u v .fifo p n hf ha hb h⟩)))) (backlog_nonneg _ _)
   intro t ha hb hs
-  exact le_antisymm (le_of_not_gt fun h => hc
-    (.inr (.inr ⟨hs,touched_of_busy dep u v .fifo p n hf ha hb h⟩))) (backlog_nonneg _ _)
+  exact ⟨le_antisymm (le_of_not_gt fun h => hc
+      (.inr (.inr (.inr ⟨hs,touched_of_busy dep u v .host p n hw ha hb h⟩)))) (backlog_nonneg _ _),
+    le_antisymm (le_of_not_gt fun h => hr
+      (.inr (.inr (.inr ⟨hs,touched_of_busy dep v u .host p n hw ha hb h⟩)))) (backlog_nonneg _ _)⟩
 
 private theorem empty_at {p : U} {s d : ℝ} {n j l : ℕ} (hw : 0 ≤ w d)
     (hc : ¬affected dep la c kn r τ screen d p n (j+l))
@@ -1092,10 +1137,10 @@ theorem remaining_others {p : U} {d cut z : ℝ} {m k n : ℕ}
   have hphy := physical_of_retry dep la c kn hk r p hf hr hg hd (hsides.1.trans (hl.trans hlo))
     ((hhi.le.trans hu).trans hsides.2) (retry_of_bounded dep la c kn p r hbound)
   obtain ⟨s,ha,hb,hx⟩ := obstacle_of_attempt dep la c kn hk r p hf hfwd hphy
-    (clear_of_unhit dep la c kn τ screen i₀ j₀ (j := j) (l := q) hw.le
-      (ping_nonneg dep la c kn hk hf.nonneg) (fun h => hclear (.inl h)))
-    (clear_of_unhit dep la c kn τ screen j₀ i₀ (j := j) (l := q) hw.le hw.le
-      (fun h => hclear (.inr h)))
+    (clear_of_unhit dep la c kn τ screen i₀ j₀ (j := j) (l := q) (f' := w d) hw.le
+      (ping_nonneg dep la c kn hk hf.nonneg) (fun h => hclear (.inl h)) (fun h => hclear (.inr h)))
+    (clear_of_unhit dep la c kn τ screen j₀ i₀ (j := j) (l := q) (f' := replyLag tp d) hw.le hw.le
+      (fun h => hclear (.inr h)) (fun h => hclear (.inl h)))
   exact ⟨hlo,hhi,s,ha,hb,hx,empty_at dep la c kn r τ screen hw.le hclear ha hb⟩
 
 end Failures
@@ -1369,7 +1414,8 @@ remaining event and the number of attempts available for selection. -/
 def historyShare (pairs : ℕ) :=
   min (exposureFor dep la c kn .outage budgets δ cut z β m k pairs)
     (min (exposureFor dep la c kn .mac budgets δ cut z β m k pairs)
-      (exposureFor dep la c kn .fifo budgets δ cut z β m k pairs))
+      (min (exposureFor dep la c kn .fifo budgets δ cut z β m k pairs)
+        (exposureFor dep la c kn .hosts budgets δ cut z β m k pairs)))
 
 include hk in
 private theorem admissionOutage_le_history [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
@@ -1379,7 +1425,8 @@ private theorem admissionOutage_le_history [Fintype H] (hR : 0 < R) (hf : ∀ j,
       historyShare dep la c kn budgets δ cut z β m k pairs :=
   le_min (admissionOutage_le_for dep la c kn hk .outage budgets δ cut z β m k hR hf hd hz hβ pairs)
     (le_min (admissionOutage_le_for dep la c kn hk .mac budgets δ cut z β m k hR hf hd hz hβ pairs)
-      (admissionOutage_le_for dep la c kn hk .fifo budgets δ cut z β m k hR hf hd hz hβ pairs))
+      (le_min (admissionOutage_le_for dep la c kn hk .fifo budgets δ cut z β m k hR hf hd hz hβ pairs)
+        (admissionOutage_le_for dep la c kn hk .hosts budgets δ cut z β m k hR hf hd hz hβ pairs)))
 
 /-- Moving the grid can change which opportunities are clear. Keep
 each price paired with the residual for its own grid, retaining the
