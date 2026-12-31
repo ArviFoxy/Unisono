@@ -5708,6 +5708,14 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let exhausted := (List.range (population.retryLimit + 1)).foldl (fun p _ =>
     p * population.failureCap) (1 : Float)
   let budget := ProbeGrid.MarkBudget.retry limit
+  let u : Float := ProbeGrid.noRetryFloor none
+  let screened := ProbeGrid.MarkBudget.screen limit (some u)
+  check (u == population.failureCap && close (ProbeGrid.noRetryFloor (some (0 : Float))) (u/2) &&
+      ProbeGrid.failureRisk pi 1 0 none == 0 && ProbeGrid.macCut screened ≥ u &&
+      ProbeGrid.trialRisk budget ≤ ProbeGrid.trialRisk screened &&
+      macRetryBackoffK u u == 0 &&
+      (population.retryLimit == 0 || u == 0 || macRetryBackoffK u (u/2) > 0))
+    "the MAC cutoff excludes a retry even at equality, lowering it permits backoff"
   let drop := population.drop
   let switchLaw := population.linkSwitchRate
   let oneChange := 1 / (switchLaw.median * Float.exp (switchLaw.logSd^2 / 2))
@@ -11657,33 +11665,54 @@ uniform grid illustrates the trade between a larger excluded set and
 more room for variable delays. The receiver never tests this cutoff. -/
 private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (cut transit gate reserve z tilt : Fin R → Float)
-    (pairs m k : Nat) (fast outageCost available : Float) : IO Unit := do
+    (pairs m k : Nat) (fast outageCost available : Float) (row : Option Nat := none) : IO Unit := do
   let width := ProbeGrid.releaseWindow cfg p d
   let n := ProbeGrid.attempts p d
   let avg (f : Fin R → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0 else f r
+  -- Equal steps between zero and the physical cap. Only the cap
+  -- itself removes the charge for high failure logits.
+  let test : ProbeGrid.RetryScreen Float := match row with
+    | none => .exhaustion
+    | some j => .clear (if j == pairs+1 then none else
+        some (Float.log (j.toFloat / (pairs+1-j).toFloat)))
+  let slots (r : Fin R) := ProbeGrid.headerSlots cfg p d (transit r)
+  let lines := Vector.ofFn fun r =>
+    ProbeGrid.exposureLine p d (z r) (slots r) m k test.floor
   for i in [:pairs+1] do
     let g (r : Fin R) := gate r * ((i+1).toFloat / (pairs+1).toFloat)
     let pass (r : Fin R) := min (cut r) (g r)
     let band := avg fun r => ProbeGrid.pathBand pi (g r) (cut r) pairs
     let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (pass r) (z r) (tilt r)
     let queues := avg fun r =>
-      let slots := ProbeGrid.headerSlots cfg p d (transit r)
-      let line := ProbeGrid.exposureLine p d (z r) slots m k
       let exposure := ProbeGrid.fifoExposure cfg p pi d (pass r) pairs +
         ProbeGrid.survivingExposure cfg p pi d (pass r) pairs
-      ProbeGrid.combinedShare slots exposure line
+      ProbeGrid.combinedShare (slots r) exposure (lines.get r)
     let nic := avg fun r => ProbeGrid.interfaceRisk pi (pass r) (reserve r) pairs
     -- Half the spare time is split between the two beacon waits.
     let cap (r : Fin R) := ProbeGrid.interfaceRoom d (g r) (reserve r) / 4
     let beacon := avg fun r => ProbeGrid.beaconRisk pi (pass r) width (cap r)
+    let failure := avg fun r => ProbeGrid.failureRisk pi (pass r) width test.ceiling
     let spare := avg fun r => ProbeGrid.afterBeacons d (g r) (reserve r) (cap r)
     let before := available - outageCost*(band+drop+queues+nic)
-    let after := before - outageCost*beacon
-    unless [band,drop,queues,nic,beacon].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+    let after := before - outageCost*(beacon+failure)
+    unless [band,drop,queues,nic,beacon,failure].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
         (List.finRange R).all (fun r => 0 < cap r && g r ≤ d) &&
         agrees spare (2 * avg cap) && after.isFinite && after ≤ before do
       throw (IO.userError "Invalid beacon or propagation charge")
+    if let some j := row then
+      let u : Float := ProbeGrid.noRetryFloor test.ceiling
+      unless test.floor == some u && (List.finRange R).all (fun r =>
+          macRetryBackoffK u (ProbeGrid.macCut (.screen (z r) test.floor)) == 0) do
+        throw (IO.userError "Retry-free probe test admitted a backoff")
+      IO.println (s!"{label} request retries at {fmtF (1000*d) 6} ms, attempts {n} " ++
+        s!"gate {i+1}/{pairs+1} floor {j}/{pairs+1} MAC {fmtF u 9} " ++
+        s!"band slots/s {fmtF (fast*band) 6} drop slots/s {fmtF (fast*drop) 6} " ++
+        s!"queues slots/s {fmtF (fast*queues) 6} NIC slots/s {fmtF (fast*nic) 6} " ++
+        s!"beacon slots/s {fmtF (fast*beacon) 6} failure slots/s {fmtF (fast*failure) 6} " ++
+        s!"spare ms {fmtF (1000*spare) 6} full source {fmtF after 6} " ++
+        "(service, jitter, dynamic propagation and individual clock excess open)")
+      continue
     IO.println (s!"{label} request beacons at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
       s!"gate {i+1}/{pairs+1} ms {fmtF (1000*avg g) 6} band slots/s {fmtF (fast*band) 6} " ++
       s!"drop slots/s {fmtF (fast*drop) 6} queues slots/s {fmtF (fast*queues) 6} " ++
@@ -11755,6 +11784,12 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let gate (r : Fin R) := if 0 < cut r && cut r < d then cut r
     else d * (pairs+1).toFloat / (pairs+2).toFloat
   let reserve (r : Fin R) := (d - gate r) / 4
+  let beforeProbes := baseRoom + outageCost*(band+drops) + switchRate cfg p 0 + rounding + guardSaving
+  -- Requiring a retry-free exchange changes the private tail. Use
+  -- all attempts at zero exposure and require one obstruction.
+  for j in [1:pairs+2] do
+    reportBeaconBudget cfg p label pi d cut transit gate reserve z tilt pairs
+      (ProbeGrid.attempts p d) 0 fast outageCost beforeProbes (some j)
   let remoteMean (f : Fin R → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0 else f r
   let extraBand := remoteMean fun r => ProbeGrid.pathBand pi (gate r) (min d (cut r)) pairs
@@ -11985,8 +12020,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"channel saved slots/s {fmtF (fast*(selectedHosts-surviving)) 6} " ++
         s!"total slots/s {fmtF (fast*surviving) 6} full source {fmtF room 6} " ++
         "(service, varying clear-path delays and individual clock excess open)")
-      reportBeaconBudget cfg p label pi d cut transit gate reserve z tilt pairs m k fast outageCost
-        (baseRoom + outageCost*(band+drops) + switchRate cfg p 0 + rounding + guardSaving)
+      reportBeaconBudget cfg p label pi d cut transit gate reserve z tilt pairs m k fast outageCost beforeProbes
       if a + b ≥ 1 then break
 
   let mut last := privateRate

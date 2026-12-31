@@ -2668,6 +2668,12 @@ def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0, 0⟩
 def MarkBudget.retry (z : K) : MarkBudget K :=
   ⟨z, macExhaustionK prior.failureCap, 0, 0⟩
 
+/-- Raise the uniform cutoff on admission probes without changing the
+ordinary loss threshold. The default keeps the exhaustion test. -/
+def MarkBudget.screen (z : K) (floor : Option K) : MarkBudget K :=
+  let cap := macExhaustionK prior.failureCap
+  ⟨z, (match floor with | none => cap | some u => sMax u cap), 0, 0⟩
+
 /-- A failed probe interval must contain at least k+1 disjoint attempts with
 bounded draws. This threshold is only used in the proof. -/
 def MarkBudget.repeated (z : K) (k : Nat) (width : Nat := 0) : MarkBudget K :=
@@ -3004,8 +3010,8 @@ def blockedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K)
 
 /-- On the remaining histories select slots before inspecting private
 packet draws. Only possible interval starts need a union bound. -/
-def selectedRisk (slots : Nat) (z : K) (m k : Nat) : K :=
-  let tail := quietTail (trialRisk (.retry z)) m k
+def selectedRisk (slots : Nat) (z : K) (m k : Nat) (floor : Option K := none) : K :=
+  let tail := quietTail (trialRisk (.screen z floor)) m k
   sMin s1 (sMul (AlgScalar.ofNat slots) tail)
 
 /-- The same lattice is used for all starts in one history. A row of
@@ -3028,10 +3034,11 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
 /-- m sets the intercept at the old packet allowance. N is the
 number of attempts guaranteed in any failed probe interval. The maximum
 at zero exposure avoids any reliance on numeric monotonicity. -/
-def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat) : ExposureLine K :=
+def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat)
+    (floor : Option K := none) : ExposureLine K :=
   let n := attempts p d
-  let risk (a : Nat) := selectedRisk slots z (n-a) k
-  let base := sMax (selectedRisk slots z m k) (risk 0)
+  let risk (a : Nat) := selectedRisk slots z (n-a) k floor
+  let base := sMax (selectedRisk slots z m k floor) (risk 0)
   ⟨base, coverSlope base risk n⟩
 
 /-- Increase the required number of other failures when the same
@@ -3041,9 +3048,10 @@ def raiseTest (budget : K) (risk : Nat → K) (k : Nat) : Nat → Nat
   | j+1 => if AlgScalar.le (risk (k+j+1)) budget then k+j+1 else
       raiseTest budget risk k j
 
-def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (slots k a : Nat) : Nat :=
+def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (slots k a : Nat)
+    (floor : Option K := none) : Nat :=
   let clear := attempts p d - a
-  raiseTest (line.cost a) (selectedRisk slots z clear) k (clear - k)
+  raiseTest (line.cost a) (fun t => selectedRisk slots z clear t floor) k (clear - k)
 
 /-- Bound on the mean combined payment for the link queues and the
 packet draws. The input is the per-direction exposure bound. -/
@@ -3128,6 +3136,38 @@ def beaconRisk (pi bound width allowance : K) : K :=
   let x := sAdd (sAdd law.intercept (sLog prior.beaconCap))
     (sSub (sLog period.median) (sLog allowance))
   projectedRisk pi bound width law.slope noise x
+
+/-- A logit ceiling can reduce the private uniform cutoff. With
+no ceiling the physical cap covers all regimes. -/
+def noRetryFloor (ceiling : Option K) : K :=
+  match ceiling with
+  | none => prior.failureCap
+  | some h => sMul prior.failureCap (sigmoidK h)
+
+/-- Only the proof chooses this test. The default admits all packets
+above the exhaustion cutoff. A stricter test screens out all retries,
+using either the physical cap or a separately charged logit ceiling. -/
+inductive RetryScreen (K : Type) where
+  | exhaustion
+  | clear (ceiling : Option K)
+
+def RetryScreen.floor : RetryScreen K → Option K
+  | .exhaustion => none
+  | .clear h => some (noRetryFloor h)
+
+def RetryScreen.ceiling : RetryScreen K → Option K
+  | .exhaustion => none
+  | .clear h => h
+
+/-- One charge for any link regime with a high failure probability
+on a clear path. Keep dependence on the round-trip gate. -/
+def failureRisk (pi gate width : K) (ceiling : Option K) : K :=
+  match ceiling with
+  | none => s0
+  | some h =>
+    let drift := sAdd (AlgScalar.abs prior.linkFailureMod) (AlgScalar.abs prior.channelFailureMod)
+    let x := sSub (sAdd prior.failure.intercept drift) h
+    projectedRisk pi gate width prior.failure.slope (square prior.failure.sd) x
 
 /-- Remaining round-trip time after propagation, both interfaces,
 and both beacon waits. -/

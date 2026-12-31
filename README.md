@@ -876,6 +876,16 @@ positive budget before these costs and spare credit. None do for
 LipSync, Monitor, Video or Stage. The proof still does not establish
 savings over silence. See `Playback` for simulated misses.
 
+The [`request retries` calculation](docs/theorems.md#removing-retry-delays-from-the-remaining-probe-failures)
+asks how much it costs to exclude retries from the remaining delays.
+The proof counts fewer usable probes and pays for intervals where the
+link failure probability could exceed a chosen ceiling. At the same
+12.857 ms deadline and 5 ms cutoff, the best HiFi row in this sweep is
+**1,818.56 units/s short** before spare credit, unused service, jitter,
+dynamic propagation and clock excess. Live and Smooth have 665.46 and
+657.31 units/s left respectively. These are budgets in a bound. None
+of the tests changes playback or charges the listener for a retry.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

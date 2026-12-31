@@ -1371,8 +1371,8 @@ private theorem receiver_add_beacons (pairs : ℕ) :
     _ (Service.forcedAt_command dep la c hk)
 
 omit hp in
-/-- Use the shorter route test, fixed interface moments and beacon
-window in the settled part of betweenLoss. -/
+/-- Charge the route, interfaces, beacon waits and the selected retry
+test in the settled part of betweenLoss. -/
 theorem settledBetween_add_beacons_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + earned ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + beaconBill pairs) :=
@@ -1396,8 +1396,9 @@ theorem excess_le_beacons (pairs : ℕ)
     (receiver_add_beacons dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
       hcells hδ hf ht selected hd hz hβ b pairs) hσ
 
-/-- Full-prior comparison with silence after pricing beacon waits.
-Service, other variable delays and clock excess still require bounds. -/
+/-- Full-prior comparison with silence. With a clear retry screen, the
+residual probe charge only tests jitter and dynamic propagation.
+Service and clock excess still require bounds. -/
 theorem controller_add_beacons_le (pairs : ℕ) :
     (P).avgExpectedCost unifiedMeasure (W) la c + earned ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + beaconBill pairs + late) := by

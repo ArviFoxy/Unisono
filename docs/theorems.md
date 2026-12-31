@@ -6096,7 +6096,7 @@ receiver has no access to the true propagation time t.
 
 Let c be the wire cutoff and q = min(c, g). On a remote route
 [`beaconWindowAllowance_eq`](../lean/Unisono/Bellman/ProbeExposure.lean)
-reduces the charge to five terms. The first covers g < t ≤ c.
+gives five terms with the default retry test. The first covers g < t ≤ c.
 Only routes with t ≤ q can contribute drops, queue hits, fixed
 interface delays or beacon waits. The private packet bound still
 includes its baseline charge for a window with zero queue hits.
@@ -6182,6 +6182,74 @@ The active half-window argument uses a 6 s interval and ten of 52
 attempts. Both use the same age check, policy and five objectives.
 These are Float evaluations of symbolic bounds with unresolved terms.
 They establish neither positive savings nor a small optimality gap.
+
+#### Removing retry delays from the remaining probe failures
+
+The [private packet test](../lean/Unisono/Bellman/Kernel.lean)
+can rule out retries on the ping and its reply. The choice belongs
+to the proof. The receiver still uses every eligible reply. No
+parameter of the network becomes visible to the controller.
+
+Let f be the physical cap on the failure probability and L the retry
+limit. With `RetryScreen.exhaustion`, the minimum MAC uniform is
+max(exp(−z), f^(L+1)). This excludes exhaustion but can leave a retry
+delay. With `RetryScreen.clear`, raise that minimum to at least u.
+Either take u = f or choose any logit ceiling h and take
+u = f × sigmoid(h). This has two costs.
+
+* Both packets must pass the stricter test. The uniform cutoff enters
+  `trialRisk`, hence every row of the [joint price for queues and
+  private draws](#joint-price-for-outages-and-packet-draws), including
+  the credit and number of obstructions required at each exposure.
+* For finite h, pay once for any regime in the release window that can
+  exceed the ceiling on an otherwise clear leg. With the notation of
+  the beacon calculation, use the failure logit's slope, its innovation
+  variance and
+
+      x = failure.intercept + |linkFailureMod| + |channelFailureMod| − h.
+
+  Both storm backlogs are zero at the witness. The absolute values
+  bound the two time-varying tanh terms. The same Gaussian projection
+  as for the beacon covers both directions and every regime, including
+  when the failure logit and RTT share network draws.
+  [`failurePaid_rate`](../lean/Unisono/Bellman/ProbeDrops.lean)
+  adds `failureRisk(π, q, W, h)` to the remote allowance. For u = f
+  the additional charge is zero.
+
+Outside the second charge, the probability p at the send satisfies
+p ≤ u. The packet's MAC uniform is at least u. All subsequent tests
+compare this same draw strictly against powers of p, each at most p.
+[`backoff_zero` and `packet_le_of_screen`](../lean/Unisono/Bellman/ProbeKernel.lean)
+therefore reduce the packet delay bound to z × pktJitterScale for
+every retry limit. The remaining event tests jitter and dynamic
+propagation. Call its rate with the corresponding credit O_clear.
+The same three comparison theorems above apply with this choice of
+`BeaconBudget.retry`. The charge is per capture under the full prior,
+so it enters the long-run expected cost without assuming independent
+probes or a bound on the receiver's success rate.
+
+The `request retries` sweep uses all available attempts at zero
+exposure and starts with one required obstruction. For the 48 kHz
+HiFi example at d ≈ 12.857 ms and g = 5 ms, n = 52. The unaffected
+charges are the propagation band, ordinary drops, interfaces and
+beacons in the preceding table. The following are Float evaluations.
+
+| u / f | Queues and private draws (slots/s) | High failure logits (slots/s) | Remaining budget (units/s) |
+|---:|---:|---:|---:|
+| 5/7 | 11,124.61 | 9,560.59 | −7,450.36 |
+| 6/7 | 13,878.23 | 1,175.18 | −1,818.56 |
+| 1 | 25,777.26 | 0 | −12,542.41 |
+
+For u / f = 6/7 the sufficient numerical test becomes
+
+    U_full + 48,024.006 × O_clear + C_best(Z, Zₚ) − C_best(0, 0) < V_full − 1,818.56.
+
+With zero spare credit this test cannot show positive savings for
+HiFi. Of the 147 choices per profile, 31 have positive budget for
+Unit, two each for Live and Smooth, and none for the other five
+profiles before the remaining costs and spare credit. A positive
+budget leaves room for a proof. It supplies no estimate of the
+remaining terms and does not certify a positive saving.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1

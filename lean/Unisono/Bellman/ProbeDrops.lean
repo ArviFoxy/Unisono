@@ -52,15 +52,17 @@ structure LinkMark (H : Type) (R : ℕ) where
   reads : ∀ i j m, Reads markInputs (value i j m)
   law : ∀ i j m, HasLaw (value i j m) (gaussianReal 0 variance) hyperMeasure
 
-private def dropMark : LinkMark H R where
-  variance := ⟨pop.drop.sd * pop.drop.sd,mul_self_nonneg _⟩
-  value i j m θ := pop.drop.sd * θ (.linkRegimeParam i j .drop m)
+def regimeMark (idx : LinkDraw) (sd : ℝ) : LinkMark H R where
+  variance := ⟨sd * sd,mul_self_nonneg _⟩
+  value i j m θ := sd * θ (.linkRegimeParam i j idx m)
   reads i j m := by
     refine ⟨by fun_prop,fun θ θ' h => ?_⟩
-    rw [h (.linkRegimeParam i j .drop m) (by simp [markInputs])]
+    rw [h (.linkRegimeParam i j idx m) (by simp [markInputs])]
   law i j m := by
     simpa only [mul_one,sq] using! hasLaw_gaussian_const_mul
-      (hasLaw_hyperCoord_fp (R := R) (.linkRegimeParam i j .drop m)) pop.drop.sd
+      (hasLaw_hyperCoord_fp (R := R) (.linkRegimeParam i j idx m)) sd
+
+private def dropMark : LinkMark H R := regimeMark .drop pop.drop.sd
 
 private def beaconMark : LinkMark H R where
   variance := ⟨pop.beaconLoad.sd * pop.beaconLoad.sd +
@@ -83,7 +85,7 @@ private def beaconMark : LinkMark H R where
         (measurable_const_mul a) (measurable_const_mul b))
     simpa only [mul_one,sq] using! h
 
-private def highSignal (i j : H) (gate x slope : ℝ) (mark : LinkMark H R)
+def highSignal (i j : H) (gate x slope : ℝ) (mark : LinkMark H R)
     (a b : Time) (θ : Θ) : Prop :=
   baseRtt (extractHyper θ) i j ≤ gate ∧ ∃ m : ℤ,
     linkRegime (extractHyper θ) i j a ≤ m ∧ m ≤ linkRegime (extractHyper θ) i j b ∧
@@ -767,13 +769,21 @@ def beaconAllowance (gate d y : ℝ) : ℝ :=
   if dep.host r = dep.sender then 0 else
     beaconRisk Real.pi gate (releaseWindow cfg tp d) y
 
+def signalLeg (i j : H) (gate d x slope : ℝ) (mark : LinkMark H R)
+    (p : U) (n : ℕ) : ℝ≥0∞ :=
+  let t := (unifiedWorld dep p).source.capture n
+  if highSignal i j gate x slope mark (t-L) (t+(V+d)) p.1 then 1 else 0
+
 include hk in
-/-- Full-prior charge for both directions. The regime count applies
-only once per window, regardless of the number of probe packets. -/
-theorem beaconPaid_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (y : ℝ) :
-    Charge dep (beaconPaid dep la c kn r gate d y)
-      (beaconAllowance dep la c kn r gate d y) := by
-  unfold beaconPaid beaconAllowance
+/-- One Gaussian mark in either direction at any regime of the capture
+window. The route and the mark may share the same network field. -/
+private theorem signalPair_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (x slope : ℝ)
+    (mark : LinkMark H R) (hp : 0 < (mark.variance : ℝ)) :
+    Charge dep (fun p n => if dep.host r = dep.sender then 0 else min 1
+        (signalLeg dep la c kn dep.sender (dep.host r) gate d x slope mark p n +
+          signalLeg dep la c kn (dep.host r) dep.sender gate d x slope mark p n))
+      (if dep.host r = dep.sender then 0 else
+        projectedRisk Real.pi gate (releaseWindow cfg tp d) slope mark.variance x) := by
   by_cases hr : dep.host r = dep.sender
   · simp only [ite_eq_left hr]
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
@@ -781,19 +791,25 @@ theorem beaconPaid_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (y : ℝ) :
   have hw : 0 ≤ L + E/dep.rate + (V+d) := add_nonneg
     (add_nonneg (mul_nonneg he (span_nonneg dep la c kn hk)) (div_nonneg he dep.rate_pos.le))
     (add_nonneg (mul_nonneg he hk.syncWin_pos.le) hd)
-  let mark : LinkMark H R := beaconMark
-  have hp : 0 < (mark.variance : ℝ) := by
-    have h := support.positive pop.beaconLoad.sd (by simp [WorldPrior.positiveInputs])
-    exact add_pos_of_pos_of_nonneg (mul_pos h h) (mul_self_nonneg _)
-  let price := normalLeg pop.beaconLoad.slope gate (beaconOffset y) mark.variance
+  let price := normalLeg slope gate x mark.variance
   have leg (i j : H) (hij : i ≠ j) :
-      Charge dep (beaconLeg dep la c kn i j gate d y) (price (L + E/dep.rate + (V+d))) :=
-    signal_rate dep i j gate L (V+d) (beaconOffset y) pop.beaconLoad.slope mark hw price
+      Charge dep (signalLeg dep la c kn i j gate d x slope mark) (price (L + E/dep.rate + (V+d))) :=
+    signal_rate dep i j gate L (V+d) x slope mark hw price
       (normalLeg_nonneg _ _ _ _ hw)
-      (fun hab => highSignal_normal i j _ mark hp gate (beaconOffset y) hij hab)
-  simp only [ite_eq_right hr,beaconRisk,releaseWindow_eq dep la c kn,projectedRisk_eq]
+      (fun hab => highSignal_normal i j _ mark hp gate x hij hab)
+  simp only [ite_eq_right hr,releaseWindow_eq dep la c kn,projectedRisk_eq]
   simpa only [ENNReal.ofReal_one] using! (Charge.const (dep := dep) zero_le_one).min
     ((leg _ _ (Ne.symm hr)).add (leg _ _ hr))
+
+include hk in
+/-- Full-prior charge for both directions. The regime count applies
+only once per window, regardless of the number of probe packets. -/
+theorem beaconPaid_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (y : ℝ) :
+    Charge dep (beaconPaid dep la c kn r gate d y)
+      (beaconAllowance dep la c kn r gate d y) := by
+  refine signalPair_rate dep la c kn hk r gate hd (beaconOffset y) pop.beaconLoad.slope beaconMark ?_
+  have h := support.positive pop.beaconLoad.sd (by simp [WorldPrior.positiveInputs])
+  exact add_pos_of_pos_of_nonneg (mul_pos h h) (mul_self_nonneg _)
 
 /-- A large beacon wait implies the static Gaussian test for the
 active regime. No assumption about the phase at the send is needed. -/
@@ -820,6 +836,84 @@ theorem highBeacon_of_wait (i j : H) (p : U) {a b s gate y : ℝ} (hy : 0 < y)
   dsimp only [beaconOffset,l,t] at hx ⊢
   linarith only [hx]
 
+
+def failureOffset (h : ℝ) : ℝ :=
+  pop.failure.intercept + (|pop.linkFailureMod| + |pop.channelFailureMod|) - h
+
+def failureLeg (i j : H) (gate d : ℝ) (ceiling : Option ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  match ceiling with
+  | none => 0
+  | some h => signalLeg dep la c kn i j gate d (failureOffset h) pop.failure.slope
+      (regimeMark .failure pop.failure.sd) p n
+
+def failurePaid (gate d : ℝ) (ceiling : Option ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0 else min 1
+    (failureLeg dep la c kn dep.sender (dep.host r) gate d ceiling p n +
+      failureLeg dep la c kn (dep.host r) dep.sender gate d ceiling p n)
+
+def failureAllowance (gate d : ℝ) (ceiling : Option ℝ) : ℝ :=
+  if dep.host r = dep.sender then 0 else failureRisk Real.pi gate (releaseWindow cfg tp d) ceiling
+
+include hk in
+theorem failurePaid_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (ceiling : Option ℝ) :
+    Charge dep (failurePaid dep la c kn r gate d ceiling)
+      (failureAllowance dep la c kn r gate d ceiling) := by
+  cases ceiling with
+  | none =>
+    unfold failurePaid
+    simp only [failureLeg,add_zero,min_eq_right zero_le,ite_self,
+      failureAllowance,failureRisk,show (s0 : ℝ) = 0 from rfl]
+    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  | some h =>
+    refine signalPair_rate dep la c kn hk r gate hd (failureOffset h) pop.failure.slope
+      (regimeMark .failure pop.failure.sd) ?_
+    have hσ := support.positive pop.failure.sd (by simp [WorldPrior.positiveInputs])
+    exact mul_pos hσ hσ
+
+omit pop support in
+private theorem failure_logit_le (a b x y : ℝ) :
+    a * Real.tanh x + b * Real.tanh y ≤ |a| + |b| := by
+  have aux (c t : ℝ) : c * Real.tanh t ≤ |c| :=
+    (le_abs_self _).trans ((abs_mul _ _).le.trans
+      (mul_le_of_le_one_right (abs_nonneg _) (abs_tanh_le_one t)))
+  exact add_le_add (aux a x) (aux b y)
+
+/-- The logit ceiling only needs to hold on a leg for which both storm
+backlogs are zero. This implication works at an adaptive send time. -/
+theorem failure_le_floor (i j : H) (p : U) (ct : Time) {s gate d : ℝ} {n : ℕ}
+    (test : RetryScreen ℝ) (hg : baseRtt (extractHyper p.1) i j ≤ gate)
+    (hl : (unifiedWorld dep p).source.capture n - L ≤ s)
+    (hu : s ≤ (unifiedWorld dep p).source.capture n + (V+d))
+    (hp : failureLeg dep la c kn i j gate d test.ceiling p n < 1) :
+    ∀ u ∈ test.floor, PathSample.macFailProb (extractHyper p.1) i j s ct 0 0 ≤ u := by
+  have hc : 0 < pop.failureCap :=
+    (support.fractions pop.failureCap (by simp [WorldPrior.fractions])).1
+  cases test with
+  | exhaustion => simp only [RetryScreen.floor,Option.not_mem_none,false_implies,implies_true]
+  | clear ceiling =>
+    intro u hu₀
+    obtain rfl : noRetryFloor ceiling = u := Option.mem_some_iff.mp hu₀
+    cases ceiling with
+    | none =>
+      exact mul_le_of_le_one_right hc.le (sigmoid_lt_one _).le
+    | some h =>
+      let θ := extractHyper p.1
+      let m := linkRegime θ i j s
+      have small : failureOffset h + pop.failure.slope * PathSample.xiPairNet θ i j +
+          pop.failure.sd * p.1 (.linkRegimeParam i j .failure m) < 0 := by
+        refine lt_of_not_ge fun hbad => hp.not_ge ?_
+        change 1 ≤ signalLeg dep la c kn i j gate d (failureOffset h) pop.failure.slope
+          (regimeMark .failure pop.failure.sd) p n
+        rw [signalLeg,ite_eq_left ⟨hg,m,regime_mono i j p.1 hl,regime_mono i j p.1 hu,hbad⟩]
+      have mono : Monotone sigmoid := fun a b hab =>
+        inv_anti₀ (add_pos zero_lt_one (Real.exp_pos _))
+          (add_le_add le_rfl (Real.exp_le_exp.mpr (neg_le_neg hab)))
+      rw [noRetryFloor,sigmoidK_eq]
+      refine mul_le_mul_of_nonneg_left (mono ?_) hc.le
+      simp only [lt_self_iff_false,ite_false,add_zero,mul_zero]
+      unfold failureOffset at small
+      linarith! only [small, failure_logit_le pop.linkFailureMod pop.channelFailureMod
+        (PathSample.linkGP θ i j .failureAndDrop s) (PathSample.chGP θ ct)]
 
 /-- Retain the original outage on precisely those frames where neither
 direction needed the ordinary drop allowance. -/
@@ -1024,26 +1118,26 @@ theorem send_bounds {n : ℕ} {t : Time}
 
 /-- A bounded exchange with a physical obstacle after ordinary
 drops have been accounted for. -/
-def physicalAttempt (d z x : ℝ) : Prop :=
+def physicalAttempt (d z x : ℝ) (mac : Option ℝ := none) : Prop :=
   ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
     sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
-    ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
+    ¬extreme dep.sender (dep.host r) q (.screen z mac) p ∧
     (physicalObstacle dep p dep.sender (dep.host r) t q d ∨
       ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
       ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
         firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
         sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
-        ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
+        ¬extreme (dep.host r) dep.sender v (.screen z mac) p ∧
         physicalObstacle dep p (dep.host r) dep.sender b v (d-(a-t)))
 
 include hk in
-theorem physical_of_retry {d cut z x : ℝ} {n : ℕ} (hf : Fits tp d)
+theorem physical_of_retry {d cut z x : ℝ} {mac : Option ℝ} {n : ℕ} (hf : Fits tp d)
     (hr : dep.host r ≠ dep.sender) (hg : baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut)
     (hpaid : dropPaid dep la c kn r d cut z p n < 1)
     (hl : searchLeft dep la c kn r .admission (rs ((W).source.capture n)) ≤ x)
     (hu : x + attemptSpan tp d ≤ searchRight dep la c kn r .admission (rs ((W).source.capture n)))
-    (h : retryObstacle dep la c kn p r d z x) :
-    physicalAttempt dep la c kn r p d z x := by
+    (h : retryObstacle dep la c kn p r d z x mac) :
+    physicalAttempt dep la c kn r p d z x mac := by
   rw [dropPaid,ite_eq_right hr,min_lt_iff] at hpaid
   have hsum := hpaid.resolve_left (lt_irrefl _)
   obtain ⟨k,t,q,ht,ht',hs,he,hw⟩ := h
@@ -1068,7 +1162,7 @@ eligible reply, even after paying for private draws and ordinary drops. -/
 theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
     (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r .admission n d k width (physicalAttempt dep la c kn r p d z) := by
+    failedCell dep la c kn p r .admission n d k width (fun x => physicalAttempt dep la c kn r p d z x) := by
   have hlt : dropPaid dep la c kn r d cut z p n <
       admissionResidual dep la c kn r d cut (.repeated z k width) p n :=
     tsub_pos_iff_lt.mp (pos_iff_ne_zero.mpr hp)
@@ -1113,7 +1207,8 @@ With both host queues paid, any nonnegative deadline missed by a
 delivered packet was already missed on arrival at the kernel.
 With storms paid, either the reference time is too late, or
 the storm queues are empty when a late packet samples them. -/
-def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .outage) : Prop :=
+def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .outage)
+    (mac : Option ℝ := none) : Prop :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let ct := s + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
@@ -1124,7 +1219,7 @@ def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .ou
       (lv = s ∧ rel = s ∧ Processes.backlog (PathSample.macHolPaused θ ω i j) s = 0 ∧
         Processes.backlog (PathSample.mediumStorm θ ω i) s = 0 ∧
         Processes.backlog (PathSample.channelStorm θ ω) ct = 0 ∧
-        ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
+        ∃ q a, ¬extreme i j q (.screen z mac) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
           δ < PathSample.reaches θ ω dep i j s q - s)
   else
     0 < Processes.backlog (PathSample.outage θ ω i j) s ∨
@@ -1134,14 +1229,15 @@ def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .ou
       (δ < rel - s ∧ (screen.fifoPaid = true → δ < lv - s) ∧ (screen = .hosts → δ < 0)) ∨
       (rel - s ≤ δ ∧ ((screen.stalls = true → Processes.backlog (PathSample.macHolPaused θ ω i j) rel = 0) ∧
           (screen.fifoPaid = true → rel = lv)) ∧
-        ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
+        ∃ q a, ¬extreme i j q (.screen z mac) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
           (screen = .hosts → rel = s ∧ δ < PathSample.reaches θ ω dep i j s q - s))
 
 /-- Look for one obstruction in either direction. The forward share
 is a free parameter of the analysis and can depend on the route. -/
-def routeObstacle (z d forward : ℝ) (s : Time) (screen : ProbeScreen := .outage) : Prop :=
-  obstructionAt dep p dep.sender (dep.host r) z forward s screen ∨
-    obstructionAt dep p (dep.host r) dep.sender z (d-forward) s screen
+def routeObstacle (z d forward : ℝ) (s : Time) (screen : ProbeScreen := .outage)
+    (mac : Option ℝ := none) : Prop :=
+  obstructionAt dep p dep.sender (dep.host r) z forward s screen mac ∨
+    obstructionAt dep p (dep.host r) dep.sender z (d-forward) s screen mac
 
 /-- Each host can send on one leg and receive on the other. Test
 both hosts over the whole slot, just like the MAC queue. FIFO waits
@@ -1184,12 +1280,12 @@ private theorem late_at_kernel {i j : H} {t a δ : ℝ} {q : ℕ}
 /-- If propagation reaches the reference point in time, both storm
 checks are inside the slot. A loss then needs an outage. Any surviving
 late delivery is late at the kernel with all these queues empty. -/
-private theorem point_after_storms {i j : H} {t x y f d δ z : ℝ} {q : ℕ}
-    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.retry z) p)
+private theorem point_after_storms {mac : Option ℝ} {i j : H} {t x y f d δ z : ℝ} {q : ℕ}
+    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.screen z mac) p)
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
     (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
     (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f .storms) :
-    obstructionAt dep p i j z δ t .storms := by
+    obstructionAt dep p i j z δ t .storms mac := by
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let ct := t + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
@@ -1227,12 +1323,12 @@ private theorem point_after_storms {i j : H} {t x y f d δ z : ℝ} {q : ℕ}
     (hc.2.2.1 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
       (hu u htu (htime.trans hδ)) rfl).2
 
-private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {screen : ProbeScreen}
-    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.retry z) p)
+private theorem point_of_obstacle {mac : Option ℝ} {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {screen : ProbeScreen}
+    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.screen z mac) p)
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
     (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
     (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f screen) :
-    ∃ s, x < rs s ∧ rs s ≤ y ∧ obstructionAt dep p i j z δ s screen := by
+    ∃ s, x < rs s ∧ rs s ≤ y ∧ obstructionAt dep p i j z δ s screen mac := by
   let lv := PathSample.leaves (extractHyper p.1) (extractDyn p.2) i t
   let rel := PathSample.released (extractHyper p.1) (extractDyn p.2) i j t
   have ht := hu t le_rfl (by rw [sub_self]; exact hd)
@@ -1282,11 +1378,11 @@ private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
   linarith only [hu,hb]
 
 include hk in
-theorem obstacle_of_attempt {d z x forward : ℝ} {screen : ProbeScreen} (hf : Fits tp d)
-    (hforward : forward ≤ d) (h : physicalAttempt dep la c kn r p d z x)
+theorem obstacle_of_attempt {mac : Option ℝ} {d z x forward : ℝ} {screen : ProbeScreen} (hf : Fits tp d)
+    (hforward : forward ≤ d) (h : physicalAttempt dep la c kn r p d z x mac)
     (hc : queuesClear dep p dep.sender (dep.host r) x (x + attemptSpan tp d) (x + replyLag tp d) screen)
     (hc' : queuesClear dep p (dep.host r) dep.sender x (x + attemptSpan tp d) (x + attemptSpan tp d) screen) :
-    ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen := by
+    ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen mac := by
   obtain ⟨_,t,q,hl,hu,_,he,ho⟩ := h
   have ht := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos
   have hu' (s) (hs : t ≤ s) (hd : s-t ≤ d) : rs s ≤ x + attemptSpan tp d :=
@@ -1299,7 +1395,7 @@ theorem obstacle_of_attempt {d z x forward : ℝ} {screen : ProbeScreen} (hf : F
     change rs s ≤ x + (E*d + (tp).tick)
     linarith only [hu,hb]
   have first (ho : physicalObstacle dep p dep.sender (dep.host r) t q forward) :
-      ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen := by
+      ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s screen mac := by
     obtain ⟨s,hs,hy,hw⟩ := point_of_obstacle dep p ho he hf.nonneg hforward hl hu' ping hc
     exact ⟨s,hs,hy,.inl hw⟩
   rcases ho with h|⟨a,ha,hd,_,b,v,_,hab,hb,_,_,hv,hr⟩

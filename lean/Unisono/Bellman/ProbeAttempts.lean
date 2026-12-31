@@ -499,14 +499,23 @@ theorem exhaustion_le_macCut (i j : H) (t : Time) (z : ℝ) :
   rw [macExhaustionK_eq]
   exact (bound _).trans (le_max_of_le_right (le_min (pow_le_one₀ hc.1.le hc.2.le) le_rfl))
 
+omit support in
+/-- Rejecting more small MAC uniforms still excludes retry exhaustion. -/
+theorem macCut_screen (z : ℝ) (mac : Option ℝ) :
+    macCut (.retry z) ≤ macCut (.screen z mac) := by
+  cases mac with
+  | none => exact le_rfl
+  | some u =>
+    exact max_le_max le_rfl (min_le_min le_rfl (le_max_right _ _))
+
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel in
-private theorem obstacle_of_late {i j : H} {t : Time} {q : ℕ} {z δ : ℝ}
-    (he : ¬extreme i j q (.retry z) p)
+private theorem obstacle_of_late {i j : H} {t : Time} {q : ℕ} {z δ : ℝ} {mac : Option ℝ}
+    (he : ¬extreme i j q (.screen z mac) p)
     (hl : ∀ a, (W).network.deliver i j t q = some a → δ < a-t) :
     serviceObstacle dep p i j t q z δ := by
   let x := lossInputsAt dep p i j t
   have hm : ¬p.2 (.pktMacU i j q) < x.mac :=
-    fun h => he (.inl (h.trans_le (exhaustion_le_macCut dep p i j t z)))
+    fun h => he (.inl (h.trans_le ((exhaustion_le_macCut dep p i j t z).trans (macCut_screen z mac))))
   have hd : Real.exp (-z) ≤ p.2 (.pktDropU i j q) :=
     le_of_not_gt fun h => he (.inr (.inl h))
   by_cases ho : x.outage = true
@@ -526,21 +535,21 @@ private theorem obstacle_of_late {i j : H} {t : Time} {q : ℕ} {z δ : ℝ}
   exact .inr (.inr (.inr ⟨_,ha,hl _ ha⟩))
 
 /-- One bounded exchange with a service obstacle on at least one leg. -/
-def retryObstacle (d z x : ℝ) : Prop :=
+def retryObstacle (d z x : ℝ) (mac : Option ℝ := none) : Prop :=
   ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
     sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
-    ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
+    ¬extreme dep.sender (dep.host r) q (.screen z mac) p ∧
     (serviceObstacle dep p dep.sender (dep.host r) t q z d ∨
       ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d ∧
       ∃ j b v, k < j ∧ a ≤ b ∧ rh b ≤ rh a + (tp).tick ∧
         firstReplyTimer (unifiedTightSolution dep la c kn) (W) la (dep.host r) k j a ∧
         sent dep la c kn p (dep.host r) dep.sender isPongMsg j b v ∧
-        ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
+        ¬extreme (dep.host r) dep.sender v (.screen z mac) p ∧
         serviceObstacle dep p (dep.host r) dep.sender b v z (d-(a-t)))
 
-theorem retry_of_bounded {d z x : ℝ}
-    (h : boundedFailure dep la c kn p r d x (.retry z)) :
-    retryObstacle dep la c kn p r d z x := by
+theorem retry_of_bounded {d z x : ℝ} {mac : Option ℝ}
+    (h : boundedFailure dep la c kn p r d x (.screen z mac)) :
+    retryObstacle dep la c kn p r d z x mac := by
   obtain ⟨k,t,q,ht,ht',hs,he,reply⟩ := h
   refine ⟨k,t,q,ht,ht',hs,he,?_⟩
   by_cases timely : ∃ a, (W).network.deliver dep.sender (dep.host r) t q = some a ∧ a-t ≤ d
@@ -557,10 +566,10 @@ wait has already been included in the length of the attempt. -/
 theorem admissionResidual_retry_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
     (hp : admissionResidual dep la c kn r d cut (.repeated z k width) p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r .admission n d k width (retryObstacle dep la c kn p r d z) := by
+    failedCell dep la c kn p r .admission n d k width (fun x => retryObstacle dep la c kn p r d z x) := by
   obtain ⟨hr,hc,hcell⟩ := admissionResidual_witness dep la c kn hk p r hf hp
   refine ⟨hr,hc,failedCell_map dep la c kn p r hcell ?_⟩
-  exact fun _ _ _ h => retry_of_bounded dep la c kn p r h
+  exact fun _ _ _ h => retry_of_bounded dep la c kn p r (mac := none) h
 
 /-- Paying for retry exhaustion can only reduce the unknown part of
 the long-run charge at the same deadlines and delay thresholds. It can
