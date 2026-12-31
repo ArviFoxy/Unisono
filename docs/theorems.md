@@ -5085,9 +5085,10 @@ For m ≤ N, `quietTail_antitone` gives b = P(m, k). Up to N − m
 affected slots this already covers the packet risk. Beyond that
 count 1 / (N − m + 1) is a sufficient slope, so s is no larger.
 `exposureShare_le_separate` proves that the entire replacement,
-including O, never exceeds the separate calculation.
+including the residual, never exceeds the separate calculation.
 [`Transit.settledBetween_add_exposure_le`, `controller_add_exposure_le`
-and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean) use
+and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean) take
+the smaller of two bounds of the form
 
     H = c.missed × f × E ×
         (meanⱼ(pathBandⱼ + dropShareⱼ + Jⱼ) + O).
@@ -5115,6 +5116,56 @@ in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
 on the left remain open. Positive budget alone does not prove savings
 or bound the optimality gap by that amount.
+
+#### Including MAC stalls
+
+Packets can wait behind earlier transmissions at the network
+interface. The second bound marks a slot when either directed MAC
+queue is busy at the start or gains work during the slot. It keeps
+the outage marks too. The receiver has no access to either set of
+marks. For the stall load logit with intercept a, slope s and noise
+scale σ, let d and τ be the median and log standard deviation of the
+stall duration. With the same route moment M as above, set
+
+    ρ_mac = stallCap × M(s) × exp(a + σ²/2)
+    λ_mac = ρ_mac × exp(τ²/2) / d
+    L_mac = E² × (ρ_mac + λ_mac × (E × w + 2γ)).
+
+[`unified_stall_inc_and_jump_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+uses the independent duration draw in each regime. The two arrival
+rates sum to the load divided by that duration. The load shares the
+network score with the round-trip cutoff, so
+[`route_stalls`](../lean/Unisono/Bellman/ProbeOutage.lean) keeps both
+inside M. These are bounds under the full prior, with zero charge
+outside the cutoff.
+
+Replace Lⱼ by Lⱼ + L_mac in Jⱼ. Count each affected slot once in A,
+even if several queues touched it. Apply the same selection and
+credit calculation with this new count. For each remaining failed
+attempt, [`obstacle_of_attempt`](../lean/Unisono/Bellman/ProbeDrops.lean)
+first checks whether the host and link queues used up the one-way
+deadline. If they did, late release suffices. Otherwise the packet
+reaches the interface within the slot. Any remaining late arrival
+then has zero MAC backlog at the actual release time.
+
+The new count can leave fewer clear attempts and change the threshold
+t. [`admissionOutage_le_exposure`](../lean/Unisono/Bellman/ProbeExposure.lean)
+therefore compares the two full sums, each with its own O. Taking the
+smaller explicit charge and the smaller residual separately would
+need another proof.
+
+For the same HiFi case at m = 9 and k = 0, the Float `request stalls`
+row gives ρ_mac ≈ 0.00003745 and λ_mac ≈ 0.008967/s per direction.
+The total allowance for queues and private draws rises from 4,735.52
+to 6,419.12 slots/s. Using the stall moments for all routes would
+cost a further 11,784.70 slots/s. With the new residual O_mac the
+test for savings is approximately
+
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 8,311.37.
+
+All three terms remain open. These allowances are in equivalent
+output slots or cost units, independent of how missed samples are
+grouped.
 
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.

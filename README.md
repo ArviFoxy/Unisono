@@ -810,11 +810,21 @@ fewer clear attempts to check. At 27 affected slots the allowance
 covers the whole failure. The combined allowance is 4,735.52 slots/s,
 a reduction of 812.17 slots/s over the separate prices.
 
+The [`request stalls` rows](docs/theorems.md#including-mac-stalls)
+also cover time spent waiting behind earlier transmissions at the
+network interface. A packet can wait on the host first, so the proof
+checks the interface when the host releases the packet. In the same
+example this costs an additional 1,683.60 slots/s, bringing the total
+to 6,419.12 slots/s. Counting stalls on routes already covered by the
+round-trip allowance would add another 11,784.70 slots/s.
+
 These are proof allowances evaluated in Float. See `Playback` for
-actual simulated misses. The example leaves 9,994.97 cost units/s
-for the remaining obstructions, unused fresh audio and excess clock
-error. We still need bounds on those costs to prove savings over
-silence.
+simulated misses. With stalls included, the remaining obstructions,
+unused fresh audio and excess clock error must together cost less
+than 8,311.37 units/s to prove savings over silence. The earlier
+calculation leaves 9,994.97 units/s and still has to cover stalls.
+The proof takes the smaller of the two complete bounds. Both have
+unresolved costs.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

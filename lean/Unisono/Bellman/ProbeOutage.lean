@@ -492,6 +492,41 @@ private theorem route_moment {i j : H} (hij : i ≠ j) (α B : ℝ) (pairs : ℕ
   rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
   exact zero_le
 
+/-- Work queued behind earlier MAC transmissions on this directed link. -/
+def stallWork (i j : H) (p : U) : Time → ℝ :=
+  PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j
+
+/-- Full-prior work and new inputs on routes inside the two cutoffs.
+An unusually high network score affects the stall logit and the
+probability of being within the round-trip gate on the same draw. -/
+theorem route_stalls {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let rate := routeStallMoments Real.pi B pairs
+    0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
+      (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+        ENNReal.ofReal (stallWork i j q t - stallWork i j q s)) p ∂μ ≤
+          ENNReal.ofReal (rate.1 * (t-s))) ∧
+      μ {p | p ∈ Transit.gate i j B ∧ stallWork i j p s < stallWork i j p t} ≤
+        ENNReal.ofReal (rate.2 * (t-s)) := by
+  let α := pop.stallLoad.slope
+  let g := Transit.gatedMoment Real.pi α B pairs true
+  let work := pop.stallCap * g * Real.exp (pop.stallLoad.intercept + pop.stallLoad.sd ^ 2 / 2)
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hs := gated_pair_reads (R := R) hij α B measurable_id
+  have hm : 0 ≤ g := (Transit.pair_score (R := R) hij α B pairs).pos
+  have hc := (support.fractions pop.stallCap (by simp [WorldPrior.fractions])).1.le
+  have hd := support.positive pop.stallDuration.median (by simp [WorldPrior.positiveInputs])
+  have hw : 0 ≤ work := mul_nonneg (mul_nonneg hc hm) (Real.exp_pos _).le
+  have hrate : routeStallMoments Real.pi B pairs =
+      (work, work * (1 / pop.stallDuration.median * Real.exp (pop.stallDuration.logSd ^ 2 / 2))) := by
+    rw [routeStallMoments,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
+    unfold work
+    rw [sq]
+    rfl
+  rw [hrate]
+  exact ⟨hw,mul_nonneg hw (mul_nonneg (one_div_pos.mpr hd).le (Real.exp_pos _).le),fun _ _ h =>
+    unified_stall_inc_and_jump_on_le hij event he hs hm (route_moment hij α B pairs) h⟩
+
 theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     0 ≤ routeOutageLoad Real.pi B pairs ∧ ∀ s t, s ≤ t →
     (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
@@ -750,11 +785,11 @@ local notation "rs" p:max => Clock.read (World.clock (unifiedWorld dep p) dep.se
 
 /-- Probe slots with an obstruction even though neither outage queue
 is busy at the observed time. All starts use the sender clock. -/
-def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) : Prop :=
+def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) (stalls : Bool := false) : Prop :=
     (∀ x ∈ other, ∀ y ∈ other, x < y → x + attemptSpan tp d ≤ y) ∧
     (∀ x ∈ other, l ≤ x ∧ x + attemptSpan tp d < l + probeWindow tp ∧
       ∃ s, x < (rs p) s ∧ (rs p) s ≤ x + attemptSpan tp d ∧
-        routeObstacle dep r p z d forward s ∧
+        routeObstacle dep r p z d forward s stalls ∧
         backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0)
 
 /-- A test on the physical trajectory alone. All the observations must
@@ -953,13 +988,13 @@ private theorem riseScan_of_levels (p : U) {h B l : ℝ} {n j : ℕ} {levels : F
 
 /-- Disjoint failures witnessed while both directed link queues
 are empty, on a route inside both cutoffs. -/
-def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) : Prop :=
+def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (stalls : Bool := false) : Prop :=
   j₀ ≠ i₀ ∧ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut ∧
   ∀ forward ≤ d, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r .admission ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
     l + probeWindow tp ≤ searchRight dep la c kn r .admission
       ((rs p) ((unifiedWorld dep p).source.capture n)) ∧
-    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other
+    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other stalls
 
 /-- If fewer than j rises occur, a minimum number of disjoint
 attempts in a common quarter must have another physical obstruction. -/

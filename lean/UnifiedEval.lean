@@ -5693,6 +5693,19 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
         (min 1 (slots.toFloat * (2*chance) / (ProbeGrid.attempts test 0 + 1).toFloat)) &&
       ProbeGrid.selectedRisk test 0 limit 1 1 == 1)
     "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
+  let (stallLoad,stallInputs) := ProbeGrid.routeStallMoments pi gate 6
+  let stallExposure := ProbeGrid.slotExposure cfg test 0 stallLoad stallInputs
+  let slower :=
+    let _p : WorldPrior Float := {population with stallDuration :=
+      {population.stallDuration with median := 2 * population.stallDuration.median}}
+    ProbeGrid.routeStallMoments pi gate 6
+  let (allLoad,allInputs) : Float × Float := stallMoments
+  check (ProbeGrid.routeStallMoments pi 0 6 == (0,0) &&
+      0 < stallLoad && stallLoad < allLoad && 0 < stallInputs && stallInputs < allInputs &&
+      close slower.1 stallLoad && close (2*slower.2) stallInputs &&
+      close (ProbeGrid.legExposure cfg test pi 0 gate 6 false) chance &&
+      close (ProbeGrid.legExposure cfg test pi 0 gate 6 true) (chance + stallExposure))
+    "the RTT cutoff keeps stall work and starts on the same paths, and duration changes only starts"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
@@ -11197,6 +11210,10 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let oldStarts (r : Fin R) := ProbeGrid.separateOutageStarts pi (min d (cut r)) pairs
   let count := ProbeGrid.admissionSlots p d
   let meanStarts := speakerMean fun r => if cfg.host r == cfg.sender then 0 else starts r
+  let stall (r : Fin R) := if cfg.host r == cfg.sender then (0,0) else
+    ProbeGrid.routeStallMoments pi (min d (cut r)) pairs
+  let meanStallWork := speakerMean fun r => (stall r).1
+  let meanStallStarts := speakerMean fun r => (stall r).2
   let leg := ProbeGrid.slotExposure cfg p d meanWork meanStarts
   let baseRoom := withoutSync - min syncCap (p.weights.sync * ProbeBand.sync (ProbeGrid.base cfg p) knownClock)
     - outageCost * (band + drops)
@@ -11229,11 +11246,19 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       -- Check the bound at every integer exposure count, before
       -- averaging. A path whose price reaches one needs no further test.
       let mut joint := 0.0
+      let mut withStalls := 0.0
+      let mut withoutGate := 0.0
       let mut profiles := #[]
       for r in List.finRange R do
         if cfg.host r == cfg.sender then continue
         let line := ProbeGrid.exposureLine p d (z r) m k
-        let perSlot := ProbeGrid.slotExposure cfg p d (work r) (starts r)
+        let gate := min d (cut r)
+        let perSlot := ProbeGrid.legExposure cfg p pi d gate pairs false
+        let including := ProbeGrid.legExposure cfg p pi d gate pairs true
+        let (marginalWork,marginalStarts) : Float × Float := stallMoments
+        let outside := perSlot + ProbeGrid.slotExposure cfg p d marginalWork marginalStarts
+        withStalls := withStalls + ProbeGrid.combinedShare p d including line
+        withoutGate := withoutGate + ProbeGrid.combinedShare p d outside line
         let part := ProbeGrid.combinedShare p d perSlot line
         unless [line.base,line.slope,part].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) do
           throw (IO.userError "Invalid affine probe allowance")
@@ -11260,6 +11285,17 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"saved slots/s {fmtF (fast*(a+b-joint)) 6} remaining cost/s {fmtF room 6} " ++
         String.intercalate ", " profiles.toList ++
         " (fresh service, other obstacles and clock overlap open)")
+      withStalls := withStalls / R.toFloat
+      withoutGate := withoutGate / R.toFloat
+      let stallBudget := baseRoom - outageCost * withStalls
+      unless withStalls.isFinite && withoutGate.isFinite && stallBudget.isFinite &&
+          joint ≤ withStalls && (withStalls ≤ withoutGate || agrees withStalls withoutGate) do
+        throw (IO.userError "Invalid stall exposure allowance")
+      IO.println (s!"{label} request stalls at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"work per leg {fmtCharge meanStallWork 9} starts/s {fmtCharge meanStallStarts 9} " ++
+        s!"extra slots/s {fmtF (fast*(withStalls-joint)) 6} total slots/s {fmtF (fast*withStalls) 6} " ++
+        s!"RTT saved slots/s {fmtF (fast*(withoutGate-withStalls)) 6} remaining cost/s {fmtF stallBudget 6} " ++
+        "(fresh service, obstacles without MAC stalls and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate

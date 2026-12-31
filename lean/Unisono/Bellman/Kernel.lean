@@ -2566,6 +2566,29 @@ def slotExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K)
   let length := sAdd (sMul e (attemptSpan p d)) (sAdd period period)
   sMul (sMul e e) (sAdd load (sMul rate length))
 
+/-- Mean MAC head-of-line work and starts per second on routes
+that still need a probe. Both phases use one duration mark, which
+is independent of the load and the base round trip. -/
+def routeStallMoments (pi bound : K) (pairs : Nat) : K × K :=
+  let two := sAdd s1 s1
+  let l := prior.stallLoad
+  let d := prior.stallDuration
+  let score := Transit.gatedMoment pi l.slope bound pairs true
+  let work := sMul (sMul prior.stallCap score) (sExp (sAdd l.intercept (sDiv (square l.sd) two)))
+  let starts := sMul work (sMul (sDiv s1 d.median) (sExp (sDiv (square d.logSd) two)))
+  (work,starts)
+
+/-- Paying for a whole attempt touched by a MAC stall excludes
+that source of delay from the unpaid attempts. This switch only
+affects the analysis. -/
+def legExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) (stalls : Bool) : K :=
+  let outage := slotExposure cfg p d (routeOutageLoad pi bound pairs) (routeOutageStarts pi bound pairs)
+  if stalls then
+    let (work,starts) := routeStallMoments pi bound pairs
+    sAdd outage (slotExposure cfg p d work starts)
+  else outage
+
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping
 quarters, so charge it once in the entire admission history. -/
