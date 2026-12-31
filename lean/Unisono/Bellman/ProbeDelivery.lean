@@ -1399,6 +1399,62 @@ theorem paired_le (g : U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) :
   · exact zero_le
   exact le_rfl
 
+section GuardPool
+variable (kn)
+
+/-- Cost left after spending the full path allowance on this frame.
+Charge the same tolerance on both sides, including on missing covers.
+The path rate already pays this allowance on every speaker. -/
+def guardRemainder (ds : Fin R → List ℝ) (pairs : ℕ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  let b := guardFloor cfg tp pairs ds
+  let share := syncShare R (active dep la c kn ω n).card
+  let used := ∑ j, guardUsage G share (receiverEnergy dep la c kn j ω n)
+  let paid := ∑ j, (G + raisedRadius dep la c kn j pairs (ds j) b ω)^2
+  ENNReal.ofReal (guardExcess G b used paid)
+
+/-- Two caps on one residual. Take the minimum before summing across
+frames, with no credit carried to a different source frame. -/
+def guardTotal (ds : Fin R → List ℝ) (pairs : ℕ) (f : Fin R → U → ℕ → ℝ≥0∞)
+    (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  min (∑ j, paired dep la c kn (f j) ω n) (guardRemainder dep la c kn ds pairs ω n)
+
+end GuardPool
+
+variable (kn) in
+theorem guardTotal_le (ds : Fin R → List ℝ) (pairs : ℕ) (f : Fin R → U → ℕ → ℝ≥0∞) :
+    totalRate dep (guardTotal dep la c kn ds pairs f) ≤
+      frameRate dep (fun j => paired dep la c kn (f j)) :=
+  totalRate_mono dep fun _ _ => min_le_left ..
+
+omit pop support [DecidableEq H] in
+private theorem guardExcess_covers {g b : ℝ} (hg : 0 ≤ g) (hb : 0 < b) (used paid : ℝ) :
+    ENNReal.ofReal used ≤ ENNReal.ofReal paid +
+      ENNReal.ofReal (guardFactor g b) * ENNReal.ofReal (guardExcess g b used paid) := by
+  have hk : 0 < guardFactor g b := add_pos_of_pos_of_nonneg zero_lt_one (div_nonneg hg hb.le)
+  rw [← ENNReal.ofReal_mul hk.le]
+  refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+  change used ≤ paid + guardFactor g b * (max 0 (used-paid) / guardFactor g b)
+  rw [mul_div_cancel₀ _ hk.ne']
+  exact sub_le_iff_le_add'.mp (le_max_right ..)
+
+include hk in
+private theorem guardUsage_covers (n : ℕ) :
+    (E * guardedWidth dep la c kn p r n)^2 ≤
+      guardUsage G (syncShare R (active dep la c kn p n).card) (receiverEnergy dep la c kn r p n) := by
+  let q : ℝ := syncShare R (active dep la c kn p n).card
+  let x := E * ProbeBand.directedWidth dep la c kn p r n
+  have hx : 0 ≤ x := mul_nonneg (Real.exp_pos _).le (ProbeBand.directedWidth_nonneg dep la c hk p r n)
+  have hq : 0 ≤ q := (syncShare_mem _).1
+  rw [guardedWidth_eq]
+  change (G + E * (Real.sqrt q * width dep la c kn p r n))^2 ≤
+    (G + Real.sqrt (q*x^2)) * (G + Real.sqrt (q*x^2))
+  rw [← sq, Real.sqrt_mul hq, Real.sqrt_sq hx, mul_left_comm E]
+  have he := mul_nonneg (Real.exp_pos maxClockLogRate).le (width_mem dep la c hk p r n).1
+  refine pow_le_pow_left₀ (add_nonneg (syncRadius_nonneg dep la c hk)
+    (mul_nonneg (Real.sqrt_nonneg _) he)) (add_le_add le_rfl ?_) 2
+  exact mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left
+    (min_le_right ..) (Real.exp_pos _).le) (Real.sqrt_nonneg _)
+
 include hk in
 private theorem guardedWidth_paid [Fintype H] {ds : Fin R → List ℝ}
     (hf : FitsAll tp (ds r)) (pairs n : ℕ) {b : ℝ} (hb : 0 < b) :
@@ -1430,26 +1486,56 @@ private theorem guardedWidth_paid [Fintype H] {ds : Fin R → List ℝ}
     (pow_le_pow_left₀ (directional_nonneg dep la c hk p r pairs (ds r)) hu 2))) le_rfl) le_rfl
 
 include hk in
-/-- Duration-weighted full-prior bound with the guard in the path
-moment. The remaining rate is capped on each speaker separately. -/
+/-- Use actual receiver intervals with the full paid path radii. No
+distributional assumption about joint listeners enters this step. -/
+private theorem guardedFrame_paid [Fintype H] {ds : Fin R → List ℝ}
+    (hf : ∀ j, FitsAll tp (ds j)) (pairs n : ℕ) :
+    let b := guardFloor cfg tp pairs ds
+    ∑ j, ENNReal.ofReal ((E * guardedWidth dep la c kn p j n)^2) ≤
+      (∑ j, guardedPaid dep la c kn j (ds j) pairs b p n) +
+        ENNReal.ofReal (K b) *
+          guardTotal dep la c kn ds pairs (fun j => cappedPaid dep la c kn j ds) p n := by
+  intro b
+  have hb : 0 < b := guardFloor_pos dep la c pairs ds
+  rw [guardTotal, mul_min_of_nonneg _ _ zero_le, ← min_add_add_left]
+  refine le_min ?_ ?_
+  · rw [mul_sum, ← sum_add_distrib]
+    exact sum_le_sum fun j _ => guardedWidth_paid dep la c hk p j (ds := ds) (hf j) pairs n hb
+  let q : ℝ := syncShare R (active dep la c kn p n).card
+  let used := ∑ j, guardUsage G q (receiverEnergy dep la c kn j p n)
+  let paid := ∑ j, (G + raisedRadius dep la c kn j pairs (ds j) b p)^2
+  rw [← ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _)]
+  have hu : ∑ j, (E * guardedWidth dep la c kn p j n)^2 ≤ used :=
+    sum_le_sum fun j _ => guardUsage_covers dep la c hk p j n
+  refine (ENNReal.ofReal_le_ofReal hu).trans ?_
+  refine (guardExcess_covers (syncRadius_nonneg dep la c hk) hb used paid).trans
+    (add_le_add ?_ le_rfl)
+  unfold paid
+  rw [ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _)]
+  exact sum_le_sum fun _ _ => le_add_right le_rfl
+
+include hk in
+/-- The guarded path moment keeps both the per-speaker and the pooled
+receiver caps inside the expectation on each frame. -/
 theorem guardedWidthMoment_le [Fintype H] (hR : 0 < R)
     {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (ds j)) (pairs : ℕ) :
     (guardedWidthMoment dep la c kn).toReal ≤ guardedMoment cfg tp Real.pi pairs ds
-      (frameRate dep (fun j => paired dep la c kn (cappedPaid dep la c kn j ds))).toReal := by
+      (totalRate dep (guardTotal dep la c kn ds pairs (fun j => cappedPaid dep la c kn j ds))).toReal := by
   let b := guardFloor cfg tp pairs ds
   have hb : 0 < b := guardFloor_pos dep la c pairs ds
   let k := K b
   have hk₀ : 0 ≤ k := add_nonneg zero_le_one (div_nonneg (syncRadius_nonneg dep la c hk) hb.le)
-  let f := fun j => paired dep la c kn (cappedPaid dep la c kn j ds)
+  let f := guardTotal dep la c kn ds pairs (fun j => cappedPaid dep la c kn j ds)
   let price := speakerMean fun j => guardedEnergy cfg tp j Real.pi pairs (ds j) b
   have hp := Charge.mean hR (fun j => guarded_rate dep la c hk j (ds j) pairs hb)
-  have hfin : frameRate dep f ≠ ⊤ := by
+  have hfin : totalRate dep f ≠ ⊤ := by
     refine ne_top_of_le_ne_top ENNReal.ofReal_ne_top
       (le_trans ?_ (remainingRate_le dep la c kn hR ds))
+    refine (guardTotal_le dep la c kn ds pairs (fun j => cappedPaid dep la c kn j ds)).trans ?_
     exact frameRate_mono dep fun j ω n => (paired_le dep la c kn _ ω n).trans (min_le_left ..)
   have h : guardedWidthMoment dep la c kn ≤
-      ENNReal.ofReal price + ENNReal.ofReal k * frameRate dep f := by
-    let bill := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, f j ω n
+      ENNReal.ofReal price + ENNReal.ofReal k * totalRate dep f := by
+    let bill := fun ω n => (R : ℝ≥0∞)⁻¹ * f ω n
     refine le_trans ?_ (add_le_add le_rfl (Charge.scale_rate (dep := dep) bill k))
     refine Charge.split_rate (g := fun ω n => ENNReal.ofReal k * bill ω n)
       (y := fun ω n => ENNReal.ofReal ((ProbeBand.rms fun j =>
@@ -1459,10 +1545,8 @@ theorem guardedWidthMoment_le [Fintype H] (hR : 0 < R)
     unfold bill
     rw [ProbeBand.rms_sq,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
       ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
-      mul_left_comm (ENNReal.ofReal k), ← mul_add, mul_sum _ _ (ENNReal.ofReal k),
-      ← sum_add_distrib]
-    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-      guardedWidth_paid dep la c hk ω j (ds := ds) (hf j) pairs n hb) zero_le
+      mul_left_comm (ENNReal.ofReal k), ← mul_add]
+    exact mul_le_mul_of_nonneg_left (guardedFrame_paid dep la c hk ω hf pairs n) zero_le
   have hf' := ENNReal.mul_ne_top (ENNReal.ofReal_ne_top (r := k)) hfin
   have hr := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hf'⟩) h
   rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hf', ENNReal.toReal_mul,

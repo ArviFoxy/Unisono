@@ -557,9 +557,14 @@ squared excess cover the linear term in the guard as well. -/
 def raisedRadius (pairs : ℕ) (ds : List ℝ) (b : ℝ) (ω : U) : ℝ :=
   if dep.host r = dep.sender then 0 else
   let g := exclusionThreshold tp
-  max b (gridIntercept cfg tp r pairs ds) +
-    (gridSlope pairs - 1/2) * gatedRtt dep.sender (dep.host r) g ω +
-    |staticOffset dep.sender (dep.host r) g ω|
+  guardPath b (gridIntercept cfg tp r pairs ds) (gridSlope pairs)
+    (gatedRtt dep.sender (dep.host r) g ω) (staticOffset dep.sender (dep.host r) g ω)
+
+omit pop support [DecidableEq H] in
+private theorem guardPath_eq (b i u t x : ℝ) :
+    guardPath b i u t x = max b i + (u - 1/2)*t + |x| := by
+  rw [← one_add_one_eq_two]
+  rfl
 
 omit support in
 theorem raisedRadius_measurable (pairs : ℕ) (ds : List ℝ) (b : ℝ) :
@@ -567,6 +572,7 @@ theorem raisedRadius_measurable (pairs : ℕ) (ds : List ℝ) (b : ℝ) :
   unfold raisedRadius
   split
   · exact measurable_const
+  simp only [guardPath_eq]
   exact (measurable_const.add (measurable_const.mul (gatedRtt_measurable ..))).add
     (measurable_staticOffset ..).abs
 
@@ -574,7 +580,7 @@ omit support in
 theorem raisedRadius_lower (hr : dep.host r ≠ dep.sender) (pairs : ℕ) (ds : List ℝ) (b : ℝ) :
     b ≤ raisedRadius dep la c kn r pairs ds b p ∧
     directionalRadius dep la c kn r pairs ds p ≤ raisedRadius dep la c kn r pairs ds b p := by
-  simp only [raisedRadius, directionalRadius, ite_eq_right hr]
+  simp only [raisedRadius, guardPath_eq, directionalRadius, ite_eq_right hr]
   refine ⟨?_, add_le_add (add_le_add (le_max_right ..) le_rfl) le_rfl⟩
   exact ((le_max_left ..).trans (le_add_of_nonneg_right
     (mul_nonneg (sub_nonneg.mpr (gridSlope_half pairs)) (admittedRtt_nonneg ..)))).trans
@@ -600,7 +606,7 @@ theorem guardedEnergy_bound (pairs : ℕ) (ds : List ℝ) {b : ℝ} (hb : 0 ≤ 
     (tightParams_syncBudget_pos dep la c hk) (tightParams_syncBudget_pos dep la c hk)) (le_max_left ..)
   obtain ⟨hm,hc⟩ := directionalMoment_bound (R := R) (Ne.symm hr) hg ha
     (sub_nonneg.mpr (gridSlope_half pairs)) pairs
-  simp only [guardedEnergy, raisedRadius, ite_eq_right hr,
+  simp only [guardedEnergy, raisedRadius, guardPath_eq, ite_eq_right hr,
     ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
   let u := (gridSlope pairs : ℝ) - 1/(1+1)
   let g := exclusionThreshold tp

@@ -682,6 +682,11 @@ each listener, with zero charge unless a second speaker is present. -/
 def pairedRate : ℝ≥0∞ :=
   frameRate dep fun j => paired dep la c kn (overlapPaid dep la c kn j ds z)
 
+/-- The guarded estimate can use the entire directional allowance
+before charging either probe history. -/
+def guardRate (pairs : ℕ) : ℝ≥0∞ :=
+  totalRate dep (guardTotal dep la c kn ds pairs (fun j => overlapPaid dep la c kn j ds z))
+
 theorem overlapRate_le_paired : overlapRate dep la c kn ds z ≤ pairedRate dep la c kn ds z := by
   refine totalRate_mono dep fun ω n => ?_
   by_cases h : (active dep la c kn ω n).card < 2
@@ -691,6 +696,21 @@ theorem overlapRate_le_paired : overlapRate dep la c kn ds z ≤ pairedRate dep 
 
 theorem pairedRate_le : pairedRate dep la c kn ds z ≤ filteredRate dep la c kn ds z :=
   frameRate_mono dep fun _ ω n => (paired_le dep la c kn _ ω n).trans (min_le_left ..)
+
+theorem guardRate_le_paired (pairs : ℕ) :
+    guardRate dep la c kn ds z pairs ≤ pairedRate dep la c kn ds z :=
+  guardTotal_le dep la c kn ds pairs _
+
+/-- The receiver measurement alone bounds the pooled rate, even when
+the sender's private marks have not been reconstructed. -/
+theorem guardRate_le_receiver (pairs : ℕ) :
+    guardRate dep la c kn ds z pairs ≤
+      totalRate dep (guardTotal dep la c kn ds pairs (receiverExcess dep la c kn)) := by
+  refine totalRate_mono dep fun ω n => min_le_min (sum_le_sum fun j _ => ?_) le_rfl
+  unfold paired
+  split
+  · exact le_rfl
+  exact min_le_right ..
 
 theorem overlapRate_le_individual : overlapRate dep la c kn ds z ≤
     frameRate dep (fun j => overlapPaid dep la c kn j ds z) :=
@@ -851,17 +871,37 @@ def pairedMoment (pairs : ℕ) : ℝ :=
     ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
       (pairedRate dep la c kn ds z).toReal)
 
+/-- The guarded estimate uses the smaller residual on every frame.
+The private draw allowance retains its original normalization. -/
+def guardMoment (pairs : ℕ) : ℝ :=
+  guardedMoment cfg tp Real.pi pairs ds
+    ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
+      (guardRate dep la c kn ds z pairs).toReal)
+
 include hk in
-theorem guardedWidthMoment_le_paired [Fintype H] (hR : 0 < R)
+theorem guardMoment_le_paired (hR : 0 < R) (pairs : ℕ) :
+    guardMoment dep la c kn ds z pairs ≤ pairedMoment dep la c kn ds z pairs := by
+  have hp := ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+    ((pairedRate_le dep la c kn ds z).trans ((filteredRate_le dep la c kn ds z).trans
+      (remainingRate_le dep la c kn hR ds)))
+  refine add_le_add le_rfl (mul_le_mul_of_nonneg_left (add_le_add le_rfl
+    (ENNReal.toReal_mono hp (guardRate_le_paired dep la c kn ds z pairs))) ?_)
+  exact add_nonneg zero_le_one (div_nonneg (syncRadius_nonneg dep la c hk)
+    (guardFloor_pos dep la c pairs ds).le)
+
+include hk in
+theorem guardedWidthMoment_le_pool [Fintype H] (hR : 0 < R)
     (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
-    (guardedWidthMoment dep la c kn).toReal ≤ pairedMoment dep la c kn ds z pairs := by
+    (guardedWidthMoment dep la c kn).toReal ≤ guardMoment dep la c kn ds z pairs := by
   refine (guardedWidthMoment_le dep la c hk hR hf pairs).trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left ?_ ?_))
   · refine split_noise dep la c kn hk ds z hR hf hz
-      (a := fun ω n => ∑ j, paired dep la c kn (cappedPaid dep la c kn j ds) ω n)
-      (b := fun ω n => ∑ j, paired dep la c kn (overlapPaid dep la c kn j ds z) ω n) ?_
-      (pairedRate_le dep la c kn ds z)
+      (a := guardTotal dep la c kn ds pairs (fun j => cappedPaid dep la c kn j ds))
+      (b := guardTotal dep la c kn ds pairs (fun j => overlapPaid dep la c kn j ds z)) ?_
+      ((guardRate_le_paired dep la c kn ds z pairs).trans (pairedRate_le dep la c kn ds z))
     intro ω n
+    rw [guardTotal, guardTotal, ← min_add_add_left]
+    refine le_min ((min_le_left ..).trans ?_) (le_add_left (min_le_right ..))
     rw [← sum_add_distrib]
     refine sum_le_sum fun j _ => ?_
     unfold paired
@@ -870,6 +910,13 @@ theorem guardedWidthMoment_le_paired [Fintype H] (hR : 0 < R)
     exact cappedPaid_split dep la c kn j ds z ω n
   exact add_nonneg zero_le_one (div_nonneg (syncRadius_nonneg dep la c hk)
     (guardFloor_pos dep la c pairs ds).le)
+
+include hk in
+theorem guardedWidthMoment_le_paired [Fintype H] (hR : 0 < R)
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
+    (guardedWidthMoment dep la c kn).toReal ≤ pairedMoment dep la c kn ds z pairs :=
+  (guardedWidthMoment_le_pool dep la c kn hk ds z hR hf hz pairs).trans
+    (guardMoment_le_paired dep la c kn hk ds z hR pairs)
 
 end Budget
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

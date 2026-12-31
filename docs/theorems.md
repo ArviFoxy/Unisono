@@ -5172,7 +5172,7 @@ separate synchronization charge is
 
 This is the pooled estimate. All the inequalities below that use
 C_sync(Z) also hold with the smaller [combined charge](#the-sync-guard-and-the-path-mean)
-C_best(Z, Zₚ). The evaluator retains the pooled results in the
+C_best(Z, Z_g). The evaluator retains the pooled results in the
 original rows so that each change can be read separately.
 
 Let C_common include the non-sync frame costs, roughness and extra
@@ -6092,7 +6092,7 @@ as defined in [the sync calculation](#the-sync-guard-and-the-path-mean).
 With the same ten selected attempts and private noise included, the
 sufficient condition becomes
 
-    U_full + 48,024.006 × O_storms + C_best(Z, Zₚ) − C_best(0, 0) < 8,431.85 + V_full.
+    U_full + 48,024.006 × O_storms + C_best(Z, Z_g) − C_best(0, 0) < 8,431.85 + V_full.
 
 At zero residual cost, 23 of 66 HiFi rows now have positive margin.
 Another row selects thirteen attempts and requires at least two other
@@ -6164,7 +6164,7 @@ faster routes. The second moment charges 597.61 equivalent slots/s
 and order six charges 3.79. For the earlier ten selected attempts,
 the latter gives the sufficient test
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 8,428.06 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 8,428.06 + V_full.
 
 The thirteen-attempt row leaves 7,915.86 units/s plus spare credit.
 Both tests remain open. The packet column is a stress calculation
@@ -6214,7 +6214,7 @@ the shared channel allowance by 95.29. With the same ten selected
 attempts, queues and private draws together cost 11,356.96 equivalent
 slots/s. The sufficient condition becomes
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 8,970.66 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 8,970.66 + V_full.
 
 Selecting thirteen attempts leaves 8,482.12 units/s plus spare credit.
 Each selection changes O_varying. Of the 66 HiFi rows, 23 have a
@@ -6303,7 +6303,7 @@ The table gives the Float charges in equivalent slots/s.
 
 The resulting numerical target for beating silence is approximately
 
-    U_full + 48,024.006 × O_jitter + C_best(Z, Zₚ) − C_best(0, 0) < 4,864.69 + V_full.
+    U_full + 48,024.006 × O_jitter + C_best(Z, Z_g) − C_best(0, 0) < 4,864.69 + V_full.
 
 Of the 462 HiFi rows, 36 have positive margin before unresolved costs
 and spare credit. At the same deadline with ten selected attempts,
@@ -6377,7 +6377,7 @@ beacons in the preceding table. The following are Float evaluations.
 
 For u / f = 6/7 the sufficient numerical test becomes
 
-    U_full + 48,024.006 × O_clear + C_best(Z, Zₚ) − C_best(0, 0) < V_full − 1,818.56.
+    U_full + 48,024.006 × O_clear + C_best(Z, Z_g) − C_best(0, 0) < V_full − 1,818.56.
 
 With zero spare credit this test cannot show positive savings for
 HiFi. Of the 147 choices per profile, 31 have positive budget for
@@ -6441,7 +6441,7 @@ The Float queue and packet charge falls by 4,494.31 to 9,383.92
 equivalent slots/s. With O_group denoting the corresponding residual
 rate, the numerical test becomes
 
-    U_full + 48,024.006 × O_group + C_best(Z, Zₚ) − C_best(0, 0) < V_full + 2,675.75.
+    U_full + 48,024.006 × O_group + C_best(Z, Z_g) − C_best(0, 0) < V_full + 2,675.75.
 
 Of 147 rows per profile, 41 for Unit, three for HiFi and nine each
 for Live and Smooth leave a positive budget before the terms on the
@@ -6989,34 +6989,75 @@ therefore covers the extra cross term on the same frame as the
 failed exchange. The local clock width is zero. The finite startup
 charge still has zero long-run rate after multiplication by 1 + g/ℓ.
 
-Write N for the speaker mean of `noiseEnergy`. Let Zₚ be the rate
-of [the individual overlap charges](#when-both-probe-histories-leave-uncertainty),
-with zero charge on frames with fewer than two listeners. The
-inequality above needs the excess of each speaker separately.
-A small excess after pooling does not imply a small individual
-excess. [`guardedWidthMoment_le_paired`](../lean/Unisono/Bellman/ProbeAttempts.lean)
-uses the same deadlines and private thresholds for both prices and
-gives the ingredients of the second estimate
+Write N for the speaker mean of `noiseEnergy` and h = 1 + g/ℓ.
+Let Aⱼ be the [individual overlap charge](#when-both-probe-histories-leave-uncertainty)
+for speaker j, set to zero if fewer than two speakers play the
+frame. Summing Aⱼ before taking the speaker mean gives the earlier
+rate Zₚ. Multiplying this rate by h allows for the cross term even
+if every excess occurs at the smallest possible path radius.
+
+The proof pays (g + Pⱼ)² on *every* frame, including when the
+receiver has a much narrower interval. Let Vⱼ be the receiver's
+squared clock width in true time, zero without a cover. Let q be the
+fraction of speakers playing this frame, zero for a solo listener or
+an empty room. On this frame form the totals
+
+    used = Σⱼ (g + √(q Vⱼ))²
+    paid = Σⱼ (g + Pⱼ)²
+    guardRemainder = max(0, used − paid) / h
+    guardTotal = min(Σⱼ Aⱼ, guardRemainder).
+
+The first total bounds the guarded timing error because the receiver
+interval bounds the clock error independently of the sender probes.
+The second is already included in the path moment. Both totals include
+the same g² on a speaker with no cover. The spare allowance can cover
+a peer only on this frame. All missed outputs still pay the full miss
+price. Dividing by h puts both caps in the same units.
+
+[`guardedWidthMoment_le`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+takes this minimum before integrating over the full prior and taking
+the long-run rate. The packet calculation uses
+min(noise + a, b) ≤ noise + min(a, b) to separate the private noise
+charge. Write Z_g for the resulting duration-weighted rate of
+`guardTotal` divided by the number of speakers.
+[`guardedWidthMoment_le_pool` and `guardMoment_le_paired`](../lean/Unisono/Bellman/ProbeAttempts.lean)
+give the following bound and comparison.
 
     0 ≤ Z = overlapRate ≤ Zₚ = pairedRate ≤ filteredRate
-    K_guard = speakerMean(Kⱼ) + (1 + g/ℓ)(N + Zₚ)
-    C_guard(Zₚ) = c.sync × (Y + √K_guard)²
-    C_best(Z, Zₚ) = min(C_sync(Z), C_guard(Zₚ)).
+    0 ≤ Z_g = guardRate ≤ Zₚ
+    K_guard = speakerMean(Kⱼ) + h(N + Z_g)
+    C_guard(Z_g) = c.sync × (Y + √K_guard)²
+    C_best(Z, Z_g) = min(C_sync(Z), C_guard(Z_g)).
 
+There is no assumed ordering between Z and Z_g.
 [`probeTimingRate_le_guarded`](../lean/Unisono/Bellman/Timing.lean)
-uses the last RMS sum for the actual crossing times. The
-[scheduled rate](../lean/Unisono/Bellman/Transit.lean) takes the
-minimum after integration. It enters the settled part of
+applies the final RMS sum to the actual crossing times.
+[`scheduledTimingRate`](../lean/Unisono/Bellman/Transit.lean)
+uses the smaller synchronization charge in the settled part of
 `betweenLoss`, the source balance and the controller comparison.
-The receiver uses no path parameters to choose between estimates.
+The receiver never needs the physical path parameters.
 
-In the HiFi example g = 5.18740 ms and ℓ = 2.32010 ms. At Zₚ = 0,
+In the HiFi example g = 5.18740 ms and ℓ = 2.32010 ms. At Z_g = 0,
 K_guard is 80.26579 ms², including private noise. Y² is 54.07553 ms².
-For each additional ms² of Zₚ, K_guard increases by 3.23585 ms².
-At Z = Zₚ = 0 the Float `guard mixed` row gives C_best = 13,305.25
-units/s, a reduction of 776.93. The Unit profile keeps the pooled
-estimate. The comparison with silence still depends on the actual
-excess and service rates.
+For each additional ms² of Z_g, K_guard increases by 3.23585 ms².
+At Z = Z_g = 0 the Float `guard mixed` row gives C_best = 13,305.25
+units/s, a reduction of 776.93 from the pooled estimate. That intercept
+is unchanged by the tighter cap on the residual.
+
+`GuardProbes` replaces Aⱼ by the receiver-only excess, still zero on
+frames with no pair. `guardRate_le_receiver` proves that this change
+gives an upper bound on Z_g when integrated under the full prior.
+A finite replay measures only its own window. The full-prior excess,
+missed probe and unused service rates remain open.
+
+For seeds 0 through 63, run `unified-eval --proof-prior --profile HiFi
+--warm 40 --history 0 --seconds 12 --drain 3 --windows --trace-levels
+--runs 1 --seed N`. The mean receiver cap fell from 1.214147 ms²
+(`pairedMs2`) to 0.229433 ms² (`guardedMs2`). Nine runs had a positive
+cap before pooling. Only seeds 3 and 16 retained one, at 0.054522 and
+14.629172 ms² respectively. These are two estimates on the same
+playback. A zero cap means the allowance covered the clock term on
+that window. It says nothing about the absence of audible errors.
 
 #### Repeated probe attempts
 

@@ -595,12 +595,11 @@ theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (cli
   exact add_le_add (Service.settledBetween_le dep la c hk pairs clip hR n) le_rfl
 
 variable (kn ds threshold) in
-/-- Keep both bounds on clock errors. The first pools the excess
-across a listening group. The second prices its interaction with the
-sync guard before averaging over paths and uses individual excesses. -/
+/-- Both estimates pool costs within each frame. The second includes
+the synchronization guard in the path allowance before pooling. -/
 def scheduledTimingRate (pairs : ℕ) :=
   min (senderTimingRate dep la c kn pairs (ProbeGrid.overlapMoment dep la c kn ds threshold pairs))
-    (guardedTimingRate dep la c kn pairs (ProbeGrid.pairedMoment dep la c kn ds threshold pairs))
+    (guardedTimingRate dep la c kn pairs (ProbeGrid.guardMoment dep la c kn ds threshold pairs))
 
 local notation "scheduled" => scheduledTimingRate dep la c kn ds threshold
 
@@ -612,7 +611,7 @@ theorem probeTimingRate_le_schedule (pairs : ℕ)
   le_min (probeTimingRate_le_sender dep la c pairs
     (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
     (probeTimingRate_le_guarded dep la c pairs
-      (ProbeGrid.guardedWidthMoment_le_paired dep la c kn hk ds threshold hR hf hz pairs))
+      (ProbeGrid.guardedWidthMoment_le_pool dep la c kn hk ds threshold hR hf hz pairs))
 
 local notation "scheduledCost" x:max => (scheduled x + (rough + jump) + late)
 

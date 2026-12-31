@@ -1560,6 +1560,17 @@ The other speaker's missed samples still count in full.
   Both are finite-window estimates of upper bounds on the residual.
   Check `OutputGaps` alongside them since a silent room has no pairs.
 
+[`GuardProbes`](docs/theorems.md#the-sync-guard-and-the-path-mean)
+checks the bound that includes the receiver's synchronization tolerance.
+It reports two caps on the extra squared clock error in ms².
+
+* `pairedMs2` sums the individual excesses on frames with at least two
+  listeners, averaged over speakers and time.
+* `guardedMs2` also checks how much of the full path allowance the
+  listeners used together. It takes the smaller cap on each frame.
+* `reductionMs2` measures the decrease in this allowance. Playback,
+  missed samples and the synchronization score stay the same.
+
 The [delivery bound](docs/theorems.md#from-packet-delivery-to-clock-error)
 uses a signed round-trip reading. A fast peer can report a wait
 slightly longer than the sender's elapsed time. Lean proves that the

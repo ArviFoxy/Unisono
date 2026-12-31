@@ -3272,6 +3272,22 @@ def guardedEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
 term with the deterministic radius. No independence assumption. -/
 def guardFactor (g b : K) : K := sAdd s1 (sDiv g b)
 
+/-- Per-path radius already paid by guardedEnergy. Both path inputs
+are zero beyond the admission ceiling. This is for accounting only. -/
+def guardPath (b intercept slope rtt offset : K) : K :=
+  let u := sSub slope (sDiv s1 (sAdd s1 s1))
+  sAdd (sAdd (sMax b intercept) (sMul u rtt)) (AlgScalar.abs offset)
+
+/-- The listening share multiplies the squared clock width. The common
+tolerance is added in seconds before squaring. -/
+def guardUsage (g share energy : K) : K :=
+  square (sAdd g (AlgScalar.sqrt (sMul share energy)))
+
+/-- Pool the paid path budgets on a single frame. Express the remaining
+cost in the units used by the existing packet and receiver caps. -/
+def guardExcess (g b used paid : K) : K :=
+  sDiv (uncoveredEnergy used paid) (guardFactor g b)
+
 def guardedMoment (cfg : AlgConfig H R K) (p : DerivedParams K) (pi : K)
     (pairs : Nat) (ds : Fin R → List K) (excess : K) : K :=
   let b := guardFloor cfg p pairs ds

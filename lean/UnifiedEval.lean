@@ -880,6 +880,8 @@ structure Measured where
   pairParts : Float × Float × Float
   -- Duration-weighted receiver energy and its excess over shared path credit.
   sharedClock : Float × Float
+  -- Same-frame caps before and after pooling the guarded path allowance.
+  guardedClock : Float × Float
 
 /-- Undo the objective's R² normalization and divide by the duration
 of pairs actually playing the same source frames. Silence has no RMS. -/
@@ -888,8 +890,29 @@ def Measured.pairRms (m : Measured) (n : Nat) (duration : Float) : Option Float 
     some (n.toFloat * Float.sqrt (m.costs.sync * duration / m.pairSeconds))
   else none
 
+/-- Offline path allowance from the same deadlines as the prior calculation. -/
+structure GuardBudget where
+  tolerance : Float
+  floor : Float
+  paid : Float
+
+/-- Keep the old paired receiver cap and its refinement on the same frames.
+The sender can reduce both further. A single listener pays no sync excess. -/
+private def guardedReceiver (budget : GuardBudget) (speakers : Array SpeakerScore)
+    (n count : Nat) : Float × Float := Id.run do
+  if count < 2 then return (0,0)
+  let q := ProbeGrid.syncShare speakers.size count
+  let mut used := 0.0
+  let mut paired := 0.0
+  for speaker in speakers do
+    let v := if n < speaker.directedAt.size then speaker.directedAt[n]! else 0.0
+    used := used + ProbeGrid.guardUsage budget.tolerance q v
+    paired := paired + ProbeGrid.uncoveredEnergy v speaker.pathEnergy
+  let excess := ProbeGrid.guardExcess budget.tolerance budget.floor used budget.paid
+  return (paired, min paired excess)
+
 def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
-    (w : Window) (offsets : Array Float) : Measured := Id.run do
+    (w : Window) (offsets : Array Float) (budget : Option GuardBudget := none) : Measured := Id.run do
   let mut propagation := 0.0
   let mut residual := 0.0
   let mut sync := 0.0
@@ -910,6 +933,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut interaction := 0.0
   let mut sharedEnergy := 0.0
   let mut sharedExcess := 0.0
+  let mut paired := 0.0
+  let mut guarded := 0.0
   let clockAudit := speakers.any fun s => 0 < s.directedAt.size
   let audit := speakers.any fun s => 0 < s.delay.size
   let endFrame := speakers.foldl (fun n s => max n s.first.size) 0
@@ -966,6 +991,10 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
       if clockAudit then
         sharedEnergy := sharedEnergy + duration * (ProbeGrid.syncShare speakers.size count * energy)
         sharedExcess := sharedExcess + duration * ProbeGrid.sharedExcess speakers.size count energy path
+        if let some b := budget then
+          let (a,v) := guardedReceiver b speakers n count
+          paired := paired + duration * a
+          guarded := guarded + duration * v
     -- Use exactly the same jointly played frames for all three measurements.
     let static := times.mapIdx fun i x => x.map fun _ => offsets[i]!
     let rest := times.mapIdx fun i x => x.map fun v => v - offsets[i]!
@@ -988,7 +1017,8 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
     errorSq/denom, estimateSpreadSq/denom,
     (pairControl/denom/speakers.size.toFloat,pairError/denom/speakers.size.toFloat,
-      interaction/denom/speakers.size.toFloat),(sharedEnergy/denom,sharedExcess/denom)⟩
+      interaction/denom/speakers.size.toFloat),(sharedEnergy/denom,sharedExcess/denom),
+    (paired/denom,guarded/denom)⟩
 
 variable {H R : Nat}
 
@@ -4638,6 +4668,40 @@ structure Trial where
   commandSeconds : Float
   extraCommandSeconds : Float
 
+/-- Subdivide the first block and each successive doubling at the
+requested CDF resolution. Stop at the admission price or the first
+infeasible exchange. The proof allows any finite list per speaker. -/
+private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Nat) : List Float := Id.run do
+  let mut ds := #[]
+  let mut lo := 0.0
+  let mut hi := block
+  while lo < hi && hi.isFinite && 2 < p.pingMsgs do
+    for i in [1:pairs+2] do
+      let d := lo + (hi-lo) * (i.toFloat / (pairs+1).toFloat)
+      let rtt := ProbeGrid.roundTrip p d
+      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.maxPongAge p ||
+          ProbeGrid.replyLag p d > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat ||
+          ProbeGrid.exchangePrice p d ≥ p.syncBudget then
+        return ds.toList
+      ds := ds.push d
+    lo := hi
+    hi := hi + hi
+  return ds.toList
+
+private def guardBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (pairs : Nat) (travel : Fin H → Float × Float) : GuardBudget :=
+  let ds := probeDeadlines p cfg.blockDur pairs
+  let b := ProbeGrid.guardFloor cfg p pairs (fun _ => ds)
+  let g := syncRadius cfg p
+  let paid := (List.finRange R).foldl (fun a r =>
+    let (f,v) := travel (cfg.host r)
+    let radius := if cfg.host r == cfg.sender then 0 else
+      let offset := gatedOffset (ProbeGrid.exclusionThreshold p) f v
+      ProbeGrid.guardPath b (ProbeGrid.gridIntercept cfg p r pairs ds) (ProbeGrid.gridSlope pairs)
+        (if offset.isSome then f+v else 0) (offset.getD 0)
+    a + square (g + radius)) 0
+  ⟨g,b,paid⟩
+
 private def timelyProbes (cfg : AlgConfig (Fin H) R Float) (deadline sent : Float)
     (act : AlgAction (Fin H) R Float) : Bool :=
   sent ≤ deadline && cfg.remotes.all (fun dst => act.sends.any (fun x =>
@@ -5401,7 +5465,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     scores := scores.push score
   for (i,check) in checks do
     decisions := decisions.set! i (decisions[i]! ++ (← check first calls))
-  let result := scoreTrace world.cap.line world.target scores w offsets
+  let budget := if timingAudit then some (guardBudget cfg params pairs travel) else none
+  let result := scoreTrace world.cap.line world.target scores w offsets budget
   let (spread, delay, tracking) := result.readout
   if timingAudit then
     let (s,l,t) := result.matched
@@ -8465,6 +8530,17 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
       !close partialRoom.1 (2*expected/24) && (joint #[spare,corrected]).2 == 0 &&
       corrected.excessEnergy + spare.excessEnergy > 0)
     "solo frames have no pair, two of three scale by two thirds, and surplus on a peer covers excess"
+  let wide : SpeakerScore := {directedAt := floats [16], pathEnergy := 1}
+  let narrow : SpeakerScore := {directedAt := floats [0], pathEnergy := 1}
+  let risk := guardedReceiver ⟨2,1,18⟩ #[wide,narrow] 0 2
+  -- Widths 4 and 0, guard 2, two prepaid radii of 1. Charging
+  -- the wide speaker separately would miss 5 units of peer credit.
+  check (close risk.1 15 && close risk.2 (22/3) && !close risk.2 (27/3) &&
+      guardedReceiver ⟨2,1,18⟩ #[wide,narrow] 0 1 == (0,0) &&
+      (guardedReceiver ⟨2,1,40⟩ #[wide,narrow] 0 2).2 == 0 &&
+      close (ProbeGrid.guardUsage (2 : Float) (1/4) 16) 16 &&
+      close (ProbeGrid.guardPath (1 : Float) 2 (3/4) 4 (-2)) 5)
+    "pool only simultaneous clock allowances and apply the listening share before the guard"
   let xs := floats [-1,-1,-1,0,1,-1,0,1]
   let args : Array LatencyInput := #[⟨(0,1), none⟩, ⟨(2,1), some (1,1,0)⟩]
   let w : Window := ⟨0,8,1⟩
@@ -9841,7 +9917,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
-    pairParts := new.pairParts, sharedClock := new.sharedClock}
+    pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
     result, addedFrameCost, accounts, visit := extra.visit,
@@ -10269,26 +10345,6 @@ private def clockSplit (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Floa
   let base := ProbeBand.base cfg p
   let ratio := cfg.blockDur / Float.sqrt base
   (ratio, p.weights.sync * ProbeBand.fixedPart ratio base)
-
-/-- Subdivide the first block and each successive doubling at the
-requested CDF resolution. Stop at the admission price or the first
-infeasible exchange. The proof allows any finite list per speaker. -/
-private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Nat) : List Float := Id.run do
-  let mut ds := #[]
-  let mut lo := 0.0
-  let mut hi := block
-  while lo < hi && hi.isFinite && 2 < p.pingMsgs do
-    for i in [1:pairs+2] do
-      let d := lo + (hi-lo) * (i.toFloat / (pairs+1).toFloat)
-      let rtt := ProbeGrid.roundTrip p d
-      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.maxPongAge p ||
-          ProbeGrid.replyLag p d > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat ||
-          ProbeGrid.exchangePrice p d ≥ p.syncBudget then
-        return ds.toList
-      ds := ds.push d
-    lo := hi
-    hi := hi + hi
-  return ds.toList
 
 private def agrees (x y : Float) : Bool := decide ((x-y).abs ≤ 1e-10 * max 1 (max x y))
 
@@ -11223,6 +11279,12 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"JointProbes {label} seed={o.seed+i} directedMs2={fmtF (1e6*joint) 9} " ++
         s!"excessMs2={fmtF (1e6*unpaid) 9} " ++
         s!"reductionMs2={fmtF (1e6*(t.excessMoment-unpaid)) 9}")
+      let (paired,guarded) := t.result.guardedClock
+      unless guarded.isFinite && 0 ≤ guarded && guarded ≤ paired &&
+          paired ≤ t.excessMoment + 1e-12 && (t.result.pairSeconds > 0 || paired == 0) do
+        throw (IO.userError "Invalid pooled path allowance in the guarded clock estimate")
+      IO.println (s!"GuardProbes {label} seed={o.seed+i} pairedMs2={fmtF (1e6*paired) 9} " ++
+        s!"guardedMs2={fmtF (1e6*guarded) 9} reductionMs2={fmtF (1e6*(paired-guarded)) 9}")
       let peak := max 0 (admissionSwitchUpper R true cfg.rate params.knobs.syncRisk
         params.syncBudget params.syncBudget weights)
       let scale := (max 1 a.total).toFloat
