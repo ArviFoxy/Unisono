@@ -2902,6 +2902,41 @@ def hostExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d : K) : K :=
   let (load,starts) : K × K := hostPauseMoments
   slotExposure cfg p d (sMul queueModulationRatio load) (sMul queueModulationRatio starts)
 
+/-- Work and starts of a storm queue. Its score affects the load,
+the durations and the odds of choosing the first duration. Integrate
+each sign separately, with the same route event as the probe. -/
+def stormMoments (cap : K) (score : K → K) (l : Unisono.Spec.Logit K)
+    (d : Unisono.Spec.Durations K) : K × K :=
+  let two := sAdd s1 s1
+  let half := sDiv s1 two
+  let work := sMul (sMul cap (score l.slope))
+    (sExp (sAdd (sAdd l.intercept s1) (sDiv (squared l.sd) two)))
+  let phase (a : K) :=
+    let slope := sSub (sSub l.slope d.slope) (sMul a prior.stormMixSensitivity)
+    mixedQueueTerm cap (score slope) a l d
+  let starts := sDiv (sAdd (phase half) (phase (sNeg half))) two
+  (sMul queueModulationRatio work, sMul queueModulationRatio starts)
+
+def mediumMoments (pi bound : K) (pairs : Nat) : K × K :=
+  stormMoments prior.hostLoadCap (fun a => Transit.gatedMoment pi a bound pairs false)
+    prior.mediumLoad prior.mediumStorm
+
+def channelMoments : K × K :=
+  stormMoments prior.channelLoadCap (fun a => sExp (sDiv (squared a) (sAdd s1 s1)))
+    prior.channelLoad prior.channelStorm
+
+/-- Extra exposure per leg. Medium storms are sampled at departure.
+The shared channel is sampled at sender reference time. If a leg has
+enough time for propagation, that time is still inside the attempt,
+so one channel window covers both legs. -/
+def stormExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) : K :=
+  let (work,starts) := mediumMoments pi bound pairs
+  let front := exposureAt cfg (replyLag p d) work starts
+  let back := slotExposure cfg p d work starts
+  let (load,rate) : K × K := channelMoments
+  sDiv (sAdd (sAdd front back) (slotExposure cfg p d load rate)) (sAdd s1 s1)
+
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping
 quarters, so charge it once in the entire admission history. -/

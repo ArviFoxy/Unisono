@@ -5764,6 +5764,27 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
         (min 1 (slots.toFloat * (2*chance) / (ProbeGrid.attempts test 0 + 1).toFloat)) &&
       ProbeGrid.selectedRisk slots limit 1 1 == 1)
     "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
+  let (medium,events) := ProbeGrid.mediumMoments pi gate 6
+  let (rf,bursts) : Float × Float := ProbeGrid.channelMoments
+  let charge (w x y : Float) := fast^2 * (x + y*(fast*w+2*γ))
+  let front := charge test.tick medium events
+  let back := charge width medium events
+  let shared := charge width rf bursts
+  let storm := 2 * ProbeGrid.stormExposure cfg test pi 0 gate 6
+  let rotated :=
+    let l := population.channelLoad
+    let d := population.channelStorm
+    let _p : WorldPrior Float := {population with
+      channelLoad := {l with slope := 0}, channelStorm := {d with
+        first := d.second, slope := 0, logSd := 0}, mixtureWidth := 0,
+      mixtureCenter := 0, stormMixSensitivity := 0}
+    (ProbeGrid.channelMoments : Float × Float)
+  check (close storm (front + back + shared) && !close storm (front + back + 2*shared) &&
+      !close storm (2*back + shared) && front < back && medium > 0 &&
+      ProbeGrid.mediumMoments pi 0 6 == (0,0) &&
+      close rotated.1 (rotated.2 * population.channelStorm.second) &&
+      !close rotated.2 (bursts*2))
+    "both legs use one shared channel window and a gated medium window per sending host"
   -- With eight seconds of history per window, a timely observation
   -- in the last two seconds covers the age of the chosen edge. The
   -- completed half or a gap before rotation needs one more window.
@@ -11652,6 +11673,11 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let separateHost := ProbeGrid.slotExposure cfg p d (queueModulationRatio*raw.1) (queueModulationRatio*raw.2)
       let mut headerHosts := 0.0
       let mut headerRaw := 0.0
+      let mut headerStorms := 0.0
+      let mut repeatedChannel := 0.0
+      let mut headerMedium := 0.0
+      let (rfWork,rfStarts) : Float × Float := ProbeGrid.channelMoments
+      let shared := ProbeGrid.slotExposure cfg p d rfWork rfStarts
       let mut fullWidth := 0.0
       let mut headerInfo := #[]
       let mut profiles := #[]
@@ -11686,6 +11712,20 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
           throw (IO.userError "Invalid host pause exposure")
         headerHosts := headerHosts + hosts
         headerRaw := headerRaw + beforeHosts
+        let extra := ProbeGrid.stormExposure cfg p pi d gate pairs
+        let (work,starts) := ProbeGrid.mediumMoments pi gate pairs
+        let medium := (ProbeGrid.exposureAt cfg (ProbeGrid.replyLag p d) work starts +
+          ProbeGrid.slotExposure cfg p d work starts)/2
+        let charge (x : Float) := ProbeGrid.combinedShare slots (fifo + ProbeGrid.hostExposure cfg p d + x) row
+        let withMedium := charge medium
+        let storms := charge extra
+        let twice := charge (medium+shared)
+        unless [withMedium,storms,twice].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) &&
+            agrees extra (medium+shared/2) && hosts ≤ withMedium && withMedium ≤ storms && storms ≤ twice do
+          throw (IO.userError "Invalid shared storm exposure")
+        headerMedium := headerMedium + withMedium
+        headerStorms := headerStorms + storms
+        repeatedChannel := repeatedChannel + twice
         let wide := ProbeGrid.combinedShare slots (including + ProbeGrid.slotExposure cfg p d fifoLoad fifoStarts) row
         unless [fifoLoad,fifoStarts,both,wide].all (fun x => x.isFinite && 0 ≤ x) &&
             extended ≤ both && (both ≤ wide || agrees both wide) && wide ≤ 1 do
@@ -11768,6 +11808,16 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"mixture saved slots/s {fmtF (fast*(headerRaw-headerHosts)) 6} " ++
         s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerHosts) 6} " ++
         "(service, storms, delays after release and clock overlap open)")
+      headerStorms := headerStorms / R.toFloat
+      headerMedium := headerMedium / R.toFloat
+      repeatedChannel := repeatedChannel / R.toFloat
+      IO.println (s!"{label} request storms at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"channel load {fmtF rfWork 9} starts/s {fmtF rfStarts 9} " ++
+        s!"medium slots/s {fmtF (fast*(headerMedium-headerHosts)) 6} " ++
+        s!"channel slots/s {fmtF (fast*(headerStorms-headerMedium)) 6} " ++
+        s!"total slots/s {fmtF (fast*headerStorms) 6} saved slots/s {fmtF (fast*(repeatedChannel-headerStorms)) 6} " ++
+        s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerStorms) 6} " ++
+        "(service, clear-path kernel delays and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate

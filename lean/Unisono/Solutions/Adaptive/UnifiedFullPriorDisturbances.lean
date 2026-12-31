@@ -602,18 +602,39 @@ private theorem channel_score :
     Score {.xiChannel} (fun θ : HyperSpace H R => θ .xiChannel) 1 1 :=
   (Mark.mk (Reads.coord _) (hasLaw_hyperCoord_fp _)).score
 
-theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t
-          - PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (ratio * fpMediumStormLoad * (t - s)))
-    ∧ (unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s
-          < PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (ratio * fpMediumStormRate * (t - s))) := by
+private theorem medium_on (h : H) (A : Set (HyperSpace H R)) (hA : MeasurableSet A)
+    {b r : ℝ} (hb : 0 ≤ b) (hr : 0 ≤ r)
+    (hcaps : ∀ m, Covers {.swHostCells h, .swHostRateG h}
+      (fun θ u => A.indicator (fun v => PathSample.hostBlockLoad (extractHyper v) h m u 1) θ)
+      (fun θ => PathSample.hostStormMean₁ (extractHyper θ) h m)
+      (fun θ => PathSample.hostStormMean₂ (extractHyper θ) h m)
+      (fun θ => PathSample.hostStormWeight (extractHyper θ) h m) (b,r))
+    {s t : Time} (hst : s ≤ t) :
+    let work (w : UnifiedSpace H R) := PathSample.mediumStorm (extractHyper w.1) (extractDyn w.2) h
+    (∫⁻ w, (Prod.fst ⁻¹' A).indicator (fun q => ENNReal.ofReal (work q t - work q s)) w
+      ∂unifiedMeasure ≤ ENNReal.ofReal (ratio * b * (t-s))) ∧
+    unifiedMeasure {w | w.1 ∈ A ∧ work w s < work w t} ≤
+      ENNReal.ofReal (ratio * r * (t-s)) := by
+  intro work
+  let load (θ : HyperSpace H R) m u :=
+    A.indicator (fun v => PathSample.hostBlockLoad (extractHyper v) h m u 1) θ
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
   have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
-  refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+  have hcont (θ) (m) : Continuous (load θ m) := by
+    by_cases ha : θ ∈ A
+    · simp only [load,Set.indicator_of_mem ha]
+      exact UnifiedWorld.continuous_hostBlockLoad h θ m 1
+    simp only [load,Set.indicator_of_notMem ha]
+    exact continuous_const
+  have hmeas (m) : Measurable fun v : HyperSpace H R × Time => load v.1 m v.2 :=
+    (UnifiedWorld.measurable_hostBlockLoad h m 1).indicator (measurable_fst hA)
+  have hnn (θ m u) : 0 ≤ load θ m u :=
+    Set.indicator_nonneg (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le) _
+  have hle (θ m u) : load θ m u ≤ PathSample.hostBlockLoad (extractHyper θ) h m u 1 :=
+    Set.indicator_le_self' (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le) _
+  have hub (θ m u) : load θ m u ≤ 1 := (hle θ m u).trans
+    ((mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans (softmaxLoad_lt_one _ 1).le)
+  have h := fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) (.swHostCells h))
     (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
     (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
@@ -623,14 +644,11 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
     (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
     (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := fun θ m u => PathSample.hostBlockLoad (extractHyper θ) h m u 1)
+    (load := load)
     (w := fun θ m => PathSample.hostStormWeight (extractHyper θ) h m)
     (mean₁ := fun θ m => PathSample.hostStormMean₁ (extractHyper θ) h m)
     (mean₂ := fun θ m => PathSample.hostStormMean₂ (extractHyper θ) h m)
-    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 1)
-    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 1)
-    (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le)
-    (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans (softmaxLoad_lt_one _ 1).le)
+    hcont hmeas hnn hub
     (fun m => by
       unfold PathSample.hostStormWeight extractHyper extractHyperCoord; dsimp only
       exact measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul
@@ -650,7 +668,39 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (fun m => measurable_pi_apply (DynCoord.hostStormCells h 1 m : DynCoord H R))
     (fun m => hasLaw_dynCoord_fp (.hostStormCells h 0 m))
     (fun m => hasLaw_dynCoord_fp (.hostStormCells h 1 m))
-    fpMediumStormLoad_nonneg fpMediumStormRate_nonneg ?_ hst
+    hb hr hcaps hst
+  constructor
+  · refine (lintegral_mono fun w => ?_).trans h.1
+    by_cases ha : w.1 ∈ A
+    · rw [Set.indicator_of_mem (show w ∈ Prod.fst ⁻¹' A from ha)]
+      simp only [load,Set.indicator_of_mem ha]
+      exact le_rfl
+    rw [Set.indicator_of_notMem (show w ∉ Prod.fst ⁻¹' A from ha)]
+    exact zero_le
+  refine (measure_mono ?_).trans h.2
+  rintro w ⟨ha,hw'⟩
+  simp only [Set.mem_ofPred_eq,load,Set.indicator_of_mem ha]
+  exact hw'
+
+theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t
+          - PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (ratio * fpMediumStormLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h s
+          < PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) h t}
+      ≤ ENNReal.ofReal (ratio * fpMediumStormRate * (t - s))) := by
+  have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
+  suffices hcaps : ∀ m, Covers {.swHostCells h, .swHostRateG h}
+      (fun θ : HyperSpace H R => fun u => PathSample.hostBlockLoad (extractHyper θ) h m u 1)
+      (fun θ => PathSample.hostStormMean₁ (extractHyper θ) h m)
+      (fun θ => PathSample.hostStormMean₂ (extractHyper θ) h m)
+      (fun θ => PathSample.hostStormWeight (extractHyper θ) h m)
+      (fpMediumStormLoad,fpMediumStormRate) by
+    have h := medium_on h Set.univ MeasurableSet.univ fpMediumStormLoad_nonneg
+      fpMediumStormRate_nonneg (fun m => by simpa only [Set.indicator_univ] using! hcaps m) hst
+    simpa only [Set.preimage_univ,Set.indicator_univ,Set.mem_univ,true_and] using! h
   intro m
   refine covers_queue p.mediumLoad p.mediumStorm hc.1.le
     (hs.positive _ (by simp [WorldPrior.positiveInputs]))
@@ -660,7 +710,7 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (host_mark h m .stormModulation) (host_driver h .storm)
     (by simp) (by simp; decide)
     (by simp) (by simp; decide)
-    (by simp [Ssw])
+    (by simp)
     (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc.1.le
@@ -1471,15 +1521,21 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
 
 end HostPauses
 
-theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤ t) :
+private theorem channel_bounds {b r : ℝ} (hb : 0 ≤ b) (hr : 0 ≤ r)
+    (hcaps : ∀ m, Covers {.swChannelCells, .swChannelRateG}
+      (fun θ : HyperSpace H R => PathSample.channelLoadAt (extractHyper θ) m)
+      (fun θ => PathSample.channelMean₁ (extractHyper θ) m)
+      (fun θ => PathSample.channelMean₂ (extractHyper θ) m)
+      (fun θ => PathSample.channelWeight (extractHyper θ) m) (b,r))
+    {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
         (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t
           - PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (ratio * fpChannelStormLoad * (t - s)))
+      ≤ ENNReal.ofReal (ratio * b * (t - s)))
     ∧ (unifiedMeasure {p : UnifiedSpace H R |
         PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s
           < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
-      ≤ ENNReal.ofReal (ratio * fpChannelStormRate * (t - s))) := by
+      ≤ ENNReal.ofReal (ratio * r * (t - s))) := by
   let Ssw : Set (HyperCoord H R) := {.swChannelCells, .swChannelRateG}
   have hc := hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])
   refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
@@ -1515,7 +1571,19 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
     (fun m => measurable_pi_apply (DynCoord.chStormCells 1 m : DynCoord H R))
     (fun m => hasLaw_dynCoord_fp (.chStormCells 0 m))
     (fun m => hasLaw_dynCoord_fp (.chStormCells 1 m))
-    fpChannelStormLoad_nonneg fpChannelStormRate_nonneg ?_ hst
+    hb hr hcaps hst
+
+theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t
+          - PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (ratio * fpChannelStormLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s
+          < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
+      ≤ ENNReal.ofReal (ratio * fpChannelStormRate * (t - s))) := by
+  have hc := hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])
+  refine channel_bounds fpChannelStormLoad_nonneg fpChannelStormRate_nonneg ?_ hst
   intro m
   refine covers_queue p.channelLoad p.channelStorm hc.1.le
     (hs.positive _ (by simp [WorldPrior.positiveInputs]))
@@ -1523,10 +1591,197 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
     channel_score (channel_mark m .load)
     (channel_mark m .firstDuration) (channel_mark m .secondDuration)
     (channel_mark m .modulation) channel_driver
-    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp [Ssw])
+    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp)
     (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.1.le
+
+section Storms
+
+/-- Unnormalized work and input rates before averaging the independent
+modulation. The same latent score affects load, duration and mixture. -/
+def stormBounds (c : ℝ) (b : ℝ → ℝ) (l : Logit ℝ) (d : Durations ℝ) : ℝ × ℝ :=
+  let term (a : ℝ) := mixedQueueTerm c (b (l.slope - d.slope - a * p.stormMixSensitivity)) a l d
+  (c * b l.slope * Real.exp (l.intercept + 1 + l.sd^2/2), (term (1/2) + term (-(1/2)))/2)
+
+omit hs in
+theorem stormBounds_nonneg (l : Logit ℝ) (d : Durations ℝ) {b : ℝ → ℝ} (hc : 0 ≤ c)
+    (hb : ∀ a, 0 ≤ b a) : 0 ≤ (stormBounds c b l d).1 ∧ 0 ≤ (stormBounds c b l d).2 := by
+  have hn (a x : ℝ) : 0 ≤ mixedQueueTerm c (b x) a l d := by
+    rw [mixedQueueTerm_real]
+    exact mul_nonneg (mul_nonneg hc (hb _)) (Real.exp_pos _).le
+  exact ⟨mul_nonneg (mul_nonneg hc (hb _)) (Real.exp_pos _).le,
+    div_nonneg (add_nonneg (hn _ _) (hn _ _)) (by norm_num)⟩
+
+variable {M : Set (HyperCoord H R)} {W : HyperSpace H R → ℝ}
+  (l : Logit ℝ) (d : Durations ℝ) (event : Set (HyperSpace H R)) {b : ℝ → ℝ}
+
+private def stormPeak (c : ℝ) (X Z : HyperSpace H R → ℝ) (a : ℝ) (θ : HyperSpace H R) :=
+  c * event.indicator (fun v => Real.exp (a * X v)) θ *
+    Real.exp (l.intercept + 1 + l.sd * Z θ)
+
+private def stormStart (c : ℝ) (X Z Y Z₁ Z₂ : HyperSpace H R → ℝ) (a : ℝ) (θ : HyperSpace H R) :=
+  stormPeak l event c X Z (l.slope - d.slope - a * p.stormMixSensitivity) θ *
+    (Real.exp (a * p.mixtureCenter - (Real.log d.first + Real.log d.second)/2) *
+      Real.exp (a * p.mixtureWidth * Y θ)) *
+    Real.exp (-d.logSd/2 * Z₁ θ) * Real.exp (-d.logSd/2 * Z₂ θ)
+
+omit hs in
+private theorem storm_start_le (hc : 0 ≤ c) {G : HyperSpace H R → Time → ℝ}
+    {load : HyperSpace H R → Time → ℝ}
+    (hld : ∀ θ u, load θ u ≤ c * Real.exp ((l.intercept + l.slope * X θ + l.sd * Z θ)
+      + sigmoid (p.loadModulationWidth * W θ) * Real.tanh (G θ u))) (θ : HyperSpace H R) (t : Time) :
+    let w := sigmoid (p.mixtureCenter - p.stormMixSensitivity * X θ + p.mixtureWidth * Y θ)
+    let J := stormStart l d event c X Z Y Z₁ Z₂
+    event.indicator (fun v => load v t) θ / (w * duration d d.first (X θ) (Z₁ θ) +
+      (1-w) * duration d d.second (X θ) (Z₂ θ)) ≤
+        factor (W θ) (G θ t) * ((J (1/2) θ + J (-(1/2)) θ)/2) := by
+  intro w J
+  by_cases ha : θ ∈ event
+  · let u := p.mixtureCenter - p.stormMixSensitivity * X θ + p.mixtureWidth * Y θ
+    let x := Real.log d.first + d.slope * X θ + d.logSd * Z₁ θ
+    let y := Real.log d.second + d.slope * X θ + d.logSd * Z₂ θ
+    let z := l.intercept + l.slope * X θ + l.sd * Z θ +
+      sigmoid (p.loadModulationWidth * W θ) * Real.tanh (G θ t)
+    have hp : 0 ≤ sigmoid u * Real.exp x + (1 - sigmoid u) * Real.exp y := add_nonneg
+      (mul_nonneg (sigmoid_pos u).le (Real.exp_pos _).le)
+      (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one u).le) (Real.exp_pos _).le)
+    have he (a : ℝ) : factor (W θ) (G θ t) * J a θ =
+        c * Real.exp z * Real.exp (a*u - (x+y)/2) := by
+      simp only [J,stormStart,stormPeak,Set.indicator_of_mem ha,factor,factorAt,z,u,x,y,mul_assoc]
+      rw [mul_left_comm]
+      simp only [← Real.exp_add]
+      ring_nf
+    rw [Set.indicator_of_mem ha,div_eq_mul_inv]
+    refine (mul_le_mul (hld θ t) (mixture_inverse x y u) (inv_nonneg.mpr hp)
+      (mul_nonneg hc (Real.exp_pos _).le)).trans_eq ?_
+    rw [← mul_div_assoc,← mul_div_assoc,mul_add (factor (W θ) (G θ t)),he,he,mul_add]
+  simp [J,stormStart,stormPeak,Set.indicator_of_notMem ha]
+
+omit hs in
+private theorem covers_storm (hc : 0 ≤ c)
+    (hx : ∀ a, MomentOn S (event.indicator (fun θ => Real.exp (a * X θ))) (b a))
+    (hz : Mark U Z) (hy : Mark V Y) (h₁ : Mark A Z₁) (h₂ : Mark B Z₂)
+    (hw : Mark M W) {G : HyperSpace H R → Time → ℝ} (hg : Driver D G)
+    (hi : Disjoint S U) (hj : Disjoint (S ∪ U) V)
+    (hk : Disjoint ((S ∪ U) ∪ V) A) (hm : Disjoint (((S ∪ U) ∪ V) ∪ A) B)
+    (ha : Disjoint M D) (hb : Disjoint (M ∪ D) ((((S ∪ U) ∪ V) ∪ A) ∪ B))
+    (ht : Disjoint ((M ∪ D) ∪ ((((S ∪ U) ∪ V) ∪ A) ∪ B)) T)
+    {load : HyperSpace H R → Time → ℝ}
+    (hld : ∀ θ u, load θ u ≤ c * Real.exp ((l.intercept + l.slope * X θ + l.sd * Z θ)
+      + sigmoid (p.loadModulationWidth * W θ) * Real.tanh (G θ u))) :
+    Covers T (fun θ u => event.indicator (fun v => load v u) θ)
+      (fun θ => duration d d.first (X θ) (Z₁ θ)) (fun θ => duration d d.second (X θ) (Z₂ θ))
+      (fun θ => sigmoid (p.mixtureCenter - p.stormMixSensitivity * X θ + p.mixtureWidth * Y θ))
+      (stormBounds c b l d) := by
+  have work (a : ℝ) : MomentOn (S ∪ U) (stormPeak l event c X Z a)
+      (c * b a * Real.exp (l.intercept + 1 + l.sd^2/2)) := by
+    have h := (hx a).mulMark hz hi (mul_nonneg hc (Real.exp_pos (l.intercept + 1)).le) l.sd
+    convert h using 1
+    · funext θ
+      rw [stormPeak,Real.exp_add (l.intercept + 1)]
+      ring
+    rw [Real.exp_add (l.intercept + 1)]
+    ring
+  have phase (a : ℝ) : MomentOn ((((S ∪ U) ∪ V) ∪ A) ∪ B) (stormStart l d event c X Z Y Z₁ Z₂ a)
+      (mixedQueueTerm c (b (l.slope - d.slope - a * p.stormMixSensitivity)) a l d) := by
+    let v := a * p.mixtureCenter - (Real.log d.first + Real.log d.second)/2
+    have loadAvg := work (l.slope - d.slope - a * p.stormMixSensitivity)
+    have mix := loadAvg.mulMark hy hj (Real.exp_pos v).le (a * p.mixtureWidth)
+    have first := mix.mulMark h₁ hk zero_le_one (-d.logSd/2)
+    have second := first.mulMark h₂ hm zero_le_one (-d.logSd/2)
+    simp only [one_mul] at second
+    rw [mixedQueueTerm_real]
+    convert second using 1
+    · rfl
+    simp only [v,mul_assoc,← Real.exp_add]
+    ring_nf
+  have both := (phase (1/2)).halfSum (phase (-(1/2)))
+  have sub : S ∪ U ⊆ (((S ∪ U) ∪ V) ∪ A) ∪ B :=
+    Set.Subset.trans Set.subset_union_left (Set.Subset.trans Set.subset_union_left Set.subset_union_left)
+  have hL := work l.slope
+  refine ⟨⟨_,?_,modulated hw.toReads hw.law hg hL.toReads ha (hb.mono_right sub)
+    (ht.mono_left (Set.union_subset_union_right _ sub)) hL.avg⟩,
+    ⟨_,storm_start_le l d event hc hld,
+      modulated hw.toReads hw.law hg both.toReads ha hb ht both.avg⟩⟩
+  intro θ u
+  by_cases h : θ ∈ event
+  · simp only [Set.indicator_of_mem h]
+    refine (hld θ u).trans_eq ?_
+    simp only [stormPeak,Set.indicator_of_mem h,factor,factorAt,mul_assoc]
+    rw [mul_left_comm]
+    simp only [← Real.exp_add]
+    ring_nf
+  simp [stormPeak,Set.indicator_of_notMem h]
+
+open Unisono.Spec.Processes (pairOf)
+
+variable {i j : H} (hij : i ≠ j)
+local notation "keys" => ({HyperCoord.xiGlobalNet, HyperCoord.xiHostNet i, HyperCoord.xiHostNet j,
+  HyperCoord.xiPairRoute (pairOf i j hij), HyperCoord.pairBaseRttG (pairOf i j hij)} : Set (HyperCoord H R))
+local notation "score" a:max => event.indicator (fun θ =>
+  Real.exp (a * PathSample.xiNet (extractHyper θ) i))
+
+/-- The transmitter's score and the round-trip gate share host draws. -/
+theorem unified_mediumStorm_on_le (he : MeasurableSet event) (hr : ∀ a, Reads keys (score a))
+    (hb : ∀ a, 0 ≤ b a)
+    (hi : ∀ a, ∫⁻ θ, ENNReal.ofReal ((score a) θ) ∂hyperMeasure ≤ ENNReal.ofReal (b a))
+    {s t : Time} (hst : s ≤ t) :
+    let work (w : UnifiedSpace H R) := PathSample.mediumStorm (extractHyper w.1) (extractDyn w.2) i
+    let costs := stormBounds p.hostLoadCap b p.mediumLoad p.mediumStorm
+    (∫⁻ w, (Prod.fst ⁻¹' event).indicator (fun q => ENNReal.ofReal (work q t - work q s)) w
+      ∂unifiedMeasure ≤ ENNReal.ofReal (ratio * costs.1 * (t-s))) ∧
+    unifiedMeasure {w | w.1 ∈ event ∧ work w s < work w t} ≤
+      ENNReal.ofReal (ratio * costs.2 * (t-s)) := by
+  have hc := (hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hn := stormBounds_nonneg p.mediumLoad p.mediumStorm hc hb
+  refine medium_on i event he hn.1 hn.2 ?_ hst
+  intro m
+  refine covers_storm p.mediumLoad p.mediumStorm event hc (S := keys)
+    (X := fun θ => PathSample.xiNet (extractHyper θ) i)
+    (load := fun θ u => PathSample.hostBlockLoad (extractHyper θ) i m u 1)
+    (fun a => ⟨hr a, fun θ => Set.indicator_nonneg (fun _ _ => (Real.exp_pos _).le) θ,hb a,hi a⟩)
+    (host_mark i m .stormLoad) (host_mark i m .stormMix)
+    (host_mark i m .stormFirst) (host_mark i m .stormSecond)
+    (host_mark i m .stormModulation) (host_driver i .storm)
+    (by simp) (by simp; decide) (by simp; decide) (by simp; decide)
+    (by simp) (by simp; decide) (by simp) ?_
+  intro θ u
+  exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc
+
+/-- The shared channel has a single Gaussian score and one duration
+mixture for every transmission at the same reference time. -/
+theorem unified_channelStorm_mix_le {s t : Time} (hst : s ≤ t) :
+    let work (w : UnifiedSpace H R) := PathSample.channelStorm (extractHyper w.1) (extractDyn w.2)
+    let costs := stormBounds p.channelLoadCap (fun a => Real.exp (a^2/2)) p.channelLoad p.channelStorm
+    (∫⁻ w, ENNReal.ofReal (work w t - work w s) ∂unifiedMeasure ≤
+      ENNReal.ofReal (ratio * costs.1 * (t-s))) ∧
+    unifiedMeasure {w | work w s < work w t} ≤
+      ENNReal.ofReal (ratio * costs.2 * (t-s)) := by
+  have hc := (hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hn := stormBounds_nonneg p.channelLoad p.channelStorm hc
+    (fun a => (Real.exp_pos (a^2/2)).le)
+  refine channel_bounds hn.1 hn.2 ?_ hst
+  intro m
+  have hscore (a : ℝ) : MomentOn {.xiChannel}
+      (Set.univ.indicator (fun θ : HyperSpace H R => Real.exp (a * θ .xiChannel)))
+      (Real.exp (a^2/2)) := by
+    rw [Set.indicator_univ]
+    have hz := channel_score (H := H) (R := R)
+    exact ⟨hz.toReads.comp (v := fun x => Real.exp (a*x)) (by fun_prop),
+      fun _ => (Real.exp_pos _).le, (Real.exp_pos _).le, by simpa only [one_mul,mul_one] using hz.moment a⟩
+  have cap := covers_storm p.channelLoad p.channelStorm Set.univ hc
+    (T := {.swChannelCells,.swChannelRateG}) (X := fun θ => θ .xiChannel)
+    (load := fun θ => PathSample.channelLoadAt (extractHyper θ) m)
+    hscore (channel_mark m .load) (channel_mark m .mixture)
+    (channel_mark m .firstDuration) (channel_mark m .secondDuration)
+    (channel_mark m .modulation) channel_driver
+    (by simp) (by simp; decide) (by simp; decide) (by simp; decide)
+    (by simp) (by simp; decide) (by simp)
+    (fun _ _ => mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc)
+  simpa only [Set.indicator_univ] using! cap
+
+end Storms
 
 end TwoPhase
 

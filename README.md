@@ -889,8 +889,16 @@ packet on a clear attempt must already have been late at the receiving
 kernel. In this example the additional allowance is 7,943.22 equivalent
 slots/s. That leaves 5,232.65 units/s plus spare delivery credit.
 
+The [`request storms` rows](docs/theorems.md#including-medium-and-shared-channel-storms)
+cover both transmitting hosts and the radio channel they share.
+One window covers the channel for the ping and reply together.
+In this example that saves 1,692.17 equivalent slots/s compared
+with charging the channel twice. With full source credit, the
+remaining budget is 1,928.36 units/s plus spare delivery credit
+for unpaid service, delays on a clear path and excess clock error.
+
 Each choice of history and queues changes which failures remain.
-The proof takes the least of the eight complete bounds. The positive
+The proof takes the least of the ten complete bounds. The positive
 budget is a target for the remaining proof. Savings over silence
 are still open.
 

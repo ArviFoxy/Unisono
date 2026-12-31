@@ -5589,8 +5589,9 @@ count 1 / (N − m + 1) is a sufficient slope, so s is no larger.
 including the residual, never exceeds the separate calculation.
 [`Transit.settledBetween_add_exposure_le`, `controller_add_exposure_le`
 and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean) take
-the minimum over both histories, each with and without the MAC
-stall allowance. Each bound has the form
+the minimum over both histories and five choices of queues, from
+outages alone through [shared channel storms](#including-medium-and-shared-channel-storms).
+Each bound has the form
 
     H = c.missed × f × E ×
         (meanⱼ(pathBandⱼ + dropShareⱼ + Jⱼ) + O).
@@ -5849,7 +5850,7 @@ The same deterministic-time interval calculation bounds the long-run
 rate over the full prior. Affected slots are selected before looking
 at packet draws. Recompute the count A and the private and residual
 failure tests for that selection. The comparison takes the minimum of
-four queue choices on each of the two grids, always pairing a charge
+five queue choices on each of the two grids, always pairing a charge
 with its own remaining failures.
 
 In the same HiFi example the Float `request hosts` row gives ℓ ≈
@@ -5864,6 +5865,69 @@ debit D by 105.58 frames/s. For this selection the test becomes
 O_hosts still allows storm loss and slow delivery up to kernel
 arrival. Joint control of that rate, receiver service and clock error
 remains open. These Float allowances do not measure actual misses.
+
+#### Including medium and shared channel storms
+
+A transmitting host samples its own medium queue when the packet
+leaves the host. With both host queues clear this is the send time s.
+The medium queue therefore needs only the outgoing window w₁ for
+the ping and the full window w for the reply. Both legs sample the
+same radio channel at the sender's reference time
+
+    t_ref = s + baseSplit(i, sender) × baseRtt(i, sender).
+
+For the ping, t_ref = s. For the reply the offset is nonnegative.
+If t_ref − s exceeds the leg's deadline δ, the split has already
+allocated too little time for propagation. Otherwise t_ref belongs
+to the same attempt as s. A single channel window of width w covers
+both checks. [The physical test](../lean/Unisono/Bellman/ProbeDrops.lean)
+retains the case δ < t_ref − s explicitly. Since the residual requires
+an obstruction for every split, one can allocate at least the reverse
+propagation time to the reply whenever the base round trip fits.
+On an attempt with empty outage queues this leaves late kernel
+arrival with immediate release and empty MAC and storm queues.
+
+Use the [mixture calculation](#probe-slots-exposed-to-link-outages)
+with h = `stormMixSensitivity` and the load, duration and cap of
+each process. For the transmitting host, use
+M(x) = `Transit.gatedMoment π x Bⱼ pairs false`. This integrates
+the host score with both route cutoffs. For the channel, drop the
+route indicator and use M(x) = exp(x²/2). The [work and input
+bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+give the extra allowance per attempt
+
+    ρ = queueModulationRatio × cap × M(slope) × exp(a + 1 + σ²/2)
+    L(v) = E² × (ρ + λ_mix × (E × v + 2γ))
+    extra = L_medium(w₁) + L_medium(w) + L_channel(w).
+
+[`lattice_rate`](../lean/Unisono/Bellman/ProbeExposure.lean)
+counts each affected attempt at most once when selecting the
+remaining packet draws. It bounds the resulting count by summing
+the three charges with the earlier queue charges. Initial backlog
+vanishes in the long-run rate by the same service argument as for
+outages. Neither the queue sum nor the use of one channel window
+requires independence between directions.
+
+For the HiFi example above, the Float `request storms` row gives
+ρ ≈ 0.003855065 and λ_mix ≈ 0.020043590 starts/s for the channel.
+The two medium windows add 1,612.12 equivalent slots/s and the
+single channel window adds 1,692.17, for a total of 17,609.46
+including earlier allowances. Counting the shared window twice
+would add another 1,692.17. The sufficient test is now
+
+    U_full + 48,024.006 × O_storms + C_sync(Z) − C_sync(0) < 1,928.36 + V_full.
+
+O_storms uses the remaining failures for this selection alone.
+The calculation leaves the joint bound on those failures, unpaid
+service and excess clock error open. The displayed margin assumes
+full source credit and does not prove savings over silence.
+
+Of the 34 HiFi `request storms` rows in the `--proof-prior --limits-only`
+sweep, only this row has positive margin with zero residual costs.
+None of the rows for LipSync, Monitor, Video or Stage do. These
+results describe the allowances at the tested points. They do not
+exclude those preferences from the target region or establish that
+the receiver is worse than silence.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1

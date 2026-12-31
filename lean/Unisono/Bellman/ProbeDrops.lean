@@ -922,6 +922,7 @@ inductive ProbeScreen where
   | mac
   | fifo
   | hosts
+  | storms
   deriving DecidableEq
 
 def ProbeScreen.stalls : ProbeScreen → Bool
@@ -929,7 +930,11 @@ def ProbeScreen.stalls : ProbeScreen → Bool
   | _ => true
 
 def ProbeScreen.fifoPaid : ProbeScreen → Bool
-  | .fifo | .hosts => true
+  | .fifo | .hosts | .storms => true
+  | _ => false
+
+def ProbeScreen.hostsPaid : ProbeScreen → Bool
+  | .hosts | .storms => true
   | _ => false
 
 /-- A physical obstruction at s, with no reference to the controller's
@@ -940,22 +945,32 @@ s is the time of transmission. With FIFO exposure paid, a late release
 requires a late host. A timely host passing through an empty FIFO has
 zero link wait, and its MAC queue must also be clear at release.
 With both host queues paid, any nonnegative deadline missed by a
-delivered packet was already missed on arrival at the kernel. -/
+delivered packet was already missed on arrival at the kernel.
+With storms paid, either the reference time is too late, or
+the storm queues are empty when a late packet samples them. -/
 def obstructionAt (i j : H) (z δ : ℝ) (s : Time) (screen : ProbeScreen := .outage) : Prop :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
   let ct := s + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
   let rel := PathSample.released θ ω i j s
   let lv := PathSample.leaves θ ω i s
-  0 < Processes.backlog (PathSample.outage θ ω i j) s ∨
-    ((0 < Processes.backlog (PathSample.mediumStorm θ ω i) s ∨
-      0 < Processes.backlog (PathSample.channelStorm θ ω) ct) ∧
-      0 < Processes.backlog (PathSample.stormLoss θ ω i j) s) ∨
-    (δ < rel - s ∧ (screen.fifoPaid = true → δ < lv - s) ∧ (screen = .hosts → δ < 0)) ∨
-    (rel - s ≤ δ ∧ ((screen.stalls = true → Processes.backlog (PathSample.macHolPaused θ ω i j) rel = 0) ∧
-        (screen.fifoPaid = true → rel = lv)) ∧
-      ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
-        (screen = .hosts → rel = s ∧ δ < PathSample.reaches θ ω dep i j s q - s))
+  if screen = .storms then
+    δ < ct - s ∨ 0 < Processes.backlog (PathSample.outage θ ω i j) s ∨
+      (lv = s ∧ rel = s ∧ Processes.backlog (PathSample.macHolPaused θ ω i j) s = 0 ∧
+        Processes.backlog (PathSample.mediumStorm θ ω i) s = 0 ∧
+        Processes.backlog (PathSample.channelStorm θ ω) ct = 0 ∧
+        ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
+          δ < PathSample.reaches θ ω dep i j s q - s)
+  else
+    0 < Processes.backlog (PathSample.outage θ ω i j) s ∨
+      ((0 < Processes.backlog (PathSample.mediumStorm θ ω i) s ∨
+        0 < Processes.backlog (PathSample.channelStorm θ ω) ct) ∧
+        0 < Processes.backlog (PathSample.stormLoss θ ω i j) s) ∨
+      (δ < rel - s ∧ (screen.fifoPaid = true → δ < lv - s) ∧ (screen = .hosts → δ < 0)) ∨
+      (rel - s ≤ δ ∧ ((screen.stalls = true → Processes.backlog (PathSample.macHolPaused θ ω i j) rel = 0) ∧
+          (screen.fifoPaid = true → rel = lv)) ∧
+        ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s ∧
+          (screen = .hosts → rel = s ∧ δ < PathSample.reaches θ ω dep i j s q - s))
 
 /-- Look for one obstruction in either direction. The forward share
 is a free parameter of the analysis and can depend on the route. -/
@@ -971,9 +986,13 @@ def queuesClear (i j : H) (x y endFifo : ℝ) (screen : ProbeScreen) : Prop :=
     Processes.backlog (PathSample.macHolPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
   (∀ u, x < rs u → rs u ≤ endFifo → screen.fifoPaid = true →
     Processes.backlog (PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j) u = 0) ∧
-  (∀ u, x < rs u → rs u ≤ y → screen = .hosts →
+  (∀ u, x < rs u → rs u ≤ y → screen.hostsPaid = true →
     Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i) u = 0 ∧
-    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0)
+    Processes.backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) j) u = 0) ∧
+  (∀ u, x < rs u → rs u ≤ endFifo → screen = .storms →
+    Processes.backlog (PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) i) u = 0) ∧
+  (∀ u, x < rs u → rs u ≤ y → screen = .storms →
+    Processes.backlog (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)) u = 0)
 
 private theorem physical_mono {i j : H} {t d δ : ℝ} {q : ℕ}
     (ho : physicalObstacle dep p i j t q d) (hδ : δ ≤ d) : physicalObstacle dep p i j t q δ :=
@@ -997,6 +1016,52 @@ private theorem late_at_kernel {i j : H} {t a δ : ℝ} {q : ℕ}
   rw [← ha] at hlate
   exact h.not_gt hlate
 
+/-- If propagation reaches the reference point in time, both storm
+checks are inside the slot. A loss then needs an outage. Any surviving
+late delivery is late at the kernel with all these queues empty. -/
+private theorem point_after_storms {i j : H} {t x y f d δ z : ℝ} {q : ℕ}
+    (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.retry z) p)
+    (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
+    (hu : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ y)
+    (huF : ∀ s, t ≤ s → s-t ≤ d → rs s ≤ f) (hc : queuesClear dep p i j x y f .storms) :
+    obstructionAt dep p i j z δ t .storms := by
+  let θ := extractHyper p.1
+  let ω := extractDyn p.2
+  let ct := t + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
+  have ht := hu t le_rfl (by rw [sub_self]; exact hd)
+  have hf := huF t le_rfl (by rw [sub_self]; exact hd)
+  have hlv : PathSample.leaves θ ω i t = t :=
+    add_eq_left.mpr (hc.2.2.1 t hl ht rfl).1
+  have hrel : PathSample.released θ ω i j t = t := by
+    rw [PathSample.released,hlv]
+    exact add_eq_left.mpr (hc.2.1 t hl hf rfl)
+  have htct : t ≤ ct := le_add_of_nonneg_right (mul_nonneg
+    (PathSample.baseSplit_pos θ ω i dep.sender).le (PathSample.baseRtt_nonneg θ i dep.sender))
+  by_cases hct : δ < ct - t
+  · exact .inl hct
+  have hm := hc.2.2.2.1 t hl hf rfl
+  have hch := hc.2.2.2.2 ct (hl.trans_le (((W).clock dep.sender).strictMono.monotone htct))
+    (hu ct htct ((le_of_not_gt hct).trans hδ)) rfl
+  rcases ho with hout|hs|hr|⟨a,ha,hlate⟩
+  · refine .inr (.inl ?_)
+    rw [← hrel]
+    exact of_decide_eq_true hout
+  · have hbad : (0 < Processes.backlog (PathSample.mediumStorm θ ω i) (PathSample.leaves θ ω i t) ∨
+        0 < Processes.backlog (PathSample.channelStorm θ ω) (PathSample.channelTime θ ω dep i t)) ∧
+        0 < Processes.backlog (PathSample.stormLoss θ ω i j) (PathSample.leaves θ ω i t) :=
+      of_decide_eq_true hs
+    have hv : PathSample.channelTime θ ω dep i t = ct := by
+      rw [PathSample.channelTime,hlv]
+    rw [hlv,hv,hm,hch] at hbad
+    exact ((lt_irrefl (0 : ℝ)) (hbad.1.elim id id)).elim
+  · change δ < PathSample.released θ ω i j t - t at hr
+    rw [hrel] at hr
+    exact (hct (hr.trans_le (sub_le_sub_right htct _))).elim
+  refine .inr (.inr ⟨hlv,hrel,hc.1 t hl ht rfl,hm,hch,q,a,he,ha,hlate,?_⟩)
+  exact late_at_kernel dep p ha hlate fun u htu htime =>
+    (hc.2.2.1 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
+      (hu u htu (htime.trans hδ)) rfl).2
+
 private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {screen : ProbeScreen}
     (ho : physicalObstacle dep p i j t q δ) (he : ¬extreme i j q (.retry z) p)
     (hd : 0 ≤ d) (hδ : δ ≤ d) (hl : x < rs t)
@@ -1006,12 +1071,16 @@ private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {sc
   let lv := PathSample.leaves (extractHyper p.1) (extractDyn p.2) i t
   let rel := PathSample.released (extractHyper p.1) (extractDyn p.2) i j t
   have ht := hu t le_rfl (by rw [sub_self]; exact hd)
+  by_cases hs : screen = .storms
+  · subst screen
+    exact ⟨t,hl,ht,point_after_storms dep p ho he hd hδ hl hu huF hc⟩
+  simp only [obstructionAt,ite_eq_right hs]
   have hlv : t ≤ lv := le_add_of_nonneg_right (backlog_nonneg _ _)
   have hrel : lv ≤ rel := le_add_of_nonneg_right (backlog_nonneg _ _)
   have h₁ := hl.trans_le (((W).clock dep.sender).strictMono.monotone hlv)
   have prompt (hs : screen = .hosts) : lv = t := by
     change t + _ = t
-    rw [(hc.2.2 t hl ht hs).1,add_zero]
+    rw [(hc.2.2.1 t hl ht (congrArg ProbeScreen.hostsPaid hs)).1,add_zero]
   have free (htime : lv - t ≤ δ) (hs : screen.fifoPaid = true) : rel = lv := by
     have hb := hc.2.1 lv h₁ (huF lv hlv (htime.trans hδ)) hs
     change lv + _ = lv
@@ -1035,8 +1104,8 @@ private theorem point_of_obstacle {i j : H} {t x y f d δ z : ℝ} {q : ℕ} {sc
     q,a,he,ha,hlate,fun hs =>
       ⟨(noFifo (congrArg ProbeScreen.fifoPaid hs)).trans (prompt hs),?_⟩⟩))⟩
   exact late_at_kernel dep p ha hlate fun u htu htime =>
-    (hc.2.2 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
-      (hu u htu (htime.trans hδ)) hs).2
+    (hc.2.2.1 u (hl.trans_le (((W).clock dep.sender).strictMono.monotone htu))
+      (hu u htu (htime.trans hδ)) (congrArg ProbeScreen.hostsPaid hs)).2
 
 private theorem slot_end {x t s d : ℝ} (hu : rs t ≤ x + (tp).tick)
     (ht : t ≤ s) (hs : s-t ≤ d + E*(tp).tick) :
@@ -1093,8 +1162,8 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
   obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
   refine failedCell_map dep la c kn p r hc ?_
   exact fun _ _ _ h => obstacle_of_attempt dep la c kn hk r p hf hforward h
-    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid])
-    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid])
+    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid,ProbeScreen.hostsPaid])
+    (by simp [queuesClear,ProbeScreen.stalls,ProbeScreen.fifoPaid,ProbeScreen.hostsPaid])
 
 /-- A test on the world path. Only the clocks, capture times, route
 and physical packet fields are read. No policy, sent log or actual

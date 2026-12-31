@@ -165,6 +165,13 @@ private theorem host_reads {i j h : H} (hij : i ≠ j) (hh : h = i ∨ h = j) :
   rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet h)
     (by rcases hh with rfl | rfl <;> simp [routeCoords])]
 
+/-- The departure host and the eligibility event can use common scores. -/
+theorem gated_host_reads [DecidableEq H] {i j : H} (hij : i ≠ j) (α B : ℝ) :
+    Reads (routeCoords hij) (fun θ : HyperSpace H R =>
+      ({x : HyperSpace H R | PathSample.baseRtt (extractHyper x) i j ≤ B}).indicator
+        (fun x => Real.exp (α * PathSample.xiNet (extractHyper x) i)) θ) :=
+  gated_score_reads hij (host_reads hij (Or.inl rfl)) α B measurable_id
+
 /-- Keep the route cutoff and the maximum of the endpoint scores together
 when integrating a disturbance driven by an independent innovation. -/
 theorem gated_pair_reads [DecidableEq H] {i j : H} (hij : i ≠ j) (α B : ℝ)

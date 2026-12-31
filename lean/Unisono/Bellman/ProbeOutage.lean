@@ -649,6 +649,71 @@ theorem route_fifo {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   exact ⟨hn,hr,fun s t h => ⟨hi s t h,hj s t h⟩⟩
 
+omit support in
+private theorem stormMoments_real (c : ℝ) (b : ℝ → ℝ) (l : Logit ℝ) (d : Durations ℝ) :
+    stormMoments c b l d =
+      (QueueModulation.ratio * (stormBounds c b l d).1, QueueModulation.ratio * (stormBounds c b l d).2) := by
+  rw [stormMoments,queueModulationRatio,QueueModulation.ratioAt_real,
+    show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  unfold stormBounds
+  rw [sq]
+  rfl
+
+/-- A private medium storm follows the transmitting host's network
+score, which also enters the round trip selection. -/
+theorem route_medium {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let rate := mediumMoments Real.pi B pairs
+    let work (p : U) := PathSample.mediumStorm (extractHyper p.1) (extractDyn p.2) i
+    0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
+      (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+        ENNReal.ofReal (work q t - work q s)) p ∂μ ≤ ENNReal.ofReal (rate.1 * (t-s))) ∧
+      μ {p | p ∈ Transit.gate i j B ∧ work p s < work p t} ≤ ENNReal.ofReal (rate.2 * (t-s)) := by
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  let b (a : ℝ) := Transit.gatedMoment Real.pi a B pairs false
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hs (a) := Transit.host_score (R := R) hij (Or.inl rfl) a B pairs
+  have hb (a) : 0 ≤ b a := (hs a).pos
+  have hc := (support.fractions pop.hostLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hn := stormBounds_nonneg pop.mediumLoad pop.mediumStorm hc hb
+  rw [mediumMoments,stormMoments_real]
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le hn.1,
+    mul_nonneg QueueModulation.ratio_mem.1.le hn.2,fun _ _ hst =>
+      unified_mediumStorm_on_le event hij he (fun a => gated_host_reads hij a B) hb ?_ hst⟩
+  intro a
+  have hr := gated_host_reads (R := R) hij a B
+  refine le_trans (lintegral_unified_fst hr.meas.ennreal_ofReal).symm.le ?_
+  refine le_trans (lintegral_mono fun p => ?_) (hs a).avg
+  by_cases hp : p ∈ Transit.gate i j B
+  · rw [Set.indicator_of_mem (show p.1 ∈ event from hp),Set.indicator_of_mem hp]
+  rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
+  exact zero_le
+
+/-- A single channel process covers both directions. Dropping the gate
+from its nonnegative cost does not require any independence. -/
+theorem route_channel (i j : H) (B : ℝ) :
+    let rate : ℝ × ℝ := channelMoments
+    let work (p : U) := PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)
+    0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
+      (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+        ENNReal.ofReal (work q t - work q s)) p ∂μ ≤ ENNReal.ofReal (rate.1 * (t-s))) ∧
+      μ {p | p ∈ Transit.gate i j B ∧ work p s < work p t} ≤ ENNReal.ofReal (rate.2 * (t-s)) := by
+  have hc := (support.fractions pop.channelLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hn := stormBounds_nonneg pop.channelLoad pop.channelStorm hc
+    (fun a => (Real.exp_pos (a^2/2)).le)
+  have heq : (fun a : ℝ => sExp (sDiv (squared a) (sAdd s1 s1))) =
+      (fun a => Real.exp (a^2/2)) := by
+    funext a
+    rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
+    rfl
+  rw [channelMoments,heq,stormMoments_real]
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le hn.1,
+    mul_nonneg QueueModulation.ratio_mem.1.le hn.2,fun _ _ hst => ?_⟩
+  have h := unified_channelStorm_mix_le (H := H) (R := R) hst
+  constructor
+  · exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p) h.1
+  refine le_trans (measure_mono ?_) h.2
+  exact fun _ h => h.2
+
 /-- Service in the admission history on a fixed set of routes. -/
 def routeWork (i j : H) (A : Set U) (p : U) (n : ℕ) : ℝ≥0∞ :=
   A.indicator (fun q => historyWork dep la c kn (linkWork i j) q n) p
