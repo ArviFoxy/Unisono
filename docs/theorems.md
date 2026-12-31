@@ -2737,15 +2737,38 @@ When `preservesSplit` verifies that rounding a partial rise preserves
 agreement or keeps both deadlines within [0,b₀], use min(D,b₀/2).
 The strict agreement test sets D to zero.
 
+Let τ(t) be the sender clock and g = lqrGateFrac × syncErrGate.
+For a played frame captured at time c₀, the [receiver proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
+`unifiedTightSolution_playTime_sender` finds an endpoint o of the
+first covering pair. Its command is ℓⱼ. Write eⱼ for the sum of the
+endpoint clock and timestamp errors in sender seconds. Then
+
 ```text
-S = exp(κ) (lqrGateFrac × syncErrGate + (exp(κ) − 1) C) + P
-B = min((G + P)/2, D + S)
-Gₗ = min(G, C + S).
+|t_play − o| ≤ P
+|τ(o) − τ(c₀) − ℓⱼ| ≤ eⱼ + g.
 ```
 
+Take the midpoint a in sender seconds. All speakers share the same
+true time u with τ(u) = τ(c₀) + a. Since |ℓⱼ − a| ≤ D, the inverse
+clock bound gives |t_play − u| ≤ exp(κ) eⱼ + J(D), where
+
+```text
+J(d) = exp(κ) (d + g) + P
+Gₗ = min(G, J(C))
+B = min((Gₗ + P)/2, J(D)).
+```
+
+For latency, use a = 0 and the full command limit C. This gives
+Gₗ after taking the smaller of the two delay bounds. For sync, a
+second possible center is c₀ + (Gₗ − P)/2 because no crossing can
+precede capture by more than P. The proof uses one center for the
+whole group. If all commands agree, J(0) still pays for the gate and
+interpolation. The common delay itself contributes no sync error,
+even when the sender clock rate varies.
+
 Local speakers can play before the first coordinated command. The
-absolute guard covers that finite prefix, whose extra charge vanishes
-in the duration-weighted long-run average.
+absolute guard covers that finite prefix with radius (G + P)/2.
+Its extra charge vanishes in the duration-weighted long-run average.
 
 There is another common center. Interpolation can put a crossing at
 most P seconds before capture, even when the receiver's clock estimate
@@ -4671,7 +4694,7 @@ The fractions and these Float evaluations use the replay prior.
 | 15 | 1,486.494 | 48,024.006 | 32/32 | 657.730 |
 
 For nine required failures, the original joint calculation needs
-J_fresh + 48,024.006 × O_physical below about 21,181 cost units
+J_fresh + 48,024.006 × O_physical below about 22,658 cost units
 per second. Screening frees another 446.918 units/s with the same
 world event. That event requires obstructions spanning over 800 ms
 in one quarter. Neither allowance predicts the number of samples
@@ -4738,25 +4761,25 @@ and continuation losses remain explicit.
 
 For the same HiFi example with nine required failures, the native
 `request separate` line leaves 32,513.07 cost units/s before sync.
-C_sync(0) uses 19,724.03. This leaves 12,789.05 units/s. With the
+C_sync(0) uses 17,786.46. This leaves 14,726.62 units/s. With the
 second threshold at 26/32 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-13,235.97 cost units/s.
+15,173.53 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
 At width 15, the same second threshold costs 4.705 slots/s for private
 draws and 213.029 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 13,232.92 cost units/s. O_physical now requires
+The budget falls to 15,170.49 cost units/s. O_physical now requires
 failures spanning more than 1.60084 s, up from 0.80042 s. This change
 helps if the reduction in the physical failure charge exceeds the extra
 3.04 cost units/s.
-Width 23 already exhausts the budget at this count even with the
-best second threshold on the grid.
+Width 23 leaves just 748.33 cost units/s. Width 24 exhausts the
+budget at this count even with the best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 87.543 ms². These Float values describe the
+on Z would be about 109.725 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -4814,10 +4837,10 @@ The charge uses the existing missed-sample weight.
 For the 48 kHz HiFi replay prior at 14.285714 ms and nine required
 failures, `request sustained` selects width 20 and a second threshold
 of 27/32. At gⱼ ≈ 2.173 s, A ≈ 51.077 s and ρ ≈ 0.004148 s/s,
-the allowance is 9,365.60 slots/s. This leaves 3,362.01 of the
-12,727.62 cost units/s on the corresponding `request cluster` line.
+the allowance is 9,365.60 slots/s. This leaves 5,299.58 of the
+14,665.18 cost units/s on the corresponding `request cluster` line.
 With these Float evaluations, the separate synchronization bound
-would establish savings if the following sum were below 3,362.01.
+would establish savings if the following sum were below 5,299.58.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 

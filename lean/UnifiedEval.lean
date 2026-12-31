@@ -7571,6 +7571,17 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "cap stationary misses by silence and allow for the hold budget"
   let mixed := {cfg with host := fun r => if r == 0 then cfg.sender else cfg.host r}
   let early := Float.exp maxClockLogRateK / cfg.rate
+  let later := {common with knobs := {common.knobs with maxLat := 2 * common.knobs.maxLat}}
+  let stretch := Float.exp maxClockLogRateK
+  let gate := common.knobs.lqrGateFrac * common.syncErrGate
+  check (commandLimit cfg common < commandLimit cfg later &&
+    latencySeconds cfg common < latencySeconds cfg later &&
+    close (syncRadius cfg later) (stretch * gate + early) &&
+    close (syncRadius cfg common) (syncRadius cfg later) &&
+    close (coordinatedRadius cfg edge) (stretch * (split/2 + 2) + early) &&
+    close (syncRadius cfg pair) (stretch * gate/2 + early) &&
+    !close (syncRadius cfg later) (stretch * (gate + (stretch-1)*later.knobs.maxLat) + early))
+    "common sender delay cancels from command spread, absolute latency still grows"
   let width := latencySeconds cfg narrow + early
   check (close (2 * crossingRadius mixed narrow) (width + Float.exp maxClockLogRateK) &&
     close (2 * crossingRadius sameHost narrow) width &&
@@ -10090,7 +10101,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"charged output /s {fmtF slots 6} saved {fmtF (gross-slots) 6}")
     IO.println (s!"{label} Bellman latency horizon {fmtF p.knobs.maxLat 8} s, " ++
       s!"command limit {fmtF (commandLimit cfg p) 8} s, " ++
-      s!"receiver slack {fmtF (commandSlack cfg p) 8} s, " ++
+      s!"command envelope {fmtF (commandEnvelope cfg p (commandLimit cfg p)) 8} s, " ++
       s!"charged {fmtF (latencySeconds cfg p) 8} s before read errors")
     IO.println (s!"{label} Bellman coordination hold budget {fmtF (holdBudget cfg p) 6}, " ++
       s!"miss spread budget {fmtF (missSpreadBudget cfg p) 6}, " ++
@@ -10099,7 +10110,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       s!"preserved {preservesSplit p (splitCeiling R p)}, " ++
       s!"radius cap {fmtF (commandRadiusCap cfg p) 8} s, " ++
       s!"command radius {fmtF (commandRadius cfg p) 8} s, " ++
-      s!"with gate and drift {fmtF (coordinatedRadius cfg p) 8} s, " ++
+      s!"centered in sender time {fmtF (coordinatedRadius cfg p) 8} s, " ++
       s!"sync radius {fmtF (syncRadius cfg p) 8} s before read errors")
     let anchored := c.sync * syncMeanSq cfg p c pi pairs false
     let crossing := c.sync * syncMeanSq cfg p c pi pairs true

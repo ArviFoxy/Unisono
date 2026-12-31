@@ -2206,10 +2206,15 @@ structure PlayedEndpoint {Msg : Type} (σ : CodedSolution H R Msg) (w : World H 
   requested : earliest ((σ.states w la m).toState.key w) (σ.states w la m).toState.due
     = some (.asked r b)
 
-private theorem correction_add_read (est sender raw host : ℝ) :
-    |est - sender| ≤ |(est - raw) - (sender - host)| + |raw - host| := by
-  have h := abs_add_le ((est - raw) - (sender - host)) (raw - host)
-  rwa [show est - raw - (sender - host) + (raw - host) = est - sender by ring] at h
+private theorem sender_read_error (est sender raw host cap source level gate : ℝ)
+    (hg : |est - cap - level| ≤ gate) :
+    |sender - source - level| ≤ |(est - raw) - (sender - host)| +
+      (|cap - source| + |raw - host|) + gate := by
+  have he := abs_le.mp (le_refl |(est - raw) - (sender - host)|)
+  have hc := abs_le.mp (le_refl |cap - source|)
+  have hr := abs_le.mp (le_refl |raw - host|)
+  exact abs_le.mpr ⟨by linarith only [he.2, hc.1, hr.2, (abs_le.mp hg).1],
+    by linarith only [he.1, hc.2, hr.1, (abs_le.mp hg).2]⟩
 
 variable [pop : WorldPrior ℝ] [TimingSupport pop]
     (dep : Deployment H R) (la : ℕ+) (c : Weights) (knobs : TightKnobs ℝ) (r : Fin R)
@@ -2274,6 +2279,35 @@ def endpointClockError (p : UnifiedSpace H R) (n : ℕ)
   let t := (w.speaker r).out a.k
   |(corrected - (orig + (a.k : ℝ) / dep.rate)) - ((w.clock dep.sender).read t - (w.clock h).read t)|
 
+/-- One endpoint of the first crossing used the frame's canonical command.
+Keep the error in sender seconds so the same clock can center all speakers
+before conversion to true time. -/
+theorem unifiedTightSolution_playTime_sender {knobs : TightKnobs ℝ}
+    (hk : TightKnobsValid knobs) (p : UnifiedSpace H R) {n : ℕ} {t : Time}
+    (hpt : (unifiedWorld dep p).playTime
+      ((unifiedTightSolution dep la c knobs).plays (unifiedWorld dep p) la) r n = some t)
+    (hready : dep.host r ≠ dep.sender
+      ∨ tightStartupBlocks dep knobs * (AlgConfig.ofDeployment dep).capBlock ≤ n - 2) :
+    let w := unifiedWorld dep p
+    let read := (w.clock dep.sender).read
+    let tp := tightParamsOfDeployment dep la c knobs
+    ∃ (e : TightEpoch R) (a : PlayedEndpoint (unifiedTightSolution dep la c knobs) w la r n),
+      canonicalEpochAt dep la c knobs w la n = some e ∧ GoodEpoch dep la c knobs p e ∧
+      0 ≤ e.lv r ∧ |t - (w.speaker r).out a.k| ≤ Real.exp maxClockLogRate / dep.rate ∧
+      |read ((w.speaker r).out a.k) - read (w.source.capture n) - e.lv r| ≤
+        endpointClockError dep la c knobs r p n a + endpointTimestampError dep la c knobs r p n a
+          + knobs.lqrGateFrac * tp.syncErrGate := by
+  intro w read tp
+  obtain ⟨e, k₀, k, b, m, bc, x, tgt, he, hg, hl, _, hc, hm, hp, hi, hx, hb, hn, hevent,
+      _, _, _, _, hcr, _, _, hguard, _⟩ :=
+    unifiedTightSolution_playTime_sub_canonical_le dep la c hk p (Fin.pos r) r hpt hready
+  let a : PlayedEndpoint (unifiedTightSolution dep la c knobs) w la r n :=
+    ⟨k₀, k, b, m, x, hc, hm, hp, hx, hb, hn, hevent⟩
+  refine ⟨e, a, he, hg, hl, hi, ?_⟩
+  dsimp only [endpointTimestampError, endpointClockError, a]
+  rw [hcr]
+  exact sender_read_error _ _ _ _ _ _ _ _ hguard
+
 /-- For every played remote frame, separate the two device errors
 from the clock estimate, guard width and clock stretch. Local
 frames use the same split once their first scheduling window ends. -/
@@ -2292,24 +2326,19 @@ theorem unifiedTightSolution_playTime_error_split {knobs : TightKnobs ℝ}
           + knobs.lqrGateFrac * tp.syncErrGate + (Real.exp maxClockLogRate - 1) * e.lv r)
         + Real.exp maxClockLogRate / dep.rate := by
   intro w tp
-  obtain ⟨e, k₀, k, b, m, bc, x, tgt, he, hg, _, _, hc, hm, hp, _, hx, hb, hn, hevent,
-      _, _, _, _, hcr, _, _, hguard, hbound⟩ :=
-    unifiedTightSolution_playTime_sub_canonical_le dep la c hk p (Fin.pos r) r hpt hready
-  let a : PlayedEndpoint (unifiedTightSolution dep la c knobs) w la r n :=
-    ⟨k₀, k, b, m, x, hc, hm, hp, hx, hb, hn, hevent⟩
-  let cfg := AlgConfig.ofDeployment dep
-  let st := tightHostStateAt dep la c knobs w la (dep.host r) m
-  let now := (w.clock (dep.host r)).read ((w.speaker r).asked b)
-  let orig := stepAskedOrig1 cfg tp st now r ((w.speaker r).block b) ((w.speaker r).reported b)
-  let host := (w.clock (dep.host r)).read ((w.speaker r).out k)
-  have bound := hbound _ _ _ _
-    (correction_add_read _ _ (orig + (k : ℝ) / dep.rate) host) le_rfl hguard
+  obtain ⟨e, a, he, hg, hl, hi, hread⟩ :=
+    unifiedTightSolution_playTime_sender dep la c r hk p hpt hready
   refine ⟨e, a, he, hg, ?_⟩
-  dsimp only [endpointTimestampError, a]
-  rw [hcr]
-  dsimp only
-  rw [add_comm (|_ - (w.clock dep.sender).read (w.source.capture n)|), ← add_assoc]
-  exact bound
+  have bound := synced_endpoint_sub_capture_le (κ := maxClockLogRate)
+    (tOut := (w.speaker r).out a.k) (tCap := w.source.capture n)
+    (eSync := 0) (eDevR := 0) (eDevS := 0)
+    (by unfold maxClockLogRate; norm_num)
+    (fun s u h => (unifiedWorld_clock_sub_bounds dep p dep.sender h).1)
+    (fun s u h => (unifiedWorld_clock_sub_bounds dep p dep.sender h).2)
+    (by rw [sub_self, abs_zero, add_zero]) (by rw [sub_self, abs_zero]) hread
+  rw [zero_add, zero_add, zero_add, abs_of_nonneg hl] at bound
+  rw [add_comm _ (Real.exp maxClockLogRate / dep.rate)]
+  exact (abs_sub_le t ((w.speaker r).out a.k) _).trans (add_le_add hi bound)
 
 variable {knobs}
 

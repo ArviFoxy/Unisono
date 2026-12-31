@@ -1268,14 +1268,20 @@ sum of two charges. The first covers mutes and speed changes
 across a mute. The second covers speed changes on three consecutive
 plays. These are the prices before credit for covered frames.
 The latency line compares every sender proposal to requesting zero delay
-for the whole group. It shows the resulting command limit, the allowance
-for the receiver and the delay charged before read errors. With positive
+for the whole group. It shows the resulting command limit, its upper
+bound in true time and the delay charged before read errors. With positive
 tracking weight the zero-delay price depends on the target, so the
 uniform command limit stays at the configured horizon.
+
 The coordination line bounds how far the sender's chosen delays can
 spread by comparing the alternatives of giving all speakers the same
-deadline. It reports the allowance for forecast misses and the price
-of holding a schedule, then adds the playback gate and clock stretch.
+deadline. A common buffer increase adds latency. For synchronization,
+the [proof](docs/theorems.md#pricing-the-playback-guard) measures the
+spread around one midpoint on the sender clock before converting to
+true time. This keeps the shared delay out of the sync charge even
+when the sender clock drifts. Each receiver still pays for its own
+timing uncertainty, playback gate and interpolation.
+
 The Bellman sync line compares that estimate with an interval based on
 the earliest possible playback. Interpolation can advance a frame by
 at most one output period, so only the late end needs the fixed clock

@@ -9,6 +9,7 @@ public import Unisono.Bellman.Restart
 public import Unisono.Solutions.Adaptive.UnifiedTightClockRead
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
+import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 import Unisono.Solutions.Adaptive.UnifiedTightMissed
@@ -499,7 +500,7 @@ local notation "width" => commandRadius (AlgConfig.ofDeployment dep)
 local notation "startFrame" => (tightStartupBlocks dep kn * AlgConfig.capBlock (AlgConfig.ofDeployment dep) + 2)
 
 local notation "LC" => commandLimit cfg tp
-local notation "slack" => commandSlack cfg tp
+local notation "envelope" d:max => commandEnvelope cfg tp d
 local notation "LG" => latencySeconds cfg tp
 local notation "mid" => crossingRadius cfg tp
 local notation "floorAt" => crossingFloor cfg tp C
@@ -537,46 +538,39 @@ private theorem floor_eq :
   rw [maxClockLogRateK_eq]
 
 omit [DecidableEq H] pop support in
-private theorem slack_eq :
-    slack = Real.exp maxClockLogRate *
-      (kn.lqrGateFrac * (tp).syncErrGate + (Real.exp maxClockLogRate - 1) * LC) + P := by
-  unfold commandSlack
+private theorem envelope_eq (d : ℝ) :
+    envelope d = Real.exp maxClockLogRate * (d + kn.lqrGateFrac * (tp).syncErrGate) + P := by
+  unfold commandEnvelope
   rw [maxClockLogRateK_eq]
   rfl
 
 omit [DecidableEq H] support in
-private theorem radius_eq : radius = min fallback chosen := by
-  change min ((G + Real.exp maxClockLogRateK / dep.rate) / (1+1)) chosen = _
+private theorem radius_eq : radius = min ((LG + P)/2) chosen := by
+  change min ((LG + Real.exp maxClockLogRateK / dep.rate) / (1+1)) chosen = _
   rw [maxClockLogRateK_eq, one_add_one_eq_two]
-
-omit pop support in
-private theorem drift_nonneg : 0 ≤ Real.exp maxClockLogRate - 1 :=
-  sub_nonneg.mpr (Real.one_le_exp (by unfold maxClockLogRate; norm_num))
 
 include hk in
 omit [DecidableEq H] pop support in
-private theorem slack_pos : 0 < slack := by
-  rw [slack_eq]
+private theorem envelope_pos {d : ℝ} (hd : 0 ≤ d) : 0 < envelope d := by
+  rw [envelope_eq]
   exact add_pos_of_nonneg_of_pos
-    (mul_nonneg (Real.exp_pos _).le (add_nonneg
-      (mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk))
-      (mul_nonneg drift_nonneg (commandLimit_valid dep la c hk).1)))
+    (mul_nonneg (Real.exp_pos _).le (add_nonneg hd
+      (mul_nonneg hk.lqrGateFrac_pos.le (tightParams_syncErrGate_nonneg dep la c hk))))
     (div_pos (Real.exp_pos _) dep.rate_pos)
 
 include hk in
 omit [DecidableEq H] pop support in
 private theorem latency_pos : 0 < LG :=
   lt_min (seconds_pos dep la c hk)
-    (add_pos_of_nonneg_of_pos (commandLimit_valid dep la c hk).1 (slack_pos dep la c hk))
+    (envelope_pos dep la c hk (commandLimit_valid dep la c hk).1)
 
 include hk in
 omit [DecidableEq H] support in
 private theorem radius_nonneg : 0 ≤ radius := by
   rw [radius_eq]
   have hp : 0 < P := div_pos (Real.exp_pos _) dep.rate_pos
-  exact le_min (div_nonneg (add_nonneg (seconds_pos dep la c hk).le hp.le) (by norm_num))
-    (add_nonneg (commandRadius_nonneg cfg tp (commandLimit_valid dep la c hk).1)
-      (slack_pos dep la c hk).le)
+  exact le_min (div_nonneg (add_nonneg (latency_pos dep la c hk).le hp.le) (by norm_num))
+    (envelope_pos dep la c hk (commandRadius_nonneg cfg tp (commandLimit_valid dep la c hk).1)).le
 
 variable (kn) in
 private def initial (n : ℕ) : ℝ := if n < startFrame then fallback else 0
@@ -911,22 +905,43 @@ private theorem timing_charge [Fintype H] (hR : 0 < R) :
   simp only [test, ite_eq_right hs]
   exact h
 
+local notation "senderRead" => Clock.read (World.clock (W) (Deployment.sender dep))
+
+private theorem inverse_read {t u d : ℝ} (h : |senderRead t - senderRead u| ≤ d) :
+    |t - u| ≤ Real.exp maxClockLogRate * d := by
+  have hd := (abs_nonneg _).trans h
+  exact abs_sub_le_iff.mpr ⟨unifiedWorld_clock_sub_le_inv dep p dep.sender hd (abs_sub_le_iff.mp h).1,
+    unifiedWorld_clock_sub_le_inv dep p dep.sender hd (abs_sub_le_iff.mp h).2⟩
+
 include hk in
-/-- A crossing after startup uses one actual command. Account for its
-clock drift before projecting the same comparison onto sync and delay. -/
+/-- A command within D of a reference in sender seconds gives the same
+bound around its true-time preimage, regardless of the reference delay. -/
 private theorem delay_from_command {i : ℕ} {t : Time} (hi : startFrame ≤ i)
     {x : ℝ} (hread : coversRead dep la c kn r p i x) (ht : (W).playTime F r i = some t) :
     ∃ e : TightEpoch R, canonicalEpochAt dep la c kn (W) la i = some e ∧
-      |t - ((W).source.capture i + e.lv r)| ≤ slack + x := by
+      ∀ a u D : ℝ, senderRead u = senderRead ((W).source.capture i) + a →
+        |e.lv r - a| ≤ D → |t - u| ≤ envelope D + x := by
   have ready : tightStartupBlocks dep kn * (cfg).capBlock ≤ i - 2 := by omega
-  obtain ⟨e, b, he, _, hb⟩ :=
-    unifiedTightSolution_playTime_error_split dep la c r hk p ht (.inr ready)
-  have hl := ((canonical_levels_le dep la c hk p (Fin.pos r) he).1 r).2
-  have hdrift := mul_le_mul_of_nonneg_left
-    (mul_le_mul_of_nonneg_left hl drift_nonneg) (Real.exp_pos maxClockLogRate).le
-  refine ⟨e, he, ?_⟩
-  rw [slack_eq]
-  linarith only [hb, hdrift, hread b]
+  obtain ⟨e, b, he, _, _, hb, hs⟩ :=
+    unifiedTightSolution_playTime_sender dep la c r hk p ht (.inr ready)
+  refine ⟨e, he, fun a u D hu hd => ?_⟩
+  have h := (abs_sub_le _ (e.lv r) a).trans (add_le_add hs hd)
+  rw [sub_sub, ← hu] at h
+  have hev := inverse_read dep p h
+  refine (abs_sub_le t _ u).trans ((add_le_add hb hev).trans ?_)
+  rw [envelope_eq]
+  linarith only [hread b]
+
+include hk in
+private theorem delay_after_start {i : ℕ} {t : Time} (hi : startFrame ≤ i)
+    {x : ℝ} (hread : coversRead dep la c kn r p i x) (ht : (W).playTime F r i = some t) :
+    t - (W).source.capture i ≤ LG + x := by
+  change _ ≤ min G (envelope LC) + x
+  rw [← min_add_add_right]
+  refine le_min (delay_of_read dep la c hk r p hread ht) ?_
+  obtain ⟨e, he, hb⟩ := delay_from_command dep la c hk r p hi hread ht
+  obtain ⟨hl, hu⟩ := (canonical_levels_le dep la c hk p (Fin.pos r) he).1 r
+  exact (le_abs_self _).trans (hb 0 _ _ (add_zero _).symm (by rwa [sub_zero, abs_of_nonneg hl]))
 
 include hk in
 private theorem coordinated_center (i : ℕ) (hR : 0 < R) (hi : startFrame ≤ i)
@@ -941,38 +956,40 @@ private theorem coordinated_center (i : ℕ) (hR : 0 < R) (hi : startFrame ≤ i
     contradiction
   | some e =>
     obtain ⟨a, ha⟩ := (canonical_levels_le dep la c hk p hR he).2
-    refine ⟨(W).source.capture i + a, fun j t ht => ?_⟩
+    obtain ⟨u, _, hu⟩ := unifiedWorld_clock_timeAt_some dep p dep.sender
+      (senderRead ((W).source.capture i) + a)
+    refine ⟨u, fun j t ht => ?_⟩
     obtain ⟨e', he', hb⟩ := delay_from_command dep la c hk j p hi (hd j) ht
     obtain rfl := Option.some.inj (he'.symm.trans he)
-    refine (abs_sub_le _ ((W).source.capture i + e'.lv j) _).trans ?_
-    rw [add_sub_add_left_eq_sub]
-    change _ ≤ width + slack + d j
-    linarith only [hb, ha j]
+    exact hb a u (width) hu (ha j)
 
 include hk in
 private theorem sync_center (i : ℕ) (hR : 0 < R)
     {d : Fin R → ℝ} (hn : ∀ j, 0 ≤ d j) (hd : ∀ j, coversRead dep la c kn j p i (d j)) :
     ∃ a : ℝ, ∀ j t, (W).playTime F j i = some t →
       |t - a| ≤ offset i + (radius + d j) := by
-  by_cases h : fallback ≤ offset i + radius
-  · refine ⟨(W).source.capture i + (G-P)/2, fun j t ht => ?_⟩
+  let limit := if i < startFrame then G else LG
+  by_cases h : (limit + P)/2 ≤ offset i + radius
+  · refine ⟨(W).source.capture i + (limit-P)/2, fun j t ht => ?_⟩
     have hl := (unifiedTightSolution_playTime_bounds dep la c hk p j ht).1
     rw [neg_div] at hl
-    refine abs_le.mpr ⟨?_, ?_⟩
-    · linarith only [h, hl, hn j]
-    · linarith only [h, delay_of_read dep la c hk j p (hd j) ht]
+    have hu : t - (W).source.capture i ≤ limit + d j := by
+      unfold limit
+      split
+      · exact delay_of_read dep la c hk j p (hd j) ht
+      next hi => exact delay_after_start dep la c hk j p (not_lt.mp hi) (hd j) ht
+    exact abs_le.mpr ⟨by linarith only [h, hl, hn j], by linarith only [h, hu]⟩
   have hi : startFrame ≤ i := by
     by_contra! hi
     apply h
-    unfold initial
-    rw [ite_eq_left hi]
+    unfold initial limit
+    rw [ite_eq_left hi, ite_eq_left hi]
     exact le_add_of_nonneg_right (radius_nonneg dep la c hk)
-  have hz : offset i = 0 := by unfold initial; rw [ite_eq_right (not_lt.mpr hi)]
-  rw [hz, zero_add, radius_eq] at h
-  have hle : chosen ≤ fallback := by
+  simp only [initial, limit, ite_eq_right (not_lt.mpr hi), zero_add, radius_eq] at h ⊢
+  have hle : chosen ≤ (LG + P)/2 := by
     by_contra! hh
     exact h (le_min le_rfl hh.le)
-  simp only [hz, zero_add, radius_eq, min_eq_right hle]
+  rw [min_eq_right hle]
   exact coordinated_center dep la c hk p i hR hi hd
 
 section ProbePrice
@@ -1095,14 +1112,14 @@ private theorem receiver_history [Fintype H] (hR : 0 < R) (z : UnifiedSpace H R 
     (hz : ∀ ω j i, ProbeGrid.factor dep la c kn ω i *
       ProbeBand.directedWidth dep la c kn ω j i ≤ z ω j i) :
     HistoryBound dep la c kn (ProbeBand.base cfg tp) z := by
-  have he : ProbeBand.base cfg tp = speakerMean (fun j => (chosen + readLimit j)^2) := by
+  have he : ProbeBand.base cfg tp = speakerMean (fun j => (radius + readLimit j)^2) := by
     unfold ProbeBand.base
     congr 1
     funext j
     rw [maxClockLogRateK_eq, captureFrameSq_real, playbackFrameSq_real, sq]
     rfl
   rw [he]
-  refine history_bound dep la c hk hR (chosen) (by rw [radius_eq]; exact min_le_right ..)
+  refine history_bound dep la c hk hR (radius) le_rfl
     (reads) (fun j => readLimit j) (ProbeBand.directedWidth dep la c kn)
     z (deviceRead_bound dep la c hk) ?_ ?_ hz ?_
   · exact fun j i => measurable_const.mul
@@ -1246,13 +1263,8 @@ private theorem charged_delay {i : ℕ} {t : Time} (ht : (W).playTime F r i = so
     linarith only [hg, hp, latency_pos dep la c hk]
   next hi =>
     rw [zero_add, zero_add]
-    change _ ≤ min G (LC + slack) + X r p i
-    rw [← min_add_add_right]
-    refine le_min hg ?_
-    obtain ⟨e, he, hb⟩ := delay_from_command dep la c hk r p (not_lt.mp hi)
+    exact delay_after_start dep la c hk r p (not_lt.mp hi)
       (endpoint_reading dep la c hk r p i) ht
-    have hl := ((canonical_levels_le dep la c hk p (Fin.pos r) he).1 r).2
-    linarith only [hl, (abs_le.mp hb).2]
 
 include hk in
 /-- The clock allowance extends only the late endpoint. Even if the

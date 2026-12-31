@@ -1143,24 +1143,28 @@ def commandRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
     let b := splitCeiling R p
     if preservesSplit p b then sMin cap (sDiv b (sAdd s1 s1)) else cap
 
-/-- Receiver allowance relative to its selected command, before the
-endpoint clock and device reading errors. -/
-def commandSlack (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+/-- Convert a command's distance from a common sender-clock reading
+to true time. Only that distance and the receiver guard need stretching.
+Interpolation costs at most one output period. -/
+def commandEnvelope (cfg : AlgConfig H R K) (p : DerivedParams K) (distance : K) : K :=
   let stretch := sExp maxClockLogRateK
   let gate := sMul p.knobs.lqrGateFrac p.syncErrGate
-  let drift := sMul (sSub stretch s1) (commandLimit cfg p)
-  sAdd (sMul stretch (sAdd gate drift)) (sDiv stretch cfg.rate)
+  sAdd (sMul stretch (sAdd distance gate)) (sDiv stretch cfg.rate)
 
+/-- Center the commands before converting time. A common delay can be
+large even when the commands agree exactly. -/
 def coordinatedRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sAdd (commandRadius cfg p) (commandSlack cfg p)
+  commandEnvelope cfg p (commandRadius cfg p)
 
 /-- After startup both the absolute receiver guard and the actual
 command constrain delay. The finite startup prefix is charged separately. -/
 def latencySeconds (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  sMin (guardSeconds p) (sAdd (commandLimit cfg p) (commandSlack cfg p))
+  sMin (guardSeconds p) (commandEnvelope cfg p (commandLimit cfg p))
 
+/-- The whole group can also use the interval from one sample before
+capture through the absolute delay limit. -/
 def syncRadius (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
-  let span := sAdd (guardSeconds p) (sDiv (sExp maxClockLogRateK) cfg.rate)
+  let span := sAdd (latencySeconds cfg p) (sDiv (sExp maxClockLogRateK) cfg.rate)
   sMin (sDiv span (sAdd s1 s1)) (coordinatedRadius cfg p)
 
 /-- The earliest crossing is one period before capture, regardless of
@@ -2100,7 +2104,7 @@ def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   speakerMean fun r =>
     let reads := sAdd (AlgScalar.sqrt (captureFrameSq cfg p.knobs))
       (AlgScalar.sqrt (playbackFrameSq cfg p.knobs r))
-    square (sAdd (coordinatedRadius cfg p) (sMul (sExp maxClockLogRateK) reads))
+    square (sAdd (syncRadius cfg p) (sMul (sExp maxClockLogRateK) reads))
 
 /-- RMS triangle inequality after averaging over all speakers and
 capture times. The second moment is weighted by covered duration. -/
