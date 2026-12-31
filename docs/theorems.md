@@ -4782,6 +4782,55 @@ fails. A forced command on an open callback must play.
 bound through the joint prior and the long-run limit. At each finite
 cutoff, the extra slots counted are plays the test could not certify.
 
+We can keep the surplus credit even when estimating costs from
+receiver inputs. First leave all actual commands in the accounting
+and make no deduction for slots released by buffer increases. Call
+the resulting rate S_before. Then
+
+    S_fresh ≤ S_before ≤ S_fresh + switchRate(h).
+
+The first inequality follows by dropping a nonnegative credit.
+[`Balance.before_rate`](../lean/Unisono/Bellman/DeadlineBalance.lean)
+proves the second. The separate comparison now pays S_before directly.
+It needs neither the list of released slots nor a bound on their
+frequency. The joint comparison with clock error still uses both.
+
+**What can the receiver inputs establish?** For a slot, write F for
+the feedback test forcing playback and A for the existence of any
+position in the timing and cache bands. A ignores motion limits by
+calling `ServiceOffer.firstIn` with no previous position.
+If I indicates an issued command, then F ≤ I ≤ A.
+The first implication uses the implemented velocity and restart
+constraints. The second follows from `SlotChoice.command_legal`.
+All three indicators refer to commands before device erasure.
+
+For X equal to F, I or A, let Nⱼ(X) count all its positive slots
+and Vⱼ(X) count the selected, open, fresh opportunities it leaves
+unused. Zⱼ counts selected stale slots only on routes fully paid by
+the wire bound. Lⱼ counts late frames. Kₜ is the common count of
+source blocks, q the per-block quota and p = c.missed / R. Set
+
+    Tⱼ(X) = min(q Kₜ, Nⱼ(X) + Lⱼ + Vⱼ(X) + Zⱼ)
+    Bₜ(X) = max(0, p × ∑ⱼ(Tⱼ(X) − Nⱼ(X)) − wireBillₜ).
+
+Here `wireBill` includes late frames and fractional credit on timely
+deliveries. Keep the signed differences until after summing over
+speakers. One speaker can have more commands than its quota.
+Adding an issue can remove at most one slot from Vⱼ. Thus Tⱼ can
+increase by at most one and can never decrease. On every trajectory,
+
+    Bₜ(A) ≤ Bₜ(I) ≤ Bₜ(F)
+    Bₜ(F) − Bₜ(A) ≤ p × ∑ⱼ(Nⱼ(A) − Nⱼ(F)).
+
+[`RequestBuffer.offerCost_mem` and `offerCost_width`](../lean/Unisono/Bellman/RequestBuffer.lean)
+prove these inequalities. `beforeRate_mem` carries the first through
+the full-prior integral and long-run limsup. In particular S_before
+is bounded above by the rate of Bₜ(F), which `offerRate_le_unconfirmed`
+bounds by the earlier price of all unconfirmed fresh slots on unpaid
+routes. The endpoints require requests, cache and clock inputs, callback
+status and delivery data on the same path. Neither uses the actual
+commands. The width bounds uncertainty in this service term alone.
+
 Write K for `ProbeGrid.scheduledMoment` with zero residual and Z
 for `overlapRate`, both in s². Let B be `ProbeGrid.base`, and let
 C_admit be the weighted synchronization cap from admission. The
@@ -4795,13 +4844,14 @@ so C₀ = C_common + C_fixed. Define
 
     H = c.missed × f × E × (meanⱼ(Bⱼ + Nⱼ + Pⱼ) + O_physical)
     G = c.missed × (q / b) × f / E
-    M = min(C_fixed + J_fresh, C_sync(Z) + S_fresh).
+    D_wire = c.missed × D_transit
+    M = min(C_fixed + J_fresh + switchRate(h), C_sync(Z) + S_before).
 
 [`Transit.settledBetween_add_buffer_min_le` and `controller_add_buffer_min_le`](../lean/Unisono/Bellman/Transit.lean)
 give the following bounds under the full prior.
 
-    settled between-decision loss + G ≤ silence cost + C_common + D + H + M
-    controller cost + G ≤ silence cost + C_common + D + H + M + callback cost bound.
+    settled between-decision loss + G ≤ silence cost + C_common + D_wire + H + M
+    controller cost + G ≤ silence cost + C_common + D_wire + H + M + callback cost bound.
 
 Both estimates use the same decisions, deployment and weights. The
 minimum compares long-run bounds after integration. The controller
@@ -4809,6 +4859,11 @@ never has to know which estimate wins on a particular draw.
 `Transit.excess_le_buffer_min` uses the first line to cap the settled
 part of the comparison against any admissible policy. The sender
 and continuation losses remain explicit.
+
+`Transit.separateAllowance_le_switches` shows that replacing S_before
+by S_fresh + switchRate(h) gives a valid, possibly looser comparison.
+The following Float examples using S_fresh include that switch price
+in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
 `request separate` line leaves 33,299.73 cost units/s before sync.
@@ -5256,17 +5311,40 @@ sufficient test for savings becomes
 
     S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,092.94.
 
+At h = 0 the switch allowance is 12.730701 units/s. With no deduction
+for released slots, the same example instead requires
+
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,105.67.
+
+[`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
+also allow the rate of Bₜ(F) in place of S_before, using the same
+probe exposure bound. The difference in budgets is the removed
+allowance. The service rate itself can increase by up to that amount.
+
 All three terms remain open. The change of 1,811.74 equivalent
 slots/s is in the explicit allowance. It does not measure playback
 misses or establish a reduction of that size in the optimality gap.
 
-**Reading the replay diagnostics.** A zero service deficit means the
-earlier allowances covered that part of the loss. A gap can still occur.
+**Reading the replay diagnostics.** For a nonzero example, run
+`unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
+--seconds 2 --drain 3 --windows`. The two speakers together have
+103,127 forced commands, 103,129 actual commands and 103,625 possible
+ones. The earlier unconfirmed-slot bound charges 15,747.50 units/s.
+After pooling credit, `OfferBalance` gives 2,972.45 to 3,096.95 units/s
+with an actual shortfall of 3,096.45. Its upper endpoint overstates
+the service charge by 0.50 units/s. The 69,443 silent outputs on this
+startup still cost 17,360.75 units/s at these weights.
+
+A zero service deficit means the earlier allowances covered that part
+of the loss. A gap can still occur.
 For example, run `unified-eval --proof-prior --profile HiFi --warm 40
 --history 0 --seconds 12 --drain 3 --windows --runs 1 --seed N`
 for N from 0 through 31. All 32 draws reported zero for
 `QuotaBalance.toProbes` and `FreshBalance.serviceCostPerSec`.
-Only 25 draws had zero misses. Across both speakers there were 82,814
+The earlier `OfferBalance.unconfirmedCostPerSec` was positive on
+31 draws. The new `upperCostPerSec` was zero on all 32, even without
+knowing the receiver's commands. Only 25 draws had zero misses.
+Across both speakers there were 82,814
 silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
 Seed 0 alone had 77,248 silent outputs. The requested audio was
 unavailable for 76,729 of them. To exercise the clock test, rerun

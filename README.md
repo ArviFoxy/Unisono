@@ -834,11 +834,14 @@ with 32 attempts per quarter. Including stalls, the allowance falls
 from 5,365.62 to 3,553.88 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
-simulated misses. To prove savings over silence in this example,
-unused fresh audio, the remaining probe failures and excess clock
-error together must cost less than 12,092.94 units/s. Changing the
-grid changes which failures remain. The proof compares all four
-complete bounds, each with its own unresolved costs.
+simulated misses. In this example the remaining service cost, probe
+failures and excess clock error together must cost less than 12,105.67
+units/s to establish savings over silence. This uses service before
+credit for buffer increases. Deducting that credit and paying a
+separate allowance for those increases leaves 12,092.94 units/s.
+The first comparison is always at least as strong. Changing the grid
+changes which failures remain. The proof compares all four complete
+bounds, each with its own unresolved costs.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
@@ -863,6 +866,17 @@ to failed probes.
 be paid from spare credit in the joint calculation. These balance
 rows are replay diagnostics. Every silent output sample still costs
 one miss, regardless of how those samples are grouped.
+
+[`OfferBalance`](docs/theorems.md#pricing-service-and-synchronization-separately)
+bounds the fresh service cost before credit for buffer increases.
+`forced` counts commands guaranteed by the playback rules. `possible`
+counts slots with a usable position if we ignore speed and restart
+limits. For each count, cap demand per speaker and pool spare credit
+across speakers. The result is a range for `actualCostPerSec`.
+`unconfirmedCostPerSec` shows the earlier upper bound that charges
+every uncertain fresh slot on routes still awaiting payment.
+Even a range of zero can coexist with misses covered by the delivery
+allowance. These calculations do not change the playback score.
 
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.

@@ -708,16 +708,21 @@ def freshIdle (t : Time) (r : Fin R) (p : U) : ℕ :=
     (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
       fresh dep la c hk p r k ∧ receiverClosed dep la c hk p r k then 1 else 0
 
+/-- Fresh opportunities left unused under a proposed set of issues.
+A late callback cannot count as a fresh opportunity. -/
+def idleFor (t : Time) (p : U) (x : Fin R → ℕ → Bool) (r : Fin R) : ℕ :=
+  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
+    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
+      fresh dep la c hk p r k ∧ ¬ x r k then 1 else 0
+
 /-- Fresh selected slots where the input history alone has yet to
 certify a command. This can overcount actual unused slots. -/
 def unconfirmedFresh (t : Time) (r : Fin R) (p : U) : ℕ :=
-  ∑ k ∈ range (K p r t), if ¬ callbackClosed ((W p).speaker r) k ∧
-    (stored dep la c hk p r (τs r) k ∧ selected dep la c hk p r (τs r) k) ∧
-      fresh dep la c hk p r k ∧ ¬ Service.forcedAt dep la c hk p r k then 1 else 0
+  idleFor dep la c hk τs t p (Service.forcedAt dep la c hk p) r
 
 theorem freshIdle_le (t : Time) (r : Fin R) (p : U) :
     freshIdle dep la c hk τs t r p ≤ unconfirmedFresh dep la c hk τs t r p := by
-  unfold freshIdle unconfirmedFresh
+  unfold freshIdle unconfirmedFresh idleFor
   refine sum_le_sum fun k _ => ?_
   split
   next h =>
@@ -905,15 +910,13 @@ def exposed (t : Time) (j : Fin R) (p : U) : ℕ :=
   if ProbeGrid.covered dep j (cuts j).longest p then 0 else stale t j p
 
 include hb in
-theorem joint_le_fresh (clock : Time → U → ℝ≥0∞) (h : ℝ) :
-    joint clock h ≤ Balance.jointRate dep la c hk τs cuts
-      (freshTarget dep la c hk τs cuts) clock h +
-        c.missed * longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) := by
-  refine Balance.jointRate_split dep la c hk τs cuts ref clock h
-    (freshTarget dep la c hk τs cuts) (exposed dep la c hk τs cuts) ?_ ?_
-  · exact fun t j => Measurable.ite (ProbeGrid.covered_measurable dep j _) measurable_const
-      (stale_measurable dep la c hk τs hb t j)
-  intro t p
+private theorem exposed_measurable (t : Time) (j : Fin R) :
+    Measurable (exposed dep la c hk τs cuts t j) :=
+  Measurable.ite (ProbeGrid.covered_measurable dep j _) measurable_const
+    (stale_measurable dep la c hk τs hb t j)
+
+private theorem target_le_fresh (t : Time) (p : U) :
+    ref t p ≤ freshTarget dep la c hk τs cuts t p + ∑ j, exposed dep la c hk τs cuts t j p := by
   rw [target,freshTarget,← sum_add_distrib]
   refine sum_le_sum fun j _ => ?_
   rw [demandAt,unused_split,afterProbes,exposed,demand,demand]
@@ -923,19 +926,35 @@ theorem joint_le_fresh (clock : Time → U → ℝ≥0∞) (h : ℝ) :
   omega
 
 include hb in
-/-- The price left in the joint term after the probe split is bounded
-by timing and fresh idle on the unpaid paths alone. The actual balance
-also retains all surplus credit, including from the fully paid paths. -/
-theorem freshBefore_le (clock : Time → U → ℝ≥0∞) (t : ℝ) (p : U) :
-    Balance.jointBefore dep la c hk τs cuts (freshTarget dep la c hk τs cuts) clock t p ≤
-      unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p then 0
-        else (rest t j p : ℝ≥0∞)) + clock t p := by
-  rw [Balance.jointBefore,tsub_le_iff_right,tsub_le_iff_right,
-    add_right_comm _ (clock t p),add_right_comm _ (clock t p)]
+theorem joint_le_fresh (clock : Time → U → ℝ≥0∞) (h : ℝ) :
+    joint clock h ≤ Balance.jointRate dep la c hk τs cuts
+      (freshTarget dep la c hk τs cuts) clock h +
+        c.missed * longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) :=
+  Balance.jointRate_split dep la c hk τs cuts ref clock h _ _
+    (exposed_measurable dep la c hk τs hb cuts) (target_le_fresh dep la c hk τs cuts)
+
+include hb in
+/-- Separate timing leaves only the stale slots on the unpaid routes
+and the fresh service balance before any buffer adjustment. -/
+theorem before_le_fresh :
+    Balance.beforeRate dep la c hk τs cuts ref ≤ Balance.beforeRate dep la c hk τs cuts
+      (freshTarget dep la c hk τs cuts) +
+        c.missed * longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) :=
+  Balance.beforeRate_split dep la c hk τs cuts ref _ _
+    (exposed_measurable dep la c hk τs hb cuts) (target_le_fresh dep la c hk τs cuts)
+
+include hb in
+private theorem quota_cost_le (t : Time) (p : U) (ns vs : Fin R → ℕ) (x : ℝ≥0∞) :
+    unitP * ((∑ j, afterProbes (decide (ProbeGrid.covered dep j (cuts j).longest p)) m
+      (blocks dep t) (ns j) (original t j p) (vs j) (stale t j p) : ℕ) : ℝ≥0∞) +
+      x - unitP * ((∑ j, ns j : ℕ) : ℝ≥0∞) - bill t p ≤
+      unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p then 0 else (vs j : ℝ≥0∞)) + x := by
+  rw [tsub_le_iff_right,tsub_le_iff_right,
+    add_right_comm _ x,add_right_comm _ x]
   refine add_le_add ?_ le_rfl
   rw [Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc,← mul_add,← mul_add]
   refine mul_le_mul_right ?_ _
-  rw [freshTarget,Balance.issued,Nat.cast_sum,Nat.cast_sum,← sum_add_distrib,← sum_add_distrib]
+  rw [Nat.cast_sum,Nat.cast_sum,← sum_add_distrib,← sum_add_distrib]
   refine sum_le_sum fun j _ => ?_
   rw [afterProbes,demand]
   by_cases hg : ProbeGrid.covered dep j (cuts j).longest p
@@ -947,8 +966,19 @@ theorem freshBefore_le (clock : Time → U → ℝ≥0∞) (t : ℝ) (p : U) :
     exact Nat.cast_le.mpr ((Nat.mul_le_mul_left _ (quota_le dep)).trans_eq (Nat.mul_comm ..))
   simp only [hg,decide_false,Bool.false_eq_true,ite_false]
   refine le_trans (Nat.cast_le.mpr (min_le_right ..)) ?_
-  rw [Nat.cast_add,Nat.cast_add,add_comm,add_comm (commands dep la c hk t j p : ℝ≥0∞),← add_assoc]
+  rw [Nat.cast_add,Nat.cast_add,add_comm,add_comm (ns j : ℝ≥0∞),← add_assoc]
   exact add_le_add (add_le_add le_rfl (Direct.late_le_wire dep la c hk τs hb cuts t j p)) le_rfl
+
+include hb in
+/-- The price left in the joint term after the probe split is bounded
+by timing and fresh idle on the unpaid paths alone. The actual balance
+also retains all surplus credit, including from the fully paid paths. -/
+theorem freshBefore_le (clock : Time → U → ℝ≥0∞) (t : ℝ) (p : U) :
+    Balance.jointBefore dep la c hk τs cuts (freshTarget dep la c hk τs cuts) clock t p ≤
+      unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p then 0
+        else (rest t j p : ℝ≥0∞)) + clock t p := by
+  exact quota_cost_le dep la c hk τs hb cuts t p
+    (fun j => commands dep la c hk t j p) (fun j => rest t j p) (clock t p)
 
 include hb in
 /-- With timing priced separately, service can only cost an unused
@@ -978,6 +1008,168 @@ theorem freshRate_le_unconfirmed (h : Time) :
   split
   · exact le_rfl
   · exact Nat.cast_le.mpr (freshIdle_le dep la c hk τs t j p)
+
+section Offers
+
+/-- The timing and cache bands admit a position if playback history is
+forgotten. This relaxes all motion constraints, including jump credit. -/
+def possibleAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+  ((Position.offerAt dep la c hk p r k).firstIn kn.speedBound (tp).playout none k).isSome
+
+private def actualAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+  (commandPosition dep la c hk p r k).isSome
+
+local notation "actual" => actualAt dep la c hk
+local notation "possible" => possibleAt dep la c hk
+local notation "forced" => Service.forcedAt dep la c hk
+
+private theorem possible_of_actual (p : U) (r : Fin R) (k : ℕ) (h : actual p r k) :
+    possible p r k := by
+  obtain ⟨y,hy⟩ := Option.isSome_iff_exists.mp h
+  have ha := (SlotChoice.command_legal dep la c hk p r k y hy).1
+  obtain ⟨x,hx,_⟩ := (SlotChoice.firstIn_correct (Position.offerAt dep la c hk p r k)
+    kn.speedBound (tp).playout none k).2 y ⟨ha,fun _ he => by cases he⟩
+  exact Option.isSome_iff_exists.mpr ⟨x,hx⟩
+
+private theorem actual_idle (t : Time) (p : U) (r : Fin R) :
+    idleFor dep la c hk τs t p (actual p) r = rest t r p := by
+  unfold idleFor freshIdle
+  refine sum_congr rfl fun k _ => ?_
+  by_cases hc : callbackClosed ((W p).speaker r) k
+  · simp only [hc,not_true_eq_false,false_and]
+  simp only [receiverClosed_iff,commandPosition_played dep la c hk p r k,ite_eq_right hc,actualAt,
+    Option.not_isSome_iff_eq_none]
+
+variable (t : Time) (p : UnifiedSpace H R)
+local notation "Mask" => (Fin R → ℕ → Bool)
+local notation "idleAt" => idleFor dep la c hk τs t p
+
+def issueCount (x : Mask) (j : Fin R) : ℕ :=
+  ∑ k ∈ range (K p j t), (x j k).toNat
+
+local notation "n" => issueCount dep t p
+
+def cappedFor (x : Mask) (j : Fin R) :=
+  afterProbes (decide (ProbeGrid.covered dep j (cuts j).longest p)) m (blocks dep t)
+    (n x j) (original t j p) (idleAt x j) (stale t j p)
+
+local notation "cap" => cappedFor dep la c hk τs cuts t p
+
+/-- Recompute the demand and the payment using *the same* set of
+commands. Pool the room's surplus before taking the positive part. -/
+def offerCost (x : Mask) :=
+  unitP * (((∑ j, cap x j) - ∑ j, n x j : ℕ) : ℝ≥0∞) - bill t p
+
+local notation "price" => offerCost dep la c hk τs cuts t p
+
+include hR in
+private theorem actual_cost :
+    price (actual p) = Balance.beforeRises dep la c hk τs cuts
+      (freshTarget dep la c hk τs cuts) t p := by
+  rw [offerCost,ENNReal.natCast_sub,ENNReal.mul_sub (fun _ _ => Balance.unitPrice_ne_top c hR)]
+  simp only [cappedFor,actual_idle]
+  rfl
+
+/-- Adding a command removes at most one fresh idle slot. Demand
+therefore increases by between zero and the number of new commands. -/
+private theorem cap_mono {x y : Mask} (h : ∀ j k, x j k → y j k) (j : Fin R) :
+    cap x j ≤ cap y j ∧ cap y j + n x j ≤ cap x j + n y j := by
+  have hn : n x j ≤ n y j := by
+    refine sum_le_sum fun k _ => ?_
+    by_cases hx : x j k
+    · simp only [hx,h j k hx,le_refl]
+    simp only [Bool.eq_false_iff.mpr hx,Bool.toNat_false,Nat.zero_le]
+  have hv : idleAt y j ≤ idleAt x j := by
+    unfold idleFor
+    refine sum_le_sum fun k _ => ?_
+    split
+    next hs => exact le_of_eq (ite_eq_left
+      ⟨hs.1,hs.2.1,hs.2.2.1,mt (h j k) hs.2.2.2⟩).symm
+    · exact Nat.zero_le _
+  have hd : n x j + idleAt x j ≤ n y j + idleAt y j := by
+    unfold issueCount idleFor
+    rw [← sum_add_distrib,← sum_add_distrib]
+    refine sum_le_sum fun k _ => ?_
+    by_cases hx : x j k
+    · simp only [hx,h j k hx,le_refl]
+    by_cases hy : y j k
+    · simp only [Bool.eq_false_iff.mpr hx,hy,Bool.toNat_false,Bool.toNat_true]
+      split_ifs <;> omega
+    simp only [Bool.eq_false_iff.mpr hx,Bool.eq_false_iff.mpr hy,le_refl]
+  unfold cappedFor afterProbes demand
+  split_ifs <;> omega
+
+private theorem price_bounds {x y : Mask} (h : ∀ j k, x j k → y j k) :
+    price y ≤ price x ∧ price x ≤ price y +
+      unitP * (((∑ j, n y j) - ∑ j, n x j : ℕ) : ℝ≥0∞) := by
+  have hcap := cap_mono dep la c hk τs cuts t p h
+  have hl : ∑ j, cap x j ≤ ∑ j, cap y j := sum_le_sum fun j _ => (hcap j).1
+  have hu : (∑ j, cap y j) + ∑ j, n x j ≤ (∑ j, cap x j) + ∑ j, n y j := by
+    rw [← sum_add_distrib,← sum_add_distrib]
+    exact sum_le_sum fun j _ => (hcap j).2
+  unfold offerCost
+  constructor
+  · exact tsub_le_tsub_right (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) _
+  rw [tsub_le_iff_right,add_right_comm]
+  refine le_trans ?_ (add_le_add le_tsub_add le_rfl)
+  rw [← mul_add,← Nat.cast_add]
+  exact mul_le_mul_right (Nat.cast_le.mpr (by omega)) _
+
+include hR in
+/-- The exact fresh service cost before rises lies between two
+input-only prices, before any averaging and on the same network draw. -/
+theorem offerCost_mem :
+    Balance.beforeRises dep la c hk τs cuts (freshTarget dep la c hk τs cuts) t p ∈
+      Set.Icc (price (possible p)) (price (forced p)) := by
+  rw [← actual_cost dep la c hk τs hR cuts]
+  exact ⟨(price_bounds dep la c hk τs cuts t p (x := actual p) (y := possible p)
+    (possible_of_actual dep la c hk p)).1,
+    (price_bounds dep la c hk τs cuts t p (x := forced p) (y := actual p)
+      (Service.forcedAt_command dep la c hk p)).1⟩
+
+/-- Only ambiguous offers can separate the prices. The actual width
+can be zero even with ambiguity if spare credit covers the deficit. -/
+theorem offerCost_width :
+    price (forced p) ≤ price (possible p) +
+      unitP * (((∑ j, n (possible p) j) - ∑ j, n (forced p) j : ℕ) : ℝ≥0∞) :=
+  (price_bounds dep la c hk τs cuts t p (x := forced p) (y := possible p) fun j k hf =>
+    possible_of_actual dep la c hk p j k (Service.forcedAt_command dep la c hk p j k hf)).2
+
+/-- Both endpoints keep the room's delivery credit inside the positive
+part. Neither endpoint needs the receiver's issued positions. -/
+def offerRate (x : U → Mask) :=
+  longRun fun t => ∫⁻ p, offerCost dep la c hk τs cuts t p (x p) ∂unifiedMeasure
+
+local notation "costRate" => offerRate dep la c hk τs cuts
+
+include hR in
+/-- The pointwise bounds apply to the same limsup of prior integrals
+as the receiver comparison, without sampling or independence. -/
+theorem beforeRate_mem :
+    Balance.beforeRate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ∈
+      Set.Icc (costRate possible) (costRate forced) := by
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => (offerCost_mem dep la c hk τs hR cuts s w).1) _)
+  · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => (offerCost_mem dep la c hk τs hR cuts s w).2) _)
+
+include hR hb in
+/-- The pessimistic endpoint improves on pricing every uncertified
+fresh slot separately. Fully paid routes cannot add to that bill. -/
+theorem offerRate_le_unconfirmed :
+    costRate forced ≤ longRun fun s => ∫⁻ w, unitP * (∑ j,
+      if ProbeGrid.covered dep j (cuts j).longest w then 0
+      else (unconfirmedFresh dep la c hk τs s j w : ℝ≥0∞)) ∂unifiedMeasure := by
+  refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+    (lintegral_mono fun w => ?_) _)
+  have hu := quota_cost_le dep la c hk τs hb cuts s w (issueCount dep s w (forced w))
+    (idleFor dep la c hk τs s w (forced w)) 0
+  rw [add_zero,add_zero] at hu
+  rw [offerCost,ENNReal.natCast_sub,ENNReal.mul_sub (fun _ _ => Balance.unitPrice_ne_top c hR)]
+  exact hu
+
+end Offers
 
 private theorem cap_le (t : Time) (p : U) :
     ref t p ≤ issued t p + L t p + idleK t p := by
@@ -1032,14 +1224,14 @@ theorem receiver_add_buffer_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (h
 include ht hf hR hb in
 /-- The same payment and finite endpoint loss apply when the clock
 moment is bounded separately from the cache credit. -/
-theorem receiver_add_buffer_separate (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
+theorem receiver_add_buffer_separate (pairs : ℕ) :
     receiverPrefixRate dep la c (kn := kn) + F * ((c.missed : ℝ≥0∞) * slow) ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
         ((probeTimingRate dep la c kn pairs +
           (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
           (c.missed * Direct.wireDebit dep τs cuts +
-            (Balance.rate dep la c hk τs cuts ref h + rise h))) :=
-  Balance.receiver_add_fraction_separate dep la c hk τs cuts ref hR hb pairs hh γ
+            Balance.beforeRate dep la c hk τs cuts ref)) :=
+  Balance.receiver_add_fraction_separate dep la c hk τs cuts ref hR hb pairs γ
     (edge dep τs) (integrable_edge dep τs) (payment dep la c hk τs ht hf)
 
 end Service

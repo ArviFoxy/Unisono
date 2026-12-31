@@ -4274,6 +4274,8 @@ structure ServiceAudit where
   forced : Nat := 0
   additional : Nat := 0
   selectedForced : Nat := 0
+  possible : Nat := 0
+  selectedPossible : Nat := 0
   claims : BlockClaims := {}
   receipts : ReceiptAudit := {}
   buffer : BufferAudit := {}
@@ -4307,6 +4309,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
     let direct := out.envelope.pace.forces p.knobs.speedBound p.playout.gain o
     let forced := direct || out.envelope.forces p.knobs.speedBound p.playout o
+    -- Forget playback history for the optimistic count. A nonempty
+    -- offer need not be reachable from the last issued position.
+    let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
+    if played && !possible then
+      throw s!"Receiver issued a command outside every service band on speaker {r.val}, slot {k}"
     if forced && !played then
       throw s!"Regulator envelope claimed a withheld command on speaker {r.val}, slot {k}"
     let envelope := out.envelope.advance p.knobs.speedBound p.playout o
@@ -4326,7 +4333,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       let buffer ← out.buffer.record cfg p h st handed cap packets lag τ asked (line.time k) fits played
         r line k (syncIsFresh cfg p.knobs h st now)
       let selected := buffer.selected > out.buffer.selected
-      out := {out with buffer, selectedForced := out.selectedForced + (selected && forced).toNat}
+      out := {out with
+        buffer := buffer
+        selectedForced := out.selectedForced + (selected && forced).toNat
+        possible := out.possible + possible.toNat
+        selectedPossible := out.selectedPossible + (selected && possible).toNat}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
         let stamp := cap.line.time ((j+1)*cfg.capBlock-1)
         supplyDeadline cfg.rate cfg.capBlock stamp τ < asked
@@ -6758,6 +6769,14 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       split true 0 0 1 2 == 3 && split false 0 0 1 2 == 1 &&
       split false 2 0 1 2 == 3 && split true 2 0 1 2 == 3)
     "only a stale slot within the quota on an unpaid route needs a probe charge"
+  -- The first speaker guarantees four plays against a quota of three.
+  -- The second guarantees one of three, and may play a second. Clipping
+  -- before pooling would lose a unit of credit in each comparison.
+  let bill (n idle : Nat) := ProbeBand.shortfall
+    ((split false 4 0 0 0 + split false n 0 idle 0).toFloat) (0 : Float) (4+n.toFloat)
+  check (bill 1 2 == 1 && bill 2 1 == 0 && bill 1 2 < (split false 1 0 2 0 - 1).toFloat &&
+      bill 1 2 > bill 2 1 && bill 0 3 > bill 1 2)
+    "keep spare plays across speakers, charge for a missing guarantee, and cap demand locally"
   let gates : Transit.Gates Float := ⟨3,[(0,8),(2,5)]⟩
   let frac := Transit.wireFraction gates.longest 6
   check (gates.longest == 8 && (Transit.Gates.mk (9 : Float) gates.steps).longest == 9 &&
@@ -10640,6 +10659,11 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut split := 0
   let mut above := 0
   let mut onShort := 0
+  let mut forced := 0
+  let mut possible := 0
+  let mut pessimistic := 0
+  let mut optimistic := 0
+  let mut unconfirmed := 0
   for g in t.gaps do
     let a := g.checked.service
     let b := a.buffer
@@ -10651,6 +10675,18 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     unless reduced ≤ target && target ≤ quota*d.blocks &&
         (if full then reduced == target else target ≤ reduced + b.stale) do
       throw (IO.userError "Inconsistent per-speaker demand or stale charge")
+    let fresh := b.selected - b.stale
+    unless a.forced ≤ a.issued && a.issued ≤ a.possible &&
+        a.selectedForced + b.freshIdle ≤ fresh && fresh ≤ a.selectedPossible + b.freshIdle &&
+        a.selectedPossible ≤ fresh do
+      throw (IO.userError "Issued playback lies outside the input bounds")
+    let demand (n selectedPlays : Nat) :=
+      RequestBuffer.afterProbes full quota d.blocks n lost (fresh - selectedPlays) b.stale
+    forced := forced + a.forced
+    possible := possible + a.possible
+    pessimistic := pessimistic + demand a.forced a.selectedForced
+    optimistic := optimistic + demand a.possible a.selectedPossible
+    if !full then unconfirmed := unconfirmed + (fresh - a.selectedForced)
     capped := capped + target
     split := split + reduced
     if full then above := above + 1 else onShort := onShort + b.stale
@@ -10673,6 +10709,23 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     throw (IO.userError "Fresh service shortfall exceeded unused slots or the joint price")
   IO.println (s!"FreshBalance {label} seed={seed} idleCostPerSec={fmtF maximum 9} " ++
     s!"serviceCostPerSec={fmtF service 9} clockAbsorbedPerSec={fmtF (max 0 (service + clock - after)) 9}")
+
+  -- These endpoints use the same offer stream and no commands. Keep
+  -- the cap inside each speaker and the positive part outside the sum.
+  let bill (demand count : Nat) :=
+    ProbeBand.shortfall (price demand) 0 (price (count + late) + missed * used / scale)
+  let low := bill optimistic possible
+  let actual := bill split issued
+  let high := bill pessimistic forced
+  let bound := price unconfirmed
+  let le (x y : Float) := decide (x ≤ y) || agrees x y
+  unless [low,actual,high,bound].all (fun x => x.isFinite && 0 ≤ x) &&
+      le low actual && le actual high && le high bound && le service actual &&
+      le (high-low) (price (possible-forced)) do
+    throw (IO.userError "Fresh service cost lies outside the offer bounds")
+  IO.println (s!"OfferBalance {label} seed={seed} forced={forced} possible={possible} " ++
+    s!"unconfirmedCostPerSec={fmtF bound 9} lowerCostPerSec={fmtF low 9} " ++
+    s!"actualCostPerSec={fmtF actual 9} upperCostPerSec={fmtF high 9} widthPerSec={fmtF (max 0 (high-low)) 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
@@ -11363,7 +11416,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       IO.println (s!"{label} request header at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
         s!"lookback s {fmtF (ProbeGrid.headerLookback p) 6} joint slots/s {fmtF (fast*headerPrice) 6} " ++
         s!"with stalls slots/s {fmtF (fast*headerStalls) 6} saved slots/s {fmtF (fast*(withStalls-headerStalls)) 6} " ++
-        s!"remaining cost/s {fmtF (baseRoom-outageCost*headerStalls) 6} " ++ String.intercalate ", " headerInfo.toList ++
+        s!"remaining cost/s {fmtF (baseRoom-outageCost*headerStalls) 6} " ++
+        s!"before rise credits {fmtF (baseRoom+switchRate cfg p 0-outageCost*headerStalls) 6} " ++ String.intercalate ", " headerInfo.toList ++
         " (fresh service, other obstacles and clock overlap open)")
       if a + b ≥ 1 then break
 

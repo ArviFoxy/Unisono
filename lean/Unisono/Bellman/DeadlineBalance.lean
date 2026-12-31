@@ -65,6 +65,10 @@ local notation "D" => wireBill dep la c hk τs cuts
 def beforeRises (t : Time) (p : U) :=
   P * (target t p : ℝ≥0∞) - P * (I t p : ℝ≥0∞) - D t p
 
+/-- Service alone, with no deduction or separate price for buffer increases. -/
+def beforeRate :=
+  longRun fun t => ∫⁻ p, beforeRises dep la c hk τs cuts target t p ∂unifiedMeasure
+
 def atPrefix (h t : Time) (p : U) (n : ℕ) : ℝ≥0∞ :=
   beforeRises dep la c hk τs cuts target t p - P * (O h t p n : ℝ≥0∞)
 
@@ -79,7 +83,7 @@ def rate (h : Time) :=
 variable (hR : 0 < R) (hb : tightFreshAudioBudgetOk dep la c kn)
 
 omit pop [DecidableEq H] [Fintype H] in
-private theorem unitPrice_ne_top (hr : 0 < R) : P ≠ ⊤ :=
+theorem unitPrice_ne_top (hr : 0 < R) : P ≠ ⊤ :=
   ENNReal.mul_ne_top ENNReal.coe_ne_top (ENNReal.inv_ne_top.mpr (Nat.cast_ne_zero.mpr hr.ne'))
 
 private theorem opened_le_credit (h t : Time) (p : U) (n : ℕ) :
@@ -100,8 +104,8 @@ private theorem release_rate (bill : Time → U → ℝ≥0∞) {h : Time} (hh :
     (lintegral_mono fun p => le_iInf fun n => ?_) _)
   exact tsub_le_tsub_left (opened_le_credit dep la c hk h t p n) _
 
-private theorem before_rate {h : Time} (hh : 0 ≤ h) :
-    (longRun fun t => ∫⁻ p, beforeRises dep la c hk τs cuts target t p ∂unifiedMeasure) ≤
+theorem before_rate {h : Time} (hh : 0 ≤ h) :
+    beforeRate dep la c hk τs cuts target ≤
       rate dep la c hk τs cuts target h + ENNReal.ofReal (switchRate cfg tp h) :=
   release_rate dep la c hk hR _ hh
 
@@ -475,29 +479,17 @@ theorem jointRate_zero (h : Time) :
       rate dep la c hk τs cuts target h := by
   simp only [jointRate,jointShortfall,jointBefore,rate,unserved,atPrefix,beforeRises,add_zero]
 
-/-- Remove a measurable class of withheld slots from the joint
-shortfall. The other slots still share all the original clock, delivery
-and buffer credits before the positive part and the long-run average. -/
-theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
-    (removed : Time → Fin R → U → ℕ) (hm : ∀ t j, Measurable (removed t j))
-    (he : ∀ t p, target t p ≤ smaller t p + ∑ j, removed t j p) :
-    jointRate dep la c hk τs cuts target clock h ≤ jointRate dep la c hk τs cuts smaller clock h +
-      M * longRun (fun t => Erasure.expectedCount (removed t)) := by
+omit pop [DecidableEq H] [Fintype H] in
+private theorem split_rate (f g : Time → U → ℝ≥0∞) (removed : Time → Fin R → U → ℕ)
+    (hm : ∀ t j, Measurable (removed t j))
+    (hs : ∀ t p, f t p ≤ g t p + M * roomMean (fun j p => (removed t j p : ℝ≥0∞)) p) :
+    (longRun fun t => ∫⁻ p, f t p ∂unifiedMeasure) ≤
+      (longRun fun t => ∫⁻ p, g t p ∂unifiedMeasure) +
+        M * longRun (fun t => Erasure.expectedCount (removed t)) := by
   let e (t : Time) (p : U) := roomMean (fun j p => (removed t j p : ℝ≥0∞)) p
   have hme (t : Time) : Measurable (e t) :=
     measurable_const.mul (Finset.measurable_sum _ fun j _ =>
       (measurable_of_countable (fun k : ℕ => (k : ℝ≥0∞))).comp (hm t j))
-  have hs (t : Time) (p : U) : jointShortfall dep la c hk τs cuts target clock h t p ≤
-      jointShortfall dep la c hk τs cuts smaller clock h t p + M * e t p := by
-    unfold jointShortfall
-    rw [ENNReal.iInf_add]
-    refine le_iInf fun n => iInf_le_of_le n ?_
-    unfold jointBefore
-    refine subtract_le (subtract_le (subtract_le ?_ _) _) _
-    refine (add_le_add (mul_le_mul_right (Nat.cast_le.mpr (he t p)) _) le_rfl).trans_eq ?_
-    rw [Nat.cast_add,Nat.cast_sum,mul_add,add_right_comm]
-    unfold e roomMean unitPrice
-    simp only [mul_assoc]
   refine le_trans ?_ ((longRun_add_le _ _).trans
     (add_le_add le_rfl (longRun_const_mul_le ENNReal.coe_ne_top _)))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
@@ -506,6 +498,41 @@ theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
   rw [← lintegral_const_mul' _ _ ENNReal.coe_ne_top]
   have he' : Measurable fun p => M * e t p := measurable_const.mul (hme t)
   exact (lintegral_mono (hs t)).trans_eq (lintegral_add_right _ he')
+
+private theorem before_split (smaller : Time → U → ℕ) (removed : Time → Fin R → U → ℕ)
+    (he : ∀ t p, target t p ≤ smaller t p + ∑ j, removed t j p) (t : Time) (p : U) :
+    pending t p ≤ jointBefore dep la c hk τs cuts smaller clock t p +
+      M * roomMean (fun j p => (removed t j p : ℝ≥0∞)) p := by
+  unfold jointBefore
+  refine subtract_le (subtract_le ?_ _) _
+  refine (add_le_add (mul_le_mul_right (Nat.cast_le.mpr (he t p)) _) le_rfl).trans_eq ?_
+  rw [Nat.cast_add,Nat.cast_sum,mul_add,add_right_comm]
+  unfold roomMean unitPrice
+  simp only [mul_assoc]
+
+/-- Remove a measurable class of withheld slots from the joint
+shortfall. The other slots still share all the original clock, delivery
+and buffer credits before the positive part and the long-run average. -/
+theorem jointRate_split (h : Time) (smaller : Time → U → ℕ)
+    (removed : Time → Fin R → U → ℕ) (hm : ∀ t j, Measurable (removed t j))
+    (he : ∀ t p, target t p ≤ smaller t p + ∑ j, removed t j p) :
+    jointRate dep la c hk τs cuts target clock h ≤ jointRate dep la c hk τs cuts smaller clock h +
+      M * longRun (fun t => Erasure.expectedCount (removed t)) := by
+  refine split_rate c _ _ removed hm fun t p => ?_
+  unfold jointShortfall
+  rw [ENNReal.iInf_add]
+  exact le_iInf fun n => iInf_le_of_le n (subtract_le
+    (before_split dep la c hk τs cuts target clock smaller removed he t p) _)
+
+/-- Split the same slots when keeping all service before buffer credits. -/
+theorem beforeRate_split (smaller : Time → U → ℕ) (removed : Time → Fin R → U → ℕ)
+    (hm : ∀ t j, Measurable (removed t j))
+    (he : ∀ t p, target t p ≤ smaller t p + ∑ j, removed t j p) :
+    beforeRate dep la c hk τs cuts target ≤ beforeRate dep la c hk τs cuts smaller +
+      M * longRun (fun t => Erasure.expectedCount (removed t)) := by
+  refine split_rate c _ _ removed hm fun t p => ?_
+  simpa only [jointBefore,add_zero,beforeRises] using
+    before_split dep la c hk τs cuts target (fun _ _ => 0) smaller removed he t p
 
 include hR in
 theorem joint_source_le (h : Time) :
@@ -596,7 +623,6 @@ private theorem service_clock (t : Time) (p : U) {due base : ℝ≥0∞}
 
 local notation "motion" => c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn)
 local notation "jump" => Pace.jumpRate dep la c kn
-local notation "joint" => jointRate dep la c hk τs cuts target clock
 local notation "S" => unifiedTightSolution dep la c kn
 local notation "W" p:max => unifiedWorld dep p
 local notation "F" p:max => CodedSolution.plays (S) (W p) la
@@ -607,15 +633,15 @@ local notation "rise" h:max => ENNReal.ofReal (switchRate cfg tp h)
 private def extraCost (t : Time) (p : U) := skips t p + (D t p + pending t p)
 local notation "extra" => extraCost dep la c hk τs cuts target clock
 
-include hb hR in
-private theorem extra_rate {h : Time} (hh : 0 ≤ h) :
+include hb in
+private theorem extra_rate {q : ℝ≥0∞}
+    (hq : (longRun fun t => ∫⁻ p, pending t p ∂unifiedMeasure) ≤ q) :
     (longRun fun t => ∫⁻ p, extra t p ∂unifiedMeasure) ≤
-      jump + (M * Direct.wireDebit dep τs cuts + (joint h + rise h)) := by
+      jump + (M * Direct.wireDebit dep τs cuts + q) := by
   simp only [extraCost,lintegral_add_left (SlotChoice.measurable_skips dep la c (kn := kn) _),
     lintegral_add_left (bill_measurable dep la c hk τs cuts _)]
   exact (longRun_add_le _ _).trans (add_le_add (Pace.skipRate_le dep la c hk)
-    ((longRun_add_le _ _).trans (add_le_add (bill_rate dep la c hk τs cuts hb).le
-      (jointBefore_rate dep la c hk τs cuts target hR clock hh))))
+    ((longRun_add_le _ _).trans (add_le_add (bill_rate dep la c hk τs cuts hb).le hq)))
 
 local notation "mean" f:max => fun t => ∫⁻ p, f t p ∂unifiedMeasure
 
@@ -646,15 +672,16 @@ private def TimingSplit (residual : costFn) (budget : ℝ≥0∞) : Prop :=
 
 include hR hb in
 private theorem charge_rate {budget : ℝ≥0∞}
-    (htime : TimingSplit dep la c kn clock budget) {h : Time} (hh : 0 ≤ h)
+    (htime : TimingSplit dep la c kn clock budget) {q : ℝ≥0∞}
+    (hq : longRun (mean pending) ≤ q)
     (due base : costFn) (hm : ∀ t, AEMeasurable (base t) unifiedMeasure)
     (hpay : ∀ t p, service t p + issuedCost t p + due t p ≤ base t p + tar t p + skips t p) :
     incurred + liminf (fun t => (mean due) t / ENNReal.ofReal t) atTop ≤
       longRun (mean base) + (budget + (motion +
-        (jump + (M * Direct.wireDebit dep τs cuts + (joint h + rise h))))) := by
+        (jump + (M * Direct.wireDebit dep τs cuts + q)))) := by
   obtain ⟨f,hf,hr,ht⟩ := htime
   have ha' := (Pace.bill_add_le dep la c hk hf hr extra).trans
-    (add_le_add le_rfl (add_le_add le_rfl (extra_rate dep la c hk τs cuts target hR hb clock hh)))
+    (add_le_add le_rfl (add_le_add le_rfl (extra_rate dep la c hk τs cuts target hb clock hq)))
   refine le_trans ?_ ((longRun_add_le _ _).trans (add_le_add le_rfl ha'))
   have hc := Service.sustain (q := 0) (a := 1)
     (f := mean (receiverPrefix dep la c (kn := kn))) (g := mean due)
@@ -757,7 +784,8 @@ theorem receiver_le (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 ≤ h) :
     incurred ≤ cost pairs a + (M * Direct.wireDebit dep τs cuts +
         (jointRate dep la c hk τs cuts (slots dep) clockAt h + rise h)) := by
   have he := charge_rate dep la c hk τs cuts (slots dep) hR hb clockAt
-    (budget := fixed pairs a) (splitTiming_bounds dep la c hk pairs hR ha) hh
+    (budget := fixed pairs a) (splitTiming_bounds dep la c hk pairs hR ha)
+    (jointBefore_rate dep la c hk τs cuts (slots dep) hR clockAt hh)
     (fun _ _ => 0) (fun _ _ => 0) (fun _ => aemeasurable_const)
     (fun t p => pay_withheld dep la c hk (slots dep) t p (by simp))
   simp only [lintegral_zero,ENNReal.zero_div,liminf_const,add_zero,longRun,limsup_const,zero_add] at he
@@ -777,14 +805,15 @@ theorem fraction_rate (x : ℝ) (hr : 0 < R) :
 
 include hb hR in
 private theorem receiver_add_fraction_of_split {budget : ℝ≥0∞}
-    (htime : TimingSplit dep la c kn clock budget) {h : Time} (hh : 0 ≤ h)
+    (htime : TimingSplit dep la c kn clock budget) {q : ℝ≥0∞}
+    (hq : longRun (mean pending) ≤ q)
     (x : ℝ) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
     (hp : ∀ t p, service t p + issuedCost t p +
       ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞)) ≤
         slot t p + P * ENNReal.ofReal (edge p) + tar t p + skips t p) :
     incurred + ENNReal.ofReal x * gross ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
       ((budget + (motion + jump)) + (M * Direct.wireDebit dep τs cuts +
-        (joint h + rise h))) := by
+        q)) := by
   let e := fun p => P * ENNReal.ofReal (edge p)
   have hm : AEMeasurable e unifiedMeasure := aemeasurable_const.mul
     (ENNReal.measurable_ofReal.comp_aemeasurable hi.aestronglyMeasurable.aemeasurable)
@@ -794,7 +823,7 @@ private theorem receiver_add_fraction_of_split {budget : ℝ≥0∞}
     exact ENNReal.mul_ne_top (unitPrice_ne_top c hR) hi.lintegral_lt_top.ne
   let base := fun t p => (W p).accruedCost ((Z).plays (W p) la) c t + e p
   let due := fun t p => ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞))
-  have he := charge_rate dep la c hk τs cuts target hR hb clock htime hh due base
+  have he := charge_rate dep la c hk τs cuts target hR hb clock htime hq due base
     (fun t => ((unified_silence_unifiedCompared dep la c kn.speedBound).measurableAccrued t).aemeasurable.add hm)
     (fun t p => by
       have htp := hp t p
@@ -814,27 +843,29 @@ theorem receiver_add_fraction_le (pairs : ℕ) (ha : 0 < a) {h : Time} (hh : 0 �
       (cost pairs a + (M * Direct.wireDebit dep τs cuts +
         (jointRate dep la c hk τs cuts target clockAt h + rise h))) :=
   receiver_add_fraction_of_split dep la c hk τs cuts target hR hb clockAt
-    (budget := fixed pairs a) (splitTiming_bounds dep la c hk pairs hR ha) hh x edge hi hp
+    (budget := fixed pairs a) (splitTiming_bounds dep la c hk pairs hR ha)
+    (jointBefore_rate dep la c hk τs cuts target hR clockAt hh) x edge hi hp
 
 include hb hR in
 /-- Use a bound on all three frame objectives independently of the
-credit. No clock term remains in the service shortfall. -/
-theorem receiver_add_fraction_separate (pairs : ℕ) {h : Time} (hh : 0 ≤ h)
+credit. Keep the actual shortfall without paying for potential
+buffer increases and then deducting the slots they release. -/
+theorem receiver_add_fraction_separate (pairs : ℕ)
     (x : ℝ) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
     (hp : ∀ t p, service t p + issuedCost t p +
       ENNReal.ofReal x * (P * (source dep t p : ℝ≥0∞)) ≤
         slot t p + P * ENNReal.ofReal (edge p) + tar t p + skips t p) :
     incurred + ENNReal.ofReal x * gross ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
       ((probeTimingRate dep la c kn pairs + (motion + jump)) + (M * Direct.wireDebit dep τs cuts +
-        (rate dep la c hk τs cuts target h + rise h))) := by
+        beforeRate dep la c hk τs cuts target)) := by
   have ht : TimingSplit dep la c kn (fun _ _ => 0) (probeTimingRate dep la c kn pairs) := by
     obtain ⟨f,hm,hu,hr⟩ := probeTiming_bounds dep la c hk pairs hR
     refine ⟨f,hm,hr,fun t p => ?_⟩
     rw [add_zero]
     exact hu p t
-  rw [← jointRate_zero dep la c hk τs cuts target]
-  exact receiver_add_fraction_of_split dep la c hk τs cuts target hR hb
-    (fun _ _ => 0) ht hh x edge hi hp
+  refine receiver_add_fraction_of_split dep la c hk τs cuts target hR hb
+    (fun _ _ => 0) ht ?_ x edge hi hp
+  simp only [beforeRate,beforeRises,jointBefore,add_zero,le_refl]
 
 include hb hR in
 /-- Source credit survives the common horizon limit. It uses the
