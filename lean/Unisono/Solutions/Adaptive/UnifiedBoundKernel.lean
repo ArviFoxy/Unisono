@@ -568,6 +568,13 @@ def pauseMoments : K × K × K × K :=
     (sExp (sAdd (tilt (sAdd shift d.slope)) (halfVar d.logSd)))
   (device, peak, sMul (queueModulationAt prior.loadModulationWidth) peak, weighted)
 
+/-- If x seconds were queued at the start and y arrived later, the
+clipped backlog q obeys q² ≤ x q + B y. Here old bounds the second
+moment of x clipped to B, and added bounds the mean of 2 B y. -/
+def pauseWorkSq (old added : K) : K :=
+  let root := AlgScalar.sqrt (sAdd old (sAdd added added))
+  sDiv (squared (sAdd (AlgScalar.sqrt old) root)) (sQ 4 1)
+
 /-- Squared envelope in seconds squared. The spans are respectively the
 backlog cap B, time span of regime selection, and time span of added work. -/
 def pauseWindow (spans : K × K × K) : K :=
@@ -577,7 +584,7 @@ def pauseWindow (spans : K × K × K) : K :=
   let twice := sMul (sQ 2 1) b
   let tail := sMul twice (sMul (backlogFactor prior.hostLoadCap) weighted)
   let added := sMul (sMul twice work) avg
-  sMul (sMul device count) (sAdd tail added)
+  sMul (sMul device count) (pauseWorkSq tail added)
 
 /-- Worst modulation at a report. The modulation coefficient can have
 either sign. The host and independent device scores have unit variance. -/

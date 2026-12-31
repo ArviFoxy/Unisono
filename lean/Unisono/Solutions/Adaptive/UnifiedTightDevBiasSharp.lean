@@ -280,8 +280,105 @@ end HostPausePaths
 
 section SharpPBiasBacklogWindowL2
 
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor pauseMoments pauseWindow)
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor pauseMoments pauseWindow pauseWorkSq)
 open Unisono.Solutions.Adaptive.Unified.QueueModulation (Reads Driver)
+variable {B : ℝ}
+
+private theorem pauseWorkSq_real (a b : ℝ) :
+    pauseWorkSq a b = (Real.sqrt a + Real.sqrt (a + (b + b))) ^ 2 / 4 := by
+  have four : (sQ 4 1 : ℝ) = 4 := by change ((4 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 4; norm_num
+  unfold pauseWorkSq
+  rw [four, sq]
+  rfl
+
+private theorem pauseWorkSq_scale (a b : ℝ) {c : ℝ} (hc : 0 ≤ c) :
+    pauseWorkSq (a * c) (b * c) = pauseWorkSq a b * c := by
+  rw [pauseWorkSq_real, pauseWorkSq_real, ← add_mul b, ← add_mul a,
+    Real.sqrt_mul' _ hc, Real.sqrt_mul' _ hc, ← add_mul, mul_pow, Real.sq_sqrt hc]
+  ring
+
+/-- The reduction from the previous bound is exactly a squared
+difference of the two root terms, divided by four. -/
+theorem pauseWorkSq_saving {a b : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    pauseWorkSq a b + (Real.sqrt (a + (b + b)) - Real.sqrt a) ^ 2 / 4 = a + b := by
+  rw [pauseWorkSq_real]
+  linarith only [Real.sq_sqrt ha, Real.sq_sqrt (add_nonneg ha (add_nonneg hb hb))]
+
+/-- The largest backlog below B in the window is at most q. The
+cross term can use q itself before applying the physical cap. -/
+private theorem clippedWork_sq {x y : ℝ} (hB : 0 ≤ B) (hx : 0 ≤ x) (hy : 0 ≤ y) :
+    let q := min B (x + y)
+    let z := min B x
+    (2 * q - z) ^ 2 ≤ z ^ 2 + (2 * B * y + 2 * B * y) := by
+  intro q z
+  have hl : q ≤ z + y := by
+    change min B (x + y) ≤ min B x + y
+    rw [← min_add_add_right]
+    exact min_le_min (le_add_of_nonneg_right hy) le_rfl
+  have hn : 0 ≤ q := le_min hB (add_nonneg hx hy)
+  have h : q * (q - z) ≤ B * y :=
+    (mul_le_mul_of_nonneg_left (sub_le_iff_le_add'.mpr hl) hn).trans
+      (mul_le_mul_of_nonneg_right (min_le_left ..) hy)
+  linarith only [h]
+
+/-- Use the L² triangle inequality on z and 2q − z. The measure can
+include a weight correlated with either queue input. -/
+theorem lintegral_pauseWorkSq {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+    {x y : Ω → ℝ} {a b : ℝ} (hB : 0 ≤ B) (hx : ∀ p, 0 ≤ x p) (hy : ∀ p, 0 ≤ y p)
+    (mx : Measurable x) (my : Measurable y) (ha : 0 ≤ a) (hb : 0 ≤ b)
+    (hi : ∫⁻ p, ENNReal.ofReal (min B (x p) ^ 2) ∂μ ≤ ENNReal.ofReal a)
+    (hj : ∫⁻ p, ENNReal.ofReal (2 * B * y p) ∂μ ≤ ENNReal.ofReal b) :
+    ∫⁻ p, ENNReal.ofReal (min B (x p + y p) ^ 2) ∂μ ≤ ENNReal.ofReal (pauseWorkSq a b) := by
+  let z := fun p => min B (x p)
+  let q := fun p => min B (x p + y p)
+  have mz : Measurable z := measurable_const.min mx
+  have hnew (p) : 0 ≤ 2 * B * y p := mul_nonneg (by positivity) (hy p)
+  have hr : ∫⁻ p, ENNReal.ofReal ((2 * q p - z p) ^ 2) ∂μ ≤
+      ENNReal.ofReal (a + (b + b)) := by
+    refine (lintegral_mono (μ := μ) (fun p =>
+      ENNReal.ofReal_le_ofReal (clippedWork_sq hB (hx p) (hy p)))).trans ?_
+    change ∫⁻ p, ENNReal.ofReal (z p ^ 2 + (2 * B * y p + 2 * B * y p)) ∂μ ≤ _
+    simp_rw [ENNReal.ofReal_add (sq_nonneg _) (add_nonneg (hnew _) (hnew _)),
+      ENNReal.ofReal_add (hnew _) (hnew _)]
+    rw [lintegral_add_left (mz.pow_const 2).ennreal_ofReal,
+      lintegral_add_left (show Measurable fun p => ENNReal.ofReal (2 * B * y p) from
+        (measurable_const.mul my).ennreal_ofReal),
+      ENNReal.ofReal_add ha (add_nonneg hb hb), ENNReal.ofReal_add hb hb]
+    exact add_le_add hi (add_le_add hj hj)
+  have h := lintegral_sq_add_le_sqrt_add (g := fun p => 2 * q p - z p)
+    mz ha (add_nonneg ha (add_nonneg hb hb)) hi hr
+  have he (p) : q p ^ 2 = (4 : ℝ)⁻¹ * (z p + (2 * q p - z p)) ^ 2 := by ring
+  change ∫⁻ p, ENNReal.ofReal (q p ^ 2) ∂μ ≤ _
+  simp_rw [he, ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 4⁻¹)]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, pauseWorkSq_real, div_eq_inv_mul,
+    ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 4⁻¹)]
+  exact mul_le_mul_of_nonneg_left h zero_le
+
+/-- Keep the common regime and host weight inside the measure.
+No factorization between the initial queue and new arrivals is needed. -/
+private theorem weighted_pauseWorkSq {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+    {w : Ω → ℝ≥0∞} (hw : Measurable w) {x y : Ω → ℝ} {a b c : ℝ} {m : ℝ≥0∞}
+    (hB : 0 ≤ B) (hx : ∀ p, 0 ≤ x p) (hy : ∀ p, 0 ≤ y p) (mx : Measurable x) (my : Measurable y)
+    (ha : 0 ≤ a) (hb : 0 ≤ b) (hc : 0 ≤ c) (hm : m ≤ ENNReal.ofReal c)
+    (hi : ∫⁻ p, w p * ENNReal.ofReal (min B (x p) ^ 2) ∂μ ≤ ENNReal.ofReal a * m)
+    (hj : ∫⁻ p, w p * ENNReal.ofReal (2 * B * y p) ∂μ ≤ ENNReal.ofReal b * m) :
+    ∫⁻ p, w p * ENNReal.ofReal (min B (x p + y p) ^ 2) ∂μ ≤
+      ENNReal.ofReal (pauseWorkSq a b * c) := by
+  have hu : ∫⁻ p, ENNReal.ofReal (min B (x p) ^ 2) ∂μ.withDensity w ≤ ENNReal.ofReal (a * c) := by
+    rw [lintegral_withDensity_eq_lintegral_mul μ hw
+      ((measurable_const.min mx).pow_const 2).ennreal_ofReal, ENNReal.ofReal_mul ha]
+    exact hi.trans (mul_le_mul_of_nonneg_left hm zero_le)
+  have hv : ∫⁻ p, ENNReal.ofReal (2 * B * y p) ∂μ.withDensity w ≤ ENNReal.ofReal (b * c) := by
+    rw [lintegral_withDensity_eq_lintegral_mul μ hw (show Measurable fun p => ENNReal.ofReal (2 * B * y p) from
+        (measurable_const.mul my).ennreal_ofReal),
+      ENNReal.ofReal_mul hb]
+    exact hj.trans (mul_le_mul_of_nonneg_left hm zero_le)
+  have h := lintegral_pauseWorkSq hB hx hy mx my (mul_nonneg ha hc) (mul_nonneg hb hc) hu hv
+  rw [lintegral_withDensity_eq_lintegral_mul μ hw
+    (show Measurable fun p => ENNReal.ofReal (min B (x p + y p) ^ 2) from
+      ((measurable_const.min (mx.add my)).pow_const 2).ennreal_ofReal), pauseWorkSq_scale a b hc] at h
+  exact h
+
 variable [law : WorldPrior ℝ] [support : TimingSupport law]
 
 private theorem hostCap_mem : 0 < law.hostLoadCap ∧ law.hostLoadCap < 1 :=
@@ -313,8 +410,8 @@ def fpPBiasHostCvar : ℝ :=
 /-- Squared envelope with separate windows for regime selection and new work. -/
 def fpPBiasBacklogSq (B W_reg W_inc : ℝ) : ℝ :=
   fpPBiasTanhSq * (1 + fpHostSwRateMean * W_reg)
-    * (2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar)
-      + 2 * B * W_inc * fpPBiasHostLoadInc)
+    * pauseWorkSq (2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar))
+      (2 * B * W_inc * fpPBiasHostLoadInc)
 
 omit support in
 theorem pauseMoments_real : (pauseMoments : ℝ × ℝ × ℝ × ℝ) =
@@ -341,13 +438,13 @@ private theorem pause_nonneg :
   unfold fpPBiasHostLoadInc fpPBiasHostCvar fpPBiasHostLoad
   exact ⟨by positivity, by positivity⟩
 
-theorem fpPBiasBacklogSq_nonneg {B W_reg W_inc : ℝ} (hB : 0 ≤ B) (hWr : 0 ≤ W_reg) (hWi : 0 ≤ W_inc) :
+omit support in
+theorem fpPBiasBacklogSq_nonneg {B W_reg W_inc : ℝ} (hWr : 0 ≤ W_reg) :
     0 ≤ fpPBiasBacklogSq B W_reg W_inc := by
   unfold fpPBiasBacklogSq fpPBiasTanhSq
-  have hfac := hostFactor_pos
+  rw [pauseWorkSq_real]
   have h1 := fpTanhSqBound_pos.le
   have h2 := fpHostSwRateMean_nonneg
-  obtain ⟨hi, hv⟩ := pause_nonneg
   positivity
 
 /-- Window-uniform squared envelope for `(pBias(m) * backlog (hostPaused h) q)^2` over
@@ -362,18 +459,13 @@ def devPBiasBlWinSq (dep : Deployment H R) (x : Option (Fin R)) (B : ℝ)
     * (∑ k ∈ Finset.range ((mHi - mLo).toNat + 1),
         Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale (mLo + (k : ℤ))))
           * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign (mLo + (k : ℤ)))) ^ 2)
-    * (min B (backlog X (τ_lo p)) ^ 2 + 2 * B * (X (τ_hi p) - X (τ_lo p)))
+    * min B (backlog X (τ_lo p) + (X (τ_hi p) - X (τ_lo p))) ^ 2
 
 omit support in
-theorem devPBiasBlWinSq_nonneg (dep : Deployment H R) (x : Option (Fin R)) {B : ℝ} (hB : 0 ≤ B)
-    {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time} (hle : ∀ p, τ_lo p ≤ τ_hi p) (p : UnifiedSpace H R) :
+theorem devPBiasBlWinSq_nonneg (dep : Deployment H R) (x : Option (Fin R)) {B : ℝ}
+    {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time} (p : UnifiedSpace H R) :
     0 ≤ devPBiasBlWinSq dep x B τ_lo τ_hi_reg τ_hi p := by
   unfold devPBiasBlWinSq
-  have hmono : Monotone (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) (PathSample.devHost dep x)) :=
-    switchedCox_monotone _ _ _ _ _ _ _ _
-  have hinc : 0 ≤ PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) (PathSample.devHost dep x) (τ_hi p)
-      - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) (PathSample.devHost dep x) (τ_lo p) :=
-    sub_nonneg.mpr (hmono (hle p))
   have hsum : 0 ≤ ∑ k ∈ Finset.range ((PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_hi_reg p)
       - PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_lo p)).toNat + 1),
       Real.exp ((2 * law.pauseBias.logSd) * p.1 (.devRegimeParam x DeviceDraw.pauseBiasScale
@@ -381,17 +473,12 @@ theorem devPBiasBlWinSq_nonneg (dep : Deployment H R) (x : Option (Fin R)) {B : 
         * Real.tanh (p.1 (.devRegimeParam x DeviceDraw.pauseBiasSign
         (PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) (τ_lo p) + (k : ℤ)))) ^ 2 :=
     Finset.sum_nonneg fun _ _ => mul_nonneg (Real.exp_pos _).le (sq_nonneg _)
-  have h2 : 0 ≤ min B (backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
-      (PathSample.devHost dep x)) (τ_lo p)) ^ 2 + 2 * B *
-      (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) (PathSample.devHost dep x) (τ_hi p)
-        - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) (PathSample.devHost dep x) (τ_lo p)) :=
-    add_nonneg (sq_nonneg _) (mul_nonneg (mul_nonneg (by norm_num) hB) hinc)
-  exact mul_nonneg (mul_nonneg (by positivity) hsum) h2
+  exact mul_nonneg (mul_nonneg (by positivity) hsum) (sq_nonneg _)
 
 /-- Deterministic pointwise domination of `|pBias(m) * backlog (hostPaused h) q|` by
 `Real.sqrt (devPBiasBlWinSq ...)`. -/
 theorem abs_devPBias_mul_backlog_le_sqrt (dep : Deployment H R) (x : Option (Fin R)) {B : ℝ}
-    (hB : 0 ≤ B) {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time} (p : UnifiedSpace H R)
+    {τ_lo τ_hi_reg τ_hi : UnifiedSpace H R → Time} (p : UnifiedSpace H R)
     {t_r q : Time} (ht1 : τ_lo p ≤ t_r) (ht2 : t_r ≤ τ_hi_reg p)
     (hq1 : τ_lo p ≤ q) (hq2 : q ≤ τ_hi p)
     (hbl_le : backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2)
@@ -426,30 +513,8 @@ theorem abs_devPBias_mul_backlog_le_sqrt (dep : Deployment H R) (x : Option (Fin
     have h3 : X q ≤ X (τ_hi p) := hX_mono hq2
     linarith
   have hbl_sq : backlog X q ^ 2
-      ≤ min B (backlog X (τ_lo p)) ^ 2 + 2 * B * (X (τ_hi p) - X (τ_lo p)) := by
-    have hbl_nn : 0 ≤ backlog X q := backlog_nonneg _ _
-    have hbl_eq : backlog X q = min B (backlog X q) := (min_eq_right hbl_le).symm
-    have hle1 : min B (backlog X q) ≤ min B (backlog X (τ_lo p)) + (X (τ_hi p) - X (τ_lo p)) := by
-      have hinc_nn : 0 ≤ X (τ_hi p) - X (τ_lo p) := sub_nonneg.mpr (hX_mono (hq1.trans hq2))
-      rcases le_total B (backlog X (τ_lo p)) with hBm | hBm
-      · rw [min_eq_left hBm]; linarith [min_le_left B (backlog X q)]
-      · rw [min_eq_right hBm]; exact (min_le_right B (backlog X q)).trans hbl_step
-    have hsum2 : min B (backlog X q) + min B (backlog X (τ_lo p)) ≤ 2 * B := by
-      linarith [min_le_left B (backlog X q), min_le_left B (backlog X (τ_lo p))]
-    have hdiff_le : min B (backlog X q) - min B (backlog X (τ_lo p)) ≤ X (τ_hi p) - X (τ_lo p) := by
-      linarith
-    have hnn_sum : 0 ≤ min B (backlog X q) + min B (backlog X (τ_lo p)) :=
-      add_nonneg (le_min hB hbl_nn) (le_min hB (backlog_nonneg _ _))
-    have hprod : (min B (backlog X q) - min B (backlog X (τ_lo p)))
-          * (min B (backlog X q) + min B (backlog X (τ_lo p)))
-        ≤ (X (τ_hi p) - X (τ_lo p)) * (2 * B) := by
-      rcases le_total (min B (backlog X (τ_lo p))) (min B (backlog X q)) with hd | hd
-      · exact mul_le_mul hdiff_le hsum2 hnn_sum (sub_nonneg.mpr (hX_mono (hq1.trans hq2)))
-      · have hneg : (min B (backlog X q) - min B (backlog X (τ_lo p)))
-            * (min B (backlog X q) + min B (backlog X (τ_lo p))) ≤ 0 :=
-          mul_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr hd) hnn_sum
-        exact hneg.trans (mul_nonneg (sub_nonneg.mpr (hX_mono (hq1.trans hq2))) (by linarith))
-    rw [hbl_eq]; nlinarith
+      ≤ min B (backlog X (τ_lo p) + (X (τ_hi p) - X (τ_lo p))) ^ 2 :=
+    pow_le_pow_left₀ (backlog_nonneg _ _) (le_min hbl_le hbl_step) 2
   have hp_sq : (PathSample.logNorm (Real.log law.pauseBias.median + law.pauseBias.slope * PathSample.xiOs (extractHyper p.1) h)
         law.pauseBias.logSd ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasScale m))
       * Real.tanh ((extractHyper p.1) (.devRegimeParam x DeviceDraw.pauseBiasSign m))) ^ 2
@@ -1235,12 +1300,10 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
   have hcnt_m : Measurable fun p : UnifiedSpace H R => (mHi p - mLo p).toNat + 1 :=
     ((Measurable.of_discrete (f := Int.toNat)).comp (hmHi_m.sub hmLo_m)).add measurable_const
   let blFac : UnifiedSpace H R → ℝ := fun p =>
-    min B (backlog (X p) (τ_lo p)) ^ 2 + 2 * B * (X p (τ_hi p) - X p (τ_lo p))
-  have hblFac_nn : ∀ p, 0 ≤ blFac p := fun p =>
-    add_nonneg (sq_nonneg _) (mul_nonneg (mul_nonneg (by norm_num) hB)
-      (sub_nonneg.mpr (hostPaused_monotone_sh h p (hle2 p))))
+    min B (backlog (X p) (τ_lo p) + (X p (τ_hi p) - X p (τ_lo p))) ^ 2
+  have hblFac_nn : ∀ p, 0 ≤ blFac p := fun _ => sq_nonneg _
   have hblFac_m : Measurable blFac :=
-    ((measurable_const.min hbl_m).pow_const 2).add (measurable_const.mul (hX_hi_m.sub hX_lo_m))
+    (measurable_const.min (hbl_m.add (hX_hi_m.sub hX_lo_m))).pow_const 2
   have hhp_noDev : ∀ (j : DeviceDraw) (m : ℤ) θ₁ θ₂ ω,
       (∀ c ≠ .devRegimeParam x j m, θ₁ c = θ₂ c) → X (θ₁, ω) = X (θ₂, ω) := fun j m θ₁ θ₂ ω hne' =>
     hostPaused_eq_of_hyper_eq (h := h) (ω := ω)
@@ -1259,17 +1322,13 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
               * ENNReal.ofReal (blFac p) ∂unifiedMeasure :=
     pbias_step1_le dep x hlo_m hhr_m hblFac_nn hblFac_m hlo_noScale hhr_noScale
       (fun m θ₁ θ₂ ω hne' => by
-        change min B (backlog (X (θ₁, ω)) (τ_lo (θ₁, ω))) ^ 2
-            + 2 * B * (X (θ₁, ω) (τ_hi (θ₁, ω)) - X (θ₁, ω) (τ_lo (θ₁, ω)))
-          = min B (backlog (X (θ₂, ω)) (τ_lo (θ₂, ω))) ^ 2
-            + 2 * B * (X (θ₂, ω) (τ_hi (θ₂, ω)) - X (θ₂, ω) (τ_lo (θ₂, ω)))
+        change blFac (θ₁, ω) = blFac (θ₂, ω)
+        unfold blFac
         rw [hhp_noDev DeviceDraw.pauseBiasScale m θ₁ θ₂ ω hne', hlo_noScale m θ₁ θ₂ ω hne', hhi_noScale m θ₁ θ₂ ω hne'])
       hlo_noSign hhr_noSign
       (fun m θ₁ θ₂ ω hne' => by
-        change min B (backlog (X (θ₁, ω)) (τ_lo (θ₁, ω))) ^ 2
-            + 2 * B * (X (θ₁, ω) (τ_hi (θ₁, ω)) - X (θ₁, ω) (τ_lo (θ₁, ω)))
-          = min B (backlog (X (θ₂, ω)) (τ_lo (θ₂, ω))) ^ 2
-            + 2 * B * (X (θ₂, ω) (τ_hi (θ₂, ω)) - X (θ₂, ω) (τ_lo (θ₂, ω)))
+        change blFac (θ₁, ω) = blFac (θ₂, ω)
+        unfold blFac
         rw [hhp_noDev DeviceDraw.pauseBiasSign m θ₁ θ₂ ω hne', hlo_noSign m θ₁ θ₂ ω hne', hhi_noSign m θ₁ θ₂ ω hne'])
   let W_out : UnifiedSpace H R → ℝ≥0∞ := fun p => (((mHi p - mLo p).toNat + 1 : ℕ) : ℝ≥0∞)
   have hWo_m : Measurable W_out := (Measurable.of_discrete (f := fun n : ℕ => (n : ℝ≥0∞))).comp hcnt_m
@@ -1324,32 +1383,24 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
       ≤ ENNReal.ofReal (2 * B * W_inc * fpPBiasHostLoadInc)
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure :=
     pbias_termB_le h hB hlo_m hhi_m hle2 hwid_i hWo_m hWo_ind hlo_ind hhi_ind
-  have hsplit_bl : ∀ p, W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p)
-      = W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2)
-        + W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (2 * B * (X p (τ_hi p) - X p (τ_lo p))) := fun p => by
-    dsimp only [blFac]
-    rw [ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg (mul_nonneg (by norm_num) hB)
-      (sub_nonneg.mpr (hostPaused_monotone_sh h p (hle2 p)))), mul_add]
-  refine hstep1.trans ?_
-  change ENNReal.ofReal fpPBiasTanhSq
-      * ∫⁻ p, W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h))) * ENNReal.ofReal (blFac p) ∂unifiedMeasure ≤ _
-  simp_rw [hsplit_bl]
-  have hm_tA : Measurable fun p : UnifiedSpace H R =>
-      W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
-        * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2) :=
-    (hWo_m.mul (ENNReal.measurable_ofReal.comp
-      (Real.measurable_exp.comp (measurable_const.mul hxi_m)))).mul
-      (ENNReal.measurable_ofReal.comp ((measurable_const.min hbl_m).pow_const 2))
-  rw [lintegral_add_left hm_tA]
-  have hfac := hostFactor_pos
+  let w (p : UnifiedSpace H R) := W_out p *
+    ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
+  have hw : Measurable w := hWo_m.mul
+    (Real.measurable_exp.comp (measurable_const.mul hxi_m)).ennreal_ofReal
+  have hf := hostFactor_pos
   obtain ⟨hi, hv⟩ := pause_nonneg
-  have hsum_ab := add_le_add hTermA hTermB
-  rw [← add_mul, ← ENNReal.ofReal_add (by positivity)
-    (by positivity)] at hsum_ab
-  refine (mul_le_mul_of_nonneg_left (hsum_ab.trans (mul_le_mul_of_nonneg_left hWo_int zero_le)) zero_le).trans_eq ?_
-  rw [← ENNReal.ofReal_mul (by positivity),
-    ← ENNReal.ofReal_mul (by unfold fpPBiasTanhSq; have := fpTanhSqBound_pos; positivity)]
-  congr 1; unfold fpPBiasBacklogSq; ring
+  have hc := add_nonneg zero_le_one (mul_nonneg fpHostSwRateMean_nonneg hWr)
+  have hwork := weighted_pauseWorkSq hw hB (fun _ => backlog_nonneg _ _)
+    (fun p => sub_nonneg.mpr (hostPaused_monotone_sh h p (hle2 p)))
+    hbl_m (hX_hi_m.sub hX_lo_m)
+    (show 0 ≤ 2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar) by positivity)
+    (show 0 ≤ 2 * B * W_inc * fpPBiasHostLoadInc by positivity)
+    hc hWo_int hTermA hTermB
+  refine hstep1.trans ((mul_le_mul_of_nonneg_left hwork zero_le).trans_eq ?_)
+  rw [← ENNReal.ofReal_mul (by unfold fpPBiasTanhSq; have := fpTanhSqBound_pos; positivity)]
+  congr 1
+  unfold fpPBiasBacklogSq
+  ac_rfl
 
 end SharpPBiasBacklogWindowL2
 

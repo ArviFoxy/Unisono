@@ -14244,9 +14244,15 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let (device,peak,avg,weighted) : Float × Float × Float × Float := pauseMoments
   let expected := 4 * Float.exp 2 * (1 - 1 / Float.sqrt 3)
   let mod := Float.exp (-1) * ((Float.exp 0.5 + Float.exp (-0.5)) / 2) * Float.exp (1/32)
+  -- With two seconds queued and one new second, a cap of three
+  -- is reached exactly. Dropping the interaction would give only 7.
+  unless close (pauseWorkSq (4 : Float) 6) 9 && 4 + (6 : Float) / 2 < 9 &&
+      close (pauseWorkSq (0 : Float) 6) 3 && close (pauseWorkSq (4 : Float) 0) 4 do
+    throw (IO.userError "The clipped queue must retain the interaction between old and new work")
+  let pause := pauseWindow (2,0,3) / expected
   unless close device expected && close peak (Float.exp (-0.5) / 2) && close avg (mod * peak) &&
       close weighted (5 * Float.exp 0.5 / 2) && !close peak (Float.exp 0.5 / 2) &&
-      close (pauseWindow (2,0,3)) (expected * (16*weighted + 12*avg)) &&
+      close pause (Float.sqrt (16*weighted*pause) + 6*avg) && pause < 16*weighted + 12*avg &&
       close (pauseWindow (2,1,0)) (expected * (1 + 2*Float.exp 0.5) * (16*weighted)) do
     throw (IO.userError "Pause bias must share the OS score and use separate work and redraw windows")
   -- A different spread in each law catches using the wrong Gaussian tilt.

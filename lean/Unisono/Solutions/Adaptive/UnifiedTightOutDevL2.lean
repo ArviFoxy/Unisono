@@ -470,6 +470,11 @@ def outPBiasBlWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs 
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r (b * L))
     (fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r ((b + 1) * L)) p
 
+private theorem outPBiasBlWinSq_nonneg [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ)
+    (r : Fin R) (b : ℕ) (p : UnifiedSpace H R) : 0 ≤ outPBiasBlWinSq dep knobs r b p := by
+  dsimp only [outPBiasBlWinSq]
+  exact devPBiasBlWinSq_nonneg dep (some (dep.device r)) p
+
 /-- Sharp `W_0`-lookback persistent-bias squared-envelope over playback blocks `[b - 2*h, b]`. -/
 def outBiasStepWinSq [WorldPrior ℝ] (dep : Deployment H R) (knobs : TightKnobs ℝ) (r : Fin R) (b : ℕ)
     (p : UnifiedSpace H R) : ℝ :=
@@ -914,7 +919,6 @@ theorem abs_outOrigin_sub_out_le_outDevErrAt [pop : WorldPrior ℝ] [TimingSuppo
         linarith only [hask_eq, hask_le, hlt_out, hk_lt_next, hbn]
       have hpB_mul : _ ≤ Real.sqrt (outPBiasBlWinSq dep knobs r b p) :=
         abs_devPBias_mul_backlog_le_sqrt dep (some (dep.device r))
-          (outPBiasBacklogCap_nonneg dep knobs r)
           (τ_lo := fun u => PathSample.requestAt (extractHyper u.1) (extractDyn u.2) dep r (b - 2 * h))
           (τ_hi_reg := fun u => PathSample.outAt (extractHyper u.1) (extractDyn u.2) dep r (b * L))
           (τ_hi := fun u => PathSample.outAt (extractHyper u.1) (extractDyn u.2) dep r ((b + 1) * L))
@@ -1371,7 +1375,6 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
       PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r j := fun j =>
     measurable_requestAt dep r j
   have hbd_nn : 0 ≤ cfg.outBlockDur r := (outBlockDur_pos dep r).le
-  have hB_nn : 0 ≤ B_out := outPBiasBacklogCap_nonneg dep knobs r
   have hWout_nn : 0 ≤ W_out := by dsimp only [W_out]; positivity
   have hWreg_nn : 0 ≤ W_out_reg := by
     have := (dep.speakerLead_pos r).le; dsimp only [W_out_reg]; positivity
@@ -1420,15 +1423,8 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
   have hPB_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (outPBiasBlWinSq dep knobs r b p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (fpPBiasBacklogSq B_out W_out_reg B_out) := by
-    have hle_inc : ∀ p : UnifiedSpace H R,
-        PathSample.requestAt (extractHyper p.1) (extractDyn p.2) dep r (b - 2 * h)
-          ≤ PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r ((b + 1) * cfg.outBlock r) :=
-      fun p => (outAt_sub_requestAt_bounds dep p r (by omega)).1
-    have hrew : ∀ p, (Real.sqrt (outPBiasBlWinSq dep knobs r b p)) ^ 2
-        = outPBiasBlWinSq dep knobs r b p := fun p =>
-      Real.sq_sqrt (devPBiasBlWinSq_nonneg dep (some (dep.device r)) hB_nn
-        (τ_hi_reg := fun q => PathSample.outAt (extractHyper q.1) (extractDyn q.2) dep r
-          (b * cfg.outBlock r)) hle_inc p)
+    have hrew (p) : (Real.sqrt (outPBiasBlWinSq dep knobs r b p)) ^ 2 = outPBiasBlWinSq dep knobs r b p :=
+      Real.sq_sqrt (outPBiasBlWinSq_nonneg dep knobs r b p)
     simp_rw [hrew]
     have hb := pauseWindow_playback dep knobs r b
     rw [playbackPauseSpans_real, pauseWindow_real] at hb
@@ -1534,7 +1530,7 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
   have h12 := lintegral_sq_add_le_sqrt_add hm_q fpDevQErrSq_pos.le
     (by have := reportWindowSixth_pos hWout_nn; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
-    (fpPBiasBacklogSq_nonneg hB_nn hWreg_nn hB_nn) h12 hPB_sq
+    (fpPBiasBacklogSq_nonneg (B := B_out) (W_inc := B_out) hWreg_nn) h12 hPB_sq
   have h1234 := lintegral_sq_add_le_sqrt_add ((hm_q.add hm_gp_r).add hm_pb_r) (sq_nonneg _)
     hDB_nn h123 hDB_sq
   have h12345 := lintegral_sq_add_le_sqrt_add (((hm_q.add hm_gp_r).add hm_pb_r).add hm_db_r)
