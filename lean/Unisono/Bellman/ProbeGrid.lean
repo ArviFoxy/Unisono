@@ -6,10 +6,10 @@ public import Unisono.Solutions.Adaptive.UnifiedTightSyncWin
 /-!
 # Bounding the sender's clock estimate by valid probe arrivals
 
-One timely observation in every open quarter of the estimation history
-suffices for the sender's actual clock update. The finite replay can
-certify this by covering cells half as long. The probability bound
-charges a missing quarter, so a single empty replay cell need not
+One timely observation in every open probe interval suffices for
+the sender's actual clock update. The interval fits inside the half
+covered by the active minima. The finite replay uses cells half as long.
+The probability bound charges a missing interval, so a single empty cell need not
 count as a probe outage. Neither bound assumes independence from
 window rotation or playback selection.
 -/
@@ -29,21 +29,44 @@ set_option linter.concreteInstances false
 
 section Cells
 
-theorem step_eq (q : DerivedParams ℝ) : step q = q.knobs.syncWin / 8 := by
-  change q.knobs.syncWin / (1+1) / (1+1) / (1+1) = _
+theorem maxPongAge_eq (q : DerivedParams ℝ) : maxPongAge q = 1/4 * q.knobs.syncWin := by
+  change q.knobs.syncWin / (1+1) / (1+1) = _
   ring
 
-theorem probeWindow_eq (q : DerivedParams ℝ) : probeWindow q = 1/4 * q.knobs.syncWin := by
-  change step q + step q = _
-  rw [step_eq]
+theorem probeWindow_eq (q : DerivedParams ℝ) :
+    probeWindow q = max (1/4 * q.knobs.syncWin) (min (1/2 * q.knobs.syncWin) q.fenceAge) := by
+  change max (maxPongAge q) (min (q.knobs.syncWin / (1+1)) q.fenceAge) = _
+  rw [maxPongAge_eq, show q.knobs.syncWin / (1+1) = 1/2 * q.knobs.syncWin by ring]
+
+theorem maxPongAge_le (q : DerivedParams ℝ) : maxPongAge q ≤ probeWindow q :=
+  le_max_left _ _
+
+theorem probeWindow_le_half (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) :
+    probeWindow q ≤ 1/2 * q.knobs.syncWin := by
+  rw [probeWindow_eq]
+  exact max_le (by linarith only [hw]) (min_le_left ..)
+
+theorem step_eq (q : DerivedParams ℝ) : step q = probeWindow q / 2 := by
+  change probeWindow q / (1+1) = _
+  rw [one_add_one_eq_two]
+
+theorem span_eq (q : DerivedParams ℝ) : span q = 3/2 * q.knobs.syncWin + q.fenceAge := by
+  change q.knobs.syncWin + q.knobs.syncWin / (1+1) + q.fenceAge = _
   ring
+
+theorem headerLookback_le_span (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
+    (hf : probeWindow q ≤ q.fenceAge) : headerLookback q ≤ span q := by
+  change q.knobs.syncWin + probeWindow q ≤ span q
+  rw [span_eq]
+  linarith only [hw,hf]
 
 private theorem interior (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin)
-    {ref a b : ℝ} (ha : ref - span q ≤ a) (hab : a + 1/4 * q.knobs.syncWin ≤ b)
+    {ref a b : ℝ} (ha : ref - span q ≤ a) (hab : a + probeWindow q ≤ b)
     (hb : b ≤ ref) :
     ∃ i < cells q, a < left q ref i ∧ left q ref i + step q ≤ b := by
   have hstep := step_eq q
-  have hd : 0 < step q := hstep.symm ▸ div_pos hw (by norm_num)
+  have hd : 0 < step q := by
+    linarith only [maxPongAge_eq q,maxPongAge_le q,hstep,hw]
   let start := ref - span q
   let j := ⌊(a - start) / step q⌋₊
   have hlo : (j : ℝ) * step q ≤ a - start :=
@@ -236,7 +259,7 @@ def short (d lo : ℝ) : Prop :=
     x.2 / 2 + s * F ≤ d
 
 variable (kn) in
-/-- An exchange strictly inside a quarter-window, as required by the
+/-- An exchange strictly inside a probe interval, as required by the
 edge updater even at a rotation or a handover. -/
 def timely (d lo : ℝ) : Prop :=
   ∃ x, observed dep la c kn p r x ∧ lo < x.1 ∧ x.1 < lo + probeWindow tp ∧
@@ -247,14 +270,13 @@ def timelyThroughout (ref d : ℝ) : Prop :=
   ∀ a, ref - span tp ≤ a → a + probeWindow tp ≤ ref → timely dep la c kn p r d a
 
 include hk in
-/-- A half-open replay cell fits strictly inside every open quarter,
+/-- A half-open replay cell fits strictly inside every open probe interval,
 including when the left endpoint is exactly on the replay grid. -/
 theorem timely_of_cells {ref d : ℝ}
     (hs : ∀ i < cells tp, short dep la c kn p r d (left tp ref i)) :
     timelyThroughout dep la c kn p r ref d := by
   intro a ha hb
-  have hw : a + 1/4 * kn.syncWin ≤ a + probeWindow tp := by rw [probeWindow_eq]; exact le_rfl
-  obtain ⟨i,hi,hl,hu⟩ := interior tp hk.syncWin_pos ha hw hb
+  obtain ⟨i,hi,hl,hu⟩ := interior tp hk.syncWin_pos ha le_rfl hb
   obtain ⟨x,hx,h₁,h₂,h₃⟩ := hs i hi
   exact ⟨x,hx,hl.trans_le h₁,h₂.trans_le hu,h₃⟩
 
@@ -301,11 +323,10 @@ theorem short_of_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
 theorem witness {ref start a b d : ℝ} (ha : start ≤ a)
-    (hw : a + 1/4 * kn.syncWin ≤ b) (hb : b ≤ ref)
+    (hq : a + probeWindow tp ≤ b) (hb : b ≤ ref)
     (hd : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
       a < rs t ∧ rs t < b ∧ ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d := by
-  have hq : a + probeWindow tp ≤ b := by rw [probeWindow_eq]; exact hw
   obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,hr⟩,h₁,h₂,h₃⟩ := hd a ha (hq.trans hb)
   rw [hx] at h₁ h₂
   rw [hr] at h₃
@@ -319,17 +340,16 @@ theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
     (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
     (hw : start ≤ e.refTime - kn.syncWin)
-    (hold : ∃ x, observed dep la c kn p r x ∧ x.1 < e.refTime - (5/4) * kn.syncWin)
+    (hold : ∃ x, observed dep la c kn p r x ∧ x.1 < e.refTime - kn.syncWin)
     (hs : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     edgeRadius tp e ref ≤ B := by
   obtain ⟨_,_,_,_,_,_,h⟩ := he
-  rcases h with ⟨a,hl,hu,h⟩ | ⟨a,b,hl,hm,hu,h⟩ | h
-  · have hq : rs a + 1/4 * kn.syncWin + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
-      linarith
+  rcases h with ⟨a,hl,hu,h⟩ | h
+  · have hq : a + probeWindow tp ≤ a + 1/2 * kn.syncWin :=
+      add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos)
     obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
-      witness dep la c p r (by linarith only [hw,hl]) hq (hu.trans ht) hs
-    have hlo : rs a < rs t := by linarith only [h₁,hk.syncWin_pos]
-    have hm := (h k k t u v y z t u v y z hp hp hlo h₂ hlo h₂).2
+      witness dep la c p r (hw.trans hl) hq (hu.trans ht) hs
+    have hm := (h k k t u v y z t u v y z hp hp h₁ h₂ h₁ h₂).2
     have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
     have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
       rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
@@ -340,8 +360,6 @@ theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     rcases le_max_iff.mp hm with hm | hm
     · linarith only [hm,hmove,hf]
     · linarith only [hm,hmove,hprice,hd]
-  · obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c p r (hw.trans hl) hm (hu.trans ht) hs
-    exact (h k t u v y z hp h₁.le h₂).elim
   obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,_⟩,hl⟩ := hold
   rw [hx] at hl
   exact (hl.not_ge (h k t u v y z hv)).elim
@@ -350,9 +368,8 @@ local notation "rate" => hostPairClockRate dep p (dep.host r)
 local notation "extra" => rate * ((3 / 2) * kn.syncWin + F) + (3 / 2) * s * kn.syncWin
 
 include hk in
-/-- A completed half-window supplies both directional minima. In the
-other branch there is a quarter-window with no valid observation, so
-only the admission price is available. -/
+/-- Every ready estimate covers both directional minima on a full
+half-window. A timely exchange in it controls their sum. -/
 theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p la (dep.host r) info)
     (hr : info.ready = true) {t : ℝ} (ht : rs t = info.refTime) :
     |(rh t - rs t) - info.off| ≤ price dep la c kn p r info.refTime -
@@ -360,9 +377,9 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
   obtain ⟨_,_,ti,te,hi,he,ha,x,hx,hoff,hcase⟩ := h hr
   have ht' : ti = t := ((W).clock dep.sender).strictMono.injective (hi.trans ht.symm)
   subst ti
-  have aux : info.refTime - span tp ≤ rs te - 2 * kn.syncWin := by
-    have hspan : span tp = kn.syncWin + kn.syncWin + F := rfl
-    rw [hspan,← ht]
+  have aux : info.refTime - span tp ≤ rs te - 3/2 * kn.syncWin := by
+    rw [span_eq,← ht]
+    change rs t - (3/2 * kn.syncWin + F) ≤ _
     linarith only [ha]
   have he' := he.trans_eq ht
   rw [← sub_le_iff_le_add, le_sub_iff_add_le]
@@ -372,16 +389,13 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
     linarith only [hoff,hmin]
   rcases hd.2 with hd | hd
   · exact (min_le_left ..).trans hd
-  rcases hcase with ⟨t₀,hlo,hhi,h⟩ | ⟨a,b,hlo,hw,hhi,h⟩
-  · have hw : rs t₀ + 1/4 * kn.syncWin ≤ rs t₀ + 1/2 * kn.syncWin := by
-      linarith only [hk.syncWin_pos]
-    obtain ⟨k,tm,u,v,y,z,hp,hl,hu,hb⟩ :=
-      witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
-    have hq := h k k tm u v y z tm u v y z hp hp hl hu hl hu
-    exact (min_le_right ..).trans (by linarith only [hq,hb])
-  · obtain ⟨k,tm,u,v,y,z,hp,hl,hu,_⟩ :=
-      witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
-    exact (h k tm u v y z hp hl.le hu).elim
+  obtain ⟨a,hlo,hhi,h⟩ := hcase
+  have hw : a + probeWindow tp ≤ a + 1/2 * kn.syncWin :=
+    add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos)
+  obtain ⟨k,tm,u,v,y,z,hp,hl,hu,hb⟩ :=
+    witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
+  have hq := h k k tm u v y z tm u v y z hp hp hl hu hl hu
+  exact (min_le_right ..).trans (by linarith only [hq,hb])
 
 local notation "stateAt" m:max => tightHostStateAt dep la c kn (W) la (dep.host r) m
 
@@ -679,7 +693,7 @@ theorem handover_subset (τ now : ℝ) :
   ⟨le_max_left ..,min_le_min le_rfl (add_le_add le_rfl (min_le_left ..))⟩
 
 variable (kn) in
-/-- Some open quarter-window in the possible time window of this source
+/-- Some open probe interval in the possible time window of this source
 frame has no timely response. The event uses the sender's exchanges and
 the capture time. It does not test which request or frame was played. -/
 def TooSlow (purpose : ProbeUse) (d : ℝ) (n : ℕ) : Prop :=
@@ -737,7 +751,7 @@ variable (kn) in
 def ordinary (d : Fin R → ℝ) : ℝ :=
   (ProbeBand.rms fun j => E * radius cfg tp j (d j))^2
 
-/-- Even if every quarter fails, the excess can charge at most the
+/-- Even if every probe interval fails, the excess can charge at most the
 squared admission radius, independent of the chosen threshold. -/
 theorem excess_le (d : Fin R → ℝ) (n : ℕ) :
     excess dep la c kn p d n ≤ ordinary dep la c kn (fun _ => B) := by

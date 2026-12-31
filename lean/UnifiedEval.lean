@@ -5546,34 +5546,56 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
 private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (old : List (Fin 2 × Float)) (full : Fin 2 → Float) : IO Float := do
-  -- Twenty cells of length one starting at zero. The last has a
+  -- Fourteen cells of length one starting at zero. The last has a
   -- longer round trip, with a faster observation in the previous cell.
   let probe := { p with
-    knobs := { p.knobs with syncWin := 8 }, fenceAge := 4, syncSlopeCap := 0.125, syncBudget := 6 }
+    knobs := { p.knobs with syncWin := 8 }, fenceAge := 2, syncSlopeCap := 0.25, syncBudget := 6 }
   let reduced := ProbeBand.tighten (0.002 : Float) 0.005 (some (1,2))
   let slow := Float.exp (-maxClockLogRateK)
   check (reduced.any fun x => close x.1 (1+slow*0.002) && close x.2 (2-slow*0.005) &&
       !close x.1 (1+slow*0.005) && (ProbeBand.tighten (0.002 : Float) 0.005 none).isNone)
     "the sender reply raises the lower edge and the receiver ping lowers the upper edge"
-  let replies := (List.range 19).map fun j => (j.toFloat, 1.0)
-  let last := (19.0, 3.0)
-  check (ProbeGrid.cells probe == 20 && ProbeGrid.step probe == 1 &&
-    close (ProbeGrid.allowance probe 20 (last :: replies)) 2 &&
-    close (ProbeGrid.allowance probe 20 ((19.5,1) :: last :: replies)) 1 &&
-    close (ProbeGrid.allowance probe 20 ((20,1) :: (18.75,1) :: replies)) 6 &&
-    close (ProbeGrid.allowance probe 20 (last :: replies.drop 1)) 6 &&
-    close (ProbeGrid.allowance probe 20 ((19,20) :: replies)) 6 &&
+  let replies := (List.range 13).map fun j => (j.toFloat, 1.0)
+  let last := (13.0, 3.0)
+  check (ProbeGrid.cells probe == 14 && ProbeGrid.step probe == 1 &&
+    close (ProbeGrid.allowance probe 14 (last :: replies)) 2 &&
+    close (ProbeGrid.allowance probe 14 ((13.5,1) :: last :: replies)) 1 &&
+    close (ProbeGrid.allowance probe 14 ((14,1) :: (12.75,1) :: replies)) 6 &&
+    close (ProbeGrid.allowance probe 14 (last :: replies.drop 1)) 6 &&
+    close (ProbeGrid.allowance probe 14 ((13,20) :: replies)) 6 &&
     ProbeGrid.radius {cfg with host := fun _ => cfg.sender} probe 0 6 == 0)
     "a late or absent pong leaves the cell uncovered and the slope uses the entire fence"
   let admission := {probe with knobs := {probe.knobs with maxReplyLag := 1, maxLat := 2, rttFloor := 1}}
   let source := {cfg with rate := cfg.capBlock.toFloat}
-  let proof := ProbeGrid.allowance admission 20 (last :: replies)
+  let proof := ProbeGrid.allowance admission 14 (last :: replies)
   check (ProbeGrid.admits source admission 1 proof &&
       !ProbeGrid.admits source admission 0 proof &&
-      !ProbeGrid.admits source admission 1 (ProbeGrid.allowance admission 20 replies) &&
+      !ProbeGrid.admits source admission 1 (ProbeGrid.allowance admission 14 replies) &&
       !ProbeGrid.admits source {admission with fenceAge := 1} 1 proof &&
       !ProbeGrid.admits source {admission with knobs := {admission.knobs with rttFloor := 12}} 1 proof)
     "clock coverage needs a committed schedule, every probe cell, sufficient lifetime and an affordable RTT floor"
+  -- In a window of eight seconds a single pong can be two seconds
+  -- old. The available observation interval is limited by both
+  -- the header fence and a four-second half-window.
+  let window (life : Float) := ProbeGrid.probeWindow {probe with fenceAge := life}
+  check (ProbeGrid.maxPongAge probe == 2 && window 1 == 2 && window 3 == 3 &&
+      window 5 == 4 && ProbeGrid.step {probe with fenceAge := 3} == 1.5 &&
+      ProbeGrid.span {probe with fenceAge := 3} == 15)
+    "distinguish the per-pong age check from the interval supporting the stored estimate"
+  let clock := {admission with knobs := {admission.knobs with rttFloor := 0}}
+  let put (ps : PeerSyncState Float) (t delay : Float) :=
+    updatePeerSync clock.knobs clock.syncSlopeCap t (t-delay) (t-delay/2) (t-delay/2) t ps
+  let first := (put .empty 0.25 0.25).1
+  let older := (put first 5.5 1.25).1
+  let fresh := put older 15.5 0.25
+  let later := put fresh.1 18 1.5
+  let valid (e : AlgEdgeEst Float) (t : Float) :=
+    let st : AlgState (Fin 3) 2 Float := { AlgState.init 0 with levels := [(0,0)], edges := [(1,e)] }
+    (syncInfoFor clock st 1 t).ready
+  check (fresh.2.any (fun e => e.minRtt == 1.25 && valid e 17.5 && !valid e 17.75) &&
+      later.2.any (fun e => e.minRtt == 0.25) && later.1.cur.winStart == 15.5 &&
+      (put older 15.5 2.25).2.isNone && (put older 15.5 2).2.isSome)
+    "a long gap can retain the previous half, then the first pong of the new half supplies the minimum"
   -- The same half-second reply can appear to outrun the sender.
   -- Keep the directional readings intact and floor the published RTT.
   let observe (stamp : Float) := updatePeerSync admission.knobs admission.syncSlopeCap
@@ -5846,8 +5868,8 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.headerAhead source test 8) 8 &&
       (header-1).toFloat * width ≤ 10 + ahead && 10 + ahead < header.toFloat * width &&
       header < slots && header < ProbeGrid.headerSlots source test 0 2 &&
-      ProbeGrid.headerSlots source {test with fenceAge := 8} 0 1 == header)
-    "the header uses one window plus the last quarter, the capture block and the supply deadline"
+      header < ProbeGrid.headerSlots source {test with fenceAge := 8} 0 1)
+    "the header uses one window plus the recent probe interval, the capture block and the supply deadline"
   let (stallLoad,stallInputs) := ProbeGrid.routeStallMoments pi gate 6
   let stallExposure := ProbeGrid.slotExposure cfg test 0 stallLoad stallInputs
   let slower :=
@@ -10209,7 +10231,7 @@ private def probeDeadlines (p : DerivedParams Float) (block : Float) (pairs : Na
     for i in [1:pairs+2] do
       let d := lo + (hi-lo) * (i.toFloat / (pairs+1).toFloat)
       let rtt := ProbeGrid.roundTrip p d
-      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.probeWindow p ||
+      if d ≤ 0 || p.tick + (rtt + p.tick) ≥ ProbeGrid.maxPongAge p ||
           ProbeGrid.replyLag p d > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat ||
           ProbeGrid.exchangePrice p d ≥ p.syncBudget then
         return ds.toList
@@ -10314,7 +10336,7 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
   let delay := cfg.blockDur
   let lag := ProbeGrid.replyLag p delay
   let rtt := ProbeGrid.roundTrip p delay
-  let room := ProbeGrid.probeWindow p - (p.tick + rtt + p.tick)
+  let room := ProbeGrid.maxPongAge p - (p.tick + rtt + p.tick)
   if p.pingMsgs ≤ 2 || room ≤ 0 || lag > p.knobs.maxReplyLag || rtt > 2*p.knobs.maxLat then
     IO.println s!"{label} one-block probe budget outside timer or reply limits"
     return
@@ -10485,6 +10507,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     let senderRoom := if left ≤ c.sync*senderBase then "none" else if c.sync == 0 then "unlimited"
       else s!"< {fmtF (1000*(Float.sqrt (left/c.sync) - Float.sqrt senderBase)) 6} ms"
     IO.println (s!"{label} sender probes {ProbeGrid.cells p} cells of {fmtF (ProbeGrid.step p) 6} s, " ++
+      s!"interval {fmtF (ProbeGrid.probeWindow p) 6} s, max pong age {fmtF (ProbeGrid.maxPongAge p) 6} s, " ++
       s!"fixed /s {fmtF serviceFixed 6} base RMS {fmtF (1000*Float.sqrt senderBase) 6} ms, " ++
       s!"sender RMS {senderRoom} at the slow clock issue rate (both prior rates open)")
     reportProbeExchanges label cfg p c pairs left
@@ -12044,7 +12067,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"rises {rises} or other {other} windows {windows} length s {fmtF length 6} " ++
         s!"rise probability limit (%) {ceiling} (other open costs set to zero)")
     -- Keep the count requirement. Also exclude one short cluster
-    -- anywhere in the quarter, including one touching either end.
+    -- anywhere in the probe interval, including one touching either end.
     let mut strongest : Option (Float × Nat × Float × Float × Nat) := none
     for width in [k+1:n+1] do
       let spread := ProbeGrid.serviceSpan p d k width width

@@ -6,7 +6,7 @@ public import Unisono.Bellman.RequestBuffer
 # From failed probe exchanges to missed output samples
 
 A valid pong advances the sender's estimate timestamp even when
-completed windows rotate. A timely reply in every open quarter then
+completed windows rotate. A timely reply in every open probe interval
 controls the sender's actual RTT gate, and hence the header on a
 timely audio packet. Charge an unconfirmed request to its own capture
 frame. This avoids multiplying the probe failure probability by the
@@ -207,8 +207,8 @@ private theorem header_state (hR : 0 < R) (b : ℕ) (h : min kn.maxReplyLag kn.m
   rw [hc]
   exact h
 
-/-- After the sender has seen an older valid reply, five quarters of
-timely observations suffice. Both admission tests use the same edge,
+/-- After an older reply, one window plus the recent probe interval
+suffices for admission. Both admission tests use the same edge,
 even if it was replaced after the last timely observation. -/
 theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     (hold : ∃ x, ProbeGrid.observed dep la c kn p r x ∧ x.1 < now b - 3/2*SWin)
@@ -222,7 +222,7 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
     linarith only [hk.syncWin_pos]
   obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r hl
-    (b := now b) (by rw [ProbeGrid.probeWindow_eq]; exact (sub_add_cancel _ _).le) le_rfl hs
+    (b := now b) (sub_add_cancel _ _).le le_rfl hs
   have htime := (handover_facts dep la c hk p b).1
   have hlt : k < bStep b := hv.step_lt_of_read_lt (by rw [htime]; exact h₂)
   obtain ⟨e,he,he₁,he₂⟩ := latest dep la c p r hv hlt
@@ -233,12 +233,12 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
     linarith only [hlast]
   obtain ⟨u,hu,hu'⟩ := hold
-  rw [ProbeGrid.probeWindow_eq] at hlast
-  change now b - e.refTime ≤ 1/4 * SWin at hlast
+  have hhalf : now b - e.refTime ≤ 1/2 * SWin :=
+    hlast.trans (ProbeGrid.probeWindow_le_half tp hk.syncWin_pos)
   have hcov := (tightSyncWinInv_run dep la c hk p la (bStep b)).edges_cov _ _ he
   have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r hcov he₂ hage
     (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hstart
-    ⟨u,hu,by linarith only [hu',hlast]⟩ hs
+    ⟨u,hu,by linarith only [hu',hhalf]⟩ hs
   obtain ⟨hs₁,hs₂⟩ := header_state dep la c hk p (Nat.zero_lt_of_lt r.isLt) b (of_decide_eq_true hc)
   unfold header syncInfoFor
   dsimp only
@@ -246,8 +246,8 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
   simp only [Bool.and_eq_true,hs₁,Bool.not_false, and_true]
   exact ⟨decide_eq_true hage,decide_eq_true hr⟩
 
-/-- The older replay test covers this shorter search because the
-fence allows at least a quarter-window at admission. -/
+/-- The replay includes a probe interval before the startup cutoff
+because the fence covers that interval at admission. -/
 theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     (hs : ProbeGrid.timelyThroughout dep la c kn p r (now b) d) :
     (header dep la c hk p r b).ready = true := by
@@ -256,13 +256,14 @@ theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     exact of_decide_eq_true had.1.1.2
   refine ready_of_recent dep la c hk p r b had ?_ ?_
   · have h : now b - ProbeGrid.span tp + ProbeGrid.probeWindow tp ≤ now b - 3/2*SWin := by
-      change now b - (SWin + SWin + (tp).fenceAge) + _ ≤ _
-      linarith only [hw,hk.syncWin_pos]
+      rw [ProbeGrid.span_eq]
+      change now b - (3/2 * SWin + (tp).fenceAge) + _ ≤ _
+      linarith only [hw]
     obtain ⟨x,hx,_,hu,_⟩ := hs _ le_rfl (h.trans (by linarith only [hk.syncWin_pos]))
     exact ⟨x,hx,hu.trans_le h⟩
   · intro l hl hu
     have h : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
-      add_le_add (le_add_of_nonneg_right hk.syncWin_pos.le) hw
+      ProbeGrid.headerLookback_le_span tp hk.syncWin_pos hw
     exact hs l ((sub_le_sub_left h _).trans hl) hu
 
 /-- Native replay uses precisely this price on the recorded finite
@@ -384,7 +385,7 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
     intro l hl' hu'
     simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
     have hq : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
-      add_le_add (le_add_of_nonneg_right hk.syncWin_pos.le) (of_decide_eq_true hready.1.1.2)
+      ProbeGrid.headerLookback_le_span tp hk.syncWin_pos (of_decide_eq_true hready.1.1.2)
     have hleft := (sub_le_sub hlo hq).trans hl'
     by_contra hfail
     refine hs (.inr ⟨l,max_le (max_le ?_ hleft) ((sub_le_sub_right hlo _).trans hl'),

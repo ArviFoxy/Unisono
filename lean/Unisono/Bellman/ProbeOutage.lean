@@ -244,7 +244,7 @@ omit pop support [DecidableEq H] in
 include hk in
 private theorem window_nonneg : 0 ≤ L + V := by
   have hs : 0 ≤ span tp :=
-    add_nonneg (add_nonneg hk.syncWin_pos.le hk.syncWin_pos.le)
+    add_nonneg (add_nonneg hk.syncWin_pos.le (div_nonneg hk.syncWin_pos.le (add_nonneg zero_le_one zero_le_one)))
       (tightParams_fenceAge_pos dep la c hk).le
   exact add_nonneg (mul_nonneg (Real.exp_pos _).le hs)
     (mul_nonneg (Real.exp_pos _).le hk.syncWin_pos.le)
@@ -950,7 +950,7 @@ def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) (screen : P
         backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0)
 
 /-- A test on the physical trajectory alone. All the observations must
-fit in one quarter. The other attempts have disjoint slots and find
+fit in one probe interval. The other attempts have disjoint slots and find
 both outage queues empty. Distinct cumulative work levels require
 distinct increases after the first observed level. -/
 def recurrent (p : U) (d cut z : ℝ) (k steps n : ℕ) : Prop :=
@@ -1155,7 +1155,7 @@ def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (screen : ProbeScreen 
     count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other screen
 
 /-- If fewer than j rises occur, a minimum number of disjoint
-attempts in a common quarter must have another physical obstruction. -/
+attempts in one interval must have another physical obstruction. -/
 def otherRun (p : U) (d cut z : ℝ) (k steps j n : ℕ) : Prop :=
   otherFailures dep la c kn r p d cut z (otherCount k steps j) n
 

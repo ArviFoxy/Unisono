@@ -33,13 +33,18 @@ local notation "E" => Real.exp maxClockLogRate
 local notation "D" => Real.exp (-maxClockLogRate)
 
 /-- The delay budget is on the sum of forward and reverse delivery
-times. Leave room in each open quarter for the sender and peer timers. -/
+times. An individual reply must pass the age check even though the
+interval supporting the sender's minima may be longer. -/
 structure Fits (q : DerivedParams ℝ) (δ : ℝ) : Prop where
   nonneg : 0 ≤ δ
   ping : 2 < q.pingMsgs
   wait : replyLag q δ ≤ q.knobs.maxReplyLag
   rtt : roundTrip q δ ≤ 2 * q.knobs.maxLat
-  room : q.tick + (roundTrip q δ + q.tick) < probeWindow q
+  age : q.tick + (roundTrip q δ + q.tick) < maxPongAge q
+
+theorem Fits.room {q : DerivedParams ℝ} {δ : ℝ} (h : Fits q δ) :
+    q.tick + (roundTrip q δ + q.tick) < probeWindow q :=
+  h.age.trans_le (maxPongAge_le q)
 
 private theorem lag_eq (q : DerivedParams ℝ) (δ : ℝ) :
     replyLag q δ = E * δ + q.tick := by
@@ -69,7 +74,7 @@ theorem duration (q : DerivedParams ℝ) {t a b z δ : ℝ}
 private theorem quarter (q : DerivedParams ℝ) {δ : ℝ} (hf : Fits q δ)
     (ht : 0 < q.tick) :
     roundTrip q δ + q.tick ≤ 1 / 4 * q.knobs.syncWin := by
-  linarith only [ht,hf.room,probeWindow_eq q]
+  linarith only [ht,hf.age,maxPongAge_eq q]
 
 variable {H : Type} {R : ℕ} [DecidableEq H] [pop : WorldPrior ℝ] [support : TimingSupport pop]
   (dep : Deployment H R) (la : ℕ+) (c : Weights) {kn : TightKnobs ℝ}
@@ -138,7 +143,7 @@ def failed (δ x : ℝ) : Prop :=
 
 variable (kn) in
 /-- Every possible starting point with room for both timers and both
-deliveries in some open quarter encounters an actual failed exchange. -/
+deliveries in some open probe interval encounters an actual failed exchange. -/
 def outage (purpose : ProbeUse) (δ : ℝ) (n : ℕ) : Prop :=
   let now := rs ((W).source.capture n)
   ∃ l, searchLeft dep la c kn r purpose now ≤ l ∧
@@ -312,7 +317,7 @@ def packetCost (δ : ℝ) (n : ℕ) : ℝ≥0∞ :=
 
 variable (kn) in
 /-- Full-prior excess from failed exchanges. It counts a speaker at
-most once per captured frame, even if many quarters fail. -/
+most once per captured frame, even if many probe intervals fail. -/
 def packetRate (δ : Fin R → ℝ) : ℝ≥0∞ :=
   longRun fun T => ∫⁻ ω, (world ω).accruedFrames
     (fun n => (R : ℝ≥0∞)⁻¹ * ∑ j, packetCost dep la c kn ω j (δ j) n) T ∂μ
@@ -1036,7 +1041,7 @@ private def firstCost (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if firstWindow dep la c kn r ω n then 1 else 0
 
 variable (kn) in
-/-- Any two affected frames are at most ten quarters apart on the
+/-- Any two affected frames are at most five half-windows apart on the
 sender clock. Convert to capture time and include the last frame. -/
 private theorem first_span {i j : ℕ} (hij : i ≤ j)
     (hi : firstWindow dep la c kn r p i) (hj : firstWindow dep la c kn r p j) :
@@ -1149,7 +1154,7 @@ private theorem admissionStartup_rate (start : ℕ) :
 
 variable (kn) in
 /-- Duration-weighted share of frames with a failed exchange at every
-possible start of one quarter. This tests packet sends and deliveries only. -/
+possible start of one probe interval. This tests packet sends and deliveries only. -/
 def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) (purpose : ProbeUse := .admission) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r purpose δ n then 1 else 0
 
@@ -1233,7 +1238,7 @@ theorem cappedTotal_le (g : Fin R → U → ℕ → ℝ≥0∞) :
 
 variable (kn) in
 /-- Duration-weighted excess for packet failures. Repeated failures
-in one quarter never incur multiple payments at the same deadline. -/
+in one probe interval never incur multiple payments at the same deadline. -/
 def remainingRate (ds : Fin R → List ℝ) : ℝ≥0∞ :=
   frameRate dep fun j => remainingPaid dep la c kn j (ds j)
 

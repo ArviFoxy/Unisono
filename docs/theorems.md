@@ -4648,28 +4648,32 @@ estimator, and the time available to keep the header fresh through the
 request (`RequestBuffer.ProbeContract`). These are inequalities on the
 known parameters.
 
-Suppose that by handover the sender has seen a valid reply more
-than six quarter-windows ago. Look back over five quarters. Suppose
-each open interval of length `syncWin / 4` in that history contains
-a valid reply whose half round-trip time plus the allowed drift is
+Let W be the synchronization window and F the maximum header age.
+The sender rejects an individual reply older than W/4. Its stored
+minima can cover a longer interval. Define
+
+    P = max(W/4, min(W/2, F)).
+
+Admission requires P ≤ F, equivalently W/4 ≤ F. Suppose that by
+handover the sender has seen a valid reply more than 3W/2 ago.
+In the last W + P seconds, let each open interval of length P
+contain a valid reply with half round-trip time plus allowed drift
 below the admission budget. After the schedule timeout,
 `ready_of_recent` shows that the sender marks the actual audio header
 ready. The [startup bound](#which-probes-can-affect-a-timely-header)
 accounts for the first observations.
 
-The replay test `ready_of_timely` still uses two synchronization
-windows plus the maximum fence age. The first quarter in that longer
-history supplies the older reply.
-`byProbes` subdivides it into half-open cells of length `syncWin / 8`.
-Every open quarter contains a complete cell,
-even when its left endpoint is on the grid. `ProbeGrid.timely_of_cells`
-therefore certifies the sliding condition from a finite log. An empty
-replay cell can lose this certificate even when every quarter still
-has a timely reply.
+The replay test `ready_of_timely` uses 3W/2 + F of history. Its first
+interval of length P supplies the older reply. `byProbes` subdivides
+this history into half-open cells of length P/2. Every open interval
+of length P contains a complete cell, even when its left endpoint
+is on the grid. `ProbeGrid.timely_of_cells` therefore certifies the
+sliding condition from a finite log. An empty cell can lose this
+certificate even when each required interval has a timely reply.
 
 For the prior calculation, let O be the limsup rate of
 `ProbeGrid.admissionOutage`, weighted by capture duration and averaged
-over speakers. The event requires a quarter-window in the search interval where
+over speakers. The event requires an open interval of length P where
 every feasible starting point encounters a failed exchange. Either a
 leg is lost or the combined delivery delay exceeds τₚ. Local speakers
 contribute zero. The [signed RTT check](#clock-drift-during-a-reply)
@@ -4769,7 +4773,7 @@ wⱼ consecutive attempts. Width zero disables the second test.
 
 On the remaining event `ProbeGrid.admissionResidual_witness` exhibits at
 least kⱼ + 1 failed exchanges with bounded private draws in one open
-quarter-window. Each uses a disjoint time interval on the actual schedule.
+probe interval. Each uses a disjoint time interval on the actual schedule.
 The last start is at least wⱼ attempt lengths after the first.
 This split requires no independence between the outage and the
 receiver's commands. It uses the full prior throughout.
@@ -4801,12 +4805,12 @@ G_regime is that direction's Gaussian drop draw for the regime. Let
 W be the synchronization window and F the maximum fence age.
 A timely original is handed over after capture and within W on the
 sender clock, by the existing header age check. The ordinary drop
-bound allows 2W + F before capture and W after capture. This covers
+bound allows 3W/2 + F before capture and W after capture. This covers
 the [shorter header search](#which-probes-can-affect-a-timely-header)
 as well. The clock error at actual playback still uses its own longer
 search interval.
 
-The true-time width Wⱼ = E × (3W + F) + E / f + τₚ covers that
+The true-time width Wⱼ = E × (5W/2 + F) + E / f + τₚ covers that
 history, one source period and the wait for release. For any βⱼ ≥ 0,
 the exponential moment gives one upper bound on a remote path.
 
@@ -4892,7 +4896,7 @@ drop allowance Pⱼ can rise.
 
 `ProbeGrid.physicalRate_le_obstructed` replaces O_physical by an
 upper bound that requires only the world path. For any split of τₚ
-between the two directions, look for a quarter-window with kⱼ + 1 disjoint
+between the two directions, look for an interval of length P with kⱼ + 1 disjoint
 intervals, each containing a physical obstruction in either direction.
 This test can use any packet index with bounded draws. It need not
 reconstruct which packets were actually sent. If a ping consumes more
@@ -4913,7 +4917,7 @@ can be at the right edge of its interval and the last can be arbitrarily
 near its left edge.
 `ProbeGrid.obstructed_span` bounds their separation in true seconds by
 
-    exp(−κ) × (hⱼ − 1) × L < separation ≤ exp(κ) × syncWin / 4.
+    exp(−κ) × (hⱼ − 1) × L < separation ≤ exp(κ) × P.
 
 This allows one long shared outage to account for multiple failures.
 No positive minimum separation is available for two adjacent attempts.
@@ -4921,28 +4925,28 @@ No positive minimum separation is available for two adjacent attempts.
 The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
 used for Pⱼ(zⱼ) and deducts all three allowances from the savings budget.
 The `request repeated failures` rows sweep kⱼ holding zⱼ fixed and wⱼ at zero.
-At the 12.857143 ms deadline in the 48 kHz HiFi example, 32 attempts
-fit in an open quarter. The release window is 51.038384 s. Charging
-every exposed frame gives 517.417 slots/s per speaker. The native
-evaluator's `request screened` rows try fractions of zⱼ in increments
-of 1/(attempts + 1) and keep the smallest ordinary drop allowance.
-The fractions and these Float evaluations use the replay prior.
+At the 12.857143 ms deadline in the 48 kHz HiFi example, 52 attempts
+fit in an open interval of 6 s. The release window is 43.534633 s.
+Charging every exposed frame gives 500.754 slots/s per speaker.
+The native evaluator's `request screened` rows try fractions of zⱼ
+in increments of 1/(attempts + 1) and keep the smallest ordinary
+drop allowance. These Float evaluations use the replay prior.
 
 | Required failures | Span lower bound (ms) | Private allowance (slots/s) | Second threshold / first | Screened ordinary drops (slots/s) |
 |---:|---:|---:|---:|---:|
-| 1 | 0 | 10^(−10.318) | 18/33 | 16.448 |
-| 3 | 112.917 | 10^(−6.763) | 21/33 | 31.029 |
-| 6 | 451.669 | 0.00137 | 23/33 | 62.162 |
-| 9 | 790.420 | 1.424 | 26/33 | 139.805 |
-| 12 | 1,129.172 | 353.696 | 30/33 | 320.624 |
-| 14 | 1,355.006 | 7,188.930 | 33/33 | 517.417 |
-| 15 | 1,467.923 | 26,989.607 | 33/33 | 517.417 |
+| 1 | 0 | 10^(−21.608) | 26/53 | 7.632 |
+| 3 | 112.917 | 10^(−17.631) | 29/53 | 12.903 |
+| 6 | 451.669 | 10^(−13.055) | 32/53 | 22.012 |
+| 9 | 790.420 | 10^(−9.307) | 34/53 | 33.578 |
+| 12 | 1,129.172 | 10^(−6.115) | 37/53 | 51.247 |
+| 14 | 1,355.006 | 0.000058 | 38/53 | 67.535 |
+| 15 | 1,467.923 | 0.000439 | 39/53 | 79.563 |
 
 For nine required failures, the original joint calculation needs
-J_fresh + 48,024.006 × O_physical below about 24,635 cost units
-per second. Screening frees another 377.612 units/s with the same
+J_fresh + 48,024.006 × O_physical below about 25,437 cost units
+per second. Screening frees another 467.175 units/s with the same
 world event. That event requires obstructions spanning over 790 ms
-in one quarter. Neither allowance predicts the number of samples
+in one probe interval. Neither allowance predicts how many samples
 a listener will miss.
 
 At that same deadline with nine required failures, Unit, Live and
@@ -5065,25 +5069,25 @@ The following Float examples using S_fresh include that switch price
 in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 33,405.94 cost units/s before sync.
-C_sync(0) uses 14,082.18. This leaves 19,323.76 units/s. With the
-second threshold at 26/33 of the first, the `request screened` line
+`request separate` line leaves 33,424.03 cost units/s before sync.
+C_sync(0) uses 14,082.18. This leaves 19,341.85 units/s. With the
+second threshold at 34/53 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-19,701.38 cost units/s.
+19,809.03 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
-At width 15, the same second threshold costs 1.666 slots/s for private
-draws and 141.415 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 19,699.52 cost units/s. O_physical now requires
-failures spanning more than 1.58084 s, up from 0.79042 s. This change
-helps if the reduction in the physical failure charge exceeds the extra
-1.85 cost units/s. Width 24 leaves just 5,169.73 cost units/s. Width 25
-exhausts the budget even with the best second threshold on the grid.
+At width 15, the same second threshold costs about 10^(−9.305)
+slots/s for private draws and 33.584 slots/s for ordinary losses,
+averaged across speakers. The budget falls to 19,809.02 cost units/s.
+O_physical now requires failures spanning more than 1.58084 s,
+up from 0.79042 s. This helps if the reduction in the physical
+failure charge exceeds the extra 0.00605 units/s. At width 44,
+only 6,093.57 units/s remain.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 159.088 ms². These Float values describe the
+on Z would be about 159.274 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -5312,7 +5316,7 @@ For capture time tₙ,
 sum the two increments over [tₙ − L₀, tₙ + V] and call the result Rⱼₙ.
 The following quantities cover the entire probe history in true time.
 
-    L₀ = E × (2 × syncWin + fenceAge)       V = E × syncWin
+    L₀ = E × (3W/2 + F)       V = E × syncWin
     N = floor(E × f × (L₀ + V)) + 1        A = N × E / f
 
 Let Bⱼ be the smaller of the probe deadline and the wire cutoff.
@@ -5371,16 +5375,16 @@ implemented controller and the comparison with any admissible policy.
 The charge uses the existing missed-sample weight.
 
 For the 48 kHz HiFi replay prior at 12.857143 ms and nine required
-failures, `request sustained` selects width 20 and a second threshold
-of 27/33. At gⱼ ≈ 2.145 s and A ≈ 51.077 s, the cutoff reduces
+failures, `request sustained` selects width 38 and a second threshold
+of 41/53. At gⱼ ≈ 4.178 s and A ≈ 43.565 s, the cutoff reduces
 the work bound from 0.004148 to 0.001199 s/s in each direction.
-The allowance drops by 6,742.37 to 2,741.72 slots/s at this same
-width. This leaves 16,781.37 of the 19,523.10 cost units/s on the
+The allowance drops by 2,953.14 to 1,200.87 slots/s at this same
+width. This leaves 18,511.58 of the 19,712.44 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 11,554.15 cost units/s at width 21. These are Float evaluations
+leaves 12,383.11 cost units/s at width 42. These are Float evaluations
 of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 16,781.37.
+were below 18,511.58.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -5393,9 +5397,9 @@ depends on the width.
 Shortening gⱼ increases the allowance Dⱼ for the same amount of
 service. It also puts a stronger constraint on O_intermittent.
 [`ProbeGrid.intermittent_recurrent`](../lean/Unisono/Bellman/ProbeOutage.lean)
-uses k + 1 disjoint attempts in one quarter of the synchronization
-window. For each split of the probe deadline between directions,
-count the following observations in that quarter.
+uses k + 1 disjoint attempts in one interval of length P. For each
+split of the probe deadline between directions, count the following
+observations in that interval.
 
 * N_other counts obstructed attempts where both link outage queues are
   empty. These include storms, late releases and delivery failures.
@@ -5424,7 +5428,7 @@ their frequency, choose any spacing hⱼ > 0 and integer threshold
 mⱼ ≥ 1. Define the number and duration of covering windows by
 
     Wⱼ = floor((L₀ + V) / hⱼ) + 1
-    Tⱼ = hⱼ + E × syncWin / 4 + E / f.
+    Tⱼ = hⱼ + E × P + E / f.
 
 Let pⱼ be the supremum over deterministic starts of the full-prior
 probability that the speaker is remote, bⱼ ≤ Bⱼ and the two links'
@@ -5432,7 +5436,7 @@ total cumulative work rises at least mⱼ times in a window of length
 Tⱼ. Each rise is a strict increase between successive observations.
 Right continuity lets us use only rational observation times,
 making this a countable union. The earliest busy observation falls
-in one of the Wⱼ cells. All later observations in the quarter fit in
+in one of the Wⱼ cells. All later observations in the interval fit in
 the same enlarged window. The E / f allowance covers the shift from
 the actual capture to any time in its source interval.
 `burstPaid_rate` integrates over those disjoint intervals, so the
@@ -5442,23 +5446,23 @@ The union bound needs no independence across windows or directions.
 When fewer than mⱼ rises occur, at least
 max(0, k − sⱼ − 2(mⱼ − 1)) attempts must have other obstructions.
 Let O_other be the rate of this event as defined by `otherRun`, with
-the same route cutoff and disjoint slots in one quarter. The rate
+the same route cutoff and disjoint slots in one interval. The rate
 retains the requirement for every split of the deadline.
 `intermittentRate_le_windows` gives
 
     O_intermittent ≤ meanⱼ (Wⱼ × pⱼ) + O_other.
 
-The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
+The `request recurrent` rows use width zero, hⱼ = E × P
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
-paid steps and the HiFi deadline of 12.857143 ms, the 30/33 screen
-leaves 19,168.29 cost units/s. A duration of 677.50 ms charges
-8,682.13 slots/s and leaves 10,486.16 cost units/s. Here
+paid steps and the HiFi deadline of 12.857143 ms, the 37/53 screen
+leaves 19,791.36 cost units/s. A duration of 677.50 ms charges
+7,405.34 slots/s and leaves 12,386.02 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
-The cover uses 14 windows of 7.503772 s each. If S_fresh, O_other
+The cover uses 8 windows of 12.006022 s each. If S_fresh, O_other
 and the extra sync cost were zero, the remaining budget would require
-the mean of pⱼ to be below 1.559660% for this certificate. This is a break-even
+the mean of pⱼ to be below 3.223912% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -5472,13 +5476,13 @@ count the same failures twice.
 
 Fix a remote speaker and suppress its index. Let w be the length of
 an attempt on the sender clock. Use the same lattice for every
-quarter in the admission history of one capture. For the full
-admission history, start at offset
-−(2 × syncWin + fenceAge) and advance by w. There are U possible
-starts, and every failed quarter contains N consecutive attempts.
+interval of length P = max(W/4, min(W/2, F)) in the admission
+history of one capture. For the full admission history, start
+at offset −(3W/2 + F) and advance by w. There are U possible starts,
+and every failed interval contains N consecutive attempts.
 
-    U = floor((3 × syncWin + fenceAge) / w) + 1
-    N = max(0, floor((syncWin / 4) / w) − 1)
+    U = floor((5W/2 + F) / w) + 1
+    N = max(0, floor(P / w) − 1)
 
 For a given slot, let aₙ be the true time when the sender clock reads
 the capture reading plus the slot offset. Mark the slot if a link
@@ -5550,7 +5554,7 @@ N − m + 1 slots are affected. The separate allowances are therefore
 #### Joint price for outages and packet draws
 
 The `request combined` calculation keeps m and k fixed for comparison.
-On the event A = a, every possible failed quarter has at least N − a
+On the event A = a, every possible failed interval has at least N − a
 clear slots. Select exactly that many before examining packet draws.
 Define the affine price w(a) from the finite table of packet risks.
 
@@ -5569,7 +5573,7 @@ Where w(a) ≥ 1, pay one and leave no residual. Otherwise set
 
 Pay the credit plus the indicator that some selection has at most t
 attempts with bounded draws. The proof partitions any source event
-by A, then partitions each candidate quarter by its selection. Both
+by A, then partitions each candidate interval by its selection. Both
 partitions are invariant under replacing the private packet draws.
 [`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean) therefore
 applies on each piece, even though the packet ordinals can depend on
@@ -5581,7 +5585,7 @@ frames and taking the long-run limit gives `combinedPaid_rate` with
 price Jⱼ. Fixed shifts at the endpoints vanish in the limit.
 
 In the remaining event, `remaining_others` requires at least t + 1
-disjoint attempts in a single quarter with both link queues empty,
+disjoint attempts in a single interval with both link queues empty,
 for every split of the deadline. Their obstructions can include a
 storm, late release or late delivery. Let O be the frame rate averaged
 over speakers of this event weighted by 1 − credit(A), with zero
@@ -5606,19 +5610,19 @@ Local speakers contribute zero. These formulas use the original
 ordinary drop allowance. The second screening threshold is unnecessary.
 
 For the HiFi replay prior at 12.857143 ms, the native Float evaluator
-reports U = 452 and N = 32. With both outage durations, the rate bound
-is 0.0116864/s and Lⱼ is 0.0025230. At m = 9 and k = 0 the separate
-link allowance falls from 8,497.72 to 4,563.78 slots/s. The private
-allowance is 185.67 slots/s. The joint price uses s ≈ 0.035576 and
-costs 4,082.35 slots/s. It requires twelve other failures at A = 0
-and covers the whole failure by A = 28. The remaining test for savings
+reports U = 386 and N = 52. With both outage durations, the rate bound
+is 0.0116864/s and Lⱼ is 0.0025230. At m = 10 and k = 0 the separate
+link allowance falls from 4,050.36 to 2,175.28 slots/s. The private
+allowance is 43.36 slots/s. The joint price uses s ≈ 0.020815 and
+costs 1,990.29 slots/s. It requires 22 other failures at A = 0
+and covers the whole failure by A = 48. The remaining test for savings
 over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 15,242.84.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 17,351.56.
 
-At m = 18 and k = 4 the residual requires at least five other
-failures, rising to twelve at A = 0. The joint price leaves 13,611.05
-cost units/s, up from 11,754.95 at the same parameters. Each
+At m = 19 and k = 4 the residual requires at least five other
+failures, rising to 23 at A = 0. The joint price leaves 16,928.44
+cost units/s, up from 16,511.94 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -5662,46 +5666,58 @@ therefore compares complete sums, each with its own O. Taking the
 smaller explicit charge and the smaller residual separately would
 need another proof.
 
-For the same HiFi case at m = 9 and k = 0, the Float `request stalls`
+For the same HiFi case at m = 10 and k = 0, the Float `request stalls`
 row gives ρ_mac ≈ 0.00002957 and λ_mac ≈ 0.007079/s per direction.
-The total allowance for queues and private draws rises from 4,082.35
-to 5,365.62 slots/s. Using the stall moments for all routes would
-cost a further 11,719.47 slots/s. With the new residual O_mac the
+The total allowance for queues and private draws rises from 1,990.29
+to 2,631.46 slots/s. Using the stall moments for all routes would
+cost a further 5,855.50 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 13,959.57.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 16,710.39.
 
 #### Which probes can affect a timely header?
 
-Write W for the synchronization window, Q = W / 4 and F for the
-maximum fence age. At handover time h on the sender clock, a timely
-reply in (h − Q, h) puts the latest estimator update in (h − Q, h].
-This still holds if the sender replaced that reply. Write e for the
-latest update time. [`EdgeWinCov`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncWin.lean)
-gives three possibilities.
+Write W for the synchronization window, F for the maximum fence
+age and P = max(W/4, min(W/2, F)). At handover time h on the sender
+clock, a timely reply in (h − P, h) puts the latest estimator update e
+in (h − P, h]. This holds even if a later update replaced that reply.
 
-* The estimator uses a completed half-window starting at or after
-  e − 5Q. Its last quarter lies inside [e − W, e]. A timely reply
-  there bounds the stored minimum round-trip time.
-* A whole quarter inside [e − W, e] contains no valid replies. This
-  contradicts the timely observations required for the certificate.
-* Every valid reply arrived at or after e − 5Q. A single valid
-  reply before h − 6Q rules this out, whatever its round-trip time.
+[`EdgeWinCov`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncWin.lean)
+gives a half-window within [e − W, e] on which every valid reply
+bounds the selected minima, unless all valid replies arrived at or
+after e − W. A valid reply before h − 3W/2 excludes that exception
+since P ≤ W/2. The proof uses the actual rotation rule. Write c for
+the current half's start and b for the preceding half's start.
 
-Hence [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
-needs timely replies only over W + Q and one older valid observation.
-The original age test Q ≤ F still applies. This argument is for header
-admission. The clock offset bound retains its longer history.
+* If the sender selects the preceding half, use (c − W/2, c).
+  The interval starts at or after b. The gap [b + W/2, c) has no
+  valid replies, so all valid replies in the interval contributed
+  to the preceding half.
+* If the sender selects the current half and an older reply exists,
+  b must precede e − W. Otherwise the preceding half would pass the
+  freshness check and there would already be two older halves.
+  In (e − W/2, e), every valid reply must therefore belong to the
+  current half. This includes the reply exactly at c if c is inside
+  the interval. The two timestamps of the current minima are no
+  later than e and are fresh after any valid update.
+* If the preceding half does not exist, every valid reply so far
+  belongs to the current half. This is part of startup.
+
+Thus [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
+needs W + P of timely observations and one older valid reply.
+The individual age check in `ProbeGrid.Fits` is still W/4.
+The interval P never exceeds W/2 and must fit the fence for
+admission. A shorter fence can still use P = W/4 in the offset bound.
 
 For a capture at sender time a, handover of a timely original lies
 in [a, a + W]. [`firstWindow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 charges a frame if there is a valid reply before a + W and none
-before a − 6Q. If two charged frames have sender times a ≤ b, the
-earlier witness gives b − 6Q < a + W. Including all frames between
+before a − 3W/2. If two charged frames have sender times a ≤ b, the
+earlier witness gives b − 3W/2 < a + W. Including all frames between
 the first and last, the total capture duration per speaker is at most
-E × 10Q + E/f. This holds on every trajectory before integration.
+E × 5W/2 + E/f. This holds on every trajectory before integration.
 If no valid reply ever arrives the charge is zero and missing replies
-still have to be paid for through the failed-quarter test.
+still have to be paid for through the failed probe interval test.
 [`admissionFault_rate`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 removes only the finite startup costs in the long-run average.
 
@@ -5712,13 +5728,13 @@ after the final capture. A timely original has already been handed
 over by that deadline. Converting to sender time gives
 
     Dⱼ = min(W, E × (E × b/f + b/(Ef) + τⱼ))
-    Uⱼ = floor((W + Q + Dⱼ) / w) + 1.
+    Uⱼ = floor((W + P + Dⱼ) / w) + 1.
 
 Here b is the capture block size and w the attempt length. Use the
-grid starting W + Q before capture with Uⱼ slots. Keep the same N
-attempts per quarter. The ordinary drop allowance still uses the full
+grid starting W + P before capture with Uⱼ slots. Keep the same N
+attempts per interval. The ordinary drop allowance still uses the full
 history. [`handoverOutage_le`](../lean/Unisono/Bellman/ProbeDelivery.lean)
-shows that every failed quarter in the new search also lies in the
+shows that every failed interval in the new search also lies in the
 old search. The startup blocks still contribute zero in the long run.
 
 Changing the grid can move a queue mark onto a different attempt or
@@ -5730,20 +5746,20 @@ without assuming that a shorter grid always reduces the residual.
 
 In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 12.857 ms, W = 15 s
 and F = 6 s. The Float `request header` row gives Dⱼ ≈ 25.013 ms.
-The history shrinks from 51 s to about 18.775 s, so Uⱼ falls from
-452 to 167. At m = 9 and k = 0, the allowance for queues and private
-draws is 1,462.06 slots/s without stalls and 1,920.96 slots/s with
+The history shrinks from 43.5 s to about 21.025 s, so Uⱼ falls from
+386 to 187. At m = 10 and k = 0, the allowance for queues and private
+draws is 964.65 slots/s without stalls and 1,275.41 slots/s with
 stalls. For the latter calculation, a remaining failure needs at least
-twelve other obstructions when A = 0. At A ≥ 29 the allowance covers
+22 other obstructions when A = 0. At A ≥ 48 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,404.23.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,066.44.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,416.96.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,079.17.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -5753,13 +5769,13 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,616.86 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,279.07 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).
 The service cost, probe failures and clock overlap still need
 full-prior bounds. V_full can conservatively be set to zero.
-Neither the extra budget nor the 3,444.66 equivalent slots/s
+Neither the extra budget nor the 1,356.05 equivalent slots/s
 saved in the probe allowance measures playback misses or proves
 a reduction of that size in the optimality gap.
 
@@ -5806,14 +5822,14 @@ the full prior and allows the two queues to be dependent. The affine
 payment uses the count of slots touched by any selected queue.
 A slot touched by several queues still rules out only one attempt.
 
-In the same example, the Float `request fifo` row adds 4,440.99
-equivalent output slots/s and saves 1,002.17 slots/s compared with
+In the same example, the Float `request fifo` row adds 3,007.41
+equivalent output slots/s and saves 678.67 slots/s compared with
 charging the full attempt length in both directions. The total for
-queues and private draws is 6,361.95 slots/s. Recompute the count
+queues and private draws is 4,282.82 slots/s. Recompute the count
 and residual O_fifo using the new deadline test. The resulting
 condition for savings, with coefficients rounded for display, is
 
-    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 13,175.87 + V_full.
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 15,271.66 + V_full.
 
 The same probe allowance enters
 [`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).
@@ -5861,12 +5877,12 @@ with its own remaining failures.
 
 In the same HiFi example the Float `request hosts` row gives ℓ ≈
 0.000864493 and j ≈ 0.119418292 starts/s. Including the host queues
-adds 7,943.22 equivalent slots/s for a total of 14,305.17. Using
-both phase lengths saves 9,157.55 slots/s compared with using only
+adds 5,379.10 equivalent slots/s for a total of 9,661.92. Using
+both phase lengths saves 6,201.43 slots/s compared with using only
 the sum of their reciprocals. The same change reduces the delivery
 debit D by 105.58 frames/s. For this selection the test becomes
 
-    U_full + 48,024.006 × O_hosts + C_sync(Z) − C_sync(0) < 5,232.65 + V_full.
+    U_full + 48,024.006 × O_hosts + C_sync(Z) − C_sync(0) < 9,892.56 + V_full.
 
 O_hosts still allows storm loss and slow delivery up to kernel
 arrival. Joint control of that rate, receiver service and clock error
@@ -5917,20 +5933,20 @@ requires independence between directions.
 
 For the HiFi example above, the Float `request storms` row gives
 ρ ≈ 0.003855065 and λ_mix ≈ 0.020043590 starts/s for the channel.
-The two medium windows add 1,612.12 equivalent slots/s and the
-single channel window adds 1,692.17, for a total of 17,609.46
+The two medium windows add 1,091.72 equivalent slots/s and the
+single channel window adds 1,145.92, for a total of 11,899.56
 including earlier allowances. Counting the shared window twice
-would add another 1,692.17. The sufficient test is now
+would add another 1,145.92. The sufficient test is now
 
-    U_full + 48,024.006 × O_storms + C_sync(Z) − C_sync(0) < 1,928.36 + V_full.
+    U_full + 48,024.006 × O_storms + C_sync(Z) − C_sync(0) < 7,654.92 + V_full.
 
 O_storms uses the remaining failures for this selection alone.
 The calculation leaves the joint bound on those failures, unpaid
 service and excess clock error open. The displayed margin assumes
 full source credit and does not prove savings over silence.
 
-Of the 34 HiFi `request storms` rows in the `--proof-prior --limits-only`
-sweep, only this row has positive margin with zero residual costs.
+Of the 66 HiFi `request storms` rows in the `--proof-prior --limits-only`
+sweep, 21 have positive margin with zero residual costs.
 None of the rows for LipSync, Monitor, Video or Stage do. These
 results describe the allowances at the tested points. They do not
 exclude those preferences from the target region or establish that
@@ -5938,14 +5954,14 @@ the receiver is worse than silence.
 
 The Float `request guarded` row uses C_best on the same histories,
 as defined in [the sync calculation](#the-sync-guard-and-the-path-mean).
-With the same nine selected attempts and private noise included, the
+With the same ten selected attempts and private noise included, the
 sufficient condition becomes
 
-    U_full + 48,024.006 × O_storms + C_best(Z, Zₚ) − C_best(0, 0) < 2,705.29 + V_full.
+    U_full + 48,024.006 × O_storms + C_best(Z, Zₚ) − C_best(0, 0) < 8,431.85 + V_full.
 
-At zero residual cost, two of 34 HiFi rows now have positive margin.
-The second selects twelve attempts and requires at least two other
-failures. Its margin is 694.65 units/s. Each row leaves a different
+At zero residual cost, 23 of 66 HiFi rows now have positive margin.
+Another row selects thirteen attempts and requires at least two other
+failures. Its margin is 7,919.65 units/s. Each row leaves a different
 event to bound. These are Float evaluations of the right-hand side.
 
 #### Fixed interface delays on clear paths
@@ -5979,7 +5995,7 @@ raised to the number of probes. Local routes pay zero.
 On the remaining routes, split d − t − 2v between ping and reply.
 Each leg also gets its own propagation and fixed interface time.
 For every such split, [`varyingFailures_of_other`](../lean/Unisono/Bellman/ProbeKernel.lean)
-requires the selected number of disjoint slots in one quarter
+requires the selected number of disjoint slots in one probe interval
 where at least one leg exceeds its share. The varying delay
 includes the beacon wait, host and link jitter, dynamic propagation
 and a bound on the private packet draws. For a non-extreme packet
@@ -6010,12 +6026,12 @@ interfaces, with v = (d − g)/4. These choices only illustrate the
 parametric bound. In the HiFi example g = 11.667 ms and v ≈ 298 μs.
 At least 0.595 ms remains for varying delays, with more time on
 faster routes. The second moment charges 597.61 equivalent slots/s
-and order six charges 3.79. For the earlier nine selected attempts,
+and order six charges 3.79. For the earlier ten selected attempts,
 the latter gives the sufficient test
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 2,701.50 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 8,428.06 + V_full.
 
-The twelve-attempt row leaves 690.86 units/s plus spare credit.
+The thirteen-attempt row leaves 7,915.86 units/s plus spare credit.
 Both tests remain open. The packet column is a stress calculation
 at the failure cap and median scales. Its 14.90 ms for one leg
 exceeds d. Using that value everywhere would lose the comparison
@@ -6058,17 +6074,16 @@ This change flows through the same exposed-slot count into
 bound. It leaves the failure threshold on each history unchanged.
 
 In the Float `request surviving` row, q ≈ 0.916844 for the HiFi
-example. The host allowance falls by 660.53 equivalent slots/s and
-the shared channel allowance by 140.71. With the same nine selected
-attempts, queues and private draws together cost 16,808.21 equivalent
+example. The host allowance falls by 447.31 equivalent slots/s and
+the shared channel allowance by 95.29. With the same ten selected
+attempts, queues and private draws together cost 11,356.96 equivalent
 slots/s. The sufficient condition becomes
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 3,502.75 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 8,970.66 + V_full.
 
-Selecting twelve or fourteen attempts leaves 1,584.97 or 13.71 units/s
-plus spare credit, respectively. Each selection changes O_varying.
-These are the three HiFi rows out of 34 with positive margin when the
-unresolved costs are set to zero. The calculation still needs bounds
+Selecting thirteen attempts leaves 8,482.12 units/s plus spare credit.
+Each selection changes O_varying. Of the 66 HiFi rows, 23 have a
+positive margin when the unresolved costs are set to zero. The calculation still needs bounds
 on unpaid service, time-varying path delays and excess clock error.
 
 #### Beacon waits on admission probes
@@ -6141,24 +6156,32 @@ The `request beacons` rows illustrate this calculation at seven
 cutoffs in the example sweep. They keep v fixed and divide the
 remaining time at g equally between the two beacon waits together
 and all other variable delays. For HiFi at d ≈ 12.857 ms, v ≈ 298 μs
-and nine selected attempts, the old 11.667 ms cutoff would leave
-only 149 μs per beacon and charge 22,140.19 equivalent slots/s for
+and ten selected attempts, the 11.667 ms cutoff would leave
+only 149 μs per beacon and charge 21,427.16 equivalent slots/s for
 beacons alone. At g = 5 ms each beacon gets about 1.815 ms. That leaves
 about 3.631 ms across both legs at t = g and more on faster routes.
 The table gives the Float charges in equivalent slots/s.
 
 | Propagation band | Drops | Queues and private draws | Interfaces | Beacons |
 |---:|---:|---:|---:|---:|
-| 6,873.62 | 38.76 | 12,397.65 | 1.30 | 707.67 |
+| 6,873.62 | 37.51 | 8,370.16 | 1.30 | 684.88 |
 
 The resulting numerical target for beating silence is approximately
 
-    U_full + 48,024.006 × O_jitter + C_best(Z, Zₚ) − C_best(0, 0) < 813.16 + V_full.
+    U_full + 48,024.006 × O_jitter + C_best(Z, Zₚ) − C_best(0, 0) < 4,864.69 + V_full.
 
-Only two of the 238 HiFi rows have positive margin before unresolved
-costs and spare credit. The other leaves 33.80 units/s at g ≈ 6.667 ms.
-The residual differs between cutoffs. Neither row establishes savings
-over silence or a small gap to the comparator.
+Of the 462 HiFi rows, 36 have positive margin before unresolved costs
+and spare credit. At the same deadline with ten selected attempts,
+g ≈ 6.667 ms leaves 4,638.33 units/s. The remaining events depend on
+the cutoff, so a larger margin need not imply a smaller total charge.
+
+For comparison, revision `de746bd` used a 3.75 s interval and
+nine of 32 attempts. At the same deadline and 5 ms cutoff it charged
+12,397.65 slots/s for queues and private draws and left 813.16 units/s.
+The active half-window argument uses a 6 s interval and ten of 52
+attempts. Both use the same age check, policy and five objectives.
+These are Float evaluations of symbolic bounds with unresolved terms.
+They establish neither positive savings nor a small optimality gap.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
@@ -6367,18 +6390,21 @@ no probability for where the offset lies inside the interval.
 [`ProbeGrid.offset_le`](../lean/Unisono/Bellman/ProbeGrid.lean)
 uses the sender reference time in the clock estimate the receiver used.
 Let W be the synchronization window, F the allowed fence age, s the
-slope cap and B the admission budget. For every open interval of length
-W/4 in the preceding 2W + F seconds of sender time, require a valid
-probe with half round trip plus sF at most d. The analytic price is
-the infimum of nonnegative d satisfying this condition, capped at B.
+slope cap and B the admission budget. Define P = max(W/4, min(W/2, F)).
+Require a valid probe with half round trip plus sF at most d
+in every open interval of length P in the preceding 3W/2 + F
+seconds of sender time. The analytic price is the infimum of
+nonnegative d satisfying this condition, capped at B.
 
-A completed half-window contains such a quarter. Its directional
-minima together cost at most the round trip of a qualifying probe.
-The other branch of the sender invariant has a quarter without a
-valid reply, which forces the cap. This argument permits the window
-and endpoint to depend on the probe history. The finite replay takes
-the maximum over complete W/8 cells of the best price in each cell,
-using B as the fallback. This bounds the analytic price from above.
+The [active minima](#which-probes-can-affect-a-timely-header)
+cover a half-window within W of the edge update. Its two directional
+minima together cost at most the round trip of any qualifying probe
+there. At startup, if every reply is at most W old, the half-window
+immediately preceding that W is empty and forces the cap.
+This argument permits both the interval and endpoint to depend on
+the probe history. The finite replay takes the maximum over complete
+P/2 cells of the best price in each cell, using B as the fallback.
+This bounds the analytic price from above.
 The remote clock allowance starts at d/(1−s) plus bounded slope
 extrapolation. The two directions of the exchange share at least
 the smaller base delay. With base round trip b, forward fraction f
@@ -6414,7 +6440,7 @@ sender and admission calculations each bound the same timing bill.
 [`ProbeGrid.moment_toReal_le`](../lean/Unisono/Bellman/Timing.lean)
 allows a separate nonnegative price threshold for each speaker.
 The ordinary term prices every frame at those thresholds. The excess
-charges only the increase to the squared cap when some possible quarter-window
+charges only the increase to the squared cap when some possible probe interval
 relative to capture lacks a qualifying reply. This event is defined
 before choosing a covering pair. The proof uses the whole prior and
 allows correlations between delivery, drift and playback.
@@ -6456,36 +6482,36 @@ round trip subtracts the wait on the peer clock. At most (E² − 1)τ
 of disagreement remains from that wait. `ProbeGrid.Fits` requires
 the sender's ping budget to exceed two messages, L ≤ `maxReplyLag`,
 Q ≤ 2 × `maxLat` and Q + 2τ < W/4. The last inequality leaves time
-for both timers and both deliveries inside the open quarter.
+for both timers and deliveries within the individual age limit.
 
-For a given source frame, take every possible quarter-window in the sender
+For a given source frame, take every possible probe interval in the sender
 history allowed by the capture time, clock drift and playback deadline.
 [`ProbeGrid.outage_of_slow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
-shows that after startup a quarter without a timely reply implies failed
-exchanges throughout its usable part. At every starting instant in
-that part, a ping in the next tick is lost, loses its reply, or
+shows that after startup a probe interval of length P without a timely
+reply implies failed exchanges throughout its usable part. At every
+starting instant in that part, a ping in the next tick is lost, loses its reply, or
 takes more than δ for the two deliveries. The proof uses
 the actual message indices after the rate gate. It counts a speaker
 at most once per source frame. It allows arbitrary dependence between
 failures and needs no bound on the mean time to the first callback.
 
 Let A(d) be the squared sender allowance at d in physical seconds,
-and P = max(0, A(B) − A(d)). Local speakers have A = 0. Lean proves
+and Δ = max(0, A(B) − A(d)). Local speakers have A = 0. Lean proves
 
 ```text
 Zₛ ≤ speakerMean(A(d)) + packetRate
-0 ≤ packetRate ≤ speakerMean(P)
+0 ≤ packetRate ≤ speakerMean(Δ)
 ```
 
-`packetRate` is the long-run expected charge P on frames with such
-a failed quarter-window, weighted by capture duration and averaged over speakers.
+`packetRate` is the long-run expected charge Δ on frames with such
+a failed probe interval, weighted by capture duration and averaged over speakers.
 The initial finite prefix vanishes by dominated convergence.
 [`Supply.controller_add_delivery_le`](../lean/Unisono/Bellman/Supply.lean)
 and `Supply.allLosses_add_delivery_le` substitute this price into the
 same comparison against silence, retaining the admission cap.
 
 The evaluator's `probe delivery sum` line uses one capture block for δ.
-It gives the sufficient limit on `packetRate / speakerMean(P)` for the
+It gives the sufficient limit on `packetRate / speakerMean(Δ)` for the
 stated issue rate. `any` means that the entire packet allowance fits,
 and `none` means that even zero packet cost fails this sufficient test.
 The share measures the extra price of affected capture time. It is
@@ -6499,7 +6525,7 @@ route. Choose a finite list of positive budgets δᵢ per speaker.
 Each δᵢ must pass `Fits`. Write aᵢ for
 min(A(B), A(dᵢ)), with dᵢ computed from δᵢ as above. Append a final
 price A(B) and let Δᵢ = max(0, aᵢ₊₁ − aᵢ). A successful exchange in
-every possible quarter-window gives aᵢ. Otherwise pay Δᵢ and test the next
+every possible probe interval gives aᵢ. Otherwise pay Δᵢ and test the next
 budget. Increasing budgets make the increments telescope. An empty
 list starts at the admission cap.
 
@@ -6724,8 +6750,9 @@ The total is at most x + (1 − x)a ≤ a + (1 − a)a. The Lean proof
 uses measures directly, so it covers histories of zero probability too.
 Shared congestion and delivery failures can remain correlated.
 
-Let L be the length of one attempt in sender-clock time and S = W/4.
-The first grid point at or after the start of a failed quarter loses
+Let L be the length of one attempt in sender-clock time and
+S = max(W/4, min(W/2, F)) the probe interval for fence age F.
+The first grid point at or after the start of a failed interval loses
 less than L. Let J = `starts` count possible
 grid starts relative to the frame's capture. At each deadline Lean uses
 
@@ -6783,8 +6810,8 @@ cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
 that deadline is 12.857143 ms, just above the largest selected
 round-trip cutoff of 11.666667 ms. The propagation band is empty and
 the `request attempts including retry exhaustion` allowance is
-about 10^(−17.226) slots/s with 32 attempts. At 182.857143 ms it rises
-to 0.009016 slots/s with 12 attempts. This calculation picks q using the eight
+about 10^(−32.834) slots/s with 52 attempts. At 182.857143 ms it rises
+to about 5 × 10⁻⁹ slots/s with 20 attempts. This calculation picks q using the eight
 private draws in an exchange. The joint calculation with ordinary
 drops uses a different q to account for how the drop price depends
 on the same cutoff.

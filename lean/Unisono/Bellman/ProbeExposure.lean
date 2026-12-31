@@ -9,7 +9,7 @@ import Unisono.Solutions.Adaptive.UnifiedMeasurable
 # Probe slots exposed to host pauses, link outages, FIFO pauses and MAC stalls
 
 Align one lattice of possible attempts to each capture. Account for a
-slot touched by the selected queues once, across all failed quarters
+slot touched by the selected queues once, across all failed intervals
 that can affect the header. Price the private draws on the remaining
 clear slots jointly with queue exposure. Compare the full admission
 window with the one limited by the handover deadline, including the
@@ -595,8 +595,8 @@ variable (screen : ProbeScreen)
 
 section Lattice
 
-/-- Index the whole admission history once. Each quarter uses a
-consecutive subset, which can overlap other quarters. Anchor the
+/-- Index the whole admission history once. Each probe interval uses a
+consecutive subset, which can overlap other intervals. Anchor the
 first slot to the capture, before any packet draws are revealed. -/
 def offsetAt (d : ℝ) (l : ℕ) : ℝ := -back + l * w d
 
@@ -807,7 +807,7 @@ def slotBill (d B : ℝ) (l : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   if screen = .storms then legs + touchCharge dep i₀ j₀ .channel B x (w d) p n else legs
 
 /-- Count each affected lattice slot once, including when both
-directions are busy. No quarter ever needs more than N slots. -/
+directions are busy. No probe interval ever needs more than N slots. -/
 def hits (d B : ℝ) (p : U) (n : ℕ) : ℕ :=
   if p ∈ Transit.gate i₀ j₀ B then
     min (tries d) ((range (slots d)).filter (affected dep la c kn r τ screen d p n)).card
@@ -881,7 +881,7 @@ end Lattice
 
 section Selection
 
-/-- Local indices within the quarter starting at lattice index j. -/
+/-- Local indices within the interval starting at lattice index j. -/
 def clearSlots (d : ℝ) (p : U) (n j : ℕ) : Finset ℕ :=
   (range (tries d)).filter fun l => ¬affected dep la c kn r τ screen d p n (j+l)
 
@@ -1170,7 +1170,7 @@ private theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
 
 include hk in
 /-- If the RTT, drop, exposure and selected-packet charges do not
-pay for a failed admission quarter, k+1 disjoint attempts must still
+pay for a failed admission interval, k+1 disjoint attempts must still
 fail with clear outage queues. Paying for MAC stalls excludes those
 delays. Paying for FIFO pauses also removes their contribution to
 late releases and to late arrivals after a timely release. -/

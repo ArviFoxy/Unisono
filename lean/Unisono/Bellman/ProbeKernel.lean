@@ -221,7 +221,7 @@ local notation "j₀" => dep.host r
 local notation "rs" p:max => Clock.read (World.clock (unifiedWorld dep p) dep.sender)
 local notation "rt" p:max => baseRtt (θ p) i₀ j₀
 
-/-- For every split of the available round-trip time, a quarter has
+/-- For every split of the available round-trip time, a probe interval has
 enough disjoint slots with excessive varying delay in either direction.
 No send schedule or packet mark is quantified over. -/
 def delayFailures (p : U) (d cut gate room : ℝ) (count n : ℕ) (purpose : ProbeUse)

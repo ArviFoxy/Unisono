@@ -2368,21 +2368,27 @@ end ProbeBand
 
 namespace ProbeGrid
 
-/-- Every quarter-window contains a whole cell strictly inside it.
-These are analysis intervals in sender clock units. -/
-def step (p : DerivedParams K) : K :=
+/-- The implementation rejects an individual observation if the
+time from its ping exceeds a quarter of the synchronization window. -/
+def maxPongAge (p : DerivedParams K) : K :=
   let two := sAdd s1 s1
-  let halfWindow := sDiv p.knobs.syncWin two
-  let quarterWindow := sDiv halfWindow two
-  sDiv quarterWindow two
+  sDiv (sDiv p.knobs.syncWin two) two
 
-/-- A missing sender observation is witnessed throughout an open
-quarter-window. Replay cells are half as long so that one fits strictly
-inside any such interval, regardless of its alignment. -/
-def probeWindow (p : DerivedParams K) : K := sAdd (step p) (step p)
+/-- A completed half-window, shifted across any interval without
+replies, covers the stored minima. For fresh headers we also need
+the last reply to respect the fence. The quarter remains available
+for the offset bound even when the header test cannot pass. -/
+def probeWindow (p : DerivedParams K) : K :=
+  let halfWindow := sDiv p.knobs.syncWin (sAdd s1 s1)
+  sMax (maxPongAge p) (sMin halfWindow p.fenceAge)
 
+/-- A whole replay cell fits strictly inside any open probe interval. -/
+def step (p : DerivedParams K) : K := sDiv (probeWindow p) (sAdd s1 s1)
+
+/-- One window of edge history, one earlier empty half at startup
+and the maximum age of a published edge. -/
 def span (p : DerivedParams K) : K :=
-  sAdd (sAdd p.knobs.syncWin p.knobs.syncWin) p.fenceAge
+  sAdd (sAdd p.knobs.syncWin (sDiv p.knobs.syncWin (sAdd s1 s1))) p.fenceAge
 
 def cells (p : DerivedParams K) : Nat := AlgScalar.floorNat (sDiv (span p) (step p))
 
@@ -2466,7 +2472,7 @@ def exchangePrice (p : DerivedParams K) (delay : K) : K :=
 def energy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (a : K) : K :=
   square (sMul (sExp maxClockLogRateK) (radius cfg p r a))
 
-/-- Additional energy if an open quarter lacks a timely reply. -/
+/-- Additional energy if an open probe interval lacks a timely reply. -/
 def premium (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (delay : K) : K :=
   sMax s0 (sSub (energy cfg p r p.syncBudget) (energy cfg p r (exchangePrice p delay)))
 
@@ -2611,7 +2617,7 @@ land at either edge of an interval, leaving k-1 full lengths. -/
 def obstructionSpan (p : DerivedParams K) (d : K) (k : Nat) : K :=
   sMul (sExp (sNeg maxClockLogRateK)) (sMul (AlgScalar.ofNat (k-1)) (attemptSpan p d))
 
-/-- Duration charged to link service in a failed quarter. Taking fewer
+/-- Duration charged to link service in a failed probe interval. Taking fewer
 steps charges short bursts more and requires more distinct disruptions
 before a residual can survive. The full span remains available. -/
 def serviceSpan (p : DerivedParams K) (d : K) (k width steps : Nat) : K :=
@@ -2622,7 +2628,7 @@ After subtracting service, the remaining attempts require this many
 other obstructions plus twice the number of distinct increases. -/
 def residualCount (k steps : Nat) : Nat := k - steps
 
-/-- Pack the whole open quarter-window. Alignment to a lattice fixed
+/-- Pack the whole open probe interval. Alignment to a lattice fixed
 relative to capture loses at most one attempt. -/
 def attempts (p : DerivedParams K) (d : K) : Nat :=
   AlgScalar.floorNat (sDiv (probeWindow p) (attemptSpan p d)) - 1
@@ -2636,7 +2642,7 @@ def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
   let capture := sAdd (sMul two cfg.capBufDur) (sDiv s1 cfg.rate)
   sMul (sExp maxClockLogRateK) (sAdd (sAdd device target) (sAdd wait capture))
 
-/-- All possible left edges of a failed quarter-window for one captured frame. -/
+/-- All possible left edges of a failed probe interval for one captured frame. -/
 def searchSpan (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
   let e := sExp maxClockLogRateK
   let age := outputSyncAge cfg p r
@@ -2662,7 +2668,7 @@ def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0, 0⟩
 def MarkBudget.retry (z : K) : MarkBudget K :=
   ⟨z, macExhaustionK prior.failureCap, 0, 0⟩
 
-/-- A failed quarter must contain at least k+1 disjoint attempts with
+/-- A failed probe interval must contain at least k+1 disjoint attempts with
 bounded draws. This threshold is only used in the proof. -/
 def MarkBudget.repeated (z : K) (k : Nat) (width : Nat := 0) : MarkBudget K :=
   { MarkBudget.retry z with maxQuiet := k, cluster := width }
@@ -2838,10 +2844,9 @@ def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let terms := sAdd (outageMixTerm pi bound pairs half) (outageMixTerm pi bound pairs (sNeg half))
   sMin (separateOutageStarts pi bound pairs) (sMul queueModulationRatio (sDiv terms two))
 
-/-- A reply in the last quarter bounds the age of the sender update.
-After the first observation, the last quarter of a completed half
-window, or a gap before rotation, fits within one window of that
-update. The initial observations have a separate finite charge. -/
+/-- One probe interval bounds the age of the sender update. One
+more synchronization window covers either choice of active minima.
+The initial observations have a separate finite charge. -/
 def headerLookback (p : DerivedParams K) : K :=
   sAdd p.knobs.syncWin (probeWindow p)
 
@@ -2991,14 +2996,14 @@ def survivingExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound 
 
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping
-quarters, so charge it once in the entire admission history. -/
+intervals, so charge it once in the entire admission history. -/
 def blockedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) (slots m : Nat) : K :=
   let leg := slotExposure cfg p d load rate
   let all := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sDiv all (AlgScalar.ofNat (attempts p d - m + 1)))
 
 /-- On the remaining histories select slots before inspecting private
-packet draws. Only possible quarter starts need a union bound. -/
+packet draws. Only possible interval starts need a union bound. -/
 def selectedRisk (slots : Nat) (z : K) (m k : Nat) : K :=
   let tail := quietTail (trialRisk (.retry z)) m k
   sMin s1 (sMul (AlgScalar.ofNat slots) tail)
@@ -3021,7 +3026,7 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
       (sDiv (sSub (risk (a+1)) base) (AlgScalar.ofNat (a+1)))
 
 /-- m sets the intercept at the old packet allowance. N is the
-number of attempts guaranteed in any failed quarter. The maximum
+number of attempts guaranteed in any failed probe interval. The maximum
 at zero exposure avoids any reliance on numeric monotonicity. -/
 def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat) : ExposureLine K :=
   let n := attempts p d

@@ -1055,7 +1055,7 @@ omit hp in
 /-- Weight the stricter private test by the probability of exposure
 to ordinary drops in the settled part of betweenLoss. For a timely
 original, the remaining failures must exceed the count threshold and
-span the specified number of attempt lengths within one quarter. -/
+span the specified number of attempt lengths within one probe interval. -/
 theorem settledBetween_add_drops_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)

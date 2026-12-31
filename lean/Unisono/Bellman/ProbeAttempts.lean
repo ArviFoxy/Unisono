@@ -10,7 +10,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightProbCore
 /-!
 # Pricing repeated private extremes at the actual probe deadlines
 
-Align a grid to the capture of each frame. Every failed quarter contains
+Align a grid to the capture of each frame. Every failed probe interval contains
 a whole run on that grid. Charge runs with few bounded private draws
 to the binomial tail. Optionally also charge runs with every bounded
 attempt in one short block. The rest need disjoint failures with
@@ -32,7 +32,7 @@ set_option linter.concreteInstances false
 local notation "E" => Real.exp maxClockLogRate
 local notation "D" => Real.exp (-maxClockLogRate)
 
-/-- Left-align at the first grid point at or after the quarter boundary.
+/-- Left-align at the first grid point at or after the probe interval boundary.
 The last attempt must end strictly before the right boundary. -/
 theorem aligned {a y w s L : ℝ} (hL : 0 < L) (hs : L < s)
     (ha : a ≤ y) (hy : y + s ≤ a + w) :
@@ -299,7 +299,7 @@ theorem bounded_of_quiet {d x : ℝ} {z : MarkBudget ℝ} {n : ℕ}
   · linarith only [hl]
 
 /-- More than k disjoint exchange intervals inside a single failed
-quarter, each with the indicated obstruction. The first and last starts
+probe interval, each with the indicated obstruction. The first and last starts
 span at least width attempt lengths. The open left endpoint prevents
 one transmission from serving two witnesses. -/
 def failedCell (purpose : ProbeUse) (n : ℕ) (d : ℝ) (k width : ℕ) (P : ℝ → Prop) : Prop :=

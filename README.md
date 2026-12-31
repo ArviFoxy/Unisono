@@ -730,8 +730,9 @@ The line marked `including retry exhaustion` pays enough to rule out
 exhausted link-layer retries as the sole cause of a remaining probe
 failure. A short deadline can charge many routes for propagation.
 A long deadline leaves fewer attempts in the same clock window.
-The proof counts disjoint attempts in a sliding quarter of the
-synchronization window. The finite log uses cells half this long to
+The proof counts disjoint attempts in a sliding interval set by the
+sender's stored minima and the age limit for a published clock
+estimate. The finite log uses cells half this long to
 certify coverage at any alignment. A gap in the log can therefore
 leave the replay inconclusive even when the sender has enough replies.
 The evaluator also checks the first deadline on its grid that covers
@@ -820,119 +821,60 @@ window the remaining budget could cover if all other open costs were
 zero. The actual probability is still unknown. These proof parameters
 change neither the receiver nor the five objective weights.
 
-The [`request exposure` and `request combined` rows](docs/theorems.md#probe-slots-exposed-to-link-outages)
-price a failed clock check. In the 48 kHz HiFi example the largest
-round-trip cutoff for original packets is 11.67 ms. The first probe
-deadline on the grid above it is 12.86 ms. This leaves 32 opportunities
-for a probe and reply per quarter of the synchronization window.
-Different quarters can overlap. The proof first counts affected
-opportunities on one grid of 452 slots covering 51 seconds.
-The receiver never sees the grid or the outages.
+The [probe exposure analysis](docs/theorems.md#probe-slots-exposed-to-link-outages)
+uses the same replies as playback. The 48 kHz HiFi example has a
+15 s synchronization window and a 6 s age limit for published clock
+estimates. Each reply must pass a separate 3.75 s age check. A gap
+between rotations contains no valid replies, so the proof can slide
+the half-window covering the stored minima across that gap. It can
+then check for a timely reply every 6 s, up from 3.75 s.
 
-The `exposure` calculation sets aside nine attempts clear of link
-outages. If fewer than nine are available, at least 24 slots were
-affected. It prices those outages and the packet draws on the nine
-attempts separately. Accounting for both short and long outage
-durations lowers the outage allowance from 8,497.72 to 4,563.78
-output slots/s. Packet draws add 185.67 slots/s.
+At the first probe deadline above the largest original-packet
+round-trip cutoff (12.857 ms versus 11.667 ms), this gives 52 disjoint
+attempts per interval, up from 32. All possible intervals for a
+capture use one grid of 386 slots. The
+[`request header` test](docs/theorems.md#which-probes-can-affect-a-timely-header)
+needs only 187 slots after the first observations. These grids are
+used to prove a bound. They do not change the sender or receiver.
 
-The `combined` calculation uses the number of affected slots. When
-none were affected, all 32 attempts can be checked. In this example,
-a remaining failure then requires at least **12** separate obstructions
-such as late replies, up from one. With more outages, the proof has
-fewer clear attempts to check. At 28 affected slots the allowance
-covers the whole failure. The combined allowance is 4,082.35 slots/s,
-a reduction of 667.09 slots/s over the separate prices.
+The evaluator reports the following Float allowances in equivalent
+output slots per second for this example. It selects ten attempts
+and requires at least one remaining obstruction. Each row includes
+the preceding queues. Each has a different event left to bound.
 
-The [`request stalls` rows](docs/theorems.md#including-mac-stalls)
-also cover time spent waiting behind earlier transmissions at the
-network interface. A packet can wait on the host first, so the proof
-checks the interface when the host releases the packet. In the same
-example this costs an additional 1,283.27 slots/s, bringing the total
-to 5,365.62 slots/s. Counting stalls on routes already covered by the
-round-trip allowance would add another 11,719.47 slots/s.
+| Probe calculation | Queues and private packet draws per second |
+|---|---:|
+| `request exposure` charges link outages and packet draws separately | 2,218.64 |
+| [`request combined`](docs/theorems.md#joint-price-for-outages-and-packet-draws) uses the actual count of affected slots | 1,990.29 |
+| [`request stalls`](docs/theorems.md#including-mac-stalls) adds network interface stalls | 2,631.46 |
+| `request header` uses the shorter history including stalls | 1,275.41 |
+| [`request fifo`](docs/theorems.md#including-directed-link-pauses) adds directed link pauses | 4,282.82 |
+| [`request hosts`](docs/theorems.md#including-both-hosts) adds both hosts' OS pauses | 9,661.92 |
+| [`request storms`](docs/theorems.md#including-medium-and-shared-channel-storms) adds radio congestion | 11,899.56 |
+| [`request surviving`](docs/theorems.md#host-and-channel-costs-on-timely-routes) excludes routes already paid for | 11,356.96 |
 
-The [`request header` rows](docs/theorems.md#which-probes-can-affect-a-timely-header)
-use the time when the sender must prepare a timely original's clock
-header. In this example, that happens within 25.013 ms of capture.
-Once the sender has a valid reply more than six quarter-windows old,
-it suffices to check the last five quarters for timely replies.
-The first observations have a separate finite cost. This leaves
-167 slots to check, still with 32 attempts per quarter. Including
-stalls, the allowance falls from 5,365.62 to 1,920.96 slots/s.
+[`request guarded`](docs/theorems.md#the-sync-guard-and-the-path-mean)
+uses the lower of two synchronization charges on the same histories.
+[`request interface`](docs/theorems.md#fixed-interface-delays-on-clear-paths)
+also prices fixed delays on both network interfaces. At a propagation
+cutoff of 11.667 ms, the interface charge is 3.79 slots/s. Only about
+0.595 ms remains across both directions for all varying delays.
 
-These are proof allowances evaluated in Float. See `Playback` for
-simulated misses. In this example the remaining service cost, probe
-failures and excess clock error together must cost less than 17,416.96
-units/s to establish savings over silence. This uses service before
-credit for buffer increases. Deducting that credit and paying a
-separate allowance for those increases leaves 17,404.23 units/s.
-The first comparison is always at least as strong.
+The [`request beacons` calculation](docs/theorems.md#beacon-waits-on-admission-probes)
+can charge more routes up front to leave more time per beacon.
+At a 5 ms cutoff, it reserves 1.815 ms per beacon and leaves 3.631 ms
+across both directions for jitter, dynamic propagation and retries.
+The queue and private draw allowance falls to 8,370.16 slots/s.
+After the propagation, drop, interface and beacon charges, the
+remaining budget is **4,864.69 units/s plus spare delivery credit**.
+The shorter probe interval in revision `de746bd` left 813.16 units/s
+at the same deadline and cutoff.
 
-The [`request fifo` rows](docs/theorems.md#including-directed-link-pauses)
-also cover pauses between leaving the host and reaching the network
-interface. For the outgoing ping, the host must release it within the
-one-way deadline or the host alone explains the delay. This shortens
-the queue window and saves 1,002.17 slots/s over using the whole
-round trip for both directions. The resulting allowance for the queues and
-private packet draws is 6,361.95 slots/s.
-
-With credit for the full source prefix, that leaves 13,175.87 units/s
-plus spare delivery credit for service costs, the remaining probe
-failures and excess clock error.
-
-The [`request hosts` rows](docs/theorems.md#including-both-hosts)
-also charge OS pauses at both ends of the probe. Each host appears
-once per round trip, covering both sending and receiving. A late
-packet on a clear attempt must already have been late at the receiving
-kernel. In this example the additional allowance is 7,943.22 equivalent
-slots/s. That leaves 5,232.65 units/s plus spare delivery credit.
-
-The [`request storms` rows](docs/theorems.md#including-medium-and-shared-channel-storms)
-cover both transmitting hosts and the radio channel they share.
-One window covers the channel for the ping and reply together.
-In this example that saves 1,692.17 equivalent slots/s compared
-with charging the channel twice. With full source credit, the
-remaining budget is 1,928.36 units/s plus spare delivery credit
-for unpaid service, delays on a clear path and excess clock error.
-
-The [`request guarded` rows](docs/theorems.md#the-sync-guard-and-the-path-mean)
-keep the same delivery calculation. They take the lower of two
-synchronization charges. In the HiFi example, at zero remaining clock
-excess, that increases the budget to 2,705.29 units/s plus spare credit.
-The second calculation charges failures per speaker, so its saving
-depends on the joint behavior of the two clock histories.
-
-The [`request interface` rows](docs/theorems.md#fixed-interface-delays-on-clear-paths)
-price the fixed transmit and receive delays of both network interfaces.
-For the same HiFi example, the sixth moment charges 3.79 equivalent
-missed slots/s. That leaves 2,701.50 units/s plus spare credit for
-unpaid service, time-varying delays and excess clock error. The proof
-keeps the actual retry probability on each leg. At the failure cap
-and median scales the packet allowance alone exceeds the deadline.
-
-The [`request surviving` rows](docs/theorems.md#host-and-channel-costs-on-timely-routes)
-charge host pauses and shared channel storms only on routes where
-the base round trip fits. In the HiFi example this saves another
-801.25 equivalent slots/s and leaves **3,502.75 units/s plus spare
-credit**. This is a reduction in the proof's allowance. Playback
-decisions and all five objective weights stay the same.
-
-The [`request beacons` rows](docs/theorems.md#beacon-waits-on-admission-probes)
-also price the wait for the next network beacon. A shorter propagation
-cutoff charges more routes up front and leaves more time for the rest.
-At the 5 ms cutoff the HiFi example allows about 1.815 ms per beacon
-and leaves about 3.631 ms across both legs for jitter, dynamic propagation
-and retries.
-After charging 707.67 equivalent slots/s for beacons, **813.16 units/s
-plus spare credit** remain for those delays, unpaid service and clock
-error. The cutoff is a proof parameter.
-
-Each choice of history and queues changes which failures remain.
-The earlier bound takes the least of ten complete estimates. The
-beacon calculation uses the shorter header history and all queues.
-Only two of 238 HiFi rows have a positive budget before unresolved
-costs and spare credit. Savings over silence are still open.
+This budget must cover unused service, the remaining probe failures
+and excess clock error together. Only 36 of 462 HiFi rows have a
+positive budget before these costs and spare credit. None do for
+LipSync, Monitor, Video or Stage. The proof still does not establish
+savings over silence. See `Playback` for simulated misses.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
@@ -1016,7 +958,7 @@ on covered frames from 5.71 to 5.19 ms in this HiFi example. This
 reduces the synchronization and timing bounds on the same playback.
 
 Before adding directed link pauses, the `request header` row has a
-`full source` budget of 17,616.86 units/s plus the long-run lower rate
+`full source` budget of 18,279.07 units/s plus the long-run lower rate
 of spare credit. Rounding can consume the extra 199.90 units/s.
 Proving savings still requires bounds on the remaining service
 charge, probe failures and clock error over the full prior.

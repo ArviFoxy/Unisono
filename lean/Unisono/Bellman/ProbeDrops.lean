@@ -699,7 +699,7 @@ local notation "V" => E * kn.syncWin
 omit pop support [DecidableEq H] in
 include hk in
 private theorem span_nonneg : 0 ≤ span tp :=
-  add_nonneg (add_nonneg hk.syncWin_pos.le hk.syncWin_pos.le)
+  add_nonneg (add_nonneg hk.syncWin_pos.le (div_nonneg hk.syncWin_pos.le (add_nonneg zero_le_one zero_le_one)))
     (tightParams_fenceAge_pos dep la c hk).le
 
 omit pop support [DecidableEq H] in
@@ -1063,7 +1063,7 @@ theorem physical_of_retry {d cut z x : ℝ} {n : ℕ} (hf : Fits tp d)
 
 include hk in
 /-- A nonzero residual identifies at least k+1 disjoint attempts in
-one open quarter. Each has a physical obstacle on a real ping or its first
+one open probe interval. Each has a physical obstacle on a real ping or its first
 eligible reply, even after paying for private draws and ordinary drops. -/
 theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
     (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
@@ -1317,7 +1317,7 @@ theorem obstacle_of_attempt {d z x forward : ℝ} {screen : ProbeScreen} (hf : F
   exact ⟨s,hs,hy,.inr hw⟩
 
 include hk in
-/-- The residual in both comparisons requires a quarter-window with more than
+/-- The residual in both comparisons requires a probe interval with more than
 k disjoint intervals hit by the physical process. The conclusion
 does not use any sender or receiver decision. -/
 theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
@@ -1333,7 +1333,7 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
 /-- A test on the world path. Only the clocks, capture times, route
 and physical packet fields are read. No policy, sent log or actual
 packet index is needed. Every split of the delivery budget between
-the legs must admit a quarter with enough disjoint obstructions. -/
+the legs must admit a probe interval with enough disjoint obstructions. -/
 def obstructed (d cut z : ℝ) (k width n : ℕ) : Prop :=
   dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
     ∀ forward ≤ d, failedCell dep la c kn p r .admission n d k width fun x =>
@@ -1415,7 +1415,7 @@ include hk in
 /-- The first and last physical obstructions are more than
 max(k, width) − 1 attempt lengths apart at the fastest clock rate
 when at least one of these parameters is positive. Both are in
-the same quarter and inside the frame's release window. -/
+the same probe interval and inside the frame's release window. -/
 theorem obstructed_span {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
     (hp : obstructed dep la c kn r p d cut z k width n) (hk' : 0 < max k width)
     {forward : ℝ} (hforward : forward ≤ d) :
