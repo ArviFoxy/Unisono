@@ -2455,6 +2455,34 @@ def releaseWindow (cfg : AlgConfig H R K) (p : DerivedParams K) (d : K) : K :=
   let e := sExp maxClockLogRateK
   sAdd (sAdd (sMul e (sAdd (span p) p.knobs.syncWin)) (sDiv e cfg.rate)) d
 
+/-- A shift by this many source frames covers the entire admission
+history even at the fastest capture rate. -/
+def historyShift (cfg : AlgConfig H R K) (p : DerivedParams K) : Nat :=
+  let e := sExp maxClockLogRateK
+  let width := sAdd (sMul e (span p)) (sMul e p.knobs.syncWin)
+  AlgScalar.floorNat (sMul (sMul e cfg.rate) width) + 1
+
+/-- Multiply the frame count by the longest possible frame duration.
+This is also the maximum overlap factor in the service accounting. -/
+def historyDuration (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  sMul (sDiv (sExp maxClockLogRateK) cfg.rate) (AlgScalar.ofNat (historyShift cfg p))
+
+/-- Full-prior incoming outage work per second in one direction. -/
+def outageLoad : K :=
+  let endpoints := sAdd s1 s1
+  let work := queueMoments prior.linkLoadCap endpoints networkVariance prior.outageLoad prior.outage
+  sMul queueModulationRatio work.1
+
+/-- Charge the time either directed outage queue spends draining in
+the admission history. A continuous outage of length gap uses up the
+whole charge, even if the affected direction changes during it. -/
+def sustainedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (gap : K) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    if AlgScalar.lt s0 gap then
+      let leg := sMul (historyDuration cfg p) outageLoad
+      sMin s1 (sMul (sDiv s1 gap) (sAdd leg leg))
+    else s1
+
 /-- Exponential bound on the chance that any regime in the window
 allows an ordinary drop despite a private uniform of at least exp(-z).
 The modulation of the drop logit is at most one. The two directions

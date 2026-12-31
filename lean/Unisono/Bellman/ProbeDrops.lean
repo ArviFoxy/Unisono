@@ -701,6 +701,10 @@ private theorem admission_le_one (d cut : ℝ) (z : MarkBudget ℝ) (p : U) (n :
   unfold admissionResidual filteredFailure remainingFailure
   split_ifs <;> first | exact le_rfl | exact zero_le
 
+theorem screenedResidual_le_one (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) :
+    screenedResidual dep la c kn r d cut z y k width p n ≤ 1 :=
+  le_trans tsub_le_self (admission_le_one dep la c kn r _ _ _ p n)
+
 private theorem admission_screen (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) :
     admissionResidual dep la c kn r d cut (.repeated z k width) p n ≤
       screenedPaid dep la c kn r d cut z y k width p n + screenedResidual dep la c kn r d cut z y k width p n := by
@@ -749,12 +753,18 @@ theorem physicalRate_antitone {l wider : Fin R → ℕ}
     split <;> first | exact le_rfl | exact zero_le
   exact le_rfl
 
-def physicalShare (pairs : ℕ) :=
+/-- Combine the propagation and private draw charges with a bound
+on the remaining physical failures. -/
+def withPhysicalRate (pairs : ℕ) (remaining : ℝ≥0∞) :=
   ENNReal.ofReal (speakerMean fun j =>
     admissionShare cfg tp j Real.pi (δ j) (cut j) (.repeated (z j) (k j) (width j)) pairs) +
   (ENNReal.ofReal (speakerMean fun j =>
       screenedDropShare cfg tp j Real.pi (δ j) (cut j) (z j) (β j) (y j) (α j) (k j) (width j)) +
-    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)))
+    remaining)
+
+def physicalShare (pairs : ℕ) :=
+  withPhysicalRate dep la c kn δ cut z β y α k width pairs
+    (frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)))
 
 include hk in
 /-- The ordinary loss charge is unconditional. The residual is a
@@ -1023,7 +1033,7 @@ theorem physicalRate_le_obstructed (δ cut z y : Fin R → ℝ) (k width : Fin R
   by_cases he : screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n = 0
   · rw [he]; exact zero_le
   rw [ite_eq_left (screenedResidual_obstructed dep la c kn hk j ω (hf j) (hy j) he)]
-  exact le_trans tsub_le_self (admission_le_one dep la c kn j _ _ _ ω n)
+  exact screenedResidual_le_one dep la c kn j _ _ _ _ _ _ ω n
 
 omit [DecidableEq H] pop support in
 private theorem spaced_ends {w : ℝ} {xs : Finset ℝ}

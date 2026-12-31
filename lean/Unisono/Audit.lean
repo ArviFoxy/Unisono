@@ -876,6 +876,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Transit.settledBetween_add_buffer_min_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.excess_le_buffer_min,
     ``Unisono.Solutions.Tight.Bellman.Transit.controller_add_buffer_min_le,
+    ``Unisono.Solutions.Tight.Bellman.Transit.settledBetween_add_sustained_le,
+    ``Unisono.Solutions.Tight.Bellman.Transit.excess_le_sustained,
+    ``Unisono.Solutions.Tight.Bellman.Transit.controller_add_sustained_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.controller_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.allLosses_le,
     ``Unisono.Solutions.Tight.Bellman.betweenLoss_le_receiver,
@@ -1529,6 +1532,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.physicalRate_antitone,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.physicalRate_le_obstructed,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.obstructed_span,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.sustainedPaid_rate,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.intermittent_witness,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.physicalShare_le_sustained,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.attemptShare_le_physical,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.shortfall_le_delivery,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.packetRate_le,
@@ -1723,6 +1729,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.served_pair_ge,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.quietTail_zero,
     ``Unisono.Solutions.Tight.Bellman.Opening.fill_eq,
     ``Unisono.Solutions.Tight.sharedRoute_law,

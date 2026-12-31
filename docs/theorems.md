@@ -4760,6 +4760,86 @@ on Z would be about 87.543 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
+#### Sustained link outages
+
+Two separated probe failures can belong to the same long link outage.
+[`ProbeGrid.served_pair_ge`](../lean/Unisono/Bellman/ProbeOutage.lean)
+counts the time the two directed outage queues spend draining. For
+cumulative incoming work X, set F(t) = X(t) − backlog(X, t). If at
+least one queue is busy at every instant in [a, b], the two increments
+of F sum to at least b − a. The busy direction can change arbitrarily
+often. This uses no independence of the two links.
+
+Write gⱼ for the lower bound on separation from
+[`obstructed_span`](../lean/Unisono/Bellman/ProbeDrops.lean). For capture time tₙ,
+sum the two increments over [tₙ − L₀, tₙ + V] and call the result Rⱼₙ.
+The following quantities cover the entire probe history in true time.
+
+    L₀ = E × (2 × syncWin + fenceAge)       V = E × syncWin
+    N = floor(E × f × (L₀ + V)) + 1        A = N × E / f
+
+For a remote speaker with gⱼ > 0, subtract min(1, Rⱼₙ / gⱼ)
+from the screened residual on that frame, stopping at zero. This
+retains partial credit even across several short outages. Let
+O_intermittent be the remaining rate. For any split of the deadline
+between directions, `intermittent_witness` locates two obstructions
+more than gⱼ apart with an instant strictly between them when both
+outage queues are empty. A storm, a late reply or another outage can
+still block the exchange.
+
+To handle overlapping histories, shift by N captures. Even the fastest
+source clock takes at least L₀ + V seconds for that shift. Summing
+differences of F at shifted and original window starts counts each
+second of service at most N times. Each frame has weight at most E / f.
+For a horizon T, work served over [−L₀, T + V] is bounded by new
+arrivals plus initial backlog. For sufficiently large T the initial
+contribution is at most min(2T, backlog(X, −L₀)). Dividing by T and
+applying dominated convergence removes it without requiring a finite
+mean initial backlog.
+
+Let ρ = `ProbeGrid.outageLoad` bound the mean incoming outage work
+per second in one direction under the full prior.
+`sustainedPaid_rate` and `physicalShare_le_sustained` give
+
+    Dⱼ = min(1, 2 × A × ρ / gⱼ)
+    O_physical ≤ meanⱼ Dⱼ + O_intermittent.
+
+The allowance is zero for a local speaker and one for a remote
+speaker when gⱼ ≤ 0. [`Transit.settledBetween_add_sustained_le`,
+`controller_add_sustained_le` and `excess_le_sustained`](../lean/Unisono/Bellman/Transit.lean)
+make this substitution in H for the settled Bellman loss, the
+implemented controller and the comparison with any admissible policy.
+The charge uses the existing missed-sample weight.
+
+For the 48 kHz HiFi replay prior at 14.285714 ms and nine required
+failures, `request sustained` selects width 20 and a second threshold
+of 27/32. At gⱼ ≈ 2.173 s, A ≈ 51.077 s and ρ ≈ 0.004148 s/s,
+the allowance is 9,365.60 slots/s. This leaves 3,362.01 of the
+12,727.62 cost units/s on the corresponding `request cluster` line.
+With these Float evaluations, the separate synchronization bound
+would establish savings if the following sum were below 3,362.01.
+
+    S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
+
+All three rates still need bounds. The width with the largest remaining
+budget need not give the smallest total bound, since O_intermittent
+depends on the width.
+
+**Reading the replay diagnostics.** A zero service deficit means the
+earlier allowances covered that part of the loss. A gap can still occur.
+For example, run `unified-eval --proof-prior --profile HiFi --warm 40
+--history 0 --seconds 12 --drain 3 --windows --runs 1 --seed N`
+for N from 0 through 31. All 32 draws reported zero for
+`QuotaBalance.toProbes` and `FreshBalance.serviceCostPerSec`.
+Only 25 draws had zero misses. Across both speakers there were 82,814
+silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
+Seed 0 alone had 77,248 silent outputs. The requested audio was
+unavailable for 76,729 of them. To exercise the clock test, rerun
+seed 14 with `--net-tilt 3 --transit-us 2000000`. One speaker lacks
+a fresh clock for all 575,999 slots and `toProbes` counts 339,362
+after credit. This stress run is outside the 32 draws. Neither
+experiment establishes a rate under the full prior.
+
 #### Synchronization from two local readings
 
 For a source frame and two speakers let Y be the difference between

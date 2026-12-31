@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.SenderClock
-public import Unisono.Bellman.ProbeDrops
+public import Unisono.Bellman.ProbeOutage
 public import Unisono.Bellman.TransitDirection
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -962,6 +962,18 @@ local notation "physicalBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
     ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β screen α maxQuiet width pairs)
 
+local notation "sustainedBill" pairs:max => (c.missed : ℝ≥0∞) *
+  (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+    ProbeGrid.sustainedEstimate dep la c kn δ (fun j => Gates.longest (cuts j))
+      limit β screen α maxQuiet width pairs)
+
+omit [Fintype H] hcut hc hb hp hfit in
+include hk in
+private theorem physicalBill_le_sustained (pairs : ℕ) :
+    physicalBill pairs ≤ sustainedBill pairs :=
+  mul_le_mul_right (mul_le_mul_right (ProbeGrid.physicalShare_le_sustained dep la c kn hk δ
+    (fun j => (cuts j).longest) limit β screen α maxQuiet width hR pairs) _) _
+
 omit hcut hc hb hp hfit in
 include hk in
 private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ β j)
@@ -1108,6 +1120,47 @@ theorem controller_add_buffer_min_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < rat
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β screen α maxQuiet width hcells hδ hf ht hd hz hβ hy hα pairs hr hh) le_rfl
+
+omit hp in
+/-- In the settled Bellman term, price sustained link outages by the
+work of both directed queues over the actual capture histories. -/
+theorem settledBetween_add_sustained_le (pairs : ℕ) {ratio h : ℝ}
+    (hr : 0 < ratio) (hh : 0 ≤ h) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (bufferMin pairs ratio h + sustainedBill pairs) :=
+  (settledBetween_add_buffer_min_le dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β screen α maxQuiet width hcells hδ hf ht hd hz hβ hy hα pairs hr hh clip n).trans
+    (add_le_add le_rfl (add_le_add le_rfl
+      (physicalBill_le_sustained dep cuts hR la c hk δ limit β screen α maxQuiet width pairs)))
+
+omit hp in
+/-- Retain the same sender and continuation costs against an admissible
+competitor. Only intermittent failures remain in the probe residual. -/
+theorem excess_le_sustained (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (bufferMin pairs ratio h + sustainedBill pairs) - frac * gross)) atTop := by
+  refine (excess_le_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β screen α maxQuiet width hcells hδ hf ht hd hz hβ hy hα pairs hr hh hσ).trans
+    (liminf_le_liminf (Eventually.of_forall fun _ => ?_))
+  exact add_le_add le_rfl (min_le_min le_rfl (tsub_le_tsub_right
+    (add_le_add le_rfl (add_le_add le_rfl
+      (physicalBill_le_sustained dep cuts hR la c hk δ limit β screen α maxQuiet width pairs))) _))
+
+/-- The same work charge bounds the implemented controller under the
+full prior after including late device callbacks. -/
+theorem controller_add_sustained_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (bufferMin pairs ratio h + sustainedBill pairs + late) :=
+  (controller_add_buffer_min_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ
+    limit β screen α maxQuiet width hcells hδ hf ht hd hz hβ hy hα pairs hr hh).trans
+    (add_le_add le_rfl (add_le_add (add_le_add le_rfl
+      (physicalBill_le_sustained dep cuts hR la c hk δ limit β screen α maxQuiet width pairs)) le_rfl))
 
 end Buffer
 

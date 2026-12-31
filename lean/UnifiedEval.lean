@@ -5625,6 +5625,15 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.macCut ⟨limit, 2, 0, 0⟩ == 1 && ProbeGrid.macCut ⟨limit, -1, 0, 0⟩ < 1 &&
       ProbeGrid.markTail ⟨limit, 1/2, 0, 0⟩ > ProbeGrid.markTail (.ordinary limit))
     "charge one original transmission and all retries without weakening the other mark thresholds"
+  let steps := (ProbeGrid.historyShift cfg test).toFloat
+  let history := fast * (ProbeGrid.span test + test.knobs.syncWin)
+  let legWork := ProbeGrid.historyDuration cfg test * ProbeGrid.outageLoad
+  let pay := ProbeGrid.sustainedShare cfg test 0
+  check ((steps-1)/(cfg.rate*fast) ≤ history && history < steps/(cfg.rate*fast) &&
+      close (ProbeGrid.historyDuration cfg test) (steps*fast/cfg.rate) &&
+      0 < legWork && pay 0 == 1 && pay legWork == 1 && close (pay (8*legWork)) (1/4) &&
+      ProbeGrid.sustainedShare {cfg with host := fun _ => cfg.sender} test 0 0 == 0)
+    "cover the full capture history, count both outage queues and cap the share at one"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
@@ -11154,6 +11163,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     if rate == 1 || k == n then break
     -- Keep the count requirement. Also exclude one short cluster
     -- anywhere in the quarter, including one touching either end.
+    let mut strongest : Option (Float × Nat × Float × Float × Nat) := none
     for width in [k+1:n+1] do
       let spread := ProbeGrid.obstructionSpan p d width
       let joint := speakerMean fun r =>
@@ -11169,7 +11179,19 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"threshold fraction {i}/{n+1} private slots/s {fmtCharge (fast*joint) 6} " ++
         s!"drop slots/s {fmtF (fast*cover) 6} remaining cost/s {fmtF left 6} " ++
         "(fresh service, dispersed failures and clock overlap open)")
+      let share := speakerMean fun r => ProbeGrid.sustainedShare cfg p r spread
+      let after := left - outageCost * share
+      unless 0 ≤ share && share ≤ 1 && after.isFinite && after ≤ left do
+        throw (IO.userError "Invalid sustained outage allowance")
+      if strongest.all (fun t => t.1 < after) then
+        strongest := some (after,width,spread,share,i)
       if joint == 1 then break
+    if let some (after,width,spread,share,i) := strongest then
+      IO.println (s!"{label} request sustained at {fmtF (1000*d) 6} ms, required {k+1} " ++
+        s!"width {width} span ms {fmtF (spread*1000) 6} threshold fraction {i}/{n+1} " ++
+        s!"history s {fmtF (ProbeGrid.historyDuration cfg p) 6} work per leg s/s " ++
+        s!"{fmtF (ProbeGrid.outageLoad : Float) 9} sustained slots/s {fmtF (fast*share) 6} " ++
+        s!"remaining cost/s {fmtF after 6} (fresh service, failures across a clear instant and clock overlap open)")
     last := rate
 
 /-- The grid is only for reporting. No cut enters the policy. -/

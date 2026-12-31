@@ -759,6 +759,17 @@ the remaining failures. Several short outages still can. The
 [extra allowance](docs/theorems.md#repeated-probe-attempts) affects
 only the proof.
 
+The [`request sustained` rows](docs/theorems.md#sustained-link-outages)
+use the time spent clearing link outages in both directions. For each
+failure count in the width sweep, the evaluator reports the
+width that leaves the most budget after this allowance. `work per leg`
+bounds incoming outage work in seconds per second in one direction.
+`sustained slots/s` is a conservative allowance for both directions.
+See `Playback` for simulated misses. The remaining budget must cover
+unused fresh audio, clock error beyond the initial allowance and
+failures that persist across a moment when both outage queues are
+clear. The cost of those failures can also depend on the width.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously
