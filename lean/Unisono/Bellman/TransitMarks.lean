@@ -705,7 +705,7 @@ private def legCost (τ s a : ℝ) (Y : U → ℝ) (p : U) : ℝ≥0∞ :=
 
 local notation "law" => (unifiedMeasure : Measure U)
 local notation "cost" => legCost dep (j := j) B
-local notation "tail" => forcedMuteProbUpper Real.pi
+local notation "tail" => routeTail Real.pi
 
 private theorem initial_mean {τ s : ℝ} (hb : 0 < B) (ht : s*B < τ) (pairs : ℕ)
     {Y : U → ℝ} (hy : Bound S Y (means Real.pi B pairs).total) :
@@ -716,7 +716,7 @@ private theorem initial_mean {τ s : ℝ} (hb : 0 < B) (ht : s*B < τ) (pairs : 
       (τ-s*B) * tail B pairs + (means Real.pi B pairs).total := by
     change (τ-s*B) * (tail B pairs + (means Real.pi B pairs).total / (τ-s*B)) = _
     rw [mul_add,mul_div_cancel₀ _ hd.ne']
-  rw [he, ENNReal.ofReal_add (mul_nonneg hd.le (rttTail_nonneg B pairs)) hy.pos]
+  rw [he, ENNReal.ofReal_add (mul_nonneg hd.le (routeTail_nonneg B pairs)) hy.pos]
   have h (p : U) : cost τ s B Y p =
       rttLayer dep j B (τ-s*B) p.1 + (S).indicator (fun q => ENNReal.ofReal (Y q)) p := by
     unfold legCost rttLayer
@@ -731,7 +731,7 @@ private theorem initial_mean {τ s : ℝ} (hb : 0 < B) (ht : s*B < τ) (pairs : 
     (measurable_rttLayer dep j B (τ-s*B)).comp measurable_fst
   rw [lintegral_add_left hm,
     lintegral_unified_fst (measurable_rttLayer dep j B (τ-s*B))]
-  exact add_le_add (rttLayer_mass dep hj hb hd.le pairs) hy.avg
+  exact add_le_add (rttLayer_mass_le dep hd.le (routeTail_bound hj hb pairs)) hy.avg
 
 omit hj support in
 private theorem legCost_step {τ s a b : ℝ} (hs : 0 ≤ s) (hab : a ≤ b) (ha : a ≤ B)
@@ -797,8 +797,8 @@ private theorem lower_reference {τ s a δ q : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ 
   refine le_trans (lintegral_mono he) ?_
   rw [lintegral_add_left hm, lintegral_unified_fst (measurable_rttLayer dep j (a-δ) (s*δ)),
     add_comm, ENNReal.ofReal_add (mul_nonneg (sub_nonneg.mpr ht.le) hq)
-      (mul_nonneg hu (rttTail_nonneg _ _))]
-  exact add_le_add hx (rttLayer_mass dep hj hd hu pairs)
+      (mul_nonneg hu (routeTail_nonneg _ _))]
+  exact add_le_add hx (rttLayer_mass_le dep hu (routeTail_bound hj hd pairs))
 
 private theorem layer_mean {τ s δ : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ) (pairs : ℕ)
     {Y : U → ℝ} {F : U → ℝ≥0∞} (h : ∀ p, F p ≤ 1)
@@ -819,7 +819,7 @@ private theorem layer_mean {τ s δ : ℝ} (hs : 0 ≤ s) (hδ : 0 ≤ δ) (pair
       have hp := sub_pos.mpr ((mul_le_mul_of_nonneg_left ha' hs).trans_lt ht)
       let t := (τ - s*a)*q + s*δ*tail (a-δ) pairs
       have hn : 0 ≤ t := add_nonneg (mul_nonneg (sub_nonneg.mpr ht.le) hq)
-        (mul_nonneg (mul_nonneg hs hδ) (rttTail_nonneg _ _))
+        (mul_nonneg (mul_nonneg hs hδ) (routeTail_nonneg _ _))
       have hq' := lower_reference dep hj B hs hδ ht ha he hq pairs hx
       obtain ⟨hv,hv'⟩ := ih (ha'.trans ha) (sub_pos.mp hp) (div_nonneg hn hp.le)
         (by rw [mul_div_cancel₀ _ hp.ne']; exact hq')
@@ -841,7 +841,7 @@ theorem leg_mean {τ s : ℝ} (hb : 0 < B) (hs : 0 ≤ s) (ht : s * B < τ) (pai
     (∫⁻ p, F p ∂law) ≤ ENNReal.ofReal (leg Real.pi τ s B pairs) ∧
     leg Real.pi τ s B pairs ∈ Set.Icc (0 : ℝ) (min 1 (singleLeg Real.pi τ s B pairs)) := by
   have hq : 0 ≤ singleLeg Real.pi τ s B pairs :=
-    add_nonneg (rttTail_nonneg B pairs) (div_nonneg hy.pos (sub_nonneg.mpr ht.le))
+    add_nonneg (routeTail_nonneg B pairs) (div_nonneg hy.pos (sub_nonneg.mpr ht.le))
   have hδ := div_nonneg hb.le (Nat.cast_nonneg (α := ℝ) (pairs+1))
   obtain ⟨hv,hw⟩ := layer_mean dep hj B hs hδ pairs h hl pairs le_rfl ht hq
     (initial_mean dep hj B hb ht pairs hy)

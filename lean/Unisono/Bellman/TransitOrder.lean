@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Kernel
-public import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
+public import Unisono.Bellman.TransitGaussian
 import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
@@ -134,11 +133,11 @@ private theorem layer_bound (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)) (pai
       ← lintegral_add_right _ (hm.const_mul (ENNReal.ofReal inc))]
     exact lintegral_mono (layer_drop t z r.1 x hl hx pairs)
 
-private theorem orderedPass_bound (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)) (pairs : ℕ) :
+private theorem stepPass_bound (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)) (pairs : ℕ) :
     ∫⁻ d, (if z ≤ d then ENNReal.ofReal (standardNormalMass (threshold t (d-z))) else 0) ∂γ ≤
-      ENNReal.ofReal (orderedPass Real.pi t z pairs) := by
+      ENNReal.ofReal (stepPass Real.pi t z pairs) := by
   have h := layer_bound t z hl pairs (2*pairs)
-  unfold orderedPass
+  unfold stepPass
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal (le_max_right ..))
   change _ ≤ ENNReal.ofReal (midpointPass Real.pi t 0 pairs *
     min 1 (centralCdfUpper Real.pi (-z) pairs) - (contrastSum Real.pi t z pairs (2*pairs)).2)
@@ -151,23 +150,69 @@ private theorem orderedPass_bound (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)
   exact le_rfl
 
 
+private theorem reflected_bound (t z : ℝ) (pairs : ℕ) :
+    let sd := Real.sqrt rttMidVar
+    let fail := normalStrips Real.pi z (-t/sd) (firstOrderZ/sd) pairs (2*pairs)
+    (∫⁻ d, (if z ≤ d then ENNReal.ofReal (standardNormalMass (threshold t (d-z))) else 0) ∂γ) +
+      ENNReal.ofReal fail ≤ ENNReal.ofReal (min 1 (centralCdfUpper Real.pi (-z) pairs)) := by
+  intro sd fail
+  have h := normalStrips_lower z (-t/sd) (firstOrderZ/sd) pairs (2*pairs)
+  have hm : Monotone standardNormalMass := fun _ _ he =>
+    measureReal_mono (Set.Iic_subset_Iic.mpr he)
+  have hf : Measurable fun d => if z ≤ d then
+      ENNReal.ofReal (standardNormalMass (threshold t (d-z))) else 0 := by
+    refine Measurable.ite measurableSet_Ici (hm.measurable.comp ?_).ennreal_ofReal measurable_const
+    unfold threshold
+    fun_prop
+  refine le_trans (add_le_add le_rfl h) (le_trans ?_ (upper_tail z pairs))
+  rw [← lintegral_add_left hf, ← lintegral_indicator_one measurableSet_Ici]
+  refine lintegral_mono fun d => ?_
+  by_cases hd : z ≤ d
+  · have he : stripLine z (-t/sd) (firstOrderZ/sd) d = -threshold t (d-z) := by
+      change -t/sd + firstOrderZ/sd * (d-z) = -((t - firstOrderZ*(d-z))/sd)
+      ring
+    have hk : standardNormalMass (threshold t (d-z)) ≤ 1 := measureReal_le_one
+    rw [ite_eq_left hd, ite_eq_left hd, he, mass_reflect,
+      ← ENNReal.ofReal_add (standardNormalMass_nonneg _) (sub_nonneg.mpr hk),
+      add_sub_cancel, ENNReal.ofReal_one, Set.indicator_of_mem (Set.mem_Ici.mpr hd), Pi.one_apply]
+  rw [ite_eq_right hd, ite_eq_right hd, add_zero]
+  exact zero_le
+
+private theorem orderedPass_bound (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)) (pairs : ℕ) :
+    ∫⁻ d, (if z ≤ d then ENNReal.ofReal (standardNormalMass (threshold t (d-z))) else 0) ∂γ ≤
+      ENNReal.ofReal (orderedPass Real.pi t z pairs) := by
+  let mass := min 1 (centralCdfUpper Real.pi (-z) pairs)
+  let sd := Real.sqrt rttMidVar
+  let fail := normalStrips Real.pi z (-t/sd) (firstOrderZ/sd) pairs (2*pairs)
+  rw [orderedPass, midpointRttLogVariance_real]
+  change _ ≤ ENNReal.ofReal (min (stepPass Real.pi t z pairs) (max 0 (mass-fail)))
+  rw [ENNReal.ofReal_min]
+  refine le_min (stepPass_bound t z hl pairs) ?_
+  refine (ENNReal.le_sub_of_add_le_right ENNReal.ofReal_ne_top (reflected_bound t z pairs)).trans
+    (tsub_le_iff_right.mpr ?_)
+  calc
+    ENNReal.ofReal mass = ENNReal.ofReal (mass - fail + fail) := by rw [sub_add_cancel]
+    _ ≤ _ := ENNReal.ofReal_add_le.trans (add_le_add_left (ENNReal.ofReal_le_ofReal
+      (le_max_right ..)) _)
+
 private def inGate (t z d m : ℝ) : ℝ≥0∞ :=
   if z ≤ d ∧ m ≤ threshold t (d-z) then 1 else 0
 
 private theorem gate_integral {Ω : Type*} [MeasurableSpace Ω] {P : Measure Ω}
     [IsProbabilityMeasure P] {D M : Ω → ℝ} (hd : HasLaw D γ P) (hm : HasLaw M γ P)
-    (hi : IndepFun D M P) (t z : ℝ) (hl : 0 ≤ (rttPrivateLoad : ℝ)) (pairs : ℕ) :
-    (∫⁻ θ, inGate t z (D θ) (M θ) ∂P) ≤ ENNReal.ofReal (orderedPass Real.pi t z pairs) := by
+    (hi : IndepFun D M P) (t z : ℝ) :
+    (∫⁻ θ, inGate t z (D θ) (M θ) ∂P) =
+      ∫⁻ d, (if z ≤ d then ENNReal.ofReal (standardNormalMass (threshold t (d-z))) else 0) ∂γ := by
   let f := fun p : ℝ × ℝ => inGate t z p.1 p.2
   have hf : Measurable f := by
     unfold f inGate threshold
     exact Measurable.ite ((measurableSet_le measurable_const measurable_fst).inter
       (measurableSet_le measurable_snd (by fun_prop))) measurable_const measurable_const
   have he := (indepFun_iff_map_prod_eq_prod_map_map hd.aemeasurable hm.aemeasurable).mp hi
-  change (∫⁻ θ, f (D θ, M θ) ∂P) ≤ _
+  change (∫⁻ θ, f (D θ, M θ) ∂P) = _
   rw [← lintegral_map' hf.aemeasurable (hd.aemeasurable.prodMk hm.aemeasurable), he,
     hd.map_eq, hm.map_eq, lintegral_prod _ hf.aemeasurable]
-  refine le_trans (le_of_eq (lintegral_congr fun d => ?_)) (orderedPass_bound t z hl pairs)
+  refine lintegral_congr fun d => ?_
   by_cases hz : z ≤ d
   · rw [ite_eq_left hz, standardNormalMass, ofReal_measureReal, ← lintegral_indicator_one measurableSet_Iic]
     refine lintegral_congr fun m => ?_
@@ -212,7 +257,8 @@ private theorem win_bound (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (b u
         ((r-v)/Real.sqrt 2) pairs) := by
   obtain ⟨hm,hd,hi⟩ := rtt_mid_contrast_laws (R := R) hij p
   simp_rw [win_eq]
-  exact gate_integral hd hm (hi.symm.comp measurable_id (measurable_const_mul _)) _ _ hl pairs
+  exact (gate_integral hd hm (hi.symm.comp measurable_id (measurable_const_mul _)) _ _).trans_le
+    (orderedPass_bound _ _ hl pairs)
 
 
 omit pop support in
@@ -323,7 +369,7 @@ private def sideMass (b α : ℝ) (pairs : ℕ) (other : Bool) : ℝ :=
 omit support in
 private theorem sideMass_nonneg (b α : ℝ) (pairs : ℕ) (other : Bool) :
     0 ≤ sideMass b α pairs other :=
-  mul_nonneg (Real.exp_pos _).le (le_max_left ..)
+  mul_nonneg (Real.exp_pos _).le (le_min (le_max_left ..) (le_max_left ..))
 
 private theorem marked_le (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (b α : ℝ)
     (hr : 0 ≤ pop.rtt.slope) (pairs : ℕ) (other : Bool) :
@@ -401,5 +447,96 @@ theorem orderedMoment_bound [DecidableEq H] (hij : i ≠ j) (α B : ℝ)
   refine le_trans ?_ le_add_self
   cases link <;> simp only [network_max, max_eq_right h, other, marked, side, Bool.false_eq_true,
     ↓reduceIte, winner, h, hm, true_and, mul_one, p, b] <;> exact le_rfl
+
+private def passLower (b : ℝ) (pairs : ℕ) : ℝ :=
+  normalStrips Real.pi 0 (b / Real.sqrt rttMidVar) (-firstOrderZ / Real.sqrt rttMidVar)
+    pairs (2*pairs)
+
+private theorem win_lower (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) (b : ℝ) (pairs : ℕ) :
+    ENNReal.ofReal (passLower b pairs) ≤
+      ∫⁻ θ : HyperSpace H R, winner b (sharedRttLog p θ)
+        (θ (.xiHostNet i)) (θ (.xiHostNet j)) ∂hyperMeasure := by
+  obtain ⟨hm,hd,hi⟩ := rtt_mid_contrast_laws (R := R) hij p
+  have hw (w x y : ℝ) := win_eq b 0 0 0 w x y
+  simp only [add_zero, sub_zero, zero_div, mul_zero] at hw
+  simp_rw [hw]
+  rw [gate_integral hd hm (hi.symm.comp measurable_id (measurable_const_mul _))]
+  refine (normalStrips_lower 0 (b / Real.sqrt rttMidVar) (-firstOrderZ / Real.sqrt rttMidVar)
+    pairs (2*pairs)).trans_eq (lintegral_congr fun d => ?_)
+  have he : stripLine 0 (b / Real.sqrt rttMidVar) (-firstOrderZ / Real.sqrt rttMidVar) d =
+      threshold b (d-0) := by
+    change b / Real.sqrt rttMidVar + -firstOrderZ / Real.sqrt rttMidVar * (d-0) =
+      (b-firstOrderZ*(d-0))/Real.sqrt rttMidVar
+    ring
+  rw [he]
+
+omit support in
+private theorem winner_meas (p : {s : Sym2 H // ¬ s.IsDiag}) (b : ℝ) (i j : H) :
+    Measurable fun θ : HyperSpace H R => winner b (sharedRttLog p θ)
+      (θ (.xiHostNet i)) (θ (.xiHostNet j)) := by
+  unfold winner sharedRttLog
+  refine Measurable.ite ?_ measurable_const measurable_const
+  rw [Set.ofPred_and]
+  apply MeasurableSet.inter <;> apply measurableSet_le <;> fun_prop
+
+private theorem unequal_ae (hij : i ≠ j) (p : {s : Sym2 H // ¬ s.IsDiag}) :
+    ∀ᵐ θ : HyperSpace H R ∂hyperMeasure, (θ (.xiHostNet i) : ℝ) ≠ θ (.xiHostNet j) := by
+  obtain ⟨_,hd,_⟩ := rtt_mid_contrast_laws (R := R) hij p
+  have : NullSingletonClass γ := nullSingletonClass_gaussianReal one_ne_zero
+  have he := hd.measure_eq (p := fun d => d = 0) (measurableSet_singleton 0)
+  rw [ae_iff]
+  refine measure_mono_null ?_ (he.trans (measure_singleton 0))
+  intro θ h
+  have hh : (θ (.xiHostNet i) : ℝ) = θ (.xiHostNet j) := not_ne_iff.mp h
+  change rttContrast (θ (.xiHostNet i)) (θ (.xiHostNet j)) = 0
+  rw [rttContrast,hh,sub_self,mul_zero]
+
+private theorem both_lower [DecidableEq H] (hij : i ≠ j) {B : ℝ} (hb : 0 < B) (pairs : ℕ) :
+    let q := passLower (Real.log (B / pop.rtt.median)) pairs
+    ENNReal.ofReal (q+q) ≤
+      hyperMeasure {θ : HyperSpace H R | PathSample.baseRtt (extractHyper θ) i j ≤ B} := by
+  intro q
+  let p := Processes.pairOf i j hij
+  let b := Real.log (B / pop.rtt.median)
+  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  have hm := measurableSet_le (measurable_baseRtt_hyper (R := R) i j) (measurable_const (a := B))
+  refine ENNReal.ofReal_add_le.trans ((add_le_add (win_lower (R := R) hij p b pairs)
+    (win_lower (R := R) hij.symm p b pairs)).trans ?_)
+  rw [← lintegral_add_left (winner_meas p b i j), ← lintegral_indicator_one hm]
+  refine lintegral_mono_ae ((unequal_ae (R := R) hij p).mono fun θ h => ?_)
+  have he : PathSample.baseRtt (extractHyper θ) i j ≤ B ↔
+      sharedRttLog p θ + rttPrivateLoad * max (θ (.xiHostNet i)) (θ (.xiHostNet j)) ≤ b := by
+    rw [baseRtt_private hij, ← rttPrivateLoad_eq, mul_comm, ← le_div_iff₀ hp,
+      ← Real.le_log_iff_exp_le (div_pos hb hp)]
+  simp only [Set.indicator, Set.mem_ofPred_eq, he, Pi.one_apply, winner]
+  rcases lt_or_gt_of_ne h with lt|gt
+  · rw [max_eq_right lt.le, ite_eq_right (fun h' => lt.not_ge h'.1), zero_add]
+    simp only [lt.le, true_and, le_refl]
+  rw [max_eq_left gt.le, ite_eq_right (show ¬ (_ ∧ _) from fun h' => gt.not_ge h'.1), add_zero]
+  simp only [gt.le, true_and, le_refl]
+
+/-- Full-prior tail of the base round trip on any remote route. The
+two half-planes use the same unordered pair and are disjoint a.s. -/
+theorem routeTail_bound [DecidableEq H] (hij : i ≠ j) {B : ℝ} (hb : 0 < B) (pairs : ℕ) :
+    hyperMeasure {θ : HyperSpace H R | B < PathSample.baseRtt (extractHyper θ) i j} ≤
+      ENNReal.ofReal (routeTail Real.pi B pairs) := by
+  let s := {θ : HyperSpace H R | PathSample.baseRtt (extractHyper θ) i j ≤ B}
+  let q := passLower (Real.log (B / pop.rtt.median)) pairs
+  have hm : MeasurableSet s := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have he : sMul inverseRttMedian B = B / pop.rtt.median := by
+    change 1 / pop.rtt.median * B = _
+    rw [one_div, ← div_eq_inv_mul]
+  rw [routeTail, ite_eq_left (show AlgScalar.lt s0 B = true from decide_eq_true hb),
+    he, midpointRttLogVariance_real]
+  change _ ≤ ENNReal.ofReal (min (forcedMuteProbUpper Real.pi B pairs) (max 0 (1 - (q+q))))
+  rw [ENNReal.ofReal_min]
+  refine le_min (baseRtt_gt_prob_le hij hb pairs) ?_
+  rw [show {θ : HyperSpace H R | B < PathSample.baseRtt (extractHyper θ) i j} = sᶜ by
+    ext; simp [s], measure_compl hm (measure_ne_top _ _), measure_univ]
+  refine tsub_le_iff_right.mpr ?_
+  calc
+    1 = ENNReal.ofReal (1 - (q+q) + (q+q)) := by rw [sub_add_cancel, ENNReal.ofReal_one]
+    _ ≤ _ := ENNReal.ofReal_add_le.trans (add_le_add (ENNReal.ofReal_le_ofReal (le_max_right ..))
+      (both_lower hij hb pairs))
 
 end Unisono.Solutions.Tight.Bellman.Transit

@@ -587,10 +587,12 @@ Each directed link uses the larger of the two host network scores.
 The `shared RTT` line shows how the common network and route draws
 affect the [chance of exceeding a round trip cutoff](docs/theorems.md#misses-from-the-propagation-gate).
 When the route is good, both hosts are more likely to pass together.
-The line compares the tail bounds before and after accounting for this
-effect at the same fallback cutoff. The `directional` calculation uses
-the refined bound at each cutoff. Its result enters `transit debit`
-once. The reduction can differ from the one at the fallback cutoff.
+The line compares the initial estimate, the shared route correction
+and the result of integrating over the difference of the two host
+scores. All three use the same fallback cutoff. The `directional`
+calculation uses the best bound at each cutoff. Its result enters
+`transit debit` once. The reduction can differ from the one at the
+fallback cutoff.
 
 The `transit marginal factors` line shows the multipliers used in
 the first bound on each delay term. The `transit jitter moments` line
@@ -603,8 +605,11 @@ likely to push the round trip over its cutoff. The
 [joint bound](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
 accounts for this effect when round trip increases with network
 score. Link jitter uses the higher score. Each host's own jitter
-contributes in either order. At every cutoff the calculation keeps
-the smaller valid bound for each term.
+contributes in either order. For each ordering of the two scores,
+the cutoff is a straight line in the midpoint and difference
+coordinates. The [strip calculation](docs/theorems.md#gaussian-probability-along-the-cutoff)
+bounds how much probability lies on each side of that line. At every
+cutoff the calculation keeps the smaller valid bound for each term.
 
 The `transit` row bounds the mean delay of one original packet.
 The [packet calculation](docs/theorems.md#delivery-without-an-assumed-late-packet-rate)
@@ -752,9 +757,9 @@ Keep the same required count and pay an additional allowance for
 windows where all exchanges with bounded packet draws fit in one
 block of `width` consecutive attempts. Read the two `span` values
 as the minimum separation of the first and last physical obstructions
-before and after that test. At the 14.29 ms deadline in the HiFi
+before and after that test. At the 12.86 ms deadline in the HiFi
 example, keeping nine failures and using width 15 raises the minimum
-from 0.80 s to 1.60 s. One shorter outage alone can no longer explain
+from 0.79 s to 1.58 s. One shorter outage alone can no longer explain
 the remaining failures. Several short outages still can. The
 [extra allowance](docs/theorems.md#repeated-probe-attempts) affects
 only the proof.
@@ -789,47 +794,49 @@ zero. The actual probability is still unknown. These proof parameters
 change neither the receiver nor the five objective weights.
 
 The [`request exposure` and `request combined` rows](docs/theorems.md#probe-slots-exposed-to-link-outages)
-price a failed clock check. In the HiFi example at 14.29 ms, each
-quarter of the synchronization window contains 31 opportunities
-for a probe and reply. Different quarters can overlap. The proof
-first counts affected opportunities on one grid of 446 slots covering
-51 seconds. The receiver never sees the grid or the outages.
+price a failed clock check. In the 48 kHz HiFi example the largest
+round-trip cutoff for original packets is 11.67 ms. The first probe
+deadline on the grid above it is 12.86 ms. This leaves 32 opportunities
+for a probe and reply per quarter of the synchronization window.
+Different quarters can overlap. The proof first counts affected
+opportunities on one grid of 452 slots covering 51 seconds.
+The receiver never sees the grid or the outages.
 
 The `exposure` calculation sets aside nine attempts clear of link
-outages. If fewer than nine are available, at least 23 slots were
+outages. If fewer than nine are available, at least 24 slots were
 affected. It prices those outages and the packet draws on the nine
 attempts separately. Accounting for both short and long outage
-durations lowers the outage allowance from 9,975.71 to 5,364.49
-output slots/s. Packet draws add 183.20 slots/s.
+durations lowers the outage allowance from 8,497.72 to 4,563.78
+output slots/s. Packet draws add 185.67 slots/s.
 
 The `combined` calculation uses the number of affected slots. When
-none were affected, all 31 attempts can be checked. In this example,
-a remaining failure then requires at least **11** separate obstructions
+none were affected, all 32 attempts can be checked. In this example,
+a remaining failure then requires at least **12** separate obstructions
 such as late replies, up from one. With more outages, the proof has
-fewer clear attempts to check. At 27 affected slots the allowance
-covers the whole failure. The combined allowance is 4,735.52 slots/s,
-a reduction of 812.17 slots/s over the separate prices.
+fewer clear attempts to check. At 28 affected slots the allowance
+covers the whole failure. The combined allowance is 4,082.35 slots/s,
+a reduction of 667.09 slots/s over the separate prices.
 
 The [`request stalls` rows](docs/theorems.md#including-mac-stalls)
 also cover time spent waiting behind earlier transmissions at the
 network interface. A packet can wait on the host first, so the proof
 checks the interface when the host releases the packet. In the same
-example this costs an additional 1,683.60 slots/s, bringing the total
-to 6,419.12 slots/s. Counting stalls on routes already covered by the
-round-trip allowance would add another 11,784.70 slots/s.
+example this costs an additional 1,283.27 slots/s, bringing the total
+to 5,365.62 slots/s. Counting stalls on routes already covered by the
+round-trip allowance would add another 11,719.47 slots/s.
 
 The [`request header` rows](docs/theorems.md#which-probes-can-affect-a-timely-header)
 use the time when the sender must prepare a timely original's clock
 header. In this example, that happens within 25.013 ms of capture.
 A timely reply in the last quarter also limits how far back the
-sender's estimate can reach. This leaves 296 slots to check, still
-with 31 attempts per quarter. Including stalls, the allowance falls
-from 6,419.12 to 4,265.56 slots/s.
+sender's estimate can reach. This leaves 299 slots to check, still
+with 32 attempts per quarter. Including stalls, the allowance falls
+from 5,365.62 to 3,553.88 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
 simulated misses. To prove savings over silence in this example,
 unused fresh audio, the remaining probe failures and excess clock
-error together must cost less than 10,464.94 units/s. Changing the
+error together must cost less than 12,092.94 units/s. Changing the
 grid changes which failures remain. The proof compares all four
 complete bounds, each with its own unresolved costs.
 

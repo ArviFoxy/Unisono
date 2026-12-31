@@ -5575,14 +5575,14 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
         wait 0 pi 6 [2] == 0)
     "count disjoint RTT layers through the cap, with no refund on a local clock"
   check (close (known + saved + excluded)
-      (middle + (cap-middle) * forcedMuteProbUpper pi 2 6))
+      (middle + (cap-middle) * Transit.routeTail pi 2 6))
     "a single deadline pays the propagation tail with both clock credits"
   let test := {wait with tick := 1/16}
   let limit := Float.log 1024
   let band := ProbeGrid.pathBand pi 0.001 0.01 6
   check (ProbeGrid.pathBand pi 0.001 0.001 6 == 0 && ProbeGrid.pathBand pi 0.01 0.001 6 == 0 &&
-      0 < band && band < forcedMuteProbUpper pi 0.001 6 &&
-      close (band + longRttMass pi 0.01 6) (forcedMuteProbUpper pi 0.001 6) &&
+      0 < band && band < Transit.routeTail pi 0.001 6 &&
+      close (band + longRttMass pi 0.01 6) (Transit.routeTail pi 0.001 6) &&
       ProbeGrid.admissionShare {cfg with host := fun _ => cfg.sender} test 0 pi 0.001 0.01 (.retry 0) 6 == 0)
     "do not pay for base propagation twice or price a probe on the local host"
   let mass := ProbeGrid.noiseRisk cfg test 0 test.tick (.ordinary limit)
@@ -6031,7 +6031,7 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (Transit.tanhMeanGain (-3 : Float)) (driver 3))
     "retry odds must average both signed path couplings at half their logit slopes"
   let b := population.rtt.median
-  let tail := forcedMuteProbUpper pi (b/2) 6
+  let tail := Transit.routeTail pi (b/2) 6
   let scan := Transit.layerLeg pi (2*b) 1 (b/2) 6
   let price := tail + 1
   check (scan 0 b price == price && close (scan 1 b price) ((2*price+tail)/3) &&
@@ -6046,7 +6046,7 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   check (close route (wander/2 + routeJump) && !close route (wander + routeJump) &&
       !close route ((wander + routeJump)/2))
     "reflection halves both route modulations while charging the full jump"
-  let raw := forcedMuteProbUpper pi b 6 + (Transit.means pi b 6).total / (1.5*b)
+  let raw := Transit.routeTail pi b 6 + (Transit.means pi b 6).total / (1.5*b)
   check (close (Transit.singleLeg pi (2*b) 0.5 b 6) raw && half ≤ min 1 raw &&
       Transit.leg pi (2*b) 0.5 b 0 == min 1 (Transit.singleLeg pi (2*b) 0.5 b 0))
     "the unnormalized delay moment keeps its original RTT gate at every resolution"
@@ -6068,7 +6068,29 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   -- At zero tilt and the median, the admitted region of the independent
   -- midpoint and difference normals is a wedge about the negative midpoint axis.
   let wedge := 0.5 - Float.atan (firstOrderZ / Float.sqrt midpointRttLogVariance) / pi
+  -- Reflecting the diagonal of a unit square leaves its mass unchanged.
+  -- The density at (1,1) times its half area gives the triangle credit.
+  let strip := Transit.normalStrip pi 0 1 0 1 6
+  let rect := Transit.normalStrip pi 0 1 0 0 6
+  check (close strip (rect + Float.exp (-1)/(4*pi)) && strip > rect &&
+      close strip (Transit.normalStrip pi 0 1 1 0 6) &&
+      Transit.normalStrip pi 0 0 0 1 6 == 0)
+    "the lower triangle uses half the box area in either direction"
+  check (Transit.stripCdfUpper pi (-2) 6 < centralCdfUpper pi (-2) 6 &&
+      Transit.stripCdfUpper pi 2 6 < centralCdfUpper pi 2 6 &&
+      1 ≤ Transit.stripCdfUpper pi (-2) 6 + Transit.stripCdfUpper pi 2 6 &&
+      Transit.stripCdfUpper pi 3 6 == centralCdfUpper pi 3 6)
+    "the two tails bracket the probability out to the resolution of the strip sum"
+  let mass := fun slope => Transit.normalStrips pi 0 0 slope 6 12
+  check (0 < mass (-1) && mass (-1) ≤ 1/8 && mass (-1) < mass 0 &&
+      mass 0 ≤ 1/4 && mass 0 < mass 1 && mass 1 ≤ 3/8 &&
+      Transit.routeTail pi 0 6 == 1 && Transit.routeTail pi b 0 == forcedMuteProbUpper pi b 0)
+    "Gaussian wedges must fit their polar angles, and empty grids keep the original tail"
   let cap := Transit.gatedMoment pi 0 b 6 true
+  let outside := Transit.routeTail pi b 6
+  check (1 - outside ≤ wedge && outside ≤ forcedMuteProbUpper pi b 6 &&
+      1 - outside ≤ cap && cap ≤ 2 * Transit.stepPass pi 0 0 6)
+    "the exact median wedge must lie between both bounds"
   check (wedge ≤ cap && cap < 0.5 && 0.5 - 2*(0.5-cap) < wedge &&
       close (Transit.gatedMoment pi 0 b 6 false) cap &&
       close (Transit.gatedMoment pi 0 b 0 true) 0.5 &&
@@ -9936,7 +9958,7 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let ds := probeDeadlines p cfg.blockDur pairs
   let normal := speakerMean fun r => ProbeGrid.initialEnergy cfg p r ds
   let sum := fun f => speakerMean fun r => ProbeGrid.charges cfg p r f ds
-  let propagation := sum (fun d => forcedMuteProbUpper pi d pairs)
+  let propagation := sum (fun d => Transit.routeTail pi d pairs)
   let known := speakerMean fun r => ProbeGrid.knownEnergy cfg p r pi pairs ds
   let path r := ProbeGrid.pathEnergy cfg p r pi pairs ds
   let directional r := ProbeGrid.directionalEnergy cfg p r pi pairs ds
@@ -11522,15 +11544,16 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       IO.println (s!"{label} retry r{j.val} mean bounds µs worst {fmtF (1e6*worst) 4} " ++
         s!"with failure odds {fmtF (1e6*adjusted) 4} used {fmtF (1e6*v.retry) 4} " ++
         s!"reduction before propagation layers frames/s {fmtF (slow*(worst-v.retry)/(τ-b)) 6}")
-      let tail := forcedMuteProbUpper pi b pairs
+      let previousTail := forcedMuteProbUpper pi b pairs
+      let tail := Transit.routeTail pi b pairs
       let marginal := endpointRttTail pi b pairs
       let previous := if population.rtt.slope ≤ 0 then marginal else marginal * (2-marginal)
-      unless 0 ≤ previous && tail ≤ previous && (population.rtt.slope ≤ 0 ||
-          agrees (tail + bothRttLower pi b pairs) 1) do
+      unless 0 ≤ tail && tail ≤ previousTail && previousTail ≤ previous &&
+          (population.rtt.slope ≤ 0 || agrees (previousTail + bothRttLower pi b pairs) 1) do
         throw (IO.userError "Inconsistent shared propagation probability")
       IO.println (s!"{label} shared RTT r{j.val} at fallback gate ms {fmtF (1000*b) 6} " ++
-        s!"tail before {fmtF previous 12} after {fmtF tail 12} " ++
-        s!"frame reduction/s at fixed gate {fmtF (slow*(previous-tail)) 6}")
+        s!"tail before {fmtF previous 12} shared {fmtF previousTail 12} after {fmtF tail 12} " ++
+        s!"strip reduction frames/s at fixed gate {fmtF (slow*(previousTail-tail)) 6}")
       let q := Transit.late pi τ b pairs
       let initial := Transit.singleLeg pi τ 1 b pairs
       unless 0 < b && b < τ && q.isFinite && initial.isFinite && 0 ≤ tail &&

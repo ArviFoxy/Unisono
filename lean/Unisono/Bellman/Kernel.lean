@@ -1756,10 +1756,76 @@ def contrastSum (pi t z : K) (pairs : Nat) : Nat → K × K
     let tail := sMax s0 (sSub s1 (centralCdfUpper pi (sAdd z distance) pairs))
     (next, sAdd saved (sMul (sSub cap next) tail))
 
-def orderedPass (pi t z : K) (pairs : Nat) : K :=
+def stepPass (pi t z : K) (pairs : Nat) : K :=
   let mass := sMin s1 (centralCdfUpper pi (sNeg z) pairs)
   let base := sMul (midpointPass pi t s0 pairs) mass
   sMax s0 (sSub base (contrastSum pi t z pairs (2*pairs)).2)
+
+/-- Minimum standard normal density between the two endpoints. -/
+def densityFloor (pi x y : K) : K :=
+  let two := sAdd s1 s1
+  let r := sMax (squared x) (squared y)
+  sDiv (sExp (sNeg (sDiv r two))) (AlgScalar.sqrt (sMul two pi))
+
+/-- Subtracting CDF values on neighboring edges magnifies the error
+of tail bounds. Up to x² ≤ pairs, also use the integrated Taylor
+series. Bracket the Float result by the two Gaussian ratio bounds. -/
+def stripCdfUpper (pi x : K) (pairs : Nat) : K :=
+  if AlgScalar.le (squared x) (AlgScalar.ofNat pairs) then
+    let two := sAdd s1 s1
+    let half := sDiv s1 two
+    let norm := AlgScalar.sqrt (sMul two pi)
+    let estimate := if AlgScalar.le x s0 then
+        sMax s0 (sSub half (sDiv (normalIntegralStep (sNeg x) (2*pairs)).1 norm))
+      else
+        sMin s1 (sAdd half (sDiv (normalIntegralStep x (2*pairs+1)).1 norm))
+    sMin (normalCdfUpper pi x) (sMax (sSub s1 (normalCdfUpper pi (sNeg x))) estimate)
+  else centralCdfUpper pi x pairs
+
+/-- Lower mass of two independent normals in a vertical strip under
+the line joining (l,x) and (u,y). Keep the rectangle below both ends
+and integrate the remaining triangle at the least density in its box. -/
+def normalStrip (pi l u x y : K) (pairs : Nat) : K :=
+  let width := sMax s0 (sSub (sSub s1 (stripCdfUpper pi l pairs))
+    (stripCdfUpper pi (sNeg u) pairs))
+  let m := sMin x y
+  let height := sMax s0 (sSub s1 (stripCdfUpper pi (sNeg m) pairs))
+  let area := sDiv (sMul (sSub u l) (sSub (sMax x y) m)) (sAdd s1 s1)
+  sAdd (sMul width height) (sMul (sMul (densityFloor pi l u) (densityFloor pi x y)) area)
+
+def stripEdge (z : K) (pairs i : Nat) : K :=
+  sAdd z (sDiv (AlgScalar.ofNat i) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 pairs))))
+
+def stripLine (z a b d : K) : K := sAdd a (sMul b (sSub d z))
+
+/-- Lower mass on D ≥ z, M ≤ a + b(D−z). Either sign of b works.
+The omitted part of the half-line contributes no lower credit. -/
+def normalStrips (pi z a b : K) (pairs : Nat) : Nat → K
+  | 0 => s0
+  | i+1 =>
+    let l := stripEdge z pairs i
+    let u := stripEdge z pairs (i+1)
+    sAdd (normalStrips pi z a b pairs i)
+      (normalStrip pi l u (stripLine z a b l) (stripLine z a b u) pairs)
+
+/-- Bound the pass event directly and by subtracting the reflected
+failure region from the mass of the ordering. -/
+def orderedPass (pi t z : K) (pairs : Nat) : K :=
+  let sd := AlgScalar.sqrt midpointRttLogVariance
+  let mass := sMin s1 (centralCdfUpper pi (sNeg z) pairs)
+  let fail := normalStrips pi z (sDiv (sNeg t) sd) (sDiv firstOrderZ sd) pairs (2*pairs)
+  sMin (stepPass pi t z pairs) (sMax s0 (sSub mass fail))
+
+/-- With no tilt the two orders give identical admission probabilities.
+The tie has zero mass on a remote route. -/
+def routeTail (pi b : K) (pairs : Nat) : K :=
+  let old := forcedMuteProbUpper pi b pairs
+  if AlgScalar.lt s0 b then
+    let sd := AlgScalar.sqrt midpointRttLogVariance
+    let a := sDiv (sLog (sMul inverseRttMedian b)) sd
+    let pass := normalStrips pi s0 a (sDiv (sNeg firstOrderZ) sd) pairs (2*pairs)
+    sMin old (sMax s0 (sSub s1 (sAdd pass pass)))
+  else old
 
 /-- Tilting the weight of one host shifts the midpoint by the shared
 variance plus half the private variance. A link uses the winning host
@@ -1876,7 +1942,7 @@ def Means.total (m : Means K) : K :=
 /-- Charge every route below b as if propagation used the whole
 forward allowance s b. This is the initial bound for the scan. -/
 def singleLeg (pi τ s b : K) (pairs : Nat) : K :=
-  sAdd (forcedMuteProbUpper pi b pairs) (sDiv (means pi b pairs).total (sSub τ (sMul s b)))
+  sAdd (routeTail pi b pairs) (sDiv (means pi b pairs).total (sSub τ (sMul s b)))
 
 /-- Lower the reference RTT from b to a. The time budget grows by
 s times the step. Only routes above a can need that extra allowance.
@@ -1887,7 +1953,7 @@ def layerLeg (pi τ s step : K) (pairs : Nat) : Nat → K → K → K
     let a := sSub b step
     if AlgScalar.lt s0 a then
       let paid := sMul (sSub τ (sMul s b)) price
-      let extra := sMul (sMul s step) (forcedMuteProbUpper pi a pairs)
+      let extra := sMul (sMul s step) (routeTail pi a pairs)
       let next := sDiv (sAdd paid extra) (sSub τ (sMul s a))
       sMin price (layerLeg pi τ s step pairs n a next)
     else price
@@ -2294,7 +2360,7 @@ failures and the unresolved delivery events. -/
 def pathEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi : K) (pairs : Nat) (ds : List K) : K :=
   sSub (sAdd (initialEnergy cfg p r ds)
-    (charges cfg p r (fun d => forcedMuteProbUpper pi d pairs) ds))
+    (charges cfg p r (fun d => Transit.routeTail pi d pairs) ds))
     (sAdd (propagationSaving cfg p r pi pairs ds) (excludedSaving cfg p r pi pairs))
 
 /-- Each doubling of the evaluator's deadlines is divided into
@@ -2453,7 +2519,7 @@ def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
 The wire price already covers paths above cut. -/
 def pathBand (pi delay cut : K) (pairs : Nat) : K :=
   if AlgScalar.lt delay cut then
-    sMax s0 (sSub (forcedMuteProbUpper pi delay pairs) (longRttMass pi cut pairs))
+    sMax s0 (sSub (Transit.routeTail pi delay pairs) (longRttMass pi cut pairs))
   else s0
 
 /-- Explicit part of admission failures after charging the wire. The

@@ -887,15 +887,22 @@ theorem measurable_rttLayer (i : H) (d a : ℝ) : Measurable (rttLayer dep i d a
   Measurable.ite (measurableSet_lt measurable_const (measurable_baseRtt_hyper dep.sender i))
     measurable_const measurable_const
 
-theorem rttLayer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
-    (hd : 0 < d) (ha : 0 ≤ a) (pairs : ℕ) :
-    (∫⁻ θ, rttLayer dep i d a θ ∂hyperMeasure) ≤
-      ENNReal.ofReal (a * forcedMuteProbUpper Real.pi d pairs) := by
+omit support in
+theorem rttLayer_mass_le {i : H} {d a q : ℝ} (ha : 0 ≤ a)
+    (ht : hyperMeasure {θ : HyperSpace H R | d < PathSample.baseRtt (extractHyper θ) dep.sender i}
+      ≤ ENNReal.ofReal q) :
+    (∫⁻ θ, rttLayer dep i d a θ ∂hyperMeasure) ≤ ENNReal.ofReal (a * q) := by
   let A := {θ : HyperSpace H R | d < PathSample.baseRtt (extractHyper θ) dep.sender i}
   have hm : MeasurableSet A := measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
   change (∫⁻ θ, A.indicator (fun _ => ENNReal.ofReal a) θ ∂hyperMeasure) ≤ _
   rw [lintegral_indicator hm, setLIntegral_const, ENNReal.ofReal_mul ha]
-  exact mul_le_mul_right (baseRtt_gt_prob_le hi hd pairs) _
+  exact mul_le_mul_right ht _
+
+theorem rttLayer_mass {i : H} (hi : dep.sender ≠ i) {d a : ℝ}
+    (hd : 0 < d) (ha : 0 ≤ a) (pairs : ℕ) :
+    (∫⁻ θ, rttLayer dep i d a θ ∂hyperMeasure) ≤
+      ENNReal.ofReal (a * forcedMuteProbUpper Real.pi d pairs) :=
+  rttLayer_mass_le dep ha (baseRtt_gt_prob_le hi hd pairs)
 
 omit [DecidableEq H] support in
 theorem rttTail_nonneg (d : ℝ) (pairs : ℕ) :
@@ -909,6 +916,15 @@ theorem rttTail_nonneg (d : ℝ) (pairs : ℕ) :
   split
   · exact he
   exact le_max_left ..
+
+omit [DecidableEq H] support in
+theorem Transit.routeTail_nonneg (d : ℝ) (pairs : ℕ) :
+    0 ≤ Transit.routeTail Real.pi d pairs := by
+  unfold Transit.routeTail
+  dsimp only
+  split
+  · exact le_min (rttTail_nonneg ..) (le_max_left ..)
+  exact rttTail_nonneg ..
 
 omit [DecidableEq H] pop in
 private theorem split_mass {z : ℝ} (hz : 0 ≤ z) (pairs : ℕ) :

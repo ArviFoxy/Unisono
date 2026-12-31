@@ -393,7 +393,6 @@ theorem filteredFailure_witness (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
 end Failure
 
 section Admission
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (forcedMuteProbUpper)
 
 omit support in
 private theorem tail_measurable (d : ℝ) : Measurable fun ω => baseTail dep r d ω 0 :=
@@ -423,11 +422,11 @@ theorem band_rate (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d)
           measurable_const measurable_const
       exact (longRttMass_le (R := R) hr.symm (hd.trans h) pairs).trans_eq
         (lintegral_unified_fst hm).symm
-    obtain ⟨hn,hi⟩ := deduct_integral (rttTail_nonneg d pairs)
+    obtain ⟨hn,hi⟩ := deduct_integral (Transit.routeTail_nonneg d pairs)
       (baseTail_integral dep r hr hd pairs) hl (tail_measurable dep r cut)
       (fun ω => tail_mono dep r ω h.le)
     rw [pathBand,ite_eq_left (show AlgScalar.lt d cut = true from decide_eq_true h)]
-    change Charge dep _ (max 0 (forcedMuteProbUpper Real.pi d pairs - longRttMass Real.pi cut pairs))
+    change Charge dep _ (max 0 (Transit.routeTail Real.pi d pairs - longRttMass Real.pi cut pairs))
     rw [max_eq_right hn]
     refine ⟨hn,fun _ => (tail_measurable dep r d).sub (tail_measurable dep r cut),?_⟩
     exact (longRun_accruedFrames_const_le dep (Z := fun ω =>

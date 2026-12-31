@@ -808,6 +808,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.controller_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.allLosses_le,
     ``Unisono.Solutions.Tight.Bellman.Supply.Deadline.Direct.below_silence,
+    ``Unisono.Solutions.Tight.Bellman.Transit.routeTail_bound,
     ``Unisono.Solutions.Tight.Bellman.Transit.orderedMoment_bound,
     ``Unisono.Solutions.Tight.Bellman.Transit.host_score,
     ``Unisono.Solutions.Tight.Bellman.Transit.pair_score,
@@ -1759,6 +1760,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.Transit.normalStrips_lower,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.served_pair_ge,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.quietTail_zero,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.quietIn_bound,

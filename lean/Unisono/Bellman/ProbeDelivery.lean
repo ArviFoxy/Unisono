@@ -3,7 +3,8 @@ module
 public import Unisono.Bellman.Timing
 public import Unisono.Bellman.ProbePropagation
 public import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
-import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
+import Unisono.Bellman.Forward
+import Unisono.Bellman.TransitOrder
 import Unisono.Solutions.Adaptive.UnifiedTightMoments
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
@@ -400,7 +401,6 @@ theorem moment_le_delivery [Fintype H] (hR : 0 < R) {δ : Fin R → ℝ}
   exact add_le_add le_rfl h
 
 section Deadlines
-open Unisono.Solutions.Adaptive.UnifiedBoundKernel (forcedMuteProbUpper)
 open Unisono.Spec.UnifiedWorld.PathSample (baseRtt)
 
 /-- Any finite list per speaker is allowed. Ordered deadlines avoid
@@ -412,13 +412,13 @@ def baseTail (d : ℝ) (ω : U) (_ : ℕ) : ℝ≥0∞ :=
   if d < baseRtt (extractHyper ω.1) dep.sender (dep.host r) then 1 else 0
 
 theorem baseTail_integral (hr : dep.host r ≠ dep.sender) {d : ℝ} (hd : 0 < d) (pairs : ℕ) :
-    (∫⁻ ω, baseTail dep r d ω 0 ∂μ) ≤ ENNReal.ofReal (forcedMuteProbUpper Real.pi d pairs) := by
+    (∫⁻ ω, baseTail dep r d ω 0 ∂μ) ≤ ENNReal.ofReal (Transit.routeTail Real.pi d pairs) := by
   let tailSet := {θ : HyperSpace H R | d < baseRtt (extractHyper θ) dep.sender (dep.host r)}
   have hm : MeasurableSet tailSet := measurableSet_lt measurable_const (measurable_baseRtt_hyper ..)
   refine le_trans (le_of_eq (lintegral_unified_fst
     ((measurable_const (a := (1:ℝ≥0∞))).indicator hm))) ?_
   rw [lintegral_indicator hm,setLIntegral_one]
-  exact baseRtt_gt_prob_le (Ne.symm hr) hd pairs
+  exact Transit.routeTail_bound (Ne.symm hr) hd pairs
 
 variable (kn) in
 /-- A packet outage on a route whose base propagation fits the deadline.
@@ -549,7 +549,7 @@ private theorem rebate_paid {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) :
 
 private theorem tail_integral {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs : ℕ) :
     let f := fun ω => paid cfg tp r (fun d => baseTail dep r d ω 0) ds
-    let y := charges cfg tp r (fun d => forcedMuteProbUpper Real.pi d pairs) ds
+    let y := charges cfg tp r (fun d => Transit.routeTail Real.pi d pairs) ds
     0 ≤ y ∧ Measurable f ∧ (∫⁻ ω, f ω ∂μ) ≤ ENNReal.ofReal y := by
   induction ds with
   | nil =>
@@ -563,11 +563,11 @@ private theorem tail_integral {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs 
         (measurable_baseRtt_hyper dep.sender (dep.host r)).comp measurable_fst
       exact Measurable.ite (measurableSet_lt measurable_const h) measurable_const measurable_const
     have hg := ht.const_mul (ENNReal.ofReal (increment cfg tp r d ds))
-    have hz := mul_nonneg hq (rttTail_nonneg d pairs)
+    have hz := mul_nonneg hq (Transit.routeTail_nonneg d pairs)
     simp only [paid,charges]
     refine ⟨add_nonneg hz hn,hg.add hm,?_⟩
-    change _ ≤ ENNReal.ofReal (increment cfg tp r d ds * forcedMuteProbUpper Real.pi d pairs +
-      charges cfg tp r (fun d => forcedMuteProbUpper Real.pi d pairs) ds)
+    change _ ≤ ENNReal.ofReal (increment cfg tp r d ds * Transit.routeTail Real.pi d pairs +
+      charges cfg tp r (fun d => Transit.routeTail Real.pi d pairs) ds)
     rw [lintegral_add_left hg,lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
       ENNReal.ofReal_add hz hn,ENNReal.ofReal_mul hq]
     refine add_le_add ?_ hi
@@ -603,7 +603,7 @@ private theorem pathPaid_rate {ds : List ℝ} (hd : ∀ d ∈ ds, 0 < d) (pairs 
   obtain ⟨hn,hm,hi⟩ := tail_integral dep la c (kn := kn) r hd pairs
   have h₀ := initial_nonneg dep la c (kn := kn) r ds
   have hf : (∫⁻ ω, pathPaid dep la c kn r ds ω ∂μ) ≤ ENNReal.ofReal (initialEnergy cfg tp r ds +
-      charges cfg tp r (fun d => forcedMuteProbUpper Real.pi d pairs) ds) := by
+      charges cfg tp r (fun d => Transit.routeTail Real.pi d pairs) ds) := by
     unfold pathPaid
     rw [lintegral_add_left measurable_const,lintegral_const,measure_univ,mul_one,
       ENNReal.ofReal_add h₀ hn]

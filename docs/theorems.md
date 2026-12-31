@@ -3914,9 +3914,10 @@ spill or stall charge, the remaining delays must exceed τⱼ − s b for
 a delivered original to be late. A local handover needs only the host
 checks.
 
-Let Tⱼ(b) be the [propagation gate bound](#misses-from-the-propagation-gate)
-on the probability of Rⱼ > b, including the shared route correction at
-each b. Let Mⱼ(b) bound the mean of the remaining delays Y multiplied
+Let Tⱼ(b) bound the probability of Rⱼ > b. Use the smaller of the
+[shared route correction](#misses-from-the-propagation-gate) and
+the [strip bound](#gaussian-probability-along-the-cutoff) at each b.
+Let Mⱼ(b) bound the mean of the remaining delays Y multiplied
 by the indicator of Rⱼ ≤ b. Fix a direction draw with forward share
 at most s and a positive cutoff b with s b < τⱼ. The initial bound
 on the probability of exceeding the deadline is
@@ -4028,12 +4029,56 @@ with n positive, the 2n steps are spaced 1/√n apart. The remaining
 tail keeps the last cap. At zero resolution the sum takes no credit.
 The normal CDF bounds can still have slack outside the central range.
 
-[`Transit.pair_score` and `Transit.host_score`](../lean/Unisono/Bellman/TransitMoments.lean)
-use the smaller of this upper sum and the marginal bound. The
-result enters Mⱼ before integrating the forward shares, so the
-delivery debit D and the settled part of `betweenLoss` use the same
-cutoffs and resolution. This calculation says nothing about whether
-the receiver issues a command for an available frame.
+##### Gaussian probability along the cutoff
+
+The upper staircase uses the favorable end of each interval. A second
+calculation accounts for the slope inside each interval. Define L(z,a,h)
+as a lower bound on the probability of D ≥ z and M ≤ a + h(D − z),
+where D and M are independent standard normals. Use the same 2n
+intervals of width 1/√n, with no credit outside the grid or at n = 0.
+
+For an interval (l,u], let x and y be the two heights of the line,
+m = min(x,y) and H = max(x,y). Write φ for the standard normal density
+and f(v,w) = min(φ(v), φ(w)). The lower bound for this interval is
+
+    lower(Φ(u) − Φ(l)) × lower(Φ(m))
+    + f(l,u) × f(x,y) × (u−l)(H−m)/2.
+
+The first term counts the rectangle below m. The second integrates the
+triangle above it using the smallest density in the bounding box.
+[`normalStrips_lower`](../lean/Unisono/Bellman/TransitGaussian.lean)
+proves the sum is valid with either sign of h. For the CDF difference,
+subtract upper bounds on Φ(l) and Φ(−u) from one and clamp at zero.
+[`stripCdfUpper`](../lean/Unisono/Bellman/Kernel.lean) also tests the
+integrated Gaussian Taylor bounds out to x² ≤ n to reduce the loss
+from subtracting nearby values. The proof is over the reals. The
+native Float evaluation brackets the polynomial estimate with the
+Gaussian ratio bounds and has no certified rounding error.
+
+Reflection of M gives a second upper bound on each weighted contribution
+through the same integral P. For an ordinary round trip there is no
+tilt, and both orders have equal probability. The private score
+difference has no atom at zero, so summing both lower bounds is safe.
+
+    P(t,z) ≤ upper(Φ(−z)) − L(z,−t/s,k/s)
+    Pr[Rⱼ > B] ≤ 1 − 2 L(0,log(B / RTT median)/s,−k/s)
+
+[`Transit.routeTail_bound`](../lean/Unisono/Bellman/TransitOrder.lean)
+proves the second inequality for every positive B and distinct pair of
+hosts. It enters each propagation layer and the base delay charges for
+probe timing and delivery. [`Transit.pair_score` and `Transit.host_score`](../lean/Unisono/Bellman/TransitMoments.lean)
+use the best of the applicable marginal, staircase and reflected bounds
+on the exponential moments. The result enters Mⱼ before integrating over
+forward shares, so the delivery debit D and the settled part of
+`betweenLoss` use the same cutoffs and resolution. This calculation
+leaves open whether the receiver plays an available frame.
+
+At the 7.5 ms fallback cutoff, the 48 kHz HiFi example with six CDF
+pairs gives a Float tail bound of 0.151216, down from 0.151691.
+The link and host jitter multipliers are 2.046743 and 1.433259.
+Integrating over directions and including the queue allowances gives
+13,364.72 equivalent frames/s for D. The simulated miss count is a
+separate measurement on each replay.
 
 [`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 evaluates the regime and redraw indices at random times. Changing the
@@ -4682,27 +4727,27 @@ No positive minimum separation is available for two adjacent attempts.
 The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
 used for Pⱼ(zⱼ) and deducts all three allowances from the savings budget.
 The `request repeated failures` rows sweep kⱼ holding zⱼ fixed and wⱼ at zero.
-At the 14.285714 ms deadline in the 48 kHz HiFi example, 31 attempts
-fit in an open quarter. The release window is 51.039813 s. Charging
-every exposed frame gives 657.730 slots/s per speaker. The native
+At the 12.857143 ms deadline in the 48 kHz HiFi example, 32 attempts
+fit in an open quarter. The release window is 51.038384 s. Charging
+every exposed frame gives 517.417 slots/s per speaker. The native
 evaluator's `request screened` rows try fractions of zⱼ in increments
 of 1/(attempts + 1) and keep the smallest ordinary drop allowance.
 The fractions and these Float evaluations use the replay prior.
 
 | Required failures | Span lower bound (ms) | Private allowance (slots/s) | Second threshold / first | Screened ordinary drops (slots/s) |
 |---:|---:|---:|---:|---:|
-| 1 | 0 | 1.74 × 10⁻¹⁰ | 18/32 | 24.552 |
-| 3 | 114.346 | 5.85 × 10⁻⁷ | 20/32 | 46.234 |
-| 6 | 457.383 | 0.004 | 23/32 | 95.482 |
-| 9 | 800.420 | 3.879 | 26/32 | 210.812 |
-| 12 | 1,143.457 | 846.893 | 29/32 | 487.337 |
-| 14 | 1,372.149 | 15,654.904 | 32/32 | 657.730 |
-| 15 | 1,486.494 | 48,024.006 | 32/32 | 657.730 |
+| 1 | 0 | 10^(−10.318) | 18/33 | 16.448 |
+| 3 | 112.917 | 10^(−6.763) | 21/33 | 31.029 |
+| 6 | 451.669 | 0.00137 | 23/33 | 62.162 |
+| 9 | 790.420 | 1.424 | 26/33 | 139.805 |
+| 12 | 1,129.172 | 353.696 | 30/33 | 320.624 |
+| 14 | 1,355.006 | 7,188.930 | 33/33 | 517.417 |
+| 15 | 1,467.923 | 26,989.607 | 33/33 | 517.417 |
 
 For nine required failures, the original joint calculation needs
-J_fresh + 48,024.006 × O_physical below about 22,658 cost units
-per second. Screening frees another 446.918 units/s with the same
-world event. That event requires obstructions spanning over 800 ms
+J_fresh + 48,024.006 × O_physical below about 23,445 cost units
+per second. Screening frees another 377.612 units/s with the same
+world event. That event requires obstructions spanning over 790 ms
 in one quarter. Neither allowance predicts the number of samples
 a listener will miss.
 
@@ -4766,26 +4811,25 @@ part of the comparison against any admissible policy. The sender
 and continuation losses remain explicit.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 32,513.07 cost units/s before sync.
-C_sync(0) uses 17,786.46. This leaves 14,726.62 units/s. With the
-second threshold at 26/32 of the first, the `request screened` line
+`request separate` line leaves 33,299.73 cost units/s before sync.
+C_sync(0) uses 17,654.33. This leaves 15,645.40 units/s. With the
+second threshold at 26/33 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-15,173.53 cost units/s.
+16,023.01 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
-At width 15, the same second threshold costs 4.705 slots/s for private
-draws and 213.029 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 15,170.49 cost units/s. O_physical now requires
-failures spanning more than 1.60084 s, up from 0.80042 s. This change
+At width 15, the same second threshold costs 1.666 slots/s for private
+draws and 141.415 slots/s for ordinary losses, averaged across speakers.
+The budget falls to 16,021.16 cost units/s. O_physical now requires
+failures spanning more than 1.58084 s, up from 0.79042 s. This change
 helps if the reduction in the physical failure charge exceeds the extra
-3.04 cost units/s.
-Width 23 leaves just 748.33 cost units/s. Width 24 exhausts the
-budget at this count even with the best second threshold on the grid.
+1.85 cost units/s. Width 24 leaves just 1,491.37 cost units/s. Width 25
+exhausts the budget even with the best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 109.725 ms². These Float values describe the
+on Z would be about 117.611 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -4866,17 +4910,17 @@ make this substitution in H for the settled Bellman loss, the
 implemented controller and the comparison with any admissible policy.
 The charge uses the existing missed-sample weight.
 
-For the 48 kHz HiFi replay prior at 14.285714 ms and nine required
-failures, `request sustained` selects width 19 and a second threshold
-of 27/32. At gⱼ ≈ 2.058 s and A ≈ 51.077 s, the cutoff reduces
-the work bound from 0.004148 to 0.001388 s/s in each direction.
-The allowance drops by 6,577.55 to 3,308.36 slots/s at this same
-width. This leaves 11,687.42 of the 14,995.79 cost units/s on the
+For the 48 kHz HiFi replay prior at 12.857143 ms and nine required
+failures, `request sustained` selects width 20 and a second threshold
+of 27/33. At gⱼ ≈ 2.145 s and A ≈ 51.077 s, the cutoff reduces
+the work bound from 0.004148 to 0.001199 s/s in each direction.
+The allowance drops by 6,742.37 to 2,741.72 slots/s at this same
+width. This leaves 13,103.01 of the 15,844.73 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 6,291.42 cost units/s at width 21. These are Float evaluations
-of proof terms. For the 14.285714 ms example, the separate
+leaves 7,875.78 cost units/s at width 21. These are Float evaluations
+of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 11,687.42.
+were below 13,103.01.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -4946,16 +4990,15 @@ retains the requirement for every split of the deadline.
 
 The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
-paid steps and the HiFi deadline of 14.285714 ms, the 29/32 screen
-leaves 14,053.99 cost units/s. A duration of 686.07 ms charges
-9,925.09 slots/s and leaves 4,128.90 cost units/s. Here
+paid steps and the HiFi deadline of 12.857143 ms, the 30/33 screen
+leaves 15,489.92 cost units/s. A duration of 677.50 ms charges
+8,682.13 slots/s and leaves 6,807.80 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
-The cover uses 14
-windows of 7.503772 s each. If S_fresh, O_other and the extra sync
-cost were zero, the remaining budget would require the mean of pⱼ
-to be below 0.614113% for this certificate. This is a break-even
+The cover uses 14 windows of 7.503772 s each. If S_fresh, O_other
+and the extra sync cost were zero, the remaining budget would require
+the mean of pⱼ to be below 1.012558% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -5101,21 +5144,20 @@ stall allowance. Each bound has the form
 Local speakers contribute zero. These formulas use the original
 ordinary drop allowance. The second screening threshold is unnecessary.
 
-For the HiFi replay prior at 14.285714 ms, the native Float evaluator
-reports U = 446 and N = 31. The mixture lowers the rate bound
-from 0.0346084/s to 0.0130074/s and Lⱼ from 0.0053561 to 0.0028803.
-At m = 9 and k = 0 the separate link allowance falls from 9,975.71
-to 5,364.49 slots/s. The private allowance is 183.20 slots/s.
-The joint price uses s ≈ 0.036896 and costs 4,735.52 slots/s.
-It requires eleven other failures at A = 0 and covers the whole
-failure by A = 27. The remaining test for savings over silence is
-approximately
+For the HiFi replay prior at 12.857143 ms, the native Float evaluator
+reports U = 452 and N = 32. With both outage durations, the rate bound
+is 0.0116864/s and Lⱼ is 0.0025230. At m = 9 and k = 0 the separate
+link allowance falls from 8,497.72 to 4,563.78 slots/s. The private
+allowance is 185.67 slots/s. The joint price uses s ≈ 0.035576 and
+costs 4,082.35 slots/s. It requires twelve other failures at A = 0
+and covers the whole failure by A = 28. The remaining test for savings
+over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 9,994.97.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 11,564.47.
 
-At m = 17 and k = 4 the residual requires at least five other
-failures, rising to twelve at A = 0. The joint price leaves 7,580.90
-cost units/s, up from 5,746.67 at the same parameters. Each
+At m = 18 and k = 4 the residual requires at least five other
+failures, rising to twelve at A = 0. The joint price leaves 9,932.68
+cost units/s, up from 8,076.59 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -5160,13 +5202,13 @@ smaller explicit charge and the smaller residual separately would
 need another proof.
 
 For the same HiFi case at m = 9 and k = 0, the Float `request stalls`
-row gives ρ_mac ≈ 0.00003745 and λ_mac ≈ 0.008967/s per direction.
-The total allowance for queues and private draws rises from 4,735.52
-to 6,419.12 slots/s. Using the stall moments for all routes would
-cost a further 11,784.70 slots/s. With the new residual O_mac the
+row gives ρ_mac ≈ 0.00002957 and λ_mac ≈ 0.007079/s per direction.
+The total allowance for queues and private draws rises from 4,082.35
+to 5,365.62 slots/s. Using the stall moments for all routes would
+cost a further 11,719.47 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 8,311.37.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 10,281.20.
 
 #### Which probes can affect a timely header?
 
@@ -5202,19 +5244,19 @@ price, the threshold and the residual on each grid.
 keeps the smaller complete bound. This preserves the old guarantee
 without assuming that a shorter grid always reduces the residual.
 
-In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 14.286 ms, W = 15 s
+In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 12.857 ms, W = 15 s
 and F = 6 s. The Float `request header` row gives Dⱼ ≈ 25.013 ms.
 The history shrinks from 51 s to about 33.775 s, so Uⱼ falls from
-446 to 296. At m = 9 and k = 0, the allowance for queues and private
-draws is 3,146.75 slots/s without stalls and 4,265.56 slots/s with
+452 to 299. At m = 9 and k = 0, the allowance for queues and private
+draws is 2,703.88 slots/s without stalls and 3,553.88 slots/s with
 stalls. For the latter calculation, a remaining failure needs at least
-eleven other obstructions when A = 0. At A ≥ 27 the allowance covers
+twelve other obstructions when A = 0. At A ≥ 28 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 10,464.94.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,092.94.
 
-All three terms remain open. The change of 2,153.57 equivalent
+All three terms remain open. The change of 1,811.74 equivalent
 slots/s is in the explicit allowance. It does not measure playback
 misses or establish a reduction of that size in the optimality gap.
 
@@ -5672,9 +5714,10 @@ No worst-case clock factor is needed here.
 
 The evaluator also tests the first grid deadline covering the wire
 cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
-that deadline is 14.285714 ms. The propagation band is empty and the
-`request attempts including retry exhaustion` allowance is
-about 3.53 × 10⁻¹⁷ slots/s with 31 attempts. At 182.857143 ms it rises
+that deadline is 12.857143 ms, just above the largest selected
+round-trip cutoff of 11.666667 ms. The propagation band is empty and
+the `request attempts including retry exhaustion` allowance is
+about 10^(−17.226) slots/s with 32 attempts. At 182.857143 ms it rises
 to 0.009016 slots/s with 12 attempts. This calculation picks q using the eight
 private draws in an exchange. The joint calculation with ordinary
 drops uses a different q to account for how the drop price depends
