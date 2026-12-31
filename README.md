@@ -523,10 +523,9 @@ timing estimated on played frames, speed changes, extra skipped frames
 and late callbacks. The `pace envelope gain` row uses the probe bound
 for timing instead. With positive gain, its steady allowance is the
 margin on each side of a target advancing one frame per slot from
-startup. Its required play rate assumes
-zero unresolved overlap between the two clock histories. A positive
-margin in a replay leaves both the full-prior service rate and the
-clock overlap to prove.
+startup. Its required play rate sets the remaining clock excess to
+zero in both synchronization bounds. The full-prior service rate
+and clock excess still need quantitative bounds.
 
 The [single-block service bound](docs/theorems.md#from-source-blocks-to-issued-commands)
 starts with the regulator's first proposed position at each slot.
@@ -896,6 +895,13 @@ In this example that saves 1,692.17 equivalent slots/s compared
 with charging the channel twice. With full source credit, the
 remaining budget is 1,928.36 units/s plus spare delivery credit
 for unpaid service, delays on a clear path and excess clock error.
+
+The [`request guarded` rows](docs/theorems.md#the-sync-guard-and-the-path-mean)
+keep the same delivery calculation. They take the lower of two
+synchronization charges. In the HiFi example, at zero remaining clock
+excess, that increases the budget to 2,705.29 units/s plus spare credit.
+The second calculation charges failures per speaker, so its saving
+depends on the joint behavior of the two clock histories.
 
 Each choice of history and queues changes which failures remain.
 The proof takes the least of the ten complete bounds. The positive
@@ -1586,6 +1592,14 @@ longer trips to have a wider range of directional splits. In the HiFi
 example this reduces the known clock term from 23.30 to 17.99 ms².
 The reported reduction in sync cost assumes zero remaining clock
 error. It measures a change in the bound on the same playback.
+
+The [`guard mixed` row](docs/theorems.md#the-sync-guard-and-the-path-mean)
+uses that same mean for the product of a fixed receiver tolerance
+and the path error. In HiFi the synchronization charge at zero
+remaining clock excess falls from 14,082.18 to 13,305.25 units/s.
+The row also reports the multiplier on excess squared error, 3.236
+in this example. The proof keeps the earlier charge whenever it is
+lower. Only the analysis uses the path distribution.
 
 The `probe deadlines` row prices a sequence of longer waits. A reply
 that misses the first deadline can still meet the next one. The

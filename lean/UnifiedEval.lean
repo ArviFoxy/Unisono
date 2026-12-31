@@ -5629,6 +5629,18 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (close (price (1/8)) expected && price 0 < expected &&
       close (ProbeGrid.directionalMoment (2 : Float) 0 0 0 0 0) 4)
     "only a valid conditional split mean covers both mixed terms in the clock square"
+  -- Adding a constant guard shifts the intercept in every outcome.
+  -- A further excess in the squared width also enlarges the mixed term.
+  let guarded := ((3 + 1/4 : Float)^2 + (3 + 1/2 : Float)^2 +
+    (3 + 3/4 : Float)^2 + (3 + 3/2 : Float)^2) / 4
+  let shifted := ProbeGrid.directionalMoment (3 : Float) (1/4) (1/8) 2 5 (5/32)
+  let extra := (3 : Float)^2 - 2^2
+  let localCfg := {cfg with host := fun _ => cfg.sender}
+  check (close shifted guarded && shifted < (1 + Float.sqrt expected)^2 &&
+      4^2 ≤ (3 : Float)^2 + ProbeGrid.guardFactor 1 2 * extra && 3^2 + extra < 4^2 &&
+      close (ProbeGrid.guardedMoment localCfg wait pi 6 (fun _ => []) 0)
+        ((syncRadius localCfg wait)^2))
+    "the guard uses the mean path and must also cover the cross term on probe failures"
   let known := ProbeGrid.knownEnergy cfg wait 0 pi 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
   let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
@@ -11583,7 +11595,7 @@ Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
 private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
-    (fast band available margin outageCost withoutSync knownClock syncCap rounding : Float) : IO Unit := do
+    (fast band available margin outageCost withoutSync knownClock syncCap rounding guardSaving : Float) : IO Unit := do
   let z (r : Fin R) :=
     let base := probeThreshold cfg p r d
     let mac := ProbeGrid.macCut (.retry base)
@@ -11818,6 +11830,10 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"total slots/s {fmtF (fast*headerStorms) 6} saved slots/s {fmtF (fast*(repeatedChannel-headerStorms)) 6} " ++
         s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerStorms) 6} " ++
         "(service, clear-path kernel delays and clock overlap open)")
+      let priorRoom := baseRoom + switchRate cfg p 0 + rounding - outageCost*headerStorms
+      IO.println (s!"{label} request guarded at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"full source {fmtF (priorRoom+guardSaving) 6} sync saving /s {fmtF guardSaving 6} " ++
+        "(service, clear-path kernel delays and individual clock excess open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate
@@ -12040,7 +12056,23 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   let ds := probeDeadlines params cfg.blockDur pairs
   let knownClock := ProbeGrid.scheduledMoment cfg params pi pairs (fun _ => ds)
     (probeThreshold cfg params) 0
-  let timing := min sync (weights.sync * ProbeBand.sync (ProbeGrid.base cfg params) knownClock)
+  let original := min sync (weights.sync * ProbeBand.sync (ProbeGrid.base cfg params) knownClock)
+  let floor := ProbeGrid.guardFloor cfg params pairs (fun _ => ds)
+  let guard := syncRadius cfg params
+  let factor := ProbeGrid.guardFactor guard floor
+  let noise := speakerMean fun r => ProbeGrid.noiseEnergy cfg params r (probeThreshold cfg params r) ds
+  let device := ProbeGrid.deviceBase cfg params
+  let guarded := ProbeGrid.guardedMoment cfg params pi pairs (fun _ => ds) noise
+  let shifted := weights.sync * ProbeBand.sync device guarded
+  let timing := min original shifted
+  unless [floor,guard,factor,noise,device,guarded,shifted,original].all
+      (fun x => x.isFinite && 0 ≤ x) && 0 < floor && 1 ≤ factor &&
+      agrees guarded (ProbeGrid.guardedMoment cfg params pi pairs (fun _ => ds) 0 + factor*noise) do
+    throw (IO.userError "Invalid guard and probe accounting")
+  IO.println (s!"{label} guard mixed ms {fmtF (1000*guard) 6} floor ms {fmtF (1000*floor) 6} " ++
+    s!"factor {fmtF factor 9} device ms² {fmtF (1e6*device) 6} path with guard and noise ms² {fmtF (1e6*guarded) 6} " ++
+    s!"sync /s original {fmtF original 6} shifted {fmtF shifted 6} minimum {fmtF timing 6} " ++
+    s!"saving /s {fmtF (original-timing) 6} (zero clock excess intercept, both excess rates open)")
   let width := PaceEnvelope.radius params.knobs.speedBound gain
   unless [knownClock,timing,width].all (fun x => x.isFinite && 0 ≤ x) do
     throw (IO.userError "Invalid pace envelope or probe clock second moment")
@@ -12133,7 +12165,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
         reportOrdinaryDrops cfg params label pi d cut (o.transit cfg) pairs fast band available margin outageCost
-          (left - missed*(slow-gross)) knownClock sync (missed*(slow-gross))
+          (left - missed*(slow-gross)) knownClock sync (missed*(slow-gross)) (original-timing)
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

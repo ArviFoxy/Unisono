@@ -668,14 +668,28 @@ integrating. The latter is zero if the frame has no listening pair. -/
 def overlapRate : ℝ≥0∞ :=
   totalRate dep (cappedTotal dep la c kn fun j => overlapPaid dep la c kn j ds z)
 
+/-- For the mixed term with the guard, keep the two-history cap on
+each listener, with zero charge unless a second speaker is present. -/
+def pairedRate : ℝ≥0∞ :=
+  frameRate dep fun j => paired dep la c kn (overlapPaid dep la c kn j ds z)
+
+theorem overlapRate_le_paired : overlapRate dep la c kn ds z ≤ pairedRate dep la c kn ds z := by
+  refine totalRate_mono dep fun ω n => ?_
+  by_cases h : (active dep la c kn ω n).card < 2
+  · exact (min_le_right ..).trans ((jointExcess_eq_zero dep la c kn ω n h).le.trans zero_le)
+  simp only [paired, ite_eq_right h]
+  exact min_le_left ..
+
+theorem pairedRate_le : pairedRate dep la c kn ds z ≤ filteredRate dep la c kn ds z :=
+  frameRate_mono dep fun _ ω n => (paired_le dep la c kn _ ω n).trans (min_le_left ..)
+
 theorem overlapRate_le_individual : overlapRate dep la c kn ds z ≤
     frameRate dep (fun j => overlapPaid dep la c kn j ds z) :=
   cappedTotal_le dep la c kn _
 
 theorem overlapRate_le : overlapRate dep la c kn ds z ≤
     filteredRate dep la c kn ds z :=
-  (overlapRate_le_individual dep la c kn ds z).trans
-    (frameRate_mono dep fun _ _ _ => min_le_left ..)
+  (overlapRate_le_paired dep la c kn ds z).trans (pairedRate_le dep la c kn ds z)
 
 theorem overlapRate_le_joint : overlapRate dep la c kn ds z ≤
     totalRate dep (jointExcess dep la c kn) :=
@@ -797,6 +811,13 @@ theorem overlapMoment_le (hR : 0 < R) (pairs : ℕ) :
   exact add_le_add le_rfl (add_le_add le_rfl
     (ENNReal.toReal_mono hp (overlapRate_le dep la c kn ds z)))
 
+private theorem cappedPaid_split (ω : U) (n : ℕ) :
+    cappedPaid dep la c kn r ds ω n ≤ noisePaid dep la c kn r (z r) (ds r) ω n +
+      overlapPaid dep la c kn r ds z ω n := by
+  rw [overlapPaid, ← min_add_add_left]
+  exact le_min ((min_le_left ..).trans (paid_split dep la c kn r ds z ω n).2)
+    (le_add_left (min_le_right ..))
+
 include hk in
 /-- Bound the joint moment under the full prior, with no assumption on
 how often either history succeeds. -/
@@ -812,10 +833,34 @@ theorem moment_le_overlap [Fintype H] (hR : 0 < R)
   rw [cappedTotal, cappedTotal, ← min_add_add_left]
   refine le_min ((min_le_left ..).trans ?_) (le_add_left (min_le_right ..))
   rw [← sum_add_distrib]
-  refine sum_le_sum fun j _ => ?_
-  rw [overlapPaid, ← min_add_add_left]
-  exact le_min ((min_le_left ..).trans (paid_split dep la c kn j ds z ω n).2)
-    (le_add_left (min_le_right ..))
+  exact sum_le_sum fun j _ => cappedPaid_split dep la c kn j ds z ω n
+
+/-- Combine the shifted path moment with the private tails and the
+remaining individual failures. All use the same deadlines and draws. -/
+def pairedMoment (pairs : ℕ) : ℝ :=
+  guardedMoment cfg tp Real.pi pairs ds
+    ((speakerMean fun j => noiseEnergy cfg tp j (z j) (ds j)) +
+      (pairedRate dep la c kn ds z).toReal)
+
+include hk in
+theorem guardedWidthMoment_le_paired [Fintype H] (hR : 0 < R)
+    (hf : ∀ j, FitsAll tp (ds j)) (hz : Thresholds ds z) (pairs : ℕ) :
+    (guardedWidthMoment dep la c kn).toReal ≤ pairedMoment dep la c kn ds z pairs := by
+  refine (guardedWidthMoment_le dep la c hk hR hf pairs).trans
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left ?_ ?_))
+  · refine split_noise dep la c kn hk ds z hR hf hz
+      (a := fun ω n => ∑ j, paired dep la c kn (cappedPaid dep la c kn j ds) ω n)
+      (b := fun ω n => ∑ j, paired dep la c kn (overlapPaid dep la c kn j ds z) ω n) ?_
+      (pairedRate_le dep la c kn ds z)
+    intro ω n
+    rw [← sum_add_distrib]
+    refine sum_le_sum fun j _ => ?_
+    unfold paired
+    split
+    · exact zero_le
+    exact cappedPaid_split dep la c kn j ds z ω n
+  exact add_nonneg zero_le_one (div_nonneg (syncRadius_nonneg dep la c hk)
+    (guardFloor_pos dep la c pairs ds).le)
 
 end Budget
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

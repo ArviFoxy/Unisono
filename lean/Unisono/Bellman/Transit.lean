@@ -594,8 +594,34 @@ theorem settledBetween_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) (cli
   rw [← add_assoc]
   exact add_le_add (Service.settledBetween_le dep la c hk pairs clip hR n) le_rfl
 
-local notation "clockCost" => clockAllowance dep la c kn
-local notation "moment" => ProbeGrid.overlapMoment dep la c kn ds threshold
+variable (kn ds threshold) in
+/-- Keep both bounds on clock errors. The first pools the excess
+across a listening group. The second prices its interaction with the
+sync guard before averaging over paths and uses individual excesses. -/
+def scheduledTimingRate (pairs : ℕ) :=
+  min (senderTimingRate dep la c kn pairs (ProbeGrid.overlapMoment dep la c kn ds threshold pairs))
+    (guardedTimingRate dep la c kn pairs (ProbeGrid.pairedMoment dep la c kn ds threshold pairs))
+
+local notation "scheduled" => scheduledTimingRate dep la c kn ds threshold
+
+omit hcut hc hb hp in
+include hk in
+theorem probeTimingRate_le_schedule (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) (hz : ProbeGrid.Thresholds ds threshold) :
+    probeTimingRate dep la c kn pairs ≤ scheduled pairs :=
+  le_min (probeTimingRate_le_sender dep la c pairs
+    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+    (probeTimingRate_le_guarded dep la c pairs
+      (ProbeGrid.guardedWidthMoment_le_paired dep la c kn hk ds threshold hR hf hz pairs))
+
+local notation "scheduledCost" x:max => (scheduled x + (rough + jump) + late)
+
+omit hcut hc hb hp in
+include hk in
+private theorem probeAllowance_le_schedule (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) (hz : ProbeGrid.Thresholds ds threshold) :
+    probeAllowance dep la c kn pairs a ≤ scheduledCost pairs :=
+  add_le_add (add_le_add (probeTimingRate_le_schedule dep hR la c hk pairs hf hz) le_rfl) le_rfl
 
 local notation "certified" => Service.rate dep la c hk
 
@@ -608,10 +634,9 @@ theorem settledBetween_add_feedback_le (pairs : ℕ)
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + certified ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
-        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) := by
-  have ht : settledTiming dep la c hk pairs ≤ senderTimingRate dep la c kn pairs (moment pairs) :=
-    (min_le_left ..).trans (probeTimingRate_le_sender dep la c pairs
-      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+        (scheduled pairs + (rough + jump)) := by
+  have ht : settledTiming dep la c hk pairs ≤ scheduled pairs :=
+    (min_le_left ..).trans (probeTimingRate_le_schedule dep hR la c hk pairs hf hz)
   refine (add_le_add le_rfl (Service.rate_le dep la c hk)).trans
     ((Service.settledBetween_le dep la c hk pairs clip hR n).trans ?_)
   exact (add_le_add ht le_rfl).trans_eq (by ac_rfl)
@@ -627,7 +652,7 @@ theorem excess_le_feedback (pairs : ℕ)
       σ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
-        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) - certified)) atTop := by
+        (scheduled pairs + (rough + jump)) - certified)) atTop := by
   refine (excess_le_decisions dep la c hk hσ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => ?_))
   refine (limsup_le_limsup (Eventually.of_forall fun j =>
@@ -638,19 +663,18 @@ theorem excess_le_feedback (pairs : ℕ)
     (settledBetween_add_feedback_le dep hR la c hk pairs hf hz l _)
 
 omit hcut hc hb in
-/-- Compare the controller with silence under the joint law. The two
-open rates are service forced by the offers and probe overlap. The
-device erasure allowance is restored once outside the settled loss. -/
+/-- Compare the controller with silence under the joint law. Service
+forced by offers and the two estimates of clock excess remain open.
+Restore the device erasure allowance once outside the settled loss. -/
 theorem controller_add_feedback_le (pairs : ℕ)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c + certified ≤
-      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) := by
+      (Z).avgExpectedCost unifiedMeasure (W) la c + scheduledCost pairs := by
   refine (add_le_add le_rfl (Service.rate_le dep la c hk)).trans
     ((Service.controller_add_issued_with dep la c hk hp hR
       (probeTiming_bounds dep la c hk pairs hR)).trans ?_)
-  exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
-    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+  exact add_le_add le_rfl (probeAllowance_le_schedule dep hR la c hk (a := a) pairs hf hz)
 
 local notation "coneCredit" => Service.coneRate dep la c hk
 
@@ -662,7 +686,7 @@ theorem settledBetween_add_cone_le (pairs : ℕ)
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + coneCredit ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
-        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) :=
+        (scheduled pairs + (rough + jump)) :=
   (add_le_add le_rfl (Service.coneRate_le dep la c hk)).trans
     (settledBetween_add_feedback_le dep hR la c hk pairs hf hz clip n)
 
@@ -677,7 +701,7 @@ theorem excess_le_cone (pairs : ℕ)
       σ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
-        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) - coneCredit)) atTop :=
+        (scheduled pairs + (rough + jump)) - coneCredit)) atTop :=
   (excess_le_feedback dep hR la c hk pairs hf hz hσ).trans (liminf_le_liminf
     (Eventually.of_forall fun _ => add_le_add le_rfl
       (min_le_min le_rfl (tsub_le_tsub_left (Service.coneRate_le dep la c hk) _))))
@@ -689,7 +713,7 @@ theorem controller_add_cone_le (pairs : ℕ)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c + coneCredit ≤
-      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) :=
+      (Z).avgExpectedCost unifiedMeasure (W) la c + scheduledCost pairs :=
   (add_le_add le_rfl (Service.coneRate_le dep la c hk)).trans
     (controller_add_feedback_le dep hR la c hk hp pairs hf hz)
 
@@ -701,7 +725,7 @@ theorem allLosses_add_feedback_le (pairs : ℕ)
     deviceFloor dep la c kn.speedBound x pairs +
         limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop +
         certified ≤
-      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) :=
+      (Z).avgExpectedCost unifiedMeasure (W) la c + scheduledCost pairs :=
   (add_le_add (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs) le_rfl).trans
     (controller_add_feedback_le dep hR la c hk hp pairs hf hz)
 
@@ -715,25 +739,23 @@ theorem excess_le_probe_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (P).avgExpectedCost unifiedMeasure (W) la c -
       σ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
-      (senderTimingRate dep la c kn pairs (moment pairs) + (rough + (outputs pairs h + jump)))) atTop := by
-  have ht : settledTiming dep la c hk pairs ≤ senderTimingRate dep la c kn pairs (moment pairs) :=
-    (min_le_left ..).trans (probeTimingRate_le_sender dep la c pairs
-      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+      (scheduled pairs + (rough + (outputs pairs h + jump)))) atTop := by
+  have ht : settledTiming dep la c hk pairs ≤ scheduled pairs :=
+    (min_le_left ..).trans (probeTimingRate_le_schedule dep hR la c hk pairs hf hz)
   exact (excess_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh hσ).trans
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl (add_le_add ht le_rfl)))
 
 /-- Full joint law including the adaptive probe schedule. No analytic
-estimate of the two remaining rates is assumed here. -/
+estimate of the remaining rates is assumed here. -/
 theorem controller_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c ≤
-      clockCost pairs a (moment pairs) + outputs pairs h := by
+      scheduledCost pairs + outputs pairs h := by
   refine (controller_le_withheld dep hR la c hk hp pairs
     (prediction_le_balance dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
   exact add_le_add ((networkAllowance_le_probe dep la c hk pairs a).trans
-    (probeAllowance_le_clock dep la c pairs
-      (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))) le_rfl
+    (probeAllowance_le_schedule dep hR la c hk (a := a) pairs hf hz)) le_rfl
 
 theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
@@ -741,7 +763,7 @@ theorem allLosses_le_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hx : x ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound (EvalWeights.ofWeights c))) :
     deviceFloor dep la c kn.speedBound x pairs +
         limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
-      clockCost pairs a (moment pairs) + outputs pairs h :=
+      scheduledCost pairs + outputs pairs h :=
   (deviceFloor_add_allLosses_le dep la c hk clip hR hx pairs).trans
     (controller_le_balance dep τs cuts hcut hc hR la c hk hb hp pairs hh hf hz)
 
@@ -752,21 +774,20 @@ theorem controller_add_source_le (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hz : ProbeGrid.Thresholds ds threshold) :
     (P).avgExpectedCost unifiedMeasure (W) la c + gross ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
-        (clockCost pairs a (moment pairs) + supply pairs h) := by
+        (scheduledCost pairs + supply pairs h) := by
   refine (add_le_add le_rfl (source_le_issued_add dep τs cuts hcut hc hR la c hk hb pairs hh)).trans ?_
   rw [← add_assoc,← add_assoc]
   refine add_le_add ?_ le_rfl
   refine (Service.controller_add_issued_with dep la c hk hp hR
     (probeTiming_bounds dep la c hk pairs hR)).trans ?_
-  exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
-    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
+  exact add_le_add le_rfl (probeAllowance_le_schedule dep hR la c hk (a := a) pairs hf hz)
 
 /-- Sufficient test only. The full-prior supply and joint clock
 shortfalls still need quantitative bounds to certify a region. -/
 theorem below_silence_of_balance (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold)
-    (hs : clockCost pairs a (moment pairs) + supply pairs h < gross) :
+    (hs : scheduledCost pairs + supply pairs h < gross) :
     (P).avgExpectedCost unifiedMeasure (W) la c <
       (Z).leastExpectedCost unifiedMeasure (W) la c := by
   rw [silence_least_eq_avg]
@@ -1070,7 +1091,7 @@ theorem controller_add_drops_le
 credit inside the service deficit and leave buffer increases in the
 actual service count. No separate price for their frequency is needed. -/
 def separateAllowance (pairs : ℕ) :=
-  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+  (scheduled pairs + (rough + jump)) +
     (c.missed * debit dep τs cuts pairs + Balance.beforeRate dep la c hk τs cuts
       (RequestBuffer.freshTarget dep la c hk τs cuts))
 
@@ -1084,7 +1105,7 @@ omit hcut hc hb hp hfit in
 released slots and then paying the whole switch allowance. -/
 theorem separateAllowance_le_switches (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
     separateCost pairs ≤
-      (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+      (scheduled pairs + (rough + jump)) +
         balanceAllowance dep τs cuts la c hk (RequestBuffer.freshTarget dep la c hk τs cuts) pairs h :=
   add_le_add le_rfl (add_le_add le_rfl (Balance.before_rate dep la c hk τs cuts _ hR hh))
 
@@ -1098,8 +1119,7 @@ omit hp in
 private theorem receiver_add_separate (pairs : ℕ) :
     receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + (separateCost pairs + probeBill) := by
-  have hm := probeTimingRate_le_sender dep la c pairs
-    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf ht pairs)
+  have hm := probeTimingRate_le_schedule dep hR la c hk pairs hf ht
   have hj := (RequestBuffer.before_le_fresh dep la c hk τs hb cuts).trans
     (add_le_add le_rfl (mul_le_mul_of_nonneg_left
       (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ) zero_le))
@@ -1170,7 +1190,7 @@ private theorem receiver_add_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ra
 /-- Price the fresh service component using receiver offers alone.
 The sender and the probe moments still use the full network law. -/
 def offerAllowance (pairs : ℕ) :=
-  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+  (scheduled pairs + (rough + jump)) +
     (c.missed * debit dep τs cuts pairs + RequestBuffer.offerRate dep la c hk τs cuts
       (Service.forcedAt dep la c hk))
 
@@ -1210,7 +1230,7 @@ theorem controller_add_offers_le (pairs : ℕ) :
 /-- Use the full deterministic prefix in place of the whole-slot
 quota. Only its unpaid part enters the price. -/
 def sourceAllowance (pairs : ℕ) :=
-  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+  (scheduled pairs + (rough + jump)) +
     (c.missed * debit dep τs cuts pairs + RequestBuffer.sourceCost dep la c hk τs cuts)
 
 local notation "fullPrice" => sourceAllowance dep τs cuts la c hk
@@ -1234,11 +1254,10 @@ private theorem receiver_add_mask (pairs : ℕ) (x : U → Fin R → ℕ → Boo
     receiverPrefixRate dep la c (kn := kn) +
       (gross + RequestBuffer.sourceCreditFor dep la c hk τs cuts x) ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
-      ((senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+      ((scheduled pairs + (rough + jump)) +
         (c.missed * debit dep τs cuts pairs + RequestBuffer.sourceCostFor dep la c hk τs cuts x) +
         exposureBill pairs) := by
-  have hm := probeTimingRate_le_sender dep la c pairs
-    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf ht pairs)
+  have hm := probeTimingRate_le_schedule dep hR la c hk pairs hf ht
   have hj := (mul_le_mul_of_nonneg_left
     (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ)
     (zero_le (a := (c.missed : ℝ≥0∞)))).trans
@@ -1298,7 +1317,7 @@ variable (span : ℕ) (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ �
 /-- Keep timing, roughness, skips and transit fixed. Only the service
 term changes when the proof drops earlier receiver offers. -/
 def windowAllowance (pairs : ℕ) :=
-  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+  (scheduled pairs + (rough + jump)) +
     (c.missed * debit dep τs cuts pairs + RequestBuffer.windowCost dep la c hk τs cuts span step reset)
 
 local notation "windowPrice" => windowAllowance dep τs cuts la c hk
@@ -1308,7 +1327,7 @@ local notation "windowEarned" => (gross + RequestBuffer.windowCredit dep la c hk
 local notation "certified" =>
   (fun w => RequestBuffer.confirmedWindow dep la c hk w span step reset)
 local notation "confirmedPrice" pairs:max =>
-  ((senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+  ((scheduled pairs + (rough + jump)) +
     (c.missed * debit dep τs cuts pairs + RequestBuffer.sourceCostFor dep la c hk τs cuts certified))
 local notation "confirmedEarned" =>
   (gross + RequestBuffer.sourceCreditFor dep la c hk τs cuts certified)

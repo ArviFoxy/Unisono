@@ -3666,8 +3666,9 @@ device floor plus accumulated Bellman losses in place of J.
 bound and the matched timing rate, and adds roughness once across all
 handovers. The remaining decisions still carry their own Bellman losses.
 
-**Timing from both probe histories.** Let T′ be `senderTimingRate`
-using [the overlap moment](#when-both-probe-histories-leave-uncertainty).
+**Timing from both probe histories.** Let T′ be `Transit.scheduledTimingRate`,
+the lower of the prices using [the pooled overlap](#when-both-probe-histories-leave-uncertainty)
+and [the guard with the path mean](#the-sync-guard-and-the-path-mean).
 [`Transit.settledBetween_add_feedback_le` and `controller_add_feedback_le`](../lean/Unisono/Bellman/Transit.lean)
 give
 
@@ -3680,8 +3681,8 @@ sender and continuation losses remain in the comparison against every
 admissible policy. `Transit.allLosses_add_feedback_le` applies the second
 inequality to the device floor plus all accumulated decision losses.
 The `pace envelope gain` row evaluates the required play rate with
-the unresolved overlap term in T′ set to zero. This is the most
-favorable threshold for this bound.
+both excess rates in T′ set to zero. This gives the most favorable
+threshold for this calculation.
 
 Let I₀ be `Service.coneRate`, using only the offers that pass the
 test above. `coneRate_le` proves I₀ ≤ I by comparing the counts
@@ -5031,6 +5032,11 @@ separate synchronization charge is
 
     C_sync(Z) = min(C_admit, c.sync × (√B + √(K + Z))²).
 
+This is the pooled estimate. All the inequalities below that use
+C_sync(Z) also hold with the smaller [combined charge](#the-sync-guard-and-the-path-mean)
+C_best(Z, Zₚ). The evaluator retains the pooled results in the
+original rows so that each change can be read separately.
+
 Let C_common include the non-sync frame costs, roughness and extra
 skips. Write C_fixed for the fixed synchronization part of C₀,
 so C₀ = C_common + C_fixed. Define
@@ -5929,6 +5935,18 @@ results describe the allowances at the tested points. They do not
 exclude those preferences from the target region or establish that
 the receiver is worse than silence.
 
+The Float `request guarded` row uses C_best on the same histories,
+as defined in [the sync calculation](#the-sync-guard-and-the-path-mean).
+With the same nine selected attempts and private noise included, the
+sufficient condition becomes
+
+    U_full + 48,024.006 × O_storms + C_best(Z, Zₚ) − C_best(0, 0) < 2,705.29 + V_full.
+
+At zero residual cost, two of 34 HiFi rows now have positive margin.
+The second selects twelve attempts and requires at least two other
+failures. Its margin is 694.65 units/s. Each row leaves a different
+event to bound. These are Float evaluations of the right-hand side.
+
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
 --seconds 2 --drain 3 --windows`. The two speakers together have
@@ -6392,6 +6410,69 @@ the new known energy inside the square root in C_sync(Z). The
 reduction at zero overlap cannot simply be subtracted from the
 end-to-end bound. The sizes of the overlap, remaining probe failures
 and service shortfall are still open.
+
+#### The sync guard and the path mean
+
+Let g be `syncRadius`, the fixed tolerance for a crossing after
+startup. Let Y be the RMS allowance for drift and device readings,
+so Y² = `ProbeGrid.deviceBase`. The pooled estimate puts g with the
+readings and adds the RMS clock error. When the path error varies
+greatly, its RMS value can substantially exceed its mean.
+
+[`guardedEnergy_bound`](../lean/Unisono/Bellman/ProbePropagation.lean)
+puts g in the path calculation instead. Choose ℓ as the smallest
+remote grid intercept capped at the admission budget, using that
+budget if there are no remote speakers. Raise ℓ to at least one
+sample period so division is defined. On each remote path set
+P = max(ℓ, β) + ut + d and a = g + max(ℓ, β). The previous
+calculation of the mixed terms now gives
+
+    Kⱼ = a² + 2a(u + q)M + u(u + 2q)R² + D².
+
+This bounds the mean square of g + P. On a local speaker P = 0
+and Kⱼ = g². Both cases keep the same g because the tolerance
+applies even with an exact clock.
+
+Let x be the clock width in true seconds multiplied by the square
+root of the listening share. For a remote speaker, if x² ≤ P² + v
+with v ≥ 0, then
+
+    (g + x)² ≤ (g + P)² + (1 + g/ℓ)v.
+
+For x ≤ P the first term suffices. Otherwise x + P ≥ 2ℓ gives
+2ℓ(x − P) ≤ v. [`guardFactor_le`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+therefore covers the extra cross term on the same frame as the
+failed exchange. The local clock width is zero. The finite startup
+charge still has zero long-run rate after multiplication by 1 + g/ℓ.
+
+Write N for the speaker mean of `noiseEnergy`. Let Zₚ be the rate
+of [the individual overlap charges](#when-both-probe-histories-leave-uncertainty),
+with zero charge on frames with fewer than two listeners. The
+inequality above needs the excess of each speaker separately.
+A small excess after pooling does not imply a small individual
+excess. [`guardedWidthMoment_le_paired`](../lean/Unisono/Bellman/ProbeAttempts.lean)
+uses the same deadlines and private thresholds for both prices and
+gives the ingredients of the second estimate
+
+    0 ≤ Z = overlapRate ≤ Zₚ = pairedRate ≤ filteredRate
+    K_guard = speakerMean(Kⱼ) + (1 + g/ℓ)(N + Zₚ)
+    C_guard(Zₚ) = c.sync × (Y + √K_guard)²
+    C_best(Z, Zₚ) = min(C_sync(Z), C_guard(Zₚ)).
+
+[`probeTimingRate_le_guarded`](../lean/Unisono/Bellman/Timing.lean)
+uses the last RMS sum for the actual crossing times. The
+[scheduled rate](../lean/Unisono/Bellman/Transit.lean) takes the
+minimum after integration. It enters the settled part of
+`betweenLoss`, the source balance and the controller comparison.
+The receiver uses no path parameters to choose between estimates.
+
+In the HiFi example g = 5.18740 ms and ℓ = 2.32010 ms. At Zₚ = 0,
+K_guard is 80.26579 ms², including private noise. Y² is 54.07553 ms².
+For each additional ms² of Zₚ, K_guard increases by 3.23585 ms².
+At Z = Zₚ = 0 the Float `guard mixed` row gives C_best = 13,305.25
+units/s, a reduction of 776.93. The Unit profile keeps the pooled
+estimate. The comparison with silence still depends on the actual
+excess and service rates.
 
 #### Repeated probe attempts
 

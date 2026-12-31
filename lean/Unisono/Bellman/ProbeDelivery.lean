@@ -1284,6 +1284,24 @@ theorem capped_le (ds : Fin R → List ℝ) :
   (cappedTotal_le dep la c kn _).trans (frameRate_mono dep fun _ _ _ => min_le_left ..)
 
 include hk in
+private theorem sharedWidth_paid [Fintype H] {ds : Fin R → List ℝ}
+    (hf : FitsAll tp (ds r)) (pairs n : ℕ) :
+    ENNReal.ofReal ((E * sharedWidth dep la c kn p r n)^2) ≤
+      knownPaid dep la c kn r (ds r) pairs p n + cappedPaid dep la c kn r ds p n := by
+  refine le_trans (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
+    (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk p r n).1)
+    (mul_le_mul_of_nonneg_left (sharedWidth_mem dep la c hk p r n).2 (Real.exp_pos _).le) 2)) ?_
+  by_cases hw : width dep la c kn p r n = 0
+  · rw [hw, mul_zero, zero_pow (by decide : 2 ≠ 0), ENNReal.ofReal_zero]
+    exact zero_le
+  have hg : dep.host r ≠ dep.sender →
+      baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ exclusionThreshold tp :=
+    fun hr => le_of_not_gt fun h => hw (width_eq_zero_of_excluded dep la c kn p r hr h n)
+  rw [cappedPaid, ← min_add_add_left]
+  exact le_min (width_paid dep la c hk p r hg hf pairs n)
+    (width_paid_receiver dep la c hk p r hg hf pairs n)
+
+include hk in
 theorem moment_le_capped [Fintype H] (hR : 0 < R)
     {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (ds j)) (pairs : ℕ) :
     (moment dep la c kn).toReal ≤
@@ -1305,22 +1323,146 @@ theorem moment_le_capped [Fintype H] (hR : 0 < R)
       ← mul_add, cappedTotal, ← min_add_add_left]
     refine mul_le_mul_of_nonneg_left (le_min ?_ (shared_paid dep la c hk ω hf pairs n)) zero_le
     rw [← sum_add_distrib]
-    refine sum_le_sum fun j _ => ?_
-    refine le_trans (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀
-      (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk ω j n).1)
-      (mul_le_mul_of_nonneg_left (sharedWidth_mem dep la c hk ω j n).2 (Real.exp_pos _).le) 2)) ?_
-    by_cases hw : width dep la c kn ω j n = 0
-    · rw [hw, mul_zero, zero_pow (by decide : 2 ≠ 0), ENNReal.ofReal_zero]
-      exact zero_le
-    have hg : dep.host j ≠ dep.sender →
-        baseRtt (extractHyper ω.1) dep.sender (dep.host j) ≤ exclusionThreshold tp :=
-      fun hr => le_of_not_gt fun h => hw (width_eq_zero_of_excluded dep la c kn ω j hr h n)
-    rw [cappedPaid, ← min_add_add_left]
-    exact le_min (width_paid dep la c hk ω j hg (hf j) pairs n)
-      (width_paid_receiver dep la c hk ω j hg (hf j) pairs n)
+    exact sum_le_sum fun j _ => sharedWidth_paid dep la c hk ω j (hf j) pairs n
   have hm := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hp⟩) h
   rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hp,ENNReal.toReal_ofReal hb.nonneg] at hm
   exact hm
+
+omit pop support in
+/-- When x exceeds y, each unit of excess width incurs at least 2b
+units of excess squared width. The guard adds 2g times that width. -/
+theorem guardFactor_le {x y g b : ℝ} {v : ℝ≥0∞} (hx : 0 ≤ x) (hg : 0 ≤ g)
+    (hb : 0 < b) (hy : b ≤ y)
+    (h : ENNReal.ofReal (x^2) ≤ ENNReal.ofReal (y^2) + v) :
+    ENNReal.ofReal ((g+x)^2) ≤ ENNReal.ofReal ((g+y)^2) + ENNReal.ofReal (guardFactor g b) * v := by
+  rcases le_total x y with hxy | hxy
+  · exact le_add_right (ENNReal.ofReal_le_ofReal
+      (pow_le_pow_left₀ (add_nonneg hg hx) (add_le_add le_rfl hxy) 2))
+  let k := guardFactor g b
+  have hk : 0 ≤ k := add_nonneg zero_le_one (div_nonneg hg hb.le)
+  have he : (g+x)^2 + k*y^2 ≤ (g+y)^2 + k*x^2 := by
+    have hd : 0 ≤ x + y - 2*b := by linarith only [hy,hxy]
+    have h₀ := mul_nonneg (mul_nonneg (div_nonneg hg hb.le) (sub_nonneg.mpr hxy)) hd
+    change (g+x)^2 + (1+g/b)*y^2 ≤ (g+y)^2 + (1+g/b)*x^2
+    rw [← sub_nonneg, show (g+y)^2 + (1+g/b)*x^2 - ((g+x)^2 + (1+g/b)*y^2) =
+      g/b * (x-y) * (x+y-2*b) by field_simp; ring]
+    exact h₀
+  refine ENNReal.le_of_add_le_add_right (ENNReal.mul_ne_top (ENNReal.ofReal_ne_top (r := k))
+    (ENNReal.ofReal_ne_top (r := y^2))) ?_
+  refine le_trans (b := ENNReal.ofReal ((g+y)^2) + ENNReal.ofReal k * ENNReal.ofReal (x^2)) ?_
+    ((add_le_add le_rfl (mul_le_mul_of_nonneg_left h zero_le)).trans_eq ?_)
+  · rw [← ENNReal.ofReal_mul hk, ← ENNReal.ofReal_mul hk,
+      ← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hk (sq_nonneg _)),
+      ← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hk (sq_nonneg _))]
+    exact ENNReal.ofReal_le_ofReal he
+  rw [mul_add,add_comm (ENNReal.ofReal k * ENNReal.ofReal (y^2)), ← add_assoc]
+
+local notation "G" => syncRadius cfg tp
+local notation "K" b:max => guardFactor G b
+
+variable (kn) in
+private def guardedPaid (ds : List ℝ) (pairs : ℕ) (b : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  ENNReal.ofReal ((G + raisedRadius dep la c kn r pairs ds b ω)^2) +
+    ENNReal.ofReal (K b) * startupPaid dep la c kn r ds ω n
+
+include hk in
+private theorem guarded_rate (ds : List ℝ) (pairs : ℕ) {b : ℝ} (hb : 0 < b) :
+    Charge dep (guardedPaid dep la c kn r ds pairs b) (guardedEnergy cfg tp r Real.pi pairs ds b) := by
+  have hg := syncRadius_nonneg dep la c hk
+  obtain ⟨hn,hr⟩ := guardedEnergy_bound dep la c hk r pairs ds hb.le hg
+  have hd := Charge.of_sq hr (fun _ => measurable_const.add
+    (raisedRadius_measurable dep la c r pairs ds b))
+  have hs := (startupPaid_rate dep la c kn r ds).scale
+    (show 0 ≤ K b from add_nonneg zero_le_one (div_nonneg hg hb.le))
+  rw [mul_zero] at hs
+  rw [Real.sq_sqrt hn] at hd
+  have ha := hd.add hs
+  rw [add_zero] at ha
+  exact ha
+
+variable (kn) in
+/-- An isolated listener has no synchronization cost. Drop the
+individual excess on that frame before taking the rate. -/
+def paired (g : U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) :=
+  if (active dep la c kn ω n).card < 2 then 0 else g ω n
+
+variable (kn) in
+theorem paired_le (g : U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) :
+    paired dep la c kn g ω n ≤ g ω n := by
+  unfold paired
+  split
+  · exact zero_le
+  exact le_rfl
+
+include hk in
+private theorem guardedWidth_paid [Fintype H] {ds : Fin R → List ℝ}
+    (hf : FitsAll tp (ds r)) (pairs n : ℕ) {b : ℝ} (hb : 0 < b) :
+    ENNReal.ofReal ((E * guardedWidth dep la c kn p r n)^2) ≤
+      guardedPaid dep la c kn r (ds r) pairs b p n +
+        ENNReal.ofReal (K b) * paired dep la c kn (cappedPaid dep la c kn r ds) p n := by
+  rw [guardedWidth_eq, guardedPaid, add_assoc, ← mul_add]
+  by_cases hr : dep.host r = dep.sender
+  · have hc := (width_mem dep la c hk p r n).2
+    rw [radius, ite_eq_left (show (cfg).host r = (cfg).sender from hr)] at hc
+    change width dep la c kn p r n ≤ 0 at hc
+    have hw := (sharedWidth_mem dep la c hk p r n).2.trans hc
+    rw [le_antisymm hw (sharedWidth_mem dep la c hk p r n).1, mul_zero,
+      raisedRadius, ite_eq_left hr]
+    exact le_add_right le_rfl
+  obtain ⟨hl,hu⟩ := raisedRadius_lower dep la c p r hr pairs (ds r) b
+  refine guardFactor_le (mul_nonneg (Real.exp_pos _).le (sharedWidth_mem dep la c hk p r n).1)
+    (syncRadius_nonneg dep la c hk) hb hl ?_
+  by_cases h : (active dep la c kn p n).card < 2
+  · have hz : factor dep la c kn p n = 0 := by
+      rw [factor,syncShare,ite_eq_left h]
+      exact Real.sqrt_zero
+    rw [sharedWidth,hz,zero_mul,mul_zero,zero_pow (by decide : 2 ≠ 0), ENNReal.ofReal_zero]
+    exact zero_le
+  rw [paired,ite_eq_right h]
+  refine (sharedWidth_paid dep la c hk p r (ds := ds) hf pairs n).trans ?_
+  rw [knownPaid, ← add_assoc]
+  exact add_le_add (add_le_add ((min_le_right ..).trans (ENNReal.ofReal_le_ofReal
+    (pow_le_pow_left₀ (directional_nonneg dep la c hk p r pairs (ds r)) hu 2))) le_rfl) le_rfl
+
+include hk in
+/-- Duration-weighted full-prior bound with the guard in the path
+moment. The remaining rate is capped on each speaker separately. -/
+theorem guardedWidthMoment_le [Fintype H] (hR : 0 < R)
+    {ds : Fin R → List ℝ} (hf : ∀ j, FitsAll tp (ds j)) (pairs : ℕ) :
+    (guardedWidthMoment dep la c kn).toReal ≤ guardedMoment cfg tp Real.pi pairs ds
+      (frameRate dep (fun j => paired dep la c kn (cappedPaid dep la c kn j ds))).toReal := by
+  let b := guardFloor cfg tp pairs ds
+  have hb : 0 < b := guardFloor_pos dep la c pairs ds
+  let k := K b
+  have hk₀ : 0 ≤ k := add_nonneg zero_le_one (div_nonneg (syncRadius_nonneg dep la c hk) hb.le)
+  let f := fun j => paired dep la c kn (cappedPaid dep la c kn j ds)
+  let price := speakerMean fun j => guardedEnergy cfg tp j Real.pi pairs (ds j) b
+  have hp := Charge.mean hR (fun j => guarded_rate dep la c hk j (ds j) pairs hb)
+  have hfin : frameRate dep f ≠ ⊤ := by
+    refine ne_top_of_le_ne_top ENNReal.ofReal_ne_top
+      (le_trans ?_ (remainingRate_le dep la c kn hR ds))
+    exact frameRate_mono dep fun j ω n => (paired_le dep la c kn _ ω n).trans (min_le_left ..)
+  have h : guardedWidthMoment dep la c kn ≤
+      ENNReal.ofReal price + ENNReal.ofReal k * frameRate dep f := by
+    let bill := fun ω n => (R : ℝ≥0∞)⁻¹ * ∑ j, f j ω n
+    refine le_trans ?_ (add_le_add le_rfl (Charge.scale_rate (dep := dep) bill k))
+    refine Charge.split_rate (g := fun ω n => ENNReal.ofReal k * bill ω n)
+      (y := fun ω n => ENNReal.ofReal ((ProbeBand.rms fun j =>
+        E * guardedWidth dep la c kn ω j n)^2)) hp ?_
+    intro ω n
+    have hr : 0 < (R : ℝ) := by exact_mod_cast hR
+    unfold bill
+    rw [ProbeBand.rms_sq,ENNReal.ofReal_mul (by positivity),ENNReal.ofReal_inv_of_pos hr,
+      ENNReal.ofReal_natCast,ENNReal.ofReal_sum_of_nonneg (fun _ _ => sq_nonneg _),
+      mul_left_comm (ENNReal.ofReal k), ← mul_add, mul_sum _ _ (ENNReal.ofReal k),
+      ← sum_add_distrib]
+    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+      guardedWidth_paid dep la c hk ω j (ds := ds) (hf j) pairs n hb) zero_le
+  have hf' := ENNReal.mul_ne_top (ENNReal.ofReal_ne_top (r := k)) hfin
+  have hr := ENNReal.toReal_mono (ENNReal.add_ne_top.mpr ⟨ENNReal.ofReal_ne_top,hf'⟩) h
+  rw [ENNReal.toReal_add ENNReal.ofReal_ne_top hf', ENNReal.toReal_mul,
+    ENNReal.toReal_ofReal hk₀, ENNReal.toReal_ofReal (show 0 ≤ price from hp.nonneg)] at hr
+  exact hr
 
 include hk in
 /-- The full-prior clock term in the playback bound, using the first

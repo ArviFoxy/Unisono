@@ -546,6 +546,75 @@ theorem directional_nonneg (pairs : ℕ) (ds : List ℝ) :
     (mul_nonneg (sub_nonneg.mpr (gridSlope_half pairs)) ?_)) (abs_nonneg _)
   exact admittedRtt_nonneg ..
 
+omit pop support in
+theorem guardFloor_pos (pairs : ℕ) (ds : Fin R → List ℝ) :
+    0 < guardFloor cfg tp pairs ds :=
+  lt_of_lt_of_le (one_div_pos.mpr dep.rate_pos) (le_max_left ..)
+
+variable (kn) in
+/-- Raise only the remote intercept. A positive lower bound lets a
+squared excess cover the linear term in the guard as well. -/
+def raisedRadius (pairs : ℕ) (ds : List ℝ) (b : ℝ) (ω : U) : ℝ :=
+  if dep.host r = dep.sender then 0 else
+  let g := exclusionThreshold tp
+  max b (gridIntercept cfg tp r pairs ds) +
+    (gridSlope pairs - 1/2) * gatedRtt dep.sender (dep.host r) g ω +
+    |staticOffset dep.sender (dep.host r) g ω|
+
+omit support in
+theorem raisedRadius_measurable (pairs : ℕ) (ds : List ℝ) (b : ℝ) :
+    Measurable (raisedRadius dep la c kn r pairs ds b) := by
+  unfold raisedRadius
+  split
+  · exact measurable_const
+  exact (measurable_const.add (measurable_const.mul (gatedRtt_measurable ..))).add
+    (measurable_staticOffset ..).abs
+
+omit support in
+theorem raisedRadius_lower (hr : dep.host r ≠ dep.sender) (pairs : ℕ) (ds : List ℝ) (b : ℝ) :
+    b ≤ raisedRadius dep la c kn r pairs ds b p ∧
+    directionalRadius dep la c kn r pairs ds p ≤ raisedRadius dep la c kn r pairs ds b p := by
+  simp only [raisedRadius, directionalRadius, ite_eq_right hr]
+  refine ⟨?_, add_le_add (add_le_add (le_max_right ..) le_rfl) le_rfl⟩
+  exact ((le_max_left ..).trans (le_add_of_nonneg_right
+    (mul_nonneg (sub_nonneg.mpr (gridSlope_half pairs)) (admittedRtt_nonneg ..)))).trans
+      (le_add_of_nonneg_right (abs_nonneg _))
+
+include hk in
+/-- Expand the square with the common guard inside the intercept. The
+cross term with the propagation delay now uses its first moment. -/
+theorem guardedEnergy_bound (pairs : ℕ) (ds : List ℝ) {b : ℝ} (hb : 0 ≤ b)
+    (hs : 0 ≤ syncRadius cfg tp) :
+    let m := guardedEnergy cfg tp r Real.pi pairs ds b
+    0 ≤ m ∧ FrameBound dep (fun ω _ =>
+      syncRadius cfg tp + raisedRadius dep la c kn r pairs ds b ω) (Real.sqrt m) := by
+  by_cases hr : dep.host r = dep.sender
+  · simp only [guardedEnergy, raisedRadius, ite_eq_left hr, add_zero,
+      ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+    change 0 ≤ syncRadius cfg tp * _ ∧ FrameBound dep _ (Real.sqrt (syncRadius cfg tp * _))
+    rw [← sq, Real.sqrt_sq hs]
+    exact ⟨sq_nonneg _, FrameBound.static hs (by rw [lintegral_const, measure_univ, mul_one])⟩
+  let a := syncRadius cfg tp + max b (gridIntercept cfg tp r pairs ds)
+  have ha : 0 ≤ a := add_nonneg hs (hb.trans (le_max_left ..))
+  have hg : 0 < exclusionThreshold tp := lt_of_lt_of_le (add_pos
+    (tightParams_syncBudget_pos dep la c hk) (tightParams_syncBudget_pos dep la c hk)) (le_max_left ..)
+  obtain ⟨hm,hc⟩ := directionalMoment_bound (R := R) (Ne.symm hr) hg ha
+    (sub_nonneg.mpr (gridSlope_half pairs)) pairs
+  simp only [guardedEnergy, raisedRadius, ite_eq_right hr,
+    ite_eq_right (show (cfg).host r ≠ (cfg).sender from hr)]
+  let u := (gridSlope pairs : ℝ) - 1/(1+1)
+  let g := exclusionThreshold tp
+  let m := directionalMoment a u (splitDeviationUpper Real.pi pairs)
+    (rttMeanUpper Real.pi pairs) (truncatedRttSqUpper Real.pi g pairs)
+    (staticOffsetSqUpper Real.pi g pairs)
+  change 0 ≤ m ∧ FrameBound dep _ (Real.sqrt m)
+  unfold m u
+  rw [one_add_one_eq_two]
+  refine ⟨hm, FrameBound.static (Real.sqrt_nonneg _) ?_⟩
+  rw [Real.sq_sqrt hm]
+  simp only [← add_assoc]
+  exact hc
+
 variable (kn) in
 /-- The capped half RTT plus the slope term is already covered by
 the initial price and the path delays. It supplies a minimum amount

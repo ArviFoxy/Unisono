@@ -3090,6 +3090,44 @@ def base (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   speakerMean fun r => square (sAdd (syncRadius cfg p)
     (sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 s0)))
 
+/-- Lower radius for converting a squared clock excess to a time excess.
+Use the smallest remote intercept up to the admission budget. A sample
+period keeps the denominator positive even for a degenerate grid. -/
+def guardFloor (cfg : AlgConfig H R K) (p : DerivedParams K) (pairs : Nat)
+    (ds : Fin R → List K) : K :=
+  let lo := (List.finRange R).foldr (fun j b =>
+    if cfg.host j = cfg.sender then b else sMin (gridIntercept cfg p j pairs (ds j)) b)
+    p.syncBudget
+  sMax (sDiv s1 cfg.rate) lo
+
+/-- Include the deterministic sync radius before taking the path moment.
+Only the terms linear in the path change. The local clock error is zero. -/
+def guardedEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi : K) (pairs : Nat) (ds : List K) (b : K) : K :=
+  let g := syncRadius cfg p
+  if cfg.host r = cfg.sender then square g else
+    let a := sAdd g (sMax b (gridIntercept cfg p r pairs ds))
+    let u := sSub (gridSlope pairs) (sDiv s1 (sAdd s1 s1))
+    directionalMoment a u (splitDeviationUpper pi pairs)
+      (rttMeanUpper pi pairs) (truncatedRttSqUpper pi (exclusionThreshold p) pairs)
+      (staticOffsetSqUpper pi (exclusionThreshold p) pairs)
+
+/-- Clock energy beyond the path allowance also pays for its mixed
+term with the deterministic radius. No independence assumption. -/
+def guardFactor (g b : K) : K := sAdd s1 (sDiv g b)
+
+def guardedMoment (cfg : AlgConfig H R K) (p : DerivedParams K) (pi : K)
+    (pairs : Nat) (ds : Fin R → List K) (excess : K) : K :=
+  let b := guardFloor cfg p pairs ds
+  sAdd (speakerMean fun j => guardedEnergy cfg p j pi pairs (ds j) b)
+    (sMul (guardFactor (syncRadius cfg p) b) excess)
+
+/-- Once the guard is included in the path moment, only oscillator
+drift and the two device readings need a separate RMS bound. -/
+def deviceBase (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
+  speakerMean fun r => square
+    (sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 s0))
+
 end ProbeGrid
 
 namespace Readout
