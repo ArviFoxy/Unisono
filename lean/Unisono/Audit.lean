@@ -1645,6 +1645,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.route_medium,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.route_channel,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.lattice_rate,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.scarceIn_bound,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.combinedShare_le_untrimmed,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.beaconWindowAllowance_le_untrimmed,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.exposureTest_spec,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.combinedShare_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.combinedPaid_rate,
@@ -1891,6 +1894,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.crowdedGroups_bound,
     ``Unisono.Solutions.Tight.lintegral_finset_max_sq_le_pow6,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.forces_iff,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.rise_bounds,

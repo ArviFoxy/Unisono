@@ -5555,7 +5555,8 @@ N − m + 1 slots are affected. The separate allowances are therefore
 
 The `request combined` calculation keeps m and k fixed for comparison.
 On the event A = a, every possible failed interval has at least N − a
-clear slots. Select exactly that many before examining packet draws.
+clear slots. Count all clear slots in each complete interval. The
+private tail at N − a slots bounds the tail at this larger count.
 Define the affine price w(a) from the finite table of packet risks.
 
     b = max(P(m, k), P(N, k))
@@ -5571,14 +5572,14 @@ Where w(a) ≥ 1, pay one and leave no residual. Otherwise set
 
     credit(a) = w(a) − P(N − a, t).
 
-Pay the credit plus the indicator that some selection has at most t
-attempts with bounded draws. The proof partitions any source event
-by A, then partitions each candidate interval by its selection. Both
-partitions are invariant under replacing the private packet draws.
-[`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean) therefore
-applies on each piece, even though the packet ordinals can depend on
-earlier replies. The expected payment on that piece after summing
-over starts is bounded by its mass times w(a). The measure comparison
+Pay the credit plus the indicator that some complete interval has
+at most t clear attempts with bounded draws. Partition the source
+event by the set of all affected slots. This set is invariant under
+replacing private packet draws. On each piece,
+[`quietIn_bound`](../lean/Unisono/Bellman/ProbeNoise.lean) applies to
+every interval, even though packet ordinals can depend on earlier
+replies. The union bound over starts gives an expected payment on
+that piece of at most its mass times w(a). The measure comparison
 also holds when multiplied by the actual frame duration, by pushing
 the weighted measures forward along that duration. Summing over
 frames and taking the long-run limit gives `combinedPaid_rate` with
@@ -6251,6 +6252,69 @@ profiles before the remaining costs and spare credit. A positive
 budget leaves room for a proof. It supplies no estimate of the
 remaining terms and does not certify a positive saving.
 
+#### Overlapping probe intervals
+
+The `request overlap` rows keep the [retry test](#removing-retry-delays-from-the-remaining-probe-failures)
+and reduce the union bound over interval starts. With S slots in
+the history and n attempts per interval, there are S − n + 1
+possible starts when S ≥ n. Fix an integer b between 0 and n.
+Group b + 1 successive starts together, including a final partial
+group. Each group i has a common interval of length w = n − b
+starting at i(b + 1) + b. If a full interval has at most k clear
+attempts passing the private draw test, its common interval also has
+at most k. This implication allows the proof to test fewer intervals.
+
+Suppose a slots in the whole history are affected. Any two common
+intervals that each contain at least t affected slots share at least
+2t − a of them. When this is positive, their starting positions
+differ by at most w + a − 2t. Thus the number of groups with at least
+t affected slots is bounded by
+
+    G = 1 + floor((S − n)/(b + 1))
+    C(t) = G                                                   if 2t ≤ a
+           min(G, 1 + floor(max(0, w + a − 2t)/(b + 1)))        otherwise.
+
+Let F(t) = quietTail(q, max(0, w − t), k) for private trial risk q.
+Its increments are nonnegative. Charge F(0) to every group, then
+charge each increment only where the corresponding hit can occur.
+
+    R(a, k) = min(P(n − a, k), G F(0) + Σ_{t=1..a} C(t) (F(t) − F(t−1)))
+
+[`crowdedGroups_bound` and `scarceIn_bound`](../lean/Unisono/Bellman/ProbeOverlap.lean)
+prove this bound with a capped at n. At the cap both tests allow
+probability one. With S < n there is no complete interval to test.
+The proof uses disjoint attempts inside each group and allows groups
+to overlap. It sums over the actual sets of affected slots, including
+shared disturbances, under the full prior.
+
+Use R in the [affine price](#joint-price-for-outages-and-packet-draws),
+the raised obstruction threshold and the credit calculation. For m ≤ n
+the intercept remains P(m, k). The slope cannot increase.
+[`beaconWindowAllowance_le_untrimmed`](../lean/Unisono/Bellman/ProbeExposure.lean)
+proves the comparison for the explicit receiver allowance.
+The outstanding event still tests the full interval. Its threshold
+and credit can change, so the comparison alone does not order the
+two total bounds. `BeaconBudget.trim` is a proof parameter. Playback
+and the five objective weights are unchanged.
+
+For k = 0 and 0 < q < 1 the sweep uses b = min(n, floor(q/(1 − q))).
+This minimizes q^(−b)/(b + 1), the factor in the zero-hit estimate
+before rounding the group count. The proof accepts any grouping.
+The 48 kHz HiFi example uses the same 12.857143 ms deadline, 5 ms
+gate and u / f = 6/7 as above. The 187 slots give 136 possible
+starts of 52 attempts, in 34 groups sharing 49 attempts each.
+The Float queue and packet charge falls by 4,494.31 to 9,383.92
+equivalent slots/s. With O_group denoting the corresponding residual
+rate, the numerical test becomes
+
+    U_full + 48,024.006 × O_group + C_best(Z, Zₚ) − C_best(0, 0) < V_full + 2,675.75.
+
+Of 147 rows per profile, 41 for Unit, three for HiFi and nine each
+for Live and Smooth leave a positive budget before the terms on the
+left and spare credit. None do for LipSync, Monitor, Video or Stage.
+No value for O_group or the other unpaid costs follows from these
+figures. The unconditional bound still allows silence.
+
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
 --seconds 2 --drain 3 --windows`. The two speakers together have
@@ -6327,14 +6391,31 @@ starting at time zero, replay instead added 652,390 candidates and
 cut the two-window unpaid charge from 17,363.40 to zero. Timing,
 actual misses and the other playback costs remain in the score.
 
-Of the 32 warmed HiFi draws, only 25 had zero misses. Across both speakers there were 82,814
-silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
-Seed 0 alone had 77,248 silent outputs. The requested audio was
-unavailable for 76,729 of them. To exercise the clock test, rerun
-seed 14 with `--net-tilt 3 --transit-us 2000000`. One speaker lacks
-a fresh clock for all 575,999 slots and `toProbes` counts 339,362
-after credit. This stress run is outside the 32 draws. Neither
-experiment establishes a rate under the full prior.
+Repeating the warmed HiFi command on seeds 32 through 63 gives a
+different picture of the frequency of silence. Counts pool both
+speakers. Extra source skips are reported separately.
+
+| Seeds | Draws with silence | Silent outputs | Output slots | Silent fraction | Extra skips |
+|---|---:|---:|---:|---:|---:|
+| 0–31 | 7 | 82,814 | 36,863,978 | 0.22465% | 63 |
+| 32–63 | 4 | 1,442 | 36,864,013 | 0.00391% | 0 |
+| 0–63 | 11 | 84,256 | 73,727,991 | 0.11428% | 63 |
+
+Seed 0 alone had 77,248 silent outputs. Its longest gap on one
+speaker lasted 60,329 slots, about 1.26 s. The requested audio was
+unavailable on 76,729 of its silent slots. `SlotChoice.saveMute` was
+zero on this draw. The one-step test found no way to replace a mute
+with a zero-miss play given the state at that slot. Across all 64 draws the
+median of the per-draw mean played latencies was 490.16 ms. The median
+RMS separation between speakers was 0.318 ms and the largest RMS
+separation was 6.645 ms.
+
+None of the 64 draws had silent slots attributed to a missing clock
+estimate or any slots charged to `toProbes`. To exercise the clock
+test, rerun seed 14 with `--net-tilt 3 --transit-us 2000000`. One
+speaker lacks a fresh clock for all 575,999 slots and `toProbes`
+counts 339,362 after credit. This stress run is outside the 64 draws.
+These observations do not establish a rate under the full prior.
 
 #### Synchronization from two local readings
 

@@ -266,6 +266,9 @@ structure BeaconBudget (d : ℝ) extends InterfaceBudget d where
   pos_wait : 0 < allowance
   room : 0 ≤ afterBeacons d gate reserve allowance
   retry : RetryScreen ℝ := .exhaustion
+  /-- A group of b+1 successive starts retains n−b common slots.
+  The full-interval bound remains available for every choice. -/
+  trim : Option ℕ := none
 
 variable (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) (r : Fin R)
 local notation "tp" => tightParamsOfDeployment dep la c kn

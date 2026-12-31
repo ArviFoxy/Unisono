@@ -3014,6 +3014,40 @@ def selectedRisk (slots : Nat) (z : K) (m k : Nat) (floor : Option K := none) : 
   let tail := quietTail (trialRisk (.screen z floor)) m k
   sMin s1 (sMul (AlgScalar.ofNat slots) tail)
 
+/-- One group covers trim+1 successive interval starts. Its common
+part has n-trim slots. Include the final partial group. -/
+def startGroups (slots n trim : Nat) : Nat :=
+  (slots - n) / (trim + 1) + 1
+
+/-- If the first and last groups each see at least t of a affected
+slots, they share at least 2t-a. This bounds how far apart their
+common parts can be. -/
+def crowdedGroups (groups width trim a t : Nat) : Nat :=
+  if a < t+t then min groups ((width + a - (t+t)) / (trim+1) + 1) else groups
+
+/-- Sum the increments of the private tail. The increment at t can
+only occur in groups containing at least t affected slots. -/
+def layerPrice (count : Nat → Nat) (tail : Nat → K) : Nat → K
+  | 0 => sMul (AlgScalar.ofNat (count 0)) (tail 0)
+  | t+1 => sAdd (layerPrice count tail t)
+      (sMul (AlgScalar.ofNat (count (t+1))) (sSub (tail (t+1)) (tail t)))
+
+def overlapRisk (slots n : Nat) (q : K) (a k trim : Nat) : K :=
+  let b := min trim n
+  let groups := startGroups slots n b
+  let width := n-b
+  let count := crowdedGroups groups width b a
+  let tail (t : Nat) := quietTail q (width-t) k
+  sMin s1 (layerPrice count tail a)
+
+/-- The two prices bound the same event of too few quiet packets in
+some full interval. The grouping only affects the proof. -/
+def intervalRisk (slots n : Nat) (z : K) (a k : Nat) (floor : Option K) (trim : Option Nat) : K :=
+  let simple := selectedRisk slots z (n-a) k floor
+  match trim with
+  | none => simple
+  | some b => sMin simple (overlapRisk slots n (trialRisk (.screen z floor)) a k b)
+
 /-- The same lattice is used for all starts in one history. A row of
 the probability bound for every possible number of exposed slots
 allows one price per exposure, including on partially blocked paths. -/
@@ -3035,9 +3069,9 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
 number of attempts guaranteed in any failed probe interval. The maximum
 at zero exposure avoids any reliance on numeric monotonicity. -/
 def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat)
-    (floor : Option K := none) : ExposureLine K :=
+    (floor : Option K := none) (trim : Option Nat := none) : ExposureLine K :=
   let n := attempts p d
-  let risk (a : Nat) := selectedRisk slots z (n-a) k floor
+  let risk (a : Nat) := intervalRisk slots n z a k floor trim
   let base := sMax (selectedRisk slots z m k floor) (risk 0)
   ⟨base, coverSlope base risk n⟩
 
@@ -3049,9 +3083,9 @@ def raiseTest (budget : K) (risk : Nat → K) (k : Nat) : Nat → Nat
       raiseTest budget risk k j
 
 def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (slots k a : Nat)
-    (floor : Option K := none) : Nat :=
-  let clear := attempts p d - a
-  raiseTest (line.cost a) (fun t => selectedRisk slots z clear t floor) k (clear - k)
+    (floor : Option K := none) (trim : Option Nat := none) : Nat :=
+  let n := attempts p d
+  raiseTest (line.cost a) (fun t => intervalRisk slots n z a t floor trim) k (n - a - k)
 
 /-- Bound on the mean combined payment for the link queues and the
 packet draws. The input is the per-direction exposure bound. -/

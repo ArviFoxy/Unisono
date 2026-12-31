@@ -5709,6 +5709,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     p * population.failureCap) (1 : Float)
   let budget := ProbeGrid.MarkBudget.retry limit
   let u : Float := ProbeGrid.noRetryFloor none
+  -- Five possible starts, grouped in pairs, leave three common
+  -- intervals of length three. A hit at slot 3 affects two of them.
+  let q : Float := 1/4
+  let price := ProbeGrid.overlapRisk 8 4 q 1 0 1
+  check (ProbeGrid.startGroups 8 4 1 == 3 &&
+      ProbeGrid.crowdedGroups 3 3 1 1 1 == 2 &&
+      close price (q^3 + 2*q^2) && q^2 + 2*q^3 < price &&
+      ProbeGrid.overlapRisk 8 4 q 4 0 1 == 1 &&
+      ProbeGrid.overlapRisk 8 4 q 0 3 1 == 1 &&
+      ProbeGrid.overlapRisk 8 4 q 0 0 4 == 1)
+    "include the last partial group and both common intervals containing a shared hit"
   let screened := ProbeGrid.MarkBudget.screen limit (some u)
   check (u == population.failureCap && close (ProbeGrid.noRetryFloor (some (0 : Float))) (u/2) &&
       ProbeGrid.failureRisk pi 1 0 none == 0 && ProbeGrid.macCut screened ≥ u &&
@@ -11679,15 +11690,22 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   let slots (r : Fin R) := ProbeGrid.headerSlots cfg p d (transit r)
   let lines := Vector.ofFn fun r =>
     ProbeGrid.exposureLine p d (z r) (slots r) m k test.floor
+  -- For k = 0 the tail scales as q^(-b) when discarding b positions.
+  -- The ratio q^(-b)/(b+1) stops decreasing at floor(q/(1-q)).
+  let trim (r : Fin R) :=
+    let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
+    if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
+  let grouped := Vector.ofFn fun r =>
+    if row.isSome then ProbeGrid.exposureLine p d (z r) (slots r) m k test.floor (some (trim r))
+    else lines.get r
   for i in [:pairs+1] do
     let g (r : Fin R) := gate r * ((i+1).toFloat / (pairs+1).toFloat)
     let pass (r : Fin R) := min (cut r) (g r)
     let band := avg fun r => ProbeGrid.pathBand pi (g r) (cut r) pairs
     let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (pass r) (z r) (tilt r)
-    let queues := avg fun r =>
-      let exposure := ProbeGrid.fifoExposure cfg p pi d (pass r) pairs +
-        ProbeGrid.survivingExposure cfg p pi d (pass r) pairs
-      ProbeGrid.combinedShare (slots r) exposure (lines.get r)
+    let exposure (r : Fin R) := ProbeGrid.fifoExposure cfg p pi d (pass r) pairs +
+      ProbeGrid.survivingExposure cfg p pi d (pass r) pairs
+    let queues := avg fun r => ProbeGrid.combinedShare (slots r) (exposure r) (lines.get r)
     let nic := avg fun r => ProbeGrid.interfaceRisk pi (pass r) (reserve r) pairs
     -- Half the spare time is split between the two beacon waits.
     let cap (r : Fin R) := ProbeGrid.interfaceRoom d (g r) (reserve r) / 4
@@ -11711,6 +11729,18 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
         s!"queues slots/s {fmtF (fast*queues) 6} NIC slots/s {fmtF (fast*nic) 6} " ++
         s!"beacon slots/s {fmtF (fast*beacon) 6} failure slots/s {fmtF (fast*failure) 6} " ++
         s!"spare ms {fmtF (1000*spare) 6} full source {fmtF after 6} " ++
+        "(service, jitter, dynamic propagation and individual clock excess open)")
+      let joint := avg fun r => ProbeGrid.combinedShare (slots r) (exposure r) (grouped.get r)
+      let room := after + outageCost*(queues-joint)
+      unless joint.isFinite && 0 ≤ joint && (joint ≤ queues || agrees joint queues) && room.isFinite do
+        throw (IO.userError "Invalid overlapping probe charge")
+      let groups := avg fun r => (ProbeGrid.startGroups (slots r) n (trim r)).toFloat
+      let kept := avg fun r => (n - trim r).toFloat
+      IO.println (s!"{label} request overlap at {fmtF (1000*d) 6} ms, attempts {n} " ++
+        s!"gate {i+1}/{pairs+1} floor {j}/{pairs+1} MAC {fmtF u 9} " ++
+        s!"groups {fmtF groups 3} common slots {fmtF kept 3} queues slots/s {fmtF (fast*joint) 6} " ++
+        s!"saved slots/s {fmtF (fast*(queues-joint)) 6} spare ms {fmtF (1000*spare) 6} " ++
+        s!"full source {fmtF room 6} " ++
         "(service, jitter, dynamic propagation and individual clock excess open)")
       continue
     IO.println (s!"{label} request beacons at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeKernel
+public import Unisono.Bellman.ProbeOverlap
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -526,8 +527,8 @@ private theorem raiseTest_spec (b : ℝ) (f : ℕ → ℝ) (k j : ℕ) (h : f k 
     · next he => exact ⟨by omega,of_decide_eq_true he⟩
     exact ih
 
-variable (t : DerivedParams ℝ) (d z : ℝ) (count m k : ℕ) (mac : Option ℝ)
-local notation "L₀" => exposureLine t d z count m k mac
+variable (t : DerivedParams ℝ) (d z : ℝ) (count m k : ℕ) (mac : Option ℝ) (trim : Option ℕ)
+local notation "L₀" => exposureLine t d z count m k mac trim
 local notation "risk" a:max b:max => selectedRisk count z a b mac
 
 private theorem risk_nonneg : 0 ≤ risk m k :=
@@ -538,16 +539,23 @@ private theorem risk_anti : Antitone (fun v => risk v k) :=
   fun _ _ h => min_le_min le_rfl (mul_le_mul_of_nonneg_left
     (quietTail_antitone (.screen z mac) k h) (Nat.cast_nonneg count))
 
+private theorem interval_le (a : ℕ) :
+    intervalRisk count (attempts t d) z a k mac trim ≤ risk (attempts t d - a) k := by
+  cases trim with
+  | none => exact le_rfl
+  | some _ => exact min_le_left ..
+
 /-- The price dominates the selected-packet probability at the
 actual number of exposed slots, even after raising the test. -/
 theorem exposureTest_spec {a : ℕ} (ha : a ≤ attempts t d) :
-    k ≤ exposureTest t d z L₀ count k a mac ∧
-    risk (attempts t d - a) (exposureTest t d z L₀ count k a mac) ≤ (L₀).cost a :=
-  raiseTest_spec _ _ _ _ (coverSlope_bound (f := fun j => risk (attempts t d - j) k)
-    (le_max_right _ _) ha)
+    k ≤ exposureTest t d z L₀ count k a mac trim ∧
+    intervalRisk count (attempts t d) z a (exposureTest t d z L₀ count k a mac trim)
+      mac trim ≤ (L₀).cost a :=
+  raiseTest_spec _ _ _ _ (coverSlope_bound
+    (f := fun j => intervalRisk count (attempts t d) z j k mac trim) (le_max_right _ _) ha)
 
 private theorem line_base (hm : m ≤ attempts t d) : (L₀).base = risk m k :=
-  max_eq_left (risk_anti z count k mac hm)
+  max_eq_left ((interval_le t d z count k mac trim 0).trans (risk_anti z count k mac hm))
 
 /-- The old unit charge after N−m+1 touches also dominates every
 row of the new table, hence bounds its slope. -/
@@ -556,14 +564,15 @@ private theorem slope_le (hm : m ≤ attempts t d) :
   let n := attempts t d
   let D : ℝ := (↑(n - m + 1 : ℕ) : ℝ)
   have hd : 0 < D := by unfold D; positivity
-  let f := fun a => risk (n-a) k
+  let f := fun a => intervalRisk count n z a k mac trim
   have hb (a : ℕ) : (f (a+1) - (L₀).base) / ↑(a+1 : ℕ) ≤ 1 / D := by
-    rw [line_base t d z count m k mac hm]
+    rw [line_base t d z count m k mac trim hm]
+    have hu := interval_le t d z count k mac trim (a+1)
     by_cases he : a+1 ≤ n-m
     · have hv : m ≤ n - (a+1) := by omega
-      exact (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr (risk_anti z count k mac hv))
+      exact (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr (hu.trans (risk_anti z count k mac hv)))
         (Nat.cast_nonneg _)).trans (by positivity)
-    have ht : f (a+1) ≤ 1 := min_le_left _ _
+    have ht : f (a+1) ≤ 1 := hu.trans (min_le_left _ _)
     exact (div_le_div_of_nonneg_right ((sub_le_self _ (risk_nonneg z count m k mac)).trans ht)
       (Nat.cast_nonneg _)).trans
       (one_div_le_one_div_of_le hd (Nat.cast_le.mpr (by omega)))
@@ -584,10 +593,38 @@ theorem combinedShare_le (params : AlgConfig H R ℝ) (load starts : ℝ)
   have hh : 0 ≤ hits := mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl)
   change min 1 ((L₀).base + (L₀).slope * hits) ≤
     min 1 (hits / ↑(attempts t d - m + 1 : ℕ)) + risk m k
-  rw [line_base t d z count m k mac hm,add_comm (risk m k),← min_add_add_right]
+  rw [line_base t d z count m k mac trim hm,add_comm (risk m k),← min_add_add_right]
   refine min_le_min (le_add_of_nonneg_right (risk_nonneg z count m k mac)) (add_le_add_left ?_ _)
   rw [div_eq_inv_mul,← one_div]
-  exact mul_le_mul_of_nonneg_right (slope_le t d z count m k mac hm) hh
+  exact mul_le_mul_of_nonneg_right (slope_le t d z count m k mac trim hm) hh
+
+omit pop in
+private theorem coverSlope_mono {base : ℝ} {f g : ℕ → ℝ} (h : ∀ a, f a ≤ g a) (n : ℕ) :
+    coverSlope base f n ≤ coverSlope base g n := by
+  induction n with
+  | zero => exact le_rfl
+  | succ n ih =>
+    exact max_le_max ih (div_le_div_of_nonneg_right (sub_le_sub (h _) le_rfl) (Nat.cast_nonneg _))
+
+/-- Grouping intervals retains the original intercept and can only
+decrease the price per exposed slot. -/
+theorem combinedShare_le_untrimmed (leg : ℝ)
+    (hm : m ≤ attempts t d) (hl : 0 ≤ leg) :
+    combinedShare count leg L₀ ≤ combinedShare count leg (exposureLine t d z count m k mac) := by
+  let n := attempts t d
+  let f := fun a => intervalRisk count n z a k mac trim
+  let g := fun a => selectedRisk count z (n-a) k mac
+  let full := exposureLine t d z count m k mac
+  have he : (L₀).base = full.base :=
+    (line_base t d z count m k mac trim hm).trans (line_base t d z count m k mac none hm).symm
+  have hs : (L₀).slope ≤ full.slope := by
+    change coverSlope (L₀).base f n ≤ coverSlope full.base g n
+    rw [he]
+    exact coverSlope_mono (interval_le t d z count k mac trim) _
+  let hits : ℝ := count * (leg + leg)
+  change min 1 ((L₀).base + (L₀).slope * hits) ≤ min 1 (full.base + full.slope * hits)
+  exact min_le_min le_rfl (add_le_add he.le (mul_le_mul_of_nonneg_right hs
+    (mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl))))
 
 end Pricing
 
@@ -806,11 +843,15 @@ def slotBill (d B : ℝ) (l : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
     legBill dep screen j₀ i₀ B x (w d) (w d) p n
   if screen = .storms then legs + touchCharge dep i₀ j₀ .channel B x (w d) p n else legs
 
+/-- The entire queue mask is fixed before reading packet marks. -/
+def hitSet (d : ℝ) (p : U) (n : ℕ) : Finset ℕ :=
+  (range (slots d)).filter (affected dep la c kn r τ screen d p n)
+
 /-- Count each affected lattice slot once, including when both
 directions are busy. No probe interval ever needs more than N slots. -/
 def hits (d B : ℝ) (p : U) (n : ℕ) : ℕ :=
   if p ∈ Transit.gate i₀ j₀ B then
-    min (tries d) ((range (slots d)).filter (affected dep la c kn r τ screen d p n)).card
+    min (tries d) (hitSet dep la c kn r τ screen d p n).card
   else 0
 
 private theorem hits_le (d B : ℝ) (p : U) (n : ℕ) :
@@ -820,8 +861,8 @@ private theorem hits_le (d B : ℝ) (p : U) (n : ℕ) :
   · exact min_le_left ..
   exact Nat.zero_le _
 
-private theorem hits_meas (d B : ℝ) (n : ℕ) :
-    Measurable (fun p => hits dep la c kn r τ screen d B p n) := by
+private theorem hitSet_meas (d : ℝ) (n : ℕ) :
+    Measurable (fun p => hitSet dep la c kn r τ screen d p n) := by
   have hf (s : Finset ℕ) : Measurable fun p => s.filter (affected dep la c kn r τ screen d p n) := by
     induction s using Finset.induction_on with
     | empty => simp only [filter_empty]; exact measurable_const
@@ -829,15 +870,23 @@ private theorem hits_meas (d B : ℝ) (n : ℕ) :
       simp only [filter_insert]
       exact Measurable.ite (affected_meas dep la c kn r τ screen d n l)
         ((measurable_of_countable (fun t : Finset ℕ => insert l t)).comp ih) ih
+  exact hf _
+
+private theorem hits_meas (d B : ℝ) (n : ℕ) :
+    Measurable (fun p => hits dep la c kn r τ screen d B p n) := by
   exact Measurable.ite (Transit.gate_ms i₀ j₀ B)
-    ((measurable_of_countable fun s : Finset ℕ => min (tries d) s.card).comp (hf _)) measurable_const
+    ((measurable_of_countable fun s : Finset ℕ => min (tries d) s.card).comp
+      (hitSet_meas dep la c kn r τ screen d n)) measurable_const
+
+private theorem hitSet_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
+    (ha : ∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) (d : ℝ) (n : ℕ) :
+    hitSet dep la c kn r τ screen d p n = hitSet dep la c kn r τ screen d p' n :=
+  filter_congr fun l _ => affected_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q) he ha d n l
 
 private theorem hits_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
     (ha : ∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) (d B : ℝ) (n : ℕ) :
     hits dep la c kn r τ screen d B p n = hits dep la c kn r τ screen d B p' n := by
-  have hf : (range (slots d)).filter (affected dep la c kn r τ screen d p n) =
-      (range (slots d)).filter (affected dep la c kn r τ screen d p' n) :=
-    filter_congr fun l _ => affected_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q) he ha d n l
+  have hf := hitSet_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q) he ha d n
   have hg : p ∈ Transit.gate i₀ j₀ B ↔ p' ∈ Transit.gate i₀ j₀ B := by
     simp only [Transit.gate,Set.mem_ofPred_eq,he]
   simp only [hits,hf,hg]
@@ -879,38 +928,9 @@ theorem lattice_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pa
 
 end Lattice
 
-variable (mac : Option ℝ)
+variable (mac : Option ℝ) (trim : Option ℕ)
 
 section Selection
-
-/-- Local indices within the interval starting at lattice index j. -/
-def clearSlots (d : ℝ) (p : U) (n j : ℕ) : Finset ℕ :=
-  (range (tries d)).filter fun l => ¬affected dep la c kn r τ screen d p n (j+l)
-
-def pick (m : ℕ) (s : Finset ℕ) : Finset ℕ :=
-  if h : m ≤ s.card then (exists_subset_card_eq h).choose else ∅
-
-omit pop support in
-private theorem pick_spec {s : Finset ℕ} {m : ℕ} (h : m ≤ s.card) :
-    pick m s ⊆ s ∧ (pick m s).card = m := by
-  rw [pick,dite_eq_left h]
-  exact (exists_subset_card_eq h).choose_spec
-
-private theorem clear_meas (d : ℝ) (n j : ℕ) :
-    Measurable fun p => clearSlots dep la c kn r τ screen d p n j := by
-  unfold clearSlots
-  induction range (tries d) using Finset.induction_on with
-  | empty => simp only [filter_empty]; exact measurable_const
-  | @insert a s _ ih =>
-    simp only [filter_insert]
-    exact Measurable.ite (affected_meas dep la c kn r τ screen d n (j+a)).compl
-      ((measurable_of_countable (fun t : Finset ℕ => insert a t)).comp ih) ih
-
-private theorem clear_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
-    (ha : ∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) (d : ℝ) (n j : ℕ) :
-    clearSlots dep la c kn r τ screen d p n j = clearSlots dep la c kn r τ screen d p' n j :=
-  filter_congr fun l _ => not_congr
-    (affected_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q) he ha d n (j+l))
 
 private theorem slotBill_ge {p : U} {d B : ℝ} {n l : ℕ}
     (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ B) (ha : affected dep la c kn r τ screen d p n l) :
@@ -940,107 +960,58 @@ private theorem hits_bill (d B : ℝ) (p : U) (n : ℕ) :
   rw [Nat.cast_zero]
   exact zero_le
 
-private theorem enough {p : U} {d B : ℝ} {n j : ℕ}
-    (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ B)
-    (hj : ∀ l < tries d, j+l < slots d) :
-    tries d - hits dep la c kn r τ screen d B p n ≤ (clearSlots dep la c kn r τ screen d p n j).card := by
-  let D := (range (tries d)).filter fun l => affected dep la c kn r τ screen d p n (j+l)
-  have hc : D.card + (clearSlots dep la c kn r τ screen d p n j).card = tries d :=
-    (card_filter_add_card_filter_not (fun l => affected dep la c kn r τ screen d p n (j+l))).trans (card_range _)
-  have hi : D.image (j+·) ⊆ (range (slots d)).filter (affected dep la c kn r τ screen d p n) := by
-    intro a ha
-    obtain ⟨l,hl,rfl⟩ := mem_image.mp ha
-    obtain ⟨hs,hf⟩ := mem_filter.mp hl
-    exact mem_filter.mpr ⟨mem_range.mpr (hj l (mem_range.mp hs)),hf⟩
-  have he := card_le_card hi
-  rw [card_image_of_injective _ (fun _ _ => Nat.add_left_cancel)] at he
-  rw [hits,ite_eq_left (show p ∈ Transit.gate i₀ j₀ B from hg)]
-  omega
-
-def scarce (d z : ℝ) (m k n j : ℕ) (p : U) : Prop :=
-  ∃ s : Finset ℕ, pick m (clearSlots dep la c kn r τ screen d p n j) = s ∧ s.card = m ∧
-    (quietIn dep la c kn p r n (offsetAt dep la c kn τ d j) (w d) (.screen z mac) s).card ≤ k
-
-def privateRun (d z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : Prop :=
-  ∃ j ∈ range (slots d), scarce dep la c kn r τ screen mac d z m k n j p
+/-- Test every clear attempt in a full interval. The grouping used
+to price this event never changes the witnesses returned below. -/
+def privateRun (d z : ℝ) (a k : ℕ) (p : U) (n : ℕ) : Prop :=
+  ∃ A : Finset ℕ, hitSet dep la c kn r τ screen d p n = A ∧ min (tries d) A.card ≤ a ∧
+    scarceIn dep la c kn r n (-back) (w d) (.screen z mac) (slots d) (tries d) k A p
 
 variable [Fintype H]
 
-omit [Fintype H] in
-private theorem pick_meas (d : ℝ) (m n j : ℕ) (s : Finset ℕ) :
-    MeasurableSet {p | pick m (clearSlots dep la c kn r τ screen d p n j) = s} :=
-  measurableSet_eq_fun ((measurable_of_countable (pick m)).comp
-    (clear_meas dep la c kn r τ screen d n j)) measurable_const
-
-private theorem privateRun_meas (d z : ℝ) (m k n : ℕ) :
-    MeasurableSet {p | privateRun dep la c kn r τ screen mac d z m k p n} := by
-  simp only [privateRun,scarce,Set.ofPred_exists,Set.ofPred_and]
-  exact .iUnion fun j => (MeasurableSet.const _).inter (.iUnion fun s =>
-    (pick_meas dep la c kn r τ screen d m n j s).inter ((MeasurableSet.const _).inter
-      (measurableSet_le (measurable_quietIn dep la c kn r n _ _ _ s) measurable_const)))
-
-
-local notation "tail" z:max m:max k:max => quietTail (trialRisk (MarkBudget.screen z mac)) m k
+private theorem privateRun_meas (d z : ℝ) (a k n : ℕ) :
+    MeasurableSet {p | privateRun dep la c kn r τ screen mac d z a k p n} := by
+  simp only [privateRun,Set.ofPred_exists,Set.ofPred_and]
+  exact .iUnion fun A =>
+    (measurableSet_eq_fun (hitSet_meas dep la c kn r τ screen d n) measurable_const).inter
+      ((MeasurableSet.const _).inter (scarceIn_meas dep la c kn r n (-back) (w d)
+        (.screen z mac) (slots d) (tries d) k A))
 
 include hk in
-private theorem scarce_bound {d z : ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z)
-    (m k n j : ℕ) {B : Set U} (hb : MeasurableSet B)
-    (hp : ∀ (p p' : U) (a b : H) (Q : ℕ), p.1 = p'.1 →
-      (∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) → p ∈ B → p' ∈ B) :
-    μ (B ∩ {p | scarce dep la c kn r τ screen mac d z m k n j p}) ≤
-      μ B * ENNReal.ofReal (tail z m k) := by
-  let F (s : Finset ℕ) := B ∩ {p | pick m (clearSlots dep la c kn r τ screen d p n j) = s}
-  let J (s : Finset ℕ) := {p | s.card = m ∧
-    (quietIn dep la c kn p r n (offsetAt dep la c kn τ d j) (w d) (.screen z mac) s).card ≤ k}
-  have hf (s) : MeasurableSet (F s) := hb.inter (pick_meas dep la c kn r τ screen d m n j s)
+private theorem privateRun_bound {d z : ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z)
+    (a k n : ℕ) {B : Set U} (hb : MeasurableSet B)
+    (hp : ∀ (p p' : U) (i j : H) (Q : ℕ), p.1 = p'.1 →
+      (∀ v, ¬isLinkPktCoordGe i j Q v → p.2 v = p'.2 v) → p ∈ B → p' ∈ B) :
+    μ (B ∩ {p | privateRun dep la c kn r τ screen mac d z a k p n}) ≤
+      μ B * ENNReal.ofReal (intervalRisk (slots d) (tries d) z a k mac trim) := by
+  let F (A : Finset ℕ) := B ∩ {p | hitSet dep la c kn r τ screen d p n = A}
+  let J (A : Finset ℕ) := {p | min (tries d) A.card ≤ a ∧
+    scarceIn dep la c kn r n (-back) (w d) (.screen z mac) (slots d) (tries d) k A p}
+  let q := intervalRisk (slots d) (tries d) z a k mac trim
+  have hf (A) : MeasurableSet (F A) := hb.inter
+    (measurableSet_eq_fun (hitSet_meas dep la c kn r τ screen d n) measurable_const)
   have hdis : Pairwise (Function.onFun Disjoint F) := by
     intro s t h
     exact Set.disjoint_left.mpr fun _ hs ht => h (hs.2.symm.trans ht.2)
-  have hi (s) : μ (F s ∩ J s) ≤ μ (F s) * ENNReal.ofReal (tail z m k) := by
-    by_cases hs : s.card = m
-    · rw [← hs]
-      refine le_trans ?_ (quietIn_bound dep la c kn hk r n
-        (offsetAt dep la c kn τ d j) (w d) (.screen z mac) (F s) (hf s) ?_
-        (span_ge dep la c kn hk hd) hz s k)
+  have hi (A) : μ (F A ∩ J A) ≤ μ (F A) * ENNReal.ofReal q := by
+    by_cases ha : min (tries d) A.card ≤ a
+    · refine le_trans ?_ (scarceIn_bound dep la c kn hk r n (-back) (w d) (F A) (hf A) ?_
+        (span_ge dep la c kn hk hd) A ha hz mac trim)
       · exact measure_mono fun p h => ⟨h.1,h.2.2⟩
-      rintro p p' a b Q he ha ⟨h,hsel⟩
-      refine ⟨hp p p' a b Q he ha h,?_⟩
-      exact (congrArg (pick m) (clear_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q)
-        he ha d n j)).symm.trans hsel
-    simp only [J,hs,false_and,Set.ofPred_false,Set.inter_empty,measure_empty,zero_le]
+      rintro p p' i j Q he hq ⟨h,hm⟩
+      exact ⟨hp p p' i j Q he hq h,(hitSet_stable dep la c kn r τ screen
+        (a := i) (b := j) (Q := Q) he hq d n).symm.trans hm⟩
+    simp only [J,ha,false_and,Set.ofPred_false,Set.inter_empty,measure_empty,zero_le]
   calc
-    _ ≤ μ (⋃ s, F s ∩ J s) := by
+    _ ≤ μ (⋃ A, F A ∩ J A) := by
       apply measure_mono
-      rintro p ⟨h,s,hsel,hs,hk'⟩
-      exact Set.mem_iUnion.mpr ⟨s,⟨h,hsel⟩,hs,hk'⟩
-    _ ≤ ∑' s, μ (F s) * ENNReal.ofReal (tail z m k) :=
+      rintro p ⟨h,A,hm,ha,hk'⟩
+      exact Set.mem_iUnion.mpr ⟨A,⟨h,hm⟩,ha,hk'⟩
+    _ ≤ ∑' A, μ (F A) * ENNReal.ofReal q :=
       (measure_iUnion_le _).trans (tsum_le_tsum hi)
     _ ≤ _ := by
       rw [ENNReal.tsum_mul_right,← measure_iUnion hdis hf]
       exact mul_le_mul_of_nonneg_right
         (measure_mono (Set.iUnion_subset fun _ => Set.inter_subset_left)) zero_le
-
-include hk in
-private theorem privateRun_bound {d z : ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z)
-    (m k n : ℕ) {B : Set U} (hb : MeasurableSet B)
-    (hp : ∀ (p p' : U) (a b : H) (Q : ℕ), p.1 = p'.1 →
-      (∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) → p ∈ B → p' ∈ B) :
-    μ (B ∩ {p | privateRun dep la c kn r τ screen mac d z m k p n}) ≤
-      μ B * ENNReal.ofReal (selectedRisk (slots d) z m k mac) := by
-  let F (j : ℕ) := B ∩ {p | scarce dep la c kn r τ screen mac d z m k n j p}
-  change _ ≤ μ B * ENNReal.ofReal (min 1 ((slots d : ℝ) * tail z m k))
-  rw [ENNReal.ofReal_min,ENNReal.ofReal_one,ENNReal.ofReal_mul (Nat.cast_nonneg _),
-    ENNReal.ofReal_natCast,mul_min_of_nonneg _ _ zero_le,mul_one]
-  refine le_min (measure_mono Set.inter_subset_left) ?_
-  calc
-    _ ≤ μ (⋃ j ∈ range (slots d), F j) := by
-      apply measure_mono
-      rintro p ⟨h,j,hj,hb'⟩
-      exact Set.mem_iUnion₂.mpr ⟨j,hj,h,hb'⟩
-    _ ≤ ∑ j ∈ range (slots d), μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ _j ∈ range (slots d), μ B * ENNReal.ofReal (tail z m k) :=
-      sum_le_sum fun j _ => scarce_bound dep la c kn hk r τ screen mac hd hz m k n j hb hp
-    _ = _ := by rw [sum_const,card_range,nsmul_eq_mul,mul_left_comm]
 
 end Selection
 
@@ -1176,11 +1147,11 @@ pay for a failed admission interval, k+1 disjoint attempts must still
 fail with clear outage queues. Paying for MAC stalls excludes those
 delays. Paying for FIFO pauses also removes their contribution to
 late releases and to late arrivals after a timely release. -/
-theorem remaining_others {p : U} {d cut z : ℝ} {m k n : ℕ}
+theorem remaining_others {p : U} {d cut z : ℝ} {a k n : ℕ}
     (hr : j₀ ≠ i₀) (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut)
-    (hf : Fits tp d) (hm : m = tries d - hits dep la c kn r τ screen d (min d cut) p n)
+    (hf : Fits tp d) (ha : a = hits dep la c kn r τ screen d (min d cut) p n)
     (ho : outage dep la c kn p r (historyUse τ) d n)
-    (hn : ¬privateRun dep la c kn r τ screen mac d z m k p n)
+    (hn : ¬privateRun dep la c kn r τ screen mac d z a k p n)
     (hd : dropPaid dep la c kn r d cut z p n < 1) :
     otherFailures dep la c kn r p d cut z (k+1) n screen (historyUse τ) mac := by
   have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le
@@ -1188,12 +1159,18 @@ theorem remaining_others {p : U} {d cut z : ℝ} {m k n : ℕ}
   obtain ⟨l,hl,hu,fail⟩ := ho
   obtain ⟨j,hj,hmemb,hfit⟩ := aligned_admission dep la c kn r τ hw hf hl hu
   have hsides := history_subset dep la c kn r τ (now p n)
-  let S := pick m (clearSlots dep la c kn r τ screen d p n j)
-  have hs := pick_spec (hm.le.trans (enough dep la c kn r τ screen hg hmemb))
-  let qs := quietIn dep la c kn p r n (atIx d j) (w d) (.screen z mac) S
+  let A := hitSet dep la c kn r τ screen d p n
+  have hA : min (tries d) A.card ≤ a := by
+    rw [ha,hits,ite_eq_left (show p ∈ Transit.gate i₀ j₀ (min d cut) from hg)]
+  have hend : j + tries d ≤ slots d := by
+    by_cases zero : tries d = 0
+    · rw [zero,add_zero]; exact hj.le
+    have h := hmemb (tries d - 1) (by omega)
+    omega
+  let qs := quietIn dep la c kn p r n (-back) (w d) (.screen z mac) (Ico j (j + tries d) \ A)
   have hcount : k < qs.card :=
-    lt_of_not_ge fun h => hn ⟨j,mem_range.mpr hj,S,rfl,hs.2,h⟩
-  let atSlot (q : ℕ) := now p n + (atIx d j + q*w d)
+    lt_of_not_ge fun h => hn ⟨A,rfl,hA,j,mem_range.mpr hj,hend,h⟩
+  let atSlot (q : ℕ) := now p n + (-back + q*w d)
   have mono : StrictMono atSlot := fun _ _ h =>
     add_lt_add_right (add_lt_add_right (mul_lt_mul_of_pos_right (by exact_mod_cast h) hw) _) _
   refine ⟨hr,hg,fun forward hfwd => ⟨l,qs.image atSlot,hl,hu,?_,?_,?_⟩⟩
@@ -1206,14 +1183,24 @@ theorem remaining_others {p : U} {d cut z : ℝ} {m k n : ℕ}
     dsimp only [atSlot]
     linarith only [mul_le_mul_of_nonneg_right h hw.le]
   intro x hx
-  obtain ⟨q,hq,rfl⟩ := mem_image.mp hx
+  obtain ⟨idx,hq,rfl⟩ := mem_image.mp hx
   obtain ⟨hq',hquiet⟩ := mem_filter.mp hq
-  obtain ⟨hidx,hclear⟩ := mem_filter.mp (hs.1 hq')
-  obtain ⟨hlo,hhi⟩ := hfit q (mem_range.mp hidx)
-  have hfail : failed dep la c kn p r d (atSlot q) := by
+  obtain ⟨hidx,hfree⟩ := mem_sdiff.mp hq'
+  obtain ⟨hj₀,hend'⟩ := mem_Ico.mp hidx
+  obtain ⟨q,rfl⟩ := Nat.exists_eq_add_of_le hj₀
+  have hq₀ : q < tries d := Nat.lt_of_add_lt_add_left hend'
+  have hclear : ¬affected dep la c kn r τ screen d p n (j+q) :=
+    fun h => hfree (mem_filter.mpr ⟨mem_range.mpr (hmemb q hq₀),h⟩)
+  have he : -back + ↑(j+q : ℕ) * w d = atIx d j + q * w d := by
+    rw [Nat.cast_add,add_mul,← add_assoc]
+    rfl
+  rw [he] at hquiet
+  rw [show atSlot (j+q) = now p n + (atIx d j + q*w d) by unfold atSlot; rw [he]]
+  obtain ⟨hlo,hhi⟩ := hfit q hq₀
+  have hfail : failed dep la c kn p r d (now p n + (atIx d j + q*w d)) := by
     apply fail _ hlo
-    change atSlot q + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hhi
-    simpa only [atSlot,add_assoc] using hhi
+    change now p n + (atIx d j + q*w d) + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hhi
+    simpa only [add_assoc] using hhi
   have hbound := bounded_of_quiet dep la c kn p r hquiet hfail
   have hphy := physical_of_retry dep la c kn hk r p hf hr hg hd (hsides.1.trans (hl.trans hlo))
     ((hhi.le.trans hu).trans hsides.2) (retry_of_bounded dep la c kn p r hbound)
@@ -1231,10 +1218,10 @@ end Failures
 section Combined
 
 variable (d B z : ℝ) (m k : ℕ) [Fintype H]
-local notation "line" => exposureLine tp d z (slots d) m k mac
-local notation "testAt" a:max => exposureTest tp d z line (slots d) k a mac
-local notation "chance" a:max => selectedRisk (slots d) z (tries d - a) (testAt a) mac
-local notation "badAt" a:max n:max => Set.ofPred (fun p => privateRun dep la c kn r τ screen mac d z (tries d - a) (testAt a) p n)
+local notation "line" => exposureLine tp d z (slots d) m k mac trim
+local notation "testAt" a:max => exposureTest tp d z line (slots d) k a mac trim
+local notation "chance" a:max => intervalRisk (slots d) (tries d) z a (testAt a) mac trim
+local notation "badAt" a:max n:max => Set.ofPred (fun p => privateRun dep la c kn r τ screen mac d z a (testAt a) p n)
 local notation "countAt" p:max n:max => hits dep la c kn r τ screen d B p n
 
 /-- At a fixed number of exposures, keep the part left over after
@@ -1247,7 +1234,7 @@ def fixedPaid (a n : ℕ) (p : U) : ℝ≥0∞ :=
     ENNReal.ofReal ((line).cost a - chance a) + (badAt a n).indicator 1 p
 
 def combinedPaid (p : U) (n : ℕ) : ℝ≥0∞ :=
-  fixedPaid dep la c kn r τ screen mac d z m k (countAt p n) n p
+  fixedPaid dep la c kn r τ screen mac trim d z m k (countAt p n) n p
 
 omit pop support [DecidableEq H] [Fintype H] in
 private theorem measurable_payment (idx : U → ℕ) (hi : Measurable idx)
@@ -1264,34 +1251,34 @@ private theorem measurable_payment (idx : U → ℕ) (hi : Measurable idx)
   exact hm.comp (measurable_id.prodMk hi)
 
 private theorem combined_meas (n : ℕ) :
-    Measurable (fun p => combinedPaid dep la c kn r τ screen mac d B z m k p n) :=
+    Measurable (fun p => combinedPaid dep la c kn r τ screen mac trim d B z m k p n) :=
   measurable_payment _ (hits_meas dep la c kn r τ screen d B n) (line).cost
     (fun a => ENNReal.ofReal ((line).cost a - chance a)) (fun a => badAt a n)
-    (fun a => privateRun_meas dep la c kn r τ screen mac d z (tries d - a) (testAt a) n)
+    (fun a => privateRun_meas dep la c kn r τ screen mac d z a (testAt a) n)
 
 include hk in
 private theorem fixedPaid_bound (hd : 0 ≤ d) (hz : 0 ≤ z) {a : ℕ} (ha : a ≤ tries d)
     (n : ℕ) {S : Set U} (hs : MeasurableSet S)
     (hp : ∀ (p p' : U) (i j : H) (Q : ℕ), p.1 = p'.1 →
       (∀ v, ¬isLinkPktCoordGe i j Q v → p.2 v = p'.2 v) → p ∈ S → p' ∈ S) :
-    (∫⁻ p in S, fixedPaid dep la c kn r τ screen mac d z m k a n p ∂μ) ≤
+    (∫⁻ p in S, fixedPaid dep la c kn r τ screen mac trim d z m k a n p ∂μ) ≤
       min 1 (ENNReal.ofReal ((line).cost a)) * μ S := by
   by_cases hw : 1 ≤ (line).cost a
   · have h : 1 ≤ ENNReal.ofReal ((line).cost a) :=
       ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal hw
     simp only [fixedPaid,ite_eq_left hw,min_eq_left h,setLIntegral_const,one_mul,le_refl]
-  have hb := privateRun_bound dep la c kn hk r τ screen mac hd hz (tries d - a) (testAt a) n hs hp
+  have hb := privateRun_bound dep la c kn hk r τ screen mac trim hd hz a (testAt a) n hs hp
   have hm : MeasurableSet (badAt a n) :=
-    privateRun_meas dep la c kn r τ screen mac d z (tries d - a) (testAt a) n
+    privateRun_meas dep la c kn r τ screen mac d z a (testAt a) n
   have hv : ENNReal.ofReal ((line).cost a) ≤ 1 :=
     ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal (le_of_not_ge hw)
-  have hc := (exposureTest_spec tp d z (slots d) m k mac ha).2
+  have hc := (exposureTest_spec tp d z (slots d) m k mac trim ha).2
   simp only [fixedPaid,ite_eq_right hw,min_eq_right hv]
   rw [lintegral_add_left measurable_const,setLIntegral_const,lintegral_indicator_one hm,
     Measure.restrict_apply hm,Set.inter_comm]
   refine (add_le_add le_rfl hb).trans ?_
   rw [mul_comm (μ S),← add_mul,← ENNReal.ofReal_add (sub_nonneg.mpr hc)
-    (risk_nonneg z (slots d) _ _ mac),sub_add_cancel]
+    (intervalRisk_nonneg (slots d) (tries d) z a (testAt a) mac trim),sub_add_cancel]
 
 include hk in
 /-- Partition the source event by exposure count. Every packet
@@ -1300,7 +1287,7 @@ private theorem combined_bound (hd : 0 ≤ d) (hz : 0 ≤ z)
     (n : ℕ) (S : Set U) (hs : MeasurableSet S)
     (hp : ∀ p p' : U, p.1 = p'.1 → (unifiedWorld dep p).source = (unifiedWorld dep p').source →
       p ∈ S → p' ∈ S) :
-    (∫⁻ p in S, combinedPaid dep la c kn r τ screen mac d B z m k p n ∂μ) ≤
+    (∫⁻ p in S, combinedPaid dep la c kn r τ screen mac trim d B z m k p n ∂μ) ≤
       ∫⁻ p in S, min 1 (ENNReal.ofReal ((line).cost (countAt p n))) ∂μ := by
   let C (a : ℕ) := S ∩ {p | countAt p n = a}
   have hm (a) : MeasurableSet (C a) :=
@@ -1314,8 +1301,8 @@ private theorem combined_bound (hd : 0 ≤ d) (hz : 0 ≤ z)
   rcases (C a).eq_empty_or_nonempty with he|⟨p,hp'⟩
   · rw [he,setLIntegral_empty,setLIntegral_empty]
   have ha : a ≤ tries d := hp'.2.symm.le.trans (hits_le dep la c kn r τ screen d B p n)
-  have hf : Set.EqOn (fun p => combinedPaid dep la c kn r τ screen mac d B z m k p n)
-      (fixedPaid dep la c kn r τ screen mac d z m k a n) (C a) := by
+  have hf : Set.EqOn (fun p => combinedPaid dep la c kn r τ screen mac trim d B z m k p n)
+      (fixedPaid dep la c kn r τ screen mac trim d z m k a n) (C a) := by
     intro p h
     dsimp only [combinedPaid]
     rw [show countAt p n = a from h.2]
@@ -1325,7 +1312,7 @@ private theorem combined_bound (hd : 0 ≤ d) (hz : 0 ≤ z)
     dsimp only
     rw [show countAt p n = a from h.2]
   rw [setLIntegral_congr_fun (hm a) hf,setLIntegral_congr_fun (hm a) hw,setLIntegral_const]
-  refine fixedPaid_bound dep la c kn hk r τ screen mac d z m k hd hz ha n (hm a) ?_
+  refine fixedPaid_bound dep la c kn hk r τ screen mac trim d z m k hd hz ha n (hm a) ?_
   rintro ⟨θ,ω⟩ ⟨θ',ω'⟩ i j Q he hq ⟨hs',hc⟩
   refine ⟨hp _ _ he ?_ hs', (hits_stable dep la c kn r τ screen (a := i) (b := j) (Q := Q)
     he hq d B n).symm.trans hc⟩
@@ -1339,16 +1326,16 @@ multiplies the expected *count*, without any independence assumption
 between link directions, overlapping windows or shifted clocks. -/
 theorem combinedPaid_rate (hr : j₀ ≠ i₀) (hd : 0 ≤ d) (hz : 0 ≤ z) (pairs : ℕ) :
     let leg := meanPrice dep la c kn screen d B pairs
-    Charge dep (combinedPaid dep la c kn r τ screen mac d B z m k) (combinedShare (slots d) leg line) := by
+    Charge dep (combinedPaid dep la c kn r τ screen mac trim d B z m k) (combinedShare (slots d) leg line) := by
   have hb : 0 ≤ (line).base := le_max_of_le_left (risk_nonneg z (slots d) m k mac)
   have hs : 0 ≤ (line).slope := coverSlope_nonneg _ _ _
   have hc : Charge dep (fun _ _ => 1) 1 := by
     simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one)
   have ht := lattice_rate dep la c kn hk r τ screen hr hd B pairs
-  refine charge_on_source dep (combined_meas dep la c kn r τ screen mac d B z m k)
+  refine charge_on_source dep (combined_meas dep la c kn r τ screen mac trim d B z m k)
     (hc.min ((Charge.const hb).add (ht.scale hs))) ?_
   intro n S hm hp
-  refine (combined_bound dep la c kn hk r τ screen mac d B z m k hd hz n S hm hp).trans
+  refine (combined_bound dep la c kn hk r τ screen mac trim d B z m k hd hz n S hm hp).trans
     (lintegral_mono fun p => min_le_min le_rfl ?_)
   change ENNReal.ofReal ((line).base + (line).slope * (countAt p n : ℝ)) ≤ _
   rw [ENNReal.ofReal_add hb (mul_nonneg hs (Nat.cast_nonneg _)),ENNReal.ofReal_mul hs,
@@ -1364,19 +1351,19 @@ of the row price. Both the test and the discount depend on the
 queue paths, independently of any choice by the receiver. -/
 def residualFor (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) (failure : ℕ → Prop) : ℝ≥0∞ :=
   let a := hits dep la c kn r τ screen d (min d cut) p n
-  let threshold := exposureTest tp d z (exposureLine tp d z (slots d) m k mac) (slots d) k a mac
-  if failure (threshold+1) then 1 - creditAt dep la c kn τ mac d z m k a else 0
+  let threshold := exposureTest tp d z (exposureLine tp d z (slots d) m k mac trim) (slots d) k a mac trim
+  if failure (threshold+1) then 1 - creditAt dep la c kn τ mac trim d z m k a else 0
 
 def residual (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  residualFor dep la c kn r τ screen mac d cut z m k p n fun count =>
+  residualFor dep la c kn r τ screen mac trim d cut z m k p n fun count =>
     otherFailures dep la c kn r p d cut z count n screen (historyUse τ) mac
 
 /-- The remaining contribution is bounded by the previous event
 at every individual frame. No event measurability is needed. -/
 theorem residual_le (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) :
-    residual dep la c kn r τ screen mac d cut z m k p n ≤
+    residual dep la c kn r τ screen mac trim d cut z m k p n ≤
       if otherFailures dep la c kn r p d cut z (k+1) n screen .admission mac then 1 else 0 := by
-  have ht := (exposureTest_spec tp d z (slots d) m k mac (hits_le dep la c kn r τ screen d (min d cut) p n)).1
+  have ht := (exposureTest_spec tp d z (slots d) m k mac trim (hits_le dep la c kn r τ screen d (min d cut) p n)).1
   unfold residual residualFor
   dsimp only
   split
@@ -1395,15 +1382,15 @@ private theorem remaining_split {d cut z : ℝ} (m k : ℕ) (p : U) (n : ℕ)
     (hr : j₀ ≠ i₀) (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut)
     (hf : Fits tp d) (ho : outage dep la c kn p r (historyUse τ) d n)
     (hd : dropPaid dep la c kn r d cut z p n < 1) :
-    1 ≤ combinedPaid dep la c kn r τ screen mac d (min d cut) z m k p n +
-      residual dep la c kn r τ screen mac d cut z m k p n := by
+    1 ≤ combinedPaid dep la c kn r τ screen mac trim d (min d cut) z m k p n +
+      residual dep la c kn r τ screen mac trim d cut z m k p n := by
   let a := hits dep la c kn r τ screen d (min d cut) p n
-  let l := exposureLine tp d z (slots d) m k mac
-  let t := exposureTest tp d z l (slots d) k a mac
+  let l := exposureLine tp d z (slots d) m k mac trim
+  let t := exposureTest tp d z l (slots d) k a mac trim
   by_cases hw : 1 ≤ l.cost a
   · rw [combinedPaid,fixedPaid,ite_eq_left hw]
     exact le_add_right le_rfl
-  let A := {q | privateRun dep la c kn r τ screen mac d z (tries d - a) t q n}
+  let A := {q | privateRun dep la c kn r τ screen mac d z a t q n}
   by_cases hn : p ∈ A
   · rw [combinedPaid,fixedPaid,ite_eq_right hw,Set.indicator_of_mem hn]
     exact le_add_right (le_add_left le_rfl)
@@ -1418,33 +1405,33 @@ joint payment for outage exposure and private packet draws. -/
 def exposedPaid (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   if j₀ = i₀ then 0 else
     (baseTail dep r d p 0 - baseTail dep r cut p 0 + dropPaid dep la c kn r d cut z p n) +
-    combinedPaid dep la c kn r τ screen mac d (min d cut) z m k p n
+    combinedPaid dep la c kn r τ screen mac trim d (min d cut) z m k p n
 
 def exposureAllowance (d cut z β : ℝ) (m k pairs : ℕ) : ℝ :=
   let B := min d cut
   let leg := meanPrice dep la c kn screen d B pairs
   if j₀ = i₀ then 0 else
     (pathBand Real.pi d cut pairs + dropShare cfg tp r Real.pi d cut z β) +
-    combinedShare (slots d) leg (exposureLine tp d z (slots d) m k mac)
+    combinedShare (slots d) leg (exposureLine tp d z (slots d) m k mac trim)
 
 include hk in
 theorem exposedPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ)
     (hz : 0 ≤ z) (hβ : 0 ≤ β) (m k pairs : ℕ) :
-    Charge dep (exposedPaid dep la c kn r τ screen mac d cut z m k)
-      (exposureAllowance dep la c kn r τ screen mac d cut z β m k pairs) := by
+    Charge dep (exposedPaid dep la c kn r τ screen mac trim d cut z m k)
+      (exposureAllowance dep la c kn r τ screen mac trim d cut z β m k pairs) := by
   unfold exposedPaid exposureAllowance
   by_cases hr : j₀ = i₀
   · simp only [ite_eq_left hr]
     simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
   simp only [ite_eq_right hr]
   exact ((band_rate dep r hr hd cut pairs).add (dropPaid_rate dep la c kn hk r hd.le cut z hβ)).add
-    (combinedPaid_rate dep la c kn hk r τ screen mac d (min d cut) z m k hr hd.le hz pairs)
+    (combinedPaid_rate dep la c kn hk r τ screen mac trim d (min d cut) z m k hr hd.le hz pairs)
 
 include hk in
 private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp d) (p : U) (n : ℕ) :
     (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
-      exposedPaid dep la c kn r τ screen mac d cut z m k p n +
-      residual dep la c kn r τ screen mac d cut z m k p n := by
+      exposedPaid dep la c kn r τ screen mac trim d cut z m k p n +
+      residual dep la c kn r τ screen mac trim d cut z m k p n := by
   split
   · exact zero_le
   next hc =>
@@ -1459,18 +1446,18 @@ private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp
       by_cases hv : 1 ≤ dropPaid dep la c kn r d cut z p n
       · exact le_add_right (le_add_right (le_add_left hv))
       rw [add_assoc]
-      exact le_add_left (remaining_split dep la c kn hk r τ screen mac m k p n h.1
+      exact le_add_left (remaining_split dep la c kn hk r τ screen mac trim m k p n h.1
         (le_min (le_of_not_gt hd) hs) hf h.2 (lt_of_not_ge hv))
     exact zero_le
 
 variable (budgets : Fin R → Option ℝ) (τs δ cut z β : Fin R → ℝ) (m k : Fin R → ℕ)
 
 def otherRate :=
-  frameRate dep (fun j => residual dep la c kn j (budgets j) screen none (δ j) (cut j) (z j) (m j) (k j))
+  frameRate dep (fun j => residual dep la c kn j (budgets j) screen none none (δ j) (cut j) (z j) (m j) (k j))
 
 def exposureFor (pairs : ℕ) :=
   ENNReal.ofReal (speakerMean fun j =>
-    exposureAllowance dep la c kn j (budgets j) screen none (δ j) (cut j) (z j) (β j) (m j) (k j) pairs) +
+    exposureAllowance dep la c kn j (budgets j) screen none none (δ j) (cut j) (z j) (β j) (m j) (k j) pairs) +
     otherRate dep la c kn screen budgets δ cut z m k
 
 include hk in
@@ -1483,27 +1470,27 @@ theorem admissionOutage_le_for [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ
       admissionOutage dep la c kn j (δ j) p n (historyUse (budgets j))) ≤
       exposureFor dep la c kn screen budgets δ cut z β m k pairs := by
   have hb := Charge.mean hR fun j =>
-    exposedPaid_rate dep la c kn hk j (budgets j) screen none (hd j) (cut j) (hz j) (hβ j) (m j) (k j) pairs
+    exposedPaid_rate dep la c kn hk j (budgets j) screen none none (hd j) (cut j) (hz j) (hβ j) (m j) (k j) pairs
   refine Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, residual dep la c kn j (budgets j) screen none (δ j) (cut j) (z j) (m j) (k j) p n)
+      ∑ j, residual dep la c kn j (budgets j) screen none none (δ j) (cut j) (z j) (m j) (k j) p n)
     (y := fun p n => (R : ℝ≥0∞)⁻¹ *
       ∑ j, if covered dep j (cut j) p then 0 else
         admissionOutage dep la c kn j (δ j) p n (historyUse (budgets j))) hb ?_
   intro p n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    exposure_split dep la c kn hk j (budgets j) screen none (cut j) (z j) (m j) (k j) (hf j) p n) zero_le
+    exposure_split dep la c kn hk j (budgets j) screen none none (cut j) (z j) (m j) (k j) (hf j) p n) zero_le
 
 /-- Keep the same count and the same unused credit as in the
 storm calculation. Only the physical witness changes. -/
 def varyingResidual (d cut z : ℝ) (m k : ℕ) (b : InterfaceBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  residualFor dep la c kn r τ .storms mac d cut z m k p n fun count =>
+  residualFor dep la c kn r τ .storms mac trim d cut z m k p n fun count =>
     varyingFailures dep la c kn r p d cut z b count n (historyUse τ) mac
 
 private theorem residual_le_fixed_add {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : InterfaceBudget d)
     (hz : 0 ≤ z) (p : U) (n : ℕ) :
-    residual dep la c kn r τ .storms mac d cut z m k p n ≤
-      fixedPaidAt dep r cut b p n + varyingResidual dep la c kn r τ mac d cut z m k b p n := by
+    residual dep la c kn r τ .storms mac trim d cut z m k p n ≤
+      fixedPaidAt dep r cut b p n + varyingResidual dep la c kn r τ mac trim d cut z m k b p n := by
   unfold residual varyingResidual residualFor
   dsimp only
   split
@@ -1519,10 +1506,10 @@ static payment and a test on the time-varying paths. Each route may
 choose its own propagation gate, interface reserve and moment order. -/
 def interfaceShare (pairs : ℕ) (b : ∀ j, InterfaceBudget (δ j)) :=
   ENNReal.ofReal (speakerMean fun j =>
-    exposureAllowance dep la c kn j (budgets j) .storms none (δ j) (cut j) (z j) (β j) (m j) (k j) pairs) +
+    exposureAllowance dep la c kn j (budgets j) .storms none none (δ j) (cut j) (z j) (β j) (m j) (k j) pairs) +
     (ENNReal.ofReal (speakerMean fun j => fixedAllowance dep j (cut j) (b j) pairs) +
       frameRate dep (fun j =>
-        varyingResidual dep la c kn j (budgets j) none (δ j) (cut j) (z j) (m j) (k j) (b j)))
+        varyingResidual dep la c kn j (budgets j) none none (δ j) (cut j) (z j) (m j) (k j) (b j)))
 
 /-- A single full-prior payment covers every header affected by the
 fixed delay. The varying part keeps the original queue discount. -/
@@ -1532,13 +1519,13 @@ theorem storms_le_interface (hR : 0 < R) (hz : ∀ j, 0 ≤ z j)
       interfaceShare dep la c kn budgets δ cut z β m k pairs b := by
   have hb := Charge.mean hR fun j => fixedPaidAt_rate dep j (cut j) (b j) pairs
   refine add_le_add le_rfl (Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, varyingResidual dep la c kn j (budgets j) none (δ j) (cut j) (z j) (m j) (k j) (b j) p n)
+      ∑ j, varyingResidual dep la c kn j (budgets j) none none (δ j) (cut j) (z j) (m j) (k j) (b j) p n)
     (y := fun p n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, residual dep la c kn j (budgets j) .storms none (δ j) (cut j) (z j) (m j) (k j) p n) hb ?_)
+      ∑ j, residual dep la c kn j (budgets j) .storms none none (δ j) (cut j) (z j) (m j) (k j) p n) hb ?_)
   intro p n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    residual_le_fixed_add dep la c kn j (budgets j) none (cut j) (m j) (k j) (b j) (hz j) p n) zero_le
+    residual_le_fixed_add dep la c kn j (budgets j) none none (cut j) (m j) (k j) (b j) (hz j) p n) zero_le
 
 /-- Compare complete allowances. Each choice of queues changes the
 remaining event and the number of attempts available for selection. -/
@@ -1613,7 +1600,7 @@ theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ 
         if otherFailures dep la c kn j p (δ j) (cut j) (z j) (k j + 1) n then 1 else 0) := by
   refine (min_le_right ..).trans ((min_le_left ..).trans ?_)
   refine add_le_add (ENNReal.ofReal_le_ofReal ?_)
-    (frameRate_mono dep fun j => residual_le dep la c kn j none .outage none (δ j) (cut j) (z j) (m j) (k j))
+    (frameRate_mono dep fun j => residual_le dep la c kn j none .outage none none (δ j) (cut j) (z j) (m j) (k j))
   unfold speakerMean
   rw [foldl_sum_finRange,foldl_sum_finRange]
   refine div_le_div_of_nonneg_right (sum_le_sum fun j _ => ?_) (Nat.cast_nonneg R)
@@ -1626,7 +1613,7 @@ theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ 
     have hu : (0 : ℝ) < admissionSlots tp (δ j) := Nat.cast_pos.mpr (Nat.succ_pos _)
     have hb := nonneg_of_mul_nonneg_right hh hu
     exact add_le_add le_rfl (combinedShare_le tp (δ j) (z j) (admissionSlots tp (δ j))
-      (m j) (k j) none cfg _ _ (hm j)
+      (m j) (k j) none none cfg _ _ (hm j)
       (by rw [← two_mul] at hb; exact nonneg_of_mul_nonneg_right hb zero_lt_two))
 
 section Beacons
@@ -1672,13 +1659,13 @@ private theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
 /-- The queue count, selection threshold and unused credit are the
 ones computed on the shorter routes. Only the delay witness changes. -/
 def jitterResidual (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  residualFor dep la c kn r τ .storms b.retry.floor d cut z m k p n fun count =>
+  residualFor dep la c kn r τ .storms b.retry.floor b.trim d cut z m k p n fun count =>
     jitterFailures dep la c kn r p d cut z b count n (historyUse τ)
 
 include hk in
 private theorem varying_le_beacon_add {d : ℝ} (cut z : ℝ) (m k : ℕ) (b : BeaconBudget d)
     (hd : 0 ≤ d) (p : U) (n : ℕ) :
-    varyingResidual dep la c kn r τ b.retry.floor d cut z m k b.toInterfaceBudget p n ≤
+    varyingResidual dep la c kn r τ b.retry.floor b.trim d cut z m k b.toInterfaceBudget p n ≤
       (beaconPaid dep la c kn r (min b.gate (min d cut)) d b.allowance p n +
         failurePaid dep la c kn r (min b.gate (min d cut)) d b.retry.ceiling p n) +
       jitterResidual dep la c kn r τ d cut z m k b p n := by
@@ -1697,7 +1684,7 @@ and beacon waits. The private packet bound still includes the
 baseline allowance for a window with zero queue hits. -/
 def beaconWindowPaid (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let q := min cut b.gate
-  earlyPaid dep r cut b.gate p n + exposedPaid dep la c kn r τ .storms b.retry.floor d q z m k p n +
+  earlyPaid dep r cut b.gate p n + exposedPaid dep la c kn r τ .storms b.retry.floor b.trim d q z m k p n +
     fixedPaidAt dep r q b.toInterfaceBudget p n +
     (beaconPaid dep la c kn r (min b.gate (min d q)) d b.allowance p n +
       failurePaid dep la c kn r (min b.gate (min d q)) d b.retry.ceiling p n)
@@ -1705,7 +1692,7 @@ def beaconWindowPaid (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n
 def beaconWindowAllowance (d cut z β : ℝ) (m k pairs : ℕ) (b : BeaconBudget d) : ℝ :=
   let q := min cut b.gate
   earlyAllowance dep r cut b.gate pairs +
-    exposureAllowance dep la c kn r τ .storms b.retry.floor d q z β m k pairs +
+    exposureAllowance dep la c kn r τ .storms b.retry.floor b.trim d q z β m k pairs +
     fixedAllowance dep r q b.toInterfaceBudget pairs +
     (beaconAllowance dep la c kn r (min b.gate (min d q)) d b.allowance +
       failureAllowance dep la c kn r (min b.gate (min d q)) d b.retry.ceiling)
@@ -1720,7 +1707,7 @@ theorem beaconWindowAllowance_eq (hr : j₀ ≠ i₀) (d cut z β : ℝ) (m k pa
       pathBand Real.pi b.gate cut pairs +
         dropShare cfg tp r Real.pi d q z β +
         combinedShare (slots d) (meanPrice dep la c kn .storms d q pairs)
-          (exposureLine tp d z (slots d) m k b.retry.floor) +
+          (exposureLine tp d z (slots d) m k b.retry.floor b.trim) +
         interfaceRisk Real.pi q b.reserve b.order +
         beaconRisk Real.pi q (releaseWindow cfg tp d) b.allowance +
         failureRisk Real.pi q (releaseWindow cfg tp d) b.retry.ceiling := by
@@ -1737,13 +1724,34 @@ theorem beaconWindowAllowance_eq (hr : j₀ ≠ i₀) (d cut z β : ℝ) (m k pa
     zero_add,add_assoc]
 
 include hk in
+/-- The explicit allowance for a receiver never increases with grouped
+intervals. The remaining failure event uses the corresponding raised test. -/
+theorem beaconWindowAllowance_le_untrimmed (d cut z β : ℝ) (m k pairs : ℕ)
+    (b : BeaconBudget d) (hd : 0 ≤ d) (hm : m ≤ tries d) :
+    beaconWindowAllowance dep la c kn r τ d cut z β m k pairs b ≤
+      beaconWindowAllowance dep la c kn r τ d cut z β m k pairs { b with trim := none } := by
+  by_cases hr : j₀ = i₀
+  · simp only [beaconWindowAllowance,earlyAllowance,exposureAllowance,fixedAllowance,
+      beaconAllowance,failureAllowance,ite_eq_left hr,le_refl]
+  rw [beaconWindowAllowance_eq dep la c kn r τ hr,beaconWindowAllowance_eq dep la c kn r τ hr]
+  have hh := (lattice_rate dep la c kn hk r τ .storms hr hd (min cut b.gate) pairs).nonneg
+  have hu : (0 : ℝ) < slots d := Nat.cast_pos.mpr
+    (by rw [history_count dep la c kn τ d]; exact Nat.succ_pos _)
+  have hb := nonneg_of_mul_nonneg_right hh hu
+  rw [← two_mul] at hb
+  have hl := nonneg_of_mul_nonneg_right hb zero_lt_two
+  exact add_le_add (add_le_add (add_le_add (add_le_add le_rfl
+    (combinedShare_le_untrimmed tp d z (slots d) m k b.retry.floor b.trim _ hm hl))
+    le_rfl) le_rfl) le_rfl
+
+include hk in
 theorem beaconWindowPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ)
     (hz : 0 ≤ z) (hβ : 0 ≤ β) (m k pairs : ℕ) (b : BeaconBudget d) :
     Charge dep (beaconWindowPaid dep la c kn r τ d cut z m k b)
       (beaconWindowAllowance dep la c kn r τ d cut z β m k pairs b) :=
   let q := min cut b.gate
   (((earlyPaid_rate dep r cut b.positive pairs).add
-    (exposedPaid_rate dep la c kn hk r τ .storms b.retry.floor hd q hz hβ m k pairs)).add
+    (exposedPaid_rate dep la c kn hk r τ .storms b.retry.floor b.trim hd q hz hβ m k pairs)).add
     (fixedPaidAt_rate dep r q b.toInterfaceBudget pairs)).add
     ((beaconPaid_rate dep la c kn hk r (min b.gate (min d q)) hd.le b.allowance).add
       (failurePaid_rate dep la c kn hk r (min b.gate (min d q)) hd.le b.retry.ceiling))
@@ -1759,8 +1767,8 @@ private theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : Bea
   dsimp only
   rw [add_assoc,add_assoc,add_assoc]
   refine (earlier_cut dep la c kn r τ d cut b.gate p n).trans (add_le_add le_rfl ?_)
-  refine (exposure_split dep la c kn hk r τ .storms b.retry.floor q z m k hf p n).trans (add_le_add le_rfl ?_)
-  exact (residual_le_fixed_add dep la c kn r τ b.retry.floor q m k b.toInterfaceBudget hz p n).trans
+  refine (exposure_split dep la c kn hk r τ .storms b.retry.floor b.trim q z m k hf p n).trans (add_le_add le_rfl ?_)
+  exact (residual_le_fixed_add dep la c kn r τ b.retry.floor b.trim q m k b.toInterfaceBudget hz p n).trans
     (add_le_add le_rfl (varying_le_beacon_add dep la c kn hk r τ q z m k b hd p n))
 
 def beaconShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=

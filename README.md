@@ -886,6 +886,16 @@ dynamic propagation and clock excess. Live and Smooth have 665.46 and
 657.31 units/s left respectively. These are budgets in a bound. None
 of the tests changes playback or charges the listener for a retry.
 
+The [`request overlap` calculation](docs/theorems.md#overlapping-probe-intervals)
+uses the fact that neighboring intervals test many of the same probes.
+For HiFi, four consecutive starts share 49 of 52 attempts. Grouping
+those starts reduces the queue and packet charge from 13,878.23 to
+9,383.92 equivalent slots/s. At the same cutoff and retry threshold,
+**2,675.75 units/s plus spare delivery credit** remain for unused
+service, jitter, varying propagation and excess clock error. Three of
+147 HiFi rows now have room for these costs before spare credit. The
+proof still needs bounds on the costs themselves to beat silence.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously
