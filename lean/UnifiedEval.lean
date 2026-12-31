@@ -5628,12 +5628,21 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let steps := (ProbeGrid.historyShift cfg test).toFloat
   let history := fast * (ProbeGrid.span test + test.knobs.syncWin)
   let legWork := ProbeGrid.historyDuration cfg test * ProbeGrid.outageLoad
-  let pay := ProbeGrid.sustainedShare cfg test 0
+  let pay (gap : Float) := ProbeGrid.sustainedShare cfg test 0 gap ProbeGrid.outageLoad
   check ((steps-1)/(cfg.rate*fast) ≤ history && history < steps/(cfg.rate*fast) &&
       close (ProbeGrid.historyDuration cfg test) (steps*fast/cfg.rate) &&
       0 < legWork && pay 0 == 1 && pay legWork == 1 && close (pay (8*legWork)) (1/4) &&
-      ProbeGrid.sustainedShare {cfg with host := fun _ => cfg.sender} test 0 0 == 0)
+      ProbeGrid.sustainedShare {cfg with host := fun _ => cfg.sender} test 0 0 ProbeGrid.outageLoad == 0)
     "cover the full capture history, count both outage queues and cap the share at one"
+  let gate := population.rtt.median
+  let load := ProbeGrid.routeOutageLoad pi gate 6
+  let independent :=
+    let _p : WorldPrior Float := {population with rtt := {population.rtt with slope := 0}}
+    ProbeGrid.routeOutageLoad pi gate 6
+  check (ProbeGrid.routeOutageLoad pi 0 6 == 0 && 0 < load &&
+      load < independent && independent ≤ ProbeGrid.outageLoad &&
+      close (ProbeGrid.sustainedShare cfg test 0 (8*legWork) load) (load/(4*ProbeGrid.outageLoad)))
+    "retain the dependence of outage work and path selection on the same network score"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
@@ -11097,6 +11106,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let explicit := speakerMean fun r =>
     ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
   let window := ProbeGrid.releaseWindow cfg p d
+  let work (r : Fin R) := ProbeGrid.routeOutageLoad pi (min d (cut r)) pairs
+  let meanWork := speakerMean fun r => if cfg.host r == cfg.sender then 0 else work r
   let price (risk : Fin R → Float → Float → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0
     else risk r (min d (cut r)) window
@@ -11190,18 +11201,22 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"threshold fraction {i}/{n+1} private slots/s {fmtCharge (fast*joint) 6} " ++
         s!"drop slots/s {fmtF (fast*cover) 6} remaining cost/s {fmtF left 6} " ++
         "(fresh service, dispersed failures and clock overlap open)")
-      let share := speakerMean fun r => ProbeGrid.sustainedShare cfg p r spread
+      let share := speakerMean fun r => ProbeGrid.sustainedShare cfg p r spread (work r)
       let after := left - outageCost * share
-      unless 0 ≤ share && share ≤ 1 && after.isFinite && after ≤ left do
+      unless 0 ≤ meanWork && meanWork ≤ ProbeGrid.outageLoad &&
+          0 ≤ share && share ≤ 1 && after.isFinite && after ≤ left do
         throw (IO.userError "Invalid sustained outage allowance")
       if strongest.all (fun t => t.1 < after) then
         strongest := some (after,width,spread,share,i)
       if joint == 1 then break
     if let some (after,width,spread,share,i) := strongest then
+      let full := speakerMean fun r => ProbeGrid.sustainedShare cfg p r spread ProbeGrid.outageLoad
+      unless share ≤ full do throw (IO.userError "Route cutoff increased the outage charge")
       IO.println (s!"{label} request sustained at {fmtF (1000*d) 6} ms, required {k+1} " ++
         s!"width {width} span ms {fmtF (spread*1000) 6} threshold fraction {i}/{n+1} " ++
         s!"history s {fmtF (ProbeGrid.historyDuration cfg p) 6} work per leg s/s " ++
-        s!"{fmtF (ProbeGrid.outageLoad : Float) 9} sustained slots/s {fmtF (fast*share) 6} " ++
+        s!"{fmtF (ProbeGrid.outageLoad : Float) 9} inside cutoffs {fmtF meanWork 9} " ++
+        s!"sustained slots/s {fmtF (fast*share) 6} saved slots/s {fmtF (fast*(full-share)) 6} " ++
         s!"remaining cost/s {fmtF after 6} (fresh service, failures across a clear instant and clock overlap open)")
     last := rate
 

@@ -128,7 +128,8 @@ open Unisono.Solutions.Adaptive.Unified (lintegral_mul_of_indepFun)
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (admittedNicMoments)
 variable [pop : WorldPrior ℝ]
 
-private def routeCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
+/-- The two endpoint scores and the route share these static coordinates. -/
+def routeCoords {i j : H} (hij : i ≠ j) : Set (HyperCoord H R) :=
   {.xiGlobalNet, .xiHostNet i, .xiHostNet j, .xiPairRoute (pairOf i j hij),
     .pairBaseRttG (pairOf i j hij)}
 
@@ -144,11 +145,12 @@ private theorem base_reads [DecidableEq H] {i j : H} (hij : i ≠ j) :
     he (.pairBaseRttG (pairOf i j hij)) (by simp [routeCoords])]
 
 private theorem gated_score_reads [DecidableEq H] {i j : H} (hij : i ≠ j)
-    {X : HyperSpace H R → ℝ} (hx : Reads (routeCoords hij) X) (α B : ℝ) :
+    {X : HyperSpace H R → ℝ} (hx : Reads (routeCoords hij) X) (α B : ℝ)
+    {β : Type} [Zero β] [MeasurableSpace β] {f : ℝ → β} (hf : Measurable f) :
     Reads (routeCoords hij) (fun θ =>
       ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
-        (fun θ' => ENNReal.ofReal (Real.exp (α * X θ'))) θ) := by
-  refine ⟨Measurable.indicator (hx.meas.const_mul α).exp.ennreal_ofReal
+        (fun θ' => f (Real.exp (α * X θ'))) θ) := by
+  refine ⟨Measurable.indicator (hf.comp (hx.meas.const_mul α).exp)
     (measurableSet_le (measurable_baseRtt_hyper _ _) measurable_const), ?_⟩
   intro θ θ' he
   have h := (base_reads hij).agree θ θ' he
@@ -162,6 +164,18 @@ private theorem host_reads {i j h : H} (hij : i ≠ j) (hh : h = i ∨ h = j) :
   dsimp only
   rw [he .xiGlobalNet (by simp [routeCoords]), he (.xiHostNet h)
     (by rcases hh with rfl | rfl <;> simp [routeCoords])]
+
+/-- Keep the route cutoff and the maximum of the endpoint scores together
+when integrating a disturbance driven by an independent innovation. -/
+theorem gated_pair_reads [DecidableEq H] {i j : H} (hij : i ≠ j) (α B : ℝ)
+    {β : Type} [Zero β] [MeasurableSpace β] {f : ℝ → β} (hf : Measurable f) :
+    Reads (routeCoords hij) (fun θ : HyperSpace H R =>
+      ({x : HyperSpace H R | PathSample.baseRtt (extractHyper x) i j ≤ B}).indicator
+        (fun x => f (Real.exp (α * PathSample.xiPairNet (extractHyper x) i j))) θ) := by
+  have hi := host_reads (R := R) hij (Or.inl rfl)
+  have hj := host_reads (R := R) hij (Or.inr rfl)
+  exact gated_score_reads hij (X := fun θ => PathSample.xiPairNet (extractHyper θ) i j)
+    ⟨hi.meas.max hj.meas,fun θ θ' eq => congrArg₂ max (hi.agree θ θ' eq) (hj.agree θ θ' eq)⟩ α B hf
 
 variable [support : TimingSupport pop]
 
@@ -178,7 +192,7 @@ theorem unified_baseRtt_trunc_xiPairNet_exp_le [DecidableEq H] {i j : H} (hij : 
     ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
       (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') h))) θ
   have hm : Measurable (f i) :=
-    (gated_score_reads hij (host_reads hij (Or.inl rfl)) α B).meas
+    (gated_score_reads hij (host_reads hij (Or.inl rfl)) α B ENNReal.measurable_ofReal).meas
   refine le_trans (b := ∫⁻ θ, f i θ + f j θ ∂hyperMeasure) (lintegral_mono fun θ => ?_) ?_
   · unfold f
     simp only [Set.indicator, Set.mem_ofPred_eq, PathSample.xiPairNet]
@@ -217,12 +231,7 @@ theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij
         fun c : {c : HyperCoord H R // c ∈ T} => θ c.1) by fun_prop)
     · rw [he,he]
       exact congrArg f' (funext fun c => eq _ c.2)
-  have h : Reads (routeCoords hij) (fun θ : HyperSpace H R =>
-      PathSample.xiPairNet (extractHyper θ) i j) := by
-    have hi := host_reads (R := R) hij (Or.inl rfl)
-    have hj := host_reads (R := R) hij (Or.inr rfl)
-    exact ⟨hi.meas.max hj.meas,fun θ θ' eq => congrArg₂ max (hi.agree θ θ' eq) (hj.agree θ θ' eq)⟩
-  have hg := gated_score_reads hij h α B
+  have hg := gated_pair_reads (R := R) hij α B ENNReal.measurable_ofReal
   rw [lintegral_mul_of_indepFun hg.meas hf.meas (hg.indep hf hdisj)]
   exact mul_le_mul' (unified_baseRtt_trunc_xiPairNet_exp_le hij α B) hf_int
 
@@ -273,7 +282,8 @@ private theorem hostNic_trunc_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
   let f := fun θ : HyperSpace H R =>
     ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
       (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiNet (extractHyper θ') h))) θ
-  have hf : Reads (routeCoords hij) f := gated_score_reads hij (host_reads hij hh) α B
+  have hf : Reads (routeCoords hij) f :=
+    gated_score_reads hij (host_reads hij hh) α B ENNReal.measurable_ofReal
   have hg : Reads {.hostNicScaleG h} g :=
     ⟨by unfold g; fun_prop, fun θ θ' eq => by unfold g; rw [eq (.hostNicScaleG h) rfl]⟩
   have hm := support.positive pop.nic.median (by simp [WorldPrior.positiveInputs])
@@ -1072,13 +1082,8 @@ private theorem beacon_weight {i j : H} (hij : i ≠ j) (α B : ℝ) (k : ℕ) :
     (∫⁻ θ : HyperSpace H R, beaconWeight i j α B k θ ∂hyperMeasure) =
       (∫⁻ θ : HyperSpace H R, gatedExp i j α B θ ∂hyperMeasure) *
         ENNReal.ofReal (scaleMoment pop.beaconPeriod k) := by
-  have hx : Reads (routeCoords hij) (fun θ : HyperSpace H R =>
-      PathSample.xiPairNet (extractHyper θ) i j) :=
-    by
-      have h := (host_reads (R := R) hij (Or.inl rfl)).pair (host_reads hij (Or.inr rfl))
-      rw [Set.union_self] at h
-      exact h.comp (v := fun q : ℝ × ℝ => max q.1 q.2) (by fun_prop)
-  have hg : Reads (R := R) (routeCoords hij) (gatedExp i j α B) := gated_score_reads hij hx α B
+  have hg : Reads (R := R) (routeCoords hij) (gatedExp i j α B) :=
+    gated_pair_reads hij α B ENNReal.measurable_ofReal
   let v := fun z : ℝ => ENNReal.ofReal ((PathSample.logNorm (Real.log pop.beaconPeriod.median)
     pop.beaconPeriod.logSd z)^k)
   have hv : Measurable v := by unfold v PathSample.logNorm; fun_prop

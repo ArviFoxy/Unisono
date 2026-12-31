@@ -764,8 +764,13 @@ use the time spent clearing link outages in both directions. For each
 failure count in the width sweep, the evaluator reports the
 width that leaves the most budget after this allowance. `work per leg`
 bounds incoming outage work in seconds per second in one direction.
-`sustained slots/s` is a conservative allowance for both directions.
-See `Playback` for simulated misses. The remaining budget must cover
+`inside cutoffs` counts that work only on routes whose base round-trip
+time can meet both the probe deadline and the wire cutoff. The same
+network conditions influence both the outage load and the round-trip
+time. The bound integrates them together over the full prior.
+`sustained slots/s` is the resulting allowance for both directions.
+`saved slots/s` gives its reduction at the same width. See `Playback`
+for simulated misses. The remaining budget must cover
 unused fresh audio, clock error beyond the initial allowance and
 failures that persist across a moment when both outage queues are
 clear. The cost of those failures can also depend on the width.

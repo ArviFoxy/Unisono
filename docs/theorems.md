@@ -4801,9 +4801,14 @@ The following quantities cover the entire probe history in true time.
     L₀ = E × (2 × syncWin + fenceAge)       V = E × syncWin
     N = floor(E × f × (L₀ + V)) + 1        A = N × E / f
 
-For a remote speaker with gⱼ > 0, subtract min(1, Rⱼₙ / gⱼ)
-from the screened residual on that frame, stopping at zero. This
-retains partial credit even across several short outages. Let
+Let Bⱼ be the smaller of the probe deadline and the wire cutoff.
+On a route with base round-trip time bⱼ > Bⱼ, the screened residual
+already vanishes. For a remote speaker with bⱼ ≤ Bⱼ and gⱼ > 0,
+subtract min(1, Rⱼₙ / gⱼ) from that residual, stopping at zero.
+The cutoff is the same for both directions. `intermittent_eq` proves
+that applying the cutoff leaves exactly the same remainder on each
+frame as subtracting service on every route. This retains partial
+credit even across several short outages. Let
 O_intermittent be the remaining rate. For any split of the deadline
 between directions, `intermittent_witness` locates two obstructions
 more than gⱼ apart with an instant strictly between them when both
@@ -4821,10 +4826,27 @@ applying dominated convergence removes it without requiring a finite
 mean initial backlog.
 
 Let ρ = `ProbeGrid.outageLoad` bound the mean incoming outage work
-per second in one direction under the full prior.
+per second in one direction under the full prior. Write a, s and σ
+for the intercept, slope and standard deviation of `outageLoad` in
+the prior, and X for the larger endpoint network score.
+[`Transit.pair_score`](../lean/Unisono/Bellman/TransitMoments.lean)
+bounds the joint moment E[1{bⱼ ≤ Bⱼ} exp(s X)] by Mⱼ. The expectation
+retains the mass of the event. Both the cutoff test and the work
+depend on X, so multiplying their marginal means would lose that
+dependence.
+
+[`unified_outage_inc_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+integrates the independent load innovation and the time modulation
+while keeping this joint moment. The cutoff depends only on the
+static route draws. Within the event, the two phases of the switched
+outage process agree with the original process at every time. This
+lets us use the same event across the whole capture history.
+[`ProbeGrid.routeOutageLoad`](../lean/Unisono/Bellman/Kernel.lean),
 `sustainedPaid_rate` and `physicalShare_le_sustained` give
 
-    Dⱼ = min(1, 2 × A × ρ / gⱼ)
+    Mⱼ = Transit.gatedMoment π s Bⱼ pairs true
+    ρⱼ = min(ρ, queueModulationRatio × linkLoadCap × Mⱼ × exp(a + 1 + σ²/2))
+    Dⱼ = min(1, 2 × A × ρⱼ / gⱼ)
     O_physical ≤ meanⱼ Dⱼ + O_intermittent.
 
 The allowance is zero for a local speaker and one for a remote
@@ -4835,12 +4857,16 @@ implemented controller and the comparison with any admissible policy.
 The charge uses the existing missed-sample weight.
 
 For the 48 kHz HiFi replay prior at 14.285714 ms and nine required
-failures, `request sustained` selects width 20 and a second threshold
-of 27/32. At gⱼ ≈ 2.173 s, A ≈ 51.077 s and ρ ≈ 0.004148 s/s,
-the allowance is 9,365.60 slots/s. This leaves 5,299.58 of the
-14,665.18 cost units/s on the corresponding `request cluster` line.
-With these Float evaluations, the separate synchronization bound
-would establish savings if the following sum were below 5,299.58.
+failures, `request sustained` selects width 19 and a second threshold
+of 27/32. At gⱼ ≈ 2.058 s and A ≈ 51.077 s, the cutoff reduces
+the work bound from 0.004148 to 0.001388 s/s in each direction.
+The allowance drops by 6,577.55 to 3,308.36 slots/s at this same
+width. This leaves 11,687.42 of the 14,995.79 cost units/s on the
+corresponding `request cluster` line. The same sweep at 5 ms
+leaves 6,291.42 cost units/s at width 21. These are Float evaluations
+of proof terms. For the 14.285714 ms example, the separate
+synchronization bound would establish savings if the following sum
+were below 11,687.42.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 

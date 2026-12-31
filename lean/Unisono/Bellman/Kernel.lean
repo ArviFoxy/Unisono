@@ -2477,13 +2477,22 @@ def outageLoad : K :=
   let work := queueMoments prior.linkLoadCap endpoints networkVariance prior.outageLoad prior.outage
   sMul queueModulationRatio work.1
 
+/-- Mean outage work per second in one direction, counting only
+routes inside both the wire and probe cutoffs. The network score
+affects the load and the base RTT on the same draw. -/
+def routeOutageLoad (pi bound : K) (pairs : Nat) : K :=
+  let l := prior.outageLoad
+  let score := Transit.gatedMoment pi l.slope bound pairs true
+  let mean := sExp (sAdd (sAdd l.intercept s1) (sDiv (square l.sd) (sAdd s1 s1)))
+  sMin outageLoad (sMul queueModulationRatio (sMul (sMul prior.linkLoadCap score) mean))
+
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the
 whole charge, even if the affected direction changes during it. -/
-def sustainedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (gap : K) : K :=
+def sustainedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (gap load : K) : K :=
   if cfg.host r = cfg.sender then s0 else
     if AlgScalar.lt s0 gap then
-      let leg := sMul (historyDuration cfg p) outageLoad
+      let leg := sMul (historyDuration cfg p) load
       sMin s1 (sMul (sDiv s1 gap) (sAdd leg leg))
     else s1
 

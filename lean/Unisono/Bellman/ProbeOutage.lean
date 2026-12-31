@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeDrops
+public import Unisono.Bellman.TransitMoments
 import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightMoments
@@ -8,7 +9,9 @@ import Unisono.Solutions.Adaptive.UnifiedTightMoments
 /-!
 # Sustained link outages during clock acquisition
 
-Charge time spent draining either directed outage queue. The history
+Charge time spent draining either directed outage queue only on routes
+inside the admission cutoffs. The event stays coupled to the queue load
+through their shared network score under the full prior. The history
 moves with the actual source clock. Overlapping histories count each
 unit of service at most once per frame of the shift. Initial backlog
 costs zero in the long-run average even without a first moment.
@@ -20,6 +23,7 @@ open MeasureTheory Filter Finset
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
+open Unisono.Spec.UnifiedWorld.PathSample (baseRtt)
 open Unisono.Spec.Processes (Tame backlog isBacklog_backlog valueAfter_eq measurable_valueAfter)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
@@ -220,9 +224,10 @@ private theorem history_prefix (X : U → Time → ℝ)
 omit pop [DecidableEq H] support in
 private theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
     (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X) {a b l : ℝ}
-    (hab : a ≤ b) (hinc : ∀ s t, s ≤ t →
-      ∫⁻ p, ENNReal.ofReal (X p t - X p s) ∂μ ≤ ENNReal.ofReal (l * (t-s))) :
-    longRun (fun T => ∫⁻ p, ENNReal.ofReal (served (X p) (T+b) - served (X p) a) ∂μ)
+    (A : Set U) (hab : a ≤ b) (hinc : ∀ s t, s ≤ t →
+      ∫⁻ p, A.indicator (fun q => ENNReal.ofReal (X q t - X q s)) p ∂μ ≤ ENNReal.ofReal (l * (t-s))) :
+    longRun (fun T => ∫⁻ p, A.indicator (fun q =>
+      ENNReal.ofReal (served (X q) (T+b) - served (X q) a)) p ∂μ)
       ≤ ENNReal.ofReal l := by
   let B := fun p => ENNReal.ofReal (backlog (X p) a)
   let start := fun T => ∫⁻ p, min (ENNReal.ofReal (2*T)) (B p) ∂μ
@@ -238,7 +243,8 @@ private theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
   refine limsup_le_limsup ?_
   filter_upwards [eventually_ge_atTop (b-a)] with T hT
   have ha : a ≤ T+b := by linarith only [hab,hT]
-  have hwork : (∫⁻ p, ENNReal.ofReal (X p (T+b) - X p a) ∂μ) ≤ future T := by
+  have hwork : (∫⁻ p, A.indicator (fun q => ENNReal.ofReal (X q (T+b) - X q a)) p ∂μ)
+      ≤ future T := by
     unfold future
     rw [← mul_add,← add_sub_assoc]
     exact hinc _ _ ha
@@ -246,6 +252,9 @@ private theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
   unfold start
   rw [← lintegral_add_left (measurable_const.min hb)]
   refine lintegral_mono fun p => ?_
+  by_cases hmem : p ∈ A
+  case neg => rw [Set.indicator_of_notMem hmem]; exact zero_le
+  rw [Set.indicator_of_mem hmem,Set.indicator_of_mem hmem]
   rw [← min_add_add_right]
   refine le_min (le_add_right (ENNReal.ofReal_le_ofReal
     ((served_le (ht p) (hm p) ha).trans (by linarith only [hT])))) ?_
@@ -259,18 +268,19 @@ private theorem served_average (X : U → Time → ℝ) (ht : ∀ p, Tame (X p))
 include hk in
 private theorem history_rate (X : U → Time → ℝ)
     (ht : ∀ p, Tame (X p)) (hm : ∀ p, Monotone (X p)) (hx : WorkMeasurable X)
-    {l : ℝ} (hl : 0 ≤ l) (hinc : ∀ s t, s ≤ t →
-      ∫⁻ p, ENNReal.ofReal (X p t - X p s) ∂μ ≤ ENNReal.ofReal (l * (t-s))) :
-    Charge dep (historyWork dep la c kn X) (duration * l) := by
+    (A : Set U) (ha : MeasurableSet A) {l : ℝ} (hl : 0 ≤ l) (hinc : ∀ s t, s ≤ t →
+      ∫⁻ p, A.indicator (fun q => ENNReal.ofReal (X q t - X q s)) p ∂μ ≤ ENNReal.ofReal (l * (t-s))) :
+    Charge dep (fun p n => A.indicator (fun q => historyWork dep la c kn X q n) p) (duration * l) := by
   have hw : 0 ≤ duration := by
     rw [duration_eq]
     exact mul_nonneg (div_nonneg (Real.exp_pos _).le dep.rate_pos.le) (Nat.cast_nonneg _)
   refine ⟨mul_nonneg hw hl,?_,?_⟩
   · intro n
     have h := (unifiedWorld_measurableWorld dep).capture n
-    exact ((served_meas hx (h.add_const _)).sub (served_meas hx (h.sub_const _))).ennreal_ofReal
+    exact (((served_meas hx (h.add_const _)).sub
+      (served_meas hx (h.sub_const _))).ennreal_ofReal).indicator ha
   have hab : -L ≤ V := by linarith only [window_nonneg dep la c kn hk]
-  have h := served_average X ht hm hx hab hinc
+  have h := served_average X ht hm hx A hab hinc
   rw [ENNReal.ofReal_mul hw]
   refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
     (mul_le_mul_of_nonneg_left h zero_le))
@@ -278,7 +288,12 @@ private theorem history_rate (X : U → Time → ℝ)
   filter_upwards [eventually_ge_atTop (0 : ℝ)] with T hT
   refine ENNReal.div_le_div_right ?_ _
   rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  exact lintegral_mono fun p => history_prefix dep la c kn hk X ht hm p hT
+  refine lintegral_mono fun p => ?_
+  by_cases hmem : p ∈ A
+  · simp only [Set.indicator_of_mem hmem]
+    exact history_prefix dep la c kn hk X ht hm p hT
+  simp only [Set.indicator_of_notMem hmem,World.accruedFrames,ite_self,mul_zero,zero_mul,
+    tsum_zero,le_refl]
 
 end Windows
 
@@ -294,14 +309,57 @@ private theorem outageLoad_eq : (outageLoad : ℝ) = QueueModulation.ratio * fpO
     queueModulationRatio,QueueModulation.ratioAt_real]
   rfl
 
+omit support [DecidableEq H] in
+private theorem route_load_eq (B : ℝ) (pairs : ℕ) :
+    routeOutageLoad Real.pi B pairs = min (QueueModulation.ratio * fpOutageLoad)
+      (QueueModulation.ratio * (pop.linkLoadCap *
+        Transit.gatedMoment Real.pi pop.outageLoad.slope B pairs true *
+        Real.exp (pop.outageLoad.intercept + 1 + pop.outageLoad.sd ^ 2 / 2))) := by
+  rw [routeOutageLoad,outageLoad_eq,queueModulationRatio,QueueModulation.ratioAt_real,
+    show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
+  rfl
+
+private theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    0 ≤ routeOutageLoad Real.pi B pairs ∧ ∀ s t, s ≤ t →
+    (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+      ENNReal.ofReal (linkWork i j q t - linkWork i j q s)) p ∂μ) ≤
+        ENNReal.ofReal (routeOutageLoad Real.pi B pairs * (t-s)) := by
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hs := gated_pair_reads (R := R) hij pop.outageLoad.slope B measurable_id
+  have a := Transit.pair_score (R := R) hij pop.outageLoad.slope B pairs
+  have hint : (∫⁻ θ, ENNReal.ofReal (event.indicator (fun x =>
+      Real.exp (pop.outageLoad.slope * PathSample.xiPairNet (extractHyper x) i j)) θ)
+      ∂hyperMeasure) ≤ ENNReal.ofReal (Transit.gatedMoment Real.pi pop.outageLoad.slope B pairs true) := by
+    refine le_trans (lintegral_unified_fst hs.meas.ennreal_ofReal).symm.le ?_
+    refine le_trans (lintegral_mono fun p => ?_) a.avg
+    by_cases hp : p ∈ Transit.gate i j B
+    · rw [Set.indicator_of_mem (show p.1 ∈ event from hp),Set.indicator_of_mem hp]
+      exact le_rfl
+    rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
+    exact zero_le
+  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  rw [route_load_eq]
+  refine ⟨le_min (mul_nonneg QueueModulation.ratio_mem.1.le fpOutageLoad_nonneg)
+    (mul_nonneg QueueModulation.ratio_mem.1.le
+      (mul_nonneg (mul_nonneg hc a.pos) (Real.exp_pos _).le)),fun s t h => ?_⟩
+  rw [min_mul_of_nonneg _ _ (sub_nonneg.mpr h),ENNReal.ofReal_min]
+  refine le_min ?_ (unified_outage_inc_on_le hij event he hs a.pos hint h)
+  exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p)
+    (unified_outage_inc_and_jump_le_modulated i j h).1
+
+/-- Service in the admission history on a fixed set of routes. -/
+def routeWork (i j : H) (A : Set U) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  A.indicator (fun q => historyWork dep la c kn (linkWork i j) q n) p
+
 include hk in
-private theorem leg_rate (i j : H) :
-    Charge dep (historyWork dep la c kn (linkWork i j)) (duration * outageLoad) := by
-  rw [outageLoad_eq]
+private theorem leg_rate {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    Charge dep (routeWork dep la c kn i j (Transit.gate i j B))
+      (duration * routeOutageLoad Real.pi B pairs) := by
+  obtain ⟨hl,hi⟩ := route_inc (R := R) hij B pairs
   exact history_rate dep la c kn hk _ (fun _ => switchedCox_tame ..)
     (fun _ => switchedCox_monotone ..) (workMeasurable_outage i j)
-    (mul_nonneg QueueModulation.ratio_mem.1.le fpOutageLoad_nonneg)
-    (fun _ _ h => (unified_outage_inc_and_jump_le_modulated i j h).1)
+    (Transit.gate i j B) (Transit.gate_ms i j B) hl hi
 
 variable (r : Fin R)
 local notation "i₀" => dep.sender
@@ -311,15 +369,16 @@ local notation "rev" => linkWork (R := R) j₀ i₀
 
 /-- Each directed queue pays in proportion to the time it drains.
 A single admission window pays at most once in total. -/
-def sustainedPaid (gap : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+def sustainedPaid (A : Set U) (gap : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   if j₀ = i₀ then 0 else
     if 0 < gap then min 1 (ENNReal.ofReal (1/gap) *
-      (historyWork dep la c kn (fwd) p n + historyWork dep la c kn (rev) p n))
+      (routeWork dep la c kn i₀ j₀ A p n + routeWork dep la c kn j₀ i₀ A p n))
     else 1
 
 include hk in
-theorem sustainedPaid_rate (gap : ℝ) :
-    Charge dep (sustainedPaid dep la c kn r gap) (sustainedShare cfg tp r gap) := by
+theorem sustainedPaid_rate (B gap : ℝ) (pairs : ℕ) :
+    Charge dep (sustainedPaid dep la c kn r (Transit.gate i₀ j₀ B) gap)
+      (sustainedShare cfg tp r gap (routeOutageLoad Real.pi B pairs)) := by
   unfold sustainedShare sustainedPaid
   by_cases hr : j₀ = i₀
   · simp only [ite_eq_left (show (cfg).host r = (cfg).sender from hr),ite_eq_left hr,
@@ -332,22 +391,46 @@ theorem sustainedPaid_rate (gap : ℝ) :
   simp only [ite_eq_right hr,h]
   split
   · next hg =>
-    exact hb.min (((leg_rate dep la c kn hk i₀ j₀).add
-      (leg_rate dep la c kn hk j₀ i₀)).scale (one_div_nonneg.mpr hg.le))
+    have hrev := leg_rate dep la c kn hk hr B pairs
+    have he : Transit.gate (R := R) j₀ i₀ B = Transit.gate i₀ j₀ B := by
+      ext p
+      change baseRtt (extractHyper p.1) j₀ i₀ ≤ B ↔ baseRtt (extractHyper p.1) i₀ j₀ ≤ B
+      rw [baseRtt_symm]
+    rw [he] at hrev
+    exact hb.min (((leg_rate dep la c kn hk (Ne.symm hr) B pairs).add hrev).scale
+      (one_div_nonneg.mpr hg.le))
   exact hb
 
 /-- Only the fraction left after accounting for service on both
 directions remains in the physical failure rate. -/
 def intermittent (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   screenedResidual dep la c kn r d cut z y k width p n -
-    sustainedPaid dep la c kn r (obstructionSpan tp d (max k width)) p n
+    sustainedPaid dep la c kn r Set.univ (obstructionSpan tp d (max k width)) p n
+
+/-- Restricting the work estimate to routes inside both cutoffs leaves
+the unpriced part of each frame unchanged, even before taking means. -/
+theorem intermittent_eq (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) :
+    intermittent dep la c kn r d cut z y k width p n =
+    screenedResidual dep la c kn r d cut z y k width p n -
+      sustainedPaid dep la c kn r (Transit.gate i₀ j₀ (min d cut))
+        (obstructionSpan tp d (max k width)) p n := by
+  unfold intermittent
+  by_cases ha : p ∈ Transit.gate i₀ j₀ (min d cut)
+  · simp only [sustainedPaid,routeWork,Set.indicator_of_mem ha,Set.indicator_univ]
+  have hg : ¬ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut := ha
+  have hz (v : ℝ) : admissionResidual dep la c kn r d cut (.repeated v k width) p n = 0 := by
+    by_cases hc : baseRtt (extractHyper p.1) i₀ j₀ ≤ cut
+    · have hd : ¬ baseRtt (extractHyper p.1) i₀ j₀ ≤ d := fun h => hg (le_min h hc)
+      simp only [admissionResidual,filteredFailure,remainingFailure,hd,false_and,ite_false,ite_self]
+    simp only [admissionResidual,hc,and_false,ite_false]
+  simp only [screenedResidual,physicalResidual,hz,zero_tsub]
 
 private theorem drain_lt (p : U) {n : ℕ} {gap : ℝ} (hr : j₀ ≠ i₀)
-    (hp : sustainedPaid dep la c kn r gap p n < 1) :
+    (hp : sustainedPaid dep la c kn r Set.univ gap p n < 1) :
     let t := (unifiedWorld dep p).source.capture n
     0 < gap ∧ served (fwd p) (t+V) - served (fwd p) (t-L) +
       (served (rev p) (t+V) - served (rev p) (t-L)) < gap := by
-  rw [sustainedPaid,ite_eq_right hr] at hp
+  simp only [sustainedPaid,ite_eq_right hr,routeWork,Set.indicator_univ] at hp
   split at hp
   · next hg =>
     have h := (min_lt_iff.mp hp).resolve_left (lt_irrefl _)
@@ -396,7 +479,7 @@ theorem intermittent_witness (p : U) {d cut z y : ℝ} {n k width : ℕ}
       obstructionSpan tp d (max k width) < b-a ∧ b-a ≤ E * probeWindow tp ∧
       routeObstacle dep r p z d forward a ∧ routeObstacle dep r p z d forward b ∧
       ∃ u ∈ Set.Ioo a b, backlog (fwd p) u = 0 ∧ backlog (rev p) u = 0 := by
-  have hlt : sustainedPaid dep la c kn r (obstructionSpan tp d (max k width)) p n <
+  have hlt : sustainedPaid dep la c kn r Set.univ (obstructionSpan tp d (max k width)) p n <
       screenedResidual dep la c kn r d cut z y k width p n :=
     tsub_pos_iff_lt.mp (pos_iff_ne_zero.mpr hp)
   have h := screenedResidual_obstructed dep la c kn hk r p hf hy (ne_of_gt (zero_le.trans_lt hlt))
@@ -421,7 +504,8 @@ directions. The residual keeps the service credit on the same frame. -/
 def sustainedEstimate (pairs : ℕ) :=
   withPhysicalRate dep la c kn δ cut z β y α k width pairs
     (ENNReal.ofReal (speakerMean fun j =>
-      sustainedShare cfg tp j (obstructionSpan tp (δ j) (max (k j) (width j)))) +
+      sustainedShare cfg tp j (obstructionSpan tp (δ j) (max (k j) (width j)))
+        (routeOutageLoad Real.pi (min (δ j) (cut j)) pairs)) +
     frameRate dep (fun j => intermittent dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)))
 
 include hk in
@@ -432,7 +516,8 @@ theorem physicalShare_le_sustained (hR : 0 < R) (pairs : ℕ) :
     physicalShare dep la c kn δ cut z β y α k width pairs ≤
     sustainedEstimate dep la c kn δ cut z β y α k width pairs := by
   have hp := Charge.mean hR fun j =>
-    sustainedPaid_rate dep la c kn hk j (obstructionSpan tp (δ j) (max (k j) (width j)))
+    sustainedPaid_rate dep la c kn hk j (min (δ j) (cut j))
+      (obstructionSpan tp (δ j) (max (k j) (width j))) pairs
   refine add_le_add le_rfl (add_le_add le_rfl (Charge.split_rate
     (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
       ∑ j, intermittent dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n)
@@ -440,7 +525,9 @@ theorem physicalShare_le_sustained (hR : 0 < R) (pairs : ℕ) :
       ∑ j, screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n) hp ?_))
   intro ω n
   rw [← mul_add,← sum_add_distrib]
-  exact mul_le_mul_of_nonneg_left (sum_le_sum fun _ _ => le_add_tsub) zero_le
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+  rw [intermittent_eq]
+  exact le_add_tsub
 
 end Rate
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
