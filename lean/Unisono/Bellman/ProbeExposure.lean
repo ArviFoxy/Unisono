@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.ProbeOutage
+public import Unisono.Bellman.ProbeKernel
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
 import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
@@ -1363,12 +1363,14 @@ section Rate
 /-- Discount the remaining physical obstruction by the unused part
 of the row price. Both the test and the discount depend on the
 queue paths, independently of any choice by the receiver. -/
-def residual (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+def residualFor (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) (failure : ℕ → Prop) : ℝ≥0∞ :=
   let a := hits dep la c kn r τ screen d (min d cut) p n
   let threshold := exposureTest tp d z (exposureLine tp d z (slots d) m k) (slots d) k a
-  if otherFailures dep la c kn r p d cut z (threshold+1) n screen (historyUse τ) then
-    1 - creditAt dep la c kn τ d z m k a
-  else 0
+  if failure (threshold+1) then 1 - creditAt dep la c kn τ d z m k a else 0
+
+def residual (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  residualFor dep la c kn r τ screen d cut z m k p n fun count =>
+    otherFailures dep la c kn r p d cut z count n screen (historyUse τ)
 
 /-- The remaining contribution is bounded by the previous event
 at every individual frame. No event measurability is needed. -/
@@ -1376,7 +1378,7 @@ theorem residual_le (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) :
     residual dep la c kn r τ screen d cut z m k p n ≤
       if otherFailures dep la c kn r p d cut z (k+1) n screen then 1 else 0 := by
   have ht := (exposureTest_spec tp d z (slots d) m k (hits_le dep la c kn r τ screen d (min d cut) p n)).1
-  unfold residual
+  unfold residual residualFor
   dsimp only
   split
   · next h =>
@@ -1408,7 +1410,7 @@ private theorem remaining_split {d cut z : ℝ} (m k : ℕ) (p : U) (n : ℕ)
     exact le_add_right (le_add_left le_rfl)
   have hh := remaining_others dep la c kn hk r τ screen (k := t) (z := z) hr hg hf rfl ho hn hd
   rw [combinedPaid,fixedPaid,ite_eq_right hw,Set.indicator_of_notMem hn,add_zero]
-  dsimp only [residual]
+  dsimp only [residual,residualFor]
   rw [ite_eq_left hh,creditAt,ite_eq_right hw]
   exact le_add_tsub
 
@@ -1493,6 +1495,52 @@ theorem admissionOutage_le_for [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
     exposure_split dep la c kn hk j (budgets j) screen (cut j) (z j) (m j) (k j) (hf j) p n) zero_le
 
+/-- Keep the same count and the same unused credit as in the
+storm calculation. Only the physical witness changes. -/
+def varyingResidual (d cut z : ℝ) (m k : ℕ) (b : InterfaceBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  residualFor dep la c kn r τ .storms d cut z m k p n fun count =>
+    varyingFailures dep la c kn r p d cut z b count n (historyUse τ)
+
+private theorem residual_le_fixed_add {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : InterfaceBudget d)
+    (hz : 0 ≤ z) (p : U) (n : ℕ) :
+    residual dep la c kn r τ .storms d cut z m k p n ≤
+      fixedPaidAt dep r cut b p n + varyingResidual dep la c kn r τ d cut z m k b p n := by
+  unfold residual varyingResidual residualFor
+  dsimp only
+  split
+  next h =>
+    rcases fixed_or_varying dep la c kn r p b hz h with hpaid|hv
+    · exact le_add_right ((tsub_le_self ..).trans hpaid)
+    rw [ite_eq_left hv]
+    exact le_add_left le_rfl
+  exact zero_le
+
+/-- All charges for the history through the shared channel, plus a
+static payment and a test on the time-varying paths. Each route may
+choose its own propagation gate, interface reserve and moment order. -/
+def interfaceShare (pairs : ℕ) (b : ∀ j, InterfaceBudget (δ j)) :=
+  ENNReal.ofReal (speakerMean fun j =>
+    exposureAllowance dep la c kn j (budgets j) .storms (δ j) (cut j) (z j) (β j) (m j) (k j) pairs) +
+    (ENNReal.ofReal (speakerMean fun j => fixedAllowance dep j (cut j) (b j) pairs) +
+      frameRate dep (fun j =>
+        varyingResidual dep la c kn j (budgets j) (δ j) (cut j) (z j) (m j) (k j) (b j)))
+
+/-- A single full-prior payment covers every header affected by the
+fixed delay. The varying part keeps the original queue discount. -/
+theorem storms_le_interface (hR : 0 < R) (hz : ∀ j, 0 ≤ z j)
+    (pairs : ℕ) (b : ∀ j, InterfaceBudget (δ j)) :
+    exposureFor dep la c kn .storms budgets δ cut z β m k pairs ≤
+      interfaceShare dep la c kn budgets δ cut z β m k pairs b := by
+  have hb := Charge.mean hR fun j => fixedPaidAt_rate dep j (cut j) (b j) pairs
+  refine add_le_add le_rfl (Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, varyingResidual dep la c kn j (budgets j) (δ j) (cut j) (z j) (m j) (k j) (b j) p n)
+    (y := fun p n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, residual dep la c kn j (budgets j) .storms (δ j) (cut j) (z j) (m j) (k j) p n) hb ?_)
+  intro p n
+  rw [← mul_add,← sum_add_distrib]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+    residual_le_fixed_add dep la c kn j (budgets j) (cut j) (m j) (k j) (b j) (hz j) p n) zero_le
+
 /-- Compare complete allowances. Each choice of queues changes the
 remaining event and the number of attempts available for selection. -/
 def historyShare (pairs : ℕ) :=
@@ -1520,6 +1568,17 @@ previous guarantee for every deployment and every choice of weights. -/
 def exposureShare (pairs : ℕ) :=
   min (historyShare dep la c kn (fun j => some (τs j)) δ cut z β m k pairs)
     (historyShare dep la c kn (fun _ => none) δ cut z β m k pairs)
+
+/-- Substitute the interface payment and the time-varying failure
+test into the admission term used by the receiver and betweenLoss. -/
+theorem exposureShare_le_interface (hR : 0 < R) (hz : ∀ j, 0 ≤ z j)
+    (pairs : ℕ) (b : ∀ j, InterfaceBudget (δ j)) :
+    exposureShare dep la c kn τs δ cut z β m k pairs ≤
+      interfaceShare dep la c kn (fun j => some (τs j)) δ cut z β m k pairs b := by
+  refine (min_le_left ..).trans ?_
+  refine (min_le_right ..).trans ((min_le_right ..).trans ?_)
+  refine (min_le_right ..).trans ((min_le_right ..).trans ?_)
+  exact storms_le_interface dep la c kn _ δ cut z β m k hR hz pairs b
 
 include hk in
 theorem admissionOutage_le_exposure [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))

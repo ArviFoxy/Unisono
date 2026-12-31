@@ -5947,6 +5947,80 @@ The second selects twelve attempts and requires at least two other
 failures. Its margin is 694.65 units/s. Each row leaves a different
 event to bound. These are Float evaluations of the right-hand side.
 
+#### Fixed interface delays on clear paths
+
+Even when every queue is idle, a probe needs time to travel and to
+pass through both network interfaces. Let d be the round-trip
+deadline, B the smaller of d and the wire cutoff, and t the actual
+base round-trip propagation time. For a remote route choose a
+positive propagation gate g, a positive reserve v for half the
+interface time and a natural moment order k, with g + 2v ≤ d.
+The additional propagation charge is `pathBand(π, g, B, pairs)`.
+It covers g < t ≤ B and vanishes for g ≥ B.
+
+The transmit and receive shares at one host sum to the host’s
+interface delay. Write A for the average of these totals over
+the two endpoints. With M the [one-host network moment](../lean/Unisono/Solutions/Adaptive/UnifiedTightMoments.lean)
+`admittedNetExpUpper` gated at min(g, B), the additional charge
+for A > v on the surviving routes is at most
+
+    min(1, (nicShare × nic.median / v)^k
+           × exp((k × nic.logSd)² / 2) × M(k × nic.slope)).
+
+[`interfacePaid_rate`](../lean/Unisono/Bellman/ProbeKernel.lean)
+uses convexity to bound the moment of A by the average of the
+two host moments. This keeps the dependence on the propagation
+gate and allows arbitrary correlation between the hosts. The
+charge is a full-prior share of captures. A persistent delay can
+affect many successive probes, so this probability is never
+raised to the number of probes. Local routes pay zero.
+
+On the remaining routes, split d − t − 2v between ping and reply.
+Each leg also gets its own propagation and fixed interface time.
+For every such split, [`varyingFailures_of_other`](../lean/Unisono/Bellman/ProbeKernel.lean)
+requires the selected number of disjoint slots in one quarter
+where at least one leg exceeds its share. The varying delay
+includes the beacon wait, host and link jitter, dynamic propagation
+and a bound on the private packet draws. For a non-extreme packet
+with threshold z and instantaneous MAC failure probability p, the
+last two private delays together cost at most
+
+    z × pktJitterScale + z × retrySlot × macRetryBackoff(p, macCut).
+
+The smallest allowed MAC uniform gives the largest backoff. The
+actual receive time can depend on the packet draws. If the packet
+arrives in time, test receive jitter at that time. If it arrives
+after the whole deadline, the earlier terms already suffice. In
+both cases the test only needs receive jitter between the earliest
+propagation arrival and the deadline.
+
+[`storms_le_interface`](../lean/Unisono/Bellman/ProbeExposure.lean)
+preserves the count threshold and unused credit from queue
+exposure. It bounds the outstanding term by the two static charges
+and a new rate O_varying. The latter still needs a probability
+bound. [`settledBetween_add_interface_le` and
+`controller_add_interface_le`](../lean/Unisono/Bellman/Transit.lean)
+apply the result to the settled Bellman cost and to playback.
+
+The Float `request interface` rows use the wire cutoff when it
+lies strictly between zero and d. Otherwise the gate is
+d × (pairs + 1) / (pairs + 2). Half the spare time covers the
+interfaces, with v = (d − g)/4. These choices only illustrate the
+parametric bound. In the HiFi example g = 11.667 ms and v ≈ 298 μs.
+At least 0.595 ms remains for varying delays, with more time on
+faster routes. The second moment charges 597.61 equivalent slots/s
+and order six charges 3.79. For the earlier nine selected attempts,
+the latter gives the sufficient test
+
+    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 2,701.50 + V_full.
+
+The twelve-attempt row leaves 690.86 units/s plus spare credit.
+Both tests remain open. The packet column is a stress calculation
+at the failure cap and median scales. Its 14.90 ms for one leg
+exceeds d. Using that value everywhere would lose the comparison
+even on an otherwise clear path. The proof retains the actual
+probability and scales at each send time.
+
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
 --seconds 2 --drain 3 --windows`. The two speakers together have

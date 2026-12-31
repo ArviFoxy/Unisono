@@ -903,6 +903,14 @@ excess, that increases the budget to 2,705.29 units/s plus spare credit.
 The second calculation charges failures per speaker, so its saving
 depends on the joint behavior of the two clock histories.
 
+The [`request interface` rows](docs/theorems.md#fixed-interface-delays-on-clear-paths)
+price the fixed transmit and receive delays of both network interfaces.
+For the same HiFi example, the sixth moment charges 3.79 equivalent
+missed slots/s. That leaves 2,701.50 units/s plus spare credit for
+unpaid service, time-varying delays and excess clock error. The proof
+keeps the actual retry probability on each leg. At the failure cap
+and median scales the packet allowance alone exceeds the deadline.
+
 Each choice of history and queues changes which failures remain.
 The proof takes the least of the ten complete bounds. The positive
 budget is a target for the remaining proof. Savings over silence

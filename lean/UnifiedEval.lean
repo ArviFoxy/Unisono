@@ -5641,6 +5641,20 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.guardedMoment localCfg wait pi 6 (fun _ => []) 0)
         ((syncRadius localCfg wait)^2))
     "the guard uses the mean path and must also cover the cross term on probe failures"
+  let v := 4 * population.nicShare * population.nic.median
+  let (meanNic,sqNic) := admittedNicMoments pi 1
+  let risk := ProbeGrid.interfaceRisk pi 1 v
+  let reserve : Float := ProbeGrid.interfaceRoom 11 5 2
+  let jitter : Float := ProbeGrid.packetExtra 3 0 2 5
+  let retry : Float := ProbeGrid.packetExtra 3 1 2 5
+  check (close (risk 1) (min 1 (meanNic / v)) &&
+      close (risk 2) (min 1 (sqNic / v^2)) && !close (risk 1) (meanNic / (2*v)) &&
+      reserve == 2 && reserve + 5 + 2 + 2 ≤ 11 && reserve + 5 + 2 + 2 + 1 > 11 &&
+      jitter == 6 && retry == 6 + macRetryBackoffK (1 : Float) 0 * 15 && jitter < retry &&
+      [0,0.25,0.5,1].all (fun prob =>
+        [ProbeGrid.macCut (.retry (3 : Float)),0.5,1].all fun u =>
+          6 + macRetryBackoffK prob u * 15 ≤ ProbeGrid.packetExtra 3 prob 2 5))
+    "reserve both interfaces, and include the retry even when the private draws are bounded"
   let known := ProbeGrid.knownEnergy cfg wait 0 pi 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
   let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
@@ -11646,6 +11660,25 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let leg := ProbeGrid.slotExposure cfg p d meanWork meanStarts
   let baseRoom := withoutSync - min syncCap (p.weights.sync * ProbeBand.sync (ProbeGrid.base cfg p) knownClock)
     - outageCost * (band + drops)
+  -- Keep the wire gate where possible. Otherwise leave a positive
+  -- fraction of the deadline. Split the spare time equally between
+  -- fixed interface delays and time-varying delays in the two legs.
+  let gate (r : Fin R) := if 0 < cut r && cut r < d then cut r
+    else d * (pairs+1).toFloat / (pairs+2).toFloat
+  let reserve (r : Fin R) := (d - gate r) / 4
+  let remoteMean (f : Fin R → Float) := speakerMean fun r =>
+    if cfg.host r == cfg.sender then 0 else f r
+  let extraBand := remoteMean fun r => ProbeGrid.pathBand pi (gate r) (min d (cut r)) pairs
+  let fixed (k : Nat) := remoteMean fun r =>
+    ProbeGrid.interfaceRisk pi (min (gate r) (min d (cut r))) (reserve r) k
+  let dynamic := remoteMean fun r => ProbeGrid.interfaceRoom d (gate r) (reserve r)
+  let packet := remoteMean fun r => ProbeGrid.packetExtra (z r) population.failureCap
+    population.packetJitter.median population.retrySlot.median
+  let nic := fixed pairs
+  let second := fixed 2
+  unless [extraBand,dynamic,packet,nic,second].all (fun x => x.isFinite && 0 ≤ x) &&
+      nic ≤ 1 && second ≤ 1 && agrees dynamic (2 * remoteMean reserve) do
+    throw (IO.userError "Invalid round-trip interface allowance")
   -- m and k are analysis parameters. For each requested number of
   -- remaining obstacles, report the best allowance across m.
   let blocked (m : Nat) := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
@@ -11834,6 +11867,13 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       IO.println (s!"{label} request guarded at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
         s!"full source {fmtF (priorRoom+guardSaving) 6} sync saving /s {fmtF guardSaving 6} " ++
         "(service, clear-path kernel delays and individual clock excess open)")
+      IO.println (s!"{label} request interface at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"half reserve us {fmtF (1e6 * remoteMean reserve) 6} varying ms {fmtF (1000*dynamic) 6} " ++
+        s!"packet at cap and median scales us {fmtF (1e6*packet) 6} " ++
+        s!"extra band slots/s {fmtF (fast*extraBand) 6} second moment slots/s {fmtF (fast*second) 6} " ++
+        s!"order {pairs} NIC slots/s {fmtF (fast*nic) 6} " ++
+        s!"full source {fmtF (priorRoom+guardSaving-outageCost*(extraBand+nic)) 6} " ++
+        "(service, varying clear-path delays and individual clock excess open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate

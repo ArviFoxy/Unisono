@@ -318,7 +318,7 @@ private theorem hostNic_trunc_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
 
 /-- Integrate the two host margins after applying the convexity bound
 pointwise. The hosts need not be independent. -/
-private theorem nicPair_moment [DecidableEq H] {i j : H} (hij : i ≠ j)
+theorem nicPair_moment [DecidableEq H] {i j : H} (hij : i ≠ j)
     (B : ℝ) (k : ℕ) (avg : ∀ x y : ℝ, 0 ≤ x → 0 ≤ y →
       ((x+y)/2)^k ≤ (1/2) * (x^k + y^k)) :
     ∫⁻ p : UnifiedSpace H R,

@@ -1310,6 +1310,43 @@ theorem controller_add_sourceBalance_le (pairs : ℕ) :
   exact add_le_add (receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs) le_rfl
 
+section Interfaces
+
+variable (b : ∀ j, ProbeGrid.InterfaceBudget (δ j))
+local notation "interfaceBill" pairs:max => (c.missed : ℝ≥0∞) *
+  (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
+    ProbeGrid.interfaceShare dep la c kn (fun j => some (τs j)) δ
+      (fun j => Gates.longest (cuts j)) limit β selected maxQuiet pairs b)
+
+omit [Fintype H] hcut hc hb hp hfit hcells hδ hf ht hd hβ in
+private theorem exposureBill_le_interface (pairs : ℕ) : exposureBill pairs ≤ interfaceBill pairs :=
+  mul_le_mul_right (mul_le_mul_right (ProbeGrid.exposureShare_le_interface dep la c kn τs δ
+    (fun j => (cuts j).longest) limit β selected maxQuiet hR hz pairs b) _) _
+
+omit hp in
+/-- In the settled part of betweenLoss, separate the static interface
+payment from the remaining time-varying probe delays. -/
+theorem settledBetween_add_interface_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + earned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + interfaceBill pairs) :=
+  (settledBetween_add_sourceBalance_le dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs clip n).trans
+    (add_le_add le_rfl (add_le_add le_rfl
+      (exposureBill_le_interface dep τs cuts hR la c δ limit β maxQuiet selected hz b pairs)))
+
+/-- The same split in the full-prior comparison of the implemented
+controller with silence. Unpaid service, varying delays and excess
+clock error still require bounds before inferring positive savings. -/
+theorem controller_add_interface_le (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + earned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + interfaceBill pairs + late) :=
+  (controller_add_sourceBalance_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs).trans
+    (add_le_add le_rfl (add_le_add (add_le_add le_rfl
+      (exposureBill_le_interface dep τs cuts hR la c δ limit β maxQuiet selected hz b pairs)) le_rfl))
+
+end Interfaces
+
 section Windows
 
 variable (span : ℕ) (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ → Option ℝ) (hstep : 0 < step)

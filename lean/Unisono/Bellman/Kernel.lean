@@ -2721,6 +2721,26 @@ def pathBand (pi delay cut : K) (pairs : Nat) : K :=
     sMax s0 (sSub (Transit.routeTail pi delay pairs) (longRttMass pi cut pairs))
   else s0
 
+/-- Price the fixed interface delays on both legs at once. The two
+directions split each host's scale. The reserve v covers half the
+round trip, and the propagation gate restricts the same network scores. -/
+def interfaceRisk (pi gate v : K) (order : Nat) : K :=
+  let k := AlgScalar.ofNat order
+  let scale := sDiv (sMul prior.nicShare prior.nic.median) v
+  let moment := sExp (sDiv (square (sMul k prior.nic.logSd)) (sAdd s1 s1))
+  let mass := admittedNetExpUpper pi (sMul k prior.nic.slope) gate
+  sMin s1 (sMul (Nat.repeat (sMul scale) order s1) (sMul moment mass))
+
+/-- Seconds left for the two varying delays on paths inside the gates. -/
+def interfaceRoom (d gate v : K) : K :=
+  sSub (sSub d gate) (sAdd v v)
+
+/-- A quiet draw can still cause a retry. The smallest allowed MAC
+uniform bounds its backoff at the actual failure probability. -/
+def packetExtra (z probability packetScale slot : K) : K :=
+  let backoff := macRetryBackoffK probability (macCut (.retry z))
+  sAdd (sMul packetScale z) (sMul (sMul backoff slot) z)
+
 /-- Explicit part of admission failures after charging the wire. The
 remaining event requires an outage with bounded private packet draws. -/
 def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
