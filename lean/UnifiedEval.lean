@@ -5752,6 +5752,20 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.otherCount 5 1 3 == 0 && ProbeGrid.otherCount 5 1 4 == 0)
     "cover all burst starts, including the last sample, and count only increases after the first level"
   let gate := population.rtt.median
+  let pass := ProbeGrid.routePass pi gate 6
+  let (os,starts) : Float × Float := hostPauseMoments
+  let (ch,rf) : Float × Float := ProbeGrid.channelMoments
+  let hosts := ProbeGrid.routeHostMoments pi gate 6
+  let channel := ProbeGrid.routeChannelMoments pi gate 6
+  let shared := ProbeGrid.slotExposure cfg test pad ch rf
+  let adjusted := ProbeGrid.hostExposure cfg test pad * pass +
+    ProbeGrid.stormExposure cfg test pi pad gate 6 - (1-pass)*shared/2
+  check (0 < pass && pass < 1 && ProbeGrid.routePass pi 0 6 == 0 &&
+      close hosts.1 (pass * queueModulationRatio * os) &&
+      close hosts.2 (pass * queueModulationRatio * starts) &&
+      close channel.1 (pass*ch) && close channel.2 (pass*rf) &&
+      close (ProbeGrid.survivingExposure cfg test pi pad gate 6) adjusted)
+    "apply the route probability once to OS and shared channel moments, retaining the joint medium price"
   let load := ProbeGrid.routeOutageLoad pi gate 6
   let independent :=
     let _p : WorldPrior Float := {population with rtt := {population.rtt with slope := 0}}
@@ -11719,6 +11733,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut headerHosts := 0.0
       let mut headerRaw := 0.0
       let mut headerStorms := 0.0
+      let mut selectedHosts := 0.0
+      let mut surviving := 0.0
       let mut repeatedChannel := 0.0
       let mut headerMedium := 0.0
       let (rfWork,rfStarts) : Float × Float := ProbeGrid.channelMoments
@@ -11765,6 +11781,17 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         let withMedium := charge medium
         let storms := charge extra
         let twice := charge (medium+shared)
+        let pass := ProbeGrid.routePass pi gate pairs
+        let keep := ProbeGrid.survivingExposure cfg p pi d gate pairs
+        let restricted := ProbeGrid.combinedShare slots (fifo + keep) row
+        let hostOnly := ProbeGrid.combinedShare slots (fifo + ProbeGrid.hostExposure cfg p d * pass + extra) row
+        unless 0 ≤ pass && pass ≤ 1 && 0 ≤ restricted && restricted.isFinite &&
+            agrees keep (medium + pass * (ProbeGrid.hostExposure cfg p d + shared/2)) &&
+            (restricted ≤ hostOnly || agrees restricted hostOnly) &&
+            (hostOnly ≤ storms || agrees hostOnly storms) do
+          throw (IO.userError "Invalid route probability for host and channel exposure")
+        selectedHosts := selectedHosts + hostOnly
+        surviving := surviving + restricted
         unless [withMedium,storms,twice].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) &&
             agrees extra (medium+shared/2) && hosts ≤ withMedium && withMedium ≤ storms && storms ≤ twice do
           throw (IO.userError "Invalid shared storm exposure")
@@ -11854,6 +11881,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerHosts) 6} " ++
         "(service, storms, delays after release and clock overlap open)")
       headerStorms := headerStorms / R.toFloat
+      selectedHosts := selectedHosts / R.toFloat
+      surviving := surviving / R.toFloat
       headerMedium := headerMedium / R.toFloat
       repeatedChannel := repeatedChannel / R.toFloat
       IO.println (s!"{label} request storms at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
@@ -11873,6 +11902,13 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"extra band slots/s {fmtF (fast*extraBand) 6} second moment slots/s {fmtF (fast*second) 6} " ++
         s!"order {pairs} NIC slots/s {fmtF (fast*nic) 6} " ++
         s!"full source {fmtF (priorRoom+guardSaving-outageCost*(extraBand+nic)) 6} " ++
+        "(service, varying clear-path delays and individual clock excess open)")
+      let pass := remoteMean fun r => ProbeGrid.routePass pi (min d (cut r)) pairs
+      let room := priorRoom + guardSaving + outageCost*(headerStorms-surviving-extraBand-nic)
+      IO.println (s!"{label} request surviving at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"route mass bound {fmtF pass 9} host saved slots/s {fmtF (fast*(headerStorms-selectedHosts)) 6} " ++
+        s!"channel saved slots/s {fmtF (fast*(selectedHosts-surviving)) 6} " ++
+        s!"total slots/s {fmtF (fast*surviving) 6} full source {fmtF room 6} " ++
         "(service, varying clear-path delays and individual clock excess open)")
       if a + b ≥ 1 then break
 

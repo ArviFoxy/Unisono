@@ -5841,10 +5841,10 @@ exceeded at transmission and supplies no useful test.
 
 Use [the two duration bounds](#probe-slots-exposed-to-link-outages)
 with the fields of `osLoad` and `osPause`, cap `hostLoadCap` and h = 0.
-The OS score is a standard Gaussian, so M(x) = exp(x²/2). Removing
-the route indicator increases the allowance and avoids any assumption
-that the OS workload is independent of the selected path. For each
-host the [work and start bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+The OS score is a standard Gaussian, so M(x) = exp(x²/2). The
+`request hosts` row first drops the route indicator. The [route
+calculation](#host-and-channel-costs-on-timely-routes) below restores
+it. For each host the [work and start bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
 give
 
     ℓ = queueModulationRatio × hostLoadCap × exp(a + 1 + (s² + σ²)/2)
@@ -5897,8 +5897,9 @@ Use the [mixture calculation](#probe-slots-exposed-to-link-outages)
 with h = `stormMixSensitivity` and the load, duration and cap of
 each process. For the transmitting host, use
 M(x) = `Transit.gatedMoment π x Bⱼ pairs false`. This integrates
-the host score with both route cutoffs. For the channel, drop the
-route indicator and use M(x) = exp(x²/2). The [work and input
+the host score with both route cutoffs. For the channel, the
+`request storms` row first drops the route indicator and uses
+M(x) = exp(x²/2). The [work and input
 bounds](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
 give the extra allowance per attempt
 
@@ -6020,6 +6021,55 @@ at the failure cap and median scales. Its 14.90 ms for one leg
 exceeds d. Using that value everywhere would lose the comparison
 even on an otherwise clear path. The proof retains the actual
 probability and scales at each send time.
+
+#### Host and channel costs on timely routes
+
+Let A be the event that the base round trip is at most B, the smaller
+of the probe deadline and the wire cutoff. For distinct endpoints,
+[`route_pass`](../lean/Unisono/Bellman/ProbeOutage.lean) bounds P(A)
+by zero when B ≤ 0, and otherwise by
+
+    q = min(1, 1 − longRttMass(π, B, pairs), gatedMoment(π, 0, B, pairs, false)).
+
+The last term uses the host moment at zero tilt, where its integrand
+on A is one. The second uses a lower bound on the complementary event.
+Both bounds integrate over the full population.
+
+Actual OS work shares a load limit with medium storms and can depend
+on the route. The pointwise bounds on OS work and start intensity use
+only the OS draws. The corresponding channel bounds use channel draws.
+For either bound C at a fixed time in a fixed regime,
+[`Envelope.restrict`](../lean/Unisono/Solutions/Adaptive/UnifiedQueueModulation.lean)
+therefore gives E[1_A C] = P(A) E[C] ≤ q E[C] for nonnegative C.
+The product still uses no switch coordinates. Restricting both phase
+intensities preserves the entire process on A, including switches
+inside an attempt. The same long-run service argument removes initial
+backlog. No probability is divided by P(A).
+
+[`survivingExposure`](../lean/Unisono/Bellman/Kernel.lean) replaces
+the host and storm contribution per attempt by
+
+    q × (2 L_host + L_channel(w)) + L_medium(w₁) + L_medium(w).
+
+The medium moments already include A. Each direction receives half
+the total in [`meanPrice`](../lean/Unisono/Bellman/ProbeExposure.lean).
+This change flows through the same exposed-slot count into
+`interfaceShare`, the settled Bellman comparison and the playback
+bound. It leaves the failure threshold on each history unchanged.
+
+In the Float `request surviving` row, q ≈ 0.916844 for the HiFi
+example. The host allowance falls by 660.53 equivalent slots/s and
+the shared channel allowance by 140.71. With the same nine selected
+attempts, queues and private draws together cost 16,808.21 equivalent
+slots/s. The sufficient condition becomes
+
+    U_full + 48,024.006 × O_varying + C_best(Z, Zₚ) − C_best(0, 0) < 3,502.75 + V_full.
+
+Selecting twelve or fourteen attempts leaves 1,584.97 or 13.71 units/s
+plus spare credit, respectively. Each selection changes O_varying.
+These are the three HiFi rows out of 34 with positive margin when the
+unresolved costs are set to zero. The calculation still needs bounds
+on unpaid service, time-varying path delays and excess clock error.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1

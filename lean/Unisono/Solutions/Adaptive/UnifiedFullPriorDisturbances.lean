@@ -472,8 +472,11 @@ private theorem covers_queue (l : Logit ℝ) (d : Durations ℝ) (hc : 0 ≤ c)
     exact modulated hy.toReads hy.law hg hJ ha hb ht
       (rate_mean l d hc hd₁ hd₂ hx hz h₁ h₂ hi hj)
 
-/-- Generic two-phase `switchedCox` full-prior increment & jump-rate wrapper. -/
+/-- Restrict the two intensities to the same static event before
+averaging. On the event the switched processes agree at every time,
+including switches inside the observation window. -/
 private theorem fp_twoPhase_inc_and_jump_le
+    (A : Set (HyperSpace H R)) (hA : MeasurableSet A)
     {Ssw : Set (HyperCoord H R)}
     {sw : HyperSpace H R → Time → ℝ} {lamSw : HyperSpace H R → ℝ}
     {sw' : ((k : Ssw) → k.1.Val) → Time → ℝ} {lamSw' : ((k : Ssw) → k.1.Val) → ℝ}
@@ -494,7 +497,8 @@ private theorem fp_twoPhase_inc_and_jump_le
     (hlaw₁ : ∀ m, HasLaw (fun ω => cell₁ ω m) (cellsLaw 1 unitExp) dynMeasure)
     (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) dynMeasure)
     {E_load E_rate : ℝ} (hEl : 0 ≤ E_load) (hEr : 0 ≤ E_rate)
-    (caps : ∀ m, Covers Ssw (fun θ => load θ m) (fun θ => mean₁ θ m)
+    (caps : ∀ m, Covers Ssw (fun θ u => A.indicator (fun v => load v m u) θ)
+      (fun θ => mean₁ θ m)
       (fun θ => mean₂ θ m) (fun θ => w θ m) (E_load, E_rate))
     {s t : Time} (hst : s ≤ t) :
     let r₁ : HyperSpace H R → ℤ → Time → ℝ := fun θ m u =>
@@ -506,38 +510,56 @@ private theorem fp_twoPhase_inc_and_jump_le
     let X : UnifiedSpace H R → Time → ℝ := fun p =>
       switchedCox (sw p.1) (lamSw p.1) (r₁ p.1) (r₂ p.1) (mean₁ p.1) (mean₂ p.1)
         (fun m => pausedPath (cell₁ p.2 m)) (fun m => pausedPath (cell₂ p.2 m))
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (X p t - X p s) ∂unifiedMeasure
+    (∫⁻ p : UnifiedSpace H R, (Prod.fst ⁻¹' A).indicator
+        (fun q => ENNReal.ofReal (X q t - X q s)) p ∂unifiedMeasure
         ≤ ENNReal.ofReal (ratio * E_load * (t - s)))
-      ∧ (unifiedMeasure {p : UnifiedSpace H R | X p s < X p t}
+      ∧ (unifiedMeasure {p : UnifiedSpace H R | p.1 ∈ A ∧ X p s < X p t}
           ≤ ENNReal.ofReal (ratio * E_rate * (t - s))) := by
   intro r₁ r₂ X
+  let selected (θ : HyperSpace H R) m u := A.indicator (fun v => load v m u) θ
+  have cont (θ m) : Continuous (selected θ m) := by
+    by_cases h : θ ∈ A
+    · simp only [selected,Set.indicator_of_mem h]
+      exact hld_cont θ m
+    simp only [selected,Set.indicator_of_notMem h]
+    exact continuous_const
+  have meas (m) : Measurable fun v : HyperSpace H R × Time => selected v.1 m v.2 :=
+    (hld_m m).indicator (measurable_fst hA)
+  have nn (θ m u) : 0 ≤ selected θ m u :=
+    Set.indicator_nonneg (fun v _ => hld_nn v m u) _
+  have le (θ m u) : selected θ m u ≤ 1 :=
+    (Set.indicator_le_self' (fun v _ => hld_nn v m u) θ).trans (hld_le1 θ m u)
+  let rate₁ (θ : HyperSpace H R) m u :=
+    w θ m * selected θ m u / (w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m)
+  let rate₂ (θ : HyperSpace H R) m u :=
+    (1 - w θ m) * selected θ m u / (w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m)
   choose C hc hw using fun m => (caps m).1
   choose J hj hr using fun m => (caps m).2
   have hμ_pos : ∀ θ m, 0 < w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m := fun θ m =>
     add_pos (mul_pos (hw_0 θ m) (hm₁_pos θ m)) (mul_pos (sub_pos.mpr (hw_1 θ m)) (hm₂_pos θ m))
-  exact switchedCox_unified_inc_and_jump_le hsw_eq hlam_eq hsw_0 hsw_m hsw_rc hsw_mono hlam_m
-    hlam_nn (rate₁ := r₁) (rate₂ := r₂) (mean₁ := mean₁) (mean₂ := mean₂)
+  have h := switchedCox_unified_inc_and_jump_le hsw_eq hlam_eq hsw_0 hsw_m hsw_rc hsw_mono hlam_m
+    hlam_nn (rate₁ := rate₁) (rate₂ := rate₂) (mean₁ := mean₁) (mean₂ := mean₂)
     (M₁ := fun θ m => w θ m / (w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m))
     (M₂ := fun θ m => (1 - w θ m) / (w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m))
-    (fun θ m => (continuous_const.mul (hld_cont θ m)).div_const _)
-    (fun θ m => (continuous_const.mul (hld_cont θ m)).div_const _)
-    (fun θ m u => div_nonneg (mul_nonneg (hw_0 θ m).le (hld_nn θ m u)) (hμ_pos θ m).le)
-    (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (hw_1 θ m).le) (hld_nn θ m u))
+    (fun θ m => (continuous_const.mul (cont θ m)).div_const _)
+    (fun θ m => (continuous_const.mul (cont θ m)).div_const _)
+    (fun θ m u => div_nonneg (mul_nonneg (hw_0 θ m).le (nn θ m u)) (hμ_pos θ m).le)
+    (fun θ m u => div_nonneg (mul_nonneg (sub_nonneg.mpr (hw_1 θ m).le) (nn θ m u))
       (hμ_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
-      (by simpa only [mul_one] using mul_le_mul_of_nonneg_left (hld_le1 θ m u) (hw_0 θ m).le)
+      (by simpa only [mul_one] using mul_le_mul_of_nonneg_left (le θ m u) (hw_0 θ m).le)
       (hμ_pos θ m).le)
     (fun θ m u => div_le_div_of_nonneg_right
       (by
         simpa only [mul_one] using
-          mul_le_mul_of_nonneg_left (hld_le1 θ m u) (sub_nonneg.mpr (hw_1 θ m).le))
+          mul_le_mul_of_nonneg_left (le θ m u) (sub_nonneg.mpr (hw_1 θ m).le))
       (hμ_pos θ m).le)
     (fun θ m => (hm₁_pos θ m).le) (fun θ m => (hm₂_pos θ m).le)
-    (fun m => (((hw_m m).comp measurable_fst).mul (hld_m m)).div
+    (fun m => (((hw_m m).comp measurable_fst).mul (meas m)).div
       ((((hw_m m).comp measurable_fst).mul ((hm₁_m m).comp measurable_fst)).add
         ((measurable_const.sub ((hw_m m).comp measurable_fst)).mul
           ((hm₂_m m).comp measurable_fst))))
-    (fun m => ((measurable_const.sub ((hw_m m).comp measurable_fst)).mul (hld_m m)).div
+    (fun m => ((measurable_const.sub ((hw_m m).comp measurable_fst)).mul (meas m)).div
       ((((hw_m m).comp measurable_fst).mul ((hm₁_m m).comp measurable_fst)).add
         ((measurable_const.sub ((hw_m m).comp measurable_fst)).mul
           ((hm₂_m m).comp measurable_fst))))
@@ -546,16 +568,28 @@ private theorem fp_twoPhase_inc_and_jump_le
     (R_cap := fun θ m u => J m θ u)
     (mul_nonneg ratio_mem.1.le hEl) (mul_nonneg ratio_mem.1.le hEr)
     (fun θ m u => by
-      dsimp only [r₁, r₂]
+      dsimp only [rate₁, rate₂]
       rw [twoPhase_load_identity (hw_0 θ m) (hw_1 θ m) (hm₁_pos θ m) (hm₂_pos θ m)]
       exact hc m θ u)
     (fun θ m u => by
-      dsimp only [r₁, r₂]
+      dsimp only [rate₁, rate₂]
       rw [← add_div,← add_mul,add_sub_cancel,one_mul]
       exact hj m θ u)
     (fun m => (hw m).joint) (fun m => (hr m).joint)
     (fun m => (hw m).switches) (fun m => (hr m).switches)
     (fun m => (hw m).mean) (fun m => (hr m).mean) hst
+  constructor
+  · refine (lintegral_mono fun v => ?_).trans h.1
+    by_cases hv : v.1 ∈ A
+    · rw [Set.indicator_of_mem (show v ∈ Prod.fst ⁻¹' A from hv)]
+      simp only [rate₁,rate₂,selected,Set.indicator_of_mem hv]
+      exact le_rfl
+    rw [Set.indicator_of_notMem (show v ∉ Prod.fst ⁻¹' A from hv)]
+    exact zero_le
+  refine (measure_mono ?_).trans h.2
+  rintro v ⟨hv,hv'⟩
+  simp only [Set.mem_ofPred_eq,rate₁,rate₂,selected,Set.indicator_of_mem hv]
+  exact hv'
 
 private theorem host_driver (h : H) (i : HostGP) :
     Driver ({.hostModGP h i} ∪ {.hostModTimeG h i})
@@ -616,25 +650,9 @@ private theorem medium_on (h : H) (A : Set (HyperSpace H R)) (hA : MeasurableSet
     unifiedMeasure {w | w.1 ∈ A ∧ work w s < work w t} ≤
       ENNReal.ofReal (ratio * r * (t-s)) := by
   intro work
-  let load (θ : HyperSpace H R) m u :=
-    A.indicator (fun v => PathSample.hostBlockLoad (extractHyper v) h m u 1) θ
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
   have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
-  have hcont (θ) (m) : Continuous (load θ m) := by
-    by_cases ha : θ ∈ A
-    · simp only [load,Set.indicator_of_mem ha]
-      exact UnifiedWorld.continuous_hostBlockLoad h θ m 1
-    simp only [load,Set.indicator_of_notMem ha]
-    exact continuous_const
-  have hmeas (m) : Measurable fun v : HyperSpace H R × Time => load v.1 m v.2 :=
-    (UnifiedWorld.measurable_hostBlockLoad h m 1).indicator (measurable_fst hA)
-  have hnn (θ m u) : 0 ≤ load θ m u :=
-    Set.indicator_nonneg (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le) _
-  have hle (θ m u) : load θ m u ≤ PathSample.hostBlockLoad (extractHyper θ) h m u 1 :=
-    Set.indicator_le_self' (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le) _
-  have hub (θ m u) : load θ m u ≤ 1 := (hle θ m u).trans
-    ((mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans (softmaxLoad_lt_one _ 1).le)
-  have h := fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+  refine fp_twoPhase_inc_and_jump_le A hA (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) (.swHostCells h))
     (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
     (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
@@ -644,11 +662,15 @@ private theorem medium_on (h : H) (A : Set (HyperSpace H R)) (hA : MeasurableSet
     (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
     (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
     (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := load)
+    (load := fun θ m u => PathSample.hostBlockLoad (extractHyper θ) h m u 1)
     (w := fun θ m => PathSample.hostStormWeight (extractHyper θ) h m)
     (mean₁ := fun θ m => PathSample.hostStormMean₁ (extractHyper θ) h m)
     (mean₂ := fun θ m => PathSample.hostStormMean₂ (extractHyper θ) h m)
-    hcont hmeas hnn hub
+    (fun θ m => UnifiedWorld.continuous_hostBlockLoad h θ m 1)
+    (fun m => UnifiedWorld.measurable_hostBlockLoad h m 1)
+    (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ 1).le)
+    (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ 1).le hc.2.le).trans
+      (softmaxLoad_lt_one _ 1).le)
     (fun m => by
       unfold PathSample.hostStormWeight extractHyper extractHyperCoord; dsimp only
       exact measurable_sigmoid.comp ((measurable_const.sub (measurable_const.mul
@@ -669,18 +691,6 @@ private theorem medium_on (h : H) (A : Set (HyperSpace H R)) (hA : MeasurableSet
     (fun m => hasLaw_dynCoord_fp (.hostStormCells h 0 m))
     (fun m => hasLaw_dynCoord_fp (.hostStormCells h 1 m))
     hb hr hcaps hst
-  constructor
-  · refine (lintegral_mono fun w => ?_).trans h.1
-    by_cases ha : w.1 ∈ A
-    · rw [Set.indicator_of_mem (show w ∈ Prod.fst ⁻¹' A from ha)]
-      simp only [load,Set.indicator_of_mem ha]
-      exact le_rfl
-    rw [Set.indicator_of_notMem (show w ∉ Prod.fst ⁻¹' A from ha)]
-    exact zero_le
-  refine (measure_mono ?_).trans h.2
-  rintro w ⟨ha,hw'⟩
-  simp only [Set.mem_ofPred_eq,load,Set.indicator_of_mem ha]
-  exact hw'
 
 theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
@@ -844,25 +854,9 @@ private theorem link_on (q : LinkQueue) (i j : H) (A : Set (HyperSpace H R)) (hA
     unifiedMeasure {w | w.1 ∈ A ∧ work w s < work w t} ≤
       ENNReal.ofReal (ratio * r * (t-s)) := by
   intro work
-  let load (θ : HyperSpace H R) m u :=
-    A.indicator (fun v => PathSample.linkBlockLoad (extractHyper v) i j m u q.channel) θ
   have hc := hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])
-  have hcont (θ) (m) : Continuous (load θ m) := by
-    by_cases h : θ ∈ A
-    · simp only [load,Set.indicator_of_mem h]
-      exact UnifiedWorld.continuous_linkBlockLoad i j θ m q.channel
-    simp only [load,Set.indicator_of_notMem h]
-    exact continuous_const
-  have hmeas (m) : Measurable fun v : HyperSpace H R × Time => load v.1 m v.2 :=
-    (UnifiedWorld.measurable_linkBlockLoad i j m q.channel).indicator (measurable_fst hA)
-  have hnn (θ m u) : 0 ≤ load θ m u :=
-    Set.indicator_nonneg (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ q.channel).le) _
-  have hle (θ m u) : load θ m u ≤ PathSample.linkBlockLoad (extractHyper θ) i j m u q.channel :=
-    Set.indicator_le_self' (fun _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ q.channel).le) _
-  have hub (θ m u) : load θ m u ≤ 1 := (hle θ m u).trans
-    ((mul_le_of_le_one_left (softmaxLoad_pos _ q.channel).le hc.2.le).trans (softmaxLoad_lt_one _ q.channel).le)
   let Ssw : Set (HyperCoord H R) := {.swLinkCells i j, .swLinkRateG i j}
-  have h := fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+  have h := fp_twoPhase_inc_and_jump_le A hA (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) (.swLinkCells i j))
     (lamSw := fun θ => PathSample.linkSwRate (extractHyper θ) i j)
     (sw' := fun v => pausedPath (v ⟨.swLinkCells i j, Or.inl rfl⟩))
@@ -872,11 +866,15 @@ private theorem link_on (q : LinkQueue) (i j : H) (A : Set (HyperSpace H R)) (hA
     (fun u => (measurable_pausedPath u).comp (measurable_pi_apply _))
     (fun _ _ => pausedPath_rightContinuous _ _) (fun _ => pausedPath_monotone _)
     (by unfold PathSample.logNorm; fun_prop) (fun _ => (PathSample.logNorm_pos _ _ _).le)
-    (load := load)
+    (load := fun θ m u => PathSample.linkBlockLoad (extractHyper θ) i j m u q.channel)
     (w := fun θ m => q.weight i j θ m)
     (mean₁ := fun θ m => q.first i j θ m)
     (mean₂ := fun θ m => q.second i j θ m)
-    hcont hmeas hnn hub
+    (fun θ m => UnifiedWorld.continuous_linkBlockLoad i j θ m q.channel)
+    (fun m => UnifiedWorld.measurable_linkBlockLoad i j m q.channel)
+    (fun _ _ _ => mul_nonneg hc.1.le (softmaxLoad_pos _ q.channel).le)
+    (fun _ _ _ => (mul_le_of_le_one_left (softmaxLoad_pos _ q.channel).le hc.2.le).trans
+      (softmaxLoad_lt_one _ q.channel).le)
     (fun m => by
       cases q
       · unfold LinkQueue.weight PathSample.outageWeight extractHyper extractHyperCoord
@@ -903,18 +901,7 @@ private theorem link_on (q : LinkQueue) (i j : H) (A : Set (HyperSpace H R)) (hA
     (fun m => by cases q <;> exact hasLaw_dynCoord_fp _)
     (fun m => by cases q <;> exact hasLaw_dynCoord_fp _)
     hb hr hcaps hst
-  constructor
-  · refine (lintegral_mono fun w => ?_).trans h.1
-    by_cases ha : w.1 ∈ A
-    · rw [Set.indicator_of_mem (show w ∈ Prod.fst ⁻¹' A from ha)]
-      simp only [load,Set.indicator_of_mem ha]
-      cases q <;> exact le_rfl
-    rw [Set.indicator_of_notMem (show w ∉ Prod.fst ⁻¹' A from ha)]
-    exact zero_le
-  refine (measure_mono ?_).trans h.2
-  rintro w ⟨ha,hw'⟩
-  simp only [Set.mem_ofPred_eq,load,Set.indicator_of_mem ha]
-  cases q <;> exact hw'
+  cases q <;> exact h
 
 theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
@@ -1357,6 +1344,56 @@ theorem unified_link_jump_mix_on_le (he : MeasurableSet event)
 
 end SelectedLinks
 
+/-- Coordinates of the network and base round trip, disjoint from the
+OS marks, channel marks and regime switches. -/
+def routeInputs : Set (HyperCoord H R) :=
+  {k | match k with
+    | .xiGlobalNet | .xiHostNet _ | .xiPairRoute _ | .pairBaseRttG _ => True
+    | _ => False}
+
+/-- A measurable route selection with an upper bound on its probability.
+All costs on the selected paths are still integrated under the full law. -/
+structure RouteMass (A : Set (HyperSpace H R)) (mass : ℝ) : Prop where
+  measurable : MeasurableSet A
+  reads : Reads routeInputs (A.indicator (fun _ => (1 : ℝ≥0∞)))
+  bound : hyperMeasure.real A ≤ mass
+
+omit p hs in
+theorem RouteMass.nonneg {A : Set (HyperSpace H R)} {mass : ℝ} (g : RouteMass A mass) :
+    0 ≤ mass := measureReal_nonneg.trans g.bound
+
+omit p hs in
+private theorem RouteMass.all : RouteMass (Set.univ : Set (HyperSpace H R)) 1 := by
+  refine ⟨MeasurableSet.univ,?_,probReal_univ.le⟩
+  rw [Set.indicator_univ]
+  exact ⟨measurable_const, fun _ _ _ => rfl⟩
+
+omit hs in
+private theorem Covers.restrict {load : HyperSpace H R → Time → ℝ}
+    {m₁ m₂ w : HyperSpace H R → ℝ} {b r mass : ℝ} {A : Set (HyperSpace H R)}
+    (h : Covers (T ∪ routeInputs) load m₁ m₂ w (b,r)) (g : RouteMass A mass)
+    (hd : Disjoint (routeInputs : Set (HyperCoord H R)) T) :
+    Covers T (fun θ u => A.indicator (fun v => load v u) θ) m₁ m₂ w (mass*b,mass*r) := by
+  obtain ⟨⟨C,hc,ec⟩,J,hj,ej⟩ := h
+  refine ⟨⟨fun θ u => A.indicator (fun v => C v u) θ,?_,?_⟩,
+    fun θ u => A.indicator (fun v => J v u) θ,?_,?_⟩
+  · intro θ u
+    by_cases ha : θ ∈ A
+    · simp only [Set.indicator_of_mem ha]
+      exact hc θ u
+    simp only [Set.indicator_of_notMem ha,le_refl]
+  · change Envelope T _ (ratio * (mass*b))
+    rw [mul_left_comm]
+    exact ec.restrict g.measurable g.reads hd g.bound
+  · intro θ u
+    by_cases ha : θ ∈ A
+    · simp only [Set.indicator_of_mem ha]
+      exact hj θ u
+    simp only [Set.indicator_of_notMem ha,zero_div,le_refl]
+  · change Envelope T _ (ratio * (mass*r))
+    rw [mul_left_comm]
+    exact ej.restrict g.measurable g.reads hd g.bound
+
 section HostPauses
 
 /-- Tilting the OS load by the common duration slope cancels the host
@@ -1436,14 +1473,14 @@ private theorem host_intensity_le (h : H) (m : ℤ) (θ : HyperSpace H R) (t : �
   rw [← mul_div_assoc,← mul_div_assoc,mul_add (hostMod h m θ t),he,he,mul_add]
 
 private theorem host_caps (h : H) (m : ℤ) :
-    Covers {.swHostCells h, .swHostRateG h}
+    Covers ({.swHostCells h, .swHostRateG h} ∪ routeInputs)
       (fun θ : HyperSpace H R => fun u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
       (fun θ => PathSample.hostPauseMean₁ (extractHyper θ) h m)
       (fun θ => PathSample.hostPauseMean₂ (extractHyper θ) h m)
       (fun θ => PathSample.hostPauseWeight (extractHyper θ) h m)
       (fpHostPausedLoad,fpHostPausedRate) := by
   have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
-  have plain : Covers {.swHostCells h, .swHostRateG h}
+  have plain : Covers ({.swHostCells h, .swHostRateG h} ∪ routeInputs)
       (fun θ : HyperSpace H R => fun u => PathSample.hostBlockLoad (extractHyper θ) h m u 0)
       (fun θ => PathSample.hostPauseMean₁ (extractHyper θ) h m)
       (fun θ => PathSample.hostPauseMean₂ (extractHyper θ) h m)
@@ -1457,7 +1494,7 @@ private theorem host_caps (h : H) (m : ℤ) :
       (host_mark h m .pauseModulation) (host_driver h .pause)
       (by simp) (by simp; decide)
       (by simp) (by simp; decide)
-      (by simp)
+      (by simp [routeInputs])
       (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
     intro θ u
     exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc.1.le
@@ -1468,20 +1505,22 @@ private theorem host_caps (h : H) (m : ℤ) :
   have both := (hostPeak_mean (R := R) h m (1/2)).halfSum (hostPeak_mean h m (-(1/2)))
   exact ⟨plain.1,_,host_intensity_le h m,
     modulated hz.toReads hz.law (host_driver h .pause) both.toReads
-      (by simp) (by simp; decide) (by simp) both.avg⟩
+      (by simp) (by simp; decide) (by simp [routeInputs]) both.avg⟩
 
-theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
-          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (ratio * fpHostPausedLoad * (t - s)))
-    ∧ (unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
-          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
-      ≤ ENNReal.ofReal (ratio * fpHostPausedRate * (t - s))) := by
+/-- The host shares its load cap with medium storms. Restrict the
+independent OS envelopes for both work and start intensity. -/
+theorem unified_hostPaused_on_le (h : H) {A : Set (HyperSpace H R)} {mass : ℝ}
+    (g : RouteMass A mass) {s t : Time} (hst : s ≤ t) :
+    let work (v : UnifiedSpace H R) := PathSample.hostPaused (extractHyper v.1) (extractDyn v.2) h
+    (∫⁻ v, (Prod.fst ⁻¹' A).indicator (fun q => ENNReal.ofReal (work q t - work q s)) v
+      ∂unifiedMeasure ≤ ENNReal.ofReal (mass * (ratio * fpHostPausedLoad) * (t-s))) ∧
+    unifiedMeasure {v | v.1 ∈ A ∧ work v s < work v t} ≤
+      ENNReal.ofReal (mass * (ratio * fpHostPausedRate) * (t-s)) := by
+  intro work
   let Ssw : Set (HyperCoord H R) := {.swHostCells h, .swHostRateG h}
   have hc := hs.fractions p.hostLoadCap (by simp [WorldPrior.fractions])
-  refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+  rw [mul_left_comm mass ratio fpHostPausedLoad,mul_left_comm mass ratio fpHostPausedRate]
+  refine fp_twoPhase_inc_and_jump_le A g.measurable (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) (.swHostCells h))
     (lamSw := fun θ => PathSample.hostSwRate (extractHyper θ) h)
     (sw' := fun v => pausedPath (v ⟨.swHostCells h, Or.inl rfl⟩))
@@ -1517,28 +1556,41 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
     (fun m => measurable_pi_apply (DynCoord.hostPauseCells h 1 m : DynCoord H R))
     (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 0 m))
     (fun m => hasLaw_dynCoord_fp (.hostPauseCells h 1 m))
-    fpHostPausedLoad_nonneg fpHostPausedRate_nonneg (host_caps h) hst
+    (mul_nonneg g.nonneg fpHostPausedLoad_nonneg) (mul_nonneg g.nonneg fpHostPausedRate_nonneg)
+    (fun m => (host_caps h m).restrict g (by simp [routeInputs])) hst
+
+theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst : s ≤ t) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
+        (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t
+          - PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (ratio * fpHostPausedLoad * (t - s)))
+    ∧ (unifiedMeasure {p : UnifiedSpace H R |
+        PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h s
+          < PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h t}
+      ≤ ENNReal.ofReal (ratio * fpHostPausedRate * (t - s))) := by
+  simpa only [Set.preimage_univ,Set.indicator_univ,Set.mem_univ,true_and,one_mul] using
+    unified_hostPaused_on_le (R := R) h RouteMass.all hst
 
 end HostPauses
 
-private theorem channel_bounds {b r : ℝ} (hb : 0 ≤ b) (hr : 0 ≤ r)
-    (hcaps : ∀ m, Covers {.swChannelCells, .swChannelRateG}
+private theorem channel_bounds {A : Set (HyperSpace H R)} {mass b r : ℝ}
+    (g : RouteMass A mass) (hb : 0 ≤ b) (hr : 0 ≤ r)
+    (hcaps : ∀ m, Covers ({.swChannelCells, .swChannelRateG} ∪ routeInputs)
       (fun θ : HyperSpace H R => PathSample.channelLoadAt (extractHyper θ) m)
       (fun θ => PathSample.channelMean₁ (extractHyper θ) m)
       (fun θ => PathSample.channelMean₂ (extractHyper θ) m)
       (fun θ => PathSample.channelWeight (extractHyper θ) m) (b,r))
     {s t : Time} (hst : s ≤ t) :
-    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
-        (PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t
-          - PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (ratio * b * (t - s)))
-    ∧ (unifiedMeasure {p : UnifiedSpace H R |
-        PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) s
-          < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
-      ≤ ENNReal.ofReal (ratio * r * (t - s))) := by
+    let work (v : UnifiedSpace H R) := PathSample.channelStorm (extractHyper v.1) (extractDyn v.2)
+    (∫⁻ v, (Prod.fst ⁻¹' A).indicator (fun q => ENNReal.ofReal (work q t - work q s)) v
+      ∂unifiedMeasure ≤ ENNReal.ofReal (mass * (ratio * b) * (t-s))) ∧
+    unifiedMeasure {v | v.1 ∈ A ∧ work v s < work v t} ≤
+      ENNReal.ofReal (mass * (ratio * r) * (t-s)) := by
+  intro work
   let Ssw : Set (HyperCoord H R) := {.swChannelCells, .swChannelRateG}
   have hc := hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])
-  refine fp_twoPhase_inc_and_jump_le (Ssw := Ssw)
+  rw [mul_left_comm mass ratio b,mul_left_comm mass ratio r]
+  refine fp_twoPhase_inc_and_jump_le A g.measurable (Ssw := Ssw)
     (sw := fun θ => (extractHyper θ) .swChannelCells)
     (lamSw := fun θ => PathSample.chSwRate (extractHyper θ))
     (sw' := fun v => pausedPath (v ⟨.swChannelCells, Or.inl rfl⟩))
@@ -1571,7 +1623,8 @@ private theorem channel_bounds {b r : ℝ} (hb : 0 ≤ b) (hr : 0 ≤ r)
     (fun m => measurable_pi_apply (DynCoord.chStormCells 1 m : DynCoord H R))
     (fun m => hasLaw_dynCoord_fp (.chStormCells 0 m))
     (fun m => hasLaw_dynCoord_fp (.chStormCells 1 m))
-    hb hr hcaps hst
+    (mul_nonneg g.nonneg hb) (mul_nonneg g.nonneg hr)
+    (fun m => (hcaps m).restrict g (by simp [routeInputs])) hst
 
 theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤ t) :
     (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal
@@ -1583,7 +1636,13 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
           < PathSample.channelStorm (extractHyper p.1) (extractDyn p.2) t}
       ≤ ENNReal.ofReal (ratio * fpChannelStormRate * (t - s))) := by
   have hc := hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])
-  refine channel_bounds fpChannelStormLoad_nonneg fpChannelStormRate_nonneg ?_ hst
+  suffices caps : ∀ m, Covers ({.swChannelCells, .swChannelRateG} ∪ routeInputs)
+      (fun θ : HyperSpace H R => PathSample.channelLoadAt (extractHyper θ) m)
+      (fun θ => PathSample.channelMean₁ (extractHyper θ) m)
+      (fun θ => PathSample.channelMean₂ (extractHyper θ) m)
+      (fun θ => PathSample.channelWeight (extractHyper θ) m) (fpChannelStormLoad,fpChannelStormRate) by
+    simpa only [Set.preimage_univ,Set.indicator_univ,Set.mem_univ,true_and,one_mul] using
+      channel_bounds RouteMass.all fpChannelStormLoad_nonneg fpChannelStormRate_nonneg caps hst
   intro m
   refine covers_queue p.channelLoad p.channelStorm hc.1.le
     (hs.positive _ (by simp [WorldPrior.positiveInputs]))
@@ -1591,7 +1650,7 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
     channel_score (channel_mark m .load)
     (channel_mark m .firstDuration) (channel_mark m .secondDuration)
     (channel_mark m .modulation) channel_driver
-    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp)
+    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp [routeInputs])
     (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.1.le
@@ -1751,17 +1810,19 @@ theorem unified_mediumStorm_on_le (he : MeasurableSet event) (hr : ∀ a, Reads 
 
 /-- The shared channel has a single Gaussian score and one duration
 mixture for every transmission at the same reference time. -/
-theorem unified_channelStorm_mix_le {s t : Time} (hst : s ≤ t) :
-    let work (w : UnifiedSpace H R) := PathSample.channelStorm (extractHyper w.1) (extractDyn w.2)
+theorem unified_channelStorm_mix_le {A : Set (HyperSpace H R)} {mass : ℝ}
+    (g : RouteMass A mass) {s t : Time} (hst : s ≤ t) :
     let costs := stormBounds p.channelLoadCap (fun a => Real.exp (a^2/2)) p.channelLoad p.channelStorm
-    (∫⁻ w, ENNReal.ofReal (work w t - work w s) ∂unifiedMeasure ≤
-      ENNReal.ofReal (ratio * costs.1 * (t-s))) ∧
-    unifiedMeasure {w | work w s < work w t} ≤
-      ENNReal.ofReal (ratio * costs.2 * (t-s)) := by
+    let work (v : UnifiedSpace H R) := PathSample.channelStorm (extractHyper v.1) (extractDyn v.2)
+    (∫⁻ v, (Prod.fst ⁻¹' A).indicator (fun q => ENNReal.ofReal (work q t - work q s)) v
+      ∂unifiedMeasure ≤ ENNReal.ofReal (mass * (ratio * costs.1) * (t-s))) ∧
+    unifiedMeasure {v | v.1 ∈ A ∧ work v s < work v t} ≤
+      ENNReal.ofReal (mass * (ratio * costs.2) * (t-s)) := by
+  intro costs work
   have hc := (hs.fractions p.channelLoadCap (by simp [WorldPrior.fractions])).1.le
   have hn := stormBounds_nonneg p.channelLoad p.channelStorm hc
     (fun a => (Real.exp_pos (a^2/2)).le)
-  refine channel_bounds hn.1 hn.2 ?_ hst
+  refine channel_bounds g hn.1 hn.2 ?_ hst
   intro m
   have hscore (a : ℝ) : MomentOn {.xiChannel}
       (Set.univ.indicator (fun θ : HyperSpace H R => Real.exp (a * θ .xiChannel)))
@@ -1771,13 +1832,13 @@ theorem unified_channelStorm_mix_le {s t : Time} (hst : s ≤ t) :
     exact ⟨hz.toReads.comp (v := fun x => Real.exp (a*x)) (by fun_prop),
       fun _ => (Real.exp_pos _).le, (Real.exp_pos _).le, by simpa only [one_mul,mul_one] using hz.moment a⟩
   have cap := covers_storm p.channelLoad p.channelStorm Set.univ hc
-    (T := {.swChannelCells,.swChannelRateG}) (X := fun θ => θ .xiChannel)
+    (T := {.swChannelCells,.swChannelRateG} ∪ routeInputs) (X := fun θ => θ .xiChannel)
     (load := fun θ => PathSample.channelLoadAt (extractHyper θ) m)
     hscore (channel_mark m .load) (channel_mark m .mixture)
     (channel_mark m .firstDuration) (channel_mark m .secondDuration)
     (channel_mark m .modulation) channel_driver
     (by simp) (by simp; decide) (by simp; decide) (by simp; decide)
-    (by simp) (by simp; decide) (by simp)
+    (by simp) (by simp; decide) (by simp [routeInputs])
     (fun _ _ => mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc)
   simpa only [Set.indicator_univ] using! cap
 

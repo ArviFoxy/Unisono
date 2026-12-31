@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.ProbeDrops
 public import Unisono.Bellman.TransitMoments
+import Unisono.Bellman.Forward
 import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightMoments
@@ -688,10 +689,64 @@ theorem route_medium {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   rw [Set.indicator_of_notMem (show p.1 ∉ event from hp),ENNReal.ofReal_zero]
   exact zero_le
 
-/-- A single channel process covers both directions. Dropping the gate
-from its nonnegative cost does not require any independence. -/
-theorem route_channel (i j : H) (B : ℝ) :
-    let rate : ℝ × ℝ := channelMoments
+/-- The marginal host score at zero tilt counts the admitted paths.
+The lower probability of a long round trip gives another upper bound
+on the same mass, including when the private loading is negative. -/
+theorem route_pass {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    RouteMass {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+      (routePass Real.pi B pairs) := by
+  let A := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have ha : MeasurableSet A := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hr : QueueModulation.Reads routeInputs (A.indicator (fun _ => (1 : ℝ≥0∞))) := by
+    have h := gated_pair_reads (R := R) hij 0 B (f := fun _ => (1 : ℝ≥0∞)) measurable_const
+    have hs : routeCoords (R := R) hij ⊆ routeInputs := by
+      intro k hk
+      simp only [routeCoords,Set.mem_insert_iff,Set.mem_singleton_iff] at hk
+      rcases hk with rfl|rfl|rfl|rfl|rfl <;> exact True.intro
+    exact ⟨h.meas,fun θ θ' e => h.agree θ θ' fun k hk => e k (hs hk)⟩
+  refine ⟨ha,hr,?_⟩
+  simp only [routePass,show AlgScalar.lt s0 B = true ↔ 0 < B from decide_eq_true_iff]
+  by_cases hb : 0 < B
+  case neg =>
+    have hz : A = ∅ := Set.eq_empty_of_forall_notMem fun θ h =>
+      hb ((PathSample.baseRtt_pos (extractHyper θ) hij).trans_le h)
+    change hyperMeasure.real A ≤ _
+    rw [ite_eq_right hb,hz,measureReal_empty]
+    exact le_rfl
+  rw [ite_eq_left hb]
+  change hyperMeasure.real A ≤ min 1 (min (1-longRttMass Real.pi B pairs)
+    (Transit.gatedMoment Real.pi 0 B pairs false))
+  refine le_min measureReal_le_one (le_min ?_ ?_)
+  · rw [le_sub_comm, ← probReal_compl_eq_one_sub ha,
+      ← ENNReal.ofReal_le_ofReal_iff measureReal_nonneg,ofReal_measureReal,
+      ← lintegral_indicator_one ha.compl]
+    refine le_trans (longRttMass_le (R := R) hij hb pairs) (lintegral_mono fun θ => ?_)
+    simp only [Set.indicator,Set.mem_compl_iff,A,Set.mem_ofPred_eq,not_le,Pi.one_apply,le_refl]
+  have h := Transit.host_score (R := R) hij (Or.inl rfl) 0 B pairs
+  rw [← ENNReal.ofReal_le_ofReal_iff h.pos,ofReal_measureReal,← lintegral_indicator_one ha]
+  refine le_trans (lintegral_unified_fst hr.meas).symm.le ?_
+  simpa only [zero_mul,Real.exp_zero,ENNReal.ofReal_one] using! h.avg
+
+/-- The route can affect actual host work through the shared load
+cap. The pointwise bounds on OS work and starts use separate draws. -/
+theorem route_host {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let rate := routeHostMoments Real.pi B pairs
+    let work (p : U) := PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) i
+    0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
+      (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+        ENNReal.ofReal (work q t - work q s)) p ∂μ ≤ ENNReal.ofReal (rate.1 * (t-s))) ∧
+      μ {p | p ∈ Transit.gate i j B ∧ work p s < work p t} ≤ ENNReal.ofReal (rate.2 * (t-s)) := by
+  have g := route_pass (R := R) hij B pairs
+  rw [routeHostMoments,queueModulationRatio,QueueModulation.ratioAt_real]
+  have h := QueueModulation.ratio_mem.1.le
+  exact ⟨mul_nonneg g.nonneg (mul_nonneg h fpHostPausedLoad_nonneg),
+    mul_nonneg g.nonneg (mul_nonneg h fpHostPausedRate_nonneg),
+    fun _ _ hst => unified_hostPaused_on_le i g hst⟩
+
+/-- A single shared channel process covers both directions. Its
+work and starts are needed only on the same admitted routes. -/
+theorem route_channel {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let rate := routeChannelMoments Real.pi B pairs
     let work (p : U) := PathSample.channelStorm (extractHyper p.1) (extractDyn p.2)
     0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
       (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
@@ -705,14 +760,11 @@ theorem route_channel (i j : H) (B : ℝ) :
     funext a
     rw [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
     rfl
-  rw [channelMoments,heq,stormMoments_real]
-  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le hn.1,
-    mul_nonneg QueueModulation.ratio_mem.1.le hn.2,fun _ _ hst => ?_⟩
-  have h := unified_channelStorm_mix_le (H := H) (R := R) hst
-  constructor
-  · exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p) h.1
-  refine le_trans (measure_mono ?_) h.2
-  exact fun _ h => h.2
+  have g := route_pass (R := R) hij B pairs
+  rw [routeChannelMoments,channelMoments,heq,stormMoments_real]
+  have h := QueueModulation.ratio_mem.1.le
+  exact ⟨mul_nonneg g.nonneg (mul_nonneg h hn.1),
+    mul_nonneg g.nonneg (mul_nonneg h hn.2),fun _ _ hst => unified_channelStorm_mix_le g hst⟩
 
 /-- Service in the admission history on a fixed set of routes. -/
 def routeWork (i j : H) (A : Set U) (p : U) (n : ℕ) : ℝ≥0∞ :=

@@ -2945,17 +2945,49 @@ def channelMoments : K × K :=
   stormMoments prior.channelLoadCap (fun a => sExp (sDiv (squared a) (sAdd s1 s1)))
     prior.channelLoad prior.channelStorm
 
+/-- Upper bound on the probability that the base round trip fits.
+Use both sides of the Gaussian tail estimate and the zero-order
+moment on the admitted routes. -/
+def routePass (pi bound : K) (pairs : Nat) : K :=
+  if AlgScalar.lt s0 bound then
+    sMin s1 (sMin (sSub s1 (longRttMass pi bound pairs))
+      (Transit.gatedMoment pi s0 bound pairs false))
+  else s0
+
+/-- The OS envelope uses only OS coordinates, even though actual
+host work also depends on the local medium. -/
+def routeHostMoments (pi bound : K) (pairs : Nat) : K × K :=
+  let mass := routePass pi bound pairs
+  let (w,r) : K × K := hostPauseMoments
+  (sMul mass (sMul queueModulationRatio w), sMul mass (sMul queueModulationRatio r))
+
+def routeChannelMoments (pi bound : K) (pairs : Nat) : K × K :=
+  let mass := routePass pi bound pairs
+  let (w,r) : K × K := channelMoments
+  (sMul mass w, sMul mass r)
+
 /-- Extra exposure per leg. Medium storms are sampled at departure.
 The shared channel is sampled at sender reference time. If a leg has
 enough time for propagation, that time is still inside the attempt,
 so one channel window covers both legs. -/
-def stormExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
-    (pairs : Nat) : K :=
+def stormExposureWith (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) (ch : K × K) : K :=
   let (work,starts) := mediumMoments pi bound pairs
   let front := exposureAt cfg (replyLag p d) work starts
   let back := slotExposure cfg p d work starts
-  let (load,rate) : K × K := channelMoments
-  sDiv (sAdd (sAdd front back) (slotExposure cfg p d load rate)) (sAdd s1 s1)
+  sDiv (sAdd (sAdd front back) (slotExposure cfg p d ch.1 ch.2)) (sAdd s1 s1)
+
+def stormExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) : K :=
+  stormExposureWith cfg p pi d bound pairs channelMoments
+
+/-- Charge both hosts and all storm windows only on routes that
+survive the round-trip test. Medium moments already include it. -/
+def survivingExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) : K :=
+  let (w,r) := routeHostMoments pi bound pairs
+  sAdd (slotExposure cfg p d w r)
+    (stormExposureWith cfg p pi d bound pairs (routeChannelMoments pi bound pairs))
 
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping

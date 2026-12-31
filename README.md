@@ -911,6 +911,13 @@ unpaid service, time-varying delays and excess clock error. The proof
 keeps the actual retry probability on each leg. At the failure cap
 and median scales the packet allowance alone exceeds the deadline.
 
+The [`request surviving` rows](docs/theorems.md#host-and-channel-costs-on-timely-routes)
+charge host pauses and shared channel storms only on routes where
+the base round trip fits. In the HiFi example this saves another
+801.25 equivalent slots/s and leaves **3,502.75 units/s plus spare
+credit**. This is a reduction in the proof's allowance. Playback
+decisions and all five objective weights stay the same.
+
 Each choice of history and queues changes which failures remain.
 The proof takes the least of the ten complete bounds. The positive
 budget is a target for the remaining proof. Savings over silence

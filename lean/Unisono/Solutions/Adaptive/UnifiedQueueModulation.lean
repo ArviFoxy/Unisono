@@ -355,13 +355,48 @@ end Coordinates
 
 variable {H : Type} {R : ℕ} {S T U V : Set (HyperCoord H R)}
 
-/-- Exactly what the time-integrated Cox estimate needs from a regime
-cap. The switch selects a regime independently of that regime's cap. -/
+/-- A regime cap uses only coordinates outside T. Besides the switch
+coordinates, T may include the route draws reserved for a later test. -/
 structure Envelope (T : Set (HyperCoord H R)) (C : HyperSpace H R → Time → ℝ) (b : ℝ) : Prop where
   joint : Measurable (Function.uncurry C)
-  switches : ∀ u, IndepFun (fun θ => ENNReal.ofReal (C θ u))
-    (fun θ (k : T) => θ k.1) hyperMeasure
+  outside : ∀ u, Reads Tᶜ (fun θ => ENNReal.ofReal (C θ u))
   mean : ∀ u, ∫⁻ θ, ENNReal.ofReal (C θ u) ∂hyperMeasure ≤ ENNReal.ofReal b
+
+omit p in
+theorem Envelope.switches {C : HyperSpace H R → Time → ℝ} {b : ℝ}
+    (h : Envelope T C b) (u : Time) :
+    IndepFun (fun θ => ENNReal.ofReal (C θ u)) (fun θ (k : T) => θ k.1) hyperMeasure :=
+  (h.outside u).indep_switch (Set.disjoint_left.mpr fun _ hi ht => hi ht)
+
+omit p in
+/-- Restrict the cap before integrating over the regime. Only the cap
+must be independent of the event. The underlying load may depend on it. -/
+theorem Envelope.restrict {C : HyperSpace H R → Time → ℝ} {b mass : ℝ}
+    (h : Envelope (T ∪ S) C b) {A : Set (HyperSpace H R)} (ha : MeasurableSet A)
+    (hr : Reads S (A.indicator (fun _ => (1 : ℝ≥0∞)))) (hd : Disjoint S T)
+    (hm : hyperMeasure.real A ≤ mass) :
+    Envelope T (fun θ u => A.indicator (fun v => C v u) θ) (mass * b) := by
+  have eq (u) : (fun θ => ENNReal.ofReal (A.indicator (fun v => C v u) θ)) =
+      (fun θ => A.indicator (fun _ => (1 : ℝ≥0∞)) θ * ENNReal.ofReal (C θ u)) := by
+    funext θ
+    by_cases hθ : θ ∈ A <;> simp [hθ]
+  constructor
+  · exact h.joint.indicator (measurable_fst ha)
+  · intro u
+    rw [eq u]
+    have hx := (hr.pair (h.outside u)).comp (measurable_fst.mul measurable_snd)
+    refine ⟨hx.meas,fun θ θ' e => hx.agree θ θ' ?_⟩
+    rintro i (hi | hi)
+    · exact e i (Set.disjoint_left.mp hd hi)
+    exact e i (fun ht => hi (Or.inl ht))
+  · intro u
+    have dis : Disjoint S (T ∪ S)ᶜ :=
+      Set.disjoint_left.mpr fun _ hi hj => hj (Or.inr hi)
+    rw [eq u, lintegral_mul_of_indepFun hr.meas (h.outside u).meas (hr.indep (h.outside u) dis),
+      ENNReal.ofReal_mul (measureReal_nonneg.trans hm)]
+    refine mul_le_mul' ?_ (h.mean u)
+    rw [lintegral_indicator ha, setLIntegral_const, one_mul, ← ofReal_measureReal]
+    exact ENNReal.ofReal_le_ofReal hm
 
 /-- Average over the regime mark and the independent continuous path
 before applying the work or rate moment for the unmodulated score. -/
@@ -377,7 +412,8 @@ theorem modulated {Z C : HyperSpace H R → ℝ} {G : HyperSpace H R → Time �
   · exact (factor_measurable.comp ((hz.meas.comp measurable_fst).prodMk hg.joint)).mul
       (hc.meas.comp measurable_fst)
   · intro u
-    exact (((hf u).pair hc).comp (measurable_fst.mul measurable_snd).ennreal_ofReal).indep_switch ht
+    have h := ((hf u).pair hc).comp (measurable_fst.mul measurable_snd).ennreal_ofReal
+    exact ⟨h.meas,fun θ θ' e => h.agree θ θ' fun i hi => e i (Set.disjoint_left.mp ht hi)⟩
   · intro u
     simp_rw [ENNReal.ofReal_mul (factor_pos _ _).le]
     rw [lintegral_mul_of_indepFun (f := fun θ => ENNReal.ofReal (factor (Z θ) (G θ u)))

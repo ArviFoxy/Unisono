@@ -140,9 +140,9 @@ private def queueRates (B : ℝ) (pairs : ℕ) : ℝ × ℝ :=
   | .outage => (routeOutageLoad Real.pi B pairs, routeOutageStarts Real.pi B pairs)
   | .stall => routeStallMoments Real.pi B pairs
   | .fifo => routeFifoMoments Real.pi B pairs
-  | .host => (queueModulationRatio * fpHostPausedLoad, queueModulationRatio * fpHostPausedRate)
+  | .host => routeHostMoments Real.pi B pairs
   | .medium => mediumMoments Real.pi B pairs
-  | .channel => channelMoments
+  | .channel => routeChannelMoments Real.pi B pairs
 
 local notation "X" => queueWork (R := R) i j kind
 local notation "gate" B:max => Transit.gate (R := R) i j B
@@ -176,15 +176,11 @@ private theorem queue_inc (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
   · have h := route_fifo (R := R) hij B pairs
     exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
-  -- The host workload can depend on the path through the shared load cap.
-  -- Removing the route indicator only increases this nonnegative integral.
-  · rw [queueRates,queueModulationRatio,QueueModulation.ratioAt_real]
-    refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le fpHostPausedLoad_nonneg,fun s t hst => ?_⟩
-    exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p)
-      (unified_hostPaused_inc_and_jump_le_modulated i hst).1
+  · have h := route_host (R := R) hij B pairs
+    exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
   · have h := route_medium (R := R) hij B pairs
     exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
-  · have h := route_channel (R := R) i j B
+  · have h := route_channel (R := R) hij B pairs
     exact ⟨h.1,fun s t hst => (h.2.2 s t hst).1⟩
 
 private theorem queue_jump (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
@@ -197,13 +193,11 @@ private theorem queue_jump (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
   · have h := route_fifo (R := R) hij B pairs
     exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
-  · rw [queueRates,queueModulationRatio,QueueModulation.ratioAt_real]
-    refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le fpHostPausedRate_nonneg,fun s t hst => ?_⟩
-    refine le_trans (measure_mono ?_) (unified_hostPaused_inc_and_jump_le_modulated i hst).2
-    exact fun _ h => h.2
+  · have h := route_host (R := R) hij B pairs
+    exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
   · have h := route_medium (R := R) hij B pairs
     exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
-  · have h := route_channel (R := R) i j B
+  · have h := route_channel (R := R) hij B pairs
     exact ⟨h.2.1,fun s t hst => (h.2.2 s t hst).2⟩
 
 /-- The queue may already be busy at the start. Its work can also
@@ -664,15 +658,17 @@ def sidePrice (d B f : ℝ) (pairs : ℕ) : ℝ :=
   let base := legExposure cfg tp Real.pi d B pairs screen.stalls
   let rate := routeFifoMoments Real.pi B pairs
   let links := if screen.fifoPaid then base + exposureAt cfg f rate.1 rate.2 else base
-  let hosts := if screen.hostsPaid then links + hostExposure cfg tp d else links
+  let host := routeHostMoments Real.pi B pairs
+  let hosts := if screen.hostsPaid then links + slotExposure cfg tp d host.1 host.2 else links
   let medium := mediumMoments Real.pi B pairs
   if screen = .storms then hosts + exposureAt cfg f medium.1 medium.2 else hosts
 
 def meanPrice (d B : ℝ) (pairs : ℕ) : ℝ :=
   match screen with
-  | .storms => fifoExposure cfg tp Real.pi d B pairs + hostExposure cfg tp d +
-      stormExposure cfg tp Real.pi d B pairs
-  | .hosts => fifoExposure cfg tp Real.pi d B pairs + hostExposure cfg tp d
+  | .storms => fifoExposure cfg tp Real.pi d B pairs + survivingExposure cfg tp Real.pi d B pairs
+  | .hosts =>
+    let h := routeHostMoments Real.pi B pairs
+    fifoExposure cfg tp Real.pi d B pairs + slotExposure cfg tp d h.1 h.2
   | .fifo => fifoExposure cfg tp Real.pi d B pairs
   | _ => legExposure cfg tp Real.pi d B pairs screen.stalls
 
@@ -688,13 +684,14 @@ private theorem meanPrice_sum (d B : ℝ) (pairs : ℕ) :
     let avg := meanPrice dep la c kn screen d B pairs
     let legs := sidePrice dep la c kn screen d B (replyLag tp d) pairs +
       sidePrice dep la c kn screen d B (w d) pairs
-    let ch : ℝ × ℝ := channelMoments
+    let ch := routeChannelMoments Real.pi B pairs
     avg + avg = if screen = .storms then legs + slotExposure cfg tp d ch.1 ch.2 else legs := by
   let a := legExposure cfg tp Real.pi d B pairs true
   let rate := routeFifoMoments Real.pi B pairs
   let x := exposureAt cfg (replyLag tp d) rate.1 rate.2
   let y := slotExposure cfg tp d rate.1 rate.2
-  let h := hostExposure cfg tp d
+  let host := routeHostMoments Real.pi B pairs
+  let h := slotExposure cfg tp d host.1 host.2
   cases screen
   · rfl
   · rfl
@@ -705,9 +702,9 @@ private theorem meanPrice_sum (d B : ℝ) (pairs : ℕ) :
   let medium := mediumMoments Real.pi B pairs
   let front := exposureAt cfg (replyLag tp d) medium.1 medium.2
   let rear := slotExposure cfg tp d medium.1 medium.2
-  let ch : ℝ × ℝ := channelMoments
+  let ch := routeChannelMoments Real.pi B pairs
   let both := slotExposure cfg tp d ch.1 ch.2
-  let price := a + (x+y)/(1+1) + h + (front+rear+both)/(1+1)
+  let price := a + (x+y)/(1+1) + (h + (front+rear+both)/(1+1))
   change price + price = a + x + h + front + (a+y+h+rear) + both
   unfold price
   ring
