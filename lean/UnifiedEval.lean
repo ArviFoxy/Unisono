@@ -5634,6 +5634,26 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       0 < legWork && pay 0 == 1 && pay legWork == 1 && close (pay (8*legWork)) (1/4) &&
       ProbeGrid.sustainedShare {cfg with host := fun _ => cfg.sender} test 0 0 ProbeGrid.outageLoad == 0)
     "cover the full capture history, count both outage queues and cap the share at one"
+  let period := ProbeGrid.obstructionSpan test 0 2
+  -- Six consecutive slots can be hit in pairs by three short bursts
+  -- straddling slot boundaries. Only two new increases are necessary
+  -- after the first hit, so counting each just once would fail.
+  let needed := ProbeGrid.residualCount 5 1
+  check (0 < period && ProbeGrid.serviceSpan test 0 5 0 0 == 0 &&
+      close (ProbeGrid.serviceSpan test 0 5 0 1) period &&
+      close (ProbeGrid.serviceSpan test 0 5 8 12) (7*period) &&
+      ProbeGrid.residualCount 5 8 == 0 && needed == 4 &&
+      2 < needed && needed ≤ 2*2 &&
+      close (pay (ProbeGrid.serviceSpan test 0 5 0 2))
+        (min 1 (legWork/period)))
+    "a short outage can hit both sides of a slot boundary and service is paid in true time"
+  let pad := fast * ProbeGrid.probeWindow test
+  let windows := ProbeGrid.riseWindows test pad
+  check (0 < pad && (windows-1).toFloat * pad ≤ history && history < windows.toFloat * pad &&
+      close (ProbeGrid.riseDuration cfg test pad) (2*pad + fast/cfg.rate) &&
+      ProbeGrid.otherCount 5 1 1 == 4 && ProbeGrid.otherCount 5 1 2 == 2 &&
+      ProbeGrid.otherCount 5 1 3 == 0 && ProbeGrid.otherCount 5 1 4 == 0)
+    "cover all burst starts, including the last sample, and count only increases after the first level"
   let gate := population.rtt.median
   let load := ProbeGrid.routeOutageLoad pi gate 6
   let independent :=
@@ -11106,6 +11126,9 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let explicit := speakerMean fun r =>
     ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
   let window := ProbeGrid.releaseWindow cfg p d
+  let pad := Float.exp maxClockLogRateK * ProbeGrid.probeWindow p
+  let windows := ProbeGrid.riseWindows p pad
+  let length := ProbeGrid.riseDuration cfg p pad
   let work (r : Fin R) := ProbeGrid.routeOutageLoad pi (min d (cut r)) pairs
   let meanWork := speakerMean fun r => if cfg.host r == cfg.sender then 0 else work r
   let price (risk : Fin R → Float → Float → Float) := speakerMean fun r =>
@@ -11183,11 +11206,33 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       s!"saved slots/s {fmtF (fast*(drops-best)) 6} remaining cost/s {fmtF screened 6} " ++
       "(fresh service, physical failures and clock overlap open)")
     if rate == 1 || k == n then break
+    -- Use only the count test. Spending more of the available margin
+    -- on short outages reduces the residual to repeated disturbances.
+    for paid in [1:k] do
+      let duration := ProbeGrid.serviceSpan p d k 0 paid
+      let needed := ProbeGrid.residualCount k paid
+      let share := speakerMean fun r => ProbeGrid.sustainedShare cfg p r duration (work r)
+      let after := screened - outageCost * share
+      unless needed + paid == k && 0 < duration && duration ≤ span &&
+          0 ≤ share && share ≤ 1 && after.isFinite && after ≤ screened do
+        throw (IO.userError "Invalid service allowance for repeated disruptions")
+      let rises := (needed+1)/2
+      let other := ProbeGrid.otherCount k paid rises
+      let ceiling := if after ≤ 0 then "none"
+        else if outageCost == 0 then "any" else fmtF (100*after/(outageCost*windows.toFloat)) 8
+      unless 0 < rises && 0 < other && other ≤ 2 && 0 < pad && 0 < windows && pad < length do
+        throw (IO.userError "Invalid fixed-window outage count")
+      IO.println (s!"{label} request recurrent at {fmtF (1000*d) 6} ms, required {k+1} " ++
+        s!"paid steps {paid} service ms {fmtF (duration*1000) 6} " ++
+        s!"other failures + twice new outage inputs ≥ {needed} " ++
+        s!"service slots/s {fmtF (fast*share) 6} remaining cost/s {fmtF after 6} " ++
+        s!"rises {rises} or other {other} windows {windows} length s {fmtF length 6} " ++
+        s!"rise probability limit (%) {ceiling} (other open costs set to zero)")
     -- Keep the count requirement. Also exclude one short cluster
     -- anywhere in the quarter, including one touching either end.
     let mut strongest : Option (Float × Nat × Float × Float × Nat) := none
     for width in [k+1:n+1] do
-      let spread := ProbeGrid.obstructionSpan p d width
+      let spread := ProbeGrid.serviceSpan p d k width width
       let joint := speakerMean fun r =>
         if cfg.host r == cfg.sender then 0
         else ProbeGrid.noiseRisk cfg p r d (.repeated (z r) k width)

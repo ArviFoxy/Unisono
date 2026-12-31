@@ -775,6 +775,19 @@ unused fresh audio, clock error beyond the initial allowance and
 failures that persist across a moment when both outage queues are
 clear. The cost of those failures can also depend on the width.
 
+The [`request recurrent` rows](docs/theorems.md#repeated-outages-in-a-probe-window)
+show what it costs to cover shorter outages. Paying for less time
+per outage increases the allowance for a given amount of work. In
+return, more distinct failures are needed to exhaust it. For example,
+with twelve failed probes and six paid steps, a remaining failure
+requires at least three increases in outage work after the first
+observation, or some probes must have failed when both link queues
+were clear. A short outage can catch two adjacent probes.
+`rise probability limit` is the largest average probability per
+window the remaining budget could cover if all other open costs were
+zero. The actual probability is still unknown. These proof parameters
+change neither the receiver nor the five objective weights.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

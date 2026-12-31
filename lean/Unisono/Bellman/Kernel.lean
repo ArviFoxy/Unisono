@@ -2346,6 +2346,17 @@ land at either edge of an interval, leaving k-1 full lengths. -/
 def obstructionSpan (p : DerivedParams K) (d : K) (k : Nat) : K :=
   sMul (sExp (sNeg maxClockLogRateK)) (sMul (AlgScalar.ofNat (k-1)) (attemptSpan p d))
 
+/-- Duration charged to link service in a failed quarter. Taking fewer
+steps charges short bursts more and requires more distinct disruptions
+before a residual can survive. The full span remains available. -/
+def serviceSpan (p : DerivedParams K) (d : K) (k width steps : Nat) : K :=
+  obstructionSpan p d (min (max k width) (steps + 1))
+
+/-- One new link input can hit two adjacent slots at their common edge.
+After subtracting service, the remaining attempts require this many
+other obstructions plus twice the number of distinct increases. -/
+def residualCount (k steps : Nat) : Nat := k - steps
+
 /-- Pack the whole open quarter-window. Alignment to a lattice fixed
 relative to capture loses at most one attempt. -/
 def attempts (p : DerivedParams K) (d : K) : Nat :=
@@ -2470,6 +2481,21 @@ def historyShift (cfg : AlgConfig H R K) (p : DerivedParams K) : Nat :=
 This is also the maximum overlap factor in the service accounting. -/
 def historyDuration (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sMul (sDiv (sExp maxClockLogRateK) cfg.rate) (AlgScalar.ofNat (historyShift cfg p))
+
+/-- Cover possible starts of a burst by windows spaced h seconds apart
+in true time. Include the longest possible final sample in each window
+for averaging at deterministic times. -/
+def riseWindows (p : DerivedParams K) (h : K) : Nat :=
+  let e := sExp maxClockLogRateK
+  AlgScalar.floorNat (sDiv (sAdd (sMul e (span p)) (sMul e p.knobs.syncWin)) h) + 1
+
+def riseDuration (cfg : AlgConfig H R K) (p : DerivedParams K) (h : K) : K :=
+  let e := sExp maxClockLogRateK
+  sAdd (sAdd h (sMul e (probeWindow p))) (sDiv e cfg.rate)
+
+/-- If there are fewer than j distinct rises, at least this many
+disjoint attempts encountered a different obstruction. -/
+def otherCount (k steps j : Nat) : Nat := residualCount k steps - 2 * (j - 1)
 
 /-- Full-prior incoming outage work per second in one direction. -/
 def outageLoad : K :=

@@ -408,7 +408,7 @@ end Projection
 variable [support : TimingSupport pop] (dep : Deployment H R)
 section Averaging
 
-private theorem frame_duration_le (p : U) (n : ℕ) :
+theorem frame_duration_le (p : U) (n : ℕ) :
     (unifiedWorld dep p).source.capture (n+1) - (unifiedWorld dep p).source.capture n ≤
       E / dep.rate := by
   have hu := (unifiedWorld_capture_sub_bounds dep p (Nat.le_succ n)).2
@@ -836,7 +836,7 @@ private theorem physical_of_service {i j : H} {n q : ℕ} {t d gate z δ : ℝ}
     exact (lt_irrefl _ hc)
   exact .inr (.inr (.inr hlate))
 
-private theorem clock_duration (i : H) {a b y : ℝ} (hy : 0 ≤ y)
+theorem clock_duration (i : H) {a b y : ℝ} (hy : 0 ≤ y)
     (hr : ((W).clock i).read b - ((W).clock i).read a ≤ y) : b-a ≤ E*y := by
   rcases le_total a b with hab|hab
   · have h := mul_le_mul_of_nonneg_left
@@ -845,7 +845,7 @@ private theorem clock_duration (i : H) {a b y : ℝ} (hy : 0 ≤ y)
   exact (sub_nonpos.mpr hab).trans (mul_nonneg (Real.exp_pos _).le hy)
 
 include hk in
-private theorem send_bounds {n : ℕ} {t : Time}
+theorem send_bounds {n : ℕ} {t : Time}
     (hl : searchLeft dep la c kn r .admission (rs ((W).source.capture n)) ≤ rs t)
     (hu : rs t ≤ searchRight dep la c kn r .admission (rs ((W).source.capture n))) :
     (W).source.capture n - L ≤ t ∧ t ≤ (W).source.capture n + V := by

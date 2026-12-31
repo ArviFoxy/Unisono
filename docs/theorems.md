@@ -4793,8 +4793,12 @@ least one queue is busy at every instant in [a, b], the two increments
 of F sum to at least b − a. The busy direction can change arbitrarily
 often. This uses no independence of the two links.
 
-Write gⱼ for the lower bound on separation from
-[`obstructed_span`](../lean/Unisono/Bellman/ProbeDrops.lean). For capture time tₙ,
+Write Gⱼ for the lower bound on separation from
+[`obstructed_span`](../lean/Unisono/Bellman/ProbeDrops.lean).
+For an attempt length wⱼ on the sender clock and a proof parameter
+sⱼ in whole steps, `ProbeGrid.serviceSpan` uses the duration
+gⱼ = min(Gⱼ, sⱼ × wⱼ / E). The `request sustained` rows use gⱼ = Gⱼ.
+For capture time tₙ,
 sum the two increments over [tₙ − L₀, tₙ + V] and call the result Rⱼₙ.
 The following quantities cover the entire probe history in true time.
 
@@ -4811,7 +4815,7 @@ frame as subtracting service on every route. This retains partial
 credit even across several short outages. Let
 O_intermittent be the remaining rate. For any split of the deadline
 between directions, `intermittent_witness` locates two obstructions
-more than gⱼ apart with an instant strictly between them when both
+more than Gⱼ apart with an instant strictly between them when both
 outage queues are empty. A storm, a late reply or another outage can
 still block the exchange.
 
@@ -4873,6 +4877,81 @@ were below 11,687.42.
 All three rates still need bounds. The width with the largest remaining
 budget need not give the smallest total bound, since O_intermittent
 depends on the width.
+
+#### Repeated outages in a probe window
+
+Shortening gⱼ increases the allowance Dⱼ for the same amount of
+service. It also puts a stronger constraint on O_intermittent.
+[`ProbeGrid.intermittent_recurrent`](../lean/Unisono/Bellman/ProbeOutage.lean)
+uses k + 1 disjoint attempts in one quarter of the synchronization
+window. For each split of the probe deadline between directions,
+count the following observations in that quarter.
+
+* N_other counts obstructed attempts where both link outage queues are
+  empty. These include storms, late releases and delivery failures.
+* J counts strict increases in the sum of cumulative work on both
+  links between successive busy observations. The first busy
+  observation contributes zero.
+
+For a nonzero residual the following inequality holds on the path.
+
+    N_other + 2J ≥ max(0, k − sⱼ).
+
+To see the factor two, consider a short outage spanning a boundary
+between attempts. It can catch the end of one slot and the beginning
+of the next. With no increase of work between two busy observations,
+at least one queue must drain throughout the interval. Measure service
+in sender seconds by multiplying by E. If the observations have
+offsets e and e′ within their slots, service is at least wⱼ + e′ − e.
+The offsets telescope over a run of equal work levels. With M busy
+observations at Q distinct levels, `busy_count` gives
+M × wⱼ ≤ E × Rⱼₙ + 2Q × wⱼ. The residual requires Rⱼₙ < gⱼ.
+Combine this strict inequality with M + N_other ≥ k + 1 and
+J = max(0, Q − 1) to obtain the count above.
+
+The times of these observations can depend on the network. To bound
+their frequency, choose any spacing hⱼ > 0 and integer threshold
+mⱼ ≥ 1. Define the number and duration of covering windows by
+
+    Wⱼ = floor((L₀ + V) / hⱼ) + 1
+    Tⱼ = hⱼ + E × syncWin / 4 + E / f.
+
+Let pⱼ be the supremum over deterministic starts of the full-prior
+probability that the speaker is remote, bⱼ ≤ Bⱼ and the two links'
+total cumulative work rises at least mⱼ times in a window of length
+Tⱼ. Each rise is a strict increase between successive observations.
+Right continuity lets us use only rational observation times,
+making this a countable union. The earliest busy observation falls
+in one of the Wⱼ cells. All later observations in the quarter fit in
+the same enlarged window. The E / f allowance covers the shift from
+the actual capture to any time in its source interval.
+`burstPaid_rate` integrates over those disjoint intervals, so the
+last partial interval makes no contribution in the long-run limit.
+The union bound needs no independence across windows or directions.
+
+When fewer than mⱼ rises occur, at least
+max(0, k − sⱼ − 2(mⱼ − 1)) attempts must have other obstructions.
+Let O_other be the rate of this event as defined by `otherRun`, with
+the same route cutoff and disjoint slots in one quarter. The rate
+retains the requirement for every split of the deadline.
+`intermittentRate_le_windows` gives
+
+    O_intermittent ≤ meanⱼ (Wⱼ × pⱼ) + O_other.
+
+The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
+and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
+paid steps and the HiFi deadline of 14.285714 ms, the 29/32 screen
+leaves 14,053.99 cost units/s. A duration of 686.07 ms charges
+9,925.09 slots/s and leaves 4,128.90 cost units/s. Here
+N_other + 2J ≥ 5, so three rises are necessary if all observations
+are busy. Two rises require at least one other failure. One rise
+requires at least three, and no rises require at least five.
+The cover uses 14
+windows of 7.503772 s each. If S_fresh, O_other and the extra sync
+cost were zero, the remaining budget would require the mean of pⱼ
+to be below 0.614113% for this certificate. This is a break-even
+value from the Float evaluator. Bounds on those costs and on the
+actual probabilities remain open.
 
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.
