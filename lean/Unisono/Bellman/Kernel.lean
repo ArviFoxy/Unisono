@@ -542,6 +542,51 @@ def advance (a : PaceEnvelope K) (u g : K) (o : ServiceOffer K) : PaceEnvelope K
 
 end PaceEnvelope
 
+namespace OfferCone
+
+/-- The fastest lower edge uses ordinary forward motion. The upper
+edge must allow the regulator's slow step and a minimum restart step
+spread across at least two slots. -/
+def slow (u : K) : K := sMax (sSub s1 u) (sDiv (sAdd s1 u) (sAdd s1 s1))
+
+/-- An accepted target injects a new interval in the feedback
+coordinate. Otherwise a command must belong to a guard band.
+An empty request introduces no constraint on later requests. -/
+def source (d : K) (o : ServiceOffer K) : Option (K × K) :=
+  let lag := sAdd d (sAdd d d)
+  if o.containsRange (o.target,o.target) then some (sSub o.target lag,sAdd o.target lag)
+  else (o.bands.foldl (ServiceBand.includePast s0 0) none).map fun (l,h) =>
+    (sSub l d,sAdd h d)
+
+/-- Before the first admissible target there cannot be a saved
+command. That first command has zero pace offset. -/
+def entry (started : Bool) (d : K) (o : ServiceOffer K) : Option (K × K) :=
+  if started then source d o
+  else if o.containsRange (o.target,o.target) then some (o.target,o.target) else none
+
+/-- Store two intercepts in slot coordinates. Each offer contributes
+independently of the position chosen by any earlier command. -/
+def add (past : Option (K × K)) (u g : K) (i : Nat) (o : ServiceOffer K) : Option (K × K) :=
+  let atI := AlgScalar.ofNat i
+  let item := (entry past.isSome (PaceEnvelope.radius u g) o).map fun (l,h) =>
+    (sSub l (sMul (sAdd s1 u) atI),sSub h (sMul (slow u) atI))
+  PaceEnvelope.merge past item
+
+/-- One current guard band must cover every earlier contribution
+and the target, with room for the current velocity. -/
+def forces (past : Option (K × K)) (u g : K) (k : Nat) (o : ServiceOffer K) : Bool :=
+  let d := PaceEnvelope.radius u g
+  let lag := sAdd d (sAdd d d)
+  let lo := sSub o.target lag
+  let hi := sAdd o.target lag
+  let atK := AlgScalar.ofNat k
+  let bounds := past.elim (lo,hi) fun (l,h) =>
+    (sMin lo (sAdd l (sMul (sAdd s1 u) atK)),sMax hi (sAdd h (sMul (slow u) atK)))
+  AlgScalar.lt s0 g && AlgScalar.le g s1 &&
+    o.containsRange (sSub bounds.1 d,sAdd bounds.2 d)
+
+end OfferCone
+
 /-- Lower bounds for the feedback coordinate, split by the branch of
 the next call. The older bound includes unused steps at speed 1+u.
 The funded position includes saved jump balance and refill through

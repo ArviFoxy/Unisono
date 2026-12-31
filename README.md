@@ -488,6 +488,13 @@ each prediction against the actual commands before device erasures.
   and resumption separately. A zero gain disables both feedback tests.
   `credited` takes the larger of `forced` and the interval count per
   speaker because they can cover the same plays.
+* `ConeBalance` checks whether the current guard has enough room
+  given the [separation from earlier offers](docs/theorems.md#counting-service-from-request-inputs).
+  For each speaker it keeps two numbers summarizing those offers.
+  `guaranteed` counts commands certified by this check.
+  `fewerCertified` is the difference from `PaceEnvelope.forced`,
+  including commands that require its retry test. These commands
+  were issued. A smaller guarantee says nothing about audio loss.
 
 `service intervals /s` reports that combined count per speaker per second.
 For complete prefixes, `service comparison /s` prices the credit against
@@ -886,6 +893,12 @@ spare delivery credit to cover that difference first.
 `recoveredPerSec` shows how much of the rounding cost it covers.
 `upperCostPerSec` includes any unpaid part. `sparePerSec` counts
 only credit left over. Each value is in weighted cost units per second.
+
+The `ConeBalance` row prices the same source blocks using the simpler
+guarantee from earlier offers. `differencePerSec` adds the increase
+in unpaid cost and the decrease in spare credit. `limitPerSec` bounds
+that change by one miss price per lost guarantee, averaged over speakers
+and time. Neither value enters the playback score.
 
 In the HiFi example above, the `full source` budget is 12,305.57
 units/s plus the long-run lower rate of spare credit. The extra

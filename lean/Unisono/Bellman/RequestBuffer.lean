@@ -1258,6 +1258,18 @@ theorem sourceBalance_bounds {x y : Mask} (h : ∀ j k, x j k → y j k) :
     ← Nat.cast_add,← Nat.cast_add,← Nat.cast_add]
   exact add_le_add (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) le_rfl
 
+local notation "cone" => Service.coneAt dep la c hk
+
+include hR in
+/-- Using only comparisons with earlier offers can raise the service
+charge or lower the spare credit. Their combined change costs at most
+one miss per command that the simpler test fails to certify. -/
+theorem coneBalance_bounds :
+    (net (forced p)).1 ≤ (net (cone p)).1 ∧ (net (cone p)).2 ≤ (net (forced p)).2 ∧
+    (net (cone p)).1 + (net (forced p)).2 ≤ (net (forced p)).1 + (net (cone p)).2 +
+      unitP * (((∑ j, n (forced p) j) - ∑ j, n (cone p) j : ℕ) : ℝ≥0∞) :=
+  sourceBalance_bounds dep la c hk τs hR cuts t p (Service.coneAt_forced dep la c hk p)
+
 /-- Long-run service charge and guaranteed spare credit. The same
 feedback test supplies both inputs, with no play or mute observations. -/
 def sourceCost := longRun fun s => ∫⁻ w,

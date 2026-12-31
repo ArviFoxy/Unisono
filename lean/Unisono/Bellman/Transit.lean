@@ -652,6 +652,47 @@ theorem controller_add_feedback_le (pairs : ℕ)
   exact add_le_add le_rfl (probeAllowance_le_clock dep la c pairs
     (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf hz pairs))
 
+local notation "coneCredit" => Service.coneRate dep la c hk
+
+omit hcut hc hb hp in
+/-- Replace the command history by the comparisons in `Service.Cone.clear`.
+They give a lower credit at the same physical cutoff, before callback loss. -/
+theorem settledBetween_add_cone_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop + coneCredit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) :=
+  (add_le_add le_rfl (Service.coneRate_le dep la c hk)).trans
+    (settledBetween_add_feedback_le dep hR la c hk pairs hf hz clip n)
+
+omit hcut hc hb hp in
+/-- Use the offer credit only where it helps the bound on the settled
+part of `betweenLoss`. All subsequent decisions still have to be priced. -/
+theorem excess_le_cone (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) {Msg : Type} {σ : CodedSolution H R Msg}
+    (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) - coneCredit)) atTop :=
+  (excess_le_feedback dep hR la c hk pairs hf hz hσ).trans (liminf_le_liminf
+    (Eventually.of_forall fun _ => add_le_add le_rfl
+      (min_le_min le_rfl (tsub_le_tsub_left (Service.coneRate_le dep la c hk) _))))
+
+omit hcut hc hb in
+/-- Restore the device allowance once. The unresolved quantities are
+now the clear-offer rate and the moment of the probe overlap. -/
+theorem controller_add_cone_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
+    (hz : ProbeGrid.Thresholds ds threshold) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + coneCredit ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + clockCost pairs a (moment pairs) :=
+  (add_le_add le_rfl (Service.coneRate_le dep la c hk)).trans
+    (controller_add_feedback_le dep hR la c hk hp pairs hf hz)
+
 omit hcut hc hb in
 theorem allLosses_add_feedback_le (pairs : ℕ)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))

@@ -650,6 +650,10 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Position.service_fold,
     ``Unisono.Solutions.Tight.Bellman.Pace.offer_run,
     ``Unisono.Solutions.Tight.Bellman.Service.forcedAt_command,
+    ``Unisono.Solutions.Tight.Bellman.Service.coneAt_iff,
+    ``Unisono.Solutions.Tight.Bellman.Service.coneAt_forced,
+    ``Unisono.Solutions.Tight.Bellman.Service.coneCount_le,
+    ``Unisono.Solutions.Tight.Bellman.Service.coneRate_le,
     ``Unisono.Solutions.Tight.Bellman.Service.intervals_le,
     ``Unisono.Solutions.Tight.Bellman.Service.rate_le,
     ``Unisono.Solutions.Tight.Bellman.Service.margin_le,
@@ -804,6 +808,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.sourceBalance_eq,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.sourceBalance_cost,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.sourceBalance_bounds,
+    ``Unisono.Solutions.Tight.Bellman.RequestBuffer.coneBalance_bounds,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.sourceCost_le_offers,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.sourceCredit_ne_top,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.receiver_add_sourceBalance,
@@ -870,6 +875,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Transit.settledBetween_add_feedback_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.excess_le_feedback,
     ``Unisono.Solutions.Tight.Bellman.Transit.controller_add_feedback_le,
+    ``Unisono.Solutions.Tight.Bellman.Transit.settledBetween_add_cone_le,
+    ``Unisono.Solutions.Tight.Bellman.Transit.excess_le_cone,
+    ``Unisono.Solutions.Tight.Bellman.Transit.controller_add_cone_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.allLosses_add_feedback_le,
     ``Unisono.Solutions.Tight.Bellman.Transit.excess_le_probe_balance,
     ``Unisono.Solutions.Tight.Bellman.Transit.settledBetween_add_source_le,
@@ -1781,6 +1789,8 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.Service.Cone.forces_iff,
+    ``Unisono.Solutions.Tight.Bellman.Service.Cone.clear_forces,
     ``Unisono.Solutions.Tight.Bellman.Transit.normalStrips_lower,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.served_pair_ge,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.quietTail_zero,

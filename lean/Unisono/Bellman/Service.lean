@@ -1133,6 +1133,265 @@ theorem forced (hu : 0 ≤ u) (hu' : u < 1) (offers : ℕ → ServiceOffer ℝ)
 
 end Feedback
 
+namespace Cone
+
+variable (u g : ℝ) (offers : ℕ → ServiceOffer ℝ)
+local notation "d" => PaceEnvelope.radius u g
+local notation "lag" => (d + (d + d))
+local notation "fast" => (1 + u)
+local notation "slow" => OfferCone.slow u
+/-- At least one earlier target passed its own guard. -/
+def started (k : ℕ) : Bool := (List.range k).any fun i =>
+  (offers i).containsRange ((offers i).target,(offers i).target)
+
+local notation "origin" i:max => OfferCone.entry (started offers i) d (offers i)
+
+/-- The two running intercepts used by the native evaluator. -/
+def history : ℕ → Option (ℝ × ℝ)
+  | 0 => none
+  | k+1 => OfferCone.add (history k) u g k (offers k)
+
+/-- A condition on the current offer and individual earlier offers.
+Its only time argument in each comparison is their slot separation.
+No previous command, speed or restart balance enters the test. -/
+def clear (k : ℕ) : Prop :=
+  g ∈ Set.Ioc (0 : ℝ) 1 ∧ ∃ l h,
+    l ≤ (offers k).target - lag ∧ (offers k).target + lag ≤ h ∧
+    (offers k).containsRange (l - d,h + d) ∧
+    ∀ i < k, ∀ a b, origin i = some (a,b) →
+      l ≤ a + fast * ((k : ℝ) - i) ∧ b + slow * ((k : ℝ) - i) ≤ h
+
+private def inside (l h : ℝ) (s : Option (ℝ × ℝ)) : Prop :=
+  ∀ a b, s = some (a,b) → l ≤ a ∧ b ≤ h
+
+private theorem merge (l h : ℝ) (s t : Option (ℝ × ℝ)) :
+    inside l h (PaceEnvelope.merge s t) ↔ inside l h s ∧ inside l h t := by
+  rcases s with _ | ⟨a,b⟩ <;> rcases t with _ | ⟨x,y⟩ <;>
+    simp [inside,PaceEnvelope.merge]
+  change l ≤ min a x ∧ max b y ≤ h ↔ _
+  rw [le_min_iff,max_le_iff,and_and_and_comm]
+
+private theorem start_step (k : ℕ) (s : Option (ℝ × ℝ)) :
+    (OfferCone.add s u g k (offers k)).isSome =
+      (s.isSome || (offers k).containsRange ((offers k).target,(offers k).target)) := by
+  rcases s with _ | ⟨l,h⟩
+  · simp only [OfferCone.add,OfferCone.entry,Option.isSome_none,Bool.false_eq_true,ite_false]
+    cases (offers k).containsRange ((offers k).target,(offers k).target) <;> rfl
+  · have hs (z : Option (ℝ × ℝ)) : (PaceEnvelope.merge (some (l,h)) z).isSome = true := by
+      rcases z with _ | ⟨a,b⟩ <;> rfl
+    exact hs _
+
+theorem history_started (k : ℕ) : (history u g offers k).isSome = started offers k := by
+  induction k with
+  | zero => simp [history,started]
+  | succ k ih =>
+    rw [history,start_step,ih]
+    simp [started,List.range_succ]
+
+private theorem history_iff (l h : ℝ) (k : ℕ) :
+    inside l h (history u g offers k) ↔ ∀ i < k, ∀ a b, origin i = some (a,b) →
+      l + fast * i ≤ a ∧ b ≤ h + slow * i := by
+  induction k with
+  | zero => simp [history,inside]
+  | succ k ih =>
+    rw [history,OfferCone.add,history_started,merge,ih,Nat.forall_lt_succ_right]
+    refine and_congr_right fun _ => ?_
+    rcases e : origin k with _ | ⟨a,b⟩
+    · simp [inside]
+    have he (p q : ℝ) (P : ℝ → ℝ → Prop) :
+        (∀ x y, some (p,q) = some (x,y) → P x y) ↔ P p q := by
+      exact ⟨fun h => h p q rfl,fun h _ _ he => by cases he; exact h⟩
+    rw [inside,Option.map_some,he,he]
+    change l ≤ a - fast * k ∧ b - slow * k ≤ h ↔ _
+    rw [le_sub_iff_add_le,sub_le_iff_le_add]
+
+private theorem contains_mono {o : ServiceOffer ℝ} {l h x y : ℝ}
+    (ho : o.containsRange (l,h)) (hl : l ≤ x) (hh : y ≤ h) :
+    o.containsRange (x,y) := by
+  obtain ⟨hn,hb⟩ := Bool.and_eq_true_iff.mp ho
+  obtain ⟨b,hb,ht⟩ := List.any_eq_true.mp hb
+  obtain ⟨hlr,hc⟩ := Bool.and_eq_true_iff.mp ht
+  obtain ⟨ha,he⟩ := Bool.and_eq_true_iff.mp hlr
+  refine Bool.and_eq_true_iff.mpr ⟨decide_eq_true (le_trans (of_decide_eq_true hn) hl),
+    List.any_eq_true.mpr ⟨b,hb,Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+      ⟨decide_eq_true (le_trans (of_decide_eq_true ha) hl),
+        decide_eq_true (hh.trans (of_decide_eq_true he))⟩,?_⟩⟩⟩
+  cases e : b.cut with
+  | none => rfl
+  | some z =>
+    rw [e] at hc
+    exact decide_eq_true (lt_of_le_of_lt hh (of_decide_eq_true hc))
+
+private theorem translated (l h : ℝ) (k : ℕ) :
+    inside (l - fast * k) (h - slow * k) (history u g offers k) ↔
+    ∀ i < k, ∀ a b, origin i = some (a,b) →
+      l ≤ a + fast * ((k : ℝ) - i) ∧ b + slow * ((k : ℝ) - i) ≤ h := by
+  rw [history_iff]
+  refine forall_congr' fun i => forall_congr' fun _ => forall_congr' fun a =>
+    forall_congr' fun b => forall_congr' fun _ => and_congr ?_ ?_
+  · rw [mul_sub]
+    constructor <;> intro hv <;> linarith only [hv]
+  rw [mul_sub]
+  constructor <;> intro hv <;> linarith only [hv]
+
+private theorem test_iff (k : ℕ) (o : ServiceOffer ℝ) (s : Option (ℝ × ℝ)) :
+    OfferCone.forces s u g k o ↔
+    g ∈ Set.Ioc (0 : ℝ) 1 ∧ ∃ l h,
+      l ≤ o.target - lag ∧ o.target + lag ≤ h ∧ o.containsRange (l-d,h+d) ∧
+      inside (l - fast*k) (h - slow*k) s := by
+  unfold OfferCone.forces
+  rw [Bool.and_eq_true_iff,Bool.and_eq_true_iff]
+  have price : (AlgScalar.lt s0 g = true ∧ AlgScalar.le g s1 = true) ↔
+      g ∈ Set.Ioc (0 : ℝ) 1 :=
+    and_congr decide_eq_true_iff decide_eq_true_iff
+  rw [price]
+  refine and_congr_right fun _ => ?_
+  rcases s with _ | ⟨a,b⟩
+  · change o.containsRange (o.target-lag-d,o.target+lag+d) ↔ _
+    refine ⟨fun ht => ⟨_,_,le_rfl,le_rfl,ht,by simp [inside]⟩,?_⟩
+    rintro ⟨l,h,hl,hh,hb,_⟩
+    exact contains_mono hb (sub_le_sub_right hl _) (add_le_add hh le_rfl)
+  change o.containsRange (min (o.target-lag) (a+fast*k) - d,
+    max (o.target+lag) (b+slow*k) + d) ↔ _
+  constructor
+  · intro ht
+    refine ⟨_,_,min_le_left ..,le_max_left ..,ht,?_⟩
+    rintro x y he
+    cases he
+    exact ⟨sub_le_iff_le_add.mpr (min_le_right ..),le_sub_iff_add_le.mpr (le_max_right ..)⟩
+  rintro ⟨l,h,hl,hh,hb,hi⟩
+  have he := hi a b rfl
+  exact contains_mono hb (sub_le_sub_right (le_min hl (sub_le_iff_le_add.mp he.1)) _)
+    (add_le_add (max_le hh (le_sub_iff_add_le.mp he.2)) le_rfl)
+
+/-- The streaming test implements the comparisons with individual
+earlier offers exactly. No search over earlier commands is needed. -/
+theorem forces_iff (k : ℕ) :
+    OfferCone.forces (history u g offers k) u g k (offers k) ↔ clear u g offers k := by
+  simp_rw [test_iff,translated]
+  rfl
+
+/-- Bound the two endpoints before slot t by lines with the same
+intercepts as the offer test. A restart can use an older position. -/
+private def bounds (l h t : ℝ) (a : PaceEnvelope ℝ) : Prop :=
+  inside (l + fast * (t-1)) (h + slow * (t-1)) a.past ∧
+    ∀ z, a.older = some z → z ≤ h + slow * (t-2)
+
+private theorem slow_step : 1-u ≤ slow ∧ fast ≤ slow + slow := by
+  change 1-u ≤ max (1-u) (fast/(1+1)) ∧ fast ≤ slow + slow
+  have hs : fast/(1+1) ≤ slow := le_max_right ..
+  exact ⟨le_max_left ..,by linarith only [hs]⟩
+
+private theorem predict_bounds {l h t y : ℝ} {a : PaceEnvelope ℝ}
+    (hb : bounds u l h t a) (hd : 0 ≤ d)
+    (hl : l + fast*t ≤ y-lag) (hh : y+lag ≤ h + slow*t) :
+    l + fast*t ≤ (a.predict u d y).1 ∧ (a.predict u d y).2 ≤ h + slow*t := by
+  rcases e : a.past with _ | ⟨x,z⟩
+  · simp only [PaceEnvelope.predict,e]
+    constructor <;> linarith only [hl,hh,hd]
+  obtain ⟨hx,hz⟩ := hb.1 x z e
+  rw [mul_sub,mul_one] at hx hz
+  have hlow : l + fast*t ≤ min (y-lag) (x+fast) :=
+    le_min hl (by linarith only [hx])
+  have hadj : z + (1-u) ≤ h + slow*t := by linarith only [hz,(slow_step u).1]
+  unfold PaceEnvelope.predict
+  rw [e]
+  cases ho : a.older with
+  | none => exact ⟨hlow,max_le hh hadj⟩
+  | some w =>
+    have he := hb.2 w ho
+    rw [mul_sub,mul_two] at he
+    have hgap : w + fast ≤ h + slow*t := by linarith only [he,(slow_step u).2]
+    exact ⟨hlow,max_le hh (max_le hadj hgap)⟩
+
+private theorem advance {l h t : ℝ} {a : PaceEnvelope ℝ} {s : Bool} {o : ServiceOffer ℝ}
+    (hu : 0 ≤ u) (hb : bounds u l h t a) (hd : 0 ≤ d)
+    (early : s = false → a.past = none)
+    (he : inside (l + fast*t) (h + slow*t) (OfferCone.entry s d o)) :
+    bounds u l h (t+1) (a.advance u g o) := by
+  rw [bounds,add_sub_cancel_right,show t+1-2=t-1 by ring]
+  simp only [PaceEnvelope.advance,merge]
+  refine ⟨⟨?_,?_⟩,?_⟩
+  · rcases e : a.past with _ | ⟨x,z⟩
+    · exact fun _ _ he => by contradiction
+    rintro _ _ eq
+    cases eq
+    obtain ⟨hx,hz⟩ := hb.1 x z e
+    rw [mul_sub,mul_one] at hx hz
+    change l + fast*t ≤ x+fast ∧ z ≤ h + slow*t
+    constructor
+    · linarith only [hx]
+    linarith only [hz,hu,(slow_step u).2]
+  · cases s with
+    | false =>
+      have ha := early rfl
+      simp only [ha,Option.isNone_none,↓reduceIte,PaceEnvelope.predict]
+      exact he
+    | true =>
+      cases good : o.containsRange (o.target,o.target) with
+      | true =>
+        simp only [↓reduceIte]
+        rintro x z eq
+        simp only [OfferCone.entry,OfferCone.source,good,↓reduceIte] at he
+        have ho := he _ _ rfl
+        have hp := predict_bounds u g hb hd ho.1 ho.2
+        rw [Option.some.inj eq] at hp
+        exact hp
+      | false =>
+        simp only [Bool.false_eq_true,↓reduceIte]
+        split
+        · exact fun _ _ eq => by contradiction
+        simp only [OfferCone.entry,OfferCone.source,good,Bool.false_eq_true,↓reduceIte] at he
+        exact he
+  · rcases e : a.past with _ | ⟨x,z⟩
+    · exact fun _ he => by contradiction
+    rintro _ eq
+    cases eq
+    exact (hb.1 x z e).2
+
+private theorem invariant (ctrl : Playout ℝ) (hu : 0 ≤ u)
+    (hd : 0 ≤ PaceEnvelope.radius u ctrl.gain) (l h : ℝ) (k : ℕ)
+    (ht : inside l h (history u ctrl.gain offers k)) :
+    bounds u l h k (Feedback.envelope u ctrl offers k).pace ∧
+      (started offers k = false → (Feedback.envelope u ctrl offers k).pace.past = none) := by
+  rw [history_iff] at ht
+  induction k with
+  | zero =>
+    exact ⟨⟨fun _ _ he => by contradiction,fun _ he => by contradiction⟩,fun _ => rfl⟩
+  | succ k ih =>
+    rw [Nat.forall_lt_succ_right] at ht
+    obtain ⟨hb,ha⟩ := ih ht.1
+    rw [Nat.cast_succ]
+    refine ⟨advance u ctrl.gain hu hb hd ha ht.2,?_⟩
+    have hs : started offers (k+1) = (started offers k ||
+        (offers k).containsRange ((offers k).target,(offers k).target)) := by
+      simp [started,List.range_succ]
+    rw [hs,Bool.or_eq_false_iff]
+    rintro ⟨h₀,h₁⟩
+    change ((Feedback.envelope u ctrl offers k).pace.advance u ctrl.gain (offers k)).past = none
+    simp only [PaceEnvelope.advance,ha h₀,h₁,Bool.false_eq_true,↓reduceIte,
+      Option.isNone_none,Option.map_none]
+    rfl
+
+/-- The comparison using only offer separations suffices for the primary
+command test. In particular no accuracy of the clock estimate is assumed. -/
+theorem clear_forces (ctrl : Playout ℝ) (hu : 0 ≤ u) {k : ℕ}
+    (hc : clear u ctrl.gain offers k) :
+    (Feedback.envelope u ctrl offers k).pace.forces u ctrl.gain (offers k) := by
+  obtain ⟨hg,l,h,hl,hh,hb,ht⟩ := hc
+  have hd : 0 ≤ PaceEnvelope.radius u ctrl.gain := by
+    rw [Feedback.radius_eq hg]
+    exact mul_nonneg (Feedback.q_nonneg hg) hu
+  have hi := invariant u offers ctrl hu hd _ _ k ((translated u ctrl.gain offers l h k).mpr ht)
+  have hp := predict_bounds u ctrl.gain hi.1 hd (y := (offers k).target)
+    (by rw [sub_add_cancel]; exact hl) (by rw [sub_add_cancel]; exact hh)
+  rw [sub_add_cancel,sub_add_cancel] at hp
+  exact Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+    ⟨decide_eq_true hg.1,decide_eq_true hg.2⟩,
+    contains_mono hb (sub_le_sub_right hp.1 _) (add_le_add hp.2 le_rfl)⟩
+
+end Cone
+
 section Prior
 
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
@@ -1213,6 +1472,47 @@ def rate : ℝ≥0∞ :=
 theorem rate_le : rate dep la c hk ≤ issuedCreditRate dep la c hk :=
   liminf_le_liminf (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (mean_le dep la c hk t) _)
+
+/-- Only the receiver's inputs are needed. The two extrema in the
+streaming implementation represent the comparisons in `Cone.clear`. -/
+def coneAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+  let o := Position.offerAt dep la c hk p r
+  let g := (tp).playout.gain
+  OfferCone.forces (Cone.history u g o k) u g k (o k)
+
+theorem coneAt_iff (p : U) (r : Fin R) (k : ℕ) :
+    coneAt dep la c hk p r k ↔
+      Cone.clear u (tp).playout.gain (Position.offerAt dep la c hk p r) k :=
+  Cone.forces_iff ..
+
+theorem coneAt_forced (p : U) (r : Fin R) (k : ℕ) (h : coneAt dep la c hk p r k) :
+    forcedAt dep la c hk p r k :=
+  Bool.or_eq_true_iff.mpr (.inl (Cone.clear_forces u (Position.offerAt dep la c hk p r)
+    (tp).playout hk.speedBound_nonneg ((coneAt_iff dep la c hk p r k).mp h)))
+
+def coneCount (p : U) (r : Fin R) (n : ℕ) :=
+  ∑ k ∈ range n, (coneAt dep la c hk p r k).toNat
+
+theorem coneCount_le (p : U) (r : Fin R) (n : ℕ) :
+    coneCount dep la c hk p r n ≤ intervals dep la c hk p r n := by
+  refine le_trans (sum_le_sum fun k _ => ?_) (le_max_right ..)
+  cases h : coneAt dep la c hk p r k with
+  | false => exact Nat.zero_le _
+  | true => rw [coneAt_forced dep la c hk p r k h]
+
+/-- Price of the certified requests per speaker per second, counted up
+to each speaker's random cutoff under the full joint prior. -/
+def coneRate : ℝ≥0∞ :=
+  liminf (fun t => (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (M * coneCount dep la c hk p r (speakerSampleCount dep p r t)) ∂unifiedMeasure) /
+      ENNReal.ofReal t) atTop
+
+theorem coneRate_le : coneRate dep la c hk ≤ rate dep la c hk := by
+  refine liminf_le_liminf (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (coneCount_le dep la c hk p r _))
+      c.missed.coe_nonneg)) _
 
 variable {x : ℝ × ℝ} {pause : Fin R → ℝ}
   (hp : ∀ i, pause i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))

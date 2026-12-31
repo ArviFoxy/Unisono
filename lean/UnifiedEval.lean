@@ -4271,6 +4271,9 @@ only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   scan : ServiceScan Float := {}
   envelope : RestartReach Float := .empty
+  cone : Option (Float × Float) := none
+  fromCone : Nat := 0
+  selectedCone : Nat := 0
   forced : Nat := 0
   additional : Nat := 0
   selectedForced : Nat := 0
@@ -4309,6 +4312,10 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
     let direct := out.envelope.pace.forces p.knobs.speedBound p.playout.gain o
     let forced := direct || out.envelope.forces p.knobs.speedBound p.playout o
+    let certified := OfferCone.forces out.cone p.knobs.speedBound p.playout.gain k o
+    if certified && !direct then
+      throw s!"Earlier-offer bound exceeded the feedback guarantee on speaker {r.val}, slot {k}"
+    let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain k o
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
@@ -4336,6 +4343,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       out := {out with
         buffer := buffer
         selectedForced := out.selectedForced + (selected && forced).toNat
+        selectedCone := out.selectedCone + (selected && certified).toNat
         possible := out.possible + possible.toNat
         selectedPossible := out.selectedPossible + (selected && possible).toNat}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
@@ -4368,6 +4376,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
     out := {out with
       scan := next, envelope, claims, witnessed := !hit && witness
+      cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
       forced := out.forced + (forced && lo ≤ k).toNat
       additional := out.additional + (forced && !direct && lo ≤ k).toNat
       credited := out.credited + (hit && lo ≤ out.scan.start).toNat
@@ -6667,6 +6676,25 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   -- attempt after the gap can reach the new guard. Spend the reserve
   -- once, then repeat with the same target change and an empty reserve.
   let point (t : Float) : ServiceOffer Float := ⟨t,[band t t]⟩
+  -- At high speed freedom the minimum restart after one mute
+  -- dominates two slow steps. Dropping the old offer gives a false play.
+  let e := OfferCone.add none 0.5 1 0 (point 10)
+  let holeOffer : ServiceOffer Float := ⟨0,[]⟩
+  let late : ServiceOffer Float := ⟨11,[band 10 11.5]⟩
+  check (OfferCone.slow (0.5 : Float) == 0.75 && OfferCone.add e 0.5 1 1 holeOffer == e &&
+      OfferCone.forces e 0.5 1 2 late && !OfferCone.forces e 0.5 1 2 (point 11) &&
+      OfferCone.forces none 0.5 1 2 (point 11) &&
+      !OfferCone.forces e 0.5 1 2 ⟨11,[⟨10,12,some 11.5⟩]⟩)
+    "the two-slot restart must fit below the strict switch cut"
+  let wide : ServiceOffer Float := ⟨8,[band 7 9]⟩
+  let miss : ServiceOffer Float := ⟨8,[band 6 7]⟩
+  check (OfferCone.source 0.25 wide == some (7.25,8.75) &&
+      OfferCone.source 0.25 miss == some (5.75,7.25) &&
+      OfferCone.forces none 0.25 0.5 0 wide && !OfferCone.forces none 0.25 0 0 wide &&
+      OfferCone.add none 0.25 0.5 0 miss == none &&
+      OfferCone.add none 0.25 0.5 0 wide == some (8,8) &&
+      !OfferCone.forces (OfferCone.add (some (7,7)) 0.25 0.5 0 miss) 0.25 0.5 1 ⟨9,[band 8 10]⟩)
+    "a rejected target leaves the whole guard as a possible position only after startup"
   let jump : Playout Float := ⟨1,0,3,0⟩
   let e0 := RestartReach.empty.advance 0 jump (point 10)
   let e1 := e0.advance 0 jump (point 14)
@@ -10667,6 +10695,8 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut above := 0
   let mut onShort := 0
   let mut forced := 0
+  let mut fromCone := 0
+  let mut coneDemand := 0
   let mut possible := 0
   let mut pessimistic := 0
   let mut optimistic := 0
@@ -10689,6 +10719,8 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
       throw (IO.userError "Issued playback lies outside the input bounds")
     let demand (n selectedPlays : Nat) :=
       RequestBuffer.afterProbes full quota d.blocks n lost (fresh - selectedPlays) b.stale
+    fromCone := fromCone + a.fromCone
+    coneDemand := coneDemand + demand a.fromCone a.selectedCone
     forced := forced + a.forced
     possible := possible + a.possible
     pessimistic := pessimistic + demand a.forced a.selectedForced
@@ -10758,6 +10790,15 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     s!"recoveredPerSec={fmtF (max 0 (high + extra - upper)) 9} " ++
     s!"sparePerSec={fmtF spare 9} actualSparePerSec={fmtF observedSpare 9} " ++
     s!"widthPerSec={fmtF (max 0 (upper - lower + (ceiling - spare))) 9}")
+  let coneCost := due coneDemand fromCone
+  let coneSpare := credit coneDemand fromCone
+  let difference := coneCost - upper + (spare - coneSpare)
+  unless fromCone ≤ forced && le upper coneCost && le coneSpare spare &&
+      le difference (price (forced - fromCone)) do
+    throw (IO.userError "Offer cone exceeded the price of uncertified commands")
+  IO.println (s!"ConeBalance {label} seed={seed} guaranteed={fromCone} fewerCertified={forced-fromCone} " ++
+    s!"upperCostPerSec={fmtF coneCost 9} sparePerSec={fmtF coneSpare 9} " ++
+    s!"differencePerSec={fmtF difference 9} limitPerSec={fmtF (price (forced-fromCone)) 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do

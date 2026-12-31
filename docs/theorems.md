@@ -3443,6 +3443,37 @@ terms. `Service.Feedback.forced` proves these checks from the actual
 receiver update, including when a previous command was later erased
 by the device. Count a slot once if either test succeeds.
 
+**Comparing offers across time.** The first attempt admits a simpler
+sufficient test. Use f = 1 + u and s = max(1 − u, f/2). The upper
+endpoint has to advance by at least 1 − u for an adjacent step and
+by at least f across any two slots to allow a restart. These are
+bounds on the test interval, independent of the speed actually chosen.
+
+At slot i, form a pair (aᵢ, bᵢ) from the receiver's offer.
+
+* Ignore all offers before the first target that fits its own guard.
+  At that first target use (yᵢ, yᵢ). A first play has zero speed offset.
+* At a later target that fits, use (yᵢ − 3d, yᵢ + 3d).
+* If the target fails, take the extremes of the available bands and
+  extend them by d on each side. Omit the pair for empty bands.
+
+At k, start with [yₖ − 3d, yₖ + 3d]. For each i < k with a pair,
+lower the left endpoint to at most aᵢ + f(k − i) and raise the right
+endpoint to at least bᵢ + s(k − i). Expand the result by another d on
+each side. A single guard band must cover the whole nonnegative
+interval, respecting a strict switch boundary. This uses k − i even
+when the offers span several device callbacks.
+
+[`Service.Cone.forces_iff`](../lean/Unisono/Bellman/Service.lean)
+proves that retaining just minᵢ(aᵢ − f i) and maxᵢ(bᵢ − s i) implements
+these comparisons exactly over the reals. The empty state records
+that no target has passed. `Cone.clear_forces` proves by induction
+that the interval covers the primary feedback test, including the
+older position used at restart. This allows a sufficient condition
+on offers alone. Their times, clock estimates and buffer contents
+can be dependent under the joint prior. The test gives up the extra
+plays certified only by the retry.
+
 **Combining the counts.** A forced play can also witness an interval.
 Take the larger count per speaker before averaging. `Service.intervals_le`
 bounds this count by actual issued plays on every prefix. Let I be the
@@ -3501,6 +3532,15 @@ inequality to the device floor plus all accumulated decision losses.
 The `pace envelope gain` row evaluates the required play rate with
 the unresolved overlap term in T′ set to zero. This is the most
 favorable threshold for this bound.
+
+Let I₀ be `Service.coneRate`, using only the offers that pass the
+test above. `coneRate_le` proves I₀ ≤ I by comparing the counts
+at each speaker's actual cutoff, then taking the lower integrals and
+the liminf. `Transit.settledBetween_add_cone_le`, `excess_le_cone` and
+`controller_add_cone_le` give the corresponding comparisons with I₀.
+A lower bound on I₀ still needs the likelihood of sufficient room
+at a request given the earlier offers. In particular a finite replay
+does not establish a positive long-run rate.
 
 The receiver test beats silence if I exceeds T + c.roughness × A + L + M E.
 This condition on prior moments remains open. The evaluator's
@@ -4913,6 +4953,14 @@ increases, both weakly, and
 
     unpaidₜ(X) − unpaidₜ(Y) + spareₜ(Y) − spareₜ(X)
       ≤ p × ∑ⱼ (Nⱼ(Y) − Nⱼ(X)).
+
+The same inequality prices the simplification from the feedback
+test to comparisons between offers. `RequestBuffer.coneBalance_bounds`
+uses the latter commands for X and the full feedback guarantee for Y.
+The native `ConeBalance` row checks the sum of the increase in unpaid
+cost and the decrease in spare credit against this limit over the
+scored window. Both sets concern issued commands before the device
+deadline check.
 
 Thus the forced set gives an upper charge and a lower credit for
 the same receiver. The possible set gives the other endpoints.
