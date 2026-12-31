@@ -2697,14 +2697,15 @@ def outageLoad : K :=
   let work := queueMoments prior.linkLoadCap endpoints networkVariance prior.outageLoad prior.outage
   sMul queueModulationRatio work.1
 
-/-- Mean outage work per second in one direction, counting only
-routes inside both the wire and probe cutoffs. The network score
-affects the load and the base RTT on the same draw. -/
-def routeOutageLoad (pi bound : K) (pairs : Nat) : K :=
-  let l := prior.outageLoad
+/-- Both directed queues share the route score and the base RTT.
+Average work inside the cutoff before adding the slot boundary cost. -/
+def routeQueueLoad (pi bound : K) (pairs : Nat) (l : Unisono.Spec.Logit K) : K :=
   let score := Transit.gatedMoment pi l.slope bound pairs true
   let mean := sExp (sAdd (sAdd l.intercept s1) (sDiv (square l.sd) (sAdd s1 s1)))
-  sMin outageLoad (sMul queueModulationRatio (sMul (sMul prior.linkLoadCap score) mean))
+  sMul queueModulationRatio (sMul (sMul prior.linkLoadCap score) mean)
+
+def routeOutageLoad (pi bound : K) (pairs : Nat) : K :=
+  sMin outageLoad (routeQueueLoad pi bound pairs prior.outageLoad)
 
 /-- The reciprocal sum bounds the start rate even when one phase
 has almost all the mixture mass. -/
@@ -2719,17 +2720,28 @@ def separateOutageStarts (pi bound : K) (pairs : Nat) : K :=
 
 /-- Each sign of the half-logit tilts the route score differently.
 The two log-duration innovations have coefficient minus one half. -/
-def outageMixTerm (pi bound : K) (pairs : Nat) (a : K) : K :=
+def routeMixTerm (pi bound : K) (pairs : Nat) (a : K)
+    (l : Unisono.Spec.Logit K) (d : Unisono.Spec.Durations K) (sensitivity : K) : K :=
   let two := sAdd s1 s1
-  let l := prior.outageLoad
-  let d := prior.outage
-  let slope := sSub (sSub l.slope d.slope) (sMul a prior.stormMixSensitivity)
+  let slope := sSub (sSub l.slope d.slope) (sMul a sensitivity)
   let score := Transit.gatedMoment pi slope bound pairs true
   let center := sSub (sAdd (sAdd l.intercept s1) (sMul a prior.mixtureCenter))
     (sDiv (sAdd (sLog d.first) (sLog d.second)) two)
   let variance := sAdd (sAdd (square l.sd) (square (sMul a prior.mixtureWidth)))
     (sDiv (square d.logSd) two)
   sMul (sMul prior.linkLoadCap score) (sExp (sAdd center (sDiv variance two)))
+
+def outageMixTerm (pi bound : K) (pairs : Nat) (a : K) : K :=
+  routeMixTerm pi bound pairs a prior.outageLoad prior.outage prior.stormMixSensitivity
+
+/-- The FIFO pause mixture has no network slope in its logit. Its
+durations and load still depend on the network score. -/
+def routeFifoMoments (pi bound : K) (pairs : Nat) : K × K :=
+  let two := sAdd s1 s1
+  let half := sDiv s1 two
+  let phase := fun a => routeMixTerm pi bound pairs a prior.linkLoad prior.linkPause s0
+  let starts := sMul queueModulationRatio (sDiv (sAdd (phase half) (phase (sNeg half))) two)
+  (routeQueueLoad pi bound pairs prior.linkLoad, starts)
 
 /-- Lower-bound the weighted mean duration by twice the geometric
 mean of the two weighted durations. Take the smaller of the resulting
@@ -2775,11 +2787,14 @@ def shiftedPeriod (cfg : AlgConfig H R K) : K :=
 /-- If an outage catches an attempt, either the queue drains across
 the preceding interval or new work arrives. Moving the interval to a
 deterministic time costs one extra shifted period on each side. -/
-def slotExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+def exposureAt (cfg : AlgConfig H R K) (width load rate : K) : K :=
   let e := sExp maxClockLogRateK
   let period := shiftedPeriod cfg
-  let length := sAdd (sMul e (attemptSpan p d)) (sAdd period period)
+  let length := sAdd (sMul e width) (sAdd period period)
   sMul (sMul e e) (sAdd load (sMul rate length))
+
+def slotExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) : K :=
+  exposureAt cfg (attemptSpan p d) load rate
 
 /-- Mean MAC head-of-line work and starts per second on routes
 that still need a probe. Both phases use one duration mark, which
@@ -2803,6 +2818,16 @@ def legExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
     let (work,starts) := routeStallMoments pi bound pairs
     sAdd outage (slotExposure cfg p d work starts)
   else outage
+
+/-- Price both directed FIFO queues on the same paths as the MAC
+and outage bounds. The ping can reach the queue only during the
+first tick plus the link deadline if the sending host is timely. -/
+def fifoExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
+    (pairs : Nat) : K :=
+  let (load,rate) := routeFifoMoments pi bound pairs
+  let front := exposureAt cfg (replyLag p d) load rate
+  let back := slotExposure cfg p d load rate
+  sAdd (legExposure cfg p pi d bound pairs true) (sDiv (sAdd front back) (sAdd s1 s1))
 
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping

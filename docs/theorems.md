@@ -5242,7 +5242,7 @@ retains the mass of the event. Both the cutoff test and the work
 depend on X, so multiplying their marginal means would lose that
 dependence.
 
-[`unified_outage_inc_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+[`unified_link_inc_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
 integrates the independent load innovation and the time modulation
 while keeping this joint moment. The cutoff depends only on the
 static route draws. Within the event, the two phases of the switched
@@ -5409,7 +5409,7 @@ h and mixture width wₘ. Since v D₁ + (1 − v) D₂ ≥ 2√(v(1 − v)D₁D
 For either sign r = ±1/2, the dependence on X therefore changes the
 slope in the route moment. Both independent log-duration draws enter
 with coefficient −τ/2, contributing a combined variance τ²/2.
-[`unified_outage_jump_mix_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+[`unified_link_jump_mix_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
 integrates these terms under the full prior, giving
 
     T(r) = linkLoadCap × M(s − b − r h)
@@ -5550,7 +5550,7 @@ then has zero MAC backlog at the actual release time.
 
 The new count can leave fewer clear attempts and change the threshold
 t. For each history, [`historyShare`](../lean/Unisono/Bellman/ProbeExposure.lean)
-therefore compares the two full sums, each with its own O. Taking the
+therefore compares complete sums, each with its own O. Taking the
 smaller explicit charge and the smaller residual separately would
 need another proof.
 
@@ -5631,6 +5631,64 @@ full-prior bounds. V_full can conservatively be set to zero.
 Neither the extra budget nor the 1,811.74 equivalent slots/s
 saved in the probe allowance measures playback misses or proves
 a reduction of that size in the optimality gap.
+
+#### Including directed link pauses
+
+For a send at time s let v be the time the packet leaves its host.
+It reaches the loss and MAC tests at
+
+    r = v + backlog(linkPaused, v).
+
+For a one-way budget δ, if v − s > δ, host delay alone suffices
+to explain a late release. Otherwise an empty FIFO at v implies
+r = v. This is why the FIFO test can stop at the latest timely host
+departure, even when the packet may spend much longer on the link.
+
+Write x for the start of an attempt on the sender clock, t for the
+timer period and E for the maximum clock rate. The ping is sent by
+x + t. Since δ ≤ τₚ, a timely ping departure occurs by x + w₁,
+where w₁ = t + E τₚ. The reply can also wait for a peer timer.
+Its latest timely departure uses the full attempt length w.
+[`obstacle_of_attempt`](../lean/Unisono/Bellman/ProbeDrops.lean)
+uses these intervals on the actual path. On a clear attempt a late
+release requires a late host, and a late arrival following timely
+release has zero FIFO and MAC wait. The selection of clear slots
+still uses only the clocks and queues, before private packet draws.
+
+[`route_fifo`](../lean/Unisono/Bellman/ProbeOutage.lean) uses the same
+route moment M and mixture calculation as for outages, with
+`linkLoad` and `linkPause` in place of `outageLoad` and `outage`.
+The FIFO mixture logit has h = 0 in T(r). The load and durations
+retain their own network slopes s and b. Write a and σ for the
+FIFO load intercept and innovation scale. The extra contribution
+per attempt summed over the two directions is
+
+    ρ_fifo = queueModulationRatio × linkLoadCap × M(s) × exp(a + 1 + σ²/2)
+    λ_fifo = queueModulationRatio × (T(1/2) + T(−1/2)) / 2
+    L_fifo(v) = E² × (ρ_fifo + λ_fifo × (E × v + 2γ))
+    extra = L_fifo(w₁) + L_fifo(w).
+
+[`lattice_rate`](../lean/Unisono/Bellman/ProbeExposure.lean) sums
+these allowances over the same history, including the boundary
+terms for moving each slot to deterministic time. This applies over
+the full prior and allows the two queues to be dependent. The affine
+payment uses the count of slots touched by any selected queue.
+A slot touched by several queues still rules out only one attempt.
+
+In the same example, the Float `request fifo` row adds 8,225.90
+equivalent output slots/s and saves 1,856.29 slots/s compared with
+charging the full attempt length in both directions. The total for
+queues and private draws is 11,779.78 slots/s. Recompute the count
+and residual O_fifo using the new deadline test. The resulting
+condition for savings, with coefficients rounded for display, is
+
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 5,741.76 + V_full.
+
+The same probe allowance enters
+[`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).
+The deadline test removes FIFO pauses from the unexplained delay.
+Host queues, storm losses and slow delivery after release can still
+cause failures. The remaining terms have no joint numerical guarantee.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1

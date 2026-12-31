@@ -866,9 +866,22 @@ failures and excess clock error together must cost less than 13,767.76
 units/s to establish savings over silence. This uses service before
 credit for buffer increases. Deducting that credit and paying a
 separate allowance for those increases leaves 13,755.03 units/s.
-The first comparison is always at least as strong. Changing the grid
-changes which failures remain. The proof compares all four complete
-bounds, each with its own unresolved costs.
+The first comparison is always at least as strong.
+
+The [`request fifo` rows](docs/theorems.md#including-directed-link-pauses)
+also cover pauses between leaving the host and reaching the network
+interface. For the outgoing ping, the host must release it within the
+one-way deadline or the host alone explains the delay. This shortens
+the queue window and saves 1,856.29 slots/s over using the whole
+round trip for both directions. The resulting allowance for the queues and
+private packet draws is 11,779.78 slots/s.
+
+With credit for the full source prefix, that leaves 5,741.76 units/s
+plus spare delivery credit for service costs, the remaining probe
+failures and excess clock error. Each choice of history and queues
+changes which failures remain. The proof takes the least of the six
+complete bounds. A positive budget alone does not establish savings
+over silence.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

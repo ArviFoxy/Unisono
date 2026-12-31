@@ -467,16 +467,6 @@ private theorem outageLoad_eq : (outageLoad : ℝ) = QueueModulation.ratio * fpO
     queueModulationRatio,QueueModulation.ratioAt_real]
   rfl
 
-omit support [DecidableEq H] in
-private theorem route_load_eq (B : ℝ) (pairs : ℕ) :
-    routeOutageLoad Real.pi B pairs = min (QueueModulation.ratio * fpOutageLoad)
-      (QueueModulation.ratio * (pop.linkLoadCap *
-        Transit.gatedMoment Real.pi pop.outageLoad.slope B pairs true *
-        Real.exp (pop.outageLoad.intercept + 1 + pop.outageLoad.sd ^ 2 / 2))) := by
-  rw [routeOutageLoad,outageLoad_eq,queueModulationRatio,QueueModulation.ratioAt_real,
-    show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
-  rfl
-
 private theorem route_moment {i j : H} (hij : i ≠ j) (α B : ℝ) (pairs : ℕ) :
     (∫⁻ θ, ENNReal.ofReal (({θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}).indicator (fun x =>
       Real.exp (α * PathSample.xiPairNet (extractHyper x) i j)) θ)
@@ -527,23 +517,39 @@ theorem route_stalls {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
   exact ⟨hw,mul_nonneg hw (mul_nonneg (one_div_pos.mpr hd).le (Real.exp_pos _).le),fun _ _ h =>
     unified_stall_inc_and_jump_on_le hij event he hs hm (route_moment hij α B pairs) h⟩
 
+private theorem route_queue_inc (queue : LinkQueue) {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    0 ≤ routeQueueLoad Real.pi B pairs queue.load ∧ ∀ s t, s ≤ t →
+    (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+      ENNReal.ofReal (queue.work i j q t - queue.work i j q s)) p ∂μ) ≤
+        ENNReal.ofReal (routeQueueLoad Real.pi B pairs queue.load * (t-s)) := by
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hs := gated_pair_reads (R := R) hij queue.load.slope B measurable_id
+  have a := Transit.pair_score (R := R) hij queue.load.slope B pairs
+  have hint := route_moment (R := R) hij queue.load.slope B pairs
+  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  have eq : routeQueueLoad Real.pi B pairs queue.load = QueueModulation.ratio *
+      (pop.linkLoadCap * Transit.gatedMoment Real.pi queue.load.slope B pairs true *
+        Real.exp (queue.load.intercept + 1 + queue.load.sd ^ 2 / 2)) := by
+    rw [routeQueueLoad,queueModulationRatio,QueueModulation.ratioAt_real,
+      show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq]
+    rfl
+  rw [eq]
+  exact ⟨mul_nonneg QueueModulation.ratio_mem.1.le
+    (mul_nonneg (mul_nonneg hc a.pos) (Real.exp_pos _).le),fun _ _ h =>
+      unified_link_inc_on_le queue hij event he hs a.pos hint h⟩
+
 theorem route_inc {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     0 ≤ routeOutageLoad Real.pi B pairs ∧ ∀ s t, s ≤ t →
     (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
       ENNReal.ofReal (linkWork i j q t - linkWork i j q s)) p ∂μ) ≤
         ENNReal.ofReal (routeOutageLoad Real.pi B pairs * (t-s)) := by
-  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
-  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
-  have hs := gated_pair_reads (R := R) hij pop.outageLoad.slope B measurable_id
-  have a := Transit.pair_score (R := R) hij pop.outageLoad.slope B pairs
-  have hint := route_moment (R := R) hij pop.outageLoad.slope B pairs
-  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
-  rw [route_load_eq]
-  refine ⟨le_min (mul_nonneg QueueModulation.ratio_mem.1.le fpOutageLoad_nonneg)
-    (mul_nonneg QueueModulation.ratio_mem.1.le
-      (mul_nonneg (mul_nonneg hc a.pos) (Real.exp_pos _).le)),fun s t h => ?_⟩
+  obtain ⟨hn,hi⟩ := route_queue_inc (R := R) .outage hij B pairs
+  rw [routeOutageLoad,outageLoad_eq]
+  refine ⟨le_min (mul_nonneg QueueModulation.ratio_mem.1.le fpOutageLoad_nonneg) hn,fun s t h => ?_⟩
+  change _ ≤ ENNReal.ofReal (min _ _ * _)
   rw [min_mul_of_nonneg _ _ (sub_nonneg.mpr h),ENNReal.ofReal_min]
-  refine le_min ?_ (unified_outage_inc_on_le hij event he hs a.pos hint h)
+  refine le_min ?_ (hi s t h)
   exact le_trans (lintegral_mono fun p => Set.indicator_le_self' (fun _ _ => zero_le) p)
     (unified_outage_inc_and_jump_le_modulated i j h).1
 
@@ -572,6 +578,37 @@ private theorem separate_jump {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) 
   refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le (by positivity),fun s t h => ?_⟩
   exact unified_outage_jump_on_le hij event he hx hm (route_moment hij α B pairs) h
 
+private theorem route_mixed_jump (queue : LinkQueue) {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let term := fun a => routeMixTerm Real.pi B pairs a queue.load queue.duration queue.sensitivity
+    let rate := QueueModulation.ratio * ((term (1/2) + term (-(1/2)))/2)
+    0 ≤ rate ∧ ∀ s t, s ≤ t →
+      μ {p | p ∈ Transit.gate i j B ∧ queue.work i j p s < queue.work i j p t} ≤
+        ENNReal.ofReal (rate * (t-s)) := by
+  intro term rate
+  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
+  let α (a : ℝ) := queue.load.slope - queue.duration.slope - a * queue.sensitivity
+  let b (a : ℝ) := Transit.gatedMoment Real.pi (α a) B pairs true
+  have hb (a) : 0 ≤ b a := (Transit.pair_score (R := R) hij (α a) B pairs).pos
+  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hm (a : ℝ) : term a = pop.linkLoadCap * b a *
+      Real.exp (queue.load.intercept + 1 + a * pop.mixtureCenter -
+        (Real.log queue.duration.first + Real.log queue.duration.second)/2 +
+        (queue.load.sd^2 + (a * pop.mixtureWidth)^2 + queue.duration.logSd^2/2)/2) := by
+    unfold term
+    rw [routeMixTerm,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq,sq,sq]
+    rfl
+  have hn (a) : 0 ≤ term a := by
+    rw [hm]
+    exact mul_nonneg (mul_nonneg hc (hb a)) (Real.exp_pos _).le
+  refine ⟨mul_nonneg QueueModulation.ratio_mem.1.le
+    (div_nonneg (add_nonneg (hn _) (hn _)) (by norm_num)), fun s t h => ?_⟩
+  unfold rate
+  rw [hm,hm]
+  exact unified_link_jump_mix_on_le queue hij event he
+    (fun a => gated_pair_reads hij (α a) B measurable_id) hb
+    (fun a => route_moment hij (α a) B pairs) h
+
 /-- Keep the event and the two exponential tilts together. Either bound
 pays for every increase of incoming work. Only the public inputs
 determine which allowance is smaller. -/
@@ -579,21 +616,6 @@ theorem route_jump {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     0 ≤ routeOutageStarts Real.pi B pairs ∧ ∀ s t, s ≤ t →
       μ {p | p ∈ Transit.gate i j B ∧ linkWork i j p s < linkWork i j p t} ≤
         ENNReal.ofReal (routeOutageStarts Real.pi B pairs * (t-s)) := by
-  let event := {θ : HyperSpace H R | baseRtt (extractHyper θ) i j ≤ B}
-  let α (a : ℝ) := pop.outageLoad.slope - pop.outage.slope - a * pop.stormMixSensitivity
-  let b (a : ℝ) := Transit.gatedMoment Real.pi (α a) B pairs true
-  have hb (a) : 0 ≤ b a := (Transit.pair_score (R := R) hij (α a) B pairs).pos
-  have he : MeasurableSet event := measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
-  have hc := (support.fractions pop.linkLoadCap (by simp [WorldPrior.fractions])).1.le
-  have hm (a : ℝ) : outageMixTerm Real.pi B pairs a = pop.linkLoadCap * b a *
-      Real.exp (pop.outageLoad.intercept + 1 + a * pop.mixtureCenter -
-        (Real.log pop.outage.first + Real.log pop.outage.second)/2 +
-        (pop.outageLoad.sd^2 + (a * pop.mixtureWidth)^2 + pop.outage.logSd^2/2)/2) := by
-    rw [outageMixTerm,show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two,sq,sq,sq]
-    rfl
-  have hn (a) : 0 ≤ outageMixTerm Real.pi B pairs a := by
-    rw [hm]
-    exact mul_nonneg (mul_nonneg hc (hb a)) (Real.exp_pos _).le
   have heq : routeOutageStarts Real.pi B pairs = min (separateOutageStarts Real.pi B pairs)
       (QueueModulation.ratio * ((outageMixTerm Real.pi B pairs (1/2) +
         outageMixTerm Real.pi B pairs (-(1/2)))/2)) := by
@@ -602,12 +624,31 @@ theorem route_jump {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
     rfl
   rw [heq]
   obtain ⟨h₁,h₂⟩ := separate_jump (R := R) hij B pairs
-  refine ⟨le_min h₁ (mul_nonneg QueueModulation.ratio_mem.1.le
-    (div_nonneg (add_nonneg (hn _) (hn _)) (by norm_num))), fun s t h => ?_⟩
-  rw [min_mul_of_nonneg _ _ (sub_nonneg.mpr h),ENNReal.ofReal_min,hm,hm]
-  exact le_min (h₂ s t h) (unified_outage_jump_mix_on_le hij event he
-    (fun a => gated_pair_reads hij (α a) B measurable_id) hb
-    (fun a => route_moment hij (α a) B pairs) h)
+  obtain ⟨hn,hi⟩ := route_mixed_jump (R := R) .outage hij B pairs
+  refine ⟨le_min h₁ hn,fun s t h => ?_⟩
+  rw [min_mul_of_nonneg _ _ (sub_nonneg.mpr h),ENNReal.ofReal_min]
+  exact le_min (h₂ s t h) (hi s t h)
+
+/-- A busy directed FIFO after departure from the host adds waiting
+time before both the loss test and the MAC queue. -/
+def fifoWork (i j : H) (p : U) : Time → ℝ :=
+  PathSample.linkPaused (extractHyper p.1) (extractDyn p.2) i j
+
+/-- Unnormalized work and start rates on the same route event.
+Only the mixture logit is independent of the static network score. -/
+theorem route_fifo {i j : H} (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    let rate := routeFifoMoments Real.pi B pairs
+    0 ≤ rate.1 ∧ 0 ≤ rate.2 ∧ ∀ s t, s ≤ t →
+      (∫⁻ p : U, (Transit.gate i j B).indicator (fun q =>
+        ENNReal.ofReal (fifoWork i j q t - fifoWork i j q s)) p ∂μ ≤
+          ENNReal.ofReal (rate.1 * (t-s))) ∧
+      μ {p | p ∈ Transit.gate i j B ∧ fifoWork i j p s < fifoWork i j p t} ≤
+        ENNReal.ofReal (rate.2 * (t-s)) := by
+  obtain ⟨hn,hi⟩ := route_queue_inc (R := R) .fifo hij B pairs
+  obtain ⟨hr,hj⟩ := route_mixed_jump (R := R) .fifo hij B pairs
+  rw [routeFifoMoments,queueModulationRatio,QueueModulation.ratioAt_real,
+    show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
+  exact ⟨hn,hr,fun s t h => ⟨hi s t h,hj s t h⟩⟩
 
 /-- Service in the admission history on a fixed set of routes. -/
 def routeWork (i j : H) (A : Set U) (p : U) (n : ℕ) : ℝ≥0∞ :=
@@ -785,11 +826,11 @@ local notation "rs" p:max => Clock.read (World.clock (unifiedWorld dep p) dep.se
 
 /-- Probe slots with an obstruction even though neither outage queue
 is busy at the observed time. All starts use the sender clock. -/
-def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) (stalls : Bool := false) : Prop :=
+def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) (screen : ProbeScreen := .outage) : Prop :=
     (∀ x ∈ other, ∀ y ∈ other, x < y → x + attemptSpan tp d ≤ y) ∧
     (∀ x ∈ other, l ≤ x ∧ x + attemptSpan tp d < l + probeWindow tp ∧
       ∃ s, x < (rs p) s ∧ (rs p) s ≤ x + attemptSpan tp d ∧
-        routeObstacle dep r p z d forward s stalls ∧
+        routeObstacle dep r p z d forward s screen ∧
         backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0)
 
 /-- A test on the physical trajectory alone. All the observations must
@@ -988,14 +1029,14 @@ private theorem riseScan_of_levels (p : U) {h B l : ℝ} {n j : ℕ} {levels : F
 
 /-- Disjoint failures witnessed while both directed link queues
 are empty, on a route inside both cutoffs. -/
-def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (stalls : Bool := false)
+def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (screen : ProbeScreen := .outage)
     (purpose : ProbeUse := .admission) : Prop :=
   j₀ ≠ i₀ ∧ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut ∧
   ∀ forward ≤ d, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r purpose ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
     l + probeWindow tp ≤ searchRight dep la c kn r purpose
       ((rs p) ((unifiedWorld dep p).source.capture n)) ∧
-    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other stalls
+    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other screen
 
 /-- If fewer than j rises occur, a minimum number of disjoint
 attempts in a common quarter must have another physical obstruction. -/

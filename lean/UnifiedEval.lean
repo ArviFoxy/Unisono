@@ -5763,6 +5763,20 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.legExposure cfg test pi 0 gate 6 false) chance &&
       close (ProbeGrid.legExposure cfg test pi 0 gate 6 true) (chance + stallExposure))
     "the RTT cutoff keeps stall work and starts on the same paths, and duration changes only starts"
+  let (fifoLoad,fifoStarts) := ProbeGrid.routeFifoMoments pi gate 6
+  let longPause :=
+    let prior := population.linkPause
+    let _p : WorldPrior Float := {population with
+      stormMixSensitivity := 0
+      linkPause := {prior with first := 2*prior.first, second := 2*prior.second}}
+    ProbeGrid.routeFifoMoments pi gate 6
+  let withQueues := ProbeGrid.fifoExposure cfg test pi 0 gate 6
+  check (ProbeGrid.routeFifoMoments pi 0 6 == (0,0) && 0 < fifoLoad && 0 < fifoStarts &&
+      close fifoLoad longPause.1 && close fifoStarts (2*longPause.2) &&
+      close withQueues (chance + stallExposure +
+        fast^2 * (fifoLoad + fifoStarts * (fast*(test.tick+width)/2 + 2*γ))) &&
+      withQueues < chance + stallExposure + ProbeGrid.slotExposure cfg test 0 fifoLoad fifoStarts)
+    "only timely host releases can reach a FIFO pause on the outgoing leg, and doubling durations halves starts"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
       close (ProbeGrid.releaseWindow cfg test 0 + test.tick) release &&
@@ -11531,6 +11545,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut withoutGate := 0.0
       let mut headerPrice := 0.0
       let mut headerStalls := 0.0
+      let mut headerFifo := 0.0
+      let mut fullWidth := 0.0
       let mut headerInfo := #[]
       let mut profiles := #[]
       for r in List.finRange R do
@@ -11554,6 +11570,14 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
           throw (IO.userError "Invalid header exposure price")
         headerPrice := headerPrice + amount
         headerStalls := headerStalls + extended
+        let (fifoLoad,fifoStarts) := ProbeGrid.routeFifoMoments pi gate pairs
+        let both := ProbeGrid.combinedShare slots (ProbeGrid.fifoExposure cfg p pi d gate pairs) row
+        let wide := ProbeGrid.combinedShare slots (including + ProbeGrid.slotExposure cfg p d fifoLoad fifoStarts) row
+        unless [fifoLoad,fifoStarts,both,wide].all (fun x => x.isFinite && 0 ≤ x) &&
+            extended ≤ both && (both ≤ wide || agrees both wide) && wide ≤ 1 do
+          throw (IO.userError "Invalid FIFO pause exposure")
+        headerFifo := headerFifo + both
+        fullWidth := fullWidth + wide
         let mut clearTest := 0
         let mut coveredAt := n+1
         for t in [:n+1] do
@@ -11615,6 +11639,13 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerStalls) 6} " ++
         String.intercalate ", " headerInfo.toList ++
         " (fresh service, other obstacles and clock overlap open)")
+      headerFifo := headerFifo / R.toFloat
+      fullWidth := fullWidth / R.toFloat
+      let balance := baseRoom + switchRate cfg p 0 + rounding - outageCost * headerFifo
+      IO.println (s!"{label} request fifo at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"extra slots/s {fmtF (fast*(headerFifo-headerStalls)) 6} total slots/s {fmtF (fast*headerFifo) 6} " ++
+        s!"saved slots/s {fmtF (fast*(fullWidth-headerFifo)) 6} full source {fmtF balance 6} " ++
+        "(service, obstacles without link pauses or MAC stalls and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate
