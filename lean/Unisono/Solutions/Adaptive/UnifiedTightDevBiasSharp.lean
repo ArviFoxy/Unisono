@@ -313,7 +313,7 @@ def fpPBiasHostCvar : ℝ :=
 /-- Squared envelope with separate windows for regime selection and new work. -/
 def fpPBiasBacklogSq (B W_reg W_inc : ℝ) : ℝ :=
   fpPBiasTanhSq * (1 + fpHostSwRateMean * W_reg)
-    * (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar)
+    * (2 * B * (backlogFactor law.hostLoadCap * fpPBiasHostCvar)
       + 2 * B * W_inc * fpPBiasHostLoadInc)
 
 omit support in
@@ -329,17 +329,17 @@ theorem pauseWindow_real (B Wr Wi : ℝ) :
     pauseWindow (B, Wr, Wi) = fpPBiasBacklogSq B Wr Wi := by
   have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
   unfold pauseWindow fpPBiasBacklogSq
-  simp only [two, pauseMoments_real, regimeCountMoments_real, sq]
+  simp only [two, pauseMoments_real, regimeCountMoments_real]
   rfl
 
 private theorem pause_nonneg :
-    0 ≤ fpPBiasHostLoad ∧ 0 ≤ fpPBiasHostLoadInc ∧ 0 ≤ fpPBiasHostCvar := by
+    0 ≤ fpPBiasHostLoadInc ∧ 0 ≤ fpPBiasHostCvar := by
   have hc := hostCap_mem.1
   have hd₁ : 0 < law.osPause.first := support.positive _ (by simp [WorldPrior.positiveInputs])
   have hd₂ : 0 < law.osPause.second := support.positive _ (by simp [WorldPrior.positiveInputs])
   have hr := QueueModulation.ratio_mem.1
   unfold fpPBiasHostLoadInc fpPBiasHostCvar fpPBiasHostLoad
-  exact ⟨by positivity, by positivity, by positivity⟩
+  exact ⟨by positivity, by positivity⟩
 
 theorem fpPBiasBacklogSq_nonneg {B W_reg W_inc : ℝ} (hB : 0 ≤ B) (hWr : 0 ≤ W_reg) (hWi : 0 ≤ W_inc) :
     0 ≤ fpPBiasBacklogSq B W_reg W_inc := by
@@ -347,7 +347,7 @@ theorem fpPBiasBacklogSq_nonneg {B W_reg W_inc : ℝ} (hB : 0 ≤ B) (hWr : 0 �
   have hfac := hostFactor_pos
   have h1 := fpTanhSqBound_pos.le
   have h2 := fpHostSwRateMean_nonneg
-  obtain ⟨hp, hi, hv⟩ := pause_nonneg
+  obtain ⟨hi, hv⟩ := pause_nonneg
   positivity
 
 /-- Window-uniform squared envelope for `(pBias(m) * backlog (hostPaused h) q)^2` over
@@ -616,7 +616,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
         W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (min B (backlog (PathSample.hostPaused (extractHyper p.1) (extractDyn p.2) h) (τ_lo p)) ^ 2)
         ∂unifiedMeasure
-      ≤ ENNReal.ofReal (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
+      ≤ ENNReal.ofReal (2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure := by
   let Ph := isHostPauseHyperCoord (R := R) h
   let Pd := isHostPauseDynCoord (R := R) h
@@ -727,8 +727,6 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
       _ ≤ 2 * (L_cap θ m * (mean₁ θ m + mean₂ θ m)) := by gcongr
       _ = 2 * (L_cap θ m * mean₁ θ m + L_cap θ m * mean₂ θ m) := by ring
       _ = _ := by rw [hm1_e, hm2_e]
-  have hL_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (L_cap θ m) ∂hyperMeasure ≤ ENNReal.ofReal fpPBiasHostLoad :=
-    fun m => pausePeak_int h m
   have hV_int : ∀ m, ∫⁻ θ, ENNReal.ofReal (V_cap θ m) ∂hyperMeasure
       ≤ ENNReal.ofReal (2 * fpPBiasHostCvar) := fun m => by
     have h3e : ∀ (idx : HostDraw) (c₀ : ℝ), idx ≠ HostDraw.pauseLoad → 0 ≤ c₀ →
@@ -764,7 +762,6 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     (hWp_m := hWo_m.mul (ENNReal.measurable_ofReal.comp (Real.measurable_exp.comp
       (measurable_const.mul hxi_m))))
     (hZ_m := hbl_m) (hZ_nn := fun p => backlog_nonneg _ _) hB
-    (by unfold fpPBiasHostLoad; positivity)
     (mul_nonneg hostFactor_pos.le (by unfold fpPBiasHostCvar; positivity))
     fun t ht _ => ?_
   have hraw := switchedCox_unified_weighted_backlog_gt_le Ph Pd
@@ -800,23 +797,14 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
     (fun v_d m => hostPaused_cells_law_sh h 1 m v_d)
     hWo_m hWo_ind (fun _ => (Real.exp_pos _).le)
     (Real.measurable_exp.comp (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))))
-    (L_cap := L_cap) (V_cap := V_cap) (E_load := fpPBiasHostLoad) (C_var := fpPBiasHostCvar)
-    (fun _ _ => by dsimp only [L_cap, pausePeak]; positivity) (fun _ _ => by dsimp only [V_cap]; positivity)
-    (by unfold fpPBiasHostLoad; positivity) (by unfold fpPBiasHostCvar; positivity)
-    hL_le hV_le
-    (fun m u v₁ v₂ => by
-      dsimp only [L_cap, pausePeak]
-      rw [hcoord_Ph (show Ph (.xiHostOs h) from rfl) u v₁ v₂,
-        hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseLoad m) from ⟨rfl, by decide⟩) u v₁ v₂])
+    (V_cap := V_cap) (C_var := fpPBiasHostCvar)
+    (by unfold fpPBiasHostCvar; positivity) hV_le
     (fun m u v₁ v₂ => by
       dsimp only [V_cap]
       rw [hcoord_Ph (show Ph (.xiHostOs h) from rfl) u v₁ v₂,
         hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseLoad m) from ⟨rfl, by decide⟩) u v₁ v₂,
         hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseFirst m) from ⟨rfl, by decide⟩) u v₁ v₂,
         hcoord_Ph (show Ph (.hostRegimeParam h HostDraw.pauseSecond m) from ⟨rfl, by decide⟩) u v₁ v₂])
-    (fun m => measurable_const.mul (Real.measurable_exp.comp
-      ((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
-        (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R))))))
     (fun m => measurable_const.mul
       ((measurable_const.mul (Real.measurable_exp.comp
         (((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
@@ -826,7 +814,7 @@ private theorem pbias_termA_le (h : H) {B : ℝ} (hB : 0 ≤ B)
         (((measurable_const.add (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R)))).add
           (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseLoad m : HyperCoord H R)))).add
           (measurable_const.mul (measurable_pi_apply (HyperCoord.hostRegimeParam h HostDraw.pauseSecond m : HyperCoord H R))))))))
-    hL_int hV_int hlo_ind ht (by
+    hV_int hlo_ind ht (by
       have hX_sc : ∀ p : UnifiedSpace H R, switchedCox (sw p.1) (lamSw p.1) (rate₁ p.1) (rate₂ p.1)
           (mean₁ p.1) (mean₂ p.1) (fun m => pausedPath (p.2 (.hostPauseCells h 0 m)))
           (fun m => pausedPath (p.2 (.hostPauseCells h 1 m))) = X p :=
@@ -957,7 +945,7 @@ private theorem pbias_termB_le (h : H) {B W_inc : ℝ} (hB : 0 ≤ B)
     hWo_m hWo_ind (fun _ => (Real.exp_pos _).le)
     (Real.measurable_exp.comp (measurable_const.mul (measurable_pi_apply (HyperCoord.xiHostOs h : HyperCoord H R))))
     (L_u := L_u) (E_load := fpPBiasHostLoadInc) (W := W_inc)
-    pause_nonneg.2.1
+    pause_nonneg.1
     hLu_le
     (fun m u_t u v₁ v₂ => by
       dsimp only [L_u, pauseNow, pausePeak]; unfold PathSample.hostGP PathSample.logNorm extractHyper extractHyperCoord; dsimp only
@@ -1327,7 +1315,7 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
   have hTermA : ∫⁻ p : UnifiedSpace H R,
         W_out p * ENNReal.ofReal (Real.exp ((2 * law.pauseBias.slope) * p.1 (.xiHostOs h)))
           * ENNReal.ofReal (min B (backlog (X p) (τ_lo p)) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (B ^ 2 * fpPBiasHostLoad + 2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
+      ≤ ENNReal.ofReal (2 * B * (backlogFactor WorldPrior.hostLoadCap * fpPBiasHostCvar))
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure :=
     pbias_termA_le h hB hlo_m hWo_m hWo_ind hlo_ind
   have hTermB : ∫⁻ p : UnifiedSpace H R,
@@ -1354,7 +1342,7 @@ theorem unified_devPBiasBlWinSq_le (dep : Deployment H R) (x : Option (Fin R))
       (ENNReal.measurable_ofReal.comp ((measurable_const.min hbl_m).pow_const 2))
   rw [lintegral_add_left hm_tA]
   have hfac := hostFactor_pos
-  obtain ⟨hp, hi, hv⟩ := pause_nonneg
+  obtain ⟨hi, hv⟩ := pause_nonneg
   have hsum_ab := add_le_add hTermA hTermB
   rw [← add_mul, ← ENNReal.ofReal_add (by positivity)
     (by positivity)] at hsum_ab
@@ -1371,7 +1359,7 @@ section SharpDevBiasStepWindowL2
 
 set_option linter.concreteInstances false
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel (backlogFactor biasWindow)
-open Unisono.Solutions.Adaptive.Unified (biasLoad_reads biasMean_reads biasLoad_le biasRate_le
+open Unisono.Solutions.Adaptive.Unified (biasLoad_reads biasMean_reads biasRate_le
   biasLoadDuration_le fpDevBias_pos biasMoments_real biasLoadDuration)
 variable [pop : WorldPrior ℝ]
 
@@ -1384,13 +1372,13 @@ theorem fpDevBiasCvarSharp_pos [TimingSupport pop] : 0 < fpDevBiasCvarSharp :=
 /-- The lookback balances old work against new starts. The weighted
 activity contribution cannot exceed the total window weight. -/
 def fpDevBiasWinProb (W : ℝ) : ℝ :=
-  min 1 (fpDevBiasLoad + 2 * Real.sqrt (backlogFactor pop.biasCap * fpDevBiasCvarSharp * fpDevBiasRate)
+  min 1 (2 * Real.sqrt (backlogFactor pop.biasCap * fpDevBiasCvarSharp * fpDevBiasRate)
     + fpDevBiasRate * W)
 
 theorem fpDevBiasWinProb_nonneg [TimingSupport pop] {W : ℝ} (hW : 0 ≤ W) :
     0 ≤ fpDevBiasWinProb W :=
-  le_min zero_le_one (add_nonneg (add_nonneg fpDevBiasLoad_nonneg
-    (mul_nonneg (by norm_num) (Real.sqrt_nonneg _))) (mul_nonneg fpDevBiasRate_nonneg hW))
+  le_min zero_le_one (add_nonneg (mul_nonneg (by norm_num) (Real.sqrt_nonneg _))
+    (mul_nonneg fpDevBiasRate_nonneg hW))
 
 theorem biasWindow_real (W : ℝ) : biasWindow W =
     (fpDevBiasWinProb W, fpDevBiasAmpSq * fpDevBiasWinProb W * (1 + fpHostSwRateMean * W)) := by
@@ -1795,11 +1783,9 @@ theorem unified_devBiasStepWinSq_le [hs : TimingSupport pop] [DecidableEq H] (de
     intro c hc
     obtain rfl := Set.mem_singleton_iff.mp hc
     exact hcoord_Ph (show Ph (.devBiasParam x BiasDraw.duration m) from ⟨rfl, Or.inr rfl⟩) u v₁ v₂
-  have hloadNN : ∀ θ m, 0 ≤ load θ m :=
-    fun _ _ => mul_nonneg hcap.1.le (sigmoid_pos _).le
   -- Term A: `W_0 < backlog (X p) (τ_s p)`
   have hTermA : ∫⁻ p : UnifiedSpace H R, W_out p * EvA.indicator (fun _ => (1 : ℝ≥0∞)) p ∂unifiedMeasure
-      ≤ ENNReal.ofReal (fpDevBiasLoad + backlogFactor pop.biasCap * fpDevBiasCvarSharp / W_0)
+      ≤ ENNReal.ofReal (backlogFactor pop.biasCap * fpDevBiasCvarSharp / W_0)
         * ∫⁻ p : UnifiedSpace H R, W_out p ∂unifiedMeasure := by
     let V_cap : HyperSpace H R → ℤ → ℝ := fun θ m => 2 * (load θ m * mean θ m)
     have hL_le : ∀ θ m u, (1 : ℝ) * (mean θ m * rate θ m u + mean θ m * rate θ m u) ≤ load θ m := by
@@ -1845,13 +1831,10 @@ theorem unified_devBiasStepWinSq_le [hs : TimingSupport pop] [DecidableEq H] (de
         exact h.trans (mul_le_of_le_one_right hcap.1.le (sigmoid_lt_one _).le))
       (cell₁ := fun ω m => ω (.devBiasCells x 0 m)) (cell₂ := fun ω m => ω (.devBiasCells x 1 m))
       hcell_ind (hcell_law 0) (hcell_law 1) hWo_m hWo_ind (fun _ => zero_le_one) measurable_const
-      (L_cap := load) (V_cap := V_cap) (E_load := fpDevBiasLoad) (C_var := fpDevBiasCvarSharp)
-      hloadNN (fun θ m => mul_nonneg (by norm_num) (mul_nonneg (hloadNN θ m) (PathSample.logNorm_pos _ _ _).le))
-      fpDevBiasLoad_nonneg fpDevBiasCvarSharp_pos.le hL_le hV_le hloadOnly
+      (V_cap := V_cap) (C_var := fpDevBiasCvarSharp) fpDevBiasCvarSharp_pos.le hV_le
       (fun m u v₁ v₂ => by dsimp only [V_cap]; rw [hloadOnly m u v₁ v₂, hmeanOnly m u v₁ v₂])
-      (fun m => (biasLoad_reads dep x m).meas)
       (fun m => measurable_const.mul ((biasLoad_reads dep x m).meas.mul (biasMean_reads x m).meas))
-      (biasLoad_le dep x) hV_int hs_ind hW0_pos hEvA_m
+      hV_int hs_ind hW0_pos hEvA_m
     have hX_sc : ∀ p : UnifiedSpace H R, switchedCox (sw p.1) (lamSw p.1) (rate p.1) (rate p.1)
         (mean p.1) (mean p.1) (fun m => pausedPath (p.2 (.devBiasCells x 0 m)))
         (fun m => pausedPath (p.2 (.devBiasCells x 1 m))) = X p :=
@@ -1924,7 +1907,7 @@ theorem unified_devBiasStepWinSq_le [hs : TimingSupport pop] [DecidableEq H] (de
       hWo_m.mul (measurable_const.indicator hEvA_m)
     rw [lintegral_add_left hma]
     refine (add_le_add hTermA hTermB).trans_eq ?_
-    rw [← add_mul, ← ENNReal.ofReal_add (by have := fpDevBiasLoad_nonneg; have := fpDevBiasCvarSharp_pos; positivity)
+    rw [← add_mul, ← ENNReal.ofReal_add (by have := fpDevBiasCvarSharp_pos; positivity)
       (mul_nonneg fpDevBiasRate_nonneg (by linarith))]
     congr 2
     have hrate_pos : 0 < fpDevBiasRate := fpDevBias_pos.2.1

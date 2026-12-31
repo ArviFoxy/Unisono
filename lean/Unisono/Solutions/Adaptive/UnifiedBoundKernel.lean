@@ -412,10 +412,11 @@ def biasMoments : K × K × K × K :=
    sMul (sMul prior.biasCap d.median) shifted,
    sMul (squared a.median) (sExp (sMul two (squared a.logSd))))
 
-/-- The backlog proof partitions the past geometrically with ratio
-2 / (1 + cap). The variance allowance grows as the spare capacity shrinks. -/
+/-- The backward maximum charges each increment's variance once. The
+exponential mark second moment contributes two, and the linear boundary
+has slope equal to the spare capacity. -/
 def backlogFactor (cap : K) : K :=
-  sDiv (sMul (sQ 4 1) (sAdd s1 cap)) (squared (sSub s1 cap))
+  sDiv (sQ 2 1) (sSub s1 cap)
 
 /-- Count the initial regime and all subsequent redraws over a fixed interval.
 The squared intensity has a different lognormal tilt from the mean. -/
@@ -454,10 +455,10 @@ def beaconWindowMoment (pi b width : K) (k : Nat) : K :=
 /-- Bound the weighted active fraction and squared timestamp excursion for a
 window of the given duration. Activity may span multiple host regimes. -/
 def biasWindow (width : K) : K × K :=
-  let (load, rate, workDuration, amplitudeSq) : K × K × K × K := biasMoments
+  let (_, rate, workDuration, amplitudeSq) : K × K × K × K := biasMoments
   let variance := sMul (backlogFactor prior.biasCap) workDuration
   let overlap := sMul (sQ 2 1) (AlgScalar.sqrt (sMul variance rate))
-  let active := sMin s1 (sAdd (sAdd load overlap) (sMul rate width))
+  let active := sMin s1 (sAdd overlap (sMul rate width))
   let count := (regimeCountMoments prior.hostSwitchRate width).1
   (active, sMul (sMul amplitudeSq active) count)
 
@@ -543,12 +544,12 @@ def pauseMoments : K × K × K × K :=
 backlog cap B, time span of regime selection, and time span of added work. -/
 def pauseWindow (spans : K × K × K) : K :=
   let (b, regimes, work) := spans
-  let (device, peak, avg, weighted) : K × K × K × K := pauseMoments
+  let (device, _, avg, weighted) : K × K × K × K := pauseMoments
   let count := (regimeCountMoments prior.hostSwitchRate regimes).1
   let twice := sMul (sQ 2 1) b
   let tail := sMul twice (sMul (backlogFactor prior.hostLoadCap) weighted)
   let added := sMul (sMul twice work) avg
-  sMul (sMul device count) (sAdd (sAdd (sMul (squared b) peak) tail) added)
+  sMul (sMul device count) (sAdd tail added)
 
 /-- Worst modulation at a report. The modulation coefficient can have
 either sign. The host and independent device scores have unit variance. -/

@@ -13663,8 +13663,8 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let mod := Float.exp (-1) * ((Float.exp 0.5 + Float.exp (-0.5)) / 2) * Float.exp (1/32)
   unless close device expected && close peak (Float.exp (-0.5) / 2) && close avg (mod * peak) &&
       close weighted (5 * Float.exp 0.5 / 2) && !close peak (Float.exp 0.5 / 2) &&
-      close (pauseWindow (2,0,3)) (expected * (4*peak + 96*weighted + 12*avg)) &&
-      close (pauseWindow (2,1,0)) (expected * (1 + 2*Float.exp 0.5) * (4*peak + 96*weighted)) do
+      close (pauseWindow (2,0,3)) (expected * (16*weighted + 12*avg)) &&
+      close (pauseWindow (2,1,0)) (expected * (1 + 2*Float.exp 0.5) * (16*weighted)) do
     throw (IO.userError "Pause bias must share the OS score and use separate work and redraw windows")
   -- A different spread in each law catches using the wrong Gaussian tilt.
   let _reports : WorldPrior Float := {distinct with
@@ -13696,11 +13696,18 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
   let (active,bound) := biasWindow (1 : Float)
   let (hosts,hostsSq) := regimeCountMoments distinct.hostSwitchRate 1
   let (links,linksSq) := regimeCountMoments distinct.linkSwitchRate 1
-  unless close (backlogFactor (1/2 : Float)) 24 && close (backlogFactor (4/5 : Float)) 180 &&
+  unless close (backlogFactor (1/2 : Float)) 4 && close (backlogFactor (4/5 : Float)) 10 &&
       close hosts (1 + 2 * Float.exp 0.5) && close hostsSq (1 + 6 * Float.exp 0.5 + 4 * Float.exp 2) &&
       close links (1 + 3 * Float.exp 2) && close linksSq (1 + 9 * Float.exp 2 + 9 * Float.exp 8) &&
       active == 1 && close bound (amplitudeB * hosts) && !close bound (amplitudeB * links) do
     throw (IO.userError "Bias windows must use the load cap and host redraws, with activity bounded by one")
+  -- At unit duration the pre-window tail and the new arrivals cost
+  -- four and one times the load respectively. Keep the test below saturation.
+  let _mild : WorldPrior Float := {_bias with biasLoad := ⟨-4,0,0⟩, biasDuration := ⟨1,0⟩}
+  let load := Float.exp (-4) / 2
+  let (mild, _) := biasWindow (1 : Float)
+  unless close mild (5 * load) && !close mild (4 * load) && !close mild (6 * load) do
+    throw (IO.userError "A bias window must count pre-existing work and new arrivals exactly once")
   let _saturated : WorldPrior Float := {distinct with
     failure := ⟨1,0,0.01⟩, drop := ⟨1,0,0.01⟩, retryLimit := 2}
   let pi := Float.acos (-1)

@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Solutions.Adaptive.UnifiedIntensity
+public import Unisono.Solutions.Adaptive.UnifiedQueueMaximal
+import Unisono.Solutions.Adaptive.UnifiedTransportLaws
 public import Unisono.Solutions.Adaptive.UnifiedRegimeIntegrals
 
 @[expose] public noncomputable section
@@ -363,307 +365,6 @@ private theorem switchedCoxRaw_sub_eq_sum_fp {sw : Time → ℝ} (hsw0 : sw 0 = 
     sub_eq_zero.mp (hzero rate₂ (hcont₂ m) (hnn₂ m) ⟨M₂ m, hbdd₂ m⟩)]
   ring
 
-/-- The length ratio for successive intervals is one plus this slack.
-With load cap ρ, the mean work over the longer interval is at most
-(1 - slack) times the shorter length. -/
-def shellSlack (ρ : ℝ) : ℝ := (1 - ρ) / (1 + ρ)
-
-theorem shellSlack_pos {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) : 0 < shellSlack ρ :=
-  div_pos (sub_pos.mpr hρ.2) (add_pos zero_lt_one hρ.1)
-
-private theorem shell_mean {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1) :
-    ρ * (1 + shellSlack ρ) = 1 - shellSlack ρ := by
-  unfold shellSlack
-  field_simp [(add_pos zero_lt_one hρ.1).ne']
-  ring
-
-/-- Bound the probability of backlog above x by recent work and a sum of
-variance terms over geometric intervals. The ratio depends on spare capacity.
-The estimate uses the full past and permits regime switches within intervals. -/
-theorem switchedCox_backlog_gt_geometric_le {Ω : Type*} [MeasurableSpace Ω] {μΩ : Measure Ω}
-    [IsProbabilityMeasure μΩ] {sw : Time → ℝ} (hsw0 : sw 0 = 0) (hswm : Monotone sw)
-    {lamSw : ℝ} (hlam : 0 ≤ lamSw)
-    {rate₁ rate₂ : ℤ → Time → ℝ} {mean₁ mean₂ : ℤ → ℝ} {M₁ M₂ : ℤ → ℝ}
-    (hcont₁ : ∀ m, Continuous (rate₁ m)) (hcont₂ : ∀ m, Continuous (rate₂ m))
-    (hnn₁ : ∀ m u, 0 ≤ rate₁ m u) (hnn₂ : ∀ m u, 0 ≤ rate₂ m u)
-    (hbdd₁ : ∀ m u, rate₁ m u ≤ M₁ m) (hbdd₂ : ∀ m u, rate₂ m u ≤ M₂ m)
-    (hm₁ : ∀ m, 0 ≤ mean₁ m) (hm₂ : ∀ m, 0 ≤ mean₂ m)
-    {cell₁ cell₂ : Ω → ℤ → Cells}
-    (hind : iIndepFun (fun (k : Fin 2 × ℤ) ω =>
-      if k.1 = 0 then cell₁ ω k.2 else cell₂ ω k.2) μΩ)
-    (hlaw₁ : ∀ m, HasLaw (fun ω => cell₁ ω m) (cellsLaw 1 unitExp) μΩ)
-    (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) μΩ)
-    {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1)
-    (hload : ∀ m u, mean₁ m * rate₁ m u + mean₂ m * rate₂ m u ≤ ρ)
-    {t x : ℝ} (hx : 0 < x) :
-    let X : Ω → Time → ℝ := fun ω =>
-      switchedCox sw lamSw rate₁ rate₂ mean₁ mean₂
-        (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
-    let Iload : ℝ → ℝ → ℝ := fun a b =>
-      ∑ m ∈ Finset.Icc (regimeIdx sw lamSw a) (regimeIdx sw lamSw b),
-        (mean₁ m * (regimeCumIntensity sw lamSw rate₁ m b - regimeCumIntensity sw lamSw rate₁ m a)
-         + mean₂ m * (regimeCumIntensity sw lamSw rate₂ m b
-              - regimeCumIntensity sw lamSw rate₂ m a))
-    let Ivar : ℝ → ℝ → ℝ := fun a b =>
-      ∑ m ∈ Finset.Icc (regimeIdx sw lamSw a) (regimeIdx sw lamSw b),
-        (2 * mean₁ m ^ 2 * (regimeCumIntensity sw lamSw rate₁ m b
-            - regimeCumIntensity sw lamSw rate₁ m a)
-         + 2 * mean₂ m ^ 2 * (regimeCumIntensity sw lamSw rate₂ m b
-            - regimeCumIntensity sw lamSw rate₂ m a))
-    let d := shellSlack ρ
-    let r := 1 + d
-    μΩ {ω | x < backlog (X ω) t}
-      ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
-            / ((d * r^k + 1) * x) ^ 2) := by
-  intro X Iload Ivar d r
-  have hd : 0 < d := shellSlack_pos hρ
-  have hr : 0 < r := add_pos zero_lt_one hd
-  have hr1 : 1 < r := lt_add_of_pos_right _ hd
-  let raw : Ω → Time → ℝ := fun ω =>
-    switchedCoxRaw sw lamSw rate₁ rate₂ mean₁ mean₂
-      (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
-  have hraw_mono : ∀ ω, Monotone (raw ω) := fun ω =>
-    switchedCoxRaw_monotone hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂ hm₁ hm₂
-      (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _)
-      (fun _ => pausedPath_monotone _) (fun _ => pausedPath_monotone _)
-  have hX_le : ∀ ω a b, a ≤ b → X ω b - X ω a ≤ raw ω b - raw ω a := fun ω a b hab => by
-    by_cases ht : Tame (raw ω)
-    · rw [show X ω = raw ω from switchedCox_eq_raw ht (hraw_mono ω)]
-    · have h0 : X ω = fun _ => 0 := by unfold X switchedCox; exact ite_eq_right fun h => ht h.1
-      rw [h0, sub_self]; exact sub_nonneg.mpr (hraw_mono ω hab)
-  -- Decompose `{x < backlog X t}` into `[t - x, t]` and geometric intervals of lengths indexed by r^k
-  have hcov : {ω | x < backlog (X ω) t}
-      ⊆ {ω | x < raw ω t - raw ω (t - x)}
-        ∪ ⋃ k : ℕ, {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)} := by
-    intro ω hgt
-    have hX_tame : Tame (X ω) := switchedCox_tame ..
-    have hX_mono : Monotone (X ω) := switchedCox_monotone ..
-    have hbl := isBacklog_backlog hX_tame hX_mono t
-    have hgt' : x < backlog (X ω) t := hgt
-    have hex : ∃ s ≤ t, x < X ω t - X ω s - (t - s) := by
-      by_contra hall; push Not at hall
-      have hle : backlog (X ω) t ≤ x := hbl.2 fun y hy => by
-        rcases hy with ⟨s, hst, rfl⟩; exact hall s hst
-      linarith
-    obtain ⟨s, hst, hsgt⟩ := hex
-    by_cases hrec : t - x ≤ s
-    · left
-      show x < raw ω t - raw ω (t - x)
-      have h1 : X ω t - X ω s ≤ raw ω t - raw ω s := hX_le ω s t hst
-      have h2 : raw ω (t - x) ≤ raw ω s := hraw_mono ω hrec
-      linarith
-    · right
-      have hdx : x < t - s := by linarith
-      obtain ⟨k, hlow, hhigh⟩ := exists_nat_pow_near ((one_le_div hx).mpr hdx.le) hr1
-      have hklo := (le_div_iff₀ hx).mp hlow
-      have hkhi := (div_lt_iff₀ hx).mp hhigh
-      rw [Set.mem_iUnion]; refine ⟨k, ?_⟩
-      show (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)
-      have h1 : t - r ^ (k + 1) * x ≤ s := by linarith
-      have h2 : raw ω (t - r ^ (k + 1) * x) ≤ raw ω s := hraw_mono ω h1
-      have h3 : X ω t - X ω s ≤ raw ω t - raw ω s := hX_le ω s t hst
-      linarith
-  have h10 : (1 : Fin 2) ≠ 0 := by decide
-  have hcell_mom : ∀ (cell : Ω → Cells) (hl : HasLaw cell (cellsLaw 1 unitExp) μΩ)
-      {a b μ : ℝ}, a ≤ b →
-      MemLp (fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a)) 2 μΩ
-        ∧ (∫ ω, μ * (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = μ * (b - a))
-        ∧ Var[fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a); μΩ]
-            = 2 * μ ^ 2 * (b - a) := fun cell hl a b μ hab => by
-    have hlaw_sub : HasLaw (fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a)
-        (pauseLaw (Real.toNNReal (b - a)) unitExp) μΩ := by
-      have h := hasLaw_pausedPath_sub 1 unitExp unitExp_Iic_zero hab
-      rw [NNReal.coe_one, one_mul] at h; exact h.comp hl
-    have hmem0 : MemLp (fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a) 2 μΩ := by
-      have h := memLp_two_id_pauseLaw_unitExp (Real.toNNReal (b - a))
-      rw [← hlaw_sub.map_eq] at h
-      exact (memLp_map_measure_iff h.aestronglyMeasurable hlaw_sub.aemeasurable).mp h
-    have hint0 : ∫ ω, (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = b - a := by
-      have h := hlaw_sub.integral_comp (f := fun x : ℝ => x) measurable_id.aestronglyMeasurable
-      dsimp only [Function.comp_apply] at h
-      rw [h, integral_id_pauseLaw_unitExp, Real.coe_toNNReal _ (sub_nonneg.mpr hab)]
-    have hvar0 : Var[fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a; μΩ]
-        = 2 * (b - a) := by
-      rw [← variance_id_map hlaw_sub.aemeasurable, hlaw_sub.map_eq]
-      show Var[fun x : ℝ => x; pauseLaw (Real.toNNReal (b - a)) unitExp] = 2 * (b - a)
-      rw [variance_id_pauseLaw_unitExp, Real.coe_toNNReal _ (sub_nonneg.mpr hab)]
-    refine ⟨hmem0.const_mul μ, ?_, ?_⟩
-    · show ∫ ω, μ * (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = μ * (b - a)
-      rw [integral_const_mul, hint0]
-    · show Var[fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a); μΩ] = _
-      rw [variance_const_mul, hvar0]; ring
-  -- Helper: exact mean and variance of `raw ω t - raw ω s` for any `s ≤ t`
-  have hraw_stats : ∀ {s : Time}, s ≤ t →
-      MemLp (fun ω => raw ω t - raw ω s) 2 μΩ
-        ∧ (∫ ω, (raw ω t - raw ω s) ∂μΩ = Iload s t)
-        ∧ Var[fun ω => raw ω t - raw ω s; μΩ] = Ivar s t := fun {s} hst => by
-    let S : Finset ℤ := Finset.Icc (regimeIdx sw lamSw s) (regimeIdx sw lamSw t)
-    let K : Finset (Fin 2 × ℤ) := Finset.univ ×ˢ S
-    let g : (k : Fin 2 × ℤ) → Cells → ℝ := fun k c =>
-      if k.1 = 0 then mean₁ k.2 * (pausedPath c (regimeCumIntensity sw lamSw rate₁ k.2 t)
-        - pausedPath c (regimeCumIntensity sw lamSw rate₁ k.2 s))
-      else mean₂ k.2 * (pausedPath c (regimeCumIntensity sw lamSw rate₂ k.2 t)
-        - pausedPath c (regimeCumIntensity sw lamSw rate₂ k.2 s))
-    let Z : Fin 2 × ℤ → Ω → ℝ := fun k ω => g k (if k.1 = 0 then cell₁ ω k.2 else cell₂ ω k.2)
-    have hZ_ind : iIndepFun Z μΩ := hind.comp g fun ⟨ph, _⟩ => by
-      fin_cases ph <;>
-        exact measurable_const.mul ((measurable_pausedPath _).sub (measurable_pausedPath _))
-    have hZ_mom : ∀ k : Fin 2 × ℤ, MemLp (Z k) 2 μΩ
-        ∧ (∫ ω, Z k ω ∂μΩ = if k.1 = 0
-            then mean₁ k.2 * (regimeCumIntensity sw lamSw rate₁ k.2 t
-              - regimeCumIntensity sw lamSw rate₁ k.2 s)
-            else mean₂ k.2 * (regimeCumIntensity sw lamSw rate₂ k.2 t
-              - regimeCumIntensity sw lamSw rate₂ k.2 s))
-        ∧ Var[Z k; μΩ] = if k.1 = 0
-            then 2 * mean₁ k.2 ^ 2 * (regimeCumIntensity sw lamSw rate₁ k.2 t
-              - regimeCumIntensity sw lamSw rate₁ k.2 s)
-            else 2 * mean₂ k.2 ^ 2 * (regimeCumIntensity sw lamSw rate₂ k.2 t
-              - regimeCumIntensity sw lamSw rate₂ k.2 s) := fun ⟨ph, m⟩ => by
-      fin_cases ph
-      · simpa [Z, g] using hcell_mom (fun ω => cell₁ ω m) (hlaw₁ m)
-          (regimeCumIntensity_mono hswm hlam m (hcont₁ m) (hnn₁ m) (hbdd₁ m) hst) (μ := mean₁ m)
-      · simpa [Z, g] using hcell_mom (fun ω => cell₂ ω m) (hlaw₂ m)
-          (regimeCumIntensity_mono hswm hlam m (hcont₂ m) (hnn₂ m) (hbdd₂ m) hst) (μ := mean₂ m)
-    have hraw_eq : (fun ω => raw ω t - raw ω s) = ∑ k ∈ K, Z k := by
-      funext ω; rw [Finset.sum_apply]
-      dsimp only [raw]
-      rw [switchedCoxRaw_sub_eq_sum_fp hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂
-        (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _) hst Finset.Subset.rfl,
-        Finset.sum_product, Fin.sum_univ_two, ← Finset.sum_add_distrib]
-      refine Finset.sum_congr rfl fun m _ => by simp only [Z, g, ↓reduceIte, h10]
-    rw [hraw_eq]
-    refine ⟨memLp_finsetSum' K fun k _ => (hZ_mom k).1, ?_, ?_⟩
-    · rw [show ∫ ω, (∑ k ∈ K, Z k) ω ∂μΩ = ∫ ω, ∑ k ∈ K, Z k ω ∂μΩ from by
-        congr 1; funext ω; exact Finset.sum_apply ω K Z]
-      rw [integral_finsetSum K fun k _ => ((hZ_mom k).1).integrable one_le_two,
-        Finset.sum_product, Fin.sum_univ_two, ← Finset.sum_add_distrib]
-      refine Finset.sum_congr rfl fun m _ => ?_
-      have h0 := (hZ_mom (0, m)).2.1; have h1' := (hZ_mom (1, m)).2.1
-      simp only [↓reduceIte, h10] at h0 h1'; rw [h0, h1']
-    · rw [IndepFun.variance_sum (s := K) (fun k _ => (hZ_mom k).1)
-        (fun a _ b _ hne => hZ_ind.indepFun hne), Finset.sum_product, Fin.sum_univ_two,
-        ← Finset.sum_add_distrib]
-      refine Finset.sum_congr rfl fun m _ => ?_
-      have h0 := (hZ_mom (0, m)).2.2; have h1' := (hZ_mom (1, m)).2.2
-      simp only [↓reduceIte, h10] at h0 h1'; rw [h0, h1']
-  -- Recent window Markov bound
-  have hrec_bd : μΩ {ω | x < raw ω t - raw ω (t - x)} ≤ ENNReal.ofReal (Iload (t - x) t / x) := by
-    have hst := hraw_stats (s := t - x) (by linarith)
-    have hint : Integrable (fun ω => raw ω t - raw ω (t - x)) μΩ := hst.1.integrable one_le_two
-    have hnn : ∀ ω, 0 ≤ raw ω t - raw ω (t - x) := fun ω =>
-      sub_nonneg.mpr (hraw_mono ω (by linarith))
-    have hmk := mul_meas_ge_le_lintegral₀
-      (ENNReal.measurable_ofReal.comp_aemeasurable hint.aemeasurable) (ENNReal.ofReal x)
-    have hsub : {ω | x < raw ω t - raw ω (t - x)}
-        ⊆ {ω | ENNReal.ofReal x ≤ ENNReal.ofReal (raw ω t - raw ω (t - x))} := fun ω h =>
-      ENNReal.ofReal_le_ofReal (le_of_lt h)
-    have hmul : ENNReal.ofReal x * μΩ {ω | x < raw ω t - raw ω (t - x)}
-        ≤ ENNReal.ofReal (Iload (t - x) t) := by
-      calc _ ≤ ENNReal.ofReal x *
-                μΩ {ω | ENNReal.ofReal x ≤ ENNReal.ofReal (raw ω t - raw ω (t - x))} := by
-              gcongr
-        _ ≤ ∫⁻ ω, ENNReal.ofReal (raw ω t - raw ω (t - x)) ∂μΩ := hmk
-        _ = ENNReal.ofReal (∫ ω, (raw ω t - raw ω (t - x)) ∂μΩ) :=
-            (ofReal_integral_eq_lintegral_ofReal hint (Eventually.of_forall hnn)).symm
-        _ = ENNReal.ofReal (Iload (t - x) t) := by rw [hst.2.1]
-    have hx_ne0 : ENNReal.ofReal x ≠ 0 := (ENNReal.ofReal_pos.mpr hx).ne'
-    rw [ENNReal.ofReal_div_of_pos hx, ENNReal.le_div_iff_mul_le (Or.inl hx_ne0)
-      (Or.inl ENNReal.ofReal_ne_top), mul_comm]
-    exact hmul
-  -- Dyadic shell Chebyshev bound for each `k : ℕ`
-  have hshell_bd : ∀ k : ℕ,
-      μΩ {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)}
-        ≤ ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
-            / ((d * r^k + 1) * x) ^ 2) := fun k => by
-    set s := t - r ^ (k + 1) * x
-    have hst_le : s ≤ t := by
-      have : (0 : ℝ) < r ^ (k + 1) * x := by positivity
-      linarith
-    have hst := hraw_stats hst_le
-    have hmean_le : Iload s t ≤ ρ * (t - s) := by
-      set S := Finset.Icc (regimeIdx sw lamSw s) (regimeIdx sw lamSw t)
-      have hterm : ∀ m ∈ S,
-          mean₁ m * (regimeCumIntensity sw lamSw rate₁ m t - regimeCumIntensity sw lamSw rate₁ m s)
-          + mean₂ m * (regimeCumIntensity sw lamSw rate₂ m t
-              - regimeCumIntensity sw lamSw rate₂ m s)
-          = ∫ u in s..t, if regimeIdx sw lamSw u = m
-              then mean₁ m * rate₁ m u + mean₂ m * rate₂ m u else 0 := fun m _ => by
-        have hi1 := (intervalIntegrable_regimeRate hswm hlam m (hcont₁ m) (hnn₁ m) (hbdd₁ m)
-          s t).const_mul (mean₁ m)
-        have hi2 := (intervalIntegrable_regimeRate hswm hlam m (hcont₂ m) (hnn₂ m) (hbdd₂ m)
-          s t).const_mul (mean₂ m)
-        rw [regimeCumIntensity_sub hswm hlam m (hcont₁ m) (hnn₁ m) (hbdd₁ m) s t,
-          regimeCumIntensity_sub hswm hlam m (hcont₂ m) (hnn₂ m) (hbdd₂ m) s t,
-          ← intervalIntegral.integral_const_mul, ← intervalIntegral.integral_const_mul,
-          ← intervalIntegral.integral_add hi1 hi2]
-        exact intervalIntegral.integral_congr fun u _ => by split_ifs <;> ring
-      have hint_m : ∀ m ∈ S, IntervalIntegrable
-          (fun u => if regimeIdx sw lamSw u = m
-            then mean₁ m * rate₁ m u + mean₂ m * rate₂ m u else 0) volume s t := fun m _ =>
-        (((intervalIntegrable_regimeRate hswm hlam m (hcont₁ m) (hnn₁ m) (hbdd₁ m)
-          s t).const_mul (mean₁ m)).add
-         ((intervalIntegrable_regimeRate hswm hlam m (hcont₂ m) (hnn₂ m) (hbdd₂ m)
-          s t).const_mul (mean₂ m))).congr fun _ _ => by split_ifs <;> ring
-      change ∑ m ∈ S, _ ≤ _
-      rw [Finset.sum_congr rfl hterm, ← intervalIntegral.integral_finsetSum hint_m]
-      have hsum_int : IntervalIntegrable (fun u => ∑ m ∈ S, if regimeIdx sw lamSw u = m
-          then mean₁ m * rate₁ m u + mean₂ m * rate₂ m u else 0) volume s t := by
-        convert IntervalIntegrable.sum S hint_m using 1; funext u; rw [Finset.sum_apply]
-      refine (intervalIntegral.integral_mono_on hst_le hsum_int intervalIntegrable_const
-        fun u hu => ?_).trans_eq (by rw [intervalIntegral.integral_const, smul_eq_mul, mul_comm])
-      have hmem : regimeIdx sw lamSw u ∈ S :=
-        Finset.mem_Icc.mpr ⟨regimeIdx_mono hswm hlam hu.1, regimeIdx_mono hswm hlam hu.2⟩
-      rw [Finset.sum_ite_eq S (regimeIdx sw lamSw u), ite_eq_left hmem]
-      exact hload _ u
-    have hmean_bd : ∫ ω, (raw ω t - raw ω s) ∂μΩ ≤ ((1 - d) * r^k) * x := by
-      rw [hst.2.1]; refine hmean_le.trans_eq ?_
-      have hρr : ρ * r = 1 - d := shell_mean hρ
-      dsimp only [s]
-      rw [pow_succ, ← hρr]
-      ring
-    have hdev_pos : 0 < (d * r^k + 1) * x := by positivity
-    have hsub : {ω | (r^k + 1) * x < raw ω t - raw ω s}
-        ⊆ {ω | (d * r^k + 1) * x
-            ≤ |(raw ω t - raw ω s) - ∫ ω', (raw ω' t - raw ω' s) ∂μΩ|} := fun ω hω => by
-      have hlt : (r^k + 1) * x < raw ω t - raw ω s := hω
-      have h1 : (d * r^k + 1) * x
-          ≤ (raw ω t - raw ω s) - ∫ ω', (raw ω' t - raw ω' s) ∂μΩ := by linarith
-      exact h1.trans (le_abs_self _)
-    have hcheb := meas_ge_le_variance_div_sq hst.1 hdev_pos
-    rw [hst.2.2] at hcheb
-    exact (measure_mono hsub).trans hcheb
-  calc μΩ {ω | x < backlog (X ω) t}
-      ≤ μΩ {ω | x < raw ω t - raw ω (t - x)}
-        + μΩ (⋃ k : ℕ, {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)}) :=
-        (measure_mono hcov).trans (measure_union_le _ _)
-    _ ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, μΩ {ω | (r^k + 1) * x < raw ω t - raw ω (t - r ^ (k + 1) * x)} :=
-        add_le_add hrec_bd (measure_iUnion_le _)
-    _ ≤ ENNReal.ofReal (Iload (t - x) t / x)
-        + ∑' k : ℕ, ENNReal.ofReal (Ivar (t - r ^ (k + 1) * x) t
-            / ((d * r^k + 1) * x) ^ 2) :=
-        add_le_add le_rfl (tsum_le_tsum hshell_bd)
-
-end GenericSwitchedCoxFullPrior
-
-section FullPriorCoxAndLoss
-
-/-- Convex-combination reciprocal bound `(w * m₁ + (1 - w) * m₂)⁻¹ ≤ m₁⁻¹ + m₂⁻¹` for
-`w ∈ (0, 1)` and `m₁, m₂ > 0`. -/
-theorem inv_convex_comb_le {w m₁ m₂ : ℝ} (hw0 : 0 < w) (hw1 : w < 1)
-    (hm₁ : 0 < m₁) (hm₂ : 0 < m₂) :
-    (w * m₁ + (1 - w) * m₂)⁻¹ ≤ m₁⁻¹ + m₂⁻¹ := by
-  have hden : 0 < w * m₁ + (1 - w) * m₂ := by nlinarith
-  rw [inv_le_iff_one_le_mul₀' hden]
-  have hmul : (w * m₁ + (1 - w) * m₂) * (m₁⁻¹ + m₂⁻¹)
-      = w + (1 - w) + w * (m₁ / m₂) + (1 - w) * (m₂ / m₁) := by
-    field_simp [hm₁.ne', hm₂.ne']; ring
-  rw [hmul]
-  have h1 : 0 ≤ w * (m₁ / m₂) := by positivity
-  have h2 : 0 ≤ (1 - w) * (m₂ / m₁) := by nlinarith [div_pos hm₂ hm₁]
-  linarith
-
 /-- At each time there is exactly one active pair of rates. Keep its
 time dependence until after integration over the physical population. -/
 private theorem integrated_rates_le {sw : Time → ℝ} {switchRate : ℝ}
@@ -709,6 +410,213 @@ private theorem integrated_rates_le {sw : Time → ℝ} {switchRate : ℝ}
   · simpa only [F, ↓reduceIte] using hC (regimeIdx sw switchRate u) u
   · intro m _ hne
     simp [F, Ne.symm hne]
+
+section
+variable {Ω : Type*} [MeasurableSpace Ω] {μΩ : Measure Ω}
+    [IsProbabilityMeasure μΩ] {sw : Time → ℝ} (hsw0 : sw 0 = 0) (hswm : Monotone sw)
+    {lamSw : ℝ} (hlam : 0 ≤ lamSw)
+    {rate₁ rate₂ : ℤ → Time → ℝ} {mean₁ mean₂ : ℤ → ℝ} {M₁ M₂ : ℤ → ℝ}
+    (hcont₁ : ∀ m, Continuous (rate₁ m)) (hcont₂ : ∀ m, Continuous (rate₂ m))
+    (hnn₁ : ∀ m u, 0 ≤ rate₁ m u) (hnn₂ : ∀ m u, 0 ≤ rate₂ m u)
+    (hbdd₁ : ∀ m u, rate₁ m u ≤ M₁ m) (hbdd₂ : ∀ m u, rate₂ m u ≤ M₂ m)
+    {cell₁ cell₂ : Ω → ℤ → Cells}
+    (hind : iIndepFun (fun (k : Fin 2 × ℤ) ω =>
+      if k.1 = 0 then cell₁ ω k.2 else cell₂ ω k.2) μΩ)
+    (hlaw₁ : ∀ m, HasLaw (fun ω => cell₁ ω m) (cellsLaw 1 unitExp) μΩ)
+    (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) μΩ)
+
+include hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂ hind hlaw₁ hlaw₂
+
+private theorem raw_increment_stats :
+    let raw : Ω → Time → ℝ := fun ω =>
+      switchedCoxRaw sw lamSw rate₁ rate₂ mean₁ mean₂
+        (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
+    let Iload : ℝ → ℝ → ℝ := fun a b =>
+      ∑ m ∈ Finset.Icc (regimeIdx sw lamSw a) (regimeIdx sw lamSw b),
+        (mean₁ m * (regimeCumIntensity sw lamSw rate₁ m b - regimeCumIntensity sw lamSw rate₁ m a)
+         + mean₂ m * (regimeCumIntensity sw lamSw rate₂ m b
+              - regimeCumIntensity sw lamSw rate₂ m a))
+    let Ivar : ℝ → ℝ → ℝ := fun a b =>
+      ∑ m ∈ Finset.Icc (regimeIdx sw lamSw a) (regimeIdx sw lamSw b),
+        (2 * mean₁ m ^ 2 * (regimeCumIntensity sw lamSw rate₁ m b
+            - regimeCumIntensity sw lamSw rate₁ m a)
+         + 2 * mean₂ m ^ 2 * (regimeCumIntensity sw lamSw rate₂ m b
+            - regimeCumIntensity sw lamSw rate₂ m a))
+    ∀ s t : Time, s ≤ t →
+      MemLp (fun ω => raw ω t - raw ω s) 2 μΩ
+        ∧ (∫ ω, (raw ω t - raw ω s) ∂μΩ = Iload s t)
+        ∧ Var[fun ω => raw ω t - raw ω s; μΩ] = Ivar s t := by
+  intro raw Iload Ivar
+  have h10 : (1 : Fin 2) ≠ 0 := by decide
+  have hcell_mom : ∀ (cell : Ω → Cells) (hl : HasLaw cell (cellsLaw 1 unitExp) μΩ)
+      {a b μ : ℝ}, a ≤ b →
+      MemLp (fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a)) 2 μΩ
+        ∧ (∫ ω, μ * (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = μ * (b - a))
+        ∧ Var[fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a); μΩ]
+            = 2 * μ ^ 2 * (b - a) := fun cell hl a b μ hab => by
+    have hlaw_sub : HasLaw (fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a)
+        (pauseLaw (Real.toNNReal (b - a)) unitExp) μΩ := by
+      have h := hasLaw_pausedPath_sub 1 unitExp unitExp_Iic_zero hab
+      rw [NNReal.coe_one, one_mul] at h; exact h.comp hl
+    have hmem0 : MemLp (fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a) 2 μΩ := by
+      have h := memLp_two_id_pauseLaw_unitExp (Real.toNNReal (b - a))
+      rw [← hlaw_sub.map_eq] at h
+      exact (memLp_map_measure_iff h.aestronglyMeasurable hlaw_sub.aemeasurable).mp h
+    have hint0 : ∫ ω, (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = b - a := by
+      have h := hlaw_sub.integral_comp (f := fun x : ℝ => x) measurable_id.aestronglyMeasurable
+      dsimp only [Function.comp_apply] at h
+      rw [h, integral_id_pauseLaw_unitExp, Real.coe_toNNReal _ (sub_nonneg.mpr hab)]
+    have hvar0 : Var[fun ω => pausedPath (cell ω) b - pausedPath (cell ω) a; μΩ]
+        = 2 * (b - a) := by
+      rw [← variance_id_map hlaw_sub.aemeasurable, hlaw_sub.map_eq]
+      show Var[fun x : ℝ => x; pauseLaw (Real.toNNReal (b - a)) unitExp] = 2 * (b - a)
+      rw [variance_id_pauseLaw_unitExp, Real.coe_toNNReal _ (sub_nonneg.mpr hab)]
+    refine ⟨hmem0.const_mul μ, ?_, ?_⟩
+    · show ∫ ω, μ * (pausedPath (cell ω) b - pausedPath (cell ω) a) ∂μΩ = μ * (b - a)
+      rw [integral_const_mul, hint0]
+    · show Var[fun ω => μ * (pausedPath (cell ω) b - pausedPath (cell ω) a); μΩ] = _
+      rw [variance_const_mul, hvar0]; ring
+  intro s t hst
+  let S : Finset ℤ := Finset.Icc (regimeIdx sw lamSw s) (regimeIdx sw lamSw t)
+  let K : Finset (Fin 2 × ℤ) := Finset.univ ×ˢ S
+  let g : (k : Fin 2 × ℤ) → Cells → ℝ := fun k c =>
+    if k.1 = 0 then mean₁ k.2 * (pausedPath c (regimeCumIntensity sw lamSw rate₁ k.2 t)
+      - pausedPath c (regimeCumIntensity sw lamSw rate₁ k.2 s))
+    else mean₂ k.2 * (pausedPath c (regimeCumIntensity sw lamSw rate₂ k.2 t)
+      - pausedPath c (regimeCumIntensity sw lamSw rate₂ k.2 s))
+  let Z : Fin 2 × ℤ → Ω → ℝ := fun k ω => g k (if k.1 = 0 then cell₁ ω k.2 else cell₂ ω k.2)
+  have hZ_ind : iIndepFun Z μΩ := hind.comp g fun ⟨ph, _⟩ => by
+    fin_cases ph <;>
+      exact measurable_const.mul ((measurable_pausedPath _).sub (measurable_pausedPath _))
+  have hZ_mom : ∀ k : Fin 2 × ℤ, MemLp (Z k) 2 μΩ
+      ∧ (∫ ω, Z k ω ∂μΩ = if k.1 = 0
+          then mean₁ k.2 * (regimeCumIntensity sw lamSw rate₁ k.2 t
+            - regimeCumIntensity sw lamSw rate₁ k.2 s)
+          else mean₂ k.2 * (regimeCumIntensity sw lamSw rate₂ k.2 t
+            - regimeCumIntensity sw lamSw rate₂ k.2 s))
+      ∧ Var[Z k; μΩ] = if k.1 = 0
+          then 2 * mean₁ k.2 ^ 2 * (regimeCumIntensity sw lamSw rate₁ k.2 t
+            - regimeCumIntensity sw lamSw rate₁ k.2 s)
+          else 2 * mean₂ k.2 ^ 2 * (regimeCumIntensity sw lamSw rate₂ k.2 t
+            - regimeCumIntensity sw lamSw rate₂ k.2 s) := fun ⟨ph, m⟩ => by
+    fin_cases ph
+    · simpa [Z, g] using hcell_mom (fun ω => cell₁ ω m) (hlaw₁ m)
+        (regimeCumIntensity_mono hswm hlam m (hcont₁ m) (hnn₁ m) (hbdd₁ m) hst) (μ := mean₁ m)
+    · simpa [Z, g] using hcell_mom (fun ω => cell₂ ω m) (hlaw₂ m)
+        (regimeCumIntensity_mono hswm hlam m (hcont₂ m) (hnn₂ m) (hbdd₂ m) hst) (μ := mean₂ m)
+  have hraw_eq : (fun ω => raw ω t - raw ω s) = ∑ k ∈ K, Z k := by
+    funext ω; rw [Finset.sum_apply]
+    dsimp only [raw]
+    rw [switchedCoxRaw_sub_eq_sum_fp hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂
+      (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _) hst Finset.Subset.rfl,
+      Finset.sum_product, Fin.sum_univ_two, ← Finset.sum_add_distrib]
+    refine Finset.sum_congr rfl fun m _ => by simp only [Z, g, ↓reduceIte, h10]
+  rw [hraw_eq]
+  refine ⟨memLp_finsetSum' K fun k _ => (hZ_mom k).1, ?_, ?_⟩
+  · rw [show ∫ ω, (∑ k ∈ K, Z k) ω ∂μΩ = ∫ ω, ∑ k ∈ K, Z k ω ∂μΩ from by
+      congr 1; funext ω; exact Finset.sum_apply ω K Z]
+    rw [integral_finsetSum K fun k _ => ((hZ_mom k).1).integrable one_le_two,
+      Finset.sum_product, Fin.sum_univ_two, ← Finset.sum_add_distrib]
+    refine Finset.sum_congr rfl fun m _ => ?_
+    have h0 := (hZ_mom (0, m)).2.1; have h1' := (hZ_mom (1, m)).2.1
+    simp only [↓reduceIte, h10] at h0 h1'; rw [h0, h1']
+  · rw [IndepFun.variance_sum (s := K) (fun k _ => (hZ_mom k).1)
+      (fun a _ b _ hne => hZ_ind.indepFun hne), Finset.sum_product, Fin.sum_univ_two,
+      ← Finset.sum_add_distrib]
+    refine Finset.sum_congr rfl fun m _ => ?_
+    have h0 := (hZ_mom (0, m)).2.2; have h1' := (hZ_mom (1, m)).2.2
+    simp only [↓reduceIte, h10] at h0 h1'; rw [h0, h1']
+
+/-- Conditional on the entire switch and intensity paths, charge each
+interval once to its weighted variance rate. The rate bound can depend
+on the regime and the weight can depend on the same marks. -/
+theorem switchedCox_backlog_gt_le (hm₁ : ∀ m, 0 ≤ mean₁ m) (hm₂ : ∀ m, 0 ≤ mean₂ m)
+    {ρ : ℝ} (hρ : 0 < ρ ∧ ρ < 1)
+    (hload : ∀ m u, mean₁ m * rate₁ m u + mean₂ m * rate₂ m u ≤ ρ)
+    {w : ℝ} (hw : 0 ≤ w) {V : ℤ → ℝ}
+    (hvar : ∀ m u, w * (2 * (mean₁ m ^ 2 * rate₁ m u + mean₂ m ^ 2 * rate₂ m u)) ≤ V m)
+    {t x : ℝ} (hx : 0 < x) :
+    let X : Ω → Time → ℝ := fun ω =>
+      switchedCox sw lamSw rate₁ rate₂ mean₁ mean₂
+        (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
+    ENNReal.ofReal w * μΩ {ω | x < backlog (X ω) t} ≤
+      liminf (QueueMaximal.budget ρ x t (fun r => ENNReal.ofReal (V (regimeIdx sw lamSw r)))) atTop := by
+  intro X
+  let raw : Ω → Time → ℝ := fun ω =>
+    switchedCoxRaw sw lamSw rate₁ rate₂ mean₁ mean₂
+      (fun m => pausedPath (cell₁ ω m)) (fun m => pausedPath (cell₂ ω m))
+  have hraw_mono : ∀ ω, Monotone (raw ω) := fun ω =>
+    switchedCoxRaw_monotone hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂ hm₁ hm₂
+      (fun _ => pausedPath_zero _) (fun _ => pausedPath_zero _)
+      (fun _ => pausedPath_monotone _) (fun _ => pausedPath_monotone _)
+  have hX_le : ∀ ω a b, a ≤ b → X ω b - X ω a ≤ raw ω b - raw ω a := fun ω a b hab => by
+    by_cases ht : Tame (raw ω)
+    · rw [show X ω = raw ω from switchedCox_eq_raw ht (hraw_mono ω)]
+    · have h0 : X ω = fun _ => 0 := by unfold X switchedCox; exact ite_eq_right fun h => ht h.1
+      rw [h0, sub_self]; exact sub_nonneg.mpr (hraw_mono ω hab)
+  have hcov : {ω | x < backlog (X ω) t} ⊆
+      {ω | ∃ s ≤ t, x < raw ω t - raw ω s - (t-s)} := by
+    intro ω hgt
+    have hX_tame : Tame (X ω) := switchedCox_tame ..
+    have hX_mono : Monotone (X ω) := switchedCox_monotone ..
+    have hbl := isBacklog_backlog hX_tame hX_mono t
+    have hgt' : x < backlog (X ω) t := hgt
+    have hex : ∃ s ≤ t, x < X ω t - X ω s - (t - s) := by
+      by_contra hall; push Not at hall
+      have hle : backlog (X ω) t ≤ x := hbl.2 fun y hy => by
+        rcases hy with ⟨s, hst, rfl⟩; exact hall s hst
+      linarith
+    obtain ⟨s, hst, hsgt⟩ := hex
+    exact ⟨s, hst, hsgt.trans_le (sub_le_sub (hX_le ω s t hst) le_rfl)⟩
+  have hstats := raw_increment_stats (mean₁ := mean₁) (mean₂ := mean₂) hsw0 hswm hlam
+    hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂ hind hlaw₁ hlaw₂
+  have hmean : ∀ a b, a ≤ b → (∫ ω, raw ω b - raw ω a ∂μΩ) ≤ ρ * (b-a) := by
+    intro a b hab
+    have hbd := integrated_rates_le hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂
+      hm₁ hm₂ (C := fun _ _ => ρ) hload hab
+    rw [setLIntegral_const, Real.volume_Ioc, ← ENNReal.ofReal_mul hρ.1.le] at hbd
+    exact (hstats a b hab).2.1.trans_le
+      ((ENNReal.ofReal_le_ofReal_iff (mul_nonneg hρ.1.le (sub_nonneg.mpr hab))).mp hbd)
+  have hi := switchedCoxRaw_hasIndepIncrements (mean₁ := mean₁) (mean₂ := mean₂)
+    hsw0 hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂ hind hlaw₁ hlaw₂
+  refine (mul_le_mul_of_nonneg_left (measure_mono hcov) zero_le).trans
+    ((QueueMaximal.crossing_le hi (fun a b h => (hstats a b h).1) hmean hraw_mono hρ.2 hx t _).trans ?_)
+  refine liminf_le_liminf (Eventually.of_forall fun n => ?_)
+  rw [Finset.mul_sum]
+  refine Finset.sum_le_sum fun k _ => ?_
+  have hab := QueueMaximal.time_anti t n (Nat.le_succ k)
+  have hbd := integrated_rates_le hswm hlam hcont₁ hcont₂ hnn₁ hnn₂ hbdd₁ hbdd₂
+    (a := fun m => w * (2 * mean₁ m ^ 2)) (b := fun m => w * (2 * mean₂ m ^ 2))
+    (fun _ => by positivity) (fun _ => by positivity) (C := fun m _ => V m)
+    (fun m u => by linarith only [hvar m u]) hab
+  rw [(hstats _ _ hab).2.2, ← ENNReal.ofReal_mul hw, ← mul_div_assoc, div_eq_mul_inv,
+    ENNReal.ofReal_mul' (inv_pos.mpr (QueueMaximal.den_pos hρ.2 hx n k)).le]
+  refine mul_le_mul_of_nonneg_right (le_trans ?_ hbd) zero_le
+  rw [Finset.mul_sum]
+  refine ENNReal.ofReal_le_ofReal (Finset.sum_le_sum fun m _ => ?_)
+  ring_nf
+  exact le_rfl
+
+end
+
+end GenericSwitchedCoxFullPrior
+
+section FullPriorCoxAndLoss
+
+/-- Convex-combination reciprocal bound `(w * m₁ + (1 - w) * m₂)⁻¹ ≤ m₁⁻¹ + m₂⁻¹` for
+`w ∈ (0, 1)` and `m₁, m₂ > 0`. -/
+theorem inv_convex_comb_le {w m₁ m₂ : ℝ} (hw0 : 0 < w) (hw1 : w < 1)
+    (hm₁ : 0 < m₁) (hm₂ : 0 < m₂) :
+    (w * m₁ + (1 - w) * m₂)⁻¹ ≤ m₁⁻¹ + m₂⁻¹ := by
+  have hden : 0 < w * m₁ + (1 - w) * m₂ := by nlinarith
+  rw [inv_le_iff_one_le_mul₀' hden]
+  have hmul : (w * m₁ + (1 - w) * m₂) * (m₁⁻¹ + m₂⁻¹)
+      = w + (1 - w) + w * (m₁ / m₂) + (1 - w) * (m₂ / m₁) := by
+    field_simp [hm₁.ne', hm₂.ne']; ring
+  rw [hmul]
+  have h1 : 0 ≤ w * (m₁ / m₂) := by positivity
+  have h2 : 0 ≤ (1 - w) * (m₂ / m₁) := by nlinarith [div_pos hm₂ hm₁]
+  linarith
 
 /-- The switch process chooses an index. Only independence from the
 selector is needed, even if the caps at different indices are correlated. -/
@@ -1092,47 +1000,6 @@ theorem switchedCox_unified_inc_and_jump_le
       _ ≤ ENNReal.ofReal (E_rate * (t - s)) :=
           active_cap_le hsw_eq hlam_eq hsw_m hsw_rc hlam_m
             hEr hR_m hR_ind hR_int
-
-/-- Telescoping majorant for the variance terms. For r = 1 + d the
-successive denominators differ by d² r^k, and the ratio is at most r. -/
-theorem tsum_geometric_chebyshev_le {d : ℝ} (hd : 0 < d) :
-    let r := 1 + d
-    ∑' k : ℕ, ENNReal.ofReal (r ^ (k + 1) / (d * r^k + 1)^2)
-      ≤ ENNReal.ofReal (r / d^2) := by
-  intro r
-  have hr : 0 < r := add_pos zero_lt_one hd
-  let F := fun k : ℕ => r^2 / (d^2 * (d * r^k + 1))
-  have step (k : ℕ) : r ^ (k + 1) / (d * r^k + 1)^2 ≤ F k - F (k + 1) := by
-    have ha : 0 < d * r^k + 1 := by positivity
-    have hb : 0 < d * r^(k+1) + 1 := by positivity
-    have hratio : d * r^(k+1) + 1 ≤ r * (d * r^k + 1) := by
-      rw [pow_succ]
-      unfold r
-      linarith
-    calc
-      _ = r^2 * r^k / ((d * r^k + 1) * (r * (d * r^k + 1))) := by
-        rw [pow_succ]
-        field_simp
-      _ ≤ r^2 * r^k / ((d * r^k + 1) * (d * r^(k+1) + 1)) :=
-        div_le_div_of_nonneg_left (by positivity) (by positivity)
-          (mul_le_mul_of_nonneg_left hratio ha.le)
-      _ = F k - F (k + 1) := by
-        unfold F
-        field_simp
-        rw [pow_succ]
-        unfold r
-        ring
-  rw [ENNReal.tsum_eq_iSup_nat]
-  refine iSup_le fun n => ?_
-  rw [← ENNReal.ofReal_sum_of_nonneg fun k _ => by positivity]
-  refine ENNReal.ofReal_le_ofReal ((Finset.sum_le_sum fun k _ => step k).trans ?_)
-  rw [Finset.sum_range_sub']
-  have hn : 0 ≤ F n := by unfold F; positivity
-  refine (sub_le_self _ hn).trans_eq ?_
-  unfold F
-  rw [pow_zero, mul_one, add_comm d]
-  change r ^ 2 / (d^2 * r) = _
-  field_simp
 
 end FullPriorCoxAndLoss
 

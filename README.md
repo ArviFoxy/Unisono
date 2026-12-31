@@ -854,10 +854,10 @@ from 5,365.62 to 3,553.88 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
 simulated misses. In this example the remaining service cost, probe
-failures and excess clock error together must cost less than 12,191.83
+failures and excess clock error together must cost less than 13,767.76
 units/s to establish savings over silence. This uses service before
 credit for buffer increases. Deducting that credit and paying a
-separate allowance for those increases leaves 12,179.10 units/s.
+separate allowance for those increases leaves 13,755.03 units/s.
 The first comparison is always at least as strong. Changing the grid
 changes which failures remain. The proof compares all four complete
 bounds, each with its own unresolved costs.
@@ -919,7 +919,12 @@ per period. `openingSlots` covers any discrepancy already present at the
 start of a scored suffix. The proof allows any schedule and any positive
 recovery margin. Neither parameter changes the receiver or the score.
 
-In the HiFi example above, the `full source` budget is 12,391.73
+The [timestamp bound](docs/theorems.md#work-already-in-the-queue)
+allows for host pauses and persistent bias across regime changes. In this
+HiFi example, the combined capture and playback RMS allowance on covered
+frames is 5.71 ms. This feeds the synchronization and timing costs.
+
+The `full source` budget is 13,967.66
 units/s plus the long-run lower rate of spare credit. The extra
 199.90 units/s can all be consumed by rounding. Proving savings
 still requires bounds on the remaining service charge, probe
