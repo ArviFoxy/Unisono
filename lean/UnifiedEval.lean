@@ -5651,6 +5651,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.noiseRisk cfg test 0 2 (.ordinary limit) == 1 &&
       ProbeGrid.noiseEnergy cfg test 0 (fun _ => limit) [] == 0)
     "one ping alone understates risk, adding the full reply tail double counts extreme pings"
+  let second := Float.log 128
+  let exposed := ProbeGrid.dropShare cfg test 0 pi test.tick 0.01 limit 1
+  let rare := ProbeGrid.dropShare cfg test 0 pi test.tick 0.01 second 1
+  let risk := ProbeGrid.noiseRisk cfg test 0 test.tick (.retry second)
+  let screen := ProbeGrid.screenedDropShare cfg test 0 pi test.tick 0.01 limit 1
+  check (0 < rare && 0 < risk && rare + risk * exposed < exposed &&
+      close (screen second 1 0) (rare + risk * exposed) &&
+      screen second 1 9 == exposed && screen limit 1 0 == exposed &&
+      ProbeGrid.screenedDropShare {cfg with host := fun _ => cfg.sender}
+        test 0 pi test.tick 0.01 limit 1 second 1 0 == 0)
+    "charge a second test only on exposed frames, reverting to full exposure if it cannot help"
   -- The four-attempt counts at probability 1/4 have binomial masses
   -- 1, 12, 54, 108 and 81 in units of 1/256.
   let q : Float := 1/4
@@ -11046,10 +11057,11 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     if mac > 0 then min base (Float.log (3 / mac)) else base
   let law := population.drop
   let variance := responseVariance law.slope networkVariance law.sd
-  let tilt (r : Fin R) :=
-    if variance > 0 then max 0 (-(law.intercept + 1 + z r) / variance) else 0
+  let slope (x : Float) :=
+    if variance > 0 then max 0 (-(law.intercept + 1 + x) / variance) else 0
+  let tilt (r : Fin R) := slope (z r)
   let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
-    else ProbeGrid.noiseRate cfg p r d (.retry (z r))
+    else ProbeGrid.noiseRisk cfg p r d (.retry (z r))
   let explicit := speakerMean fun r =>
     ProbeGrid.admissionShare cfg p r pi d (cut r) (.retry (z r)) pairs
   let window := ProbeGrid.releaseWindow cfg p d
@@ -11077,7 +11089,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   for k in [:n+1] do
     let rate := speakerMean fun r =>
       if cfg.host r == cfg.sender then 0
-      else ProbeGrid.noiseRate cfg p r d (.repeated (z r) k)
+      else ProbeGrid.noiseRisk cfg p r d (.repeated (z r) k)
     let room := margin - outageCost * (band + rate + drops)
     unless rate.isFinite && (last ≤ rate || agrees last rate) && rate ≤ 1 && room.isFinite &&
         (k != 0 || (agrees rate privateRate && agrees room residual)) do
@@ -11103,6 +11115,26 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
     IO.println (s!"{label} request separate at {fmtF (1000*d) 6} ms, required {k+1} " ++
       s!"before sync /s {fmtF beforeSync 6} known sync /s {fmtF (min syncCap scheduled) 6} " ++
       s!"remaining cost/s {fmtF separate 6} overlap limit ms² {overlap} " ++
+      "(fresh service, physical failures and clock overlap open)")
+    -- The second threshold is used only to price high drop logits.
+    -- Sweep fractions of the first threshold at the attempt resolution.
+    let mut best := drops
+    let mut idx := n+1
+    for i in [1:n+1] do
+      let share := speakerMean fun r =>
+        let y := z r * (i.toFloat / (n+1).toFloat)
+        ProbeGrid.screenedDropShare cfg p r pi d (cut r) (z r) (tilt r) y (slope y) k
+      unless share.isFinite && 0 ≤ share && share ≤ drops do
+        throw (IO.userError "Invalid screened drop allowance")
+      if share < best then
+        best := share
+        idx := i
+    let screened := separate + outageCost * (drops - best)
+    unless screened.isFinite && separate ≤ screened do
+      throw (IO.userError "Invalid margin after screening ordinary drops")
+    IO.println (s!"{label} request screened at {fmtF (1000*d) 6} ms, required {k+1} " ++
+      s!"threshold fraction {idx}/{n+1} drop slots/s {fmtF (fast*best) 6} " ++
+      s!"saved slots/s {fmtF (fast*(drops-best)) 6} remaining cost/s {fmtF screened 6} " ++
       "(fresh service, physical failures and clock overlap open)")
     if rate == 1 || k == n then break
     last := rate
@@ -11143,10 +11175,12 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   IO.println (s!"{label} retry drivers mean factor {fmtF Transit.retryDrivers 9} " ++
     s!"peak {fmtF (Float.exp ((population.linkFailureMod.abs+population.channelFailureMod.abs)/2)) 9} " ++
     s!"backoff factor {fmtF (Transit.retryFactor population.failureCap population.retryLimit).2 9}")
+  -- Reuse each speaker's wire gates throughout the threshold sweep.
+  let gatesBySpeaker := Vector.ofFn fun j : Fin R => transitGates pi (o.transit cfg j) pairs
   for j in List.finRange R do
     if cfg.host j != cfg.sender then
       let τ := o.transit cfg j
-      let gates := transitGates pi τ pairs
+      let gates := gatesBySpeaker.get j
       let b := gates.fallback
       let v := Transit.means pi b pairs
       let linkSlope := population.linkJitter.slope
@@ -11263,7 +11297,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         Float.exp maxClockLogRateK * (Float.exp maxClockLogRateK * cfg.blockDur +
           supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
         Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
-    let cut (r : Fin R) := (transitGates pi (o.transit cfg r) pairs).longest
+    let cut (r : Fin R) := (gatesBySpeaker.get r).longest
     -- The first grid point covering the wire cutoff avoids paying the
     -- propagation band while leaving room for more attempts.
     let covered := ds.find? fun d => (List.finRange R).all fun r =>
@@ -11290,7 +11324,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             let z := probeThreshold cfg params r d
             if retry then ProbeGrid.MarkBudget.retry z else .ordinary z
           let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
-            else ProbeGrid.noiseRate cfg params r d (budget r)
+            else ProbeGrid.noiseRisk cfg params r d (budget r)
           let explicit := speakerMean fun r =>
             ProbeGrid.admissionShare cfg params r pi d (cut r) (budget r) pairs
           let residual := margin - outageCost * explicit

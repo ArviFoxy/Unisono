@@ -876,11 +876,11 @@ private theorem trial_bound (hb : MeasurableSet B) (hp : past dep la c kn n x B)
     _ = _ := by ring
 
 omit [Fintype H] hk pop support [DecidableEq H] in
-private theorem advance_tail {A D C : Set U} (hd : MeasurableSet D) (hsub : D ⊆ A)
+private theorem advance_tail {A D C : Set U} {mass : ℝ≥0∞} (hd : MeasurableSet D) (hsub : D ⊆ A)
     {a b q : ℝ} (ha : 0 ≤ a) (hb : 0 ≤ b) (hq : q ∈ Set.Icc (0 : ℝ) 1)
-    (hA : μ A ≤ ENNReal.ofReal a) (hD : μ D ≤ ENNReal.ofReal b)
+    (hA : μ A ≤ mass * ENNReal.ofReal a) (hD : μ D ≤ mass * ENNReal.ofReal b)
     (ht : μ ((A \ D) ∩ C) ≤ μ (A \ D) * ENNReal.ofReal q) :
-    μ (D ∪ ((A \ D) ∩ C)) ≤ ENNReal.ofReal (q*a + (1-q)*b) := by
+    μ (D ∪ ((A \ D) ∩ C)) ≤ mass * ENNReal.ofReal (q*a + (1-q)*b) := by
   have he : μ D + μ (A \ D) = μ A := by
     have hs : μ (A ∩ D) + μ (A \ D) = μ A := measure_inter_add_sdiff A hd
     rwa [Set.inter_eq_self_of_subset_right hsub] at hs
@@ -890,77 +890,93 @@ private theorem advance_tail {A D C : Set U} (hd : MeasurableSet D) (hsub : D �
     _ = μ D * ENNReal.ofReal (1-q) + μ A * ENNReal.ofReal q := by
       rw [← he,add_mul,← add_assoc,← mul_add,← ENNReal.ofReal_add hh hq.1,
         sub_add_cancel,ENNReal.ofReal_one,mul_one]
-    _ ≤ ENNReal.ofReal b * ENNReal.ofReal (1-q) + ENNReal.ofReal a * ENNReal.ofReal q :=
+    _ ≤ mass * ENNReal.ofReal b * ENNReal.ofReal (1-q) +
+        mass * ENNReal.ofReal a * ENNReal.ofReal q :=
       add_le_add (mul_le_mul_of_nonneg_right hD zero_le) (mul_le_mul_of_nonneg_right hA zero_le)
     _ = _ := by
       rw [ENNReal.ofReal_add (mul_nonneg hq.1 ha) (mul_nonneg hh hb),
-        ENNReal.ofReal_mul hq.1,ENNReal.ofReal_mul hh,add_comm,mul_comm (ENNReal.ofReal a),
-        mul_comm (ENNReal.ofReal b)]
+        ENNReal.ofReal_mul hq.1,ENNReal.ofReal_mul hh,mul_add,add_comm,
+        mul_assoc,mul_assoc,mul_comm (ENNReal.ofReal a),mul_comm (ENNReal.ofReal b)]
 
 /-- A first-order stochastic bound, with no independence assumption
 between exchanges. Given the earlier quiet count, a noisy exchange can
 keep the count at the threshold, but can never decrease it. -/
-private theorem quiet_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit)
+private theorem quiet_bound (hb : MeasurableSet B)
+    (hp : ∀ t, past dep la c kn n t B) (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit)
     {K i : ℕ} (hi : i ≤ K) (N : ℕ) :
-    μ {ω | (quiet dep la c kn ω r n x L z N).card ≤ i} ≤
-      ENNReal.ofReal ((quietRow (trialRisk z) K N).getD i 1) := by
+    μ (B ∩ {ω | (quiet dep la c kn ω r n x L z N).card ≤ i}) ≤
+      μ B * ENNReal.ofReal ((quietRow (trialRisk z) K N).getD i 1) := by
   induction N generalizing i with
   | zero =>
-    rw [row_initial _ hi,ENNReal.ofReal_one]
-    exact prob_le_one
+    rw [row_initial _ hi,ENNReal.ofReal_one,mul_one]
+    exact measure_mono Set.inter_subset_left
   | succ N ih =>
     rw [row_step _ hi]
     let count (ω : U) := (quiet dep la c kn ω r n x L z N).card
-    let A := {ω | count ω ≤ i}
-    let D := {ω | count ω < i}
+    let A := B ∩ {ω | count ω ≤ i}
+    let D := B ∩ {ω | count ω < i}
     let C := {ω | noisy dep la c kn ω r n (x+N*L) L z}
     have hm := measurable_quiet dep la c kn r n x L z N
-    have hd : MeasurableSet D := measurableSet_lt hm measurable_const
+    have hd : MeasurableSet D := hb.inter (measurableSet_lt hm measurable_const)
     have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
     have ht : μ ((A \ D) ∩ C) ≤ μ (A \ D) * ENNReal.ofReal (trialRisk z) := by
-      have he : A \ D = {ω | count ω = i} := by
+      have he : A \ D = B ∩ {ω | count ω = i} := by
         ext ω
-        exact ⟨fun h => le_antisymm h.1 (le_of_not_gt h.2),
-          fun h => ⟨le_of_eq h,not_lt_of_ge (ge_of_eq h)⟩⟩
+        exact ⟨fun h => ⟨h.1.1,le_antisymm h.1.2 (le_of_not_gt fun e => h.2 ⟨h.1.1,e⟩)⟩,
+          fun h => ⟨⟨h.1,le_of_eq h.2⟩, fun e => not_lt_of_ge (ge_of_eq h.2) e.2⟩⟩
       rw [he]
-      exact trial_bound dep la c kn hk r n (x+N*L) L z _
-        (measurableSet_eq_fun hm measurable_const) (past_quiet dep la c kn r n x L z N i hl hL) hz
-    have hs : {ω | (quiet dep la c kn ω r n x L z (N+1)).card ≤ i} ⊆
+      refine trial_bound dep la c kn hk r n (x+N*L) L z _
+        (hb.inter (measurableSet_eq_fun hm measurable_const)) ?_ hz
+      intro ω ω' a b Q k ha hc hs h
+      exact ⟨hp _ ω ω' a b Q k ha hc hs h.1,
+        past_quiet dep la c kn r n x L z N i hl hL ω ω' a b Q k ha hc hs h.2⟩
+    have hs : B ∩ {ω | (quiet dep la c kn ω r n x L z (N+1)).card ≤ i} ⊆
         D ∪ ((A \ D) ∩ C) := by
-      intro ω h
+      rintro ω ⟨hw,h⟩
       by_cases hd' : count ω < i
-      · exact .inl hd'
+      · exact .inl ⟨hw,hd'⟩
       change (quiet dep la c kn ω r n x L z (N+1)).card ≤ i at h
       rw [quiet_succ] at h
       unfold count at hd'
       split at h
-      · next hc => exact .inr ⟨⟨Nat.le_trans (Nat.le_add_right _ _) h,hd'⟩,hc⟩
+      · next hc =>
+        exact .inr ⟨⟨⟨hw,Nat.le_trans (Nat.le_add_right _ _) h⟩,fun e => hd' e.2⟩,hc⟩
       exact (hd' h).elim
     have hq := trial_mem z
-    refine (measure_mono hs).trans (advance_tail hd (fun _ h => Nat.le_of_lt h)
+    refine (measure_mono hs).trans (advance_tail (A := A) (D := D) (C := C) hd
+      (fun _ h => ⟨h.1,Nat.le_of_lt h.2⟩)
       (row_mem hq hi N) ?_ hq (ih hi) ?_ ht)
     · cases i with
       | zero => rw [List.getD_cons_zero]
       | succ i => rw [List.getD_cons_succ]; exact row_mem hq (by omega) N
     · cases i with
       | zero =>
-        rw [show D = ∅ from Set.eq_empty_of_forall_notMem fun ω => Nat.not_lt_zero _,
+        rw [show D = ∅ from Set.eq_empty_of_forall_notMem fun _ h => Nat.not_lt_zero _ h.2,
           measure_empty]
         exact zero_le
       | succ i =>
-        rw [List.getD_cons_succ,show D = {ω | count ω ≤ i} by
-          exact Set.ext fun _ => Nat.lt_succ_iff]
+        rw [List.getD_cons_succ,show D = B ∩ {ω | count ω ≤ i} by
+          exact Set.ext fun _ => and_congr_right' Nat.lt_succ_iff]
         exact ih (Nat.le_of_succ_le hi)
 
-/-- Price the event leaving at most the prescribed number of bounded
-attempts in a whole run, even for adaptive choices of packet ordinals. -/
-theorem streak_bound (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
-    μ {ω | streak dep la c kn ω r n x L z N} ≤
-      ENNReal.ofReal (quietTail (trialRisk z) N z.maxQuiet) := by
+/-- The same private tail bound holds inside any measurable event
+determined by the hyperparameters and the source timeline. Its mass
+can be zero. Packet ordinals can depend on the earlier replies. -/
+theorem streak_bound (hb : MeasurableSet B)
+    (hp : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B)
+    (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
+    μ (B ∩ {ω | streak dep la c kn ω r n x L z N}) ≤
+      μ B * ENNReal.ofReal (quietTail (trialRisk z) N z.maxQuiet) := by
   unfold quietTail
   split
-  · rw [show (s1 : ℝ) = 1 from rfl, ENNReal.ofReal_one]; exact prob_le_one
-  exact quiet_bound dep la c kn hk r n x L z hl hz le_rfl N
+  · rw [show (s1 : ℝ) = 1 from rfl,ENNReal.ofReal_one,mul_one]
+    exact measure_mono Set.inter_subset_left
+  refine quiet_bound dep la c kn hk r n x L z B hb ?_ hl hz le_rfl N
+  rintro t ⟨θ,ω⟩ ⟨θ',ω'⟩ a b Q k ⟨he,ha⟩ _ _
+  change θ = θ' at he
+  subst θ'
+  exact hp _ _ rfl (unifiedWorld_eq_off_pktGe dep θ a b Q ha).2.1
 
 end Probability
 

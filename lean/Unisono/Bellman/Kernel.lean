@@ -2423,12 +2423,6 @@ def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
   let tail := quietTail (trialRisk z) (attempts p d) z.maxQuiet
   sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) tail)
 
-/-- A uniform probability per source index pays for both the fastest
-possible clock and the longest possible duration of each frame. -/
-def noiseRate (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (d : K) (z : MarkBudget K) : K :=
-  sMin s1 (sMul (noiseRisk cfg p r d z) ProbeBand.stretch)
-
 /-- A probe may fail from base propagation alone only in (delay, cut].
 The wire price already covers paths above cut. -/
 def pathBand (pi delay cut : K) (pairs : Nat) : K :=
@@ -2441,7 +2435,7 @@ remaining event requires an outage with bounded private packet draws. -/
 def admissionShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi delay cut : K) (z : MarkBudget K) (pairs : Nat) : K :=
   if cfg.host r = cfg.sender then s0
-  else sAdd (pathBand pi delay cut pairs) (noiseRate cfg p r delay z)
+  else sAdd (pathBand pi delay cut pairs) (noiseRisk cfg p r delay z)
 
 /-- A timely original's handover is between capture and one sync
 window later on the sender clock. Include its probe history, one
@@ -2507,9 +2501,21 @@ def dropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     let width := releaseWindow cfg p delay
     sMin (dropWindowRisk pi bound width z β) (dropNormalRisk pi bound width z)
 
+/-- On routes with an elevated drop probability, try a stricter
+private packet test. Charge the rarest routes in full, and the
+remaining exposure only when that second test fails. Both the
+exposure and the duration of a frame are unchanged by fresh
+packet draws. -/
+def screenedDropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi delay cut z β y α : K) (k : Nat) : K :=
+  let exposed := dropShare cfg p r pi delay cut z β
+  let rare := dropShare cfg p r pi delay cut y α
+  let noisy := noiseRisk cfg p r delay (.repeated y k)
+  sMin exposed (sAdd rare (sMul noisy exposed))
+
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (z : K → K) (ds : List K) : K :=
-  charges cfg p r (fun d => noiseRate cfg p r d (.ordinary (z d))) ds
+  charges cfg p r (fun d => noiseRisk cfg p r d (.ordinary (z d))) ds
 
 /-- Second moment used to price the shared clock error. The last term
 covers failures of both histories on frames with a listening pair. -/

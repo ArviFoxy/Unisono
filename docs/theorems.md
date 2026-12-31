@@ -4491,7 +4491,7 @@ bounds its mass by the upper tail estimate at τₚ minus the lower tail
 estimate at gⱼ, or zero for an empty interval. Use any nonnegative
 threshold zⱼ for the private packet draws. Let Bⱼ be this band bound
 and Nⱼ the [private noise allowance](../lean/Unisono/Bellman/ProbeAttempts.lean)
-`noiseRate`, both zero on a local path. The two
+`noiseRisk`, both zero on a local path. The two
 `Transit.*_add_attempts_le` theorems give
 
     O_short ≤ meanⱼ(Bⱼ + Nⱼ) + O_remaining.
@@ -4564,7 +4564,7 @@ chooses γ from the prior and the two cutoffs.
     v = −(yD + xC)
     γ = max(0, v / u) if u > 0, otherwise 0
     P_projected = min(1, 4 × n × normalCdfUpper(π, (x + γy) / √(D − 2γC + γ²V)))
-    Pⱼ = min(P_moment, P_projected).
+    Pⱼ(zⱼ) = min(P_moment, P_projected).
 
 For x < 0 and C ≥ 0, `ProbeGrid.dropNormalRisk_le_projection` proves
 that this γ gives the smallest allowance among all nonnegative linear
@@ -4584,10 +4584,34 @@ the last interval can extend beyond the horizon, by at most E / f.
 This argument allows the actual send and release times to depend on
 the link state.
 
+An elevated logit alone does not imply that any exchange failed.
+Let Aⱼ(z) denote exposure to such a logit in either direction, including
+the route cutoff. For any second threshold 0 ≤ yⱼ ≤ zⱼ, apply the
+private test again on Aⱼ(zⱼ). Reducing the threshold raises the minimum
+uniform draw for ordinary loss and lowers the maximum jitter and retry
+draws for an attempt to count as bounded. Keep the
+deadline and kⱼ unchanged. With Qⱼ(y) denoting `noiseRisk` at that
+threshold, `ProbeGrid.screenedPaid_rate` gives the allowance
+
+    Pⱼ = min(Pⱼ(zⱼ), Pⱼ(yⱼ) + Qⱼ(yⱼ) × Pⱼ(zⱼ)).
+
+The second expression pays for the rarer exposure Aⱼ(yⱼ) in full. It
+also pays for the private test failing **on Aⱼ(zⱼ)**. The product follows
+from the [conditional bound on fresh packet draws](#repeated-probe-attempts).
+It requires no independence between the route and the failure of the
+exchange. One can recover the first allowance by taking yⱼ = zⱼ and
+using the same moment parameter. Both events are private to the proof.
+
 `Transit.settledBetween_add_drops_le` and
 `Transit.controller_add_drops_le` apply the resulting inequality
 
     O_short ≤ meanⱼ (Bⱼ + Nⱼ + Pⱼ) + O_physical.
+
+The remaining outage uses yⱼ on exposed frames and zⱼ elsewhere.
+`ProbeGrid.screenedResidual_obstructed` shows why this new split
+can improve the bound with the same physical event. Every late
+packet passing the test at yⱼ also passes at zⱼ. The outage, storm
+and release tests are unchanged.
 
 For each of at least kⱼ + 1 disjoint attempts,
 `ProbeGrid.physicalResidual_witness` identifies a ping or first reply
@@ -4621,31 +4645,34 @@ This allows one long shared outage to account for multiple failures.
 No positive minimum separation is available for two adjacent attempts.
 
 The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
-used for Pⱼ and deducts all three allowances from the savings budget.
+used for Pⱼ(zⱼ) and deducts all three allowances from the savings budget.
 The `request repeated failures` rows sweep kⱼ holding zⱼ fixed.
-At the 15.714286 ms deadline in the 48 kHz HiFi example, 31 attempts
-fit in an open quarter. The release window is 51.041242 s and the
-ordinary drop allowance is 832.268 slots/s per speaker. The native
-evaluator gives these values under the replay prior.
+At the 14.285714 ms deadline in the 48 kHz HiFi example, 31 attempts
+fit in an open quarter. The release window is 51.039813 s. Charging
+every exposed frame gives 657.730 slots/s per speaker. The native
+evaluator's `request screened` rows try fractions of zⱼ in increments
+of 1/(attempts + 1) and keep the smallest ordinary drop allowance.
+The fractions and these Float evaluations use the replay prior.
 
-| Required failures | Span lower bound (ms) | Private allowance (slots/s per speaker) | Remaining budget (cost/s) |
-|---:|---:|---:|---:|
-| 1 | 0 | 1.72 × 10⁻¹⁰ | 19,916.43 |
-| 3 | 115.774 | 5.78 × 10⁻⁷ | 19,916.43 |
-| 6 | 463.097 | 0.004 | 19,916.42 |
-| 9 | 810.420 | 3.834 | 19,912.59 |
-| 12 | 1,157.743 | 837.082 | 19,079.35 |
-| 14 | 1,389.292 | 15,473.548 | 4,442.88 |
-| 15 | 1,505.066 | 48,024.006 | −28,107.58 |
+| Required failures | Span lower bound (ms) | Private allowance (slots/s) | Second threshold / first | Screened ordinary drops (slots/s) |
+|---:|---:|---:|---:|---:|
+| 1 | 0 | 1.74 × 10⁻¹⁰ | 18/32 | 24.552 |
+| 3 | 114.346 | 5.85 × 10⁻⁷ | 20/32 | 46.234 |
+| 6 | 457.383 | 0.004 | 23/32 | 95.482 |
+| 9 | 800.420 | 3.879 | 26/32 | 210.812 |
+| 12 | 1,143.457 | 846.893 | 29/32 | 487.337 |
+| 14 | 1,372.149 | 15,654.904 | 32/32 | 657.730 |
+| 15 | 1,486.494 | 48,024.006 | 32/32 | 657.730 |
 
-For nine required failures the proof needs
-J_fresh + 48,024.006 × O_physical below about 19,913 cost units
-per second. The event in O_physical now needs obstructions spanning
-over 810 ms in one quarter. These are Float evaluations of symbolic
-prices. They do not predict how many samples a listener will miss.
+For nine required failures, the original joint calculation needs
+J_fresh + 48,024.006 × O_physical below about 21,181 cost units
+per second. Screening frees another 446.918 units/s with the same
+world event. That event requires obstructions spanning over 800 ms
+in one quarter. Neither allowance predicts the number of samples
+a listener will miss.
 
-At that same deadline and threshold, Unit, Live and Smooth also leave
-a positive budget. LipSync, Monitor, Video and Stage exhaust it before
+At that same deadline with nine required failures, Unit, Live and
+Smooth also leave a positive budget. LipSync, Monitor, Video and Stage exhaust it before
 the probe charges. Even perfect exchanges would leave the present
 bound inconclusive for those profiles. The objective weights remain
 symbolic in both comparisons.
@@ -4704,15 +4731,17 @@ part of the comparison against any admissible policy. The sender
 and continuation losses remain explicit.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 31,244.94 cost units/s before sync.
-C_sync(0) uses 19,724.03. The separate estimate would certify savings
-if the following sum fell below about 11,520.91 cost units/s.
+`request separate` line leaves 32,513.07 cost units/s before sync.
+C_sync(0) uses 19,724.03. This leaves 12,789.05 units/s. With the
+second threshold at 26/32 of the first, the `request screened` line
+would certify savings if the following sum fell below about
+13,235.97 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
-If the first two terms were zero, the limit on Z would be about
-77.166 ms². These Float values describe the boundary, with no
-assertion that the three rates meet it. A low `FreshBalance` value
+With the original allowance and the first two terms zero, the limit
+on Z would be about 87.543 ms². These Float values describe the
+boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
 #### Synchronization from two local readings
@@ -5098,9 +5127,9 @@ The total is at most x + (1 − x)a ≤ a + (1 − a)a. The Lean proof
 uses measures directly, so it covers histories of zero probability too.
 Shared congestion and delivery failures can remain correlated.
 
-Let κ be the clock log-rate bound, L the length of one attempt in
-sender-clock time and S = W/4. The first grid point at or after the
-start of a failed quarter loses less than L. Let J = `starts` count possible
+Let L be the length of one attempt in sender-clock time and S = W/4.
+The first grid point at or after the start of a failed quarter loses
+less than L. Let J = `starts` count possible
 grid starts relative to the frame's capture. At each deadline Lean uses
 
     attempts = max(0, floor(S / L) − 1)
@@ -5109,7 +5138,6 @@ grid starts relative to the frame's capture. At each deadline Lean uses
     F(n, −1) = 0
     F(n + 1, k) = r F(n, k) + (1 − r) F(n, k − 1)
     noiseRisk = min(1, J × F(attempts, k))
-    noiseRate = min(1, exp(2κ) × noiseRisk)
 
 Here F(n, k) is the binomial probability of at most k trials avoiding
 extremes, used as an upper bound for the adaptive schedule. Suppose
@@ -5121,14 +5149,28 @@ at most r times its probability. This proves the recurrence bound
 without assuming independent deliveries. `ProbeGrid.quietTail_zero`
 gives F(n, 0) = rⁿ, the case used for the clock energy.
 
-If k ≥ attempts, the probability bound is one. The last factor
-covers both frame duration and frame count in the long-run average.
+If k ≥ attempts, the probability bound is one. For every measurable
+event A determined by the hyperparameters and source timeline, the
+same induction starts with mass Pr(A). Changing a fresh packet draw
+leaves these data fixed, even though the chosen packet index is adaptive.
+`ProbeGrid.extremeRun_bound` therefore gives
+
+    Pr(A and a run with ≤ k bounded attempts) ≤ Pr(A) × noiseRisk.
+
+For any nonnegative measurable frame charge depending only on those
+data, take A to be the preimage of an arbitrary measurable set of
+values of the charge times the frame duration, zero after the horizon.
+Integrating this measure inequality and summing over source frames
+gives `ProbeGrid.extremeCharge_mul`. It applies before the long-run
+limit, so the probability prices the actual durations and frame count.
+No worst-case clock factor is needed here.
+
 The evaluator also tests the first grid deadline covering the wire
 cutoffs. At 48 kHz with the unmeasured replay prior and HiFi weights,
-that deadline is 15.714286 ms. The propagation band is empty and the
+that deadline is 14.285714 ms. The propagation band is empty and the
 `request attempts including retry exhaustion` allowance is
-about 3.49 × 10⁻¹⁷ slots/s with 31 attempts. At 182.857143 ms it rises
-to 0.009025 slots/s with 12 attempts. This calculation picks q using the eight
+about 3.53 × 10⁻¹⁷ slots/s with 31 attempts. At 182.857143 ms it rises
+to 0.009016 slots/s with 12 attempts. This calculation picks q using the eight
 private draws in an exchange. The joint calculation with ordinary
 drops uses a different q to account for how the drop price depends
 on the same cutoff.
@@ -5139,7 +5181,7 @@ For any nonnegative threshold per speaker and deadline,
 [`ProbeGrid.moment_le_attempts`](../lean/Unisono/Bellman/ProbeAttempts.lean)
 gives
 
-    Zₛ ≤ speakerMean(knownEnergy) + speakerMean(Σᵢ Δᵢ noiseRateᵢ) + filteredRate
+    Zₛ ≤ speakerMean(knownEnergy) + speakerMean(Σᵢ Δᵢ noiseRiskᵢ) + filteredRate
     0 ≤ filteredRate ≤ remainingRate.
 
 The filtered event requires the original outage and excludes runs of

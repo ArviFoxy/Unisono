@@ -957,29 +957,31 @@ theorem controller_add_attempts_le
     pairs hr hh).trans (add_le_add le_rfl (add_le_add (add_le_add le_rfl
       (probeBill_le dep cuts hR la c hk δ z hd hz pairs)) le_rfl))
 
-variable (limit β : Fin R → ℝ) (maxQuiet : Fin R → ℕ)
+variable (limit β screen α : Fin R → ℝ) (maxQuiet : Fin R → ℕ)
 local notation "physicalBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β maxQuiet pairs)
+    ProbeGrid.physicalShare dep la c kn δ (fun j => Gates.longest (cuts j)) limit β screen α maxQuiet pairs)
 
-omit [Fintype H] hcut hc hb hp hfit in
+omit hcut hc hb hp hfit in
 include hk in
-private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ β j) (pairs : ℕ) :
+private theorem attempts_le_physical (hd : ∀ j, 0 < δ j) (hβ : ∀ j, 0 ≤ β j)
+    (hy : ∀ j, 0 ≤ screen j) (hα : ∀ j, 0 ≤ α j) (pairs : ℕ) :
     (c.missed : ℝ≥0∞) * (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
       ProbeGrid.attemptShare dep la c kn δ (fun j => Gates.longest (cuts j))
         (fun j => .repeated (limit j) (maxQuiet j)) pairs) ≤ physicalBill pairs :=
   mul_le_mul_right (mul_le_mul_right (ProbeGrid.attemptShare_le_physical dep la c kn hk δ
-    (fun j => (cuts j).longest) limit β maxQuiet hR hd hβ pairs) _) _
+    (fun j => (cuts j).longest) limit β screen α maxQuiet hR hd hβ hy hα pairs) _) _
 
 omit hp in
-/-- Pay for ordinary packet drops on the admission probes in the
-settled part of betweenLoss. The remaining probe event needs more
+/-- Weight the stricter private test by the probability of exposure
+to ordinary drops in the settled part of betweenLoss. The remaining probe event needs more
 than maxQuiet disjoint physical failures in one open quarter of the
 sender history for a timely original. -/
 theorem settledBetween_add_drops_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)
     (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
+    (hy : ∀ j, 0 ≤ screen j) (hα : ∀ j, 0 ≤ α j)
     (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
     (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
@@ -988,7 +990,7 @@ theorem settledBetween_add_drops_le
   (settledBetween_add_attempts_le dep τs cuts hcut hc hR la c hk hb hfit start δ
     (fun j => .repeated (limit j) (maxQuiet j)) hcells hδ hd hz pairs hr hh clip n).trans
     (add_le_add le_rfl (add_le_add le_rfl
-      (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)))
+      (attempts_le_physical dep cuts hR la c hk δ limit β screen α maxQuiet hd hβ hy hα pairs)))
 
 /-- The same allowance applies to the actual controller, with the
 additional cost of late playback already present in the comparison. -/
@@ -996,6 +998,7 @@ theorem controller_add_drops_le
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (hd : ∀ j, 0 < δ j)
     (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
+    (hy : ∀ j, 0 ≤ screen j) (hα : ∀ j, 0 ≤ α j)
     (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
     (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
@@ -1003,7 +1006,7 @@ theorem controller_add_drops_le
   (controller_add_attempts_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ
     (fun j => .repeated (limit j) (maxQuiet j)) hcells hδ hd hz pairs hr hh).trans
     (add_le_add le_rfl (add_le_add (add_le_add le_rfl
-      (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)) le_rfl))
+      (attempts_le_physical dep cuts hR la c hk δ limit β screen α maxQuiet hd hβ hy hα pairs)) le_rfl))
 
 /-- Apply the shared probe moment to frames played in pairs. The service
 deficit still receives the same delivery and delay-increase credits,
@@ -1043,7 +1046,8 @@ private theorem receiver_add_separate (pairs : ℕ) {h : ℝ} (hh : 0 ≤ h) :
       (add_le_add hj le_rfl))
 
 variable (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ limit j) (hβ : ∀ j, 0 ≤ β j)
-include hd hz hβ
+    (hy : ∀ j, 0 ≤ screen j) (hα : ∀ j, 0 ≤ α j)
+include hd hz hβ hy hα
 
 omit hp in
 private theorem receiver_add_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h) :
@@ -1052,7 +1056,7 @@ private theorem receiver_add_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < 
       (bufferMin pairs ratio h + physicalBill pairs) := by
   have hb' : probeBill ≤ physicalBill pairs :=
     (probeBill_le dep cuts hR la c hk δ (fun j => .repeated (limit j) (maxQuiet j))
-      hd hz pairs).trans (attempts_le_physical dep cuts hR la c hk δ limit β maxQuiet hd hβ pairs)
+      hd hz pairs).trans (attempts_le_physical dep cuts hR la c hk δ limit β screen α maxQuiet hd hβ hy hα pairs)
   refine le_trans ?_ (add_le_add le_rfl (add_le_add le_rfl hb'))
   rw [← min_add_add_right, ← min_add_add_left]
   refine le_min ?_
@@ -1070,8 +1074,8 @@ theorem settledBetween_add_buffer_min_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 <
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (bufferMin pairs ratio h + physicalBill pairs) :=
   (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
-    (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht hd hz hβ pairs hr hh)
+    (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ limit β screen α maxQuiet
+      hcells hδ hf ht hd hz hβ hy hα pairs hr hh)
 
 omit hp in
 /-- Retain the unresolved decisions against each admissible comparator.
@@ -1091,8 +1095,8 @@ theorem excess_le_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh 
     (le_min (settledBetween_rate dep la c l hk _ hR pairs) ?_))
   exact ENNReal.le_sub_of_add_le_right (ENNReal.mul_ne_top ENNReal.ofReal_ne_top
     (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
-    (settledBetween_add_buffer_min_le dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ hf ht hd hz hβ pairs hr hh l _)
+    (settledBetween_add_buffer_min_le dep τs cuts hcut hc hR la c hk hb hfit start δ limit β screen α maxQuiet
+      hcells hδ hf ht hd hz hβ hy hα pairs hr hh l _)
 
 /-- Both prices also bound the complete controller on the full prior.
 Restore device callback loss once, outside the shared comparison. -/
@@ -1103,7 +1107,7 @@ theorem controller_add_buffer_min_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < rat
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
   exact add_le_add (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ
-    limit β maxQuiet hcells hδ hf ht hd hz hβ pairs hr hh) le_rfl
+    limit β screen α maxQuiet hcells hδ hf ht hd hz hβ hy hα pairs hr hh) le_rfl
 
 end Buffer
 

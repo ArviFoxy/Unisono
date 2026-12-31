@@ -112,25 +112,55 @@ private theorem noise_eq (d : ℝ) (z : MarkBudget ℝ) :
       quietTail (trialRisk z) (attempts tp d) z.maxQuiet) := rfl
 
 include hk in
-theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) (n : ℕ) :
-    μ {ω | extremeRun dep la c kn ω r d z n} ≤ ENNReal.ofReal (noiseRisk cfg tp r d z) := by
+theorem extremeRun_bound [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit)
+    (n : ℕ) {B : Set U} (hb : MeasurableSet B)
+    (hp : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B) :
+    μ (B ∩ {ω | extremeRun dep la c kn ω r d z n}) ≤
+      μ B * ENNReal.ofReal (noiseRisk cfg tp r d z) := by
   let J := starts cfg tp r d
-  let F (j : ℕ) := {ω | streak dep la c kn ω r n
+  let F (j : ℕ) := B ∩ {ω | streak dep la c kn ω r n
     (anchor dep la c kn r + j * attemptSpan tp d) (attemptSpan tp d) z (attempts tp d)}
-  have h (j) : μ (F j) ≤ ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
-    streak_bound dep la c kn hk r n _ _ _ (span_ge dep la c kn hk hd) hz _
+  have h (j) : μ (F j) ≤
+      μ B * ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
+    streak_bound dep la c kn hk r n _ _ _ B hb hp (span_ge dep la c kn hk hd) hz _
   rw [noise_eq,ENNReal.ofReal_min,ENNReal.ofReal_one,ENNReal.ofReal_mul (Nat.cast_nonneg _),
-    ENNReal.ofReal_natCast]
-  refine le_min prob_le_one ?_
+    ENNReal.ofReal_natCast,mul_min_of_nonneg _ _ zero_le,mul_one]
+  refine le_min (measure_mono Set.inter_subset_left) ?_
   calc
     _ ≤ μ (⋃ j ∈ range J, F j) := by
       apply measure_mono
-      rintro ω ⟨j,hj,hs⟩
-      exact Set.mem_iUnion₂.mpr ⟨j,mem_range.mpr hj,hs⟩
+      rintro ω ⟨hw,j,hj,hs⟩
+      exact Set.mem_iUnion₂.mpr ⟨j,mem_range.mpr hj,hw,hs⟩
     _ ≤ ∑ j ∈ range J, μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ _j ∈ range J, ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
+    _ ≤ ∑ _j ∈ range J,
+        μ B * ENNReal.ofReal (quietTail (trialRisk z) (attempts tp d) z.maxQuiet) :=
       sum_le_sum fun j _ => h j
-    _ = _ := by rw [sum_const,card_range,nsmul_eq_mul]
+    _ = _ := by rw [sum_const,card_range,nsmul_eq_mul,mul_left_comm]
+
+include hk in
+/-- Push forward by the frame weight itself. The event estimate for
+each preimage then integrates against the exact random duration. -/
+private theorem extreme_weighted [Fintype H] {d : ℝ} {z : MarkBudget ℝ}
+    (hd : 0 ≤ d) (hz : 0 ≤ z.limit) (n : ℕ) {f : U → ℝ≥0∞} (hm : Measurable f)
+    (hs : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → f ω = f ω') :
+    (∫⁻ ω in {ω | extremeRun dep la c kn ω r d z n}, f ω ∂μ) ≤
+      ENNReal.ofReal (noiseRisk cfg tp r d z) * ∫⁻ ω, f ω ∂μ := by
+  let bad := {ω | extremeRun dep la c kn ω r d z n}
+  let q := ENNReal.ofReal (noiseRisk cfg tp r d z)
+  have h : ((μ).restrict bad).map f ≤ q • (μ).map f := by
+    refine Measure.le_iff.mpr fun s hms => ?_
+    rw [Measure.map_apply hm hms,Measure.restrict_apply (hm hms),smul_apply,
+      Measure.map_apply hm hms,smul_eq_mul,mul_comm]
+    refine extremeRun_bound dep la c kn hk r hd hz n (hm hms) ?_
+    intro ω ω' he hw hmem
+    change f ω' ∈ s
+    rw [← hs ω ω' he hw]
+    exact hmem
+  have hi := lintegral_mono' h (le_refl (id : ℝ≥0∞ → ℝ≥0∞))
+  rw [lintegral_map measurable_id hm,lintegral_smul_measure,lintegral_map measurable_id hm] at hi
+  exact hi
 
 end Grid
 
@@ -141,31 +171,62 @@ def extremeCharge (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞
   if extremeRun dep la c kn ω r d z n then 1 else 0
 
 include hk in
-theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) :
-    Charge dep (extremeCharge dep la c kn r d z) (noiseRate cfg tp r d z) := by
+/-- The packet test costs at most its private risk times any charge
+determined by source timing and the hyperprior. Sum over precisely
+the frames captured before the horizon, including their durations. -/
+theorem extremeCharge_mul [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d)
+    (hz : 0 ≤ z.limit) {f : U → ℕ → ℝ≥0∞} {x : ℝ} (hf : Charge dep f x)
+    (hs : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → f ω = f ω') :
+    Charge dep (fun ω n => extremeCharge dep la c kn r d z ω n * f ω n)
+      (noiseRisk cfg tp r d z * x) := by
   have ht : 0 ≤ noiseRisk cfg tp r d z := by
     rw [noise_eq]
     exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (quietTail_nonneg z _))
-  have hm (n) : Measurable fun ω => extremeCharge dep la c kn r d z ω n :=
-    Measurable.ite (meas_run dep la c kn r d z n) measurable_const measurable_const
-  have he (n) : (∫⁻ ω, extremeCharge dep la c kn r d z ω n ∂μ) ≤
-      ENNReal.ofReal (noiseRisk cfg tp r d z) := by
-    refine le_trans (le_of_eq ?_) (extremeRun_bound dep la c kn hk r hd hz n)
-    rw [← setLIntegral_one,← lintegral_indicator (meas_run dep la c kn r d z n)]
-    rfl
-  rw [noiseRate,ProbeBand.stretch,maxClockLogRateK_eq]
-  change Charge dep _ (min 1 (noiseRisk cfg tp r d z * Real.exp (maxClockLogRate+maxClockLogRate)))
-  rw [← two_mul]
-  refine ⟨le_min zero_le_one (mul_nonneg ht (Real.exp_pos _).le),hm,?_⟩
-  rw [ENNReal.ofReal_min,ENNReal.ofReal_mul ht]
-  refine le_min ?_ (longRun_accruedFrames_le_of_tail_uniform dep hm ENNReal.one_ne_top 0
-    (fun _ _ h => (Nat.not_lt_zero _ h).elim) (fun n _ => he n))
-  refine le_trans ?_ (Charge.const (dep := dep) zero_le_one).bound
+  let bad (n : ℕ) := {ω | extremeRun dep la c kn ω r d z n}
+  have hm (n) : MeasurableSet (bad n) := meas_run dep la c kn r d z n
+  refine ⟨mul_nonneg ht hf.nonneg,fun n =>
+    (Measurable.ite (hm n) measurable_const measurable_const).mul (hf.meas n),?_⟩
+  rw [ENNReal.ofReal_mul ht]
+  refine le_trans ?_ ((longRun_const_mul_le ENNReal.ofReal_ne_top _).trans
+    (mul_le_mul_of_nonneg_left hf.bound zero_le))
   refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-  refine lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun n => ?_) T
-  unfold extremeCharge
-  rw [ENNReal.ofReal_one]
-  split <;> first | exact le_rfl | exact zero_le
+  let g (n : ℕ) (ω : U) :=
+    let t := (unifiedWorld dep ω).source.capture
+    if t n < T then f ω n * ENNReal.ofReal (t (n+1) - t n) else 0
+  have hg (n) : Measurable (g n) := by
+    have hc := (unifiedWorld_measurableWorld dep).capture
+    exact Measurable.ite (measurableSet_lt (hc n) measurable_const)
+      ((hf.meas n).mul ((hc (n+1)).sub (hc n)).ennreal_ofReal) measurable_const
+  have he (ω : U) : (unifiedWorld dep ω).accruedFrames
+      (fun n => extremeCharge dep la c kn r d z ω n * f ω n) T =
+        ∑' n, (bad n).indicator (g n) ω := by
+    unfold World.accruedFrames extremeCharge
+    refine tsum_congr fun n => ?_
+    by_cases hp : ω ∈ bad n
+    · rw [Set.indicator_of_mem hp]
+      change extremeRun dep la c kn ω r d z n at hp
+      simp only [hp,ite_true,one_mul,g]
+    rw [Set.indicator_of_notMem hp]
+    change ¬extremeRun dep la c kn ω r d z n at hp
+    simp only [hp,ite_false,zero_mul,ite_self]
+  simp_rw [he]
+  change (∫⁻ ω, ∑' n, (bad n).indicator (g n) ω ∂μ) ≤
+    ENNReal.ofReal (noiseRisk cfg tp r d z) * ∫⁻ ω, ∑' n, g n ω ∂μ
+  rw [lintegral_tsum (fun n => ((hg n).indicator (hm n)).aemeasurable),
+    lintegral_tsum (fun n => (hg n).aemeasurable),← ENNReal.tsum_mul_left]
+  refine tsum_le_tsum fun n => ?_
+  rw [lintegral_indicator (hm n)]
+  refine extreme_weighted dep la c kn hk r hd hz n (hg n) ?_
+  intro ω ω' he hw
+  unfold g
+  rw [hs ω ω' he hw,hw]
+
+include hk in
+theorem extremeCharge_rate [Fintype H] {d : ℝ} {z : MarkBudget ℝ} (hd : 0 ≤ d) (hz : 0 ≤ z.limit) :
+    Charge dep (extremeCharge dep la c kn r d z) (noiseRisk cfg tp r d z) := by
+  simpa only [ENNReal.ofReal_one,mul_one] using
+    (extremeCharge_mul dep la c kn hk r hd hz (Charge.const zero_le_one) (fun _ _ _ _ => rfl))
 
 end Rate
 

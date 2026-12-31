@@ -738,6 +738,15 @@ ms² if the first two costs vanish. Both calculations bound the same
 controller. A positive budget alone cannot establish savings over
 silence under the full prior.
 
+The `request screened` rows refine that same calculation. When a route
+can have an elevated packet loss probability, a second, stricter check
+on the random packet draws can still rule out ordinary drops as the
+cause of a failed exchange. The proof weights this second check by the
+chance of encountering such a route. `threshold fraction` scales the
+first cutoff. `saved slots/s` measures the reduction in the allowance
+for ordinary drops, with the same physical failure test. Playback and
+the five objective weights stay unchanged.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously
