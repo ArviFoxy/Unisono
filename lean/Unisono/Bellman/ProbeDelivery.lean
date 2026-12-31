@@ -1029,11 +1029,113 @@ theorem covered_measurable (cut : ℝ) : MeasurableSet {ω | covered dep r cut �
     ((measurable_baseRtt_hyper dep.sender (dep.host r)).comp measurable_fst))
 
 variable (kn) in
+/-- The possible handover times for this frame overlap the initial
+observations. No finite waiting time for a first reply is assumed. -/
+def firstWindow (ω : U) (n : ℕ) : Prop :=
+  let now := ((world ω).clock dep.sender).read ((world ω).source.capture n)
+  (∃ x, observed dep la c kn ω r x ∧ x.1 < now + kn.syncWin) ∧
+    ¬ ∃ x, observed dep la c kn ω r x ∧ x.1 < now - 3/2 * kn.syncWin
+
+variable (kn) in
+private def firstCost (ω : U) (n : ℕ) : ℝ≥0∞ :=
+  if firstWindow dep la c kn r ω n then 1 else 0
+
+variable (kn) in
+/-- Any two affected frames are at most ten quarters apart on the
+sender clock. Convert to capture time and include the last frame. -/
+private theorem first_span {i j : ℕ} (hij : i ≤ j)
+    (hi : firstWindow dep la c kn r p i) (hj : firstWindow dep la c kn r p j) :
+    (W).source.capture (j+1) - (W).source.capture i ≤
+      E * (5/2 * kn.syncWin) + E / dep.rate := by
+  obtain ⟨x,hx,h₁⟩ := hi.1
+  have h₂ : rs ((W).source.capture j) - 3/2 * kn.syncWin ≤ x.1 :=
+    le_of_not_gt fun h => hj.2 ⟨x,hx,h⟩
+  have hh := (unifiedWorld_clock_sub_bounds dep p dep.sender
+    ((W).source.capture_strictMono.monotone hij)).1
+  have hc := mul_le_mul_of_nonneg_left (hh.trans
+    (show rs ((W).source.capture j) - rs ((W).source.capture i) ≤ 5/2 * kn.syncWin by
+      linarith only [h₁,h₂])) (Real.exp_pos maxClockLogRate).le
+  rw [← mul_assoc,← Real.exp_add,add_neg_cancel,Real.exp_zero,one_mul] at hc
+  have hd := (Tight.unifiedWorld_capture_sub_bounds dep p (Nat.le_succ j)).2
+  rw [Nat.cast_add_one,add_sub_cancel_left,← mul_div_assoc,mul_one] at hd
+  linarith only [hc,hd]
+
+variable (kn) in
+private theorem first_accrued (T : Time) :
+    (W).accruedFrames (firstCost dep la c kn r p) T ≤
+      ENNReal.ofReal (E * (5/2 * kn.syncWin) + E / dep.rate) := by
+  let cap := (W).source.capture
+  let Δ := fun i => cap (i+1) - cap i
+  have hd (i) : 0 ≤ Δ i :=
+    sub_nonneg.mpr ((W).source.capture_strictMono.monotone (Nat.le_succ i))
+  rw [World.accruedFrames,ENNReal.tsum_eq_iSup_nat]
+  refine iSup_le fun N => ?_
+  let frames := (range N).filter (firstWindow dep la c kn r p)
+  refine le_trans (b := ∑ i ∈ frames, ENNReal.ofReal (Δ i)) ?_ ?_
+  · unfold frames
+    rw [sum_filter]
+    refine sum_le_sum fun i _ => ?_
+    unfold firstCost
+    split
+    · split <;> simp only [one_mul,zero_mul,le_refl,Δ,cap]
+    exact zero_le
+  rcases frames.eq_empty_or_nonempty with h | h
+  · rw [h,sum_empty]
+    exact zero_le
+  let i := frames.min' h
+  let j := frames.max' h
+  have hj : j ∈ frames := frames.max'_mem h
+  have hij : i ≤ j := frames.min'_le _ hj
+  have hs : frames ⊆ Ico i (j+1) := fun k hk' =>
+    mem_Ico.mpr ⟨frames.min'_le _ hk',Nat.lt_succ_of_le (frames.le_max' _ hk')⟩
+  refine (sum_le_sum_of_subset hs).trans ?_
+  rw [← ENNReal.ofReal_sum_of_nonneg (fun k _ => hd k)]
+  unfold Δ
+  rw [sum_Ico_sub cap (Nat.le_succ_of_le hij)]
+  exact ENNReal.ofReal_le_ofReal (first_span dep la c kn p r hij
+    (mem_filter.mp (frames.min'_mem h)).2 (mem_filter.mp hj).2)
+
+variable (kn) in
+/-- Remove the initial observations before bounding the remaining
+failure rate. The accrued duration is bounded on each trajectory, so
+this does not need a measurable choice of the first valid reply. -/
+private theorem first_free (hR : 0 < R) (g : Fin R → U → ℕ → ℝ≥0∞) :
+    frameRate dep (fun j ω n => firstCost dep la c kn j ω n + g j ω n) ≤ frameRate dep g := by
+  let L := E * (5/2 * kn.syncWin) + E / dep.rate
+  let avg := fun (q : Fin R → U → ℕ → ℝ≥0∞) (ω : U) (n : ℕ) =>
+    (R : ℝ≥0∞)⁻¹ * ∑ j, q j ω n
+  let f := fun j => firstCost dep la c kn j
+  have h₀ : longRun (fun _ => ENNReal.ofReal L) ≤ 0 := by
+    simpa only [zero_mul,zero_add,ENNReal.ofReal_zero] using
+      longRun_ofReal_linear_add_const_le 0 L
+  have hsum (ω : U) (T : Time) : (world ω).accruedFrames (avg f ω) T ≤ ENNReal.ofReal L := by
+    have hr : (R : ℝ≥0∞) ≠ 0 := by exact_mod_cast hR.ne'
+    unfold World.accruedFrames avg
+    simp_rw [mul_assoc,sum_mul,← mul_ite_zero,ite_sum_zero]
+    rw [ENNReal.tsum_mul_left,Summable.tsum_finsetSum (fun _ _ => CompleteLattice.summable)]
+    refine (mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+      first_accrued dep la c kn ω j T) zero_le).trans ?_
+    rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,← mul_assoc,
+      ENNReal.inv_mul_cancel hr (ENNReal.natCast_ne_top _),one_mul]
+  let cost := fun T => ∫⁻ ω, (world ω).accruedFrames (avg g ω) T ∂μ
+  refine le_trans (b := longRun (fun T => ENNReal.ofReal L + cost T)) ?_
+    ((longRun_add_le _ _).trans ((add_le_add h₀ le_rfl).trans_eq (zero_add _)))
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
+  have he : (∫⁻ ω, ENNReal.ofReal L + (world ω).accruedFrames (avg g ω) T ∂μ) =
+      ENNReal.ofReal L + cost T := by
+    rw [lintegral_add_left measurable_const,lintegral_const,measure_univ,mul_one]
+  refine le_trans (lintegral_mono fun ω => ?_) he.le
+  refine le_trans ?_ (add_le_add (hsum ω T) le_rfl)
+  rw [← one_mul ((world ω).accruedFrames (avg f ω) T),
+    ← one_mul ((world ω).accruedFrames (avg g ω) T),World.accruedFrames_weighted]
+  simp only [avg,f,sum_add_distrib,mul_add,one_mul,le_refl]
+
+variable (kn) in
 /-- A capture frame for which the sender's probe history may fail
 to support admission. The first `start` blocks are charged in full. -/
 def admissionFault (start : ℕ) (δ τ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ (n < start * dep.devBlockSize none ∨
-      TooSlow dep la c kn ω r (.handover τ) (exchangePrice tp δ) n) then 1 else 0
+      firstWindow dep la c kn r ω n ∨ TooSlow dep la c kn ω r (.handover τ) (exchangePrice tp δ) n) then 1 else 0
 
 variable (kn) in
 private def admissionPrefix (start : ℕ) (ω : U) :=
@@ -1074,7 +1176,7 @@ theorem handoverOutage_le (δ τ : ℝ) (ω : U) (n : ℕ) :
 include hk in
 private theorem admission_paid [Fintype H] (start : ℕ) {δ τ : ℝ} (hf : Fits tp δ) (n : ℕ) :
     admissionFault dep la c kn r start δ τ p n ≤ admissionStartup dep la c kn r start p n +
-      admissionOutage dep la c kn r δ p n (.handover τ) := by
+      (firstCost dep la c kn r p n + admissionOutage dep la c kn r δ p n (.handover τ)) := by
   unfold admissionFault
   split
   · next h =>
@@ -1088,6 +1190,10 @@ private theorem admission_paid [Fintype H] (start : ℕ) {δ τ : ℝ} (hf : Fit
       have hstart := (le_max_right ..).trans_lt ht
       have hs := h.resolve_left fun h₁ => hstart.not_ge
         ((W).source.capture_strictMono.monotone h₁.le)
+      refine le_add_left ?_
+      rcases hs with hs | hs
+      · rw [firstCost,ite_eq_left hs]
+        exact le_add_right le_rfl
       have ho := outage_of_slow dep la c hk p r hr hf hlate hs
       rw [admissionOutage,ite_eq_left ⟨hr,ho⟩]
       exact le_add_left le_rfl
@@ -1102,12 +1208,14 @@ theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) (τs : Fin R 
       frameRate dep (fun j ω n => if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j))) := by
   have hb := Charge.mean hR (fun j => admissionStartup_rate dep la c kn j start)
   refine (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-    ∑ j, if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))
+    ∑ j, (firstCost dep la c kn j ω n +
+      (if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))))
     (y := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, if skip j ω then 0 else admissionFault dep la c kn j start (δ j) (τs j) ω n) hb ?_).trans_eq ?_
+      ∑ j, if skip j ω then 0 else admissionFault dep la c kn j start (δ j) (τs j) ω n) hb ?_).trans ?_
   swap
   · rw [mean_zero,ENNReal.ofReal_zero,zero_add]
-    rfl
+    exact first_free dep la c kn hR
+      (fun j ω n => if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))
   intro ω n
   rw [← mul_add,← sum_add_distrib]
   refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le

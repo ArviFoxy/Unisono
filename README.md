@@ -855,28 +855,29 @@ round-trip allowance would add another 11,719.47 slots/s.
 The [`request header` rows](docs/theorems.md#which-probes-can-affect-a-timely-header)
 use the time when the sender must prepare a timely original's clock
 header. In this example, that happens within 25.013 ms of capture.
-A timely reply in the last quarter also limits how far back the
-sender's estimate can reach. This leaves 299 slots to check, still
-with 32 attempts per quarter. Including stalls, the allowance falls
-from 5,365.62 to 3,553.88 slots/s.
+Once the sender has a valid reply more than six quarter-windows old,
+it suffices to check the last five quarters for timely replies.
+The first observations have a separate finite cost. This leaves
+167 slots to check, still with 32 attempts per quarter. Including
+stalls, the allowance falls from 5,365.62 to 1,920.96 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
 simulated misses. In this example the remaining service cost, probe
-failures and excess clock error together must cost less than 13,767.76
+failures and excess clock error together must cost less than 15,400.68
 units/s to establish savings over silence. This uses service before
 credit for buffer increases. Deducting that credit and paying a
-separate allowance for those increases leaves 13,755.03 units/s.
+separate allowance for those increases leaves 15,387.95 units/s.
 The first comparison is always at least as strong.
 
 The [`request fifo` rows](docs/theorems.md#including-directed-link-pauses)
 also cover pauses between leaving the host and reaching the network
 interface. For the outgoing ping, the host must release it within the
 one-way deadline or the host alone explains the delay. This shortens
-the queue window and saves 1,856.29 slots/s over using the whole
+the queue window and saves 1,002.17 slots/s over using the whole
 round trip for both directions. The resulting allowance for the queues and
-private packet draws is 11,779.78 slots/s.
+private packet draws is 6,361.95 slots/s.
 
-With credit for the full source prefix, that leaves 5,741.76 units/s
+With credit for the full source prefix, that leaves 11,159.59 units/s
 plus spare delivery credit for service costs, the remaining probe
 failures and excess clock error. Each choice of history and queues
 changes which failures remain. The proof takes the least of the six
@@ -945,11 +946,11 @@ allows for host pauses and persistent bias across regime changes. In this
 HiFi example, the combined capture and playback RMS allowance on covered
 frames is 5.71 ms. This feeds the synchronization and timing costs.
 
-The `full source` budget is 13,967.66
-units/s plus the long-run lower rate of spare credit. The extra
-199.90 units/s can all be consumed by rounding. Proving savings
-still requires bounds on the remaining service charge, probe
-failures and clock error over the full prior.
+Before adding directed link pauses, the `request header` row has a
+`full source` budget of 15,600.58 units/s plus the long-run lower rate
+of spare credit. Rounding can consume the extra 199.90 units/s.
+Proving savings still requires bounds on the remaining service
+charge, probe failures and clock error over the full prior.
 
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.

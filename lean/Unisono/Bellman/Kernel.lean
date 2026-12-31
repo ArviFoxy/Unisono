@@ -2752,11 +2752,12 @@ def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let terms := sAdd (outageMixTerm pi bound pairs half) (outageMixTerm pi bound pairs (sNeg half))
   sMin (separateOutageStarts pi bound pairs) (sMul queueModulationRatio (sDiv terms two))
 
-/-- A reply strictly inside the last quarter puts the latest sender
-update within one quarter of handover. Its edge certificate looks back
-two sync windows from that update. -/
+/-- A reply in the last quarter bounds the age of the sender update.
+After the first observation, the last quarter of a completed half
+window, or a gap before rotation, fits within one window of that
+update. The initial observations have a separate finite charge. -/
 def headerLookback (p : DerivedParams K) : K :=
-  sAdd (sAdd p.knobs.syncWin p.knobs.syncWin) (probeWindow p)
+  sAdd p.knobs.syncWin (probeWindow p)
 
 /-- A timely original must be handed over by its supply deadline.
 Convert the remaining capture block and deadline to sender seconds. -/

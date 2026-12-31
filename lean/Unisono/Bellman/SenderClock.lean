@@ -207,10 +207,11 @@ private theorem header_state (hR : 0 < R) (b : ℕ) (h : min kn.maxReplyLag kn.m
   rw [hc]
   exact h
 
-/-- The sender admits the actual clock header on block b whenever
-every open quarter of the history has a timely observation. Both
-admission tests use the same edge, even after a later update. -/
+/-- After the sender has seen an older valid reply, five quarters of
+timely observations suffice. Both admission tests use the same edge,
+even if it was replaced after the last timely observation. -/
 theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
+    (hold : ∃ x, ProbeGrid.observed dep la c kn p r x ∧ x.1 < now b - 3/2*SWin)
     (hs : ∀ l, now b - ProbeGrid.headerLookback tp ≤ l → l + ProbeGrid.probeWindow tp ≤ now b →
       ProbeGrid.timely dep la c kn p r d l) :
     (header dep la c hk p r b).ready = true := by
@@ -218,7 +219,7 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
   obtain ⟨⟨⟨hc,hw⟩,hf⟩,hd⟩ := had
   have hw' : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true hw
   have hl : now b - ProbeGrid.headerLookback tp ≤ now b - ProbeGrid.probeWindow tp := by
-    change now b - (SWin + SWin + ProbeGrid.probeWindow tp) ≤ _
+    change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
     linarith only [hk.syncWin_pos]
   obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r hl
     (b := now b) (by rw [ProbeGrid.probeWindow_eq]; exact (sub_add_cancel _ _).le) le_rfl hs
@@ -228,12 +229,16 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
   rw [htime] at he₂
   have hlast : now b - e.refTime ≤ ProbeGrid.probeWindow tp := by linarith only [h₁,he₁]
   have hage := hlast.trans hw'
-  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - 2*SWin := by
-    change now b - (SWin + SWin + ProbeGrid.probeWindow tp) ≤ _
+  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - SWin := by
+    change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
     linarith only [hlast]
+  obtain ⟨u,hu,hu'⟩ := hold
+  rw [ProbeGrid.probeWindow_eq] at hlast
+  change now b - e.refTime ≤ 1/4 * SWin at hlast
   have hcov := (tightSyncWinInv_run dep la c hk p la (bStep b)).edges_cov _ _ he
   have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r hcov he₂ hage
-    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hstart hs
+    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hstart
+    ⟨u,hu,by linarith only [hu',hlast]⟩ hs
   obtain ⟨hs₁,hs₂⟩ := header_state dep la c hk p (Nat.zero_lt_of_lt r.isLt) b (of_decide_eq_true hc)
   unfold header syncInfoFor
   dsimp only
@@ -246,11 +251,19 @@ fence allows at least a quarter-window at admission. -/
 theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     (hs : ProbeGrid.timelyThroughout dep la c kn p r (now b) d) :
     (header dep la c hk p r b).ready = true := by
-  refine ready_of_recent dep la c hk p r b had fun l hl hu => hs l ?_ hu
-  simp only [ProbeGrid.admits,Bool.and_eq_true] at had
-  have hw : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true had.1.1.2
-  have h : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp := add_le_add le_rfl hw
-  exact (sub_le_sub_left h _).trans hl
+  have hw : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := by
+    simp only [ProbeGrid.admits,Bool.and_eq_true] at had
+    exact of_decide_eq_true had.1.1.2
+  refine ready_of_recent dep la c hk p r b had ?_ ?_
+  · have h : now b - ProbeGrid.span tp + ProbeGrid.probeWindow tp ≤ now b - 3/2*SWin := by
+      change now b - (SWin + SWin + (tp).fenceAge) + _ ≤ _
+      linarith only [hw,hk.syncWin_pos]
+    obtain ⟨x,hx,_,hu,_⟩ := hs _ le_rfl (h.trans (by linarith only [hk.syncWin_pos]))
+    exact ⟨x,hx,hu.trans_le h⟩
+  · intro l hl hu
+    have h : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
+      add_le_add (le_add_of_nonneg_right hk.syncWin_pos.le) hw
+    exact hs l ((sub_le_sub_left h _).trans hl) hu
 
 /-- Native replay uses precisely this price on the recorded finite
 list. Dropping a valid observation can only lose the certificate. -/
@@ -349,14 +362,8 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
   have hb : start ≤ b := le_of_not_gt fun h =>
     hstart (hu.trans_le (Nat.mul_le_mul_right B h))
   have hready := admits_later dep la c start δ hb ha
-  refine hn (.inr ⟨b,le_rfl,ht,ready_of_recent dep la c hk p r b hready ?_,by simpa only [Nat.sub_self] using hw⟩)
-  intro l hl' hu'
   obtain ⟨hc₁,hc₂⟩ := hand_span dep la c hk p r τ hl hu ht
   have hlo := ((W).clock dep.sender).strictMono.monotone hc₁
-  simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
-  have hq : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
-    add_le_add le_rfl (of_decide_eq_true hready.1.1.2)
-  have hleft := (sub_le_sub hlo hq).trans hl'
   have hhand : ((W).clock dep.sender).read (hand b) - ((W).clock dep.sender).read (cap n) ≤
       ProbeGrid.handoverDelay cfg τ := by
     rw [ProbeGrid.handoverDelay,maxClockLogRateK_eq,capBlock_eq]
@@ -372,12 +379,29 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
         (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hf.le) hrt.le)) hf.le
   have hnE := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
-  by_contra hfail
-  refine hs ⟨l,max_le (max_le ?_ hleft) ((sub_le_sub_right hlo _).trans hl'),
-    le_min ?_ ?_,hfail⟩
-  · linarith only [hleft,hnA,hnE]
-  · linarith only [hhi,hu']
-  · exact hu'.trans (sub_le_iff_le_add'.mp (le_min hwin hhand))
+  have hist : ∀ l, rs (hand b) - ProbeGrid.headerLookback tp ≤ l →
+      l + ProbeGrid.probeWindow tp ≤ rs (hand b) → ProbeGrid.timely dep la c kn p r price l := by
+    intro l hl' hu'
+    simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
+    have hq : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
+      add_le_add (le_add_of_nonneg_right hk.syncWin_pos.le) (of_decide_eq_true hready.1.1.2)
+    have hleft := (sub_le_sub hlo hq).trans hl'
+    by_contra hfail
+    refine hs (.inr ⟨l,max_le (max_le ?_ hleft) ((sub_le_sub_right hlo _).trans hl'),
+      le_min ?_ ?_,hfail⟩)
+    · linarith only [hleft,hnA,hnE]
+    · linarith only [hhi,hu']
+    · exact hu'.trans (sub_le_iff_le_add'.mp (le_min hwin hhand))
+  refine hn (.inr ⟨b,le_rfl,ht,ready_of_recent dep la c hk p r b hready ?_ hist,
+    by simpa only [Nat.sub_self] using hw⟩)
+  by_contra hnew
+  have hq : ProbeGrid.probeWindow tp ≤ ProbeGrid.headerLookback tp :=
+    le_add_of_nonneg_left hk.syncWin_pos.le
+  obtain ⟨x,hx,_,hu',_⟩ := hist _ (sub_le_sub_left hq _) (sub_add_cancel ..).le
+  rw [sub_add_cancel] at hu'
+  refine hs (.inl ⟨⟨x,hx,hu'.trans_le (sub_le_iff_le_add'.mp hwin)⟩,?_⟩)
+  rintro ⟨y,hy,hy'⟩
+  exact hnew ⟨y,hy,hy'.trans_le (sub_le_sub_right hlo _)⟩
 
 omit [Fintype H] in
 private theorem frame_duration (i : ℕ) :

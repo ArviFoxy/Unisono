@@ -15,12 +15,9 @@ The coverage invariant connects the sync gate to probe liveness and full-prior n
   forward and backward delays minimize independently across a closed half-window.
 - `TightSyncWinInv` & `tightSyncWinInv_run`: inductive run invariant proving that every ready
   `AlgEdgeEst` / `AlgSyncInfo` satisfies BOTH `baseRtt ≤ syncBaseRttGate` AND the exact
-  step-independent 2-branch dichotomy (`EdgeWinCov` / `SyncInfoWinCov`):
-  - **Branch 1 (closed half-window):** `∃ s_open` with `rs s_open ∈ [refTime - 2*syncWin,
-    refTime - (1/2)*syncWin]` such that `minF`, `minB`, `minRtt` dominate EVERY valid pong
-    arriving in `(rs s_open, rs s_open + (1/2)*syncWin)` across the entire run.
-  - **Branch 2 (pong-free gap):** `∃ a_gap b_gap` with `[a_gap, b_gap) ⊆ [refTime - 2*syncWin,
-    refTime]` and `b_gap - a_gap ≥ (1/4)*syncWin` containing ZERO valid pongs across the run.
+  window coverage properties. A sender edge has a completed half-window with
+  a recent last quarter, a missing quarter, or only initial observations.
+  The forwarded sync metadata keeps the weaker two-window guarantee.
 -/
 
 @[expose] public noncomputable section
@@ -133,67 +130,6 @@ theorem singlePong_baseRtt_le (dep : Deployment H R) (p : UnifiedSpace H R)
     (mul_le_mul_of_nonneg_left (by linarith) (Real.exp_pos _).le).trans hrs_lo
   have hrew : (rh a₂ - rs s₁) + (rs a₄ - rh s₃) = (rs a₄ - rs s₁) - (rh s₃ - rh a₂) := by ring
   rw [hrew]; linarith
-
-omit pop in
-/-- Pure real pigeonhole lemma: removing two half-open intervals `[a₁, a₁ + S/2)` and
-`[a₂, a₂ + S/2)` (`a₁ + S/2 ≤ a₂`, `0 < S`) from `[R - 2*S, R]` leaves a subinterval
-`[a_gap, b_gap) ⊆ [R - 2*S, R]` of length `≥ (1/4) * S` disjoint from both! -/
-private theorem exists_gap_avoiding_two_intervals {S R_end a₁ a₂ : ℝ} (hS : 0 < S)
-    (h12 : a₁ + (1 / 2) * S ≤ a₂) :
-    ∃ a_gap b_gap : ℝ,
-      R_end - 2 * S ≤ a_gap ∧ a_gap + (1 / 4) * S ≤ b_gap ∧ b_gap ≤ R_end
-      ∧ ∀ x : ℝ, a_gap ≤ x → x < b_gap →
-          ¬ (a₁ ≤ x ∧ x < a₁ + (1 / 2) * S) ∧ ¬ (a₂ ≤ x ∧ x < a₂ + (1 / 2) * S) := by
-  set L := R_end - 2 * S
-  set x₁ := min R_end (max L a₁)
-  set y₁ := max L (min R_end (a₁ + (1 / 2) * S))
-  set x₂ := min R_end (max L a₂)
-  set y₂ := max L (min R_end (a₂ + (1 / 2) * S))
-  have hLR : L ≤ R_end := by dsimp only [L]; linarith
-  have hclamp : ∀ a : ℝ, max L (min R_end (a + (1 / 2) * S)) - min R_end (max L a)
-      ≤ (1 / 2) * S := fun a => by
-    have h1 : min R_end (a + (1 / 2) * S) ≤ min R_end (max L a) + (1 / 2) * S := by
-      rcases le_total R_end (max L a) with hr | hr
-      · rw [min_eq_left hr]; exact (min_le_left _ _).trans (by linarith)
-      · rw [min_eq_right hr]
-        exact (min_le_right _ _).trans (by linarith [le_max_right L a])
-    have h2 : L ≤ min R_end (max L a) + (1 / 2) * S := by
-      have : L ≤ min R_end (max L a) := le_min hLR (le_max_left _ _)
-      linarith
-    linarith [max_le h2 h1]
-  have hsum : (x₁ - L) + (x₂ - y₁) + (R_end - y₂) ≥ S := by
-    have h1 := hclamp a₁; have h2 := hclamp a₂
-    dsimp only [L, x₁, y₁, x₂, y₂] at h1 h2 ⊢; linarith
-  by_cases hJ1 : (1 / 4) * S ≤ x₁ - L
-  · refine ⟨L, x₁, le_rfl, by linarith, min_le_left _ _, fun x hlo hhi => ?_⟩
-    have hx_lt_a1 : x < a₁ := by
-      have hmax : x < max L a₁ := lt_of_lt_of_le hhi (min_le_right _ _)
-      rcases max_cases L a₁ with ⟨hm, _⟩ | ⟨hm, _⟩
-      · rw [hm] at hmax; linarith
-      · rwa [hm] at hmax
-    exact ⟨fun h => by linarith [h.1], fun h => by linarith [h.1]⟩
-  · by_cases hJ2 : (1 / 4) * S ≤ x₂ - y₁
-    · refine ⟨y₁, x₂, le_max_left _ _, by linarith, min_le_left _ _, fun x hlo hhi => ?_⟩
-      have hx_ge_a1 : a₁ + (1 / 2) * S ≤ x := by
-        have hmin : min R_end (a₁ + (1 / 2) * S) ≤ x := (le_max_right _ _).trans hlo
-        have hxR : x < R_end := lt_of_lt_of_le hhi (min_le_left _ _)
-        rcases min_cases R_end (a₁ + (1 / 2) * S) with ⟨hm, _⟩ | ⟨hm, _⟩
-        · rw [hm] at hmin; linarith
-        · rwa [hm] at hmin
-      have hx_lt_a2 : x < a₂ := by
-        have hmax : x < max L a₂ := lt_of_lt_of_le hhi (min_le_right _ _)
-        have hLx : L ≤ x := (le_max_left _ _).trans hlo
-        rcases max_cases L a₂ with ⟨hm, _⟩ | ⟨hm, _⟩
-        · rw [hm] at hmax; linarith
-        · rwa [hm] at hmax
-      exact ⟨fun h => by linarith [h.2], fun h => by linarith [h.1]⟩
-    · refine ⟨y₂, R_end, le_max_left _ _, by linarith, le_rfl, fun x hlo hhi => ?_⟩
-      have hx_ge_a2 : a₂ + (1 / 2) * S ≤ x := by
-        have hmin : min R_end (a₂ + (1 / 2) * S) ≤ x := (le_max_right _ _).trans hlo
-        rcases min_cases R_end (a₂ + (1 / 2) * S) with ⟨hm, _⟩ | ⟨hm, _⟩
-        · rw [hm] at hmin; linarith
-        · rwa [hm] at hmin
-      exact ⟨fun h => by linarith [h.2], fun h => by linarith [h.2]⟩
 
 /-- Step `k` delivers a valid `.pong` from `peer` to `dep.sender` at true arrival time `t_ev`,
 with causal 4-timestamp witness `(s₁, a₂, s₃, a₄)` passing every `updatePeerSync` validity gate. -/
@@ -308,9 +244,9 @@ def PeerSyncCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs :
 every `AlgEdgeEst` stored at `dep.sender` for `peer` satisfies:
 1. single-pong `baseRtt` lower bound on `e.minRtt`,
 2. the offset allowance from the sum of the two minima minus the propagation credit, and
-3. the exact 2-branch dichotomy over ALL steps `k : ℕ` (Branch 1: closed half-window covering
-   `(rs s_open, rs s_open + (1/2)*syncWin)` for `sumFB ≤ fwd + bwd`; Branch 2: a `(1/4)*syncWin`
-   pong-free gap inside `[e.refTime - 2*syncWin, e.refTime]`). -/
+3. a completed half with its last quarter in the preceding window, an empty
+   quarter in that window, or no valid observation older than five quarters.
+   All three statements cover the entire run. -/
 def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : TightKnobs ℝ)
     (p : UnifiedSpace H R) (la : ℕ+) (peer : H) (e : AlgEdgeEst ℝ) : Prop :=
   let w := unifiedWorld dep p
@@ -327,7 +263,7 @@ def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
             + (3 / 2) * hostPairClockRate dep p peer * knobs.syncWin
             + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
       ∧ ((∃ s_open : Time,
-            e.refTime - 2 * knobs.syncWin ≤ rs s_open
+            e.refTime - (5 / 4) * knobs.syncWin ≤ rs s_open
             ∧ rs s_open + (1 / 2) * knobs.syncWin ≤ e.refTime
             ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
                 ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
@@ -337,12 +273,15 @@ def EdgeWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knobs : 
                 sumFB ≤ (rh a₁₂ - rs s₁₁) + (rs a₂₄ - rh s₂₃) ∧
                 e.minRtt ≤ max knobs.rttFloor ((rh a₁₂ - rs s₁₁) + (rs a₁₄ - rh s₁₃)))
          ∨ (∃ a_gap b_gap : ℝ,
-              e.refTime - 2 * knobs.syncWin ≤ a_gap
+              e.refTime - knobs.syncWin ≤ a_gap
               ∧ a_gap + (1 / 4) * knobs.syncWin ≤ b_gap
               ∧ b_gap ≤ e.refTime
               ∧ ∀ (k : ℕ) (t_ev s₁ a₂ s₃ a₄ : Time),
                   ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
-                  a_gap ≤ rs t_ev → rs t_ev < b_gap → False))
+                  a_gap ≤ rs t_ev → rs t_ev < b_gap → False)
+         ∨ (∀ (k : ℕ) (t_ev s₁ a₂ s₃ a₄ : Time),
+              ValidPongAt dep lookahead c knobs p la peer k t_ev s₁ a₂ s₃ a₄ →
+              e.refTime - (5 / 4) * knobs.syncWin ≤ rs t_ev))
 
 /-- **Step-independent** `AlgSyncInfo` coverage & `baseRtt ≤ syncBaseRttGate` property
 (`SyncInfoWinCov`): lifts `EdgeWinCov` across `syncInfoFor` into in-flight `.sync`/`.audio`
@@ -427,10 +366,14 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
       · exact syncInfoFor_offset_le dep p dst tp e hnow hte_read hage_nn hage_le hcap_nn hgate
           hsum_le hoff_e
       simp only [hte_read]
-      refine hbranch.imp_left ?_
-      rintro ⟨s,hl,hu,h⟩
-      exact ⟨s,hl,hu,fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
-        (h k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1⟩
+      rcases hbranch with ⟨s,hl,hu,h⟩ | ⟨a,b,hl,hw,hu,h⟩ | h
+      · exact .inl ⟨s,by linarith only [hl,hk.syncWin_pos],hu,
+          fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
+            (h k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1⟩
+      · exact .inr ⟨a,b,by linarith only [hl,hk.syncWin_pos],hw,hu,h⟩
+      exact .inr ⟨e.refTime - 2 * knobs.syncWin, e.refTime - (5/4) * knobs.syncWin, le_rfl,
+        by linarith only [hk.syncWin_pos], by linarith only [hk.syncWin_pos],
+        fun k t u v y z hv _ hi => hi.not_ge (h k t u v y z hv)⟩
 
 /-- `applySync` preserves `SyncInfoWinCov` on `st.sync`. -/
 theorem applySync_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights)
@@ -582,80 +525,58 @@ private theorem updatePeerSync_mkEdge_winCov (dep : Deployment H R) (lookahead :
   · change |((w.clock peer).read tNow - (w.clock dep.sender).read tNow)
       - sAdd offCur (sMul slope (sSub now tCur))| ≤ _
     rw [hoff_rew]; exact hoff_act
-  · by_cases hu : useP12 = true
-    · left
-      have hact_eq : active = p1 := by dsimp only [active]; simp [hu]
-      dsimp only [useP12, p1Fresh] at hu; simp only [Bool.and_eq_true] at hu
-      obtain ⟨⟨⟨⟨⟨hp1_obs, _⟩, _⟩, _⟩, hnb⟩, _⟩ := hu
-      have hnow_tb : now - p1.tMinB ≤ (3 / 2) * knobs.syncWin := by
-        have h : now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin :=
-          of_decide_eq_true hnb; linarith
-      obtain ⟨_, _, _, _, htb_hi, hp1_k⟩ := hp1c1 hp1_obs
-      obtain ⟨s_open, hs_open⟩ := clock_read_surjective dep p dep.sender p1.winStart
-      refine ⟨s_open, by rw [hs_open]; linarith, by rw [hs_open]; exact hp1_le hp1_obs,
-        fun k₁ k₂ t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ hv1 hv2 h1lo h1hi h2lo h2hi => ?_⟩
-      rw [hs_open] at h1lo h1hi h2lo h2hi
-      have hk1_lt : k₁ < n + 1 := Nat.lt_succ_of_lt (hv1.step_lt_of_read_lt (by
-        rw [hev_n]; exact lt_of_lt_of_le h1hi (hp1_le hp1_obs)))
-      have hk2_lt : k₂ < n + 1 := Nat.lt_succ_of_lt (hv2.step_lt_of_read_lt (by
-        rw [hev_n]; exact lt_of_lt_of_le h2hi (hp1_le hp1_obs)))
-      obtain ⟨hF,_,hRtt⟩ := hp1_k k₁ hk1_lt t₁ s₁₁ a₁₂ s₁₃ a₁₄ hv1 h1lo h1hi
-      have hB := (hp1_k k₂ hk2_lt t₂ s₂₁ a₂₂ s₂₃ a₂₄ hv2 h2lo h2hi).2.1
-      rw [hact_eq]
-      exact ⟨add_le_add hF hB, max_le_max le_rfl hRtt⟩
-    · right
-      dsimp only [useP12] at hu
-      rw [Bool.and_eq_true, not_and] at hu
-      by_cases hp2_obs : p2.hasObs = true
-      · have hp1_obs : p1.hasObs = true := (hp2_rel1 hp2_obs).1
-        obtain ⟨_, htf_lo, htf_hi, htb_lo, htb_hi, _⟩ := hp1c1 hp1_obs
-        have hnot_fresh : ¬ p1Fresh = true := fun hf => hu hf hp2_obs
-        have hf1_t : AlgScalar.le p1.tMinF now = true :=
-          decide_eq_true (htf_hi.trans (hp1_le hp1_obs))
-        have hb1_t : AlgScalar.le p1.tMinB now = true :=
-          decide_eq_true (htb_hi.trans (hp1_le hp1_obs))
-        have hage_gt : (3 / 2) * knobs.syncWin < now - p1.tMinF
-            ∨ (3 / 2) * knobs.syncWin < now - p1.tMinB := by
-          by_contra hnot; push Not at hnot
-          have hf2_t : AlgScalar.le (sSub now p1.tMinF) ageCap = true :=
-            decide_eq_true (by change now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin; linarith)
-          have hb2_t : AlgScalar.le (sSub now p1.tMinB) ageCap = true :=
-            decide_eq_true (by change now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin; linarith)
-          exact hnot_fresh (by dsimp only [p1Fresh]; rw [hp1_obs, hf1_t, hf2_t, hb1_t, hb2_t]; rfl)
-        have hspan : (5 / 4) * knobs.syncWin < now - p1.winStart := by
-          rcases hage_gt with h1 | h2 <;> linarith
-        refine ⟨c1.winStart - (1 / 4) * knobs.syncWin, c1.winStart, by linarith, by linarith, hc1_le,
-          fun k t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => ?_⟩
-        have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
-          rw [hev_n]; exact lt_of_lt_of_le hhi hc1_le))
-        exact hp1_gap hp1_obs k hk_lt t_ev' s₁' a₂' s₃' a₄' hv (by linarith) hhi
-      · have hp2_f : p2.hasObs = false := Bool.eq_false_iff.mpr hp2_obs
-        by_cases hp1_obs : p1.hasObs = true
-        · obtain ⟨_, hp1_c1, _⟩ := hp1_rel1 hp1_obs
-          obtain ⟨ag, bg, hag, hlen, hbg, havoid⟩ :=
-            exists_gap_avoiding_two_intervals hS_pos hp1_c1 (R_end := now)
-          refine ⟨ag, bg, hag, hlen, hbg, fun k t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => ?_⟩
+  · by_cases hp1 : p1.hasObs = true
+    · by_cases hre : now - (5/4) * knobs.syncWin ≤ p1.winStart
+      · by_cases hp2 : p2.hasObs = true
+        · left
+          obtain ⟨_,hF,hF',hB,hB',hp1_k⟩ := hp1c1 hp1
+          have hact_eq : active = p1 := by
+            have hu : useP12 = true := by
+              dsimp only [useP12,p1Fresh]
+              simp only [Bool.and_eq_true]
+              refine ⟨⟨⟨⟨⟨hp1,decide_eq_true (hF'.trans (hp1_le hp1))⟩,decide_eq_true ?_⟩,
+                decide_eq_true (hB'.trans (hp1_le hp1))⟩,decide_eq_true ?_⟩,hp2⟩
+              · change now - p1.tMinF ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
+                linarith only [hre,hF]
+              · change now - p1.tMinB ≤ ((3 : ℤ) : ℝ) / ((2 : ℕ) : ℝ) * knobs.syncWin
+                linarith only [hre,hB]
+            dsimp only [active]
+            rw [ite_eq_left hu]
+          obtain ⟨s_open, hs_open⟩ := clock_read_surjective dep p dep.sender p1.winStart
+          refine ⟨s_open, by rw [hs_open]; exact hre, by rw [hs_open]; exact hp1_le hp1,
+            fun k₁ k₂ t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ hv1 hv2 h1lo h1hi h2lo h2hi => ?_⟩
+          rw [hs_open] at h1lo h1hi h2lo h2hi
+          have hk1_lt : k₁ < n + 1 := Nat.lt_succ_of_lt (hv1.step_lt_of_read_lt (by
+            rw [hev_n]; exact lt_of_lt_of_le h1hi (hp1_le hp1)))
+          have hk2_lt : k₂ < n + 1 := Nat.lt_succ_of_lt (hv2.step_lt_of_read_lt (by
+            rw [hev_n]; exact lt_of_lt_of_le h2hi (hp1_le hp1)))
+          obtain ⟨hF,_,hRtt⟩ := hp1_k k₁ hk1_lt t₁ s₁₁ a₁₂ s₁₃ a₁₄ hv1 h1lo h1hi
+          have hB := (hp1_k k₂ hk2_lt t₂ s₂₁ a₂₂ s₂₃ a₂₄ hv2 h2lo h2hi).2.1
+          rw [hact_eq]
+          exact ⟨add_le_add hF hB, max_le_max le_rfl hRtt⟩
+        · right; right
+          intro k t u v y z hv
+          by_contra! hlo
           have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
-            rw [hev_n]; exact lt_of_lt_of_le hhi hbg))
-          rcases hp11 hp1_obs hp2_f k hk_lt t_ev' s₁' a₂' s₃' a₄' hv with h1 | h2
-          · exact (havoid _ hlo hhi).1 h1
-          · exact (havoid _ hlo hhi).2 h2
-        · have hp1_f : p1.hasObs = false := Bool.eq_false_iff.mpr hp1_obs
-          by_cases hc1_obs : c1.hasObs = true
-          · obtain ⟨ag, bg, hag, hlen, hbg, havoid⟩ :=
-              exists_gap_avoiding_two_intervals hS_pos
-                (a₁ := c1.winStart) (a₂ := max now (c1.winStart + (1 / 2) * knobs.syncWin))
-                (le_max_right _ _) (R_end := now)
-            refine ⟨ag, bg, hag, hlen, hbg, fun k t_ev' s₁' a₂' s₃' a₄' hv hlo hhi => ?_⟩
-            have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
-              rw [hev_n]; exact lt_of_lt_of_le hhi hbg))
-            exact (havoid _ hlo hhi).1 (hcur1 hc1_obs hp1_f k hk_lt t_ev' s₁' a₂' s₃' a₄' hv)
-          · have hc1_f : c1.hasObs = false := Bool.eq_false_iff.mpr hc1_obs
-            refine ⟨now - (1 / 4) * knobs.syncWin, now, by linarith, by linarith, le_rfl,
-              fun k t_ev' s₁' a₂' s₃' a₄' hv _ hhi => ?_⟩
-            have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
-              rw [hev_n]; exact hhi))
-            exact hno1 hc1_f k hk_lt t_ev' s₁' a₂' s₃' a₄' hv
+            rw [hev_n]; linarith only [hlo,hS_pos]))
+          rcases hp11 hp1 (Bool.eq_false_iff.mpr hp2) k hk_lt t u v y z hv with h | h <;>
+            linarith only [hlo,h.1,hre,hc1_lt,hS_pos]
+      · right; left
+        refine ⟨c1.winStart - (1/4) * knobs.syncWin, c1.winStart,
+          by linarith only [hc1_lt,hS_pos], by linarith, hc1_le,
+          fun k t u v y z hv hlo hhi => ?_⟩
+        have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
+          rw [hev_n]; exact hhi.trans_le hc1_le))
+        exact hp1_gap hp1 k hk_lt t u v y z hv (by linarith only [hre,hc1_lt,hlo]) hhi
+    · right; right
+      intro k t u v y z hv
+      by_contra! hlo
+      have hk_lt : k < n + 1 := Nat.lt_succ_of_lt (hv.step_lt_of_read_lt (by
+        rw [hev_n]; linarith only [hlo,hS_pos]))
+      by_cases hc : c1.hasObs = true
+      · have hx := (hcur1 hc (Bool.eq_false_iff.mpr hp1) k hk_lt t u v y z hv).1
+        linarith only [hlo,hx,hc1_lt,hS_pos]
+      exact hno1 (Bool.eq_false_iff.mpr hc) k hk_lt t u v y z hv
 
 /-- **Core step lemma (`updatePeerSync_winCov`):** when step `n` delivers a causally valid `.pong`
 from `peer` to `dep.sender`, `updatePeerSync` preserves `PeerSyncCov` to step `n + 1` AND every

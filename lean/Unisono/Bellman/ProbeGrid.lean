@@ -318,16 +318,18 @@ minima, which can come from two different exchanges. -/
 theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
     (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
-    (hw : start ≤ e.refTime - 2 * kn.syncWin)
+    (hw : start ≤ e.refTime - kn.syncWin)
+    (hold : ∃ x, observed dep la c kn p r x ∧ x.1 < e.refTime - (5/4) * kn.syncWin)
     (hs : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     edgeRadius tp e ref ≤ B := by
   obtain ⟨_,_,_,_,_,_,h⟩ := he
-  rcases h with ⟨a,hl,hu,h⟩ | ⟨a,b,hl,hm,hu,h⟩
-  · have hq : rs a + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
-      linarith only [hk.syncWin_pos]
+  rcases h with ⟨a,hl,hu,h⟩ | ⟨a,b,hl,hm,hu,h⟩ | h
+  · have hq : rs a + 1/4 * kn.syncWin + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
+      linarith
     obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
-      witness dep la c p r (hw.trans hl) hq (hu.trans ht) hs
-    have hm := (h k k t u v y z t u v y z hp hp h₁ h₂ h₁ h₂).2
+      witness dep la c p r (by linarith only [hw,hl]) hq (hu.trans ht) hs
+    have hlo : rs a < rs t := by linarith only [h₁,hk.syncWin_pos]
+    have hm := (h k k t u v y z t u v y z hp hp hlo h₂ hlo h₂).2
     have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
     have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
       rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
@@ -338,8 +340,11 @@ theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     rcases le_max_iff.mp hm with hm | hm
     · linarith only [hm,hmove,hf]
     · linarith only [hm,hmove,hprice,hd]
-  obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c p r (hw.trans hl) hm (hu.trans ht) hs
-  exact (h k t u v y z hp h₁.le h₂).elim
+  · obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,_⟩ := witness dep la c p r (hw.trans hl) hm (hu.trans ht) hs
+    exact (h k t u v y z hp h₁.le h₂).elim
+  obtain ⟨x,⟨k,t,u,v,y,z,hv,hx,_⟩,hl⟩ := hold
+  rw [hx] at hl
+  exact (hl.not_ge (h k t u v y z hv)).elim
 
 local notation "rate" => hostPairClockRate dep p (dep.host r)
 local notation "extra" => rate * ((3 / 2) * kn.syncWin + F) + (3 / 2) * s * kn.syncWin

@@ -5740,16 +5740,16 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
   -- With eight seconds of history per window, a timely observation
   -- in the last two seconds covers the age of the chosen edge. The
-  -- rest of the history is two windows before that observation.
+  -- completed half or a gap before rotation needs one more window.
   let ahead := fast * (fast + slow + 1)
   let header := ProbeGrid.headerSlots source test 0 1
-  check (close (ProbeGrid.headerLookback test) 18 &&
+  check (close (ProbeGrid.headerLookback test) 10 &&
       close (ProbeGrid.headerAhead source test 1) ahead &&
       close (ProbeGrid.headerAhead source test 8) 8 &&
-      (header-1).toFloat * width ≤ 18 + ahead && 18 + ahead < header.toFloat * width &&
+      (header-1).toFloat * width ≤ 10 + ahead && 10 + ahead < header.toFloat * width &&
       header < slots && header < ProbeGrid.headerSlots source test 0 2 &&
       ProbeGrid.headerSlots source {test with fenceAge := 8} 0 1 == header)
-    "retain the full capture block, the supply deadline and the latest quarter before handover"
+    "the header uses one window plus the last quarter, the capture block and the supply deadline"
   let (stallLoad,stallInputs) := ProbeGrid.routeStallMoments pi gate 6
   let stallExposure := ProbeGrid.slotExposure cfg test 0 stallLoad stallInputs
   let slower :=

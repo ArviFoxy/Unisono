@@ -4615,17 +4615,18 @@ estimator, and the time available to keep the header fresh through the
 request (`RequestBuffer.ProbeContract`). These are inequalities on the
 known parameters.
 
-At handover, look back over two synchronization windows plus one
-quarter-window. Suppose every open interval of length `syncWin / 4`
-in this history contains a valid reply whose half round-trip time
-plus the allowed drift is below the admission budget.
-`ready_of_recent` shows that after the schedule timeout the actual
-sender marks the audio header ready. A newer reply may replace an
-earlier one. The proof tracks both the latest timestamp and the
-minimum round-trip time in the estimator's completed window.
+Suppose that by handover the sender has seen a valid reply more
+than six quarter-windows ago. Look back over five quarters. Suppose
+each open interval of length `syncWin / 4` in that history contains
+a valid reply whose half round-trip time plus the allowed drift is
+below the admission budget. After the schedule timeout,
+`ready_of_recent` shows that the sender marks the actual audio header
+ready. The [startup bound](#which-probes-can-affect-a-timely-header)
+accounts for the first observations.
 
-The replay test `ready_of_timely` still allows the maximum fence age
-in place of the last quarter. This covers at least as much history.
+The replay test `ready_of_timely` still uses two synchronization
+windows plus the maximum fence age. The first quarter in that longer
+history supplies the older reply.
 `byProbes` subdivides it into half-open cells of length `syncWin / 8`.
 Every open quarter contains a complete cell,
 even when its left endpoint is on the grid. `ProbeGrid.timely_of_cells`
@@ -5568,11 +5569,34 @@ test for savings is approximately
 Write W for the synchronization window, Q = W / 4 and F for the
 maximum fence age. At handover time h on the sender clock, a timely
 reply in (h − Q, h) puts the latest estimator update in (h − Q, h].
-This still holds if the sender replaced that reply. The stored edge
-needs at most two windows before the update for its round-trip check.
+This still holds if the sender replaced that reply. Write e for the
+latest update time. [`EdgeWinCov`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncWin.lean)
+gives three possibilities.
+
+* The estimator uses a completed half-window starting at or after
+  e − 5Q. Its last quarter lies inside [e − W, e]. A timely reply
+  there bounds the stored minimum round-trip time.
+* A whole quarter inside [e − W, e] contains no valid replies. This
+  contradicts the timely observations required for the certificate.
+* Every valid reply arrived at or after e − 5Q. A single valid
+  reply before h − 6Q rules this out, whatever its round-trip time.
+
 Hence [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
-only needs replies going back 2W + Q. The original age test Q ≤ F
-still applies.
+needs timely replies only over W + Q and one older valid observation.
+The original age test Q ≤ F still applies. This argument is for header
+admission. The clock offset bound retains its longer history.
+
+For a capture at sender time a, handover of a timely original lies
+in [a, a + W]. [`firstWindow`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+charges a frame if there is a valid reply before a + W and none
+before a − 6Q. If two charged frames have sender times a ≤ b, the
+earlier witness gives b − 6Q < a + W. Including all frames between
+the first and last, the total capture duration per speaker is at most
+E × 10Q + E/f. This holds on every trajectory before integration.
+If no valid reply ever arrives the charge is zero and missing replies
+still have to be paid for through the failed-quarter test.
+[`admissionFault_rate`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+removes only the finite startup costs in the long-run average.
 
 For speaker j let τⱼ be the transit budget for an original, separate
 from the probe budget τₚ. A frame can wait at most E × b/f for the
@@ -5581,10 +5605,10 @@ after the final capture. A timely original has already been handed
 over by that deadline. Converting to sender time gives
 
     Dⱼ = min(W, E × (E × b/f + b/(Ef) + τⱼ))
-    Uⱼ = floor((2W + Q + Dⱼ) / w) + 1.
+    Uⱼ = floor((W + Q + Dⱼ) / w) + 1.
 
 Here b is the capture block size and w the attempt length. Use the
-grid starting 2W + Q before capture with Uⱼ slots. Keep the same N
+grid starting W + Q before capture with Uⱼ slots. Keep the same N
 attempts per quarter. The ordinary drop allowance still uses the full
 history. [`handoverOutage_le`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 shows that every failed quarter in the new search also lies in the
@@ -5599,20 +5623,20 @@ without assuming that a shorter grid always reduces the residual.
 
 In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 12.857 ms, W = 15 s
 and F = 6 s. The Float `request header` row gives Dⱼ ≈ 25.013 ms.
-The history shrinks from 51 s to about 33.775 s, so Uⱼ falls from
-452 to 299. At m = 9 and k = 0, the allowance for queues and private
-draws is 2,703.88 slots/s without stalls and 3,553.88 slots/s with
+The history shrinks from 51 s to about 18.775 s, so Uⱼ falls from
+452 to 167. At m = 9 and k = 0, the allowance for queues and private
+draws is 1,462.06 slots/s without stalls and 1,920.96 slots/s with
 stalls. For the latter calculation, a remaining failure needs at least
-twelve other obstructions when A = 0. At A ≥ 28 the allowance covers
+twelve other obstructions when A = 0. At A ≥ 29 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 13,755.03.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,387.95.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 13,767.76.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,400.68.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -5622,13 +5646,13 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 13,967.66 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,600.58 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).
 The service cost, probe failures and clock overlap still need
 full-prior bounds. V_full can conservatively be set to zero.
-Neither the extra budget nor the 1,811.74 equivalent slots/s
+Neither the extra budget nor the 3,444.66 equivalent slots/s
 saved in the probe allowance measures playback misses or proves
 a reduction of that size in the optimality gap.
 
@@ -5675,14 +5699,14 @@ the full prior and allows the two queues to be dependent. The affine
 payment uses the count of slots touched by any selected queue.
 A slot touched by several queues still rules out only one attempt.
 
-In the same example, the Float `request fifo` row adds 8,225.90
-equivalent output slots/s and saves 1,856.29 slots/s compared with
+In the same example, the Float `request fifo` row adds 4,440.99
+equivalent output slots/s and saves 1,002.17 slots/s compared with
 charging the full attempt length in both directions. The total for
-queues and private draws is 11,779.78 slots/s. Recompute the count
+queues and private draws is 6,361.95 slots/s. Recompute the count
 and residual O_fifo using the new deadline test. The resulting
 condition for savings, with coefficients rounded for display, is
 
-    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 5,741.76 + V_full.
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 11,159.59 + V_full.
 
 The same probe allowance enters
 [`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).
