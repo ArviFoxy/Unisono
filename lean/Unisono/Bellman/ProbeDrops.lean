@@ -6,13 +6,15 @@ import Unisono.Solutions.Adaptive.UnifiedIntensity
 import Unisono.Solutions.Adaptive.UnifiedQueueModulation
 
 /-!
-# Ordinary drops at the sender's admission probes
+# Ordinary drops and beacon waits at the sender's admission probes
 
 The packet uniform is already bounded on the remaining attempts. A
 drop then requires a high logit in some link regime seen by the time
 of release. Charge all such regimes in one window per frame, retaining
 the base RTT cutoff. Average in true time to allow capture, transmission
-and release times to depend on the environment.
+and release times to depend on the environment. The same Gaussian
+projection bounds a large buffering wait at a beacon, including the
+random period common to every regime of a directed link.
 -/
 
 @[expose] public noncomputable section
@@ -35,6 +37,58 @@ local notation "Θ" => HyperSpace H R
 local notation "E" => Real.exp maxClockLogRate
 local notation "D" => Real.exp (-maxClockLogRate)
 
+/-- Inputs for a link's private Gaussian innovations. They exclude
+the network score, route draw and switching process. -/
+def markInputs : Set (HyperCoord H R) :=
+  {c | match c with
+    | .linkRegimeParam _ _ _ _ | .linkBeaconAmpParam _ _ _ | .linkBeaconPerG _ _ => True
+    | _ => False}
+
+/-- A Gaussian innovation at a fixed regime. No independence is
+required across regimes. In particular, a beacon period persists. -/
+structure LinkMark (H : Type) (R : ℕ) where
+  variance : ℝ≥0
+  value : H → H → ℤ → HyperSpace H R → ℝ
+  reads : ∀ i j m, Reads markInputs (value i j m)
+  law : ∀ i j m, HasLaw (value i j m) (gaussianReal 0 variance) hyperMeasure
+
+private def dropMark : LinkMark H R where
+  variance := ⟨pop.drop.sd * pop.drop.sd,mul_self_nonneg _⟩
+  value i j m θ := pop.drop.sd * θ (.linkRegimeParam i j .drop m)
+  reads i j m := by
+    refine ⟨by fun_prop,fun θ θ' h => ?_⟩
+    rw [h (.linkRegimeParam i j .drop m) (by simp [markInputs])]
+  law i j m := by
+    simpa only [mul_one,sq] using! hasLaw_gaussian_const_mul
+      (hasLaw_hyperCoord_fp (R := R) (.linkRegimeParam i j .drop m)) pop.drop.sd
+
+private def beaconMark : LinkMark H R where
+  variance := ⟨pop.beaconLoad.sd * pop.beaconLoad.sd +
+      pop.beaconPeriod.logSd * pop.beaconPeriod.logSd,
+    add_nonneg (mul_self_nonneg _) (mul_self_nonneg _)⟩
+  value i j m θ := pop.beaconLoad.sd * θ (.linkBeaconAmpParam i j m) +
+    pop.beaconPeriod.logSd * θ (.linkBeaconPerG i j)
+  reads i j m := by
+    refine ⟨by fun_prop,fun θ θ' h => ?_⟩
+    rw [h (.linkBeaconAmpParam i j m) (by simp [markInputs]),
+      h (.linkBeaconPerG i j) (by simp [markInputs])]
+  law i j m := by
+    let a := pop.beaconLoad.sd
+    let b := pop.beaconPeriod.logSd
+    have ha := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (R := R) (.linkBeaconAmpParam i j m)) a
+    have hb := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (R := R) (.linkBeaconPerG i j)) b
+    have h := hasLaw_gaussian_add_indep ha hb
+      (((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
+        (show HyperCoord.linkBeaconAmpParam i j m ≠ .linkBeaconPerG i j by simp)).comp
+        (measurable_const_mul a) (measurable_const_mul b))
+    simpa only [mul_one,sq] using! h
+
+private def highSignal (i j : H) (gate x slope : ℝ) (mark : LinkMark H R)
+    (a b : Time) (θ : Θ) : Prop :=
+  baseRtt (extractHyper θ) i j ≤ gate ∧ ∃ m : ℤ,
+    linkRegime (extractHyper θ) i j a ≤ m ∧ m ≤ linkRegime (extractHyper θ) i j b ∧
+    0 ≤ x + slope * PathSample.xiPairNet (extractHyper θ) i j + mark.value i j m θ
+
 section Regimes
 variable (i j : H) (gate z : ℝ)
 
@@ -52,14 +106,16 @@ private theorem regime_mono (θ : Θ) {a b : Time} (h : a ≤ b) :
   Int.floor_mono (pausedPath_monotone _ (mul_le_mul_of_nonneg_left h
     (PathSample.logNorm_pos _ _ _).le))
 
-private theorem highDrop_mono {a b a' b' : Time} (θ : Θ) (ha : a' ≤ a) (hb : b ≤ b')
-    (h : highDrop i j gate z a b θ) : highDrop i j gate z a' b' θ := by
+private theorem highSignal_mono (x slope : ℝ) (mark : LinkMark H R)
+    {a b a' b' : Time} (θ : Θ) (ha : a' ≤ a) (hb : b ≤ b')
+    (h : highSignal i j gate x slope mark a b θ) : highSignal i j gate x slope mark a' b' θ := by
   obtain ⟨hg,m,hl,hu,hm⟩ := h
   exact ⟨hg,m,(regime_mono i j θ ha).trans hl,hu.trans (regime_mono i j θ hb),hm⟩
 
-private theorem highDrop_meas {Ω : Type} [MeasurableSpace Ω] {θ : Ω → HyperSpace H R}
+private theorem highSignal_meas (x slope : ℝ) (mark : LinkMark H R)
+    {Ω : Type} [MeasurableSpace Ω] {θ : Ω → HyperSpace H R}
     {a b : Ω → Time} (hθ : Measurable θ) (ha : Measurable a) (hb : Measurable b) :
-    MeasurableSet {x | highDrop i j gate z (a x) (b x) (θ x)} := by
+    MeasurableSet {v | highSignal i j gate x slope mark (a v) (b v) (θ v)} := by
   have hsw := (measurable_pi_apply (.swLinkCells i j : HyperCoord H R)).comp hθ
   have hrate : Measurable fun t : Θ => PathSample.linkSwRate (extractHyper t) i j := by
     unfold PathSample.linkSwRate PathSample.logNorm extractHyper extractHyperCoord
@@ -73,12 +129,12 @@ private theorem highDrop_meas {Ω : Type} [MeasurableSpace Ω] {θ : Ω → Hype
     unfold PathSample.xiPairNet PathSample.xiNet extractHyper extractHyperCoord
     dsimp only
     fun_prop
-  simp only [highDrop,Set.ofPred_and,Set.ofPred_exists]
+  simp only [highSignal,Set.ofPred_and,Set.ofPred_exists]
   refine (measurableSet_le ((measurable_baseRtt_hyper i j).comp hθ) measurable_const).inter
     (.iUnion fun m => (measurableSet_le (hreg a ha) measurable_const).inter
       ((measurableSet_le measurable_const (hreg b hb)).inter (measurableSet_le measurable_const ?_)))
   exact (((hxi.comp hθ).const_mul _).const_add _).add
-    (((measurable_pi_apply (.linkRegimeParam i j .drop m : HyperCoord H R)).comp hθ).const_mul _)
+    ((mark.reads i j m).meas.comp hθ)
 
 private def legRisk (width β : ℝ) : ℝ :=
   Real.exp (β*(pop.drop.intercept + 1 + z)) * Real.exp ((β*pop.drop.sd)^2/2) *
@@ -144,17 +200,10 @@ private theorem dropDirection_eq (x y : ℝ) :
       let u := -(x*rttLogVariance + y*k)
       let v := -(y*dropVariance 0 + x*k)
       if 0 < u then max 0 (v/u) else 0 := by
-  dsimp only [dropDirection]
+  dsimp only [dropDirection,projectedDirection]
   simp only [show ∀ a b : ℝ, AlgScalar.lt a b = true ↔ a < b from
     fun _ _ => ⟨of_decide_eq_true,decide_eq_true⟩]
   rfl
-
-private theorem direction_nonneg (x y : ℝ) : 0 ≤ dropDirection x y := by
-  rw [dropDirection_eq]
-  dsimp only
-  split
-  · exact le_max_left ..
-  exact le_rfl
 
 variable [support : TimingSupport pop]
 
@@ -255,153 +304,159 @@ theorem dropDirection_cutoff_le {x : ℝ} (hx : x < 0) (hc : 0 ≤ dropCovarianc
   change (x+t*y)^2 * (d-2*c*g+r*g^2) ≤ (x+g*y)^2 * (d-2*c*t+r*t^2)
   linarith only [mul_nonneg hquad (sq_nonneg (t-g)),hrem]
 
-variable (i j k : H) (route : {s : Sym2 H // ¬ s.IsDiag}) (γ : ℝ)
+variable (i j k : H) (route : {s : Sym2 H // ¬ s.IsDiag}) (γ slope : ℝ)
+  (mark : LinkMark H R) (hp : 0 < (mark.variance : ℝ))
+
+local notation "varP" => projectedVariance slope (mark.variance : ℝ)
 
 /-- The score for a specified endpoint is Gaussian. Selecting the
 endpoint with higher load comes later, by a union bound. -/
 private def projected (m : ℤ) (θ : Θ) : ℝ :=
   let r := γ*pop.rtt.slope
-  let w := r - pop.drop.slope
+  let w := r - slope
   (w*pop.sharedNetwork * θ .xiGlobalNet + r*pop.routeRtt * θ (.xiPairRoute route) +
     γ*pop.rtt.logSd * θ (.pairBaseRttG route)) +
-  (w*pop.privateNetwork * θ (.xiHostNet k) +
-    (-pop.drop.sd) * θ (.linkRegimeParam i j .drop m))
+  (w*pop.privateNetwork * θ (.xiHostNet k) + (-1) * mark.value i j m θ)
 
-omit [DecidableEq H] in
+omit support [DecidableEq H] in
+include hp in
 private theorem projection_law (m : ℤ) :
-    HasLaw (fun θ : Θ => projected i j k route γ m θ / Real.sqrt (dropVariance γ))
+    HasLaw (fun θ : Θ => projected i j k route γ slope mark m θ / Real.sqrt (varP γ))
       (gaussianReal 0 1) hyperMeasure := by
   let r := γ*pop.rtt.slope
-  let w := r - pop.drop.slope
-  let s := Real.sqrt (dropVariance γ)
+  let w := r - slope
+  let s := Real.sqrt (varP γ)
   let A := w*pop.sharedNetwork
   let B := r*pop.routeRtt
   let C := γ*pop.rtt.logSd
   let F := w*pop.privateNetwork
-  let G := -pop.drop.sd
   have h₁ := sharedRoute_law (R := R) route A B C
   have h₂ := hasLaw_gaussian_const_mul (hasLaw_hyperCoord_fp (R := R) (.xiHostNet k)) F
-  have h₃ := hasLaw_gaussian_const_mul
-    (hasLaw_hyperCoord_fp (R := R) (.linkRegimeParam i j .drop m)) G
-  have he := hasLaw_gaussian_add_indep h₂ h₃
-    (((iIndepFun_hyperCoords_fp (H := H) (R := R)).indepFun
-      (show HyperCoord.xiHostNet k ≠ .linkRegimeParam i j .drop m by simp)).comp
-      (measurable_const_mul F) (measurable_const_mul G))
+  have h₃ := hasLaw_gaussian_const_mul (mark.law i j m) (-1)
+  have hf := (Reads.coord (R := R) (.xiHostNet k)).comp (measurable_const_mul F)
+  have hg := (mark.reads i j m).comp (measurable_const_mul (-1 : ℝ))
+  have he := hasLaw_gaussian_add_indep h₂ h₃ (hf.indep hg (by simp [markInputs]))
   have hglobal : Reads {.xiGlobalNet,.xiPairRoute route,.pairBaseRttG route}
       (fun θ : Θ => A * θ .xiGlobalNet + B * θ (.xiPairRoute route) +
         C * θ (.pairBaseRttG route)) := by
     refine ⟨by fun_prop,fun θ θ' h => ?_⟩
     rw [h .xiGlobalNet (by simp),h (.xiPairRoute route) (by simp),
       h (.pairBaseRttG route) (by simp)]
-  have hlocal : Reads {.xiHostNet k,.linkRegimeParam i j .drop m}
-      (fun θ : Θ => F * θ (.xiHostNet k) + G * θ (.linkRegimeParam i j .drop m)) := by
-    refine ⟨by fun_prop,fun θ θ' h => ?_⟩
-    rw [h (.xiHostNet k) (by simp),h (.linkRegimeParam i j .drop m) (by simp)]
+  have hlocal := (hf.pair hg).comp (measurable_fst.add measurable_snd)
   have h := hasLaw_gaussian_const_mul
-    (hasLaw_gaussian_add_indep h₁ he (hglobal.indep hlocal (by simp))) s⁻¹
-  have hv : s⁻¹^2 * (A^2+B^2+C^2+(F^2*1+G^2*1)) = 1 := by
-    rw [mul_one,mul_one,show A^2+B^2+C^2+(F^2+G^2) = dropVariance γ from
-      (dropVariance_eq _).symm,inv_pow,Real.sq_sqrt (variance_pos γ).le,
-      inv_mul_cancel₀ (variance_pos γ).ne']
+    (hasLaw_gaussian_add_indep h₁ he (hglobal.indep hlocal (by simp [markInputs]))) s⁻¹
+  have hv : varP γ = A^2+B^2+C^2+(F^2*1+(-1)^2*(mark.variance : ℝ)) := by
+    change w*w*(pop.sharedNetwork*pop.sharedNetwork+pop.privateNetwork*pop.privateNetwork) +
+      (mark.variance : ℝ) + (B*B + C*C) = _
+    unfold A F
+    ring
+  have hpos : 0 < varP γ := by rw [hv]; positivity
+  have hn : s⁻¹^2 * (A^2+B^2+C^2+(F^2*1+(-1)^2*(mark.variance : ℝ))) = 1 := by
+    rw [← hv,inv_pow,Real.sq_sqrt hpos.le,inv_mul_cancel₀ hpos.ne']
   convert h using 1
   · funext θ
     rw [div_eq_inv_mul]
     rfl
   · congr 1
-    exact NNReal.eq hv.symm
+    exact NNReal.eq hn.symm
 
 private def hit (a b x : ℝ) : Set Θ :=
   {θ | ∃ m, linkWindowRegime i j a θ ≤ m ∧ m ≤ linkWindowRegime i j b θ ∧
-    projected i j k route γ m θ ≤ x}
+    projected i j k route γ slope mark m θ ≤ x}
 
-omit [DecidableEq H] in
+omit support [DecidableEq H] in
+include hp in
 private theorem hit_le {a b : ℝ} (hab : a ≤ b) (x : ℝ) :
-    hyperMeasure (hit (R := R) i j k route γ a b x) ≤
+    hyperMeasure (hit i j k route γ slope mark a b x) ≤
       ENNReal.ofReal (fpLinkSwFactor1 (b-a)) *
-        ENNReal.ofReal (komatsuCdfHi (x / Real.sqrt (dropVariance γ))) := by
-  refine linkWindow_hit_le i j hab (projected i j k route γ) ?_ ?_ x ?_
+        ENNReal.ofReal (komatsuCdfHi (x / Real.sqrt (varP γ))) := by
+  refine linkWindow_hit_le i j hab (projected i j k route γ slope mark) ?_ ?_ x ?_
   · intro m
+    have := (mark.reads i j m).meas
     unfold projected
     fun_prop
   · intro m θ θ' h
+    have he := (mark.reads i j m).agree θ θ' fun c hc =>
+      h c (by rintro rfl; simp [markInputs] at hc) (by rintro rfl; simp [markInputs] at hc)
     dsimp only [projected]
     rw [h .xiGlobalNet (by simp) (by simp),h (.xiPairRoute route) (by simp) (by simp),
-      h (.pairBaseRttG route) (by simp) (by simp),h (.xiHostNet k) (by simp) (by simp),
-      h (.linkRegimeParam i j .drop m) (by simp) (by simp)]
+      h (.pairBaseRttG route) (by simp) (by simp),h (.xiHostNet k) (by simp) (by simp),he]
   intro m
-  have h := (projection_law (R := R) i j k route γ m).measure_eq
-    (p := fun t => t ≤ x/Real.sqrt (dropVariance γ)) measurableSet_Iic
+  have h := (projection_law i j k route γ slope mark hp m).measure_eq
+    (p := fun t => t ≤ x/Real.sqrt (varP γ)) measurableSet_Iic
   refine le_trans (measure_mono ?_) (h.le.trans (gaussianReal_Iic_le_komatsuCdfHi _))
   exact fun _ hθ => div_le_div_of_nonneg_right hθ (Real.sqrt_nonneg _)
 
-variable (gate z : ℝ)
+variable (gate x : ℝ)
 
-private theorem project_drop (hij : i ≠ j) (hγ : 0 ≤ γ) (m : ℤ) (θ : Θ)
+private theorem project_high (hij : i ≠ j) (hγ : 0 ≤ γ) (m : ℤ) (θ : Θ)
     (hk : PathSample.xiPairNet (extractHyper θ) i j = PathSample.xiNet (extractHyper θ) k)
     (hg : baseRtt (extractHyper θ) i j ≤ gate)
-    (hd : 0 ≤ pop.drop.intercept + 1 + z + pop.drop.slope *
-      PathSample.xiPairNet (extractHyper θ) i j + pop.drop.sd * θ (.linkRegimeParam i j .drop m)) :
-    projected i j k (pairOf i j hij) γ m θ ≤
-      pop.drop.intercept + 1 + z + γ * Real.log (gate/pop.rtt.median) := by
-  have hp := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+    (hd : 0 ≤ x + slope * PathSample.xiPairNet (extractHyper θ) i j + mark.value i j m θ) :
+    projected i j k (pairOf i j hij) γ slope mark m θ ≤ x + γ * Real.log (gate/pop.rtt.median) := by
+  have hpos := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
   have hr := Real.log_le_log (PathSample.baseRtt_pos (extractHyper θ) hij) hg
   have ht := (PathSample.baseRtt_pos (extractHyper θ) hij).trans_le hg
   rw [baseRtt,dite_eq_right hij,PathSample.logNorm,Real.log_exp,hk] at hr
   rw [hk] at hd
-  rw [Real.log_div ht.ne' hp.ne']
+  rw [Real.log_div ht.ne' hpos.ne']
   dsimp only [projected,PathSample.xiNet,extractHyper,extractHyperCoord,id_eq] at hr hd ⊢
   linarith only [hd,mul_le_mul_of_nonneg_left hr hγ]
 
-private def normalLeg (width : ℝ) :=
+private def normalLeg (noise width : ℝ) :=
   if gate ≤ 0 then 0 else
-    let x := pop.drop.intercept + 1 + z
     let y := Real.log (gate/pop.rtt.median)
-    let g := dropDirection x y
-    let tail := komatsuCdfHi ((x+g*y) / Real.sqrt (dropVariance g))
+    let g := projectedDirection slope noise x y
+    let tail := komatsuCdfHi ((x+g*y) / Real.sqrt (projectedVariance slope noise g))
     fpLinkSwFactor1 width * (tail+tail)
 
 omit support in
-private theorem normalLeg_nonneg {w : ℝ} (hw : 0 ≤ w) :
-    0 ≤ normalLeg gate z w := by
+private theorem normalLeg_nonneg (noise : ℝ) {w : ℝ} (hw : 0 ≤ w) :
+    0 ≤ normalLeg slope gate x noise w := by
   unfold normalLeg
   split
   · exact le_rfl
   exact mul_nonneg (fpLinkSwFactor1_nonneg hw)
     (add_nonneg (komatsuCdfHi_nonneg _) (komatsuCdfHi_nonneg _))
 
-private theorem highDrop_normal (hij : i ≠ j) {a b : ℝ} (hab : a ≤ b) :
-    (∫⁻ θ : Θ, if highDrop i j gate z a b θ then 1 else 0 ∂hyperMeasure) ≤
-      ENNReal.ofReal (normalLeg gate z (b-a)) := by
-  have hm : MeasurableSet {θ : Θ | highDrop i j gate z a b θ} :=
-    highDrop_meas i j gate z measurable_id measurable_const measurable_const
-  have heq : (∫⁻ θ : Θ, if highDrop i j gate z a b θ then 1 else 0 ∂hyperMeasure) =
-      hyperMeasure {θ : Θ | highDrop i j gate z a b θ} := by
+include hp in
+private theorem highSignal_normal (hij : i ≠ j) {a b : ℝ} (hab : a ≤ b) :
+    (∫⁻ θ : Θ, if highSignal i j gate x slope mark a b θ then 1 else 0 ∂hyperMeasure) ≤
+      ENNReal.ofReal (normalLeg slope gate x mark.variance (b-a)) := by
+  have hm : MeasurableSet {θ : Θ | highSignal i j gate x slope mark a b θ} :=
+    highSignal_meas i j gate x slope mark measurable_id measurable_const measurable_const
+  have heq : (∫⁻ θ : Θ, if highSignal i j gate x slope mark a b θ then 1 else 0 ∂hyperMeasure) =
+      hyperMeasure {θ : Θ | highSignal i j gate x slope mark a b θ} := by
     rw [← setLIntegral_one,← lintegral_indicator hm]
     rfl
   rw [heq]
   unfold normalLeg
   split
   · next h =>
-    have hn : {θ : Θ | highDrop i j gate z a b θ} = ∅ := by
-      apply Set.eq_empty_of_forall_notMem
-      exact fun θ ht => h.not_gt ((PathSample.baseRtt_pos (extractHyper θ) hij).trans_le ht.1)
+    have hn : {θ : Θ | highSignal i j gate x slope mark a b θ} = ∅ := by
+      exact Set.eq_empty_of_forall_notMem fun θ ht =>
+        h.not_gt ((PathSample.baseRtt_pos (extractHyper θ) hij).trans_le ht.1)
     rw [hn,measure_empty]
     exact zero_le
-  let x := pop.drop.intercept + 1 + z
   let y := Real.log (gate/pop.rtt.median)
-  let g := dropDirection x y
-  let h (e : H) := hit_le (R := R) i j e (pairOf i j hij) g hab (x+g*y)
-  have hn := komatsuCdfHi_nonneg ((x+g*y)/Real.sqrt (dropVariance g))
+  let g := projectedDirection slope (mark.variance : ℝ) x y
+  have hg : 0 ≤ g := by
+    dsimp only [g,projectedDirection]
+    split
+    · exact le_max_left ..
+    exact le_rfl
+  have h (e : H) := hit_le i j e (pairOf i j hij) g slope mark hp hab (x+g*y)
+  have hn := komatsuCdfHi_nonneg ((x+g*y)/Real.sqrt (varP g))
   dsimp only
   rw [ENNReal.ofReal_mul (fpLinkSwFactor1_nonneg (sub_nonneg.mpr hab)),ENNReal.ofReal_add hn hn,
     mul_add]
   refine (measure_mono ?_).trans ((measure_union_le ..).trans (add_le_add (h i) (h j)))
-  rintro θ ⟨hg,m,hl,hu,hd⟩
-  have hs (e : H) := project_drop (R := R) i j e g gate z hij (direction_nonneg _ _) m θ
+  rintro θ ⟨hgate,m,hl,hu,hd⟩
+  have hs (e : H) := project_high i j e g slope mark gate x hij hg m θ
   rcases le_total (PathSample.xiNet (extractHyper θ) i) (PathSample.xiNet (extractHyper θ) j)
       with he|he
-  · exact .inr ⟨m,hl,hu,hs j (max_eq_right he) hg hd⟩
-  exact .inl ⟨m,hl,hu,hs i (max_eq_left he) hg hd⟩
+  · exact .inr ⟨m,hl,hu,hs j (max_eq_right he) hgate hd⟩
+  exact .inl ⟨m,hl,hu,hs i (max_eq_left he) hgate hd⟩
 
 end Projection
 
@@ -478,6 +533,44 @@ end Averaging
 section Window
 variable (i j : H) (gate z l u : ℝ)
 
+/-- Passage from a deterministic window estimate to a moving capture
+window. Capture may depend on the same world as the link marks. -/
+private theorem signal_rate (x slope : ℝ) (mark : LinkMark H R)
+    (hw : 0 ≤ l + E/dep.rate + u) (price : ℝ → ℝ)
+    (hn : 0 ≤ price (l + E/dep.rate + u))
+    (hc : ∀ {a b : Time}, a ≤ b →
+      (∫⁻ θ : Θ, if highSignal i j gate x slope mark a b θ then 1 else 0 ∂hyperMeasure) ≤
+        ENNReal.ofReal (price (b-a))) :
+    Charge dep (fun p n =>
+      let t := (unifiedWorld dep p).source.capture n
+      if highSignal i j gate x slope mark (t-l) (t+u) p.1 then 1 else 0)
+      (price (l + E/dep.rate + u)) := by
+  let g (θ : Θ) (s : Time) : ℝ≥0∞ :=
+    if highSignal i j gate x slope mark (s-E/dep.rate-l) (s+u) θ then 1 else 0
+  refine charge_of_trueTime dep hn ?_ (fun p => g p.1) ?_ ?_ ?_
+  · intro n
+    have hc := (unifiedWorld_measurableWorld dep).capture n
+    exact Measurable.ite (highSignal_meas i j gate x slope mark measurable_fst
+      (hc.sub_const l) (hc.add_const u)) measurable_const measurable_const
+  · exact Measurable.ite (highSignal_meas i j gate x slope mark (measurable_fst.comp measurable_fst)
+      ((measurable_snd.sub_const _).sub_const _) (measurable_snd.add_const _))
+        measurable_const measurable_const
+  · intro s
+    have hm : Measurable fun θ => g θ s :=
+      Measurable.ite (highSignal_meas i j gate x slope mark measurable_id measurable_const measurable_const)
+        measurable_const measurable_const
+    rw [lintegral_unified_fst hm,
+      show l + E/dep.rate + u = s+u - (s-E/dep.rate-l) by ring]
+    have hab : s-E/dep.rate-l ≤ s+u := by linarith only [hw]
+    exact hc hab
+  intro p n s hs
+  dsimp only [g]
+  split
+  · next h =>
+    rw [ite_eq_left (highSignal_mono i j gate x slope mark p.1
+      (by linarith only [hs.2,frame_duration_le dep p n]) (add_le_add_left hs.1.le u) h)]
+  exact zero_le
+
 def legCharge (p : U) (n : ℕ) : ℝ≥0∞ :=
   let t := (unifiedWorld dep p).source.capture n
   if highDrop i j gate z (t-l) (t+u) p.1 then 1 else 0
@@ -485,34 +578,18 @@ def legCharge (p : U) (n : ℕ) : ℝ≥0∞ :=
 private theorem legCharge_rate (hij : i ≠ j) (hw : 0 ≤ l + E/dep.rate + u)
     {β : ℝ} (hβ : 0 ≤ β) :
     Charge dep (legCharge dep i j gate z l u)
-      (min (legRisk gate z (l + E/dep.rate + u) β) (normalLeg gate z (l + E/dep.rate + u))) := by
-  let g (θ : Θ) (s : Time) : ℝ≥0∞ :=
-    if highDrop i j gate z (s-E/dep.rate-l) (s+u) θ then 1 else 0
-  refine charge_of_trueTime dep (le_min (legRisk_nonneg _ _ hw _)
-    (normalLeg_nonneg _ _ hw)) ?_ (fun p => g p.1) ?_ ?_ ?_
-  · intro n
-    have hc := (unifiedWorld_measurableWorld dep).capture n
-    exact Measurable.ite (highDrop_meas i j gate z measurable_fst
-      (hc.sub_const l) (hc.add_const u)) measurable_const measurable_const
-  · exact Measurable.ite (highDrop_meas i j gate z (measurable_fst.comp measurable_fst)
-      ((measurable_snd.sub_const _).sub_const _) (measurable_snd.add_const _))
-        measurable_const measurable_const
-  · intro s
-    have hm : Measurable fun θ => g θ s :=
-      Measurable.ite (highDrop_meas i j gate z measurable_id measurable_const measurable_const)
-        measurable_const measurable_const
-    rw [lintegral_unified_fst hm,
-      show l + E/dep.rate + u = s+u - (s-E/dep.rate-l) by ring]
-    have hab : s-E/dep.rate-l ≤ s+u := by linarith only [hw]
-    rw [ENNReal.ofReal_min]
-    exact le_min (highDrop_bound i j gate z hij hab hβ) (highDrop_normal i j gate z hij hab)
-  intro p n s hs
-  dsimp only [legCharge,g]
-  split
-  · next h =>
-    rw [ite_eq_left (highDrop_mono i j gate z p.1
-      (by linarith only [hs.2,frame_duration_le dep p n]) (add_le_add_left hs.1.le u) h)]
-  exact zero_le
+      (min (legRisk gate z (l + E/dep.rate + u) β)
+        (normalLeg pop.drop.slope gate (pop.drop.intercept+1+z) (pop.drop.sd*pop.drop.sd)
+          (l + E/dep.rate + u))) := by
+  let x := pop.drop.intercept + 1 + z
+  have h := support.positive pop.drop.sd (by simp [WorldPrior.positiveInputs])
+  refine signal_rate dep i j gate l u x pop.drop.slope dropMark hw
+    (fun w => min (legRisk gate z w β) (normalLeg pop.drop.slope gate x (pop.drop.sd*pop.drop.sd) w))
+    (le_min (legRisk_nonneg _ _ hw _) (normalLeg_nonneg _ _ _ _ hw)) ?_
+  intro a b hab
+  rw [ENNReal.ofReal_min]
+  exact le_min (highDrop_bound i j gate z hij hab hβ)
+    (highSignal_normal i j pop.drop.slope dropMark (mul_pos h h) gate x hij hab)
 
 omit support in
 private theorem dropWindowRisk_eq (w β : ℝ) :
@@ -525,10 +602,10 @@ private theorem dropWindowRisk_eq (w β : ℝ) :
   rfl
 
 omit support in
-private theorem dropNormalRisk_eq (w : ℝ) :
-    dropNormalRisk Real.pi gate w z =
-      min 1 (normalLeg gate z w + normalLeg gate z w) := by
-  dsimp only [dropNormalRisk,normalLeg]
+private theorem projectedRisk_eq (w slope noise x : ℝ) :
+    projectedRisk Real.pi gate w slope noise x =
+      min 1 (normalLeg slope gate x noise w + normalLeg slope gate x noise w) := by
+  dsimp only [projectedRisk,normalLeg]
   simp only [show (AlgScalar.le gate s0 = true) ↔ gate ≤ 0 from
     ⟨of_decide_eq_true,decide_eq_true⟩]
   split
@@ -536,6 +613,12 @@ private theorem dropNormalRisk_eq (w : ℝ) :
     norm_num
   rw [regimeCountMoments_real,normalCdfUpper_real]
   rfl
+
+omit support in
+private theorem dropNormalRisk_eq (w : ℝ) :
+    let leg := normalLeg pop.drop.slope gate (pop.drop.intercept + 1 + z) (pop.drop.sd*pop.drop.sd) w
+    dropNormalRisk Real.pi gate w z = min 1 (leg + leg) :=
+  projectedRisk_eq gate w _ _ _
 
 omit pop support in
 private theorem combine_legs (m n : ℝ) :
@@ -655,6 +738,88 @@ theorem dropPaid_rate {d β : ℝ} (hd : 0 ≤ d) (cut z : ℝ) (hβ : 0 ≤ β)
   simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one).min
     ((legCharge_rate dep _ _ (min d cut) z _ _ (Ne.symm hr) hw hβ).add
       (legCharge_rate dep _ _ (min d cut) z _ _ hr hw hβ))
+
+/-- The log of the envelope from replacing the buffering sigmoid
+by its exponential, minus the log of the allowance. -/
+def beaconOffset (y : ℝ) : ℝ :=
+  pop.beaconLoad.intercept + Real.log pop.beaconCap +
+    (Real.log pop.beaconPeriod.median - Real.log y)
+
+/-- At least one regime in the window can cause an excessive beacon
+wait. The peak covers every phase, even at adaptive release times. -/
+def highBeacon (i j : H) (gate y a b : ℝ) (θ : Θ) : Prop :=
+  baseRtt (extractHyper θ) i j ≤ gate ∧ ∃ m : ℤ,
+    linkRegime (extractHyper θ) i j a ≤ m ∧ m ≤ linkRegime (extractHyper θ) i j b ∧
+    0 ≤ beaconOffset y + pop.beaconLoad.slope * PathSample.xiPairNet (extractHyper θ) i j +
+      (pop.beaconLoad.sd * θ (.linkBeaconAmpParam i j m) +
+        pop.beaconPeriod.logSd * θ (.linkBeaconPerG i j))
+
+def beaconLeg (i j : H) (gate d y : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  let t := (unifiedWorld dep p).source.capture n
+  if highBeacon i j gate y (t-L) (t+(V+d)) p.1 then 1 else 0
+
+def beaconPaid (gate d y : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  if dep.host r = dep.sender then 0 else min 1
+    (beaconLeg dep la c kn dep.sender (dep.host r) gate d y p n +
+      beaconLeg dep la c kn (dep.host r) dep.sender gate d y p n)
+
+def beaconAllowance (gate d y : ℝ) : ℝ :=
+  if dep.host r = dep.sender then 0 else
+    beaconRisk Real.pi gate (releaseWindow cfg tp d) y
+
+include hk in
+/-- Full-prior charge for both directions. The regime count applies
+only once per window, regardless of the number of probe packets. -/
+theorem beaconPaid_rate (gate : ℝ) {d : ℝ} (hd : 0 ≤ d) (y : ℝ) :
+    Charge dep (beaconPaid dep la c kn r gate d y)
+      (beaconAllowance dep la c kn r gate d y) := by
+  unfold beaconPaid beaconAllowance
+  by_cases hr : dep.host r = dep.sender
+  · simp only [ite_eq_left hr]
+    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  have he := (Real.exp_pos maxClockLogRate).le
+  have hw : 0 ≤ L + E/dep.rate + (V+d) := add_nonneg
+    (add_nonneg (mul_nonneg he (span_nonneg dep la c kn hk)) (div_nonneg he dep.rate_pos.le))
+    (add_nonneg (mul_nonneg he hk.syncWin_pos.le) hd)
+  let mark : LinkMark H R := beaconMark
+  have hp : 0 < (mark.variance : ℝ) := by
+    have h := support.positive pop.beaconLoad.sd (by simp [WorldPrior.positiveInputs])
+    exact add_pos_of_pos_of_nonneg (mul_pos h h) (mul_self_nonneg _)
+  let price := normalLeg pop.beaconLoad.slope gate (beaconOffset y) mark.variance
+  have leg (i j : H) (hij : i ≠ j) :
+      Charge dep (beaconLeg dep la c kn i j gate d y) (price (L + E/dep.rate + (V+d))) :=
+    signal_rate dep i j gate L (V+d) (beaconOffset y) pop.beaconLoad.slope mark hw price
+      (normalLeg_nonneg _ _ _ _ hw)
+      (fun hab => highSignal_normal i j _ mark hp gate (beaconOffset y) hij hab)
+  simp only [ite_eq_right hr,beaconRisk,releaseWindow_eq dep la c kn,projectedRisk_eq]
+  simpa only [ENNReal.ofReal_one] using! (Charge.const (dep := dep) zero_le_one).min
+    ((leg _ _ (Ne.symm hr)).add (leg _ _ hr))
+
+/-- A large beacon wait implies the static Gaussian test for the
+active regime. No assumption about the phase at the send is needed. -/
+theorem highBeacon_of_wait (i j : H) (p : U) {a b s gate y : ℝ} (hy : 0 < y)
+    (hg : baseRtt (extractHyper p.1) i j ≤ gate) (hl : a ≤ s) (hu : s ≤ b)
+    (hw : y < PathSample.beaconWait (extractHyper p.1) (extractDyn p.2) i j s) :
+    highBeacon i j gate y a b p.1 := by
+  let m := linkRegime (extractHyper p.1) i j s
+  let l := pop.beaconLoad.intercept + pop.beaconLoad.slope *
+    PathSample.xiPairNet (extractHyper p.1) i j + pop.beaconLoad.sd * p.1 (.linkBeaconAmpParam i j m)
+  let t := Real.log pop.beaconPeriod.median + pop.beaconPeriod.logSd * p.1 (.linkBeaconPerG i j)
+  have hc := support.beacon
+  have h : y < pop.beaconCap * Real.exp l * Real.exp t := by
+    refine hw.trans_le ?_
+    unfold PathSample.beaconWait
+    refine (mul_le_of_le_one_right (mul_nonneg (mul_nonneg hc.le (sigmoid_pos _).le)
+      (PathSample.logNorm_pos _ _ _).le) (sub_le_self _ (Int.fract_nonneg _))).trans ?_
+    exact mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left (sigmoid_le_exp l) hc.le)
+      (Real.exp_pos t).le
+  have hx := Real.log_lt_log hy h
+  rw [Real.log_mul (mul_pos hc (Real.exp_pos l)).ne' (Real.exp_pos t).ne',
+    Real.log_mul hc.ne' (Real.exp_pos l).ne',Real.log_exp,Real.log_exp] at hx
+  refine ⟨hg,m,regime_mono i j p.1 hl,regime_mono i j p.1 hu,?_⟩
+  dsimp only [beaconOffset,l,t] at hx ⊢
+  linarith only [hx]
+
 
 /-- Retain the original outage on precisely those frames where neither
 direction needed the ordinary drop allowance. -/

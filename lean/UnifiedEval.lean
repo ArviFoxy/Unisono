@@ -5752,6 +5752,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.otherCount 5 1 3 == 0 && ProbeGrid.otherCount 5 1 4 == 0)
     "cover all burst starts, including the last sample, and count only increases after the first level"
   let gate := population.rtt.median
+  -- At zero network slope and at the RTT median the adverse
+  -- threshold is a sum of two independent standard normals. Changing
+  -- the period spread must change the result even with no switches.
+  let beacon (spread : Float) (b : Float) :=
+    let _p : WorldPrior Float := {population with
+      beaconLoad := {intercept := -3 * Float.sqrt 2, slope := 0, sd := 1},
+      beaconPeriod := {median := 1, logSd := spread}, beaconCap := 1}
+    ProbeGrid.beaconRisk pi b 0 1
+  check (close (beacon 1 gate) (4 * normalCdfUpper pi (-3)) && beacon 0 gate < beacon 1 gate &&
+      beacon 1 0 == 0 && ProbeGrid.afterBeacons (13 : Float) 3 1 2 == 4)
+    "include the persistent log-period, each endpoint and direction, and reserve two waits"
   let pass := ProbeGrid.routePass pi gate 6
   let (os,starts) : Float × Float := hostPauseMoments
   let (ch,rf) : Float × Float := ProbeGrid.channelMoments
@@ -11618,6 +11629,47 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++
     s!"on a pair of deadlines /s ≤ {fmtF (2*priced) 6}, all report counts /s ≤ {fmtF cap 6}")
 
+/-- Evaluate a propagation cutoff before charging any queue. The
+uniform grid illustrates the trade between a larger excluded set and
+more room for variable delays. The receiver never tests this cutoff. -/
+private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) (pi d : Float) (cut transit gate reserve z tilt : Fin R → Float)
+    (pairs m k : Nat) (fast outageCost available : Float) : IO Unit := do
+  let width := ProbeGrid.releaseWindow cfg p d
+  let n := ProbeGrid.attempts p d
+  let avg (f : Fin R → Float) := speakerMean fun r =>
+    if cfg.host r == cfg.sender then 0 else f r
+  for i in [:pairs+1] do
+    let g (r : Fin R) := gate r * ((i+1).toFloat / (pairs+1).toFloat)
+    let pass (r : Fin R) := min (cut r) (g r)
+    let band := avg fun r => ProbeGrid.pathBand pi (g r) (cut r) pairs
+    let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (pass r) (z r) (tilt r)
+    let queues := avg fun r =>
+      let slots := ProbeGrid.headerSlots cfg p d (transit r)
+      let line := ProbeGrid.exposureLine p d (z r) slots m k
+      let exposure := ProbeGrid.fifoExposure cfg p pi d (pass r) pairs +
+        ProbeGrid.survivingExposure cfg p pi d (pass r) pairs
+      ProbeGrid.combinedShare slots exposure line
+    let nic := avg fun r => ProbeGrid.interfaceRisk pi (pass r) (reserve r) pairs
+    -- Half the spare time is split between the two beacon waits.
+    let cap (r : Fin R) := ProbeGrid.interfaceRoom d (g r) (reserve r) / 4
+    let beacon := avg fun r => ProbeGrid.beaconRisk pi (pass r) width (cap r)
+    let spare := avg fun r => ProbeGrid.afterBeacons d (g r) (reserve r) (cap r)
+    let before := available - outageCost*(band+drop+queues+nic)
+    let after := before - outageCost*beacon
+    unless [band,drop,queues,nic,beacon].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+        (List.finRange R).all (fun r => 0 < cap r && g r ≤ d) &&
+        agrees spare (2 * avg cap) && after.isFinite && after ≤ before do
+      throw (IO.userError "Invalid beacon or propagation charge")
+    IO.println (s!"{label} request beacons at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+      s!"gate {i+1}/{pairs+1} ms {fmtF (1000*avg g) 6} band slots/s {fmtF (fast*band) 6} " ++
+      s!"drop slots/s {fmtF (fast*drop) 6} queues slots/s {fmtF (fast*queues) 6} " ++
+      s!"NIC slots/s {fmtF (fast*nic) 6} before beacons {fmtF before 6} " ++
+      s!"per leg us {fmtF (1e6*avg cap) 6} beacon slots/s {fmtF (fast*beacon) 6} " ++
+      s!"spare ms {fmtF (1000*spare) 6} full source {fmtF after 6} " ++
+      "(service, jitter, dynamic propagation, retries and individual clock excess open)")
+
+
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
@@ -11910,6 +11962,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"channel saved slots/s {fmtF (fast*(selectedHosts-surviving)) 6} " ++
         s!"total slots/s {fmtF (fast*surviving) 6} full source {fmtF room 6} " ++
         "(service, varying clear-path delays and individual clock excess open)")
+      reportBeaconBudget cfg p label pi d cut transit gate reserve z tilt pairs m k fast outageCost
+        (baseRoom + outageCost*(band+drops) + switchRate cfg p 0 + rounding + guardSaving)
       if a + b ≥ 1 then break
 
   let mut last := privateRate

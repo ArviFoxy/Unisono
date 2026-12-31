@@ -3070,39 +3070,64 @@ def dropWindowRisk (pi bound width z β : K) : K :=
   let leg := sMul (sMul (sMul exposure marks) count) mass
   sMin s1 (sAdd leg leg)
 
-/-- Variance of minus the drop logit plus γ times the log RTT,
-after removing the means and the bounded GP modulation. Combine
-the two coefficients of the network score before squaring. -/
-def dropVariance (γ : K) : K :=
+/-- Variance of a Gaussian score subtracted from γ times the log
+round trip. The two share a network score. Noise is a variance in
+addition to the network contribution. -/
+def projectedVariance (slope noise γ : K) : K :=
   let response := sMul γ prior.rtt.slope
-  let net := sSub response prior.drop.slope
+  let net := sSub response slope
   let route := sMul response prior.routeRtt
   let residual := sMul γ prior.rtt.logSd
-  sAdd (responseVariance net networkVariance prior.drop.sd)
+  sAdd (sAdd (sMul (square net) networkVariance) noise)
     (sAdd (square route) (square residual))
 
-/-- Direction for a joint Gaussian tail. Here x is the drop logit
-cutoff and y is the log RTT cutoff relative to its median. Use the
-interior stationary point when both coefficients are positive. -/
-def dropDirection (x y : K) : K :=
-  let covariance := sMul (sMul prior.drop.slope prior.rtt.slope) networkVariance
+/-- Direction for a joint Gaussian tail. Here x is the centered
+adverse threshold and y is the log RTT cutoff relative to its median.
+Use the interior stationary point when both coefficients are positive. -/
+def projectedDirection (slope noise x y : K) : K :=
+  let covariance := sMul (sMul slope prior.rtt.slope) networkVariance
   let u := sNeg (sAdd (sMul x rttLogVariance) (sMul y covariance))
-  let v := sNeg (sAdd (sMul y (dropVariance s0)) (sMul x covariance))
+  let v := sNeg (sAdd (sMul y (projectedVariance slope noise s0)) (sMul x covariance))
   if AlgScalar.lt s0 u then sMax s0 (sDiv v u) else s0
 
-/-- A large drop logit and a short RTT at the same endpoint imply a
-single Gaussian tail event. Each link regime has two possible endpoints.
-A nonpositive gate excludes every remote route. -/
-def dropNormalRisk (pi bound width z : K) : K :=
+def dropVariance (γ : K) : K :=
+  projectedVariance prior.drop.slope (square prior.drop.sd) γ
+
+def dropDirection (x y : K) : K :=
+  projectedDirection prior.drop.slope (square prior.drop.sd) x y
+
+/-- Two possible winning endpoints and two directed links. Cover
+every regime encountered during the release window. -/
+def projectedRisk (pi bound width slope noise x : K) : K :=
   if AlgScalar.le bound s0 then s0 else
-    let x := sAdd (sAdd prior.drop.intercept s1) z
     let y := sLog (sDiv bound prior.rtt.median)
-    let γ := dropDirection x y
-    let cutoff := sDiv (sAdd x (sMul γ y)) (AlgScalar.sqrt (dropVariance γ))
+    let γ := projectedDirection slope noise x y
+    let cutoff := sDiv (sAdd x (sMul γ y)) (AlgScalar.sqrt (projectedVariance slope noise γ))
     let tail := normalCdfUpper pi cutoff
     let count := (regimeCountMoments prior.linkSwitchRate width).1
     let leg := sMul count (sAdd tail tail)
     sMin s1 (sAdd leg leg)
+
+/-- A large drop logit and a short RTT at the same endpoint imply a
+single Gaussian tail event. -/
+def dropNormalRisk (pi bound width z : K) : K :=
+  projectedRisk pi bound width prior.drop.slope (square prior.drop.sd)
+    (sAdd (sAdd prior.drop.intercept s1) z)
+
+/-- One allowance per direction for beacon buffering. The log period
+persists while the amplitude innovation changes across regimes. -/
+def beaconRisk (pi bound width allowance : K) : K :=
+  let law := prior.beaconLoad
+  let period := prior.beaconPeriod
+  let noise := sAdd (square law.sd) (square period.logSd)
+  let x := sAdd (sAdd law.intercept (sLog prior.beaconCap))
+    (sSub (sLog period.median) (sLog allowance))
+  projectedRisk pi bound width law.slope noise x
+
+/-- Remaining round-trip time after propagation, both interfaces,
+and both beacon waits. -/
+def afterBeacons (d t reserve allowance : K) : K :=
+  sSub (interfaceRoom d t reserve) (sAdd allowance allowance)
 
 /-- Cost of high drop probabilities on routes still needed for
 admission. The two RTT cutoffs are imposed on the same static path. -/

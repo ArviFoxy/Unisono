@@ -6071,6 +6071,95 @@ These are the three HiFi rows out of 34 with positive margin when the
 unresolved costs are set to zero. The calculation still needs bounds
 on unpaid service, time-varying path delays and excess clock error.
 
+#### Beacon waits on admission probes
+
+The probe bound can trade a larger charge for slow routes against
+more time on all remaining routes. Choose a propagation cutoff g,
+a half-interface reserve v and a per-leg beacon allowance a, all
+positive, with g + 2v + 2a ≤ d. These are proof parameters. The
+receiver has no access to the true propagation time t.
+
+Let c be the wire cutoff and q = min(c, g). On a remote route
+[`beaconWindowAllowance_eq`](../lean/Unisono/Bellman/ProbeExposure.lean)
+reduces the charge to five terms. The first covers g < t ≤ c.
+Only routes with t ≤ q can contribute drops, queue hits, fixed
+interface delays or beacon waits. The private packet bound still
+includes its baseline charge for a window with zero queue hits.
+
+    pathBand(π, g, c, pairs)
+      + dropShare at q
+      + combinedShare for queues and private packet draws at q
+      + interfaceRisk(π, q, v, k)
+      + beaconRisk(π, q, W, a).
+
+Here W is the [release window](../lean/Unisono/Bellman/Kernel.lean).
+Local routes pay zero. The calculation includes the discarded routes
+in the expectation under the original law.
+
+For the [beacon model](#beacon-buffering-and-jitter), write b for
+the logit intercept, s for its slope, τ for its standard deviation,
+C for the amplitude cap, T₀ for the median period and σ for the
+log-period standard deviation. For q > 0, define
+
+    x = b + log C + log T₀ − log a
+    y = log(q / rtt.median).
+
+If a wait exceeds a, its peak does too. Since sigmoid(u) ≤ exp(u),
+this implies x + s X + τ Z + σ P ≥ 0, where X is the larger host
+score, Z is the regime draw and P is the persistent period draw.
+Fix one possible winning host and use its score for X. Write Y
+for the centered log RTT with that host. On t ≤ q, Y ≤ y, so
+for any γ ≥ 0 the same event implies
+
+    γ Y − s X − τ Z − σ P ≤ x + γ y.
+
+The left side is a centered Gaussian before selecting the host.
+[`projectedVariance` and `projectedDirection`](../lean/Unisono/Bellman/Kernel.lean)
+use the covariance between Y and X. The private variance is τ² + σ².
+If D is the resulting variance, the upper share is
+
+    min(1, 4 × (1 + W × E[link switch rate]) × Φ₊((x + γ y) / √D)).
+
+Φ₊ bounds the standard normal CDF. The factor four covers both
+hosts and both directions. [`beaconPaid_rate`](../lean/Unisono/Bellman/ProbeDrops.lean)
+charges all regimes in the window once per capture, allowing arbitrary
+dependence across probes and retention of the same P across switches.
+When q ≤ 0 no remote route passes.
+
+Outside that charge, [`beacon_or_jitter`](../lean/Unisono/Bellman/ProbeKernel.lean)
+reserves a on each leg. Each split of d − t − 2v − 2a gives a split
+of the former deadline with the same packet times. The remaining event
+tests jitter, dynamic propagation and MAC retries. Denote its long-run
+rate, including the unused queue credit, by O_jitter.
+[`admissionOutage_le_beacons`](../lean/Unisono/Bellman/ProbeExposure.lean)
+applies the split to each header. [`settledBetween_add_beacons_le`,
+`controller_add_beacons_le` and `excess_le_beacons`](../lean/Unisono/Bellman/Transit.lean)
+carry it into the settled Bellman cost, actual playback and comparison
+with each admissible policy. Unsettled decisions remain in that last bound.
+
+The `request beacons` rows illustrate this calculation at seven
+cutoffs in the example sweep. They keep v fixed and divide the
+remaining time at g equally between the two beacon waits together
+and all other variable delays. For HiFi at d ≈ 12.857 ms, v ≈ 298 μs
+and nine selected attempts, the old 11.667 ms cutoff would leave
+only 149 μs per beacon and charge 22,140.19 equivalent slots/s for
+beacons alone. At g = 5 ms each beacon gets about 1.815 ms. That leaves
+about 3.631 ms across both legs at t = g and more on faster routes.
+The table gives the Float charges in equivalent slots/s.
+
+| Propagation band | Drops | Queues and private draws | Interfaces | Beacons |
+|---:|---:|---:|---:|---:|
+| 6,873.62 | 38.76 | 12,397.65 | 1.30 | 707.67 |
+
+The resulting numerical target for beating silence is approximately
+
+    U_full + 48,024.006 × O_jitter + C_best(Z, Zₚ) − C_best(0, 0) < 813.16 + V_full.
+
+Only two of the 238 HiFi rows have positive margin before unresolved
+costs and spare credit. The other leaves 33.80 units/s at g ≈ 6.667 ms.
+The residual differs between cutoffs. Neither row establishes savings
+over silence or a small gap to the comparator.
+
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
 --seconds 2 --drain 3 --windows`. The two speakers together have

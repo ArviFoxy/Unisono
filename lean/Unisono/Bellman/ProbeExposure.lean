@@ -1627,6 +1627,168 @@ theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ 
       (m j) (k j) cfg _ _ (hm j)
       (by rw [← two_mul] at hb; exact nonneg_of_mul_nonneg_right hb zero_lt_two))
 
+section Beacons
+
+/-- Charge the propagation band once, before assessing queue exposure
+and drop risk. These are the routes that the original transit estimate
+keeps but the new, shorter deadline rules out. -/
+def earlyPaid (cut gate : ℝ) (p : U) (_ : ℕ) : ℝ≥0∞ :=
+  if j₀ = i₀ then 0 else baseTail dep r gate p 0 - baseTail dep r cut p 0
+
+def earlyAllowance (cut gate : ℝ) (pairs : ℕ) : ℝ :=
+  if j₀ = i₀ then 0 else pathBand Real.pi gate cut pairs
+
+theorem earlyPaid_rate (cut : ℝ) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
+    Charge dep (earlyPaid dep r cut g) (earlyAllowance dep r cut g pairs) := by
+  unfold earlyPaid earlyAllowance
+  by_cases hr : j₀ = i₀
+  · simp only [ite_eq_left hr]
+    simpa only [ENNReal.ofReal_zero] using (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  simp only [ite_eq_right hr]
+  exact band_rate dep r hr hg cut pairs
+
+private theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
+    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
+      earlyPaid dep r cut g p n +
+      (if covered dep r (min cut g) p then 0 else
+        admissionOutage dep la c kn r d p n (historyUse τ)) := by
+  split
+  · exact zero_le
+  next old =>
+    split
+    next new =>
+      have h : ¬cut < baseRtt (extractHyper p.1) i₀ j₀ := fun h => old ⟨new.1,h⟩
+      have hg := (min_lt_iff.mp new.2).resolve_left h
+      rw [earlyPaid,ite_eq_right new.1,baseTail,baseTail,ite_eq_left hg,ite_eq_right h,
+        tsub_zero,add_zero]
+      unfold admissionOutage
+      split
+      · exact le_rfl
+      exact zero_le
+    exact le_add_left le_rfl
+
+/-- The queue count, selection threshold and unused credit are the
+ones computed on the shorter routes. Only the delay witness changes. -/
+def jitterResidual (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  residualFor dep la c kn r τ .storms d cut z m k p n fun count =>
+    jitterFailures dep la c kn r p d cut z b count n (historyUse τ)
+
+include hk in
+private theorem varying_le_beacon_add {d : ℝ} (cut z : ℝ) (m k : ℕ) (b : BeaconBudget d)
+    (hd : 0 ≤ d) (p : U) (n : ℕ) :
+    varyingResidual dep la c kn r τ d cut z m k b.toInterfaceBudget p n ≤
+      beaconPaid dep la c kn r (min b.gate (min d cut)) d b.allowance p n +
+      jitterResidual dep la c kn r τ d cut z m k b p n := by
+  unfold varyingResidual jitterResidual residualFor
+  dsimp only
+  split
+  next h =>
+    rcases beacon_or_jitter dep la c kn r hk p b hd (history_subset dep la c kn r τ) h with hp|hj
+    · exact le_add_right ((tsub_le_self ..).trans hp)
+    rw [ite_eq_left hj]
+    exact le_add_left le_rfl
+  exact zero_le
+
+/-- Use the same cutoff for drops, queue hits, fixed interfaces
+and beacon waits. The private packet bound still includes the
+baseline allowance for a window with zero queue hits. -/
+def beaconWindowPaid (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  let q := min cut b.gate
+  earlyPaid dep r cut b.gate p n + exposedPaid dep la c kn r τ .storms d q z m k p n +
+    fixedPaidAt dep r q b.toInterfaceBudget p n +
+    beaconPaid dep la c kn r (min b.gate (min d q)) d b.allowance p n
+
+def beaconWindowAllowance (d cut z β : ℝ) (m k pairs : ℕ) (b : BeaconBudget d) : ℝ :=
+  let q := min cut b.gate
+  earlyAllowance dep r cut b.gate pairs +
+    exposureAllowance dep la c kn r τ .storms d q z β m k pairs +
+    fixedAllowance dep r q b.toInterfaceBudget pairs +
+    beaconAllowance dep la c kn r (min b.gate (min d q)) d b.allowance
+
+omit support in
+/-- The five terms evaluated for a remote route. In particular,
+the two internal propagation bands vanish at the earlier cutoff. -/
+theorem beaconWindowAllowance_eq (hr : j₀ ≠ i₀) (d cut z β : ℝ) (m k pairs : ℕ)
+    (b : BeaconBudget d) :
+    beaconWindowAllowance dep la c kn r τ d cut z β m k pairs b =
+      let q := min cut b.gate
+      pathBand Real.pi b.gate cut pairs +
+        dropShare cfg tp r Real.pi d q z β +
+        combinedShare (slots d) (meanPrice dep la c kn .storms d q pairs)
+          (exposureLine tp d z (slots d) m k) +
+        interfaceRisk Real.pi q b.reserve b.order +
+        beaconRisk Real.pi q (releaseWindow cfg tp d) b.allowance := by
+  have ht : b.reserve + b.reserve ≤ d - b.gate := sub_nonneg.mp b.fit
+  have hd : min cut b.gate ≤ d := (min_le_right ..).trans
+    (sub_nonneg.mp ((add_nonneg b.pos.le b.pos.le).trans ht))
+  have hg : min cut b.gate ≤ b.gate := min_le_right ..
+  have empty (t : ℝ) (h : min cut b.gate ≤ t) : pathBand Real.pi t (min cut b.gate) pairs = 0 := by
+    rw [pathBand,ite_eq_right (show ¬ AlgScalar.lt t (min cut b.gate) = true from
+      Bool.eq_false_iff.mp (decide_eq_false h.not_gt))]
+    rfl
+  simp only [beaconWindowAllowance,earlyAllowance,exposureAllowance,fixedAllowance,
+    beaconAllowance,ite_eq_right hr,min_eq_right hd,min_eq_right hg,empty _ hd,empty _ hg,
+    zero_add,add_assoc]
+
+include hk in
+theorem beaconWindowPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ)
+    (hz : 0 ≤ z) (hβ : 0 ≤ β) (m k pairs : ℕ) (b : BeaconBudget d) :
+    Charge dep (beaconWindowPaid dep la c kn r τ d cut z m k b)
+      (beaconWindowAllowance dep la c kn r τ d cut z β m k pairs b) :=
+  let q := min cut b.gate
+  (((earlyPaid_rate dep r cut b.positive pairs).add
+    (exposedPaid_rate dep la c kn hk r τ .storms hd q hz hβ m k pairs)).add
+    (fixedPaidAt_rate dep r q b.toInterfaceBudget pairs)).add
+    (beaconPaid_rate dep la c kn hk r (min b.gate (min d q)) hd.le b.allowance)
+
+include hk in
+private theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudget d)
+    (hf : Fits tp d) (hd : 0 ≤ d) (hz : 0 ≤ z) (p : U) (n : ℕ) :
+    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
+      beaconWindowPaid dep la c kn r τ d cut z m k b p n +
+      jitterResidual dep la c kn r τ d (min cut b.gate) z m k b p n := by
+  let q := min cut b.gate
+  unfold beaconWindowPaid
+  dsimp only
+  rw [add_assoc,add_assoc,add_assoc]
+  refine (earlier_cut dep la c kn r τ d cut b.gate p n).trans (add_le_add le_rfl ?_)
+  refine (exposure_split dep la c kn hk r τ .storms q z m k hf p n).trans (add_le_add le_rfl ?_)
+  exact (residual_le_fixed_add dep la c kn r τ q m k b.toInterfaceBudget hz p n).trans
+    (add_le_add le_rfl (varying_le_beacon_add dep la c kn hk r τ q z m k b hd p n))
+
+def beaconShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
+  ENNReal.ofReal (speakerMean fun j =>
+    beaconWindowAllowance dep la c kn j (some (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
+    frameRate dep (fun j => jitterResidual dep la c kn j (some (τs j)) (δ j)
+      (min (cut j) (b j).gate) (z j) (m j) (k j) (b j))
+
+include hk in
+/-- Bound stale admission for every header over the full network
+prior. The delay event left over excludes beacon waits and fixed
+interface times. It retains dynamic propagation and MAC retries. -/
+theorem admissionOutage_le_beacons [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
+    (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j) (hβ : ∀ j, 0 ≤ β j)
+    (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
+    frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
+      admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) ≤
+      beaconShare dep la c kn τs δ cut z β m k pairs b := by
+  have hb := Charge.mean hR fun j =>
+    beaconWindowPaid_rate dep la c kn hk j (some (τs j)) (hd j) (cut j) (hz j) (hβ j)
+      (m j) (k j) pairs (b j)
+  refine Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, jitterResidual dep la c kn j (some (τs j)) (δ j) (min (cut j) (b j).gate)
+        (z j) (m j) (k j) (b j) p n)
+    (y := fun p n => (R : ℝ≥0∞)⁻¹ *
+      ∑ j, if covered dep j (cut j) p then 0 else
+        admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) hb ?_
+  intro p n
+  rw [← mul_add,← sum_add_distrib]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
+    beacon_window_split dep la c kn hk j (some (τs j)) (cut j) (m j) (k j) (b j)
+      (hf j) (hd j).le (hz j) p n) zero_le
+
+end Beacons
+
 end Rate
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

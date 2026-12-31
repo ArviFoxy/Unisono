@@ -918,10 +918,21 @@ the base round trip fits. In the HiFi example this saves another
 credit**. This is a reduction in the proof's allowance. Playback
 decisions and all five objective weights stay the same.
 
+The [`request beacons` rows](docs/theorems.md#beacon-waits-on-admission-probes)
+also price the wait for the next network beacon. A shorter propagation
+cutoff charges more routes up front and leaves more time for the rest.
+At the 5 ms cutoff the HiFi example allows about 1.815 ms per beacon
+and leaves about 3.631 ms across both legs for jitter, dynamic propagation
+and retries.
+After charging 707.67 equivalent slots/s for beacons, **813.16 units/s
+plus spare credit** remain for those delays, unpaid service and clock
+error. The cutoff is a proof parameter.
+
 Each choice of history and queues changes which failures remain.
-The proof takes the least of the ten complete bounds. The positive
-budget is a target for the remaining proof. Savings over silence
-are still open.
+The earlier bound takes the least of ten complete estimates. The
+beacon calculation uses the shorter header history and all queues.
+Only two of 238 HiFi rows have a positive budget before unresolved
+costs and spare credit. Savings over silence are still open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

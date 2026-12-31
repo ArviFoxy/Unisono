@@ -10,11 +10,11 @@ import Mathlib.Analysis.Convex.Mul
 /-!
 # Clock probes on paths with idle queues
 
-Price fixed interface delays under the joint network law once per
-route. Split the remaining time between the two legs. A failed slot
-with bounded packet draws must see a large time-varying delay for
-every such split. The test retains the physical probability of a
-retry at that time, without referring to any packet index.
+Price fixed interfaces and beacon waits under the joint network
+law once per route and window. Split the remaining time between
+the two legs. A failed slot with bounded packet draws must see
+excess jitter, propagation or retry delay for every such split.
+Keep the physical retry probability at the send time.
 -/
 
 @[expose] public noncomputable section
@@ -114,20 +114,28 @@ private theorem fixed_sum (p : U) (i j : H) :
   rw [baseRtt_symm (θ p) j i]
   linear_combination baseRtt (θ p) i j * baseSplit_symm_add (θ p) (ω p) i j
 
-/-- Varying part up to the receiving interface, independent of the
-private packet coordinates. The channel clock shifts on the reply. -/
-def varyingDelay (p : U) (i j : H) (s : Time) (z : ℝ) : ℝ :=
+/-- Variable delay after removing the beacon wait. The channel
+clock shifts on the reply. -/
+def jitterDelay (p : U) (i j : H) (s : Time) (z : ℝ) : ℝ :=
   let ct := s + baseSplit (θ p) (ω p) i dep.sender * baseRtt (θ p) i dep.sender
-  beaconWait (θ p) (ω p) i j s + txJitter (θ p) (ω p) i s +
-    dynBaseDelay (θ p) (ω p) i j s ct + ownJitter (θ p) (ω p) i j s +
+  txJitter (θ p) (ω p) i s + dynBaseDelay (θ p) (ω p) i j s ct + ownJitter (θ p) (ω p) i j s +
     packetExtra z (macFailProb (θ p) i j s ct 0 0) (pktJitterScale (θ p) i j s)
       (macRetrySlot (θ p) i j s)
 
+def varyingDelay (p : U) (i j : H) (s : Time) (z : ℝ) : ℝ :=
+  beaconWait (θ p) (ω p) i j s + jitterDelay dep p i j s z
+
 /-- Charge receive jitter only over a bounded interval. Even a
 packet already late before reaching the receiver passes this test. -/
-def varyingLate (p : U) (i j : H) (s : Time) (d z x : ℝ) : Prop :=
+def delayLate (p : U) (i j : H) (s : Time) (d delay x : ℝ) : Prop :=
   ∃ t ∈ Set.Icc (s + baseSplit (θ p) (ω p) i j * baseRtt (θ p) i j) (s+d),
-    x < varyingDelay dep p i j s z + rxJitter (θ p) (ω p) j t
+    x < delay + rxJitter (θ p) (ω p) j t
+
+def varyingLate (p : U) (i j : H) (s : Time) (d z x : ℝ) : Prop :=
+  delayLate p i j s d (varyingDelay dep p i j s z) x
+
+def jitterLate (p : U) (i j : H) (s : Time) (d z x : ℝ) : Prop :=
+  delayLate p i j s d (jitterDelay dep p i j s z) x
 
 section Clear
 
@@ -155,7 +163,7 @@ private theorem arrival_bounds {q : ℕ} {z : ℝ} (hz : 0 ≤ z)
           ((le_add_of_nonneg_right (ownJitter_nonneg ..)).trans
             (le_add_of_nonneg_right (txNicBase_pos ..).le))))
   have ht : channelTime (θ p) (ω p) dep i s = ct₀ := by rw [channelTime, hl]
-  unfold arrivesAtRx legFixed varyingDelay
+  unfold arrivesAtRx legFixed varyingDelay jitterDelay
   simp only [hr,hl,ht,hh,hm,hc,mul_zero,add_zero,lt_self_iff_false,ite_false,one_mul]
   linarith only [packet_le_extra_of_quiet i j p s (ct₀) hz hq]
 
@@ -199,6 +207,13 @@ structure InterfaceBudget (d : ℝ) where
   pos : 0 < reserve
   fit : 0 ≤ interfaceRoom d gate reserve
 
+/-- One allowance per direction. Charge excessive waits on the
+whole window before testing the remaining delays at each send. -/
+structure BeaconBudget (d : ℝ) extends InterfaceBudget d where
+  allowance : ℝ
+  pos_wait : 0 < allowance
+  room : 0 ≤ afterBeacons d gate reserve allowance
+
 variable (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) (r : Fin R)
 local notation "tp" => tightParamsOfDeployment dep la c kn
 local notation "i₀" => dep.sender
@@ -209,10 +224,9 @@ local notation "rt" p:max => baseRtt (θ p) i₀ j₀
 /-- For every split of the available round-trip time, a quarter has
 enough disjoint slots with excessive varying delay in either direction.
 No send schedule or packet mark is quantified over. -/
-def varyingFailures (p : U) (d cut z : ℝ) (budget : InterfaceBudget d)
-    (count n : ℕ) (purpose : ProbeUse) : Prop :=
-  j₀ ≠ i₀ ∧ rt p ≤ min budget.gate (min d cut) ∧
-  let room := interfaceRoom d (rt p) budget.reserve
+def delayFailures (p : U) (d cut gate room : ℝ) (count n : ℕ) (purpose : ProbeUse)
+    (late : H → H → Time → ℝ → Prop) : Prop :=
+  j₀ ≠ i₀ ∧ rt p ≤ min gate (min d cut) ∧
   let now := (rs p) ((unifiedWorld dep p).source.capture n)
   0 ≤ room ∧ ∀ x ∈ Set.Icc 0 room, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r purpose now ≤ l ∧
@@ -221,7 +235,17 @@ def varyingFailures (p : U) (d cut z : ℝ) (budget : InterfaceBudget d)
     (∀ a ∈ other, ∀ b ∈ other, a < b → a + attemptSpan tp d ≤ b) ∧
     (∀ a ∈ other, l ≤ a ∧ a + attemptSpan tp d < l + probeWindow tp ∧
       ∃ s, a < (rs p) s ∧ (rs p) s ≤ a + attemptSpan tp d ∧
-        (varyingLate dep p i₀ j₀ s d z x ∨ varyingLate dep p j₀ i₀ s d z (room-x)))
+        (late i₀ j₀ s x ∨ late j₀ i₀ s (room-x)))
+
+def varyingFailures (p : U) (d cut z : ℝ) (b : InterfaceBudget d)
+    (count n : ℕ) (purpose : ProbeUse) : Prop :=
+  delayFailures dep la c kn r p d cut b.gate (interfaceRoom d (rt p) b.reserve)
+    count n purpose (fun i j s => varyingLate dep p i j s d z)
+
+def jitterFailures (p : U) (d cut z : ℝ) (b : BeaconBudget d)
+    (count n : ℕ) (purpose : ProbeUse) : Prop :=
+  delayFailures dep la c kn r p d cut b.gate (afterBeacons d (rt p) b.reserve b.allowance)
+    count n purpose (fun i j s => jitterLate dep p i j s d z)
 
 omit pop support in
 theorem room_nonneg {d t : ℝ} (budget : InterfaceBudget d) (ht : t ≤ budget.gate) :
@@ -388,5 +412,62 @@ theorem fixed_or_varying (p : U) {cut z : ℝ} (b : InterfaceBudget d)
   exact le_add_right le_rfl
 
 end Interfaces
+
+/-- A beacon payment covers all probes on the same route and
+window. Without it, move both deadlines inward by the allowance.
+The new witnesses retain the send and receive times of the old ones. -/
+theorem beacon_or_jitter (hk : TightKnobsValid kn) (p : U)
+    {d cut z : ℝ} (b : BeaconBudget d) {count n : ℕ} {purpose : ProbeUse}
+    (hd : 0 ≤ d) (hsub : ∀ t,
+      searchLeft dep la c kn r .admission t ≤ searchLeft dep la c kn r purpose t ∧
+      searchRight dep la c kn r purpose t ≤ searchRight dep la c kn r .admission t)
+    (ho : varyingFailures dep la c kn r p d cut z b.toInterfaceBudget count n purpose) :
+    1 ≤ beaconPaid dep la c kn r (min b.gate (min d cut)) d b.allowance p n ∨
+      jitterFailures dep la c kn r p d cut z b count n purpose := by
+  by_cases hp : 1 ≤ beaconPaid dep la c kn r (min b.gate (min d cut)) d b.allowance p n
+  · exact .inl hp
+  right
+  rw [beaconPaid,ite_eq_right ho.1] at hp
+  let y := b.allowance
+  let full := interfaceRoom d (rt p) b.reserve
+  let room := afterBeacons d (rt p) b.reserve y
+  have eq : room = full - (y+y) := rfl
+  have hn : 0 ≤ room := b.room.trans
+    (sub_le_sub (sub_le_sub (sub_le_sub le_rfl (le_min_iff.mp ho.2.1).1) le_rfl) le_rfl)
+  refine ⟨ho.1,ho.2.1,hn,?_⟩
+  intro x hx
+  have hx' : x + y ∈ Set.Icc 0 full := by
+    have h : x ≤ room := hx.2
+    have hy : 0 < y := b.pos_wait
+    exact ⟨add_nonneg hx.1 hy.le,by linarith only [h,eq,hy]⟩
+  obtain ⟨l,other,hl,hu,hc,hsep,hslot⟩ := ho.2.2.2 (x+y) hx'
+  refine ⟨l,other,hl,hu,hc,hsep,fun a ha => ?_⟩
+  obtain ⟨ha₁,ha₂,s,hs,hs',hw⟩ := hslot a ha
+  obtain ⟨low,high⟩ := send_bounds dep la c kn hk r p (n := n) (t := s)
+    ((hsub _).1.trans (hl.trans (ha₁.trans hs.le)))
+    (hs'.trans (ha₂.le.trans (hu.trans (hsub _).2)))
+  have bound := high.trans (add_le_add le_rfl (le_add_of_nonneg_right hd))
+  refine ⟨ha₁,ha₂,s,hs,hs',?_⟩
+  rcases hw with ⟨t,ht,ht'⟩ | ⟨t,ht,ht'⟩
+  · have hf : beaconWait (θ p) (ω p) i₀ j₀ s ≤ y := by
+      refine le_of_not_gt fun h => hp (le_min le_rfl (le_add_right ?_))
+      have hh := highBeacon_of_wait i₀ j₀ p b.pos_wait ho.2.1 low bound h
+      rw [beaconLeg,ite_eq_left hh]
+    refine .inl ⟨t,ht,?_⟩
+    change x + y < beaconWait (θ p) (ω p) i₀ j₀ s + jitterDelay dep p i₀ j₀ s z +
+      rxJitter (θ p) (ω p) j₀ t at ht'
+    linarith only [ht',hf]
+  have hr : beaconWait (θ p) (ω p) j₀ i₀ s ≤ y := by
+    refine le_of_not_gt fun h => hp (le_min le_rfl (le_add_left ?_))
+    have hg : baseRtt (θ p) j₀ i₀ ≤ min b.gate (min d cut) := by
+      rw [baseRtt_symm (θ p) j₀ i₀]
+      exact ho.2.1
+    have hh := highBeacon_of_wait j₀ i₀ p b.pos_wait hg low bound h
+    rw [beaconLeg,ite_eq_left hh]
+  refine .inr ⟨t,ht,?_⟩
+  change full - (x+y) < beaconWait (θ p) (ω p) j₀ i₀ s + jitterDelay dep p j₀ i₀ s z +
+    rxJitter (θ p) (ω p) i₀ t at ht'
+  change room - x < jitterDelay dep p j₀ i₀ s z + rxJitter (θ p) (ω p) i₀ t
+  linarith only [ht',hr,eq]
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
