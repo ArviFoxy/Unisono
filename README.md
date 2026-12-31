@@ -798,10 +798,17 @@ the proof checks the packet draws on nine unaffected slots. Both
 charges are bounded over the full prior. The receiver never sees
 which slots the proof selects.
 
+The short and long outage durations share the same incoming work.
+Accounting for their mixture lowers the HiFi allowance for lost probe
+opportunities from 9,975.71 to 5,364.49 slots/s. `mixture saved slots/s`
+reports that reduction at the same selection count. The calculation
+keeps the dependence of outage durations and their mixture on the
+network conditions that also determine the base round trip.
+
 The `other failures` count is how many separate obstructions still
 have to occur while both link queues are empty. Requiring more of
 these makes the event rarer but leaves less budget. With one required,
-the example leaves 4,571.59 cost units/s for those obstructions, unused
+the example leaves 9,182.80 cost units/s for those obstructions, unused
 fresh audio and the remaining clock error. Those costs are still open.
 The slot allowances bound lost opportunities. See `Playback` for the
 number of samples actually missed in a simulation.

@@ -252,18 +252,13 @@ end ConstantsAndHelpers
 
 section FullPriorSevenCox
 
-/-- Helper: two-phase rate sum `w * load / μ + (1 - w) * load / μ = load / μ` bounded by
-`load * (m₁⁻¹ + m₂⁻¹)`. -/
-private theorem twoPhase_rate_sum_le {load w m₁ m₂ : ℝ} (hld : 0 ≤ load) (hw0 : 0 < w)
-    (hw1 : w < 1) (hm₁ : 0 < m₁) (hm₂ : 0 < m₂) :
-    let μ := w * m₁ + (1 - w) * m₂
-    w * load / μ + (1 - w) * load / μ ≤ load * m₁⁻¹ + load * m₂⁻¹ := by
-  intro μ
-  have hμ : 0 < μ := by dsimp only [μ]; nlinarith
-  have hsum : w * load / μ + (1 - w) * load / μ = load * μ⁻¹ := by
-    field_simp [hμ.ne']; ring
-  rw [hsum, ← mul_add]
-  exact mul_le_mul_of_nonneg_left (inv_convex_comb_le hw0 hw1 hm₁ hm₂) hld
+/-- A fallback bound on the start intensity, independent of the mixing weight. -/
+private theorem separate_intensity {load J w a b : ℝ} (hw : w ∈ Set.Ioo (0 : ℝ) 1)
+    (ha : 0 < a) (hb : 0 < b) (h : load ≤ J) (hn : 0 ≤ J) :
+    load / (w * a + (1 - w) * b) ≤ J * (a⁻¹ + b⁻¹) := by
+  have hd := add_pos (mul_pos hw.1 ha) (mul_pos (sub_pos.mpr hw.2) hb)
+  rw [div_eq_mul_inv]
+  exact mul_le_mul h (inv_convex_comb_le hw.1 hw.2 ha hb) (inv_nonneg.mpr hd.le) hn
 
 /-- Helper: algebraic simplification of
 `c * exp (μ₁ + a₁*X + b₁*g₁) / logNorm (log d + a₂*X) b₂ g₂`. -/
@@ -283,13 +278,16 @@ open QueueModulation (ratio ratio_mem factor factorAt Envelope Reads Driver modu
 set_option linter.concreteInstances false
 variable [p : WorldPrior ℝ]
 
+/-- Separate pointwise envelopes for work and starts. The combined
+start intensity uses the actual mixture mean in each regime. -/
 private def Covers (T : Set (HyperCoord H R))
-    (load : HyperSpace H R → Time → ℝ) (m₁ m₂ : HyperSpace H R → ℝ)
+    (load : HyperSpace H R → Time → ℝ) (m₁ m₂ w : HyperSpace H R → ℝ)
     (bound : ℝ × ℝ) : Prop :=
   (∃ C : HyperSpace H R → Time → ℝ, (∀ θ u, load θ u ≤ C θ u) ∧
     Envelope T C (ratio * bound.1)) ∧
-  (∃ C : HyperSpace H R → Time → ℝ, (∀ θ u, load θ u ≤ C θ u) ∧
-    Envelope T (fun θ u => C θ u * ((m₁ θ)⁻¹ + (m₂ θ)⁻¹)) (ratio * bound.2))
+  (∃ J : HyperSpace H R → Time → ℝ,
+    (∀ θ u, load θ u / (w θ * m₁ θ + (1 - w θ) * m₂ θ) ≤ J θ u) ∧
+    Envelope T J (ratio * bound.2))
 
 private structure Score (S : Set (HyperCoord H R)) (X : HyperSpace H R → ℝ) (k v : ℝ)
     : Prop extends Reads S X where
@@ -409,11 +407,12 @@ private theorem covers_queue (l : Logit ℝ) (d : Durations ℝ) (hc : 0 ≤ c)
     (hi : Disjoint S U) (hj : Disjoint (S ∪ U) (A ∪ B))
     (ha : Disjoint V D) (hb : Disjoint (V ∪ D) ((S ∪ U) ∪ (A ∪ B)))
     (ht : Disjoint ((V ∪ D) ∪ ((S ∪ U) ∪ (A ∪ B))) T)
+    {w : HyperSpace H R → ℝ} (hw : ∀ θ, w θ ∈ Set.Ioo (0 : ℝ) 1)
     {load : HyperSpace H R → Time → ℝ}
     (hld : ∀ θ u, load θ u ≤ c * Real.exp ((l.intercept + l.slope * X θ + l.sd * Z θ)
       + sigmoid (p.loadModulationWidth * Y θ) * Real.tanh (G θ u))) :
     Covers T load (fun θ => duration d d.first (X θ) (Z₁ θ))
-      (fun θ => duration d d.second (X θ) (Z₂ θ)) (queueMoments c k v l d) := by
+      (fun θ => duration d d.second (X θ) (Z₂ θ)) w (queueMoments c k v l d) := by
   let L θ := peakWork c l (X θ) (Z θ)
   let J θ := (duration d d.first (X θ) (Z₁ θ))⁻¹ + (duration d d.second (X θ) (Z₂ θ))⁻¹
   have hL : Reads (S ∪ U) L :=
@@ -431,10 +430,13 @@ private theorem covers_queue (l : Logit ℝ) (d : Durations ℝ) (hc : 0 ≤ c)
     rw [mul_left_comm, ← Real.exp_add]
     congr 2
     ring
-  refine ⟨⟨C, cap, ?_⟩, ⟨C, cap, ?_⟩⟩
+  refine ⟨⟨C, cap, ?_⟩, ⟨fun θ u => C θ u * J θ, ?_, ?_⟩⟩
   · exact modulated hy.toReads hy.law hg hL ha (Set.disjoint_union_right.mp hb).1
       (ht.mono_left (Set.union_subset_union_right _ Set.subset_union_left))
       (work_mean l d hc hx hz hi)
+  · exact fun θ u => separate_intensity (hw θ) (PathSample.logNorm_pos _ _ _)
+      (PathSample.logNorm_pos _ _ _) (cap θ u)
+      (mul_nonneg (QueueModulation.factor_pos _ _).le (mul_nonneg hc (Real.exp_pos _).le))
   · change Envelope T (fun θ u => factor (Y θ) (G θ u) * L θ * J θ) _
     simp_rw [mul_assoc]
     exact modulated hy.toReads hy.law hg hJ ha hb ht
@@ -463,7 +465,7 @@ private theorem fp_twoPhase_inc_and_jump_le
     (hlaw₂ : ∀ m, HasLaw (fun ω => cell₂ ω m) (cellsLaw 1 unitExp) dynMeasure)
     {E_load E_rate : ℝ} (hEl : 0 ≤ E_load) (hEr : 0 ≤ E_rate)
     (caps : ∀ m, Covers Ssw (fun θ => load θ m) (fun θ => mean₁ θ m)
-      (fun θ => mean₂ θ m) (E_load, E_rate))
+      (fun θ => mean₂ θ m) (fun θ => w θ m) (E_load, E_rate))
     {s t : Time} (hst : s ≤ t) :
     let r₁ : HyperSpace H R → ℤ → Time → ℝ := fun θ m u =>
       let μ := w θ m * mean₁ θ m + (1 - w θ m) * mean₂ θ m
@@ -511,7 +513,7 @@ private theorem fp_twoPhase_inc_and_jump_le
           ((hm₂_m m).comp measurable_fst))))
     hm₁_m hm₂_m hcell₁_m hcell₂_m hlaw₁ hlaw₂
     (L_cap := fun θ m u => C m θ u)
-    (R_cap := fun θ m u => J m θ u * ((mean₁ θ m)⁻¹ + (mean₂ θ m)⁻¹))
+    (R_cap := fun θ m u => J m θ u)
     (mul_nonneg ratio_mem.1.le hEl) (mul_nonneg ratio_mem.1.le hEr)
     (fun θ m u => by
       dsimp only [r₁, r₂]
@@ -519,11 +521,8 @@ private theorem fp_twoPhase_inc_and_jump_le
       exact hc m θ u)
     (fun θ m u => by
       dsimp only [r₁, r₂]
-      refine (twoPhase_rate_sum_le (hld_nn θ m u) (hw_0 θ m) (hw_1 θ m)
-        (hm₁_pos θ m) (hm₂_pos θ m)).trans ?_
-      rw [← mul_add]
-      exact mul_le_mul_of_nonneg_right (hj m θ u) (add_nonneg
-        (inv_nonneg.mpr (hm₁_pos θ m).le) (inv_nonneg.mpr (hm₂_pos θ m).le)))
+      rw [← add_div,← add_mul,add_sub_cancel,one_mul]
+      exact hj m θ u)
     (fun m => (hw m).joint) (fun m => (hr m).joint)
     (fun m => (hw m).switches) (fun m => (hr m).switches)
     (fun m => (hw m).mean) (fun m => (hr m).mean) hst
@@ -630,7 +629,8 @@ theorem unified_hostPaused_inc_and_jump_le_modulated (h : H) {s t : Time} (hst :
     (host_mark h m .pauseModulation) (host_driver h .pause)
     (by simp) (by simp; decide)
     (by simp) (by simp; decide)
-    (by simp [Ssw]) ?_
+    (by simp [Ssw])
+    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc.1.le
 
@@ -692,7 +692,8 @@ theorem unified_mediumStorm_inc_and_jump_le_modulated (h : H) {s t : Time} (hst 
     (host_mark h m .stormModulation) (host_driver h .storm)
     (by simp) (by simp; decide)
     (by simp) (by simp; decide)
-    (by simp [Ssw]) ?_
+    (by simp [Ssw])
+    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc.1.le
 
@@ -753,7 +754,8 @@ theorem unified_linkPaused_inc_and_jump_le_modulated (i j : H) {s t : Time} (hst
     (link_mark i j m .pauseModulation) (link_driver i j .pause)
     (by simp) (by simp; decide)
     (by simp) (by simp; decide)
-    (by simp [Ssw]) ?_
+    (by simp [Ssw])
+    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 0) hc.1.le
 
@@ -762,6 +764,7 @@ private theorem outage_caps (i j : H) (m : ℤ) :
       (fun θ u => PathSample.linkBlockLoad (extractHyper θ) i j m u 1)
       (fun θ => PathSample.outageMean₁ (extractHyper θ) i j m)
       (fun θ => PathSample.outageMean₂ (extractHyper θ) i j m)
+      (fun θ => PathSample.outageWeight (extractHyper θ) i j m)
       (fpOutageLoad, fpOutageRate) := by
   have hc := hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])
   refine covers_queue p.outageLoad p.outage hc.1.le
@@ -772,7 +775,8 @@ private theorem outage_caps (i j : H) (m : ℤ) :
     (link_mark i j m .outageModulation) (link_driver i j .outage)
     (by simp) (by simp; decide)
     (by simp) (by simp; decide)
-    (by simp) ?_
+    (by simp)
+    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc.1.le
 
@@ -785,7 +789,8 @@ private theorem outage_on (i j : H) (A : Set (HyperSpace H R)) (hA : MeasurableS
     (hcaps : ∀ m, Covers {.swLinkCells i j, .swLinkRateG i j}
       (fun θ u => A.indicator (fun q => PathSample.linkBlockLoad (extractHyper q) i j m u 1) θ)
       (fun θ => PathSample.outageMean₁ (extractHyper θ) i j m)
-      (fun θ => PathSample.outageMean₂ (extractHyper θ) i j m) (b, r))
+      (fun θ => PathSample.outageMean₂ (extractHyper θ) i j m)
+      (fun θ => PathSample.outageWeight (extractHyper θ) i j m) (b, r))
     {s t : Time} (hst : s ≤ t) :
     let work (w : UnifiedSpace H R) := PathSample.outage (extractHyper w.1) (extractDyn w.2) i j
     (∫⁻ w, (Prod.fst ⁻¹' A).indicator (fun q => ENNReal.ofReal (work q t - work q s)) w
@@ -884,6 +889,46 @@ local notation "score" => Set.indicator event (fun θ =>
   Real.exp (p.outageLoad.slope * PathSample.xiPairNet (extractHyper θ) i j))
 local notation "cost" b:max => p.linkLoadCap * b * Real.exp (p.outageLoad.intercept + 1 + p.outageLoad.sd ^ 2 / 2)
 
+/-- An unnormalized moment on a static route event. Track coordinates so
+the next Gaussian factor can only use a fresh innovation. -/
+private structure MomentOn (S : Set (HyperCoord H R)) (f : HyperSpace H R → ℝ) (b : ℝ) :
+    Prop extends Reads S f where
+  nn : ∀ θ, 0 ≤ f θ
+  pos : 0 ≤ b
+  avg : ∫⁻ θ, ENNReal.ofReal (f θ) ∂hyperMeasure ≤ ENNReal.ofReal b
+
+omit p hs in
+private theorem MomentOn.mulMark {b : ℝ} (h : MomentOn S X b) (hz : Mark U Z)
+    (hd : Disjoint S U) (hc : 0 ≤ c) (a : ℝ) :
+    MomentOn (S ∪ U) (fun θ => X θ * (c * Real.exp (a * Z θ))) (b * (c * Real.exp (a^2/2))) := by
+  refine ⟨(h.pair hz.toReads).comp (v := fun q => q.1 * (c * Real.exp (a * q.2))) (by fun_prop),
+    fun θ => mul_nonneg (h.nn θ) (mul_nonneg hc (Real.exp_pos _).le),
+    mul_nonneg h.pos (mul_nonneg hc (Real.exp_pos _).le),?_⟩
+  let g z := ENNReal.ofReal (c * Real.exp (a * z))
+  have hg : Measurable g := by unfold g; fun_prop
+  have hi := (h.indep hz.toReads hd).comp ENNReal.measurable_ofReal hg
+  simp_rw [ENNReal.ofReal_mul (h.nn _)]
+  rw [lintegral_mul_of_indepFun (g := fun θ => g (Z θ))
+    h.meas.ennreal_ofReal (hg.comp hz.meas) hi]
+  unfold g
+  simp_rw [ENNReal.ofReal_mul hc]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    lintegral_exp_of_hasLaw_gaussian hz.law a,ENNReal.ofReal_mul h.pos,ENNReal.ofReal_mul hc]
+  exact mul_le_mul_left h.avg _
+
+omit p hs in
+private theorem MomentOn.halfSum {b b' : ℝ} (h : MomentOn S X b) (g : MomentOn S Y b') :
+    MomentOn S (fun θ => (X θ + Y θ)/2) ((b + b')/2) := by
+  have hxy : Reads S (fun θ => (X θ + Y θ)/2) := by
+    simpa only [Set.union_self] using
+      (h.pair g.toReads).comp (v := fun q => (q.1 + q.2)/2) (by fun_prop)
+  refine ⟨hxy, fun θ => div_nonneg (add_nonneg (h.nn θ) (g.nn θ)) (by norm_num),
+    div_nonneg (add_nonneg h.pos g.pos) (by norm_num),?_⟩
+  simp_rw [div_eq_inv_mul, ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 2⁻¹),
+    ENNReal.ofReal_add (h.nn _) (g.nn _), ENNReal.ofReal_add h.pos g.pos]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_add_left h.meas.ennreal_ofReal]
+  exact mul_le_mul_right (add_le_add h.avg g.avg) _
+
 /-- Average the load innovation without discarding the route event.
 The event may use both endpoint scores and both route draws. -/
 private theorem outage_work_mean (m : ℤ) {Y : HyperSpace H R → ℝ} (hsr : Reads keys Y)
@@ -936,8 +981,11 @@ theorem unified_outage_inc_on_le (he : MeasurableSet event) (hsr : Reads keys (s
   refine ⟨?_,?_⟩
   case refine_2 =>
     obtain ⟨C,hc',he'⟩ := (outage_caps (R := R) i j m).2
-    exact ⟨C, fun θ u => (Set.indicator_le_self' (fun _ _ =>
-      mul_nonneg hc (softmaxLoad_pos _ 1).le) θ).trans (hc' θ u), he'⟩
+    refine ⟨C, fun θ u => le_trans (div_le_div_of_nonneg_right
+      (Set.indicator_le_self' (fun _ _ => mul_nonneg hc (softmaxLoad_pos _ 1).le) θ) ?_)
+      (hc' θ u), he'⟩
+    exact add_nonneg (mul_nonneg (sigmoid_pos _).le (PathSample.logNorm_pos _ _ _).le)
+      (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le) (PathSample.logNorm_pos _ _ _).le)
   obtain ⟨hl,hm⟩ := outage_work_mean hij m hsr
     (fun θ => Set.indicator_nonneg (fun _ _ => (Real.exp_pos _).le) θ) hb hint
   have hy := link_mark (R := R) i j m .outageModulation
@@ -983,20 +1031,10 @@ private theorem outage_inverse_mean (m : ℤ) (k : LinkDraw) (hk : k ≠ .outage
       θ (.linkRegimeParam i j k m)))) ∂hyperMeasure ≤
         ENNReal.ofReal (p.linkLoadCap * b * power * (1/a)) := by
   have hc := (hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])).1.le
-  have hz := link_mark (R := R) i j m k
-  let f z := ENNReal.ofReal (1/a * Real.exp (-p.outage.logSd * z))
-  have hf : Measurable f := by unfold f; fun_prop
-  have hi := (hl.indep hz.toReads (by simp [hk])).comp ENNReal.measurable_ofReal hf
-  simp_rw [ENNReal.ofReal_mul (hn _)]
-  rw [lintegral_mul_of_indepFun (g := fun θ : HyperSpace H R => f (θ (.linkRegimeParam i j k m)))
-    hl.meas.ennreal_ofReal (hf.comp hz.meas) hi]
-  unfold f
-  simp_rw [ENNReal.ofReal_mul (one_div_pos.mpr ha).le]
-  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
-    lintegral_exp_of_hasLaw_gaussian hz.law (-p.outage.logSd)]
-  refine (mul_le_mul_left hint _).trans_eq ?_
-  rw [← ENNReal.ofReal_mul (one_div_pos.mpr ha).le,
-    ← ENNReal.ofReal_mul (mul_nonneg (mul_nonneg hc hb) (Real.exp_pos _).le)]
+  have hx : MomentOn (keys ∪ {.linkRegimeParam i j .outageLoad m}) L (cost b) :=
+    ⟨hl,hn,by positivity,hint⟩
+  refine (hx.mulMark (link_mark i j m k) (by simp [hk]) (one_div_pos.mpr ha).le
+    (-p.outage.logSd)).avg.trans_eq ?_
   congr 1
   rw [mul_comm (1 / a),← mul_assoc, mul_assoc (p.linkLoadCap * b),← Real.exp_add]
   ring_nf
@@ -1065,8 +1103,16 @@ theorem unified_outage_jump_on_le (he : MeasurableSet event) (hsr : Reads keys (
   let D (θ : HyperSpace H R) := Real.exp (p.outage.slope * PathSample.xiPairNet (extractHyper θ) i j)
   let Y (θ : HyperSpace H R) (u : Time) :=
     factor (θ (.linkRegimeParam i j .outageModulation m)) (PathSample.linkGP (extractHyper θ) i j .outage u)
-  refine ⟨fun θ u => Y θ u * L θ * D θ,?_,?_⟩
+  let J (θ : HyperSpace H R) := (PathSample.outageMean₁ (extractHyper θ) i j m)⁻¹ +
+    (PathSample.outageMean₂ (extractHyper θ) i j m)⁻¹
+  refine ⟨fun θ u => Y θ u * L θ * D θ * J θ,?_,?_⟩
   · intro θ u
+    refine separate_intensity ⟨sigmoid_pos _,sigmoid_lt_one _⟩ (PathSample.logNorm_pos _ _ _)
+      (PathSample.logNorm_pos _ _ _) ?_ ?_
+    case refine_2 =>
+      have hx : 0 ≤ rateScore θ := Set.indicator_nonneg (fun _ _ => (Real.exp_pos _).le) θ
+      exact mul_nonneg (mul_nonneg (QueueModulation.factor_pos _ _).le
+        (mul_nonneg (mul_nonneg hc hx) (Real.exp_pos _).le)) (Real.exp_pos _).le
     by_cases ha : θ ∈ event
     · simp only [Set.indicator_of_mem ha,L,D,Y]
       refine (mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc).trans_eq ?_
@@ -1079,12 +1125,156 @@ theorem unified_outage_jump_on_le (he : MeasurableSet event) (hsr : Reads keys (
     simp only [L,Set.indicator_of_notMem ha,mul_zero,zero_mul,le_refl]
   have hy := link_mark (R := R) i j m .outageModulation
   obtain ⟨hl,hm⟩ := outage_start_mean hij event m hsr hb hint
-  simp only [mul_assoc (Y _ _),mul_assoc (L _),mul_add (D _)]
+  simp only [J,mul_assoc (Y _ _),mul_assoc (L _),mul_add (D _)]
   simp only [PathSample.outageMean₁,PathSample.outageMean₂,D,
     outage_duration_cancel h₁,outage_duration_cancel h₂]
   exact modulated (T := {.swLinkCells i j, .swLinkRateG i j}) hy.toReads hy.law
     (link_driver i j .outage) hl
     (by simp) (by simp; decide) (by simp) hm
+
+
+local notation "mixSlope" a:max => (tilt - a * p.stormMixSensitivity)
+local notation "mixScore" a:max => Set.indicator event (fun θ =>
+  Real.exp (mixSlope a * PathSample.xiPairNet (extractHyper θ) i j))
+local notation "mixCost" a:max b:max => (p.linkLoadCap * b *
+  Real.exp (p.outageLoad.intercept + 1 + a * p.mixtureCenter -
+    (Real.log p.outage.first + Real.log p.outage.second)/2 +
+    (p.outageLoad.sd^2 + (a * p.mixtureWidth)^2 + p.outage.logSd^2/2)/2))
+/-- One sign of the half-logit in the reciprocal duration bound. The
+route score includes the dependence of the logit itself on the path. -/
+private def mixedPeak (m : ℤ) (a : ℝ) (θ : HyperSpace H R) : ℝ :=
+  let c := a * p.mixtureCenter - (Real.log p.outage.first + Real.log p.outage.second)/2
+  let z := -p.outage.logSd/2
+  p.linkLoadCap * (mixScore a) θ *
+    Real.exp (p.outageLoad.intercept + 1 + p.outageLoad.sd * θ (.linkRegimeParam i j .outageLoad m)) *
+    (Real.exp c * Real.exp (a * p.mixtureWidth * θ (.linkRegimeParam i j .outageMix m))) *
+    Real.exp (z * θ (.linkRegimeParam i j .outageFirst m)) *
+    Real.exp (z * θ (.linkRegimeParam i j .outageSecond m))
+
+private theorem mixedPeak_mean (m : ℤ) (a : ℝ) (hr : Reads keys (mixScore a))
+    {b : ℝ} (hb : 0 ≤ b)
+    (hi : ∫⁻ θ, ENNReal.ofReal ((mixScore a) θ) ∂hyperMeasure ≤ ENNReal.ofReal b) :
+    MomentOn ((((keys ∪ {.linkRegimeParam i j .outageLoad m}) ∪
+      {.linkRegimeParam i j .outageMix m}) ∪ {.linkRegimeParam i j .outageFirst m}) ∪
+      {.linkRegimeParam i j .outageSecond m})
+      (mixedPeak (i := i) (j := j) event m a) (mixCost a b) := by
+  have hc := (hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  have hpos (θ) : 0 ≤ (mixScore a) θ := Set.indicator_nonneg (fun _ _ => (Real.exp_pos _).le) θ
+  let L (θ : HyperSpace H R) := p.linkLoadCap * (mixScore a) θ *
+    Real.exp (p.outageLoad.intercept + 1 + p.outageLoad.sd * θ (.linkRegimeParam i j .outageLoad m))
+  obtain ⟨hl,hm⟩ := outage_work_mean hij m hr hpos hb hi
+  have hL : MomentOn (keys ∪ {.linkRegimeParam i j .outageLoad m}) L (cost b) :=
+    ⟨hl,fun θ => mul_nonneg (mul_nonneg hc (hpos θ)) (Real.exp_pos _).le,by positivity,hm⟩
+  let c := a * p.mixtureCenter - (Real.log p.outage.first + Real.log p.outage.second)/2
+  have h₁ := hL.mulMark (link_mark i j m .outageMix) (by simp; decide)
+    (Real.exp_pos c).le (a * p.mixtureWidth)
+  have h₂ := h₁.mulMark (link_mark i j m .outageFirst) (by simp; decide)
+    zero_le_one (-p.outage.logSd/2)
+  have h₃ := h₂.mulMark (link_mark i j m .outageSecond) (by simp; decide)
+    zero_le_one (-p.outage.logSd/2)
+  simp only [one_mul] at h₃
+  convert h₃ using 1
+  · rfl
+  simp only [mul_assoc,← Real.exp_add]
+  unfold c
+  ring_nf
+
+
+omit p hs in
+private theorem exp_mid_le (x y : ℝ) :
+    2 * Real.exp ((x + y)/2) ≤ Real.exp x + Real.exp y := by
+  have h := sq_nonneg (Real.exp (x/2) - Real.exp (y/2))
+  rw [sub_sq, sq, sq, mul_assoc, ← Real.exp_add, ← Real.exp_add, ← Real.exp_add,
+    add_halves,add_halves,← add_div] at h
+  linarith only [h]
+
+omit p hs in
+/-- Replace the arithmetic mean of the two weighted durations by the
+geometric mean. Retaining both signs of the logit makes this symmetric
+in the labels of the phases. -/
+private theorem mixture_inverse (x y u : ℝ) :
+    (sigmoid u * Real.exp x + (1 - sigmoid u) * Real.exp y)⁻¹ ≤
+      (Real.exp (1/2 * u - (x+y)/2) + Real.exp (-(1/2) * u - (x+y)/2))/2 := by
+  have h : 0 < 1 + Real.exp (-u) := by positivity
+  have he : sigmoid u * Real.exp x + (1 - sigmoid u) * Real.exp y =
+      (Real.exp x + Real.exp (y + -u))/(1 + Real.exp (-u)) := by
+    rw [sigmoid,Real.exp_add]
+    field_simp
+    ring
+  rw [he,inv_div]
+  refine (div_le_div_of_nonneg_left h.le (by positivity)
+    (exp_mid_le x (y + -u))).trans_eq ?_
+  rw [div_eq_iff (by positivity : 2 * Real.exp ((x + (y + -u))/2) ≠ 0)]
+  rw [div_mul_eq_mul_div, mul_comm (2 : ℝ), ← mul_assoc, mul_div_cancel_right₀ _ (by norm_num),
+    add_mul, ← Real.exp_add, ← Real.exp_add]
+  ring_nf
+  rw [Real.exp_zero,add_comm]
+
+
+local notation "peak" m:max a:max => mixedPeak (i := i) (j := j) event m a
+local notation "modulation" m:max θ:max u:max =>
+  factor (θ (HyperCoord.linkRegimeParam i j LinkDraw.outageModulation m))
+    (PathSample.linkGP (extractHyper θ) i j LinkGP.outage u)
+
+private theorem mixed_intensity_le (m : ℤ) (θ : HyperSpace H R) (t : ℝ) :
+    let w := PathSample.outageWeight (extractHyper θ) i j m
+    let μ := w * PathSample.outageMean₁ (extractHyper θ) i j m +
+      (1-w) * PathSample.outageMean₂ (extractHyper θ) i j m
+    event.indicator (fun q => PathSample.linkBlockLoad (extractHyper q) i j m t 1) θ / μ ≤
+      modulation m θ t * (((peak m (1/2)) θ + (peak m (-(1/2))) θ)/2) := by
+  intro w μ
+  by_cases ha : θ ∈ event
+  · rw [Set.indicator_of_mem ha,div_eq_mul_inv]
+    have hc := (hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+    let net := PathSample.xiPairNet (extractHyper θ) i j
+    let draw := fun k => θ (.linkRegimeParam i j k m)
+    let x := Real.log p.outage.first + p.outage.slope * net + p.outage.logSd * draw .outageFirst
+    let y := Real.log p.outage.second + p.outage.slope * net + p.outage.logSd * draw .outageSecond
+    let u := p.mixtureCenter - p.stormMixSensitivity * net + p.mixtureWidth * draw .outageMix
+    let l := p.outageLoad.intercept + p.outageLoad.slope * net + p.outageLoad.sd * draw .outageLoad +
+      sigmoid (p.loadModulationWidth * draw .outageModulation) *
+        Real.tanh (PathSample.linkGP (extractHyper θ) i j .outage t)
+    have hc' : PathSample.linkBlockLoad (extractHyper θ) i j m t 1 ≤ p.linkLoadCap * Real.exp l :=
+      mul_le_mul_of_nonneg_left (softmaxLoad_le_exp _ 1) hc
+    have hinv : μ⁻¹ ≤ (Real.exp (1/2 * u - (x+y)/2) + Real.exp (-(1/2) * u - (x+y)/2))/2 :=
+      mixture_inverse x y u
+    have hp : 0 ≤ μ := add_nonneg
+      (mul_nonneg (sigmoid_pos _).le (PathSample.logNorm_pos _ _ _).le)
+      (mul_nonneg (sub_nonneg.mpr (sigmoid_lt_one _).le) (PathSample.logNorm_pos _ _ _).le)
+    have he (a : ℝ) : modulation m θ t * (peak m a) θ =
+        p.linkLoadCap * Real.exp l * Real.exp (a*u - (x+y)/2) := by
+      simp only [mixedPeak,Set.indicator_of_mem ha,factor,factorAt,draw,l,u,x,y,net]
+      rw [mul_left_comm]
+      simp only [mul_assoc,← Real.exp_add]
+      ring_nf
+    refine (mul_le_mul hc' hinv (inv_nonneg.mpr hp) (mul_nonneg hc (Real.exp_pos _).le)).trans_eq ?_
+    rw [← mul_div_assoc,← mul_div_assoc,mul_add (modulation m θ t),he,he,mul_add]
+  simp only [Set.indicator_of_notMem ha,mixedPeak,mul_zero,zero_mul,zero_div,add_zero,le_refl]
+
+/-- For each sign, retain the joint moment of the route cutoff and
+the shifted network score. The mixture uses the same path, even when
+the two tilted probabilities differ. -/
+theorem unified_outage_jump_mix_on_le (he : MeasurableSet event)
+    (hr : ∀ a : ℝ, Reads keys (mixScore a)) {b : ℝ → ℝ} (hb : ∀ a, 0 ≤ b a)
+    (hi : ∀ a, ∫⁻ θ, ENNReal.ofReal ((mixScore a) θ) ∂hyperMeasure ≤ ENNReal.ofReal (b a))
+    {s t : Time} (hst : s ≤ t) :
+    let work (w : UnifiedSpace H R) := PathSample.outage (extractHyper w.1) (extractDyn w.2) i j
+    unifiedMeasure {w | w.1 ∈ event ∧ work w s < work w t} ≤
+      ENNReal.ofReal (ratio *
+        ((mixCost (1/2) (b (1/2)) + mixCost (-(1/2)) (b (-(1/2))))/2) * (t-s)) := by
+  intro work
+  have hc := (hs.fractions p.linkLoadCap (by simp [WorldPrior.fractions])).1.le
+  have single (m) (a : ℝ) := mixedPeak_mean hij event m a (hr a) (hb a) (hi a)
+  have both (m : ℤ) := (single m (1/2)).halfSum (single m (-(1/2)))
+  refine (outage_on i j event he fpOutageLoad_nonneg (both 0).pos ?_ hst).2
+  intro m
+  obtain ⟨C,hc',he'⟩ := (outage_caps (R := R) i j m).1
+  have hz := link_mark (R := R) i j m .outageModulation
+  exact ⟨⟨C,fun θ u => (Set.indicator_le_self' (fun _ _ =>
+    mul_nonneg hc (softmaxLoad_pos _ 1).le) θ).trans (hc' θ u),he'⟩,
+    _,mixed_intensity_le (i := i) (j := j) event m,
+      modulated hz.toReads hz.law (link_driver i j .outage) (both m).toReads
+        (by simp) (by simp; decide) (by simp) (both m).avg⟩
 
 end SelectedOutages
 
@@ -1140,7 +1330,8 @@ theorem unified_channelStorm_inc_and_jump_le_modulated {s t : Time} (hst : s ≤
     channel_score (channel_mark m .load)
     (channel_mark m .firstDuration) (channel_mark m .secondDuration)
     (channel_mark m .modulation) channel_driver
-    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp [Ssw]) ?_
+    (by simp) (by simp; decide) (by simp) (by simp; decide) (by simp [Ssw])
+    (fun _ => ⟨sigmoid_pos _,sigmoid_lt_one _⟩) ?_
   intro θ u
   exact mul_le_mul_of_nonneg_left (sigmoid_le_exp _) hc.1.le
 

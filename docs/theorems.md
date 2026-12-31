@@ -4658,7 +4658,10 @@ than its share, it already witnesses a delay. Otherwise the reply has
 at least its own share of the deadline remaining.
 
 Charge a late leg at its send time. Check the outage queue at link
-release and the storm loss queue at departure from the host.
+release. For a storm loss, the loss queue must be busy at departure
+from the host. A local medium storm at that instant or a shared
+channel storm at the corresponding sender reference time must also
+be active. The latter time includes propagation back to the sender.
 If release itself misses the remaining deadline, charge the delay at
 send time instead. This puts a point in the half-open interval
 (x, x + L] of each attempt, including the reply timer. Here L is
@@ -4985,19 +4988,39 @@ integrates a deterministic-time probability over the interval. This
 avoids treating a random clock reading as independent of the network.
 
 Let ρⱼ retain the same route cutoff Bⱼ as above.
-[`unified_outage_jump_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
-and `ProbeGrid.route_jump` bound the probability of an increase on
-this route over a deterministic interval of length t by λⱼ × t.
-For duration slope b, log standard deviation τ and duration scales
-d₁ and d₂ from the outage prior, use
+[`ProbeGrid.route_jump`](../lean/Unisono/Bellman/ProbeOutage.lean)
+bounds the probability of an increase on this route over a deterministic
+interval of length t by λⱼ × t. For duration slope b, log standard
+deviation τ and duration scales d₁ and d₂, set
 
-    M′ⱼ = Transit.gatedMoment π (s − b) Bⱼ pairs true
-    λⱼ = queueModulationRatio × linkLoadCap × M′ⱼ
-         × exp(a + 1 + (σ² + τ²)/2) × (1/d₁ + 1/d₂)
+    M(x) = Transit.gatedMoment π x Bⱼ pairs true
+    λ_sep = queueModulationRatio × linkLoadCap × M(s − b)
+            × exp(a + 1 + (σ² + τ²)/2) × (1/d₁ + 1/d₂).
+
+This uses the sum of the reciprocal durations. In the actual process
+the two rates add to the load divided by v D₁ + (1 − v) D₂. Here
+D₁ and D₂ are the durations drawn for the current regime. Their mixing
+weight v is the sigmoid of u = c − h X + wₘ Z, with network score X,
+independent standard Gaussian Z, mixture center c, network sensitivity
+h and mixture width wₘ. Since v D₁ + (1 − v) D₂ ≥ 2√(v(1 − v)D₁D₂),
+
+    1 / (v D₁ + (1 − v) D₂) ≤ (exp(u/2) + exp(−u/2)) / (2√(D₁D₂)).
+
+For either sign r = ±1/2, the dependence on X therefore changes the
+slope in the route moment. Both independent log-duration draws enter
+with coefficient −τ/2, contributing a combined variance τ²/2.
+[`unified_outage_jump_mix_on_le`](../lean/Unisono/Solutions/Adaptive/UnifiedFullPriorDisturbances.lean)
+integrates these terms under the full prior, giving
+
+    T(r) = linkLoadCap × M(s − b − r h)
+           × exp(a + 1 + r c − (log d₁ + log d₂)/2 + (σ² + (r wₘ)² + τ²/2)/2)
+    λ_mix = queueModulationRatio × (T(1/2) + T(−1/2)) / 2
+    λⱼ = min(λ_sep, λ_mix)
     Lⱼ = E² × (ρⱼ + λⱼ × (E × w + 2γ)).
 
-The difference of slopes accounts for the dependence of outage
-load and duration on the same network score. Lⱼ bounds one slot in
+The reciprocal sum can still win for highly skewed mixtures. Both
+bounds retain the cutoff event inside the expectation. The minimum
+uses only known analysis inputs. Lⱼ bounds one slot in
 one direction. Choose m ≤ N. A quarter with fewer than m clear slots
 requires at least N − m + 1 distinct affected slots. Summing over
 the full history charges each slot once per direction, even if many
@@ -5037,18 +5060,26 @@ The initial backlog and fixed shifts at the endpoints vanish after
 division by elapsed time.
 
 For the HiFi replay prior at 14.285714 ms, the native Float evaluator
-reports U = 446, N = 31, λⱼ ≈ 0.0346084/s and Lⱼ ≈ 0.0053561.
-With m = 9 and k = 0 the link and private allowances are 9,975.71
-and 183.20 slots/s. After the other explicit costs the remaining
-test for savings over silence is approximately
+reports U = 446 and N = 31. The mixture lowers the rate bound
+from 0.0346084/s to 0.0130074/s and Lⱼ from 0.0053561 to 0.0028803.
+At m = 9 and k = 0 the link allowance falls from 9,975.71 to
+5,364.49 slots/s. The private allowance stays at 183.20 slots/s.
+After the other explicit costs the remaining test for savings over
+silence is approximately
 
-    S_fresh + 48,024.006 × O_other(1) + C_sync(Z) − C_sync(0) < 4,571.59.
+    S_fresh + 48,024.006 × O_other(1) + C_sync(Z) − C_sync(0) < 9,182.80.
 
-With m = 13 and k = 2 the test requires three other failures and
-leaves 2,054.14 cost units/s. The `request exposure` rows maximize
-the remaining budget over k < m ≤ N for each k. The proof leaves all
-three rates on the left open. Positive budget alone does not prove
-savings or bound the optimality gap by that amount.
+With m = 14 and k = 2 the test requires three other failures and
+leaves 7,685.19 cost units/s. At m = 17 and k = 4, five failures
+are required. Keeping these counts fixed, the mixture changes the
+remaining budget from −1,323.85 to +5,746.67 cost units/s. The
+corresponding test uses O_other(5) in place of O_other(1).
+
+The `request exposure` rows maximize the remaining budget over
+k < m ≤ N for each k. `mixture saved slots/s` compares the two
+allowances at that same m. All three rates on the left remain open.
+Positive budget alone does not prove savings or bound the optimality
+gap by that amount.
 
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.

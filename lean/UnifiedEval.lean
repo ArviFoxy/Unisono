@@ -5664,6 +5664,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.sustainedShare cfg test 0 (8*legWork) load) (load/(4*ProbeGrid.outageLoad)))
     "retain the dependence of outage work and path selection on the same network score"
   let inputs := ProbeGrid.routeOutageStarts pi gate 6
+  let separate := ProbeGrid.separateOutageStarts pi gate 6
+  let symmetric :=
+    let _p : WorldPrior Float := {population with
+      mixtureCenter := 0, mixtureWidth := 0, stormMixSensitivity := 0
+      outage := {population.outage with second := population.outage.first, logSd := 0}}
+    (ProbeGrid.routeOutageStarts pi gate 6, ProbeGrid.separateOutageStarts pi gate 6)
+  let skewed :=
+    let _p : WorldPrior Float := {population with mixtureCenter := 20}
+    ProbeGrid.routeOutageStarts pi gate 6
+  check (inputs < separate && close (2*symmetric.1) symmetric.2 && close skewed separate)
+    "equal fixed phases share one start rate, and a skewed mixture retains the reciprocal bound"
   let doubled :=
     let prior := population.outage
     let _p : WorldPrior Float := {population with outage :=
@@ -11171,6 +11182,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   -- cutoffs fixed. Include thresholds whose margin is already negative.
   let n := ProbeGrid.attempts p d
   let starts (r : Fin R) := ProbeGrid.routeOutageStarts pi (min d (cut r)) pairs
+  let oldStarts (r : Fin R) := ProbeGrid.separateOutageStarts pi (min d (cut r)) pairs
   let count := ProbeGrid.admissionSlots p d
   let meanStarts := speakerMean fun r => if cfg.host r == cfg.sender then 0 else starts r
   let leg := ProbeGrid.slotExposure cfg p d meanWork meanStarts
@@ -11192,10 +11204,15 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         throw (IO.userError "Invalid outage and private-draw allowance")
       if choice.all (fun v => v.2.2.2 < after) then choice := some (m,affected,privateShare,after)
     if let some (m,a,b,v) := choice then
+      let before := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
+        ProbeGrid.blockedShare cfg p d (work r) (oldStarts r) m
+      unless before.isFinite && a ≤ before do
+        throw (IO.userError "Mixture increased the outage allowance")
       IO.println (s!"{label} request exposure at {fmtF (1000*d) 6} ms, history slots {count} " ++
         s!"inputs/s per leg {fmtF meanStarts 9} exposure/slot {fmtF leg 9} " ++
         s!"selected {m}/{n} other failures {k+1} link slots/s {fmtF (fast*a) 6} " ++
         s!"private slots/s {fmtF (fast*b) 6} remaining cost/s {fmtF v 6} " ++
+        s!"mixture saved slots/s {fmtF (fast*(before-a)) 6} " ++
         "(fresh service, other obstacles and clock overlap open)")
       if a + b ≥ 1 then break
 

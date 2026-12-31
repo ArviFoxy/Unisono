@@ -2512,10 +2512,9 @@ def routeOutageLoad (pi bound : K) (pairs : Nat) : K :=
   let mean := sExp (sAdd (sAdd l.intercept s1) (sDiv (square l.sd) (sAdd s1 s1)))
   sMin outageLoad (sMul queueModulationRatio (sMul (sMul prior.linkLoadCap score) mean))
 
-/-- The mean number of outage starts per second in one direction.
-Use the dependence between the load and both durations through their
-shared network score. Keep the same RTT cutoff as for service. -/
-def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
+/-- The reciprocal sum bounds the start rate even when one phase
+has almost all the mixture mass. -/
+def separateOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let l := prior.outageLoad
   let d := prior.outage
   let score := Transit.gatedMoment pi (sSub l.slope d.slope) bound pairs true
@@ -2523,6 +2522,29 @@ def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let rate := sMul (sMul prior.linkLoadCap score)
     (sExp (sAdd (sAdd l.intercept s1) marks))
   sMul queueModulationRatio (sMul rate (sAdd (sDiv s1 d.first) (sDiv s1 d.second)))
+
+/-- Each sign of the half-logit tilts the route score differently.
+The two log-duration innovations have coefficient minus one half. -/
+def outageMixTerm (pi bound : K) (pairs : Nat) (a : K) : K :=
+  let two := sAdd s1 s1
+  let l := prior.outageLoad
+  let d := prior.outage
+  let slope := sSub (sSub l.slope d.slope) (sMul a prior.stormMixSensitivity)
+  let score := Transit.gatedMoment pi slope bound pairs true
+  let center := sSub (sAdd (sAdd l.intercept s1) (sMul a prior.mixtureCenter))
+    (sDiv (sAdd (sLog d.first) (sLog d.second)) two)
+  let variance := sAdd (sAdd (square l.sd) (square (sMul a prior.mixtureWidth)))
+    (sDiv (square d.logSd) two)
+  sMul (sMul prior.linkLoadCap score) (sExp (sAdd center (sDiv variance two)))
+
+/-- Lower-bound the weighted mean duration by twice the geometric
+mean of the two weighted durations. Take the smaller of the resulting
+rate and the reciprocal sum at the same route cutoff. -/
+def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
+  let two := sAdd s1 s1
+  let half := sDiv s1 two
+  let terms := sAdd (outageMixTerm pi bound pairs half) (outageMixTerm pi bound pairs (sNeg half))
+  sMin (separateOutageStarts pi bound pairs) (sMul queueModulationRatio (sDiv terms two))
 
 /-- All possible probe slots between the left admission horizon
 and one sync window after capture, on the sender clock. -/

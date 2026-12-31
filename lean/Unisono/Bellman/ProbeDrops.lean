@@ -916,13 +916,18 @@ theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp
   exact fun _ hl hu h => physical_of_retry dep la c kn hk r p hf hr hg hpaid hl hu h
 
 /-- A physical obstruction at s, with no reference to the controller's
-chosen send time or packet index. A queue is tested at the time it is
-sampled. For a slow packet, s is the time of transmission. -/
+chosen send time or packet index. For storm loss, s is the departure
+from the host. The shared medium is sampled at the corresponding
+sender reference time, just as in lossInputsAt. For a slow packet,
+s is the time of transmission. -/
 def obstructionAt (i j : H) (z δ : ℝ) (s : Time) : Prop :=
   let θ := extractHyper p.1
   let ω := extractDyn p.2
+  let ct := s + PathSample.baseSplit θ ω i dep.sender * PathSample.baseRtt θ i dep.sender
   0 < Processes.backlog (PathSample.outage θ ω i j) s ∨
-    0 < Processes.backlog (PathSample.stormLoss θ ω i j) s ∨
+    ((0 < Processes.backlog (PathSample.mediumStorm θ ω i) s ∨
+      0 < Processes.backlog (PathSample.channelStorm θ ω) ct) ∧
+      0 < Processes.backlog (PathSample.stormLoss θ ω i j) s) ∨
     δ < PathSample.released θ ω i j s - s ∨
     ∃ q a, ¬extreme i j q (.retry z) p ∧ (W).network.deliver i j s q = some a ∧ δ < a-s
 
@@ -949,7 +954,7 @@ private theorem point_of_obstacle {i j : H} {t x y d δ z : ℝ} {q : ℕ}
   rcases ho with hout|hs|hr'|⟨a,ha,hlate⟩
   · exact ⟨rel,h₂,hu rel (hlv.trans hrel) (le_of_not_gt hr),.inl (of_decide_eq_true hout)⟩
   · exact ⟨lv,h₁,hu lv hlv ((sub_le_sub hrel (le_refl t)).trans (le_of_not_gt hr)),
-      .inr (.inl (of_decide_eq_true hs).2)⟩
+      .inr (.inl (of_decide_eq_true hs))⟩
   · exact (hr hr').elim
   exact ⟨t,hl,ht,.inr (.inr (.inr ⟨q,a,he,ha,hδ.trans_lt hlate⟩))⟩
 
