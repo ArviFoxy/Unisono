@@ -1083,24 +1083,22 @@ private theorem receiver_add_priced (pairs : ℕ) {ratio h : ℝ} (hr : 0 < rati
     (add_le_add le_rfl (bufferCost_le_probes dep τs cuts hR la c hk hb start δ hcells hδ pairs ratio h))
 
 omit hcut hc hb hp hfit hcells hδ hf ht in
-private theorem excess_le_priced (pairs : ℕ) {ratio h : ℝ}
-    {price : ℝ≥0∞}
-    (hpaid : receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
-      (Z).avgExpectedCost unifiedMeasure (W) la c + (bufferMin pairs ratio h + price))
+private theorem excess_le_priced (pairs : ℕ) {price earned : ℝ≥0∞}
+    (he : earned ≠ ⊤)
+    (hpaid : receiverPrefixRate dep la c (kn := kn) + earned ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + price)
     {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
     (P).avgExpectedCost unifiedMeasure (W) la c -
       σ.leastExpectedCost unifiedMeasure (W) la c ≤
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
-      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
-        (bufferMin pairs ratio h + price) - frac * gross)) atTop := by
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c + price - earned)) atTop := by
   refine (excess_le_decisions dep la c hk hσ).trans (liminf_le_liminf
     (Eventually.of_forall fun l => ?_))
   refine (limsup_le_limsup (Eventually.of_forall fun j =>
     decisionLosses_le_remaining dep la c l j hk true)).trans ?_
   refine (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
     (le_min (settledBetween_rate dep la c l hk _ hR pairs) ?_))
-  exact ENNReal.le_sub_of_add_le_right (ENNReal.mul_ne_top ENNReal.ofReal_ne_top
-    (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
+  exact ENNReal.le_sub_of_add_le_right he
     ((add_le_add (settledBetween_le_receiver dep la c l hk _) le_rfl).trans hpaid)
 
 section Exposure
@@ -1168,6 +1166,79 @@ theorem controller_add_offers_le (pairs : ℕ) :
   exact add_le_add (receiver_add_offers dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs) le_rfl
 
+/-- Use the full deterministic prefix in place of the whole-slot
+quota. Only its unpaid part enters the price. -/
+def sourceAllowance (pairs : ℕ) :=
+  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+    (c.missed * debit dep τs cuts pairs + RequestBuffer.sourceCost dep la c hk τs cuts)
+
+local notation "fullPrice" => sourceAllowance dep τs cuts la c hk
+  (ds := ds) (threshold := threshold)
+local notation "earned" => (gross + RequestBuffer.sourceCredit dep la c hk τs cuts)
+
+omit hcut hc hb hp hfit hcells hδ hf ht hd hz hβ in
+/-- Even without the spare credit, the increased source rate covers
+the extra charge on the right for the same probe and wire choices. -/
+theorem sourceAllowance_le_offers (pairs : ℕ) :
+    fullPrice pairs + frac * gross ≤ inputPrice pairs + gross := by
+  unfold sourceAllowance offerAllowance
+  rw [add_assoc _ _ (frac * gross),add_assoc _ _ (frac * gross),
+    add_assoc _ _ (gross),add_assoc _ _ (gross)]
+  exact add_le_add le_rfl (add_le_add le_rfl
+    (RequestBuffer.sourceCost_le_offers dep la c hk τs hR cuts))
+
+omit hp in
+private theorem receiver_add_sourceBalance (pairs : ℕ) :
+    receiverPrefixRate dep la c (kn := kn) + earned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + exposureBill pairs) := by
+  have hm := probeTimingRate_le_sender dep la c pairs
+    (ProbeGrid.moment_le_overlap dep la c kn hk ds threshold hR hf ht pairs)
+  have hj := (mul_le_mul_of_nonneg_left
+    (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ)
+    (zero_le (a := (c.missed : ℝ≥0∞)))).trans
+      (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs)
+  refine (RequestBuffer.receiver_add_sourceBalance dep la c hk τs (fun r =>
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts pairs).trans (add_le_add le_rfl ?_)
+  unfold sourceAllowance
+  rw [add_assoc _ _ (exposureBill pairs),add_assoc _ _ (exposureBill pairs)]
+  exact add_le_add (add_le_add hm le_rfl)
+    (add_le_add (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) (add_le_add le_rfl hj))
+
+omit hp in
+/-- Replace the settled part of betweenLoss by the signed source
+balance, with the same probe and sender bounds as for offers. -/
+theorem settledBetween_add_sourceBalance_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + earned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + exposureBill pairs) :=
+  (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
+    (receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ pairs)
+
+omit hp in
+/-- Subtract the sustained spare credit in the comparison with every
+admissible policy. The unresolved decision losses remain explicit. -/
+theorem excess_le_sourceBalance (pairs : ℕ)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (fullPrice pairs + exposureBill pairs) - earned)) atTop :=
+  excess_le_priced dep hR la c hk pairs (ENNReal.add_ne_top.mpr
+    ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
+      RequestBuffer.sourceCredit_ne_top dep la c hk τs hR cuts⟩)
+    (receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ pairs) hσ
+
+/-- Restore late callback costs once to cover actual playback. -/
+theorem controller_add_sourceBalance_le (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + earned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (fullPrice pairs + exposureBill pairs + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  exact add_le_add (receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs) le_rfl
+
 omit hp in
 /-- Price link outages and private draws jointly. Compare the full
 admission history with the one ending at the supply deadline. Each
@@ -1192,7 +1263,8 @@ theorem excess_le_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
         (bufferMin pairs ratio h + exposureBill pairs) - frac * gross)) atTop :=
-  excess_le_priced dep τs cuts hR la c hk pairs
+  excess_le_priced dep hR la c hk pairs
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
     (receiver_add_exposure dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
       hcells hδ hf ht selected hd hz hβ pairs hr hh) hσ
 
@@ -1247,7 +1319,8 @@ theorem excess_le_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh 
     liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
       min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
         (bufferMin pairs ratio h + physicalBill pairs) - frac * gross)) atTop :=
-  excess_le_priced dep τs cuts hR la c hk pairs
+  excess_le_priced dep hR la c hk pairs
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
     (receiver_add_buffer_min dep τs cuts hcut hc hR la c hk hb hfit start δ
       limit β screen α maxQuiet width hcells hδ hf ht hd hz hβ hy hα pairs hr hh) hσ
 

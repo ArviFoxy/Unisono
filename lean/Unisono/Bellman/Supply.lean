@@ -1086,7 +1086,8 @@ private theorem measurable_persistent (hm : ∀ j, MeasurableSet (A j)) (j : Fin
   measurable_one.indicator (hm j)
 
 omit pop [DecidableEq H] [Fintype H] in
-private theorem prefix_upper {t : Time} (ht : 0 ≤ t) :
+/-- The common source prefix contains at most the slow-clock frame count. -/
+theorem prefix_upper {t : Time} (ht : 0 ≤ t) :
     (B : ℝ≥0∞) * (blocks dep t : ℝ≥0∞) ≤ ENNReal.ofReal (dep.rate / fast * t + 0) := by
   have hp := dep.rate_pos
   have hb : (0:ℝ) < B := Nat.cast_pos.mpr (dep.devBlockSize_pos _)

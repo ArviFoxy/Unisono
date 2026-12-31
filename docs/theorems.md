@@ -4888,6 +4888,69 @@ on Z would be about 117.611 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
+#### Using delivery credit for whole-slot rounding
+
+The interval proof guarantees q whole output slots per timely
+source block of b frames. For the default hardware q = 239 and
+b = 240. The missing slot is a loss of precision in the proof.
+It says nothing about whether the receiver actually plays that slot.
+
+Let X be the forced, issued or possible commands defined above.
+Include the difference between the full prefix and the quota in
+the same room balance, before taking a positive part.
+
+    Δₜ = R × Kₜ × (b − q)
+    Dₜ(X) = p × (∑ⱼ Tⱼ(X) + Δₜ)
+    Eₜ(X) = p × ∑ⱼ Nⱼ(X) + wireBillₜ
+    unpaidₜ(X) = max(0, Dₜ(X) − Eₜ(X))
+    spareₜ(X)  = max(0, Eₜ(X) − Dₜ(X))
+
+[`RequestBuffer.sourceBalance_eq`](../lean/Unisono/Bellman/RequestBuffer.lean)
+proves Dₜ + spareₜ = Eₜ + unpaidₜ. A unit of credit that covers
+rounding cannot also count as spare. For command sets X ⊆ Y,
+`sourceBalance_bounds` proves that unpaid decreases and spare
+increases, both weakly, and
+
+    unpaidₜ(X) − unpaidₜ(Y) + spareₜ(Y) − spareₜ(X)
+      ≤ p × ∑ⱼ (Nⱼ(Y) − Nⱼ(X)).
+
+Thus the forced set gives an upper charge and a lower credit for
+the same receiver. The possible set gives the other endpoints.
+Use the forced set for both of the following rates under
+`unifiedMeasure`.
+
+    U_full = limsupₜ E[unpaidₜ(F)] / t
+    V_full = liminfₜ E[spareₜ(F)] / t
+    G_full = c.missed × f / E
+
+The lower limit ensures the credit remains available along the
+horizons with the highest expected cost. `sourceCredit_ne_top`
+bounds V_full by the cost of silence plus G_full. The proof only
+uses the number of speaker slots and the fact that each block's
+wire fraction is at most one. It requires no independence between
+playback, failures and credit.
+
+[`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean)
+give, with H evaluated using the probe exposure bound,
+
+    C = C_common + C_sync(Z) + D_wire + H + U_full
+    settled between-decision loss + G_full + V_full ≤ silence cost + C
+    controller cost + G_full + V_full ≤ silence cost + C + callback cost bound.
+
+`Transit.excess_le_sourceBalance` uses the first inequality to cap
+the settled part of the comparison against each admissible policy.
+It leaves all other decision losses in the comparison.
+
+`sourceBalance_cost` bounds unpaidₜ(F) between Bₜ(F) and
+Bₜ(F) + p × Δₜ. The deterministic prefix has at most f × t / E
+frames per speaker. Consequently `sourceCost_le_offers` proves
+
+    U_full + G ≤ limsupₜ E[Bₜ(F)] / t + G_full.
+
+Even with V_full set to zero this recovers the previous comparison
+using forced commands and the same probe and wire bounds. With the
+actual commands, S_before can be smaller than the rate of Bₜ(F).
+
 #### Sustained link outages
 
 Two separated probe failures can belong to the same long link outage.
@@ -5321,9 +5384,18 @@ also allow the rate of Bₜ(F) in place of S_before, using the same
 probe exposure bound. The difference in budgets is the removed
 allowance. The service rate itself can increase by up to that amount.
 
-All three terms remain open. The change of 1,811.74 equivalent
-slots/s is in the explicit allowance. It does not measure playback
-misses or establish a reduction of that size in the optimality gap.
+With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
+the same row gives the following sufficient test.
+
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,305.57 + V_full.
+
+The extra 199.90 units/s is the difference G_full − G. U_full
+can increase by up to this amount relative to the rate of Bₜ(F).
+The service cost, probe failures and clock overlap still need
+full-prior bounds. V_full can conservatively be set to zero.
+Neither the extra budget nor the 1,811.74 equivalent slots/s
+saved in the probe allowance measures playback misses or proves
+a reduction of that size in the optimality gap.
 
 **Reading the replay diagnostics.** For a nonzero example, run
 `unified-eval --proof-prior --profile HiFi --warm 0 --seed 0 --runs 1
@@ -5335,6 +5407,14 @@ with an actual shortfall of 3,096.45. Its upper endpoint overstates
 the service charge by 0.50 units/s. The 69,443 silent outputs on this
 startup still cost 17,360.75 units/s at these weights.
 
+On that same prefix `SourceBalance` adds 149.50 units/s of
+rounding, raising the upper charge to 3,246.45 with zero spare.
+The actual charge is 3,245.95. Extending the same replay to
+12 seconds gives 191.50 units/s of rounding. Available credit
+covers all of it and leaves 7,967.26 units/s spare at the forced
+endpoint. These finite-window values cannot be substituted for
+U_full and V_full.
+
 A zero service deficit means the earlier allowances covered that part
 of the loss. A gap can still occur.
 For example, run `unified-eval --proof-prior --profile HiFi --warm 40
@@ -5342,9 +5422,15 @@ For example, run `unified-eval --proof-prior --profile HiFi --warm 40
 for N from 0 through 31. All 32 draws reported zero for
 `QuotaBalance.toProbes` and `FreshBalance.serviceCostPerSec`.
 The earlier `OfferBalance.unconfirmedCostPerSec` was positive on
-31 draws. The new `upperCostPerSec` was zero on all 32, even without
-knowing the receiver's commands. Only 25 draws had zero misses.
-Across both speakers there were 82,814
+31 draws. The upper charge in both `OfferBalance` and `SourceBalance`
+was zero on all 32, even without knowing the receiver's commands.
+All 32 covered the 199.83 units/s of rounding. The remaining credit
+ranged from 274.78 units/s on seed 11 to 47,995.42 on seed 16.
+On seed 16 both routes were already charged in full by the wire
+bound, yet the receiver issued a command on every slot. This large
+credit reflects how much the delivery bound allowed for that draw.
+
+Only 25 draws had zero misses. Across both speakers there were 82,814
 silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
 Seed 0 alone had 77,248 silent outputs. The requested audio was
 unavailable for 76,729 of them. To exercise the clock test, rerun

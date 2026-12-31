@@ -6777,6 +6777,13 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (bill 1 2 == 1 && bill 2 1 == 0 && bill 1 2 < (split false 1 0 2 0 - 1).toFloat &&
       bill 1 2 > bill 2 1 && bill 0 3 > bill 1 2)
     "keep spare plays across speakers, charge for a missing guarantee, and cap demand locally"
+  -- Recover a two-slot rounding loss once. Check insufficient, exact
+  -- and excess credit, including a credit shared across speakers.
+  let net (earned : Float) :=
+    (ProbeBand.shortfall 8 0 earned, ProbeBand.shortfall earned 0 8)
+  check (net 5 == (3,0) && net 7 == (1,0) && net 8 == (0,0) && net (4+5) == (0,1) &&
+      net (4+5) != (0,3) && (net (4+5)).2 < ProbeBand.shortfall (4+5) 0 (6 : Float))
+    "spare delivery can pay the two missing slots or earn credit, never both for the same slot"
   let gates : Transit.Gates Float := ⟨3,[(0,8),(2,5)]⟩
   let frac := Transit.wireFraction gates.longest 6
   check (gates.longest == 8 && (Transit.Gates.mk (9 : Float) gates.steps).longest == 9 &&
@@ -10727,6 +10734,31 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     s!"unconfirmedCostPerSec={fmtF bound 9} lowerCostPerSec={fmtF low 9} " ++
     s!"actualCostPerSec={fmtF actual 9} upperCostPerSec={fmtF high 9} widthPerSec={fmtF (max 0 (high-low)) 9}")
 
+  -- Pay the gap between the whole source prefix and the quota inside
+  -- the same positive part. Any spare value is a lower credit, taken
+  -- only after pooling the room. Neither side reads issued commands.
+  let padding := (t.gaps.map fun g =>
+    g.checked.service.receipts.direct.blocks * (size - quota)).sum
+  let credit (demand count : Nat) :=
+    ProbeBand.shortfall (price (count + late) + missed * used / scale) 0 (price (demand + padding))
+  let due (demand count : Nat) := bill (demand + padding) count
+  let (lower,upper) := (due optimistic possible,due pessimistic forced)
+  let (spare,ceiling) := (credit pessimistic forced,credit optimistic possible)
+  let observed := due split issued
+  let observedSpare := credit split issued
+  let extra := price padding
+  unless [lower,upper,spare,ceiling,observed,observedSpare,extra].all (fun v => v.isFinite && 0 ≤ v) &&
+      le lower observed && le observed upper && le spare observedSpare && le observedSpare ceiling &&
+      le high upper && le upper (high + extra) && upper*spare == 0 && lower*ceiling == 0 &&
+      agrees (upper + price (forced + late) + missed * used / scale) (spare + price (pessimistic + padding)) &&
+      le (upper - lower + (ceiling - spare)) (price (possible - forced)) do
+    throw (IO.userError "Source rounding, delivery credit or signed service bound failed")
+  IO.println (s!"SourceBalance {label} seed={seed} roundingPerSec={fmtF extra 9} " ++
+    s!"upperCostPerSec={fmtF upper 9} actualCostPerSec={fmtF observed 9} " ++
+    s!"recoveredPerSec={fmtF (max 0 (high + extra - upper)) 9} " ++
+    s!"sparePerSec={fmtF spare 9} actualSparePerSec={fmtF observedSpare 9} " ++
+    s!"widthPerSec={fmtF (max 0 (upper - lower + (ceiling - spare))) 9}")
+
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do
   let weights := params.weights
@@ -11253,7 +11285,7 @@ Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
 private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
-    (fast band available margin outageCost withoutSync knownClock syncCap : Float) : IO Unit := do
+    (fast band available margin outageCost withoutSync knownClock syncCap rounding : Float) : IO Unit := do
   let z (r : Fin R) :=
     let base := probeThreshold cfg p r d
     let mac := ProbeGrid.macCut (.retry base)
@@ -11417,7 +11449,9 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"lookback s {fmtF (ProbeGrid.headerLookback p) 6} joint slots/s {fmtF (fast*headerPrice) 6} " ++
         s!"with stalls slots/s {fmtF (fast*headerStalls) 6} saved slots/s {fmtF (fast*(withStalls-headerStalls)) 6} " ++
         s!"remaining cost/s {fmtF (baseRoom-outageCost*headerStalls) 6} " ++
-        s!"before rise credits {fmtF (baseRoom+switchRate cfg p 0-outageCost*headerStalls) 6} " ++ String.intercalate ", " headerInfo.toList ++
+        s!"before rise credits {fmtF (baseRoom+switchRate cfg p 0-outageCost*headerStalls) 6} " ++
+        s!"full source {fmtF (baseRoom+switchRate cfg p 0+rounding-outageCost*headerStalls) 6} " ++
+        String.intercalate ", " headerInfo.toList ++
         " (fresh service, other obstacles and clock overlap open)")
       if a + b ≥ 1 then break
 
@@ -11734,7 +11768,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
         reportOrdinaryDrops cfg params label pi d cut (o.transit cfg) pairs fast band available margin outageCost
-          (left - missed*(slow-gross)) knownClock sync
+          (left - missed*(slow-gross)) knownClock sync (missed*(slow-gross))
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

@@ -878,6 +878,21 @@ every uncertain fresh slot on routes still awaiting payment.
 Even a range of zero can coexist with misses covered by the delivery
 allowance. These calculations do not change the playback score.
 
+[`SourceBalance`](docs/theorems.md#using-delivery-credit-for-whole-slot-rounding)
+checks how much the proof loses by rounding down to whole output
+slots. With the default hardware it guarantees 239 slots per timely
+240-frame block. The receiver can still play all 240. The proof uses
+spare delivery credit to cover that difference first.
+`recoveredPerSec` shows how much of the rounding cost it covers.
+`upperCostPerSec` includes any unpaid part. `sparePerSec` counts
+only credit left over. Each value is in weighted cost units per second.
+
+In the HiFi example above, the `full source` budget is 12,305.57
+units/s plus the long-run lower rate of spare credit. The extra
+199.90 units/s can all be consumed by rounding. Proving savings
+still requires bounds on the remaining service charge, probe
+failures and clock error over the full prior.
+
 With `--windows`, `WindowClaims` checks both receiver attempts with the
 full resampling window, including positions that need neighboring blocks.
 The first four counts partition observed requests for that speaker.
