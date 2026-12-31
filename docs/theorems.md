@@ -3444,10 +3444,9 @@ receiver update, including when a previous command was later erased
 by the device. Count a slot once if either test succeeds.
 
 **Comparing offers across time.** The first attempt admits a simpler
-sufficient test. Use f = 1 + u and s = max(1 − u, f/2). The upper
-endpoint has to advance by at least 1 − u for an adjacent step and
-by at least f across any two slots to allow a restart. These are
-bounds on the test interval, independent of the speed actually chosen.
+sufficient test. Take f = 1 + u and s = max(1 − u, f/2). The upper
+endpoint of the test has to cover the adjacent step 1 − u and the
+minimum restart step f across a gap of at least two slots.
 
 At slot i, form a pair (aᵢ, bᵢ) from the receiver's offer.
 
@@ -3458,20 +3457,30 @@ At slot i, form a pair (aᵢ, bᵢ) from the receiver's offer.
   extend them by d on each side. Omit the pair for empty bands.
 
 At k, start with [yₖ − 3d, yₖ + 3d]. For each i < k with a pair,
-lower the left endpoint to at most aᵢ + f(k − i) and raise the right
-endpoint to at least bᵢ + s(k − i). Expand the result by another d on
-each side. A single guard band must cover the whole nonnegative
-interval, respecting a strict switch boundary. This uses k − i even
-when the offers span several device callbacks.
+let Nᵢₖ count targets that failed their own guard strictly between
+i and k. Take the minimum of the current left endpoint and each
+Lᵢ, and the maximum of the current right endpoint and each Hᵢ.
 
-[`Service.Cone.forces_iff`](../lean/Unisono/Bellman/Service.lean)
-proves that retaining just minᵢ(aᵢ − f i) and maxᵢ(bᵢ − s i) implements
-these comparisons exactly over the reals. The empty state records
-that no target has passed. `Cone.clear_forces` proves by induction
-that the interval covers the primary feedback test, including the
-older position used at restart. This allows a sufficient condition
-on offers alone. Their times, clock estimates and buffer contents
-can be dependent under the joint prior. The test gives up the extra
+    Lᵢ = aᵢ + f(k − i)
+    Hᵢ = bᵢ + s(k − i) − (2s − f) Nᵢₖ
+
+Expand by another d on each side. A single guard band must cover
+the whole nonnegative interval, respecting a strict switch boundary.
+
+[`Service.Cone.travel_eq`](../lean/Unisono/Bellman/Service.lean)
+proves the formula for the upper advance. When a target fails, any
+new play is already covered by that offer's own pair. The old upper
+endpoint only needs to advance by f − s, since the next test adds s
+and their sum covers a restart. Each rejection therefore saves
+2s − f = max(1 − 3u, 0) frames of allowance, even if the receiver
+played another position.
+
+`Cone.forces_iff` proves that two running extrema implement the
+comparisons exactly over the reals. The empty state records that no
+target has passed. `Cone.clear_forces` proves by induction that this
+test implies the primary feedback guarantee, including restarts from
+an older position. The times, estimates and buffer contents can all
+be dependent under the joint prior. The test gives up the extra
 plays certified only by the retry.
 
 **Combining the counts.** A forced play can also witness an interval.

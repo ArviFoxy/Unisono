@@ -564,24 +564,27 @@ def entry (started : Bool) (d : K) (o : ServiceOffer K) : Option (K × K) :=
   if started then source d o
   else if o.containsRange (o.target,o.target) then some (o.target,o.target) else none
 
-/-- Store two intercepts in slot coordinates. Each offer contributes
-independently of the position chosen by any earlier command. -/
-def add (past : Option (K × K)) (u g : K) (i : Nat) (o : ServiceOffer K) : Option (K × K) :=
-  let atI := AlgScalar.ofNat i
-  let item := (entry past.isSome (PaceEnvelope.radius u g) o).map fun (l,h) =>
-    (sSub l (sMul (sAdd s1 u) atI),sSub h (sMul (slow u) atI))
-  PaceEnvelope.merge past item
+/-- After a rejected target the old upper endpoint need only cover
+a restart at the next request. The next ordinary allowance contributes
+`slow`, leaving just `1+u-slow` here. -/
+def rise (u : K) (o : ServiceOffer K) : K :=
+  if o.containsRange (o.target,o.target) then slow u else sSub (sAdd s1 u) (slow u)
+
+/-- Move the two extrema into the coordinates of this request before
+including its own offer. No slot counter or previous command is needed. -/
+def add (past : Option (K × K)) (u g : K) (o : ServiceOffer K) : Option (K × K) :=
+  let old := past.map fun (l,h) => (sAdd l (sAdd s1 u),sAdd h (rise u o))
+  PaceEnvelope.merge old (entry past.isSome (PaceEnvelope.radius u g) o)
 
 /-- One current guard band must cover every earlier contribution
 and the target, with room for the current velocity. -/
-def forces (past : Option (K × K)) (u g : K) (k : Nat) (o : ServiceOffer K) : Bool :=
+def forces (past : Option (K × K)) (u g : K) (o : ServiceOffer K) : Bool :=
   let d := PaceEnvelope.radius u g
   let lag := sAdd d (sAdd d d)
   let lo := sSub o.target lag
   let hi := sAdd o.target lag
-  let atK := AlgScalar.ofNat k
   let bounds := past.elim (lo,hi) fun (l,h) =>
-    (sMin lo (sAdd l (sMul (sAdd s1 u) atK)),sMax hi (sAdd h (sMul (slow u) atK)))
+    (sMin lo (sAdd l (sAdd s1 u)),sMax hi (sAdd h (slow u)))
   AlgScalar.lt s0 g && AlgScalar.le g s1 &&
     o.containsRange (sSub bounds.1 d,sAdd bounds.2 d)
 

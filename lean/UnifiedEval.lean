@@ -4312,10 +4312,10 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let next := out.scan.step p.knobs.speedBound p.playout.jumpRefill k o
     let direct := out.envelope.pace.forces p.knobs.speedBound p.playout.gain o
     let forced := direct || out.envelope.forces p.knobs.speedBound p.playout o
-    let certified := OfferCone.forces out.cone p.knobs.speedBound p.playout.gain k o
+    let certified := OfferCone.forces out.cone p.knobs.speedBound p.playout.gain o
     if certified && !direct then
       throw s!"Earlier-offer bound exceeded the feedback guarantee on speaker {r.val}, slot {k}"
-    let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain k o
+    let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain o
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
@@ -6678,22 +6678,29 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let point (t : Float) : ServiceOffer Float := ⟨t,[band t t]⟩
   -- At high speed freedom the minimum restart after one mute
   -- dominates two slow steps. Dropping the old offer gives a false play.
-  let e := OfferCone.add none 0.5 1 0 (point 10)
+  let e := OfferCone.add none 0.5 1 (point 10)
   let holeOffer : ServiceOffer Float := ⟨0,[]⟩
   let late : ServiceOffer Float := ⟨11,[band 10 11.5]⟩
-  check (OfferCone.slow (0.5 : Float) == 0.75 && OfferCone.add e 0.5 1 1 holeOffer == e &&
-      OfferCone.forces e 0.5 1 2 late && !OfferCone.forces e 0.5 1 2 (point 11) &&
-      OfferCone.forces none 0.5 1 2 (point 11) &&
-      !OfferCone.forces e 0.5 1 2 ⟨11,[⟨10,12,some 11.5⟩]⟩)
+  let moved := OfferCone.add e 0.5 1 holeOffer
+  check (OfferCone.slow (0.5 : Float) == 0.75 && moved == some (11.5,10.75) &&
+      OfferCone.forces moved 0.5 1 late && !OfferCone.forces moved 0.5 1 (point 11) &&
+      OfferCone.forces none 0.5 1 (point 11) &&
+      !OfferCone.forces moved 0.5 1 ⟨11,[⟨10,12,some 11.5⟩]⟩)
     "the two-slot restart must fit below the strict switch cut"
+  -- For small u a rejected target needs only 2u of the restart step.
+  let skipped := OfferCone.add e 0.125 1 holeOffer
+  check (OfferCone.rise (0.125 : Float) holeOffer == 0.25 && skipped == some (11.125,10.25) &&
+      OfferCone.forces skipped 0.125 1 (point 11.125) &&
+      !OfferCone.forces skipped 0.125 1 (point 11))
+    "the upper endpoint must allow the minimum restart step without assuming two plays"
   let wide : ServiceOffer Float := ⟨8,[band 7 9]⟩
   let miss : ServiceOffer Float := ⟨8,[band 6 7]⟩
   check (OfferCone.source 0.25 wide == some (7.25,8.75) &&
       OfferCone.source 0.25 miss == some (5.75,7.25) &&
-      OfferCone.forces none 0.25 0.5 0 wide && !OfferCone.forces none 0.25 0 0 wide &&
-      OfferCone.add none 0.25 0.5 0 miss == none &&
-      OfferCone.add none 0.25 0.5 0 wide == some (8,8) &&
-      !OfferCone.forces (OfferCone.add (some (7,7)) 0.25 0.5 0 miss) 0.25 0.5 1 ⟨9,[band 8 10]⟩)
+      OfferCone.forces none 0.25 0.5 wide && !OfferCone.forces none 0.25 0 wide &&
+      OfferCone.add none 0.25 0.5 miss == none &&
+      OfferCone.add none 0.25 0.5 wide == some (8,8) &&
+      !OfferCone.forces (OfferCone.add (some (7,7)) 0.25 0.5 miss) 0.25 0.5 ⟨9,[band 8 10]⟩)
     "a rejected target leaves the whole guard as a possible position only after startup"
   let jump : Playout Float := ⟨1,0,3,0⟩
   let e0 := RestartReach.empty.advance 0 jump (point 10)

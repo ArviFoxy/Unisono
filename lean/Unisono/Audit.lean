@@ -1790,6 +1790,9 @@ run_cmd do
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.forces_iff,
+    ``Unisono.Solutions.Tight.Bellman.Service.Cone.rise_bounds,
+    ``Unisono.Solutions.Tight.Bellman.Service.Cone.travel_eq,
+    ``Unisono.Solutions.Tight.Bellman.Service.Cone.travel_le,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.clear_forces,
     ``Unisono.Solutions.Tight.Bellman.Transit.normalStrips_lower,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.served_pair_ge,

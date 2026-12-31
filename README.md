@@ -489,8 +489,10 @@ each prediction against the actual commands before device erasures.
   `credited` takes the larger of `forced` and the interval count per
   speaker because they can cover the same plays.
 * `ConeBalance` checks whether the current guard has enough room
-  given the [separation from earlier offers](docs/theorems.md#counting-service-from-request-inputs).
-  For each speaker it keeps two numbers summarizing those offers.
+  given [earlier offers](docs/theorems.md#counting-service-from-request-inputs).
+  Two numbers per speaker summarize the time between requests and
+  which targets fit their guards. Rejected targets reduce how far
+  the previous position could have advanced.
   `guaranteed` counts commands certified by this check.
   `fewerCertified` is the difference from `PaceEnvelope.forced`,
   including commands that require its retry test. These commands
