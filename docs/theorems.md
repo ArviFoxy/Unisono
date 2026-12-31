@@ -1684,6 +1684,59 @@ silent slots, the effect on later decisions and a proof of positive
 networked savings over silence remain open. The one-slot minima
 need not be jointly attainable on a different trajectory.
 
+#### Changing the playback history
+
+An **offer** is the set of source positions that pass the actual
+request's cache and timing checks before imposing any restriction
+from previous commands. The schedule, timestamp inputs, clock state
+and available audio determine this set.
+[`positionAllowed_none_iff`](../lean/Unisono/Bellman/SlotChoice.lean)
+proves that the evaluator's test with no previous command detects a
+nonempty offer.
+
+Let `e` be one for a timely slot with an empty offer and zero otherwise.
+By `emptyOffer_le` and `restriction_eq`, the first term above splits as
+
+```text
+b − d = e + (b − d − e).
+```
+
+The remainder is the part of the minimum that changing earlier
+commands could affect. `playbackRoom_eq` sums this remainder and
+`m − b` over the prefix. The result is exactly the miss price times
+the number of timely silences with a nonempty offer plus the same
+price times the extra misses on plays. For the simulator, add
+`Position.open`, `Position.locked` and `OutputGaps.skipped` before
+multiplying by the price. The first two counts are disjoint.
+
+For **any** competing coded solution, write `m′` for its misses at
+the same physical output, evaluated on its own history. The proof
+of `savedMisses_le` gives a bound slot by slot.
+
+```text
+max(0, m − m′) ≤ (m − b) + (b − d − e) + e × 1{m′ = 0}
+```
+
+A late callback cannot earn a saving. An empty offer can earn one
+only if the competitor plays without a miss there. The last term
+therefore vanishes for any alternative whose plays pass the original
+request guards, even with different earlier commands and different
+information about which commands met their deadlines. The remaining
+ceiling can be loose because the best actions on different slots may
+be incompatible. A new schedule can change the guards, so the last
+term matters in a comparison with an unrestricted policy.
+
+`savedMissesRate_le` integrates the prices jointly over the full
+prior and takes the limiting upper rate. It bounds even the sum of
+favorable differences, before allowing the competitor's losses to
+cancel them. The rate is at most the service debit in
+`excess_le_receiver_choices`. For fixed offers,
+`savedMissesRate_le_playbackRoom` and `playbackRoomRate_le` leave the
+price of open muted slots plus `Pace.jumpRate`. The initial reserve
+vanishes in the long run. This only bounds potential savings on misses.
+It leaves the frequency of empty offers, changes to timing and
+roughness, and the gap to the best network policy open.
+
 #### When the callback cannot stay in play
 
 Suppose the previous output played position x, the next request is
@@ -6472,6 +6525,8 @@ starting at time zero, replay instead added 652,390 candidates and
 cut the two-window unpaid charge from 17,363.40 to zero. Timing,
 actual misses and the other playback costs remain in the score.
 
+#### Playback opportunities on the warmed HiFi draws
+
 Repeating the warmed HiFi command on seeds 32 through 63 gives a
 different picture of the frequency of silence. Counts pool both
 speakers. Extra source skips are reported separately.
@@ -6490,6 +6545,26 @@ with a zero-miss play given the state at that slot. Across all 64 draws the
 median of the per-draw mean played latencies was 490.16 ms. The median
 RMS separation between speakers was 0.318 ms and the largest RMS
 separation was 6.645 ms.
+
+The [playback comparison](#changing-the-playback-history) partitions
+the same 84,319 misses, including the 63 additional source skips.
+For each row the last two columns together bound potential savings
+from changing the whole playback history while keeping the offers
+fixed.
+
+| HiFi seeds | Late callback | Timely, empty offer | Constraints from past plays | Immediate comparison |
+|---|---:|---:|---:|---:|
+| 0–31 | 2,048 | 77,604 | 3,146 | 79 |
+| 32–63 | 1,194 | 0 | 248 | 0 |
+| 0–63 | 3,242 | 77,604 | 3,394 | 79 |
+
+The 79 comprise 16 silent slots on seed 29 and 63 skips on seed 0.
+The broad test found 128 open silent slots. Removing all motion
+constraints opened another 3,282 slots. Including the skips gives
+3,473 potentially avoidable misses. An empty offer can arise from
+a timing check or a missing resampling window even if packets arrive.
+These counts do not identify how many losses a different buffer
+schedule or a different timing estimator would prevent.
 
 None of the 64 draws had silent slots attributed to a missing clock
 estimate or any slots charged to `toProbes`. To exercise the clock

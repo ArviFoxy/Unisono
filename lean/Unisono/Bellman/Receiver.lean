@@ -1180,13 +1180,6 @@ theorem deadlineService_bounds (p : UnifiedSpace H R) (r : Fin R) (K : ℕ) :
   intro k h
   rw [h,Bool.true_or]
 
-omit [Fintype H] in
-private theorem servicePriceRate_mono {f g : UnifiedSpace H R → Fin R → ℕ → ℝ}
-    (h : ∀ p r k, f p r k ≤ g p r k) : servicePriceRate dep f ≤ servicePriceRate dep g :=
-  limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
-    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
-      ENNReal.ofReal_le_ofReal (h p r _)) _) _)
-
 /-- Remove only the startup part of the decision error. Its random
 prefix has finite mean under the entire world prior. The remaining
 account includes the physical deadlines, timing, motion, cache
@@ -1236,10 +1229,10 @@ theorem excess_le_receiver_positions {M : Type} {τ : CodedSolution H R M}
   rw [← serviceExcessRate_positions dep la c hk]
   exact excess_le_receiver dep la c hk hτ
 
-/-- Price the service part of betweenLoss by the actual actuator
-constraints, the comparison with a feasible local decision, and the
-portion of the erasure error that remains. The run bound is also
-available. Timing and future consequences stay in residualDecisions. -/
+/-- Separate empty offers, constraints from earlier commands, the
+current choice and residual erasure error in the service part of
+betweenLoss. The guard comes from the implemented network receiver.
+Timing and future consequences stay in residualDecisions. -/
 theorem excess_le_receiver_choices {M : Type} {τ : CodedSolution H R M}
     (hτ : UnifiedCompared dep la c kn.speedBound M τ) :
     (S).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c -

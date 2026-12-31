@@ -169,6 +169,29 @@ theorem positionAllowed_of_first {H : Type} {R : ℕ} [DecidableEq H]
     exact (Position.positionOpen_iff cfg p h st r orig ref read k mem hr ha hb hs).mpr
       ⟨y,hmove,hg⟩
 
+/-- The evaluator's test with playback memory removed is exactly the
+existence of a position in the request. It keeps the real cache,
+timestamps, clock, schedule and timing guard. -/
+theorem positionAllowed_none_iff {H : Type} {R : ℕ} [DecidableEq H]
+    (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) (st : AlgState H R ℝ)
+    (now : ℝ) (r : Fin R) (orig : ℝ) (k : ℕ)
+    (hr : 0 < cfg.rate) (ha : 0 < p.lookahead) (hb : 0 < cfg.capBlock)
+    (hs : AlignedSepHeld cfg.capBlock st.held) :
+    positionAllowed cfg p h st now r orig none k ↔
+      ∃ y, Position.permits (serviceOffer cfg p h st now r orig k) y := by
+  by_cases hf : syncIsFresh cfg p.knobs h st now
+  case neg => simp [positionAllowed,Position.permits_iff,serviceOffer,hf]
+  by_cases he : stepAskedFenceOk cfg p h st now
+  case neg => simp [positionAllowed,Position.permits_iff,serviceOffer,he]
+  cases hc : st.capRef with
+  | none => simp [positionAllowed,Position.permits_iff,serviceOffer,hf,he,hc]
+  | some a =>
+    rcases a with ⟨ref,read,target⟩
+    rw [Position.service_guard cfg p h st r orig ref read k hr ha hb hs hf he hc]
+    simp only [positionAllowed,hf,he,hc,Bool.true_and,
+      Position.positionOpen_iff cfg p h st r orig ref read k none hr ha hb hs,
+      Position.motion,true_and]
+
 end Search
 
 section Price
@@ -584,6 +607,36 @@ local notation "action" => decision dep la c hk p r
 local notation "residual" => remainingInfo dep la c hk p r
 local notation "forced" => restriction dep la c hk p r
 
+/-- No position passes the actual cache and timing checks, even after
+discarding all motion constraints and changing every earlier command.
+A late callback already contributes to the common device floor. -/
+def emptyOffer (k : ℕ) : ℕ :=
+  if closed k ∨ ∃ y, Position.permits (offer k) y then 0 else 1
+
+local notation "emptyAt" => emptyOffer dep la c hk p r
+
+theorem emptyOffer_le (k : ℕ) : emptyAt k ≤ forced k := by
+  unfold emptyOffer
+  split
+  · exact Nat.zero_le _
+  next h =>
+    have hn : bestPlay k = none := by
+      apply Option.eq_none_iff_forall_not_mem.mpr
+      intro x hx
+      exact h (Or.inr ⟨x,((firstIn_correct ..).1 x hx).1⟩)
+    rw [restriction,ite_eq_right (mt Or.inl h),minimum,hn,cost,ite_eq_right (mt Or.inl h)]
+    exact le_rfl
+
+/-- Part of the current-state minimum that another playback history
+might avoid, with the same incoming offers. It includes source skips
+at plays where even the best current action costs one miss. -/
+def historyCost (k : ℕ) : ℕ := forced k - emptyAt k
+
+local notation "pastCost" => historyCost dep la c hk p r
+
+theorem restriction_eq (k : ℕ) : forced k = emptyAt k + pastCost k :=
+  (Nat.add_sub_of_le (emptyOffer_le dep la c hk p r k)).symm
+
 theorem remainingInfo_le (k : ℕ) : residual k ≤ info k :=
   Nat.sub_le_sub_right (min_le_right ..) _
 
@@ -605,9 +658,25 @@ theorem slot_eq (k : ℕ) :
 
 local notation "M" => (c.missed : ℝ)
 
-/-- Price the three parts together, before any averaging. -/
-def bill (n : ℕ) : ℝ :=
-  M * ∑ k ∈ range n, ((forced k + action k + residual k : ℕ) : ℝ)
+/-- Price the receiver's freedom to change its entire playback history.
+The mask marks slots where the comparison policy can also overcome
+an empty offer. The true mask gives back the full receiver debit. -/
+def comparisonBill (reopens : ℕ → Bool) (n : ℕ) : ℝ :=
+  M * ∑ k ∈ range n, (((if reopens k then emptyAt k else 0) +
+    pastCost k + action k + residual k : ℕ) : ℝ)
+
+/-- Part of missed-sample cost above the common callback floor. -/
+def bill (n : ℕ) : ℝ := comparisonBill dep la c hk p r (fun _ => true) n
+
+/-- Even an arbitrarily different receiver history cannot avoid the
+empty offers unless the comparator plays outside the original guard. -/
+def playbackRoom (n : ℕ) : ℝ := comparisonBill dep la c hk p r (fun _ => false) n
+
+theorem comparisonBill_le (reopens : ℕ → Bool) (n : ℕ) :
+    comparisonBill dep la c hk p r reopens n ≤ bill dep la c hk p r n := by
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun k _ => Nat.cast_le.mpr ?_) c.missed.coe_nonneg
+  simp only [↓reduceIte]
+  split <;> omega
 
 theorem receiver_eq (n : ℕ) :
     receiverLossAt dep la c hk p r n = bill dep la c hk p r n := by
@@ -616,10 +685,102 @@ theorem receiver_eq (n : ℕ) :
   rw [add_assoc] at he
   change _ = _ + receiverLossAt dep la c hk p r n at he
   refine add_left_cancel (he.symm.trans ?_)
-  rw [Gap.bill,bill,Gap.optimum,Gap.occurrences,← mul_add,← sum_add_distrib]
+  rw [Gap.bill,bill,comparisonBill,Gap.optimum,Gap.occurrences,← mul_add,← sum_add_distrib]
   refine congrArg (M * ·) (sum_congr rfl fun k _ => ?_)
-  rw [slot_eq dep la c hk p r k,Nat.cast_add]
-  simp only [Nat.cast_ite,Nat.cast_one,Nat.cast_zero]
+  rw [slot_eq dep la c hk p r k,restriction_eq dep la c hk p r k,Nat.cast_add]
+  simp only [Nat.cast_ite,Nat.cast_one,Nat.cast_zero,↓reduceIte]
+
+/-- A timely silent slot with a position available at the recorded
+request, if all constraints from earlier commands are removed. -/
+def openMute (k : ℕ) : Bool :=
+  decide (F k = none ∧ ¬closed k ∧ ∃ y, Position.permits (offer k) y)
+
+def openPrice (n : ℕ) : ℝ := M * Gap.occurrences n (openMute dep la c hk p r)
+
+/-- The only possible improvements with the same offers are the
+open muted slots and the extra misses on slots that actually play.
+Their sum is a ceiling. It need not be jointly attainable. -/
+theorem playbackRoom_eq (n : ℕ) :
+    playbackRoom dep la c hk p r n = openPrice dep la c hk p r n + M * Gap.skips n F := by
+  rw [playbackRoom,comparisonBill,openPrice,Gap.occurrences,Gap.skips,← mul_add,← sum_add_distrib]
+  apply congrArg (M * ·)
+  refine sum_congr rfl fun k _ => ?_
+  have hs := slot_eq dep la c hk p r k
+  rw [restriction_eq dep la c hk p r k] at hs
+  simp only [openMute,decide_eq_true_eq,Bool.false_eq_true,↓reduceIte,zero_add]
+  cases hy : F k with
+  | none =>
+    rw [missedAt_of_none hy] at hs
+    simp only [Option.isSome_none,Bool.false_eq_true,↓reduceIte,add_zero,true_and]
+    unfold emptyOffer at hs
+    by_cases hd : closed k
+    · simp only [hd,↓reduceIte,true_or,not_true_eq_false,false_and] at hs ⊢
+      exact_mod_cast (show pastCost k + action k + residual k = 0 by omega)
+    · rw [ite_eq_right hd] at hs
+      by_cases hp : ∃ y, Position.permits (offer k) y
+      · rw [ite_eq_left (Or.inr hp)] at hs
+        rw [ite_eq_left ⟨hd,hp⟩]
+        exact_mod_cast (show pastCost k + action k + residual k = 1 by omega)
+      · rw [ite_eq_right (not_or.mpr ⟨hd,hp⟩)] at hs
+        rw [ite_eq_right (fun h => hp h.2)]
+        exact_mod_cast (show pastCost k + action k + residual k = 0 by omega)
+  | some y =>
+    have hd : ¬closed k := fun h => by
+      rw [callbackClosed_none la (S) (W) r k h] at hy
+      contradiction
+    have hc := hy
+    rw [commandPosition_played dep la c hk,ite_eq_right hd] at hc
+    have he : emptyAt k = 0 :=
+      ite_eq_left (Or.inr ⟨y,(command_legal dep la c hk p r k y hc).1⟩)
+    rw [ite_eq_right hd,he,zero_add,zero_add] at hs
+    simp only [Option.isSome_some,reduceCtorEq,false_and,↓reduceIte,zero_add,hs]
+
+section ComparisonPolicy
+
+variable {Msg : Type} (τ : CodedSolution H R Msg)
+local notation "alt" => CodedSolution.plays τ (W) la r
+
+/-- Count favorable differences at each slot without using losses
+elsewhere to cancel them. Both histories score their own skips. -/
+def savedMisses (n : ℕ) : ℝ :=
+  M * ∑ k ∈ range n, ((missedAt F k - missedAt alt k : ℕ) : ℝ)
+
+/-- An alternative with no miss must play, including when the current
+offer was empty. No agreement of the two histories is assumed. -/
+theorem savedMisses_le (n : ℕ) :
+    savedMisses dep la c (kn := kn) p r τ n ≤
+      comparisonBill dep la c hk p r (fun k => missedAt alt k == 0) n := by
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun k _ => Nat.cast_le.mpr ?_) c.missed.coe_nonneg
+  rw [slot_eq dep la c hk p r k,restriction_eq dep la c hk p r k]
+  by_cases hd : closed k
+  · rw [missedAt_of_none (callbackClosed_none la τ (W) r k hd),ite_eq_left hd,
+      emptyOffer,ite_eq_left (Or.inl hd)]
+    omega
+  · rw [ite_eq_right hd]
+    have hu : emptyAt k ≤ 1 := by unfold emptyOffer; split <;> omega
+    simp only [beq_iff_eq]
+    split <;> omega
+
+/-- Same offers means only that each position actually played by the
+competitor passes the recorded request's cache and timing guard.
+Its previous plays, speed choices, and information can all differ. -/
+def usesOffers (n : ℕ) : Prop :=
+  ∀ k < n, ∀ y, alt k = some y → Position.permits (offer k) y
+
+theorem savedMisses_le_playbackRoom (n : ℕ) (h : usesOffers dep la c hk p r τ n) :
+    savedMisses dep la c (kn := kn) p r τ n ≤ playbackRoom dep la c hk p r n := by
+  refine (savedMisses_le dep la c hk p r τ n).trans_eq ?_
+  apply congrArg (M * ·)
+  refine sum_congr rfl fun k hk' => ?_
+  by_cases hz : missedAt alt k = 0
+  · have he : emptyAt k = 0 := by
+      cases hy : alt k with
+      | none => exact absurd ((missedAt_of_none hy).symm.trans hz) one_ne_zero
+      | some y => exact ite_eq_left (Or.inr ⟨y,h k (mem_range.mp hk') y hy⟩)
+    simp only [he,ite_self]
+  · simp only [beq_iff_eq,hz,Bool.false_eq_true,↓reduceIte]
+
+end ComparisonPolicy
 
 /-- Possible immediate improvement over the implemented action. -/
 def regret (n : ℕ) : ℝ :=
@@ -706,12 +867,35 @@ theorem measurable_skips (t : Time) :
   rw [show skipPrefix dep la c (kn := kn) t = _ from (funext he).symm]
   exact hm.sub (measurable_const.mul (Restart.measurable_mutes dep la c (kn := kn) t))
 
-/-- All the price of avoidable skips above the cost of avoidable
-silence is bounded by the physical speed and replenishment rates.
-There is no dependence on the initial reserve or the number of gaps. -/
-theorem regretRate_le :
-    servicePriceRate dep (regret dep la c hk) ≤ servicePriceRate dep (saveMute dep la c hk) +
-      Pace.jumpRate dep la c kn := by
+local notation "PrefixPrice" => UnifiedSpace H R → Fin R → ℕ → ℝ
+
+/-- The comparator can avoid the charge for an empty offer only by
+delivering a zero-miss play there. Count this on the same prefix as
+the opportunities from changing earlier decisions. -/
+def comparisonPrice {Msg : Type} (τ : CodedSolution H R Msg) : PrefixPrice :=
+  fun p r => comparisonBill dep la c hk p r (fun k => missedAt (τ.plays (W p) la r) k == 0)
+
+theorem savedMissesRate_le {Msg : Type} (τ : CodedSolution H R Msg) :
+    servicePriceRate dep (fun p r => savedMisses dep la c (kn := kn) p r τ) ≤
+      servicePriceRate dep (comparisonPrice dep la c hk τ) ∧
+    servicePriceRate dep (comparisonPrice dep la c hk τ) ≤
+      serviceExcessRate dep la c (kn := kn) := by
+  rw [serviceExcessRate_eq_bill dep la c hk]
+  exact ⟨servicePriceRate_mono dep fun p r => savedMisses_le dep la c hk p r τ,
+    servicePriceRate_mono dep fun p r => comparisonBill_le dep la c hk p r _⟩
+
+/-- With the recorded offers, the alternative can change its entire
+history. This restriction on the comparator is unnecessary above. -/
+theorem savedMissesRate_le_playbackRoom {Msg : Type} (τ : CodedSolution H R Msg)
+    (h : ∀ p r n, usesOffers dep la c hk p r τ n) :
+    servicePriceRate dep (fun p r => savedMisses dep la c (kn := kn) p r τ) ≤
+      servicePriceRate dep (playbackRoom dep la c hk) :=
+  servicePriceRate_mono dep fun p r n => savedMisses_le_playbackRoom dep la c hk p r τ n (h p r n)
+
+include hk in
+private theorem rate_with_skips (f g : PrefixPrice)
+    (h : ∀ p r n, f p r n ≤ g p r n + c.missed * Gap.skips n ((F p) r)) :
+    servicePriceRate dep f ≤ servicePriceRate dep g + Pace.jumpRate dep la c kn := by
   unfold servicePriceRate
   refine le_trans ?_ ((longRun_add_le _ _).trans
     (add_le_add le_rfl (Pace.skipRate_le dep la c hk)))
@@ -721,25 +905,52 @@ theorem regretRate_le :
   refine lintegral_mono fun p => ?_
   rw [skipPrefix,← mul_add,← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun r _ => ?_) _
-  rw [split_regret]
-  exact (ENNReal.ofReal_le_ofReal
-    (add_le_add le_rfl (saveSkip_le dep la c hk p r _))).trans (ENNReal.ofReal_add_le ..)
+  exact (ENNReal.ofReal_le_ofReal (h p r _)).trans (ENNReal.ofReal_add_le ..)
 
-/-- Even without a bound on the frequency of feasible mutes, the total
-regret of the receiver on the miss component has finite long-run rate. -/
-theorem regretRate_finite :
-    servicePriceRate dep (regret dep la c hk) < ⊤ := by
-  have h : servicePriceRate dep (regret dep la c hk) ≤ Pace.missedRate dep la c kn := by
+/-- Price only the timely muted slots with a nonempty guard, plus the
+long-run speed and refill allowance for extra skipped source frames. -/
+theorem playbackRoomRate_le :
+    servicePriceRate dep (playbackRoom dep la c hk) ≤
+      servicePriceRate dep (openPrice dep la c hk) + Pace.jumpRate dep la c kn :=
+  rate_with_skips dep la c hk _ _ fun p r n => (playbackRoom_eq dep la c hk p r n).le
+
+/-- On the actual incoming state the smaller immediate comparison
+needs only zero-miss alternatives to muted outputs and extra skips. -/
+theorem regretRate_le :
+    servicePriceRate dep (regret dep la c hk) ≤ servicePriceRate dep (saveMute dep la c hk) +
+      Pace.jumpRate dep la c kn := by
+  apply rate_with_skips dep la c hk
+  intro p r n
+  rw [split_regret]
+  exact add_le_add le_rfl (saveSkip_le dep la c hk p r n)
+
+include hk in
+theorem serviceExcessRate_finite :
+    serviceExcessRate dep la c (kn := kn) < ⊤ := by
+  rw [serviceExcessRate_eq_bill dep la c hk]
+  have h : servicePriceRate dep (bill dep la c hk) ≤ Pace.missedRate dep la c kn := by
     refine limsup_le_limsup (Eventually.of_forall fun t =>
       ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
     rw [serviceCost_eq]
     refine mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal ?_) _
-    rw [receiver_service_eq dep la c hk,add_assoc]
-    exact (regret_le dep la c hk p r _).trans
-      (le_add_of_nonneg_left (Gap.optimum_nonneg _ _ c.missed.coe_nonneg))
+    rw [receiver_service_eq dep la c hk,add_assoc,← receiver_eq dep la c hk]
+    exact le_add_of_nonneg_left (Gap.optimum_nonneg _ _ c.missed.coe_nonneg)
   refine lt_of_le_of_lt (h.trans (Pace.missedRate_le dep la c hk)) ?_
   unfold Pace.jumpRate
   finiteness
+
+theorem playbackRoomRate_finite :
+    servicePriceRate dep (playbackRoom dep la c hk) < ⊤ := by
+  refine lt_of_le_of_lt ?_ (serviceExcessRate_finite dep la c hk)
+  rw [serviceExcessRate_eq_bill dep la c hk]
+  exact servicePriceRate_mono dep fun p r => comparisonBill_le dep la c hk p r _
+
+theorem regretRate_finite :
+    servicePriceRate dep (regret dep la c hk) < ⊤ := by
+  refine lt_of_le_of_lt ?_ (serviceExcessRate_finite dep la c hk)
+  rw [serviceExcessRate_eq_bill dep la c hk]
+  exact servicePriceRate_mono dep fun p r n =>
+    (regret_le dep la c hk p r n).trans_eq (receiver_eq dep la c hk p r n)
 
 end Rates
 end Unisono.Solutions.Tight.Bellman.SlotChoice

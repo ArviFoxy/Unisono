@@ -740,6 +740,13 @@ def servicePriceRate (price : UnifiedSpace H R → Fin R → ℕ → ℝ) : ℝ�
   longRun fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
     (price p r (speakerSampleCount dep p r t)) ∂unifiedMeasure
 
+omit [Fintype H] in
+theorem servicePriceRate_mono {f g : UnifiedSpace H R → Fin R → ℕ → ℝ}
+    (h : ∀ p r k, f p r k ≤ g p r k) : servicePriceRate dep f ≤ servicePriceRate dep g :=
+  limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono fun p => mul_le_mul_right (sum_le_sum fun r _ =>
+      ENNReal.ofReal_le_ofReal (h p r _)) _) _)
+
 theorem serviceExcessRate_delivery :
     serviceExcessRate dep la c (kn := kn) =
       servicePriceRate dep (deliveryService dep la c hk withSwitch) := by

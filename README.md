@@ -425,6 +425,20 @@ the incoming buffer and previous commands fixed. Changing the action
 can affect future playback, timing and roughness, so these numbers
 cannot predict the savings from switching policies.
 
+There is a second comparison that lets the **entire playback history**
+change. Hold the audio available at each request, clock estimates,
+schedule and timing checks fixed. `locked` counts silent slots where
+removing the previous command from the broad test makes at least one
+position possible. The [ceiling on savings](docs/theorems.md#changing-the-playback-history)
+for any receiver using those offers is `open + locked + skipped` misses,
+where `skipped` comes from `OutputGaps`. Some of those plays may be
+mutually incompatible. Changing the buffering schedule or estimator
+can change the offers and therefore the ceiling.
+
+Across [64 warmed HiFi replays](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws),
+the ceiling was 3,473 of 84,319 misses. The one-slot comparison found
+79. Both figures describe the simulated traces.
+
 `PrefixSkips` includes warm-up and excludes the drain. For each speaker,
 compare `actual` with `issued + allowance` in frames. `erased` counts
 play commands that arrived too late. `peakDraw` is the largest
