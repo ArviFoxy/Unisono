@@ -1212,16 +1212,23 @@ theorem sourceBalance_cost (x : Mask) :
   exact add_le_add le_tsub_add le_rfl
 
 omit pop [DecidableEq H] [Fintype H] in
-private theorem signed_order {a b c' d z : ℝ≥0∞} (hb' : b ≠ ⊤)
-    (hc : c' ≠ ⊤) (h : c' + b ≤ a + d) (he : a + d ≤ c' + b + z) :
-    c' - d ≤ a - b ∧ b - a ≤ d - c' ∧
-    a - b + (d - c') ≤ c' - d + (b - a) + z := by
+private theorem signed_mono {a b c' d : ℝ≥0∞} (hb' : b ≠ ⊤)
+    (hc : c' ≠ ⊤) (h : c' + b ≤ a + d) :
+    c' - d ≤ a - b ∧ b - a ≤ d - c' := by
   have sub {x y v w : ℝ≥0∞} (hw : w ≠ ⊤) (hh : x + w ≤ v + y) : x - y ≤ v - w := by
     rw [tsub_le_iff_right]
     apply (ENNReal.add_le_add_iff_right hw).mp
     rw [add_right_comm,tsub_add_eq_max]
     exact hh.trans (add_le_add (le_max_left ..) le_rfl)
-  refine ⟨sub hb' h,sub hc (by rw [add_comm,add_comm d]; exact h),?_⟩
+  exact ⟨sub hb' h,sub hc (by rw [add_comm,add_comm d]; exact h)⟩
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem signed_order {a b c' d z : ℝ≥0∞} (hb' : b ≠ ⊤)
+    (hc : c' ≠ ⊤) (h : c' + b ≤ a + d) (he : a + d ≤ c' + b + z) :
+    c' - d ≤ a - b ∧ b - a ≤ d - c' ∧
+    a - b + (d - c') ≤ c' - d + (b - a) + z := by
+  obtain ⟨hl,hu⟩ := signed_mono hb' hc h
+  refine ⟨hl,hu,?_⟩
   apply (ENNReal.add_le_add_iff_right (ENNReal.add_ne_top.mpr ⟨hb',hc⟩)).mp
   calc
     _ = (a + (b-a)) + (d + (c'-d)) := by
@@ -1299,6 +1306,123 @@ private theorem source_le (ht' : 0 ≤ t) :
     Balance.unitPrice,mul_assoc,ENNReal.inv_mul_cancel_left (Nat.cast_ne_zero.mpr hR.ne')
       (ENNReal.natCast_ne_top _),mul_assoc]
   exact mul_le_mul_right he _
+
+section Windows
+
+variable (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ → Option ℝ) (hstep : 0 < step)
+local notation "offered" => Position.offerAt dep la c hk
+
+/-- A local test on receiver offers. The schedule and margin affect only
+the analysis. In particular a fallback anchor is never sent to a node. -/
+def windowAt (j : Fin R) (k : ℕ) : Bool :=
+  Service.Cone.candidate kn.speedBound (tp).playout.gain (offered p j) step (reset p j) k
+
+local notation "tested" => windowAt dep la c hk p step reset
+local notation "common" => (fun j k => tested j k && cone p j k)
+
+/-- Cost in slots of dropping old offers. Use at most the number
+of candidate slots for each speaker, even after a very large reset. -/
+def windowDebit : ℝ≥0∞ := ∑ j, ENNReal.ofReal
+  (min (n tested j : ℝ) ((∑ k ∈ range (K p j t), Service.Cone.debit
+    kn.speedBound (tp).playout.gain (offered p j) step (reset p j) k) / step))
+
+local notation "adjustment" => windowDebit dep la c hk t p step reset
+
+include hstep in
+private theorem debit_bounds :
+    (((∑ j, n tested j) - ∑ j, n common j : ℕ) : ℝ≥0∞) ≤ adjustment ∧
+      adjustment ≤ ((∑ j, n tested j : ℕ) : ℝ≥0∞) := by
+  let bad (j : Fin R) := ∑ k ∈ range (K p j t), Service.Cone.outside kn.speedBound
+    (tp).playout.gain (offered p j) step (reset p j) k
+  have he : (∑ j, n tested j) = (∑ j, n common j) + ∑ j, bad j := by
+    rw [← sum_add_distrib]
+    refine sum_congr rfl fun j _ => ?_
+    unfold issueCount bad
+    rw [← sum_add_distrib]
+    refine sum_congr rfl fun k _ => ?_
+    change (tested j k).toNat = (tested j k && cone p j k).toNat +
+      (tested j k && !(cone p j k)).toNat
+    cases tested j k <;> cases cone p j k <;> rfl
+  constructor
+  · rw [he,Nat.add_sub_cancel_left,Nat.cast_sum]
+    refine sum_le_sum fun j _ => ?_
+    rw [← ENNReal.ofReal_natCast]
+    exact ENNReal.ofReal_le_ofReal (Service.Cone.prefix_losses kn.speedBound (tp).playout.gain
+      (offered p j) step (reset p j) hk.speedBound_nonneg hstep (K p j t))
+  rw [Nat.cast_sum]
+  refine sum_le_sum fun j _ => ?_
+  rw [← ENNReal.ofReal_natCast]
+  exact ENNReal.ofReal_le_ofReal (min_le_left ..)
+
+/-- Use the same candidate mask in the demand and in the credit. Add the
+history correction once, before splitting the signed room balance. -/
+def windowBalance : ℝ≥0∞ × ℝ≥0∞ :=
+  let owed := request tested + unitP * adjustment
+  (owed - (funds tested),(funds tested) - owed)
+
+local notation "balance" => windowBalance dep la c hk τs cuts t p step reset
+
+include hR hstep in
+/-- The candidates need not all be feasible. Intersect with the
+full-history test in the proof only. Discarding a false claim loses
+one issue and can only decrease the capped demand. -/
+theorem windowBalance_bounds :
+    (net (forced p)).1 ≤ balance.1 ∧ balance.2 ≤ (net (forced p)).2 := by
+  have hf := sourceBalance_bounds dep la c hk τs hR cuts t p (x := common) (y := forced p)
+    (fun j k h => Service.coneAt_forced dep la c hk p j k (Bool.and_eq_true_iff.mp h).2)
+  have hr : request common ≤ request tested :=
+    mul_le_mul_right (Nat.cast_le.mpr (Nat.add_le_add_right
+      (room_bounds dep la c hk τs cuts t p (x := common) (y := tested)
+        (fun _ _ h => (Bool.and_eq_true_iff.mp h).1)).1 _)) _
+  have hu : funds tested ≤ unitP * adjustment + (funds common) := by
+    rw [← add_assoc,← mul_add]
+    refine add_le_add (mul_le_mul_right ?_ _) le_rfl
+    rw [← tsub_le_iff_right,← ENNReal.natCast_sub]
+    exact (debit_bounds dep la c hk t p step reset hstep).1
+  have hs : (net common).1 ≤ balance.1 ∧ balance.2 ≤ (net common).2 := by
+    refine signed_mono (funds_finite dep la c hk τs hR cuts t p tested)
+      (ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)) ?_
+    rw [add_assoc]
+    exact add_le_add hr hu
+  exact ⟨hf.1.trans hs.1,hs.2.trans hf.2.1⟩
+
+def windowCost := longRun fun s => ∫⁻ w,
+  (windowBalance dep la c hk τs cuts s w step reset).1 ∂unifiedMeasure
+
+def windowCredit := Balance.earnedRate fun s w =>
+  (windowBalance dep la c hk τs cuts s w step reset).2
+
+include hR hstep in
+/-- Full-prior comparison using an arbitrary schedule, with no assumption
+on service, network history or independence of successive windows. -/
+theorem window_rates :
+    sourceCost dep la c hk τs cuts ≤ windowCost dep la c hk τs cuts step reset ∧
+    windowCredit dep la c hk τs cuts step reset ≤ sourceCredit dep la c hk τs cuts := by
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w step reset hstep).1) _)
+  exact liminf_le_liminf (Eventually.of_forall fun s => ENNReal.div_le_div_right
+    (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w step reset hstep).2) _)
+
+include hR hstep in
+/-- A uniform bound on the *whole* service term, including all resets.
+It ensures finiteness, but by itself uses up all the source credit. -/
+theorem windowCost_le_source :
+    windowCost dep la c hk τs cuts step reset ≤ gross := by
+  refine longRun_le ENNReal.zero_ne_top 0 fun s hs => ?_
+  rw [add_zero]
+  refine le_trans (b := ∫⁻ _ : U, gross * ENNReal.ofReal s ∂unifiedMeasure)
+    (lintegral_mono fun w => ?_) (by rw [lintegral_const,measure_univ,mul_one])
+  refine le_trans ?_ (source_le dep c hR s w hs)
+  rw [windowBalance,tsub_le_iff_right]
+  refine add_le_add (mul_le_mul_right (Nat.cast_le.mpr ?_) _)
+    (le_add_right (mul_le_mul_right (debit_bounds dep la c hk s w step reset hstep).2 _))
+  rw [rounding,Balance.source,← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
+  refine (Nat.add_le_add_right (min_le_left ..) _).trans ?_
+  rw [← Nat.mul_add,Nat.add_sub_of_le (quota_le dep)]
+
+end Windows
 
 omit pop [DecidableEq H] [Fintype H] in
 private theorem rounding_le {s r y : ℝ≥0∞} (he : s = F * s + r) (hy : s ≤ y) :

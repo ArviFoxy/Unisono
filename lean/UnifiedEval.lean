@@ -4266,6 +4266,14 @@ private def BufferAudit.record {H R : Nat} (a : BufferAudit) (cfg : AlgConfig (F
     stale := a.stale + (selected && !fresh).toNat
     freshIdle := a.freshIdle + (selected && fresh && !played).toNat}
 
+/-- Use one synchronization window per restart of the proof calculation.
+Reserve half the speed margin on each side of unit pace. If there is no
+speed margin, use one frame per window. Neither choice affects playback. -/
+private def serviceWindow (rate : Float) (p : DerivedParams Float) : Nat × Float :=
+  let count := max 1 (rate * p.knobs.syncWin).ceil.toUInt64.toNat
+  let margin := 1 - OfferCone.slow p.knobs.speedBound
+  (count, if 0 < margin then margin/2 else 1/count.toFloat)
+
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
@@ -4274,6 +4282,12 @@ structure ServiceAudit where
   cone : Option (Float × Float) := none
   fromCone : Nat := 0
   selectedCone : Nat := 0
+  window : OfferCone.Window Float := ⟨(0,0),none⟩
+  windowCount : Nat := 0
+  windowSelected : Nat := 0
+  windowLost : Nat := 0
+  windowOpening : Float := 0
+  windowCharge : Float := 0
   forced : Nat := 0
   additional : Nat := 0
   selectedForced : Nat := 0
@@ -4297,6 +4311,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
   let mut out := a
   let lag := RequestBuffer.lag cfg r τ
   let fits := RequestBuffer.fits cfg p r τ
+  let (period,step) := serviceWindow cfg.rate p
   let mut last := assocGet st.lastPlayed r none
   -- Use the receiver's order of operations at Float boundaries. Solving
   -- the delay inequalities for x before testing x can round differently.
@@ -4316,6 +4331,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     if certified && !direct then
       throw s!"Earlier-offer bound exceeded the feedback guarantee on speaker {r.val}, slot {k}"
     let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain o
+    let localTest := OfferCone.forces (some out.window.bounds) p.knobs.speedBound p.playout.gain o
+    let anchor := if (k+1) % period == 0 then some (cap.line.before (line.time k)).toFloat else none
+    let (window,correction) := out.window.advance p.knobs.speedBound p.playout.gain step o anchor
+    let opening := if k == lo then OfferCone.opening step out.window.bounds out.cone
+      else out.windowOpening
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
@@ -4344,6 +4364,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         buffer := buffer
         selectedForced := out.selectedForced + (selected && forced).toNat
         selectedCone := out.selectedCone + (selected && certified).toNat
+        windowSelected := out.windowSelected + (selected && localTest).toNat
         possible := out.possible + possible.toNat
         selectedPossible := out.selectedPossible + (selected && possible).toNat}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
@@ -4377,6 +4398,10 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     out := {out with
       scan := next, envelope, claims, witnessed := !hit && witness
       cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
+      window, windowOpening := opening
+      windowCount := out.windowCount + (localTest && lo ≤ k).toNat
+      windowLost := out.windowLost + (localTest && !certified && lo ≤ k).toNat
+      windowCharge := out.windowCharge + (if lo ≤ k then correction else 0)
       forced := out.forced + (forced && lo ≤ k).toNat
       additional := out.additional + (forced && !direct && lo ≤ k).toNat
       credited := out.credited + (hit && lo ≤ out.scan.start).toNat
@@ -6687,6 +6712,21 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       OfferCone.forces none 0.5 1 (point 11) &&
       !OfferCone.forces moved 0.5 1 ⟨11,[⟨10,12,some 11.5⟩]⟩)
     "the two-slot restart must fit below the strict switch cut"
+  -- Discarding the previous window without charging for it can
+  -- create a spurious play. The upper endpoint moves by 0.75 + 0.125.
+  let initial : OfferCone.Window Float := ⟨(10,10),none⟩
+  let (dropped,fee) := initial.advance 0.5 1 0.125 holeOffer (some 0)
+  let (kept,noFee) := initial.advance 0.5 1 0.125 holeOffer none
+  check (fee == 10.875 && noFee == 0 && kept.bounds == (11.375,10.875) &&
+    OfferCone.forces (some dropped.bounds) 0.5 1 (point 1) &&
+    !OfferCone.forces moved 0.5 1 (point 1) &&
+    OfferCone.opening 0.125 dropped.bounds moved == fee &&
+    OfferCone.opening 0.125 kept.bounds moved == 0)
+    "discarding an earlier offer must pay for the falsely certified slot"
+  let (restored,paid) := kept.advance 0.5 1 0.125 (point 14) (some 0)
+  check (restored.bounds == (14,14) && restored.recent.isNone && paid == 1.25 &&
+    OfferCone.opening 0.125 restored.bounds (some (12.875,13)) == paid)
+    "keep the recent target and charge the larger displacement only once"
   -- For small u a rejected target needs only 2u of the restart step.
   let skipped := OfferCone.add e 0.125 1 holeOffer
   check (OfferCone.rise (0.125 : Float) holeOffer == 0.25 && skipped == some (11.125,10.25) &&
@@ -10726,6 +10766,12 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut forced := 0
   let mut fromCone := 0
   let mut coneDemand := 0
+  let (period,step) := serviceWindow cfg.rate params
+  let mut localCount := 0
+  let mut localDemand := 0
+  let mut localLost := 0
+  let mut opening := 0.0
+  let mut adjustment := 0.0
   let mut possible := 0
   let mut pessimistic := 0
   let mut optimistic := 0
@@ -10750,6 +10796,16 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
       RequestBuffer.afterProbes full quota d.blocks n lost (fresh - selectedPlays) b.stale
     fromCone := fromCone + a.fromCone
     coneDemand := coneDemand + demand a.fromCone a.selectedCone
+    let allowance := a.windowOpening + a.windowCharge
+    let correction := min a.windowCount.toFloat (allowance / step)
+    unless step > 0 && allowance.isFinite && a.windowLost.toFloat ≤ correction &&
+        a.windowCount ≤ a.fromCone + a.windowLost && a.windowSelected ≤ fresh do
+      throw (IO.userError "Insufficient allowance for discarded offer history")
+    localCount := localCount + a.windowCount
+    localDemand := localDemand + demand a.windowCount a.windowSelected
+    localLost := localLost + a.windowLost
+    opening := opening + a.windowOpening / step
+    adjustment := adjustment + correction
     forced := forced + a.forced
     possible := possible + a.possible
     pessimistic := pessimistic + demand a.forced a.selectedForced
@@ -10828,6 +10884,17 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   IO.println (s!"ConeBalance {label} seed={seed} guaranteed={fromCone} fewerCertified={forced-fromCone} " ++
     s!"upperCostPerSec={fmtF coneCost 9} sparePerSec={fmtF coneSpare 9} " ++
     s!"differencePerSec={fmtF difference 9} limitPerSec={fmtF (price (forced-fromCone)) 9}")
+  let fee := missed * adjustment / scale
+  let localDue := due localDemand localCount
+  let localCredit := credit localDemand localCount
+  let netDue := max 0 (localDue + fee - localCredit)
+  let netCredit := max 0 (localCredit - (localDue + fee))
+  unless netDue.isFinite && netCredit.isFinite && le coneCost netDue && le netCredit coneSpare do
+    throw (IO.userError "Discarding earlier offers understated the signed service charge")
+  IO.println (s!"WindowBalance {label} seed={seed} period={period} recovery={fmtF step 10} " ++
+    s!"candidates={localCount} outside={localLost} openingSlots={fmtF opening 6} " ++
+    s!"debitSlots={fmtF adjustment 6} debitPerSec={fmtF fee 9} " ++
+    s!"upperCostPerSec={fmtF netDue 9} sparePerSec={fmtF netCredit 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do

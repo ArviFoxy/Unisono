@@ -22,6 +22,10 @@ build up its buffer can put it out of sync. Slowing all speakers together
 adds delay for everyone and can move playback away from the target
 latency. Roughness penalizes how rapidly playback speed changes.
 
+Each output sample without the stream costs one miss, including at
+startup. Ten such samples cost ten misses however they are grouped.
+A jump adds any extra skipped or repeated frames.
+
 **Estimation** gives the controller the information it needs to make
 those tradeoffs. Each host uses local timestamps and received messages
 to estimate clock offset and drift, when the audio device will play a
@@ -473,10 +477,10 @@ late for the first sample and still serve the rest of the block.
 shows the whole-block charge for comparison. The rate of commanded
 mutes remains open.
 
-With `--windows`, two [service checks](docs/theorems.md#counting-service-from-request-inputs)
-use the history of local clocks, schedules and available audio. They
-predict which requests must produce play commands. The evaluator checks
-each prediction against the actual commands before device erasures.
+With `--windows`, the [service checks](docs/theorems.md#counting-service-from-request-inputs)
+use the history of local clocks, schedules and available audio. The
+evaluator checks guaranteed plays against commands before device
+erasures.
 
 * `ServiceIntervals` guarantees a play in a single slot or somewhere
   in a longer interval using the restart rule. It counts only complete,
@@ -497,6 +501,12 @@ each prediction against the actual commands before device erasures.
   `fewerCertified` is the difference from `PaceEnvelope.forced`,
   including commands that require its retry test. These commands
   were issued. A smaller guarantee says nothing about audio loss.
+* [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
+  repeats the guard check with the preceding window of offers and the
+  current window so far. Dropping older offers can make a play look
+  possible. `outside` counts candidates that fail the full-history check.
+  The evaluator checks that `debitSlots` covers this count. These are
+  potentially lost guarantees, independent of whether playback failed.
 
 `service intervals /s` reports that combined count per speaker per second.
 For complete prefixes, `service comparison /s` prices the credit against
@@ -901,6 +911,13 @@ guarantee from earlier offers. `differencePerSec` adds the increase
 in unpaid cost and the decrease in spare credit. `limitPerSec` bounds
 that change by one miss price per lost guarantee, averaged over speakers
 and time. Neither value enters the playback score.
+
+`WindowBalance` adds the cost of forgetting old offers before dividing
+the balance into unpaid service and spare credit. Each speaker can lose
+at most its candidate count. The replay uses one synchronization window
+per period. `openingSlots` covers any discrepancy already present at the
+start of a scored suffix. The proof allows any schedule and any positive
+recovery margin. Neither parameter changes the receiver or the score.
 
 In the HiFi example above, the `full source` budget is 12,391.73
 units/s plus the long-run lower rate of spare credit. The extra

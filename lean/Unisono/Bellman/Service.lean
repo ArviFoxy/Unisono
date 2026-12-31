@@ -1445,6 +1445,241 @@ theorem clear_forces (ctrl : Playout ℝ) (hu : 0 ≤ u) {k : ℕ}
     ⟨decide_eq_true hg.1,decide_eq_true hg.2⟩,
     contains_mono hb (sub_le_sub_right hp.1 _) (add_le_add hp.2 le_rfl)⟩
 
+/-! ### Charging a finite history
+
+A trial interval can forget old constraints. If it fails to enclose
+the full history, the larger endpoint error pays for one false claim
+and shrinks by the recovery step, except for the explicit reset debit.
+This potential argument needs no stationary initial state. -/
+
+section Window
+open OfferCone
+
+private def deficit (b : ℝ × ℝ) (s : Option (ℝ × ℝ)) : ℝ :=
+  s.elim 0 (OfferCone.excess b)
+
+private theorem deficit_le {b : ℝ × ℝ} {s : Option (ℝ × ℝ)} {v : ℝ} :
+    deficit b s ≤ v ↔ 0 ≤ v ∧ inside (b.1-v) (b.2+v) s := by
+  rcases s with _ | ⟨l,h⟩
+  · simp [deficit,inside]
+  rw [inside_some]
+  change max 0 (max (b.1-l) (h-b.2)) ≤ v ↔ _
+  rw [max_le_iff,max_le_iff,sub_le_comm (a := b.1),sub_le_iff_le_add' (a := h)]
+
+private theorem deficit_spec (b : ℝ × ℝ) (s : Option (ℝ × ℝ)) :
+    0 ≤ deficit b s ∧ inside (b.1-deficit b s) (b.2+deficit b s) s :=
+  deficit_le.mp le_rfl
+
+private theorem includes (s z : Option (ℝ × ℝ)) (a : ℝ × ℝ) :
+    let b := (PaceEnvelope.merge s z).getD a
+    inside b.1 b.2 s ∧ inside b.1 b.2 z := by
+  dsimp only
+  rw [← merge]
+  rcases PaceEnvelope.merge s z with _ | ⟨l,h⟩ <;> simp [inside]
+
+private theorem window_step (w : Window ℝ) (o : ServiceOffer ℝ) (step : ℝ) (e : Option ℝ) :
+    let (y,fee) := w.advance u g step o e
+    0 ≤ fee ∧ y.bounds.1 ≤ w.bounds.1 + (fast-step) + fee ∧
+      w.bounds.2 + (rise u o + step) ≤ y.bounds.2 + fee ∧
+      inside y.bounds.1 y.bounds.2 (source d o) := by
+  let old := (w.bounds.1+(fast-step),w.bounds.2+(rise u o+step))
+  cases e with
+  | none =>
+    have h := includes (some old) (source d o) old
+    have ht := h.1 _ _ rfl
+    exact ⟨le_rfl,ht.1.trans (le_of_eq (add_zero _).symm),
+      ht.2.trans (le_of_eq (add_zero _).symm),h.2⟩
+  | some x =>
+    let s := w.recent.map fun b => (b.1+(fast-step),b.2+(rise u o+step))
+    let next := (PaceEnvelope.merge s (source d o)).getD (x,x)
+    have hc := deficit_spec next (some old)
+    have hh := hc.2 _ _ rfl
+    exact ⟨hc.1,sub_le_iff_le_add.mp hh.1,hh.2,(includes s (source d o) (x,x)).2⟩
+
+private theorem entry_inside {l h : ℝ} {o : ServiceOffer ℝ} (hd : 0 ≤ d)
+    (hs : inside l h (source d o)) (b : Bool) : inside l h (entry b d o) := by
+  cases b with
+  | true => exact hs
+  | false =>
+    simp only [entry,Bool.false_eq_true,ite_false]
+    split
+    next ht =>
+      rw [source,ite_eq_left ht] at hs
+      have ha : l ≤ o.target - lag ∧ o.target + lag ≤ h := hs _ _ rfl
+      exact (inside_some ..).mpr ⟨by linarith only [hd,ha],by linarith only [hd,ha]⟩
+    simp [inside]
+
+private theorem opening_eq (step : ℝ) (b : ℝ × ℝ) (s : Option (ℝ × ℝ)) :
+    opening step b s = if 0 < deficit b s then step + deficit b s else 0 := by
+  unfold opening
+  simp only [show (AlgScalar.lt (s0 : ℝ) (s.elim s0 (OfferCone.excess b)) = true) ↔
+    0 < deficit b s from decide_eq_true_iff]
+  rfl
+
+private theorem opening_step (hd : 0 ≤ d) (w : Window ℝ) (o : ServiceOffer ℝ) (step : ℝ)
+    (e : Option ℝ) (s : Option (ℝ × ℝ)) :
+    let (y,fee) := w.advance u g step o e
+    opening step y.bounds (add s u g o) ≤ deficit w.bounds s + fee := by
+  obtain ⟨hf,hl,hh,hi⟩ := window_step u g w o step e
+  obtain ⟨hv,hs⟩ := deficit_spec w.bounds s
+  let y := (w.advance u g step o e).1.bounds
+  let fee := (w.advance u g step o e).2
+  let v := deficit w.bounds s
+  let m := max 0 (v + fee - step)
+  have hm : 0 ≤ m := le_max_left ..
+  have hm' : v + fee - step ≤ m := le_max_right ..
+  change y.1 ≤ w.bounds.1 + (fast-step) + fee at hl
+  change w.bounds.2 + (rise u o + step) ≤ y.2 + fee at hh
+  change inside (w.bounds.1 - v) (w.bounds.2 + v) s at hs
+  have ha : deficit y (add s u g o) ≤ m := by
+    rw [deficit_le,add,merge,shifted]
+    refine ⟨hm,fun a b he => ?_,fun a b he => ?_⟩
+    · obtain ⟨h₁,h₂⟩ := hs a b he
+      exact ⟨by linarith only [hl,h₁,hm'],by linarith only [hh,h₂,hm']⟩
+    obtain ⟨h₁,h₂⟩ := entry_inside u g hd hi s.isSome a b he
+    exact ⟨(sub_le_self _ hm).trans h₁,h₂.trans (le_add_of_nonneg_right hm)⟩
+  dsimp only
+  rw [opening_eq]
+  split
+  next hp =>
+    have he := (le_max_iff.mp ha).resolve_left (not_le_of_gt hp)
+    exact (add_comm ..).le.trans (le_sub_iff_add_le.mp he)
+  exact add_nonneg hv hf
+
+variable (step : ℝ) (cut : ℕ → Option ℝ)
+
+/-- The boundary schedule and recovery margin are proof parameters.
+The supplied frame anchor only matters after a window with no entries. -/
+def trial : ℕ → Window ℝ
+  | 0 => ⟨(0,0),none⟩
+  | k+1 => ((trial k).advance u g step (offers k) (cut k)).1
+
+local notation "trialAt" => trial u g offers step cut
+
+def candidate (k : ℕ) := forces (some (trialAt k).bounds) u g (offers k)
+
+def debit (k : ℕ) : ℝ := ((trialAt k).advance u g step (offers k) (cut k)).2
+
+/-- A candidate that cannot be counted using the full offer history. -/
+def outside (k : ℕ) : ℕ :=
+  (candidate u g offers step cut k && !forces (history u g offers k) u g (offers k)).toNat
+
+private def outstanding (k : ℕ) :=
+  opening step (trialAt k).bounds (history u g offers k)
+
+local notation "due" => outstanding u g offers step cut
+local notation "rejectedHere" => outside u g offers step cut
+local notation "resetFee" => debit u g offers step cut
+
+theorem debit_nonneg (k : ℕ) : 0 ≤ resetFee k :=
+  (window_step u g (trialAt k) (offers k) step (cut k)).1
+
+private theorem rejected_le (hp : 0 < step) (k : ℕ) :
+    step * rejectedHere k + deficit (trialAt k).bounds (history u g offers k) ≤ due k := by
+  rw [outstanding,opening_eq]
+  split
+  · exact add_le_add (mul_le_of_le_one_right hp.le (Nat.cast_le_one.mpr
+      (Bool.toNat_le _))) le_rfl
+  next h =>
+    have hv := (deficit_spec (trialAt k).bounds (history u g offers k)).2
+    have he := le_of_not_gt h
+    rw [le_antisymm he (deficit_spec ..).1,sub_zero,add_zero] at hv
+    have hfalse : rejectedHere k = 0 := by
+      unfold outside candidate
+      by_cases ha : forces (some (trialAt k).bounds) u g (offers k)
+      · obtain ⟨hg,l,h',hl,hr,hb,hh⟩ := (test_iff u g ..).mp ha
+        have ht := hh _ _ rfl
+        have hok : forces (history u g offers k) u g (offers k) := by
+          refine (test_iff u g ..).mpr ⟨hg,l,h',hl,hr,hb,fun a b hab => ?_⟩
+          exact ⟨ht.1.trans (hv a b hab).1,(hv a b hab).2.trans ht.2⟩
+        simp [hok]
+      simp [ha]
+    rw [hfalse,Nat.cast_zero,mul_zero,zero_add]
+    exact he
+
+/-- Pay at most one missed-sample price per false candidate. Include the
+opening potential only on a suffix, even with repeated history resets. -/
+theorem window_losses (hu : 0 ≤ u) (hp : 0 < step) (a n : ℕ) :
+    step * (∑ i ∈ range n, rejectedHere (a+i) : ℕ) ≤
+      opening step (trialAt a).bounds (history u g offers a) +
+        ∑ i ∈ range n, resetFee (a+i) := by
+  have hdue (j : ℕ) : 0 ≤ due j := by
+    rw [outstanding,opening_eq]
+    split
+    · exact add_nonneg hp.le (deficit_spec ..).1
+    exact le_rfl
+  by_cases hg : g ∈ Set.Ioc (0 : ℝ) 1
+  · have hd : 0 ≤ d := by
+      rw [Feedback.radius_eq hg]
+      exact mul_nonneg (Feedback.q_nonneg hg) hu
+    have main : step * (∑ i ∈ range n, rejectedHere (a+i) : ℕ) + due (a+n) ≤
+        due a + ∑ i ∈ range n, resetFee (a+i) := by
+      induction n with
+      | zero => simp
+      | succ n ih =>
+        have hs : due (a+n+1) ≤ deficit (trialAt (a+n)).bounds (history u g offers (a+n)) +
+            resetFee (a+n) :=
+          opening_step u g hd (trialAt (a+n)) (offers (a+n)) step (cut (a+n))
+            (history u g offers (a+n))
+        rw [sum_range_succ,sum_range_succ,Nat.cast_add,mul_add,← add_assoc a n 1]
+        linarith only [hs,ih,rejected_le u g offers step cut hp (a+n)]
+    exact (le_add_of_nonneg_right (hdue (a+n))).trans main
+  have hz (k : ℕ) : rejectedHere k = 0 := by
+    have hn : ¬forces (some (trialAt k).bounds) u g (offers k) := fun h =>
+      hg ((test_iff u g ..).mp h).1
+    simp [outside,candidate,hn]
+  simp only [hz,sum_const_zero,Nat.cast_zero,mul_zero]
+  exact add_nonneg (hdue a) (sum_nonneg fun _ _ => debit_nonneg ..)
+
+/-- At startup there is no inherited error. No history correction can
+cost more slots than the number of candidates in the first place. -/
+theorem prefix_losses (hu : 0 ≤ u) (hp : 0 < step) (n : ℕ) :
+    ((∑ k ∈ range n, rejectedHere k : ℕ) : ℝ) ≤
+      min ((∑ k ∈ range n, (candidate u g offers step cut k).toNat : ℕ) : ℝ)
+        ((∑ k ∈ range n, resetFee k) / step) := by
+  refine le_min (Nat.cast_le.mpr (sum_le_sum fun k _ => ?_)) ?_
+  · unfold outside
+    cases candidate u g offers step cut k <;> simp [Bool.toNat_le]
+  have h := window_losses u g offers step cut hu hp 0 n
+  rw [le_div_iff₀ hp,mul_comm]
+  have hz : opening step (trialAt 0).bounds (history u g offers 0) = 0 := by
+    rw [opening_eq]
+    simp [history,deficit]
+  simpa only [hz,zero_add] using h
+
+/-- After two boundaries the test uses only the intervening offers
+and those since the last boundary. The two streams can even have
+different schedules and fallback positions up to the first boundary. -/
+theorem two_resets (other : ℕ → ServiceOffer ℝ) (alt : ℕ → Option ℝ)
+    {i j k : ℕ} (hi : i < j) (hj : j < k) (ha : (cut i).isSome) (hb : (alt i).isSome)
+    (hc : (cut j).isSome)
+    (agree : ∀ m, i < m → m < k → offers m = other m ∧ cut m = alt m) :
+    trialAt k = trial u g other step alt k := by
+  obtain ⟨x,hx⟩ := Option.isSome_iff_exists.mp ha
+  obtain ⟨y,hy⟩ := Option.isSome_iff_exists.mp hb
+  obtain ⟨z,hz⟩ := Option.isSome_iff_exists.mp hc
+  have hr (m : ℕ) (hm : i+1 ≤ m) (hm' : m ≤ j) :
+      (trialAt m).recent = (trial u g other step alt m).recent := by
+    induction m, hm using Nat.le_induction with
+    | base => rw [trial,trial,hx,hy]; rfl
+    | succ m him ih =>
+      obtain ⟨ho,he⟩ := agree m him (by omega)
+      rw [trial,trial,ho,he]
+      cases alt m <;> simp only [Window.advance,ih (by omega)]
+  have same (m : ℕ) (hm : j+1 ≤ m) (hm' : m ≤ k) :
+      trialAt m = trial u g other step alt m := by
+    induction m, hm using Nat.le_induction with
+    | base =>
+      obtain ⟨ho,he⟩ := agree j hi hj
+      rw [trial,trial,ho,← he,hz]
+      simp only [Window.advance,hr j hi le_rfl]
+    | succ m hjm ih =>
+      obtain ⟨ho,he⟩ := agree m (by omega) (by omega)
+      rw [trial,trial,ho,he,ih (by omega)]
+  exact same k hj le_rfl
+
+end Window
+
 end Cone
 
 section Prior

@@ -588,6 +588,41 @@ def forces (past : Option (K × K)) (u g : K) (o : ServiceOffer K) : Bool :=
   AlgScalar.lt s0 g && AlgScalar.le g s1 &&
     o.containsRange (sSub bounds.1 d,sAdd bounds.2 d)
 
+/-- A proof witness for the service charge. The running interval uses
+the preceding window and the current prefix. The second interval starts
+empty at each boundary. Both are independent of the issued commands. -/
+structure Window (K : Type) where
+  bounds : K × K
+  recent : Option (K × K)
+  deriving Inhabited
+
+/-- Largest violation of either one-sided comparison. The two endpoints
+belong to separate inequalities and can cross. -/
+def excess (outer inner : K × K) : K :=
+  sMax s0 (sMax (sSub outer.1 inner.1) (sSub inner.2 outer.2))
+
+/-- Adjustment at the beginning of a scored suffix. At startup there
+are no older offers and the opening adjustment is zero. -/
+def opening (step : K) (b : K × K) (past : Option (K × K)) : K :=
+  let v := past.elim s0 (excess b)
+  if AlgScalar.lt s0 v then sAdd step v else s0
+
+/-- Widen both transported endpoints by step frames per request. At a
+boundary retain only this window, using the supplied anchor if empty.
+Charge the discarded portion once, whichever endpoint lost more. -/
+def Window.advance (w : Window K) (u g step : K) (o : ServiceOffer K)
+    (boundary : Option K) : Window K × K :=
+  let shift := fun (x : K × K) =>
+    (sAdd x.1 (sSub (sAdd s1 u) step), sAdd x.2 (sAdd (rise u o) step))
+  let added := source (PaceEnvelope.radius u g) o
+  let recent := PaceEnvelope.merge (w.recent.map shift) added
+  let old := shift w.bounds
+  match boundary with
+  | none => (⟨(PaceEnvelope.merge (some old) added).getD old, recent⟩, s0)
+  | some x =>
+    let next := recent.getD (x,x)
+    (⟨next,none⟩, excess next old)
+
 end OfferCone
 
 /-- Lower bounds for the feedback coordinate, split by the branch of

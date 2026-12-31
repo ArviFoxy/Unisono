@@ -1280,6 +1280,70 @@ theorem controller_add_sourceBalance_le (pairs : ℕ) :
   exact add_le_add (receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs) le_rfl
 
+section Windows
+
+variable (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ → Option ℝ) (hstep : 0 < step)
+
+/-- Keep timing, roughness, skips and transit fixed. Only the service
+term changes when the proof drops earlier receiver offers. -/
+def windowAllowance (pairs : ℕ) :=
+  (senderTimingRate dep la c kn pairs (moment pairs) + (rough + jump)) +
+    (c.missed * debit dep τs cuts pairs + RequestBuffer.windowCost dep la c hk τs cuts step reset)
+
+local notation "windowPrice" => windowAllowance dep τs cuts la c hk
+  (ds := ds) (threshold := threshold) step reset
+local notation "windowEarned" => (gross + RequestBuffer.windowCredit dep la c hk τs cuts step reset)
+
+include hstep
+
+omit hp in
+private theorem receiver_add_window (pairs : ℕ) :
+    receiverPrefixRate dep la c (kn := kn) + windowEarned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (windowPrice pairs + exposureBill pairs) := by
+  have h := RequestBuffer.window_rates dep la c hk τs hR cuts step reset hstep
+  exact (add_le_add le_rfl (add_le_add le_rfl h.2)).trans
+    ((receiver_add_sourceBalance dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ pairs).trans
+      (add_le_add le_rfl (add_le_add (add_le_add le_rfl (add_le_add le_rfl h.1)) le_rfl)))
+
+omit hp in
+/-- The settled part of the Bellman comparison can use adjacent
+windows of offers with the explicit price of discarding older ones. -/
+theorem settledBetween_add_window_le (pairs : ℕ) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + windowEarned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (windowPrice pairs + exposureBill pairs) :=
+  (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
+    (receiver_add_window dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ step reset hstep pairs)
+
+omit hp in
+/-- Retain the same unresolved decisions against every competitor.
+The history correction enters only through service and spare credit. -/
+theorem excess_le_window (pairs : ℕ)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (windowPrice pairs + exposureBill pairs) - windowEarned)) atTop :=
+  excess_le_priced dep hR la c hk pairs (ENNReal.add_ne_top.mpr
+    ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
+      ne_top_of_le_ne_top (RequestBuffer.sourceCredit_ne_top dep la c hk τs hR cuts)
+        (RequestBuffer.window_rates dep la c hk τs hR cuts step reset hstep).2⟩)
+    (receiver_add_window dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ step reset hstep pairs) hσ
+
+/-- The full-prior controller bound includes late callbacks once. -/
+theorem controller_add_window_le (pairs : ℕ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + windowEarned ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (windowPrice pairs + exposureBill pairs + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  exact add_le_add (receiver_add_window dep τs cuts hcut hc hR la c hk hb hfit start δ limit β
+    maxQuiet hcells hδ hf ht selected hd hz hβ step reset hstep pairs) le_rfl
+
+end Windows
+
 omit hp in
 /-- Price link outages and private draws jointly. Compare the full
 admission history with the one ending at the supply deadline. Each

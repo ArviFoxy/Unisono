@@ -5020,6 +5020,73 @@ Even with V_full set to zero this recovers the previous comparison
 using forced commands and the same probe and wire bounds. With the
 actual commands, S_before can be smaller than the rate of Bₜ(F).
 
+#### How much offer history does the proof need?
+
+The [comparison between offers](#counting-service-from-request-inputs)
+stores two numbers, but a very old offer can still determine either of
+them. This matters when bounding the probability of service. A local
+test uses two windows and pays explicitly for any optimistic claims.
+
+For a positive margin ε in frames per slot, maintain a second pair of
+extrema. Start at (0, 0). Before including the current offer, transport
+the lower endpoint by 1 + u − ε and the upper endpoint by
+`OfferCone.rise` + ε. Call the transported pair (l, h). Include every
+offer using `OfferCone.source`, even before the first target passes.
+Track the current window alone by the same rule starting from an empty
+pair. At a boundary replace the running pair by the current window's
+pair (a, b), or use a specified anchor for both endpoints if empty.
+Clear the current window. The boundary charge in frames is
+
+    Bₖ = max(0, a − l, h − b).
+
+Between boundaries Bₖ = 0. The two endpoints constrain different
+inequalities and can cross. The local test uses the running pair before
+processing slot k. [`Service.Cone.two_resets`](../lean/Unisono/Bellman/Service.lean)
+shows that after two boundaries its state depends only on the offers
+and reset data since the first of them. The upstream clock and buffer
+estimates used in those offers can still depend on older observations.
+
+Let Dₖ be the larger positive endpoint violation of the full pair
+relative to the running pair, or zero when there is no violation.
+A candidate that fails the full-history test requires Dₖ > 0.
+Transport reduces the error by ε before a boundary can increase it.
+The potential Φₖ = Dₖ + ε × 1{Dₖ > 0} also covers a last error smaller
+than ε. For any scored interval [i, j), `window_losses` proves
+
+    ε × number of candidates failing the full test ≤ Φᵢ + ∑ᵢ≤ₖ<ⱼ Bₖ.
+
+At startup Φ₀ = 0. For a scored suffix the evaluator measures Φᵢ once.
+The proof works with dependent offers and arbitrary boundary schedules.
+
+Let X be the candidate mask. For each speaker take the smaller of
+its candidate count and the right side divided by ε. Sum over speakers
+to obtain A. Use the same demand and funds as for the full prefix.
+
+    unpaid_window = max(0, Dₜ(X) + p A − Eₜ(X))
+    spare_window  = max(0, Eₜ(X) − Dₜ(X) − p A).
+
+[`RequestBuffer.windowBalance_bounds`](../lean/Unisono/Bellman/RequestBuffer.lean)
+intersects X with the full test in the proof. Removing any false
+claim costs at most one issue and can only lower demand. Consequently
+the adjusted unpaid amount bounds unpaidₜ(F) from above and the adjusted
+spare bounds spareₜ(F) from below. `window_rates` preserves both
+inequalities under the same prior integrals and limits.
+`windowCost_le_source` bounds the adjusted rate by G_full even if every
+boundary correction is large. This finiteness bound can consume the
+entire source credit.
+
+[`Transit.settledBetween_add_window_le`, `controller_add_window_le` and `excess_le_window`](../lean/Unisono/Bellman/Transit.lean)
+allow these two rates to replace U_full and V_full above. The remaining
+decision terms, probe failures, clock error and all five prices stay
+unchanged. To prove savings one still needs a smaller service bound or
+enough sustained spare alongside bounds on the other terms.
+
+The native `WindowBalance` row uses one synchronization window per period
+and ε = (1 − s)/2 for s = max(1 − u, (1 + u)/2). If s = 1 it uses one
+frame per period. An empty window uses the capture count at the last
+output time as the anchor. That count is available to the evaluator
+only. Neither the controller nor the theorem requires that choice.
+
 #### Sustained link outages
 
 Two separated probe failures can belong to the same long link outage.
@@ -5481,8 +5548,11 @@ rounding, raising the upper charge to 3,246.45 with zero spare.
 The actual charge is 3,245.95. Extending the same replay to
 12 seconds gives 191.50 units/s of rounding. Available credit
 covers all of it and leaves 7,967.26 units/s spare at the forced
-endpoint. These finite-window values cannot be substituted for
-U_full and V_full.
+endpoint. The two-window test reserves extra room for earlier
+offers. Its two-second upper charge rises to 3,849.95 units/s and
+the 12-second spare falls to 7,865.22 units/s. Both runs end before
+the first 15-second reset. These finite-window values cannot be
+substituted for U_full and V_full.
 
 A zero service deficit means the earlier allowances covered that part
 of the loss. A gap can still occur.
@@ -5498,6 +5568,14 @@ ranged from 274.78 units/s on seed 11 to 47,995.42 on seed 16.
 On seed 16 both routes were already charged in full by the wire
 bound, yet the receiver issued a command on every slot. This large
 credit reflects how much the delivery bound allowed for that draw.
+
+With the same 32 draws, `WindowBalance` counted 36,689,228 candidates.
+All passed the full-history test, which certified 36,737,955 plays.
+No reset required a correction. The wider margin reduced mean spare
+credit from 7,870.36 to 7,806.91 units/s. Individual windows retained
+between 274.78 and 47,992.67 units/s. The evaluator also tests an
+artificial reset that produces a false candidate and checks that the
+correction covers it.
 
 Only 25 draws had zero misses. Across both speakers there were 82,814
 silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
