@@ -2564,11 +2564,35 @@ def gridRounding (p : DerivedParams K) (pi : K) (pairs : Nat) : K :=
   sMul (sSub (gridSlope pairs) (sDiv s1 (sAdd s1 s1)))
     (AlgScalar.sqrt (truncatedRttSqUpper pi (exclusionThreshold p) pairs))
 
+/-- Bound the mean round trip selected by the endpoint scores.
+Discarding the admission cutoff is safe because travel time is nonnegative. -/
+def rttMeanUpper (pi : K) (pairs : Nat) : K :=
+  let mean := sMul endpointRttMeanScale (sExp (sDiv rttLogVariance (sAdd s1 s1)))
+  sMul mean (centralCdfUpper pi firstOrderZ pairs)
+
+/-- Upper bound on the conditional mean of |split - 1/2| at any round trip. -/
+def splitDeviationUpper (pi : K) (pairs : Nat) : K :=
+  sMax s0 (sSub (sDiv s1 (sAdd s1 s1)) (splitShareLower pi prior.splitCap pairs))
+
+/-- Expand (a + u t + d)^2 with d = t |split - 1/2|. The mixed terms
+use E[d | t] ≤ t q. Only the last term needs the full offset second moment. -/
+def directionalMoment (a u q mean second offsetSq : K) : K :=
+  let linear := sMul (sAdd a a) (sAdd u q)
+  let quadratic := sMul u (sAdd u (sAdd q q))
+  sAdd (sAdd (sAdd (square a) (sMul linear mean)) (sMul quadratic second)) offsetSq
+
+/-- The triangle inequality and the conditional first moment both apply to
+the same radius. Keep the smaller charge on each remote speaker. -/
 def directionalEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (pi : K) (pairs : Nat) (ds : List K) : K :=
   if cfg.host r = cfg.sender then s0 else
-    square (sAdd (sAdd (gridIntercept cfg p r pairs ds) (gridRounding p pi pairs))
-      (AlgScalar.sqrt (staticOffsetSqUpper pi (exclusionThreshold p) pairs)))
+    let a := gridIntercept cfg p r pairs ds
+    let u := sSub (gridSlope pairs) (sDiv s1 (sAdd s1 s1))
+    let second := truncatedRttSqUpper pi (exclusionThreshold p) pairs
+    let offsetSq := staticOffsetSqUpper pi (exclusionThreshold p) pairs
+    let triangle := square (sAdd (sAdd a (gridRounding p pi pairs)) (AlgScalar.sqrt offsetSq))
+    sMin triangle (directionalMoment a u (splitDeviationUpper pi pairs)
+      (rttMeanUpper pi pairs) second offsetSq)
 
 /-- Use the smaller of the two path estimates for each speaker.
 The signed round-trip test accepts all physically possible clock drift. -/

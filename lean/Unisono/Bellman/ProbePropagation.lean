@@ -276,15 +276,108 @@ theorem gridIntercept_floor (pairs : ℕ) (ds : List ℝ) :
   rw [gridIntercept,maxClockLogRateK_eq]
   exact le_max_left ..
 
+/-- The cutoff gives zero off the admitted set. The first moment of
+the complete round trip is still an upper bound for this integral. -/
+theorem admittedRtt_mean_le {i j : H} (hij : i ≠ j) (g : ℝ) (pairs : ℕ) :
+    0 ≤ rttMeanUpper Real.pi pairs ∧
+    (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt i j g θ) ∂hyperMeasure) ≤
+      ENNReal.ofReal (rttMeanUpper Real.pi pairs) := by
+  have hm := support.positive pop.rtt.median (by simp [WorldPrior.positiveInputs])
+  have two : (sQ 2 1 : ℝ) = 2 := by
+    change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2
+    norm_num
+  have he : rttMeanUpper Real.pi pairs = 2 * pop.rtt.median * Real.exp (rttLogVariance / 2) *
+      centralCdfUpper Real.pi ((rttPrivateLoad : ℝ) / Real.sqrt 2) pairs := by
+    unfold rttMeanUpper firstOrderZ endpointRttMeanScale
+    rw [two]
+    change 2 * pop.rtt.median * Real.exp (rttLogVariance / (1+1)) * _ = _
+    rw [one_add_one_eq_two]
+    rfl
+  rw [he]
+  have h := (centralCdfUpper_bounds ((rttPrivateLoad : ℝ) / Real.sqrt 2) pairs).1
+  refine ⟨mul_nonneg (by positivity) ((standardNormalMass_nonneg _).trans h), ?_⟩
+  refine le_trans ?_ ((rtt_first_moment (R := R) hij).le.trans
+    (ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_left h (by positivity))))
+  refine lintegral_mono fun θ => ?_
+  unfold admittedRtt
+  dsimp only
+  split
+  · exact le_rfl
+  · rw [ENNReal.ofReal_zero]
+    exact zero_le
+
+/-- Average over the directional innovation with *all* path scores fixed.
+The bound therefore remains valid after weighting by any nonnegative
+function of the round trip, even if long trips have wider splits. -/
+theorem splitDeviation_le {i j : H} (hij : i ≠ j) (θ : HyperSpace H R) (pairs : ℕ) :
+    (∫⁻ ω : DynSpace H R, ENNReal.ofReal
+        |baseSplit (extractHyper θ) (extractDyn ω) i j - 1/2| ∂dynMeasure) ≤
+      ENNReal.ofReal (splitDeviationUpper Real.pi pairs) := by
+  change _ ≤ ENNReal.ofReal (max 0 (1/(1+1) - splitShareLower Real.pi pop.splitCap pairs))
+  rw [one_add_one_eq_two]
+  exact splitDeviation_mean hij θ ((le_max_left (0:ℝ) _).trans (le_max_left ..))
+    (splitShareLower_le support.split_pos.le pairs)
+
+omit pop support in
+private theorem cross_mean_le {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
+    [IsProbabilityMeasure μ] {a u t q : ℝ} (ha : 0 ≤ a) (hu : 0 ≤ u) (ht : 0 ≤ t) (hq : 0 ≤ q)
+    {f : Ω → ℝ} (hf : (∫⁻ ω, ENNReal.ofReal (f ω) ∂μ) ≤ ENNReal.ofReal q) :
+    (∫⁻ ω, ENNReal.ofReal ((a + u*t)^2 + (2*(a + u*t)*t) * f ω) ∂μ) ≤
+      ENNReal.ofReal (a^2 + (a+a)*(u+q)*t + u*(u+(q+q))*t^2) := by
+  have hk : 0 ≤ 2*(a + u*t)*t := by positivity
+  refine (lintegral_mono (μ := μ) (fun ω =>
+    ENNReal.ofReal_add_le (p := (a + u*t)^2) (q := (2*(a + u*t)*t) * f ω))).trans ?_
+  simp only [ENNReal.ofReal_mul hk]
+  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine (add_le_add le_rfl (mul_le_mul_right hf _)).trans ?_
+  rw [← ENNReal.ofReal_mul hk, ← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hk hq)]
+  apply le_of_eq
+  congr 1
+  ring
+
+private theorem directional_polynomial_le {i j : H} (hij : i ≠ j) {g a u q : ℝ}
+    (hg : 0 < g) (ha : 0 ≤ a) (hu : 0 ≤ u) (hq : 0 ≤ q) (pairs : ℕ) :
+    let t := admittedRtt (R := R) i j g
+    let l := (a+a)*(u+q)
+    let k := u*(u+(q+q))
+    let v := a^2 + l*rttMeanUpper Real.pi pairs + k*truncatedRttSqUpper Real.pi g pairs
+    0 ≤ v ∧ (∫⁻ θ, ENNReal.ofReal (a^2 + l*t θ + k*(t θ)^2) ∂hyperMeasure) ≤
+      ENNReal.ofReal v := by
+  intro t l k v
+  have hl : 0 ≤ l := mul_nonneg (add_nonneg ha ha) (add_nonneg hu hq)
+  have hk : 0 ≤ k := mul_nonneg hu (add_nonneg hu (add_nonneg hq hq))
+  have ht := admittedRtt_nonneg (R := R) i j g
+  have hm := measurable_admittedRtt (R := R) i j g
+  obtain ⟨hn, h₁⟩ := admittedRtt_mean_le (R := R) hij g pairs
+  have h₂ := admittedRtt_sq_le (R := R) hij g (truncatedRttSqUpper_real g hg pairs)
+  have hL := add_nonneg (sq_nonneg a) (mul_nonneg hl hn)
+  have hK := mul_nonneg hk ((fpBaseRttTruncSq_nonneg g).trans
+    (truncatedRttSqUpper_real g hg pairs))
+  refine ⟨add_nonneg hL hK, ?_⟩
+  have split (θ : HyperSpace H R) :
+      ENNReal.ofReal (a^2 + l*t θ + k*(t θ)^2) =
+        ENNReal.ofReal (a^2) + ENNReal.ofReal l * ENNReal.ofReal (t θ) +
+        ENNReal.ofReal k * ENNReal.ofReal ((t θ)^2) := by
+    rw [ENNReal.ofReal_add (add_nonneg (sq_nonneg _) (mul_nonneg hl (ht θ)))
+      (mul_nonneg hk (sq_nonneg _)), ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hl (ht θ)),
+      ENNReal.ofReal_mul hl, ENNReal.ofReal_mul hk]
+  simp_rw [split]
+  rw [lintegral_add_right _ (((hm.pow_const 2).ennreal_ofReal).const_mul (ENNReal.ofReal k)),
+    lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  unfold v
+  rw [ENNReal.ofReal_add hL hK, ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg hl hn),
+    ENNReal.ofReal_mul hl, ENNReal.ofReal_mul hk]
+  exact add_le_add (add_le_add le_rfl (mul_le_mul_right h₁ _)) (mul_le_mul_right h₂ _)
+
 def gatedRtt (i j : H) (g : ℝ) (ω : U) : ℝ :=
-  if baseRtt (extractHyper ω.1) i j ≤ g then baseRtt (extractHyper ω.1) i j else 0
+  admittedRtt i j g ω.1
 
 omit support in
 private theorem gatedRtt_measurable (i j : H) (g : ℝ) :
-    Measurable (gatedRtt (R := R) i j g) := by
-  have h : Measurable fun ω : U => baseRtt (extractHyper ω.1) i j :=
-    (measurable_baseRtt_hyper i j).comp measurable_fst
-  exact Measurable.ite (measurableSet_le h measurable_const) h measurable_const
+    Measurable (gatedRtt (R := R) i j g) :=
+  (measurable_admittedRtt i j g).comp measurable_fst
 
 private theorem gatedRtt_bound {i j : H} (h : i ≠ j) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
     FrameBound dep (fun ω _ => gatedRtt i j g ω)
@@ -292,16 +385,65 @@ private theorem gatedRtt_bound {i j : H} (h : i ≠ j) {g : ℝ} (hg : 0 < g) (p
   have hu := truncatedRttSqUpper_real g hg pairs
   refine FrameBound.static (Real.sqrt_nonneg _) ?_
   rw [Real.sq_sqrt ((fpBaseRttTruncSq_nonneg g).trans hu)]
-  have hm := measurable_baseRtt_hyper (R := R) i j
-  have hd := measurableSet_le hm (measurable_const (a := g))
-  refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) h g).trans
-    (ENNReal.ofReal_le_ofReal hu))
-  rw [← lintegral_unified_fst (((hm.pow_const 2).ennreal_ofReal).indicator hd)]
+  exact (lintegral_unified_fst
+    ((measurable_admittedRtt (R := R) i j g).pow_const 2).ennreal_ofReal).le.trans
+    (admittedRtt_sq_le h g hu)
+
+/-- Expand the clock square before averaging. The round trip and split
+may be correlated. The offset keeps its truncated second moment from
+the triangle bound. -/
+theorem directionalMoment_bound {i j : H} (hij : i ≠ j) {g a u : ℝ}
+    (hg : 0 < g) (ha : 0 ≤ a) (hu : 0 ≤ u) (pairs : ℕ) :
+    let m := directionalMoment a u (splitDeviationUpper Real.pi pairs)
+      (rttMeanUpper Real.pi pairs) (truncatedRttSqUpper Real.pi g pairs)
+      (staticOffsetSqUpper Real.pi g pairs)
+    0 ≤ m ∧
+      (∫⁻ ω : U, ENNReal.ofReal ((a + u * gatedRtt i j g ω + |staticOffset i j g ω|)^2)
+        ∂unifiedMeasure) ≤ ENNReal.ofReal m := by
+  let q := splitDeviationUpper Real.pi pairs
+  have hq : 0 ≤ q := le_max_left ..
+  have hp := directional_polynomial_le (R := R) hij hg ha hu hq pairs
+  let t := admittedRtt (R := R) i j g
+  let poly (b : ℝ) := a^2 + (a+a)*(u+q)*b + u*(u+(q+q))*b^2
+  let v := a^2 + (a+a)*(u+q)*rttMeanUpper Real.pi pairs +
+    u*(u+(q+q))*truncatedRttSqUpper Real.pi g pairs
+  let cost (ω : U) := (a + u*t ω.1)^2 + 2*(a + u*t ω.1)*t ω.1 *
+    |baseSplit (extractHyper ω.1) (extractDyn ω.2) i j - 1/2|
+  have hm : Measurable cost := by
+    have ht : Measurable (fun ω : U => t ω.1) := gatedRtt_measurable i j g
+    have hb : Measurable (fun ω : U => a + u*t ω.1) :=
+      measurable_const.add (measurable_const.mul ht)
+    exact (hb.pow_const 2).add (((measurable_const.mul hb).mul ht).mul
+      ((measurable_baseSplit i j).sub measurable_const).abs)
+  have hc : (∫⁻ ω, ENNReal.ofReal (cost ω) ∂unifiedMeasure) ≤ ENNReal.ofReal v := by
+    rw [unifiedMeasure, lintegral_prod _ hm.ennreal_ofReal.aemeasurable]
+    refine le_trans (b := ∫⁻ θ, ENNReal.ofReal (poly (t θ)) ∂hyperMeasure) ?_ hp.2
+    exact lintegral_mono fun θ => cross_mean_le ha hu (admittedRtt_nonneg i j g θ) hq
+      (splitDeviation_le hij θ pairs)
+  have hs := staticOffsetSqUpper_nonneg g pairs
+  intro m
+  have he : m = v + staticOffsetSqUpper Real.pi g pairs := by
+    unfold v
+    rw [sq]
+    rfl
+  rw [he]
+  refine ⟨add_nonneg hp.1 hs, ?_⟩
+  rw [ENNReal.ofReal_add hp.1 hs]
+  refine le_trans ?_ (add_le_add hc (staticOffsetSqUpper_real (R := R) i j g hg pairs))
+  rw [← lintegral_add_left hm.ennreal_ofReal]
   refine lintegral_mono fun ω => ?_
-  simp only [gatedRtt, Set.indicator, Set.mem_ofPred_eq]
-  split
-  · exact le_rfl
-  · simp only [ne_eq, OfNat.ofNat_ne_zero, not_false_eq_true, zero_pow, ENNReal.ofReal_zero, le_refl]
+  have ho : |staticOffset i j g ω| =
+      |baseSplit (extractHyper ω.1) (extractDyn ω.2) i j - 1/2| * t ω.1 := by
+    unfold staticOffset t admittedRtt
+    dsimp only
+    split
+    · rw [abs_mul,abs_of_nonneg (PathSample.baseRtt_nonneg ..)]
+    · rw [abs_zero,mul_zero]
+  refine (ENNReal.ofReal_le_ofReal ?_).trans ENNReal.ofReal_add_le
+  rw [← sq_abs (staticOffset i j g ω), ho]
+  change (a + u*t ω.1 + _)^2 ≤ _
+  unfold cost
+  exact le_of_eq (by ring)
 
 variable (kn) in
 def directionalRadius (pairs : ℕ) (ds : List ℝ) (ω : U) : ℝ :=
@@ -320,12 +462,29 @@ theorem directional_measurable (pairs : ℕ) (ds : List ℝ) :
   exact (measurable_const.add (measurable_const.mul (gatedRtt_measurable ..))).add
     (measurable_staticOffset ..).abs
 
+private theorem frameBound_min {z : U → ℝ} {b m : ℝ}
+    (hb : FrameBound dep (fun ω _ => z ω) b) (hm : 0 ≤ m)
+    (hc : (∫⁻ ω, ENNReal.ofReal (z ω ^ 2) ∂unifiedMeasure) ≤ ENNReal.ofReal m) :
+    0 ≤ min (b*b) m ∧ FrameBound dep (fun ω _ => z ω) (Real.sqrt (min (b*b) m)) := by
+  rw [← sq]
+  refine ⟨le_min (sq_nonneg _) hm, ?_⟩
+  rcases le_total (b^2) m with h | h
+  · rw [min_eq_left h, Real.sqrt_sq hb.1]
+    exact hb
+  rw [min_eq_right h]
+  refine FrameBound.static (Real.sqrt_nonneg _) ?_
+  rwa [Real.sq_sqrt hm]
+
 include hk in
 theorem directional_bound (pairs : ℕ) (ds : List ℝ) :
+    0 ≤ directionalEnergy cfg tp r Real.pi pairs ds ∧
     FrameBound dep (fun ω _ => directionalRadius dep la c kn r pairs ds ω)
       (Real.sqrt (directionalEnergy cfg tp r Real.pi pairs ds)) := by
   by_cases hr : dep.host r = dep.sender
-  · simp only [directionalRadius,ite_eq_left hr]
+  · refine ⟨?_, ?_⟩
+    · rw [directionalEnergy,ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
+      exact le_rfl
+    simp only [directionalRadius,ite_eq_left hr]
     exact FrameBound.static (Real.sqrt_nonneg _) (by simp)
   let g := exclusionThreshold tp
   let a := gridIntercept cfg tp r pairs ds
@@ -347,10 +506,16 @@ theorem directional_bound (pairs : ℕ) (ds : List ℝ) :
   simp only [directionalRadius,ite_eq_right hr]
   let v := a + (gridSlope pairs - 1 / (1+1)) * Real.sqrt (truncatedRttSqUpper Real.pi g pairs) +
     Real.sqrt (staticOffsetSqUpper Real.pi g pairs)
-  change FrameBound dep _ (Real.sqrt (v*v))
-  unfold v
-  rw [one_add_one_eq_two, ← sq, Real.sqrt_sq h.1]
-  exact h
+  let m (u : ℝ) := directionalMoment a u (splitDeviationUpper Real.pi pairs)
+    (rttMeanUpper Real.pi pairs) (truncatedRttSqUpper Real.pi g pairs)
+    (staticOffsetSqUpper Real.pi g pairs)
+  let u := (gridSlope pairs : ℝ) - 1/(1+1)
+  change 0 ≤ min (v*v) (m u) ∧ FrameBound dep _ (Real.sqrt (min (v*v) (m u)))
+  unfold v u
+  rw [one_add_one_eq_two]
+  obtain ⟨hm, hc⟩ := directionalMoment_bound (R := R) (Ne.symm hr) hg ha
+    (sub_nonneg.mpr (gridSlope_half pairs)) pairs
+  exact frameBound_min dep h hm hc
 
 omit support in
 /-- The common part of the two legs cancels exactly on the same draw.
@@ -361,7 +526,7 @@ theorem directional_eq (hr : dep.host r ≠ dep.sender)
     directionalRadius dep la c kn r pairs ds p + E * propagationCredit dep p (dep.host r) =
       gridIntercept cfg tp r pairs ds +
         gridSlope pairs * baseRtt (extractHyper p.1) dep.sender (dep.host r) := by
-  simp only [directionalRadius,ite_eq_right hr,gatedRtt,staticOffset,ite_eq_left hg]
+  simp only [directionalRadius,ite_eq_right hr,gatedRtt,admittedRtt,staticOffset,ite_eq_left hg]
   let b := baseRtt (extractHyper p.1) dep.sender (dep.host r)
   let f := baseSplit (extractHyper p.1) (extractDyn p.2) dep.sender (dep.host r)
   change _ + E * (D * (b/2 - |(f-1/2)*b|)) = _
@@ -379,10 +544,7 @@ theorem directional_nonneg (pairs : ℕ) (ds : List ℝ) :
   refine add_nonneg (add_nonneg ((mul_nonneg (Real.exp_pos _).le
     (radius_nonneg dep la c hk r le_rfl)).trans (gridIntercept_floor dep la c r pairs ds))
     (mul_nonneg (sub_nonneg.mpr (gridSlope_half pairs)) ?_)) (abs_nonneg _)
-  unfold gatedRtt
-  split
-  · exact PathSample.baseRtt_nonneg ..
-  · exact le_rfl
+  exact admittedRtt_nonneg ..
 
 variable (kn) in
 /-- The capped half RTT plus the slope term is already covered by

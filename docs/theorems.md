@@ -5058,24 +5058,24 @@ in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
 `request separate` line leaves 33,300.37 cost units/s before sync.
-C_sync(0) uses 15,082.91. This leaves 18,217.46 units/s. With the
+C_sync(0) uses 14,082.18. This leaves 19,218.19 units/s. With the
 second threshold at 26/33 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-18,595.07 cost units/s.
+19,595.80 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
 At width 15, the same second threshold costs 1.666 slots/s for private
 draws and 141.415 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 18,593.22 cost units/s. O_physical now requires
+The budget falls to 19,593.95 cost units/s. O_physical now requires
 failures spanning more than 1.58084 s, up from 0.79042 s. This change
 helps if the reduction in the physical failure charge exceeds the extra
-1.85 cost units/s. Width 24 leaves just 4,063.43 cost units/s. Width 25
+1.85 cost units/s. Width 24 leaves just 5,064.16 cost units/s. Width 25
 exhausts the budget even with the best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 152.687 ms². These Float values describe the
+on Z would be about 158.002 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -5367,12 +5367,12 @@ failures, `request sustained` selects width 20 and a second threshold
 of 27/33. At gⱼ ≈ 2.145 s and A ≈ 51.077 s, the cutoff reduces
 the work bound from 0.004148 to 0.001199 s/s in each direction.
 The allowance drops by 6,742.37 to 2,741.72 slots/s at this same
-width. This leaves 15,675.07 of the 18,416.79 cost units/s on the
+width. This leaves 16,675.80 of the 19,417.52 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 10,447.84 cost units/s at width 21. These are Float evaluations
+leaves 11,448.57 cost units/s at width 21. These are Float evaluations
 of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 15,675.07.
+were below 16,675.80.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -5443,14 +5443,14 @@ retains the requirement for every split of the deadline.
 The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
 paid steps and the HiFi deadline of 12.857143 ms, the 30/33 screen
-leaves 18,061.98 cost units/s. A duration of 677.50 ms charges
-8,682.13 slots/s and leaves 9,379.85 cost units/s. Here
+leaves 19,062.71 cost units/s. A duration of 677.50 ms charges
+8,682.13 slots/s and leaves 10,380.58 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
 The cover uses 14 windows of 7.503772 s each. If S_fresh, O_other
 and the extra sync cost were zero, the remaining budget would require
-the mean of pⱼ to be below 1.395114% for this certificate. This is a break-even
+the mean of pⱼ to be below 1.543957% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -5605,11 +5605,11 @@ costs 4,082.35 slots/s. It requires twelve other failures at A = 0
 and covers the whole failure by A = 28. The remaining test for savings
 over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 14,136.53.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 15,137.26.
 
 At m = 18 and k = 4 the residual requires at least five other
-failures, rising to twelve at A = 0. The joint price leaves 12,504.74
-cost units/s, up from 10,648.65 at the same parameters. Each
+failures, rising to twelve at A = 0. The joint price leaves 13,505.47
+cost units/s, up from 11,649.38 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -5660,7 +5660,7 @@ to 5,365.62 slots/s. Using the stall moments for all routes would
 cost a further 11,719.47 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 12,853.26.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 13,853.99.
 
 #### Which probes can affect a timely header?
 
@@ -5729,12 +5729,12 @@ twelve other obstructions when A = 0. At A ≥ 29 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,297.92.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,298.65.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,310.65.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,311.38.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -5744,7 +5744,7 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,510.55 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 17,511.28 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).
@@ -5804,7 +5804,7 @@ queues and private draws is 6,361.95 slots/s. Recompute the count
 and residual O_fifo using the new deadline test. The resulting
 condition for savings, with coefficients rounded for display, is
 
-    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 12,069.56 + V_full.
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 13,070.29 + V_full.
 
 The same probe allowance enters
 [`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).
@@ -6217,19 +6217,42 @@ that radius. The result is
 
     β + (α − 1/2)b + |(f − 1/2)b|.
 
-Write R and D for the square roots of `truncatedRttSqUpper` and
-`staticOffsetSqUpper` at G. They bound the RMS of b and (f − 1/2)b
-respectively, with both set to zero on excluded paths. The triangle
-inequality in [`directional_bound`](../lean/Unisono/Bellman/ProbePropagation.lean)
-allows these two quantities to be dependent. The choice between
-the two estimates is made separately for each speaker. Both path
-prices are zero for a speaker on the sender.
+Let t equal b on b ≤ G and zero otherwise. Set u = α − 1/2 and
+d = t |f − 1/2|. Write R and D for the square roots of
+`truncatedRttSqUpper` and `staticOffsetSqUpper` at G. They bound the
+RMS values of t and d. One bound on the mean square of β + ut + d
+is (β + uR + D)² by the triangle inequality.
+
+The mixed terms admit a second calculation. Let M be the upper
+bound on the mean of the full round trip. The endpoint with the
+larger network score determines b. Integrating the exponential of
+that score gives [`rtt_first_moment`](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean).
+With v = `rttLogVariance`, w = `rttPrivateLoad` and Φ₊ the normal CDF
+upper bound at the chosen resolution, the evaluator uses
+
+    M = 2 × prior.rtt.median × exp(v/2) × Φ₊(w/√2)
+    q = max(0, 1/2 − splitShareLower(π, prior.splitCap, pairs)).
+
+At fixed path parameters θ, [`splitDeviation_mean`](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
+gives E[d | θ] ≤ tq. This remains valid when the spread of the
+directional split depends on b. The cross term 2(β + ut)d has a
+nonnegative coefficient fixed by θ. Average it first, then use
+E[t] ≤ M, E[t²] ≤ R² and E[d²] ≤ D² over the full population.
+[`directionalMoment_bound`](../lean/Unisono/Bellman/ProbePropagation.lean)
+therefore gives
+
+    momentEnergy = β² + 2β(u + q)M + u(u + 2q)R² + D².
+
+The calculation keeps the unscaled D² even if the mean split error is
+small. [`directional_bound`](../lean/Unisono/Bellman/ProbePropagation.lean)
+takes the smaller valid estimate before summing speakers. A speaker on
+the sender has zero path price in both calculations.
 
 [`ProbeGrid.moment_le_deadlines`](../lean/Unisono/Bellman/ProbeDelivery.lean)
 proves the following inequalities over the full prior.
 
     pathEnergy = a₁ + Σᵢ Δᵢ tᵢ − S
-    directionalEnergy = (β + (α − 1/2) R + D)²    for a remote speaker
+    directionalEnergy = min((β + uR + D)², momentEnergy)    for a remote speaker
     knownEnergy = min(pathEnergy, directionalEnergy)
     Zₛ ≤ speakerMean(knownEnergy) + remainingRate
     0 ≤ remainingRate ≤ speakerMean(Σᵢ Δᵢ)
@@ -6242,6 +6265,16 @@ The finite startup prefix again contributes zero in the limit.
 No independence of packet failures, path lengths and clock events
 is required. The evaluator's packet allowance in ms² assumes zero
 remaining receiver cost.
+
+For the HiFi example at 48 kHz with the historical replay prior,
+the Float evaluator gives M = 4.62333 ms and q = 0.163864. The
+triangle and layered estimates are 26.38388 and 23.30287 ms².
+The expanded square gives 17.98807 ms². This reduces C_sync(0)
+from 15,082.91 to 14,082.18 cost units/s. At nonzero overlap use
+the new known energy inside the square root in C_sync(Z). The
+reduction at zero overlap cannot simply be subtracted from the
+end-to-end bound. The sizes of the overlap, remaining probe failures
+and service shortfall are still open.
 
 #### Repeated probe attempts
 

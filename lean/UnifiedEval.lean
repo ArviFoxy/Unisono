@@ -5621,6 +5621,14 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (intercept [2,1]) (max (Float.sqrt middle) fallback) &&
       ProbeGrid.directionalEnergy {cfg with host := fun _ => cfg.sender} wait 0 pi 6 steps == 0)
     "the grid must cover the cap beyond its last deadline, including after repeated or decreasing cutoffs"
+  -- Two equally likely round trips, 1 and 3. At either length the
+  -- deviation of the split is 0 or 1/4 with equal probabilities.
+  let expected := ((2 + 1/4 : Float)^2 + (2 + 1/2 : Float)^2 +
+    (2 + 3/4 : Float)^2 + (2 + 3/2 : Float)^2) / 4
+  let price q := ProbeGrid.directionalMoment (2 : Float) (1/4) q 2 5 (5/32)
+  check (close (price (1/8)) expected && price 0 < expected &&
+      close (ProbeGrid.directionalMoment (2 : Float) 0 0 0 0 0) 4)
+    "only a valid conditional split mean covers both mixed terms in the clock square"
   let known := ProbeGrid.knownEnergy cfg wait 0 pi 6 [2]
   let saved := ProbeGrid.propagationSaving cfg wait 0 pi 6 [2]
   let excluded := ProbeGrid.excludedSaving cfg wait 0 pi 6
@@ -10148,16 +10156,23 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   let intercept := Float.sqrt (speakerMean fun r => (ProbeGrid.gridIntercept cfg p r pairs ds)^2)
   let rounding := ProbeGrid.gridRounding p pi pairs
   let asymmetry := Float.sqrt (staticOffsetSqUpper pi (ProbeGrid.exclusionThreshold p) pairs)
+  let mean := ProbeGrid.rttMeanUpper pi pairs
+  let deviation := ProbeGrid.splitDeviationUpper pi pairs
+  let triangle (r : Fin R) := if cfg.host r == cfg.sender then 0 else
+    (ProbeGrid.gridIntercept cfg p r pairs ds + rounding + asymmetry)^2
+  let base := ProbeGrid.base cfg p
+  let priorCharge := c.sync * ProbeBand.sync base (speakerMean fun r => min (path r) (triangle r))
   let saved := speakerMean fun r => ProbeGrid.propagationSaving cfg p r pi pairs ds
   let excluded := speakerMean fun r => ProbeGrid.excludedSaving cfg p r pi pairs
   let cap := speakerMean fun r => ProbeGrid.energy cfg p r p.syncBudget
   let total := sum (fun _ => 1)
-  let base := ProbeGrid.base cfg p
   let charge := c.sync * ProbeBand.sync base known
   let room := if left ≤ charge then "none" else if c.sync == 0 then "any"
     else fmtF (1e6*((Float.sqrt (left/c.sync) - Float.sqrt base)^2 - known)) 6
   unless [normal,propagation,known,saved,excluded,cap,total,charge,layered,
-      affine,intercept,rounding,asymmetry].all (fun x => x.isFinite && 0 ≤ x) &&
+      affine,intercept,rounding,asymmetry,mean,deviation,priorCharge].all
+      (fun x => x.isFinite && 0 ≤ x) &&
+      deviation ≤ 1/2 && (charge ≤ priorCharge || agrees charge priorCharge) &&
       agrees (normal + total) cap && saved + excluded ≤ normal + propagation &&
       agrees (normal + propagation) (layered + saved + excluded) &&
       agrees known (speakerMean (fun r => min (path r) (directional r))) do
@@ -10172,6 +10187,9 @@ private def reportProbeDeadlines (label : String) (cfg : AlgConfig (Fin H) R Flo
   IO.println (s!"{label} shared propagation clipped RTT lower ms² {fmtF (1e6*clipped) 6} " ++
     s!"clock reduction ms² {fmtF (1e6*saved) 6} " ++
     s!"sync reduction /s at zero remaining energy {fmtF (c.sync * ProbeBand.sync base (layered+saved+excluded) - beforeGate) 6}")
+  IO.println (s!"{label} clock mixed terms RTT mean upper ms {fmtF (1e3*mean) 6} " ++
+    s!"conditional split deviation upper {fmtF deviation 9} triangle ms² {fmtF (1e6*speakerMean triangle) 6} " ++
+    s!"sync reduction /s at zero remaining energy {fmtF (priorCharge-charge) 6}")
   IO.println (s!"{label} directional clock grid intercept RMS ms {fmtF (1e3*intercept) 6} " ++
     s!"remote RTT rounding RMS ms {fmtF (1e3*rounding) 6} asymmetry RMS ms {fmtF (1e3*asymmetry) 6} " ++
     s!"layered ms² {fmtF (1e6*layered) 6} directional ms² {fmtF (1e6*affine) 6} " ++

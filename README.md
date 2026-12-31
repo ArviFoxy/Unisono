@@ -864,10 +864,10 @@ stalls, the allowance falls from 5,365.62 to 1,920.96 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
 simulated misses. In this example the remaining service cost, probe
-failures and excess clock error together must cost less than 16,310.65
+failures and excess clock error together must cost less than 17,311.38
 units/s to establish savings over silence. This uses service before
 credit for buffer increases. Deducting that credit and paying a
-separate allowance for those increases leaves 16,297.92 units/s.
+separate allowance for those increases leaves 17,298.65 units/s.
 The first comparison is always at least as strong.
 
 The [`request fifo` rows](docs/theorems.md#including-directed-link-pauses)
@@ -878,7 +878,7 @@ the queue window and saves 1,002.17 slots/s over using the whole
 round trip for both directions. The resulting allowance for the queues and
 private packet draws is 6,361.95 slots/s.
 
-With credit for the full source prefix, that leaves 12,069.56 units/s
+With credit for the full source prefix, that leaves 13,070.29 units/s
 plus spare delivery credit for service costs, the remaining probe
 failures and excess clock error. Each choice of history and queues
 changes which failures remain. The proof takes the least of the six
@@ -967,7 +967,7 @@ on covered frames from 5.71 to 5.19 ms in this HiFi example. This
 reduces the synchronization and timing bounds on the same playback.
 
 Before adding directed link pauses, the `request header` row has a
-`full source` budget of 16,510.55 units/s plus the long-run lower rate
+`full source` budget of 17,511.28 units/s plus the long-run lower rate
 of spare credit. Rounding can consume the extra 199.90 units/s.
 Proving savings still requires bounds on the remaining service
 charge, probe failures and clock error over the full prior.
@@ -1559,6 +1559,16 @@ of deadlines. The grid intercept includes the case where the base
 round trip exceeds the last deadline. For each speaker the proof keeps
 the smaller bound. The two deductions above are already included in
 the first bound and cannot be taken again.
+
+The `clock mixed terms` row shows how the proof uses the mean
+round trip and the expected imbalance between directions. Squaring
+the clock error gives products with the fixed grid allowance. For
+these products the mean delay can be much smaller than its RMS value.
+The [calculation](docs/theorems.md#successive-probe-deadlines) allows
+longer trips to have a wider range of directional splits. In the HiFi
+example this reduces the known clock term from 23.30 to 17.99 ms².
+The reported reduction in sync cost assumes zero remaining clock
+error. It measures a change in the bound on the same playback.
 
 The `probe deadlines` row prices a sequence of longer waits. A reply
 that misses the first deadline can still meet the next one. The

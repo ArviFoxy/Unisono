@@ -464,7 +464,7 @@ section Admitted
 variable [support : TimingSupport pop]
 
 omit support in
-private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
+theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
     0 ≤ admittedRtt i j b θ := by
   unfold admittedRtt
   dsimp only
@@ -472,7 +472,19 @@ private theorem admittedRtt_nonneg (i j : H) (b : ℝ) (θ : HyperSpace H R) :
   · exact PathSample.baseRtt_nonneg _ _ _
   · exact le_rfl
 
-private theorem rtt_first_moment {i j : H} (hij : i ≠ j) :
+/-- Zero the round trip above the admission threshold. The integral
+still uses the whole prior, with no renormalization. -/
+theorem admittedRtt_sq_le {s i : H} (hi : s ≠ i) (b : ℝ) {U : ℝ}
+    (hu : fpBaseRttTruncSq b ≤ U) :
+    (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
+      ∂hyperMeasure) ≤ ENNReal.ofReal U := by
+  refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) hi b).trans
+    (ENNReal.ofReal_le_ofReal hu))
+  refine lintegral_mono fun θ => ?_
+  simp only [admittedRtt, Set.indicator, Set.mem_ofPred_eq]
+  split <;> simp
+
+theorem rtt_first_moment {i j : H} (hij : i ≠ j) :
     ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (PathSample.baseRtt (extractHyper θ) i j) ∂hyperMeasure =
       ENNReal.ofReal (2 * pop.rtt.median * Real.exp (rttLogVariance / 2) *
         standardNormalMass ((rttPrivateLoad : ℝ) / Real.sqrt 2)) := by
@@ -708,6 +720,28 @@ private theorem smallerShare_le {s i : H} (hi : s ≠ i) (p : UnifiedSpace H R) 
   rcases hsp with h|h <;> rw [h] <;> constructor <;> linarith only [hl, hr, sigmoid_add_neg y]
 
 omit support in
+/-- The conditional first absolute moment of the split at fixed path scores.
+Only the auxiliary share uses a Gaussian independent of those scores.
+The spread of the actual split may depend on the round trip. -/
+theorem splitDeviation_mean {s i : H} (hi : s ≠ i) (θ : HyperSpace H R) {m : ℝ}
+    (hm : 0 ≤ m) (hl : ENNReal.ofReal m ≤
+      ∫⁻ x, ENNReal.ofReal (smallerShare pop.splitCap x) ∂gaussianReal 0 1) :
+    (∫⁻ ω : DynSpace H R, ENNReal.ofReal
+        |PathSample.baseSplit (extractHyper θ) (extractDyn ω) s i - 1/2| ∂dynMeasure) ≤
+      ENNReal.ofReal (max 0 (1/2 - m)) := by
+  let f (ω : DynSpace H R) := smallerShare pop.splitCap (ω (.pairSplitG (pairOf s i hi)))
+  have hf : Measurable f := (measurable_smallerShare _).comp (measurable_pi_apply _)
+  rw [← dyn_split_integral (R := R) hi (measurable_smallerShare pop.splitCap)] at hl
+  refine ENNReal.le_of_add_le_add_right ENNReal.ofReal_ne_top ((add_le_add le_rfl hl).trans ?_)
+  rw [← lintegral_add_right _ hf.ennreal_ofReal, ← ENNReal.ofReal_add (le_max_left ..) hm]
+  refine le_trans (b := ∫⁻ _ : DynSpace H R, ENNReal.ofReal (1/2) ∂dynMeasure) ?_ ?_
+  · refine lintegral_mono fun ω => ?_
+    rw [← ENNReal.ofReal_add (abs_nonneg _) (smallerShare_bounds _ _).1, add_comm]
+    exact ENNReal.ofReal_le_ofReal (le_sub_iff_add_le.mp (smallerShare_le hi (θ, ω)))
+  rw [lintegral_const, measure_univ, mul_one]
+  exact ENNReal.ofReal_le_ofReal (sub_le_iff_le_add.mp (le_max_right ..))
+
+omit support in
 private theorem clippedShare_le (dep : Deployment H R) {i : H} (hi : dep.sender ≠ i)
     {room : ℝ} (hr : 0 ≤ room) (p : UnifiedSpace H R) :
     let t := min (room+room) (PathSample.baseRtt (extractHyper p.1) dep.sender i)
@@ -829,13 +863,7 @@ theorem staticOffset_sq_integral_le_refund {s i : H} (hi : s ≠ i) (b : ℝ) {m
       ENNReal.ofReal (max 0 (splitMomentCap pop.splitCap * U - splitCreditSlope pop.splitCap * (m * m / d))) := by
   let k := m / d
   have hk : 0 ≤ k := div_nonneg hm hd.le
-  have ht : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
-      ∂hyperMeasure) ≤ ENNReal.ofReal U := by
-    refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) hi b).trans
-      (ENNReal.ofReal_le_ofReal hu))
-    refine lintegral_mono fun θ => ?_
-    simp only [admittedRtt, Set.indicator, Set.mem_ofPred_eq]
-    split <;> simp
+  have ht := admittedRtt_sq_le (R := R) hi b hu
   let C := splitMomentCap pop.splitCap
   let D := splitCreditSlope pop.splitCap
   have hC : 0 ≤ C := splitMomentCap_nonneg _
@@ -1397,13 +1425,7 @@ private theorem linkSplitCharge_integral {s i : H} (hi : s ≠ i) (b : ℝ) {U :
     let y := ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (linkSplitCharge s i b θ) ∂hyperMeasure
     x ≤ y ∧ y ≤ x + ENNReal.ofReal U * ENNReal.ofReal (splitChargeError pop.splitCap) := by
   dsimp only
-  have ht : (∫⁻ θ : HyperSpace H R, ENNReal.ofReal (admittedRtt s i b θ ^ 2)
-      ∂hyperMeasure) ≤ ENNReal.ofReal U := by
-    refine le_trans ?_ ((unified_baseRtt_sq_trunc_lintegral_le (R := R) hi b).trans
-      (ENNReal.ofReal_le_ofReal hu))
-    refine lintegral_mono fun θ => ?_
-    simp only [admittedRtt, Set.indicator, Set.mem_ofPred_eq]
-    split <;> simp
+  have ht := admittedRtt_sq_le (R := R) hi b hu
   have hm := ((measurable_staticOffset (R := R) s i b).pow_const 2).ennreal_ofReal
   rw [unifiedMeasure, lintegral_prod _ hm.aemeasurable]
   refine ⟨lintegral_mono fun θ => (linkSplitCharge_point hi b θ).1, ?_⟩

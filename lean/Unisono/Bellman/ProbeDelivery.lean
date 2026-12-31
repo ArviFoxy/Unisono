@@ -642,13 +642,8 @@ include hk in
 private theorem known_rate {ds : List ℝ}
     (hf : FitsAll tp ds) (pairs : ℕ) :
     Charge dep (knownPaid dep la c kn r ds pairs) (knownEnergy cfg tp r Real.pi pairs ds) := by
-  have hd := Charge.of_sq (directional_bound dep la c hk r pairs ds)
-    (fun _ => directional_measurable dep la c r pairs ds)
-  have h₀ : 0 ≤ directionalEnergy cfg tp r Real.pi pairs ds := by
-    unfold directionalEnergy
-    split
-    · exact le_rfl
-    · exact mul_self_nonneg _
+  obtain ⟨h₀, hdir⟩ := directional_bound dep la c hk r pairs ds
+  have hd := Charge.of_sq hdir (fun _ => directional_measurable dep la c r pairs ds)
   rw [Real.sq_sqrt h₀] at hd
   have h := (pathPaid_rate dep la c hk r (fun d h => (hf d h).1) pairs).min hd
   have ha := h.add (startupPaid_rate dep la c kn r ds)
