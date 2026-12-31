@@ -300,9 +300,9 @@ theorem short_of_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
   obtain ⟨x,hx,hl,hr,hu⟩ := winning ((max_bounds tp ref xs).2 i hi) hd
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
-theorem witness {ref a b d : ℝ} (ha : ref - span tp ≤ a)
+theorem witness {ref start a b d : ℝ} (ha : start ≤ a)
     (hw : a + 1/4 * kn.syncWin ≤ b) (hb : b ≤ ref)
-    (hd : timelyThroughout dep la c kn p r ref d) :
+    (hd : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     ∃ k t u v y z, ValidPongAt dep la c kn p la (dep.host r) k t u v y z ∧
       a < rs t ∧ rs t < b ∧ ((rh v - rs u) + (rs z - rh y)) / 2 + s * F ≤ d := by
   have hq : a + probeWindow tp ≤ b := by rw [probeWindow_eq]; exact hw
@@ -315,14 +315,12 @@ include hk in
 /-- Prior to admission, cover the minimum RTT actually used by the
 sender. An offset bound alone would only control the sum of directional
 minima, which can come from two different exchanges. -/
-theorem edgeRadius_le_of_timely {ref d : ℝ} {e : AlgEdgeEst ℝ}
+theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
     (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
-    (hs : timelyThroughout dep la c kn p r ref d) :
+    (hw : start ≤ e.refTime - 2 * kn.syncWin)
+    (hs : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     edgeRadius tp e ref ≤ B := by
-  have hw : ref - span tp ≤ e.refTime - 2 * kn.syncWin := by
-    change ref - (kn.syncWin + kn.syncWin + F) ≤ _
-    linarith only [ha]
   obtain ⟨_,_,_,_,_,_,h⟩ := he
   rcases h with ⟨a,hl,hu,h⟩ | ⟨a,b,hl,hm,hu,h⟩
   · have hq : rs a + 1/4 * kn.syncWin ≤ rs a + 1/2 * kn.syncWin := by
@@ -638,6 +636,8 @@ refers to a timely original's header at handover. -/
 inductive ProbeUse
   | timing
   | admission
+  /-- The sender prepared a timely original within the supply deadline. -/
+  | handover (τ : ℝ)
 
 variable (kn) in
 def searchLeft (purpose : ProbeUse) (now : ℝ) : ℝ :=
@@ -645,6 +645,7 @@ def searchLeft (purpose : ProbeUse) (now : ℝ) : ℝ :=
   match purpose with
   | .timing => lo
   | .admission => max lo (now - span tp)
+  | .handover _ => max (max lo (now - span tp)) (now - headerLookback tp)
 
 variable (kn) in
 def searchRight (purpose : ProbeUse) (now : ℝ) : ℝ :=
@@ -652,6 +653,7 @@ def searchRight (purpose : ProbeUse) (now : ℝ) : ℝ :=
   match purpose with
   | .timing => hi
   | .admission => min hi (now + kn.syncWin)
+  | .handover τ => min hi (now + headerAhead cfg tp τ)
 
 variable (kn) in
 omit pop support in
@@ -662,6 +664,14 @@ theorem search_contains (purpose : ProbeUse) (now : ℝ) :
   cases purpose
   · exact ⟨le_rfl,le_rfl⟩
   · exact ⟨le_max_left .., min_le_left ..⟩
+  · exact ⟨le_max_of_le_left (le_max_left ..), min_le_left ..⟩
+
+variable (kn) in
+omit pop support in
+theorem handover_subset (τ now : ℝ) :
+    searchLeft dep la c kn r .admission now ≤ searchLeft dep la c kn r (.handover τ) now ∧
+    searchRight dep la c kn r (.handover τ) now ≤ searchRight dep la c kn r .admission now :=
+  ⟨le_max_left ..,min_le_min le_rfl (add_le_add le_rfl (min_le_left ..))⟩
 
 variable (kn) in
 /-- Some open quarter-window in the possible time window of this source

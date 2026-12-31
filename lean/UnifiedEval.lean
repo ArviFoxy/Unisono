@@ -5689,10 +5689,22 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.slotExposure cfg test 0 load 0 < chance &&
       (slots-1).toFloat * width ≤ ProbeGrid.span test + test.knobs.syncWin &&
       ProbeGrid.span test + test.knobs.syncWin < slots.toFloat * width &&
-      close (ProbeGrid.blockedShare cfg test 0 load inputs 0)
+      close (ProbeGrid.blockedShare cfg test 0 load inputs slots 0)
         (min 1 (slots.toFloat * (2*chance) / (ProbeGrid.attempts test 0 + 1).toFloat)) &&
-      ProbeGrid.selectedRisk test 0 limit 1 1 == 1)
+      ProbeGrid.selectedRisk slots limit 1 1 == 1)
     "double both outage lengths at fixed load to halve new inputs, and count both links on one grid"
+  -- With eight seconds of history per window, a timely observation
+  -- in the last two seconds covers the age of the chosen edge. The
+  -- rest of the history is two windows before that observation.
+  let ahead := fast * (fast + slow + 1)
+  let header := ProbeGrid.headerSlots source test 0 1
+  check (close (ProbeGrid.headerLookback test) 18 &&
+      close (ProbeGrid.headerAhead source test 1) ahead &&
+      close (ProbeGrid.headerAhead source test 8) 8 &&
+      (header-1).toFloat * width ≤ 18 + ahead && 18 + ahead < header.toFloat * width &&
+      header < slots && header < ProbeGrid.headerSlots source test 0 2 &&
+      ProbeGrid.headerSlots source {test with fenceAge := 8} 0 1 == header)
+    "retain the full capture block, the supply deadline and the latest quarter before handover"
   let (stallLoad,stallInputs) := ProbeGrid.routeStallMoments pi gate 6
   let stallExposure := ProbeGrid.slotExposure cfg test 0 stallLoad stallInputs
   let slower :=
@@ -11165,7 +11177,7 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
 Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
 private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
-    (label : String) (pi d : Float) (cut : Fin R → Float) (pairs : Nat)
+    (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
     (fast band available margin outageCost withoutSync knownClock syncCap : Float) : IO Unit := do
   let z (r : Fin R) :=
     let base := probeThreshold cfg p r d
@@ -11220,12 +11232,12 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   -- m and k are analysis parameters. For each requested number of
   -- remaining obstacles, report the best allowance across m.
   let blocked (m : Nat) := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
-    ProbeGrid.blockedShare cfg p d (work r) (starts r) m
+    ProbeGrid.blockedShare cfg p d (work r) (starts r) count m
   for k in [:n] do
     let mut choice : Option (Nat × Float × Float × Float) := none
     for m in [k+1:n+1] do
       let privateShare := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
-        ProbeGrid.selectedRisk p d (z r) m k
+        ProbeGrid.selectedRisk count (z r) m k
       let affected := blocked m
       let after := baseRoom - outageCost * (affected + privateShare)
       unless 0 < count && 0 ≤ meanStarts && 0 ≤ leg && 0 ≤ affected && affected ≤ 1 &&
@@ -11234,7 +11246,7 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       if choice.all (fun v => v.2.2.2 < after) then choice := some (m,affected,privateShare,after)
     if let some (m,a,b,v) := choice then
       let before := speakerMean fun r => if cfg.host r == cfg.sender then 0 else
-        ProbeGrid.blockedShare cfg p d (work r) (oldStarts r) m
+        ProbeGrid.blockedShare cfg p d (work r) (oldStarts r) count m
       unless before.isFinite && a ≤ before do
         throw (IO.userError "Mixture increased the outage allowance")
       IO.println (s!"{label} request exposure at {fmtF (1000*d) 6} ms, history slots {count} " ++
@@ -11248,18 +11260,46 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       let mut joint := 0.0
       let mut withStalls := 0.0
       let mut withoutGate := 0.0
+      let mut headerPrice := 0.0
+      let mut headerStalls := 0.0
+      let mut headerInfo := #[]
       let mut profiles := #[]
       for r in List.finRange R do
         if cfg.host r == cfg.sender then continue
-        let line := ProbeGrid.exposureLine p d (z r) m k
+        let line := ProbeGrid.exposureLine p d (z r) count m k
         let gate := min d (cut r)
         let perSlot := ProbeGrid.legExposure cfg p pi d gate pairs false
         let including := ProbeGrid.legExposure cfg p pi d gate pairs true
         let (marginalWork,marginalStarts) : Float × Float := stallMoments
         let outside := perSlot + ProbeGrid.slotExposure cfg p d marginalWork marginalStarts
-        withStalls := withStalls + ProbeGrid.combinedShare p d including line
-        withoutGate := withoutGate + ProbeGrid.combinedShare p d outside line
-        let part := ProbeGrid.combinedShare p d perSlot line
+        withStalls := withStalls + ProbeGrid.combinedShare count including line
+        withoutGate := withoutGate + ProbeGrid.combinedShare count outside line
+        let slots := ProbeGrid.headerSlots cfg p d (transit r)
+        let row := ProbeGrid.exposureLine p d (z r) slots m k
+        let amount := ProbeGrid.combinedShare slots perSlot row
+        let extended := ProbeGrid.combinedShare slots including row
+        let separate := ProbeGrid.blockedShare cfg p d (work r) (starts r) slots m +
+          ProbeGrid.selectedRisk slots (z r) m k
+        unless 0 < slots && slots ≤ count && [amount,extended,separate].all (fun x => x.isFinite && 0 ≤ x) &&
+            amount ≤ extended && extended ≤ 1 && (amount ≤ separate || agrees amount separate) do
+          throw (IO.userError "Invalid header exposure price")
+        headerPrice := headerPrice + amount
+        headerStalls := headerStalls + extended
+        let mut clearTest := 0
+        let mut coveredAt := n+1
+        for t in [:n+1] do
+          let q := ProbeGrid.exposureTest p d (z r) row slots k t
+          let risk := ProbeGrid.selectedRisk slots (z r) (n-t) q
+          let payment := row.cost t
+          unless k ≤ q && risk.isFinite && payment.isFinite && (risk ≤ payment || agrees risk payment) do
+            throw (IO.userError "Header test exceeds its exposure allowance")
+          if payment ≥ 1 || agrees payment 1 then coveredAt := min coveredAt t
+          else if t == 0 then clearTest := q+1
+        if n > 0 && coveredAt > n then throw (IO.userError "Missing fully covered header row")
+        let ahead := ProbeGrid.headerAhead cfg p (transit r)
+        headerInfo := headerInfo.push (s!"r{r.val} handover ms {fmtF (1000*ahead) 6} slots {slots} " ++
+          s!"fully paid at {coveredAt} other on clear history {clearTest}")
+        let part := ProbeGrid.combinedShare count perSlot line
         unless [line.base,line.slope,part].all (fun x => x.isFinite && 0 ≤ x && x ≤ 1) do
           throw (IO.userError "Invalid affine probe allowance")
         joint := joint + part
@@ -11267,8 +11307,8 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         let mut clean := 0
         for t in [:n+1] do
           let price := line.cost t
-          let required := ProbeGrid.exposureTest p d (z r) line k t
-          let risk := ProbeGrid.selectedRisk p d (z r) (n-t) required
+          let required := ProbeGrid.exposureTest p d (z r) line count k t
+          let risk := ProbeGrid.selectedRisk count (z r) (n-t) required
           unless k ≤ required && risk.isFinite && price.isFinite &&
               (risk ≤ price || agrees risk price) do
             throw (IO.userError "Probe test exceeds its exposure allowance")
@@ -11296,6 +11336,13 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
         s!"extra slots/s {fmtF (fast*(withStalls-joint)) 6} total slots/s {fmtF (fast*withStalls) 6} " ++
         s!"RTT saved slots/s {fmtF (fast*(withoutGate-withStalls)) 6} remaining cost/s {fmtF stallBudget 6} " ++
         "(fresh service, obstacles without MAC stalls and clock overlap open)")
+      headerPrice := headerPrice / R.toFloat
+      headerStalls := headerStalls / R.toFloat
+      IO.println (s!"{label} request header at {fmtF (1000*d) 6} ms, selected {m}/{n} other minimum {k+1} " ++
+        s!"lookback s {fmtF (ProbeGrid.headerLookback p) 6} joint slots/s {fmtF (fast*headerPrice) 6} " ++
+        s!"with stalls slots/s {fmtF (fast*headerStalls) 6} saved slots/s {fmtF (fast*(withStalls-headerStalls)) 6} " ++
+        s!"remaining cost/s {fmtF (baseRoom-outageCost*headerStalls) 6} " ++ String.intercalate ", " headerInfo.toList ++
+        " (fresh service, other obstacles and clock overlap open)")
       if a + b ≥ 1 then break
 
   let mut last := privateRate
@@ -11567,8 +11614,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     let start := (min params.knobs.maxReplyLag params.knobs.maxLat / cfg.blockDur).ceil.toUInt64.toNat
     let usable := (List.finRange R).all fun j => cfg.host j == cfg.sender ||
       (RequestBuffer.syncAge cfg params j (o.transit cfg j) 0 ≤ params.knobs.syncWin &&
-        Float.exp maxClockLogRateK * (Float.exp maxClockLogRateK * cfg.blockDur +
-          supplyDeadline cfg.rate cfg.capBlock 0 (o.transit cfg j)) ≤
+        ProbeGrid.handoverDelay cfg (o.transit cfg j) ≤
         Float.exp maxClockLogRateK * ProbeGrid.remoteLag cfg params j + outputSyncAge cfg params j)
     let cut (r : Fin R) := (gatesBySpeaker.get r).longest
     -- The first grid point covering the wire cutoff avoids paying the
@@ -11610,7 +11656,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"private extremes slots/s {fmtCharge (fast*privateRate) 9} " ++
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
-        reportOrdinaryDrops cfg params label pi d cut pairs fast band available margin outageCost
+        reportOrdinaryDrops cfg params label pi d cut (o.transit cfg) pairs fast band available margin outageCost
           (left - missed*(slow-gross)) knownClock sync
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"

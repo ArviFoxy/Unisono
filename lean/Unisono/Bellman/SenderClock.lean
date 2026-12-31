@@ -210,33 +210,47 @@ private theorem header_state (hR : 0 < R) (b : ℕ) (h : min kn.maxReplyLag kn.m
 /-- The sender admits the actual clock header on block b whenever
 every open quarter of the history has a timely observation. Both
 admission tests use the same edge, even after a later update. -/
-theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
-    (hs : ProbeGrid.timelyThroughout dep la c kn p r (now b) d) :
+theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
+    (hs : ∀ l, now b - ProbeGrid.headerLookback tp ≤ l → l + ProbeGrid.probeWindow tp ≤ now b →
+      ProbeGrid.timely dep la c kn p r d l) :
     (header dep la c hk p r b).ready = true := by
   simp only [ProbeGrid.admits,Bool.and_eq_true] at had
   obtain ⟨⟨⟨hc,hw⟩,hf⟩,hd⟩ := had
   have hw' : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true hw
-  rw [ProbeGrid.probeWindow_eq] at hw'
-  have hw'' : 1/4 * SWin ≤ (tp).fenceAge := hw'
-  have hl : now b - ProbeGrid.span tp ≤ now b - (tp).fenceAge := by
-    change now b - (SWin + SWin + (tp).fenceAge) ≤ _
+  have hl : now b - ProbeGrid.headerLookback tp ≤ now b - ProbeGrid.probeWindow tp := by
+    change now b - (SWin + SWin + ProbeGrid.probeWindow tp) ≤ _
     linarith only [hk.syncWin_pos]
   obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r hl
-    (by linarith only [hw''] : now b - (tp).fenceAge + 1/4 * SWin ≤ now b) le_rfl hs
+    (b := now b) (by rw [ProbeGrid.probeWindow_eq]; exact (sub_add_cancel _ _).le) le_rfl hs
   have htime := (handover_facts dep la c hk p b).1
   have hlt : k < bStep b := hv.step_lt_of_read_lt (by rw [htime]; exact h₂)
   obtain ⟨e,he,he₁,he₂⟩ := latest dep la c p r hv hlt
   rw [htime] at he₂
-  have hage : now b - e.refTime ≤ (tp).fenceAge := by linarith only [h₁,he₁]
+  have hlast : now b - e.refTime ≤ ProbeGrid.probeWindow tp := by linarith only [h₁,he₁]
+  have hage := hlast.trans hw'
+  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - 2*SWin := by
+    change now b - (SWin + SWin + ProbeGrid.probeWindow tp) ≤ _
+    linarith only [hlast]
   have hcov := (tightSyncWinInv_run dep la c hk p la (bStep b)).edges_cov _ _ he
   have hr := ProbeGrid.edgeRadius_le_of_timely dep la c hk p r hcov he₂ hage
-    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hs
+    (le_of_lt (of_decide_eq_true hd)) (of_decide_eq_true hf) hstart hs
   obtain ⟨hs₁,hs₂⟩ := header_state dep la c hk p (Nat.zero_lt_of_lt r.isLt) b (of_decide_eq_true hc)
   unfold header syncInfoFor
   dsimp only
   rw [hs₂,he]
   simp only [Bool.and_eq_true,hs₁,Bool.not_false, and_true]
   exact ⟨decide_eq_true hage,decide_eq_true hr⟩
+
+/-- The older replay test covers this shorter search because the
+fence allows at least a quarter-window at admission. -/
+theorem ready_of_timely (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
+    (hs : ProbeGrid.timelyThroughout dep la c kn p r (now b) d) :
+    (header dep la c hk p r b).ready = true := by
+  refine ready_of_recent dep la c hk p r b had fun l hl hu => hs l ?_ hu
+  simp only [ProbeGrid.admits,Bool.and_eq_true] at had
+  have hw : ProbeGrid.probeWindow tp ≤ (tp).fenceAge := of_decide_eq_true had.1.1.2
+  have h : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp := add_le_add le_rfl hw
+  exact (sub_le_sub_left h _).trans hl
 
 /-- Native replay uses precisely this price on the recorded finite
 list. Dropping a valid observation can only lose the certificate. -/
@@ -262,7 +276,7 @@ local notation "dev" => World.speaker (W) r
 local notation "K" => speakerSampleCount dep p r
 local notation "atB" => boundary dep p r τ
 local notation "price" => ProbeGrid.exchangePrice tp δ
-local notation "fault" => ProbeGrid.admissionFault dep la c kn r start δ p
+local notation "fault" => ProbeGrid.admissionFault dep la c kn r start δ τ p
 
 variable (kn) in
 /-- Sizing checks only. The last check embeds all possible handover
@@ -271,7 +285,7 @@ bound. No assertion here concerns the success of a probe or a command. -/
 def ProbeContract : Prop :=
   dep.host r ≠ dep.sender →
     ProbeGrid.admits cfg tp start price ∧ syncAge cfg tp r τ 0 ≤ kn.syncWin ∧
-      E * (E * (cfg).blockDur + supplyDeadline dep.rate B 0 τ) ≤ E * hard + A
+      ProbeGrid.handoverDelay cfg τ ≤ E * hard + A
 
 omit pop support [Fintype H] [DecidableEq H] in
 private theorem admits_later {b : ℕ} (hb : start ≤ b)
@@ -308,8 +322,8 @@ include hk in
 /-- The age test already pays for the entire delay to handover,
 including the wait to the end of the capture block. -/
 private theorem handover_le_age :
-    E * (E * (cfg).blockDur + supplyDeadline dep.rate B 0 τ) ≤ syncAge cfg tp r τ 0 := by
-  rw [syncAge,lag,AlgConfig.blockDur,capBlock_eq,maxClockLogRateK_eq]
+    ProbeGrid.handoverDelay cfg τ ≤ syncAge cfg tp r τ 0 := by
+  rw [ProbeGrid.handoverDelay,syncAge,lag,AlgConfig.blockDur,capBlock_eq,maxClockLogRateK_eq]
   change E * (E * ((B : ℝ) / dep.rate) + supplyDeadline dep.rate B 0 τ) ≤
     E * (supplyDeadline dep.rate B 0 τ + E * (dep.speakerLead r + (cfg).outBlockDur r) +
       E * (((((0+1)*B+1 : ℕ) : ℝ) / dep.rate) + kn.syncUpdatePeriod))
@@ -335,12 +349,19 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
   have hb : start ≤ b := le_of_not_gt fun h =>
     hstart (hu.trans_le (Nat.mul_le_mul_right B h))
   have hready := admits_later dep la c start δ hb ha
-  refine hn (.inr ⟨b,le_rfl,ht,ready_of_timely dep la c hk p r b hready ?_,by simpa only [Nat.sub_self] using hw⟩)
+  refine hn (.inr ⟨b,le_rfl,ht,ready_of_recent dep la c hk p r b hready ?_,by simpa only [Nat.sub_self] using hw⟩)
   intro l hl' hu'
   obtain ⟨hc₁,hc₂⟩ := hand_span dep la c hk p r τ hl hu ht
   have hlo := ((W).clock dep.sender).strictMono.monotone hc₁
-  have hhand := (unifiedWorld_clock_sub_bounds dep p dep.sender hc₁).2.trans
-    (mul_le_mul_of_nonneg_left hc₂ (Real.exp_pos _).le)
+  simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
+  have hq : ProbeGrid.headerLookback tp ≤ ProbeGrid.span tp :=
+    add_le_add le_rfl (of_decide_eq_true hready.1.1.2)
+  have hleft := (sub_le_sub hlo hq).trans hl'
+  have hhand : ((W).clock dep.sender).read (hand b) - ((W).clock dep.sender).read (cap n) ≤
+      ProbeGrid.handoverDelay cfg τ := by
+    rw [ProbeGrid.handoverDelay,maxClockLogRateK_eq,capBlock_eq]
+    exact (unifiedWorld_clock_sub_bounds dep p dep.sender hc₁).2.trans
+      (mul_le_mul_of_nonneg_left hc₂ (Real.exp_pos _).le)
   have hhi := hhand.trans hm
   have hwin := hhand.trans ((handover_le_age dep la c hk r τ).trans hw)
   have hnA : 0 ≤ A := by
@@ -351,12 +372,12 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
         (div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le)) hf.le) hrt.le)) hf.le
   have hnE := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
-  by_contra hq
-  refine hs ⟨l,max_le ?_ ?_,le_min ?_ ?_,hq⟩
-  · linarith only [hlo,hl',hnA,hnE]
-  · exact (sub_le_sub_right hlo _).trans hl'
+  by_contra hfail
+  refine hs ⟨l,max_le (max_le ?_ hleft) ((sub_le_sub_right hlo _).trans hl'),
+    le_min ?_ ?_,hfail⟩
+  · linarith only [hleft,hnA,hnE]
   · linarith only [hhi,hu']
-  · exact hu'.trans (sub_le_iff_le_add'.mp hwin)
+  · exact hu'.trans (sub_le_iff_le_add'.mp (le_min hwin hhand))
 
 omit [Fintype H] in
 private theorem frame_duration (i : ℕ) :
@@ -432,7 +453,7 @@ section Rates
 variable [Fintype H] (τs : Fin R → ℝ) (start : ℕ) (δ : Fin R → ℝ)
 local notation "U" => UnifiedSpace H R
 local notation "fast" => ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate)
-local notation "faults" => (fun j => ProbeGrid.admissionFault dep la c kn j start (δ j))
+local notation "faults" => (fun j => ProbeGrid.admissionFault dep la c kn j start (δ j) (τs j))
 local notation "noHeader" => unconfirmed dep la c hk τs
 local notation "avg" => (R : ℝ≥0∞)⁻¹
 
@@ -474,9 +495,10 @@ private theorem unconfirmed_le_outage (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits t
     longRun (fun t => Erasure.expectedCount
       (fun j ω => if skip j ω then 0 else noHeader t j ω)) ≤
     fast * ProbeGrid.frameRate dep
-      (fun j ω n => if skip j ω then 0 else ProbeGrid.admissionOutage dep la c kn j (δ j) ω n) := by
+      (fun j ω n => if skip j ω then 0 else
+        ProbeGrid.admissionOutage dep la c kn j (δ j) ω n (.handover (τs j))) := by
   refine le_trans ?_ (mul_le_mul_of_nonneg_left
-    (ProbeGrid.admissionFault_rate dep la c hk hR start hf skip) zero_le)
+    (ProbeGrid.admissionFault_rate dep la c hk hR start τs hf skip) zero_le)
   unfold ProbeGrid.frameRate ProbeGrid.totalRate
   refine le_trans ?_ (longRun_const_mul_le ENNReal.ofReal_ne_top _)
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
@@ -487,12 +509,13 @@ private theorem unconfirmed_le_outage (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits t
 /-- The unresolved rate concerns delivery of probes only. No estimate,
 header bit or playback success appears in the charge. -/
 def probeDebit (kn : TightKnobs ℝ) :=
-  fast * ProbeGrid.frameRate dep (fun j => ProbeGrid.admissionOutage dep la c kn j (δ j))
+  fast * ProbeGrid.frameRate dep (fun j ω n =>
+    ProbeGrid.admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))
 
 /-- Bound the cost of a missing clock over the complete prior by the
 rate of probe outages. -/
 theorem unconfirmedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) :
-    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c δ kn := by
+    unconfirmedRate dep la c hk τs ≤ probeDebit dep la c τs δ kn := by
   simpa only [ite_false,unconfirmedRate,probeDebit] using
     unconfirmed_le_outage dep la c hk τs start δ hc hR hf (fun _ _ => False)
 
@@ -502,11 +525,11 @@ variable (cuts : Fin R → Transit.Gates ℝ)
 not already paid the full quota. -/
 def exposedDebit (kn : TightKnobs ℝ) :=
   fast * ProbeGrid.frameRate dep (fun j ω n => if ProbeGrid.covered dep j (cuts j).longest ω
-    then 0 else ProbeGrid.admissionOutage dep la c kn j (δ j) ω n)
+    then 0 else ProbeGrid.admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))
 
 theorem exposedRate_le (hR : 0 < R) (hf : ∀ j, ProbeGrid.Fits tp (δ j)) :
     longRun (fun t => Erasure.expectedCount (exposed dep la c hk τs cuts t)) ≤
-      exposedDebit dep la c δ cuts kn := by
+      exposedDebit dep la c τs δ cuts kn := by
   refine le_trans ?_ (unconfirmed_le_outage dep la c hk τs start δ hc hR hf
     (fun j ω => ProbeGrid.covered dep j (cuts j).longest ω))
   refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)

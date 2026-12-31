@@ -4410,17 +4410,19 @@ estimator, and the time available to keep the header fresh through the
 request (`RequestBuffer.ProbeContract`). These are inequalities on the
 known parameters.
 
-At handover, look back over two synchronization windows plus the
-maximum allowed age of an estimate. Suppose every open interval of
-length `syncWin / 4` in this history contains a valid reply whose
-half round-trip time plus the allowed drift is below the admission
-budget. `ready_of_timely` shows that after the schedule timeout the
-actual sender marks the audio header ready. A newer reply may replace
-an earlier one. The proof tracks both the latest timestamp and the
+At handover, look back over two synchronization windows plus one
+quarter-window. Suppose every open interval of length `syncWin / 4`
+in this history contains a valid reply whose half round-trip time
+plus the allowed drift is below the admission budget.
+`ready_of_recent` shows that after the schedule timeout the actual
+sender marks the audio header ready. A newer reply may replace an
+earlier one. The proof tracks both the latest timestamp and the
 minimum round-trip time in the estimator's completed window.
 
-In a replay, `byProbes` subdivides the history into half-open cells of
-length `syncWin / 8`. Every open quarter contains a complete cell,
+The replay test `ready_of_timely` still allows the maximum fence age
+in place of the last quarter. This covers at least as much history.
+`byProbes` subdivides it into half-open cells of length `syncWin / 8`.
+Every open quarter contains a complete cell,
 even when its left endpoint is on the grid. `ProbeGrid.timely_of_cells`
 therefore certifies the sliding condition from a finite log. An empty
 replay cell can lose this certificate even when every quarter still
@@ -4559,10 +4561,11 @@ Here ξ_pair is the larger network score of the two endpoints and
 G_regime is that direction's Gaussian drop draw for the regime. Let
 W be the synchronization window and F the maximum fence age.
 A timely original is handed over after capture and within W on the
-sender clock, by the existing header age check. Its history reaches
-back 2W + F from handover. Thus all sends for admission fall between
-2W + F before capture and W after capture. The clock error at actual
-playback still uses the longer search interval.
+sender clock, by the existing header age check. The ordinary drop
+bound allows 2W + F before capture and W after capture. This covers
+the [shorter header search](#which-probes-can-affect-a-timely-header)
+as well. The clock error at actual playback still uses its own longer
+search interval.
 
 The true-time width Wⱼ = E × (3W + F) + E / f + τₚ covers that
 history, one source period and the wait for release. For any βⱼ ≥ 0,
@@ -4966,7 +4969,8 @@ count the same failures twice.
 
 Fix a remote speaker and suppress its index. Let w be the length of
 an attempt on the sender clock. Use the same lattice for every
-quarter in the admission history of one capture. Start at offset
+quarter in the admission history of one capture. For the full
+admission history, start at offset
 −(2 × syncWin + fenceAge) and advance by w. There are U possible
 starts, and every failed quarter contains N consecutive attempts.
 
@@ -5088,7 +5092,8 @@ count 1 / (N − m + 1) is a sufficient slope, so s is no larger.
 including the residual, never exceeds the separate calculation.
 [`Transit.settledBetween_add_exposure_le`, `controller_add_exposure_le`
 and `excess_le_exposure`](../lean/Unisono/Bellman/Transit.lean) take
-the smaller of two bounds of the form
+the minimum over both histories, each with and without the MAC
+stall allowance. Each bound has the form
 
     H = c.missed × f × E ×
         (meanⱼ(pathBandⱼ + dropShareⱼ + Jⱼ) + O).
@@ -5149,7 +5154,7 @@ reaches the interface within the slot. Any remaining late arrival
 then has zero MAC backlog at the actual release time.
 
 The new count can leave fewer clear attempts and change the threshold
-t. [`admissionOutage_le_exposure`](../lean/Unisono/Bellman/ProbeExposure.lean)
+t. For each history, [`historyShare`](../lean/Unisono/Bellman/ProbeExposure.lean)
 therefore compares the two full sums, each with its own O. Taking the
 smaller explicit charge and the smaller residual separately would
 need another proof.
@@ -5163,9 +5168,55 @@ test for savings is approximately
 
     S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 8,311.37.
 
-All three terms remain open. These allowances are in equivalent
-output slots or cost units, independent of how missed samples are
-grouped.
+#### Which probes can affect a timely header?
+
+Write W for the synchronization window, Q = W / 4 and F for the
+maximum fence age. At handover time h on the sender clock, a timely
+reply in (h − Q, h) puts the latest estimator update in (h − Q, h].
+This still holds if the sender replaced that reply. The stored edge
+needs at most two windows before the update for its round-trip check.
+Hence [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
+only needs replies going back 2W + Q. The original age test Q ≤ F
+still applies.
+
+For speaker j let τⱼ be the transit budget for an original, separate
+from the probe budget τₚ. A frame can wait at most E × b/f for the
+rest of its capture block. The supply deadline then allows b/(Ef) + τⱼ
+after the final capture. A timely original has already been handed
+over by that deadline. Converting to sender time gives
+
+    Dⱼ = min(W, E × (E × b/f + b/(Ef) + τⱼ))
+    Uⱼ = floor((2W + Q + Dⱼ) / w) + 1.
+
+Here b is the capture block size and w the attempt length. Use the
+grid starting 2W + Q before capture with Uⱼ slots. Keep the same N
+attempts per quarter. The ordinary drop allowance still uses the full
+history. [`handoverOutage_le`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+shows that every failed quarter in the new search also lies in the
+old search. The startup blocks still contribute zero in the long run.
+
+Changing the grid can move a queue mark onto a different attempt or
+change which private draws get selected. Recompute A, the packet
+price, the threshold and the residual on each grid.
+[`admissionOutage_le_exposure`](../lean/Unisono/Bellman/ProbeExposure.lean)
+keeps the smaller complete bound. This preserves the old guarantee
+without assuming that a shorter grid always reduces the residual.
+
+In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 14.286 ms, W = 15 s
+and F = 6 s. The Float `request header` row gives Dⱼ ≈ 25.013 ms.
+The history shrinks from 51 s to about 33.775 s, so Uⱼ falls from
+446 to 296. At m = 9 and k = 0, the allowance for queues and private
+draws is 3,146.75 slots/s without stalls and 4,265.56 slots/s with
+stalls. For the latter calculation, a remaining failure needs at least
+eleven other obstructions when A = 0. At A ≥ 27 the allowance covers
+the entire failure. With the corresponding residual O_header the
+sufficient test for savings becomes
+
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 10,464.94.
+
+All three terms remain open. The change of 2,153.57 equivalent
+slots/s is in the explicit allowance. It does not measure playback
+misses or establish a reduction of that size in the optimality gap.
 
 **Reading the replay diagnostics.** A zero service deficit means the
 earlier allowances covered that part of the loss. A gap can still occur.

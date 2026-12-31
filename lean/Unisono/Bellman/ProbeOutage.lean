@@ -988,11 +988,12 @@ private theorem riseScan_of_levels (p : U) {h B l : ℝ} {n j : ℕ} {levels : F
 
 /-- Disjoint failures witnessed while both directed link queues
 are empty, on a route inside both cutoffs. -/
-def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (stalls : Bool := false) : Prop :=
+def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (stalls : Bool := false)
+    (purpose : ProbeUse := .admission) : Prop :=
   j₀ ≠ i₀ ∧ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut ∧
   ∀ forward ≤ d, ∃ (l : ℝ) (other : Finset ℝ),
-    searchLeft dep la c kn r .admission ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
-    l + probeWindow tp ≤ searchRight dep la c kn r .admission
+    searchLeft dep la c kn r purpose ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
+    l + probeWindow tp ≤ searchRight dep la c kn r purpose
       ((rs p) ((unifiedWorld dep p).source.capture n)) ∧
     count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other stalls
 

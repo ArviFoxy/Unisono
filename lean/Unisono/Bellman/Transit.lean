@@ -859,7 +859,7 @@ variable (start : ℕ) (δ : Fin R → ℝ)
 
 local notation "probeCost" => jointAllowance dep τs cuts la c hk
   (RequestBuffer.freshTarget dep la c hk τs cuts)
-local notation "probeBill" => (c.missed : ℝ≥0∞) * RequestBuffer.exposedDebit dep la c δ cuts kn
+local notation "probeBill" => (c.missed : ℝ≥0∞) * RequestBuffer.exposedDebit dep la c τs δ cuts kn
 
 /-- Each unconfirmed opportunity is charged to a distinct capture
 frame. The remaining probe outage rate involves only the paths of the
@@ -868,7 +868,7 @@ theorem probe_buffer_rate
     (hcells : ∀ j, RequestBuffer.ProbeContract dep la c kn j (τs j) start (δ j))
     (hδ : ∀ j, ProbeGrid.Fits tp (δ j)) (pairs : ℕ) :
     frac * ENNReal.ofReal slow -
-      (RequestBuffer.probeDebit dep la c δ kn +
+      (RequestBuffer.probeDebit dep la c τs δ kn +
         (debit dep τs cuts pairs + ENNReal.ofReal (Callback.erasureLimit dep a))) ≤
     frameRate (RequestBuffer.freshAvailable dep la c hk τs) :=
   (tsub_le_tsub_left (add_le_add (RequestBuffer.unconfirmedRate_le dep la c hk τs start δ
@@ -925,9 +925,13 @@ local notation "attemptBill" pairs:max => (c.missed : ℝ≥0∞) *
 omit hcut hc hb hp hfit in
 include hk in
 private theorem probeBill_le (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ (z j).limit) (pairs : ℕ) :
-    probeBill ≤ attemptBill pairs :=
-  mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le dep la c kn hk δ
-    (fun j => (cuts j).longest) z hR hd hz pairs) _) _
+    probeBill ≤ attemptBill pairs := by
+  refine mul_le_mul_right (mul_le_mul_right (le_trans ?_ (ProbeGrid.admissionOutage_le dep la c kn hk δ
+    (fun j => (cuts j).longest) z hR hd hz pairs)) _) _
+  refine ProbeGrid.frameRate_mono dep fun j ω n => ?_
+  split
+  · exact zero_le
+  exact ProbeGrid.handoverOutage_le dep la c kn j (δ j) (τs j) ω n
 
 omit hp in
 /-- In the settled part of betweenLoss only short routes with a failed
@@ -942,7 +946,7 @@ theorem settledBetween_add_attempts_le
       (probeCost pairs ratio h + attemptBill pairs) :=
   (settledBetween_add_probes_le dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ
     pairs hr hh clip n).trans (add_le_add le_rfl (add_le_add le_rfl
-      (probeBill_le dep cuts hR la c hk δ z hd hz pairs)))
+      (probeBill_le dep τs cuts hR la c hk δ z hd hz pairs)))
 
 /-- Charge the same propagation band, private draws and remaining
 failed attempts to the full long-run cost of the implemented controller. -/
@@ -955,7 +959,7 @@ theorem controller_add_attempts_le
       (probeCost pairs ratio h + attemptBill pairs + late) :=
   (controller_add_probes_le dep τs cuts hcut hc hR la c hk hb hp hfit start δ hcells hδ
     pairs hr hh).trans (add_le_add le_rfl (add_le_add (add_le_add le_rfl
-      (probeBill_le dep cuts hR la c hk δ z hd hz pairs)) le_rfl))
+      (probeBill_le dep τs cuts hR la c hk δ z hd hz pairs)) le_rfl))
 
 variable (limit β screen α : Fin R → ℝ) (maxQuiet width : Fin R → ℕ)
 local notation "physicalBill" pairs:max => (c.missed : ℝ≥0∞) *
@@ -1100,7 +1104,7 @@ include hd hz hβ
 
 local notation "exposureBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.exposureShare dep la c kn δ (fun j => Gates.longest (cuts j))
+    ProbeGrid.exposureShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
       limit β selected maxQuiet pairs)
 
 omit hp in
@@ -1109,14 +1113,14 @@ private theorem receiver_add_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ra
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (bufferMin pairs ratio h + exposureBill pairs) :=
   receiver_add_priced dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs hr hh
-    (mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le_exposure dep la c kn hk δ
+    (mul_le_mul_right (mul_le_mul_right (ProbeGrid.admissionOutage_le_exposure dep la c kn hk τs δ
       (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs) _) _)
 
 omit hp in
-/-- Price link outages and private draws jointly in one admission
-history. Each remaining charge requires at least maxQuiet+1 failed
-attempts away from both link queues. The actual outage count can
-increase this threshold. -/
+/-- Price link outages and private draws jointly. Compare the full
+admission history with the one ending at the supply deadline. Each
+remaining charge needs at least maxQuiet+1 failed attempts away from
+both link queues. The actual outage count can raise this threshold. -/
 theorem settledBetween_add_exposure_le (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ratio) (hh : 0 ≤ h)
     (clip : ℝ≥0) (n : ℕ → ℕ) :
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + frac * gross ≤
@@ -1163,7 +1167,7 @@ private theorem receiver_add_buffer_min (pairs : ℕ) {ratio h : ℝ} (hr : 0 < 
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (bufferMin pairs ratio h + physicalBill pairs) := by
   have hb' : probeBill ≤ physicalBill pairs :=
-    (probeBill_le dep cuts hR la c hk δ (fun j => .repeated (limit j) (maxQuiet j) (width j))
+    (probeBill_le dep τs cuts hR la c hk δ (fun j => .repeated (limit j) (maxQuiet j) (width j))
       hd hz pairs).trans (attempts_le_physical dep cuts hR la c hk δ limit β screen α maxQuiet width hd hβ hy hα pairs)
   exact receiver_add_priced dep τs cuts hcut hc hR la c hk hb hfit start δ
     hcells hδ hf ht pairs hr hh hb'

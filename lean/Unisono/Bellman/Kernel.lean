@@ -2546,6 +2546,27 @@ def routeOutageStarts (pi bound : K) (pairs : Nat) : K :=
   let terms := sAdd (outageMixTerm pi bound pairs half) (outageMixTerm pi bound pairs (sNeg half))
   sMin (separateOutageStarts pi bound pairs) (sMul queueModulationRatio (sDiv terms two))
 
+/-- A reply strictly inside the last quarter puts the latest sender
+update within one quarter of handover. Its edge certificate looks back
+two sync windows from that update. -/
+def headerLookback (p : DerivedParams K) : K :=
+  sAdd (sAdd p.knobs.syncWin p.knobs.syncWin) (probeWindow p)
+
+/-- A timely original must be handed over by its supply deadline.
+Convert the remaining capture block and deadline to sender seconds. -/
+def handoverDelay (cfg : AlgConfig H R K) (τ : K) : K :=
+  let e := sExp maxClockLogRateK
+  sMul e (sAdd (sMul e cfg.blockDur) (supplyDeadline cfg.rate cfg.capBlock s0 τ))
+
+def headerAhead (cfg : AlgConfig H R K) (p : DerivedParams K) (τ : K) : K :=
+  sMin p.knobs.syncWin (handoverDelay cfg τ)
+
+/-- A single lattice across all admissible header times for this
+speaker. Include the left endpoint in the count. -/
+def headerSlots (cfg : AlgConfig H R K) (p : DerivedParams K) (d τ : K) : Nat :=
+  let length := sAdd (headerLookback p) (headerAhead cfg p τ)
+  AlgScalar.floorNat (sDiv length (attemptSpan p d)) + 1
+
 /-- All possible probe slots between the left admission horizon
 and one sync window after capture, on the sender clock. -/
 def admissionSlots (p : DerivedParams K) (d : K) : Nat :=
@@ -2592,16 +2613,16 @@ def legExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (pi d bound : K)
 /-- Keep m attempts with no link outage. If fewer exist, at least
 N-m+1 slots are affected. The same slot may occur in many overlapping
 quarters, so charge it once in the entire admission history. -/
-def blockedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) (m : Nat) : K :=
+def blockedShare (cfg : AlgConfig H R K) (p : DerivedParams K) (d load rate : K) (slots m : Nat) : K :=
   let leg := slotExposure cfg p d load rate
-  let all := sMul (AlgScalar.ofNat (admissionSlots p d)) (sAdd leg leg)
+  let all := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sDiv all (AlgScalar.ofNat (attempts p d - m + 1)))
 
 /-- On the remaining histories select slots before inspecting private
 packet draws. Only possible quarter starts need a union bound. -/
-def selectedRisk (p : DerivedParams K) (d z : K) (m k : Nat) : K :=
+def selectedRisk (slots : Nat) (z : K) (m k : Nat) : K :=
   let tail := quietTail (trialRisk (.retry z)) m k
-  sMin s1 (sMul (AlgScalar.ofNat (admissionSlots p d)) tail)
+  sMin s1 (sMul (AlgScalar.ofNat slots) tail)
 
 /-- The same lattice is used for all starts in one history. A row of
 the probability bound for every possible number of exposed slots
@@ -2623,10 +2644,10 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
 /-- m sets the intercept at the old packet allowance. N is the
 number of attempts guaranteed in any failed quarter. The maximum
 at zero exposure avoids any reliance on numeric monotonicity. -/
-def exposureLine (p : DerivedParams K) (d z : K) (m k : Nat) : ExposureLine K :=
+def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat) : ExposureLine K :=
   let n := attempts p d
-  let risk (a : Nat) := selectedRisk p d z (n-a) k
-  let base := sMax (selectedRisk p d z m k) (risk 0)
+  let risk (a : Nat) := selectedRisk slots z (n-a) k
+  let base := sMax (selectedRisk slots z m k) (risk 0)
   ⟨base, coverSlope base risk n⟩
 
 /-- Increase the required number of other failures when the same
@@ -2636,14 +2657,14 @@ def raiseTest (budget : K) (risk : Nat → K) (k : Nat) : Nat → Nat
   | j+1 => if AlgScalar.le (risk (k+j+1)) budget then k+j+1 else
       raiseTest budget risk k j
 
-def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (k a : Nat) : Nat :=
+def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (slots k a : Nat) : Nat :=
   let clear := attempts p d - a
-  raiseTest (line.cost a) (selectedRisk p d z clear) k (clear - k)
+  raiseTest (line.cost a) (selectedRisk slots z clear) k (clear - k)
 
 /-- Bound on the mean combined payment for the link queues and the
 packet draws. The input is the per-direction exposure bound. -/
-def combinedShare (p : DerivedParams K) (d leg : K) (line : ExposureLine K) : K :=
-  let touches := sMul (AlgScalar.ofNat (admissionSlots p d)) (sAdd leg leg)
+def combinedShare (slots : Nat) (leg : K) (line : ExposureLine K) : K :=
+  let touches := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sAdd line.base (sMul line.slope touches))
 
 /-- Charge the time either directed outage queue spends draining in

@@ -1031,9 +1031,9 @@ theorem covered_measurable (cut : ℝ) : MeasurableSet {ω | covered dep r cut �
 variable (kn) in
 /-- A capture frame for which the sender's probe history may fail
 to support admission. The first `start` blocks are charged in full. -/
-def admissionFault (start : ℕ) (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
+def admissionFault (start : ℕ) (δ τ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ (n < start * dep.devBlockSize none ∨
-      TooSlow dep la c kn ω r .admission (exchangePrice tp δ) n) then 1 else 0
+      TooSlow dep la c kn ω r (.handover τ) (exchangePrice tp δ) n) then 1 else 0
 
 variable (kn) in
 private def admissionPrefix (start : ℕ) (ω : U) :=
@@ -1053,13 +1053,28 @@ private theorem admissionStartup_rate (start : ℕ) :
 variable (kn) in
 /-- Duration-weighted share of frames with a failed exchange at every
 possible start of one quarter. This tests packet sends and deliveries only. -/
-def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
-  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r .admission δ n then 1 else 0
+def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) (purpose : ProbeUse := .admission) : ℝ≥0∞ :=
+  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r purpose δ n then 1 else 0
+
+variable (kn) in
+/-- The existing drop and queue bounds can use the larger search
+interval. This implication requires no stationarity of probe times. -/
+theorem handoverOutage_le (δ τ : ℝ) (ω : U) (n : ℕ) :
+    admissionOutage dep la c kn r δ ω n (.handover τ) ≤
+      admissionOutage dep la c kn r δ ω n := by
+  unfold admissionOutage
+  split
+  · next h =>
+    obtain ⟨hr,l,hl,hu,hx⟩ := h
+    have hs := handover_subset dep la c kn r τ
+      (((world ω).clock dep.sender).read ((world ω).source.capture n))
+    rw [ite_eq_left ⟨hr,l,hs.1.trans hl,hu.trans hs.2,hx⟩]
+  exact zero_le
 
 include hk in
-private theorem admission_paid [Fintype H] (start : ℕ) {δ : ℝ} (hf : Fits tp δ) (n : ℕ) :
-    admissionFault dep la c kn r start δ p n ≤ admissionStartup dep la c kn r start p n +
-      admissionOutage dep la c kn r δ p n := by
+private theorem admission_paid [Fintype H] (start : ℕ) {δ τ : ℝ} (hf : Fits tp δ) (n : ℕ) :
+    admissionFault dep la c kn r start δ τ p n ≤ admissionStartup dep la c kn r start p n +
+      admissionOutage dep la c kn r δ p n (.handover τ) := by
   unfold admissionFault
   split
   · next h =>
@@ -1081,15 +1096,15 @@ private theorem admission_paid [Fintype H] (start : ℕ) {δ : ℝ} (hf : Fits t
 include hk in
 /-- The startup prefix vanishes even for unbounded initial delays.
 An eligible exchange clears the signed RTT test on every trajectory. -/
-theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) {δ : Fin R → ℝ}
+theorem admissionFault_rate [Fintype H] (hR : 0 < R) (start : ℕ) (τs : Fin R → ℝ) {δ : Fin R → ℝ}
     (hf : ∀ j, Fits tp (δ j)) (skip : Fin R → U → Prop) :
-    frameRate dep (fun j ω n => if skip j ω then 0 else admissionFault dep la c kn j start (δ j) ω n) ≤
-      frameRate dep (fun j ω n => if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n) := by
+    frameRate dep (fun j ω n => if skip j ω then 0 else admissionFault dep la c kn j start (δ j) (τs j) ω n) ≤
+      frameRate dep (fun j ω n => if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j))) := by
   have hb := Charge.mean hR (fun j => admissionStartup_rate dep la c kn j start)
   refine (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-    ∑ j, if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n)
+    ∑ j, if skip j ω then 0 else admissionOutage dep la c kn j (δ j) ω n (.handover (τs j)))
     (y := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, if skip j ω then 0 else admissionFault dep la c kn j start (δ j) ω n) hb ?_).trans_eq ?_
+      ∑ j, if skip j ω then 0 else admissionFault dep la c kn j start (δ j) (τs j) ω n) hb ?_).trans_eq ?_
   swap
   · rw [mean_zero,ENNReal.ofReal_zero,zero_add]
     rfl

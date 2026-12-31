@@ -792,8 +792,8 @@ The [`request exposure` and `request combined` rows](docs/theorems.md#probe-slot
 price a failed clock check. In the HiFi example at 14.29 ms, each
 quarter of the synchronization window contains 31 opportunities
 for a probe and reply. Different quarters can overlap. The proof
-counts affected opportunities on one grid of 446 slots covering
-the entire history. The receiver never sees the grid or the outages.
+first counts affected opportunities on one grid of 446 slots covering
+51 seconds. The receiver never sees the grid or the outages.
 
 The `exposure` calculation sets aside nine attempts clear of link
 outages. If fewer than nine are available, at least 23 slots were
@@ -818,13 +818,20 @@ example this costs an additional 1,683.60 slots/s, bringing the total
 to 6,419.12 slots/s. Counting stalls on routes already covered by the
 round-trip allowance would add another 11,784.70 slots/s.
 
+The [`request header` rows](docs/theorems.md#which-probes-can-affect-a-timely-header)
+use the time when the sender must prepare a timely original's clock
+header. In this example, that happens within 25.013 ms of capture.
+A timely reply in the last quarter also limits how far back the
+sender's estimate can reach. This leaves 296 slots to check, still
+with 31 attempts per quarter. Including stalls, the allowance falls
+from 6,419.12 to 4,265.56 slots/s.
+
 These are proof allowances evaluated in Float. See `Playback` for
-simulated misses. With stalls included, the remaining obstructions,
-unused fresh audio and excess clock error must together cost less
-than 8,311.37 units/s to prove savings over silence. The earlier
-calculation leaves 9,994.97 units/s and still has to cover stalls.
-The proof takes the smaller of the two complete bounds. Both have
-unresolved costs.
+simulated misses. To prove savings over silence in this example,
+unused fresh audio, the remaining probe failures and excess clock
+error together must cost less than 10,464.94 units/s. Changing the
+grid changes which failures remain. The proof compares all four
+complete bounds, each with its own unresolved costs.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
