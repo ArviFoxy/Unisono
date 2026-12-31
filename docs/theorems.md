@@ -2843,18 +2843,30 @@ d = min(Lⱼ, exp(−κ) T (1/2 − |f − 1/2|))
 Sⱼ² − (Sⱼ − d)² = (2 Sⱼ − d) d.
 ```
 
-[The propagation proof](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
-bounds the smaller fraction from below by a function of the independent
-Gaussian split innovation. The directional spread can still depend on
-RTT. At cap x ≥ 0 the smaller fraction is at most half, so even a path
-with T > 2x contributes the capped RTT 2x to this lower estimate.
-For CDF resolution n the [shared kernel](../lean/Unisono/Bellman/Kernel.lean)
-uses the following lower bounds, both zero at a zero cap.
+Let a be `splitCap` and G the independent standard Gaussian draw for
+the directional split. The spread of the log odds can depend on T,
+but it is at most a. For q = exp(−a |G| / 2),
+[the smaller fraction](../lean/Unisono/Solutions/Adaptive/UnifiedTightStatic.lean)
+is therefore at least q²/(1 + q²) on every path. Cauchy–Schwarz gives
+a lower bound on its mean of (E q)²/(1 + E q²).
+
+[`foldedLaplace_bounds`](../lean/Unisono/Bellman/Forward.lean) bounds
+M(t) = E exp(−t |G|) = 2 exp(t²/2) Φ(−t) for t ≥ 0. In the outer tails
+the exponential cancels against the density factor in the Gaussian
+tail bounds before numerical evaluation. Write M₋ and M₊ for the
+lower and upper estimates at CDF resolution n. The
+[shared kernel](../lean/Unisono/Bellman/Kernel.lean) keeps the stronger
+of the moment estimate and the RMS estimate.
 
 ```text
+s = max(0, 1/2 − √splitMomentCap(a), M₋(a/2)² / (1 + M₊(a)))
 J(b) = admittedRttMeanLower(π, b, n) + b longRttMass(π, b, n)
-m(x) = exp(−κ) J(2x) max(0, 1/2 − √splitMomentCap(splitCap)).
+m(x) = exp(−κ) J(2x) s.
 ```
+
+Only the lower estimate q²/(1 + q²) needs to be independent of T.
+It is at most half, so at cap x ≥ 0 even a path with T > 2x contributes
+the capped RTT 2x to the product. Both J and m vanish at a zero cap.
 
 Write D for the deduction before clipping. For each path, twice the
 integral of min(x, D) from 0 to Lⱼ equals (2 Lⱼ − d) d. Add 2 Zⱼ d
@@ -4915,25 +4927,25 @@ The following Float examples using S_fresh include that switch price
 in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 33,299.73 cost units/s before sync.
-C_sync(0) uses 17,654.33. This leaves 15,645.40 units/s. With the
+`request separate` line leaves 33,299.78 cost units/s before sync.
+C_sync(0) uses 17,568.22. This leaves 15,731.56 units/s. With the
 second threshold at 26/33 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-16,023.01 cost units/s.
+16,109.17 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
 At width 15, the same second threshold costs 1.666 slots/s for private
 draws and 141.415 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 16,021.16 cost units/s. O_physical now requires
+The budget falls to 16,107.32 cost units/s. O_physical now requires
 failures spanning more than 1.58084 s, up from 0.79042 s. This change
 helps if the reduction in the physical failure charge exceeds the extra
-1.85 cost units/s. Width 24 leaves just 1,491.37 cost units/s. Width 25
+1.85 cost units/s. Width 24 leaves just 1,577.53 cost units/s. Width 25
 exhausts the budget even with the best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 117.611 ms². These Float values describe the
+on Z would be about 118.057 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -5090,12 +5102,12 @@ failures, `request sustained` selects width 20 and a second threshold
 of 27/33. At gⱼ ≈ 2.145 s and A ≈ 51.077 s, the cutoff reduces
 the work bound from 0.004148 to 0.001199 s/s in each direction.
 The allowance drops by 6,742.37 to 2,741.72 slots/s at this same
-width. This leaves 13,103.01 of the 15,844.73 cost units/s on the
+width. This leaves 13,189.17 of the 15,930.89 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 7,875.78 cost units/s at width 21. These are Float evaluations
+leaves 7,961.95 cost units/s at width 21. These are Float evaluations
 of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 13,103.01.
+were below 13,189.17.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -5166,14 +5178,14 @@ retains the requirement for every split of the deadline.
 The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
 paid steps and the HiFi deadline of 12.857143 ms, the 30/33 screen
-leaves 15,489.92 cost units/s. A duration of 677.50 ms charges
-8,682.13 slots/s and leaves 6,807.80 cost units/s. Here
+leaves 15,576.08 cost units/s. A duration of 677.50 ms charges
+8,682.13 slots/s and leaves 6,893.96 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
 The cover uses 14 windows of 7.503772 s each. If S_fresh, O_other
 and the extra sync cost were zero, the remaining budget would require
-the mean of pⱼ to be below 1.012558% for this certificate. This is a break-even
+the mean of pⱼ to be below 1.025374% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -5328,11 +5340,11 @@ costs 4,082.35 slots/s. It requires twelve other failures at A = 0
 and covers the whole failure by A = 28. The remaining test for savings
 over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 11,564.47.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 11,650.63.
 
 At m = 18 and k = 4 the residual requires at least five other
-failures, rising to twelve at A = 0. The joint price leaves 9,932.68
-cost units/s, up from 8,076.59 at the same parameters. Each
+failures, rising to twelve at A = 0. The joint price leaves 10,018.84
+cost units/s, up from 8,162.75 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -5383,7 +5395,7 @@ to 5,365.62 slots/s. Using the stall moments for all routes would
 cost a further 11,719.47 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 10,281.20.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 10,367.36.
 
 #### Which probes can affect a timely header?
 
@@ -5429,12 +5441,12 @@ twelve other obstructions when A = 0. At A ≥ 28 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,092.94.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,179.10.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,105.67.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,191.83.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -5444,7 +5456,7 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,305.57 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 12,391.73 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).

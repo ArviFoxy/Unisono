@@ -57,6 +57,153 @@ theorem endpointTailLower_bounds (x : ℝ) (pairs : ℕ) :
     positivity
   exact ⟨le_max_left .., max_le measureReal_nonneg ht⟩
 
+section Folded
+
+local notation "γ" => gaussianReal 0 1
+
+private def decay (a x : ℝ) : ℝ := Real.exp (-a * |x|)
+
+private theorem decay_integrable {a : ℝ} (ha : 0 ≤ a) : Integrable (decay a) γ := by
+  refine (integrable_const (1 : ℝ)).mono' (by unfold decay; fun_prop) (ae_of_all _ fun x => ?_)
+  rw [decay, Real.norm_of_nonneg (Real.exp_pos _).le, Real.exp_le_one_iff]
+  exact mul_nonpos_of_nonpos_of_nonneg (neg_nonpos.mpr ha) (abs_nonneg _)
+
+/-- Fold the two halves by reflection and tilt the positive half. -/
+private theorem decay_mean {a : ℝ} (ha : 0 ≤ a) :
+    (∫ x, decay a x ∂γ) = 2 * Real.exp (a^2 / 2) * standardNormalMass (-a) := by
+  let f := fun x : ℝ => ENNReal.ofReal (Real.exp (-a*x)) * (Set.Ioi (0:ℝ)).indicator 1 x
+  have hf : Measurable f :=
+    Measurable.mul (by fun_prop) (measurable_one.indicator measurableSet_Ioi)
+  have ht := normal_tail_moment (HasLaw.id (μ := γ)) (-a) 0
+  rw [neg_sq, sub_zero] at ht
+  have he : (∫⁻ x, f x ∂γ) = ENNReal.ofReal (Real.exp (a^2 / 2) * standardNormalMass (-a)) := ht
+  have hr := lintegral_map (μ := γ) hf measurable_neg
+  rw [gaussianReal_map_neg, neg_zero] at hr
+  have hi : (∫⁻ x, ENNReal.ofReal (decay a x) ∂γ) = ∫⁻ x, f x + f (-x) ∂γ := by
+    have : NullSingletonClass γ := nullSingletonClass_gaussianReal one_ne_zero
+    have hz : ∀ᵐ x ∂γ, x ≠ 0 := by rw [ae_iff]; simp
+    refine lintegral_congr_ae ?_
+    filter_upwards [hz] with x hx
+    rcases hx.lt_or_gt with h|h
+    · simp [f, decay, abs_of_neg h, h.not_gt, h]
+    · simp [f, decay, abs_of_pos h, h.not_gt, h]
+  have hp := mul_nonneg (Real.exp_pos (a^2 / 2)).le (standardNormalMass_nonneg (-a))
+  rw [lintegral_add_left hf, ← hr, he, ← ENNReal.ofReal_add hp hp,
+    ← ofReal_integral_eq_lintegral_ofReal (decay_integrable ha)
+      (ae_of_all _ fun x => (Real.exp_pos _).le)] at hi
+  rw [mul_assoc, two_mul]
+  exact (ENNReal.ofReal_eq_ofReal_iff (integral_nonneg fun _ => (Real.exp_pos _).le)
+    (add_nonneg hp hp)).mp hi
+
+private theorem cancel_tilt (x c : ℝ) :
+    2 * Real.exp (x^2 / 2) * (Real.sqrt (2 / Real.pi) * Real.exp (-(x^2 / 2)) /
+      (x + Real.sqrt (x^2 + c))) = 2 * Real.sqrt (2 / Real.pi) / (x + Real.sqrt (x^2 + c)) := by
+  rw [Real.exp_neg, ← mul_div_assoc, mul_mul_mul_comm, mul_inv_cancel₀ (Real.exp_pos _).ne', mul_one]
+
+/-- Both sides of the folded transform, for any CDF precision. -/
+theorem foldedLaplace_bounds {x : ℝ} (hx : 0 ≤ x) (pairs : ℕ) :
+    let b := foldedLaplace Real.pi x pairs
+    0 ≤ b.1 ∧ (∫ t, Real.exp (-x * |t|) ∂γ) ∈ Set.Icc b.1 b.2 := by
+  change 0 ≤ _ ∧ (∫ t, decay x t ∂γ) ∈ _
+  rw [decay_mean hx]
+  have hneg : standardNormalMass (-x) = 1 - standardNormalMass x := by
+    unfold standardNormalMass
+    rw [← probReal_compl_eq_one_sub measurableSet_Iic, Set.compl_Iic]
+    exact congrArg ENNReal.toReal (by rw [gaussianReal_Iic_eq_Ioi_neg, neg_neg])
+  have hp : 0 ≤ 2 * Real.exp (x^2 / 2) := by positivity
+  unfold foldedLaplace
+  dsimp only
+  split
+  · change 0 ≤ (1+1) * Real.exp (x*x / (1+1)) * max 0 (1 - centralCdfUpper Real.pi x pairs) ∧
+      _ ∈ Set.Icc ((1+1) * Real.exp (x*x / (1+1)) * max 0 (1 - centralCdfUpper Real.pi x pairs))
+        ((1+1) * Real.exp (x*x / (1+1)) * centralCdfUpper Real.pi (-x) pairs)
+    rw [one_add_one_eq_two, ← pow_two]
+    refine ⟨mul_nonneg hp (le_max_left ..), mul_le_mul_of_nonneg_left (max_le
+      (standardNormalMass_nonneg _) ?_) hp, mul_le_mul_of_nonneg_left
+      (centralCdfUpper_bounds (-x) pairs).1 hp⟩
+    rw [hneg]
+    exact sub_le_sub_left (centralCdfUpper_bounds x pairs).1 _
+  next h =>
+    have hpos : 0 < x := hx.lt_of_ne (by
+      rintro rfl
+      exact h (decide_eq_true (show (0:ℝ)*0 ≤ 1+1 by norm_num)))
+    have hl := sub_le_sub_left (standardNormalMass_le_komatsu x) 1
+    rw [← hneg, komatsuCdfHi, ite_eq_left hx, sub_sub_cancel] at hl
+    have hu := standardNormalMass_le_komatsu (-x)
+    rw [komatsuCdfHi, ite_eq_right (not_le.mpr (neg_neg_of_pos hpos)), neg_neg, komatsuTail,
+      ite_eq_left hx] at hu
+    have h₁ := mul_le_mul_of_nonneg_left hl hp
+    have h₂ := mul_le_mul_of_nonneg_left hu hp
+    rw [cancel_tilt] at h₁ h₂
+    change 0 ≤ (1+1)*Real.sqrt ((1+1)/Real.pi) / (x + Real.sqrt (x*x+(1+1)*(1+1))) ∧
+      _ ∈ Set.Icc ((1+1)*Real.sqrt ((1+1)/Real.pi) / (x + Real.sqrt (x*x+(1+1)*(1+1))))
+        ((1+1)*Real.sqrt ((1+1)/Real.pi) / (x + Real.sqrt (x*x+(1+1))))
+    norm_num only [one_add_one_eq_two, ← pow_two, show (2:ℝ)^2 = 4 by norm_num]
+    exact ⟨by positivity, h₁, h₂⟩
+
+private theorem share_square {a : ℝ} (ha : 0 ≤ a) (k x : ℝ) :
+    2*k * decay (a/2) x ≤ smallerShare a x + k^2 * (1 + decay a x) := by
+  have hs : (1 + decay a x) * smallerShare a x = decay a x := by
+    rw [smallerShare, sigmoid, neg_neg, abs_mul, abs_of_nonneg ha,
+      decay, neg_mul, Real.exp_neg]
+    have he := Real.exp_pos (a * |x|)
+    field_simp
+    exact add_comm _ _
+  have hq : decay (a/2) x ^ 2 = decay a x := by
+    rw [decay, pow_two, ← Real.exp_add, decay]
+    congr 1
+    ring
+  refine le_of_mul_le_mul_left ?_ (show 0 < 1 + decay a x from add_pos zero_lt_one (Real.exp_pos _))
+  rw [mul_add, hs]
+  linarith only [sq_nonneg (decay (a/2) x - k * (1 + decay a x)), hq]
+
+/-- Complete a square with a constant chosen from the two moment bounds.
+No independence between the RTT and the directional spread is required. -/
+private theorem share_mean_lower {a : ℝ} (ha : 0 ≤ a) (pairs : ℕ) :
+    let l := (foldedLaplace Real.pi (a/2) pairs).1
+    let u := (foldedLaplace Real.pi a pairs).2
+    l*l / (1+u) ≤ ∫ x, smallerShare a x ∂γ := by
+  intro l u
+  have ha' : 0 ≤ a / 2 := div_nonneg ha zero_le_two
+  have hb := foldedLaplace_bounds ha' pairs
+  have hu : (∫ x, decay a x ∂γ) ≤ u := (foldedLaplace_bounds ha pairs).2.2
+  have hp : 0 < 1 + u := add_pos_of_pos_of_nonneg zero_lt_one
+    (le_trans (integral_nonneg fun _ => (Real.exp_pos _).le) hu)
+  let k := l / (1+u)
+  have hk : 0 ≤ k := div_nonneg hb.1 hp.le
+  have hi := decay_integrable ha
+  have hj := integrable_smallerShare a
+  have hc : Integrable (fun x => 1 + decay a x) γ := (integrable_const _).add hi
+  have h := integral_mono ((decay_integrable ha').const_mul (2*k))
+    (hj.add (hc.const_mul (k^2))) (share_square ha k)
+  simp only [Pi.add_apply] at h
+  rw [integral_const_mul, integral_add hj (hc.const_mul _), integral_const_mul,
+    integral_add (integrable_const _) hi, integral_const, probReal_univ, one_smul] at h
+  have ht := ((mul_le_mul_of_nonneg_left hb.2.1 (mul_nonneg zero_le_two hk)).trans h).trans
+    (add_le_add le_rfl (mul_le_mul_of_nonneg_left (add_le_add le_rfl hu) (sq_nonneg k)))
+  have he : l*l / (1+u) = 2*k*l - k^2*(1+u) := by
+    dsimp only [k]
+    field_simp
+    ring
+  rw [he]
+  exact sub_le_iff_le_add.mpr ht
+
+theorem splitShareLower_le {a : ℝ} (ha : 0 ≤ a) (pairs : ℕ) :
+    ENNReal.ofReal (splitShareLower Real.pi a pairs) ≤
+      ∫⁻ x, ENNReal.ofReal (smallerShare a x) ∂γ := by
+  let l := (foldedLaplace Real.pi (a / (1+1)) pairs).1
+  let u := (foldedLaplace Real.pi a pairs).2
+  change ENNReal.ofReal (max (max 0 (1/(1+1) - Real.sqrt (splitMomentCap a)))
+    (l*l / (1+u))) ≤ _
+  dsimp only [l]
+  rw [one_add_one_eq_two, ENNReal.ofReal_max]
+  refine max_le (smallerShare_mean a) ?_
+  rw [← ofReal_integral_eq_lintegral_ofReal (integrable_smallerShare a)
+    (ae_of_all _ fun x => (sigmoid_pos _).le)]
+  exact ENNReal.ofReal_le_ofReal (share_mean_lower ha pairs)
+
+end Folded
+
 section Order
 
 local notation "γ" => gaussianReal 0 1
@@ -538,8 +685,8 @@ theorem propagationMeanLower_le (i : H) {room : ℝ} (hr : 0 ≤ room)
         ∂unifiedMeasure := by
   change ENNReal.ofReal (Real.exp (0 - maxClockLogRateK) *
     (clippedRttMeanLower Real.pi (room + room) pairs *
-      max 0 (1/(1+1) - Real.sqrt (splitMomentCap pop.splitCap)))) ≤ _
-  rw [zero_sub, maxClockLogRateK_eq, one_add_one_eq_two]
+      splitShareLower Real.pi pop.splitCap pairs)) ≤ _
+  rw [zero_sub, maxClockLogRateK_eq]
   rcases hr.eq_or_lt with h|h
   · subst room
     have hz : clippedRttMeanLower Real.pi (0 : ℝ) pairs = 0 := by
@@ -547,9 +694,12 @@ theorem propagationMeanLower_le (i : H) {room : ℝ} (hr : 0 ≤ room)
       exact ite_eq_left (decide_eq_true (le_refl _))
     rw [zero_add, hz, zero_mul, mul_zero, ENNReal.ofReal_zero]
     exact zero_le
-  rw [ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul' (le_max_left _ _)]
-  exact (mul_le_mul_right (mul_le_mul_left
-    (clippedRtt_lower (R := R) (hi h) (add_pos h h) pairs) _) _).trans
+  have hs : 0 ≤ splitShareLower Real.pi pop.splitCap pairs :=
+    (le_max_left (0:ℝ) _).trans (le_max_left ..)
+  rw [ENNReal.ofReal_mul (Real.exp_pos _).le, ENNReal.ofReal_mul' hs]
+  exact (mul_le_mul_right (mul_le_mul'
+    (clippedRtt_lower (R := R) (hi h) (add_pos h h) pairs)
+    (splitShareLower_le support.split_pos.le pairs)) _).trans
     (clippedPropagation_lower dep (hi h) hr)
 
 open PathSample

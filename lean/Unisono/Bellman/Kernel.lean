@@ -995,11 +995,35 @@ def clippedRttMeanLower (pi b : K) (pairs : Nat) : K :=
   if AlgScalar.le b s0 then s0 else
     sAdd (admittedRttMeanLower pi b pairs) (sMul b (longRttMass pi b pairs))
 
+/-- Lower and upper bounds on E[exp(-x |G|)] for x ≥ 0 and standard normal G.
+In the outer tails cancel the exponentials in the Komatsu bounds before
+evaluation. This also avoids subtracting a CDF close to one. -/
+def foldedLaplace (pi x : K) (pairs : Nat) : K × K :=
+  let two := sAdd s1 s1
+  let xx := square x
+  if AlgScalar.le xx two then
+    let scale := sMul two (sExp (sDiv xx two))
+    (sMul scale (sMax s0 (sSub s1 (centralCdfUpper pi x pairs))),
+     sMul scale (centralCdfUpper pi (sNeg x) pairs))
+  else
+    let num := sMul two (AlgScalar.sqrt (sDiv two pi))
+    let ratio := fun c => sDiv num (sAdd x (AlgScalar.sqrt (sAdd xx c)))
+    (ratio (square two), ratio two)
+
+/-- Lower bound on the expected smaller directional fraction. With
+q = exp(-a |G| / 2), the fraction is at least q² / (1 + q²).
+Cauchy gives (E q)² / (1 + E q²). Retain the RMS bound as well. -/
+def splitShareLower (pi a : K) (pairs : Nat) : K :=
+  let two := sAdd s1 s1
+  let first := (foldedLaplace pi (sDiv a two) pairs).1
+  let second := (foldedLaplace pi a pairs).2
+  let rms := sMax s0 (sSub (sDiv s1 two) (AlgScalar.sqrt (splitMomentCap a)))
+  sMax rms (sDiv (square first) (sAdd s1 second))
+
 /-- Mean smaller one-way propagation, clipped at the available room.
 The smaller share is at most half, so the RTT can be capped at twice the room. -/
 def propagationMeanLower (pi room : K) (pairs : Nat) : K :=
-  let half := sDiv s1 (sAdd s1 s1)
-  let share := sMax s0 (sSub half (AlgScalar.sqrt (splitMomentCap prior.splitCap)))
+  let share := splitShareLower pi prior.splitCap pairs
   let rtt := clippedRttMeanLower pi (sAdd room room) pairs
   sMul (sExp (sSub s0 maxClockLogRateK)) (sMul rtt share)
 

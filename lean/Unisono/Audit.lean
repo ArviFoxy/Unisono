@@ -1882,6 +1882,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.CommandRisk.score_le,
     ``Unisono.Solutions.Tight.Bellman.CommandRisk.price_disagreement,
     ``Unisono.Solutions.Tight.Bellman.endpointTailLower_bounds,
+    ``Unisono.Solutions.Tight.Bellman.foldedLaplace_bounds,
+    ``Unisono.Solutions.Tight.Bellman.splitShareLower_le,
     ``Unisono.Solutions.Tight.Bellman.orderStrips,
     ``Unisono.Solutions.Tight.Bellman.Gate.roomPrice,
     ``Unisono.Solutions.Tight.Bellman.transitRoom,

@@ -7656,6 +7656,22 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   let gated := { p with syncErrGate := 1, knobs :=
     { kn with maxLat := 3, lqrClampDur := 2, lqrGateFrac := 1 } }
   let pi := Float.acos (-1)
+  let zeroMoment := foldedLaplace pi 0 0
+  let middle := foldedLaplace pi 1 6
+  let outer := foldedLaplace pi 40 0
+  -- At x = 40 the two factors exp(800) and Φ(-40) overflow and
+  -- underflow separately. The outer tails must cancel before evaluation.
+  check (zeroMoment == (1,1) && splitShareLower pi 0 0 == 1/2 &&
+    1/2 < middle.1 && middle.1 ≤ middle.2 && middle.2 < 1 &&
+    0 < outer.1 && outer.1 < outer.2 &&
+    close outer.1 (2 * Float.sqrt (2/pi) / (40 + Float.sqrt 1604)) &&
+    close outer.2 (2 * Float.sqrt (2/pi) / (40 + Float.sqrt 1602)))
+    "folded Gaussian transform at zero, inside the CDF expansion and beyond exponential range"
+  let first := (foldedLaplace pi (1/2) 6).1
+  let share := splitShareLower pi 1 6
+  check (close share (first*first / (1+middle.2)) && share > 1/2 - Float.sqrt (splitMomentCap 1) &&
+    share < 1/2 && first*first / middle.2 > 1/2)
+    "the smaller fraction improves on RMS, omitting the one in its denominator breaks the half bound"
   let retained := clockReserve 1 cfg.rate { p.weights with sync := 4*cfg.rate, missed := 1 }
   let mean := propagationMeanLower pi (1-retained) 1
   let rms := fixedClockRms pi 1 retained 1
@@ -10309,6 +10325,12 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     IO.println (s!"{label} Bellman frames /s separate {fmtF separate 6} " ++
       s!"joint {offer} charged {fmtF frames 6} saved {fmtF (separate-frames) 6} " ++
       s!"shift {fmtF (timingShift c) 8} s premium {fmtF premium 6}")
+    let rmsShare := max 0 (1/2 - Float.sqrt (splitMomentCap population.splitCap))
+    let share := splitShareLower pi population.splitCap pairs
+    unless 0 ≤ rmsShare && rmsShare ≤ share && share ≤ 1/2 do
+      throw (IO.userError "Invalid lower bound on the shorter direction of the round trip")
+    IO.println (s!"{label} Bellman smaller share mean lower {fmtF share 9} " ++
+      s!"RMS alone {fmtF rmsShare 9}")
     for r in List.finRange R do
       let t := clockTerms cfg p r
       let before := t.network + t.slope

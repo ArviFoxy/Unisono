@@ -844,10 +844,10 @@ from 5,365.62 to 3,553.88 slots/s.
 
 These are proof allowances evaluated in Float. See `Playback` for
 simulated misses. In this example the remaining service cost, probe
-failures and excess clock error together must cost less than 12,105.67
+failures and excess clock error together must cost less than 12,191.83
 units/s to establish savings over silence. This uses service before
 credit for buffer increases. Deducting that credit and paying a
-separate allowance for those increases leaves 12,092.94 units/s.
+separate allowance for those increases leaves 12,179.10 units/s.
 The first comparison is always at least as strong. Changing the grid
 changes which failures remain. The proof compares all four complete
 bounds, each with its own unresolved costs.
@@ -902,7 +902,7 @@ in unpaid cost and the decrease in spare credit. `limitPerSec` bounds
 that change by one miss price per lost guarantee, averaged over speakers
 and time. Neither value enters the playback score.
 
-In the HiFi example above, the `full source` budget is 12,305.57
+In the HiFi example above, the `full source` budget is 12,391.73
 units/s plus the long-run lower rate of spare credit. The extra
 199.90 units/s can all be consumed by rounding. Proving savings
 still requires bounds on the remaining service charge, probe
@@ -1403,8 +1403,12 @@ allowance. Both calculations use one common center for the whole group
 and charge for drift and timestamps. The lower group cost enters the bound.
 The Bellman clock line shows how much of the fixed allowance is
 reserved for skipped frames and how much can be deducted using the
-population distribution of one-way propagation delays. The receiver
-has no access to either realized delay.
+population distribution of one-way propagation delays. The
+`Bellman smaller share` line bounds the mean fraction of a round trip
+spent in its shorter direction. It shows the
+[combined estimate](docs/theorems.md#pricing-the-playback-guard)
+and the estimate using RMS alone. The receiver has no access to either
+realized delay.
 The [probe budget](docs/theorems.md#pricing-the-receivers-clock-correction)
 shows how much clock uncertainty the silence comparison can tolerate
 if the command forecast costs zero. With `--windows`, the probe cost
