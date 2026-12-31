@@ -390,6 +390,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.timestampWindow_capture,
     ``Unisono.Solutions.Tight.timestampWindow_playback,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.reportVolatilitySixth,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.reportScaleMoment,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.reportTiltedSixth,
+    ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.reportWindowSixth,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.reportMoments,
     ``Unisono.Solutions.Tight.reportVolatilitySixth_real,
     ``Unisono.Solutions.Tight.reportMoments_real,
@@ -403,6 +406,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.unified_devQErrEnv_sq_lintegral_eq,
     ``Unisono.Solutions.Tight.unified_devReportClean_orthog_sq_le,
     ``Unisono.Solutions.Tight.unified_devGpErr_pow6_sharp_le,
+    ``Unisono.Solutions.Tight.reportWeight,
+    ``Unisono.Solutions.Tight.reportWindow_max,
     ``Unisono.Solutions.Tight.reportSixth_capture,
     ``Unisono.Solutions.Tight.reportSixth_playback,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseMoments,
@@ -1798,6 +1803,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.lintegral_finset_max_sq_le_pow6,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.forces_iff,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.rise_bounds,
     ``Unisono.Solutions.Tight.Bellman.Service.Cone.travel_eq,

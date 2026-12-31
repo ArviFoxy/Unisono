@@ -105,10 +105,31 @@ without a grid. The first branch uses the sigmoid's range.
 
 [`reportSixth_capture`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDevClosedLoop.lean)
 and [`reportSixth_playback`](../lean/Unisono/Solutions/Adaptive/UnifiedTightOutDevL2.lean)
-establish the estimate at each actual frame time. For a fixed window of
-`N` reports the squared maximum has expectation at most `(N M₆)^(1/3)`.
-This allows correlated frames. The evaluator also shows the single-report
-second moment cap `m² exp(2 + 2u²)` and the squared pause coefficient
+establish a weighted form at each actual frame time. If `Xᵢ` is the
+report error and `Zᵢ` its regime's standard normal scale mark, put
+`Yᵢ = exp((6−q)u Zᵢ/2)`. Then
+
+    E[Xᵢ⁶ / Yᵢ²] ≤ B(q) = 15 m⁶ exp(q²u²/2) V.
+
+For at most `N` reports in a window of duration at most `W`, let
+`A ≥ E[maxᵢ Yᵢ]`. Applying Young's inequality to the report with
+largest squared error gives, for every positive `t`,
+
+    E[maxᵢ Xᵢ²] ≤ 2t A/3 + N B(q)/(3t²).
+
+Minimizing over `t` gives `(N A² B(q))^(1/3)`. At `q = 6`, all
+weights equal one. At `q = 2`, each regime contributes one weight
+`exp(2u Z)` to a sum bounding the maximum. The clock endpoints ignore
+the scale marks and the switch process. With mean host switch rate
+`λ`, the expected number of regimes is at most `1 + λ W`. Hence
+`A = (1 + λ W) exp(2u²)` suffices. The
+[window proof](../lean/Unisono/Solutions/Adaptive/UnifiedReportWindow.lean)
+takes the smaller bound, allowing correlated reports.
+
+    M(W) = 15 m⁶ V min(exp(18u²), (1 + λ W)² exp(6u²))
+    E[maxᵢ Xᵢ²] ≤ (N M(W))^(1/3).
+
+The evaluator also shows the single-report second moment cap `m² exp(2 + 2u²)` and the squared pause coefficient
 envelope `p² exp(2(h² + v²))` for pause median `p`, OS slope `h` and log
 spread `v`. A large OS score can make the response and backlog large
 together. Multiplying their marginal moments would miss this dependence.
@@ -272,13 +293,14 @@ square of their maximum absolute value is bounded by the sum of their
 squares. This gives the factor `√2` below without fixing the coupling.
 
 Let `Q`, `P` and `B` be the squared quantization, host pause and persistent
-bias bounds above. Write `κ` for the physical log-rate limit, `M₆` for the
-report noise moment and `δ` for the local block duration. The
+bias bounds above. Write `κ` for the physical log-rate limit and `δ` for the
+local block duration. The report noise uses the same time span `W` as the
+bias window, bounded by `exp(κ) (N − 1) δ`. The
 [shared kernel](../lean/Unisono/Solutions/Adaptive/UnifiedBoundKernel.lean)
 uses Minkowski's inequality to sum the five RMS bounds in seconds.
 
 ```text
-RMS ≤ √Q + (N M₆)^(1/6) + √P + √B + exp(2κ) d δ (1 + √2) S
+RMS ≤ √Q + (N M(W))^(1/6) + √P + √B + exp(2κ) d δ (1 + √2) S
 ```
 
 | Window | Reports N | Extrapolation in blocks d |
@@ -291,6 +313,14 @@ formula over real numbers. The printed values use floating point.
 `--dev-win-half H` sets `h` for both the simulation and the bound. A
 longer window can reduce the outlier probability while increasing the
 allowance for noise, pauses, bias and drift.
+
+For the 48 kHz HiFi example, accounting for shared scale draws reduces
+the capture noise allowance from 1.161 to 0.851 ms and the playback
+noise allowance from 0.751 to 0.546 ms. Including the other terms and
+conversion to covered frames, the combined allowance falls from 5.710
+to 5.194 ms. The corresponding long-run upper bound decreases from
+669,958.64 to 663,999.81 cost units/s. It remains above silence.
+These are Float evaluations of the bounds under the supplied prior.
 
 Once the window is full, let `E` be the five-term RMS cap, `p` the
 majority probability bound and `C` the deterministic cap on a bad
@@ -3420,7 +3450,7 @@ still a **coarse finiteness bound** for every weight vector.
 
 For the 48 kHz HiFi replay, the Float `Bellman joint skips` row gives
 q ≈ 0.999695 and b ≈ 0.366902. The overall upper bound falls from
-669,983.86 to 669,958.64 cost units/s. The reduction is 21.67 units/s
+664,025.03 to 663,999.81 cost units/s. The reduction is 21.67 units/s
 for Live and Smooth and zero for the other five profiles. These
 figures describe bounds on the same controller. The separate test
 for positive service savings still needs a full-prior estimate of
@@ -5027,25 +5057,25 @@ The following Float examples using S_fresh include that switch price
 in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 33,300.15 cost units/s before sync.
-C_sync(0) uses 15,992.66. This leaves 17,307.49 units/s. With the
+`request separate` line leaves 33,300.37 cost units/s before sync.
+C_sync(0) uses 15,082.91. This leaves 18,217.46 units/s. With the
 second threshold at 26/33 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-17,685.10 cost units/s.
+18,595.07 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
 At width 15, the same second threshold costs 1.666 slots/s for private
 draws and 141.415 slots/s for ordinary losses, averaged across speakers.
-The budget falls to 17,683.25 cost units/s. O_physical now requires
+The budget falls to 18,593.22 cost units/s. O_physical now requires
 failures spanning more than 1.58084 s, up from 0.79042 s. This change
 helps if the reduction in the physical failure charge exceeds the extra
-1.85 cost units/s. Width 24 leaves just 3,153.46 cost units/s. Width 25
+1.85 cost units/s. Width 24 leaves just 4,063.43 cost units/s. Width 25
 exhausts the budget even with the best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 139.257 ms². These Float values describe the
+on Z would be about 152.687 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -5269,12 +5299,12 @@ failures, `request sustained` selects width 20 and a second threshold
 of 27/33. At gⱼ ≈ 2.145 s and A ≈ 51.077 s, the cutoff reduces
 the work bound from 0.004148 to 0.001199 s/s in each direction.
 The allowance drops by 6,742.37 to 2,741.72 slots/s at this same
-width. This leaves 14,765.10 of the 17,506.82 cost units/s on the
+width. This leaves 15,675.07 of the 18,416.79 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 9,537.87 cost units/s at width 21. These are Float evaluations
+leaves 10,447.84 cost units/s at width 21. These are Float evaluations
 of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 14,765.10.
+were below 15,675.07.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -5345,14 +5375,14 @@ retains the requirement for every split of the deadline.
 The `request recurrent` rows use width zero, hⱼ = E × syncWin / 4
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
 paid steps and the HiFi deadline of 12.857143 ms, the 30/33 screen
-leaves 17,152.01 cost units/s. A duration of 677.50 ms charges
-8,682.13 slots/s and leaves 8,469.88 cost units/s. Here
+leaves 18,061.98 cost units/s. A duration of 677.50 ms charges
+8,682.13 slots/s and leaves 9,379.85 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
 The cover uses 14 windows of 7.503772 s each. If S_fresh, O_other
 and the extra sync cost were zero, the remaining budget would require
-the mean of pⱼ to be below 1.259769% for this certificate. This is a break-even
+the mean of pⱼ to be below 1.395114% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -5507,11 +5537,11 @@ costs 4,082.35 slots/s. It requires twelve other failures at A = 0
 and covers the whole failure by A = 28. The remaining test for savings
 over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 13,226.56.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 14,136.53.
 
 At m = 18 and k = 4 the residual requires at least five other
-failures, rising to twelve at A = 0. The joint price leaves 11,594.77
-cost units/s, up from 9,738.68 at the same parameters. Each
+failures, rising to twelve at A = 0. The joint price leaves 12,504.74
+cost units/s, up from 10,648.65 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -5562,7 +5592,7 @@ to 5,365.62 slots/s. Using the stall moments for all routes would
 cost a further 11,719.47 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 11,943.29.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 12,853.26.
 
 #### Which probes can affect a timely header?
 
@@ -5631,12 +5661,12 @@ twelve other obstructions when A = 0. At A ≥ 29 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,387.95.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,297.92.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,400.68.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,310.65.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -5646,7 +5676,7 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 15,600.58 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 16,510.55 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).
@@ -5706,7 +5736,7 @@ queues and private draws is 6,361.95 slots/s. Recompute the count
 and residual O_fifo using the new deadline test. The resulting
 condition for savings, with coefficients rounded for display, is
 
-    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 11,159.59 + V_full.
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 12,069.56 + V_full.
 
 The same probe allowance enters
 [`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).

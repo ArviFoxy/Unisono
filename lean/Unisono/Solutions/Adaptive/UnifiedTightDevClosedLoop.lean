@@ -2,6 +2,7 @@
 module
 
 public import Unisono.Solutions.Adaptive.UnifiedTightDevBiasSharp
+public import Unisono.Solutions.Adaptive.UnifiedReportWindow
 
 /-!
 # Capture timestamp bounds
@@ -1865,11 +1866,14 @@ theorem abs_capTimeX_sub_capture_le_capDevErrSup [pop : WorldPrior ℝ] [TimingS
 /-- The capture clock may depend on oscillator draws. Its frame times ignore
 the report marks and both Gaussian drivers. -/
 theorem reportSixth_capture [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
-    (dep : Deployment H R) (k : ℕ) :
+    (dep : Deployment H R) (k : ℕ) (q : ℝ) :
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep none
-      (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep k) p) ^ 6)
-      ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp :=
-  unified_devGpErr_pow6_sharp_le dep none ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture k)
+      (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep k) p) ^ 6 /
+        (reportWeight dep none q
+          (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep k) p)^2)
+      ∂unifiedMeasure ≤ ENNReal.ofReal (reportTiltedSixth q) :=
+  unified_devGpErr_pow6_sharp_le dep none q
+    ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).capture k)
     (fun θ ω₁ ω₂ hne' => captureAt_eq_of_dyn_eq dep _ (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (fun θ₁ θ₂ ω hne' => captureAt_eq_of_hyper_eq dep _ (hne' _ (by simp)) (hne' _ (by simp))
@@ -2084,7 +2088,7 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     let B_cap : ℝ := Real.exp maxClockLogRate * capClampSpan cfg (2 * h + 1)
     let cleanRms : ℝ :=
       Real.sqrt fpDevQErrSq
-      + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))
       + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
       + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))
       + Real.exp (2 * maxClockLogRate) * ((2 * h : ℕ) : ℝ) * cfg.blockDur
@@ -2105,51 +2109,23 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
   -- Component 1: `devQErrEnv`
   have hQ_sq : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devQErrEnv p none) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevQErrSq := (unified_devQErrEnv_sq_lintegral_eq none).le
-  -- Bound the maximum over the report window by the marginal sixth moments.
   have hGP_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (capGpWinMaxSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) := by
-    let I := Finset.Icc (b_n - (D + 2 * h)) (b_n + D)
-    have hne : I.Nonempty := Finset.nonempty_Icc.mpr (by omega)
-    have hnn : ∀ p, 0 ≤ capGpWinMaxSq dep knobs b_n p := fun p => by
-      obtain ⟨b0, hb0⟩ := hne
-      exact (sq_nonneg _).trans (Finset.le_sup' (f := fun b' =>
-        (devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * cfg.capBlock)) p) ^ 2) hb0)
-    have hrew : ∀ p, (Real.sqrt (capGpWinMaxSq dep knobs b_n p)) ^ 2 = capGpWinMaxSq dep knobs b_n p :=
-      fun p => Real.sq_sqrt (hnn p)
-    simp_rw [hrew]
-    have hfp6_pos : 0 < fpDevGpErrPow6Sharp := fpDevGpErrPow6Sharp_pos
-    have hcube : ∀ p, (capGpWinMaxSq dep knobs b_n p) ^ 3
-        ≤ ∑ b' ∈ I, (devGpErrAt dep none
-            (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 6 := fun p => by
-      obtain ⟨b0, hb0, hmax⟩ := Finset.exists_mem_eq_sup' hne fun b' =>
-        (devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * cfg.capBlock)) p) ^ 2
-      have h1 : capGpWinMaxSq dep knobs b_n p
-          = (devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-              (b0 * cfg.capBlock)) p) ^ 2 := hmax
-      rw [h1, show ((devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-            (b0 * cfg.capBlock)) p) ^ 2) ^ 3
-          = (devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-              (b0 * cfg.capBlock)) p) ^ 6 by ring]
-      exact Finset.single_le_sum (f := fun b' =>
-        (devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * cfg.capBlock)) p) ^ 6) (fun b' _ => by positivity) hb0
-    have hcard : (I.card : ℝ) ≤ (L_win : ℝ) := by
-      have : I.card ≤ L_win := by dsimp only [I, L_win]; rw [Nat.card_Icc]; omega
-      exact_mod_cast this
-    have hm_gp : ∀ b' ∈ I, Measurable fun p : UnifiedSpace H R =>
-        devGpErrAt dep none (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep
-          (b' * cfg.capBlock)) p := fun b' _ => measurable_capGpErrAt dep b'
-    have h6 : ∀ b' ∈ I, ∫⁻ p, ENNReal.ofReal ((devGpErrAt dep none
-          (PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (b' * cfg.capBlock)) p) ^ 6)
-        ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := fun b' _ =>
-      reportSixth_capture dep (b' * cfg.capBlock)
-    have hmax_bd := lintegral_finset_max_sq_le_pow6 I hm_gp hfp6_pos h6
-      (measurable_capGpWinMaxSq dep knobs b_n) hnn hcube
-    refine hmax_bd.trans (ENNReal.ofReal_le_ofReal ?_)
-    exact Real.rpow_le_rpow (by positivity) (mul_le_mul_of_nonneg_right hcard hfp6_pos.le) (by norm_num)
+      ≤ ENNReal.ofReal (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ)) := by
+    exact reportWindow_max dep none (a := (b_n - (D + 2 * h))) (b := (b_n + D)) (N := L_win)
+      (fun i p => PathSample.captureAt (extractHyper p.1) (extractDyn p.2) dep (i * cfg.capBlock))
+      (by omega) hWcap_nn hm_cap
+      (fun p _ _ hij => (PathSample.captureAt_strictMono _ _ (extractRegular p.1 p.2) dep).monotone
+        (Nat.mul_le_mul_right _ hij))
+      (fun p => bias_capture_span dep _ _ (2 * D + 2 * h) p (by omega) (by omega))
+      (fun i θ₁ θ₂ ω he => captureAt_eq_of_hyper_eq dep _ (he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)))
+      (fun i m θ₁ θ₂ ω he => captureAt_eq_of_hyper_eq dep _ (he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)))
+      (by dsimp only [L_win]; rw [Nat.card_Icc]; omega)
+      (measurable_capGpErrAt dep) (fun i => reportSixth_capture dep (i * cfg.capBlock))
   have hPB_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (capPBiasBlWinSq dep knobs b_n p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (fpPBiasBacklogSq B_cap W_cap W_cap_inc) := by
@@ -2226,7 +2202,7 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     have := fpHostSwRateMean_nonneg
     have := fpDevBiasAmpSq_pos; positivity
   have h12 := lintegral_sq_add_le_sqrt_add hm_q fpDevQErrSq_pos.le
-    (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
+    (by have := reportWindowSixth_pos hWcap_nn; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
     (fpPBiasBacklogSq_nonneg hB_nn hWcap_nn hWinc_nn) h12 hPB_sq
   have h1234 := lintegral_sq_add_le_sqrt_add ((hm_q.add hm_gp_r).add hm_pb_r) (sq_nonneg _)
@@ -2234,20 +2210,20 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
   have h12345 := lintegral_sq_add_le_sqrt_add (((hm_q.add hm_gp_r).add hm_pb_r).add hm_db_r)
     (sq_nonneg _) (sq_nonneg _) h1234 hSl_sq
   refine h12345.trans_eq (congrArg ENNReal.ofReal ?_)
-  have hsq1 : Real.sqrt ((Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) :=
+  have hsq1 : Real.sqrt ((Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))) ^ 2)
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ)) :=
     Real.sqrt_sq (by positivity)
   have hsq2 : Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
-        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))) ^ 2)
         + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))
         + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc) := by
     rw [hsq1]; exact Real.sqrt_sq (by positivity)
   have hsq3 : Real.sqrt ((Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
-        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))) ^ 2)
         + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)) ^ 2)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_cap) ^ (1 / 3 : ℝ))
         + Real.sqrt (fpPBiasBacklogSq B_cap W_cap W_cap_inc)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_cap * (1 + fpHostSwRateMean * W_cap)) := by
     rw [hsq2]; exact Real.sqrt_sq (by positivity)
@@ -2261,17 +2237,17 @@ private theorem unified_capCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
 /-- The shared scalar calculation adds the RMS contributions. No
 independence of the errors at the selected report times is required. -/
 theorem timestampRms_real [pop : WorldPrior ℝ] [TimingSupport pop] {n : ℕ} (hn : 0 < n)
-    (drift : ℕ) (block width B Wr Wi : ℝ) :
+    (drift : ℕ) (block width B Wr Wi : ℝ) (hw : 0 ≤ width) :
     (timestampTerms n drift block width (B, Wr, Wi)).rms =
       Real.sqrt fpDevQErrSq
-      + Real.sqrt (((n : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      + Real.sqrt (((n : ℝ) * reportWindowSixth width) ^ (1 / 3 : ℝ))
       + Real.sqrt (fpPBiasBacklogSq B Wr Wi)
       + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb width * (1 + fpHostSwRateMean * width))
       + Real.exp (2 * maxClockLogRate) * (drift : ℝ) * block
         * ((1 + Real.sqrt 2) * Real.sqrt fpHostLogRateSq) := by
   have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
   have third : (sQ 1 3 : ℝ) = 1/3 := by change ((1 : ℤ) : ℝ) / ((3 : ℕ) : ℝ) = 1/3; norm_num
-  have hp := mul_pos (Nat.cast_pos.mpr hn : (0 : ℝ) < n) fpDevGpErrPow6Sharp_pos
+  have hp := mul_pos (Nat.cast_pos.mpr hn : (0 : ℝ) < n) (reportWindowSixth_pos hw)
   unfold timestampTerms TimestampTerms.rms timestampClockRms
   rw [reportMoments_real, pauseWindow_real, biasWindow_real, Real.rpow_def_of_pos hp]
   simp only [two, third, maxClockLogRateK_eq]
@@ -2287,7 +2263,9 @@ theorem timestampWindow_capture [pop : WorldPrior ℝ] [TimingSupport pop] [Deci
   rw [capturePauseSpans_real]
   dsimp only
   rw [timestampRms_real (Nat.succ_pos _), captureSearchRadius, ceilSlots_eq]
-  exact unified_capCleanEnv_sq_le dep knobs b
+  · exact unified_capCleanEnv_sq_le dep knobs b
+  · have : 0 ≤ (AlgConfig.ofDeployment dep).blockDur := div_nonneg (Nat.cast_nonneg _) dep.rate_pos.le
+    positivity
 
 theorem unified_capBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)

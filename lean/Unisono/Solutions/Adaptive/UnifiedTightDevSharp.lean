@@ -349,12 +349,36 @@ theorem reportVolatilitySixth_real : (reportVolatilitySixth : ℝ) = fpDevGpVolP
   rfl
 
 omit support in
+theorem reportTiltedSixth_real (q : ℝ) : reportTiltedSixth q =
+    15 * law.report.median ^ 6 * Real.exp ((q * law.report.logSd)^2 / 2) * fpDevGpVolPow6 := by
+  have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
+  have fifteen : (sQ 15 1 : ℝ) = 15 := by change ((15 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 15; norm_num
+  unfold reportTiltedSixth reportScaleMoment
+  rw [reportVolatilitySixth_real, show law.report.median ^ 6 =
+        law.report.median ^ 2 * (law.report.median ^ 2) ^ 2 by ring]
+  simp only [two, fifteen, sq]
+  rfl
+
+theorem reportTiltedSixth_pos (q : ℝ) : 0 < reportTiltedSixth q := by
+  rw [reportTiltedSixth_real]
+  have : 0 < law.report.median := support.positive _ (by simp [WorldPrior.positiveInputs])
+  have := fpDevGpVolPow6_pos
+  positivity
+
+/-- A proof weight shared by all reports in the same host regime.
+It is never an input to the receiver. -/
+def reportWeight (dep : Deployment H R) (x : Option (Fin R)) (q t : ℝ)
+    (p : UnifiedSpace H R) : ℝ :=
+  let m := PathSample.hostRegime (extractHyper p.1) (PathSample.devHost dep x) t
+  Real.exp (((6 - q) / 2 * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale m))
+
+omit support in
 theorem reportMoments_real : (reportMoments : ℝ × ℝ × ℝ × ℝ) =
     (fpDevQErrSq, fpDevGpErrSq, fpDevGpErrPow6Sharp, fpDevPBiasSq) := by
   have two : (sQ 2 1 : ℝ) = 2 := by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num
   have six : (sQ 6 1 : ℝ) = 6 := by change ((6 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 6; norm_num
   have fifteen : (sQ 15 1 : ℝ) = 15 := by change ((15 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 15; norm_num
-  unfold reportMoments fpDevQErrSq fpDevGpErrSq fpDevGpErrPow6Sharp fpDevPBiasSq
+  unfold reportMoments reportTiltedSixth reportScaleMoment fpDevQErrSq fpDevGpErrSq fpDevGpErrPow6Sharp fpDevPBiasSq
   rw [reportVolatilitySixth_real, show law.report.median ^ 6 =
         law.report.median ^ 2 * (law.report.median ^ 2) ^ 2 by ring]
   simp only [two, six, fifteen, sq]
@@ -362,14 +386,15 @@ theorem reportMoments_real : (reportMoments : ℝ × ℝ × ℝ × ℝ) =
 
 /-- The query time may be random but may not inspect the report path,
 its modulation path or the selected report scale and volatility marks. -/
-theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R))
+theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R)) (q : ℝ)
     {τ : UnifiedSpace H R → Time} (hτ_m : Measurable τ)
     (hτ_noGP : ∀ θ ω₁ ω₂, (∀ d ≠ .devReportGP x, ω₁ d = ω₂ d) → τ (θ, ω₁) = τ (θ, ω₂))
     (hτ_noMod : ∀ θ₁ θ₂ ω, (∀ c ≠ .devModGP x DeviceGP.report, θ₁ c = θ₂ c) → τ (θ₁, ω) = τ (θ₂, ω))
     (hτ_noG2 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.reportScale m, θ₁ c = θ₂ c) → τ (θ₁, ω) = τ (θ₂, ω))
     (hτ_noG3 : ∀ m θ₁ θ₂ ω, (∀ c ≠ .devRegimeParam x DeviceDraw.reportVolatility m, θ₁ c = θ₂ c) → τ (θ₁, ω) = τ (θ₂, ω)) :
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep x (τ p) p) ^ 6) ∂unifiedMeasure
-      ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := by
+    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep x (τ p) p) ^ 6 / (reportWeight dep x q (τ p) p)^2) ∂unifiedMeasure
+      ≤ ENNReal.ofReal (reportTiltedSixth q) := by
+  rw [reportTiltedSixth_real]
   have hpos : 0 < law.report.median := support.positive _ (by simp [WorldPrior.positiveInputs])
   set h := PathSample.devHost dep x
   let M : UnifiedSpace H R → ℤ := fun p => PathSample.hostRegime (extractHyper p.1) h (τ p)
@@ -407,7 +432,7 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
     have : Real.tanh = fun z => Real.sinh z / Real.cosh z := funext Real.tanh_eq_sinh_div_cosh
     rw [this]; exact Real.continuous_sinh.measurable.div Real.continuous_cosh.measurable
   let A6 : UnifiedSpace H R → ℝ := fun p =>
-    law.report.median ^ 6 * Real.exp ((6 * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))
+    law.report.median ^ 6 * Real.exp ((q * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))
       * Real.exp (6 * vol p * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP x DeviceGP.report)) (V p)))
   have hA6_m : Measurable A6 :=
     ((Real.measurable_exp.comp (measurable_const.mul hm_g2)).const_mul _).mul
@@ -415,9 +440,9 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
         (htanh_m.comp ((measurable_stationaryPath_uncurry 1 1).comp
           (((measurable_pi_apply (HyperCoord.devModGP x DeviceGP.report : HyperCoord H R)).comp
             measurable_fst).prodMk hV_m)))))
-  have hpt : ∀ p, ENNReal.ofReal ((devGpErrAt dep x (τ p) p) ^ 6)
+  have hpt : ∀ p, ENNReal.ofReal ((devGpErrAt dep x (τ p) p) ^ 6 / (reportWeight dep x q (τ p) p)^2)
       = ENNReal.ofReal (A6 p * (stationaryPath 1 1 (p.2 (.devReportGP x)) (U p)) ^ 6) := fun p => by
-    congr 1; unfold devGpErrAt PathSample.devReportGpErr A6 PathSample.devGP
+    congr 1; unfold devGpErrAt PathSample.devReportGpErr A6 PathSample.devGP reportWeight
     dsimp only [vol, V, U, M, extractHyper, extractHyperCoord, extractDyn, extractDynCoord, id]
     rw [mul_pow, mul_pow, ← Real.exp_natCast_mul]
     push_cast
@@ -433,7 +458,17 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
           * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP x DeviceGP.report)) (V p)))
         = 6 * sigmoid (law.volatilityCenter + law.volatilityWidth * p.1 (.devRegimeParam x DeviceDraw.reportVolatility (M p)))
           * Real.tanh (stationaryPath 1 1 (p.1 (.devModGP x DeviceGP.report)) (V p)) := by ring
-    dsimp only [M, V] at h1 h2; rw [h1, h2]
+    dsimp only [M, V] at h1 h2
+    have hq (z : ℝ) : Real.exp ((6 * law.report.logSd) * z) =
+        Real.exp ((q * law.report.logSd) * z) *
+          Real.exp (((6 - q) / 2 * law.report.logSd) * z)^2 := by
+      rw [sq, ← Real.exp_add, ← Real.exp_add]
+      congr 1
+      ring
+    rw [h1, h2, hq]
+    apply (div_eq_iff (by positivity)).mpr
+    dsimp only [h]
+    ring
   simp_rw [hpt]
   -- Step 1: integrate `devReportGP x` (`15`)
   have hmGP : Measurable fun p : UnifiedSpace H R => p.2 (.devReportGP x) :=
@@ -484,7 +519,7 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
   rw [hstep1]
   -- Step 2: integrate `devModGP x DeviceGP.report` (`≤ cosh (6 * vol p)`)
   let B6 : UnifiedSpace H R → ℝ := fun p =>
-    15 * law.report.median ^ 6 * Real.exp ((6 * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))
+    15 * law.report.median ^ 6 * Real.exp ((q * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))
   have hB6_m : Measurable B6 := (Real.measurable_exp.comp (measurable_const.mul hm_g2)).const_mul _
   have hmMod : Measurable fun p : UnifiedSpace H R => p.1 (.devModGP x DeviceGP.report) :=
     (measurable_pi_apply (HyperCoord.devModGP x DeviceGP.report : HyperCoord H R)).comp measurable_fst
@@ -586,10 +621,10 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
   refine hstep3.trans ?_
   -- Integrate the scale mark in the selected regime.
   have hstep4 : ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (B6 p) ∂unifiedMeasure
-      = ENNReal.ofReal (15 * law.report.median ^ 6 * Real.exp ((6 * law.report.logSd)^2 / 2)) := by
+      = ENNReal.ofReal (15 * law.report.median ^ 6 * Real.exp ((q * law.report.logSd)^2 / 2)) := by
     have hsep : ∀ p, ENNReal.ofReal (B6 p)
         = ENNReal.ofReal (15 * law.report.median ^ 6)
-          * ENNReal.ofReal (Real.exp ((6 * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))) := fun p => by
+          * ENNReal.ofReal (Real.exp ((q * law.report.logSd) * p.1 (.devRegimeParam x DeviceDraw.reportScale (M p)))) := fun p => by
       dsimp only [B6]; rw [← ENNReal.ofReal_mul (by positivity)]
     simp_rw [hsep]
     rw [lintegral_unified_regimeExp_eq (c := fun m => .devRegimeParam x DeviceDraw.reportScale m)
@@ -600,10 +635,9 @@ theorem unified_devGpErr_pow6_sharp_le (dep : Deployment H R) (x : Option (Fin R
           unfold M PathSample.hostRegime PathSample.hostSwRate extractHyper extractHyperCoord
           dsimp only
           rw [hne' (.swHostCells h) (by simp), hne' (.swHostRateG h) (by simp), hτ_noG2 m θ₁ θ₂ ω hne']
-        exact Prod.ext rfl hM_eq) (6 * law.report.logSd),
+        exact Prod.ext rfl hM_eq) (q * law.report.logSd),
       lintegral_const, measure_univ, mul_one, ← ENNReal.ofReal_mul (by positivity)]
   rw [hstep4, mul_comm, ← ENNReal.ofReal_mul (by positivity)]
-  rfl
 
 end GaussianTanhCoshAndGpSharp
 

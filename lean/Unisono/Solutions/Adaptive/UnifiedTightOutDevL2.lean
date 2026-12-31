@@ -1058,11 +1058,14 @@ section PlaybackDevMoments
 /-- The playback clock may depend on oscillator draws. Its frame times ignore
 the report marks and both Gaussian drivers. -/
 theorem reportSixth_playback [pop : WorldPrior ℝ] [TimingSupport pop] [DecidableEq H]
-    (dep : Deployment H R) (r : Fin R) (k : ℕ) :
+    (dep : Deployment H R) (r : Fin R) (k : ℕ) (q : ℝ) :
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((devGpErrAt dep (some (dep.device r))
-      (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k) p) ^ 6)
-      ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp :=
-  unified_devGpErr_pow6_sharp_le dep (some (dep.device r)) ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r k)
+      (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k) p) ^ 6 /
+        (reportWeight dep (some (dep.device r)) q
+          (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r k) p)^2)
+      ∂unifiedMeasure ≤ ENNReal.ofReal (reportTiltedSixth q) :=
+  unified_devGpErr_pow6_sharp_le dep (some (dep.device r)) q
+    ((Unisono.Solutions.Adaptive.Unified.unifiedWorld_measurableWorld dep).out r k)
     (fun θ ω₁ ω₂ hne' => outAt_eq_of_dyn_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
       (fun k => hne' _ (by simp)) (hne' _ (by simp)) (fun k => hne' _ (by simp)))
     (fun θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _ (hne' _ (by simp)) (hne' _ (by simp))
@@ -1353,7 +1356,7 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     let B_out : ℝ := outPBiasBacklogCap dep knobs r
     let cleanRms : ℝ :=
       Real.sqrt fpDevQErrSq
-      + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))
       + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
       + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))
       + Real.exp (2 * maxClockLogRate) * ((2 * h + 1 : ℕ) : ℝ) * cfg.outBlockDur r
@@ -1376,52 +1379,44 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
   have hQ_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((devQErrEnv p (some (dep.device r))) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal fpDevQErrSq := (unified_devQErrEnv_sq_lintegral_eq (some (dep.device r))).le
-  -- Bound the maximum over the report window by the marginal sixth moments.
+  have hspan (p : UnifiedSpace H R) :
+      PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b * cfg.outBlock r)
+        - PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r ((b - 2 * h) * cfg.outBlock r)
+      ≤ W_out := by
+    have hidx : (b - 2 * h) * cfg.outBlock r ≤ b * cfg.outBlock r :=
+      Nat.mul_le_mul_right _ (by omega)
+    have hsub := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r hidx).2
+    have hdiff : (((b * cfg.outBlock r : ℕ) : ℝ) - (((b - 2 * h) * cfg.outBlock r : ℕ) : ℝ))
+          / dep.rate ≤ ((2 * h : ℕ) : ℝ) * cfg.outBlockDur r := by
+      have hnat : b * cfg.outBlock r - (b - 2 * h) * cfg.outBlock r ≤ (2 * h) * cfg.outBlock r := by
+        rw [← Nat.sub_mul]; exact Nat.mul_le_mul_right _ (by omega)
+      have hcast : ((b * cfg.outBlock r : ℕ) : ℝ) - (((b - 2 * h) * cfg.outBlock r : ℕ) : ℝ)
+          ≤ (((2 * h) * cfg.outBlock r : ℕ) : ℝ) := by
+        rw [← Nat.cast_sub hidx]; exact Nat.cast_le.mpr hnat
+      refine (div_le_div_of_nonneg_right hcast dep.rate_pos.le).trans_eq ?_
+      unfold AlgConfig.outBlockDur; push_cast
+      change (2 * (h : ℝ) * (cfg.outBlock r : ℝ)) / dep.rate
+        = (2 * (h : ℝ)) * ((cfg.outBlock r : ℝ) / dep.rate)
+      ring
+    have h2 := hsub.trans (mul_le_mul_of_nonneg_left hdiff (Real.exp_pos _).le)
+    exact h2.trans_eq (mul_assoc _ _ _).symm
   have hGP_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (outGpWinMaxSq dep knobs r b p)) ^ 2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) := by
-    let I := Finset.Icc (b - 2 * h) b
-    have hne : I.Nonempty := Finset.nonempty_Icc.mpr (by omega)
-    have hnn : ∀ p, 0 ≤ outGpWinMaxSq dep knobs r b p := fun p => by
-      obtain ⟨b0, hb0⟩ := hne
-      exact (sq_nonneg _).trans (Finset.le_sup' (f := fun b' =>
-        (devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1) (extractDyn p.2)
-          dep r (b' * cfg.outBlock r)) p) ^ 2) hb0)
-    have hrew : ∀ p, (Real.sqrt (outGpWinMaxSq dep knobs r b p)) ^ 2
-        = outGpWinMaxSq dep knobs r b p := fun p => Real.sq_sqrt (hnn p)
-    simp_rw [hrew]
-    have hfp6_pos : 0 < fpDevGpErrPow6Sharp := fpDevGpErrPow6Sharp_pos
-    have hcube : ∀ p, (outGpWinMaxSq dep knobs r b p) ^ 3
-        ≤ ∑ b' ∈ I, (devGpErrAt dep (some (dep.device r))
-            (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r
-              (b' * cfg.outBlock r)) p) ^ 6 := fun p => by
-      obtain ⟨b0, hb0, hmax⟩ := Finset.exists_mem_eq_sup' hne fun b' =>
-        (devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1) (extractDyn p.2)
-          dep r (b' * cfg.outBlock r)) p) ^ 2
-      have h1 : outGpWinMaxSq dep knobs r b p
-          = (devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1)
-              (extractDyn p.2) dep r (b0 * cfg.outBlock r)) p) ^ 2 := hmax
-      rw [h1, show ((devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1)
-            (extractDyn p.2) dep r (b0 * cfg.outBlock r)) p) ^ 2) ^ 3
-          = (devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1)
-              (extractDyn p.2) dep r (b0 * cfg.outBlock r)) p) ^ 6 by ring]
-      exact Finset.single_le_sum (f := fun b' =>
-        (devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1) (extractDyn p.2)
-          dep r (b' * cfg.outBlock r)) p) ^ 6) (fun _ _ => by positivity) hb0
-    have hcard : (I.card : ℝ) ≤ (L_win : ℝ) := by
-      have : I.card ≤ L_win := by dsimp only [I, L_win]; rw [Nat.card_Icc]; omega
-      exact_mod_cast this
-    have hm_gp : ∀ b' ∈ I, Measurable fun p : UnifiedSpace H R =>
-        devGpErrAt dep (some (dep.device r)) (PathSample.outAt (extractHyper p.1) (extractDyn p.2)
-          dep r (b' * cfg.outBlock r)) p := fun b' _ => measurable_outGpErrAt dep r b'
-    have h6 : ∀ b' ∈ I, ∫⁻ p, ENNReal.ofReal ((devGpErrAt dep (some (dep.device r))
-          (PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (b' * cfg.outBlock r)) p) ^ 6)
-        ∂unifiedMeasure ≤ ENNReal.ofReal fpDevGpErrPow6Sharp := fun b' _ =>
-      reportSixth_playback dep r (b' * cfg.outBlock r)
-    have hmax_bd := lintegral_finset_max_sq_le_pow6 I hm_gp hfp6_pos h6
-      (measurable_outGpWinMaxSq dep knobs r b) hnn hcube
-    refine hmax_bd.trans (ENNReal.ofReal_le_ofReal ?_)
-    exact Real.rpow_le_rpow (by positivity) (mul_le_mul_of_nonneg_right hcard hfp6_pos.le) (by norm_num)
+      ≤ ENNReal.ofReal (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ)) := by
+    exact reportWindow_max dep (some (dep.device r)) (a := (b - 2 * h)) (b := b) (N := L_win)
+      (fun i p => PathSample.outAt (extractHyper p.1) (extractDyn p.2) dep r (i * cfg.outBlock r))
+      (by omega) hWout_nn hm_out
+      (fun p _ _ hij => (PathSample.outAt_strictMono _ _ (extractRegular p.1 p.2) dep r).monotone
+        (Nat.mul_le_mul_right _ hij))
+      hspan
+      (fun i θ₁ θ₂ ω he => outAt_eq_of_hyper_eq dep r _ (he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)))
+      (fun i m θ₁ θ₂ ω he => outAt_eq_of_hyper_eq dep r _ (he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)) (he _ (by simp))
+        (fun _ => he _ (by simp)) (fun _ => he _ (by simp)))
+      (by dsimp only [L_win]; rw [Nat.card_Icc]; omega)
+      (measurable_outGpErrAt dep r) (fun i => reportSixth_playback dep r (i * cfg.outBlock r))
   have hPB_sq : ∫⁻ p : UnifiedSpace H R,
         ENNReal.ofReal ((Real.sqrt (outPBiasBlWinSq dep knobs r b p)) ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal (fpPBiasBacklogSq B_out W_out_reg B_out) := by
@@ -1450,24 +1445,7 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     exact unified_devBiasStepWinSq_le dep (some (dep.device r)) (hm_out _) (hm_out _) hWout_nn
       (fun p => (PathSample.outAt_strictMono _ _ (extractRegular p.1 p.2) dep r).monotone
         (Nat.mul_le_mul_right _ (by omega)))
-      (fun p => by
-        have hidx : (b - 2 * h) * cfg.outBlock r ≤ b * cfg.outBlock r :=
-          Nat.mul_le_mul_right _ (by omega)
-        have hsub := (Unisono.Solutions.Adaptive.Unified.unifiedWorld_out_sub_bounds dep p r hidx).2
-        have hdiff : (((b * cfg.outBlock r : ℕ) : ℝ) - (((b - 2 * h) * cfg.outBlock r : ℕ) : ℝ))
-              / dep.rate ≤ ((2 * h : ℕ) : ℝ) * cfg.outBlockDur r := by
-          have hnat : b * cfg.outBlock r - (b - 2 * h) * cfg.outBlock r ≤ (2 * h) * cfg.outBlock r := by
-            rw [← Nat.sub_mul]; exact Nat.mul_le_mul_right _ (by omega)
-          have hcast : ((b * cfg.outBlock r : ℕ) : ℝ) - (((b - 2 * h) * cfg.outBlock r : ℕ) : ℝ)
-              ≤ (((2 * h) * cfg.outBlock r : ℕ) : ℝ) := by
-            rw [← Nat.cast_sub hidx]; exact Nat.cast_le.mpr hnat
-          refine (div_le_div_of_nonneg_right hcast dep.rate_pos.le).trans_eq ?_
-          unfold AlgConfig.outBlockDur; push_cast
-          change (2 * (h : ℝ) * (cfg.outBlock r : ℝ)) / dep.rate
-            = (2 * (h : ℝ)) * ((cfg.outBlock r : ℝ) / dep.rate)
-          ring
-        have h2 := hsub.trans (mul_le_mul_of_nonneg_left hdiff (Real.exp_pos _).le)
-        exact h2.trans_eq (mul_assoc _ _ _).symm)
+      hspan
       (fun θ₁ θ₂ ω hne' => outAt_eq_of_hyper_eq dep r _
         (hne' _ (by simp) (by simp)) (hne' _ (by simp) (by simp))
         (fun k => hne' _ (by simp) (by simp)) (fun k => hne' _ (by simp) (by simp))
@@ -1554,7 +1532,7 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     have := fpHostSwRateMean_nonneg
     have := fpDevBiasAmpSq_pos; positivity
   have h12 := lintegral_sq_add_le_sqrt_add hm_q fpDevQErrSq_pos.le
-    (by have := fpDevGpErrPow6Sharp_pos; positivity) hQ_sq hGP_sq
+    (by have := reportWindowSixth_pos hWout_nn; positivity) hQ_sq hGP_sq
   have h123 := lintegral_sq_add_le_sqrt_add (hm_q.add hm_gp_r) (sq_nonneg _)
     (fpPBiasBacklogSq_nonneg hB_nn hWreg_nn hB_nn) h12 hPB_sq
   have h1234 := lintegral_sq_add_le_sqrt_add ((hm_q.add hm_gp_r).add hm_pb_r) (sq_nonneg _)
@@ -1563,20 +1541,20 @@ private theorem unified_outCleanEnv_sq_le [pop : WorldPrior ℝ] [TimingSupport 
     (sq_nonneg _) (sq_nonneg _) h1234 hSl_sq
   refine h12345.trans_eq (congrArg ENNReal.ofReal ?_)
   have hsq1 : Real.sqrt ((Real.sqrt fpDevQErrSq
-        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ)) :=
+        + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))) ^ 2)
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ)) :=
     Real.sqrt_sq (by positivity)
   have hsq2 : Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
-        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))) ^ 2)
         + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))
         + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out) := by
     rw [hsq1]; exact Real.sqrt_sq (by positivity)
   have hsq3 : Real.sqrt ((Real.sqrt ((Real.sqrt ((Real.sqrt fpDevQErrSq
-        + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))) ^ 2)
+        + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))) ^ 2)
         + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)) ^ 2)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out))) ^ 2)
-      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * fpDevGpErrPow6Sharp) ^ (1 / 3 : ℝ))
+      = Real.sqrt fpDevQErrSq + Real.sqrt (((L_win : ℝ) * reportWindowSixth W_out) ^ (1 / 3 : ℝ))
         + Real.sqrt (fpPBiasBacklogSq B_out W_out_reg B_out)
         + Real.sqrt (fpDevBiasAmpSq * fpDevBiasWinProb W_out * (1 + fpHostSwRateMean * W_out)) := by
     rw [hsq2]; exact Real.sqrt_sq (by positivity)
@@ -1597,7 +1575,8 @@ theorem timestampWindow_playback [pop : WorldPrior ℝ] [TimingSupport pop] [Dec
   rw [playbackPauseSpans_real, maxClockLogRateK_eq]
   dsimp only
   rw [timestampRms_real (Nat.succ_pos _)]
-  exact unified_outCleanEnv_sq_le dep knobs r b
+  · exact unified_outCleanEnv_sq_le dep knobs r b
+  · exact mul_nonneg (mul_nonneg (Real.exp_pos _).le (Nat.cast_nonneg _)) (outBlockDur_pos dep r).le
 
 theorem unified_outBadOut_prob_le [pop : WorldPrior ℝ] [TimingSupport pop]
     [DecidableEq H] (dep : Deployment H R)

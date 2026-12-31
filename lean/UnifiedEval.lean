@@ -13732,6 +13732,14 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       close b2 (9 * Float.exp 2.5) && close g6 (960 * Float.exp 2 * factor) &&
       !close q2 g2 && !close g6 (15 * g2^3) do
     throw (IO.userError "The device report moments must use the respective population spreads")
+  -- For log spread 1/3 a single regime pays exp(2/3) in place
+  -- of exp(2). One expected redraw already reaches the marginal cap.
+  let halfSwitch := 1 / (4 * Float.exp 0.5)
+  let single := 960 * Float.exp (2/3) * factor
+  unless close (reportWindowSixth (0 : Float)) single &&
+      close (reportWindowSixth halfSwitch) (single * (3/2)^2) &&
+      close (reportWindowSixth (1 : Float)) g6 do
+    throw (IO.userError "Report noise must charge shared scales, host redraws and the marginal cap")
   let excess := ((Float.exp 1 + Float.exp (-1)) / 2 - 1) * (1 - 1 / Float.sqrt 3)
   unless close Transit.jitterMeanGain (1 + excess * (1/4 + (2/3)^2/12)) &&
       !close Transit.jitterMeanGain (jitterVolatility (1 : Float)) do

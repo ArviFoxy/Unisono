@@ -613,6 +613,27 @@ def reportVolatilitySixth : K := volatilityUpper reflectedModulation (sQ 6 1)
 /-- Jitter estimates use the largest possible modulation for a given regime. -/
 def jitterVolatility (k : K) : K := volatilityUpper sExp k
 
+/-- Moment of the multiplicative report scale relative to its median. -/
+def reportScaleMoment (q : K) : K :=
+  sExp (sDiv (squared (sMul q prior.report.logSd)) (sQ 2 1))
+
+/-- Sixth moment of a single report with q powers of the scale draw.
+The GP and its modulation still enter with all six powers. -/
+def reportTiltedSixth (q : K) : K :=
+  let g2 := squared prior.report.median
+  sMul (sMul (sMul (sQ 15 1) (sMul g2 (squared g2))) (reportScaleMoment q))
+    reportVolatilitySixth
+
+/-- The report scale is redrawn only at host switches. In the bound on
+the maximum, charge its second moment once per possible regime and
+keep two scale powers with each report. Retain the marginal estimate
+for long windows with many switches. -/
+def reportWindowSixth (width : K) : K :=
+  let regimes := (regimeCountMoments prior.hostSwitchRate width).1
+  let two := sQ 2 1
+  let scales := sMul regimes (reportScaleMoment two)
+  sMin (reportTiltedSixth (sQ 6 1)) (sMul (squared scales) (reportTiltedSixth two))
+
 /-- Squared half-step, second and sixth moment bounds for the Gaussian
 report error, and the pause coefficient's squared envelope. The sixth
 moment of a standard normal is 15. These terms omit outliers and bias episodes. -/
@@ -625,8 +646,7 @@ def reportMoments : K × K × K × K :=
   let tilt (z : K) := sDiv (squared z) two
   (sMul (squared (sDiv q.median two)) (sExp (tilt (sMul two q.logSd))),
    sMul g2 (sExp (sAdd two (tilt (sMul two g.logSd)))),
-   sMul (sMul (sMul (sQ 15 1) (sMul g2 (squared g2)))
-     (sExp (tilt (sMul (sQ 6 1) g.logSd)))) reportVolatilitySixth,
+   reportTiltedSixth (sQ 6 1),
    sMul (squared b.median) (sExp (sAdd (tilt (sMul two b.slope)) (tilt (sMul two b.logSd)))))
 
 /-- Squared sum of RMS amplitudes for the persistent skew and the two
@@ -670,7 +690,8 @@ structure TimestampTerms (K : Type) where
 The bias and queue calculations can cover different time intervals. -/
 def timestampTerms (reports driftBlocks : Nat) (block biasWidth : K)
     (pauseSpans : K × K × K) : TimestampTerms K :=
-  let (step, _, sixth, _) : K × K × K × K := reportMoments
+  let (step, _, _, _) : K × K × K × K := reportMoments
+  let sixth := reportWindowSixth biasWidth
   let maxSq := sExp (sMul (sLog (sMul (AlgScalar.ofNat reports) sixth)) (sQ 1 3))
   ⟨AlgScalar.sqrt step, AlgScalar.sqrt maxSq, AlgScalar.sqrt (pauseWindow pauseSpans),
    AlgScalar.sqrt (biasWindow biasWidth).2, timestampClockRms driftBlocks block⟩

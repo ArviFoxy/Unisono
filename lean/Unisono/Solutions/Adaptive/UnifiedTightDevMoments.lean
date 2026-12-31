@@ -11,8 +11,8 @@ Completes Sections 3–4 of the device `L²` layer on top of `UnifiedTightDevL2`
 1. **Section 1 (`GaussianPow6AndOddSymmetry`):**
    - Exact 6th moment `lintegral_pow6_gaussianReal_eq` (`= 15` via FTC on
      `-(x^5 + 5*x^3 + 15*x) * exp(-x^2 / 2)`) and `lintegral_pow6_stationaryPath_eq`,
-   - Pure Young-inequality `L^6`-to-`L²` window-max bound `lintegral_max_sq_le_sum_pow6` directly
-     on `ENNReal` `lintegral` (zero convexity/integrability boilerplate),
+   - `lintegral_finset_max_sq_le_pow6` bounds the window maximum using
+     Young's inequality with a shared scale envelope,
    - `lintegral_sq_add_gaussian_odd_le`: exact sign-symmetry orthogonality on `ENNReal` `lintegral`
      (`∫⁻ (a + c * f z)^2 = a^2 + c^2 * ∫⁻ f^2` for odd `f`),
    - `unified_hostRegime_sub_lintegral_le`: exact regime-switch count expectation
@@ -261,80 +261,70 @@ theorem real_le_young_cube {x lam : ℝ} (hx : 0 ≤ x) (hlam : 0 < lam) :
       = (2 * lam ^ 3 + x ^ 3) / (3 * lam ^ 2) by field_simp [hlam.ne']]
   exact (le_div_iff₀ hpos).mpr (by linarith)
 
-/-- **Pure Young-inequality `L^6`-to-`L²` finite-window maximum bound on `ENNReal` `lintegral`:**
-for any finite set `S`, if each `f i` has `∫⁻ ofReal ((f i)^6) ≤ ofReal B`, then
-`∫⁻ ofReal (sup_{i ∈ S} (f i)^2) ≤ ofReal ((S.card * B) ^ (1 / 3))` — zero `ConvexOn`,
-zero `Integrable` proofs, works directly on `ENNReal`! -/
+/-- A scale may be shared by many reports. Bound the squared maximum
+by paying for the scale envelope once and summing normalized sixth
+moments. Neither independence nor measurability of the maximizing
+index is needed. The unweighted case takes every scale equal to one. -/
 theorem lintegral_finset_max_sq_le_pow6 {Ω ι : Type*} [MeasurableSpace Ω] [DecidableEq ι]
-    {P : Measure Ω} [IsProbabilityMeasure P] (S : Finset ι) {f : ι → Ω → ℝ}
-    (hf_m : ∀ i ∈ S, Measurable (f i)) {B : ℝ} (hB : 0 < B)
-    (hf6 : ∀ i ∈ S, ∫⁻ ω, ENNReal.ofReal ((f i ω) ^ 6) ∂P ≤ ENNReal.ofReal B)
-    {M : Ω → ℝ} (_hM_m : Measurable M) (hM_nn : ∀ ω, 0 ≤ M ω)
-    (hM_le : ∀ ω, (M ω) ^ 3 ≤ ∑ i ∈ S, (f i ω) ^ 6) :
-    ∫⁻ ω, ENNReal.ofReal (M ω) ∂P
-      ≤ ENNReal.ofReal (((S.card : ℝ) * B) ^ (1 / 3 : ℝ)) := by
-  by_cases hS : S = ∅
-  · subst hS
-    have hM0 : ∀ ω, M ω = 0 := fun ω => by
-      have h1 := hM_le ω; simp only [Finset.sum_empty] at h1
-      have h2 := hM_nn ω
-      by_contra hne
-      have hpos : 0 < M ω := lt_of_le_of_ne h2 (Ne.symm hne)
-      have h3 : 0 < (M ω) ^ 3 := pow_pos hpos 3
-      linarith
-    simp [hM0]
-  have hSc : 0 < (S.card : ℝ) :=
-    Nat.cast_pos.mpr (Finset.card_pos.mpr (Finset.ne_empty_iff_nonempty.mp hS))
-  set tot : ℝ := (S.card : ℝ) * B
-  have htot : 0 < tot := mul_pos hSc hB
-  set lam : ℝ := tot ^ (1 / 3 : ℝ)
-  have hlam : 0 < lam := Real.rpow_pos_of_pos htot _
-  have hlam3 : lam ^ 3 = tot := by
-    dsimp only [lam]
-    rw [← Real.rpow_natCast, ← Real.rpow_mul htot.le]
+    {P : Measure Ω} (I : Finset ι) {f a : ι → Ω → ℝ}
+    (hf : ∀ i ∈ I, Measurable (f i)) (ha : ∀ i ∈ I, Measurable (a i))
+    (ha' : ∀ i ∈ I, ∀ ω, 0 < a i ω)
+    {A B N : ℝ} (hA : 0 < A) (hB : 0 < B) (hN : 0 < N) (hc : (I.card : ℝ) ≤ N)
+    {g : Ω → ℝ≥0∞} (hmax : ∀ i ∈ I, ∀ ω, ENNReal.ofReal (a i ω) ≤ g ω)
+    (hg : ∫⁻ ω, g ω ∂P ≤ ENNReal.ofReal A)
+    (h6 : ∀ i ∈ I, ∫⁻ ω, ENNReal.ofReal ((f i ω)^6 / (a i ω)^2) ∂P ≤ ENNReal.ofReal B)
+    {M : Ω → ℝ} (hM : ∀ ω, ∃ i ∈ I, M ω = (f i ω)^2) :
+    ∫⁻ ω, ENNReal.ofReal (M ω) ∂P ≤ ENNReal.ofReal ((N * (A^2 * B)) ^ (1/3 : ℝ)) := by
+  let t := (N * (A^2 * B)) ^ (1/3 : ℝ)
+  have ht : 0 < t := by unfold t; positivity
+  have ht3 : t^3 = N * (A^2 * B) := by
+    unfold t
+    rw [← Real.rpow_natCast,← Real.rpow_mul (by positivity)]
     norm_num
-  have hpt : ∀ ω, ENNReal.ofReal (M ω)
-      ≤ ENNReal.ofReal ((2 / 3 : ℝ) * lam)
-        + ENNReal.ofReal ((1 / 3 : ℝ) / lam ^ 2)
-          * ∑ i ∈ S, ENNReal.ofReal ((f i ω) ^ 6) := fun ω => by
-    have hy := real_le_young_cube (hM_nn ω) hlam
-    have hsum_nn : 0 ≤ ∑ i ∈ S, (f i ω) ^ 6 := Finset.sum_nonneg fun _ _ => by positivity
-    have h1 : M ω ≤ (2 / 3 : ℝ) * lam + ((1 / 3 : ℝ) / lam ^ 2) * ∑ i ∈ S, (f i ω) ^ 6 := by
-      have h2 := hM_le ω
-      have h3 : (1 / 3 : ℝ) * ((M ω) ^ 3 / lam ^ 2)
-          ≤ ((1 / 3 : ℝ) / lam ^ 2) * ∑ i ∈ S, (f i ω) ^ 6 := by
-        rw [show (1 / 3 : ℝ) * ((M ω) ^ 3 / lam ^ 2) = ((1 / 3 : ℝ) / lam ^ 2) * (M ω) ^ 3 by ring]
-        exact mul_le_mul_of_nonneg_left h2 (by positivity)
-      linarith
-    refine (ENNReal.ofReal_le_ofReal h1).trans_eq ?_
-    rw [ENNReal.ofReal_add (by positivity) (by positivity),
-      ENNReal.ofReal_mul (show 0 ≤ (1 / 3 : ℝ) / lam ^ 2 by positivity),
-      ENNReal.ofReal_sum_of_nonneg fun _ _ => by positivity]
-  have hmSum : Measurable fun ω => ∑ i ∈ S, ENNReal.ofReal ((f i ω) ^ 6) :=
-    Finset.measurable_sum S fun i hi => ENNReal.measurable_ofReal.comp ((hf_m i hi).pow_const 6)
-  calc ∫⁻ ω, ENNReal.ofReal (M ω) ∂P
-      ≤ ∫⁻ ω, (ENNReal.ofReal ((2 / 3 : ℝ) * lam)
-          + ENNReal.ofReal ((1 / 3 : ℝ) / lam ^ 2)
-            * ∑ i ∈ S, ENNReal.ofReal ((f i ω) ^ 6)) ∂P := lintegral_mono hpt
-    _ = ENNReal.ofReal ((2 / 3 : ℝ) * lam)
-          + ENNReal.ofReal ((1 / 3 : ℝ) / lam ^ 2)
-            * ∑ i ∈ S, ∫⁻ ω, ENNReal.ofReal ((f i ω) ^ 6) ∂P := by
-          rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-            lintegral_const_mul _ hmSum,
-            lintegral_finset_sum_meas' P S (fun i ω => ENNReal.ofReal ((f i ω) ^ 6)) fun i hi =>
-              ENNReal.measurable_ofReal.comp ((hf_m i hi).pow_const 6)]
-    _ ≤ ENNReal.ofReal ((2 / 3 : ℝ) * lam)
-          + ENNReal.ofReal ((1 / 3 : ℝ) / lam ^ 2) * ∑ _i ∈ S, ENNReal.ofReal B := by
-          gcongr with i hi; exact hf6 i hi
-    _ = ENNReal.ofReal ((2 / 3 : ℝ) * lam)
-          + ENNReal.ofReal ((1 / 3 : ℝ) / lam ^ 2) * ENNReal.ofReal tot := by
-          rw [Finset.sum_const, nsmul_eq_mul, ← ENNReal.ofReal_natCast,
-            ← ENNReal.ofReal_mul (Nat.cast_nonneg _)]
-    _ = ENNReal.ofReal lam := by
-          rw [← ENNReal.ofReal_mul (by positivity),
-            ← ENNReal.ofReal_add (by positivity) (by positivity)]
-          congr 1
-          rw [← hlam3]; field_simp [hlam.ne']; ring
+  let u := (2/3 : ℝ) * (t/A)
+  let v := (1/3 : ℝ) / (t/A)^2
+  have hu : 0 ≤ u := by unfold u; positivity
+  have hv : 0 ≤ v := by unfold v; positivity
+  let z := fun i ω => ENNReal.ofReal ((f i ω)^6 / (a i ω)^2)
+  have hm (i) (hi : i ∈ I) : Measurable (z i) :=
+    ((hf i hi |>.pow_const 6).div (ha i hi |>.pow_const 2)).ennreal_ofReal
+  have hs : Measurable fun ω => ∑ i ∈ I, z i ω := Finset.measurable_sum I hm
+  have hsum : (∫⁻ ω, ∑ i ∈ I, z i ω ∂P) ≤ ENNReal.ofReal (N*B) := by
+    rw [lintegral_finset_sum_meas' P I z hm]
+    refine (Finset.sum_le_sum h6).trans ?_
+    rw [Finset.sum_const,nsmul_eq_mul,← ENNReal.ofReal_natCast,
+      ← ENNReal.ofReal_mul (Nat.cast_nonneg _)]
+    exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right hc hB.le)
+  have hpt (ω) : ENNReal.ofReal (M ω) ≤ ENNReal.ofReal u * g ω +
+      ENNReal.ofReal v * ∑ i ∈ I, z i ω := by
+    obtain ⟨i,hi,he⟩ := hM ω
+    have hp := ha' i hi ω
+    have hy := real_le_young_cube (sq_nonneg (f i ω)) (mul_pos (div_pos ht hA) hp)
+    have hx : M ω ≤ u * a i ω + v * ((f i ω)^6 / (a i ω)^2) := by
+      rw [he]
+      refine hy.trans_eq ?_
+      unfold u v
+      field_simp
+    refine (ENNReal.ofReal_le_ofReal hx).trans ?_
+    rw [ENNReal.ofReal_add (mul_nonneg hu hp.le) (by positivity),
+      ENNReal.ofReal_mul hu, ENNReal.ofReal_mul hv]
+    exact add_le_add (mul_le_mul_of_nonneg_left (hmax i hi ω) zero_le)
+      (mul_le_mul_of_nonneg_left (Finset.single_le_sum (f := fun j => z j ω)
+        (fun _ _ => zero_le) hi) zero_le)
+  refine (lintegral_mono hpt).trans ?_
+  have hs' : Measurable fun ω => ENNReal.ofReal v * ∑ i ∈ I, z i ω :=
+    measurable_const.mul hs
+  rw [lintegral_add_right _ hs',
+    lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,lintegral_const_mul _ hs]
+  refine (add_le_add (mul_le_mul_of_nonneg_left hg zero_le)
+    (mul_le_mul_of_nonneg_left hsum zero_le)).trans_eq ?_
+  rw [← ENNReal.ofReal_mul hu,← ENNReal.ofReal_mul hv,
+    ← ENNReal.ofReal_add (mul_nonneg hu hA.le) (by positivity)]
+  change ENNReal.ofReal _ = ENNReal.ofReal t
+  congr 1
+  unfold u v
+  field_simp
+  nlinarith only [ht3]
 
 /-- Exact symmetry of standard Gaussian `lintegral` under negation `x ↦ -x`. -/
 theorem lintegral_neg_gaussianReal_eq {g : ℝ → ℝ≥0∞} (hg : Measurable g) :
