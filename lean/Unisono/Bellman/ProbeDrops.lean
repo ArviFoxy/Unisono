@@ -658,25 +658,25 @@ theorem dropPaid_rate {d β : ℝ} (hd : 0 ≤ d) (cut z : ℝ) (hβ : 0 ≤ β)
 
 /-- Retain the original outage on precisely those frames where neither
 direction needed the ordinary drop allowance. -/
-def physicalResidual (d cut z : ℝ) (k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  admissionResidual dep la c kn r d cut (.repeated z k) p n - dropPaid dep la c kn r d cut z p n
+def physicalResidual (d cut z : ℝ) (k width : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  admissionResidual dep la c kn r d cut (.repeated z k width) p n - dropPaid dep la c kn r d cut z p n
 
 /-- Only exposed frames need the second packet test. The minimum
 keeps the original allowance when the two risks overlap. -/
-def screenedPaid (d cut z y : ℝ) (k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+def screenedPaid (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let exposed := dropPaid dep la c kn r d cut z p n
   min exposed (dropPaid dep la c kn r d cut y p n +
-    extremeCharge dep la c kn r d (.repeated y k) p n * exposed)
+    extremeCharge dep la c kn r d (.repeated y k width) p n * exposed)
 
 include hk in
 theorem screenedPaid_rate [Fintype H] {d β y α : ℝ} (hd : 0 ≤ d) (cut z : ℝ)
-    (hβ : 0 ≤ β) (hy : 0 ≤ y) (hα : 0 ≤ α) (k : ℕ) :
-    Charge dep (screenedPaid dep la c kn r d cut z y k)
-      (screenedDropShare cfg tp r Real.pi d cut z β y α k) := by
+    (hβ : 0 ≤ β) (hy : 0 ≤ y) (hα : 0 ≤ α) (k width : ℕ) :
+    Charge dep (screenedPaid dep la c kn r d cut z y k width)
+      (screenedDropShare cfg tp r Real.pi d cut z β y α k width) := by
   have exposed := dropPaid_rate dep la c kn hk r hd cut z hβ
   have rare := dropPaid_rate dep la c kn hk r hd cut y hα
   refine exposed.min (rare.add (extremeCharge_mul dep la c kn hk r
-    (z := .repeated y k) hd hy exposed ?_))
+    (z := .repeated y k width) hd hy exposed ?_))
   intro ω ω' he hw
   funext n
   unfold dropPaid legCharge
@@ -684,9 +684,9 @@ theorem screenedPaid_rate [Fintype H] {d β y α : ℝ} (hd : 0 ≤ d) (cut z : 
 
 /-- Use the stricter private test only on exposed frames. In either
 case the remaining outage needs k+1 physical obstructions. -/
-def screenedResidual (d cut z y : ℝ) (k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
+def screenedResidual (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   let active := if dropPaid dep la c kn r d cut z p n = 0 then z else y
-  physicalResidual dep la c kn r d cut active k p n
+  physicalResidual dep la c kn r d cut active k width p n
 
 private theorem dropPaid_one {d cut z : ℝ} {p : U} {n : ℕ}
     (he : dropPaid dep la c kn r d cut z p n ≠ 0) :
@@ -701,9 +701,9 @@ private theorem admission_le_one (d cut : ℝ) (z : MarkBudget ℝ) (p : U) (n :
   unfold admissionResidual filteredFailure remainingFailure
   split_ifs <;> first | exact le_rfl | exact zero_le
 
-private theorem admission_screen (d cut z y : ℝ) (k : ℕ) (p : U) (n : ℕ) :
-    admissionResidual dep la c kn r d cut (.repeated z k) p n ≤
-      screenedPaid dep la c kn r d cut z y k p n + screenedResidual dep la c kn r d cut z y k p n := by
+private theorem admission_screen (d cut z y : ℝ) (k width : ℕ) (p : U) (n : ℕ) :
+    admissionResidual dep la c kn r d cut (.repeated z k width) p n ≤
+      screenedPaid dep la c kn r d cut z y k width p n + screenedResidual dep la c kn r d cut z y k width p n := by
   unfold screenedResidual
   by_cases he : dropPaid dep la c kn r d cut z p n = 0
   · simp only [he,ite_true,physicalResidual,tsub_zero]
@@ -713,9 +713,9 @@ private theorem admission_screen (d cut z y : ℝ) (k : ℕ) (p : U) (n : ℕ) :
   unfold screenedPaid
   dsimp only
   rw [h,mul_one,← min_add_add_right]
-  have hu := admission_le_one dep la c kn r d cut (.repeated z k) p n
+  have hu := admission_le_one dep la c kn r d cut (.repeated z k width) p n
   refine le_min (le_add_right hu) ?_
-  by_cases hp : extremeRun dep la c kn p r d (.repeated y k) n
+  by_cases hp : extremeRun dep la c kn p r d (.repeated y k width) n
   · rw [extremeCharge,ite_eq_left hp]
     exact le_add_right (le_add_left hu)
   rw [extremeCharge,ite_eq_right hp,add_zero,physicalResidual]
@@ -725,24 +725,24 @@ private theorem admission_screen (d cut z y : ℝ) (k : ℕ) (p : U) (n : ℕ) :
   split_ifs <;> first | exact le_rfl | exact zero_le
 
 section Rate
-variable (δ cut z β y α : Fin R → ℝ) (k : Fin R → ℕ)
+variable (δ cut z β y α : Fin R → ℝ) (k width : Fin R → ℕ)
 
-/-- Demanding more disjoint failures can only reduce the residual
-rate. Its explicit private-draw charge is accounted for separately. -/
-theorem physicalRate_antitone {l : Fin R → ℕ} (hkl : ∀ j, k j ≤ l j) :
-    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (l j)) ≤
-      frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j)) := by
+/-- Demanding more disjoint failures or a longer span can only reduce
+the residual rate. The private charge is accounted for separately. -/
+theorem physicalRate_antitone {l wider : Fin R → ℕ}
+    (hkl : ∀ j, k j ≤ l j) (hw : ∀ j, width j ≤ wider j) :
+    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (l j) (wider j)) ≤
+      frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)) := by
   refine frameRate_mono dep fun j ω n => tsub_le_tsub_right ?_ _
   let a := if dropPaid dep la c kn j (δ j) (cut j) (z j) ω n = 0 then z j else y j
-  change admissionResidual dep la c kn j (δ j) (cut j) (.repeated a (l j)) ω n ≤
-    admissionResidual dep la c kn j (δ j) (cut j) (.repeated a (k j)) ω n
+  change admissionResidual dep la c kn j (δ j) (cut j) (.repeated a (l j) (wider j)) ω n ≤
+    admissionResidual dep la c kn j (δ j) (cut j) (.repeated a (k j) (width j)) ω n
   unfold admissionResidual filteredFailure
   split
-  · by_cases he : extremeRun dep la c kn ω j (δ j) (.repeated a (k j)) n
-    · have hl : extremeRun dep la c kn ω j (δ j) (.repeated a (l j)) n := by
+  · by_cases he : extremeRun dep la c kn ω j (δ j) (.repeated a (k j) (width j)) n
+    · have hl : extremeRun dep la c kn ω j (δ j) (.repeated a (l j) (wider j)) n := by
         obtain ⟨m,hm,h⟩ := he
-        exact ⟨m,hm,le_trans (show (quiet dep la c kn ω j n _ _ (.repeated a (k j)) _).card
-          ≤ k j from h) (hkl j)⟩
+        exact ⟨m,hm,windowBad_mono dep la c kn ω j n _ _ (hkl j) (hw j) h⟩
       rw [ite_eq_left hl]
       exact zero_le
     rw [ite_eq_right he]
@@ -751,28 +751,28 @@ theorem physicalRate_antitone {l : Fin R → ℕ} (hkl : ∀ j, k j ≤ l j) :
 
 def physicalShare (pairs : ℕ) :=
   ENNReal.ofReal (speakerMean fun j =>
-    admissionShare cfg tp j Real.pi (δ j) (cut j) (.repeated (z j) (k j)) pairs) +
+    admissionShare cfg tp j Real.pi (δ j) (cut j) (.repeated (z j) (k j) (width j)) pairs) +
   (ENNReal.ofReal (speakerMean fun j =>
-      screenedDropShare cfg tp j Real.pi (δ j) (cut j) (z j) (β j) (y j) (α j) (k j)) +
-    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j)))
+      screenedDropShare cfg tp j Real.pi (δ j) (cut j) (z j) (β j) (y j) (α j) (k j) (width j)) +
+    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)))
 
 include hk in
 /-- The ordinary loss charge is unconditional. The residual is a
 joint event on the same frame, including late deliveries. -/
 theorem attemptShare_le_physical [Fintype H] (hR : 0 < R) (hd : ∀ j, 0 < δ j)
     (hβ : ∀ j, 0 ≤ β j) (hy : ∀ j, 0 ≤ y j) (hα : ∀ j, 0 ≤ α j) (pairs : ℕ) :
-    attemptShare dep la c kn δ cut (fun j => .repeated (z j) (k j)) pairs ≤
-      physicalShare dep la c kn δ cut z β y α k pairs := by
+    attemptShare dep la c kn δ cut (fun j => .repeated (z j) (k j) (width j)) pairs ≤
+      physicalShare dep la c kn δ cut z β y α k width pairs := by
   have hb := Charge.mean hR fun j =>
-    screenedPaid_rate dep la c kn hk j (hd j).le (cut j) (z j) (hβ j) (hy j) (hα j) (k j)
+    screenedPaid_rate dep la c kn hk j (hd j).le (cut j) (z j) (hβ j) (hy j) (hα j) (k j) (width j)
   refine add_le_add le_rfl (Charge.split_rate (g := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) ω n)
+      ∑ j, screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n)
     (y := fun ω n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, admissionResidual dep la c kn j (δ j) (cut j) (.repeated (z j) (k j)) ω n) hb ?_)
+      ∑ j, admissionResidual dep la c kn j (δ j) (cut j) (.repeated (z j) (k j) (width j)) ω n) hb ?_)
   intro ω n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    admission_screen dep la c kn j (δ j) (cut j) (z j) (y j) (k j) ω n) zero_le
+    admission_screen dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n) zero_le
 
 end Rate
 
@@ -851,10 +851,10 @@ include hk in
 /-- A nonzero residual identifies at least k+1 disjoint attempts in
 one open quarter. Each has a physical obstacle on a real ping or its first
 eligible reply, even after paying for private draws and ordinary drops. -/
-theorem physicalResidual_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
-    (hp : physicalResidual dep la c kn r d cut z k p n ≠ 0) :
+theorem physicalResidual_witness {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
     dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    failedCell dep la c kn p r .admission n d k fun x =>
+    failedCell dep la c kn p r .admission n d k width fun x =>
       ∃ k t q, x < rs t ∧ rs t ≤ x + (tp).tick ∧
         sent dep la c kn p dep.sender (dep.host r) isPingMsg k t q ∧
         ¬extreme dep.sender (dep.host r) q (.retry z) p ∧
@@ -866,7 +866,7 @@ theorem physicalResidual_witness {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
             ¬extreme (dep.host r) dep.sender v (.retry z) p ∧
             physicalObstacle dep p (dep.host r) dep.sender b v (d-(a-t))) := by
   have hlt : dropPaid dep la c kn r d cut z p n <
-      admissionResidual dep la c kn r d cut (.repeated z k) p n :=
+      admissionResidual dep la c kn r d cut (.repeated z k width) p n :=
     tsub_pos_iff_lt.mp (pos_iff_ne_zero.mpr hp)
   obtain ⟨hr,hg,hcell⟩ :=
     admissionResidual_retry_witness dep la c kn hk p r hf (ne_of_gt (zero_le.trans_lt hlt))
@@ -942,9 +942,9 @@ include hk in
 /-- The residual in both comparisons requires a quarter-window with more than
 k disjoint intervals hit by the physical process. The conclusion
 does not use any sender or receiver decision. -/
-theorem physicalResidual_cell {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
-    (hp : physicalResidual dep la c kn r d cut z k p n ≠ 0) {forward : ℝ} (hforward : forward ≤ d) :
-    failedCell dep la c kn p r .admission n d k fun x =>
+theorem physicalResidual_cell {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) {forward : ℝ} (hforward : forward ≤ d) :
+    failedCell dep la c kn p r .admission n d k width fun x =>
       ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s := by
   obtain ⟨_,_,hc⟩ := physicalResidual_witness dep la c kn hk r p hf hp
   refine failedCell_map dep la c kn p r hc ?_
@@ -971,15 +971,15 @@ theorem physicalResidual_cell {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
 and physical packet fields are read. No policy, sent log or actual
 packet index is needed. Every split of the delivery budget between
 the legs must admit a quarter with enough disjoint obstructions. -/
-def obstructed (d cut z : ℝ) (k n : ℕ) : Prop :=
+def obstructed (d cut z : ℝ) (k width n : ℕ) : Prop :=
   dep.host r ≠ dep.sender ∧ baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ min d cut ∧
-    ∀ forward ≤ d, failedCell dep la c kn p r .admission n d k fun x =>
+    ∀ forward ≤ d, failedCell dep la c kn p r .admission n d k width fun x =>
       ∃ s, x < rs s ∧ rs s ≤ x + attemptSpan tp d ∧ routeObstacle dep r p z d forward s
 
 include hk in
-theorem physicalResidual_obstructed {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
-    (hp : physicalResidual dep la c kn r d cut z k p n ≠ 0) :
-    obstructed dep la c kn r p d cut z k n := by
+theorem physicalResidual_obstructed {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : physicalResidual dep la c kn r d cut z k width p n ≠ 0) :
+    obstructed dep la c kn r p d cut z k width n := by
   obtain ⟨hr,hg,_⟩ := physicalResidual_witness dep la c kn hk r p hf hp
   exact ⟨hr,hg,fun _ h => physicalResidual_cell dep la c kn hk r p hf hp h⟩
 
@@ -999,9 +999,9 @@ private theorem obstructionAt_mono {i j : H} {y z δ : ℝ} {s : Time} (hy : y �
 include hk in
 /-- A stricter second packet test leaves the original world event
 unchanged as an upper bound, including the bound on late deliveries. -/
-theorem screenedResidual_obstructed {d cut z y : ℝ} {n k : ℕ}
-    (hf : Fits tp d) (hy : y ≤ z) (hp : screenedResidual dep la c kn r d cut z y k p n ≠ 0) :
-    obstructed dep la c kn r p d cut z k n := by
+theorem screenedResidual_obstructed {d cut z y : ℝ} {n k width : ℕ}
+    (hf : Fits tp d) (hy : y ≤ z) (hp : screenedResidual dep la c kn r d cut z y k width p n ≠ 0) :
+    obstructed dep la c kn r p d cut z k width n := by
   let a := if dropPaid dep la c kn r d cut z p n = 0 then z else y
   have ha : a ≤ z := by
     unfold a
@@ -1014,13 +1014,13 @@ theorem screenedResidual_obstructed {d cut z y : ℝ} {n k : ℕ}
 include hk in
 /-- The second threshold changes only the explicit private and drop
 allowances in the comparison using this world event. Its rate is open. -/
-theorem physicalRate_le_obstructed (δ cut z y : Fin R → ℝ) (k : Fin R → ℕ)
+theorem physicalRate_le_obstructed (δ cut z y : Fin R → ℝ) (k width : Fin R → ℕ)
     (hf : ∀ j, Fits tp (δ j)) (hy : ∀ j, y j ≤ z j) :
-    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j)) ≤
+    frameRate dep (fun j => screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j)) ≤
       frameRate dep (fun j ω n =>
-        if obstructed dep la c kn j ω (δ j) (cut j) (z j) (k j) n then 1 else 0) := by
+        if obstructed dep la c kn j ω (δ j) (cut j) (z j) (k j) (width j) n then 1 else 0) := by
   refine frameRate_mono dep fun j ω n => ?_
-  by_cases he : screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) ω n = 0
+  by_cases he : screenedResidual dep la c kn j (δ j) (cut j) (z j) (y j) (k j) (width j) ω n = 0
   · rw [he]; exact zero_le
   rw [ite_eq_left (screenedResidual_obstructed dep la c kn hk j ω (hf j) (hy j) he)]
   exact le_trans tsub_le_self (admission_le_one dep la c kn j _ _ _ ω n)
@@ -1049,23 +1049,27 @@ private theorem spaced_ends {w : ℝ} {xs : Finset ℝ}
     linarith only [hxa,hab]
 
 include hk in
-/-- A residual requiring k+1 failed attempts, with k positive,
-requires two physical obstructions separated by more than k−1
-attempt lengths at the fastest possible clock rate. Both are in
+/-- The first and last physical obstructions are more than
+max(k, width) − 1 attempt lengths apart at the fastest clock rate
+when at least one of these parameters is positive. Both are in
 the same quarter and inside the frame's release window. -/
-theorem obstructed_span {d cut z : ℝ} {n k : ℕ} (hf : Fits tp d)
-    (hp : obstructed dep la c kn r p d cut z k n) (hk' : 0 < k)
+theorem obstructed_span {d cut z : ℝ} {n k width : ℕ} (hf : Fits tp d)
+    (hp : obstructed dep la c kn r p d cut z k width n) (hk' : 0 < max k width)
     {forward : ℝ} (hforward : forward ≤ d) :
     ∃ a b, (W).source.capture n - L ≤ a ∧ b ≤ (W).source.capture n + V ∧
-      obstructionSpan tp d k < b-a ∧ b-a ≤ E * probeWindow tp ∧
+      obstructionSpan tp d (max k width) < b-a ∧ b-a ≤ E * probeWindow tp ∧
       routeObstacle dep r p z d forward a ∧ routeObstacle dep r p z d forward b := by
-  obtain ⟨l,xs,hl,hu,hn,hs,hp'⟩ := hp.2.2 forward hforward
-  obtain ⟨x,hx,y,hy,hxy⟩ := spaced_ends hs hn
+  obtain ⟨l,xs,hl,hu,hn,hw,hs,hp'⟩ := hp.2.2 forward hforward
+  have ends : ∃ x ∈ xs, ∃ y ∈ xs, x + (max k width : ℕ) * attemptSpan tp d ≤ y := by
+    rcases le_total k width with h|h
+    · rw [max_eq_right h]; exact hw
+    rw [max_eq_left h]; exact spaced_ends hs hn
+  obtain ⟨x,hx,y,hy,hxy⟩ := ends
   obtain ⟨hxl,hxu,a,hxa,hax,ha⟩ := hp' x hx
   obtain ⟨hyl,hyu,b,hyb,hby,hb⟩ := hp' y hy
   have hlow := hxl.trans hxa.le
   have hhigh := hby.trans hyu.le
-  have hgap : (↑(k-1) : ℝ) * attemptSpan tp d < rs b - rs a := by
+  have hgap : (↑(max k width-1) : ℝ) * attemptSpan tp d < rs b - rs a := by
     rw [Nat.cast_sub hk',Nat.cast_one]
     linarith only [hxy,hax,hyb]
   have ht := tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos

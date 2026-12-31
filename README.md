@@ -747,6 +747,18 @@ first cutoff. `saved slots/s` measures the reduction in the allowance
 for ordinary drops, with the same physical failure test. Playback and
 the five objective weights stay unchanged.
 
+The `request cluster` rows ask how long the failures must persist.
+Keep the same required count and pay an additional allowance for
+windows where all exchanges with bounded packet draws fit in one
+block of `width` consecutive attempts. Read the two `span` values
+as the minimum separation of the first and last physical obstructions
+before and after that test. At the 14.29 ms deadline in the HiFi
+example, keeping nine failures and using width 15 raises the minimum
+from 0.80 s to 1.60 s. One shorter outage alone can no longer explain
+the remaining failures. Several short outages still can. The
+[extra allowance](docs/theorems.md#repeated-probe-attempts) affects
+only the proof.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

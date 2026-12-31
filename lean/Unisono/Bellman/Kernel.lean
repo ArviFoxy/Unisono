@@ -2373,17 +2373,19 @@ structure MarkBudget (K : Type) where
   macFloor : K
   /-- Charge private draws when at most this many attempts avoid extremes. -/
   maxQuiet : Nat
+  /-- Also charge windows where all quiet attempts fit inside this many consecutive cells. -/
+  cluster : Nat
 
-def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0⟩
+def MarkBudget.ordinary (z : K) : MarkBudget K := ⟨z, s0, 0, 0⟩
 
 /-- One original attempt followed by up to the configured retry limit. -/
 def MarkBudget.retry (z : K) : MarkBudget K :=
-  ⟨z, macExhaustionK prior.failureCap, 0⟩
+  ⟨z, macExhaustionK prior.failureCap, 0, 0⟩
 
 /-- A failed quarter must contain at least k+1 disjoint attempts with
 bounded draws. This threshold is only used in the proof. -/
-def MarkBudget.repeated (z : K) (k : Nat) : MarkBudget K :=
-  { MarkBudget.retry z with maxQuiet := k }
+def MarkBudget.repeated (z : K) (k : Nat) (width : Nat := 0) : MarkBudget K :=
+  { MarkBudget.retry z with maxQuiet := k, cluster := width }
 
 def macCut (z : MarkBudget K) : K :=
   sMax (sExp (sNeg z.limit)) (sMin s1 z.macFloor)
@@ -2416,11 +2418,20 @@ def quietRow (q : K) (k n : Nat) : List K :=
 def quietTail (q : K) (n k : Nat) : K :=
   if n ≤ k then s1 else (quietRow q k n).getD k s1
 
+/-- If all quiet attempts lie in a block of width w, every one of
+the N-w other attempts must have extreme marks. Count the possible
+block positions. Width zero retains just the original count test. -/
+def windowRisk (z : MarkBudget K) (n : Nat) : K :=
+  let count := quietTail (trialRisk z) n z.maxQuiet
+  if z.cluster = 0 then count else
+    let outside := n - z.cluster
+    sAdd count (sMul (AlgScalar.ofNat (outside + 1)) (quietTail (trialRisk z) outside 0))
+
 /-- Union over possible starts. The binomial tail concerns private
 draws on the adaptive schedule. Network failures can be correlated. -/
 def noiseRisk (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     (d : K) (z : MarkBudget K) : K :=
-  let tail := quietTail (trialRisk z) (attempts p d) z.maxQuiet
+  let tail := windowRisk z (attempts p d)
   sMin s1 (sMul (AlgScalar.ofNat (starts cfg p r d)) tail)
 
 /-- A probe may fail from base propagation alone only in (delay, cut].
@@ -2507,10 +2518,10 @@ remaining exposure only when that second test fails. Both the
 exposure and the duration of a frame are unchanged by fresh
 packet draws. -/
 def screenedDropShare (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (pi delay cut z β y α : K) (k : Nat) : K :=
+    (pi delay cut z β y α : K) (k : Nat) (width : Nat := 0) : K :=
   let exposed := dropShare cfg p r pi delay cut z β
   let rare := dropShare cfg p r pi delay cut y α
-  let noisy := noiseRisk cfg p r delay (.repeated y k)
+  let noisy := noiseRisk cfg p r delay (.repeated y k width)
   sMin exposed (sAdd rare (sMul noisy exposed))
 
 def noiseEnergy (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)

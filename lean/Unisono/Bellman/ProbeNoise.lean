@@ -716,6 +716,74 @@ theorem streak_zero {N : ℕ} (hz : z.maxQuiet = 0) :
   simp only [streak, hz, Nat.le_zero, card_eq_zero, quiet, filter_eq_empty_iff,
     mem_range, not_not]
 
+/-- Enumerate the cells outside the block [i,i+w) in chronological order. -/
+def outsideSlot (i w m : ℕ) := if m < i then m else m+w
+
+omit [DecidableEq H] pop support in
+private theorem outsideSlot_mono (i w : ℕ) : StrictMono (outsideSlot i w) := by
+  intro a b hab
+  unfold outsideSlot
+  split_ifs <;> omega
+
+def allNoisy (f : ℕ → ℕ) (N : ℕ) : Prop :=
+  ∀ m < N, noisy dep la c kn p r n (x+f m*L) L z
+
+/-- Either too few quiet attempts remain or a single block covers all
+of them. Disabling the block test preserves the count-only charge. -/
+def windowBad (N : ℕ) : Prop :=
+  streak dep la c kn p r n x L z N ∨
+    (0 < z.cluster ∧ ∃ i ≤ N - z.cluster,
+      allNoisy dep la c kn p r n x L z (outsideSlot i z.cluster) (N - z.cluster))
+
+/-- Start the block at the first quiet attempt, shifting it left if it
+would extend past the window. Any quiet attempt outside it is later. -/
+theorem windowBad_separation {N : ℕ} (h : ¬ windowBad dep la c kn p r n x L z N) :
+    let s := quiet dep la c kn p r n x L z N
+    z.maxQuiet < s.card ∧ ∃ a ∈ s, ∃ b ∈ s, a + z.cluster ≤ b := by
+  let s := quiet dep la c kn p r n x L z N
+  have hc : z.maxQuiet < s.card := lt_of_not_ge fun he => h (.inl he)
+  obtain ⟨a,ha,hmin⟩ := Finset.exists_min_image s id (card_pos.mp ((Nat.zero_le _).trans_lt hc))
+  refine ⟨hc,a,ha,?_⟩
+  by_cases hw : z.cluster = 0
+  · exact ⟨a,ha,by rw [hw,add_zero]⟩
+  by_contra hn
+  apply h
+  refine .inr ⟨Nat.pos_of_ne_zero hw,min a (N-z.cluster),min_le_right ..,?_⟩
+  intro m hm
+  unfold outsideSlot
+  split
+  · next hlt =>
+    by_contra he
+    have hmem : m ∈ s := mem_filter.mpr ⟨mem_range.mpr (by omega),he⟩
+    exact (not_lt_of_ge (show a ≤ m from hmin m hmem)) (lt_min_iff.mp hlt).1
+  · next hge =>
+    by_contra he
+    exact hn ⟨m+z.cluster,mem_filter.mpr ⟨mem_range.mpr (by omega),he⟩,by omega⟩
+
+/-- Asking for either more quiet attempts or greater separation can
+only enlarge the event charged to private draws. -/
+theorem windowBad_mono {t : ℝ} {k l w v N : ℕ} (hkl : k ≤ l) (hwv : w ≤ v)
+    (h : windowBad dep la c kn p r n x L (.repeated t k w) N) :
+    windowBad dep la c kn p r n x L (.repeated t l v) N := by
+  by_contra hn
+  obtain ⟨hc,a,ha,b,hb,hab⟩ := windowBad_separation dep la c kn p r n x L _ hn
+  rcases h with h|⟨_,i,hi,hout⟩
+  · exact (not_le_of_gt hc) (le_trans (show
+      (quiet dep la c kn p r n x L (.repeated t k w) N).card ≤ k from h) hkl)
+  change i ≤ N-w at hi
+  change a + v ≤ b at hab
+  have hai : i ≤ a := by
+    by_contra! hlt
+    have h := hout a (hlt.trans_le hi)
+    rw [outsideSlot,ite_eq_left hlt] at h
+    exact (mem_filter.mp ha).2 h
+  have hbn : b < N := mem_range.mp (mem_filter.mp hb).1
+  have h := hout (b-w) (show b-w < N-w by omega)
+  have he : outsideSlot i w (b-w) = b := by unfold outsideSlot; split <;> omega
+  change noisy dep la c kn p r n (x+outsideSlot i w (b-w)*L) L (.repeated t k w) at h
+  rw [he] at h
+  exact (mem_filter.mp hb).2 h
+
 private theorem quiet_succ (N : ℕ) :
     (quiet dep la c kn p r n x L z (N+1)).card =
       (quiet dep la c kn p r n x L z N).card +
@@ -726,21 +794,37 @@ private theorem quiet_succ (N : ℕ) :
   rw [range_add_one,filter_insert]
   split_ifs <;> first | exact card_insert_of_notMem hn | rfl
 
+private theorem measurable_noisy [Fintype H] :
+    MeasurableSet {ω | noisy dep la c kn ω r n x L z} :=
+  (measurable_marked dep.sender (peer) z _
+    (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
+    (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n x L z))
+
 private theorem measurable_quiet [Fintype H] (N : ℕ) :
     Measurable fun ω => (quiet dep la c kn ω r n x L z N).card := by
   induction N with
   | zero => simp only [quiet,range_zero,filter_empty,card_empty]; exact measurable_const
   | succ N ih =>
-    have hm : MeasurableSet {ω | noisy dep la c kn ω r n (x+N*L) L z} :=
-      (measurable_marked dep.sender (peer) z _
-        (measurable_selected dep la c kn _ _ isPingMsg n _ _ ping_test)).union
-        (measurable_marked (peer) dep.sender z _ (measurable_reply dep la c kn r n _ L z))
+    have hm := measurable_noisy dep la c kn r n (x+N*L) L z
     simp only [quiet_succ]
     exact ih.add (Measurable.ite hm measurable_const measurable_const)
 
 theorem measurable_streak [Fintype H] (N : ℕ) :
     MeasurableSet {ω | streak dep la c kn ω r n x L z N} :=
   measurableSet_le (measurable_quiet dep la c kn r n x L z N) measurable_const
+
+private theorem measurable_allNoisy [Fintype H] (f : ℕ → ℕ) (N : ℕ) :
+    MeasurableSet {ω | allNoisy dep la c kn ω r n x L z f N} := by
+  simp only [allNoisy,Set.ofPred_forall]
+  exact .iInter fun _ => .iInter fun _ => measurable_noisy dep la c kn r n _ L z
+
+theorem measurable_windowBad [Fintype H] (N : ℕ) :
+    MeasurableSet {ω | windowBad dep la c kn ω r n x L z N} := by
+  simp only [windowBad,Set.ofPred_or]
+  refine (measurable_streak dep la c kn r n x L z N).union ?_
+  simp only [Set.ofPred_exists,Set.ofPred_and]
+  exact (MeasurableSet.const _).inter (.iUnion fun i => (MeasurableSet.const _).inter
+    (measurable_allNoisy dep la c kn r n x L z (outsideSlot i z.cluster) _))
 
 private theorem ping_predictable : predictable dep la c kn (ping) :=
   fun ω _ _ _ _ _ ha hc hv => selected_transfer dep la c kn ω _ _ _ _ _ _ ha hc hv
@@ -832,6 +916,16 @@ theorem quietTail_zero (q : ℝ) (N : ℕ) : quietTail q N 0 = q^N := by
   split
   · next hN => rw [Nat.eq_zero_of_le_zero hN,pow_zero]; rfl
   exact h N
+
+theorem windowRisk_nonneg (z : MarkBudget ℝ) (N : ℕ) : 0 ≤ windowRisk z N := by
+  unfold windowRisk
+  dsimp only
+  split
+  · exact quietTail_nonneg z N
+  rw [quietTail_zero]
+  exact add_nonneg (quietTail_nonneg z N)
+    (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg (trial_nonneg z) _))
+
 end Rows
 
 section Probability
@@ -959,6 +1053,42 @@ private theorem quiet_bound (hb : MeasurableSet B)
           exact Set.ext fun _ => and_congr_right' Nat.lt_succ_iff]
         exact ih (Nat.le_of_succ_le hi)
 
+omit hk [Fintype H] in
+private theorem past_source (hp : ∀ ω ω' : U, ω.1 = ω'.1 →
+    (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B) :
+    ∀ t, past dep la c kn n t B := by
+  rintro t ⟨θ,ω⟩ ⟨θ',ω'⟩ a b Q k ⟨he,ha⟩ _ _
+  change θ = θ' at he
+  subst θ'
+  exact hp _ _ rfl (unifiedWorld_eq_off_pktGe dep θ a b Q ha).2.1
+
+/-- The packet selection can change during skipped cells. Only previously
+tested cells need to be fixed at the next selected send. -/
+private theorem allNoisy_bound (hb : MeasurableSet B)
+    (hp : ∀ t, past dep la c kn n t B) (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit)
+    {f : ℕ → ℕ} (hf : StrictMono f) (N : ℕ) :
+    μ (B ∩ {ω | allNoisy dep la c kn ω r n x L z f N}) ≤
+      μ B * ENNReal.ofReal (trialRisk z) ^ N := by
+  induction N with
+  | zero =>
+    rw [pow_zero,mul_one]
+    exact measure_mono Set.inter_subset_left
+  | succ N ih =>
+    let A := B ∩ {ω | allNoisy dep la c kn ω r n x L z f N}
+    let C := {ω | noisy dep la c kn ω r n (x+f N*L) L z}
+    have ha : past dep la c kn n (x+f N*L) A := by
+      intro ω ω' a b Q k he hc ht h
+      refine ⟨hp _ ω ω' a b Q k he hc ht h.1,fun m hm => ?_⟩
+      exact past_noisy dep la c kn r n x L z _ _ (hf hm) hl
+        ((tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl)
+        ω ω' a b Q k he hc ht (h.2 m hm)
+    rw [pow_succ,← mul_assoc]
+    refine le_trans (b := μ (A ∩ C)) (measure_mono ?_)
+      ((trial_bound dep la c kn hk r n _ L z A
+        (hb.inter (measurable_allNoisy dep la c kn r n x L z f N)) ha hz).trans
+        (mul_le_mul_of_nonneg_right ih zero_le))
+    exact fun _ h => ⟨⟨h.1,fun m hm => h.2 m (Nat.lt_succ_of_lt hm)⟩,h.2 N (Nat.lt_succ_self _)⟩
+
 /-- The same private tail bound holds inside any measurable event
 determined by the hyperparameters and the source timeline. Its mass
 can be zero. Packet ordinals can depend on the earlier replies. -/
@@ -972,11 +1102,40 @@ theorem streak_bound (hb : MeasurableSet B)
   split
   · rw [show (s1 : ℝ) = 1 from rfl,ENNReal.ofReal_one,mul_one]
     exact measure_mono Set.inter_subset_left
-  refine quiet_bound dep la c kn hk r n x L z B hb ?_ hl hz le_rfl N
-  rintro t ⟨θ,ω⟩ ⟨θ',ω'⟩ a b Q k ⟨he,ha⟩ _ _
-  change θ = θ' at he
-  subst θ'
-  exact hp _ _ rfl (unifiedWorld_eq_off_pktGe dep θ a b Q ha).2.1
+  exact quiet_bound dep la c kn hk r n x L z B hb (past_source dep la c kn n B hp) hl hz le_rfl N
+
+/-- Charge the count test and the possible positions of one short
+cluster. The union bound allows arbitrary dependence across positions. -/
+theorem windowBad_bound (hb : MeasurableSet B)
+    (hp : ∀ ω ω' : U, ω.1 = ω'.1 →
+      (unifiedWorld dep ω).source = (unifiedWorld dep ω').source → ω ∈ B → ω' ∈ B)
+    (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) (N : ℕ) :
+    μ (B ∩ {ω | windowBad dep la c kn ω r n x L z N}) ≤
+      μ B * ENNReal.ofReal (windowRisk z N) := by
+  have hc := streak_bound dep la c kn hk r n x L z B hb hp hl hz N
+  by_cases hw : z.cluster = 0
+  · simpa only [windowRisk,windowBad,hw,ite_true,lt_self_iff_false,false_and,or_false] using hc
+  let M := N - z.cluster
+  let E (i : ℕ) := B ∩ {ω | allNoisy dep la c kn ω r n x L z (outsideSlot i z.cluster) M}
+  let D := B ∩ {ω | streak dep la c kn ω r n x L z N}
+  have h (i : ℕ) : μ (E i) ≤ μ B * ENNReal.ofReal (trialRisk z) ^ M :=
+    allNoisy_bound dep la c kn hk r n x L z B hb (past_source dep la c kn n B hp)
+      hl hz (outsideSlot_mono _ _) M
+  have he : windowRisk z N =
+      quietTail (trialRisk z) N z.maxQuiet + (↑(M+1) : ℝ) * trialRisk z ^ M := by
+    simp only [windowRisk,ite_eq_right hw,quietTail_zero]
+    rfl
+  rw [he,ENNReal.ofReal_add (quietTail_nonneg z N)
+      (mul_nonneg (Nat.cast_nonneg _) (pow_nonneg (trial_nonneg z) _)),
+    ENNReal.ofReal_mul (Nat.cast_nonneg _),ENNReal.ofReal_natCast,
+    ENNReal.ofReal_pow (trial_nonneg z),mul_add]
+  refine le_trans (b := μ (D ∪ ⋃ i ∈ range (M+1), E i)) (measure_mono ?_)
+    ((measure_union_le ..).trans (add_le_add hc ?_))
+  · rintro ω ⟨hb',hc'|⟨_,i,hi,hh⟩⟩
+    · exact .inl ⟨hb',hc'⟩
+    exact .inr (Set.mem_iUnion₂.mpr ⟨i,mem_range.mpr (Nat.lt_succ_of_le hi),hb',hh⟩)
+  refine (measure_biUnion_finset_le _ _).trans ((sum_le_sum fun i _ => h i).trans ?_)
+  rw [sum_const,card_range,nsmul_eq_mul,mul_left_comm]
 
 end Probability
 

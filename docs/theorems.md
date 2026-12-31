@@ -4498,15 +4498,19 @@ and Nⱼ the [private noise allowance](../lean/Unisono/Bellman/ProbeAttempts.lea
 
 The remaining event is the original outage on a remote path with
 base round trip at most min(τₚ, gⱼ), excluding the runs charged to
-Nⱼ. For each speaker, choose an integer kⱼ ≥ 0. Charge a run to private
-draws if at most kⱼ attempts avoid extreme draws. On the remaining
-event `ProbeGrid.admissionResidual_witness` exhibits at least kⱼ + 1
-failed exchanges with bounded private draws in one open quarter-window.
-Each uses a disjoint time interval on the actual schedule.
+Nⱼ. For each speaker, choose a count kⱼ ≥ 0 and a block width wⱼ ≥ 0
+in whole attempts. Charge a run to private draws if at most kⱼ attempts
+avoid extremes, or if every attempt that avoids extremes fits within
+wⱼ consecutive attempts. Width zero disables the second test.
+
+On the remaining event `ProbeGrid.admissionResidual_witness` exhibits at
+least kⱼ + 1 failed exchanges with bounded private draws in one open
+quarter-window. Each uses a disjoint time interval on the actual schedule.
+The last start is at least wⱼ attempt lengths after the first.
 This split requires no independence between the outage and the
 receiver's commands. It uses the full prior throughout.
 
-With `MarkBudget.retry` (kⱼ = 0) or `MarkBudget.repeated` (any kⱼ),
+With `MarkBudget.retry` (kⱼ = wⱼ = 0) or `MarkBudget.repeated` (any kⱼ, wⱼ),
 the private allowance covers a run of exhausted link-layer retries
 even during a storm.
 `ProbeGrid.admissionResidual_retry_witness` locates a ping or its
@@ -4515,9 +4519,9 @@ drop above the uniform cutoff, or a late delivery. If the ping
 arrived in time, its delay is subtracted from the reply's budget.
 The peer timer wait is already in the attempt length. Retries that
 eventually succeed can still make a packet late.
-For kⱼ = 0, `ProbeGrid.residualRate_retry_le` proves that including
-retry exhaustion can only reduce O_remaining at fixed deadlines and zⱼ. The explicit allowance
-Nⱼ can increase, so the total need not decrease.
+At kⱼ = wⱼ = 0, `ProbeGrid.residualRate_retry_le` proves that including
+retry exhaustion can only reduce O_remaining at fixed deadlines and zⱼ.
+The explicit allowance Nⱼ can increase, so the total need not decrease.
 
 The [ordinary drop proof](../lean/Unisono/Bellman/ProbeDrops.lean)
 bounds one more part of O_remaining. If the packet's uniform draw
@@ -4590,7 +4594,7 @@ the route cutoff. For any second threshold 0 ≤ yⱼ ≤ zⱼ, apply the
 private test again on Aⱼ(zⱼ). Reducing the threshold raises the minimum
 uniform draw for ordinary loss and lowers the maximum jitter and retry
 draws for an attempt to count as bounded. Keep the
-deadline and kⱼ unchanged. With Qⱼ(y) denoting `noiseRisk` at that
+deadline, kⱼ and wⱼ unchanged. With Qⱼ(y) denoting `noiseRisk` at that
 threshold, `ProbeGrid.screenedPaid_rate` gives the allowance
 
     Pⱼ = min(Pⱼ(zⱼ), Pⱼ(yⱼ) + Qⱼ(yⱼ) × Pⱼ(zⱼ)).
@@ -4616,9 +4620,10 @@ and release tests are unchanged.
 For each of at least kⱼ + 1 disjoint attempts,
 `ProbeGrid.physicalResidual_witness` identifies a ping or first reply
 with a link outage, storm loss, release beyond budget or late arrival.
-`ProbeGrid.physicalRate_antitone` shows that increasing kⱼ can only
-decrease O_physical. The [private charge](#repeated-probe-attempts)
-Nⱼ can rise.
+`ProbeGrid.physicalRate_antitone` shows that increasing kⱼ or wⱼ
+can only decrease O_physical at fixed packet cutoffs. The
+[private charge](#repeated-probe-attempts) Nⱼ and the screened
+drop allowance Pⱼ can rise.
 
 `ProbeGrid.physicalRate_le_obstructed` replaces O_physical by an
 upper bound that requires only the world path. For any split of τₚ
@@ -4634,19 +4639,20 @@ release and the storm loss queue at departure from the host.
 If release itself misses the remaining deadline, charge the delay at
 send time instead. This puts a point in the half-open interval
 (x, x + L] of each attempt, including the reply timer. Here L is
-`attemptSpan` in sender seconds. If kⱼ ≥ 1, the first and last starts
-are at least kⱼ L apart. The first point can be at the right edge of
-its interval and the last can be arbitrarily near its left edge.
+`attemptSpan` in sender seconds. Write hⱼ = max(kⱼ, wⱼ). For hⱼ ≥ 1,
+the first and last starts are at least hⱼ L apart. The first point
+can be at the right edge of its interval and the last can be arbitrarily
+near its left edge.
 `ProbeGrid.obstructed_span` bounds their separation in true seconds by
 
-    exp(−κ) × (kⱼ − 1) × L < separation ≤ exp(κ) × syncWin / 4.
+    exp(−κ) × (hⱼ − 1) × L < separation ≤ exp(κ) × syncWin / 4.
 
 This allows one long shared outage to account for multiple failures.
 No positive minimum separation is available for two adjacent attempts.
 
 The `request ordinary drops` line recomputes Nⱼ with the same zⱼ
 used for Pⱼ(zⱼ) and deducts all three allowances from the savings budget.
-The `request repeated failures` rows sweep kⱼ holding zⱼ fixed.
+The `request repeated failures` rows sweep kⱼ holding zⱼ fixed and wⱼ at zero.
 At the 14.285714 ms deadline in the 48 kHz HiFi example, 31 attempts
 fit in an open quarter. The release window is 51.039813 s. Charging
 every exposed frame gives 657.730 slots/s per speaker. The native
@@ -4738,6 +4744,16 @@ would certify savings if the following sum fell below about
 13,235.97 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
+
+The `request cluster` rows keep the count and vary the width.
+At width 15, the same second threshold costs 4.705 slots/s for private
+draws and 213.029 slots/s for ordinary losses, averaged across speakers.
+The budget falls to 13,232.92 cost units/s. O_physical now requires
+failures spanning more than 1.60084 s, up from 0.80042 s. This change
+helps if the reduction in the physical failure charge exceeds the extra
+3.04 cost units/s.
+Width 23 already exhausts the budget at this count even with the
+best second threshold on the grid.
 
 With the original allowance and the first two terms zero, the limit
 on Z would be about 87.543 ms². These Float values describe the
@@ -5137,7 +5153,7 @@ grid starts relative to the frame's capture. At each deadline Lean uses
     F(0, k) = 1 for k ≥ 0
     F(n, −1) = 0
     F(n + 1, k) = r F(n, k) + (1 − r) F(n, k − 1)
-    noiseRisk = min(1, J × F(attempts, k))
+    noiseRisk at width zero = min(1, J × F(attempts, k))
 
 Here F(n, k) is the binomial probability of at most k trials avoiding
 extremes, used as an upper bound for the adaptive schedule. Suppose
@@ -5149,13 +5165,29 @@ at most r times its probability. This proves the recurrence bound
 without assuming independent deliveries. `ProbeGrid.quietTail_zero`
 gives F(n, 0) = rⁿ, the case used for the clock energy.
 
-If k ≥ attempts, the probability bound is one. For every measurable
-event A determined by the hyperparameters and source timeline, the
-same induction starts with mass Pr(A). Changing a fresh packet draw
+For width w > 0, let M = max(0, attempts − w). A block covering all
+attempts with bounded marks leaves M attempts outside it. All M must
+have extreme marks. There are M + 1 possible block positions, including
+the two ends. For each position the proof visits just the outside
+attempts in time order. The actual packet indices can change during
+the skipped block. Earlier tested draws are still fixed before each
+later send. `ProbeGrid.windowBad_bound` therefore uses
+
+    noiseRisk = min(1, J × (F(attempts, k) + (M + 1) × rᴹ)).
+
+The union bound may charge some windows twice. If k or w reaches
+the number of attempts, the bound is one. To see what remains, put a
+block at the first attempt with bounded marks and shift it left as
+needed to fit the window. If some bounded attempt still lies outside,
+it must be at least w positions later than the first.
+`ProbeGrid.windowBad_separation` proves this on the actual schedule.
+
+For every measurable event A determined by the hyperparameters and
+source timeline, both inductions start with mass Pr(A). Changing a fresh packet draw
 leaves these data fixed, even though the chosen packet index is adaptive.
 `ProbeGrid.extremeRun_bound` therefore gives
 
-    Pr(A and a run with ≤ k bounded attempts) ≤ Pr(A) × noiseRisk.
+    Pr(A and a run passing either private charge test) ≤ Pr(A) × noiseRisk.
 
 For any nonnegative measurable frame charge depending only on those
 data, take A to be the preimage of an arbitrary measurable set of

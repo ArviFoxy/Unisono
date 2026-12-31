@@ -5622,8 +5622,8 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       close (ProbeGrid.markTail budget) (1 - (1 - max (1/1024) exhausted) * (1-1/1024)^3) &&
       ProbeGrid.markTail budget < max (1/1024) exhausted + 3/1024 &&
       ProbeGrid.markTail (.retry 0 : ProbeGrid.MarkBudget Float) == 1 &&
-      ProbeGrid.macCut ⟨limit, 2, 0⟩ == 1 && ProbeGrid.macCut ⟨limit, -1, 0⟩ < 1 &&
-      ProbeGrid.markTail ⟨limit, 1/2, 0⟩ > ProbeGrid.markTail (.ordinary limit))
+      ProbeGrid.macCut ⟨limit, 2, 0, 0⟩ == 1 && ProbeGrid.macCut ⟨limit, -1, 0, 0⟩ < 1 &&
+      ProbeGrid.markTail ⟨limit, 1/2, 0, 0⟩ > ProbeGrid.markTail (.ordinary limit))
     "charge one original transmission and all retries without weakening the other mark thresholds"
   let release := ProbeGrid.releaseWindow cfg test test.tick
   check (close release (fast * (ProbeGrid.span test + test.knobs.syncWin + 1/cfg.rate) + test.tick) &&
@@ -5673,6 +5673,18 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1) >
         ProbeGrid.noiseRisk cfg test 0 test.tick budget)
     "allowing one physical obstruction must increase the private failure allowance"
+  let clustered := ProbeGrid.MarkBudget.repeated limit 1 2
+  let riskPerTrial := ProbeGrid.trialRisk budget
+  -- With four attempts there are three positions for two adjacent
+  -- cells. At either edge and in the middle, two draws remain.
+  check (close (ProbeGrid.windowRisk clustered 4)
+      (ProbeGrid.quietTail riskPerTrial 4 1 + 3 * riskPerTrial^2) &&
+      ProbeGrid.windowRisk (.repeated limit 1) 4 == ProbeGrid.quietTail riskPerTrial 4 1 &&
+      ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1 9) == 1 &&
+      ProbeGrid.screenedDropShare cfg test 0 pi test.tick 0.01 limit 1 second 1 0 9 == exposed &&
+      ProbeGrid.noiseRisk cfg test 0 test.tick clustered >
+        ProbeGrid.noiseRisk cfg test 0 test.tick (.repeated limit 1))
+    "the two ends of a short cluster both count, and covering the whole window gives no saving"
   let span := ProbeGrid.obstructionSpan test test.tick
   check (span 0 == 0 && span 1 == 0 && close (span 2) (slow*width) &&
       close (span 3) (2*slow*width) && span 3 < 2*width)
@@ -11118,17 +11130,20 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       "(fresh service, physical failures and clock overlap open)")
     -- The second threshold is used only to price high drop logits.
     -- Sweep fractions of the first threshold at the attempt resolution.
-    let mut best := drops
-    let mut idx := n+1
-    for i in [1:n+1] do
-      let share := speakerMean fun r =>
-        let y := z r * (i.toFloat / (n+1).toFloat)
-        ProbeGrid.screenedDropShare cfg p r pi d (cut r) (z r) (tilt r) y (slope y) k
-      unless share.isFinite && 0 ≤ share && share ≤ drops do
-        throw (IO.userError "Invalid screened drop allowance")
-      if share < best then
-        best := share
-        idx := i
+    let screen (width : Nat) : IO (Float × Nat) := do
+      let mut best := drops
+      let mut idx := n+1
+      for i in [1:n+1] do
+        let share := speakerMean fun r =>
+          let y := z r * (i.toFloat / (n+1).toFloat)
+          ProbeGrid.screenedDropShare cfg p r pi d (cut r) (z r) (tilt r) y (slope y) k width
+        unless share.isFinite && 0 ≤ share && share ≤ drops do
+          throw (IO.userError "Invalid screened drop allowance")
+        if share < best then
+          best := share
+          idx := i
+      return (best,idx)
+    let (best,idx) ← screen 0
     let screened := separate + outageCost * (drops - best)
     unless screened.isFinite && separate ≤ screened do
       throw (IO.userError "Invalid margin after screening ordinary drops")
@@ -11137,6 +11152,24 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
       s!"saved slots/s {fmtF (fast*(drops-best)) 6} remaining cost/s {fmtF screened 6} " ++
       "(fresh service, physical failures and clock overlap open)")
     if rate == 1 || k == n then break
+    -- Keep the count requirement. Also exclude one short cluster
+    -- anywhere in the quarter, including one touching either end.
+    for width in [k+1:n+1] do
+      let spread := ProbeGrid.obstructionSpan p d width
+      let joint := speakerMean fun r =>
+        if cfg.host r == cfg.sender then 0
+        else ProbeGrid.noiseRisk cfg p r d (.repeated (z r) k width)
+      let (cover,i) ← screen width
+      let left := separate + outageCost * (drops - cover - (joint - rate))
+      unless [spread,joint,left].all (·.isFinite) && span ≤ spread && rate ≤ joint && joint ≤ 1 &&
+          best ≤ cover && (left ≤ screened || agrees left screened) do
+        throw (IO.userError "Invalid cluster allowance")
+      IO.println (s!"{label} request cluster at {fmtF (1000*d) 6} ms, required {k+1} " ++
+        s!"width {width} span ms {fmtF (span*1000) 6} to {fmtF (spread*1000) 6} " ++
+        s!"threshold fraction {i}/{n+1} private slots/s {fmtCharge (fast*joint) 6} " ++
+        s!"drop slots/s {fmtF (fast*cover) 6} remaining cost/s {fmtF left 6} " ++
+        "(fresh service, dispersed failures and clock overlap open)")
+      if joint == 1 then break
     last := rate
 
 /-- The grid is only for reporting. No cut enters the policy. -/
