@@ -5787,6 +5787,16 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       ProbeGrid.overlapRisk 8 4 q 0 3 1 == 1 &&
       ProbeGrid.overlapRisk 8 4 q 0 0 4 == 1)
     "include the last partial group and both common intervals containing a shared hit"
+  -- Two adjacent windows of four slots. With a common blocked
+  -- slot the union has probability 2 q³ - q⁴ under independent marks.
+  -- Counting just one window or discounting both underpays it.
+  let scan := ProbeGrid.scanRisk 5 4 q 1
+  check (close scan (2*q^3 - q^4) && q^3 < scan && 2*(1-q)*q^3 < scan &&
+      close (ProbeGrid.scanRisk 4 4 q 1) (q^3) &&
+      close (ProbeGrid.scanRisk 5 4 q 0) (2*q^4 - q^5) &&
+      ProbeGrid.scanRisk 5 4 q 4 == 1 && ProbeGrid.scanRisk 5 4 (0 : Float) 1 == 0 &&
+      ProbeGrid.scanRisk 5 4 (1 : Float) 1 == 1)
+    "sliding probe windows must include the final window and keep a shared queue hit"
   let screened := ProbeGrid.MarkBudget.screen limit (some u)
   check (u == population.failureCap && close (ProbeGrid.noRetryFloor (some (0 : Float))) (u/2) &&
       ProbeGrid.failureRisk pi 1 0 none == 0 && ProbeGrid.macCut screened ≥ u &&
@@ -11844,7 +11854,9 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
       let kept := avg fun r => (n - trim r).toFloat
       IO.println (s!"{label} request overlap at {fmtF (1000*d) 6} ms, attempts {n} " ++
         s!"gate {i+1}/{pairs+1} floor {j}/{pairs+1} MAC {fmtF u 9} " ++
-        s!"groups {fmtF groups 3} common slots {fmtF kept 3} queues slots/s {fmtF (fast*joint) 6} " ++
+        s!"groups {fmtF groups 3} common slots {fmtF kept 3} " ++
+        s!"sliding starts {fmtF (avg fun r => (slots r - n + 1).toFloat) 3} " ++
+        s!"queues slots/s {fmtF (fast*joint) 6} " ++
         s!"saved slots/s {fmtF (fast*(queues-joint)) 6} spare ms {fmtF (1000*spare) 6} " ++
         s!"full source {fmtF room 6} " ++
         "(service, jitter, dynamic propagation and individual clock excess open)")

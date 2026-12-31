@@ -6446,15 +6446,50 @@ The proof uses disjoint attempts inside each group and allows groups
 to overlap. It sums over the actual sets of affected slots, including
 shared disturbances, under the full prior.
 
-Use R in the [affine price](#joint-price-for-outages-and-packet-draws),
-the raised obstruction threshold and the credit calculation. For m ≤ n
-the intercept remains P(m, k). The slope cannot increase.
-[`beaconWindowAllowance_le_untrimmed`](../lean/Unisono/Bellman/ProbeExposure.lean)
-proves the comparison for the explicit receiver allowance.
-The outstanding event still tests the full interval. Its threshold
-and credit can change, so the comparison alone does not order the
-two total bounds. `BeaconBudget.trim` is a proof parameter. Playback
-and the five objective weights are unchanged.
+When k = 0, one clear attempt passing the private draw test suffices.
+We can slide the window one slot at a time without discarding the
+endpoints. Fix the set A of affected slots before exposing the private
+marks. Let T(i,j) = q^|[j,i+n) ∖ A|. Write E(i,j), with j ≥ i, for
+the event that some full window starting before i has failed or the
+partial window [j,i+n) has no passing clear slot yet. E(i,i) is the
+event of any failure through start i and is contained in E(i,j).
+
+For j ≥ i + 1, if slot i+n is clear and lies in [j,i+1+n), then
+
+    P(E(i+1,j)) ≤ (1 − q) P(E(i,i)) + q P(E(i,j)).
+
+Only E(i,j) ∖ E(i,i) requires a new failed trial.
+[`advance_quiet_history`](../lean/Unisono/Bellman/ProbeNoise.lean)
+justifies the factor q on this difference even for an adaptive send
+schedule. With no new clear slot, the old partial event already covers
+the next event. Induction at i = j = S − n gives
+
+    P(any failed window) ≤ (1 − q) Σ_{i=0..S−n} T(i,i) + q T(S−n,S−n).
+
+The last window carries full weight. For example, two windows of four
+slots with one common blocked slot and independent private failures of
+probability q have union probability 2q³ − q⁴. Discounting both windows
+would give only 2(1 − q)q³.
+[`scan_bound`](../lean/Unisono/Bellman/ProbeOverlap.lean)
+bounds the sum by the same increment calculation with b = 0 and the
+last tail by q^(n−a). The proof allows arbitrary overlap of the queued
+slots and does not require independent failures across windows.
+
+Use the smaller of R and this sliding bound for k = 0, and R for k > 0,
+in the [affine price](#joint-price-for-outages-and-packet-draws).
+For m ≤ n the intercept remains P(m, k).
+[`combinedShare_le_grouped`](../lean/Unisono/Bellman/ProbeExposure.lean)
+proves that the explicit price cannot increase. The raised threshold
+and the credit on the remaining delay event can both change. To compare
+like with like, `unpaidJitter` caps that residual by the indicator of an
+actual failed probe interval. `beaconShare_le_common` bounds it using
+the same joint event across all choices of m and grouping. This event
+requires a failed interval and the original k + 1 delay obstructions
+for each split of the available time. Denote its rate for the clear
+retry test by O_common. The two witnesses can use different intervals.
+The bound enters [`settledBetween_add_beacons_le`, `excess_le_beacons`
+and `controller_add_beacons_le`](../lean/Unisono/Bellman/Transit.lean)
+through `beaconShare`. No playback rule or objective weight changes.
 
 For k = 0 and 0 < q < 1 the sweep uses b = min(n, floor(q/(1 − q))).
 This minimizes q^(−b)/(b + 1), the factor in the zero-hit estimate
@@ -6462,16 +6497,17 @@ before rounding the group count. The proof accepts any grouping.
 The 48 kHz HiFi example uses the same 12.857143 ms deadline, 5 ms
 gate and u / f = 6/7 as above. The 187 slots give 136 possible
 starts of 52 attempts, in 34 groups sharing 49 attempts each.
-The Float queue and packet charge falls by 4,494.31 to 9,383.92
-equivalent slots/s. With O_group denoting the corresponding residual
-rate, the numerical test becomes
+The Float queue and packet charge falls from 13,878.23 to 9,383.92
+equivalent slots/s with grouping and to 8,776.77 with sliding. Using
+the common event, the sufficient numerical test becomes
 
-    U_full + 48,024.006 × O_group + C_best(Z, Z_g) − C_best(0, 0) < V_full + 3,050.07.
+    U_full + 48,024.006 × O_common + C_best(Z, Z_g) − C_best(0, 0) < V_full + 3,657.22.
 
-Of 147 rows per profile, 41 for Unit, four for HiFi and ten each
+The right side increases by 607.15 units/s over grouping alone. Of
+147 rows per profile, 41 for Unit, seven for HiFi and fourteen each
 for Live and Smooth leave a positive budget before the terms on the
 left and spare credit. None do for LipSync, Monitor, Video or Stage.
-No value for O_group or the other unpaid costs follows from these
+No value for O_common or the other unpaid costs follows from these
 figures. The unconditional bound still allows silence.
 
 **Reading the replay diagnostics.** For a nonzero example, run

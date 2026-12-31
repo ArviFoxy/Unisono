@@ -3040,13 +3040,24 @@ def overlapRisk (slots n : Nat) (q : K) (a k trim : Nat) : K :=
   let tail (t : Nat) := quietTail q (width-t) k
   sMin s1 (layerPrice count tail a)
 
-/-- The two prices bound the same event of too few quiet packets in
-some full interval. The grouping only affects the proof. -/
+/-- For a run with no quiet slot, slide one slot at a time. Pay one
+full window and only the fraction 1-q of the remaining window tails.
+The last window and the sum both use the same bound on queue hits. -/
+def scanRisk (slots n : Nat) (q : K) (a : Nat) : K :=
+  let count := crowdedGroups (slots - n + 1) n 0 a
+  let tail (t : Nat) := quietTail q (n-t) 0
+  sMin s1 (sAdd (sMul (sSub s1 q) (layerPrice count tail a)) (sMul q (tail a)))
+
+/-- All three prices bound the same event on a fixed set of queue
+hits. Sliding applies when one quiet slot would suffice. -/
 def intervalRisk (slots n : Nat) (z : K) (a k : Nat) (floor : Option K) (trim : Option Nat) : K :=
   let simple := selectedRisk slots z (n-a) k floor
   match trim with
   | none => simple
-  | some b => sMin simple (overlapRisk slots n (trialRisk (.screen z floor)) a k b)
+  | some b =>
+    let q := trialRisk (.screen z floor)
+    let grouped := overlapRisk slots n q a k b
+    sMin simple (if k = 0 then sMin grouped (scanRisk slots n q a) else grouped)
 
 /-- The same lattice is used for all starts in one history. A row of
 the probability bound for every possible number of exposed slots

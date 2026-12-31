@@ -48,7 +48,7 @@ private theorem tail_mem (z : MarkBudget ℝ) : markTail z ∈ Set.Icc (0 : ℝ)
   exact either_mem ⟨le_min zero_le_one (macCut_nonneg z),min_le_left ..⟩
     (either_mem hx (either_mem hx hx))
 
-private theorem trial_mem (z : MarkBudget ℝ) : trialRisk z ∈ Set.Icc (0 : ℝ) 1 := by
+theorem trial_mem (z : MarkBudget ℝ) : trialRisk z ∈ Set.Icc (0 : ℝ) 1 := by
   have h : min 1 (markTail z) ∈ Set.Icc (0 : ℝ) 1 :=
     ⟨le_min zero_le_one (tail_mem z).1,min_le_left ..⟩
   exact either_mem h h
@@ -1109,6 +1109,28 @@ theorem quietIn_bound (hb : MeasurableSet B)
     exact measure_mono Set.inter_subset_left
   exact quiet_bound dep la c kn hk r n x L z B hb
     (fun _ ω ω' a b Q _ ha _ _ => hp ω ω' a b Q ha.1 ha.2) hl hz (le_refl i) s
+
+/-- Advance one sliding test. D has already failed, and B also
+includes the prefixes still at risk. Only B \ D needs a fresh draw.
+Membership may use the entire earlier pattern of quiet counts. -/
+theorem advance_quiet_history (N : ℕ) (D : Set U)
+    (hb : MeasurableSet B) (hd : MeasurableSet D) (hsub : D ⊆ B)
+    (hp : ∀ (ω ω' : U) (a b : H) (Q : ℕ), ω.1 = ω'.1 →
+      (∀ v, ¬isLinkPktCoordGe a b Q v → ω.2 v = ω'.2 v) →
+      (∀ s : Finset ℕ, (∀ m ∈ s, m < N) →
+        (quietIn dep la c kn ω r n x L z s).card = (quietIn dep la c kn ω' r n x L z s).card) →
+      ω ∈ B \ D → ω' ∈ B \ D)
+    (hl : (tp).tick ≤ L) (hz : 0 ≤ z.limit) {mass : ℝ≥0∞} {v w : ℝ}
+    (hv : 0 ≤ v) (hw : 0 ≤ w) (hB : μ B ≤ mass * ENNReal.ofReal v)
+    (hD : μ D ≤ mass * ENNReal.ofReal w) :
+    μ (D ∪ ((B \ D) ∩ {ω | noisy dep la c kn ω r n (x+N*L) L z})) ≤
+      mass * ENNReal.ofReal (trialRisk z * v + (1-trialRisk z) * w) := by
+  refine advance_tail hd hsub hv hw (trial_mem z) hB hD ?_
+  refine trial_bound dep la c kn hk r n (x+N*L) L z _ (hb.diff hd) ?_ hz
+  intro ω ω' a b Q k ha hc ht h
+  refine hp ω ω' a b Q ha.1 ha.2 (fun s hs => ?_) h
+  have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
+  exact (past_quiet dep la c kn r n x L z N _ s hs hl hL ω ω' a b Q k ha hc ht rfl).symm
 
 omit hk [Fintype H] in
 private theorem past_source (hp : ∀ ω ω' : U, ω.1 = ω'.1 →

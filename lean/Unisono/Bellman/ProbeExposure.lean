@@ -606,25 +606,50 @@ private theorem coverSlope_mono {base : ℝ} {f g : ℕ → ℝ} (h : ∀ a, f a
   | succ n ih =>
     exact max_le_max ih (div_le_div_of_nonneg_right (sub_le_sub (h _) le_rfl) (Nat.cast_nonneg _))
 
+private theorem combinedShare_le_of_risk (leg base : ℝ) (g : ℕ → ℝ)
+    (he : (L₀).base = base)
+    (hg : ∀ a, intervalRisk count (attempts t d) z a k mac trim ≤ g a) (hl : 0 ≤ leg) :
+    combinedShare count leg L₀ ≤
+      combinedShare count leg ⟨base,coverSlope base g (attempts t d)⟩ := by
+  have hs : (L₀).slope ≤ coverSlope base g (attempts t d) := by
+    change coverSlope (L₀).base _ _ ≤ _
+    rw [he]
+    exact coverSlope_mono hg _
+  let hits : ℝ := count * (leg + leg)
+  change min 1 ((L₀).base + (L₀).slope * hits) ≤
+    min 1 (base + coverSlope base g (attempts t d) * hits)
+  exact min_le_min le_rfl (add_le_add he.le (mul_le_mul_of_nonneg_right hs
+    (mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl))))
+
 /-- Grouping intervals retains the original intercept and can only
 decrease the price per exposed slot. -/
 theorem combinedShare_le_untrimmed (leg : ℝ)
     (hm : m ≤ attempts t d) (hl : 0 ≤ leg) :
-    combinedShare count leg L₀ ≤ combinedShare count leg (exposureLine t d z count m k mac) := by
-  let n := attempts t d
-  let f := fun a => intervalRisk count n z a k mac trim
-  let g := fun a => selectedRisk count z (n-a) k mac
-  let full := exposureLine t d z count m k mac
-  have he : (L₀).base = full.base :=
-    (line_base t d z count m k mac trim hm).trans (line_base t d z count m k mac none hm).symm
-  have hs : (L₀).slope ≤ full.slope := by
-    change coverSlope (L₀).base f n ≤ coverSlope full.base g n
-    rw [he]
-    exact coverSlope_mono (interval_le t d z count k mac trim) _
-  let hits : ℝ := count * (leg + leg)
-  change min 1 ((L₀).base + (L₀).slope * hits) ≤ min 1 (full.base + full.slope * hits)
-  exact min_le_min le_rfl (add_le_add he.le (mul_le_mul_of_nonneg_right hs
-    (mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl))))
+    combinedShare count leg L₀ ≤ combinedShare count leg (exposureLine t d z count m k mac) :=
+  combinedShare_le_of_risk t d z count m k mac trim leg
+    (exposureLine t d z count m k mac).base (fun a => risk (attempts t d - a) k)
+    ((line_base t d z count m k mac trim hm).trans (line_base t d z count m k mac none hm).symm)
+    (interval_le t d z count k mac trim) hl
+
+/-- The earlier group calculation covers the same event as the
+sliding calculation, at every queue count. Thus the sliding calculation
+cannot raise the price per exposed slot at the same intercept. -/
+theorem combinedShare_le_grouped (b : ℕ) (leg : ℝ)
+    (hm : m ≤ attempts t d) (hl : 0 ≤ leg) :
+    combinedShare count leg (exposureLine t d z count m k mac (some b)) ≤
+      let n := attempts t d
+      let old := fun a => min (selectedRisk count z (n-a) k mac)
+        (overlapRisk count n (trialRisk (.screen z mac)) a k b)
+      let base := selectedRisk count z m k mac
+      combinedShare count leg ⟨base,coverSlope base old n⟩ := by
+  refine combinedShare_le_of_risk t d z count m k mac (some b) leg _ _
+    (line_base t d z count m k mac (some b) hm) ?_ hl
+  intro a
+  dsimp only [intervalRisk]
+  refine min_le_min le_rfl ?_
+  split
+  · exact min_le_left ..
+  exact le_rfl
 
 end Pricing
 
@@ -1662,6 +1687,40 @@ def jitterResidual (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n :
   residualFor dep la c kn r τ .storms b.retry.floor b.trim d cut z m k p n fun count =>
     jitterFailures dep la c kn r p d cut z b count n (historyUse τ)
 
+/-- The varying-delay term can matter only if there really was a
+failed interval in the header history. A slow instant on a history
+with a successful probe in every window costs nothing here. -/
+def unpaidJitter (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  min (admissionOutage dep la c kn r d p n (historyUse τ))
+    (jitterResidual dep la c kn r τ d cut z m k b p n)
+
+/-- Keep a common physical test across choices of interval grouping.
+It asks for the original number of obstructions and drops the discount
+for prepaid queue hits. Its value is independent of m and b.trim. -/
+def commonJitter (d cut z : ℝ) (k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
+  if jitterFailures dep la c kn r p d cut z b (k+1) n (historyUse τ) then
+    admissionOutage dep la c kn r d p n (historyUse τ) else 0
+
+theorem unpaidJitter_le (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) :
+    unpaidJitter dep la c kn r τ d cut z m k b p n ≤
+      commonJitter dep la c kn r τ d cut z k b p n := by
+  have ht := (exposureTest_spec tp d z (slots d) m k b.retry.floor b.trim
+    (hits_le dep la c kn r τ .storms d (min d cut) p n)).1
+  unfold unpaidJitter commonJitter
+  split
+  · exact min_le_left ..
+  next hn =>
+    refine (min_le_right ..).trans ?_
+    unfold jitterResidual residualFor
+    dsimp only
+    split
+    · next h =>
+      exfalso
+      refine hn ⟨h.1,h.2.1,h.2.2.1,fun u hu => ?_⟩
+      obtain ⟨l,o,hl,hr,hc,ho⟩ := h.2.2.2 u hu
+      exact ⟨l,o,hl,hr,(Nat.succ_le_succ ht).trans hc,ho⟩
+    exact le_rfl
+
 include hk in
 private theorem varying_le_beacon_add {d : ℝ} (cut z : ℝ) (m k : ℕ) (b : BeaconBudget d)
     (hd : 0 ≤ d) (p : U) (n : ℕ) :
@@ -1761,7 +1820,12 @@ private theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : Bea
     (hf : Fits tp d) (hd : 0 ≤ d) (hz : 0 ≤ z) (p : U) (n : ℕ) :
     (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
       beaconWindowPaid dep la c kn r τ d cut z m k b p n +
-      jitterResidual dep la c kn r τ d (min cut b.gate) z m k b p n := by
+      unpaidJitter dep la c kn r τ d (min cut b.gate) z m k b p n := by
+  rw [unpaidJitter,← min_add_add_left]
+  refine le_min ?_ ?_
+  · split
+    · exact zero_le
+    exact le_add_left le_rfl
   let q := min cut b.gate
   unfold beaconWindowPaid
   dsimp only
@@ -1774,8 +1838,20 @@ private theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : Bea
 def beaconShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
   ENNReal.ofReal (speakerMean fun j =>
     beaconWindowAllowance dep la c kn j (some (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
-    frameRate dep (fun j => jitterResidual dep la c kn j (some (τs j)) (δ j)
+    frameRate dep (fun j => unpaidJitter dep la c kn j (some (τs j)) (δ j)
       (min (cut j) (b j).gate) (z j) (m j) (k j) (b j))
+
+/-- The same full-prior test for every method of counting the
+overlapping windows. Changing the selection m or grouping affects
+only the explicit price. -/
+theorem beaconShare_le_common (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
+    beaconShare dep la c kn τs δ cut z β m k pairs b ≤
+      ENNReal.ofReal (speakerMean fun j => beaconWindowAllowance dep la c kn j (some (τs j))
+        (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
+      frameRate dep (fun j => commonJitter dep la c kn j (some (τs j)) (δ j)
+        (min (cut j) (b j).gate) (z j) (k j) {b j with trim := none}) :=
+  add_le_add le_rfl (frameRate_mono dep fun j =>
+    unpaidJitter_le dep la c kn j (some (τs j)) _ _ _ (m j) (k j) (b j))
 
 include hk in
 /-- Bound stale admission for every header over the full network
@@ -1791,7 +1867,7 @@ theorem admissionOutage_le_beacons [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp
     beaconWindowPaid_rate dep la c kn hk j (some (τs j)) (hd j) (cut j) (hz j) (hβ j)
       (m j) (k j) pairs (b j)
   refine Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, jitterResidual dep la c kn j (some (τs j)) (δ j) (min (cut j) (b j).gate)
+      ∑ j, unpaidJitter dep la c kn j (some (τs j)) (δ j) (min (cut j) (b j).gate)
         (z j) (m j) (k j) (b j) p n)
     (y := fun p n => (R : ℝ≥0∞)⁻¹ *
       ∑ j, if covered dep j (cut j) p then 0 else

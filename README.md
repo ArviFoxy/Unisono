@@ -902,13 +902,18 @@ of the tests changes playback or charges the listener for a retry.
 
 The [`request overlap` calculation](docs/theorems.md#overlapping-probe-intervals)
 uses the fact that neighboring intervals test many of the same probes.
-For HiFi, four consecutive starts share 49 of 52 attempts. Grouping
-those starts reduces the queue and packet charge from 13,878.23 to
-9,383.92 equivalent slots/s. At the same cutoff and retry threshold,
-**3,050.07 units/s plus spare delivery credit** remain for unused
-service, jitter, varying propagation and excess clock error. Four of
-147 HiFi rows now have room for these costs before spare credit. The
-proof still needs bounds on the costs themselves to beat silence.
+For HiFi, adjacent windows share 51 of 52 attempts. Grouping four
+starts at a time reduces the queue and packet charge from 13,878.23 to
+9,383.92 equivalent slots/s. Sliding one slot at a time across all 136
+starts lowers it to **8,776.77**. These are allowances in the proof.
+Playback and the five weights are unchanged.
+
+At the same cutoff and retry threshold, **3,657.22 units/s plus spare
+delivery credit** remain for unused service, probe failures involving
+jitter or varying propagation, and excess clock error. The comparison
+uses the same test for the remaining failures in both calculations.
+Seven of 147 HiFi rows leave room for these costs before spare credit,
+up from four. Proving that the costs fit is still open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

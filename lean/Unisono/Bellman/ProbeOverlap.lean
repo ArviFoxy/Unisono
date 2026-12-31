@@ -9,8 +9,10 @@ A failed interval contains n consecutive attempt slots. Group possible
 starts and use only slots common to the group. With a affected slots
 in the entire history, two groups that each see t hits share at least
 2t-a of them. This limits the number of groups that can incur each
-increment of the private packet tail. No independence between groups
-or between queue occupancies is required.
+increment of the private packet tail. When a single quiet slot suffices,
+we can also scan the full intervals and account for the overlap one
+slot at a time. Neither method assumes independence between intervals
+or queue occupancies.
 -/
 
 @[expose] public noncomputable section
@@ -147,6 +149,16 @@ private theorem overlap_last (z : MarkBudget ℝ) (S n a k t : ℕ) :
   min_le_min le_rfl (layerPrice_last _ _ _ _ (Nat.succ_pos _)
     (tail_mono z (n - min t n) k) (tail_nonneg _ _ _) _)
 
+private theorem scan_last (z : MarkBudget ℝ) (S n a : ℕ) :
+    min 1 (quietTail (trialRisk z) (n-a) 0) ≤ scanRisk S n (trialRisk z) a := by
+  let q := trialRisk z
+  let t := fun j => quietTail q (n-j) 0
+  have hl := layerPrice_last (S-n+1) n 0 a (Nat.succ_pos _)
+    (tail_mono z n 0) (tail_nonneg z 0 n) a
+  change min 1 (t a) ≤ min 1 ((1-q) * layerPrice (crowdedGroups (S-n+1) n 0 a) t a + q * t a)
+  exact min_le_min le_rfl ((show t a = (1-q) * t a + q * t a by ring).le.trans
+    (add_le_add (mul_le_mul_of_nonneg_left hl (sub_nonneg.mpr (trial_mem z).2)) le_rfl))
+
 variable [pop : WorldPrior ℝ]
 
 theorem intervalRisk_nonneg (slots n : ℕ) (z : ℝ) (a k : ℕ) (mac : Option ℝ) (trim : Option ℕ) :
@@ -155,8 +167,16 @@ theorem intervalRisk_nonneg (slots n : ℕ) (z : ℝ) (a k : ℕ) (mac : Option 
     le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _) (tail_nonneg (.screen z mac) k _))
   cases trim with
   | none => exact h
-  | some t => exact le_min h ((le_min zero_le_one (tail_nonneg _ _ _)).trans
-      (overlap_last (.screen z mac) slots n a k t))
+  | some t =>
+    have hg := (le_min zero_le_one (tail_nonneg _ _ _)).trans
+      (overlap_last (.screen z mac) slots n a k t)
+    have hs := (le_min zero_le_one (tail_nonneg _ _ _)).trans
+      (scan_last (.screen z mac) slots n a)
+    unfold intervalRisk
+    dsimp only
+    split
+    · exact le_min h (le_min hg hs)
+    exact le_min h hg
 
 omit pop in
 private theorem overlap_sum (z : MarkBudget ℝ) (g w b a k : ℕ)
@@ -263,6 +283,201 @@ private theorem grouped_bound {S n k a : ℕ} (A : Finset ℕ) (t : ℕ)
   exact (measure_mono Set.inter_subset_left).trans
     (le_mul_of_one_le_right zero_le (ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal one))
 
+section Scan
+
+variable (A : Finset ℕ) (n : ℕ)
+
+/-- Before advancing the right endpoint i+n, one of the starts
+strictly before i has already failed, or start j ≥ i has no quiet
+slot yet. Taking j = i includes every complete window through i. -/
+private def scanEvent (i j : ℕ) (p : U) : Prop :=
+  (∃ l < i, (quietIn dep la c kn p r frame x L z (Ico l (l+n) \ A)).card ≤ 0) ∨
+    (quietIn dep la c kn p r frame x L z (Ico j (i+n) \ A)).card ≤ 0
+
+local notation "E" => scanEvent dep la c kn r frame x L z A n
+private def scanSet (i j : ℕ) : Set U := B ∩ {p | E i j p}
+local notation "F" => scanSet dep la c kn r frame x L z B A n
+local notation "q" => trialRisk z
+local notation "T" i:max j:max => q ^ Finset.card (Ico j (i+n) \ A)
+
+include hb in
+private theorem scan_meas (i j : ℕ) : MeasurableSet (F i j) := by
+  have h (s : Finset ℕ) := measurableSet_le
+    (measurable_quietIn dep la c kn r frame x L z s)
+    (measurable_const (a := (0 : ℕ)))
+  simp only [scanSet,scanEvent,Set.ofPred_or,Set.ofPred_exists,Set.ofPred_and]
+  exact hb.inter ((MeasurableSet.iUnion fun _ => (MeasurableSet.const _).inter (h _)).union (h _))
+
+omit [Fintype H] in
+private theorem scan_congr {i : ℕ} {p p' : U}
+    (he : ∀ s : Finset ℕ, (∀ m ∈ s, m < i+n) →
+      (quietIn dep la c kn p r frame x L z s).card =
+        (quietIn dep la c kn p' r frame x L z s).card) (j : ℕ) :
+    E i j p ↔ E i j p' := by
+  have hs (l b : ℕ) (h : b ≤ i) :
+      (quietIn dep la c kn p r frame x L z (Ico l (b+n) \ A)).card =
+        (quietIn dep la c kn p' r frame x L z (Ico l (b+n) \ A)).card :=
+    he _ fun _ hm => (mem_Ico.mp (mem_sdiff.mp hm).1).2.trans_le (Nat.add_le_add_right h _)
+  unfold scanEvent
+  refine or_congr (exists_congr fun l => and_congr_right fun hl => ?_) ?_
+  · rw [hs l l hl.le]
+  rw [hs j i le_rfl]
+
+omit [Fintype H] in
+private theorem scan_mono {i j : ℕ} (hj : i ≤ j) : F i i ⊆ F i j := by
+  rintro p ⟨hb',h|h⟩
+  · exact ⟨hb',.inl h⟩
+  refine ⟨hb',.inr ((card_le_card ?_).trans h)⟩
+  intro v hv
+  obtain ⟨hm,hn⟩ := mem_filter.mp hv
+  obtain ⟨hi,ha⟩ := mem_sdiff.mp hm
+  obtain ⟨hl,hu⟩ := mem_Ico.mp hi
+  exact mem_filter.mpr ⟨mem_sdiff.mpr ⟨mem_Ico.mpr ⟨hj.trans hl,hu⟩,ha⟩,hn⟩
+
+omit [Fintype H] in
+private theorem scan_next {i j : ℕ} {p : U}
+    (h : p ∈ F (i+1) j) (hd : p ∉ F i i) :
+    p ∈ F i j ∧
+    (i+n ∈ Ico j (i+1+n) \ A → noisy dep la c kn p r frame (x+(i+n : ℕ)*L) L z) := by
+  obtain ⟨hb',h|h⟩ := h
+  · obtain ⟨l,hl,he⟩ := h
+    exact (hd ⟨hb',if e : l = i then .inr (e ▸ he) else .inl ⟨l,by omega,he⟩⟩).elim
+  constructor
+  · refine ⟨hb',.inr ((card_le_card ?_).trans h)⟩
+    intro v hv
+    obtain ⟨hm,hn⟩ := mem_filter.mp hv
+    obtain ⟨hi,ha⟩ := mem_sdiff.mp hm
+    obtain ⟨hl,hu⟩ := mem_Ico.mp hi
+    exact mem_filter.mpr ⟨mem_sdiff.mpr ⟨mem_Ico.mpr ⟨hl,by omega⟩,ha⟩,hn⟩
+  intro hm
+  by_contra hno
+  have hn : i+n ∈ quietIn dep la c kn p r frame x L z (Ico j (i+1+n) \ A) :=
+    mem_filter.mpr ⟨hm,hno⟩
+  exact (Nat.not_lt_of_le h) (card_pos.mpr ⟨_,hn⟩)
+
+include hk hb hp hl in
+private theorem scan_advance (hz : 0 ≤ z.limit) {i j : ℕ} (hj : i+1 ≤ j)
+    (hN : i+n ∈ Ico j (i+1+n) \ A) {v w : ℝ} (hv : 0 ≤ v) (hw : 0 ≤ w)
+    (hpending : μ (F i j) ≤ μ B * ENNReal.ofReal v)
+    (hdone : μ (F i i) ≤ μ B * ENNReal.ofReal w) :
+    μ (F (i+1) j) ≤ μ B * ENNReal.ofReal (q * v + (1-q) * w) := by
+  have hm := scan_meas dep la c kn r frame x L z B hb A n
+  refine le_trans (measure_mono ?_) (advance_quiet_history dep la c kn hk r frame x L z
+    (F i j) (i+n) (F i i) (hm i j) (hm i i)
+    (scan_mono dep la c kn r frame x L z B A n (Nat.le_of_succ_le hj)) ?_
+    hl hz hv hw hpending hdone)
+  · intro p h
+    by_cases hd : p ∈ F i i
+    · exact .inl hd
+    have h' := scan_next dep la c kn r frame x L z B A n h hd
+    exact .inr ⟨⟨h'.1,hd⟩,h'.2 hN⟩
+  intro p p' a b Q he hu hc h
+  have hh := scan_congr dep la c kn r frame x L z A n (i := i) hc
+  exact ⟨⟨hp p p' a b Q he hu h.1.1,(hh j).mp h.1.2⟩,
+    fun hd => h.2 ⟨h.1.1,(hh i).mpr hd.2⟩⟩
+
+include hk hb hp hl in
+/-- Each slide contributes only 1-q times the completed window's
+tail. A new slot outside the prefix or hit by a queue costs no
+additional packet draw. -/
+private theorem scan_induction (hz : 0 ≤ z.limit) (i j : ℕ) (hj : i ≤ j) :
+    μ (F i j) ≤ μ B * ENNReal.ofReal
+      ((1-q) * (∑ l ∈ range i, T l l) + T i j) := by
+  induction i generalizing j with
+  | zero =>
+    rw [sum_range_zero,mul_zero,zero_add]
+    have h := quietIn_bound dep la c kn hk r frame x L z B hb hp hl hz (Ico j (0+n) \ A) 0
+    rw [quietTail_zero] at h
+    refine le_trans (measure_mono ?_) h
+    rintro p ⟨hp',h'|h'⟩
+    · exact (Nat.not_lt_zero _ h'.choose_spec.1).elim
+    exact ⟨hp',h'⟩
+  | succ i ih =>
+    have hq := trial_mem z
+    have h₀ := sub_nonneg.mpr hq.2
+    have ht (a b : ℕ) : 0 ≤ T a b := pow_nonneg hq.1 _
+    let g := (1-q) * ∑ l ∈ range i, T l l
+    have hg : 0 ≤ g := mul_nonneg h₀ (sum_nonneg fun _ _ => ht _ _)
+    have hv := ih j (Nat.le_of_succ_le hj)
+    rw [sum_range_succ,mul_add]
+    by_cases hN : i+n ∈ Ico j (i+1+n) \ A
+    · have he : Ico j (i+1+n) \ A = insert (i+n) (Ico j (i+n) \ A) := by
+        simp only [mem_sdiff,mem_Ico] at hN
+        ext m
+        simp only [mem_sdiff,mem_insert,mem_Ico]
+        by_cases hm : m = i+n
+        · subst m; simp only [hN.1.1,hN.1.2,hN.2,not_false_eq_true,and_self,eq_self,true_or]
+        simp only [hm,false_or,show m < i+1+n ↔ m < i+n by omega]
+      have hn : i+n ∉ Ico j (i+n) \ A := fun h => (mem_Ico.mp (mem_sdiff.mp h).1).2.false
+      refine (scan_advance dep la c kn hk r frame x L z B hb hp hl A n hz hj hN
+        (add_nonneg hg (ht i j)) (add_nonneg hg (ht i i)) hv (ih i le_rfl)).trans_eq ?_
+      rw [he,card_insert_of_notMem hn,pow_succ]
+      unfold g
+      congr 2
+      ring
+    have he : Ico j (i+1+n) \ A = Ico j (i+n) \ A := by
+      ext m
+      by_cases hm : m = i+n
+      · subst m
+        exact iff_of_false hN fun h => (mem_Ico.mp (mem_sdiff.mp h).1).2.false
+      simp only [mem_sdiff,mem_Ico,show m < i+1+n ↔ m < i+n by omega]
+    rw [he]
+    refine le_trans (measure_mono ?_) (hv.trans (mul_le_mul_of_nonneg_left
+      (ENNReal.ofReal_le_ofReal (add_le_add (le_add_of_nonneg_right
+        (mul_nonneg h₀ (ht i i))) le_rfl)) zero_le))
+    intro p h
+    by_cases hd : p ∈ F i i
+    · exact scan_mono dep la c kn r frame x L z B A n (Nat.le_of_succ_le hj) hd
+    exact (scan_next dep la c kn r frame x L z B A n h hd).1
+
+omit [Fintype H] support pop [DecidableEq H] in
+private theorem scan_sum {a : ℕ} (ha : A.card ≤ a) (b : ℕ) :
+    (1-q) * (∑ l ∈ range b, T l l) + T b b ≤
+      (1-q) * layerPrice (crowdedGroups (b+1) n 0 a) (fun t => quietTail q (n-t) 0) a +
+        q * quietTail q (n-a) 0 := by
+  have hsum := overlap_sum z (b+1) n 0 a 0 A ha
+  simp only [commonSlots,Nat.zero_add,Nat.add_zero,Nat.mul_one] at hsum
+  have last : quietTail q (Ico b (b+n) \ A).card 0 ≤ quietTail q (n-a) 0 := by
+    refine quietTail_antitone z 0 ?_
+    have ht := (card_le_card (show Ico b (b+n) ∩ A ⊆ A from inter_subset_right ..)).trans ha
+    have he := card_sdiff_add_card_inter (Ico b (b+n)) A
+    rw [Nat.card_Ico,Nat.add_sub_cancel_left] at he
+    omega
+  refine le_trans ?_ (add_le_add
+    (mul_le_mul_of_nonneg_left hsum (sub_nonneg.mpr (trial_mem z).2))
+    (mul_le_mul_of_nonneg_left last (trial_nonneg z)))
+  simp only [sum_range_succ,quietTail_zero]
+  exact le_of_eq (by ring)
+
+include hk hb hp hl in
+/-- Bound the probability of any full window with no quiet slot.
+The hit set may cover the entire window. In that case the unit
+price applies, including for a zero-length probe test. -/
+theorem scan_bound {S a : ℕ} (ha : min n A.card ≤ a) (hz : 0 ≤ z.limit) :
+    μ (B ∩ {p | scarceIn dep la c kn r frame x L z S n 0 A p}) ≤
+      μ B * ENNReal.ofReal (scanRisk S n q a) := by
+  by_cases h : A.card ≤ a
+  · have hsum := scan_sum z A n h (S-n)
+    change _ ≤ μ B * ENNReal.ofReal (min 1 ((1-q) *
+      layerPrice (crowdedGroups (S-n+1) n 0 a) (fun t => quietTail q (n-t) 0) a +
+      q * quietTail q (n-a) 0))
+    rw [ENNReal.ofReal_min,ENNReal.ofReal_one,mul_min_of_nonneg _ _ zero_le,mul_one]
+    refine le_min (measure_mono Set.inter_subset_left) ?_
+    refine le_trans (measure_mono ?_) ((scan_induction dep la c kn hk r frame x L z B hb hp hl
+      A n hz (S-n) (S-n) le_rfl).trans
+        (mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal hsum) zero_le))
+    rintro p ⟨hb',i,_,hi,he⟩
+    refine ⟨hb',?_⟩
+    by_cases hm : i = S-n
+    · exact .inr (hm ▸ he)
+    exact .inl ⟨i,by omega,he⟩
+  have one := scan_last z S n a
+  rw [show n-a = 0 by omega,quietTail_zero,pow_zero,min_self] at one
+  exact (measure_mono Set.inter_subset_left).trans
+    (le_mul_of_one_le_right zero_le (ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal one))
+
+end Scan
+
 include hk hb hp hl in
 /-- The original price and the charge based on overlap both hold for
 the same event on any fixed queue mask. A cap at n hits is sufficient.
@@ -277,9 +492,19 @@ theorem scarceIn_bound {S n k a : ℕ} (A : Finset ℕ)
   cases trim with
   | none => exact h
   | some t =>
+    let v := trialRisk (.screen y mac)
+    let risk := overlapRisk S n v a k t
     change _ ≤ μ B * ENNReal.ofReal (min (selectedRisk S y (n-a) k mac)
-      (overlapRisk S n (trialRisk (.screen y mac)) a k t))
+      (if k = 0 then min risk (scanRisk S n v a) else risk))
     rw [ENNReal.ofReal_min,mul_min_of_nonneg _ _ zero_le]
-    exact le_min h (grouped_bound dep la c kn hk r frame x L (.screen y mac) B hb hp hl A t ha hy)
+    refine le_min h ?_
+    have hg := grouped_bound dep la c kn hk r frame x L (.screen y mac) B hb hp hl A t ha hy
+      (S := S) (k := k)
+    split
+    · next he =>
+      subst k
+      rw [ENNReal.ofReal_min,mul_min_of_nonneg _ _ zero_le]
+      exact le_min hg (scan_bound dep la c kn hk r frame x L (.screen y mac) B hb hp hl A n ha hy)
+    exact hg
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
