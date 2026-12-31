@@ -1163,8 +1163,40 @@ def clockSaving (fixed reserve : K) (pairs : Nat) (mean : K → K) : K :=
   let layers := sAdd (sMul (sAdd reserve reserve) top) (clockArea step mean (pairs+1))
   sMax (sMul (sAdd fixed reserve) top) layers
 
-def fixedClockRms (pi fixed reserve : K) (pairs : Nat) : K :=
-  let saved := clockSaving fixed reserve pairs (fun cap => propagationMeanLower pi cap pairs)
+/-- Fraction of the squared saving for the shorter direction. This
+uses the independent Gaussian envelope of the directional split. -/
+def clockShare (pi : K) (pairs : Nat) : K :=
+  let x := sMul (sExp (sSub s0 maxClockLogRateK)) (splitShareLower pi prior.splitCap pairs)
+  sAdd x x
+
+/-- Integrate the quadratic saving for half the base RTT, clipped
+where the skip reserve starts. The tail pays the same capped saving. -/
+def clockMomentSaving (pi fixed reserve : K) (pairs : Nat) : K :=
+  let room := sSub fixed reserve
+  if AlgScalar.lt s0 room then
+    let b := sAdd room room
+    let first := admittedRttMeanLower pi b pairs
+    let second := truncatedRttSqUpper pi b pairs
+    let half := sAdd s1 s1
+    let main := sSub (sMul fixed first) (sDiv second (sMul half half))
+    let cap := sMul room (sAdd fixed reserve)
+    sMax s0 (sAdd main (sMul cap (longRttMass pi b pairs)))
+  else s0
+
+/-- Paths excluded by propagation never contribute a played frame.
+Only reclaim the fraction left over after the directional deduction.
+The reserve for unplayed frames is untouched. -/
+def excludedClockSaving (pi fixed reserve gate : K) (pairs : Nat) : K :=
+  let cap := sMul (sSub fixed reserve) (sAdd fixed reserve)
+  sMul (sMul (sSub s1 (clockShare pi pairs)) cap) (longRttMass pi gate pairs)
+
+def gatedClockSaving (pi fixed reserve gate : K) (pairs : Nat) : K :=
+  let grid := clockSaving fixed reserve pairs (fun cap => propagationMeanLower pi cap pairs)
+  let moments := sMul (clockShare pi pairs) (clockMomentSaving pi fixed reserve pairs)
+  sAdd (sMax grid moments) (excludedClockSaving pi fixed reserve gate pairs)
+
+def fixedClockRms (pi fixed reserve gate : K) (pairs : Nat) : K :=
+  let saved := gatedClockSaving pi fixed reserve gate pairs
   AlgScalar.sqrt (sMax (square reserve) (sSub (square fixed) saved))
 
 /-- RMS excess over the guard, after converting the sender clock
@@ -1173,7 +1205,8 @@ def lateRms (cfg : AlgConfig H R K) (p : DerivedParams K) (c : EvalWeights K)
     (pi : K) (pairs : Nat) (r : Fin R) : K :=
   let t := clockTerms cfg p r
   let fixed := sAdd t.network t.slope
-  let rms := fixedClockRms pi fixed (clockReserve fixed cfg.rate c) pairs
+  let gate := baseRttCeiling p.syncBudget p.knobs.maxReplyLag
+  let rms := fixedClockRms pi fixed (clockReserve fixed cfg.rate c) gate pairs
   sMul (sExp maxClockLogRateK) (timingFrameRms cfg p r s1 rms)
 
 def speakerMean (f : Fin R → K) : K :=

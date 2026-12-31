@@ -1526,6 +1526,14 @@ spent in its shorter direction. It shows the
 [combined estimate](docs/theorems.md#pricing-the-playback-guard)
 and the estimate using RMS alone. The receiver has no access to either
 realized delay.
+
+The `Bellman clock deduction` line reports savings in squared
+milliseconds. The proof takes the larger of the grid and moment
+estimates. When the base round trip alone prevents playback, the
+excluded term credits only the remaining clock allowance. The
+missed samples still cost their full price. These changes affect the
+bound only.
+
 The [probe budget](docs/theorems.md#pricing-the-receivers-clock-correction)
 shows how much clock uncertainty the silence comparison can tolerate
 if the command forecast costs zero. With `--windows`, the probe cost

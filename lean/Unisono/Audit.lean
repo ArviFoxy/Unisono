@@ -1561,7 +1561,13 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.clippedRttMeanLower,
     ``Unisono.Solutions.Tight.Bellman.propagationMeanLower,
     ``Unisono.Solutions.Tight.Bellman.propagationMeanLower_le,
-    ``Unisono.Solutions.Tight.Bellman.clockSaving_le,
+    ``Unisono.Solutions.Tight.Bellman.clockShare,
+    ``Unisono.Solutions.Tight.Bellman.clockMomentSaving,
+    ``Unisono.Solutions.Tight.Bellman.excludedClockSaving,
+    ``Unisono.Solutions.Tight.Bellman.gatedClockSaving,
+    ``Unisono.Solutions.Tight.Bellman.effectiveCredit,
+    ``Unisono.Solutions.Tight.Bellman.clockShare_bounds,
+    ``Unisono.Solutions.Tight.Bellman.gatedClockSaving_le,
     ``Unisono.Solutions.Tight.Bellman.fixedClockRms,
     ``Unisono.Solutions.Tight.Bellman.lateRms,
     ``Unisono.Solutions.Tight.Bellman.miss_charge_le_silence,
@@ -2188,6 +2194,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.clockArea,
     ``Unisono.Solutions.Tight.Bellman.clockArea_bounds,
     ``Unisono.Solutions.Tight.Bellman.clockSaving,
+    ``Unisono.Solutions.Tight.Bellman.clockSaving_le,
     ``Unisono.Solutions.Tight.Bellman.slotDiscount,
     ``Unisono.Solutions.Core.solution]
   let mut pending := anchors.toList

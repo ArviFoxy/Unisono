@@ -152,25 +152,26 @@ theorem selected_measurable [Fintype H] (n : ℕ) :
     (outDevErrAt dep kn r ω ((k+1) / b))) (fun k =>
       (measurable_outDevErrAt dep kn r _).max (measurable_outDevErrAt dep kn r _))
 
-/-- Subtract the smaller directional propagation time on every path,
-retaining the part already allocated to skipped source frames. -/
-private def retainedClock (i : H) (s z : ℝ) (ω : UnifiedSpace H R) : ℝ :=
-  s - min (s-z) (propagationCredit dep ω i)
+/-- Retain the skip reserve even on excluded routes. Played endpoints
+must lie inside the gate, where the directional deduction applies. -/
+private def retainedClock (i : H) (s z gate : ℝ) (ω : UnifiedSpace H R) : ℝ :=
+  s - min (s-z) (effectiveCredit dep i (s-z) gate ω)
 
 omit support in
-private theorem retainedClock_measurable (i : H) (s z : ℝ) :
-    Measurable (retainedClock dep i s z) :=
-  measurable_const.sub (measurable_const.min (propagation_measurable dep i))
+private theorem retainedClock_measurable (i : H) (s z gate : ℝ) :
+    Measurable (retainedClock dep i s z gate) :=
+  measurable_const.sub (measurable_const.min (effectiveCredit_measurable dep i (s-z) gate))
 
-private theorem retainedClock_bound (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
-    (hi : 0 < s-z → dep.sender ≠ i) (pairs : ℕ) :
-    FrameBound dep (fun ω _ => retainedClock dep i s z ω) (fixedClockRms Real.pi s z pairs) := by
-  let d (ω : UnifiedSpace H R) := min (s-z) (propagationCredit dep ω i)
-  let saved := clockSaving s z pairs (fun x => propagationMeanLower Real.pi x pairs)
+private theorem retainedClock_bound (i : H) {s z gate : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
+    (hg : 0 < gate) (hi : 0 < s-z → dep.sender ≠ i) (pairs : ℕ) :
+    FrameBound dep (fun ω _ => retainedClock dep i s z gate ω) (fixedClockRms Real.pi s z gate pairs) := by
+  let d (ω : UnifiedSpace H R) := min (s-z) (effectiveCredit dep i (s-z) gate ω)
+  let saved := gatedClockSaving Real.pi s z gate pairs
   have hp (ω : UnifiedSpace H R) :
-      ENNReal.ofReal ((retainedClock dep i s z ω)^2) +
+      ENNReal.ofReal ((retainedClock dep i s z gate ω)^2) +
         ENNReal.ofReal ((s+s-d ω)*d ω) = ENNReal.ofReal (s^2) := by
-    have hd : 0 ≤ d ω := le_min (sub_nonneg.mpr hs) (propagationCredit_nonneg dep ω i)
+    have hd : 0 ≤ d ω := le_min (sub_nonneg.mpr hs)
+      (effectiveCredit_nonneg dep i (sub_nonneg.mpr hs) gate ω)
     have hb : d ω ≤ s+s := (min_le_left ..).trans
       ((sub_le_self _ hz).trans (le_add_of_nonneg_right (hz.trans hs)))
     rw [← ENNReal.ofReal_add (sq_nonneg _) (mul_nonneg (sub_nonneg.mpr hb) hd)]
@@ -178,12 +179,12 @@ private theorem retainedClock_bound (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z �
     congr 1
     ring
   have hh := lintegral_congr (μ := unifiedMeasure) hp
-  rw [lintegral_add_left ((retainedClock_measurable dep i s z).pow_const 2).ennreal_ofReal,
+  rw [lintegral_add_left ((retainedClock_measurable dep i s z gate).pow_const 2).ennreal_ofReal,
     lintegral_const, measure_univ, mul_one] at hh
-  have hl : (∫⁻ ω, ENNReal.ofReal ((retainedClock dep i s z ω)^2) ∂unifiedMeasure) +
+  have hl : (∫⁻ ω, ENNReal.ofReal ((retainedClock dep i s z gate ω)^2) ∂unifiedMeasure) +
       ENNReal.ofReal saved ≤ ENNReal.ofReal (s^2) :=
-    (add_le_add le_rfl (clockSaving_le dep i hz hs hi pairs)).trans_eq hh
-  have he : fixedClockRms Real.pi s z pairs = Real.sqrt (max (z^2) (s^2 - saved)) := by
+    (add_le_add le_rfl (gatedClockSaving_le dep i hz hs hg hi pairs)).trans_eq hh
+  have he : fixedClockRms Real.pi s z gate pairs = Real.sqrt (max (z^2) (s^2 - saved)) := by
     rw [pow_two, pow_two]
     rfl
   rw [he]
@@ -195,7 +196,14 @@ private theorem retainedClock_bound (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z �
 
 local notation "fixed" => ClockTerms.network (clockTerms cfg tp r) + ClockTerms.slope (clockTerms cfg tp r)
 local notation "reserve" => clockReserve (fixed) dep.rate C
-local notation "retained" => retainedClock dep (dep.host r) (fixed) (reserve)
+local notation "rttGate" => baseRttCeiling (DerivedParams.syncBudget tp) (TightKnobs.maxReplyLag kn)
+local notation "retained" => retainedClock dep (dep.host r) (fixed) (reserve) (rttGate)
+
+omit [DecidableEq H] pop support in
+include hk in
+private theorem rttGate_pos : 0 < rttGate := by
+  rw [baseRttCeiling_real]
+  exact syncBaseRttGate_pos dep la c hk
 
 omit pop support in
 include hk in
@@ -247,14 +255,15 @@ private theorem reading_bound : FrameBound dep (X r) (E r) := by
       rw [ite_eq_left (show (cfg).host r = (cfg).sender from he.symm)]
       exact add_zero _
     linarith only [hz, h, hp]
-  have hf := retainedClock_bound dep (dep.host r) hz hs hi pairs
+  have hf := retainedClock_bound dep (dep.host r) hz hs (rttGate_pos dep la c hk) hi pairs
   unfold lateRms
   rw [maxClockLogRateK_eq]
   exact errorAt_bound dep la c hk r
-    (retainedClock_measurable dep (dep.host r) (fixed) (reserve)) hf
+    (retainedClock_measurable dep (dep.host r) (fixed) (reserve) (rttGate)) hf
 
 private theorem reading_measurable [Fintype H] (n : ℕ) : Measurable fun ω => X r ω n :=
-  errorAt_measurable dep la c r (retainedClock_measurable dep (dep.host r) (fixed) (reserve)) n
+  errorAt_measurable dep la c r
+    (retainedClock_measurable dep (dep.host r) (fixed) (reserve) (rttGate)) n
 
 private theorem reading_nonneg (i : ℕ) : 0 ≤ X r p i :=
   mul_nonneg (Real.exp_pos _).le (abs_nonneg _)
@@ -267,7 +276,7 @@ private theorem reading_split (i : ℕ) :
   obtain ⟨hz, hs⟩ := reserve_bounds dep la c hk r
   have hlo : 0 ≤ retained p := hz.trans (le_sub_comm.mpr (min_le_left ..))
   have hup : retained p ≤ (fixed) := sub_le_self _
-    (le_min (sub_nonneg.mpr hs) (propagationCredit_nonneg dep p _))
+    (le_min (sub_nonneg.mpr hs) (effectiveCredit_nonneg dep _ (sub_nonneg.mpr hs) _ p))
   have h : timingEnvelope dep la c kn r 1 (retained) p i =
       retained p + timingEnvelope dep la c kn r 1 (fun _ => 0) p i := by
     simp only [timingEnvelope, zero_add, add_assoc]
@@ -280,8 +289,21 @@ include hk in
 private theorem endpoint_reading (n : ℕ) (a : PlayedEndpoint (S) (W) la r n) :
     Real.exp maxClockLogRate * (endpointClockError dep la c kn r p n a +
       endpointTimestampError dep la c kn r p n a) ≤ X r p n := by
-  have h := (endpoint_le_timingEnvelope dep la c r hk zero_le_one (retained) p n a
-    (sub_le_sub_left (min_le_right ..) _)).2
+  have hadm : tightInGate dep la c kn r p.1 := by
+    by_contra hng
+    have hnone := unifiedTightSolution_plays_none_of_not_inGate dep la c kn p r hng a.k
+    rw [a.played] at hnone
+    contradiction
+  have hgate : PathSample.baseRtt (extractHyper p.1) dep.sender (dep.host r) ≤ rttGate := by
+    rcases (tightInGate_iff_rtt dep la c kn r p.1).mp hadm with he|he
+    · rw [he, PathSample.baseRtt_self]
+      exact (rttGate_pos dep la c hk).le
+    rw [baseRttCeiling_real]
+    exact he
+  have h := (endpoint_le_timingEnvelope dep la c r hk zero_le_one (retained) p n a (by
+    unfold retainedClock effectiveCredit
+    rw [ite_eq_right (not_lt.mpr hgate)]
+    exact sub_le_sub_left (min_le_right ..) _)).2
   rw [one_mul] at h
   exact mul_le_mul_of_nonneg_left (h.trans (le_abs_self _)) (Real.exp_pos _).le
 
@@ -2098,7 +2120,7 @@ private theorem drift_floor :
 include hk in
 private theorem reading_floor :
     Real.exp maxClockLogRate * (reserve) ≤ E r := by
-  let f := fixedClockRms Real.pi (fixed) (reserve) pairs
+  let f := fixedClockRms Real.pi (fixed) (reserve) (rttGate) pairs
   have hr : reserve ≤ f := by
     unfold f fixedClockRms
     refine Real.le_sqrt_of_sq_le ?_

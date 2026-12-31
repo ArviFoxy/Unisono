@@ -782,11 +782,16 @@ theorem clockArea_bounds {h t : ℝ} (hh : 0 ≤ h) (ht : 0 ≤ t) (n : ℕ) :
     rw [min_eq_left ht']
     exact ⟨by linarith only [], by linarith only [sq_nonneg h], fun _ => by ring⟩
 
-private theorem clockArea_mean_le (i : H) {h : ℝ} (hh : 0 ≤ h) (pairs n : ℕ)
-    (hi : 0 < (n:ℝ)*h → dep.sender ≠ i) :
-    ENNReal.ofReal (clockArea h (fun x => propagationMeanLower Real.pi x pairs) n) ≤
-      ∫⁻ ω, ENNReal.ofReal (clockArea h (fun x => min x (propagationCredit dep ω i)) n)
-        ∂unifiedMeasure := by
+section Clipped
+omit pop support
+variable {Ω : Type} [MeasurableSpace Ω] {P : Measure Ω} {T : Ω → ℝ} {m : ℝ → ℝ}
+
+private theorem clockArea_mean_le (hT : Measurable T) (hpos : ∀ ω, 0 ≤ T ω)
+    {h : ℝ} (hh : 0 ≤ h) (n : ℕ)
+    (hi : ∀ x, 0 ≤ x → x ≤ (n:ℝ)*h → ENNReal.ofReal (m x) ≤
+      ∫⁻ ω, ENNReal.ofReal (min x (T ω)) ∂P) :
+    ENNReal.ofReal (clockArea h m n) ≤
+      ∫⁻ ω, ENNReal.ofReal (clockArea h (fun x => min x (T ω)) n) ∂P := by
   induction n with
   | zero =>
     change ENNReal.ofReal 0 ≤ _
@@ -796,23 +801,24 @@ private theorem clockArea_mean_le (i : H) {h : ℝ} (hh : 0 ≤ h) (pairs n : �
     let a := (n:ℝ)*h
     have ha : 0 ≤ a := mul_nonneg (Nat.cast_nonneg _) hh
     rw [Nat.cast_succ, add_mul, one_mul] at hi
-    have hi' : 0 < a → dep.sender ≠ i := fun hx => hi (add_pos_of_pos_of_nonneg hx hh)
+    have hab : a ≤ a + h := le_add_of_nonneg_right hh
     rw [clockArea_succ]
     refine ENNReal.ofReal_add_le.trans ?_
     rw [ENNReal.ofReal_mul hh]
-    refine (add_le_add (ih hi') (mul_le_mul_right (ENNReal.ofReal_add_le.trans (add_le_add
-      (propagationMeanLower_le dep i ha hi' pairs)
-      (propagationMeanLower_le dep i (add_nonneg ha hh) hi pairs))) _)).trans ?_
-    have hm (x : ℝ) : Measurable fun ω => ENNReal.ofReal (min x (propagationCredit dep ω i)) :=
-      (measurable_const.min (propagation_measurable dep i)).ennreal_ofReal
+    refine (add_le_add (ih fun x hx hxa => hi x hx (hxa.trans hab))
+    (mul_le_mul_right (ENNReal.ofReal_add_le.trans (add_le_add
+      (hi a ha hab)
+      (hi _ (add_nonneg ha hh) le_rfl))) _)).trans ?_
+    have hm (x : ℝ) : Measurable fun ω => ENNReal.ofReal (min x (T ω)) :=
+      (measurable_const.min hT).ennreal_ofReal
     have hg : Measurable fun ω => ENNReal.ofReal h *
-        (ENNReal.ofReal (min a (propagationCredit dep ω i)) +
-         ENNReal.ofReal (min (a+h) (propagationCredit dep ω i))) :=
+        (ENNReal.ofReal (min a (T ω)) +
+         ENNReal.ofReal (min (a+h) (T ω))) :=
       measurable_const.mul ((hm a).add (hm (a+h)))
     rw [← lintegral_add_left (hm a), ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
       ← lintegral_add_right _ hg]
     refine le_of_eq (lintegral_congr fun ω => ?_)
-    have ht := propagationCredit_nonneg dep ω i
+    have ht := hpos ω
     have h₀ := le_min ha ht
     have h₁ := le_min (add_nonneg ha hh) ht
     rw [clockArea_succ, ← ENNReal.ofReal_add h₀ h₁, ← ENNReal.ofReal_mul hh,
@@ -820,16 +826,17 @@ private theorem clockArea_mean_le (i : H) {h : ℝ} (hh : 0 ≤ h) (pairs n : �
 
 /-- Lower bound on the expected reduction of the squared clock allowance.
 The single chord and the grid both charge the same clipped deduction. -/
-theorem clockSaving_le (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
-    (hi : 0 < s-z → dep.sender ≠ i) (pairs : ℕ) :
-    ENNReal.ofReal (clockSaving s z pairs (fun x => propagationMeanLower Real.pi x pairs)) ≤
-      ∫⁻ ω, (let d := min (s-z) (propagationCredit dep ω i)
-             ENNReal.ofReal ((s+s-d)*d)) ∂unifiedMeasure := by
-  let m := fun x => propagationMeanLower Real.pi x pairs
+theorem clockSaving_le (hT : Measurable T) (hpos : ∀ ω, 0 ≤ T ω)
+    {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s) (pairs : ℕ)
+    (hi : ∀ x, 0 ≤ x → x ≤ s-z → ENNReal.ofReal (m x) ≤
+      ∫⁻ ω, ENNReal.ofReal (min x (T ω)) ∂P) :
+    ENNReal.ofReal (clockSaving s z pairs m) ≤
+      ∫⁻ ω, (let d := min (s-z) (T ω)
+             ENNReal.ofReal ((s+s-d)*d)) ∂P := by
   let h := (s-z) / ((pairs+1 : ℕ) : ℝ)
   have hh : 0 ≤ h := div_nonneg (sub_nonneg.mpr hs) (Nat.cast_nonneg _)
   have htop : ((pairs+1 : ℕ) : ℝ)*h = s-z := mul_div_cancel₀ _ (by positivity)
-  have hm := propagationMeanLower_le dep i (sub_nonneg.mpr hs) hi pairs
+  have hm := hi _ (sub_nonneg.mpr hs) le_rfl
   change ENNReal.ofReal (max ((s+z)*m (s-z))
     ((z+z)*m (s-z) + clockArea h m (pairs+1))) ≤ _
   rw [ENNReal.ofReal_max]
@@ -840,25 +847,365 @@ theorem clockSaving_le (i : H) {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
     rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
     refine lintegral_mono fun ω => ?_
     rw [← ENNReal.ofReal_mul hsz]
-    have ht := propagationCredit_nonneg dep ω i
+    have ht := hpos ω
     exact ENNReal.ofReal_le_ofReal (mul_le_mul_of_nonneg_right
-      (by linarith only [min_le_left (s-z) (propagationCredit dep ω i)])
+      (by linarith only [min_le_left (s-z) (T ω)])
       (le_min (sub_nonneg.mpr hs) ht))
   refine ENNReal.ofReal_add_le.trans ?_
   rw [ENNReal.ofReal_mul (add_nonneg hz hz)]
-  have ha := clockArea_mean_le dep i hh pairs (pairs+1) (by rw [htop]; exact hi)
+  have ha := clockArea_mean_le (m := m) (P := P) hT hpos hh (pairs+1) (by rw [htop]; exact hi)
   refine (add_le_add (mul_le_mul_right hm _) ha).trans ?_
   have hg : Measurable fun ω => ENNReal.ofReal (z+z) *
-      ENNReal.ofReal (min (s-z) (propagationCredit dep ω i)) :=
-    measurable_const.mul (measurable_const.min (propagation_measurable dep i)).ennreal_ofReal
+      ENNReal.ofReal (min (s-z) (T ω)) :=
+    measurable_const.mul (measurable_const.min hT).ennreal_ofReal
   rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← lintegral_add_left hg]
   refine lintegral_mono fun ω => ?_
-  have ht := propagationCredit_nonneg dep ω i
+  have ht := hpos ω
   obtain ⟨hv, hlo, _⟩ := clockArea_bounds hh ht (pairs+1)
   rw [htop] at hlo
   rw [← ENNReal.ofReal_mul (add_nonneg hz hz), ← ENNReal.ofReal_add
     (mul_nonneg (add_nonneg hz hz) (le_min (sub_nonneg.mpr hs) ht)) hv]
   exact ENNReal.ofReal_le_ofReal (by linarith only [hlo])
+
+end Clipped
+
+/-! ## The clock cost on a route that can carry playback -/
+
+/-- The full available deduction applies beyond the admission gate.
+Within the gate keep the shorter of the two propagation directions. -/
+def effectiveCredit (i : H) (room gate : ℝ) (ω : UnifiedSpace H R) : ℝ :=
+  if gate < baseRtt (extractHyper ω.1) dep.sender i then room else propagationCredit dep ω i
+
+omit support in
+theorem effectiveCredit_measurable (i : H) (room gate : ℝ) :
+    Measurable (effectiveCredit dep i room gate) :=
+  Measurable.ite (measurableSet_lt measurable_const
+    ((measurable_baseRtt_hyper dep.sender i).comp measurable_fst))
+    measurable_const (propagation_measurable dep i)
+
+theorem effectiveCredit_nonneg (i : H) {room : ℝ} (hr : 0 ≤ room) (gate : ℝ)
+    (ω : UnifiedSpace H R) : 0 ≤ effectiveCredit dep i room gate ω := by
+  unfold effectiveCredit
+  split
+  · exact hr
+  exact propagationCredit_nonneg dep ω i
+
+private def halfSaving (s z b : ℝ) : ℝ :=
+  let d := min (s-z) (b/2)
+  (s+s-d)*d
+
+omit pop support in
+private theorem saving_mono {s x y : ℝ} (h : x ≤ y) (hy : y ≤ s) :
+    (s+s-x)*x ≤ (s+s-y)*y := by
+  linarith only [mul_nonneg (sub_nonneg.mpr h) (show 0 ≤ s+s-y-x by linarith only [h, hy])]
+
+omit pop support in
+private theorem halfSaving_bounds {s z b : ℝ} (hz : 0 ≤ z) (hs : z ≤ s) (hb : 0 ≤ b) :
+    halfSaving s z b ∈ Set.Icc 0 ((s-z)*(s+z)) := by
+  have hx := le_min (sub_nonneg.mpr hs) (div_nonneg hb (by norm_num : (0:ℝ) ≤ 2))
+  have hy : min (s-z) (b/2) ≤ s-z := min_le_left ..
+  constructor
+  · exact mul_nonneg (by linarith only [hy, hz, hs]) hx
+  exact (saving_mono hy (sub_le_self s hz)).trans_eq (by ring)
+
+omit pop support in
+private theorem scaledSaving_le {s z b u : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
+    (hb : 0 ≤ b) (hu : u ∈ Set.Icc (0:ℝ) 1) :
+    let d := min (s-z) (u*(b/2))
+    u * halfSaving s z b ≤ (s+s-d)*d := by
+  let x := min (s-z) (b/2)
+  have hx : 0 ≤ x := le_min (sub_nonneg.mpr hs) (div_nonneg hb (by norm_num : (0:ℝ) ≤ 2))
+  have hux := mul_le_of_le_one_left hx hu.2
+  have hd : u*x ≤ min (s-z) (u*(b/2)) := le_min (hux.trans (min_le_left ..))
+    (mul_le_mul_of_nonneg_left (min_le_right ..) hu.1)
+  refine le_trans ?_ (saving_mono hd ((min_le_left ..).trans (sub_le_self s hz)))
+  change u*((s+s-x)*x) ≤ _
+  rw [mul_left_comm]
+  exact mul_le_mul_of_nonneg_right (sub_le_sub_left hux _) (mul_nonneg hu.1 hx)
+
+private theorem splitShare_bounds (pairs : ℕ) :
+    splitShareLower Real.pi pop.splitCap pairs ∈ Set.Icc (0:ℝ) (1/2) := by
+  refine ⟨(le_max_left (0:ℝ) _).trans (le_max_left ..),
+    (ENNReal.ofReal_le_ofReal_iff (by norm_num)).mp ?_⟩
+  refine (splitShareLower_le support.split_pos.le pairs).trans ?_
+  have h (x : ℝ) : smallerShare pop.splitCap x ≤ 1/2 := by
+    have hx : sigmoid (-|pop.splitCap*x|) ≤ sigmoid 0 :=
+      Real.sigmoid_strictMono.monotone (neg_nonpos.mpr (abs_nonneg _))
+    exact hx.trans_eq (by norm_num [sigmoid])
+  exact (lintegral_mono fun x => ENNReal.ofReal_le_ofReal (h x)).trans_eq
+    (by rw [lintegral_const, measure_univ, mul_one])
+
+omit support in
+private theorem clockShare_eq (pairs : ℕ) : clockShare Real.pi pairs =
+    (2 * Real.exp (-maxClockLogRate)) * splitShareLower Real.pi pop.splitCap pairs := by
+  change Real.exp (0 - maxClockLogRateK) * splitShareLower Real.pi pop.splitCap pairs +
+    Real.exp (0 - maxClockLogRateK) * splitShareLower Real.pi pop.splitCap pairs = _
+  rw [zero_sub, maxClockLogRateK_eq, two_mul, add_mul]
+
+omit pop support in
+private theorem share_scale {x : ℝ} (h : x ∈ Set.Icc (0:ℝ) (1/2)) :
+    2 * Real.exp (-maxClockLogRate) * x ∈ Set.Icc (0:ℝ) 1 := by
+  have he := Real.exp_le_one_iff.mpr (neg_nonpos.mpr maxClockLogRate_pos.le)
+  refine ⟨mul_nonneg (by positivity) h.1, ?_⟩
+  exact (mul_le_mul_of_nonneg_left h.2 (by positivity : 0 ≤ 2 * Real.exp (-maxClockLogRate))).trans
+    (by linarith only [he])
+
+theorem clockShare_bounds (pairs : ℕ) : clockShare Real.pi pairs ∈ Set.Icc (0:ℝ) 1 := by
+  rw [clockShare_eq]
+  exact share_scale (splitShare_bounds pairs)
+
+private def directionScale (i : H) (θ : HyperSpace H R) (ω : DynSpace H R) : ℝ :=
+  2 * Real.exp (-maxClockLogRate) *
+    (1/2 - |baseSplit (extractHyper θ) (extractDyn ω) dep.sender i - 1/2|)
+
+omit support in
+private theorem directionScale_bounds (i : H) (θ : HyperSpace H R) (ω : DynSpace H R) :
+    directionScale dep i θ ω ∈ Set.Icc (0:ℝ) 1 := by
+  apply share_scale
+  refine ⟨sub_nonneg.mpr (abs_le.mpr ⟨?_, ?_⟩), sub_le_self _ (abs_nonneg _)⟩
+  · linarith only [baseSplit_pos (extractHyper θ) (extractDyn ω) dep.sender i]
+  linarith only [baseSplit_lt_one (extractHyper θ) (extractDyn ω) dep.sender i]
+
+private theorem clockShare_le {i : H} (hi : dep.sender ≠ i) (θ : HyperSpace H R) (pairs : ℕ) :
+    ENNReal.ofReal (clockShare Real.pi pairs) ≤
+      ∫⁻ ω, ENNReal.ofReal (directionScale dep i θ ω) ∂dynMeasure := by
+  let m := splitShareLower Real.pi pop.splitCap pairs
+  let f := fun ω : DynSpace H R => |baseSplit (extractHyper θ) (extractDyn ω) dep.sender i - 1/2|
+  have hm : m ∈ Set.Icc 0 (1/2) := splitShare_bounds pairs
+  have hc := sub_nonneg.mpr hm.2
+  have hf : Measurable fun ω => ENNReal.ofReal (f ω) :=
+    (((measurable_baseSplit dep.sender i).comp
+      (measurable_const.prodMk measurable_id)).sub measurable_const).abs.ennreal_ofReal
+  have hu : (∫⁻ ω, ENNReal.ofReal (f ω) ∂dynMeasure) ≤ ENNReal.ofReal (1/2-m) := by
+    simpa only [max_eq_right hc] using
+      splitDeviation_mean hi θ hm.1 (splitShareLower_le support.split_pos.le pairs)
+  have he : 0 ≤ 2 * Real.exp (-maxClockLogRate) := by positivity
+  rw [clockShare_eq, ENNReal.ofReal_mul he]
+  unfold directionScale
+  simp_rw [ENNReal.ofReal_mul he]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine mul_le_mul_right ?_ _
+  refine ENNReal.le_of_add_le_add_right (ENNReal.ofReal_ne_top (r := 1/2-m)) ?_
+  refine le_trans ?_ (add_le_add le_rfl hu)
+  rw [← ENNReal.ofReal_add hm.1 hc, add_sub_cancel, ← lintegral_add_right _ hf]
+  rw [← mul_one (ENNReal.ofReal (1/2)), ← measure_univ (μ := dynMeasure (H := H) (R := R)),
+    ← lintegral_const]
+  refine lintegral_mono fun ω => ?_
+  exact (le_of_eq (congrArg ENNReal.ofReal (sub_add_cancel (1/2) (f ω)).symm)).trans
+    ENNReal.ofReal_add_le
+
+private theorem scaledMean_le {i : H} (hi : dep.sender ≠ i) {x : ℝ} (hx : 0 ≤ x) (pairs : ℕ) :
+    ENNReal.ofReal (propagationMeanLower Real.pi x pairs) ≤
+      ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (min x (baseRtt (extractHyper θ) dep.sender i / 2))
+        ∂(ENNReal.ofReal (clockShare Real.pi pairs) • hyperMeasure) := by
+  let q := clockShare Real.pi pairs
+  have hq : 0 ≤ q := (clockShare_bounds pairs).1
+  have he : propagationMeanLower Real.pi x pairs =
+      q * ((1/2) * clippedRttMeanLower Real.pi (x+x) pairs) := by
+    unfold q
+    rw [clockShare_eq]
+    change Real.exp (0 - maxClockLogRateK) *
+      (clippedRttMeanLower Real.pi (x+x) pairs * splitShareLower Real.pi pop.splitCap pairs) = _
+    rw [zero_sub, maxClockLogRateK_eq]
+    ring
+  rw [he, ENNReal.ofReal_mul hq, lintegral_smul_measure, smul_eq_mul]
+  refine mul_le_mul_right ?_ _
+  rcases hx.eq_or_lt with h|h
+  · subst x
+    have hz : clippedRttMeanLower Real.pi (0 : ℝ) pairs = 0 := by
+      unfold clippedRttMeanLower
+      exact ite_eq_left (decide_eq_true (le_refl _))
+    rw [zero_add, hz, mul_zero, ENNReal.ofReal_zero]
+    exact zero_le
+  have hh : (0:ℝ) ≤ 1/2 := by norm_num
+  rw [ENNReal.ofReal_mul hh]
+  refine (mul_le_mul_right (clippedRtt_lower (R := R) hi (add_pos h h) pairs) _).trans ?_
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine le_of_eq (lintegral_congr fun θ => ?_)
+  rw [← ENNReal.ofReal_mul hh, mul_min_of_nonneg _ _ hh]
+  congr 2 <;> ring
+
+private theorem gridSaving_le {i : H} (hi : dep.sender ≠ i)
+    {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s) (pairs : ℕ) :
+    ENNReal.ofReal (clockSaving s z pairs (fun x => propagationMeanLower Real.pi x pairs)) ≤
+      ENNReal.ofReal (clockShare Real.pi pairs) *
+        ∫⁻ θ : HyperSpace H R, ENNReal.ofReal (halfSaving s z
+          (baseRtt (extractHyper θ) dep.sender i)) ∂hyperMeasure := by
+  rw [← smul_eq_mul, ← lintegral_smul_measure]
+  exact clockSaving_le ((measurable_baseRtt_hyper _ _).div_const (2:ℝ))
+    (fun θ => div_nonneg (baseRtt_nonneg ..) (by norm_num)) hz hs pairs
+    (fun _ hx _ => scaledMean_le dep hi hx pairs)
+
+/-- Average over the dynamic coordinates first. On an excluded route
+the two terms sum to at most the available squared reduction. -/
+private theorem routeSaving_le {i : H} (hi : dep.sender ≠ i) (θ : HyperSpace H R)
+    {s z : ℝ} (hz : 0 ≤ z) (hs : z ≤ s) (gate : ℝ) (pairs : ℕ) :
+    let q := clockShare Real.pi pairs
+    let b := baseRtt (extractHyper θ) dep.sender i
+    ENNReal.ofReal q * ENNReal.ofReal (halfSaving s z b) +
+      ENNReal.ofReal ((1-q)*((s-z)*(s+z))) * (if gate < b then 1 else 0) ≤
+      ∫⁻ ω, (let d := min (s-z) (effectiveCredit dep i (s-z) gate (θ,ω))
+             ENNReal.ofReal ((s+s-d)*d)) ∂dynMeasure := by
+  intro q b
+  have hq : q ∈ Set.Icc 0 1 := clockShare_bounds pairs
+  have hb : 0 ≤ b := baseRtt_nonneg ..
+  have hF := halfSaving_bounds hz hs hb
+  by_cases hg : gate < b
+  · have he (ω : DynSpace H R) : effectiveCredit dep i (s-z) gate (θ,ω) = s-z :=
+      ite_eq_left hg
+    simp only [he, hg, ite_true, mul_one, min_self, lintegral_const, measure_univ]
+    rw [← ENNReal.ofReal_mul hq.1, ← ENNReal.ofReal_add (mul_nonneg hq.1 hF.1)
+      (mul_nonneg (sub_nonneg.mpr hq.2) (hF.1.trans hF.2))]
+    exact ENNReal.ofReal_le_ofReal (by linarith only [mul_le_mul_of_nonneg_left hF.2 hq.1])
+  rw [ite_eq_right hg, mul_zero, add_zero, mul_comm]
+  refine (mul_le_mul_right (clockShare_le dep hi θ pairs) _).trans ?_
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine lintegral_mono fun ω => ?_
+  have he : effectiveCredit dep i (s-z) gate (θ,ω) = directionScale dep i θ ω * (b/2) := by
+    rw [effectiveCredit, ite_eq_right hg]
+    unfold directionScale propagationCredit b
+    dsimp only
+    rw [abs_mul, abs_of_nonneg hb]
+    ring
+  rw [he, ← ENNReal.ofReal_mul hF.1, mul_comm]
+  exact ENNReal.ofReal_le_ofReal (scaledSaving_le hz hs hb (directionScale_bounds dep i θ ω))
+
+omit pop support in
+private theorem halfSaving_identity (s z b : ℝ) :
+    let B := (s-z)+(s-z)
+    let t := if b ≤ B then b else 0
+    s*t + (s-z)*(s+z)*(if B < b then 1 else 0) = halfSaving s z b + (1/4)*t^2 := by
+  intro B t
+  unfold t halfSaving
+  rcases le_or_gt b B with h|h
+  · simp only [h, not_lt.mpr h, ite_true, ite_false,
+      min_eq_right (show b/2 ≤ s-z by unfold B at h; linarith only [h])]
+    ring
+  simp only [h, not_le.mpr h, ite_true, ite_false,
+    min_eq_left (show s-z ≤ b/2 by unfold B at h; linarith only [h])]
+  ring
+
+private theorem clockMomentSaving_le {i : H} (hi : dep.sender ≠ i)
+    {s z : ℝ} (hz : 0 ≤ z) (hr : 0 < s-z) (pairs : ℕ) :
+    ENNReal.ofReal (clockMomentSaving Real.pi s z pairs) ≤
+      ∫⁻ θ : HyperSpace H R, ENNReal.ofReal
+        (halfSaving s z (baseRtt (extractHyper θ) dep.sender i)) ∂hyperMeasure := by
+  let B := (s-z)+(s-z)
+  let cap := (s-z)*(s+z)
+  have hB : 0 < B := add_pos hr hr
+  have hs := sub_pos.mp hr
+  have hs₀ := hz.trans hs.le
+  have hc : 0 ≤ cap := mul_nonneg hr.le (add_nonneg hs₀ hz)
+  have hu := truncatedRttSqUpper_real B hB pairs
+  have hu₀ := (fpBaseRttTruncSq_nonneg B).trans hu
+  have h4 : (0:ℝ) ≤ 1/4 := by norm_num
+  have he : clockMomentSaving Real.pi s z pairs = max 0
+      (s * admittedRttMeanLower Real.pi B pairs + cap * longRttMass Real.pi B pairs -
+        (1/4) * truncatedRttSqUpper Real.pi B pairs) := by
+    unfold clockMomentSaving
+    dsimp only
+    rw [ite_eq_left (show AlgScalar.lt s0 (sSub s z) = true from decide_eq_true hr)]
+    change max (0:ℝ) (s * admittedRttMeanLower Real.pi B pairs -
+      truncatedRttSqUpper Real.pi B pairs / ((1+1)*(1+1)) + cap * longRttMass Real.pi B pairs) = _
+    congr 1
+    ring
+  rw [he, ENNReal.ofReal_max, ENNReal.ofReal_zero, zero_max, ENNReal.ofReal_sub _
+    (mul_nonneg h4 hu₀), tsub_le_iff_right, ENNReal.ofReal_mul h4]
+  refine ENNReal.ofReal_add_le.trans ?_
+  rw [ENNReal.ofReal_mul hs₀, ENNReal.ofReal_mul hc]
+  refine (add_le_add (mul_le_mul_right (admittedRttMeanLower_real (R := R) hi hB pairs) _)
+    (mul_le_mul_right (longRttMass_le (R := R) hi hB pairs) _)).trans ?_
+  refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_right
+    (admittedRtt_sq_le (R := R) hi B hu) _))
+  have hm := measurable_admittedRtt (R := R) dep.sender i B
+  have h₁ : Measurable fun θ : HyperSpace H R =>
+      ENNReal.ofReal s * ENNReal.ofReal (admittedRtt dep.sender i B θ) :=
+    measurable_const.mul hm.ennreal_ofReal
+  have h₂ : Measurable fun θ : HyperSpace H R =>
+      ENNReal.ofReal (1/4) * ENNReal.ofReal (admittedRtt dep.sender i B θ ^ 2) :=
+    measurable_const.mul (hm.pow_const 2).ennreal_ofReal
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_add_left h₁, ← lintegral_add_right _ h₂]
+  refine le_of_eq (lintegral_congr fun θ => ?_)
+  let b := baseRtt (extractHyper θ) dep.sender i
+  have hb : 0 ≤ b := baseRtt_nonneg ..
+  have hI : 0 ≤ (if B < b then (1:ℝ) else 0) := by split <;> norm_num
+  have hi' : (if B < b then (1:ℝ≥0∞) else 0) =
+      ENNReal.ofReal (if B < b then (1:ℝ) else 0) := by split <;> simp
+  rw [hi', ← ENNReal.ofReal_mul hs₀, ← ENNReal.ofReal_mul hc, ← ENNReal.ofReal_mul h4,
+    ← ENNReal.ofReal_add (mul_nonneg hs₀ (admittedRtt_nonneg ..)) (mul_nonneg hc hI),
+    ← ENNReal.ofReal_add (halfSaving_bounds hz hs.le hb).1 (mul_nonneg h4 (sq_nonneg _))]
+  exact congrArg ENNReal.ofReal (halfSaving_identity s z b)
+
+omit support in
+private theorem noClockRoom (s gate : ℝ) (pairs : ℕ) :
+    gatedClockSaving Real.pi s s gate pairs = 0 := by
+  let m := fun x => propagationMeanLower Real.pi x pairs
+  have hm : m 0 = 0 := by
+    change Real.exp (0 - maxClockLogRateK) * (clippedRttMeanLower Real.pi (0+0) pairs *
+      splitShareLower Real.pi pop.splitCap pairs) = 0
+    have h : clippedRttMeanLower Real.pi (0:ℝ) pairs = 0 :=
+      ite_eq_left (decide_eq_true (le_refl _))
+    rw [zero_add, h, zero_mul, mul_zero]
+  have ha (n : ℕ) : clockArea 0 m n = 0 := by
+    induction n with
+    | zero => rfl
+    | succ n ih => rw [clockArea_succ, ih, zero_mul, zero_add]
+  have hg : clockSaving s s pairs m = 0 := by
+    change max ((s+s)*m (s-s))
+      ((s+s)*m (s-s) + clockArea ((s-s) / ((pairs+1:ℕ):ℝ)) m (pairs+1)) = 0
+    rw [sub_self, hm, mul_zero, zero_div, ha, add_zero, max_self]
+  have ht : clockMomentSaving Real.pi s s pairs = 0 := by
+    unfold clockMomentSaving
+    exact ite_eq_right (show ¬ AlgScalar.lt s0 (sSub s s) = true from
+      fun h => (lt_irrefl (0:ℝ)) ((sub_self s) ▸ (of_decide_eq_true h : 0 < s-s)))
+  change max (clockSaving s s pairs m) (clockShare Real.pi pairs *
+    clockMomentSaving Real.pi s s pairs) +
+    (1-clockShare Real.pi pairs)*((s-s)*(s+s))*longRttMass Real.pi gate pairs = 0
+  rw [hg, ht, sub_self, zero_mul, mul_zero, mul_zero, zero_mul, max_self, add_zero]
+
+/-- A lower bound on the squared clock saving under the full joint law.
+The grid and truncated moments estimate the same directional contribution.
+Only its unused fraction can be added back on excluded links. -/
+theorem gatedClockSaving_le (i : H) {s z gate : ℝ} (hz : 0 ≤ z) (hs : z ≤ s)
+    (hg : 0 < gate) (hi : 0 < s-z → dep.sender ≠ i) (pairs : ℕ) :
+    ENNReal.ofReal (gatedClockSaving Real.pi s z gate pairs) ≤
+      ∫⁻ ω, (let d := min (s-z) (effectiveCredit dep i (s-z) gate ω)
+             ENNReal.ofReal ((s+s-d)*d)) ∂unifiedMeasure := by
+  rcases hs.eq_or_lt with h|h
+  · subst z
+    rw [noClockRoom, ENNReal.ofReal_zero]
+    exact zero_le
+  have hr := sub_pos.mpr h
+  have hij := hi hr
+  let q := clockShare Real.pi pairs
+  let rem := (1-q)*((s-z)*(s+z))
+  have hq : q ∈ Set.Icc 0 1 := clockShare_bounds pairs
+  have hc : 0 ≤ rem := mul_nonneg (sub_nonneg.mpr hq.2)
+    (mul_nonneg hr.le (add_nonneg (hz.trans hs) hz))
+  let d := fun ω : UnifiedSpace H R => min (s-z) (effectiveCredit dep i (s-z) gate ω)
+  have hm : Measurable d := measurable_const.min (effectiveCredit_measurable dep i _ _)
+  have hf : Measurable fun ω => ENNReal.ofReal ((s+s-d ω)*d ω) :=
+    ((measurable_const.sub hm).mul hm).ennreal_ofReal
+  have ht : Measurable fun θ : HyperSpace H R => ENNReal.ofReal rem *
+      (if gate < baseRtt (extractHyper θ) dep.sender i then (1 : ℝ≥0∞) else 0) :=
+    measurable_const.mul (Measurable.ite
+      (measurableSet_lt measurable_const (measurable_baseRtt_hyper dep.sender i))
+      measurable_const measurable_const)
+  change ENNReal.ofReal (max (clockSaving s z pairs (fun x => propagationMeanLower Real.pi x pairs))
+    (q * clockMomentSaving Real.pi s z pairs) + rem * longRttMass Real.pi gate pairs) ≤
+    ∫⁻ ω, ENNReal.ofReal ((s+s-d ω)*d ω) ∂(hyperMeasure.prod dynMeasure)
+  refine ENNReal.ofReal_add_le.trans ?_
+  rw [ENNReal.ofReal_max, ENNReal.ofReal_mul hq.1, ENNReal.ofReal_mul hc]
+  refine (add_le_add (max_le (gridSaving_le dep hij hz hs pairs)
+    (mul_le_mul_right (clockMomentSaving_le dep hij hz hr pairs) _))
+    (mul_le_mul_right (longRttMass_le (R := R) hij hg pairs) _)).trans ?_
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← lintegral_add_right _ ht,
+    lintegral_prod _ hf.aemeasurable]
+  exact lintegral_mono fun θ => routeSaving_le dep hij θ hz hs gate pairs
 
 /-! ## Target at a capture on a long link -/
 

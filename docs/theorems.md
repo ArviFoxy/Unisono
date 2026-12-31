@@ -343,8 +343,9 @@ noise allowance from 0.751 to 0.546 ms. With those allowances held fixed,
 applying the backlog cap to old and new work together reduces the pause
 term from 1.390 to 1.167 ms on capture and from 0.364 to 0.355 ms on
 playback. The combined RMS allowance on covered frames falls from 5.194
-to 4.963 ms. The long-run upper bound falls from 663,999.81 to
-661,340.98 cost units/s. These Float evaluations use the supplied
+to 4.963 ms. The current long-run upper bound includes the
+[clock deduction](#pricing-the-playback-guard) and is 660,719.43
+cost units/s. These Float evaluations use the supplied
 replay prior and still give only a coarse finiteness bound.
 
 Once the window is full, let `E` be the five-term RMS cap, `p` the
@@ -3166,21 +3167,65 @@ m(x). Retain the original single chord if its estimate is larger.
 ```text
 h = Lⱼ / (n + 1)
 A = h ∑_{k=0}^n (m(k h) + m((k+1) h))
-C = max((Sⱼ + Zⱼ) m(Lⱼ), 2 Zⱼ m(Lⱼ) + A)
-Qⱼ = √max(Zⱼ², Sⱼ² − C).
+C = max((Sⱼ + Zⱼ) m(Lⱼ), 2 Zⱼ m(Lⱼ) + A).
 ```
 
 [`clockArea_bounds` and `clockSaving_le`](../lean/Unisono/Bellman/Forward.lean)
 bound the integration loss for exact clipped delays by h²/4 and prove
-that C is a lower bound on the expected saving. The h²/4 term covers
+that C bounds the expected saving from below. The h²/4 term covers
 only discretization. The RTT tail and split estimates have their own
-slack. [The timing proof](../lean/Unisono/Bellman/Timing.lean) uses Qⱼ
-for command-based synchronization, the separate latency charge and
-tracking in both calculations. When tracking is free the joint calculation
-can set the final bound independently of Qⱼ.
+slack.
 
-The full population enters this expectation, including paths where
-playback never starts. The receiver needs no physical delay inputs.
+A second calculation uses the same directional fraction with the first
+two moments of T below the clipping point. Let F(x) = (2 Sⱼ − d) d
+with d = min(Lⱼ, x). Concavity gives F(u T/2) ≥ u F(T/2) for 0 ≤ u ≤ 1.
+At each fixed RTT the expected value of the multiplier
+u = 2 exp(−κ) (1/2 − |f − 1/2|) is at least ρ = 2 exp(−κ) s.
+Both the grid C and the moment estimate below are lower bounds on
+ρ E[F(T/2)]. For b = 2 Lⱼ, F(T/2) equals Sⱼ T − T²/4 up to b and
+K = Lⱼ (Sⱼ + Zⱼ) above b. Write p(t) for the lower bound on Pr(T > t)
+and g for the admission ceiling on base RTT.
+
+```text
+M = max(0, Sⱼ admittedRttMeanLower(π,b,n) − truncatedRttSqUpper(π,b,n)/4 + K p(b))
+D = max(C, ρ M) + (1 − ρ) K p(g)
+Qⱼ = √max(Zⱼ², Sⱼ² − D).
+```
+
+When Lⱼ = 0 the kernel returns zero saving. On a route with T > g
+the receiver cannot play, so the proof may deduct all of K and still
+keep Zⱼ for skips. The directional term already uses up to ρ K on
+that route. Adding just (1 − ρ) K prevents double counting even when
+b and g coincide. [`gatedClockSaving_le`](../lean/Unisono/Bellman/Forward.lean)
+integrates this inequality over the full prior.
+[The timing proof](../lean/Unisono/Bellman/Timing.lean) checks admission
+at each actual played endpoint. It uses Qⱼ for command-based
+synchronization, the separate latency charge and tracking. When tracking
+is free the joint calculation can set the final bound independently of Qⱼ.
+
+For the 48 kHz HiFi example the Float evaluation gives 283.045 ms²
+from the grid, 292.706 ms² from moments and 1.428 ms² from excluded
+routes. This reduces Qⱼ from 102.597 to 102.543 ms. The long-run
+upper bound drops from 661,340.98 to 660,719.43 cost units/s. This
+remains a **coarse finiteness bound**. The controller receives no
+physical delay data and its actions are unchanged.
+
+There is little room left in this deduction. On admitted routes d ≤ T/2
+and on excluded routes d = Lⱼ. The RMS of the retained allowance is at
+least its mean. Thus even exact integration of the same allowance
+would give at least
+
+```text
+max(Zⱼ, Sⱼ − E[T 1{T ≤ g}]/2 − Lⱼ Pr(T > g)).
+```
+
+With the [admitted RTT estimate](../lean/Unisono/Bellman/ProbePropagation.lean)
+of 4.623332 ms and the gate probability cap of 0.000475193, the HiFi
+limit is about 101.62 ms. This arithmetic describes a limitation of
+the allowance. Actual clock errors can be much smaller. The
+[probe calculation](#pricing-the-receivers-clock-correction) can
+use fresh exchanges on the frames that actually play.
+
 For a candidate tracking radius with deterministic minimum x, the
 timing allowance on an uncovered frame is at least Mⱼ(x).
 
@@ -3676,7 +3721,7 @@ still a **coarse finiteness bound** for every weight vector.
 
 For the 48 kHz HiFi replay, the Float `Bellman joint skips` row gives
 q ≈ 0.999695 and b ≈ 0.366902. The overall upper bound falls from
-661,366.20 to 661,340.98 cost units/s. The reduction is 21.67 units/s
+660,744.65 to 660,719.43 cost units/s. The reduction is 21.67 units/s
 for Live and Smooth and zero for the other five profiles. These
 figures describe bounds on the same controller. The separate test
 for positive service savings still needs a full-prior estimate of

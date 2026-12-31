@@ -7993,8 +7993,22 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "the smaller fraction improves on RMS, omitting the one in its denominator breaks the half bound"
   let retained := clockReserve 1 cfg.rate { p.weights with sync := 4*cfg.rate, missed := 1 }
   let mean := propagationMeanLower pi (1-retained) 1
-  let rms := fixedClockRms pi 1 retained 1
-  let saved := clockSaving 1 retained 1 (fun cap => propagationMeanLower pi cap 1)
+  let rms := fixedClockRms pi 1 retained 1 1
+  let grid := clockSaving 1 retained 1 (fun cap => propagationMeanLower pi cap 1)
+  let saved := gatedClockSaving pi 1 retained 1 1
+  -- Here the clipping threshold is 1, the admission threshold is 1
+  -- and the entire available square is 3/4. The same tail appears
+  -- in both terms, so its two coefficients must sum to 3/4.
+  let q := clockShare pi 1
+  let mass := longRttMass pi 1 1
+  let early := admittedRttMeanLower pi 1 1 - truncatedRttSqUpper pi 1 1 / 4
+  let late := excludedClockSaving pi 1 (1/2) 1 1
+  let analytic := q * clockMomentSaving pi 1 (1/2) 1 + late
+  check (0 < q && q < 1 && mass > 0 && late > 0 && early > 0 &&
+      close analytic (q*early + 3*mass/4) &&
+      analytic < q * clockMomentSaving pi 1 (1/2) 1 + 3*mass/4 &&
+      clockMomentSaving pi 1 1 1 == 0 && excludedClockSaving pi 1 1 1 1 == 0)
+    "charging the full excluded mass after the directional saving must overcount the tail"
   let path (d : Float) (pairs : Nat) := clockSaving 5 1 pairs (fun cap => min cap d)
   check (path 0 3 == 0 && path 1 3 == 9 && path 4 3 == 24 && path 7 3 == 24 &&
     path 1.5 0 == 9 && path 1.5 3 == 12.5 && path 1.5 7 == 12.75 &&
@@ -8023,9 +8037,9 @@ private def testClockTerms (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
   check (clockReserve 1 cfg.rate { p.weights with sync := 0 } == 1 &&
     clockReserve 1 cfg.rate { p.weights with sync := 1, missed := 1 } == 1 &&
     close retained (Float.sqrt (Float.exp maxClockLogRateK) / 2) &&
-    fixedClockRms pi 1 1 1 == 1 && fixedClockRms pi 0 0 1 == 0 &&
+    fixedClockRms pi 1 1 1 1 == 1 && fixedClockRms pi 0 0 1 1 == 0 &&
     mean > 0 && retained < rms && rms < 1 && close (1-rms*rms) saved &&
-    close saved (max ((1+retained)*mean) integrated))
+    grid ≤ saved && close grid (max ((1+retained)*mean) integrated))
     "retain the skip price, and deduct only a lower bound on the squared error saved"
   check (close (guardLatency gated) 4 && close (guardLatency { gated with syncErrGate := 3 }) 5 &&
     close (lateRms sameHost p p.weights pi 1 0) (Float.exp maxClockLogRateK * (timestampFrameSq sameHost kn 0).sqrt) &&
@@ -10716,17 +10730,24 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
       let before := t.network + t.slope
       let reserve := clockReserve before cfg.rate c
       let mean := propagationMeanLower pi (before - reserve) pairs
-      let rms := fixedClockRms pi before reserve pairs
+      let gate := baseRttCeiling p.syncBudget p.knobs.maxReplyLag
+      let rms := fixedClockRms pi before reserve gate pairs
       let chord := (before + reserve) * mean
-      let saved := clockSaving before reserve pairs (fun cap => propagationMeanLower pi cap pairs)
-      unless 0 ≤ mean && chord ≤ saved && saved.isFinite && saved ≤ (before-reserve)*(before+reserve) &&
+      let grid := clockSaving before reserve pairs (fun cap => propagationMeanLower pi cap pairs)
+      let moments := clockShare pi pairs * clockMomentSaving pi before reserve pairs
+      let extra := excludedClockSaving pi before reserve gate pairs
+      let saved := gatedClockSaving pi before reserve gate pairs
+      unless 0 ≤ mean && chord ≤ grid && grid ≤ saved && extra ≥ 0 &&
+          saved == max grid moments + extra && saved.isFinite &&
+          saved ≤ (before-reserve)*(before+reserve) &&
           reserve ≤ rms && rms ≤ before && rms.isFinite do
         throw (IO.userError s!"Invalid propagation deduction on speaker {r.val}")
       IO.println (s!"{label} Bellman clock {r.val} in ms, admission plus slope {fmtF (1000*before) 7} " ++
         s!"reserved {fmtF (1000*reserve) 7} minimum mean deduction {fmtF (1000*mean) 7} " ++
         s!"remaining RMS cap {fmtF (1000*rms) 7}")
       IO.println (s!"{label} Bellman clock deduction {r.val} in ms², chord {fmtF (1e6*chord) 7} " ++
-        s!"saved {fmtF (1e6*saved) 7} intervals {pairs+1}")
+        s!"grid {fmtF (1e6*grid) 7} moments {fmtF (1e6*moments) 7} " ++
+        s!"excluded {fmtF (1e6*extra) 7} saved {fmtF (1e6*saved) 7} intervals {pairs+1}")
       IO.println (s!"{label} Bellman tracking {r.val} in s, span {fmtF (g + Float.exp maxClockLogRateK / rate) 8} " ++
         s!"floor {fmtF (trackingFloor cfg p c r) 8} RMS {fmtF (trackingRadius cfg p c r) 8} " ++
         s!"using target moments {useTargetMoments cfg p c r}")
