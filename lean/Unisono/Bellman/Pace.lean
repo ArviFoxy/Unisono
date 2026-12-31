@@ -237,7 +237,7 @@ private theorem pay_jump {x y v b t : ℝ} {g : ℝ → Bool} {i k : ℕ}
     (hi : i < k) (hx : 0 ≤ x) (hb : 0 ≤ b)
     (he : playSampleStep u q g t (some (i,x,v,b)) k = (out,some y)) :
     ∃ w d, out = some (k,y,w,d) ∧ 0 ≤ y ∧ 0 ≤ d ∧
-      max 0 (y-x-(k-i : ℝ)) + d ≤ b + (u+refill)*(k-i : ℝ) := by
+      max (u*(k-i : ℝ)) (y-x-(k-i : ℝ)) + d ≤ b + (u+refill)*(k-i : ℝ) := by
   let room := jumpRoom q b (k-i)
   let high := x + ((k-i : ℕ) : ℝ)*(1+u)
   have hr : room = b + refill * (k-i : ℝ) := by
@@ -273,11 +273,10 @@ private theorem pay_jump {x y v b t : ℝ} {g : ℝ → Bool} {i k : ℕ}
       (max_le hr0 (sub_le_iff_le_add'.mpr hle))) le_rfl)
   have hd₀ : 0 ≤ d := le_min (le_max_left ..) (le_max_left ..)
   refine ⟨w,d,hw,hn,hd₀,?_⟩
-  have hz := mul_nonneg hu (sub_nonneg.mpr (Nat.cast_le.mpr hi.le : (i : ℝ) ≤ k))
   have heq : high = x + (k-i : ℝ)*(1+u) := by unfold high; rw [Nat.cast_sub hi.le]
   rw [← max_add_add_right]
   apply max_le
-  · linarith only [hd,hr,hz,le_max_left (0:ℝ) (y-high)]
+  · linarith only [hd,hr,le_max_left (0:ℝ) (y-high)]
   · linarith only [hd,hr,heq,le_max_right (0:ℝ) (y-high)]
 
 /-- A late callback may hide any number of positions. Positive
@@ -285,10 +284,10 @@ excess on the entire interval is at most the sum over its parts. -/
 private theorem pay_span {g : ℕ → Option ℝ} (hu : 0 ≤ u) (hu' : u < 1)
     (run : ∀ k, ∃ guard t, playSampleStep u q guard t (mem k) k = (mem (k+1), g k))
     {i k : ℕ} {x y : ℝ} (hi : i ≤ k) (hx : 0 ≤ x) (h₁ : g i = some x) (h₂ : g k = some y) :
-    max 0 (y-x-((k : ℝ)-i)) + saved mem k ≤ saved mem i + (u+refill)*((k : ℝ)-i) := by
+    max (u*((k : ℝ)-i)) (y-x-((k : ℝ)-i)) + saved mem k ≤ saved mem i + (u+refill)*((k : ℝ)-i) := by
   have aux (n : ℕ) (hn : i ≤ n) :
       ∃ j z v b, j ≤ n ∧ mem (n+1) = some (j,z,v,b) ∧ 0 ≤ z ∧ 0 ≤ b ∧
-        max 0 (z-x-((j : ℝ)-i)) + b ≤ saved mem i + (u+refill)*((j : ℝ)-i) := by
+        max (u*((j : ℝ)-i)) (z-x-((j : ℝ)-i)) + b ≤ saved mem i + (u+refill)*((j : ℝ)-i) := by
     induction n, hn using Nat.le_induction with
     | base =>
       obtain ⟨guard,t,he⟩ := run i
@@ -308,9 +307,11 @@ private theorem pay_span {g : ℕ → Option ℝ} (hu : 0 ≤ u) (hu' : u < 1)
         rw [hy] at he
         obtain ⟨a,d,hd,hw,hn,hpay⟩ := pay_jump hu hu' (by omega) hz hb he
         refine ⟨n+1,w,a,d,le_rfl,hd,hw,hn,?_⟩
-        have hadd : max 0 (w-x-((↑(n+1) : ℝ)-i)) ≤
-            max 0 (z-x-((j : ℝ)-i)) + max 0 (w-z-((↑(n+1) : ℝ)-j)) := by
-          refine max_le (add_nonneg (le_max_left ..) (le_max_left ..)) ?_
+        have hadd : max (u*((↑(n+1) : ℝ)-i)) (w-x-((↑(n+1) : ℝ)-i)) ≤
+            max (u*((j : ℝ)-i)) (z-x-((j : ℝ)-i)) +
+              max (u*((↑(n+1) : ℝ)-j)) (w-z-((↑(n+1) : ℝ)-j)) := by
+          refine max_le ?_ ?_
+          · exact le_trans (le_of_eq (by ring)) (add_le_add (le_max_left ..) (le_max_left ..))
           exact le_trans (le_of_eq (by ring)) (add_le_add (le_max_right ..) (le_max_right ..))
         linarith only [hprev,hpay,hadd]
   obtain ⟨j,z,v,b,_,hm,_,_,h⟩ := aux k hi
@@ -338,14 +339,37 @@ private theorem skipped {f : ℕ → Option ℝ} {k : ℕ} {x y : ℝ}
     le_trans (by exact_mod_cast hc) (Int.floor_le _)
   exact le_max_of_le_right (by linarith only [hr])
 
-private theorem sum_skips {f : ℕ → Option ℝ} {B D : ℝ} (b : ℕ → ℝ) (hB : 0 ≤ B) (hD : 0 ≤ D)
+/-- If a played output skips nothing, its unused speed allowance can
+be kept. A positive skip is an integer, so it can absorb that allowance
+without an extra payment for restarting. -/
+private def charged (w : ℝ) (f : ℕ → Option ℝ) (k : ℕ) : ℝ :=
+  if (f k).isSome then (missedAt f k : ℝ) + w * (1 - (missedAt f k : ℝ)) else 0
+
+private theorem charged_le {f : ℕ → Option ℝ} {k : ℕ} {x y w : ℝ}
+    (hx : lastPlayed f k = some x) (hy : f k = some y) (h : x < y)
+    (hw : w ∈ Set.Icc 0 u) :
+    charged w f k ≤ max (u * (1 + (trailing f k : ℝ))) (y-x-(1+(trailing f k : ℝ))) := by
+  have hu := hw.1.trans hw.2
+  have ha := le_mul_of_one_le_right hu (le_add_of_nonneg_right (Nat.cast_nonneg (trailing f k)))
+  simp only [charged,hy,Option.isSome_some,↓reduceIte]
+  by_cases hz : missedAt f k = 0
+  · rw [hz,Nat.cast_zero,sub_zero,mul_one,zero_add]
+    exact le_max_of_le_left (hw.2.trans ha)
+  have hp : 1 ≤ (missedAt f k : ℝ) := by exact_mod_cast Nat.one_le_iff_ne_zero.mpr hz
+  refine (add_le_of_nonpos_right (mul_nonpos_of_nonneg_of_nonpos hw.1
+    (sub_nonpos.mpr hp))).trans ?_
+  exact (skipped hx hy h).trans (max_le_max (hu.trans ha) le_rfl)
+
+private theorem sum_skips {f : ℕ → Option ℝ} {B D w : ℝ} (b : ℕ → ℝ)
+    (hB : 0 ≤ B) (hw : w ∈ Set.Icc 0 u) (hD : u ≤ D)
     (hfirst : ∀ i x, f i = some x → b i ∈ Set.Icc 0 B)
     (hspan : ∀ ⦃i k x y⦄, i < k → f i = some x → f k = some y →
-      x < y ∧ max 0 (y-x-((k : ℝ)-i)) + b k ≤ b i + D*((k : ℝ)-i)) (n : ℕ) :
-    Gap.skips n f ≤ B + D*n := by
+      x < y ∧ max (u*((k : ℝ)-i)) (y-x-((k : ℝ)-i)) + b k ≤ b i + D*((k : ℝ)-i)) (n : ℕ) :
+    ∑ k ∈ range n, charged w f k ≤ B + D*n := by
+  have hd := hw.1.trans (hw.2.trans hD)
   have aux (k : ℕ) (x : ℝ) (hx : lastPlayed f k = some x) :
       let i := k - 1 - trailing f k
-      Gap.skips k f + b i ≤ B + D*i := by
+      (∑ j ∈ range k, charged w f j) + b i ≤ B + D*((i : ℝ)+1) := by
     induction k generalizing x with
     | zero => cases hx
     | succ k ih =>
@@ -353,20 +377,21 @@ private theorem sum_skips {f : ℕ → Option ℝ} {B D : ℝ} (b : ℕ → ℝ)
       | none =>
         rw [lastPlayed_succ_none hy] at hx
         rw [trailing_succ_none hy]
-        simp only [Gap.skips,sum_range_succ,hy,Option.isSome_none,Bool.false_eq_true,
-          ↓reduceIte,add_zero,show k+1-1-(trailing f k+1) = k-1-trailing f k by omega]
+        simp only [sum_range_succ,show charged w f k = 0 by simp [charged,hy],
+          add_zero,show k+1-1-(trailing f k+1) = k-1-trailing f k by omega]
         exact ih x hx
       | some y =>
         rw [trailing_succ_some hy]
-        simp only [Nat.sub_zero,Nat.add_sub_cancel,Gap.skips,sum_range_succ,hy,Option.isSome_some,↓reduceIte]
+        simp only [Nat.sub_zero,Nat.add_sub_cancel,sum_range_succ]
         cases hp : lastPlayed f k with
         | none =>
           have hn : ¬∃ j < k, (f j).isSome := by
             rintro ⟨j,hj,hs⟩
             simp [eq_none_of_lastPlayed_none hp j hj] at hs
-          rw [sum_eq_zero (fun j hj => ite_eq_right (fun h => hn ⟨j,mem_range.mp hj,h⟩))]
-          simpa only [missedAt,hy,ite_eq_right hn,Nat.cast_zero,zero_add] using
-            (hfirst k y hy).2.trans (le_add_of_nonneg_right (mul_nonneg hD (Nat.cast_nonneg k)))
+          rw [sum_eq_zero (fun j hj => by simp [charged,eq_none_of_lastPlayed_none hp j (mem_range.mp hj)])]
+          have he : charged w f k = w := by simp [charged,hy,missedAt,hn]
+          rw [he]
+          linarith only [(hfirst k y hy).2,hw.2,hD,mul_nonneg hd (Nat.cast_nonneg k)]
         | some z =>
           obtain ⟨ht,hz⟩ := lastPlayed_some hp
           obtain ⟨hzy,hs⟩ := hspan (by omega) hz hy
@@ -374,19 +399,28 @@ private theorem sum_skips {f : ℕ → Option ℝ} {B D : ℝ} (b : ℕ → ℝ)
             rw [sub_eq_iff_eq_add]
             exact_mod_cast (show k = 1 + trailing f k + (k-1-trailing f k) by omega)
           have hprev := ih z hp
-          dsimp only [Gap.skips] at hprev
-          have hskip := skipped hp hy hzy
+          have hskip := charged_le hp hy hzy hw
           rw [← he] at hskip
           linarith only [hs,hprev,hskip]
   cases hx : lastPlayed f n with
   | none =>
-    unfold Gap.skips
-    rw [sum_eq_zero fun i hi => by simp [eq_none_of_lastPlayed_none hx i (mem_range.mp hi)]]
-    exact add_nonneg hB (mul_nonneg hD (Nat.cast_nonneg _))
+    rw [sum_eq_zero fun i hi => by simp [charged,eq_none_of_lastPlayed_none hx i (mem_range.mp hi)]]
+    exact add_nonneg hB (mul_nonneg hd (Nat.cast_nonneg _))
   | some x =>
-    obtain ⟨_,hy⟩ := lastPlayed_some hx
-    exact (le_add_of_nonneg_right (hfirst _ _ hy).1).trans ((aux n x hx).trans
-      (add_le_add le_rfl (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (by omega)) hD)))
+    obtain ⟨hi,hy⟩ := lastPlayed_some hx
+    refine (le_add_of_nonneg_right (hfirst _ _ hy).1).trans ((aux n x hx).trans
+      (add_le_add le_rfl (mul_le_mul_of_nonneg_left ?_ hd)))
+    exact_mod_cast (show n-1-trailing f n+1 ≤ n by omega)
+
+private theorem charged_sum (f : ℕ → Option ℝ) (w : ℝ) (n : ℕ) :
+    ∑ k ∈ range n, charged w f k =
+      Gap.skips n f + w * ((n : ℝ) - ∑ k ∈ range n, (missedAt f k : ℝ)) := by
+  have he : (n : ℝ) = ∑ _ ∈ range n, (1 : ℝ) := by simp
+  rw [he,← sum_sub_distrib,mul_sum,Gap.skips,← sum_add_distrib]
+  refine sum_congr rfl fun k _ => ?_
+  cases hf : f k with
+  | none => simp [charged,hf,missedAt_of_none hf]
+  | some x => simp [charged,hf]
 
 end Allowance
 
@@ -587,20 +621,39 @@ theorem change {i j : ℕ} {x y z t : ℝ} (hij : i ≤ j)
   rwa [hv,sub_sub_sub_cancel_right] at h
 
 include hk in
-/-- Cumulative additional skips, including when late callbacks erased
-intermediate commands. The allowance is per speaker and per prefix.
-The initial reserve occurs once, independently of the number of gaps. -/
-theorem skips_le (n : ℕ) :
-    Gap.skips n F ≤ max 0 (controllerPace).jumpCap +
-      (u + max 0 (controllerPace).jumpRefill) * n := by
+/-- Bound skips by the refill plus the speed allowance on the smaller
+of the number of slots and the total number of missed samples. All
+quantities include callback erasures from the implemented solution. -/
+theorem skips_le_limit (n : ℕ) :
+    Gap.skips n F ≤ skipLimit u (controllerPace).jumpCap (controllerPace).jumpRefill n
+      (∑ k ∈ range n, (missedAt F k : ℝ)) := by
+  let gaps := ∑ k ∈ range n, (missedAt F k : ℝ)
+  let w := if (n : ℝ) ≤ gaps then 0 else u
+  have hw : w ∈ Set.Icc 0 u := by
+    unfold w
+    split
+    · exact ⟨le_rfl,hk.speedBound_nonneg⟩
+    · exact ⟨hk.speedBound_nonneg,le_rfl⟩
+  suffices (∑ k ∈ range n, charged w F k) ≤ max 0 (controllerPace).jumpCap +
+      (u + max 0 (controllerPace).jumpRefill) * n by
+    rw [charged_sum] at this
+    change Gap.skips n F ≤ max 0 (controllerPace).jumpCap +
+      max 0 (controllerPace).jumpRefill * n + u * min (n : ℝ) gaps
+    unfold w at this
+    split at this
+    · next h => rw [min_eq_left h]; linarith only [this]
+    · next h =>
+      rw [min_eq_right (le_of_not_ge h)]
+      unfold gaps
+      linarith only [this]
   obtain ⟨mem,run⟩ := command_run dep la c hk p r
   have toCmd (i : ℕ) (z : ℝ) (h : F i = some z) : cmd i = some z := by
     rw [commandPosition_played dep la c hk p r i] at h
     split at h
     · contradiction
     · exact h
-  refine sum_skips (saved mem) (le_max_left ..)
-    (add_nonneg hk.speedBound_nonneg (le_max_left ..)) ?_ ?_ n
+  refine sum_skips (f := F) (saved mem) (le_max_left ..) hw
+    (le_add_of_nonneg_right (le_max_left ..)) ?_ ?_ n
   · intro i x hx
     obtain ⟨g,t,he⟩ := run i
     rw [toCmd _ _ hx] at he
@@ -611,6 +664,19 @@ theorem skips_le (n : ℕ) :
     exact ⟨lt_of_lt_of_le (lt_add_of_pos_right _ (sub_pos.mpr hk.speedBound_lt_one)) ha,
       pay_span hk.speedBound_nonneg hk.speedBound_lt_one run hi.le
         ((S).nonneg_of_plays (W) la hx) (toCmd i x hx) (toCmd k y hy)⟩
+
+include hk in
+/-- Cumulative additional skips, including when late callbacks erased
+intermediate commands. The allowance is per speaker and per prefix.
+The initial reserve occurs once, independently of the number of gaps. -/
+theorem skips_le (n : ℕ) :
+    Gap.skips n F ≤ max 0 (controllerPace).jumpCap +
+      (u + max 0 (controllerPace).jumpRefill) * n := by
+  refine (skips_le_limit dep la c hk p r n).trans ?_
+  change max 0 (controllerPace).jumpCap + max 0 (controllerPace).jumpRefill * n +
+    u * min (n : ℝ) _ ≤ _
+  rw [add_mul,add_comm (u * _),← add_assoc]
+  exact add_le_add le_rfl (mul_le_mul_of_nonneg_left (min_le_left ..) hk.speedBound_nonneg)
 
 end Memory
 

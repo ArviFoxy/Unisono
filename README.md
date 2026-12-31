@@ -335,6 +335,14 @@ issued play and the play rate sufficient to beat silence. A result of
 The calculation changes the bound only. The score still charges for
 missed samples regardless of how they are grouped into gaps.
 
+`Bellman joint skips` uses the same played samples to bound both
+[extra skips and timing](docs/theorems.md#using-the-same-plays-for-skips-and-timing).
+Over a prefix with K output slots and M misses, the speed limit adds
+at most `u × min(K, M)` to the initial jump reserve and its refill.
+M includes silent samples and any additional skips. The evaluator
+checks this at each speaker, including warm-up, and keeps the smaller
+of the valid long-run bounds. Both still allow silence.
+
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
 steps contribute zero in exact arithmetic. A late callback can erase

@@ -236,8 +236,8 @@ theorem expected_le :
   exact mul_le_mul_right (sum_le_sum fun r _ =>
     ENNReal.ofReal_le_ofReal (earnedAt_bounds dep la c hk issued T p r).2) _
 
-/-- The four remaining physical costs and the actual service excess.
-The restart charge uses the integer skip observed on this path. -/
+/-- Timing, changes of speed and the price of actual skipped frames.
+The missed-sample term already counts each silent output once. -/
 def debit (p : U) : ℝ≥0∞ :=
   let w := W p
   let x := (playsOf) p
@@ -278,8 +278,8 @@ theorem spent_add :
       kn.speedBound).measurableAccrued T)]
   exact lintegral_congr (cost_identity dep la c hk T)
 
-/-- No worst-case restart cap and no split into limits of five separate
-objective rates. This identity alone gives no sign for net savings. -/
+/-- Keep actual skips and all five objectives together until the
+horizon limit. This identity alone gives no sign for net savings. -/
 theorem cost_eq :
     (S).avgExpectedCost unifiedMeasure (W) la c =
       longRun fun t => silencePrefix dep la c t + debitMean dep la c (kn := kn) t -
@@ -292,7 +292,7 @@ theorem cost_eq :
   rfl
 
 /-- Only compare totals formed at the same horizon and under the same law.
-This margin uses actual skips even if they cost less than the restart cap. -/
+This margin uses actual skips even if the upper bound on skips is loose. -/
 def margin : ℝ≥0∞ :=
   liminf (fun t => (expected dep la c hk false t - debitMean dep la c (kn := kn) t) /
     ENNReal.ofReal t) atTop
@@ -314,7 +314,7 @@ theorem net_eq :
     _ = _ := by rw [h,tsub_right_comm,ENNReal.add_sub_cancel_right hd]
 
 /-- The exact sustained savings include at least the previous margin
-even if the skip bound is loose or the path has no chargeable restarts. -/
+even if the path skips no source frames. -/
 theorem savingsMargin_le : savingsMargin dep la c hk ≤ margin dep la c hk := by
   refine liminf_le_liminf (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
   rw [net_eq]

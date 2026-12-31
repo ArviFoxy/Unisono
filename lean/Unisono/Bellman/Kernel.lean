@@ -1126,6 +1126,27 @@ reserve vanishes. A full capture stream gives an independent ceiling. -/
 def jumpShare (p : DerivedParams K) : K :=
   sMin s1 (sAdd p.knobs.speedBound (sMax s0 p.playout.jumpRefill))
 
+/-- The budget for skipped source frames on a prefix with K output
+slots and M misses (silent slots plus skips). A positive integer skip
+can absorb one application of the speed allowance. No count of gaps
+or run boundaries enters this test. -/
+def skipLimit (u cap refill slots missed : K) : K :=
+  sAdd (sAdd (sMax s0 cap) (sMul (sMax s0 refill) slots)) (sMul u (sMin slots missed))
+
+/-- Multiplier on the jump balance after b of each extra skip has
+been paid by unused frame timing. -/
+def skipMultiplier (u b : K) : K := sDiv (sSub s1 b) (sSub s1 u)
+
+/-- A play reduces the allowance for skips. Reuse that reduction for
+crossings. Where possible, solve q+b=room and (1+u)q=1+u(1-b)/(1-u).
+Clamp b to both available budgets, then enforce both limits on q. -/
+def skipShares (u room : K) : K × K :=
+  let d := sMul (sSub s1 u) (sAdd s1 u)
+  let cut := if AlgScalar.lt u d then sDiv (sSub (sMul room d) s1) (sSub d u) else s0
+  let b := sMin (sMin s1 room) (sMax s0 cut)
+  let q := sDiv (sAdd s1 (sMul u (skipMultiplier u b))) (sAdd s1 u)
+  (sMin q (sSub room b), b)
+
 /-- Bound the squared speed derivative across all consecutive measured
 speeds, including gaps. The receiver preserves its pace between runs.
 The clock term uses the total advancement on both timelines. -/

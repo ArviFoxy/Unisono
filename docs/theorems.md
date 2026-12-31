@@ -3209,6 +3209,30 @@ of 48 kHz, u = 1/1200 and β = exp(2κ) − 1, the Float evaluation is
 88.07 extra frames per second. This theoretical ceiling covers extra
 skips alone. Observed miss rates also include silent slots.
 
+[`Pace.skips_le_limit`](../lean/Unisono/Bellman/Pace.lean) also
+uses P, the count of outputs that play the source. The total number
+of misses is K − P + S. For any prefix,
+
+    S ≤ B + βK + u min(K, K − P + S).
+
+To see why S occurs on both sides, consider a play with s extra
+skips after n elapsed slots. The reserve calculation bounds both
+s + b′ and u n + b′ by b + (u + β)n. The second inequality follows
+from b′ ≤ b + βn. Both survive joining advances across erased
+commands. For any 0 ≤ w ≤ u, charge s + w(1 − s) to this play.
+When s = 0, w ≤ u n suffices. Otherwise s is an integer at least
+one, so the charge is at most s. The first play costs at most w.
+Summing gives
+
+    S + w(P − S) ≤ B + (u + β)K.
+
+Taking w = 0 and w = u gives the minimum above. Counting only silent
+slots in the second branch could understate the bound. At u = 1/4,
+playing positions 0 and 5 four slots apart can skip one extra frame
+even with zero reserve and refill. Three silent slots would supply
+only 3/4 of a frame. The total of four misses supplies one frame.
+There is no charge for how many times playback stopped.
+
 ### Skips from requested positions
 
 The receiver may jump toward a fresh target after a gap if the first
@@ -3341,12 +3365,10 @@ skips and E the erasure rate bound from the previous section, set
     B = Tₐ + c.roughness × A + (1 − b)L
     Uₛ = M V + max(0, B − q M v).
 
-[`Coverage.controller_le_evaluated`](../lean/Unisono/Bellman/Coverage.lean)
-takes the minimum of Uₛ and the three earlier bounds. For positive
-M, `splitUnplayed_spec` maximizes the deduction q M v + b L within
-these share constraints. With M = 0 the evaluator uses zero shares.
-`Coverage.silence_le_evaluated` proves that the result remains a
-**coarse finiteness bound** for every weight vector.
+For positive M, `splitUnplayed_spec` maximizes the deduction
+q M v + b L within these share constraints. With M = 0 the evaluator
+uses zero shares. The next calculation uses a different constraint
+on q.
 
 Keeping the play credit gives a different test.
 `Coverage.margin_of_issued_credit` bounds the sustained savings in
@@ -3358,6 +3380,51 @@ This holds for every feasible split. The split minimizing the absolute
 bound may leave α = 0 and lose all sensitivity to the issued play rate.
 Setting both shares to zero recovers the earlier test C > D.
 A positive full-prior lower bound on C remains open.
+
+### Using the same plays for skips and timing
+
+Write J for the initial reserve in [the skip bound](#limiting-forward-jumps)
+and keep M as the price of a miss. Rearranging the bound at w = u gives
+
+    (1 − u)S + u P ≤ J + (u + β)K.
+
+Pay b of each skip from the unused timing allowance, using S ≤ N.
+Set λ = (1 − b)/(1 − u). Multiplying the last inequality by λ
+leaves λ u of additional credit for each play. The feasible shares
+now satisfy
+
+    q ≥ 0,    0 ≤ b ≤ 1,    (1 + u)q ≤ 1 + λ u,
+    M V (q + b) ≤ timingBaseⱼ   for every speaker j.
+
+At the same horizon and on the same trajectory, the two bounds give
+
+    q v t + S ≤ P + (q + b)N + λ(u + β)K + λ J + q(vH + 1 + u).
+
+The last two terms occur once per speaker. They disappear after
+division by t in the long-run average. The timing bound covers
+M(q + b)N, and the value of the P plays cancels the P on the right.
+[`Coverage.controller_le_jointUpper`](../lean/Unisono/Bellman/Coverage.lean)
+therefore gives the following upper bound under the full prior.
+
+    U_joint = M V + max(0, Tₐ + c.roughness × A + M V λ(u + β) − q M v).
+
+[`skipShares`](../lean/Unisono/Bellman/Kernel.lean) tries to use
+both the timing budget and the play credit in full. It clips b to
+the available budget and q to both limits. `skipShares_spec` proves
+feasibility. The choice need not minimize the resulting bound.
+`Coverage.controller_le_evaluated` uses the minimum of this result,
+Uₛ and the three earlier bounds. `Coverage.allLosses_le` applies
+the same minimum to the Bellman losses after subtracting the device
+floor. `Coverage.silence_le_evaluated` proves that the minimum is
+still a **coarse finiteness bound** for every weight vector.
+
+For the 48 kHz HiFi replay, the Float `Bellman joint skips` row gives
+q ≈ 0.999695 and b ≈ 0.366902. The overall upper bound falls from
+669,983.86 to 669,958.64 cost units/s. The reduction is 21.67 units/s
+for Live and Smooth and zero for the other five profiles. These
+figures describe bounds on the same controller. The separate test
+for positive service savings still needs a full-prior estimate of
+the remaining receiver, probe and clock costs.
 
 ### Counting service from request inputs
 

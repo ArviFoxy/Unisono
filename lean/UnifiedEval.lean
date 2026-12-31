@@ -3639,7 +3639,7 @@ def SyncWaitCounts.add (a : SyncWaitCounts Nat) (reason : SyncWait) (n : Nat) : 
 def SyncWaitCounts.rates (a : SyncWaitCounts Nat) (rate : Nat → Float) : SyncWaitCounts Float :=
   ⟨rate a.noEdge, rate a.expired, rate a.capture, rate a.schedule, rate a.budget, rate a.ready⟩
 
-/-- Allocate the joint floor to compulsory misses and restarts first.
+/-- Allocate the joint floor to compulsory missed samples first.
 The balance includes all later deadline and synchronization gains.
 This is a signed accounting identity, not a separate lower bound for
 each objective. Add the independent static mean to timing once, after
@@ -5265,8 +5265,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless score.validResume do
       throw s!"Resume bound failed on speaker {r.val}, skipped={score.skipped}, limit={score.resumeLimit}"
     let prefixSlots := d.line.before w.stop
-    let jumpLimit := max 0 params.playout.jumpCap +
-      (params.knobs.speedBound + max 0 params.playout.jumpRefill) * prefixSlots.toFloat
+    let jumpLimit := skipLimit params.knobs.speedBound params.playout.jumpCap
+      params.playout.jumpRefill prefixSlots.toFloat score.prefixMissed.toFloat
     unless jumpLimit.isFinite && score.prefixSkipped.toFloat ≤ jumpLimit + 1e-8 * (1 + jumpLimit) do
       throw s!"Excess forward jumps on speaker {r.val}, skipped={score.prefixSkipped} > {jumpLimit}"
     unless score.restartFits params.knobs.speedBound prefixSlots do
@@ -5846,6 +5846,17 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       splitUnplayed (0 : Float) 0 2 == (1,1) &&
       unplayedShares cfg p {p.weights with missed := 0} == (0,0))
     "uncovered timing cannot pay twice for the same sample, and the higher rate has priority"
+  let (crossings,unused) := skipShares (0.25 : Float) 1.25
+  check (crossings == 1 && unused == 0.25 && skipMultiplier (0.25 : Float) unused == 1 &&
+      skipShares (0 : Float) 2 == (1,1) && skipShares (0.25 : Float) 0 == (0,0) &&
+      skipShares (0.75 : Float) 2 == (2,0))
+    "extra credit for crossings must come from the speed allowance left after paying skips"
+  -- Playing positions 0 and 5 four slots apart skips one extra frame.
+  -- Charging only the three silent slots would give an invalid limit.
+  let limit := skipLimit (0.25 : Float) 0 0 5
+  check (limit 4 == 1 && limit 3 < 1 && limit 0 == 0 && limit 12 == 1.25 &&
+      skipLimit (0.25 : Float) 1 0.125 8 4 == 3)
+    "a positive whole skip can use the speed margin once, and reserve and refill enter once"
   let kn := p.knobs
   let stopped := {p with knobs := {kn with speedBound := 0}}
   let traversed := {p with knobs := {kn with maxLat := kn.speedBound * kn.ermRoundDur}}
@@ -10226,7 +10237,14 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   let net := targetTail + (sync + latency + tracking) + (carried + (1-b)*jump)
   let shared := full + max 0 (net - refund)
   let previous := min (min replay timed) carriedUpper
-  let upper := if usable then min previous shared else replay
+  let frameRoom := unplayedRoom cfg p c
+  let (cross,unused) := skipShares u frameRoom
+  let factor := skipMultiplier u unused
+  let skipCost := factor * (u + max 0 p.playout.jumpRefill) * full
+  let repaid := cross * c.missed * (rate / Float.exp maxClockLogRateK)
+  let coupled := full + max 0 (targetTail + (sync + latency + tracking) + (carried + skipCost) - repaid)
+  let independent := min previous shared
+  let upper := if usable then min independent coupled else replay
   if usable then
     unless 0 ≤ carried && carried.isFinite && carriedUpper.isFinite && full ≤ carriedUpper && 0 ≤ jump && jump ≤ full do
       throw (IO.userError s!"Invalid carried pace allowance for {label}")
@@ -10258,7 +10276,14 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
         s!"> {fmtF (fixedShared / (retained*c.missed)) 6} slots/s" else "none"
     IO.println (s!"{label} Bellman uncovered frames shares {fmtF q 9} {fmtF b 9} " ++
       s!"timing refund /s {fmtF refund 6} skip refund /s {fmtF (b*jump) 6} " ++
-      s!"upper {fmtF shared 6} saved {fmtF (previous-upper) 6}")
+      s!"upper {fmtF shared 6} saved {fmtF (previous-independent) 6}")
+    unless 0 ≤ cross && 0 ≤ unused && unused ≤ 1 && 0 ≤ factor && coupled.isFinite &&
+        (1+u)*cross ≤ (1+u*factor)*(1+1e-12) && cross+unused ≤ frameRoom+1e-12 &&
+        0 ≤ skipCost && full ≤ coupled do
+      throw (IO.userError s!"Invalid joint skip and timing allowance for {label}")
+    IO.println (s!"{label} Bellman joint skips shares {fmtF cross 9} {fmtF unused 9} " ++
+      s!"timing refund /s {fmtF repaid 6} skip allowance /s {fmtF skipCost 6} " ++
+      s!"upper {fmtF coupled 6} saved {fmtF (independent-upper) 6}")
     IO.println (s!"{label} shared timing and misses /s fixed {fmtF fixedShared 6} " ++
       s!"per issued play {fmtF (retained*c.missed) 9} sufficient issued rate {needs} (prior rate open)")
     let extra := forecastExtra rate u c

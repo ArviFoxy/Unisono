@@ -524,8 +524,8 @@ private theorem accepted_meas : Measurable (acceptedCredit dep la c hk T) := by
     (fun p r k => Gap.state ((S).plays (W p) la r) (k+1) = true)
     (fun r k => state_true dep la c (kn := kn) r (k+1)) T)
 
-/-- The service envelope already includes the whole-frame restart
-allowance. There is no second restart charge in the comparison to silence. -/
+/-- The service envelope already covers additional whole frames skipped
+when playback resumes. Count those frames once in the comparison to silence. -/
 private theorem slot_le (p : UnifiedSpace H R) (k : ℕ) :
     1 + extraCapAt dep (W p) r ((S).plays (W p) la r) k ≤
       blockMaximum dep la c hk p r k + (1 - (outputCheck dep la c hk p r k).minimum) := by
