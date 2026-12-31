@@ -4283,9 +4283,15 @@ structure ServiceAudit where
   fromCone : Nat := 0
   selectedCone : Nat := 0
   window : OfferCone.Window Float := ⟨(0,0),none⟩
+  retryWindow : RetryWindow Float := .initial 0
+  windowDebt : Float := 0
+  extraCandidates : Nat := 0
   windowCount : Nat := 0
   windowSelected : Nat := 0
   windowLost : Nat := 0
+  confirmedCount : Nat := 0
+  confirmedSelected : Nat := 0
+  pendingCandidates : Nat := 0
   windowOpening : Float := 0
   windowCharge : Float := 0
   forced : Nat := 0
@@ -4331,14 +4337,22 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     if certified && !direct then
       throw s!"Earlier-offer bound exceeded the feedback guarantee on speaker {r.val}, slot {k}"
     let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain o
-    let localTest := OfferCone.forces (some out.window.bounds) p.knobs.speedBound p.playout.gain o
+    let replay := if k == 0 then RetryWindow.initial period else out.retryWindow
+    let interval := OfferCone.forces (some out.window.bounds) p.knobs.speedBound p.playout.gain o
+    let localTest := replay.candidate p.knobs.speedBound p.playout o out.window.bounds
+    let confirmed := RetryWindow.confirmed localTest certified out.windowDebt
+    unless (!interval || localTest) && (!confirmed || played) do
+      throw s!"Invalid finite service claim on speaker {r.val}, slot {k}"
     let anchor := if (k+1) % period == 0 then some (cap.line.before (line.time k)).toFloat else none
     let (window,correction) := out.window.advance p.knobs.speedBound p.playout.gain step o anchor
-    let opening := if k == lo then OfferCone.opening step out.window.bounds out.cone
-      else out.windowOpening
+    let replay' := replay.advance p.knobs.speedBound p.playout o period step window.bounds anchor.isSome
+    let debt := RetryWindow.remaining step out.windowDebt correction
+    let opening := if k == lo then RetryWindow.opening step out.windowDebt else out.windowOpening
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
+    if localTest && !possible then
+      throw s!"Finite service claim outside current guard on speaker {r.val}, slot {k}"
     if played && !possible then
       throw s!"Receiver issued a command outside every service band on speaker {r.val}, slot {k}"
     if forced && !played then
@@ -4365,6 +4379,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         selectedForced := out.selectedForced + (selected && forced).toNat
         selectedCone := out.selectedCone + (selected && certified).toNat
         windowSelected := out.windowSelected + (selected && localTest).toNat
+        confirmedSelected := out.confirmedSelected + (selected && confirmed).toNat
         possible := out.possible + possible.toNat
         selectedPossible := out.selectedPossible + (selected && possible).toNat}
       let overdue (j : Nat) := j < cutoff && !held.contains (h.val,j) &&
@@ -4398,9 +4413,12 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     out := {out with
       scan := next, envelope, claims, witnessed := !hit && witness
       cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
-      window, windowOpening := opening
+      window, windowOpening := opening, windowDebt := debt, retryWindow := replay'
+      extraCandidates := out.extraCandidates + (localTest && !interval && lo ≤ k).toNat
       windowCount := out.windowCount + (localTest && lo ≤ k).toNat
-      windowLost := out.windowLost + (localTest && !certified && lo ≤ k).toNat
+      windowLost := out.windowLost + (localTest && !played && lo ≤ k).toNat
+      confirmedCount := out.confirmedCount + (confirmed && lo ≤ k).toNat
+      pendingCandidates := out.pendingCandidates + (localTest && !confirmed && lo ≤ k).toNat
       windowCharge := out.windowCharge + (if lo ≤ k then correction else 0)
       forced := out.forced + (forced && lo ≤ k).toNat
       additional := out.additional + (forced && !direct && lo ≤ k).toNat
@@ -6784,6 +6802,27 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       !e3.forces 0 jump (point 20) && second.2 == none &&
       ({e3 with funded := 18}).forces 0 jump (point 20))
     "a restart needs enough jump room and cannot reuse the spent reserve"
+
+  -- A retry can certify the current slot using the saved room from
+  -- the beginning of the trial. Expiration must remove that claim.
+  let b : Float × Float := (10,10)
+  let trial := ((RetryWindow.initial 3).advance 0 jump (point 10) 3 0.5 b false).advance
+    0 jump (point 14) 3 0.5 b false
+  let expired := {trial with left := 0}
+  let reset := trial.advance 0 jump (point 15) 3 0.5 b true
+  check (trial.left == 1 && trial.candidate 0 jump (point 15) b &&
+      !expired.candidate 0 jump (point 15) b && !reset.candidate 0 jump (point 15) b &&
+      reset.reach.funded == 0 && reset.left == 3 && reset.reach.pace.past == some (8.5,11.5))
+    "a finite retry claim expires or starts over without old jump savings"
+  let owed := RetryWindow.remaining (0.125 : Float) 0 fee
+  check (owed == 10.75 && RetryWindow.opening 0.125 owed == fee &&
+      RetryWindow.remaining 0.125 owed 0 == 10.625 &&
+      RetryWindow.opening (0.125 : Float) (RetryWindow.remaining 0.125 0.125 0) == 0)
+    "a faulty anchor must be priced even if a new window starts immediately"
+  check (!RetryWindow.confirmed true false owed && RetryWindow.confirmed true true owed &&
+      RetryWindow.confirmed false true owed && RetryWindow.confirmed true false (0 : Float) &&
+      !RetryWindow.confirmed false false (0 : Float))
+    "positive debt removes only candidates lacking independent evidence"
 
   -- Two requests with no buffered frames cannot spend any jump room.
   -- The last position is still 10. A retry reaches 15 after the gap.
@@ -10807,6 +10846,10 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut coneDemand := 0
   let (period,step) := serviceWindow cfg.rate params
   let mut localCount := 0
+  let mut extraCandidates := 0
+  let mut confirmedCount := 0
+  let mut confirmedDemand := 0
+  let mut pendingCandidates := 0
   let mut localDemand := 0
   let mut localLost := 0
   let mut opening := 0.0
@@ -10837,9 +10880,16 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     coneDemand := coneDemand + demand a.fromCone a.selectedCone
     let allowance := a.windowOpening + a.windowCharge
     let correction := min a.windowCount.toFloat (allowance / step)
-    unless step > 0 && allowance.isFinite && a.windowLost.toFloat ≤ correction &&
-        a.windowCount ≤ a.fromCone + a.windowLost && a.windowSelected ≤ fresh do
+    unless step > 0 && allowance.isFinite && a.windowLost ≤ a.pendingCandidates &&
+        a.pendingCandidates.toFloat ≤ correction && a.fromCone ≤ a.confirmedCount &&
+        a.confirmedCount ≤ a.issued && a.confirmedSelected ≤ fresh &&
+        a.windowCount ≤ a.confirmedCount + a.pendingCandidates &&
+        a.extraCandidates ≤ a.windowCount && a.windowSelected ≤ fresh do
       throw (IO.userError "Insufficient allowance for discarded offer history")
+    extraCandidates := extraCandidates + a.extraCandidates
+    confirmedCount := confirmedCount + a.confirmedCount
+    confirmedDemand := confirmedDemand + demand a.confirmedCount a.confirmedSelected
+    pendingCandidates := pendingCandidates + a.pendingCandidates
     localCount := localCount + a.windowCount
     localDemand := localDemand + demand a.windowCount a.windowSelected
     localLost := localLost + a.windowLost
@@ -10928,12 +10978,28 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let localCredit := credit localDemand localCount
   let netDue := max 0 (localDue + fee - localCredit)
   let netCredit := max 0 (localCredit - (localDue + fee))
-  unless netDue.isFinite && netCredit.isFinite && le coneCost netDue && le netCredit coneSpare do
-    throw (IO.userError "Discarding earlier offers understated the signed service charge")
+  let confirmedCost := due confirmedDemand confirmedCount
+  let confirmedSpare := credit confirmedDemand confirmedCount
+  let confirmedWidth := confirmedCost - lower + (ceiling - confirmedSpare)
+  let confirmedLimit := price (possible - confirmedCount)
+  unless le observed confirmedCost && le confirmedCost (min netDue coneCost) &&
+      le (max netCredit coneSpare) confirmedSpare && le confirmedSpare observedSpare &&
+      le confirmedWidth confirmedLimit do
+    throw (IO.userError "Window correction contradicts a guaranteed command")
+  let width := netDue - lower + (ceiling - netCredit)
+  let limit := price (possible - localCount) + fee
+  unless netDue.isFinite && netCredit.isFinite && le observed netDue && le netCredit observedSpare &&
+      localCount ≤ possible && le width limit do
+    throw (IO.userError "Finite service charge or its approximation error exceeded the offer bounds")
   IO.println (s!"WindowBalance {label} seed={seed} period={period} recovery={fmtF step 10} " ++
-    s!"candidates={localCount} outside={localLost} openingSlots={fmtF opening 6} " ++
+    s!"candidates={localCount} additional={extraCandidates} outside={localLost} " ++
+    s!"openingSlots={fmtF opening 6} " ++
     s!"debitSlots={fmtF adjustment 6} debitPerSec={fmtF fee 9} " ++
-    s!"upperCostPerSec={fmtF netDue 9} sparePerSec={fmtF netCredit 9}")
+    s!"upperCostPerSec={fmtF netDue 9} sparePerSec={fmtF netCredit 9} " ++
+    s!"widthPerSec={fmtF (max 0 width) 9} limitPerSec={fmtF limit 9} " ++
+    s!"confirmed={confirmedCount} pending={pendingCandidates} " ++
+    s!"confirmedCostPerSec={fmtF confirmedCost 9} confirmedSparePerSec={fmtF confirmedSpare 9} " ++
+    s!"confirmedWidthPerSec={fmtF (max 0 confirmedWidth) 9} confirmedLimitPerSec={fmtF confirmedLimit 9}")
 
 private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
     (w : Window) (o : Options) (label : String) (pending : Trial → Float) : IO (List Trial) := do

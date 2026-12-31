@@ -510,11 +510,12 @@ erasures.
   including commands that require its retry test. These commands
   were issued. A smaller guarantee says nothing about audio loss.
 * [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
-  repeats the guard check with the preceding window of offers and the
-  current window so far. Dropping older offers can make a play look
-  possible. `outside` counts candidates that fail the full-history check.
-  The evaluator checks that `debitSlots` covers this count. These are
-  potentially lost guarantees, independent of whether playback failed.
+  uses the preceding window of offers and the current window so far.
+  It checks the interval of possible positions and replays both receiver
+  attempts, starting each new window with no guaranteed jump allowance.
+  `additional` counts candidates found only by replay. `outside` counts
+  candidates for which the receiver issued no command. Device deadlines
+  are separate.
 
 `service intervals /s` reports that combined count per speaker per second.
 For complete prefixes, `service comparison /s` prices the credit against
@@ -936,10 +937,27 @@ and time. Neither value enters the playback score.
 
 `WindowBalance` adds the cost of forgetting old offers before dividing
 the balance into unpaid service and spare credit. Each speaker can lose
-at most its candidate count. The replay uses one synchronization window
-per period. `openingSlots` covers any discrepancy already present at the
-start of a scored suffix. The proof allows any schedule and any positive
-recovery margin. Neither parameter changes the receiver or the score.
+at most its candidate count. `openingSlots` covers uncertainty already
+present at the start of a scored suffix. The evaluator resets after one
+synchronization window and replays up to that many slots. The proof
+allows arbitrary reset schedules, replay lengths and positive recovery
+margins. These choices affect only the bound.
+
+The row's `widthPerSec` compares that balance with a receiver allowed
+to use any position in the current guard. It adds the difference in
+unpaid service to the difference in spare credit. `limitPerSec` prices
+each possible command outside the candidate set and adds the history
+debit once.
+
+The `confirmed` count uses two extra position limits from the full
+offer history and a running estimate of the unpaid reset error.
+An offer can qualify through those limits even when the replay still
+owes a correction. `pending` counts candidates that neither argument
+certifies. The evaluator checks `outside ≤ pending ≤ debitSlots`.
+`confirmedCostPerSec` and `confirmedSparePerSec` use the confirmed
+commands alone. They can only decrease the charge and increase the
+credit, respectively. Both calculations leave timing, clock estimation,
+device deadlines and the other decision costs open.
 
 The [timestamp bound](docs/theorems.md#combined-timestamp-window)
 allows for host pauses and persistent bias across regime changes.

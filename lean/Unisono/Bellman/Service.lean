@@ -1091,6 +1091,48 @@ def envelope (u : ℝ) (ctrl : Playout ℝ) (offers : ℕ → ServiceOffer ℝ) 
   | 0 => .empty
   | k+1 => (envelope u ctrl offers k).advance u ctrl (offers k)
 
+/-- The two tests refer to the same receiver state. The pace enclosure
+tracks position and velocity. The retry enclosure also tracks the funds
+available to the first command after a gap. -/
+@[no_expose] def Encloses (u : ℝ) (ctrl : Playout ℝ) (k : ℕ) (b : RestartReach ℝ)
+    (mem : Option (PlayMemory ℝ)) : Prop :=
+  fits u ctrl.gain b.pace k mem ∧ Retry.valid b u ctrl k mem
+
+theorem Encloses.advance {mem mem' : Option (PlayMemory ℝ)} {pos : Option ℝ}
+    {b : RestartReach ℝ} (h : Encloses u ctrl k b mem) (hu : 0 ≤ u) (hu' : u < 1)
+    (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (hr : playSampleStep u ctrl (Position.permits o) o.target mem k = (mem',pos)) :
+    Encloses u ctrl (k+1) (b.advance u ctrl o) mem' ∧
+      ((b.pace.forces u ctrl.gain o || b.forces u ctrl o) → pos.isSome) := by
+  have ha := next (o := o) hu hg h.1
+  have hb := Retry.nextStep (o := o) hu hu' hg h.1 h.2
+  rw [hr] at ha hb
+  exact ⟨⟨ha.1,hb.1⟩,fun hf => (Bool.or_eq_true_iff.mp hf).elim ha.2 hb.2⟩
+
+theorem encloses_run (hu : 0 ≤ u) (hu' : u < 1) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (offers : ℕ → ServiceOffer ℝ) (pos : ℕ → Option ℝ) (mem : ℕ → Option (PlayMemory ℝ))
+    (hz : mem 0 = none)
+    (run : ∀ i, playSampleStep u ctrl (Position.permits (offers i)) (offers i).target (mem i) i =
+      (mem (i+1),pos i)) (n : ℕ) :
+    Encloses u ctrl n (envelope u ctrl offers n) (mem n) := by
+  induction n with
+  | zero =>
+    rw [hz]
+    exact ⟨fun _ _ _ _ he => by contradiction,fun _ _ _ _ he => by contradiction⟩
+  | succ n ih => exact (ih.advance hu hu' hg (run n)).1
+
+theorem gain_of_forces {b : RestartReach ℝ}
+    (hf : b.pace.forces u ctrl.gain o || b.forces u ctrl o) :
+    ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := by
+  have hh : (AlgScalar.lt (0 : ℝ) ctrl.gain && AlgScalar.le ctrl.gain 1) := by
+    rcases Bool.or_eq_true_iff.mp hf with ha|ha
+    · exact (Bool.and_eq_true_iff.mp ha).1
+    · obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
+      obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
+      exact (Bool.and_eq_true_iff.mp ha).1
+  obtain ⟨hl,hr⟩ := Bool.and_eq_true_iff.mp hh
+  exact ⟨of_decide_eq_true hl,of_decide_eq_true hr⟩
+
 /-- Either test suffices. The first covers every primary candidate.
 The second can also certify a retry using the available jump allowance.
 Both concern commands, before checking the device deadline. -/
@@ -1101,35 +1143,8 @@ theorem forced (hu : 0 ≤ u) (hu' : u < 1) (offers : ℕ → ServiceOffer ℝ)
     (hf : (envelope u ctrl offers n).pace.forces u ctrl.gain (offers n) ||
       (envelope u ctrl offers n).forces u ctrl (offers n)) :
     (pos n).isSome := by
-  have hc := Bool.or_eq_true_iff.mp hf
-  have hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := by
-    have hh : (AlgScalar.lt (0 : ℝ) ctrl.gain && AlgScalar.le ctrl.gain 1) := by
-      rcases hc with ha|ha
-      · exact (Bool.and_eq_true_iff.mp ha).1
-      · obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
-        obtain ⟨ha,_⟩ := Bool.and_eq_true_iff.mp ha
-        exact (Bool.and_eq_true_iff.mp ha).1
-    obtain ⟨hl,hr⟩ := Bool.and_eq_true_iff.mp hh
-    exact ⟨of_decide_eq_true hl,of_decide_eq_true hr⟩
-  have hs (k : ℕ) : fits u ctrl.gain (envelope u ctrl offers k).pace k (mem k) ∧
-      Retry.valid (envelope u ctrl offers k) u ctrl k (mem k) := by
-    induction k with
-    | zero =>
-      rw [hz]
-      exact ⟨fun _ _ _ _ he => by contradiction,fun _ _ _ _ he => by contradiction⟩
-    | succ k ih =>
-      have ha := next (o := offers k) hu hg ih.1
-      have hb := Retry.nextStep (o := offers k) hu hu' hg ih.1 ih.2
-      rw [run k] at ha hb
-      exact ⟨ha.1,hb.1⟩
-  obtain ⟨ha,hb⟩ := hs n
-  rcases hc with he|he
-  · have h := next (o := offers n) hu hg ha
-    rw [run n] at h
-    exact h.2 he
-  · have h := Retry.nextStep (o := offers n) hu hu' hg ha hb
-    rw [run n] at h
-    exact h.2 he
+  have hg := gain_of_forces hf
+  exact ((encloses_run hu hu' hg offers pos mem hz run n).advance hu hu' hg (run n)).2 hf
 
 end Feedback
 
@@ -1558,6 +1573,26 @@ local notation "trialAt" => trial u g offers step cut
 
 def candidate (k : ℕ) := forces (some (trialAt k).bounds) u g (offers k)
 
+/-- The candidate tests always exhibit a position in the current
+guard, even if earlier requests preclude reaching it. -/
+theorem permits_of_candidate {ctrl : Playout ℝ} {o : ServiceOffer ℝ} {a : RetryWindow ℝ}
+    {b : ℝ × ℝ} (hu : 0 ≤ u) (hc : a.candidate u ctrl o b) :
+    Position.permits o o.target := by
+  rcases Bool.or_eq_true_iff.mp hc with h|h
+  · obtain ⟨hg,l,r,hl,hr,hb,_⟩ := (test_iff u ctrl.gain ..).mp h
+    have hd : 0 ≤ PaceEnvelope.radius u ctrl.gain := by
+      rw [Feedback.radius_eq hg]
+      exact mul_nonneg (Feedback.q_nonneg hg) hu
+    exact (guarded hb).2 _ (by linarith only [hl,hd]) (by linarith only [hr,hd])
+  have hf := (Bool.and_eq_true_iff.mp h).2
+  have hg := Feedback.gain_of_forces hf
+  rcases Bool.or_eq_true_iff.mp hf with hp|hr
+  · have hz : (0 : ℝ) ∈ Set.Icc (-u) u := ⟨neg_nonpos.mpr hu,hu⟩
+    exact (Feedback.within hg hz (Feedback.start_box hg hu) hp).2
+  have ht := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp
+    (Bool.and_eq_true_iff.mp hr).1).1).2
+  exact (guarded ht).2 _ le_rfl le_rfl
+
 def debit (k : ℕ) : ℝ := ((trialAt k).advance u g step (offers k) (cut k)).2
 
 /-- A candidate that cannot be counted using the full offer history. -/
@@ -1574,6 +1609,74 @@ local notation "resetFee" => debit u g offers step cut
 theorem debit_nonneg (k : ℕ) : 0 ≤ resetFee k :=
   (window_step u g (trialAt k) (offers k) step (cut k)).1
 
+/-- Endpoint error relative to the full offer history, used only in
+the proof. The finite test does not read this value. -/
+@[no_expose] def displacement (k : ℕ) : ℝ :=
+  deficit (trialAt k).bounds (history u g offers k)
+
+theorem displacement_zero : displacement u g offers step cut 0 = 0 := by
+  simp [displacement,deficit,history]
+
+theorem displacement_step (hu : 0 ≤ u) (hg : g ∈ Set.Ioc (0 : ℝ) 1) (k : ℕ) :
+    displacement u g offers step cut (k+1) ≤
+      RetryWindow.remaining step (displacement u g offers step cut k) (resetFee k) := by
+  have hd : 0 ≤ d := by
+    rw [Feedback.radius_eq hg]
+    exact mul_nonneg (Feedback.q_nonneg hg) hu
+  have hc : opening step (trialAt (k+1)).bounds (history u g offers (k+1)) ≤
+      displacement u g offers step cut k + resetFee k :=
+    opening_step u g hd (trialAt k) (offers k) step (cut k) (history u g offers k)
+  rw [opening_eq] at hc
+  split at hc
+  · exact le_max_of_le_right (le_sub_iff_add_le'.mpr hc)
+  next hn => exact (le_of_not_gt hn).trans (le_max_left ..)
+
+theorem candidate_history (k : ℕ) (he : displacement u g offers step cut k ≤ 0)
+    (ha : candidate u g offers step cut k) :
+    forces (history u g offers k) u g (offers k) := by
+  have hv := (deficit_le.mp he).2
+  rw [sub_zero,add_zero] at hv
+  obtain ⟨hg,l,h,hl,hr,hb,hh⟩ := (test_iff u g ..).mp ha
+  have ht := hh _ _ rfl
+  refine (test_iff u g ..).mpr ⟨hg,l,h,hl,hr,hb,fun a b hab => ?_⟩
+  exact ⟨ht.1.trans (hv a b hab).1,(hv a b hab).2.trans ht.2⟩
+
+/-- At a reset the last command may have any age and any admissible
+velocity. The zero funding bound discards all accumulated jump room.
+The extra width covers the endpoint error at the reset itself. -/
+theorem encloses_seed (ctrl : Playout ℝ) (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
+    (span k : ℕ) {mem : Option (PlayMemory ℝ)}
+    (h : Feedback.Encloses u ctrl k (Feedback.envelope u ctrl offers k) mem)
+    (hx : ∀ i x v s, mem = some (i,x,v,s) → 0 ≤ x)
+    (he : displacement u ctrl.gain offers step cut k ≤ step * span) :
+    Feedback.Encloses u ctrl k
+      (RetryWindow.seed span step (trial u ctrl.gain offers step cut k).bounds).reach mem := by
+  let w := (trial u ctrl.gain offers step cut k).bounds
+  let l := w.1 - step * span
+  let r := w.2 + step * span
+  have hd : 0 ≤ PaceEnvelope.radius u ctrl.gain := by
+    rw [Feedback.radius_eq hg]
+    exact mul_nonneg (Feedback.q_nonneg hg) hu
+  have hb : bounds u l r (Feedback.envelope u ctrl offers k).pace :=
+    (invariant u offers ctrl hu hd k).2 _ _ (deficit_le.mp he).2
+  constructor
+  · intro i x v s hm
+    obtain ⟨hi,hv,⟨a,b,hh,hl,hr⟩,_⟩ := h.1 i x v s hm
+    obtain ⟨h₁,h₂⟩ := hb.1 a b hh
+    exact ⟨hi,hv,⟨l,r,rfl,h₁.trans hl,hr.trans h₂⟩,fun _ => ⟨r,rfl,hr.trans h₂⟩⟩
+  intro i x v s hm
+  obtain ⟨hi,_,⟨a,b,hh,hl,_⟩,_⟩ := h.1 i x v s hm
+  have hlo := (hb.1 a b hh).1.trans hl
+  constructor
+  · have hi' : (i : ℝ) + 1 ≤ k := by exact_mod_cast Nat.succ_le_of_lt hi
+    exact add_nonneg (add_nonneg (hx i x v s hm) (le_max_left ..))
+      (mul_nonneg (by linarith only [hi']) (le_max_left ..))
+  split
+  next hk =>
+    rw [hk,Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero] at hlo
+    exact ⟨l,rfl,hlo⟩
+  exact ⟨l,rfl,hlo⟩
+
 private theorem rejected_le (hp : 0 < step) (k : ℕ) :
     step * rejectedHere k + deficit (trialAt k).bounds (history u g offers k) ≤ due k := by
   rw [outstanding,opening_eq]
@@ -1581,18 +1684,11 @@ private theorem rejected_le (hp : 0 < step) (k : ℕ) :
   · exact add_le_add (mul_le_of_le_one_right hp.le (Nat.cast_le_one.mpr
       (Bool.toNat_le _))) le_rfl
   next h =>
-    have hv := (deficit_spec (trialAt k).bounds (history u g offers k)).2
     have he := le_of_not_gt h
-    rw [le_antisymm he (deficit_spec ..).1,sub_zero,add_zero] at hv
     have hfalse : rejectedHere k = 0 := by
-      unfold outside candidate
-      by_cases ha : forces (some (trialAt k).bounds) u g (offers k)
-      · obtain ⟨hg,l,h',hl,hr,hb,hh⟩ := (test_iff u g ..).mp ha
-        have ht := hh _ _ rfl
-        have hok : forces (history u g offers k) u g (offers k) := by
-          refine (test_iff u g ..).mpr ⟨hg,l,h',hl,hr,hb,fun a b hab => ?_⟩
-          exact ⟨ht.1.trans (hv a b hab).1,(hv a b hab).2.trans ht.2⟩
-        simp [hok]
+      unfold outside
+      by_cases ha : candidate u g offers step cut k
+      · simp [candidate_history u g offers step cut k he ha]
       simp [ha]
     rw [hfalse,Nat.cast_zero,mul_zero,zero_add]
     exact he

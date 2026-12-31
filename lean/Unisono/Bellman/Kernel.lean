@@ -708,6 +708,53 @@ def advance (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) : 
 
 end RestartReach
 
+/-- A finite replay of the regulator's two attempts. The counter limits
+how long the information injected at a reset is used. Only the proof
+and the evaluator run this extra copy of the receiver bounds. -/
+structure RetryWindow (K : Type) where
+  left : Nat
+  reach : RestartReach K
+
+namespace RetryWindow
+
+def initial (span : Nat) : RetryWindow K := ⟨span,.empty⟩
+
+/-- At a boundary allow both a consecutive step and a restart, with
+unknown prior velocity and no guaranteed savings in the jump account.
+Widen the coordinate range by one recovery step per future claim. -/
+def seed (span : Nat) (step : K) (bounds : K × K) : RetryWindow K :=
+  let pad := sMul step (AlgScalar.ofNat span)
+  let l := sSub bounds.1 pad
+  let h := sAdd bounds.2 pad
+  ⟨span,⟨⟨some (l,h),some h⟩,some l,some l,s0⟩⟩
+
+def advance (a : RetryWindow K) (u : K) (c : Playout K) (o : ServiceOffer K)
+    (span : Nat) (step : K) (bounds : K × K) (boundary : Bool) : RetryWindow K :=
+  if boundary then seed span step bounds
+  else ⟨a.left - 1, a.reach.advance u c o⟩
+
+/-- When the retry window expires, use only the original interval test. -/
+def candidate (a : RetryWindow K) (u : K) (c : Playout K) (o : ServiceOffer K)
+    (bounds : K × K) : Bool :=
+  OfferCone.forces (some bounds) u c.gain o ||
+    (0 < a.left && (a.reach.pace.forces u c.gain o || a.reach.forces u c o))
+
+/-- Unrecovered displacement from discarded history, measured in frames.
+A positive value at a slot may cost that slot. -/
+def remaining (step debt fee : K) : K :=
+  sMax s0 (sSub (sAdd debt fee) step)
+
+def opening (step debt : K) : K :=
+  if AlgScalar.lt s0 debt then sAdd step debt else s0
+
+/-- The full offer history supplies just the two position limits for
+this additional check. Even if the trial owes an arbitrarily large
+correction, a command certified by those limits remains guaranteed. -/
+def confirmed (candidate fromHistory : Bool) (debt : K) : Bool :=
+  fromHistory || (candidate && !(AlgScalar.lt s0 debt))
+
+end RetryWindow
+
 /-- The speed interval limits the next step from every preceding play.
 For older positions the first restart can reach x + (k-i) (1+u).
 If it cannot reach the target, the retry can only advance farther.

@@ -5176,43 +5176,111 @@ shows that after two boundaries its state depends only on the offers
 and reset data since the first of them. The upstream clock and buffer
 estimates used in those offers can still depend on older observations.
 
-Let Dₖ be the larger positive endpoint violation of the full pair
-relative to the running pair, or zero when there is no violation.
-A candidate that fails the full-history test requires Dₖ > 0.
-Transport reduces the error by ε before a boundary can increase it.
-The potential Φₖ = Dₖ + ε × 1{Dₖ > 0} also covers a last error smaller
-than ε. For any scored interval [i, j), `window_losses` proves
+The interval alone can miss commands that the receiver issues on a
+second attempt. [`RetryWindow`](../lean/Unisono/Bellman/Kernel.lean)
+also replays the position, speed and jump allowance bounds for up to
+L slots. Initially it uses the receiver's empty state. After a reset
+it allows any prior speed and command age, assumes no saved funds
+and widens both new endpoints by εL. A candidate passes either
+the interval test or one of the two replay tests. With L = 0 only
+the interval test can pass.
 
-    ε × number of candidates failing the full test ≤ Φᵢ + ∑ᵢ≤ₖ<ⱼ Bₖ.
+Let dₖ be the debt in frames just before testing slot k. A boundary
+after slot k contributes Bₖ to the next update.
 
-At startup Φ₀ = 0. For a scored suffix the evaluator measures Φᵢ once.
-The proof works with dependent offers and arbitrary boundary schedules.
+    d₀ = 0
+    dₖ₊₁ = max(0, dₖ + Bₖ − ε)
+    Φₖ = dₖ + ε × 1{dₖ > 0}.
 
-Let X be the candidate mask. For each speaker take the smaller of
-its candidate count and the right side divided by ε. Sum over speakers
+The debt bounds the largest endpoint violation relative to the full
+history. [`Service.Cone.encloses_seed`](../lean/Unisono/Bellman/Service.lean)
+shows why the replay can discard the old velocity and saved funds.
+If dₖ ≤ εL just after a reset, the widened endpoints enclose the actual
+receiver state. If dₖ > εL, the debt cannot reach zero before that
+replay expires or a new reset supplies another enclosure. At every slot
+with zero debt, either test passing implies the receiver issues a
+command. The two-window test itself never reads dₖ or any command.
+
+For a tighter calculation, keep dₖ and the two extrema of the full
+offer history. Let H be the slots passing the full interval test and
+X the two-window candidates. The set of confirmed commands is
+
+    Y = H ∪ { k ∈ X | dₖ = 0 }.
+
+By `confirmed_command` every member of Y is issued. Neither H nor Y
+requires running the receiver on its past commands. Unlike X, both can
+depend on offers before the last two boundaries. The pending candidates
+X ∖ Y include every candidate for which no command was issued.
+
+For any scored interval [i, j),
+[`retry_window_losses`](../lean/Unisono/Bellman/RetryWindow.lean) proves
+
+    ε × number of pending candidates ≤ Φᵢ + ∑ᵢ≤ₖ<ⱼ Bₖ.
+
+Each pending candidate consumes one slot of this allowance, even when
+the last positive debt is smaller than ε. The allowance can exceed the
+number of pending candidates. At startup Φ₀ = 0. The proof
+allows dependent offers, arbitrary reset schedules and any L. The
+correction has no factor of L. `replay_two_resets` proves the replay
+itself uses only the last two windows. The correction can depend on
+earlier resets.
+
+For each speaker take the smaller of its candidate count and the
+right side divided by ε. Sum over speakers
 to obtain A. Use the same demand and funds as for the full prefix.
 
     unpaid_window = max(0, Dₜ(X) + p A − Eₜ(X))
     spare_window  = max(0, Eₜ(X) − Dₜ(X) − p A).
 
 [`RequestBuffer.windowBalance_bounds`](../lean/Unisono/Bellman/RequestBuffer.lean)
-intersects X with the full test in the proof. Removing any false
-claim costs at most one issue and can only lower demand. Consequently
-the adjusted unpaid amount bounds unpaidₜ(F) from above and the adjusted
-spare bounds spareₜ(F) from below. `window_rates` preserves both
-inequalities under the same prior integrals and limits.
+intersects X with Y in the proof. Removing a pending candidate costs
+at most one issue and can only lower demand. The two-window unpaid
+amount bounds unpaidₜ(Y) from above and the adjusted spare bounds
+spareₜ(Y) from below. `window_rates` preserves both inequalities
+under the prior integrals and limits. Because Y includes H and every
+command in Y was issued, using Y also improves or preserves both
+bounds from H while still covering the receiver.
 `windowCost_le_source` bounds the adjusted rate by G_full even if every
 boundary correction is large. This finiteness bound can consume the
 entire source credit.
 
+The local service comparison also has a lower endpoint. Let P contain
+every slot with any position permitted by the current guard, ignoring
+motion and previous commands. Every candidate is in P, including any
+false claims. `windowBalance_width` prices the whole interval, including
+a possible change of sign,
+
+    unpaid_window − unpaidₜ(P) + spareₜ(P) − spare_window
+      ≤ p × (∑ⱼ (Nⱼ(P) − Nⱼ(X)) + A).
+
+The left side is `widthPerSec` after division by the scored duration.
+The right side is `limitPerSec`. This bounds the uncertainty from
+using the local service test in the receiver comparison. The possible
+commands need not form a feasible playback sequence. In particular,
+this interval cannot serve as an optimality gap for the controller.
+
+With Y in place of X, the debit disappears. `confirmedWindow_width`
+bounds the corresponding combined width by p × ∑ⱼ (Nⱼ(P) − Nⱼ(Y)).
+This cannot exceed the previous limit. The native row reports these
+two rates as `confirmedWidthPerSec` and `confirmedLimitPerSec`.
+
+`window_width_rate` takes the upper long-run rate of the expected
+width over the whole prior. Its limit is finite because A is at most
+the number of candidates. The price on the right can therefore never
+exceed the cost of silence on that prefix. This last bound alone is
+a coarse finiteness bound.
+
 [`Transit.settledBetween_add_window_le`, `controller_add_window_le` and `excess_le_window`](../lean/Unisono/Bellman/Transit.lean)
-allow these two rates to replace U_full and V_full above. The remaining
-decision terms, probe failures, clock error and all five prices stay
-unchanged. To prove savings one still needs a smaller service bound or
+allow the two-window rates to replace U_full and V_full above.
+`settledBetween_add_confirmedWindow_le`, `controller_add_confirmedWindow_le`
+and `excess_le_confirmedWindow` use the charge and credit from Y instead.
+The remaining decision terms, probe failures, clock error and all
+five prices stay unchanged. To prove savings one still needs a smaller service bound or
 enough sustained spare alongside bounds on the other terms.
 
-The native `WindowBalance` row uses one synchronization window per period
-and ε = (1 − s)/2 for s = max(1 − u, (1 + u)/2). If s = 1 it uses one
+The native `WindowBalance` row sets the period and L to the number of
+slots in a synchronization window. It uses ε = (1 − s)/2 for
+s = max(1 − u, (1 + u)/2). If s = 1 it uses one
 frame per period. An empty window uses the capture count at the last
 output time as the anchor. That count is available to the evaluator
 only. Neither the controller nor the theorem requires that choice.
@@ -5759,11 +5827,11 @@ rounding, raising the upper charge to 3,246.45 with zero spare.
 The actual charge is 3,245.95. Extending the same replay to
 12 seconds gives 191.50 units/s of rounding. Available credit
 covers all of it and leaves 7,967.26 units/s spare at the forced
-endpoint. The two-window test reserves extra room for earlier
-offers. Its two-second upper charge rises to 3,849.95 units/s and
-the 12-second spare falls to 7,865.22 units/s. Both runs end before
-the first 15-second reset. These finite-window values cannot be
-substituted for U_full and V_full.
+endpoint. Both runs end before the first 15-second reset. Replaying
+both attempts gives the same service balance as the full feedback
+test on these prefixes. The interval alone missed 2,414 candidates
+at two seconds and 2,449 at 12 seconds. These finite observations
+cannot be substituted for U_full and V_full.
 
 A zero service deficit means the earlier allowances covered that part
 of the loss. A gap can still occur.
@@ -5780,15 +5848,47 @@ On seed 16 both routes were already charged in full by the wire
 bound, yet the receiver issued a command on every slot. This large
 credit reflects how much the delivery bound allowed for that draw.
 
-With the same 32 draws, `WindowBalance` counted 36,689,228 candidates.
-All passed the full-history test, which certified 36,737,955 plays.
-No reset required a correction. The wider margin reduced mean spare
-credit from 7,870.36 to 7,806.91 units/s. Individual windows retained
-between 274.78 and 47,992.67 units/s. The evaluator also tests an
-artificial reset that produces a false candidate and checks that the
-correction covers it.
+On the same 32 draws, `WindowBalance` counted 36,737,566 candidates,
+including 48,338 from the two attempts that the interval test alone
+could not certify. The receiver issued every candidate. The full
+interval test certified 36,737,955 commands. Replaying the full
+feedback history certified 36,745,292.
 
-Only 25 draws had zero misses. Across both speakers there were 82,814
+The two-window calculation reserved 4,002,473 slots across five draws
+for earlier history. All five had a positive upper charge. The mean
+of the 32 upper charges was 4,935.37 units/s. The mean width against
+the optimistic endpoint was 5,275.11 units/s. The opening debt can
+overstate uncertainty long after the relevant constraint has ceased
+to matter. A debt in frames can correspond to many slots when ε is
+small. The evaluator also tests a reset that really does create a
+false candidate.
+
+Keeping the two historical extrema and the debt gave zero pending
+candidates on those 32 HiFi draws. All 32 confirmed balances had
+zero unpaid service. Their mean spare credit was 7,870.36 units/s
+and the mean width was 63.05 units/s. The confirmed set coincided
+with the full interval test on these warmed draws. The full feedback
+history gave 7,879.91 units/s mean spare and 53.49 units/s mean width.
+The replay helps on some startup traces. On these warmed HiFi draws
+it supplied no additional guarantees beyond the two extrema.
+
+For the same command with seed 0, the following rows use different
+weight profiles and the same 40-second warm-up. All prices are in
+weighted cost units per second.
+
+| Profile | Two-window unpaid | Confirmed unpaid | Confirmed width | Pending candidates |
+| --- | ---: | ---: | ---: | ---: |
+| Live | 19,126.74 | 0 | 880.29 | 0 |
+| LipSync | 29,345.13 | 0 | 764.29 | 0 |
+| Monitor | 29,345.13 | 0 | 6,348.67 | 135,657 |
+
+The receiver issued all 135,657 pending Monitor candidates. The
+confirmed test cannot use that fact. On the 12-second Monitor trace
+starting at time zero, replay instead added 652,390 candidates and
+cut the two-window unpaid charge from 17,363.40 to zero. Timing,
+actual misses and the other playback costs remain in the score.
+
+Of the 32 warmed HiFi draws, only 25 had zero misses. Across both speakers there were 82,814
 silent outputs out of 36,863,978 slots (0.22465%) and 63 extra skips.
 Seed 0 alone had 77,248 silent outputs. The requested audio was
 unavailable for 76,729 of them. To exercise the clock test, rerun

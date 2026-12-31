@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.DeadlineBalance
 public import Unisono.Bellman.RequestClock
+public import Unisono.Bellman.RetryWindow
 import Unisono.Solutions.Adaptive.UnifiedTightMutes
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
 import Unisono.Solutions.Adaptive.UnifiedPlayoutBound
@@ -1020,7 +1021,7 @@ forgotten. This relaxes all motion constraints, including jump credit. -/
 def possibleAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
   ((Position.offerAt dep la c hk p r k).firstIn kn.speedBound (tp).playout none k).isSome
 
-private def actualAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+def actualAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
   (commandPosition dep la c hk p r k).isSome
 
 local notation "actual" => actualAt dep la c hk
@@ -1248,22 +1249,32 @@ private theorem funds_finite (x : Mask) : (funds x) ≠ ⊤ := by
       (Direct.wireCharge_le_one ..))
 
 include hR in
+private theorem adjusted_bounds {x y : Mask} (h : ∀ j k, x j k → y j k) (a : ℝ≥0∞) :
+    let owed := request x + a
+    (net y).1 ≤ owed - (funds x) ∧ (funds x) - owed ≤ (net y).2 ∧
+    owed - (funds x) + (net y).2 ≤ (net y).1 + ((funds x) - owed) +
+      (unitP * (((∑ j, n y j) - ∑ j, n x j : ℕ) : ℝ≥0∞) + a) := by
+  obtain ⟨hl,hu⟩ := room_bounds dep la c hk τs cuts t p h
+  have hy : request y ≠ ⊤ :=
+    ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)
+  refine signed_order (funds_finite dep la c hk τs hR cuts t p x) hy ?_ ?_
+  · refine le_trans ?_ (add_le_add (le_add_right le_rfl) le_rfl)
+    rw [← add_assoc,← add_assoc,← mul_add,← mul_add,← Nat.cast_add,← Nat.cast_add]
+    exact add_le_add (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) le_rfl
+  rw [add_right_comm (request x) a,← add_assoc _ _ a]
+  refine add_le_add ?_ le_rfl
+  rw [← add_assoc,← add_assoc,add_right_comm _ (bill t p),← mul_add,← mul_add,← mul_add,
+    ← Nat.cast_add,← Nat.cast_add,← Nat.cast_add]
+  exact add_le_add (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) le_rfl
+
+include hR in
 /-- Every extra issue can move the signed price by at most one miss,
 even when it changes which side of zero is active. -/
 theorem sourceBalance_bounds {x y : Mask} (h : ∀ j k, x j k → y j k) :
     (net y).1 ≤ (net x).1 ∧ (net x).2 ≤ (net y).2 ∧
     (net x).1 + (net y).2 ≤ (net y).1 + (net x).2 +
       unitP * (((∑ j, n y j) - ∑ j, n x j : ℕ) : ℝ≥0∞) := by
-  obtain ⟨hl,hu⟩ := room_bounds dep la c hk τs cuts t p h
-  have hreq (a : Mask) : request a ≠ ⊤ :=
-    ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)
-  refine signed_order (funds_finite dep la c hk τs hR cuts t p x)
-    (hreq y) ?_ ?_
-  · rw [← add_assoc,← add_assoc,← mul_add,← mul_add,← Nat.cast_add,← Nat.cast_add]
-    exact add_le_add (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) le_rfl
-  rw [← add_assoc,← add_assoc,add_right_comm _ (bill t p),← mul_add,← mul_add,← mul_add,
-    ← Nat.cast_add,← Nat.cast_add,← Nat.cast_add]
-  exact add_le_add (mul_le_mul_right (Nat.cast_le.mpr (by omega)) _) le_rfl
+  simpa only [sourceBalance,add_zero] using adjusted_bounds dep la c hk τs hR cuts t p h 0
 
 local notation "cone" => Service.coneAt dep la c hk
 
@@ -1277,13 +1288,17 @@ theorem coneBalance_bounds :
       unitP * (((∑ j, n (forced p) j) - ∑ j, n (cone p) j : ℕ) : ℝ≥0∞) :=
   sourceBalance_bounds dep la c hk τs hR cuts t p (Service.coneAt_forced dep la c hk p)
 
-/-- Long-run service charge and guaranteed spare credit. The same
-feedback test supplies both inputs, with no play or mute observations. -/
-def sourceCost := longRun fun s => ∫⁻ w,
-  (sourceBalance dep la c hk τs cuts s w (forced w)).1 ∂unifiedMeasure
+/-- Long-run service charge and spare credit for a common mask. -/
+def sourceCostFor (x : U → Mask) := longRun fun s => ∫⁻ w,
+  (sourceBalance dep la c hk τs cuts s w (x w)).1 ∂unifiedMeasure
 
-def sourceCredit := Balance.earnedRate fun s w =>
-  (sourceBalance dep la c hk τs cuts s w (forced w)).2
+def sourceCreditFor (x : U → Mask) := Balance.earnedRate fun s w =>
+  (sourceBalance dep la c hk τs cuts s w (x w)).2
+
+/-- The same feedback test supplies both inputs, with no command observations. -/
+def sourceCost := sourceCostFor dep la c hk τs cuts forced
+
+def sourceCredit := sourceCreditFor dep la c hk τs cuts forced
 
 omit pop [DecidableEq H] [Fintype H] in
 private theorem prefix_eq : unitP * (Balance.source dep t p : ℝ≥0∞) =
@@ -1309,16 +1324,40 @@ private theorem source_le (ht' : 0 ≤ t) :
 
 section Windows
 
-variable (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ → Option ℝ) (hstep : 0 < step)
+variable (span : ℕ) (step : ℝ) (reset : UnifiedSpace H R → Fin R → ℕ → Option ℝ) (hstep : 0 < step)
 local notation "offered" => Position.offerAt dep la c hk
 
 /-- A local test on receiver offers. The schedule and margin affect only
 the analysis. In particular a fallback anchor is never sent to a node. -/
 def windowAt (j : Fin R) (k : ℕ) : Bool :=
-  Service.Cone.candidate kn.speedBound (tp).playout.gain (offered p j) step (reset p j) k
+  Service.Cone.tested kn.speedBound (tp).playout (offered p j) span step (reset p j) k
 
-local notation "tested" => windowAt dep la c hk p step reset
-local notation "common" => (fun j k => tested j k && cone p j k)
+local notation "tested" => windowAt dep la c hk p span step reset
+
+/-- Keeping the full interval requires only two extra endpoint values
+per speaker. The replay itself still uses the two most recent windows. -/
+def confirmedWindow (j : Fin R) (k : ℕ) : Bool :=
+  Service.Cone.confirmed kn.speedBound (tp).playout (offered p j) span step (reset p j) k
+
+local notation "certified" => confirmedWindow dep la c hk p span step reset
+
+include hstep in
+theorem confirmedWindow_command (j : Fin R) (k : ℕ) (hc : certified j k) : actual p j k := by
+  obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p j
+  exact Service.Cone.confirmed_command kn.speedBound (tp).playout (offered p j)
+    span step (reset p j) hk.speedBound_nonneg hk.speedBound_lt_one
+    (commandPosition dep la c hk p j) mem hz hr hstep k hc
+
+include hR in
+/-- Earlier certified commands retain all their service credit. -/
+theorem confirmedWindow_le_cone :
+    (net certified).1 ≤ (net (cone p)).1 ∧ (net (cone p)).2 ≤ (net certified).2 := by
+  have h := sourceBalance_bounds dep la c hk τs hR cuts t p (x := cone p) (y := certified)
+    (fun j k => Service.Cone.history_confirmed kn.speedBound (tp).playout (offered p j)
+      span step (reset p j) k)
+  exact ⟨h.1,h.2.1⟩
+
+local notation "common" => (fun j k => tested j k && certified j k)
 
 /-- Cost in slots of dropping old offers. Use at most the number
 of candidate slots for each speaker, even after a very large reset. -/
@@ -1326,29 +1365,29 @@ def windowDebit : ℝ≥0∞ := ∑ j, ENNReal.ofReal
   (min (n tested j : ℝ) ((∑ k ∈ range (K p j t), Service.Cone.debit
     kn.speedBound (tp).playout.gain (offered p j) step (reset p j) k) / step))
 
-local notation "adjustment" => windowDebit dep la c hk t p step reset
+local notation "adjustment" => windowDebit dep la c hk t p span step reset
 
 include hstep in
 private theorem debit_bounds :
     (((∑ j, n tested j) - ∑ j, n common j : ℕ) : ℝ≥0∞) ≤ adjustment ∧
       adjustment ≤ ((∑ j, n tested j : ℕ) : ℝ≥0∞) := by
-  let bad (j : Fin R) := ∑ k ∈ range (K p j t), Service.Cone.outside kn.speedBound
-    (tp).playout.gain (offered p j) step (reset p j) k
+  let bad (j : Fin R) := ∑ k ∈ range (K p j t), Service.Cone.pending kn.speedBound
+    (tp).playout (offered p j) span step (reset p j) k
   have he : (∑ j, n tested j) = (∑ j, n common j) + ∑ j, bad j := by
     rw [← sum_add_distrib]
     refine sum_congr rfl fun j _ => ?_
     unfold issueCount bad
     rw [← sum_add_distrib]
     refine sum_congr rfl fun k _ => ?_
-    change (tested j k).toNat = (tested j k && cone p j k).toNat +
-      (tested j k && !(cone p j k)).toNat
-    cases tested j k <;> cases cone p j k <;> rfl
+    change (tested j k).toNat = (tested j k && certified j k).toNat +
+      (tested j k && !(certified j k)).toNat
+    cases tested j k <;> cases certified j k <;> rfl
   constructor
   · rw [he,Nat.add_sub_cancel_left,Nat.cast_sum]
     refine sum_le_sum fun j _ => ?_
     rw [← ENNReal.ofReal_natCast]
-    exact ENNReal.ofReal_le_ofReal (Service.Cone.prefix_losses kn.speedBound (tp).playout.gain
-      (offered p j) step (reset p j) hk.speedBound_nonneg hstep (K p j t))
+    exact ENNReal.ofReal_le_ofReal (Service.Cone.retry_prefix_losses kn.speedBound (tp).playout
+      (offered p j) span step (reset p j) hstep (K p j t))
   rw [Nat.cast_sum]
   refine sum_le_sum fun j _ => ?_
   rw [← ENNReal.ofReal_natCast]
@@ -1360,16 +1399,16 @@ def windowBalance : ℝ≥0∞ × ℝ≥0∞ :=
   let owed := request tested + unitP * adjustment
   (owed - (funds tested),(funds tested) - owed)
 
-local notation "balance" => windowBalance dep la c hk τs cuts t p step reset
+local notation "balance" => windowBalance dep la c hk τs cuts t p span step reset
 
 include hR hstep in
 /-- The candidates need not all be feasible. Intersect with the
-full-history test in the proof only. Discarding a false claim loses
+certified commands in the proof only. Discarding a pending candidate loses
 one issue and can only decrease the capped demand. -/
 theorem windowBalance_bounds :
-    (net (forced p)).1 ≤ balance.1 ∧ balance.2 ≤ (net (forced p)).2 := by
-  have hf := sourceBalance_bounds dep la c hk τs hR cuts t p (x := common) (y := forced p)
-    (fun j k h => Service.coneAt_forced dep la c hk p j k (Bool.and_eq_true_iff.mp h).2)
+    (net certified).1 ≤ balance.1 ∧ balance.2 ≤ (net certified).2 := by
+  have hf := sourceBalance_bounds dep la c hk τs hR cuts t p (x := common) (y := certified)
+    (fun _ _ h => (Bool.and_eq_true_iff.mp h).2)
   have hr : request common ≤ request tested :=
     mul_le_mul_right (Nat.cast_le.mpr (Nat.add_le_add_right
       (room_bounds dep la c hk τs cuts t p (x := common) (y := tested)
@@ -1378,7 +1417,7 @@ theorem windowBalance_bounds :
     rw [← add_assoc,← mul_add]
     refine add_le_add (mul_le_mul_right ?_ _) le_rfl
     rw [← tsub_le_iff_right,← ENNReal.natCast_sub]
-    exact (debit_bounds dep la c hk t p step reset hstep).1
+    exact (debit_bounds dep la c hk t p span step reset hstep).1
   have hs : (net common).1 ≤ balance.1 ∧ balance.2 ≤ (net common).2 := by
     refine signed_mono (funds_finite dep la c hk τs hR cuts t p tested)
       (ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)) ?_
@@ -1386,29 +1425,105 @@ theorem windowBalance_bounds :
     exact add_le_add hr hu
   exact ⟨hf.1.trans hs.1,hs.2.trans hf.2.1⟩
 
+private theorem possible_of_tested (j : Fin R) (k : ℕ) (h : tested j k) :
+    possible p j k := by
+  have ht := Service.Cone.permits_of_candidate kn.speedBound (ctrl := (tp).playout)
+    (o := offered p j k) hk.speedBound_nonneg h
+  obtain ⟨z,hz,_⟩ := (SlotChoice.firstIn_correct (offered p j k)
+    kn.speedBound (tp).playout none k).2 _ ⟨ht,fun _ he => by cases he⟩
+  exact Option.isSome_iff_exists.mpr ⟨z,hz⟩
+
+/-- Combined uncertainty in unpaid service and spare credit. Even
+when the balance changes sign, a missed opportunity costs at most
+one miss price. A discarded-history adjustment is charged only once. -/
+def windowLimit :=
+  unitP * (((∑ j, n (possible p) j) - ∑ j, n tested j : ℕ) : ℝ≥0∞) + unitP * adjustment
+
+include hR in
+theorem windowBalance_width :
+    balance.1 + (net (possible p)).2 ≤ (net (possible p)).1 + balance.2 +
+      windowLimit dep la c hk t p span step reset :=
+  (adjusted_bounds dep la c hk τs hR cuts t p
+    (possible_of_tested dep la c hk p span step reset) (unitP * adjustment)).2.2
+
+include hR hstep in
+/-- The extra interval information can only narrow the service range.
+All four charges share the same credit for delivered source blocks. -/
+theorem confirmedWindow_width :
+    (net certified).1 + (net (possible p)).2 ≤ (net (possible p)).1 + (net certified).2 +
+      unitP * (((∑ j, n (possible p) j) - ∑ j, n certified j : ℕ) : ℝ≥0∞) ∧
+    unitP * (((∑ j, n (possible p) j) - ∑ j, n certified j : ℕ) : ℝ≥0∞) ≤
+      windowLimit dep la c hk t p span step reset := by
+  refine ⟨(sourceBalance_bounds dep la c hk τs hR cuts t p (x := certified) (y := possible p)
+    (fun j k h => possible_of_actual dep la c hk p j k
+      (confirmedWindow_command dep la c hk p span step reset hstep j k h))).2.2,?_⟩
+  have hc : (∑ j, n common j) ≤ ∑ j, n certified j := by
+    refine sum_le_sum fun j _ => sum_le_sum fun k _ => ?_
+    change (tested j k && certified j k).toNat ≤ (certified j k).toNat
+    cases tested j k
+    · exact Nat.zero_le _
+    · exact le_rfl
+  rw [windowLimit,← mul_add]
+  refine mul_le_mul_right ?_ _
+  refine le_trans ?_ (add_le_add le_rfl (debit_bounds dep la c hk t p span step reset hstep).1)
+  rw [← Nat.cast_add,Nat.cast_le]
+  omega
+
+include hR hstep in
+/-- The long-run price of this uncertainty is finite over the same
+network law. The last inequality alone would allow total silence. -/
+theorem window_width_rate :
+    (longRun fun s => ∫⁻ w,
+      (let b := windowBalance dep la c hk τs cuts s w span step reset
+       let y := sourceBalance dep la c hk τs cuts s w (possible w)
+       (b.1 + y.2) - (y.1 + b.2)) ∂unifiedMeasure) ≤
+      (longRun fun s => ∫⁻ w, windowLimit dep la c hk s w span step reset ∂unifiedMeasure) ∧
+    (longRun fun s => ∫⁻ w, windowLimit dep la c hk s w span step reset ∂unifiedMeasure) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c := by
+  constructor
+  · refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => ?_) _)
+    exact tsub_le_iff_left.mpr (windowBalance_width dep la c hk τs hR cuts s w span step reset)
+  refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+    (lintegral_mono fun w => ?_) _)
+  rw [← Balance.slot_eq dep la c,windowLimit,← mul_add]
+  refine mul_le_mul_right ?_ _
+  refine (add_le_add le_rfl (debit_bounds dep la c hk s w span step reset hstep).2).trans ?_
+  rw [← Nat.cast_add,Nat.cast_le]
+  have count (x : Mask) : (∑ j, issueCount dep s w x j) ≤ Balance.slots dep s w := by
+    refine sum_le_sum fun j _ => ?_
+    unfold issueCount
+    exact (sum_le_sum (fun _ _ => Bool.toNat_le _)).trans (by simp)
+  have hn := count (possible w)
+  have ht := count (windowAt dep la c hk w span step reset)
+  omega
+
 def windowCost := longRun fun s => ∫⁻ w,
-  (windowBalance dep la c hk τs cuts s w step reset).1 ∂unifiedMeasure
+  (windowBalance dep la c hk τs cuts s w span step reset).1 ∂unifiedMeasure
 
 def windowCredit := Balance.earnedRate fun s w =>
-  (windowBalance dep la c hk τs cuts s w step reset).2
+  (windowBalance dep la c hk τs cuts s w span step reset).2
 
 include hR hstep in
 /-- Full-prior comparison using an arbitrary schedule, with no assumption
 on service, network history or independence of successive windows. -/
 theorem window_rates :
-    sourceCost dep la c hk τs cuts ≤ windowCost dep la c hk τs cuts step reset ∧
-    windowCredit dep la c hk τs cuts step reset ≤ sourceCredit dep la c hk τs cuts := by
+    sourceCostFor dep la c hk τs cuts
+      (fun w => confirmedWindow dep la c hk w span step reset) ≤
+      windowCost dep la c hk τs cuts span step reset ∧
+    windowCredit dep la c hk τs cuts span step reset ≤ sourceCreditFor dep la c hk τs cuts
+      (fun w => confirmedWindow dep la c hk w span step reset) := by
   constructor
   · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
-      (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w step reset hstep).1) _)
+      (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w span step reset hstep).1) _)
   exact liminf_le_liminf (Eventually.of_forall fun s => ENNReal.div_le_div_right
-    (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w step reset hstep).2) _)
+    (lintegral_mono fun w => (windowBalance_bounds dep la c hk τs hR cuts s w span step reset hstep).2) _)
 
 include hR hstep in
 /-- A uniform bound on the *whole* service term, including all resets.
 It ensures finiteness, but by itself uses up all the source credit. -/
 theorem windowCost_le_source :
-    windowCost dep la c hk τs cuts step reset ≤ gross := by
+    windowCost dep la c hk τs cuts span step reset ≤ gross := by
   refine longRun_le ENNReal.zero_ne_top 0 fun s hs => ?_
   rw [add_zero]
   refine le_trans (b := ∫⁻ _ : U, gross * ENNReal.ofReal s ∂unifiedMeasure)
@@ -1416,7 +1531,7 @@ theorem windowCost_le_source :
   refine le_trans ?_ (source_le dep c hR s w hs)
   rw [windowBalance,tsub_le_iff_right]
   refine add_le_add (mul_le_mul_right (Nat.cast_le.mpr ?_) _)
-    (le_add_right (mul_le_mul_right (debit_bounds dep la c hk s w step reset hstep).2 _))
+    (le_add_right (mul_le_mul_right (debit_bounds dep la c hk s w span step reset hstep).2 _))
   rw [rounding,Balance.source,← sum_add_distrib]
   refine sum_le_sum fun j _ => ?_
   refine (Nat.add_le_add_right (min_le_left ..) _).trans ?_
@@ -1460,8 +1575,8 @@ theorem sourceCost_le_offers :
   rw [add_assoc,mul_assoc F]
   exact add_le_add le_rfl (rounding_le dep (prefix_eq dep c s w) (source_le dep c hR s w hs.le))
 
-private theorem spare_le :
-    (net (forced p)).2 ≤ unitP * (Balance.slots dep t p : ℝ≥0∞) +
+private theorem spare_le (x : Mask) :
+    (net x).2 ≤ unitP * (Balance.slots dep t p : ℝ≥0∞) +
       unitP * (Balance.source dep t p : ℝ≥0∞) := by
   refine (tsub_le_self ..).trans (add_le_add ?_ ?_)
   · refine mul_le_mul_right (Nat.cast_le.mpr (sum_le_sum fun j _ => ?_)) _
@@ -1475,30 +1590,33 @@ private theorem spare_le :
 
 include hR in
 /-- The credit can be safely subtracted even if another cost is infinite. -/
-theorem sourceCredit_ne_top : sourceCredit dep la c hk τs cuts ≠ ⊤ := by
-  have he := shift_rate (fun s w => (sourceBalance dep la c hk τs cuts s w (forced w)).2)
+theorem sourceCreditFor_ne_top (x : U → Mask) : sourceCreditFor dep la c hk τs cuts x ≠ ⊤ := by
+  have he := shift_rate (fun s w => (sourceBalance dep la c hk τs cuts s w (x w)).2)
     (fun s w => (W w).accruedCost ((Z).plays (W w) la) c s) 0 gross (by
       intro s hs w
       rw [zero_mul,add_zero,← Balance.slot_eq dep la c]
-      exact (spare_le dep la c hk τs cuts s w).trans (add_le_add le_rfl (source_le dep c hR s w hs.le)))
+      exact (spare_le dep la c hk τs cuts s w (x w)).trans (add_le_add le_rfl (source_le dep c hR s w hs.le)))
   rw [add_zero] at he
   exact ne_top_of_le_ne_top (ENNReal.add_ne_top.mpr
     ⟨(unified_silence_avgExpectedCost_lt_top dep la c).ne,
       ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top⟩)
     ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans he)
 
-private theorem target_funded :
-    ref t p + (∑ j, n (forced p) j) ≤ (∑ j, cap (forced p) j) +
+include hR in
+theorem sourceCredit_ne_top : sourceCredit dep la c hk τs cuts ≠ ⊤ :=
+  sourceCreditFor_ne_top dep la c hk τs hR cuts forced
+
+private theorem target_funded (x : Mask) (hx : ∀ j k, x j k → actual p j k) :
+    ref t p + (∑ j, n x j) ≤ (∑ j, cap x j) +
       (∑ j, exposed dep la c hk τs cuts t j p) + issued t p := by
-  have hc := (room_bounds dep la c hk τs cuts t p (x := forced p) (y := actual p)
-    (Service.forcedAt_command dep la c hk p)).2
+  have hc := (room_bounds dep la c hk τs cuts t p (y := actual p) hx).2
   have hu := target_le_fresh dep la c hk τs cuts t p
   have ha : (∑ j, cap (actual p) j) = freshTarget dep la c hk τs cuts t p := by
     simp only [cappedFor,actual_idle]
     rfl
   rw [ha] at hc
-  change freshTarget dep la c hk τs cuts t p + (∑ j, n (forced p) j) ≤
-    (∑ j, cap (forced p) j) + issued t p at hc
+  change freshTarget dep la c hk τs cuts t p + (∑ j, n x j) ≤
+    (∑ j, cap x j) + issued t p at hc
   omega
 
 omit pop [DecidableEq H] [Fintype H] in
@@ -1516,19 +1634,19 @@ private theorem carry {s i q base d l x y u a b spare due : ℝ≥0∞} (hi : i 
     _ = _ := by rw [he]; ac_rfl
 
 include ht hf hR in
-private theorem source_payment :
-    service t p + (unitP * (Balance.source dep t p : ℝ≥0∞) + (net (forced p)).2) ≤
+private theorem source_payment (x : Mask) (hx : ∀ j k, x j k → actual p j k) :
+    service t p + (unitP * (Balance.source dep t p : ℝ≥0∞) + (net x).2) ≤
       unitP * (Balance.slots dep t p : ℝ≥0∞) + unitP * ENNReal.ofReal (edge dep τs p) +
-        (skips t p + (bill t p + ((net (forced p)).1 + c.missed *
+        (skips t p + (bill t p + ((net x).1 + c.missed *
           roomMean (fun j w => (exposed dep la c hk τs cuts t j w : ℝ≥0∞)) p))) := by
   rw [prefix_eq dep c t p]
   have hn (k : ℕ) : unitP * (k : ℝ≥0∞) ≠ ⊤ :=
     ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _)
-  have he := sourceBalance_eq dep la c hk τs cuts t p (forced p)
+  have he := sourceBalance_eq dep la c hk τs cuts t p x
   rw [Nat.cast_add,mul_add] at he
   refine carry (hn _) (hn _) (payment dep la c hk τs ht hf t p) ?_ he
   have hu := mul_le_mul_right (Nat.cast_le (α := ℝ≥0∞) |>.mpr
-    (target_funded dep la c hk τs cuts t p)) unitP
+    (target_funded dep la c hk τs cuts t p x hx)) unitP
   simp only [Nat.cast_add,mul_add] at hu
   simpa only [roomMean,Balance.unitPrice,mul_assoc,Nat.cast_sum] using hu
 
@@ -1536,6 +1654,27 @@ include ht hf hR hb in
 /-- Give the receiver the full slow-clock source rate. Unfunded frames
 are priced once. Any remaining delivery credit survives the horizon
 limit at its lower expected rate. -/
+theorem receiver_add_sourceBalanceFor (pairs : ℕ) (x : U → Mask)
+    (hx : ∀ w j k, x w j k → actual w j k) :
+    receiverPrefixRate dep la c (kn := kn) +
+      ((c.missed : ℝ≥0∞) * slow + sourceCreditFor dep la c hk τs cuts x) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        ((probeTimingRate dep la c kn pairs +
+          (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
+          (c.missed * Direct.wireDebit dep τs cuts + (sourceCostFor dep la c hk τs cuts x +
+            c.missed * longRun (fun s => Erasure.expectedCount
+              (exposed dep la c hk τs cuts s))))) := by
+  let e := exposed dep la c hk τs cuts
+  let g := fun s w => (sourceBalance dep la c hk τs cuts s w (x w)).1
+  let f := fun s w => g s w + c.missed * roomMean (fun j w => (e s j w : ℝ≥0∞)) w
+  have hu := Balance.split_rate c f g e (exposed_measurable dep la c hk τs hb cuts)
+    (fun _ _ => le_rfl)
+  exact Balance.receiver_add_signed dep la c hk τs cuts hR hb f pairs hu
+    (fun s w => (sourceBalance dep la c hk τs cuts s w (x w)).2)
+    (edge dep τs) (integrable_edge dep τs)
+    (fun s w => source_payment dep la c hk τs ht hf hR cuts s w (x w) (hx w))
+
+include ht hf hR hb in
 theorem receiver_add_sourceBalance (pairs : ℕ) :
     receiverPrefixRate dep la c (kn := kn) +
       ((c.missed : ℝ≥0∞) * slow + sourceCredit dep la c hk τs cuts) ≤
@@ -1544,15 +1683,9 @@ theorem receiver_add_sourceBalance (pairs : ℕ) :
           (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
           (c.missed * Direct.wireDebit dep τs cuts + (sourceCost dep la c hk τs cuts +
             c.missed * longRun (fun s => Erasure.expectedCount
-              (exposed dep la c hk τs cuts s))))) := by
-  let e := exposed dep la c hk τs cuts
-  let g := fun s w => (sourceBalance dep la c hk τs cuts s w (forced w)).1
-  let f := fun s w => g s w + c.missed * roomMean (fun j w => (e s j w : ℝ≥0∞)) w
-  have hu := Balance.split_rate c f g e (exposed_measurable dep la c hk τs hb cuts)
-    (fun _ _ => le_rfl)
-  exact Balance.receiver_add_signed dep la c hk τs cuts hR hb f pairs hu
-    (fun s w => (sourceBalance dep la c hk τs cuts s w (forced w)).2)
-    (edge dep τs) (integrable_edge dep τs) (source_payment dep la c hk τs ht hf hR cuts)
+              (exposed dep la c hk τs cuts s))))) :=
+  receiver_add_sourceBalanceFor dep la c hk τs ht hf hR hb cuts pairs forced
+    (Service.forcedAt_command dep la c hk)
 
 end Offers
 
