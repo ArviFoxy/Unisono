@@ -3343,60 +3343,82 @@ and both beacon waits. -/
 def afterBeacons (d t reserve allowance : K) : K :=
   sSub (interfaceRoom d t reserve) (sAdd allowance allowance)
 
-/-- The two positive charges for continuous jitter. `arrivals` includes
-the mark at the left endpoint and every redraw, on both directions.
-`level` prices a common ceiling on the exponential marks. -/
-structure DelayWindow (K : Type) where
-  arrivals : K
+/-- Delay coefficients before applying the mark ceiling, private
+packet cutoff and retry multiplier. -/
+structure DelayTerms (K : Type) where
   level : K
   route : K
   packet : K
   backoff : K
+
+/-- The two directions share a single count of candidate marks.
+Both sets of coefficients include the same RTT indicator. -/
+structure DelayWindow (K : Type) where
+  arrivals : K
+  first : DelayTerms K
+  rms : DelayTerms K
 
 /-- First moment of an exposure at a single endpoint. -/
 def exposureMean (a : Unisono.Spec.Exposure K) : K :=
   let v := sAdd (square a.logSd) (sMul (square a.slope) networkVariance)
   sMul a.median (sExp (sDiv v (sAdd s1 s1)))
 
-/-- Keep the round-trip test on the same two host scores that set
-jitter amplitudes and retry delays. The route term retains its separate
-bound for the direction, path wander and regime changes. -/
-def delayWindow (pi gate width : K) (pairs : Nat) : DelayWindow K :=
+/-- For RMS, double the Gaussian tilts and use second moments of the
+regime counts. Take roots before adding the scales. This allows all
+components, including the two directions, to be dependent. -/
+def delayTerms (pi gate width : K) (pairs : Nat) (second : Bool) : DelayTerms K :=
   let two := sAdd s1 s1
-  let link := (regimeCountMoments prior.linkSwitchRate width).1
-  let host := (regimeCountMoments prior.hostSwitchRate width).1
-  let hostN := sAdd s1 (sMul width (exposureMean prior.hostRedraw))
-  let linkN := sAdd s1 (sMul width (sMul two (exposureMean prior.linkRedraw)))
+  let tilt := fun x => if second then sMul two x else x
+  let power := fun x => if second then square x else x
+  let norm := fun x => if second then AlgScalar.sqrt x else x
+  let count := fun law =>
+    let n := regimeCountMoments law width
+    if second then n.2 else n.1
+  let link := count prior.linkSwitchRate
+  let host := count prior.hostSwitchRate
   let base := fun (a : Unisono.Spec.Exposure K) =>
-    sMul a.median (sExp (sDiv (square a.logSd) two))
-  let net := fun (a : Unisono.Spec.Exposure K) => admittedNetExpUpper pi a.slope gate
+    sMul (power a.median) (sExp (sDiv (square (tilt a.logSd)) two))
+  let net := fun (a : Unisono.Spec.Exposure K) => admittedNetExpUpper pi (tilt a.slope) gate
   let amp := fun a => sMul (sMul (base a) link) (sMul two (net a))
   let d := prior.directionWander
-  let dir := sMul (sMul (sMul d.median (sExp
-    (sAdd (sAdd (sDiv (square d.logSd) two) (sDiv (square (sMul d.slope prior.routeDirection)) two))
-      (sDiv (sMul (square d.slope) networkVariance) two)))) link) two
-  let jumps := (regimeCountMoments prior.routeRate width).1
-  let route := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
-  let vol := jitterVolatility s1
+  let dir := sMul (sMul (sMul (power d.median) (sExp
+    (sAdd (sAdd (sDiv (square (tilt d.logSd)) two)
+      (sDiv (square (tilt (sMul d.slope prior.routeDirection))) two))
+      (sDiv (sMul (square (tilt d.slope)) networkVariance) two)))) link) two
+  let jumps := tilt (count prior.routeRate)
+  let path := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
+  let route := if second then AlgScalar.sqrt (sMul (sAdd two s1) path) else path
+  let vol := jitterVolatility (if second then two else s1)
   let moment := fun (a : Unisono.Spec.Exposure K) winner =>
-    Transit.gatedMoment pi a.slope gate pairs winner
-  let hostScale := sMul (sMul (sMul (base prior.hostJitter) vol) host) (moment prior.hostJitter false)
-  let variableScale := fun a => sMul (sMul (sMul (base a) vol) link) (moment a true)
-  let retry := sMul (sMul (base prior.retrySlot) link) (moment prior.retrySlot true)
+    Transit.gatedMoment pi (tilt a.slope) gate pairs winner
+  let hostScale := norm (sMul (sMul (sMul (base prior.hostJitter) vol) host)
+    (moment prior.hostJitter false))
+  let variableScale := fun a => norm (sMul (sMul (sMul (base a) vol) link) (moment a true))
+  let retry := norm (sMul (sMul (base prior.retrySlot) link) (moment prior.retrySlot true))
   let perLeg := sAdd (sAdd hostScale hostScale) (variableScale prior.linkJitter)
-  ⟨sMul two (sAdd (sAdd hostN hostN) linkN), sMul two perLeg,
-    sMul two route, sMul two (variableScale prior.packetJitter), sMul two retry⟩
+  ⟨sMul two perLeg, sMul two route, sMul two (variableScale prior.packetJitter), sMul two retry⟩
+
+def delayWindow (pi gate width : K) (pairs : Nat) : DelayWindow K :=
+  let two := sAdd s1 s1
+  let hostN := sAdd s1 (sMul width (exposureMean prior.hostRedraw))
+  let linkN := sAdd s1 (sMul width (sMul two (exposureMean prior.linkRedraw)))
+  ⟨sMul two (sAdd (sAdd hostN hostN) linkN),
+    delayTerms pi gate width pairs false, delayTerms pi gate width pairs true⟩
 
 def DelayWindow.markRisk (a : DelayWindow K) (x : K) : K :=
   sMul a.arrivals (sExp (sNeg x))
 
-def DelayWindow.mean (a : DelayWindow K) (x z retry : K) : K :=
+def DelayTerms.total (a : DelayTerms K) (x z retry : K) : K :=
   sAdd (sAdd (sMul x a.level) a.route)
     (sMul z (sAdd a.packet (sMul retry a.backoff)))
 
+/-- Charge exceptional marks once. Both moment estimates cover the
+same overrun on the remaining paths. -/
 def DelayWindow.risk (a : DelayWindow K) (room x z retry : K) : K :=
   if AlgScalar.lt s0 room then
-    sMin s1 (sAdd (a.markRisk x) (sDiv (a.mean x z retry) room))
+    let first := sDiv (a.first.total x z retry) room
+    let second := square (sDiv (a.rms.total x z retry) room)
+    sMin s1 (sAdd (a.markRisk x) (sMin first second))
   else s1
 
 /-- Cost of high drop probabilities on routes still needed for

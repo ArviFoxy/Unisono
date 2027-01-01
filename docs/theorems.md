@@ -6815,7 +6815,8 @@ by one slow sample period.
 bounds this residual under the full prior. The `request delay`
 calculation uses the same scalar kernel. For r > 0 the bound is
 
-    min(1, N × exp(−x) + (x × S + D + z × (P + backoff × B)) / r).
+    Mₖ = x × Sₖ + Dₖ + z × (Pₖ + backoff × Bₖ)     for k = 1, 2
+    delay = min(1, N × exp(−x) + min(M₁ / r, (M₂ / r)²)).
 
 [`Redraw.mark_mean`](../lean/Unisono/Bellman/ProbeRedraw.lean)
 bounds the first term. Each leg uses a transmitter process, a
@@ -6835,13 +6836,26 @@ A union bound over the range pays exp(−x) per index. This also
 covers a lookup selected using previous packets.
 
 [`joint_envelope_mean`](../lean/Unisono/Bellman/ProbeWindow.lean)
-bounds the numerator of the second term. S, D, P and B bound the
-first moments of the continuous scales, propagation, packet scale
-and slot duration summed over both directions. The indicator of the
-round-trip cutoff stays inside each integral. Markov's inequality
-then bounds the probability of exceeding r. The proof accepts any
-x ≥ 0. For S > 0 the sweep uses x = max(0, log(N × r / S)).
-A nonpositive r receives the full charge on remote routes.
+gives upper bounds M₁ on the mean and M₂ on the root mean square of
+the combined delay envelope, set to zero outside the base round-trip cutoff.
+S, D, P and B cover the continuous jitter scales, propagation, packet
+scale and retry slot duration. Each subscript denotes the norm used
+for those components. For the second moment the calculation doubles
+the Gaussian tilts, uses the second moments of the regime counts and
+takes square roots before adding the bounds. Minkowski's inequality
+allows arbitrary dependence, including perfectly correlated delays.
+
+Applying Markov's inequality to the sum and to its square bounds the
+same event twice. Each speaker takes the smaller charge before the
+average across speakers. The common mark charge is paid once. The
+proof accepts any x ≥ 0. For S₁ > 0 the sweep keeps the mean-based
+choice x = max(0, log(N × r / S₁)). A nonpositive r receives the full
+charge on remote routes.
+
+For fixed envelopes with M₁ > 0, the second moment gives the smaller
+uncapped charge exactly when r > M₂² / M₁. Longer deadlines also
+increase the interval in which the queues can affect the exchange.
+Lowering the delay charge alone need not lower the total cost.
 
 The same pair of host scores sets the base RTT and the jitter
 scales. A large score increases both when their slopes are positive.
@@ -6858,7 +6872,8 @@ and the random number of regimes. The probe calculation uses
 same numerical resolution as the wire calculation. For transmitter
 and receiver jitter, X is the score of the specified host, whether
 or not its score is larger. For link jitter, packet jitter and the
-retry slot, X is the larger score. The bound on D is unchanged.
+retry slot, X is the larger score. D₁ and D₂ use the propagation
+bounds for the same cutoff.
 
 The deterministic interval around each time in a source frame covers
 the entire history. Integrating over these disjoint frame intervals
@@ -6889,22 +6904,29 @@ For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
 one permitted retry, charging the propagation band separately costs
 19,943.91 slots/s. Recomputing the wire price at the common cutoff
 adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
-inequality with the other terms fixed. Using the joint moments for
-jitter and retries reduces the delay share from 0.142270 to 0.080642
-at those settings, including 0.003484 for large marks. The continuous
-jitter allowance drops from 10.39 to 6.31 ms and the retry allowance from
-5.00 to 2.20 ms. The lower bound rises from 4,966.21 to 7,925.87 fresh cached
+inequality with the other terms fixed.
+
+At this cutoff the remaining time r is 127.009 ms. The bounds on
+the mean and RMS are 9.800 ms and 25.552 ms, giving a crossover at
+66.626 ms. Including 0.003484 for large marks, the `linear` charge is
+0.080642 and the `quadratic` charge is 0.043960. Taking the smaller
+charge raises the lower bound from 7,925.87 to 9,687.49 fresh cached
 slots/s. Issuing a command still requires a feasible playback position.
 
-Including C_best(0, 0) gives a margin of **−5,340.27 cost units/s**.
-The largest margin among the 280 HiFi rows is −5,143.45 at
-d ≈ 102.857 ms with 8,122.69 fresh slots/s. Spare credit must cover
-the deficit as well as unused service and excess clock cost.
+Including C_best(0, 0) gives a margin of **−3,578.64 cost units/s**,
+the largest among the 280 HiFi rows. The mean alone gave −5,340.27 at
+this setting and at best −5,143.45 across the same grid. Spare credit
+must cover the deficit as well as unused service and excess clock cost.
+Here the delay charge is about 2,111 units/s. Even removing the whole
+charge at this setting would leave a shortfall of about 1,468 units/s
+before the open terms. The allowance for queues and packet draws is
+about 9,464 units/s.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
 look for `request delay`. With `--cdf-pairs 13` the largest margin is
-−3,872.22 across 1,050 rows. The numerical resolution also changes
-the sampled proof deadlines, cutoffs and time reserves. Both sweeps
+−1,866.32 across 1,050 rows at d = 120 ms and g ≈ 1.714 ms with one
+permitted retry. The numerical resolution also changes the sampled
+proof deadlines, cutoffs and time reserves. Both sweeps
 use the same controller. Lean proves the symbolic inequalities over
 the reals. The Float calculations do not certify savings or measure
 actual playback.

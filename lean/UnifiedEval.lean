@@ -6442,10 +6442,25 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     let a := ProbeGrid.delayWindow pi b 0 6
     let vol := jitterVolatility (1 : Float)
     let link := independent * order tilt
-    close a.level (2 * vol * (2 * independent + link)) &&
-      close a.packet (2 * vol * link) && close a.backoff (2 * link) &&
-      !close a.level (6 * vol * link) && !close a.backoff (4 * independent))
-    "probe jitter uses the endpoint order only for link marks, including packet jitter and retries"
+    let second := 0.5 * Float.exp ((2*tilt)^2 * networkVariance / 2)
+    let linkSq := second * order (2*tilt)
+    let volSq := jitterVolatility (2 : Float)
+    close a.first.level (2 * vol * (2 * independent + link)) &&
+      close a.first.packet (2 * vol * link) && close a.first.backoff (2 * link) &&
+      !close a.first.level (6 * vol * link) && !close a.first.backoff (4 * independent) &&
+      close (a.rms.level / (2 * Float.sqrt (volSq * second))) (2 + Float.sqrt (order (2*tilt))) &&
+      close a.rms.packet (2 * Float.sqrt (volSq * linkSq)) &&
+      close a.rms.backoff (2 * Float.sqrt linkSq) && !close a.rms.backoff (2 * Float.sqrt link))
+    "probe bounds use the endpoint order for link marks and double the tilt for second moments"
+  -- Equal legs can be perfectly correlated. A deterministic delay of
+  -- one gives a second-moment price of 1/4 with room for two.
+  let constant : ProbeGrid.DelayTerms Float := ⟨0, 1, 0, 0⟩
+  let fixed : ProbeGrid.DelayWindow Float := ⟨0, constant, constant⟩
+  let spread := {fixed with rms := {constant with route := 2}}
+  check (close (fixed.risk 2 0 0 0) (1/4) && !close (fixed.risk 2 0 0 0) (1/8) &&
+      close (spread.risk 2 0 0 0) (1/2) && fixed.risk 0 0 0 0 == 1 &&
+      close ({fixed with arrivals := 1/2}.risk 2 0 0 0) (3/4))
+    "use the cheaper delay estimate, retaining the common mark charge and all cross terms"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -12027,13 +12042,20 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
       let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
       let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
-      let x (r : Fin R) := if (a.get r).level > 0 then
-          max 0 (Float.log ((a.get r).arrivals * room r / (a.get r).level)) else 0
-      let delay := avg fun r => (a.get r).risk (room r) (x r) (z r) (test.backoff (z r))
+      let x (r : Fin R) := if (a.get r).first.level > 0 then
+          max 0 (Float.log ((a.get r).arrivals * room r / (a.get r).first.level)) else 0
+      let retry (r : Fin R) := test.backoff (z r)
+      let delay := avg fun r => (a.get r).risk (room r) (x r) (z r) (retry r)
+      let mean (r : Fin R) := (a.get r).first.total (x r) (z r) (retry r)
+      let rms (r : Fin R) := (a.get r).rms.total (x r) (z r) (retry r)
+      let linear := avg fun r => min 1 ((a.get r).markRisk (x r) + mean r / room r)
+      let quadratic := avg fun r => min 1 ((a.get r).markRisk (x r) + (rms r / room r)^2)
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
-      unless [band,drop,queues,nic,beacon,delay].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+      unless [band,drop,queues,nic,beacon,delay,linear,quadratic].all
+          (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+          (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
           fresh.isFinite && left.isFinite && (List.finRange R).all (fun r =>
             0 < g r && ((gates.get r).clip (g r)).longest ≤ g r && 0 < room r) do
         throw (IO.userError "Invalid probe delay allowance")
@@ -12041,11 +12063,13 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"ms {fmtF (1000*avg g) 6} separate slots/s {fmtF (fast*band) 6} joint extra slots/s {fmtF delta 6} " ++
         s!"drop {fmtF drop 6} queues {fmtF queues 6} NIC {fmtF nic 6} beacon {fmtF beacon 6} " ++
         s!"room ms {fmtF (1000*avg room) 5} marks {fmtF (avg fun r => (a.get r).markRisk (x r)) 6} " ++
-        s!"jitter ms {fmtF (1000*avg fun r => x r * (a.get r).level) 6} " ++
-        s!"path ms {fmtF (1000*avg fun r => (a.get r).route) 6} " ++
-        s!"packet ms {fmtF (1000*avg fun r => z r * (a.get r).packet) 6} " ++
-        s!"MAC ms {fmtF (1000*avg fun r => z r * test.backoff (z r) * (a.get r).backoff) 6} " ++
+        s!"jitter ms {fmtF (1000*avg fun r => x r * (a.get r).first.level) 6} " ++
+        s!"path ms {fmtF (1000*avg fun r => (a.get r).first.route) 6} " ++
+        s!"packet ms {fmtF (1000*avg fun r => z r * (a.get r).first.packet) 6} " ++
+        s!"MAC ms {fmtF (1000*avg fun r => z r * test.backoff (z r) * (a.get r).first.backoff) 6} " ++
         s!"delay {fmtF delay 6} fresh slots/s {fmtF fresh 6} margin {fmtF left 6} " ++
+        s!"mean ms {fmtF (1000*avg mean) 6} RMS ms {fmtF (1000*avg rms) 6} " ++
+        s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
         "(full source, service, spare credit and excess clock cost open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.

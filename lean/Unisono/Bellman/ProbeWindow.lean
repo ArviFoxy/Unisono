@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeJitter
+import Unisono.Solutions.Adaptive.UnifiedFullPriorMoments
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightSyncCox
 
 /-!
-# Mean delay of a probe and its reply
+# First and second moments of the delay of a probe and its reply
 
 Keep the base-round-trip event in the delay integrals. The endpoints
 share one propagation budget. The mark ceiling and the probe screen
@@ -149,6 +150,63 @@ theorem envelope_meas (i j : H) (x z retry : ℝ) {q : Ω → U} {a b : Ω → T
 
 end Measurability
 
+/-- Bounds on both moments with the same event in both integrals.
+The RMS is taken over the population, with zero delay outside the event. -/
+structure WindowBound (S : Set U) (f : U → ℝ) (m r : ℝ) : Prop extends Bound S f m where
+  rms_nonneg : 0 ≤ r
+  second : (∫⁻ p, S.indicator (fun q => ENNReal.ofReal ((f q)^2)) p ∂unifiedMeasure) ≤
+    ENNReal.ofReal (r^2)
+
+namespace WindowBound
+
+variable {S : Set (UnifiedSpace H R)} {f g : UnifiedSpace H R → ℝ} {m n r s : ℝ}
+
+theorem of_sq (a : Bound S f m) {A : ℝ}
+    (b : (∫⁻ p, S.indicator (fun q => ENNReal.ofReal ((f q)^2)) p ∂unifiedMeasure) ≤
+      ENNReal.ofReal A) : WindowBound S f m (Real.sqrt A) :=
+  ⟨a, Real.sqrt_nonneg _, b.trans (ENNReal.ofReal_le_ofReal (Real.sqrt_le_iff.mp (le_refl (Real.sqrt A))).2)⟩
+
+private theorem mask_square (S : Set U) (f : U → ℝ) :
+    (∫⁻ p, S.indicator (fun q => ENNReal.ofReal ((f q)^2)) p ∂unifiedMeasure) =
+      ∫⁻ p, ENNReal.ofReal ((S.indicator f p)^2) ∂unifiedMeasure := by
+  apply lintegral_congr
+  intro p
+  by_cases hp : p ∈ S <;> simp [hp]
+
+/-- Minkowski keeps the cross terms even when the two delays coincide. -/
+theorem add (a : WindowBound S f m r) (b : WindowBound S g n s) :
+    WindowBound S (fun p => f p + g p) (m+n) (r+s) := by
+  refine ⟨a.toBound.add b.toBound, add_nonneg a.rms_nonneg b.rms_nonneg, ?_⟩
+  have hf := a.second
+  have hg := b.second
+  rw [mask_square] at hf hg ⊢
+  have h := lintegral_sq_add_le_sqrt_add (a.meas.indicator a.ms)
+    (sq_nonneg r) (sq_nonneg s) hf hg
+  rw [Real.sqrt_sq a.rms_nonneg, Real.sqrt_sq b.rms_nonneg] at h
+  refine le_trans (le_of_eq (lintegral_congr fun p => ?_)) h
+  by_cases hp : p ∈ S <;> simp [hp]
+
+theorem scale (a : WindowBound S f m r) {x : ℝ} (hx : 0 ≤ x) :
+    WindowBound S (fun p => x * f p) (x*m) (x*r) := by
+  have h : Bound S (fun p => (f p)^2) (r^2) :=
+    ⟨a.ms, a.meas.pow_const 2, sq_nonneg _, a.second⟩
+  refine ⟨a.toBound.scale hx, mul_nonneg hx a.rms_nonneg, ?_⟩
+  simp only [mul_pow]
+  exact (h.scale (sq_nonneg x)).avg
+
+theorem gated [WorldPrior ℝ] [DecidableEq H] {i j : H} {B q : ℝ} {f : Θ → ℝ}
+    (hf : Measurable f) (hm : 0 ≤ m)
+    (ha : ((∫⁻ t, {v : Θ | baseRtt (extractHyper v) i j ≤ B}.indicator
+        (fun v => ENNReal.ofReal (f v)) t ∂hyperMeasure) ≤ ENNReal.ofReal m) ∧
+      (∫⁻ t, {v : Θ | baseRtt (extractHyper v) i j ≤ B}.indicator
+        (fun v => ENNReal.ofReal ((f v)^2)) t ∂hyperMeasure) ≤ ENNReal.ofReal q) :
+    WindowBound (gate i j B) (fun p => f p.1) m (Real.sqrt q) := by
+  refine of_sq (Transit.gated hf hm ha.1) ?_
+  exact le_trans (le_of_eq (lintegral_unified_fst ((hf.pow_const 2).ennreal_ofReal.indicator
+    (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := B)))))) ha.2
+
+end WindowBound
+
 section Price
 
 variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
@@ -171,7 +229,7 @@ private def legMean (B w x z r : ℝ) (pairs : ℕ) :=
 /-- The numerical price uses the same gated first moments as the
 physical delay envelopes. Regime sums include their left endpoint. -/
 private theorem mean_eq (B w x z r : ℝ) (pairs : ℕ) :
-    (delayWindow Real.pi B w pairs).mean x z r =
+    (delayWindow Real.pi B w pairs).first.total x z r =
       legMean B w x z r pairs + legMean B w x z r pairs := by
   have he : regimeCountMean pop.routeRate w = fpRouteJumpFactor1 w := by
     have h := support.positive pop.routeRate.median (by simp [WorldPrior.positiveInputs])
@@ -184,12 +242,57 @@ private theorem mean_eq (B w x z r : ℝ) (pairs : ℕ) :
     rfl
   have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
   have hs (u : ℝ) : TraceObjectives.square u = u ^ 2 := (sq u).symm
-  unfold DelayWindow.mean delayWindow
-  simp only [regimeCountMoments_real,he,hv,two,hs,admittedNetExpUpper_real,jitterVolatility_real]
+  unfold DelayTerms.total delayWindow delayTerms
+  simp only [Bool.false_eq_true, ↓reduceIte, regimeCountMoments_real,he,hv,two,hs,
+    admittedNetExpUpper_real,jitterVolatility_real]
   change x * (2 * (hostMean B w pairs + hostMean B w pairs + linkMean pop.linkJitter B w pairs)) +
     2 * fpDynBaseWinTruncL1 B w +
     z * (2 * linkMean pop.packetJitter B w pairs + r * (2 * retryMean B w pairs)) = _
   unfold legMean
+  ring
+
+private def hostSq (B w : ℝ) (pairs : ℕ) :=
+  fpJitScaleSq pop.hostJitter (fpHostSwFactor2 w)
+    (Transit.gatedMoment Real.pi (2 * pop.hostJitter.slope) B pairs false)
+
+private def linkSq (noise : Unisono.Spec.Exposure ℝ) (B w : ℝ) (pairs : ℕ) :=
+  fpJitScaleSq noise (fpLinkSwFactor2 w)
+    (Transit.gatedMoment Real.pi (2 * noise.slope) B pairs true)
+
+private def retrySq (B w : ℝ) (pairs : ℕ) :=
+  pop.retrySlot.median ^ 2 * Real.exp ((2 * pop.retrySlot.logSd) ^ 2 / 2) * fpLinkSwFactor2 w *
+    Transit.gatedMoment Real.pi (2 * pop.retrySlot.slope) B pairs true
+
+private def legRms (B w x z r : ℝ) (pairs : ℕ) :=
+  x * (Real.sqrt (hostSq B w pairs) + Real.sqrt (hostSq B w pairs) +
+    Real.sqrt (linkSq pop.linkJitter B w pairs)) + Real.sqrt (fpDynBaseWinTruncSq B w) +
+    z * (Real.sqrt (linkSq pop.packetJitter B w pairs) + r * Real.sqrt (retrySq B w pairs))
+
+private theorem rms_eq (B w x z r : ℝ) (pairs : ℕ) :
+    (delayWindow Real.pi B w pairs).rms.total x z r =
+      legRms B w x z r pairs + legRms B w x z r pairs := by
+  have he : 2 * regimeCountSecond pop.routeRate w = fpRouteJumpFactor2 w := by
+    have h := support.positive pop.routeRate.median (by simp [WorldPrior.positiveInputs])
+    simp only [regimeCountSecond,scaleMoment,fpRouteJumpFactor2,Nat.cast_one,Nat.cast_ofNat,
+      one_mul, Real.exp_add,Real.exp_log h]
+    rw [two_mul (Real.log _), Real.exp_add, Real.exp_log h]
+    ring
+  have hv : (networkVariance : ℝ) = scoreVariance := by
+    unfold scoreVariance
+    simp only [sq]
+    rfl
+  have two : (sAdd s1 s1 : ℝ) = 2 := one_add_one_eq_two
+  have three : (sAdd (2 : ℝ) s1) = 3 := by change (2:ℝ) + 1 = 3; norm_num
+  have hs (u : ℝ) : TraceObjectives.square u = u ^ 2 := (sq u).symm
+  have hmul (u : ℝ) : sMul (2 : ℝ) u = 2 * u := rfl
+  unfold DelayTerms.total delayWindow delayTerms
+  simp only [↓reduceIte, regimeCountMoments_real,hv,two,three,hs,hmul,he,
+    admittedNetExpUpper_real,jitterVolatility_real]
+  change x * (2 * (Real.sqrt (hostSq B w pairs) + Real.sqrt (hostSq B w pairs) +
+    Real.sqrt (linkSq pop.linkJitter B w pairs))) + 2 * Real.sqrt (fpDynBaseWinTruncSq B w) +
+    z * (2 * Real.sqrt (linkSq pop.packetJitter B w pairs) +
+      r * (2 * Real.sqrt (retrySq B w pairs))) = _
+  unfold legRms
   ring
 
 variable [DecidableEq H] {i j : H}
@@ -207,9 +310,10 @@ private def score (B : ℝ) (pairs : ℕ) (link : Bool) (X : Θ → ℝ) (hm : M
       (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := B)))
     exact (lintegral_unified_fst hX).symm.le.trans (h α).avg
 
-private theorem envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
+private theorem envelope_moments (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
     (pairs : ℕ) {x z r : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (hr : 0 ≤ r) :
-    Bound (gate (R := R) i j B) (delayEnvelope i j a b x z r) (legMean B (b-a) x z r pairs) := by
+    WindowBound (gate (R := R) i j B) (delayEnvelope i j a b x z r)
+      (legMean B (b-a) x z r pairs) (legRms B (b-a) x z r pairs) := by
   have hw := sub_nonneg.mpr hab
   let host (h : H) (hh : h = i ∨ h = j) :=
     score (R := R) B pairs false (fun q => xiNet (extractHyper q) h) (net_meas h)
@@ -219,60 +323,62 @@ private theorem envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : 
   have hn : 0 ≤ hostMean B (b-a) pairs := fpJitScaleL1_nonneg
     (support.positive pop.hostJitter.median (by simp [WorldPrior.positiveInputs])).le
     (fpHostSwFactor1_nonneg hw) ((host i (.inl rfl)).nonneg _)
-  have htx := Transit.gated (i := i) (j := j) (f := txJitScaleWinSup (R := R) i a b)
+  have htx := WindowBound.gated (i := i) (j := j) (f := txJitScaleWinSup (R := R) i a b)
     (hostWin_meas i .txScale .txVolatility measurable_id measurable_const measurable_const)
     hn (unified_hostJitScaleWinSup_trunc_moments_le hij (.inl rfl)
-      (idxS := .txScale) (idxV := .txVolatility) (by decide) hab B (host i (.inl rfl))).1
-  have hrx := Transit.gated (i := i) (j := j) (f := rxJitScaleWinSup (R := R) j a b)
+      (idxS := .txScale) (idxV := .txVolatility) (by decide) hab B (host i (.inl rfl)))
+  have hrx := WindowBound.gated (i := i) (j := j) (f := rxJitScaleWinSup (R := R) j a b)
     (hostWin_meas j .rxScale .rxVolatility measurable_id measurable_const measurable_const)
     hn (unified_hostJitScaleWinSup_trunc_moments_le hij (.inr rfl)
-      (idxS := .rxScale) (idxV := .rxVolatility) (by decide) hab B (host j (.inr rfl))).1
+      (idxS := .rxScale) (idxV := .rxVolatility) (by decide) hab B (host j (.inr rfl)))
   have hl := support.positive pop.linkJitter.median (by simp [WorldPrior.positiveInputs])
   have hp := support.positive pop.packetJitter.median (by simp [WorldPrior.positiveInputs])
   have hs := support.positive pop.retrySlot.median (by simp [WorldPrior.positiveInputs])
-  have how := Transit.gated (i := i) (j := j) (f := ownJitScaleWinSup (R := R) i j a b)
+  have how := WindowBound.gated (i := i) (j := j) (f := ownJitScaleWinSup (R := R) i j a b)
     (linkWin_meas i j pop.linkJitter .jitterScale .jitterVolatility
       measurable_id measurable_const measurable_const)
     (fpJitScaleL1_nonneg (noise := pop.linkJitter) hl.le (fpLinkSwFactor1_nonneg hw)
       (link.nonneg pop.linkJitter.slope))
     (unified_linkJitScaleWinSup_trunc_moments_le hij (noise := pop.linkJitter) hl
-      (idxS := .jitterScale) (idxV := .jitterVolatility) (by decide) hab B link).1
-  have hpkt := Transit.gated (i := i) (j := j) (f := pktJitScaleWinSup (R := R) i j a b)
+      (idxS := .jitterScale) (idxV := .jitterVolatility) (by decide) hab B link)
+  have hpkt := WindowBound.gated (i := i) (j := j) (f := pktJitScaleWinSup (R := R) i j a b)
     (linkWin_meas i j pop.packetJitter .packetScale .packetVolatility
       measurable_id measurable_const measurable_const)
     (fpJitScaleL1_nonneg (noise := pop.packetJitter) hp.le (fpLinkSwFactor1_nonneg hw)
       (link.nonneg pop.packetJitter.slope))
     (unified_linkJitScaleWinSup_trunc_moments_le hij (noise := pop.packetJitter) hp
-      (idxS := .packetScale) (idxV := .packetVolatility) (by decide) hab B link).1
-  have hslot : Bound (gate i j B) (fun p : U => retryWindow i j a b p.1)
-      (retryMean B (b-a) pairs) := by
-    refine Transit.gated (f := retryWindow i j a b)
+      (idxS := .packetScale) (idxV := .packetVolatility) (by decide) hab B link)
+  have hslot : WindowBound (gate i j B) (fun p : U => retryWindow i j a b p.1)
+      (retryMean B (b-a) pairs) (Real.sqrt (retrySq B (b-a) pairs)) := by
+    refine WindowBound.gated (f := retryWindow i j a b)
       (slot_meas i j measurable_id measurable_const measurable_const) ?_
       (unified_linkRegimeLogNormSum_trunc_moments_le hij hs pop.retrySlot.slope
-        pop.retrySlot.logSd .retrySlot hab B link).1
+        pop.retrySlot.logSd .retrySlot hab B link)
     exact mul_nonneg (mul_nonneg (mul_nonneg hs.le (Real.exp_pos _).le)
       (fpLinkSwFactor1_nonneg hw)) (link.nonneg pop.retrySlot.slope)
-  have hd : Bound (gate i j B) (dynBaseDelayWinSup (R := R) i j a b)
-      (fpDynBaseWinTruncL1 B (b-a)) :=
-    ⟨gate_ms ..,route_meas i j measurable_id measurable_const measurable_const,
-      fpDynBaseWinTruncL1_nonneg B hw,(unified_dynBaseDelayWinSup_trunc_moments_le hij hab B).1⟩
+  have hd : WindowBound (gate i j B) (dynBaseDelayWinSup (R := R) i j a b)
+      (fpDynBaseWinTruncL1 B (b-a)) (Real.sqrt (fpDynBaseWinTruncSq B (b-a))) := by
+    have h := unified_dynBaseDelayWinSup_trunc_moments_le (R := R) hij hab B
+    exact WindowBound.of_sq ⟨gate_ms .., route_meas i j measurable_id measurable_const
+      measurable_const, fpDynBaseWinTruncL1_nonneg B hw, h.1⟩ h.2
   exact ((((htx.add hrx).add how).scale hx).add hd).add ((hpkt.add (hslot.scale hr)).scale hz)
 
 /-- A common gate for the ping and its reply, with no factor for
 conditioning and no independence assumption on the two directions. -/
 theorem joint_envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
     (pairs : ℕ) {x z : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (test : RetryScreen ℝ) :
-    Bound (gate (R := R) i j B) (fun p => delayEnvelope i j a b x z (test.backoff z) p +
+    WindowBound (gate (R := R) i j B) (fun p => delayEnvelope i j a b x z (test.backoff z) p +
       delayEnvelope j i a b x z (test.backoff z) p)
-      ((delayWindow Real.pi B (b-a) pairs).mean x z (test.backoff z)) := by
+      ((delayWindow Real.pi B (b-a) pairs).first.total x z (test.backoff z))
+      ((delayWindow Real.pi B (b-a) pairs).rms.total x z (test.backoff z)) := by
   have hr : 0 ≤ test.backoff z := macRetryBackoff_nonneg ..
-  have f := envelope_mean (R := R) hij hab B pairs hx hz hr
-  have g := envelope_mean (R := R) hij.symm hab B pairs hx hz hr
+  have f := envelope_moments (R := R) hij hab B pairs hx hz hr
+  have g := envelope_moments (R := R) hij.symm hab B pairs hx hz hr
   have eq : (gate j i B : Set U) = gate i j B := by
     ext p
     exact iff_of_eq (congrArg (· ≤ B) (baseRtt_symm (θ p) j i))
   rw [eq] at g
-  rw [mean_eq]
+  rw [mean_eq, rms_eq]
   exact f.add g
 
 end Price
