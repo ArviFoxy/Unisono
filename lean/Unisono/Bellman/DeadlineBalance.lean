@@ -890,6 +890,22 @@ private theorem earned_add (f g : Time → U → ℝ≥0∞) :
 include hR hb in
 /-- Charge the positive part and retain the opposite part as a credit.
 The lower credit rate and the upper charge rate can be dependent. -/
+private theorem receiver_add_balance {budget : ℝ≥0∞}
+    (htime : TimingSplit dep la c kn clock budget) {q : ℝ≥0∞} (hq : longRun (mean charge) ≤ q)
+    (spare : costFn) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
+    (hp : ∀ t p, service t p + clock t p + (P * (source dep t p : ℝ≥0∞) + spare t p) ≤
+      slot t p + P * ENNReal.ofReal (edge p) + (skips t p + (D t p + charge t p))) :
+    incurred + (gross + earnedRate spare) ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
+      ((budget + (motion + jump)) +
+        (M * Direct.wireDebit dep τs cuts + q)) := by
+  have hs : gross ≤ earnedRate (fun t p => P * (source dep t p : ℝ≥0∞)) := by
+    simpa only [earnedRate,ENNReal.ofReal_one,one_mul] using fraction_rate dep c 1 hR
+  exact receiver_add_earned dep la c hk τs cuts hR hb clock charge htime hq _
+    ((add_le_add hs le_rfl).trans (earned_add _ spare)) edge hi hp
+
+include hR hb in
+/-- Charge the positive part and retain the opposite part as a credit.
+The lower credit rate and the upper charge rate can be dependent. -/
 theorem receiver_add_signed (pairs : ℕ) {q : ℝ≥0∞} (hq : longRun (mean charge) ≤ q)
     (spare : costFn) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
     (hp : ∀ t p, service t p + (P * (source dep t p : ℝ≥0∞) + spare t p) ≤
@@ -897,13 +913,25 @@ theorem receiver_add_signed (pairs : ℕ) {q : ℝ≥0∞} (hq : longRun (mean c
     incurred + (gross + earnedRate spare) ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
       ((probeTimingRate dep la c kn pairs + (motion + jump)) +
         (M * Direct.wireDebit dep τs cuts + q)) := by
-  have hs : gross ≤ earnedRate (fun t p => P * (source dep t p : ℝ≥0∞)) := by
-    simpa only [earnedRate,ENNReal.ofReal_one,one_mul] using fraction_rate dep c 1 hR
-  refine receiver_add_earned dep la c hk τs cuts hR hb (fun _ _ => 0) charge
-    (probe_split dep la c hk hR pairs) hq _ ((add_le_add hs le_rfl).trans (earned_add _ spare))
-    edge hi fun t p => ?_
+  refine receiver_add_balance dep la c hk τs cuts hR hb (fun _ _ => 0) charge
+    (probe_split dep la c hk hR pairs) hq spare edge hi fun t p => ?_
   rw [add_zero]
   exact hp t p
+
+include hR hb in
+/-- Put the measured receiver interval on the same side as the service
+charge before subtracting credit. Only the device and schedule allowance
+is separated from that balance. -/
+theorem receiver_add_clock (pairs : ℕ) (ha : 0 < a)
+    {q : ℝ≥0∞} (hq : longRun (mean charge) ≤ q)
+    (spare : costFn) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
+    (hp : ∀ t p, service t p + clockAt t p + (P * (source dep t p : ℝ≥0∞) + spare t p) ≤
+      slot t p + P * ENNReal.ofReal (edge p) + (skips t p + (D t p + charge t p))) :
+    incurred + (gross + earnedRate spare) ≤ (Z).avgExpectedCost unifiedMeasure (unifiedWorld dep) la c +
+      ((fixed pairs a + (motion + jump)) +
+        (M * Direct.wireDebit dep τs cuts + q)) :=
+  receiver_add_balance dep la c hk τs cuts hR hb clockAt charge
+    (splitTiming_bounds dep la c hk pairs hR ha) hq spare edge hi hp
 
 include hb hR in
 /-- Use a bound on all three frame objectives independently of the

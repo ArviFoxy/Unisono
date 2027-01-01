@@ -766,6 +766,26 @@ local notation "slow" => dep.rate / Real.exp maxClockLogRate
 local notation "drain" => tightHardLatencyCap dep kn
 
 include hk in
+private theorem settled_frames_le (T : Time) {n N : ℕ} (hN : n ≤ N)
+    (he : ∀ i < n, (W).source.capture i + drain < T) :
+    n ≤ neverPlayed (F r) N + crossings (F r) (speakerSampleCount dep p r T) := by
+  exact settled_count (F r) n N (speakerSampleCount dep p r T) hN (by
+    intro i hi k hk'
+    obtain ⟨x,_,hx,_,_,_,hxi,_⟩ := hk'
+    have hl := unifiedTightSolution_played_sample_lag_le dep la c hk p r hx hxi
+    have ht : ((W).speaker r).out k < T := by
+      linarith only [he i hi, hl, tightSpeakerHardLatencyCap_le dep r kn,
+        div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos]
+    apply lt_of_not_ge
+    intro h
+    have hu : T ≤ ((W).speaker r).out (speakerSampleCount dep p r T) :=
+      Nat.find_spec (exists_out_ge dep p r T)
+    exact ht.not_ge (hu.trans (((W).speaker r).out_strictMono.monotone h))) (by
+    intro k x y hx hy
+    have ha := adjacent dep la c hk p r hx hy
+    exact ⟨ha.2.1,by linarith only [ha.2.2,hk.speedBound_lt_one]⟩)
+
+include hk in
 /-- All sufficiently old source frames are either never played or
 already assigned to a continuous output step. The last drain interval
 is left out, including any step that might first play after T. -/
@@ -787,21 +807,7 @@ private theorem old_frames_le (T : Time) {N : ℕ}
   have hN : n ≤ N := le_of_not_gt fun h => (Nat.lt_irrefl N)
     (hn N (lt_of_le_of_lt (le_add_of_nonneg_right (tightHardLatencyCap_pos dep kn).le) (he N h)))
   refine (Nat.le_ceil _).trans ?_
-  have hc := settled_count (F r) n N (speakerSampleCount dep p r T) hN (by
-    intro i hi k hk'
-    obtain ⟨x,_,hx,_,_,_,hxi,_⟩ := hk'
-    have hl := unifiedTightSolution_played_sample_lag_le dep la c hk p r hx hxi
-    have ht : ((W).speaker r).out k < T := by
-      linarith only [he i hi, hl, tightSpeakerHardLatencyCap_le dep r kn,
-        div_pos (Real.exp_pos maxClockLogRate) dep.rate_pos]
-    apply lt_of_not_ge
-    intro h
-    have hu : T ≤ ((W).speaker r).out (speakerSampleCount dep p r T) :=
-      Nat.find_spec (exists_out_ge dep p r T)
-    exact ht.not_ge (hu.trans (((W).speaker r).out_strictMono.monotone h))) (by
-    intro k x y hx hy
-    have ha := adjacent dep la c hk p r hx hy
-    exact ⟨ha.2.1,by linarith only [ha.2.2,hk.speedBound_lt_one]⟩)
+  have hc := settled_frames_le dep la c hk p r T hN he
   exact_mod_cast hc
 
 /-! Count covered frames against the plays that can actually cross them.
@@ -873,6 +879,53 @@ private theorem crossings_le_plays (K : ℕ) :
   rw [← mul_add]
   exact mul_le_mul_of_nonneg_left (add_le_add le_rfl
     (show active K ≤ 1 by unfold active; split <;> norm_num)) (zero_le_one.trans hv)
+
+theorem capture_end (T : Time) : ∃ n, T ≤ (W).source.capture n := by
+  refine ⟨sampleBudget dep T, le_of_not_gt fun h => ?_⟩
+  exact (Nat.lt_irrefl (sampleBudget dep T)) (Nat.cast_lt.mp
+    ((unifiedWorld_capture_lt_bound dep p h).trans_le (Nat.le_ceil _)))
+
+variable (kn) in
+/-- Count each source frame captured before T once if a continuous step
+ever crosses it. The covering step may still be in the drain interval. -/
+def heardFrames (T : Time) : ℕ :=
+  let N := Nat.find (capture_end dep p T)
+  N - neverPlayed (F r) N
+
+variable (kn) in
+/-- A single endpoint and the largest possible trailing capture window.
+This constant is paid once per speaker, independently of the horizon. -/
+def crossingEdge : ℝ := ↑(sampleBudget dep drain) + 1
+
+include hk in
+theorem heardFrames_le_plays (T : Time) :
+    RequestBuffer.crossingSlots kn.speedBound (heardFrames dep la c kn p r T) ≤
+      (∑ k ∈ range (speakerSampleCount dep p r T), if (F r k).isSome then (1:ℝ) else 0) +
+        crossingEdge dep kn := by
+  let N := Nat.find (capture_end dep p T)
+  let L := sampleBudget dep drain
+  have hspan : drain ≤ Real.exp (-maxClockLogRate) * ((L : ℝ) / dep.rate) := by
+    rw [Real.exp_neg, inv_mul_eq_div, le_div_iff₀ (Real.exp_pos _), le_div_iff₀ dep.rate_pos]
+    exact (show drain * Real.exp maxClockLogRate * dep.rate =
+      dep.rate * Real.exp maxClockLogRate * drain by ring).le.trans (Nat.le_ceil _)
+  have he (i : ℕ) (hi : i < N - L) : (W).source.capture i + drain < T := by
+    have h := (unifiedWorld_capture_sub_bounds dep p (Nat.le_add_right i L)).1
+    rw [Nat.cast_add, add_sub_cancel_left] at h
+    exact (add_le_of_le_sub_left (hspan.trans h)).trans_lt
+      (not_le.mp (Nat.find_min (capture_end dep p T) (show i + L < N by omega)))
+  have h := settled_frames_le dep la c hk p r T (Nat.sub_le N L) he
+  have ht : heardFrames dep la c kn p r T ≤
+      crossings (F r) (speakerSampleCount dep p r T) + L := by
+    change N - neverPlayed (F r) N ≤ _
+    omega
+  have hr := Nat.cast_le (α := ℝ) |>.mpr ht
+  rw [Nat.cast_add] at hr
+  have hs := hk.speedBound_nonneg
+  change (heardFrames dep la c kn p r T : ℝ) / (1+kn.speedBound) ≤ _
+  rw [div_le_iff₀ (by positivity : 0 < 1+kn.speedBound)]
+  unfold crossingEdge
+  linarith only [hr,crossings_le_plays dep la c hk p r (speakerSampleCount dep p r T),
+    mul_nonneg hs (Nat.cast_nonneg (α := ℝ) L)]
 
 include hk in
 /-- Two simultaneous lower bounds on the number of source frames never

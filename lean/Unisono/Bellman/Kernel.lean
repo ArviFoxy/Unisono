@@ -1881,6 +1881,17 @@ with its wire credit. Elsewhere split stale slots off for the probe proof. -/
 def afterProbes (covered : Bool) (quota blocks issued late idle stale : Nat) : Nat :=
   demand quota blocks issued late (if covered then idle + stale else idle)
 
+/-- On routes already charged for every block, the wire payment
+covers the quota and the rounding difference together. On other
+routes retain only the count certified by the receiver input test. -/
+def shortDemand (full : Bool) (quota block blocks issued late idle : Nat) : Nat :=
+  if full then 0 else demand quota blocks issued late idle + blocks * (block - quota)
+
+/-- Distinct source frames reached by continuous playback imply this
+many commands, up to a horizon boundary independent of duration. -/
+def crossingSlots (u : K) (heard : Nat) : K :=
+  sDiv (AlgScalar.ofNat heard) (sAdd s1 u)
+
 /-- Shift the capture boundary by enough time for delivery and the
 earliest request for any sample in the speaker block. Analysis only. -/
 def lag (cfg : AlgConfig H R K) (r : Fin R) (τ : K) : K :=

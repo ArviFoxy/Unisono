@@ -7037,6 +7037,151 @@ The resolution changes the sampled deadlines, cutoffs and reserves.
 Lean proves the symbolic inequalities over the reals. The Float
 calculations do not certify savings or measure actual playback.
 
+#### Paying for clock error with playback on the same route
+
+The wire estimate charges every block in full on a remote route whose
+base round trip exceeds the largest clipped cutoff. This can pay for
+every miss on that route. If the receiver actually plays, the proof
+can use some of that allowance for synchronization. The physical
+round trip is available only in the proof and the offline evaluator.
+
+[`heardFrames_le_plays`](../lean/Unisono/Bellman/Output.lean) counts a
+source frame captured before T once if any continuous playback step
+crosses it. A jump over it earns nothing. A second crossing earns
+nothing extra. Let Hⱼ denote this count and u the allowed deviation
+from unit speed. For each speaker,
+
+    Hⱼ / (1 + u) ≤ played output slots before T + ceil(f exp(maxClockLogRate) × drain) + 1.
+
+Here drain is the proved latency cap. The last two terms account for
+late crossings and the endpoint of a playback step. They are fixed
+for the deployment and controller, so their cost per second tends
+to zero. Simulated windows use the same first crossings as the
+timing score, including those resolved during the extended drain.
+
+Use the same deadline and cutoff in the wire and probe bounds.
+On a route charged in full, set service demand to zero and credit
+Hⱼ / (1 + u). For each other speaker, let N be the number of blocks,
+B the frames per block and m the whole-slot quota. Let I count
+commands guaranteed by the feedback test, L the frames in late
+originals and A the selected fresh opportunities without a guaranteed
+command. W is the wire charge in frame units, including L. Set
+
+    demand = min(N m, I + L + A) + N (B − m)
+    credit = I + W.
+
+Choose any positive split a. The fixed sync price is
+c.sync × (1 + a) × ProbeBand.base. The remaining clock charge Q
+is c.sync × (1 + 1/a) times the accrued receiver energy on the
+first covering steps, with the same speaker normalization and
+simultaneous listener count as [the timing proof](../lean/Unisono/Bellman/Timing.lean).
+For P = c.missed / R, [`clockBalance`](../lean/Unisono/Bellman/RequestBuffer.lean)
+forms a single pair on the whole room before averaging over draws,
+
+    net   = P × Σⱼ (demandⱼ − creditⱼ) + Q
+    due   = max(0, net)
+    spare = max(0, −net).
+
+[`clockCost_le`](../lean/Unisono/Bellman/RequestBuffer.lean) also gives a
+simpler upper bound. Only the routes still short of full wire payment
+can incur an exposure charge. The remaining clock term uses all the
+first covers on the fully paid routes together.
+
+    loose = P × Σ_short (A + N (B − m)) + max(0, Q − P × Σ_full Hⱼ / (1 + u)).
+
+Let U_joint be the limsup of the prior integral of due divided by T,
+and V_joint the corresponding liminf for spare. The integral and
+division precede the horizon limit. [`controller_add_clock_le`](../lean/Unisono/Bellman/Transit.lean)
+gives the sufficient savings test
+
+    joint budget = G_full − D_wire − H − C_common − callback cost bound
+                   − c.sync × (1 + a) × ProbeBand.base
+    U_joint < joint budget + V_joint.
+
+The theorem is an inequality over the full prior. The strict test
+remains open. [`settledBetween_add_clock_le` and `excess_le_clock`](../lean/Unisono/Bellman/Transit.lean)
+use the same payment for the settled part of `betweenLoss`. The
+comparison to any admissible policy still includes unsettled decisions.
+
+The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
+At 160 ms, 2.571 ms and two proof retries on the 13-pair grid, it
+charges **7,692.15** fixed sync units/s and **151.53** units/s for
+each ms² of receiver energy per second. The budget of **5,460.80**
+would cover 36.04 ms² per second if service and credit canceled.
+This energy measures the interval used by the proof. The actual
+squared synchronization error can be much smaller.
+
+| Profile | Positive budgets on 280 settings | Largest joint budget per second |
+|---|---:|---:|
+| Unit | 97 | 11,732.35 |
+| HiFi | 43 | 4,184.34 |
+| Live | 26 | 3,170.54 |
+| LipSync | 0 | −233,188.55 |
+| Monitor | 0 | −65,428.59 |
+| Video | 0 | −42,324,129.70 |
+| Smooth | 26 | 3,162.39 |
+| Stage | 0 | −95,735.30 |
+
+On the finer HiFi grid 177 of 1,050 budgets are positive. The 17
+positive scheduled margins above use a different residual. Neither
+count estimates the fraction of draws with successful playback.
+A negative budget means the proof would need additional credit or
+a tighter charge. These diagnostics leave the target weight region
+unchanged.
+
+For the four profiles with no positive budget, this calculation
+would still run out of room if the probe and synchronization charges were zero.
+The 48 kHz silence reference is 48,000 units/s. One term in
+[`timingCharges`](../lean/Unisono/Bellman/Kernel.lean) already
+exceeds it. The right column shows the corresponding term on one
+12-second cold start with seed 0. The simulation has no bearing
+on the validity of the long-run bound.
+
+| Profile | Term | Allowance per second | Replay per second |
+|---|---|---:|---:|
+| LipSync | Target tracking | 241,367.84 | 364.28 |
+| Video | Target tracking | 42,297,770.94 | 4,352.57 |
+| Monitor | Latency | 58,888.30 | 4,307.91 |
+| Stage | Latency | 86,370.74 | 15,705.99 |
+
+These are coarse finiteness bounds. Tracking uses the extremes
+of the allowed delay interval. Latency uses the smaller of the
+absolute delay guard and a bound on playback commands. To make
+progress here the proof needs to use how the controller distributes
+delay over time. Tightening the probe failure probability alone
+cannot close these four deficits.
+
+To check the balance on individual draws, run each seed from 0 through 63.
+
+```sh
+for seed in $(seq 0 63); do
+  lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --cdf-pairs 13 \
+    --warm 40 --history 0 --seed "$seed" --runs 1 --seconds 12 --drain 3 --windows
+done
+```
+
+Read `ClockBalance` at `deadlineMs=160.000000 gate=3/14` alongside
+`Playback`. The credit is part of the proof. It never changes the
+playback score. At this setting the 64 draws had zero due and mean
+spare credit of 19,820.58 units/s. The simpler upper bound `loose`
+averaged 146.95 units/s and reached 1,309.85 units/s on seed 29.
+Bounding its full-prior rate below the budget would suffice without
+using any spare credit. These finite windows cannot establish that
+inequality. Rare failures and the behavior over long horizons still
+matter.
+
+On seed 16, both routes were charged in full. The 1,151,994 distinct
+speaker-frame pairs earned 47,959.78 units/s.
+The receiver clock charge was 11,626.58 units/s. It exceeded the
+5,460.80 budget on its own, yet the joint calculation returned zero
+due and 36,333.20 spare. On seed 11, neither route was charged in
+full. The 274.78 units/s of spare service covered 1.66 of clock cost.
+
+On seed 0, 6.71% of the output slots were silent despite zero due.
+The wire estimate had already allowed for losing both streams.
+Even a proof of savings would leave open how close the controller
+comes to the best admissible policy.
+
 #### Playback opportunities on the warmed HiFi draws
 
 Repeating the warmed HiFi command on seeds 32 through 63 gives a
@@ -7077,6 +7222,19 @@ constraints opened another 3,282 slots. Including the skips gives
 a timing check or a missing resampling window even if packets arrive.
 These counts do not identify how many losses a different buffer
 schedule or a different timing estimator would prevent.
+
+The sender also had limited alternatives in this replay. To check,
+run the seed 0 window above at the default grid size and add either
+`--price-epoch N` or `--price-rise N`, for N from 1 through 5.
+Nine of the ten tests returned the issued schedule. The only change
+came from `--price-epoch 5` at 50.035 s. Both speakers' commanded
+delays rose from 924.8 to 1,692.8 ms in that alternative. Their
+combined miss count rose from 77,311 to 151,032. The extra 73,721
+silent slots were attributed to timing. The 76,729 silent slots
+attributed to unavailable audio and the longest gap were unchanged.
+The alternative cost 3,104.37 more units per speaker-second in this
+window. This prices one decision on one trajectory. The test gives
+no lower bound on what an earlier change in buffer policy could save.
 
 None of the 64 draws had silent slots attributed to a missing clock
 estimate or any slots charged to `toProbes`. To exercise the clock

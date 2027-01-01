@@ -660,6 +660,7 @@ structure SpeakerScore where
   exitBreak : Bool := false
   pendingRough : Bool := false
   coveredSeconds : Float := 0
+  heardFrames : Nat := 0
   probeEnergy : Float := 0
   receiverEnergy : Float := 0
   excessEnergy : Float := 0
@@ -693,6 +694,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
     (path : Float := 0) : SpeakerScore := Id.run do
   let mut first := FloatArray.empty
   let mut coveredSeconds := 0.0
+  let mut heardFrames := 0
   let mut probeEnergy := 0.0
   let mut receiverEnergy := 0.0
   let mut excessEnergy := 0.0
@@ -809,6 +811,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
         if w.inside start then
           let dt := cap.time (n+1) - start
           coveredSeconds := coveredSeconds + dt
+          heardFrames := heardFrames + 1
           if 0 < radii.size then
             probeEnergy := probeEnergy + dt * ProbeBand.energy
               radii[k/out.block]! radii[(k+1)/out.block]!
@@ -825,7 +828,7 @@ def scoreSpeaker (rate : Float) (cap out : Timeline) (ys : FloatArray) (w : Wind
             if 0 < ceiling && ceiling ≤ max l h then atCeiling := atCeiling + dt
   -- Check the integer counting lemma before scaling by clockExcess.
   -- Each completed gap has at least one mute to pay for its last step.
-  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,probeEnergy,
+  return ⟨first,rough,muted,muteRuns,longestMute,skipped,breaks,exitBreak,charged,coveredSeconds,heardFrames,probeEnergy,
     receiverEnergy,excessEnergy,senderEnergy,atCeiling,delay,uncertainty,clock,drop,capSum,carry,
     valid && completed ≤ muted + carry,prefixMissed,prefixSkipped,prefixLast,ground,frameFrontier last,
     directedAt,path⟩
@@ -4164,6 +4167,11 @@ private def transitGates (pi τ : Float) (pairs : Nat) : Transit.Gates Float :=
     (z, best (Transit.forwardShare z))
   ⟨best 1, steps⟩
 
+/-- Per-speaker cutoff shared by the population sweep and the replay.
+Only the analysis sees these cutoffs and the physical round trip. -/
+private def probeCut (maxRtt d : Float) (steps i : Nat) : Float :=
+  min maxRtt (d * steps.toFloat / (steps.toFloat+1)) * ((i+1).toFloat / steps.toFloat)
+
 /-- The same physical handover under two packet indices. The fixed
 index is the block number. No state or messages are changed. -/
 structure DirectAudit where
@@ -4200,6 +4208,8 @@ structure ReceiptAudit where
   direct : DirectAudit := {}
   -- True only for a remote beyond every cutoff in the wire calculation.
   coveredRoute : Bool := false
+  -- Offline inputs to the clipped delivery calculation, absent for a local speaker.
+  route : Option (Float × Float) := none
   blocks : Nat := 0
   timely : Nat := 0
   kernelLate : Nat := 0
@@ -4500,6 +4510,8 @@ def callbackCount (lo hi bs : Nat) : Nat :=
 /-- Counts in one speaker's scored output window. A missed device deadline
 precludes playback at that slot regardless of the sender's decision. -/
 structure OutputGaps where
+  -- The first covering step for these source frames can occur during drain.
+  heardFrames : Nat
   slots : Nat
   muted : Nat
   skipped : Nat
@@ -4523,6 +4535,11 @@ structure OutputGaps where
   erasedPlays : Nat
   unseenPrefix : Nat
 
+/-- Only frame coverage changes when settling later crossings.
+Keep all output counts and the receiver audit at the original horizon. -/
+def OutputGaps.replay (old new : OutputGaps) : OutputGaps :=
+  {old with heardFrames := new.heardFrames}
+
 def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
   g.slots > 0 && g.muted == 0 && g.skipped == 0 && g.breaks == g.exitBreak.toNat
 
@@ -4530,7 +4547,7 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
     (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0)
     (checked : CallbackAudit := {}) (callbacks : Nat := 0)
     (playback : Playback := {}) (unseen : Nat := 0) : OutputGaps :=
-  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,
+  ⟨s.heardFrames,slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,
     playback.buffer.extra,callbackBill,serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
     playback.peakDraw,playback.erasedPlays,unseen⟩
 
@@ -5292,7 +5309,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       let covered := h != cfg.sender && decide (maxRtt < rtt)
       unless !covered || direct.onTimeShare == direct.original.toFloat do
         throw "A path above the last cutoff lost its full wire credit"
-      receipts := {receipts with direct, coveredRoute := covered}
+      let route := if h == cfg.sender then none else some (maxRtt,rtt)
+      receipts := {receipts with direct, coveredRoute := covered, route}
       for j in [:cutoff] do
         let handed := world.cap.callbacks[j]!.atT
         let (_,visible,mature) := claims.counts.getD j (0,0,0)
@@ -8851,6 +8869,27 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
   check (rttNetworkScore (2*med) == 0 && rttScoreGain == (0 : Float))
     "a constant RTT response cannot reveal network impairment"
 
+private def testFrameSettlement (line early : Timeline) (w : Window)
+    (check : Bool → String → IO Unit) : IO Unit := do
+  let replay := scoreSpeaker 1 line line (floats [0,1,-1,3,1,2]) w
+  let drain := scoreSpeaker 1 line line (floats [0,1,2,3,4,5,6]) w
+  let atEnd := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) w
+  let after := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) {w with drain := 3}
+  let past := scoreSpeaker 1 line line (floats [0,1,-1,3,4,5,-1,-1]) w
+  check (frameFrontier (-1 : Float) == 0 && frameFrontier (5.1 : Float) == 6 &&
+      atEnd.pendingFrames line w == 1 && after.first[5]! == 7 && after.pendingFrames line w == 0 &&
+      past.pendingFrames line w == 0 && ({} : SpeakerScore).pendingFrames early w == 8 &&
+      ({} : SpeakerScore).pendingFrames early {w with warm := 2} == 4)
+    "an unseen step starting at the last integer can add a cover, earlier holes cannot"
+  let beforeDrain := outputGaps atEnd 6 1 0 default
+  let settled := beforeDrain.replay (outputGaps after 6 0 0 default)
+  check (beforeDrain.heardFrames == 0 && settled.heardFrames == 1 &&
+    settled.late == 1 && settled.muted == beforeDrain.muted)
+    "a later first cover updates frame credit without changing output accounting"
+  check (!replay.crossed 0 && replay.crossed 1 && replay.first[2]! == 5 && !replay.crossed 2 &&
+    drain.crossed 5 && drain.first[6]! == 6 && !drain.crossed 6)
+    "the crossing count excludes old ground and a step ending exactly at stop"
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -8907,19 +8946,7 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (w.firstScoredBlock early == 0 && ({w with warm := 2}).firstScoredBlock early == 1 &&
     ({w with warm := 3}).firstScoredBlock early == 2)
     "include pre-origin capture on full prefixes and include exact warm-up boundaries"
-  let replay := scoreSpeaker 1 line line (floats [0,1,-1,3,1,2]) w
-  let drain := scoreSpeaker 1 line line (floats [0,1,2,3,4,5,6]) w
-  let atEnd := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) w
-  let after := scoreSpeaker 1 line line (floats [-1,-1,-1,-1,-1,-1,-1,5,6]) {w with drain := 3}
-  let past := scoreSpeaker 1 line line (floats [0,1,-1,3,4,5,-1,-1]) w
-  check (frameFrontier (-1 : Float) == 0 && frameFrontier (5.1 : Float) == 6 &&
-      atEnd.pendingFrames line w == 1 && after.first[5]! == 7 && after.pendingFrames line w == 0 &&
-      past.pendingFrames line w == 0 && ({} : SpeakerScore).pendingFrames early w == 8 &&
-      ({} : SpeakerScore).pendingFrames early {w with warm := 2} == 4)
-    "an unseen step starting at the last integer can add a cover, earlier holes cannot"
-  check (!replay.crossed 0 && replay.crossed 1 && replay.first[2]! == 5 && !replay.crossed 2 &&
-    drain.crossed 5 && drain.first[6]! == 6 && !drain.crossed 6)
-    "the crossing count excludes old ground and a step ending exactly at stop"
+  testFrameSettlement line early w check
   let prefixScore := scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) w
   check (prefixScore.muted == 2 && prefixScore.prefixMissed == 2 &&
     (scoreSpeaker 1 line early (floats [-1,-1,0,1,2,3,4,5]) {w with warm := 1}).muted == 0)
@@ -8972,7 +8999,12 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (close a.coveredSeconds 3) "covered duration excludes muted and skipped source frames"
   check (a.first[3]!.isNaN && close a.first[6]! (3+1/1.5)) "no cover across gaps"
   let b := scoreSpeaker 1 line line (floats [0.5,1.5,0.5,1.5]) w
-  check (close b.coveredSeconds 1) "repeated cover counts once"
+  check (close b.coveredSeconds 1 && b.heardFrames == 1 && a.heardFrames == 3)
+    "only first covers count, even across a gap"
+  check (close (RequestBuffer.crossingSlots (1/2 : Float) 3) 2 &&
+      RequestBuffer.shortDemand true 7 8 1 3 1 1 == 0 &&
+      RequestBuffer.shortDemand false 7 8 1 3 1 1 == 6)
+    "a fully paid block covers rounding, a short route still owes its rounding difference"
   check (close b.first[1]! 0.5 && b.skipped == 2) "first interpolated cover and repeated frames"
   let c := scoreSpeaker 1 line line (floats [0,1,-1,-1,4,5]) ⟨2,4,2⟩
   check (c.breaks == 0 && c.muted == 2 && c.skipped == 0) "a mute starting before the scored interval remains a miss"
@@ -10045,6 +10077,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     throw (IO.userError s!"Frame cost decreased during replay at seed {o.seed+i}")
   let costs := replayedCosts old.costs new.costs
   let accounts := trial.accounts.zipWith SpeakerAccount.replay extra.accounts
+  let gaps := trial.gaps.zipWith OutputGaps.replay extra.gaps
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
     pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
@@ -10052,7 +10085,7 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
   return ({trial with
-    result, addedFrameCost, accounts, visit := extra.visit,
+    result, addedFrameCost, accounts, gaps, visit := extra.visit,
     probeMoment := extra.probeMoment, receiverMoment := extra.receiverMoment,
     excessMoment := extra.excessMoment, senderMoment := extra.senderMoment, atCeiling := extra.atCeiling},replayed)
 
@@ -11139,6 +11172,66 @@ private def reportDecision (label : String) (request : PriceRequest) (seed : Nat
     s!"latency {mean fun t => w.latency * (diff t).latency} tracking {mean fun t => w.tracking * (diff t).tracking} " ++
     s!"roughness {mean fun t => w.roughness * (diff t).roughness} missed {mean fun t => w.missed * (diff t).missed}")
 
+/-- Keep the first-cover clock error and the commands on one history.
+A remote above a clipped cutoff is paid in full. Below it the old
+fraction is exact because wireFraction uses the cutoff only for that test. -/
+private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (Fin H) R Float)
+    (p : DerivedParams Float) (t : Trial) (w : Window) (pairs : Nat) : IO Unit := do
+  let deadlines := probeDeadlines p cfg.blockDur pairs
+  let some top := deadlines.getLast? | return
+  let quota := RequestBuffer.quota cfg.rate cfg.capBlock
+  let unitCost := p.weights.missed / ((max 1 R).toFloat * (w.stop-w.warm))
+  let clock := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 t.result.sharedClock.1
+  let le (x y : Float) := decide (x ≤ y) || agrees x y
+  for d in deadlines.filter (fun d => top / 2 ≤ d) do
+    for i in [:pairs+1] do
+      let mut full := 0
+      let mut demand := 0
+      let mut funds := 0.0
+      let mut heard := 0
+      let mut boundary := 0.0
+      let mut unpaid := 0
+      let mut checkDemand := 0
+      let mut checkFunds := 0.0
+      for g in t.gaps do
+        let a := g.checked.service
+        let r := a.receipts
+        let paid := r.route.any fun (cut,rtt) => decide (probeCut cut d (pairs+1) i < rtt)
+        let b := r.direct
+        let lost := cfg.capBlock * (b.blocks - b.original)
+        let idle := a.buffer.selected - a.buffer.stale - a.selectedForced
+        let wire := lost.toFloat + cfg.capBlock.toFloat * b.onTimeShare
+        demand := demand + RequestBuffer.shortDemand paid quota cfg.capBlock b.blocks a.forced lost idle
+        if paid then
+          full := full + 1
+          heard := heard + g.heardFrames
+          let credit := RequestBuffer.crossingSlots p.knobs.speedBound g.heardFrames
+          boundary := boundary + max 0 (credit - a.issued.toFloat)
+        else
+          unless !r.coveredRoute do throw (IO.userError "Clipping lost a previously paid route")
+          funds := funds + (a.forced.toFloat + wire)
+          unpaid := unpaid + idle + b.blocks * (cfg.capBlock-quota)
+        -- Independent check against the commands issued by the controller.
+        checkDemand := checkDemand + RequestBuffer.afterProbes paid quota b.blocks a.issued lost
+          a.buffer.freshIdle a.buffer.stale + b.blocks * (cfg.capBlock-quota)
+        checkFunds := checkFunds + a.issued.toFloat +
+          (if paid then (cfg.capBlock*b.blocks).toFloat else wire)
+      let credit := unitCost * RequestBuffer.crossingSlots p.knobs.speedBound heard
+      let service := unitCost * (demand.toFloat - funds)
+      let actual := unitCost * (checkDemand.toFloat - checkFunds)
+      let edge := unitCost * boundary
+      let due := ProbeBand.shortfall service clock credit
+      let spare := ProbeBand.shortfall credit 0 (service+clock)
+      let loose := unitCost * unpaid.toFloat + max 0 (clock-credit)
+      unless [clock,credit,due,spare,loose,edge].all (fun x => x.isFinite && 0 ≤ x) &&
+          due*spare == 0 && le due loose && le (actual+credit) (service+edge) &&
+          agrees (due+credit) (spare+service+clock) do
+        throw (IO.userError "Clipped wire and clock payments do not reconcile")
+      IO.println (s!"ClockBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
+        s!"full={full} heard={heard} shortNet={fmtF service 6} clock={fmtF clock 6} " ++
+        s!"credit={fmtF credit 6} due={fmtF due 6} spare={fmtF spare 6} " ++
+        s!"loose={fmtF loose 6} boundary={fmtF edge 6}")
+
 /-- Measure the room total on a single draw. Take the positive part
 before any average across draws. A warm window counts only its own
 source prefix increment, even for requests for older audio. -/
@@ -11516,6 +11609,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"skipFloor={q.skipFloor} information={q.information} weightedPerSec={fmtF saving 9}")
     if o.windows && freshCapacity cfg params then
       reportDeadlineBalance label (o.seed+i) cfg params t w
+      reportClockBalance label (o.seed+i) cfg params t w o.cdfPairs
     reportQuality label (o.seed+i) R (w.stop-w.warm) t.result
     reportPlayback label objective (o.seed+i) prices t (pending t)
     if o.scoreAs.isSome then reportSpeakers label objective (o.seed+i) R prices t (pending t)
@@ -12028,7 +12122,7 @@ private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams
 and beacon waits. The grid only selects proof budgets. -/
 private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (gates : Vector (Transit.Gates Float) R)
-    (transit : Fin R → Float) (pairs : Nat) (fast available beforeProbes : Float) : IO Unit := do
+    (transit : Fin R → Float) (pairs : Nat) (fast available beforeProbes beforeJoint : Float) : IO Unit := do
   let (z,slope) := ordinaryCutoffs cfg p d
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
@@ -12041,8 +12135,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let slow := cfg.rate / Float.exp maxClockLogRateK
   let old := avg fun r => Transit.directedLate pi (transit r) (gates.get r) pairs
   let gated := Vector.ofFn fun i : Fin (pairs+1) =>
-    let g (r : Fin R) := min (gates.get r).longest (d * steps / (steps+1)) *
-      ((i.val+1).toFloat / steps)
+    let g (r : Fin R) := probeCut (gates.get r).longest d (pairs+1) i.val
     let wire := avg fun r => Transit.directedLate pi (transit r) ((gates.get r).clip (g r)) pairs
     let band := avg fun r => ProbeGrid.pathBand pi (g r) (gates.get r).longest pairs
     let delta := slow * (wire-old)
@@ -12081,7 +12174,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
-      unless n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
+      let budget := beforeJoint - p.weights.missed*(delta + fast*share)
+      unless budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
           (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
@@ -12101,7 +12195,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
         s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
         s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - moved).toFloat) 3} moved {moved} " ++
-        "(full source, service, spare credit and excess clock cost open)")
+        s!"joint budget {fmtF budget 6} (full source, service and clock balance open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,
@@ -12705,7 +12799,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       for d in ds.filter (fun d => top / 2 ≤ d) do
         if usable && ProbeGrid.admits cfg params start (ProbeGrid.exchangePrice params d) then
           reportProbeDelay cfg params label pi d gatesBySpeaker (o.transit cfg) pairs
-            fast (gross-price-erased) beforeProbes
+            fast (gross-price-erased) beforeProbes (missed*(slow-price) - (fixed+baseCost))
     for d in ([cfg.blockDur] ++ covered.toList ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then

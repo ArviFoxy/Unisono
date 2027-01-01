@@ -1751,6 +1751,267 @@ theorem receiver_add_sourceBalance (pairs : ℕ) :
   receiver_add_sourceBalanceFor dep la c hk τs ht hf hR hb cuts pairs forced
     (Service.forcedAt_command dep la c hk)
 
+section Clock
+variable (ratio : ℝ)
+local notation "wide" j:max => ProbeGrid.covered dep j (Transit.Gates.longest (cuts j)) p
+local notation "padN" => (blocks dep t * (B - m))
+local notation "endpoint" => ENNReal.ofReal (crossingEdge dep kn)
+local notation "extra" => ((R : ℝ≥0∞) * endpoint)
+local notation "timing" => ProbeBand.clockPrefix dep la c kn ratio
+
+/-- The full wire payment absorbs demand and rounding on a long route.
+Only the actual first covers supply credit there. On shorter routes
+use the same feedback guarantees and wire fractions as sourceBalance. -/
+def clockDemand (j : Fin R) :=
+  shortDemand (decide (wide j)) m B (blocks dep t) (n (forced p) j) (original t j p)
+    (unconfirmedFresh dep la c hk τs t j p)
+
+def clockFunds (j : Fin R) : ℝ≥0∞ :=
+  if wide j then ENNReal.ofReal (crossingSlots kn.speedBound (heardFrames dep la c kn p j t))
+  else (n (forced p) j : ℝ≥0∞) + (wireAt t) j p
+
+local notation "want" => clockDemand dep la c hk τs cuts t p
+local notation "haveAt" => clockFunds dep la c hk τs cuts t p
+local notation "debit" => unitP * ((∑ j, want j : ℕ) : ℝ≥0∞)
+local notation "paidIn" => unitP * (∑ j, haveAt j)
+
+/-- The same price for all speakers and one positive part for the room.
+Neither sign is taken after averaging over deployments or horizons. -/
+def clockBalance : ℝ≥0∞ × ℝ≥0∞ :=
+  (debit + timing t p - paidIn, paidIn - (debit + timing t p))
+
+def clockCost := longRun fun s => ∫⁻ w,
+  (clockBalance dep la c hk τs cuts s w ratio).1 ∂unifiedMeasure
+
+def clockCredit := Balance.earnedRate fun s w =>
+  (clockBalance dep la c hk τs cuts s w ratio).2
+
+private theorem heard_le_commands (j : Fin R) :
+    ENNReal.ofReal (crossingSlots kn.speedBound (heardFrames dep la c kn p j t)) ≤
+      (n (actual p) j : ℝ≥0∞) + endpoint := by
+  have h := heardFrames_le_plays dep la c hk p j t
+  refine (ENNReal.ofReal_le_ofReal h).trans (ENNReal.ofReal_add_le.trans (add_le_add ?_ le_rfl))
+  rw [← ENNReal.ofReal_natCast]
+  refine ENNReal.ofReal_le_ofReal ?_
+  rw [issueCount,Nat.cast_sum]
+  refine sum_le_sum fun k _ => ?_
+  rw [commandPosition_played dep la c hk]
+  unfold actualAt
+  split <;> cases commandPosition dep la c hk p j k <;> simp
+
+private theorem route_payment (j : Fin R) :
+    ((cap (actual p) j + padN : ℕ) : ℝ≥0∞) + haveAt j ≤
+      (want j : ℝ≥0∞) + (((n (actual p) j : ℝ≥0∞) + (wireAt t) j p) + endpoint) := by
+  by_cases hg : wide j
+  · rw [clockFunds,ite_eq_left hg, add_right_comm _ ((wireAt t) j p), add_comm _ ((wireAt t) j p)]
+    refine le_add_left (add_le_add ?_ (heard_le_commands dep la c hk t p j))
+    have hq : cap (actual p) j ≤ blocks dep t * m := min_le_left ..
+    have he (k : ℕ) : Direct.chosen dep la c hk τs cuts j k p = 1 :=
+      Direct.wireCharge_full dep j (τs j) k _ _ p hg.1 hg.2
+    rw [blockPrice]
+    simp only [he,sum_const,card_range,nsmul_eq_mul,mul_one,← Nat.cast_mul]
+    exact Nat.cast_le.mpr ((Nat.add_le_add_right hq _).trans_eq
+      (by rw [← Nat.mul_add,Nat.add_sub_of_le (quota_le dep),Nat.mul_comm]))
+  have h := (cap_mono dep la c hk τs cuts t p (y := actual p)
+    (Service.forcedAt_command dep la c hk p) j).2
+  have he : want j = cap (forced p) j + padN := by
+    simp only [clockDemand,shortDemand,cappedFor,afterProbes,hg,decide_false,Bool.false_eq_true,
+      ite_false,unconfirmedFresh]
+  rw [clockFunds,ite_eq_right hg,he]
+  simp only [← add_assoc]
+  refine le_add_right (add_le_add ?_ le_rfl)
+  rw [← Nat.cast_add,← Nat.cast_add]
+  exact Nat.cast_le.mpr (by omega)
+
+private theorem room_payment :
+    request (actual p) + paidIn ≤ debit + (funds (actual p) + unitP * extra) := by
+  have h := sum_le_sum (s := univ) fun j _ => route_payment dep la c hk τs cuts t p j
+  simp only [Nat.cast_add,sum_add_distrib,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul] at h
+  rw [Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc _ _ (∑ j, (wireAt t) j p)]
+  simp only [Nat.cast_add, Nat.cast_sum,rounding,← mul_add]
+  simp only [sum_const,card_univ,Fintype.card_fin,Nat.cast_mul,nsmul_eq_mul] at h ⊢
+  exact mul_le_mul_right h (Balance.unitPrice R c)
+
+private theorem funds_bound :
+    paidIn ≤ unitP * (Balance.slots dep t p : ℝ≥0∞) +
+      unitP * (Balance.source dep t p : ℝ≥0∞) + unitP * extra := by
+  have hs (x : Mask) (j : Fin R) : n x j ≤ K p j t :=
+    (sum_le_sum (s := range (K p j t)) (fun k _ => Bool.toNat_le (x j k))).trans (by simp)
+  rw [← mul_add,← mul_add,Balance.slots,Balance.source,Nat.cast_sum,Nat.cast_sum]
+  refine mul_le_mul_right ?_ _
+  rw [show extra = ∑ _j : Fin R, endpoint by simp,← sum_add_distrib,← sum_add_distrib]
+  refine sum_le_sum fun j _ => ?_
+  rw [clockFunds]
+  split
+  · exact (heard_le_commands dep la c hk t p j).trans (add_le_add
+      (le_add_right (Nat.cast_le.mpr (hs _ _))) le_rfl)
+  refine le_add_right (add_le_add (Nat.cast_le.mpr (hs _ _)) ?_)
+  rw [blockPrice,Nat.cast_mul,mul_comm (blocks dep t : ℝ≥0∞)]
+  exact mul_le_mul_right ((sum_le_sum (fun _ _ => Direct.wireCharge_le_one ..)).trans (by simp)) _
+
+include hR in
+private theorem clockFunds_finite : paidIn ≠ ⊤ :=
+  ne_top_of_le_ne_top (by
+    have := Balance.unitPrice_ne_top c hR
+    finiteness) (funds_bound dep la c hk τs cuts t p)
+
+local notation "netClock" => clockBalance dep la c hk τs cuts t p ratio
+local notation "targetSlots" => unitP * (ref t p : ℝ≥0∞)
+local notation "spareSlots" => unitP * (issued t p : ℝ≥0∞)
+local notation "staleCost" => c.missed * roomMean
+  (fun j w => (exposed dep la c hk τs cuts t j w : ℝ≥0∞)) p
+
+omit pop [DecidableEq H] [Fintype H] in
+private theorem add_clock {s i q base d l a u e w f ask clock due spare : ℝ≥0∞}
+    (hi : i ≠ ⊤) (hf' : f ≠ ⊤)
+    (hs : s + i + q ≤ base + d + l)
+    (hd : d + a + f ≤ ask + (i + w + e) + u)
+    (he : ask + clock + spare = f + due) :
+    s + clock + (q + a + spare) ≤ base + e + (l + (w + (due + u))) := by
+  apply (ENNReal.add_le_add_iff_right (ENNReal.add_ne_top.mpr ⟨hi,hf'⟩)).mp
+  calc
+    _ = (s+i+q) + (a+f) + (clock+spare) := by ac_rfl
+    _ ≤ base+d+l + (a+f) + (clock+spare) := add_le_add (add_le_add hs le_rfl) le_rfl
+    _ = base+l + (d+a+f) + (clock+spare) := by ac_rfl
+    _ ≤ base+l + (ask+(i+w+e)+u) + (clock+spare) := add_le_add (add_le_add le_rfl hd) le_rfl
+    _ = base+l+(i+w+e)+u + (ask+clock+spare) := by ac_rfl
+    _ = _ := by rw [he]; ac_rfl
+
+private theorem clock_demand_le :
+    targetSlots + unitP * (δ : ℝ≥0∞) + paidIn ≤
+      debit + (spareSlots + bill t p + unitP * extra) + staleCost := by
+  have hh := room_payment dep la c hk τs cuts t p
+  rw [Nat.cast_add,mul_add] at hh
+  have hd : targetSlots ≤ unitP * ((∑ j, cap (actual p) j : ℕ) : ℝ≥0∞) + staleCost := by
+    have h := mul_le_mul_right (Nat.cast_le (α := ℝ≥0∞) |>.mpr
+      (target_le_fresh dep la c hk τs cuts t p)) unitP
+    rw [Nat.cast_add,mul_add] at h
+    simp only [cappedFor,actual_idle,freshTarget,roomMean,Balance.unitPrice,mul_assoc,Nat.cast_sum] at h ⊢
+    exact h
+  refine (add_le_add (add_le_add hd le_rfl) le_rfl).trans ?_
+  rw [add_right_comm _ staleCost,add_right_comm _ staleCost]
+  exact add_le_add hh le_rfl
+
+include ht hf hR in
+private theorem clock_payment :
+    service t p + timing t p + (unitP * (Balance.source dep t p : ℝ≥0∞) + (netClock).2) ≤
+      unitP * (Balance.slots dep t p : ℝ≥0∞) +
+        unitP * ENNReal.ofReal (edge dep τs p + (R : ℝ) * crossingEdge dep kn) +
+        (skips t p + (bill t p + ((netClock).1 + staleCost))) := by
+  have h0 : 0 ≤ crossingEdge dep kn := by unfold crossingEdge; positivity
+  have hi : 0 ≤ edge dep τs p := sum_nonneg fun j _ => padCost_nonneg dep τs p j
+  rw [ENNReal.ofReal_add hi (mul_nonneg (Nat.cast_nonneg _) h0), ENNReal.ofReal_mul
+    (Nat.cast_nonneg _), ENNReal.ofReal_natCast,mul_add,
+    ← add_assoc (unitP * (Balance.slots dep t p : ℝ≥0∞))]
+  rw [prefix_eq dep c t p]
+  refine add_clock (ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR) (ENNReal.natCast_ne_top _))
+    (clockFunds_finite dep la c hk τs hR cuts t p) (payment dep la c hk τs ht hf t p)
+    (clock_demand_le dep la c hk τs cuts t p) ?_
+  simp only [clockBalance,add_tsub_eq_max,max_comm]
+
+include ht hf hR hb in
+/-- One residual for clock accuracy and command availability. Its
+opposite part is credited at its lower rate under the very same law. -/
+theorem receiver_add_clockBalance (pairs : ℕ) (hr : 0 < ratio) :
+    receiverPrefixRate dep la c (kn := kn) +
+      (gross + clockCredit dep la c hk τs cuts ratio) ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c +
+        ((splitTimingRate dep la c kn pairs ratio +
+          (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
+          (c.missed * Direct.wireDebit dep τs cuts + (clockCost dep la c hk τs cuts ratio +
+            c.missed * longRun (fun s => Erasure.expectedCount
+              (exposed dep la c hk τs cuts s))))) := by
+  let e := exposed dep la c hk τs cuts
+  let g := fun s w => (clockBalance dep la c hk τs cuts s w ratio).1
+  let f := fun s w => g s w + c.missed * roomMean (fun j w => (e s j w : ℝ≥0∞)) w
+  have hu := Balance.split_rate c f g e (exposed_measurable dep la c hk τs hb cuts)
+    (fun _ _ => le_rfl)
+  exact Balance.receiver_add_clock dep la c hk τs cuts hR hb f ratio pairs hr hu
+    (fun s w => (clockBalance dep la c hk τs cuts s w ratio).2)
+    (fun w => edge dep τs w + R * crossingEdge dep kn)
+    ((integrable_edge dep τs).add (integrable_const _))
+    (fun s w => clock_payment dep la c hk τs ht hf hR cuts s w ratio)
+
+
+include hR in
+theorem clockCredit_ne_top : clockCredit dep la c hk τs cuts ratio ≠ ⊤ := by
+  let y := fun s w => unitP * (Balance.slots dep s w : ℝ≥0∞) +
+    unitP * (Balance.source dep s w : ℝ≥0∞)
+  have hs := shift_rate y (fun s w => (W w).accruedCost ((Z).plays (W w) la) c s) 0 gross (by
+    intro s h w
+    rw [zero_mul,add_zero,← Balance.slot_eq dep la c]
+    exact add_le_add le_rfl (source_le dep c hR s w h.le))
+  rw [add_zero] at hs
+  have hu : longRun (fun s => ∫⁻ w,
+      (clockBalance dep la c hk τs cuts s w ratio).2 ∂unifiedMeasure) ≤
+      longRun (fun s => ∫⁻ w, y s w ∂unifiedMeasure) := by
+    have he : unitP * extra ≠ ⊤ :=
+      ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR)
+        (ENNReal.mul_ne_top (ENNReal.natCast_ne_top _) ENNReal.ofReal_ne_top)
+    refine Callback.drop_constant he fun s => ?_
+    refine (lintegral_mono (fun w => (tsub_le_self ..).trans
+      (funds_bound dep la c hk τs cuts s w))).trans ?_
+    rw [lintegral_add_right _ measurable_const,lintegral_const,measure_univ,mul_one]
+  exact ne_top_of_le_ne_top (ENNReal.add_ne_top.mpr
+    ⟨(unified_silence_avgExpectedCost_lt_top dep la c).ne,
+      ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top⟩)
+    ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans (hu.trans hs))
+
+/-- The same certified service is valid at every ratio. Once the
+wire is fully paid, there is no remaining service charge on that
+speaker and its actual first covers also reduce the clock charge. -/
+def shortExposure (j : Fin R) : ℝ≥0∞ :=
+  if wide j then 0 else ((unconfirmedFresh dep la c hk τs t j p + padN : ℕ) : ℝ≥0∞)
+
+variable (kn) in
+def heardCredit (j : Fin R) : ℝ≥0∞ :=
+  if wide j then ENNReal.ofReal (crossingSlots kn.speedBound (heardFrames dep la c kn p j t))
+  else 0
+
+local notation "unpaid" => shortExposure dep la c hk τs cuts t p
+local notation "cover" => heardCredit dep la c kn cuts t p
+
+include hb in
+private theorem shortExposure_le (j : Fin R) :
+    (want j : ℝ≥0∞) + cover j ≤ unpaid j + haveAt j := by
+  by_cases hg : wide j
+  · simp only [clockDemand,shortDemand,clockFunds,shortExposure,heardCredit,
+      hg,decide_true,ite_true,Nat.cast_zero]
+    exact le_rfl
+  simp only [clockDemand,shortDemand,clockFunds,shortExposure,heardCredit,
+    hg,decide_false,Bool.false_eq_true,ite_false,add_zero,Nat.cast_add]
+  rw [add_right_comm _ _ ((n (forced p) j : ℝ≥0∞) + (wireAt t) j p),add_comm
+    (unconfirmedFresh dep la c hk τs t j p : ℝ≥0∞)]
+  refine add_le_add ((Nat.cast_le.mpr (min_le_right ..)).trans ?_) le_rfl
+  rw [Nat.cast_add,Nat.cast_add]
+  exact add_le_add (add_le_add le_rfl (Direct.late_le_wire dep la c hk τs hb cuts t j p)) le_rfl
+
+include hb in
+theorem clockBalance_le :
+    (clockBalance dep la c hk τs cuts t p ratio).1 ≤
+      unitP * (∑ j, unpaid j) + (timing t p - unitP * (∑ j, cover j)) := by
+  have h := sum_le_sum (s := univ) fun j _ => shortExposure_le dep la c hk τs hb cuts t p j
+  rw [sum_add_distrib,sum_add_distrib] at h
+  have hh := mul_le_mul_right h (Balance.unitPrice R c)
+  rw [mul_add,mul_add,← Nat.cast_sum] at hh
+  rw [clockBalance,tsub_le_iff_right,add_right_comm]
+  refine (add_le_add le_rfl (show timing t p ≤ unitP * (∑ j, cover j) +
+    (timing t p - unitP * (∑ j, cover j)) from le_add_tsub)).trans ?_
+  rw [← add_assoc]
+  exact add_le_add hh le_rfl
+
+include hb in
+/-- The residual under the full law is bounded by short-route exposure
+plus the unpaid clock cost, with the positive part inside the average. -/
+theorem clockCost_le :
+    clockCost dep la c hk τs cuts ratio ≤
+      longRun fun s => ∫⁻ w, unitP * (∑ j, shortExposure dep la c hk τs cuts s w j) +
+        (timing s w - unitP * (∑ j, heardCredit dep la c kn cuts s w j)) ∂unifiedMeasure := by
+  refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right ?_ _)
+  exact lintegral_mono fun w => clockBalance_le dep la c hk τs hb cuts s w ratio
+
+end Clock
+
 end Offers
 
 private theorem cap_le (t : Time) (p : U) :

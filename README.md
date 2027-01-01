@@ -958,6 +958,25 @@ margin plus spare delivery credit under the full prior. That inequality
 remains open. The margin is positive at 17 of 1,050 HiFi settings on
 the finer proof grid and none of 280 on the default grid.
 
+There is also a [joint test for clock error and playback](docs/theorems.md#paying-for-clock-error-with-playback-on-the-same-route).
+If the delivery bound already treats every block on a route as lost,
+playing a frame there earns back part of that allowance. Count each
+source frame once, even if playback crosses it again. Pool that credit
+with the other speakers' service costs and the clock cost on the same
+draw. A speaker that stays silent earns no playback credit.
+
+The `joint budget` column at the same HiFi setting is **5,461 cost
+units/s**. It must cover the full receiver clock charge and the remaining
+service cost, after credit. The +886 margin above already pays part of
+the clock cost up front. Comparing those two numbers alone cannot
+tell us which bound is better. Neither proves savings over silence.
+The `ClockBalance` rows with a deadline and cutoff show the outstanding
+charge (`due`) or unused credit (`spare`) for each simulation window.
+Across 64 warmed HiFi draws the outstanding charge was zero every
+time, yet 11 draws had silent output. The comparison already charges
+for delivery failures, late callbacks and jumps. These are replay
+checks. The full-prior rate of the outstanding charge remains open.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously
