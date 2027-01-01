@@ -3142,6 +3142,90 @@ agree with the command the controller issued. These are overlapping
 windows and selected decisions, including several from one LipSync
 draw. The counts do not estimate a population error rate.
 
+#### How much of the forecast error can the sender avoid?
+
+Fix the issued command i, the proposed command j and the sender's
+valuation of later rounds. A block is eligible if it meets the receipt
+deadline and has a qualifying receiver request on the original path.
+For each speaker let f(i) and f(j) be the fractions of eligible blocks at
+the two deadlines. Write m for that speaker's net miss price at each bin.
+
+    S(f) = average over speakers of [m(j) f(j) − m(i) f(i)]
+
+[`Round.net_eq`](../lean/Unisono/Bellman/RoundService.lean) recovers
+the price of added, lost and shared blocks from these two counts.
+`forecast_eq` gives the same formula for the implemented timer's implied
+fractions for a nonempty round. `mean_eq` gives it for the conditional
+mean of net service, using each block's probability of eligibility given
+the sender's memory. Correlations across speakers and blocks are allowed.
+The probabilities must include the receiver's cache and request checks.
+
+If l < 0 < u, the **unclipped** endpoints straddle zero and differ by
+at most M. Both therefore lie inside [−M,M]. Throughout that interval
+the gain is affine in S. If A is the frozen review with no eligible
+blocks, the realized gain is Y = A + S(f). Conditioning gives Q = A +
+E[S(f) | sender memory]. Outside this case the endpoints already
+identify a choice with zero regret. This is why the conditional mean
+suffices despite clipping. `best_rank` optimizes this frozen comparison
+over all decisions based on that memory. `forecast_rank` recovers the
+timer's frozen score exactly when both signs are possible. When the
+endpoints settle the decision, `guarded_regret` shows that following
+them can only lower or preserve the regret, both on the replay and
+against Q. This is a property of the review calculation. The live
+controller still decides using its original rule.
+
+Let R(h,z) charge the magnitude of the gain at net service z if the
+ranking from forecast h chose the worse command, and zero otherwise.
+Write q for the conditional mean of net service. For every observable h,
+`regret_split` proves
+
+    E[R(h,S)] = E[R(h,q)] + E[R(q,S)].
+
+The native `serviceRegret` measures the integrand on the left. The first
+term on the right is the avoidable estimation cost. The last is the value
+of seeing the future even with the best sender forecast. One replay cannot
+identify either expectation on the right. For the timer's own forecast,
+`estimation_bound` bounds the avoidable cost by the positive part of
+the absolute signed price correction less the absolute review margin.
+It adds the signed changes across speakers before taking the magnitude.
+
+`between_le_service` replaces the receipt opportunity in `betweenLoss`
+with the signed expected gain of taking the proposed command on a positive
+rank plus the avoidable estimation cost. `budget_split` removes exactly
+the value of seeing future receipts from the previous replay charge.
+The continuation remainder stays the same. `budget_bounds` bounds the
+retained charge by αM and the removed charge by αM/4 at every horizon.
+`excess_le_service` carries the retained charge into the full-prior
+comparison. These are coarse bounds. Learning the conditional fractions
+and controlling the discrepancy with actual future playback remain open.
+
+For example, run `--proof-prior --profile LipSync --seed 2 --runs 1
+--history 0 --warm 40 --seconds 12 --drain 3 --windows --trace-levels`.
+Two reviews go wrong in opposite directions. Values are weighted cost
+per speaker-second on the original requests, rounded to two decimals.
+
+| Time (s) | Empty review A | Forecast net | Eligible net | Forecast rank | Replay gain Y | Replay regret |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.042 | −87.86 | 116.18 | −80.29 | 28.33 | −168.15 | 168.15 |
+| 40.060 | −39.94 | −0.18 | 94.79 | −40.12 | 54.86 | 54.86 |
+
+The first review overvalues the proposal. The later one overlooks a
+gain. Even a correct ranking here would leave the subsequent changes
+in playback outside the calculation.
+
+Keeping those flags and sweeping seeds 0 through 7 for each of the
+eight profiles gave 320 timer decisions. In 79 the two commands tested
+different deadlines. Both signs were possible in all 79. Of those, 61
+rounds resolved and 7 reversed the frozen review ranking. The
+[earlier count of eight](#why-one-packet-does-not-settle-the-buffer-choice)
+also includes one reversal confined to the immediate comparison.
+Four reversed both rankings and three reversed only the frozen review.
+Counts of frozen reversals among resolved changes were Unit 1/21, HiFi 0/8,
+Live 1/11, LipSync 2/4, Monitor 2/5, Video 0/1 and Smooth 1/11.
+Stage had no changed deadlines. The 18 unresolved rounds are unscored.
+These counts describe a finite replay with shared seeds. They estimate
+neither the missed-sample rate nor the avoidable part of the regret.
+
 #### Pricing the option to wait
 
 Fix the same two commands and the same switching rules as in

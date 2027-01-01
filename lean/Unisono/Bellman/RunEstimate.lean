@@ -981,7 +981,7 @@ theorem posted_measurable :
 
 /-- A mask measurable at commitment yields a sender calculation.
 The replay uses the same calculation on the larger world σ-algebra. -/
-private theorem masked_gain {u : MeasurableSpace (UnifiedSpace H R)}
+theorem masked_gain {u : MeasurableSpace (UnifiedSpace H R)}
     (hu : (F) ≤ u) (mask : UnifiedSpace H R → Fin R → ℕ → ℕ → Bool)
     (ha : ∀ r j k, MeasurableSet[u] {p | mask p r j k}) :
     Measurable[u] fun p => receiptGain (cfg) (tp) ((kept) p).1 ((kept) p).2 (mask p) n := by
@@ -1014,7 +1014,7 @@ theorem gain_measurable :
 
 local notation "V" => Review.reviewAt dep la c hk b
 
-private theorem measurable_price {u : MeasurableSpace (UnifiedSpace H R)}
+theorem measurable_price {u : MeasurableSpace (UnifiedSpace H R)}
     (hu : (F) ≤ u) {g : UnifiedSpace H R → ℝ} (hg : Measurable[u] g) :
     Measurable[u] fun p => mode.apply ((V) p) (M) (g p) := by
   let : MeasurableSpace H := ⊤

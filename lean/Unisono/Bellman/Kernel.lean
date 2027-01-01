@@ -249,6 +249,21 @@ forecast and to both ends of the comparison with realized receipts. -/
 def reviewSignal (v : BufferReview K) (limit now : K) : K :=
   receiptSignal limit (v.gain now)
 
+/-- Use predicted net service only when either command could win.
+The bounds and the score with no usable blocks include the same
+continuation. The return value is for ranking only. -/
+def serviceRank (lo hi empty net : K) : K :=
+  if AlgScalar.lt s0 hi then
+    if AlgScalar.lt lo s0 then sAdd empty net else hi
+  else s0
+
+/-- A correction to the predicted service can only change the
+decision on a round whose feasible interval crosses zero. -/
+def serviceRegret (lo hi empty forecast actual : K) : K :=
+  if AlgScalar.lt s0 hi && AlgScalar.lt lo s0 then
+    deliveryRegret (sAdd empty forecast) (sSub actual forecast)
+  else s0
+
 end ReceiptWindow
 
 /-- A missing frame inside the minimum forward sweep makes unbroken

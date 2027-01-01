@@ -3709,7 +3709,21 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
       0 ≤ x.added && 0 ≤ x.lost &&
       (x.gain - (x.unavailable + x.added - x.lost + x.shared)).abs ≤ 1e-8*(1+m+x.gain.abs) do
     throw "Callback prices disagree with the two deadline tests"
-  return packet ++ s!" {x.report} callbackReview={frozen} callbackCeiling={ceiling}"
+  let empty := reviewSignal review m x.unavailable
+  let predictedNet := predicted - x.unavailable
+  let actualNet := x.added - x.lost + x.shared
+  let rank := serviceRank lo hi empty predictedNet
+  let exactRank := serviceRank lo hi empty actualNet
+  let error := serviceRegret lo hi empty predictedNet actualNet
+  let regret := if 0 < rank then max 0 (-frozen) else max 0 frozen
+  let tol := 1e-8 * (1 + m + predicted.abs + x.unavailable.abs)
+  unless rank.isFinite && exactRank.isFinite && error.isFinite &&
+      (if 0 < exactRank then -frozen else frozen) ≤ tol && (regret - error).abs ≤ tol &&
+      actualNet.abs ≤ m + tol do
+    throw "Net eligible service failed to recover the whole-round review ranking"
+  return packet ++ s!" {x.report} callbackReview={frozen} callbackCeiling={ceiling}" ++
+    s!" emptyReview={empty} forecastNet={predictedNet} eligibleNet={actualNet}" ++
+    s!" serviceRank={rank} serviceRegret={error}"
 
 /-- Inspect a committed level decision through the controller's own grid routines.
 Only sender-visible inputs enter this diagnostic. It does not change the trajectory. -/
@@ -8197,6 +8211,11 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   check (receiptChanges (5 : Float) 3 burst split 4 == (3,5,-2) &&
     receiptChanges (5 : Float) 3 (fun _ => true) (fun _ => true) 4 == (0,0,0))
     "one added, one lost and one shared block change the gain, a jointly blocked block cannot"
+  check (serviceRank (-2 : Float) 5 (-1) 1 == 0 && serviceRank (-2 : Float) 5 (-1) 3 == 2 &&
+      serviceRank (-2 : Float) 0 (-1) 4 == 0 && serviceRank (0 : Float) 5 1 (-4) == 5 &&
+      serviceRegret (-2 : Float) 5 (-1) 1 3 == 2 && serviceRegret (-2 : Float) 5 (-1) 3 0 == 1 &&
+      serviceRegret (0 : Float) 5 1 (-4) 3 == 0 && serviceRegret (-2 : Float) 5 (-1) 0 3 > 1)
+    "respect the service tie and both fixed signs, and reject a one-unit cap on a two-unit reversal"
   let band := receiptRegrets (-2 : Float) 5
   check (band == (5,2) && receiptSignGap 0 band == 3 && receiptSignGap 1 band == 0 &&
       receiptRegrets (-5 : Float) (-1) == (0,5) && receiptRegrets (1 : Float) 4 == (4,0) &&

@@ -1717,6 +1717,22 @@ of `reviewGain`, keeping the issued buffer on a tie. Both are weighted
 costs per speaker-second. The [two-deadline bound](docs/theorems.md#what-the-sender-can-rule-out)
 leaves the actual effect on future playback open.
 
+For a complete round, `--windows --trace-levels` also reports the
+cost of choosing the wrong sign with later values held fixed.
+`emptyReview` prices the two commands with no usable blocks.
+`forecastNet` is the extra value the timer expects from usable blocks.
+`eligibleNet` uses the packets and qualifying requests on the replay.
+When the limits straddle zero, `serviceRank` adds the forecast to
+`emptyReview`. Otherwise the limits settle the choice. A positive
+rank favors changing the buffer.
+
+`serviceRegret` is the amount a sender who saw the coming round in
+advance could have gained over that ranking. A perfect forecast of
+the **mean** can still lose on an individual draw. The [Lean
+comparison](docs/theorems.md#how-much-of-the-forecast-error-can-the-sender-avoid)
+separates these two effects in expectation. These diagnostics leave
+playback unchanged.
+
 Compare `rawScore + fee` with `groupSilence` for the whole group.
 The earlier `nominalSilence` field is per speaker. `deferredFill`
 is the amount restored in the window accounting to cover the full
