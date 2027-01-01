@@ -662,62 +662,200 @@ private theorem skewDiff_sq (h k : H) :
   rw [lintegral_add_left (by fun_prop), ha, ha, ← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
     mul_pow, Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2), two_mul]
 
-omit [DecidableEq H] in
-private theorem wander_sq (h : H) :
-    ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal ((hostOscillator p h).2^2) ∂unifiedMeasure
-      ≤ ENNReal.ofReal ((wanderAmpK pop.wander.logSd + wanderAmpK pop.wander.logSd)^2) := by
-  let W (i : Fin 2) (p : UnifiedSpace H R) := PathSample.hostWanderAmp (extractHyper p.1) h i
-  have hm : Measurable (W 0) := by
-    unfold W PathSample.hostWanderAmp PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only; fun_prop
-  have hw (i : Fin 2) :
-      ∫⁻ p, ENNReal.ofReal (W i p ^ 2) ∂unifiedMeasure =
-        ENNReal.ofReal (wanderAmpK pop.wander.logSd ^ 2) :=
-    bandMoment (W := fun θ => θ (.hostWanderAmpG h i)) (measurable_pi_apply _)
-      (hasLaw_hyperCoord_fp (.hostWanderAmpG h i))
-  have hh := lintegral_sq_add_le_sqrt_add hm (sq_nonneg _) (sq_nonneg _) (hw 0).le (hw 1).le
-  rw [Real.sqrt_sq (show 0 ≤ wanderAmpK pop.wander.logSd from (Real.exp_pos _).le)] at hh
-  exact hh
+section RelativeRate
 
-omit [DecidableEq H] in
+omit [DecidableEq H]
+
+open Unisono.Solutions.Adaptive.Unified
+  (hasLaw_unified_hyperCoord indepFun_unified_hyperCoord lintegral_mul_of_indepFun)
+
+/-- First and second moment allowances on the same nonnegative envelope. -/
+private structure RateMoments (f : UnifiedSpace H R → ℝ) (m q : ℝ) : Prop where
+  meas : Measurable f
+  nn : ∀ p, 0 ≤ f p
+  mean_nn : 0 ≤ m
+  sq_nn : 0 ≤ q
+  first : (∫⁻ p, ENNReal.ofReal (f p) ∂unifiedMeasure) ≤ ENNReal.ofReal m
+  second : (∫⁻ p, ENNReal.ofReal (f p ^ 2) ∂unifiedMeasure) ≤ ENNReal.ofReal q
+
+omit pop in
+private theorem RateMoments.add {f g : UnifiedSpace H R → ℝ} {m n q r : ℝ}
+    (hf : RateMoments f m q) (hg : RateMoments g n r) (hi : IndepFun f g unifiedMeasure) :
+    RateMoments (fun p => f p + g p) (m + n) (q + r + 2 * (m * n)) := by
+  have hmn := mul_nonneg hf.mean_nn hg.mean_nn
+  have hqr := add_nonneg hf.sq_nn hg.sq_nn
+  refine ⟨hf.meas.add hg.meas, fun p => add_nonneg (hf.nn p) (hg.nn p),
+    add_nonneg hf.mean_nn hg.mean_nn, add_nonneg hqr (mul_nonneg zero_le_two hmn), ?_, ?_⟩
+  · simp_rw [ENNReal.ofReal_add (hf.nn _) (hg.nn _)]
+    rw [lintegral_add_left hf.meas.ennreal_ofReal, ENNReal.ofReal_add hf.mean_nn hg.mean_nn]
+    exact add_le_add hf.first hg.first
+  · have he (p : UnifiedSpace H R) : ENNReal.ofReal ((f p + g p)^2) =
+        ENNReal.ofReal (f p ^ 2) + ENNReal.ofReal (g p ^ 2) +
+          ENNReal.ofReal 2 * (ENNReal.ofReal (f p) * ENNReal.ofReal (g p)) := by
+      rw [← ENNReal.ofReal_mul (hf.nn p), ← ENNReal.ofReal_mul zero_le_two,
+        ← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _),
+        ← ENNReal.ofReal_add (add_nonneg (sq_nonneg _) (sq_nonneg _))
+          (mul_nonneg zero_le_two (mul_nonneg (hf.nn p) (hg.nn p)))]
+      exact congrArg ENNReal.ofReal (by ring)
+    simp_rw [he]
+    have hm := (hf.meas.pow_const 2).ennreal_ofReal
+    have hn := (hg.meas.pow_const 2).ennreal_ofReal
+    have hs : Measurable (fun p => ENNReal.ofReal (f p ^ 2) + ENNReal.ofReal (g p ^ 2)) := hm.add hn
+    rw [lintegral_add_left hs, lintegral_add_left hm,
+      lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+      lintegral_mul_of_indepFun hf.meas.ennreal_ofReal hg.meas.ennreal_ofReal
+        (hi.comp measurable_id.ennreal_ofReal measurable_id.ennreal_ofReal),
+      ENNReal.ofReal_add hqr (mul_nonneg zero_le_two hmn), ENNReal.ofReal_add hf.sq_nn hg.sq_nn,
+      ENNReal.ofReal_mul zero_le_two, ENNReal.ofReal_mul hf.mean_nn]
+    exact add_le_add (add_le_add hf.second hg.second) (mul_le_mul_right
+      (mul_le_mul' hf.first hg.first) _)
+
+omit pop in
+private theorem RateMoments.of_rms {f : UnifiedSpace H R → ℝ} {d : ℝ}
+    (hm : Measurable f) (hn : ∀ p, 0 ≤ f p) (hd : 0 < d)
+    (hq : (∫⁻ p, ENNReal.ofReal (f p ^ 2) ∂unifiedMeasure) ≤ ENNReal.ofReal (d ^ 2)) :
+    RateMoments f d (d ^ 2) := by
+  refine ⟨hm, hn, hd.le, sq_nonneg _, ?_, hq⟩
+  have hd' := mul_pos two_pos hd
+  apply (ENNReal.mul_le_mul_iff_right (ENNReal.ofReal_pos.mpr hd').ne' ENNReal.ofReal_ne_top).mp
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top, ← ENNReal.ofReal_mul hd'.le,
+    show 2*d*d = d^2 + d^2 by ring, ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _)]
+  have h (p : UnifiedSpace H R) : ENNReal.ofReal (2*d) * ENNReal.ofReal (f p) ≤
+      ENNReal.ofReal (f p ^ 2) + ENNReal.ofReal (d ^ 2) := by
+    rw [← ENNReal.ofReal_mul hd'.le, ← ENNReal.ofReal_add (sq_nonneg _) (sq_nonneg _)]
+    exact ENNReal.ofReal_le_ofReal (by linarith only [sq_nonneg (f p - d)])
+  refine (lintegral_mono h).trans ?_
+  rw [lintegral_add_left (hm.pow_const 2).ennreal_ofReal, lintegral_const, measure_univ, mul_one]
+  exact add_le_add hq le_rfl
+
+private def bandMean : ℝ := wanderAmpK (pop.wander.logSd / 2)
+
+private theorem bandMean_eq : bandMean = scaleMoment pop.wander 1 := by
+  change Real.exp (Real.log pop.wander.median + pop.wander.logSd * (pop.wander.logSd / 2)) =
+    Real.exp ((1 : ℕ) * Real.log pop.wander.median + ((1 : ℕ) * pop.wander.logSd)^2 / 2)
+  congr 1
+  push_cast
+  ring
+
+private def amp (h : H) (i : Fin 2) (p : UnifiedSpace H R) : ℝ :=
+  PathSample.hostWanderAmp (extractHyper p.1) h i
+
+private theorem amp_moments (h : H) (i : Fin 2) :
+    RateMoments (amp (R := R) h i) bandMean (wanderAmpK pop.wander.logSd ^ 2) := by
+  have hw : HasLaw (fun p : UnifiedSpace H R => p.1 (.hostWanderAmpG h i))
+      (gaussianReal 0 1) unifiedMeasure := hasLaw_unified_hyperCoord _
+  refine ⟨?_, fun _ => (Real.exp_pos _).le, (Real.exp_pos _).le, sq_nonneg _, ?_, ?_⟩
+  · unfold amp PathSample.hostWanderAmp PathSample.logNorm extractHyper extractHyperCoord
+    dsimp only; fun_prop
+  · rw [bandMean_eq]
+    have h1 := scaleMoment_eq pop.wander hw 1
+    simp only [pow_one] at h1
+    exact h1.le
+  · exact ((scaleMoment_eq pop.wander hw 2).trans
+      (congrArg ENNReal.ofReal (scaleMoment_two _))).le
+
+/-- Only a fresh amplitude can be added with the product of the means. -/
+private theorem RateMoments.addBand {f : UnifiedSpace H R → ℝ} {m q : ℝ}
+    (hf : RateMoments f m q) (h : H) (i : Fin 2)
+    (fresh : ∀ (θ θ' : HyperSpace H R) ω, (∀ c ≠ .hostWanderAmpG h i, θ c = θ' c) → f (θ, ω) = f (θ', ω)) :
+    RateMoments (fun p => f p + amp h i p) (m + bandMean)
+      (q + wanderAmpK pop.wander.logSd ^ 2 + 2 * (m * bandMean)) := by
+  have hi := indepFun_unified_hyperCoord (.hostWanderAmpG h i) ⟨(0 : ℝ)⟩ hf.meas fresh
+  exact hf.add (amp_moments h i) (hi.comp measurable_id
+    (ψ := fun z : ℝ => PathSample.logNorm (Real.log pop.wander.median) pop.wander.logSd z)
+    (by unfold PathSample.logNorm; fun_prop))
+
+private def skewDiffRms : ℝ := Real.sqrt 2 * skewScaleK pop.skew.logSd
+
+private def twoBandSq : ℝ := 2 * (wanderAmpK pop.wander.logSd ^ 2 + bandMean ^ 2)
+
 private theorem pairLogRateRms_real :
-    (pairLogRateRms : ℝ) = Real.sqrt 2 * skewScaleK pop.skew.logSd +
-      ((wanderAmpK pop.wander.logSd + wanderAmpK pop.wander.logSd) +
-       (wanderAmpK pop.wander.logSd + wanderAmpK pop.wander.logSd)) := by
+    (pairLogRateRms : ℝ) = Real.sqrt (max (4 * twoBandSq)
+      (skewDiffRms ^ 2 + 8 * (skewDiffRms * bandMean) + (2 * twoBandSq + 8 * bandMean ^ 2))) := by
+  have hf (z : ℤ) (d : ℕ) : (sQ z d : ℝ) = (z : ℝ) / (d : ℝ) := rfl
   unfold pairLogRateRms
-  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = _; norm_num]
+  rw [show (sQ 2 1 : ℝ) = 2 by norm_num [hf], show (sQ 4 1 : ℝ) = 4 by norm_num [hf],
+    show (sQ 8 1 : ℝ) = 8 by norm_num [hf]]
+  simp only [twoBandSq, pow_two]
   rfl
 
-omit [DecidableEq H] in
 theorem pairLogRateRms_nonneg : 0 ≤ (pairLogRateRms : ℝ) := by
   rw [pairLogRateRms_real]
-  have h : 0 ≤ wanderAmpK pop.wander.logSd := (Real.exp_pos _).le
-  exact add_nonneg (mul_nonneg (Real.sqrt_nonneg _) (Real.exp_pos _).le)
-    (add_nonneg (add_nonneg h h) (add_nonneg h h))
+  exact Real.sqrt_nonneg _
 
-omit [DecidableEq H] in
-/-- The independent skew marks enter in quadrature, even with random
-scales. The four wander envelopes need no independence assumption. -/
+private theorem same_host_gap_sq (h : H) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (hostLogRateGap p h h ^ 2) ∂unifiedMeasure)
+      ≤ ENNReal.ofReal (4 * twoBandSq) := by
+  have hw := (amp_moments (R := R) h 0).addBand h 1 (by
+    intro θ θ' ω he
+    unfold amp PathSample.hostWanderAmp extractHyper extractHyperCoord
+    dsimp only
+    rw [he (.hostWanderAmpG h 0) (by simp)])
+  have he (p : UnifiedSpace H R) : hostLogRateGap p h h ^ 2 = 4 * (amp h 0 p + amp h 1 p)^2 := by
+    rw [hostLogRateGap, sub_self, abs_zero, zero_add, ← two_mul, mul_pow]
+    norm_num
+    rfl
+  simp_rw [he, ENNReal.ofReal_mul (by norm_num : (0 : ℝ) ≤ 4)]
+  rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  refine mul_le_mul_right (hw.second.trans_eq (congrArg ENNReal.ofReal ?_)) _
+  unfold twoBandSq
+  ring
+
+private theorem distinct_host_gap_sq {h k : H} (hne : h ≠ k) :
+    (∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (hostLogRateGap p h k ^ 2) ∂unifiedMeasure)
+      ≤ ENNReal.ofReal (skewDiffRms ^ 2 + 8 * (skewDiffRms * bandMean) +
+        (2 * twoBandSq + 8 * bandMean ^ 2)) := by
+  let D (p : UnifiedSpace H R) := |(hostOscillator p h).1 - (hostOscillator p k).1|
+  have hd : RateMoments D skewDiffRms (skewDiffRms ^ 2) := by
+    refine RateMoments.of_rms ?_ (fun _ => abs_nonneg _) ?_ (skewDiff_sq h k)
+    · unfold D hostOscillator PathSample.hostSkewScale PathSample.logNorm extractHyper
+        extractHyperCoord extractDyn extractDynCoord
+      dsimp only; fun_prop
+    · exact mul_pos (Real.sqrt_pos_of_pos two_pos) (Real.exp_pos _)
+  have d {j : H} {i : Fin 2} {θ θ' : HyperSpace H R} (ω : DynSpace H R)
+      (he : ∀ c ≠ .hostWanderAmpG j i, θ c = θ' c) : D (θ,ω) = D (θ',ω) := by
+    unfold D hostOscillator PathSample.hostSkewScale extractHyper extractHyperCoord
+    dsimp only
+    rw [he (.hostSkewScaleG h) (by simp), he (.hostSkewScaleG k) (by simp)]
+  have w (x : H) (z : Fin 2) {j : H} {i : Fin 2} {θ θ' : HyperSpace H R} (ω : DynSpace H R)
+      (he : ∀ c ≠ .hostWanderAmpG j i, θ c = θ' c)
+      (hne' : HyperCoord.hostWanderAmpG (R := R) x z ≠ .hostWanderAmpG j i) :
+      amp x z (θ,ω) = amp x z (θ',ω) := by
+    unfold amp PathSample.hostWanderAmp extractHyper extractHyperCoord
+    dsimp only
+    rw [he _ hne']
+  have h0 := hd.addBand h 0 (fun _ _ ω he => d ω he)
+  have h1 := h0.addBand h 1 (by
+    intro θ θ' ω he
+    rw [d ω he, w h 0 ω he (by simp)])
+  have k0 := h1.addBand k 0 (by
+    intro θ θ' ω he
+    rw [d ω he, w h 0 ω he (by simp [hne]), w h 1 ω he (by simp [hne])])
+  have k1 := k0.addBand k 1 (by
+    intro θ θ' ω he
+    rw [d ω he, w h 0 ω he (by simp [hne]), w h 1 ω he (by simp [hne]), w k 0 ω he (by simp)])
+  have he (p : UnifiedSpace H R) : hostLogRateGap p h k =
+      D p + amp h 0 p + amp h 1 p + amp k 0 p + amp k 1 p := by
+    simp only [hostLogRateGap, D, amp, hostOscillator, add_assoc]
+  simp_rw [he]
+  refine k1.second.trans_eq (congrArg ENNReal.ofReal ?_)
+  unfold twoBandSq
+  ring
+
+/-- Integrate the envelopes before selecting a read time. Distinct hosts have
+four independent bands. At the same host the skew cancels and each amplitude
+occurs twice. Neither estimate assumes independent observations. -/
 theorem unified_hostLogRateGap_sq_le (h k : H) :
     ∫⁻ p : UnifiedSpace H R, ENNReal.ofReal (hostLogRateGap p h k ^ 2) ∂unifiedMeasure
       ≤ ENNReal.ofReal ((pairLogRateRms : ℝ)^2) := by
-  have hm : Measurable fun p : UnifiedSpace H R => |(hostOscillator p h).1 - (hostOscillator p k).1| := by
-    unfold hostOscillator PathSample.hostSkewScale PathSample.logNorm extractHyper extractHyperCoord
-      extractDyn extractDynCoord
-    dsimp only; fun_prop
-  have hw : Measurable fun p : UnifiedSpace H R => (hostOscillator p h).2 := by
-    unfold hostOscillator PathSample.hostWanderAmp PathSample.logNorm extractHyper extractHyperCoord
-    dsimp only; fun_prop
-  have hb : 0 ≤ wanderAmpK pop.wander.logSd := (Real.exp_pos _).le
-  have ha : 0 ≤ Real.sqrt 2 * skewScaleK pop.skew.logSd :=
-    mul_nonneg (Real.sqrt_nonneg _) (Real.exp_pos _).le
-  have hh := lintegral_sq_add_le_sqrt_add hw (sq_nonneg _) (sq_nonneg _)
-    (wander_sq h) (wander_sq k)
-  rw [Real.sqrt_sq (add_nonneg hb hb)] at hh
-  have hs := lintegral_sq_add_le_sqrt_add hm (sq_nonneg _) (sq_nonneg _) (skewDiff_sq h k) hh
-  rw [Real.sqrt_sq ha, Real.sqrt_sq (add_nonneg (add_nonneg hb hb) (add_nonneg hb hb))] at hs
-  rw [pairLogRateRms_real]
-  exact hs
+  have hs : 0 ≤ 4 * twoBandSq := by unfold twoBandSq; positivity
+  rw [pairLogRateRms_real, Real.sq_sqrt (hs.trans (le_max_left _ _))]
+  by_cases he : h = k
+  · subst k
+    exact (same_host_gap_sq h).trans (ENNReal.ofReal_le_ofReal (le_max_left _ _))
+  exact (distinct_host_gap_sq he).trans (ENNReal.ofReal_le_ofReal (le_max_right _ _))
+
+end RelativeRate
 
 omit [DecidableEq H] in
 /-- Second moment of the relative rate under the full clock law. -/

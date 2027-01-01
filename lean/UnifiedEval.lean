@@ -14820,6 +14820,21 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
       drift largeSkew 1 > d && drift largeWander 1 > d &&
       close (drift {largeWander with skew := {law.skew with median := 2*law.skew.median}} 1) (2*d) do
     throw (IO.userError "Clock RMS did not follow the skew, wander and interval inputs")
+  -- Reconstruct the envelope from means and variances. A repeated host
+  -- doubles each amplitude and hence quadruples its variance.
+  for model in [law, largeSkew, {largeWander with skew := {law.skew with
+      median := law.skew.median / 100}}] do
+    let _clock : WorldPrior Float := model
+    let skewRms := model.skew.median * Float.exp (model.skew.logSd ^ 2)
+    let varianceFactor := Float.exp (model.wander.logSd ^ 2)
+    let mean := model.wander.median * varianceFactor.sqrt
+    let variance := mean ^ 2 * (varianceFactor - 1)
+    let separate := (Float.sqrt 2 * skewRms + 4 * mean) ^ 2 + 4 * variance
+    let repeated := (4 * mean) ^ 2 + 8 * variance
+    let upper := Float.sqrt (max separate repeated)
+    unless close (pairLogRateRms : Float) upper &&
+        upper < Float.sqrt 2 * skewRms + 4 * mean * varianceFactor.sqrt do
+      throw (IO.userError "Relative clock moment lost the independent or repeated wander bands")
   let slope (pop : WorldPrior Float) :=
     let _p : WorldPrior Float := pop
     (wanderPairSq : Float)

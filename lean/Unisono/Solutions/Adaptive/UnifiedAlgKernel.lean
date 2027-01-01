@@ -875,14 +875,20 @@ def clockTerms [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (r 
     let arm := sAdd (sMul (sQ 3 2) p.knobs.syncWin) (outputSyncAge cfg p r)
     ⟨sDiv radius den, sDiv (sMul s arm) den, sDiv (sAdd arm p.fenceAge) den, sDiv s den⟩
 
-/-- Independent centered persistent skews add in variance. Each host
-also has two wander bands whose envelopes apply at all times, including
-probe times selected by the controller. -/
+/-- RMS bound on the relative log-rate envelope. Distinct hosts
+have four independent wander amplitudes, independent of both skews.
+For a shared host the signed skew cancels and both bands repeat.
+The common bound covers either choice of host at every read time. -/
 def pairLogRateRms : K :=
-  let skew := skewScaleK prior.skew.logSd
-  let wander := wanderAmpK prior.wander.logSd
-  let host := sAdd wander wander
-  sAdd (sMul (AlgScalar.sqrt (sQ 2 1)) skew) (sAdd host host)
+  let two := sQ 2 1
+  let drift := sMul (AlgScalar.sqrt two) (skewScaleK prior.skew.logSd)
+  let mean := wanderAmpK (sDiv prior.wander.logSd two)
+  let bandSq := squared (wanderAmpK prior.wander.logSd)
+  let hostSq := sMul two (sAdd bandSq (squared mean))
+  let shared := sMul (sQ 4 1) hostSq
+  let distinct := sAdd (sAdd (squared drift) (sMul (sQ 8 1) (sMul drift mean)))
+    (sAdd (sMul two hostSq) (sMul (sQ 8 1) (squared mean)))
+  AlgScalar.sqrt (sMax shared distinct)
 
 /-- The physical oscillator bound also applies to the relative rate. -/
 def pairRateRms : K :=

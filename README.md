@@ -465,8 +465,11 @@ mutually incompatible. Changing the buffering schedule or estimator
 can change the offers and therefore the ceiling.
 
 Across [64 warmed HiFi replays](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws),
-the ceiling was 3,473 of 84,319 misses. The one-slot comparison found
-79. Both figures describe the simulated traces.
+the ceiling was 3,462 of 84,291 misses. The one-slot comparison found
+85. Both figures describe the simulated traces. Of 73,727,991 output
+slots, 84,228 were silent (0.11424%). There were 63 additional source
+skips. Seed 0 accounted for 77,238 of the silent slots. Seed 16 played
+every slot but had 8.74 ms RMS separation between speakers.
 
 `PrefixSkips` includes warm-up and excludes the drain. For each speaker,
 compare `actual` with `issued + allowance` in frames. `erased` counts
@@ -932,12 +935,12 @@ At a 5 ms cutoff, it reserves 1.815 ms per beacon and leaves 3.631 ms
 across both directions for jitter, dynamic propagation and retries.
 The queue and private draw allowance falls to 8,370.16 slots/s.
 After the propagation, drop, interface and beacon charges, the
-remaining budget is **5,239.01 units/s plus spare delivery credit**.
+remaining budget is **5,352.60 units/s plus spare delivery credit**.
 The shorter probe interval in revision `de746bd` left 813.16 units/s
 at the same deadline and cutoff.
 
 This budget must cover unused service, the remaining probe failures
-and excess clock error together. Only 43 of 462 HiFi rows have a
+and excess clock error together. Only 44 of 462 HiFi rows have a
 positive budget before these costs and spare credit. None do for
 LipSync, Monitor, Video or Stage. The proof still does not establish
 savings over silence. See `Playback` for simulated misses.
@@ -947,9 +950,9 @@ asks how much it costs to exclude retries from the remaining delays.
 The proof counts fewer usable probes and pays for intervals where the
 link failure probability could exceed a chosen ceiling. At the same
 12.857 ms deadline and 5 ms cutoff, the best HiFi row in this sweep is
-**1,444.24 units/s short** before spare credit, unused service, jitter,
-dynamic propagation and clock excess. Live and Smooth have 781.34 and
-773.19 units/s left respectively. These are budgets in a bound. None
+**1,330.66 units/s short** before spare credit, unused service, jitter,
+dynamic propagation and clock excess. Live and Smooth have 816.75 and
+808.60 units/s left respectively. These are budgets in a bound. None
 of the tests changes playback or charges the listener for a retry.
 
 The [`request overlap` calculation](docs/theorems.md#overlapping-probe-intervals)
@@ -960,7 +963,7 @@ starts at a time reduces the queue and packet charge from 13,878.23 to
 starts lowers it to **8,776.77**. These are allowances in the proof.
 Playback and the five weights are unchanged.
 
-At the same cutoff and retry threshold, **3,657.22 units/s plus spare
+At the same cutoff and retry threshold, **3,770.80 units/s plus spare
 delivery credit** remain for unused service, probe failures involving
 jitter or varying propagation, and excess clock error. The comparison
 uses the same test for the remaining failures in both calculations.
@@ -993,12 +996,13 @@ the previous 59-slot calculation. These slots have audio and a fresh
 clock. The receiver still needs a feasible playback position to use
 them.
 
-At these same inputs the **intermediate margin** against silence
-rises from −1,170 to **+886 cost units/s**. This includes the full
-source credit and scheduled synchronization charge. For savings,
+At these inputs the **intermediate margin** against silence is
+**+997 cost units/s**. It includes source credit and scheduled
+synchronization. Pricing the [independent clock amplitudes](docs/theorems.md#clock-correction-on-played-frames)
+raises that margin from +886 without changing any playback. For savings,
 unused service and excess clock cost together must be less than the
 margin plus spare delivery credit under the full prior. That inequality
-remains open. The margin is positive at 17 of 1,050 HiFi settings on
+remains open. The margin is positive at 19 of 1,050 HiFi settings on
 the finer proof grid and none of 280 on the default grid.
 
 There is also a [joint test for clock error and playback](docs/theorems.md#paying-for-clock-error-with-playback-on-the-same-route).
@@ -1010,15 +1014,16 @@ draw. A speaker that stays silent earns no playback credit.
 
 The `joint budget` column at the same HiFi setting is **5,461 cost
 units/s**. It must cover the full receiver clock charge and the remaining
-service cost, after credit. The +886 margin above already pays part of
+service cost, after credit. The +997 margin above already pays part of
 the clock cost up front. Comparing those two numbers alone cannot
 tell us which bound is better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding
 charge (`due`) or unused credit (`spare`) for each simulation window.
-Across 64 warmed HiFi draws the outstanding charge was zero every
-time, yet 11 draws had silent output. The comparison already charges
-for delivery failures, late callbacks and jumps. These are replay
-checks. The full-prior rate of the outstanding charge remains open.
+On the default grid at 182.857 ms and gate 2/7, the outstanding
+charge was zero on all 64 warmed HiFi draws, yet 11 draws had silent
+output. The comparison already charges for delivery failures, late
+callbacks and jumps. These are replay checks. The full-prior rate of
+the outstanding charge remains open.
 
 The [receiver timing test](docs/theorems.md#paying-for-timing-from-receiver-estimates)
 uses the delay estimate and uncertainty at each first crossing for
@@ -1123,7 +1128,7 @@ frames from 5.19 to 4.96 ms in this HiFi example. The calculation
 changes the bound on the same playback.
 
 Before adding directed link pauses, the `request header` row has a
-`full source` budget of 18,664.24 units/s plus the long-run lower rate
+`full source` budget of 18,781.15 units/s plus the long-run lower rate
 of spare credit. Rounding can consume the extra 199.90 units/s.
 Proving savings still requires bounds on the remaining service
 charge, probe failures and clock error over the full prior.
@@ -1823,7 +1828,7 @@ error. It measures a change in the bound on the same playback.
 The [`guard mixed` row](docs/theorems.md#the-sync-guard-and-the-path-mean)
 uses that same mean for the product of a fixed receiver tolerance
 and the path error. In HiFi the synchronization charge at zero
-remaining clock excess falls from 13,697.10 to 12,931.02 units/s.
+remaining clock excess falls from 13,580.25 to 12,817.49 units/s.
 The row also reports the multiplier on excess squared error, 3.236
 in this example. The proof keeps the earlier charge whenever it is
 lower. Only the analysis uses the path distribution.
