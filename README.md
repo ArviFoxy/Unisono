@@ -381,17 +381,25 @@ the admission cap. On paths too long for the last probe test, some
 of the round trip must be spent in transit in both directions. That
 reduces how much of it can be clock error. The evaluator reports
 the upper estimate with and without this deduction for the same
-deadlines. The proof also pays for playback beyond the time margin.
-The evaluator checks that the window fits and the clock
+deadlines.
+
+The `playback margins` row counts probe slots up to the latest
+possible clock reference at each deadline. A smaller margin can
+reduce that count and increases the charge for reading errors
+outside the margin. The `playback exposure` rows break down the price
+for the best single deadline, which can differ from the first one
+in the sequence. The evaluator checks that the window fits and the clock
 allowance covers the credit for unplayed frames on every speaker.
 It keeps the cheaper total. These deadlines affect the calculation
 only. The receiver gets no extra observations.
 
 The [Gaussian probability bound](docs/theorems.md#gaussian-probability-along-the-cutoff)
 accounts for how network conditions affect both the round trip and
-jitter. On the default HiFi grid the Float upper estimate is 591,139
-cost units/s, including 590,574 for synchronization. The cost of
-silence is about 48,000 units/s. The upper bound remains a **coarse
+jitter. At the first HiFi deadline the proof now counts 233 of 258
+possible probe slots. With the new margins and retry tests, the Float
+upper estimate drops from 591,139 to 575,375 cost units/s, including
+574,810 for synchronization. These are bounds on the same receiver.
+Silence costs about 48,000 units/s. The upper bound remains a **coarse
 finiteness bound**. It gives no guarantee of good playback.
 
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).

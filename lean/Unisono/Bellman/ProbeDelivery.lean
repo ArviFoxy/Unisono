@@ -1211,14 +1211,18 @@ private theorem admissionStartup_rate (start : ℕ) :
 variable (kn) in
 def admissionFailure (purpose : ProbeUse) (δ : ℝ) (ω : U) (n : ℕ) : Prop :=
   match purpose with
-  | .handover τ => headerOutage dep la c kn r τ δ ω n
+  | .bounded (.handover τ) => headerOutage dep la c kn r τ δ ω n
   | _ => outage dep la c kn ω r purpose δ n
 
 theorem admissionFailure.outage {purpose : ProbeUse} {δ : ℝ} {n : ℕ}
     (h : admissionFailure dep la c kn r purpose δ p n) :
     outage dep la c kn p r purpose δ n := by
   cases purpose
-  all_goals try exact h
+  · exact h
+  rename_i history
+  cases history
+  · exact h
+  · exact h
   obtain ⟨l,hl,hu,hx,_⟩ := h
   refine ⟨l,hl,hu,fun x h₁ h₂ => hx x h₁ ?_⟩
   rw [show attemptSpan tp δ = (tp).tick + (roundTrip tp δ + (tp).tick) from rfl, ← add_assoc]

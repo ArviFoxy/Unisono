@@ -32,19 +32,38 @@ def latest (cfg : AlgConfig H R K) (p : DerivedParams K) (N : Nat) (b : K) : K :
   sAdd (sMul e (sMul e (sDiv (AlgScalar.ofNat N) cfg.rate)))
     (sMul e (sAdd (guardSeconds p) b))
 
-/-- Charge propagation once per remote path, then account for
-failed attempts on the remaining routes throughout the whole history. -/
+/-- Admission searches a whole synchronization window ahead. At
+playback, only slots through the latest possible sender reference can
+affect the played sample. The calculation can always use the full
+window by taking an upper limit of at least one sync window. -/
+def playbackSlots (p : DerivedParams K) (d limit : K) : Nat :=
+  let width := sAdd (span p) (sMin p.knobs.syncWin limit)
+  AlgScalar.floorNat (sDiv width (attemptSpan p d)) + 1
+
+/-- Reuse the same physical costs when changing the proof's history
+length and retry test. The route cutoff applies to all of them. -/
+structure PlaybackExposure (K : Type) where
+  tail : K
+  drop : K
+  leg : K
+  nic : K
+  beacon : K
+
+def playbackExposure (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi d gate z β reserve allowance : K) (pairs order : Nat) : PlaybackExposure K :=
+  ⟨Transit.routeTail pi gate pairs, dropShare cfg p r pi d gate z β,
+    sAdd (fifoExposure cfg p pi d gate pairs) (survivingExposure cfg p pi d gate pairs),
+    interfaceRisk pi gate reserve order, beaconRisk pi gate (releaseWindow cfg p d) allowance⟩
+
+/-- Charge propagation once per remote path. The probability of
+exceptional retry odds still uses the full release window. -/
 def playbackRoute (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (pi d gate z β reserve allowance : K) (retry : RetryScreen K)
-    (line : ExposureLine K) (pairs order : Nat) : K :=
+    (pi d gate limit : K) (a : PlaybackExposure K) (retry : RetryScreen K)
+    (line : ExposureLine K) : K :=
   if cfg.host r = cfg.sender then s0 else
-    let slots := admissionSlots p d
-    let width := releaseWindow cfg p d
-    let leg := sAdd (fifoExposure cfg p pi d gate pairs) (survivingExposure cfg p pi d gate pairs)
-    sAdd (Transit.routeTail pi gate pairs)
-      (sAdd (sAdd (sAdd (sAdd (dropShare cfg p r pi d gate z β) (combinedShare slots leg line))
-        (interfaceRisk pi gate reserve order)) (beaconRisk pi gate width allowance))
-        (failureRisk pi gate width retry.ceiling))
+    let queues := combinedShare (playbackSlots p d limit) a.leg line
+    sAdd a.tail (sAdd (sAdd (sAdd (sAdd a.drop queues) a.nic) a.beacon)
+      (failureRisk pi gate (releaseWindow cfg p d) retry.ceiling))
 
 /-- The shift preserves frame counts. A slow capture interval can
 replace a fast one, so convert duration with the clock-rate ratio. -/

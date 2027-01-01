@@ -4517,6 +4517,27 @@ by h² in units of a failed history. The same N applies on every path,
 so reindexing changes the duration of a frame by a factor at most E².
 The first N frames contribute zero to the long-run average.
 
+The second inequality also gives a tighter right endpoint. Put
+
+    D(h) = E² N/f + E(G + h).
+
+When the guard error is at most h, the reference cannot be later
+than the sender reading at capture i plus D(h). An exchange interval
+needed at that reference ends by the same time. For a deadline d,
+write w(d) for the sender time reserved for one attempt. The number
+of candidate slots in the [exposure calculation](../lean/Unisono/Bellman/ProbeExposure.lean)
+is therefore
+
+    floor((span + min(W, D(h))) / w(d)) + 1.
+
+Here `span` is the original lookback before capture. Shortening the
+future part reduces the number of chances for a pause or a failed
+exchange to affect playback. It increases the price of guard errors
+larger than h. The guard includes clock uncertainty as well as device
+timestamp errors. The proof retains the full physical delay window
+for packet releases and regime changes. It never conditions the
+prior on the guard passing.
+
 Choose a nonempty list of feasible exchange deadlines. At speaker j
 let aⱼᵢ be the squared clock radius for a reply meeting deadline i,
 including the clock-rate conversion. Append the squared radius at
@@ -4610,30 +4631,59 @@ sender choices and the reoptimized continuation, in the comparison.
 The numerical value of the service excess is still open.
 
 The evaluator considers the entire feasible deadline grid subject
-to the reserve test. For each deadline it selects a packet test
-by mean exposure for use before another deadline. It separately
-prices the same candidates as a final deadline, including the
-propagation deduction. It then works backwards, retaining the cheapest
+to the reserve test. At each deadline it subdivides the available
+margin using the existing probability grid and keeps the original
+margin as a candidate. It also considers the same retry probability
+ceilings as the header calculation. A ceiling reduces the price on
+ordinary paths and adds a charge for exceeding it during the release
+window. The uncapped test remains available. For use before another
+deadline it selects a test by the mean price per unit increment,
+including the guard error. It also prices the same candidates as
+a final deadline, including the propagation deduction. It then
+works backwards, retaining the cheapest
 sequence starting at each deadline. An earlier test only needs
 the next deadline and the remaining charges. A single deadline is
 always a candidate. This search makes no claim of a best possible
-packet test or an optimal playback decision.
+packet test or an optimal playback decision. The `playback exposure`
+rows break down the best single test by speaker. The `playback margins`
+row gives the margin and the restricted and full slot counts at
+each deadline in the chosen sequence.
 
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
 `--proof-prior --limits-only` chooses a shift of 337,896 frames.
-With the same 68.571, 74.286 and 80.000 ms deadlines, the
-[Gaussian calculation](#gaussian-probability-along-the-cutoff)
-reduces the Float RMS allowance from 96.973 to 96.441 ms and the
-total upper estimate from 596,929.31 to 591,139.07 cost units/s.
-The synchronization charge alone is 590,573.72. Using a single
-deadline gives 592,682.47. Keeping the three deadlines but taking
-no propagation deduction on the final fallback gives 604,987.25.
-The comparator floor is 0.276 and the lower bound on silence is
-47,976.01 in the same units. The total also decreases for Live,
-LipSync, Monitor, Video and Smooth. Stage keeps the earlier bound
-and Unit has no feasible list under the reserve test. These are
-Float evaluations of symbolic bounds. None of the eight profiles
-excludes silence.
+At deadlines of 68.571, 74.286 and 80.000 ms the evaluator selects
+a guard margin of 1.698 s. The latest possible reference within this
+margin is 10.753 s after the earlier capture. The slot counts drop
+from 258, 250 and 242 to 233, 226 and 218. Relative to the previous
+[Gaussian calculation](#gaussian-probability-along-the-cutoff), the
+Float RMS allowance falls from 96.441 to 94.981 ms. Synchronization
+still accounts for 574,809.97 of 575,375.32 cost units/s. Using a
+single deadline gives 579,244.65. Keeping the three deadlines with
+no propagation deduction on the last fallback gives 588,218.62.
+
+The table shows the upper estimate U in cost units/s. The middle
+calculation added retry ceilings and tested one attempt interval
+as an alternative to the original margin. Every selected single
+deadline kept the original margin. The final calculation uses
+the intermediate margins described above. The last two columns use the final U,
+the comparator floor F and the lower bound S on the cost of silence.
+All three calculations use the same receiver and prior.
+
+| Profile | Previous U | With retry ceilings | With margins | F | U/F | 2U/S |
+|---|---:|---:|---:|---:|---:|---:|
+| Unit | 48,112.21 | 48,112.21 | 48,112.21 | 0.0156254 | 3,079,104.6 | 2.006 |
+| HiFi | 591,139.07 | 587,000.33 | 575,375.32 | 0.275646 | 2,087,373.8 | 23.986 |
+| Live | 585,380.46 | 580,907.67 | 571,534.99 | 31.2508 | 18,288.7 | 23.826 |
+| LipSync | 844,272.35 | 843,067.68 | 836,539.90 | 0.524896 | 1,593,724.5 | 34.873 |
+| Monitor | 668,950.76 | 667,933.62 | 661,961.83 | 749.186 | 883.6 | 27.596 |
+| Video | 42,679,912.47 | 42,679,626.16 | 42,677,481.54 | 3.34377 | 12,763,274.3 | 1,779.118 |
+| Smooth | 585,388.61 | 580,915.82 | 571,543.14 | 31.2508 | 18,288.9 | 23.826 |
+| Stage | 383,201.33 | 383,201.33 | 383,201.33 | 3,688.15 | 103.9 | 15.975 |
+
+Stage keeps the earlier bound and Unit has no feasible list under
+the reserve test. All eight estimates are **coarse finiteness
+bounds**. No weights can exclude silence with this upper bound.
+The numerical values use Float and no simulated oracle.
 
 ### Counting service from request inputs
 

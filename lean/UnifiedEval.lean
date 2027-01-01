@@ -6262,6 +6262,13 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     ProbeGrid.routeOutageStarts pi gate 6
   let slots := ProbeGrid.admissionSlots test 0
   let width := ProbeGrid.attemptSpan test 0
+  let short := ProbeGrid.playbackSlots test 0 0
+  check (ProbeGrid.playbackSlots test 0 test.knobs.syncWin == slots &&
+      ProbeGrid.playbackSlots test 0 (2 * test.knobs.syncWin) == slots &&
+      short < slots && (short-1).toFloat * width ≤ ProbeGrid.span test &&
+      ProbeGrid.span test < short.toFloat * width &&
+      ProbeGrid.playbackLayer (1 : Float) 1 1 0 0 > ProbeGrid.playbackLayer (1 : Float) 2 1 0 0)
+    "exclude late probes, retain the full history at the cap and pay for a smaller timestamp margin"
   let γ := fast * fast * fast / cfg.rate
   let chance := ProbeGrid.slotExposure cfg test 0 load inputs
   check (0 < inputs && close inputs (2*doubled) && ProbeGrid.routeOutageStarts pi 0 6 == 0 &&
@@ -11169,18 +11176,66 @@ private def playbackShift (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams F
     return some (n,b)
   return none
 
+/-- Failing one of these tests is sufficient to pay for a failed
+probe history. A smaller timestamp margin shortens the history but
+increases the price of exceeding the margin. -/
 private structure PlaybackPrice (R : Nat) where
   deadline : Float
-  gate : Float
+  margin : Float
+  horizon : Float
+  gates : Vector Float R
   retries : Nat
+  ceiling : Option Float
   route : Vector Float R
   delay : Vector Float R
   tail : Vector Float R
   remaining : Vector Float R
   risk : Float
 
+private def playbackLine (p : DerivedParams Float) (d z horizon : Float)
+    (test : ProbeGrid.RetryScreen Float) : ProbeGrid.ExposureLine Float :=
+  let n := ProbeGrid.attempts p d
+  let q := ProbeGrid.trialRisk (.screen z test.floor)
+  let trim := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
+  ProbeGrid.exposureLine p d z (ProbeGrid.playbackSlots p d horizon) n 0 test.floor (some trim)
+
+/-- Split the total allowance for exposed probe slots by the processes
+that occupy them. These are contributions to a union bound, with all
+costs reported before clipping the combined share at one. -/
+private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (label : String) (pi : Float) (pairs : Nat) (row : PlaybackPrice R) : IO Unit := do
+  let d := row.deadline
+  let (z,_) := ordinaryCutoffs cfg p d
+  let slots := ProbeGrid.playbackSlots p d row.horizon
+  let n := ProbeGrid.attempts p d
+  let test : ProbeGrid.RetryScreen Float := .limited row.retries row.ceiling
+  for r in List.finRange R do
+    if cfg.host r == cfg.sender then continue
+    let gate := row.gates.get r
+    let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
+    let line := playbackLine p d (z r) row.horizon test
+    let factor := slots.toFloat * 2 * line.slope
+    let outage := ProbeGrid.legExposure cfg p pi d gate pairs false
+    let both := ProbeGrid.legExposure cfg p pi d gate pairs true
+    let link := ProbeGrid.fifoExposure cfg p pi d gate pairs
+    let host := ProbeGrid.routeHostMoments pi gate pairs
+    let pause := ProbeGrid.slotExposure cfg p d host.1 host.2
+    let medium := ProbeGrid.stormExposureWith cfg p pi d gate pairs (0,0)
+    let other := ProbeGrid.survivingExposure cfg p pi d gate pairs
+    let total := ProbeGrid.combinedShare slots (link + other) line
+    let tail := row.tail.get r
+    let fixed := row.route.get r - tail - total
+    unless agrees (min 1 (line.base + factor*(link+other))) total &&
+        (0 ≤ fixed || agrees (tail+total) (row.route.get r)) do
+      throw (IO.userError "Inconsistent allocation of playback exposure")
+    IO.println (s!"{label} playback exposure r{r.val} slots {slots}/{ProbeGrid.admissionSlots p d} trials {n} risk {fmtF q 6} " ++
+      s!"tail {fmtF tail 8} fixed {fmtF fixed 8} queues {fmtF total 8} " ++
+      s!"private {fmtF line.base 8} outage {fmtF (factor*outage) 8} MAC {fmtF (factor*(both-outage)) 8} " ++
+      s!"FIFO {fmtF (factor*(link-both)) 8} host {fmtF (factor*pause) 8} " ++
+      s!"medium {fmtF (factor*medium) 8} channel {fmtF (factor*(other-pause-medium)) 8}")
+
 private structure PlaybackCurve (R : Nat) where
-  deadlines : List Float
+  tests : List (PlaybackPrice R)
   charges : Vector Float R
   moment : Float
   pathSaving : Float
@@ -11188,15 +11243,16 @@ private structure PlaybackCurve (R : Nat) where
 /-- Prepend a deadline. Only the first radius is paid unconditionally.
 Each subsequent increase is paid on failure of the preceding test. -/
 private def priceEarlier (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
-    (rms : Vector Float R) (b : Float) (q : PlaybackPrice R) (rest : Option (PlaybackCurve R)) :
+    (rms : Vector Float R) (q : PlaybackPrice R) (rest : Option (PlaybackCurve R)) :
     PlaybackCurve R :=
-  let ds := rest.map (·.deadlines) |>.getD []
+  let tests := rest.map (·.tests) |>.getD []
+  let ds := tests.map (·.deadline)
   let ordinary (r : Fin R) :=
-    ProbeGrid.playbackLayer (ProbeGrid.increment cfg p r q.deadline ds) b
+    ProbeGrid.playbackLayer (ProbeGrid.increment cfg p r q.deadline ds) q.margin
       (rms.get r) (q.route.get r) (q.delay.get r)
   let charges := Vector.ofFn fun r =>
     match rest with
-    | none => ProbeGrid.finalLayer (ProbeGrid.increment cfg p r q.deadline []) b
+    | none => ProbeGrid.finalLayer (ProbeGrid.increment cfg p r q.deadline []) q.margin
         (rms.get r) (q.route.get r) (q.delay.get r) (q.tail.get r) (q.remaining.get r)
     | some t => ordinary r + t.charges.get r
   let moment := speakerMean fun r =>
@@ -11204,14 +11260,14 @@ private def priceEarlier (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Fl
   let saving := match rest with
     | none => speakerMean fun r => ordinary r - charges.get r
     | some t => t.pathSaving
-  ⟨q.deadline :: ds,charges,moment,saving⟩
+  ⟨q :: tests,charges,moment,saving⟩
 
 /-- Retain the least expensive suffix for each starting deadline. Adding
 an earlier test depends on the suffix only through that first deadline
 and the mean of its remaining charges. Every singleton is available. -/
 private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (pi : Float) (pairs : Nat) (τ : Fin R → Float)
-    (b bill : Float) : IO (Option (PlaybackPrice R × Float × PlaybackCurve R)) := do
+    (shift : Nat) (b bill : Float) : IO (Option (PlaybackPrice R × Float × PlaybackCurve R)) := do
   let ds := probeDeadlines p cfg.blockDur pairs
   let speakers := List.finRange R
   let cuts := Vector.ofFn fun r => (transitGates pi (τ r) pairs).longest
@@ -11223,15 +11279,20 @@ private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams F
   for d in ds.reverse do
     if !speakers.all (fun r => bill ≤ c.sync * ProbeGrid.initialEnergy cfg p r [d]) then continue
     let (z,tilt) := ordinaryCutoffs cfg p d
-    let n := ProbeGrid.attempts p d
     let width := ProbeGrid.releaseWindow cfg p d
-    let lines := (List.range (population.retryLimit+1)).map fun j =>
-      let test : ProbeGrid.RetryScreen Float := .limited j none
-      let line := Vector.ofFn fun r =>
-        let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
-        let trim := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
-        ProbeGrid.exposureLine p d (z r) (ProbeGrid.admissionSlots p d) n 0 test.floor (some trim)
-      (j,test,line)
+    -- Keep the original margin and subdivide it on the existing
+    -- proof grid. Each deadline may use a different reading margin.
+    let margins := b :: (List.range pairs).map fun i => b * (i+1).toFloat / steps
+    let ceilings := none :: (List.range pairs).map fun i =>
+      some (Float.log ((i+1).toFloat / (pairs-i).toFloat))
+    let lines := ceilings.flatMap fun ceiling =>
+      (List.range (population.retryLimit+1)).map fun j =>
+        let test : ProbeGrid.RetryScreen Float := .limited j ceiling
+        let histories := margins.map fun margin =>
+          let horizon := ProbeGrid.latest cfg p shift margin
+          let line := Vector.ofFn fun r => playbackLine p d (z r) horizon test
+          (margin,horizon,line)
+        (j,test,histories)
     let mut best : Option (PlaybackPrice R) := none
     let mut last : Option (PlaybackPrice R × PlaybackCurve R) := none
     for i in [:count] do
@@ -11241,33 +11302,37 @@ private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams F
       if !speakers.all (fun r => 0 < g r && 0 < v r && 0 < room r &&
           0 ≤ z r && 0 ≤ tilt (z r)) then continue
       let windows := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
+      let exposure := Vector.ofFn fun r =>
+        ProbeGrid.playbackExposure cfg p r pi d (g r) (z r) (tilt (z r)) (v r) (v r) pairs pairs
       let tail := Vector.ofFn fun r =>
-        if cfg.host r == cfg.sender then 0 else Transit.routeTail pi (g r) pairs
+        if cfg.host r == cfg.sender then 0 else (exposure.get r).tail
       let remaining := Vector.ofFn fun r => ProbeGrid.finalRoute cfg p r pi d (g r) pairs
       unless speakers.all (fun r => 0 ≤ remaining.get r && remaining.get r ≤
           ProbeGrid.increment cfg p r d [] * tail.get r) do
         throw (IO.userError "Invalid propagation deduction on the last deadline")
-      for (j,test,line) in lines do
-        let route := Vector.ofFn fun r =>
-          ProbeGrid.playbackRoute cfg p r pi d (g r) (z r) (tilt (z r)) (v r) (v r)
-            test (line.get r) pairs pairs
+      for (j,test,histories) in lines do
         let delay := Vector.ofFn fun r =>
           if cfg.host r == cfg.sender then 0 else
             let a := windows.get r
             let x := if a.first.level > 0 then max 0 (Float.log (a.arrivals * room r / a.first.level)) else 0
             a.risk (room r) x (z r) (test.backoff (z r))
-        let risk := speakerMean fun r => route.get r + delay.get r
-        unless risk.isFinite && speakers.all (fun r =>
-            0 ≤ route.get r && 0 ≤ delay.get r) do
-          throw (IO.userError "Invalid exposure for playback clock history")
-        let row : PlaybackPrice R := ⟨d,speakerMean g,j,route,delay,tail,remaining,risk⟩
-        if best.isNone || best.any (fun old => risk < old.risk) then best := some row
-        let alone := priceEarlier cfg p rms b row none
-        if last.isNone || last.any (fun a => alone.moment < a.2.moment) then
-          last := some (row,alone)
+        for (margin,horizon,line) in histories do
+          if !(0 < margin && horizon ≤ p.knobs.syncWin) then continue
+          let route := Vector.ofFn fun r =>
+            ProbeGrid.playbackRoute cfg p r pi d (g r) horizon (exposure.get r) test (line.get r)
+          let risk := speakerMean fun r =>
+            ProbeGrid.playbackLayer 1 margin (rms.get r) (route.get r) (delay.get r)
+          unless risk.isFinite && speakers.all (fun r =>
+              0 ≤ route.get r && 0 ≤ delay.get r) do
+            throw (IO.userError "Invalid exposure for playback clock history")
+          let row : PlaybackPrice R := ⟨d,margin,horizon,Vector.ofFn g,j,test.ceiling,route,delay,tail,remaining,risk⟩
+          if best.isNone || best.any (fun old => risk < old.risk) then best := some row
+          let alone := priceEarlier cfg p rms row none
+          if last.isNone || last.any (fun a => alone.moment < a.2.moment) then
+            last := some (row,alone)
     let some row := best | continue
     let some (terminal,alone) := last | continue
-    let prepend := priceEarlier cfg p rms b row
+    let prepend := priceEarlier cfg p rms row
     if single.isNone || single.any (fun old => alone.moment < old.2) then
       single := some (terminal,alone.moment)
     let mut chosen := alone
@@ -11540,7 +11605,7 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
   if usable then
     if let some (shift,margin) := playbackShift cfg p then
       let reserve := playbackRateCap ((cross+unused)*c.missed) rate
-      if let some (row,alone,curve) ← playbackPrice cfg p c pi pairs τ margin reserve then
+      if let some (row,alone,curve) ← playbackPrice cfg p c pi pairs τ shift margin reserve then
         let sync (m : Float) := c.sync * ProbeBand.sync (ProbeGrid.base cfg p) m
         let price (m : Float) :=
           full + max 0 (targetTail + (sync m + latency + tracking) + (carried + skipCost) - repaid)
@@ -11550,11 +11615,17 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
             curve.moment ≤ alone && total ≤ price alone do
           throw (IO.userError "Invalid bound from playback timestamps")
         best := min upper total
-        let deadlines := String.intercalate ", " (curve.deadlines.map fun d => fmtF (1000*d) 6)
-        IO.println (s!"{label} playback clock shift {shift} frames margin {fmtF margin 6} s " ++
-          s!"single deadline ms {fmtF (1000*row.deadline) 6} mean gate ms {fmtF (1000*row.gate) 6} retries {row.retries} " ++
+        reportPlaybackExposure cfg p label pi pairs row
+        let deadlines := String.intercalate ", " (curve.tests.map fun t => fmtF (1000*t.deadline) 6)
+        let margins := String.intercalate ", " (curve.tests.map fun t => fmtF t.margin 6)
+        let slots := String.intercalate ", " (curve.tests.map fun t =>
+          s!"{ProbeGrid.playbackSlots p t.deadline t.horizon}/{ProbeGrid.admissionSlots p t.deadline}")
+        IO.println (s!"{label} playback clock shift {shift} frames margin {fmtF row.margin 6} s " ++
+          s!"horizon {fmtF row.horizon 6} s failure logit {row.ceiling.map (fun h => fmtF h 6) |>.getD "uncapped"} " ++
+          s!"single deadline ms {fmtF (1000*row.deadline) 6} mean gate ms {fmtF (1000*speakerMean row.gates.get) 6} retries {row.retries} " ++
           s!"route {fmtF (speakerMean row.route.get) 8} delay {fmtF (speakerMean row.delay.get) 8} " ++
           s!"RMS ms {fmtF (1000*Float.sqrt alone) 6} single U {fmtF (min upper (price alone)) 6}")
+        IO.println s!"{label} playback margins s [{margins}] slots [{slots}]"
         IO.println (s!"{label} playback deadlines ms [{deadlines}] RMS ms {fmtF (1000*Float.sqrt curve.moment) 6} " ++
           s!"sync /s {fmtF clock 6} previous U {fmtF upper 6} saved /s {fmtF (upper-best) 6} " ++
           s!"from layers /s {fmtF (min upper (price alone) - best) 6} " ++

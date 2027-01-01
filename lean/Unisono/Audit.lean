@@ -1821,6 +1821,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.recentEvaluatedShare,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.admissionOutage_le_recent,
     ``Unisono.Solutions.Tight.Bellman.reserved_timing_bound,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackExposure,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackRoute,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playback_gap_rate,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalCharge_rate,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalLayer_le,

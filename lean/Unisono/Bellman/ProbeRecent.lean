@@ -143,7 +143,7 @@ local notation "N" d:max => attempts tp d
 local notation "M" d:max => recentPrefix tp d
 local notation "J" d:max => ⌈replyLookback tp / w d⌉₊
 local notation "S" d:max => headerSlots cfg tp d τ
-local notation "pos" d:max i:max => offsetAt dep la c kn (some τ) d i
+local notation "pos" d:max i:max => offsetAt dep la c kn (ProbeHistory.handover τ) d i
 local notation "leftAt" t:max => searchLeft dep la c kn r (ProbeUse.handover τ) t
 local notation "rightAt" t:max => searchRight dep la c kn r (ProbeUse.handover τ) t
 
@@ -166,7 +166,7 @@ private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : F
         leftAt (now p n) ≤ now p n + pos d i ∧ now p n + pos d i + w d < rightAt (now p n) ∧
         failed dep la c kn p r d (now p n + pos d i) := by
   obtain ⟨l,hl,hu,first,ht,last⟩ := ho
-  obtain ⟨j,hj,hmem,hfit⟩ := aligned_admission dep la c kn r (some τ) hw hf hl hu
+  obtain ⟨j,hj,hmem,hfit⟩ := aligned_admission dep la c kn r (.handover τ) hw hf hl hu
   change j < S d at hj
   change ∀ q < N d, j+q < S d at hmem
   have hend : j + N d ≤ S d := by
@@ -220,7 +220,7 @@ private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : F
 mask is empty, so the baseline packet allowance suffices. -/
 def recentMask (d B : ℝ) (p : U) (n : ℕ) : Finset ℕ :=
   if p ∈ Transit.gate i₀ j₀ B then
-    hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (M d) (S d)
+    hitSet dep la c kn r (.handover τ) .storms d p n ∩ Ico (M d) (S d)
   else ∅
 
 variable (mac : Option ℝ)
@@ -256,7 +256,7 @@ private theorem recent_others {p : U} {d cut z : ℝ} {n : ℕ}
   obtain ⟨hi',hquiet⟩ := mem_filter.mp hi
   obtain ⟨hin,hout⟩ := mem_sdiff.mp hi'
   obtain ⟨hi,hlo,hhi,hfail⟩ := hslots i hin
-  have hclear : ¬affected dep la c kn r (some τ) .storms d p n i := by
+  have hclear : ¬affected dep la c kn r (.handover τ) .storms d p n i := by
     intro h
     apply hout
     have hgate : p ∈ Transit.gate i₀ j₀ cut := hg.trans (min_le_right ..)
@@ -269,7 +269,7 @@ private theorem recent_others {p : U} {d cut z : ℝ} {n : ℕ}
     le_sub_iff_add_le.mp (min_le_right ..),by rw [card_singleton],?_,?_⟩⟩
   · simp only [mem_singleton,forall_eq,lt_self_iff_false,false_implies]
   simp only [mem_singleton,forall_eq]
-  refine ⟨min_le_left ..,?_,clear_attempt dep la c kn hk r (some τ) .storms mac
+  refine ⟨min_le_left ..,?_,clear_attempt dep la c kn hk r (.handover τ) .storms mac
     hr hg hf hd hfwd hclear hquiet hfail hlo hhi.le⟩
   change x + w d < min x (rightAt (now p n) - P) + P
   rw [← min_add_add_right,sub_add_cancel]
@@ -282,7 +282,7 @@ private theorem mask_meas (d B : ℝ) (n : ℕ) :
     Measurable fun p => recentMask dep la c kn r τ d B p n :=
   Measurable.ite (Transit.gate_ms i₀ j₀ B)
     ((measurable_of_countable fun A : Finset ℕ => A ∩ Ico (M d) (S d)).comp
-      (hitSet_meas dep la c kn r (some τ) .storms d n)) measurable_const
+      (hitSet_meas dep la c kn r (.handover τ) .storms d n)) measurable_const
 
 private theorem run_meas (d z : ℝ) (A : Finset ℕ) (n : ℕ) :
     MeasurableSet {p | recentRun dep la c kn r τ mac d z A p n} := by
@@ -351,7 +351,7 @@ private theorem run_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (n : ℕ) 
 
 local notation "mask" d:max B:max p:max n:max => recentMask dep la c kn r τ d B p n
 local notation "bills" d:max B:max p:max n:max =>
-  ∑ i ∈ Ico (M d) (S d), slotBill dep la c kn r (some τ) ProbeScreen.storms d B i p n
+  ∑ i ∈ Ico (M d) (S d), slotBill dep la c kn r (ProbeHistory.handover τ) ProbeScreen.storms d B i p n
 
 omit [Fintype H] in
 private theorem mask_bill (d B : ℝ) (p : U) (n : ℕ) :
@@ -359,12 +359,12 @@ private theorem mask_bill (d B : ℝ) (p : U) (n : ℕ) :
   unfold recentMask
   split
   · next hg =>
-    let A := hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (M d) (S d)
-    let f := fun l => slotBill dep la c kn r (some τ) .storms d B l p n
+    let A := hitSet dep la c kn r (.handover τ) .storms d p n ∩ Ico (M d) (S d)
+    let f := fun l => slotBill dep la c kn r (.handover τ) .storms d B l p n
     calc
       _ ≤ (A.card : ℝ≥0∞) := Nat.cast_le.mpr (min_le_right ..)
       _ = ∑ _ ∈ A, (1 : ℝ≥0∞) := by rw [sum_const,nsmul_eq_mul,mul_one]
-      _ ≤ ∑ l ∈ A, f l := sum_le_sum fun _ hl => slotBill_ge dep la c kn r (some τ) .storms
+      _ ≤ ∑ l ∈ A, f l := sum_le_sum fun _ hl => slotBill_ge dep la c kn r (.handover τ) .storms
         hg (mem_filter.mp (mem_inter.mp hl).1).2
       _ ≤ _ := sum_le_sum_of_subset_of_nonneg (inter_subset_right ..) fun _ _ _ => zero_le
   simp only [card_empty,Nat.min_zero,Nat.cast_zero,zero_le]
@@ -406,7 +406,7 @@ private theorem recent_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (B : �
   change θ = θ' at hθ
   subst θ'
   refine ⟨hp (θ,ω) (θ,ω') rfl (unifiedWorld_eq_off_pktGe dep θ i j Q hω).2.1 h,?_⟩
-  have hm' := hitSet_stable dep la c kn r (some τ) .storms (a := i) (b := j) (Q := Q)
+  have hm' := hitSet_stable dep la c kn r (.handover τ) .storms (a := i) (b := j) (Q := Q)
     (p := (θ,ω)) (p' := (θ,ω')) rfl hω d n
   change mask d B (θ,ω) n = A at hA
   change mask d B (θ,ω') n = A
@@ -433,7 +433,7 @@ theorem recentPaid_rate (hr : j₀ ≠ i₀) {d z : ℝ} (hf : Fits tp d) (hz : 
   have hs : 0 ≤ (price d z).slope := coverSlope_nonneg _ _ _
   have hc : Charge dep (fun _ _ => 1) 1 := by
     simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one)
-  have ht := slotSet_rate dep la c kn hk r (some τ) .storms hr hf.nonneg B pairs (Ico (M d) (S d))
+  have ht := slotSet_rate dep la c kn hk r (.handover τ) .storms hr hf.nonneg B pairs (Ico (M d) (S d))
   rw [Nat.card_Ico] at ht
   refine charge_on_source dep (recent_meas dep la c kn r τ mac d B z)
     (hc.min ((Charge.const hb).add (ht.scale hs))) ?_
@@ -497,7 +497,7 @@ private theorem recent_split {d x z : ℝ} (cut : ℝ) (b : BeaconBudget d)
   unfold recentWindowPaid
   dsimp only
   rw [add_assoc,add_assoc,add_assoc,add_assoc]
-  refine (earlier_cut dep la c kn r (some τ) d cut b.gate p n).trans (add_le_add le_rfl ?_)
+  refine (earlier_cut dep la c kn r (.handover τ) d cut b.gate p n).trans (add_le_add le_rfl ?_)
   split
   · exact zero_le
   next hc =>
@@ -524,7 +524,7 @@ private theorem recent_split {d x z : ℝ} (cut : ℝ) (b : BeaconBudget d)
         with hbeacon|hj
       · exact le_add_right hbeacon
       refine le_add_left (le_iInf fun s => le_iInf fun hs => ?_)
-      have h := joint_of_failures dep la c kn hk r p (n := n) (τ := some τ)
+      have h := joint_of_failures dep la c kn hk r p (n := n) (τ := .handover τ)
         (a := s - Real.exp maxClockLogRate / dep.rate - Real.exp maxClockLogRate * span tp)
         (b := s + (Real.exp maxClockLogRate * kn.syncWin + d)) (cut := min cut b.gate)
         hd hx hz b (by linarith only [hs.2,frame_duration_le dep p n])
@@ -536,7 +536,7 @@ private theorem recent_split {d x z : ℝ} (cut : ℝ) (b : BeaconBudget d)
 /-- The sender and receiver make exactly the same decisions for both
 proofs. Select the smaller price separately for every speaker. -/
 def historyAllowance (d cut z β : ℝ) (m k pairs : ℕ) (b : BeaconBudget d) : ℝ :=
-  min (beaconWindowAllowance dep la c kn r (some τ) d cut z β m k pairs b)
+  min (beaconWindowAllowance dep la c kn r (.handover τ) d cut z β m k pairs b)
       (recentWindowAllowance dep la c kn r τ d cut z β pairs b)
 
 omit support [Fintype H] in
@@ -561,7 +561,7 @@ theorem historyAllowance_eq (hr : j₀ ≠ i₀) (d cut z β : ℝ) (m k pairs :
     rw [pathBand,ite_eq_right (show ¬ AlgScalar.lt b.gate (min cut b.gate) = true from
       Bool.eq_false_iff.mp (decide_eq_false hg.not_gt))]
     rfl
-  rw [historyAllowance,beaconWindowAllowance_eq dep la c kn r (some τ) hr]
+  rw [historyAllowance,beaconWindowAllowance_eq dep la c kn r (.handover τ) hr]
   simp only [recentWindowAllowance,earlyAllowance,fixedAllowance,beaconAllowance,failureAllowance,
     ite_eq_right hr,min_eq_right hd,min_eq_right hg,empty,zero_add,← add_assoc,
     min_add_add_right,min_add_add_left]
@@ -572,14 +572,14 @@ include hk in
 private theorem history_split {d x z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudget d)
     (hf : Fits tp d) (hd : 0 < d) (hx : 0 ≤ x) (hz : 0 ≤ z) (p : U) (n : ℕ) :
     (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (.handover τ)) ≤
-      min (beaconWindowPaid dep la c kn r (some τ) d cut z m k b p n)
+      min (beaconWindowPaid dep la c kn r (.handover τ) d cut z m k b p n)
         (recentWindowPaid dep la c kn r τ d cut z b p n) +
       windowDelay dep la c kn r d cut x z b p n := by
   rw [← min_add_add_right]
   refine le_min ?_ (recent_split dep la c kn hk r τ cut b hf hd hx hz p n)
-  refine (beacon_window_split dep la c kn hk r (some τ) cut m k b hf hd.le hz p n).trans
+  refine (beacon_window_split dep la c kn hk r (.handover τ) cut m k b hf hd.le hz p n).trans
     (add_le_add le_rfl (le_iInf fun s => le_iInf fun hs => ?_))
-  have h := unpaidJitter_le_joint dep la c kn hk r hd hx hz (min cut b.gate) (some τ) m k b p n hs
+  have h := unpaidJitter_le_joint dep la c kn hk r hd hx hz (min cut b.gate) (.handover τ) m k b p n hs
   rwa [min_assoc,min_self] at h
 
 variable (τs δ cut z β x : Fin R → ℝ) (m k : Fin R → ℕ)
@@ -596,7 +596,7 @@ theorem admissionOutage_le_historyAllowance (hR : 0 < R) (hf : ∀ j, Fits tp (�
       (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
     frameRate dep (fun j => windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j)) := by
   have hb := Charge.mean hR fun j =>
-    (beaconWindowPaid_rate dep la c kn hk j (some (τs j)) (hd j) (cut j) (hz j) (hβ j)
+    (beaconWindowPaid_rate dep la c kn hk j (.handover (τs j)) (hd j) (cut j) (hz j) (hβ j)
       (m j) (k j) pairs (b j)).min
     (recentWindowPaid_rate dep la c kn hk j (τs j) (hf j) (cut j) (hz j) (hβ j) pairs (b j))
   refine Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *

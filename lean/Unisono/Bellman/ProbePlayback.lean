@@ -19,6 +19,8 @@ The clock in use at playback can be older than the header attached
 to a particular source frame. Shift the probe test by a fixed number
 of source frames. Charge errors beyond the time margin separately.
 The same shift applies to every draw, regardless of what gets played.
+Stop counting probe slots at the latest reference compatible with the
+margin. Keep all later slots in the physical delay envelopes.
 On the final deadline keep the shorter one-way propagation time on
 paths that were charged in full. Earlier deadlines retain their full
 increments, so a single path cannot earn this saving twice.
@@ -84,6 +86,9 @@ structure PlaybackPlan where
 
 variable (q : PlaybackPlan dep la c kn)
 local notation "d" => q.deadline
+local notation "horizon" => latest cfg tp q.shift q.margin
+local notation "window" => ProbeHistory.playback (horizon)
+local notation "purpose" => ProbeUse.bounded (window)
 local notation "cost" => exchangePrice tp d
 local notation "back" => span tp + kn.syncWin
 local notation "test" j:max => q.budget j
@@ -114,8 +119,8 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
     (hs : (tightHostStateAt dep la c kn (W p) la (dep.host r) a.m).sync = some info)
     (ha : |rs (((W p).speaker r).out a.k) - info.refTime| ≤ age)
     (ht : ((W p).speaker r).asked a.b < ((W p).speaker r).out a.k) :
-    searchLeft dep la c kn r .admission (rs (cap i)) ≤ info.refTime - F - replyLookback tp ∧
-    info.refTime ≤ searchRight dep la c kn r .admission (rs (cap i)) := by
+    searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ info.refTime - F - replyLookback tp ∧
+    info.refTime ≤ searchRight dep la c kn r (purpose) (rs (cap i)) := by
   obtain ⟨hl,hu⟩ := shift_bounds dep p i q.shift
   constructor
   · have h₀ := (span_of_cover dep la c hk p r a).1
@@ -125,7 +130,7 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
     have hp := mul_nonneg (Real.exp_pos maxClockLogRate).le
       (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
     have hn := (abs_nonneg _).trans ha
-    rw [searchLeft,span_eq,replyLookback]
+    simp only [searchLeft,span_eq,replyLookback]
     change max (rs (cap i) - E * (E / dep.rate) - age - (3/2 * kn.syncWin + F))
       (rs (cap i) - (3/2 * kn.syncWin + F)) ≤ info.refTime - F - (1/2 * kn.syncWin + probeWindow tp)
     exact max_le (by linarith only [hp,hn,hl,hx,h₀,(abs_le.mp ha).2])
@@ -144,17 +149,21 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
   change E * (E * ((q.shift : ℝ) / dep.rate)) + E * (guardSeconds tp + q.margin) ≤ kn.syncWin at hx
   have hright := q.range r hr
   rw [remoteLag_eq dep la c kn r hr,outputAge_eq dep la c kn r] at hright
-  rw [searchRight]
-  exact le_min (by linarith only [href,hd,hu,hx,hright]) (by linarith only [href,hd,hu,hx])
+  rw [searchRight,min_eq_right q.late]
+  refine le_min (by linarith only [href,hd,hu,hx,hright]) ?_
+  rw [latest,maxClockLogRateK_eq]
+  change info.refTime ≤ rs (cap i) +
+    (E * (E * ((q.shift : ℝ) / dep.rate)) + E * (guardSeconds tp + q.margin))
+  linarith only [href,hd,hu]
 
 include hk in
 /-- The rightmost interval in the active half is protected. An
 initial state lacking any older reply is charged only once. -/
 private theorem price_at_reference {i : ℕ} {ref : ℝ}
-    (hl : searchLeft dep la c kn r .admission (rs (cap i)) ≤ ref - F - replyLookback tp)
-    (hu : ref ≤ searchRight dep la c kn r .admission (rs (cap i)))
+    (hl : searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ ref - F - replyLookback tp)
+    (hu : ref ≤ searchRight dep la c kn r (purpose) (rs (cap i)))
     (hfirst : ¬ firstWindow dep la c kn r (back) p i)
-    (h : ¬ TooSlow dep la c kn p r .admission (cost) i) :
+    (h : ¬ TooSlow dep la c kn p r (purpose) (cost) i) :
     price dep la c kn p r ref ≤ cost := by
   have good (l : ℝ) (ha : ref - F - replyLookback tp ≤ l) (hb : l + probeWindow tp ≤ ref) :
       timely dep la c kn p r (cost) l := by
@@ -167,21 +176,25 @@ private theorem price_at_reference {i : ℕ} {ref : ℝ}
     linarith only [hk.syncWin_pos,tightParams_fenceAge_pos dep la c hk]
   obtain ⟨x,hx,_,hx',_⟩ := good _ le_rfl hv
   by_contra he
-  refine hfirst ⟨⟨x,hx,hx'.trans_le (hv.trans (hu.trans (min_le_right ..)))⟩,?_⟩
+  have hcap : ref ≤ rs (cap i) + kn.syncWin :=
+    (hu.trans (min_le_right ..)).trans (add_le_add le_rfl (min_le_left ..))
+  refine hfirst ⟨⟨x,hx,hx'.trans_le (hv.trans hcap)⟩,?_⟩
   rintro ⟨y,hy,hy'⟩
   refine he ⟨y,hy,hy'.trans_le ?_⟩
   have ha : rs (cap i) - span tp ≤ ref - F - replyLookback tp := (le_max_right ..).trans hl
   linarith only [ha,replyLookback_pos tp hk.syncWin_pos]
 
-variable (kn) in
-def initialGap (δ : ℝ) (p : U) (n : ℕ) :=
+/-- Only a missing interval ending by the latest sender reference
+can affect the price. A larger reading error is paid separately in
+`shiftedPayment`, before this history is used. -/
+def initialGap (p : U) (n : ℕ) : ℝ≥0∞ :=
   firstCost dep la c kn r (back) p n +
-    (startup dep la c kn r p n + admissionOutage dep la c kn r δ p n)
+    (startup dep la c kn r p n + admissionOutage dep la c kn r d p n (purpose))
 
 include hk in
 private theorem width_on_time [Fintype H] (i : ℕ)
     (hb : reading dep la c kn r p (i+q.shift) ≤ q.margin)
-    (hg : initialGap dep la c kn r d p i < 1) :
+    (hg : initialGap dep la c q r p i < 1) :
     width dep la c kn p r (i+q.shift) ≤ radius cfg tp r (cost) := by
   refine (width_le_raw dep la c hk p r _).trans
     (Real.sSup_le ?_ (radius_nonneg dep la c hk r (price_nonnegative dep la c hk q.deadline_pos.le)))
@@ -282,15 +295,17 @@ private theorem tail_rate (r : Fin R) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
     (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hi)).trans hi
 
 variable (pairs : ℕ)
-def routeAt (j : Fin R) : ℝ := playbackRoute cfg tp j Real.pi d (gateAt j)
-    (q.packet j) (q.tilt j) (test j).reserve (test j).allowance (test j).retry
-    (exposureLine tp d (q.packet j) (admissionSlots tp d) (q.intercept j) (q.quiet j)
-      (test j).retry.floor (test j).trim) pairs (test j).order
+def routeAt (j : Fin R) : ℝ :=
+  let exposure := playbackExposure cfg tp j Real.pi d (gateAt j) (q.packet j) (q.tilt j)
+    (test j).reserve (test j).allowance pairs (test j).order
+  playbackRoute cfg tp j Real.pi d (gateAt j) (horizon) exposure (test j).retry
+    (exposureLine tp d (q.packet j) (playbackSlots tp d (horizon)) (q.intercept j) (q.quiet j)
+      (test j).retry.floor (test j).trim)
 
 omit support in
 private theorem route_eq (j : Fin R) :
     routeAt dep la c q pairs j = tailPrice dep j (gateAt j) pairs +
-      beaconWindowAllowance dep la c kn j none d (gateAt j) (q.packet j) (q.tilt j)
+      beaconWindowAllowance dep la c kn j (window) d (gateAt j) (q.packet j) (q.tilt j)
         (q.intercept j) (q.quiet j) pairs (test j) := by
   unfold routeAt
   by_cases hr : dep.host j = dep.sender
@@ -298,7 +313,7 @@ private theorem route_eq (j : Fin R) :
       tailPrice,beaconWindowAllowance,earlyAllowance,exposureAllowance,fixedAllowance,
       beaconAllowance,failureAllowance,ite_eq_left hr,add_zero]
     rfl
-  rw [beaconWindowAllowance_eq dep la c kn j none hr, min_self, tailPrice,ite_eq_right hr,
+  rw [beaconWindowAllowance_eq dep la c kn j (window) hr, min_self, tailPrice,ite_eq_right hr,
     playbackRoute,ite_eq_right (show (cfg).host j ≠ (cfg).sender from hr)]
   have he : pathBand Real.pi (gateAt j) (gateAt j) pairs = 0 := by
     rw [pathBand,ite_eq_right (show ¬ AlgScalar.lt (gateAt j) (gateAt j) = true from
@@ -315,17 +330,17 @@ private def shiftedRoute (j : Fin R) (last : Bool) :=
   else routeAt dep la c q pairs j
 
 private def shiftedGap (j : Fin R) (last : Bool) (p : U) (n : ℕ) :=
-  if last ∧ covered dep j (gateAt j) p then 0 else initialGap dep la c kn j d p n
+  if last ∧ covered dep j (gateAt j) p then 0 else initialGap dep la c q j p n
 
 private def settled (j : Fin R) (last : Bool) (ω : U) (n : ℕ) :=
   startup dep la c kn j ω n + ((if last then 0 else tailCharge dep j (gateAt j) ω n) +
-    beaconWindowPaid dep la c kn j none d (gateAt j) (q.packet j)
+    beaconWindowPaid dep la c kn j (window) d (gateAt j) (q.packet j)
       (q.intercept j) (q.quiet j) (test j) ω n)
 
 include hk in
 private theorem settled_rate [Fintype H] (j : Fin R) (last : Bool) :
     Charge dep (settled dep la c q j last) (shiftedRoute dep la c q pairs j last) := by
-  have hb := beaconWindowPaid_rate dep la c kn hk j none q.deadline_pos (gateAt j)
+  have hb := beaconWindowPaid_rate dep la c kn hk j (window) q.deadline_pos (gateAt j)
     (q.packet_nonneg j) (q.tilt_nonneg j) (q.intercept j) (q.quiet j) pairs (test j)
   have hs := startup_rate dep la c kn j
   unfold shiftedRoute settled
@@ -338,7 +353,7 @@ private theorem settled_rate [Fintype H] (j : Fin R) (last : Bool) :
 include hk in
 private theorem settle (j : Fin R) (last : Bool) (p : U) (n : ℕ)
     (ht : ¬ (last ∧ covered dep j (gateAt j) p)) :
-    startup dep la c kn j p n + admissionOutage dep la c kn j d p n ≤
+    startup dep la c kn j p n + admissionOutage dep la c kn j d p n (purpose) ≤
       settled dep la c q j last p n +
         windowDelay dep la c kn j d (gateAt j) (q.jitter j) (q.packet j) (test j) p n := by
   rw [settled,add_assoc,add_assoc]
@@ -351,12 +366,12 @@ private theorem settle (j : Fin R) (last : Bool) (p : U) (n : ℕ)
     · exact le_rfl
     exact zero_le
   refine le_add_left ?_
-  have h := beacon_window_split dep la c kn hk j none (gateAt j) (q.intercept j)
+  have h := beacon_window_split dep la c kn hk j (window) (gateAt j) (q.intercept j)
     (q.quiet j) (test j) q.fits q.deadline_pos.le (q.packet_nonneg j) p n
   rw [ite_eq_right hc,min_self] at h
   refine h.trans (add_le_add le_rfl (le_iInf fun s => le_iInf fun hs => ?_))
   exact unpaidJitter_le_joint dep la c kn hk j q.deadline_pos (q.jitter_nonneg j)
-    (q.packet_nonneg j) (gateAt j) none (q.intercept j) (q.quiet j) (test j) p n hs
+    (q.packet_nonneg j) (gateAt j) (window) (q.intercept j) (q.quiet j) (test j) p n hs
 
 private theorem first_charge (j : Fin R) :
     PrefixCharge dep (firstCost dep la c kn j (back)) 0 := by
@@ -387,9 +402,9 @@ include hk in
 speaker. This lets several deadlines use the same capture history
 without assuming independent failures or a measurable first reply. -/
 theorem playback_gap_rate [Fintype H] (j : Fin R) :
-    PrefixCharge dep (initialGap dep la c kn j d)
+    PrefixCharge dep (initialGap dep la c q j)
       (routeAt dep la c q pairs j + delayAt dep la c q pairs j) := by
-  have he : shiftedGap dep la c q j false = initialGap dep la c kn j d := by
+  have he : shiftedGap dep la c q j false = initialGap dep la c q j := by
     funext p n
     simp only [shiftedGap,Bool.false_eq_true,false_and,ite_false]
   have h := shifted_gap_rate dep la c hk q pairs j false
@@ -726,7 +741,7 @@ private theorem on_time_or_paid [Fintype H] (j : Fin R) (last : Bool) (p : U) (n
   by_cases hn : q.shift ≤ n
   · obtain ⟨i,rfl⟩ := Nat.exists_eq_add_of_le' hn
     by_cases hb : reading dep la c kn j p (i+q.shift) ≤ q.margin
-    · rcases lt_or_ge (initialGap dep la c kn j d p i) 1 with hg | hg
+    · rcases lt_or_ge (initialGap dep la c q j p i) 1 with hg | hg
       · exact .inl (le_add_right (actual_le dep la c hk p j _ (width_on_time dep la c hk q p j i hb hg)))
       right
       refine le_trans ?_ hs

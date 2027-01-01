@@ -260,7 +260,7 @@ def probeDelayRisk (pairs : ℕ) (j : Fin R) (d cut x z : ℝ) (b : BeaconBudget
 
 def evaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
   ENNReal.ofReal (speakerMean fun j =>
-    beaconWindowAllowance dep la c kn j (some (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
+    beaconWindowAllowance dep la c kn j (.handover (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
     ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
 
 include hk in

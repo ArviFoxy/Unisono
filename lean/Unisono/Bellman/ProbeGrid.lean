@@ -685,40 +685,50 @@ theorem span_of_cover {n : ℕ} (a : Endpoint n) :
       (tightSpeakerHardLatencyCap_pos dep r hk).le (by linarith only [hx',hu,hd]))
 
 
-/-- Timing refers to the clock actually used at playback. Admission
-refers to a timely original's header at handover. -/
+/-- Each test selects a time interval on the sender clock. A playback
+deadline limits the part after capture. A header deadline also limits
+the part before capture through the sender's choice of active probes. -/
+inductive ProbeHistory
+  | admission
+  | playback (limit : ℝ)
+  | handover (τ : ℝ)
+
 inductive ProbeUse
   | timing
-  | admission
-  /-- The sender prepared a timely original within the supply deadline. -/
-  | handover (τ : ℝ)
+  | bounded (history : ProbeHistory)
+
+abbrev ProbeUse.admission := ProbeUse.bounded .admission
+abbrev ProbeUse.handover (τ : ℝ) := ProbeUse.bounded (.handover τ)
 
 variable (kn) in
 def searchLeft (purpose : ProbeUse) (now : ℝ) : ℝ :=
   let lo := now - E * (E / dep.rate) - A - span tp
   match purpose with
   | .timing => lo
-  | .admission => max lo (now - span tp)
-  | .handover _ => max (max lo (now - span tp)) (now - headerLookback tp)
+  | .bounded (.handover _) => max (max lo (now - span tp)) (now - headerLookback tp)
+  | .bounded _ => max lo (now - span tp)
 
 variable (kn) in
 def searchRight (purpose : ProbeUse) (now : ℝ) : ℝ :=
   let hi := now + E * lag + A
   match purpose with
   | .timing => hi
-  | .admission => min hi (now + kn.syncWin)
-  | .handover τ => min hi (now + headerAhead cfg tp τ)
+  | .bounded .admission => min hi (now + kn.syncWin)
+  | .bounded (.playback limit) => min hi (now + min kn.syncWin limit)
+  | .bounded (.handover τ) => min hi (now + headerAhead cfg tp τ)
 
 variable (kn) in
 omit pop support in
-/-- A single capture-relative lattice covers both uses. -/
+/-- One capture-relative lattice covers all uses. -/
 theorem search_contains (purpose : ProbeUse) (now : ℝ) :
     now - E * (E / dep.rate) - A - span tp ≤ searchLeft dep la c kn r purpose now ∧
     searchRight dep la c kn r purpose now ≤ now + E * lag + A := by
-  cases purpose
-  · exact ⟨le_rfl,le_rfl⟩
-  · exact ⟨le_max_left .., min_le_left ..⟩
-  · exact ⟨le_max_of_le_left (le_max_left ..), min_le_left ..⟩
+  cases purpose with
+  | timing => exact ⟨le_rfl,le_rfl⟩
+  | bounded history =>
+    cases history with
+    | admission | playback => exact ⟨le_max_left ..,min_le_left ..⟩
+    | handover => exact ⟨le_max_of_le_left (le_max_left ..),min_le_left ..⟩
 
 variable (kn) in
 omit pop support in

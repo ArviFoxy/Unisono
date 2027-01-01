@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.PlaybackKernel
 public import Unisono.Bellman.ProbeKernel
 public import Unisono.Bellman.ProbeOverlap
 import Unisono.Solutions.Adaptive.UnifiedTightSyncLive
@@ -11,10 +12,10 @@ import Unisono.Solutions.Adaptive.UnifiedMeasurable
 
 Align one lattice of possible attempts to each capture. Account for a
 slot touched by the selected queues once, across all failed intervals
-that can affect the header. Price the private draws on the remaining
-clear slots jointly with queue exposure. Compare the full admission
-window with the one limited by the handover deadline, including the
-unpaid failures for each. The receiver never sees the masks.
+that can affect a header or playback reference. Price the private
+draws on the remaining clear slots jointly with queue exposure.
+Restrict the full admission window using either the handover deadline
+or the latest possible reference. The receiver never sees the masks.
 -/
 
 @[expose] public noncomputable section
@@ -458,32 +459,35 @@ local notation "i₀" => dep.sender
 local notation "j₀" => dep.host r
 local notation "w" d:max => attemptSpan tp d
 
-/-- With a transit budget, restrict the search to the time available
-for preparing the header. Without one, retain the full admission
-window. Both choices use the same attempts and private packet law. -/
-def historyUse (τ : Option ℝ) : ProbeUse := τ.elim .admission .handover
+/-- Use the same attempts, masks and private packet law on the
+full admission history and on each restricted interval. -/
+def historyBack (t : DerivedParams ℝ) : ProbeHistory → ℝ
+  | .handover _ => headerLookback t
+  | _ => span t
 
-def historyBack (t : DerivedParams ℝ) (τ : Option ℝ) : ℝ :=
-  τ.elim (span t) fun _ => headerLookback t
+def historyAhead (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) : ProbeHistory → ℝ
+  | .admission => t.knobs.syncWin
+  | .playback limit => min t.knobs.syncWin limit
+  | .handover τ => headerAhead params t τ
 
-def historyAhead (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) (τ : Option ℝ) : ℝ :=
-  τ.elim t.knobs.syncWin (headerAhead params t)
+def historySlots (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) (d : ℝ) : ProbeHistory → ℕ
+  | .admission => admissionSlots t d
+  | .playback limit => playbackSlots t d limit
+  | .handover τ => headerSlots params t d τ
 
-def historySlots (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) (d : ℝ) (τ : Option ℝ) : ℕ :=
-  τ.elim (admissionSlots t d) (headerSlots params t d)
-
-variable (τ : Option ℝ)
+variable (τ : ProbeHistory)
 local notation "slots" d:max => historySlots cfg tp d τ
 local notation "back" => historyBack tp τ
 local notation "ahead" => historyAhead cfg tp τ
 
 omit pop support in
 theorem history_subset (t : ℝ) :
-    searchLeft dep la c kn r .admission t ≤ searchLeft dep la c kn r (historyUse τ) t ∧
-    searchRight dep la c kn r (historyUse τ) t ≤ searchRight dep la c kn r .admission t := by
+    searchLeft dep la c kn r .admission t ≤ searchLeft dep la c kn r (.bounded τ) t ∧
+    searchRight dep la c kn r (.bounded τ) t ≤ searchRight dep la c kn r .admission t := by
   cases τ with
-  | none => exact ⟨le_rfl, le_rfl⟩
-  | some a => exact handover_subset dep la c kn r a t
+  | admission => exact ⟨le_rfl,le_rfl⟩
+  | playback => exact ⟨le_rfl,min_le_min le_rfl (add_le_add le_rfl (min_le_left ..))⟩
+  | handover a => exact handover_subset dep la c kn r a t
 
 omit pop support [DecidableEq H] in
 private theorem history_count (d : ℝ) :
@@ -1144,8 +1148,8 @@ private theorem empty_at {p : U} {s d : ℝ} {n idx : ℕ} (hw : 0 ≤ w d)
 
 omit pop support in
 theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
-    (hl : searchLeft dep la c kn r (historyUse τ) t ≤ l)
-    (hu : l + probeWindow tp ≤ searchRight dep la c kn r (historyUse τ) t) :
+    (hl : searchLeft dep la c kn r (.bounded τ) t ≤ l)
+    (hu : l + probeWindow tp ≤ searchRight dep la c kn r (.bounded τ) t) :
     ∃ j < slots d, (∀ q < tries d, j+q < slots d) ∧
       ∀ q : ℕ, q < tries d → l ≤ t + (atIx d j + q*w d) ∧
         t + (atIx d j + q*w d) + w d < l + probeWindow tp := by
@@ -1175,8 +1179,8 @@ theorem clear_attempt {p : U} {d cut z forward : ℝ} {n idx : ℕ}
     (hclear : ¬affected dep la c kn r τ screen d p n idx)
     (hquiet : ¬noisy dep la c kn p r n (atIx d idx) (w d) (.screen z mac))
     (hfail : failed dep la c kn p r d (now p n + atIx d idx))
-    (hlo : searchLeft dep la c kn r (historyUse τ) (now p n) ≤ now p n + atIx d idx)
-    (hhi : now p n + atIx d idx + w d ≤ searchRight dep la c kn r (historyUse τ) (now p n)) :
+    (hlo : searchLeft dep la c kn r (.bounded τ) (now p n) ≤ now p n + atIx d idx)
+    (hhi : now p n + atIx d idx + w d ≤ searchRight dep la c kn r (.bounded τ) (now p n)) :
     ∃ s, now p n + atIx d idx < (rs p) s ∧ (rs p) s ≤ now p n + atIx d idx + w d ∧
       routeObstacle dep r p z d forward s screen mac ∧
       backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0 := by
@@ -1204,10 +1208,10 @@ late releases and to late arrivals after a timely release. -/
 theorem remaining_others {p : U} {d cut z : ℝ} {a k n : ℕ}
     (hr : j₀ ≠ i₀) (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut)
     (hf : Fits tp d) (ha : a = hits dep la c kn r τ screen d (min d cut) p n)
-    (ho : outage dep la c kn p r (historyUse τ) d n)
+    (ho : outage dep la c kn p r (.bounded τ) d n)
     (hn : ¬privateRun dep la c kn r τ screen mac d z a k p n)
     (hd : dropPaid dep la c kn r d cut z p n < 1) :
-    otherFailures dep la c kn r p d cut z (k+1) n screen (historyUse τ) mac := by
+    otherFailures dep la c kn r p d cut z (k+1) n screen (.bounded τ) mac := by
   have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le
     (span_ge dep la c kn hk hf.nonneg)
   obtain ⟨l,hl,hu,fail⟩ := ho
@@ -1403,7 +1407,7 @@ def residualFor (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) (failure : ℕ →
 
 def residual (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   residualFor dep la c kn r τ screen mac trim d cut z m k p n fun count =>
-    otherFailures dep la c kn r p d cut z count n screen (historyUse τ) mac
+    otherFailures dep la c kn r p d cut z count n screen (.bounded τ) mac
 
 /-- The remaining contribution is bounded by the previous event
 at every individual frame. No event measurability is needed. -/
@@ -1427,7 +1431,7 @@ theorem residual_le (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) :
 include hk in
 private theorem remaining_split {d cut z : ℝ} (m k : ℕ) (p : U) (n : ℕ)
     (hr : j₀ ≠ i₀) (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut)
-    (hf : Fits tp d) (ho : outage dep la c kn p r (historyUse τ) d n)
+    (hf : Fits tp d) (ho : outage dep la c kn p r (.bounded τ) d n)
     (hd : dropPaid dep la c kn r d cut z p n < 1) :
     1 ≤ combinedPaid dep la c kn r τ screen mac trim d (min d cut) z m k p n +
       residual dep la c kn r τ screen mac trim d cut z m k p n := by
@@ -1476,7 +1480,7 @@ theorem exposedPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ)
 
 include hk in
 private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp d) (p : U) (n : ℕ) :
-    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
+    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (.bounded τ)) ≤
       exposedPaid dep la c kn r τ screen mac trim d cut z m k p n +
       residual dep la c kn r τ screen mac trim d cut z m k p n := by
   split
@@ -1497,7 +1501,7 @@ private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp
         (le_min (le_of_not_gt hd) hs) hf (admissionFailure.outage dep la c p r h.2) (lt_of_not_ge hv))
     exact zero_le
 
-variable (budgets : Fin R → Option ℝ) (τs δ cut z β : Fin R → ℝ) (m k : Fin R → ℕ)
+variable (budgets : Fin R → ProbeHistory) (τs δ cut z β : Fin R → ℝ) (m k : Fin R → ℕ)
 
 def otherRate :=
   frameRate dep (fun j => residual dep la c kn j (budgets j) screen none none (δ j) (cut j) (z j) (m j) (k j))
@@ -1514,7 +1518,7 @@ The receiver has no access to these paths or packet draws. -/
 theorem admissionOutage_le_for [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
     (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j) (hβ : ∀ j, 0 ≤ β j) (pairs : ℕ) :
     frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
-      admissionOutage dep la c kn j (δ j) p n (historyUse (budgets j))) ≤
+      admissionOutage dep la c kn j (δ j) p n (.bounded (budgets j))) ≤
       exposureFor dep la c kn screen budgets δ cut z β m k pairs := by
   have hb := Charge.mean hR fun j =>
     exposedPaid_rate dep la c kn hk j (budgets j) screen none none (hd j) (cut j) (hz j) (hβ j) (m j) (k j) pairs
@@ -1522,7 +1526,7 @@ theorem admissionOutage_le_for [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ
       ∑ j, residual dep la c kn j (budgets j) screen none none (δ j) (cut j) (z j) (m j) (k j) p n)
     (y := fun p n => (R : ℝ≥0∞)⁻¹ *
       ∑ j, if covered dep j (cut j) p then 0 else
-        admissionOutage dep la c kn j (δ j) p n (historyUse (budgets j))) hb ?_
+        admissionOutage dep la c kn j (δ j) p n (.bounded (budgets j))) hb ?_
   intro p n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
@@ -1532,7 +1536,7 @@ theorem admissionOutage_le_for [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ
 storm calculation. Only the physical witness changes. -/
 def varyingResidual (d cut z : ℝ) (m k : ℕ) (b : InterfaceBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
   residualFor dep la c kn r τ .storms mac trim d cut z m k p n fun count =>
-    varyingFailures dep la c kn r p d cut z b count n (historyUse τ) mac
+    varyingFailures dep la c kn r p d cut z b count n (.bounded τ) mac
 
 private theorem residual_le_fixed_add {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : InterfaceBudget d)
     (hz : 0 ≤ z) (p : U) (n : ℕ) :
@@ -1587,7 +1591,7 @@ include hk in
 private theorem admissionOutage_le_history [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
     (hd : ∀ j, 0 < δ j) (hz : ∀ j, 0 ≤ z j) (hβ : ∀ j, 0 ≤ β j) (pairs : ℕ) :
     frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
-      admissionOutage dep la c kn j (δ j) p n (historyUse (budgets j))) ≤
+      admissionOutage dep la c kn j (δ j) p n (.bounded (budgets j))) ≤
       historyShare dep la c kn budgets δ cut z β m k pairs :=
   le_min (admissionOutage_le_for dep la c kn hk .outage budgets δ cut z β m k hR hf hd hz hβ pairs)
     (le_min (admissionOutage_le_for dep la c kn hk .mac budgets δ cut z β m k hR hf hd hz hβ pairs)
@@ -1599,15 +1603,15 @@ private theorem admissionOutage_le_history [Fintype H] (hR : 0 < R) (hf : ∀ j,
 each price paired with the residual for its own grid, retaining the
 previous guarantee for every deployment and every choice of weights. -/
 def exposureShare (pairs : ℕ) :=
-  min (historyShare dep la c kn (fun j => some (τs j)) δ cut z β m k pairs)
-    (historyShare dep la c kn (fun _ => none) δ cut z β m k pairs)
+  min (historyShare dep la c kn (fun j => .handover (τs j)) δ cut z β m k pairs)
+    (historyShare dep la c kn (fun _ => .admission) δ cut z β m k pairs)
 
 /-- Substitute the interface payment and the time-varying failure
 test into the admission term used by the receiver and betweenLoss. -/
 theorem exposureShare_le_interface (hR : 0 < R) (hz : ∀ j, 0 ≤ z j)
     (pairs : ℕ) (b : ∀ j, InterfaceBudget (δ j)) :
     exposureShare dep la c kn τs δ cut z β m k pairs ≤
-      interfaceShare dep la c kn (fun j => some (τs j)) δ cut z β m k pairs b := by
+      interfaceShare dep la c kn (fun j => .handover (τs j)) δ cut z β m k pairs b := by
   refine (min_le_left ..).trans ?_
   refine (min_le_right ..).trans ((min_le_right ..).trans ?_)
   refine (min_le_right ..).trans ((min_le_right ..).trans ?_)
@@ -1619,9 +1623,9 @@ theorem admissionOutage_le_exposure [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits t
     frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
       admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) ≤
       exposureShare dep la c kn τs δ cut z β m k pairs := by
-  refine le_min (admissionOutage_le_history dep la c kn hk (fun j => some (τs j))
+  refine le_min (admissionOutage_le_history dep la c kn hk (fun j => .handover (τs j))
     δ cut z β m k hR hf hd hz hβ pairs) ?_
-  refine le_trans ?_ (admissionOutage_le_history dep la c kn hk (fun _ => none)
+  refine le_trans ?_ (admissionOutage_le_history dep la c kn hk (fun _ => .admission)
     δ cut z β m k hR hf hd hz hβ pairs)
   refine frameRate_mono dep fun j p n => ?_
   split
@@ -1647,7 +1651,7 @@ theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ 
         if otherFailures dep la c kn j p (δ j) (cut j) (z j) (k j + 1) n then 1 else 0) := by
   refine (min_le_right ..).trans ((min_le_left ..).trans ?_)
   refine add_le_add (ENNReal.ofReal_le_ofReal ?_)
-    (frameRate_mono dep fun j => residual_le dep la c kn j none .outage none none (δ j) (cut j) (z j) (m j) (k j))
+    (frameRate_mono dep fun j => residual_le dep la c kn j .admission .outage none none (δ j) (cut j) (z j) (m j) (k j))
   unfold speakerMean
   rw [foldl_sum_finRange,foldl_sum_finRange]
   refine div_le_div_of_nonneg_right (sum_le_sum fun j _ => ?_) (Nat.cast_nonneg R)
@@ -1656,7 +1660,7 @@ theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ 
   · exact le_rfl
   next hr =>
     let B := min (δ j) (cut j)
-    have hh := (lattice_rate dep la c kn hk j none .outage hr (hd j) B pairs).nonneg
+    have hh := (lattice_rate dep la c kn hk j .admission .outage hr (hd j) B pairs).nonneg
     have hu : (0 : ℝ) < admissionSlots tp (δ j) := Nat.cast_pos.mpr (Nat.succ_pos _)
     have hb := nonneg_of_mul_nonneg_right hh hu
     exact add_le_add le_rfl (combinedShare_le tp (δ j) (z j) (admissionSlots tp (δ j))
@@ -1684,10 +1688,10 @@ theorem earlyPaid_rate (cut : ℝ) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
   exact band_rate dep r hr hg cut pairs
 
 theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
-    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
+    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (.bounded τ)) ≤
       earlyPaid dep r cut g p n +
       (if covered dep r (min cut g) p then 0 else
-        admissionOutage dep la c kn r d p n (historyUse τ)) := by
+        admissionOutage dep la c kn r d p n (.bounded τ)) := by
   split
   · exact zero_le
   next old =>
@@ -1707,21 +1711,21 @@ theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
 ones computed on the shorter routes. Only the delay witness changes. -/
 def jitterResidual (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
   residualFor dep la c kn r τ .storms b.retry.floor b.trim d cut z m k p n fun count =>
-    jitterFailures dep la c kn r p d cut z b count n (historyUse τ)
+    jitterFailures dep la c kn r p d cut z b count n (.bounded τ)
 
 /-- The varying-delay term can matter only if there really was a
 failed interval in the header history. A slow instant on a history
 with a successful probe in every window costs nothing here. -/
 def unpaidJitter (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  min (admissionOutage dep la c kn r d p n (historyUse τ))
+  min (admissionOutage dep la c kn r d p n (.bounded τ))
     (jitterResidual dep la c kn r τ d cut z m k b p n)
 
 /-- Keep a common physical test across choices of interval grouping.
 It asks for the original number of obstructions and drops the discount
 for prepaid queue hits. Its value is independent of m and b.trim. -/
 def commonJitter (d cut z : ℝ) (k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) : ℝ≥0∞ :=
-  if jitterFailures dep la c kn r p d cut z b (k+1) n (historyUse τ) then
-    admissionOutage dep la c kn r d p n (historyUse τ) else 0
+  if jitterFailures dep la c kn r p d cut z b (k+1) n (.bounded τ) then
+    admissionOutage dep la c kn r d p n (.bounded τ) else 0
 
 theorem unpaidJitter_le (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) :
     unpaidJitter dep la c kn r τ d cut z m k b p n ≤
@@ -1840,7 +1844,7 @@ theorem beaconWindowPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ
 include hk in
 theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudget d)
     (hf : Fits tp d) (hd : 0 ≤ d) (hz : 0 ≤ z) (p : U) (n : ℕ) :
-    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
+    (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (.bounded τ)) ≤
       beaconWindowPaid dep la c kn r τ d cut z m k b p n +
       unpaidJitter dep la c kn r τ d (min cut b.gate) z m k b p n := by
   rw [unpaidJitter,← min_add_add_left]
@@ -1859,8 +1863,8 @@ theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudge
 
 def beaconShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
   ENNReal.ofReal (speakerMean fun j =>
-    beaconWindowAllowance dep la c kn j (some (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
-    frameRate dep (fun j => unpaidJitter dep la c kn j (some (τs j)) (δ j)
+    beaconWindowAllowance dep la c kn j (.handover (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
+    frameRate dep (fun j => unpaidJitter dep la c kn j (.handover (τs j)) (δ j)
       (min (cut j) (b j).gate) (z j) (m j) (k j) (b j))
 
 /-- The same full-prior test for every method of counting the
@@ -1868,12 +1872,12 @@ overlapping windows. Changing the selection m or grouping affects
 only the explicit price. -/
 theorem beaconShare_le_common (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
     beaconShare dep la c kn τs δ cut z β m k pairs b ≤
-      ENNReal.ofReal (speakerMean fun j => beaconWindowAllowance dep la c kn j (some (τs j))
+      ENNReal.ofReal (speakerMean fun j => beaconWindowAllowance dep la c kn j (.handover (τs j))
         (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
-      frameRate dep (fun j => commonJitter dep la c kn j (some (τs j)) (δ j)
+      frameRate dep (fun j => commonJitter dep la c kn j (.handover (τs j)) (δ j)
         (min (cut j) (b j).gate) (z j) (k j) {b j with trim := none}) :=
   add_le_add le_rfl (frameRate_mono dep fun j =>
-    unpaidJitter_le dep la c kn j (some (τs j)) _ _ _ (m j) (k j) (b j))
+    unpaidJitter_le dep la c kn j (.handover (τs j)) _ _ _ (m j) (k j) (b j))
 
 include hk in
 /-- Bound stale admission for every header over the full network
@@ -1886,10 +1890,10 @@ theorem admissionOutage_le_beacons [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp
       admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) ≤
       beaconShare dep la c kn τs δ cut z β m k pairs b := by
   have hb := Charge.mean hR fun j =>
-    beaconWindowPaid_rate dep la c kn hk j (some (τs j)) (hd j) (cut j) (hz j) (hβ j)
+    beaconWindowPaid_rate dep la c kn hk j (.handover (τs j)) (hd j) (cut j) (hz j) (hβ j)
       (m j) (k j) pairs (b j)
   refine Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ *
-      ∑ j, unpaidJitter dep la c kn j (some (τs j)) (δ j) (min (cut j) (b j).gate)
+      ∑ j, unpaidJitter dep la c kn j (.handover (τs j)) (δ j) (min (cut j) (b j).gate)
         (z j) (m j) (k j) (b j) p n)
     (y := fun p n => (R : ℝ≥0∞)⁻¹ *
       ∑ j, if covered dep j (cut j) p then 0 else
@@ -1897,7 +1901,7 @@ theorem admissionOutage_le_beacons [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp
   intro p n
   rw [← mul_add,← sum_add_distrib]
   exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ =>
-    beacon_window_split dep la c kn hk j (some (τs j)) (cut j) (m j) (k j) (b j)
+    beacon_window_split dep la c kn hk j (.handover (τs j)) (cut j) (m j) (k j) (b j)
       (hf j) (hd j).le (hz j) p n) zero_le
 
 end Beacons

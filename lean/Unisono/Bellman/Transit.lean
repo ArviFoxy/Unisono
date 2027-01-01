@@ -1327,7 +1327,7 @@ section Interfaces
 variable (b : ∀ j, ProbeGrid.InterfaceBudget (δ j))
 local notation "interfaceBill" pairs:max => (c.missed : ℝ≥0∞) *
   (ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.interfaceShare dep la c kn (fun j => some (τs j)) δ
+    ProbeGrid.interfaceShare dep la c kn (fun j => ProbeGrid.ProbeHistory.handover (τs j)) δ
       (fun j => Gates.longest (cuts j)) limit β selected maxQuiet pairs b)
 
 omit [Fintype H] hcut hc hb hp hfit hcells hδ hf ht hd hβ in
