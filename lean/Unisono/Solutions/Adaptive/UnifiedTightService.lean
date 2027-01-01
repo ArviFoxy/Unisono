@@ -30,6 +30,7 @@ open scoped ENNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (EvalDep)
 open Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 open Unisono.Solutions.Adaptive.UnifiedTightDemandKernel
 
@@ -534,16 +535,16 @@ theorem copy_credit_of_offered (p : UnifiedSpace H R) (b j q : ℕ)
     split_ifs <;> simp_all
   · simp [servicePart, serviceShare, serviceKind, Nat.le_of_not_gt hj, hj]
 
-private theorem spareCopy_mem (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ dep.sender)
+private theorem handoverCopy_mem (p : UnifiedSpace H R) (b m : ℕ) (hr : dep.host r ≠ dep.sender)
     (hkept : (unifiedWorld dep p).source.kept b) :
     let cfg := AlgConfig.ofDeployment dep
     let tp := tightParamsOfDeployment dep la c kn
     let w := unifiedWorld dep p
     let n := handoverStep dep la c hk p b
     let now := (w.clock dep.sender).read (w.source.handed b)
-    spareCopy cfg tp (tightHostStateAt dep la c kn w la dep.sender n) (dep.host r) now →
+    m ∈ copyBlocks cfg tp (tightHostStateAt dep la c kn w la dep.sender n) (dep.host r) now →
     ∃ f cap t i, (dep.host r, AlgMsg.audio b f cap t false i,
-      some (b / tp.fecK,b % tp.fecK)) ∈ handoverBatch dep la c hk p b := by
+      some (m / tp.fecK,m % tp.fecK)) ∈ handoverBatch dep la c hk p b := by
   intro cfg tp w n now hs
   let st := tightHostStateAt dep la c kn w la dep.sender n
   let frames := (w.source.brings b).map fun m => (m,w.target m)
@@ -562,13 +563,31 @@ private theorem spareCopy_mem (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r 
     List.mem_filter.mpr ⟨host_mem_algConfig_hosts dep r,decide_eq_true hr⟩
   have hc : st.capCount = b := (freshAudioLogInv_run dep la c kn p la n).1.trans
     (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).1
-  obtain ⟨f,cap,t,i,h,_⟩ := stepHost_spare cfg tp st now frames (w.source.reported b)
+  obtain ⟨f,cap,t,i,h,_⟩ := stepHost_copy cfg tp st now frames (w.source.reported b)
     (dep.host r) hm hne hs
   rw [hc] at h
   exact ⟨f,cap,t,i,h⟩
 
-private theorem handover_own_offer (p : UnifiedSpace H R) (b l : ℕ) (msg : AlgMsg H R ℝ)
+private theorem spareCopy_mem (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ dep.sender)
     (hkept : (unifiedWorld dep p).source.kept b) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    let w := unifiedWorld dep p
+    let n := handoverStep dep la c hk p b
+    let now := (w.clock dep.sender).read (w.source.handed b)
+    spareCopy cfg tp (tightHostStateAt dep la c kn w la dep.sender n) (dep.host r) now →
+    ∃ f cap t i, (dep.host r, AlgMsg.audio b f cap t false i,
+      some (b / tp.fecK,b % tp.fecK)) ∈ handoverBatch dep la c hk p b := by
+  intro cfg tp w n now hs
+  let st := tightHostStateAt dep la c kn w la dep.sender n
+  have hc : st.capCount = b := (freshAudioLogInv_run dep la c kn p la n).1.trans
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).1
+  have h := spareCopy_mem_copyBlocks cfg tp st (dep.host r) now hs
+  rw [hc] at h
+  exact handoverCopy_mem dep la c hk r p b b hr hkept h
+
+private theorem handover_offer (p : UnifiedSpace H R) (a b l : ℕ) (msg : AlgMsg H R ℝ)
+    (hab : a ≤ b) (hkept : (unifiedWorld dep p).source.kept a) :
     let cfg := AlgConfig.ofDeployment dep
     let tp := tightParamsOfDeployment dep la c kn
     let σ := unifiedTightSolution dep la c kn
@@ -576,22 +595,22 @@ private theorem handover_own_offer (p : UnifiedSpace H R) (b l : ℕ) (msg : Alg
     let n := handoverStep dep la c hk p b
     let q := numberAt σ w la dep.sender (dep.host r) n l
     (sendsAt σ w la n dep.sender)[l]? = some (dep.host r, msg,
-      codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock (some (b / tp.fecK,b % tp.fecK))) →
-    offered dep la c r b q kn p (b % tp.fecK) ∧ sentInHandover dep la c hk r b q p := by
+      codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock (some (a / tp.fecK,a % tp.fecK))) →
+    offered dep la c r a q kn p (a % tp.fecK) ∧ sentInHandover dep la c hk r b q p := by
   intro cfg tp σ w n q hl
   let k := DerivedParams.fecKPos tp
-  let cs := codedSendOf k cfg.capBlock (some (b / tp.fecK,b % tp.fecK))
+  let cs := codedSendOf k cfg.capBlock (some (a / tp.fecK,a % tp.fecK))
   obtain ⟨_,hnext,_⟩ := handover_facts dep la c hk p b
-  have ho : offered dep la c r b q kn p (b % tp.fecK) := by
+  have ho : offered dep la c r a q kn p (a % tp.fecK) := by
     refine ⟨n,l,_,cs,rfl,hl,?_⟩
     have hk' : (k : ℕ) = tp.fecK := max_eq_right (show 1 ≤ tp.fecK from le_max_left _ _)
     have hh := handed_frames_held σ w la (bs := cfg.capBlock)
-      (fun j => by unfold cfg; rw [capBlock_eq]; rfl) (n+1) b
-      (by rw [hnext]; exact Nat.lt_succ_self _) hkept
-    have hsub : (fecGroup k cfg.capBlock (b / k)).needs (b % k) ⊆
+      (fun j => by unfold cfg; rw [capBlock_eq]; rfl) (n+1) a
+      (by rw [hnext]; exact Nat.lt_succ_of_le hab) hkept
+    have hsub : (fecGroup k cfg.capBlock (a / k)).needs (a % k) ⊆
         (σ.states w la (n+1)).held dep.sender := by
-      simp only [FecGroup.needs, fecGroup, Nat.mod_lt b k.pos, ↓reduceDIte]
-      rw [Nat.div_add_mod' b k]
+      simp only [FecGroup.needs, fecGroup, Nat.mod_lt a k.pos, ↓reduceDIte]
+      rw [Nat.div_add_mod' a k]
       exact hh
     unfold cs
     rw [← hk']
@@ -610,7 +629,7 @@ theorem originalIndex_offer (p : UnifiedSpace H R) {b q : ℕ}
   obtain ⟨_,_,hout⟩ := handover_facts dep la c hk p b
   unfold originalIndex at hi
   obtain ⟨l,msg,hl,hq⟩ := systematicIndex_spec _ _ _ _ code hi
-  have h := handover_own_offer dep la c hk r p b l msg hkept (by rw [hout]; exact hl)
+  have h := handover_offer dep la c hk r p b b l msg le_rfl hkept (by rw [hout]; exact hl)
   simp only [numberAt,hout] at h
   rw [← hq]
   exact h
@@ -646,8 +665,150 @@ theorem spareCopy_service (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host r ≠ 
     exact List.mem_map.mpr ⟨_, h, rfl⟩
   obtain ⟨l,hl⟩ := List.mem_iff_getElem?.mp hmem
   let q := numberAt σ w la dep.sender (dep.host r) n l
-  obtain ⟨ho,hsent⟩ := handover_own_offer dep la c hk r p b l _ hkept hl
+  obtain ⟨ho,hsent⟩ := handover_offer dep la c hk r p b b l _ le_rfl hkept hl
   exact ⟨l,f,cap,t,i,hl,ho,hsent,fun j => copy_credit_of_offered dep la c hk r T p b j q ho⟩
+
+omit pop support [DecidableEq H] [Fintype H] in
+private theorem le_minLag {α : Type} (xs : List α) (limit : α → ℕ) (n m : ℕ) :
+    m ≤ xs.foldl (fun acc x => min acc (limit x)) n ↔
+      m ≤ n ∧ ∀ x ∈ xs, m ≤ limit x := by
+  induction xs generalizing n with
+  | nil => simp
+  | cons x xs ih => simp only [List.foldl_cons, ih, le_min_iff, List.forall_mem_cons, and_assoc]
+
+omit support [Fintype H] in
+/-- The selected separation is the largest integer fitting the cache and
+all nominal deadlines. A zero result means no positive separation fits.
+The physical loss uses the actual send time and deadline instead. -/
+theorem copyLag_ge_iff (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (dst : H) (hr : (cfg.speakersOn dst).isEmpty = false)
+    (hd : 0 < cfg.blockDur) {m : ℕ} (hm : 0 < m) :
+    m ≤ copyLag cfg tp st dst ↔ m < tp.cacheCap ∧ ∀ r ∈ cfg.speakersOn dst,
+      let hw : EvalDep ℝ :=
+        { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+          capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := tp.lookahead }
+      (m : ℝ) * cfg.blockDur +
+        startupDelay hw tp.knobs false (forecastRtt tp.knobs st.edges dst) ≤ assocGet st.levels r 0 := by
+  unfold copyLag
+  simp only [hr, Bool.false_eq_true, ↓reduceIte]
+  rw [le_minLag]
+  refine and_congr (by omega) (forall_congr' fun r => forall_congr' fun _ => ?_)
+  let hw : EvalDep ℝ :=
+    { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+      capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := tp.lookahead }
+  let base := startupDelay hw tp.knobs false (forecastRtt tp.knobs st.edges dst)
+  let level := assocGet st.levels r (0 : ℝ)
+  change m ≤ ⌊max 0 (level - base) / cfg.blockDur⌋₊ ↔ (m : ℝ) * cfg.blockDur + base ≤ level
+  have hpos : 0 < (m : ℝ) * cfg.blockDur := mul_pos (Nat.cast_pos.mpr hm) hd
+  rw [Nat.le_floor_iff' hm.ne', le_div_iff₀ hd, le_max_iff, or_iff_right hpos.not_ge,
+    le_sub_iff_add_le]
+
+omit support [Fintype H] in
+private theorem earlier_copy_cached (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : ℕ} (hlt : a < st.capCount)
+    (ha : a ∈ copyBlocks cfg tp st dst now) :
+    copyLag cfg tp st dst = st.capCount - a ∧ ∃ e ∈ st.cache, e.1 = a := by
+  unfold copyBlocks at ha
+  dsimp only at ha
+  split at ha
+  · rcases List.mem_cons.mp ha with he | hm
+    · exact absurd he hlt.ne
+    split at hm
+    · split at hm
+      · rename_i hc
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        obtain ⟨e,he,h⟩ := List.any_eq_true.mp hc.2
+        have hle := hc.1.2
+        have heq := List.mem_singleton.mp hm
+        exact ⟨by omega,e,he,(beq_iff_eq.mp h).trans heq.symm⟩
+      · cases hm
+    · cases hm
+  · cases ha
+
+/-- Sent in the source handover, sent with a later capture, or outside
+capture (a feedback retry). Packet intervals separate simultaneous events. -/
+inductive CopyKind where
+  | immediate
+  | scheduled
+  | requested
+
+def copyAt (b q : ℕ) (p : UnifiedSpace H R) (kind : CopyKind) : Prop :=
+  let own := sentInHandover dep la c hk r b q p
+  let later := ∃ d, sentInHandover dep la c hk r (b+1+d) q p
+  match kind with
+  | .immediate => own
+  | .scheduled => ¬own ∧ later
+  | .requested => ¬own ∧ ¬later
+
+/-- A scheduled systematic in a later handover is never an immediate
+copy, even when a capture backlog is handed over at one timestamp. -/
+private theorem later_send_order (p : UnifiedSpace H R) {a b q : ℕ} (hab : a < b)
+    (hq : sentInHandover dep la c hk r b q p) :
+    ∀ j, sentInHandover dep la c hk r a j p → j < q := by
+  let σ := unifiedTightSolution dep la c kn
+  let w := unifiedWorld dep p
+  let n := handoverStep dep la c hk p
+  have hnext : Monotone fun m => (σ.states w la m).handedNext := by
+    refine monotone_nat_of_le_succ fun m => ?_
+    rcases handedNext_succ σ w la m with he | ⟨_,he⟩
+    · exact he.ge
+    · exact (Nat.le_succ _).trans he.ge
+  have he (i) : (σ.states w la (n i)).handedNext = i :=
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la i)).1
+  have hn : n a < n b := lt_of_not_ge fun h =>
+    (not_le.mpr hab) ((he b).ge.trans ((hnext h).trans (he a).le))
+  have hm : Monotone fun m => (σ.states w la m).sentCount dep.sender (dep.host r) :=
+    monotone_nat_of_le_succ fun m => (Nat.le_add_right _ _).trans (sent_step σ w la _ _ m).ge
+  exact fun _ hj => hj.2.trans_le ((hm (show n a + 1 ≤ n b from hn)).trans hq.1)
+
+/-- The cached source block determines the
+deadline, the earlier recoveries and the timely mass in the copy term. -/
+theorem scheduledCopy_service (p : UnifiedSpace H R) (a b : ℕ) (hab : a < b)
+    (hr : dep.host r ≠ dep.sender) (hkept : (unifiedWorld dep p).source.kept b) :
+    let cfg := AlgConfig.ofDeployment dep
+    let tp := tightParamsOfDeployment dep la c kn
+    let w := unifiedWorld dep p
+    let n := handoverStep dep la c hk p b
+    let now := (w.clock dep.sender).read (w.source.handed b)
+    a ∈ copyBlocks cfg tp (tightHostStateAt dep la c kn w la dep.sender n) (dep.host r) now →
+    copyLag cfg tp (tightHostStateAt dep la c kn w la dep.sender n) (dep.host r) = b - a ∧
+    ∃ q, sentInHandover dep la c hk r b q p ∧ copyAt dep la c hk r a q p .scheduled ∧
+      offered dep la c r a q kn p (a % tp.fecK) ∧
+      ∀ j, servicePart dep la c r a j q kn .copy (serviceMass dep la c hk r a T j q) p =
+        if originalSelected dep la c hk r a j T p ∧ ¬recoveredBefore dep la c hk r a q p
+        then ENNReal.ofReal (timelyMass dep la c hk r a q p) else 0 := by
+  intro cfg tp w n now hs
+  let st := tightHostStateAt dep la c kn w la dep.sender n
+  have hc : st.capCount = b := (freshAudioLogInv_run dep la c kn p la n).1.trans
+    (Classical.choose_spec (unifiedTightSolution_exists_handed_step dep la c hk p la b)).1
+  have hlt : a < st.capCount := by rw [hc]; exact hab
+  obtain ⟨hlag,e,hmem,he⟩ := earlier_copy_cached cfg tp st (dep.host r) now hlt hs
+  rw [hc] at hlag
+  refine ⟨hlag,?_⟩
+  have ha : w.source.kept a := by
+    have hR : 0 < R := lt_of_le_of_lt (Nat.zero_le r.val) r.isLt
+    obtain ⟨_,_,_,h⟩ := (tightEpochInv_run dep la c hk p la hR n).cache_capRead e hmem
+    rw [← he]
+    exact h
+  obtain ⟨f,cap,t,i,h⟩ := handoverCopy_mem dep la c hk r p b a hr hkept hs
+  let σ := unifiedTightSolution dep la c kn
+  let cs := codedSendOf (DerivedParams.fecKPos tp) cfg.capBlock (some (a / tp.fecK,a % tp.fecK))
+  have hmem : (dep.host r, AlgMsg.audio b f cap t false i, cs) ∈ sendsAt σ w la n dep.sender := by
+    rw [(handover_facts dep la c hk p b).2.2]
+    exact List.mem_map.mpr ⟨_, h, rfl⟩
+  obtain ⟨l,hl⟩ := List.mem_iff_getElem?.mp hmem
+  let q := numberAt σ w la dep.sender (dep.host r) n l
+  obtain ⟨ho,ht⟩ := handover_offer dep la c hk r p a b l _ hab.le ha hl
+  have horder := later_send_order dep la c hk r p hab ht
+  obtain ⟨d,hd⟩ := Nat.exists_eq_add_of_le (show a + 1 ≤ b from hab)
+  have hclass : copyAt dep la c hk r a q p .scheduled :=
+    ⟨fun hq => lt_irrefl q (horder q hq),d,by rw [← hd]; exact ht⟩
+  refine ⟨q,ht,hclass,ho,fun j => ?_⟩
+  rw [copy_credit_of_offered dep la c hk r T p a j q ho]
+  by_cases hj : originalSelected dep la c hk r a j T p
+  · have hlt : j < q := horder j (originalIndex_offer dep la c hk r p ha hj.2.2).2
+    simp only [hj,hlt,true_and]
+  · simp only [hj,false_and,↓reduceIte]
 
 omit pop support [Fintype H] in
 private theorem twoSystematics {Msg : Type} (dst : H) (sym : ℕ × ℕ) (start : ℕ)
@@ -784,7 +945,7 @@ theorem spareWindowFits_service (p : UnifiedSpace H R) (b : ℕ) (hr : dep.host 
       unfold q numberAt
       rw [hout]
       exact hlt
-    obtain ⟨ho,hsent⟩ := handover_own_offer dep la c hk r p b l m hkept
+    obtain ⟨ho,hsent⟩ := handover_offer dep la c hk r p b b l m le_rfl hkept
       (by rw [hout]; exact hl)
     exact ⟨j,hj,q,(mem_immediateSlots dep la c hk r p b j q).mpr ⟨hsent,hq,ho⟩⟩
   · exact Or.inr h
@@ -902,9 +1063,9 @@ def serviceFramesBy (kind : ServiceKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
 /-- Split only the later systematic credit. The first packet belongs
 to the initial term even if it used the retry lane. The original block's
 handover batch identifies immediate copies even across timestamp ties. -/
-def copyFramesBy (immediate : Bool) (p : UnifiedSpace H R) : ℝ≥0∞ :=
+def copyFramesBy (kind : CopyKind) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (AlgConfig.ofDeployment dep).capBlock * ∑' b, ∑' j, ∑' q,
-    if decide (sentInHandover dep la c hk r b q p) = immediate then
+    if copyAt dep la c hk r b q p kind then
       servicePart dep la c r b j q kn .copy (serviceMass dep la c hk r b T j q) p
     else 0
 
@@ -947,7 +1108,7 @@ theorem immediateCredit_shared_loss (p : UnifiedSpace H R) (b j : ℕ) :
   rw [hz, ENNReal.ofReal_zero, ite_self]
 
 private theorem immediateCredit_sum (p : UnifiedSpace H R) (b j : ℕ) :
-    (∑' q, if decide (sentInHandover dep la c hk r b q p) = true then
+    (∑' q, if copyAt dep la c hk r b q p .immediate then
       servicePart dep la c r b j q kn .copy (serviceMass dep la c hk r b T j q) p else 0) =
       if originalSelected dep la c hk r b j T p then immediateCredit dep la c hk r p b j
       else 0 := by
@@ -959,12 +1120,14 @@ private theorem immediateCredit_sum (p : UnifiedSpace H R) (b j : ℕ) :
     next hs =>
       refine sum_congr rfl fun q hq => ?_
       obtain ⟨ht,hj,ho⟩ := he q hq
-      rw [ite_eq_left (decide_eq_true ht),copy_credit_of_offered dep la c hk r T p b j q ho]
+      rw [ite_eq_left (show copyAt dep la c hk r b q p .immediate from ht),
+        copy_credit_of_offered dep la c hk r T p b j q ho]
       by_cases hr : recoveredBefore dep la c hk r b q p <;> simp [hs,hj,hr]
     next hs =>
       refine sum_eq_zero fun q hq => ?_
       obtain ⟨ht,_,ho⟩ := he q hq
-      rw [ite_eq_left (decide_eq_true ht),copy_credit_of_offered dep la c hk r T p b j q ho]
+      rw [ite_eq_left (show copyAt dep la c hk r b q p .immediate from ht),
+        copy_credit_of_offered dep la c hk r T p b j q ho]
       exact ite_eq_right (fun h => hs h.1)
   · intro q hq
     split
@@ -972,7 +1135,7 @@ private theorem immediateCredit_sum (p : UnifiedSpace H R) (b j : ℕ) :
       by_cases ho : offered dep la c r b q kn p (b % (tightParamsOfDeployment dep la c kn).fecK)
       · rw [copy_credit_of_offered dep la c hk r T p b j q ho]
         exact ite_eq_right fun h => hq ((mem_immediateSlots dep la c hk r p b j q).mpr
-          ⟨of_decide_eq_true ht,h.2.1,ho⟩)
+          ⟨ht,h.2.1,ho⟩)
       by_cases hj : q ≤ j
       · simp [servicePart,serviceShare,serviceKind,hj]
       by_cases hp : parityOffered dep la c r b q kn p
@@ -987,7 +1150,7 @@ def immediateFrames (p : UnifiedSpace H R) : ℝ≥0∞ :=
       (originalIndex dep la c hk p r b).elim 0 (immediateCredit dep la c hk r p b)
 
 theorem copyFramesBy_immediate (p : UnifiedSpace H R) :
-    copyFramesBy dep la c hk r T true p = immediateFrames dep la c hk r T p := by
+    copyFramesBy dep la c hk r T .immediate p = immediateFrames dep la c hk r T p := by
   unfold copyFramesBy immediateFrames
   rw [sum_handed dep T (fun b p => if dep.host r = dep.sender then 0 else
     (originalIndex dep la c hk p r b).elim 0 (immediateCredit dep la c hk r p b))]
@@ -1006,23 +1169,30 @@ theorem copyFramesBy_immediate (p : UnifiedSpace H R) :
     have hs : ¬ originalSelected dep la c hk r b j T p := fun s => hb s.2.1
     rw [ite_eq_right hs, ite_eq_right (mt (mem_handoversBefore dep p T b).mp hb)]
 
-private theorem measurable_copyFramesBy (immediate : Bool) :
-    Measurable (copyFramesBy dep la c hk r T immediate) := by
+private theorem measurable_copyFramesBy (kind : CopyKind) :
+    Measurable (copyFramesBy dep la c hk r T kind) := by
   refine measurable_const.mul (.tsum fun b => .tsum fun j => .tsum fun q => ?_)
-  have h : Measurable fun p => decide (sentInHandover dep la c hk r b q p) := by
-    apply measurable_to_bool
-    simpa only [Set.preimage, Set.mem_singleton_iff, decide_eq_true_eq] using
-      measurable_sentInHandover dep la c hk r b q
-  exact Measurable.ite (measurableSet_eq_fun h measurable_const)
+  have ho := measurable_sentInHandover dep la c hk r b q
+  have hl : MeasurableSet {p | ∃ d, sentInHandover dep la c hk r (b+1+d) q p} := by
+    rw [Set.ofPred_exists]
+    exact MeasurableSet.iUnion fun d => measurable_sentInHandover dep la c hk r (b+1+d) q
+  refine Measurable.ite ?_
     (measurable_servicePart dep la c r b j q kn .copy (measurable_serviceMass dep la c hk r b T j q))
     measurable_const
+  cases kind
+  · exact ho
+  · exact ho.compl.inter hl
+  · exact ho.compl.inter hl.compl
 
 theorem copyFramesBy_add (p : UnifiedSpace H R) :
-    copyFramesBy dep la c hk r T true p + copyFramesBy dep la c hk r T false p =
+    copyFramesBy dep la c hk r T .immediate p + copyFramesBy dep la c hk r T .scheduled p +
+        copyFramesBy dep la c hk r T .requested p =
       serviceFramesBy dep la c hk r T .copy p := by
   simp only [copyFramesBy, serviceFramesBy, ← mul_add, ← tsum_add]
   refine congrArg (_ * ·) (tsum_congr fun b => tsum_congr fun j => tsum_congr fun q => ?_)
-  cases decide (sentInHandover dep la c hk r b q p) <;> simp
+  by_cases ho : sentInHandover dep la c hk r b q p
+  · simp [copyAt,ho]
+  by_cases hl : ∃ d, sentInHandover dep la c hk r (b+1+d) q p <;> simp [copyAt,ho,hl]
 
 /-- Candidate handover for row t of the group containing a. -/
 def parityHandover (k a t : ℕ) := (a / k + 1) * k + t
@@ -1625,8 +1795,8 @@ def serviceCharge : ℝ≥0∞ :=
 def expectedServiceBy (kind : ServiceKind) : ℝ≥0∞ :=
   ∫⁻ p, roomMean (fun r => serviceFramesBy dep la c hk r T kind) p ∂unifiedMeasure
 
-/-- Full-prior credit from later systematic copies, including both
-handover copies and requested retries. Only unrecovered histories
+/-- Full-prior credit from immediate and scheduled systematic copies
+and requested retries. Only unrecovered histories
 contribute, even when the same sender offers many copies. -/
 def expectedCopies : ℝ≥0∞ :=
   let k := (tightParamsOfDeployment dep la c kn).fecK
@@ -1651,10 +1821,9 @@ theorem expectedServiceBy_copy :
     by_cases hp : parityOffered dep la c r b q kn p
       <;> simp [servicePart,serviceShare,serviceKind,hj,hp,ho]
 
-/-- Expected timely credit in frames per speaker before T, split by
-whether the copy was sent at handover or after feedback. -/
-def expectedCopyFrames (immediate : Bool) : ℝ≥0∞ :=
-  ∫⁻ p, roomMean (fun r => copyFramesBy dep la c hk r T immediate) p ∂unifiedMeasure
+/-- Expected timely credit in frames per speaker before T by send event. -/
+def expectedCopyFrames (kind : CopyKind) : ℝ≥0∞ :=
+  ∫⁻ p, roomMean (fun r => copyFramesBy dep la c hk r T kind) p ∂unifiedMeasure
 
 /-- Average the finite handover calculation over the full prior. -/
 def immediateMean : ℝ≥0∞ :=
@@ -1664,7 +1833,7 @@ def immediateMean : ℝ≥0∞ :=
 bound. Each draw uses the finite batch and the same earlier recovery
 test as the simulator, whether or not a full window fits. -/
 theorem expectedCopyFrames_immediate :
-    expectedCopyFrames dep la c hk T true = immediateMean dep la c hk T := by
+    expectedCopyFrames dep la c hk T .immediate = immediateMean dep la c hk T := by
   unfold expectedCopyFrames immediateMean
   refine lintegral_congr fun p => ?_
   rw [roomMean, roomMean]
@@ -1672,14 +1841,17 @@ theorem expectedCopyFrames_immediate :
 
 theorem expectedCopies_split :
     expectedCopies dep la c hk T =
-      expectedCopyFrames dep la c hk T true + expectedCopyFrames dep la c hk T false := by
+      expectedCopyFrames dep la c hk T .immediate + expectedCopyFrames dep la c hk T .scheduled +
+        expectedCopyFrames dep la c hk T .requested := by
   rw [← expectedServiceBy_copy]
   unfold expectedServiceBy expectedCopyFrames
-  have hm (i : Bool) := fun r => measurable_copyFramesBy dep la c hk r T i
+  have hm (i : CopyKind) := fun r => measurable_copyFramesBy dep la c hk r T i
   rw [lintegral_mean (fun r => measurable_serviceFramesBy dep la c hk r T .copy),
-    lintegral_mean (hm true), lintegral_mean (hm false), ← mul_add, ← sum_add_distrib]
+    lintegral_mean (hm .immediate), lintegral_mean (hm .scheduled), lintegral_mean (hm .requested),
+    ← mul_add, ← mul_add, ← sum_add_distrib, ← sum_add_distrib]
   refine congrArg (_ * ·) (sum_congr rfl fun r _ => ?_)
-  rw [← lintegral_add_left (hm true r)]
+  rw [← lintegral_add_left (hm .immediate r),
+    ← lintegral_add_right _ (hm .requested r)]
   exact lintegral_congr fun p => (copyFramesBy_add dep la c hk r T p).symm
 
 /-- The full-prior parity term only samples histories one row short.
@@ -1784,7 +1956,8 @@ def weightedServicePrefix : ℝ≥0∞ :=
     ∂unifiedMeasure
   (∫⁻ p, nonMissPrefix dep la c T p kn ∂unifiedMeasure) +
     c.missed * (debit - credit .initial - immediateMean dep la c hk T -
-      expectedCopyFrames dep la c hk T false - expectedParity dep la c hk T - credit .decode)
+      expectedCopyFrames dep la c hk T .scheduled - expectedCopyFrames dep la c hk T .requested -
+      expectedParity dep la c hk T - credit .decode)
 
 theorem schedulePrefix_le_weightedService :
     (∫⁻ p, schedulePrefix dep la c hk T p ∂unifiedMeasure) ≤
@@ -1794,8 +1967,9 @@ theorem schedulePrefix_le_weightedService :
   rw [lintegral_add_left (measurable_nonMissPrefix dep la c T kn),
     lintegral_const_mul' _ _ ENNReal.coe_ne_top,
     ← expectedCopyFrames_immediate dep la c hk T,
-    ← tsub_add_eq_tsub_tsub _ (expectedCopyFrames dep la c hk T true)
-      (expectedCopyFrames dep la c hk T false),
+    ← tsub_add_eq_tsub_tsub _ (expectedCopyFrames dep la c hk T .immediate)
+      (expectedCopyFrames dep la c hk T .scheduled),
+    ← tsub_add_eq_tsub_tsub _ _ (expectedCopyFrames dep la c hk T .requested),
     ← expectedCopies_split, ← expectedServiceBy_copy, ← expectedServiceBy_parity, ← serviceCharge_eq]
   simp_rw [← accrued_scheduled_eq_deadlines dep la c hk T]
   exact add_le_add le_rfl (mul_le_mul_right (playback_le_serviceCharge dep la c hk T) _)

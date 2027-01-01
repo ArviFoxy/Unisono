@@ -2966,6 +2966,43 @@ private theorem measurable_repairSlots {Host : Type} (cfg : AlgConfig Host R ℝ
   change Measurable (limit ∘ fun q => ((recent q).length,used q))
   exact (Measurable.of_discrete (f := limit)).comp ((measurable_list_length hrec).prodMk hused)
 
+private theorem measurable_copyLag [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {st : β → AlgState H R ℝ} (hs : Measurable st) (dst : H) :
+    Measurable fun x => copyLag cfg p (st x) dst := by
+  unfold copyLag
+  dsimp only
+  split
+  · exact measurable_const
+  refine measurable_list_foldl_const (cfg.speakersOn dst) (fun r => ?_) measurable_const
+  have hl := measurable_assocGet (measurable_algState_g5.snd.snd.fst.comp hs)
+    (measurable_const (a := r)) (measurable_const (a := (0 : ℝ)))
+  have hr := measurable_forecastRtt p.knobs hs dst
+  refine Measurable.min measurable_snd (measurable_floorNat' ?_)
+  exact (measurable_const.max ((hl.comp measurable_fst).sub
+    (measurable_const.add ((hr.comp measurable_fst).const_mul _)))).div_const _
+
+private theorem measurable_copyBlocks [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    {st : β → AlgState H R ℝ} {now : β → ℝ}
+    (hs : Measurable st) (hn : Measurable now) (dst : H) :
+    Measurable fun x => copyBlocks cfg p (st x) dst (now x) := by
+  have hlog := measurable_assocGet (measurable_algState_g1.fst.comp hs)
+    (measurable_const (a := (AlgLane.audioRetx,dst))) (measurable_const (a := []))
+  have hslots := measurable_repairSlots cfg p hn hlog
+  have hb := measurable_algState_g2.snd.fst.comp hs
+  have hlag := measurable_copyLag cfg p hs dst
+  have hpair := hlag.prodMk hb
+  have ht := (Measurable.of_discrete (f := fun x : ℕ × ℕ => x.2 - x.1)).comp hpair
+  unfold copyBlocks
+  refine Measurable.ite (measurableSet_lt measurable_const hslots)
+    (measurable_list_cons hb ?_) measurable_const
+  refine Measurable.ite (measurableSet_lt measurable_const hslots) ?_ measurable_const
+  refine measurable_cond' (measurable_bool_and ?_ ?_)
+    (measurable_list_cons ht measurable_const) measurable_const
+  · exact (Measurable.of_discrete (f := fun x : ℕ × ℕ => 0 < x.1 && x.1 ≤ x.2)).comp hpair
+  · refine measurable_list_any' ?_ (measurable_algState_g3.snd.snd.snd.fst.comp hs)
+    exact (Measurable.of_discrete (f := fun x : ℕ × ℕ => x.1 == x.2)).comp
+      ((measurable_fst.comp measurable_snd).prodMk (ht.comp measurable_fst))
+
 private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (h : H) :
     Measurable fun q : AlgState H R ℝ × ℝ × List (ℕ × ℝ) × ℝ =>
       stepHanded cfg p h q.1 q.2.1 q.2.2.1 q.2.2.2 := by
@@ -3097,10 +3134,9 @@ private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
             q.1.cache.any fun e => e.1 == prevG * p.fecK + m
           if ok then [(dst, AlgMsg.audio q.1.capCount (firstFn q) (capRFn q) (tgtFn q) true info,
             prevG, p.fecK + j)] else []
-        let copy := if spareCopy cfg p q.1 dst q.2.1 then
-            [(dst, AlgMsg.audio q.1.capCount (firstFn q) (capRFn q) (tgtFn q) false info,
-              q.1.capCount / p.fecK, q.1.capCount % p.fecK)]
-          else []
+        let copy := (copyBlocks cfg p q.1 dst q.2.1).map fun m =>
+          (dst, AlgMsg.audio q.1.capCount (firstFn q) (capRFn q) (tgtFn q) false info,
+            m / p.fecK, m % p.fecK)
         sys :: (par ++ copy)
   have haudio : Measurable audioFn := by
     refine measurable_list_flatMap' ?_ measurable_const
@@ -3148,16 +3184,14 @@ private theorem measurable_stepHanded [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
         (((Measurable.of_discrete (f := fun n : ℕ => n / p.fecK - 1)).comp
           (hb.comp (measurable_fst.comp measurable_fst))).prodMk
           ((Measurable.of_discrete (f := fun j : ℕ => p.fecK + j)).comp measurable_snd)))
-    have hlog := measurable_assocGet (hg1.fst.comp measurable_fst)
-      ((measurable_const (a := AlgLane.audioRetx)).prodMk
-        (measurable_snd (α := Q) (β := H))) (measurable_const (a := []))
-    have hspare := (Measurable.of_discrete (f := fun n : ℕ => decide (p.arqReserve + p.cacheCap < n))).comp
-      (measurable_repairSlots cfg p (hnow.comp measurable_fst) hlog)
-    refine measurable_list_cons hsys (measurable_list_append hpar
-      (measurable_cond' hspare (measurable_list_cons ?_ measurable_const) measurable_const))
-    exact measurable_snd.prodMk ((measurable_algMsg_audio (H := H) (hb.comp measurable_fst)
+    have hc : Measurable fun x : Q × H => copyBlocks cfg p x.1.1 x.2 x.1.2.1 :=
+      measurable_from_prod_countable_left fun d => measurable_copyBlocks cfg p hst hnow d
+    have hretry := measurable_algMsg_audio (H := H) (hb.comp measurable_fst)
       (hfirst.comp measurable_fst) (hcapR.comp measurable_fst) (htgt.comp measurable_fst)
-      (measurable_const (a := false)) hinfo).prodMk hsys.snd.snd)
+      (measurable_const (a := false)) hinfo
+    refine measurable_list_cons hsys (measurable_list_append hpar (measurable_list_map' ?_ hc))
+    exact (measurable_snd.comp measurable_fst).prodMk ((hretry.comp measurable_fst).prodMk
+      ((Measurable.of_discrete (f := fun m : ℕ => (m / p.fecK, m % p.fecK))).comp measurable_snd))
   let stats1Fn : Q → List (Fin R × AlgSpeakerStats ℝ) := fun q =>
     (cfg.speakersOn h).foldl (fun acc r =>
       let rawD := sAdd (sAdd (sAdd (sSub q.2.1 (capRFn q)) (cfg.speakerLead r)) (cfg.outBlockDur r))

@@ -850,8 +850,8 @@ private def handedMkAud [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : Derived
         let ok := (List.range k).all fun m => st.cache.any fun e => e.1 == prevG * k + m
         if ok then [(d, AlgMsg.audio b first capRead tgtLat true info, prevG, k + j)] else []
     | none => []
-  let copy := if spareCopy cfg tp st d now then
-      [(d, AlgMsg.audio b first capRead tgtLat false info, b / k, b % k)] else []
+  let copy := (copyBlocks cfg tp st d now).map fun m =>
+    (d, AlgMsg.audio b first capRead tgtLat false info, m / k, m % k)
   sys :: (par ++ copy)
 
 private theorem stepHanded_audio_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
@@ -871,15 +871,14 @@ private theorem handedMkAud_fst [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp :
   obtain ⟨_, _, _, rfl⟩ := capturePacket hx
   rfl
 
-/-- The optional copy follows all fresh symbols and only charges the repair lane. -/
+/-- All copies follow the fresh symbols and only charge the repair lane. -/
 private theorem handedMkAud_split [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (dst : H) :
     ∃ fresh tail : List (H × AlgMsg H R ℝ × ℕ × ℕ),
       handedMkAud cfg tp st now frames rep dst = fresh ++ tail ∧
-      (∀ a ∈ tail, laneOfMsg a.2.1 (some a.2.2) = .audioRetx) ∧
-      (spareCopy cfg tp st dst now → ∃ f cap t i,
-        tail = [(dst, AlgMsg.audio st.capCount f cap t false i,
-          st.capCount / tp.fecK, st.capCount % tp.fecK)]) ∧
+      (∀ a ∈ tail, a.1 = dst ∧ laneOfMsg a.2.1 (some a.2.2) = .audioRetx) ∧
+      (∃ f cap t i, tail = (copyBlocks cfg tp st dst now).map fun m =>
+        (dst, AlgMsg.audio st.capCount f cap t false i, m / tp.fecK, m % tp.fecK)) ∧
       ∃ sys, (sys.1 = dst ∧ laneOfMsg sys.2.1 (some sys.2.2) = .audioFresh) ∧
         (fresh = [sys] ∨ (ValidParitySlot tp st.capCount ∧ ∃ par,
           par.1 = dst ∧ laneOfMsg par.2.1 (some par.2.2) = .audioFresh ∧ fresh = [sys, par])) := by
@@ -888,13 +887,9 @@ private theorem handedMkAud_split [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp
   rw [← List.cons_append]
   refine ⟨_, _, rfl, ?_, ?_, ?_⟩
   · intro a ha
-    split at ha
-    · obtain rfl := List.mem_singleton.mp ha
-      rfl
-    · cases ha
-  · intro hs
-    rw [ite_eq_left hs]
-    exact ⟨_, _, _, _, rfl⟩
+    obtain ⟨_,_,rfl⟩ := List.mem_map.mp ha
+    exact ⟨rfl,rfl⟩
+  · exact ⟨_, _, _, _, rfl⟩
   cases hslot : pacedParitySlot tp.fecK
       (min tp.fecParities (assocGet st.fecPar dst 0)) st.capCount with
   | none => exact ⟨_, ⟨rfl, rfl⟩, Or.inl rfl⟩
@@ -908,66 +903,94 @@ private theorem handedMkAud_split [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp
     · rw [ite_eq_right hok]
       exact ⟨_, ⟨rfl, rfl⟩, Or.inl rfl⟩
 
+theorem spareCopy_mem_copyBlocks [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) (hs : spareCopy cfg tp st dst now) :
+    st.capCount ∈ copyBlocks cfg tp st dst now := by
+  unfold copyBlocks
+  dsimp only
+  rw [ite_eq_left (of_decide_eq_true hs)]
+  exact List.mem_cons_self ..
+
+private theorem copyBlocks_budget [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) {m : ℕ}
+    (hm : m ∈ copyBlocks cfg tp st dst now) :
+    tp.arqReserve + tp.cacheCap + (copyBlocks cfg tp st dst now).length ≤
+      repairSlots cfg tp now (assocGet st.log (.audioRetx,dst) []) := by
+  unfold copyBlocks at hm ⊢
+  dsimp only at hm ⊢
+  split
+  · split_ifs <;> simp only [List.length_cons, List.length_nil] <;> omega
+  · rename_i h
+    rw [ite_eq_right h] at hm
+    cases hm
+
 private theorem gate_spare (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (dst : H)
     (pre post : List (H × AlgMsg H R ℝ × Option (ℕ × ℕ)))
-    (msg : AlgMsg H R ℝ) (sym : ℕ × ℕ) (hl : laneOfMsg msg (some sym) = .audioRetx)
-    (hs : spareCopy cfg tp st dst now)
+    (xs : List (H × AlgMsg H R ℝ × ℕ × ℕ)) {x : H × AlgMsg H R ℝ × ℕ × ℕ} (hx : x ∈ xs)
+    (hl : ∀ a ∈ xs, a.1 = dst ∧ laneOfMsg a.2.1 (some a.2.2) = .audioRetx)
+    (hc : tp.arqReserve + tp.cacheCap + xs.length ≤
+      repairSlots cfg tp now (assocGet st.log (.audioRetx,dst) []))
     (hp : ∀ x ∈ pre, (laneOfMsg x.2.1 x.2.2, x.1) ≠ (.audioRetx, dst))
     (ht : ∀ x ∈ post, (laneOfMsg x.2.1 x.2.2, x.1) ≠ (.audioRetx, dst)) :
-    let out := gateOutbound tp cfg.capBlock now st.log (pre ++ (dst,msg,some sym) :: post)
+    let batch := xs.map fun a => (a.1, a.2.1, some a.2.2)
+    let out := gateOutbound tp cfg.capBlock now st.log (pre ++ (batch ++ post))
     let free := repairSlots cfg tp now (assocGet out.1 (.audioRetx,dst) [])
-    (dst,msg,some sym) ∈ out.2 ∧ tp.arqReserve + tp.cacheCap ≤ free ∧
+    (x.1,x.2.1,some x.2.2) ∈ out.2 ∧ tp.arqReserve + tp.cacheCap ≤ free ∧
       repairQuota tp free = tp.cacheCap := by
   let acc := pre.foldl (freshGateStep tp cfg.capBlock now) (st.log, [])
   have he : assocGet acc.1 (.audioRetx,dst) [] = assocGet st.log (.audioRetx,dst) [] :=
     freshGateStep_foldl_log_eq_of_none tp cfg.capBlock now .audioRetx dst pre (st.log, []) hp
-  have hc : tp.arqReserve + tp.cacheCap + 1 ≤
-      repairSlots cfg tp now (assocGet acc.1 (.audioRetx,dst) []) := by
-    rw [he]
-    exact of_decide_eq_true hs
-  let mid := freshGateStep tp cfg.capBlock now acc (dst,msg,some sym)
-  obtain ⟨h,hfree⟩ := gate_repair_fold cfg tp now dst [(dst,msg,sym)] acc.1 acc.2
-    (fun x hx => by obtain rfl := List.mem_singleton.mp hx; exact ⟨rfl,hl⟩)
-    (reserve := tp.arqReserve + tp.cacheCap) hc
-  change mid.2.reverse = acc.2.reverse ++ [(dst,msg,some sym)] at h
+  rw [← he] at hc
+  let batch := xs.map fun a => (a.1,a.2.1,some a.2.2)
+  let mid := batch.foldl (freshGateStep tp cfg.capBlock now) acc
+  obtain ⟨h,hfree⟩ := gate_repair_fold cfg tp now dst xs acc.1 acc.2 hl hc
+  change mid.2.reverse = acc.2.reverse ++ batch at h
   change tp.arqReserve + tp.cacheCap ≤
     repairSlots cfg tp now (assocGet mid.1 (.audioRetx,dst) []) at hfree
   dsimp only [gateOutbound]
-  rw [List.foldl_append, List.foldl_cons]
+  rw [List.foldl_append, List.foldl_append]
   let out := post.foldl (freshGateStep tp cfg.capBlock now) mid
   let free := repairSlots cfg tp now (assocGet out.1 (.audioRetx,dst) [])
   have hpost : tp.arqReserve + tp.cacheCap ≤ free := by
     unfold free out
     rw [freshGateStep_foldl_log_eq_of_none tp cfg.capBlock now .audioRetx dst post mid ht]
     exact hfree
-  change (dst,msg,some sym) ∈ out.2.reverse ∧ _ ≤ free ∧ repairQuota tp free = tp.cacheCap
+  change (x.1,x.2.1,some x.2.2) ∈ out.2.reverse ∧ _ ≤ free ∧ repairQuota tp free = tp.cacheCap
   refine ⟨?_,hpost,?_⟩
   · rw [List.mem_reverse]
     refine freshGateStep_foldl_mem_snd tp cfg.capBlock now _ post mid ?_
     rw [← List.mem_reverse, h]
-    exact List.mem_append_right _ (List.mem_singleton.mpr rfl)
+    exact List.mem_append_right _ (List.mem_map.mpr ⟨x,hx,rfl⟩)
   · unfold repairQuota
     omega
 
-/-- For each nonempty handover, the observed surplus suffices to send a
-copy and still admit a full cached batch with the paced reserve intact. -/
-theorem stepHost_spare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+/-- The gate admits every planned systematic copy, keeping the entire
+cache and paced retry margin available after the batch. -/
+theorem stepHost_copy [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
     (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (dst : H)
-    (hdst : dst ∈ cfg.remotes) (hne : frames.isEmpty = false) (hs : spareCopy cfg tp st dst now) :
+    (hdst : dst ∈ cfg.remotes) (hne : frames.isEmpty = false)
+    {m : ℕ} (hm : m ∈ copyBlocks cfg tp st dst now) :
     let out := stepHost cfg tp cfg.sender st ⟨now, .handed frames rep⟩
     let free := repairSlots cfg tp now (assocGet out.1.log (.audioRetx,dst) [])
     ∃ f cap t i, (dst, AlgMsg.audio st.capCount f cap t false i,
-        some (st.capCount / tp.fecK, st.capCount % tp.fecK)) ∈ out.2.sends ∧
+        some (m / tp.fecK, m % tp.fecK)) ∈ out.2.sends ∧
       tp.arqReserve + tp.cacheCap ≤ free ∧ repairQuota tp free = tp.cacheCap := by
   dsimp only
   obtain ⟨left, right, he⟩ := List.append_of_mem hdst
   have hnd := remotes_nodup cfg
   rw [he, List.nodup_append] at hnd
   have hd : dst ∉ left := fun h => hnd.2.2 dst h dst (List.mem_cons_self ..) rfl
-  obtain ⟨fresh, tail, happ, _, hc, sys, ⟨_,hsl⟩, hcases⟩ :=
+  obtain ⟨fresh, tail, happ, hlane, ⟨f,cap,t,i,ht⟩, sys, ⟨_,hsl⟩, hcases⟩ :=
     handedMkAud_split cfg tp st now frames rep dst
-  obtain ⟨f,cap,t,i,rfl⟩ := hc hs
+  have hmem : (dst, AlgMsg.audio st.capCount f cap t false i,
+      m / tp.fecK, m % tp.fecK) ∈ tail := by
+    rw [ht]
+    exact List.mem_map.mpr ⟨m,hm,rfl⟩
+  have hbudget := copyBlocks_budget cfg tp st dst now hm
+  have heqLen : tail.length = (copyBlocks cfg tp st dst now).length := by
+    rw [ht, List.length_map]
+  rw [← heqLen] at hbudget
   refine ⟨f,cap,t,i,?_⟩
   have hf : ∀ a ∈ fresh, laneOfMsg a.2.1 (some a.2.2) = .audioFresh := by
     rcases hcases with rfl | ⟨_,par,_,hl,rfl⟩
@@ -984,8 +1007,8 @@ theorem stepHost_spare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedP
   rw [ite_eq_left rfl, hctrl, hlog, List.map_nil, List.append_nil,
     stepHanded_audio_eq cfg tp st now frames rep hne, he, List.flatMap_append,
     List.flatMap_cons, happ, List.append_assoc fresh, ← List.append_assoc,
-    List.singleton_append, List.map_append, List.map_cons]
-  refine gate_spare cfg tp st now dst _ _ _ _ rfl hs ?_ ?_
+    List.map_append, List.map_append, List.map_append, ← List.map_append]
+  refine gate_spare cfg tp st now dst _ _ tail hmem hlane hbudget ?_ ?_
   case refine_2 =>
     intro x hx heq
     obtain ⟨a,ha,rfl⟩ := List.mem_map.mp hx
@@ -1003,6 +1026,19 @@ theorem stepHost_spare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedP
   · have hl : laneOfMsg a.2.1 (some a.2.2) = .audioRetx := congrArg Prod.fst heq
     rw [hf a h] at hl
     cases hl
+
+/-- For each nonempty handover, the observed surplus suffices to send a
+copy and still admit a full cached batch with the paced reserve intact. -/
+theorem stepHost_spare [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (tp : DerivedParams ℝ)
+    (st : AlgState H R ℝ) (now : ℝ) (frames : List (ℕ × ℝ)) (rep : ℝ) (dst : H)
+    (hdst : dst ∈ cfg.remotes) (hne : frames.isEmpty = false) (hs : spareCopy cfg tp st dst now) :
+    let out := stepHost cfg tp cfg.sender st ⟨now, .handed frames rep⟩
+    let free := repairSlots cfg tp now (assocGet out.1.log (.audioRetx,dst) [])
+    ∃ f cap t i, (dst, AlgMsg.audio st.capCount f cap t false i,
+        some (st.capCount / tp.fecK, st.capCount % tp.fecK)) ∈ out.2.sends ∧
+      tp.arqReserve + tp.cacheCap ≤ free ∧ repairQuota tp free = tp.cacheCap := by
+  exact stepHost_copy cfg tp st now frames rep dst hdst hne
+    (spareCopy_mem_copyBlocks cfg tp st dst now hs)
 
 private theorem coded_handle_handedNext {Msg : Type} (σ : CodedSolution H R Msg) (w : World H R)
     (la : ℕ+) (st : CodedState H R Msg) (h : H) (t : Time)
@@ -1201,7 +1237,7 @@ theorem freshAudioLogInv_run [pop : WorldPrior ℝ] [TimingSupport pop] (dep : D
                     intro x hx he
                     obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hx
                     have hh : laneOfMsg a.2.1 (some a.2.2) = .audioFresh := congrArg Prod.fst he
-                    rw [htail a ha] at hh
+                    rw [(htail a ha).2] at hh
                     cases hh
                   have hsys_res := freshGateStep_preserve_freshInv dep lookahead c knobs p dst now
                     (b0 + 1) accPre.1 (sys.1, sys.2.1, some sys.2.2) ws (hlogPre.symm ▸ hlen) hnd

@@ -445,17 +445,17 @@ private theorem unifiedWorld_brings_nonempty (dep : Deployment H R) (p : Unified
 
 end PhysicalClockDeviceBounds
 
-/-- Original, parity and spare copy all carry the same causal clock
+/-- Original, parity and systematic copies carry the same causal clock
 and schedule information. Only the lane and coded symbol can differ. -/
 theorem capturePacket {dst : H} {b k first : ℕ} {cap target : ℝ}
-    {info : AlgSyncInfo R ℝ} {slot : Option ℕ} {ready spare : Bool}
+    {info : AlgSyncInfo R ℝ} {slot : Option ℕ} {ready : Bool} {copies : List ℕ}
     {a : H × AlgMsg H R ℝ × ℕ × ℕ}
     (ha : a ∈ (dst, AlgMsg.audio b first cap target true info, b/k, b%k) ::
       ((match slot with
         | some j => if ready then [(dst, AlgMsg.audio b first cap target true info,
             b/k-1, k+j)] else []
         | none => []) ++
-        if spare then [(dst, AlgMsg.audio b first cap target false info, b/k, b%k)] else [])) :
+        copies.map fun m => (dst, AlgMsg.audio b first cap target false info, m/k, m%k))) :
     ∃ fresh g i, a = (dst, AlgMsg.audio b first cap target fresh info, g, i) := by
   rcases List.mem_cons.mp ha with rfl | h
   · exact ⟨_,_,_,rfl⟩
@@ -467,9 +467,8 @@ theorem capturePacket {dst : H} {b k first : ℕ} {cap target : ℝ}
       split at h
       · exact ⟨_,_,_, List.mem_singleton.mp h⟩
       · cases h
-  · split at h
-    · exact ⟨_,_,_, List.mem_singleton.mp h⟩
-    · cases h
+  · obtain ⟨_, _, rfl⟩ := List.mem_map.mp h
+    exact ⟨_,_,_,rfl⟩
 
 /-! ## Section 3: Deterministic Kernel List, Median, Held-Interval & Transport Helpers -/
 

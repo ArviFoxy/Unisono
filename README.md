@@ -233,6 +233,19 @@ misses per second on this row average over all draws from the prior.
 On a rejected route every output is silent. Other routes contribute
 zero to this row and can still miss samples for other reasons.
 
+The sender uses spare bandwidth to [protect cached audio](docs/theorems.md#timing-a-copy-before-feedback)
+when a gap report might arrive too late. It sends an immediate copy
+first. If there is time and capacity, it also sends an older block whose
+nominal playback deadline is approaching. The evaluator reports the
+extra packets and credits immediate, scheduled and requested copies
+separately. Only playback changes the score.
+
+In the [warmed replays](docs/theorems.md#timing-a-copy-before-feedback),
+scheduled copies reduced the pooled silent fraction from 3.392% to
+3.326% and increased packet traffic by 21%. Mean loss rose for Monitor
+and Stage and fell for LipSync and Video. These eight simulated worlds
+illustrate a tradeoff. The long-run benefit remains unknown.
+
 The evaluator also bounds [static propagation error](docs/theorems.md#static-propagation-error).
 The `splitCap` input limits the standard deviation of the log odds of
 the forward share of a round trip. Any positive value is valid. The
@@ -1005,9 +1018,9 @@ already paid latency and tracking up front, so the two columns
 cannot be compared on their own. The weight region, controller and
 five objectives are unchanged.
 
-On Video seed 0, **22.92% of output slots were silent** in a 12-second
+On Video seed 0, **22.89% of output slots were silent** in a 12-second
 window after 40 seconds of warm-up. One speaker went silent for about
-2.78 seconds. Both routes had already been charged in full, leaving
+2.77 seconds. Both routes had already been charged in full, leaving
 zero due. Beating silence can still allow severe playback failures.
 
 `BufferBalance` splits the silent selected slots into `stale` and

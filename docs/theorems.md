@@ -10,6 +10,12 @@ nothing about the numerical size of a bound. The audit also checks the
 objective fields in the specification and the shared evaluator, and
 checks that each enters the corresponding cost calculation.
 
+**Replay versions.** The [scheduled copy comparison](#timing-a-copy-before-feedback),
+the Video buffer examples and the four-profile reading balance below
+use the sender with delayed copies. Older simulation examples in this
+guide record earlier controller revisions. Adding a packet changes
+the ordinals used by later draws, even on the same seed.
+
 ## 1. End-to-end research
 
 ### World and cost
@@ -1057,6 +1063,71 @@ least `1 + min(1, u + β)` times the cost of silence, where β is the
 [Sharing the timing allowance](#sharing-the-timing-allowance) can
 reduce this minimum. A bound on playback coverage is still needed.
 
+### Timing a copy before feedback
+
+Losses in the same outage can erase both the original and an immediate
+copy. A later copy can arrive after the path recovers and before a
+receiver has time to ask for a retry.
+
+At each nonempty capture handover the [sender](../lean/Unisono/Solutions/Adaptive/UnifiedAlgKernel.lean)
+uses its current target levels for the destination. For speaker
+`r`, subtract its request lead, one input block, one output block,
+resampler lookahead, the configured delay pad and half the estimated
+round trip from its level. Call the remaining time `Sᵣ`. With capture
+block duration `D > 0`, the lag in blocks is
+
+```text
+min(cache capacity − 1, minᵣ floor(max(0, Sᵣ) / D))
+```
+
+For a nonempty destination, [`copyLag_ge_iff`](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean)
+says a positive integer fits this lag exactly when it fits the cache
+range and every nominal deadline. The sender skips zero lag, missing
+history and absent cache entries. The level may have changed since the
+selected block was captured. Clock error and queueing can also move its
+actual deadline relative to the prediction.
+
+[`stepHost_copy`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDelivery.lean)
+proves the gate sends each planned copy while retaining room for a
+full cached batch and the paced retry reserve. The scheduled copy also
+requires spare slots for a further handover span. Its header carries
+a current capture reference. Its symbol identifies the older source block.
+
+[`scheduledCopy_service` and `expectedCopies_split`](../lean/Unisono/Solutions/Adaptive/UnifiedTightService.lean)
+use the older block's deadline and the new packet's transmission
+ordinal. A later copy receives credit only if the original was selected
+and no earlier set of packets recovered the block in time. This splits
+the full-prior copy credit at every horizon into immediate, scheduled
+and requested contributions. `weightedServicePrefix` subtracts all
+three from the same missed-frame debit before taking the long-run
+limit. The split is exact. It gives no positive lower bound on savings
+from scheduling a copy. Other transmissions and playback can change.
+
+**Finite replay.** Compare the native evaluator with commit `81e9045`.
+For each of LipSync, Monitor, Video and Stage, use `--proof-prior`,
+`--runs 1 --warm 40 --history 0 --seconds 12 --drain 3 --windows` and
+seeds 0 through 7. The 32 windows reuse the same eight worlds.
+Across 36,863,868 outputs, there were 24,373 fewer silent slots and
+63 more source skips. Traffic across both links rose from 1,447 to
+1,750 packets/s. Scheduled copies earned positive deadline credit in
+13 windows. Loss fell in 21 windows and rose in 11.
+
+| Profile | Silent fraction before | After | Mean cost/s before | After |
+|---|---:|---:|---:|---:|
+| LipSync | 2.890% | 2.885% | 1,655.82 | 1,655.11 |
+| Monitor | 3.425% | 3.378% | 4,415.84 | 4,445.74 |
+| Video | 3.263% | 3.257% | 1,667.48 | 1,661.41 |
+| Stage | 3.991% | 3.786% | 10,944.49 | 11,021.19 |
+
+On Stage seed 3, 13,825 fewer silent slots saved 576 units/s on
+misses after one extra skip. The latency charge rose by 1,173 units/s
+and synchronization by 72. The total rose by 669 units/s. On the
+eight 12-second cold starts from seed 0, silence increased by 13 slots
+in total and the weighted score worsened in seven profiles. Changing
+the packet sequence can change later observations and buffer choices.
+These comparisons cannot isolate a causal contribution from the
+scheduled packet alone.
+
 ### Packet risk at release
 
 [`longRun_release_le`](../lean/Unisono/Solutions/Adaptive/UnifiedTightDisruption.lean)
@@ -1955,18 +2026,17 @@ the speaker would need to play farther back at i by more than this amount.
 
 | Speaker | Silent slots | Additional skips | Inventory | Earliest delivery | Peak deficit in seconds |
 |---|---:|---:|---:|---:|---:|
-| 0 | 133,542 | 7 | 38,795 | 36,755 | 1.531 |
-| 1 | 130,524 | 5 | 23,623 | 22,656 | 0.939 |
+| 0 | 133,195 | 7 | 38,797 | 36,757 | 1.531 |
+| 1 | 130,514 | 4 | 23,621 | 22,654 | 0.939 |
 
 Both counts are lower bounds. Their difference cannot measure the
 value of changing transmissions.
 
-On Video seed 1, one speaker had 1,353 silent outputs. Inventory
-accounted for 676 misses and the physical scan for zero. The sender
-deadline check classified all seven missed block deadlines as lost
-packets. This points to recovery as a candidate for investigation.
-An optimistic delivery bound cannot demonstrate that any particular
-alternative would have recovered the audio.
+On Video seed 1, one speaker had 588 silent outputs with scheduled
+copies, down from 1,353 on commit `81e9045`. The inventory bound fell
+from 676 to 356 and the physical scan stayed at zero. On seed 3 the
+total across both speakers rose from 10,540 to 11,436. The physical
+bound alone cannot predict which policy will recover more audio.
 
 Across the eight profiles on seed 0, the physical scan increased the
 inventory count in every two-second and twelve-second cold start.
@@ -7404,37 +7474,37 @@ a known precision.
 
 | Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
 |---|---:|---:|---:|---:|---:|---:|
-| LipSync | 5/8 | 266,357 | 2.890% | 209 | 0 | 0 |
-| Monitor | 8/8 | 315,686 | 3.425% | 13 | 223.06 | 1,188.31 |
-| Video | 7/8 | 300,721 | 3.263% | 12 | 0 | 0 |
-| Stage | 8/8 | 367,830 | 3.991% | 24 | 2,471.06 | 6,742.83 |
+| LipSync | 5/8 | 265,890 | 2.885% | 276 | 0 | 0 |
+| Monitor | 8/8 | 311,318 | 3.378% | 12 | 224.88 | 1,189.63 |
+| Video | 7/8 | 300,137 | 3.257% | 11 | 0 | 0 |
+| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,459.89 | 6,743.13 |
 
 Each profile reuses the same eight worlds. The denominator pools
 both speakers over those worlds. Seed 0 contributes most of the
 silent slots in every row. All four profiles beat silence on each
 replay, even though some draws have long audible gaps.
 
-For Video on seed 0, 264,066 of 1,151,995 output slots were silent
-(22.92%). The longest gap was 133,542 slots, about 2.78 seconds at
-48 kHz. An additional 12 frames were charged at jumps. The controller
+For Video on seed 0, 263,709 of 1,151,995 output slots were silent
+(22.89%). The longest gap was 133,195 slots, about 2.77 seconds at
+48 kHz. An additional 11 frames were charged at jumps. The controller
 reported no audio at the candidate positions on every silent slot.
 The 95th percentile of one-way transit for delivered fresh audio
-was 952 ms. Mean latency on played frames was 51.79 ms.
+was 1,017 ms. Mean latency on played frames was 51.90 ms.
 
 Here `SlotChoice` found no single replacement that would have turned
 a silent slot into a play with zero misses given the preceding state.
 This leaves open whether earlier buffering or transmission decisions
 could have prevented the gap. Both routes were already charged in
-full. Playback earned 36,965.65 units/s of credit against 561.05
+full. Playback earned 36,980.52 units/s of credit against 570.55
 units/s of timing charges, leaving zero due even on this poor draw.
 
 The listener count matters in the tails. Repeat the warmed run with
 `--profile HiFi --seed 14 --net-tilt 3 --transit-us 2000000`.
 One speaker lacked fresh synchronization throughout the window.
-The other played every slot. Ignoring h would charge 125,098.15
-units/s for synchronization even though no pair played together.
-The receiver part of the sync charge is zero with h, while latency
-and tracking still cost 10.23 and 222.72 units/s in the calculation.
+The other missed one slot and skipped 280 source frames.
+The receiver part of the sync charge is zero with h because no
+pair played together. Latency and tracking still cost 10.22 and
+222.17 units/s in the calculation.
 The separate device allowance remains. With this different transit
 allowance even the largest reading budget is negative (−10,928.43
 units/s), so a proof of savings would need spare credit or a lower

@@ -2142,6 +2142,39 @@ def spareCopy [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (st : AlgState H R K) (dst : H) (now : K) : Bool :=
   decide (p.arqReserve + p.cacheCap < repairSlots cfg p now (assocGet st.log (.audioRetx, dst) []))
 
+/-- Latest whole-block separation within the nominal playback slack.
+Each speaker needs its own hardware lead and the path's one-way forecast.
+The current announced levels are estimates for the cached block, especially
+during a switch. Arrival and playback still use the actual clocks. -/
+def copyLag [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) (dst : H) : Nat :=
+  let rs := cfg.speakersOn dst
+  let rtt := forecastRtt p.knobs st.edges dst
+  if rs.isEmpty then 0 else
+    rs.foldl (fun lag r =>
+      let dep : EvalDep K :=
+        { rate := cfg.rate, capBlock := cfg.capBlock, outBlock := cfg.outBlock r
+          capBuffer := cfg.capBuffer, speakerLead := cfg.speakerLead r, lookahead := p.lookahead }
+      let slack := sSub (assocGet st.levels r s0) (startupDelay dep p.knobs false rtt)
+      min lag (AlgScalar.floorNat (sDiv (sMax s0 slack) cfg.blockDur))) (p.cacheCap - 1)
+
+/-- Keep the immediate copy first. A delayed systematic can cross a
+common outage before a receiver can report the gap. Protect a further
+handover span for immediate copies as well as the entire ARQ margin.
+Skip missing cache entries and startup blocks without enough history. -/
+def copyBlocks [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (st : AlgState H R K) (dst : H) (now : K) : List Nat :=
+  let slots := repairSlots cfg p now (assocGet st.log (.audioRetx, dst) [])
+  let margin := p.arqReserve + p.cacheCap
+  let b := st.capCount
+  if margin < slots then
+    b :: (if margin + 1 + freshSpan cfg < slots then
+      let lag := copyLag cfg p st dst
+      if 0 < lag && lag ≤ b && st.cache.any (fun e => e.1 == b - lag) then [b - lag]
+      else []
+    else [])
+  else []
+
 /-- Capture handover handler (`stepHanded`). -/
 def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h : H)
     (st : AlgState H R K) (now : K) (frames : List (Nat × K)) (reported : K) :
@@ -2180,9 +2213,10 @@ def stepHanded [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K) (h 
             if ok then [(dst, AlgMsg.audio b first capRead tgtLat true info, prevG, k + j)]
             else []
         | none => []
-      let copy := if spareCopy cfg p st dst now then
-          [(dst, AlgMsg.audio b first capRead tgtLat false info, b / k, b % k)]
-        else []
+      -- As for parity, the header carries the current clock reference.
+      -- The coded symbol identifies the actual source block.
+      let copy := (copyBlocks cfg p st dst now).map fun m =>
+        (dst, AlgMsg.audio b first capRead tgtLat false info, m / k, m % k)
       sys :: (par ++ copy)
   let emptyS := AlgSpeakerStats.empty kn.latGrid
   let stats1 := (cfg.speakersOn h).foldl (fun acc r =>
