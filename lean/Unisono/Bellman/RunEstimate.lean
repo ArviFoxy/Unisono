@@ -616,18 +616,28 @@ def correction (r : Fin R) (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
   let row := speakerMissFactor (cfg) (tp) u.2.edges u.2.lastTarget r (decisionStats (tp) u.1 u.2 r)
   receiptAdjustment (cfg) (tp) u.2.lastTarget j (row.getD j s1) (closed dep la c hk b p r j) n
 
-/-- The blocked row of the *implemented* sender predicts all misses.
-Its replay error is exactly the net value of the requests that become
-eligible, even if the original synchronization estimate is replaced
-partway through the round. Timely packets on their own cost no error. -/
+/-- Net value at the delivery forecast if a new probe can admit the
+receiver. The estimator floors every new RTT before testing admission. -/
+def recoveryValue (r : Fin R) (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
+  let u := (kept) p
+  let st := decisionStats (tp) u.1 u.2 r
+  if AlgScalar.lt (tp).syncBudget (sMul (sQ 1 2) kn.rttFloor) then 0
+  else receiptPrice (cfg) (tp) u.2.lastTarget j * (1 - deliveryPredProbAt (cfg) (tp) u.2.edges r st j)
+
+/-- Realized net value of blocks with an eligible request in the replay. -/
+def eligibleValue (r : Fin R) (p : UnifiedSpace H R) (j : ℕ) : ℝ :=
+  let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget j
+  receiptScan x (fun k => !(closed dep la c hk b p r j k)) n / (n : ℝ)
+
+/-- A rejected cold probe earns half the potential credit at each
+deadline. Debit every actual eligible block at its full net value. -/
 theorem blocked_correction (r : Fin R) (p : UnifiedSpace H R) {j : ℕ}
     (hj : j ≤ max 1 kn.latGrid) (hn : 0 < n)
     (hb : coldSyncBlocked (cfg) (tp) ((kept) p).2.edges r
       (decisionStats (tp) ((kept) p).1 ((kept) p).2 r)) :
-    let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget j
     correction dep la c hk b n r p j =
-      -(receiptScan x (fun k => !(closed dep la c hk b p r j k)) n / (n : ℝ)) := by
-  intro x
+      recoveryValue dep la c hk b r p j / 2 - eligibleValue dep la c hk b n r p j := by
+  let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget j
   have hs (a : ℕ → Bool) :
       receiptScan x a n + receiptScan x (fun k => !a k) n = x * n := by
     rw [← scan_full,scan_eq,scan_eq,scan_eq,Gap.optimum,Gap.optimum,Gap.optimum,← mul_add,
@@ -639,19 +649,113 @@ theorem blocked_correction (r : Fin R) (p : UnifiedSpace H R) {j : ℕ}
   let a := closed dep la c hk b p r j
   let u := (kept) p
   let stats := decisionStats (tp) u.1 u.2 r
-  have hr : (speakerMissRisk (cfg) (tp) u.2.edges r stats).getD j 1 = 1 := by
-    rw [speakerMissRisk,ite_eq_left hb,List.getD_eq_getElem?_getD,
-      List.getElem?_replicate,ite_eq_left (show j < max 1 (tp).knobs.latGrid + 1 from
-        Nat.lt_succ_of_le hj)]
-    rfl
-  change receiptScan x a n / ((max 1 n : ℕ) : ℝ) - (M) *
-    (speakerMissFactor (cfg) (tp) u.2.edges u.2.lastTarget r stats).getD j 1 = _
-  rw [speakerMissFactor_eq (cfg) (tp) u.2.edges u.2.lastTarget r stats hj,hr,one_mul,
-    max_eq_right hn]
-  change receiptScan x a n / (n : ℝ) - x = -(receiptScan x (fun k => !a k) n / (n : ℝ))
+  let q := deliveryPredProbAt (cfg) (tp) u.2.edges r stats j
+  have hr : (speakerMissRisk (cfg) (tp) u.2.edges r stats).getD j 1 = coldMissRisk (tp) q := by
+    rw [speakerMissRisk_getD_eq (cfg) (tp) u.2.edges r stats hj]
+    have h₀ : stats.total = 0 := coldSyncBlocked_empty (cfg) (tp) u.2.edges r stats hb
+    have he : speakerEmpProbAt (forecastBlocks (cfg) (tp) r stats.total) stats j = 0 := by
+      simp [speakerEmpProbAt,h₀]
+    rw [he,zero_add,modelMissRisk]
+    exact ite_eq_left hb
   have he := congrArg (fun z : ℝ => z / (n : ℝ)) (hs a)
   rw [add_div,mul_div_cancel_right₀ _ (Nat.cast_pos.mpr hn).ne'] at he
+  change receiptScan x a n / ((max 1 n : ℕ) : ℝ) - (M) *
+    (speakerMissFactor (cfg) (tp) u.2.edges u.2.lastTarget r stats).getD j 1 = _
+  rw [speakerMissFactor_eq (cfg) (tp) u.2.edges u.2.lastTarget r stats hj,hr,max_eq_right hn,
+    mul_comm (coldMissRisk (tp) q), ← mul_assoc]
+  change receiptScan x a n / (n : ℝ) - x * coldMissRisk (tp) q =
+    (if AlgScalar.lt (tp).syncBudget (sMul (sQ 1 2) (tp).knobs.rttFloor) then 0
+      else x * (1-q)) / 2 - receiptScan x (fun k => !a k) n / (n : ℝ)
+  unfold coldMissRisk
+  split
+  · change _ - x * 1 = _
+    linarith only [he]
+  change _ - x * ((1+q)/(1+1)) = _
   linarith only [he]
+
+/-- For any pattern of future admissions, the absolute error at this
+bin is at most the original full price less the new credit. -/
+theorem blocked_correction_le (r : Fin R) (p : UnifiedSpace H R) {j : ℕ}
+    (hj : j ≤ max 1 kn.latGrid) (hn : 0 < n)
+    (hb : coldSyncBlocked (cfg) (tp) ((kept) p).2.edges r
+      (decisionStats (tp) ((kept) p).1 ((kept) p).2 r)) :
+    let x := receiptPrice (cfg) (tp) ((kept) p).2.lastTarget j
+    let v := recoveryValue dep la c hk b r p j / 2
+    0 ≤ v ∧ |correction dep la c hk b n r p j| ≤ x - v := by
+  intro x v
+  have hx : 0 ≤ x := mul_nonneg (mul_nonneg c.missed.coe_nonneg dep.rate_pos.le)
+    (missPriceShare_bounds (cfg) (tp) _ _).1
+  have hv : recoveryValue dep la c hk b r p j ∈ Set.Icc 0 x := by
+    let u := (kept) p
+    let s := decisionStats (tp) u.1 u.2 r
+    have hq := deliveryPredProbAt_le (cfg) (tp) u.2.edges r s j
+    have h₀ : s.total = 0 := coldSyncBlocked_empty (cfg) (tp) u.2.edges r s hb
+    have hk' : 0 < ((max 1 (forecastBlocks (cfg) (tp) r 0) : ℕ) : ℝ) :=
+      Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+    rw [h₀,zero_add,div_self hk'.ne'] at hq
+    unfold recoveryValue
+    dsimp only
+    split
+    · exact ⟨le_rfl,hx⟩
+    exact ⟨mul_nonneg hx (sub_nonneg.mpr hq),mul_le_of_le_one_right hx
+      (sub_le_self _ (projectedDelivery_nonneg none (cfg) (tp) u.2.edges r s j))⟩
+  let z := fun k => !(closed dep la c hk b p r j k)
+  have he : eligibleValue dep la c hk b n r p j ∈ Set.Icc 0 x := by
+    change receiptScan x z n / (n : ℝ) ∈ Set.Icc 0 x
+    rw [scan_eq]
+    refine ⟨div_nonneg (Gap.optimum_nonneg z n hx) (Nat.cast_nonneg _),
+      (div_le_iff₀ (Nat.cast_pos.mpr hn)).mpr ?_⟩
+    rw [← scan_full,scan_eq]
+    exact Gap.optimum_mono n hx (fun _ _ => rfl)
+  refine ⟨div_nonneg hv.1 zero_le_two,?_⟩
+  rw [blocked_correction dep la c hk b n r p hj hn hb]
+  unfold v
+  exact abs_le.mpr ⟨by linarith only [he.2], by linarith only [hv.2, he.1]⟩
+
+omit [DecidableEq H] [Fintype H] pop in
+private theorem midpoint_error (d z : ℝ) :
+    (∀ a : ℝ, max |d/2| |d/2-d| ≤ max |a| |a-d|) ∧
+    |d/2-z| ≤ |d|/2 + max 0 (max (min 0 d-z) (z-max 0 d)) := by
+  constructor
+  · intro a
+    have hl := (neg_le_abs a).trans (le_max_left |a| |a-d|)
+    have hr := (le_abs_self a).trans (le_max_left |a| |a-d|)
+    have hs := (neg_le_abs (a-d)).trans (le_max_right |a| |a-d|)
+    have ht := (le_abs_self (a-d)).trans (le_max_right |a| |a-d|)
+    exact max_le (abs_le.mpr ⟨by linarith only [hl,ht],by linarith only [hr,hs]⟩)
+      (abs_le.mpr ⟨by linarith only [hr,hs],by linarith only [hl,ht]⟩)
+  · have hl := (le_max_left (min 0 d-z) (z-max 0 d)).trans (le_max_right 0 _)
+    have hr := (le_max_right (min 0 d-z) (z-max 0 d)).trans (le_max_right 0 _)
+    rcases le_total 0 d with h|h
+    · simp only [min_eq_left h,max_eq_right h,abs_of_nonneg h] at hl hr ⊢
+      exact abs_le.mpr ⟨by linarith only [hr],by linarith only [hl]⟩
+    simp only [min_eq_right h,max_eq_left h,abs_of_nonpos h] at hl hr ⊢
+    exact abs_le.mpr ⟨by linarith only [hr],by linarith only [hl]⟩
+
+/-- For the issued and proposed deadlines, minimize the worst error
+between continued rejection and delivery after recovery. The actual
+revision also pays for any outcome outside that interval. No model
+accuracy or recovery probability is assumed. -/
+theorem blocked_revision (r : Fin R) (p : UnifiedSpace H R) (hn : 0 < n)
+    (hb : coldSyncBlocked (cfg) (tp) ((kept) p).2.edges r
+      (decisionStats (tp) ((kept) p).1 ((kept) p).2 r)) :
+    let i := issuedBin dep la c hk b r p
+    let j := proposedBin dep la c hk b r p
+    let pair := fun f : ℕ → ℝ => f i - f j
+    let d := pair (recoveryValue dep la c hk b r p)
+    let z := pair (eligibleValue dep la c hk b n r p)
+    let e := pair (correction dep la c hk b n r p)
+    e = d/2-z ∧ (∀ a : ℝ, max |d/2| |d/2-d| ≤ max |a| |a-d|) ∧
+      |e| ≤ |d|/2 + max 0 (max (min 0 d-z) (z-max 0 d)) := by
+  intro i j pair d z e
+  have hi : i ≤ max 1 kn.latGrid := gridFloorIdx_bound (tp) _
+  have hj : j ≤ max 1 kn.latGrid := gridFloorIdx_bound (tp) _
+  have he : e = d/2-z := by
+    unfold e d z pair
+    rw [blocked_correction dep la c hk b n r p hi hn hb,
+      blocked_correction dep la c hk b n r p hj hn hb]
+    ring
+  exact ⟨he, (midpoint_error d z).1, by rw [he]; exact (midpoint_error d z).2⟩
 
 /-- Average the changes at the two bins *actually tested*. When a
 speaker keeps its bin the terms cancel before averaging. -/

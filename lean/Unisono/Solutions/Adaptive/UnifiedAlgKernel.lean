@@ -1180,12 +1180,20 @@ def coldSyncBlocked [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K
 def forecastMissPrice (cfg : AlgConfig H R K) (p : DerivedParams K) : K :=
   sMul p.weights.missed cfg.rate
 
-/-- The sender predicts a certain miss for an unadmitted remote with no
-reports. Keep this risk separate from the price used to rank deadlines. -/
+/-- A later probe may allow playback before a buffer choice expires.
+With no reports, minimize the worst absolute pricing error between
+continued rejection and the ordinary delivery forecast. If even the
+estimator's RTT floor exceeds the budget, both forecasts reject. -/
+def coldMissRisk (p : DerivedParams K) (q : K) : K :=
+  if AlgScalar.lt p.syncBudget (sMul (sQ 1 2) p.knobs.rttFloor) then s1
+  else sDiv (sAdd s1 q) (sAdd s1 s1)
+
+/-- The forecast affects deadline prices only. Admission still checks
+the current clock radius on every offer. -/
 def speakerMissRisk [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) : List K :=
-  if coldSyncBlocked cfg p edges r st then List.replicate (max 1 p.knobs.latGrid + 1) s1
-  else speakerDeliveryForecast cfg p edges r st
+  let row := speakerDeliveryForecast cfg p edges r st
+  if coldSyncBlocked cfg p edges r st then row.map (coldMissRisk p) else row
 
 /-- Net value of coverage as a fraction of the nominal miss price.
 Only latency and late tracking earn credit. Keeping early tracking in

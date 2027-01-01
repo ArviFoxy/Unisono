@@ -95,6 +95,183 @@ private theorem first_price_le (w : World H R) (i : ℕ)
   rw [initialPrice_eq dep la c hk, initialPrice_eq dep la c hk]
   exact sender_first_cap_le dep la c hk w i he hc j hj
 
+/-- Reprice just the speakers whose next probe could undo a cold
+rejection. Each may stay rejected or use its delivery forecast.
+Keep every other entry, the cap menu and the sync budget fixed. -/
+def endpointRow (s t : St) (recover : Fin R → Bool) (r : Fin R) : List ℝ :=
+  let st := decisionStats (params) s t r
+  let g := max 1 kn.latGrid
+  if coldSyncBlocked (cfg) (params) t.edges r st then
+    (List.range (g+1)).map fun j =>
+      let q := deliveryPredProbAt (cfg) (params) t.edges r st j
+      let blocked := AlgScalar.lt (params).syncBudget (sMul (sQ 1 2) kn.rttFloor)
+      (if blocked || !(recover r) then 1 else q) * gridShare (cfg) (params) t.lastTarget j
+  else speakerMissFactor (cfg) (params) t.edges t.lastTarget r st
+
+private theorem endpoint_get (s t : St) (recover : Fin R → Bool) (r : Fin R)
+    {j : ℕ} (hj : j ≤ max 1 kn.latGrid)
+    (hb : coldSyncBlocked (cfg) (params) t.edges r (decisionStats (params) s t r)) :
+    let st := decisionStats (params) s t r
+    let q := deliveryPredProbAt (cfg) (params) t.edges r st j
+    let hard := AlgScalar.lt (params).syncBudget (sMul (sQ 1 2) kn.rttFloor)
+    (endpointRow dep la c (kn := kn) s t recover r).getD j 1 =
+      (if hard || !(recover r) then 1 else q) * gridShare (cfg) (params) t.lastTarget j := by
+  unfold endpointRow
+  dsimp only
+  rw [ite_eq_left hb,List.getD_eq_getElem?_getD,List.getElem?_map,
+    List.getElem?_range (Nat.lt_succ_of_le hj)]
+  rfl
+
+private theorem endpoints (s t : St) (recover : Fin R → Bool) (r : Fin R)
+    {j : ℕ} (hj : j ≤ max 1 kn.latGrid) :
+    let row := endpointRow dep la c (kn := kn) s t
+    let st := decisionStats (params) s t r
+    (row recover r).getD j 1 + (row (fun u => !recover u) r).getD j 1 =
+      2 * (speakerMissFactor (cfg) (params) t.edges t.lastTarget r st).getD j 1 := by
+  intro row st
+  by_cases hb : coldSyncBlocked (cfg) (params) t.edges r st = true
+  · let q := deliveryPredProbAt (cfg) (params) t.edges r st j
+    let f := gridShare (cfg) (params) t.lastTarget j
+    let hard := AlgScalar.lt (params).syncBudget (sMul (sQ 1 2) kn.rttFloor)
+    have hrow (u : Fin R → Bool) : (row u r).getD j 1 =
+        (if hard || !(u r) then 1 else q) * f :=
+      endpoint_get dep la c (kn := kn) s t u r hj hb
+    rw [hrow,hrow,speakerMissFactor_eq (cfg) (params) t.edges t.lastTarget r st hj,
+      speakerMissRisk_getD_eq (cfg) (params) t.edges r st hj]
+    have h₀ := coldSyncBlocked_empty (cfg) (params) t.edges r st hb
+    have he : speakerEmpProbAt (forecastBlocks (cfg) (params) r st.total) st j = 0 := by
+      simp [speakerEmpProbAt,h₀]
+    rw [he, zero_add]
+    simp only [modelMissRisk,hb,↓reduceIte,coldMissRisk]
+    change (if hard || !(recover r) then 1 else q) * f +
+      (if hard || !(!recover r) then 1 else q) * f =
+      2 * ((if hard then 1 else (1+q)/(1+1)) * f)
+    cases hard <;> cases recover r <;> simp only [Bool.not_false,Bool.not_true,
+      Bool.true_or,Bool.false_or,Bool.false_eq_true,↓reduceIte] <;> ring
+  simp [row,endpointRow,st,show ¬coldSyncBlocked (cfg) (params) t.edges r
+    (decisionStats (params) s t r) = true from hb,two_mul]
+
+def endpointPrice (s t : St) (recover : Fin R → Bool) (x : Fin R → ℝ) : ℝ :=
+  evalBayesErmScore (cfg) (params) (endpointRow dep la c (kn := kn) s t recover) t.lastTarget x +
+    initialPrice (cfg) (params) (probeRenewal (cfg) (params) t.edges) [] x
+
+theorem paid_midpoint (s t : St) (recover : Fin R → Bool) (x : Fin R → ℝ) :
+    let price := endpointPrice dep la c (kn := kn) s t
+    price recover x + price (fun r => !recover r) x = 2 * paid dep la c (kn := kn) s t x := by
+  let row := endpointRow dep la c (kn := kn) s t
+  let mid := fun r => speakerMissFactor (cfg) (params) t.edges t.lastTarget r
+    (decisionStats (params) s t r)
+  have hc := score_table_sub_floor (cfg) (params) t.lastTarget (row recover) mid x c.sync.coe_nonneg
+  have hd := score_table_sub_floor (cfg) (params) t.lastTarget mid (row (fun r => !recover r))
+    x c.sync.coe_nonneg
+  have he : evalBayesErmScore (cfg) (params) (row recover) t.lastTarget x -
+      evalBayesErmScore (cfg) (params) mid t.lastTarget x =
+      evalBayesErmScore (cfg) (params) mid t.lastTarget x -
+      evalBayesErmScore (cfg) (params) (row (fun r => !recover r)) t.lastTarget x := by
+    rw [hc,hd]
+    refine sum_congr rfl fun r _ => ?_
+    congr 1
+    have ht := endpoints dep la c (kn := kn) s t recover r (gridFloorIdx_bound (params) (x r))
+    dsimp only at ht
+    unfold row mid
+    linarith only [ht]
+  unfold row mid at he
+  dsimp only [endpointPrice,paid]
+  linarith only [he]
+
+private theorem endpoint_range [TimingSupport pop] (s t : St) (recover : Fin R → Bool) (r : Fin R)
+    {j : ℕ} (hj : j ≤ max 1 kn.latGrid) :
+    let row := endpointRow dep la c (kn := kn) s t
+    let a := (row recover r).getD j 1 - (row (fun u => !recover u) r).getD j 1
+    (if recover r then -a else a) ∈ Set.Icc (0 : ℝ) 1 := by
+  intro row a
+  let st := decisionStats (params) s t r
+  by_cases hb : coldSyncBlocked (cfg) (params) t.edges r st = true
+  · let q := deliveryPredProbAt (cfg) (params) t.edges r st j
+    let f := gridShare (cfg) (params) t.lastTarget j
+    have hq : 0 ≤ q := projectedDelivery_nonneg none (cfg) (params) t.edges r st j
+    have hu : q ≤ 1 := by
+      refine (deliveryPredProbAt_le (cfg) (params) t.edges r st j).trans ?_
+      apply (div_le_one (Nat.cast_pos.mpr (by omega))).mpr
+      exact Nat.cast_le.mpr (Nat.le_add_left ..)
+    have hf : 0 ≤ f ∧ f ≤ 1 := missPriceShare_bounds (cfg) (params) _ _
+    have h : f - q*f ∈ Set.Icc (0 : ℝ) 1 :=
+      ⟨sub_nonneg.mpr (mul_le_of_le_one_left hf.1 hu),
+        (sub_le_self _ (mul_nonneg hq hf.1)).trans hf.2⟩
+    unfold a
+    rw [endpoint_get dep la c (kn := kn) s t recover r hj hb,
+      endpoint_get dep la c (kn := kn) s t (fun u => !recover u) r hj hb]
+    generalize (AlgScalar.lt (params).syncBudget (sMul (sQ 1 2) kn.rttFloor)) = b
+    cases b <;> cases recover r <;> simp only [Bool.not_false,Bool.not_true,
+      Bool.true_or,Bool.false_or,Bool.false_eq_true,↓reduceIte,one_mul,neg_sub,sub_self,neg_zero]
+      <;> first | exact h | exact ⟨le_rfl,zero_le_one⟩
+  simp [a,row,endpointRow,show ¬coldSyncBlocked (cfg) (params) t.edges r
+    (decisionStats (params) s t r) = true from hb]
+
+/-- Switching recovery assumptions changes the difference between
+two commands by at most one miss price per speaker, even if the
+commands use different synchronization anchors. -/
+private theorem endpoint_spread [TimingSupport pop] (s t : St) (recover : Fin R → Bool)
+    (x y : Fin R → ℝ) :
+    let price := endpointPrice dep la c (kn := kn) s t
+    let other := fun r => !recover r
+    |(price recover x - price recover y) - (price other x - price other y)| ≤
+      (R : ℝ) * ((c.missed : ℝ) * dep.rate) := by
+  intro price other
+  let m := (c.missed : ℝ) * dep.rate
+  have hm : 0 ≤ m := mul_nonneg c.missed.coe_nonneg dep.rate_pos.le
+  let row := endpointRow dep la c (kn := kn) s t
+  let idx := gridFloorIdx (max 1 kn.latGrid) kn.maxLat
+  let v := fun r k => (row recover r).getD k 1 - (row other r).getD k 1
+  have hd (u) : price recover u - price other u = ∑ r, m * v r (idx (u r)) := by
+    dsimp only [price,endpointPrice]
+    rw [add_sub_add_right_eq_sub]
+    exact score_table_sub_floor (cfg) (params) t.lastTarget (row recover) (row other)
+      u c.sync.coe_nonneg
+  rw [sub_sub_sub_comm,hd,hd,← sum_sub_distrib]
+  have hsum : ∑ _r : Fin R, m = (R : ℝ) * ((c.missed : ℝ) * dep.rate) := by
+    rw [sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul]
+  rw [← hsum]
+  refine (abs_sum_le_sum_abs ..).trans (sum_le_sum fun r _ => ?_)
+  have hr (u) : (if recover r then -(v r (idx u)) else v r (idx u)) ∈ Set.Icc (0 : ℝ) 1 :=
+    endpoint_range dep la c (kn := kn) s t recover r (gridFloorIdx_bound (params) u)
+  rw [← mul_sub,abs_mul,abs_of_nonneg hm]
+  refine mul_le_of_le_one_right hm (abs_le.mpr ?_)
+  have hx := hr (x r)
+  have hy := hr (y r)
+  cases hb : recover r <;> simp only [hb,Bool.false_eq_true,↓reduceIte,Set.mem_Icc] at hx hy
+    <;> constructor <;> linarith only [hx.1,hx.2,hy.1,hy.2]
+
+include hk in
+/-- At the actual opening, compare keeping the chosen cap with
+switching to any single alternative. For every pattern of recoveries
+and its complement, keeping it minimizes worst pairwise regret. -/
+theorem first_cap_regret (w : World H R) (i : ℕ)
+    (he : (senderAt dep la c kn w i).levels = [])
+    (hc : committed (senderAt dep la c kn w i) (senderAt dep la c kn w (i+1)))
+    {j : ℕ} (hj : j ≤ max 1 kn.latGrid) (recover : Fin R → Bool) :
+    let s := senderAt dep la c kn w i
+    let t := senderAt dep la c kn w (i+1)
+    let x := fun r => assocGet t.levels r 0
+    let y := offer dep la c (kn := kn) s t j
+    let price := endpointPrice dep la c (kn := kn) s t
+    let a := price recover x - price recover y
+    let b := price (fun r => !recover r) x - price (fun r => !recover r) y
+    max 0 (max a b) ≤ max 0 (max (-a) (-b)) ∧ max 0 (max a b) ≤ |a-b| / 2 := by
+  intro s t x y price a b
+  have h : a+b ≤ 0 := by
+    have hp : paid dep la c (kn := kn) s t x ≤ paid dep la c (kn := kn) s t y :=
+      first_price_le dep la c hk w i he hc hj
+    have hx := paid_midpoint dep la c (kn := kn) s t recover x
+    have hy := paid_midpoint dep la c (kn := kn) s t recover y
+    dsimp only at hx hy
+    unfold a b price
+    linarith only [hx,hy,hp]
+  exact ⟨max_le_max le_rfl (max_le (le_max_of_le_right (by linarith only [h]))
+    (le_max_of_le_left (by linarith only [h]))),
+    max_le (div_nonneg (abs_nonneg _) zero_le_two) (max_le
+      (by linarith only [h,le_abs_self (a-b)]) (by linarith only [h,neg_le_abs (a-b)]))⟩
+
 /-- The comparison can only lose the credit taken on the unused
 part of the actual command. If demand absorbs that entire buffer,
 there is no positive pricing loss against any alternative cap. -/
@@ -368,26 +545,79 @@ theorem pred_le (hR : 0 < R) (b n : ℕ) (k : Choice) (d : Obs → Fin R → ℝ
 
 def debit (b n : ℕ) := ∫⁻ p, bound dep la c hk b n p ∂unifiedMeasure
 
-/-- The same schedule persists across all later intervals, so the
-total charge has no factor depending on the number of handovers. -/
-theorem debit_sum (hR : 0 < R) (B n : ℕ) :
-    ∑ b ∈ range B, debit dep la c hk b n ≤ ENNReal.ofReal (radius dep la c kn / (n : ℝ)) := by
-  let a := ENNReal.ofReal (radius dep la c kn / (n : ℝ))
-  unfold debit
-  rw [← lintegral_finsetSum _ (fun b _ => measurable_bound dep la c hk b n)]
-  have h (p : U) : ∑ b ∈ range B, bound dep la c hk b n p ≤ a := by
+/-- A schedule opens at most once, even with a path-dependent price.
+Only the deterministic envelope needs to be integrated. -/
+private theorem single_debit (hR : 0 < R) (B : ℕ) (v : ℝ≥0∞) (f : ℕ → U → ℝ≥0∞)
+    (hf : ∀ b p, f b p ≤ {q | active dep la c hk b q}.indicator (fun _ => v) p) :
+    ∑ b ∈ range B, (∫⁻ p, f b p ∂unifiedMeasure) ≤ v := by
+  let g (b : ℕ) := {p | active dep la c hk b p}.indicator (fun _ => v)
+  have hg (b) : Measurable (g b) := measurable_const.indicator (measurable_active dep la c hk b)
+  refine le_trans (sum_le_sum (s := range B) fun b _ =>
+    lintegral_mono (μ := unifiedMeasure) (g := g b) (hf b)) ?_
+  rw [← lintegral_finsetSum _ (fun b _ => hg b)]
+  have h (p : U) : ∑ b ∈ range B, g b p ≤ v := by
     by_cases he : ∃ i ∈ range B, active dep la c hk i p
     · obtain ⟨i,hi,ha⟩ := he
       rw [sum_eq_single_of_mem i hi]
       · exact le_of_eq (Set.indicator_of_mem ha _)
       exact fun j _ hji => Set.indicator_of_notMem
         (fun hj => hji (unique dep la c hk hR hj ha)) _
-    have hz (i : ℕ) (hi : i ∈ range B) : bound dep la c hk i n p = 0 :=
+    have hz (i : ℕ) (hi : i ∈ range B) : g i p = 0 :=
       Set.indicator_of_notMem (fun ha => he ⟨i,hi,ha⟩) _
     rw [sum_eq_zero hz]
     exact zero_le
-  refine (lintegral_mono (g := fun _ => a) h).trans ?_
+  refine (lintegral_mono (g := fun _ => v) h).trans ?_
   rw [lintegral_const,measure_univ,mul_one]
+
+/-- Reprice either cap at any recovery pattern, using exactly the
+duration and speaker normalization in the opening gain. -/
+def recoveryDebit (b n : ℕ) (j : Fin (max 1 kn.latGrid + 1)) (recover : Fin R → Bool)
+    (p : U) : ℝ≥0∞ :=
+  if active dep la c hk b p then
+    let s := (state) p ((J) b p)
+    let t := (state) p ((J) b p + 1)
+    let x := fun r => assocGet t.levels r 0
+    let y := offer dep la c (kn := kn) s t j
+    let price := endpointPrice dep la c (kn := kn) s t recover
+    ENNReal.ofReal (kn.ermRoundDur * max 0 (price x - price y) / R / n)
+  else 0
+
+/-- Even allowing hindsight about the cap and recovery pattern, this
+part of opening regret costs at most half a round of missed output
+divided by the horizon. Later playback remains in the residual. -/
+theorem recoveryDebit_sum (hR : 0 < R) (B n : ℕ)
+    (cap : ℕ → U → Fin (max 1 kn.latGrid + 1)) (recover : ℕ → U → Fin R → Bool) :
+    ∑ b ∈ range B, (∫⁻ p, recoveryDebit dep la c hk b n (cap b p) (recover b p) p ∂unifiedMeasure) ≤
+      ENNReal.ofReal (kn.ermRoundDur * ((c.missed : ℝ) * dep.rate) / 2 / n) := by
+  refine single_debit dep la c hk hR B _ _ fun b p => ?_
+  unfold recoveryDebit
+  split
+  next ha =>
+    rw [Set.indicator_of_mem (show p ∈ {q | active dep la c hk b q} from ha)]
+    obtain ⟨he,hne⟩ := changes dep la c hk ha
+    let i := (J) b p
+    let s := (state) p i
+    let t := (state) p (i+1)
+    let x := fun r => assocGet t.levels r 0
+    let y := offer dep la c (kn := kn) s t (cap b p)
+    let price := endpointPrice dep la c (kn := kn) s t (recover b p)
+    have hc : committed s t := by simp [committed,s,t,i,he,hne]
+    have h := (first_cap_regret dep la c hk ((W) p) i he hc
+      (Nat.le_of_lt_succ (cap b p).isLt) (recover b p)).2
+    have hs : max 0 (price x - price y) ≤ (R : ℝ) * ((c.missed : ℝ) * dep.rate) / 2 :=
+      (max_le_max le_rfl (le_max_left ..)).trans
+        (h.trans (div_le_div_of_nonneg_right
+          (endpoint_spread dep la c (kn := kn) s t (recover b p) x y) zero_le_two))
+    refine ENNReal.ofReal_le_ofReal (div_le_div_of_nonneg_right ?_ (Nat.cast_nonneg _))
+    apply (div_le_iff₀ (Nat.cast_pos.mpr hR : 0 < (R : ℝ))).mpr
+    exact (mul_le_mul_of_nonneg_left hs hk.ermRoundDur_pos.le).trans_eq (by ring)
+  exact zero_le
+
+/-- The same schedule persists across all later intervals, so the
+total charge has no factor depending on the number of handovers. -/
+theorem debit_sum (hR : 0 < R) (B n : ℕ) :
+    ∑ b ∈ range B, debit dep la c hk b n ≤ ENNReal.ofReal (radius dep la c kn / (n : ℝ)) :=
+  single_debit dep la c hk hR B _ (fun b => bound dep la c hk b n) (fun _ _ => le_rfl)
 
 omit [Fintype H] [DecidableEq H] [TimingSupport pop] in
 theorem radius_vanishes (k : TightKnobs ℝ) :

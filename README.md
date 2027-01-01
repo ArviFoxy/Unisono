@@ -1437,12 +1437,22 @@ could still save on the scored prefix. Add `--windows` to compare playback
 to the arrival floor after subtracting misses before capture begins.
 The sender treats a remote receiver as blocked when it has no delivery
 reports and half its minimum observed round trip exceeds the sync budget.
-In that case every deadline predicts a miss. A new round trip or
-delivery report can change the next decision. At every decision the
-sender credits latency and late tracking in proportion to predicted
-misses, up to the miss price. Early tracking still counts. In `--trace-levels`,
-`riskChosen` is the forecast and `missFactor` multiplies the miss price
-after this credit. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
+That blocks the current clock offer. A buffer decision can last long
+enough for another probe to succeed. If the usual delivery forecast
+predicts miss fraction q, the sender prices the buffer at (1 + q) / 2.
+This puts the price halfway between continued rejection and ordinary
+delivery. It makes no assumption about the probability of recovery.
+If half the configured round-trip floor already exceeds the budget,
+the forecast remains one. Neither rule relaxes clock admission.
+
+In `--trace-levels`, `riskChosen` gives the forecast at the chosen delay.
+On a blocked row, `r0DeliveryRisk` gives speaker 0's ordinary forecast and
+`r0ColdCredit` gives the value per second credited for possible recovery.
+The [first-buffer comparison](docs/theorems.md#choosing-the-first-buffer)
+explains which decisions this protects. At every decision the sender
+credits latency and late tracking in proportion to predicted misses, up
+to the miss price. Early tracking still counts. The resulting
+`missFactor` multiplies the miss price. The [deadline comparison](docs/theorems.md#pricing-a-predicted-miss)
 gives the remaining timing charge for any weights.
 
 The sender uses the minimum observed round trip to estimate the shared

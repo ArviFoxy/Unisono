@@ -868,7 +868,8 @@ def forecastShare [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
 
 def forecastLate [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (r : Fin R) (st : AlgSpeakerStats K) (j : Nat) : K :=
-  let risk := if coldSyncBlocked cfg p edges r st then s1 else deliveryPrediction cfg p edges r st j
+  let q := deliveryPrediction cfg p edges r st j
+  let risk := if coldSyncBlocked cfg p edges r st then coldMissRisk p q else q
   sDiv risk (forecastShare cfg p r st)
 
 /-- Two arrival deadlines give three cells. Their masses change by
@@ -904,14 +905,14 @@ def timerForecastScale [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParam
       else priorCharge cfg p r (decisionStats p old st r))) s0
   sDiv total (AlgScalar.ofNat (max 1 R))
 
-/-- The blocked row has no reports. Only the range of the timing credit
-can move its ranking, even though its miss risk is constant. -/
+/-- With no reports, charge the full range of the priced forecast.
+Both delivery after a new probe and timing credit can affect it. -/
 def decisionPriorCharge [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
     (edges : List (H × AlgEdgeEst K)) (tgt : K) (r : Fin R) (st : AlgSpeakerStats K) : K :=
   if coldSyncBlocked cfg p edges r st then
     let g := max 1 p.knobs.latGrid
-    let factor := fun j => missPriceShare cfg p tgt (gridPoint g p.knobs.maxLat j)
-    sMul (forecastMissPrice cfg p) (sSub (factor 0) (factor g))
+    let row := speakerMissFactor cfg p edges tgt r st
+    sMul (forecastMissPrice cfg p) (sSub (row.getD 0 s1) (row.getD g s1))
   else priorCharge cfg p r st
 
 /-- Synchronization cost of a delay vector around one common anchor. -/

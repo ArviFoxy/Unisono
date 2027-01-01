@@ -1324,7 +1324,7 @@ private theorem priced_shift [pop : WorldPrior ℝ] [TimingSupport pop]
     (by linarith only [hu]) hv (by linarith only [hs]))
 
 /-- Compare the change in relative prices with one prior mass, or the
-range of the timing credit when a remote is blocked at every deadline. -/
+range of the priced forecast when a remote has no reports and fails admission. -/
 theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (r : Fin R) (st : AlgSpeakerStats ℝ)
     (hmax : 0 < p.knobs.maxLat) (hp : 0 ≤ gridPenalty cfg p)
@@ -1343,17 +1343,13 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
   split
   next hb =>
     let g := max 1 p.knobs.latGrid
-    let f := gridShare cfg p tgt
     have hx (k) : observedFactor cfg p tgt st k = 0 := by
       simp [observedFactor,observedMiss,coldSyncBlocked_empty cfg p edges r st hb]
-    have he (k) (hk : k ≤ g) : q.getD k 1 = f k := by
-      rw [speakerMissFactor_eq cfg p edges tgt r st hk,
-        speakerMissRisk_getD_eq cfg p edges r st hk]
-      simp [speakerEmpProbAt,coldSyncBlocked_empty cfg p edges r st hb,modelMissRisk,hb,f]
-    have mono : Antitone f := gridShare_antitone cfg p tgt hmax
-    rw [hx,hx,he i hi,he j hj,sub_self,zero_sub,neg_sub]
-    exact mul_le_mul_of_nonneg_left (max_le (sub_nonneg.mpr (mono (Nat.zero_le g)))
-      (sub_le_sub (mono (Nat.zero_le j)) (mono hi))) hp
+    have mono {k l : ℕ} (h : k ≤ l) (hl : l ≤ g) : q.getD l 1 ≤ q.getD k 1 :=
+      speakerMissFactor_antitone cfg p edges tgt r st hmax h hl
+    rw [hx,hx,sub_self,zero_sub,neg_sub]
+    exact mul_le_mul_of_nonneg_left (max_le (sub_nonneg.mpr (mono (Nat.zero_le g) le_rfl))
+      (sub_le_sub (mono (Nat.zero_le j) hj) (mono hi le_rfl))) hp
   next =>
     exact mul_le_mul_of_nonneg_left (max_le (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _))
       (priced_shift cfg p edges tgt r st hmax hi hj)) hp
@@ -1361,7 +1357,7 @@ theorem intervalCharge_bounds [population : WorldPrior ℝ] [TimingSupport popul
 /-- Compare the applied level vector with any grid alternative on the
 priced reports, including the chosen sync anchor. The excess is the exact
 hysteresis increment plus the prior share, reduced on blocked rows to
-the actual range of their timing credit. The score excludes playout roughness. -/
+the actual range of their priced forecasts. The score excludes playout roughness. -/
 theorem chooseLevelsGrid_observed_le [population : WorldPrior ℝ] [TimingSupport population] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (tgt : ℝ) (win : Fin R → AlgSpeakerStats ℝ)
     (prev : List (Fin R × ℝ)) (hmax : 0 < p.knobs.maxLat) (hs : 0 ≤ p.weights.sync)

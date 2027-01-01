@@ -3687,6 +3687,11 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       s!"bestMs={1000*best.getD r.val 0} baseMs={1000*base.getD r.val 0} rawMs={1000*raw.getD r.val 0} " ++
       s!"chosenMs={1000*chosen.getD r.val 0} risk0={row.getD 0 0} riskChosen={row.getD idx 0} " ++
       s!"missFactor={(factors.getD r.val []).getD idx 0} coldBlocked={blocked} priorCharge={charge}]"
+    if blocked then
+      let q := deliveryPrediction cfg p st.edges r (win r) idx
+      let L := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat idx
+      let x := forecastMissPrice cfg p * missPriceShare cfg p st.lastTarget L
+      msg := msg ++ s!" r{r.val}DeliveryRisk={q} r{r.val}ColdCredit={x * (1 - row.getD idx 1)}"
   return msg
 
 /-- Disjoint snapshots at requests without fresh synchronization. These
@@ -8499,11 +8504,16 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   let row (rtt : Float) (st : AlgSpeakerStats Float) :=
     speakerMissRisk cfg gate [(1,{ edge with minRtt := rtt })] 0 st
   let over := atBudget + edge.minRtt
-  check (row over empty == List.replicate (max 1 kn.latGrid + 1) 1 &&
+  let bad := [(1,{ edge with minRtt := over })]
+  let recovery := speakerDeliveryForecast cfg gate bad 0 empty
+  let locked := { gate with knobs := {kn with rttFloor := over} }
+  check (row over empty == recovery.map (fun q => (1+q)/2) &&
+    (row over empty).getLast?.any (fun q => 0.5 ≤ q && q < 1) &&
+    speakerMissRisk cfg locked bad 0 empty == List.replicate (max 1 kn.latGrid + 1) 1 &&
     (row atBudget empty).getLast?.any (· < 1) &&
     (row over (recordDelay kn empty 0.01)).getLast?.any (· < 1) &&
     (speakerMissRisk cfg gate [] 0 empty).getLast?.any (· < 1))
-    "only a blocked remote without feedback gets a constant miss forecast"
+    "allow recovery after a new probe unless the RTT floor itself precludes admission"
   let send (x y : Float) : AlgState (Fin 3) 2 Float :=
     { AlgState.init kn.latGrid with
       levels := [(0,0),(1,0)]
@@ -8538,8 +8548,7 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   check (requestFits cfg gate 0 0 0 level &&
       !(requestFits cfg gate 0 0 (2 * cfg.outBlockDur 0) level))
     "the callback may spend the single request block already in the packet margin"
-  let bad := [(1,{ edge with minRtt := over })]
-  let noTiming := { gate with weights := { gate.weights with latency := 0, tracking := 0 } }
+  let noTiming := { locked with weights := { gate.weights with latency := 0, tracking := 0 } }
   let heard := recordDelay kn empty 0.01
   check (decisionPriorCharge cfg noTiming bad 0 0 empty == 0 &&
     speakerMissFactor cfg noTiming bad 0 0 heard == row over heard &&
@@ -8549,10 +8558,17 @@ private def testBlockedPricing (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedPar
   -- With a common deadline, playing the second receiver costs 3/4 of a
   -- miss. Charging the blocked one for latency too would make silence win.
   let pair := {gate with
-    knobs := {kn with latGrid := 1, maxLat := 1}
+    knobs := {kn with latGrid := 1, maxLat := 1, rttFloor := over}
     weights := {costs with
       sync := 2, latency := 3/4, tracking := 0, missed := 1/cfg.rate}}
   let cold := AlgSpeakerStats.empty 1
+  let transient := { pair with
+    knobs := { pair.knobs with rttFloor := kn.rttFloor }
+    weights := { pair.weights with latency := 0 } }
+  let priced := speakerMissFactor cfg transient bad 0 0 cold
+  check (chooseBayesErmList cfg transient [priced, priced] 0 == [1,1] &&
+    close (decisionPriorCharge cfg transient bad 0 0 cold) (priced.getD 0 1 - priced.getD 1 1))
+    "a recoverable cold rejection can still justify prebuffering at both receivers"
   let rawRisk := speakerMissRisk cfg pair bad 0 cold
   let factor := speakerMissFactor cfg pair bad 0 0 cold
   let trials := [factor, [1,0]]

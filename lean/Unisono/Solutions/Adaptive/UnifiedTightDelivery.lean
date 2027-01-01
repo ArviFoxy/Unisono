@@ -3626,7 +3626,8 @@ def deliveryPredProbAt [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedPa
 /-- The forecast contribution to raw risk. A blocked receiver has no reports. -/
 def modelMissRisk [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) (j : ℕ) : ℝ :=
-  if coldSyncBlocked cfg p edges r st then 1 else deliveryPredProbAt cfg p edges r st j
+  let q := deliveryPredProbAt cfg p edges r st j
+  if coldSyncBlocked cfg p edges r st then coldMissRisk p q else q
 
 /-- Value of coverage at this grid point after crediting timing on missed slots. -/
 def gridShare (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ) (tgt : ℝ) (j : ℕ) : ℝ :=
@@ -3647,18 +3648,10 @@ theorem speakerEmpProbAt_antitone (prior : ℕ) (st : AlgSpeakerStats ℝ) {j₁
     Finset.sum_le_sum_of_subset (Finset.range_mono (Nat.succ_le_succ h))
   exact_mod_cast Nat.sub_le_sub_left (min_le_min_left st.total hsum) st.total
 
-theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem speakerDeliveryForecast_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) :
-    speakerMissRisk cfg p edges r st = (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
-      speakerEmpProbAt (forecastBlocks cfg p r st.total) st j + modelMissRisk cfg p edges r st j := by
-  by_cases hb : coldSyncBlocked cfg p edges r st = true
-  · simp only [speakerMissRisk, modelMissRisk, hb, ↓reduceIte]
-    apply List.ext_getElem
-    · simp
-    intro i hi _
-    simp [speakerEmpProbAt, coldSyncBlocked_empty cfg p edges r st hb]
-    rfl
-  simp only [speakerMissRisk, modelMissRisk, hb]
+    speakerDeliveryForecast cfg p edges r st = (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
+      speakerEmpProbAt (forecastBlocks cfg p r st.total) st j + deliveryPredProbAt cfg p edges r st j := by
   set gN := max 1 p.knobs.latGrid
   let pPredAt : ℕ → ℝ := deliveryPredProbAt cfg p edges r st
   have hfold : ∀ m : ℕ,
@@ -3699,6 +3692,17 @@ theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Deriv
     funext acc j
     rfl
   exact hlist
+
+theorem speakerMissRisk_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R) (st : AlgSpeakerStats ℝ) :
+    speakerMissRisk cfg p edges r st = (List.range (max 1 p.knobs.latGrid + 1)).map fun j =>
+      speakerEmpProbAt (forecastBlocks cfg p r st.total) st j + modelMissRisk cfg p edges r st j := by
+  unfold speakerMissRisk
+  rw [speakerDeliveryForecast_eq]
+  by_cases hb : coldSyncBlocked cfg p edges r st = true
+  · simp [modelMissRisk, hb, List.map_map, Function.comp_def, speakerEmpProbAt,
+      coldSyncBlocked_empty cfg p edges r st hb]
+  simp only [modelMissRisk, hb, Bool.false_eq_true, ↓reduceIte]
 
 theorem speakerMissRisk_getD_eq [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
@@ -4290,10 +4294,16 @@ theorem modelMissRisk_nonneg [pop : WorldPrior ℝ] [TimingSupport pop] (cfg : A
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
     0 ≤ modelMissRisk cfg p edges r st j := by
+  have hq : 0 ≤ deliveryPredProbAt cfg p edges r st j :=
+    projectedDelivery_nonneg none cfg p edges r st j
   unfold modelMissRisk
+  dsimp only
   split
-  · exact zero_le_one
-  exact projectedDelivery_nonneg none cfg p edges r st j
+  · unfold coldMissRisk
+    split
+    · exact zero_le_one
+    exact div_nonneg (add_nonneg zero_le_one hq) (add_nonneg zero_le_one zero_le_one)
+  exact hq
 
 private theorem modelTail_le_one [WorldPrior ℝ] (dep : EvalDep ℝ) (kn : EvalKnobs ℝ) (rc : LinkForecast ℝ)
     (L e : ℝ) : lateDeliveryProb dep kn rc L e ≤ 1 := by
@@ -4318,19 +4328,11 @@ private theorem forecastContribution_le (k n : ℕ) (d L model : ℝ) (hm : mode
     · exact zero_le_one
   exact mul_le_of_le_one_right (div_nonneg (Nat.cast_nonneg _) (Nat.cast_nonneg _)) hm
 
-theorem modelMissRisk_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+theorem deliveryPredProbAt_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (j : ℕ) :
-    modelMissRisk cfg p edges r st j ≤
+    deliveryPredProbAt cfg p edges r st j ≤
       ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) / ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) := by
-  unfold modelMissRisk
-  split
-  next hb =>
-    have hk : (0 : ℝ) < ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) :=
-      Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
-    have h₀ := coldSyncBlocked_empty cfg p edges r st hb
-    rw [h₀] at hk ⊢
-    rw [zero_add, div_self hk.ne']
   unfold deliveryPredProbAt deliveryPrediction projectedDelivery projectForecast
   dsimp only
   refine forecastContribution_le _ _ _ _ _ ?_
@@ -4338,6 +4340,26 @@ theorem modelMissRisk_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : Derived
   · simp only [decide_eq_true hloc, ↓reduceIte]; exact zero_le_one
   · simp only [decide_eq_false hloc, Bool.false_eq_true, ↓reduceIte]
     exact modelTail_le_one _ _ _ _ _
+
+theorem modelMissRisk_le [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
+    (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
+    (st : AlgSpeakerStats ℝ) (j : ℕ) :
+    modelMissRisk cfg p edges r st j ≤
+      ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) / ((st.total + max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) := by
+  have hq := deliveryPredProbAt_le cfg p edges r st j
+  unfold modelMissRisk
+  dsimp only
+  split
+  next hb =>
+    have hk : (0 : ℝ) < ((max 1 (forecastBlocks cfg p r st.total) : ℕ) : ℝ) :=
+      Nat.cast_pos.mpr (lt_of_lt_of_le Nat.zero_lt_one (le_max_left _ _))
+    rw [coldSyncBlocked_empty cfg p edges r st hb] at hk hq ⊢
+    rw [zero_add, div_self hk.ne'] at hq ⊢
+    unfold coldMissRisk
+    split
+    · exact le_rfl
+    exact (div_le_one (add_pos one_pos one_pos)).mpr (add_le_add le_rfl hq)
+  exact hq
 
 theorem missMixture_bounds (b n k : ℕ) (hb : b ≤ n) (hk : 0 < k)
     (v : ℝ) (hv : 0 ≤ v) (hu : v ≤ (k : ℝ) / ((n+k : ℕ) : ℝ)) :
@@ -4512,11 +4534,15 @@ theorem modelMissRisk_antitone [pop : WorldPrior ℝ] [TimingSupport pop] (cfg :
     (edges : List (H × AlgEdgeEst ℝ)) (r : Fin R)
     (st : AlgSpeakerStats ℝ) (hmax : 0 < p.knobs.maxLat) {j₁ j₂ : ℕ} (h : j₁ ≤ j₂) :
     modelMissRisk cfg p edges r st j₂ ≤ modelMissRisk cfg p edges r st j₁ := by
-  have hlevel := drain_grid_mono p hmax.le h
+  have hq := projectedDelivery_antitone none cfg p edges r st hmax h
   unfold modelMissRisk
+  dsimp only
   split
-  · exact le_rfl
-  exact projectedDelivery_antitone none cfg p edges r st hmax h
+  · unfold coldMissRisk
+    split
+    · exact le_rfl
+    exact div_le_div_of_nonneg_right (add_le_add le_rfl hq) (add_nonneg zero_le_one zero_le_one)
+  exact hq
 
 omit [DecidableEq H] in
 theorem gridShare_antitone (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)

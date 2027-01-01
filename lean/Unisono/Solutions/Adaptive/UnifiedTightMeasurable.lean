@@ -1970,14 +1970,28 @@ private theorem measurable_priceMisses (cfg : AlgConfig H R ℝ) (p : DerivedPar
     measurable_missShare cfg p L (ht.comp measurable_fst)
   exact measurable_snd.mul hb
 
+private theorem measurable_coldMissRisk (p : DerivedParams ℝ) : Measurable (coldMissRisk p) := by
+  unfold coldMissRisk
+  by_cases h : AlgScalar.lt p.syncBudget (sMul (sQ 1 2) p.knobs.rttFloor) = true
+  · simp only [h, ↓reduceIte]
+    exact measurable_const
+  simp only [h]
+  exact (measurable_const.add measurable_id).div measurable_const
+
+private theorem measurable_speakerMissRisk [WorldPrior ℝ] (cfg : AlgConfig H R ℝ)
+    (p : DerivedParams ℝ) (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)}
+    {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (hst : Measurable st) :
+    Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) := by
+  have hr := measurable_speakerDeliveryForecast cfg p r hed hst
+  exact measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst)
+    (measurable_list_map' ((measurable_coldMissRisk p).comp measurable_snd) hr) hr
+
 private theorem measurable_speakerMissFactor [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
     (r : Fin R) {edges : β → List (H × AlgEdgeEst ℝ)} {tgt : β → ℝ}
     {st : β → AlgSpeakerStats ℝ} (hed : Measurable edges) (ht : Measurable tgt)
     (hst : Measurable st) :
     Measurable fun x => speakerMissFactor cfg p (edges x) (tgt x) r (st x) := by
-  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
-    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
-      (measurable_speakerDeliveryForecast cfg p r hed hst)
+  have hr := measurable_speakerMissRisk cfg p r hed hst
   exact measurable_priceMisses cfg p ht hr
 
 open Unisono.Solutions.Adaptive.UnifiedTightWindowKernel (retainedFactors retainedRisk)
@@ -2018,9 +2032,7 @@ private theorem measurable_retainedFactors [WorldPrior ℝ] (cfg : AlgConfig H R
     (hed : Measurable edges) (ht : Measurable tgt) (hst : Measurable st) :
     Measurable fun x => retainedFactors cfg p r (tgt x) (st x)
       (speakerMissRisk cfg p (edges x) r (st x)) := by
-  have hr : Measurable fun x => speakerMissRisk cfg p (edges x) r (st x) :=
-    measurable_cond' (measurable_coldSyncBlocked cfg p r hed hst) measurable_const
-      (measurable_speakerDeliveryForecast cfg p r hed hst)
+  have hr := measurable_speakerMissRisk cfg p r hed hst
   exact measurable_priceMisses cfg p ht (measurable_retainedRow cfg p r hst hr)
 
 private def spkCostAux (gN : ℕ) (maxLat missPen : ℝ) (w : EvalWeights ℝ)
@@ -2716,8 +2728,9 @@ theorem measurable_timerTests [WorldPrior ℝ] (cfg : AlgConfig H R ℝ) (p : De
     measurable_gridFloorIdx _ _ (measurable_assocGet hl measurable_const measurable_const)
   refine ⟨bin (measurable_algState_g5.snd.snd.fst.comp measurable_snd),
     bin (measurable_timerCommands cfg p).1, hs, fun j => ?_⟩
+  have hq := measurable_projectedDelivery none cfg p r he hd j
   exact (measurable_cond' (measurable_coldSyncBlocked cfg p r he hd)
-    (measurable_const (a := (1 : ℝ))) (measurable_projectedDelivery none cfg p r he hd j)).div hs
+    ((measurable_coldMissRisk p).comp hq) hq).div hs
 
 /-- The sender knows both the forecast charge and the value of a missed
 block at each tested deadline before observing any new receipts. -/

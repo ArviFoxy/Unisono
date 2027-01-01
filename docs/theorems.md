@@ -488,7 +488,8 @@ These intervals come from the propagation formulas. They are distinct
 from observed mute fractions. The controller keeps the original cutoff
 and all five weights.
 
-The two limits gave identical output counts and scores in the 32
+Before the sender accounted for recovery after a rejected probe
+(commit `37f99e8`), the two limits gave identical output counts and scores in the 32
 [warmed replays](#timing-a-copy-before-feedback). Two of 16 HiFi
 stress replays differed. The table gives the raw outcome
 over both speakers after 40 seconds of warm-up. Each scored interval
@@ -497,8 +498,8 @@ lasted 12 seconds. The stress runs used seeds 0–15 with
 Use `--trace-levels --score-as HiFi` for the initial choices and prices.
 For the stricter limit, pass `--sync-risk 6611394215278851 18014398509481984`.
 This is the Float ratio for k × (c.tracking + 2p)/(c.tracking + p)
-with the example's two speakers and HiFi weights. It reproduces both
-playback traces below. It changes the forecast prices reported by
+with the example's two speakers and HiFi weights. At that commit it
+reproduces both playback traces below. It changes the forecast prices reported by
 `AdmissionOffers`, so use the original k for the fixed-limit comparison.
 These deliberately tilted examples cannot estimate the population rate.
 
@@ -528,6 +529,46 @@ unchanged. The two stress examples above had positive gaps of
 39,529.77 and 17,119.42 in that forecast. These are comparisons
 between two bits at a fixed cutoff, so they cannot predict the
 benefit of changing the cutoff throughout a run.
+
+#### Allowing recovery in the buffer decision
+
+The [first-buffer comparison](#choosing-the-first-buffer) changes the
+forecast while holding the clock limit fixed. We replayed the same
+HiFi command above with seeds 0–31 and `--trace-levels --score-as HiFi`,
+comparing against `37f99e8`. Twenty-five logs were identical. Seven
+draws encountered rejection without feedback, five at startup and two
+later. In the last 12 seconds, two of those seven had fewer silent
+outputs and a lower score. Three paid more for additional delay without
+recovering any outputs. Two scores were unchanged.
+
+For these seven draws we also scored all 52 seconds, including startup.
+Use the same prior via `--print-proof-prior > prior.json`, then replace
+`--proof-prior` by `--prior prior.json` and use `--warm 0 --history 0 --seconds 52`.
+The total loss decreased on seeds 14, 20 and 22, increased on 8 and 19,
+and stayed the same on 1 and 12. The following rows show raw costs per
+speaker-second. Silent fractions use both speakers' output slots.
+The additional seed 13 example uses the tighter cutoff above on both runs.
+
+| Seed | Scored time | Silent before | Silent after | Total before | Total after |
+|---:|---|---:|---:|---:|---:|
+| 19 | Last 12 s | 6.505% | 4.322% | 5,590.01 | 5,225.65 |
+| 19 | All 52 s | 4.930% | 4.819% | 4,252.62 | 4,920.41 |
+| 20 | All 52 s | 65.426% | 55.249% | 31,621.82 | 26,875.53 |
+| 13 (tighter) | Last 12 s | 3.900% | 0.009% | 2,324.73 | 1,831.68 |
+| 13 (tighter) | All 52 s | 25.904% | 3.764% | 13,094.14 | 2,862.42 |
+
+Seed 19 starts with 2,000 ms of buffering instead of 1,445 ms. Over the
+full run the missed-sample cost falls by 54.03, while sync costs 545.97
+more and latency plus tracking cost 175.85 more. Pair RMS rises from
+11.77 to 13.42 ms. The shorter window reverses the ranking.
+On seed 13 at the tighter cutoff, the final 12 seconds have 105 silent
+outputs plus 398 additional skips, compared with 44,928 silent outputs
+and no skips previously. Pair RMS rises from 5.00 to 10.58 ms in this
+window. On seed 1 both speakers remain silent throughout all 52 seconds.
+The forecast cannot admit a receiver whose clock keeps failing the test.
+These finite stress draws do not establish a population improvement.
+
+#### Synchronization cost of admitting a speaker
 
 [`syncCost_without_speaker`](../lean/Unisono/Bellman/Admission.lean)
 identifies the exact synchronization increment at fixed peer crossings.
@@ -1771,8 +1812,14 @@ predicted misses, up to the miss price. It keeps early tracking in the
 score so the credit cannot decrease with the deadline.
 `extraTiming_eq_zero` shows that whenever early is zero and T is at most M
 the two prices agree, for **every** forecast. This includes partial
-delivery after feedback. A receiver blocked before any reports has q
-equal to one. Its price in that range is M before synchronization.
+delivery after feedback. Before any reports, the sender tests whether
+half the observed round trip exceeds the clock budget. If so, the offer
+fails now. Let q₀ be the ordinary delivery forecast at the deadline.
+The buffer decision uses q = (1 + q₀) / 2 to allow for a later probe.
+If half the estimator's round-trip floor exceeds the budget, q stays
+one. The price in that last case is M before synchronization when early
+is zero and T ≤ M. The price comparison uses the full range of the
+priced row in either case (`intervalCharge_bounds`).
 
 The [window comparison](../lean/Unisono/Solutions/Adaptive/UnifiedTightWindowScore.lean)
 uses the same timing credit on the predicted and observed miss fractions
@@ -2185,8 +2232,44 @@ of misses on a draw nor a long-run loss rate.
 #### Choosing the first buffer
 
 The sender chooses the first schedule by comparing caps on the joint
-delay proposal. [`Opening.gain_le_exposure`](../lean/Unisono/Bellman/Opening.lean)
-uses the levels actually stored by the sender. Let `a` be the share of
+delay proposal. For each speaker that failed clock admission without
+delivery reports, consider two forecasts for that buffer. The first
+continues to reject playback. The second uses ordinary delivery if the
+round-trip floor permits recovery. Other speakers keep their forecasts.
+
+[`Opening.paid_midpoint`](../lean/Unisono/Bellman/Opening.lean) pairs any
+assignment of those forecasts with its opposite. The sender's price of
+each candidate is their mean, including the same synchronization,
+tracking, latency and fill costs. For the issued cap and any one
+alternative on the same menu, let a and b be the two forecasts' price
+differences, issued minus alternative. `Opening.first_cap_regret` proves
+
+```text
+max(0, a, b) ≤ max(0, −a, −b)
+max(0, a, b) ≤ |a − b| / 2
+```
+
+Thus keeping the issued cap minimizes worst regret for this pair of
+actions and forecasts. This comparison uses no recovery probability.
+For openings strictly between capture handovers,
+`Opening.recoveryDebit_sum` integrates the positive gain from switching
+caps under the full prior. Each speaker's two forecasts differ in price
+by at most M, with the same order at both deadlines. Summed over any
+number of handovers, the charge per speaker-second is bounded by
+
+```text
+ermRoundDur × M / (2 n)
+```
+
+for positive horizon n. This allows even the alternative cap and
+recovery pattern to vary by trajectory. The sender opens the schedule
+only once. The bound therefore vanishes with n. It applies to the
+forecast price of the first round. Delivery errors, repeated rejections
+at later timers and the effect of that first buffer on later playback
+remain separate. Neither this charge nor the unused-fill comparison
+below bounds that continuation error.
+
+`Opening.gain_le_exposure` uses the levels actually stored by the sender. Let `a` be the share of
 the first fill charged by `openingShare`, `x` one speaker's level in
 seconds and `d` the amount of reusable audio. Giving credit only for
 audio that can be reused costs
@@ -2625,9 +2708,21 @@ longer deadline there are no losses and the shared change is nonpositive
 
 `corrected_gain` identifies the change d from the sender's first-round
 forecast as the average difference of its two bin errors. Identical
-bins cancel. For a sender that predicts all misses because the clock
-test blocks admission, `blocked_correction` charges exactly the negative
-net value of blocks that actually become eligible during the round.
+bins cancel. On a rejected cold probe, let x be the bin's net miss
+price and u = x (1 − q₀) the value of ordinary delivery, set to zero if
+the round-trip floor precludes recovery. Let y be the net value of
+blocks that actually have eligible requests, averaged over a nonempty
+round. [`blocked_correction`](../lean/Unisono/Bellman/RunEstimate.lean)
+identifies the exact error u/2 − y. Since 0 ≤ y ≤ x, its absolute
+value is at most x − u/2 (`blocked_correction_le`).
+
+For the issued bin minus the proposed bin, write D for the difference
+in u and Z for the difference in y. `blocked_revision` proves that D/2
+minimizes worst absolute error at 0 and D. The actual contribution
+before averaging across speakers is D/2 − Z. Its magnitude is bounded by
+|D|/2 plus the distance of Z from the interval between 0 and D. This
+last term keeps errors in the delivery forecast and partial recovery
+visible even when the two forecast endpoints agree.
 
 Only the replay sees future evidence. `response` is the conditional mean
 of the clipped signal given the sender's retained states at commitment.

@@ -594,33 +594,48 @@ variable (cfg : AlgConfig H R ℝ) (p : DerivedParams ℝ)
 /-- The comparison forecast after changing the selected inputs, with
 the original startup, local and admission gates. -/
 def remainder (j : ℕ) : ℝ :=
-  let raw := if coldSyncBlocked cfg p edges r st then 1 else
-    projectForecast (remainderAt part) cfg p edges r st j
+  let q := projectForecast (remainderAt part) cfg p edges r st j
+  let raw := if coldSyncBlocked cfg p edges r st then coldMissRisk p q else q
   min 1 (max 0 (raw / priorShare cfg p r st))
 
 private theorem raw_bounds (j : ℕ) :
-    let g := (if coldSyncBlocked cfg p edges r st then 1 else
-      projectForecast (remainderAt part) cfg p edges r st j) / priorShare cfg p r st
+    let q := projectForecast (remainderAt part) cfg p edges r st j
+    let g := (if coldSyncBlocked cfg p edges r st then coldMissRisk p q else q) / priorShare cfg p r st
     let f := modelFraction cfg p edges r st j
     g ≤ f + backward part ∧ f ≤ g + forward p.knobs part := by
   have hc := forward_nonneg (pop := pop) part p.knobs
   have hd := backward_nonneg (pop := pop) part
-  unfold modelFraction modelMissRisk deliveryPredProbAt deliveryPrediction projectedDelivery
+  let q := projectForecast (remainderAt part) cfg p edges r st j
+  let y := deliveryPredProbAt cfg p edges r st j
+  let w := priorShare cfg p r st
+  have base : q / w ≤ y / w + backward part ∧ y / w ≤ q / w + forward p.knobs part := by
+    unfold q y w deliveryPredProbAt deliveryPrediction projectedDelivery
+    unfold projectForecast
+    dsimp only
+    refine mix _ _ _ _ _ _ _ _ hc hd ?_
+    by_cases hl : cfg.host r = cfg.sender
+    · simp only [decide_eq_true hl,↓reduceIte]
+      exact ⟨le_add_of_nonneg_right hd,le_add_of_nonneg_right hc⟩
+    simp only [decide_eq_false hl,Bool.false_eq_true,↓reduceIte]
+    refine deadline_bounds part p.knobs _ _ _ _ _ _ _ _ ?_
+    exact ⟨le_max_left ..,max_le (le_max_left ..) ((min_le_left ..).trans (le_max_right ..))⟩
+
+  unfold modelFraction modelMissRisk
   dsimp only
   split
-  · exact ⟨le_add_of_nonneg_right hd, le_add_of_nonneg_right hc⟩
-  unfold projectForecast
-  dsimp only
-  refine mix _ _ _ _ _ _ _ _ hc hd ?_
-  by_cases hl : cfg.host r = cfg.sender
-  · simp only [decide_eq_true hl,↓reduceIte]
-    exact ⟨le_add_of_nonneg_right hd,le_add_of_nonneg_right hc⟩
-  simp only [decide_eq_false hl,Bool.false_eq_true,↓reduceIte]
-  refine deadline_bounds part p.knobs _ _ _ _ _ _ _ _ ?_
-  exact ⟨le_max_left ..,max_le (le_max_left ..) ((min_le_left ..).trans (le_max_right ..))⟩
+  · unfold coldMissRisk
+    split
+    · exact ⟨le_add_of_nonneg_right hd, le_add_of_nonneg_right hc⟩
+    change ((1+q)/(1+1)) / w ≤ ((1+y)/(1+1)) / w + backward part ∧
+      ((1+y)/(1+1)) / w ≤ ((1+q)/(1+1)) / w + forward p.knobs part
+    rw [div_right_comm (1+q), div_right_comm (1+y), add_div 1 q w, add_div 1 y w]
+    constructor
+    · linarith only [hd,base.1]
+    · linarith only [hc,base.2]
+  exact base
 
 /-- Keep the two directions separate, including when no reports arrived.
-The change vanishes for the local and blocked branches. -/
+A recoverable rejection halves the change. The fixed rejection cancels it. -/
 theorem model_bounds (j : ℕ) :
     let g := remainder part cfg p edges r st j
     let f := modelFraction cfg p edges r st j
