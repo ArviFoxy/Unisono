@@ -1841,6 +1841,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Readout.Relative.timing_bounds,
     ``Unisono.Solutions.Tight.Bellman.Readout.Relative.timingRate_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.timing_bounds,
+    ``Unisono.Solutions.Tight.Bellman.Readout.sharedSpread_sq,
     ``Unisono.Solutions.Tight.Bellman.Readout.reading_split,
     ``Unisono.Solutions.Tight.Bellman.Readout.estimation_error,
     ``Unisono.Solutions.Tight.Bellman.Readout.error_in_price,

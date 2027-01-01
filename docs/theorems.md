@@ -7191,13 +7191,21 @@ crossing of each source frame. The playback algorithm is unchanged.
 
 For a covered frame let z be the receiver's delay estimate, w its
 clock and interpolation allowance, m the mean estimate among the
-speakers covering this frame, and L the target at capture. Compute
+speakers covering this frame, and L the target at capture. Let k
+count speakers covering the frame and R count all speakers. Compute
 
-    S = (|z − m| + w)²
+    h = 0 if k < 2, otherwise k/R
+    S = h (|z − m| + w)²
     A = max(0, z) + w
     T = (|z − L| + w)².
 
 Set all three to zero on a speaker that never covers the frame.
+The sum of squared time differences over pairs is at most k times
+the sum of squared deviations from a common center. The pair cost
+divides by R². [`Readout.sharedSpread_sq`](../lean/Unisono/Bellman/Readout.lean)
+uses h to apply this inequality. A solo frame has no pair to
+synchronize and still pays latency and tracking.
+
 Average over **all** speakers, then sum with capture durations over
 the prefix. Write Sₜ, Aₜ and Tₜ for these totals. Only the proof
 and the offline evaluator use the common mean, eventual coverage
@@ -7213,7 +7221,8 @@ rate bound D and a charge Qₜ on the same prefix as the playback credit.
 
 For example, splitting (x + y)² into (1 + a)x² + (1 + 1/a)y²
 adds (a x − y)²/a. Here x is the frame's RMS device error allowance
-and y is the square root of the frame's mean S. Tracking gets its
+and y is the square root of the frame's mean S. The bound keeps
+the unscaled device allowance since √h ≤ 1. Tracking gets its
 own ratio b. The device term has a duration-weighted second-moment
 bound, so its accumulated expectation grows at most linearly in
 the long-run comparison. A particular draw can have larger device
@@ -7279,9 +7288,9 @@ a known precision.
 | Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
 |---|---:|---:|---:|---:|---:|---:|
 | LipSync | 5/8 | 266,357 | 2.890% | 209 | 0 | 0 |
-| Monitor | 8/8 | 315,686 | 3.425% | 13 | 223.08 | 1,188.32 |
+| Monitor | 8/8 | 315,686 | 3.425% | 13 | 223.06 | 1,188.31 |
 | Video | 7/8 | 300,721 | 3.263% | 12 | 0 | 0 |
-| Stage | 8/8 | 367,830 | 3.991% | 24 | 2,471.09 | 6,742.98 |
+| Stage | 8/8 | 367,830 | 3.991% | 24 | 2,471.06 | 6,742.83 |
 
 Each profile reuses the same eight worlds. The denominator pools
 both speakers over those worlds. Seed 0 contributes most of the
@@ -7299,8 +7308,20 @@ Here `SlotChoice` found no single replacement that would have turned
 a silent slot into a play with zero misses given the preceding state.
 This leaves open whether earlier buffering or transmission decisions
 could have prevented the gap. Both routes were already charged in
-full. Playback earned 36,965.65 units/s of credit against 563.11
+full. Playback earned 36,965.65 units/s of credit against 561.05
 units/s of timing charges, leaving zero due even on this poor draw.
+
+The listener count matters in the tails. Repeat the warmed run with
+`--profile HiFi --seed 14 --net-tilt 3 --transit-us 2000000`.
+One speaker lacked fresh synchronization throughout the window.
+The other played every slot. Ignoring h would charge 125,098.15
+units/s for synchronization even though no pair played together.
+The receiver part of the sync charge is zero with h, while latency
+and tracking still cost 10.23 and 222.72 units/s in the calculation.
+The separate device allowance remains. With this different transit
+allowance even the largest reading budget is negative (−10,928.43
+units/s), so a proof of savings would need spare credit or a lower
+fixed charge. This tilted draw gives no estimate of failure frequency.
 
 #### Playback opportunities on the warmed HiFi draws
 

@@ -737,10 +737,36 @@ private theorem device_bill_bound (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 
   simp only [ENNReal.ofReal_coe_nnreal, sq (Real.sqrt B)] at h
   exact h
 
+/-- Scale the spread only on frames with a listening pair. Keep the
+room denominator, including speakers that miss this frame. -/
+def sharedSpread (i : ℕ) : ℝ :=
+  rms fun j => ProbeGrid.factor dep la c kn p i * (termsAt p j i).1
+
+/-- This is the per-frame multiplier used by the native evaluator. -/
+theorem sharedSpread_sq (i : ℕ) :
+    (sharedSpread dep la c hk p i)^2 =
+      ProbeGrid.syncShare R (ProbeGrid.active dep la c kn p i).card *
+        (spread dep la c hk p i)^2 := by
+  rw [sharedSpread, spread, rms_sq, rms_sq]
+  simp only [mul_pow, ProbeGrid.factor, Real.sq_sqrt (ProbeGrid.syncShare_mem _).1, ← mul_sum]
+  exact mul_left_comm ..
+
+private theorem shared_spread_le (hR : 0 < R) (i : ℕ) :
+    (W).syncCost F i ≤ ENNReal.ofReal ((D p i + sharedSpread dep la c hk p i)^2) := by
+  refine le_trans ?_ (ENNReal.ofReal_le_ofReal (rms_add (fun j => dev j p i)
+    (fun j => ProbeGrid.factor dep la c kn p i * (termsAt p j i).1)))
+  refine ProbeGrid.sync_le_shared _ _ i hR ((W).source.capture i + reference dep la c hk p i)
+    _ fun j t ht => ?_
+  have h := (at_play dep la c hk p j ht).1.trans (matched_le dep la c hk p j i).1.2
+  refine (mul_le_mul_of_nonneg_left h (Real.sqrt_nonneg _)).trans ?_
+  rw [mul_add]
+  have hd : 0 ≤ dev j p i := by unfold deviceRead; positivity
+  exact add_le_add (mul_le_of_le_one_left hd (ProbeGrid.factor_le_one dep la c kn p i)) le_rfl
+
 /-- The receiver's estimates and uncertainty at each first crossing.
 The common center, coverage and source target are for scoring only. -/
 def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
-  let z := readingCharges ws a b ((spread dep la c hk p i)^2)
+  let z := readingCharges ws a b ((sharedSpread dep la c hk p i)^2)
     (late dep la c hk p i) ((tracking dep la c hk p i)^2)
   ENNReal.ofReal z.1 + ENNReal.ofReal z.2.1 + ENNReal.ofReal z.2.2
 
@@ -749,10 +775,7 @@ def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
 
 private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
     bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
-  have hs := (spread_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
-    (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).1) (fun j => (atFrame p j i).1)
-      (fun j => (matched_le dep la c hk p j i).1))).trans
-    (ProbeBand.split_square ha (D p i) (spread dep la c hk p i)))
+  have hs := (shared_spread_le dep la c hk p hR i).trans (ProbeBand.split_square ha _ _)
   have ht := (tracking_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
     (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).2.2) (fun j => (atFrame p j i).2.2)
       (fun j => (matched_le dep la c hk p j i).2.2))).trans
@@ -764,7 +787,7 @@ private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < 
     change 0 ≤ (1 + 1/x) * 1
     positivity
   change _ = deviceBill c a b (D p i) +
-    (ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.receiverPart a 1 * (spread dep la c hk p i)^2) +
+    (ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.receiverPart a 1 * (sharedSpread dep la c hk p i)^2) +
      ENNReal.ofReal ((c.latency : ℝ) * late dep la c hk p i) +
      ENNReal.ofReal ((c.tracking : ℝ) * ProbeBand.receiverPart b 1 * (tracking dep la c hk p i)^2))
   rw [mul_assoc (c.sync : ℝ), mul_assoc (c.tracking : ℝ), ENNReal.ofReal_mul c.sync.coe_nonneg,

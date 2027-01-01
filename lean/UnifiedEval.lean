@@ -875,6 +875,8 @@ structure Measured where
   pairSeconds : Float
   maxSeparation : Float
   readout : Float × Float × Float
+  -- Sync uncertainty weighted by the fraction of speakers covering each frame together.
+  sharedSpread : Float
   -- Offline only. The receiver never sees the physical crossing time.
   matched : Float × Float × Float
   errorSq : Float
@@ -931,6 +933,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
   let mut matchedTracking := 0.0
   let mut errorSq := 0.0
   let mut estimateSpreadSq := 0.0
+  let mut sharedSpread := 0.0
   let mut pairControl := 0.0
   let mut pairError := 0.0
   let mut interaction := 0.0
@@ -950,6 +953,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     let duration := cap.time (n+1) - t
     let goal := target t
     let (s,l,e) := frameCosts times t goal duration
+    let mut frameSpread := 0.0
     if audit then
       let samples := times.mapIdx fun i x =>
         x.map fun _ => (speakers[i]!.delay[n]!, speakers[i]!.uncertainty[n]!)
@@ -972,7 +976,9 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
           errorSq := errorSq + duration * square err
           estimateSpreadSq := estimateSpreadSq + duration * square (z-mid)
         let (ds,dl,de) := Readout.widths mid goal x
-        spread := spread + duration * square ds
+        let part := duration * square ds
+        spread := spread + part
+        frameSpread := frameSpread + part
         delay := delay + duration * dl
         tracking := tracking + duration * square de
     if speakers.size > 1 then
@@ -991,6 +997,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
           pairSeconds := pairSeconds + count.toFloat*duration
           count := count + 1
       if count > 1 then maxSeparation := max maxSeparation (last-first)
+      sharedSpread := sharedSpread + ProbeGrid.syncShare speakers.size count * frameSpread
       if clockAudit then
         sharedEnergy := sharedEnergy + duration * (ProbeGrid.syncShare speakers.size count * energy)
         sharedExcess := sharedExcess + duration * ProbeGrid.sharedExcess speakers.size count energy path
@@ -1016,7 +1023,7 @@ def scoreTrace (cap : Timeline) (target : Field) (speakers : Array SpeakerScore)
     avg (fun s => s.resumeLimit.toFloat),avg (fun s => s.carry.toFloat),(speakers.filter (·.pendingRough)).size,
     speakers.foldl (fun total s => total + s.pendingFrames cap w) 0,propagation/dt,residual/dt,
     avg (·.coveredSeconds), pairSeconds, maxSeparation,
-    (spread/denom, delay/denom, tracking/denom),
+    (spread/denom, delay/denom, tracking/denom), sharedSpread/denom,
     (matchedSync/denom, matchedLatency/denom, matchedTracking/denom),
     errorSq/denom, estimateSpreadSq/denom,
     (pairControl/denom/speakers.size.toFloat,pairError/denom/speakers.size.toFloat,
@@ -8688,6 +8695,15 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     !close dl (measured 2).readout.2.1 && close (Readout.center [none,some (1,5),some (3,4)]) 2)
     "use the first cover's right callback, ignore missing peers in the center and retain room normalization"
 
+  let one := scoreSpeaker 1 line line xs w (floats [2,1]) args
+  let pair := scoreTrace line (.constant 2) #[one,one] w #[0,0]
+  let partialPair := scoreTrace line (.constant 2) #[one,one,default] w #[0,0,0]
+  check (ds > 0 && (measured 1).sharedSpread == 0 &&
+      close pair.sharedSpread pair.readout.1 &&
+      close partialPair.sharedSpread (2*partialPair.readout.1/3) &&
+      !close partialPair.sharedSpread partialPair.readout.1)
+    "a solo clock cannot cause pairwise desync, two of three speakers owe two thirds of the room allowance"
+
   let weights : EvalWeights Float := ⟨2,3,5,7,11⟩
   let (baseS,baseL,baseT) := Readout.charges weights 4 16 7 9
   let (partS,partL,partT) := Readout.readingCharges weights 2 (3/2) 16 7 9
@@ -10089,7 +10105,8 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   let gaps := trial.gaps.zipWith OutputGaps.replay extra.gaps
   let result := {old with
     costs, staticSync := new.staticSync, residualSync := new.residualSync, coverage := new.coverage,
-    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation, readout := new.readout
+    pairSeconds := new.pairSeconds, maxSeparation := new.maxSeparation,
+    readout := new.readout, sharedSpread := new.sharedSpread
     matched := new.matched, errorSq := new.errorSq, estimateSpreadSq := new.estimateSpreadSq,
     pairParts := new.pairParts, sharedClock := new.sharedClock, guardedClock := new.guardedClock}
   let addedFrameCost := costs.weightedSum params.weights - old.costs.weightedSum params.weights
@@ -11206,7 +11223,8 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   let clock := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 t.result.sharedClock.1
   let le (x y : Float) := decide (x ≤ y) || agrees x y
   let (a,b,rms) := readingSplit cfg p
-  let (spread,delay,track) := t.result.readout
+  let (allSpread,delay,track) := t.result.readout
+  let spread := t.result.sharedSpread
   let (sync,latency,tracking) := Readout.readingCharges p.weights a b spread delay track
   let reading := sync + latency + tracking
   let fixed := Readout.deviceCharge p.weights a b rms
@@ -11214,7 +11232,7 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   -- The device RMS allowance itself is a population bound.
   let (s,l,v) := Readout.charges p.weights (square rms) spread delay track
   unless [sync,latency,tracking,fixed].all (fun x => x.isFinite && 0 ≤ x) &&
-      le (s+l+v) (fixed+reading) do
+      le spread allSpread && le (s+l+v) (fixed+reading) do
     throw (IO.userError "Invalid split of receiver timing prices")
   IO.println (s!"ReadingPrice {label} seed={seed} sync={fmtF sync 9} latency={fmtF latency 9} " ++
     s!"tracking={fmtF tracking 9} total={fmtF reading 9}")
