@@ -658,6 +658,15 @@ erasures.
   `issuedLowerPerSec` subtracts the allowance from the claims and
   reports commands per speaker per second before late callbacks.
   This affects only the proof. Each silent sample still costs one miss.
+* [`RecoveryBalance`](docs/theorems.md#when-a-command-is-withheld)
+  uses the fact that a silent request leaves the receiver's position
+  fixed. Waiting lets a target catch up to a receiver that is ahead.
+  A receiver that falls behind still faces the speed limit.
+  `withheld` counts successful guard tests that produced no command.
+  `allowance` bounds that count using the offers alone.
+  `combinedLowerPerSec` takes the larger of this estimate of issued
+  commands and the one from `MotionBalance` per speaker, then averages.
+  A zero estimate means the proof gives no credit on that interval.
 * [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
   uses the preceding window of offers and the current window so far.
   It checks the interval of possible positions and replays both receiver

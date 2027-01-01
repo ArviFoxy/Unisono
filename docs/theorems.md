@@ -6591,6 +6591,112 @@ the joint distribution of guard failures and movement under the full
 prior remains open. None of these replay values certifies savings
 over silence or a small gap to an optimal policy.
 
+#### When a command is withheld
+
+If a request produces no command, `playSampleStep` retains its saved
+position, velocity and jump balance. Waiting can let the target catch
+up to a receiver that is ahead. A receiver behind the target still
+has to catch up within its speed limit. This distinction changes the
+proof of service. Each silent output still costs one miss.
+
+Use the [reference intervals above](#playback-from-consecutive-reference-intervals)
+and any ε > 0. Write λ = ε + 2s − f. Since s ≥ f/2, λ ≥ ε.
+In the proof, replace the offers at earlier silent requests in the
+scored interval by empty offers. Replaying them gives exactly the same
+memory and commands. Keep the original offer at the slot being tested.
+If a guard test passes and the receiver withholds the command, the
+upper endpoint in the replay advances by f − s instead of s. The
+difference 2s − f explains the extra room in λ.
+
+**Counting commands from offers.** Start (x, y) at the outer reference
+at the beginning of the scored interval. Test the current guard with
+`OfferCone.forces` on (x − ε, y + λ). This reserves room for one missed
+claim. Use the original offers throughout the calculation. Given the
+next outer reference (l′, h′), [`OfferCone.recover`](../lean/Unisono/Bellman/PlaybackKernel.lean)
+updates the two constraints in frames and charges Cₖ in slots.
+
+    a = x + f − ε
+    b = y + rₖ + ε
+    Cₖ = max(0, (l′ − a) / ε, (b − h′) / λ)
+    next pair = merge((a + ε Cₖ, b − λ Cₖ), sourceₖ).
+
+An empty pair contributes no constraints or charge. At startup the
+opening charge is zero. On a suffix, compute it by the same maximum
+using the initial reference and the full history at the boundary in
+place of (l′, h′) and (a, b).
+
+[`Service.Recovery.losses`](../lean/Unisono/Bellman/Recovery.lean)
+proves the following for every window of the implemented receiver.
+Let X be the number of successful tests and A the smaller of X and
+the opening charge plus ∑ₖ Cₖ. At most A of these tests can produce
+silence, so the receiver issues at least X − A commands.
+The proof tracks the remaining allowance v after subtracting silent
+claims. The replay's earlier positions lie within the two constraints
+up to εv on the lower side and λv on the upper side. When v < 1 the
+reserved room forces a command. Otherwise a silent claim consumes one
+unit and the reduction in advance covers the extra λ − ε. This pays
+for arbitrarily long sequences without a charge per gap.
+
+**Long-run comparison.** At each speaker's physical cutoff take the
+larger of X − A and the earlier fitted count. The tests can credit
+the same commands. `Service.combinedCount_le` bounds the result by the
+number issued. Subtracting it from the slot count bounds the number
+withheld by a quantity between zero and the slot count. The hardware
+clock bound therefore controls the long-run rate even for a poor
+choice of references. `Service.combinedMutes_le` and
+`Service.motionRate_le_combined` prove that taking the maximum
+preserves both comparisons under the full joint prior.
+
+* [`ProbeGrid.excess_le_recovery`](../lean/Unisono/Bellman/ProbePlayback.lean)
+  uses the withheld rate times `c.missed` plus the existing skip
+  allowance in the settled part of `betweenLoss`. Timing, changes
+  of speed and future decisions retain their separate charges.
+* [`Transit.controller_add_recovery_le`](../lean/Unisono/Bellman/Transit.lean)
+  credits issued commands against silence. A proof of positive savings
+  still needs their lower expected value per second to exceed the
+  timing, roughness, skip and device allowances.
+* [`RequestBuffer.beforeRate_le_recovery`](../lean/Unisono/Bellman/RequestBuffer.lean)
+  bounds the unused fresh opportunities on short routes. If Y of F
+  selected fresh slots pass the new test, at most F − Y + min(Y, A)
+  go unused. `freshLimitPerSec` reports the corresponding weighted rate.
+  [`Transit.controller_add_fresh_recovery_le`](../lean/Unisono/Bellman/Transit.lean)
+  uses it alongside the delivery and stale-probe costs in the comparison
+  with silence. This bounds actual unused slots before any deduction
+  for buffer increases. The previous bound on slots still unconfirmed
+  by the feedback test remains separate.
+
+**Replay check.** The native `RecoveryBalance` row uses the same
+references, margin and eight startup runs as `MotionBalance` above.
+`withheld` counts silent claims across both speakers. It excludes
+untested slots and later device erasures. `allowance` sums A over
+speakers. The two rate columns show estimated lower counts in commands
+per speaker per second, before device erasures.
+
+| Profile | Claims | Withheld | Allowance | Previous | Combined |
+|---|---:|---:|---:|---:|---:|
+| Unit | 902,205 | 0 | 0 | 0 | 37,591.88 |
+| HiFi | 1,062,665 | 0 | 3.56 | 43,921.09 | 44,277.56 |
+| Live | 1,116,229 | 0 | 22,994.05 | 22,999.21 | 45,551.46 |
+| LipSync | 1,116,405 | 0 | 356,769.68 | 22,999.29 | 31,651.47 |
+| Monitor | 1,116,768 | 2 | 1,116,768 | 0 | 0 |
+| Video | 1,116,789 | 2 | 1,116,789 | 0 | 0 |
+| Smooth | 1,116,169 | 0 | 72,612.46 | 22,998.79 | 43,481.52 |
+| Stage | 1,116,769 | 2 | 1,116,769 | 0 | 0 |
+
+Monitor, Video and Stage show the remaining overestimate. Only two
+claims per run failed to produce commands, yet the correction consumed
+every claim. The counts omit all slots where the test made no claim.
+
+On the same 64 warmed HiFi draws as above, the combined estimate
+increased on every draw. It averaged 36,996.42 commands per speaker
+per second (SE 1,158.28), up from 36,095.83. The median paired gain
+was 12.71. A gain of 36,613.21 on seed 7 accounted for most of the
+mean increase of 900.59 (paired SE 596.34). Every recovery claim
+produced a command, yet 44 draws incurred a positive correction.
+The full-history `ConeBalance` test still averaged 47,916.18.
+None of these finite Float replays establishes a positive lower rate
+over the full prior.
+
 #### How much offer history does the proof need?
 
 The [comparison between offers](#counting-service-from-request-inputs)

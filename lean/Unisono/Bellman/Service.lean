@@ -1297,6 +1297,27 @@ private theorem test_iff (o : ServiceOffer ℝ) (s : Option (ℝ × ℝ)) :
   exact contains_mono hb (sub_le_sub_right (le_min hl (sub_le_iff_le_add.mp he.1)) _)
     (add_le_add (max_le hh (le_sub_iff_add_le.mp he.2)) le_rfl)
 
+theorem test_gain {o : ServiceOffer ℝ} {s : Option (ℝ × ℝ)}
+    (ht : OfferCone.forces s u g o) : g ∈ Set.Ioc (0 : ℝ) 1 :=
+  ((test_iff u g ..).mp ht).1
+
+theorem radius_nonneg (hu : 0 ≤ u) (hg : g ∈ Set.Ioc (0 : ℝ) 1) : 0 ≤ d := by
+  rw [Feedback.radius_eq hg]
+  exact mul_nonneg (Feedback.q_nonneg hg) hu
+
+theorem target_of_test (hd : 0 ≤ d) {o : ServiceOffer ℝ} {s : Option (ℝ × ℝ)}
+    (ht : OfferCone.forces s u g o) : o.containsRange (o.target,o.target) := by
+  obtain ⟨_,l,h,hl,hh,hb,_⟩ := (test_iff u g ..).mp ht
+  exact contains_mono hb (by linarith only [hl,hd]) (by linarith only [hh,hd])
+
+theorem test_inside {o : ServiceOffer ℝ} {s t : Option (ℝ × ℝ)}
+    (hi : Enclosed 0 s t) (ht : OfferCone.forces t u g o) : OfferCone.forces s u g o := by
+  obtain ⟨hg,l,h,hl,hh,hb,hx⟩ := (test_iff u g ..).mp ht
+  refine (test_iff u g ..).mpr ⟨hg,l,h,hl,hh,hb,fun x y he => ?_⟩
+  obtain ⟨⟨a,b⟩,ha,hl',hh'⟩ := hi (x,y) he
+  rw [add_zero] at hl' hh'
+  exact ⟨(hx a b ha).1.trans hl',hh'.trans (hx a b ha).2⟩
+
 /-- The streaming test implements the comparisons with individual
 earlier offers exactly. No search over earlier commands is needed. -/
 theorem forces_iff (k : ℕ) :
@@ -1309,7 +1330,7 @@ a restart from one position earlier. -/
 private def bounds (l h : ℝ) (a : PaceEnvelope ℝ) : Prop :=
   inside l h a.past ∧ ∀ z, a.older = some z → z + fast ≤ h + slow
 
-private theorem slow_step : 1-u ≤ slow ∧ fast ≤ slow + slow := by
+theorem slow_step : 1-u ≤ slow ∧ fast ≤ slow + slow := by
   change 1-u ≤ max (1-u) (fast/(1+1)) ∧ fast ≤ slow + slow
   have hs : fast/(1+1) ≤ slow := le_max_right ..
   exact ⟨le_max_left ..,by linarith only [hs]⟩
@@ -1808,7 +1829,7 @@ private theorem empty_band (k : ℕ) (he : refAt (k+1) = none) :
   cases proposal k <;> cases refAt k <;> cases source d (offers k) <;>
     simp [Option.or,PaceEnvelope.merge]
 
-private theorem no_history (k : ℕ) (he : refAt k = none) : prior k = none := by
+theorem no_history (k : ℕ) (he : refAt k = none) : prior k = none := by
   induction k with
   | zero => rfl
   | succ k ih =>
@@ -1916,14 +1937,8 @@ private theorem unsupported_fit (a k : ℕ) :
     rejectedAt k ≤ unsupported u g offers (fitProposal u g offers step proposal a) k := by
   by_cases h : proposed u g offers proposal k
   · have ht : proposed u g offers (fitProposal u g offers step proposal a) k := by
-      obtain ⟨hg,l,r,hl,hr,hb,hi⟩ := (test_iff u g ..).mp h
       rw [proposed,reference_fitProposal]
-      refine (test_iff u g ..).mpr ⟨hg,l,r,hl,hr,hb,?_⟩
-      intro x y he
-      obtain ⟨⟨z,w⟩,hw,hx,hy⟩ := fitted_inside u g offers step proposal a k (x,y) he
-      have h₀ := hi z w hw
-      rw [add_zero] at hx hy
-      exact ⟨h₀.1.trans hx,hy.trans h₀.2⟩
+      exact test_inside u g (fitted_inside u g offers step proposal a k) h
     simp only [unsupported,h,ht,le_refl]
   simp [unsupported,h]
 
@@ -1969,6 +1984,15 @@ end Motion
 end Window
 
 end Cone
+
+theorem withheld_of_count {x : ℕ → Bool} {n : ℕ} {credit : ℝ}
+    (h : credit ≤ ((∑ k ∈ range n, (x (k+1)).toNat : ℕ) : ℝ)) :
+    Gap.paid 1 n x ≤ (n : ℝ) - credit := by
+  rw [le_sub_iff_add_le]
+  refine (add_le_add le_rfl h).trans_eq ?_
+  rw [Gap.paid,Nat.cast_sum,← sum_add_distrib]
+  refine Eq.trans (sum_congr rfl (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
+  cases x (k+1) <;> simp [Gap.charge]
 
 section Prior
 
@@ -2179,19 +2203,22 @@ theorem motionMutes_least (hs : 0 < step) :
   simpa only [zero_add] using Cone.fitFee_sum_le u (tp).playout.gain (input p r) step
     (guide p r) 0 (other p r) n rfl (fun k _ => h p r (k+1))
 
+theorem serviceExcessRate_of_withheld {price : U → Fin R → ℕ → ℝ}
+    (h : ∀ p r n, Gap.paid 1 n (commandState dep la c hk p r) ≤ price p r n) :
+    serviceExcessRate dep la c (kn := kn) ≤
+      c.missed * servicePriceRate dep price + Pace.jumpRate dep la c kn := by
+  have hw : Restart.predictionRate dep la c hk ≤ servicePriceRate dep price := by
+    rw [← Restart.withheld_rate]
+    exact servicePriceRate_mono dep (f := fun p r n => Gap.paid 1 n (commandState dep la c hk p r)) h
+  exact (serviceExcessRate_le_issued dep la c hk).trans ((issuedRate_split dep la c hk).trans
+    (add_le_add (mul_le_mul_right hw _) (Pace.skipRate_le dep la c hk)))
+
 /-- The same allowance bounds the actual silent commands. Device
 erasures occur after this step and skipped frames are priced separately. -/
 theorem withheld_le_motion (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
-    Gap.paid 1 n (commandState dep la c hk p r) ≤ motionMutes dep la c hk step guide p r n := by
-  let x := commandState dep la c hk p r
-  have h := (motionCount_le dep la c hk step guide hs p r n).trans (Nat.cast_le.mpr
-    ((coneCount_le dep la c hk p r n).trans (intervals_le dep la c hk p r n)))
-  rw [motionMutes,le_sub_iff_add_le]
-  refine (add_le_add le_rfl h).trans_eq ?_
-  change Gap.paid 1 n x + ((∑ k ∈ range n, (x (k+1)).toNat : ℕ) : ℝ) = n
-  rw [Gap.paid,Nat.cast_sum,← sum_add_distrib]
-  refine Eq.trans (sum_congr rfl (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
-  cases x (k+1) <;> simp [Gap.charge]
+    Gap.paid 1 n (commandState dep la c hk p r) ≤ motionMutes dep la c hk step guide p r n :=
+  withheld_of_count ((motionCount_le dep la c hk step guide hs p r n).trans (Nat.cast_le.mpr
+    ((coneCount_le dep la c hk p r n).trans (intervals_le dep la c hk p r n))))
 
 /-- Price missed samples above the compulsory device loss using only
 the reference changes, rejected guards and the existing skip allowance.
@@ -2199,14 +2226,8 @@ No independence of consecutive requests is used. -/
 theorem serviceExcessRate_le_motion (hs : 0 < step) :
     serviceExcessRate dep la c (kn := kn) ≤
       c.missed * servicePriceRate dep (motionMutes dep la c hk step guide) +
-        Pace.jumpRate dep la c kn := by
-  have hw : Restart.predictionRate dep la c hk ≤
-      servicePriceRate dep (motionMutes dep la c hk step guide) := by
-    rw [← Restart.withheld_rate]
-    exact servicePriceRate_mono dep (f := fun p r n => Gap.paid 1 n (commandState dep la c hk p r))
-      (withheld_le_motion dep la c hk step guide hs)
-  exact (serviceExcessRate_le_issued dep la c hk).trans ((issuedRate_split dep la c hk).trans
-    (add_le_add (mul_le_mul_right hw _) (Pace.skipRate_le dep la c hk)))
+        Pace.jumpRate dep la c kn :=
+  serviceExcessRate_of_withheld dep la c hk (withheld_le_motion dep la c hk step guide hs)
 
 end Motion
 

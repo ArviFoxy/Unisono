@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
+public import Unisono.Bellman.Recovery
 public import Unisono.Bellman.SenderClock
 public import Unisono.Bellman.ProbePrice
 public import Unisono.Bellman.TransitDirection
@@ -729,6 +730,20 @@ theorem controller_add_motion_le (pairs : ℕ)
     (controller_add_cone_le dep hR la c hk hp pairs hf hz)
 
 omit hcut hc hb in
+/-- Compare directly with silence using the joint expected command
+credit. A positive saving still needs a lower estimate of this credit
+that exceeds the timing, motion, skip and device allowances. -/
+theorem controller_add_recovery_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) (hz : ProbeGrid.Thresholds ds threshold)
+    {step : ℝ} (hs : 0 < step) (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + Service.combinedRate dep la c hk step guide ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + scheduledCost pairs := by
+  refine (add_le_add le_rfl (Service.combinedRate_le dep la c hk step guide hs)).trans
+    ((Service.controller_add_issued_with dep la c hk hp hR
+      (probeTiming_bounds dep la c hk pairs hR)).trans ?_)
+  exact add_le_add le_rfl (probeAllowance_le_schedule dep hR la c hk (a := a) pairs hf hz)
+
+omit hcut hc hb in
 theorem allLosses_add_feedback_le (pairs : ℕ)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
@@ -1197,6 +1212,25 @@ private theorem receiver_add_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ra
       (bufferMin pairs ratio h + exposureBill pairs) :=
   receiver_add_priced dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs hr hh
     (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs)
+
+/-- Use delivery to pay for missing blocks, probe exposure for stale
+ones and the silent-claim correction only for fresh unused slots on
+the remaining routes. Keep the timing, roughness and skip charges. -/
+theorem controller_add_fresh_recovery_le (pairs : ℕ) {step : ℝ} (hs : 0 < step)
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      ((scheduled pairs + (rough + jump)) +
+        (c.missed * debit dep τs cuts pairs +
+          RequestBuffer.recoveryPrice dep la c hk τs cuts step guide) + exposureBill pairs + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  refine add_le_add ((receiver_add_separate dep τs cuts hcut hc hR la c hk hb hfit start δ
+    hcells hδ hf ht pairs).trans ?_) le_rfl
+  exact add_le_add le_rfl (add_le_add
+    (add_le_add le_rfl (add_le_add le_rfl
+      (RequestBuffer.beforeRate_le_recovery dep la c hk τs hb cuts step guide hs)))
+    (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs))
 
 /-- Price the fresh service component using receiver offers alone.
 The sender and the probe moments still use the full network law. -/

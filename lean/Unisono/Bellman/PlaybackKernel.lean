@@ -138,6 +138,36 @@ def fit (u step d : K) (o : ServiceOffer K) (before outer : Option (K × K)) :
      sSub (sAdd h (sAdd (rise u o) step)) fee)
   (PaceEnvelope.merge moved (source d o), fee)
 
+/-- After a withheld command the last position has not moved. Allow
+only the part of a restart step left after the next slow advance.
+The difference from an ordinary advance can repay an upper violation. -/
+def leadStep (u step : K) : K :=
+  sAdd step (sSub (sAdd (slow u) (slow u)) (sAdd s1 u))
+
+/-- A missed test must release one unit of the larger displacement.
+Reserve that much space in the guard in each direction. -/
+def recoveryTest (u g step : K) (o : ServiceOffer K) (before : Option (K × K)) : Bool :=
+  forces (before.map fun (l,h) => (sSub l step,sAdd h (leadStep u step))) u g o
+
+/-- Price endpoint violations in slots. Lag is measured against the
+speed ceiling. Lead can also shrink by holding a position fixed. -/
+def recoveryCost (u step : K) (outer inner : Option (K × K)) : K :=
+  match outer, inner with
+  | some a, some b => sMax s0 (sMax (sDiv (sSub a.1 b.1) step)
+      (sDiv (sSub b.2 a.2) (leadStep u step)))
+  | _, _ => s0
+
+/-- Move the two constraints using offers alone. One payment in slots
+covers both violations, with a different number of frames on each side. -/
+def recover (u step d : K) (o : ServiceOffer K) (before outer : Option (K × K)) :
+    Option (K × K) × K :=
+  let coast := before.map fun (l,h) =>
+    (sAdd l (sSub (sAdd s1 u) step), sAdd h (sAdd (rise u o) step))
+  let cost := recoveryCost u step outer coast
+  let moved := coast.map fun (l,h) =>
+    (sAdd l (sMul step cost),sSub h (sMul (leadStep u step) cost))
+  (PaceEnvelope.merge moved (source d o), cost)
+
 /-- Move a reference at normal speed until a constraint requires a
 change. Prefer the closest center of a band with the requested radius. -/
 def follow (d width : K) (o : ServiceOffer K) (previous : Option K) : Option K :=

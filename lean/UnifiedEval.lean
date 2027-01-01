@@ -4489,6 +4489,12 @@ structure ServiceAudit where
   motionCount : Nat := 0
   motionLost : Nat := 0
   motionSelected : Nat := 0
+  recovery : Option (Float × Float) := none
+  recoverySlots : Float := 0
+  recoveryCount : Nat := 0
+  recoveryLost : Nat := 0
+  recoverySelected : Nat := 0
+  recoveryIdle : Nat := 0
   scan : ServiceScan Float := {}
   envelope : RestartReach Float := .empty
   cone : Option (Float × Float) := none
@@ -4560,6 +4566,12 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let claim := OfferCone.forces out.band p.knobs.speedBound p.playout.gain o
     let initial := if k == lo then out.band.elim 0 (fun x => OfferCone.opening step x out.cone)
       else out.motionOpen
+    let u := p.knobs.speedBound
+    let recoveryClaim := lo ≤ k && OfferCone.recoveryTest u p.playout.gain step o out.recovery
+    let (recovery,cost) := if lo ≤ k then OfferCone.recover u step d o out.recovery band
+      else (band,0)
+    let debit := if k == lo then OfferCone.recoveryCost u step out.band out.cone
+      else out.recoverySlots
     let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain o
     let replay := if k == 0 then RetryWindow.initial period else out.retryWindow
     let interval := OfferCone.forces (some out.window.bounds) p.knobs.speedBound p.playout.gain o
@@ -4575,7 +4587,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
-    if (localTest || claim) && !possible then
+    if (localTest || claim || recoveryClaim) && !possible then
       throw s!"Finite service claim outside current guard on speaker {r.val}, slot {k}"
     if played && !possible then
       throw s!"Receiver issued a command outside every service band on speaker {r.val}, slot {k}"
@@ -4601,6 +4613,8 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       out := {out with
         buffer := buffer
         motionSelected := out.motionSelected + (selected && claim).toNat
+        recoverySelected := out.recoverySelected + (selected && recoveryClaim).toNat
+        recoveryIdle := out.recoveryIdle + (selected && !played && recoveryClaim).toNat
         selectedForced := out.selectedForced + (selected && forced).toNat
         selectedCone := out.selectedCone + (selected && certified).toNat
         windowSelected := out.windowSelected + (selected && localTest).toNat
@@ -4640,6 +4654,9 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       directFee := out.directFee + (if lo ≤ k then directFee else 0)
       motionCount := out.motionCount + (lo ≤ k && claim).toNat
       motionLost := out.motionLost + (lo ≤ k && claim && !certified).toNat
+      recovery, recoverySlots := debit + cost
+      recoveryCount := out.recoveryCount + recoveryClaim.toNat
+      recoveryLost := out.recoveryLost + (recoveryClaim && !played).toNat
       scan := next, envelope, claims, witnessed := !hit && witness
       cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
       window, windowOpening := opening, windowDebt := debt, retryWindow := replay'
@@ -7433,6 +7450,16 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     (OfferCone.fit 0.5 0.125 0 holeOffer (some (12,10.875)) narrow).2 == 0.625 &&
     OfferCone.fit 0.5 0.125 0 (point 14) inner (some (12,14)) == (some (12,14),0.625))
     "one payment must cover both endpoints without discarding the new source"
+  -- At u = 1/8 the slow step is 7/8. A held position needs only
+  -- 1/4 before the next slow step to cover a restart of 9/8.
+  let (relieved,delay) := OfferCone.recover 0.125 0.125 0 holeOffer saved (some (11,9.625))
+  let exactGuard : ServiceOffer Float := ⟨11,[band 11 11.625]⟩
+  check (delay == 1 && relieved == some (11.125,9.625) &&
+      (OfferCone.recover 0.125 0.125 0 holeOffer saved (some (12,9.625))).2 == 8 &&
+      OfferCone.recoveryTest 0.125 1 0.125 exactGuard saved &&
+      !OfferCone.recoveryTest 0.125 1 0.125 {exactGuard with bands := [band 11 11.5]} saved &&
+      OfferCone.forces saved 0.125 1 (point 11))
+    "one slot repairs more lead than lag only if the guard has sufficient restart room"
   let (restored,paid) := kept.advance 0.5 1 0.125 (point 14) (some 0)
   check (restored.bounds == (14,14) && restored.recent.isNone && paid == 1.25 &&
     OfferCone.opening 0.125 restored.bounds (some (12.875,13)) == paid)
@@ -12260,6 +12287,11 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut debit := 0.0
   let mut missedFresh := 0
   let mut exposure := 0.0
+  let mut recoverable := 0
+  let mut lost := 0
+  let mut recoveryCost := 0.0
+  let mut recovered := 0.0
+  let mut idleLimit := 0.0
   for g in t.gaps do
     let a := g.checked.service
     let fresh := a.buffer.selected - a.buffer.stale
@@ -12277,12 +12309,28 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
       missedFresh := missedFresh + (fresh - a.motionSelected)
       exposure := exposure + (fresh - a.motionSelected).toFloat + min a.motionSelected.toFloat allowance
     debit := debit + allowance
+    let expense := min a.recoveryCount.toFloat a.recoverySlots
+    let certified := a.recoveryCount.toFloat - expense
+    let idle := (fresh-a.recoverySelected).toFloat + min a.recoverySelected.toFloat expense
+    unless a.recoverySlots.isFinite && le a.recoveryLost.toFloat expense &&
+        le certified a.issued.toFloat && a.recoverySelected ≤ fresh &&
+        a.recoveryIdle ≤ a.recoveryLost && le a.buffer.freshIdle.toFloat idle do
+      throw (IO.userError "Recovery estimate overstated receiver service")
+    recoverable := recoverable + a.recoveryCount
+    lost := lost + a.recoveryLost
+    recoveryCost := recoveryCost + expense
+    recovered := recovered + max certified (a.motionCount.toFloat - allowance)
+    if !a.receipts.coveredRoute then idleLimit := idleLimit + idle
   unless le unconfirmed.toFloat exposure do
     throw (IO.userError "Fresh opportunities exceeded the motion allowance")
   IO.println (s!"MotionBalance {label} seed={seed} claims={counts} unsupported={outside} " ++
     s!"directSlots={fmtF directSlots 5} motionSlots={fmtF debit 5} freshOutside={missedFresh} " ++
     s!"freshLimitPerSec={fmtF (missed * exposure / scale) 6} " ++
     s!"issuedLowerPerSec={fmtF ((counts.toFloat - debit) / scale) 6}")
+  IO.println (s!"RecoveryBalance {label} seed={seed} claims={recoverable} withheld={lost} " ++
+    s!"allowance={fmtF recoveryCost 5} freshLimitPerSec={fmtF (missed * idleLimit / scale) 6} " ++
+    s!"issuedLowerPerSec={fmtF ((recoverable.toFloat - recoveryCost) / scale) 6} " ++
+    s!"combinedLowerPerSec={fmtF (recovered / scale) 6}")
   let fee := missed * adjustment / scale
   let localDue := due localDemand localCount
   let localCredit := credit localDemand localCount

@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.DeadlineBalance
 public import Unisono.Bellman.RequestClock
+public import Unisono.Bellman.Recovery
 public import Unisono.Bellman.RetryWindow
 import Unisono.Solutions.Adaptive.UnifiedTightMutes
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
@@ -1108,6 +1109,69 @@ private theorem actual_idle (t : Time) (p : U) (r : Fin R) :
   · simp only [hc,not_true_eq_false,false_and]
   simp only [receiverClosed_iff,commandPosition_played dep la c hk p r k,ite_eq_right hc,actualAt,
     Option.not_isSome_iff_eq_none]
+
+section Recovery
+variable (step : ℝ) (guide : UnifiedSpace H R → Fin R → ℕ → Option (ℝ × ℝ))
+local notation "claim" => Service.recoveryAt dep la c hk step guide
+
+/-- On fresh selected requests count the failed guard tests and pay
+the correction for silent claims. Cap by the number of opportunities. -/
+def recoveryIdle (t : Time) (p : U) (j : Fin R) : ℝ≥0∞ :=
+  min (idleFor dep la c hk τs t p (fun _ _ => false) j : ℝ≥0∞)
+    (idleFor dep la c hk τs t p (claim p) j +
+      ENNReal.ofReal (Service.recoveryDebit dep la c hk step guide p j (K p j t)))
+
+theorem freshIdle_le_recovery (hs : 0 < step) (t : Time) (p : U) (j : Fin R) :
+    (rest t j p : ℝ≥0∞) ≤ recoveryIdle dep la c hk τs step guide t p j := by
+  rw [← actual_idle dep la c hk τs t p j]
+  refine le_min (Nat.cast_le.mpr ?_) ?_
+  · unfold idleFor
+    refine sum_le_sum fun k _ => ?_
+    split
+    next h => rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,by simp⟩]
+    exact Nat.zero_le _
+  let bad k := (claim p j k && !actual p j k).toNat
+  have he : idleFor dep la c hk τs t p (actual p) j ≤
+      idleFor dep la c hk τs t p (claim p) j + ∑ k ∈ range (K p j t), bad k := by
+    unfold idleFor
+    rw [← sum_add_distrib]
+    refine sum_le_sum fun k _ => ?_
+    split
+    next h =>
+      by_cases ha : claim p j k
+      · have hb : bad k = 1 := by simp [bad,ha,h.2.2.2]
+        rw [hb]
+        exact Nat.le_add_left ..
+      rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,ha⟩]
+      exact Nat.le_add_right ..
+    exact Nat.zero_le _
+  refine (Nat.cast_le.mpr he).trans ?_
+  rw [Nat.cast_add,← ENNReal.ofReal_natCast (∑ k ∈ range (K p j t), bad k)]
+  exact add_le_add le_rfl (ENNReal.ofReal_le_ofReal
+    (Service.withheld_claims_le dep la c hk step guide hs p j _))
+
+/-- Only short routes with outstanding delivery credit incur a charge.
+The expectation retains the joint playback history. -/
+def recoveryPrice :=
+  longRun fun t => ∫⁻ p, unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p
+    then 0 else recoveryIdle dep la c hk τs step guide t p j) ∂unifiedMeasure
+
+include hb in
+/-- Bound the deficit before any deduction for buffer increases.
+This avoids a separate charge for how often the buffer changes. -/
+theorem beforeRate_le_recovery (hs : 0 < step) :
+    Balance.beforeRate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ≤
+      recoveryPrice dep la c hk τs cuts step guide := by
+  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun p => ?_
+  have hu := freshBefore_le dep la c hk τs hb cuts (fun _ _ => 0) t p
+  simp only [Balance.jointBefore,add_zero] at hu
+  refine hu.trans (mul_le_mul_right (sum_le_sum fun j _ => ?_) _)
+  split
+  · exact le_rfl
+  exact freshIdle_le_recovery dep la c hk τs step guide hs t p j
+
+end Recovery
 
 variable (t : Time) (p : UnifiedSpace H R)
 local notation "Mask" => (Fin R → ℕ → Bool)

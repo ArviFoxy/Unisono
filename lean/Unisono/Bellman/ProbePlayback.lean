@@ -3,7 +3,7 @@ module
 public import Unisono.Bellman.PlaybackKernel
 public import Unisono.Bellman.ProbePrice
 public import Unisono.Bellman.RequestClock
-public import Unisono.Bellman.Service
+public import Unisono.Bellman.Recovery
 import Unisono.Bellman.Forward
 import Unisono.Bellman.ProbeOutage
 import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
@@ -952,6 +952,23 @@ theorem excess_le_motion (hR : 0 < R) {z step : ℝ} (hz : 0 < z) (hs : 0 < step
     (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl ?_))
   exact min_le_min le_rfl (min_le_min le_rfl (add_le_add le_rfl (add_le_add le_rfl
     (Service.serviceExcessRate_le_motion dep la c hk step guide hs))))
+
+/-- Use the better of the two offer counts at each speaker's cutoff
+in the settled part of `betweenLoss`. The remaining decisions and the
+other three charges keep their existing bounds. -/
+theorem excess_le_recovery (hR : 0 < R) {z step : ℝ} (hz : 0 < z) (hs : 0 < step)
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ))
+    {Msg : Type} {τ : CodedSolution H R Msg} (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c - τ.leastExpectedCost unifiedMeasure (W) la c ≤
+      liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+        min (settledRate dep la c hk pairs) (min (playbackUpper dep la c q pairs rest z)
+          ((bill) + (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+            (c.missed * servicePriceRate dep (Service.combinedMutes dep la c hk step guide) +
+              Pace.jumpRate dep la c kn))))) atTop := by
+  refine (excess_le_playback dep la c hk q pairs rest hR hz hτ).trans
+    (liminf_le_liminf (Eventually.of_forall fun _ => add_le_add le_rfl ?_))
+  exact min_le_min le_rfl (min_le_min le_rfl (add_le_add le_rfl (add_le_add le_rfl
+    (Service.serviceExcessRate_le_combined dep la c hk step guide hs))))
 
 end Cost
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
