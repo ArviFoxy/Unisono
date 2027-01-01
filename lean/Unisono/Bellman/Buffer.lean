@@ -185,19 +185,23 @@ theorem preload_lt {f : ℕ → Option ℝ} {s x : ℝ} {i k n : ℕ}
   rw [clean] at h
   linarith only [h, (Arrival.cursor_le f hs k).trans_lt hn]
 
-private theorem paceCount_le {s a : ℝ} {edge : Option ℕ} {m : ℕ} (hs : 0 ≤ s)
-    (h : ∀ n, edge = some n → a < (n : ℝ) + (1+s) * m) : paceCount s a edge ≤ m := by
+private theorem demandCount_le {s a : ℝ} {edge : Option ℕ} {m : ℕ} (hs : 0 < s)
+    (h : ∀ n, edge = some n → a < (n : ℝ) + s * m) : demandCount s a edge ≤ m := by
   cases edge with
   | none => exact Nat.zero_le _
   | some n =>
-    change (if decide (a - n < (0 : ℝ)) then 0 else ⌊(a - n) / (1+s)⌋₊ + 1) ≤ m
+    change (if decide (a - n < (0 : ℝ)) then 0 else ⌊(a - n) / s⌋₊ + 1) ≤ m
     simp only [decide_eq_true_eq]
     split
     · exact Nat.zero_le _
     next hn =>
-      have hd : (a - n) / (1+s) < (m : ℝ) :=
+      have hd : (a - n) / s < (m : ℝ) :=
         (div_lt_iff₀ (by positivity)).mpr (by linarith only [h n rfl])
       exact Nat.cast_lt.mp ((Nat.floor_le (div_nonneg (not_lt.mp hn) (by positivity))).trans_lt hd)
+
+private theorem paceCount_le {s a : ℝ} {edge : Option ℕ} {m : ℕ} (hs : 0 ≤ s)
+    (h : ∀ n, edge = some n → a < (n : ℝ) + (1+s) * m) : paceCount s a edge ≤ m :=
+  demandCount_le (s := 1+s) (by positivity) h
 
 /-- Charge only positions already reached by this policy. Every charge
 is made before the corresponding position becomes a new anchor. -/
@@ -266,6 +270,184 @@ theorem paceScan_le (f : ℕ → Option ℝ) {s : ℝ} (hs : 0 ≤ s) (hs1 : s �
     have ha := mark_after hs hm hp
     rw [Nat.cast_succ, missedBefore_succ f (k+1), Nat.cast_add]
     linarith only [ha, Arrival.cursor_step f hs hpos step hs1 k]
+
+/-- On an advancing stretch, the only lost steps are the silent slots.
+On a short or backward step the shared kernel starts another stretch. -/
+def forwardScan (f : ℕ → Option ℝ) (s : ℝ) (gate : ℕ → Bool) (edge : ℕ → Option ℕ) :
+    ℕ → PaceScan ℝ
+  | 0 => ⟨0,0⟩
+  | k+1 => (forwardScan f s gate edge k).forward s k (gate k) (edge k) (lastPlayed f k) (f k)
+
+private def silentSlots (f : ℕ → Option ℝ) (k : ℕ) : ℕ :=
+  ∑ i ∈ range k, (f i).isNone.toNat
+
+private theorem silentSlots_eq (f : ℕ → Option ℝ) (k : ℕ) :
+    (silentSlots f k : ℝ) = Gap.mutes k f := by
+  rw [silentSlots, Nat.cast_sum, Gap.mutes]
+  refine sum_congr rfl fun i _ => ?_
+  cases h : f i <;> simp only [Gap.mute,h,Option.isSome_none,Option.isSome_some,
+    Option.isNone_some,Option.isNone_none,Bool.toNat_true,Bool.toNat_false,
+    Nat.cast_zero,Nat.cast_one,Bool.false_eq_true,↓reduceIte]
+
+private theorem forward_paid {s : ℝ} {k m : ℕ} {p : PaceScan ℝ} {forced : Bool}
+    {edge : Option ℕ} (out : Option ℝ) (hs : 0 < s) (hp : p.paid + forced.toNat ≤ m)
+    (h : ∀ n, edge = some n → p.mark + s*k < (n : ℝ) + s*m) :
+    (p.charge s s k forced edge out).paid ≤ m :=
+  max_le hp (demandCount_le hs h)
+
+private def nextPosition (s : ℝ) (prev : Option ℝ) : ℝ :=
+  prev.elim 0 (· + s)
+
+private theorem forward_play {s y : ℝ} {k m : ℕ} {p : PaceScan ℝ} {edge : Option ℕ}
+    (hs : 0 < s) (hp : p.paid ≤ m) (ha : p.mark + s*k ≤ y + s*m)
+    (he : ∀ n, edge = some n → y < n) :
+    let q := p.charge s s k false edge (some y)
+    q.paid ≤ m ∧ q.mark + s*(↑(k+1) : ℝ) ≤ y + s + s*m := by
+  intro q
+  have hq : q.paid ≤ m := forward_paid _ hs hp fun n hn =>
+    ha.trans_lt (add_lt_add_left (he n hn) _)
+  refine ⟨hq,?_⟩
+  change max p.mark (y + s*q.paid - s*k) + _ ≤ _
+  rw [Nat.cast_succ, ← max_add_add_right]
+  exact max_le (by linarith only [ha])
+    (by linarith only [mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hq : (q.paid : ℝ) ≤ m) hs.le])
+
+private theorem forward_step {s : ℝ} {k m : ℕ} {p : PaceScan ℝ} {edge : Option ℕ}
+    {forced : Bool} {prev out : Option ℝ} (hs : 0 < s)
+    (hp : p.paid ≤ m) (ha : p.mark + s*k ≤ nextPosition s prev + s*m)
+    (hpos : ∀ y, out = some y → 0 ≤ y) (hg : forced → out = none)
+    (he : ∀ n, edge = some n → (out.or prev).getD 0 < n) :
+    let q := p.forward s k forced edge prev out
+    let b := m + out.isNone.toNat
+    q.paid ≤ b ∧ q.mark + s*(↑(k+1) : ℝ) ≤ nextPosition s (out.or prev) + s*b := by
+  cases out with
+  | none =>
+    change (p.forward s k forced edge prev none).paid ≤ m+1 ∧
+      (p.forward s k forced edge prev none).mark + _ ≤ nextPosition s prev + s*(↑(m+1) : ℝ)
+    have eq : p.forward s k forced edge prev none = p.charge s s k forced edge none := by
+      cases prev <;> rfl
+    rw [eq]
+    refine ⟨forward_paid _ hs (Nat.add_le_add hp (by cases forced <;> decide)) ?_,?_⟩
+    · intro n hn
+      have h := he n hn
+      change prev.getD 0 < n at h
+      have hx : nextPosition s prev ≤ prev.getD 0 + s := by
+        cases prev with
+        | none => exact (zero_add s).symm ▸ hs.le
+        | some => exact le_rfl
+      rw [Nat.cast_succ]
+      linarith only [ha,hx,h]
+    · change p.mark + _ ≤ _
+      rw [Nat.cast_succ,Nat.cast_succ]
+      linarith only [ha]
+  | some y =>
+    have hf : forced = false := Bool.eq_false_iff.mpr fun h => by cases hg h
+    subst forced
+    have hy : ∀ n, edge = some n → y < n := he
+    change (p.forward s k false edge prev (some y)).paid ≤ m ∧
+      (p.forward s k false edge prev (some y)).mark + _ ≤ y + s + s*m
+    cases prev with
+    | none =>
+      change p.mark + s*k ≤ 0 + s*m at ha
+      exact forward_play hs hp (ha.trans (add_le_add_left (hpos y rfl) _)) hy
+    | some x =>
+      change p.mark + s*k ≤ x + s + s*m at ha
+      by_cases hd : y < x + s
+      · rw [show p.forward s k false edge (some x) (some y) =
+            ⟨p.paid,y + s*p.paid - s*k⟩ from ite_eq_left (decide_eq_true hd)]
+        refine ⟨hp,?_⟩
+        change y + s*p.paid - s*k + _ ≤ _
+        rw [Nat.cast_succ]
+        linarith only [mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hp : (p.paid : ℝ) ≤ m) hs.le]
+      rw [show p.forward s k false edge (some x) (some y) =
+          p.charge s s k false edge (some y) from ite_eq_right (mt of_decide_eq_true hd)]
+      exact forward_play hs hp (ha.trans (add_le_add_left (le_of_not_gt hd) _)) hy
+
+/-- No restriction on how a competitor resumes. Only intervals with
+observed progress can extend the demand from an earlier position. -/
+theorem forwardScan_le (f : ℕ → Option ℝ) {s : ℝ} (hs : 0 < s)
+    (hpos : ∀ j y, f j = some y → 0 ≤ y)
+    (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none) (edge : ℕ → Option ℕ)
+    (he : ∀ k n, edge k = some n → maxPlayed f (k+1) < n) (K : ℕ) :
+    ((forwardScan f s gate edge K).paid : ℝ) ≤ Gap.mutes K f := by
+  rw [← silentSlots_eq, Nat.cast_le]
+  suffices ∀ k, (forwardScan f s gate edge k).paid ≤ silentSlots f k ∧
+      (forwardScan f s gate edge k).mark + s*k ≤ nextPosition s (lastPlayed f k) +
+        s * silentSlots f k from (this K).1
+  intro k
+  induction k with
+  | zero => simp [forwardScan, silentSlots, nextPosition, lastPlayed]
+  | succ k ih =>
+    have eq : lastPlayed f (k+1) = (f k).or (lastPlayed f k) := by
+      rw [lastPlayed]
+      cases f k <;> rfl
+    have hm : silentSlots f (k+1) = silentSlots f k + (f k).isNone.toNat := sum_range_succ _ _
+    rw [forwardScan,hm,eq]
+    exact forward_step hs ih.1 ih.2 (hpos k) (hg k) fun n hn => by
+      rw [← eq]
+      exact (getD_lastPlayed_le_maxPlayed f _).trans_lt (he k n hn)
+
+private theorem demandCount_strict {s a : ℝ} (hs : 0 < s) (n : ℕ) :
+    a < n + s * demandCount s a (some n) := by
+  change a < n + s * (↑(if decide (a - n < (0 : ℝ)) then 0 else ⌊(a-n)/s⌋₊+1 : ℕ) : ℝ)
+  simp only [decide_eq_true_eq]
+  split
+  next h => simpa only [Nat.cast_zero,mul_zero,add_zero] using (sub_neg.mp h)
+  rw [Nat.cast_succ,mul_comm s]
+  exact sub_lt_iff_lt_add'.mp ((div_lt_iff₀ hs).mp (Nat.lt_floor_add_one _))
+
+/-- With a minimum advance, the initial projection from zero and
+every rendered position survive until the deadline. Earlier shortages
+can only add to the credit at a new anchor. -/
+theorem forwardScan_preload_lt (f : ℕ → Option ℝ) {s : ℝ} (hs : 0 < s)
+    (advance : ∀ ⦃i j : ℕ⦄ ⦃x y : ℝ⦄, i < j → f i = some x → f j = some y → x+s ≤ y)
+    (gate : ℕ → Bool) (edge : ℕ → Option ℕ) {k n K : ℕ} (hk : k < K) (he : edge k = some n) :
+    let q := forwardScan f s gate edge
+    let ceiling := n + s * (q K).paid
+    s*k < ceiling ∧ ∀ i < k, ∀ x, f i = some x →
+      x + s * ((k : ℝ)-i) + s * (q (i+1)).paid < ceiling := by
+  intro q ceiling
+  have step (j : ℕ) :
+      q (j+1) = (q j).charge s s j (gate j) (edge j) (f j) := by
+    dsimp only [q]
+    rw [forwardScan]
+    cases hl : lastPlayed f j with
+    | none => cases f j <;> rfl
+    | some y =>
+      cases hy : f j with
+      | none => rfl
+      | some z =>
+        obtain ⟨ht,h⟩ := lastPlayed_some hl
+        have ha := advance (by omega) h hy
+        exact ite_eq_right (mt of_decide_eq_true (not_lt.mpr ha))
+  have paid : Monotone (fun j => (q j).paid) := by
+    refine monotone_nat_of_le_succ fun j => ?_
+    rw [step]
+    exact le_max_of_le_left (Nat.le_add_right ..)
+  have mark : Monotone (fun j => (q j).mark) := by
+    refine monotone_nat_of_le_succ fun j => ?_
+    rw [step]
+    cases f j with
+    | none => exact le_rfl
+    | some => exact le_max_left ..
+  have hd : demandCount s ((q k).mark + s*k) (some n) ≤ (q K).paid := by
+    refine le_trans ?_ (paid (show k+1 ≤ K from hk))
+    dsimp only
+    rw [step k,he]
+    exact le_max_right ..
+  have h := (demandCount_strict (a := (q k).mark + s*k) hs n).trans_le
+    (add_le_add_right (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hd) hs.le) _)
+  constructor
+  · have h0 : 0 ≤ (q k).mark := mark (Nat.zero_le k)
+    exact (le_add_of_nonneg_left h0).trans_lt h
+  intro i hi x hx
+  have ha : x + s * (q (i+1)).paid - s*i ≤ (q k).mark := by
+    refine le_trans ?_ (mark (show i+1 ≤ k from hi))
+    dsimp only
+    rw [step i,hx]
+    exact le_max_right ..
+  change x + s * ((k : ℝ)-i) + s * (q (i+1)).paid < n + s * (q K).paid
+  linarith only [ha,h]
 
 private theorem held_back {f : ℕ → Option ℝ} {s x : ℝ} {i k la edge width : ℕ}
     (hl : 0 < la) (hs : 0 ≤ s) (hs1 : s ≤ 1) (hx : f i = some x) (hi : i ≤ k)
@@ -599,14 +781,65 @@ theorem paceMisses_le (T : Time) (p : UnifiedSpace H R) (r : Fin R)
     linarith only [(abs_le.mp (hs r j x y hx hy hxy hyx)).1]
   exact Nat.zero_le _
 
-/-- A timely shortage and a physical deadline may charge the same miss.
-Take the stronger bill separately for each speaker, before averaging. -/
+/-- Silent slots certified by the physical deadlines, using each
+continuation's rendered positions and restarting after a short step. -/
+def forwardMutes (T : Time) (p : UnifiedSpace H R) (r : Fin R) : ℕ :=
+  if 0 ≤ u ∧ u < 1 then
+    (forwardScan (σ.plays ((W) p) la r) (1-u) (Arrival.forcedAt dep p la r T)
+      (boundary dep la T p r) (speakerSampleCount dep p r T)).paid
+  else 0
+
+theorem forwardMutes_le (T : Time) (p : UnifiedSpace H R) (r : Fin R)
+    (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender) :
+    (forwardMutes dep la u σ T p r : ℝ) ≤
+      Gap.mutes (speakerSampleCount dep p r T) (σ.plays ((W) p) la r) := by
+  unfold forwardMutes
+  split
+  next hu =>
+    exact forwardScan_le _ (sub_pos.mpr hu.2) (fun _ _ hy => σ.nonneg_of_plays _ _ hy) _
+      (Arrival.forced_none dep p la r σ hstar T) _ (boundary_lt dep la σ T p r hstar) _
+  rw [Nat.cast_zero]
+  exact Finset.sum_nonneg fun _ _ => ite_nonneg le_rfl zero_le_one
+
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel in
+/-- The implemented receiver retains every anchor, including across
+resumptions and late callbacks. The boundary and both prefix counts
+use the same physical horizon. -/
+theorem receiver_preload_lt (kn : TightKnobs ℝ) (hk : TightKnobsValid kn)
+    (T : Time) (p : UnifiedSpace H R) (r : Fin R) {k n : ℕ}
+    (ht : k < speakerSampleCount dep p r T)
+    (he : boundary dep la T p r k = some n) :
+    let σ := unifiedTightSolution dep la c kn
+    let s := 1-kn.speedBound
+    let f := σ.plays ((W) p) la r
+    let credit := forwardScan f s (Arrival.forcedAt dep p la r T) (boundary dep la T p r)
+    let ceiling := n + s * forwardMutes dep la kn.speedBound σ T p r
+    s*k < ceiling ∧ ∀ i < k, ∀ x, f i = some x →
+      x + s * ((k : ℝ)-i) + s * (credit (i+1)).paid < ceiling := by
+  dsimp only [forwardMutes]
+  rw [ite_eq_left ⟨hk.speedBound_nonneg,hk.speedBound_lt_one⟩]
+  exact forwardScan_preload_lt _ (sub_pos.mpr hk.speedBound_lt_one)
+    (fun {_ _ _ _} => unifiedTightSolution_plays_advance dep la c kn
+      hk.speedBound_nonneg hk.speedBound_lt_one ((W) p) la r) _ _ ht he
+
+private theorem forward_bill (T : Time) (p : UnifiedSpace H R) (r : Fin R)
+    (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender) :
+    (c.missed : ℝ) * forwardMutes dep la u σ T p r ≤
+      Gap.bill (speakerSampleCount dep p r T) c.missed (σ.plays ((W) p) la r) := by
+  rw [Gap.bill,Gap.missed_eq]
+  refine mul_le_mul_of_nonneg_left ((forwardMutes_le dep la u σ T p r hstar).trans
+    (le_add_of_nonneg_right ?_)) c.missed.coe_nonneg
+  exact Finset.sum_nonneg fun _ _ => ite_nonneg (Nat.cast_nonneg _) le_rfl
+
+/-- The inventory and both deadline scans can charge the same miss.
+Take the strongest bill separately for each speaker, before averaging. -/
 def reserve (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
     (let K := speakerSampleCount dep p r T
      max (bufferBill (c.missed : ℝ) (late (((W) p).speaker r) K)
        (extra σ ((W) p) la r u (dep.devBlockSize none) K))
-       ((c.missed : ℝ) * paceMisses dep la u σ T p r))
+       (max ((c.missed : ℝ) * paceMisses dep la u σ T p r)
+         ((c.missed : ℝ) * forwardMutes dep la u σ T p r)))
 
 theorem callback_le (T : Time) (p : UnifiedSpace H R) :
     callbackValue dep c T p ≤ reserve dep la c u σ T p := by
@@ -622,7 +855,8 @@ theorem reserve_le (T : Time) (p : UnifiedSpace H R)
     reserve dep la c u σ T p ≤ serviceCost c ((W) p) (σ.plays ((W) p) la) T := by
   rw [serviceCost_eq]
   refine mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
-    (max_le (bill_le σ ((W) p) la r u _ _ c hs) ?_)) _
+    (max_le (bill_le σ ((W) p) la r u _ _ c hs)
+      (max_le ?_ (forward_bill dep la c u σ T p r hstar)))) _
   unfold Gap.bill
   rw [← Nat.cast_sum]
   exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr

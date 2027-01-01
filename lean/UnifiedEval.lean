@@ -1670,6 +1670,7 @@ private def requestBounds (cap out : Device) (earliest : Float → Float)
 
 structure PaceAudit where
   paid : Nat := 0
+  forward : Nat := 0
   peak : Float := 0
   deriving Inhabited
 
@@ -1681,6 +1682,8 @@ private def auditPace (d : Device) (times ys : FloatArray) (bs la start stop : N
   let first := times[(la-1)/bs]?.getD 0
   let mut b := (la-1)/bs + 1
   let mut scan : PaceScan Float := ⟨0,0⟩
+  let mut ahead : PaceScan Float := ⟨0,0⟩
+  let mut prev : Option Float := none
   let mut anchor : Option Float := none
   let mut peak := 0.0
   for k in [start:stop] do
@@ -1697,9 +1700,13 @@ private def auditPace (d : Device) (times ys : FloatArray) (bs la start stop : N
       if n.toFloat ≤ y then throw "Playback preceded the earliest usable request"
       if let some x := anchor then peak := max peak (x + offset - n.toFloat)
     scan := scan.step s i forced limit out
-    if out.isSome then anchor := some (max (anchor.getD (y-offset)) (y-offset))
-  unless peak.isFinite && scan.mark.isFinite do throw "Nonfinite playback demand"
-  return ⟨scan.paid,peak⟩
+    if s > 0 then ahead := ahead.forward s i forced limit prev out
+    if out.isSome then
+      prev := out
+      anchor := some (max (anchor.getD (y-offset)) (y-offset))
+  unless peak.isFinite && scan.mark.isFinite && ahead.mark.isFinite do
+    throw "Nonfinite playback demand"
+  return ⟨scan.paid,ahead.paid,peak⟩
 
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
@@ -5557,7 +5564,9 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         auditPace d times ys cfg.capBlock params.lookahead (prefixSlots - slots) prefixSlots
           (1 - params.knobs.speedBound)
       else pure ({} : PaceAudit)
-    let paid := max (missedDeadline + max p.barriers p.buffer.extra) pace.paid
+    unless pace.forward ≤ score.muted do
+      throw s!"Forward demand exceeds silent slots on speaker {r.val}"
+    let paid := max (missedDeadline + max p.barriers p.buffer.extra) (max pace.paid pace.forward)
     unless paid ≤ score.muted + score.skipped do
       throw s!"Physical demand exceeds misses on speaker {r.val}"
     let reserve := c.missed * paid.toFloat
@@ -5792,6 +5801,13 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   let stalledPace ← IO.ofExcept (auditPace openLine (floats [0,1,5]) sound 2 2 0 6 1)
   let earlier ← IO.ofExcept (auditPace openLine (floats [0,1,3]) sound 2 2 0 6 1)
   let reset ← IO.ofExcept (auditPace openLine (floats [0,1,5]) sound 2 2 3 6 1)
+  -- At slots 3 and 4 the boundary at 3 excludes both plays from position 2.
+  -- A replay at slot 3 can stay behind that boundary without any silence.
+  let replay ← IO.ofExcept (auditPace openLine (floats [0,1,5]) (floats [0,1,2,0,1,4]) 2 2 0 6 1)
+  let still ← IO.ofExcept (auditPace openLine (floats [0,1,5]) sound 2 2 0 6 0)
+  check (stalledPace.forward == 2 && earlier.forward == 0 && reset.forward == 0 &&
+      replay.forward == 0 && replay.paid == 1 && still.forward == 0)
+    "forward credit counts only silence and discards demand across a backward step"
   check (stalledPace.paid == 1 && stalledPace.peak == 1 && earlier.paid == 0 && reset.paid == 0 &&
       (auditPace openLine (floats [0,1,5]) (floats [0,1,2,3,4,5]) 2 2 0 6 1).toOption.isNone)
     "deadlines include only earlier slots and reject a trace using an unreachable position"
@@ -11942,7 +11958,9 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       if o.windows then
         let old := g.late + max g.barriers g.shortage
         IO.println (s!"PaceReserve {label} seed={o.seed+i} speaker={r} " ++
-          s!"arrival={g.pace.paid} inventory={old} added={g.pace.paid-old} " ++
+          s!"arrival={g.pace.paid} inventory={old} forward={g.pace.forward} " ++
+          s!"added={max g.pace.paid g.pace.forward - old} " ++
+          s!"forwardGain={g.pace.forward - max old g.pace.paid} " ++
           s!"peakDeficitFrames={fmtF g.pace.peak 6} nominalMs={fmtF (1000*g.pace.peak/cfg.rate) 6}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat

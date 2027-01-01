@@ -228,16 +228,20 @@ def BufferScan.step (p : BufferScan K) (u : K) (la block k late : Nat)
     | some x => some (k,x,late + extra)
     | none => p.anchor⟩
 
-/-- Count the misses needed to keep a continuous playhead below the
-first source position that cannot yet be used. One missed sample
-buys at most 1+s frames at minimum pace s. Equality is infeasible. -/
-def paceCount (s demand : K) (ceiling : Option Nat) : Nat :=
+/-- A demand at the first unavailable boundary already needs one
+loss. The divisor is how many frames a single loss can offset. -/
+def demandCount (divisor demand : K) (ceiling : Option Nat) : Nat :=
   match ceiling with
   | none => 0
   | some n =>
     let excess := sSub demand (AlgScalar.ofNat n)
     if AlgScalar.lt excess s0 then 0
-    else AlgScalar.floorNat (sDiv excess (sAdd s1 s)) + 1
+    else AlgScalar.floorNat (sDiv excess divisor) + 1
+
+/-- A missed sample can cost up to 1+s frames of forward progress
+when a restart is allowed to replay older audio. -/
+def paceCount (s demand : K) (ceiling : Option Nat) : Nat :=
+  demandCount (sAdd s1 s) demand ceiling
 
 /-- The largest projected position minus s times the slot index,
 including credit for distinct misses proved before each anchor.
@@ -250,16 +254,33 @@ structure PaceScan (K : Type) where
 /-- The incoming mark accounts for intervals ending here. A real
 play can start a new interval only after all charges for this slot.
 A late slot can coincide with a shortage, so take the maximum. -/
-def PaceScan.step (p : PaceScan K) (s : K) (k : Nat) (forced : Bool)
+def PaceScan.charge (p : PaceScan K) (s divisor : K) (k : Nat) (forced : Bool)
     (ceiling : Option Nat) (out : Option K) : PaceScan K :=
   let offset := sMul s (AlgScalar.ofNat k)
-  let due := paceCount s (sAdd p.mark offset) ceiling
+  let due := demandCount divisor (sAdd p.mark offset) ceiling
   let paid := max (p.paid + forced.toNat) due
   let mark := match out with
     | none => p.mark
     | some x => sMax p.mark
-        (sSub (sAdd x (sMul (sAdd s1 s) (AlgScalar.ofNat paid))) offset)
+        (sSub (sAdd x (sMul divisor (AlgScalar.ofNat paid))) offset)
   ⟨paid,mark⟩
+
+def PaceScan.step (p : PaceScan K) (s : K) (k : Nat) (forced : Bool)
+    (ceiling : Option Nat) (out : Option K) : PaceScan K :=
+  p.charge s (sAdd s1 s) k forced ceiling out
+
+/-- Between positions advancing at least s > 0, only silent slots
+can reduce the minimum distance traveled, by s frames each. A shorter
+advance starts a new interval at the rendered position. Prior payments
+survive, but no projection across that step can claim another slot. -/
+def PaceScan.forward (p : PaceScan K) (s : K) (k : Nat) (forced : Bool)
+    (ceiling : Option Nat) (prev out : Option K) : PaceScan K :=
+  match prev, out with
+  | some x, some y =>
+    if AlgScalar.lt y (sAdd x s) then
+      ⟨p.paid, sSub (sAdd y (sMul s (AlgScalar.ofNat p.paid))) (sMul s (AlgScalar.ofNat k))⟩
+    else p.charge s s k forced ceiling out
+  | _, _ => p.charge s s k forced ceiling out
 
 /-- A late slot and a witnessed missing frame on a timely callback
 force distinct missed outputs. Count each such miss once. -/

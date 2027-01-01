@@ -514,14 +514,30 @@ an unavailable frame boundary. `nominalMs` converts those frames
 at the nominal sample rate. Equality at the boundary already forces
 a miss, so a reported zero alone cannot rule out a shortage.
 
-`inventory` counts late slots plus the larger of `barriers` and
-`shortage`. `arrival` uses the [physical test](docs/theorems.md#minimum-playback-speed-and-earliest-delivery)
-including late slots. `serviceReserve` prices the larger count, since
-both tests can explain the same misses. Without `--windows`, it
-prices only the inventory count.
-The evaluator computes both prices with Float arithmetic. Lean proves
-the lower bounds on one speaker's missed-sample cost over the reals.
-Neither price changes the objective or the controller.
+The [three lower bounds](docs/theorems.md#minimum-playback-speed-and-earliest-delivery)
+can explain the same missed samples. Read them per speaker.
+
+* `inventory` counts late slots plus the larger of `barriers` and
+  `shortage`.
+* `arrival` allows a receiver to replay older audio to stay behind
+  the first unavailable frame. Repeats can count as misses.
+* `forward` counts silent slots alone. If the receiver always advances
+  by at least the minimum step between plays, a silence lasting ten
+  slots buys at most ten such steps of extra buffer. Lean proves that
+  the controller maintains this advance even after a gap. For a policy
+  that takes a shorter step, the calculation restarts at that position
+  and retains only the count already earned.
+
+Both physical tests start with a projection from zero. They can
+therefore count startup losses before the first rendered position,
+when `peakDeficitFrames` still reads zero.
+
+`serviceReserve` prices the largest count. `forwardGain` is the increase
+in that count over the stronger of `arrival` and `inventory`. Without
+`--windows`, the evaluator prices only `inventory`. The evaluator uses
+Float arithmetic. The proofs use real numbers. The controller receives
+none of these diagnostics, and they add no cost to the objective.
+
 The receiver tests availability and timing on every candidate.
 There is no minimum profitable run length before it can play.
 

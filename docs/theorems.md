@@ -2153,13 +2153,48 @@ that a + s k is at most the current cursor plus (1 + s) times the
 actual count through k. `Buffer.paceMisses_le` supplies the physical
 bound on the cursor from `Arrival.before_usable`.
 
-`Buffer.reserve` takes the larger of this bill and the inventory
-bill for each speaker before averaging. It falls back to inventory
-alone outside 0 ≤ u ≤ 1. The `--windows` evaluator restarts the
-scan at the first scored output, uses finite witnesses for delivery
-and checks the result against the scored misses. The proof
-uses the full prefix from device startup. Only the offline evaluator
-and the bound see physical deadlines.
+For the implemented receiver, every play advances at least s frames
+from the last play, even after silence. If there are m silent slots
+in outputs i+1 through k, the other k − i − m outputs each advance
+the playhead. With s > 0 the stronger necessary condition is
+
+    x + s (k − i) < n + s m.
+
+For example, after playing position 2 at unit minimum speed, two
+slots before position 3 becomes usable must both be silent. A policy
+that jumps back to position 0 could play through both slots, although
+the repeat would cost misses.
+
+`PaceScan.forward` uses s in place of 1+s in the projection and
+in the divisor. If the next rendered position advances less than s,
+the scan discards the old projection **before** testing that slot.
+It keeps the paid count and starts again at the new position.
+[`Buffer.forwardScan_le`](../lean/Unisono/Bellman/Buffer.lean) bounds
+the count by actual silent slots for every policy. It needs no
+assumption about how that policy resumes. The proof tracks the last
+rendered position plus one minimum step, or zero before first play.
+Adding s times the silent count bounds the incoming projected demand.
+
+`Buffer.receiver_preload_lt` uses the implemented receiver's advance
+theorem to rule out resets. For a deadline at k in a prefix of K
+outputs, let pⱼ denote the scan's count up to but excluding j.
+The first inequality starts from position zero at slot zero. It
+applies even before the first play. Each play at i < k supplies the
+second inequality at its actual position x.
+
+    s k < n + s p_K
+    x + s (k − i) + s pᵢ₊₁ < n + s p_K
+
+A later play can commit the earlier count for a disjoint shortage.
+Two deadlines covering the same silence cannot charge it twice.
+
+`Buffer.reserve` takes the largest of the inventory and both physical
+bills per speaker before averaging. At u = 1 it omits the forward
+scan. Outside 0 ≤ u ≤ 1 it uses inventory alone. The `--windows`
+evaluator starts each scan at the first scored output, uses finite
+witnesses for delivery and checks the results against the scored
+misses and silent slots. The proof uses the full prefix from device
+startup. Only the offline evaluator and the bound see physical deadlines.
 
 [`Buffer.floorPrice_le`](../lean/Unisono/Bellman/Buffer.lean) uses
 the same clipping, horizon and full prior as the Bellman price.
@@ -2172,18 +2207,25 @@ reduce the existing timer charge, so the uniform accumulation bound
 below still holds. A replay cannot establish a numerical improvement
 after the policy search.
 
-For Video on seed 0, score 12 seconds after 40 seconds of warm-up.
-The last column divides the largest positive deficit x + s (k − i) − n
-by 48,000 frames per second. To avoid all misses through that deadline,
-the speaker would need to play farther back at i by more than this amount.
+For HiFi and Video on seed 0, score 12 seconds after 40 seconds of
+warm-up. The last column divides the largest positive deficit
+x + s (k − i) − n by 48,000 frames per second. Keeping continuous
+playback from i through that deadline requires starting farther back
+by more than this amount, even at the slowest permitted speed.
 
-| Speaker | Silent slots | Additional skips | Inventory | Earliest delivery | Peak deficit in seconds |
-|---|---:|---:|---:|---:|---:|
-| 0 | 133,195 | 7 | 38,797 | 36,757 | 1.531 |
-| 1 | 130,514 | 4 | 23,621 | 22,654 | 0.939 |
+| Profile | Speaker | Silent slots | Extra skips | Inventory | Arrival | Forward | Peak deficit in seconds |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| HiFi | 0 | 60,722 | 50 | 18,036 | 15,996 | 32,005 | 0.666 |
+| HiFi | 1 | 16,516 | 13 | 2,864 | 1,784 | 3,569 | 0.074 |
+| Video | 0 | 133,195 | 7 | 38,797 | 36,757 | 73,544 | 1.531 |
+| Video | 1 | 130,514 | 4 | 23,621 | 22,654 | 45,326 | 0.939 |
 
-Both counts are lower bounds. Their difference cannot measure the
-value of changing transmissions.
+Across the 64 warmed HiFi draws, the forward scan counted 40,735
+silent slots out of 84,228. Taking the largest lower bound per speaker
+and draw brought the count from 25,225 to 40,832 of the 84,291 total
+misses, including 63 extra skips. The increase came from seeds 0, 2
+and 7. Playback and all five scores were unchanged. The remaining
+misses may also have been unavoidable from those positions.
 
 On Video seed 1, one speaker had 588 silent outputs with scheduled
 copies, down from 1,353 on commit `81e9045`. The inventory bound fell
@@ -2191,13 +2233,12 @@ from 676 to 356 and the physical scan stayed at zero. On seed 3 the
 total across both speakers rose from 10,540 to 11,436. The physical
 bound alone cannot predict which policy will recover more audio.
 
-Across the eight profiles on seed 0, the physical scan increased the
-inventory count in every two-second and twelve-second cold start.
-It did so in none of the 32 warmed windows on seeds 0 through 7
-for LipSync, Monitor, Video and Stage. The timing example below
-gives the playback parameters. Use `--windows` with the profile
-and seed of interest to read `PaceReserve`. These checks establish
-no improvement to the long-run bound.
+Across the eight profiles on seed 0, the forward scan matched the
+previous lower bound over the first two seconds and improved it over
+the first twelve. For LipSync, Monitor, Video and Stage on seeds 0
+through 7, it improved 38 of 64 speaker counts in the warmed windows.
+Use `--windows` to read `PaceReserve`. The full-prior numerical upper
+bound still exceeds silence in all eight profiles.
 
 #### Separating timing prices from missing audio
 
