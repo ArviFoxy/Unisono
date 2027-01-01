@@ -7182,6 +7182,126 @@ The wire estimate had already allowed for losing both streams.
 Even a proof of savings would leave open how close the controller
 comes to the best admissible policy.
 
+#### Paying for timing from receiver estimates
+
+The previous test charges the latency guard and the target extremes
+even when the receiver plays close to the target. The following test
+uses the receiver's delay estimate and its uncertainty at the first
+crossing of each source frame. The playback algorithm is unchanged.
+
+For a covered frame let z be the receiver's delay estimate, w its
+clock and interpolation allowance, m the mean estimate among the
+speakers covering this frame, and L the target at capture. Compute
+
+    S = (|z − m| + w)²
+    A = max(0, z) + w
+    T = (|z − L| + w)².
+
+Set all three to zero on a speaker that never covers the frame.
+Average over **all** speakers, then sum with capture durations over
+the prefix. Write Sₜ, Aₜ and Tₜ for these totals. Only the proof
+and the offline evaluator use the common mean, eventual coverage
+and true target. No receiver sees another speaker's estimates.
+
+Let d = √Readout.deviceSq, the RMS allowance for device timestamps.
+For any a, b > 0, [`Readout.reading_split`](../lean/Unisono/Bellman/Readout.lean)
+splits the three timing costs into a device charge with a full-prior
+rate bound D and a charge Qₜ on the same prefix as the playback credit.
+
+    D  = c.sync × (1 + a) d² + c.latency × d + c.tracking × (1 + b) d²
+    Qₜ = c.sync × (1 + 1/a) Sₜ + c.latency × Aₜ + c.tracking × (1 + 1/b) Tₜ
+
+For example, splitting (x + y)² into (1 + a)x² + (1 + 1/a)y²
+adds (a x − y)²/a. Here x is the frame's RMS device error allowance
+and y is the square root of the frame's mean S. Tracking gets its
+own ratio b. The device term has a duration-weighted second-moment
+bound, so its accumulated expectation grows at most linearly in
+the long-run comparison. A particular draw can have larger device
+errors than the prior rate bound D allows on average.
+
+Use Qₜ in place of Q in `clockBalance` above. Let U_read and V_read
+be the resulting upper rate of `due` and lower rate of `spare`.
+Only the device charge is separated from this timing calculation.
+No independence between clock error, delivery and playback is used.
+[`Transit.controller_add_reading_le`](../lean/Unisono/Bellman/Transit.lean)
+gives the full-prior comparison and the following sufficient test.
+
+    fixed = D + roughness bound + extra skip bound + callback cost bound + D_wire + H
+    controller cost + G_full + V_read ≤ silence cost + fixed + U_read
+    reading budget = G_full − fixed
+    U_read < reading budget + V_read  ⇒  controller cost < silence cost
+
+[`settledBetween_add_reading_le` and `excess_le_reading`](../lean/Unisono/Bellman/Transit.lean)
+use the same balance for the settled component of `betweenLoss`.
+The settled comparison omits the callback term. The comparison
+against an arbitrary admissible policy still includes the cost of
+unsettled decisions. Neither comparison supplies a numerical upper
+bound on the unpaid rate small enough to prove savings.
+
+The evaluator uses a = block duration / d and b = RMS target / d,
+with a unit ratio if its numerator or denominator vanishes. These
+are offline choices. `--proof-prior --limits-only` uses the same
+280 proof settings per profile as the preceding table. The largest
+`reading budget` in cost units per second occurs at two proof retries
+and gate 2/7 in each profile.
+
+| Profile | Deadline in ms | Positive budgets | Largest reading budget |
+|---|---:|---:|---:|
+| Unit | 205.71 | 97 | 11,753.24 |
+| HiFi | 182.86 | 88 | 9,849.23 |
+| Live | 205.71 | 94 | 11,248.45 |
+| LipSync | 205.71 | 93 | 11,243.10 |
+| Monitor | 182.86 | 103 | 11,590.26 |
+| Video | 182.86 | 90 | 8,897.92 |
+| Smooth | 205.71 | 93 | 11,240.30 |
+| Stage | 182.86 | 107 | 10,636.91 |
+
+The new budget leaves the latency and tracking terms in the residual.
+To compare the tests, include the matching unpaid cost and spare credit
+in each. A positive budget alone does not establish that the new
+bound is tighter or that the controller beats silence.
+
+To check the cases that previously had no positive budget, use
+the deadline and gate above on seeds 0 through 7 for each of LipSync,
+Monitor, Video and Stage. For example, run
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile Video \
+  --warm 40 --history 0 --seed 0 --runs 1 --seconds 12 --drain 3 --windows
+```
+
+`ReadingPrice` gives Qₜ per second. `ReadingBalance` applies it to
+the same service and playback events as `ClockBalance`. Compare
+the **measured silent fraction** from `OutputGaps` with the unpaid
+charge. These finite draws do not estimate the long-run error with
+a known precision.
+
+| Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
+|---|---:|---:|---:|---:|---:|---:|
+| LipSync | 5/8 | 266,357 | 2.890% | 209 | 0 | 0 |
+| Monitor | 8/8 | 315,686 | 3.425% | 13 | 223.08 | 1,188.32 |
+| Video | 7/8 | 300,721 | 3.263% | 12 | 0 | 0 |
+| Stage | 8/8 | 367,830 | 3.991% | 24 | 2,471.09 | 6,742.98 |
+
+Each profile reuses the same eight worlds. The denominator pools
+both speakers over those worlds. Seed 0 contributes most of the
+silent slots in every row. All four profiles beat silence on each
+replay, even though some draws have long audible gaps.
+
+For Video on seed 0, 264,066 of 1,151,995 output slots were silent
+(22.92%). The longest gap was 133,542 slots, about 2.78 seconds at
+48 kHz. An additional 12 frames were charged at jumps. The controller
+reported no audio at the candidate positions on every silent slot.
+The 95th percentile of one-way transit for delivered fresh audio
+was 952 ms. Mean latency on played frames was 51.79 ms.
+
+Here `SlotChoice` found no single replacement that would have turned
+a silent slot into a play with zero misses given the preceding state.
+This leaves open whether earlier buffering or transmission decisions
+could have prevented the gap. Both routes were already charged in
+full. Playback earned 36,965.65 units/s of credit against 563.11
+units/s of timing charges, leaving zero due even on this poor draw.
+
 #### Playback opportunities on the warmed HiFi draws
 
 Repeating the warmed HiFi command on seeds 32 through 63 gives a

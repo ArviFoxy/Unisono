@@ -8688,6 +8688,15 @@ private def testClockBand (check : Bool → String → IO Unit) (close : Float �
     !close dl (measured 2).readout.2.1 && close (Readout.center [none,some (1,5),some (3,4)]) 2)
     "use the first cover's right callback, ignore missing peers in the center and retain room normalization"
 
+  let weights : EvalWeights Float := ⟨2,3,5,7,11⟩
+  let (baseS,baseL,baseT) := Readout.charges weights 4 16 7 9
+  let (partS,partL,partT) := Readout.readingCharges weights 2 (3/2) 16 7 9
+  let sensor := Readout.deviceCharge weights 2 (3/2) 2
+  check (close (sensor+partS+partL+partT) (baseS+baseL+baseT) &&
+      sensor+partS+partL < baseS+baseL+baseT &&
+      Readout.readingCharges weights 2 (3/2) 0 0 0 == (0,0,0))
+    "the exact quadratic tangents recover all three prices, omitting tracking fails"
+
   -- Two frames have actual latency 3 and delay estimate 5. The other
   -- speaker is silent. Two eight-slot traces give denominator 16.
   let m := measured 1
@@ -10494,14 +10503,27 @@ private def reportAdmission (label : String) (cfg : AlgConfig (Fin H) R Float)
   IO.println (s!"{label} admission propagation /s short {fmtF short 9} tail {fmtF tail 9} " ++
     s!"sum {fmtF (short + tail) 9}, plus excess squared radius (requires positive miss price)")
 
+private def addOutputCosts (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (timing : Float) : Float :=
+  let jump := playbackRateCap c.missed cfg.rate * jumpShare p
+  timing + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
+
+/-- Only the offline price uses the RMS target from the population.
+Use a block for the sync scale. The proof permits any two positive
+ratios. A unit ratio keeps the split defined at zero device noise. -/
+private def readingSplit (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) :
+    Float × Float × Float :=
+  let rms := Float.sqrt (Readout.deviceSq cfg p.knobs)
+  let ratio (x : Float) := if 0 < rms && 0 < x then x / rms else 1
+  (ratio cfg.blockDur, ratio (Float.sqrt targetSecond), rms)
+
 /-- Joint non-sync cost with all jumps charged at the controller's cap.
 Used for both the probe comparison and the delivery deadline test. -/
 private def serviceFixedCost (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (c : EvalWeights Float) (pairs : Nat) : Float :=
   let (_, latency, tracking) := timingCharges cfg p c (Float.acos (-1)) pairs
   let tail := overflowTail cfg.rate c (square (guardSeconds p))
-  let jump := playbackRateCap c.missed cfg.rate * jumpShare p
-  tail + latency + tracking + c.roughness * carriedRoughRate cfg p + jump + (serviceLimits cfg c).2
+  addOutputCosts cfg p c (tail + latency + tracking)
 
 /-- Use one hardware block as the receiver radius for the tangent.
 Only the analysis uses this choice. The theorem permits any positive ratio. -/
@@ -11183,6 +11205,19 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
   let unitCost := p.weights.missed / ((max 1 R).toFloat * (w.stop-w.warm))
   let clock := p.weights.sync * ProbeBand.receiverPart (clockSplit cfg p).1 t.result.sharedClock.1
   let le (x y : Float) := decide (x ≤ y) || agrees x y
+  let (a,b,rms) := readingSplit cfg p
+  let (spread,delay,track) := t.result.readout
+  let (sync,latency,tracking) := Readout.readingCharges p.weights a b spread delay track
+  let reading := sync + latency + tracking
+  let fixed := Readout.deviceCharge p.weights a b rms
+  -- Young's inequality applies even to a single window's three moments.
+  -- The device RMS allowance itself is a population bound.
+  let (s,l,v) := Readout.charges p.weights (square rms) spread delay track
+  unless [sync,latency,tracking,fixed].all (fun x => x.isFinite && 0 ≤ x) &&
+      le (s+l+v) (fixed+reading) do
+    throw (IO.userError "Invalid split of receiver timing prices")
+  IO.println (s!"ReadingPrice {label} seed={seed} sync={fmtF sync 9} latency={fmtF latency 9} " ++
+    s!"tracking={fmtF tracking 9} total={fmtF reading 9}")
   for d in deadlines.filter (fun d => top / 2 ≤ d) do
     for i in [:pairs+1] do
       let mut full := 0
@@ -11231,6 +11266,14 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         s!"full={full} heard={heard} shortNet={fmtF service 6} clock={fmtF clock 6} " ++
         s!"credit={fmtF credit 6} due={fmtF due 6} spare={fmtF spare 6} " ++
         s!"loose={fmtF loose 6} boundary={fmtF edge 6}")
+      let due := ProbeBand.shortfall service reading credit
+      let spare := ProbeBand.shortfall credit 0 (service+reading)
+      let loose := unitCost * unpaid.toFloat + max 0 (reading-credit)
+      unless [due,spare,loose].all (fun x => x.isFinite && 0 ≤ x) &&
+          due*spare == 0 && le due loose && agrees (due+credit) (spare+service+reading) do
+        throw (IO.userError "Receiver estimates and service credits do not reconcile")
+      IO.println (s!"ReadingBalance {label} seed={seed} deadlineMs={fmtF (1000*d) 6} gate={i+1}/{pairs+1} " ++
+        s!"due={fmtF due 6} spare={fmtF spare 6} loose={fmtF loose 6}")
 
 /-- Measure the room total on a single draw. Take the positive part
 before any average across draws. A warm window counts only its own
@@ -12122,7 +12165,7 @@ private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams
 and beacon waits. The grid only selects proof budgets. -/
 private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (gates : Vector (Transit.Gates Float) R)
-    (transit : Fin R → Float) (pairs : Nat) (fast available beforeProbes beforeJoint : Float) : IO Unit := do
+    (transit : Fin R → Float) (pairs : Nat) (fast available beforeProbes beforeJoint beforeReading : Float) : IO Unit := do
   let (z,slope) := ordinaryCutoffs cfg p d
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
@@ -12175,7 +12218,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let fresh := available - delta - fast*share
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
       let budget := beforeJoint - p.weights.missed*(delta + fast*share)
-      unless budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
+      let readBudget := beforeReading - p.weights.missed*(delta + fast*share)
+      unless readBudget.isFinite && budget.isFinite && n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
           (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
@@ -12195,7 +12239,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
         s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
         s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - moved).toFloat) 3} moved {moved} " ++
-        s!"joint budget {fmtF budget 6} (full source, service and clock balance open)")
+        s!"joint budget {fmtF budget 6} reading budget {fmtF readBudget 6} (full source, service and timing balance open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,
@@ -12748,6 +12792,16 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     s!"transit {fmtF (missed*price) 6} rises {fmtF rises 6} " ++
     s!"budget for sync and remaining cost {fmtF left 6} " ++
     s!"after admission sync cap {fmtF (left-sync) 6} (prior remaining cost open)")
+  let (a,b,rms) := readingSplit cfg params
+  let sensor := Readout.deviceCharge weights a b rms
+  let readFixed := addOutputCosts cfg params weights sensor
+  let beforeReading := missed*(slow-price) - readFixed
+  unless 0 < a && 0 < b && a.isFinite && b.isFinite && beforeReading.isFinite &&
+      0 ≤ sensor && sensor ≤ readFixed do
+    throw (IO.userError "Invalid receiver device budget")
+  IO.println (s!"{label} reading price /s sync ratio {fmtF a 9} tracking ratio {fmtF b 9} " ++
+    s!"device {fmtF sensor 9} including outputs {fmtF readFixed 9} " ++
+    s!"before probes and clipping {fmtF beforeReading 9} (receiver balance open)")
   let (ratio,baseCost) := clockSplit cfg params
   let perMsSq := weights.sync * ProbeBand.receiverPart ratio 1e-6
   unless ratio.isFinite && 0 < ratio && baseCost.isFinite && 0 ≤ baseCost &&
@@ -12799,7 +12853,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       for d in ds.filter (fun d => top / 2 ≤ d) do
         if usable && ProbeGrid.admits cfg params start (ProbeGrid.exchangePrice params d) then
           reportProbeDelay cfg params label pi d gatesBySpeaker (o.transit cfg) pairs
-            fast (gross-price-erased) beforeProbes (missed*(slow-price) - (fixed+baseCost))
+            fast (gross-price-erased) beforeProbes (missed*(slow-price) - (fixed+baseCost)) beforeReading
     for d in ([cfg.blockDur] ++ covered.toList ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then

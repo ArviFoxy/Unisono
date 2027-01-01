@@ -1285,7 +1285,7 @@ theorem ProbeBand.jointEnergy_eq (n : ℕ) :
     Real.sq_sqrt (ProbeGrid.syncShare_mem _).1]
 
 omit pop support in
-private theorem split_square {a : ℝ} (ha : 0 < a) (x y : ℝ) :
+theorem ProbeBand.split_square {a : ℝ} (ha : 0 < a) (x y : ℝ) :
     ENNReal.ofReal ((x+y)^2) ≤ ENNReal.ofReal (1+a) * ENNReal.ofReal (x^2) +
       ENNReal.ofReal (ProbeBand.receiverPart a 1) * ENNReal.ofReal (y^2) := by
   change _ ≤ _ + ENNReal.ofReal ((1+1/a)*1) * _
@@ -1322,7 +1322,7 @@ private theorem split_history [Fintype H] (hR : 0 < R) {a : ℝ} (ha : 0 < a) :
   unfold timingOnlyBill timingAtSync ProbeBand.clockPrice
   rw [add_right_comm _ _ (_ * ENNReal.ofReal _), add_right_comm _ _ (_ * ENNReal.ofReal _),
     mul_assoc, ← mul_add]
-  exact add_le_add (add_le_add (mul_le_mul_right ((hs ω i).trans (split_square ha _ _)) _)
+  exact add_le_add (add_le_add (mul_le_mul_right ((hs ω i).trans (ProbeBand.split_square ha _ _)) _)
     le_rfl) le_rfl
 
 end ProbePrice

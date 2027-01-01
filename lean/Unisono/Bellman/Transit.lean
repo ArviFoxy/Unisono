@@ -1430,26 +1430,32 @@ theorem controller_add_beacons_le (pairs : ℕ) :
   exact add_le_add (receiver_add_beacons dep τs cuts hcut hc hR la c hk hb hfit start δ
     limit β maxQuiet hcells hδ hf ht selected hd hz hβ b x hx pairs) le_rfl
 
-local notation "clockEarned" a:max =>
-  (gross + RequestBuffer.clockCredit dep la c hk τs cuts a)
-local notation "clockPrice" pairs:max a:max =>
-  ((splitTimingRate dep la c kn pairs a + (rough + jump)) +
-    (c.missed * debit dep τs cuts pairs + RequestBuffer.clockCost dep la c hk τs cuts a) +
+local notation "timingEarned" residue:max =>
+  (gross + RequestBuffer.clockCredit dep la c hk τs cuts residue)
+local notation "timingPrice" pairs:max fixed:max residue:max =>
+  ((fixed + (rough + jump)) +
+    (c.missed * debit dep τs cuts pairs + RequestBuffer.clockCost dep la c hk τs cuts residue) +
     beaconBill pairs)
 
 omit hp hf ht in
-private theorem receiver_add_clock (pairs : ℕ) {a : ℝ} (ha : 0 < a) :
-    receiverPrefixRate dep la c (kn := kn) + clockEarned a ≤
-    (Z).avgExpectedCost unifiedMeasure (W) la c + clockPrice pairs a := by
+private theorem receiver_add_timing (pairs : ℕ) {residual : Time → U → ℝ≥0∞} {budget : ℝ≥0∞}
+    (split : Balance.TimingSplit dep la c kn residual budget) :
+    receiverPrefixRate dep la c (kn := kn) + timingEarned residual ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + timingPrice pairs budget residual := by
   have hj := (mul_le_mul_of_nonneg_left
     (RequestBuffer.exposedRate_le dep la c hk τs start δ hcells cuts hR hδ)
     (zero_le (a := (c.missed : ℝ≥0∞)))).trans
       (probe_le_beacons dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ b x hx pairs)
   refine (RequestBuffer.receiver_add_clockBalance dep la c hk τs (fun r =>
-    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts a pairs ha).trans (add_le_add le_rfl ?_)
+    ((hcut r).1.1.trans (hcut r).1.2).le) hfit hR hb cuts residual split).trans (add_le_add le_rfl ?_)
   rw [add_assoc _ _ (beaconBill pairs),add_assoc _ _ (beaconBill pairs)]
   exact add_le_add le_rfl (add_le_add
     (mul_le_mul_right (wireDebit_le dep τs cuts hcut hc hR pairs) _) (add_le_add le_rfl hj))
+
+local notation "probePrefix" a:max => ProbeBand.clockPrefix dep la c kn a
+local notation "clockPrice" pairs:max a:max =>
+  timingPrice pairs (splitTimingRate dep la c kn pairs a) (probePrefix a)
+local notation "clockEarned" a:max => timingEarned (probePrefix a)
 
 omit hp hf ht in
 /-- The settled part of betweenLoss can pay clock error out of the
@@ -1459,8 +1465,9 @@ theorem settledBetween_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a)
     limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + clockEarned a ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c + clockPrice pairs a :=
   (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
-    (receiver_add_clock dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ selected hd hz hβ b x hx pairs ha)
+    (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs
+      (splitTiming_bounds dep la c hk pairs hR ha))
 
 omit hp hf ht in
 /-- Compare to all admissible policies. The outstanding decisions and
@@ -1474,9 +1481,10 @@ theorem excess_le_clock (pairs : ℕ) {a : ℝ} (ha : 0 < a)
         clockPrice pairs a - clockEarned a)) atTop :=
   excess_le_priced dep hR la c hk pairs (ENNReal.add_ne_top.mpr
     ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
-      RequestBuffer.clockCredit_ne_top dep la c hk τs hR cuts a⟩)
-    (receiver_add_clock dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
-      hcells hδ selected hd hz hβ b x hx pairs ha) hσ
+      RequestBuffer.clockCredit_ne_top dep la c hk τs hR cuts (probePrefix a)⟩)
+    (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs
+      (splitTiming_bounds dep la c hk pairs hR ha)) hσ
 
 omit hf ht in
 /-- A comparison to silence under the full prior. Counting only the
@@ -1487,8 +1495,55 @@ theorem controller_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a) :
     (Z).avgExpectedCost unifiedMeasure (W) la c + (clockPrice pairs a + late) := by
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
-  exact add_le_add (receiver_add_clock dep τs cuts hcut hc hR la c hk hb hfit start δ
-    limit β maxQuiet hcells hδ selected hd hz hβ b x hx pairs ha) le_rfl
+  exact add_le_add (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ selected hd hz hβ b x hx pairs
+      (splitTiming_bounds dep la c hk pairs hR ha)) le_rfl
+
+local notation "readPrefix" u:max v:max => Readout.readingPrefix dep la c hk u v
+local notation "readPrice" pairs:max u:max v:max =>
+  timingPrice pairs (Readout.deviceRate dep c kn u v) (readPrefix u v)
+local notation "readEarned" u:max v:max => timingEarned (readPrefix u v)
+
+omit hp hf ht in
+/-- Charge the settled part of betweenLoss using the actual first
+covering estimates for sync, delay and target tracking together. -/
+theorem settledBetween_add_reading_le (pairs : ℕ) {u v : ℝ} (hu : 0 < u) (hv : 0 < v)
+    (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + readEarned u v ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + readPrice pairs u v :=
+  (add_le_add (settledBetween_le_receiver dep la c clip hk n) le_rfl).trans
+    (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs
+      (Readout.reading_split dep la c hk hR hu hv))
+
+omit hp hf ht in
+/-- The same balance enters the comparison with any admissible policy.
+The remaining decisions are still charged separately. -/
+theorem excess_le_reading (pairs : ℕ) {u v : ℝ} (hu : 0 < u) (hv : 0 < v)
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        readPrice pairs u v - readEarned u v)) atTop :=
+  excess_le_priced dep hR la c hk pairs (ENNReal.add_ne_top.mpr
+    ⟨ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top,
+      RequestBuffer.clockCredit_ne_top dep la c hk τs hR cuts (readPrefix u v)⟩)
+    (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ selected hd hz hβ b x hx pairs
+      (Readout.reading_split dep la c hk hR hu hv)) hσ
+
+omit hf ht in
+/-- Full-prior comparison with silence. The device moment is paid
+separately. Savings depend on the two rates of the joint balance. -/
+theorem controller_add_reading_le (pairs : ℕ) {u v : ℝ} (hu : 0 < u) (hv : 0 < v) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + readEarned u v ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c + (readPrice pairs u v + late) := by
+  refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
+  rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
+  exact add_le_add (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ selected hd hz hβ b x hx pairs
+      (Readout.reading_split dep la c hk hR hu hv)) le_rfl
 
 end Beacons
 

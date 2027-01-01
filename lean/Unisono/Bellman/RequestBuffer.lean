@@ -1752,12 +1752,11 @@ theorem receiver_add_sourceBalance (pairs : ℕ) :
     (Service.forcedAt_command dep la c hk)
 
 section Clock
-variable (ratio : ℝ)
+variable (timing : Time → UnifiedSpace H R → ℝ≥0∞)
 local notation "wide" j:max => ProbeGrid.covered dep j (Transit.Gates.longest (cuts j)) p
 local notation "padN" => (blocks dep t * (B - m))
 local notation "endpoint" => ENNReal.ofReal (crossingEdge dep kn)
 local notation "extra" => ((R : ℝ≥0∞) * endpoint)
-local notation "timing" => ProbeBand.clockPrefix dep la c kn ratio
 
 /-- The full wire payment absorbs demand and rounding on a long route.
 Only the actual first covers supply credit there. On shorter routes
@@ -1781,10 +1780,10 @@ def clockBalance : ℝ≥0∞ × ℝ≥0∞ :=
   (debit + timing t p - paidIn, paidIn - (debit + timing t p))
 
 def clockCost := longRun fun s => ∫⁻ w,
-  (clockBalance dep la c hk τs cuts s w ratio).1 ∂unifiedMeasure
+  (clockBalance dep la c hk τs cuts s w timing).1 ∂unifiedMeasure
 
 def clockCredit := Balance.earnedRate fun s w =>
-  (clockBalance dep la c hk τs cuts s w ratio).2
+  (clockBalance dep la c hk τs cuts s w timing).2
 
 private theorem heard_le_commands (j : Fin R) :
     ENNReal.ofReal (crossingSlots kn.speedBound (heardFrames dep la c kn p j t)) ≤
@@ -1855,7 +1854,7 @@ private theorem clockFunds_finite : paidIn ≠ ⊤ :=
     have := Balance.unitPrice_ne_top c hR
     finiteness) (funds_bound dep la c hk τs cuts t p)
 
-local notation "netClock" => clockBalance dep la c hk τs cuts t p ratio
+local notation "netClock" => clockBalance dep la c hk τs cuts t p timing
 local notation "targetSlots" => unitP * (ref t p : ℝ≥0∞)
 local notation "spareSlots" => unitP * (issued t p : ℝ≥0∞)
 local notation "staleCost" => c.missed * roomMean
@@ -1910,31 +1909,32 @@ private theorem clock_payment :
   simp only [clockBalance,add_tsub_eq_max,max_comm]
 
 include ht hf hR hb in
-/-- One residual for clock accuracy and command availability. Its
+/-- One residual for timing and command availability. Its
 opposite part is credited at its lower rate under the very same law. -/
-theorem receiver_add_clockBalance (pairs : ℕ) (hr : 0 < ratio) :
+theorem receiver_add_clockBalance {budget : ℝ≥0∞}
+    (split : Balance.TimingSplit dep la c kn timing budget) :
     receiverPrefixRate dep la c (kn := kn) +
-      (gross + clockCredit dep la c hk τs cuts ratio) ≤
+      (gross + clockCredit dep la c hk τs cuts timing) ≤
       (Z).avgExpectedCost unifiedMeasure (W) la c +
-        ((splitTimingRate dep la c kn pairs ratio +
+        ((budget +
           (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + Pace.jumpRate dep la c kn)) +
-          (c.missed * Direct.wireDebit dep τs cuts + (clockCost dep la c hk τs cuts ratio +
+          (c.missed * Direct.wireDebit dep τs cuts + (clockCost dep la c hk τs cuts timing +
             c.missed * longRun (fun s => Erasure.expectedCount
               (exposed dep la c hk τs cuts s))))) := by
   let e := exposed dep la c hk τs cuts
-  let g := fun s w => (clockBalance dep la c hk τs cuts s w ratio).1
+  let g := fun s w => (clockBalance dep la c hk τs cuts s w timing).1
   let f := fun s w => g s w + c.missed * roomMean (fun j w => (e s j w : ℝ≥0∞)) w
   have hu := Balance.split_rate c f g e (exposed_measurable dep la c hk τs hb cuts)
     (fun _ _ => le_rfl)
-  exact Balance.receiver_add_clock dep la c hk τs cuts hR hb f ratio pairs hr hu
-    (fun s w => (clockBalance dep la c hk τs cuts s w ratio).2)
+  exact Balance.receiver_add_balance dep la c hk τs cuts hR hb timing f split hu
+    (fun s w => (clockBalance dep la c hk τs cuts s w timing).2)
     (fun w => edge dep τs w + R * crossingEdge dep kn)
     ((integrable_edge dep τs).add (integrable_const _))
-    (fun s w => clock_payment dep la c hk τs ht hf hR cuts s w ratio)
+    (fun s w => clock_payment dep la c hk τs ht hf hR cuts s w timing)
 
 
 include hR in
-theorem clockCredit_ne_top : clockCredit dep la c hk τs cuts ratio ≠ ⊤ := by
+theorem clockCredit_ne_top : clockCredit dep la c hk τs cuts timing ≠ ⊤ := by
   let y := fun s w => unitP * (Balance.slots dep s w : ℝ≥0∞) +
     unitP * (Balance.source dep s w : ℝ≥0∞)
   have hs := shift_rate y (fun s w => (W w).accruedCost ((Z).plays (W w) la) c s) 0 gross (by
@@ -1943,7 +1943,7 @@ theorem clockCredit_ne_top : clockCredit dep la c hk τs cuts ratio ≠ ⊤ := b
     exact add_le_add le_rfl (source_le dep c hR s w h.le))
   rw [add_zero] at hs
   have hu : longRun (fun s => ∫⁻ w,
-      (clockBalance dep la c hk τs cuts s w ratio).2 ∂unifiedMeasure) ≤
+      (clockBalance dep la c hk τs cuts s w timing).2 ∂unifiedMeasure) ≤
       longRun (fun s => ∫⁻ w, y s w ∂unifiedMeasure) := by
     have he : unitP * extra ≠ ⊤ :=
       ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR)
@@ -1957,9 +1957,9 @@ theorem clockCredit_ne_top : clockCredit dep la c hk τs cuts ratio ≠ ⊤ := b
       ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top⟩)
     ((liminf_le_limsup (by isBoundedDefault) (by isBoundedDefault)).trans (hu.trans hs))
 
-/-- The same certified service is valid at every ratio. Once the
+/-- The same certified service is valid for every timing charge. Once the
 wire is fully paid, there is no remaining service charge on that
-speaker and its actual first covers also reduce the clock charge. -/
+speaker and its actual first covers also reduce the timing charge. -/
 def shortExposure (j : Fin R) : ℝ≥0∞ :=
   if wide j then 0 else ((unconfirmedFresh dep la c hk τs t j p + padN : ℕ) : ℝ≥0∞)
 
@@ -1988,7 +1988,7 @@ private theorem shortExposure_le (j : Fin R) :
 
 include hb in
 theorem clockBalance_le :
-    (clockBalance dep la c hk τs cuts t p ratio).1 ≤
+    (clockBalance dep la c hk τs cuts t p timing).1 ≤
       unitP * (∑ j, unpaid j) + (timing t p - unitP * (∑ j, cover j)) := by
   have h := sum_le_sum (s := univ) fun j _ => shortExposure_le dep la c hk τs hb cuts t p j
   rw [sum_add_distrib,sum_add_distrib] at h
@@ -2002,13 +2002,13 @@ theorem clockBalance_le :
 
 include hb in
 /-- The residual under the full law is bounded by short-route exposure
-plus the unpaid clock cost, with the positive part inside the average. -/
+plus the unpaid timing cost, with the positive part inside the average. -/
 theorem clockCost_le :
-    clockCost dep la c hk τs cuts ratio ≤
+    clockCost dep la c hk τs cuts timing ≤
       longRun fun s => ∫⁻ w, unitP * (∑ j, shortExposure dep la c hk τs cuts s w j) +
         (timing s w - unitP * (∑ j, heardCredit dep la c kn cuts s w j)) ∂unifiedMeasure := by
   refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right ?_ _)
-  exact lintegral_mono fun w => clockBalance_le dep la c hk τs hb cuts s w ratio
+  exact lintegral_mono fun w => clockBalance_le dep la c hk τs hb cuts s w timing
 
 end Clock
 

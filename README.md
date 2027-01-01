@@ -977,6 +977,25 @@ time, yet 11 draws had silent output. The comparison already charges
 for delivery failures, late callbacks and jumps. These are replay
 checks. The full-prior rate of the outstanding charge remains open.
 
+The [receiver timing test](docs/theorems.md#paying-for-timing-from-receiver-estimates)
+uses the delay estimate and uncertainty at each first crossing for
+synchronization, latency and target tracking. `ReadingPrice` shows
+those three charges. `ReadingBalance` combines them with delivery
+and playback credit on the same draw. They are proof allowances.
+Read `Playback` and `OutputGaps` for the actual score and silent slots.
+
+On the default proof grid all eight profiles have a positive
+`reading budget` somewhere. This budget must still cover the unpaid
+cost after credit under the full prior. The earlier `joint budget`
+already paid latency and tracking up front, so the two columns
+cannot be compared on their own. The weight region, controller and
+five objectives are unchanged.
+
+On Video seed 0, **22.92% of output slots were silent** in a 12-second
+window after 40 seconds of warm-up. One speaker went silent for about
+2.78 seconds. Both routes had already been charged in full, leaving
+zero due. Beating silence can still allow severe playback failures.
+
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes
 the clock check but still does not play. `removed` counts previously

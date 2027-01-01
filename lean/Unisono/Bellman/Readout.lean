@@ -716,6 +716,88 @@ theorem timing_bounds (hR : 0 < R) :
     TimingBound dep la c kn (timingRate dep la c hk) :=
   timing_of_sync dep la c hk hR (syncRate_le dep la c hk hR)
 
+variable (kn) in
+/-- Only the device moment is taken out of the playback balance.
+The two ratios are free analysis parameters, independent of the policy. -/
+def deviceRate (a b : ℝ) : ℝ≥0∞ :=
+  ENNReal.ofReal (deviceCharge ws a b (Real.sqrt B))
+
+private def deviceBill (a b x : ℝ) : ℝ≥0∞ :=
+  c.sync * (ENNReal.ofReal (1 + a) * ENNReal.ofReal (x ^ 2)) +
+    c.latency * ENNReal.ofReal x +
+    c.tracking * (ENNReal.ofReal (1 + b) * ENNReal.ofReal (x ^ 2))
+
+include hk in
+private theorem device_bill_bound (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) :
+    Charge dep (fun ω i => deviceBill c a b (D ω i)) (deviceCharge ws a b (Real.sqrt B)) := by
+  have hs := Charge.of_sq (norm_bound dep la c hk hR) (norm_meas dep la c (kn := kn))
+  have h := ((((hs.scale (by positivity : 0 ≤ 1+a)).scale c.sync.coe_nonneg).add
+    ((device_mean dep la c hk hR).scale c.latency.coe_nonneg)).add
+      ((hs.scale (by positivity : 0 ≤ 1+b)).scale c.tracking.coe_nonneg))
+  simp only [ENNReal.ofReal_coe_nnreal, sq (Real.sqrt B)] at h
+  exact h
+
+/-- The receiver's estimates and uncertainty at each first crossing.
+The common center, coverage and source target are for scoring only. -/
+def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
+  let z := readingCharges ws a b ((spread dep la c hk p i)^2)
+    (late dep la c hk p i) ((tracking dep la c hk p i)^2)
+  ENNReal.ofReal z.1 + ENNReal.ofReal z.2.1 + ENNReal.ofReal z.2.2
+
+def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  (unifiedWorld dep ω).accruedFrames (readingBill dep la c hk ω a b) T
+
+private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
+    bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
+  have hs := (spread_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
+    (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).1) (fun j => (atFrame p j i).1)
+      (fun j => (matched_le dep la c hk p j i).1))).trans
+    (ProbeBand.split_square ha (D p i) (spread dep la c hk p i)))
+  have ht := (tracking_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
+    (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).2.2) (fun j => (atFrame p j i).2.2)
+      (fun j => (matched_le dep la c hk p j i).2.2))).trans
+    (ProbeBand.split_square hb (D p i) (tracking dep la c hk p i)))
+  have hl := (latency_le dep la c hk p hR i).trans (delay_cap dep la c hk p hR i)
+  refine (add_le_add (add_le_add (mul_le_mul_right hs (c.sync : ℝ≥0∞))
+    (mul_le_mul_right hl (c.latency : ℝ≥0∞))) (mul_le_mul_right ht (c.tracking : ℝ≥0∞))).trans_eq ?_
+  have hr {x : ℝ} (hx : 0 < x) : 0 ≤ ProbeBand.receiverPart x (1 : ℝ) := by
+    change 0 ≤ (1 + 1/x) * 1
+    positivity
+  change _ = deviceBill c a b (D p i) +
+    (ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.receiverPart a 1 * (spread dep la c hk p i)^2) +
+     ENNReal.ofReal ((c.latency : ℝ) * late dep la c hk p i) +
+     ENNReal.ofReal ((c.tracking : ℝ) * ProbeBand.receiverPart b 1 * (tracking dep la c hk p i)^2))
+  rw [mul_assoc (c.sync : ℝ), mul_assoc (c.tracking : ℝ), ENNReal.ofReal_mul c.sync.coe_nonneg,
+    ENNReal.ofReal_mul c.latency.coe_nonneg, ENNReal.ofReal_mul c.tracking.coe_nonneg,
+    ENNReal.ofReal_mul (hr ha), ENNReal.ofReal_mul (hr hb)]
+  simp only [ENNReal.ofReal_coe_nnreal, mul_add, deviceBill]
+  ac_rfl
+
+/-- On every prefix the receiver price and a measurable device charge
+cover all three timing terms. Only the latter is averaged separately. -/
+theorem reading_split (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) :
+    ∃ f : Time → UnifiedSpace H R → ℝ≥0∞, (∀ T, Measurable (f T)) ∧
+      (longRun (fun T => ∫⁻ ω, f T ω ∂unifiedMeasure) ≤ deviceRate dep c kn a b) ∧
+      ∀ T ω, let w := unifiedWorld dep ω
+             let x := (S).plays w la
+             c.sync * w.accruedFrames (w.syncCost x) T +
+               c.latency * w.accruedFrames (w.latencyCost x) T +
+               c.tracking * w.accruedFrames (w.trackingCost x) T ≤
+               f T ω + readingPrefix dep la c hk a b T ω := by
+  let g := fun ω i => deviceBill c a b (D ω i)
+  have hd := device_bill_bound dep la c hk hR ha hb
+  refine ⟨fun T ω => (unifiedWorld dep ω).accruedFrames (g ω) T, hd.meas_acc, hd.bound, ?_⟩
+  intro T ω w x
+  have he := w.accruedFrames_weighted 1 1 (g ω) (readingBill dep la c hk ω a b) T
+  simp only [one_mul] at he
+  unfold readingPrefix
+  rw [he]
+  refine le_trans (b := w.accruedFrames (bill dep la c kn ω) T) ?_
+    (w.accruedFrames_mono (reading_bill_le dep la c hk ω hR ha hb) T)
+  rw [World.accruedFrames_weighted, ← one_mul (w.accruedFrames _ T), World.accruedFrames_weighted]
+  simp only [one_mul]
+  exact le_rfl
+
 end Moments
 
 section Correction

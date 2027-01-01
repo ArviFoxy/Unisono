@@ -666,7 +666,7 @@ private theorem prefix_cost {due base f : costFn}
 variable (kn) in
 /-- A measurable part of the frame bill with a prior rate bound.
 The remaining charge stays on the same prefix as the service credits. -/
-private def TimingSplit (residual : costFn) (budget : ℝ≥0∞) : Prop :=
+def TimingSplit (residual : costFn) (budget : ℝ≥0∞) : Prop :=
   ∃ f : costFn, (∀ t, Measurable (f t)) ∧ longRun (mean f) ≤ budget ∧
     ∀ t p, frameBill c (W p) (F p) t ≤ f t p + residual t p
 
@@ -890,7 +890,7 @@ private theorem earned_add (f g : Time → U → ℝ≥0∞) :
 include hR hb in
 /-- Charge the positive part and retain the opposite part as a credit.
 The lower credit rate and the upper charge rate can be dependent. -/
-private theorem receiver_add_balance {budget : ℝ≥0∞}
+theorem receiver_add_balance {budget : ℝ≥0∞}
     (htime : TimingSplit dep la c kn clock budget) {q : ℝ≥0∞} (hq : longRun (mean charge) ≤ q)
     (spare : costFn) (edge : U → ℝ) (hi : Integrable edge unifiedMeasure)
     (hp : ∀ t p, service t p + clock t p + (P * (source dep t p : ℝ≥0∞) + spare t p) ≤

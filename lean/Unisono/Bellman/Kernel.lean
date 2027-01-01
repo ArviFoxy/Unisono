@@ -3605,6 +3605,20 @@ def charges (c : EvalWeights K) (device sync latency tracking : K) : K × K × K
     sMul c.latency (sAdd (AlgScalar.sqrt device) latency),
     sMul c.tracking (ProbeBand.sync device tracking))
 
+/-- Split the two quadratic terms at independent positive ratios.
+Only the RMS device bound is needed for this fixed part. -/
+def deviceCharge (c : EvalWeights K) (a b rms : K) : K :=
+  sAdd (sAdd (sMul c.sync (ProbeBand.fixedPart a (square rms))) (sMul c.latency rms))
+    (sMul c.tracking (ProbeBand.fixedPart b (square rms)))
+
+/-- The remaining price is linear in the three accrued receiver terms.
+Keep it on the same history as the service credit, including zero
+charges for uncovered source frames. -/
+def readingCharges (c : EvalWeights K) (a b spread delay tracking : K) : K × K × K :=
+  (sMul (sMul c.sync (ProbeBand.receiverPart a s1)) spread,
+   sMul c.latency delay,
+   sMul (sMul c.tracking (ProbeBand.receiverPart b s1)) tracking)
+
 /-- For two speakers playing the same frame, separate the squared
 difference between estimated delays from the squared error in that
 difference. The signed cross term can cancel either charge. -/
