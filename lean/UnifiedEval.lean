@@ -2028,6 +2028,7 @@ structure Playback where
   -- Timely callbacks with an on-air predecessor and a missing frame
   -- that even the slowest continuous path must reach.
   barriers : Nat := 0
+  buffer : BufferScan Float := {}
   coveredSlots : Nat := 0
   deriving Inhabited
 
@@ -2180,12 +2181,18 @@ def recordBlock (line : Timeline) (t : Float) (host bs lookahead : Nat)
       let step := trace[i]! - trace[i-1]!
       if trace[i]! < 0 || step ≤ 0 || 2 ≤ step then broken := true
     consistent := consistent && broken
+  let mut buffer := p.buffer
+  if let some u := speed then
+    if 0 < line.block && w.inside (line.time (trace.size-1)) then
+      let k := trace.size-1
+      let out := if trace[k]! ≥ 0 then some trace[k]! else none
+      buffer := buffer.step u lookahead bs k late (fun n => held.contains (host,n / bs)) out
   consistent := consistent && checkMemory last
   -- Observe every request, including pre-roll. Only scored mutes add to stale.
   let beforeSync := if p.seenFresh then p.beforeSync else stale
   return ⟨trace,late,unavailable,stale,beforeSync,preProbe,p.seenFresh || fresh,
     policy,duringRise,causes,consistent,runs,holes,offers,counters,blocked,extra,commands,
-    advance,peak,erased,barriers,coverage⟩
+    advance,peak,erased,barriers,buffer,coverage⟩
 
 inductive Due (H R : Nat) where
   | cap (b : Nat)
@@ -4503,6 +4510,7 @@ structure OutputGaps where
   noSync : Nat
   causes : FreshCounts Nat
   barriers : Nat
+  shortage : Nat
   callbackBill : Float
   serviceReserve : Float
   exitBreak : Bool
@@ -4522,8 +4530,8 @@ private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : Fre
     (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0)
     (checked : CallbackAudit := {}) (callbacks : Nat := 0)
     (playback : Playback := {}) (unseen : Nat := 0) : OutputGaps :=
-  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,callbackBill,
-    serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
+  ⟨slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,
+    playback.buffer.extra,callbackBill,serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
     playback.peakDraw,playback.erasedPlays,unseen⟩
 
 /-- Fraction of the scoring window covered by subsequent nominal
@@ -5369,8 +5377,8 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         score.muted ≤ score.muteRuns * score.longestMute do
       throw s!"Invalid output gaps on speaker {r.val}"
     unless p.barriers + score.exitBreak.toNat ≤ score.breaks &&
-        missedDeadline + p.barriers ≤ score.muted + score.skipped do
-      throw s!"A buffer barrier lacks a matching playback boundary or miss on speaker {r.val}"
+        missedDeadline + max p.barriers p.buffer.extra ≤ score.muted + score.skipped do
+      throw s!"Buffer lower count exceeds playback boundaries or misses on speaker {r.val}"
     let (values,price) ← auditGapsWithPositions params.weights d ys w score missedDeadline
       p.deliveryRuns p.causes.delivery
       p.positionRuns p.positions.offered
@@ -5393,7 +5401,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         {claims with denials := [], remaining := {left with missing := ∅}})
     else pure (values,checked[r.val]!.service.claims)
     let c := params.weights
-    let reserve := bufferBill c.missed missedDeadline p.barriers
+    let reserve := bufferBill c.missed missedDeadline (max p.barriers p.buffer.extra)
     let bill := c.missed * (score.muted+score.skipped).toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
@@ -7273,6 +7281,23 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       !bufferBarrier (0 : Float) 6 2 1 4 (fun _ => true) &&
       !bufferBarrier (0 : Float) 7 2 4 4 missing)
     "a barrier depends on speed, the open lookahead endpoints and this callback's received frames"
+  let dry (n : Nat) := n < 8
+  check (bufferShortage (0 : Float) 6 2 10 4 dry == 5 &&
+      bufferShortage (0 : Float) 6 2 11 4 dry == 6 &&
+      bufferShortage (0.5 : Float) 6 2 10 4 dry == 4 &&
+      bufferShortage (0 : Float) 6 2 10 4 (fun n => dry n || n == 11) == 3 &&
+      bufferShortage (0 : Float) 6 2 10 4 missing == 1 &&
+      bufferShortage (0 : Float) 4 2 2 4 dry == 0 &&
+      bufferShortage (1 : Float) 6 2 10 4 dry == 0)
+    "shortage respects the speed bound, rounding, missing width and exact lookahead boundary"
+  let begin := ({} : BufferScan Float).step 0 2 4 10 2 dry (some 6)
+  let firstGap := begin.step 0 2 4 20 4 dry none
+  let peak := firstGap.step 0 2 4 24 4 dry none
+  let recovered := peak.step 0 2 4 28 6 (fun _ => true) (some 14)
+  let nextGap := recovered.step 0 2 4 34 6 (fun n => n < 16) none
+  check (begin.extra == 0 && firstGap.extra == 3 && peak.extra == 5 &&
+      recovered.extra == 5 && nextGap.extra == 8)
+    "charge overlapping shortages once, retain paid misses after recovery and deduct late slots"
   check (bufferBill (3 : Float) 4 2 == 18 && bufferBill (0 : Float) 4 2 == 0)
     "four late slots and two timely callbacks with barriers force six misses"
   let early : Timeline := ⟨4,floats [-5,-1,3]⟩
@@ -11371,7 +11396,7 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"runs={g.runs} longestSlots={g.longest} late={g.late} noSync={g.noSync} " ++
         s!"undelivered={g.causes.delivery} fence={g.causes.fence} startup={g.causes.startup} " ++
         s!"cache={g.causes.cache} timing={g.causes.timing} catchup={g.causes.catchup} " ++
-        s!"barriers={g.barriers} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
+        s!"barriers={g.barriers} shortage={g.shortage} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
         s!"uninterrupted={g.uninterrupted}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
@@ -14687,6 +14712,7 @@ def main (args : List String) : IO Unit := do
     IO.println "SE is the between-seed standard error. Finite past and drain bias are excluded."
     IO.println "OutputGaps rows count actual slots per speaker. Runs and longestSlots are clipped to the score window."
     IO.println "Barriers count timely callbacks forced to miss a slot given the last rendered position and arrivals."
+    IO.println "Shortage counts misses beyond late slots across callbacks. Service reserve uses the larger count."
     IO.println "Run counts and lengths are diagnostics. Each silent slot counts as one miss regardless of grouping."
     IO.println "Continuity ignores the drain. Muted percent pools speaker slots per draw."
     if o.netTilt != 0 then

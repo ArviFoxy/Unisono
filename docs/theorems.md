@@ -1854,10 +1854,46 @@ a jump outside the continuous range incurs at least one miss.
 ties the available frames to that precise request.
 
 `Buffer.counts` assigns distinct misses to different flagged callbacks.
-All these slots are timely. With A late slots, B flagged callbacks and
-miss weight M, the service bill is therefore at least `M × (A + B)` per
-speaker. The native evaluator also requires the previous slot and the
-complete callback to lie in the scored window.
+All these slots are timely. The native evaluator requires the previous
+slot and the complete callback to lie in the scored window.
+
+#### When a shortage spans several callbacks
+
+Start at a callback ending in play at position x. At a later request,
+consider the n output slots since that play through the end of this
+callback. Let s = 1 − u, with 0 ≤ u ≤ 1. Find the first absent block
+start a in the same interval as above. Let w be the number of consecutive
+missing frames from a. [`Buffer.shortage_le`](../lean/Unisono/Bellman/Buffer.lean)
+proves that the missed-sample count over those n slots is at least
+
+`min(w, ceil((x + ℓ + n s − a) / (1 + s)))`.
+
+To keep the count to at most m misses with m < w, the distance from
+the earlier lookahead edge x + ℓ to the hole at a must be at least
+`n s − (1 + s) m` frames. For zero misses the receiver needs the
+full minimum advance n s. This distance accounts for audio that
+arrives by the later request. At the earlier decision the receiver
+has to predict those arrivals from local observations.
+
+Every earlier request had a subset of the frames now held. Thus any
+play in the interval must stay at or below a − ℓ or reach at least
+a + w. On the first jump across, intervening silent slots and extra
+skips together cost at least w misses. If playback stays behind the
+hole, [`Arrival.cursor_step`](../lean/Unisono/Solutions/Adaptive/UnifiedCrossingLoss.lean)
+bounds the loss of forward progress by 1 + s per miss. This includes
+replays and the first step after a mute, when continuous speed limits
+do not apply. The scan stops checking for missing frames at the ceiling
+in the formula. A recovered frame before that point ends the hole.
+
+`Buffer.scan_le` keeps the largest count beyond late slots since the
+last callback ending in play. It carries the previous credit into a
+new interval only at such a boundary. For A late slots, B flagged
+callbacks and S additional misses from the scan, `Buffer.extra_le`
+and `Buffer.bill_le` give a bill of at least
+`c.missed × (A + max(B, S))` per speaker. The maximum prevents
+double counting. Before the first callback ending in play, only the
+deadline test contributes to the scan. The native evaluator starts
+each speaker's scan inside the scoring window.
 
 [`Buffer.floorPrice_le`](../lean/Unisono/Bellman/Buffer.lean) uses
 the same clipping, horizon and full prior as the Bellman price.

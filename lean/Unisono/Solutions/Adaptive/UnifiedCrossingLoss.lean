@@ -428,11 +428,11 @@ theorem weighted_nearbyMisses {v : ℝ} (plan : AdvancePlan v) (A : Finset ℕ) 
 
 /-- Save a minimum step when entering a gap. This pays for the restart
 even if its first position is only fractionally ahead of the previous one. -/
-private def cursor (s : ℝ) (k : ℕ) : ℝ :=
+def cursor (s : ℝ) (k : ℕ) : ℝ :=
   (lastPlayed f (k+1)).getD 0 - if (f k).isSome then 0 else s
 
 include hs hpos hstep in
-private theorem cursor_step (hs1 : s ≤ 1) (k : ℕ) :
+theorem cursor_step (hs1 : s ≤ 1) (k : ℕ) :
     cursor f s k + s ≤ cursor f s (k+1) + (1+s) * missedAt f (k+1) := by
   have hm : (0 : ℝ) ≤ missedAt f (k+1) := Nat.cast_nonneg _
   unfold cursor

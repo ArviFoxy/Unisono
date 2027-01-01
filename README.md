@@ -464,9 +464,18 @@ accounts for the speed limit and the resampler window. A different
 earlier delay or transmission could change the result. An unflagged
 miss might still be unavoidable.
 
+`shortage` bounds misses beyond late slots across callbacks. It uses
+the last callback ending in play and the audio available at each
+subsequent request. The [bound](docs/theorems.md#when-a-shortage-spans-several-callbacks)
+allows slowing down, waiting, replaying and jumping ahead. It covers
+no misses before the first such playback position.
+
 `callbackBill` prices slots already lost to the device deadline.
-`serviceReserve` also counts distinct missed slots forced by the
-buffer test. Both are costs over one speaker's scored window.
+`serviceReserve` adds the miss price times the **larger** of
+`barriers` and `shortage`. Both tests can explain the same misses.
+The evaluator computes both prices with Float arithmetic. Lean proves
+the lower bounds on one speaker's missed-sample cost over the reals.
+Neither price changes the objective or the controller.
 The receiver tests availability and timing on every candidate.
 There is no minimum profitable run length before it can play.
 

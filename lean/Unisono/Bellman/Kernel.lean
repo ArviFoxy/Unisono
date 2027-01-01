@@ -158,15 +158,56 @@ def crossesAbsent (u x : K) (la n frame : Nat) : Bool :=
   let finish := sAdd start (sMul (AlgScalar.ofNat n) (sSub s1 u))
   AlgScalar.le start (AlgScalar.ofNat frame) && AlgScalar.lt (AlgScalar.ofNat frame) finish
 
-/-- Only probe the leading frame of each source block. A positive
-witness is sufficient even without assuming atomic delivery. -/
-def bufferBarrier (u x : K) (la n block : Nat) (held : Nat → Bool) : Bool :=
+/-- The first absent block boundary in the minimum forward sweep.
+Use the same open endpoints as the one-callback test. -/
+def firstBarrier (u x : K) (la n block : Nat) (held : Nat → Bool) : Option Nat :=
   let start := sAdd x (AlgScalar.ofNat la)
   let finish := sAdd start (sMul (AlgScalar.ofNat n) (sSub s1 u))
   let lo := AlgScalar.floorNat start / block
   let hi := AlgScalar.floorNat finish / block
-  (List.range' lo (hi + 1 - lo)).any fun b =>
+  (List.range' lo (hi + 1 - lo)).find? fun b =>
     crossesAbsent u x la n (b * block) && !held (b * block)
+
+/-- Only probe the leading frame of each source block. A positive
+witness is sufficient even without assuming atomic delivery. -/
+def bufferBarrier (u x : K) (la n block : Nat) (held : Nat → Bool) : Bool :=
+  (firstBarrier u x la n block held).isSome
+
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel in
+/-- Remaining behind the first missing frame costs at least the excess
+demand divided by 1+s, where s is the minimum step. Jumping over the
+hole costs at least its length. Stop probing as soon as the two bounds
+agree. A recovered frame ends the hole, even inside a block. -/
+def bufferShortage (u x : K) (la n block : Nat) (held : Nat → Bool) : Nat :=
+  if AlgScalar.le s0 u && AlgScalar.le u s1 then
+    match firstBarrier u x la n block held with
+    | none => 0
+    | some b =>
+      let edge := b * block
+      let pace := sSub s1 u
+      let need := sAdd (sAdd x (AlgScalar.ofNat la)) (sMul (AlgScalar.ofNat n) pace)
+      let slots := ceilSlots (sDiv (sSub need (AlgScalar.ofNat edge)) (sAdd s1 pace))
+      ((List.range' edge slots).takeWhile fun j => !held j).length
+  else 0
+
+/-- Extra misses beyond cumulative late slots, and the last callback
+ending in play (slot, position, total lower count through that slot). -/
+structure BufferScan (K : Type) where
+  extra : Nat := 0
+  anchor : Option (Nat × K × Nat) := none
+  deriving Inhabited
+
+/-- At a callback end keep the best prefix certificate since the anchor.
+Only a new anchor commits that credit for use in a disjoint interval.
+Subtract all deadlines already counted, including those inside this gap. -/
+def BufferScan.step (p : BufferScan K) (u : K) (la block k late : Nat)
+    (held : Nat → Bool) (out : Option K) : BufferScan K :=
+  let extra := match p.anchor with
+    | none => p.extra
+    | some (i,x,paid) => max p.extra (paid + bufferShortage u x la (k-i) block held - late)
+  ⟨extra, match out with
+    | some x => some (k,x,late + extra)
+    | none => p.anchor⟩
 
 /-- A late slot and a witnessed missing frame on a timely callback
 force distinct missed outputs. Count each such miss once. -/
