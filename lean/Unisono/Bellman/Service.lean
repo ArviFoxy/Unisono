@@ -1182,6 +1182,163 @@ theorem forced (hu : 0 ≤ u) (hu' : u < 1) (offers : ℕ → ServiceOffer ℝ)
   have hg := gain_of_forces hf
   exact ((encloses_run hu hu' hg offers pos mem hz run n).advance hu hu' hg (run n)).2 hf
 
+/-- The restart guard includes the target even when startup is still
+possible. The saved balance may shorten the interval on the left. -/
+private theorem includes_target (b : RestartReach ℝ) (t : ℝ) (n : ℕ) :
+    let r := b.restartRange u ctrl t n
+    r.1 ≤ t ∧ t ≤ r.2 := by
+  unfold RestartReach.restartRange
+  cases b.pace.past with
+  | none => exact ⟨le_rfl,le_rfl⟩
+  | some v => exact ⟨min_le_left ..,le_max_left ..⟩
+
+/-- After a silent prefix from m, any last play is at least k-m+1
+steps old. Its unspent allowance can pay for the second attempt. -/
+private theorem after_silence {m : ℕ} {s : ℝ} {b : RestartReach ℝ}
+    (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1) (hm : m < k)
+    (h : Encloses u ctrl m b (some (i,x,v,s)))
+    (ht : o.containsRange (b.restartRange u ctrl o.target (k-m))) :
+    (playSampleStep u ctrl (Position.permits o) o.target (some (i,x,v,s)) k).2.isSome := by
+  obtain ⟨hi,hv,⟨l,r,hp,hl,hr⟩,_⟩ := h.1 i x v s rfl
+  obtain ⟨hf,ha⟩ := h.2 i x v s rfl
+  have hs : Retry.above (RestartReach.lower b.adjacent b.older)
+      (x+q ctrl.gain*v + ((m : ℝ)-i-1)*(1+u)) := by
+    split at ha
+    next he =>
+      rw [he,Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero]
+      exact Retry.lower_left ha
+    exact Retry.lower_right ha
+  obtain ⟨z,hz,hb⟩ := hs
+  let d := PaceEnvelope.radius u ctrl.gain
+  let span := ((k-m+1 : ℕ) : ℝ)
+  let base := max l z
+  let roof := base + span*(1+u) - d
+  let funds := b.funded + span*((1+u)+max 0 ctrl.jumpRefill)
+  have hv' := paceBounds hg hv
+  have hlow : base ≤ x+q ctrl.gain*v + ((m : ℝ)-i-1)*(1+u) := max_le hl hb
+  have hgap : i+1 < k := by omega
+  have hfast : span*(1+u) ≤ ((k-i : ℕ) : ℝ)*(1+u) :=
+    mul_le_mul_of_nonneg_right (Nat.cast_le.mpr (by omega)) (add_nonneg zero_le_one hu)
+  unfold RestartReach.restartRange at ht
+  rw [hp] at ht
+  dsimp only at ht
+  rw [hz] at ht
+  apply (playSampleStep_resume_iff _ _ _ _ _ _ _ _ hgap.ne').mpr
+  refine retry_ok (o := o) (a := min o.target (max roof funds))
+    (z := max o.target (r+d+(1+u))) ht (min_le_left ..) ?_ (le_max_left ..) ?_ ctrl.lagFrames
+  · refine (min_le_right ..).trans (max_le ?_ ?_)
+    · refine le_trans ?_ (le_add_of_nonneg_right (show 0 ≤ jumpRoom ctrl s (k-i) from
+        add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (Nat.cast_nonneg _))))
+      unfold roof span d
+      rw [Nat.cast_add,Nat.cast_one,Nat.cast_sub hm.le,Nat.cast_sub (hi.trans hm).le]
+      linarith only [hlow,hv'.2]
+    · change funds ≤ x+((k-i : ℕ) : ℝ)*(1+u) +
+        (max 0 s + max 0 ctrl.jumpRefill * ((k-i : ℕ) : ℝ))
+      unfold funds
+      unfold span at hfast ⊢
+      rw [Nat.cast_add,Nat.cast_one,Nat.cast_sub hm.le,Nat.cast_sub (hi.trans hm).le] at hfast ⊢
+      linarith only [hf,hfast]
+  · refine (add_le_add ?_ le_rfl).trans (le_max_right ..)
+    unfold d
+    linarith only [hr,hv'.1]
+
+private theorem resolves {m : ℕ} {mem : Option (PlayMemory ℝ)} {b : RestartReach ℝ}
+    (hu : 0 ≤ u) (h : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 → Encloses u ctrl m b mem)
+    (hf : b.resolves u ctrl o (k-m)) :
+    (playSampleStep u ctrl (Position.permits o) o.target mem k).2.isSome := by
+  simp only [RestartReach.resolves,Bool.and_eq_true_iff] at hf
+  obtain ⟨⟨⟨hn,hg⟩,hg'⟩,ht⟩ := hf
+  have hm := show m < k from by have : 0 < k-m := of_decide_eq_true hn; omega
+  have hg₁ : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 := ⟨of_decide_eq_true hg,of_decide_eq_true hg'⟩
+  cases mem with
+  | some p =>
+    obtain ⟨i,x,v,s⟩ := p
+    exact after_silence hu hg₁ hm (h hg₁) ht
+  | none =>
+    let r := b.restartRange u ctrl o.target (k-m)
+    have hb := includes_target (u := u) (ctrl := ctrl) b o.target (k-m)
+    obtain ⟨hn,ha⟩ := guarded (o := o) (lo := r.1) (hi := r.2) ht
+    have hg := ha _ hb.1 hb.2
+    have he : AlgScalar.lt o.target s0 ≠ true := fun he =>
+      (hn.trans hb.1).not_gt (of_decide_eq_true he)
+    simp only [playSampleStep,ite_eq_right he,hg,↓reduceIte,Option.isSome_some]
+
+/-- Replay the feedback enclosure only once. This second counter saves
+its value at interval boundaries and requires no issued positions. -/
+def series (u : ℝ) (ctrl : Playout ℝ) (offers : ℕ → ServiceOffer ℝ) : ℕ → RestartSeries ℝ
+  | 0 => .initial
+  | k+1 =>
+    let b := envelope u ctrl offers k
+    let f := b.pace.forces u ctrl.gain (offers k) || b.forces u ctrl (offers k)
+    (series u ctrl offers k).step u ctrl (offers k) k f (envelope u ctrl offers (k+1))
+
+/-- Each forced slot closes an interval, even just after another close. -/
+private theorem forced_le_series (u : ℝ) (ctrl : Playout ℝ) (offers : ℕ → ServiceOffer ℝ) (n : ℕ) :
+    (∑ k ∈ range n, ((envelope u ctrl offers k).pace.forces u ctrl.gain (offers k) ||
+      (envelope u ctrl offers k).forces u ctrl (offers k)).toNat) ≤ (series u ctrl offers n).count := by
+  induction n with
+  | zero => rw [sum_range_zero]; exact Nat.zero_le _
+  | succ k ih =>
+    rw [sum_range_succ,series]
+    dsimp only [RestartSeries.step]
+    split
+    · exact Nat.add_le_add ih (Bool.toNat_le _)
+    next h =>
+      rw [Bool.or_eq_true_iff,not_or] at h
+      rw [Bool.eq_false_iff.mpr h.1,Bool.toNat_false,add_zero]
+      exact ih
+
+/-- At equality all remaining memory is covered by the saved snapshot.
+If there has been a play since the snapshot the count has slack, and
+the next close can spend it without assuming a play in that slot. -/
+private theorem series_le (hu : 0 ≤ u) (hu' : u < 1)
+    (offers : ℕ → ServiceOffer ℝ) (pos : ℕ → Option ℝ) (mem : ℕ → Option (PlayMemory ℝ))
+    (hz : mem 0 = none)
+    (run : ∀ i, playSampleStep u ctrl (Position.permits (offers i)) (offers i).target (mem i) i =
+      (mem (i+1),pos i)) (n : ℕ) :
+    (series u ctrl offers n).count ≤ ∑ i ∈ range n, (pos i).isSome.toNat := by
+  let paid (k : ℕ) := ∑ i ∈ range k, (pos i).isSome.toNat
+  let valid (k : ℕ) (a : RestartSeries ℝ) :=
+    a.count ≤ paid k ∧ (a.count = paid k → ctrl.gain ∈ Set.Ioc (0 : ℝ) 1 →
+      Encloses u ctrl a.start a.saved (mem k))
+  suffices valid n (series u ctrl offers n) from this.1
+  induction n with
+  | zero => exact ⟨Nat.zero_le _,fun _ hg => encloses_run hu hu' hg offers pos mem hz run 0⟩
+  | succ k ih =>
+    let a := series u ctrl offers k
+    have ha : a.count ≤ paid k := ih.1
+    have hp : paid (k+1) = paid k + (pos k).isSome.toNat := sum_range_succ ..
+    rw [series]
+    dsimp only [RestartSeries.step]
+    split
+    next hf =>
+      refine ⟨?_,fun _ hg => encloses_run hu hu' hg offers pos mem hz run (k+1)⟩
+      change a.count + 1 ≤ paid (k+1)
+      rw [hp]
+      rcases ha.eq_or_lt with he|he
+      · have hs : (pos k).isSome := by
+          rcases Bool.or_eq_true_iff.mp hf with h|h
+          · exact forced hu hu' offers pos mem hz run k h
+          have hb := resolves (o := offers k) (k := k) hu (ih.2 he) h
+          rw [run k] at hb
+          exact hb
+        rw [hs,Bool.toNat_true,he]
+      exact (Nat.succ_le_of_lt he).trans (Nat.le_add_right ..)
+    refine ⟨by rw [hp]; exact ha.trans (Nat.le_add_right ..),?_⟩
+    intro he hg
+    rw [hp] at he
+    cases hs : pos k with
+    | some x =>
+      rw [hs,Option.isSome_some,Bool.toNat_true] at he
+      exact False.elim ((Nat.ne_of_lt (Nat.lt_succ_of_le ha)) he)
+    | none =>
+      have hm := (playSampleStep_props (ctrl := ctrl) hu (Position.permits (offers k))
+        (offers k).target (mem k) k).1
+      rw [run k,hs] at hm
+      rw [show mem (k+1) = mem k from hm]
+      rw [hs,Option.isSome_none,Bool.toNat_false,add_zero] at he
+      exact ih.2 he hg
+
 end Feedback
 
 namespace Cone
@@ -2065,26 +2222,29 @@ theorem forcedAt_command (p : U) (r : Fin R) (k : ℕ)
   exact Feedback.forced hk.speedBound_nonneg hk.speedBound_lt_one (Position.offerAt dep la c hk p r)
     (commandPosition dep la c hk p r) mem hz hr k hf
 
-/-- Take the larger count per speaker. A play forced at a particular
-slot can also witness a completed interval, so the counts can overlap. -/
+/-- The feedback scan keeps all individually forced slots and can
+also certify a play on a longer interval. The independent position scan
+can use the same play, so keep the larger count for each speaker. -/
 def intervals (p : U) (r : Fin R) (n : ℕ) : ℕ :=
   max (scan u (tp).playout.jumpRefill (Position.offerAt dep la c hk p r) n).count
-    (∑ k ∈ range n, (forcedAt dep la c hk p r k).toNat)
+    (Feedback.series u (tp).playout (Position.offerAt dep la c hk p r) n).count
+
+theorem forced_le_intervals (p : U) (r : Fin R) (n : ℕ) :
+    (∑ k ∈ range n, (forcedAt dep la c hk p r k).toNat) ≤ intervals dep la c hk p r n :=
+  (Feedback.forced_le_series u (tp).playout (Position.offerAt dep la c hk p r) n).trans
+    (le_max_right ..)
 
 /-- Both tests certify issued plays before the device deadline check.
 The time cutoff can fall inside a block. -/
 theorem intervals_le (p : U) (r : Fin R) (n : ℕ) :
     intervals dep la c hk p r n ≤
       ∑ i ∈ range n, (commandState dep la c hk p r (i+1)).toNat := by
-  refine max_le ?_ (sum_le_sum fun k _ => ?_)
-  · obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
-    exact scan_le hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
-      (commandPosition dep la c hk p r) mem hz hr n
-  · cases h : forcedAt dep la c hk p r k with
-    | false => exact Nat.zero_le _
-    | true =>
-      change Bool.toNat true ≤ (commandPosition dep la c hk p r k).isSome.toNat
-      rw [forcedAt_command dep la c hk p r k h]
+  obtain ⟨mem,hz,hr⟩ := Pace.offer_run dep la c hk p r
+  exact max_le
+    (scan_le hk.speedBound_nonneg (Position.offerAt dep la c hk p r)
+      (commandPosition dep la c hk p r) mem hz hr n)
+    (Feedback.series_le hk.speedBound_nonneg hk.speedBound_lt_one
+      (Position.offerAt dep la c hk p r) (commandPosition dep la c hk p r) mem hz hr n)
 
 def credit (t : Time) (p : U) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
@@ -2139,7 +2299,7 @@ def coneCount (p : U) (r : Fin R) (n : ℕ) :=
 
 theorem coneCount_le (p : U) (r : Fin R) (n : ℕ) :
     coneCount dep la c hk p r n ≤ intervals dep la c hk p r n := by
-  refine le_trans (sum_le_sum fun k _ => ?_) (le_max_right ..)
+  refine le_trans (sum_le_sum fun k _ => ?_) (forced_le_intervals dep la c hk p r n)
   cases h : coneAt dep la c hk p r k with
   | false => exact Nat.zero_le _
   | true => rw [coneAt_forced dep la c hk p r k h]

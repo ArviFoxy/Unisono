@@ -864,7 +864,45 @@ def advance (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) : 
   let past := lower (hold (a.adjacentOK u d o) a.adjacent) (hold (a.gapOK u d c o) a.older)
   ⟨a.pace.advance u c.gain o, current, past, a.nextFunded u d c o possible⟩
 
+/-- If the receiver has issued nothing since the start of this interval,
+its saved position and jump balance are unchanged. After a gap the retry
+can use every elapsed step, including the step at the start. -/
+def restartRange (a : RestartReach K) (u : K) (c : Playout K) (t : K) (elapsed : Nat) : K × K :=
+  match a.pace.past with
+  | none => (t,t)
+  | some (l,h) =>
+    let d := PaceEnvelope.radius u c.gain
+    let f := sAdd s1 u
+    let span : K := AlgScalar.ofNat (elapsed+1)
+    let base := (lower a.adjacent a.older).elim l (sMax l)
+    let ceiling := sSub (sAdd base (sMul span f)) d
+    let reach := sAdd a.funded (sMul span (sAdd f (sMax s0 c.jumpRefill)))
+    (sMin t (sMax ceiling reach), sMax t (sAdd (sAdd h d) f))
+
+def resolves (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) (elapsed : Nat) :
+    Bool :=
+  decide (0 < elapsed) && AlgScalar.lt s0 c.gain && AlgScalar.le c.gain s1 &&
+    o.containsRange (a.restartRange u c o.target elapsed)
+
 end RestartReach
+
+/-- The snapshot is taken immediately after each certified interval.
+A command guaranteed on the last slot closes the interval just once. -/
+structure RestartSeries (K : Type) where
+  saved : RestartReach K
+  start : Nat
+  count : Nat
+  deriving Inhabited
+
+namespace RestartSeries
+
+def initial : RestartSeries K := ⟨.empty,0,0⟩
+
+def step (a : RestartSeries K) (u : K) (c : Playout K) (o : ServiceOffer K) (k : Nat)
+    (forced : Bool) (next : RestartReach K) : RestartSeries K :=
+  if forced || a.saved.resolves u c o (k - a.start) then ⟨next,k+1,a.count+1⟩ else a
+
+end RestartSeries
 
 /-- A finite replay of the regulator's two attempts. The counter limits
 how long the information injected at a reset is used. Only the proof
@@ -1978,13 +2016,13 @@ many commands, up to a horizon boundary independent of duration. -/
 def crossingSlots (u : K) (heard : Nat) : K :=
   sDiv (AlgScalar.ofNat heard) (sAdd s1 u)
 
-/-- Lower credit for the same service demand from two observations.
-The feedback test already uses the capped demand. First crossings
-prove service against the whole quota, so deduct any quota omitted
-from that demand before comparing the two counts. -/
-def matchedSlots (u : K) (heard forced quota blocks capped : Nat) : K :=
+/-- A forced slot already uses the capped demand. Interval counts and
+first crossings prove service against the whole quota. Return the
+omitted quota before comparing these overlapping certificates. -/
+def matchedSlots (u : K) (heard forced intervals quota blocks capped : Nat) : K :=
   sMax (AlgScalar.ofNat forced)
-    (sSub (crossingSlots u heard) (AlgScalar.ofNat (blocks * quota - capped)))
+    (sSub (sMax (AlgScalar.ofNat intervals) (crossingSlots u heard))
+      (AlgScalar.ofNat (blocks * quota - capped)))
 
 /-- Shift the capture boundary by enough time for delivery and the
 earliest request for any sample in the speaker block. Analysis only. -/

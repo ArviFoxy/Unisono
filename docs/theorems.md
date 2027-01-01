@@ -4890,9 +4890,35 @@ an older position. The times, estimates and buffer contents can all
 be dependent under the joint prior. The test gives up the extra
 plays certified only by the retry.
 
-**Combining the counts.** A forced play can also witness an interval.
-Take the larger count per speaker before averaging. `Service.intervals_le`
-bounds this count by actual issued plays on every prefix. Let I be the
+**Recovery between forced slots.** At the start m of an interval,
+[`RestartSeries`](../lean/Unisono/Bellman/Kernel.lean) saves the feedback
+bounds. Let L be the larger of l and the minimum of the available
+lower bounds a and b. With no earlier command in the interval, the
+last command at i < m still has the same position, velocity and saved
+balance. At k > m the receiver will try a restart. Write n = k − m + 1.
+Then k − i ≥ n. If a previous command is possible, test the band
+
+    [min(y, max(L + n f − d, P + n(f + ρ))), max(y, h + d + f)].
+
+The ordinary ceiling x + (k − i)f is at least L + n f − d. Adding
+available jump balance raises it to at least P + n(f + ρ). The
+minimum restart position x + f is at most h + d + f. Together these
+bounds put either the ordinary attempt or the retry inside the band.
+The target itself handles startup. If the saved bounds rule out any
+previous command, test only the target.
+
+A successful test guarantees one command somewhere in [m, k]. There
+may already have been a command before k. Each such success or forced
+slot counts once and restarts the test from the global bounds at k + 1.
+The proof maintains that the count never exceeds commands issued.
+At equality the saved bounds still contain the current memory, since a
+silent step preserves it. The evaluator starts a scored suffix with the
+bounds after warm-up and zero credit.
+
+**Combining the counts.** `Service.forced_le_intervals` keeps every
+forced slot. The original position scan can overlap the feedback scan,
+so take the larger count per speaker. `Service.intervals_le` bounds
+this count by actual issued plays on every prefix. Let I be the
 liminf per second of the lower integral of the count times M, averaged
 over speakers under the full prior. Every speaker uses the same physical
 cutoff. For every feasible split in the previous section,
@@ -8377,7 +8403,10 @@ in frames, including the L frames in late originals. Let I count the
 commands guaranteed by receiver feedback, J the commands actually
 issued before callback erasure, and U the commands allowed by the
 cache and timing bands when motion constraints are relaxed. These
-sets are nested, so I ≤ J ≤ U.
+sets are nested, so I ≤ J ≤ U. Let D be the
+[disjoint interval count](#counting-service-from-request-inputs).
+It satisfies I ≤ D ≤ J. An interval need not identify which slot
+issued the command, so D cannot replace I in the selected-slot count.
 
 For each of these sets X, let A(X) count selected fresh opportunities
 outside X. Call a route fully charged when it exceeds the cutoff
@@ -8388,12 +8417,12 @@ With h = Hⱼ / (1 + u), use
     C(X)   = min(N m, X + L + A(X) + Z)
     g(X)   = N m − C(X)
     demand = C(I) + N (B − m)
-    credit = W + max(I, h − g(I)).
+    credit = W + max(I, max(D, h) − g(I)).
 
 [`clockRoute_eq`](../lean/Unisono/Bellman/RequestBuffer.lean) adds
 the unused quota g(I) back to both sides. The net service cost in
-slots becomes N B − W − max(I + g(I), h). This takes the stronger
-of the two bounds independently on each route. For example, if
+slots becomes N B − W − max(I + g(I), D, h). This takes the strongest
+bound independently on each route. For example, if
 four commands fill a capped demand of four from a quota of seven,
 six commands inferred from playback cannot earn two more slots of
 credit. Three slots have already been removed from demand.
@@ -8414,16 +8443,30 @@ The evaluator keeps `shortNet` for the old service cost on routes
 within the cutoff. The `credit` column adds `gainShort` and `gainFull`
 to the former credit from distinct playback on fully charged routes.
 The gains measure the reduction in signed cost (due − spare) in
-units/s. In a finite window, `boundary` prices the excess of
-max(I, h − g(I)) over J wherever positive. Playback during the
+units/s. `intervalGain` is the part attributable to D after comparing
+against I + g(I) and h. In a finite window, `boundary` prices the excess
+of max(I, max(D, h) − g(I)) over J wherever positive. Playback during the
 drain can otherwise make an improvement look larger than it is.
 
+For example, run the following command from the repository root.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile HiFi --runs 1 \
+  --seed 4 --warm 40 --history 0 --seconds 12 --drain 3 --windows --trace-levels
+```
+
+The feedback intervals accounted for five extra commands over 24
+speaker-seconds. The signed service charge fell by 0.208333 units/s.
+With seed 0 the intervals accounted for 470 extra commands, but the
+first covers already earned that credit. The charge stayed the same.
+These Float checks compare bounds on identical playback in each run.
+
 **Error from estimating service.** Keep W and the timing charge
-fixed. Replacing the estimate max(I + g(I), h) by J + g(J)
+fixed. Replacing the estimate max(I + g(I), D, h) by J + g(J)
 gives the balance at the actual commands. The excess of the
 estimated signed cost over this balance is at most
 
-    width = P × max(0, Σⱼ (U + g(U) − max(I + g(I), h)))
+    width = P × max(0, Σⱼ (U + g(U) − max(I + g(I), D, h)))
           ≤ P × Σⱼ (U − I).
 
 The opposite error is at most P times the sum of the fixed endpoint
@@ -8433,7 +8476,7 @@ The endpoint error has zero long-run rate.
 
 If Kⱼ counts output slots, width also satisfies
 
-    width ≤ P × max(0, Σⱼ max(Kⱼ, N B) − Σⱼ h).
+    width ≤ P × max(0, Σⱼ max(Kⱼ, N B) − Σⱼ max(D, h)).
 
 The [capacity bound](../lean/Unisono/Bellman/DeadlineBalance.lean)
 absorbs the integrable startup difference between these counts.
@@ -8441,7 +8484,7 @@ absorbs the integrable startup difference between these counts.
 then gives the following inequality under the full prior, with no
 assumed success rate for the receiver.
 
-    limsup E[width] / T + liminf E[P × Σⱼ h] / T ≤ cost of silence.
+    limsup E[width] / T + liminf E[P × Σⱼ max(D, h)] / T ≤ cost of silence.
 
 This controls the error from substituting the service estimate in
 the settled part of `betweenLoss`. It leaves actual coverage and

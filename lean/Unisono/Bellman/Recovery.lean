@@ -404,7 +404,8 @@ theorem combinedCount_le (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
     combinedCount dep la c hk step guide p r n ≤
       ((∑ k ∈ range n, (commandState dep la c hk p r (k+1)).toNat : ℕ) : ℝ) := by
   have hi := intervals_le dep la c hk p r n
-  refine max_le (Nat.cast_le.mpr hi) (credited_le ((le_max_right ..).trans hi) ?_
+  have hf := (forced_le_intervals dep la c hk p r n).trans hi
+  refine max_le (Nat.cast_le.mpr hi) (credited_le hf ?_
     (withheld_claims_le dep la c hk step guide hs p r n))
   rw [← sum_add_distrib,← sum_add_distrib]
   refine sum_le_sum fun k _ => ?_

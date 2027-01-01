@@ -4530,6 +4530,8 @@ structure ServiceAudit where
   selectedExtra : Nat := 0
   scan : ServiceScan Float := {}
   envelope : RestartReach Float := .empty
+  series : RestartSeries Float := .initial
+  seriesPlayed : Bool := false
   cone : Option (Float × Float) := none
   fromCone : Nat := 0
   selectedCone : Nat := 0
@@ -4557,6 +4559,9 @@ structure ServiceAudit where
   credited : Nat := 0
   issued : Nat := 0
   deriving Inhabited
+
+def ServiceAudit.certified (a : ServiceAudit) : Nat :=
+  max a.credited a.series.count
 
 def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R Float)
     (p : DerivedParams Float) (h : Fin H) (st : AlgState (Fin H) R Float) (now : Float)
@@ -4640,11 +4645,19 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         let ready := supplyDeadline cfg.rate cfg.capBlock stamp τ
         claims := claims.add cfg.capBlock j (!cap.kept cfg.capBuffer j || lost) seen (ready < asked)
     if lo ≤ k then
+      -- The proof counts a prefix. Start the scored suffix with a snapshot
+      -- of all possible receiver states, without spending warm-up commands.
+      let prior := if k == lo then ⟨out.envelope,k,0⟩ else out.series
+      let series := prior.step p.knobs.speedBound p.playout o k forced envelope
+      let seen := out.seriesPlayed || played
+      let closed := series.count > prior.count
+      if closed && !seen then
+        throw s!"No command on speaker {r.val} in restart interval [{prior.start},{k}]"
       let buffer ← out.buffer.record cfg p h st handed cap packets lag τ asked (line.time k) fits played
         r line k (syncIsFresh cfg p.knobs h st now)
       let selected := buffer.selected > out.buffer.selected
       out := {out with
-        buffer := buffer
+        buffer := buffer, series, seriesPlayed := !closed && seen
         motionSelected := out.motionSelected + (selected && claim).toNat
         recoverySelected := out.recoverySelected + (selected && recoveryClaim).toNat
         recoveryIdle := out.recoveryIdle + (selected && !played && recoveryClaim).toNat
@@ -5733,7 +5746,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         throw s!"Incomplete window partition for speaker {r.val}, observed={observed}, unseen={unseen}, slots={slots}"
     unless claims.visible ≤ claims.gross && claims.gross ≤ claims.offered && claims.mature ≤ claims.offered &&
         claims.offered ≤ slots && claims.visible ≤ a.service.issued &&
-        max a.service.credited a.service.forced ≤ a.service.issued && a.service.issued ≤ slots &&
+        a.service.certified ≤ a.service.issued && a.service.issued ≤ slots &&
         a.timely ≤ count && a.credit ≤ a.coveredSlots && a.coveredSlots + score.muted ≤ slots &&
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
@@ -7589,6 +7602,13 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
       11 < before.issueLow 0 0 jump early &&
       OfferCone.credited 3 2 (9:Float) == 3 && OfferCone.credited 3 2 (0.5:Float) == 4.5)
     "a restart can use the configured lag, and recovery debt cannot consume certain commands"
+  let waiting : RestartSeries Float := ⟨e0,1,0⟩
+  let retry := waiting.step 0 jump (point 15) 2 false e0
+  check (!e0.resolves 0 jump (point 14) 0 && !e0.resolves 0 jump (point 16) 1 &&
+      retry.count == 1 && retry.start == 3 &&
+      (waiting.step 0 jump (point 15) 2 true e0).count == 1 &&
+      (retry.step 0 jump (point 14) 3 false e0).count == 1)
+    "a retry can spend the elapsed steps once, even if a forced play ends the interval"
   let e1 := e0.advance 0 jump (point 14)
   let e2 := e1.advance 0 jump (point 15)
   let e3 := e2.advance 0 jump (point 19)
@@ -9655,14 +9675,14 @@ def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit
   check (close b.coveredSeconds 1 && b.heardFrames == 1 && a.heardFrames == 3)
     "only first covers count, even across a gap"
   let credit := RequestBuffer.matchedSlots (1/2 : Float)
-  check (close (credit 3 4 7 1 7) 4 && close (credit 9 4 7 1 7) 6 &&
-      close (credit 9 4 7 1 6) 5 && close (credit 9 4 7 1 4) 4)
+  check (close (credit 3 4 4 7 1 7) 4 && close (credit 9 4 5 7 1 7) 6 &&
+      close (credit 9 4 7 7 1 6) 6 && close (credit 3 4 7 7 1 4) 4)
     "the stronger count wins only after subtracting the unused quota"
   -- Six actual commands fill six of seven places. With four forced,
   -- using the raw six again against demand four would overpay by two.
   let demand := RequestBuffer.demand 7 1 4 0 0
   let actual := RequestBuffer.demand 7 1 6 0 0
-  check (demand.toFloat - credit 9 4 7 1 demand == actual.toFloat - 6 &&
+  check (demand.toFloat - credit 9 4 6 7 1 demand == actual.toFloat - 6 &&
       demand.toFloat - RequestBuffer.crossingSlots (1/2 : Float) 9 < actual.toFloat - 6)
     "a decrease in demand and a first cover cannot both pay for the same slot"
   check (close b.first[1]! 0.5 && b.skipped == 2) "first interpolated cover and repeated frames"
@@ -12150,6 +12170,9 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
       let mut gainShort := 0.0
       let mut gainFull := 0.0
       let mut matched := 0.0
+      let mut intervalGain := 0.0
+      let mut spreadSlots := 0.0
+      let mut remaining := 0.0
       let mut boundary := 0.0
       let mut unpaid := 0
       let mut checkDemand := 0
@@ -12166,7 +12189,15 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         let owed := cap + b.blocks * (cfg.capBlock-quota)
         let source := cfg.capBlock*b.blocks
         let h := RequestBuffer.crossingSlots p.knobs.speedBound g.heardFrames
-        let count := RequestBuffer.matchedSlots p.knobs.speedBound g.heardFrames a.forced quota b.blocks cap
+        let value (intervals : Nat) := RequestBuffer.matchedSlots p.knobs.speedBound
+          g.heardFrames a.forced intervals quota b.blocks cap
+        let count := value a.certified
+        intervalGain := intervalGain + (count - value 0)
+        let fresh := a.buffer.selected - a.buffer.stale
+        let optimistic := RequestBuffer.afterProbes paid quota b.blocks a.possible lost
+          (fresh - a.selectedPossible) a.buffer.stale
+        spreadSlots := spreadSlots + ((a.possible + cap).toFloat - (count + optimistic.toFloat))
+        remaining := remaining + ((max g.slots source).toFloat - max a.certified.toFloat h)
         let net := owed.toFloat - count - (if paid then source.toFloat else wire)
         matched := matched + net
         unless cap ≤ b.blocks * quota && owed ≤ source && le a.forced.toFloat count do
@@ -12195,6 +12226,10 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
       let service := unitCost * (demand.toFloat - funds)
       let actual := unitCost * (checkDemand.toFloat - checkFunds)
       let edge := unitCost * boundary
+      let width := unitCost * max 0 spreadSlots
+      let limit := unitCost * max 0 remaining
+      unless le width limit && le (service-credit) (actual+width) && le 0 intervalGain do
+        throw (IO.userError "Interval credit or service error exceeded its allowance")
       let due := ProbeBand.shortfall service clock credit
       let spare := ProbeBand.shortfall credit 0 (service+clock)
       let loose := unitCost * unpaid.toFloat + max 0 (clock-previous)
@@ -12207,7 +12242,8 @@ private def reportClockBalance (label : String) (seed : Nat) (cfg : AlgConfig (F
         s!"full={full} heard={heard} shortNet={fmtF service 6} clock={fmtF clock 6} " ++
         s!"credit={fmtF credit 6} due={fmtF due 6} spare={fmtF spare 6} " ++
         s!"loose={fmtF loose 6} boundary={fmtF edge 6} " ++
-        s!"gainShort={fmtF (unitCost*gainShort) 6} gainFull={fmtF (unitCost*gainFull) 6}")
+        s!"gainShort={fmtF (unitCost*gainShort) 6} gainFull={fmtF (unitCost*gainFull) 6} " ++
+        s!"intervalGain={fmtF (unitCost*intervalGain) 6} width={fmtF width 6} limit={fmtF limit 6}")
       let due := ProbeBand.shortfall service reading credit
       let spare := ProbeBand.shortfall credit 0 (service+reading)
       let loose := unitCost * unpaid.toFloat + max 0 (reading-previous)
@@ -12468,7 +12504,7 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     lost := lost + a.recoveryLost
     recoveryCost := recoveryCost + expense
     recovered := recovered + max certified (a.motionCount.toFloat - allowance)
-    let joint := max a.credited.toFloat (OfferCone.credited a.forced a.extraRecovery expense)
+    let joint := max a.certified.toFloat (OfferCone.credited a.forced a.extraRecovery expense)
     let selected := OfferCone.credited a.selectedForced a.selectedExtra expense
     let unpriced := fresh.toFloat - selected
     unless le a.forced.toFloat joint && le certified joint && le joint a.issued.toFloat &&
@@ -12626,6 +12662,13 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       if o.windows then
         IO.println (s!"ServiceIntervals {label} seed={o.seed+i} speaker={r} " ++
           s!"credited={a.service.credited} issued={a.service.issued} through={a.service.scan.start}")
+        let prior := max a.service.forced a.service.credited
+        let certified := a.service.certified
+        unless a.service.forced ≤ a.service.series.count && certified ≤ a.service.issued do
+          throw (IO.userError "Invalid total for disjoint restart intervals")
+        IO.println (s!"RestartService {label} seed={o.seed+i} speaker={r} prior={prior} " ++
+          s!"added={certified-prior} certified={certified} issued={a.service.issued} " ++
+          s!"unresolved={a.service.issued-certified}")
         let buf := a.service.buffer
         unless buf.freshIdle + buf.stale + a.service.selectedForced ≤ buf.selected do
           throw (IO.userError "Guarded plays and unused slots exceed the selected quota")
@@ -13927,7 +13970,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   let params := deriveParams cfg la weights tkn
   let scale := (max 1 R).toFloat * o.seconds.toFloat
   let intervals (t : Trial) := (t.gaps.map (fun g : OutputGaps =>
-    max g.checked.service.credited g.checked.service.forced)).sum.toFloat / scale
+    g.checked.service.certified)).sum.toFloat / scale
   let advances (t : Trial) := weights.missed * (t.gaps.map OutputGaps.issuedAdvance).sum / scale
   reportRenewalForecast cfg params label
   let frames := params.playout.lagFrames

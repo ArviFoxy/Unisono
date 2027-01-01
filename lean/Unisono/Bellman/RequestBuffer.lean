@@ -1869,11 +1869,13 @@ def clockDemand (j : Fin R) := cap (forced p) j + padN
 
 local notation "heard" j:max => ENNReal.ofReal
   (crossingSlots kn.speedBound (heardFrames dep la c kn p j t))
+local notation "certified" j:max => Service.intervals dep la c hk p j (K p j t)
+local notation "witness" j:max => max (certified j : ℝ≥0∞) (heard j)
 local notation "missingQuota" j:max => (blocks dep t * m - cap (forced p) j : ℕ)
 
 def clockFunds (j : Fin R) : ℝ≥0∞ :=
   ENNReal.ofReal (matchedSlots kn.speedBound (heardFrames dep la c kn p j t)
-    (n (forced p) j) m (blocks dep t) (cap (forced p) j)) + (wireAt t) j p
+    (n (forced p) j) (certified j) m (blocks dep t) (cap (forced p) j)) + (wireAt t) j p
 
 local notation "want" => clockDemand dep la c hk τs cuts t p
 local notation "haveAt" => clockFunds dep la c hk τs cuts t p
@@ -1924,27 +1926,35 @@ private theorem heard_le_commands (j : Fin R) :
   unfold actualAt
   split <;> cases commandPosition dep la c hk p j k <;> simp
 
+/-- The interval count proves commands inside the horizon. Only the
+first-cover count can borrow commands from the following callback. -/
+private theorem witness_le_commands (j : Fin R) :
+    witness j ≤ (n (actual p) j : ℝ≥0∞) + endpoint :=
+  max_le (le_add_right (Nat.cast_le.mpr (Service.intervals_le dep la c hk p j (K p j t))))
+    (heard_le_commands dep la c hk t p j)
+
 private theorem clockFunds_eq (j : Fin R) :
-    haveAt j = max (n (forced p) j : ℝ≥0∞) (heard j - (missingQuota j : ℝ≥0∞)) +
+    haveAt j = max (n (forced p) j : ℝ≥0∞) (witness j - (missingQuota j : ℝ≥0∞)) +
       (wireAt t) j p := by
   unfold clockFunds
   change ENNReal.ofReal (max (n (forced p) j : ℝ)
-    (crossingSlots kn.speedBound (heardFrames dep la c kn p j t) - (missingQuota j : ℝ))) + _ = _
-  rw [ENNReal.ofReal_max,ENNReal.ofReal_sub _ (Nat.cast_nonneg _),ENNReal.ofReal_natCast,
-    ENNReal.ofReal_natCast]
+    (max (certified j : ℝ) (crossingSlots kn.speedBound (heardFrames dep la c kn p j t)) -
+      (missingQuota j : ℝ))) + _ = _
+  rw [ENNReal.ofReal_max,ENNReal.ofReal_sub _ (Nat.cast_nonneg _),ENNReal.ofReal_max,
+    ENNReal.ofReal_natCast,ENNReal.ofReal_natCast,ENNReal.ofReal_natCast]
 
 /-- Returning the unused quota to both sides makes the choice exact.
-The larger credit wins separately for each speaker, even when the two
-certificates disagree on different routes of the same network. -/
+Compare individual slots, disjoint intervals and first covers on
+each route. Only the individual slots also reduce the demand. -/
 theorem clockRoute_eq (j : Fin R) :
     want j + missingQuota j = blocks dep t * B ∧
     haveAt j + (missingQuota j : ℝ≥0∞) =
-      max ((n (forced p) j : ℝ≥0∞) + (missingQuota j : ℝ≥0∞)) (heard j) + (wireAt t) j p := by
+      max ((n (forced p) j : ℝ≥0∞) + (missingQuota j : ℝ≥0∞)) (witness j) + (wireAt t) j p := by
   constructor
   · have h : cap (forced p) j ≤ blocks dep t * m := min_le_left ..
     rw [clockDemand,Nat.add_right_comm,Nat.add_sub_of_le h,← Nat.mul_add,
       Nat.add_sub_of_le (quota_le dep)]
-  rw [clockFunds_eq,add_right_comm,← max_add_add_right,tsub_add_eq_max,max_comm (heard j),
+  rw [clockFunds_eq,add_right_comm,← max_add_add_right,tsub_add_eq_max,max_comm (witness j),
     ← max_assoc,max_eq_left (le_add_left le_rfl)]
 
 private theorem route_payment (j : Fin R) :
@@ -1961,7 +1971,7 @@ private theorem route_payment (j : Fin R) :
     add_right_comm _ ((wireAt t) j p),← add_assoc,← add_assoc]
   refine add_le_add ?_ le_rfl
   rw [← max_add_add_left]
-  refine max_le ?_ (add_le_add (Nat.cast_le.mpr hs) (heard_le_commands dep la c hk t p j))
+  refine max_le ?_ (add_le_add (Nat.cast_le.mpr hs) (witness_le_commands dep la c hk t p j))
   rw [← add_assoc ((blocks dep t * B : ℕ) : ℝ≥0∞),← Nat.cast_add,← Nat.cast_add,← Nat.cast_add]
   unfold clockDemand at hq
   exact le_add_right (Nat.cast_le.mpr (by omega))
@@ -1986,7 +1996,7 @@ private theorem funds_bound :
   refine sum_le_sum fun j _ => ?_
   rw [clockFunds_eq,add_right_comm]
   refine add_le_add (max_le (le_add_right (Nat.cast_le.mpr (hs _ _)))
-    ((tsub_le_self ..).trans ((heard_le_commands dep la c hk t p j).trans
+    ((tsub_le_self ..).trans ((witness_le_commands dep la c hk t p j).trans
       (add_le_add (Nat.cast_le.mpr (hs _ _)) le_rfl)))) ?_
   rw [blockPrice,Nat.cast_mul,mul_comm (blocks dep t : ℝ≥0∞)]
   exact mul_le_mul_right ((sum_le_sum (fun _ _ => Direct.wireCharge_le_one ..)).trans (by simp)) _
@@ -2096,18 +2106,17 @@ def clockError : ℝ≥0∞ × ℝ≥0∞ :=
 local notation "excessAt" => clockError dep la c hk τs cuts
 local notation "widthAt" => serviceWidth dep la c hk τs cuts
 
-/-- Count all distinct first covers at their guaranteed command value.
-This price uses neither a delivery cutoff nor a forecast of service. -/
-def crossingCredit (kn : TightKnobs ℝ) :=
-  unitP * ∑ j, ENNReal.ofReal
-    (crossingSlots kn.speedBound (heardFrames dep la c kn p j t))
+/-- Before subtracting unused quota, either the disjoint intervals or
+the distinct first covers can pay for the same commands. Compare them
+per speaker before averaging, even when the winning test changes. -/
+def serviceEvidence := unitP * ∑ j, witness j
 
-local notation "heardValue" => crossingCredit dep la c t p kn
+local notation "evidence" => serviceEvidence dep la c hk t p
 local notation "capacity" => unitP * (Balance.slotCapacity dep t p : ℝ≥0∞)
 
-private theorem crossing_receipt :
-    debit + heardValue + bill t p ≤ unitP * (Balance.source dep t p : ℝ≥0∞) + paidIn := by
-  rw [crossingCredit,Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc _ _ (∑ j, (wireAt t) j p),
+private theorem evidence_receipt :
+    debit + evidence + bill t p ≤ unitP * (Balance.source dep t p : ℝ≥0∞) + paidIn := by
+  rw [serviceEvidence,Balance.wireBill,roomMean,Balance.unitPrice,← mul_assoc _ _ (∑ j, (wireAt t) j p),
     ← mul_add,← mul_add,← mul_add,Balance.source,Nat.cast_sum,Nat.cast_sum,← sum_add_distrib,
     ← sum_add_distrib,← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
@@ -2134,49 +2143,51 @@ private theorem possible_capacity :
 
 include hR in
 /-- Independent of any classifier for requests. The uncertainty in the
-signed service price can only spend capacity left over after first
-covers. Crossing the same frame twice earns no extra reduction. -/
+signed service price can only spend capacity left over after the
+larger count. Crossing a frame twice earns no extra reduction. -/
 theorem serviceWidth_coverage :
-    width ≤ capacity - heardValue := by
+    width ≤ capacity - evidence := by
   have hu := Balance.unitPrice_ne_top c hR
-  have hx : heardValue ≠ ⊤ := ENNReal.mul_ne_top hu
-    (ENNReal.sum_ne_top.mpr fun _ _ => ENNReal.ofReal_ne_top)
+  have hx : evidence ≠ ⊤ := ENNReal.mul_ne_top hu
+    (ENNReal.sum_ne_top.mpr fun j _ => ne_top_of_le_ne_top
+      (ENNReal.add_ne_top.mpr ⟨ENNReal.natCast_ne_top _,ENNReal.ofReal_ne_top⟩)
+      (witness_le_commands dep la c hk t p j))
   have hy := ENNReal.add_ne_top.mpr
     ⟨ENNReal.mul_ne_top hu (ENNReal.natCast_ne_top (∑ j, want j)),
       funds_finite dep la c hk τs hR cuts t p (possible p)⟩
   refine (signed_mono hx hy ?_).1
   calc
-    _ = (debit + heardValue + bill t p) + unitP * ((∑ j, n (possible p) j : ℕ) : ℝ≥0∞) := by ac_rfl
+    _ = (debit + evidence + bill t p) + unitP * ((∑ j, n (possible p) j : ℕ) : ℝ≥0∞) := by ac_rfl
     _ ≤ unitP * (Balance.source dep t p : ℝ≥0∞) + paidIn +
         unitP * ((∑ j, n (possible p) j : ℕ) : ℝ≥0∞) :=
-      add_le_add (crossing_receipt dep la c hk τs cuts t p) le_rfl
+      add_le_add (evidence_receipt dep la c hk τs cuts t p) le_rfl
     _ ≤ _ := by
       rw [add_right_comm,← add_assoc capacity]
       exact add_le_add (possible_capacity dep la c hk τs cuts t p) le_rfl
 
 include hk in
-private theorem crossing_limit :
-    heardValue ≤ capacity + unitP * extra := by
-  rw [crossingCredit,← mul_add,Balance.slotCapacity,Nat.cast_sum,
+private theorem evidence_limit :
+    evidence ≤ capacity + unitP * extra := by
+  rw [serviceEvidence,← mul_add,Balance.slotCapacity,Nat.cast_sum,
     show extra = ∑ _j : Fin R, endpoint by simp,← sum_add_distrib]
   refine mul_le_mul_right (sum_le_sum fun j _ => ?_) _
-  refine (heard_le_commands dep la c hk t p j).trans (add_le_add (Nat.cast_le.mpr ?_) le_rfl)
+  refine (witness_le_commands dep la c hk t p j).trans (add_le_add (Nat.cast_le.mpr ?_) le_rfl)
   exact le_max_of_le_left ((sum_le_sum (fun _ _ => Bool.toNat_le _)).trans (by simp))
 
 include hR in
-/-- Every unit of sustained first-cover credit removes a unit from
+/-- Every unit of sustained service evidence removes a unit from
 the maximum service approximation error. Both are evaluated on the
 same network law, without an assumption on the playback rate. -/
 theorem serviceWidth_rate_add_coverage :
     (longRun fun s => ∫⁻ w, widthAt s w ∂unifiedMeasure) +
-      Balance.earnedRate (fun s w => crossingCredit dep la c s w kn) ≤
+      Balance.earnedRate (fun s w => serviceEvidence dep la c hk s w) ≤
         (Z).avgExpectedCost unifiedMeasure (W) la c := by
-  let v := fun s w => crossingCredit dep la c s w kn
+  let v := fun s w => serviceEvidence dep la c hk s w
   let k := fun s w => unitP * (Balance.slotCapacity dep s w : ℝ≥0∞)
   have hs (s : Time) (w : U) : widthAt s w + v s w ≤ k s w + unitP * extra := by
     refine (add_le_add (serviceWidth_coverage dep la c hk τs hR cuts s w) le_rfl).trans ?_
     rw [tsub_add_eq_max]
-    exact max_le (le_add_right le_rfl) (crossing_limit dep la c hk s w)
+    exact max_le (le_add_right le_rfl) (evidence_limit dep la c hk s w)
   have he : unitP * extra ≠ ⊤ :=
     ENNReal.mul_ne_top (Balance.unitPrice_ne_top c hR)
       (ENNReal.mul_ne_top (ENNReal.natCast_ne_top _) ENNReal.ofReal_ne_top)
@@ -2337,7 +2348,7 @@ private theorem shortExposure_le (j : Fin R) :
     rw [shortExposure,heardCredit,ite_eq_left hg,ite_eq_left hg,zero_add]
     apply (ENNReal.add_le_add_iff_right (ENNReal.natCast_ne_top (missingQuota j))).mp
     rw [hf',add_right_comm,← Nat.cast_add,hq,add_comm]
-    exact add_le_add (le_max_right ..) le_rfl
+    exact add_le_add ((le_max_right ..).trans (le_max_right ..)) le_rfl
   rw [clockFunds_eq]
   refine le_trans ?_ (add_le_add le_rfl (add_le_add (le_max_left ..) le_rfl))
   simp only [clockDemand,cappedFor,afterProbes,shortExposure,heardCredit,

@@ -644,6 +644,14 @@ erasures.
   and resumption separately. A zero gain disables both feedback tests.
   `credited` takes the larger of `forced` and the interval count per
   speaker because they can cover the same plays.
+* `RestartService` checks for at least one command in the time between
+  forced slots. If the receiver hasn't issued a command in that interval,
+  it still has its old position, speed and jump balance. It can
+  use all the elapsed steps to reach the buffered audio. Each successful
+  check closes the interval and counts one command. `prior` is the
+  previous `PaceEnvelope.credited` count. `added` is the increase over
+  that count. `unresolved` counts commands the receiver issued that
+  the proof hasn't accounted for. See `OutputGaps` for silent samples.
 * `ConeBalance` checks whether the current guard has enough room
   given [earlier offers](docs/theorems.md#counting-service-from-request-inputs).
   Two numbers per speaker summarize the time between requests and
@@ -689,7 +697,7 @@ erasures.
   candidates for which the receiver issued no command. Device deadlines
   are separate.
 
-`service intervals /s` reports that combined count per speaker per second.
+`service intervals /s` reports `RestartService.certified` per speaker per second.
 For complete prefixes, `service comparison /s` prices the credit against
 timing estimated on played frames, speed changes, extra skipped frames
 and late callbacks. The `pace envelope gain` row uses the probe bound
@@ -1121,16 +1129,20 @@ timing](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws).
 
 There is also a [joint test for clock error and playback](docs/theorems.md#paying-for-clock-error-with-playback-on-the-same-route).
 The proof bounds how many playback commands a speaker issued before
-any late callbacks erased them. It uses two counts. The first follows
-from the audio and timing information available to the receiver. The
-second follows from the number of distinct source frames reached
-during continuous playback and the speed limit. The proof takes the
-stronger count on each route after accounting for unused quota. This
-avoids paying twice for the same frame.
+any late callbacks erased them. The receiver's local information can
+guarantee commands at specific slots or somewhere in a longer interval.
+The number of distinct source frames reached during playback and the
+speed limit give a third count. The proof takes the strongest count on
+each route after accounting for unused quota. This avoids paying twice
+for the same frame. `ClockBalance.intervalGain` reports how much extra
+credit the intervals actually earn after this comparison. It can be
+zero even when `RestartService` certifies more commands.
 
 Lean bounds how much this estimate can overstate the service cost.
-Over the full prior, the long-run upper rate of this error plus the
-lower rate of distinct playback credit is at most the cost of silence.
+`ClockBalance.width` measures the error allowance and `limit` bounds
+it using the larger of the interval and distinct playback counts per
+speaker. Over the full prior, the long-run upper rate of the allowance
+plus the lower rate of that combined credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 

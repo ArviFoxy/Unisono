@@ -685,6 +685,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Service.combinedRate_le,
     ``Unisono.Solutions.Tight.Bellman.Service.combinedMutes_le,
     ``Unisono.Solutions.Tight.Bellman.Service.serviceExcessRate_le_combined,
+    ``Unisono.Solutions.Tight.Bellman.Service.forced_le_intervals,
     ``Unisono.Solutions.Tight.Bellman.Service.intervals_le,
     ``Unisono.Solutions.Tight.Bellman.Service.rate_le,
     ``Unisono.Solutions.Tight.Bellman.Service.margin_le,
