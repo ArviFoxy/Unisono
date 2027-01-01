@@ -3526,6 +3526,18 @@ private def timerReceiptGain (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let scale := (n * max 1 R).toFloat
   return (packet,some ⟨gain,base,added/scale,lost/scale,shared/scale⟩)
 
+/-- Only retained state enters this calculation, including on an
+incomplete round. Compare the frozen review against both extreme
+patterns of eligible requests at the two deadlines. -/
+private def receiptReviewRange (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (old st : AlgState (Fin H) R Float) (v : BufferReview Float) : Float × Float :=
+  let f := fun high => reviewSignal v (p.weights.missed * cfg.rate)
+    (receiptEndpoint cfg p old st high)
+  (f false, f true)
+
+private def inReviewRange (lo hi gain tol : Float) : Bool :=
+  lo.isFinite && hi.isFinite && gain.isFinite && lo ≤ gain + tol && gain ≤ hi + tol
+
 /-- Replay only. The receipt table is filled by the transport, including
 coded repairs. An unobserved receipt counts as late only after the
 later test has expired. The event loop stops strictly before limit. -/
@@ -3566,6 +3578,9 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
   let some x := adjusted | return packet ++ " callbackGain=unresolved"
   let frozen := reviewSignal review m x.gain
   let ceiling := reviewCeiling review m x.gain
+  let (lo,hi) := receiptReviewRange cfg p old st review
+  unless inReviewRange lo hi frozen (1e-8*(1+m+x.gain.abs)) do
+    throw "The replayed review lies outside the sender's eligibility limits"
   unless x.gain.isFinite && frozen.isFinite && ceiling.isFinite && frozen ≤ ceiling && ceiling ≤ m &&
       0 ≤ x.added && 0 ≤ x.lost &&
       (x.gain - (x.unavailable + x.added - x.lost + x.shared)).abs ≤ 1e-8*(1+m+x.gain.abs) do
@@ -3674,6 +3689,10 @@ def levelTrace (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
       s!"toProposal={review.toProposal.1} proposalCost={review.toProposal.2} " ++
       s!"toIssued={review.toIssued.1} issuedCost={review.toIssued.2} reviewValue={review.value} " ++
       s!"reviewGain={review.gain predicted} reviewCredit={review.credit price predicted}"
+    let (lo,hi) := receiptReviewRange cfg p old st review
+    let risks := receiptRegrets lo hi
+    msg := msg ++ s!" reviewLo={lo} reviewHi={hi} reviewRobust={min risks.1 risks.2} " ++
+      s!"reviewSignGap={receiptSignGap (review.gain predicted) risks}"
     let worst := timerRegrets predicted current other
     msg := msg ++ s!" keepRegret={worst.1} switchRegret={worst.2} keepGap={timerKeepGap worst} preferProposal={preferProposal worst}"
     msg := msg ++ s!" paceIssued={current} paceProposed={other} paceOpportunity={benefit}"
@@ -7770,6 +7789,12 @@ private def testPrefixGap (check : Bool → String → IO Unit) (close : Float �
   check (receiptChanges (5 : Float) 3 burst split 4 == (3,5,-2) &&
     receiptChanges (5 : Float) 3 (fun _ => true) (fun _ => true) 4 == (0,0,0))
     "one added, one lost and one shared block change the gain, a jointly blocked block cannot"
+  let band := receiptRegrets (-2 : Float) 5
+  check (band == (5,2) && receiptSignGap 0 band == 3 && receiptSignGap 1 band == 0 &&
+      receiptRegrets (-5 : Float) (-1) == (0,5) && receiptRegrets (1 : Float) 4 == (4,0) &&
+      inReviewRange (-2) 5 (-2) 0 && inReviewRange (-2) 5 5 0 &&
+      !inReviewRange (-2) 5 6 0 && !inReviewRange (-2) 5 (-3) 0)
+    "check both limits and the excess regret of keeping on a tie"
   let prices : EvalWeights Float := ⟨0,0,0,0,2⟩
   let cmds := ByteArray.mk #[1,0,0,1,1]
   check ((commandScoreFactor 0 : Float) == 2 && close (commandScoreFactor 1) (4/3))

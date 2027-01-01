@@ -121,6 +121,25 @@ def receiptGain [DecidableEq H] [BEq K] (cfg : AlgConfig H R K) (p : DerivedPara
       sAdd acc (sSub (change i) (change j))) s0
   sAdd g (sDiv add (AlgScalar.ofNat (max 1 R)))
 
+/-- A sender can price the two extremes of nested eligibility before
+any new requests arrive. Use the issued cutoff for the lower endpoint
+and the proposed cutoff for the upper. A single repeated block suffices. -/
+def receiptEndpoint [DecidableEq H] [BEq K] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (upper : Bool) : K :=
+  let lv := if upper then timerProposal cfg p old st else st.levels
+  receiptGain cfg p old st (fun r j _ => decide (j < timerBin p r lv)) 1
+
+/-- Worst missed opportunity of keeping and of switching over a
+signed interval, in that order. A zero endpoint incurs no regret. -/
+def receiptRegrets (lo hi : K) : K × K :=
+  (sMax s0 hi, sMax s0 (sNeg lo))
+
+/-- Cost of choosing the forecast sign in excess of the better robust
+choice. Ties in the forecast keep the issued command. -/
+def receiptSignGap (x : K) (risks : K × K) : K :=
+  let paid := if AlgScalar.lt s0 x then risks.2 else risks.1
+  sSub paid (sMin risks.1 risks.2)
+
 /-- Marginal service value relative to treating every block as unavailable.
 Prices are per block before averaging. The three entries separate service
 gained, service lost and the signed change in timing credit on shared service. -/

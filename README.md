@@ -1528,6 +1528,22 @@ deadlines. Raising the delay requires building a larger buffer.
 The sender compares the predicted gain with the estimated cost
 of that transition. It limits how fast the buffer can drain.
 
+At a timer commitment, `reviewLo` and `reviewHi` bound the gain of
+the proposed buffer from the sender's perspective. Keep the forecast
+of later rounds fixed and let the coming round's packets and requests
+vary. For each speaker, anything eligible at the shorter deadline is
+also eligible at the longer one. The sender can therefore compute
+both limits before the round starts. With `--windows`, compare them
+with `callbackReview` after the round resolves.
+
+If both limits favor the same command, no eligible delivery pattern
+can make the other one better in this comparison. Otherwise
+`reviewRobust` gives the smaller worst-case loss of the two choices.
+`reviewSignGap` is the extra worst-case loss for following the sign
+of `reviewGain`, keeping the issued buffer on a tie. Both are weighted
+costs per speaker-second. The [two-deadline bound](docs/theorems.md#what-the-sender-can-rule-out)
+leaves the actual effect on future playback open.
+
 Compare `rawScore + fee` with `groupSilence` for the whole group.
 The earlier `nominalSilence` field is per speaker. `deferredFill`
 is the amount restored in the window accounting to cover the full

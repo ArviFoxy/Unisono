@@ -2746,6 +2746,122 @@ bounds the aggregate contribution of the clipped receipt signal by
 long-run comparison. A small error on the delivery signal alone
 does not establish a small continuation error.
 
+#### What the sender can rule out
+
+A sender deciding whether to increase a buffer faces an asymmetric risk.
+The extra delay can make a late block usable. It cannot make a block
+that already met the shorter deadline arrive too late. This statement
+applies to the two deadline tests on the same requests. Changing the
+command can also change later playback.
+
+Let i be the issued bin, j the proposal and m the net miss price
+defined above. Both m and the fraction of unavailable blocks decrease
+weakly as the deadline increases. Their product is the service bill.
+[`gain_range`](../lean/Unisono/Bellman/RunEstimate.lean) bounds the
+difference of the two bills separately for every speaker.
+
+| Change | Least difference | Greatest difference |
+| --- | ---: | ---: |
+| Longer deadline, i < j | 0 | m(i) |
+| Unchanged bin | 0 | 0 |
+| Shorter deadline, j < i | −m(j) | 0 |
+
+Average across speakers and restore the fixed costs, including motion.
+The sender computes each endpoint with [one synthetic block](../lean/Unisono/Bellman/Kernel.lean).
+Declare it unavailable below the issued bin for the lower bound and
+below the proposed bin for the upper bound. These are extremes over
+nested deadline tests. They need not occur in the prior.
+
+Write [l,u] for the resulting interval after the chosen review and
+clipping. Its width is at most M, the nominal miss price per speaker
+per second. The sender knows both limits before the next round.
+`signal_range` puts the actual replay gain Y inside the interval.
+`response_range` puts its conditional mean Q there almost surely.
+These statements hold for every window length, even if the evaluator
+has yet to observe the entire round.
+
+Keeping the command can lose at most a = max(0,u). Switching can lose
+at most b = max(0,−l). The smaller worst regret is min(a,b), at most
+half the interval width. `sign_regret_range` bounds the error in
+`price_split` by that amount plus the extra worst regret of following
+the forecast sign. At exposure α across a horizon, `sign_regret_sum`
+bounds the first part by αM/2 and retains the second at the decisions
+that incurred it. `keep_sum` gives the corresponding bound for always
+keeping the issued command. Worst regret can greatly exceed expected
+loss. The controller does not switch buffers on this test.
+
+The replay can exploit information absent at commitment. Write x⁺
+for max(0,x). On an interval crossing zero, the straight line through
+(l,0) and (u,u) bounds x⁺ from above. Its slope is observable, so
+replacing Y by Q preserves the expected height of the line. Its largest
+distance from x⁺ is −lu/(u−l). On an interval of one sign x⁺ is
+already linear. This yields the bounds in `hindsight_le`.
+
+    0 ≤ E[Y⁺] − E[Q⁺] ≤ E[min(a,b,(u−l)/4)]
+
+Across any number of reviews, `budget_le_projected` limits the extra
+price of using replay instead of the conditional mean to αM/4.
+The sender's own forecast error is separate. `between_le_sender` also allows charging the observable
+a before any replay. `budget_le_sender` and `senderBudget_le` place
+this payment between the replay price and αM. `excess_le_sender`
+carries it to the full-prior long-run comparison. The cost of actual
+continuations outside the receipt calculation remains open.
+
+For example, run `--proof-prior --profile Live --seed 0 --runs 1
+--history 0 --warm 0 --seconds 24 --drain 3 --price-epoch 1`.
+The proposal at 10.011 s raises both delays from 168.2 to 231.2 ms.
+On the original requests it adds no eligible blocks. The review
+forecast is −574.65 per speaker-second and the replay gives −731.75.
+In the paired playback the larger buffer costs an additional 170.77
+per speaker-second over the full 24 seconds, including 103.02 extra
+silent output slots per speaker-second. The skipped count is unchanged.
+
+To see the limits on the same decision, replace `--price-epoch 1`
+with `--windows --trace-levels`. The interval [−731.75, 46930.44]
+allows a large benefit if many blocks become usable in the extra
+63 ms. Choosing by worst regret would pay to build that buffer.
+This single simulated draw illustrates why the probability of
+recovering those blocks matters.
+
+The reverse error also occurs. In the LipSync replay on seed 2,
+the decision at 30.054 s compares 72.2 with 80 ms. The longer delay
+adds no eligible blocks on the original requests. Even
+`callbackCeiling` is negative (−24.65 per speaker-second of the
+decision round). Changing that command and resuming normal control
+saves 31.93 silent slots per speaker-second and lowers the total cost
+by 31.53 per speaker-second of the 22-second window. Reproduce this
+case with `--proof-prior --profile LipSync --seed 2 --runs 1 --history 0
+--warm 30 --seconds 22 --drain 3 --price-epoch 3`. The ceiling applies
+to the two-command review. The full cost of changing playback must
+still enter the continuation comparison.
+
+The earlier command on the same seed shows why the time horizon
+matters. At 20.048 s the proposal raises both delays from 72.2 to
+96.8 ms. With `--warm 20 --price-epoch 2`, the paired gain per
+speaker-second is −72.91 at `--seconds 10` and +12.81 at
+`--seconds 32`. The two runs agree on the decision, its forecast
+and its request replay. A correct sign over the first round can
+still leave a large error in the continuation.
+
+To check both signs, we used `--history 0 --warm 40 --seconds 12
+--drain 3 --windows --trace-levels` with the proof prior. We used
+HiFi seeds 0, 29, 47 and 57, LipSync, Monitor, Stage and Video seeds
+0 through 7, and HiFi seeds 0 through 31 with `--net-tilt 3`.
+For every resolved review with a nonzero endpoint at printed precision,
+we changed only that timer command with `--price-epoch N`. Scoring
+started at 10 × N seconds and ended at 52 seconds, with unchanged seeds,
+history, tilt and drain.
+
+| Test | Decisions | Issued command cheaper | Forecast sign correct | Request replay sign correct |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary draws | 11 | 5 | 5 | 9 |
+| High-delay draws | 23 | 22 | 22 | 22 |
+
+The last column uses future information. The forecast sign need not
+agree with the command the controller issued. These are overlapping
+windows and selected decisions, including several from one LipSync
+draw. The counts do not estimate a population error rate.
+
 #### Pricing the option to wait
 
 Fix the same two commands and the same switching rules as in
