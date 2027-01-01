@@ -1150,8 +1150,15 @@ the outstanding charge remains open.
 The [receiver timing test](docs/theorems.md#paying-for-timing-from-receiver-estimates)
 uses the delay estimate and uncertainty at each first crossing for
 synchronization, latency and target tracking. `ReadingPrice` shows
-those three charges. `ReadingBalance` combines them with delivery
-and playback credit on the same draw. They are proof allowances.
+those three charges separately. Their worst cases can disagree about
+when the same speaker played a frame. `JointReading` prices all three
+at the same two delays for each pair of speakers. It checks the four
+corners of their delay intervals and keeps the smaller of the two
+room bounds on each frame. A speaker playing alone still pays delay
+and tracking. `ReadingBalance` combines the resulting timing charge
+with delivery and playback credit on the same draw. Lean proves that
+the unpaid rate can only fall and the credit rate can only rise.
+These are proof allowances calculated offline.
 Read `Playback` and `OutputGaps` for the actual score and silent slots.
 
 `ClockMidpoint` checks how much the receiver can infer from timestamps

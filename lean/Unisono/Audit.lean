@@ -868,6 +868,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.clockBalance_error,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.clockError_rate,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.clockBalance_le,
+    ``Unisono.Solutions.Tight.Bellman.RequestBuffer.reading_rates_le,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.clockCost_le,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.unconfirmedFresh_le_motion,
     ``Unisono.Solutions.Tight.Bellman.RequestBuffer.clockCost_le_motion,
@@ -1942,6 +1943,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Readout.refinedSpread_sq,
     ``Unisono.Solutions.Tight.Bellman.Readout.refinedSpread_rate_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.refined_spread_le,
+    ``Unisono.Solutions.Tight.Bellman.Readout.readingPrefix_le,
+    ``Unisono.Solutions.Tight.Bellman.Readout.reading_rate_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.reading_split,
     ``Unisono.Solutions.Tight.Bellman.Readout.estimation_error,
     ``Unisono.Solutions.Tight.Bellman.Readout.error_in_price,
@@ -2081,6 +2084,10 @@ run_cmd do
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.recenter_max,
+    ``Unisono.Solutions.Tight.Bellman.Readout.PairPrice.worst_isGreatest,
+    ``Unisono.Solutions.Tight.Bellman.Readout.Room.charge_eq,
+    ``Unisono.Solutions.Tight.Bellman.Readout.Room.bill_le,
+    ``Unisono.Solutions.Tight.Bellman.Readout.delayRange_residual,
     ``Unisono.Solutions.Tight.Bellman.Channel.logMeanOdds,
     ``Unisono.Solutions.Tight.Bellman.Channel.weightedPhaseMean,
     ``Unisono.Solutions.Tight.Bellman.Transit.Gates.longest_clip,

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Timing
+public import Unisono.Bellman.PairTiming
 public import Unisono.Bellman.Forecast
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightMeasurable
@@ -544,17 +544,6 @@ private theorem tracking_le (hR : 0 < R) (i : ℕ) :
     rw [← sq_abs]
     exact pow_le_pow_left₀ (abs_nonneg _) (at_play dep la c hk p j ht).2.2 _
 
-omit [DecidableEq H] [Fintype H] pop in
-private theorem mean_le_rms (hR : 0 < R) (x : Fin R → ℝ) :
-    (R : ℝ)⁻¹ * ∑ j, x j ≤ rms x := by
-  have hr : (0 : ℝ) < R := by exact_mod_cast hR
-  have h := sum_mul_sq_le_sq_mul_sq univ (fun _ : Fin R => (1 : ℝ)) x
-  simp only [one_mul,one_pow,sum_const,card_univ,Fintype.card_fin,nsmul_eq_mul,mul_one] at h
-  refine le_of_sq_le_sq ?_ (Real.sqrt_nonneg _)
-  rw [mul_pow,rms_sq]
-  refine (mul_le_mul_of_nonneg_left h (sq_nonneg _)).trans_eq ?_
-  rw [sq, mul_assoc, ← mul_assoc (R : ℝ)⁻¹ (R : ℝ),inv_mul_cancel₀ hr.ne',one_mul]
-
 private theorem latency_le (hR : 0 < R) (i : ℕ) :
     (W).latencyCost F i ≤ ENNReal.ofReal (matchedDelay dep la c hk p i) := by
   have hr : (0 : ℝ) < R := by exact_mod_cast hR
@@ -772,11 +761,6 @@ The two ratios are free analysis parameters, independent of the policy. -/
 def deviceRate (a b : ℝ) : ℝ≥0∞ :=
   ENNReal.ofReal (deviceCharge ws a b (Real.sqrt B))
 
-private def deviceBill (a b x : ℝ) : ℝ≥0∞ :=
-  c.sync * (ENNReal.ofReal (1 + a) * ENNReal.ofReal (x ^ 2)) +
-    c.latency * ENNReal.ofReal x +
-    c.tracking * (ENNReal.ofReal (1 + b) * ENNReal.ofReal (x ^ 2))
-
 include hk in
 private theorem device_bill_bound (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) :
     Charge dep (fun ω i => deviceBill c a b (D ω i)) (deviceCharge ws a b (Real.sqrt B)) := by
@@ -882,16 +866,13 @@ theorem refined_spread_le (hR : 0 < R) (i : ℕ) :
 
 /-- The receiver's estimates and uncertainty at each first crossing.
 The common center, coverage and source target are for scoring only. -/
-def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
+def separateBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
   let z := readingCharges ws a b ((refinedSpread dep la c hk p i)^2)
     (late dep la c hk p i) ((tracking dep la c hk p i)^2)
   ENNReal.ofReal z.1 + ENNReal.ofReal z.2.1 + ENNReal.ofReal z.2.2
 
-def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
-  (unifiedWorld dep ω).accruedFrames (readingBill dep la c hk ω a b) T
-
-private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
-    bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
+private theorem separate_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
+    bill dep la c kn p i ≤ deviceBill c a b (D p i) + separateBill dep la c hk p a b i := by
   have hs := (refined_spread_le dep la c hk p hR i).trans (ProbeBand.split_square ha _ _)
   have ht := (tracking_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
     (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).2.2) (fun j => (atFrame p j i).2.2)
@@ -912,6 +893,94 @@ private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < 
     ENNReal.ofReal_mul (hr ha), ENNReal.ofReal_mul (hr hb)]
   simp only [ENNReal.ofReal_coe_nnreal, mul_add, deviceBill]
   ac_rfl
+
+def heardRange (i : ℕ) (j : Fin R) : Option (ℝ × ℝ) :=
+  ((W).playTime F j i).map fun _ =>
+    let raw := (point p j i).getD (0,0)
+    delayRange raw (((adjusted j) i).getD raw)
+
+private theorem range_residual (i : ℕ) (j : Fin R) :
+    ∃ e, |e| ≤ dev j p i ∧ PairPrice.fits (heardRange dep la c hk p i j)
+      (((W).latency F j i).map (· - e)) := by
+  have hd : 0 ≤ dev j p i := by unfold deviceRead; positivity
+  unfold World.latency heardRange
+  cases ht : (W).playTime F j i with
+  | none => exact ⟨0, by rw [abs_zero]; exact hd, trivial⟩
+  | some t =>
+    obtain ⟨z,u,he,hz⟩ := error dep la c hk p j ht
+    obtain ⟨y,v,hs,hy⟩ := adjusted_error dep la c hk p j ht
+    simp only [he,hs,Option.getD_some,Option.map_some]
+    exact delayRange_residual hd hz hy
+
+/-- Minimize once per source frame. The pair bound and the common
+center bound use exactly the same separate device charge. -/
+def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
+  let old := separateBill dep la c hk p a b i
+  if 2 ≤ R then min old (ENNReal.ofReal (Room.bound c a b ((W).target i)
+    (heardRange dep la c hk p i))) else old
+
+private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
+    bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
+  have old := separate_bill_le dep la c hk p hR ha hb i
+  simp only [readingBill]
+  split
+  · next hr =>
+    choose e hd he using range_residual dep la c hk p i
+    rw [← min_add_add_left]
+    exact le_min old (Room.bill_le c (W) (F) i hr ha hb _ _ e hd he)
+  exact old
+
+def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
+  (unifiedWorld dep ω).accruedFrames (readingBill dep la c hk ω a b) T
+
+/-- Both tests use the same heard frames, even for a partially
+covered block or an output erased by a late callback. -/
+theorem readingPrefix_le (a b T : ℝ) :
+    readingPrefix dep la c hk a b T p ≤
+      (W).accruedFrames (separateBill dep la c hk p a b) T := by
+  refine (W).accruedFrames_mono (fun i => ?_) T
+  simp only [readingBill]
+  split
+  · exact min_le_left ..
+  exact le_rfl
+
+/-- A uniform finiteness bound for the receiver charge. Only the
+target requires a prior moment. The controller comparison instead
+uses the joint price and service credit on each realized prefix. -/
+theorem reading_rate_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) :
+    (longRun fun T => ∫⁻ ω, readingPrefix dep la c hk a b T ω ∂unifiedMeasure) ≤
+      ENNReal.ofReal ((c.sync : ℝ) * (1 + 1/a) * (ceiling)^2 + (c.latency : ℝ) * (ceiling) +
+        (c.tracking : ℝ) * (1 + 1/b) * ((ceiling) + E * Real.sqrt (targetCenteredSq 0))^2) := by
+  have hm := add_nonneg (add_nonneg hk.maxLat_pos.le hk.lqrClampDur_pos.le)
+    (cap_nonneg dep la c (kn := kn))
+  have hc : FrameBound dep (fun _ _ => ceiling) (ceiling) :=
+    FrameBound.static hm (by rw [lintegral_const,measure_univ,mul_one])
+  have ht := hc.add (target_bound dep) (fun _ => measurable_const)
+  have hs : 0 ≤ (c.sync : ℝ) * (1 + 1/a) := by positivity
+  have hr : 0 ≤ (c.tracking : ℝ) * (1 + 1/b) := by positivity
+  have sq := Charge.of_sq ht (fun i =>
+    measurable_const.add ((unifiedWorld_measurableWorld dep).target i).abs)
+  have capCharge := (((Charge.const (dep := dep) (sq_nonneg (ceiling))).scale hs).add
+    ((Charge.const (dep := dep) hm).scale c.latency.coe_nonneg)).add (sq.scale hr)
+  refine le_trans ?_ capCharge.bound
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right
+    (lintegral_mono fun ω => (readingPrefix_le dep la c hk ω a b T).trans ?_) _)
+  refine (unifiedWorld dep ω).accruedFrames_mono (fun i => ?_) T
+  have h := fun j => term_bounds dep la c hk ω j i
+  have hsync : (refinedSpread dep la c hk ω i)^2 ≤ (ceiling)^2 := by
+    rw [refinedSpread_sq]
+    refine (mul_le_of_le_one_left (le_min (sq_nonneg _) (sq_nonneg _))
+      (ProbeGrid.syncShare_mem _).2).trans ?_
+    exact (min_le_left ..).trans (rms_le hR (fun j => (h j).1))
+  change ENNReal.ofReal ((c.sync : ℝ) * ((1 + 1/a) * 1) * _) +
+    ENNReal.ofReal ((c.latency : ℝ) * _) +
+    ENNReal.ofReal ((c.tracking : ℝ) * ((1 + 1/b) * 1) * _) ≤ _
+  rw [mul_one, mul_one, ENNReal.ofReal_mul hs, ENNReal.ofReal_mul c.latency.coe_nonneg,
+    ENNReal.ofReal_mul hr]
+  exact add_le_add (add_le_add
+    (mul_le_mul_right (ENNReal.ofReal_le_ofReal hsync) _)
+    (mul_le_mul_right (ENNReal.ofReal_le_ofReal (mean_le hR (fun j => (h j).2.1))) _))
+    (mul_le_mul_right (ENNReal.ofReal_le_ofReal (rms_le hR (fun j => (h j).2.2))) _)
 
 /-- On every prefix the receiver price and a measurable device charge
 cover all three timing terms. Only the latter is averaged separately. -/

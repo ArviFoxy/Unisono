@@ -8613,8 +8613,8 @@ clock stretch of the adjusted estimate. Recompute m and S for
 the adjusted readings. Compare the **room averages** of S from
 the two estimates on each frame and take the smaller one.
 Each calculation uses a single common center for the room.
-Latency and tracking retain the original reading. The proof
-accounts for device error separately in both calculations.
+In this first bound latency and tracking retain the original reading.
+The proof accounts for device error separately in both calculations.
 `refinedSpread_sq` gives the per-frame formula and
 `refinedSpread_rate_le` bounds its full-prior long-run rate
 by the previous finite rate. Neither the controller nor the
@@ -8630,8 +8630,8 @@ For any a, b > 0, [`Readout.reading_split`](../lean/Unisono/Bellman/Readout.lean
 splits the three timing costs into a device charge with a full-prior
 rate bound D and a charge Qₜ on the same prefix as the playback credit.
 
-    D  = c.sync × (1 + a) d² + c.latency × d + c.tracking × (1 + b) d²
-    Qₜ = c.sync × (1 + 1/a) Sₜ + c.latency × Aₜ + c.tracking × (1 + 1/b) Tₜ
+    D = c.sync × (1 + a) d² + c.latency × d + c.tracking × (1 + b) d²
+    Qₜ,separate = c.sync × (1 + 1/a) Sₜ + c.latency × Aₜ + c.tracking × (1 + 1/b) Tₜ
 
 For example, splitting (x + y)² into (1 + a)x² + (1 + 1/a)y²
 adds (a x − y)²/a. Here x is the frame's RMS device error allowance
@@ -8641,6 +8641,47 @@ own ratio b. The device term has a duration-weighted second-moment
 bound, so its accumulated expectation grows at most linearly in
 the long-run comparison. A particular draw can have larger device
 errors than the prior rate bound D allows on average.
+
+**One delay per listener in each pair.** Maximizing latency and
+tracking separately can put the same speaker at opposite ends of
+its delay interval. A second bound uses both readings for all three
+terms. Intersect the two intervals for each listener. If they are
+disjoint, use the larger lower endpoint as a singleton.
+[`delayRange_residual`](../lean/Unisono/Bellman/PairTiming.lean)
+proves that subtracting one signed error within the device allowance
+puts the true delay in the resulting interval, even in this last case.
+The proof uses the same error for that speaker in every pair. The
+variance identity bounds the contribution of all those errors by
+the same room mean square used in D.
+
+For R ≥ 2, let x and y range over the two listeners' intervals.
+For each unordered pair compute
+
+    B(x)   = [c.latency × max(0, x) + c.tracking × (1 + 1/b) × (x − L)²] / [R(R − 1)]
+    P(x,y) = c.sync × (1 + 1/a) × (x − y)² / R² + B(x) + B(y).
+
+With one listener use just B for that listener. With neither use
+zero. [`Room.charge_eq`](../lean/Unisono/Bellman/PairTiming.lean)
+counts every B exactly R − 1 times, including pairs with an absent
+peer. The synchronization term counts only pairs that heard the frame.
+
+P is convex in each delay separately. [`PairPrice.worst_isGreatest`](../lean/Unisono/Bellman/PairTiming.lean)
+proves the maximum over the two intervals is attained at one of the
+four corners. For example, with both intervals [0, 2], L = 2 and unit
+coefficients on all three terms in P, the corner costs are 8, 10, 10
+and 4. Maximizing the three terms separately gives 16. The interval
+calculation says nothing about the probability of a particular corner.
+
+For each frame sum the pair maxima, then take the smaller of that
+sum and the separate room bound. Different pairs can require conflicting
+delays for a shared listener, so the pair sum can be larger. With one
+speaker keep the separate bound. Weight these minima by capture
+duration and sum to obtain Qₜ. [`Readout.reading_rate_le`](../lean/Unisono/Bellman/Readout.lean)
+gives a coarse finiteness bound using the receiver guard, clock error
+cap and prior second moment of the target. [`RequestBuffer.reading_rates_le`](../lean/Unisono/Bellman/RequestBuffer.lean)
+proves the expected long-run debit cannot increase and the credit
+cannot decrease when replacing Qₜ,separate by Qₜ. No strict gain is
+assumed. The extra work is quadratic in R in the offline evaluator.
 
 Use Qₜ in place of Q in `clockBalance` above. Let U_read and V_read
 be the resulting upper rate of `due` and lower rate of `spare`.
@@ -8685,37 +8726,54 @@ To compare the tests, include the matching unpaid cost and spare credit
 in each. A positive budget alone does not establish that the new
 bound is tighter or that the controller beats silence.
 
-To check the cases that previously had no positive budget, use
-the deadline and gate above on seeds 0 through 7 for each of LipSync,
-Monitor, Video and Stage. For example, run
+Use the deadline above and gate 2/7 on seeds 0 through 7 for each
+profile. For example, run
 
 ```sh
 lean/.lake/build/bin/unified-eval --proof-prior --profile Video \
   --warm 40 --history 0 --seed 0 --runs 1 --seconds 12 --drain 3 --windows
 ```
 
-`ReadingPrice` gives Qₜ per second. `ReadingBalance` applies it to
-the same service and playback events as `ClockBalance`. Compare
-the **measured silent fraction** from `OutputGaps` with the unpaid
-charge. These finite draws do not estimate the long-run error with
-a known precision.
+`ReadingPrice` reports the three terms of the separate charge.
+`JointReading` compares that total with Qₜ per second.
+`ReadingBalance` applies Qₜ to the same service and playback events
+as `ClockBalance`. Compare the **measured silent fraction** from
+`OutputGaps` with the unpaid charge. These finite draws do not
+estimate the long-run error with a known precision.
 
-| Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
-|---|---:|---:|---:|---:|---:|---:|
-| LipSync | 5/8 | 265,890 | 2.885% | 276 | 0 | 0 |
-| Monitor | 8/8 | 311,318 | 3.378% | 12 | 202.73 | 1,189.28 |
-| Video | 7/8 | 300,137 | 3.257% | 11 | 0 | 0 |
-| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,428.74 | 6,583.88 |
+The table gives means in cost units per second. Both calculations
+use the same playback, service charge and credit on every draw.
 
-Taking the stronger count on each route lowered mean due from
-223.96 on Monitor and 2,458.70 on Stage. The finite-window allowance
-was zero on all 32 draws at these settings. The playback scores and
-silent counts were unchanged.
+| Profile | Separate timing | Combined timing | Due with separate timing | Due with combined timing |
+|---|---:|---:|---:|---:|
+| Unit | 2.060 | 2.059 | 0 | 0 |
+| HiFi | 2,835.504 | 2,626.781 | 0 | 0 |
+| Live | 828.745 | 780.385 | 0 | 0 |
+| LipSync | 794.552 | 730.270 | 0 | 0 |
+| Monitor | 3,456.341 | 3,280.169 | 192.850 | 180.306 |
+| Video | 1,108.858 | 827.541 | 0 | 0 |
+| Smooth | 828.095 | 779.718 | 0 | 0 |
+| Stage | 10,827.444 | 10,407.264 | 2,418.901 | 2,405.743 |
+
+The timing charge fell in all 64 replays. On Stage, the mean fell by
+420.18 units/s, yet the mean unpaid cost fell by just 13.16 units/s.
+Only seeds 2, 4 and 7 had any cost left to pay. The larger savings
+on the other draws increased spare credit. The proof uses both rates.
+
+| Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Maximum due/s |
+|---|---:|---:|---:|---:|---:|
+| Unit | 3/8 | 93,801 | 1.018% | 32,012 | 0 |
+| HiFi | 4/8 | 80,270 | 0.871% | 63 | 0 |
+| Live | 5/8 | 259,441 | 2.815% | 271 | 0 |
+| LipSync | 5/8 | 265,890 | 2.885% | 276 | 0 |
+| Monitor | 8/8 | 311,318 | 3.378% | 12 | 1,164.94 |
+| Video | 7/8 | 300,137 | 3.257% | 11 | 0 |
+| Smooth | 5/8 | 259,425 | 2.815% | 274 | 0 |
+| Stage | 8/8 | 348,876 | 3.786% | 22 | 6,526.01 |
 
 Each profile reuses the same eight worlds. The denominator pools
-both speakers over those worlds. Seed 0 contributes most of the
-silent slots in every row. All four profiles beat silence on each
-replay, even though some draws have long audible gaps.
+both speakers over those worlds. All eight profiles beat silence on
+each replay, even though some draws have long audible gaps.
 
 For Video on seed 0, 263,709 of 1,151,995 output slots were silent
 (22.89%). The longest gap was 133,195 slots, about 2.77 seconds at
@@ -8728,16 +8786,18 @@ Here `SlotChoice` found no single replacement that would have turned
 a silent slot into a play with zero misses given the preceding state.
 This leaves open whether earlier buffering or transmission decisions
 could have prevented the gap. Both routes were already charged in
-full. Playback earned 36,980.52 units/s of credit against 547.69
-units/s of timing charges, leaving zero due even on this poor draw.
+full. Playback earned 36,983.96 units/s of credit. The timing charge
+fell from 547.69 to 429.95 units/s, leaving zero due in both cases
+even on this poor draw.
 
 The listener count matters in the tails. Repeat the warmed run with
 `--profile HiFi --seed 14 --net-tilt 3 --transit-us 2000000`.
 One speaker lacked fresh synchronization throughout the window.
 The other missed one slot and skipped 280 source frames.
-The receiver part of the sync charge is zero with h because no
-pair played together. Latency and tracking still cost 10.23 and
-222.65 units/s in the calculation.
+No pair played together, so the receiver part of the sync charge
+is zero. The separate allowances for latency and tracking were 10.23
+and 222.65 units/s. Using the same delay for both reduced their sum
+from 232.88 to 232.36 units/s.
 The separate device allowance remains. With this different transit
 allowance even the largest reading budget is negative (−7,533.77
 units/s), so a proof of savings would need spare credit or a lower

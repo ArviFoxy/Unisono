@@ -3769,6 +3769,44 @@ def readingCharges (c : EvalWeights K) (a b spread delay tracking : K) : K × K 
    sMul c.latency delay,
    sMul (sMul c.tracking (ProbeBand.receiverPart b s1)) tracking)
 
+/-- Divide each individual timing price among the other speakers.
+These are offline prices for a room with at least two speakers. -/
+structure PairPrice (K : Type) where
+  sync : K
+  latency : K
+  tracking : K
+
+def pairPrice (c : EvalWeights K) (a b : K) (n : Nat) : PairPrice K :=
+  let r := AlgScalar.ofNat (max 1 n)
+  let count := sMul r (AlgScalar.ofNat (max 1 (n-1)))
+  let s := sMul c.sync (ProbeBand.receiverPart a s1)
+  let t := sMul c.tracking (ProbeBand.receiverPart b s1)
+  ⟨sDiv s (sMul r r), sDiv c.latency count, sDiv t count⟩
+
+/-- Intersect the original and shifted intervals before allowing
+for the device errors. Keep the lower endpoint if they are disjoint.
+The same device allowance suffices for the distance to this point. -/
+def delayRange (raw shifted : K × K) : K × K :=
+  let lo := sMax (sSub raw.1 raw.2) (sSub shifted.1 shifted.2)
+  let hi := sMin (sAdd raw.1 raw.2) (sAdd shifted.1 shifted.2)
+  (lo, sMax lo hi)
+
+@[inline] def PairPrice.single (q : PairPrice K) (target x : K) : K :=
+  sAdd (sMul q.latency (sMax s0 x)) (sMul q.tracking (square (sSub x target)))
+
+@[inline] def PairPrice.joint (q : PairPrice K) (target x y : K) : K :=
+  sAdd (sMul q.sync (square (sSub x y))) (sAdd (q.single target x) (q.single target y))
+
+/-- Maximum combined price for this pair. An absent speaker incurs
+no charge but still receives its share of the other speaker's cost. -/
+def PairPrice.worst (q : PairPrice K) (target : K) :
+    Option (K × K) → Option (K × K) → K
+  | none, none => s0
+  | some (l,h), none | none, some (l,h) => sMax (q.single target l) (q.single target h)
+  | some (l,h), some (m,k) =>
+    sMax (sMax (q.joint target l m) (q.joint target l k))
+      (sMax (q.joint target h m) (q.joint target h k))
+
 /-- For two speakers playing the same frame, separate the squared
 difference between estimated delays from the squared error in that
 difference. The signed cross term can cancel either charge. -/
