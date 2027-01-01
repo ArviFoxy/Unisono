@@ -9430,6 +9430,20 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
   let var := population.sharedNetwork^2 + population.privateNetwork^2
   let noise := (slope*population.routeRtt)^2 + population.rtt.logSd^2
   let expected := slope*var/(slope^2*var+noise)
+  let pi := Float.acos (-1)
+  let mean := population.privateNetwork / Float.sqrt pi
+  let centered := population.sharedNetwork^2 + (1-1/pi)*population.privateNetwork^2
+  let a := slope*centered/(slope^2*centered+noise)
+  let b := mean - a*(slope*mean)
+  let affine := centered*noise/(slope^2*centered+noise)
+  check (close (rttAffineGain pi) a && close (rttAffineScore pi med) b &&
+      !close (rttAffineScore pi med) (rttNetworkScore med) &&
+      close (rttAffineScore pi (2*med)) (b+a*Float.log 2) &&
+      close (rttAffineScore pi (med/2)) (b-a*Float.log 2) &&
+      close (rttAffineScore pi (med*Float.exp (slope*mean))) mean &&
+      close (rttAffineRisk pi a (rttIntercept pi a)) affine &&
+      affine < rttAffineRisk pi a 0 && affine < rttAffineRisk pi expected (rttIntercept pi expected))
+    "omitting the mean or using the uncentered slope loses information on propagation"
   check (close rttScoreGain expected && close (rttNetworkScore med) 0 &&
       close (rttNetworkScore (2*med)) (expected*Float.log 2) &&
       close (rttNetworkScore (med/2)) (-expected*Float.log 2) &&
@@ -9443,6 +9457,10 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
   let ideal := left*noise / (slope^2*left + noise)
   let gap := rttScoreRisk expected - ideal
   check (close rttInformedRisk ideal && close rttPosteriorGap gap && gap > 0 &&
+      close (rttExcessFloor pi) (rttScoreRisk expected - affine) &&
+      close (rttAffineGap pi) (affine - ideal) && 0 < affine - ideal && affine - ideal < gap &&
+      close (rttAffineTail pi 2 (2*Float.sqrt (affine-ideal))) 0.5 &&
+      close (rttAffineTail pi 0 1) 0 && close (rttAffineTail pi 1 0) 1 &&
       ideal < rttScoreRisk expected &&
       !close ideal (population.sharedNetwork^2*noise / (slope^2*population.sharedNetwork^2+noise)) &&
       close (rttPosteriorTail 1 (1/gap)) (2*Float.exp (-1/(2*gap))) &&
@@ -9451,16 +9469,18 @@ private def testRttSignal (check : Bool → String → IO Unit) (close : Float �
   let shared : WorldPrior Float := {population with privateNetwork := 0}
   do
     letI := shared
-    check (close (rttPosteriorGap : Float) 0 && close rttInformedRisk (rttScoreRisk rttScoreGain))
+    check (close (rttPosteriorGap : Float) 0 && close rttInformedRisk (rttScoreRisk rttScoreGain) &&
+        close (rttAffineGap pi) 0 && close (rttExcessFloor pi) 0 &&
+        close (rttAffineGain pi) rttScoreGain)
       "with identical endpoint scores the base log RTT has an exact linear posterior mean"
   let sd := Float.sqrt (rttScoreRisk (rttScoreGain : Float))
-  let pi := Float.acos (-1)
   check (rttScoreTail pi 0 == 1 && 0 < rttScoreTail pi sd &&
       rttScoreTail pi (2*sd) < rttScoreTail pi sd)
     "a wider static score interval reduces the two-sided tail"
   let flat : WorldPrior Float := {population with rtt := {population.rtt with slope := 0}}
   letI := flat
-  check (rttNetworkScore (2*med) == 0 && rttScoreGain == (0 : Float))
+  check (close (rttAffineScore pi (2*med)) mean && close (rttAffineScore pi (med/2)) mean &&
+      rttAffineGain pi == 0 && rttNetworkScore (2*med) == 0 && rttScoreGain == (0 : Float))
     "a constant RTT response cannot reveal network impairment"
 
 private def testFrameSettlement (line early : Timeline) (w : Window)
@@ -13112,11 +13132,17 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"two-deadline change ≤ {fmtF limit 9} cost/s ≤ {fmtF price 6} " ++
     s!"after {n} reports ≤ {fmtF (price*share) 6} (forecast replacement only)")
   let risk := rttScoreRisk (rttScoreGain : Float)
+  let pi := Float.acos (-1)
+  let a := rttAffineGain pi
+  let b := rttIntercept pi a
+  let affine := rttAffineRisk pi a b
+  let lower := rttExcessFloor pi
+  let remaining := rttAffineGap pi
   let noSignal := rttScoreRisk (0 : Float)
   unless risk.isFinite && 0 ≤ risk && (risk ≤ noSignal || agrees risk noSignal) do
     throw (IO.userError "Invalid log RTT projection risk")
   IO.println (s!"{label} log RTT gain {fmtF rttScoreGain 9} " ++
-    s!"pair score MSE at base RTT {fmtF risk 9} without observations {fmtF noSignal 9} " ++
+    s!"pair score MSE at base RTT {fmtF risk 9} zero predictor {fmtF noSignal 9} " ++
     "(measured RTT error and delivery forecast error separate)")
   let paths := ((List.finRange R).filter fun j => cfg.host j != cfg.sender).length.toFloat
   let radius := Float.sqrt (2*risk * Float.log (max 1 (2 * paths * cfg.rate * p.knobs.ermRoundDur)))
@@ -13139,6 +13165,21 @@ private def reportRenewalForecast (cfg : AlgConfig (Fin H) R Float) (p : Derived
     s!"outside probability ≤ {fmtF tail 12} timer margin / unit exposure ≤ " ++
     s!"{fmtF (tail * forecastMissPrice cfg p) 9} " ++
     "(base RTT information only, logged measurement and remaining margins open)")
+  unless [affine,lower,remaining].all (fun z => z.isFinite && 0 ≤ z) &&
+      agrees (affine+lower) risk && agrees (floor+remaining) affine &&
+      agrees (lower+remaining) gap do
+    throw (IO.userError "Invalid decomposition of the sender's RTT posterior error")
+  IO.println (s!"{label} log RTT affine benchmark gain {fmtF a 9} intercept {fmtF b 9} " ++
+    s!"MSE {fmtF affine 9} sender excess over posterior [{fmtF lower 9}, {fmtF gap 9}] " ++
+    s!"remaining width {fmtF remaining 9} (exact propagation only)")
+  if width > 0 then
+    let affineTail := rttAffineTail pi paths width
+    unless affineTail.isFinite && 0 ≤ affineTail && affineTail ≤ 1 do
+      throw (IO.userError "Invalid affine RTT tail bound")
+    IO.println (s!"{label} log RTT affine posterior radius {fmtF width 9} " ++
+      s!"outside probability ≤ {fmtF affineTail 12} timer margin / unit exposure ≤ " ++
+      s!"{fmtF (affineTail * forecastMissPrice cfg p) 9} " ++
+      "(second moment only, readout discrepancy and remaining margins open)")
   IO.println (s!"{label} remote forecast at {n} reports, integrated hazard {fmtF x 9} " ++
     s!"base {k} effective {mass} prior share {fmtF share 9} " ++
     s!"rounding effect on risk ≤ {fmtF rounding 9}, on one deadline /s ≤ {fmtF priced 6}, " ++

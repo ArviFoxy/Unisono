@@ -1628,20 +1628,27 @@ charges this amount at most once. A poor choice can still cause late
 audio or excessive latency for many rounds. Those consequences remain
 in the cost of later playback.
 
-The [`log RTT` rows](docs/theorems.md#estimating-network-conditions-from-round-trips)
-separate what the sender can learn from one round trip from how well
-it uses that information. With the exact propagation round trip as
-the only observation, the linear estimate has mean squared error
-0.15612 on the network score under `--proof-prior`. Even the best
-nonlinear estimate has error at least 0.150945. The `log RTT posterior`
-row reports a bound of 0.005173 on the possible improvement. These
-are evaluations of symbolic bounds in squared network-score units.
+The sender uses the log of a measured round trip to estimate network
+conditions. The model uses the worse of two endpoint scores. Each score
+has mean zero, but their maximum has positive mean. This gives a way
+to measure what the sender loses by fixing its intercept at zero.
 
-The sender actually sees a measured minimum or uses the prior median.
-The proof carries that difference into the timer allowance at every
-decision. It leaves the effects of queueing, clock error, other
-observations and the choice of buffer open. The comparison gives no
-percentage guarantee on playback loss.
+The [`log RTT` rows](docs/theorems.md#estimating-network-conditions-from-round-trips)
+compare estimators given **only the exact propagation round trip**.
+Lean bounds the sender's excess mean squared error over the Bayesian
+predictor on this input. For `--proof-prior`, the sender's error is
+0.156118 squared score units. The best affine estimate achieves
+0.153026 and every nonlinear estimate has error at least 0.150945.
+The sender therefore has **between 0.003092 and 0.005173** squared
+score units to recover from this observation.
+
+The affine estimate is an analysis benchmark. In a trial, using it for
+buffer decisions increased startup cost and the benefit after warm-up
+depended heavily on a single outage. The sender still uses its original
+gain, a measured minimum or the population median, and jitter reports.
+The proof retains the discrepancy from exact propagation at every
+decision. The effect on playback loss inside those error bands remains
+open.
 
 For a remote speaker, the sender now accounts for the possibility
 that the path changes before a request in the next round. It reduces

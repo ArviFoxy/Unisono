@@ -51,6 +51,64 @@ def rttPosteriorGap : K :=
     (sMul (squared (sSub s1 (sMul g prior.rtt.slope)))
       (sDiv (squared prior.privateNetwork) (sAdd s1 s1)))
 
+section Affine
+open Unisono.Solutions.Adaptive.UnifiedAlgKernel
+
+/-- The worse of two Gaussian endpoints is their average plus the
+absolute half-difference. This is the mean of that difference. -/
+def rttScoreMean (pi : K) : K :=
+  sDiv prior.privateNetwork (AlgScalar.sqrt pi)
+
+def rttCenteredVar (pi : K) : K :=
+  sSub networkVariance (squared (rttScoreMean pi))
+
+def rttCenteredLogVar (pi : K) : K :=
+  sAdd (sMul (squared prior.rtt.slope) (rttCenteredVar pi)) rttNoiseVar
+
+/-- Information benchmark on propagation alone. All coefficients
+are derived from the population. No sampled mark enters the solution. -/
+def rttAffineGain (pi : K) : K :=
+  let v := rttCenteredLogVar pi
+  if AlgScalar.lt s0 v then sDiv (sMul prior.rtt.slope (rttCenteredVar pi)) v else s0
+
+def rttIntercept (pi gain : K) : K :=
+  sMul (sSub s1 (sMul gain prior.rtt.slope)) (rttScoreMean pi)
+
+def rttAffineScore (pi rtt : K) : K :=
+  let a := rttAffineGain pi
+  sAdd (rttIntercept pi a) (sMul a (sSub (sLog rtt) (sLog prior.rtt.median)))
+
+/-- Population squared error of the affine readout with the given slope
+and intercept. The last term is its squared mean error. -/
+def rttAffineRisk (pi gain bias : K) : K :=
+  sAdd (sAdd (sMul (squared (sSub s1 (sMul gain prior.rtt.slope))) (rttCenteredVar pi))
+    (sMul (squared gain) rttNoiseVar)) (squared (sSub bias (rttIntercept pi gain)))
+
+/-- Exact excess of the sender's through-origin estimate above the
+affine benchmark on propagation. This is a lower bound on its excess
+over the posterior. Evaluate both contributions without cancellation. -/
+def rttExcessFloor (pi : K) : K :=
+  let g := (rttScoreGain : K)
+  sAdd (sMul (rttCenteredLogVar pi) (squared (sSub g (rttAffineGain pi))))
+    (squared (rttIntercept pi g))
+
+/-- The affine estimate removes the mean of the absolute contrast.
+Only its centered variance remains in the loss above the informed floor. -/
+def rttAffineGap (pi : K) : K :=
+  let a := rttAffineGain pi
+  let half := sDiv (squared prior.privateNetwork) (sAdd s1 s1)
+  sAdd (sMul (squared (sSub rttAverageGain a)) rttAverageLogVar)
+    (sMul (squared (sSub s1 (sMul a prior.rtt.slope))) (sSub half (squared (rttScoreMean pi))))
+
+/-- One union bound across remote speakers for the discrepancy with
+the propagation posterior. The same event covers all decision times. -/
+def rttAffineTail (pi paths radius : K) : K :=
+  if AlgScalar.lt s0 radius then
+    sMin s1 (sMul paths (sDiv (rttAffineGap pi) (squared radius)))
+  else s1
+
+end Affine
+
 /-- Two-sided exponential bound for the correction to the linear
 readout, using a nonnegative exponential tilt. -/
 def rttPosteriorTail (radius tilt : K) : K :=

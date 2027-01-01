@@ -63,7 +63,7 @@ theorem unifiedWorld_outCount_le [DecidableEq H] (dep : Deployment H R) (p : Uni
           exact (Nat.ceil_lt_add_one hB0).le
 
 omit pop in
-private theorem normalPositiveMean :
+theorem normalPositiveMean :
     (∫⁻ x : ℝ, ENNReal.ofReal x ∂gaussianReal 0 1) = ENNReal.ofReal (√(2 * π))⁻¹ := by
   let f := fun x : ℝ => x * Real.exp (-(1/2) * x ^ 2)
   have hint : Integrable f := integrable_mul_exp_neg_mul_sq (by norm_num)

@@ -1530,54 +1530,61 @@ does not prove that recovery improves realized playback or expected cost.
 
 ### Estimating network conditions from round trips
 
-For a remote speaker let X be the larger of the two hosts' network
-scores. Let Y = log(base RTT / population median). With β the
-population RTT slope, the model gives Y = βX + ε. The route mark and
-the base-time innovation make up ε. Write
+On a remote route, X is the larger of the two hosts' network scores.
+Each score has mean zero. Their maximum has a positive mean because it
+equals the average A plus the absolute half-difference |C|. The shared
+network innovation cancels in C. The two private innovations have equal
+variances, so the Gaussian pair A, C is independent.
+
+Let b be the propagation round trip and Y = log(b / population median).
+The model gives Y = βX + ε. The slope β comes from the population.
+The route and propagation innovations in ε are independent of A and C.
+The [RTT proof](../lean/Unisono/Bellman/RttEstimate.lean) uses the
+following moments under the full network law.
 
 ```text
-V = E[X²] = sharedNetwork² + privateNetwork²
+H = E[C²] = privateNetwork² / 2
+W = E[A²] = sharedNetwork² + H
+V = E[X²] = W + H
+μ = E[X] = E[|C|] = privateNetwork / √π
+S = Var(X) = V − μ²
 N = E[ε²] = (β routeRtt)² + rtt.logSd²
 D = E[Y²] = β² V + N
+D₀ = Var(Y) = β² S + N
+```
+
+The sender uses `rttNetworkScore`, with gain g and no intercept. Its
+input is the logarithm of the measured minimum m relative to the
+population median. The minimum is floored by `rttFloor`. Before the first
+observation the sender substitutes the median. For the information
+comparison we can give this same readout Y. The affine benchmark f
+also uses Y and computes its coefficients from the population.
+
+```text
 g = β V / D
+a = β S / D₀
+d(t) = (1 − tβ) μ
+f(y) = d(a) + a y
 ```
 
-The [RTT proof](../lean/Unisono/Bellman/RttEstimate.lean) uses reflection
-to exchange the larger and smaller private endpoint scores. Their
-even error statistics agree. Averaging the two selections recovers
-the corresponding statistic for a single Gaussian endpoint. In
-particular, with R(a) = E[(X − aY)²],
+#### What does each coefficient cost?
+
+`error_mean` integrates the absolute Gaussian half-difference to obtain
+E[X − tY] = d(t). For input Y, `affine_mse`, `affine_difference` and
+`best_affine` give the exact penalty for any choice of slope t and
+intercept u.
 
 ```text
-R(a) = (1 − aβ)² V + a² N = R(g) + D (a − g)².
+R(t,u) = E[(X − (u + tY))²]
+       = (1 − tβ)² S + t² N + (u − d(t))²
+       = R(a,d(a)) + D₀ (t − a)² + (u − d(t))²
 ```
 
-This proves the best coefficient among linear estimates through the
-origin at the base RTT. X generally has nonzero mean. The signed error
-can be skewed, and the conditional mean need not have this linear form.
-
-At each timer the sender uses the observable minimum m, floored by
-`rttFloor`, or the population median if no observation is available.
-Let b be the base RTT. For any radius r, `ever_uncovered` bounds the
-probability that **any** remote speaker at **any** timer violates
-
-```text
-|X − g log(m / median)| ≤ r + |g| |log m − log b|.
-```
-
-For nonnegative r the bound uses twice the standard normal upper
-tail at r / √R(g) per remote speaker. The evaluator uses the existing
-CDF upper bound, sums over remote speakers and caps the result at one.
-It makes no independence assumption across speakers or decisions.
-
-`risk_bounds` and `residual_le` carry this through the timer component
-of `betweenLoss`. For all horizons the extra allowance outside the
-displayed error bars is bounded by α × missed weight × sample rate
-times that probability. The remaining term keeps the actual clipped
-margins on decisions inside the bars. The choice of r in the evaluator
-only illustrates the bound. The measurement term, jitter combination,
-forecast error and value of future decisions still need bounds to
-turn this into a guarantee on playback cost.
+For the comparison through the origin, reflection
+exchanges the larger and smaller private endpoint scores. Their even
+error statistics agree. Averaging the two selections gives the even
+statistics of the error on a single Gaussian endpoint. This gives
+`best_linear` and a useful tail bound despite the asymmetry of X.
 
 #### How much can a nonlinear estimator gain from the same observation?
 
@@ -1588,63 +1595,87 @@ only Y, `posterior_projection` proves
 E[(X − y)²] = E[(X − P(Y))²] + E[(P(Y) − y)²].
 ```
 
-This is a comparison between estimates of the network score. A
-receiver with the whole packet history has different information.
-
-Write X = A + |C|, where A is the average of the two endpoint scores
-and C is half their signed difference. The shared network innovation
-cancels from C. The private innovations have identical variances, so
-the Gaussian pair A, C is independent. Both are independent of ε.
-Suppose we also reveal C. Then M = Y − β|C| = βA + ε is observable.
-The best estimate with this extra information is kM + |C|, with
+Suppose the signed contrast C is also revealed. Then M = Y − β|C|
+is observable. The best estimate with this extra information is
+kM + |C|. The residual A − kM is Gaussian and independent of (M, C).
+Its variance L gives the `risk_floor` lower bound for every predictor
+using only Y.
 
 ```text
-H = E[C²] = privateNetwork² / 2
-W = E[A²] = sharedNetwork² + H
 T = E[M²] = β² W + N
 k = β W / T
 L = W N / T
 Q = (k − g)² T + (1 − gβ)² H
+Q₀ = (k − a)² T + (1 − aβ)² (H − μ²)
 ```
 
-The residual A − kM has mean zero and variance L. Joint Gaussianity
-and zero covariance make it independent of (M, C), hence of Y. This
-gives the `risk_floor` lower bound L for any estimate from Y alone.
-The kernel evaluates Q as a sum of squares to avoid subtracting nearby
-numbers. Under the full prior, `risk_split` and `posterior_gap` give
+`affine_split`, `affine_posterior_gap` and `gap_reduction` give
 
 ```text
-R(g) = L + Q
-R(g) − E[(X − P(Y))²] = E[(P(Y) − gY)²] ≤ Q.
+R(a,d(a)) = L + Q₀
+E[(P(Y) − f(Y))²] ≤ Q₀
+R(g,0) − R(a,d(a)) = Q − Q₀ = D₀ (g − a)² + d(g)².
 ```
 
-For the tail, the correction P(Y) − gY is the conditional mean of
-Z = (k − g)M + (1 − gβ)|C| given Y. Reflecting M when C is negative
-shows every even statistic of Z has the centered Gaussian integral
-with variance Q. Applying conditional Jensen to exp(tZ) + exp(−tZ)
-gives `posterior_tail` for any t ≥ 0,
+Write Δ for the last line. The sender's excess over the posterior is
+the sum of this exact improvement and the remaining nonlinear advantage.
+`sender_excess_eq` and `sender_excess_bounds` apply to the actual scalar
+readout on b.
+
+```text
+E[(P(Y) − gY)²] = Δ + E[(P(Y) − f(Y))²] ∈ [Δ, Q].
+```
+
+`rttExcessFloor` uses the sum of the two squares with their coefficients.
+It avoids subtracting two similar risks. The interval has width Q₀. This
+is a gap in squared network-score units. It places no lower bound on the
+cost of a playback decision.
+
+#### What reaches the buffer decision?
+
+Write yₘ = log(m / population median). For positive r,
+`affine_ever_uncovered` bounds the probability that any remote speaker
+at any decision violates
+
+```text
+|P(Y) − g yₘ| ≤ r + |f(Y) − g yₘ|.
+```
+
+The bound is min(1, remote speaker count × Q₀ / r²) by the second
+moment. The discrepancy P(Y) − f(Y) is shared by every decision on
+the route. The bound counts it once over the entire listening horizon
+even when the measurements are adaptive and the speakers correlated.
+`affine_residual_le` multiplies this probability by the total exposure
+α × missed weight × sample rate to price decisions outside the band
+in the timer component of `betweenLoss`. The final absolute value includes
+both the coefficient difference and the log measurement error. Their
+signs can cancel.
+
+Two additional comparisons use the through-origin reference. For
+X, `error_tail` uses twice the standard normal upper tail at
+r / √R(g,0) on each route. For P(Y), the correction P(Y) − gY is the
+conditional mean of Z = (k − g)M + (1 − gβ)|C| given Y. Reflecting M
+when C is negative gives the centered Gaussian integral with variance
+Q for every even statistic of Z. Conditional Jensen applied to
+exp(tZ) + exp(−tZ) gives `posterior_tail` for any t ≥ 0.
 
 ```text
 Pr(|P(Y) − gY| > r) ≤ min(1, 2 exp(t (t Q / 2 − r))).
 ```
 
-For a positive radius and Q > 0, the evaluator uses t = r/Q.
-`posterior_ever_uncovered` bounds the probability of violating
+The evaluator uses t = r / Q when Q > 0. For these two comparisons
+the band for target x is
 
 ```text
-|P(Y) − g log(m / median)| ≤ r + |g| |log m − log b|
+|x − g yₘ| ≤ r + |g| |log m − log b|.
 ```
 
-at any timer by the sum of these tails over remote speakers capped
-at one. The static correction is shared across time. The measured
-minimum m can change at every handover, including a fallback to the
-population median. `posterior_residual_le` applies the same exposure
-accounting to this band in the timer component of `betweenLoss`.
-Use this comparison to price departure from the posterior **or** the
-earlier comparison to price error against X. Adding both charges
-would count some of the same uncertainty twice. Neither comparison
-bounds the remaining in-band margin or the cost of choosing a buffer
-from a noisy delivery forecast.
+`residual_le` and `posterior_residual_le` apply the
+same exposure accounting to these bands. Each comparison retains
+the exact clipped timer margins inside its own band. Their bounds are
+alternatives. Adding them would charge some errors twice. The effects
+of queueing, clock error, jitter fusion, the delivery forecast and
+the choice of continuation still need bounds.
 
 ### Host pauses in the delivery forecast
 

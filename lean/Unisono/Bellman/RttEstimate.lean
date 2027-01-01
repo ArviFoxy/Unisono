@@ -2,6 +2,7 @@
 module
 public import Unisono.Bellman.Timer
 public import Unisono.Solutions.Adaptive.UnifiedTightMoments
+import Unisono.Solutions.Adaptive.UnifiedOutputCount
 import Mathlib.MeasureTheory.Function.ConditionalExpectation.CondJensen
 import Mathlib.Probability.ConditionalExpectation
 import Mathlib.Probability.Distributions.Gaussian.HasGaussianLaw.Independence
@@ -391,7 +392,7 @@ theorem mse {i j : H} (h : i ≠ j) (a : ℝ) :
   norm_num
 
 
-/-- The coefficient used by the sender minimizes squared error among
+/-- The through-origin benchmark minimizes squared error among
 linear estimates of the form a times log(base RTT / prior median). -/
 theorem best_linear {i j : H} (h : i ≠ j) (a : ℝ) :
     ∫⁻ p : U, ENNReal.ofReal ((error i j g p)^2) ∂μ ≤
@@ -814,7 +815,7 @@ theorem posterior_projection {i j : H} (h : i ≠ j) {y : U → ℝ}
   exact congrArg₂ (· + ·) (integral_congr_ae (he.mono fun p hp => by simp only [hp]))
     (integral_congr_ae (he.mono fun p hp => by simp only [hp]))
 
-/-- The sender's population projection loses at most the shared kernel
+/-- The through-origin projection loses at most the shared kernel
 quantity to the best measurable readout of the exact base round trip.
 This statement does not assume a Gaussian law for the endpoint maximum. -/
 theorem posterior_gap {i j : H} (h : i ≠ j) :
@@ -855,6 +856,288 @@ theorem posterior_tail {i j : H} (h : i ≠ j) (r t : ℝ) (ht : 0 ≤ t) :
   exact correction_tail (r := r) (q := Q) hm (s.predictable_memLp.integrable (by norm_num)) hy
     s.correction_eq ht ((s.predictable_even (twoExp_cont t).measurable (twoExp_even t)
       (twoExp_nn t)).trans (twoExp_integral excessVar t))
+
+section Affine
+local notation "A" => (rttAffineGain Real.pi : ℝ)
+local notation "m₀" => (rttScoreMean Real.pi : ℝ)
+local notation "C₀" => (rttCenteredVar Real.pi : ℝ)
+local notation "T₀" => (rttCenteredLogVar Real.pi : ℝ)
+local notation "Q₀" => (rttAffineGap Real.pi : ℝ)
+
+section Coefficients
+omit [DecidableEq H] support
+
+private theorem centered_eq : C₀ = V - m₀^2 := by rw [sq]; rfl
+private theorem centered_log_eq : T₀ = β^2 * C₀ + J := by rw [sq]; rfl
+private theorem intercept_eq (a : ℝ) : rttIntercept Real.pi a = (1 - a * β) * m₀ := rfl
+
+include support in
+private theorem centered_log_pos : 0 < T₀ := by
+  have hs := support.positive pop.privateNetwork (by simp [WorldPrior.positiveInputs])
+  have hn := support.positive pop.rtt.logSd (by simp [WorldPrior.positiveInputs])
+  have hπ : 1 ≤ Real.sqrt Real.pi := Real.one_le_sqrt.mpr (by linarith only [Real.pi_gt_three])
+  have hm : m₀^2 ≤ pop.privateNetwork^2 :=
+    pow_le_pow_left₀ (div_nonneg hs.le (Real.sqrt_nonneg _)) (div_le_self hs.le hπ) 2
+  have hc : 0 ≤ C₀ := by
+    rw [centered_eq]
+    change 0 ≤ pop.sharedNetwork * pop.sharedNetwork + pop.privateNetwork * pop.privateNetwork - _
+    rw [← sq, ← sq]
+    exact sub_nonneg.mpr (hm.trans (le_add_of_nonneg_left (sq_nonneg _)))
+  rw [centered_log_eq,noise_eq]
+  positivity
+
+include support in
+private theorem affine_normal : A * T₀ = β * C₀ := by
+  rw [rttAffineGain, ite_eq_left (show AlgScalar.lt (s0 : ℝ) T₀ = true from
+    decide_eq_true centered_log_pos)]
+  exact div_mul_cancel₀ _ centered_log_pos.ne'
+
+private theorem affine_eq (a d : ℝ) :
+    rttAffineRisk Real.pi a d = (1 - a * β)^2 * C₀ + a^2 * J + (d - rttIntercept Real.pi a)^2 := by
+  simp only [sq]
+  rfl
+
+/-- Centering removes the squared mean error of the corresponding
+through-origin prediction. Any other intercept restores its own bias. -/
+theorem affine_shift (a d : ℝ) :
+    rttAffineRisk Real.pi a d = rttScoreRisk a - 2 * d * rttIntercept Real.pi a + d^2 := by
+  have he : rttScoreRisk a = (1 - a * β)^2 * V + a^2 * J := by simp only [sq]; rfl
+  rw [affine_eq,he,intercept_eq,centered_eq]
+  ring
+
+include support in
+/-- Exact price of each deviation from the affine projection. -/
+theorem affine_difference (a d : ℝ) :
+    rttAffineRisk Real.pi a d = rttAffineRisk Real.pi A (rttIntercept Real.pi A) +
+      T₀ * (a - A)^2 + (d - rttIntercept Real.pi a)^2 := by
+  have h := affine_normal
+  rw [centered_log_eq] at h
+  rw [affine_eq,affine_eq,sub_self,centered_log_eq]
+  linear_combination 2 * (a - A) * h
+
+include support in
+theorem affine_split : rttAffineRisk Real.pi A (rttIntercept Real.pi A) = L + Q₀ := by
+  have hq : Q₀ = (k - A)^2 * Vₘ + (1 - A * β)^2 * ((halfVar : ℝ) - m₀^2) := by
+    change (k - A) * (k - A) * Vₘ + (1 - A * β) * (1 - A * β) *
+      (pop.privateNetwork * pop.privateNetwork / (1 + 1) - m₀ * m₀) =
+        _ + _ * (pop.privateNetwork^2 / 2 - m₀^2)
+    ring
+  have hv : V = W + (halfVar : ℝ) := by
+    rw [average_eq]
+    change pop.sharedNetwork * pop.sharedNetwork + pop.privateNetwork * pop.privateNetwork =
+      _ + pop.privateNetwork^2 / 2 + pop.privateNetwork^2 / 2
+    ring
+  have h := normal_eq
+  rw [log_eq] at h
+  rw [affine_eq,sub_self,centered_eq,hv,floor_eq,hq,log_eq]
+  linear_combination 2 * (A - k) * h
+
+include support in
+/-- The improvement from adding the constant regressor captures exactly
+two nonnegative terms in the gap to the informed floor. -/
+theorem gap_reduction : Q = rttExcessFloor Real.pi + Q₀ := by
+  have he := affine_difference g 0
+  rw [affine_split,zero_sub,neg_sq,affine_shift,risk_split] at he
+  have hd : (rttExcessFloor Real.pi : ℝ) = T₀ * (g - A)^2 + (rttIntercept Real.pi g)^2 := by
+    simp only [sq]
+    rfl
+  rw [hd]
+  linarith only [he]
+
+end Coefficients
+
+omit [DecidableEq H] pop support in
+private theorem absolute_standard :
+    (∫ x : ℝ, |x| ∂γ) = 2 * (Real.sqrt (2 * Real.pi))⁻¹ := by
+  have hn := neg_law (HasLaw.id : HasLaw id γ γ)
+  have he : (∫⁻ x : ℝ, ENNReal.ofReal (-x) ∂γ) =
+      ∫⁻ x : ℝ, ENNReal.ofReal x ∂γ :=
+    hn.lintegral_comp (f := fun x : ℝ => ENNReal.ofReal x) (by fun_prop)
+  have ha (x : ℝ) : ENNReal.ofReal |x| = ENNReal.ofReal x + ENNReal.ofReal (-x) := by
+    rcases le_total 0 x with hx | hx
+    · rw [abs_of_nonneg hx, ENNReal.ofReal_of_nonpos (neg_nonpos.mpr hx), add_zero]
+    rw [abs_of_nonpos hx, ENNReal.ofReal_of_nonpos hx, zero_add]
+  rw [integral_eq_lintegral_of_nonneg_ae (Filter.Eventually.of_forall abs_nonneg)
+    measurable_abs.aestronglyMeasurable]
+  simp_rw [ha]
+  rw [lintegral_add_left measurable_id'.ennreal_ofReal, he, normalPositiveMean, ← two_mul,
+    ENNReal.toReal_mul, ENNReal.toReal_ofReal (by positivity)]
+  norm_num
+
+omit [DecidableEq H] in
+private theorem contrast_mean :
+    (∫ x : ℝ, |x| ∂gaussianReal 0 halfVar) = m₀ := by
+  have hs := support.positive pop.privateNetwork (by simp [WorldPrior.positiveInputs])
+  let t := pop.privateNetwork / Real.sqrt 2
+  have ht : 0 ≤ t := by unfold t; positivity
+  have hl : HasLaw (fun x : ℝ => t * x) (gaussianReal 0 halfVar) γ := by
+    convert hasLaw_gaussian_const_mul (HasLaw.id : HasLaw id γ γ) t using 2
+    · rfl
+    apply NNReal.eq
+    change pop.privateNetwork^2 / 2 = _
+    simp only [NNReal.coe_mk,mul_one,t,div_pow,Real.sq_sqrt (by norm_num : (0 : ℝ) ≤ 2)]
+  rw [← hl.integral_comp (f := fun x : ℝ => |x|) measurable_abs.aestronglyMeasurable]
+  simp only [Function.comp_apply, abs_mul, abs_of_nonneg ht]
+  rw [integral_const_mul, absolute_standard, Real.sqrt_mul (by norm_num)]
+  change pop.privateNetwork / Real.sqrt 2 * _ = pop.privateNetwork / Real.sqrt Real.pi
+  field_simp
+  norm_num [Real.sq_sqrt]
+
+omit support in
+private theorem affine_memLp {i j : H} (s : Components (R := R) i j) (a d : ℝ) :
+    MemLp (fun p : U => d + a * logBase i j p) 2 μ := by
+  simp_rw [s.observation]
+  exact (memLp_const d).add ((s.hm.hasGaussianLaw.memLp_two.add
+    (s.hd.hasGaussianLaw.memLp_two.abs.const_smul β)).const_smul a)
+
+/-- Nonzero mean of the signed error, including the sign of the slope. -/
+theorem error_mean {i j : H} (h : i ≠ j) (a : ℝ) :
+    (∫ p : U, error i j a p ∂μ) = rttIntercept Real.pi a := by
+  obtain ⟨s⟩ := decompose (R := R) h
+  have hg := s.hg.hasGaussianLaw.memLp_two.integrable (by norm_num)
+  have hm := s.hm.hasGaussianLaw.memLp_two.integrable (by norm_num)
+  have hd := s.hd.hasGaussianLaw.memLp_two.abs.integrable (by norm_num)
+  have he (p : U) : error i j a p = s.G p + (k - a) * s.M p + (1 - a * β) * |s.D p| := by
+    change PathSample.xiPairNet (extractHyper p.1) i j - a * logBase i j p = _
+    rw [s.latent,s.observation]
+    ring
+  have hab : (∫ p, |s.D p| ∂μ) = m₀ :=
+    (s.hd.integral_comp (f := fun x : ℝ => |x|) measurable_abs.aestronglyMeasurable).trans
+      contrast_mean
+  simp_rw [he]
+  have hf : Integrable (fun p => s.G p + (k - a) * s.M p) μ := hg.add (hm.const_mul _)
+  have hj : Integrable (fun p => (1 - a * β) * |s.D p|) μ := hd.const_mul _
+  rw [integral_add hf hj,integral_add hg (hm.const_mul (k - a)),
+    integral_const_mul,integral_const_mul,s.hg.integral_eq,s.hm.integral_eq,
+    integral_id_gaussianReal,integral_id_gaussianReal,hab,intercept_eq,mul_zero,zero_add,zero_add]
+
+/-- Population loss for arbitrary affine coefficients, with the log
+ratio to the population median as the input. -/
+theorem affine_mse {i j : H} (h : i ≠ j) (a d : ℝ) :
+    squaredLoss μ (score i j) (fun p => d + a * logBase i j p) = rttAffineRisk Real.pi a d := by
+  obtain ⟨s⟩ := decompose (R := R) h
+  have hy := affine_memLp s a 0
+  simp only [zero_add] at hy
+  have he : MemLp (error (R := R) i j a) 2 μ := (score_memLp h).sub hy
+  have hsq := mse (R := R) h a
+  rw [← ofReal_integral_eq_lintegral_ofReal he.integrable_sq
+    (Filter.Eventually.of_forall fun _ => sq_nonneg _)] at hsq
+  have hm : (∫ p : U, (error i j a p)^2 ∂μ) = rttScoreRisk a :=
+    (ENNReal.ofReal_eq_ofReal_iff (integral_nonneg fun _ => sq_nonneg _) (risk_pos a).le).mp hsq
+  have hi := (he.integrable (by norm_num)).const_mul (2 * d)
+  have hex (p : U) : (score i j p - (d + a * logBase i j p))^2 =
+      (error i j a p)^2 - 2 * d * error i j a p + d^2 := by
+    change _ = (score i j p - a * logBase i j p)^2 - 2*d*(score i j p - a * logBase i j p) + d^2
+    ring
+  unfold squaredLoss
+  simp_rw [hex]
+  have hf : Integrable (fun p => (error i j a p)^2 - 2 * d * error i j a p) μ :=
+    he.integrable_sq.sub hi
+  rw [integral_add hf (integrable_const (d^2)),
+    integral_sub he.integrable_sq hi,integral_const_mul,hm,error_mean h,integral_const,
+    probReal_univ,one_smul,affine_shift]
+
+/-- Information benchmark using propagation alone. -/
+def affineBase (i j : H) (p : U) : ℝ :=
+  rttAffineScore Real.pi (PathSample.baseRtt (extractHyper p.1) i j)
+
+omit support in
+private theorem affine_base_eq (i j : H) :
+    affineBase (R := R) i j = fun p => rttIntercept Real.pi A + A * logBase i j p := rfl
+
+omit support in
+private theorem measurable_affine (i j : H) :
+    StronglyMeasurable[baseInfo i j] (affineBase (R := R) i j) :=
+  (measurable_const.add ((comap_measurable _).const_mul A)).stronglyMeasurable
+
+/-- The benchmark coefficients attain the least squared error among
+all affine readouts of the same scalar under the full network prior. -/
+theorem best_affine {i j : H} (h : i ≠ j) (a d : ℝ) :
+    squaredLoss μ (score i j) (affineBase i j) ≤
+      squaredLoss μ (score i j) (fun p => d + a * logBase i j p) := by
+  rw [affine_base_eq,affine_mse h,affine_mse h,affine_difference a d]
+  exact (le_add_of_nonneg_right (mul_nonneg centered_log_pos.le (sq_nonneg _))).trans
+    (le_add_of_nonneg_right (sq_nonneg _))
+
+omit support in
+private theorem affineBase_memLp {i j : H} (s : Components (R := R) i j) :
+    MemLp (affineBase i j) 2 μ :=
+  affine_memLp s A (rttIntercept Real.pi A)
+
+/-- Input the propagation round trip to the actual sender's scalar
+readout. The two endpoints need not be independent across paths. -/
+def senderBase (i j : H) (p : U) : ℝ :=
+  rttNetworkScore (PathSample.baseRtt (extractHyper p.1) i j)
+
+omit support in
+private theorem sender_discrepancy (i j : H) :
+    squaredLoss μ (posterior i j) (senderBase i j) =
+      ∫ p : U, (correction i j p)^2 ∂μ := by
+  change squaredLoss μ (posterior i j) (fun p => g * logBase i j p) = _
+  simp only [squaredLoss,posterior,add_sub_cancel_left]
+
+/-- Exact price of omitting the intercept and using the uncentered gain.
+The remaining term is the nonlinear advantage over the affine benchmark. -/
+theorem sender_excess_eq {i j : H} (h : i ≠ j) :
+    squaredLoss μ (posterior i j) (senderBase i j) =
+      rttExcessFloor Real.pi + squaredLoss μ (posterior i j) (affineBase i j) := by
+  obtain ⟨s⟩ := decompose (R := R) h
+  have hb := posterior_projection h (measurable_affine i j) (affineBase_memLp s)
+  have hf : squaredLoss μ (score i j) (affineBase i j) = L + Q₀ :=
+    (affine_mse h A (rttIntercept Real.pi A)).trans affine_split
+  have hg := (posterior_gap (R := R) h).1
+  rw [risk_split, gap_reduction] at hg
+  rw [sender_discrepancy]
+  linarith only [hg,hb,hf]
+
+/-- The remaining uncertainty is at most the unexplained part of
+the endpoint contrast. -/
+theorem affine_posterior_gap {i j : H} (h : i ≠ j) :
+    squaredLoss μ (posterior i j) (affineBase i j) ≤ Q₀ := by
+  have he := (posterior_gap (R := R) h).2
+  rw [← sender_discrepancy, sender_excess_eq h, gap_reduction] at he
+  exact (add_le_add_iff_left _).mp he
+
+/-- Two-sided full-prior interval for the sender's excess MSE on the
+ideal input. The endpoints come from different information comparisons. -/
+theorem sender_excess_bounds {i j : H} (h : i ≠ j) :
+    squaredLoss μ (posterior i j) (senderBase i j) ∈
+      Set.Icc (rttExcessFloor Real.pi) Q := by
+  rw [sender_excess_eq h]
+  refine ⟨le_add_of_nonneg_right (integral_nonneg fun _ => sq_nonneg _), ?_⟩
+  rw [gap_reduction]
+  exact add_le_add le_rfl (affine_posterior_gap h)
+
+omit support in
+/-- Apply the affine comparison to any observation, including fallback.
+The measured discrepancy keeps its sign until after combining the
+coefficient difference and the log measurement error. -/
+theorem affine_measurement (i j : H) (x obs : ℝ) (p : U) :
+    |x - rttNetworkScore obs| ≤ |x - affineBase i j p| +
+      |affineBase i j p - rttNetworkScore obs| :=
+  abs_sub_le _ _ _
+
+/-- The squared posterior discrepancy controls every excursion, by
+Markov's inequality. The through-origin comparison also retains its
+exponential tail, with a different measurement term. -/
+theorem affine_tail {i j : H} (h : i ≠ j) {r : ℝ} (hr : 0 < r) :
+    μ {p | r < |posterior i j p - affineBase i j p|} ≤ ENNReal.ofReal (Q₀ / r^2) := by
+  obtain ⟨s⟩ := decompose (R := R) h
+  have hp : MemLp (posterior i j) 2 μ :=
+    ((score_memLp h).condExp (by norm_num) (m := baseInfo i j)).ae_eq (posterior_eq h).symm
+  have hy := affineBase_memLp s
+  have hint : Integrable (fun p : U => (posterior i j p - affineBase i j p)^2) μ :=
+    (hp.sub hy).integrable_sq
+  have hi := mul_meas_ge_le_integral_of_nonneg
+    (Filter.Eventually.of_forall fun _ => sq_nonneg _) hint (r^2)
+  refine le_trans (measure_mono (t := {p : U | r^2 ≤ (posterior i j p - affineBase i j p)^2})
+    (fun p h' => ?_)) ?_
+  · exact sq_le_sq.mpr ((abs_of_pos hr).le.trans (le_of_lt h'))
+  rw [← ofReal_measureReal]
+  exact ENNReal.ofReal_le_ofReal ((le_div_iff₀' (sq_pos_of_pos hr)).mpr
+    (hi.trans (affine_posterior_gap h)))
+
+end Affine
 
 end Posterior
 
@@ -913,6 +1196,36 @@ theorem posteriorOutside_le (radius tilt : ℝ) (ht : 0 ≤ tilt) :
   refine le_min prob_le_one ((measure_biUnion_finset_le _ _).trans ?_)
   rw [← nsmul_eq_mul, ← sum_const]
   exact sum_le_sum fun r hr => posterior_tail (R := R) (remote dep hr) radius tilt ht
+
+private def affineOutside (radius : ℝ) : Set U :=
+  ⋃ r ∈ remoteSpeakers dep, {p | radius <
+    |posterior dep.sender (dep.host r) p - affineBase dep.sender (dep.host r) p|}
+
+def affineTail (radius : ℝ) : ℝ :=
+  rttAffineTail Real.pi (remoteSpeakers dep).card radius
+
+omit support in
+private theorem measurable_posterior (i j : H) : Measurable (posterior (R := R) i j) :=
+  ((measurable_linear i j).measurable.add
+    stronglyMeasurable_condExp.measurable).mono (baseInfo_le i j) le_rfl
+
+omit support in
+private theorem measurable_affineOutside (radius : ℝ) :
+    MeasurableSet (affineOutside dep radius) := by
+  refine MeasurableSet.iUnion fun r => MeasurableSet.iUnion fun _ => ?_
+  exact measurableSet_lt measurable_const ((measurable_posterior _ _).sub
+    ((measurable_affine _ _).measurable.mono (baseInfo_le _ _) le_rfl)).abs
+
+private theorem affineOutside_le {radius : ℝ} (hr : 0 < radius) :
+    μ (affineOutside dep radius) ≤ ENNReal.ofReal (affineTail dep radius) := by
+  rw [affineTail, rttAffineTail, ite_eq_left
+    (show AlgScalar.lt (s0 : ℝ) radius = true from decide_eq_true hr)]
+  change _ ≤ ENNReal.ofReal (min 1 ((remoteSpeakers dep).card * ((rttAffineGap Real.pi : ℝ) / (radius * radius))))
+  rw [← sq, ENNReal.ofReal_min, ENNReal.ofReal_one, ENNReal.ofReal_mul (Nat.cast_nonneg _),
+    ENNReal.ofReal_natCast]
+  refine le_min prob_le_one ((measure_biUnion_finset_le _ _).trans ?_)
+  rw [← nsmul_eq_mul, ← sum_const]
+  exact sum_le_sum fun r h => affine_tail (R := R) (remote dep h) hr
 
 omit support in
 private theorem measurement (i j : H) (x obs : ℝ) (p : U) :
@@ -983,10 +1296,43 @@ theorem measurable_covered (b : ℕ) (radius : ℝ) :
 
 theorem measurable_posteriorCovered (b : ℕ) (radius : ℝ) :
     MeasurableSet (posteriorCovered dep la c hk b radius) := by
-  refine measurable_inBand dep la c hk posterior (fun i j => ?_) b radius
-  have hm := baseInfo_le (R := R) i j
-  exact (((measurable_linear i j).measurable.add
-    stronglyMeasurable_condExp.measurable).mono hm le_rfl)
+  exact measurable_inBand dep la c hk posterior measurable_posterior b radius
+
+/-- The actual through-origin readout is compared with the posterior.
+The band retains the entire difference from the affine benchmark on
+propagation, including the cost of different coefficients. -/
+def affineCovered (b : ℕ) (radius : ℝ) : Set U :=
+  ⋂ r ∈ remoteSpeakers dep, {p |
+    let estimate := rttNetworkScore (timerRtt dep la c hk b r p)
+    |posterior dep.sender (dep.host r) p - estimate| ≤
+      radius + |affineBase dep.sender (dep.host r) p - estimate|}
+
+theorem measurable_affineCovered (b : ℕ) (radius : ℝ) :
+    MeasurableSet (affineCovered dep la c hk b radius) := by
+  refine MeasurableSet.iInter fun r => MeasurableSet.iInter fun _ => ?_
+  have ho := Real.measurable_log.comp (measurable_timerRtt dep la c hk b r)
+  have hs : Measurable fun p => rttNetworkScore (timerRtt dep la c hk b r p) :=
+    measurable_const.mul (ho.sub_const _)
+  have ha := (measurable_affine (R := R) dep.sender (dep.host r)).measurable.mono
+    (baseInfo_le _ _) le_rfl
+  exact measurableSet_le ((measurable_posterior _ _).sub hs).abs
+    (measurable_const.add (ha.sub hs).abs)
+
+private theorem affineCovered_of_inside (radius : ℝ) {p : U}
+    (hp : p ∉ affineOutside dep radius) (b : ℕ) :
+    p ∈ affineCovered dep la c hk b radius := by
+  refine Set.mem_iInter.mpr fun r => Set.mem_iInter.mpr fun hr => ?_
+  refine (affine_measurement dep.sender (dep.host r) (posterior dep.sender (dep.host r) p)
+    (timerRtt dep la c hk b r p) p).trans (add_le_add ?_ le_rfl)
+  exact le_of_not_gt fun h => hp (Set.mem_iUnion.mpr ⟨r,Set.mem_iUnion.mpr ⟨hr,h⟩⟩)
+
+/-- One static failure event covers all past and future decisions. -/
+theorem affine_ever_uncovered {radius : ℝ} (hr : 0 < radius) :
+    μ {p | ∃ b, p ∉ affineCovered dep la c hk b radius} ≤
+      ENNReal.ofReal (affineTail dep radius) := by
+  refine (measure_mono ?_).trans (affineOutside_le dep hr)
+  rintro p ⟨b,hb⟩
+  exact of_not_not fun hp => hb (affineCovered_of_inside dep la c hk radius hp b)
 
 theorem covered_of_inside (radius : ℝ) {p : U} (hp : p ∉ outside dep radius) (b : ℕ) :
     p ∈ covered dep la c hk b radius := by
@@ -1104,6 +1450,19 @@ theorem posterior_residual_le (α : ℝ≥0) (radius tilt : ℝ) (ht : 0 ≤ til
   have hh := risk_band dep la c hk (B) α (fun b => posteriorCovered dep la c hk b radius)
     (measurable_posteriorOutside dep radius) (posteriorOutside_le dep radius tilt ht)
     (posteriorCovered_of_inside dep la c hk radius)
+  exact (Timer.residual_bounds_margins dep la c hk L n α).2.trans (add_le_add le_rfl hh.2)
+
+/-- Full-prior price of excursions beyond the affine benchmark's
+posterior band in the timer component of betweenLoss. The exposure
+budget is shared across every decision in the horizon. -/
+theorem affine_residual_le (α : ℝ≥0) {radius : ℝ} (hr : 0 < radius) :
+    Timer.residual dep la c hk L n α ≤ residualDecisions dep la c L n hk +
+      (keptFor dep la c hk (fun b => affineCovered dep la c hk b radius) (B) α +
+       ENNReal.ofReal (α * ((c.missed : ℝ) * dep.rate)) *
+         ENNReal.ofReal (affineTail dep radius)) := by
+  have hh := risk_band dep la c hk (B) α (fun b => affineCovered dep la c hk b radius)
+    (measurable_affineOutside dep radius) (affineOutside_le dep hr)
+    (affineCovered_of_inside dep la c hk radius)
   exact (Timer.residual_bounds_margins dep la c hk L n α).2.trans (add_le_add le_rfl hh.2)
 
 end Network

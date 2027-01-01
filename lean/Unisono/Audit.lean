@@ -469,8 +469,18 @@ run_cmd do
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreGain,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreRisk,
+    ``Unisono.Solutions.Tight.Bellman.rttScoreMean,
+    ``Unisono.Solutions.Tight.Bellman.rttCenteredVar,
+    ``Unisono.Solutions.Tight.Bellman.rttCenteredLogVar,
+    ``Unisono.Solutions.Tight.Bellman.rttAffineGain,
+    ``Unisono.Solutions.Tight.Bellman.rttIntercept,
+    ``Unisono.Solutions.Tight.Bellman.rttAffineRisk,
+    ``Unisono.Solutions.Tight.Bellman.rttAffineScore,
+    ``Unisono.Solutions.Tight.Bellman.rttExcessFloor,
     ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastRtt,
     ``Unisono.Solutions.Tight.Bellman.rttScoreTail,
+    ``Unisono.Solutions.Tight.Bellman.rttAffineGap,
+    ``Unisono.Solutions.Tight.Bellman.rttAffineTail,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.endpointRttTail,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.bothRttLower,
     ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.forcedMuteProbUpper,
@@ -1275,6 +1285,21 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.measurable_posteriorCovered,
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.posterior_ever_uncovered,
     ``Unisono.Solutions.Tight.Bellman.RttEstimate.posterior_residual_le,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.error_mean,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_shift,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_difference,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_mse,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.best_affine,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_split,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.gap_reduction,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_posterior_gap,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.sender_excess_eq,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.sender_excess_bounds,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_measurement,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_tail,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.measurable_affineCovered,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_ever_uncovered,
+    ``Unisono.Solutions.Tight.Bellman.RttEstimate.affine_residual_le,
     ``Unisono.Solutions.Tight.Bellman.HostPause.mean_odds,
     ``Unisono.Solutions.Tight.Bellman.HostPause.phase_moments,
     ``Unisono.Solutions.Tight.Bellman.HostPause.channel_mean_odds,
@@ -2068,7 +2093,8 @@ run_cmd do
   let projection := ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.projectedDelivery
   let forecast ← checkPopulationDeps env projection projection {}
   unless forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.forecastRtt &&
-      forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore do
+      forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttNetworkScore &&
+      forecast.contains ``Unisono.Solutions.Adaptive.UnifiedAlgKernel.rttScoreGain do
     throwError "{projection} bypasses the measured RTT estimator"
   unless forecast.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pauseLogOdds &&
       forecast.contains ``Unisono.Solutions.Adaptive.UnifiedBoundKernel.pausePhaseMean do
