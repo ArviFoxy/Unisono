@@ -4511,16 +4511,19 @@ packet test or an optimal playback decision.
 
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
 `--proof-prior --limits-only` chooses a shift of 337,896 frames.
-With the same 68.571, 74.286 and 80.000 ms deadlines, pricing the
-last fallback this way reduces the Float RMS allowance from 98.231
-to 96.973 ms and the total upper estimate from 610,745.06 to
-596,929.31 cost units/s. The synchronization charge alone is
-596,363.96. A single deadline gives 598,445.51. The device floor
-is 0.276 and the lower bound on silence is 47,976.01 in the same
-units. The total also decreases for Live, LipSync, Monitor, Video
-and Smooth. Stage keeps the earlier bound and Unit has no feasible
-list under the reserve test. These are Float evaluations of symbolic
-bounds. None of the eight profiles excludes silence.
+With the same 68.571, 74.286 and 80.000 ms deadlines, the
+[Gaussian calculation](#gaussian-probability-along-the-cutoff)
+reduces the Float RMS allowance from 96.973 to 96.441 ms and the
+total upper estimate from 596,929.31 to 591,139.07 cost units/s.
+The synchronization charge alone is 590,573.72. Using a single
+deadline gives 592,682.47. Keeping the three deadlines but taking
+no propagation deduction on the final fallback gives 604,987.25.
+The comparator floor is 0.276 and the lower bound on silence is
+47,976.01 in the same units. The total also decreases for Live,
+LipSync, Monitor, Video and Smooth. Stage keeps the earlier bound
+and Unit has no feasible list under the reserve test. These are
+Float evaluations of symbolic bounds. None of the eight profiles
+excludes silence.
 
 ### Counting service from request inputs
 
@@ -5297,14 +5300,25 @@ where D and M are independent standard normals. Use the same 2n
 intervals of width 1/√n, with no credit outside the grid or at n = 0.
 
 For an interval (l,u], let x and y be the two heights of the line,
-m = min(x,y) and H = max(x,y). Write φ for the standard normal density
-and f(v,w) = min(φ(v), φ(w)). The lower bound for this interval is
+m = min(x,y) and H = max(x,y). Write k for the horizontal coordinate
+of the higher endpoint, u if x ≤ y and l otherwise. The lower
+bound for this interval is
 
+    q = ((l + u)² + 2k² + (x + y)² + 2m²) / 12
     lower(Φ(u) − Φ(l)) × lower(Φ(m))
-    + f(l,u) × f(x,y) × (u−l)(H−m)/2.
+    + exp(−q) / (2π) × (u−l)(H−m)/2.
 
-The first term counts the rectangle below m. The second integrates the
-triangle above it using the smallest density in the bounding box.
+The first term counts the rectangle below m. The second accounts
+for the triangle with vertices (l,m), (u,m) and (k,H). Inside that
+triangle put s = (d² + t²)/2. Its area average is
+[`triangleExponent`](../lean/Unisono/Bellman/Kernel.lean), denoted by q.
+The tangent bound exp(−s) ≥ exp(−q)(1 + q − s) integrates to the
+area times exp(−q) because the integral of q − s vanishes. Lean
+integrates the signed tangent vertically, then evaluates the resulting
+cubic exactly. A flat line or zero width contributes zero triangle
+area without a division by that area. The previous bound used the
+largest s in the enclosing box, which is at least q.
+
 [`normalStrips_lower`](../lean/Unisono/Bellman/TransitGaussian.lean)
 proves the sum is valid with either sign of h. For the CDF difference,
 subtract upper bounds on Φ(l) and Φ(−u) from one and clamp at zero.
@@ -5333,11 +5347,12 @@ forward shares, so the delivery debit D and the settled part of
 leaves open whether the receiver plays an available frame.
 
 At the 7.5 ms fallback cutoff, the 48 kHz HiFi example with six CDF
-pairs gives a Float tail bound of 0.151216, down from 0.151691.
-The link and host jitter multipliers are 2.046743 and 1.433259.
-Integrating over directions and including the queue allowances gives
-13,259.14 equivalent frames/s for D. The simulated miss count is a
-separate measurement on each replay.
+pairs gives a Float tail bound of 0.144545, down from 0.151216 with
+the minimum density in the box. The link and host jitter multipliers
+are 2.025129 and 1.417510. Integrating over directions and including
+the queue allowances lowers D from 13,259.14 to 12,910.48 equivalent
+frames/s. The simulated miss count is a separate measurement on each
+replay.
 
 [`Transit.extra_mean`](../lean/Unisono/Bellman/TransitMarks.lean)
 evaluates the regime and redraw indices at random times. Changing the
@@ -6037,7 +6052,7 @@ drop allowance. These Float evaluations use the replay prior.
 | 15 | 1,467.923 | 0.000439 | 39/53 | 79.563 |
 
 For nine required failures, the original joint calculation needs
-J_fresh + 48,024.006 × O_physical below about 25,732 cost units
+J_fresh + 48,024.006 × O_physical below about 26,081 cost units
 per second. Screening frees another 467.175 units/s with the same
 world event. That event requires obstructions spanning over 790 ms
 in one probe interval. Neither allowance predicts how many samples
@@ -6163,25 +6178,25 @@ The following Float examples using S_fresh include that switch price
 in the fixed cost. With S_before one can add it back to each budget.
 
 For the same HiFi example with nine required failures, the native
-`request separate` line leaves 33,424.18 cost units/s before sync.
-C_sync(0) uses 13,580.25. This leaves 19,843.93 units/s. With the
+`request separate` line leaves 33,772.84 cost units/s before sync.
+C_sync(0) uses 13,580.25. This leaves 20,192.59 units/s. With the
 second threshold at 34/53 of the first, the `request screened` line
 would certify savings if the following sum fell below about
-20,311.11 cost units/s.
+20,659.764 cost units/s.
 
     S_fresh + 48,024.006 × O_physical + (C_sync(Z) − C_sync(0))
 
 The `request cluster` rows keep the count and vary the width.
 At width 15, the same second threshold costs about 10^(−9.305)
 slots/s for private draws and 33.584 slots/s for ordinary losses,
-averaged across speakers. The budget falls to 20,311.10 cost units/s.
+averaged across speakers. The budget falls to 20,659.758 cost units/s.
 O_physical now requires failures spanning more than 1.58084 s,
 up from 0.79042 s. This helps if the reduction in the physical
 failure charge exceeds the extra 0.00605 units/s. At width 44,
-only 6,595.65 units/s remain.
+only 6,944.31 units/s remain.
 
 With the original allowance and the first two terms zero, the limit
-on Z would be about 167.403 ms². These Float values describe the
+on Z would be about 171.084 ms². These Float values describe the
 boundary. Whether the three rates meet it remains open. A low `FreshBalance` value
 on a finite replay cannot discharge any full-prior rate.
 
@@ -6631,14 +6646,14 @@ The charge uses the existing missed-sample weight.
 For the 48 kHz HiFi replay prior at 12.857143 ms and nine required
 failures, `request sustained` selects width 38 and a second threshold
 of 41/53. At gⱼ ≈ 4.178 s and A ≈ 43.565 s, the cutoff reduces
-the work bound from 0.004148 to 0.001199 s/s in each direction.
-The allowance drops by 2,953.14 to 1,200.87 slots/s at this same
-width. This leaves 19,013.65 of the 20,214.52 cost units/s on the
+the work bound from 0.004148 to 0.001185 s/s in each direction.
+The allowance drops by 2,967.61 to 1,186.40 slots/s at this same
+width. This leaves 19,376.78 of the 20,563.18 cost units/s on the
 corresponding `request cluster` line. The same sweep at 5 ms
-leaves 12,885.19 cost units/s at width 42. These are Float evaluations
+leaves 13,619.22 cost units/s at width 42. These are Float evaluations
 of proof terms. For the 12.857143 ms example, the separate
 synchronization bound would establish savings if the following sum
-were below 19,013.65.
+were below 19,376.78.
 
     S_fresh + 48,024.006 × O_intermittent + (C_sync(Z) − C_sync(0))
 
@@ -6709,14 +6724,14 @@ retains the requirement for every split of the deadline.
 The `request recurrent` rows use width zero, hⱼ = E × P
 and mⱼ = ceil((k − sⱼ) / 2). With twelve required failures, six
 paid steps and the HiFi deadline of 12.857143 ms, the 37/53 screen
-leaves 20,293.44 cost units/s. A duration of 677.50 ms charges
-7,405.34 slots/s and leaves 12,888.09 cost units/s. Here
+leaves 20,642.09 cost units/s. A duration of 677.50 ms charges
+7,316.11 slots/s and leaves 13,325.99 cost units/s. Here
 N_other + 2J ≥ 5, so three rises are necessary if all observations
 are busy. Two rises require at least one other failure. One rise
 requires at least three, and no rises require at least five.
 The cover uses 8 windows of 12.006022 s each. If S_fresh, O_other
 and the extra sync cost were zero, the remaining budget would require
-the mean of pⱼ to be below 3.354597% for this certificate. This is a break-even
+the mean of pⱼ to be below 3.468574% for this certificate. This is a break-even
 value from the Float evaluator. Bounds on those costs and on the
 actual probabilities remain open.
 
@@ -6866,18 +6881,18 @@ ordinary drop allowance. The second screening threshold is unnecessary.
 
 For the HiFi replay prior at 12.857143 ms, the native Float evaluator
 reports U = 386 and N = 52. With both outage durations, the rate bound
-is 0.0116864/s and Lⱼ is 0.0025230. At m = 10 and k = 0 the separate
-link allowance falls from 4,050.36 to 2,175.28 slots/s. The private
+is 0.0116016/s and Lⱼ is 0.0024989. At m = 10 and k = 0 the separate
+link allowance falls from 4,014.67 to 2,154.54 slots/s. The private
 allowance is 43.36 slots/s. The joint price uses s ≈ 0.020815 and
-costs 1,990.29 slots/s. It requires 22 other failures at A = 0
+costs 1,971.72 slots/s. It requires 22 other failures at A = 0
 and covers the whole failure by A = 48. The remaining test for savings
 over silence is approximately
 
-    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 17,853.64.
+    S_fresh + 48,024.006 × O + C_sync(Z) − C_sync(0) < 18,220.87.
 
 At m = 19 and k = 4 the residual requires at least five other
-failures, rising to 23 at A = 0. The joint price leaves 17,430.52
-cost units/s, up from 17,014.01 at the same parameters. Each
+failures, rising to 23 at A = 0. The joint price leaves 17,801.44
+cost units/s, up from 17,388.91 at the same parameters. Each
 `request exposure` row chooses m by maximizing the remaining budget
 in the separate calculation for the displayed k. The `request combined`
 row reuses that m to isolate the change in the proof. All three costs
@@ -6922,13 +6937,13 @@ smaller explicit charge and the smaller residual separately would
 need another proof.
 
 For the same HiFi case at m = 10 and k = 0, the Float `request stalls`
-row gives ρ_mac ≈ 0.00002957 and λ_mac ≈ 0.007079/s per direction.
-The total allowance for queues and private draws rises from 1,990.29
-to 2,631.46 slots/s. Using the stall moments for all routes would
-cost a further 5,855.50 slots/s. With the new residual O_mac the
+row gives ρ_mac ≈ 0.00002853 and λ_mac ≈ 0.006832/s per direction.
+The total allowance for queues and private draws rises from 1,971.72
+to 2,590.46 slots/s. Using the stall moments for all routes would
+cost a further 5,877.93 slots/s. With the new residual O_mac the
 test for savings is approximately
 
-    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 17,212.47.
+    S_fresh + 48,024.006 × O_mac + C_sync(Z) − C_sync(0) < 17,602.13.
 
 #### Which probes can affect a timely header?
 
@@ -7003,18 +7018,18 @@ In the same HiFi example, τⱼ = 15 ms, τₚ ≈ 12.857 ms, W = 15 s
 and F = 6 s. The Float `request header` row gives Dⱼ ≈ 25.013 ms.
 The history shrinks from 43.5 s to about 21.025 s, so Uⱼ falls from
 386 to 187. At m = 10 and k = 0, the allowance for queues and private
-draws is 964.65 slots/s without stalls and 1,275.41 slots/s with
+draws is 955.65 slots/s without stalls and 1,255.54 slots/s with
 stalls. For the latter calculation, a remaining failure needs at least
 22 other obstructions when A = 0. At A ≥ 48 the allowance covers
 the entire failure. With the corresponding residual O_header the
 sufficient test for savings becomes
 
-    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,568.52.
+    S_fresh + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,937.05.
 
 At h = 0 the switch allowance is 12.730701 units/s. With no deduction
 for released slots, the same example instead requires
 
-    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,581.25.
+    S_before + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,949.78.
 
 [`Transit.settledBetween_add_offers_le` and `controller_add_offers_le`](../lean/Unisono/Bellman/Transit.lean)
 also allow the rate of Bₜ(F) in place of S_before, using the same
@@ -7024,13 +7039,13 @@ allowance. The service rate itself can increase by up to that amount.
 With [the full source prefix](#using-delivery-credit-for-whole-slot-rounding)
 the same row gives the following sufficient test.
 
-    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 18,781.15 + V_full.
+    U_full + 48,024.006 × O_header + C_sync(Z) − C_sync(0) < 19,149.68 + V_full.
 
 The extra 199.90 units/s is the difference G_full − G. U_full
 can increase by up to this amount relative to the rate of Bₜ(F).
 The service cost, probe failures and clock overlap still need
 full-prior bounds. V_full can conservatively be set to zero.
-Neither the extra budget nor the 1,356.05 equivalent slots/s
+Neither the extra budget nor the 1,334.92 equivalent slots/s
 saved in the probe allowance measures playback misses or proves
 a reduction of that size in the optimality gap.
 
@@ -7077,14 +7092,14 @@ the full prior and allows the two queues to be dependent. The affine
 payment uses the count of slots touched by any selected queue.
 A slot touched by several queues still rules out only one attempt.
 
-In the same example, the Float `request fifo` row adds 3,007.41
-equivalent output slots/s and saves 678.67 slots/s compared with
+In the same example, the Float `request fifo` row adds 2,990.70
+equivalent output slots/s and saves 675.06 slots/s compared with
 charging the full attempt length in both directions. The total for
-queues and private draws is 4,282.82 slots/s. Recompute the count
+queues and private draws is 4,246.24 slots/s. Recompute the count
 and residual O_fifo using the new deadline test. The resulting
 condition for savings, with coefficients rounded for display, is
 
-    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 15,773.74 + V_full.
+    U_full + 48,024.006 × O_fifo + C_sync(Z) − C_sync(0) < 16,158.98 + V_full.
 
 The same probe allowance enters
 [`Transit.settledBetween_add_sourceBalance_le` and `controller_add_sourceBalance_le`](../lean/Unisono/Bellman/Transit.lean).
@@ -7132,12 +7147,12 @@ with its own remaining failures.
 
 In the same HiFi example the Float `request hosts` row gives ℓ ≈
 0.000864493 and j ≈ 0.119418292 starts/s. Including the host queues
-adds 5,379.10 equivalent slots/s for a total of 9,661.92. Using
+adds 5,379.10 equivalent slots/s for a total of 9,625.34. Using
 both phase lengths saves 6,201.43 slots/s compared with using only
 the sum of their reciprocals. The same change reduces the delivery
 debit D by 105.58 frames/s. For this selection the test becomes
 
-    U_full + 48,024.006 × O_hosts + C_sync(Z) − C_sync(0) < 10,394.64 + V_full.
+    U_full + 48,024.006 × O_hosts + C_sync(Z) − C_sync(0) < 10,779.88 + V_full.
 
 O_hosts still allows storm loss and slow delivery up to kernel
 arrival. Joint control of that rate, receiver service and clock error
@@ -7188,12 +7203,12 @@ requires independence between directions.
 
 For the HiFi example above, the Float `request storms` row gives
 ρ ≈ 0.003855065 and λ_mix ≈ 0.020043590 starts/s for the channel.
-The two medium windows add 1,091.72 equivalent slots/s and the
-single channel window adds 1,145.92, for a total of 11,899.56
+The two medium windows add 1,081.08 equivalent slots/s and the
+single channel window adds 1,145.92, for a total of 11,852.34
 including earlier allowances. Counting the shared window twice
 would add another 1,145.92. The sufficient test is now
 
-    U_full + 48,024.006 × O_storms + C_sync(Z) − C_sync(0) < 8,157.00 + V_full.
+    U_full + 48,024.006 × O_storms + C_sync(Z) − C_sync(0) < 8,552.88 + V_full.
 
 O_storms uses the remaining failures for this selection alone.
 The calculation leaves the joint bound on those failures, unpaid
@@ -7201,7 +7216,7 @@ service and excess clock error open. The displayed margin assumes
 full source credit and does not prove savings over silence.
 
 Of the 66 HiFi `request storms` rows in the `--proof-prior --limits-only`
-sweep, 22 have positive margin with zero residual costs.
+sweep, 23 have positive margin with zero residual costs.
 None of the rows for LipSync, Monitor, Video or Stage do. These
 results describe the allowances at the tested points. They do not
 exclude those preferences from the target region or establish that
@@ -7212,11 +7227,11 @@ as defined in [the sync calculation](#the-sync-guard-and-the-path-mean).
 With the same ten selected attempts and private noise included, the
 sufficient condition becomes
 
-    U_full + 48,024.006 × O_storms + C_best(Z, Z_g) − C_best(0, 0) < 8,919.76 + V_full.
+    U_full + 48,024.006 × O_storms + C_best(Z, Z_g) − C_best(0, 0) < 9,315.64 + V_full.
 
-At zero residual cost, 23 of 66 HiFi rows now have positive margin.
+At zero residual cost, 25 of 66 HiFi rows now have positive margin.
 Another row selects thirteen attempts and requires at least two other
-failures. Its margin is 8,407.56 units/s. Each row leaves a different
+failures. Its margin is 8,805.49 units/s. Each row leaves a different
 event to bound. These are Float evaluations of the right-hand side.
 
 #### Fixed interface delays on clear paths
@@ -7284,9 +7299,9 @@ faster routes. The second moment charges 597.61 equivalent slots/s
 and order six charges 3.79. For the earlier ten selected attempts,
 the latter gives the sufficient test
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 8,915.97 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 9,311.85 + V_full.
 
-The thirteen-attempt row leaves 8,403.77 units/s plus spare credit.
+The thirteen-attempt row leaves 8,801.71 units/s plus spare credit.
 Both tests remain open. The packet column is a stress calculation
 at the failure cap and median scales. Its 14.90 ms for one leg
 exceeds d. Using that value everywhere would lose the comparison
@@ -7328,15 +7343,15 @@ This change flows through the same exposed-slot count into
 `interfaceShare`, the settled Bellman comparison and the playback
 bound. It leaves the failure threshold on each history unchanged.
 
-In the Float `request surviving` row, q ≈ 0.916844 for the HiFi
-example. The host allowance falls by 447.31 equivalent slots/s and
-the shared channel allowance by 95.29. With the same ten selected
-attempts, queues and private draws together cost 11,356.96 equivalent
+In the Float `request surviving` row, q ≈ 0.914496 for the HiFi
+example. The host allowance falls by 459.94 equivalent slots/s and
+the shared channel allowance by 97.98. With the same ten selected
+attempts, queues and private draws together cost 11,294.42 equivalent
 slots/s. The sufficient condition becomes
 
-    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 9,458.57 + V_full.
+    U_full + 48,024.006 × O_varying + C_best(Z, Z_g) − C_best(0, 0) < 9,869.77 + V_full.
 
-Selecting thirteen attempts leaves 8,970.03 units/s plus spare credit.
+Selecting thirteen attempts leaves 9,383.95 units/s plus spare credit.
 Each selection changes O_varying. Of the 66 HiFi rows, 26 have a
 positive margin when the unresolved costs are set to zero. The calculation still needs bounds
 on unpaid service, time-varying path delays and excess clock error.
@@ -7419,15 +7434,15 @@ The table gives the Float charges in equivalent slots/s.
 
 | Propagation band | Drops | Queues and private draws | Interfaces | Beacons |
 |---:|---:|---:|---:|---:|
-| 6,873.62 | 37.51 | 8,370.16 | 1.30 | 684.88 |
+| 6,501.69 | 37.51 | 8,303.92 | 1.30 | 684.88 |
 
 The resulting numerical target for beating silence is approximately
 
-    U_full + 48,024.006 × O_jitter + C_best(Z, Z_g) − C_best(0, 0) < 5,352.60 + V_full.
+    U_full + 48,024.006 × O_jitter + C_best(Z, Z_g) − C_best(0, 0) < 6,139.43 + V_full.
 
-Of the 462 HiFi rows, 44 have positive margin before unresolved costs
+Of the 462 HiFi rows, 53 have positive margin before unresolved costs
 and spare credit. At the same deadline with ten selected attempts,
-g ≈ 6.667 ms leaves 5,126.24 units/s. The remaining events depend on
+g ≈ 6.667 ms leaves 5,878.35 units/s. The remaining events depend on
 the cutoff, so a larger margin need not imply a smaller total charge.
 
 For comparison, revision `de746bd` used a 3.75 s interval and
@@ -7508,17 +7523,17 @@ beacons in the preceding table. The following are Float evaluations.
 
 | u / f | Queues and private draws (slots/s) | High failure logits (slots/s) | Remaining budget (units/s) |
 |---:|---:|---:|---:|
-| 5/7 | 11,124.61 | 9,560.59 | −6,962.45 |
-| 6/7 | 13,878.23 | 1,175.18 | −1,330.66 |
-| 1 | 25,777.26 | 0 | −12,054.50 |
+| 5/7 | 11,036.36 | 9,560.59 | −6,153.60 |
+| 6/7 | 13,768.72 | 1,175.18 | −500.55 |
+| 1 | 25,606.94 | 0 | −11,163.59 |
 
 For u / f = 6/7 the sufficient numerical test becomes
 
-    U_full + 48,024.006 × O_clear + C_best(Z, Z_g) − C_best(0, 0) < V_full − 1,330.66.
+    U_full + 48,024.006 × O_clear + C_best(Z, Z_g) − C_best(0, 0) < V_full − 500.55.
 
 With zero spare credit this test cannot show positive savings for
-HiFi. Of the 147 choices per profile, 31 have positive budget for
-Unit, two each for Live and Smooth, and none for the other five
+HiFi. Of the 147 choices per profile, 36 have positive budget for
+Unit, four each for Live and Smooth, and none for the other five
 profiles before the remaining costs and spare credit. A positive
 budget leaves room for a proof. It supplies no estimate of the
 remaining terms and does not certify a positive saving.
@@ -7613,14 +7628,13 @@ before rounding the group count. The proof accepts any grouping.
 The 48 kHz HiFi example uses the same 12.857143 ms deadline, 5 ms
 gate and u / f = 6/7 as above. The 187 slots give 136 possible
 starts of 52 attempts, in 34 groups sharing 49 attempts each.
-The Float queue and packet charge falls from 13,878.23 to 9,383.92
-equivalent slots/s with grouping and to 8,776.77 with sliding. Using
+The Float queue and packet charge falls from 13,768.72 to 8,707.73
+equivalent slots/s when the proof accounts for overlap. Using
 the common event, the sufficient numerical test becomes
 
-    U_full + 48,024.006 × O_common + C_best(Z, Z_g) − C_best(0, 0) < V_full + 3,770.80.
+    U_full + 48,024.006 × O_common + C_best(Z, Z_g) − C_best(0, 0) < V_full + 4,560.44.
 
-The right side increases by 607.15 units/s over grouping alone. Of
-147 rows per profile, 41 for Unit, seven for HiFi and fourteen each
+Of the 147 rows per profile, 43 for Unit, seven for HiFi and eighteen each
 for Live and Smooth leave a positive budget before the terms on the
 left and spare credit. None do for LipSync, Monitor, Video or Stage.
 No value for O_common or the other unpaid costs follows from these
@@ -7927,47 +7941,41 @@ establish savings.
 
 For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
 one permitted retry, charging the propagation band separately costs
-19,943.91 slots/s. Recomputing the wire price at the common cutoff
-adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
+19,580.85 slots/s. Recomputing the wire price at the common cutoff
+adds 13,165.02 slots/s. This leaves **6,415.83 more slots/s** in the
 inequality with the other terms fixed.
 
 At this cutoff the remaining time r is 127.009 ms. The bounds on
-the mean and RMS are 9.800 ms and 21.253 ms, giving a crossover at
-46.094 ms. Including 0.003484 for large marks, the `linear` charge is
-0.080642 and the `quadratic` charge is 0.031486. Using the regime norm
-in place of the sum reduces the latter from 0.043960 and increases
-the lower bound from 12,299.97 to 12,898.99 fresh cached slots/s.
-Playing still requires a feasible position.
+the mean and RMS are 9.544 ms and 20.613 ms, giving a crossover at
+44.523 ms. Including 0.003371 for large marks, the `linear` charge is
+0.078512 and the `quadratic` charge is 0.029712. The smaller charge
+leaves a lower estimate of 13,458.16 fresh cached slots/s. Playing
+still requires a feasible position.
 
-Both calculations below use the same [shorter history](#which-clock-history-can-still-matter),
-[overlapping tests](#overlapping-probe-intervals) and
-[clock estimates](#clock-correction-on-played-frames). Each row
-holds the controller, weights and probe settings fixed while changing
-the jitter and retry calculation from the sum to the regime norm.
+The two columns with arrows compare the previous density minimum
+in each box with the [integrated tangent](#gaussian-probability-along-the-cutoff)
+on the triangle, at the same six-pair resolution. The cutoff affects
+both the probability of a long round trip and the jitter and queue
+allowances on shorter routes. Each row holds the deployment,
+controller, weights, duration and retry threshold fixed.
 
-| HiFi proof grid | d in ms | g in ms | Proof retries | Trials | Fresh slots/s before → after | Margin/s before → after |
-|---|---:|---:|---:|---:|---:|---:|
-| 6 pairs | 148.571 | 3.333 | 1 | 23 | 13,011.09 → 14,490.40 | −141.48 → +1,337.82 |
-| 6 pairs | 160.000 | 3.333 | 2 | 22 | 12,734.89 → 14,495.78 | −417.69 → +1,343.20 |
-| 6 pairs | 182.857 | 3.333 | 2 | 20 | 12,881.55 → 14,240.10 | −271.03 → +1,087.52 |
-| 13 pairs | 160.000 | 2.571 | 2 | 22 | 13,953.04 → 14,959.86 | +1,461.86 → +2,468.68 |
+| HiFi d in ms | g in ms | Proof retries | Trials | Fresh slots/s before → after | Margin/s before → after |
+|---:|---:|---:|---:|---:|---:|
+| 137.143 | 1.667 | 1 | 24 | 12,898.99 → 13,458.16 | −253.59 → 305.58 |
+| 148.571 | 3.333 | 1 | 23 | 14,490.40 → 15,211.58 | 1,337.82 → 2,059.00 |
+| 160.000 | 3.333 | 2 | 22 | 14,495.78 → 15,232.82 | 1,343.20 → 2,080.24 |
+| 182.857 | 3.333 | 2 | 20 | 14,240.10 → 14,940.80 | 1,087.52 → 1,788.22 |
 
-At the six decimal places printed by the evaluator, 154 of 280
-default HiFi margins improve. Eleven are positive, up from zero.
-The largest margin moves from the first row to the second. Across
-all eight profiles 1,950 of 2,240 margins improve and the rest are
-unchanged. The first moment can still give the cheaper charge, and
-both charges can saturate at one.
-
-With 13 pairs, 114 of 1,050 HiFi margins are positive, up from 62.
-The largest margin is 2,537.75 at 148.571 ms, gate 3/14 and two proof
-retries. This grid changes the tested cutoffs as well as the integration
-resolution. The separate upper bound on total cost still exceeds
-silence at 616,890.28 units/s.
+On the default HiFi grid, 31 of 280 margins are positive, up from
+11. The largest remains at 160 ms, gate 2/7 and two proof retries.
+Every one of the 2,240 margins across eight profiles increased at
+the displayed precision. These calculations apply to the same
+receiver. Each margin gives a budget for the unresolved costs.
+Playback on a given draw is unchanged.
 
 At the best six-pair HiFi setting, savings still require
 
-    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 1,343.20
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 2,080.24
 
 in cost units per second, subject to the rounding of the displayed
 estimate. The left-hand side has no proved bound of that size. A
@@ -7983,8 +7991,8 @@ sufficient target for the remaining clock term,
     Z_g < ((√(1 + b/C₀) × (Y + √K) − Y)² − K) / h.
 
 If unused service and spare delivery credit balance, the threshold
-is about 4.737 ms². Spending half the margin on net unused service
-lowers it to 2.346 ms². These are targets for a full-prior bound
+is about 7.41 ms². Spending half the margin on net unused service
+lowers it to 3.65 ms². These are targets for a full-prior bound
 on excess clock energy. They do not measure audible desynchronization.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
@@ -8116,23 +8124,23 @@ comparison to any admissible policy still includes unsettled decisions.
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
 At 160 ms, 3.333 ms and two proof retries on the six-pair grid, it
 charges **7,692.15** fixed sync units/s and **151.53** units/s for
-each ms² of receiver energy per second. The budget of **6,468.55**
-would cover 42.69 ms² per second if service and credit canceled.
+each ms² of receiver energy per second. The budget of **7,205.58**
+would cover 47.55 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|
-| Unit | 144 | 13,660.32 |
-| HiFi | 68 | 6,468.55 |
-| Live | 55 | 5,098.68 |
-| LipSync | 0 | −231,245.03 |
-| Monitor | 0 | −63,396.70 |
-| Video | 0 | −42,318,994.06 |
-| Smooth | 55 | 5,090.53 |
-| Stage | 0 | −93,434.14 |
+| Unit | 150 | 14,340.24 |
+| HiFi | 75 | 7,205.58 |
+| Live | 65 | 5,778.60 |
+| LipSync | 0 | −230,565.11 |
+| Monitor | 0 | −62,696.00 |
+| Video | 0 | −42,318,257.03 |
+| Smooth | 65 | 5,770.45 |
+| Stage | 0 | −92,697.11 |
 
-On the six-pair HiFi grid 68 of 280 budgets are positive. The 11
+On the six-pair HiFi grid 75 of 280 budgets are positive. The 31
 positive scheduled margins above use a different residual. Neither
 count estimates the fraction of draws with successful playback.
 A negative budget means the proof would need additional credit or
@@ -8188,7 +8196,7 @@ matter.
 On seed 16, both routes were charged in full. The 1,151,994 distinct
 speaker-frame pairs earned 47,959.78 units/s. The command test added
 39.13 units/s. The receiver clock charge was 13,957.41 units/s.
-It exceeded the 4,854.31 budget at this cutoff on its own, yet the
+It exceeded the 6,913.56 budget at this cutoff on its own, yet the
 joint calculation returned zero due and 34,041.50 spare. On seed 11,
 neither route was charged in full. The 277.14 units/s of spare service
 covered 1.72 of clock cost.
@@ -8316,14 +8324,14 @@ no effect on packets sent or playback decisions.
 
 | Profile | Deadline in ms | Proof retries | Positive budgets | Largest reading budget |
 |---|---:|---:|---:|---:|
-| Unit | 205.71 | 2 | 144 | 13,681.20 |
-| HiFi | 160.00 | 2 | 104 | 12,133.40 |
-| Live | 205.71 | 2 | 140 | 13,176.42 |
-| LipSync | 205.71 | 2 | 140 | 13,171.06 |
-| Monitor | 182.86 | 2 | 150 | 13,618.76 |
-| Video | 160.00 | 2 | 124 | 11,182.10 |
-| Smooth | 205.71 | 2 | 140 | 13,168.27 |
-| Stage | 160.00 | 2 | 135 | 12,921.09 |
+| Unit | 205.71 | 2 | 150 | 14,361.13 |
+| HiFi | 160.00 | 2 | 110 | 12,870.44 |
+| Live | 205.71 | 2 | 144 | 13,856.34 |
+| LipSync | 205.71 | 2 | 144 | 13,850.99 |
+| Monitor | 182.86 | 2 | 156 | 14,319.46 |
+| Video | 160.00 | 2 | 129 | 11,919.13 |
+| Smooth | 205.71 | 2 | 144 | 13,848.19 |
+| Stage | 160.00 | 2 | 142 | 13,658.12 |
 
 The new budget leaves the latency and tracking terms in the residual.
 To compare the tests, include the matching unpaid cost and spare credit

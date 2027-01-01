@@ -6672,14 +6672,19 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   -- At zero tilt and the median, the admitted region of the independent
   -- midpoint and difference normals is a wedge about the negative midpoint axis.
   let wedge := 0.5 - Float.atan (firstOrderZ / Float.sqrt midpointRttLogVariance) / pi
-  -- Reflecting the diagonal of a unit square leaves its mass unchanged.
-  -- The density at (1,1) times its half area gives the triangle credit.
+  -- The uniform triangles below t=d and t=1-d on [0,1] have mean
+  -- squared radii 2/3 and 1/3. Charging the wrong orientation would
+  -- exceed the exact mass below t=d by symmetry of the unit square.
   let strip := Transit.normalStrip pi 0 1 0 1 6
   let rect := Transit.normalStrip pi 0 1 0 0 6
-  check (close strip (rect + Float.exp (-1)/(4*pi)) && strip > rect &&
-      close strip (Transit.normalStrip pi 0 1 1 0 6) &&
+  let falling := Transit.normalStrip pi 0 1 1 0 6
+  let halfBox := (2 * Transit.stripCdfUpper pi 1 6 - 1)^2 / 8
+  check (close strip (rect + Float.exp (-1/3)/(4*pi)) &&
+      close falling (rect + Float.exp (-1/6)/(4*pi)) &&
+      strip - rect ≤ halfBox && halfBox < falling - rect &&
+      close falling (Transit.normalStrip pi (-1) 0 0 1 6) &&
       Transit.normalStrip pi 0 0 0 1 6 == 0)
-    "the lower triangle uses half the box area in either direction"
+    "Gaussian triangle mass uses the repeated vertex coordinates and respects reflection"
   check (Transit.stripCdfUpper pi (-2) 6 < centralCdfUpper pi (-2) 6 &&
       Transit.stripCdfUpper pi 2 6 < centralCdfUpper pi 2 6 &&
       1 ≤ Transit.stripCdfUpper pi (-2) 6 + Transit.stripCdfUpper pi 2 6 &&

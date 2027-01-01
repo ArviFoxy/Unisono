@@ -2143,11 +2143,15 @@ def stepPass (pi t z : K) (pairs : Nat) : K :=
   let base := sMul (midpointPass pi t s0 pairs) mass
   sMax s0 (sSub base (contrastSum pi t z pairs (2*pairs)).2)
 
-/-- Minimum standard normal density between the two endpoints. -/
-def densityFloor (pi x y : K) : K :=
+/-- Mean of (d² + t²)/2 over the triangle above the lower endpoint.
+The abscissa of the higher endpoint and the lower ordinate each occur
+at two vertices. The denominator is twice the simplex moment factor. -/
+def triangleExponent (l u x y : K) : K :=
   let two := sAdd s1 s1
-  let r := sMax (squared x) (squared y)
-  sDiv (sExp (sNeg (sDiv r two))) (AlgScalar.sqrt (sMul two pi))
+  let peak := if AlgScalar.le x y then u else l
+  let horizontal := sAdd (squared (sAdd l u)) (sMul two (squared peak))
+  let vertical := sAdd (squared (sAdd x y)) (sMul two (squared (sMin x y)))
+  sDiv (sAdd horizontal vertical) (AlgScalar.ofNat 12)
 
 /-- Subtracting CDF values on neighboring edges magnifies the error
 of tail bounds. Up to x² ≤ pairs, also use the integrated Taylor
@@ -2164,16 +2168,17 @@ def stripCdfUpper (pi x : K) (pairs : Nat) : K :=
     sMin (normalCdfUpper pi x) (sMax (sSub s1 (normalCdfUpper pi (sNeg x))) estimate)
   else centralCdfUpper pi x pairs
 
-/-- Lower mass of two independent normals in a vertical strip under
-the line joining (l,x) and (u,y). Keep the rectangle below both ends
-and integrate the remaining triangle at the least density in its box. -/
+/-- Lower mass under the line joining (l,x) and (u,y). Above the
+rectangle, Jensen's inequality bounds the integrated Gaussian density
+by the area times the density at the mean squared radius. -/
 def normalStrip (pi l u x y : K) (pairs : Nat) : K :=
   let width := sMax s0 (sSub (sSub s1 (stripCdfUpper pi l pairs))
     (stripCdfUpper pi (sNeg u) pairs))
   let m := sMin x y
   let height := sMax s0 (sSub s1 (stripCdfUpper pi (sNeg m) pairs))
   let area := sDiv (sMul (sSub u l) (sSub (sMax x y) m)) (sAdd s1 s1)
-  sAdd (sMul width height) (sMul (sMul (densityFloor pi l u) (densityFloor pi x y)) area)
+  let density := sDiv (sExp (sNeg (triangleExponent l u x y))) (sMul (sAdd s1 s1) pi)
+  sAdd (sMul width height) (sMul density area)
 
 def stripEdge (z : K) (pairs i : Nat) : K :=
   sAdd z (sDiv (AlgScalar.ofNat i) (AlgScalar.sqrt (AlgScalar.ofNat (max 1 pairs))))
