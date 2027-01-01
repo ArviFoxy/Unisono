@@ -560,6 +560,29 @@ in that count over the stronger of `arrival` and `inventory`. Without
 Float arithmetic. The proofs use real numbers. The controller receives
 none of these diagnostics, and they add no cost to the objective.
 
+`BufferCut` asks [how many misses a later decision could still prevent](docs/theorems.md#what-is-still-avoidable-at-a-buffer-decision).
+It uses the playback history up to the cut and the physical delivery
+deadlines through the end of the run. The deadlines are visible only
+to the proof and evaluator. Unlike `PaceReserve`, this test allows
+every admissible continuation after the cut.
+
+* `origin` starts at the first output, `window` at the scoring window,
+  and `blockN` at the handover of the latest block known at a buffer
+  decision. `past` includes warm-up. `future` counts actual misses
+  from the cut to the end of scoring, including extra source skips.
+* `forced` counts compulsory mutes in the remaining slots. `shortage`
+  counts additional misses the incoming position already requires.
+  `maxSavedMisses` subtracts both counts from `future`. It is an upper
+  bound on possible savings. A policy may be unable to attain it.
+
+On the [HiFi replay with the longest outage](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws),
+the calculation already accounts for 16,099 future misses at the
+handover preceding the 10 s review. It accounts for 17,691 at the
+handover preceding the 40 s review. The outage fell between 41 and 43 s.
+These are two views of the same 77,301 misses across both speakers.
+The counts do not add. Predicting this risk from the observations
+available to the sender is a separate problem.
+
 The receiver tests availability and timing on every candidate.
 There is no minimum profitable run length before it can play.
 

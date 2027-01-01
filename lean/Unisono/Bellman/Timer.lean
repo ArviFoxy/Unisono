@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Admission
-public import Unisono.Bellman.Buffer
+public import Unisono.Bellman.BufferValue
 public import Unisono.Solutions.Adaptive.UnifiedTightWindowScore
 import Unisono.Solutions.Adaptive.UnifiedTightWindowRun
 
@@ -690,7 +690,7 @@ def pairCharge (exposure : ℝ≥0) (π τ : Policy dep la c kn) : ℝ≥0∞ :=
   let d := difference dep la c L n π τ
   let m := margin dep la c hk b exposure τ
   let r := unifiedMeasure[d | memory dep la c hk b]
-  min (price dep la c L n π.val - Buffer.floorPrice dep la c kn.speedBound τ.val L n)
+  min (price dep la c L n π.val - BufferValue.combined dep la c L n b τ)
     (min (ENNReal.ofReal (opportunity r))
       (min (switchCharge m (unifiedMeasure[d | history dep la c hk b])) (switchCharge m r)))
 
@@ -714,7 +714,7 @@ theorem pair_bounds (exposure : ℝ≥0) (π τ : Policy dep la c kn) :
       switchCharge_le_expected m _ hm hi (fun p => (hm p).trans (hw p)) hw⟩
   have h := bounds _ (history_le dep la c hk b)
   have hu := (memory_le dep la c hk b).trans (history_le dep la c hk b)
-  have hf := Buffer.floorPrice_le dep la c kn.speedBound τ.val L n τ.property
+  have hf := BufferValue.combined_le dep la c hk L n b τ
   refine ⟨le_min (tsub_le_tsub le_rfl hf) (le_min ?_ (le_min h.1 (bounds _ hu).1)),
     (min_le_right ..).trans ((min_le_right ..).trans ((min_le_left ..).trans h.2))⟩
   unfold gain
@@ -807,25 +807,36 @@ theorem charge_le_opportunity (exposure : ℝ≥0) :
 private theorem reserve_bound (off : Policy dep la c kn → Prop)
     (bill : Policy dep la c kn → Policy dep la c kn → ℝ≥0∞)
     (h : ∀ π τ, off τ → bill π τ ≤
-      price dep la c L n π.val - Buffer.floorPrice dep la c kn.speedBound τ.val L n) :
+      price dep la c L n π.val - BufferValue.combined dep la c L n b τ) :
     (⨆ τ, ⨆ _ : off τ, ⨅ π, ⨅ _ : (F) π, bill π τ) ≤
-      (V) (F) - ⨅ τ, ⨅ _ : off τ, Buffer.floorPrice dep la c kn.speedBound τ.val L n := by
+      (V) (F) - ⨅ τ, ⨅ _ : off τ, BufferValue.combined dep la c L n b τ := by
   simp only [ENNReal.sub_iInf]
   refine iSup_mono fun τ => iSup_mono fun ha => ?_
-  have ht : Buffer.floorPrice dep la c kn.speedBound τ.val L n ≠ ⊤ :=
+  have ht : BufferValue.combined dep la c L n b τ ≠ ⊤ :=
     ne_top_of_le_ne_top (cap_ne_top dep c L)
-      ((Buffer.floorPrice_le dep la c kn.speedBound τ.val L n τ.property).trans (price_le_cap ..))
+      ((BufferValue.combined_le dep la c hk L n b τ).trans (price_le_cap ..))
   unfold fullValue
   simp_rw [← iInf_sub_finite _ ht]
   exact iInf_mono fun π => iInf_mono fun _ => h π τ ha
 
-/-- Optimize the buffer lower bound over the alternatives themselves.
-The incoming position can change when the sender changes its command. -/
+/-- Each alternative must pay both for its own inventory constraints
+and for costs already committed at the handover. Use the larger bound
+to avoid charging the same missed sample twice. -/
 theorem charge_le_reserve (exposure : ℝ≥0) :
     charge dep la c hk b L n exposure ≤
-      (V) (F) - ⨅ τ, ⨅ _ : (M) τ, Buffer.floorPrice dep la c kn.speedBound τ.val L n := by
+      (V) (F) - ⨅ τ, ⨅ _ : (M) τ, BufferValue.combined dep la c L n b τ := by
   exact reserve_bound dep la c hk b L n (M) (pairCharge dep la c hk b L n exposure)
     (fun _ _ _ => min_le_left ..)
+
+/-- The common prefix gives a cap independent of the alternative
+policy or the predicted gain. Later decisions can change the buffer
+but cannot repair a shortage already forced at this handover. -/
+theorem charge_le_committed (exposure : ℝ≥0) :
+    charge dep la c hk b L n exposure ≤
+      (V) (F) - BufferValue.floor dep la c L n b (live dep la c hk) := by
+  refine (charge_le_reserve dep la c hk b L n exposure).trans (tsub_le_tsub_left ?_ _)
+  exact le_iInf fun _ => le_iInf fun h =>
+    BufferValue.floor_le_combined dep la c hk L n h.1.1.1
 
 /-- A pairwise lower price and its uniform allowance survive the
 optimization over both sets of continuations. Optimize after averaging. -/
@@ -1860,7 +1871,7 @@ def budget (e : ℝ≥0) := ENNReal.ofReal (∫ p, peak dep la c hk b e p ∂uni
 
 def paired (e : ℝ≥0) (π τ : Policy dep la c kn) (x : UnifiedSpace H R → ℝ) : ℝ≥0∞ :=
   let d := difference dep la c L n π τ
-  min (price dep la c L n π.val - Buffer.floorPrice dep la c kn.speedBound τ.val L n)
+  min (price dep la c L n π.val - BufferValue.combined dep la c L n b τ)
     (ENNReal.ofReal (adjusted (forecast dep la c hk b e x) (unifiedMeasure[d | (Hist)])))
 
 /-- Observable correction with no conditional expectations in the bill.
@@ -1916,7 +1927,7 @@ theorem paired_bounds (e : ℝ≥0) (π τ : Policy dep la c kn)
   have hy := forecast_integrable dep la c hk b e h.2.1
   have hle := integral_mono hy (peak_integrable dep la c hk b e) (forecast_le_peak dep la c hk b e h)
   have he := adjusted_bounds hi hy (fun p => (forecast_mem dep la c hk b e x p).1)
-  have hf := Buffer.floorPrice_le dep la c kn.speedBound τ.val L n τ.property
+  have hf := BufferValue.combined_le dep la c hk L n b τ
   intro g
   refine ⟨le_min (tsub_le_tsub le_rfl hf) ?_,(min_le_right ..).trans ?_⟩
   · unfold g
@@ -1985,11 +1996,20 @@ theorem replayCharge_bounds (e : ℝ≥0) :
 The alternative must pay for its own forced misses. -/
 theorem charge_le_reserve (e : ℝ≥0) :
     charge dep la c hk b L n e ≤
-      (Val) (Fix) - ⨅ τ, ⨅ _ : (Off) τ, Buffer.floorPrice dep la c kn.speedBound τ.val L n := by
+      (Val) (Fix) - ⨅ τ, ⨅ _ : (Off) τ, BufferValue.combined dep la c L n b τ := by
   refine reserve_bound dep la c hk b L n (Off) (fun π τ => ⨅ x, ⨅ _ : realizes dep la c hk b τ x,
     paired dep la c hk b L n e π τ x) ?_
   rintro π τ ⟨x,h⟩
   exact iInf_le_of_le x (iInf_le_of_le h (min_le_left ..))
+
+/-- The same commitment applies to all feasible sizes of the rise,
+including a hold. No forecast of the alternative playback is required. -/
+theorem charge_le_committed (e : ℝ≥0) :
+    charge dep la c hk b L n e ≤
+      (Val) (Fix) - BufferValue.floor dep la c L n b (live dep la c hk) := by
+  refine (charge_le_reserve dep la c hk b L n e).trans (tsub_le_tsub_left ?_ _)
+  exact le_iInf fun τ => le_iInf fun h =>
+    BufferValue.floor_le_combined dep la c hk L n (offers_after dep la c hk b τ h).1
 
 def remainder (e : ℝ≥0) :=
   components dep la c hk b L n false (Off) (charge dep la c hk b L n e)

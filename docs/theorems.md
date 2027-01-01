@@ -2203,8 +2203,10 @@ startup. Only the offline evaluator and the bound see physical deadlines.
 the same clipping, horizon and full prior as the Bellman price.
 [`Timer.charge_le_reserve`](../lean/Unisono/Bellman/Timer.lean)
 limits the value of a change to the fixed-action price less the
-infimum of this lower bound over the alternative continuations.
-Each alternative uses its **own** previous positions and arrivals.
+infimum of the larger of this bound and the
+[committed cost](#what-is-still-avoidable-at-a-buffer-decision)
+over the alternative continuations. The inventory test uses each
+alternative's **own** previous positions and arrivals.
 The controller never receives this diagnostic. The cap can only
 reduce the existing timer charge, so the uniform accumulation bound
 below still holds. A replay cannot establish a numerical improvement
@@ -2242,6 +2244,114 @@ the first twelve. For LipSync, Monitor, Video and Stage on seeds 0
 through 7, it improved 38 of 64 speaker counts in the warmed windows.
 Use `--windows` to read `PaceReserve`. The full-prior numerical upper
 bound still exceeds silence in all eight profiles.
+
+#### What is still avoidable at a buffer decision?
+
+For handover b and scoring horizon T, count the outputs strictly before
+both times on each speaker. Call that index k. Every admissible policy
+with the same history through the cut has the same positions and the
+same missed-sample count before k. Future playback, repairs and
+transmissions can all change. The physical deadlines apply to every
+one of those continuations.
+
+[BufferLimit](../lean/Unisono/Bellman/PlaybackKernel.lean) runs a
+backward calculation from the end of the prefix. At a slot let x be
+the last played position plus s = 1 − u if the preceding slot played,
+the last played position after a mute, or zero before any play. Let n
+be the earliest unavailable positive lookahead boundary at that slot.
+An absent boundary means infinity. The suffix state has a count F of
+forced mutes and a strict position limit L. Start at (0, ∞). With L′
+the next limit, use the following update.
+
+| Current slot | Increment to F | L |
+|---|---:|---|
+| No compulsory mute | 0 | min(n, L′ − s) |
+| First forced mute after an open slot | 1 | min(n, L′) + s |
+| Forced at the start or after another forced slot | 1 | min(n, L′) |
+
+The two reasons for a forced mute are a callback that missed its
+deadline and an output before the first usable audio. Define V(x) as
+F plus the least nonnegative integer m with x < L + (1+s)m. At exact
+equality one more miss is necessary. A policy may resume from an
+older position and pay for repeats. Restricting all alternatives to
+the implemented receiver’s forward motion would overstate this floor.
+
+For an ordinary step the next input x′ satisfies
+x + s ≤ x′ + (1+s) × missedAt. Also x′ < n + s. On a forced
+mute, x′ < n. Dropping the restart step can reduce x by at most s,
+and consecutive forced slots leave it unchanged. These facts give the
+[one-step Bellman inequality](../lean/Unisono/Bellman/BufferValue.lean)
+
+    Vₖ(x) ≤ missedAt(k) + Vₖ₊₁(x′).
+
+Thus past misses plus V is nondecreasing. The increase at each step
+is nonnegative and all increases sum to actual misses less the
+starting price. The charge can increase before the first silent
+sample. A sequence of reviews cannot spend the same credit repeatedly.
+
+At each handover, add the first crossings and changes of speed already
+settled to the speaker average of this miss count times c.missed.
+Normalize by the full horizon and clip once before integrating over the
+full prior. Call the result P(b). The lower integral suffices.
+`floor_le_value` bounds P(b) by the Bellman value before the action.
+For any B ≥ b, `suffix_le` proves
+
+    ∑_{j=b}^{B−1} (senderLoss(j) + betweenLoss(j)) + remainingLoss(B)
+      ≤ price(live) − P(b).
+
+`excess_le_cut` uses this cap once per horizon for any sequence of
+cuts. It retains earlier decisions, the initial restriction on messages
+and overflow beyond the clip. Both [timer comparisons](../lean/Unisono/Bellman/Timer.lean)
+also take the larger of P(b) and the alternative's inventory bound.
+Neither the live receiver nor the forecast sees the physical deadlines.
+
+The evaluator prints `BufferCut` with `--windows`. Add `--trace-levels`
+to see the timer and the latest block it knew. The row for a block
+uses the handover of that block, which can precede the timer. In a
+52-second HiFi run on seed 0 with the same prior, the trace gives
+the following sums across two speakers. Command times are rounded.
+They label the reviews associated with the preceding handovers.
+
+| Review (s) | Latest block | Issued delay (ms) | Past misses | Future misses | Lower bound on future misses | Maximum removable |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10.01 | 2001 | 922.22 | 69,443 | 77,301 | 16,099 | 61,202 |
+| 20.02 | 4002 | 919.64 | 69,443 | 77,301 | 16,628 | 60,673 |
+| 30.02 | 6003 | 917.05 | 69,443 | 77,301 | 17,149 | 60,152 |
+| 40.03 | 8004 | 914.47 | 69,443 | 77,301 | 17,691 | 59,610 |
+| 50.04 | 10006 | 924.80 | 146,224 | 520 | 0 | 520 |
+
+All five cuts have zero forced outputs remaining. The lower estimates
+come from the incoming position and the physical deadlines. At the
+40 s window boundary, 17,690 future misses are already required. The
+next reported handover adds one. The earlier `forward` count of 35,574
+uses later playback positions and the implemented receiver's minimum
+advance even after a gap. It cannot be imposed on every alternative
+from the start of the window.
+
+At the **start of scoring** on each of the [64 warmed HiFi draws](#playback-opportunities-on-the-warmed-hifi-draws),
+the same calculation gives the following totals across both speakers.
+The history through 40 s stays fixed. The next 12 s of playback may
+change freely within the constraints of the model.
+
+| Seeds | Actual misses | Forced mutes | Additional misses required by position | At least this many misses remain | At most this many could be saved |
+|---|---:|---:|---:|---:|---:|
+| 0 | 77,301 | 0 | 17,690 | 17,690 | 59,611 |
+| 1–63 | 6,990 | 3,242 | 708 | 3,950 | 3,040 |
+| 0–63 | 84,291 | 3,242 | 18,398 | 21,640 | 62,651 |
+
+On six draws the forced mutes alone account for every miss. The
+incoming position adds a positive lower bound on four other draws.
+On seed 47 the bound is zero despite 248 misses. The remaining
+53 draws have no misses. Earlier decisions can change the incoming
+position, so the 18,398 additional misses need not be inevitable
+for a policy that starts at the beginning of the run.
+
+The Float checks compare each estimate to the actual score and
+check the one-step inequality on every slot, including warm-up.
+They neither show that the maximum saving is attainable nor tell
+the sender how likely the outage was at a particular review. The
+estimator must predict from its own history. Bounding that error
+and the remaining control costs under the full prior is still open.
 
 #### Separating timing prices from missing audio
 

@@ -133,3 +133,38 @@ def follow (d width : K) (o : ServiceOffer K) (previous : Option K) : Option K :
     else some mid
 
 end Unisono.Solutions.Tight.Bellman.OfferCone
+
+namespace Unisono.Solutions.Tight.Bellman
+open Unisono.Spec.UnifiedWorldKernel
+
+/-- Offline lower price of all remaining misses. The limit is a strict
+upper bound on the incoming position for avoiding extra misses beyond
+the forced outputs. No future playback decision enters this state. -/
+structure BufferLimit (K : Type) where
+  forced : Nat := 0
+  limit : Option K := none
+  deriving Inhabited
+
+variable {K : Type} [WorldScalar K]
+
+/-- Work backwards from the horizon. Ordinarily one minimum step
+separates the incoming positions. At a forced mute the receiver may
+also lose one restart step, but only once in a run of such mutes. -/
+def BufferLimit.prepend (q : BufferLimit K) (s : K) (closed priorClosed : Bool)
+    (edge : Option Nat) : BufferLimit K :=
+  let tail := if closed then q.limit else q.limit.map (sSub · s)
+  let bound := match edge, tail with
+    | none, _ => tail
+    | some n, none => some (AlgScalar.ofNat n)
+    | some n, some y => some (sMin (AlgScalar.ofNat n) y)
+  ⟨q.forced + closed.toNat, if closed && !priorClosed then bound.map (sAdd · s) else bound⟩
+
+/-- The previous play plus a step if it was adjacent. A preceding
+mute removes that step. A rewind or a gap can save at most 1+s
+frames of progress per missed sample for a general competitor. -/
+def BufferLimit.price (q : BufferLimit K) (s incoming : K) : Nat :=
+  q.forced + match q.limit with
+    | none => 0
+    | some l => paceCount s (sSub incoming l) (some 0)
+
+end Unisono.Solutions.Tight.Bellman

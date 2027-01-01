@@ -744,7 +744,7 @@ def boundary (T : Time) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Option �
       k < min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
   if h : ∃ b, closed b then some (n (Nat.find h)) else none
 
-private theorem boundary_lt (T : Time) (p : UnifiedSpace H R) (r : Fin R)
+theorem boundary_lt (T : Time) (p : UnifiedSpace H R) (r : Fin R)
     (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
     (k n : ℕ) (h : boundary dep la T p r k = some n) :
     maxPlayed (σ.plays ((W) p) la r) (k+1) < n := by

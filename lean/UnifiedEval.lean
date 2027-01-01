@@ -1669,11 +1669,62 @@ private def requestBounds (cap out : Device) (earliest : Float → Float)
     times := times.push (firstPossible out ready stop)
   return times
 
+structure BufferCut where
+  label : String
+  slot : Nat
+  past : Nat
+  actual : Nat
+  forced : Nat
+  shortage : Nat
+  deriving Inhabited
+
 structure PaceAudit where
   paid : Nat := 0
   forward : Nat := 0
   peak : Float := 0
+  cuts : List BufferCut := []
   deriving Inhabited
+
+/-- Evaluate the price of continuing from each committed prefix. The
+backward limit uses only physical deadlines. The separate playback
+cursor and suffix score check the one-step inequality on every slot.
+Keep block endpoints rather than an extra array of per-slot prices. -/
+private def auditBufferCuts (d : Device) (times ys : FloatArray) (bs la stop : Nat)
+    (s : Float) (cuts : List (String × Nat)) (total : Nat) : Except String (List BufferCut) := do
+  let first := times[(la-1)/bs]?.getD 0
+  let closed := fun k => outputForced (d.line.time k) d.callbacks[k/d.line.block]!.atT first
+  -- Only record blocks whose deadline outlasts all earlier ones.
+  let mut ends : List (Nat × Nat) := []
+  for b in [(la-1)/bs+1:times.size] do
+    let last := min stop (d.line.before times[b]!)
+    if (ends.head?.map Prod.fst).getD 0 < last then ends := (last,lookaheadStart bs la b) :: ends
+  let mut pending := cuts.mergeSort fun a b => b.2 ≤ a.2
+  let mut rows := []
+  let mut q : BufferLimit Float := {}
+  let mut after := 0
+  let mut actual := 0
+  let mut j := stop
+  for h in [:stop] do
+    let k := stop-1-h
+    j := min j k
+    while 0 < j && ys[j-1]! < 0 do j := j-1
+    let last := if j == 0 then 0 else ys[j-1]!
+    let incoming := if 0 < j && j == k then last+s else last
+    let missed := if ys[k]! < 0 then 1 else if j == 0 then 0 else extraMissed last ys[k]! (k-j)
+    actual := actual + missed
+    while ends.tail.head?.any (fun x => k < x.1) do ends := ends.tail
+    let edge := (ends.head?.filter (fun x => k < x.1)).map Prod.snd
+    q := q.prepend s (closed k) (k == 0 || closed (k-1)) edge
+    let price := q.price s incoming
+    unless price ≤ missed + after && price ≤ actual && q.limit.all Float.isFinite do
+      throw s!"Invalid future miss allowance at slot {k}, current={price}, next={after}, missed={missed}"
+    after := price
+    while pending.head?.any (fun x => x.2 == k) do
+      let some (label,_) := pending.head? | throw "Missing buffer cut"
+      rows := {label,slot := k,past := total-actual,actual,forced := q.forced,shortage := price - q.forced : BufferCut} :: rows
+      pending := pending.tail
+  unless pending.isEmpty && actual == total do throw "Buffer cut lost a deadline or a missed sample"
+  return rows
 
 /-- Walk output slots and source deadlines together. Once a block has
 become usable the test can discard it permanently, even if neighboring
@@ -1707,7 +1758,7 @@ private def auditPace (d : Device) (times ys : FloatArray) (bs la start stop : N
       anchor := some (max (anchor.getD (y-offset)) (y-offset))
   unless peak.isFinite && scan.mark.isFinite && ahead.mark.isFinite do
     throw "Nonfinite playback demand"
-  return ⟨scan.paid,ahead.paid,peak⟩
+  return {paid := scan.paid,forward := ahead.paid,peak}
 
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
@@ -5588,8 +5639,16 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         let blocks := (frames + params.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
         let times ← requestBounds world.cap d (world.earliest cfg.sender (cfg.host r)) blocks w.stop
         requestsBySpeaker := requestsBySpeaker.push times
-        auditPace d times ys cfg.capBlock params.lookahead (prefixSlots - slots) prefixSlots
-          (1 - params.knobs.speedBound)
+        let speed := 1 - params.knobs.speedBound
+        let scan ← auditPace d times ys cfg.capBlock params.lookahead (prefixSlots - slots) prefixSlots speed
+        let reviews := snapshots.toList.filterMap fun v =>
+          if v.start == 0 then none else
+          let t := world.cap.callbacks[v.start-1]!.atT
+          if t < w.stop then some (s!"block{v.start-1}", d.line.before t) else none
+        let cuts := [("origin",0),("window",prefixSlots-slots)] ++ reviews
+        let rows ← auditBufferCuts d times ys cfg.capBlock params.lookahead prefixSlots speed
+          (cuts.filter (fun x => x.2 < prefixSlots)) score.prefixMissed
+        pure {scan with cuts := rows}
       else pure ({} : PaceAudit)
     unless pace.forward ≤ score.muted do
       throw s!"Forward demand exceeds silent slots on speaker {r.val}"
@@ -5838,6 +5897,18 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (stalledPace.paid == 1 && stalledPace.peak == 1 && earlier.paid == 0 && reset.paid == 0 &&
       (auditPace openLine (floats [0,1,5]) (floats [0,1,2,3,4,5]) 2 2 0 6 1).toOption.isNone)
     "deadlines include only earlier slots and reject a trace using an unreachable position"
+  let cuts := [("play",3),("gap",4)]
+  let bills ← IO.ofExcept (auditBufferCuts openLine (floats [0,1,5]) sound 2 2 6 1 cuts 2)
+  let available ← IO.ofExcept (auditBufferCuts openLine (floats [0,1,3]) sound 2 2 6 1 cuts 2)
+  -- From position 2, both of the next two slots precede frame 3.
+  -- One mute followed by a fractional restart below frame 3 suffices.
+  check (bills.map (·.shortage) == [1,0] && available.all (·.shortage == 0) &&
+      (auditBufferCuts openLine (floats [0,1,5]) (floats [0,1,2,3,4,5]) 2 2 6 1 cuts 0).toOption.isNone)
+    "committed positions require future misses and reject a zero-cost infeasible continuation"
+  let tail := (BufferLimit.mk 0 (none : Option Float)).prepend 1 true true (some 3)
+  let pair := tail.prepend 1 true false none
+  check (pair.price 1 3 == 2 && pair.price 1 4 == 3 && pair.price 1 6 == 4)
+    "a forced run waives one restart step and equality at a closed boundary costs a miss"
 
 private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool)
@@ -12253,6 +12324,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
           s!"added={max g.pace.paid g.pace.forward - old} " ++
           s!"forwardGain={g.pace.forward - max old g.pace.paid} " ++
           s!"peakDeficitFrames={fmtF g.pace.peak 6} nominalMs={fmtF (1000*g.pace.peak/cfg.rate) 6}")
+        for row in g.pace.cuts do
+          let saving := row.actual - (row.forced + row.shortage)
+          IO.println (s!"BufferCut {label} seed={o.seed+i} speaker={r} cut={row.label} slot={row.slot} " ++
+            s!"past={row.past} future={row.actual} forced={row.forced} " ++
+            s!"shortage={row.shortage} maxSavedMisses={saving}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
       IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++

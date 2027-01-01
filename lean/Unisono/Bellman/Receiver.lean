@@ -386,7 +386,7 @@ def frameBill (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time) : �
     c.tracking * w.accruedFrames (w.trackingCost f) T
 
 omit [DecidableEq H] pop in
-private theorem frameBill_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (t T : Time) :
+theorem frameBill_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (t T : Time) :
     frameBill c w (observedPlays w f t) T ≤ frameBill c w f T := by
   have h := fun i => frameCosts_le_of_partial w f i (observedPlays w f t)
     (fun r => observed_partial w f t r i)
@@ -396,7 +396,7 @@ private theorem frameBill_le (w : World H R) (f : Fin R → ℕ → Option ℝ) 
     (mul_le_mul_right (w.accruedFrames_mono (fun i => (h i).2.2) T) _)
 
 omit [DecidableEq H] pop in
-private theorem frameBill_mono (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time)
+theorem frameBill_mono (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time)
     {s t : Time} (hst : s ≤ t) :
     frameBill c w (observedPlays w f s) T ≤ frameBill c w (observedPlays w f t) T := by
   have h : observedPlays w (observedPlays w f t) s = observedPlays w f s := by
@@ -426,7 +426,7 @@ def receiverDebit (b : ℕ) (τ : Policy dep la c kn) : ℝ≥0∞ :=
   settledDebit dep la c L n false b τ
 
 omit [DecidableEq H] pop in
-private theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
+theorem settled_rough_le (w : World H R) (f : Fin R → ℕ → Option ℝ) (b : ℕ) (T : Time) :
     w.accruedOutputs (settledRoughness w f b) T ≤ w.accruedOutputs (w.roughnessCost f) T :=
   output_mono w (settledRoughness_le w f b) T
 
@@ -447,6 +447,18 @@ theorem receiverDebit_le_price (b : ℕ) (τ : Policy dep la c kn) :
     receiverDebit dep la c L n b τ ≤ price dep la c L n τ.val :=
   settledDebit_le_price dep la c L n false b τ
 
+omit [DecidableEq H] pop in
+theorem settled_rough_mono (w : World H R) (f : Fin R → ℕ → Option ℝ) (T : Time) :
+    Monotone fun b => w.accruedOutputs (settledRoughness w f b) T := by
+  intro b b' hb
+  refine output_mono w (fun r k => ?_) _
+  unfold settledRoughness
+  split
+  · rename_i h
+    obtain ⟨j,hkj,hj,ht⟩ := h
+    rw [ite_eq_left ⟨j,hkj,hj,ht.trans (w.source.handed_mono hb)⟩]
+  · exact zero_le
+
 theorem settledDebit_mono (timing : Bool) (τ : Policy dep la c kn) :
     Monotone fun b => settledDebit dep la c L n timing b τ := by
   intro b b' hb
@@ -454,14 +466,7 @@ theorem settledDebit_mono (timing : Bool) (τ : Policy dep la c kn) :
     ?_ (tsub_le_tsub_right (settledService_mono c _ _ _ hb) _)) _)
   let w := unifiedWorld dep p
   let f := τ.val.plays w la
-  have hr : w.accruedOutputs (settledRoughness w f b) n ≤ w.accruedOutputs (settledRoughness w f b') n := by
-    refine output_mono w (fun r k => ?_) _
-    unfold settledRoughness
-    split
-    · rename_i h
-      obtain ⟨j,hkj,hj,ht⟩ := h
-      rw [ite_eq_left ⟨j,hkj,hj,ht.trans (w.source.handed_mono hb)⟩]
-    · exact zero_le
+  have hr := settled_rough_mono w f n hb
   cases timing
   · exact mul_le_mul_right hr _
   · exact add_le_add (frameBill_mono c w f n (w.source.handed_mono hb)) (mul_le_mul_right hr _)
