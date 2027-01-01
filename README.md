@@ -272,6 +272,22 @@ opportunities, including zero for missing estimates. Compare `largest`
 with the uniform `peak` at the cutoff when the miss price is positive.
 An offer can be counted even when there is no packet to change.
 
+`dependentRegret` repeats this calculation at the **same cutoff**,
+allowing the two clock errors to point in opposite directions.
+Only the worst cost of accepting can increase. `decisionGap` is the
+part the sender could avoid by choosing the better of the two actions
+under that wider forecast. At positive miss price,
+
+```text
+0 ≤ decisionGap ≤ dependentRegret − meanRegret ≤ crossTerm
+```
+
+All four columns use the same opportunities. They measure local forecast
+cost per speaker-second. A positive gap does not tell us whether changing
+the action would improve the stream. In particular, tightening the cutoff
+can [silence a remote speaker](docs/theorems.md#clock-correction-on-played-frames)
+for the entire run.
+
 With a positive miss price, `moment` bounds `meanRegret` using the
 observed clock radii capped at the cutoff. `inflation` shows the part
 of that allowance above the cost of half the propagation round trip.

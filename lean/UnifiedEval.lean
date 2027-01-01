@@ -4652,6 +4652,9 @@ structure AdmissionAudit where
   declined : Nat := 0
   positive : Nat := 0
   regret : Float := 0
+  dependent : Float := 0
+  decisionGap : Float := 0
+  crossTerm : Float := 0
   largest : Float := 0
   excess : Float := 0
   moment : Float := 0
@@ -4668,14 +4671,23 @@ private def AdmissionAudit.addOffer (a : AdmissionAudit) (count : Nat) (rate : F
     let loss (bit : Bool) := max 0 (admissionSwitchUpper count bit rate p.knobs.syncRisk
       p.syncBudget x p.weights)
     let cost := loss ready
+    let wider (bit : Bool) := dependentRegret count bit rate p.knobs.syncRisk
+      p.syncBudget x p.weights
+    let joint := wider ready
+    let gap := max 0 (joint - wider (!ready))
     -- Audit only. The sender never receives the propagation floor.
     let price := peerPrice count p.weights * p.knobs.syncRisk
     let observed := min (square x) (square p.syncBudget)
     let cap := price * observed
+    let cross := if ready then 2 * price * x * p.syncBudget else 0
     {next with
+      dependent := a.dependent + joint
+      decisionGap := a.decisionGap + gap
+      crossTerm := a.crossTerm + cross
       moment := a.moment + cap
       inflation := a.inflation + price * max 0 (observed - square (baseRtt / 2))
-      violation := max a.violation (cost - cap)
+      violation := max a.violation (max (cost - cap)
+        (max (joint - cost - cross) (gap - (joint - cost))))
       eligible := a.eligible + 1
       declined := a.declined + (!ready).toNat
       positive := a.positive + (decide (0 < cost)).toNat
@@ -8682,6 +8694,14 @@ private def testAdmission (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Flo
     a.violation == 0 && close ((audit false).violation / cfg.rate) (0.625 - 0.28125) &&
     a.excess == 0 && close ((audit false).excess / cfg.rate) (0.625 - 0.15625))
     "price actual offers once, give absent offers zero and detect a reversed ready bit"
+  -- At x=3/8 the wider interval reverses the decision. The original
+  -- regret is 5/32 and the widened regret is 29/32 versus 20/32 on a decline.
+  check (close (a.dependent / cfg.rate) (0.90625 + 0.375) &&
+    close (a.decisionGap / cfg.rate) 0.28125 && close (a.crossTerm / cfg.rate) 0.75 &&
+    (audit false).decisionGap == 0 && (audit false).crossTerm == 0 &&
+    close (dependentOverlapPrice 3 4 0.5 0.25 paid / cfg.rate) 6 &&
+    close (dependentRegret 2 true cfg.rate 0 0.5 0.375 paid) 0)
+    "distinguish the wider forecast from avoidable regret at the same peer limit"
 
 private def testClockBand (check : Bool → String → IO Unit) (close : Float → Float → Bool)
     (line : Timeline) : IO Unit := do
@@ -10656,7 +10676,9 @@ private def clockSplit (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Floa
   let ratio := cfg.blockDur / Float.sqrt base
   (ratio, p.weights.sync * ProbeBand.fixedPart ratio base)
 
-private def agrees (x y : Float) : Bool := decide ((x-y).abs ≤ 1e-10 * max 1 (max x y))
+/-- Roundoff in a signed budget scales with its magnitude on either side of zero. -/
+private def agrees (x y : Float) : Bool :=
+  x.isFinite && y.isFinite && decide ((x-y).abs ≤ 1e-10 * max 1 (max x.abs y.abs))
 
 /-- Reuse the same threshold when a failed probe can cost timing
 accuracy, missed requests, or both. The theorems allow any z ≥ 0. -/
@@ -11690,15 +11712,20 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       let tol := 1e-8 * (1 + peak)
       unless a.declined ≤ a.eligible && a.positive ≤ a.eligible && a.eligible ≤ a.total &&
           a.regret.isFinite && a.largest.isFinite && a.excess.isFinite && peak.isFinite &&
+          a.dependent.isFinite && a.decisionGap.isFinite && a.crossTerm.isFinite &&
           a.moment.isFinite && a.inflation.isFinite && a.inflation ≤ a.moment + scale * tol &&
           (weights.missed == 0 || (a.largest ≤ peak + tol && a.excess ≤ tol &&
             a.violation ≤ tol && a.regret ≤ a.moment + scale * tol &&
+            a.decisionGap ≤ a.dependent - a.regret + scale * tol &&
+            a.dependent ≤ a.regret + a.crossTerm + scale * tol &&
             a.regret ≤ a.positive.toFloat * (peak + tol))) do
         throw (IO.userError "Clock admission exceeded the proxy regret bound")
       IO.println (s!"AdmissionOffers {label} seed={o.seed+i} total={a.total} eligible={a.eligible} " ++
         s!"declined={a.declined} positive={a.positive} meanRegret={fmtF (a.regret/scale) 9} " ++
         s!"largest={fmtF a.largest 9} peak={fmtF peak 9} " ++
-        s!"moment={fmtF (a.moment/scale) 9} inflation={fmtF (a.inflation/scale) 9}")
+        s!"moment={fmtF (a.moment/scale) 9} inflation={fmtF (a.inflation/scale) 9} " ++
+        s!"dependentRegret={fmtF (a.dependent/scale) 9} decisionGap={fmtF (a.decisionGap/scale) 9} " ++
+        s!"crossTerm={fmtF (a.crossTerm/scale) 9}")
     for (g,r) in t.gaps.zipIdx do
       let pct := if g.slots == 0 then "n/a" else fmtF (100*g.muted.toFloat/g.slots.toFloat) 8
       IO.println (s!"OutputGaps {label} seed={o.seed+i} speaker={r} slots={g.slots} " ++
@@ -14850,6 +14877,13 @@ private def testPopulation (rate : Float) (block : Nat) : IO Unit := do
     throw (IO.userError "Channel duration marks must persist until the next switch and then refresh")
 
 @[noinline] private def testExperimentInputs (cfg : AlgConfig (Fin 3) 2 Float) : IO Unit := do
+  -- A large negative budget is subject to the same rounding as a surplus.
+  let magnitude : Float := 2^25
+  let next := magnitude + 1 / 2^27
+  unless agrees magnitude next && agrees (-magnitude) (-next) &&
+      !agrees (-magnitude) (1-magnitude) && !agrees magnitude (-magnitude) &&
+      !agrees (1/0) (1/0) do
+    throw (IO.userError "Signed budgets must agree at one ULP and reject a missing charge")
   let fast ← IO.ofExcept (parseOptions {} ["--block-frames", "48", "--lead-us", "1000",
     "--profile", "Stage", "--score-as", "Video"])
   let audit ← IO.ofExcept (parseOptions {} ["--lead-us","1000","--transit-us","25000"])

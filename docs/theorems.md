@@ -454,6 +454,81 @@ even above t when the midpoint is constant. This is a timing proxy.
 The [timing bound](../lean/Unisono/Bellman/Timing.lean) charges the full
 admitted radius and allows overlap on every played frame.
 
+**Dependence between clock errors.** Keep x, t and the decision fixed.
+Among all joint forecasts satisfying the two mean-square budgets,
+[`dependentOverlapPrice_isGreatest`](../lean/Unisono/Bellman/Admission.lean)
+gives a largest pair price of p × k × (x + t)². Cauchy–Schwarz gives
+the upper bound. The constant errors √k × x and −√k × t attain it.
+The budgets themselves remain forecasts for the selected playback.
+
+Write J for the worst regret over this wider interval. The decline
+price stays fixed because its worst case is still zero overlap.
+
+```text
+J(accept)  = max(0, p × k × (x + t)² − hi)
+J(decline) = max(0, hi)
+increment  = J(chosen) − offerRegret
+decisionGap = J(chosen) − min(J(accept), J(decline))
+```
+
+For positive miss price, `admissionOffer_decisionGap` proves
+0 ≤ decisionGap ≤ increment ≤ 2pktx on admission. Both decisionGap
+and increment vanish on a decline. The evaluator counts the cross term
+2pktx only on admission. It averages all three values over the same
+offers, with zeros for absent estimates. This comparison keeps the
+peer limit fixed.
+
+Tightening the common limit would also change future playback. For
+example, replacing p by 2p in q above reduces the 48 kHz HiFi cutoff
+from 102.29 to 72.33 ms. Under the unmeasured historical prior,
+the Float estimates bound the chance of permanent rejection from
+propagation alone at 0.0441–0.0476% per remote speaker with the
+original rule and 0.0998–0.1080% with the stricter rule (rounded out).
+These intervals come from the propagation formulas. They are distinct
+from observed mute fractions. The controller keeps the original cutoff
+and all five weights.
+
+The two limits gave identical output counts and scores in the 32
+[warmed replays](#timing-a-copy-before-feedback). Two of 16 HiFi
+stress replays differed. The table gives the raw outcome
+over both speakers after 40 seconds of warm-up. Each scored interval
+lasted 12 seconds. The stress runs used seeds 0–15 with
+`--proof-prior --profile HiFi --net-tilt 3 --warm 40 --history 0 --seconds 12 --drain 3 --runs 1 --windows`.
+Use `--trace-levels --score-as HiFi` for the initial choices and prices.
+For the stricter limit, pass `--sync-risk 6611394215278851 18014398509481984`.
+This is the Float ratio for k × (c.tracking + 2p)/(c.tracking + p)
+with the example's two speakers and HiFi weights. It reproduces both
+playback traces below. It changes the forecast prices reported by
+`AdmissionOffers`, so use the original k for the fixed-limit comparison.
+These deliberately tilted examples cannot estimate the population rate.
+
+| Seed | Limit (ms) | Silent outputs | Pair RMS (ms) | Delay on played frames (ms) | Sync cost/s | Total cost/s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 9 | 102.29 | 0.02969% | 45.25 | 2,012 | 25,583 | 26,006 |
+| 9 | 72.33 | 50.86366% | no shared frames | 730 | 0 | 24,442 |
+| 13 | 102.29 | 0.00790% | 8.71 | 2,018 | 947 | 1,366 |
+| 13 | 72.33 | 3.90006% | 5.00 | 1,173 | 311 | 2,325 |
+
+On seed 9 the stricter limit silenced one speaker throughout the scored
+window. The pair charge disappeared, which outweighed the increased
+miss cost under these particular HiFi weights. On seed 13 both rules
+accepted all 4,800 eligible offers in the scored window. Their histories
+had already diverged. At startup the measured round trips were 160.59
+and 203.63 ms. The stricter cutoff triggered `coldSyncBlocked` for
+both speakers. The sender chose zero delay instead of 2,000 ms.
+At the first update in the scored window the choices were still
+1,155.2 and 2,000 ms. The local regret calculation cannot price these
+later effects by itself.
+
+At the original cutoff, the wider forecast gave zero average
+`decisionGap` in each of the 32 warmed replays. On those same
+LipSync opportunities, worst regret rose from zero to 1,087.76
+per speaker-second. A higher worst cost can leave the best action
+unchanged. The two stress examples above had positive gaps of
+39,529.77 and 17,119.42 in that forecast. These are comparisons
+between two bits at a fixed cutoff, so they cannot predict the
+benefit of changing the cutoff throughout a run.
+
 [`syncCost_without_speaker`](../lean/Unisono/Bellman/Admission.lean)
 identifies the exact synchronization increment at fixed peer crossings.
 For a pair with measured separation d the excess over the proxy is
@@ -467,13 +542,27 @@ change which frames play, other speakers on the host and later actions.
 For the full Bellman comparison, g is the largest signed gain from
 reversing the bit under the proxy, scaled by the chosen exposure.
 Only a disadvantage common to every price earns forecast confidence.
-[`admissionPrediction_error`](../lean/Unisono/Bellman/Admission.lean)
-bounds the switch charge by `max(0, g) + 1[z > 0] × max(0, z − g)`,
-where z is the posterior gain on complete continuations. This separates local regret
-from errors outside the proxy, including actual overlap, missing audio,
-source skips and changes of speed. `admissionSwitch_le` integrates
-this charge and preserves credit for harmful changes. The same bound
-applies with the full sender history or the retained state.
+For posterior gain z on complete continuations and confidence m, write
+E = switchError(m, z). [`admissionPrediction_error`](../lean/Unisono/Bellman/Admission.lean)
+pays max(0, g) and keeps the uncovered charge R in `outsideCharge`.
+
+```text
+R = max(0, E − max(0, g)) ≤ 1[z > 0] × max(0, z − g)
+d = exposure × increment if the alternative changes the sender action, 0 otherwise
+R = min(d, R) + max(0, E − max(0, g) − d)
+```
+
+`admissionRemainder_le` shows that this retains the quadratic discount
+in the switch charge and never exceeds the previous linear allowance.
+`admissionRemainder_split` identifies exactly how much of R the wider
+forecast can cover. This split does not identify the physical cause
+of the loss. With total exposure α, `dependenceUsed_rate` bounds the
+limsup of the full-prior sum of min(d, R) by 2αpkt², uniformly over
+posteriors and continuations. That term is already included in R.
+The part beyond both forecasts remains open and includes future
+playback decisions, missing audio, source skips and changes of speed.
+`admissionSwitch_le` integrates this charge and preserves credit for
+harmful changes with either the full sender history or the retained state.
 
 [`excess_le_overlap`](../lean/Unisono/Bellman/Admission.lean) carries
 the local allowance into the infinite-horizon networked comparison.

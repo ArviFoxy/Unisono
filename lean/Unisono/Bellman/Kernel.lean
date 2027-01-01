@@ -1098,6 +1098,11 @@ The forecast uses only the supplied scale. -/
 def overlapPrice (R : Nat) (risk limit x : K) (w : EvalWeights K) : K :=
   sMul (peerPrice R w) (sMul risk (sAdd (squared x) (squared limit)))
 
+/-- Largest pair price allowed by the two mean-square budgets when
+conditioning can couple the errors. Used only to audit the decision. -/
+def dependentOverlapPrice (R : Nat) (risk limit x : K) (w : EvalWeights K) : K :=
+  sMul (peerPrice R w) (sMul risk (squared (sAdd x limit)))
+
 def admissionMargin (R : Nat) (rate risk limit x : K) (w : EvalWeights K) : K :=
   sSub (admissionSaving rate risk x w) (sDiv (overlapPrice R risk limit x w) (sAdd s1 s1))
 
@@ -1106,6 +1111,12 @@ interval. At a negative value all proxy prices favor keeping the bit. -/
 def admissionSwitchUpper (R : Nat) (ready : Bool) (rate risk limit x : K) (w : EvalWeights K) : K :=
   let hi := admissionSaving rate risk x w
   if ready then sSub (overlapPrice R risk limit x w) hi else hi
+
+/-- Worst regret of the same bit over the wider interval. Only the
+full-overlap endpoint moves, so a decline retains its original price. -/
+def dependentRegret (R : Nat) (ready : Bool) (rate risk limit x : K) (w : EvalWeights K) : K :=
+  let hi := admissionSaving rate risk x w
+  sMax s0 (if ready then sSub (dependentOverlapPrice R risk limit x w) hi else hi)
 
 /-- An alternative exists only on a current estimate with a schedule
 inside the latency horizon. Retain the implemented comparison, including

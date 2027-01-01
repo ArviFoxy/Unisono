@@ -63,6 +63,43 @@ private theorem overlapPrice_eq (risk t x : ℝ) (w : EvalWeights ℝ) :
   rfl
 
 omit [DecidableEq H] in
+private theorem dependentOverlapPrice_eq (risk t x : ℝ) (w : EvalWeights ℝ) :
+    dependentOverlapPrice R risk t x w = peerPrice R w * (risk * (x + t)^2) := by
+  rw [sq]
+  rfl
+
+omit [DecidableEq H] in
+/-- Among all joint forecasts with the given endpoint mean-square
+budgets, the largest pair charge is attained by errors of opposite
+sign. This does not assert either budget for the real clock process. -/
+theorem dependentOverlapPrice_isGreatest {Ω : Type} [MeasurableSpace Ω] (μ : Measure Ω)
+    [IsProbabilityMeasure μ] {risk t x : ℝ} (hr : 0 ≤ risk) (ht : 0 ≤ t) (hx : 0 ≤ x) :
+    let w := EvalWeights.ofWeights c
+    let price := ENNReal.ofReal (peerPrice R w)
+    IsGreatest {z : ℝ≥0∞ | ∃ f g : Ω → ℝ, Measurable f ∧ Measurable g ∧
+      (∫⁻ a, ENNReal.ofReal (f a ^ 2) ∂μ) ≤ ENNReal.ofReal (risk * x^2) ∧
+      (∫⁻ a, ENNReal.ofReal (g a ^ 2) ∂μ) ≤ ENNReal.ofReal (risk * t^2) ∧
+      z = price * ∫⁻ a, ENNReal.ofReal ((f a - g a)^2) ∂μ}
+      (ENNReal.ofReal (dependentOverlapPrice R risk t x w)) := by
+  intro w price
+  rw [dependentOverlapPrice_eq, ENNReal.ofReal_mul (peerPrice_nonneg R c)]
+  have he : (Real.sqrt risk * (x + t))^2 = risk * (x + t)^2 := by
+    rw [mul_pow, Real.sq_sqrt hr]
+  constructor
+  · refine ⟨fun _ => Real.sqrt risk * x, fun _ => -(Real.sqrt risk * t),
+      measurable_const, measurable_const, ?_, ?_, ?_⟩
+    · rw [lintegral_const, measure_univ, mul_one, mul_pow, Real.sq_sqrt hr]
+    · rw [lintegral_const, measure_univ, mul_one, neg_sq, mul_pow, Real.sq_sqrt hr]
+    · rw [lintegral_const, measure_univ, mul_one, sub_neg_eq_add, ← mul_add, he]
+  · rintro _ ⟨f,g,hf,_,h₁,h₂,rfl⟩
+    have hg : (∫⁻ a, ENNReal.ofReal ((-g a)^2) ∂μ) ≤ ENNReal.ofReal (risk * t^2) := by
+      simpa only [neg_sq] using h₂
+    have h := Unisono.Solutions.Adaptive.Unified.lintegral_sq_add_le_sqrt_add
+      (g := fun a => -g a) hf (mul_nonneg hr (sq_nonneg _)) (mul_nonneg hr (sq_nonneg _)) h₁ hg
+    rw [Real.sqrt_mul hr, Real.sqrt_mul hr, Real.sqrt_sq hx, Real.sqrt_sq ht, ← mul_add, he] at h
+    exact mul_le_mul_right (by simpa only [sub_eq_add_neg] using h) price
+
+omit [DecidableEq H] in
 private theorem admissionMargin_self (rate risk x : ℝ) (w : EvalWeights ℝ) :
     admissionMargin R rate risk x x w =
       w.missed * rate - x * (w.latency + admissionPrice R risk w * x) := by
@@ -193,6 +230,54 @@ theorem admissionOffer_regret (hk : TightKnobsValid kn) (hm : 0 < c.missed)
   rw [admissionSwitchUpper_eq]
   exact max_le_max le_rfl (sub_le_sub_left
     (by cases bit; exact neg_le_abs m; exact le_abs_self m) _)
+
+omit [DecidableEq H] in
+/-- Only the upper endpoint of the pair price changes. It costs at
+most the cross term, and only when the sender admits the clock. -/
+private theorem dependentRegret_bounds (a : Bool) (rate : ℝ)
+    {risk t x : ℝ} (hk : 0 ≤ risk) (ht : 0 ≤ t) (hx : 0 ≤ x) :
+    let w := EvalWeights.ofWeights c
+    let old := max 0 (admissionSwitchUpper R a rate risk t x w)
+    let joint := dependentRegret R a rate risk t x w
+    old ≤ joint ∧ joint - old ≤ if a then 2 * peerPrice R w * risk * x * t else 0 := by
+  intro w old joint
+  cases a
+  · exact ⟨le_rfl, sub_self _ |>.le⟩
+  let g := overlapPrice R risk t x w - admissionSaving rate risk x w
+  let d := 2 * peerPrice R w * risk * x * t
+  have hd : 0 ≤ d :=
+    mul_nonneg (mul_nonneg (mul_nonneg (mul_nonneg (by norm_num)
+      (peerPrice_nonneg R c)) hk) hx) ht
+  have he : joint = max 0 (g + d) := by
+    change max 0 (dependentOverlapPrice R risk t x w - admissionSaving rate risk x w) = _
+    unfold g d
+    rw [dependentOverlapPrice_eq, overlapPrice_eq]
+    congr 1
+    ring
+  rw [he]
+  change max 0 g ≤ max 0 (g + d) ∧ max 0 (g + d) - max 0 g ≤ d
+  exact ⟨max_le_max le_rfl (le_add_of_nonneg_right hd), sub_le_iff_le_add'.mpr
+    (max_le (add_nonneg (le_max_left ..) hd) (add_le_add (le_max_right ..) le_rfl))⟩
+
+/-- The implemented decision minimizes regret under the additive forecast.
+At the same peer limit, its excess over the better bit under arbitrary
+dependence is bounded by the increase in its own projected loss. -/
+theorem admissionOffer_decisionGap (hk : TightKnobsValid kn) (hm : 0 < c.missed)
+    (st : AlgState H R ℝ) (dst : H) (now : ℝ) {a : Bool} {x : ℝ}
+    (ho : admissionOffer (tightParamsOfDeployment dep la c kn) st dst now = some (a,x))
+    (hx : 0 ≤ x) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    let w := EvalWeights.ofWeights c
+    let old := max 0 (admissionSwitchUpper R a dep.rate kn.syncRisk t x w)
+    let joint := fun bit => dependentRegret R bit dep.rate kn.syncRisk t x w
+    max 0 (joint a - joint (!a)) ≤ joint a - old ∧
+      joint a - old ≤ (if a then 2 * peerPrice R w * kn.syncRisk * x * t else 0) := by
+  intro t w old joint
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  have h (bit : Bool) := dependentRegret_bounds (R := R) c bit dep.rate hk.syncRisk_nonneg ht hx
+  have hmin := (admissionOffer_regret dep la c hk hm st dst now ho hx).2 (!a)
+  exact ⟨max_le (sub_nonneg.mpr (h a).1)
+    (sub_le_sub_left (hmin.trans (h (!a)).1) _), (h a).2⟩
 
 section Frame
 variable (w : World H R) (f : Fin R → ℕ → Option ℝ) (r : Fin R) (i : ℕ)
@@ -802,14 +887,67 @@ estimate can be counted even if no packet needs changing. -/
 def admissionAllowance : ℝ≥0∞ :=
   ∫⁻ p, ENNReal.ofReal (offerRegret dep la c hk r b p) ∂unifiedMeasure
 
-/-- Squared observed radius for the live handover, clipped at the common
-cutoff. Ineligible offers contribute zero, including expired probes. -/
-def offerRadiusSq (p : UnifiedSpace H R) : ℝ :=
+/-- Replay the actual sender up to this handover, using just its local view. -/
+def handoverOffer (p : UnifiedSpace H R) : Option (Bool × ℝ) :=
   let tp := tightParamsOfDeployment dep la c kn
   let v := viewAt p
   let st := runTightHost (AlgConfig.ofDeployment dep) tp dep.sender (v.map toAlgEvent)
-  let offer := v.getLast?.bind fun e => admissionOffer tp st (dep.host r) e.reading
-  offer.elim 0 fun u => min (u.2^2) (tp.syncBudget^2)
+  v.getLast?.bind fun e => admissionOffer tp st (dep.host r) e.reading
+
+private theorem handoverOffer_nonneg (p : UnifiedSpace H R) {a : Bool} {x : ℝ}
+    (ho : handoverOffer dep la c hk r b p = some (a,x)) :
+    0 ≤ x := by
+  obtain ⟨ev,_,he⟩ := Option.bind_eq_some_iff.mp ho
+  obtain ⟨e,hl,hr⟩ := (admissionOffer_eq _ _ _ _ he).2.2.2
+  have hinv := tightSyncInv_run dep la c hk p la (handoverStep dep la c hk p b + 1)
+  have hn : 0 ≤ e.minRtt := (hinv.edges_good _ e hl).1.2.1
+  rw [hr]
+  exact add_nonneg (mul_nonneg (by
+    change 0 ≤ ((1:ℤ):ℝ) / ((2:ℕ):ℝ)
+    norm_num) hn) (abs_nonneg _)
+
+/-- Extra forecast loss on this same offer. There is no increase on a
+decline, an expired estimate, or an acceptance profitable at both endpoints. -/
+def dependenceIncrement (p : UnifiedSpace H R) : ℝ :=
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  let w := EvalWeights.ofWeights c
+  (handoverOffer dep la c hk r b p).elim 0 fun u =>
+    dependentRegret R u.1 dep.rate kn.syncRisk t u.2 w -
+      max 0 (admissionSwitchUpper R u.1 dep.rate kn.syncRisk t u.2 w)
+
+/-- On every history the increase is bounded by the cross term at
+the cutoff. The actual estimate must be inside the cutoff to incur it. -/
+theorem dependenceIncrement_bounds (p : UnifiedSpace H R) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    0 ≤ dependenceIncrement dep la c hk r b p ∧
+      dependenceIncrement dep la c hk r b p ≤
+        2 * peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk * t^2 := by
+  intro t
+  have hp := mul_nonneg (mul_nonneg (show (0 : ℝ) ≤ 2 by norm_num)
+    (peerPrice_nonneg R c)) hk.syncRisk_nonneg
+  have ht : 0 ≤ t := (tightParams_syncBudget_pos dep la c hk).le
+  unfold dependenceIncrement
+  dsimp only
+  cases ho : handoverOffer dep la c hk r b p with
+  | none => exact ⟨le_rfl,mul_nonneg hp (sq_nonneg _)⟩
+  | some u =>
+    obtain ⟨a,x⟩ := u
+    have hx := handoverOffer_nonneg dep la c hk r b p ho
+    have h := dependentRegret_bounds (R := R) c a dep.rate hk.syncRisk_nonneg ht hx
+    refine ⟨sub_nonneg.mpr h.1,h.2.trans ?_⟩
+    split
+    next ha =>
+      obtain ⟨_,_,he⟩ := Option.bind_eq_some_iff.mp ho
+      rw [mul_assoc _ x t, sq]
+      exact mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_right
+        ((admissionOffer_eq _ _ _ _ he).2.2.1.mp ha) ht) hp
+    exact mul_nonneg hp (sq_nonneg _)
+
+/-- Squared observed radius for the live handover, clipped at the common
+cutoff. Ineligible offers contribute zero, including expired probes. -/
+def offerRadiusSq (p : UnifiedSpace H R) : ℝ :=
+  let t := (tightParamsOfDeployment dep la c kn).syncBudget
+  (handoverOffer dep la c hk r b p).elim 0 fun u => min (u.2^2) (t^2)
 
 /-- The second moment uses only the sender's available observations.
 The physical propagation floor enters later, when bounding the mean. -/
@@ -838,7 +976,7 @@ theorem offerRegret_min (hm : 0 < c.missed) (p : UnifiedSpace H R) :
         peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk * offerRadiusSq dep la c hk r b p := by
   intro tp v st offer loss
   have hpeak : 0 ≤ admissionPeak dep la c kn := le_max_left ..
-  unfold offerRegret admissionAlternative loss offerRadiusSq runTightHost
+  unfold offerRegret admissionAlternative loss offerRadiusSq handoverOffer runTightHost
   dsimp only
   rw [show ((viewAt p).getLast?.bind fun e =>
       admissionOffer (tightParamsOfDeployment dep la c kn)
@@ -851,14 +989,7 @@ theorem offerRegret_min (hm : 0 < c.missed) (p : UnifiedSpace H R) :
   | some u =>
     obtain ⟨a,x⟩ := u
     obtain ⟨ev,_,he⟩ := Option.bind_eq_some_iff.mp ho
-    obtain ⟨e,hl,hr⟩ := (admissionOffer_eq tp st (dep.host r) ev.reading he).2.2.2
-    have hinv := tightSyncInv_run dep la c hk p la (handoverStep dep la c hk p b + 1)
-    have hn : 0 ≤ e.minRtt := (hinv.edges_good _ e hl).1.2.1
-    have hx : 0 ≤ x := by
-      rw [hr]
-      exact add_nonneg (mul_nonneg (by
-        change 0 ≤ ((1:ℤ):ℝ) / ((2:ℕ):ℝ)
-        norm_num) hn) (abs_nonneg _)
+    have hx := handoverOffer_nonneg dep la c hk r b p ho
     have h := (admissionOffer_regret dep la c hk hm st (dep.host r) ev.reading he hx).2
     refine ⟨le_antisymm (le_min (h false) (h true)) ?_, max_le hpeak
       (admissionOffer_le_peak dep la c hk hm st (dep.host r) ev.reading he hx),
@@ -1005,32 +1136,83 @@ private theorem prediction_common (exposure : ℝ≥0) (τ : Policy dep la c kn)
   refine le_trans (mul_le_mul_of_nonneg_left (min_le_left ..) exposure.coe_nonneg) ?_
   rw [mul_max_of_nonneg _ _ exposure.coe_nonneg, mul_zero, mul_neg]
 
-/-- An ineffective or harmful switch requires no positive allowance.
-For a helpful switch, retain the part beyond the upper endpoint. -/
-def outsideGain (g z : ℝ) : ℝ := if z ≤ 0 then 0 else max 0 (z - g)
+/-- Once the local regret has been paid, retain only the positive
+shortfall in the posterior switch charge. This preserves the quadratic
+discount in switchError even when the forecast favors the live bit. -/
+def admissionRemainder (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) : ℝ :=
+  max 0 (switchError (admissionPrediction dep la c hk r b exposure τ p) z -
+    max 0 (admissionProxyGain dep la c hk r b exposure τ p))
 
-/-- At each posterior, charge the proxy's worst regret and then
-only savings beyond its upper endpoint. The posterior z may include
-all subsequent actions, unobserved peers, missed samples and restarts. -/
-theorem admissionPrediction_error (exposure : ℝ≥0) (τ : Policy dep la c kn)
+/-- The older linear allowance charged the entire excess over the
+signed forecast for a helpful switch. The remainder can only be smaller. -/
+theorem admissionRemainder_le (exposure : ℝ≥0) (τ : Policy dep la c kn)
     (p : UnifiedSpace H R) (z : ℝ) :
     let g := admissionProxyGain dep la c hk r b exposure τ p
-    switchError (admissionPrediction dep la c hk r b exposure τ p) z ≤
-      max 0 g + outsideGain g z := by
+    admissionRemainder dep la c hk r b exposure τ p z ≤
+      if z ≤ 0 then 0 else max 0 (z - g) := by
   intro g
-  unfold outsideGain
+  unfold admissionRemainder
   split
   next hz =>
     rw [switchError]
     dsimp only
-    rw [ite_eq_left hz, add_zero]
-    exact le_max_left ..
+    rw [ite_eq_left hz]
+    exact max_le le_rfl (sub_nonpos.mpr (le_max_left ..))
+  refine max_le (le_max_left ..) (sub_le_iff_le_add'.mpr ?_)
   have hm := prediction_common dep la c hk r b exposure τ p
   refine (switchError_bounds (admissionPrediction_nonneg dep la c hk r b exposure τ p) z).2.trans
     (max_le (add_nonneg (le_max_left ..) (le_max_left ..)) ?_)
   have hh : max 0 (-g) ≤ max 0 g - g :=
     max_le (sub_nonneg.mpr (le_max_right ..)) (by linarith only [le_max_left (0:ℝ) g])
   linarith only [hm.trans hh,le_max_right (0:ℝ) (z - g)]
+
+/-- Widen the pair forecast on the very same handover, and only
+when the alternative changes the sender's action. -/
+def dependenceBudget (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) : ℝ :=
+  if τ.val dep.sender (viewAt p) = (livePolicy).val dep.sender (viewAt p) then 0
+  else exposure * dependenceIncrement dep la c hk r b p
+
+/-- The part of the actual remainder covered by allowing the endpoint
+errors to be dependent. This is an allocation, not a causal attribution. -/
+def dependenceUsed (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) : ℝ :=
+  min (dependenceBudget dep la c hk r b exposure τ p)
+    (admissionRemainder dep la c hk r b exposure τ p z)
+
+/-- The posterior cost outside both forecasts stays explicit. The
+same error is never charged once for each possible dependence model. -/
+theorem admissionRemainder_split (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) :
+    let g := admissionProxyGain dep la c hk r b exposure τ p
+    let m := admissionPrediction dep la c hk r b exposure τ p
+    let d := dependenceBudget dep la c hk r b exposure τ p
+    admissionRemainder dep la c hk r b exposure τ p z =
+      dependenceUsed dep la c hk r b exposure τ p z + max 0 (switchError m z - (max 0 g + d)) := by
+  intro g m d
+  have hd : 0 ≤ d := by
+    unfold d dependenceBudget
+    split
+    · exact le_rfl
+    exact mul_nonneg exposure.coe_nonneg (dependenceIncrement_bounds dep la c hk r b p).1
+  let y := switchError m z - max 0 g
+  rw [← sub_sub]
+  change max 0 y = min d (max 0 y) + max 0 (y - d)
+  rcases le_total y d with h | h
+  · rw [min_eq_right (max_le hd h), max_eq_left (sub_nonpos.mpr h), add_zero]
+  rw [min_eq_left (h.trans (le_max_right ..)), max_eq_right (sub_nonneg.mpr h),
+    max_eq_right (hd.trans h)]
+  ring
+
+/-- Pay the proxy's worst regret and only the uncovered posterior
+charge. The posterior includes all subsequent actions and costs. -/
+theorem admissionPrediction_error (exposure : ℝ≥0) (τ : Policy dep la c kn)
+    (p : UnifiedSpace H R) (z : ℝ) :
+    let g := admissionProxyGain dep la c hk r b exposure τ p
+    switchError (admissionPrediction dep la c hk r b exposure τ p) z ≤
+      max 0 g + admissionRemainder dep la c hk r b exposure τ p z :=
+  sub_le_iff_le_add'.mp (le_max_right ..)
 
 /-- Use the same full-prior integral as the admission term of the
 Bellman comparison. Keep the credit for switches that are harmful
@@ -1039,7 +1221,8 @@ theorem admissionSwitch_le (exposure : ℝ≥0) (τ : Policy dep la c kn)
     (z : UnifiedSpace H R → ℝ) :
     let g := admissionProxyGain dep la c hk r b exposure τ
     switchCharge (admissionPrediction dep la c hk r b exposure τ) z ≤
-      (∫⁻ p, ENNReal.ofReal (max 0 (g p) + outsideGain (g p) (z p)) ∂unifiedMeasure) -
+      (∫⁻ p, ENNReal.ofReal (max 0 (g p) +
+        admissionRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) -
         ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure := by
   exact tsub_le_tsub (lintegral_mono fun p =>
     ENNReal.ofReal_le_ofReal (admissionPrediction_error dep la c hk r b exposure τ p (z p))) le_rfl
@@ -1047,8 +1230,7 @@ theorem admissionSwitch_le (exposure : ℝ≥0) (τ : Policy dep la c kn)
 /-- The estimation error left after allowing for every overlap price.
 As in `switchCharge`, harmful switches offset gains before optimizing. -/
 def outsideCharge (exposure : ℝ≥0) (τ : Policy dep la c kn) (z : UnifiedSpace H R → ℝ) : ℝ≥0∞ :=
-  let g := admissionProxyGain dep la c hk r b exposure τ
-  (∫⁻ p, ENNReal.ofReal (outsideGain (g p) (z p)) ∂unifiedMeasure) -
+  (∫⁻ p, ENNReal.ofReal (admissionRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) -
     ∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure
 
 private theorem switch_le_allowance (exposure : ℝ≥0)
@@ -1057,10 +1239,11 @@ private theorem switch_le_allowance (exposure : ℝ≥0)
       outsideCharge dep la c hk r b exposure τ z +
         exposure * admissionAllowance dep la c hk r b := by
   let g := admissionProxyGain dep la c hk r b exposure τ
-  let e := fun p => ENNReal.ofReal (outsideGain (g p) (z p))
+  let e := fun p => ENNReal.ofReal (admissionRemainder dep la c hk r b exposure τ p (z p))
   let d := (∫⁻ p, ENNReal.ofReal (max 0 (-z p)) ∂unifiedMeasure)
   let a := (exposure : ℝ≥0∞) * admissionAllowance dep la c hk r b
-  have h : (∫⁻ p, ENNReal.ofReal (max 0 (g p) + outsideGain (g p) (z p)) ∂unifiedMeasure) ≤
+  have h : (∫⁻ p, ENNReal.ofReal (max 0 (g p) +
+        admissionRemainder dep la c hk r b exposure τ p (z p)) ∂unifiedMeasure) ≤
       a + ∫⁻ p, e p ∂unifiedMeasure := by
     refine (lintegral_mono (g := fun p => (exposure : ℝ≥0∞) *
       ENNReal.ofReal (offerRegret dep la c hk r b p) + e p) fun p => ?_).trans ?_
@@ -1249,6 +1432,38 @@ private theorem admissionExposure_sum (count : ℕ) (α : ℝ≥0) :
   by_cases h : count = 0
   · simp [h]
   rw [mul_div_cancel₀ _ (Nat.cast_ne_zero.mpr h)]
+
+/-- Uniform over all full-history and retained-state posteriors, all
+continuations, and all clipping levels. With total exposure α the
+dependence part of the remainder costs at most α times the cross term
+at the cutoff. The rest of the posterior is still in outsideCharge. -/
+theorem dependenceUsed_rate (pick : ℕ → ℕ → Fin R) (α : ℝ≥0)
+    (τ : ℕ → ℕ → Policy dep la c kn) (z : ℕ → ℕ → UnifiedSpace H R → ℝ) :
+    let t := (tightParamsOfDeployment dep la c kn).syncBudget
+    limsup (fun j : ℕ =>
+      let B := handoversThrough (AlgConfig.ofDeployment dep) j
+      ∑ i ∈ range B, ∫⁻ p, ENNReal.ofReal (dependenceUsed dep la c hk (pick j i) i
+        (admissionExposure B α i) (τ j i) p (z j i p)) ∂unifiedMeasure) atTop ≤
+      α * ENNReal.ofReal (2 * peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk * t^2) := by
+  intro t
+  let K := 2 * peerPrice R (EvalWeights.ofWeights c) * kn.syncRisk * t^2
+  refine limsup_le_of_le (by isBoundedDefault) (Eventually.of_forall fun j => ?_)
+  let B := handoversThrough (AlgConfig.ofDeployment dep) j
+  refine le_trans ?_ (mul_le_mul_left (admissionExposure_sum B α) (ENNReal.ofReal K))
+  rw [sum_mul]
+  refine sum_le_sum fun i _ => ?_
+  let e := admissionExposure B α i
+  have he : (∫⁻ _ : UnifiedSpace H R, ENNReal.ofReal (e * K) ∂unifiedMeasure) =
+      (e : ℝ≥0∞) * ENNReal.ofReal K := by
+    rw [lintegral_const,measure_univ,mul_one,ENNReal.ofReal_mul e.coe_nonneg,
+      ENNReal.ofReal_coe_nnreal]
+  refine le_trans ?_ he.le
+  refine lintegral_mono fun p => ENNReal.ofReal_le_ofReal ((min_le_left ..).trans ?_)
+  have h := dependenceIncrement_bounds dep la c hk (pick j i) i p
+  unfold dependenceBudget
+  split
+  · exact mul_nonneg e.coe_nonneg (h.1.trans h.2)
+  exact mul_le_mul_of_nonneg_left h.2 e.coe_nonneg
 
 /-- Price each handover for the chosen destination at its observed radius. -/
 def admissionPrefix (pick : ℕ → Fin R) (B : ℕ) (α : ℝ≥0) : ℝ≥0∞ :=
