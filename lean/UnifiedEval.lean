@@ -6640,6 +6640,27 @@ private def testStaticCharge (check : Bool → String → IO Unit) (close : Floa
       (frameCosts #[some (-1 : Float),none] 0 0 1).1 == 0)
     "masking a missing play would erase the propagation credit for that pair"
 
+/-- Choose a proof witness for the two Markov bounds. The first
+derivative vanishes in closed form for the mean. For the second
+moment, bracket the root of the increasing derivative in mark units.
+Every nonnegative candidate is valid, including both endpoints. -/
+private def markLimit (a : ProbeGrid.DelayWindow Float) (room z retry : Float) (pairs : Nat) :
+    Float := Id.run do
+  if a.arrivals ≤ 0 || room ≤ 0 then return 0
+  let mean := if a.first.level > 0 then max 0 (Float.log (a.arrivals * room / a.first.level)) else 0
+  let slope := a.rms.level / room
+  if slope ≤ 0 then return mean
+  let atZero := a.rms.total 0 z retry / room
+  let mut lo := 0.0
+  let mut hi := max 1 (Float.log (a.arrivals / (2*slope*slope)))
+  for _ in [:pairs+1] do
+    let mid := (lo + hi) / 2
+    if a.markRisk mid ≤ 2*slope*(slope*mid + atZero) then hi := mid
+    else lo := mid
+  let mid := (lo + hi) / 2
+  if a.risk room mid z retry < a.risk room mean z retry then return mid
+  return mean
+
 private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
@@ -6827,7 +6848,8 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   -- mark. With a flat RTT, the median gate passes half of every exposure.
   let unit : Unisono.Spec.Exposure Float := ⟨1, tilt, 0⟩
   let equalScales := {flat with
-    hostJitter := unit, linkJitter := unit, packetJitter := unit, retrySlot := unit}
+    hostJitter := unit, linkJitter := unit, packetJitter := unit, retrySlot := unit
+    hostRedraw := unit, linkRedraw := unit}
   check (letI : WorldPrior Float := equalScales
     let a := ProbeGrid.delayWindow pi b 0 6
     let vol := jitterVolatility (1 : Float)
@@ -6835,7 +6857,10 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
     let second := 0.5 * Float.exp ((2*tilt)^2 * networkVariance / 2)
     let linkSq := second * order (2*tilt)
     let volSq := jitterVolatility (2 : Float)
-    close a.first.level (2 * vol * (2 * independent + link)) &&
+    close a.arrivals 3 && !close a.arrivals 6 &&
+      close (ProbeGrid.delayWindow pi b 1 6).arrivals (3 + 2 * (2 * independent + link)) &&
+      !close (ProbeGrid.delayWindow pi b 1 6).arrivals (3 + 6 * independent) &&
+      close a.first.level (2 * vol * (2 * independent + link)) &&
       close a.first.packet (2 * vol * link) && close a.first.backoff (2 * link) &&
       !close a.first.level (6 * vol * link) && !close a.first.backoff (4 * independent) &&
       close (a.rms.level / (2 * Float.sqrt (volSq * second))) (2 + Float.sqrt (order (2*tilt))) &&
@@ -6863,6 +6888,14 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (spread.risk 2 0 0 0) (1/2) && fixed.risk 0 0 0 0 == 1 &&
       close ({fixed with arrivals := 1/2}.risk 2 0 0 0) (3/4))
     "use the cheaper delay estimate, retaining the common mark charge and all cross terms"
+  -- For a pure unit scale with six units of room, the quadratic
+  -- derivative changes sign at x exp(x) = 18, strictly above log 6.
+  let level : ProbeGrid.DelayTerms Float := ⟨1,0,0,0⟩
+  let one : ProbeGrid.DelayWindow Float := ⟨1,level,level⟩
+  let x := markLimit one 6 0 0 6
+  check (2 < x && x < 9/4 && one.risk 6 x 0 0 < one.risk 6 (Float.log 6) 0 0 &&
+      markLimit {one with arrivals := 0} 6 0 0 6 == 0)
+    "the mean optimum can overstate the cost of a squared delay"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -11283,6 +11316,23 @@ private def reportPlaybackExposure (cfg : AlgConfig (Fin H) R Float) (p : Derive
     let total := ProbeGrid.combinedShare slots (link + other) line
     let tail := row.tail.get r
     let fixed := row.route.get r - tail - total
+    let width := ProbeGrid.releaseWindow cfg p d
+    let a := ProbeGrid.delayWindow pi gate width pairs
+    let allMarks := 2 * (2 * (1 + width * ProbeGrid.exposureMean population.hostRedraw) +
+      (1 + width * (2 * ProbeGrid.exposureMean population.linkRedraw)))
+    let reserve := (d-gate) / ((pairs+1 : Nat).toFloat+1)^2
+    let room := ProbeGrid.afterBeacons d gate reserve reserve
+    let retry := test.backoff (z r)
+    let x := markLimit a room (z r) retry pairs
+    let mean := if a.first.level > 0 then max 0 (Float.log (allMarks * room / a.first.level)) else 0
+    let old := {a with arrivals := allMarks}
+    let full := old.risk room mean (z r) retry
+    let price := a.risk room x (z r) retry
+    unless 0 ≤ a.arrivals && (a.arrivals ≤ allMarks || agrees a.arrivals allMarks) &&
+        x.isFinite && 0 ≤ x && agrees price (row.delay.get r) do
+      throw (IO.userError "Inconsistent route or mark limit on a probe exchange")
+    IO.println (s!"{label} playback jitter r{r.val} marks {fmtF a.arrivals 4}/{fmtF allMarks 4} " ++
+      s!"limit {fmtF x 6} delay risk {fmtF price 8} previous at same gate {fmtF full 8}")
     unless agrees (min 1 (line.base + factor*(link+other))) total &&
         (0 ≤ fixed || agrees (tail+total) (row.route.get r)) do
       throw (IO.userError "Inconsistent allocation of playback exposure")
@@ -11372,8 +11422,8 @@ private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams F
         let delay := Vector.ofFn fun r =>
           if cfg.host r == cfg.sender then 0 else
             let a := windows.get r
-            let x := if a.first.level > 0 then max 0 (Float.log (a.arrivals * room r / a.first.level)) else 0
-            a.risk (room r) x (z r) (test.backoff (z r))
+            let retry := test.backoff (z r)
+            a.risk (room r) (markLimit a (room r) (z r) retry pairs) (z r) retry
         for (margin,horizon,line) in histories do
           if !(0 < margin && horizon ≤ p.knobs.syncWin) then continue
           let route := Vector.ofFn fun r =>
@@ -13121,9 +13171,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
       let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
       let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
-      let x (r : Fin R) := if (a.get r).first.level > 0 then
-          max 0 (Float.log ((a.get r).arrivals * room r / (a.get r).first.level)) else 0
       let retry (r : Fin R) := test.backoff (z r)
+      let x (r : Fin R) := markLimit (a.get r) (room r) (z r) (retry r) pairs
       let delay := avg fun r => (a.get r).risk (room r) (x r) (z r) (retry r)
       let mean (r : Fin R) := (a.get r).first.total (x r) (z r) (retry r)
       let rms (r : Fin R) := (a.get r).rms.total (x r) (z r) (retry r)

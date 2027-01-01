@@ -3585,11 +3585,19 @@ def delayTerms (pi gate width : K) (pairs : Nat) (second : Bool) : DelayTerms K 
   let perLeg := sAdd (sAdd hostScale hostScale) (variableScale prior.linkJitter)
   ⟨sMul two perLeg, sMul two route, sMul two (variableScale prior.packetJitter), sMul two retry⟩
 
+/-- Expected number of marks in one direction, integrated only over
+paths passing the propagation test. Each process already has one
+mark at the start. The two hosts and the directed link have different
+joint moments with the same round trip. -/
+def redrawsPerLeg (pi gate width : K) (pairs : Nat) : K :=
+  let mass := Transit.gatedMoment pi s0 gate pairs false
+  let host := sAdd mass (sMul width (Transit.amplitude pi gate pairs false prior.hostRedraw))
+  let link := sAdd mass (sMul width (Transit.amplitude pi gate pairs true prior.linkRedraw))
+  sAdd (sAdd host host) link
+
 def delayWindow (pi gate width : K) (pairs : Nat) : DelayWindow K :=
-  let two := sAdd s1 s1
-  let hostN := sAdd s1 (sMul width (exposureMean prior.hostRedraw))
-  let linkN := sAdd s1 (sMul width (sMul two (exposureMean prior.linkRedraw)))
-  ⟨sMul two (sAdd (sAdd hostN hostN) linkN),
+  let n := redrawsPerLeg pi gate width pairs
+  ⟨sAdd n n,
     delayTerms pi gate width pairs false, delayTerms pi gate width pairs true⟩
 
 def DelayWindow.markRisk (a : DelayWindow K) (x : K) : K :=

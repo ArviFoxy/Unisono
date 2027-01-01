@@ -9,7 +9,8 @@ import Unisono.Spec.Models.UnifiedWorldLaws
 
 Cover every possible lookup in the time window, including the mark
 already in force on entry. The index endpoints depend on the arrival
-process, but do not read any of the marks being tested.
+process, but do not read any of the marks being tested. Both the
+initial mark and each redraw count only on routes inside the RTT gate.
 -/
 
 @[expose] public noncomputable section
@@ -22,6 +23,7 @@ open Unisono.Solutions.Adaptive.Unified
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Spec.UnifiedWorldKernel
+open Transit (gate gate_ms Bound)
 
 set_option linter.concreteInstances false
 variable {H : Type} {R : ℕ}
@@ -112,11 +114,15 @@ private theorem count (v : Θ) {a b : Time} (hab : a ≤ b) :
   exact congrArg (1 + ·) (by
     simpa only [one_mul] using lintegral_regimeIdx_sub_eq' (zero_le_one : (0 : ℝ) ≤ 1) hclk)
 
-theorem price_mean {a b x m : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) (hm : 0 ≤ m)
-    (hc : ∫⁻ v : Θ, ENNReal.ofReal (r.clock v b - r.clock v a) ∂hyperMeasure ≤
+theorem price_mean {a b x m g : ℝ} {S : Set Θ} (hS : MeasurableSet S)
+    (hab : a ≤ b) (hx : 0 ≤ x) (hg : 0 ≤ g) (hm : 0 ≤ m)
+    (hprob : hyperMeasure S ≤ ENNReal.ofReal g)
+    (hc : ∫⁻ v in S, ENNReal.ofReal (r.clock v b - r.clock v a) ∂hyperMeasure ≤
       ENNReal.ofReal ((b-a)*m)) :
-    ∫⁻ p : U, r.price a b x p ∂unifiedMeasure ≤
-      ENNReal.ofReal ((1 + (b-a)*m) * Real.exp (-x)) := by
+    ∫⁻ p in (Prod.fst ⁻¹' S : Set U), r.price a b x p ∂unifiedMeasure ≤
+      ENNReal.ofReal ((g + (b-a)*m) * Real.exp (-x)) := by
+  let W := S.indicator (fun _ => (1 : ℝ≥0∞))
+  have hW : Measurable W := measurable_const.indicator hS
   let N := fun p : U => (r.index p b - r.index p a).toNat + 1
   have hi : ∀ t, Measurable fun p : U => r.index p t := fun _ =>
     r.index_meas.comp (measurable_id.prodMk measurable_const)
@@ -129,34 +135,42 @@ theorem price_mean {a b x m : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) (hm : 0 ≤ m)
     rw [← lintegral_map ha (r.read_meas k), r.read_law, above,
       lintegral_indicator measurableSet_Ioi, setLIntegral_const, one_mul, unitExp_Ioi hx]
   have h := lintegral_unified_dynRegime_sum_apply_le (c := r.key) r.read r.read_meas
-    r.read_inhabited (W := fun _ => 1) measurable_const (hi a) hn (by
+    r.read_inhabited (W := fun p => W p.1) (hW.comp measurable_fst) (hi a) hn (by
       intro k v w w' hw
       simp only [index, N, r.separate k _ _ hw, and_self]) ha tail
-  simp only [one_mul] at h
-  refine h.trans ?_
-  rw [mul_comm (1 + _), ENNReal.ofReal_mul (Real.exp_pos _).le]
+  rw [← lintegral_indicator (hS.preimage measurable_fst)]
+  refine le_trans (le_of_eq (lintegral_congr fun p => ?_)) (h.trans ?_)
+  · change (Prod.fst ⁻¹' S).indicator (r.price a b x) p = W p.1 * r.price a b x p
+    by_cases hp : p.1 ∈ S <;> simp [W, Set.indicator, hp]
+  rw [mul_comm (g + _), ENNReal.ofReal_mul (Real.exp_pos _).le]
   refine mul_le_mul_right ?_ _
   have hn' : Measurable fun p : U => (N p : ℝ≥0∞) :=
     (Measurable.of_discrete (f := fun k : ℕ => (k : ℝ≥0∞))).comp hn
-  rw [unifiedMeasure, lintegral_prod (f := fun p : U => (N p : ℝ≥0∞)) hn'.aemeasurable]
-  simp_rw [show ∀ v, ∫⁻ w, (N (v,w) : ℝ≥0∞) ∂dynMeasure =
-    1 + ENNReal.ofReal (r.clock v b - r.clock v a) from fun v => r.count v hab]
-  rw [lintegral_add_left measurable_const, lintegral_const, measure_univ, mul_one,
-    ENNReal.ofReal_add zero_le_one (mul_nonneg (sub_nonneg.mpr hab) hm), ENNReal.ofReal_one]
-  exact add_le_add_right hc _
+  rw [unifiedMeasure, lintegral_prod (f := fun p : U => W p.1 * (N p : ℝ≥0∞))
+    ((hW.comp measurable_fst).mul hn').aemeasurable]
+  have he (v : Θ) : (∫⁻ w, W v * (N (v,w) : ℝ≥0∞) ∂dynMeasure) =
+      S.indicator (fun u => 1 + ENNReal.ofReal (r.clock u b - r.clock u a)) v := by
+    by_cases hv : v ∈ S
+    · simp only [W,Set.indicator_of_mem hv,one_mul]
+      exact r.count v hab
+    simp [W,hv]
+  simp_rw [he]
+  rw [lintegral_indicator hS, lintegral_add_left measurable_const, setLIntegral_const, one_mul,
+    ENNReal.ofReal_add hg (mul_nonneg (sub_nonneg.mpr hab) hm)]
+  exact add_le_add hprob hc
 
 end Redraw
 
 /-- Integrate a switching intensity at deterministic times, with no
 assumption that the switches are independent of the packet history. -/
 private theorem redraw_clock {sw : Θ → Cells} {lam : Θ → ℝ} {rate : Θ → ℤ → ℝ}
-    {a b m : ℝ} (hab : a ≤ b)
+    {S : Set Θ} {a b m : ℝ} (hab : a ≤ b)
     (hl : ∀ v, 0 ≤ lam v) (hr : ∀ v k, 0 ≤ rate v k)
     (hmeas : Measurable fun q : Θ × Time =>
       rate q.1 (regimeIdx (pausedPath (sw q.1)) (lam q.1) q.2))
-    (hmean : ∀ t, ∫⁻ v : Θ, ENNReal.ofReal
+    (hmean : ∀ t, ∫⁻ v in S, ENNReal.ofReal
         (rate v (regimeIdx (pausedPath (sw v)) (lam v) t)) ∂hyperMeasure ≤ ENNReal.ofReal m) :
-    ∫⁻ v : Θ, ENNReal.ofReal (cumIntensity (pausedPath (sw v)) (lam v) (rate v) b -
+    ∫⁻ v in S, ENNReal.ofReal (cumIntensity (pausedPath (sw v)) (lam v) (rate v) b -
       cumIntensity (pausedPath (sw v)) (lam v) (rate v) a) ∂hyperMeasure ≤
         ENNReal.ofReal ((b-a)*m) := by
   let f := fun v : Θ => fun t : Time => rate v (regimeIdx (pausedPath (sw v)) (lam v) t)
@@ -177,99 +191,81 @@ private theorem redraw_clock {sw : Θ → Cells} {lam : Θ → ℝ} {rate : Θ �
 
 variable [pop : WorldPrior ℝ]
 
-private theorem exposure_eq (d : Unisono.Spec.Exposure ℝ) :
-    exposureMean d =
-      d.median * (Real.exp (d.slope ^ 2 * scoreVariance / 2) * Real.exp (d.logSd ^ 2 / 2)) := by
-  rw [← Real.exp_add]
-  change d.median * Real.exp ((d.logSd*d.logSd + d.slope*d.slope *
-    (pop.sharedNetwork*pop.sharedNetwork + pop.privateNetwork*pop.privateNetwork)) / (1+1)) = _
-  unfold scoreVariance
-  congr 2
-  ring
+section Routes
+variable [DecidableEq H] {i j : H}
 
-/-- Integrate the Gaussian selected by the regime. The environment
-score and the index can be dependent on each other. -/
-private theorem selected_rate (d : Unisono.Spec.Exposure ℝ) (hd : 0 < d.median)
-    {c : ℤ → HyperCoord H R} (ev : ∀ k, (c k).Val → ℝ) (hm : ∀ k, Measurable (ev k))
-    (hv : ∀ k, Nonempty (c k).Val)
-    (hl : ∀ k, Measure.map (ev k) (hyperCoordLaw (c k)) = gaussianReal 0 1)
-    {score : Θ → ℝ} {idx : Θ → ℤ} (hs : Measurable score) (hi : Measurable idx)
-    (ho : ∀ k (u v : Θ), (∀ l ≠ c k, u l = v l) → score u = score v ∧ idx u = idx v)
-    {n : ℝ} (hn : 0 ≤ n)
-    (hscore : ∫⁻ v, ENNReal.ofReal (Real.exp (d.slope * score v)) ∂hyperMeasure ≤
-      ENNReal.ofReal (n * Real.exp (d.slope ^ 2 * scoreVariance / 2))) :
-    ∫⁻ v : Θ, ENNReal.ofReal (logNorm (Real.log d.median + d.slope * score v)
-        d.logSd (ev (idx v) (v (c (idx v))))) ∂hyperMeasure ≤ ENNReal.ofReal (n * exposureMean d) := by
-  let m := fun v : Θ => ev (idx v) (v (c (idx v)))
-  have hm' : Measurable m := measurable_int_lookup (f := fun (v : Θ) k => ev k (v (c k)))
-    (fun k => (hm k).comp (measurable_pi_apply (c k))) hi
-  let s := fun v : Θ => ENNReal.ofReal (Real.exp (d.slope * score v))
-  have hs' : Measurable s := (hs.const_mul _).exp.ennreal_ofReal
-  have h := lintegral_unified_regimeExp_eq ev hm hv hl
-    (A := fun p : U => s p.1) (M := fun p => idx p.1)
-    (hs'.comp measurable_fst) (hi.comp measurable_fst) (by
-      intro k u v _ he
-      obtain ⟨h₁,h₂⟩ := ho k u v he
-      simp only [s,h₁,h₂]) d.logSd
-  have hprod : Measurable fun v => s v * ENNReal.ofReal (Real.exp (d.logSd * m v)) :=
-    hs'.mul (hm'.const_mul _).exp.ennreal_ofReal
-  change (∫⁻ p : U, s p.1 * ENNReal.ofReal (Real.exp (d.logSd * m p.1)) ∂unifiedMeasure) = _ at h
-  rw [lintegral_unified_fst hprod, lintegral_unified_fst hs'] at h
-  have e : ∀ v, ENNReal.ofReal (logNorm (Real.log d.median + d.slope * score v)
-        d.logSd (ev (idx v) (v (c (idx v))))) =
-      ENNReal.ofReal d.median * (s v * ENNReal.ofReal (Real.exp (d.logSd * m v))) := by
-    intro v
-    rw [logNorm, add_assoc, Real.exp_add,Real.exp_add,Real.exp_log hd,
-      ENNReal.ofReal_mul hd.le,ENNReal.ofReal_mul (Real.exp_pos _).le]
-  simp_rw [e]
-  rw [lintegral_const_mul _ hprod,h]
-  refine (mul_le_mul_right (mul_le_mul_left hscore _) _).trans ?_
-  rw [← ENNReal.ofReal_mul (mul_nonneg hn (Real.exp_pos _).le), ← ENNReal.ofReal_mul hd.le,
-    exposure_eq]
-  exact le_of_eq (congrArg ENNReal.ofReal (by ring))
+private def routes (i j : H) (B : ℝ) : Set Θ :=
+  {v | baseRtt (extractHyper v) i j ≤ B}
+
+private theorem routes_ms (i j : H) (B : ℝ) : MeasurableSet (routes (R := R) i j B) :=
+  measurableSet_le (measurable_baseRtt_hyper i j) measurable_const
+
+/-- Restrict the hyperparameters to the same event used in the packet delay proof. -/
+private theorem hyper_avg {f : Θ → ℝ} {B m : ℝ}
+    (h : Bound (gate i j B) (fun p => f p.1) m) :
+    ∫⁻ v in routes i j B, ENNReal.ofReal (f v) ∂hyperMeasure ≤ ENNReal.ofReal m := by
+  have a := h.avg
+  rw [unifiedMeasure,lintegral_prod
+    (f := (gate i j B).indicator (fun p : U => ENNReal.ofReal (f p.1)))
+    (h.meas.ennreal_ofReal.indicator h.ms).aemeasurable] at a
+  rw [← lintegral_indicator (routes_ms i j B)]
+  let F := (routes i j B).indicator (fun v : Θ => ENNReal.ofReal (f v))
+  change (∫⁻ v, ∫⁻ _ : DynSpace H R, F v ∂dynMeasure ∂hyperMeasure) ≤ ENNReal.ofReal m at a
+  simp only [lintegral_const, measure_univ, mul_one] at a
+  exact a
 
 variable [support : TimingSupport pop]
 
-private theorem host_rate (i : H) (k : HostDraw) {a b : Time} (hab : a ≤ b) :
+private theorem gate_mass (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    hyperMeasure (routes (R := R) i j B) ≤
+      ENNReal.ofReal (Transit.gatedMoment Real.pi 0 B pairs false) := by
+  have h := hyper_avg (f := fun v => Real.exp (0 * xiNet (extractHyper v) i))
+    (Transit.host_score (R := R) hij (.inl rfl) 0 B pairs)
+  simpa only [zero_mul,Real.exp_zero,ENNReal.ofReal_one,setLIntegral_const,one_mul] using h
+
+private theorem host_rate (hij : i ≠ j) {l : H} (hl : l = i ∨ l = j) (B : ℝ) (pairs : ℕ)
+    (k : HostDraw) {a b : Time} (hab : a ≤ b) :
     let f := fun v : Θ => fun m : ℤ => logNorm
-      (Real.log pop.hostRedraw.median + pop.hostRedraw.slope * xiNet (extractHyper v) i)
-      pop.hostRedraw.logSd (v (.hostRegimeParam i k m))
-    let clock := fun v => cumIntensity (pausedPath (v (.swHostCells i)))
-      (hostSwRate (extractHyper v) i) (f v)
-    ∫⁻ v : Θ, ENNReal.ofReal (clock v b - clock v a) ∂hyperMeasure ≤
-      ENNReal.ofReal ((b-a) * exposureMean pop.hostRedraw) := by
+      (Real.log pop.hostRedraw.median + pop.hostRedraw.slope * xiNet (extractHyper v) l)
+      pop.hostRedraw.logSd (v (.hostRegimeParam l k m))
+    let clock := fun v => cumIntensity (pausedPath (v (.swHostCells l)))
+      (hostSwRate (extractHyper v) l) (f v)
+    ∫⁻ v in routes (R := R) i j B, ENNReal.ofReal (clock v b - clock v a) ∂hyperMeasure ≤
+      ENNReal.ofReal ((b-a) * Transit.amplitude Real.pi B pairs false pop.hostRedraw) := by
   intro f clock
-  refine redraw_clock (sw := fun v => v (.swHostCells i))
-    (lam := fun v => hostSwRate (extractHyper v) i) (rate := f) hab
+  refine redraw_clock (sw := fun v => v (.swHostCells l))
+    (lam := fun v => hostSwRate (extractHyper v) l) (rate := f) hab
     (fun _ => (logNorm_pos ..).le) (fun _ _ => (logNorm_pos ..).le) ?_ ?_
   · refine measurable_int_lookup (f := fun q : Θ × Time => f q.1) (fun m => ?_)
-      (hostIndex_meas i measurable_fst measurable_snd)
-    have hn := net_meas (R := R) i
+      (hostIndex_meas l measurable_fst measurable_snd)
+    have hn := net_meas (R := R) l
     exact ((measurable_const.add ((hn.comp measurable_fst).const_mul _)).add
-      (((measurable_pi_apply (.hostRegimeParam i k m : HyperCoord H R)).comp measurable_fst).const_mul _)).exp
+      (((measurable_pi_apply (.hostRegimeParam l k m : HyperCoord H R)).comp measurable_fst).const_mul _)).exp
   intro t
   have hd := support.positive pop.hostRedraw.median (by simp [WorldPrior.positiveInputs])
-  have h := selected_rate pop.hostRedraw hd
-    (c := fun m => .hostRegimeParam i k m) (fun _ => id) (fun _ => measurable_id)
-    (fun _ => inferInstanceAs (Nonempty ℝ)) (fun _ => Measure.map_id)
-    (net_meas (R := R) i) (hostIndex_meas i measurable_id (measurable_const (a := t)))
-    (by
-      intro m u v he
-      simp only [xiNet,hostRegime,hostSwRate,extractHyper,extractHyperCoord,id_eq,
-        he .xiGlobalNet (by simp), he (.xiHostNet i) (by simp),
-        he (.swHostCells i) (by simp), he (.swHostRateG i) (by simp), and_self])
-    zero_le_one (by rw [one_mul, lintegral_exp_network])
-  rw [one_mul] at h
+  have h := ((Transit.host_score (R := R) hij hl pop.hostRedraw.slope B pairs).scale hd.le).gauss
+    (c := fun n => .hostRegimeParam l k n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_hostRegime l (measurable_const (a := t))) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,_,hx⟩ := Transit.stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by rw [hx l], ?_⟩
+      simp only [hostRegime,hostSwRate,extractHyper,extractHyperCoord,
+        he (.swHostCells l) (by simp), he (.swHostRateG l) (by simp)])
+    pop.hostRedraw.logSd
+  apply hyper_avg
+  rw [Transit.real_amplitude]
+  simp only [f, logNorm, Real.exp_add, Real.exp_log hd]
   exact h
 
-private theorem link_rate (i j : H) {a b : Time} (hab : a ≤ b) :
+private theorem link_rate (hij : i ≠ j) (B : ℝ) (pairs : ℕ) {a b : Time} (hab : a ≤ b) :
     let f := fun v : Θ => fun m : ℤ => logNorm
       (Real.log pop.linkRedraw.median + pop.linkRedraw.slope * xiPairNet (extractHyper v) i j)
       pop.linkRedraw.logSd (v (.linkRegimeParam i j .jitterRate m))
     let clock := fun v => cumIntensity (pausedPath (v (.swLinkCells i j)))
       (linkSwRate (extractHyper v) i j) (f v)
-    ∫⁻ v : Θ, ENNReal.ofReal (clock v b - clock v a) ∂hyperMeasure ≤
-      ENNReal.ofReal ((b-a) * (2 * exposureMean pop.linkRedraw)) := by
+    ∫⁻ v in routes (R := R) i j B, ENNReal.ofReal (clock v b - clock v a) ∂hyperMeasure ≤
+      ENNReal.ofReal ((b-a) * Transit.amplitude Real.pi B pairs true pop.linkRedraw) := by
   intro f clock
   refine redraw_clock (sw := fun v => v (.swLinkCells i j))
     (lam := fun v => linkSwRate (extractHyper v) i j) (rate := f) hab
@@ -281,17 +277,24 @@ private theorem link_rate (i j : H) {a b : Time} (hab : a ≤ b) :
       (((measurable_pi_apply (.linkRegimeParam i j .jitterRate m : HyperCoord H R)).comp measurable_fst).const_mul _)).exp
   intro t
   have hd := support.positive pop.linkRedraw.median (by simp [WorldPrior.positiveInputs])
-  have h := selected_rate pop.linkRedraw hd
-    (c := fun m => .linkRegimeParam i j .jitterRate m) (fun _ => id) (fun _ => measurable_id)
-    (fun _ => inferInstanceAs (Nonempty ℝ)) (fun _ => Measure.map_id)
-    ((net_meas (R := R) i).max (net_meas j)) (linkIndex_meas i j measurable_id (measurable_const (a := t)))
-    (by
-      intro m u v he
-      simp only [xiNet,linkRegime,linkSwRate,extractHyper,extractHyperCoord,id_eq,
-        he .xiGlobalNet (by simp), he (.xiHostNet i) (by simp),
-        he (.swLinkCells i j) (by simp), he (.xiHostNet j) (by simp), he (.swLinkRateG i j) (by simp), and_self])
-    zero_le_two (lintegral_exp_network_max_le i j _)
+  have h := ((Transit.pair_score (R := R) hij pop.linkRedraw.slope B pairs).scale hd.le).gauss
+    (c := fun n => .linkRegimeParam i j .jitterRate n)
+    (fun _ x => x) (fun _ => measurable_id) (fun _ => ⟨0⟩) (fun _ => Measure.map_id)
+    (fp_measurable_linkRegime i j (measurable_const (a := t))) (by
+      intro n θ θ' ω he
+      obtain ⟨hs,hx,_⟩ := Transit.stable_gate (i := i) (j := j) (by trivial) θ θ' ω he B
+      refine ⟨hs, by rw [hx], ?_⟩
+      simp only [linkRegime,linkSwRate,extractHyper,extractHyperCoord,
+        he (.swLinkCells i j) (by simp), he (.swLinkRateG i j) (by simp)])
+    pop.linkRedraw.logSd
+  apply hyper_avg
+  rw [Transit.real_amplitude]
+  simp only [f, logNorm, Real.exp_add, Real.exp_log hd]
   exact h
+
+end Routes
+
+variable [support : TimingSupport pop]
 
 namespace Redraw
 
@@ -365,67 +368,83 @@ theorem quiet (i j : H) (a b x : ℝ) (p : U) (h : priceLeg i j a b x p < 1) :
     le_of_not_gt fun e =>
     ((le_add_of_nonneg_left zero_le).trans_lt h).not_ge ((own i j).one_le_price p ht e)⟩
 
-private theorem host_nn : 0 ≤ exposureMean pop.hostRedraw := by
-  rw [exposure_eq]
-  exact mul_nonneg (support.positive _ (by simp [WorldPrior.positiveInputs])).le
-    (mul_nonneg (Real.exp_pos _).le (Real.exp_pos _).le)
+variable [DecidableEq H] {i j : H}
 
-private theorem link_nn : 0 ≤ 2 * exposureMean pop.linkRedraw := by
-  rw [exposure_eq]
-  exact mul_nonneg zero_le_two (mul_nonneg (support.positive _
-      (by simp [WorldPrior.positiveInputs])).le (mul_nonneg (Real.exp_pos _).le (Real.exp_pos _).le))
+private theorem rate_nn (R : ℕ) (hij : i ≠ j) (B : ℝ) (pairs : ℕ) :
+    0 ≤ Transit.gatedMoment Real.pi 0 B pairs false ∧
+    0 ≤ Transit.amplitude Real.pi B pairs false pop.hostRedraw ∧
+    0 ≤ Transit.amplitude Real.pi B pairs true pop.linkRedraw := by
+  rw [Transit.real_amplitude, Transit.real_amplitude]
+  have hh := (Transit.host_score (R := R) hij (.inl rfl) pop.hostRedraw.slope B pairs).pos
+  have hl := (Transit.pair_score (R := R) hij pop.linkRedraw.slope B pairs).pos
+  exact ⟨(Transit.host_score (R := R) hij (.inl rfl) 0 B pairs).pos,
+    mul_nonneg (mul_nonneg (support.positive _ (by simp [WorldPrior.positiveInputs])).le hh)
+      (Real.exp_pos _).le,
+    mul_nonneg (mul_nonneg (support.positive _ (by simp [WorldPrior.positiveInputs])).le hl)
+      (Real.exp_pos _).le⟩
 
-def legCount (w : ℝ) :=
-  (1 + w * exposureMean pop.hostRedraw) + (1 + w * exposureMean pop.hostRedraw) +
-    (1 + w * (2 * exposureMean pop.linkRedraw))
-
-private theorem legCount_nonneg {w : ℝ} (hw : 0 ≤ w) : 0 ≤ legCount w :=
-  let h := add_nonneg zero_le_one (mul_nonneg hw host_nn)
-  add_nonneg (add_nonneg h h) (add_nonneg zero_le_one (mul_nonneg hw link_nn))
-
-private theorem leg_mean (i j : H) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) :
-    ∫⁻ p : U, priceLeg i j a b x p ∂unifiedMeasure ≤ ENNReal.ofReal (legCount (b-a) * Real.exp (-x)) := by
-  have ht := (tx (R := R) i).price_mean hab hx host_nn (host_rate i .txRate hab)
-  have hr := (rx (R := R) j).price_mean hab hx host_nn (host_rate j .rxRate hab)
-  have hl := (own (R := R) i j).price_mean hab hx link_nn (link_rate i j hab)
-  have h := mul_nonneg (add_nonneg zero_le_one (mul_nonneg (sub_nonneg.mpr hab) host_nn))
-    (Real.exp_pos (-x)).le
-  have h' := mul_nonneg (add_nonneg zero_le_one (mul_nonneg (sub_nonneg.mpr hab) link_nn))
-    (Real.exp_pos (-x)).le
-  unfold priceLeg legCount
+private theorem leg_mean (hij : i ≠ j) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x)
+    (B : ℝ) (pairs : ℕ) :
+    ∫⁻ p in gate (R := R) i j B, priceLeg i j a b x p ∂unifiedMeasure ≤
+      ENNReal.ofReal (redrawsPerLeg Real.pi B (b-a) pairs * Real.exp (-x)) := by
+  obtain ⟨hg,hh,hl⟩ := rate_nn R hij B pairs
+  have hS := routes_ms (R := R) i j B
+  have hp := gate_mass (R := R) hij B pairs
+  have ht := (tx i).price_mean hS hab hx hg hh hp (host_rate hij (.inl rfl) B pairs .txRate hab)
+  have hr := (rx j).price_mean hS hab hx hg hh hp (host_rate hij (.inr rfl) B pairs .rxRate hab)
+  have ho' := (own i j).price_mean hS hab hx hg hl hp (link_rate hij B pairs hab)
+  have h := mul_nonneg (add_nonneg hg (mul_nonneg (sub_nonneg.mpr hab) hh)) (Real.exp_pos (-x)).le
+  have h' := mul_nonneg (add_nonneg hg (mul_nonneg (sub_nonneg.mpr hab) hl)) (Real.exp_pos (-x)).le
+  let g := Transit.gatedMoment Real.pi 0 B pairs false
+  let host := g + (b-a) * Transit.amplitude Real.pi B pairs false pop.hostRedraw
+  let link := g + (b-a) * Transit.amplitude Real.pi B pairs true pop.linkRedraw
+  unfold priceLeg
+  change _ ≤ ENNReal.ofReal ((host + host + link) * Real.exp (-x))
   have ho : Measurable ((own (R := R) i j).price a b x) :=
     (own i j).price_meas measurable_id measurable_const measurable_const x
   have htx : Measurable ((tx (R := R) i).price a b x) :=
     (tx i).price_meas measurable_id measurable_const measurable_const x
   rw [lintegral_add_right _ ho, lintegral_add_left htx,
     add_mul, add_mul, ENNReal.ofReal_add (add_nonneg h h) h', ENNReal.ofReal_add h h]
-  exact add_le_add (add_le_add ht hr) hl
+  exact add_le_add (add_le_add ht hr) ho'
 
 omit support in
-theorem mark_risk_eq (B w x : ℝ) (pairs : ℕ) :
-    (delayWindow Real.pi B w pairs).markRisk x = legCount w * Real.exp (-x) + legCount w * Real.exp (-x) := by
-  unfold DelayWindow.markRisk delayWindow
-  simp only [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
-  change 2 * legCount w * Real.exp (-x) = _
-  ring
+private theorem mark_risk_eq (B w x : ℝ) (pairs : ℕ) :
+    (delayWindow Real.pi B w pairs).markRisk x =
+      redrawsPerLeg Real.pi B w pairs * Real.exp (-x) +
+      redrawsPerLeg Real.pi B w pairs * Real.exp (-x) :=
+  add_mul _ _ _
 
-theorem mark_risk_nn (B x : ℝ) (pairs : ℕ) {w : ℝ} (hw : 0 ≤ w) :
+private theorem leg_nn (R : ℕ) (hij : i ≠ j) (B x : ℝ) (pairs : ℕ) {w : ℝ} (hw : 0 ≤ w) :
+    0 ≤ redrawsPerLeg Real.pi B w pairs * Real.exp (-x) := by
+  obtain ⟨hg,hh,hl⟩ := rate_nn R hij B pairs
+  have h := add_nonneg hg (mul_nonneg hw hh)
+  have h' := add_nonneg hg (mul_nonneg hw hl)
+  exact mul_nonneg (add_nonneg (add_nonneg h h) h') (Real.exp_pos (-x)).le
+
+theorem mark_risk_nn (R : ℕ) (hij : i ≠ j) (B x : ℝ) (pairs : ℕ) {w : ℝ} (hw : 0 ≤ w) :
     0 ≤ (delayWindow Real.pi B w pairs).markRisk x := by
+  have h := leg_nn R hij B x pairs hw
   rw [mark_risk_eq]
-  have h := mul_nonneg (legCount_nonneg hw) (Real.exp_pos (-x)).le
   exact add_nonneg h h
 
 /-- Six initial marks and all redraws up to and including the right
-endpoint. Neither independence across paths nor a fixed lookup is used. -/
-theorem mark_mean (i j : H) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) (B : ℝ) (pairs : ℕ) :
-    ∫⁻ p : U, priceLeg i j a b x p + priceLeg j i a b x p ∂unifiedMeasure ≤
+endpoint, on the same routes as the delay envelope. Neither independence
+across paths nor a fixed lookup is used. -/
+theorem mark_mean (i j : H) (hij : i ≠ j) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x)
+    (B : ℝ) (pairs : ℕ) :
+    ∫⁻ p : U, (gate i j B).indicator
+        (fun q => priceLeg i j a b x q + priceLeg j i a b x q) p ∂unifiedMeasure ≤
       ENNReal.ofReal ((delayWindow Real.pi B (b-a) pairs).markRisk x) := by
-  have h := mul_nonneg (legCount_nonneg (sub_nonneg.mpr hab)) (Real.exp_pos (-x)).le
   have h₁ : Measurable (priceLeg (R := R) i j a b x) :=
     leg_meas i j measurable_id measurable_const measurable_const x
-  rw [lintegral_add_left h₁,
-    mark_risk_eq, ENNReal.ofReal_add h h]
-  exact add_le_add (leg_mean i j hab hx) (leg_mean j i hab hx)
+  have h₂ := leg_mean (R := R) hij.symm hab hx B pairs
+  rw [show gate (R := R) j i B = gate i j B by
+    ext p
+    exact congrArg (· ≤ B) (baseRtt_symm (extractHyper p.1) j i) |>.to_iff] at h₂
+  have hp := leg_nn R hij B x pairs (sub_nonneg.mpr hab)
+  rw [lintegral_indicator (gate_ms ..), lintegral_add_left h₁, mark_risk_eq, ENNReal.ofReal_add hp hp]
+  exact add_le_add (leg_mean hij hab hx B pairs) h₂
 
 end Redraw
 

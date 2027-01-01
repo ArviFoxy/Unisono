@@ -397,10 +397,12 @@ A new header needs a recent clock reply. At playback the sender has
 already combined replies from a full half-window. The evaluator tries
 both observation lengths. A longer interval fits more probes but
 requires looking further back, which exposes more possible delays.
-In HiFi, using 7.5 seconds instead of 6 lowers the Float upper
-estimate from 575,375 to 548,746 cost units/s. Synchronization still
-accounts for 548,180. The receiver is unchanged. Silence costs about
-48,000 units/s. The upper bound remains a **coarse finiteness bound**.
+In HiFi the calculation uses 7.5 seconds. It counts extreme jitter
+only on routes inside the round-trip cutoff and compares two jitter
+thresholds. These changes lower the Float upper estimate from 548,746
+to 544,625 cost units/s. Synchronization still accounts for 544,060.
+The receiver is unchanged. Silence costs about 48,000 units/s.
+The upper bound remains a **coarse finiteness bound**.
 It gives no guarantee of good playback.
 
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
@@ -1079,7 +1081,9 @@ allows a fast outbound probe to leave more time for its reply.
 bounds the remaining charge over the full prior. Jitter and the
 base round trip depend on the same network conditions. Lean uses both
 the mean and the second moment of delay on routes inside the cutoff.
-The outbound and return delays can be correlated.
+It also counts extreme jitter only on these routes, including the
+jitter already present when the window starts. The outbound and return
+delays can be correlated.
 
 Each packet uses the jitter and retry scales active at the time of the
 event. The [window bound](docs/theorems.md#delay-and-jitter-in-a-probe-window)
@@ -1097,16 +1101,16 @@ the packets out of order. The controller and all five weights are unchanged.
 
 At a 160 ms probe deadline, a 3.333 ms cutoff and two proof retries,
 the default HiFi calculation uses 54 of 81 queue slots and keeps 22
-distinct trials per test. The tighter Gaussian probability bound
-raises the Float lower estimate from **14,496 to 15,233 fresh
-cached slots/s**. These slots have audio and a fresh clock. The
-receiver still needs a feasible playback position to use them.
+distinct trials per test. With the revised jitter charge, the Float
+lower estimate rises from **15,233 to 15,502 fresh cached slots/s**.
+These slots have audio and a fresh clock. The receiver still needs a feasible
+playback position to use them.
 
 The **intermediate margin** against silence at that setting rises
-from **+1,343 to +2,080 cost units/s**. The margin includes source
+from **+2,080 to +2,350 cost units/s**. The margin includes source
 credit and scheduled synchronization. On the default six-pair
-HiFi grid, 31 of 280 proof settings have a positive margin, up
-from 11. These are different ways of bounding the same receiver.
+HiFi grid, 40 of 280 proof settings have a positive margin, up
+from 31. These are different ways of bounding the same receiver.
 
 **Savings over silence are still unproved.** The cost of unused
 service and excess clock error must fit within the margin plus spare
@@ -1130,9 +1134,9 @@ lower rate of distinct playback credit is at most the cost of silence.
 We still need a lower bound on sustained playback and an upper bound
 on the timing cost to establish savings by this route.
 
-The `joint budget` column at the 160 ms setting is **7,206 cost
+The `joint budget` column at the 160 ms setting is **7,475 cost
 units/s**. It must cover the full receiver clock charge and the remaining
-service cost, after credit. The +2,080 margin above pays part of
+service cost, after credit. The +2,350 margin above pays part of
 the clock cost up front. Comparing those two numbers alone cannot
 tell us which bound is better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding

@@ -38,7 +38,7 @@ variable (i j : H) (B room x z : ℝ) (test : RetryScreen ℝ)
 private def jointCharge (a b : Time) (p : U) : ℝ≥0∞ :=
   let f := fun q : U => delayEnvelope i j a b x z (test.backoff z) q +
     delayEnvelope j i a b x z (test.backoff z) q
-  priceLeg i j a b x p + priceLeg j i a b x p +
+  (gate i j B).indicator (fun q => priceLeg i j a b x q + priceLeg j i a b x q) p +
     min (ENNReal.ofReal room⁻¹ * (gate i j B).indicator (fun q => ENNReal.ofReal (f q)) p)
       (ENNReal.ofReal (room⁻¹ ^ 2) * (gate i j B).indicator (fun q => ENNReal.ofReal ((f q)^2)) p)
 
@@ -69,7 +69,7 @@ private theorem cost_meas {Ω : Type} [MeasurableSpace Ω] {q : Ω → U} {a b :
     (envelope_meas j i x z (test.backoff z) hq ha hb)
   simp only [jointCharge,Set.indicator]
   have hB := (gate_ms i j B).preimage hq
-  exact measurable_const.min (hm.add
+  exact measurable_const.min ((hm.ite hB measurable_const).add
     ((measurable_const.mul (hd.ennreal_ofReal.ite hB measurable_const)).min
       (measurable_const.mul ((hd.pow_const 2).ennreal_ofReal.ite hB measurable_const))))
 
@@ -85,6 +85,7 @@ private theorem joint_le {a b : Time} (p : U) :
     · next hr =>
       refine le_min le_rfl ?_
       simp only [jointCharge]
+      rw [Set.indicator_of_mem (show p ∈ gate i j B from hB)]
       by_cases hf : 1 ≤ priceLeg i j a b x p
       · exact hf.trans ((le_add_of_nonneg_right zero_le).trans (le_add_of_nonneg_right zero_le))
       by_cases hg : 1 ≤ priceLeg j i a b x p
@@ -108,12 +109,13 @@ private theorem jointCharge_mean (pairs : ℕ) {a b : Time} (hab : a ≤ b) (hij
         min ((delayWindow Real.pi B (b-a) pairs).first.total x z (test.backoff z) / room)
           (((delayWindow Real.pi B (b-a) pairs).rms.total x z (test.backoff z) / room)^2)) := by
   have hd := joint_envelope_mean (R := R) hij hab B pairs hx hz test
-  have hm := Redraw.mark_mean (R := R) i j hab hx B pairs
+  have hm := Redraw.mark_mean (R := R) i j hij hab hx B pairs
   have hf : Measurable fun p : U => priceLeg i j a b x p + priceLeg j i a b x p :=
     (leg_meas i j measurable_id measurable_const measurable_const x).add
       (leg_meas j i measurable_id measurable_const measurable_const x)
   simp only [jointCharge]
-  rw [lintegral_add_left hf, ENNReal.ofReal_add (Redraw.mark_risk_nn _ _ pairs
+  rw [lintegral_add_left (hf.indicator (gate_ms i j B)),
+    ENNReal.ofReal_add (Redraw.mark_risk_nn R hij _ _ pairs
     (sub_nonneg.mpr hab)) (le_min (div_nonneg hd.pos hr.le) (sq_nonneg _)), ENNReal.ofReal_min]
   refine add_le_add hm (le_min ?_ ?_)
   · refine (lintegral_mono fun _ => min_le_left ..).trans ?_
@@ -137,7 +139,7 @@ private theorem cost_mean (pairs : ℕ) {a b : Time} (hab : a ≤ b) (hx : 0 ≤
   by_cases hr : 0 < room
   · have hd := joint_envelope_mean (R := R) hij hab B pairs hx hz test
     simp only [ite_eq_left hr,ENNReal.ofReal_min,ENNReal.ofReal_one]
-    refine ⟨le_min zero_le_one (add_nonneg (Redraw.mark_risk_nn _ _ pairs (sub_nonneg.mpr hab))
+    refine ⟨le_min zero_le_one (add_nonneg (Redraw.mark_risk_nn R hij _ _ pairs (sub_nonneg.mpr hab))
       (le_min (div_nonneg hd.pos hr.le) (sq_nonneg _))),le_min ?_ ?_⟩
     · exact (lintegral_mono fun _ => min_le_left ..).trans (by simp)
     exact (lintegral_mono fun _ => min_le_right ..).trans
