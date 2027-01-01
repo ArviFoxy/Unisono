@@ -3358,7 +3358,10 @@ def exposureMean (a : Unisono.Spec.Exposure K) : K :=
   let v := sAdd (square a.logSd) (sMul (square a.slope) networkVariance)
   sMul a.median (sExp (sDiv v (sAdd s1 s1)))
 
-def delayWindow (pi gate width : K) : DelayWindow K :=
+/-- Keep the round-trip test on the same two host scores that set
+jitter amplitudes and retry delays. The route term retains its separate
+bound for the direction, path wander and regime changes. -/
+def delayWindow (pi gate width : K) (pairs : Nat) : DelayWindow K :=
   let two := sAdd s1 s1
   let link := (regimeCountMoments prior.linkSwitchRate width).1
   let host := (regimeCountMoments prior.hostSwitchRate width).1
@@ -3375,11 +3378,14 @@ def delayWindow (pi gate width : K) : DelayWindow K :=
   let jumps := (regimeCountMoments prior.routeRate width).1
   let route := sAdd (sAdd (amp prior.pairWander) dir) (sMul (amp prior.routeJump) jumps)
   let vol := jitterVolatility s1
-  let hostScale := sMul (sMul (sMul (base prior.hostJitter) vol) host) (net prior.hostJitter)
-  let variableScale := fun a => sMul (sMul (sMul (base a) vol) link) (sMul two (net a))
+  let moment := fun (a : Unisono.Spec.Exposure K) winner =>
+    Transit.gatedMoment pi a.slope gate pairs winner
+  let hostScale := sMul (sMul (sMul (base prior.hostJitter) vol) host) (moment prior.hostJitter false)
+  let variableScale := fun a => sMul (sMul (sMul (base a) vol) link) (moment a true)
+  let retry := sMul (sMul (base prior.retrySlot) link) (moment prior.retrySlot true)
   let perLeg := sAdd (sAdd hostScale hostScale) (variableScale prior.linkJitter)
   ⟨sMul two (sAdd (sAdd hostN hostN) linkN), sMul two perLeg,
-    sMul two route, sMul two (variableScale prior.packetJitter), sMul two (amp prior.retrySlot)⟩
+    sMul two route, sMul two (variableScale prior.packetJitter), sMul two retry⟩
 
 def DelayWindow.markRisk (a : DelayWindow K) (x : K) : K :=
   sMul a.arrivals (sExp (sNeg x))

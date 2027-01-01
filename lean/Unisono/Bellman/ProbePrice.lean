@@ -43,14 +43,14 @@ private def jointCharge (a b : Time) (p : U) : ℝ≥0∞ :=
 private def cappedCharge (a b : Time) (p : U) : ℝ≥0∞ :=
   if i = j then 0 else if 0 < room then min 1 (jointCharge i j B room x z test a b p) else 1
 
-private def estimate (width : ℝ) : ℝ :=
-  if i = j then 0 else (delayWindow Real.pi B width).risk room x z (test.backoff z)
+private def estimate (pairs : ℕ) (width : ℝ) : ℝ :=
+  if i = j then 0 else (delayWindow Real.pi B width pairs).risk room x z (test.backoff z)
 
 omit support in
-private theorem estimate_eq (w : ℝ) :
-    estimate i j B room x z test w = if i = j then 0 else if 0 < room then
-      min 1 ((delayWindow Real.pi B w).markRisk x +
-        (delayWindow Real.pi B w).mean x z (test.backoff z) / room) else 1 := by
+private theorem estimate_eq (pairs : ℕ) (w : ℝ) :
+    estimate i j B room x z test pairs w = if i = j then 0 else if 0 < room then
+      min 1 ((delayWindow Real.pi B w pairs).markRisk x +
+        (delayWindow Real.pi B w pairs).mean x z (test.backoff z) / room) else 1 := by
   unfold estimate DelayWindow.risk
   simp only [show (AlgScalar.lt s0 room = true) ↔ 0 < room from decide_eq_true_iff]
   rfl
@@ -93,39 +93,39 @@ private theorem joint_le {a b : Time} (p : U) :
     exact le_rfl
   exact zero_le
 
-private theorem jointCharge_mean {a b : Time} (hab : a ≤ b) (hij : i ≠ j) (hr : 0 < room)
+private theorem jointCharge_mean (pairs : ℕ) {a b : Time} (hab : a ≤ b) (hij : i ≠ j) (hr : 0 < room)
     (hx : 0 ≤ x) (hz : 0 ≤ z) :
     ∫⁻ p : U, jointCharge i j B room x z test a b p ∂unifiedMeasure ≤
-      ENNReal.ofReal ((delayWindow Real.pi B (b-a)).markRisk x +
-        (delayWindow Real.pi B (b-a)).mean x z (test.backoff z) / room) := by
-  have hd := joint_envelope_mean (R := R) hij hab B hx hz test
-  have hm := Redraw.mark_mean (R := R) i j hab hx B
+      ENNReal.ofReal ((delayWindow Real.pi B (b-a) pairs).markRisk x +
+        (delayWindow Real.pi B (b-a) pairs).mean x z (test.backoff z) / room) := by
+  have hd := joint_envelope_mean (R := R) hij hab B pairs hx hz test
+  have hm := Redraw.mark_mean (R := R) i j hab hx B pairs
   have hf : Measurable fun p : U => priceLeg i j a b x p + priceLeg j i a b x p :=
     (leg_meas i j measurable_id measurable_const measurable_const x).add
       (leg_meas j i measurable_id measurable_const measurable_const x)
   unfold jointCharge
   rw [lintegral_add_left hf, lintegral_const_mul _ (hd.meas.ennreal_ofReal.indicator hd.ms),
-    ENNReal.ofReal_add (Redraw.mark_risk_nn _ _ (sub_nonneg.mpr hab)) (div_nonneg hd.pos hr.le),
+    ENNReal.ofReal_add (Redraw.mark_risk_nn _ _ pairs (sub_nonneg.mpr hab)) (div_nonneg hd.pos hr.le),
     div_eq_inv_mul, ENNReal.ofReal_mul (inv_nonneg.mpr hr.le)]
   exact add_le_add hm (mul_le_mul_right hd.avg _)
 
-private theorem cost_mean {a b : Time} (hab : a ≤ b) (hx : 0 ≤ x) (hz : 0 ≤ z) :
-    0 ≤ estimate i j B room x z test (b-a) ∧
+private theorem cost_mean (pairs : ℕ) {a b : Time} (hab : a ≤ b) (hx : 0 ≤ x) (hz : 0 ≤ z) :
+    0 ≤ estimate i j B room x z test pairs (b-a) ∧
       ∫⁻ p : U, cappedCharge i j B room x z test a b p ∂unifiedMeasure ≤
-      ENNReal.ofReal (estimate i j B room x z test (b-a)) := by
+      ENNReal.ofReal (estimate i j B room x z test pairs (b-a)) := by
   rw [estimate_eq]
   unfold cappedCharge
   by_cases hij : i = j
   · simp [hij]
   simp only [ite_eq_right hij]
   by_cases hr : 0 < room
-  · have hd := joint_envelope_mean (R := R) hij hab B hx hz test
+  · have hd := joint_envelope_mean (R := R) hij hab B pairs hx hz test
     simp only [ite_eq_left hr,ENNReal.ofReal_min,ENNReal.ofReal_one]
-    refine ⟨le_min zero_le_one (add_nonneg (Redraw.mark_risk_nn _ _ (sub_nonneg.mpr hab))
+    refine ⟨le_min zero_le_one (add_nonneg (Redraw.mark_risk_nn _ _ pairs (sub_nonneg.mpr hab))
       (div_nonneg hd.pos hr.le)),le_min ?_ ?_⟩
     · exact (lintegral_mono fun _ => min_le_left ..).trans (by simp)
     exact (lintegral_mono fun _ => min_le_right ..).trans
-      (jointCharge_mean i j B room x z test hab hij hr hx hz)
+      (jointCharge_mean i j B room x z test pairs hab hij hr hx hz)
   simp [hr]
 
 end Joint
@@ -167,15 +167,15 @@ local notation "E" => Real.exp maxClockLogRate
 local notation "L" => E * span tp
 local notation "V" => E * kn.syncWin
 
-def probeDelayRisk (j : Fin R) (d cut x z : ℝ) (b : BeaconBudget d) : ℝ :=
+def probeDelayRisk (pairs : ℕ) (j : Fin R) (d cut x z : ℝ) (b : BeaconBudget d) : ℝ :=
   if dep.sender = dep.host j then 0 else
-    (delayWindow Real.pi (min cut b.gate) (releaseWindow cfg tp d)).risk
+    (delayWindow Real.pi (min cut b.gate) (releaseWindow cfg tp d) pairs).risk
       (afterBeacons d b.gate b.reserve b.allowance) x z (b.retry.backoff z)
 
 def evaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
   ENNReal.ofReal (speakerMean fun j =>
     beaconWindowAllowance dep la c kn j (some (τs j)) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
-    ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn j (δ j) (cut j) (x j) (z j) (b j))
+    ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
 
 include hk in
 /-- The entire delay charge is a function of the law, the deployment,
@@ -203,7 +203,7 @@ theorem beaconShare_le_evaluated (hR : 0 < R) (hd : ∀ j, 0 < δ j)
       rw [releaseWindow_eq dep la c kn]
       ring
     have h := cost_mean (R := R) dep.sender (dep.host j) (min (cut j) (b j).gate)
-      (afterBeacons (δ j) (b j).gate (b j).reserve (b j).allowance) _ _ (b j).retry hab (hx j) (hz j)
+      (afterBeacons (δ j) (b j).gate (b j).reserve (b j).allowance) _ _ (b j).retry pairs hab (hx j) (hz j)
     rw [e] at h
     exact h
   intro j p n s hs

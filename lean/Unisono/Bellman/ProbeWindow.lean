@@ -153,16 +153,26 @@ section Price
 
 variable [pop : WorldPrior ℝ] [support : TimingSupport pop]
 
-private def legMean (B w x z r : ℝ) :=
-  x * (fpHostJitScaleTruncL1 B w + fpHostJitScaleTruncL1 B w +
-    fpLinkJitScaleTruncL1 pop.linkJitter B w) +
-    fpDynBaseWinTruncL1 B w + z * (fpLinkJitScaleTruncL1 pop.packetJitter B w +
-      r * fpAmpWinTruncL1 pop.retrySlot B w)
+private def hostMean (B w : ℝ) (pairs : ℕ) :=
+  fpJitScaleL1 pop.hostJitter (fpHostSwFactor1 w)
+    (Transit.gatedMoment Real.pi pop.hostJitter.slope B pairs false)
+
+private def linkMean (noise : Unisono.Spec.Exposure ℝ) (B w : ℝ) (pairs : ℕ) :=
+  fpJitScaleL1 noise (fpLinkSwFactor1 w) (Transit.gatedMoment Real.pi noise.slope B pairs true)
+
+private def retryMean (B w : ℝ) (pairs : ℕ) :=
+  pop.retrySlot.median * Real.exp (pop.retrySlot.logSd ^ 2 / 2) * fpLinkSwFactor1 w *
+    Transit.gatedMoment Real.pi pop.retrySlot.slope B pairs true
+
+private def legMean (B w x z r : ℝ) (pairs : ℕ) :=
+  x * (hostMean B w pairs + hostMean B w pairs + linkMean pop.linkJitter B w pairs) +
+    fpDynBaseWinTruncL1 B w + z * (linkMean pop.packetJitter B w pairs + r * retryMean B w pairs)
 
 /-- The numerical price uses the same gated first moments as the
 physical delay envelopes. Regime sums include their left endpoint. -/
-private theorem mean_eq (B w x z r : ℝ) :
-    (delayWindow Real.pi B w).mean x z r = legMean B w x z r + legMean B w x z r := by
+private theorem mean_eq (B w x z r : ℝ) (pairs : ℕ) :
+    (delayWindow Real.pi B w pairs).mean x z r =
+      legMean B w x z r pairs + legMean B w x z r pairs := by
   have he : regimeCountMean pop.routeRate w = fpRouteJumpFactor1 w := by
     have h := support.positive pop.routeRate.median (by simp [WorldPrior.positiveInputs])
     simp only [regimeCountMean,scaleMoment,fpRouteJumpFactor1,Nat.cast_one,one_mul,
@@ -176,46 +186,72 @@ private theorem mean_eq (B w x z r : ℝ) :
   have hs (u : ℝ) : TraceObjectives.square u = u ^ 2 := (sq u).symm
   unfold DelayWindow.mean delayWindow
   simp only [regimeCountMoments_real,he,hv,two,hs,admittedNetExpUpper_real,jitterVolatility_real]
-  change x * (2 * (fpHostJitScaleTruncL1 B w + fpHostJitScaleTruncL1 B w +
-    fpLinkJitScaleTruncL1 pop.linkJitter B w)) + 2 * fpDynBaseWinTruncL1 B w +
-      z * (2 * fpLinkJitScaleTruncL1 pop.packetJitter B w + r * (2 * fpAmpWinTruncL1 pop.retrySlot B w)) = _
+  change x * (2 * (hostMean B w pairs + hostMean B w pairs + linkMean pop.linkJitter B w pairs)) +
+    2 * fpDynBaseWinTruncL1 B w +
+    z * (2 * linkMean pop.packetJitter B w pairs + r * (2 * retryMean B w pairs)) = _
   unfold legMean
   ring
 
 variable [DecidableEq H] {i j : H}
 
+omit support in
+/-- Both the network score and the RTT event depend only on the hyperprior.
+Project the joint bound without conditioning on successful probes. -/
+private def score (B : ℝ) (pairs : ℕ) (link : Bool) (X : Θ → ℝ) (hm : Measurable X)
+    (h : ∀ α, Bound (gate i j B) (fun p => Real.exp (α * X p.1))
+      (Transit.gatedMoment Real.pi α B pairs link)) : TruncatedScore i j B X where
+  value α := Transit.gatedMoment Real.pi α B pairs link
+  nonneg α := (h α).pos
+  mean α := by
+    have hX := (hm.const_mul α).exp.ennreal_ofReal.indicator
+      (measurableSet_le (measurable_baseRtt_hyper i j) (measurable_const (a := B)))
+    exact (lintegral_unified_fst hX).symm.le.trans (h α).avg
+
 private theorem envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
-    {x z r : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (hr : 0 ≤ r) :
-    Bound (gate (R := R) i j B) (delayEnvelope i j a b x z r) (legMean B (b-a) x z r) := by
+    (pairs : ℕ) {x z r : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (hr : 0 ≤ r) :
+    Bound (gate (R := R) i j B) (delayEnvelope i j a b x z r) (legMean B (b-a) x z r pairs) := by
   have hw := sub_nonneg.mpr hab
-  have hn := fpHostJitScaleTruncL1_nonneg B hw
+  let host (h : H) (hh : h = i ∨ h = j) :=
+    score (R := R) B pairs false (fun q => xiNet (extractHyper q) h) (net_meas h)
+      (fun α => Transit.host_score hij hh α B pairs)
+  let link := score (R := R) B pairs true (fun q => xiPairNet (extractHyper q) i j)
+    ((net_meas i).max (net_meas j)) (fun α => Transit.pair_score hij α B pairs)
+  have hn : 0 ≤ hostMean B (b-a) pairs := fpJitScaleL1_nonneg
+    (support.positive pop.hostJitter.median (by simp [WorldPrior.positiveInputs])).le
+    (fpHostSwFactor1_nonneg hw) ((host i (.inl rfl)).nonneg _)
   have htx := Transit.gated (i := i) (j := j) (f := txJitScaleWinSup (R := R) i a b)
     (hostWin_meas i .txScale .txVolatility measurable_id measurable_const measurable_const)
-    hn (unified_txJitScaleWinSup_trunc_moments_le hij (.inl rfl) hab B).1
+    hn (unified_hostJitScaleWinSup_trunc_moments_le hij (.inl rfl)
+      (idxS := .txScale) (idxV := .txVolatility) (by decide) hab B (host i (.inl rfl))).1
   have hrx := Transit.gated (i := i) (j := j) (f := rxJitScaleWinSup (R := R) j a b)
     (hostWin_meas j .rxScale .rxVolatility measurable_id measurable_const measurable_const)
-    hn (unified_rxJitScaleWinSup_trunc_moments_le hij (.inr rfl) hab B).1
-  have hl := (support.positive pop.linkJitter.median (by simp [WorldPrior.positiveInputs])).le
-  have hp := (support.positive pop.packetJitter.median (by simp [WorldPrior.positiveInputs])).le
+    hn (unified_hostJitScaleWinSup_trunc_moments_le hij (.inr rfl)
+      (idxS := .rxScale) (idxV := .rxVolatility) (by decide) hab B (host j (.inr rfl))).1
+  have hl := support.positive pop.linkJitter.median (by simp [WorldPrior.positiveInputs])
+  have hp := support.positive pop.packetJitter.median (by simp [WorldPrior.positiveInputs])
   have hs := support.positive pop.retrySlot.median (by simp [WorldPrior.positiveInputs])
   have how := Transit.gated (i := i) (j := j) (f := ownJitScaleWinSup (R := R) i j a b)
     (linkWin_meas i j pop.linkJitter .jitterScale .jitterVolatility
       measurable_id measurable_const measurable_const)
-    (fpLinkJitScaleTruncL1_nonneg (noise := pop.linkJitter) hl B hw)
-    (unified_ownJitScaleWinSup_trunc_moments_le hij hab B).1
+    (fpJitScaleL1_nonneg (noise := pop.linkJitter) hl.le (fpLinkSwFactor1_nonneg hw)
+      (link.nonneg pop.linkJitter.slope))
+    (unified_linkJitScaleWinSup_trunc_moments_le hij (noise := pop.linkJitter) hl
+      (idxS := .jitterScale) (idxV := .jitterVolatility) (by decide) hab B link).1
   have hpkt := Transit.gated (i := i) (j := j) (f := pktJitScaleWinSup (R := R) i j a b)
     (linkWin_meas i j pop.packetJitter .packetScale .packetVolatility
       measurable_id measurable_const measurable_const)
-    (fpLinkJitScaleTruncL1_nonneg (noise := pop.packetJitter) hp B hw)
-    (unified_pktJitScaleWinSup_trunc_moments_le hij hab B).1
+    (fpJitScaleL1_nonneg (noise := pop.packetJitter) hp.le (fpLinkSwFactor1_nonneg hw)
+      (link.nonneg pop.packetJitter.slope))
+    (unified_linkJitScaleWinSup_trunc_moments_le hij (noise := pop.packetJitter) hp
+      (idxS := .packetScale) (idxV := .packetVolatility) (by decide) hab B link).1
   have hslot : Bound (gate i j B) (fun p : U => retryWindow i j a b p.1)
-      (fpAmpWinTruncL1 pop.retrySlot B (b-a)) := by
+      (retryMean B (b-a) pairs) := by
     refine Transit.gated (f := retryWindow i j a b)
       (slot_meas i j measurable_id measurable_const measurable_const) ?_
       (unified_linkRegimeLogNormSum_trunc_moments_le hij hs pop.retrySlot.slope
-        pop.retrySlot.logSd .retrySlot hab B).1
+        pop.retrySlot.logSd .retrySlot hab B link).1
     exact mul_nonneg (mul_nonneg (mul_nonneg hs.le (Real.exp_pos _).le)
-      (fpLinkSwFactor1_nonneg hw)) (mul_nonneg zero_le_two (fpTruncXiNetExp_nonneg ..))
+      (fpLinkSwFactor1_nonneg hw)) (link.nonneg pop.retrySlot.slope)
   have hd : Bound (gate i j B) (dynBaseDelayWinSup (R := R) i j a b)
       (fpDynBaseWinTruncL1 B (b-a)) :=
     ⟨gate_ms ..,route_meas i j measurable_id measurable_const measurable_const,
@@ -225,13 +261,13 @@ private theorem envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : 
 /-- A common gate for the ping and its reply, with no factor for
 conditioning and no independence assumption on the two directions. -/
 theorem joint_envelope_mean (hij : i ≠ j) {a b : Time} (hab : a ≤ b) (B : ℝ)
-    {x z : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (test : RetryScreen ℝ) :
+    (pairs : ℕ) {x z : ℝ} (hx : 0 ≤ x) (hz : 0 ≤ z) (test : RetryScreen ℝ) :
     Bound (gate (R := R) i j B) (fun p => delayEnvelope i j a b x z (test.backoff z) p +
       delayEnvelope j i a b x z (test.backoff z) p)
-      ((delayWindow Real.pi B (b-a)).mean x z (test.backoff z)) := by
+      ((delayWindow Real.pi B (b-a) pairs).mean x z (test.backoff z)) := by
   have hr : 0 ≤ test.backoff z := macRetryBackoff_nonneg ..
-  have f := envelope_mean (R := R) hij hab B hx hz hr
-  have g := envelope_mean (R := R) hij.symm hab B hx hz hr
+  have f := envelope_mean (R := R) hij hab B pairs hx hz hr
+  have g := envelope_mean (R := R) hij.symm hab B pairs hx hz hr
   have eq : (gate j i B : Set U) = gate i j B := by
     ext p
     exact iff_of_eq (congrArg (· ≤ B) (baseRtt_symm (θ p) j i))

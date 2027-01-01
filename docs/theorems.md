@@ -6843,6 +6843,23 @@ then bounds the probability of exceeding r. The proof accepts any
 x ≥ 0. For S > 0 the sweep uses x = max(0, log(N × r / S)).
 A nonpositive r receives the full charge on remote routes.
 
+The same pair of host scores sets the base RTT and the jitter
+scales. A large score increases both when their slopes are positive.
+Charging that score without checking whether the path passes the RTT
+test can therefore overstate the cost. For a score X, the quantity
+needed at slope α and cutoff g is
+
+    E[1{base RTT ≤ g} exp(α X)].
+
+[`TruncatedScore`](../lean/Unisono/Solutions/Adaptive/UnifiedTightSyncCox.lean)
+carries a bound on this expectation through the independent innovations
+and the random number of regimes. The probe calculation uses
+[`Transit.gatedMoment`](../lean/Unisono/Bellman/Kernel.lean) at the
+same numerical resolution as the wire calculation. For transmitter
+and receiver jitter, X is the score of the specified host, whether
+or not its score is larger. For link jitter, packet jitter and the
+retry slot, X is the larger score. The bound on D is unchanged.
+
 The deterministic interval around each time in a source frame covers
 the entire history. Integrating over these disjoint frame intervals
 adds at most one sample period at the horizon. That boundary cost
@@ -6851,17 +6868,46 @@ enters [`beacon_buffer_rate`, `settledBetween_add_beacons_le`,
 `excess_le_beacons` and `controller_add_beacons_le`](../lean/Unisono/Bellman/Transit.lean).
 The service and clock excess terms in the cost comparison remain open.
 
+The `request delay` row reports two different quantities. The fresh
+slot count uses the whole-slot quota q. The margin uses the full source
+credit G_full because the [service balance](#using-delivery-credit-for-whole-slot-rounding)
+already pays for any rounding deficit. Both use the same clipped wire
+cutoffs. Write H for the missed-sample price times the fast sample rate
+times `evaluatedShare`. With the [scheduled synchronization charge](#the-sync-guard-and-the-path-mean),
+the sufficient test for positive savings is
+
+    margin = G_full − D_wire − H − C_common − callback cost bound − C_best(0, 0)
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < margin + V_full.
+
+The evaluator checks the budget before H against the calculation used
+for the overlapping probe windows. The fixed clock part C_fixed from
+the earlier joint shortfall calculation would leave out a portion of
+the synchronization cost here. A positive margin alone does not
+establish savings.
+
 For the 48 kHz HiFi replay prior at d ≈ 137.143 ms, g ≈ 1.667 ms and
 one permitted retry, charging the propagation band separately costs
 19,943.91 slots/s. Recomputing the wire price at the common cutoff
 adds 13,207.70 slots/s. This leaves **6,736.21 more slots/s** in the
-inequality with the other terms fixed. The Float evaluation charges
-0.142270 for delay, including 0.005967 for large marks. It gives
-4,966.21 fresh cached slots/s in the lower bound. The cost calculation
-still falls 3,273.68 units/s short of silence before the remaining
-service and clock costs and any spare delivery credit. Lean proves
-the symbolic inequalities over the reals. The numerical substitution
-uses Float and does not certify savings or measure actual playback.
+inequality with the other terms fixed. Using the joint moments for
+jitter and retries reduces the delay share from 0.142270 to 0.080642
+at those settings, including 0.003484 for large marks. The continuous
+jitter allowance drops from 10.39 to 6.31 ms and the retry allowance from
+5.00 to 2.20 ms. The lower bound rises from 4,966.21 to 7,925.87 fresh cached
+slots/s. Issuing a command still requires a feasible playback position.
+
+Including C_best(0, 0) gives a margin of **−5,340.27 cost units/s**.
+The largest margin among the 280 HiFi rows is −5,143.45 at
+d ≈ 102.857 ms with 8,122.69 fresh slots/s. Spare credit must cover
+the deficit as well as unused service and excess clock cost.
+
+Run `unified-eval --proof-prior --profile HiFi --limits-only` and
+look for `request delay`. With `--cdf-pairs 13` the largest margin is
+−3,872.22 across 1,050 rows. The numerical resolution also changes
+the sampled proof deadlines, cutoffs and time reserves. Both sweeps
+use the same controller. Lean proves the symbolic inequalities over
+the reals. The Float calculations do not certify savings or measure
+actual playback.
 
 #### Playback opportunities on the warmed HiFi draws
 

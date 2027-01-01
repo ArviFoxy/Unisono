@@ -214,10 +214,32 @@ theorem unified_baseRtt_trunc_xiPairNet_exp_le [DecidableEq H] {i j : H} (hij : 
   exact add_le_add (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inl rfl) α B)
     (unified_baseRtt_trunc_xiNet_exp_le hij (Or.inr rfl) α B)
 
+/-- An unnormalized exponential moment of an endpoint score or their
+maximum on the *same* base-RTT event as the probe. Independent counts
+and marks can use either the marginal or the joint Gaussian estimate. -/
+structure TruncatedScore [DecidableEq H] (i j : H) (B : ℝ) (X : HyperSpace H R → ℝ) where
+  value : ℝ → ℝ
+  nonneg : ∀ α, 0 ≤ value α
+  mean : ∀ α, (∫⁻ θ : HyperSpace H R,
+    ({q : HyperSpace H R | PathSample.baseRtt (extractHyper q) i j ≤ B}).indicator
+      (fun q => ENNReal.ofReal (Real.exp (α * X q))) θ ∂hyperMeasure) ≤ ENNReal.ofReal (value α)
+
+def TruncatedScore.host [DecidableEq H] {i j h : H} (hij : i ≠ j) (hh : h = i ∨ h = j) (B : ℝ) :
+    TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h) :=
+  ⟨fun α => fpTruncXiNetExp α B, fun α => fpTruncXiNetExp_nonneg α B,
+    fun α => unified_baseRtt_trunc_xiNet_exp_le hij hh α B⟩
+
+def TruncatedScore.pair [DecidableEq H] {i j : H} (hij : i ≠ j) (B : ℝ) :
+    TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j) :=
+  ⟨fun α => 2 * fpTruncXiNetExp α B, fun α => mul_nonneg zero_le_two (fpTruncXiNetExp_nonneg α B),
+    fun α => unified_baseRtt_trunc_xiPairNet_exp_le hij α B⟩
+
+omit support in
 /-- Other independent marks can be integrated separately from
 the joint admission and endpoint score charge. -/
 theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij : i ≠ j)
     (α B : ℝ)
+    (g : TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j))
     {T : Set (HyperCoord H R)}
     (hdisj : Disjoint ({.xiGlobalNet, .xiHostNet i, .xiHostNet j,
       .xiPairRoute (pairOf i j hij), .pairBaseRttG (pairOf i j hij)} : Set (HyperCoord H R)) T)
@@ -229,7 +251,7 @@ theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal (Real.exp (α * PathSample.xiPairNet (extractHyper θ') i j))) θ
           * f θ ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * fpTruncXiNetExp α B) * C := by
+      ≤ ENNReal.ofReal (g.value α) * C := by
   obtain ⟨f', hm, he⟩ := hf_only
   have hf : Reads T f := by
     refine ⟨?_,fun θ θ' eq => ?_⟩
@@ -240,7 +262,7 @@ theorem lintegral_hyper_trunc_xiPairNet_mul_indep [DecidableEq H] {i j : H} (hij
       exact congrArg f' (funext fun c => eq _ c.2)
   have hg := gated_pair_reads (R := R) hij α B ENNReal.measurable_ofReal
   rw [lintegral_mul_of_indepFun hg.meas hf.meas (hg.indep hf hdisj)]
-  exact mul_le_mul' (unified_baseRtt_trunc_xiPairNet_exp_le hij α B) hf_int
+  exact mul_le_mul' (g.mean α) hf_int
 
 omit support in
 /-- The same split innovation enters with opposite signs. The two

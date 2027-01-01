@@ -402,24 +402,24 @@ private theorem leg_mean (i j : H) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) 
   exact add_le_add (add_le_add ht hr) hl
 
 omit support in
-theorem mark_risk_eq (B w x : ℝ) :
-    (delayWindow Real.pi B w).markRisk x = legCount w * Real.exp (-x) + legCount w * Real.exp (-x) := by
+theorem mark_risk_eq (B w x : ℝ) (pairs : ℕ) :
+    (delayWindow Real.pi B w pairs).markRisk x = legCount w * Real.exp (-x) + legCount w * Real.exp (-x) := by
   unfold DelayWindow.markRisk delayWindow
   simp only [show (sAdd s1 s1 : ℝ) = 2 from one_add_one_eq_two]
   change 2 * legCount w * Real.exp (-x) = _
   ring
 
-theorem mark_risk_nn (B x : ℝ) {w : ℝ} (hw : 0 ≤ w) :
-    0 ≤ (delayWindow Real.pi B w).markRisk x := by
+theorem mark_risk_nn (B x : ℝ) (pairs : ℕ) {w : ℝ} (hw : 0 ≤ w) :
+    0 ≤ (delayWindow Real.pi B w pairs).markRisk x := by
   rw [mark_risk_eq]
   have h := mul_nonneg (legCount_nonneg hw) (Real.exp_pos (-x)).le
   exact add_nonneg h h
 
 /-- Six initial marks and all redraws up to and including the right
 endpoint. Neither independence across paths nor a fixed lookup is used. -/
-theorem mark_mean (i j : H) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) (B : ℝ) :
+theorem mark_mean (i j : H) {a b x : ℝ} (hab : a ≤ b) (hx : 0 ≤ x) (B : ℝ) (pairs : ℕ) :
     ∫⁻ p : U, priceLeg i j a b x p + priceLeg j i a b x p ∂unifiedMeasure ≤
-      ENNReal.ofReal ((delayWindow Real.pi B (b-a)).markRisk x) := by
+      ENNReal.ofReal ((delayWindow Real.pi B (b-a) pairs).markRisk x) := by
   have h := mul_nonneg (legCount_nonneg (sub_nonneg.mpr hab)) (Real.exp_pos (-x)).le
   have h₁ : Measurable (priceLeg (R := R) i j a b x) :=
     leg_meas i j measurable_id measurable_const measurable_const x

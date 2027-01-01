@@ -6433,6 +6433,19 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
       close (Transit.gatedMoment pi tilt b 6 false) independent &&
       !close (Transit.gatedMoment pi tilt b 6 false) (independent * order tilt))
     "a host contributes on either side of the order, a link selects the larger score"
+  -- At zero width each of the two legs has two host marks and one link
+  -- mark. With a flat RTT, the median gate passes half of every exposure.
+  let unit : Unisono.Spec.Exposure Float := ⟨1, tilt, 0⟩
+  let equalScales := {flat with
+    hostJitter := unit, linkJitter := unit, packetJitter := unit, retrySlot := unit}
+  check (letI : WorldPrior Float := equalScales
+    let a := ProbeGrid.delayWindow pi b 0 6
+    let vol := jitterVolatility (1 : Float)
+    let link := independent * order tilt
+    close a.level (2 * vol * (2 * independent + link)) &&
+      close a.packet (2 * vol * link) && close a.backoff (2 * link) &&
+      !close a.level (6 * vol * link) && !close a.backoff (4 * independent))
+    "probe jitter uses the endpoint order only for link marks, including packet jitter and retries"
   let old := rate * speed * moment / spacing^4
   let coefficient := 1/24 + 2*(1/Float.sqrt (6*120) + 1/Float.sqrt (2*720) + 1/Float.sqrt 5040)
   let x : Float := 4
@@ -11978,7 +11991,7 @@ private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams
 and beacon waits. The grid only selects proof budgets. -/
 private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (gates : Vector (Transit.Gates Float) R)
-    (transit : Fin R → Float) (pairs : Nat) (fast available margin : Float) : IO Unit := do
+    (transit : Fin R → Float) (pairs : Nat) (fast available beforeProbes : Float) : IO Unit := do
   let (z,slope) := ordinaryCutoffs cfg p d
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
@@ -12013,13 +12026,13 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         ProbeGrid.combinedShare (slots r) exposure (lines.get r)
       let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
       let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
-      let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width
+      let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
       let x (r : Fin R) := if (a.get r).level > 0 then
           max 0 (Float.log ((a.get r).arrivals * room r / (a.get r).level)) else 0
       let delay := avg fun r => (a.get r).risk (room r) (x r) (z r) (test.backoff (z r))
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
-      let left := margin - p.weights.missed*(delta + fast*share)
+      let left := beforeProbes - p.weights.missed*(delta + fast*share)
       unless [band,drop,queues,nic,beacon,delay].all (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
           fresh.isFinite && left.isFinite && (List.finRange R).all (fun r =>
             0 < g r && ((gates.get r).clip (g r)).longest ≤ g r && 0 < room r) do
@@ -12033,14 +12046,15 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"packet ms {fmtF (1000*avg fun r => z r * (a.get r).packet) 6} " ++
         s!"MAC ms {fmtF (1000*avg fun r => z r * test.backoff (z r) * (a.get r).backoff) 6} " ++
         s!"delay {fmtF delay 6} fresh slots/s {fmtF fresh 6} margin {fmtF left 6} " ++
-        "(candidate bound, service and clock shortfall open)")
+        "(full source, service, spare credit and excess clock cost open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
 Balance the three remaining private tails against the MAC allowance,
 then minimize the ungated Gaussian moment. No controller uses these. -/
 private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
     (label : String) (pi d : Float) (cut transit : Fin R → Float) (pairs : Nat)
-    (fast band available margin outageCost withoutSync knownClock syncCap rounding guardSaving : Float) : IO Unit := do
+    (fast band available margin outageCost withoutSync knownClock syncCap rounding guardSaving
+      beforeProbes : Float) : IO Unit := do
   let (z,slope) := ordinaryCutoffs cfg p d
   let tilt (r : Fin R) := slope (z r)
   let privateRate := speakerMean fun r => if cfg.host r == cfg.sender then 0
@@ -12090,7 +12104,11 @@ private def reportOrdinaryDrops (cfg : AlgConfig (Fin H) R Float) (p : DerivedPa
   let gate (r : Fin R) := if 0 < cut r && cut r < d then cut r
     else d * (pairs+1).toFloat / (pairs+2).toFloat
   let reserve (r : Fin R) := (d - gate r) / 4
-  let beforeProbes := baseRoom + outageCost*(band+drops) + switchRate cfg p 0 + rounding + guardSaving
+  -- Independent check against the older charge after restoring the
+  -- full source credit and applying the scheduled clock allowance.
+  unless agrees beforeProbes
+      (baseRoom + outageCost*(band+drops) + switchRate cfg p 0 + rounding + guardSaving) do
+    throw (IO.userError "Inconsistent full-source budget before clock probes")
   -- Requiring a retry-free exchange changes the private tail. Use
   -- all attempts at zero exposure and require one obstruction.
   for j in [1:pairs+2] do
@@ -12606,6 +12624,10 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
   if fits && 0 < R then
     let available := max 0 (gross-price-erased)
     let margin := left-baseCost-missed*(slow-gross)
+    -- Transit.controller_add_beacons_le uses all source slots. Only
+    -- the fresh-slot count uses the rounded quota. Price clock error
+    -- at C_best(0, 0) and leave the excess and service balance open.
+    let beforeProbes := missed*(slow-price) - (fixed+timing)
     unless quota ≤ cfg.capBlock && available.isFinite && margin.isFinite do
       throw (IO.userError "Invalid receiver cache rate")
     IO.println (s!"{label} request buffer quota {quota}/{cfg.capBlock} slots/s gross {fmtF gross 6} " ++
@@ -12628,7 +12650,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
       for d in ds.filter (fun d => top / 2 ≤ d) do
         if usable && ProbeGrid.admits cfg params start (ProbeGrid.exchangePrice params d) then
           reportProbeDelay cfg params label pi d gatesBySpeaker (o.transit cfg) pairs
-            fast (gross-price-erased) margin
+            fast (gross-price-erased) beforeProbes
     for d in ([cfg.blockDur] ++ covered.toList ++ ds.getLast?.toList).eraseDups do
       let exchange := ProbeGrid.exchangePrice params d
       if usable && ds.contains d && ProbeGrid.admits cfg params start exchange then
@@ -12665,7 +12687,7 @@ private def reportTransit (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
             s!"joint shortfall + {fmtF outageCost 6} * remaining outage share < {fmtF residual 6} " ++
             "(both prior terms open)")
         reportOrdinaryDrops cfg params label pi d cut (o.transit cfg) pairs fast band available margin outageCost
-          (left - missed*(slow-gross)) knownClock sync (missed*(slow-gross)) (original-timing)
+          (left - missed*(slow-gross)) knownClock sync (missed*(slow-gross)) (original-timing) beforeProbes
       else
         IO.println s!"{label} request probes unavailable at {fmtF (1000*d) 6} ms"
   else

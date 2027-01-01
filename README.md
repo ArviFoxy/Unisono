@@ -933,12 +933,18 @@ allows a fast outbound probe to leave more time for its reply.
 bounds the remaining delay charge over the full prior, including
 every jitter redraw the receiver could encounter in its history.
 
-On the HiFi inputs, the Float evaluation of the resulting lower
-bound gives about **4,966 fresh cached slots/s**. A fresh clock and
-available samples still need to lead to an issued command. The
-calculation falls 3,274 cost units/s short of silence even before
-unused service, excess clock error and any spare delivery credit.
-The full comparison remains open.
+The same network conditions affect both jitter and whether a clock
+reply meets the cutoff. Accounting for that dependence raises the
+HiFi lower bound from about **4,966 to 7,926 fresh cached slots/s** at a
+1.667 ms cutoff and 137.143 ms deadline with one permitted retry.
+The receiver still needs a feasible playback position to use a slot.
+No playback decisions or weights change.
+
+The `request delay` margin now includes the scheduled synchronization
+cost and the full source credit used in the Lean comparison. At those
+settings the Float calculation falls **5,340 cost units/s short** of
+silence before unused service, excess clock error and spare delivery
+credit. Whether spare credit covers the difference remains open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

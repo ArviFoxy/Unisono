@@ -679,7 +679,9 @@ variable [pop : WorldPrior ℝ] [supLaw : TimingSupport pop]
 `∑ k ∈ range N_m, logNorm (log c0 + α * xiPairNet i j) σ (θ (.linkRegimeParam i j idx (mLo + k)))`
 truncated on `{baseRtt i j ≤ B}` (`c0 > 0`). -/
 theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} (hij : i ≠ j)
-    {c0 : ℝ} (hc0 : 0 < c0) (α σ : ℝ) (idx : LinkDraw) {a b : Time} (hab : a ≤ b) (B : ℝ) :
+    {c0 : ℝ} (hc0 : 0 < c0) (α σ : ℝ) (idx : LinkDraw) {a b : Time} (hab : a ≤ b) (B : ℝ)
+    (price : TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j) :=
+      TruncatedScore.pair hij B) :
     let S : HyperSpace H R → ℝ := fun θ =>
       let mLo := PathSample.linkRegime (extractHyper θ) i j a
       let mHi := PathSample.linkRegime (extractHyper θ) i j b
@@ -690,12 +692,12 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal (S θ')) θ ∂hyperMeasure
       ≤ ENNReal.ofReal (c0 * Real.exp (σ ^ 2 / 2) * fpLinkSwFactor1 (b - a)
-          * (2 * fpTruncXiNetExp α B)))
+          * (price.value α)))
     ∧ (∫⁻ θ : HyperSpace H R,
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal ((S θ') ^ 2)) θ ∂hyperMeasure
       ≤ ENNReal.ofReal (c0 ^ 2 * Real.exp ((2 * σ) ^ 2 / 2) * fpLinkSwFactor2 (b - a)
-          * (2 * fpTruncXiNetExp (2 * α) B))) := by
+          * (price.value (2 * α)))) := by
   intro S
   set z := pairOf i j hij
   have hW : 0 ≤ b - a := sub_nonneg.mpr hab
@@ -753,7 +755,7 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
           * ((((PathSample.linkRegime (extractHyper θ) i j b
               - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
         ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * fpTruncXiNetExp ((k : ℝ) * α) B)
+      ≤ ENNReal.ofReal (price.value ((k : ℝ) * α))
         * ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a)) := by
     intro k hk
     let T1 : Set (HyperCoord H R) := {.swLinkRateG i j, .swLinkCells i j}
@@ -762,7 +764,7 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
       rw [Set.disjoint_left]; intro c hc
       simp only [T1, Set.mem_insert_iff, Set.mem_singleton_iff] at hc ⊢
       rcases hc with rfl | rfl | rfl | rfl | rfl <;> simp
-    refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * α) B hdisj1 ?_ ?_
+    refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * α) B price hdisj1 ?_ ?_
     · refine ⟨fun u => ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
             (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
           - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
@@ -929,7 +931,7 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
     have hc1 := hprod_core 1 (Or.inl rfl)
     simp only [↓reduceIte] at hc1
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc1 zero_le) zero_le).trans_eq ?_
-    have h1 := fpTruncXiNetExp_nonneg α B
+    have h1 := price.nonneg α
     have h2 := fpLinkSwFactor1_nonneg hW
     simp only [Nat.cast_one, one_mul]
     rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul hc0.le,
@@ -1042,7 +1044,7 @@ theorem unified_linkRegimeLogNormSum_trunc_moments_le [DecidableEq H] {i j : H} 
     have hc2 := hprod_core 2 (Or.inr rfl)
     simp only [show (2 : ℕ) ≠ 1 by decide, ↓reduceIte] at hc2
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc2 zero_le) zero_le).trans_eq ?_
-    have h1 := fpTruncXiNetExp_nonneg (2 * α) B
+    have h1 := price.nonneg (2 * α)
     have h2 := fpLinkSwFactor2_nonneg hW
     simp only [Nat.cast_ofNat]
     rw [← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (sq_nonneg c0),
@@ -2080,7 +2082,7 @@ theorem unified_dynBaseDelayWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       refine (mul_le_mul_of_nonneg_left hJb zero_le).trans_eq ?_
       have h1 := fpLinkSwFactor1_nonneg hW; have h2 := fpTruncXiNetExp_nonneg pop.routeJump.slope B
       rw [← ENNReal.ofReal_mul (by unfold fpRouteJumpFactor1; positivity)]
-      congr 1; unfold fpAmpWinTruncL1; ring
+      congr 1; simp only [fpAmpWinTruncL1, TruncatedScore.pair]; ring
     have hP1 : ∫⁻ θ : HyperSpace H R,
           ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
             (fun θ' => ENNReal.ofReal (P_term θ')) θ ∂hyperMeasure
@@ -2241,7 +2243,7 @@ theorem unified_dynBaseDelayWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       refine (mul_le_mul_of_nonneg_left hJb zero_le).trans_eq ?_
       have h1 := fpLinkSwFactor2_nonneg hW; have h2 := fpTruncXiNetExp_nonneg (2 * pop.routeJump.slope) B
       rw [← ENNReal.ofReal_mul (by unfold fpRouteJumpFactor2; positivity)]
-      congr 1; unfold fpAmpWinTruncSq; ring
+      congr 1; simp only [fpAmpWinTruncSq, TruncatedScore.pair]; ring
     have hP2 : ∫⁻ θ : HyperSpace H R,
           ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
             (fun θ' => ENNReal.ofReal ((P_term θ') ^ 2)) θ ∂hyperMeasure
@@ -2428,62 +2430,52 @@ theorem pktJitter_le_scaleWinSup_mul_exp (i j : H) {a b t : Time} (h1 : a ≤ t)
   exact mul_le_mul_of_nonneg_right
     ((mul_le_mul_of_nonneg_left hvol (PathSample.logNorm_pos _ _ _).le).trans hsum) (le_max_left _ _)
 
-/-- Closed-form truncated `L¹`/`L²` bounds on `hostJitScaleWinSup` and `linkJitScaleWinSup`. -/
+/-- The scale innovation, volatility and number of regimes factor
+from the joint moment of the network score and the RTT test. -/
+def fpJitScaleL1 (noise : Unisono.Spec.Exposure ℝ) (count moment : ℝ) : ℝ :=
+  noise.median * Real.exp (noise.logSd ^ 2 / 2) * fpVolExpPow 1 * count * moment
+
+def fpJitScaleSq (noise : Unisono.Spec.Exposure ℝ) (count moment : ℝ) : ℝ :=
+  noise.median ^ 2 * Real.exp ((2 * noise.logSd) ^ 2 / 2) * fpVolExpPow 2 * count * moment
+
+theorem fpJitScaleL1_nonneg [TimingSupport pop] {noise : Unisono.Spec.Exposure ℝ} {count moment : ℝ}
+    (hn : 0 ≤ noise.median) (hc : 0 ≤ count) (hm : 0 ≤ moment) :
+    0 ≤ fpJitScaleL1 noise count moment := by
+  unfold fpJitScaleL1
+  have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
+  positivity
+
 def fpHostJitScaleTruncL1 (B W : ℝ) : ℝ :=
-  pop.hostJitter.median * Real.exp (pop.hostJitter.logSd ^ 2 / 2) * fpVolExpPow 1
-    * fpHostSwFactor1 W * fpTruncXiNetExp pop.hostJitter.slope B
+  fpJitScaleL1 pop.hostJitter (fpHostSwFactor1 W) (fpTruncXiNetExp pop.hostJitter.slope B)
 
 def fpHostJitScaleTruncSq (B W : ℝ) : ℝ :=
-  pop.hostJitter.median ^ 2 * Real.exp ((2 * pop.hostJitter.logSd) ^ 2 / 2) * fpVolExpPow 2
-    * fpHostSwFactor2 W * fpTruncXiNetExp (2 * pop.hostJitter.slope) B
+  fpJitScaleSq pop.hostJitter (fpHostSwFactor2 W) (fpTruncXiNetExp (2 * pop.hostJitter.slope) B)
 
 def fpLinkJitScaleTruncL1 (noise : Unisono.Spec.Exposure ℝ) (B W : ℝ) : ℝ :=
-  noise.median * Real.exp (noise.logSd ^ 2 / 2) * fpVolExpPow 1
-    * fpLinkSwFactor1 W * (2 * fpTruncXiNetExp noise.slope B)
+  fpJitScaleL1 noise (fpLinkSwFactor1 W) (2 * fpTruncXiNetExp noise.slope B)
 
 def fpLinkJitScaleTruncSq (noise : Unisono.Spec.Exposure ℝ) (B W : ℝ) : ℝ :=
-  noise.median ^ 2 * Real.exp ((2 * noise.logSd) ^ 2 / 2) * fpVolExpPow 2
-    * fpLinkSwFactor2 W * (2 * fpTruncXiNetExp (2 * noise.slope) B)
+  fpJitScaleSq noise (fpLinkSwFactor2 W) (2 * fpTruncXiNetExp (2 * noise.slope) B)
 
 variable [supLaw : TimingSupport pop]
-
-theorem fpHostJitScaleTruncL1_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostJitScaleTruncL1 B W := by
-  unfold fpHostJitScaleTruncL1
-  have hHostJitterPos := supLaw.positive pop.hostJitter.median (by simp [WorldPrior.positiveInputs])
-  have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
-  have := fpHostSwFactor1_nonneg hW; have := fpTruncXiNetExp_nonneg pop.hostJitter.slope B; positivity
-
-theorem fpHostJitScaleTruncSq_nonneg (B : ℝ) {W : ℝ} (hW : 0 ≤ W) : 0 ≤ fpHostJitScaleTruncSq B W := by
-  have hHostJitterPos := supLaw.positive pop.hostJitter.median (by simp [WorldPrior.positiveInputs])
-  unfold fpHostJitScaleTruncSq
-  have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
-  have := fpHostSwFactor2_nonneg hW; have := fpTruncXiNetExp_nonneg (2 * pop.hostJitter.slope) B; positivity
-
-theorem fpLinkJitScaleTruncL1_nonneg {noise : Unisono.Spec.Exposure ℝ} (hc0 : 0 ≤ noise.median) (B : ℝ) {W : ℝ} (hW : 0 ≤ W) :
-    0 ≤ fpLinkJitScaleTruncL1 noise B W := by
-  unfold fpLinkJitScaleTruncL1
-  have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
-  have := fpLinkSwFactor1_nonneg hW; have := fpTruncXiNetExp_nonneg noise.slope B; positivity
-
-theorem fpLinkJitScaleTruncSq_nonneg (noise : Unisono.Spec.Exposure ℝ) (B : ℝ) {W : ℝ} (hW : 0 ≤ W) :
-    0 ≤ fpLinkJitScaleTruncSq noise B W := by
-  unfold fpLinkJitScaleTruncSq
-  have := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
-  have := fpLinkSwFactor2_nonneg hW; have := fpTruncXiNetExp_nonneg (2 * noise.slope) B; positivity
 
 /-- Truncated `L¹` and `L²` bounds on `hostJitScaleWinSup h idxS idxV a b` over `{baseRtt i j ≤ B}`
 for `h ∈ {i, j}` and `idxS ≠ idxV` (covers both `txJitScaleWinSup` and `rxJitScaleWinSup`). -/
 theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
     (hh : h = i ∨ h = j) {idxS idxV : HostDraw} (hSV : idxS ≠ idxV)
-    {a b : Time} (hab : a ≤ b) (B : ℝ) :
+    {a b : Time} (hab : a ≤ b) (B : ℝ)
+    (price : TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiNet (extractHyper θ) h) :=
+      TruncatedScore.host hij hh B) :
     (∫⁻ θ : HyperSpace H R,
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal (hostJitScaleWinSup h idxS idxV a b θ')) θ ∂hyperMeasure
-      ≤ ENNReal.ofReal (fpHostJitScaleTruncL1 B (b - a)))
+      ≤ ENNReal.ofReal (fpJitScaleL1 pop.hostJitter (fpHostSwFactor1 (b - a))
+          (price.value pop.hostJitter.slope)))
     ∧ (∫⁻ θ : HyperSpace H R,
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal ((hostJitScaleWinSup h idxS idxV a b θ') ^ 2)) θ ∂hyperMeasure
-      ≤ ENNReal.ofReal (fpHostJitScaleTruncSq B (b - a))) := by
+      ≤ ENNReal.ofReal (fpJitScaleSq pop.hostJitter (fpHostSwFactor2 (b - a))
+          (price.value (2 * pop.hostJitter.slope)))) := by
   have hHostJitterPos := supLaw.positive pop.hostJitter.median (by simp [WorldPrior.positiveInputs])
   set z := pairOf i j hij
   have hW : 0 ≤ b - a := sub_nonneg.mpr hab
@@ -2568,7 +2560,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
           * ((((PathSample.hostRegime (extractHyper θ) h b
               - PathSample.hostRegime (extractHyper θ) h a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
         ∂hyperMeasure
-      ≤ ENNReal.ofReal (fpTruncXiNetExp ((k : ℝ) * pop.hostJitter.slope) B)
+      ≤ ENNReal.ofReal (price.value ((k : ℝ) * pop.hostJitter.slope))
         * ENNReal.ofReal (if k = 1 then fpHostSwFactor1 (b - a) else fpHostSwFactor2 (b - a)) := by
     intro k hk
     let S_net : Set (HyperCoord H R) :=
@@ -2699,7 +2691,7 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
       · simp only [show (2 : ℕ) ≠ 1 by decide, ↓reduceIte]
         exact (unified_hostRegime_count_moments_eq h hab).2
     rw [hf_eq]
-    exact mul_le_mul_of_nonneg_right (unified_baseRtt_trunc_xiNet_exp_le hij hh ((k : ℝ) * pop.hostJitter.slope) B) zero_le
+    exact mul_le_mul_of_nonneg_right (price.mean ((k : ℝ) * pop.hostJitter.slope)) zero_le
   have hreg_p : ∀ t : Time, Measurable fun p : UnifiedSpace H R =>
       PathSample.hostRegime (extractHyper p.1) h t := fun t => (hreg_m t).comp measurable_fst
   have hN_p : Measurable fun p : UnifiedSpace H R =>
@@ -2825,12 +2817,12 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
     simp only [↓reduceIte] at hc1
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc1 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
-    have h1 := fpTruncXiNetExp_nonneg pop.hostJitter.slope B
+    have h1 := price.nonneg pop.hostJitter.slope
     have h2 := fpHostSwFactor1_nonneg hW
     simp only [Nat.cast_one, one_mul]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul h1,
       ← ENNReal.ofReal_mul hHostJitterPos.le, ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; unfold fpHostJitScaleTruncL1; ring
+    congr 1; unfold fpJitScaleL1; ring
   · -- `L²`
     rw [← lintegral_unified_fst (f := fun θ : HyperSpace H R =>
       ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
@@ -2961,26 +2953,30 @@ theorem unified_hostJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} 
     simp only [show (2 : ℕ) ≠ 1 by decide, ↓reduceIte] at hc2
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc2 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
-    have h1 := fpTruncXiNetExp_nonneg (2 * pop.hostJitter.slope) B
+    have h1 := price.nonneg (2 * pop.hostJitter.slope)
     have h2 := fpHostSwFactor2_nonneg hW
     rw [show ((2 : ℕ) : ℝ) * pop.hostJitter.slope = (2 * pop.hostJitter.slope) by norm_num]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul h1,
       ← ENNReal.ofReal_mul (by positivity), ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; unfold fpHostJitScaleTruncSq; ring
+    congr 1; unfold fpJitScaleSq; ring
 
 /-- Truncated `L¹` and `L²` bounds on `linkJitScaleWinSup noise i j idxS idxV a b` over `{baseRtt i j ≤ B}`
 for `i ≠ j`, `noise.median > 0`, and `idxS ≠ idxV` (covers both `ownJitScaleWinSup` and `pktJitScaleWinSup`). -/
 theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (hij : i ≠ j)
     {noise : Unisono.Spec.Exposure ℝ} (hc0 : 0 < noise.median) {idxS idxV : LinkDraw} (hSV : idxS ≠ idxV)
-    {a b : Time} (hab : a ≤ b) (B : ℝ) :
+    {a b : Time} (hab : a ≤ b) (B : ℝ)
+    (price : TruncatedScore i j B (fun θ : HyperSpace H R => PathSample.xiPairNet (extractHyper θ) i j) :=
+      TruncatedScore.pair hij B) :
     (∫⁻ θ : HyperSpace H R,
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal (linkJitScaleWinSup noise i j idxS idxV a b θ')) θ ∂hyperMeasure
-      ≤ ENNReal.ofReal (fpLinkJitScaleTruncL1 noise B (b - a)))
+      ≤ ENNReal.ofReal (fpJitScaleL1 noise (fpLinkSwFactor1 (b - a))
+          (price.value noise.slope)))
     ∧ (∫⁻ θ : HyperSpace H R,
         ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
           (fun θ' => ENNReal.ofReal ((linkJitScaleWinSup noise i j idxS idxV a b θ') ^ 2)) θ ∂hyperMeasure
-      ≤ ENNReal.ofReal (fpLinkJitScaleTruncSq noise B (b - a))) := by
+      ≤ ENNReal.ofReal (fpJitScaleSq noise (fpLinkSwFactor2 (b - a))
+          (price.value (2 * noise.slope)))) := by
   set z := pairOf i j hij
   have hW : 0 ≤ b - a := sub_nonneg.mpr hab
   have hreg_m : ∀ t : Time, Measurable fun θ : HyperSpace H R =>
@@ -3064,7 +3060,7 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
           * ((((PathSample.linkRegime (extractHyper θ) i j b
               - PathSample.linkRegime (extractHyper θ) i j a).toNat + 1 : ℕ) : ℝ≥0∞) ^ k)
         ∂hyperMeasure
-      ≤ ENNReal.ofReal (2 * fpTruncXiNetExp ((k : ℝ) * noise.slope) B)
+      ≤ ENNReal.ofReal (price.value ((k : ℝ) * noise.slope))
         * ENNReal.ofReal (if k = 1 then fpLinkSwFactor1 (b - a) else fpLinkSwFactor2 (b - a)) := by
     intro k hk
     let T1 : Set (HyperCoord H R) := {.swLinkRateG i j, .swLinkCells i j}
@@ -3073,7 +3069,7 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
       rw [Set.disjoint_left]; intro c hc
       simp only [T1, Set.mem_insert_iff, Set.mem_singleton_iff] at hc ⊢
       rcases hc with rfl | rfl | rfl | rfl | rfl <;> simp
-    refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * noise.slope) B hdisj1 ?_ ?_
+    refine lintegral_hyper_trunc_xiPairNet_mul_indep hij ((k : ℝ) * noise.slope) B price hdisj1 ?_ ?_
     · refine ⟨fun u => ((((regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
             (Real.exp (Real.log WorldPrior.linkSwitchRate.median + WorldPrior.linkSwitchRate.logSd * u ⟨.swLinkRateG i j, by simp [T1]⟩)) b
           - regimeIdx (pausedPath (u ⟨.swLinkCells i j, by simp [T1]⟩))
@@ -3228,12 +3224,12 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
     simp only [↓reduceIte] at hc1
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc1 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 1)
-    have h1 := fpTruncXiNetExp_nonneg noise.slope B
+    have h1 := price.nonneg noise.slope
     have h2 := fpLinkSwFactor1_nonneg hW
     simp only [Nat.cast_one, one_mul]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity),
       ← ENNReal.ofReal_mul hc0.le, ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; unfold fpLinkJitScaleTruncL1; ring
+    congr 1; unfold fpJitScaleL1; ring
   · -- `L²`
     rw [← lintegral_unified_fst (f := fun θ : HyperSpace H R =>
       ({θ' : HyperSpace H R | PathSample.baseRtt (extractHyper θ') i j ≤ B}).indicator
@@ -3363,12 +3359,12 @@ theorem unified_linkJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j : H} (h
     simp only [show (2 : ℕ) ≠ 1 by decide, ↓reduceIte] at hc2
     refine (mul_le_mul_of_nonneg_left (mul_le_mul_of_nonneg_left hc2 zero_le) zero_le).trans_eq ?_
     have hv := fpVolExpPow_nonneg (by norm_num : (0 : ℝ) ≤ 2)
-    have h1 := fpTruncXiNetExp_nonneg (2 * noise.slope) B
+    have h1 := price.nonneg (2 * noise.slope)
     have h2 := fpLinkSwFactor2_nonneg hW
     rw [show ((2 : ℕ) : ℝ) * noise.slope = (2 * noise.slope) by norm_num]
     rw [← ENNReal.ofReal_mul (Real.exp_pos _).le, ← ENNReal.ofReal_mul (by positivity),
       ← ENNReal.ofReal_mul (sq_nonneg noise.median), ← ENNReal.ofReal_mul (by positivity)]
-    congr 1; unfold fpLinkJitScaleTruncSq; ring
+    congr 1; unfold fpJitScaleSq; ring
 
 theorem unified_txJitScaleWinSup_trunc_moments_le [DecidableEq H] {i j h : H} (hij : i ≠ j)
     (hh : h = i ∨ h = j) {a b : Time} (hab : a ≤ b) (B : ℝ) :
