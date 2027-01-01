@@ -611,13 +611,16 @@ erasures.
   including commands that require its retry test. These commands
   were issued. A smaller guarantee says nothing about audio loss.
 * [`MotionBalance`](docs/theorems.md#playback-from-consecutive-reference-intervals)
-  asks how much playback can be certified from consecutive reference
-  intervals. A fast change can make the new interval look reachable
-  when the speaker cannot get there. `motionSlots` bounds how many
-  claims this can invalidate. `issuedLowerPerSec` subtracts that
-  allowance and reports samples per speaker per second before late
-  callbacks. These calculations affect only the proof. The score
-  still counts each silent sample once, regardless of grouping.
+  tests playback against a reference interval at each request. A fast
+  change can make a position look reachable when the speaker cannot
+  get there. `directSlots` charges for the larger violation of the
+  two endpoint constraints at each step.
+  `motionSlots` keeps two numbers per speaker and charges only when
+  earlier constraints would extend outside the new interval. Lean
+  proves this minimizes the movement charge for those fixed intervals.
+  `issuedLowerPerSec` subtracts the allowance from the claims and
+  reports commands per speaker per second before late callbacks.
+  This affects only the proof. Each silent sample still costs one miss.
 * [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
   uses the preceding window of offers and the current window so far.
   It checks the interval of possible positions and replays both receiver

@@ -107,6 +107,18 @@ def motionFee (u step : K) (o : ServiceOffer K) (before after : Option (K × K))
   | some a, some b => motion u step o a b
   | _, _ => s0
 
+/-- Charge only the part of the transported endpoints outside the new
+reference. One payment covers both inequalities, so spend its full
+amount on each side before including the new offer. The endpoints
+bound separate inequalities and may cross when there is no source. -/
+def fit (u step d : K) (o : ServiceOffer K) (before outer : Option (K × K)) :
+    Option (K × K) × K :=
+  let fee := motionFee u step o before outer
+  let moved := before.map fun (l,h) =>
+    (sAdd (sAdd l (sSub (sAdd s1 u) step)) fee,
+     sSub (sAdd h (sAdd (rise u o) step)) fee)
+  (PaceEnvelope.merge moved (source d o), fee)
+
 /-- Move a reference at normal speed until a constraint requires a
 change. Prefer the closest center of a band with the requested radius. -/
 def follow (d width : K) (o : ServiceOffer K) (previous : Option K) : Option K :=

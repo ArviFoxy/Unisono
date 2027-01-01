@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Coverage
-public import Unisono.Bellman.PlaybackKernel
+public import Unisono.Bellman.Reference
 import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 
 /-!
@@ -1785,29 +1785,12 @@ theorem two_resets (other : ℕ → ServiceOffer ℝ) (alt : ℕ → Option ℝ)
 section Motion
 variable (proposal : ℕ → Option (ℝ × ℝ))
 
-/-- Reference intervals in feedback coordinates. With a proposal at
-each slot, only that proposal and the current offer determine the next
-interval. Neither the previous commands nor their velocities are inputs. -/
-def reference : ℕ → Option (ℝ × ℝ)
-  | 0 => none
-  | k+1 => guideBand d (offers k) (reference k) (proposal k)
-
 local notation "refAt" => reference u g offers proposal
 local notation "prior" => history u g offers
-
-/-- A supplied interval removes the recursive dependence on earlier
-references. Consecutive proposals make both the test and the movement
-charge functions of just two offers and the two proposals. -/
-theorem reference_of_proposal (k : ℕ) (b : ℝ × ℝ) (h : proposal k = some b) :
-    refAt (k+1) = PaceEnvelope.merge (some b) (source d (offers k)) := by
-  rw [reference,guideBand,h]
-  rfl
 
 /-- A local guard test. Its count must be corrected for changes of
 reference before it can be used to certify any playback. -/
 def proposed (k : ℕ) := forces (refAt k) u g (offers k)
-
-def movement (k : ℕ) := motionFee u step (offers k) (refAt k) (refAt (k+1))
 
 def unsupported (k : ℕ) : ℕ :=
   (proposed u g offers proposal k && !forces (prior k) u g (offers k)).toNat
@@ -1926,11 +1909,51 @@ theorem motion_losses (hu : 0 ≤ u) (hp : 0 < step) (a n : ℕ) :
   simp only [hz,sum_const_zero,Nat.cast_zero,mul_zero]
   exact add_nonneg (nn a) (sum_nonneg fun _ _ => movement_nonneg ..)
 
+/-- An outer guard claim remains valid when the internal reference
+is tightened. The full history used to identify unsupported claims
+stays the same. -/
+private theorem unsupported_fit (a k : ℕ) :
+    rejectedAt k ≤ unsupported u g offers (fitProposal u g offers step proposal a) k := by
+  by_cases h : proposed u g offers proposal k
+  · have ht : proposed u g offers (fitProposal u g offers step proposal a) k := by
+      obtain ⟨hg,l,r,hl,hr,hb,hi⟩ := (test_iff u g ..).mp h
+      rw [proposed,reference_fitProposal]
+      refine (test_iff u g ..).mpr ⟨hg,l,r,hl,hr,hb,?_⟩
+      intro x y he
+      obtain ⟨⟨z,w⟩,hw,hx,hy⟩ := fitted_inside u g offers step proposal a k (x,y) he
+      have h₀ := hi z w hw
+      rw [add_zero] at hx hy
+      exact ⟨h₀.1.trans hx,hy.trans h₀.2⟩
+    simp only [unsupported,h,ht,le_refl]
+  simp [unsupported,h]
+
+/-- Keep the original claims and opening charge. Only the displacement
+needed to stay inside the reference is charged, including on a suffix
+whose initial history is nonempty. -/
+theorem fitted_losses (hu : 0 ≤ u) (hp : 0 < step) (a n : ℕ) :
+    step * (∑ i ∈ range n, rejectedAt (a+i) : ℕ) ≤
+      owedAt a + ∑ i ∈ range n, fitFee u g offers step proposal a (a+i) := by
+  have he := motion_losses u g offers step (fitProposal u g offers step proposal a) hu hp a n
+  rw [inherited,reference_fitProposal,fitted_start] at he
+  refine (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (sum_le_sum fun i _ =>
+    unsupported_fit u g offers step proposal a (a+i))) hp.le).trans (he.trans_eq ?_)
+  exact congrArg (_ + ·) (sum_congr rfl fun i _ =>
+    (fitFee_eq u g offers step proposal a (a+i) (Nat.le_add_right ..)).symm)
+
 /-- A prefix needs no initial allowance. The cap retains a finite
 bound even if the chosen reference has arbitrarily large jumps. -/
 def motionSlots (n : ℕ) : ℝ :=
   min ((∑ k ∈ range n, (proposed u g offers proposal k).toNat : ℕ) : ℝ)
-    ((∑ k ∈ range n, changeAt k) / step)
+    ((∑ k ∈ range n, fitFee u g offers step proposal 0 k) / step)
+
+/-- The original consecutive-reference estimate remains available as
+a local upper bound on the correction at every speaker cutoff. -/
+theorem motionSlots_le_direct (hp : 0 < step) (n : ℕ) :
+    motionSlots u g offers step proposal n ≤
+      min ((∑ k ∈ range n, (proposed u g offers proposal k).toNat : ℕ) : ℝ)
+        ((∑ k ∈ range n, changeAt k) / step) :=
+  min_le_min le_rfl (div_le_div_of_nonneg_right
+    (sum_le_sum fun k _ => fitFee_le u g offers step proposal 0 k) hp.le)
 
 theorem unsupported_le (hu : 0 ≤ u) (hp : 0 < step) (n : ℕ) :
     ((∑ k ∈ range n, rejectedAt k : ℕ) : ℝ) ≤ motionSlots u g offers step proposal n := by
@@ -1939,7 +1962,7 @@ theorem unsupported_le (hu : 0 ≤ u) (hp : 0 < step) (n : ℕ) :
     cases proposed u g offers proposal k <;> simp [Bool.toNat_le]
   rw [le_div_iff₀ hp,mul_comm]
   simpa only [show owedAt 0 = 0 from rfl,zero_add] using
-    motion_losses u g offers step proposal hu hp 0 n
+    fitted_losses u g offers step proposal hu hp 0 n
 
 end Motion
 
@@ -2121,6 +2144,40 @@ theorem motionRate_le (hs : 0 < step) :
 credit caps the result by the number of actual output slots. -/
 def motionMutes (p : U) (r : Fin R) (n : ℕ) :=
   (n : ℝ) - motionCount dep la c hk step guide p r n
+
+/-- Keep the claims from the original guard tests and pay the direct
+movement of a possibly narrower schedule for the correction. -/
+def referenceMutes (other : U → Fin R → ℕ → Option (ℝ × ℝ)) (p : U) (r : Fin R) (n : ℕ) :=
+  let claims := ((∑ k ∈ range n, (motionAt dep la c hk guide p r k).toNat : ℕ) : ℝ)
+  let fee := ∑ k ∈ range n, Cone.movement u (tp).playout.gain (input p r) step (other p r) k
+  (n : ℝ) - (claims - min claims (fee / step))
+
+/-- The missed-sample comparison uses the least long-run correction
+obtainable by moving references inside the prescribed guard intervals.
+The witness works at all physical cutoffs simultaneously. This compares
+accounting schedules only, keeping the receiver and guard claims fixed. -/
+theorem motionMutes_least (hs : 0 < step) :
+    IsLeast ((fun other => servicePriceRate dep (referenceMutes dep la c hk step guide other)) ''
+      {other | ∀ p r k, Cone.Enclosed 0
+        (Cone.reference u (tp).playout.gain (input p r) (other p r) k)
+        (Cone.reference u (tp).playout.gain (input p r) (guide p r) k)})
+      (servicePriceRate dep (motionMutes dep la c hk step guide)) := by
+  constructor
+  · refine ⟨fun p r => Cone.fitProposal u (tp).playout.gain (input p r) step (guide p r) 0,?_,?_⟩
+    · intro p r k
+      rw [Cone.reference_fitProposal]
+      exact Cone.fitted_inside u (tp).playout.gain (input p r) step (guide p r) 0 k
+    apply congrArg (servicePriceRate dep)
+    funext p r n
+    simp only [referenceMutes,motionMutes,motionCount,motionDebit,Cone.motionSlots,motionAt,
+      Cone.fitFee_eq _ _ _ _ _ 0 _ (Nat.zero_le _)]
+  rintro _ ⟨other,h,rfl⟩
+  apply servicePriceRate_mono
+  intro p r n
+  refine sub_le_sub_left (sub_le_sub_left (min_le_min le_rfl
+    (div_le_div_of_nonneg_right ?_ hs.le)) _) _
+  simpa only [zero_add] using Cone.fitFee_sum_le u (tp).playout.gain (input p r) step
+    (guide p r) 0 (other p r) n rfl (fun k _ => h p r (k+1))
 
 /-- The same allowance bounds the actual silent commands. Device
 erasures occur after this step and skipped frames are priced separately. -/

@@ -4431,6 +4431,8 @@ only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
   center : Option Float := none
   band : Option (Float × Float) := none
+  fitted : Option (Float × Float) := none
+  directFee : Float := 0
   motionFee : Float := 0
   motionOpen : Float := 0
   motionCount : Nat := 0
@@ -4499,7 +4501,11 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let width := max (3*d) (cfg.rate * p.knobs.lqrGateFrac * p.syncErrGate / 2)
     let center := OfferCone.follow d width o out.center
     let band := OfferCone.guideBand d o out.band (center.map fun x => (x-width,x+width))
-    let fee := OfferCone.motionFee p.knobs.speedBound step o out.band band
+    let directFee := OfferCone.motionFee p.knobs.speedBound step o out.band band
+    -- Start the tighter calculation at the scoring boundary with
+    -- the same reference and the same opening charge as the direct one.
+    let (fitted,fee) := if lo ≤ k then OfferCone.fit p.knobs.speedBound step d o out.fitted band
+      else (band,0)
     let claim := OfferCone.forces out.band p.knobs.speedBound p.playout.gain o
     let initial := if k == lo then out.band.elim 0 (fun x => OfferCone.opening step x out.cone)
       else out.motionOpen
@@ -4579,7 +4585,8 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
     out := {out with
-      center,band, motionOpen := initial, motionFee := out.motionFee + (if lo ≤ k then fee else 0)
+      center,band,fitted, motionOpen := initial, motionFee := out.motionFee + fee
+      directFee := out.directFee + (if lo ≤ k then directFee else 0)
       motionCount := out.motionCount + (lo ≤ k && claim).toNat
       motionLost := out.motionLost + (lo ≤ k && claim && !certified).toNat
       scan := next, envelope, claims, witnessed := !hit && witness
@@ -7329,6 +7336,20 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     OfferCone.guideBand 0 (point 14) saved (some (11,13)) == some (11,14) &&
     OfferCone.motionFee 0.5 0.125 (point 14) saved (some (14,14)) == 2.625)
     "a rising lower endpoint also incurs motion cost and the guide must include the new target"
+  let outer := some (9.0,11.0)
+  let (inner,firstFee) := OfferCone.fit 0.5 0.125 0 (point 10) none outer
+  let loose := some (11.25,12.75)
+  check (inner == saved && firstFee == 0 &&
+    OfferCone.motionFee 0.5 0.125 holeOffer outer loose == 0.875 &&
+    OfferCone.fit 0.5 0.125 0 holeOffer inner loose == (some (11.375,10.875),0))
+    "motion of an unused reference edge must not consume any allowance"
+  let (paidOnce,oneFee) := OfferCone.fit 0.5 0.125 0 holeOffer inner (some (12,13))
+  let narrow := some (10.0,11.125)
+  check (oneFee == 0.625 && paidOnce == some (12,10.25) &&
+    (OfferCone.fit 0.5 0.125 0 holeOffer paidOnce narrow).2 == 0 &&
+    (OfferCone.fit 0.5 0.125 0 holeOffer (some (12,10.875)) narrow).2 == 0.625 &&
+    OfferCone.fit 0.5 0.125 0 (point 14) inner (some (12,14)) == (some (12,14),0.625))
+    "one payment must cover both endpoints without discarding the new source"
   let (restored,paid) := kept.advance 0.5 1 0.125 (point 14) (some 0)
   check (restored.bounds == (14,14) && restored.recent.isNone && paid == 1.25 &&
     OfferCone.opening 0.125 restored.bounds (some (12.875,13)) == paid)
@@ -12088,6 +12109,7 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     s!"differencePerSec={fmtF difference 9} limitPerSec={fmtF (price (forced-fromCone)) 9}")
   let mut counts := 0
   let mut outside := 0
+  let mut directSlots := 0.0
   let mut debit := 0.0
   let mut missedFresh := 0
   let mut exposure := 0.0
@@ -12095,10 +12117,13 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     let a := g.checked.service
     let fresh := a.buffer.selected - a.buffer.stale
     let allowance := min a.motionCount.toFloat ((a.motionOpen + a.motionFee)/step)
-    unless allowance.isFinite && le a.motionLost.toFloat allowance &&
+    let direct := min a.motionCount.toFloat ((a.motionOpen + a.directFee)/step)
+    unless allowance.isFinite && le a.motionFee a.directFee && le allowance direct &&
+      le a.motionLost.toFloat allowance &&
       a.motionCount ≤ a.fromCone + a.motionLost && a.motionSelected ≤ fresh &&
       a.motionSelected ≤ a.selectedForced + a.motionLost do
       throw (IO.userError "Movement allowance missed an unsupported service claim")
+    directSlots := directSlots + direct
     counts := counts + a.motionCount
     outside := outside + a.motionLost
     if !a.receipts.coveredRoute then
@@ -12108,7 +12133,7 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   unless le unconfirmed.toFloat exposure do
     throw (IO.userError "Fresh opportunities exceeded the motion allowance")
   IO.println (s!"MotionBalance {label} seed={seed} claims={counts} unsupported={outside} " ++
-    s!"motionSlots={fmtF debit 5} freshOutside={missedFresh} " ++
+    s!"directSlots={fmtF directSlots 5} motionSlots={fmtF debit 5} freshOutside={missedFresh} " ++
     s!"freshLimitPerSec={fmtF (missed * exposure / scale) 6} " ++
     s!"issuedLowerPerSec={fmtF ((counts.toFloat - debit) / scale) 6}")
   let fee := missed * adjustment / scale

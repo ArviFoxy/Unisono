@@ -6269,7 +6269,7 @@ reference. Test the current guard with `OfferCone.forces` using the
 reference from the previous slot. Then enlarge the proposed pair to
 include `OfferCone.source` for slot k. If the proposal is absent, keep
 the previous endpoints before including the new source.
-[`reference_of_proposal`](../lean/Unisono/Bellman/Service.lean) shows
+[`reference_of_proposal`](../lean/Unisono/Bellman/Reference.lean) shows
 that supplying a pair at every slot removes the dependence on previous
 references. The offers and proposals themselves can depend on past input.
 
@@ -6288,10 +6288,9 @@ for the receiver to issue that command anyway. For a scored window let
 v be the excess of the full history beyond the reference at the start,
 taking the larger nonnegative endpoint violation. Set O = 0 when v = 0
 and O = v + ε otherwise. At startup O is always zero.
-`Service.Cone.motion_losses` and `unsupported_le` give
+[`Service.Cone.motion_losses`](../lean/Unisono/Bellman/Service.lean) gives
 
-    unsupported ≤ A = min(X, (O + ∑ₖ Dₖ) / ε)
-    issued commands ≥ X − A.
+    unsupported ≤ min(X, (O + ∑ₖ Dₖ) / ε).
 
 The proof keeps the same opening allowance at each slot. When the
 reference misses part of the history, the allowance falls by at least
@@ -6300,9 +6299,48 @@ one opening allowance, even for a suffix starting in mid-playback.
 The prefix bound is capped by the actual slot count, so its long-run
 cost rate is finite under the clock limits for any reference schedule.
 
+**Using the available room.** A reference can move without displacing
+any earlier constraint. Keep the same X tests and opening charge.
+Start a second pair at the reference at the beginning of the scoring
+interval. At slot k transport that pair (x, y) and compare it with
+the new outer reference (l′, h′).
+
+    a = x + f − ε
+    b = y + rₖ + ε
+    Pₖ = max(0, l′ − a, b − h′)
+    next pair = merge((a + Pₖ, b − Pₖ), sourceₖ).
+
+The merge takes the smaller lower endpoint and the larger upper one.
+An empty incoming pair contributes no constraints and pays zero. The
+two endpoints can cross when there is no new source. The same payment
+can restrict both inequalities because the charge is their maximum.
+The [shared kernel](../lean/Unisono/Bellman/PlaybackKernel.lean)
+implements this update as `OfferCone.fit`. The two numbers can retain
+information from arbitrarily old requests. Only the direct estimate
+can be computed from consecutive proposals and offers alone.
+
+[`fitFee_le`](../lean/Unisono/Bellman/Reference.lean) gives Pₖ ≤ Dₖ
+at every slot. More generally, fix the starting pair and allow any
+reference schedule that contains each new source and stays inside
+the prescribed outer reference. Spending more early might reduce a
+later charge. `fitFee_sum_le` shows that the competing schedule's
+cumulative extra payment always covers any difference that would
+favor it on the next request. `fitFee_eq` shows the second pair
+attains the minimum cumulative displacement on every prefix.
+
+[`fitted_losses` and `unsupported_le`](../lean/Unisono/Bellman/Service.lean)
+give the revised correction
+
+    unsupported ≤ A = min(X, (O + ∑ₖ Pₖ) / ε)
+    issued commands ≥ X − A.
+
 **Connection to the objective.** For n output slots, at most n − X + A
-commands were withheld. `Service.serviceExcessRate_le_motion` averages
-this count over speakers at their actual cutoffs under the full prior.
+commands were withheld. `Service.motionMutes_least` proves the minimum
+over the same class of reference schedules survives the speaker
+cutoffs, averaging under the full prior and the long-run upper limit.
+It keeps the claims, ε and receiver fixed. It leaves open how to
+choose the outer intervals and how close the controller is to optimal.
+`Service.serviceExcessRate_le_motion` uses this corrected count.
 The upper long-run rate times `c.missed`, plus the existing extra skip
 allowance, bounds the excess missed-sample term in `betweenLoss`.
 [`ProbeGrid.excess_le_motion`](../lean/Unisono/Bellman/ProbePlayback.lean)
@@ -6325,8 +6363,9 @@ from distinct first crossings on fully paid routes.
 only as far as necessary to include the new source. Its proposed
 radius is the larger of three feedback radii and half the receiver
 timing gate in frames. If the source is too wide, the reference
-centers on it and expands. The row reports X as `claims`, A as
-`motionSlots`, and the corrected rate as `issuedLowerPerSec`.
+centers on it and expands. The row reports X as `claims`, the original
+correction as `directSlots`, A as `motionSlots`, and the corrected
+rate as `issuedLowerPerSec`.
 `freshOutside` counts F − Y on short routes. `freshLimitPerSec`
 prices the corresponding corrected bound before rounding and timing.
 
@@ -6334,33 +6373,42 @@ With `--proof-prior --runs 1 --warm 0 --history 0 --seed 0 --seconds 12 --drain 
 the following values come from the native Float evaluator. Counts
 cover both speakers. The last column averages over speakers and time.
 
-| Profile | Claims | Unsupported | Correction in slots | Issued lower estimate per second |
-|---|---:|---:|---:|---:|
-| Unit | 0 | 0 | 0 | 0 |
-| HiFi | 1,062,621 | 0 | 20,405.42 | 43,425.65 |
-| Live | 1,115,539 | 9,897 | 563,558 | 22,999.21 |
-| LipSync | 1,115,737 | 76,961 | 563,754 | 22,999.29 |
-| Monitor | 1,116,335 | 189,613 | 1,116,335 | 0 |
-| Video | 1,116,565 | 189,787 | 1,116,565 | 0 |
-| Smooth | 1,115,510 | 17,519 | 563,539 | 22,998.79 |
-| Stage | 1,116,332 | 190,586 | 1,116,332 | 0 |
+| Profile | Claims | Unsupported | Direct slots | Fitted slots | Issued lower estimate per second |
+|---|---:|---:|---:|---:|---:|
+| Unit | 0 | 0 | 0 | 0 | 0 |
+| HiFi | 1,062,621 | 0 | 20,405.42 | 8,514.88 | 43,921.09 |
+| Live | 1,115,539 | 9,897 | 563,558 | 563,558 | 22,999.21 |
+| LipSync | 1,115,737 | 76,961 | 563,754 | 563,754 | 22,999.29 |
+| Monitor | 1,116,335 | 189,613 | 1,116,335 | 1,116,335 | 0 |
+| Video | 1,116,565 | 189,787 | 1,116,565 | 1,116,565 | 0 |
+| Smooth | 1,115,510 | 17,519 | 563,539 | 563,539 | 22,998.79 |
+| Stage | 1,116,332 | 190,586 | 1,116,332 | 1,116,332 | 0 |
 
 The zero estimates have two causes. Unit made no claims. In Monitor,
 Video and Stage the movement allowance exhausted the entire count.
-For HiFi every claim passed the history test, yet the correction
-still cost 20,405 slots. This illustrates the slack from summing
-endpoint movements even on slots where the guard had room to spare.
+For HiFi every claim passed the history test. Using the available
+room saved 11,891 slots in the accounting. The remaining 8,515 slots
+illustrate how even the minimum displacement charge can overstate
+the number of unsupported claims.
 
 With the same 12-second score after 40 seconds of warm-up, HiFi
-seeds 0–63 gave a mean of 19,095.36 credited commands per speaker
-per second, ranging from 0 to 47,959.04. The full history test
-averaged 47,916.18. On 50 draws the movement correction was positive
-even though the full history supported every claim. Of the nine
-draws with zero corrected credit, eight played every output slot.
-Conversely, on seeds 23, 29, 32 and 63 this calculation retained
-credit when the [two-window correction](#how-much-offer-history-does-the-proof-need)
-consumed every candidate. The checks overlap, so their credits
-cannot be added.
+seeds 0–63 gave the following commands per speaker per second. SE
+measures variation across seeds.
+
+| Correction | Mean | SE | Minimum | Maximum |
+|---|---:|---:|---:|---:|
+| Direct | 19,095.36 | 2,595.65 | 0 | 47,959.04 |
+| Fitted | 36,095.83 | 1,201.17 | 11,127.63 | 47,979.25 |
+
+The estimate increased on 53 draws and tied on 11. The mean paired
+gain was 17,000.47 commands per speaker per second (SE 1,582.35).
+All nine draws that had zero credit now retain some. The full history
+test averaged 47,916.18. On 40 draws the fitted correction was positive
+even though that test supported every claim. On seeds 23, 29, 32 and 63
+both movement calculations retained credit when the
+[two-window correction](#how-much-offer-history-does-the-proof-need)
+consumed every candidate. These calculations can credit the same
+commands, so their results cannot be added.
 
 This choice of reference is too conservative to estimate playback
 quality. The proof allows different proposals and margins. Quantifying
