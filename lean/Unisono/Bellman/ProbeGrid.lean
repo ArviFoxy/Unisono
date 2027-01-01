@@ -46,6 +46,12 @@ theorem probeWindow_le_half (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) :
   rw [probeWindow_eq]
   exact max_le (by linarith only [hw]) (min_le_left ..)
 
+theorem playbackWindow_le_half (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) (w : ℝ) :
+    playbackWindow q w ≤ 1/2 * q.knobs.syncWin := by
+  change max (probeWindow q) (min (q.knobs.syncWin / (1+1)) w) ≤ _
+  rw [show q.knobs.syncWin / (1+1) = 1/2 * q.knobs.syncWin by ring]
+  exact max_le (probeWindow_le_half q hw) (min_le_left ..)
+
 /-- The rightmost probe interval in the selected half starts at
 most this far before the latest valid update. -/
 def replyLookback (q : DerivedParams ℝ) : ℝ :=
@@ -273,8 +279,8 @@ def short (d lo : ℝ) : Prop :=
 variable (kn) in
 /-- An exchange strictly inside a probe interval, as required by the
 edge updater even at a rotation or a handover. -/
-def timely (d lo : ℝ) : Prop :=
-  ∃ x, observed dep la c kn p r x ∧ lo < x.1 ∧ x.1 < lo + probeWindow tp ∧
+def timely (d lo : ℝ) (width : ℝ := probeWindow tp) : Prop :=
+  ∃ x, observed dep la c kn p r x ∧ lo < x.1 ∧ x.1 < lo + width ∧
     x.2 / 2 + s * F ≤ d
 
 variable (kn) in
@@ -296,8 +302,9 @@ variable (kn) in
 def supports (ref d : ℝ) : Prop :=
   0 ≤ d ∧ (B ≤ d ∨ timelyThroughout dep la c kn p r ref d ∨
     ((∃ x, observed dep la c kn p r x ∧ x.1 < ref - F - kn.syncWin) ∧
-      ∀ l, ref - F - replyLookback tp ≤ l → l + probeWindow tp ≤ ref →
-        timely dep la c kn p r d l))
+      ∃ w : ℝ, let width := playbackWindow tp w
+        ∀ l, ref - F - (1/2 * kn.syncWin + width) ≤ l → l + width ≤ ref →
+          timely dep la c kn p r d l width))
 
 variable (kn) in
 /-- The best price supported by the entire trace. Any subset of the
@@ -412,18 +419,18 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
   · exact (min_le_left ..).trans hd
   obtain ⟨a,hlo,hold,hhi,h⟩ := hcase
   let right := a + 1/2 * kn.syncWin
-  have hw : a ≤ right - probeWindow tp :=
-    le_sub_iff_add_le.mpr (add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos))
-  have ht' : timely dep la c kn p r d (right - probeWindow tp) := by
-    have hu : right - probeWindow tp + probeWindow tp ≤ info.refTime :=
-      (sub_add_cancel ..).le.trans (hhi.trans he')
-    rcases hd with hd | ⟨⟨x,⟨k,tm,u,v,y,z,hv,heq,_⟩,hx⟩,hd⟩
-    · exact hd _ ((aux.trans hlo).trans hw) hu
+  have inside {w : ℝ} (hw : w ≤ 1/2 * kn.syncWin) : a ≤ right - w :=
+    le_sub_iff_add_le.mpr (add_le_add le_rfl hw)
+  have ends (w : ℝ) : right - w + w ≤ info.refTime :=
+    (sub_add_cancel ..).le.trans (hhi.trans he')
+  obtain ⟨w,hw,ht'⟩ : ∃ w, a ≤ right - w ∧ timely dep la c kn p r d (right - w) w := by
+    rcases hd with hd | ⟨⟨x,⟨k,tm,u,v,y,z,hv,heq,_⟩,hx⟩,width,hd⟩
+    · have hw := inside (probeWindow_le_half tp hk.syncWin_pos)
+      exact ⟨_,hw,hd _ ((aux.trans hlo).trans hw) (ends _)⟩
     rw [heq,← ht] at hx
     have hl := hold ⟨k,tm,u,v,y,z,hv,by linarith only [hx,ha]⟩
-    apply hd _ _ hu
-    change info.refTime - F - (1/2 * kn.syncWin + probeWindow tp) ≤
-      a + 1/2 * kn.syncWin - probeWindow tp
+    refine ⟨_,inside (playbackWindow_le_half tp hk.syncWin_pos width),hd _ ?_ (ends _)⟩
+    dsimp only [right]
     linarith only [hl,ha,ht]
   obtain ⟨x',⟨k,tm,u,v,y,z,hp,heq,heq'⟩,hl,hu,hb⟩ := ht'
   rw [heq] at hl hu
@@ -690,12 +697,28 @@ deadline limits the part after capture. A header deadline also limits
 the part before capture through the sender's choice of active probes. -/
 inductive ProbeHistory
   | admission
-  | playback (limit : ℝ)
+  | playback (limit width : ℝ)
   | handover (τ : ℝ)
 
 inductive ProbeUse
   | timing
   | bounded (history : ProbeHistory)
+
+/-- The longer observation interval is available only when pricing
+playback. Admission still needs a fresh header inside the fence. -/
+def ProbeUse.interval (q : DerivedParams ℝ) : ProbeUse → ℝ
+  | .bounded (.playback _ width) => playbackWindow q width
+  | _ => probeWindow q
+
+omit pop support in
+theorem ProbeUse.interval_ge (q : DerivedParams ℝ) (purpose : ProbeUse) :
+    probeWindow q ≤ purpose.interval q := by
+  cases purpose with
+  | timing => exact le_rfl
+  | bounded h =>
+    cases h with
+    | admission | handover => exact le_rfl
+    | playback => exact le_max_left ..
 
 abbrev ProbeUse.admission := ProbeUse.bounded .admission
 abbrev ProbeUse.handover (τ : ℝ) := ProbeUse.bounded (.handover τ)
@@ -714,7 +737,7 @@ def searchRight (purpose : ProbeUse) (now : ℝ) : ℝ :=
   match purpose with
   | .timing => hi
   | .bounded .admission => min hi (now + kn.syncWin)
-  | .bounded (.playback limit) => min hi (now + min kn.syncWin limit)
+  | .bounded (.playback limit _) => min hi (now + min kn.syncWin limit)
   | .bounded (.handover τ) => min hi (now + headerAhead cfg tp τ)
 
 variable (kn) in
@@ -744,8 +767,8 @@ the capture time. It does not test which request or frame was played. -/
 def TooSlow (purpose : ProbeUse) (d : ℝ) (n : ℕ) : Prop :=
   let now := rs ((W).source.capture n)
   ∃ l, searchLeft dep la c kn r purpose now ≤ l ∧
-    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
-    ¬ timely dep la c kn p r d l
+    l + purpose.interval tp ≤ searchRight dep la c kn r purpose now ∧
+    ¬ timely dep la c kn p r d l (purpose.interval tp)
 
 include hk in
 /-- Selection of a favorable or unfavorable request by the controller
@@ -769,7 +792,7 @@ theorem rawWidth_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
   refine hf ⟨l,?_,?_,hn⟩
   · simp only [searchLeft]
     linarith only [hl,he,(abs_le.mp hage).2]
-  · simp only [searchRight]
+  · simp only [searchRight,ProbeUse.interval]
     linarith only [hu,he',(abs_le.mp hage).1]
 
 include hk in

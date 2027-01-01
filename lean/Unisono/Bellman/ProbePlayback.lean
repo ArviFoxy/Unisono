@@ -60,6 +60,9 @@ variable (kn) in
 inputs. No event, success probability or closed-loop statistic occurs
 in the requirements. -/
 structure PlaybackPlan where
+  /-- Requested duration of the exchange test. The kernel limits
+  this to the range from the header test to the full active half. -/
+  width : ℝ
   shift : ℕ
   margin : ℝ
   deadline : ℝ
@@ -77,7 +80,7 @@ structure PlaybackPlan where
   jitter_nonneg : ∀ j, 0 ≤ jitter j
   admitted : exchangePrice tp deadline ≤ B
   early : ∀ j, dep.host j ≠ dep.sender →
-    advance cfg tp j ≤ D * (D * ((shift : ℝ) / dep.rate))
+    advance cfg tp j width ≤ D * (D * ((shift : ℝ) / dep.rate))
   late : latest cfg tp shift margin ≤ kn.syncWin
   range : ∀ j, dep.host j ≠ dep.sender →
     kn.syncWin ≤ E * remoteLag cfg tp j + outputSyncAge cfg tp j
@@ -87,7 +90,9 @@ structure PlaybackPlan where
 variable (q : PlaybackPlan dep la c kn)
 local notation "d" => q.deadline
 local notation "horizon" => latest cfg tp q.shift q.margin
-local notation "window" => ProbeHistory.playback (horizon)
+local notation "window" => ProbeHistory.playback (horizon) q.width
+local notation "testSpan" => playbackWindow tp q.width
+local notation "lookback" => (1/2 * kn.syncWin + testSpan)
 local notation "purpose" => ProbeUse.bounded (window)
 local notation "cost" => exchangePrice tp d
 local notation "back" => span tp + kn.syncWin
@@ -119,20 +124,20 @@ private theorem reference_window {i : ℕ} (hr : dep.host r ≠ dep.sender)
     (hs : (tightHostStateAt dep la c kn (W p) la (dep.host r) a.m).sync = some info)
     (ha : |rs (((W p).speaker r).out a.k) - info.refTime| ≤ age)
     (ht : ((W p).speaker r).asked a.b < ((W p).speaker r).out a.k) :
-    searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ info.refTime - F - replyLookback tp ∧
+    searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ info.refTime - F - lookback ∧
     info.refTime ≤ searchRight dep la c kn r (purpose) (rs (cap i)) := by
   obtain ⟨hl,hu⟩ := shift_bounds dep p i q.shift
   constructor
   · have h₀ := (span_of_cover dep la c hk p r a).1
     have hx := q.early r hr
     rw [advance,outputAge_eq dep la c kn r,maxClockLogRateK_eq] at hx
-    change E * (E / dep.rate) + age + probeWindow tp - kn.syncWin ≤ _ at hx
+    change E * (E / dep.rate) + age + testSpan - kn.syncWin ≤ _ at hx
     have hp := mul_nonneg (Real.exp_pos maxClockLogRate).le
       (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
     have hn := (abs_nonneg _).trans ha
-    simp only [searchLeft,span_eq,replyLookback]
+    simp only [searchLeft,span_eq]
     change max (rs (cap i) - E * (E / dep.rate) - age - (3/2 * kn.syncWin + F))
-      (rs (cap i) - (3/2 * kn.syncWin + F)) ≤ info.refTime - F - (1/2 * kn.syncWin + probeWindow tp)
+      (rs (cap i) - (3/2 * kn.syncWin + F)) ≤ info.refTime - F - (1/2 * kn.syncWin + testSpan)
     exact max_le (by linarith only [hp,hn,hl,hx,h₀,(abs_le.mp ha).2])
       (by linarith only [hl,hx,h₀,(abs_le.mp ha).2])
   have ht' : (S).eventTime (W p) la a.m = ((W p).speaker r).asked a.b := by
@@ -160,19 +165,18 @@ include hk in
 /-- The rightmost interval in the active half is protected. An
 initial state lacking any older reply is charged only once. -/
 private theorem price_at_reference {i : ℕ} {ref : ℝ}
-    (hl : searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ ref - F - replyLookback tp)
+    (hl : searchLeft dep la c kn r (purpose) (rs (cap i)) ≤ ref - F - lookback)
     (hu : ref ≤ searchRight dep la c kn r (purpose) (rs (cap i)))
     (hfirst : ¬ firstWindow dep la c kn r (back) p i)
     (h : ¬ TooSlow dep la c kn p r (purpose) (cost) i) :
     price dep la c kn p r ref ≤ cost := by
-  have good (l : ℝ) (ha : ref - F - replyLookback tp ≤ l) (hb : l + probeWindow tp ≤ ref) :
-      timely dep la c kn p r (cost) l := by
+  have good (l : ℝ) (ha : ref - F - lookback ≤ l) (hb : l + testSpan ≤ ref) :
+      timely dep la c kn p r (cost) l testSpan := by
     by_contra hn
     exact h ⟨l,hl.trans ha,hb.trans hu,hn⟩
   refine price_le dep la c p r
-    ⟨price_nonnegative dep la c hk q.deadline_pos.le,.inr (.inr ⟨?_,good⟩)⟩
-  have hv : ref - F - replyLookback tp + probeWindow tp ≤ ref := by
-    change ref - F - (1/2 * kn.syncWin + probeWindow tp) + probeWindow tp ≤ ref
+    ⟨price_nonnegative dep la c hk q.deadline_pos.le,.inr (.inr ⟨?_,q.width,good⟩)⟩
+  have hv : ref - F - lookback + testSpan ≤ ref := by
     linarith only [hk.syncWin_pos,tightParams_fenceAge_pos dep la c hk]
   obtain ⟨x,hx,_,hx',_⟩ := good _ le_rfl hv
   by_contra he
@@ -181,8 +185,10 @@ private theorem price_at_reference {i : ℕ} {ref : ℝ}
   refine hfirst ⟨⟨x,hx,hx'.trans_le (hv.trans hcap)⟩,?_⟩
   rintro ⟨y,hy,hy'⟩
   refine he ⟨y,hy,hy'.trans_le ?_⟩
-  have ha : rs (cap i) - span tp ≤ ref - F - replyLookback tp := (le_max_right ..).trans hl
-  linarith only [ha,replyLookback_pos tp hk.syncWin_pos]
+  have ha : rs (cap i) - span tp ≤ ref - F - lookback := (le_max_right ..).trans hl
+  have hpos : 0 < lookback := (replyLookback_pos tp hk.syncWin_pos).trans_le
+    (add_le_add le_rfl (le_max_left ..))
+  linarith only [ha,hpos]
 
 /-- Only a missing interval ending by the latest sender reference
 can affect the price. A larger reading error is paid separately in
@@ -299,8 +305,8 @@ def routeAt (j : Fin R) : ℝ :=
   let exposure := playbackExposure cfg tp j Real.pi d (gateAt j) (q.packet j) (q.tilt j)
     (test j).reserve (test j).allowance pairs (test j).order
   playbackRoute cfg tp j Real.pi d (gateAt j) (horizon) exposure (test j).retry
-    (exposureLine tp d (q.packet j) (playbackSlots tp d (horizon)) (q.intercept j) (q.quiet j)
-      (test j).retry.floor (test j).trim)
+    (exposureLineFor (attemptsIn tp d testSpan) (q.packet j) (playbackSlots tp d (horizon))
+      (q.intercept j) (q.quiet j) (test j).retry.floor (test j).trim)
 
 omit support in
 private theorem route_eq (j : Fin R) :

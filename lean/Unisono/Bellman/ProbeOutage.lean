@@ -943,9 +943,9 @@ local notation "rs" p:max => Clock.read (World.clock (unifiedWorld dep p) dep.se
 /-- Probe slots with an obstruction even though neither outage queue
 is busy at the observed time. All starts use the sender clock. -/
 def otherAttempts (p : U) (d z forward l : ℝ) (other : Finset ℝ) (screen : ProbeScreen := .outage)
-    (mac : Option ℝ := none) : Prop :=
+    (mac : Option ℝ := none) (purpose : ProbeUse := .admission) : Prop :=
     (∀ x ∈ other, ∀ y ∈ other, x < y → x + attemptSpan tp d ≤ y) ∧
-    (∀ x ∈ other, l ≤ x ∧ x + attemptSpan tp d < l + probeWindow tp ∧
+    (∀ x ∈ other, l ≤ x ∧ x + attemptSpan tp d < l + purpose.interval tp ∧
       ∃ s, x < (rs p) s ∧ (rs p) s ≤ x + attemptSpan tp d ∧
         routeObstacle dep r p z d forward s screen mac ∧
         backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0)
@@ -1151,9 +1151,9 @@ def otherFailures (p : U) (d cut z : ℝ) (count n : ℕ) (screen : ProbeScreen 
   j₀ ≠ i₀ ∧ baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut ∧
   ∀ forward ≤ d, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r purpose ((rs p) ((unifiedWorld dep p).source.capture n)) ≤ l ∧
-    l + probeWindow tp ≤ searchRight dep la c kn r purpose
+    l + purpose.interval tp ≤ searchRight dep la c kn r purpose
       ((rs p) ((unifiedWorld dep p).source.capture n)) ∧
-    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other screen mac
+    count ≤ other.card ∧ otherAttempts dep la c kn r p d z forward l other screen mac purpose
 
 /-- If fewer than j rises occur, a minimum number of disjoint
 attempts in one interval must have another physical obstruction. -/

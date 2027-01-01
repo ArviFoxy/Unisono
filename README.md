@@ -393,14 +393,15 @@ allowance covers the credit for unplayed frames on every speaker.
 It keeps the cheaper total. These deadlines affect the calculation
 only. The receiver gets no extra observations.
 
-The [Gaussian probability bound](docs/theorems.md#gaussian-probability-along-the-cutoff)
-accounts for how network conditions affect both the round trip and
-jitter. At the first HiFi deadline the proof now counts 233 of 258
-possible probe slots. With the new margins and retry tests, the Float
-upper estimate drops from 591,139 to 575,375 cost units/s, including
-574,810 for synchronization. These are bounds on the same receiver.
-Silence costs about 48,000 units/s. The upper bound remains a **coarse
-finiteness bound**. It gives no guarantee of good playback.
+A new header needs a recent clock reply. At playback the sender has
+already combined replies from a full half-window. The evaluator tries
+both observation lengths. A longer interval fits more probes but
+requires looking further back, which exposes more possible delays.
+In HiFi, using 7.5 seconds instead of 6 lowers the Float upper
+estimate from 575,375 to 548,746 cost units/s. Synchronization still
+accounts for 548,180. The receiver is unchanged. Silence costs about
+48,000 units/s. The upper bound remains a **coarse finiteness bound**.
+It gives no guarantee of good playback.
 
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited

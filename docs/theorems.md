@@ -4496,9 +4496,17 @@ reading is at most the sender clock at output, by causality. It is
 at most Aⱼ sender seconds older, by the receiver's fence. This holds
 for both output samples used to interpolate a source frame.
 
-Write W for the sender window, P for the open probe interval, f for
-the nominal sample rate, and E for the maximum clock rate. Choose an
-integer shift N and positive error margin h. Let G be the latency
+Write W for the sender window, F for the fence age, f for the
+nominal sample rate and E for the maximum clock rate. A fresh
+header uses an observation interval P₀ = max(W/4, min(W/2, F)).
+At playback, the two directional minima already cover an entire
+half-window. Any reply strictly inside it bounds their sum.
+[`offset_le`](../lean/Unisono/Bellman/ProbeGrid.lean) therefore allows
+a test of any length P between P₀ and W/2 at the right end of that
+half-window, once an older valid reply exists. The maximum age of
+each individual pong remains W/4.
+
+Choose an integer shift N and a positive error margin h. Let G be the latency
 guard in physical seconds and Lⱼ the hard remote latency cap.
 [The shared kernel](../lean/Unisono/Bellman/PlaybackKernel.lean)
 uses the following requirements on every remote speaker.
@@ -4529,6 +4537,15 @@ of candidate slots in the [exposure calculation](../lean/Unisono/Bellman/ProbeEx
 is therefore
 
     floor((span + min(W, D(h))) / w(d)) + 1.
+
+A failed open interval now provides floor(P / w(d)) − 1 disjoint
+attempts on this lattice. The subtraction accounts for the unknown
+alignment. The proof uses the same P for the absence of a timely
+reply, the number of attempts, the queue and packet charges and
+the remaining physical obstructions. Extending P can reduce how much
+a given number of blocked attempts costs. It also increases the
+required shift N and can therefore increase the number of slots
+where a blockage could occur.
 
 Here `span` is the original lookback before capture. Shortening the
 future part reduces the number of chances for a pause or a failed
@@ -4630,7 +4647,8 @@ every admissible policy. It leaves `remainingDecisions`, including
 sender choices and the reoptimized continuation, in the comparison.
 The numerical value of the service excess is still open.
 
-The evaluator considers the entire feasible deadline grid subject
+The evaluator tries P₀ and W/2, keeping the cheaper feasible sequence.
+For each length it considers the entire feasible deadline grid subject
 to the reserve test. At each deadline it subdivides the available
 margin using the existing probability grid and keeps the original
 margin as a candidate. It also considers the same retry probability
@@ -4645,40 +4663,44 @@ sequence starting at each deadline. An earlier test only needs
 the next deadline and the remaining charges. A single deadline is
 always a candidate. This search makes no claim of a best possible
 packet test or an optimal playback decision. The `playback exposure`
-rows break down the best single test by speaker. The `playback margins`
+rows break down the best single test for the chosen length by speaker.
+The `playback margins`
 row gives the margin and the restricted and full slot counts at
 each deadline in the chosen sequence.
 
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
-`--proof-prior --limits-only` chooses a shift of 337,896 frames.
-At deadlines of 68.571, 74.286 and 80.000 ms the evaluator selects
-a guard margin of 1.698 s. The latest possible reference within this
-margin is 10.753 s after the earlier capture. The slot counts drop
-from 258, 250 and 242 to 233, 226 and 218. Relative to the previous
-[Gaussian calculation](#gaussian-probability-along-the-cutoff), the
-Float RMS allowance falls from 96.441 to 94.981 ms. Synchronization
-still accounts for 574,809.97 of 575,375.32 cost units/s. Using a
-single deadline gives 579,244.65. Keeping the three deadlines with
-no propagation deduction on the last fallback gives 588,218.62.
+`--proof-prior --profile HiFi` chooses P = 7.5 s instead of 6 s.
+The shift increases from 337,896 to 409,968 frames. At deadlines of
+68.571, 80.000 and 91.429 ms the evaluator selects a guard margin
+of 1.903 s. The latest possible reference within this margin is
+12.461 s after the earlier capture. The respective slot counts
+are 243 of 258, 228 of 242 and 214 of 228.
 
-The table shows the upper estimate U in cost units/s. The middle
-calculation added retry ceilings and tested one attempt interval
-as an alternative to the original margin. Every selected single
-deadline kept the original margin. The final calculation uses
-the intermediate margins described above. The last two columns use the final U,
-the comparator floor F and the lower bound S on the cost of silence.
-All three calculations use the same receiver and prior.
+The Float RMS allowance falls from 94.981 to 92.468 ms. Synchronization
+still accounts for 548,180.20 of 548,745.55 cost units/s. A single
+deadline gives 552,806.97. Keeping the three deadlines with no
+propagation deduction on the last fallback gives 560,444.76.
+The single test now fits 43 attempts at 68.571 ms. The previous
+single test fit 33 attempts at 74.286 ms. Their respective queue
+allowances are 0.190 and 0.227. Both charge 0.532 for the route tail.
 
-| Profile | Previous U | With retry ceilings | With margins | F | U/F | 2U/S |
-|---|---:|---:|---:|---:|---:|---:|
-| Unit | 48,112.21 | 48,112.21 | 48,112.21 | 0.0156254 | 3,079,104.6 | 2.006 |
-| HiFi | 591,139.07 | 587,000.33 | 575,375.32 | 0.275646 | 2,087,373.8 | 23.986 |
-| Live | 585,380.46 | 580,907.67 | 571,534.99 | 31.2508 | 18,288.7 | 23.826 |
-| LipSync | 844,272.35 | 843,067.68 | 836,539.90 | 0.524896 | 1,593,724.5 | 34.873 |
-| Monitor | 668,950.76 | 667,933.62 | 661,961.83 | 749.186 | 883.6 | 27.596 |
-| Video | 42,679,912.47 | 42,679,626.16 | 42,677,481.54 | 3.34377 | 12,763,274.3 | 1,779.118 |
-| Smooth | 585,388.61 | 580,915.82 | 571,543.14 | 31.2508 | 18,288.9 | 23.826 |
-| Stage | 383,201.33 | 383,201.33 | 383,201.33 | 3,688.15 | 103.9 | 15.975 |
+The table compares the previous upper estimate using P₀ with the
+cheaper feasible estimate after allowing W/2. Both use the same
+[Gaussian calculation](#gaussian-probability-along-the-cutoff),
+retry ceilings, guard margins, receiver and prior. U and the
+comparator floor F are in cost units/s. S is the lower bound on
+the cost of silence.
+
+| Profile | U with P₀ | U with both choices | F | U/F | 2U/S |
+|---|---:|---:|---:|---:|---:|
+| Unit | 48,112.21 | 48,112.21 | 0.0156254 | 3,079,104.6 | 2.0057 |
+| HiFi | 575,375.32 | 548,745.55 | 0.275646 | 1,990,765.0 | 22.8758 |
+| Live | 571,534.99 | 542,857.13 | 31.2508 | 17,371.0 | 22.6304 |
+| LipSync | 836,539.90 | 804,424.87 | 0.524896 | 1,532,540.9 | 33.5345 |
+| Monitor | 661,961.83 | 634,995.39 | 749.186 | 847.6 | 26.4714 |
+| Video | 42,677,481.54 | 42,670,451.44 | 3.34377 | 12,761,171.8 | 1778.8247 |
+| Smooth | 571,543.14 | 542,865.28 | 31.2508 | 17,371.3 | 22.6307 |
+| Stage | 383,201.33 | 383,201.33 | 3,688.15 | 103.9 | 15.9747 |
 
 Stage keeps the earlier bound and Unit has no feasible list under
 the reserve test. All eight estimates are **coarse finiteness
@@ -7126,7 +7148,7 @@ for every split of the deadline. Their obstructions can include a
 storm, late release or late delivery. Let O be the frame rate averaged
 over speakers of this event weighted by 1 − credit(A), with zero
 contribution where w(A) ≥ 1. `residual_le` bounds this payment by the
-old indicator at k + 1 on each frame.
+indicator at k + 1 for the same history and interval on each frame.
 
 For m ≤ N, `quietTail_antitone` gives b = P(m, k). Up to N − m
 affected slots this already covers the packet risk. Beyond that

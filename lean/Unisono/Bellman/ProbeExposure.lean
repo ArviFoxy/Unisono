@@ -467,12 +467,12 @@ def historyBack (t : DerivedParams ℝ) : ProbeHistory → ℝ
 
 def historyAhead (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) : ProbeHistory → ℝ
   | .admission => t.knobs.syncWin
-  | .playback limit => min t.knobs.syncWin limit
+  | .playback limit _ => min t.knobs.syncWin limit
   | .handover τ => headerAhead params t τ
 
 def historySlots (params : AlgConfig H R ℝ) (t : DerivedParams ℝ) (d : ℝ) : ProbeHistory → ℕ
   | .admission => admissionSlots t d
-  | .playback limit => playbackSlots t d limit
+  | .playback limit _ => playbackSlots t d limit
   | .handover τ => headerSlots params t d τ
 
 variable (τ : ProbeHistory)
@@ -494,7 +494,8 @@ private theorem history_count (d : ℝ) :
     slots d = ⌊(back + ahead) / w d⌋₊ + 1 := by
   cases τ <;> rfl
 
-local notation "tries" d:max => attempts tp d
+local notation "trialSpan" => ProbeUse.interval tp (ProbeUse.bounded τ)
+local notation "tries" d:max => attemptsIn tp d trialSpan
 
 section Pricing
 
@@ -531,8 +532,8 @@ private theorem raiseTest_spec (b : ℝ) (f : ℕ → ℝ) (k j : ℕ) (h : f k 
     · next he => exact ⟨by omega,of_decide_eq_true he⟩
     exact ih
 
-variable (t : DerivedParams ℝ) (d z : ℝ) (count m k : ℕ) (mac : Option ℝ) (trim : Option ℕ)
-local notation "L₀" => exposureLine t d z count m k mac trim
+variable (t : DerivedParams ℝ) (d : ℝ) (trials : ℕ) (z : ℝ) (count m k : ℕ) (mac : Option ℝ) (trim : Option ℕ)
+local notation "L₀" => exposureLineFor trials z count m k mac trim
 local notation "risk" a:max b:max => selectedRisk count z a b mac
 
 private theorem risk_nonneg : 0 ≤ risk m k :=
@@ -544,34 +545,34 @@ private theorem risk_anti : Antitone (fun v => risk v k) :=
     (quietTail_antitone (.screen z mac) k h) (Nat.cast_nonneg count))
 
 private theorem interval_le (a : ℕ) :
-    intervalRisk count (attempts t d) z a k mac trim ≤ risk (attempts t d - a) k := by
+    intervalRisk count trials z a k mac trim ≤ risk (trials - a) k := by
   cases trim with
   | none => exact le_rfl
   | some _ => exact min_le_left ..
 
 /-- The price dominates the selected-packet probability at the
 actual number of exposed slots, even after raising the test. -/
-theorem exposureTest_spec {a : ℕ} (ha : a ≤ attempts t d) :
-    k ≤ exposureTest t d z L₀ count k a mac trim ∧
-    intervalRisk count (attempts t d) z a (exposureTest t d z L₀ count k a mac trim)
+theorem exposureTest_spec {a : ℕ} (ha : a ≤ trials) :
+    k ≤ exposureTestFor trials z L₀ count k a mac trim ∧
+    intervalRisk count trials z a (exposureTestFor trials z L₀ count k a mac trim)
       mac trim ≤ (L₀).cost a :=
   raiseTest_spec _ _ _ _ (coverSlope_bound
-    (f := fun j => intervalRisk count (attempts t d) z j k mac trim) (le_max_right _ _) ha)
+    (f := fun j => intervalRisk count trials z j k mac trim) (le_max_right _ _) ha)
 
-private theorem line_base (hm : m ≤ attempts t d) : (L₀).base = risk m k :=
-  max_eq_left ((interval_le t d z count k mac trim 0).trans (risk_anti z count k mac hm))
+private theorem line_base (hm : m ≤ trials) : (L₀).base = risk m k :=
+  max_eq_left ((interval_le trials z count k mac trim 0).trans (risk_anti z count k mac hm))
 
 /-- The old unit charge after N−m+1 touches also dominates every
 row of the new table, hence bounds its slope. -/
-private theorem slope_le (hm : m ≤ attempts t d) :
-    (L₀).slope ≤ 1 / (((attempts t d - m + 1 : ℕ) : ℝ)) := by
-  let n := attempts t d
+private theorem slope_le (hm : m ≤ trials) :
+    (L₀).slope ≤ 1 / (((trials - m + 1 : ℕ) : ℝ)) := by
+  let n := trials
   let D : ℝ := (↑(n - m + 1 : ℕ) : ℝ)
   have hd : 0 < D := by unfold D; positivity
   let f := fun a => intervalRisk count n z a k mac trim
   have hb (a : ℕ) : (f (a+1) - (L₀).base) / ↑(a+1 : ℕ) ≤ 1 / D := by
-    rw [line_base t d z count m k mac trim hm]
-    have hu := interval_le t d z count k mac trim (a+1)
+    rw [line_base trials z count m k mac trim hm]
+    have hu := interval_le trials z count k mac trim (a+1)
     by_cases he : a+1 ≤ n-m
     · have hv : m ≤ n - (a+1) := by omega
       exact (div_nonpos_of_nonpos_of_nonneg (sub_nonpos.mpr (hu.trans (risk_anti z count k mac hv)))
@@ -590,17 +591,19 @@ private theorem slope_le (hm : m ≤ attempts t d) :
 exceeds the sum of the two separate allowances. -/
 theorem combinedShare_le (params : AlgConfig H R ℝ) (load starts : ℝ)
     (hm : m ≤ attempts t d) (hl : 0 ≤ slotExposure params t d load starts) :
-    combinedShare count (slotExposure params t d load starts) L₀ ≤
+    combinedShare count (slotExposure params t d load starts) (exposureLine t d z count m k mac trim) ≤
       blockedShare params t d load starts count m + risk m k := by
   let leg := slotExposure params t d load starts
   let hits : ℝ := count * (leg + leg)
   have hh : 0 ≤ hits := mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl)
-  change min 1 ((L₀).base + (L₀).slope * hits) ≤
+  let row := exposureLineFor (attempts t d) z count m k mac trim
+  change min 1 (row.base + row.slope * hits) ≤
     min 1 (hits / ↑(attempts t d - m + 1 : ℕ)) + risk m k
-  rw [line_base t d z count m k mac trim hm,add_comm (risk m k),← min_add_add_right]
+  unfold row
+  rw [line_base (attempts t d) z count m k mac trim hm,add_comm (risk m k),← min_add_add_right]
   refine min_le_min (le_add_of_nonneg_right (risk_nonneg z count m k mac)) (add_le_add_left ?_ _)
   rw [div_eq_inv_mul,← one_div]
-  exact mul_le_mul_of_nonneg_right (slope_le t d z count m k mac trim hm) hh
+  exact mul_le_mul_of_nonneg_right (slope_le (attempts t d) z count m k mac trim hm) hh
 
 omit pop in
 private theorem coverSlope_mono {base : ℝ} {f g : ℕ → ℝ} (h : ∀ a, f a ≤ g a) (n : ℕ) :
@@ -612,42 +615,42 @@ private theorem coverSlope_mono {base : ℝ} {f g : ℕ → ℝ} (h : ∀ a, f a
 
 private theorem combinedShare_le_of_risk (leg base : ℝ) (g : ℕ → ℝ)
     (he : (L₀).base = base)
-    (hg : ∀ a, intervalRisk count (attempts t d) z a k mac trim ≤ g a) (hl : 0 ≤ leg) :
+    (hg : ∀ a, intervalRisk count trials z a k mac trim ≤ g a) (hl : 0 ≤ leg) :
     combinedShare count leg L₀ ≤
-      combinedShare count leg ⟨base,coverSlope base g (attempts t d)⟩ := by
-  have hs : (L₀).slope ≤ coverSlope base g (attempts t d) := by
+      combinedShare count leg ⟨base,coverSlope base g trials⟩ := by
+  have hs : (L₀).slope ≤ coverSlope base g trials := by
     change coverSlope (L₀).base _ _ ≤ _
     rw [he]
     exact coverSlope_mono hg _
   let hits : ℝ := count * (leg + leg)
   change min 1 ((L₀).base + (L₀).slope * hits) ≤
-    min 1 (base + coverSlope base g (attempts t d) * hits)
+    min 1 (base + coverSlope base g trials * hits)
   exact min_le_min le_rfl (add_le_add he.le (mul_le_mul_of_nonneg_right hs
     (mul_nonneg (Nat.cast_nonneg _) (add_nonneg hl hl))))
 
 /-- Grouping intervals retains the original intercept and can only
 decrease the price per exposed slot. -/
 theorem combinedShare_le_untrimmed (leg : ℝ)
-    (hm : m ≤ attempts t d) (hl : 0 ≤ leg) :
-    combinedShare count leg L₀ ≤ combinedShare count leg (exposureLine t d z count m k mac) :=
-  combinedShare_le_of_risk t d z count m k mac trim leg
-    (exposureLine t d z count m k mac).base (fun a => risk (attempts t d - a) k)
-    ((line_base t d z count m k mac trim hm).trans (line_base t d z count m k mac none hm).symm)
-    (interval_le t d z count k mac trim) hl
+    (hm : m ≤ trials) (hl : 0 ≤ leg) :
+    combinedShare count leg L₀ ≤ combinedShare count leg (exposureLineFor trials z count m k mac) :=
+  combinedShare_le_of_risk trials z count m k mac trim leg
+    (exposureLineFor trials z count m k mac).base (fun a => risk (trials - a) k)
+    ((line_base trials z count m k mac trim hm).trans (line_base trials z count m k mac none hm).symm)
+    (interval_le trials z count k mac trim) hl
 
 /-- The earlier group calculation covers the same event as the
 sliding calculation, at every queue count. Thus the sliding calculation
 cannot raise the price per exposed slot at the same intercept. -/
 theorem combinedShare_le_grouped (b : ℕ) (leg : ℝ)
-    (hm : m ≤ attempts t d) (hl : 0 ≤ leg) :
-    combinedShare count leg (exposureLine t d z count m k mac (some b)) ≤
-      let n := attempts t d
+    (hm : m ≤ trials) (hl : 0 ≤ leg) :
+    combinedShare count leg (exposureLineFor trials z count m k mac (some b)) ≤
+      let n := trials
       let old := fun a => min (selectedRisk count z (n-a) k mac)
         (overlapRisk count n (trialRisk (.screen z mac)) a k b)
       let base := selectedRisk count z m k mac
       combinedShare count leg ⟨base,coverSlope base old n⟩ := by
-  refine combinedShare_le_of_risk t d z count m k mac (some b) leg _ _
-    (line_base t d z count m k mac (some b) hm) ?_ hl
+  refine combinedShare_le_of_risk trials z count m k mac (some b) leg _ _
+    (line_base trials z count m k mac (some b) hm) ?_ hl
   intro a
   dsimp only [intervalRisk]
   refine min_le_min le_rfl ?_
@@ -1149,18 +1152,18 @@ private theorem empty_at {p : U} {s d : ℝ} {n idx : ℕ} (hw : 0 ≤ w d)
 omit pop support in
 theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
     (hl : searchLeft dep la c kn r (.bounded τ) t ≤ l)
-    (hu : l + probeWindow tp ≤ searchRight dep la c kn r (.bounded τ) t) :
+    (hu : l + trialSpan ≤ searchRight dep la c kn r (.bounded τ) t) :
     ∃ j < slots d, (∀ q < tries d, j+q < slots d) ∧
       ∀ q : ℕ, q < tries d → l ≤ t + (atIx d j + q*w d) ∧
-        t + (atIx d j + q*w d) + w d < l + probeWindow tp := by
+        t + (atIx d j + q*w d) + w d < l + trialSpan := by
   have hl' : t - back ≤ l := by
     cases τ <;> exact (le_max_right _ _).trans hl
-  have hu' : l + probeWindow tp ≤ t + ahead := by
+  have hu' : l + trialSpan ≤ t + ahead := by
     cases τ <;> exact hu.trans (min_le_right _ _)
   rw [history_count dep la c kn τ d]
   have ha : -back ≤ l-t := by linarith only [hl']
-  have hb : l-t + probeWindow tp ≤ -back + (back + ahead) := by linarith only [hu']
-  obtain ⟨j,hj,hfit⟩ := aligned hw hf.room ha hb
+  have hb : l-t + trialSpan ≤ -back + (back + ahead) := by linarith only [hu']
+  obtain ⟨j,hj,hfit⟩ := aligned hw (hf.room.trans_le (ProbeUse.interval_ge tp (.bounded τ))) ha hb
   refine ⟨j,hj,fun q hq => ?_,fun q hq => ?_⟩
   · refine Nat.lt_succ_of_le (Nat.le_floor ((le_div_iff₀ hw).mpr ?_))
     change ((j+q : ℕ) : ℝ)*w d ≤ back + ahead
@@ -1269,8 +1272,8 @@ end Failures
 section Combined
 
 variable (d B z : ℝ) (m k : ℕ) [Fintype H]
-local notation "line" => exposureLine tp d z (slots d) m k mac trim
-local notation "testAt" a:max => exposureTest tp d z line (slots d) k a mac trim
+local notation "line" => exposureLineFor (tries d) z (slots d) m k mac trim
+local notation "testAt" a:max => exposureTestFor (tries d) z line (slots d) k a mac trim
 local notation "chance" a:max => intervalRisk (slots d) (tries d) z a (testAt a) mac trim
 local notation "badAt" a:max n:max => Set.ofPred (fun p => privateRun dep la c kn r τ screen mac d z a (testAt a) p n)
 local notation "countAt" p:max n:max => hits dep la c kn r τ screen d B p n
@@ -1323,7 +1326,7 @@ private theorem fixedPaid_bound (hd : 0 ≤ d) (hz : 0 ≤ z) {a : ℕ} (ha : a 
     privateRun_meas dep la c kn r τ screen mac d z a (testAt a) n
   have hv : ENNReal.ofReal ((line).cost a) ≤ 1 :=
     ENNReal.ofReal_one ▸ ENNReal.ofReal_le_ofReal (le_of_not_ge hw)
-  have hc := (exposureTest_spec tp d z (slots d) m k mac trim ha).2
+  have hc := (exposureTest_spec (tries d) z (slots d) m k mac trim ha).2
   simp only [fixedPaid,ite_eq_right hw,min_eq_right hv]
   rw [lintegral_add_left measurable_const,setLIntegral_const,lintegral_indicator_one hm,
     Measure.restrict_apply hm,Set.inter_comm]
@@ -1402,28 +1405,27 @@ of the row price. Both the test and the discount depend on the
 queue paths, independently of any choice by the receiver. -/
 def residualFor (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) (failure : ℕ → Prop) : ℝ≥0∞ :=
   let a := hits dep la c kn r τ screen d (min d cut) p n
-  let threshold := exposureTest tp d z (exposureLine tp d z (slots d) m k mac trim) (slots d) k a mac trim
+  let threshold := exposureTestFor (tries d) z (exposureLineFor (tries d) z (slots d) m k mac trim) (slots d) k a mac trim
   if failure (threshold+1) then 1 - creditAt dep la c kn τ mac trim d z m k a else 0
 
 def residual (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   residualFor dep la c kn r τ screen mac trim d cut z m k p n fun count =>
     otherFailures dep la c kn r p d cut z count n screen (.bounded τ) mac
 
-/-- The remaining contribution is bounded by the previous event
-at every individual frame. No event measurability is needed. -/
+/-- Compare the raised test with the fixed test on the same history
+and interval width. No event measurability is needed. -/
 theorem residual_le (d cut z : ℝ) (m k : ℕ) (p : U) (n : ℕ) :
     residual dep la c kn r τ screen mac trim d cut z m k p n ≤
-      if otherFailures dep la c kn r p d cut z (k+1) n screen .admission mac then 1 else 0 := by
-  have ht := (exposureTest_spec tp d z (slots d) m k mac trim (hits_le dep la c kn r τ screen d (min d cut) p n)).1
+      if otherFailures dep la c kn r p d cut z (k+1) n screen (.bounded τ) mac then 1 else 0 := by
+  have ht := (exposureTest_spec (tries d) z (slots d) m k mac trim (hits_le dep la c kn r τ screen d (min d cut) p n)).1
   unfold residual residualFor
   dsimp only
   split
   · next h =>
-    have hh : otherFailures dep la c kn r p d cut z (k+1) n screen .admission mac := by
+    have hh : otherFailures dep la c kn r p d cut z (k+1) n screen (.bounded τ) mac := by
       refine ⟨h.1,h.2.1,fun f hf => ?_⟩
       obtain ⟨l,o,hl,hu,hc,hobs⟩ := h.2.2 f hf
-      have hside := history_subset dep la c kn r τ ((rs p) ((cap p) n))
-      exact ⟨l,o,hside.1.trans hl,hu.trans hside.2,(Nat.succ_le_succ ht).trans hc,hobs⟩
+      exact ⟨l,o,hl,hu,(Nat.succ_le_succ ht).trans hc,hobs⟩
     rw [ite_eq_left hh]
     exact tsub_le_self
   exact zero_le
@@ -1436,8 +1438,8 @@ private theorem remaining_split {d cut z : ℝ} (m k : ℕ) (p : U) (n : ℕ)
     1 ≤ combinedPaid dep la c kn r τ screen mac trim d (min d cut) z m k p n +
       residual dep la c kn r τ screen mac trim d cut z m k p n := by
   let a := hits dep la c kn r τ screen d (min d cut) p n
-  let l := exposureLine tp d z (slots d) m k mac trim
-  let t := exposureTest tp d z l (slots d) k a mac trim
+  let l := exposureLineFor (tries d) z (slots d) m k mac trim
+  let t := exposureTestFor (tries d) z l (slots d) k a mac trim
   by_cases hw : 1 ≤ l.cost a
   · rw [combinedPaid,fixedPaid,ite_eq_left hw]
     exact le_add_right le_rfl
@@ -1463,7 +1465,7 @@ def exposureAllowance (d cut z β : ℝ) (m k pairs : ℕ) : ℝ :=
   let leg := meanPrice dep la c kn screen d B pairs
   if j₀ = i₀ then 0 else
     (pathBand Real.pi d cut pairs + dropShare cfg tp r Real.pi d cut z β) +
-    combinedShare (slots d) leg (exposureLine tp d z (slots d) m k mac trim)
+    combinedShare (slots d) leg (exposureLineFor (tries d) z (slots d) m k mac trim)
 
 include hk in
 theorem exposedPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ)
@@ -1636,7 +1638,7 @@ include hk in
 /-- Comparison with fixed-size selection on the same network.
 The right side pays the link and private allowances separately and
 charges the full indicator for the old k+1 obstruction test. -/
-theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ tries (δ j))
+theorem exposureShare_le_separate (hd : ∀ j, 0 ≤ δ j) (hm : ∀ j, m j ≤ attempts tp (δ j))
     (pairs : ℕ) :
     exposureShare dep la c kn τs δ cut z β m k pairs ≤
       ENNReal.ofReal (speakerMean fun j =>
@@ -1730,7 +1732,7 @@ def commonJitter (d cut z : ℝ) (k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ
 theorem unpaidJitter_le (d cut z : ℝ) (m k : ℕ) (b : BeaconBudget d) (p : U) (n : ℕ) :
     unpaidJitter dep la c kn r τ d cut z m k b p n ≤
       commonJitter dep la c kn r τ d cut z k b p n := by
-  have ht := (exposureTest_spec tp d z (slots d) m k b.retry.floor b.trim
+  have ht := (exposureTest_spec (tries d) z (slots d) m k b.retry.floor b.trim
     (hits_le dep la c kn r τ .storms d (min d cut) p n)).1
   unfold unpaidJitter commonJitter
   split
@@ -1792,7 +1794,7 @@ theorem beaconWindowAllowance_eq (hr : j₀ ≠ i₀) (d cut z β : ℝ) (m k pa
       pathBand Real.pi b.gate cut pairs +
         dropShare cfg tp r Real.pi d q z β +
         combinedShare (slots d) (meanPrice dep la c kn .storms d q pairs)
-          (exposureLine tp d z (slots d) m k b.retry.floor b.trim) +
+          (exposureLineFor (tries d) z (slots d) m k b.retry.floor b.trim) +
         interfaceRisk Real.pi q b.reserve b.order +
         beaconRisk Real.pi q (releaseWindow cfg tp d) b.allowance +
         failureRisk Real.pi q (releaseWindow cfg tp d) b.retry.ceiling := by
@@ -1826,7 +1828,7 @@ theorem beaconWindowAllowance_le_untrimmed (d cut z β : ℝ) (m k pairs : ℕ)
   rw [← two_mul] at hb
   have hl := nonneg_of_mul_nonneg_right hb zero_lt_two
   exact add_le_add (add_le_add (add_le_add (add_le_add le_rfl
-    (combinedShare_le_untrimmed tp d z (slots d) m k b.retry.floor b.trim _ hm hl))
+    (combinedShare_le_untrimmed (tries d) z (slots d) m k b.retry.floor b.trim _ hm hl))
     le_rfl) le_rfl) le_rfl
 
 include hk in

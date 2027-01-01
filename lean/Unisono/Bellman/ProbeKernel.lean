@@ -264,10 +264,10 @@ def delayFailures (p : U) (d cut gate room : ℝ) (count n : ℕ) (purpose : Pro
   let now := (rs p) ((unifiedWorld dep p).source.capture n)
   0 ≤ room ∧ ∀ x ∈ Set.Icc 0 room, ∃ (l : ℝ) (other : Finset ℝ),
     searchLeft dep la c kn r purpose now ≤ l ∧
-    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
+    l + purpose.interval tp ≤ searchRight dep la c kn r purpose now ∧
     count ≤ other.card ∧
     (∀ a ∈ other, ∀ b ∈ other, a < b → a + attemptSpan tp d ≤ b) ∧
-    (∀ a ∈ other, l ≤ a ∧ a + attemptSpan tp d < l + probeWindow tp ∧
+    (∀ a ∈ other, l ≤ a ∧ a + attemptSpan tp d < l + purpose.interval tp ∧
       ∃ s, a < (rs p) s ∧ (rs p) s ≤ a + attemptSpan tp d ∧
         (late i₀ j₀ s x ∨ late j₀ i₀ s (room-x)))
 

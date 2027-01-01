@@ -337,6 +337,10 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
   have hL := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le
     (span_ge dep la c kn hk hf.nonneg)
   obtain ⟨l,hl,hu,ho⟩ := ho
+  -- The generic noise test needs only the common prefix, even
+  -- when the playback history supplies a longer failed interval.
+  have hsub := add_le_add_right (purpose.interval_ge tp) l
+  have hu := hsub.trans hu
   obtain ⟨hl',hu'⟩ := search_contains dep la c kn r purpose now
   have h₁ : a ≤ l - now := by
     dsimp only [a,anchor]
@@ -372,7 +376,7 @@ theorem outage_without_extremes (hr : dep.host r ≠ dep.sender) {d : ℝ} {z : 
   have hx' : atSlot m + L < l + probeWindow tp := by dsimp only [atSlot,L]; linarith only [hhi]
   refine ⟨hx,hx',bounded_of_quiet dep la c kn p r hq (ho _ hx ?_)⟩
   change atSlot m + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hx'
-  simpa only [atSlot,now,add_assoc] using hx'
+  simpa only [atSlot,now,add_assoc] using hx'.trans_le hsub
 
 /-- The unpriced event still requires the whole outage at this deadline. -/
 def filteredFailure (purpose : ProbeUse) (d : ℝ) (z : MarkBudget ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=

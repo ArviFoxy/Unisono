@@ -2626,6 +2626,12 @@ def probeWindow (p : DerivedParams K) : K :=
   let halfWindow := sDiv p.knobs.syncWin (sAdd s1 s1)
   sMax (maxPongAge p) (sMin halfWindow p.fenceAge)
 
+/-- Playback can use any rightmost part of the active half-window
+at least as long as the header test. Only fresh headers need the
+observation interval to fit inside the fence. -/
+def playbackWindow (p : DerivedParams K) (width : K) : K :=
+  sMax (probeWindow p) (sMin (sDiv p.knobs.syncWin (sAdd s1 s1)) width)
+
 /-- A whole replay cell fits strictly inside any open probe interval. -/
 def step (p : DerivedParams K) : K := sDiv (probeWindow p) (sAdd s1 s1)
 
@@ -2874,8 +2880,11 @@ def residualCount (k steps : Nat) : Nat := k - steps
 
 /-- Pack the whole open probe interval. Alignment to a lattice fixed
 relative to capture loses at most one attempt. -/
+def attemptsIn (p : DerivedParams K) (d width : K) : Nat :=
+  AlgScalar.floorNat (sDiv width (attemptSpan p d)) - 1
+
 def attempts (p : DerivedParams K) (d : K) : Nat :=
-  AlgScalar.floorNat (sDiv (probeWindow p) (attemptSpan p d)) - 1
+  attemptsIn p d (probeWindow p)
 
 /-- Deterministic lag bound for a remote speaker. -/
 def remoteLag (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
@@ -3325,12 +3334,15 @@ def coverSlope (base : K) (risk : Nat → K) : Nat → K
 /-- m sets the intercept at the old packet allowance. N is the
 number of attempts guaranteed in any failed probe interval. The maximum
 at zero exposure avoids any reliance on numeric monotonicity. -/
-def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat)
+def exposureLineFor (n : Nat) (z : K) (slots m k : Nat)
     (floor : Option K := none) (trim : Option Nat := none) : ExposureLine K :=
-  let n := attempts p d
   let risk (a : Nat) := intervalRisk slots n z a k floor trim
   let base := sMax (selectedRisk slots z m k floor) (risk 0)
   ⟨base, coverSlope base risk n⟩
+
+def exposureLine (p : DerivedParams K) (d z : K) (slots m k : Nat)
+    (floor : Option K := none) (trim : Option Nat := none) : ExposureLine K :=
+  exposureLineFor (attempts p d) z slots m k floor trim
 
 /-- Increase the required number of other failures when the same
 price covers a stronger test. The original k is always a candidate. -/
@@ -3339,10 +3351,13 @@ def raiseTest (budget : K) (risk : Nat → K) (k : Nat) : Nat → Nat
   | j+1 => if AlgScalar.le (risk (k+j+1)) budget then k+j+1 else
       raiseTest budget risk k j
 
+def exposureTestFor (n : Nat) (z : K) (line : ExposureLine K) (slots k a : Nat)
+    (floor : Option K := none) (trim : Option Nat := none) : Nat :=
+  raiseTest (line.cost a) (fun t => intervalRisk slots n z a t floor trim) k (n - a - k)
+
 def exposureTest (p : DerivedParams K) (d z : K) (line : ExposureLine K) (slots k a : Nat)
     (floor : Option K := none) (trim : Option Nat := none) : Nat :=
-  let n := attempts p d
-  raiseTest (line.cost a) (fun t => intervalRisk slots n z a t floor trim) k (n - a - k)
+  exposureTestFor (attempts p d) z line slots k a floor trim
 
 /-- Bound on the mean combined payment for the link queues and the
 packet draws. The input is the per-direction exposure bound. -/

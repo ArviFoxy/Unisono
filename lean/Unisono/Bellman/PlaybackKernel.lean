@@ -17,13 +17,13 @@ open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 variable {H : Type} {R : Nat} [DecidableEq H]
   {K : Type} [WorldScalar K] [prior : Unisono.Spec.WorldPrior K]
 
-/-- Amount by which the sender history must precede capture. The
-rightmost probe interval in the active half only needs one extra
-probe window after subtracting the full synchronization window. -/
-def advance (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) : K :=
+/-- Amount by which the sender history must precede capture.
+Extending the probe test further into the active half requires
+moving the capture anchor earlier by the same duration. -/
+def advance (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R) (width : K) : K :=
   let e := sExp maxClockLogRateK
   sSub (sAdd (sAdd (sMul e (sDiv e cfg.rate)) (outputSyncAge cfg p r))
-    (probeWindow p)) p.knobs.syncWin
+    (playbackWindow p width)) p.knobs.syncWin
 
 /-- Latest sender reading relative to capture N frames earlier
 when the guard's timestamp error is at most b seconds. -/

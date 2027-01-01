@@ -147,8 +147,8 @@ deliveries in some open probe interval encounters an actual failed exchange. -/
 def outage (purpose : ProbeUse) (δ : ℝ) (n : ℕ) : Prop :=
   let now := rs ((W).source.capture n)
   ∃ l, searchLeft dep la c kn r purpose now ≤ l ∧
-    l + probeWindow tp ≤ searchRight dep la c kn r purpose now ∧
-    ∀ x, l ≤ x → x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + probeWindow tp →
+    l + purpose.interval tp ≤ searchRight dep la c kn r purpose now ∧
+    ∀ x, l ≤ x → x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + purpose.interval tp →
       failed dep la c kn p r δ x
 
 include hk in
@@ -233,7 +233,7 @@ theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (
     {purpose : ProbeUse} (hfew : TooSlow dep la c kn p r purpose (exchangePrice tp δ) n) :
     outage dep la c kn p r purpose δ n := by
   obtain ⟨l,hl,hu,hshort⟩ := hfew
-  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_timely dep la c hk p r hr hf ?_ hx hx' hshort⟩
+  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_observation dep la c hk p r hr hf ?_ hx hx' hshort⟩
   exact (after_prefix dep la c p r hn hl).trans_le hx
 
 section Rates

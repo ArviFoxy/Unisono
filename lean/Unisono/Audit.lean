@@ -2117,6 +2117,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.maxPongAge_eq,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.probeWindow_eq,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.probeWindow_le_half,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playbackWindow_le_half,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.ProbeUse.interval_ge,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.span_eq,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.headerLookback_le_span,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.Fits.room,
