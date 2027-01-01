@@ -493,7 +493,7 @@ private theorem initial_local (hr : dep.host r = dep.sender) (ds : List ℝ) :
   | cons => rw [initialEnergy,h0,h0]; exact min_self (0 : ℝ)
 
 omit pop support in
-private theorem initial_nonneg (ds : List ℝ) : 0 ≤ initialEnergy cfg tp r ds := by
+theorem initial_nonneg (ds : List ℝ) : 0 ≤ initialEnergy cfg tp r ds := by
   cases ds with
   | nil => rw [initialEnergy,energy_eq]; exact sq_nonneg _
   | cons =>
@@ -533,7 +533,7 @@ private theorem price_lower {d : ℝ} (hd : 0 ≤ d) : d/2 ≤ exchangePrice tp 
   linarith only [le_mul_of_one_le_left hd he,ha,hb]
 
 omit pop support in
-private theorem next_le_first_add_increment (d : ℝ) (ds : List ℝ) :
+theorem next_le_first_add_increment (d : ℝ) (ds : List ℝ) :
     ENNReal.ofReal (initialEnergy cfg tp r ds) ≤
       ENNReal.ofReal (initialEnergy cfg tp r (d::ds)) + ENNReal.ofReal (increment cfg tp r d ds) :=
   (ENNReal.ofReal_le_ofReal (sub_le_iff_le_add'.mp (le_max_right ..))).trans
@@ -1077,7 +1077,7 @@ private theorem first_span {i j : ℕ} (hij : i ≤ j)
   linarith only [hc,hd]
 
 variable (kn) (back : ℝ) in
-private theorem first_accrued (T : Time) :
+theorem first_accrued (T : Time) :
     (W).accruedFrames (firstCost dep la c kn r back p) T ≤
       ENNReal.ofReal (E * (kn.syncWin + back) + E / dep.rate) := by
   let cap := (W).source.capture

@@ -4407,20 +4407,38 @@ by h² in units of a failed history. The same N applies on every path,
 so reindexing changes the duration of a frame by a factor at most E².
 The first N frames contribute zero to the long-run average.
 
-Choose a feasible exchange deadline d. Let aⱼ be the squared clock
-radius from a timely exchange, tⱼ the RMS bound on the guard's reading
-error, and K an upper bound on the extra squared radius at the
-admission cap for every speaker. `playback_gap_rate` bounds the mean
-duration of failed histories using the static route tail, packet
-marks, queue exposure, interfaces, beacons and the remaining two-way
-delay. The first five charges and the retry screen form R. The last
-charge is J. All are evaluated on the full law.
+Choose a nonempty list of feasible exchange deadlines. At speaker j
+let aⱼᵢ be the squared clock radius for a reply meeting deadline i,
+including the clock-rate conversion. Append the squared radius at
+the admission cap as the last value. Let Δⱼᵢ = max(0, aⱼ,ᵢ₊₁ − aⱼᵢ).
+If the first test fails but the second succeeds, aⱼ₁ + Δⱼ₁ covers
+the error. Inductively, paying Δⱼᵢ for each failure reaches the
+radius of the first success or the cap if every test fails.
+Repeated or decreasing deadlines give no refund. The proof allows
+different shifts, margins and packet tests at different deadlines.
 
-    m = meanⱼ(aⱼ + K tⱼ²/h²) + K E² (max(0, R) + max(0, J))
+For a margin hᵢ, let tⱼ bound the RMS error of the guard reading.
+`playback_gap_rate` charges route exposure Rⱼᵢ for the static
+propagation tail, packet marks, queues, interfaces, beacons and
+retries. Jⱼᵢ covers the remaining two-way delay. The timestamp
+error is measured on the playback grid. Only the shifted histories
+need the E² conversion.
+
+    m = meanⱼ [aⱼ₁ + Σᵢ Δⱼᵢ (tⱼ²/hᵢ² + E² (Rⱼᵢ + Jⱼᵢ))]
     synchronization charge ≤ c.sync × (√ProbeGrid.base + √m)²
 
-The proof reserves aⱼ even when the speaker misses the frame. In that
-case the actual clock contribution is zero. If c.sync × aⱼ covers
+[`PrefixCharge`](../lean/Unisono/Bellman/ProbePrice.lean) bounds the
+accumulated cost up to each horizon by a measurable function of the
+world. For the delay term this is an integral over physical time.
+For the first replies a deterministic duration bound suffices.
+This lets the proof sum over speakers and deadlines before taking
+the expectation, even if choosing a particular reply or time inside
+a frame would present a measurability problem. The tests can share
+the same failed packets. Every finite list has zero long-run startup
+cost.
+
+The proof reserves aⱼ₁ even when the speaker misses the frame. In that
+case the actual clock contribution is zero. If c.sync × aⱼ₁ covers
 the rate needed for the previous section's M(q + b) credit for each
 speaker, `reserved_timing_bound` pays both costs on the same prefix.
 This condition can fail, for example when a local speaker has zero
@@ -4433,19 +4451,40 @@ and packet budgets are proof inputs only. `silence_le_playback` proves
 the result remains a **coarse finiteness bound**. To show positive
 savings still requires quantitative control of actual playback.
 
+[`settledBetween_le_playback`](../lean/Unisono/Bellman/ProbePlayback.lean)
+applies the timing estimate to the part of `betweenLoss` settled at
+successive handovers. It takes the smallest of the existing settled
+rate, the full cost bound and the following sum.
+
+    reservedTimingRate(m) + c.roughness × Pace.roughRate + serviceExcessRate
+
+The last term charges misses and extra skips above the compulsory
+callback cost. The inequality holds for any number of handovers per
+horizon because the settled costs telescope before taking the limit.
+`excess_le_playback` carries that estimate into the comparison with
+every admissible policy. It leaves `remainingDecisions`, including
+sender choices and the reoptimized continuation, in the comparison.
+The numerical value of the service excess is still open.
+
+The evaluator considers the entire feasible deadline grid subject
+to the reserve test. For each deadline it selects a packet test
+by mean exposure. It then works backwards, retaining the cheapest
+sequence starting at each deadline. An earlier test only needs
+the next deadline and the remaining charges. A single deadline is
+always a candidate. This search makes no claim of a best possible
+packet test or an optimal playback decision.
+
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
-`--proof-prior --limits-only` chooses a shift of 337,896 frames and
-a deadline of 91.429 ms. The Float estimate of the RMS clock allowance
-falls from 102.543 to 99.051 ms. The synchronization charge falls from
-659,341.33 to 619,280.28 cost units/s, bringing the total upper bound
-from 659,906.68 to 619,845.63. The device floor is 0.276 and the lower
-bound on silence is 47,976.01 in the same units. R and J contribute
-0.8411 and 0.0396 to the formula. The [regime calculation](#delay-and-jitter-in-a-probe-window)
-alone reduces J from 0.0549 and the upper bound from 627,229.15.
-These are upper bounds on exposure. The total reduction relative to
-the unshifted bound is 2,737.52 for Live and Smooth, 2,732.36 for
-LipSync and 1,256.82 for Monitor.
-The previous bound remains in use for Unit, Video and Stage.
+`--proof-prior --limits-only` chooses a shift of 337,896 frames.
+The previous search omitted deadlines below half the largest one.
+Including them lowers the Float upper estimate from 619,845.63 to
+612,329.54 cost units/s at 68.571 ms. Using 68.571, 74.286 and
+80.000 ms together lowers the RMS allowance from 98.374 to 98.231 ms.
+The synchronization charge is 610,179.71 and the total upper estimate
+is 610,745.06. The device floor is 0.276 and the lower bound on
+silence is 47,976.01 in the same units. Live and Smooth each save
+another 23,063.79 cost units/s from considering the 160 ms deadline.
+The other five profiles retain their previous totals.
 
 ### Counting service from request inputs
 

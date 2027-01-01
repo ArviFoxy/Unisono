@@ -46,18 +46,16 @@ def playbackRoute (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
         (interfaceRisk pi gate reserve order)) (beaconRisk pi gate width allowance))
         (failureRisk pi gate width retry.ceiling))
 
-/-- The full price increment is incurred outside the selected
-timing margin. The second moment of the actual timestamp error
-pays for these frames without a distributional assumption. -/
-def playbackFixed (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
-    (c : EvalWeights K) (pi : K) (pairs : Nat) (d b extra : K) : K :=
-  sAdd (energy cfg p r (exchangePrice p d))
-    (sMul (sDiv extra (square b)) (square (lateRms cfg p c pi pairs r)))
-
 /-- The shift preserves frame counts. A slow capture interval can
 replace a fast one, so convert duration with the clock-rate ratio. -/
 def playbackMoment (fixed extra routes delays : K) : K :=
   let e := sExp maxClockLogRateK
   sAdd fixed (sMul extra (sMul (sMul e e) (sAdd (sMax s0 routes) (sMax s0 delays))))
+
+/-- One increment of the squared radius. The timestamp error is
+measured at playback, so only failures on the earlier capture grid
+incur the clock-rate ratio. -/
+def playbackLayer (extra margin rms routes delays : K) : K :=
+  playbackMoment (sMul (sDiv extra (square margin)) (square rms)) extra routes delays
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

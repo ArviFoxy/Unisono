@@ -1809,6 +1809,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.controller_le_playback,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.silence_le_playback,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playback_losses_le,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.settledBetween_le_playback,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.excess_le_playback,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.beaconWindowPaid_rate,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.beaconWindowAllowance_eq,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.admissionOutage_le_beacons,

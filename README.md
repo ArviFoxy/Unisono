@@ -372,14 +372,17 @@ M includes silent samples and any additional skips. The evaluator
 checks this at each speaker, including warm-up, and keeps the smaller
 of the valid long-run bounds. Both still allow silence.
 
-`playback clock shift` prices the [probe history at playback](docs/theorems.md#which-probes-cover-playback).
 A receiver can still be using a clock estimate from an earlier packet.
-The proof tests the sender's history at an earlier source frame and
-pays for the risk of missing replies or playback beyond the time margin.
-It preserves the credit for unplayed frames. The evaluator tries this
-bound when the window fits and the clock allowance covers that credit
-on every speaker. It keeps the cheaper total. Both bounds still permit
-silence, and the receiver gets no extra observations.
+`playback clock shift` checks the [probe history at playback](docs/theorems.md#which-probes-cover-playback)
+with one reply deadline. `playback deadlines` can use several. A late
+reply may still meet the next deadline, so each failed test pays only
+the increase in squared clock uncertainty up to the next deadline or
+the admission cap. The proof also pays for playback beyond the time
+margin. The evaluator checks that the window fits and the clock
+allowance covers the credit for unplayed frames on every speaker.
+It keeps the cheaper total. These deadlines affect the calculation
+only. The receiver gets no extra observations. The bound still
+permits silence.
 
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited

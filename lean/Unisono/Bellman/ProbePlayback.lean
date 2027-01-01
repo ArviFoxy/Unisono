@@ -52,7 +52,6 @@ structure PlaybackPlan where
   shift : ℕ
   margin : ℝ
   deadline : ℝ
-  extra : ℝ
   packet : Fin R → ℝ
   tilt : Fin R → ℝ
   jitter : Fin R → ℝ
@@ -65,8 +64,7 @@ structure PlaybackPlan where
   packet_nonneg : ∀ j, 0 ≤ packet j
   tilt_nonneg : ∀ j, 0 ≤ tilt j
   jitter_nonneg : ∀ j, 0 ≤ jitter j
-  extra_nonneg : 0 ≤ extra
-  enough : ∀ j, premium cfg tp j deadline ≤ extra
+  admitted : exchangePrice tp deadline ≤ B
   early : ∀ j, dep.host j ≠ dep.sender →
     advance cfg tp j ≤ D * (D * ((shift : ℝ) / dep.rate))
   late : latest cfg tp shift margin ≤ kn.syncWin
@@ -227,14 +225,9 @@ private theorem duration_ratio (p : U) (i j : ℕ) :
   exact ENNReal.ofReal_le_ofReal ((frame_duration_le dep p j).trans
     (he.ge.trans (mul_le_mul_of_nonneg_left hl (by positivity))))
 
-private theorem earlier_rate (N : ℕ) (f : U → ℕ → ℝ≥0∞) :
-    longRun (fun T => ∫⁻ p, (W p).accruedFrames (earlier N f p) T ∂μ) ≤
-      ENNReal.ofReal (E * E) * longRun (fun T => ∫⁻ p, (W p).accruedFrames (f p) T ∂μ) := by
-  refine le_trans ?_ (longRun_const_mul_le ENNReal.ofReal_ne_top _)
-  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right ?_ _)
-  dsimp only
-  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
-  refine lintegral_mono fun p => ?_
+private theorem earlier_rate (N : ℕ) {f : U → ℕ → ℝ≥0∞} {x : ℝ}
+    (hf : PrefixCharge dep f x) : PrefixCharge dep (earlier N f) (E * E * x) := by
+  refine hf.scale_le (by positivity) fun T p => ?_
   unfold World.accruedFrames
   apply reindex N
   · intro i hi
@@ -305,9 +298,7 @@ private theorem route_eq (j : Fin R) :
   simp only [he,zero_add]
   rfl
 
-def routePrice := speakerMean fun j => routeAt dep la c q pairs j
-
-def delayPrice := speakerMean fun j =>
+def delayAt (j : Fin R) :=
   probeDelayRisk dep la c kn pairs j d (gateAt j) (q.jitter j) (q.packet j) (test j)
 
 private def settled (j : Fin R) (ω : U) (n : ℕ) :=
@@ -348,24 +339,28 @@ private theorem settle (j : Fin R) (p : U) (n : ℕ) :
   exact unpaidJitter_le_joint dep la c kn hk j q.deadline_pos (q.jitter_nonneg j)
     (q.packet_nonneg j) (gateAt j) none (q.intercept j) (q.quiet j) (test j) p n hs
 
+private theorem first_charge (j : Fin R) :
+    PrefixCharge dep (firstCost dep la c kn j (back)) 0 := by
+  let L := E * (kn.syncWin + (back)) + E / dep.rate
+  refine ⟨le_rfl,fun _ _ => ENNReal.ofReal L,fun _ => measurable_const,
+    fun t p => first_accrued dep la c kn p j (back) t,?_⟩
+  simp only [lintegral_const,measure_univ,mul_one]
+  simpa only [zero_mul,zero_add] using longRun_ofReal_linear_add_const_le 0 L
+
 include hk in
-/-- All propagation, private packet, queue and delay terms refer to
-the same history. The prefix until the first observation vanishes
-even when its expected duration is unbounded. -/
-theorem playback_gap_rate [Fintype H] (hR : 0 < R) :
-    frameRate dep (fun j => initialGap dep la c kn j d) ≤
-      ENNReal.ofReal (routePrice dep la c q pairs) + ENNReal.ofReal (delayPrice dep la c q pairs) := by
-  let g := fun j p n => startup dep la c kn j p n + admissionOutage dep la c kn j d p n
-  let h := fun j => windowDelay dep la c kn j d (gateAt j) (q.jitter j) (q.packet j) (test j)
-  refine (first_free dep la c kn (back) hR g).trans ?_
-  have hc := Charge.mean hR (settled_rate dep la c hk q pairs)
-  refine (Charge.split_rate (g := fun p n => (R : ℝ≥0∞)⁻¹ * ∑ j, h j p n)
-    (y := fun p n => (R : ℝ≥0∞)⁻¹ * ∑ j, g j p n) hc ?_).trans (add_le_add le_rfl ?_)
-  · intro p n
-    rw [← mul_add,← sum_add_distrib]
-    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => settle dep la c hk q j p n) zero_le
-  exact windowDelay_rate dep la c kn hk (fun _ => d) (fun j => gateAt j) q.packet q.jitter
-    hR (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget
+/-- Retain a measurable upper bound at every horizon for each
+speaker. This lets several deadlines use the same capture history
+without assuming independent failures or a measurable first reply. -/
+theorem playback_gap_rate [Fintype H] (j : Fin R) :
+    PrefixCharge dep (initialGap dep la c kn j d)
+      (routeAt dep la c q pairs j + delayAt dep la c q pairs j) := by
+  have hi := first_charge dep la c (kn := kn) j
+  have hr := PrefixCharge.ofCharge (settled_rate dep la c hk q pairs j)
+  have hd := windowDelay_charge dep la c kn hk (fun _ => d) (fun r => gateAt r) q.packet q.jitter
+    (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j
+  have h := hi.add (hr.add hd)
+  rw [zero_add] at h
+  exact h.mono fun p n => add_le_add le_rfl (settle dep la c hk q j p n)
 
 end FailureRate
 
@@ -376,127 +371,153 @@ def reserved (p : U) (j : Fin R) (n : ℕ) :=
   max (sharedWidth dep la c kn p j n) (radius cfg tp j (cost))
 
 local notation "basis" r:max => energy cfg tp r (cost)
-local notation "mult" => q.extra / q.margin^2
+local notation "plans" => List (PlaybackPlan dep la c kn)
+local notation "actual" p:max j:max n:max =>
+  ENNReal.ofReal ((E * sharedWidth dep la c kn p j n)^2)
+
+private def payment (j : Fin R) (x : ℝ) (p : U) (n : ℕ) :=
+  ENNReal.ofReal (x / q.margin^2) * ENNReal.ofReal (reading dep la c kn j p n ^ 2) +
+    ENNReal.ofReal x * (if (W p).source.capture n ≤ (W p).source.capture q.shift then 1 else 0) +
+    ENNReal.ofReal x * earlier q.shift (initialGap dep la c kn j d) p n
+
+def layerAt (j : Fin R) (x : ℝ) :=
+  playbackLayer x q.margin (lateRms cfg tp C Real.pi pairs j)
+    (routeAt dep la c q pairs j) (delayAt dep la c q pairs j)
+
+include hk in
+private theorem payment_rate [Fintype H] (j : Fin R) {x : ℝ} (hx : 0 ≤ x) :
+    PrefixCharge dep (payment dep la c q j x) (layerAt dep la c q pairs j x) := by
+  have hm := (Charge.of_sq (reading_bound dep la c hk j pairs)
+    (reading_measurable dep la c j)).scale (div_nonneg hx (sq_nonneg q.margin))
+  have hf := (prefix_free dep ((unifiedWorld_measurableWorld dep).capture q.shift)).scale hx
+  have hr := playback_gap_rate dep la c hk q pairs j
+  have hb := (earlier_rate dep q.shift hr).scale hx
+  have h := (PrefixCharge.ofCharge (hm.add hf)).add hb
+  rw [mul_zero,add_zero] at h
+  have ha := (settled_rate dep la c hk q pairs j).nonneg
+  have hd : 0 ≤ delayAt dep la c q pairs j :=
+    (windowDelay_charge dep la c kn hk (fun _ => d) (fun r => (q.budget r).gate) q.packet q.jitter
+      (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j).nonneg
+  rw [layerAt,playbackLayer,playbackMoment,maxClockLogRateK_eq]
+  change PrefixCharge dep _ (x / (q.margin * q.margin) *
+    (lateRms cfg tp C Real.pi pairs j * lateRms cfg tp C Real.pi pairs j) +
+    x * (E * E * (max 0 (routeAt dep la c q pairs j) + max 0 (delayAt dep la c q pairs j))))
+  rwa [← sq,← sq,max_eq_right ha,max_eq_right hd]
 
 omit support in
-/-- Use the ordinary price on uncovered frames too. This is what
-retains the credit for missed outputs in the final comparison. -/
-private theorem basis_nonneg (r : Fin R) : 0 ≤ basis r := by
-  rw [energy_eq dep r]
-  exact sq_nonneg _
-
-private def fixedBill (j : Fin R) (p : U) (n : ℕ) :=
-  ENNReal.ofReal (basis j) + ENNReal.ofReal (mult) * ENNReal.ofReal (reading dep la c kn j p n ^ 2) +
-    ENNReal.ofReal q.extra * (if (W p).source.capture n ≤ (W p).source.capture q.shift then 1 else 0)
+include hk in
+private theorem ordinary_eq (j : Fin R) (ds : List ℝ) :
+    initialEnergy cfg tp j (d :: ds) = basis j := by
+  rw [initialEnergy]
+  apply min_eq_right
+  rw [energy_eq,energy_eq]
+  exact pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le
+    (radius_nonneg dep la c hk j (price_nonnegative dep la c hk q.deadline_pos.le)))
+    (mul_le_mul_of_nonneg_left (radius_mono dep la c j q.admitted) (Real.exp_pos _).le) 2
 
 include hk in
-private theorem fixed_rate [Fintype H] (j : Fin R) :
-    Charge dep (fixedBill dep la c q j)
-      (playbackFixed cfg tp j C Real.pi pairs d q.margin q.extra) := by
-  have hx := (Charge.of_sq (reading_bound dep la c hk j pairs)
-    (reading_measurable dep la c j)).scale (div_nonneg q.extra_nonneg (sq_nonneg q.margin))
-  have hf := (prefix_free dep ((unifiedWorld_measurableWorld dep).capture q.shift)).scale q.extra_nonneg
-  have h := ((Charge.const (dep := dep) (basis_nonneg dep la c q j)).add hx).add hf
-  rw [mul_zero,add_zero] at h
-  change Charge dep _ (basis j + q.extra / (q.margin * q.margin) *
-    (lateRms cfg tp C Real.pi pairs j * lateRms cfg tp C Real.pi pairs j))
-  rw [← sq,← sq]
-  exact h
-
-include hk in
-private theorem reserved_le (j : Fin R) (p : U) (n : ℕ) {x : ℝ}
+private theorem actual_le (p : U) (j : Fin R) (n : ℕ) {x : ℝ}
     (h : width dep la c kn p j n ≤ radius cfg tp j x) :
-    ENNReal.ofReal ((E * reserved dep la c q p j n)^2) ≤
-      ENNReal.ofReal (max (basis j) (energy cfg tp j x)) := by
+    actual p j n ≤ ENNReal.ofReal (energy cfg tp j x) := by
   have hw := sharedWidth_mem dep la c hk p j n
-  rw [energy_eq dep j,energy_eq dep j]
-  refine ENNReal.ofReal_le_ofReal ?_
-  rw [reserved]
-  rcases le_total (sharedWidth dep la c kn p j n) (radius cfg tp j (cost)) with he|he
-  · rw [max_eq_right he]
-    exact le_max_left ..
-  rw [max_eq_left he]
-  exact le_max_of_le_right (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hw.1)
+  rw [energy_eq]
+  exact ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hw.1)
     (mul_le_mul_of_nonneg_left (hw.2.trans h) (Real.exp_pos _).le) 2)
 
 include hk in
-private theorem reserved_cap (j : Fin R) (p : U) (n : ℕ) :
-    ENNReal.ofReal ((E * reserved dep la c q p j n)^2) ≤
-      ENNReal.ofReal (basis j) + ENNReal.ofReal q.extra := by
-  refine (reserved_le dep la c hk q j p n (width_mem dep la c hk p j n).2).trans ?_
-  have h : energy cfg tp j B - basis j ≤ q.extra :=
-    (le_max_right ..).trans (q.enough j)
-  exact (ENNReal.ofReal_le_ofReal (max_le (le_add_of_nonneg_right q.extra_nonneg)
-    (sub_le_iff_le_add'.mp h))).trans ENNReal.ofReal_add_le
-
-include hk in
-private theorem frame_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) :
-    ENNReal.ofReal ((E * reserved dep la c q p j n)^2) ≤ fixedBill dep la c q j p n +
-      ENNReal.ofReal q.extra * earlier q.shift (initialGap dep la c kn j d) p n := by
+private theorem on_time_or_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) {x : ℝ} (hx : 0 ≤ x) :
+    actual p j n ≤ ENNReal.ofReal (basis j) ∨
+      ENNReal.ofReal x ≤ payment dep la c q j x p n := by
   by_cases hn : q.shift ≤ n
   · obtain ⟨i,rfl⟩ := Nat.exists_eq_add_of_le' hn
-    rw [earlier,ite_eq_left hn,Nat.add_sub_cancel]
     by_cases hb : reading dep la c kn j p (i+q.shift) ≤ q.margin
     · rcases lt_or_ge (initialGap dep la c kn j d p i) 1 with hg | hg
-      · have h := reserved_le dep la c hk q j p (i+q.shift)
-          (width_on_time dep la c hk q p j i hb hg)
-        rw [max_self] at h
-        exact le_add_right (le_add_right (le_add_right h))
-      exact (reserved_cap dep la c hk q j p _).trans (add_le_add
-        (le_add_right (le_add_right le_rfl)) (le_mul_of_one_le_right zero_le hg))
-    have hm : q.extra ≤ mult * reading dep la c kn j p (i+q.shift)^2 := by
-      have hpos := sq_pos_of_pos q.margin_pos
-      exact (div_mul_cancel₀ _ hpos.ne').ge.trans (mul_le_mul_of_nonneg_left
-        (pow_le_pow_left₀ q.margin_pos.le (le_of_not_ge hb) 2)
-        (div_nonneg q.extra_nonneg hpos.le))
-    refine (reserved_cap dep la c hk q j p _).trans (le_add_right (le_add_right (add_le_add le_rfl ?_)))
-    rw [← ENNReal.ofReal_mul (div_nonneg q.extra_nonneg (sq_nonneg _))]
-    exact ENNReal.ofReal_le_ofReal hm
-  rw [fixedBill,ite_eq_left ((W p).source.capture_strictMono.monotone (le_of_not_ge hn)),mul_one]
-  exact (reserved_cap dep la c hk q j p _).trans
-    (le_add_right (add_le_add (le_add_right le_rfl) le_rfl))
+      · exact .inl (actual_le dep la c hk p j _ (width_on_time dep la c hk q p j i hb hg))
+      right
+      rw [payment,earlier,ite_eq_left hn,Nat.add_sub_cancel]
+      exact le_add_left (le_mul_of_one_le_right zero_le hg)
+    right
+    have hpos := sq_pos_of_pos q.margin_pos
+    refine le_add_right (le_add_right ?_)
+    rw [← ENNReal.ofReal_mul (div_nonneg hx hpos.le)]
+    exact ENNReal.ofReal_le_ofReal ((div_mul_cancel₀ _ hpos.ne').ge.trans
+      (mul_le_mul_of_nonneg_left (pow_le_pow_left₀ q.margin_pos.le (le_of_not_ge hb) 2)
+        (div_nonneg hx hpos.le)))
+  right
+  rw [payment,ite_eq_left ((W p).source.capture_strictMono.monotone (le_of_not_ge hn)),mul_one]
+  exact le_add_right (le_add_left le_rfl)
 
-def fixedPrice := speakerMean fun j => playbackFixed cfg tp j C Real.pi pairs d q.margin q.extra
+private def payments (j : Fin R) : plans → U → ℕ → ℝ≥0∞
+  | [] => fun _ _ => 0
+  | a :: rest => fun p n =>
+    payment dep la c a j (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) p n +
+      payments j rest p n
 
-/-- All inputs on the right come from the prior, hardware, controller
-parameters, objective weights and explicit analysis choices. -/
-def playbackPrice := playbackMoment (fixedPrice dep la c q pairs) q.extra
-  (routePrice dep la c q pairs) (delayPrice dep la c q pairs)
+def layersAt (j : Fin R) : plans → ℝ
+  | [] => 0
+  | a :: rest => layerAt dep la c a pairs j
+      (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) + layersAt j rest
+
+include hk in
+private theorem payments_rate [Fintype H] (j : Fin R) (qs : plans) :
+    PrefixCharge dep (payments dep la c j qs) (layersAt dep la c pairs j qs) := by
+  induction qs with
+  | nil =>
+    simpa only [payments,layersAt,ENNReal.ofReal_zero] using
+      PrefixCharge.ofCharge (Charge.const (dep := dep) (le_refl (0 : ℝ)))
+  | cons a rest ih =>
+    rw [payments,layersAt]
+    exact (payment_rate dep la c hk a pairs j (le_max_left ..)).add ih
+
+include hk in
+/-- Stop at the first successful deadline. Failure pays only the
+increase to the next radius, including the final jump to the cap. -/
+private theorem frame_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) (qs : plans) :
+    actual p j n ≤ ENNReal.ofReal (initialEnergy cfg tp j (qs.map PlaybackPlan.deadline)) +
+      payments dep la c j qs p n := by
+  induction qs with
+  | nil =>
+    rw [List.map_nil,initialEnergy]
+    exact le_add_right (actual_le dep la c hk p j n (width_mem dep la c hk p j n).2)
+  | cons a rest ih =>
+    let ds := rest.map PlaybackPlan.deadline
+    have hx : 0 ≤ increment cfg tp j a.deadline ds := le_max_left ..
+    rw [List.map_cons,payments]
+    rcases on_time_or_paid dep la c hk a j p n hx with h|h
+    · rw [ordinary_eq dep la c hk a j]
+      exact le_add_right h
+    rw [← add_assoc]
+    exact ih.trans (add_le_add ((next_le_first_add_increment dep la c (kn := kn) j
+      a.deadline ds).trans (add_le_add le_rfl h)) le_rfl)
+
+variable (rest : List (PlaybackPlan dep la c kn))
+
+/-- Sum the increments per speaker before averaging. The list and
+all its tests are analysis inputs fixed before the world is drawn. -/
+def playbackPrice := speakerMean fun j =>
+  basis j + layersAt dep la c pairs j (q :: rest)
 
 include hk in
 theorem playback_moment [Fintype H] (hR : 0 < R) :
-    0 ≤ playbackPrice dep la c q pairs ∧
-      ProbeBand.widthMoment dep (reserved dep la c q) ≤ ENNReal.ofReal (playbackPrice dep la c q pairs) := by
-  let bad (p : U) (n : ℕ) := (R : ℝ≥0∞)⁻¹ * ∑ j, initialGap dep la c kn j d p n
-  let a := routePrice dep la c q pairs
-  let b := delayPrice dep la c q pairs
-  let y := fixedPrice dep la c q pairs
-  have hs := Charge.mean hR (fixed_rate dep la c hk q pairs)
-  have hy : 0 ≤ y := hs.nonneg
-  have hh : 0 ≤ max 0 a + max 0 b := add_nonneg (le_max_left ..) (le_max_left ..)
-  rw [playbackPrice,playbackMoment,maxClockLogRateK_eq]
-  change 0 ≤ y + q.extra * (E * E * (max 0 a + max 0 b)) ∧ _ ≤
-    ENNReal.ofReal (y + q.extra * (E * E * (max 0 a + max 0 b)))
-  have he := mul_nonneg q.extra_nonneg (mul_nonneg (by positivity : 0 ≤ E * E) hh)
-  refine ⟨add_nonneg hy he,?_⟩
-  rw [ENNReal.ofReal_add hy he,ENNReal.ofReal_mul q.extra_nonneg,
-    ENNReal.ofReal_mul (by positivity : 0 ≤ E * E),ENNReal.ofReal_add (le_max_left ..) (le_max_left ..)]
-  refine (Charge.split_rate (g := fun p n => ENNReal.ofReal q.extra * earlier q.shift bad p n)
-    (y := fun p n => ENNReal.ofReal ((ProbeBand.rms fun j => E * reserved dep la c q p j n)^2))
-    hs ?_).trans (add_le_add le_rfl ?_)
-  · intro p n
-    have heq : earlier q.shift bad p n = (R : ℝ≥0∞)⁻¹ * ∑ j, earlier q.shift (initialGap dep la c kn j d) p n := by
-      by_cases h : q.shift ≤ n
-      · simp only [earlier,bad,ite_eq_left h]
-      simp only [earlier,ite_eq_right h,sum_const_zero,mul_zero]
-    rw [ProbeBand.rms_sq_eq hR,heq,mul_left_comm (ENNReal.ofReal q.extra),Finset.mul_sum _ _ (ENNReal.ofReal q.extra),
-      ← mul_add,← sum_add_distrib]
-    exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => frame_paid dep la c hk q j p n) zero_le
-  refine (Charge.scale_rate (dep := dep) (earlier q.shift bad) q.extra).trans
-    (mul_le_mul_of_nonneg_left ((earlier_rate dep q.shift bad).trans
-      (mul_le_mul_of_nonneg_left ?_ zero_le)) zero_le)
-  exact (playback_gap_rate dep la c hk q pairs hR).trans (add_le_add
-    (ENNReal.ofReal_le_ofReal (le_max_right ..)) (ENNReal.ofReal_le_ofReal (le_max_right ..)))
+    0 ≤ playbackPrice dep la c q pairs rest ∧ ProbeBand.widthMoment dep (reserved dep la c q) ≤
+      ENNReal.ofReal (playbackPrice dep la c q pairs rest) := by
+  have hb (j : Fin R) : 0 ≤ basis j := by rw [energy_eq]; exact sq_nonneg _
+  have h := PrefixCharge.mean hR fun j =>
+    (PrefixCharge.ofCharge (Charge.const (dep := dep) (hb j))).add
+      (payments_rate dep la c hk pairs j (q :: rest))
+  refine ⟨h.nonneg,(h.mono (g := fun p n =>
+    ENNReal.ofReal ((ProbeBand.rms fun j => E * reserved dep la c q p j n)^2)) ?_).bound⟩
+  intro p n
+  rw [ProbeBand.rms_sq_eq hR]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+  have ht := frame_paid dep la c hk j p n (q :: rest)
+  rw [List.map_cons,ordinary_eq dep la c hk q j] at ht
+  unfold reserved
+  rcases le_total (sharedWidth dep la c kn p j n) (radius cfg tp j (cost)) with hu|hu
+  · rw [max_eq_right hu,energy_eq]
+    exact le_add_right le_rfl
+  rw [max_eq_left hu]
+  exact ht
 
 include hk in
 private theorem reserve_le (p : U) (j : Fin R) (i : ℕ) :
@@ -518,8 +539,8 @@ private theorem reserve_le (p : U) (j : Fin R) (i : ℕ) :
 end Moment
 
 section Cost
-variable [Fintype H] (pairs : ℕ)
-local notation "bill" => reservedTimingRate dep la c kn pairs (playbackPrice dep la c q pairs)
+variable [Fintype H] (pairs : ℕ) (rest : List (PlaybackPlan dep la c kn))
+local notation "bill" => reservedTimingRate dep la c kn pairs (playbackPrice dep la c q pairs rest)
 
 /-- A bound on the implemented controller. It remains a coarse
 finiteness bound even when the clock allowance improves. -/
@@ -527,21 +548,25 @@ def playbackUpper (z : ℝ) : ℝ≥0∞ :=
   min (Coverage.evaluated dep la c kn pairs z) (Coverage.jointWith dep la c kn (bill))
 
 include hk in
-theorem controller_le_playback (hR : 0 < R) {z : ℝ} (hz : 0 < z) :
-    (S).avgExpectedCost unifiedMeasure (W) la c ≤ playbackUpper dep la c q pairs z := by
-  refine le_min (Coverage.controller_le_evaluated dep la c hk pairs hR hz)
-    (Coverage.controller_le_jointWith dep la c hk hR ?_)
+private theorem playback_timing (hR : 0 < R) :
+    UnplayedTiming dep la c kn (rep) (bill) := by
   have hx := Coverage.skipShares_spec hk.speedBound_nonneg hk.speedBound_lt_one
     (unplayedRoom_bounds dep la c hk ⟨0,hR⟩).1
-  obtain ⟨hn,hm⟩ := playback_moment dep la c hk q pairs hR
+  obtain ⟨hn,hm⟩ := playback_moment dep la c hk q pairs rest hR
   exact reserved_timing_bound dep la c hk pairs hR
     (mul_nonneg (add_nonneg hx.first hx.second) c.missed.coe_nonneg)
     (fun j => energy cfg tp j (cost)) q.reserve (reserved dep la c q) hn hm (reserve_le dep la c hk q)
 
 include hk in
+theorem controller_le_playback (hR : 0 < R) {z : ℝ} (hz : 0 < z) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ playbackUpper dep la c q pairs rest z :=
+  le_min (Coverage.controller_le_evaluated dep la c hk pairs hR hz)
+    (Coverage.controller_le_jointWith dep la c hk hR (playback_timing dep la c hk q pairs rest hR))
+
+include hk in
 theorem silence_le_playback (hR : 0 < R) (z : ℝ) :
     (CodedSolution.silence : CodedSolution H R Unit).avgExpectedCost unifiedMeasure (W) la c ≤
-      playbackUpper dep la c q pairs z :=
+      playbackUpper dep la c q pairs rest z :=
   le_min (Coverage.silence_le_evaluated dep la c hk pairs hR z)
     (le_add_right (unified_silence_avgExpectedCost_le dep la c))
 
@@ -551,12 +576,52 @@ same device and network comparator as the coverage bound. -/
 theorem playback_losses_le (clip : ℝ≥0) (hR : 0 < R) {x z : ℝ} (hx : 0 < x)
     (hz : z ∈ Set.Icc (0 : ℝ) (captureCap kn.speedBound C)) :
     limsup (fun n => allLosses dep la c clip n hk (senderLoss dep la c clip n hk)) atTop ≤
-      playbackUpper dep la c q pairs x - deviceFloor dep la c kn.speedBound z pairs := by
+      playbackUpper dep la c q pairs rest x - deviceFloor dep la c kn.speedBound z pairs := by
   have h := (deviceFloor_add_allLosses_le dep la c hk clip hR hz pairs).trans
-    (controller_le_playback dep la c hk q pairs hR hx)
+    (controller_le_playback dep la c hk q pairs rest hR hx)
   exact ENNReal.le_sub_of_add_le_left
     (ne_top_of_le_ne_top ENNReal.ofReal_ne_top (((le_add_right le_rfl).trans h).trans
       ((min_le_left ..).trans ((min_le_left ..).trans (min_le_left ..))))) h
+
+/-- Joint cap on the settled part of `betweenLoss`. Retain the actual
+excess service cost when it improves on the uniform playback bound. -/
+def playbackBetween (z : ℝ) : ℝ≥0∞ :=
+  min (settledRate dep la c hk pairs) (min (playbackUpper dep la c q pairs rest z)
+    ((bill) + (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
+      serviceExcessRate dep la c (kn := kn))))
+
+/-- Every newly settled crossing, change of speed and excess miss is
+charged at most once over the entire sequence of sender handovers. -/
+theorem settledBetween_le_playback (clip : ℝ≥0) (n : ℕ → ℕ) (hR : 0 < R) {z : ℝ} (hz : 0 < z) :
+    limsup (fun j => settledBetween dep la c clip j hk true (n j)) atTop ≤
+      playbackBetween dep la c hk q pairs rest z := by
+  refine le_min (settledBetween_rate dep la c clip hk n hR pairs)
+    ((settledBetween_le_receiver dep la c clip hk n).trans (le_min ?_ ?_))
+  · refine le_trans ?_ (controller_le_playback dep la c hk q pairs rest hR hz)
+    refine limsup_le_limsup (Eventually.of_forall fun t =>
+      ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+    change receiverPrefix dep la c (kn := kn) t p ≤
+      (W p).accruedCost ((S).plays (W p) la) c t
+    rw [receiverPrefix,serviceExcess,World.accruedCost]
+    exact add_le_add le_rfl (tsub_le_self ..)
+  refine Pace.physical_add_le dep la c hk (a := (bill)) ?_
+    (serviceExcess dep la c (kn := kn))
+  obtain ⟨f,hm,hf,hr⟩ := playback_timing dep la c hk q pairs rest hR
+  exact ⟨f,hm,fun p t => (le_add_right le_rfl).trans (hf p t (capture_end dep p t)),hr⟩
+
+/-- Keep the unsettled receiver decisions, sender and continuation
+terms when comparing with any admissible network policy. -/
+theorem excess_le_playback (hR : 0 < R) {z : ℝ} (hz : 0 < z)
+    {Msg : Type} {τ : CodedSolution H R Msg} (hτ : UnifiedCompared dep la c kn.speedBound Msg τ) :
+    (S).avgExpectedCost unifiedMeasure (W) la c - τ.leastExpectedCost unifiedMeasure (W) la c ≤
+      liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+        playbackBetween dep la c hk q pairs rest z) atTop := by
+  refine (excess_le_decisions dep la c hk hτ).trans (liminf_le_liminf
+    (Eventually.of_forall fun l => ?_))
+  refine (limsup_le_limsup (Eventually.of_forall fun j =>
+    decisionLosses_le_remaining dep la c l j hk true)).trans ?_
+  exact (limsup_add_le_of_nat _ _).trans (add_le_add le_rfl
+    (settledBetween_le_playback dep la c hk q pairs rest l _ hR hz))
 
 end Cost
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

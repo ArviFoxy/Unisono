@@ -14,7 +14,7 @@ remaining charge on the receiver history.
 
 @[expose] public noncomputable section
 namespace Unisono.Solutions.Tight.Bellman.ProbeGrid
-open MeasureTheory Finset
+open MeasureTheory Finset Filter
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
@@ -148,32 +148,102 @@ end Joint
 
 variable (dep : Deployment H R)
 
-private theorem rate_mean {f : Fin R → U → ℕ → ℝ≥0∞} (hR : 0 < R)
-    (g : Fin R → U → Time → ℝ≥0∞) (v : Fin R → ℝ)
-    (hm : ∀ j, Measurable (Function.uncurry (g j)))
-    (hc : ∀ j s, 0 ≤ v j ∧ (∫⁻ p, g j p s ∂unifiedMeasure) ≤ ENNReal.ofReal (v j))
-    (hf : ∀ j p n, ∀ s ∈ Set.Ioc ((unifiedWorld dep p).source.capture n)
-      ((unifiedWorld dep p).source.capture (n+1)), f j p n ≤ g j p s) :
-    frameRate dep f ≤ ENNReal.ofReal (speakerMean v) := by
-  have hr : (0 : ℝ) < R := by exact_mod_cast hR
-  have hv : ∀ j, 0 ≤ v j := fun j => (hc j 0).1
+/-- A measurable upper bound on the accumulated cost at each horizon.
+The underlying frame test can involve an arbitrary choice of a time
+inside the capture interval. Summing the upper bounds keeps the
+expectation valid without any measurability or independence of those choices. -/
+structure PrefixCharge (f : U → ℕ → ℝ≥0∞) (x : ℝ) : Prop where
+  nonneg : 0 ≤ x
+  majorant : ∃ a : Time → U → ℝ≥0∞, (∀ t, Measurable (a t)) ∧
+    (∀ t p, (unifiedWorld dep p).accruedFrames (f p) t ≤ a t p) ∧
+    longRun (fun t => ∫⁻ p, a t p ∂unifiedMeasure) ≤ ENNReal.ofReal x
+
+namespace PrefixCharge
+variable {dep} {f g : UnifiedSpace H R → ℕ → ℝ≥0∞} {x y : ℝ}
+
+theorem ofCharge (h : Charge dep f x) : PrefixCharge dep f x :=
+  ⟨h.nonneg,_,h.meas_acc,fun _ _ => le_rfl,h.bound⟩
+
+theorem bound (h : PrefixCharge dep f x) :
+    longRun (fun t => ∫⁻ p, (unifiedWorld dep p).accruedFrames (f p) t ∂unifiedMeasure) ≤
+      ENNReal.ofReal x := by
+  obtain ⟨_,_,hle,hb⟩ := h.majorant
+  exact le_trans (limsup_le_limsup (Filter.Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono (hle t)) _)) hb
+
+theorem mono (h : PrefixCharge dep f x) (hle : ∀ p n, g p n ≤ f p n) : PrefixCharge dep g x := by
+  obtain ⟨a,hm,hf,hb⟩ := h.majorant
+  exact ⟨h.nonneg,a,hm,fun t p =>
+    ((unifiedWorld dep p).accruedFrames_mono (hle p) t).trans (hf t p),hb⟩
+
+theorem add (h : PrefixCharge dep f x) (k : PrefixCharge dep g y) :
+    PrefixCharge dep (fun p n => f p n + g p n) (x+y) := by
+  obtain ⟨a,ha,hf,hu⟩ := h.majorant
+  obtain ⟨b,hb,hg,hv⟩ := k.majorant
+  refine ⟨add_nonneg h.nonneg k.nonneg,fun t p => a t p + b t p,
+    fun t => (ha t).add (hb t),?_,?_⟩
+  · intro t p
+    have he := (unifiedWorld dep p).accruedFrames_weighted 1 1 (f p) (g p) t
+    simp only [one_mul] at he
+    exact he.ge.trans (add_le_add (hf t p) (hg t p))
+  simp_rw [lintegral_add_left (ha _)]
+  rw [ENNReal.ofReal_add h.nonneg k.nonneg]
+  exact (longRun_add_le _ _).trans (add_le_add hu hv)
+
+theorem scale_le (h : PrefixCharge dep f x) (hy : 0 ≤ y)
+    (hle : ∀ t p, (unifiedWorld dep p).accruedFrames (g p) t ≤
+      ENNReal.ofReal y * (unifiedWorld dep p).accruedFrames (f p) t) :
+    PrefixCharge dep g (y*x) := by
+  obtain ⟨a,hm,hf,hb⟩ := h.majorant
+  refine ⟨mul_nonneg hy h.nonneg,fun t p => ENNReal.ofReal y * a t p,
+    fun t => measurable_const.mul (hm t),fun t p =>
+    (hle t p).trans (mul_le_mul_of_nonneg_left (hf t p) zero_le),?_⟩
+  simp_rw [lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  rw [ENNReal.ofReal_mul hy]
+  exact (longRun_const_mul_le ENNReal.ofReal_ne_top _).trans (mul_le_mul_of_nonneg_left hb zero_le)
+
+theorem scale (h : PrefixCharge dep f x) (hy : 0 ≤ y) :
+    PrefixCharge dep (fun p n => ENNReal.ofReal y * f p n) (y*x) := by
+  refine h.scale_le hy fun t p => ?_
+  simpa only [zero_mul,add_zero] using
+    ((unifiedWorld dep p).accruedFrames_weighted (ENNReal.ofReal y) 0 (f p) (f p) t).ge
+
+theorem mean (hR : 0 < R) {b : Fin R → U → ℕ → ℝ≥0∞} {a : Fin R → ℝ}
+    (hb : ∀ j, PrefixCharge dep (b j) (a j)) :
+    PrefixCharge dep (fun p n => (R : ℝ≥0∞)⁻¹ * ∑ j, b j p n) (speakerMean a) := by
+  have hs (s : Finset (Fin R)) :
+      PrefixCharge dep (fun p n => ∑ j ∈ s, b j p n) (∑ j ∈ s, a j) := by
+    induction s using Finset.induction_on with
+    | empty =>
+      simp only [sum_empty]
+      simpa only [ENNReal.ofReal_zero] using (ofCharge (Charge.const (dep := dep) (le_refl (0 : ℝ))))
+    | @insert j s hj ih =>
+      simp only [sum_insert hj]
+      exact (hb j).add ih
+  have hp : (0 : ℝ) < R := by exact_mod_cast hR
+  have h := (hs univ).scale (inv_nonneg.mpr hp.le)
+  rw [ENNReal.ofReal_inv_of_pos hp, ENNReal.ofReal_natCast] at h
   unfold speakerMean
   rw [foldl_sum_finRange]
-  change frameRate dep f ≤ ENNReal.ofReal ((∑ j, v j) / (R : ℝ))
-  rw [div_eq_inv_mul]
-  refine rate_le_of_trueTime dep (f := fun p n => (R : ℝ≥0∞)⁻¹ * ∑ j, f j p n)
-    (mul_nonneg (inv_nonneg.mpr hr.le) (sum_nonneg fun j _ => hv j))
-    (fun p s => (R : ℝ≥0∞)⁻¹ * ∑ j, g j p s)
-    (measurable_const.mul (Finset.measurable_sum _ (fun j _ => hm j))) ?_ (fun p n s hs =>
-      mul_le_mul_right (sum_le_sum fun j _ => hf j p n s hs) _)
-  intro s
-  have h : ∀ j, Measurable fun p => g j p s :=
-    fun j => (hm j).comp (measurable_id.prodMk measurable_const)
-  rw [lintegral_const_mul _ (Finset.measurable_sum _ fun j _ => h j),
-    lintegral_finsetSum _ (fun j _ => h j), ENNReal.ofReal_mul (inv_nonneg.mpr hr.le),
-    ENNReal.ofReal_inv_of_pos hr, ENNReal.ofReal_natCast,
-    ENNReal.ofReal_sum_of_nonneg fun j _ => hv j]
-  exact mul_le_mul_right (sum_le_sum fun j _ => (hc j s).2) _
+  change PrefixCharge dep _ ((∑ j, a j) / (R : ℝ))
+  rwa [div_eq_inv_mul]
+
+private theorem of_trueTime (g : U → Time → ℝ≥0∞) (hg : Measurable (Function.uncurry g))
+    (hc : ∀ s, 0 ≤ x ∧ (∫⁻ p, g p s ∂unifiedMeasure) ≤ ENNReal.ofReal x)
+    (hf : ∀ p n, ∀ s ∈ Set.Ioc ((unifiedWorld dep p).source.capture n)
+      ((unifiedWorld dep p).source.capture (n+1)), f p n ≤ g p s) :
+    PrefixCharge dep f x := by
+  let step := Real.exp maxClockLogRate / dep.rate
+  refine ⟨(hc 0).1,fun t p => ∫⁻ s in Set.Ioc 0 (t+step), g p s,
+    fun _ => hg.lintegral_prod_right,fun t p => accrued_le_integral dep p t _ _ (hf p),?_⟩
+  refine le_trans ?_ (longRun_ofReal_linear_add_const_le x (x*step))
+  refine limsup_le_limsup (Filter.Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
+  dsimp only
+  rw [lintegral_lintegral_swap (f := g) hg.aemeasurable]
+  refine le_trans (lintegral_mono fun s => (hc s).2) ?_
+  rw [setLIntegral_const,Real.volume_Ioc,sub_zero,← ENNReal.ofReal_mul (hc 0).1,mul_add]
+
+end PrefixCharge
 
 variable (la : ℕ+) (c : Weights) (kn : TightKnobs ℝ) (hk : TightKnobsValid kn)
   (τs δ cut z β x : Fin R → ℝ) (m k : Fin R → ℕ)
@@ -194,17 +264,17 @@ def evaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
     ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
 
 include hk in
-theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
-    (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
-    frameRate dep (fun j => windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j)) ≤
-      ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j)) := by
+theorem windowDelay_charge (hd : ∀ j, 0 < δ j) (hx : ∀ j, 0 ≤ x j)
+    (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) (j : Fin R) :
+    PrefixCharge dep (windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j))
+      (probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j)) := by
   let g := fun j (p : U) (s : Time) => cappedCharge dep.sender (dep.host j) (min (cut j) (b j).gate)
     (afterBeacons (δ j) (b j).gate (b j).reserve (b j).allowance)
     (x j) (z j) (b j).retry (s - E/dep.rate - L) (s + (V + δ j)) p
-  refine rate_mean dep hR g _ (fun j => cost_meas _ _ _ _ _ _ _ measurable_fst
+  refine PrefixCharge.of_trueTime (g j) (cost_meas _ _ _ _ _ _ _ measurable_fst
     ((measurable_snd.sub measurable_const).sub measurable_const) (measurable_snd.add measurable_const))
     ?_ ?_
-  · intro j s
+  · intro s
     have he := (Real.exp_pos maxClockLogRate).le
     have hl := mul_nonneg he (span_nonneg dep la c kn hk)
     have hu := add_nonneg (mul_nonneg he hk.syncWin_pos.le) (hd j).le
@@ -217,8 +287,15 @@ theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
       (afterBeacons (δ j) (b j).gate (b j).reserve (b j).allowance) _ _ (b j).retry pairs hab (hx j) (hz j)
     rw [e] at h
     exact h
-  intro j p n s hs
+  intro p n s hs
   exact iInf_le_of_le s (iInf_le_of_le hs (joint_le ..))
+
+include hk in
+theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
+    (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
+    frameRate dep (fun j => windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j)) ≤
+      ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j)) := by
+  exact (PrefixCharge.mean hR (windowDelay_charge dep la c kn hk δ cut z x hd hx hz pairs b)).bound
 
 include hk in
 /-- The entire delay charge is a function of the law, the deployment,

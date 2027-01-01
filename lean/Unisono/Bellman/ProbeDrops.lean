@@ -473,7 +473,7 @@ theorem frame_duration_le (p : U) (n : ℕ) :
 
 /-- Each source frame occupies a disjoint interval. Only the last
 one can extend past the end of the observation horizon. -/
-private theorem accrued_le_integral (p : U) (T : Time) (f : ℕ → ℝ≥0∞) (g : Time → ℝ≥0∞)
+theorem accrued_le_integral (p : U) (T : Time) (f : ℕ → ℝ≥0∞) (g : Time → ℝ≥0∞)
     (hf : ∀ n, ∀ s ∈ Set.Ioc ((unifiedWorld dep p).source.capture n)
       ((unifiedWorld dep p).source.capture (n+1)), f n ≤ g s) :
     (unifiedWorld dep p).accruedFrames f T ≤ ∫⁻ s in Set.Ioc 0 (T+E/dep.rate), g s := by
