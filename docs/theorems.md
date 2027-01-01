@@ -2924,6 +2924,71 @@ can vary across draws. Subtracting two `clipped` fields on the same
 draw and scoring window compares those two interventions. It does
 not evaluate the policy search or the expectation at fixed handovers.
 
+#### Pricing a single change across timers
+
+On LipSync seed 2 the same late stretch of playback makes several
+proposals look profitable. Use `--proof-prior --profile LipSync --seed 2
+--runs 1 --history 0 --warm 0 --seconds 52 --drain 3 --price-epochs 1 4`.
+Each alternative changes both speakers' commands once, from 72.2 ms,
+then resumes ordinary control. Every number in the last four columns
+uses the **same 52 seconds**. Positive values mean lower weighted cost
+per speaker-second. To inspect all five costs for one row, replace the
+range with `--price-epoch N`.
+
+| Epoch | Time (s) | Proposal (ms) | Miss saving | Tracking saving | Total saving | Increment beyond waiting |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 10.042 | 115.2 | 7.57 | −41.92 | −34.62 | −34.62 |
+| 2 | 20.048 | 96.8 | 14.98 | −7.00 | 7.88 | 0.00 |
+| 3 | 30.054 | 80.0 | 13.51 | −0.16 | 13.34 | 5.54 |
+| 4 | 40.060 | 80.0 | 7.95 | −0.13 | 7.80 | 7.80 |
+
+The positive marks sum to 29.03. The best single change saves 13.34.
+Changing at epoch 2 prevents more misses than changing at epoch 3.
+Its larger delay also puts playback farther from the target, which
+costs more than those extra misses on this draw. These alternatives
+overlap, so the table gives no estimate of the effect of making
+several changes together.
+
+[The signed marks](../lean/Unisono/Bellman/ExperienceKernel.lean)
+use the full difference of the two capped playback costs. Write
+`M = c.missed × rate`, and let e be the exposure allocated to a timer.
+Clip the difference to [−eM, eM] to obtain x. An absent or unselected
+timer has x = 0. The native window takes e equal to the round duration
+divided by the scored duration. In the proof, the total exposure α
+is symbolic and e divides α by the upper bound on the number of rounds.
+The native calculation and the theorem can therefore have different
+caps. None of these caps binds in the four rows above.
+
+Scan backward from a later value v = 0. At each handover keep
+`x − min(max(0, x), v)`, then replace v by `max(v, x)`. The positive
+part of what was kept equals the increase in v. The negative part
+is unchanged. [`Learning.favorable_wait`](../lean/Unisono/Bellman/ExperienceBound.lean)
+sums those increases over the actual handovers, which can differ across
+worlds. The optional epoch filter uses the timer number observed at
+that handover. The maximum is taken separately on each world for
+pricing. The controller receives no future information.
+
+For each pair of causal continuations, the transfer term pays for
+the expected advantage left unexplained by the mark on histories
+where the alternative has positive conditional gain. It includes
+changes to future offers and playback. Withdrawing overlapping credit
+can increase this term by at most the expected credit withdrawn.
+`mismatch_wait` proves that comparison before optimizing the policies.
+`transfer_wait` carries it through both optimizations. `betweenLoss_le_wait`
+includes the other actions and the receiver debit. `replayBound_wait_le`
+shows that the full comparison, including this revised transfer and
+the receiver settlement, cannot exceed the one using separate positive
+marks.
+
+`excess_le_learning` takes the smaller of the learned and replay bounds.
+For a positive number of training worlds and horizon n > 0 seconds,
+the excess of this estimate over `remainingDecisions` is at most
+`α × ermRoundDur × M / n`. `limsup_bound_eq` proves that this excess
+vanishes at fixed α, uniformly in the choice of reference policies.
+The remaining decisions still include the transfer error. Its size
+under the full prior, the other decisions and the receiver cost must
+still be bounded to certify a small gap to the optimal comparator.
+
 #### What the receiver can predict
 
 Write M for the price of a missed sample. Fix a finite scored prefix

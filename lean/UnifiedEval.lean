@@ -4775,6 +4775,7 @@ structure Trial where
   continuationGaps : List OutputGaps
   commandSeconds : Float
   extraCommandSeconds : Float
+  laterReplays : List (Option Measured)
 
 /-- Subdivide the first block and each successive doubling at the
 requested CDF resolution. Stop at the admission price or the first
@@ -5679,7 +5680,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
       physical.protectionCounts.map (·.scale (rate cfg.capBlock)),
       physical.groups.map (·.scale (rate cfg.capBlock)), physical.rank.scale (rate cfg.capBlock)⟩,
     arrival,0,[],accounts.reverse,visit,receipt first calls,none,[],
-    commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0⟩,outputs)
+    commandSeconds / ((w.stop-w.warm)*(max 1 R).toFloat),0,[]⟩,outputs)
 
 /-- Check all observed outputs, including silence, on one device timeline. -/
 def samePlayback (xs ys : FloatArray) (n : Nat) : Bool := Id.run do
@@ -9122,9 +9123,27 @@ private def testCopies (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Floa
     repairSlots cfg more 0 (assocGet lateSent.log (.audioRetx,1) []) == required + freshSpan cfg)
     "a delayed copy needs slack, a cached block and one slot beyond the handover reserve"
 
+/-- Scan backwards, reserving later opportunities without looking at
+any future value in the sender. Keep the original order in the report. -/
+private def waitPrices (marks : List Float) : Float × List Float :=
+  marks.foldr (fun x acc =>
+    (Experience.waitValue x acc.1, Experience.incremental x acc.1 :: acc.2)) (0,[])
+
+private def checkWaitPrices (marks : List Float) (peak : Float) (xs : List Float) : Bool :=
+  let total := (xs.map (max 0)).sum
+  marks.length == xs.length && peak == marks.foldl max 0 &&
+    decide ((total-peak).abs ≤ 1e-9*(1+peak)) &&
+    (marks.zip xs).all fun (x,y) => y.isFinite && min 0 y == min 0 x && decide (y ≤ x)
+
 def selfTest (cfg : AlgConfig (Fin 3) 2 Float) (kn : TightKnobs Float) : IO Unit := do
   let check (ok : Bool) (name : String) := unless ok do throw (IO.userError name)
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
+  let marks : List Float := [7,-2,9,4,4,0]
+  let (peak,kept) := waitPrices marks
+  check (peak == 9 && kept == [0,-2,5,0,4,0] && checkWaitPrices marks peak kept &&
+    !checkWaitPrices marks peak marks && !checkWaitPrices marks peak [0,0,5,0,4,0] &&
+    waitPrices [-2,-1] == (0,[-2,-1]) && waitPrices [] == (0,[]))
+    "waiting must count a repeated gain once and preserve the full downside of each choice"
   let a := Experience.cell (1 : Float) (-1)
   let b := Experience.cell (1 : Float) 1
   let table := Experience.fit [(a,Experience.mark (1/2 : Float) 4 7), (a,-1),
@@ -9923,6 +9942,7 @@ structure Options where
   devWinHalf : Nat := 40
   traceLevels : Bool := false
   priceRequest : Option PriceRequest := none
+  priceThrough : Option Nat := none
   windows : Bool := false
   limitsOnly : Bool := false
   profile : Option String := none
@@ -9961,6 +9981,11 @@ def parseOptions (o : Options) : List String → Except String Options
   | "--limits-only" :: xs => parseOptions { o with windows := true, limitsOnly := true } xs
   | "--windows" :: xs => parseOptions { o with windows := true } xs
   | "--trace-levels" :: xs => parseOptions { o with traceLevels := true } xs
+  | "--price-epochs" :: first :: last :: xs => do
+    let some a := first.toNat? | throw "Expected a first sender epoch"
+    let some b := last.toNat? | throw "Expected a last sender epoch"
+    if a == 0 || b < a || o.priceRequest.isSome then throw "Choose one ordered positive epoch range"
+    parseOptions { o with priceRequest := some (.epoch a), priceThrough := some b } xs
   | "--price-admission" :: block :: speaker :: xs => do
     if o.priceRequest.isSome then throw "Choose only one sender decision"
     let some b := block.toNat? | throw "Expected a capture block number"
@@ -10282,12 +10307,10 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
     probeMoment := extra.probeMoment, receiverMoment := extra.receiverMoment,
     excessMoment := extra.excessMoment, senderMoment := extra.senderMoment, atCeiling := extra.atCeiling},replayed)
 
--- Keep world generation and scoring inside the task, even after optimization.
-@[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
-    (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
+private def pairedTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (world : Sample H R) (w : Window) (o : Options) (i : Nat)
+    (diagnose : Option (EvalWeights Float)) : IO Trial := do
   let extended := {w with drain := max w.drain (frameDrain cfg params)}
-  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
-    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
   let (trial,outputs) ← settleTrial cfg params world w o i false
   let timing ← match diagnose with
     | none => pure []
@@ -10308,6 +10331,29 @@ private def settleTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParam
   return {trial with
     continuation := some alt.result, continuationGaps := alt.gaps,
     extraCommandSeconds := alt.commandSeconds - trial.commandSeconds}
+
+/-- All replays branch separately from the same world. Verify that
+selecting a different event to log leaves the issued trajectory alone. -/
+@[noinline] def runTrial (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float)
+    (w : Window) (o : Options) (i : Nat) (diagnose : Option (EvalWeights Float)) : IO Trial := do
+  let extended := {w with drain := max w.drain (frameDrain cfg params)}
+  let world := sampleWorld cfg extended (o.history.getD o.warm).toFloat ⟨(o.seed+i).toUInt64⟩
+    (o.meshUs.toFloat/1000000) o.bands (AlgScalar.ofInt o.netTilt)
+  let t ← pairedTrial cfg params world w o i diagnose
+  let some last := o.priceThrough | return t
+  let some (.epoch first) := o.priceRequest | throw (IO.userError "Expected an epoch range")
+  let mut later := []
+  for j in [first+1:last+1] do
+    let alt := {o with
+      priceRequest := some (.epoch j), traceLevels := false, windows := false, scoreAs := none}
+    let u ← pairedTrial cfg params world w alt i none
+    let x := t.result.costs
+    let y := u.result.costs
+    unless x.sync == y.sync && x.latency == y.latency && x.tracking == y.tracking &&
+        x.roughness == y.roughness && x.missed == y.missed && t.result.pending == u.result.pending do
+      throw (IO.userError s!"Issued cost changed before replay at seed {o.seed+i}, epoch {j}")
+    later := u.continuation :: later
+  return {t with laterReplays := later.reverse}
 
 private structure RunningMoment where
   avg : Float := 0
@@ -11251,6 +11297,34 @@ def reportEpochFit (label : String) (train test : List EpochSample) : IO Unit :=
     s!"positivePart={avg fun x => max 0 x.gain} empiricalSignPrice={empiricalPrice}")
   IO.println "  Empirical sign prices use the training distribution. They do not certify population error."
 
+/-- A hindsight comparison among single changes. Clip both complete
+scores before limiting the gain to one round of exposure. The bounds
+on the peak include pending changes of speed on either trajectory. -/
+private def reportWaiting (label : String) (seed first : Nat)
+    (cap exposure miss : Float) (w : EvalWeights Float) (pending : Trial → Float)
+    (t : Trial) : IO Unit := do
+  let base := t.result.costs.weightedSum w
+  let charge (result : Measured) := w.roughness * pending {t with result}
+  let price (x y : Float) := Experience.mark exposure miss (clippedDifference cap x y)
+  let outcomes := (t.continuation :: t.laterReplays).map fun choice =>
+    match choice with
+    | none => (0,0,0)
+    | some u =>
+      let alt := u.costs.weightedSum w
+      (price base alt, price base (alt + charge u), price (base + charge t.result) alt)
+  let marks := outcomes.map Prod.fst
+  let (peak,xs) := waitPrices marks
+  let low := (outcomes.map (·.2.1)).foldl max 0
+  let high := (outcomes.map (·.2.2)).foldl max 0
+  unless checkWaitPrices marks peak xs && low ≤ peak && peak ≤ high && high.isFinite do
+    throw (IO.userError s!"Inconsistent waiting prices at seed {seed}")
+  for ((x,y),j) in (marks.zip xs).zipIdx first do
+    IO.println (s!"EpochWait {label} seed={seed} epoch={j} mark={x} " ++
+      s!"overlap={x-y} incremental={y}")
+  IO.println (s!"WaitPrice {label} seed={seed} first={first} last={first+t.laterReplays.length} " ++
+    s!"separate={(marks.map (max 0)).sum} peak={peak} low={low} high={high} " ++
+    s!"perSpeakerSec=true hindsight=true")
+
 /-- Signed paired differences. A missed commitment and an identical
 proposal each contribute zero. Keep all draws and use the controller's
 own five prices, even when the ordinary playback is also repriced. -/
@@ -11856,6 +11930,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
     reportFullTiming objective (o.seed+i) prices (w.stop-w.warm) t.fullTiming
   if let some request := o.priceRequest then
     reportDecision label request o.seed cfg.rate params.knobs.ermRoundDur w weights pending trials.reverse
+    if let .epoch first := request then
+      if o.priceThrough.isSome then
+        for (t,i) in trials.reverse.zipIdx do
+          reportWaiting label (o.seed+i) first (playbackRateCap weights.missed cfg.rate)
+            (params.knobs.ermRoundDur / (w.stop-w.warm)) (weights.missed*cfg.rate) weights pending t
   let avg := summarizeShifted trials 0
   if trials.all fun t => t.silenceRate > 0 then
     let clean (t : Trial) := if t.gaps.all OutputGaps.uninterrupted then (1 : Float) else 0
@@ -14955,7 +15034,7 @@ set_option maxHeartbeats 400000 in
 def main (args : List String) : IO Unit := do
   if args == ["--help"] then
     IO.println "unified-eval (--prior FILE | --proof-prior) [--runs N] [--seed N] [--warm S] [--history S] [--seconds S] [--drain S]"
-    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
+    IO.println "             [--mesh-us N] [--bands N] [--cdf-pairs N] [--net-tilt N] [--sync-risk NUM DEN] [--jitter-share NUM DEN] [--jump-refill NUM DEN] [--transit-us N] [--trace-levels] [--price-epoch N | --price-epochs FIRST LAST | --price-rise N | --price-admission B R] [--windows] [--limits-only] | --self-test"
     IO.println "--prior FILE reads a complete population law in JSON and reports playback estimates."
     IO.println "--prior FILE --limits-only evaluates timing, static propagation, queue and packet-loss bounds for that law."
     IO.println "--proof-prior selects the unmeasured historical inputs for replay."
@@ -14982,6 +15061,7 @@ def main (args : List String) : IO Unit := do
     IO.println "--price-rise N prices a common increase to held deadlines at sender timer epoch N."
     IO.println "  finiteGain clips the nominal continuation to the score window. commandExtraMs measures stored deadlines."
     IO.println "--price-epoch N replays the forecast proposal at sender timer epoch N (first completed round is 1)."
+    IO.println "--price-epochs FIRST LAST prices one change at a time on the same draw and reports the gain beyond waiting."
     IO.println "  With multiple runs, EpochFit trains on the first half and scores the second half. Positive gain favors changing."
     IO.println "--price-admission B R reverses the clock admission bit for speaker R's host at capture block B (both zero-based)."
     IO.println "  Only fresh estimates inside the horizon with an outgoing audio packet qualify. Other draws contribute zero."
@@ -15074,9 +15154,16 @@ def main (args : List String) : IO Unit := do
     let single ← IO.ofExcept (parseOptions {} ["--dev-win-half", "0"])
     unless single.devWinHalf == 0 && (parseOptions {} ["--dev-win-half", "-1"]).toOption.isNone do
       throw (IO.userError "Device window half-width must be a natural number")
+    let many ← IO.ofExcept (parseOptions {} ["--price-epochs","2","4"])
+    unless many.priceRequest == some (.epoch 2) && many.priceThrough == some 4 &&
+        (parseOptions many ["--price-epoch","3"]).toOption.isNone &&
+        (parseOptions {} ["--price-epochs","0","3"]).toOption.isNone &&
+        (parseOptions {} ["--price-epochs","3","2"]).toOption.isNone do
+      throw (IO.userError "Epoch pricing requires one inclusive ordered range")
     let paired ← IO.ofExcept (parseOptions {} ["--price-admission", "0", "1"])
     unless paired.priceRequest == some (.admission 0 1) &&
         (parseOptions paired ["--price-epoch","2"]).toOption.isNone &&
+        (parseOptions paired ["--price-epochs","1","2"]).toOption.isNone &&
         (parseOptions paired ["--price-rise","2"]).toOption.isNone &&
         (parseOptions {} ["--price-rise","0"]).toOption.isNone &&
         (parseOptions {} ["--price-rise","2"]).toOption.map Options.priceRequest == some (some (.rise 2)) &&

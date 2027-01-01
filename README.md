@@ -1565,6 +1565,28 @@ Read `altPairRmsMs` together with `altPairSeconds` since synchronization
 is scored only where speakers play together.
 Include unchanged and absent decisions with zero gain in averages.
 
+Use `--price-epochs FIRST LAST` to compare **when** to make one
+change. Both endpoints are included. Each replay starts from the
+same sampled world and changes just its own timer. For example,
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile LipSync \
+  --seed 2 --runs 1 --history 0 --warm 0 --seconds 52 --drain 3 \
+  --price-epochs 1 4
+```
+
+`EpochWait` reports a signed `mark` per speaker-second over the common
+window. It caps each playback score at the physical miss rate and
+limits the difference to one round of missed audio. `overlap` is the
+positive saving also available by waiting for a later proposal.
+`incremental` keeps the rest, including the full downside of a bad
+mark. In `WaitPrice`, `separate` adds the original positive marks and
+`peak` adds the positive increments. The latter equals the best
+single saving on that draw, including the option of doing nothing.
+`low` and `high` allow for unresolved roughness. This is a hindsight
+diagnostic. The [proof](docs/theorems.md#pricing-a-single-change-across-timers)
+retains the error of using these replays to price the live decisions.
+
 To see why a buffer change looked worthwhile, read across a row of
 `EpochPrice`. The unit is weighted cost saved per speaker per second
 of one decision round. Positive numbers favor the proposal.

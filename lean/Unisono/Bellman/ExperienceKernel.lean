@@ -29,6 +29,16 @@ def mark (exposure miss gain : K) : K :=
   let m := sMul exposure miss
   sMax (sNeg m) (sMin m gain)
 
+/-- Best single gain including the option to leave playback alone.
+The second input is the best gain from strictly later replays. -/
+def waitValue (now later : K) : K := sMax (sMax s0 now) later
+
+/-- Return the part also available later. A harmful replay keeps its
+full negative mark. These operations are for offline pricing only. -/
+def overlap (now later : K) : K := sMin (sMax s0 now) (sMax s0 later)
+
+def incremental (now later : K) : K := sSub now (overlap now later)
+
 /-- Expected loss from getting a sign wrong, bounded using the
 population mean and variance of one world's total. At a tie both
 decisions have zero regret, including when the variance is zero. -/
