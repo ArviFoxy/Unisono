@@ -573,6 +573,49 @@ private theorem fallback {n : ℕ} (a : Endpoint n) :
   rw [add_right_comm, add_right_comm (_ - _), sub_add_cancel]
   exact add_le_add (add_le_add le_rfl h₁) h₂
 
+omit [DecidableEq H] pop support in
+/-- The uncertainty set is the intersection of the old symmetric bound
+and the signed limits from the receiver. Moving the center by x changes
+its worst absolute error by exactly the distance to the midpoint. -/
+theorem recenter_max (width delta pad swing l u x : ℝ) :
+    let lo := max (-width) (l - pad - delta - swing)
+    let hi := min width (u + pad - delta + swing)
+    let a := recenter width delta pad swing (some (l,u))
+    lo ≤ hi → max |lo - x| |hi - x| = a.2 + |x - a.1| := by
+  intro lo hi a h
+  change max |lo - x| |hi - x| = (hi - lo) / (1+1) + |x - (lo + hi) / (1+1)|
+  conv_rhs => rw [abs_eq_max_neg, add_max]
+  have le : (hi - lo) / (1+1) + (x - (lo + hi) / (1+1)) = -(lo-x) := by ring
+  have ge : (hi - lo) / (1+1) + -(x - (lo + hi) / (1+1)) = hi-x := by ring
+  rw [le,ge]
+  exact le_antisymm
+    (max_le (abs_le.mpr ⟨neg_le.mp (le_max_left ..),
+      (sub_le_sub_right h _).trans (le_max_right ..)⟩)
+      (abs_le.mpr ⟨neg_le.mp ((neg_le_neg (sub_le_sub_right h _)).trans (le_max_left ..)),
+        le_max_right ..⟩))
+    (max_le_max (neg_le_abs _) (le_abs_self _))
+
+omit [DecidableEq H] pop support in
+private theorem recenter_le {width delta pad swing l u off applied : ℝ}
+    (hw : |applied - off| ≤ width) (hs : |applied - delta| ≤ swing)
+    (hl : l ≤ off + pad) (hu : off - pad ≤ u) :
+    let a := recenter width delta pad swing (some (l,u))
+    |applied - off + a.1| ≤ a.2 ∧ |a.1| + a.2 ≤ width := by
+  let lo := max (-width) (l - pad - delta - swing)
+  let hi := min width (u + pad - delta + swing)
+  obtain ⟨h₁,h₂⟩ := abs_le.mp hw
+  obtain ⟨h₃,h₄⟩ := abs_le.mp hs
+  have lx : lo ≤ off - applied := max_le (by linarith only [h₂]) (by linarith only [hl,h₄])
+  have ux : off - applied ≤ hi := le_min (by linarith only [h₁]) (by linarith only [hu,h₃])
+  have h := recenter_max width delta pad swing l u 0 (lx.trans ux)
+  simp only [sub_zero, zero_sub, abs_neg] at h
+  constructor
+  · change |applied - off + (lo + hi) / (1+1)| ≤ (hi - lo) / (1+1)
+    exact abs_le.mpr ⟨by linarith only [ux], by linarith only [lx]⟩
+  · rw [add_comm, ← h]
+    exact max_le (abs_le.mpr ⟨le_max_left .., (lx.trans ux).trans (min_le_left ..)⟩)
+      (abs_le.mpr ⟨(le_max_left ..).trans (lx.trans ux), min_le_left ..⟩)
+
 omit pop support in
 private theorem affine_error {δ slope start x length off l u pad : ℝ}
     (hx : start ≤ x) (hy : x - start ≤ length)
@@ -863,8 +906,9 @@ variable (kn) in
 /-- A readout of local events only. The request itself supplies the
 device report and local time. The preceding events supply both the
 receiver state and the two probe intercepts. -/
-def readView (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → List (AlgEvent H R ℝ) → ℝ)
-    (v : List (Event H R (AlgMsg H R ℝ × CodedSend))) : ℝ :=
+def readView {α : Type} [Zero α]
+    (bound : Fin R → ℕ → ℝ → ℝ → ℝ × ℝ → List (AlgEvent H R ℝ) → α)
+    (v : List (Event H R (AlgMsg H R ℝ × CodedSend))) : α :=
   match v.getLast? with
   | some ⟨now, .asked j outputs rep⟩ =>
     let events := v.dropLast.map toAlgEvent
@@ -894,6 +938,26 @@ def directedSlot (k : ℕ) : ℝ :=
 There is no test for actual device success in the readout. -/
 def atSlot (k : ℕ) : ℝ := fromView dep la c kn (requestView dep la c hk r k p)
 
+/-- Keep the correction signed until the midpoint has been applied.
+Its absolute value is exactly endpointClockError. -/
+def signedError {n : ℕ} (a : Endpoint n) : ℝ :=
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la h a.m
+  let now := (readAt) h (((W).speaker r).asked a.b)
+  let orig := stepAskedOrig1 cfg tp st now r (((W).speaker r).block a.b)
+    (((W).speaker r).reported a.b)
+  let sp := stepAskedSyncPair cfg h st orig
+  let est := sp.1 + sp.2 * ((a.k : ℝ) * (1 / dep.rate))
+  let t := ((W).speaker r).out a.k
+  (est - (orig + (a.k : ℝ) / dep.rate)) - ((readAt) dep.sender t - (readAt) h t)
+
+/-- Both numbers depend only on the event history through this request.
+The correction is constant over the entire block. -/
+def slotAdjustment (k : ℕ) : ℝ × ℝ :=
+  readView dep la c kn (fun j b now orig sp events =>
+    adjustment cfg tp j b now orig sp (events.foldl (update drift dep.sender) none))
+    (requestView dep la c hk r k p)
+
 theorem requestView_eq {n : ℕ} (a : Endpoint n) :
     requestView dep la c hk r a.k p =
       ((S).states (W) la a.m).views (dep.host r) ++
@@ -919,6 +983,60 @@ theorem atSlot_eq {n : ℕ} (a : Endpoint n) :
   unfold endpoint atRequest
   rw [← hcnt]
   rfl
+
+/-- The receiver's signed interval contains the correction needed at
+the selected endpoint, even across reordered probes. It also stays
+inside the previous absolute error bound, including the fallback. -/
+theorem adjustment_le {n : ℕ} (a : Endpoint n) :
+    let q := slotAdjustment dep la c hk p r a.k
+    |signedError dep la c p r a + q.1| ≤ q.2 ∧ |q.1| + q.2 ≤ atSlot dep la c hk p r a.k := by
+  let h := dep.host r
+  let st := tightHostStateAt dep la c kn (W) la h a.m
+  let now := (readAt) h (((W).speaker r).asked a.b)
+  let orig := stepAskedOrig1 cfg tp st now r (((W).speaker r).block a.b)
+    (((W).speaker r).reported a.b)
+  let sp := stepAskedSyncPair cfg h st orig
+  let band := observed dep la c kn p h dep.sender a.m drift
+  let est := sp.1 + sp.2 * ((a.k : ℝ) * (1 / dep.rate)) - (orig + (a.k : ℝ) / dep.rate)
+  let t := ((W).speaker r).out a.k
+  let off := (readAt) dep.sender t - (readAt) h t
+  let w := atSlot dep la c hk p r a.k
+  have hw : |est - off| ≤ w :=
+    (endpoint_le dep la c hk p r a).trans_eq (atSlot_eq dep la c hk p r a).symm
+  have eq : slotAdjustment dep la c hk p r a.k = adjustment cfg tp r a.b now orig sp band := by
+    have hc := ((tightSyncInv_run dep la c hk p la a.m).outRing_good r).1.trans a.next
+    dsimp only [sp, orig, now]
+    rw [slotAdjustment, requestView_eq dep la c hk p r a, readView, List.getLast?_concat,
+      List.dropLast_concat, ← hc]
+    rfl
+  let stop := now + stretch * (dep.speakerLead r + (cfg).outBlockDur r)
+  let start := ((a.b * (cfg).outBlock r : ℕ) : ℝ) / dep.rate
+  let slope := sp.2 - 1
+  let delta := sp.1 - orig + slope * start
+  have hz : |est - off + 0| ≤ w ∧ |(0 : ℝ)| + w ≤ w := by
+    rw [add_zero, abs_zero, zero_add]
+    exact ⟨hw,le_rfl⟩
+  rw [eq, adjustment]
+  dsimp only
+  rw [show radius drift cfg tp r a.b now orig sp band = w from (atSlot_eq dep la c hk p r a).symm]
+  split
+  · exact hz
+  have hv : contains drift ((readAt) h t) off band :=
+    weakens dep p (encloses_at_play dep la c hk p r a (global_rate dep p _ _))
+  cases he : band with
+  | none => exact hz
+  | some b =>
+    rw [he] at hv
+    obtain ⟨l,u⟩ := b
+    have hp : drift * (readAt) h t ≤ drift * stop :=
+      mul_le_mul_of_nonneg_left (end_read dep la c p r a) drift_nonneg
+    have hd : |est - delta| ≤ |slope| * (cfg).outBlockDur r := by
+      obtain ⟨hx,hy⟩ := block_span dep la c p r a
+      rw [show est - delta = slope * ((a.k : ℝ) / dep.rate - start) by
+        unfold est delta slope
+        ring, abs_mul, abs_of_nonneg (sub_nonneg.mpr hx)]
+      exact mul_le_mul_of_nonneg_left hy (abs_nonneg _)
+    exact recenter_le hw hd (hv.1.trans (add_le_add le_rfl hp)) ((sub_le_sub_left hp _).trans hv.2)
 
 theorem directedSlot_eq {n : ℕ} (a : Endpoint n) :
     directedSlot dep la c hk p r a.k = directedEndpoint dep la c p r a := by

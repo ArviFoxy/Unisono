@@ -109,6 +109,39 @@ private theorem physical (tOut tCap est cap raw host : ℝ) :
   rw [add_zero, add_assoc _ |raw - host|, add_comm |raw - host|] at h
   exact h
 
+omit [Fintype H] in
+private theorem physical_shift (tOut tCap est cap raw host shift : ℝ) :
+    let sender := ((W).clock dep.sender).read
+    |tOut - (tCap + (est - cap + shift))| ≤ E *
+      (|(est - raw) - (sender tOut - host) + shift| + (|cap - sender tCap| + |raw - host|) +
+       (E - 1) * |est - cap + shift|) := by
+  have h := physical dep p tOut tCap (est + shift) cap raw host
+  dsimp only at h
+  rw [add_sub_right_comm est shift cap, add_sub_right_comm est shift raw,
+    add_sub_right_comm (est - raw) shift] at h
+  exact h
+
+private theorem endpoint_shift {n : ℕ} (a : Endpoint n) (shift : ℝ) :
+    let z := atSlot dep la c hk p r a.k a.x
+    0 ≤ z ∧ z ≤ kn.maxLat + kn.lqrClampDur ∧
+    |((W).speaker r).out a.k - ((W).source.capture n + (z + shift))| ≤
+      E * (|ProbeBand.signedError dep la c p r a + shift| +
+        endpointTimestampError dep la c kn r p n a + (E - 1) * |z + shift|) := by
+  obtain ⟨b, m, he, hb, hn, _, ref, rd, tgt, hcr, _, hg⟩ :=
+    unifiedTightSolution_plays_guard dep la c kn (w := W) rfl r a.played
+  have hbeq : b = a.b := le_antisymm (block_le hb a.inBlock le_rfl) (block_le a.inBlock hb le_rfl)
+  subst hbeq
+  have hmeq : m = a.m := asked_step_eq (S) (W) la hn he a.next a.requested
+  subst hmeq
+  rw [atSlot_eq dep la c hk p r a]
+  dsimp only [endpointTimestampError, ProbeBand.signedError, tightHostStateAt]
+  rw [hcr]
+  unfold stepAskedGuard at hg
+  simp only [Bool.and_eq_true] at hg
+  refine ⟨of_decide_eq_true hg.2.1.1.1.1, of_decide_eq_true hg.2.1.1.1.2, ?_⟩
+  dsimp only [delay, positionDelay]
+  exact physical_shift dep p _ _ _ _ _ _ _
+
 /-- The regulator has already chosen the position. Its tracking
 error therefore enters the estimated delay itself. No second charge
 for the width of the timing gate is required. -/
@@ -118,20 +151,9 @@ theorem endpoint_error {n : ℕ} (a : Endpoint n) :
     |((W).speaker r).out a.k - ((W).source.capture n + z)| ≤
       E * (endpointClockError dep la c kn r p n a + endpointTimestampError dep la c kn r p n a +
         (E - 1) * |z|) := by
-  obtain ⟨b, m, he, hb, hn, _, ref, rd, tgt, hcr, _, hg⟩ :=
-    unifiedTightSolution_plays_guard dep la c kn (w := W) rfl r a.played
-  have hbeq : b = a.b := le_antisymm (block_le hb a.inBlock le_rfl) (block_le a.inBlock hb le_rfl)
-  subst hbeq
-  have hmeq : m = a.m := asked_step_eq (S) (W) la hn he a.next a.requested
-  subst hmeq
-  rw [atSlot_eq dep la c hk p r a]
-  dsimp only [endpointTimestampError, endpointClockError, tightHostStateAt]
-  rw [hcr]
-  unfold stepAskedGuard at hg
-  simp only [Bool.and_eq_true] at hg
-  refine ⟨of_decide_eq_true hg.2.1.1.1.1, of_decide_eq_true hg.2.1.1.1.2, ?_⟩
-  dsimp only [delay, positionDelay]
-  exact physical dep p _ _ _ _ _ _
+  have h := endpoint_shift dep la c hk p r a 0
+  simp only [add_zero] at h
+  exact h
 
 omit [Fintype H] in
 private theorem interpolation (k : ℕ) {x y : ℝ} (hxy : x < y) {n : ℕ} (hx : x ≤ n) (hy : (n : ℝ) ≤ y) :
@@ -150,20 +172,28 @@ private theorem interpolation (k : ℕ) {x y : ℝ} (hxy : x < y) {n : ℕ} (hx 
   rw [Nat.cast_succ, add_sub_cancel_left, mul_one_div] at h
   exact h
 
-/-- Physical delay differs from the implemented estimate by the
-probe interval, the two device errors and one interpolation step.
-There is no symmetry or independence assumption on delivery. -/
-theorem error {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
-    ∃ z u, sample dep la c hk p r n = some (z,u) ∧
+/-- Score the same right endpoint with a block adjustment. The selected
+cover and the unadjusted estimate tested by the guard stay fixed. -/
+def adjustedSample (q : ℕ → ℝ × ℝ) (n : ℕ) : Option (ℝ × ℝ) :=
+  if h : ∃ k, Covers (F r) k n then
+    let k := Nat.find h + 1
+    let z := atSlot dep la c hk p r k ((F r k).getD 0) + (q k).1
+    some (z, uncertainty dep.rate z (q k).2)
+  else none
+
+private theorem error_with (q : ℕ → ℝ × ℝ)
+    (hq : ∀ {n : ℕ} (a : Endpoint n), |ProbeBand.signedError dep la c p r a + (q a.k).1| ≤ (q a.k).2)
+    {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
+    ∃ z u, adjustedSample dep la c hk p r q n = some (z,u) ∧
       |t - (W).source.capture n - z| ≤ dev r p n + u := by
   unfold World.playTime playTime at ht
   split_ifs at ht with h
   · obtain ⟨a,ha⟩ := playedEndpoint_exists dep la c kn r p (Nat.find_spec h)
       (fun j hj => Nat.find_min h hj) (.inr rfl)
-    let z := atSlot dep la c hk p r a.k a.x
-    let u := uncertainty dep.rate z (ProbeBand.atSlot dep la c hk p r a.k)
+    let z := atSlot dep la c hk p r a.k a.x + (q a.k).1
+    let u := uncertainty dep.rate z (q a.k).2
     refine ⟨z, u, ?_, ?_⟩
-    · rw [sample,dite_eq_left h]
+    · rw [adjustedSample,dite_eq_left h]
       simp only [← ha, a.played, Option.getD_some]
       rfl
     obtain ⟨x,y,hx,hy,hxy,_,hxn,hny⟩ := Nat.find_spec h
@@ -173,9 +203,8 @@ theorem error {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
     rw [← ha] at htime ⊢
     rw [sub_sub]
     refine (abs_sub_le _ (((W).speaker r).out a.k) _).trans
-      ((add_le_add htime (endpoint_error dep la c hk p r a).2.2).trans ?_)
-    have hw := (ProbeBand.endpoint_le dep la c hk p r a).trans_eq
-      (ProbeBand.atSlot_eq dep la c hk p r a).symm
+      ((add_le_add htime (endpoint_shift dep la c hk p r a (q a.k).1).2.2).trans ?_)
+    have hw := hq a
     have hd := (endpointTimestampError_le dep la c r hk p n a).2.trans (le_abs_self _)
     unfold u uncertainty deviceRead
     rw [maxClockLogRateK_eq]
@@ -183,6 +212,27 @@ theorem error {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
       (add_le_add (add_le_add hw hd) le_rfl) (Real.exp_pos _).le)) ?_
     change P + E * (_ + _ + (E - 1) * |z|) ≤ E * _ + (E * (_ + (E - 1) * |z|) + P)
     simp only [mul_add]; exact le_of_eq (by ac_rfl)
+
+/-- Physical delay differs from the implemented estimate by the
+probe interval, the two device errors and one interpolation step.
+There is no symmetry or independence assumption on delivery. -/
+theorem error {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
+    ∃ z u, sample dep la c hk p r n = some (z,u) ∧
+      |t - (W).source.capture n - z| ≤ dev r p n + u := by
+  have h := error_with dep la c hk p r (fun k => (0, ProbeBand.atSlot dep la c hk p r k))
+    (by
+      intro i a
+      rw [add_zero]
+      exact (ProbeBand.endpoint_le dep la c hk p r a).trans_eq
+        (ProbeBand.atSlot_eq dep la c hk p r a).symm) ht
+  simpa only [sample, adjustedSample, add_zero] using h
+
+/-- The shifted uncertainty also covers the physical first crossing.
+Use the shifted delay itself in the clock stretch allowance. -/
+theorem adjusted_error {n : ℕ} {t : ℝ} (ht : (W).playTime F r n = some t) :
+    ∃ z u, adjustedSample dep la c hk p r (ProbeBand.slotAdjustment dep la c hk p r) n =
+      some (z,u) ∧ |t - (W).source.capture n - z| ≤ dev r p n + u :=
+  error_with dep la c hk p r _ (fun a => (ProbeBand.adjustment_le dep la c hk p r a).1) ht
 
 end Estimates
 
@@ -751,22 +801,89 @@ theorem sharedSpread_sq (i : ℕ) :
   simp only [mul_pow, ProbeGrid.factor, Real.sq_sqrt (ProbeGrid.syncShare_mem _).1, ← mul_sum]
   exact mul_left_comm ..
 
-private theorem shared_spread_le (hR : 0 < R) (i : ℕ) :
-    (W).syncCost F i ≤ ENNReal.ofReal ((D p i + sharedSpread dep la c hk p i)^2) := by
+omit [Fintype H] in
+private theorem common_spread_le (hR : 0 < R) (i : ℕ) (mid : ℝ) (e : Fin R → ℝ)
+    (hs : ∀ j t, (W).playTime F j i = some t →
+      |t - ((W).source.capture i + mid)| ≤ dev j p i + e j) :
+    (W).syncCost F i ≤ ENNReal.ofReal
+      ((D p i + rms fun j => ProbeGrid.factor dep la c kn p i * e j)^2) := by
   refine le_trans ?_ (ENNReal.ofReal_le_ofReal (rms_add (fun j => dev j p i)
-    (fun j => ProbeGrid.factor dep la c kn p i * (termsAt p j i).1)))
-  refine ProbeGrid.sync_le_shared _ _ i hR ((W).source.capture i + reference dep la c hk p i)
-    _ fun j t ht => ?_
-  have h := (at_play dep la c hk p j ht).1.trans (matched_le dep la c hk p j i).1.2
-  refine (mul_le_mul_of_nonneg_left h (Real.sqrt_nonneg _)).trans ?_
+    (fun j => ProbeGrid.factor dep la c kn p i * e j)))
+  refine ProbeGrid.sync_le_shared _ _ i hR ((W).source.capture i + mid) _ fun j t ht => ?_
+  refine (mul_le_mul_of_nonneg_left (hs j t ht) (Real.sqrt_nonneg _)).trans ?_
   rw [mul_add]
   have hd : 0 ≤ dev j p i := by unfold deviceRead; positivity
   exact add_le_add (mul_le_of_le_one_left hd (ProbeGrid.factor_le_one dep la c kn p i)) le_rfl
 
+local notation "adjusted" j:max => adjustedSample dep la c hk p j (ProbeBand.slotAdjustment dep la c hk p j)
+
+def adjustedCenter (i : ℕ) :=
+  center ((List.finRange R).map fun j => (adjusted j) i)
+
+def adjustedWidth (i : ℕ) (j : Fin R) :=
+  (widths (adjustedCenter dep la c hk p i) ((W).target i) ((adjusted j) i)).1
+
+/-- Each candidate price uses a common reference over the whole room.
+Take their minimum only after summing speakers on this frame. -/
+def refinedSpread (i : ℕ) : ℝ :=
+  min (sharedSpread dep la c hk p i)
+    (rms fun j => ProbeGrid.factor dep la c kn p i * adjustedWidth dep la c hk p i j)
+
+/-- The evaluator uses the listener fraction once, after comparing
+the two mean squares. Only jointly covered frames contribute. -/
+theorem refinedSpread_sq (i : ℕ) :
+    (refinedSpread dep la c hk p i)^2 =
+      ProbeGrid.syncShare R (ProbeGrid.active dep la c kn p i).card *
+        min ((spread dep la c hk p i)^2) ((rms (adjustedWidth dep la c hk p i))^2) := by
+  have sqmin (x y : ℝ) (hx : 0 ≤ x) (hy : 0 ≤ y) : (min x y)^2 = min (x^2) (y^2) := by
+    rcases le_total x y with h | h
+    · rw [min_eq_left h, min_eq_left (pow_le_pow_left₀ hx h _)]
+    · rw [min_eq_right h, min_eq_right (pow_le_pow_left₀ hy h _)]
+  rw [refinedSpread, sqmin, sharedSpread_sq, mul_min_of_nonneg _ _ (ProbeGrid.syncShare_mem _).1]
+  case hx => exact Real.sqrt_nonneg _
+  case hy => exact Real.sqrt_nonneg _
+  refine congrArg (min _) ?_
+  rw [rms_sq, rms_sq]
+  simp only [mul_pow, ProbeGrid.factor, Real.sq_sqrt (ProbeGrid.syncShare_mem _).1, ← mul_sum]
+  exact mul_left_comm ..
+
+/-- Averaging with the actual capture durations preserves the improvement.
+The synchronization term therefore has finite long-run rate even when
+the receiver's clock error and the set of covered frames are dependent. -/
+theorem refinedSpread_rate_le (hR : 0 < R) :
+    let old := accrual dep (fun ω i => (sharedSpread dep la c hk ω i)^2)
+    let new := accrual dep (fun ω i => (refinedSpread dep la c hk ω i)^2)
+    new ≤ old ∧ old ≤ spreadSq dep la c hk ∧ new ≠ ⊤ := by
+  intro old new
+  have h₁ : new ≤ old := by
+    refine accrual_mono dep fun ω i => ?_
+    rw [refinedSpread_sq, sharedSpread_sq]
+    exact mul_le_mul_of_nonneg_left (min_le_left _ _) (ProbeGrid.syncShare_mem _).1
+  have h₂ : old ≤ spreadSq dep la c hk := by
+    refine accrual_mono dep fun ω i => ?_
+    rw [sharedSpread_sq]
+    exact mul_le_of_le_one_left (sq_nonneg _) (ProbeGrid.syncShare_mem _).2
+  exact ⟨h₁,h₂,ne_top_of_le_ne_top (finite dep la c hk hR).1 (h₁.trans h₂)⟩
+
+theorem refined_spread_le (hR : 0 < R) (i : ℕ) :
+    (W).syncCost F i ≤ ENNReal.ofReal ((D p i + refinedSpread dep la c hk p i)^2) := by
+  unfold refinedSpread
+  rcases min_choice (sharedSpread dep la c hk p i)
+    (rms fun j => ProbeGrid.factor dep la c kn p i * adjustedWidth dep la c hk p i j) with h|h <;> rw [h]
+  · exact common_spread_le dep la c p hR i (reference dep la c hk p i) (fun j => (termsAt p j i).1)
+      fun j _ ht => (at_play dep la c hk p j ht).1.trans (matched_le dep la c hk p j i).1.2
+  refine common_spread_le dep la c p hR i (adjustedCenter dep la c hk p i)
+    (adjustedWidth dep la c hk p i) fun j t ht => ?_
+  obtain ⟨z,u,he,hz⟩ := adjusted_error dep la c hk p j ht
+  rw [adjustedWidth, he, ← sub_sub]
+  change _ ≤ dev j p i + (|z - adjustedCenter dep la c hk p i| + u)
+  refine (abs_sub_le _ z _).trans ((add_le_add hz le_rfl).trans_eq ?_)
+  ac_rfl
+
 /-- The receiver's estimates and uncertainty at each first crossing.
 The common center, coverage and source target are for scoring only. -/
 def readingBill (a b : ℝ) (i : ℕ) : ℝ≥0∞ :=
-  let z := readingCharges ws a b ((sharedSpread dep la c hk p i)^2)
+  let z := readingCharges ws a b ((refinedSpread dep la c hk p i)^2)
     (late dep la c hk p i) ((tracking dep la c hk p i)^2)
   ENNReal.ofReal z.1 + ENNReal.ofReal z.2.1 + ENNReal.ofReal z.2.2
 
@@ -775,7 +892,7 @@ def readingPrefix (a b : ℝ) (T : Time) (ω : UnifiedSpace H R) : ℝ≥0∞ :=
 
 private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < b) (i : ℕ) :
     bill dep la c kn p i ≤ deviceBill c a b (D p i) + readingBill dep la c hk p a b i := by
-  have hs := (shared_spread_le dep la c hk p hR i).trans (ProbeBand.split_square ha _ _)
+  have hs := (refined_spread_le dep la c hk p hR i).trans (ProbeBand.split_square ha _ _)
   have ht := (tracking_le dep la c hk p hR i).trans ((ENNReal.ofReal_le_ofReal
     (sq_cap (fun j => dev j p i) (fun j => (termsAt p j i).2.2) (fun j => (atFrame p j i).2.2)
       (fun j => (matched_le dep la c hk p j i).2.2))).trans
@@ -787,7 +904,7 @@ private theorem reading_bill_le (hR : 0 < R) {a b : ℝ} (ha : 0 < a) (hb : 0 < 
     change 0 ≤ (1 + 1/x) * 1
     positivity
   change _ = deviceBill c a b (D p i) +
-    (ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.receiverPart a 1 * (sharedSpread dep la c hk p i)^2) +
+    (ENNReal.ofReal ((c.sync : ℝ) * ProbeBand.receiverPart a 1 * (refinedSpread dep la c hk p i)^2) +
      ENNReal.ofReal ((c.latency : ℝ) * late dep la c hk p i) +
      ENNReal.ofReal ((c.tracking : ℝ) * ProbeBand.receiverPart b 1 * (tracking dep la c hk p i)^2))
   rw [mul_assoc (c.sync : ℝ), mul_assoc (c.tracking : ℝ), ENNReal.ofReal_mul c.sync.coe_nonneg,

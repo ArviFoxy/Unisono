@@ -1670,6 +1670,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.receiver_drift,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.error_le_distance,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.endpoint_le,
+    ``Unisono.Solutions.Tight.Bellman.ProbeBand.adjustment_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.covered_energy,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.directedEndpoint_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeBand.directed_energy,
@@ -1869,6 +1870,7 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Transit.probeTimingRate_le_schedule,
     ``Unisono.Solutions.Tight.Bellman.Readout.endpoint_error,
     ``Unisono.Solutions.Tight.Bellman.Readout.error,
+    ``Unisono.Solutions.Tight.Bellman.Readout.adjusted_error,
     ``Unisono.Solutions.Tight.Bellman.Readout.finite,
     ``Unisono.Solutions.Tight.Bellman.Readout.matched_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.timingRate_le_probe,
@@ -1884,6 +1886,9 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.Readout.Relative.timingRate_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.timing_bounds,
     ``Unisono.Solutions.Tight.Bellman.Readout.sharedSpread_sq,
+    ``Unisono.Solutions.Tight.Bellman.Readout.refinedSpread_sq,
+    ``Unisono.Solutions.Tight.Bellman.Readout.refinedSpread_rate_le,
+    ``Unisono.Solutions.Tight.Bellman.Readout.refined_spread_le,
     ``Unisono.Solutions.Tight.Bellman.Readout.reading_split,
     ``Unisono.Solutions.Tight.Bellman.Readout.estimation_error,
     ``Unisono.Solutions.Tight.Bellman.Readout.error_in_price,
@@ -2022,6 +2027,7 @@ run_cmd do
         throwError "{decl} embeds {literal}. Use the same population inputs as the guarded path."
     checked ← checkPopulationDeps env decl decl checked
   let anchors := parametric ++ #[
+    ``Unisono.Solutions.Tight.Bellman.ProbeBand.recenter_max,
     ``Unisono.Solutions.Tight.Bellman.Channel.logMeanOdds,
     ``Unisono.Solutions.Tight.Bellman.Channel.weightedPhaseMean,
     ``Unisono.Solutions.Tight.Bellman.Transit.Gates.longest_clip,

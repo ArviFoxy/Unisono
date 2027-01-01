@@ -2506,6 +2506,32 @@ def radius (rate : K) (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
     let delta := sAdd (sSub sp.1 orig) (sMul slope start)
     sMin cap (sAdd (distance rate l u endRead delta) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)))
 
+/-- Signed error in the receiver's affine estimate. Intersect the offset
+interval from earlier receipts with the existing symmetric error bound.
+Return the midpoint adjustment and its worst error. A missing reply
+leaves the original estimate unchanged. -/
+def recenter (width delta pad swing : K) (band : Option (K × K)) : K × K :=
+  match band with
+  | none => (s0, width)
+  | some (l, u) =>
+    let lo := sMax (sNeg width) (sSub (sSub (sSub l pad) delta) swing)
+    let hi := sMin width (sAdd (sSub (sAdd u pad) delta) swing)
+    let two := sAdd s1 s1
+    (sDiv (sAdd lo hi) two, sDiv (sSub hi lo) two)
+
+/-- One adjustment per callback. Account for clock drift through the
+last output, and for the variation of the applied affine correction
+within the block. Neither the path split nor device truth is an input. -/
+def adjustment (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (b : Nat) (now orig : K) (sp : K × K) (band : Option (K × K)) : K × K :=
+  let width := radius drift cfg p r b now orig sp band
+  if cfg.host r = cfg.sender then (s0, width) else
+  let endRead := sAdd now (sMul stretch (sAdd (cfg.speakerLead r) (cfg.outBlockDur r)))
+  let slope := sSub sp.2 s1
+  let start := sDiv (AlgScalar.ofNat (b * cfg.outBlock r)) cfg.rate
+  let delta := sAdd (sSub sp.1 orig) (sMul slope start)
+  recenter width delta (sMul drift endRead) (sMul (AlgScalar.abs slope) (cfg.outBlockDur r)) band
+
 /-- Convert a physical one-way propagation time to a lower bound
 on elapsed clock time. These path values are for analysis only. -/
 def travel (seconds : K) := sMul (sExp (sNeg maxClockLogRateK)) seconds

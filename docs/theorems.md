@@ -7796,6 +7796,41 @@ divides by R². [`Readout.sharedSpread_sq`](../lean/Unisono/Bellman/Readout.lean
 uses h to apply this inequality. A solo frame has no pair to
 synchronize and still pays latency and tracking.
 
+There is a second estimate of the same delay. The receiver can
+compute it once per callback using two running extrema from
+[locally received packets](#pricing-the-receivers-clock-correction).
+Let [l, u] be the resulting interval for the sender clock minus
+the receiver clock, widened for drift through the last output.
+At the start of the block the applied correction is δ. Its change
+within the block is at most v. If the previous absolute error bound
+is r, the possible correction to add lies in the intersection
+
+    lo = max(−r, l − δ − v)
+    hi = min( r, u − δ + v)
+    x = (lo + hi)/2
+    q = (hi − lo)/2.
+
+Without a reply use x = 0 and q = r.
+[`ProbeBand.adjustment_le`](../lean/Unisono/Bellman/ClockBand.lean)
+proves containment and |x| + q ≤ r on every played endpoint.
+For any candidate adjustment y, the worst error over this interval
+is q + |y − x| by `recenter_max`. The midpoint minimizes that
+worst case. A posterior mean would also use the probabilities
+within the interval. The endpoints need not be equally likely.
+
+[`Readout.adjusted_error`](../lean/Unisono/Bellman/Readout.lean)
+bounds the physical delay error around z + x, using q and the
+clock stretch of the adjusted estimate. Recompute m and S for
+the adjusted readings. Compare the **room averages** of S from
+the two estimates on each frame and take the smaller one.
+Each calculation uses a single common center for the room.
+Latency and tracking retain the original reading. The proof
+accounts for device error separately in both calculations.
+`refinedSpread_sq` gives the per-frame formula and
+`refinedSpread_rate_le` bounds its full-prior long-run rate
+by the previous finite rate. Neither the controller nor the
+scoring of playback changes.
+
 Average over **all** speakers, then sum with capture durations over
 the prefix. Write Sₜ, Aₜ and Tₜ for these totals. Only the proof
 and the offline evaluator use the common mean, eventual coverage
@@ -7879,9 +7914,9 @@ a known precision.
 | Profile | Runs with silence | Silent slots / 9,215,967 | Silent fraction | Extra skips | Mean due/s | Maximum due/s |
 |---|---:|---:|---:|---:|---:|---:|
 | LipSync | 5/8 | 265,890 | 2.885% | 276 | 0 | 0 |
-| Monitor | 8/8 | 311,318 | 3.378% | 12 | 224.88 | 1,189.63 |
+| Monitor | 8/8 | 311,318 | 3.378% | 12 | 223.96 | 1,189.28 |
 | Video | 7/8 | 300,137 | 3.257% | 11 | 0 | 0 |
-| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,459.89 | 6,743.13 |
+| Stage | 8/8 | 348,876 | 3.786% | 22 | 2,458.70 | 6,742.12 |
 
 Each profile reuses the same eight worlds. The denominator pools
 both speakers over those worlds. Seed 0 contributes most of the
@@ -7899,7 +7934,7 @@ Here `SlotChoice` found no single replacement that would have turned
 a silent slot into a play with zero misses given the preceding state.
 This leaves open whether earlier buffering or transmission decisions
 could have prevented the gap. Both routes were already charged in
-full. Playback earned 36,980.52 units/s of credit against 570.55
+full. Playback earned 36,980.52 units/s of credit against 547.69
 units/s of timing charges, leaving zero due even on this poor draw.
 
 The listener count matters in the tails. Repeat the warmed run with
@@ -7939,6 +7974,22 @@ RMS separation at 8.736 ms despite playing every slot. That draw
 also had the largest `GuardProbes.guardedMs2` at 22.030 ms². Only
 two draws had positive guarded energy and its mean was 0.356 ms².
 This sample gives no upper bound on the full-prior mean.
+
+The same 64 draws test the [midpoint adjustment](#paying-for-timing-from-receiver-estimates).
+`ClockMidpoint` reports the squared error in the predicted **difference**
+between speakers on their original first covers. It weights by capture
+duration and divides by the window length and R², like synchronization.
+The interval midpoint reduced this error on 24 draws and increased
+it on 40. The mean rose from 0.54239 to 0.58021 ms². Excluding seed
+16, it rose from 0.25239 to 0.27498 ms². This gives no evidence for
+switching the playback controller to the midpoint.
+
+Using the smaller of the two bounds per frame reduced the receiver
+part of the synchronization charge on every draw. Its mean fell from
+2,378.74 to 2,138.78 units/s. At the 148.57 ms deadline and gate 2/7,
+the unpaid charge was already zero on all 64 draws. The reduction
+increased spare credit at that setting. It leaves the actual scores
+and the coarse analytic upper bound unchanged.
 
 The [playback comparison](#changing-the-playback-history) partitions
 the same 84,291 misses, including the 63 additional source skips.

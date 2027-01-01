@@ -1036,6 +1036,15 @@ those three charges. `ReadingBalance` combines them with delivery
 and playback credit on the same draw. They are proof allowances.
 Read `Playback` and `OutputGaps` for the actual score and silent slots.
 
+`ClockMidpoint` checks how much the receiver can infer from timestamps
+it has already received. `originalMs2` and `adjustedMs2` measure the
+squared error in the predicted difference between speakers on the
+same played frames, with the synchronization objective’s normalization.
+`oldSync` and `newSync` give the corresponding proof charges per second.
+The proof takes the smaller room charge on each frame. A smaller
+worst-case charge can coincide with a less accurate prediction on
+a given draw. The controller still uses its original estimate.
+
 On the default proof grid all eight profiles have a positive
 `reading budget` somewhere. This budget must still cover the unpaid
 cost after credit under the full prior. The earlier `joint budget`
