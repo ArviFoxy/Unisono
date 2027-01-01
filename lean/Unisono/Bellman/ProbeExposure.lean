@@ -478,7 +478,7 @@ local notation "back" => historyBack tp τ
 local notation "ahead" => historyAhead cfg tp τ
 
 omit pop support in
-private theorem history_subset (t : ℝ) :
+theorem history_subset (t : ℝ) :
     searchLeft dep la c kn r .admission t ≤ searchLeft dep la c kn r (historyUse τ) t ∧
     searchRight dep la c kn r (historyUse τ) t ≤ searchRight dep la c kn r .admission t := by
   cases τ with

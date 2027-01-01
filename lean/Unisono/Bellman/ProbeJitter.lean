@@ -147,11 +147,11 @@ def jointDelay (i j : H) (a b : Time) (gate room x z : ℝ) (test : RetryScreen 
       delayEnvelope j i a b x z (test.backoff z) p)
 
 include hk in
-theorem joint_of_failures (p : U) {n count : ℕ} {a b d cut x z τ : ℝ}
+theorem joint_of_failures (p : U) {n count : ℕ} {a b d cut x z : ℝ} {τ : Option ℝ}
     (hd : 0 < d) (hx : 0 ≤ x) (hz : 0 ≤ z) (budget : BeaconBudget d)
     (ha : a ≤ (W p).source.capture n - L) (hb : (W p).source.capture n + (V+d) ≤ b)
     (hc : 0 < count)
-    (h : jitterFailures dep la c kn r p d cut z budget count n (.handover τ)) :
+    (h : jitterFailures dep la c kn r p d cut z budget count n (historyUse τ)) :
     jointDelay i₀ j₀ a b (min cut budget.gate)
       (afterBeacons d budget.gate budget.reserve budget.allowance) x z budget.retry p := by
   let rt := baseRtt (θ p) i₀ j₀
@@ -170,7 +170,7 @@ theorem joint_of_failures (p : U) {n count : ℕ} {a b d cut x z τ : ℝ}
   obtain ⟨l,other,hl,hu,hn,_,hs⟩ := h.2.2.2 forward he
   obtain ⟨slot,hm⟩ := card_pos.mp (hc.trans_le hn)
   obtain ⟨hs₁,hs₂,s,hs₃,hs₄,late⟩ := hs slot hm
-  have hsub := handover_subset dep la c kn r τ
+  have hsub := history_subset dep la c kn r τ
   obtain ⟨low,high⟩ := send_bounds dep la c kn hk r p (n := n) (t := s)
     ((hsub _).1.trans (hl.trans (hs₁.trans hs₃.le)))
     (hs₄.trans (hs₂.le.trans (hu.trans (hsub _).2)))
@@ -186,13 +186,13 @@ include hk in
 most one sample at the slowest capture rate, even when the sampling
 clock and network select the same history. -/
 theorem unpaidJitter_le_joint {d x z : ℝ} (hd : 0 < d) (hx : 0 ≤ x) (hz : 0 ≤ z)
-    (cut τ : ℝ) (m k : ℕ) (budget : BeaconBudget d) (p : U) (n : ℕ) {s : Time}
+    (cut : ℝ) (τ : Option ℝ) (m k : ℕ) (budget : BeaconBudget d) (p : U) (n : ℕ) {s : Time}
     (hs : s ∈ Set.Ioc ((W p).source.capture n) ((W p).source.capture (n+1))) :
-    unpaidJitter dep la c kn r (some τ) d cut z m k budget p n ≤
+    unpaidJitter dep la c kn r τ d cut z m k budget p n ≤
       if jointDelay i₀ j₀ (s-E/dep.rate-L) (s+(V+d)) (min cut budget.gate)
         (afterBeacons d budget.gate budget.reserve budget.allowance) x z budget.retry p
       then 1 else 0 := by
-  refine (unpaidJitter_le dep la c kn r (some τ) d cut z m k budget p n).trans ?_
+  refine (unpaidJitter_le dep la c kn r τ d cut z m k budget p n).trans ?_
   unfold commonJitter
   split
   · next h =>
@@ -233,7 +233,7 @@ theorem beaconShare_le_window (hd : ∀ j, 0 < δ j) (hx : ∀ j, 0 ≤ x j)
   refine add_le_add le_rfl (frameRate_mono dep fun j p n => ?_)
   refine le_iInf fun s => le_iInf fun hs => ?_
   have h := unpaidJitter_le_joint dep la c kn hk j (hd j) (hx j) (hz j)
-    (min (cut j) (b j).gate) (τs j) (m j) (k j) (b j) p n hs
+    (min (cut j) (b j).gate) (some (τs j)) (m j) (k j) (b j) p n hs
   rwa [min_assoc,min_self] at h
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

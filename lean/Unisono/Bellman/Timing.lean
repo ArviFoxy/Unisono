@@ -94,7 +94,7 @@ private theorem seconds_eq : G = Real.exp maxClockLogRate * guardLatency tp := b
 
 omit [DecidableEq H] pop support in
 include hk in
-private theorem seconds_pos : 0 < G := by
+theorem seconds_pos : 0 < G := by
   rw [seconds_eq]
   exact mul_pos (Real.exp_pos _) (guard_pos dep la c hk)
 
@@ -154,7 +154,7 @@ theorem selected_measurable [Fintype H] (n : ℕ) :
 
 /-- Retain the skip reserve even on excluded routes. Played endpoints
 must lie inside the gate, where the directional deduction applies. -/
-private def retainedClock (i : H) (s z gate : ℝ) (ω : UnifiedSpace H R) : ℝ :=
+def retainedClock (i : H) (s z gate : ℝ) (ω : UnifiedSpace H R) : ℝ :=
   s - min (s-z) (effectiveCredit dep i (s-z) gate ω)
 
 omit support in
@@ -217,7 +217,7 @@ private theorem reserve_bounds : reserve ∈ Set.Icc 0 (fixed) := by
 variable (kn) in
 /-- Convert a clock allowance into a physical error at a frame. A
 zero fixed allowance leaves drift and the two device errors. -/
-private def errorAt (z : UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
+def errorAt (z : UnifiedSpace H R → ℝ) (p : UnifiedSpace H R) (n : ℕ) : ℝ :=
   Real.exp maxClockLogRate * |timingEnvelope dep la c kn r 1 z p n|
 
 include hk in
@@ -239,14 +239,14 @@ private theorem errorAt_measurable [Fintype H] {z : UnifiedSpace H R → ℝ}
       (measurable_const.mul (selected_measurable dep la c r n)))))
 
 variable (kn) in
-private def reading := errorAt dep la c kn r (retained)
+def reading := errorAt dep la c kn r (retained)
 
 variable (pairs : ℕ)
 local notation "X" => reading dep la c kn
 local notation "E" => lateRms cfg tp C Real.pi pairs
 
 include hk in
-private theorem reading_bound : FrameBound dep (X r) (E r) := by
+theorem reading_bound : FrameBound dep (X r) (E r) := by
   obtain ⟨hz, hs⟩ := reserve_bounds dep la c hk r
   have hi : 0 < (fixed) - (reserve) → dep.sender ≠ dep.host r := by
     intro hp he
@@ -261,7 +261,7 @@ private theorem reading_bound : FrameBound dep (X r) (E r) := by
   exact errorAt_bound dep la c hk r
     (retainedClock_measurable dep (dep.host r) (fixed) (reserve) (rttGate)) hf
 
-private theorem reading_measurable [Fintype H] (n : ℕ) : Measurable fun ω => X r ω n :=
+theorem reading_measurable [Fintype H] (n : ℕ) : Measurable fun ω => X r ω n :=
   errorAt_measurable dep la c r
     (retainedClock_measurable dep (dep.host r) (fixed) (reserve) (rttGate)) n
 
@@ -306,6 +306,16 @@ private theorem endpoint_reading (n : ℕ) (a : PlayedEndpoint (S) (W) la r n) :
     exact sub_le_sub_left (min_le_right ..) _)).2
   rw [one_mul] at h
   exact mul_le_mul_of_nonneg_left (h.trans (le_abs_self _)) (Real.exp_pos _).le
+
+include hk in
+/-- The latency guard applies to either sample covering a frame,
+including the timestamp errors of the actual selected request. -/
+theorem output_delay_le (i : ℕ) (a : PlayedEndpoint (S) (W) la r i) :
+    ((W).speaker r).out a.k - (W).source.capture i ≤ G + X r p i := by
+  have he := endpoint_le dep la c hk r p i a
+  rw [mul_add] at he
+  rw [seconds_eq]
+  exact he.trans (add_le_add le_rfl (endpoint_reading dep la c hk r p i a))
 
 variable (kn) in
 private def coversRead (i : ℕ) (x : ℝ) : Prop :=
@@ -2609,12 +2619,10 @@ theorem splitTiming_bounds (hR : 0 < R) {a : ℝ} (ha : 0 < a) :
   rw [he]
   exact (unifiedWorld dep ω).accruedFrames_mono (hs ω) T
 
-include hk in
-/-- At any common price below every speaker’s unused timing allowance,
-charge for unplayed frames and actual timing on the same prefix.
-The choice of sync center is common to the entire group. -/
-theorem unplayed_timing_bound (hR : 0 < R) {rep : ℝ} (hr : 0 ≤ rep)
-    (hrep : ∀ j, playbackRateCap rep dep.rate ≤ timingBase cfg tp C j) :
+variable (kn) in
+/-- One prefix price covers both timing and a specified amount for
+each source frame the receiver never plays. -/
+def UnplayedTiming (rep : ℝ) (limit : ℝ≥0∞) : Prop :=
     ∃ billFn : Time → UnifiedSpace H R → ℝ≥0∞,
     (∀ T, Measurable (billFn T)) ∧
     (∀ (ω : UnifiedSpace H R) (T : Time) (hex : ∃ n, T ≤ (unifiedWorld dep ω).source.capture n),
@@ -2625,7 +2633,15 @@ theorem unplayed_timing_bound (hR : 0 < R) {rep : ℝ} (hr : 0 ≤ rep)
         c.tracking * w.accruedFrames (w.trackingCost f) T +
         (R : ℝ≥0∞)⁻¹ * ∑ j : Fin R, ENNReal.ofReal rep * (neverPlayed (f j) (Nat.find hex) : ℝ≥0∞)
           ≤ billFn T ω) ∧
-    longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤ admittedTimingRate dep la c kn pairs := by
+    longRun (fun T => ∫⁻ ω, billFn T ω ∂unifiedMeasure) ≤ limit
+
+include hk in
+/-- At any common price below every speaker’s unused timing allowance,
+charge for unplayed frames and actual timing on the same prefix.
+The choice of sync center is common to the entire group. -/
+theorem unplayed_timing_bound (hR : 0 < R) {rep : ℝ} (hr : 0 ≤ rep)
+    (hrep : ∀ j, playbackRateCap rep dep.rate ≤ timingBase cfg tp C j) :
+    UnplayedTiming dep la c kn rep (admittedTimingRate dep la c kn pairs) := by
   let frames := fun ω i => min (timingOnly dep la c kn ω false i) (timingOnly dep la c kn ω true i)
   have h : Charge dep frames (netFrames) := by
     change Charge dep _ ((c.sync : ℝ) * min (syncPrice false) (syncPrice true) +
@@ -2645,6 +2661,122 @@ theorem unplayed_timing_bound (hR : 0 < R) {rep : ℝ} (hr : 0 ≤ rep)
   unfold frames
   rw [← min_add_add_right]
   exact le_min (ht false) (ht true)
+
+section Reserve
+open ProbeBand (rms rms_sq_eq)
+local notation "device" j:max => Real.exp maxClockLogRate * timingFrameRms cfg tp j 1 0
+
+variable (kn) in
+private def unusedClock (e : Fin R → ℝ) (ω : UnifiedSpace H R) (n : ℕ) :=
+  (R : ℝ≥0∞)⁻¹ * ∑ j, if PlaysFrame ((S).plays (unifiedWorld dep ω) la j) n then 0 else ENNReal.ofReal (e j)
+
+private theorem unused_measurable (e : Fin R → ℝ) (n : ℕ) :
+    Measurable fun ω => unusedClock dep la c kn e ω n := by
+  let _ : MeasurableSpace H := ⊤
+  let _ : DiscreteMeasurableSpace H := ⟨fun _ => trivial⟩
+  obtain ⟨s,x,hs,hx,he⟩ := measurable_codedPlays_of_world
+    (unifiedWorld_measurableWorld dep) (unifiedTightSolution_codedMeasurable dep la c kn) la
+  refine measurable_const.mul (Finset.measurable_sum _ fun j _ =>
+    Measurable.ite ?_ measurable_const measurable_const)
+  have h (ω) : (S).plays (unifiedWorld dep ω) la = playsSG s x ω :=
+    funext fun r => funext (he ω r)
+  simp_rw [h,PlaysFrame,Set.ofPred_exists]
+  exact MeasurableSet.iUnion (measurableSet_covers_gen hs hx j n)
+
+omit [Fintype H] pop support in
+private theorem add_unused {a x y : ℝ} {d : ℝ≥0∞} (hx : 0 ≤ x) (hy : 0 ≤ y)
+    (h : ENNReal.ofReal (x^2) + d ≤ ENNReal.ofReal (y^2)) :
+    ENNReal.ofReal ((a+x)^2) + d ≤ ENNReal.ofReal ((|a|+y)^2) := by
+  have hxy := (ENNReal.ofReal_le_ofReal_iff (sq_nonneg y)).mp ((le_add_right le_rfl).trans h)
+  have hle : x ≤ y := le_of_sq_le_sq hxy hy
+  have hm := mul_le_mul (le_abs_self a) hle hx (abs_nonneg a)
+  have he : (a+x)^2 ≤ (a^2+2 * |a| * y) + x^2 := by linarith only [hm]
+  refine le_trans (add_le_add ((ENNReal.ofReal_le_ofReal he).trans ENNReal.ofReal_add_le) le_rfl) ?_
+  rw [add_assoc]
+  refine (add_le_add le_rfl h).trans_eq ?_
+  rw [← ENNReal.ofReal_add (by positivity) (sq_nonneg _),add_sq (|a|),sq_abs]
+
+include hk in
+/-- Every unused speaker gets its own reserve. No assumption about
+which speakers actually play, or independence of their clocks, enters
+the root-mean-square estimate. -/
+private theorem sync_with_unused (hR : 0 < R) (e : Fin R → ℝ)
+    (z : UnifiedSpace H R → Fin R → ℕ → ℝ) {m : ℝ} (hm : 0 ≤ m)
+    (hz : ProbeBand.widthMoment dep z ≤ ENNReal.ofReal m)
+    (hw : ∀ ω j i, ENNReal.ofReal ((Real.exp maxClockLogRate *
+      ProbeGrid.sharedWidth dep la c kn ω j i)^2) +
+      (if PlaysFrame ((S).plays (unifiedWorld dep ω) la j) i then 0 else ENNReal.ofReal (e j)) ≤
+      ENNReal.ofReal ((Real.exp maxClockLogRate * z ω j i)^2)) :
+    Charge dep (fun ω i => (unifiedWorld dep ω).syncCost ((S).plays (unifiedWorld dep ω) la) i +
+      unusedClock dep la c kn e ω i) (ProbeBand.sync (ProbeGrid.base cfg tp) m) := by
+  have he : ProbeGrid.base cfg tp = speakerMean (fun j => (radius + device j)^2) := by
+    unfold ProbeGrid.base
+    congr 1
+    funext j
+    rw [maxClockLogRateK_eq, sq]
+    rfl
+  rw [he]
+  obtain ⟨g,hg,hb,_,h⟩ := sender_history dep la c hk hR (radius) (syncRadius_nonneg dep la c hk)
+    (ProbeGrid.sharedWidth dep la c kn) (fun _ _ _ => le_rfl)
+  have ha : FrameBound dep (fun ω i => |g ω i|) (Real.sqrt (speakerMean fun j => (radius + device j)^2)) :=
+    ⟨hb.1,by simp only [sq_abs]; exact hb.2⟩
+  have hu : FrameBound dep (fun ω i => rms fun j => Real.exp maxClockLogRate * z ω j i)
+      (Real.sqrt m) := ⟨Real.sqrt_nonneg _, by rw [Real.sq_sqrt hm]; exact hz⟩
+  have hv := ha.add hu (fun i => (hg i).abs)
+  rw [ProbeBand.sync]
+  change Charge dep _ ((Real.sqrt (speakerMean fun j => (radius + device j)^2) + Real.sqrt m) *
+    (Real.sqrt (speakerMean fun j => (radius + device j)^2) + Real.sqrt m))
+  rw [← sq]
+  refine ⟨sq_nonneg _,fun i => (sync_meas dep la c i).add (unused_measurable dep la c e i),
+    le_trans ?_ hv.2⟩
+  refine limsup_le_limsup (Eventually.of_forall fun T => ENNReal.div_le_div_right
+    (lintegral_mono fun ω => (unifiedWorld dep ω).accruedFrames_mono (fun i => ?_) T) _)
+  refine (add_le_add (h ω i) le_rfl).trans (add_unused (Real.sqrt_nonneg _) (Real.sqrt_nonneg _) ?_)
+  rw [rms_sq_eq hR,rms_sq_eq hR,unusedClock,← mul_add,← sum_add_distrib]
+  exact mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => hw ω j i) zero_le
+
+variable (kn) in
+/-- The price of all timing and unused frames, with a supplied upper
+bound on the squared clock radius. -/
+def reservedTimingRate (m : ℝ) : ℝ≥0∞ :=
+  ENNReal.ofReal V * slotCharge (0 : ℝ) + ENNReal.ofReal
+    ((c.sync : ℝ) * ProbeBand.sync (ProbeGrid.base cfg tp) m + (scores).2.1 + (scores).2.2)
+
+include hk in
+theorem reserved_timing_bound (hR : 0 < R) {rep : ℝ} (hr : 0 ≤ rep) (e : Fin R → ℝ)
+    (hrep : ∀ j, playbackRateCap rep dep.rate ≤ (c.sync : ℝ) * e j)
+    (z : UnifiedSpace H R → Fin R → ℕ → ℝ) {m : ℝ} (hm : 0 ≤ m)
+    (hz : ProbeBand.widthMoment dep z ≤ ENNReal.ofReal m)
+    (hw : ∀ ω j i, ENNReal.ofReal ((Real.exp maxClockLogRate *
+      ProbeGrid.sharedWidth dep la c kn ω j i)^2) +
+      (if PlaysFrame ((S).plays (unifiedWorld dep ω) la j) i then 0 else ENNReal.ofReal (e j)) ≤
+      ENNReal.ofReal ((Real.exp maxClockLogRate * z ω j i)^2)) :
+    UnplayedTiming dep la c kn rep (reservedTimingRate dep la c kn pairs m) := by
+  have hb := frames_with_tail dep la c (kn := kn)
+    (timingAtSync_charge dep la c hk pairs hR (sync_with_unused dep la c hk hR e z hm hz hw))
+  refine ⟨_,hb.1,?_,hb.2⟩
+  intro ω T hex
+  dsimp only
+  rw [add_comm (ENNReal.ofReal Y * _)]
+  refine accrue_frame_price dep la c hk ω hr _ (fun i => ?_) T hex
+  have h := timingOnly_le dep la c hk ω hR i
+  refine (add_le_add h le_rfl).trans ?_
+  rw [add_right_comm]
+  refine add_le_add ?_ le_rfl
+  unfold timingOnlyBill timingAtSync
+  rw [mul_add, add_right_comm _ (↑c.sync * unusedClock dep la c kn e ω i),
+    add_right_comm _ (↑c.sync * unusedClock dep la c kn e ω i)]
+  refine add_le_add le_rfl ?_
+  rw [unusedClock,mul_left_comm (c.sync : ℝ≥0∞),Finset.mul_sum _ _ (c.sync : ℝ≥0∞)]
+  refine mul_le_mul_of_nonneg_left (sum_le_sum fun j _ => ?_) zero_le
+  split
+  · next h => rw [unplayedAt_of h,Nat.cast_zero,mul_zero,mul_zero]
+  next h =>
+    rw [unplayedAt_of_not h,Nat.cast_one,mul_one]
+    exact (ENNReal.ofReal_le_ofReal (hrep j)).trans_eq (by
+      rw [ENNReal.ofReal_mul c.sync.coe_nonneg,ENNReal.ofReal_coe_nnreal])
+
+end Reserve
 
 /-- Combine the admitted clock moment with command predictions,
 device erasures, skipped samples and changes of playback speed. -/

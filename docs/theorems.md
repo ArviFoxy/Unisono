@@ -349,7 +349,7 @@ noise allowance from 0.751 to 0.546 ms. With those allowances held fixed,
 applying the backlog cap to old and new work together reduces the pause
 term from 1.390 to 1.167 ms on capture and from 0.364 to 0.355 ms on
 playback. The combined RMS allowance on covered frames falls from 5.194
-to 4.963 ms. The current long-run upper bound includes the
+to 4.963 ms. The long-run bound from admission includes the
 [clock deduction](#pricing-the-playback-guard) and is 659,906.68
 cost units/s. These Float evaluations use the supplied
 replay prior and still give only a coarse finiteness bound.
@@ -754,7 +754,7 @@ uses P for both the long-run timing bound and the
 
 At 48 kHz on the HiFi replay prior, the Float estimate of P falls from
 48.413 to 46.825 ppm. That reduces the drift allowance from 2.156 to
-2.085 ms and the long-run upper bound from 660,719.43 to 659,906.68
+2.085 ms and the admission upper bound from 660,719.43 to 659,906.68
 cost units/s. The sender still permits a network allowance of 102.292 ms.
 The synchronization charge alone is 659,341.33 units/s. This remains a
 coarse finiteness bound, with no change to admission or playback.
@@ -3853,7 +3853,7 @@ For the 48 kHz HiFi example the Float evaluation gives 283.045 ms²
 from the grid, 292.706 ms² from moments and 1.428 ms² from excluded
 routes. This reduces Qⱼ from 102.597 to 102.543 ms. With the
 [relative clock moments](#clock-correction-on-played-frames), the long-run upper
-bound is 659,906.68 cost units/s. This remains a **coarse finiteness
+bound from admission is 659,906.68 cost units/s. This remains a **coarse finiteness
 bound**. The controller receives no physical delay data and its actions
 are unchanged.
 
@@ -4367,12 +4367,80 @@ floor. `Coverage.silence_le_evaluated` proves that the minimum is
 still a **coarse finiteness bound** for every weight vector.
 
 For the 48 kHz HiFi replay, the Float `Bellman joint skips` row gives
-q ≈ 0.999695 and b ≈ 0.366902. The overall upper bound falls from
+q ≈ 0.999695 and b ≈ 0.366902. The joint upper bound falls from
 659,931.90 to 659,906.68 cost units/s. The reduction is 21.67 units/s
 for Live and Smooth and zero for the other five profiles. These
 figures describe bounds on the same controller. The separate test
 for positive service savings still needs a full-prior estimate of
 the remaining receiver, probe and clock costs.
+
+### Which probes cover playback
+
+A probe that arrived in time to send a header need not be the one
+the receiver uses. [The playback proof](../lean/Unisono/Bellman/ProbePlayback.lean)
+starts with the clock record at the actual callback. Its reference
+reading is at most the sender clock at output, by causality. It is
+at most Aⱼ sender seconds older, by the receiver's fence. This holds
+for both output samples used to interpolate a source frame.
+
+Write W for the sender window, P for the open probe interval, f for
+the nominal sample rate, and E for the maximum clock rate. Choose an
+integer shift N and positive error margin h. Let G be the latency
+guard in physical seconds and Lⱼ the hard remote latency cap.
+[The shared kernel](../lean/Unisono/Bellman/PlaybackKernel.lean)
+uses the following requirements on every remote speaker.
+
+    E²/f + Aⱼ + P − W ≤ N/(f E²)
+    E² N/f + E(G + h) ≤ W ≤ E Lⱼ + Aⱼ
+
+The first inequality places the rightmost P seconds of the selected
+half-window inside the probe history for frame i when pricing frame
+i + N. It uses the existence of an older valid reply. If there has
+been no reply, the ordinary outage test applies. Frames near the first
+reply occupy a bounded duration on every path. The second inequality
+covers the other end of the history whenever the guard's reading
+error is at most h. A larger error costs at most its square divided
+by h² in units of a failed history. The same N applies on every path,
+so reindexing changes the duration of a frame by a factor at most E².
+The first N frames contribute zero to the long-run average.
+
+Choose a feasible exchange deadline d. Let aⱼ be the squared clock
+radius from a timely exchange, tⱼ the RMS bound on the guard's reading
+error, and K an upper bound on the extra squared radius at the
+admission cap for every speaker. `playback_gap_rate` bounds the mean
+duration of failed histories using the static route tail, packet
+marks, queue exposure, interfaces, beacons and the remaining two-way
+delay. The first five charges and the retry screen form R. The last
+charge is J. All are evaluated on the full law.
+
+    m = meanⱼ(aⱼ + K tⱼ²/h²) + K E² (max(0, R) + max(0, J))
+    synchronization charge ≤ c.sync × (√ProbeGrid.base + √m)²
+
+The proof reserves aⱼ even when the speaker misses the frame. In that
+case the actual clock contribution is zero. If c.sync × aⱼ covers
+the rate needed for the previous section's M(q + b) credit for each
+speaker, `reserved_timing_bound` pays both costs on the same prefix.
+This condition can fail, for example when a local speaker has zero
+clock radius. The previous bound remains available in that case.
+
+`controller_le_playback` takes the smaller of the previous bound and
+the new joint price. `playback_losses_le` carries that change through
+to the sum of Bellman losses above the device floor. The shift, margin
+and packet budgets are proof inputs only. `silence_le_playback` proves
+the result remains a **coarse finiteness bound**. To show positive
+savings still requires quantitative control of actual playback.
+
+For the 48 kHz HiFi replay prior, the native Lean evaluator with
+`--proof-prior --limits-only` chooses a shift of 337,896 frames and
+a deadline of 91.429 ms. The Float estimate of the RMS clock allowance
+falls from 102.543 to 99.713 ms. The synchronization charge falls from
+659,341.33 to 626,663.79 cost units/s, bringing the total upper bound
+from 659,906.68 to 627,229.15. The device floor is 0.276 and the lower
+bound on silence is 47,976.01 in the same units. R and J contribute
+0.8411 and 0.0549 to the formula. These are upper bounds on exposure,
+not observed failure frequencies. The total also falls by 1,462.55
+for Live and Smooth, 1,458.80 for LipSync and 182.83 for Monitor.
+The previous bound remains in use for Unit, Video and Stage.
 
 ### Counting service from request inputs
 

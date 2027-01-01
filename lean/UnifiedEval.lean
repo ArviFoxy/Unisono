@@ -6,6 +6,7 @@ import Unisono.Solutions.Adaptive.UnifiedTightPhysicalKernel
 import Unisono.Solutions.Adaptive.UnifiedTightDrainKernel
 
 import Unisono.Bellman.Kernel
+import Unisono.Bellman.PlaybackKernel
 import Unisono.Bellman.ChannelKernel
 import Unisono.Bellman.ExperienceKernel
 import Std.Data.HashMap
@@ -5834,6 +5835,15 @@ private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     close (ProbeGrid.allowance probe 14 ((13,20) :: replies)) 6 &&
     ProbeGrid.radius {cfg with host := fun _ => cfg.sender} probe 0 6 == 0)
     "a late or absent pong leaves the cell uncovered and the slope uses the entire fence"
+  let stretch := Float.exp maxClockLogRateK
+  let history := ProbeGrid.playbackMoment (1:Float) 2 0.25 0.25
+  let fixed := ProbeGrid.playbackMoment (1:Float) 2 0 0
+  check (close history (1 + stretch*stretch) && fixed == 1 && !close history fixed &&
+      !close history (ProbeGrid.playbackMoment (1:Float) 2 0.25 0) &&
+      !close history (ProbeGrid.playbackMoment (1:Float) 2 0 0.25) &&
+      ProbeGrid.latest cfg probe 1 0 > ProbeGrid.latest cfg probe 0 0 &&
+      ProbeGrid.latest cfg probe 0 probe.knobs.syncWin > probe.knobs.syncWin)
+    "a shifted clock history must cover late playback and pay for both routes and delays"
   let admission := {probe with knobs := {probe.knobs with maxReplyLag := 1, maxLat := 2, rttFloor := 1}}
   let source := {cfg with rate := cfg.capBlock.toFloat}
   let proof := ProbeGrid.allowance admission 14 (last :: replies)
@@ -10974,8 +10984,94 @@ private def reportProbeExchanges (label : String) (cfg : AlgConfig (Fin H) R Flo
     s!"packet premium ms² {fmtF (1e6*extra) 6} " ++
     s!"packet share {residual} at the slow clock issue rate (packet and service rates open)")
 
+private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (d : Float) : (Fin R → Float) × (Float → Float) :=
+  let z (r : Fin R) :=
+    let base := probeThreshold cfg p r d
+    let mac := ProbeGrid.macCut (.retry base)
+    if mac > 0 then min base (Float.log (3 / mac)) else base
+  let law := population.drop
+  let variance := responseVariance law.slope networkVariance law.sd
+  let slope (x : Float) :=
+    if variance > 0 then max 0 (-(law.intercept + 1 + x) / variance) else 0
+  (z,slope)
+
+/-- Use a common integer shift on the capture grid. Both inequalities
+are checked on every remote speaker. The first and last sample period
+provide slack for rounding the shift and its timing margin. -/
+private def playbackShift (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float) :
+    Option (Nat × Float) := Id.run do
+  let e := Float.exp maxClockLogRateK
+  let rs := (List.finRange R).filter fun r => cfg.host r != cfg.sender
+  if rs.isEmpty then return none
+  let reach := rs.foldl (fun x r => max x (ProbeGrid.advance cfg p r)) 0
+  let n := (reach * cfg.rate * e * e).toUInt64.toNat + 1
+  let b := p.knobs.syncWin/e - e*((n+1).toFloat/cfg.rate) - guardSeconds p
+  if b.isFinite && 0 < b && ProbeGrid.latest cfg p n b ≤ p.knobs.syncWin &&
+    rs.all (fun r => ProbeGrid.advance cfg p r ≤ (n.toFloat/cfg.rate)/e/e &&
+      p.knobs.syncWin ≤ e * ProbeGrid.remoteLag cfg p r + outputSyncAge cfg p r) then
+    return some (n,b)
+  return none
+
+private structure PlaybackPrice where
+  moment : Float
+  deadline : Float
+  gate : Float
+  retries : Nat
+  fixed : Float
+  extra : Float
+  route : Float
+  delay : Float
+
+/-- Each choice prices the entire network under the same law. Minimizing
+over proof budgets uses no samples and changes no controller setting. -/
+private def playbackPrice (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
+    (c : EvalWeights Float) (pi : Float) (pairs : Nat) (τ : Fin R → Float)
+    (b bill : Float) : IO (Option PlaybackPrice) := do
+  let ds := probeDeadlines p cfg.blockDur pairs
+  let some top := ds.getLast? | return none
+  let speakers := List.finRange R
+  let cuts := Vector.ofFn fun r => (transitGates pi (τ r) pairs).longest
+  let steps := (pairs+1).toFloat
+  let mut best : Option PlaybackPrice := none
+  for d in ds.filter (fun d => top / 2 ≤ d) do
+    if !speakers.all (fun r => bill ≤ c.sync * ProbeGrid.energy cfg p r (ProbeGrid.exchangePrice p d)) then continue
+    let extra := speakers.foldl (fun a r => max a (ProbeGrid.premium cfg p r d)) 0
+    let fixed := speakerMean fun r => ProbeGrid.playbackFixed cfg p r c pi pairs d b extra
+    let (z,tilt) := ordinaryCutoffs cfg p d
+    let n := ProbeGrid.attempts p d
+    let width := ProbeGrid.releaseWindow cfg p d
+    for j in [:population.retryLimit+1] do
+      let test : ProbeGrid.RetryScreen Float := .limited j none
+      let line := Vector.ofFn fun r =>
+        let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
+        let trim := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
+        ProbeGrid.exposureLine p d (z r) (ProbeGrid.admissionSlots p d) n 0 test.floor (some trim)
+      let count := (pairs+1)*(pairs+1)
+      for i in [:count] do
+        let g (r : Fin R) := probeCut (cuts.get r) d count i
+        let v (r : Fin R) := (d-g r)/(steps+1)^2
+        let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
+        if !speakers.all (fun r => 0 < g r && 0 < v r && 0 < room r &&
+            0 ≤ z r && 0 ≤ tilt (z r) && ProbeGrid.premium cfg p r d ≤ extra) then continue
+        let route := speakerMean fun r =>
+          ProbeGrid.playbackRoute cfg p r pi d (g r) (z r) (tilt (z r)) (v r) (v r)
+            test (line.get r) pairs pairs
+        let delay := speakerMean fun r =>
+          if cfg.host r == cfg.sender then 0 else
+            let a := ProbeGrid.delayWindow pi (g r) width pairs
+            let x := if a.first.level > 0 then max 0 (Float.log (a.arrivals * room r / a.first.level)) else 0
+            a.risk (room r) x (z r) (test.backoff (z r))
+        let moment := ProbeGrid.playbackMoment fixed extra route delay
+        unless [fixed,extra,route,delay,moment].all (fun x => x.isFinite && 0 ≤ x) && fixed ≤ moment do
+          throw (IO.userError "Invalid price for playback clock history")
+        if best.isNone || best.any (fun old => moment < old.moment) then
+          best := some ⟨moment,d,speakerMean g,j,fixed,extra,route,delay⟩
+  return best
+
 private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
-    (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat) : IO Unit := do
+    (p : DerivedParams Float) (T floor : Float) (c : EvalWeights Float) (pairs : Nat)
+    (τ : Fin R → Float) : IO Unit := do
   reportAdmission label cfg p c pairs
   let rate := cfg.rate
   let u := p.knobs.speedBound
@@ -11227,6 +11323,22 @@ private def reportComparison (label : String) (cfg : AlgConfig (Fin H) R Float)
     else if x / y * (10 ^ digits : Nat).toFloat ≥ UInt64.size.toFloat then
       s!"10^({fmtF ((Float.log x - Float.log y) / Float.log 10) digits})"
     else fmtF (x/y) digits
+  let mut best := upper
+  if usable then
+    if let some (shift,margin) := playbackShift cfg p then
+      let reserve := playbackRateCap ((cross+unused)*c.missed) rate
+      if let some bill ← playbackPrice cfg p c pi pairs τ margin reserve then
+        let clock := c.sync * ProbeBand.sync (ProbeGrid.base cfg p) bill.moment
+        let price := full + max 0 (targetTail + (clock + latency + tracking) + (carried + skipCost) - repaid)
+        unless clock.isFinite && 0 ≤ clock && price.isFinite && full ≤ price do
+          throw (IO.userError "Invalid bound from playback timestamps")
+        best := min upper price
+        IO.println (s!"{label} playback clock shift {shift} frames margin {fmtF margin 6} s " ++
+          s!"deadline ms {fmtF (1000*bill.deadline) 6} mean gate ms {fmtF (1000*bill.gate) 6} retries {bill.retries} " ++
+          s!"fixed ms² {fmtF (1e6*bill.fixed) 6} extra ms² {fmtF (1e6*bill.extra) 6} " ++
+          s!"route {fmtF bill.route 8} delay {fmtF bill.delay 8} RMS ms {fmtF (1000*Float.sqrt bill.moment) 6} " ++
+          s!"sync /s {fmtF clock 6} previous U {fmtF upper 6} saved /s {fmtF (upper-best) 6}")
+  let upper := best
   unless upper.isFinite && floor.isFinite && 0 ≤ floor && floor ≤ upper &&
       playbackRateCap c.missed rate ≤ upper do
     throw (IO.userError "Invalid Bellman comparison rates")
@@ -12532,18 +12644,6 @@ private def reportBeaconBudget (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
       "(service, jitter, dynamic propagation, retries and individual clock excess open)")
 
 
-private def ordinaryCutoffs (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
-    (d : Float) : (Fin R → Float) × (Float → Float) :=
-  let z (r : Fin R) :=
-    let base := probeThreshold cfg p r d
-    let mac := ProbeGrid.macCut (.retry base)
-    if mac > 0 then min base (Float.log (3 / mac)) else base
-  let law := population.drop
-  let variance := responseVariance law.slope networkVariance law.sd
-  let slope (x : Float) :=
-    if variance > 0 then max 0 (-(law.intercept + 1 + x) / variance) else 0
-  (z,slope)
-
 /-- Check the residual round-trip delay after the two queues, interfaces
 and beacon waits. The grid only selects proof budgets. -/
 private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
@@ -13323,7 +13423,7 @@ private def runWeightProfile (cfg : AlgConfig (Fin H) R Float) (la : Nat) (tkn :
   unless age.isFinite && age ≥ 0 do throw (IO.userError "Invalid frame observation limit")
   IO.println s!"{label} frame replay limit {fmtF age 6} s after score end"
   if o.warm == 0 || o.limitsOnly then
-    reportComparison label cfg params o.seconds.toFloat (max rx capture) weights o.cdfPairs
+    reportComparison label cfg params o.seconds.toFloat (max rx capture) weights o.cdfPairs (o.transit cfg)
   if o.warm == 0 then
     let drain := max age w.drain
     let endTime := w.stop + drain
@@ -15334,7 +15434,7 @@ def main (args : List String) : IO Unit := do
       let b := baseRttCeiling p.syncBudget tkn.maxReplyLag
       let rx ← reportReceiver cfg label weights
       let (capture,room) ← reportCapture cfg tkn.speedBound dep.lookahead label weights o.cdfPairs
-      reportComparison label cfg p o.seconds.toFloat (max rx capture) weights o.cdfPairs
+      reportComparison label cfg p o.seconds.toFloat (max rx capture) weights o.cdfPairs (o.transit cfg)
       let _ ← reportForcedMiss cfg.rate b weights.missed o.cdfPairs label
       let _ ← reportStatic cfg o label b room tkn weights
       printClockBounds cfg p label

@@ -194,7 +194,7 @@ def evaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
     ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
 
 include hk in
-private theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
+theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
     (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
     frameRate dep (fun j => windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j)) ≤
       ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j)) := by

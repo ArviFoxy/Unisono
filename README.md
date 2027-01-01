@@ -372,6 +372,15 @@ M includes silent samples and any additional skips. The evaluator
 checks this at each speaker, including warm-up, and keeps the smaller
 of the valid long-run bounds. Both still allow silence.
 
+`playback clock shift` prices the [probe history at playback](docs/theorems.md#which-probes-cover-playback).
+A receiver can still be using a clock estimate from an earlier packet.
+The proof tests the sender's history at an earlier source frame and
+pays for the risk of missing replies or playback beyond the time margin.
+It preserves the credit for unplayed frames. The evaluator tries this
+bound when the window fits and the clock allowance covers that credit
+on every speaker. It keeps the cheaper total. Both bounds still permit
+silence, and the receiver gets no extra observations.
+
 `PrefixSkips` checks a [bound on skipped source frames](docs/theorems.md#skips-from-requested-positions).
 It uses the positions requested by the receiver. Ordinary speed-limited
 steps contribute zero in exact arithmetic. A late callback can erase
@@ -1931,9 +1940,11 @@ The tracking line reports the full playback interval, the minimum
 allowance for skipped frames and the RMS radius before read errors.
 It uses the target moments at capture only when the radius decreases
 and the minimum allowance still pays for a skip.
-The long-run numeric comparison uses the least of the replay, timing
-and carried-pace upper rates. It covers silence for every weight profile, so
-the ratio only quantifies how loose these formulas are. The
+The long-run comparison keeps the smallest valid upper bound. It
+checks replay, timing, carried pace and the bounds that account for
+skipped frames together with [clock uncertainty at playback](docs/theorems.md#which-probes-cover-playback).
+Every one of these bounds still permits silence. The ratio to the
+floor measures the gap between the formulas. The
 [joint playback comparison](docs/theorems.md#crediting-actual-playback)
 also credits accepted output slots and pays for skips at restarts.
 On simulated draws, `joint playback estimate` uses each controller's own

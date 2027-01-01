@@ -68,20 +68,24 @@ variable (kn)
 
 def anchor : ℝ := -(E * (E / dep.rate)) - A - span tp
 
+omit pop support [DecidableEq H] in
+theorem outputAge_eq : outputSyncAge cfg tp r = A := by
+  rw [outputSyncAge,maxClockLogRateK_eq]
+  rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
+  rfl
+
+omit pop support in
+theorem remoteLag_eq (hr : dep.host r ≠ dep.sender) : remoteLag cfg tp r = lag := by
+  rw [remoteLag,maxClockLogRateK_eq,tightSpeakerHardLatencyCap,ite_eq_right hr]
+  change E * ((dep.speakerLead r + (cfg).outBlockDur r +
+    ((1+1)*kn.maxLat + kn.lqrClampDur)) + (((1+1)+(physRateBoundK : ℝ))*kn.syncWin +
+    ((1+1)*(cfg).capBufDur + 1/dep.rate))) = _
+  ring
+
 omit pop support in
 theorem search_eq (hr : dep.host r ≠ dep.sender) :
     anchor dep la c kn r + searchSpan cfg tp r = E * lag + A := by
-  have he : outputSyncAge cfg tp r = A := by
-    rw [outputSyncAge,maxClockLogRateK_eq]
-    rw [show (sQ 2 1 : ℝ) = 2 by change ((2 : ℤ) : ℝ) / ((1 : ℕ) : ℝ) = 2; norm_num]
-    rfl
-  have hl : remoteLag cfg tp r = lag := by
-    rw [remoteLag,maxClockLogRateK_eq,tightSpeakerHardLatencyCap,ite_eq_right hr]
-    change E * ((dep.speakerLead r + (cfg).outBlockDur r +
-      ((1+1)*kn.maxLat + kn.lqrClampDur)) + (((1+1)+(physRateBoundK : ℝ))*kn.syncWin +
-      ((1+1)*(cfg).capBufDur + 1/dep.rate))) = _
-    ring
-  rw [searchSpan,he,hl,maxClockLogRateK_eq,anchor]
+  rw [searchSpan,outputAge_eq dep la c kn r,remoteLag_eq dep la c kn r hr,maxClockLogRateK_eq,anchor]
   change -(E * (E / dep.rate)) - A - span tp +
     (E * (E / dep.rate) + (A + span tp) + (E * lag + A)) = _
   ring

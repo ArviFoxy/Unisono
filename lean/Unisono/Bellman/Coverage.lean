@@ -298,14 +298,13 @@ private theorem path (pay : Pays dep la c hk (x := x) keep scale start basis) (h
 
 
 private theorem prefix_with (pay : Pays dep la c hk (x := x) keep scale start basis)
-    (pairs : ℕ) (hR : 0 < R)
-    (hx : 0 ≤ x.1 ∧ 0 ≤ x.2 ∧ x.1+x.2 ≤ room) {rate : ℝ≥0∞}
+    (hR : 0 < R) {budget : ℝ≥0∞}
+    (ht : UnplayedTiming dep la c kn ((x.1+x.2)*M) budget) {rate : ℝ≥0∞}
     (hrate : longRun (fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, basis t p r ∂unifiedMeasure) ≤ rate) :
-    ∃ e : Time → ℝ≥0∞, longRun e ≤ admittedTimingRate dep la c kn pairs +
+    ∃ e : Time → ℝ≥0∞, longRun e ≤ budget +
         (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) + ENNReal.ofReal scale * rate) ∧
       ∀ t, bill t + (refund * ENNReal.ofReal t + ENNReal.ofReal keep * credit t) ≤ mute t + e t := by
-  obtain ⟨f,hm,hf,hr⟩ := unplayed_timing_bound dep la c hk pairs hR
-    (mul_nonneg (add_nonneg hx.1 hx.2.1) c.missed.coe_nonneg) (fits dep la c hk (x := x) hx.2.2)
+  obtain ⟨f,hm,hf,hr⟩ := ht
   let rest := fun t p => f t p + (smooth t p + charge t p)
   let E := fun t => ∫⁻ p, rest t p ∂unifiedMeasure
   refine ⟨fun t => E t + ENNReal.ofReal start, ?_, ?_⟩
@@ -368,7 +367,9 @@ theorem prefix_bound (pairs : ℕ) (hR : 0 < R) (hx : Feasible u room x) :
   exact prefix_with dep la c hk (x := x) (retained u x) (1-x.2)
     (edge 0)
     (fun t p r => ENNReal.ofReal (extra dep la c (kn := kn) t p r))
-    (speaker dep la c hk hx) pairs hR ⟨hx.first,hx.second,hx.total⟩
+    (speaker dep la c hk hx) hR (unplayed_timing_bound dep la c hk pairs hR
+      (mul_nonneg (add_nonneg hx.first hx.second) c.missed.coe_nonneg)
+      (fits dep la c hk (x := x) hx.total))
     (Pace.skipRate_le dep la c hk)
 
 include hk in
@@ -454,25 +455,39 @@ variable (kn) in
 /-- Bound skips using exactly the same plays that
 cover the source frames. One initial reserve per speaker vanishes in
 the average. This estimate still permits silence. -/
-def jointUpper (pairs : ℕ) : ℝ≥0∞ :=
+def jointWith (budget : ℝ≥0∞) : ℝ≥0∞ :=
   let w := skipMultiplier u (joint).2
-  full + ((admittedTimingRate dep la c kn pairs +
+  full + ((budget +
     (c.roughness * ENNReal.ofReal (Pace.roughRate dep la c kn) +
       ENNReal.ofReal (w*(u+β)) * full)) - ENNReal.ofReal ((joint).1 * M * slow))
 
 include hk in
-theorem controller_le_jointUpper (pairs : ℕ) (hR : 0 < R) :
-    (S).avgExpectedCost unifiedMeasure (W) la c ≤ jointUpper dep la c kn pairs := by
+theorem controller_le_jointWith (hR : 0 < R) {budget : ℝ≥0∞}
+    (ht : UnplayedTiming dep la c kn (((joint).1+(joint).2)*M) budget) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ jointWith dep la c kn budget := by
   have hx := skipShares_spec hk.speedBound_nonneg hk.speedBound_lt_one
     (unplayedRoom_bounds dep la c hk ⟨0,hR⟩).1
   have hr : longRun (fun t => ∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, (slot) t p r ∂unifiedMeasure) ≤ full := by
     simp_rw [← silence_by_speaker dep la c]
     exact unified_silence_avgExpectedCost_le dep la c
   have h := drop_credit dep la c hk (prefix_with dep la c hk (x := joint) 0 _ _ (slot)
-    (joint_paid dep la c hk hx) pairs hR ⟨hx.first,hx.second,hx.total⟩ hr)
+    (joint_paid dep la c hk hx) hR ht hr)
   apply (ENNReal.add_le_add_iff_right (ENNReal.ofReal_ne_top (r := (joint).1 * M * slow))).mp
-  simp only [jointUpper,add_assoc full]
+  simp only [jointWith,add_assoc full]
   exact h.trans (add_le_add (unified_silence_avgExpectedCost_le dep la c) le_tsub_add)
+
+variable (kn) in
+def jointUpper (pairs : ℕ) : ℝ≥0∞ :=
+  jointWith dep la c kn (admittedTimingRate dep la c kn pairs)
+
+include hk in
+theorem controller_le_jointUpper (pairs : ℕ) (hR : 0 < R) :
+    (S).avgExpectedCost unifiedMeasure (W) la c ≤ jointUpper dep la c kn pairs := by
+  have hx := skipShares_spec hk.speedBound_nonneg hk.speedBound_lt_one
+    (unplayedRoom_bounds dep la c hk ⟨0,hR⟩).1
+  exact controller_le_jointWith dep la c hk hR (unplayed_timing_bound dep la c hk pairs hR
+    (mul_nonneg (add_nonneg hx.first hx.second) c.missed.coe_nonneg)
+    (fits dep la c hk (x := joint) hx.total))
 
 end JointPrice
 

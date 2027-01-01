@@ -524,7 +524,7 @@ private theorem recent_split {d x z : ℝ} (cut : ℝ) (b : BeaconBudget d)
         with hbeacon|hj
       · exact le_add_right hbeacon
       refine le_add_left (le_iInf fun s => le_iInf fun hs => ?_)
-      have h := joint_of_failures dep la c kn hk r p (n := n) (τ := τ)
+      have h := joint_of_failures dep la c kn hk r p (n := n) (τ := some τ)
         (a := s - Real.exp maxClockLogRate / dep.rate - Real.exp maxClockLogRate * span tp)
         (b := s + (Real.exp maxClockLogRate * kn.syncWin + d)) (cut := min cut b.gate)
         hd hx hz b (by linarith only [hs.2,frame_duration_le dep p n])
@@ -579,7 +579,7 @@ private theorem history_split {d x z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconB
   refine le_min ?_ (recent_split dep la c kn hk r τ cut b hf hd hx hz p n)
   refine (beacon_window_split dep la c kn hk r (some τ) cut m k b hf hd.le hz p n).trans
     (add_le_add le_rfl (le_iInf fun s => le_iInf fun hs => ?_))
-  have h := unpaidJitter_le_joint dep la c kn hk r hd hx hz (min cut b.gate) τ m k b p n hs
+  have h := unpaidJitter_le_joint dep la c kn hk r hd hx hz (min cut b.gate) (some τ) m k b p n hs
   rwa [min_assoc,min_self] at h
 
 variable (τs δ cut z β x : Fin R → ℝ) (m k : Fin R → ℕ)

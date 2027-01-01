@@ -294,7 +294,10 @@ theorem timely_of_cells {ref d : ℝ}
 
 variable (kn) in
 def supports (ref d : ℝ) : Prop :=
-  0 ≤ d ∧ (B ≤ d ∨ timelyThroughout dep la c kn p r ref d)
+  0 ≤ d ∧ (B ≤ d ∨ timelyThroughout dep la c kn p r ref d ∨
+    ((∃ x, observed dep la c kn p r x ∧ x.1 < ref - F - kn.syncWin) ∧
+      ∀ l, ref - F - replyLookback tp ≤ l → l + probeWindow tp ≤ ref →
+        timely dep la c kn p r d l))
 
 variable (kn) in
 /-- The best price supported by the entire trace. Any subset of the
@@ -304,7 +307,7 @@ def price (ref : ℝ) : ℝ := sInf {d | supports dep la c kn p r ref d}
 private theorem price_nonneg (ref : ℝ) : 0 ≤ price dep la c kn p r ref :=
   Real.sInf_nonneg (fun _ h => h.1)
 
-private theorem price_le {ref d : ℝ} (h : supports dep la c kn p r ref d) :
+theorem price_le {ref d : ℝ} (h : supports dep la c kn p r ref d) :
     price dep la c kn p r ref ≤ d :=
   csInf_le ⟨0, fun _ hu => hu.1⟩ h
 
@@ -320,7 +323,7 @@ theorem price_le_allowance (ref : ℝ) (xs : List (ℝ × ℝ))
     price dep la c kn p r ref ≤ allowance tp ref xs := by
   obtain ⟨hn,hm⟩ := max_bounds tp ref xs
   refine price_le dep la c p r ⟨hn, or_iff_not_imp_left.mpr fun h =>
-    timely_of_cells dep la c hk p r (fun i hi => ?_)⟩
+    Or.inl (timely_of_cells dep la c hk p r (fun i hi => ?_))⟩
   obtain ⟨x,hx,hl,hr,hu⟩ := winning (hm i hi) (lt_of_not_ge h)
   exact ⟨x,hv x hx,hl,hr,hu⟩
 
@@ -407,18 +410,32 @@ theorem offset_le (info : AlgSyncInfo R ℝ) (h : SyncInfoWinCov dep la c kn p l
     linarith only [hoff,hmin]
   rcases hd.2 with hd | hd
   · exact (min_le_left ..).trans hd
-  obtain ⟨a,hlo,hhi,h⟩ := hcase
-  have hw : a + probeWindow tp ≤ a + 1/2 * kn.syncWin :=
-    add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos)
-  obtain ⟨k,tm,u,v,y,z,hp,hl,hu,hb⟩ :=
-    witness dep la c p r (aux.trans hlo) hw (hhi.trans he') hd
-  have hq := h k k tm u v y z tm u v y z hp hp hl hu hl hu
+  obtain ⟨a,hlo,hold,hhi,h⟩ := hcase
+  let right := a + 1/2 * kn.syncWin
+  have hw : a ≤ right - probeWindow tp :=
+    le_sub_iff_add_le.mpr (add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos))
+  have ht' : timely dep la c kn p r d (right - probeWindow tp) := by
+    have hu : right - probeWindow tp + probeWindow tp ≤ info.refTime :=
+      (sub_add_cancel ..).le.trans (hhi.trans he')
+    rcases hd with hd | ⟨⟨x,⟨k,tm,u,v,y,z,hv,heq,_⟩,hx⟩,hd⟩
+    · exact hd _ ((aux.trans hlo).trans hw) hu
+    rw [heq,← ht] at hx
+    have hl := hold ⟨k,tm,u,v,y,z,hv,by linarith only [hx,ha]⟩
+    apply hd _ _ hu
+    change info.refTime - F - (1/2 * kn.syncWin + probeWindow tp) ≤
+      a + 1/2 * kn.syncWin - probeWindow tp
+    linarith only [hl,ha,ht]
+  obtain ⟨x',⟨k,tm,u,v,y,z,hp,heq,heq'⟩,hl,hu,hb⟩ := ht'
+  rw [heq] at hl hu
+  rw [sub_add_cancel] at hu
+  rw [heq'] at hb
+  have hq := h k k tm u v y z tm u v y z hp hp (hw.trans_lt hl) hu (hw.trans_lt hl) hu
   exact (min_le_right ..).trans (by linarith only [hq,hb])
 
 local notation "stateAt" m:max => tightHostStateAt dep la c kn (W) la (dep.host r) m
 
 include hk in
-private theorem ready {n : ℕ} (a : Endpoint n) (hr : dep.host r ≠ dep.sender) :
+theorem ready {n : ℕ} (a : Endpoint n) (hr : dep.host r ≠ dep.sender) :
     SyncedOutEstimate dep la c kn p r a.b a.m a.k ∧
     ((W).speaker r).asked a.b < ((W).speaker r).out a.k := by
   obtain ⟨b,m,he,hb,hn,hfresh,_,_,_,_,hfen,_⟩ :=
@@ -443,7 +460,7 @@ theorem remote_radius (hr : dep.host r ≠ dep.sender) (d : ℝ) :
   rfl
 
 omit pop support in
-private theorem radius_mono : Monotone (radius cfg tp r) := by
+theorem radius_mono : Monotone (radius cfg tp r) := by
   intro x y h
   by_cases hr : dep.host r = dep.sender
   · simp only [radius, ite_eq_left (show (cfg).host r = (cfg).sender from hr)]
@@ -638,7 +655,7 @@ local notation "E" => Real.exp maxClockLogRate
 local notation "lag" => tightSpeakerHardLatencyCap dep r kn
 
 include hk in
-private theorem span_of_cover {n : ℕ} (a : Endpoint n) :
+theorem span_of_cover {n : ℕ} (a : Endpoint n) :
     let t := ((W).speaker r).out a.k
     rs ((W).source.capture n) - E * (E / dep.rate) ≤ rs t ∧ rs t ≤ rs ((W).source.capture n) + E * lag := by
   intro t
@@ -736,7 +753,7 @@ theorem rawWidth_of_probes (n : ℕ) {d : ℝ} (hd : 0 ≤ d)
   rw [hti] at hage
   unfold endpoint
   rw [hsy,Option.elim_some]
-  refine radius_mono dep la c r (price_le dep la c p r ⟨hd,Or.inr fun l hl hu => ?_⟩)
+  refine radius_mono dep la c r (price_le dep la c p r ⟨hd,Or.inr (Or.inl fun l hl hu => ?_)⟩)
   obtain ⟨he,he'⟩ := span_of_cover dep la c hk p r a
   by_contra hn
   refine hf ⟨l,?_,?_,hn⟩

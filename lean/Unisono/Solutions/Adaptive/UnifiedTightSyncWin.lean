@@ -301,6 +301,8 @@ def SyncInfoWinCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weights) (knob
                 + (3 / 2) * tp.syncSlopeCap * knobs.syncWin
           ∧ ∃ a : ℝ,
                 rs t_e - (3 / 2) * knobs.syncWin ≤ a
+                ∧ ((∃ k t u v y z, ValidPongAt dep lookahead c knobs p la peer k t u v y z ∧
+                    rs t < rs t_e - knobs.syncWin) → rs t_e - knobs.syncWin ≤ a)
                 ∧ a + (1 / 2) * knobs.syncWin ≤ rs t_e
                 ∧ ∀ (k₁ k₂ : ℕ) (t₁ s₁₁ a₁₂ s₁₃ a₁₄ t₂ s₂₁ a₂₂ s₂₃ a₂₄ : Time),
                     ValidPongAt dep lookahead c knobs p la peer k₁ t₁ s₁₁ a₁₂ s₁₃ a₁₄ →
@@ -354,12 +356,14 @@ theorem syncInfoFor_winCov (dep : Deployment H R) (lookahead : ℕ+) (c : Weight
           hsum_le hoff_e
       simp only [hte_read]
       rcases hbranch with ⟨s,hl,hu,h⟩ | h
-      · exact ⟨s,by linarith only [hl,hk.syncWin_pos],hu,
+      · exact ⟨s,by linarith only [hl,hk.syncWin_pos],fun _ => hl,hu,
           fun k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂ =>
             (h k j t a b v z u d f g y hk' hj hl₁ hu₁ hl₂ hu₂).1⟩
       -- If all observations are recent the preceding half is empty.
-      refine ⟨e.refTime - (3/2) * knobs.syncWin, le_rfl, by linarith only [hk.syncWin_pos],
+      refine ⟨e.refTime - (3/2) * knobs.syncWin, le_rfl, ?_, by linarith only [hk.syncWin_pos],
         fun k _ t a b v z _ _ _ _ _ hv _ _ hu _ _ => ?_⟩
+      · rintro ⟨k,t,u,v,y,z,hv,ht⟩
+        exact (ht.not_ge (h k t u v y z hv)).elim
       exact False.elim (hu.not_ge (by linarith only [h k t a b v z hv]))
 
 /-- `applySync` preserves `SyncInfoWinCov` on `st.sync`. -/

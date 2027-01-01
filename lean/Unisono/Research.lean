@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
-public import Unisono.Bellman.Timing
+public import Unisono.Bellman.ProbePlayback
 public import Unisono.Bellman.Preferences
 public import Unisono.Bellman.Opening
 public import Unisono.Bellman.RttEstimate

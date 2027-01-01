@@ -197,6 +197,14 @@ private theorem record_time (hr : h ≠ dep.sender) (n : ℕ) {i : AlgSyncInfo R
     · exact ha
     exact (Bool.false_ne_true (hf.symm.trans (ih hp).1)).elim
 
+/-- Any clock reference available to a remote receiver was issued no
+later than the event at which the receiver uses it. -/
+theorem reference_le (hr : h ≠ dep.sender) (n : ℕ) {i : AlgSyncInfo R ℝ}
+    (hi : (tightHostStateAt dep la c kn (W) la h n).sync = some i) :
+    i.refTime ≤ rs (ev n) := by
+  obtain ⟨_,u,ht,_,hu⟩ := record_time dep la c p h hr n (i := i) hi
+  exact hu.trans (((W).clock dep.sender).strictMono.monotone ht)
+
 private theorem persists (hr : h ≠ dep.sender) {n m : ℕ} (hn : n ≤ m)
     {i : AlgSyncInfo R ℝ} (hi : (recAt n).1 = some i) :
     (∃ j, (recAt m).1 = some j) ∧ (recAt n).2 ≤ (recAt m).2 := by
