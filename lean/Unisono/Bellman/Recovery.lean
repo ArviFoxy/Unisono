@@ -343,6 +343,15 @@ theorem losses {ctrl : Playout ℝ} (hg : ctrl.gain = g)
 end Prefix
 end Recovery
 
+private theorem credited_le {a b total lost : ℕ} {debt : ℝ} (ha : a ≤ total)
+    (hab : a + b ≤ total + lost) (hc : (lost : ℝ) ≤ debt) :
+    credited a b debt ≤ (total : ℝ) := by
+  change (a : ℝ) + max 0 ((b : ℝ) - debt) ≤ _
+  rw [← le_sub_iff_add_le']
+  have h := Nat.cast_le (α := ℝ) |>.mpr hab
+  rw [Nat.cast_add,Nat.cast_add] at h
+  exact max_le (sub_nonneg.mpr (Nat.cast_le.mpr ha)) (by linarith only [h,hc])
+
 section Prior
 variable {H : Type} {R : ℕ} [pop : WorldPrior ℝ] [TimingSupport pop]
   [DecidableEq H] [Fintype H] (dep : Deployment H R) (la : ℕ+) (c : Weights)
@@ -375,24 +384,35 @@ theorem withheld_claims_le (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
     step (guide p r) 0 (ctrl := (tp).playout) rfl hk.speedBound_nonneg hk.speedBound_lt_one
     hs (issued p r) mem hz hr n
 
-/-- Both counts concern the same commands. Use the larger count for
-each speaker at its own physical cutoff, before taking expectations. -/
+local notation "certain" => forcedAt dep la c hk
+
+/-- Count the recovery test only where the direct feedback test has
+not already certified the command. -/
+def extraAt (p : U) (r : Fin R) (k : ℕ) : Bool :=
+  claim p r k && !certain p r k
+
+local notation "extra" => extraAt dep la c hk step guide
+
+/-- The interval scan can overlap both sets of slots, so take the
+larger of its result and their joint credit at the speaker cutoff. -/
 def combinedCount (p : U) (r : Fin R) (n : ℕ) : ℝ :=
-  max (motionCount dep la c hk step guide p r n)
-    (((∑ k ∈ range n, (claim p r k).toNat : ℕ) : ℝ) - recoveryDebit dep la c hk step guide p r n)
+  max (intervals dep la c hk p r n : ℝ)
+    (credited (∑ k ∈ range n, (certain p r k).toNat)
+      (∑ k ∈ range n, (extra p r k).toNat) (recoveryDebit dep la c hk step guide p r n))
 
 theorem combinedCount_le (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
     combinedCount dep la c hk step guide p r n ≤
       ((∑ k ∈ range n, (commandState dep la c hk p r (k+1)).toNat : ℕ) : ℝ) := by
-  refine max_le ((motionCount_le dep la c hk step guide hs p r n).trans (Nat.cast_le.mpr
-    ((coneCount_le dep la c hk p r n).trans (intervals_le dep la c hk p r n)))) ?_
-  rw [sub_le_iff_le_add]
-  refine le_trans ?_ (add_le_add le_rfl (withheld_claims_le dep la c hk step guide hs p r n))
-  rw [← Nat.cast_add,← sum_add_distrib]
-  refine Nat.cast_le.mpr (sum_le_sum fun k _ => ?_)
-  change (claim p r k).toNat ≤ (issued p r k).isSome.toNat +
-    (claim p r k && !(issued p r k).isSome).toNat
-  cases claim p r k <;> cases (issued p r k).isSome <;> decide
+  have hi := intervals_le dep la c hk p r n
+  refine max_le (Nat.cast_le.mpr hi) (credited_le ((le_max_right ..).trans hi) ?_
+    (withheld_claims_le dep la c hk step guide hs p r n))
+  rw [← sum_add_distrib,← sum_add_distrib]
+  refine sum_le_sum fun k _ => ?_
+  change (certain p r k).toNat + (claim p r k && !certain p r k).toNat ≤
+    (issued p r k).isSome.toNat + (claim p r k && !(issued p r k).isSome).toNat
+  cases hf : certain p r k with
+  | true => rw [forcedAt_command dep la c hk p r k hf]
+  | false => cases claim p r k <;> cases (issued p r k).isSome <;> decide
 
 local notation "count" => combinedCount dep la c hk step guide
 
@@ -400,12 +420,18 @@ def combinedRate : ℝ≥0∞ :=
   liminf (fun t => (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
     (M * count p r (speakerSampleCount dep p r t)) ∂unifiedMeasure) / ENNReal.ofReal t) atTop
 
-theorem motionRate_le_combined :
+theorem motionCount_le_combined (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
+    motionCount dep la c hk step guide p r n ≤ count p r n :=
+  (motionCount_le dep la c hk step guide hs p r n).trans
+    ((Nat.cast_le.mpr (coneCount_le dep la c hk p r n)).trans (le_max_left ..))
+
+theorem motionRate_le_combined (hs : 0 < step) :
     motionRate dep la c hk step guide ≤ combinedRate dep la c hk step guide := by
   refine liminf_le_liminf (Eventually.of_forall fun t =>
     ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
   exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
-    (mul_le_mul_of_nonneg_left (le_max_left ..) c.missed.coe_nonneg)) _
+    (mul_le_mul_of_nonneg_left (motionCount_le_combined dep la c hk step guide hs p r _)
+      c.missed.coe_nonneg)) _
 
 theorem combinedRate_le (hs : 0 < step) :
     combinedRate dep la c hk step guide ≤ issuedCreditRate dep la c hk := by
@@ -422,10 +448,11 @@ theorem combinedRate_le (hs : 0 < step) :
 
 def combinedMutes (p : U) (r : Fin R) (n : ℕ) := (n : ℝ) - count p r n
 
-theorem combinedMutes_le :
+theorem combinedMutes_le (hs : 0 < step) :
     servicePriceRate dep (combinedMutes dep la c hk step guide) ≤
       servicePriceRate dep (motionMutes dep la c hk step guide) :=
-  servicePriceRate_mono dep fun _ _ _ => sub_le_sub_left (le_max_left ..) _
+  servicePriceRate_mono dep fun p r n =>
+    sub_le_sub_left (motionCount_le_combined dep la c hk step guide hs p r n) _
 
 theorem withheld_le_combined (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
     Gap.paid 1 n (commandState dep la c hk p r) ≤ combinedMutes dep la c hk step guide p r n :=

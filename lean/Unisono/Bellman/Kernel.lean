@@ -678,16 +678,17 @@ def merge (x y : Option (K × K)) : Option (K × K) :=
   | none, z | z, none => z
   | some (l,h), some (l',h') => some (sMin l l', sMax h h')
 
-/-- A successful attempt when the target passes stays within the
-predicted envelope, even on retry. Otherwise use the full guard.
-A withheld command preserves its incoming coordinate. -/
+/-- A rejected target can move the retry earlier. Its upper bound
+still comes from ordinary motion, the minimum restart step, the
+target itself or the clamp at zero. A nonnegative position at zero
+can contribute at most one velocity radius to the coordinate. -/
 def advance (a : PaceEnvelope K) (u g : K) (o : ServiceOffer K) : PaceEnvelope K :=
   let d := radius u g
   let old := a.past.map fun (l,h) => (sAdd l (sAdd s1 u),h)
   let play := if o.containsRange (o.target,o.target) then some (a.predict u d o.target)
     else if a.past.isNone then none
     else (o.bands.foldl (ServiceBand.includePast s0 0) none).map fun (l,h) =>
-      (sSub l d,sAdd h d)
+      (sSub l d,sMin (sAdd h d) (sMax d (a.predict u d o.target).2))
   ⟨merge old play, a.past.map Prod.snd⟩
 
 end PaceEnvelope
@@ -843,14 +844,21 @@ def nextFunded (a : RestartReach K) (u d : K) (c : Playout K) (o : ServiceOffer 
     let start := sAdd l (sMax s0 c.jumpCap)
     if a.adjacent.isNone && a.older.isNone then start else sMin start carry
 
-/-- A play must lie in the current guard. A withheld command can
-only come from a branch that wasn't guaranteed to issue a play. -/
+/-- Only the retry after a gap can go below the primary lower
+bound. When the target itself is unavailable, account for the
+configured fallback lag and the preserved velocity. -/
+def issueLow (a : RestartReach K) (u d : K) (c : Playout K) (o : ServiceOffer K) : K :=
+  let ordinary := a.priorLow u d o.target
+  if o.containsRange (o.target,o.target) || a.older.isNone then ordinary
+  else sMin ordinary (sSub (sSub o.target (AlgScalar.ofNat c.lagFrames)) d)
+
+/-- Intersect the guard with the lower bound on issued positions.
+A withheld command can only come from a branch that was not guaranteed
+to issue a play. -/
 def advance (a : RestartReach K) (u : K) (c : Playout K) (o : ServiceOffer K) : RestartReach K :=
   let d := PaceEnvelope.radius u c.gain
   let possible := o.bands.foldl (ServiceBand.includePast s0 0) none
-  let current := possible.map fun b =>
-    let l := sSub b.1 d
-    if o.containsRange (o.target,o.target) then sMax l (a.priorLow u d o.target) else l
+  let current := possible.map fun b => sMax (sSub b.1 d) (a.issueLow u d c o)
   let hold (ok : Bool) (x : Option K) :=
     if ok then none else x.map fun l => sAdd l (sAdd s1 u)
   let past := lower (hold (a.adjacentOK u d o) a.adjacent) (hold (a.gapOK u d c o) a.older)

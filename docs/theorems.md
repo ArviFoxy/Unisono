@@ -4788,8 +4788,12 @@ Past motion can require more room after a change of target.
 
 A silent command keeps the old memory. For a play, use the predicted
 coordinate interval if the target passed, including on retry. Otherwise
-use the entire guard expanded by d. The update encloses both outcomes
-without consulting the chosen position. Outside 0 < g ≤ 1 this test
+start with the guard expanded by d. If h′ is the predicted upper
+endpoint, cap the new coordinate at max(d, h′). The ordinary step,
+the minimum step on restart and the target itself all respect h′.
+Clamping a negative position to zero can leave a velocity contribution
+of at most d. This keeps a distant band of cached audio from widening
+the prediction after a rejected target. Outside 0 < g ≤ 1 this test
 earns no credit.
 
 **Using saved jump allowance.** A target can move forward far enough
@@ -4829,9 +4833,12 @@ failed request.
 
 Only a case that failed its test can keep the old command through a
 silent slot. Its lower bound advances by f. A new command uses the
-lowest guard position less d. When the target passes, raise that
-bound to at least min(y − 3d, a + f, b + f), omitting unavailable
-terms. `Service.Feedback.forced` proves these checks from the actual
+larger of the lowest guard position less d and the following bound.
+Start with min(y − 3d, a + f, b + f), omitting unavailable terms.
+If the target fails and a restart after a gap is possible, also
+include y − lagFrames − d in the minimum. The receiver can retry
+earlier audio then, with the stored speed offset.
+`Service.Feedback.forced` proves these checks from the actual
 receiver update, including when a previous command was later erased
 by the device. Count a slot once if either test succeeds.
 
@@ -6659,15 +6666,23 @@ reserved room forces a command. Otherwise a silent claim consumes one
 unit and the reduction in advance covers the extra λ − ε. This pays
 for arbitrarily long sequences without a charge per gap.
 
-**Long-run comparison.** At each speaker's physical cutoff take the
-larger of X − A and the earlier fitted count. The tests can credit
-the same commands. `Service.combinedCount_le` bounds the result by the
-number issued. Subtracting it from the slot count bounds the number
-withheld by a quantity between zero and the slot count. The hardware
-clock bound therefore controls the long-run rate even for a poor
-choice of references. `Service.combinedMutes_le` and
-`Service.motionRate_le_combined` prove that taking the maximum
-preserves both comparisons under the full joint prior.
+**Long-run comparison.** At each speaker's physical cutoff let D
+count commands guaranteed by [feedback](#counting-service-from-request-inputs).
+Let E count recovery claims outside those D slots. Keep the larger
+of the disjoint interval count and
+
+    D + max(0, E − A).
+
+At most A of the extra claims can fail. This preserves all D
+commands even if A exceeds E, and is at least X − A since X ≤ D + E.
+`Service.combinedCount_le` bounds the result by the number issued.
+Subtracting it from the slot count bounds withheld commands by a
+quantity between zero and the slot count. The hardware clock bound
+therefore controls its long-run rate for every choice of references.
+`Service.motionCount_le_combined` uses the fact that the earlier
+fitted count cannot exceed D. `Service.combinedMutes_le` and
+`Service.motionRate_le_combined` carry the comparison through the
+full joint prior for any positive recovery margin.
 
 * [`ProbeGrid.excess_le_recovery`](../lean/Unisono/Bellman/ProbePlayback.lean)
   uses the withheld rate times `c.missed` plus the existing skip
@@ -6678,46 +6693,70 @@ preserves both comparisons under the full joint prior.
   still needs their lower expected value per second to exceed the
   timing, roughness, skip and device allowances.
 * [`RequestBuffer.beforeRate_le_recovery`](../lean/Unisono/Bellman/RequestBuffer.lean)
-  bounds the unused fresh opportunities on short routes. If Y of F
-  selected fresh slots pass the new test, at most F − Y + min(Y, A)
-  go unused. `freshLimitPerSec` reports the corresponding weighted rate.
-  [`Transit.controller_add_fresh_recovery_le`](../lean/Unisono/Bellman/Transit.lean)
-  uses it alongside the delivery and stale-probe costs in the comparison
-  with silence. This bounds actual unused slots before any deduction
-  for buffer increases. The previous bound on slots still unconfirmed
-  by the feedback test remains separate.
+  restricts D and E to the F selected fresh slots on each unpaid
+  route. At most F − D − max(0, E − A) go unused, using the same
+  allowance A for the whole prefix. `JointService.freshLimitPerSec`
+  reports the corresponding weighted rate.
+* `RequestBuffer.jointServiceRate_mem` takes the smaller of this
+  price and the [pooled offer price](#pricing-service-and-synchronization-separately)
+  on each draw at each cutoff. Both bound the same service deficit
+  before credit for buffer increases. The integral and the long-run
+  limsup preserve the two upper bounds. `serviceLimitPerSec` reports
+  the resulting price on a replay.
+* [`Transit.controller_add_fresh_recovery_le`](../lean/Unisono/Bellman/Transit.lean)
+  combines that price with delivery, stale probes, timing, roughness,
+  skipped frames and late callbacks in the comparison with silence.
+  `Transit.excess_le_fresh_recovery` uses the receiver bound for
+  settled between-decision loss against each admissible competitor.
+  The remaining decision losses and the numerical expectation of
+  the service price are open.
 
 **Replay check.** The native `RecoveryBalance` row uses the same
 references, margin and eight startup runs as `MotionBalance` above.
 `withheld` counts silent claims across both speakers. It excludes
 untested slots and later device erasures. `allowance` sums A over
-speakers. The two rate columns show estimated lower counts in commands
-per speaker per second, before device erasures.
+speakers. The rate columns count commands per speaker per second
+before device erasures. `RecoveryBalance.combinedLowerPerSec` takes
+the larger of the motion and recovery estimates for each speaker.
+`JointService.issuedLowerPerSec` keeps the feedback guarantees too.
 
-| Profile | Claims | Withheld | Allowance | Previous | Combined |
-|---|---:|---:|---:|---:|---:|
-| Unit | 902,205 | 0 | 0 | 0 | 37,591.88 |
-| HiFi | 1,062,665 | 0 | 3.56 | 43,921.09 | 44,277.56 |
-| Live | 1,116,229 | 0 | 22,994.05 | 22,999.21 | 45,551.46 |
-| LipSync | 1,116,405 | 0 | 356,769.68 | 22,999.29 | 31,651.47 |
-| Monitor | 1,116,768 | 2 | 1,116,768 | 0 | 0 |
-| Video | 1,116,789 | 2 | 1,116,789 | 0 | 0 |
-| Smooth | 1,116,169 | 0 | 72,612.46 | 22,998.79 | 43,481.52 |
-| Stage | 1,116,769 | 2 | 1,116,769 | 0 | 0 |
+| Profile | Claims | Withheld | Allowance | Motion /s | With recovery /s | Joint /s |
+|---|---:|---:|---:|---:|---:|---:|
+| Unit | 902,205 | 0 | 0 | 0 | 37,591.88 | 45,356.00 |
+| HiFi | 1,062,665 | 0 | 3.56 | 43,921.09 | 44,277.56 | 44,295.67 |
+| Live | 1,116,229 | 0 | 22,994.05 | 22,999.21 | 45,551.46 | 46,548.29 |
+| LipSync | 1,116,405 | 0 | 356,769.68 | 22,999.29 | 31,651.47 | 46,548.38 |
+| Monitor | 1,116,768 | 2 | 1,116,768 | 0 | 0 | 46,338.08 |
+| Video | 1,116,789 | 2 | 1,116,789 | 0 | 0 | 46,422.46 |
+| Smooth | 1,116,169 | 0 | 72,612.46 | 22,998.79 | 43,481.52 | 46,543.25 |
+| Stage | 1,116,769 | 2 | 1,116,769 | 0 | 0 | 46,320.38 |
 
-Monitor, Video and Stage show the remaining overestimate. Only two
-claims per run failed to produce commands, yet the correction consumed
-every claim. The counts omit all slots where the test made no claim.
+Only Monitor, Video and Stage had recovery claims outside the
+feedback guarantee. The allowance consumed all of those claims.
+On these eight replays the joint estimate therefore came entirely
+from feedback. Across 8,855,830 issued commands, retaining the motion
+limits after a rejected target reduced the number left uncertified
+from 57,594 to 14,890. All eight pooled offer prices were already
+zero. The playback score and this part of the cost bound were
+unchanged.
 
-On the same 64 warmed HiFi draws as above, the combined estimate
+On the same 64 warmed HiFi draws as above, the recovery estimate
 increased on every draw. It averaged 36,996.42 commands per speaker
 per second (SE 1,158.28), up from 36,095.83. The median paired gain
 was 12.71. A gain of 36,613.21 on seed 7 accounted for most of the
 mean increase of 900.59 (paired SE 596.34). Every recovery claim
 produced a command, yet 44 draws incurred a positive correction.
 The full-history `ConeBalance` test still averaged 47,916.18.
-None of these finite Float replays establishes a positive lower rate
-over the full prior.
+
+On those same draws, `JointService` averaged 47,926.89 commands per
+speaker per second (SE 54.25). The feedback test alone gave 47,926.76.
+Keeping the motion limits after a rejected target reduced the count of
+issued commands outside the feedback guarantee from 40,542 to 31,500
+out of 73,647,005. Seed 29 accounts for 26,535 of those remaining.
+Only seed 47 gained further credit from recovery. Its bound on the
+cost of unused fresh slots fell from 90.75 to 82.44 units/s. The
+pooled service deficit was already zero on every draw. This leaves
+the expected deficit over the full prior open.
 
 #### How much offer history does the proof need?
 
@@ -7933,20 +7972,21 @@ figures. The unconditional bound still allows silence.
 --seconds 2 --drain 3 --windows`. The two speakers together have
 103,127 forced commands, 103,129 actual commands and 103,625 possible
 ones. The earlier unconfirmed-slot bound charges 15,747.50 units/s.
-After pooling credit, `OfferBalance` gives 2,972.45 to 3,096.95 units/s
-with an actual shortfall of 3,096.45. Its upper endpoint overstates
-the service charge by 0.50 units/s. The 69,443 silent outputs on this
+After pooling credit, `OfferBalance` gives 2,878.92 to 3,003.42 units/s
+with an actual shortfall of 3,002.92. `JointService` keeps that upper
+endpoint, which overstates the service charge by 0.50 units/s.
+The 69,443 silent outputs on this
 startup still cost 17,360.75 units/s at these weights.
 
 On that same prefix `SourceBalance` adds 149.50 units/s of
-rounding, raising the upper charge to 3,246.45 with zero spare.
-The actual charge is 3,245.95. Extending the same replay to
+rounding, raising the upper charge to 3,152.92 with zero spare.
+The actual charge is 3,152.42. Extending the same replay to
 12 seconds gives 191.50 units/s of rounding. Available credit
-covers all of it and leaves 7,967.26 units/s spare at the forced
+covers all of it and leaves 8,070.74 units/s spare at the forced
 endpoint. Both runs end before the first 15-second reset. Replaying
 both attempts gives the same service balance as the full feedback
 test on these prefixes. The interval alone missed 2,414 candidates
-at two seconds and 2,449 at 12 seconds. These finite observations
+at two seconds and 2,451 at 12 seconds. These finite observations
 cannot be substituted for U_full and V_full.
 
 A zero service deficit means the earlier allowances covered that part
@@ -7959,34 +7999,32 @@ The earlier `OfferBalance.unconfirmedCostPerSec` was positive on
 31 draws. The upper charge in both `OfferBalance` and `SourceBalance`
 was zero on all 32, even without knowing the receiver's commands.
 All 32 covered the 199.83 units/s of rounding. The remaining credit
-ranged from 274.78 units/s on seed 11 to 47,995.42 on seed 16.
+ranged from 277.14 units/s on seed 11 to 47,998.92 on seed 16.
 On seed 16 both routes were already charged in full by the wire
 bound, yet the receiver issued a command on every slot. This large
 credit reflects how much the delivery bound allowed for that draw.
 
-On the same 32 draws, `WindowBalance` counted 36,737,566 candidates,
-including 48,338 from the two attempts that the interval test alone
+On the same 32 draws, `WindowBalance` counted 36,753,850 candidates,
+including 62,209 from the two attempts that the interval test alone
 could not certify. The receiver issued every candidate. The full
-interval test certified 36,737,955 commands. Replaying the full
-feedback history certified 36,745,292.
+interval test certified 36,738,443 commands. Replaying the full
+feedback history certified 36,754,476.
 
-The two-window calculation reserved 4,002,473 slots across five draws
+The two-window calculation reserved 4,003,755 slots across five draws
 for earlier history. All five had a positive upper charge. The mean
-of the 32 upper charges was 4,935.37 units/s. The mean width against
-the optimistic endpoint was 5,275.11 units/s. The opening debt can
+of the 32 upper charges was 4,934.90 units/s. The mean width against
+the optimistic endpoint was 5,255.59 units/s. The opening debt can
 overstate uncertainty long after the relevant constraint has ceased
 to matter. A debt in frames can correspond to many slots when ε is
 small. The evaluator also tests a reset that really does create a
 false candidate.
 
-Keeping the two historical extrema and the debt gave zero pending
-candidates on those 32 HiFi draws. All 32 confirmed balances had
-zero unpaid service. Their mean spare credit was 7,870.36 units/s
-and the mean width was 63.05 units/s. The confirmed set coincided
-with the full interval test on these warmed draws. The full feedback
-history gave 7,879.91 units/s mean spare and 53.49 units/s mean width.
-The replay helps on some startup traces. On these warmed HiFi draws
-it supplied no additional guarantees beyond the two extrema.
+Keeping the two historical extrema and the debt confirmed 36,753,052
+commands. Only seed 29 had pending candidates (1,186). All 32
+confirmed balances had zero unpaid service. Their mean spare credit
+was 7,906.18 units/s and the mean width was 43.41 units/s. The full
+feedback history gave 7,908.03 units/s mean spare and 41.56 units/s
+mean width.
 
 For the same command with seed 0, the following rows use different
 weight profiles and the same 40-second warm-up. All prices are in
@@ -7994,15 +8032,15 @@ weighted cost units per second.
 
 | Profile | Two-window unpaid | Confirmed unpaid | Confirmed width | Pending candidates |
 | --- | ---: | ---: | ---: | ---: |
-| Live | 19,126.74 | 0 | 880.29 | 0 |
-| LipSync | 29,345.13 | 0 | 764.29 | 0 |
-| Monitor | 29,345.13 | 0 | 6,348.67 | 135,657 |
+| Live | 18,980.31 | 0 | 879.21 | 17,239 |
+| LipSync | 29,417.45 | 0 | 789.63 | 15,970 |
+| Monitor | 29,410.13 | 0 | 5,230.63 | 122,166 |
 
-The receiver issued all 135,657 pending Monitor candidates. The
-confirmed test cannot use that fact. On the 12-second Monitor trace
-starting at time zero, replay instead added 652,390 candidates and
-cut the two-window unpaid charge from 17,363.40 to zero. Timing,
-actual misses and the other playback costs remain in the score.
+The receiver issued every pending candidate in these three runs.
+The confirmed test cannot use that fact. On the 12-second Monitor
+trace starting at time zero, replay added 656,959 candidates and
+left zero pending and zero unpaid. Timing, actual misses and the
+other playback costs remain in the score.
 
 #### Which clock history can still matter
 

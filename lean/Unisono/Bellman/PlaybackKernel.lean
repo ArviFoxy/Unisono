@@ -181,6 +181,12 @@ def follow (d width : K) (o : ServiceOffer K) (previous : Option K) : Option K :
     if AlgScalar.le left right then some (sMax left (sMin right (coast.getD mid)))
     else some mid
 
+/-- Count a recovery claim only outside slots where feedback alone
+certifies a command. Even an arbitrarily large movement charge can
+consume only these additional claims. -/
+def credited (certain extra : Nat) (cost : K) : K :=
+  sAdd (AlgScalar.ofNat certain) (sMax s0 (sSub (AlgScalar.ofNat extra) cost))
+
 end Unisono.Solutions.Tight.Bellman.OfferCone
 
 namespace Unisono.Solutions.Tight.Bellman

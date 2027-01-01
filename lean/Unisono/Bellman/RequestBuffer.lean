@@ -1114,25 +1114,22 @@ section Recovery
 variable (step : ℝ) (guide : UnifiedSpace H R → Fin R → ℕ → Option (ℝ × ℝ))
 local notation "claim" => Service.recoveryAt dep la c hk step guide
 
-/-- On fresh selected requests count the failed guard tests and pay
-the correction for silent claims. Cap by the number of opportunities. -/
+/-- Unused fresh requests cannot exceed those left uncertified by
+feedback. Within those slots, a recovery claim can fail only at
+the expense of the movement allowance. -/
 def recoveryIdle (t : Time) (p : U) (j : Fin R) : ℝ≥0∞ :=
-  min (idleFor dep la c hk τs t p (fun _ _ => false) j : ℝ≥0∞)
-    (idleFor dep la c hk τs t p (claim p) j +
+  min (unconfirmedFresh dep la c hk τs t j p : ℝ≥0∞)
+    (idleFor dep la c hk τs t p (fun r k => forced p r k || claim p r k) j +
       ENNReal.ofReal (Service.recoveryDebit dep la c hk step guide p j (K p j t)))
 
 theorem freshIdle_le_recovery (hs : 0 < step) (t : Time) (p : U) (j : Fin R) :
     (rest t j p : ℝ≥0∞) ≤ recoveryIdle dep la c hk τs step guide t p j := by
+  refine le_min (Nat.cast_le.mpr (freshIdle_le dep la c hk τs t j p)) ?_
   rw [← actual_idle dep la c hk τs t p j]
-  refine le_min (Nat.cast_le.mpr ?_) ?_
-  · unfold idleFor
-    refine sum_le_sum fun k _ => ?_
-    split
-    next h => rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,by simp⟩]
-    exact Nat.zero_le _
   let bad k := (claim p j k && !actual p j k).toNat
   have he : idleFor dep la c hk τs t p (actual p) j ≤
-      idleFor dep la c hk τs t p (claim p) j + ∑ k ∈ range (K p j t), bad k := by
+      idleFor dep la c hk τs t p (fun r k => forced p r k || claim p r k) j +
+        ∑ k ∈ range (K p j t), bad k := by
     unfold idleFor
     rw [← sum_add_distrib]
     refine sum_le_sum fun k _ => ?_
@@ -1142,7 +1139,11 @@ theorem freshIdle_le_recovery (hs : 0 < step) (t : Time) (p : U) (j : Fin R) :
       · have hb : bad k = 1 := by simp [bad,ha,h.2.2.2]
         rw [hb]
         exact Nat.le_add_left ..
-      rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,ha⟩]
+      have hn : ¬ (forced p j k || claim p j k) = true := by
+        intro he
+        exact h.2.2.2 (Service.forcedAt_command dep la c hk p j k
+          ((Bool.or_eq_true_iff.mp he).resolve_right ha))
+      rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,hn⟩]
       exact Nat.le_add_right ..
     exact Nat.zero_le _
   refine (Nat.cast_le.mpr he).trans ?_
@@ -1150,26 +1151,32 @@ theorem freshIdle_le_recovery (hs : 0 < step) (t : Time) (p : U) (j : Fin R) :
   exact add_le_add le_rfl (ENNReal.ofReal_le_ofReal
     (Service.withheld_claims_le dep la c hk step guide hs p j _))
 
-/-- Only short routes with outstanding delivery credit incur a charge.
-The expectation retains the joint playback history. -/
+/-- Only routes with outstanding delivery credit incur a charge. -/
+def recoveryShortfall (t : Time) (p : U) :=
+  unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p
+    then 0 else recoveryIdle dep la c hk τs step guide t p j)
+
 def recoveryPrice :=
-  longRun fun t => ∫⁻ p, unitP * (∑ j, if ProbeGrid.covered dep j (cuts j).longest p
-    then 0 else recoveryIdle dep la c hk τs step guide t p j) ∂unifiedMeasure
+  longRun fun t => ∫⁻ p, recoveryShortfall dep la c hk τs cuts step guide t p ∂unifiedMeasure
 
 include hb in
-/-- Bound the deficit before any deduction for buffer increases.
-This avoids a separate charge for how often the buffer changes. -/
-theorem beforeRate_le_recovery (hs : 0 < step) :
-    Balance.beforeRate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ≤
-      recoveryPrice dep la c hk τs cuts step guide := by
-  refine limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right ?_ _)
-  refine lintegral_mono fun p => ?_
+private theorem before_le_recovery (hs : 0 < step) (t : Time) (p : U) :
+    Balance.beforeRises dep la c hk τs cuts (freshTarget dep la c hk τs cuts) t p ≤
+      recoveryShortfall dep la c hk τs cuts step guide t p := by
   have hu := freshBefore_le dep la c hk τs hb cuts (fun _ _ => 0) t p
   simp only [Balance.jointBefore,add_zero] at hu
   refine hu.trans (mul_le_mul_right (sum_le_sum fun j _ => ?_) _)
   split
   · exact le_rfl
   exact freshIdle_le_recovery dep la c hk τs step guide hs t p j
+
+include hb in
+/-- Bound the deficit before any deduction for buffer increases. -/
+theorem beforeRate_le_recovery (hs : 0 < step) :
+    Balance.beforeRate dep la c hk τs cuts (freshTarget dep la c hk τs cuts) ≤
+      recoveryPrice dep la c hk τs cuts step guide :=
+  limsup_le_limsup (Eventually.of_forall fun t => ENNReal.div_le_div_right
+    (lintegral_mono (before_le_recovery dep la c hk τs hb cuts step guide hs t)) _)
 
 end Recovery
 
@@ -1292,6 +1299,34 @@ theorem beforeRate_mem :
       (lintegral_mono fun w => (offerCost_mem dep la c hk τs hR cuts s w).1) _)
   · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
       (lintegral_mono fun w => (offerCost_mem dep la c hk τs hR cuts s w).2) _)
+
+section JointService
+variable (step : ℝ) (guide : UnifiedSpace H R → Fin R → ℕ → Option (ℝ × ℝ))
+
+/-- Keep the smaller price on each prefix of each draw. The offer
+price pools spare commands across speakers. The recovery price also
+uses playable steps outside the guaranteed set. -/
+def jointServiceRate :=
+  longRun fun s => ∫⁻ w, min (offerCost dep la c hk τs cuts s w (forced w))
+    (recoveryShortfall dep la c hk τs cuts step guide s w) ∂unifiedMeasure
+
+include hR hb in
+/-- Both prices bound the same deficit before integration. Taking the
+minimum there preserves both separate long-run bounds. -/
+theorem jointServiceRate_mem (hs : 0 < step) :
+    jointServiceRate dep la c hk τs cuts step guide ∈
+      Set.Icc (Balance.beforeRate dep la c hk τs cuts (freshTarget dep la c hk τs cuts))
+        (min (costRate forced) (recoveryPrice dep la c hk τs cuts step guide)) := by
+  constructor
+  · exact limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right
+      (lintegral_mono fun w => le_min (offerCost_mem dep la c hk τs hR cuts s w).2
+        (before_le_recovery dep la c hk τs hb cuts step guide hs s w)) _)
+  refine le_min ?_ ?_ <;> refine limsup_le_limsup (Eventually.of_forall fun s =>
+    ENNReal.div_le_div_right (lintegral_mono fun w => ?_) _)
+  · exact min_le_left ..
+  · exact min_le_right ..
+
+end JointService
 
 include hR hb in
 /-- The pessimistic endpoint improves on pricing every uncertified

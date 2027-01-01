@@ -4495,6 +4495,8 @@ structure ServiceAudit where
   recoveryLost : Nat := 0
   recoverySelected : Nat := 0
   recoveryIdle : Nat := 0
+  extraRecovery : Nat := 0
+  selectedExtra : Nat := 0
   scan : ServiceScan Float := {}
   envelope : RestartReach Float := .empty
   cone : Option (Float × Float) := none
@@ -4616,6 +4618,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
         recoverySelected := out.recoverySelected + (selected && recoveryClaim).toNat
         recoveryIdle := out.recoveryIdle + (selected && !played && recoveryClaim).toNat
         selectedForced := out.selectedForced + (selected && forced).toNat
+        selectedExtra := out.selectedExtra + (selected && recoveryClaim && !forced).toNat
         selectedCone := out.selectedCone + (selected && certified).toNat
         windowSelected := out.windowSelected + (selected && localTest).toNat
         confirmedSelected := out.confirmedSelected + (selected && confirmed).toNat
@@ -4656,6 +4659,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       motionLost := out.motionLost + (lo ≤ k && claim && !certified).toNat
       recovery, recoverySlots := debit + cost
       recoveryCount := out.recoveryCount + recoveryClaim.toNat
+      extraRecovery := out.extraRecovery + (recoveryClaim && !forced).toNat
       recoveryLost := out.recoveryLost + (recoveryClaim && !played).toNat
       scan := next, envelope, claims, witnessed := !hit && witness
       cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
@@ -7491,6 +7495,23 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     "a rejected target leaves the whole guard as a possible position only after startup"
   let jump : Playout Float := ⟨1,0,3,0⟩
   let e0 := RestartReach.empty.advance 0 jump (point 10)
+  -- The target falls in a hole. The ordinary step is still
+  -- playable, and neither distant endpoint can become the next state.
+  let splitGuard : ServiceOffer Float := ⟨12,[band 1 11,band 13 100]⟩
+  let bounded := e0.advance 0 jump splitGuard
+  let served := playSampleStep 0 jump (fun x => splitGuard.containsRange (x,x)) 12 (some (0,10,0,3)) 1
+  check (served.2 == some 11 && bounded.adjacent == some 11 &&
+      bounded.pace.past.any (fun b => b.2 == 12) && bounded.forces 0 jump ⟨13,[band 12 13]⟩ &&
+      !bounded.forces 0 jump ⟨13,[band 12.25 13]⟩)
+    "a missed target cannot move playback to an arbitrary cached position"
+  let lagged := {jump with lagFrames := 4}
+  let before := e0.advance 0 lagged holeOffer
+  let early : ServiceOffer Float := ⟨12,[band 9 11]⟩
+  let fallback := playSampleStep 0 lagged (fun x => early.containsRange (x,x)) 12 (some (0,10,0,3)) 2
+  check (fallback.2 == some 11 && before.issueLow 0 0 lagged early ≤ 11 &&
+      11 < before.issueLow 0 0 jump early &&
+      OfferCone.credited 3 2 (9:Float) == 3 && OfferCone.credited 3 2 (0.5:Float) == 4.5)
+    "a restart can use the configured lag, and recovery debt cannot consume certain commands"
   let e1 := e0.advance 0 jump (point 14)
   let e2 := e1.advance 0 jump (point 15)
   let e3 := e2.advance 0 jump (point 19)
@@ -12308,6 +12329,9 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   let mut recoveryCost := 0.0
   let mut recovered := 0.0
   let mut idleLimit := 0.0
+  let mut jointIssued := 0.0
+  let mut jointIdle := 0.0
+  let mut extraClaims := 0
   for g in t.gaps do
     let a := g.checked.service
     let fresh := a.buffer.selected - a.buffer.stale
@@ -12336,7 +12360,18 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     lost := lost + a.recoveryLost
     recoveryCost := recoveryCost + expense
     recovered := recovered + max certified (a.motionCount.toFloat - allowance)
-    if !a.receipts.coveredRoute then idleLimit := idleLimit + idle
+    let joint := max a.credited.toFloat (OfferCone.credited a.forced a.extraRecovery expense)
+    let selected := OfferCone.credited a.selectedForced a.selectedExtra expense
+    let unpriced := fresh.toFloat - selected
+    unless le a.forced.toFloat joint && le certified joint && le joint a.issued.toFloat &&
+        le a.buffer.freshIdle.toFloat unpriced && le unpriced idle &&
+        le unpriced (fresh - a.selectedForced).toFloat do
+      throw (IO.userError "Joint service bound dropped a guarantee or double-counted a command")
+    jointIssued := jointIssued + joint
+    extraClaims := extraClaims + a.extraRecovery
+    if !a.receipts.coveredRoute then
+      idleLimit := idleLimit + idle
+      jointIdle := jointIdle + unpriced
   unless le unconfirmed.toFloat exposure do
     throw (IO.userError "Fresh opportunities exceeded the motion allowance")
   IO.println (s!"MotionBalance {label} seed={seed} claims={counts} unsupported={outside} " ++
@@ -12347,6 +12382,13 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
     s!"allowance={fmtF recoveryCost 5} freshLimitPerSec={fmtF (missed * idleLimit / scale) 6} " ++
     s!"issuedLowerPerSec={fmtF ((recoverable.toFloat - recoveryCost) / scale) 6} " ++
     s!"combinedLowerPerSec={fmtF (recovered / scale) 6}")
+  let freshLimit := missed * jointIdle / scale
+  let serviceLimit := min high freshLimit
+  unless freshLimit.isFinite && le actual serviceLimit && le freshLimit bound do
+    throw (IO.userError "Joint service price lies outside the fresh-slot bounds")
+  IO.println (s!"JointService {label} seed={seed} extraClaims={extraClaims} " ++
+    s!"issuedLowerPerSec={fmtF (jointIssued / scale) 6} " ++
+    s!"freshLimitPerSec={fmtF freshLimit 6} serviceLimitPerSec={fmtF serviceLimit 9}")
   let fee := missed * adjustment / scale
   let localDue := due localDemand localCount
   let localCredit := credit localDemand localCount

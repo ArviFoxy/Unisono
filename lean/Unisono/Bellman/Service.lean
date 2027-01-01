@@ -541,22 +541,27 @@ private theorem target_ok {y : ℝ} (hy : 0 ≤ y) (hm : Position.permits o y) :
   | none => rfl
   | some t => exact decide_eq_true (hc t he)
 
+private theorem paceBounds (hg : g ∈ Set.Ioc (0 : ℝ) 1)
+    (hv : v ∈ Set.Icc (-u) u) :
+    q g*v ∈ Set.Icc (-(PaceEnvelope.radius u g)) (PaceEnvelope.radius u g) := by
+  rw [radius_eq hg,← mul_neg]
+  exact ⟨mul_le_mul_of_nonneg_left hv.1 (q_nonneg hg),
+    mul_le_mul_of_nonneg_left hv.2 (q_nonneg hg)⟩
+
 private theorem within {w y : ℝ} (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     (hw : w ∈ Set.Icc (-u) u) (hy : inBox u g a o y w) (hf : a.forces u g o) :
     0 ≤ y ∧ Position.permits o y := by
   obtain ⟨_,hb⟩ := Bool.and_eq_true_iff.mp hf
   obtain ⟨hn,hp⟩ := guarded hb
-  have hl : -(PaceEnvelope.radius u g) ≤ q g*w :=
-    by rw [radius_eq hg,← mul_neg]; exact mul_le_mul_of_nonneg_left hw.1 (q_nonneg hg)
-  have hh : q g*w ≤ PaceEnvelope.radius u g :=
-    by rw [radius_eq hg]; exact mul_le_mul_of_nonneg_left hw.2 (q_nonneg hg)
+  obtain ⟨hl,hh⟩ := paceBounds hg hw
   have l : (boxAt u g).1 - PaceEnvelope.radius u g ≤ y := by linarith only [hy.1,hh]
   exact ⟨hn.trans l,hp y l (by change y ≤ (boxAt u g).2 + PaceEnvelope.radius u g
                                linarith only [hy.2,hl])⟩
 
 private theorem play {y w : ℝ} (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
-    (ht : a.past = none → good) (hy : good → inBox u g a o y w) :
+    (ht : a.past = none → good) (hy : good → inBox u g a o y w)
+    (high : y + q g*w ≤ max (PaceEnvelope.radius u g) (boxAt u g).2) :
     located u g (a.advance u g o) (k+1) k y w := by
   refine ⟨Nat.lt_succ_self _,hw,?_,fun h => (lt_irrefl _ h).elim⟩
   rw [Nat.cast_add,Nat.cast_one,add_sub_cancel_left,sub_self,zero_mul,add_zero]
@@ -571,7 +576,8 @@ private theorem play {y w : ℝ} (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     obtain ⟨l,r,he,hl,hr⟩ := remember (v := 0) (k := 0) hb hx none
     rw [show (s0 : ℝ) = 0 from rfl,he,radius_eq hg]
     simp only [zero_mul,sub_zero] at hl
-    refine ⟨l-q g*u,r+q g*u,rfl,?_,add_le_add hr (mul_le_mul_of_nonneg_left hw.2 (q_nonneg hg))⟩
+    rw [radius_eq hg] at high
+    refine ⟨l - q g*u,_,rfl,?_,le_min (add_le_add hr (mul_le_mul_of_nonneg_left hw.2 (q_nonneg hg))) high⟩
     rw [sub_eq_add_neg, ← mul_neg]
     exact add_le_add hl (mul_le_mul_of_nonneg_left hw.1 (q_nonneg hg))
 
@@ -644,6 +650,31 @@ private theorem gap_edges (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     linarith only [hl]
   · linarith only [hr']
 
+/-- Without a valid target, retry may subtract its lag even when
+the first attempt reached the target. It can never jump past the
+larger of the target, the minimum restart and zero. -/
+private theorem fallback_box {a b lo hi room t w d : ℝ} (lag : ℕ)
+    (ht : a-w ≤ t) (hf : a-w ≤ hi) (hb : t ≤ b-w) (hm : lo ≤ b-w)
+    (hv : w ∈ Set.Icc (-d) d) (hr : 0 ≤ room) :
+    resumeFallback lag lo hi t room + w ∈ Set.Icc (min a (t-lag-d)) (max d b) := by
+  let retry := if AlgScalar.lt hi t then min t (hi+room) else t-(lag : ℝ)
+  change max lo (max 0 retry) + w ∈ Set.Icc _ _
+  constructor
+  · refine le_trans ?_ (add_le_add ((le_max_right ..).trans (le_max_right ..)) le_rfl)
+    unfold retry
+    split
+    · exact (min_le_left ..).trans (sub_le_iff_le_add.mp
+        (le_min ht (hf.trans (le_add_of_nonneg_right hr))))
+    exact (min_le_right ..).trans (by rw [sub_eq_add_neg (t-_)]; exact add_le_add le_rfl hv.1)
+  have hx : retry ≤ t := by
+    unfold retry
+    split
+    · exact min_le_left ..
+    exact sub_le_self _ (Nat.cast_nonneg _)
+  have H : b-w ≤ max d b-w := sub_le_sub (le_max_right ..) le_rfl
+  exact le_sub_iff_add_le.mp (max_le (hm.trans H) (max_le
+    (sub_nonneg.mpr (hv.2.trans (le_max_left ..))) (hx.trans (hb.trans H))))
+
 private theorem gap_box (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     (hp : located u g a k i x v) (hi : i+1 < k) :
     inBox u g a o (max (x+(1+u)) (min (x+((k-i : ℕ) : ℝ)*(1+u)) o.target)) v := by
@@ -658,13 +689,14 @@ private def stepOK (u g : ℝ) (a : PaceEnvelope ℝ) (o : ServiceOffer ℝ) (k 
 
 private theorem issued {y w : ℝ} (s : ℝ) (hg : g ∈ Set.Ioc (0 : ℝ) 1)
     (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
-    (ht : a.past = none → good) (hy : good → inBox u g a o y w) :
+    (ht : a.past = none → good) (hy : good → inBox u g a o y w)
+    (high : y + q g*w ≤ max (PaceEnvelope.radius u g) (boxAt u g).2) :
     stepOK u g a o k (some (k,y,w,s),some y) := by
   refine ⟨?_,fun _ => rfl⟩
   rintro i x v b h
   change some (k,y,w,s) = some (i,x,v,b) at h
   cases h
-  exact play hg hw hp ht hy
+  exact play hg hw hp ht hy high
 
 private theorem retained {mem : Option (PlayMemory ℝ)} (h : fits u g a k mem)
     (hn : a.forces u g o ≠ true) : stepOK u g a o k (mem,none) :=
@@ -689,7 +721,7 @@ private theorem consecutive (s : ℝ) (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc
   next hx =>
     have he : sSub (sAdd (sAdd x s1) p) (sAdd x s1) = p := add_sub_cancel_left ..
     rw [he]
-    exact issued _ hg hw hx (fun he => (has_past hp he).elim) (fun _ => hy)
+    exact issued _ hg hw hx (fun he => (has_past hp he).elim) (fun _ => hy) (hy.2.trans (le_max_right ..))
   next hn => exact retained h (fun he => hn (within hg hw hy he).2)
 
 private theorem resume (s : ℝ) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
@@ -701,14 +733,16 @@ private theorem resume (s : ℝ) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
   have hy := gap_box (o := o) hg hp hi
   simp only [playSampleStep,beq_false_of_ne hi.ne',Bool.false_eq_true,↓reduceIte]
   split
-  next hx => exact issued _ hg hp.2.1 hx ht (fun _ => hy)
+  next hx => exact issued _ hg hp.2.1 hx ht (fun _ => hy) (hy.2.trans (le_max_right ..))
   next hf =>
     split
     next hx =>
-      refine issued _ hg hp.2.1 hx ht fun hok => ?_
       obtain ⟨⟨hl,hr⟩,hfast,hm⟩ := gap_edges (o := o) hg hp hi
       have hroom : 0 ≤ jumpRoom ctrl s (k-i) :=
         add_nonneg (le_max_left ..) (mul_nonneg (le_max_left ..) (Nat.cast_nonneg _))
+      refine issued _ hg hp.2.1 hx ht ?_
+        (fallback_box ctrl.lagFrames hl hfast hr hm (paceBounds hg hp.2.1) hroom).2
+      intro hok
       have hw := retry_range ctrl.lagFrames hok hl hfast hr hm hroom hf
       exact ⟨sub_le_iff_le_add.mp hw.1,le_sub_iff_add_le.mp hw.2⟩
     · exact retained h fun he => hf (within hg hp.2.1 hy he).2
@@ -728,7 +762,7 @@ private theorem next {mem : Option (PlayMemory ℝ)} (hu : 0 ≤ u)
       split
       next hp =>
         have ht : 0 ≤ o.target := le_of_not_gt fun he => hn (decide_eq_true he)
-        exact issued _ hg hv hp (fun _ => target_ok ht hp) (fun _ => hy)
+        exact issued _ hg hv hp (fun _ => target_ok ht hp) (fun _ => hy) (hy.2.trans (le_max_right ..))
       next hp => exact retained h fun hf => hp (within hg hv hy hf).2
   · rcases (Nat.succ_le_of_lt (h i x v s rfl).1).eq_or_lt with h' | h'
     · subst k
@@ -773,13 +807,6 @@ private def valid (b : RestartReach ℝ) (u : ℝ) (ctrl : Playout ℝ) (k : ℕ
     b.funded ≤ x + max 0 s + ((k : ℝ)-i-1)*max 0 ctrl.jumpRefill ∧
     if k = i+1 then above b.adjacent (x+q ctrl.gain*v)
     else above b.older (x+q ctrl.gain*v + ((k : ℝ)-i-1)*(1+u))
-
-private theorem paceBounds (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
-    (hv : v ∈ Set.Icc (-u) u) :
-    q ctrl.gain*v ∈ Set.Icc (-d) d := by
-  rw [radius_eq hg,← mul_neg]
-  exact ⟨mul_le_mul_of_nonneg_left hv.1 (q_nonneg hg),
-    mul_le_mul_of_nonneg_left hv.2 (q_nonneg hg)⟩
 
 private theorem prior_le :
     (low) ≤ b.adjacentLow u d o.target := by
@@ -856,10 +883,18 @@ private def check (b : RestartReach ℝ) (u : ℝ) (ctrl : Playout ℝ) (o : Ser
     (result : Option (PlayMemory ℝ) × Option ℝ) : Prop :=
   valid (b.advance u ctrl o) u ctrl (k+1) result.1 ∧ (b.forces u ctrl o → result.2.isSome)
 
+local notation "floorAt" => b.issueLow u d ctrl o
+
+private theorem issueLow_le : floorAt ≤ low := by
+  unfold RestartReach.issueLow
+  split
+  · exact le_rfl
+  exact min_le_left ..
+
 private theorem issue {y w balance : ℝ} (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1)
     (hw : w ∈ Set.Icc (-u) u) (hp : Position.permits o y)
     (hb : (bound) ≤ y + cap → (bound) ≤ y + balance)
-    (hl : good → (low) ≤ y + q ctrl.gain*w) :
+    (hl : floorAt ≤ y + q ctrl.gain*w) :
     check b u ctrl o k (some (k,y,w,balance),some y) := by
   refine ⟨?_,fun _ => rfl⟩
   rintro j z v s he
@@ -885,11 +920,7 @@ private theorem issue {y w balance : ℝ} (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 
     exact add_le_add hle (paceBounds hg hw).1
   unfold RestartReach.advance
   rw [show (s0 : ℝ) = 0 from rfl,he]
-  refine ⟨_,rfl,?_⟩
-  change (if good then sMax (sSub l d) (low) else sSub l d) ≤ _
-  split
-  next h => exact max_le hu (hl h)
-  · exact hu
+  exact ⟨_,rfl,max_le hu hl⟩
 
 private theorem hold (h : valid b u ctrl k (some (i,x,v,s))) (hi : i < k)
     (hn : if k = i+1 then ¬ adj else ¬ gap) :
@@ -966,7 +997,7 @@ private theorem immediate (hu : 0 ≤ u) (hu' : u < 1) (hg : ctrl.gain ∈ Set.I
   next hh =>
     have heq : sSub (sAdd (sAdd x s1) w) (sAdd x s1) = w := add_sub_cancel_left ..
     rw [heq]
-    refine issue hg hw hh (paid hu' h (Nat.lt_succ_self _) ?_ ?_) (fun _ => prior_le.trans ha)
+    refine issue hg hw hh (paid hu' h (Nat.lt_succ_self _) ?_ ?_) (issueLow_le.trans (prior_le.trans ha))
     · change x+(1-u) ≤ x+1+w
       linarith only [hw.1]
     · rw [Nat.add_sub_cancel_left,Nat.cast_one,one_mul]
@@ -1020,15 +1051,19 @@ private theorem after_gap (hu : 0 ≤ u) (hu' : u < 1) (hg : ctrl.gain ∈ Set.I
   split
   next hh =>
     refine issue hg hv hh
-      (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) (fun _ => ?_)
+      (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) (issueLow_le.trans ?_)
     exact sub_le_iff_le_add.mp ((le_min hleft ht).trans (le_max_right ..))
   next hf =>
     split
     next hh =>
       refine issue hg hv hh
-        (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) fun hok => ?_
-      exact sub_le_iff_le_add.mp
-        (retry_range ctrl.lagFrames hok ht hleft hr hm hroom hf).1
+        (paid hu' h hj (hslow.trans (le_max_left ..)) (hslow.trans hmin)) ?_
+      by_cases hok : good
+      · exact issueLow_le.trans (sub_le_iff_le_add.mp
+          (retry_range ctrl.lagFrames hok ht hleft hr hm hroom hf).1)
+      unfold RestartReach.issueLow
+      rw [hl,Option.isNone_some,Bool.or_false,ite_eq_right hok]
+      exact (fallback_box ctrl.lagFrames ht hleft hr hm hw hroom).1
     next hh =>
       refine hold h hj ?_
       rw [ite_eq_right hi.ne']
@@ -1065,7 +1100,7 @@ private theorem first (hu : 0 ≤ u) (hg : ctrl.gain ∈ Set.Ioc (0 : ℝ) 1) :
   · split
     next hp =>
       have hv : (0 : ℝ) ∈ Set.Icc (-u) u := ⟨neg_nonpos.mpr hu,hu⟩
-      refine issue hg hv hp id fun _ => ?_
+      refine issue hg hv hp id (issueLow_le.trans ?_)
       have hd : 0 ≤ d := by rw [radius_eq hg]; exact mul_nonneg (q_nonneg hg) hu
       rw [show (s0 : ℝ) = 0 from rfl,mul_zero,add_zero]
       exact low_le.trans (sub_le_self _ (by positivity))
@@ -1436,7 +1471,14 @@ private theorem advance {l h : ℝ} {a : PaceEnvelope ℝ} {s : Bool} {o : Servi
         split
         · exact fun _ _ eq => by contradiction
         simp only [OfferCone.entry,OfferCone.source,good,Bool.false_eq_true,↓reduceIte] at he
-        exact he
+        cases hc : o.bands.foldl (ServiceBand.includePast s0 0) none with
+        | none => exact fun _ _ eq => by contradiction
+        | some v =>
+          rw [hc] at he
+          obtain ⟨hl,hh⟩ := he _ _ rfl
+          rintro _ _ eq
+          cases eq
+          exact ⟨hl,(min_le_left ..).trans hh⟩
   · rcases e : a.past with _ | ⟨x,z⟩
     · exact fun _ he => by contradiction
     rintro _ eq

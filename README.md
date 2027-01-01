@@ -634,7 +634,10 @@ erasures.
   disjoint intervals inside the scoring window.
 * `PaceEnvelope` uses the regulator's response to the target, including
   its limits on speed and speed changes. `forced` counts individual slots
-  guaranteed to issue a command. `additional` is the subset gained by
+  guaranteed to issue a command. Even when the target falls in a hole
+  in the cache, the next command can only reach part of the buffer.
+  The test keeps that restriction and allows an earlier restart after
+  a gap. `additional` is the subset gained by
   tracking the remaining jump allowance and checking continuous playback
   and resumption separately. A zero gain disables both feedback tests.
   `credited` takes the larger of `forced` and the interval count per
@@ -668,6 +671,14 @@ erasures.
   `combinedLowerPerSec` takes the larger of this estimate of issued
   commands and the one from `MotionBalance` per speaker, then averages.
   A zero estimate means the proof gives no credit on that interval.
+* [`JointService`](docs/theorems.md#when-a-command-is-withheld)
+  keeps every command guaranteed by `PaceEnvelope`. Only recovery
+  claims outside that set (`extraClaims`) can lose credit to the
+  movement allowance. `issuedLowerPerSec` also keeps the interval
+  guarantee. `freshLimitPerSec` bounds the cost of unused fresh slots
+  on routes still awaiting delivery credit. `serviceLimitPerSec`
+  takes the smaller of that bound and the `OfferBalance` upper cost
+  on the same draw, before averaging.
 * [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
   uses the preceding window of offers and the current window so far.
   It checks the interval of possible positions and replays both receiver

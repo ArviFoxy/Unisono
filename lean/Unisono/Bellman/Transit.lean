@@ -1213,24 +1213,64 @@ private theorem receiver_add_exposure (pairs : ℕ) {ratio h : ℝ} (hr : 0 < ra
   receiver_add_priced dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs hr hh
     (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs)
 
-/-- Use delivery to pay for missing blocks, probe exposure for stale
-ones and the silent-claim correction only for fresh unused slots on
-the remaining routes. Keep the timing, roughness and skip charges. -/
+omit hp in
+private theorem receiver_add_service_price (pairs : ℕ) {price : ℝ≥0∞}
+    (hprice : Balance.beforeRate dep la c hk τs cuts
+      (RequestBuffer.freshTarget dep la c hk τs cuts) ≤ price) :
+    receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      ((scheduled pairs + (rough + jump)) +
+        (c.missed * debit dep τs cuts pairs + price) + exposureBill pairs) :=
+  (receiver_add_separate dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs).trans
+    (add_le_add le_rfl (add_le_add (add_le_add le_rfl (add_le_add le_rfl hprice))
+      (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs)))
+
+/-- Use the better fresh-slot bound on each draw, retaining timing,
+roughness, skipped frames and the wire debit. -/
+def recoveryAllowance (pairs : ℕ) (step : ℝ) (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :=
+  (scheduled pairs + (rough + jump)) +
+    (c.missed * debit dep τs cuts pairs + RequestBuffer.jointServiceRate dep la c hk τs cuts step guide)
+
+local notation "recoveredPrice" => recoveryAllowance dep τs cuts la c hk
+  (ds := ds) (threshold := threshold)
+
+omit hp in
+private theorem receiver_add_fresh_recovery (pairs : ℕ) {step : ℝ} (hs : 0 < step)
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :
+    receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      (recoveredPrice pairs step guide + exposureBill pairs) :=
+  receiver_add_service_price dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+    hcells hδ hf ht selected hd hz hβ pairs
+    (RequestBuffer.jointServiceRate_mem dep la c hk τs hR hb cuts step guide hs).1
+
+/-- Probe exposure pays for stale slots. The late callback charge
+applies once to the implemented playback. -/
 theorem controller_add_fresh_recovery_le (pairs : ℕ) {step : ℝ} (hs : 0 < step)
     (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :
     (P).avgExpectedCost unifiedMeasure (W) la c + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
-      ((scheduled pairs + (rough + jump)) +
-        (c.missed * debit dep τs cuts pairs +
-          RequestBuffer.recoveryPrice dep la c hk τs cuts step guide) + exposureBill pairs + late) := by
+      (recoveredPrice pairs step guide + exposureBill pairs + late) := by
   refine (add_le_add (controller_le_receiver dep la c hR hp) le_rfl).trans ?_
   rw [add_right_comm,← add_assoc ((Z).avgExpectedCost unifiedMeasure (W) la c)]
-  refine add_le_add ((receiver_add_separate dep τs cuts hcut hc hR la c hk hb hfit start δ
-    hcells hδ hf ht pairs).trans ?_) le_rfl
-  exact add_le_add le_rfl (add_le_add
-    (add_le_add le_rfl (add_le_add le_rfl
-      (RequestBuffer.beforeRate_le_recovery dep la c hk τs hb cuts step guide hs)))
-    (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs))
+  exact add_le_add (receiver_add_fresh_recovery dep τs cuts hcut hc hR la c hk hb hfit start δ
+    limit β maxQuiet hcells hδ hf ht selected hd hz hβ pairs hs guide) le_rfl
+
+omit hp in
+/-- Apply the joint service price to the settled between-decision
+component. Future decision errors remain explicit. -/
+theorem excess_le_fresh_recovery (pairs : ℕ) {step : ℝ} (hs : 0 < step)
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ))
+    {Msg : Type} {σ : CodedSolution H R Msg} (hσ : UnifiedCompared dep la c kn.speedBound Msg σ) :
+    (P).avgExpectedCost unifiedMeasure (W) la c -
+      σ.leastExpectedCost unifiedMeasure (W) la c ≤
+    liminf (fun l => limsup (fun j => remainingDecisions dep la c l j hk true) atTop +
+      min (settledRate dep la c hk pairs) ((Z).avgExpectedCost unifiedMeasure (W) la c +
+        (recoveredPrice pairs step guide + exposureBill pairs) - frac * gross)) atTop :=
+  excess_le_priced dep hR la c hk pairs
+    (ENNReal.mul_ne_top ENNReal.ofReal_ne_top (ENNReal.mul_ne_top ENNReal.coe_ne_top ENNReal.ofReal_ne_top))
+    (receiver_add_fresh_recovery dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+      hcells hδ hf ht selected hd hz hβ pairs hs guide) hσ
 
 /-- Price the fresh service component using receiver offers alone.
 The sender and the probe moments still use the full network law. -/
@@ -1247,10 +1287,8 @@ private theorem receiver_add_offers (pairs : ℕ) :
     receiverPrefixRate dep la c (kn := kn) + frac * gross ≤
     (Z).avgExpectedCost unifiedMeasure (W) la c +
       (inputPrice pairs + exposureBill pairs) :=
-  (receiver_add_separate dep τs cuts hcut hc hR la c hk hb hfit start δ hcells hδ hf ht pairs).trans
-    (add_le_add le_rfl (add_le_add
-      (add_le_add le_rfl (add_le_add le_rfl (RequestBuffer.beforeRate_mem dep la c hk τs hR cuts).2))
-      (probe_le_exposure dep τs cuts hR la c hk δ limit β maxQuiet hδ selected hd hz hβ pairs)))
+  receiver_add_service_price dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
+    hcells hδ hf ht selected hd hz hβ pairs (RequestBuffer.beforeRate_mem dep la c hk τs hR cuts).2
 
 omit hp in
 /-- Replace the actual service count in settled between-decision loss
