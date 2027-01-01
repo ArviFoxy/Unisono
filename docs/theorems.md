@@ -1677,6 +1677,84 @@ alternatives. Adding them would charge some errors twice. The effects
 of queueing, clock error, jitter fusion, the delivery forecast and
 the choice of continuation still need bounds.
 
+### When a delivery prediction changes the decision
+
+At a sender timer, let y be the forecast gain from switching the
+issued command to the proposal. Keep the two commands, observations,
+and transition prices fixed. For one future capture block, let
+D(r,k) be one if speaker r has received neither the block nor a coded
+recovery by deadline k, and zero otherwise. Let q(r,k) be the sender's
+prediction before mixing in reports, w(r) the model's share in that
+mixture, and m(k) the bin's miss price after crediting timing.
+
+    change(r,k) = w(r) × m(k) × (D(r,k) − q(r,k))
+    Δ = sum over r of [change(r,issued) − change(r,proposed)] / max(1,R)
+
+[`Timer.shift_eq`](../lean/Unisono/Bellman/DeliveryEstimate.lean)
+proves that the revised gain is y + Δ. Equal bins cancel, and opposite
+changes at different speakers can cancel too. `projected_shift` proves
+that replacing D by its posterior given the sender's retained states
+gives exactly the conditional mean of Δ. This holds for the actual
+adaptive bins, even with dependent delays. The proof conditions on
+the bounded change alone, so it needs no moment assumption on y.
+
+If y > 0 the cost of following its sign on this replay is
+max(0, −y − Δ). Otherwise it is max(0, y + Δ). This is `signCost_eq`.
+`projected_sign` bounds the posterior regret by the conditional mean
+of this replay cost. `selection_replay` retains both directions.
+In `between_le_delivery` only a forecast supporting the issued command
+can earn credit for keeping it. The corresponding correction
+`switchCost` keeps the second case and vanishes when y > 0.
+`projected_switch` bounds that correction on the posterior.
+
+For any block offset, `signed_bills` and `replay_uniform` give
+
+    expected missed-switch charge ≤ expected sign charge
+      ≤ expected variation charge ≤ α × c.missed × dep.rate.
+
+These are sums with the same normalized exposure over all timer
+commitments. The last cap is independent of horizon and clipping.
+`excess_le_delivery` carries the first charge through both long-run
+limits against every admissible competitor under `unifiedMeasure`.
+This prices only the model part of delivery at two commands. The
+discrepancy with their true continuation costs, the rest of the menu,
+other actions and receiver costs remain. The cap alone permits silence.
+
+#### Why one packet does not settle the buffer choice
+
+The native evaluator used the unmeasured replay prior, all eight
+profiles and seeds 0–7 with `--warm 40 --history 0 --seconds 12
+--drain 3 --windows --trace-levels`. Of 320 timer comparisons, 79
+tested distinct deadline bins on at least one speaker. Among those,
+`observedExcess` was positive 12 times. The correction for the next
+capture block reversed three rankings, all on Monitor. In
+each case the forecast had favored switching. No next-block correction
+turned a hold into a switch.
+
+The [whole-round calculation](#what-future-receipts-reveal-about-the-decision)
+resolved 61 of the 79. In eight of them the ranking changed after
+using eligible receipts for the round, either with or without the
+forecast of subsequent rounds. Replaying just the proposed command
+at each of these timers lowered cost twice and raised it six times.
+Each replay scored from the start of the second containing the
+decision through 52 s and resumed ordinary control after that timer.
+The sign of `callbackGain` agreed with the realized change in all eight.
+These cases were selected for disagreement. The replay used future
+information and the sample gives no accuracy guarantee.
+
+For example, at 40.06 s on LipSync seed 2 the sender kept 72.2 ms.
+The forecast gain for 80 ms was −37.24 per speaker-second. The next
+block lowered it by another 1.03. Repricing the coming round gave
++57.74. Switching once and resuming ordinary control saved 33.81 per
+speaker-second from 40 to 52 s. Misses across the two speakers fell
+from 5,827 to 5,000 while RMS desynchronization rose from 0.232 to
+0.238 ms on jointly playing intervals.
+
+```sh
+lean/.lake/build/bin/unified-eval --proof-prior --profile LipSync \
+  --runs 1 --seed 2 --history 0 --warm 40 --seconds 12 --drain 3 --price-epoch 4
+```
+
 ### Host pauses in the delivery forecast
 
 The [host pause proof](../lean/Unisono/Bellman/HostPause.lean) uses a
@@ -1704,8 +1782,8 @@ change by at most δ too. The comparison fixes the synchronization
 margin, reports, commands and observed arrivals.
 
 `excess_bound` prices this change at the actual prior share, after
-the decision margin. `bill_bounds` keeps the smaller replay charge
-with and without those tails at each decision. The positive difference
+the decision margin. `bill_bounds` keeps the smaller of the missed-switch
+charge and the variation bound without those tails. The positive difference
 accumulated across all decisions costs at most
 α × missed weight × sample rate × δ for the normalized exposure α.
 `excess_le` carries this through the long-run comparator bound.
@@ -1756,7 +1834,7 @@ C(x) = min(1, x + x × lossLoadCap).
 The interval between two deadlines can change by at most δ. Clipping
 and the startup gate preserve these inequalities. The report mixture
 scales the charge by its remaining prior share. The contribution
-through `observedExcess` costs at most α × missed weight × sample
+through `switchCost` costs at most α × missed weight × sample
 rate × δ over any horizon. The host and channel comparisons each
 retain a different remainder, including the error on actual arrivals.
 This comparison holds the actions fixed. Replacing the controller

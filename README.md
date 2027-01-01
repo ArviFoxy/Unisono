@@ -1690,6 +1690,17 @@ deadlines. Raising the delay requires building a larger buffer.
 The sender compares the predicted gain with the estimated cost
 of that transition. It limits how fast the buffer can drain.
 
+With `--windows --trace-levels`, the next packet tests one part of
+that prediction. `deliveryShift` tells you how much the benefit of
+switching would change if the model knew which deadlines the packet
+would meet. The sender's reports and both commands stay fixed. Add
+the shift to `timerGain`. If the preferred command changes, the size
+of the revised gain is `deliveryRegret`. Otherwise the charge is zero.
+Ties keep the issued command. `missedSwitch` counts only the cost of
+overlooking a benefit from switching. The [delivery bound](docs/theorems.md#when-a-delivery-prediction-changes-the-decision)
+uses that last quantity. These are replay diagnostics in weighted cost
+per speaker-second. An unresolved receipt has no score.
+
 At a timer commitment, `reviewLo` and `reviewHi` bound the gain of
 the proposed buffer from the sender's perspective. Keep the forecast
 of later rounds fixed and let the coming round's packets and requests

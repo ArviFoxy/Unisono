@@ -3675,8 +3675,16 @@ private def scoreTimerDelivery (cfg : AlgConfig (Fin H) R Float) (p : DerivedPar
     if meetsGrid cfg p r (fun b => cap.starts[b]!) (receipt r) next (level j) then 0.0 else 1.0
   let err := timerDiscrepancy cfg p old st prop late
   let paid := timerForecastScale cfg p old st prop * err
-  let excess := timerDecisionRounding (timerGain cfg p old st prop) paid
-  let detail := s!" nextDelivery={next} observedVariation={err} observedCharge={paid} observedExcess={excess}"
+  let predicted := timerGain cfg p old st prop
+  let excess := timerDecisionRounding predicted paid
+  let shift := deliveryShift cfg p old st prop late
+  let regret := deliveryRegret predicted shift
+  let missed := missedSwitch predicted shift
+  unless shift.isFinite && regret.isFinite && missed.isFinite && 0 ≤ missed && missed ≤ regret &&
+      regret ≤ excess + 1e-8*(1+paid) && shift.abs ≤ paid + 1e-8*(1+paid) do
+    throw "Signed delivery correction exceeded the two-deadline variation bound"
+  let detail := s!" nextDelivery={next} observedVariation={err} observedCharge={paid} observedExcess={excess}" ++
+    s!" deliveryShift={shift} deliveryRegret={regret} missedSwitch={missed}"
   -- Compare one entire review interval. Do not shorten a difficult
   -- window, fill its missing tail, or count an unresolved test as late.
   let n := max 1 (ceilSlots (p.knobs.ermRoundDur / cfg.blockDur))
@@ -8058,6 +8066,20 @@ private def testFirstReview (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams
       close (harm (fun _ _ => 0)) (prob 0) &&
       harm (fun _ j => prob j) == 0)
     "the middle cell pays opposite endpoint errors once, same-bin speakers cancel"
+  let shift := deliveryShift cfg short ready distinct replacement
+  let saved := forecastShare cfg short 0 stats * receiptPrice cfg short distinct.lastTarget 0 / 2
+  let late := shift (fun _ _ => 1)
+  let between := shift (fun _ j => if j == 0 then 1 else 0)
+  let onTime := shift (fun _ _ => 0)
+  check (shift (fun _ j => prob j) == 0 && 0 < saved && close (between - onTime) saved &&
+      close (between - late) (forecastShare cfg short 0 stats *
+        receiptPrice cfg short distinct.lastTarget (max 1 kn.latGrid) / 2))
+    "only the changed speaker pays, with separate prices for the early and late deadline"
+  check (deliveryRegret (2 : Float) 4 == 0 && deliveryRegret (2 : Float) (-4) == 2 &&
+      missedSwitch (2 : Float) (-4) == 0 && missedSwitch (0 : Float) 3 == 3 &&
+      missedSwitch (-2 : Float) (-4) == 0 && missedSwitch (-2 : Float) 4 == 2 &&
+      missedSwitch (-2 : Float) 4 > timerDecisionRounding (-2 : Float) 3)
+    "charge a reversal past the margin and detect an understated correction bound"
   check (timerDecisionRounding (2 : Float) 1 == 0 && timerDecisionRounding (-2 : Float) 2 == 0 &&
       timerDecisionRounding (0 : Float) 2 == 2 && timerDecisionRounding (-1 : Float) 2 == 1)
     "rounding can only contribute the part beyond the observed margin"

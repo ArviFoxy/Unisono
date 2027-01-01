@@ -155,6 +155,30 @@ def receiptPrice (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)
   let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
   sMul (forecastMissPrice cfg p) (missPriceShare cfg p target level)
 
+/-- Change in the timer gain from replacing just the model probabilities
+at the two deadlines. Preserve the reported counts and all other prices.
+Each speaker contributes with its own sign before the decision is scored. -/
+def deliveryShift [DecidableEq H] (cfg : AlgConfig H R K) (p : DerivedParams K)
+    (old st : AlgState H R K) (proposal : List (Fin R × K)) (late : Fin R → Nat → K) : K :=
+  let total := (List.finRange R).foldl (fun acc r =>
+    let stats := decisionStats p old st r
+    let change := fun j =>
+      let level := gridPoint (max 1 p.knobs.latGrid) p.knobs.maxLat j
+      let price := sMul (priorCharge cfg p r stats) (missPriceShare cfg p st.lastTarget level)
+      sMul price (sSub (late r j) (forecastLate cfg p st.edges r stats j))
+    sAdd acc (sSub (change (timerBin p r st.levels)) (change (timerBin p r proposal)))) s0
+  sDiv total (AlgScalar.ofNat (max 1 R))
+
+/-- Regret of the forecast sign under the revised gain. A tie keeps
+the incumbent. Only the second branch can expose a missed switch. -/
+def deliveryRegret (gain shift : K) : K :=
+  timerDecisionRounding gain (if AlgScalar.lt s0 gain then sNeg shift else shift)
+
+/-- Only a forecast that supported holding contributes to this part
+of the continuation comparison. -/
+def missedSwitch (gain shift : K) : K :=
+  if AlgScalar.lt s0 gain then s0 else deliveryRegret gain shift
+
 /-- The bin's observed service bill less its entire predicted charge,
 including both the model and the history of reported deliveries. -/
 def receiptAdjustment (cfg : AlgConfig H R K) (p : DerivedParams K) (target : K)

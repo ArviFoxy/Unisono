@@ -733,13 +733,13 @@ def remainingExcess (p : UnifiedSpace H R) : ℝ :=
   let y := fun r => observed dep la c hk b r d p
   let err := remainingError part (cfg) (tp) u.1 u.2 prop y
   let price := sensitivity dep la c hk b p * err
-  min (observedExcess dep la c hk b d p)
+  min (switchCost dep la c hk b d p)
     (timerDecisionRounding (readout dep la c hk b p) price)
 
 /-- At the actual report count, the cost scales with the forecast's
 remaining weight, and is zero on an inactive decision. -/
 theorem excess_bound (p : UnifiedSpace H R) :
-    observedExcess dep la c hk b d p ≤ remainingExcess part dep la c hk b d p +
+    switchCost dep la c hk b d p ≤ remainingExcess part dep la c hk b d p +
       sensitivity dep la c hk b p * riskLimit part (tp).knobs := by
   let u := retained dep la c (kn := kn) (view dep la c hk b p)
   let prop := timerProposal (cfg) (tp) u.1 u.2
@@ -762,6 +762,8 @@ theorem excess_bound (p : UnifiedSpace H R) :
   change _ ≤ min _ (max 0 (s * err - x)) + s * riskLimit part (tp).knobs
   rw [← min_add_add_right]
   refine le_min (le_add_of_nonneg_right hc) ?_
+  obtain ⟨_,ha,hb⟩ := signed_bounds dep la c hk b d p
+  refine (ha.trans hb).trans ?_
   change max 0 (observedCharge dep la c hk b d p - x) ≤ _
   exact max_le (add_nonneg (le_max_left ..) hc)
     (le_trans (by linarith only [he] : _ ≤ s * err - x + s * riskLimit part (tp).knobs)
@@ -777,18 +779,18 @@ def remainingBill : ℝ≥0∞ :=
 /-- The charge for the selected terms is independent of the number
 of speakers and handovers, including under the full world prior. -/
 theorem bill_bounds :
-    deliveryBill dep (kn := kn) N α (fun j => observedExcess dep la c hk j d) ∈
+    deliveryBill dep (kn := kn) N α (fun j => switchCost dep la c hk j d) ∈
       Set.Icc (remainingBill part dep la c hk d N α)
         (remainingBill part dep la c hk d N α +
           ENNReal.ofReal (α * (gridPenalty (cfg) (tp) * riskLimit part (tp).knobs))) := by
   let e := exposure dep kn N α
-  let g := fun j => observedExcess dep la c hk j d
+  let g := fun j => switchCost dep la c hk j d
   let cap := gridPenalty (cfg) (tp) * riskLimit part (tp).knobs
   let full := fun p => ∑ j ∈ range N, (e : ℝ) * g j p
   have hi (j) (_ : j ∈ range N) : Integrable (fun p => (e : ℝ) * g j p) unifiedMeasure :=
-    (excess_integrable dep la c hk j d).const_mul _
+    (switch_integrable dep la c hk j d).const_mul _
   have hn : 0 ≤ᵐ[unifiedMeasure] full := Eventually.of_forall fun p => sum_nonneg fun j _ =>
-    mul_nonneg e.coe_nonneg (observed_bounds dep la c hk j d p).1
+    mul_nonneg e.coe_nonneg (signed_bounds dep la c hk j d p).1
   have eq : (∫⁻ p, ENNReal.ofReal (full p) ∂unifiedMeasure) =
       deliveryBill dep (kn := kn) N α g := by
     rw [← ofReal_integral_eq_lintegral_ofReal (integrable_finsetSum _ hi) hn,
