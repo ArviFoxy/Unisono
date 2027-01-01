@@ -3220,6 +3220,21 @@ def combinedShare (slots : Nat) (leg : K) (line : ExposureLine K) : K :=
   let touches := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sAdd line.base (sMul line.slope touches))
 
+/-- Move an early attempt forward by a whole sync window rounded up
+to the lattice. A missing update since the last estimator observation
+certifies failure at the new position. -/
+def recentSlot (n shift i : Nat) : Nat := if i < n then i + shift else i
+
+/-- With S history slots and n attempts, there are S−n+1 possible
+starts. Their images use only the last S−n queue slots. A full set of
+n distinct packet trials remains available for every start. -/
+def recentLine (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) : ExposureLine K :=
+  let n := attempts p d
+  exposureLine p d z (slots-n+1) n 0 mac
+
+def recentShare (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) (leg : K) : K :=
+  combinedShare (slots - attempts p d) leg (recentLine p d z slots mac)
+
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the
 whole charge, even if the affected direction changes during it. -/

@@ -929,25 +929,30 @@ uses a common round-trip cutoff for original audio and clock probes.
 On a route already charged for an entire block, a stale clock cannot
 consume that quota a second time. Lean proves this accounting and
 allows a fast outbound probe to leave more time for its reply.
-[`beaconShare_le_evaluated`](lean/Unisono/Bellman/ProbePrice.lean)
-bounds the remaining delay charge over the full prior, including
-every jitter redraw the receiver could encounter in its history.
+[`admissionOutage_le_recent`](lean/Unisono/Bellman/ProbePrice.lean)
+bounds the remaining charge over the full prior. Jitter and the
+base round trip depend on the same network conditions. Lean uses both
+the mean and the second moment of delay on routes inside the cutoff.
+The outbound and return delays can be correlated.
 
-Jitter and the base round trip depend on the same network conditions.
-For each speaker, Lean bounds the delay on routes inside the cutoff
-using both the mean and the second moment, then takes the smaller
-charge. The outbound and return delays can be correlated.
+The sender only needs an old part of its clock history if no newer
+observation has displaced it. That absence tells us where more probes
+failed. [Lean uses those failures](docs/theorems.md#which-clock-history-can-still-matter)
+to charge fewer queue slots while retaining the same number of
+distinct packet trials. It uses the cheaper proof for each speaker.
 
-At a 1.667 ms cutoff and 137.143 ms deadline with one permitted retry,
-the HiFi calculation raises the lower bound from **7,926 to 9,687
-fresh cached slots/s**. These slots have audio and a fresh clock.
-The receiver still needs a feasible playback position to use them.
-The playback decisions and weights are unchanged.
+With the HiFi weights, a 137.143 ms deadline, a 1.667 ms cutoff and
+two retries in the proof, the calculation charges 65 of 89 queue slots.
+The Float lower estimate rises from **9,479 to 10,515 fresh cached
+slots/s** at those fixed inputs. These slots have audio and a fresh
+clock. The receiver still needs a feasible playback position to use
+them. The controller and all five weights are unchanged.
 
 With scheduled synchronization cost and full source credit included,
-the Float calculation falls **3,579 cost units/s short** of silence at
-those settings. Spare delivery credit would have to cover that deficit
-plus unused service and excess clock error. Proving savings remains open.
+the best of 280 HiFi estimates falls **2,751 cost units/s short** of
+silence. A finer sweep of 1,050 settings falls **1,170 units/s short**.
+Spare delivery credit would have to cover the deficit plus unused
+service and excess clock error. Proving savings remains open.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

@@ -152,15 +152,14 @@ def outage (purpose : ProbeUse) (δ : ℝ) (n : ℕ) : Prop :=
       failed dep la c kn p r δ x
 
 include hk in
-/-- Test at any sender-clock instant with enough remaining room. A
-shortage of valid pongs implies a failure at a real gated packet index. -/
-theorem failed_of_no_timely [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l : ℝ}
+private theorem failed_of_no_observation [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l u : ℝ}
     (hf : Fits tp δ)
     (hstart : rs ((W).source.handed 0) < x)
-    (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + probeWindow tp)
-    (hn : ¬ timely dep la c kn p r (exchangePrice tp δ) l) :
+    (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < u)
+    (hn : ¬ ∃ y, observed dep la c kn p r y ∧ l < y.1 ∧ y.1 < u ∧
+      y.2 / 2 + (tp).syncSlopeCap * (tp).fenceAge ≤ exchangePrice tp δ) :
     failed dep la c kn p r δ x := by
-  obtain ⟨u,_,hu'⟩ := unifiedWorld_clock_timeAt_some dep p dep.sender x
+  obtain ⟨_,_,hu'⟩ := unifiedWorld_clock_timeAt_some dep p dep.sender x
   have h0 := ((W).clock dep.sender).strictMono.lt_iff_lt.mp (hstart.trans_eq hu'.symm)
   obtain ⟨k,i,t,he,hg,hh,ht,ht',_⟩ := exists_sender_timer_in_Ioc dep la c hk p la h0
   rw [hu'] at ht'
@@ -190,11 +189,22 @@ theorem failed_of_no_timely [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l
   apply hn
   refine ⟨(_, _),⟨m,z,s,v,b.time,_,hvalid,rfl,rfl⟩,
     (hx.trans_lt hxt).trans_le (((W).clock dep.sender).strictMono.monotone htz),?_,?_⟩
-  · change rs z < l + probeWindow tp
+  · change rs z < u
     exact lt_of_le_of_lt ((sub_le_iff_le_add'.mp hz').trans (add_le_add ht' le_rfl)) hu
   · rw [price_eq]
     exact add_le_add (div_le_div_of_nonneg_right
       ((add_le_add hcancel le_rfl).trans hrt) (by norm_num)) le_rfl
+
+include hk in
+/-- Test at any sender-clock instant with enough remaining room. A
+shortage of valid pongs implies a failure at a real gated packet index. -/
+theorem failed_of_no_timely [Fintype H] (hr : dep.host r ≠ dep.sender) {δ x l : ℝ}
+    (hf : Fits tp δ)
+    (hstart : rs ((W).source.handed 0) < x)
+    (hx : l ≤ x) (hu : x + (tp).tick + (roundTrip tp δ + (tp).tick) < l + probeWindow tp)
+    (hn : ¬ timely dep la c kn p r (exchangePrice tp δ) l) :
+    failed dep la c kn p r δ x := by
+  exact failed_of_no_observation dep la c hk p r hr hf hstart hx hu hn
 
 variable (kn) in
 /-- Restrict the startup allowance to a finite prefix even when the
@@ -202,13 +212,10 @@ initial source callback is arbitrarily late. -/
 def prefixEnd : Time :=
   (W).source.handed 0 + E * max 0 (E * (E / dep.rate) + A + span tp)
 
-include hk in
-theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hf : Fits tp δ) {n : ℕ}
+private theorem after_prefix {n : ℕ} {purpose : ProbeUse} {l : ℝ}
     (hn : prefixEnd dep la c kn p r < (W).source.capture n)
-    {purpose : ProbeUse} (hfew : TooSlow dep la c kn p r purpose (exchangePrice tp δ) n) :
-    outage dep la c kn p r purpose δ n := by
-  obtain ⟨l,hl,hu,hshort⟩ := hfew
-  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_timely dep la c hk p r hr hf ?_ hx hx' hshort⟩
+    (hl : searchLeft dep la c kn r purpose (rs ((W).source.capture n)) ≤ l) :
+    rs ((W).source.handed 0) < l := by
   unfold prefixEnd at hn
   have h := mul_nonneg (Real.exp_pos maxClockLogRate).le
     (le_max_left 0 (E * (E / dep.rate) + A + span tp))
@@ -218,7 +225,16 @@ theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (
   rw [← mul_assoc, ← Real.exp_add, neg_add_cancel, Real.exp_zero, one_mul] at h₁
   have h₂ := ((le_max_right ..).trans_lt h₁).trans_le hlower
   have hl' := (search_contains dep la c kn r purpose _).1.trans hl
-  linarith only [h₂,hl',hx]
+  linarith only [h₂,hl']
+
+include hk in
+theorem outage_of_slow [Fintype H] (hr : dep.host r ≠ dep.sender) {δ : ℝ} (hf : Fits tp δ) {n : ℕ}
+    (hn : prefixEnd dep la c kn p r < (W).source.capture n)
+    {purpose : ProbeUse} (hfew : TooSlow dep la c kn p r purpose (exchangePrice tp δ) n) :
+    outage dep la c kn p r purpose δ n := by
+  obtain ⟨l,hl,hu,hshort⟩ := hfew
+  refine ⟨l,hl,hu,fun x hx hx' => failed_of_no_timely dep la c hk p r hr hf ?_ hx hx' hshort⟩
+  exact (after_prefix dep la c p r hn hl).trans_le hx
 
 section Rates
 local notation "U" => UnifiedSpace H R
@@ -1131,11 +1147,50 @@ private theorem first_free (hR : 0 < R) (g : Fin R → U → ℕ → ℝ≥0∞)
   simp only [avg,f,sum_add_distrib,mul_add,one_mul,le_refl]
 
 variable (kn) in
+/-- An interval needed by the handover header. A gap early in the
+history also forces a gap at the end. A later valid observation would
+have advanced the reference time beyond the use of the old interval. -/
+def headerGap (τ d : ℝ) (ω : U) (n : ℕ) : Prop :=
+  let t := ((world ω).clock dep.sender).read ((world ω).source.capture n)
+  let hi := searchRight dep la c kn r (.handover τ) t
+  ∃ l, searchLeft dep la c kn r (.handover τ) t ≤ l ∧ l + probeWindow tp ≤ hi ∧
+    ¬ timely dep la c kn ω r d l ∧ t ≤ hi ∧
+    ∀ x, observed dep la c kn ω r x → x.1 < t → x.1 ≤ l + kn.syncWin
+
+variable (kn) in
+/-- Both parts of the missing history force actual packet failures.
+The second interval can be empty. -/
+def headerOutage (τ δ : ℝ) (ω : U) (n : ℕ) : Prop :=
+  let t := ((world ω).clock dep.sender).read ((world ω).source.capture n)
+  let hi := searchRight dep la c kn r (.handover τ) t
+  ∃ l, searchLeft dep la c kn r (.handover τ) t ≤ l ∧ l + probeWindow tp ≤ hi ∧
+    (∀ x, l ≤ x → x + attemptSpan tp δ < l + probeWindow tp → failed dep la c kn ω r δ x) ∧
+    t ≤ hi ∧ ∀ x, l + kn.syncWin ≤ x → x + attemptSpan tp δ < t → failed dep la c kn ω r δ x
+
+include hk in
+private theorem headerOutage_of_gap [Fintype H] (hr : dep.host r ≠ dep.sender)
+    {δ τ : ℝ} (hf : Fits tp δ) {n : ℕ} (hn : prefixEnd dep la c kn p r < (W).source.capture n)
+    (h : headerGap dep la c kn r τ (exchangePrice tp δ) p n) :
+    headerOutage dep la c kn r τ δ p n := by
+  obtain ⟨l,hl,hu,hshort,ht,hlast⟩ := h
+  have hstart := after_prefix dep la c p r hn hl
+  refine ⟨l,hl,hu,?_,ht,?_⟩
+  · intro x hx hx'
+    rw [show attemptSpan tp δ = (tp).tick + (roundTrip tp δ + (tp).tick) from rfl, ← add_assoc] at hx'
+    exact failed_of_no_timely dep la c hk p r hr hf (hstart.trans_le hx) hx hx' hshort
+  · intro x hx hx'
+    rw [show attemptSpan tp δ = (tp).tick + (roundTrip tp δ + (tp).tick) from rfl, ← add_assoc] at hx'
+    refine failed_of_no_observation dep la c hk p r hr hf
+      ((hstart.trans_le (le_add_of_nonneg_right hk.syncWin_pos.le)).trans_le hx) hx hx' ?_
+    rintro ⟨y,hy,h₁,h₂,_⟩
+    exact h₁.not_ge (hlast y hy h₂)
+
+variable (kn) in
 /-- A capture frame for which the sender's probe history may fail
 to support admission. The first `start` blocks are charged in full. -/
 def admissionFault (start : ℕ) (δ τ : ℝ) (ω : U) (n : ℕ) : ℝ≥0∞ :=
   if dep.host r ≠ dep.sender ∧ (n < start * dep.devBlockSize none ∨
-      firstWindow dep la c kn r ω n ∨ TooSlow dep la c kn ω r (.handover τ) (exchangePrice tp δ) n) then 1 else 0
+      firstWindow dep la c kn r ω n ∨ headerGap dep la c kn r τ (exchangePrice tp δ) ω n) then 1 else 0
 
 variable (kn) in
 private def admissionPrefix (start : ℕ) (ω : U) :=
@@ -1153,10 +1208,26 @@ private theorem admissionStartup_rate (start : ℕ) :
     (((hw.handed 0).add_const _).max (hw.capture _))
 
 variable (kn) in
+def admissionFailure (purpose : ProbeUse) (δ : ℝ) (ω : U) (n : ℕ) : Prop :=
+  match purpose with
+  | .handover τ => headerOutage dep la c kn r τ δ ω n
+  | _ => outage dep la c kn ω r purpose δ n
+
+theorem admissionFailure.outage {purpose : ProbeUse} {δ : ℝ} {n : ℕ}
+    (h : admissionFailure dep la c kn r purpose δ p n) :
+    outage dep la c kn p r purpose δ n := by
+  cases purpose
+  all_goals try exact h
+  obtain ⟨l,hl,hu,hx,_⟩ := h
+  refine ⟨l,hl,hu,fun x h₁ h₂ => hx x h₁ ?_⟩
+  rw [show attemptSpan tp δ = (tp).tick + (roundTrip tp δ + (tp).tick) from rfl, ← add_assoc]
+  exact h₂
+
+variable (kn) in
 /-- Duration-weighted share of frames with a failed exchange at every
 possible start of one probe interval. This tests packet sends and deliveries only. -/
 def admissionOutage (δ : ℝ) (ω : U) (n : ℕ) (purpose : ProbeUse := .admission) : ℝ≥0∞ :=
-  if dep.host r ≠ dep.sender ∧ outage dep la c kn ω r purpose δ n then 1 else 0
+  if dep.host r ≠ dep.sender ∧ admissionFailure dep la c kn r purpose δ ω n then 1 else 0
 
 variable (kn) in
 /-- The existing drop and queue bounds can use the larger search
@@ -1167,7 +1238,8 @@ theorem handoverOutage_le (δ τ : ℝ) (ω : U) (n : ℕ) :
   unfold admissionOutage
   split
   · next h =>
-    obtain ⟨hr,l,hl,hu,hx⟩ := h
+    obtain ⟨hr,hf⟩ := h
+    obtain ⟨l,hl,hu,hx⟩ := admissionFailure.outage dep la c ω r hf
     have hs := handover_subset dep la c kn r τ
       (((world ω).clock dep.sender).read ((world ω).source.capture n))
     rw [ite_eq_left ⟨hr,l,hs.1.trans hl,hu.trans hs.2,hx⟩]
@@ -1194,7 +1266,7 @@ private theorem admission_paid [Fintype H] (start : ℕ) {δ τ : ℝ} (hf : Fit
       rcases hs with hs | hs
       · rw [firstCost,ite_eq_left hs]
         exact le_add_right le_rfl
-      have ho := outage_of_slow dep la c hk p r hr hf hlate hs
+      have ho := headerOutage_of_gap dep la c hk p r hr hf hlate hs
       rw [admissionOutage,ite_eq_left ⟨hr,ho⟩]
       exact le_add_left le_rfl
   exact zero_le

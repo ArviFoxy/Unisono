@@ -147,7 +147,7 @@ def jointDelay (i j : H) (a b : Time) (gate room x z : ℝ) (test : RetryScreen 
       delayEnvelope j i a b x z (test.backoff z) p)
 
 include hk in
-private theorem joint_of_failures (p : U) {n count : ℕ} {a b d cut x z τ : ℝ}
+theorem joint_of_failures (p : U) {n count : ℕ} {a b d cut x z τ : ℝ}
     (hd : 0 < d) (hx : 0 ≤ x) (hz : 0 ≤ z) (budget : BeaconBudget d)
     (ha : a ≤ (W p).source.capture n - L) (hb : (W p).source.capture n + (V+d) ≤ b)
     (hc : 0 < count)

@@ -1352,7 +1352,7 @@ section Beacons
 variable (b : ∀ j, ProbeGrid.BeaconBudget (δ j)) (x : Fin R → ℝ) (hx : ∀ j, 0 ≤ x j)
 include hx
 local notation "beaconDebit" pairs:max => ENNReal.ofReal (dep.rate * Real.exp maxClockLogRate) *
-    ProbeGrid.evaluatedShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
+    ProbeGrid.recentEvaluatedShare dep la c kn τs δ (fun j => Gates.longest (cuts j))
       limit β x selected maxQuiet pairs b
 local notation "beaconBill" pairs:max => (c.missed : ℝ≥0∞) * (beaconDebit pairs)
 
@@ -1360,10 +1360,8 @@ omit hcut hc hb hp hfit hcells hf ht in
 include hk in
 private theorem exposed_le_beacons (pairs : ℕ) :
     RequestBuffer.exposedDebit dep la c τs δ cuts kn ≤ beaconDebit pairs :=
-  mul_le_mul_right ((ProbeGrid.admissionOutage_le_beacons dep la c kn hk τs δ
-    (fun j => (cuts j).longest) limit β selected maxQuiet hR hδ hd hz hβ pairs b).trans
-      (ProbeGrid.beaconShare_le_evaluated dep la c kn hk τs δ
-        (fun j => (cuts j).longest) limit β x selected maxQuiet hR hd hx hz pairs b)) _
+  mul_le_mul_right (ProbeGrid.admissionOutage_le_recent dep la c kn hk τs δ
+    (fun j => (cuts j).longest) limit β x selected maxQuiet hR hδ hd hx hz hβ pairs b) _
 
 omit hf ht in
 /-- The fresh-cache lower bound uses exactly the same wire and probe

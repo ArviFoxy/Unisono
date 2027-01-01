@@ -5005,7 +5005,7 @@ position.
 The stronger [`Transit.beacon_buffer_rate`](../lean/Unisono/Bellman/Transit.lean)
 uses one set of wire cutoffs for audio and clock probes. Let D_wire be
 the full wire debit, including partial exposure on timely originals.
-Let B be [`ProbeGrid.evaluatedShare`](../lean/Unisono/Bellman/ProbePrice.lean),
+Let B be [`ProbeGrid.recentEvaluatedShare`](../lean/Unisono/Bellman/ProbePrice.lean),
 the mean of the probe allowances plus the mean of the
 [delay bounds](#shared-budget-for-a-clock-probe-and-its-reply). Then
 
@@ -6040,7 +6040,7 @@ the current half's start and b for the preceding half's start.
   belongs to the current half. This is part of startup.
 
 Thus [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
-needs W + P of timely observations and one older valid reply.
+can use a history of length W + P and one older valid reply.
 The individual age check in `ProbeGrid.Fits` is still W/4.
 The interval P never exceeds W/2 and must fit the fence for
 admission. A shorter fence can still use P = W/4 in the offset bound.
@@ -6779,6 +6779,58 @@ starting at time zero, replay instead added 652,390 candidates and
 cut the two-window unpaid charge from 17,363.40 to zero. Timing,
 actual misses and the other playback costs remain in the score.
 
+#### Which clock history can still matter
+
+An earlier gap can affect the sender only if the latest observation
+still points into the old history. Let a be the capture time on the
+sender clock, h ≥ a the handover time, e the time of the latest valid
+reply before handover, W the synchronization window and P ≤ W/2 the
+probe interval. [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
+first tests (h − P, h). If that test succeeds then e > h − P, and
+any other interval (l, l + P) needed by the header starts at l ≥ e − W.
+Consequently no valid reply occurs in (l + W, a). This also holds if
+the first test fails, since then l = h − P and that second interval
+is empty. [`headerOutage`](../lean/Unisono/Bellman/ProbeDelivery.lean)
+keeps the two failure statements together after the startup prefix.
+
+Write S = Uⱼ for the number of slots in the handover history, w for
+the time needed to test one exchange, N = floor(P/w) − 1 and
+J = ceil(W/w). The lattice starts at a − W − P. Take the N aligned
+attempts in the failed interval, with indices j through j + N − 1.
+For each i < N replace i by i + J. Leave all other indices unchanged.
+
+* A shifted attempt starts at or after l + W because Jw ≥ W. It
+  ends strictly before a because Jw < W + w and (i + 2)w ≤ P.
+  The second failure statement therefore applies.
+* J ≥ N, so two distinct indices in a run of length N cannot map to
+  the same slot. Different runs may use the same slot.
+* All tests now use only indices N through S − 1. The proof charges
+  the queues on this union and retains N distinct private trials per
+  test, even though the attempts can come from two intervals.
+
+[`recentPaid_rate`](../lean/Unisono/Bellman/ProbeRecent.lean) fixes
+the queue mask before testing private packet draws. With A affected
+slots, at least N − min(N, A) trials in each test are clear. For
+private failure probability bound p, the chance that some test has
+no quiet trial is bounded by
+
+    R(A) = min(1, (S − N + 1) × p^(N − min(N, A))).
+
+Use the affine upper bound on these rows with intercept R(0) and
+the smallest nonnegative slope covering all integer counts through N.
+Only S − N slots contribute to the expected count. This comparison
+holds on every event fixed by the source and hyperprior, so it applies
+after weighting by the actual capture duration and taking the long-run
+limit. No independence between queue hits or overlapping tests is
+required. One clear quiet trial suffices to apply the physical delay
+test below. The original overlapping-window calculation can still cost
+less. [`historyAllowance_eq`](../lean/Unisono/Bellman/ProbeRecent.lean)
+takes the minimum for each remote speaker, sharing the remaining
+charges. [`admissionOutage_le_recent`](../lean/Unisono/Bellman/ProbePrice.lean)
+bounds the full-prior rate. Multiplying it by the fast sample rate and
+`c.missed` gives the probe term in
+[`settledBetween_add_beacons_le` and `controller_add_beacons_le`](../lean/Unisono/Bellman/Transit.lean).
+
 #### Shared budget for a clock probe and its reply
 
 [`ProbeGrid.unpaidJitter_le_joint`](../lean/Unisono/Bellman/ProbeJitter.lean)
@@ -6888,7 +6940,7 @@ slot count uses the whole-slot quota q. The margin uses the full source
 credit G_full because the [service balance](#using-delivery-credit-for-whole-slot-rounding)
 already pays for any rounding deficit. Both use the same clipped wire
 cutoffs. Write H for the missed-sample price times the fast sample rate
-times `evaluatedShare`. With the [scheduled synchronization charge](#the-sync-guard-and-the-path-mean),
+times `recentEvaluatedShare`. With the [scheduled synchronization charge](#the-sync-guard-and-the-path-mean),
 the sufficient test for positive savings is
 
     margin = G_full − D_wire − H − C_common − callback cost bound − C_best(0, 0)
@@ -6913,23 +6965,29 @@ the mean and RMS are 9.800 ms and 25.552 ms, giving a crossover at
 charge raises the lower bound from 7,925.87 to 9,687.49 fresh cached
 slots/s. Issuing a command still requires a feasible playback position.
 
-Including C_best(0, 0) gives a margin of **−3,578.64 cost units/s**,
-the largest among the 280 HiFi rows. The mean alone gave −5,340.27 at
-this setting and at best −5,143.45 across the same grid. Spare credit
-must cover the deficit as well as unused service and excess clock cost.
-Here the delay charge is about 2,111 units/s. Even removing the whole
-charge at this setting would leave a shortfall of about 1,468 units/s
-before the open terms. The allowance for queues and packet draws is
-about 9,464 units/s.
+Including C_best(0, 0) gives a margin of −3,578.64 cost units/s.
+The mean alone gave −5,340.27 at this setting. With one retry, the
+original overlapping-window price still wins. The [shorter queue
+history](#which-clock-history-can-still-matter) helps when the
+private test permits two retries. Each line below compares the two
+proof calculations at the same inputs, with the same playback policy.
+
+| HiFi proof grid | d in ms | g in ms | Trials | Queue slots | Fresh slots/s before → after | Margin/s before → after |
+|---|---:|---:|---:|---:|---:|---:|
+| 6 pairs | 137.143 | 1.667 | 24 | 89 → 65 | 9,478.51 → 10,515.39 | −3,787.62 → −2,750.75 |
+| 13 pairs | 160.000 | 2.571 | 22 | 81 → 59 | 10,167.35 → 11,432.00 | −2,434.43 → −1,169.78 |
+
+Taking the best margin on each grid, the 280-row sweep improves from
+−3,578.64 to −2,750.75 and the 1,050-row sweep improves from −1,866.32
+to −1,169.78. The best proof settings changed in both cases. Spare
+delivery credit must cover the remaining deficit as well as unused
+service and excess clock cost.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
-look for `request delay`. With `--cdf-pairs 13` the largest margin is
-−1,866.32 across 1,050 rows at d = 120 ms and g ≈ 1.714 ms with one
-permitted retry. The numerical resolution also changes the sampled
-proof deadlines, cutoffs and time reserves. Both sweeps
-use the same controller. Lean proves the symbolic inequalities over
-the reals. The Float calculations do not certify savings or measure
-actual playback.
+look for `request delay`. Add `--cdf-pairs 13` for the finer sweep.
+The resolution changes the sampled deadlines, cutoffs and reserves.
+Lean proves the symbolic inequalities over the reals. The Float
+calculations do not certify savings or measure actual playback.
 
 #### Playback opportunities on the warmed HiFi draws
 

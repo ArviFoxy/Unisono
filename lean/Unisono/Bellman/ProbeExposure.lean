@@ -497,14 +497,14 @@ section Pricing
 omit support [DecidableEq H]
 
 omit pop in
-private theorem coverSlope_nonneg (b : ℝ) (f : ℕ → ℝ) (n : ℕ) :
+theorem coverSlope_nonneg (b : ℝ) (f : ℕ → ℝ) (n : ℕ) :
     0 ≤ coverSlope b f n := by
   induction n with
   | zero => exact le_rfl
   | succ _ ih => exact le_max_of_le_left ih
 
 omit pop in
-private theorem coverSlope_bound {b : ℝ} {f : ℕ → ℝ} (h₀ : f 0 ≤ b) {a n : ℕ} (ha : a ≤ n) :
+theorem coverSlope_bound {b : ℝ} {f : ℕ → ℝ} (h₀ : f 0 ≤ b) {a n : ℕ} (ha : a ≤ n) :
     f a ≤ b + coverSlope b f n * a := by
   induction n with
   | zero => rw [Nat.eq_zero_of_le_zero ha,Nat.cast_zero,mul_zero,add_zero]; exact h₀
@@ -531,7 +531,7 @@ variable (t : DerivedParams ℝ) (d z : ℝ) (count m k : ℕ) (mac : Option ℝ
 local notation "L₀" => exposureLine t d z count m k mac trim
 local notation "risk" a:max b:max => selectedRisk count z a b mac
 
-private theorem risk_nonneg : 0 ≤ risk m k :=
+theorem risk_nonneg : 0 ≤ risk m k :=
   le_min zero_le_one (mul_nonneg (Nat.cast_nonneg count)
     (quietTail_nonneg ({ MarkBudget.screen z mac with maxQuiet := k }) m))
 
@@ -886,7 +886,7 @@ private theorem hits_le (d B : ℝ) (p : U) (n : ℕ) :
   · exact min_le_left ..
   exact Nat.zero_le _
 
-private theorem hitSet_meas (d : ℝ) (n : ℕ) :
+theorem hitSet_meas (d : ℝ) (n : ℕ) :
     Measurable (fun p => hitSet dep la c kn r τ screen d p n) := by
   have hf (s : Finset ℕ) : Measurable fun p => s.filter (affected dep la c kn r τ screen d p n) := by
     induction s using Finset.induction_on with
@@ -903,7 +903,7 @@ private theorem hits_meas (d B : ℝ) (n : ℕ) :
     ((measurable_of_countable fun s : Finset ℕ => min (tries d) s.card).comp
       (hitSet_meas dep la c kn r τ screen d n)) measurable_const
 
-private theorem hitSet_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
+theorem hitSet_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
     (ha : ∀ v, ¬isLinkPktCoordGe a b Q v → p.2 v = p'.2 v) (d : ℝ) (n : ℕ) :
     hitSet dep la c kn r τ screen d p n = hitSet dep la c kn r τ screen d p' n :=
   filter_congr fun l _ => affected_stable dep la c kn r τ screen (a := a) (b := b) (Q := Q) he ha d n l
@@ -917,21 +917,22 @@ private theorem hits_stable {a b : H} {Q : ℕ} {p p' : U} (he : p.1 = p'.1)
   simp only [hits,hf,hg]
 
 private theorem sum_charge {f : ℕ → U → ℕ → ℝ≥0∞} {u : ℝ}
-    (hf : ∀ l, Charge dep (f l) u) (N : ℕ) :
-    Charge dep (fun p n => ∑ l ∈ range N, f l p n) (N*u) := by
-  induction N with
-  | zero =>
-    simpa only [range_zero,sum_empty,Nat.cast_zero,zero_mul,ENNReal.ofReal_zero] using
+    (hf : ∀ l, Charge dep (f l) u) (I : Finset ℕ) :
+    Charge dep (fun p n => ∑ l ∈ I, f l p n) (I.card*u) := by
+  induction I using Finset.induction_on with
+  | empty =>
+    simpa only [card_empty,sum_empty,Nat.cast_zero,zero_mul,ENNReal.ofReal_zero] using
       (Charge.const (dep := dep) (le_refl (0 : ℝ)))
-  | succ N ih =>
-    simp only [sum_range_succ,Nat.cast_add_one,add_mul,one_mul]
-    exact ih.add (hf N)
+  | @insert l I h ih =>
+    simp only [sum_insert h,card_insert_of_notMem h,Nat.cast_add_one,add_mul,one_mul,
+      add_comm (I.card * u) u]
+    exact (hf l).add ih
 
 include hk in
-theorem lattice_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pairs : ℕ) :
+theorem slotSet_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pairs : ℕ) (I : Finset ℕ) :
     let leg := meanPrice dep la c kn screen d B pairs
-    Charge dep (fun p n => ∑ l ∈ range (slots d), slotBill dep la c kn r τ screen d B l p n)
-      (slots d * (leg+leg)) := by
+    Charge dep (fun p n => ∑ l ∈ I, slotBill dep la c kn r τ screen d B l p n)
+      (I.card * (leg+leg)) := by
   let leg := meanPrice dep la c kn screen d B pairs
   have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).le.trans
     (span_ge dep la c kn hk hd)
@@ -949,7 +950,14 @@ theorem lattice_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pa
       exact touch_rate dep i₀ j₀ .channel (Ne.symm hr) B x hw pairs
     simp only [ite_eq_right hs]
     exact both
-  exact sum_charge dep h (slots d)
+  exact sum_charge dep h I
+
+include hk in
+theorem lattice_rate (hr : j₀ ≠ i₀) {d : ℝ} (hd : 0 ≤ d) (B : ℝ) (pairs : ℕ) :
+    let leg := meanPrice dep la c kn screen d B pairs
+    Charge dep (fun p n => ∑ l ∈ range (slots d), slotBill dep la c kn r τ screen d B l p n)
+      (slots d * (leg+leg)) := by
+  simpa only [card_range] using slotSet_rate dep la c kn hk r τ screen hr hd B pairs (range (slots d))
 
 end Lattice
 
@@ -957,7 +965,7 @@ variable (mac : Option ℝ) (trim : Option ℕ)
 
 section Selection
 
-private theorem slotBill_ge {p : U} {d B : ℝ} {n l : ℕ}
+theorem slotBill_ge {p : U} {d B : ℝ} {n l : ℕ}
     (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ B) (ha : affected dep la c kn r τ screen d p n l) :
     1 ≤ slotBill dep la c kn r τ screen d B l p n := by
   have hg' : baseRtt (extractHyper p.1) j₀ i₀ ≤ B := by rw [baseRtt_symm]; exact hg
@@ -1045,7 +1053,7 @@ section FrameRate
 /-- Compare two payments before multiplying by the actual frame
 duration. Their integrals may differ on individual paths. It suffices
 to compare them on every event fixed by the source and the hyperprior. -/
-private theorem charge_on_source {f g : U → ℕ → ℝ≥0∞} {x : ℝ}
+theorem charge_on_source {f g : U → ℕ → ℝ≥0∞} {x : ℝ}
     (hf : ∀ n, Measurable (fun p => f p n)) (hg : Charge dep g x)
     (h : ∀ n (B : Set U), MeasurableSet B →
       (∀ p p' : U, p.1 = p'.1 → (unifiedWorld dep p).source = (unifiedWorld dep p').source →
@@ -1095,17 +1103,13 @@ local notation "atIx" d:max j:max => offsetAt dep la c kn τ d j
 local notation "fwd" => linkWork (R := R) i₀ j₀
 local notation "rev" => linkWork (R := R) j₀ i₀
 
-private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n j l : ℕ}
+private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n idx : ℕ}
     (hw : 0 ≤ w d) (hf : 0 ≤ f)
-    (hc : ¬hitLeg dep screen u v (atIx d (j+l)) (w d) f p n)
-    (hr : ¬hitLeg dep screen v u (atIx d (j+l)) (w d) f' p n)
-    (hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d (j+l)) (w d) p n) :
-    queuesClear dep p u v (now p n + (atIx d j + l*w d))
-      (now p n + (atIx d j + l*w d) + w d) (now p n + (atIx d j + l*w d) + f) screen := by
-  have h : atIx d j + l*w d = atIx d (j+l) := by
-    unfold offsetAt
-    rw [Nat.cast_add,add_mul,add_assoc]
-  rw [h]
+    (hc : ¬hitLeg dep screen u v (atIx d idx) (w d) f p n)
+    (hr : ¬hitLeg dep screen v u (atIx d idx) (w d) f' p n)
+    (hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d idx) (w d) p n) :
+    queuesClear dep p u v (now p n + atIx d idx)
+      (now p n + atIx d idx + w d) (now p n + atIx d idx + f) screen := by
   constructor
   · intro t ha hb hs
     exact le_antisymm (le_of_not_gt fun h => hc
@@ -1128,22 +1132,18 @@ private theorem clear_of_unhit (u v : H) {p : U} {d f f' : ℝ} {n j l : ℕ}
   exact le_antisymm (le_of_not_gt fun h => hch hs
     (touched_of_busy dep i₀ j₀ .channel p n hw ha hb h)) (backlog_nonneg _ _)
 
-private theorem empty_at {p : U} {s d : ℝ} {n j l : ℕ} (hw : 0 ≤ w d)
-    (hc : ¬affected dep la c kn r τ screen d p n (j+l))
-    (ha : now p n + (atIx d j + l*w d) < (rs p) s)
-    (hb : (rs p) s ≤ now p n + (atIx d j + l*w d) + w d) :
+private theorem empty_at {p : U} {s d : ℝ} {n idx : ℕ} (hw : 0 ≤ w d)
+    (hc : ¬affected dep la c kn r τ screen d p n idx)
+    (ha : now p n + atIx d idx < (rs p) s)
+    (hb : (rs p) s ≤ now p n + atIx d idx + w d) :
     backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0 := by
-  have h : atIx d j + l*w d = atIx d (j+l) := by
-    unfold offsetAt
-    rw [Nat.cast_add,add_mul,add_assoc]
-  rw [h] at ha hb
   exact ⟨le_antisymm (le_of_not_gt fun h => hc
       (.inl (.inl (touched_of_busy dep i₀ j₀ .outage p n hw ha hb h)))) (backlog_nonneg _ _),
     le_antisymm (le_of_not_gt fun h => hc
       (.inr (.inl (.inl (touched_of_busy dep j₀ i₀ .outage p n hw ha hb h))))) (backlog_nonneg _ _)⟩
 
 omit pop support in
-private theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
+theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
     (hl : searchLeft dep la c kn r (historyUse τ) t ≤ l)
     (hu : l + probeWindow tp ≤ searchRight dep la c kn r (historyUse τ) t) :
     ∃ j < slots d, (∀ q < tries d, j+q < slots d) ∧
@@ -1167,6 +1167,35 @@ private theorem aligned_admission {d t l : ℝ} (hw : 0 < w d) (hf : Fits tp d)
   exact ⟨by linarith only [h₁],by linarith only [h₂]⟩
 
 include hk in
+/-- A failed, unmasked, quiet trial locates a physical obstruction.
+The position of the trial within a particular test is immaterial. -/
+theorem clear_attempt {p : U} {d cut z forward : ℝ} {n idx : ℕ}
+    (hr : j₀ ≠ i₀) (hg : baseRtt (extractHyper p.1) i₀ j₀ ≤ min d cut)
+    (hf : Fits tp d) (hd : dropPaid dep la c kn r d cut z p n < 1) (hfwd : forward ≤ d)
+    (hclear : ¬affected dep la c kn r τ screen d p n idx)
+    (hquiet : ¬noisy dep la c kn p r n (atIx d idx) (w d) (.screen z mac))
+    (hfail : failed dep la c kn p r d (now p n + atIx d idx))
+    (hlo : searchLeft dep la c kn r (historyUse τ) (now p n) ≤ now p n + atIx d idx)
+    (hhi : now p n + atIx d idx + w d ≤ searchRight dep la c kn r (historyUse τ) (now p n)) :
+    ∃ s, now p n + atIx d idx < (rs p) s ∧ (rs p) s ≤ now p n + atIx d idx + w d ∧
+      routeObstacle dep r p z d forward s screen mac ∧
+      backlog (fwd p) s = 0 ∧ backlog (rev p) s = 0 := by
+  have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le
+    (span_ge dep la c kn hk hf.nonneg)
+  have hsides := history_subset dep la c kn r τ (now p n)
+  have hbound := bounded_of_quiet dep la c kn p r hquiet hfail
+  have hphy := physical_of_retry dep la c kn hk r p hf hr hg hd (hsides.1.trans hlo)
+    (hhi.trans hsides.2) (retry_of_bounded dep la c kn p r hbound)
+  have hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d idx) (w d) p n :=
+    fun hh h => hclear (.inr (.inr ⟨hh,h⟩))
+  obtain ⟨s,ha,hb,hx⟩ := obstacle_of_attempt dep la c kn hk r p hf hfwd hphy
+    (clear_of_unhit dep la c kn r τ screen i₀ j₀ (idx := idx) (f' := w d) hw.le
+      (ping_nonneg dep la c kn hk hf.nonneg) (fun h => hclear (.inl h)) (fun h => hclear (.inr (.inl h))) hch)
+    (clear_of_unhit dep la c kn r τ screen j₀ i₀ (idx := idx) (f' := replyLag tp d) hw.le hw.le
+      (fun h => hclear (.inr (.inl h))) (fun h => hclear (.inl h)) hch)
+  exact ⟨s,ha,hb,hx,empty_at dep la c kn r τ screen hw.le hclear ha hb⟩
+
+include hk in
 /-- If the RTT, drop, exposure and selected-packet charges do not
 pay for a failed admission interval, k+1 disjoint attempts must still
 fail with clear outage queues. Paying for MAC stalls excludes those
@@ -1183,7 +1212,6 @@ theorem remaining_others {p : U} {d cut z : ℝ} {a k n : ℕ}
     (span_ge dep la c kn hk hf.nonneg)
   obtain ⟨l,hl,hu,fail⟩ := ho
   obtain ⟨j,hj,hmemb,hfit⟩ := aligned_admission dep la c kn r τ hw hf hl hu
-  have hsides := history_subset dep la c kn r τ (now p n)
   let A := hitSet dep la c kn r τ screen d p n
   have hA : min (tries d) A.card ≤ a := by
     rw [ha,hits,ite_eq_left (show p ∈ Transit.gate i₀ j₀ (min d cut) from hg)]
@@ -1226,17 +1254,11 @@ theorem remaining_others {p : U} {d cut z : ℝ} {a k n : ℕ}
     apply fail _ hlo
     change now p n + (atIx d j + q*w d) + ((tp).tick + (roundTrip tp d + (tp).tick)) < _ at hhi
     simpa only [add_assoc] using hhi
-  have hbound := bounded_of_quiet dep la c kn p r hquiet hfail
-  have hphy := physical_of_retry dep la c kn hk r p hf hr hg hd (hsides.1.trans (hl.trans hlo))
-    ((hhi.le.trans hu).trans hsides.2) (retry_of_bounded dep la c kn p r hbound)
-  have hch : screen = .storms → ¬touched dep i₀ j₀ .channel (atIx d (j+q)) (w d) p n :=
-    fun hh h => hclear (.inr (.inr ⟨hh,h⟩))
-  obtain ⟨s,ha,hb,hx⟩ := obstacle_of_attempt dep la c kn hk r p hf hfwd hphy
-    (clear_of_unhit dep la c kn r τ screen i₀ j₀ (j := j) (l := q) (f' := w d) hw.le
-      (ping_nonneg dep la c kn hk hf.nonneg) (fun h => hclear (.inl h)) (fun h => hclear (.inr (.inl h))) hch)
-    (clear_of_unhit dep la c kn r τ screen j₀ i₀ (j := j) (l := q) (f' := replyLag tp d) hw.le hw.le
-      (fun h => hclear (.inr (.inl h))) (fun h => hclear (.inl h)) hch)
-  exact ⟨hlo,hhi,s,ha,hb,hx,empty_at dep la c kn r τ screen hw.le hclear ha hb⟩
+  refine ⟨hlo,hhi,?_⟩
+  have hi : atIx d (j+q) = atIx d j + q*w d := he
+  rw [← hi] at hquiet hfail hlo hhi ⊢
+  exact clear_attempt dep la c kn hk r τ screen mac hr hg hf hd hfwd hclear hquiet hfail
+    (hl.trans hlo) (hhi.le.trans hu)
 
 end Failures
 
@@ -1472,7 +1494,7 @@ private theorem exposure_split {d : ℝ} (cut z : ℝ) (m k : ℕ) (hf : Fits tp
       · exact le_add_right (le_add_right (le_add_left hv))
       rw [add_assoc]
       exact le_add_left (remaining_split dep la c kn hk r τ screen mac trim m k p n h.1
-        (le_min (le_of_not_gt hd) hs) hf h.2 (lt_of_not_ge hv))
+        (le_min (le_of_not_gt hd) hs) hf (admissionFailure.outage dep la c p r h.2) (lt_of_not_ge hv))
     exact zero_le
 
 variable (budgets : Fin R → Option ℝ) (τs δ cut z β : Fin R → ℝ) (m k : Fin R → ℕ)
@@ -1661,7 +1683,7 @@ theorem earlyPaid_rate (cut : ℝ) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
   simp only [ite_eq_right hr]
   exact band_rate dep r hr hg cut pairs
 
-private theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
+theorem earlier_cut (d cut g : ℝ) (p : U) (n : ℕ) :
     (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
       earlyPaid dep r cut g p n +
       (if covered dep r (min cut g) p then 0 else
@@ -1816,7 +1838,7 @@ theorem beaconWindowPaid_rate [Fintype H] {d z β : ℝ} (hd : 0 < d) (cut : ℝ
       (failurePaid_rate dep la c kn hk r (min b.gate (min d q)) hd.le b.retry.ceiling))
 
 include hk in
-private theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudget d)
+theorem beacon_window_split {d z : ℝ} (cut : ℝ) (m k : ℕ) (b : BeaconBudget d)
     (hf : Fits tp d) (hd : 0 ≤ d) (hz : 0 ≤ z) (p : U) (n : ℕ) :
     (if covered dep r cut p then 0 else admissionOutage dep la c kn r d p n (historyUse τ)) ≤
       beaconWindowPaid dep la c kn r τ d cut z m k b p n +

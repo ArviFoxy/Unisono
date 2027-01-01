@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.ProbeRedraw
+public import Unisono.Bellman.ProbeRecent
 
 /-!
 # Delay charge at the receiver
@@ -193,15 +194,10 @@ def evaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
     ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
 
 include hk in
-/-- The entire delay charge is a function of the law, the deployment,
-the algorithm inputs and symbolic probe budgets. No statistic of
-clock successes or cache use is needed on the right-hand side. -/
-theorem beaconShare_le_evaluated (hR : 0 < R) (hd : ∀ j, 0 < δ j)
+private theorem windowDelay_rate (hR : 0 < R) (hd : ∀ j, 0 < δ j)
     (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
-    beaconShare dep la c kn τs δ cut z β m k pairs b ≤
-      evaluatedShare dep la c kn τs δ cut z β x m k pairs b := by
-  refine (beaconShare_le_window dep la c kn hk τs δ cut z β x m k hd hx hz pairs b).trans
-    (add_le_add le_rfl ?_)
+    frameRate dep (fun j => windowDelay dep la c kn j (δ j) (cut j) (x j) (z j) (b j)) ≤
+      ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j)) := by
   let g := fun j (p : U) (s : Time) => cappedCharge dep.sender (dep.host j) (min (cut j) (b j).gate)
     (afterBeacons (δ j) (b j).gate (b j).reserve (b j).allowance)
     (x j) (z j) (b j).retry (s - E/dep.rate - L) (s + (V + δ j)) p
@@ -223,5 +219,33 @@ theorem beaconShare_le_evaluated (hR : 0 < R) (hd : ∀ j, 0 < δ j)
     exact h
   intro j p n s hs
   exact iInf_le_of_le s (iInf_le_of_le hs (joint_le ..))
+
+include hk in
+/-- The entire delay charge is a function of the law, the deployment,
+the algorithm inputs and symbolic probe budgets. No statistic of
+clock successes or cache use is needed on the right-hand side. -/
+theorem beaconShare_le_evaluated (hR : 0 < R) (hd : ∀ j, 0 < δ j)
+    (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
+    beaconShare dep la c kn τs δ cut z β m k pairs b ≤
+      evaluatedShare dep la c kn τs δ cut z β x m k pairs b := by
+  refine (beaconShare_le_window dep la c kn hk τs δ cut z β x m k hd hx hz pairs b).trans
+    (add_le_add le_rfl (windowDelay_rate dep la c kn hk δ cut z x hR hd hx hz pairs b))
+
+def recentEvaluatedShare (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :=
+  ENNReal.ofReal (speakerMean fun j =>
+    historyAllowance dep la c kn j (τs j) (δ j) (cut j) (z j) (β j) (m j) (k j) pairs (b j)) +
+    ENNReal.ofReal (speakerMean fun j => probeDelayRisk dep la c kn pairs j (δ j) (cut j) (x j) (z j) (b j))
+
+include hk in
+/-- Both history tests bound the actual header failures on the full
+prior. Use the smaller queue charge before averaging over speakers. -/
+theorem admissionOutage_le_recent [Fintype H] (hR : 0 < R) (hf : ∀ j, Fits tp (δ j))
+    (hd : ∀ j, 0 < δ j) (hx : ∀ j, 0 ≤ x j) (hz : ∀ j, 0 ≤ z j) (hβ : ∀ j, 0 ≤ β j)
+    (pairs : ℕ) (b : ∀ j, BeaconBudget (δ j)) :
+    frameRate dep (fun j p n => if covered dep j (cut j) p then 0 else
+      admissionOutage dep la c kn j (δ j) p n (.handover (τs j))) ≤
+      recentEvaluatedShare dep la c kn τs δ cut z β x m k pairs b :=
+  (admissionOutage_le_historyAllowance dep la c kn hk τs δ cut z β x m k hR hf hd hx hz hβ pairs b).trans
+    (add_le_add le_rfl (windowDelay_rate dep la c kn hk δ cut z x hR hd hx hz pairs b))
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid

@@ -6292,6 +6292,20 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let pi := Float.acos (-1)
   let (drop,mac) := densityLossCaps pi
+  -- A recent failure can replace a prefix of a failed interval.
+  -- The two pieces may touch, but cannot use a private draw twice.
+  for n in [:8] do
+    let slots := 3*n + 1
+    let shift := 2*n + 1
+    let windows := (List.range (slots-n+1)).map fun j =>
+      (List.range n).map fun k => ProbeGrid.recentSlot n shift (j+k)
+    check (windows.all fun xs => xs.eraseDups.length == n &&
+      xs.all fun i => n ≤ i && i < slots)
+      "all relocated probe intervals must retain n distinct trials in the reduced history"
+    if n > 1 then
+      let wrong := (List.range n).map fun i => ProbeGrid.recentSlot n (n-1) (1+i)
+      check (wrong.eraseDups.length < n)
+        "an undersized shift would count a packet in both pieces"
   let reflected (x : Float) := (1 + Float.exp (-2*x)) / 2
   let peakDrop := 2 * Float.exp (-11.5 + (3^2 + 0.8^2)/2)
   let peakMac := 0.6^5 * Float.exp (-3.2 + 5/6 + (2^2 + 0.5^2)/2) / Float.sqrt (34*pi)
@@ -12035,10 +12049,13 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let v (r : Fin R) := (d-g r)/(steps+1)^2
       let room (r : Fin R) := ProbeGrid.afterBeacons d (g r) (v r) (v r)
       let drop := avg fun r => ProbeGrid.dropShare cfg p r pi d (g r) (z r) (tilt r)
-      let queues := avg fun r =>
-        let exposure := ProbeGrid.fifoExposure cfg p pi d (g r) pairs +
-          ProbeGrid.survivingExposure cfg p pi d (g r) pairs
-        ProbeGrid.combinedShare (slots r) exposure (lines.get r)
+      let exposure := Vector.ofFn fun r => ProbeGrid.fifoExposure cfg p pi d (g r) pairs +
+        ProbeGrid.survivingExposure cfg p pi d (g r) pairs
+      let full (r : Fin R) := ProbeGrid.combinedShare (slots r) (exposure.get r) (lines.get r)
+      let recent (r : Fin R) := ProbeGrid.recentShare p d (z r) (slots r) test.floor (exposure.get r)
+      let queues := avg fun r => min (full r) (recent r)
+      let oldQueues := avg full
+      let newQueues := avg recent
       let nic := avg fun r => ProbeGrid.interfaceRisk pi (g r) (v r) pairs
       let beacon := avg fun r => ProbeGrid.beaconRisk pi (g r) width (v r)
       let a := Vector.ofFn fun r => ProbeGrid.delayWindow pi (g r) width pairs
@@ -12053,8 +12070,9 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
-      unless [band,drop,queues,nic,beacon,delay,linear,quadratic].all
+      unless [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
+          (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
           fresh.isFinite && left.isFinite && (List.finRange R).all (fun r =>
             0 < g r && ((gates.get r).clip (g r)).longest ≤ g r && 0 < room r) do
@@ -12070,6 +12088,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"delay {fmtF delay 6} fresh slots/s {fmtF fresh 6} margin {fmtF left 6} " ++
         s!"mean ms {fmtF (1000*avg mean) 6} RMS ms {fmtF (1000*avg rms) 6} " ++
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
+        s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
+        s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - n).toFloat) 3} " ++
         "(full source, service, spare credit and excess clock cost open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.
