@@ -7210,33 +7210,37 @@ to overlap. It sums over the actual sets of affected slots, including
 shared disturbances, under the full prior.
 
 When k = 0, one clear attempt passing the private draw test suffices.
-We can slide the window one slot at a time without discarding the
-endpoints. Fix the set A of affected slots before exposing the private
-marks. Let T(i,j) = q^|[j,i+n) ∖ A|. Write E(i,j), with j ≥ i, for
-the event that some full window starting before i has failed or the
-partial window [j,i+n) has no passing clear slot yet. E(i,i) is the
-event of any failure through start i and is contained in E(i,j).
+Let W(j) be the set of clear trials in test j, for starts 0 through b.
+After fixing the queue mask, successive tests add at most one trial.
+This remains true when we move early trials into a later gap.
 
-For j ≥ i + 1, if slot i+n is clear and lies in [j,i+1+n), then
+[`scanWindows_bound`](../lean/Unisono/Bellman/ProbeOverlap.lean)
+charges the last test in full and subtracts an overlap from each
+earlier test. With f(W) = q^|W|, the upper bound is
 
-    P(E(i+1,j)) ≤ (1 − q) P(E(i,i)) + q P(E(i,j)).
+    f(W(b)) + Σ_{j<b} (f(W(j)) − f(W(j) ∪ W(j+1)))
+      ≤ (1 − q) Σ_{j≤b} f(W(j)) + q f(W(b)).
 
-Only E(i,j) ∖ E(i,i) requires a new failed trial.
-[`advance_quiet_history`](../lean/Unisono/Bellman/ProbeNoise.lean)
-justifies the factor q on this difference even for an adaptive send
-schedule. With no new clear slot, the old partial event already covers
-the next event. Induction at i = j = S − n gives
+The last inequality follows from |W(j) ∪ W(j+1)| ≤ |W(j)| + 1. For example,
+two adjacent four-slot windows with one common blocked slot and independent
+private failures of probability q have union probability 2q³ − q⁴.
+Discounting both tests would give only 2(1 − q)q³.
 
-    P(any failed window) ≤ (1 − q) Σ_{i=0..S−n} T(i,i) + q T(S−n,S−n).
+The first bound holds even with adaptive send times. Expose the
+trials in chronological order. At the next slot, compare the histories
+that lead to a failed test if the slot is quiet with those that lead
+to failure if it is noisy. The first set is contained in the second.
+Only their difference needs a new failed trial. [`advance_quiet_history`](../lean/Unisono/Bellman/ProbeNoise.lean)
+bounds the cost of that difference using q. The expression on the
+left obeys the same recursion with weights q and 1 − q. Once all
+trials are decided, it counts runs of consecutive failed tests, so it
+is at least one whenever any test failed. This avoids assuming a
+lower bound on the probability of an intersection of failures.
 
-The last window carries full weight. For example, two windows of four
-slots with one common blocked slot and independent private failures of
-probability q have union probability 2q³ − q⁴. Discounting both windows
-would give only 2(1 − q)q³.
-[`scan_bound`](../lean/Unisono/Bellman/ProbeOverlap.lean)
-bounds the sum by the same increment calculation with b = 0 and the
-last tail by q^(n−a). The proof allows arbitrary overlap of the queued
-slots and does not require independent failures across windows.
+For ordinary windows W(j) = [j,j+n) ∖ A and b = S − n.
+[`scan_bound`](../lean/Unisono/Bellman/ProbeOverlap.lean) bounds the
+sum by the increment calculation with zero trim and the last tail
+by q^(n−a).
 
 Use the smaller of R and this sliding bound for k = 0, and R for k > 0,
 in the [affine price](#joint-price-for-outages-and-packet-draws).
@@ -7404,12 +7408,20 @@ G = S − N + 1 starts the number seeing at least t hits is at most
            min(G, 2 × (N + A − 2t + 1))          if A < 2t and t ≤ A < N.
 
 Let p bound the probability of a private failure per clear trial and
-write f(t) = p^(N − t). Instead of allowing every test to see all A
-hits, [`recentRisk`](../lean/Unisono/Bellman/Kernel.lean) charges each
-increment only where it can occur. The bound on any test having no
-quiet trial is one for A ≥ N, and otherwise
+write f(t) = p^(N − t). At A ≥ N the charge is one. Otherwise,
+[`recentRisk`](../lean/Unisono/Bellman/Kernel.lean) uses the
+[overlap bound](#overlapping-probe-intervals) on the shifted tests,
 
-    R(A) = min(1, G × f(0) + Σₜ₌₁ᴬ C(t) × (f(t) − f(t−1))).
+    L(A) = G × f(0) + Σₜ₌₁ᴬ C(t) × (f(t) − f(t−1))
+    R(A) = min(1, (1 − p) × L(A) + p × f(A)).
+
+Here L(A) bounds the sum of individual tails. The shift changes
+the order of the trials. It still maps an entering slot to at most
+one new trial, and removing the same queue mask from every test
+preserves this property. For example, consider two tests with slots
+{4,5} and {5,2}. Independent failures with probability p give
+2p² − p³ for their union. If slot 5 is blocked, this becomes
+2p − p². The evaluator checks both cases.
 
 Use the affine upper bound with intercept R(0) and the smallest
 nonnegative slope covering the integer counts through N. Only S − M
@@ -7558,32 +7570,36 @@ the mean and RMS are 9.800 ms and 25.552 ms, giving a crossover at
 66.626 ms. Including 0.003484 for large marks, the `linear` charge is
 0.080642 and the `quadratic` charge is 0.043960. With the original
 queue calculation, taking the smaller charge raised the lower bound
-from 7,925.87 to 9,687.49 fresh cached slots/s. The new queue bound
-raises it to 11,042.50 at the same one-retry setting. Actually playing
+from 7,925.87 to 9,687.49 fresh cached slots/s. Shortening the queue
+history raises it to 11,042.50. Counting the overlap of the shifted
+tests raises it to 12,299.97 at the same one-retry setting. Playing
 still requires a feasible position.
 
-The [shorter queue history](#which-clock-history-can-still-matter)
-and the count of shared hits improve the two-retry estimates below.
-The two queue columns compare the older calculation moving N slots
-with the shorter history. For the margin, keep the shorter history
-fixed and compare the [clock estimates](#clock-correction-on-played-frames)
-before and after accounting for independent wander amplitudes. Within
-each row the controller, weights and deadlines are identical.
+Both calculations below charge the same [shorter history](#which-clock-history-can-still-matter)
+and use the same [clock estimates](#clock-correction-on-played-frames).
+The change is how they combine the shifted tests. Earlier calculations
+added their individual failure bounds. The new one accounts for their
+overlap. Each row compares the same controller, weights and probe settings.
 
-| HiFi proof grid | d in ms | g in ms | Trials | Queue slots | Fresh slots/s before → after | Margin/s with old → new clock estimate |
+| HiFi proof grid | d in ms | g in ms | Proof retries | Trials | Fresh slots/s before → after | Margin/s before → after |
 |---|---:|---:|---:|---:|---:|---:|
-| 6 pairs | 182.857 | 3.333 | 20 | 55 → 50 | 9,238.52 → 12,211.60 | −1,054.53 → −940.97 |
-| 13 pairs | 160.000 | 2.571 | 22 | 59 → 54 | 11,432.00 → 13,488.06 | +886.28 → +996.88 |
-| 20 pairs | 160.000 | 2.338 | 22 | 59 → 54 | 11,060.68 → 13,002.74 | +615.74 → +725.37 |
+| 6 pairs | 182.857 | 3.333 | 2 | 20 | 12,211.60 → 12,881.55 | −940.97 → −271.03 |
+| 6 pairs | 148.571 | 3.333 | 1 | 23 | 10,936.82 → 13,011.09 | −2,215.76 → −141.48 |
+| 13 pairs | 160.000 | 2.571 | 2 | 22 | 13,488.06 → 13,953.04 | +996.88 → +1,461.86 |
+| 20 pairs | 160.000 | 2.338 | 2 | 22 | 13,002.74 → 13,441.95 | +725.37 → +1,164.57 |
 
-The 280 default HiFi rows still have no positive margins. On the
-13-pair grid the count rises from 17 to 19 of 1,050 rows.
-On the 20-pair grid it rises from 23 to 25 of 2,310 rows.
+At the six decimal places printed by the evaluator, the default HiFi
+grid shows 223 smaller queue charges and 231 larger margins. The
+difference comes from multiplying the unrounded charge by the sample
+rate. No margin worsens, but all 280 remain negative. The best setting
+moves from the first row to the second. The number of positive margins
+rises from 19 to 62 of 1,050 on the 13-pair grid and from 25 to 70
+of 2,310 on the 20-pair grid.
 The grids sample different cutoffs, so increasing the resolution
 need not improve the best margin. At the best 13-pair row, savings
 still require
 
-    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 996.88
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 1,461.86
 
 in cost units per second, subject to the rounding of the displayed
 estimate. The left-hand side has no proved bound of that size. A
@@ -7599,8 +7615,8 @@ sufficient target for the remaining clock term,
     Z_g < ((√(1 + b/C₀) × (Y + √K) − Y)² − K) / h.
 
 If unused service and spare delivery credit balance, the threshold
-is about 3.243 ms². Spending half the margin on net unused service
-lowers it to 1.609 ms². These are targets for a full-prior bound
+is about 4.789 ms². Spending half the margin on net unused service
+lowers it to 2.368 ms². These are targets for a full-prior bound
 on excess clock energy. They do not measure audible desynchronization.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
@@ -7678,23 +7694,23 @@ comparison to any admissible policy still includes unsettled decisions.
 The HiFi Float calculation chooses a = block duration / √ProbeBand.base.
 At 160 ms, 2.571 ms and two proof retries on the 13-pair grid, it
 charges **7,692.15** fixed sync units/s and **151.53** units/s for
-each ms² of receiver energy per second. The budget of **5,460.83**
-would cover 36.04 ms² per second if service and credit canceled.
+each ms² of receiver energy per second. The budget of **5,925.80**
+would cover 39.11 ms² per second if service and credit canceled.
 This energy measures the interval used by the proof. The actual
 squared synchronization error can be much smaller.
 
 | Profile | Positive budgets on 280 settings | Largest joint budget per second |
 |---|---:|---:|
-| Unit | 97 | 11,732.35 |
-| HiFi | 43 | 4,184.37 |
-| Live | 26 | 3,170.71 |
-| LipSync | 0 | −233,173.00 |
-| Monitor | 0 | −65,425.19 |
-| Video | 0 | −42,321,278.24 |
-| Smooth | 26 | 3,162.56 |
-| Stage | 0 | −95,718.32 |
+| Unit | 124 | 12,579.02 |
+| HiFi | 50 | 4,983.86 |
+| Live | 41 | 4,017.38 |
+| LipSync | 0 | −232,326.34 |
+| Monitor | 0 | −64,755.25 |
+| Video | 0 | −42,320,478.75 |
+| Smooth | 41 | 4,009.23 |
+| Stage | 0 | −94,918.83 |
 
-On the finer HiFi grid 177 of 1,050 budgets are positive. The 19
+On the 13-pair HiFi grid 201 of 1,050 budgets are positive. The 62
 positive scheduled margins above use a different residual. Neither
 count estimates the fraction of draws with successful playback.
 A negative budget means the proof would need additional credit or
@@ -7746,9 +7762,10 @@ matter.
 On seed 16, both routes were charged in full. The 1,151,994 distinct
 speaker-frame pairs earned 47,959.78 units/s.
 The receiver clock charge was 13,957.41 units/s. It exceeded the
-4,184.37 budget on its own, yet the joint calculation returned zero
-due and 34,002.37 spare. On seed 11, neither route was charged in
-full. The 277.14 units/s of spare service covered 1.72 of clock cost.
+4,854.31 budget at this cutoff on its own, yet the joint calculation
+returned zero due and 34,002.37 spare. On seed 11, neither route was
+charged in full. The 277.14 units/s of spare service covered 1.72 of
+clock cost.
 
 On seed 0, 6.70% of the output slots were silent despite zero due.
 The wire estimate had already allowed for losing both streams.
@@ -7823,20 +7840,21 @@ bound on the unpaid rate small enough to prove savings.
 The evaluator uses a = block duration / d and b = RMS target / d,
 with a unit ratio if its numerator or denominator vanishes. These
 are offline choices. `--proof-prior --limits-only` uses the same
-280 proof settings per profile as the preceding table. The largest
-`reading budget` in cost units per second occurs at two proof retries
-and gate 2/7 in each profile.
+280 proof settings per profile as the preceding table. The results
+below give the best `reading budget` in cost units per second. Each
+maximum uses gate 2/7. The retry column is a proof threshold. It has
+no effect on packets sent or playback decisions.
 
-| Profile | Deadline in ms | Positive budgets | Largest reading budget |
-|---|---:|---:|---:|
-| Unit | 205.71 | 97 | 11,753.24 |
-| HiFi | 182.86 | 88 | 9,849.23 |
-| Live | 205.71 | 94 | 11,248.45 |
-| LipSync | 205.71 | 93 | 11,243.10 |
-| Monitor | 182.86 | 103 | 11,590.26 |
-| Video | 182.86 | 90 | 8,897.92 |
-| Smooth | 205.71 | 93 | 11,240.30 |
-| Stage | 182.86 | 107 | 10,636.91 |
+| Profile | Deadline in ms | Proof retries | Positive budgets | Largest reading budget |
+|---|---:|---:|---:|---:|
+| Unit | 205.71 | 2 | 124 | 12,599.90 |
+| HiFi | 148.57 | 1 | 97 | 10,648.72 |
+| Live | 205.71 | 2 | 121 | 12,095.12 |
+| LipSync | 205.71 | 2 | 121 | 12,089.76 |
+| Monitor | 182.86 | 2 | 126 | 12,260.21 |
+| Video | 148.57 | 1 | 103 | 9,697.41 |
+| Smooth | 205.71 | 2 | 121 | 12,086.97 |
+| Stage | 148.57 | 1 | 121 | 11,436.40 |
 
 The new budget leaves the latency and tracking terms in the residual.
 To compare the tests, include the matching unpaid cost and spare credit
@@ -7889,10 +7907,10 @@ The listener count matters in the tails. Repeat the warmed run with
 One speaker lacked fresh synchronization throughout the window.
 The other missed one slot and skipped 280 source frames.
 The receiver part of the sync charge is zero with h because no
-pair played together. Latency and tracking still cost 10.22 and
-222.17 units/s in the calculation.
+pair played together. Latency and tracking still cost 10.23 and
+222.65 units/s in the calculation.
 The separate device allowance remains. With this different transit
-allowance even the largest reading budget is negative (−10,928.43
+allowance even the largest reading budget is negative (−8,417.06
 units/s), so a proof of savings would need spare credit or a lower
 fixed charge. This tilted draw gives no estimate of failure frequency.
 
@@ -7954,6 +7972,27 @@ attributed to unavailable audio and the longest gap were unchanged.
 The alternative cost 3,104.33 more units per speaker-second in this
 window. This prices one decision on one trajectory. The test gives
 no lower bound on what an earlier change in buffer policy could save.
+
+To locate the missing audio, keep the simulation end at 52 seconds,
+set `--history 0` and score successively shorter suffixes with
+`--warm "$t" --seconds "$((52-t))"` for integer t from 40 through 51.
+Compare adjacent `OutputGaps` counts. On seed 0, all 76,718 slots
+without audio fell between seconds 41 and 43. The sender chose a
+914.47 ms target for both speakers at the 40.03 s review. The next
+review at 50.04 s could only affect later playback. The 520 slots
+attributed to timing checks fell between seconds 50 and 51.
+
+On seed 16 the sender chose the same target for both speakers at each
+review. For frames captured in the last second, playback still differed
+by 8.98 ms RMS. Over all twelve seconds the [pair decomposition](#synchronization-from-two-local-readings)
+gave 2.49 units/s from the difference in estimated delays, 940.62
+from the error in that difference and 10.89 from their interaction.
+The total before rounding was 953.99 units/s. This points to relative
+timing estimation on that draw. It does not identify how much of the
+error a causal estimator could avoid. Over all 64 draws, the relative
+error term exceeded the estimated difference term on 62 draws. Their
+means were 27.12 and 0.51 units/s respectively, with a mean interaction
+of −0.50 and a total of 27.13 units/s.
 
 None of the 64 draws had silent slots attributed to a missing clock
 estimate or any slots charged to `toProbes`. To exercise the clock

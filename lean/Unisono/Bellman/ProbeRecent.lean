@@ -304,8 +304,8 @@ local notation "testCount" d:max => S d - N d + 1
 local notation "price" d:max z:max => recentLine tp d z (S d) mac
 
 include hk in
-/-- For a fixed mask, take a union bound over possible starts. We
-never assume that different windows or queue slots are independent. -/
+/-- The index map moves early trials into a later gap. Successive
+windows still add at most one trial after removing the queue mask. -/
 private theorem run_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (n : ℕ) (A : Finset ℕ)
     (B : Set U) (hb : MeasurableSet B)
     (hp : ∀ (p p' : U) (i j : H) (Q : ℕ), p.1 = p'.1 →
@@ -325,29 +325,29 @@ private theorem run_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (n : ℕ) 
     exact measure_mono Set.inter_subset_left
   rw [min_eq_right (le_of_not_ge ha),ite_eq_right ha]
   let m := MarkBudget.screen z mac
-  let tail (k : ℕ) := quietTail (trialRisk m) (N d - k) 0
-  change _ ≤ μ B * ENNReal.ofReal (min 1
-    (layerPrice (recentCount (testCount d) (N d) A.card) tail A.card))
-  rw [ENNReal.ofReal_min,ENNReal.ofReal_one,mul_min_of_nonneg _ _ zero_le,mul_one]
-  refine le_min (measure_mono Set.inter_subset_left) ?_
   let trials (j) := recentSet (N d) (M d) (J d) j \ A
-  let F (j) := B ∩ {p | (quietIn dep la c kn p r n (-back) (w d) m (trials j)).card ≤ 0}
   have hl := span_ge dep la c kn hk hf.nonneg
   have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
-  calc
-    _ ≤ μ (⋃ j ∈ range (testCount d), F j) := by
-      apply measure_mono
-      rintro p ⟨h,j,hj,hq⟩
-      exact Set.mem_iUnion₂.mpr ⟨j,hj,h,hq⟩
-    _ ≤ ∑ j ∈ range (testCount d), μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ j ∈ range (testCount d), μ B * ENNReal.ofReal (quietTail (trialRisk m) (trials j).card 0) :=
-      sum_le_sum fun j _ => quietIn_bound dep la c kn hk r n (-back) (w d) m B hb hp hl hz (trials j) 0
-    _ ≤ _ := by
-      have hn (j : ℕ) : 0 ≤ quietTail (trialRisk m) (trials j).card 0 :=
-        quietTail_nonneg m _
-      rw [← mul_sum,← ENNReal.ofReal_sum_of_nonneg (fun j _ => hn j)]
-      exact mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal
-        (recent_sum (shift_large dep la c kn hk hw hf) (testCount d) m A)) zero_le
+  have hj := shift_large dep la c kn hk hw hf
+  refine scanWindows_bound dep la c kn hk r n (-back) (w d) m B hb hp hl trials
+    (S d - N d) hz (n := N d) (a := A.card) (recentCount (testCount d) (N d) A.card)
+    ?_ ?_ (recent_sum hj (testCount d) m A)
+  · intro j _
+    refine ⟨recentSlot (M d) (J d) (j + N d),?_⟩
+    intro v hv
+    obtain ⟨hmem,hclear⟩ := mem_sdiff.mp hv
+    obtain ⟨i,hi,rfl⟩ := mem_image.mp hmem
+    obtain ⟨hlo,hhi⟩ := mem_Ico.mp hi
+    by_cases he : i = j + N d
+    · exact mem_insert.mpr (.inl (congrArg _ he))
+    exact mem_insert.mpr (.inr (mem_sdiff.mpr ⟨mem_image.mpr
+      ⟨i,mem_Ico.mpr ⟨by omega,by omega⟩,rfl⟩,hclear⟩))
+  let last := recentSet (N d) (M d) (J d) (S d - N d)
+  have hcard : last.card = N d := recentSet_card hj _
+  have h := card_sdiff_add_card_inter last A
+  have hle : (last ∩ A).card ≤ A.card := card_le_card (inter_subset_right ..)
+  change N d - A.card ≤ (last \ A).card
+  omega
 
 local notation "mask" d:max B:max p:max n:max => recentMask dep la c kn r τ d B p n
 local notation "bills" d:max B:max p:max n:max =>
@@ -424,8 +424,12 @@ theorem recentPaid_rate (hr : j₀ ≠ i₀) {d z : ℝ} (hf : Fits tp d) (hz : 
     unfold recentRisk
     split
     · exact zero_le_one
-    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _)
-      (quietTail_nonneg (MarkBudget.screen z mac) _))
+    let m := MarkBudget.screen z mac
+    have hq := trial_mem m
+    have hn : 0 ≤ quietTail (trialRisk m) (N d - 0) 0 := quietTail_nonneg m _
+    exact le_min zero_le_one (add_nonneg
+      (mul_nonneg (sub_nonneg.mpr hq.2) (mul_nonneg (Nat.cast_nonneg _) hn))
+      (mul_nonneg hq.1 hn))
   have hs : 0 ≤ (price d z).slope := coverSlope_nonneg _ _ _
   have hc : Charge dep (fun _ _ => 1) 1 := by
     simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one)

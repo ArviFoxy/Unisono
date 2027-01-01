@@ -984,26 +984,30 @@ The outbound and return delays can be correlated.
 The sender can use an older clock observation only if no newer
 observation has displaced it. That absence tells us where more probes
 failed. [Lean uses those failures](docs/theorems.md#which-clock-history-can-still-matter)
-to charge fewer queue slots. It also counts how many overlapping tests
-can share the same blocked slots. It keeps the cheaper proof for each
-speaker. The controller and all five weights are unchanged.
+to charge fewer queue slots. Neighboring tests share most of their
+probes. [Counting that overlap](docs/theorems.md#overlapping-probe-intervals)
+reduces the price of a missing clock update even when the tests visit
+the packets out of order. The controller and all five weights are unchanged.
 
-For HiFi with a 160 ms probe deadline, a 2.571 ms cutoff and two
-retries in the proof, the calculation charges 54 of 81 queue slots
-and keeps 22 distinct trials per test. The Float lower estimate
-rises from **11,432 to 13,488 fresh cached slots/s** compared with
-the previous 59-slot calculation. These slots have audio and a fresh
-clock. The receiver still needs a feasible playback position to use
-them.
+At a 160 ms probe deadline, a 2.571 ms cutoff and two proof retries,
+the HiFi calculation uses 54 of 81 queue slots and keeps 22 distinct
+trials per test. Accounting for overlap raises the Float lower estimate
+from **13,488 to 13,953 fresh cached slots/s**. These slots have audio
+and a fresh clock. The receiver still needs a feasible playback
+position to use them.
 
-At these inputs the **intermediate margin** against silence is
-**+997 cost units/s**. It includes source credit and scheduled
-synchronization. Pricing the [independent clock amplitudes](docs/theorems.md#clock-correction-on-played-frames)
-raises that margin from +886 without changing any playback. For savings,
-unused service and excess clock cost together must be less than the
-margin plus spare delivery credit under the full prior. That inequality
-remains open. The margin is positive at 19 of 1,050 HiFi settings on
-the finer proof grid and none of 280 on the default grid.
+The **intermediate margin** against silence at that setting rises
+from **+997 to +1,462 cost units/s**. The margin includes source
+credit and scheduled synchronization. On the 13-pair proof grid, 62
+of 1,050 settings have a positive margin, up from 19. On the default
+grid the best margin rises from −941 to −141. All 280 remain negative.
+
+**Savings over silence are still unproved.** The cost of unused
+service and excess clock error must fit within the margin plus spare
+delivery credit under the full prior. The 64 warmed HiFi runs had
+no silent slots attributed to a missing clock estimate. The largest
+observed failures involved [unavailable audio and errors in relative
+timing](docs/theorems.md#playback-opportunities-on-the-warmed-hifi-draws).
 
 There is also a [joint test for clock error and playback](docs/theorems.md#paying-for-clock-error-with-playback-on-the-same-route).
 If the delivery bound already treats every block on a route as lost,
@@ -1012,9 +1016,9 @@ source frame once, even if playback crosses it again. Pool that credit
 with the other speakers' service costs and the clock cost on the same
 draw. A speaker that stays silent earns no playback credit.
 
-The `joint budget` column at the same HiFi setting is **5,461 cost
+The `joint budget` column at the 160 ms setting is **5,926 cost
 units/s**. It must cover the full receiver clock charge and the remaining
-service cost, after credit. The +997 margin above already pays part of
+service cost, after credit. The +1,462 margin above pays part of
 the clock cost up front. Comparing those two numbers alone cannot
 tell us which bound is better. Neither proves savings over silence.
 The `ClockBalance` rows with a deadline and cutoff show the outstanding

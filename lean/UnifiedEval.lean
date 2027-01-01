@@ -6439,6 +6439,16 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   let close (a b : Float) := decide (Float.abs (a-b) < 1e-9)
   let pi := Float.acos (-1)
   let (drop,mac) := densityLossCaps pi
+  -- Two shifted tests [4,5] and [5,2] share one draw. When queue
+  -- work blocks slot 5, only 4 and 2 remain. With independent draws
+  -- both exact union probabilities must attain the upper bound.
+  let z : Float := 3
+  let q := ProbeGrid.trialRisk (.screen z none)
+  let pair := ProbeGrid.recentRisk 2 2 z 0 none
+  let masked := ProbeGrid.recentRisk 2 2 z 1 none
+  check (0 < q && q < 1 && close pair (q*(1-(1-q)^2)) && close masked (1-(1-q)^2) &&
+      pair < 2*q^2 && q^2 < pair && pair < masked && ProbeGrid.recentRisk 2 2 z 2 none == 1)
+    "the shifted scan must pay for a shared failure once and keep both exclusive trials"
   -- A recent failure can replace a prefix of a failed interval.
   -- The two pieces may touch, but cannot use a private draw twice.
   for n in [:8] do

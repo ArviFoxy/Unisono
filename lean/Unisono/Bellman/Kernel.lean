@@ -3230,13 +3230,15 @@ def overlapRisk (slots n : Nat) (q : K) (a k trim : Nat) : K :=
   let tail (t : Nat) := quietTail q (width-t) k
   sMin s1 (layerPrice count tail a)
 
-/-- For a run with no quiet slot, slide one slot at a time. Pay one
-full window and only the fraction 1-q of the remaining window tails.
-The last window and the sum both use the same bound on queue hits. -/
-def scanRisk (slots n : Nat) (q : K) (a : Nat) : K :=
-  let count := crowdedGroups (slots - n + 1) n 0 a
+/-- Neighboring tests add at most one trial. Charge the last tail
+in full and only the fraction 1-q on each preceding tail. This also
+applies when the tests visit slots out of chronological order. -/
+def scanPrice (count : Nat → Nat) (q : K) (n a : Nat) : K :=
   let tail (t : Nat) := quietTail q (n-t) 0
   sMin s1 (sAdd (sMul (sSub s1 q) (layerPrice count tail a)) (sMul q (tail a)))
+
+def scanRisk (slots n : Nat) (q : K) (a : Nat) : K :=
+  scanPrice (crowdedGroups (slots - n + 1) n 0 a) q n a
 
 /-- All three prices bound the same event on a fixed set of queue
 hits. Sliding applies when one quiet slot would suffice. -/
@@ -3316,9 +3318,7 @@ def recentCount (starts n a t : Nat) : Nat :=
 can have each number of hits. The unit cap includes the empty test. -/
 def recentRisk (starts n : Nat) (z : K) (a : Nat) (mac : Option K) : K :=
   if n ≤ a then s1 else
-    let q := trialRisk (.screen z mac)
-    let tail (t : Nat) := quietTail q (n-t) 0
-    sMin s1 (layerPrice (recentCount starts n a) tail a)
+    scanPrice (recentCount starts n a) (trialRisk (.screen z mac)) n a
 
 def recentLine (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) : ExposureLine K :=
   let n := attempts p d
