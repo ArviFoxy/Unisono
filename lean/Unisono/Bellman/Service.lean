@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 module
 public import Unisono.Bellman.Coverage
+public import Unisono.Bellman.PlaybackKernel
 import Unisono.Solutions.Adaptive.UnifiedTightInputLoss
 
 /-!
@@ -1531,21 +1532,17 @@ private theorem opening_eq (step : ℝ) (b : ℝ × ℝ) (s : Option (ℝ × ℝ
     0 < deficit b s from decide_eq_true_iff]
   rfl
 
-private theorem opening_step (hd : 0 ≤ d) (w : Window ℝ) (o : ServiceOffer ℝ) (step : ℝ)
-    (e : Option ℝ) (s : Option (ℝ × ℝ)) :
-    let (y,fee) := w.advance u g step o e
-    opening step y.bounds (add s u g o) ≤ deficit w.bounds s + fee := by
-  obtain ⟨hf,hl,hh,hi⟩ := window_step u g w o step e
-  obtain ⟨hv,hs⟩ := deficit_spec w.bounds s
-  let y := (w.advance u g step o e).1.bounds
-  let fee := (w.advance u g step o e).2
-  let v := deficit w.bounds s
+private theorem advance_opening (hd : 0 ≤ d) (w y : ℝ × ℝ) (o : ServiceOffer ℝ)
+    (step fee : ℝ) (s : Option (ℝ × ℝ)) (hf : 0 ≤ fee)
+    (hl : y.1 ≤ w.1 + (fast-step) + fee) (hh : w.2 + (rise u o + step) ≤ y.2 + fee)
+    (hi : inside y.1 y.2 (source d o)) :
+    opening step y (add s u g o) ≤ deficit w s + fee := by
+  obtain ⟨hv,hs⟩ := deficit_spec w s
+  let v := deficit w s
   let m := max 0 (v + fee - step)
   have hm : 0 ≤ m := le_max_left ..
   have hm' : v + fee - step ≤ m := le_max_right ..
-  change y.1 ≤ w.bounds.1 + (fast-step) + fee at hl
-  change w.bounds.2 + (rise u o + step) ≤ y.2 + fee at hh
-  change inside (w.bounds.1 - v) (w.bounds.2 + v) s at hs
+  change inside (w.1 - v) (w.2 + v) s at hs
   have ha : deficit y (add s u g o) ≤ m := by
     rw [deficit_le,add,merge,shifted]
     refine ⟨hm,fun a b he => ?_,fun a b he => ?_⟩
@@ -1553,13 +1550,19 @@ private theorem opening_step (hd : 0 ≤ d) (w : Window ℝ) (o : ServiceOffer �
       exact ⟨by linarith only [hl,h₁,hm'],by linarith only [hh,h₂,hm']⟩
     obtain ⟨h₁,h₂⟩ := entry_inside u g hd hi s.isSome a b he
     exact ⟨(sub_le_self _ hm).trans h₁,h₂.trans (le_add_of_nonneg_right hm)⟩
-  dsimp only
   rw [opening_eq]
   split
   next hp =>
     have he := (le_max_iff.mp ha).resolve_left (not_le_of_gt hp)
     exact (add_comm ..).le.trans (le_sub_iff_add_le.mp he)
   exact add_nonneg hv hf
+
+private theorem opening_step (hd : 0 ≤ d) (w : Window ℝ) (o : ServiceOffer ℝ) (step : ℝ)
+    (e : Option ℝ) (s : Option (ℝ × ℝ)) :
+    let (y,fee) := w.advance u g step o e
+    opening step y.bounds (add s u g o) ≤ deficit w.bounds s + fee := by
+  obtain ⟨hf,hl,hh,hi⟩ := window_step u g w o step e
+  exact advance_opening u g hd w.bounds _ o step _ s hf hl hh hi
 
 variable (step : ℝ) (cut : ℕ → Option ℝ)
 
@@ -1631,15 +1634,20 @@ theorem displacement_step (hu : 0 ≤ u) (hg : g ∈ Set.Ioc (0 : ℝ) 1) (k : �
   · exact le_max_of_le_right (le_sub_iff_add_le'.mpr hc)
   next hn => exact (le_of_not_gt hn).trans (le_max_left ..)
 
-theorem candidate_history (k : ℕ) (he : displacement u g offers step cut k ≤ 0)
-    (ha : candidate u g offers step cut k) :
-    forces (history u g offers k) u g (offers k) := by
+private theorem forces_of_deficit {w : ℝ × ℝ} {s : Option (ℝ × ℝ)}
+    {o : ServiceOffer ℝ} (he : deficit w s ≤ 0) (ha : forces (some w) u g o) :
+    forces s u g o := by
   have hv := (deficit_le.mp he).2
   rw [sub_zero,add_zero] at hv
   obtain ⟨hg,l,h,hl,hr,hb,hh⟩ := (test_iff u g ..).mp ha
   have ht := hh _ _ rfl
   refine (test_iff u g ..).mpr ⟨hg,l,h,hl,hr,hb,fun a b hab => ?_⟩
   exact ⟨ht.1.trans (hv a b hab).1,(hv a b hab).2.trans ht.2⟩
+
+theorem candidate_history (k : ℕ) (he : displacement u g offers step cut k ≤ 0)
+    (ha : candidate u g offers step cut k) :
+    forces (history u g offers k) u g (offers k) :=
+  forces_of_deficit u g he ha
 
 /-- At a reset the last command may have any age and any admissible
 velocity. The zero funding bound discards all accumulated jump room.
@@ -1774,6 +1782,167 @@ theorem two_resets (other : ℕ → ServiceOffer ℝ) (alt : ℕ → Option ℝ)
       rw [trial,trial,ho,he,ih (by omega)]
   exact same k hj le_rfl
 
+section Motion
+variable (proposal : ℕ → Option (ℝ × ℝ))
+
+/-- Reference intervals in feedback coordinates. With a proposal at
+each slot, only that proposal and the current offer determine the next
+interval. Neither the previous commands nor their velocities are inputs. -/
+def reference : ℕ → Option (ℝ × ℝ)
+  | 0 => none
+  | k+1 => guideBand d (offers k) (reference k) (proposal k)
+
+local notation "refAt" => reference u g offers proposal
+local notation "prior" => history u g offers
+
+/-- A supplied interval removes the recursive dependence on earlier
+references. Consecutive proposals make both the test and the movement
+charge functions of just two offers and the two proposals. -/
+theorem reference_of_proposal (k : ℕ) (b : ℝ × ℝ) (h : proposal k = some b) :
+    refAt (k+1) = PaceEnvelope.merge (some b) (source d (offers k)) := by
+  rw [reference,guideBand,h]
+  rfl
+
+/-- A local guard test. Its count must be corrected for changes of
+reference before it can be used to certify any playback. -/
+def proposed (k : ℕ) := forces (refAt k) u g (offers k)
+
+def movement (k : ℕ) := motionFee u step (offers k) (refAt k) (refAt (k+1))
+
+def unsupported (k : ℕ) : ℕ :=
+  (proposed u g offers proposal k && !forces (prior k) u g (offers k)).toNat
+
+def inherited (k : ℕ) : ℝ := (refAt k).elim 0 fun b => opening step b (prior k)
+
+local notation "changeAt" => movement u g offers step proposal
+local notation "rejectedAt" => unsupported u g offers proposal
+local notation "owedAt" => inherited u g offers step proposal
+
+private theorem empty_band (k : ℕ) (he : refAt (k+1) = none) :
+    refAt k = none ∧ source d (offers k) = none := by
+  rw [reference,guideBand] at he
+  revert he
+  cases proposal k <;> cases refAt k <;> cases source d (offers k) <;>
+    simp [Option.or,PaceEnvelope.merge]
+
+private theorem no_history (k : ℕ) (he : refAt k = none) : prior k = none := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    have ha := empty_band u g offers proposal k he
+    have hn : ¬ (offers k).containsRange ((offers k).target,(offers k).target) := by
+      intro ht
+      have hs := ha.2
+      rw [source,ite_eq_left ht] at hs
+      contradiction
+    rw [history,ih ha.1]
+    simp [add,entry,hn,PaceEnvelope.merge]
+
+private theorem movement_nonneg (k : ℕ) : 0 ≤ changeAt k := by
+  unfold movement motionFee
+  split
+  · exact le_max_left ..
+  exact le_rfl
+
+private theorem inherited_nonneg (hp : 0 < step) (k : ℕ) : 0 ≤ owedAt k := by
+  unfold inherited
+  cases refAt k with
+  | none => exact le_rfl
+  | some b =>
+    rw [Option.elim_some,opening_eq]
+    split
+    · exact add_nonneg hp.le (deficit_spec ..).1
+    exact le_rfl
+
+private theorem movement_step (hd : 0 ≤ d) (hp : 0 < step) (k : ℕ) :
+    step * rejectedAt k + owedAt (k+1) ≤ owedAt k + changeAt k := by
+  have empty (h : refAt k = none) : rejectedAt k = 0 := by
+    simp [unsupported,proposed,h,no_history u g offers proposal k h]
+  by_cases hn : refAt (k+1) = none
+  · have h := (empty_band u g offers proposal k hn).1
+    rw [empty h,Nat.cast_zero,mul_zero,zero_add]
+    exact (show owedAt (k+1) = 0 by simp [inherited,hn]).le.trans
+      (add_nonneg (inherited_nonneg u g offers step proposal hp k) (movement_nonneg ..))
+  obtain ⟨y,hy⟩ := Option.ne_none_iff_exists'.mp hn
+  have hs : inside y.1 y.2 (source d (offers k)) := by
+    rw [reference,guideBand] at hy
+    refine ((merge y.1 y.2 ((proposal k).or (refAt k)) (source d (offers k))).mp ?_).2
+    rw [hy,inside_some]
+    exact ⟨le_rfl,le_rfl⟩
+  have nextDue : owedAt (k+1) = opening step y (add (prior k) u g (offers k)) := by
+    rw [inherited,hy,Option.elim_some,history]
+  rw [nextDue]
+  cases hw : refAt k with
+  | none =>
+    have he : deficit y (add (prior k) u g (offers k)) ≤ 0 := by
+      rw [deficit_le,sub_zero,add_zero,no_history u g offers proposal k hw,add,merge]
+      exact ⟨le_rfl,by simp [inside],entry_inside u g hd hs _⟩
+    rw [empty hw,Nat.cast_zero,mul_zero,zero_add,opening_eq,ite_eq_right (not_lt.mpr he)]
+    exact add_nonneg (inherited_nonneg u g offers step proposal hp k) (movement_nonneg ..)
+  | some w =>
+    have hb := deficit_spec y (some (w.1 + (fast-step),w.2 + (rise u (offers k) + step)))
+    have hm : changeAt k = motion u step (offers k) w y := by
+      rw [movement,hw,hy]; rfl
+    have hc := hb.2 _ _ rfl
+    have hx := advance_opening u g hd w y (offers k) step (motion u step (offers k) w y)
+      (prior k) hb.1 (sub_le_iff_le_add.mp hc.1) hc.2 hs
+    apply (add_le_add le_rfl hx).trans
+    rw [← add_assoc,hm,inherited,hw,Option.elim_some,opening_eq]
+    refine add_le_add ?_ le_rfl
+    split
+    · exact add_le_add (mul_le_of_le_one_right hp.le (Nat.cast_le_one.mpr
+        (Bool.toNat_le _))) le_rfl
+    next h =>
+      have he := le_of_not_gt h
+      have hz : rejectedAt k = 0 := by
+        unfold unsupported proposed
+        rw [hw]
+        by_cases ha : forces (some w) u g (offers k)
+        · simp [forces_of_deficit u g he ha]
+        simp [ha]
+      rw [hz,Nat.cast_zero,mul_zero,zero_add]
+      exact he
+
+/-- Each claim unsupported by the full history consumes one step of
+slack. Only a change of reference can replenish the deficit. On a
+scored suffix, include the inherited displacement exactly once. -/
+theorem motion_losses (hu : 0 ≤ u) (hp : 0 < step) (a n : ℕ) :
+    step * (∑ i ∈ range n, rejectedAt (a+i) : ℕ) ≤
+      owedAt a + ∑ i ∈ range n, changeAt (a+i) := by
+  have nn := inherited_nonneg u g offers step proposal hp
+  by_cases hg : g ∈ Set.Ioc (0 : ℝ) 1
+  · have hd : 0 ≤ d := by
+      rw [Feedback.radius_eq hg]
+      exact mul_nonneg (Feedback.q_nonneg hg) hu
+    refine (le_add_of_nonneg_right (nn (a+n))).trans ?_
+    induction n with
+    | zero => simp
+    | succ n ih =>
+      rw [sum_range_succ,sum_range_succ,Nat.cast_add,mul_add,← add_assoc a n 1]
+      linarith only [ih,movement_step u g offers step proposal hd hp (a+n)]
+  have hz (k : ℕ) : rejectedAt k = 0 := by
+    have hn : ¬forces (refAt k) u g (offers k) := fun h => hg ((test_iff u g ..).mp h).1
+    simp [unsupported,proposed,hn]
+  simp only [hz,sum_const_zero,Nat.cast_zero,mul_zero]
+  exact add_nonneg (nn a) (sum_nonneg fun _ _ => movement_nonneg ..)
+
+/-- A prefix needs no initial allowance. The cap retains a finite
+bound even if the chosen reference has arbitrarily large jumps. -/
+def motionSlots (n : ℕ) : ℝ :=
+  min ((∑ k ∈ range n, (proposed u g offers proposal k).toNat : ℕ) : ℝ)
+    ((∑ k ∈ range n, changeAt k) / step)
+
+theorem unsupported_le (hu : 0 ≤ u) (hp : 0 < step) (n : ℕ) :
+    ((∑ k ∈ range n, rejectedAt k : ℕ) : ℝ) ≤ motionSlots u g offers step proposal n := by
+  refine le_min (Nat.cast_le.mpr (sum_le_sum fun k _ => ?_)) ?_
+  · unfold unsupported
+    cases proposed u g offers proposal k <;> simp [Bool.toNat_le]
+  rw [le_div_iff₀ hp,mul_comm]
+  simpa only [show owedAt 0 = 0 from rfl,zero_add] using
+    motion_losses u g offers step proposal hu hp 0 n
+
+end Motion
+
 end Window
 
 end Cone
@@ -1899,6 +2068,90 @@ theorem coneRate_le : coneRate dep la c hk ≤ rate dep la c hk := by
   exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
     (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr (coneCount_le dep la c hk p r _))
       c.missed.coe_nonneg)) _
+
+section Motion
+variable (step : ℝ) (guide : UnifiedSpace H R → Fin R → ℕ → Option (ℝ × ℝ))
+local notation "input" => Position.offerAt dep la c hk
+
+def motionAt (p : U) (r : Fin R) :=
+  Cone.proposed u (tp).playout.gain (input p r) (guide p r)
+
+def motionDebit (p : U) (r : Fin R) (n : ℕ) :=
+  Cone.motionSlots u (tp).playout.gain (input p r) step (guide p r) n
+
+/-- Lower credit in samples for a given reference schedule. No issued
+commands, played samples or estimates of their rates enter this expression. -/
+def motionCount (p : U) (r : Fin R) (n : ℕ) : ℝ :=
+  ((∑ k ∈ range n, (motionAt dep la c hk guide p r k).toNat : ℕ) : ℝ) -
+    motionDebit dep la c hk step guide p r n
+
+theorem motionCount_le (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
+    motionCount dep la c hk step guide p r n ≤ coneCount dep la c hk p r n := by
+  have h : (∑ k ∈ range n, (motionAt dep la c hk guide p r k).toNat) ≤
+      coneCount dep la c hk p r n + ∑ k ∈ range n,
+        Cone.unsupported u (tp).playout.gain (input p r) (guide p r) k := by
+    rw [coneCount,← sum_add_distrib]
+    refine sum_le_sum fun k _ => ?_
+    change (motionAt dep la c hk guide p r k).toNat ≤ (coneAt dep la c hk p r k).toNat +
+      (motionAt dep la c hk guide p r k && !coneAt dep la c hk p r k).toNat
+    cases motionAt dep la c hk guide p r k <;> cases coneAt dep la c hk p r k <;> decide
+  unfold motionCount
+  rw [sub_le_iff_le_add]
+  refine (Nat.cast_le.mpr h).trans ?_
+  rw [Nat.cast_add]
+  exact add_le_add le_rfl (Cone.unsupported_le u (tp).playout.gain (input p r) step (guide p r)
+    hk.speedBound_nonneg hs n)
+
+/-- Average after correcting each speaker at its own random physical
+cutoff. The reference can depend on the path, but is for analysis only. -/
+def motionRate : ℝ≥0∞ :=
+  liminf (fun t => (∫⁻ p, (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
+    (M * motionCount dep la c hk step guide p r (speakerSampleCount dep p r t)) ∂unifiedMeasure) /
+      ENNReal.ofReal t) atTop
+
+theorem motionRate_le (hs : 0 < step) :
+    motionRate dep la c hk step guide ≤ coneRate dep la c hk := by
+  refine liminf_le_liminf (Eventually.of_forall fun t =>
+    ENNReal.div_le_div_right (lintegral_mono fun p => ?_) _)
+  exact mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+    (mul_le_mul_of_nonneg_left (motionCount_le dep la c hk step guide hs p r _)
+      c.missed.coe_nonneg)) _
+
+/-- Upper count of withheld commands. Subtracting the corrected
+credit caps the result by the number of actual output slots. -/
+def motionMutes (p : U) (r : Fin R) (n : ℕ) :=
+  (n : ℝ) - motionCount dep la c hk step guide p r n
+
+/-- The same allowance bounds the actual silent commands. Device
+erasures occur after this step and skipped frames are priced separately. -/
+theorem withheld_le_motion (hs : 0 < step) (p : U) (r : Fin R) (n : ℕ) :
+    Gap.paid 1 n (commandState dep la c hk p r) ≤ motionMutes dep la c hk step guide p r n := by
+  let x := commandState dep la c hk p r
+  have h := (motionCount_le dep la c hk step guide hs p r n).trans (Nat.cast_le.mpr
+    ((coneCount_le dep la c hk p r n).trans (intervals_le dep la c hk p r n)))
+  rw [motionMutes,le_sub_iff_add_le]
+  refine (add_le_add le_rfl h).trans_eq ?_
+  change Gap.paid 1 n x + ((∑ k ∈ range n, (x (k+1)).toNat : ℕ) : ℝ) = n
+  rw [Gap.paid,Nat.cast_sum,← sum_add_distrib]
+  refine Eq.trans (sum_congr rfl (g := fun _ => (1 : ℝ)) fun k _ => ?_) (by simp)
+  cases x (k+1) <;> simp [Gap.charge]
+
+/-- Price missed samples above the compulsory device loss using only
+the reference changes, rejected guards and the existing skip allowance.
+No independence of consecutive requests is used. -/
+theorem serviceExcessRate_le_motion (hs : 0 < step) :
+    serviceExcessRate dep la c (kn := kn) ≤
+      c.missed * servicePriceRate dep (motionMutes dep la c hk step guide) +
+        Pace.jumpRate dep la c kn := by
+  have hw : Restart.predictionRate dep la c hk ≤
+      servicePriceRate dep (motionMutes dep la c hk step guide) := by
+    rw [← Restart.withheld_rate]
+    exact servicePriceRate_mono dep (f := fun p r n => Gap.paid 1 n (commandState dep la c hk p r))
+      (withheld_le_motion dep la c hk step guide hs)
+  exact (serviceExcessRate_le_issued dep la c hk).trans ((issuedRate_split dep la c hk).trans
+    (add_le_add (mul_le_mul_right hw _) (Pace.skipRate_le dep la c hk)))
+
+end Motion
 
 variable {x : ℝ × ℝ} {pause : Fin R → ℝ}
   (hp : ∀ i, pause i ∈ Set.Ioo 0 (Real.exp (-maxClockLogRate) * dep.speakerLead i))

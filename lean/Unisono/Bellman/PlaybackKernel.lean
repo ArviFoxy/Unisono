@@ -3,10 +3,10 @@ module
 public import Unisono.Bellman.Kernel
 
 /-!
-# Pricing the history of the clock estimate used at playback
+# Clock and motion allowances at playback
 
-All parameters here select a bound on the existing controller. They
-neither affect a receiver decision nor observe the simulated path.
+The clock plan and the reference intervals are analysis choices.
+The receiver never reads them.
 -/
 @[expose] public section
 namespace Unisono.Solutions.Tight.Bellman.ProbeGrid
@@ -59,3 +59,40 @@ def playbackLayer (extra margin rms routes delays : K) : K :=
   playbackMoment (sMul (sDiv extra (square margin)) (square rms)) extra routes delays
 
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
+
+namespace Unisono.Solutions.Tight.Bellman.OfferCone
+open Unisono.Spec.UnifiedWorldKernel Unisono.Solutions.Adaptive.UnifiedAlgKernel
+variable {K : Type} [WorldScalar K]
+
+/-- Price the movement of two consecutive intervals in frames.
+A step of slack allows the proof to erase one missed opportunity. -/
+def motion (u step : K) (o : ServiceOffer K) (before after : K × K) : K :=
+  excess after (sAdd before.1 (sSub (sAdd s1 u) step), sAdd before.2 (sAdd (rise u o) step))
+
+/-- Include every contribution of this offer in the proposed interval.
+An omitted proposal keeps the previous interval, so it cannot silently
+discard the motion constraint after playback has started. -/
+def guideBand (d : K) (o : ServiceOffer K) (previous proposal : Option (K × K)) :
+    Option (K × K) :=
+  PaceEnvelope.merge (proposal.or previous) (source d o)
+
+/-- No motion charge before the first interval. -/
+def motionFee (u step : K) (o : ServiceOffer K) (before after : Option (K × K)) : K :=
+  match before, after with
+  | some a, some b => motion u step o a b
+  | _, _ => s0
+
+/-- Move a reference at normal speed until a constraint requires a
+change. Prefer the closest center of a band with the requested radius. -/
+def follow (d width : K) (o : ServiceOffer K) (previous : Option K) : Option K :=
+  let coast := previous.map (sAdd · s1)
+  match source d o with
+  | none => coast
+  | some (l,h) =>
+    let mid := sDiv (sAdd l h) (sAdd s1 s1)
+    let left := sSub h width
+    let right := sAdd l width
+    if AlgScalar.le left right then some (sMax left (sMin right (coast.getD mid)))
+    else some mid
+
+end Unisono.Solutions.Tight.Bellman.OfferCone

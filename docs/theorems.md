@@ -6220,6 +6220,118 @@ Even with V_full set to zero this recovers the previous comparison
 using forced commands and the same probe and wire bounds. With the
 actual commands, S_before can be smaller than the rate of Bₜ(F).
 
+#### Playback from consecutive reference intervals
+
+The [comparison with earlier offers](#counting-service-from-request-inputs)
+can depend on a very old request. For a bound that can use just two
+consecutive offers, propose a pair of reference endpoints at each slot.
+These are proof inputs. They have no effect on buffering, speed or scoring.
+
+Write f = 1 + u and s = max(1 − u, f/2) as above. Let rₖ be s if the
+target passes the current guard and f − s otherwise. Start with an empty
+reference. Test the current guard with `OfferCone.forces` using the
+reference from the previous slot. Then enlarge the proposed pair to
+include `OfferCone.source` for slot k. If the proposal is absent, keep
+the previous endpoints before including the new source.
+[`reference_of_proposal`](../lean/Unisono/Bellman/Service.lean) shows
+that supplying a pair at every slot removes the dependence on previous
+references. The offers and proposals themselves can depend on past input.
+
+Let (l, h) and (l′, h′) be the old and new endpoints. For any positive
+recovery margin ε in frames per slot, define the displacement in frames
+
+    Dₖ = max(0, l′ − (l + f − ε), h + rₖ + ε − h′).
+
+Use zero when there was no earlier reference. This is a one-sided
+test on each endpoint. Expanding the reference is free, but can
+make the next guard test harder to pass.
+
+Let X count successful reference tests. A test is unsupported if the
+full offer history fails to certify the same command. It is possible
+for the receiver to issue that command anyway. For a scored window let
+v be the excess of the full history beyond the reference at the start,
+taking the larger nonnegative endpoint violation. Set O = 0 when v = 0
+and O = v + ε otherwise. At startup O is always zero.
+`Service.Cone.motion_losses` and `unsupported_le` give
+
+    unsupported ≤ A = min(X, (O + ∑ₖ Dₖ) / ε)
+    issued commands ≥ X − A.
+
+The proof keeps the same opening allowance at each slot. When the
+reference misses part of the history, the allowance falls by at least
+ε unless the displacement replenishes it. Summing over the slots leaves
+one opening allowance, even for a suffix starting in mid-playback.
+The prefix bound is capped by the actual slot count, so its long-run
+cost rate is finite under the clock limits for any reference schedule.
+
+**Connection to the objective.** For n output slots, at most n − X + A
+commands were withheld. `Service.serviceExcessRate_le_motion` averages
+this count over speakers at their actual cutoffs under the full prior.
+The upper long-run rate times `c.missed`, plus the existing extra skip
+allowance, bounds the excess missed-sample term in `betweenLoss`.
+[`ProbeGrid.excess_le_motion`](../lean/Unisono/Bellman/ProbePlayback.lean)
+keeps the other decision losses, probe timing and speed-change costs
+in the comparison with every admissible policy.
+[`Transit.controller_add_motion_le`](../lean/Unisono/Bellman/Transit.lean)
+uses the lower rate of X − A in the comparison with silence, charging
+late callbacks separately.
+
+For the joint clock and service bound, let F be the selected fresh
+opportunities and Y the ones that passed the reference test on a route.
+At most F − Y + min(Y, A) remain uncertified by the feedback test.
+[`RequestBuffer.clockCost_le_motion`](../lean/Unisono/Bellman/RequestBuffer.lean)
+uses this on short routes only. `Transit.settledBetween_add_motion_le`
+also retains the integer rounding allowance and the timing credit
+from distinct first crossings on fully paid routes.
+
+**Replay check.** The native `MotionBalance` row uses the same ε as
+`WindowBalance`. The reference advances one frame per slot, shifting
+only as far as necessary to include the new source. Its proposed
+radius is the larger of three feedback radii and half the receiver
+timing gate in frames. If the source is too wide, the reference
+centers on it and expands. The row reports X as `claims`, A as
+`motionSlots`, and the corrected rate as `issuedLowerPerSec`.
+`freshOutside` counts F − Y on short routes. `freshLimitPerSec`
+prices the corresponding corrected bound before rounding and timing.
+
+With `--proof-prior --runs 1 --warm 0 --history 0 --seed 0 --seconds 12 --drain 3 --windows`,
+the following values come from the native Float evaluator. Counts
+cover both speakers. The last column averages over speakers and time.
+
+| Profile | Claims | Unsupported | Correction in slots | Issued lower estimate per second |
+|---|---:|---:|---:|---:|
+| Unit | 0 | 0 | 0 | 0 |
+| HiFi | 1,062,621 | 0 | 20,405.42 | 43,425.65 |
+| Live | 1,115,539 | 9,897 | 563,558 | 22,999.21 |
+| LipSync | 1,115,737 | 76,961 | 563,754 | 22,999.29 |
+| Monitor | 1,116,335 | 189,613 | 1,116,335 | 0 |
+| Video | 1,116,565 | 189,787 | 1,116,565 | 0 |
+| Smooth | 1,115,510 | 17,519 | 563,539 | 22,998.79 |
+| Stage | 1,116,332 | 190,586 | 1,116,332 | 0 |
+
+The zero estimates have two causes. Unit made no claims. In Monitor,
+Video and Stage the movement allowance exhausted the entire count.
+For HiFi every claim passed the history test, yet the correction
+still cost 20,405 slots. This illustrates the slack from summing
+endpoint movements even on slots where the guard had room to spare.
+
+With the same 12-second score after 40 seconds of warm-up, HiFi
+seeds 0–63 gave a mean of 19,095.36 credited commands per speaker
+per second, ranging from 0 to 47,959.04. The full history test
+averaged 47,916.18. On 50 draws the movement correction was positive
+even though the full history supported every claim. Of the nine
+draws with zero corrected credit, eight played every output slot.
+Conversely, on seeds 23, 29, 32 and 63 this calculation retained
+credit when the [two-window correction](#how-much-offer-history-does-the-proof-need)
+consumed every candidate. The checks overlap, so their credits
+cannot be added.
+
+This choice of reference is too conservative to estimate playback
+quality. The proof allows different proposals and margins. Quantifying
+the joint distribution of guard failures and movement under the full
+prior remains open. None of these replay values certifies savings
+over silence or a small gap to an optimal policy.
+
 #### How much offer history does the proof need?
 
 The [comparison between offers](#counting-service-from-request-inputs)

@@ -717,6 +717,18 @@ theorem controller_add_cone_le (pairs : ℕ)
     (controller_add_feedback_le dep hR la c hk hp pairs hf hz)
 
 omit hcut hc hb in
+/-- A direct comparison with silence for any sequence of reference
+intervals. Only the guard tests and the total movement determine this
+lower credit. The prior expectation of that credit is still open. -/
+theorem controller_add_motion_le (pairs : ℕ)
+    (hf : ∀ r, ProbeGrid.FitsAll tp (ds r)) (hz : ProbeGrid.Thresholds ds threshold)
+    {step : ℝ} (hs : 0 < step) (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) :
+    (P).avgExpectedCost unifiedMeasure (W) la c + Service.motionRate dep la c hk step guide ≤
+      (Z).avgExpectedCost unifiedMeasure (W) la c + scheduledCost pairs :=
+  (add_le_add le_rfl (Service.motionRate_le dep la c hk step guide hs)).trans
+    (controller_add_cone_le dep hR la c hk hp pairs hf hz)
+
+omit hcut hc hb in
 theorem allLosses_add_feedback_le (pairs : ℕ)
     (hf : ∀ r, ProbeGrid.FitsAll tp (ds r))
     (hz : ProbeGrid.Thresholds ds threshold) (clip : ℝ≥0) {x : ℝ}
@@ -1468,6 +1480,24 @@ theorem settledBetween_add_clock_le (pairs : ℕ) {a : ℝ} (ha : 0 < a)
     (receiver_add_timing dep τs cuts hcut hc hR la c hk hb hfit start δ limit β maxQuiet
       hcells hδ selected hd hz hβ b x hx pairs
       (splitTiming_bounds dep la c hk pairs hR ha))
+
+omit hp hf ht in
+/-- On each short route the remaining service term now uses failed
+local guard tests and movement of the proposed intervals. The charge
+for probe error still shares credit with actual first crossings. -/
+theorem settledBetween_add_motion_le (pairs : ℕ) {a step : ℝ} (ha : 0 < a) (hs : 0 < step)
+    (guide : U → Fin R → ℕ → Option (ℝ × ℝ)) (clip : ℝ≥0) (n : ℕ → ℕ) :
+    limsup (fun k => settledBetween dep la c clip k hk true (n k)) atTop + gross ≤
+    (Z).avgExpectedCost unifiedMeasure (W) la c +
+      ((splitTimingRate dep la c kn pairs a + (rough + jump)) +
+        (c.missed * debit dep τs cuts pairs +
+          RequestBuffer.motionCost dep la c hk τs cuts (probePrefix a) step guide) +
+        beaconBill pairs) := by
+  refine (add_le_add le_rfl (le_add_right le_rfl)).trans
+    ((settledBetween_add_clock_le dep τs cuts hcut hc hR la c hk hb hfit start δ limit β
+      maxQuiet hcells hδ selected hd hz hβ b x hx pairs ha clip n).trans ?_)
+  exact add_le_add le_rfl (add_le_add (add_le_add le_rfl (add_le_add le_rfl
+    (RequestBuffer.clockCost_le_motion dep la c hk τs hb cuts (probePrefix a) step guide hs))) le_rfl)
 
 omit hp hf ht in
 /-- Compare to all admissible policies. The outstanding decisions and

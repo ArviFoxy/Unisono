@@ -606,6 +606,14 @@ erasures.
   `fewerCertified` is the difference from `PaceEnvelope.forced`,
   including commands that require its retry test. These commands
   were issued. A smaller guarantee says nothing about audio loss.
+* [`MotionBalance`](docs/theorems.md#playback-from-consecutive-reference-intervals)
+  asks how much playback can be certified from consecutive reference
+  intervals. A fast change can make the new interval look reachable
+  when the speaker cannot get there. `motionSlots` bounds how many
+  claims this can invalidate. `issuedLowerPerSec` subtracts that
+  allowance and reports samples per speaker per second before late
+  callbacks. These calculations affect only the proof. The score
+  still counts each silent sample once, regardless of grouping.
 * [`WindowBalance`](docs/theorems.md#how-much-offer-history-does-the-proof-need)
   uses the preceding window of offers and the current window so far.
   It checks the interval of possible positions and replays both receiver

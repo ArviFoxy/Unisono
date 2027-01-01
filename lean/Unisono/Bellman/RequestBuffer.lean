@@ -2253,6 +2253,77 @@ theorem clockCost_le :
   refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right ?_ _)
   exact lintegral_mono fun w => clockBalance_le dep la c hk τs hb cuts s w timing
 
+section Motion
+variable (step : ℝ) (guide : UnifiedSpace H R → Fin R → ℕ → Option (ℝ × ℝ))
+local notation "claim" => Service.motionAt dep la c hk guide p
+local notation "offered" => Position.offerAt dep la c hk p
+
+/-- A fresh opportunity can be charged either to a failed local guard
+test or to the total motion correction. Never charge more than the
+number of selected fresh opportunities. -/
+def motionIdle (j : Fin R) : ℝ≥0∞ :=
+  min (idleAt (fun _ _ => false) j : ℝ≥0∞)
+    (idleAt claim j + ENNReal.ofReal (Service.motionDebit dep la c hk step guide p j (K p j t)))
+
+theorem unconfirmedFresh_le_motion (hs : 0 < step) (j : Fin R) :
+    (unconfirmedFresh dep la c hk τs t j p : ℝ≥0∞) ≤
+      motionIdle dep la c hk τs t p step guide j := by
+  refine le_min (Nat.cast_le.mpr ?_) ?_
+  · unfold unconfirmedFresh idleFor
+    refine sum_le_sum fun k _ => ?_
+    split
+    next h => rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,by simp⟩]
+    exact Nat.zero_le _
+  let bad := Service.Cone.unsupported kn.speedBound (tp).playout.gain (offered j) (guide p j)
+  have hc : unconfirmedFresh dep la c hk τs t j p ≤ idleAt claim j +
+      ∑ k ∈ range (K p j t), bad k := by
+    unfold unconfirmedFresh idleFor
+    rw [← sum_add_distrib]
+    refine sum_le_sum fun k _ => ?_
+    split
+    next h =>
+      by_cases ha : claim j k
+      · have hn : ¬ Service.coneAt dep la c hk p j k :=
+          fun hc => h.2.2.2 (Service.coneAt_forced dep la c hk p j k hc)
+        have he : bad k = 1 := by
+          change (claim j k && !Service.coneAt dep la c hk p j k).toNat = 1
+          simp [ha,hn]
+        rw [he]
+        exact Nat.le_add_left ..
+      rw [ite_eq_left ⟨h.1,h.2.1,h.2.2.1,ha⟩]
+      exact Nat.le_add_right ..
+    exact Nat.zero_le _
+  refine (Nat.cast_le.mpr hc).trans ?_
+  rw [Nat.cast_add,← ENNReal.ofReal_natCast (∑ k ∈ range (K p j t), bad k)]
+  exact add_le_add le_rfl (ENNReal.ofReal_le_ofReal
+    (Service.Cone.unsupported_le kn.speedBound (tp).playout.gain (offered j)
+      step (guide p j) hk.speedBound_nonneg hs _))
+
+/-- Short-route charge, including the same integer rounding as
+`shortExposure`. The fully paid routes keep their crossing credit. -/
+def motionExposure (j : Fin R) : ℝ≥0∞ :=
+  if wide j then 0 else motionIdle dep la c hk τs t p step guide j + ((padN : ℕ) : ℝ≥0∞)
+
+def motionCost := longRun fun s => ∫⁻ w,
+  unitP * (∑ j, motionExposure dep la c hk τs cuts s w step guide j) +
+    (timing s w - unitP * (∑ j, heardCredit dep la c kn cuts s w j)) ∂unifiedMeasure
+
+include hb in
+/-- Replace unresolved fresh-playback outcomes by guard tests and
+reference changes before integrating over the full joint law. -/
+theorem clockCost_le_motion (hs : 0 < step) :
+    clockCost dep la c hk τs cuts timing ≤ motionCost dep la c hk τs cuts timing step guide := by
+  refine (clockCost_le dep la c hk τs hb cuts timing).trans ?_
+  refine limsup_le_limsup (Eventually.of_forall fun s => ENNReal.div_le_div_right ?_ _)
+  refine lintegral_mono fun w => add_le_add (mul_le_mul_right (sum_le_sum fun j _ => ?_) _) le_rfl
+  unfold shortExposure motionExposure
+  split
+  · exact le_rfl
+  rw [Nat.cast_add]
+  exact add_le_add (unconfirmedFresh_le_motion dep la c hk τs s w step guide hs j) le_rfl
+
+end Motion
+
 end Clock
 
 end Offers

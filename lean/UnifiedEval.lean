@@ -4429,6 +4429,13 @@ private def serviceWindow (rate : Float) (p : DerivedParams Float) : Nat × Floa
 /-- The count uses request information alone. Keep the actual commands
 only to check the claim on every disjoint interval in the native run. -/
 structure ServiceAudit where
+  center : Option Float := none
+  band : Option (Float × Float) := none
+  motionFee : Float := 0
+  motionOpen : Float := 0
+  motionCount : Nat := 0
+  motionLost : Nat := 0
+  motionSelected : Nat := 0
   scan : ServiceScan Float := {}
   envelope : RestartReach Float := .empty
   cone : Option (Float × Float) := none
@@ -4488,6 +4495,14 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     let certified := OfferCone.forces out.cone p.knobs.speedBound p.playout.gain o
     if certified && !direct then
       throw s!"Earlier-offer bound exceeded the feedback guarantee on speaker {r.val}, slot {k}"
+    let d := PaceEnvelope.radius p.knobs.speedBound p.playout.gain
+    let width := max (3*d) (cfg.rate * p.knobs.lqrGateFrac * p.syncErrGate / 2)
+    let center := OfferCone.follow d width o out.center
+    let band := OfferCone.guideBand d o out.band (center.map fun x => (x-width,x+width))
+    let fee := OfferCone.motionFee p.knobs.speedBound step o out.band band
+    let claim := OfferCone.forces out.band p.knobs.speedBound p.playout.gain o
+    let initial := if k == lo then out.band.elim 0 (fun x => OfferCone.opening step x out.cone)
+      else out.motionOpen
     let cone := OfferCone.add out.cone p.knobs.speedBound p.playout.gain o
     let replay := if k == 0 then RetryWindow.initial period else out.retryWindow
     let interval := OfferCone.forces (some out.window.bounds) p.knobs.speedBound p.playout.gain o
@@ -4503,7 +4518,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     -- Forget playback history for the optimistic count. A nonempty
     -- offer need not be reachable from the last issued position.
     let possible := (o.firstIn p.knobs.speedBound p.playout none k).isSome
-    if localTest && !possible then
+    if (localTest || claim) && !possible then
       throw s!"Finite service claim outside current guard on speaker {r.val}, slot {k}"
     if played && !possible then
       throw s!"Receiver issued a command outside every service band on speaker {r.val}, slot {k}"
@@ -4528,6 +4543,7 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
       let selected := buffer.selected > out.buffer.selected
       out := {out with
         buffer := buffer
+        motionSelected := out.motionSelected + (selected && claim).toNat
         selectedForced := out.selectedForced + (selected && forced).toNat
         selectedCone := out.selectedCone + (selected && certified).toNat
         windowSelected := out.windowSelected + (selected && localTest).toNat
@@ -4563,6 +4579,9 @@ def ServiceAudit.block {H R : Nat} (a : ServiceAudit) (cfg : AlgConfig (Fin H) R
     if hit && !witness then
       throw s!"No command on speaker {r.val} in certified interval [{out.scan.start},{k}]"
     out := {out with
+      center,band, motionOpen := initial, motionFee := out.motionFee + (if lo ≤ k then fee else 0)
+      motionCount := out.motionCount + (lo ≤ k && claim).toNat
+      motionLost := out.motionLost + (lo ≤ k && claim && !certified).toNat
       scan := next, envelope, claims, witnessed := !hit && witness
       cone, fromCone := out.fromCone + (certified && lo ≤ k).toNat
       window, windowOpening := opening, windowDebt := debt, retryWindow := replay'
@@ -7289,6 +7308,20 @@ private def testFirstProbe (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams 
     OfferCone.opening 0.125 dropped.bounds moved == fee &&
     OfferCone.opening 0.125 kept.bounds moved == 0)
     "discarding an earlier offer must pay for the falsely certified slot"
+  -- An empty request cannot clear the prior position. Replacing it
+  -- with a guide near zero would make position 1 appear reachable.
+  let saved := OfferCone.guideBand 0 (point 10) none none
+  let shifted := OfferCone.guideBand 0 holeOffer saved (some (0,0))
+  check (saved == some (10,10) && OfferCone.guideBand 0 holeOffer saved none == saved &&
+    OfferCone.motionFee 0.5 0.125 (point 10) none saved == 0 &&
+    OfferCone.forces shifted 0.5 1 (point 1) && !OfferCone.forces moved 0.5 1 (point 1) &&
+    OfferCone.motionFee 0.5 0.125 holeOffer saved shifted == 10.875)
+    "a change of reference must pay for a false positive after an empty request"
+  check (OfferCone.follow 0 1 holeOffer (some 10) == some 11 &&
+    OfferCone.follow 0 1 (point 14) (some 10) == some 13 &&
+    OfferCone.guideBand 0 (point 14) saved (some (11,13)) == some (11,14) &&
+    OfferCone.motionFee 0.5 0.125 (point 14) saved (some (14,14)) == 2.625)
+    "a rising lower endpoint also incurs motion cost and the guide must include the new target"
   let (restored,paid) := kept.advance 0.5 1 0.125 (point 14) (some 0)
   check (restored.bounds == (14,14) && restored.recent.isNone && paid == 1.25 &&
     OfferCone.opening 0.125 restored.bounds (some (12.875,13)) == paid)
@@ -12024,6 +12057,31 @@ private def reportDeadlineBalance (label : String) (seed : Nat) (cfg : AlgConfig
   IO.println (s!"ConeBalance {label} seed={seed} guaranteed={fromCone} fewerCertified={forced-fromCone} " ++
     s!"upperCostPerSec={fmtF coneCost 9} sparePerSec={fmtF coneSpare 9} " ++
     s!"differencePerSec={fmtF difference 9} limitPerSec={fmtF (price (forced-fromCone)) 9}")
+  let mut counts := 0
+  let mut outside := 0
+  let mut debit := 0.0
+  let mut missedFresh := 0
+  let mut exposure := 0.0
+  for g in t.gaps do
+    let a := g.checked.service
+    let fresh := a.buffer.selected - a.buffer.stale
+    let allowance := min a.motionCount.toFloat ((a.motionOpen + a.motionFee)/step)
+    unless allowance.isFinite && le a.motionLost.toFloat allowance &&
+      a.motionCount ≤ a.fromCone + a.motionLost && a.motionSelected ≤ fresh &&
+      a.motionSelected ≤ a.selectedForced + a.motionLost do
+      throw (IO.userError "Movement allowance missed an unsupported service claim")
+    counts := counts + a.motionCount
+    outside := outside + a.motionLost
+    if !a.receipts.coveredRoute then
+      missedFresh := missedFresh + (fresh - a.motionSelected)
+      exposure := exposure + (fresh - a.motionSelected).toFloat + min a.motionSelected.toFloat allowance
+    debit := debit + allowance
+  unless le unconfirmed.toFloat exposure do
+    throw (IO.userError "Fresh opportunities exceeded the motion allowance")
+  IO.println (s!"MotionBalance {label} seed={seed} claims={counts} unsupported={outside} " ++
+    s!"motionSlots={fmtF debit 5} freshOutside={missedFresh} " ++
+    s!"freshLimitPerSec={fmtF (missed * exposure / scale) 6} " ++
+    s!"issuedLowerPerSec={fmtF ((counts.toFloat - debit) / scale) 6}")
   let fee := missed * adjustment / scale
   let localDue := due localDemand localCount
   let localCredit := credit localDemand localCount
