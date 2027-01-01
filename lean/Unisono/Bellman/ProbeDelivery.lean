@@ -1155,7 +1155,7 @@ def headerGap (τ d : ℝ) (ω : U) (n : ℕ) : Prop :=
   let hi := searchRight dep la c kn r (.handover τ) t
   ∃ l, searchLeft dep la c kn r (.handover τ) t ≤ l ∧ l + probeWindow tp ≤ hi ∧
     ¬ timely dep la c kn ω r d l ∧ t ≤ hi ∧
-    ∀ x, observed dep la c kn ω r x → x.1 < t → x.1 ≤ l + kn.syncWin
+    ∀ x, observed dep la c kn ω r x → x.1 < t → x.1 ≤ l + replyLookback tp
 
 variable (kn) in
 /-- Both parts of the missing history force actual packet failures.
@@ -1165,7 +1165,7 @@ def headerOutage (τ δ : ℝ) (ω : U) (n : ℕ) : Prop :=
   let hi := searchRight dep la c kn r (.handover τ) t
   ∃ l, searchLeft dep la c kn r (.handover τ) t ≤ l ∧ l + probeWindow tp ≤ hi ∧
     (∀ x, l ≤ x → x + attemptSpan tp δ < l + probeWindow tp → failed dep la c kn ω r δ x) ∧
-    t ≤ hi ∧ ∀ x, l + kn.syncWin ≤ x → x + attemptSpan tp δ < t → failed dep la c kn ω r δ x
+    t ≤ hi ∧ ∀ x, l + replyLookback tp ≤ x → x + attemptSpan tp δ < t → failed dep la c kn ω r δ x
 
 include hk in
 private theorem headerOutage_of_gap [Fintype H] (hr : dep.host r ≠ dep.sender)
@@ -1181,7 +1181,8 @@ private theorem headerOutage_of_gap [Fintype H] (hr : dep.host r ≠ dep.sender)
   · intro x hx hx'
     rw [show attemptSpan tp δ = (tp).tick + (roundTrip tp δ + (tp).tick) from rfl, ← add_assoc] at hx'
     refine failed_of_no_observation dep la c hk p r hr hf
-      ((hstart.trans_le (le_add_of_nonneg_right hk.syncWin_pos.le)).trans_le hx) hx hx' ?_
+      ((hstart.trans_le (le_add_of_nonneg_right
+        (replyLookback_pos tp hk.syncWin_pos).le)).trans_le hx) hx hx' ?_
     rintro ⟨y,hy,h₁,h₂,_⟩
     exact h₁.not_ge (hlast y hy h₂)
 

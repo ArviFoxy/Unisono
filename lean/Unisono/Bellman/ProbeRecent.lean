@@ -26,22 +26,90 @@ open Unisono.Solutions.Adaptive.Unified
 
 set_option linter.concreteInstances false
 
-def recentSet (n shift j : ℕ) : Finset ℕ :=
-  (Ico j (j+n)).image (recentSlot n shift)
+def recentSet (n m shift j : ℕ) : Finset ℕ :=
+  (Ico j (j+n)).image (recentSlot m shift)
 
-private theorem recentSet_card {n shift : ℕ} (h : n ≤ shift) (j : ℕ) :
-    (recentSet n shift j).card = n := by
+private theorem recentSet_card {n m shift : ℕ} (h : m + n ≤ shift) (j : ℕ) :
+    (recentSet n m shift j).card = n := by
   unfold recentSet
   rw [card_image_of_injOn, Nat.card_Ico, Nat.add_sub_cancel_left]
   simp only [Set.InjOn,mem_coe,mem_Ico,recentSlot]
   intro a ha b hb
   split_ifs <;> omega
 
-private theorem shift_ge {w P W : ℝ} (hw : 0 < w) (hp : w < P) (h : P ≤ W) :
-    ⌊P/w⌋₊ - 1 ≤ ⌈W/w⌉₊ := by
-  refine (Nat.sub_le _ _).trans ?_
-  exact_mod_cast (Nat.floor_le (div_nonneg (hw.trans hp).le hw.le)).trans
-    ((div_le_div_of_nonneg_right h hw.le).trans (Nat.le_ceil _))
+/-- Before the cut at m, each trial lies below m+n in the original
+indexing. Pull the mask back on this region, where moving an early
+slot cannot identify it with another slot. Past m, use the mask as is. -/
+private theorem count_hits {m n shift : ℕ} (h : m+n ≤ shift)
+    (starts t : ℕ) (A : Finset ℕ) :
+    ((range starts).filter fun j => t ≤ (recentSet n m shift j ∩ A).card).card ≤
+      recentCount starts n A.card t := by
+  let f := recentSlot m shift
+  let B := (range (m+n)).filter fun i => f i ∈ A
+  have hB : B.card ≤ A.card := by
+    have hinj : Set.InjOn f B := by
+      intro a ha b hb
+      have ha' := mem_range.mp (mem_filter.mp ha).1
+      have hb' := mem_range.mp (mem_filter.mp hb).1
+      unfold f recentSlot
+      split_ifs <;> omega
+    rw [← card_image_of_injOn hinj]
+    exact card_le_card (image_subset_iff.mpr fun _ hi => (mem_filter.mp hi).2)
+  let F := (range starts).filter fun j => t ≤ (recentSet n m shift j ∩ A).card
+  let cap := crowdedGroups starts n 0 A.card t
+  have he (j : ℕ) : commonSlots n 0 j = Ico j (j+n) := by
+    simp only [commonSlots,Nat.zero_add,Nat.mul_one,Nat.add_zero]
+  have h₁ : (F.filter fun j => j < m).card ≤ cap := by
+    refine le_trans (card_le_card ?_) (crowdedGroups_bound starts n 0 A.card t B hB)
+    intro j hj
+    obtain ⟨hj,hm⟩ := mem_filter.mp hj
+    obtain ⟨hj,ht⟩ := mem_filter.mp hj
+    refine mem_filter.mpr ⟨hj,ht.trans ?_⟩
+    rw [he]
+    refine le_trans (card_le_card ?_) (card_image_le (f := f))
+    intro k hk
+    obtain ⟨hk,hA⟩ := mem_inter.mp hk
+    obtain ⟨i,hi,rfl⟩ := mem_image.mp hk
+    have hu := (mem_Ico.mp hi).2
+    exact mem_image.mpr ⟨i,mem_inter.mpr ⟨hi,mem_filter.mpr ⟨mem_range.mpr (by omega),hA⟩⟩,rfl⟩
+  have h₂ : (F.filter fun j => ¬ j < m).card ≤ cap := by
+    refine le_trans (card_le_card ?_) (crowdedGroups_bound starts n 0 A.card t A le_rfl)
+    intro j hj
+    obtain ⟨hj,hm⟩ := mem_filter.mp hj
+    obtain ⟨hj,ht⟩ := mem_filter.mp hj
+    refine mem_filter.mpr ⟨hj,ht.trans (card_le_card (inter_subset_inter_right ?_))⟩
+    rw [he]
+    intro k hk
+    obtain ⟨i,hi,rfl⟩ := mem_image.mp hk
+    have hl := (mem_Ico.mp hi).1
+    rw [recentSlot,ite_eq_right (show ¬i < m by omega)]
+    exact hi
+  refine le_min ((card_le_card (filter_subset ..)).trans (card_range starts).le) ?_
+  simpa only [card_filter_add_card_filter_not] using Nat.add_le_add h₁ h₂
+
+private theorem recent_sum {m n shift : ℕ} (h : m+n ≤ shift) (starts : ℕ)
+    (z : MarkBudget ℝ) (A : Finset ℕ) :
+    ∑ j ∈ range starts, quietTail (trialRisk z) (recentSet n m shift j \ A).card 0 ≤
+      layerPrice (recentCount starts n A.card) (fun t => quietTail (trialRisk z) (n-t) 0) A.card := by
+  let load j := (recentSet n m shift j ∩ A).card
+  refine le_trans ?_ (layerPrice_sum starts load (recentCount starts n A.card) _
+    (fun t => count_hits h starts t A) (fun _ _ ht => quietTail_antitone z 0 (Nat.sub_le_sub_left ht _))
+    (quietTail_nonneg {z with maxQuiet := 0} _) A.card)
+  refine sum_le_sum fun j _ => ?_
+  have hi : load j ≤ A.card := card_le_card (inter_subset_right ..)
+  have eq : (recentSet n m shift j \ A).card + load j = n :=
+    (card_sdiff_add_card_inter _ _).trans (recentSet_card h j)
+  rw [min_eq_left hi,← Nat.eq_sub_of_add_eq eq]
+
+private theorem shift_ge {w P H : ℝ} (hw : 0 < w) (hp : w < P) (h : P ≤ H) :
+    (⌊H/w⌋₊ - 1) + (⌊P/w⌋₊ - 1) ≤ ⌈(H+P)/w⌉₊ := by
+  have h₁ := Nat.floor_le (div_nonneg ((hw.trans hp).le.trans h) hw.le)
+  have h₂ := Nat.floor_le (div_nonneg (hw.trans hp).le hw.le)
+  refine (Nat.add_le_add (Nat.sub_le _ _) (Nat.sub_le _ _)).trans ?_
+  have hb := Nat.le_ceil ((H+P)/w)
+  rw [add_div] at hb
+  rw [add_div]
+  exact_mod_cast (add_le_add h₁ h₂).trans hb
 
 /-- Rounding up moves the start at least W forward. Losing one
 attempt to alignment leaves room for the rounding error at the end. -/
@@ -72,23 +140,29 @@ local notation "w" d:max => attemptSpan tp d
 local notation "P" => probeWindow tp
 local notation "back" => headerLookback tp
 local notation "N" d:max => attempts tp d
-local notation "J" d:max => ⌈kn.syncWin / w d⌉₊
+local notation "M" d:max => recentPrefix tp d
+local notation "J" d:max => ⌈replyLookback tp / w d⌉₊
 local notation "S" d:max => headerSlots cfg tp d τ
 local notation "pos" d:max i:max => offsetAt dep la c kn (some τ) d i
 local notation "leftAt" t:max => searchLeft dep la c kn r (ProbeUse.handover τ) t
 local notation "rightAt" t:max => searchRight dep la c kn r (ProbeUse.handover τ) t
 
 omit pop support [DecidableEq H] in
+private theorem moved_count (d : ℝ) : M d = ⌊(1/2 * kn.syncWin) / w d⌋₊ - 1 := by
+  change ⌊(kn.syncWin / (1+1)) / w d⌋₊ - 1 = _
+  rw [one_add_one_eq_two,show kn.syncWin / 2 = 1/2 * kn.syncWin by ring]
+
+omit pop support [DecidableEq H] in
 include hk in
-private theorem shift_large {d : ℝ} (hw : 0 < w d) (hf : Fits tp d) : N d ≤ J d := by
-  have hp : P ≤ 1/2 * kn.syncWin := probeWindow_le_half tp hk.syncWin_pos
-  exact shift_ge hw hf.room (by linarith only [hp,hk.syncWin_pos] : P ≤ kn.syncWin)
+private theorem shift_large {d : ℝ} (hw : 0 < w d) (hf : Fits tp d) : M d + N d ≤ J d := by
+  rw [moved_count dep la c kn]
+  exact shift_ge hw hf.room (probeWindow_le_half tp hk.syncWin_pos)
 
 include hk in
 private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : Fits tp d)
     (ho : headerOutage dep la c kn r τ d p n) :
     ∃ j ∈ range (S d - N d + 1), leftAt (now p n) + P ≤ rightAt (now p n) ∧
-      ∀ i ∈ recentSet (N d) (J d) j, i ∈ Ico (N d) (S d) ∧
+      ∀ i ∈ recentSet (N d) (M d) (J d) j, i ∈ Ico (M d) (S d) ∧
         leftAt (now p n) ≤ now p n + pos d i ∧ now p n + pos d i + w d < rightAt (now p n) ∧
         failed dep la c kn p r d (now p n + pos d i) := by
   obtain ⟨l,hl,hu,first,ht,last⟩ := ho
@@ -114,12 +188,17 @@ private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : F
   unfold recentSlot
   split
   · next h =>
-    obtain ⟨hs,hu'⟩ := shifted_end hw hf.room hk.syncWin_pos (i := j+q) h
-    have hstart : l + kn.syncWin ≤ now p n + pos d (j+q+J d) := by
+    rw [moved_count dep la c kn] at h
+    have hhalf : P ≤ 1/2 * kn.syncWin := probeWindow_le_half tp hk.syncWin_pos
+    obtain ⟨hs,hu'⟩ := shifted_end hw (hf.room.trans_le hhalf)
+      (replyLookback_pos tp hk.syncWin_pos) (i := j+q) h
+    have hstart : l + replyLookback tp ≤ now p n + pos d (j+q+J d) := by
       unfold offsetAt at hlo ⊢
       rw [Nat.cast_add (j+q),add_mul]
       linarith only [hs,hlo]
-    have hback : back = kn.syncWin + P := rfl
+    have hback : back = replyLookback tp + 1/2 * kn.syncWin := by
+      change kn.syncWin + P = 1/2 * kn.syncWin + P + 1/2 * kn.syncWin
+      ring
     have hstop : now p n + pos d (j+q+J d) + w d < now p n := by
       change now p n + (-back + ↑(j+q+J d : ℕ) * w d) + w d < _
       rw [hback]
@@ -132,7 +211,7 @@ private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : F
       linarith only [hu',hw,ha]
     have hJ := shift_large dep la c kn hk hw hf
     exact ⟨mem_Ico.mpr ⟨by omega,hslot⟩,
-      hl.trans ((le_add_of_nonneg_right hk.syncWin_pos.le).trans hstart),
+      hl.trans ((le_add_of_nonneg_right (replyLookback_pos tp hk.syncWin_pos).le).trans hstart),
       hstop.trans_le ht,last _ hstart hstop⟩
   · next h =>
     exact ⟨mem_Ico.mpr ⟨le_of_not_gt h,hmem q hq⟩,hl.trans hlo,hhi.trans_le hu,first _ hlo hhi⟩
@@ -141,14 +220,14 @@ private theorem recent_failed {d : ℝ} {p : U} {n : ℕ} (hw : 0 < w d) (hf : F
 mask is empty, so the baseline packet allowance suffices. -/
 def recentMask (d B : ℝ) (p : U) (n : ℕ) : Finset ℕ :=
   if p ∈ Transit.gate i₀ j₀ B then
-    hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (N d) (S d)
+    hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (M d) (S d)
   else ∅
 
 variable (mac : Option ℝ)
 
 def recentRun (d z : ℝ) (A : Finset ℕ) (p : U) (n : ℕ) : Prop :=
   ∃ j ∈ range (S d - N d + 1), (quietIn dep la c kn p r n (-back) (w d) (.screen z mac)
-    (recentSet (N d) (J d) j \ A)).card ≤ 0
+    (recentSet (N d) (M d) (J d) j \ A)).card ≤ 0
 
 def recentPaid (d B z : ℝ) (p : U) (n : ℕ) : ℝ≥0∞ :=
   if recentRun dep la c kn r τ mac d z (recentMask dep la c kn r τ d B p n) p n
@@ -169,7 +248,7 @@ private theorem recent_others {p : U} {d cut z : ℝ} {n : ℕ}
   obtain ⟨j,hj,hroom,hslots⟩ := recent_failed dep la c kn hk r τ hw hf ho
   let A := recentMask dep la c kn r τ d cut p n
   have hcount : 0 < (quietIn dep la c kn p r n (-back) (w d) (.screen z mac)
-      (recentSet (N d) (J d) j \ A)).card := by
+      (recentSet (N d) (M d) (J d) j \ A)).card := by
     by_contra! h
     rw [recentPaid,ite_eq_left ⟨j,hj,h⟩] at hn
     exact hn.false
@@ -202,7 +281,7 @@ omit [Fintype H] in
 private theorem mask_meas (d B : ℝ) (n : ℕ) :
     Measurable fun p => recentMask dep la c kn r τ d B p n :=
   Measurable.ite (Transit.gate_ms i₀ j₀ B)
-    ((measurable_of_countable fun A : Finset ℕ => A ∩ Ico (N d) (S d)).comp
+    ((measurable_of_countable fun A : Finset ℕ => A ∩ Ico (M d) (S d)).comp
       (hitSet_meas dep la c kn r (some τ) .storms d n)) measurable_const
 
 private theorem run_meas (d z : ℝ) (A : Finset ℕ) (n : ℕ) :
@@ -234,43 +313,45 @@ private theorem run_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (n : ℕ) 
     μ (B ∩ {p | recentRun dep la c kn r τ mac d z A p n}) ≤
       μ B * ENNReal.ofReal ((price d z).cost (min (N d) A.card)) := by
   let a := min (N d) A.card
-  let risk := fun k => intervalRisk (testCount d) (N d) z k 0 mac none
+  let risk := fun k => recentRisk (testCount d) (N d) z k mac
   have hr : risk a ≤ (price d z).cost a :=
-    coverSlope_bound (f := risk) (le_max_right _ _) (min_le_left _ _)
+    coverSlope_bound (f := risk) le_rfl (min_le_left _ _)
   refine le_trans ?_ (mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal hr) zero_le)
+  unfold risk recentRisk a
+  by_cases ha : N d ≤ A.card
+  · rw [min_eq_left ha,ite_eq_left le_rfl]
+    change _ ≤ μ B * ENNReal.ofReal 1
+    rw [ENNReal.ofReal_one,mul_one]
+    exact measure_mono Set.inter_subset_left
+  rw [min_eq_right (le_of_not_ge ha),ite_eq_right ha]
   let m := MarkBudget.screen z mac
-  let tail := quietTail (trialRisk m) (N d - a) 0
-  change _ ≤ μ B * ENNReal.ofReal (min 1 ((testCount d : ℕ) * tail))
+  let tail (k : ℕ) := quietTail (trialRisk m) (N d - k) 0
+  change _ ≤ μ B * ENNReal.ofReal (min 1
+    (layerPrice (recentCount (testCount d) (N d) A.card) tail A.card))
   rw [ENNReal.ofReal_min,ENNReal.ofReal_one,mul_min_of_nonneg _ _ zero_le,mul_one]
   refine le_min (measure_mono Set.inter_subset_left) ?_
-  let trials (j) := recentSet (N d) (J d) j \ A
+  let trials (j) := recentSet (N d) (M d) (J d) j \ A
   let F (j) := B ∩ {p | (quietIn dep la c kn p r n (-back) (w d) m (trials j)).card ≤ 0}
   have hl := span_ge dep la c kn hk hf.nonneg
   have hw := (tightParams_tick_pos dep la c hk.syncUpdatePeriod_pos).trans_le hl
-  have hcard (j) : N d - a ≤ (trials j).card := by
-    have he := card_sdiff_add_card_inter (recentSet (N d) (J d) j) A
-    rw [recentSet_card (shift_large dep la c kn hk hw hf)] at he
-    have ht := card_le_card (show recentSet (N d) (J d) j ∩ A ⊆ A from inter_subset_right ..)
-    unfold a trials
-    omega
   calc
     _ ≤ μ (⋃ j ∈ range (testCount d), F j) := by
       apply measure_mono
       rintro p ⟨h,j,hj,hq⟩
       exact Set.mem_iUnion₂.mpr ⟨j,hj,h,hq⟩
     _ ≤ ∑ j ∈ range (testCount d), μ (F j) := measure_biUnion_finset_le _ _
-    _ ≤ ∑ _j ∈ range (testCount d), μ B * ENNReal.ofReal tail := by
-      refine sum_le_sum fun j _ =>
-        (quietIn_bound dep la c kn hk r n (-back) (w d) m B hb hp hl hz (trials j) 0).trans ?_
-      exact mul_le_mul_of_nonneg_left
-        (ENNReal.ofReal_le_ofReal (quietTail_antitone m 0 (hcard j))) zero_le
-    _ = _ := by
-      rw [← mul_sum,sum_const,card_range,nsmul_eq_mul,ENNReal.ofReal_mul (Nat.cast_nonneg _),
-        ENNReal.ofReal_natCast]
+    _ ≤ ∑ j ∈ range (testCount d), μ B * ENNReal.ofReal (quietTail (trialRisk m) (trials j).card 0) :=
+      sum_le_sum fun j _ => quietIn_bound dep la c kn hk r n (-back) (w d) m B hb hp hl hz (trials j) 0
+    _ ≤ _ := by
+      have hn (j : ℕ) : 0 ≤ quietTail (trialRisk m) (trials j).card 0 :=
+        quietTail_nonneg m _
+      rw [← mul_sum,← ENNReal.ofReal_sum_of_nonneg (fun j _ => hn j)]
+      exact mul_le_mul_of_nonneg_left (ENNReal.ofReal_le_ofReal
+        (recent_sum (shift_large dep la c kn hk hw hf) (testCount d) m A)) zero_le
 
 local notation "mask" d:max B:max p:max n:max => recentMask dep la c kn r τ d B p n
 local notation "bills" d:max B:max p:max n:max =>
-  ∑ i ∈ Ico (N d) (S d), slotBill dep la c kn r (some τ) ProbeScreen.storms d B i p n
+  ∑ i ∈ Ico (M d) (S d), slotBill dep la c kn r (some τ) ProbeScreen.storms d B i p n
 
 omit [Fintype H] in
 private theorem mask_bill (d B : ℝ) (p : U) (n : ℕ) :
@@ -278,7 +359,7 @@ private theorem mask_bill (d B : ℝ) (p : U) (n : ℕ) :
   unfold recentMask
   split
   · next hg =>
-    let A := hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (N d) (S d)
+    let A := hitSet dep la c kn r (some τ) .storms d p n ∩ Ico (M d) (S d)
     let f := fun l => slotBill dep la c kn r (some τ) .storms d B l p n
     calc
       _ ≤ (A.card : ℝ≥0∞) := Nat.cast_le.mpr (min_le_right ..)
@@ -334,16 +415,21 @@ private theorem recent_bound {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (B : �
   exact hA
 
 include hk in
-/-- Cost over the entire prior, with only S−N slots billed for queues. -/
+/-- Cost over the entire prior, with only S−M slots billed for queues. -/
 theorem recentPaid_rate (hr : j₀ ≠ i₀) {d z : ℝ} (hf : Fits tp d) (hz : 0 ≤ z) (B : ℝ) (pairs : ℕ) :
     Charge dep (recentPaid dep la c kn r τ mac d B z)
       (recentShare tp d z (S d) mac (meanPrice dep la c kn .storms d B pairs)) := by
-  have hb : 0 ≤ (price d z).base :=
-    le_max_of_le_left (risk_nonneg z (testCount d) (N d) 0 mac)
+  have hb : 0 ≤ (price d z).base := by
+    change 0 ≤ recentRisk (testCount d) (N d) z 0 mac
+    unfold recentRisk
+    split
+    · exact zero_le_one
+    exact le_min zero_le_one (mul_nonneg (Nat.cast_nonneg _)
+      (quietTail_nonneg (MarkBudget.screen z mac) _))
   have hs : 0 ≤ (price d z).slope := coverSlope_nonneg _ _ _
   have hc : Charge dep (fun _ _ => 1) 1 := by
     simpa only [ENNReal.ofReal_one] using (Charge.const (dep := dep) zero_le_one)
-  have ht := slotSet_rate dep la c kn hk r (some τ) .storms hr hf.nonneg B pairs (Ico (N d) (S d))
+  have ht := slotSet_rate dep la c kn hk r (some τ) .storms hr hf.nonneg B pairs (Ico (M d) (S d))
   rw [Nat.card_Ico] at ht
   refine charge_on_source dep (recent_meas dep la c kn r τ mac d B z)
     (hc.min ((Charge.const hb).add (ht.scale hs))) ?_

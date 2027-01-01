@@ -531,7 +531,7 @@ variable (t : DerivedParams ℝ) (d z : ℝ) (count m k : ℕ) (mac : Option ℝ
 local notation "L₀" => exposureLine t d z count m k mac trim
 local notation "risk" a:max b:max => selectedRisk count z a b mac
 
-theorem risk_nonneg : 0 ≤ risk m k :=
+private theorem risk_nonneg : 0 ≤ risk m k :=
   le_min zero_le_one (mul_nonneg (Nat.cast_nonneg count)
     (quietTail_nonneg ({ MarkBudget.screen z mac with maxQuiet := k }) m))
 

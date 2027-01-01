@@ -96,7 +96,7 @@ theorem crowdedGroups_bound (g w b a t : ℕ) (A : Finset ℕ) (ha : A.card ≤ 
     exact (card_le_card hf).trans (by rw [Nat.card_Ico,Nat.add_sub_cancel_left])
   exact h
 
-private theorem layerPrice_sum (g : ℕ) (load count : ℕ → ℕ) (f : ℕ → ℝ)
+theorem layerPrice_sum (g : ℕ) (load count : ℕ → ℕ) (f : ℕ → ℝ)
     (hc : ∀ t, ((range g).filter fun i => t ≤ load i).card ≤ count t)
     (hf : Monotone f) (hn : 0 ≤ f 0) (a : ℕ) :
     ∑ i ∈ range g, f (min (load i) a) ≤ layerPrice count f a := by

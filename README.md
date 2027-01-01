@@ -935,24 +935,28 @@ base round trip depend on the same network conditions. Lean uses both
 the mean and the second moment of delay on routes inside the cutoff.
 The outbound and return delays can be correlated.
 
-The sender only needs an old part of its clock history if no newer
+The sender can use an older clock observation only if no newer
 observation has displaced it. That absence tells us where more probes
 failed. [Lean uses those failures](docs/theorems.md#which-clock-history-can-still-matter)
-to charge fewer queue slots while retaining the same number of
-distinct packet trials. It uses the cheaper proof for each speaker.
+to charge fewer queue slots. It also counts how many overlapping tests
+can share the same blocked slots. It keeps the cheaper proof for each
+speaker. The controller and all five weights are unchanged.
 
-With the HiFi weights, a 137.143 ms deadline, a 1.667 ms cutoff and
-two retries in the proof, the calculation charges 65 of 89 queue slots.
-The Float lower estimate rises from **9,479 to 10,515 fresh cached
-slots/s** at those fixed inputs. These slots have audio and a fresh
+For HiFi with a 160 ms probe deadline, a 2.571 ms cutoff and two
+retries in the proof, the calculation charges 54 of 81 queue slots
+and keeps 22 distinct trials per test. The Float lower estimate
+rises from **11,432 to 13,488 fresh cached slots/s** compared with
+the previous 59-slot calculation. These slots have audio and a fresh
 clock. The receiver still needs a feasible playback position to use
-them. The controller and all five weights are unchanged.
+them.
 
-With scheduled synchronization cost and full source credit included,
-the best of 280 HiFi estimates falls **2,751 cost units/s short** of
-silence. A finer sweep of 1,050 settings falls **1,170 units/s short**.
-Spare delivery credit would have to cover the deficit plus unused
-service and excess clock error. Proving savings remains open.
+At these same inputs the **intermediate margin** against silence
+rises from −1,170 to **+886 cost units/s**. This includes the full
+source credit and scheduled synchronization charge. For savings,
+unused service and excess clock cost together must be less than the
+margin plus spare delivery credit under the full prior. That inequality
+remains open. The margin is positive at 17 of 1,050 HiFi settings on
+the finer proof grid and none of 280 on the default grid.
 
 `BufferBalance` splits the silent selected slots into `stale` and
 `freshIdle`. The first group lacks a fresh clock. The second passes

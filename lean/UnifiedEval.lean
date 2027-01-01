@@ -6295,13 +6295,21 @@ private def testExposure (rate : Float) (block : Nat) : IO Unit := do
   -- A recent failure can replace a prefix of a failed interval.
   -- The two pieces may touch, but cannot use a private draw twice.
   for n in [:8] do
-    let slots := 3*n + 1
-    let shift := 2*n + 1
-    let windows := (List.range (slots-n+1)).map fun j =>
-      (List.range n).map fun k => ProbeGrid.recentSlot n shift (j+k)
-    check (windows.all fun xs => xs.eraseDups.length == n &&
-      xs.all fun i => n ≤ i && i < slots)
-      "all relocated probe intervals must retain n distinct trials in the reduced history"
+    for extra in [:n+1] do
+      let m := n + extra
+      let shift := m+n+1
+      let slots := m+shift
+      let windows := (List.range (slots-n+1)).map fun j =>
+        (List.range n).map fun k => ProbeGrid.recentSlot m shift (j+k)
+      check (windows.all fun xs => xs.eraseDups.length == n &&
+        xs.all fun i => m ≤ i && i < slots)
+        "relocated probe intervals must retain all distinct trials"
+      for i in [:slots] do
+        let a := (List.range n).map fun k => i+k
+        for t in [:n+1] do
+          let count := windows.countP fun xs => t ≤ (xs.filter fun l => a.contains l).length
+          check (count ≤ ProbeGrid.recentCount windows.length n a.length t)
+            "each level of the queue mask must fit the two groups of starts"
     if n > 1 then
       let wrong := (List.range n).map fun i => ProbeGrid.recentSlot n (n-1) (1+i)
       check (wrong.eraseDups.length < n)
@@ -12025,6 +12033,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
   let tilt (r : Fin R) := slope (z r)
   let width := ProbeGrid.releaseWindow cfg p d
   let n := ProbeGrid.attempts p d
+  let moved := ProbeGrid.recentPrefix p d
   let steps := (pairs+1).toFloat
   let avg (f : Fin R → Float) := speakerMean fun r =>
     if cfg.host r == cfg.sender then 0 else f r
@@ -12044,6 +12053,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let q := ProbeGrid.trialRisk (.screen (z r) test.floor)
       let b := if q < 1 then min n (q/(1-q)).toUInt64.toNat else 0
       ProbeGrid.exposureLine p d (z r) (slots r) n 0 test.floor (some b)
+    let recentLines := Vector.ofFn fun r => ProbeGrid.recentLine p d (z r) (slots r) test.floor
     for i in List.finRange (pairs+1) do
       let (g,delta,band) := gated.get i
       let v (r : Fin R) := (d-g r)/(steps+1)^2
@@ -12052,7 +12062,8 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let exposure := Vector.ofFn fun r => ProbeGrid.fifoExposure cfg p pi d (g r) pairs +
         ProbeGrid.survivingExposure cfg p pi d (g r) pairs
       let full (r : Fin R) := ProbeGrid.combinedShare (slots r) (exposure.get r) (lines.get r)
-      let recent (r : Fin R) := ProbeGrid.recentShare p d (z r) (slots r) test.floor (exposure.get r)
+      let recent (r : Fin R) :=
+        ProbeGrid.combinedShare (slots r - moved) (exposure.get r) (recentLines.get r)
       let queues := avg fun r => min (full r) (recent r)
       let oldQueues := avg full
       let newQueues := avg recent
@@ -12070,7 +12081,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
       let share := drop + queues + nic + beacon + delay
       let fresh := available - delta - fast*share
       let left := beforeProbes - p.weights.missed*(delta + fast*share)
-      unless [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
+      unless n ≤ moved && [band,drop,queues,oldQueues,newQueues,nic,beacon,delay,linear,quadratic].all
           (fun v => v.isFinite && 0 ≤ v && v ≤ 1) &&
           (queues ≤ oldQueues || agrees queues oldQueues) && (queues ≤ newQueues || agrees queues newQueues) &&
           (delay ≤ linear || agrees delay linear) && (delay ≤ quadratic || agrees delay quadratic) &&
@@ -12089,7 +12100,7 @@ private def reportProbeDelay (cfg : AlgConfig (Fin H) R Float) (p : DerivedParam
         s!"mean ms {fmtF (1000*avg mean) 6} RMS ms {fmtF (1000*avg rms) 6} " ++
         s!"linear {fmtF linear 6} quadratic {fmtF quadratic 6} " ++
         s!"full queues {fmtF oldQueues 6} recent queues {fmtF newQueues 6} attempts {n} " ++
-        s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - n).toFloat) 3} " ++
+        s!"slots {fmtF (avg fun r => (slots r).toFloat) 3} recent {fmtF (avg fun r => (slots r - moved).toFloat) 3} moved {moved} " ++
         "(full source, service, spare credit and excess clock cost open)")
 
 /-- Illustrative tail parameters for the symbolic ordinary loss bound.

@@ -213,7 +213,7 @@ even if it was replaced after the last timely observation. -/
 theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     (hold : ∃ x, ProbeGrid.observed dep la c kn p r x ∧ x.1 < now b - 3/2*SWin)
     (hs : ∀ l, now b - ProbeGrid.headerLookback tp ≤ l → l + ProbeGrid.probeWindow tp ≤ now b →
-      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < now b → x.1 ≤ l + SWin) →
+      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < now b → x.1 ≤ l + ProbeGrid.replyLookback tp) →
       ProbeGrid.timely dep la c kn p r d l) :
     (header dep la c hk p r b).ready = true := by
   simp only [ProbeGrid.admits,Bool.and_eq_true] at had
@@ -224,20 +224,21 @@ theorem ready_of_recent (b : ℕ) {d : ℝ} (had : ProbeGrid.admits cfg tp b d)
     linarith only [hk.syncWin_pos]
   have hwide : ProbeGrid.probeWindow tp ≤ 1/2 * kn.syncWin :=
     ProbeGrid.probeWindow_le_half tp hk.syncWin_pos
+  have hlook : ProbeGrid.replyLookback tp = 1/2 * kn.syncWin + ProbeGrid.probeWindow tp := rfl
   obtain ⟨k,t,a,x,y,z,hv,h₁,h₂,_⟩ := ProbeGrid.witness dep la c p r
     (start := now b - ProbeGrid.probeWindow tp) le_rfl
     (b := now b) (sub_add_cancel _ _).le le_rfl
     (fun l hl' hu => hs l (hl.trans hl') hu
-      (fun _ _ ht => by linarith only [ht,hl',hwide,hk.syncWin_pos]))
+      (fun _ _ ht => by linarith only [ht,hl',hlook,hk.syncWin_pos]))
   have htime := (handover_facts dep la c hk p b).1
   have hlt : k < bStep b := hv.step_lt_of_read_lt (by rw [htime]; exact h₂)
   obtain ⟨e,he,he₁,he₂⟩ := latest dep la c p r hv hlt
   rw [htime] at he₂
   have hlast : now b - e.refTime ≤ ProbeGrid.probeWindow tp := by linarith only [h₁,he₁]
   have hage := hlast.trans hw'
-  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - SWin := by
+  have hstart : now b - ProbeGrid.headerLookback tp ≤ e.refTime - ProbeGrid.replyLookback tp := by
     change now b - (SWin + ProbeGrid.probeWindow tp) ≤ _
-    linarith only [hlast]
+    linarith only [hlast,hwide,hlook]
   obtain ⟨u,hu,hu'⟩ := hold
   have hhalf : now b - e.refTime ≤ 1/2 * SWin :=
     hlast.trans (ProbeGrid.probeWindow_le_half tp hk.syncWin_pos)
@@ -397,7 +398,7 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
     (div_nonneg (Real.exp_pos maxClockLogRate).le dep.rate_pos.le)
   have hist : ∀ l, rs (hand b) - ProbeGrid.headerLookback tp ≤ l →
       l + ProbeGrid.probeWindow tp ≤ rs (hand b) →
-      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < rs (hand b) → x.1 ≤ l + kn.syncWin) →
+      (∀ x, ProbeGrid.observed dep la c kn p r x → x.1 < rs (hand b) → x.1 ≤ l + ProbeGrid.replyLookback tp) →
       ProbeGrid.timely dep la c kn p r price l := by
     intro l hl' hu' last
     simp only [ProbeGrid.admits,Bool.and_eq_true] at hready
@@ -415,10 +416,9 @@ private theorem fault_of_unconfirmed (hc : ProbeContract dep la c kn r τ start 
   by_contra hnew
   have hq : ProbeGrid.probeWindow tp ≤ ProbeGrid.headerLookback tp :=
     le_add_of_nonneg_left hk.syncWin_pos.le
-  have hwide : ProbeGrid.probeWindow tp ≤ 1/2 * kn.syncWin :=
-    ProbeGrid.probeWindow_le_half tp hk.syncWin_pos
+  have hlook : ProbeGrid.replyLookback tp = 1/2 * kn.syncWin + ProbeGrid.probeWindow tp := rfl
   obtain ⟨x,hx,_,hu',_⟩ := hist _ (sub_le_sub_left hq _) (sub_add_cancel ..).le
-    (fun x _ h => by linarith only [h,hwide,hk.syncWin_pos])
+    (fun x _ h => by linarith only [h,hlook,hk.syncWin_pos])
   rw [sub_add_cancel] at hu'
   refine hs (.inl ⟨⟨x,hx,hu'.trans_le (sub_le_iff_le_add'.mp hwin)⟩,?_⟩)
   rintro ⟨y,hy,hy'⟩

@@ -6786,45 +6786,70 @@ still points into the old history. Let a be the capture time on the
 sender clock, h ≥ a the handover time, e the time of the latest valid
 reply before handover, W the synchronization window and P ≤ W/2 the
 probe interval. [`ready_of_recent`](../lean/Unisono/Bellman/SenderClock.lean)
-first tests (h − P, h). If that test succeeds then e > h − P, and
-any other interval (l, l + P) needed by the header starts at l ≥ e − W.
-Consequently no valid reply occurs in (l + W, a). This also holds if
-the first test fails, since then l = h − P and that second interval
-is empty. [`headerOutage`](../lean/Unisono/Bellman/ProbeDelivery.lean)
-keeps the two failure statements together after the startup prefix.
+first tests (h − P, h). If that test succeeds, e > h − P.
 
-Write S = Uⱼ for the number of slots in the handover history, w for
-the time needed to test one exchange, N = floor(P/w) − 1 and
-J = ceil(W/w). The lattice starts at a − W − P. Take the N aligned
-attempts in the failed interval, with indices j through j + N − 1.
-For each i < N replace i by i + J. Leave all other indices unchanged.
+The sender needs a timely reply somewhere in the half-window used
+for its RTT minima. That half has length W/2 and starts no earlier
+than e − W. [`edgeRadius_le_of_timely`](../lean/Unisono/Bellman/ProbeGrid.lean)
+tests the **last** P seconds of the half. Its start l satisfies
 
-* A shifted attempt starts at or after l + W because Jw ≥ W. It
-  ends strictly before a because Jw < W + w and (i + 2)w ≤ P.
+    l ≥ e − L,    L = W/2 + P.
+
+No valid reply occurs in (l + L, a). A newer one would contradict
+the definition of e. This statement also holds if the first test
+fails, since then l = h − P and that second interval is empty.
+[`headerOutage`](../lean/Unisono/Bellman/ProbeDelivery.lean) keeps
+both failure statements together after the startup prefix.
+
+Write S = Uⱼ for the number of slots in the handover history and w
+for the time needed to test one exchange. The lattice starts at
+a − W − P. Define three counts
+
+    N = floor(P/w) − 1,    M = floor((W/2)/w) − 1,    J = ceil(L/w).
+
+Take the N aligned attempts in the failed interval, with indices
+j through j + N − 1. For i < M replace i by i + J. Leave all other
+indices unchanged.
+
+* A shifted attempt starts at or after l + L because Jw ≥ L. It
+  ends strictly before a because Jw < L + w and (i + 2)w ≤ W/2.
   The second failure statement therefore applies.
-* J ≥ N, so two distinct indices in a run of length N cannot map to
-  the same slot. Different runs may use the same slot.
-* All tests now use only indices N through S − 1. The proof charges
-  the queues on this union and retains N distinct private trials per
-  test, even though the attempts can come from two intervals.
+* J ≥ M + N. All starts j < M use indices below M + N before the
+  shift, so the map is injective across this entire group of starts.
+  For starts j ≥ M it is the identity. Thus every test retains N
+  distinct private trials.
+* Together the tests use only indices M through S − 1. Queues
+  are charged on that union. When P < W/2, choosing the end of the
+  half can save more slots than moving just the first N.
 
 [`recentPaid_rate`](../lean/Unisono/Bellman/ProbeRecent.lean) fixes
-the queue mask before testing private packet draws. With A affected
-slots, at least N − min(N, A) trials in each test are clear. For
-private failure probability bound p, the chance that some test has
-no quiet trial is bounded by
+the queue mask before testing private packet draws. Suppose A slots
+are affected. In either group, if two tests each contain at least t
+hits then they share at least 2t − A. For 2t > A their starts must
+be at most N + A − 2t apart. In the first group apply this argument
+after pulling the mask back through the injective map. Among all
+G = S − N + 1 starts the number seeing at least t hits is at most
 
-    R(A) = min(1, (S − N + 1) × p^(N − min(N, A))).
+    C(t) = G                                      if 2t ≤ A
+           min(G, 2 × (N + A − 2t + 1))          if A < 2t and t ≤ A < N.
 
-Use the affine upper bound on these rows with intercept R(0) and
-the smallest nonnegative slope covering all integer counts through N.
-Only S − N slots contribute to the expected count. This comparison
-holds on every event fixed by the source and hyperprior, so it applies
-after weighting by the actual capture duration and taking the long-run
-limit. No independence between queue hits or overlapping tests is
-required. One clear quiet trial suffices to apply the physical delay
-test below. The original overlapping-window calculation can still cost
-less. [`historyAllowance_eq`](../lean/Unisono/Bellman/ProbeRecent.lean)
+Let p bound the probability of a private failure per clear trial and
+write f(t) = p^(N − t). Instead of allowing every test to see all A
+hits, [`recentRisk`](../lean/Unisono/Bellman/Kernel.lean) charges each
+increment only where it can occur. The bound on any test having no
+quiet trial is one for A ≥ N, and otherwise
+
+    R(A) = min(1, G × f(0) + Σₜ₌₁ᴬ C(t) × (f(t) − f(t−1))).
+
+Use the affine upper bound with intercept R(0) and the smallest
+nonnegative slope covering the integer counts through N. Only S − M
+slots contribute to the expected count. The comparison holds on every
+event fixed by the source and hyperprior, so it applies after weighting
+by the actual capture duration and taking the long-run limit. It
+requires no independence between queue hits or overlapping tests.
+One clear quiet trial suffices to apply the physical delay test below.
+The original overlapping-window calculation can still cost less.
+[`historyAllowance_eq`](../lean/Unisono/Bellman/ProbeRecent.lean)
 takes the minimum for each remote speaker, sharing the remaining
 charges. [`admissionOutage_le_recent`](../lean/Unisono/Bellman/ProbePrice.lean)
 bounds the full-prior rate. Multiplying it by the fast sample rate and
@@ -6961,30 +6986,53 @@ inequality with the other terms fixed.
 At this cutoff the remaining time r is 127.009 ms. The bounds on
 the mean and RMS are 9.800 ms and 25.552 ms, giving a crossover at
 66.626 ms. Including 0.003484 for large marks, the `linear` charge is
-0.080642 and the `quadratic` charge is 0.043960. Taking the smaller
-charge raises the lower bound from 7,925.87 to 9,687.49 fresh cached
-slots/s. Issuing a command still requires a feasible playback position.
+0.080642 and the `quadratic` charge is 0.043960. With the original
+queue calculation, taking the smaller charge raised the lower bound
+from 7,925.87 to 9,687.49 fresh cached slots/s. The new queue bound
+raises it to 11,042.50 at the same one-retry setting. Actually playing
+still requires a feasible position.
 
-Including C_best(0, 0) gives a margin of −3,578.64 cost units/s.
-The mean alone gave −5,340.27 at this setting. With one retry, the
-original overlapping-window price still wins. The [shorter queue
-history](#which-clock-history-can-still-matter) helps when the
-private test permits two retries. Each line below compares the two
-proof calculations at the same inputs, with the same playback policy.
+The [shorter queue history](#which-clock-history-can-still-matter)
+and the count of shared hits improve the two-retry estimates below.
+Each line compares the previous calculation, moving N slots and using
+a uniform bound on every test, with the new one. Within each row the
+controller, weights, deadlines and other proof inputs are identical.
 
 | HiFi proof grid | d in ms | g in ms | Trials | Queue slots | Fresh slots/s before → after | Margin/s before → after |
 |---|---:|---:|---:|---:|---:|---:|
-| 6 pairs | 137.143 | 1.667 | 24 | 89 → 65 | 9,478.51 → 10,515.39 | −3,787.62 → −2,750.75 |
-| 13 pairs | 160.000 | 2.571 | 22 | 81 → 59 | 10,167.35 → 11,432.00 | −2,434.43 → −1,169.78 |
+| 6 pairs | 182.857 | 3.333 | 20 | 55 → 50 | 9,238.52 → 12,211.60 | −4,027.62 → −1,054.53 |
+| 13 pairs | 160.000 | 2.571 | 22 | 59 → 54 | 11,432.00 → 13,488.06 | −1,169.78 → +886.28 |
+| 20 pairs | 160.000 | 2.338 | 22 | 59 → 54 | 11,060.68 → 13,002.74 | −1,326.32 → +615.74 |
 
-Taking the best margin on each grid, the 280-row sweep improves from
-−3,578.64 to −2,750.75 and the 1,050-row sweep improves from −1,866.32
-to −1,169.78. The best proof settings changed in both cases. Spare
-delivery credit must cover the remaining deficit as well as unused
-service and excess clock cost.
+The best of 280 default HiFi rows improves from −2,750.75 to
+−1,054.53. The 13-pair grid has 17 positive margins in 1,050 rows.
+The 20-pair grid has 23 in 2,310. Neither grid previously had any.
+The grids sample different cutoffs, so increasing the resolution
+need not improve the best margin. At the best 13-pair row, savings
+still require
+
+    U_full + C_best(Z, Z_g) − C_best(0, 0) < V_full + 886.28
+
+in cost units per second, subject to the rounding of the displayed
+estimate. The left-hand side has no proved bound of that size. A
+positive margin gives a budget for the remaining costs.
+
+At this 13-pair row the guarded clock estimate gives the smaller
+intercept C₀ = 12,266.67 units/s. Its `guard mixed` output gives
+Y² = 50.731 ms², K = K_guard(0) = 72.941 ms² and h = 3.42250.
+For b = margin + V_full − U_full > 0, solving
+C_guard(Z_g) = c.sync × (Y + √(K + h Z_g))² < C₀ + b gives a
+sufficient target for the remaining clock term,
+
+    Z_g < ((√(1 + b/C₀) × (Y + √K) − Y)² − K) / h.
+
+If unused service and spare delivery credit balance, the threshold
+is about 2.865 ms². Spending half the margin on net unused service
+lowers it to 1.422 ms². These are targets for a full-prior bound
+on excess clock energy. They do not measure audible desynchronization.
 
 Run `unified-eval --proof-prior --profile HiFi --limits-only` and
-look for `request delay`. Add `--cdf-pairs 13` for the finer sweep.
+look for `request delay`. Add `--cdf-pairs 13` or `--cdf-pairs 20` for the finer sweeps.
 The resolution changes the sampled deadlines, cutoffs and reserves.
 Lean proves the symbolic inequalities over the reals. The Float
 calculations do not certify savings or measure actual playback.
@@ -7501,7 +7549,7 @@ uses the smaller synchronization charge in the settled part of
 `betweenLoss`, the source balance and the controller comparison.
 The receiver never needs the physical path parameters.
 
-In the HiFi example g = 5.18740 ms and ℓ = 2.32010 ms. At Z_g = 0,
+On the default six-pair HiFi grid, g = 5.18740 ms and ℓ = 2.32010 ms. At Z_g = 0,
 K_guard is 80.26579 ms², including private noise. Y² is 50.73089 ms².
 For each additional ms² of Z_g, K_guard increases by 3.23585 ms².
 At Z = Z_g = 0 the Float `guard mixed` row gives C_best = 12,931.02

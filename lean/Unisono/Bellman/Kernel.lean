@@ -3220,20 +3220,39 @@ def combinedShare (slots : Nat) (leg : K) (line : ExposureLine K) : K :=
   let touches := sMul (AlgScalar.ofNat slots) (sAdd leg leg)
   sMin s1 (sAdd line.base (sMul line.slope touches))
 
-/-- Move an early attempt forward by a whole sync window rounded up
-to the lattice. A missing update since the last estimator observation
-certifies failure at the new position. -/
-def recentSlot (n shift i : Nat) : Nat := if i < n then i + shift else i
+/-- The rightmost probe interval of the selected half-window is
+enough. The preceding prefix of this many slots can be replaced by
+later failures, including when the fence is shorter than a half. -/
+def recentPrefix (p : DerivedParams K) (d : K) : Nat :=
+  let half := sDiv p.knobs.syncWin (sAdd s1 s1)
+  AlgScalar.floorNat (sDiv half (attemptSpan p d)) - 1
 
-/-- With S history slots and n attempts, there are S−n+1 possible
-starts. Their images use only the last S−n queue slots. A full set of
-n distinct packet trials remains available for every start. -/
+/-- A missing valid update certifies failure at the new position.
+The shift covers a half-window and one probe interval. -/
+def recentSlot (m shift i : Nat) : Nat := if i < m then i + shift else i
+
+/-- Within each of the two groups of starts, a queue mask can hit
+many slots in only a limited number of intervals. Charge each group
+once and cap the total by the number of starts. -/
+def recentCount (starts n a t : Nat) : Nat :=
+  let count := crowdedGroups starts n 0 a t
+  min starts (count + count)
+
+/-- Price the same union of shifted windows after counting how many
+can have each number of hits. The unit cap includes the empty test. -/
+def recentRisk (starts n : Nat) (z : K) (a : Nat) (mac : Option K) : K :=
+  if n ≤ a then s1 else
+    let q := trialRisk (.screen z mac)
+    let tail (t : Nat) := quietTail q (n-t) 0
+    sMin s1 (layerPrice (recentCount starts n a) tail a)
+
 def recentLine (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) : ExposureLine K :=
   let n := attempts p d
-  exposureLine p d z (slots-n+1) n 0 mac
+  let risk (a : Nat) := recentRisk (slots-n+1) n z a mac
+  ⟨risk 0, coverSlope (risk 0) risk n⟩
 
 def recentShare (p : DerivedParams K) (d z : K) (slots : Nat) (mac : Option K) (leg : K) : K :=
-  combinedShare (slots - attempts p d) leg (recentLine p d z slots mac)
+  combinedShare (slots - recentPrefix p d) leg (recentLine p d z slots mac)
 
 /-- Charge the time either directed outage queue spends draining in
 the admission history. A continuous outage of length gap uses up the

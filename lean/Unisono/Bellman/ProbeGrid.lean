@@ -46,6 +46,18 @@ theorem probeWindow_le_half (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) :
   rw [probeWindow_eq]
   exact max_le (by linarith only [hw]) (min_le_left ..)
 
+/-- The rightmost probe interval in the selected half starts at
+most this far before the latest valid update. -/
+def replyLookback (q : DerivedParams ℝ) : ℝ :=
+  1/2 * q.knobs.syncWin + probeWindow q
+
+theorem replyLookback_pos (q : DerivedParams ℝ) (hw : 0 < q.knobs.syncWin) :
+    0 < replyLookback q := by
+  have hp := maxPongAge_le q
+  rw [maxPongAge_eq] at hp
+  unfold replyLookback
+  linarith only [hw,hp]
+
 theorem step_eq (q : DerivedParams ℝ) : step q = probeWindow q / 2 := by
   change probeWindow q / (1+1) = _
   rw [one_add_one_eq_two]
@@ -339,17 +351,23 @@ minima, which can come from two different exchanges. -/
 theorem edgeRadius_le_of_timely {ref start d : ℝ} {e : AlgEdgeEst ℝ}
     (he : EdgeWinCov dep la c kn p la (dep.host r) e) (ht : e.refTime ≤ ref)
     (ha : ref - e.refTime ≤ F) (hd : d ≤ B) (hf : floorPrice tp ≤ B)
-    (hw : start ≤ e.refTime - kn.syncWin)
+    (hw : start ≤ e.refTime - replyLookback tp)
     (hold : ∃ x, observed dep la c kn p r x ∧ x.1 < e.refTime - kn.syncWin)
     (hs : ∀ l, start ≤ l → l + probeWindow tp ≤ ref → timely dep la c kn p r d l) :
     edgeRadius tp e ref ≤ B := by
   obtain ⟨_,_,_,_,_,_,h⟩ := he
   rcases h with ⟨a,hl,hu,h⟩ | h
-  · have hq : a + probeWindow tp ≤ a + 1/2 * kn.syncWin :=
-      add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos)
+  · let right := a + 1/2 * kn.syncWin
+    have hq : a ≤ right - probeWindow tp :=
+      le_sub_iff_add_le.mpr (add_le_add le_rfl (probeWindow_le_half tp hk.syncWin_pos))
+    have hb : start ≤ right - probeWindow tp := by
+      change start ≤ e.refTime - (1/2 * kn.syncWin + probeWindow tp) at hw
+      unfold right
+      linarith only [hw,hl]
     obtain ⟨k,t,u,v,y,z,hp,h₁,h₂,hprice⟩ :=
-      witness dep la c p r (hw.trans hl) hq (hu.trans ht) hs
-    have hm := (h k k t u v y z t u v y z hp hp h₁ h₂ h₁ h₂).2
+      witness dep la c p r hb (sub_add_cancel ..).le (hu.trans ht) hs
+    have h₁' := hq.trans_lt h₁
+    have hm := (h k k t u v y z t u v y z hp hp h₁' h₂ h₁' h₂).2
     have hcap := tightParams_syncSlopeCap_nonneg dep la c hk
     have hmove : |clampSymK s e.slope * (ref-e.refTime)| ≤ s * F := by
       rw [abs_mul,abs_of_nonneg (sub_nonneg.mpr ht)]
