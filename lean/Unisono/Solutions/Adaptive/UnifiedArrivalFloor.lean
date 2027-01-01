@@ -587,7 +587,7 @@ private theorem early_none (T : Time) {k : ℕ} (hk : beforeSource dep p la r T 
     exact False.elim (not_lt_of_ge (needed_by dep p la r τ hstar T hy h).2 (of_decide_eq_true hk))
 
 include hstar in
-private theorem forced_none (T : Time) (k : ℕ) (hk : forcedAt dep p la r T k) :
+theorem forced_none (T : Time) (k : ℕ) (hk : forcedAt dep p la r T k) :
     τ.plays (unifiedWorld dep p) la r k = none := by
   let d := (unifiedWorld dep p).speaker r
   let B := dep.devBlockSize (some (dep.device r))
@@ -630,7 +630,7 @@ def supplyMisses (T : Time) (u : ℝ) : ℕ :=
   forcedOutputs dep p la r T + (range blocks).sup (shortageAt dep p la r T u)
 
 include hstar in
-private theorem before_usable (T : Time) {n : ℕ} (hn : n ≠ 0) :
+theorem before_usable (T : Time) {n : ℕ} (hn : n ≠ 0) :
     let t := usableAt dep p r (handover dep p la n) T
     let k := min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
     maxPlayed (τ.plays (unifiedWorld dep p) la r) k < n := by

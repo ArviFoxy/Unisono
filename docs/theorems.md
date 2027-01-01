@@ -1895,6 +1895,48 @@ double counting. Before the first callback ending in play, only the
 deadline test contributes to the scan. The native evaluator starts
 each speaker's scan inside the scoring window.
 
+#### Minimum playback speed and earliest delivery
+
+Suppose a speaker plays position x at output i. Let n be the first
+positive lookahead boundary among captured frames that no admissible
+transmission schedule could reach through output k ≥ i. This uses
+capture handover, the network delivery bound and the device callback.
+For M misses in outputs i+1 through k and s = 1 − u with 0 ≤ s ≤ 1,
+
+    x + s (k − i) < n + (1 + s) M.
+
+For M = 0, the distance n − x must exceed s (k − i). Equality
+already forces a miss. A different position at i could provide
+more buffer but could itself cost misses or increase latency,
+tracking error, synchronization error or roughness.
+
+[`PaceScan.step`](../lean/Unisono/Bellman/Kernel.lean) keeps two
+numbers. Start both at zero. For slot k let p be the count already
+proved and a the largest retained value of x − s i + (1 + s) pᵢ,
+where pᵢ includes the charge through i. With no unavailable boundary
+the deadline count is zero. Otherwise it is
+
+    max(0, floor((a + s k − n) / (1 + s)) + 1).
+
+Add one to p if the slot is late or precedes first use. Take the
+maximum of this updated p and the deadline count before using a
+play at k to update a. This preserves credit across disjoint
+shortages and counts overlapping shortages only once.
+
+[`Buffer.preload_lt`](../lean/Unisono/Bellman/Buffer.lean) proves
+the zero-miss condition. `Buffer.paceScan_le` proves by induction
+that a + s k is at most the current cursor plus (1 + s) times the
+actual count through k. `Buffer.paceMisses_le` supplies the physical
+bound on the cursor from `Arrival.before_usable`.
+
+`Buffer.reserve` takes the larger of this bill and the inventory
+bill for each speaker before averaging. It falls back to inventory
+alone outside 0 ≤ u ≤ 1. The `--windows` evaluator restarts the
+scan at the first scored output, uses finite witnesses for delivery
+and checks the result against the scored misses. The proof
+uses the full prefix from device startup. Only the offline evaluator
+and the bound see physical deadlines.
+
 [`Buffer.floorPrice_le`](../lean/Unisono/Bellman/Buffer.lean) uses
 the same clipping, horizon and full prior as the Bellman price.
 [`Timer.charge_le_reserve`](../lean/Unisono/Bellman/Timer.lean)
@@ -1905,6 +1947,81 @@ The controller never receives this diagnostic. The cap can only
 reduce the existing timer charge, so the uniform accumulation bound
 below still holds. A replay cannot establish a numerical improvement
 after the policy search.
+
+For Video on seed 0, score 12 seconds after 40 seconds of warm-up.
+The last column divides the largest positive deficit x + s (k − i) − n
+by 48,000 frames per second. To avoid all misses through that deadline,
+the speaker would need to play farther back at i by more than this amount.
+
+| Speaker | Silent slots | Additional skips | Inventory | Earliest delivery | Peak deficit in seconds |
+|---|---:|---:|---:|---:|---:|
+| 0 | 133,542 | 7 | 38,795 | 36,755 | 1.531 |
+| 1 | 130,524 | 5 | 23,623 | 22,656 | 0.939 |
+
+Both counts are lower bounds. Their difference cannot measure the
+value of changing transmissions.
+
+On Video seed 1, one speaker had 1,353 silent outputs. Inventory
+accounted for 676 misses and the physical scan for zero. The sender
+deadline check classified all seven missed block deadlines as lost
+packets. This points to recovery as a candidate for investigation.
+An optimistic delivery bound cannot demonstrate that any particular
+alternative would have recovered the audio.
+
+Across the eight profiles on seed 0, the physical scan increased the
+inventory count in every two-second and twelve-second cold start.
+It did so in none of the 32 warmed windows on seeds 0 through 7
+for LipSync, Monitor, Video and Stage. The timing example below
+gives the playback parameters. Use `--windows` with the profile
+and seed of interest to read `PaceReserve`. These checks establish
+no improvement to the long-run bound.
+
+#### Separating timing prices from missing audio
+
+A second test uses the same delivery bounds and asks what complete
+**source coverage** would cost on this draw. The evaluator lets
+each source frame choose its own best delay above its arrival bound,
+allowing one output period for interpolation. It waives sync, roughness
+and missed-sample costs. This can give an unrealistically low price.
+
+To keep the comparison symbolic, call the `FullTiming` minimum for
+latency alone A (seconds), the minimum for squared tracking error alone
+B (seconds squared) and the output rate N (slots per speaker-second).
+For nonnegative prices, full coverage costs at least
+
+    A × c.latency + B × c.tracking.
+
+The two minima need not occur at the same delay. If the sum exceeds
+N × c.missed, the objective prices even this optimistic relaxation
+above silence. The converse gives no guarantee. The test leaves
+partial coverage open. A finite window can also have every output
+playing while some of its source frames remain for later playback.
+
+For example, run the evaluator twice on the same sampled paths,
+keeping the controller fixed and changing only the reporting weights.
+
+```sh
+for weights in \
+  '{"sync":0,"latency":1,"tracking":0,"roughness":0,"missed":1}' \
+  '{"sync":0,"latency":0,"tracking":1,"roughness":0,"missed":1}'
+do
+  lean/.lake/build/bin/unified-eval --proof-prior --profile Video \
+    --score-weights "$weights" --warm 40 --history 0 --runs 8 --seed 0 \
+    --seconds 12 --drain 3
+done
+```
+
+On seed 0 the `speaker=all` rows gave A ≈ 0.172475,
+B ≈ 0.123679 and N ≈ 47,999.79. With Video's example prices,
+the minimum tracking charge in this calculation was about 24.74
+times the cost of silence. The controller played 77.08% of output slots
+and paid 11,045.15 per speaker-second for all five terms, versus
+47,999.79 for silence. On seeds 1 through 7 the same optimistic
+tracking charge ranged from 0 to 1,210.03 per speaker-second.
+Use `--score-as Video` in place of `--score-weights "$weights"`
+to obtain these prices directly. These are finite Float results
+for the example weights. They establish neither the optimal number
+of misses on a draw nor a long-run loss rate.
 
 #### Choosing the first buffer
 

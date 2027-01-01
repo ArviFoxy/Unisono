@@ -460,7 +460,7 @@ theorem cursor_step (hs1 : s ≤ 1) (k : ℕ) :
       have h1 : (1 : ℝ) ≤ missedAt f (k+1) := by exact_mod_cast jump_paid f hx hy hc
       linarith only [hr,mul_le_mul_of_nonneg_left h1 hs]
 
-private theorem cursor_le (hs' : 0 ≤ s) (k : ℕ) : cursor f s k ≤ maxPlayed f (k+1) := by
+theorem cursor_le (hs' : 0 ≤ s) (k : ℕ) : cursor f s k ≤ maxPlayed f (k+1) := by
   refine le_trans (sub_le_self _ (by split <;> linarith only [hs'])) ?_
   cases hl : lastPlayed f (k+1) with
   | none => exact maxPlayed_nonneg _ _

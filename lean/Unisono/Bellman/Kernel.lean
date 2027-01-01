@@ -209,6 +209,39 @@ def BufferScan.step (p : BufferScan K) (u : K) (la block k late : Nat)
     | some x => some (k,x,late + extra)
     | none => p.anchor⟩
 
+/-- Count the misses needed to keep a continuous playhead below the
+first source position that cannot yet be used. One missed sample
+buys at most 1+s frames at minimum pace s. Equality is infeasible. -/
+def paceCount (s demand : K) (ceiling : Option Nat) : Nat :=
+  match ceiling with
+  | none => 0
+  | some n =>
+    let excess := sSub demand (AlgScalar.ofNat n)
+    if AlgScalar.lt excess s0 then 0
+    else AlgScalar.floorNat (sDiv excess (sAdd s1 s)) + 1
+
+/-- The largest projected position minus s times the slot index,
+including credit for distinct misses proved before each anchor.
+Only the offline comparison sees physical delivery times. -/
+structure PaceScan (K : Type) where
+  paid : Nat
+  mark : K
+  deriving Inhabited
+
+/-- The incoming mark accounts for intervals ending here. A real
+play can start a new interval only after all charges for this slot.
+A late slot can coincide with a shortage, so take the maximum. -/
+def PaceScan.step (p : PaceScan K) (s : K) (k : Nat) (forced : Bool)
+    (ceiling : Option Nat) (out : Option K) : PaceScan K :=
+  let offset := sMul s (AlgScalar.ofNat k)
+  let due := paceCount s (sAdd p.mark offset) ceiling
+  let paid := max (p.paid + forced.toNat) due
+  let mark := match out with
+    | none => p.mark
+    | some x => sMax p.mark
+        (sSub (sAdd x (sMul (sAdd s1 s) (AlgScalar.ofNat paid))) offset)
+  ⟨paid,mark⟩
+
 /-- A late slot and a witnessed missing frame on a timely callback
 force distinct missed outputs. Count each such miss once. -/
 def bufferBill (miss : K) (late barriers : Nat) : K :=

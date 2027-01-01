@@ -471,8 +471,22 @@ allows slowing down, waiting, replaying and jumping ahead. It covers
 no misses before the first such playback position.
 
 `callbackBill` prices slots already lost to the device deadline.
-`serviceReserve` adds the miss price times the **larger** of
-`barriers` and `shortage`. Both tests can explain the same misses.
+With `--windows`, `PaceReserve` checks what would have been possible
+even with the earliest physical deliveries. From each rendered
+position it projects forward at the minimum allowed speed. If the
+projection reaches a frame before any callback could use it, some
+misses are unavoidable **from that position**. A controller that
+built up more delay earlier could have been in a different position.
+`peakDeficitFrames` gives the largest excess of this projection over
+an unavailable frame boundary. `nominalMs` converts those frames
+at the nominal sample rate. Equality at the boundary already forces
+a miss, so a reported zero alone cannot rule out a shortage.
+
+`inventory` counts late slots plus the larger of `barriers` and
+`shortage`. `arrival` uses the [physical test](docs/theorems.md#minimum-playback-speed-and-earliest-delivery)
+including late slots. `serviceReserve` prices the larger count, since
+both tests can explain the same misses. Without `--windows`, it
+prices only the inventory count.
 The evaluator computes both prices with Float arithmetic. Lean proves
 the lower bounds on one speaker's missed-sample cost over the reals.
 Neither price changes the objective or the controller.
@@ -1335,6 +1349,12 @@ The individual delays may be impossible to realize together.
   the actual output slots. `atLeastOneMiss` is the share of scored
   source duration whose minimum timing price per frame reaches one
   miss. Frames and output slots need not correspond one to one.
+
+The [weight comparison](docs/theorems.md#separating-timing-prices-from-missing-audio)
+shows how to test a range of latency and tracking prices on the
+same draw. A high price for complete source coverage can explain
+why some omissions save cost. It leaves open whether the controller
+could play more audio and still improve the score.
 
 `Playback` rows use the actual schedules and all five costs.
 `missedTie` gives the price of one miss above which this playback

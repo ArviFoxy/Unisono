@@ -1642,11 +1642,45 @@ private def requestBounds (cap out : Device) (earliest : Float → Float)
     times := times.push (firstPossible out ready stop)
   return times
 
+structure PaceAudit where
+  paid : Nat := 0
+  peak : Float := 0
+  deriving Inhabited
+
+/-- Walk output slots and source deadlines together. Once a block has
+become usable the test can discard it permanently, even if neighboring
+deadlines are out of order. Restart both accounts after warm-up. -/
+private def auditPace (d : Device) (times ys : FloatArray) (bs la start stop : Nat)
+    (s : Float) : Except String PaceAudit := do
+  let first := times[(la-1)/bs]?.getD 0
+  let mut b := (la-1)/bs + 1
+  let mut scan : PaceScan Float := ⟨0,0⟩
+  let mut anchor : Option Float := none
+  let mut peak := 0.0
+  for k in [start:stop] do
+    let t := d.line.time k
+    while b < times.size && times[b]! ≤ t do b := b+1
+    let limit := if b < times.size then some (lookaheadStart bs la b) else none
+    let y := ys[k]!
+    let out := if 0 ≤ y then some y else none
+    let forced := outputForced t d.callbacks[k/d.line.block]!.atT first
+    if forced && out.isSome then throw "A forced miss contains a rendered sample"
+    let i := k-start
+    let offset := s*i.toFloat
+    if let some n := limit then
+      if n.toFloat ≤ y then throw "Playback preceded the earliest usable request"
+      if let some x := anchor then peak := max peak (x + offset - n.toFloat)
+    scan := scan.step s i forced limit out
+    if out.isSome then anchor := some (max (anchor.getD (y-offset)) (y-offset))
+  unless peak.isFinite && scan.mark.isFinite do throw "Nonfinite playback demand"
+  return ⟨scan.paid,peak⟩
+
 /-- Prefix from source frame zero, including warm-up. Optimize both
 the individual and common caps using every frame. No sampled path or
 parameter is passed to the controller. -/
 def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
-    (world : Sample H R) (stop : Float) (scores : Array SpeakerScore) : Except String ArrivalAudit := do
+    (world : Sample H R) (stop : Float) (scores : Array SpeakerScore)
+    (requestsBySpeaker : Array FloatArray) : Except String ArrivalAudit := do
   let s := 1 - p.knobs.speedBound
   let weights := p.weights
   let unitLoss := crossingLoss s
@@ -1679,8 +1713,8 @@ def auditArrival (cfg : AlgConfig (Fin H) R Float) (p : DerivedParams Float)
   for r in List.finRange R do
     let d := world.outs[r]
     let samples := d.line.before stop
-    let earliest := world.earliest cfg.sender (cfg.host r)
-    let times ← requestBounds cap d earliest blocks stop
+    let times := requestsBySpeaker[r.val]!
+    unless times.size == blocks do throw "Incomplete arrival bounds"
     let firstUsable := times[(p.lookahead-1)/cfg.capBlock]?.getD stop
     -- Cache one inverse clock lookup per block. All frames in its
     -- lookahead interval have the same first possible output slot.
@@ -4530,6 +4564,7 @@ structure OutputGaps where
   causes : FreshCounts Nat
   barriers : Nat
   shortage : Nat
+  pace : PaceAudit
   callbackBill : Float
   serviceReserve : Float
   exitBreak : Bool
@@ -4553,9 +4588,9 @@ def OutputGaps.uninterrupted (g : OutputGaps) : Bool :=
 private def outputGaps (s : SpeakerScore) (slots late stale : Nat) (causes : FreshCounts Nat)
     (barriers : Nat := 0) (callbackBill : Float := 0) (serviceReserve : Float := 0)
     (checked : CallbackAudit := {}) (callbacks : Nat := 0)
-    (playback : Playback := {}) (unseen : Nat := 0) : OutputGaps :=
+    (playback : Playback := {}) (unseen : Nat := 0) (pace : PaceAudit := {}) : OutputGaps :=
   ⟨s.heardFrames,slots,s.muted,s.skipped,s.breaks,s.muteRuns,s.longestMute,late,stale,causes,barriers,
-    playback.buffer.extra,callbackBill,serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
+    playback.buffer.extra,pace,callbackBill,serviceReserve,s.exitBreak,checked,callbacks,s.prefixSkipped,playback.issuedAdvance,
     playback.peakDraw,playback.erasedPlays,unseen⟩
 
 /-- Fraction of the scoring window covered by subsequent nominal
@@ -5223,6 +5258,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     unless wanted.isEmpty do throw "Systematic packet index missing from actual sends"
   let mut scores := #[]
   let mut gaps := []
+  let mut requestsBySpeaker := #[]
   let mut gapPrices : GapAudit := {}
   let mut blockedPrices : GapAudit := {}
   let mut commandPrices : CommandAudit := {}
@@ -5426,7 +5462,18 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         {claims with denials := [], remaining := {left with missing := ∅}})
     else pure (values,checked[r.val]!.service.claims)
     let c := params.weights
-    let reserve := bufferBill c.missed missedDeadline (max p.barriers p.buffer.extra)
+    let pace ← if windows then do
+        let frames := world.cap.line.before w.stop
+        let blocks := (frames + params.lookahead - 1 + cfg.capBlock - 1) / cfg.capBlock
+        let times ← requestBounds world.cap d (world.earliest cfg.sender (cfg.host r)) blocks w.stop
+        requestsBySpeaker := requestsBySpeaker.push times
+        auditPace d times ys cfg.capBlock params.lookahead (prefixSlots - slots) prefixSlots
+          (1 - params.knobs.speedBound)
+      else pure ({} : PaceAudit)
+    let paid := max (missedDeadline + max p.barriers p.buffer.extra) pace.paid
+    unless paid ≤ score.muted + score.skipped do
+      throw s!"Physical demand exceeds misses on speaker {r.val}"
+    let reserve := c.missed * paid.toFloat
     let bill := c.missed * (score.muted+score.skipped).toFloat
     unless reserve.isFinite && reserve ≤ bill + 1e-8*(1+bill) do
       throw s!"Buffer reserve exceeds service cost on speaker {r.val}"
@@ -5448,7 +5495,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
         slots ≤ a.credit + rejected * cfg.outBlock r && a.empty ≤ rejected do
       throw s!"Invalid callback credit on speaker {r.val}"
     gaps := outputGaps score slots missedDeadline p.stale p.causes p.barriers values.callback reserve a
-      count p (prefixSlots - p.samples.size) :: gaps
+      count p (prefixSlots - p.samples.size) pace :: gaps
     if windows then
       extraBlocked := extraBlocked + p.extraBlocked
       if p.extraBlocked == 0 then
@@ -5527,7 +5574,7 @@ def simulateCell (cfg : AlgConfig (Fin H) R Float) (params : DerivedParams Float
     throw "A late handover was omitted by the commitment bound"
   unless wait.noEdge + wait.expired + wait.capture + wait.schedule + wait.budget + wait.ready == stale do
     throw "Incomplete accounting of requests without fresh synchronization"
-  let arrival ← if windows then auditArrival cfg params world w.stop scores else pure {}
+  let arrival ← if windows then auditArrival cfg params world w.stop scores requestsBySpeaker else pure {}
   let silenceRate := rate (gaps.map OutputGaps.slots).sum
   unless result.muted ≤ silenceRate do throw "Mute count exceeds output slots"
   let gapRates := gapPrices.scale (rate 1)
@@ -5642,6 +5689,24 @@ private def checkArrivalMisses (check : Bool → String → IO Unit) : IO Unit :
   check (closed.count == 4 && closed.adjacent == 1 && already == 0 &&
     shortageCount (1 : Float) 3 4 0 == 1 && shortageCount (0.5 : Float) 3 4 0 == 0)
     "the first usable instant is excluded, binding speed is strict and forced misses are counted once"
+
+  -- A play at 3 followed by four slots before frame 5 can arrive
+  -- requires strictly more than (3 + 4 - 5)/2 = 1 misses.
+  let anchor := (PaceScan.mk 0 (0 : Float)).step 1 0 false (some 5) (some 3)
+  let overlap := anchor.step 1 4 true (some 5) none
+  let again := overlap.step 1 5 false none (some 8)
+  check (overlap.paid == 2 && (overlap.step 1 5 false (some 5) none).paid == 2 &&
+      (again.step 1 7 false (some 10) none).paid == 3 &&
+      (again.step 1 7 true none none).paid == 3 &&
+      (anchor.step 0.25 4 false (some 5) none).paid == 0)
+    "a later played position can commit prior credit, overlapping shortages and late slots cannot"
+  let sound := floats [0,1,2,-1,-1,4]
+  let stalledPace ← IO.ofExcept (auditPace openLine (floats [0,1,5]) sound 2 2 0 6 1)
+  let earlier ← IO.ofExcept (auditPace openLine (floats [0,1,3]) sound 2 2 0 6 1)
+  let reset ← IO.ofExcept (auditPace openLine (floats [0,1,5]) sound 2 2 3 6 1)
+  check (stalledPace.paid == 1 && stalledPace.peak == 1 && earlier.paid == 0 && reset.paid == 0 &&
+      (auditPace openLine (floats [0,1,5]) (floats [0,1,2,3,4,5]) 2 2 0 6 1).toOption.isNone)
+    "deadlines include only earlier slots and reject a trace using an unreachable position"
 
 private def testProbePrice (cfg : AlgConfig (Fin 3) 2 Float) (p : DerivedParams Float)
     (check : Bool → String → IO Unit) (close : Float → Float → Bool)
@@ -11602,6 +11667,11 @@ private def collectTrials (cfg : AlgConfig (Fin H) R Float) (params : DerivedPar
         s!"cache={g.causes.cache} timing={g.causes.timing} catchup={g.causes.catchup} " ++
         s!"barriers={g.barriers} shortage={g.shortage} callbackBill={fmtF g.callbackBill 9} serviceReserve={fmtF g.serviceReserve 9} " ++
         s!"uninterrupted={g.uninterrupted}")
+      if o.windows then
+        let old := g.late + max g.barriers g.shortage
+        IO.println (s!"PaceReserve {label} seed={o.seed+i} speaker={r} " ++
+          s!"arrival={g.pace.paid} inventory={old} added={g.pace.paid-old} " ++
+          s!"peakDeficitFrames={fmtF g.pace.peak 6} nominalMs={fmtF (1000*g.pace.peak/cfg.rate) 6}")
       let a := g.checked
       let extra := erasedSkipPrice params.knobs.speedBound 1 * g.erasedPlays.toFloat
       IO.println (s!"PrefixSkips {label} seed={o.seed+i} speaker={r} " ++

@@ -4,7 +4,7 @@ public import Unisono.Bellman.Availability
 public import Unisono.Solutions.Adaptive.CodedActions
 public import Unisono.Solutions.Adaptive.CodedEvents
 public import Unisono.Solutions.Adaptive.CodedRecovery
-public import Unisono.Solutions.Adaptive.UnifiedCrossingLoss
+public import Unisono.Solutions.Adaptive.UnifiedArrivalFloor
 import Unisono.Spec.Skips
 
 /-!
@@ -171,6 +171,101 @@ private theorem progress {f : ℕ → Option ℝ} {s x : ℝ} {i k : ℕ}
   | succ j _ ih =>
     rw [Nat.cast_succ,missedBefore_succ f (j+1),Nat.cast_add]
     linarith only [ih, Arrival.cursor_step f hs hpos step hs1 j]
+
+/-- A necessary buffer size for zero further misses from an actual play.
+The boundary applies to every earlier play. A change to the previous
+position can change the required buffer. -/
+theorem preload_lt {f : ℕ → Option ℝ} {s x : ℝ} {i k n : ℕ}
+    (hs : 0 ≤ s) (hs1 : s ≤ 1) (hx : f i = some x) (hi : i ≤ k)
+    (hpos : ∀ j y, f j = some y → 0 ≤ y)
+    (step : ∀ j y z, f j = some y → f (j+1) = some z → y < z → z < y+2 → y+s ≤ z)
+    (hn : maxPlayed f (k+1) < n) (clean : missedBefore f (k+1) = missedBefore f (i+1)) :
+    x + s * ((k : ℝ) - i) < n := by
+  have h := progress hs hs1 hx hi hpos step
+  rw [clean] at h
+  linarith only [h, (Arrival.cursor_le f hs k).trans_lt hn]
+
+private theorem paceCount_le {s a : ℝ} {edge : Option ℕ} {m : ℕ} (hs : 0 ≤ s)
+    (h : ∀ n, edge = some n → a < (n : ℝ) + (1+s) * m) : paceCount s a edge ≤ m := by
+  cases edge with
+  | none => exact Nat.zero_le _
+  | some n =>
+    change (if decide (a - n < (0 : ℝ)) then 0 else ⌊(a - n) / (1+s)⌋₊ + 1) ≤ m
+    simp only [decide_eq_true_eq]
+    split
+    · exact Nat.zero_le _
+    next hn =>
+      have hd : (a - n) / (1+s) < (m : ℝ) :=
+        (div_lt_iff₀ (by positivity)).mpr (by linarith only [h n rfl])
+      exact Nat.cast_lt.mp ((Nat.floor_le (div_nonneg (not_lt.mp hn) (by positivity))).trans_lt hd)
+
+/-- Charge only positions already reached by this policy. Every charge
+is made before the corresponding position becomes a new anchor. -/
+def paceScan (f : ℕ → Option ℝ) (s : ℝ) (gate : ℕ → Bool) (edge : ℕ → Option ℕ) :
+    ℕ → PaceScan ℝ
+  | 0 => ⟨0,0⟩
+  | k+1 => (paceScan f s gate edge k).step s k (gate k) (edge k) (f k)
+
+private theorem mark_after {f : ℕ → Option ℝ} {s : ℝ} {k : ℕ} {p : PaceScan ℝ}
+    {gate : Bool} {edge : Option ℕ} (hs : 0 ≤ s)
+    (hm : p.mark + s*k ≤ Arrival.cursor f s k + (1+s) * missedBefore f (k+1))
+    (hp : (p.step s k gate edge (f k)).paid ≤ missedBefore f (k+1)) :
+    (p.step s k gate edge (f k)).mark + s*k ≤
+      Arrival.cursor f s k + (1+s) * missedBefore f (k+1) := by
+  cases h : f k with
+  | none => exact hm
+  | some x =>
+    rw [h] at hp
+    change max p.mark (x + (1+s) * (p.step s k gate edge (some x)).paid - s*k) + s*k ≤ _
+    rw [← max_add_add_right, sub_add_cancel]
+    refine max_le hm ?_
+    simp only [Arrival.cursor, lastPlayed_succ_some h, Option.getD_some, h, Option.isSome_some,
+      ↓reduceIte, sub_zero]
+    exact add_le_add_right (mul_le_mul_of_nonneg_left (Nat.cast_le.mpr hp) (by positivity)) _
+
+/-- A mark a is prepaid up to a + s k by the current position and
+the prefix's actual miss count. This invariant lets a single maximum
+cover all previous rendered anchors without adding overlapping bills. -/
+theorem paceScan_le (f : ℕ → Option ℝ) {s : ℝ} (hs : 0 ≤ s) (hs1 : s ≤ 1)
+    (hpos : ∀ j y, f j = some y → 0 ≤ y)
+    (step : ∀ j y z, f j = some y → f (j+1) = some z → y < z → z < y+2 → y+s ≤ z)
+    (gate : ℕ → Bool) (hg : ∀ k, gate k → f k = none) (edge : ℕ → Option ℕ)
+    (he : ∀ k n, edge k = some n → maxPlayed f (k+1) < n) (K : ℕ) :
+    (paceScan f s gate edge K).paid ≤ missedBefore f K := by
+  suffices ∀ k, (paceScan f s gate edge k).paid ≤ missedBefore f k ∧
+      (paceScan f s gate edge k).mark + s*k ≤
+        Arrival.cursor f s k + (1+s) * missedBefore f (k+1) from (this K).1
+  intro k
+  induction k with
+  | zero =>
+    refine ⟨Nat.zero_le _, ?_⟩
+    rw [paceScan, Nat.cast_zero, mul_zero, zero_add, missedBefore_succ,
+      show missedBefore f 0 = 0 from Finset.sum_range_zero _, zero_add]
+    cases h : f 0 with
+    | none =>
+      rw [Unisono.Spec.missedAt_of_none h]
+      simp [Arrival.cursor, h, lastPlayed]
+    | some x =>
+      simp only [Arrival.cursor, lastPlayed_succ_some h, Option.getD_some, h,
+        Option.isSome_some, ↓reduceIte, sub_zero]
+      exact add_nonneg (hpos _ _ h) (by positivity)
+  | succ k ih =>
+    obtain ⟨hc,hm⟩ := ih
+    rw [paceScan]
+    have hp : ((paceScan f s gate edge k).step s k (gate k) (edge k) (f k)).paid ≤
+        missedBefore f (k+1) := by
+      refine max_le ?_ (paceCount_le (a := (paceScan f s gate edge k).mark + s*k) hs ?_)
+      · rw [missedBefore_succ]
+        refine Nat.add_le_add hc ?_
+        cases h : gate k with
+        | false => exact Nat.zero_le _
+        | true => rw [Unisono.Spec.missedAt_of_none (hg _ h)]; exact le_rfl
+      · intro n hn
+        exact hm.trans_lt (add_lt_add_left ((Arrival.cursor_le f hs k).trans_lt (he k n hn)) _)
+    refine ⟨hp, ?_⟩
+    have ha := mark_after hs hm hp
+    rw [Nat.cast_succ, missedBefore_succ f (k+1), Nat.cast_add]
+    linarith only [ha, Arrival.cursor_step f hs hpos step hs1 k]
 
 private theorem held_back {f : ℕ → Option ℝ} {s x : ℝ} {i k la edge width : ℕ}
     (hl : 0 < la) (hs : 0 ≤ s) (hs1 : s ≤ 1) (hx : f i = some x) (hi : i ≤ k)
@@ -454,27 +549,84 @@ variable [pop : WorldPrior ℝ] [TimingSupport pop] {H : Type} {R : ℕ} [Decida
   {M : Type} (σ : CodedSolution H R M)
 local notation "W" => unifiedWorld dep
 
-/-- The larger of the two shortage counts after deducting late slots. -/
+open Unisono.Solutions.Adaptive.UnifiedBoundKernel (lookaheadStart)
+
+/-- Choose the first lookahead boundary whose source block could
+not be used in any of the first k+1 output slots. The times need
+not be monotone across regime changes. -/
+def boundary (T : Time) (p : UnifiedSpace H R) (r : Fin R) (k : ℕ) : Option ℕ :=
+  let n := lookaheadStart (dep.devBlockSize none) la.val
+  let closed := fun b =>
+    let t := Arrival.usableAt dep p r (Arrival.handover dep p la (n b)) T
+    n b ≠ 0 ∧ n b < (Arrival.captured dep p T).card ∧
+      k < min (speakerSampleCount dep p r T) (speakerSampleCount dep p r t)
+  if h : ∃ b, closed b then some (n (Nat.find h)) else none
+
+private theorem boundary_lt (T : Time) (p : UnifiedSpace H R) (r : Fin R)
+    (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
+    (k n : ℕ) (h : boundary dep la T p r k = some n) :
+    maxPlayed (σ.plays ((W) p) la r) (k+1) < n := by
+  unfold boundary at h
+  dsimp only at h
+  split at h
+  next hex =>
+    cases Option.some.inj h
+    obtain ⟨hn,_,hk⟩ := Nat.find_spec hex
+    exact (maxPlayed_mono _ (Nat.succ_le_of_lt hk)).trans_lt
+      (Arrival.before_usable dep p la r σ hstar T hn)
+  contradiction
+
+/-- Physical deadlines constrain all alternative transmission schedules.
+Each continuation still enters the scan with its own playback positions. -/
+def paceMisses (T : Time) (p : UnifiedSpace H R) (r : Fin R) : ℕ :=
+  if 0 ≤ u ∧ u ≤ 1 then
+    (paceScan (σ.plays ((W) p) la r) (1-u) (Arrival.forcedAt dep p la r T)
+      (boundary dep la T p r) (speakerSampleCount dep p r T)).paid
+  else 0
+
+theorem paceMisses_le (T : Time) (p : UnifiedSpace H R) (r : Fin R)
+    (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
+    (hs : σ.WithinStep ((W) p) la u) :
+    paceMisses dep la u σ T p r ≤
+      missedBefore (σ.plays ((W) p) la r) (speakerSampleCount dep p r T) := by
+  unfold paceMisses
+  split
+  next hu =>
+    refine paceScan_le _ (sub_nonneg.mpr hu.2) (sub_le_self _ hu.1)
+      (fun _ _ hy => σ.nonneg_of_plays _ _ hy) ?_ _
+      (Arrival.forced_none dep p la r σ hstar T) _ (boundary_lt dep la σ T p r hstar) _
+    intro j x y hx hy hxy hyx
+    linarith only [(abs_le.mp (hs r j x y hx hy hxy hyx)).1]
+  exact Nat.zero_le _
+
+/-- A timely shortage and a physical deadline may charge the same miss.
+Take the stronger bill separately for each speaker, before averaging. -/
 def reserve (T : Time) (p : UnifiedSpace H R) : ℝ≥0∞ :=
   (R : ℝ≥0∞)⁻¹ * ∑ r, ENNReal.ofReal
     (let K := speakerSampleCount dep p r T
-     bufferBill (c.missed : ℝ) (late (((W) p).speaker r) K)
+     max (bufferBill (c.missed : ℝ) (late (((W) p).speaker r) K)
        (extra σ ((W) p) la r u (dep.devBlockSize none) K))
+       ((c.missed : ℝ) * paceMisses dep la u σ T p r))
 
 theorem callback_le (T : Time) (p : UnifiedSpace H R) :
     callbackValue dep c T p ≤ reserve dep la c u σ T p := by
   refine mul_le_mul_right (sum_le_sum fun i _ => ENNReal.ofReal_le_ofReal ?_) _
-  refine le_add_of_le_of_nonneg ?_ (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _))
+  refine le_max_of_le_left (le_add_of_le_of_nonneg ?_ (mul_nonneg c.missed.coe_nonneg (Nat.cast_nonneg _)))
   change _ ≤ (c.missed : ℝ) * (late (((W) p).speaker i) (speakerSampleCount dep p i T) : ℝ)
   unfold Gap.optimum Gap.occurrences late
   simp only [Nat.cast_sum,Nat.cast_ite,Nat.cast_one,Nat.cast_zero,le_refl]
 
 theorem reserve_le (T : Time) (p : UnifiedSpace H R)
+    (hstar : σ.CarriesFramesOn fun i j => i = dep.sender ∨ j = dep.sender)
     (hs : σ.WithinStep ((W) p) la u) :
     reserve dep la c u σ T p ≤ serviceCost c ((W) p) (σ.plays ((W) p) la) T := by
   rw [serviceCost_eq]
-  exact mul_le_mul_right (sum_le_sum fun r _ =>
-    ENNReal.ofReal_le_ofReal (bill_le σ ((W) p) la r u _ _ c hs)) _
+  refine mul_le_mul_right (sum_le_sum fun r _ => ENNReal.ofReal_le_ofReal
+    (max_le (bill_le σ ((W) p) la r u _ _ c hs) ?_)) _
+  unfold Gap.bill
+  rw [← Nat.cast_sum]
+  exact mul_le_mul_of_nonneg_left (Nat.cast_le.mpr
+    (paceMisses_le dep la u σ T p r hstar hs)) c.missed.coe_nonneg
 
 variable (L : ℝ≥0) (n : ℕ)
 
@@ -488,7 +640,7 @@ theorem floorPrice_le (hσ : UnifiedCompared dep la c u M σ) :
     floorPrice dep la c u σ L n ≤ price dep la c L n σ := by
   refine lintegral_mono_ae ?_
   filter_upwards [hσ.withinStep] with p hs
-  refine min_le_min le_rfl (ENNReal.div_le_div_right ((reserve_le dep la c u σ n p hs).trans ?_) _)
+  refine min_le_min le_rfl (ENNReal.div_le_div_right ((reserve_le dep la c u σ n p hσ.carriesFrames hs).trans ?_) _)
   unfold World.accruedCost
   exact le_add_left le_rfl
 
