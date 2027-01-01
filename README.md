@@ -377,8 +377,12 @@ A receiver can still be using a clock estimate from an earlier packet.
 with one reply deadline. `playback deadlines` can use several. A late
 reply may still meet the next deadline, so each failed test pays only
 the increase in squared clock uncertainty up to the next deadline or
-the admission cap. The proof also pays for playback beyond the time
-margin. The evaluator checks that the window fits and the clock
+the admission cap. On paths too long for the last probe test, some
+of the round trip must be spent in transit in both directions. That
+reduces how much of it can be clock error. The evaluator reports
+the upper estimate with and without this deduction for the same
+deadlines. The proof also pays for playback beyond the time margin.
+The evaluator checks that the window fits and the clock
 allowance covers the credit for unplayed frames on every speaker.
 It keeps the cheaper total. These deadlines affect the calculation
 only. The receiver gets no extra observations. The bound still

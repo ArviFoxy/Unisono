@@ -1813,6 +1813,8 @@ run_cmd do
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.admissionOutage_le_recent,
     ``Unisono.Solutions.Tight.Bellman.reserved_timing_bound,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playback_gap_rate,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalCharge_rate,
+    ``Unisono.Solutions.Tight.Bellman.ProbeGrid.finalLayer_le,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.playback_moment,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.controller_le_playback,
     ``Unisono.Solutions.Tight.Bellman.ProbeGrid.silence_le_playback,

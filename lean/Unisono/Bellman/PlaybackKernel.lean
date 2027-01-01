@@ -58,6 +58,31 @@ incur the clock-rate ratio. -/
 def playbackLayer (extra margin rms routes delays : K) : K :=
   playbackMoment (sMul (sDiv extra (square margin)) (square rms)) extra routes delays
 
+/-- On routes up to the probe cutoff, the shorter one-way delay
+is at most half that cutoff. Remove their possible contribution
+from the full-prior saving before crediting the remaining routes. -/
+def tailSaving (fixed gate pass saved : K) : K :=
+  sMax s0 (sSub saved (sMul (sMul fixed gate) pass))
+
+/-- Only the last failed test falls back to the admission radius.
+Keep its starting radius in full, including the reserve for unplayed
+frames. The static route event needs no shift of capture durations. -/
+def finalRoute (cfg : AlgConfig H R K) (p : DerivedParams K) (r : Fin R)
+    (pi d gate : K) (pairs : Nat) : K :=
+  if cfg.host r = cfg.sender then s0 else
+    let fixed := radius cfg p r p.syncBudget
+    let start := radius cfg p r (exchangePrice p d)
+    let limit := sMax gate (baseRttCeiling p.syncBudget p.knobs.maxReplyLag)
+    let saved := gatedClockSaving pi fixed start limit pairs
+    let credit := tailSaving fixed gate (routePass pi gate pairs) saved
+    let gross := sMul (increment cfg p r d []) (Transit.routeTail pi gate pairs)
+    sMax s0 (sSub gross (sMul (square (sExp maxClockLogRateK)) credit))
+
+/-- Price the clock failure on short routes and the remaining
+static charge on longer routes. The two route events are disjoint. -/
+def finalLayer (extra margin rms routes delays tail remaining : K) : K :=
+  sAdd (playbackLayer extra margin rms (sSub routes tail) delays) remaining
+
 end Unisono.Solutions.Tight.Bellman.ProbeGrid
 
 namespace Unisono.Solutions.Tight.Bellman.OfferCone

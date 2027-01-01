@@ -4424,7 +4424,40 @@ retries. Jⱼᵢ covers the remaining two-way delay. The timestamp
 error is measured on the playback grid. Only the shifted histories
 need the E² conversion.
 
-    m = meanⱼ [aⱼ₁ + Σᵢ Δⱼᵢ (tⱼ²/hᵢ² + E² (Rⱼᵢ + Jⱼᵢ))]
+    m₀ = meanⱼ [aⱼ₁ + Σᵢ Δⱼᵢ (tⱼ²/hᵢ² + E² (Rⱼᵢ + Jⱼᵢ))]
+
+The last test at each speaker can use the [directional propagation
+deduction](#pricing-the-playback-guard). Let s be the admission radius
+and z the radius at the last deadline, both in sender seconds. Write
+g for this test's static RTT cutoff. On a path with base RTT above g,
+the previous calculation charged the entire final increment
+Δ = E²(s² − z²). If the shorter direction accounts for u sender
+seconds, the clock width is at most s − u. Cap u at s − z to keep
+the full reserve z. On paths above both g and the admission limit
+playback is impossible, so the entire increment can be removed there.
+
+The squared saving before clock conversion is (2s − u)u. Let S be
+the lower bound from `gatedClockSaving` over **all** paths, using the
+larger of g and the admission limit for exclusion. On routes at or
+below g, u ≤ g/2, so their contribution to S is at most s g P, where
+P bounds the probability of those routes. Removing this contribution
+leaves a lower bound for the long routes, without assuming independent
+directional delays or conditioning on playback.
+
+Let T denote the `routeTail` upper bound above g. In m₀ replace the
+static part Δ E² T of the last term by the following expression.
+
+    max(0, Δ T − E² max(0, S − s g P))
+
+[`finalCharge_rate`](../lean/Unisono/Bellman/ProbePlayback.lean)
+uses the same static cost at every frame on a given path. Hence the
+shift of capture durations costs no extra factor E² for this part.
+All earlier tests retain their original prices. This credits the
+shorter direction at most once even if every deadline fails.
+`finalLayer_le` proves the replacement cannot increase the charge
+at any speaker for any admissible plan. Write m for the resulting
+mean over speakers.
+
     synchronization charge ≤ c.sync × (√ProbeGrid.base + √m)²
 
 [`PrefixCharge`](../lean/Unisono/Bellman/ProbePrice.lean) bounds the
@@ -4468,7 +4501,9 @@ The numerical value of the service excess is still open.
 
 The evaluator considers the entire feasible deadline grid subject
 to the reserve test. For each deadline it selects a packet test
-by mean exposure. It then works backwards, retaining the cheapest
+by mean exposure for use before another deadline. It separately
+prices the same candidates as a final deadline, including the
+propagation deduction. It then works backwards, retaining the cheapest
 sequence starting at each deadline. An earlier test only needs
 the next deadline and the remaining charges. A single deadline is
 always a candidate. This search makes no claim of a best possible
@@ -4476,15 +4511,16 @@ packet test or an optimal playback decision.
 
 For the 48 kHz HiFi replay prior, the native Lean evaluator with
 `--proof-prior --limits-only` chooses a shift of 337,896 frames.
-The previous search omitted deadlines below half the largest one.
-Including them lowers the Float upper estimate from 619,845.63 to
-612,329.54 cost units/s at 68.571 ms. Using 68.571, 74.286 and
-80.000 ms together lowers the RMS allowance from 98.374 to 98.231 ms.
-The synchronization charge is 610,179.71 and the total upper estimate
-is 610,745.06. The device floor is 0.276 and the lower bound on
-silence is 47,976.01 in the same units. Live and Smooth each save
-another 23,063.79 cost units/s from considering the 160 ms deadline.
-The other five profiles retain their previous totals.
+With the same 68.571, 74.286 and 80.000 ms deadlines, pricing the
+last fallback this way reduces the Float RMS allowance from 98.231
+to 96.973 ms and the total upper estimate from 610,745.06 to
+596,929.31 cost units/s. The synchronization charge alone is
+596,363.96. A single deadline gives 598,445.51. The device floor
+is 0.276 and the lower bound on silence is 47,976.01 in the same
+units. The total also decreases for Live, LipSync, Monitor, Video
+and Smooth. Stage keeps the earlier bound and Unit has no feasible
+list under the reserve test. These are Float evaluations of symbolic
+bounds. None of the eight profiles excludes silence.
 
 ### Counting service from request inputs
 

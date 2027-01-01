@@ -4,8 +4,13 @@ public import Unisono.Bellman.PlaybackKernel
 public import Unisono.Bellman.ProbePrice
 public import Unisono.Bellman.RequestClock
 public import Unisono.Bellman.Service
+import Unisono.Bellman.Forward
+import Unisono.Bellman.ProbeOutage
+import Unisono.Solutions.Adaptive.UnifiedFullPriorDelays
+import Unisono.Solutions.Adaptive.UnifiedFullPriorDisturbances
 import Unisono.Solutions.Adaptive.UnifiedMeasurable
 import Unisono.Solutions.Adaptive.UnifiedTightDevClosedLoop
+import Unisono.Solutions.Adaptive.UnifiedTightSyncAdmission
 
 /-!
 # The sender's probe history at the receiver's playback time
@@ -14,6 +19,9 @@ The clock in use at playback can be older than the header attached
 to a particular source frame. Shift the probe test by a fixed number
 of source frames. Charge errors beyond the time margin separately.
 The same shift applies to every draw, regardless of what gets played.
+On the final deadline keep the shorter one-way propagation time on
+paths that were charged in full. Earlier deadlines retain their full
+increments, so a single path cannot earn this saving twice.
 -/
 
 @[expose] public noncomputable section
@@ -22,6 +30,7 @@ open MeasureTheory Finset Filter
 open scoped ENNReal NNReal Classical
 open Unisono.Spec Unisono.Spec.CodedTransport Unisono.Spec.UnifiedWorld
 open Unisono.Spec.UnifiedWorldKernel Unisono.Spec.Streaming
+open Unisono.Spec.UnifiedWorld.PathSample (baseRtt)
 open Unisono.Solutions.Adaptive.UnifiedAlgKernel
 open Unisono.Solutions.Adaptive.UnifiedBoundKernel
 open Unisono.Solutions.Adaptive.Unified
@@ -77,6 +86,8 @@ variable (q : PlaybackPlan dep la c kn)
 local notation "d" => q.deadline
 local notation "cost" => exchangePrice tp d
 local notation "back" => span tp + kn.syncWin
+local notation "test" j:max => q.budget j
+local notation "gateAt" j:max => InterfaceBudget.gate (BeaconBudget.toInterfaceBudget (test j))
 
 section Alignment
 variable (p : UnifiedSpace H R) (r : Fin R)
@@ -248,7 +259,7 @@ section FailureRate
 private def tailCharge (r : Fin R) (g : ℝ) (p : U) (_ : ℕ) : ℝ≥0∞ :=
   if covered dep r g p then 1 else 0
 
-private def tailPrice (r : Fin R) (g : ℝ) (pairs : ℕ) :=
+def tailPrice (r : Fin R) (g : ℝ) (pairs : ℕ) :=
   if dep.host r = dep.sender then (0 : ℝ) else Transit.routeTail Real.pi g pairs
 
 private theorem tail_rate (r : Fin R) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
@@ -271,8 +282,6 @@ private theorem tail_rate (r : Fin R) {g : ℝ} (hg : 0 < g) (pairs : ℕ) :
     (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hi)).trans hi
 
 variable (pairs : ℕ)
-local notation "test" j:max => q.budget j
-local notation "gateAt" j:max => InterfaceBudget.gate (BeaconBudget.toInterfaceBudget (test j))
 def routeAt (j : Fin R) : ℝ := playbackRoute cfg tp j Real.pi d (gateAt j)
     (q.packet j) (q.tilt j) (test j).reserve (test j).allowance (test j).retry
     (exposureLine tp d (q.packet j) (admissionSlots tp d) (q.intercept j) (q.quiet j)
@@ -301,31 +310,41 @@ private theorem route_eq (j : Fin R) :
 def delayAt (j : Fin R) :=
   probeDelayRisk dep la c kn pairs j d (gateAt j) (q.jitter j) (q.packet j) (test j)
 
-private def settled (j : Fin R) (ω : U) (n : ℕ) :=
-  startup dep la c kn j ω n + (tailCharge dep j (gateAt j) ω n +
+private def shiftedRoute (j : Fin R) (last : Bool) :=
+  if last then routeAt dep la c q pairs j - tailPrice dep j (gateAt j) pairs
+  else routeAt dep la c q pairs j
+
+private def shiftedGap (j : Fin R) (last : Bool) (p : U) (n : ℕ) :=
+  if last ∧ covered dep j (gateAt j) p then 0 else initialGap dep la c kn j d p n
+
+private def settled (j : Fin R) (last : Bool) (ω : U) (n : ℕ) :=
+  startup dep la c kn j ω n + ((if last then 0 else tailCharge dep j (gateAt j) ω n) +
     beaconWindowPaid dep la c kn j none d (gateAt j) (q.packet j)
       (q.intercept j) (q.quiet j) (test j) ω n)
 
 include hk in
-private theorem settled_rate [Fintype H] (j : Fin R) :
-    Charge dep (settled dep la c q j) (routeAt dep la c q pairs j) := by
+private theorem settled_rate [Fintype H] (j : Fin R) (last : Bool) :
+    Charge dep (settled dep la c q j last) (shiftedRoute dep la c q pairs j last) := by
+  have hb := beaconWindowPaid_rate dep la c kn hk j none q.deadline_pos (gateAt j)
+    (q.packet_nonneg j) (q.tilt_nonneg j) (q.intercept j) (q.quiet j) pairs (test j)
+  have hs := startup_rate dep la c kn j
+  unfold shiftedRoute settled
   rw [route_eq dep la c q pairs j]
-  have h := (startup_rate dep la c kn j).add
-    ((tail_rate dep j (test j).positive pairs).add
-      (beaconWindowPaid_rate dep la c kn hk j none q.deadline_pos (gateAt j)
-        (q.packet_nonneg j) (q.tilt_nonneg j) (q.intercept j) (q.quiet j) pairs (test j)))
-  rw [zero_add] at h
-  exact h
+  cases last
+  · simpa only [Bool.false_eq_true,ite_false,zero_add] using hs.add ((tail_rate dep j (test j).positive pairs).add hb)
+  simp only [ite_true,add_sub_cancel_left,zero_add]
+  simpa only [zero_add] using hs.add hb
 
 include hk in
-private theorem settle (j : Fin R) (p : U) (n : ℕ) :
+private theorem settle (j : Fin R) (last : Bool) (p : U) (n : ℕ)
+    (ht : ¬ (last ∧ covered dep j (gateAt j) p)) :
     startup dep la c kn j p n + admissionOutage dep la c kn j d p n ≤
-      settled dep la c q j p n +
+      settled dep la c q j last p n +
         windowDelay dep la c kn j d (gateAt j) (q.jitter j) (q.packet j) (test j) p n := by
   rw [settled,add_assoc,add_assoc]
   refine add_le_add le_rfl ?_
   by_cases hc : covered dep j (gateAt j) p
-  · rw [tailCharge,ite_eq_left hc]
+  · rw [ite_eq_right (show ¬ last = true from fun h => ht ⟨h,hc⟩),tailCharge,ite_eq_left hc]
     refine le_add_right ?_
     unfold admissionOutage
     split
@@ -348,21 +367,169 @@ private theorem first_charge (j : Fin R) :
   simpa only [zero_mul,zero_add] using longRun_ofReal_linear_add_const_le 0 L
 
 include hk in
+private theorem shifted_gap_rate [Fintype H] (j : Fin R) (last : Bool) :
+    PrefixCharge dep (shiftedGap dep la c q j last)
+      (shiftedRoute dep la c q pairs j last + delayAt dep la c q pairs j) := by
+  have hi := first_charge dep la c (kn := kn) j
+  have hr := PrefixCharge.ofCharge (settled_rate dep la c hk q pairs j last)
+  have hd := windowDelay_charge dep la c kn hk (fun _ => d) (fun r => gateAt r) q.packet q.jitter
+    (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j
+  have h := hi.add (hr.add hd)
+  rw [zero_add] at h
+  refine h.mono fun p n => ?_
+  unfold shiftedGap
+  split
+  · exact zero_le
+  next ht => exact add_le_add le_rfl (settle dep la c hk q j last p n ht)
+
+include hk in
 /-- Retain a measurable upper bound at every horizon for each
 speaker. This lets several deadlines use the same capture history
 without assuming independent failures or a measurable first reply. -/
 theorem playback_gap_rate [Fintype H] (j : Fin R) :
     PrefixCharge dep (initialGap dep la c kn j d)
       (routeAt dep la c q pairs j + delayAt dep la c q pairs j) := by
-  have hi := first_charge dep la c (kn := kn) j
-  have hr := PrefixCharge.ofCharge (settled_rate dep la c hk q pairs j)
-  have hd := windowDelay_charge dep la c kn hk (fun _ => d) (fun r => gateAt r) q.packet q.jitter
-    (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j
-  have h := hi.add (hr.add hd)
-  rw [zero_add] at h
-  exact h.mono fun p n => add_le_add le_rfl (settle dep la c hk q j p n)
+  have he : shiftedGap dep la c q j false = initialGap dep la c kn j d := by
+    funext p n
+    simp only [shiftedGap,Bool.false_eq_true,false_and,ite_false]
+  have h := shifted_gap_rate dep la c hk q pairs j false
+  rwa [he,shiftedRoute,ite_eq_right Bool.false_ne_true] at h
 
 end FailureRate
+
+section LastRoute
+variable (j : Fin R) (g s z limit : ℝ)
+
+/-- Deduction in sender seconds. Even when the admission gate
+excludes a path entirely, the last deadline's radius z stays
+reserved. -/
+def routeDeduction (p : U) : ℝ :=
+  min (s-z) (effectiveCredit dep (dep.host j) (s-z) limit p)
+
+private def recovered (p : U) : ℝ≥0∞ :=
+  let a := routeDeduction dep j s z limit p
+  if covered dep j g p then ENNReal.ofReal ((s+s-a)*a) else 0
+
+/-- Remaining squared radius above z on the static tail, converted
+to physical seconds squared. -/
+def unpaidRoute (p : U) : ℝ≥0∞ :=
+  let a := routeDeduction dep j s z limit p
+  if covered dep j g p then ENNReal.ofReal (E^2 * ((s-a)^2 - z^2)) else 0
+
+omit support in
+private theorem deduction_meas :
+    Measurable (routeDeduction dep j s z limit) :=
+  measurable_const.min (effectiveCredit_measurable dep (dep.host j) _ _)
+
+omit support in
+private theorem remaining_meas : Measurable (unpaidRoute dep j g s z limit) := by
+  have ha := deduction_meas dep j s z limit
+  exact Measurable.ite (covered_measurable dep j g)
+    ((((measurable_const.sub ha).pow_const 2).sub_const _).const_mul _).ennreal_ofReal
+    measurable_const
+
+private theorem deduction_mem (hs : z ≤ s) (p : U) :
+    routeDeduction dep j s z limit p ∈ Set.Icc 0 (s-z) :=
+  ⟨le_min (sub_nonneg.mpr hs) (effectiveCredit_nonneg dep _ (sub_nonneg.mpr hs) _ p),
+    min_le_left ..⟩
+
+private theorem short_saving (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (p : U)
+    (hp : baseRtt (extractHyper p.1) dep.sender (dep.host j) ≤ g) :
+    let a := routeDeduction dep j s z limit p
+    (s+s-a)*a ≤ s*g := by
+  intro a
+  have ha : 0 ≤ a := (deduction_mem dep j s z limit hs p).1
+  have hb : a ≤ g/2 := by
+    refine (min_le_right ..).trans ?_
+    rw [effectiveCredit,ite_eq_right (not_lt.mpr (hp.trans hl))]
+    unfold propagationCredit
+    dsimp only
+    refine (mul_le_mul_of_nonneg_left (sub_le_self _ (abs_nonneg _)) (Real.exp_pos _).le).trans ?_
+    exact (mul_le_of_le_one_left (div_nonneg (PathSample.baseRtt_nonneg ..) (by norm_num))
+      (Real.exp_le_one_iff.mpr (neg_nonpos.mpr maxClockLogRate_pos.le))).trans
+        (div_le_div_of_nonneg_right hp (by norm_num))
+  calc
+    _ ≤ (s+s)*a := mul_le_mul_of_nonneg_right (sub_le_self _ ha) ha
+    _ ≤ (s+s)*(g/2) := mul_le_mul_of_nonneg_left hb (add_nonneg (hz.trans hs) (hz.trans hs))
+    _ = _ := by ring
+
+/-- The shorter direction can depend on the RTT. Remove an upper
+bound for the entire short-route contribution before using the
+full-prior estimate on the complementary event. -/
+private theorem recovered_integral (hr : dep.host j ≠ dep.sender) (hg : 0 < g)
+    (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (pairs : ℕ) :
+    ENNReal.ofReal (tailSaving s g (routePass Real.pi g pairs)
+      (gatedClockSaving Real.pi s z limit pairs)) ≤
+        ∫⁻ p, recovered dep j g s z limit p ∂μ := by
+  let A := {θ : HyperSpace H R | baseRtt (extractHyper θ) dep.sender (dep.host j) ≤ g}
+  let short := A.indicator (fun _ => (1 : ℝ≥0∞))
+  have hA := route_pass (R := R) (Ne.symm hr) g pairs
+  have hm : Measurable short := measurable_const.indicator hA.measurable
+  have hp : (∫⁻ p : U, short p.1 ∂μ) ≤ ENNReal.ofReal (routePass Real.pi g pairs) := by
+    rw [lintegral_unified_fst hm,lintegral_indicator hA.measurable,setLIntegral_one,
+      ← ofReal_measureReal]
+    exact ENNReal.ofReal_le_ofReal hA.bound
+  have hn := mul_nonneg (hz.trans hs) hg.le
+  change ENNReal.ofReal (max 0 (_ - s*g*routePass Real.pi g pairs)) ≤ _
+  rw [ENNReal.ofReal_max,ENNReal.ofReal_zero,zero_max,ENNReal.ofReal_sub _
+    (mul_nonneg hn hA.nonneg),tsub_le_iff_right,ENNReal.ofReal_mul hn]
+  refine (gatedClockSaving_le dep (dep.host j) hz hs (hg.trans_le hl)
+    (fun _ => Ne.symm hr) pairs).trans ?_
+  refine le_trans ?_ (add_le_add le_rfl (mul_le_mul_right hp _))
+  have hb : Measurable fun p : U => ENNReal.ofReal (s*g) * short p.1 :=
+    measurable_const.mul (hm.comp measurable_fst)
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,← lintegral_add_right _ hb]
+  refine lintegral_mono fun p => ?_
+  by_cases h : p.1 ∈ A
+  · rw [show short p.1 = 1 from Set.indicator_of_mem h _,mul_one]
+    exact le_add_left (ENNReal.ofReal_le_ofReal (short_saving dep j g s z limit hz hs hl p h))
+  have hc : covered dep j g p := ⟨hr,lt_of_not_ge h⟩
+  simp only [recovered,ite_eq_left hc]
+  exact le_add_right le_rfl
+
+private theorem remaining_add (hr : dep.host j ≠ dep.sender) (hz : 0 ≤ z) (hs : z ≤ s)
+    (p : U) :
+    unpaidRoute dep j g s z limit p +
+        ENNReal.ofReal (E^2) * recovered dep j g s z limit p =
+      ENNReal.ofReal ((E*s)^2 - (E*z)^2) * baseTail dep j g p 0 := by
+  obtain ⟨ha,hb⟩ := deduction_mem dep j s z limit hs p
+  let a := routeDeduction dep j s z limit p
+  have h₁ : 0 ≤ (s-a)^2-z^2 := sub_nonneg.mpr
+    (pow_le_pow_left₀ hz (le_sub_comm.mpr hb) 2)
+  have h₂ : 0 ≤ (s+s-a)*a := mul_nonneg (sub_nonneg.mpr
+    (hb.trans ((sub_le_self _ hz).trans (le_add_of_nonneg_right (hz.trans hs))))) ha
+  simp only [unpaidRoute,recovered,covered,ne_eq,hr,not_false_eq_true,true_and,baseTail]
+  split
+  · rw [mul_one,← ENNReal.ofReal_mul (sq_nonneg _),
+      ← ENNReal.ofReal_add (mul_nonneg (sq_nonneg _) h₁) (mul_nonneg (sq_nonneg _) h₂)]
+    congr 1
+    ring
+  rw [mul_zero,mul_zero,add_zero]
+
+private theorem remaining_integral (hr : dep.host j ≠ dep.sender) (hg : 0 < g)
+    (hz : 0 ≤ z) (hs : z ≤ s) (hl : g ≤ limit) (pairs : ℕ) :
+    (∫⁻ p, unpaidRoute dep j g s z limit p ∂μ) ≤
+      ENNReal.ofReal (max 0 (((E*s)^2 - (E*z)^2) * Transit.routeTail Real.pi g pairs -
+        E^2 * tailSaving s g (routePass Real.pi g pairs)
+          (gatedClockSaving Real.pi s z limit pairs))) := by
+  have hx := sub_nonneg.mpr (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hz)
+    (mul_le_mul_of_nonneg_left hs (Real.exp_pos maxClockLogRate).le) 2)
+  have ht : 0 ≤ tailSaving s g (routePass Real.pi g pairs)
+      (gatedClockSaving Real.pi s z limit pairs) := le_max_left ..
+  rw [ENNReal.ofReal_max,ENNReal.ofReal_zero,zero_max,
+    ENNReal.ofReal_sub _ (mul_nonneg (sq_nonneg _) ht),
+    ENNReal.ofReal_mul hx,ENNReal.ofReal_mul (sq_nonneg _)]
+  refine ENNReal.le_sub_of_add_le_right (ENNReal.mul_ne_top ENNReal.ofReal_ne_top
+    ENNReal.ofReal_ne_top) ?_
+  refine (add_le_add le_rfl (mul_le_mul_right
+    (recovered_integral dep j g s z limit hr hg hz hs hl pairs) _)).trans ?_
+  refine le_trans ?_ (mul_le_mul_right (baseTail_integral dep j hr hg pairs) _)
+  rw [← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top,
+    ← lintegral_add_left (remaining_meas dep j g s z limit),
+    ← lintegral_const_mul' _ _ ENNReal.ofReal_ne_top]
+  exact (lintegral_congr (remaining_add dep j g s z limit hr hz hs)).le
+
+end LastRoute
 
 section Moment
 variable (pairs : ℕ)
@@ -374,34 +541,50 @@ local notation "basis" r:max => energy cfg tp r (cost)
 local notation "plans" => List (PlaybackPlan dep la c kn)
 local notation "actual" p:max j:max n:max =>
   ENNReal.ofReal ((E * sharedWidth dep la c kn p j n)^2)
+local notation "upper" j:max => radius cfg tp j B
+local notation "startAt" j:max => radius cfg tp j (cost)
+local notation "limitAt" j:max => max (gateAt j) (baseRttCeiling B kn.maxReplyLag)
 
-private def payment (j : Fin R) (x : ℝ) (p : U) (n : ℕ) :=
+private def shiftedPayment (j : Fin R) (last : Bool) (x : ℝ) (p : U) (n : ℕ) :=
   ENNReal.ofReal (x / q.margin^2) * ENNReal.ofReal (reading dep la c kn j p n ^ 2) +
     ENNReal.ofReal x * (if (W p).source.capture n ≤ (W p).source.capture q.shift then 1 else 0) +
-    ENNReal.ofReal x * earlier q.shift (initialGap dep la c kn j d) p n
+    ENNReal.ofReal x * earlier q.shift (shiftedGap dep la c q j last) p n
 
-def layerAt (j : Fin R) (x : ℝ) :=
-  playbackLayer x q.margin (lateRms cfg tp C Real.pi pairs j)
-    (routeAt dep la c q pairs j) (delayAt dep la c q pairs j)
+def finalCharge (j : Fin R) (p : U) (_ : ℕ) :=
+  unpaidRoute dep j (gateAt j) (upper j) (startAt j) (limitAt j) p
+
+private def payment (j : Fin R) (last : Bool) (x : ℝ) (p : U) (n : ℕ) :=
+  if last then shiftedPayment dep la c q j last x p n + finalCharge dep la c q j p n
+  else shiftedPayment dep la c q j last x p n
+
+def layerAt (j : Fin R) (x : ℝ) (last : Bool := false) :=
+  let rms := lateRms cfg tp C Real.pi pairs j
+  let routes := routeAt dep la c q pairs j
+  let delays := delayAt dep la c q pairs j
+  if last then finalLayer x q.margin rms routes delays (tailPrice dep j (gateAt j) pairs)
+    (finalRoute cfg tp j Real.pi d (gateAt j) pairs)
+  else playbackLayer x q.margin rms routes delays
 
 include hk in
-private theorem payment_rate [Fintype H] (j : Fin R) {x : ℝ} (hx : 0 ≤ x) :
-    PrefixCharge dep (payment dep la c q j x) (layerAt dep la c q pairs j x) := by
+private theorem shifted_payment_rate [Fintype H] (j : Fin R) (last : Bool) {x : ℝ} (hx : 0 ≤ x) :
+    PrefixCharge dep (shiftedPayment dep la c q j last x)
+      (playbackLayer x q.margin (lateRms cfg tp C Real.pi pairs j)
+        (shiftedRoute dep la c q pairs j last) (delayAt dep la c q pairs j)) := by
   have hm := (Charge.of_sq (reading_bound dep la c hk j pairs)
     (reading_measurable dep la c j)).scale (div_nonneg hx (sq_nonneg q.margin))
   have hf := (prefix_free dep ((unifiedWorld_measurableWorld dep).capture q.shift)).scale hx
-  have hr := playback_gap_rate dep la c hk q pairs j
+  have hr := shifted_gap_rate dep la c hk q pairs j last
   have hb := (earlier_rate dep q.shift hr).scale hx
   have h := (PrefixCharge.ofCharge (hm.add hf)).add hb
   rw [mul_zero,add_zero] at h
-  have ha := (settled_rate dep la c hk q pairs j).nonneg
+  have ha := (settled_rate dep la c hk q pairs j last).nonneg
   have hd : 0 ≤ delayAt dep la c q pairs j :=
     (windowDelay_charge dep la c kn hk (fun _ => d) (fun r => (q.budget r).gate) q.packet q.jitter
       (fun _ => q.deadline_pos) q.jitter_nonneg q.packet_nonneg pairs q.budget j).nonneg
-  rw [layerAt,playbackLayer,playbackMoment,maxClockLogRateK_eq]
+  rw [playbackLayer,playbackMoment,maxClockLogRateK_eq]
   change PrefixCharge dep _ (x / (q.margin * q.margin) *
     (lateRms cfg tp C Real.pi pairs j * lateRms cfg tp C Real.pi pairs j) +
-    x * (E * E * (max 0 (routeAt dep la c q pairs j) + max 0 (delayAt dep la c q pairs j))))
+    x * (E * E * (max 0 (shiftedRoute dep la c q pairs j last) + max 0 (delayAt dep la c q pairs j))))
   rwa [← sq,← sq,max_eq_right ha,max_eq_right hd]
 
 omit support in
@@ -416,6 +599,108 @@ private theorem ordinary_eq (j : Fin R) (ds : List ℝ) :
     (mul_le_mul_of_nonneg_left (radius_mono dep la c j q.admitted) (Real.exp_pos _).le) 2
 
 include hk in
+/-- A static tail uses the original source durations. The same
+admission cap and directional credit apply to every frame. -/
+theorem finalCharge_rate (j : Fin R) :
+    Charge dep (finalCharge dep la c q j) (finalRoute cfg tp j Real.pi d (gateAt j) pairs) := by
+  by_cases hr : dep.host j = dep.sender
+  · have he : finalCharge dep la c q j = fun _ _ => ENNReal.ofReal 0 := by
+      funext p n
+      rw [finalCharge,unpaidRoute,ite_eq_right (fun h => h.1 hr),ENNReal.ofReal_zero]
+    rw [he,finalRoute,ite_eq_left (show (cfg).host j = (cfg).sender from hr)]
+    exact Charge.const le_rfl
+  have hz := radius_nonneg dep la c hk j (price_nonnegative dep la c hk q.deadline_pos.le)
+  have hs := radius_mono dep la c (kn := kn) j q.admitted
+  have hi := remaining_integral dep j (gateAt j) (upper j) (startAt j) (limitAt j)
+    hr (test j).positive hz hs (le_max_left ..) pairs
+  have hx : increment cfg tp j d [] = (E * upper j)^2 - (E * startAt j)^2 := by
+    rw [increment,ordinary_eq dep la c hk q j,initialEnergy,energy_eq,energy_eq]
+    exact max_eq_right (sub_nonneg.mpr (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le hz)
+      (mul_le_mul_of_nonneg_left hs (Real.exp_pos _).le) 2))
+  rw [finalRoute,ite_eq_right (show (cfg).host j ≠ (cfg).sender from hr),hx,maxClockLogRateK_eq]
+  refine ⟨le_max_left ..,fun _ => remaining_meas dep j _ _ _ _,?_⟩
+  exact (longRun_accruedFrames_const_le dep
+    (ne_top_of_le_ne_top ENNReal.ofReal_ne_top hi)).trans (by simpa only [sq] using! hi)
+
+include hk in
+/-- For any admissible plan the last increment costs no more
+than charging all failures on the shifted grid. The comparison
+keeps the proof parameters and the receiver fixed. -/
+theorem finalLayer_le [Fintype H] (j : Fin R) :
+    let x := increment cfg tp j d []
+    layerAt dep la c q pairs j x true ≤ layerAt dep la c q pairs j x false := by
+  intro x
+  let t := tailPrice dep j (gateAt j) pairs
+  let r := routeAt dep la c q pairs j
+  let a := delayAt dep la c q pairs j
+  let f := finalRoute cfg tp j Real.pi d (gateAt j) pairs
+  have hx : 0 ≤ x := le_max_left ..
+  have ht : 0 ≤ t := (tail_rate dep j (test j).positive pairs).nonneg
+  have hr : 0 ≤ r - t := (settled_rate dep la c hk q pairs j true).nonneg
+  have hf : f ≤ x * t := by
+    unfold f finalRoute t tailPrice
+    by_cases hj : dep.host j = dep.sender
+    · rw [ite_eq_left (show (cfg).host j = (cfg).sender from hj),ite_eq_left hj,mul_zero]
+      exact le_rfl
+    rw [ite_eq_right (show (cfg).host j ≠ (cfg).sender from hj),ite_eq_right hj]
+    refine max_le (mul_nonneg hx (Transit.routeTail_nonneg ..)) (sub_le_self _ ?_)
+    exact mul_nonneg (mul_self_nonneg _) (le_max_left ..)
+  have he := Real.one_le_exp maxClockLogRate_pos.le
+  have h := hf.trans (le_mul_of_one_le_left (mul_nonneg hx ht)
+    (one_le_mul_of_one_le_of_one_le he he))
+  let m := lateRms cfg tp C Real.pi pairs j
+  let w := x / (q.margin * q.margin) * (m*m)
+  simp only [layerAt,Bool.false_eq_true,ite_false,ite_true,finalLayer,playbackLayer,
+    playbackMoment,maxClockLogRateK_eq]
+  change w + x * (E * E * (max 0 (r-t) + max 0 a)) + f ≤
+    w + x * (E * E * (max 0 r + max 0 a))
+  rw [max_eq_right hr,max_eq_right (ht.trans (sub_nonneg.mp hr))]
+  exact (add_le_add le_rfl h).trans_eq (by ring)
+
+include hk in
+private theorem payment_rate [Fintype H] (j : Fin R) (last : Bool) {x : ℝ} (hx : 0 ≤ x) :
+    PrefixCharge dep (payment dep la c q j last x) (layerAt dep la c q pairs j x last) := by
+  have hs := shifted_payment_rate dep la c hk q pairs j last hx
+  cases last
+  · exact hs
+  exact hs.add (PrefixCharge.ofCharge (finalCharge_rate dep la c hk q pairs j))
+
+include hk in
+private theorem final_width (j : Fin R) (p : U) (n : ℕ) (hr : dep.host j ≠ dep.sender) :
+    width dep la c kn p j n ≤ upper j -
+      routeDeduction dep j (upper j) (startAt j) (limitAt j) p := by
+  have hz := radius_nonneg dep la c hk j (price_nonnegative dep la c hk q.deadline_pos.le)
+  have h₀ : 0 ≤ upper j - routeDeduction dep j (upper j) (startAt j) (limitAt j) p :=
+    hz.trans (le_sub_comm.mpr (min_le_left ..))
+  by_cases hp : PlaysFrame ((S).plays (W p) la j) n
+  · obtain ⟨k,x,y,hx,_⟩ := hp
+    have hadm : tightInGate dep la c kn j p.1 := by
+      by_contra h
+      rw [unifiedTightSolution_plays_none_of_not_inGate dep la c kn p j h k] at hx
+      contradiction
+    have hg : baseRtt (extractHyper p.1) dep.sender (dep.host j) ≤ limitAt j := by
+      apply le_max_of_le_right
+      rw [baseRttCeiling_real]
+      exact ((tightInGate_iff_rtt dep la c kn j p.1).mp hadm).resolve_left hr
+    refine (min_le_left ..).trans (max_le h₀ (sub_le_sub (rawWidth_mem dep la c hk p j n).2 ?_))
+    rw [routeDeduction,effectiveCredit,ite_eq_right (not_lt.mpr hg)]
+    exact min_le_right ..
+  rw [uncovered_width dep la c p j hp]
+  exact h₀
+
+include hk in
+private theorem final_paid (j : Fin R) (p : U) (n : ℕ) (hc : covered dep j (gateAt j) p) :
+    actual p j n ≤ ENNReal.ofReal (basis j) + finalCharge dep la c q j p n := by
+  obtain ⟨h₀,hw⟩ := sharedWidth_mem dep la c hk p j n
+  have h := hw.trans (final_width dep la c hk q j p n hc.1)
+  rw [energy_eq,finalCharge,unpaidRoute,ite_eq_left hc]
+  refine (ENNReal.ofReal_le_ofReal (pow_le_pow_left₀ (mul_nonneg (Real.exp_pos _).le h₀)
+    (mul_le_mul_of_nonneg_left h (Real.exp_pos _).le) 2)).trans ?_
+  refine le_trans ?_ ENNReal.ofReal_add_le
+  apply ENNReal.ofReal_le_ofReal
+  exact le_of_eq (by ring)
+
+include hk in
 private theorem actual_le (p : U) (j : Fin R) (n : ℕ) {x : ℝ}
     (h : width dep la c kn p j n ≤ radius cfg tp j x) :
     actual p j n ≤ ENNReal.ofReal (energy cfg tp j x) := by
@@ -425,38 +710,52 @@ private theorem actual_le (p : U) (j : Fin R) (n : ℕ) {x : ℝ}
     (mul_le_mul_of_nonneg_left (hw.2.trans h) (Real.exp_pos _).le) 2)
 
 include hk in
-private theorem on_time_or_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) {x : ℝ} (hx : 0 ≤ x) :
-    actual p j n ≤ ENNReal.ofReal (basis j) ∨
-      ENNReal.ofReal x ≤ payment dep la c q j x p n := by
+private theorem on_time_or_paid [Fintype H] (j : Fin R) (last : Bool) (p : U) (n : ℕ)
+    {x : ℝ} (hx : 0 ≤ x) :
+    actual p j n ≤ ENNReal.ofReal (basis j) + payment dep la c q j last x p n ∨
+      ENNReal.ofReal x ≤ payment dep la c q j last x p n := by
+  by_cases hc : last ∧ covered dep j (gateAt j) p
+  · left
+    rw [payment,ite_eq_left hc.1]
+    exact (final_paid dep la c hk q j p n hc.2).trans (add_le_add le_rfl (le_add_left le_rfl))
+  have hs : shiftedPayment dep la c q j last x p n ≤ payment dep la c q j last x p n := by
+    unfold payment
+    split
+    · exact le_add_right le_rfl
+    exact le_rfl
   by_cases hn : q.shift ≤ n
   · obtain ⟨i,rfl⟩ := Nat.exists_eq_add_of_le' hn
     by_cases hb : reading dep la c kn j p (i+q.shift) ≤ q.margin
     · rcases lt_or_ge (initialGap dep la c kn j d p i) 1 with hg | hg
-      · exact .inl (actual_le dep la c hk p j _ (width_on_time dep la c hk q p j i hb hg))
+      · exact .inl (le_add_right (actual_le dep la c hk p j _ (width_on_time dep la c hk q p j i hb hg)))
       right
-      rw [payment,earlier,ite_eq_left hn,Nat.add_sub_cancel]
+      refine le_trans ?_ hs
+      rw [shiftedPayment,earlier,ite_eq_left hn,Nat.add_sub_cancel,shiftedGap,ite_eq_right hc]
       exact le_add_left (le_mul_of_one_le_right zero_le hg)
     right
     have hpos := sq_pos_of_pos q.margin_pos
+    refine le_trans ?_ hs
+    rw [shiftedPayment]
     refine le_add_right (le_add_right ?_)
     rw [← ENNReal.ofReal_mul (div_nonneg hx hpos.le)]
     exact ENNReal.ofReal_le_ofReal ((div_mul_cancel₀ _ hpos.ne').ge.trans
       (mul_le_mul_of_nonneg_left (pow_le_pow_left₀ q.margin_pos.le (le_of_not_ge hb) 2)
         (div_nonneg hx hpos.le)))
   right
-  rw [payment,ite_eq_left ((W p).source.capture_strictMono.monotone (le_of_not_ge hn)),mul_one]
+  refine le_trans ?_ hs
+  rw [shiftedPayment,ite_eq_left ((W p).source.capture_strictMono.monotone (le_of_not_ge hn)),mul_one]
   exact le_add_right (le_add_left le_rfl)
 
 private def payments (j : Fin R) : plans → U → ℕ → ℝ≥0∞
   | [] => fun _ _ => 0
   | a :: rest => fun p n =>
-    payment dep la c a j (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) p n +
+    payment dep la c a j rest.isEmpty (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) p n +
       payments j rest p n
 
 def layersAt (j : Fin R) : plans → ℝ
   | [] => 0
   | a :: rest => layerAt dep la c a pairs j
-      (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) + layersAt j rest
+      (increment cfg tp j a.deadline (rest.map PlaybackPlan.deadline)) rest.isEmpty + layersAt j rest
 
 include hk in
 private theorem payments_rate [Fintype H] (j : Fin R) (qs : plans) :
@@ -467,7 +766,7 @@ private theorem payments_rate [Fintype H] (j : Fin R) (qs : plans) :
       PrefixCharge.ofCharge (Charge.const (dep := dep) (le_refl (0 : ℝ)))
   | cons a rest ih =>
     rw [payments,layersAt]
-    exact (payment_rate dep la c hk a pairs j (le_max_left ..)).add ih
+    exact (payment_rate dep la c hk a pairs j rest.isEmpty (le_max_left ..)).add ih
 
 include hk in
 /-- Stop at the first successful deadline. Failure pays only the
@@ -482,11 +781,10 @@ private theorem frame_paid [Fintype H] (j : Fin R) (p : U) (n : ℕ) (qs : plans
   | cons a rest ih =>
     let ds := rest.map PlaybackPlan.deadline
     have hx : 0 ≤ increment cfg tp j a.deadline ds := le_max_left ..
-    rw [List.map_cons,payments]
-    rcases on_time_or_paid dep la c hk a j p n hx with h|h
+    rw [List.map_cons,payments,← add_assoc]
+    rcases on_time_or_paid dep la c hk a j rest.isEmpty p n hx with h|h
     · rw [ordinary_eq dep la c hk a j]
       exact le_add_right h
-    rw [← add_assoc]
     exact ih.trans (add_le_add ((next_le_first_add_increment dep la c (kn := kn) j
       a.deadline ds).trans (add_le_add le_rfl h)) le_rfl)
 
